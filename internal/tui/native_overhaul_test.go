@@ -905,7 +905,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	if cfgPane == nil || cfgPane.Kind != core.PaneConfig || app.focus != FocusConfig {
 		t.Fatalf("expected /settings to focus Settings pane, got pane=%+v focus=%v", cfgPane, app.focus)
 	}
-	if txt := screenText(scr); !strings.Contains(txt, "⚙ Settings") || !strings.Contains(txt, "General & Workbench") || !strings.Contains(txt, "ACP Agents") || !strings.Contains(txt, "MCP Servers") || !strings.Contains(txt, "Skills") {
+	if txt := screenText(scr); !strings.Contains(txt, "⚙ Settings") || !strings.Contains(txt, "General & Workbench") || !strings.Contains(txt, "MCP Servers") || !strings.Contains(txt, "Skills") {
 		t.Fatalf("expected unified Settings sections rendered:\n%s", txt)
 	}
 	cv := app.configView(cfgPane.ID)

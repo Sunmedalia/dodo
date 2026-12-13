@@ -820,6 +820,9 @@ func formatMuxListOutput(w io.Writer, resp daemon.MuxListResponse, view string) 
 
 func printPaneRow(tw *tabwriter.Writer, ws daemon.MuxWorkspaceInfo, p daemon.MuxPaneInfo) {
 	idStr := fmt.Sprintf("%%%d", p.PaneID)
+	if p.Tag != "" {
+		idStr = fmt.Sprintf("[%s] %%%d", p.Tag, p.PaneID)
+	}
 	if p.Focused {
 		idStr += "*"
 	}
@@ -1157,7 +1160,11 @@ func muxCmdExec(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	cmd := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	rawArgs := fs.Args()
+	if len(rawArgs) == 0 || strings.TrimSpace(rawArgs[0]) == "" {
+		return 1, errors.New("exec requires a command (e.g. dodo mux exec 'git status')")
+	}
+	cmd := strings.TrimSpace(strings.Join(rawArgs, " "))
 	if cmd == "" {
 		return 1, errors.New("exec requires a command (e.g. dodo mux exec 'git status')")
 	}

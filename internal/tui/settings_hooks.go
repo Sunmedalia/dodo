@@ -188,11 +188,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			badge:      "detected",
 			badgeStyle: "muted",
 			action: func() {
-				if st.ACPAgentID != "" {
-					a.Toast(fmt.Sprintf("%s detected — use /agent %s or dodo hook emit --agent %s", st.Name, st.ACPAgentID, st.ID))
-					return
-				}
-				a.Toast(fmt.Sprintf("%s detected (%s)", st.Name, shortenHomePath(st.BinaryPath)))
+				a.Toast(fmt.Sprintf("%s detected (%s) — run in a terminal pane", st.Name, shortenHomePath(st.BinaryPath)))
 			},
 		})
 	}

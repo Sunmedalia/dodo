@@ -3,18 +3,180 @@ package core
 import (
 	"fmt"
 	"strings"
+
+	"dodo/internal/terminal"
 )
+
+// PaneStatus summarizes one pane inside a workspace tab for sidebar and tab UI.
+type PaneStatus struct {
+	ID        int
+	Tag       string // alphanumeric tag within workspace, e.g. "1a", "1b", "2a"
+	FullTag   string // workspace-qualified tag, e.g. "1:1a"
+	Kind      PaneKind
+	Title     string // display label (agent name when an agent is open, else pane kind/title)
+	AgentID   string // canonical agent id if an agent is open/detected
+	AgentName string // human display name of agent if open/detected
+	State     string // "", "running", "idle", "permission", "error", "done"
+	Tool      string // optional active tool name from external hook
+	Active    bool
+	Hidden    bool
+	Running   bool
+}
+
+// paneLetter converts a 0-based pane index into a lowercase letter tag:
+// 0->"a", 1->"b", ..., 25->"z", 26->"aa", ...
+func paneLetter(idx int) string {
+	if idx < 0 {
+		return "a"
+	}
+	var rev []byte
+	for {
+		rev = append(rev, byte('a'+(idx%26)))
+		idx = idx/26 - 1
+		if idx < 0 {
+			break
+		}
+	}
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return string(rev)
+}
+
+// parsePaneLetter converts a lowercase letter tag ("a".."z", "aa"..) back to a 0-based index.
+func parsePaneLetter(s string) (int, bool) {
+	if s == "" || len(s) > 3 {
+		return 0, false
+	}
+	val := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c = c - 'A' + 'a'
+		}
+		if c < 'a' || c > 'z' {
+			return 0, false
+		}
+		val = val*26 + int(c-'a') + 1
+	}
+	return val - 1, true
+}
+
+// parseTabPaneTag parses alphanumeric pane locators like "1a" (tab 1, pane a),
+// "2b" (tab 2, pane b), or bare "a"/"b" (active tab, pane a/b).
+func parseTabPaneTag(s string) (tabIndex int, paneIdx int, ok bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, 0, false
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == len(s) {
+		return 0, 0, false
+	}
+	if i > 0 {
+		num := 0
+		for j := 0; j < i; j++ {
+			num = num*10 + int(s[j]-'0')
+		}
+		if num <= 0 {
+			return 0, 0, false
+		}
+		tabIndex = num
+	}
+	pIdx, ok := parsePaneLetter(s[i:])
+	if !ok {
+		return 0, 0, false
+	}
+	return tabIndex, pIdx, true
+}
+
+func (m *WorkspaceManager) paneTagLocked(ws *Workspace, tab *WorkspaceTab, paneID int) (tag, fullTag string) {
+	if ws == nil || tab == nil || paneID <= 0 {
+		return "", ""
+	}
+	tabIdx := 1
+	for i, t := range ws.tabs {
+		if t == tab {
+			tabIdx = i + 1
+			break
+		}
+	}
+	paneIdx := -1
+	ordered := tab.Layout.LeafIDs()
+	seen := make(map[int]bool, len(ordered))
+	for i, pid := range ordered {
+		seen[pid] = true
+		if pid == paneID {
+			paneIdx = i
+			break
+		}
+	}
+	if paneIdx < 0 {
+		idx := len(ordered)
+		for _, hp := range tab.Hidden {
+			if hp == nil || seen[hp.PaneID] {
+				continue
+			}
+			if hp.PaneID == paneID {
+				paneIdx = idx
+				break
+			}
+			idx++
+		}
+	}
+	if paneIdx < 0 {
+		return "", ""
+	}
+	tag = fmt.Sprintf("%d%s", tabIdx, paneLetter(paneIdx))
+	wsSlot := 1
+	for i, cand := range m.workspaces {
+		if cand == ws {
+			wsSlot = i + 1
+			break
+		}
+	}
+	fullTag = fmt.Sprintf("%d:%s", wsSlot, tag)
+	return tag, fullTag
+}
+
+// PaneTag returns the alphanumeric locator tag (e.g. "1a") and global
+// workspace-qualified tag (e.g. "1:1a") for paneID.
+func (m *WorkspaceManager) PaneTag(paneID int) (tag, fullTag string) {
+	if m == nil || paneID <= 0 {
+		return "", ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil && p.tab != nil {
+			return m.paneTagLocked(ws, p.tab, paneID)
+		}
+	}
+	return "", ""
+}
+
+// PaneTagShort returns the short alphanumeric tag (e.g. "1a") for paneID.
+func (m *WorkspaceManager) PaneTagShort(paneID int) string {
+	tag, _ := m.PaneTag(paneID)
+	return tag
+}
 
 type WorkspaceTabStatus struct {
 	ID           int
 	Index        int    // 1-based position in the workspace
 	Title        string // user title, or auto "<primary pane>"
+	RawTitle     string // explicit user-assigned title (empty when auto)
+	CustomTitle  bool   // true when the user set an explicit tab title
 	Active       bool
 	Hidden       int // number of hidden (kept-alive) panes
 	RunningCount int
 	PermCount    int
 	HasError     bool
 	PaneIDs      []int
+	Panes        []PaneStatus
 }
 
 // Label is the short display label, e.g. "1 Claude".
@@ -22,40 +184,225 @@ func (s WorkspaceTabStatus) Label() string {
 	return fmt.Sprintf("%d %s", s.Index, s.Title)
 }
 
-func tabStatusLocked(ws *Workspace, tab *WorkspaceTab, index int) WorkspaceTabStatus {
-	paneIDs := tab.allPaneIDs()
-	ts := WorkspaceTabStatus{
-		ID:      tab.ID,
-		Index:   index + 1,
-		Title:   tabTitleLocked(ws, tab),
-		Active:  tab == ws.WorkspaceTab,
-		Hidden:  len(tab.Hidden),
-		PaneIDs: paneIDs,
+func displayAgentLabel(agentID, agentName string) string {
+	if s := strings.TrimSpace(agentName); s != "" {
+		return s
 	}
-	for _, pid := range paneIDs {
+	switch strings.ToLower(strings.TrimSpace(agentID)) {
+	case "claude", "claude-code":
+		return "Claude Code"
+	case "codex", "openai-codex":
+		return "Codex"
+	case "agy", "antigravity":
+		return "Antigravity"
+	case "opencode":
+		return "OpenCode"
+	case "pi", "pi-coding-agent":
+		return "Pi Agent"
+	case "omp", "oh-my-pi":
+		return "OMP"
+	case "grok", "grok-cli":
+		return "Grok"
+	case "gemini", "gemini-cli":
+		return "Gemini CLI"
+	case "cursor", "cursor-agent":
+		return "Cursor"
+	case "aider":
+		return "Aider"
+	case "goose":
+		return "Goose"
+	default:
+		return strings.TrimSpace(agentID)
+	}
+}
+
+func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount, permCount int, hasError bool) {
+	if p == nil {
+		return PaneStatus{}, 0, 0, false
+	}
+	ps = PaneStatus{
+		ID:     p.ID,
+		Kind:   p.Kind,
+		Active: active,
+		Hidden: hidden,
+	}
+	switch p.Kind {
+	case PaneAgent:
+		ps.Title = "Agent"
+		if p.Agent != nil {
+			as := p.Agent.summary()
+			if name := strings.TrimSpace(p.Agent.Snapshot().AgentName); name != "" {
+				ps.AgentName = name
+				ps.Title = name
+			}
+			permCount = len(as.Permissions)
+			switch {
+			case permCount > 0:
+				ps.State = "permission"
+			case as.TurnActive:
+				ps.State = "running"
+				ps.Running = true
+				runningCount = 1
+			case as.State == "error":
+				ps.State = "error"
+				hasError = true
+			default:
+				ps.State = "idle"
+			}
+		}
+	case PaneTerminal:
+		ps.Title = "Term"
+		if tab := p.ActiveTerminal(); tab != nil {
+			tab.VTMu.Lock()
+			if t := strings.TrimSpace(tab.Title); t != "" && tab.CustomTitle {
+				ps.Title = t
+			}
+			sess := tab.Session
+			exited := tab.Exited
+			tab.VTMu.Unlock()
+			var prog terminal.ProgressInfo
+			if sess != nil && !exited {
+				prog = sess.ProgressState()
+			}
+			ext := p.ExternalAgentStatus()
+			det := p.DetectedAgentStatus()
+			if det != nil && det.Agent != "" {
+				ps.AgentID = det.Agent
+				ps.AgentName = displayAgentLabel(det.Agent, det.AgentName)
+			} else if ext != nil && ext.Agent != "" {
+				ps.AgentID = ext.Agent
+				ps.AgentName = displayAgentLabel(ext.Agent, "")
+			}
+			if ps.AgentName != "" && (ps.Title == "Term" || ps.Title == "") {
+				ps.Title = ps.AgentName
+			}
+			switch {
+			case ext != nil:
+				ps.Tool = ext.Tool
+				switch ext.State {
+				case "permission":
+					ps.State = "permission"
+					permCount = 1
+				case "running":
+					ps.State = "running"
+					ps.Running = true
+					runningCount = 1
+				case "error":
+					ps.State = "error"
+					hasError = true
+				case "completed":
+					ps.State = "done"
+				case "idle":
+					ps.State = "idle"
+				}
+			case prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal:
+				ps.State = "running"
+				ps.Running = true
+				runningCount = 1
+			case det != nil && det.CommandActive:
+				if det.Agent != "" {
+					if det.Running {
+						ps.State = "running"
+						ps.Running = true
+						runningCount = 1
+					} else {
+						ps.State = "idle"
+					}
+				} else {
+					ps.State = "running"
+					ps.Running = true
+					runningCount = 1
+				}
+			}
+		} else {
+			if ext := p.ExternalAgentStatus(); ext != nil {
+				ps.AgentID = ext.Agent
+				ps.AgentName = displayAgentLabel(ext.Agent, "")
+				if ps.AgentName != "" {
+					ps.Title = ps.AgentName
+				}
+				ps.Tool = ext.Tool
+				switch ext.State {
+				case "running":
+					ps.State = "running"
+					ps.Running = true
+					runningCount = 1
+				case "permission":
+					ps.State = "permission"
+					permCount = 1
+				case "error":
+					ps.State = "error"
+					hasError = true
+				case "completed":
+					ps.State = "done"
+				case "idle":
+					ps.State = "idle"
+				}
+			}
+		}
+	case PaneDiff:
+		ps.Title = "Diff"
+	case PaneFiles:
+		ps.Title = "Files"
+	case PaneConfig:
+		ps.Title = "Settings"
+	case PaneInbox:
+		ps.Title = "Inbox"
+	default:
+		ps.Title = string(p.Kind)
+	}
+	return ps, runningCount, permCount, hasError
+}
+
+func tabStatusLocked(ws *Workspace, tab *WorkspaceTab, index int) WorkspaceTabStatus {
+	visibleIDs := tab.Layout.LeafIDs()
+	paneIDs := tab.allPaneIDs()
+	rawTitle := strings.TrimSpace(tab.Title)
+	ts := WorkspaceTabStatus{
+		ID:          tab.ID,
+		Index:       index + 1,
+		Title:       tabTitleLocked(ws, tab),
+		RawTitle:    rawTitle,
+		CustomTitle: rawTitle != "",
+		Active:      tab == ws.WorkspaceTab,
+		Hidden:      len(tab.Hidden),
+		PaneIDs:     paneIDs,
+		Panes:       make([]PaneStatus, 0, len(paneIDs)),
+	}
+	seen := make(map[int]bool, len(visibleIDs))
+	panePos := 0
+	for _, pid := range visibleIDs {
+		seen[pid] = true
 		p := ws.Panes[pid]
 		if p == nil {
 			continue
 		}
-		if p.Agent != nil {
-			as := p.Agent.summary()
-			if as.TurnActive {
-				ts.RunningCount++
-			}
-			ts.PermCount += len(as.Permissions)
-			if as.State == "error" {
-				ts.HasError = true
-			}
+		ps, rc, pc, errFlag := paneStatusLocked(p, pid == tab.ActivePaneID, false)
+		ps.Tag = fmt.Sprintf("%d%s", index+1, paneLetter(panePos))
+		panePos++
+		ts.Panes = append(ts.Panes, ps)
+		ts.RunningCount += rc
+		ts.PermCount += pc
+		if errFlag {
+			ts.HasError = true
 		}
-		if ext := p.ExternalAgentStatus(); ext != nil {
-			switch ext.State {
-			case "running":
-				ts.RunningCount++
-			case "permission":
-				ts.PermCount++
-			case "error":
-				ts.HasError = true
-			}
+	}
+	for _, hp := range tab.Hidden {
+		if hp == nil || seen[hp.PaneID] {
+			continue
+		}
+		p := ws.Panes[hp.PaneID]
+		if p == nil {
+			continue
+		}
+		ps, rc, pc, errFlag := paneStatusLocked(p, false, true)
+		ps.Tag = fmt.Sprintf("%d%s", index+1, paneLetter(panePos))
+		panePos++
+		ts.Panes = append(ts.Panes, ps)
+		ts.RunningCount += rc
+		ts.PermCount += pc
+		if errFlag {
+			ts.HasError = true
 		}
 	}
 	return ts
@@ -97,6 +444,12 @@ func tabTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
 		}
 		return "Agent"
 	case PaneTerminal:
+		if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
+			return displayAgentLabel(det.Agent, det.AgentName)
+		}
+		if ext := p.ExternalAgentStatus(); ext != nil && ext.Agent != "" {
+			return displayAgentLabel(ext.Agent, "")
+		}
 		return "Term"
 	case PaneDiff:
 		return "Diff"
@@ -214,7 +567,7 @@ func (m *WorkspaceManager) CanCloseWorkspaceTab(workspaceID, tabID int) bool {
 	return idx >= 0 && len(ws.tabs) > 1
 }
 
-// PaneBusy reports whether closing paneID would stop a running agent turn or live shell.
+// PaneBusy reports whether closing paneID would stop a running agent turn, pending permission, or active terminal command.
 func (m *WorkspaceManager) PaneBusy(paneID int) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -236,11 +589,23 @@ func paneBusy(p *Pane) bool {
 			return true
 		}
 	}
+	if ext := p.ExternalAgentStatus(); ext != nil {
+		if ext.State == "running" || ext.State == "permission" {
+			return true
+		}
+	}
 	for _, t := range p.Terms {
 		t.VTMu.Lock()
-		running := t.Session != nil && !t.Exited
+		sess := t.Session
+		exited := t.Exited
 		t.VTMu.Unlock()
-		if running {
+		if sess == nil || exited {
+			continue
+		}
+		if sess.IsCommandRunning() {
+			return true
+		}
+		if prog := sess.ProgressState(); (prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal) && !sess.IsShellIdle() {
 			return true
 		}
 	}
@@ -347,6 +712,32 @@ func (m *WorkspaceManager) SwitchWorkspaceTab(workspaceID, tabID int) bool {
 	}
 	m.activeWSID = ws.ID
 	ws.WorkspaceTab = ws.tabs[idx]
+	m.mu.Unlock()
+	m.emitChange()
+	return true
+}
+
+// MoveWorkspaceTab reorders tabID within workspaceID to 0-based newIndex.
+func (m *WorkspaceManager) MoveWorkspaceTab(workspaceID, tabID, newIndex int) bool {
+	m.mu.Lock()
+	ws, oldIdx := m.findWorkspaceTabLocked(workspaceID, tabID)
+	if oldIdx < 0 || len(ws.tabs) < 2 {
+		m.mu.Unlock()
+		return false
+	}
+	if newIndex < 0 {
+		newIndex = 0
+	}
+	if newIndex >= len(ws.tabs) {
+		newIndex = len(ws.tabs) - 1
+	}
+	if newIndex == oldIdx {
+		m.mu.Unlock()
+		return false
+	}
+	tab := ws.tabs[oldIdx]
+	ws.tabs = append(ws.tabs[:oldIdx], ws.tabs[oldIdx+1:]...)
+	ws.tabs = append(ws.tabs[:newIndex], append([]*WorkspaceTab{tab}, ws.tabs[newIndex:]...)...)
 	m.mu.Unlock()
 	m.emitChange()
 	return true

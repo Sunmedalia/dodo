@@ -759,6 +759,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: a.shortcutBadge("tab.next", ""), Action: func() { a.cycleWorkspaceTab(1) }},
 		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: a.shortcutBadge("tab.prev", ""), Action: func() { a.cycleWorkspaceTab(-1) }},
 		{Label: "Switch Tab…", Detail: "Choose a tab in this workspace", Action: a.openWorkspaceTabsModal},
+		{Label: "Jump to Pane (by Tag)…", Detail: "Locate & focus any pane using its alphanumeric tag (e.g. 1a, 1b, 2a)", Action: a.openJumpPaneModal},
 		{Label: "Rename Tab", Detail: "Name the current tab (empty restores auto name)", Action: a.openRenameTabModal},
 		{Label: "Close Tab", Detail: "Close the current tab and all of its panes", Badge: a.shortcutBadge("tab.close", ""), Action: a.closeActiveTab},
 		{Label: "New Workspace", Detail: "Start an isolated workspace in a shared root or Git worktree", Badge: a.shortcutBadge("workspace.new", ""), Action: func() {
@@ -778,14 +779,11 @@ func (a *App) openCommandPalette() {
 			a.addTerminalTab()
 			a.SyncFocusWithActivePane()
 		}},
-		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, ACP agents, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.openConfigPane},
+		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.openConfigPane},
 		{Label: "Settings: Agent Hooks (Harnesses)…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
 		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
 		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
 		{Label: "Notification & Toast History…", Detail: "Review recent status, warning, and error toasts", Action: a.openToastHistoryModal},
-		{Label: "Switch Agent", Detail: "Choose built-in dodo or an external ACP Agent (Claude/Codex/Gemini)", Action: func() {
-			a.openAgentPickerModal()
-		}},
 		{Label: "Configure Model / Provider", Detail: "Select dodo LLM provider & model (saved to config.json)", Action: func() {
 			a.openModelPickerModal()
 		}},
@@ -799,7 +797,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Set Provider API Key", Detail: "Save or clear API key in 0600 .agent-secrets.json", Action: func() {
 			a.openAPIKeyModal()
 		}},
-		{Label: "Resume Saved Session…", Detail: "Continue a previous Native Agent conversation in this workspace", Badge: "/sessions", Action: a.openSessionsModal},
+		{Label: "Resume Saved Session…", Detail: "Continue a previous Native Agent conversation in this workspace", Badge: "/resume", Action: a.openSessionsModal},
 		{Label: "Reload Config", Detail: "Reload config.json & secrets and hot-apply to live sessions", Badge: a.shortcutBadge("app.reloadConfig", ""), Action: func() {
 			a.reloadConfig(true)
 		}},
@@ -830,20 +828,8 @@ func (a *App) openCommandPalette() {
 				}
 				a.Toast("Conversation cleared")
 			}},
-			ModalItem{Label: "Agent: Rewind Last Checkpoint", Detail: "Undo last dodo file edits", Action: func() {
-				a.spawnBG(func(bgCtx context.Context) {
-					msg, err := ag.Rewind(bgCtx)
-					if bgCtx.Err() != nil {
-						return
-					}
-					a.Post(func() {
-						if err != nil {
-							a.Toast(err.Error())
-						} else {
-							a.Toast(msg)
-						}
-					})
-				})
+			ModalItem{Label: "Agent: Rewind Turn / Checkpoint…", Detail: "Select a turn or checkpoint to restore conversation & files", Badge: "Esc Esc · /rewind", Action: func() {
+				a.openRewindModal(ag)
 			}},
 		)
 	}
@@ -1013,25 +999,214 @@ func (a *App) openWorkspaceTabsPicker(anchor *core.Rect) {
 
 func (a *App) openRenameTabModal() {
 	wsID, tabID := a.viewScope()
-	a.openModal(&Modal{
+	a.openRenameTabModalFor(wsID, tabID)
+}
+
+func (a *App) openRenameTabModalFor(wsID, tabID int) {
+	current := ""
+	_, tabs := a.mgr.WorkspaceTabsFor(wsID, tabID)
+	for _, t := range tabs {
+		if t.ID == tabID {
+			if t.CustomTitle {
+				current = t.RawTitle
+			} else {
+				current = t.Title
+			}
+			break
+		}
+	}
+	m := &Modal{
 		Title:       "Rename Tab",
+		Input:       current,
 		Placeholder: "Tab name (empty = auto)…",
-		Hint:        "Enter saves · Esc cancels",
+		Hint:        "Enter saves · ←/→ edit existing · Esc cancels",
 		OnSubmit: func(title string) {
 			a.mgr.RenameWorkspaceTabIn(wsID, tabID, title)
 		},
-	})
+	}
+	m.textInput.SetValueSelected(current)
+	a.openModal(m)
 }
 
 // openRenameWorkspaceModal renames a workspace; an empty name restores the auto name.
 func (a *App) openRenameWorkspaceModal(wsID int) {
-	a.openModal(&Modal{
+	current := ""
+	for _, ws := range a.mgr.Workspaces() {
+		if ws.ID == wsID {
+			current = ws.DisplayTitle()
+			break
+		}
+	}
+	m := &Modal{
 		Title:       "Rename Workspace",
+		Input:       current,
 		Placeholder: "Workspace name (empty = branch / folder name)…",
-		Hint:        "Enter saves · Esc cancels",
+		Hint:        "Enter saves · ←/→ edit existing · Esc cancels",
 		OnSubmit: func(name string) {
 			a.mgr.RenameWorkspace(wsID, name)
 		},
+	}
+	m.textInput.SetValueSelected(current)
+	a.openModal(m)
+}
+
+func (a *App) openTabContextMenu(anchor core.Rect, wsID, tabID int) {
+	anchorCopy := anchor
+	items := []ModalItem{
+		{
+			Label:  "Rename Tab…",
+			Detail: "Edit custom title for this tab",
+			Action: func() { a.openRenameTabModalFor(wsID, tabID) },
+		},
+		{
+			Label:  "New Tab…",
+			Detail: "Open a new tab in this workspace",
+			Action: func() {
+				a.switchWorkspaceByID(wsID)
+				a.openNewTabPickerModal()
+			},
+		},
+	}
+	if a.mgr.CanCloseWorkspaceTab(wsID, tabID) {
+		items = append(items, ModalItem{
+			Label:  "Close Tab",
+			Detail: "Close this tab (prompts only if running)",
+			Action: func() { a.closeWorkspaceTab(wsID, tabID) },
+		})
+	}
+	a.openModal(&Modal{
+		Title:       "Tab Actions",
+		Dropdown:    true,
+		Anchor:      &anchorCopy,
+		Items:       items,
+		mouseSelect: true,
+	})
+}
+
+func (a *App) openWorkspaceContextMenu(anchor core.Rect, wsID int) {
+	anchorCopy := anchor
+	items := []ModalItem{
+		{
+			Label:  "Rename Workspace…",
+			Detail: "Edit custom name for this workspace",
+			Action: func() { a.openRenameWorkspaceModal(wsID) },
+		},
+		{
+			Label:  "New Tab…",
+			Detail: "Open a new tab in this workspace",
+			Action: func() {
+				a.switchWorkspaceByID(wsID)
+				a.openNewTabPickerModal()
+			},
+		},
+		{
+			Label:  "Close Workspace",
+			Detail: "Close this workspace and its tabs",
+			Action: func() { a.closeWorkspace(wsID) },
+		},
+	}
+	a.openModal(&Modal{
+		Title:       "Workspace Actions",
+		Dropdown:    true,
+		Anchor:      &anchorCopy,
+		Items:       items,
+		mouseSelect: true,
+	})
+}
+
+func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hidden bool) {
+	anchorCopy := anchor
+	var items []ModalItem
+	if hidden {
+		items = append(items, ModalItem{
+			Label:  "Restore Pane",
+			Detail: "Bring this hidden pane back into layout",
+			Action: func() {
+				a.switchWorkspaceTab(wsID, tabID)
+				a.restorePane(paneID)
+			},
+		})
+	} else {
+		items = append(items, ModalItem{
+			Label:  "Focus Pane",
+			Detail: "Switch focus to this pane",
+			Action: func() {
+				a.switchWorkspaceTab(wsID, tabID)
+				a.focusPane(paneID)
+				a.SyncFocusWithActivePane()
+			},
+		})
+	}
+	if a.mgr.CanClosePane(paneID) {
+		items = append(items, ModalItem{
+			Label:  "Close Pane",
+			Detail: "Close this pane (prompts only if running)",
+			Action: func() { a.closePane(paneID) },
+		})
+	}
+	a.openModal(&Modal{
+		Title:       "Pane Actions",
+		Dropdown:    true,
+		Anchor:      &anchorCopy,
+		Items:       items,
+		mouseSelect: true,
+	})
+}
+
+func (a *App) openJumpPaneModal() {
+	if a.mgr == nil {
+		return
+	}
+	statuses := a.mgr.WorkspaceStatuses()
+	var items []ModalItem
+	for wsIdx, ws := range statuses {
+		wsSlot := wsIdx + 1
+		for _, tab := range ws.Tabs {
+			for _, ps := range tab.Panes {
+				tag := ps.Tag
+				if tag == "" {
+					tag = fmt.Sprintf("%%%d", ps.ID)
+				}
+				fullTag := fmt.Sprintf("%d:%s", wsSlot, tag)
+				name := ps.Title
+				if ps.AgentName != "" {
+					name = ps.AgentName
+				}
+				state := ps.State
+				if ps.Hidden {
+					state = "hidden"
+				}
+				detail := fmt.Sprintf("%s · %s", ws.Title, tab.Label())
+				if state != "" {
+					detail += " · " + state
+				}
+				wsID, tabID, paneID, hidden := ws.WorkspaceID, tab.ID, ps.ID, ps.Hidden
+				items = append(items, ModalItem{
+					Label:  fmt.Sprintf("[%s] %s", fullTag, name),
+					Detail: detail,
+					Badge:  tag,
+					Action: func() {
+						a.switchWorkspaceTab(wsID, tabID)
+						if hidden {
+							a.restorePane(paneID)
+						} else {
+							a.focusPane(paneID)
+							a.SyncFocusWithActivePane()
+						}
+					},
+				})
+			}
+		}
+	}
+	if len(items) == 0 {
+		a.Toast("No panes available")
+		return
+	}
+	a.openModal(&Modal{
+		Title:       "Jump to Pane",
+		Placeholder: "Type pane tag (e.g. 1a, 2:1b) or name…",
+		Filterable:  true,
+		Items:       items,
 	})
 }
 
@@ -1341,59 +1516,6 @@ func (a *App) openNewWorkspaceModal() {
 				},
 			},
 		},
-	})
-}
-
-func (a *App) openAgentPickerModal() {
-	vs := a.currentView()
-	ws := vs.WS
-	if ws == nil || ws.PrimaryAgent() == nil {
-		return
-	}
-	ag := ws.PrimaryAgent()
-	if p := vs.ActivePane; p != nil && p.Agent != nil {
-		ag = p.Agent
-	}
-	items := []ModalItem{
-		{
-			Label:  config.NativeAgentID,
-			Detail: "Built-in Go Agent (Anthropic / OpenAI / Gemini / DeepSeek / Ollama)",
-			Badge:  "Built-in",
-			Action: func() {
-				if err := ag.SwitchAgent(config.NativeAgentID); err != nil {
-					a.Toast(err.Error())
-				}
-			},
-		},
-	}
-	for _, id := range config.SortedAgentIDs(a.cfg.Agents) {
-		ac := a.cfg.Agents[id]
-		if ac.Disabled {
-			continue
-		}
-		aid := id
-		name := ac.Name
-		if name == "" {
-			name = id
-		}
-		items = append(items, ModalItem{
-			Label:  name,
-			Detail: ac.Command,
-			Badge:  "ACP",
-			Action: func() {
-				if err := ag.SwitchAgent(aid); err != nil {
-					a.Toast(err.Error())
-				}
-			},
-		})
-	}
-	a.openModal(&Modal{
-		Title:       "Switch Agent",
-		Placeholder: "Filter agents…",
-		Hint:        "Enter switches the active agent of this workspace",
-		Filterable:  true,
-		mouseSelect: true,
-		Items:       items,
 	})
 }
 

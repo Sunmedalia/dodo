@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,7 +108,7 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 		"agent_turn_complete", "turn_complete", "complete", "completed", "done":
 		return ExternalHookClassification{State: "completed", DodoEvent: "Stop", RefreshDiff: true, PostInbox: true, InboxKind: "done"}
 
-	case "idle", "ready", "waiting_input":
+	case "idle", "ready", "waiting_input", "sessionstart", "session_start":
 		return ExternalHookClassification{State: "idle"}
 
 	case "userpromptsubmit", "user_prompt_submit", "beforeagent", "before_agent":
@@ -125,7 +126,7 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 		return ExternalHookClassification{State: "running", InjectContext: inject}
 
 	case "beforemodel", "before_model", "aftermodel", "after_model", "postinvocation", "post_invocation",
-		"subagentstart", "subagent_start", "sessionstart", "session_start",
+		"subagentstart", "subagent_start",
 		"start", "running", "thinking", "turn_start", "exec", "working":
 		return ExternalHookClassification{State: "running"}
 
@@ -156,17 +157,25 @@ func canonicalHookPath(p string) string {
 }
 
 type hookTargetCandidate struct {
-	exact    bool
-	dirLen   int
-	isTerm   bool
-	isActive bool
-	ws       *Workspace
-	pane     *Pane
+	sameAgent bool
+	busyTerm  bool
+	exact     bool
+	dirLen    int
+	isTerm    bool
+	isActive  bool
+	ws        *Workspace
+	pane      *Pane
 }
 
 func (c hookTargetCandidate) betterThan(other hookTargetCandidate) bool {
 	if other.ws == nil || other.pane == nil {
 		return c.ws != nil && c.pane != nil
+	}
+	if c.sameAgent != other.sameAgent {
+		return c.sameAgent
+	}
+	if c.busyTerm != other.busyTerm {
+		return c.busyTerm
 	}
 	if c.exact != other.exact {
 		return c.exact
@@ -200,7 +209,31 @@ func matchHookPath(cwd, dir string) (matched bool, exact bool, dirLen int) {
 	return false, false, 0
 }
 
-func (m *WorkspaceManager) resolveHookTargetLocked(target, cwd string) (*Workspace, *Pane) {
+func paneMatchesHookAgent(p *Pane, agentName string) (sameAgent, busyTerm bool) {
+	if p == nil || p.Kind != PaneTerminal {
+		return false, false
+	}
+	low := strings.ToLower(strings.TrimSpace(agentName))
+	if ext := p.ExternalAgentStatus(); ext != nil && low != "" && strings.EqualFold(ext.Agent, low) {
+		sameAgent = true
+	}
+	if det := p.DetectedAgentStatus(); det != nil {
+		if det.CommandActive {
+			busyTerm = true
+		}
+		if low != "" && strings.EqualFold(det.Agent, low) {
+			sameAgent = true
+		}
+	}
+	if !busyTerm {
+		if t := p.ActiveTerminal(); t != nil && t.Session != nil && !t.Exited && t.Session.IsCommandRunning() {
+			busyTerm = true
+		}
+	}
+	return sameAgent, busyTerm
+}
+
+func (m *WorkspaceManager) resolveHookTargetLocked(target, cwd, agentName string) (*Workspace, *Pane) {
 	if strings.TrimSpace(target) != "" {
 		if ws, p, err := m.resolveTargetLocked(target); err == nil && ws != nil && p != nil {
 			return ws, p
@@ -213,13 +246,16 @@ func (m *WorkspaceManager) resolveHookTargetLocked(target, cwd string) (*Workspa
 			isActive := ws.ID == m.activeWSID
 			if ok, exact, dirLen := matchHookPath(cleanCWD, wsRoot); ok {
 				if p := ws.ActivePane(); p != nil {
+					sameAgent, busyTerm := paneMatchesHookAgent(p, agentName)
 					cand := hookTargetCandidate{
-						exact:    exact,
-						dirLen:   dirLen,
-						isTerm:   p.Kind == PaneTerminal,
-						isActive: isActive,
-						ws:       ws,
-						pane:     p,
+						sameAgent: sameAgent,
+						busyTerm:  busyTerm,
+						exact:     exact,
+						dirLen:    dirLen,
+						isTerm:    p.Kind == PaneTerminal,
+						isActive:  isActive,
+						ws:        ws,
+						pane:      p,
 					}
 					if cand.betterThan(best) {
 						best = cand
@@ -243,13 +279,16 @@ func (m *WorkspaceManager) resolveHookTargetLocked(target, cwd string) (*Workspa
 					ok, exact, dirLen = matchHookPath(cleanCWD, wsRoot)
 				}
 				if ok {
+					sameAgent, busyTerm := paneMatchesHookAgent(p, agentName)
 					cand := hookTargetCandidate{
-						exact:    exact,
-						dirLen:   dirLen,
-						isTerm:   true,
-						isActive: isActive,
-						ws:       ws,
-						pane:     p,
+						sameAgent: sameAgent,
+						busyTerm:  busyTerm,
+						exact:     exact,
+						dirLen:    dirLen,
+						isTerm:    true,
+						isActive:  isActive,
+						ws:        ws,
+						pane:      p,
 					}
 					if cand.betterThan(best) {
 						best = cand
@@ -298,7 +337,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	}
 
 	m.mu.Lock()
-	ws, p := m.resolveHookTargetLocked(req.Target, req.CWD)
+	ws, p := m.resolveHookTargetLocked(req.Target, req.CWD, agentName)
 	if ws == nil || p == nil {
 		m.mu.Unlock()
 		return daemon.MuxHookResponse{}, notFoundControl("no matching workspace or pane for hook")
@@ -311,6 +350,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		tabID = p.tab.ID
 	}
 	paneID := p.ID
+	paneTag, paneFullTag := m.paneTagLocked(ws, p.tab, p.ID)
 	review := ws.Review
 	cfg := m.cfg
 
@@ -474,9 +514,19 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		acceptCtx = *req.AcceptContext
 	}
 	if cls.InjectContext && acceptCtx && resp.Decision == "" && m.inbox != nil && agentName != "" && agentName != "external" {
+		aliases := []string{agentName}
+		if paneTag != "" {
+			aliases = append(aliases, paneTag)
+		}
+		if paneFullTag != "" && paneFullTag != paneTag {
+			aliases = append(aliases, paneFullTag)
+		}
+		if paneID > 0 {
+			aliases = append(aliases, fmt.Sprintf("%%%d", paneID))
+		}
 		directUnread := m.inbox.List(inbox.Filter{
 			WorkspaceID: wsID,
-			DirectTo:    agentName,
+			DirectToAny: aliases,
 			UnreadFor:   agentName,
 			Limit:       5,
 		})

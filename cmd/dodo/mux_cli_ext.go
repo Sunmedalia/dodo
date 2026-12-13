@@ -413,6 +413,10 @@ func muxCmdRenameTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if err != nil {
 		return 1, err
 	}
+	if tab == "" && len(posArgs) >= 2 && looksLikeTabSpec(posArgs[0]) {
+		tab = posArgs[0]
+		posArgs = posArgs[1:]
+	}
 	title := strings.Join(posArgs, " ")
 	rd, err := resolveMuxDaemon(g)
 	if err != nil {
@@ -516,6 +520,10 @@ func muxCmdRenamePane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	if err != nil {
 		return 1, err
 	}
+	if g.Target == "" && len(posArgs) >= 2 && looksLikePaneTargetSpec(posArgs[0]) {
+		g.Target = posArgs[0]
+		posArgs = posArgs[1:]
+	}
 	title := strings.Join(posArgs, " ")
 	rd, err := resolveMuxDaemon(g)
 	if err != nil {
@@ -534,6 +542,65 @@ func muxCmdRenamePane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 		return 0, writeJSON(env.Stdout, resp)
 	}
 	return 0, nil
+}
+
+func looksLikeTabSpec(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if low == "active" || low == "next" || low == "prev" {
+		return true
+	}
+	if strings.HasPrefix(s, "@") {
+		if _, err := strconv.Atoi(strings.TrimPrefix(s, "@")); err == nil {
+			return true
+		}
+	}
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		return true
+	}
+	return false
+}
+
+func looksLikePaneTargetSpec(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "%") {
+		if _, err := strconv.Atoi(strings.TrimPrefix(s, "%")); err == nil {
+			return true
+		}
+	}
+	if colon := strings.IndexByte(s, ':'); colon > 0 && colon < len(s)-1 {
+		rest := s[colon+1:]
+		if strings.HasPrefix(rest, "%") || looksLikePaneTagToken(rest) {
+			return true
+		}
+	}
+	return looksLikePaneTagToken(s)
+}
+
+func looksLikePaneTagToken(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) < 2 || len(s) > 4 {
+		return false
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 || i == len(s) {
+		return false
+	}
+	for j := i; j < len(s); j++ {
+		if s[j] < 'a' || s[j] > 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 func muxCmdRespawnPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {

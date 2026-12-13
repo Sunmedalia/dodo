@@ -10,10 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/acp"
 	"dodo/internal/config"
 	"dodo/internal/daemon"
-	"dodo/internal/workspace"
 )
 
 func TestClassifyExternalHookEvent(t *testing.T) {
@@ -158,103 +156,6 @@ func TestMuxHookUpdatesTelemetryStatsPermissionsAndEvents(t *testing.T) {
 		case <-deadline:
 			t.Fatalf("timed out waiting for mux events: seenHook=%v seenPerm=%v", seenHook, seenPerm)
 		}
-	}
-}
-
-func TestACPRunnerLifecycleHooksDenyAskAndPostEdit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell hook test uses /bin/sh")
-	}
-	dir := t.TempDir()
-	sample := filepath.Join(dir, "hello.txt")
-	if err := os.WriteFile(sample, []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(dir, "post_edit.log")
-
-	cfg := config.Default()
-	claudeCfg := cfg.Agents["claude"]
-	claudeCfg.Hooks = []config.AgentHookConfig{
-		{
-			Event:     "PreToolUse",
-			MatchTool: "Read",
-			Command:   "/bin/sh",
-			Args:      []string{"-c", `echo '{"decision":"deny","reason":"read blocked by policy"}'`},
-		},
-		{
-			Event:     "PreToolUse",
-			MatchTool: "Write",
-			Command:   "/bin/sh",
-			Args:      []string{"-c", `echo '{"decision":"ask","reason":"confirm write"}'`},
-		},
-		{
-			Event:     "PostEdit",
-			MatchTool: "Write",
-			Command:   "/bin/sh",
-			Args:      []string{"-c", `cat > ` + marker + `; echo "formatted ok"`},
-		},
-	}
-	cfg.Agents["claude"] = claudeCfg
-
-	ctrl := NewAgentController(dir, cfg, workspace.NewLocalBackend(), nil, nil)
-	if err := ctrl.SwitchAgent("claude"); err != nil {
-		t.Fatal(err)
-	}
-	r := &acpRunner{
-		ctrl:      ctrl,
-		terminals: map[string]*acpTermProc{},
-		pathGuard: acp.PathGuard{Root: dir},
-	}
-
-	// 1. ReadTextFile should be denied by PreToolUse hook.
-	if _, err := r.ReadTextFile(context.Background(), acp.ReadTextFileParams{Path: "hello.txt"}); err == nil || !strings.Contains(err.Error(), "read blocked by policy") {
-		t.Fatalf("expected ReadTextFile denied by hook, got err=%v", err)
-	}
-
-	// 2. WriteTextFile should pause for user permission (decision=ask) and run PostEdit hook after approval.
-	writeDone := make(chan error, 1)
-	go func() {
-		writeDone <- r.WriteTextFile(context.Background(), acp.WriteTextFileParams{
-			Path:    "hello.txt",
-			Content: "updated\n",
-		})
-	}()
-
-	deadline := time.Now().Add(3 * time.Second)
-	var permID string
-	for time.Now().Before(deadline) {
-		snap := ctrl.Snapshot()
-		if len(snap.Permissions) > 0 {
-			permID = snap.Permissions[0].ID
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if permID == "" {
-		t.Fatal("expected WriteTextFile PreToolUse ask hook to enqueue a permission request")
-	}
-	ctrl.ResolvePermission(permID, "allow_once")
-	if err := <-writeDone; err != nil {
-		t.Fatalf("expected WriteTextFile to succeed after approval, got %v", err)
-	}
-	gotContent, err := os.ReadFile(sample)
-	if err != nil || string(gotContent) != "updated\n" {
-		t.Fatalf("expected updated file content, got %q err=%v", string(gotContent), err)
-	}
-	hookPayload, err := os.ReadFile(marker)
-	if err != nil || !strings.Contains(string(hookPayload), `"agentId":"claude"`) {
-		t.Fatalf("expected PostEdit hook to receive agentId payload, got %q err=%v", string(hookPayload), err)
-	}
-	snap := ctrl.Snapshot()
-	foundFeedback := false
-	for _, it := range snap.Items {
-		if it.Kind == ItemSystem && strings.Contains(it.Text, "[PostEdit Hook] formatted ok") {
-			foundFeedback = true
-			break
-		}
-	}
-	if !foundFeedback {
-		t.Fatalf("expected PostEdit hook feedback in transcript, got items=%+v", snap.Items)
 	}
 }
 

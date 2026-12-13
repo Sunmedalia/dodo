@@ -89,6 +89,8 @@ type MuxCursorInfo struct {
 
 type MuxPaneInfo struct {
 	PaneID             int            `json:"paneId"`
+	Tag                string         `json:"tag,omitempty"`     // alphanumeric pane tag within workspace, e.g. "1a", "1b", "2a"
+	FullTag            string         `json:"fullTag,omitempty"` // global workspace-qualified tag, e.g. "1:1a"
 	WorkspaceID        int            `json:"workspaceId"`
 	WorkspaceTitle     string         `json:"workspaceTitle"`
 	TabID              int            `json:"tabId,omitempty"`
@@ -735,7 +737,7 @@ type MuxHookResponse struct {
 
 // MuxInboxRequest operates on Dodo's shared multi-harness inbox.
 type MuxInboxRequest struct {
-	Action        string   `json:"action"` // "list" | "send" | "ack" | "clear" | "path"
+	Action        string   `json:"action"` // "list" | "get" | "send" | "ack" | "unack" | "delete" | "clear" | "path"
 	Target        string   `json:"target,omitempty"`
 	WorkspaceID   int      `json:"workspaceId,omitempty"`
 	AllWorkspaces bool     `json:"allWorkspaces,omitempty"`
@@ -747,6 +749,8 @@ type MuxInboxRequest struct {
 	Title         string   `json:"title,omitempty"`
 	Body          string   `json:"body,omitempty"`
 	FilePath      string   `json:"filePath,omitempty"`
+	ReplyTo       uint64   `json:"replyTo,omitempty"`
+	MessageID     uint64   `json:"messageId,omitempty"`
 	Reader        string   `json:"reader,omitempty"`
 	UnreadOnly    bool     `json:"unreadOnly,omitempty"`
 	SinceID       uint64   `json:"sinceId,omitempty"`
@@ -762,7 +766,7 @@ type MuxInboxResponse struct {
 	Message  *inbox.Message  `json:"message,omitempty"`
 	Messages []inbox.Message `json:"messages,omitempty"`
 	Unread   int             `json:"unread,omitempty"`
-	Affected int             `json:"affected,omitempty"`
+	Affected int             `json:"affected"`
 }
 
 // Control sends a single ModeControl RPC to a running Dodo daemon socket and

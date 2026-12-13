@@ -301,8 +301,13 @@ func (m *WorkspaceManager) muxRenamePane(req daemon.MuxRenameRequest) (daemon.Mu
 		return daemon.MuxOKResponse{}, err
 	}
 	if p.Kind != PaneTerminal {
+		tag, _ := m.paneTagLocked(ws, p.tab, p.ID)
+		idLabel := fmt.Sprintf("%%%d", p.ID)
+		if tag != "" {
+			idLabel = fmt.Sprintf("[%s] %%%d", tag, p.ID)
+		}
 		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, invalidControl("only terminal panes support custom titles")
+		return daemon.MuxOKResponse{}, invalidControl(fmt.Sprintf("pane %s (%s) does not support custom titles; only terminal panes support custom titles", idLabel, p.Kind))
 	}
 	t := p.ActiveTerminal()
 	if t == nil {

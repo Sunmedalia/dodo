@@ -121,6 +121,10 @@ func (a *App) postHumanInboxText(raw string) bool {
 }
 
 func (a *App) postHumanInboxMessage(to, body string) bool {
+	return a.postHumanInboxMessageWithReply(to, body, 0)
+}
+
+func (a *App) postHumanInboxMessageWithReply(to, body string, replyTo uint64) bool {
 	body = strings.TrimSpace(body)
 	if body == "" || a.mgr == nil {
 		if body == "" {
@@ -144,6 +148,7 @@ func (a *App) postHumanInboxMessage(to, body string) bool {
 		WorkspaceID: wsID,
 		Workspace:   wsTitle,
 		PaneID:      paneID,
+		ReplyTo:     replyTo,
 		From:        "human",
 		To:          to,
 		Kind:        "message",
@@ -154,6 +159,6 @@ func (a *App) postHumanInboxMessage(to, body string) bool {
 	if !saved.IsBroadcast() {
 		dest = "@" + saved.To
 	}
-	a.Toast(fmt.Sprintf("Sent inbox #%d to %s", saved.ID, dest))
+	a.Toast(fmt.Sprintf("Sent inbox %s to %s", saved.DisplayID(), dest))
 	return true
 }

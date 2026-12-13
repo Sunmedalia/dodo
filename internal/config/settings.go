@@ -337,6 +337,10 @@ func SaveMouseCapture(path string, enabled bool) error {
 	return saveSettings(path, map[string]any{"mouseCapture": enabled})
 }
 
+func SaveSidebarShowPanes(path string, enabled bool) error {
+	return saveSettings(path, map[string]any{"sidebarShowPanes": enabled})
+}
+
 func SaveDesktopNotifications(path, mode string) error {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {

@@ -99,6 +99,7 @@ type Config struct {
 	Schema                     string                     `json:"$schema,omitempty"`
 	ActivityIcons              string                     `json:"activityIcons"`
 	MouseCapture               bool                       `json:"mouseCapture"`
+	SidebarShowPanes           bool                       `json:"sidebarShowPanes,omitempty"`
 	DesktopNotifications       string                     `json:"desktopNotifications,omitempty"`
 	TrustedFolders             []string                   `json:"trustedFolders,omitempty"`
 	Shell                      string                     `json:"shell"`

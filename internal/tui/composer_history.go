@@ -224,10 +224,11 @@ const (
 )
 
 type composerUndoEntry struct {
-	text   string
-	cursor int
-	kind   composerEditKind
-	at     time.Time
+	text         string
+	cursor       int
+	pastedChunks []pastedTextChunk
+	kind         composerEditKind
+	at           time.Time
 }
 
 func (v *agentPaneView) recordUndo(kind composerEditKind) {
@@ -248,10 +249,11 @@ func (v *agentPaneView) recordUndo(kind composerEditKind) {
 		}
 	}
 	v.undoStack = append(v.undoStack, composerUndoEntry{
-		text:   curText,
-		cursor: v.cursor,
-		kind:   kind,
-		at:     now,
+		text:         curText,
+		cursor:       v.cursor,
+		pastedChunks: clonePastedChunks(v.pastedChunks),
+		kind:         kind,
+		at:           now,
 	})
 	if len(v.undoStack) > maxComposerUndoSteps {
 		v.undoStack = v.undoStack[len(v.undoStack)-maxComposerUndoSteps:]
@@ -264,13 +266,15 @@ func (v *agentPaneView) undo() bool {
 		return false
 	}
 	v.redoStack = append(v.redoStack, composerUndoEntry{
-		text:   string(v.input),
-		cursor: v.cursor,
+		text:         string(v.input),
+		cursor:       v.cursor,
+		pastedChunks: clonePastedChunks(v.pastedChunks),
 	})
 	top := v.undoStack[len(v.undoStack)-1]
 	v.undoStack = v.undoStack[:len(v.undoStack)-1]
 	v.input = []rune(top.text)
 	v.cursor = min(len(v.input), max(0, top.cursor))
+	v.pastedChunks = clonePastedChunks(top.pastedChunks)
 	v.histIdx = -1
 	v.desiredCol = -1
 	return true
@@ -281,13 +285,15 @@ func (v *agentPaneView) redo() bool {
 		return false
 	}
 	v.undoStack = append(v.undoStack, composerUndoEntry{
-		text:   string(v.input),
-		cursor: v.cursor,
+		text:         string(v.input),
+		cursor:       v.cursor,
+		pastedChunks: clonePastedChunks(v.pastedChunks),
 	})
 	top := v.redoStack[len(v.redoStack)-1]
 	v.redoStack = v.redoStack[:len(v.redoStack)-1]
 	v.input = []rune(top.text)
 	v.cursor = min(len(v.input), max(0, top.cursor))
+	v.pastedChunks = clonePastedChunks(top.pastedChunks)
 	v.histIdx = -1
 	v.desiredCol = -1
 	return true
@@ -696,7 +702,7 @@ func (a *App) applyClipboardPasteText(paneID int, text string) {
 	}
 	if !a.tryAttachDraggedPaths(curWS, av, text) {
 		av.recordUndo(editKindOther)
-		av.insertText(normalizePasteNewlines(text))
+		av.insertPastedText(text)
 		av.histIdx = -1
 		av.desiredCol = -1
 		a.refreshAgentAutocomplete(curWS, av)

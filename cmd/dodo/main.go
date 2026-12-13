@@ -60,27 +60,27 @@ func run() (int, error) {
 	}
 
 	cfgFlag := flag.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
-	doctor := flag.Bool("doctor", false, "check toolchain, built-in dodo agent, and ACP Agents")
+	doctor := flag.Bool("doctor", false, "check toolchain and built-in dodo agent")
 	noDaemon := flag.Bool("no-daemon", false, "run directly in foreground without background daemon")
 	noSession := flag.Bool("no-session", false, "skip automatic session restoration on startup")
+	resumeFlag := flag.String("resume", "", "resume a saved Native Agent session on startup (session ID or 'latest')")
 	listDaemons := flag.Bool("list-daemons", false, "list running background project daemons")
 	killDaemon := flag.Bool("kill-daemon", false, "stop the background daemon matching the current or given directory")
 	killAllDaemons := flag.Bool("kill-all-daemons", false, "stop all running background daemons")
 	force := flag.Bool("force", false, "force stop background daemon(s)")
 	showVersion := flag.Bool("version", false, "print version")
 
-	// Built-in dodo agent headless CLI & standard ACP v1 stdio server flags.
+	// Built-in dodo agent headless CLI flags.
 	agentRun := flag.String("agent-run", "", "run the built-in dodo agent headlessly on a single prompt ("+agentRunExitCodeHelp+")")
 	agentMode := flag.String("agent-mode", "", "override dodo mode for --agent-run (auto|plan|ask|review)")
 	agentProvider := flag.String("agent-provider", "", "override dodo LLM provider ID for --agent-run")
 	agentModel := flag.String("agent-model", "", "override dodo model ID for --agent-run")
-	agentAutoApprove := flag.Bool("agent-auto-approve", false, "auto-approve tool permissions in --agent-run or --acp-serve mode")
+	agentAutoApprove := flag.Bool("agent-auto-approve", false, "auto-approve tool permissions in --agent-run mode")
 	agentTrustWorkspaceMCP := flag.Bool("agent-trust-workspace-mcp", false, "trust and launch workspace .dodo/mcp.json / .mcp.json servers during --agent-run")
 	agentJSON := flag.Bool("agent-json", false, "emit NDJSON harness events to stdout during --agent-run")
 	agentMaxSteps := flag.Int("agent-max-steps", -1, "optional per-turn model/tool step cap for --agent-run (-1 = use config, 0 = unlimited)")
 	agentMaxCost := flag.Float64("agent-max-cost", -1, "optional estimated USD budget for --agent-run (-1 = use config, 0 = unlimited)")
 	agentTimeout := flag.Duration("agent-timeout", 0, "optional wall-clock timeout for --agent-run, e.g. 30m (0 = none)")
-	acpServe := flag.Bool("acp-serve", false, "expose the built-in dodo agent as a standard ACP v1 stdio server")
 
 	// Internal daemon launcher flags.
 	daemonServe := flag.Bool("daemon-serve", false, "")
@@ -135,7 +135,7 @@ func run() (int, error) {
 	}
 
 	if *daemonServe {
-		if err := runDaemonServer(cfgPath, *daemonHeadless, *noSession, *daemonID, *daemonSock, *daemonMeta, *daemonReadyFD, flag.Arg(0)); err != nil {
+		if err := runDaemonServer(cfgPath, *daemonHeadless, *noSession, strings.TrimSpace(*resumeFlag), *daemonID, *daemonSock, *daemonMeta, *daemonReadyFD, flag.Arg(0)); err != nil {
 			return 1, err
 		}
 		return 0, nil
@@ -152,10 +152,10 @@ func run() (int, error) {
 	}
 
 	posArg := flag.Arg(0)
-	if !*doctor && !*acpServe && strings.TrimSpace(*agentRun) == "" && !*noDaemon && daemon.Supported() {
+	if !*doctor && strings.TrimSpace(*agentRun) == "" && !*noDaemon && daemon.Supported() {
 		// Do not block attaching to an already-running daemon on a transient config edit error;
 		// the daemon validates and displays reload banners cleanly on its own.
-		return runWithDaemon(cfgPath, posArg, *noSession)
+		return runWithDaemon(cfgPath, posArg, *noSession, strings.TrimSpace(*resumeFlag))
 	}
 
 	wsRoot, _ := resolveRootArg(posArg)
@@ -195,9 +195,6 @@ func run() (int, error) {
 		}))
 		return 0, nil
 	}
-	if *acpServe {
-		return 0, runACPServerCLI(cfg, *agentAutoApprove)
-	}
 	if strings.TrimSpace(*agentRun) != "" {
 		return runNativeAgentCLI(cfg, agentCLIOptions{
 			Prompt:            *agentRun,
@@ -214,9 +211,9 @@ func run() (int, error) {
 		})
 	}
 	if *noDaemon || !daemon.Supported() {
-		return 0, runStandalone(cfg, posArg)
+		return 0, runStandalone(cfg, posArg, strings.TrimSpace(*resumeFlag))
 	}
-	return runWithDaemon(cfgPath, posArg, *noSession)
+	return runWithDaemon(cfgPath, posArg, *noSession, strings.TrimSpace(*resumeFlag))
 }
 
 func resolveRootArg(arg string) (string, error) {
@@ -234,7 +231,7 @@ func resolveRootArg(arg string) (string, error) {
 	return abs, nil
 }
 
-func runStandalone(cfg config.Config, target string) error {
+func runStandalone(cfg config.Config, target, resumeID string) error {
 	root, err := resolveRootArg(target)
 	if err != nil {
 		return err
@@ -296,18 +293,43 @@ func runStandalone(cfg config.Config, target string) error {
 	})
 	defer mgr.Close()
 
+	startupToast := applyStartupResume(mgr, resumeID)
 	app := tui.New(tui.AppOptions{
-		Manager:  mgr,
-		Config:   cfg,
-		Screen:   screen,
-		ColorTTY: colorTTY,
-		Version:  version,
+		Manager:      mgr,
+		Config:       cfg,
+		Screen:       screen,
+		ColorTTY:     colorTTY,
+		Version:      version,
+		StartupToast: startupToast,
 	})
 	appPtr.Store(app)
 	return app.Run(context.Background())
 }
 
-func runWithDaemon(cfgPath, targetArg string, noSession bool) (int, error) {
+func applyStartupResume(mgr *core.WorkspaceManager, resumeID string) string {
+	resumeID = strings.TrimSpace(resumeID)
+	if mgr == nil || resumeID == "" {
+		return ""
+	}
+	ws := mgr.ActiveWorkspace()
+	if ws == nil || ws.PrimaryAgent() == nil {
+		return ""
+	}
+	ag := ws.PrimaryAgent()
+	if strings.EqualFold(resumeID, "latest") {
+		sid, err := ag.ResumeLatestSession()
+		if err != nil {
+			return "Resume failed: " + err.Error()
+		}
+		return "Resumed session " + sid
+	}
+	if err := ag.ResumeSession(resumeID); err != nil {
+		return "Resume failed: " + err.Error()
+	}
+	return "Resumed session " + resumeID
+}
+
+func runWithDaemon(cfgPath, targetArg string, noSession bool, resumeID string) (int, error) {
 	devTty, err := tcell.NewDevTty()
 	if err != nil {
 		return 1, err
@@ -362,6 +384,9 @@ func runWithDaemon(cfgPath, targetArg string, noSession bool) (int, error) {
 			if noSession {
 				spawnArgs = append(spawnArgs, "--no-session")
 			}
+			if resumeID != "" {
+				spawnArgs = append(spawnArgs, "--resume", resumeID)
+			}
 			spawnArgs = append(spawnArgs, targetDir)
 			return daemon.SpawnAndWait(exe, spawnArgs, 8*time.Second)
 		})
@@ -395,7 +420,7 @@ func runWithDaemon(cfgPath, targetArg string, noSession bool) (int, error) {
 	return notice.ExitCode, nil
 }
 
-func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, metaPath string, readyFD int, targetArg string) error {
+func runDaemonServer(cfgPath string, headless, noSession bool, resumeID, id, sockPath, metaPath string, readyFD int, targetArg string) error {
 	daemon.IgnoreSIGHUP()
 	if id == "" || sockPath == "" || metaPath == "" {
 		err := errors.New("missing internal daemon arguments")
@@ -478,6 +503,14 @@ func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, met
 			} else {
 				startupToast = "Corrupt session snapshot skipped: " + loadErr.Error()
 			}
+		}
+	}
+
+	if msg := applyStartupResume(mgr, resumeID); msg != "" {
+		if startupToast != "" {
+			startupToast += " · " + msg
+		} else {
+			startupToast = msg
 		}
 	}
 

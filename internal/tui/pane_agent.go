@@ -14,7 +14,10 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-const permGraceWindow = 400 * time.Millisecond
+const (
+	permGraceWindow = 400 * time.Millisecond
+	doubleEscWindow = 500 * time.Millisecond
+)
 
 type slashCmd struct {
 	name string
@@ -26,17 +29,17 @@ var builtinSlashCmds = []slashCmd{
 	{"/bypass", "Switch to Bypass mode (skip confirmation prompts in workspace)"},
 	{"/effort", "Set reasoning effort (off / low / medium / high / max)"},
 	{"/thinking", "Set thinking display (stream_collapse / expanded / collapsed / hidden)"},
-	{"/settings", "Open Settings pane (general, model, safety, agents, hooks, MCP, skills & theme)"},
+	{"/settings", "Open Settings pane (general, model, safety, hooks, MCP, skills & theme)"},
 	{"/config", "Alias for /settings"},
 	{"/hooks", "Open Settings → Agent Hooks (external harnesses & lifecycle hooks)"},
 	{"/inbox", "Open shared Agent Inbox (or /inbox [@agent] <msg> to send)"},
-	{"/agent", "Switch agent (dodo / Claude Code / Codex / Gemini)"},
 	{"/model", "Select LLM provider & model"},
 	{"/apikey", "Configure LLM provider API key (0600 secrets)"},
-	{"/sessions", "Browse and resume saved Native Agent sessions"},
+	{"/resume", "Browse and resume saved Native Agent sessions (/resume [id|latest])"},
+	{"/sessions", "Alias for /resume — browse saved Native Agent sessions"},
 	{"/worktree", "Create an isolated Git Worktree workspace"},
 	{"/theme", "Switch color theme (dodo / dodo-paper / community)"},
-	{"/rewind", "Roll back last (or specified) dodo checkpoint"},
+	{"/rewind", "Rewind to a turn or checkpoint (or press Esc twice)"},
 	{"/compact", "Compact conversation context (/compact [focus])"},
 	{"/clear", "Clear conversation and start fresh session"},
 	{"/help", "Show unified keyboard shortcuts"},
@@ -57,6 +60,9 @@ type agentPaneView struct {
 	expanded           map[string]bool
 	lastTotal          int
 	lastViewportH      int
+	lastStart          int
+	transcriptRect     core.Rect
+	transcriptLines    []string
 	blockRows          map[string]int
 	anchorBlockID      string
 	anchorScreenY      int
@@ -65,6 +71,10 @@ type agentPaneView struct {
 	cursor             int
 	composerWidth      int
 	desiredCol         int // sticky display column across consecutive visual-line Up/Down (-1 = unset)
+	inputScroll        int // top visible visual line of composer input
+	inputScrollManual  bool
+	composerRect       core.Rect
+	inputAreaRect      core.Rect
 	history            []string
 	histIdx            int
 	histDraft          string
@@ -72,7 +82,18 @@ type agentPaneView struct {
 	undoStack          []composerUndoEntry
 	redoStack          []composerUndoEntry
 	attachments        []composerAttachment
-	scrollLines        int // lines scrolled up from bottom (0 = pinned to bottom)
+	scrollLines        int       // lines scrolled up from bottom (0 = pinned to bottom)
+	lastEscAt          time.Time // double-Esc detector for interactive rewind picker
+
+	// Collapsible long pasted text tokens `[Pasted text #N +M lines]` & upward preview popover
+	pastedChunks            []pastedTextChunk
+	nextPasteID             int
+	pastePreviewID          int
+	pastePreviewHoverID     int
+	pastePreviewDismissedID int
+	pastePreviewScroll      int
+	pastePreviewRect        core.Rect
+	pasteTokenHitboxes      []pasteTokenHit
 
 	// Inline reverse history search state (Ctrl+R)
 	histSearchActive      bool
@@ -195,6 +216,7 @@ func (v *agentPaneView) insertText(s string) {
 	out = append(out, v.input[v.cursor:]...)
 	v.input = out
 	v.cursor += len(ins)
+	v.inputScrollManual = false
 }
 
 func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -308,6 +330,9 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	y := inner.Y
 	if transcriptH > 0 {
 		a.drawAgentTranscript(core.Rect{X: inner.X, Y: y, W: inner.W, H: transcriptH}, snap, v, p.Agent)
+	} else {
+		v.transcriptRect = core.Rect{}
+		v.transcriptLines = v.transcriptLines[:0]
 	}
 	y += transcriptH
 	if planH > 0 {
@@ -324,14 +349,21 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	compRect := core.Rect{X: inner.X, Y: y, W: inner.W, H: composerH}
 	a.drawAgentComposerPrepared(compRect, p.ID, p.Agent, snap, v, focused && a.focus == FocusAgentInput, extra, footerH, mentionList, inputLines, curLineIdx, curCol, meters)
 
-	// 5. Optional History Search (Ctrl+R) or Slash/@File Autocomplete Popup hovering above Composer
+	// 5. Optional History Search (Ctrl+R), Slash/@File Autocomplete, or Collapsed Paste Preview hovering above Composer
 	if focused && a.focus == FocusAgentInput && v.histSearchActive {
+		v.pastePreviewRect = core.Rect{}
 		a.drawAgentHistorySearch(compRect, ws, v)
 	} else if focused && a.focus == FocusAgentInput && v.acMode != "" && len(v.acItems) > 0 {
+		v.pastePreviewRect = core.Rect{}
 		a.drawAgentAutocomplete(compRect, v)
 	} else {
 		v.acRect = core.Rect{}
 		v.histSearchRect = core.Rect{}
+		if ch := v.activePastePreview(focused && a.focus == FocusAgentInput); ch != nil {
+			a.drawAgentPastePreview(compRect, v, ch)
+		} else {
+			v.pastePreviewRect = core.Rect{}
+		}
 	}
 }
 
@@ -488,6 +520,8 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 	if footerH < 1 {
 		footerH = 1
 	}
+	v.composerRect = r
+	v.pasteTokenHitboxes = v.pasteTokenHitboxes[:0]
 	v.modeRect = core.Rect{}
 	v.effortRect = core.Rect{}
 	v.modelRect = core.Rect{}
@@ -548,7 +582,8 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 		r.H--
 	}
 	inputAreaH := max(1, r.H-1-footerH)
-	a.fill(core.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: inputAreaH}, a.styles.Surface)
+	v.inputAreaRect = core.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: inputAreaH}
+	a.fill(v.inputAreaRect, a.styles.Surface)
 	inputW := max(1, r.W-4)
 	v.composerWidth = inputW
 	promptGlyph := "› "
@@ -558,9 +593,11 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 	a.put(r.X+1, r.Y+1, 2, promptGlyph, a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
 
 	if len(v.input) == 0 {
+		v.inputScroll = 0
+		v.inputScrollManual = false
 		ph := "Ask dodo anything" + a.ellipsis() + "   @ file   / commands"
 		if snap.IsNative && snap.TurnActive {
-			ph = "Enter to steer   Ctrl+G to queue   Ctrl+C to stop"
+			ph = "Enter to steer   Ctrl+G to queue   Ctrl+C / Esc to stop"
 		}
 		if len(snap.Permissions) > 0 {
 			if snap.Permissions[0].CanAlways() {
@@ -574,20 +611,33 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 			a.screen.ShowCursor(r.X+3, r.Y+1)
 		}
 	} else {
-		startRow := max(0, len(wrapped)-inputAreaH)
-		if curLineIdx < startRow {
-			startRow = curLineIdx
-		} else if curLineIdx >= startRow+inputAreaH {
-			startRow = curLineIdx - inputAreaH + 1
+		maxScroll := max(0, len(wrapped)-inputAreaH)
+		if !v.inputScrollManual {
+			if curLineIdx < v.inputScroll {
+				v.inputScroll = curLineIdx
+			} else if curLineIdx >= v.inputScroll+inputAreaH {
+				v.inputScroll = curLineIdx - inputAreaH + 1
+			}
 		}
+		v.inputScroll = max(0, min(maxScroll, v.inputScroll))
+		startRow := v.inputScroll
 		for i := 0; i < min(inputAreaH, len(wrapped)-startRow); i++ {
-			a.put(r.X+3, r.Y+1+i, inputW, wrapped[startRow+i], a.styles.Surface)
+			a.drawComposerLineWithPasteTokens(r.X+3, r.Y+1+i, inputW, wrapped[startRow+i], v)
 		}
-		if focused && a.screen != nil && a.modal == nil {
-			curRow := max(0, min(inputAreaH-1, curLineIdx-startRow))
+		if len(wrapped) > inputAreaH {
+			a.drawInteractiveScrollbar(r.X+r.W-1, r.Y+1, inputAreaH, len(wrapped), startRow, inputAreaH, func(topOffset int) {
+				v.inputScroll = max(0, min(maxScroll, topOffset))
+				v.inputScrollManual = true
+			})
+		}
+		if focused && a.screen != nil && a.modal == nil && curLineIdx >= startRow && curLineIdx < startRow+inputAreaH {
+			curRow := curLineIdx - startRow
 			a.screen.ShowCursor(r.X+3+min(inputW, curCol), r.Y+1+curRow)
 		}
 	}
+	a.registerClick(core.Rect{X: r.X, Y: r.Y + 1, W: max(1, r.W-1), H: inputAreaH}, func() {
+		a.focus = FocusAgentInput
+	})
 
 	// Interactive footer: single line by default (Mode · Effort · CTX · CACHE · Tokens · Cost · Model).
 	// Only splits into 2 lines (footerH >= 2) when horizontal space is too narrow to fit full bars inline.
@@ -1055,10 +1105,31 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		}
 	}
 
+	// Any non-Escape key cancels the double-Esc window.
+	if name != "escape" {
+		v.lastEscAt = time.Time{}
+	}
+
 	// Scroll mode inside Agent transcript
 	if a.focus == FocusAgentLog {
 		switch name {
-		case "escape", "i", "enter":
+		case "escape":
+			if snap.TurnActive {
+				v.lastEscAt = time.Time{}
+				p.Agent.Cancel()
+				a.Toast("Cancelled agent turn")
+				return
+			}
+			now := time.Now()
+			if !v.lastEscAt.IsZero() && now.Sub(v.lastEscAt) <= doubleEscWindow {
+				v.lastEscAt = time.Time{}
+				a.focus = FocusAgentInput
+				a.openRewindModal(p.Agent)
+				return
+			}
+			v.lastEscAt = now
+			a.focus = FocusAgentInput
+		case "i", "enter":
 			a.focus = FocusAgentInput
 		case "j", "down":
 			v.scrollBy(-1)
@@ -1119,6 +1190,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	if v.histSearchActive {
 		switch name {
 		case "escape":
+			v.lastEscAt = time.Time{}
 			a.cancelHistorySearch(v)
 			return
 		case "enter", "tab":
@@ -1149,6 +1221,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	if v.acMode != "" && len(v.acItems) > 0 {
 		switch name {
 		case "escape":
+			v.lastEscAt = time.Time{}
 			v.acMode = ""
 			v.acItems = nil
 			return
@@ -1166,6 +1239,13 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			a.acceptAgentAutocomplete(v)
 			return
 		}
+	}
+
+	// Dismiss collapsed paste preview popover on Escape without deleting the pasted content.
+	if name == "escape" && (v.pastePreviewID != 0 || v.pastePreviewHoverID != 0) {
+		v.lastEscAt = time.Time{}
+		v.dismissPastePreview()
+		return
 	}
 
 	// Inline permission single-key approval when composer is empty (with 400ms anti-mispress guard).
@@ -1196,6 +1276,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			return
 		}
 		if name == "escape" {
+			v.lastEscAt = time.Time{}
 			if inGrace {
 				a.Toast("Permission just appeared — press Esc again to cancel")
 				return
@@ -1207,32 +1288,56 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 
 	switch name {
 	case "escape":
-		a.focus = FocusAgentLog
+		if snap.TurnActive {
+			v.lastEscAt = time.Time{}
+			p.Agent.Cancel()
+			a.Toast("Cancelled agent turn")
+		} else {
+			now := time.Now()
+			if !v.lastEscAt.IsZero() && now.Sub(v.lastEscAt) <= doubleEscWindow {
+				v.lastEscAt = time.Time{}
+				a.openRewindModal(p.Agent)
+				return
+			}
+			v.lastEscAt = now
+			a.focus = FocusAgentLog
+		}
 	case "ctrl+o":
 		if !p.Agent.ToggleLatestThinking() {
 			a.Toast("No thinking or tool blocks to toggle")
 		}
 	case "ctrl+r":
+		v.inputScrollManual = false
 		a.startHistorySearch(ws, v)
 	case "ctrl+z", "ctrl+_":
+		v.inputScrollManual = false
 		if v.undo() {
 			a.refreshAgentAutocomplete(ws, v)
 		}
 	case "ctrl+y", "ctrl+shift+z":
+		v.inputScrollManual = false
 		if v.redo() {
 			a.refreshAgentAutocomplete(ws, v)
 		}
 	case "ctrl+v":
+		v.inputScrollManual = false
 		a.pasteClipboardToComposer(ws, p, v)
 	case "ctrl+c":
 		if snap.TurnActive {
 			p.Agent.Cancel()
 			a.Toast("Cancelled agent turn")
-		} else if len(v.input) > 0 || len(v.attachments) > 0 {
+		} else if len(v.input) > 0 || len(v.attachments) > 0 || len(v.pastedChunks) > 0 {
 			v.recordUndo(editKindOther)
 			v.input = nil
 			v.cursor = 0
 			v.clearAttachments()
+			v.pastedChunks = nil
+			v.nextPasteID = 0
+			v.pastePreviewID = 0
+			v.pastePreviewHoverID = 0
+			v.pastePreviewDismissedID = 0
+			v.pastePreviewRect = core.Rect{}
+			v.pastePreviewScroll = 0
 			v.histIdx = -1
 			v.histDraftSaved = false
 			v.desiredCol = -1
@@ -1260,6 +1365,13 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	case "enter":
 		a.submitAgentInput(ws, p, v, false)
 	case "backspace":
+		v.inputScrollManual = false
+		if v.deletePastedTokenBackward() {
+			v.histIdx = -1
+			v.desiredCol = -1
+			a.refreshAgentAutocomplete(ws, v)
+			return
+		}
 		if v.cursor > 0 {
 			v.recordUndo(editKindDeleteChar)
 			prev := prevGraphemeBoundary(v.input, v.cursor)
@@ -1270,6 +1382,13 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			a.refreshAgentAutocomplete(ws, v)
 		}
 	case "delete", "ctrl+d":
+		v.inputScrollManual = false
+		if v.deletePastedTokenForward() {
+			v.histIdx = -1
+			v.desiredCol = -1
+			a.refreshAgentAutocomplete(ws, v)
+			return
+		}
 		if v.cursor < len(v.input) {
 			v.recordUndo(editKindDeleteChar)
 			next := nextGraphemeBoundary(v.input, v.cursor)
@@ -1291,12 +1410,14 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			}
 		}
 	case "left":
+		v.inputScrollManual = false
 		if v.cursor > 0 {
 			v.cursor = prevGraphemeBoundary(v.input, v.cursor)
 			v.desiredCol = -1
 			a.refreshAgentAutocomplete(ws, v)
 		}
 	case "right":
+		v.inputScrollManual = false
 		if v.cursor < len(v.input) {
 			v.cursor = nextGraphemeBoundary(v.input, v.cursor)
 			v.desiredCol = -1
@@ -1315,6 +1436,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			a.refreshAgentAutocomplete(ws, v)
 		}
 	case "home", "ctrl+a":
+		v.inputScrollManual = false
 		lineStart := composerLineStart(v.input, v.cursor)
 		if v.cursor == lineStart {
 			v.cursor = 0
@@ -1324,6 +1446,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		v.desiredCol = -1
 		a.refreshAgentAutocomplete(ws, v)
 	case "end", "ctrl+e":
+		v.inputScrollManual = false
 		lineEnd := composerLineEnd(v.input, v.cursor)
 		if v.cursor == lineEnd {
 			v.cursor = len(v.input)
@@ -1348,6 +1471,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			a.refreshAgentAutocomplete(ws, v)
 		}
 	case "up":
+		v.inputScrollManual = false
 		if moveComposerCursorLine(v, -1) {
 			a.refreshAgentAutocomplete(ws, v)
 			return
@@ -1366,6 +1490,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			a.refreshAgentAutocomplete(ws, v)
 		}
 	case "down":
+		v.inputScrollManual = false
 		if moveComposerCursorLine(v, 1) {
 			a.refreshAgentAutocomplete(ws, v)
 			return
@@ -1563,21 +1688,22 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 	if raw == "" && len(v.attachments) == 0 {
 		return
 	}
+	expandedRaw := strings.TrimSpace(v.expandPastedTokens(raw))
 	accepted := true
 	defer func() {
 		if !accepted {
 			return
 		}
-		if raw != "" {
-			if len(v.history) == 0 || v.history[len(v.history)-1] != raw {
-				v.history = append(v.history, raw)
+		if expandedRaw != "" {
+			if len(v.history) == 0 || v.history[len(v.history)-1] != expandedRaw {
+				v.history = append(v.history, expandedRaw)
 			}
 			if a.compHistory != nil {
 				wsRoot := ""
 				if ws != nil {
 					wsRoot = ws.Root
 				}
-				a.compHistory.append(wsRoot, raw, a.loopRunning.Load())
+				a.compHistory.append(wsRoot, expandedRaw, a.loopRunning.Load())
 			}
 		}
 		v.histIdx = -1
@@ -1588,6 +1714,13 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 		v.redoStack = nil
 		v.input = nil
 		v.cursor = 0
+		v.pastedChunks = nil
+		v.nextPasteID = 0
+		v.pastePreviewID = 0
+		v.pastePreviewHoverID = 0
+		v.pastePreviewDismissedID = 0
+		v.pastePreviewRect = core.Rect{}
+		v.pastePreviewScroll = 0
 		v.acMode = ""
 		v.acItems = nil
 		v.acMatches = nil
@@ -1654,20 +1787,12 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			}
 			return
 		case "/sessions", "/resume":
-			if arg != "" {
+			if strings.EqualFold(strings.TrimSpace(arg), "latest") {
+				a.resumeLatestSessionAsync(p.Agent)
+			} else if arg != "" {
 				a.resumeSessionAsync(p.Agent, arg)
 			} else {
 				a.openSessionsModal()
-			}
-			return
-		case "/agent":
-			if arg != "" {
-				if err := p.Agent.SwitchAgent(arg); err != nil {
-					accepted = false
-					a.Toast(err.Error())
-				}
-			} else {
-				a.openAgentPickerModal()
 			}
 			return
 		case "/model":
@@ -1683,8 +1808,12 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			a.openNewWorkspaceModal()
 			return
 		case "/rewind":
-			targetID := arg
+			targetID := strings.TrimSpace(arg)
 			ag := p.Agent
+			if targetID == "" {
+				a.openRewindModal(ag)
+				return
+			}
 			a.spawnBG(func(bgCtx context.Context) {
 				msg, err := ag.RewindTo(bgCtx, targetID)
 				if bgCtx.Err() != nil {
@@ -1722,10 +1851,10 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 		}
 	}
 
-	refs := mentions(raw)
+	refs := mentions(expandedRaw)
 	savedAttachments := append([]composerAttachment(nil), v.attachments...)
 	images, extraFiles := v.takeCoreImageAttachments()
-	sendText := raw
+	sendText := expandedRaw
 	if len(extraFiles) > 0 {
 		var suffix strings.Builder
 		for _, fp := range extraFiles {

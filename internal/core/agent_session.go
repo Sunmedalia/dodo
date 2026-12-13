@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -209,35 +210,11 @@ func NewAgentController(root string, cfg config.Config, backend workspace.Backen
 		allowedRules:    map[string]bool{},
 		providerFactory: llm.NewProvider,
 	}
-	if id := strings.TrimSpace(cfg.DefaultAgent); id != "" && !config.SelectsNativeAgent(cfg.Agents, id) {
-		if ag, ok := cfg.Agents[id]; ok && !ag.Disabled {
-			ac.agentID = id
-			ac.agentName = ag.Name
-			if ac.agentName == "" {
-				ac.agentName = id
-			}
-			ac.isNative = false
-		}
-	} else if !cfg.NativeAgent.IsEnabled() {
-		for _, id := range config.SortedAgentIDs(cfg.Agents) {
-			if ag := cfg.Agents[id]; !ag.Disabled {
-				ac.agentID = id
-				ac.agentName = ag.Name
-				if ac.agentName == "" {
-					ac.agentName = id
-				}
-				ac.isNative = false
-				break
-			}
-		}
-	}
-	if ac.isNative {
-		pid, _, mod := config.ResolveActiveNativeProvider(cfg.NativeAgent, cfg.AgentSecrets)
-		ac.providerID = pid
-		ac.model = mod
-		if ac.mode == "" {
-			ac.mode = "auto"
-		}
+	pid, _, mod := config.ResolveActiveNativeProvider(cfg.NativeAgent, cfg.AgentSecrets)
+	ac.providerID = pid
+	ac.model = mod
+	if ac.mode == "" {
+		ac.mode = "auto"
 	}
 	return ac
 }
@@ -704,15 +681,8 @@ func (a *AgentController) SessionID() string {
 }
 
 func (a *AgentController) sessionIDLocked() string {
-	switch r := a.runner.(type) {
-	case *nativeRunner:
-		if r != nil && r.sess != nil {
-			return r.sess.SessionID()
-		}
-	case *acpRunner:
-		if r != nil {
-			return r.sessionID
-		}
+	if r, ok := a.runner.(*nativeRunner); ok && r != nil && r.sess != nil {
+		return r.sess.SessionID()
 	}
 	return ""
 }
@@ -801,7 +771,8 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 	}
 }
 
-// SwitchAgent changes the active agent for this workspace ("dodo" or an ACP agent ID).
+// SwitchAgent resets the active built-in dodo native agent session.
+// External ACP agents are disabled.
 func (a *AgentController) SwitchAgent(agentID string) error {
 	agentID = strings.TrimSpace(agentID)
 	a.mu.Lock()
@@ -814,10 +785,8 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 		return fmt.Errorf("wait for the current turn before switching agents")
 	}
 	if agentID != "" && !config.SelectsNativeAgent(a.cfg.Agents, agentID) {
-		if ag, ok := a.cfg.Agents[agentID]; !ok || ag.Disabled {
-			a.mu.Unlock()
-			return fmt.Errorf("unavailable agent %q", agentID)
-		}
+		a.mu.Unlock()
+		return fmt.Errorf("external ACP agents are disabled; built-in dodo agent is active")
 	}
 	a.resetUsageLocked()
 	old := a.runner
@@ -831,40 +800,20 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	a.lastError = ""
 	a.cancelAllPermissionsLocked()
 
-	if agentID == "" || config.SelectsNativeAgent(a.cfg.Agents, agentID) {
-		if !a.isNative {
-			a.mode = a.cfg.NativeAgent.EffectiveMode()
-		}
-		a.agentID = config.NativeAgentID
-		a.agentName = config.NativeAgentID
-		a.isNative = true
-		pid, _, mod := config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
-		a.providerID = pid
-		a.model = mod
-		if a.mode == "" {
-			a.mode = "auto"
-		}
-		a.state = "ready"
-		a.appendSystemLocked("Switched to dodo (" + a.modelLabelLocked() + ")")
-		a.mu.Unlock()
-		if old != nil {
-			old.Close()
-		}
-		a.emitNotify()
-		return nil
+	a.agentID = config.NativeAgentID
+	a.agentName = config.NativeAgentID
+	a.isNative = true
+	pid, _, mod := config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
+	a.providerID = pid
+	a.model = mod
+	if a.mode == "" {
+		a.mode = a.cfg.NativeAgent.EffectiveMode()
 	}
-
-	ag := a.cfg.Agents[agentID]
-	a.agentID = agentID
-	a.agentName = ag.Name
-	if a.agentName == "" {
-		a.agentName = agentID
+	if a.mode == "" {
+		a.mode = "auto"
 	}
-	a.isNative = false
-	a.providerID = ""
-	a.model = ""
 	a.state = "ready"
-	a.appendSystemLocked("Switched to external ACP Agent: " + a.agentName)
+	a.appendSystemLocked("Switched to dodo (" + a.modelLabelLocked() + ")")
 	a.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -1110,7 +1059,6 @@ func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string
 	a.turnActive = true
 	a.state = "thinking"
 	a.lastError = ""
-	isNative := a.isNative
 	runner := a.runner
 	a.mu.Unlock()
 	a.emitNotify()
@@ -1120,48 +1068,25 @@ func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string
 		defer cancel()
 		var err error
 		if runner == nil {
-			if isNative {
-				var init nativeRunnerInit
-				init, err = a.initNativeRunner()
-				if err != nil {
-					a.finishTurnError(err)
-					return
-				}
-				if !a.installNativeRunner(ctx, init, nil) {
-					a.mu.Lock()
-					a.turnActive = false
-					a.cancel = nil
-					if ctx.Err() != nil {
-						a.state = "cancelled"
-					}
-					a.mu.Unlock()
-					a.emitNotify()
-					return
-				}
-				runner = init.runner
-				a.emitNotify()
-			} else {
-				runner, err = a.initACPRunner()
-				if err != nil {
-					a.finishTurnError(err)
-					return
-				}
-				a.mu.Lock()
-				if a.closed || ctx.Err() != nil {
-					a.turnActive = false
-					a.cancel = nil
-					if ctx.Err() != nil {
-						a.state = "cancelled"
-					}
-					a.mu.Unlock()
-					runner.Close()
-					a.emitNotify()
-					return
-				}
-				a.runner = runner
-				a.sessionSeq++
-				a.mu.Unlock()
+			var init nativeRunnerInit
+			init, err = a.initNativeRunner()
+			if err != nil {
+				a.finishTurnError(err)
+				return
 			}
+			if !a.installNativeRunner(ctx, init, nil) {
+				a.mu.Lock()
+				a.turnActive = false
+				a.cancel = nil
+				if ctx.Err() != nil {
+					a.state = "cancelled"
+				}
+				a.mu.Unlock()
+				a.emitNotify()
+				return
+			}
+			runner = init.runner
+			a.emitNotify()
 		}
 		if len(images) > 0 {
 			if sender, ok := runner.(imageSender); ok {
@@ -1245,6 +1170,133 @@ func (a *AgentController) Cancel() {
 	a.emitNotify()
 }
 
+// RewindPoint describes one rewindable user turn or file checkpoint in the
+// active Native Agent conversation lineage.
+type RewindPoint struct {
+	ID           string    // checkpoint ID or "node:<beforeNodeID>"
+	CheckpointID string    // earliest checkpoint ID to restore files from (if any)
+	BeforeNodeID string    // lineage node ID immediately before this turn ("" = empty session)
+	Prompt       string    // user prompt text sent at this turn
+	CreatedAt    time.Time // timestamp of the turn/checkpoint
+	FilesCount   int       // number of distinct modified files from this point onward
+	Files        []string  // distinct file paths modified from this point onward
+}
+
+// ListRewindPoints returns rewindable turns/checkpoints in the active Native
+// Agent session ordered newest-first.
+func (a *AgentController) ListRewindPoints() []RewindPoint {
+	a.mu.Lock()
+	nr, _ := a.runner.(*nativeRunner)
+	a.mu.Unlock()
+	if nr == nil || nr.sess == nil || nr.sess.Store() == nil {
+		return nil
+	}
+	lineage := nr.sess.Store().ActiveLineageNodes()
+	cps := nr.sess.Checkpoints() // newest-first
+
+	// Map lineage node IDs to ordinal positions so we can associate each user
+	// turn with checkpoints recorded at or after that turn.
+	nodePos := make(map[string]int, len(lineage))
+	for i, n := range lineage {
+		nodePos[n.ID] = i
+	}
+	cpPos := func(beforeID string) int {
+		if beforeID == "" {
+			return -1
+		}
+		if pos, ok := nodePos[beforeID]; ok {
+			return pos
+		}
+		return -2
+	}
+
+	var pts []RewindPoint
+	usedCPs := make(map[string]bool)
+	for i := len(lineage) - 1; i >= 0; i-- {
+		node := lineage[i]
+		if node.Kind != harness.NodeMessage || node.Message == nil || node.Message.Role != llm.RoleUser {
+			continue
+		}
+		prompt := ""
+		for j := len(node.Message.Parts) - 1; j >= 0; j-- {
+			p := node.Message.Parts[j]
+			if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+				prompt = strings.TrimSpace(p.Text)
+				break
+			}
+		}
+		if prompt == "" {
+			continue
+		}
+		turnBeforePos := cpPos(node.ParentID)
+		// Find all checkpoints from this turn onward (oldest matching checkpoint
+		// is the one whose Rewind rolls back all edits from this turn onward).
+		var earliestCPID string
+		fileSet := make(map[string]bool)
+		var files []string
+		// Iterate oldest-to-newest across cps (cps is newest-first).
+		for ci := len(cps) - 1; ci >= 0; ci-- {
+			cp := cps[ci]
+			pos := cpPos(cp.BeforeNodeID)
+			if pos == -2 {
+				continue
+			}
+			if pos >= turnBeforePos {
+				if earliestCPID == "" {
+					earliestCPID = cp.ID
+				}
+				usedCPs[cp.ID] = true
+				for fp := range cp.Files {
+					if !fileSet[fp] {
+						fileSet[fp] = true
+						files = append(files, fp)
+					}
+				}
+			}
+		}
+		sort.Strings(files)
+		id := "node:" + node.ParentID
+		if earliestCPID != "" {
+			id = earliestCPID
+		}
+		pts = append(pts, RewindPoint{
+			ID:           id,
+			CheckpointID: earliestCPID,
+			BeforeNodeID: node.ParentID,
+			Prompt:       prompt,
+			CreatedAt:    node.Timestamp,
+			FilesCount:   len(files),
+			Files:        files,
+		})
+	}
+
+	// Include any standalone checkpoints that did not map to a user message node.
+	for _, cp := range cps {
+		if usedCPs[cp.ID] {
+			continue
+		}
+		files := make([]string, 0, len(cp.Files))
+		for fp := range cp.Files {
+			files = append(files, fp)
+		}
+		sort.Strings(files)
+		label := strings.TrimSpace(cp.Label)
+		if label == "" {
+			label = cp.ID
+		}
+		pts = append(pts, RewindPoint{
+			ID:           cp.ID,
+			CheckpointID: cp.ID,
+			BeforeNodeID: cp.BeforeNodeID,
+			Prompt:       label,
+			CreatedAt:    cp.CreatedAt,
+			FilesCount:   len(files),
+			Files:        files,
+		})
+	}
+	return pts
+}
+
 // Rewind rolls back the last native-agent checkpoint.
 func (a *AgentController) Rewind(ctx context.Context) (string, error) {
 	return a.RewindTo(ctx, "")
@@ -1279,13 +1331,104 @@ func (a *AgentController) RewindTo(ctx context.Context, checkpointID string) (st
 	if err != nil {
 		return "", err
 	}
-	if _, isNative := r.(*nativeRunner); !isNative {
+	if nr, isNative := r.(*nativeRunner); isNative && nr.sess != nil && nr.sess.Store() != nil {
+		lineage := nr.sess.Store().ActiveLineageNodes()
+		a.mu.Lock()
+		a.items = nil
+		a.draft = ""
+		a.replayLineageLocked(lineage)
+		a.appendSystemLocked(msg)
+		a.mu.Unlock()
+	} else {
 		a.AppendSystem(msg)
 	}
 	if a.review != nil {
 		_ = a.review.RefreshFromGit(ctx)
 	}
 	return msg, nil
+}
+
+// RewindToPoint rolls back to a specific RewindPoint, optionally restoring
+// modified files when restoreFiles is true and a checkpoint covers the turn.
+func (a *AgentController) RewindToPoint(ctx context.Context, pt RewindPoint, restoreFiles bool) (string, error) {
+	a.mu.Lock()
+	if a.turnActive {
+		a.mu.Unlock()
+		return "", fmt.Errorf("wait for the active turn before rewinding")
+	}
+	nr, _ := a.runner.(*nativeRunner)
+	if nr == nil || nr.sess == nil || nr.sess.Store() == nil {
+		a.mu.Unlock()
+		return "", fmt.Errorf("no active session to rewind")
+	}
+	a.turnActive = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.turnActive = false
+		curNR, _ := a.runner.(*nativeRunner)
+		needSync := curNR != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
+		a.mu.Unlock()
+		if needSync {
+			a.syncNativeRunnerConfig(curNR)
+		}
+		a.emitNotify()
+	}()
+
+	var msg string
+	if restoreFiles && pt.CheckpointID != "" {
+		restored, err := nr.sess.Rewind(ctx, pt.CheckpointID)
+		if err != nil {
+			return "", err
+		}
+		// Ensure conversation also sits at pt.BeforeNodeID if the selected
+		// turn preceded the earliest file-editing checkpoint.
+		if nr.sess.Store().LeafID() != pt.BeforeNodeID {
+			if err := nr.sess.RewindConversation(pt.BeforeNodeID); err != nil {
+				return "", err
+			}
+		}
+		msg = fmt.Sprintf("Rewound conversation and restored %d file(s)", len(restored))
+	} else {
+		if err := nr.sess.RewindConversation(pt.BeforeNodeID); err != nil {
+			return "", err
+		}
+		msg = "Rewound conversation"
+	}
+
+	lineage := nr.sess.Store().ActiveLineageNodes()
+	a.mu.Lock()
+	a.items = nil
+	a.draft = ""
+	a.replayLineageLocked(lineage)
+	a.appendSystemLocked(msg)
+	a.mu.Unlock()
+
+	if restoreFiles && a.review != nil {
+		_ = a.review.RefreshFromGit(ctx)
+	}
+	return msg, nil
+}
+
+// ResumeLatestSession resumes the most recently updated saved Native Agent session
+// in this workspace (skipping the currently active empty session if needed).
+func (a *AgentController) ResumeLatestSession() (string, error) {
+	sessions, err := a.ListSessions(10)
+	if err != nil {
+		return "", err
+	}
+	if len(sessions) == 0 {
+		return "", fmt.Errorf("no saved sessions in this workspace")
+	}
+	curID := a.SessionID()
+	target := sessions[0].SessionID
+	if target == curID && len(sessions) > 1 {
+		target = sessions[1].SessionID
+	}
+	if err := a.ResumeSession(target); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 // Compact summarizes conversation history to free context window.
@@ -1684,7 +1827,6 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.mu.Unlock()
 		return fmt.Errorf("wait for the active turn before switching sessions")
 	}
-	isNative := a.isNative
 	root := a.root
 	a.mu.Unlock()
 
@@ -1713,30 +1855,6 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		old.Close()
 	}
 
-	if !isNative {
-		r, loaded, err := a.initACPRunnerWithSession(sessionID)
-		if err != nil {
-			return err
-		}
-		a.mu.Lock()
-		if a.closed {
-			a.mu.Unlock()
-			r.Close()
-			return fmt.Errorf("agent controller is closed")
-		}
-		a.runner = r
-		a.state = "ready"
-		a.lastError = ""
-		if loaded {
-			a.appendSystemLocked("Resumed ACP session " + sessionID)
-		} else {
-			a.appendSystemLocked("Started new ACP session (agent did not restore " + sessionID + ")")
-		}
-		a.mu.Unlock()
-		a.emitNotify()
-		return nil
-	}
-
 	init, err := a.initNativeRunnerWithSession(sessionID)
 	if err != nil {
 		return err
@@ -1753,116 +1871,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.allowedRules = map[string]bool{}
 		a.state = "ready"
 		a.lastError = ""
-		toolIdxByCallID := make(map[string]int)
-		replayMsg := func(msg llm.Message, ts time.Time) {
-			switch msg.Role {
-			case llm.RoleUser:
-				// The harness places internal guidance/references in leading parts
-				// and the user's actual prompt in the last non-empty text part.
-				for i := len(msg.Parts) - 1; i >= 0; i-- {
-					p := msg.Parts[i]
-					if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
-						a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: p.Text, CreatedAt: ts})
-						break
-					}
-				}
-			case llm.RoleAssistant:
-				for _, p := range msg.Parts {
-					switch p.Type {
-					case "thinking":
-						if p.Text != "" {
-							a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: p.Text, Finished: true, Collapsed: true, CreatedAt: ts})
-						}
-					case "redacted_thinking":
-						a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: "[Encrypted reasoning (redacted)]", Finished: true, Collapsed: true, CreatedAt: ts})
-					case "text":
-						if p.Text != "" {
-							a.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: p.Text, Finished: true, CreatedAt: ts})
-						}
-					case "tool_use":
-						args := ""
-						if a.cfg.NativeAgent.UI.EffectiveShowToolArgs() && len(p.Input) > 0 {
-							args = boundedDetail(string(p.Input))
-						}
-						idx := len(a.items)
-						a.appendItemLocked(TranscriptItem{
-							Kind:       ItemToolCall,
-							ID:         p.ToolCallID,
-							ToolName:   p.ToolName,
-							Title:      p.ToolName,
-							Args:       args,
-							ToolStatus: "done",
-							Collapsed:  true,
-							CreatedAt:  ts,
-						})
-						if p.ToolCallID != "" {
-							toolIdxByCallID[p.ToolCallID] = idx
-						}
-					}
-				}
-			case llm.RoleTool:
-				for _, p := range msg.Parts {
-					if p.Type != "tool_result" {
-						continue
-					}
-					st := "done"
-					if p.IsError {
-						st = "failed"
-					}
-					detail := boundedDetail(p.Text)
-					if idx, ok := toolIdxByCallID[p.ToolCallID]; ok && idx < len(a.items) {
-						a.items[idx].ToolStatus = st
-						a.items[idx].Detail = detail
-						if p.IsError {
-							a.items[idx].Collapsed = false
-						}
-					} else {
-						title := p.ToolName
-						if title == "" {
-							title = "Tool"
-						}
-						a.appendItemLocked(TranscriptItem{
-							Kind:       ItemToolCall,
-							ID:         p.ToolCallID,
-							ToolName:   p.ToolName,
-							Title:      title,
-							Detail:     detail,
-							ToolStatus: st,
-							Collapsed:  !p.IsError,
-							CreatedAt:  ts,
-						})
-					}
-				}
-			}
-		}
-		for _, node := range lineage {
-			switch node.Kind {
-			case harness.NodeCompaction:
-				if strings.TrimSpace(node.Summary) != "" {
-					a.appendItemLocked(TranscriptItem{
-						Kind:      ItemSystem,
-						Text:      "Context compacted:\n" + node.Summary,
-						CreatedAt: node.Timestamp,
-					})
-				}
-				for _, tm := range node.PreservedTail {
-					replayMsg(tm, node.Timestamp)
-				}
-			case harness.NodeMessage:
-				if node.Message != nil {
-					replayMsg(*node.Message, node.Timestamp)
-				}
-			case harness.NodeCheckpoint:
-				if node.CheckpointID != "" {
-					label := strings.TrimSpace(node.Label)
-					if label != "" {
-						a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: fmt.Sprintf("Checkpoint %s (%s)", node.CheckpointID, label), CreatedAt: node.Timestamp})
-					} else {
-						a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: "Checkpoint " + node.CheckpointID, CreatedAt: node.Timestamp})
-					}
-				}
-			}
-		}
+		a.replayLineageLocked(lineage)
 		a.appendSystemLocked("Resumed session " + sessionID)
 		tot, lastP, win := nr.sess.Telemetry()
 		a.inputTokens = tot.TotalPromptTokens()
@@ -1879,6 +1888,118 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	}
 	a.emitNotify()
 	return nil
+}
+
+// replayLineageLocked populates a.items from a session store's active lineage nodes.
+func (a *AgentController) replayLineageLocked(lineage []harness.SessionNode) {
+	toolIdxByCallID := make(map[string]int)
+	replayMsg := func(msg llm.Message, ts time.Time) {
+		switch msg.Role {
+		case llm.RoleUser:
+			for i := len(msg.Parts) - 1; i >= 0; i-- {
+				p := msg.Parts[i]
+				if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+					a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: p.Text, CreatedAt: ts})
+					break
+				}
+			}
+		case llm.RoleAssistant:
+			for _, p := range msg.Parts {
+				switch p.Type {
+				case "thinking":
+					if p.Text != "" {
+						a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: p.Text, Finished: true, Collapsed: true, CreatedAt: ts})
+					}
+				case "redacted_thinking":
+					a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: "[Encrypted reasoning (redacted)]", Finished: true, Collapsed: true, CreatedAt: ts})
+				case "text":
+					if p.Text != "" {
+						a.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: p.Text, Finished: true, CreatedAt: ts})
+					}
+				case "tool_use":
+					args := ""
+					if a.cfg.NativeAgent.UI.EffectiveShowToolArgs() && len(p.Input) > 0 {
+						args = boundedDetail(string(p.Input))
+					}
+					idx := len(a.items)
+					a.appendItemLocked(TranscriptItem{
+						Kind:       ItemToolCall,
+						ID:         p.ToolCallID,
+						ToolName:   p.ToolName,
+						Title:      p.ToolName,
+						Args:       args,
+						ToolStatus: "done",
+						Collapsed:  true,
+						CreatedAt:  ts,
+					})
+					if p.ToolCallID != "" {
+						toolIdxByCallID[p.ToolCallID] = idx
+					}
+				}
+			}
+		case llm.RoleTool:
+			for _, p := range msg.Parts {
+				if p.Type != "tool_result" {
+					continue
+				}
+				st := "done"
+				if p.IsError {
+					st = "failed"
+				}
+				detail := boundedDetail(p.Text)
+				if idx, ok := toolIdxByCallID[p.ToolCallID]; ok && idx < len(a.items) {
+					a.items[idx].ToolStatus = st
+					a.items[idx].Detail = detail
+					if p.IsError {
+						a.items[idx].Collapsed = false
+					}
+				} else {
+					title := p.ToolName
+					if title == "" {
+						title = "Tool"
+					}
+					a.appendItemLocked(TranscriptItem{
+						Kind:       ItemToolCall,
+						ID:         p.ToolCallID,
+						ToolName:   p.ToolName,
+						Title:      title,
+						Detail:     detail,
+						ToolStatus: st,
+						Collapsed:  !p.IsError,
+						CreatedAt:  ts,
+					})
+				}
+			}
+		}
+	}
+	for _, node := range lineage {
+		switch node.Kind {
+		case harness.NodeCompaction:
+			if strings.TrimSpace(node.Summary) != "" {
+				a.appendItemLocked(TranscriptItem{
+					Kind:      ItemSystem,
+					Text:      "Context compacted:\n" + node.Summary,
+					CreatedAt: node.Timestamp,
+				})
+			}
+			for _, tm := range node.PreservedTail {
+				replayMsg(tm, node.Timestamp)
+			}
+		case harness.NodeMessage:
+			if node.Message != nil {
+				replayMsg(*node.Message, node.Timestamp)
+			}
+		case harness.NodeCheckpoint:
+			if node.CheckpointID != "" {
+				label := strings.TrimSpace(node.Label)
+				if label != "" {
+					a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: fmt.Sprintf("Checkpoint %s (%s)", node.CheckpointID, label), CreatedAt: node.Timestamp})
+				} else {
+					a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: "Checkpoint " + node.CheckpointID, CreatedAt: node.Timestamp})
+				}
+			}
+		}
+	}
 }
 
 // ToggleLatestCollapse toggles collapsed state on the last thinking/tool item.

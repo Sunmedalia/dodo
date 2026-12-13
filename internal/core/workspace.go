@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
@@ -103,6 +104,17 @@ func shellDirectCommandArgs(shell, cmd string) []string {
 	}
 }
 
+// DetectedTerminalAgent holds the latest background-inspected foreground
+// process and AI CLI agent metadata for a PaneTerminal.
+type DetectedTerminalAgent struct {
+	Agent         string    // canonical agent id, e.g. "claude", "codex", "agy", "opencode", "pi", "omp", "grok"
+	AgentName     string    // human display name, e.g. "Claude Code", "Codex", "Antigravity"
+	Foreground    string    // foreground command binary name when non-idle
+	Running       bool      // true when actively executing (streaming output / progress / non-agent cmd)
+	CommandActive bool      // true when a foreground child process is alive (!shellIdle)
+	UpdatedAt     time.Time // time of last inspection
+}
+
 // Pane is one leaf view inside a workspace tab's BSP layout.
 type Pane struct {
 	ID    int
@@ -119,6 +131,9 @@ type Pane struct {
 	// Live external CLI agent telemetry reported via `dodo hook` / `dodo mux hook`.
 	// Accessed concurrently by daemon RPC/PTY callbacks and the TUI render loop.
 	externalAgent atomic.Pointer[ExternalAgentStatus]
+
+	// Live foreground process / CLI agent detection from background PTY inspection.
+	detectedAgent atomic.Pointer[DetectedTerminalAgent]
 
 	// Cached last layout rect for mouse hits and mux capture/resize.
 	Rect     Rect
@@ -141,6 +156,23 @@ func (p *Pane) SetExternalAgent(st *ExternalAgentStatus) {
 		return
 	}
 	p.externalAgent.Store(st)
+}
+
+// DetectedAgentStatus returns a thread-safe snapshot of the pane's detected
+// foreground CLI agent / command state (or nil when idle at shell prompt).
+func (p *Pane) DetectedAgentStatus() *DetectedTerminalAgent {
+	if p == nil {
+		return nil
+	}
+	return p.detectedAgent.Load()
+}
+
+// SetDetectedAgent atomically replaces the pane's detected terminal agent state.
+func (p *Pane) SetDetectedAgent(st *DetectedTerminalAgent) {
+	if p == nil {
+		return
+	}
+	p.detectedAgent.Store(st)
 }
 
 // WorkspaceTab owns one split layout and remembers its focus and zoom.
@@ -370,11 +402,13 @@ type WorkspaceManager struct {
 	onClipboard     func(string)
 	onTermDataReady func()
 
-	termDrainOnce sync.Once
-	termDrainCh   chan struct{}
-	termDrainStop chan struct{}
-	termDrainDone chan struct{}
-	closed        atomic.Bool
+	termDrainOnce   sync.Once
+	termDrainCh     chan struct{}
+	termDrainStop   chan struct{}
+	termDrainDone   chan struct{}
+	termInspectStop chan struct{}
+	termInspectDone chan struct{}
+	closed          atomic.Bool
 
 	customTermTheme  bool
 	customTermColors TerminalThemeColors
@@ -448,6 +482,8 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		termDrainCh:     make(chan struct{}, 1),
 		termDrainStop:   make(chan struct{}),
 		termDrainDone:   make(chan struct{}),
+		termInspectStop: make(chan struct{}),
+		termInspectDone: make(chan struct{}),
 	}
 	// Initialize workspace #1 on main repo root with a primary Agent pane.
 	branch := ""
@@ -457,7 +493,178 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	ws, _ := m.newWorkspaceLocked("main", root, false, branch, "", PaneAgent)
 	m.workspaces = append(m.workspaces, ws)
 	m.activeWSID = ws.ID
+	if !opts.SkipTermPTY {
+		m.startTerminalInspector()
+	} else {
+		close(m.termInspectDone)
+	}
 	return m
+}
+
+func (m *WorkspaceManager) startTerminalInspector() {
+	go func() {
+		defer close(m.termInspectDone)
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-m.termInspectStop:
+				return
+			case <-ticker.C:
+				m.RefreshTerminalStates()
+			}
+		}
+	}()
+}
+
+// RefreshTerminalStates inspects live terminal panes outside m.mu to detect
+// running CLI agents (Claude, Codex, AGY, OpenCode, Pi, OMP, Grok, etc.),
+// update accurate running/idle state, and clear stale external-hook or OSC 9;4
+// progress indicators after Ctrl+C interrupts or process exits.
+func (m *WorkspaceManager) RefreshTerminalStates() bool {
+	type termProbe struct {
+		pane          *Pane
+		session       *terminal.Session
+		meta          terminal.MetadataSnapshot
+		cmdRunning    bool
+		shellIdle     bool
+		lastOutputAt  time.Time
+		lastInterrupt time.Time
+		prog          terminal.ProgressInfo
+		progUpdatedAt time.Time
+	}
+
+	m.mu.RLock()
+	var probes []termProbe
+	for _, ws := range m.workspaces {
+		for _, p := range ws.Panes {
+			if p == nil || p.Kind != PaneTerminal {
+				continue
+			}
+			tab := p.ActiveTerminal()
+			if tab == nil {
+				continue
+			}
+			tab.VTMu.Lock()
+			sess := tab.Session
+			exited := tab.Exited
+			shell := m.cfg.Shell
+			if shell == "" {
+				shell = tab.Title
+			}
+			var meta terminal.MetadataSnapshot
+			if sess != nil && !exited {
+				meta = sess.SnapshotMetadata(shell)
+			}
+			tab.VTMu.Unlock()
+			if sess == nil || exited {
+				continue
+			}
+			probes = append(probes, termProbe{
+				pane:          p,
+				session:       sess,
+				meta:          meta,
+				cmdRunning:    sess.IsCommandRunning(),
+				shellIdle:     sess.IsShellIdle(),
+				lastOutputAt:  sess.LastOutputAt(),
+				lastInterrupt: sess.LastInterruptAt(),
+				prog:          sess.ProgressState(),
+				progUpdatedAt: sess.ProgressUpdatedAt(),
+			})
+		}
+	}
+	m.mu.RUnlock()
+
+	now := time.Now()
+	changed := false
+
+	for _, pr := range probes {
+		ext := pr.pane.ExternalAgentStatus()
+		prevDet := pr.pane.DetectedAgentStatus()
+
+		if !pr.cmdRunning {
+			// Shell is idle at prompt: clear any stuck OSC 9;4 progress and stale
+			// running/permission external agent status (e.g. after exiting Claude).
+			if pr.prog.State != terminal.ProgressHidden {
+				pr.session.ClearProgress()
+				changed = true
+			}
+			if ext != nil && pr.shellIdle {
+				staleAfterExit := ext.State == "running" || ext.State == "permission" || ext.State == "idle"
+				interrupted := !pr.lastInterrupt.IsZero() && pr.lastInterrupt.After(ext.UpdatedAt)
+				if staleAfterExit && (interrupted || now.Sub(ext.UpdatedAt) >= 800*time.Millisecond) {
+					pr.pane.SetExternalAgent(nil)
+					changed = true
+				}
+			}
+			if prevDet != nil {
+				pr.pane.SetDetectedAgent(nil)
+				changed = true
+			}
+			continue
+		}
+
+		// Foreground child process is running: inspect process group / OSC title.
+		insp := terminal.InspectSnapshot(pr.meta)
+
+		// Handle Ctrl+C / Esc interrupt while an interactive CLI agent (like Claude)
+		// stays open at its prompt without emitting a Stop hook or OSC 9;4;0.
+		if !pr.lastInterrupt.IsZero() && now.Sub(pr.lastInterrupt) >= 1200*time.Millisecond {
+			outputQuiet := pr.lastOutputAt.IsZero() || now.Sub(pr.lastOutputAt) >= 1000*time.Millisecond
+			if outputQuiet {
+				if pr.prog.State == terminal.ProgressIndeterminate && !pr.progUpdatedAt.After(pr.lastInterrupt) {
+					pr.session.ClearProgress()
+					pr.prog = terminal.ProgressInfo{}
+					changed = true
+				}
+				if ext != nil && ext.State == "running" && !ext.UpdatedAt.After(pr.lastInterrupt) {
+					nextExt := *ext
+					nextExt.State = "idle"
+					nextExt.Tool = ""
+					nextExt.UpdatedAt = now
+					pr.pane.SetExternalAgent(&nextExt)
+					ext = &nextExt
+					changed = true
+				}
+			}
+		}
+
+		// Determine whether the foreground process is actively busy/running vs
+		// an open interactive CLI agent sitting quietly at its own prompt.
+		progActive := pr.prog.State == terminal.ProgressIndeterminate || pr.prog.State == terminal.ProgressNormal
+		recentOutput := !pr.lastOutputAt.IsZero() && now.Sub(pr.lastOutputAt) < 2*time.Second
+		running := true
+		if insp.Agent != "" {
+			if ext != nil {
+				running = ext.State == "running"
+			} else {
+				running = progActive || recentOutput
+			}
+		}
+
+		nextDet := &DetectedTerminalAgent{
+			Agent:         insp.Agent,
+			AgentName:     insp.AgentName,
+			Foreground:    insp.Foreground,
+			Running:       running,
+			CommandActive: true,
+			UpdatedAt:     now,
+		}
+		if prevDet == nil ||
+			prevDet.Agent != nextDet.Agent ||
+			prevDet.AgentName != nextDet.AgentName ||
+			prevDet.Foreground != nextDet.Foreground ||
+			prevDet.Running != nextDet.Running ||
+			prevDet.CommandActive != nextDet.CommandActive {
+			pr.pane.SetDetectedAgent(nextDet)
+			changed = true
+		}
+	}
+
+	if changed {
+		m.emitChange()
+	}
+	return changed
 }
 
 func (m *WorkspaceManager) emitChange() {
@@ -1267,6 +1474,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			},
 			OnCommandFinished: func(exitCode int, hasCode bool) {
 				clearedExt := p.externalAgent.Swap(nil) != nil
+				clearedDet := p.detectedAgent.Swap(nil) != nil
 				m.enqueueTermEvent(func() {
 					ev := daemon.MuxEvent{
 						Type:        "pane.cmd_done",
@@ -1279,7 +1487,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 						ev.ExitCode = &ec
 					}
 					m.publishEvent(ev)
-					if clearedExt {
+					if clearedExt || clearedDet {
 						m.emitChange()
 					}
 				})
@@ -1294,6 +1502,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				tab.SetExited(info.Code, info.Err)
 				m.mu.Lock()
 				p.SetExternalAgent(nil)
+				p.SetDetectedAgent(nil)
 				if ws.Floating != nil && ws.Floating.Pane == p {
 					if info.Code == 0 && ws.Floating.CloseOnExit {
 						closeFloating = ws.Floating.Pane
@@ -1575,13 +1784,20 @@ func (m *WorkspaceManager) GlobalStats() GlobalStats {
 				}
 				g.PendingPermissions += len(as.Permissions)
 			}
-			if ext := p.ExternalAgentStatus(); ext != nil {
+			ext := p.ExternalAgentStatus()
+			det := p.DetectedAgentStatus()
+			if ext != nil {
 				g.ActiveAgents++
 				switch ext.State {
 				case "running":
 					g.RunningAgents++
 				case "permission":
 					g.PendingPermissions++
+				}
+			} else if det != nil && det.Agent != "" {
+				g.ActiveAgents++
+				if det.Running {
+					g.RunningAgents++
 				}
 			}
 			if p.Kind == PaneTerminal {
@@ -1719,6 +1935,46 @@ func (m *WorkspaceManager) AttachExistingWorktreeWorkspace(ctx context.Context, 
 	m.publishEvent(daemon.MuxEvent{Type: "workspace.created", WorkspaceID: wsID, Detail: title})
 	m.emitChange()
 	return ws, p, nil
+}
+
+// ResetLastWorkspace replaces the sole remaining workspace wsID with a fresh
+// default workspace on m.root after stopping all panes/shells/agents of wsID.
+func (m *WorkspaceManager) ResetLastWorkspace(wsID int) error {
+	branch := ""
+	if st, err := m.backend.GitReadStatus(context.Background(), m.root); err == nil {
+		branch = st.Branch
+	}
+	m.mu.Lock()
+	idx := -1
+	for i, ws := range m.workspaces {
+		if ws.ID == wsID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("workspace %d not found", wsID)
+	}
+	oldWS := m.workspaces[idx]
+	panes := make([]*Pane, 0, len(oldWS.Panes)+1)
+	for _, p := range oldWS.Panes {
+		panes = append(panes, p)
+	}
+	if oldWS.Floating != nil && oldWS.Floating.Pane != nil {
+		panes = append(panes, oldWS.Floating.Pane)
+	}
+	freshWS, _ := m.newWorkspaceLocked("main", m.root, false, branch, "", PaneAgent)
+	m.workspaces[idx] = freshWS
+	m.activeWSID = freshWS.ID
+	m.mu.Unlock()
+
+	for _, p := range panes {
+		closePaneResources(p)
+	}
+	m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: oldWS.ID, Detail: oldWS.DisplayTitle()})
+	m.emitChange()
+	return nil
 }
 
 // CloseWorkspace closes a workspace and stops its shells and agents (refuses
@@ -2209,6 +2465,8 @@ func (m *WorkspaceManager) Close() {
 	if cancel != nil {
 		cancel()
 	}
+	close(m.termInspectStop)
+	<-m.termInspectDone
 	close(m.termDrainStop)
 	// Ensure termDrainOnce won't spawn a new goroutine after Close, and wait if it did.
 	drainerStarted := true

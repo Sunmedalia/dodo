@@ -233,11 +233,13 @@ func (s *Session) handleOSC133(data []byte) bool {
 			}
 		}
 		s.osc133.mu.Unlock()
+		s.ClearProgress()
 	case "B":
 		s.osc133.mu.Lock()
 		s.osc133.supported = true
 		s.osc133.state = ShellStateInput
 		s.osc133.mu.Unlock()
+		s.ClearProgress()
 	case "C":
 		startRow, _ := s.currentAbsCursorRow()
 		startFeed := s.CurrentFeedSeq()
@@ -274,6 +276,7 @@ func (s *Session) handleOSC133(data []byte) bool {
 		hasStart := s.osc133.hasCmdStart
 		s.osc133.hasCmdStart = false
 		s.osc133.mu.Unlock()
+		s.ClearProgress()
 
 		if hasStart {
 			// When scrollback is already at capacity, evicted top lines keep sb.Len()
@@ -379,7 +382,7 @@ fi
 		return `# Dodo Mux shell integration for bash (OSC 133 + OSC 7)
 if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
   __DODO_SHELL_INTEGRATION=1
-  __dodo_in_prompt=0
+  __dodo_in_prompt=1
   __dodo_cmd_started=0
   __dodo_osc7() {
     printf '\033]7;file://%s%s\033\\' "${HOSTNAME:-localhost}" "$PWD"
@@ -392,20 +395,34 @@ if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
       printf '\033]133;C\033\\'
     fi
   }
-  __dodo_precmd() {
+  __dodo_precmd_start() {
     local ec=$?
     __dodo_in_prompt=1
     if [[ "$__dodo_cmd_started" -eq 1 ]]; then
       printf '\033]133;D;%d\033\\' "$ec"
       __dodo_cmd_started=0
     fi
+  }
+  __dodo_precmd_end() {
     __dodo_osc7
     printf '\033]133;A\033\\'
+    if [[ "$PS1" != *$'\033]133;B'* ]]; then
+      PS1="${PS1}"'\[\e]133;B\a\]'
+    fi
+    __dodo_cmd_started=0
     __dodo_in_prompt=0
+  }
+  __dodo_precmd() {
+    __dodo_precmd_start
+    __dodo_precmd_end
   }
   trap '__dodo_preexec' DEBUG
   if [[ "${PROMPT_COMMAND:-}" != *"__dodo_precmd"* ]]; then
-    PROMPT_COMMAND="__dodo_precmd${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+    if [[ -n "${PROMPT_COMMAND:-}" ]]; then
+      PROMPT_COMMAND="__dodo_precmd_start; ${PROMPT_COMMAND}; __dodo_precmd_end"
+    else
+      PROMPT_COMMAND="__dodo_precmd"
+    fi
   fi
   if [[ "$PS1" != *$'\033]133;B'* ]]; then
     PS1="${PS1}"'\[\e]133;B\a\]'

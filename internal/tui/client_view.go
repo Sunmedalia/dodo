@@ -226,6 +226,11 @@ type clientView struct {
 	bottomBarRect    core.Rect
 	dividers         []core.Divider
 	clicks           []clickTarget
+	rightClicks      []clickTarget
+	doubleClicks     []clickTarget
+	scrollbars       []scrollbarTarget
+	tabHits          []tabDragHit
+	paneHeaders      []paneHeaderHit
 	popupClicks      []clickTarget
 	paneRects        map[int]core.Rect
 	paneContentRects map[int]core.Rect
@@ -492,6 +497,11 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedBot := a.bottomBarRect
 	savedDivs := a.dividers
 	savedClicks := a.clicks
+	savedRightClicks := a.rightClicks
+	savedDoubleClicks := a.doubleClicks
+	savedScrollbars := a.scrollbars
+	savedTabHits := a.tabHits
+	savedPaneHeaders := a.paneHeaders
 	savedPopupClicks := a.popupClicks
 	savedPaneRects := a.paneRects
 	savedPaneContentRects := a.paneContentRects
@@ -518,6 +528,11 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.bottomBarRect = cv.bottomBarRect
 	a.dividers = cv.dividers
 	a.clicks = cv.clicks
+	a.rightClicks = cv.rightClicks
+	a.doubleClicks = cv.doubleClicks
+	a.scrollbars = cv.scrollbars
+	a.tabHits = cv.tabHits
+	a.paneHeaders = cv.paneHeaders
 	a.popupClicks = cv.popupClicks
 	a.paneRects = cv.paneRects
 	a.paneContentRects = cv.paneContentRects
@@ -546,6 +561,11 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.bottomBarRect = a.bottomBarRect
 	cv.dividers = a.dividers
 	cv.clicks = a.clicks
+	cv.rightClicks = a.rightClicks
+	cv.doubleClicks = a.doubleClicks
+	cv.scrollbars = a.scrollbars
+	cv.tabHits = a.tabHits
+	cv.paneHeaders = a.paneHeaders
 	cv.popupClicks = a.popupClicks
 	cv.paneRects = a.paneRects
 	cv.paneContentRects = a.paneContentRects
@@ -573,6 +593,11 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.bottomBarRect = savedBot
 	a.dividers = savedDivs
 	a.clicks = savedClicks
+	a.rightClicks = savedRightClicks
+	a.doubleClicks = savedDoubleClicks
+	a.scrollbars = savedScrollbars
+	a.tabHits = savedTabHits
+	a.paneHeaders = savedPaneHeaders
 	a.popupClicks = savedPopupClicks
 	a.paneRects = savedPaneRects
 	a.paneContentRects = savedPaneContentRects

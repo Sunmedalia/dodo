@@ -101,7 +101,9 @@ func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 	a.openConfirmModal("Close Tab?", "Running shells / agent turns in this tab will be stopped", "Close tab", doClose)
 }
 
-// closeWorkspace closes a workspace after confirmation; worktree workspaces can also drop the worktree.
+// closeWorkspace always asks for confirmation before closing a workspace;
+// worktree workspaces can also remove their worktree, and closing the last
+// remaining workspace lets the user confirm closing & resetting or quitting.
 func (a *App) closeWorkspace(wsID int) {
 	workspaces := a.mgr.Workspaces()
 	var target *core.Workspace
@@ -115,22 +117,36 @@ func (a *App) closeWorkspace(wsID int) {
 	}
 	title := target.DisplayTitle()
 	root := target.Root
-	if len(workspaces) <= 1 {
-		a.closeWorkspaceNow(wsID, title)
-		return
-	}
+	isLast := len(workspaces) <= 1
 	detail := "All tabs, shells and agents of this workspace will be stopped"
 	if !a.mgr.WorkspaceActivity(wsID) {
 		detail = "All tabs of this workspace will be closed"
 	}
 	var extra []ModalItem
-	if target.IsWorktree {
+	confirmLabel := "Close workspace"
+	onConfirm := func() { a.closeWorkspaceNow(wsID, title) }
+	if isLast {
+		detail = "This is the last workspace — closing it will stop all tabs/shells/agents and open a fresh workspace"
+		confirmLabel = "Close & reset workspace"
+		onConfirm = func() {
+			if err := a.mgr.ResetLastWorkspace(wsID); err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			a.SyncFocusWithActivePane()
+			a.Toast("Closed workspace " + title)
+		}
+		extra = append(extra, ModalItem{
+			Label:  "Close & quit dodo",
+			Detail: "Stop all tabs, shells and agents and exit dodo",
+			Action: a.RequestQuit,
+		})
+	} else if target.IsWorktree {
 		// Placeholder until the background status check fills in the real option.
 		extra = append(extra, ModalItem{Label: "Checking worktree…", Detail: root})
 	}
-	a.openConfirmModal(fmt.Sprintf("Close Workspace %q?", title), detail, "Close workspace",
-		func() { a.closeWorkspaceNow(wsID, title) }, extra...)
-	if !target.IsWorktree {
+	a.openConfirmModal(fmt.Sprintf("Close Workspace %q?", title), detail, confirmLabel, onConfirm, extra...)
+	if isLast || !target.IsWorktree {
 		return
 	}
 	modal := a.modal

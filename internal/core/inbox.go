@@ -45,6 +45,9 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 		}
 		m.mu.RUnlock()
 	}
+	if msg.PaneTag == "" && msg.PaneID > 0 {
+		msg.PaneTag = m.PaneTagShort(msg.PaneID)
+	}
 	saved, err := m.inbox.Post(msg)
 	if err != nil {
 		return inbox.Message{}, err
@@ -86,6 +89,46 @@ func (m *WorkspaceManager) ackInboxErr(reader string, upToID uint64, ids []uint6
 		return 0, fmt.Errorf("shared inbox is unavailable")
 	}
 	n, err := m.inbox.Ack(reader, upToID, ids)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		m.emitChange()
+	}
+	return n, nil
+}
+
+// GetInbox retrieves a single inbox message by ID.
+func (m *WorkspaceManager) GetInbox(id uint64) (inbox.Message, bool) {
+	if m == nil || m.inbox == nil {
+		return inbox.Message{}, false
+	}
+	return m.inbox.Get(id)
+}
+
+// UnackInbox marks the specified message IDs as unread for reader.
+func (m *WorkspaceManager) UnackInbox(reader string, ids []uint64) int {
+	if m == nil || m.inbox == nil {
+		return 0
+	}
+	n, err := m.inbox.Unack(reader, ids)
+	if err == nil && n > 0 {
+		m.emitChange()
+	}
+	return n
+}
+
+// DeleteInbox deletes specific inbox messages by ID and notifies UI clients.
+func (m *WorkspaceManager) DeleteInbox(ids []uint64) int {
+	n, _ := m.deleteInboxErr(ids)
+	return n
+}
+
+func (m *WorkspaceManager) deleteInboxErr(ids []uint64) (int, error) {
+	if m == nil || m.inbox == nil {
+		return 0, fmt.Errorf("shared inbox is unavailable")
+	}
+	n, err := m.inbox.Delete(ids)
 	if err != nil {
 		return 0, err
 	}
@@ -153,28 +196,46 @@ func (m *WorkspaceManager) handleAgentInboxTool(_ context.Context, wsID, paneID 
 		if from == "" {
 			from = "dodo"
 		}
+		kind, kerr := inbox.ValidateKind(req.Kind)
+		if kerr != nil {
+			return "", kerr
+		}
 		saved, err := m.postInboxErr(inbox.Message{
 			WorkspaceID: wsID,
 			PaneID:      paneID,
+			ReplyTo:     req.ReplyTo,
 			From:        from,
 			To:          req.To,
-			Kind:        "message",
+			Kind:        kind,
 			Title:       title,
 			Body:        body,
 		})
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Posted inbox #%d (%s -> %s): %s", saved.ID, saved.From, saved.To, saved.Summary()), nil
+		return fmt.Sprintf("Posted inbox %s (%s -> %s): %s", saved.DisplayID(), saved.From, saved.To, saved.Summary()), nil
 	}
 	wsTitle := ""
+	var aliases []string
 	m.mu.RLock()
 	if ws := m.workspaceByIDLocked(wsID); ws != nil {
 		wsTitle = ws.DisplayTitle()
+		if paneID > 0 {
+			if p := ws.Panes[paneID]; p != nil {
+				tag, fullTag := m.paneTagLocked(ws, p.tab, p.ID)
+				if tag != "" {
+					aliases = append(aliases, tag)
+				}
+				if fullTag != "" && fullTag != tag {
+					aliases = append(aliases, fullTag)
+				}
+			}
+			aliases = append(aliases, fmt.Sprintf("%%%d", paneID))
+		}
 	}
 	m.mu.RUnlock()
-	out, err := tools.ExecuteInboxRequest(m.inbox, agentName, wsID, wsTitle, paneID, req)
-	if err == nil && req.Action == "ack" {
+	out, err := tools.ExecuteInboxRequestWithAliases(m.inbox, agentName, aliases, wsID, wsTitle, paneID, req)
+	if err == nil && (req.Action == "ack" || req.Action == "unack" || req.Action == "delete") {
 		m.emitChange()
 	}
 	return out, err
@@ -213,7 +274,28 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			Path: m.InboxPath(),
 		}, nil
 
+	case "get":
+		id := req.MessageID
+		if id == 0 && len(req.IDs) > 0 {
+			id = req.IDs[0]
+		}
+		if id == 0 {
+			return daemon.MuxInboxResponse{}, invalidControl("inbox get requires a message id")
+		}
+		msg, ok := m.GetInbox(id)
+		if !ok {
+			return daemon.MuxInboxResponse{}, notFoundControl(fmt.Sprintf("inbox message %s not found", inbox.FormatMessageID(id)))
+		}
+		return daemon.MuxInboxResponse{
+			OK:      true,
+			Path:    m.InboxPath(),
+			Message: &msg,
+		}, nil
+
 	case "list":
+		if req.Limit < 0 {
+			return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("invalid limit %d: must be >= 0", req.Limit))
+		}
 		wsID := 0
 		if !req.AllWorkspaces {
 			wsID = req.WorkspaceID
@@ -313,14 +395,15 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if from == "" {
 			from = "external"
 		}
-		kind := strings.TrimSpace(req.Kind)
-		if kind == "" {
-			kind = "message"
+		kind, kerr := inbox.ValidateKind(req.Kind)
+		if kerr != nil {
+			return daemon.MuxInboxResponse{}, invalidControl(kerr.Error())
 		}
 		saved, err := m.postInboxErr(inbox.Message{
 			WorkspaceID: wsID,
 			Workspace:   wsTitle,
 			PaneID:      paneID,
+			ReplyTo:     req.ReplyTo,
 			From:        from,
 			To:          req.To,
 			Kind:        kind,
@@ -330,7 +413,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			FilePath:    req.FilePath,
 		})
 		if err != nil {
-			return daemon.MuxInboxResponse{}, err
+			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
 		}
 		return daemon.MuxInboxResponse{
 			OK:       true,
@@ -346,13 +429,55 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		}
 		n, err := m.ackInboxErr(reader, req.UpToID, req.IDs)
 		if err != nil {
-			return daemon.MuxInboxResponse{}, err
+			if strings.Contains(err.Error(), "not found") {
+				return daemon.MuxInboxResponse{}, notFoundControl(err.Error())
+			}
+			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
 		}
 		return daemon.MuxInboxResponse{
 			OK:       true,
 			Path:     m.InboxPath(),
 			Affected: n,
 			Unread:   m.UnreadInboxCount(reader, req.WorkspaceID),
+		}, nil
+
+	case "unack":
+		reader := strings.TrimSpace(req.Reader)
+		if reader == "" {
+			reader = "human"
+		}
+		if m.inbox == nil {
+			return daemon.MuxInboxResponse{}, fmt.Errorf("shared inbox is unavailable")
+		}
+		n, err := m.inbox.Unack(reader, req.IDs)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, err
+		}
+		if n > 0 {
+			m.emitChange()
+		}
+		return daemon.MuxInboxResponse{
+			OK:       true,
+			Path:     m.InboxPath(),
+			Affected: n,
+			Unread:   m.UnreadInboxCount(reader, req.WorkspaceID),
+		}, nil
+
+	case "delete":
+		if len(req.IDs) == 0 && req.MessageID > 0 {
+			req.IDs = []uint64{req.MessageID}
+		}
+		if len(req.IDs) == 0 {
+			return daemon.MuxInboxResponse{}, invalidControl("inbox delete requires at least one message id")
+		}
+		n, err := m.deleteInboxErr(req.IDs)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, err
+		}
+		return daemon.MuxInboxResponse{
+			OK:       true,
+			Path:     m.InboxPath(),
+			Affected: n,
 		}, nil
 
 	case "clear":
@@ -400,6 +525,6 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		}, nil
 
 	default:
-		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("unknown inbox action %q (expected list|send|ack|clear|path)", req.Action))
+		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("unknown inbox action %q (expected list|get|send|ack|unack|delete|clear|path)", req.Action))
 	}
 }

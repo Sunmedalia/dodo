@@ -214,29 +214,24 @@ func (a *App) drawPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Styl
 }
 
 func (a *App) drawPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, controlsW int, attn PaneAttention) core.Rect {
+	inner, _ := a.drawPaneFrameDetailed(r, title, badge, badgeSt, focused, controlsW, attn, false)
+	return inner
+}
+
+func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, controlsW int, attn PaneAttention, dragHighlight bool) (core.Rect, core.Rect) {
 	if r.W < 4 || r.H < 3 {
-		return r
+		return r, core.Rect{}
 	}
 	g := a.glyphs()
 	bSt := a.styles.Border
-	softSt := a.styles.Border
-	leftGlyph := g.v
-	leftSt := bSt
-	if focused {
+	if focused || dragHighlight {
 		bSt = a.styles.BorderFocus
-		softSt = a.styles.Base.Foreground(mixColor(a.palette.Border, a.palette.BorderFocus, 50))
-		leftGlyph = g.focusV
-		leftSt = bSt.Bold(true)
 	}
 
-	// cmux-inspired visual attention rings so approval/error/completed panes
-	// stand out immediately across parallel multi-agent splits.
+	// Keep pane borders uniform in thickness and theme color across all 4 edges;
+	// surface permission / error / done attention cleanly via the header badge.
 	switch attn {
 	case AttentionPermission:
-		bSt = a.styles.Warning.Bold(true)
-		softSt = a.styles.Warning
-		leftGlyph = g.focusV
-		leftSt = a.styles.Warning.Bold(true)
 		if badge == "" {
 			badge = a.warnGlyph() + " approval"
 		}
@@ -246,13 +241,6 @@ func (a *App) drawPaneFrameWithAttention(r core.Rect, title, badge string, badge
 			badgeSt = a.styles.WarningPill
 		}
 	case AttentionError:
-		bSt = a.styles.Danger
-		if focused {
-			bSt = bSt.Bold(true)
-		}
-		softSt = a.styles.Danger
-		leftGlyph = g.focusV
-		leftSt = a.styles.Danger.Bold(true)
 		if badge == "" {
 			badge = a.crossGlyph() + " error"
 		}
@@ -261,10 +249,6 @@ func (a *App) drawPaneFrameWithAttention(r core.Rect, title, badge string, badge
 		}
 	case AttentionDone:
 		if !focused {
-			bSt = a.styles.Success
-			softSt = a.styles.Base.Foreground(mixColor(a.palette.Border, a.palette.Success, 45))
-			leftGlyph = g.focusV
-			leftSt = a.styles.Success.Bold(true)
 			if badge == "" {
 				badge = a.checkGlyph() + " done"
 			}
@@ -272,25 +256,26 @@ func (a *App) drawPaneFrameWithAttention(r core.Rect, title, badge string, badge
 		}
 	}
 
-	// Corners
+	// Corners (uniform color & weight)
 	a.put(r.X, r.Y, 1, g.tl, bSt)
-	a.put(r.X+r.W-1, r.Y, 1, g.tr, softSt)
+	a.put(r.X+r.W-1, r.Y, 1, g.tr, bSt)
 	a.put(r.X, r.Y+r.H-1, 1, g.bl, bSt)
-	a.put(r.X+r.W-1, r.Y+r.H-1, 1, g.br, softSt)
+	a.put(r.X+r.W-1, r.Y+r.H-1, 1, g.br, bSt)
 
-	// Top & bottom edges
+	// Top & bottom edges (uniform color & weight)
 	if r.W > 2 {
 		bar := strings.Repeat(g.h, r.W-2)
 		a.put(r.X+1, r.Y, r.W-2, bar, bSt)
-		a.put(r.X+1, r.Y+r.H-1, r.W-2, bar, softSt)
+		a.put(r.X+1, r.Y+r.H-1, r.W-2, bar, bSt)
 	}
-	// Vertical edges
+	// Vertical edges (uniform color & weight)
 	for y := r.Y + 1; y < r.Y+r.H-1; y++ {
-		a.put(r.X, y, 1, leftGlyph, leftSt)
-		a.put(r.X+r.W-1, y, 1, g.v, softSt)
+		a.put(r.X, y, 1, g.v, bSt)
+		a.put(r.X+r.W-1, y, 1, g.v, bSt)
 	}
 
 	// Embedded header title & status badge
+	var titleRect core.Rect
 	titleX := r.X + 2
 	headerEnd := r.X + r.W - 1 - controlsW
 	cleanTitle := a.cleanASCII(title)
@@ -304,13 +289,19 @@ func (a *App) drawPaneFrameWithAttention(r core.Rect, title, badge string, badge
 			}
 		}
 		tSt := a.styles.Muted
-		if focused || attn == AttentionPermission || attn == AttentionError {
+		if dragHighlight {
+			tSt = a.styles.AccentPill.Bold(true)
+		} else if focused || attn == AttentionPermission || attn == AttentionError {
 			tSt = a.styles.Base.Bold(true)
 		}
-		a.put(titleX, r.Y, avail+2, " "+a.fit(cleanTitle, avail)+" ", tSt)
+		rendered := " " + a.fit(cleanTitle, avail) + " "
+		tw := a.put(titleX, r.Y, avail+2, rendered, tSt)
+		if tw > 0 {
+			titleRect = core.Rect{X: titleX, Y: r.Y, W: tw, H: 1}
+		}
 	}
 
-	return core.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}
+	return core.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, titleRect
 }
 
 // drawWorkbenchPaneFrame adds the split and close controls to a pane header.
@@ -330,7 +321,37 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 	if showSplit {
 		controlsW += 2 * controlW
 	}
-	inner := a.drawPaneFrameWithAttention(r, title, badge, badgeSt, focused, controlsW, attn)
+	if paneID > 0 && a.mgr != nil {
+		if tag := a.mgr.PaneTagShort(paneID); tag != "" && !strings.HasPrefix(title, "["+tag+"]") {
+			title = "[" + tag + "] " + title
+		}
+	}
+	dragSource := a.dragPane != nil && a.dragPane.dragging && a.dragPane.paneID == paneID
+	dragTarget := a.dragPane != nil && a.dragPane.dragging && a.dragPane.targetPaneID == paneID && a.dragPane.paneID != paneID
+	frameFocused := focused || dragTarget
+	if dragSource {
+		if a.ascii {
+			title = "<> " + title
+		} else {
+			title = "⇅ " + title
+		}
+	} else if dragTarget {
+		if a.ascii {
+			badge = "<> swap"
+		} else {
+			badge = "⇄ swap"
+		}
+		badgeSt = a.styles.AccentPill
+	}
+	inner, titleRect := a.drawPaneFrameDetailed(r, title, badge, badgeSt, frameFocused, controlsW, attn, dragSource)
+	if paneID > 0 && titleRect.W > 0 {
+		a.paneHeaders = append(a.paneHeaders, paneHeaderHit{
+			rect:   titleRect,
+			wsID:   a.curView.WSID,
+			tabID:  a.curView.TabID,
+			paneID: paneID,
+		})
+	}
 	rightGlyph, downGlyph, closeGlyph := "◫", "⊟", "×"
 	if a.ascii {
 		rightGlyph, downGlyph, closeGlyph = "|", "-", "x"
@@ -391,13 +412,22 @@ func (a *App) drawFloatingPaneFrame(r core.Rect, title, badge string, badgeSt tc
 	return inner
 }
 
+func scrollbarGeometry(h, total, offset, visible int) (thumbY, thumbH int) {
+	if h <= 0 || total <= visible {
+		return 0, h
+	}
+	thumbH = max(1, (h*visible)/total)
+	maxOff := max(1, total-visible)
+	off := max(0, min(maxOff, offset))
+	thumbY = (off * (h - thumbH)) / maxOff
+	return thumbY, thumbH
+}
+
 func (a *App) drawScrollbar(x, y, h, total, offset, visible int) {
 	if h <= 0 || total <= visible {
 		return
 	}
-	thumbH := max(1, (h*visible)/total)
-	maxOff := max(1, total-visible)
-	thumbY := (offset * (h - thumbH)) / maxOff
+	thumbY, thumbH := scrollbarGeometry(h, total, offset, visible)
 	for row := 0; row < h; row++ {
 		ch := "│"
 		st := a.styles.Border
@@ -413,6 +443,20 @@ func (a *App) drawScrollbar(x, y, h, total, offset, visible int) {
 		}
 		a.put(x, y+row, 1, ch, st)
 	}
+}
+
+func (a *App) drawInteractiveScrollbar(x, y, h, total, offset, visible int, onScroll func(topOffset int)) {
+	if h <= 0 || total <= visible {
+		return
+	}
+	a.drawScrollbar(x, y, h, total, offset, visible)
+	a.registerScrollbar(scrollbarTarget{
+		rect:     core.Rect{X: x, Y: y, W: 1, H: h},
+		total:    total,
+		visible:  visible,
+		offset:   offset,
+		onScroll: onScroll,
+	})
 }
 
 func displayWidth(s string) int {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"dodo/internal/filelock"
 )
@@ -29,18 +30,79 @@ const (
 // / native Inbox tool).
 type Message struct {
 	ID          uint64           `json:"id"`
+	Code        string           `json:"code,omitempty"` // canonical human-readable message ID, e.g. "M001"
 	Timestamp   time.Time        `json:"timestamp"`
 	WorkspaceID int              `json:"workspaceId,omitempty"`
 	Workspace   string           `json:"workspace,omitempty"`
 	PaneID      int              `json:"paneId,omitempty"`
+	PaneTag     string           `json:"paneTag,omitempty"` // alphanumeric pane tag, e.g. "1a"
+	ReplyTo     uint64           `json:"replyTo,omitempty"` // parent message ID when replying
 	From        string           `json:"from"`
-	To          string           `json:"to,omitempty"` // "" or "*" = broadcast; otherwise recipient name (e.g. "claude", "codex", "dodo", "human", "%3")
+	To          string           `json:"to,omitempty"` // "" or "*" = broadcast; otherwise recipient name (e.g. "claude", "codex", "dodo", "human", "%3", "1a")
 	Kind        string           `json:"kind"`         // "hook" | "message" | "permission" | "error" | "done"
 	Event       string           `json:"event,omitempty"`
 	Title       string           `json:"title,omitempty"`
 	Body        string           `json:"body,omitempty"`
 	FilePath    string           `json:"filePath,omitempty"`
 	ReadBy      map[string]int64 `json:"readBy,omitempty"` // reader -> unix ms
+}
+
+// FormatMessageID formats a numeric message ID into its canonical alphanumeric
+// locator code (e.g. 1 -> "M001", 42 -> "M042", 1024 -> "M1024").
+func FormatMessageID(id uint64) string {
+	if id == 0 {
+		return ""
+	}
+	return fmt.Sprintf("M%03d", id)
+}
+
+// DisplayID returns the canonical message locator code (e.g. "M001").
+func (m Message) DisplayID() string {
+	if s := strings.TrimSpace(m.Code); s != "" {
+		return s
+	}
+	return FormatMessageID(m.ID)
+}
+
+// ParseMessageID parses a message ID in canonical or legacy form:
+// "M001", "m001", "M-001", "M1", "msg-1", "#1", or "1".
+func ParseMessageID(raw string) (uint64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, errors.New("empty message id")
+	}
+	low := strings.ToLower(s)
+	low = strings.TrimPrefix(low, "#")
+	switch {
+	case strings.HasPrefix(low, "msg-"):
+		low = strings.TrimPrefix(low, "msg-")
+	case strings.HasPrefix(low, "msg"):
+		low = strings.TrimPrefix(low, "msg")
+	case strings.HasPrefix(low, "m-"):
+		low = strings.TrimPrefix(low, "m-")
+	case strings.HasPrefix(low, "m"):
+		low = strings.TrimPrefix(low, "m")
+	}
+	n, err := strconv.ParseUint(low, 10, 64)
+	if err != nil || n == 0 {
+		return 0, fmt.Errorf("invalid message id %q (expected e.g. M001 or 1)", raw)
+	}
+	return n, nil
+}
+
+// ValidateKind normalizes and validates an inbox message kind.
+// Empty string defaults to "message". Allowed kinds: message, hook, permission, error, done, alert.
+func ValidateKind(kind string) (string, error) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "" {
+		return "message", nil
+	}
+	switch k {
+	case "message", "hook", "permission", "error", "done", "alert":
+		return k, nil
+	default:
+		return "", fmt.Errorf("invalid inbox kind %q (expected message|hook|permission|error|done|alert)", kind)
+	}
 }
 
 // IsBroadcast reports whether msg is addressed to everyone.
@@ -99,14 +161,16 @@ func (m Message) Summary() string {
 
 // Filter narrows inbox messages returned by Store.List.
 type Filter struct {
-	WorkspaceID int    // >0 filters to this workspace (0 = all workspaces)
-	SinceID     uint64 // only messages with ID > SinceID
-	To          string // if set, matches broadcast + messages addressed to To
-	DirectTo    string // if set, matches ONLY messages explicitly addressed to DirectTo (not broadcast)
-	From        string // optional exact sender filter (case-insensitive)
-	Kind        string // optional exact kind filter
-	UnreadFor   string // if set, excludes messages already acknowledged by this reader
-	Limit       int    // >0 caps result to the most recent N matching messages
+	WorkspaceID int      // >0 filters to this workspace (0 = all workspaces)
+	SinceID     uint64   // only messages with ID > SinceID
+	To          string   // if set, matches broadcast + messages addressed to To
+	ToAny       []string // if non-empty, matches broadcast + messages addressed to any listed recipient alias
+	DirectTo    string   // if set, matches ONLY messages explicitly addressed to DirectTo (not broadcast)
+	DirectToAny []string // if non-empty, matches ONLY messages explicitly addressed to any listed recipient alias
+	From        string   // optional exact sender filter (case-insensitive)
+	Kind        string   // optional exact kind filter
+	UnreadFor   string   // if set, excludes messages already acknowledged by this reader
+	Limit       int      // >0 caps result to the most recent N matching messages
 }
 
 // Store is a thread-safe, bounded, JSONL-backed multi-reader inbox.
@@ -256,6 +320,7 @@ func (s *Store) Post(msg Message) (Message, error) {
 		}
 		nextID := s.nextID + 1
 		msg.ID = nextID
+		msg.Code = FormatMessageID(nextID)
 		if msg.Timestamp.IsZero() {
 			msg.Timestamp = time.Now().UTC()
 		}
@@ -267,10 +332,11 @@ func (s *Store) Post(msg Message) (Message, error) {
 		if msg.To == "" || msg.To == "all" {
 			msg.To = "*"
 		}
-		msg.Kind = strings.ToLower(strings.TrimSpace(msg.Kind))
-		if msg.Kind == "" {
-			msg.Kind = "message"
+		kind, err := ValidateKind(msg.Kind)
+		if err != nil {
+			return err
 		}
+		msg.Kind = kind
 		msg.Title = truncateUTF8(strings.TrimSpace(msg.Title), maxTitleBytes)
 		msg.Body = truncateUTF8(strings.TrimSpace(msg.Body), maxBodyBytes)
 		msg.FilePath = strings.TrimSpace(msg.FilePath)
@@ -339,8 +405,32 @@ func (s *Store) List(f Filter) []Message {
 		if f.DirectTo != "" && !m.IsDirectTo(f.DirectTo) {
 			continue
 		}
+		if len(f.DirectToAny) > 0 {
+			matched := false
+			for _, alias := range f.DirectToAny {
+				if alias != "" && m.IsDirectTo(alias) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
 		if f.To != "" && !m.MatchesRecipient(f.To) {
 			continue
+		}
+		if len(f.ToAny) > 0 {
+			matched := false
+			for _, alias := range f.ToAny {
+				if alias != "" && m.MatchesRecipient(alias) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
 		}
 		if fromWant != "" && NormalizeRecipient(m.From) != fromWant {
 			continue
@@ -390,12 +480,16 @@ func (s *Store) Ack(reader string, upToID uint64, ids []uint64) (int, error) {
 			}
 		}
 		now := time.Now().UnixMilli()
+		foundIDs := make(map[uint64]bool, len(idSet))
 		candidate := make([]Message, len(s.msgs))
 		for i, orig := range s.msgs {
 			m := cloneMessage(orig)
 			match := true
 			if hasExplicitIDs {
 				match = idSet[m.ID]
+				if match {
+					foundIDs[m.ID] = true
+				}
 			} else if upToID > 0 && m.ID > upToID {
 				match = false
 			}
@@ -409,6 +503,18 @@ func (s *Store) Ack(reader string, upToID uint64, ids []uint64) (int, error) {
 				}
 			}
 			candidate[i] = m
+		}
+		if hasExplicitIDs && len(foundIDs) < len(idSet) {
+			var missing []string
+			seenMissing := make(map[uint64]bool)
+			for _, id := range ids {
+				if !foundIDs[id] && !seenMissing[id] {
+					seenMissing[id] = true
+					missing = append(missing, FormatMessageID(id))
+				}
+			}
+			marked = 0
+			return fmt.Errorf("inbox message not found: %s", strings.Join(missing, ", "))
 		}
 		if marked > 0 && s.path != "" {
 			if err := s.rewriteMsgsLocked(candidate); err != nil {
@@ -425,6 +531,128 @@ func (s *Store) Ack(reader string, upToID uint64, ids []uint64) (int, error) {
 		return nil
 	})
 	return marked, err
+}
+
+// Get returns a single message by its numeric ID (or false if not found).
+func (s *Store) Get(id uint64) (Message, bool) {
+	if s == nil || id == 0 {
+		return Message{}, false
+	}
+	s.syncIfDiskChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, m := range s.msgs {
+		if m.ID == id {
+			return cloneMessage(m), true
+		}
+	}
+	return Message{}, false
+}
+
+// Unack removes reader's read acknowledgement for the given message IDs.
+func (s *Store) Unack(reader string, ids []uint64) (int, error) {
+	if s == nil || len(ids) == 0 {
+		return 0, nil
+	}
+	r := NormalizeRecipient(reader)
+	if r == "" {
+		r = "human"
+	}
+	idSet := make(map[uint64]bool, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			return 0, errors.New("invalid message id 0: message IDs must be >= 1")
+		}
+		idSet[id] = true
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	updated := 0
+	err := s.withFileLockLocked(func() error {
+		if s.path != "" {
+			if err := s.reloadLocked(); err != nil {
+				return err
+			}
+		}
+		candidate := make([]Message, len(s.msgs))
+		for i, orig := range s.msgs {
+			m := cloneMessage(orig)
+			if idSet[m.ID] && m.ReadBy != nil {
+				if _, exists := m.ReadBy[r]; exists {
+					delete(m.ReadBy, r)
+					updated++
+				}
+			}
+			candidate[i] = m
+		}
+		if updated > 0 && s.path != "" {
+			if err := s.rewriteMsgsLocked(candidate); err != nil {
+				updated = 0
+				return err
+			}
+		}
+		if updated > 0 {
+			s.msgs = candidate
+			if s.path != "" {
+				s.recordDiskStatLocked()
+			}
+		}
+		return nil
+	})
+	return updated, err
+}
+
+// Delete permanently removes specific messages by ID and persists the update.
+func (s *Store) Delete(ids []uint64) (int, error) {
+	if s == nil || len(ids) == 0 {
+		return 0, nil
+	}
+	idSet := make(map[uint64]bool, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			return 0, errors.New("invalid message id 0: message IDs must be >= 1")
+		}
+		idSet[id] = true
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	removed := 0
+	err := s.withFileLockLocked(func() error {
+		if s.path != "" {
+			if err := s.reloadLocked(); err != nil {
+				return err
+			}
+		}
+		kept := make([]Message, 0, len(s.msgs))
+		for _, m := range s.msgs {
+			if idSet[m.ID] {
+				removed++
+				continue
+			}
+			kept = append(kept, cloneMessage(m))
+		}
+		if removed > 0 && s.path != "" {
+			if err := s.rewriteMsgsLocked(kept); err != nil {
+				removed = 0
+				return err
+			}
+			if s.nextID > 0 {
+				_ = s.writeSeqLocked(s.nextID)
+			}
+		}
+		if removed > 0 {
+			s.msgs = kept
+			if s.path != "" {
+				s.recordDiskStatLocked()
+			}
+		}
+		return nil
+	})
+	return removed, err
 }
 
 // UnreadCount returns the count of unread messages visible to reader.
@@ -549,6 +777,9 @@ func (s *Store) loadLocked() error {
 		}
 		if m.ID > maxID {
 			maxID = m.ID
+		}
+		if strings.TrimSpace(m.Code) == "" && m.ID > 0 {
+			m.Code = FormatMessageID(m.ID)
 		}
 		loaded = append(loaded, m)
 	}
@@ -707,8 +938,19 @@ func truncateUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
-	cut := strings.ToValidUTF8(s[:maxBytes], "")
-	return cut + "…"
+	const ellipsis = "…"
+	if maxBytes <= len(ellipsis) {
+		n := maxBytes
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		return strings.ToValidUTF8(s[:n], "")
+	}
+	limit := maxBytes - len(ellipsis)
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return strings.ToValidUTF8(s[:limit], "") + ellipsis
 }
 
 // FormatDirectContext formats unread messages addressed to a harness as a
@@ -722,10 +964,12 @@ func FormatDirectContext(agent string, msgs []Message) string {
 	for _, m := range msgs {
 		ts := m.Timestamp.Local().Format("15:04:05")
 		paneTag := ""
-		if m.PaneID > 0 {
+		if m.PaneTag != "" {
+			paneTag = " [" + m.PaneTag + "]"
+		} else if m.PaneID > 0 {
 			paneTag = fmt.Sprintf(" %%%d", m.PaneID)
 		}
-		fmt.Fprintf(&sb, "- #%d [%s] from=%s%s kind=%s: %s", m.ID, ts, m.From, paneTag, m.Kind, m.Summary())
+		fmt.Fprintf(&sb, "- %s [%s] from=%s%s kind=%s: %s", m.DisplayID(), ts, m.From, paneTag, m.Kind, m.Summary())
 		if m.Body != "" && m.Body != m.Title {
 			body := strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", " ")
 			if len(body) > 200 {
@@ -735,6 +979,6 @@ func FormatDirectContext(agent string, msgs []Message) string {
 		}
 		sb.WriteByte('\n')
 	}
-	sb.WriteString("Use `dodo inbox list` / `dodo inbox ack` / `dodo inbox send` to interact with the shared inbox.")
+	sb.WriteString("Use `dodo inbox list` / `dodo inbox get <id>` / `dodo inbox ack` / `dodo inbox send` to interact with the shared inbox.")
 	return sb.String()
 }

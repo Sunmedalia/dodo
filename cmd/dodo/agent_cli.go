@@ -16,7 +16,6 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
-	"dodo/internal/agent/acpserver"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
@@ -308,26 +307,4 @@ func agentExitCode(stopReason string, err error) int {
 	default:
 		return agentExitError
 	}
-}
-
-func runACPServerCLI(cfg config.Config, autoApprove bool) error {
-	printConfigLoadWarnings(os.Stderr, cfg)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	cfgDir := ""
-	if cfg.FilePath != "" {
-		cfgDir = filepath.Dir(cfg.FilePath)
-	}
-	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
-	defer backend.Close()
-	return acpserver.ServeStdio(ctx, acpserver.Options{
-		Version:        version,
-		Config:         cfg.NativeAgent,
-		ConfigDir:      cfgDir,
-		Secrets:        cfg.AgentSecrets,
-		MCPSecrets:     cfg.AgentMCPSecrets,
-		TrustedFolders: cfg.TrustedFolders,
-		Backend:        backend,
-		AutoApprove:    autoApprove,
-	})
 }

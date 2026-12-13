@@ -46,7 +46,7 @@ func runHookCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv) 
 	case "uninstall", "remove":
 		return hookCmdUninstall(args[1:], env)
 	case "status":
-		return hookCmdStatus(args[1:], env)
+		return hookCmdStatus(globals, args[1:], env)
 	case "test", "verify", "check":
 		return hookCmdTest(globals, args[1:], env)
 	default:
@@ -681,10 +681,11 @@ func hookCmdUninstall(args []string, env muxCLIEnv) (int, error) {
 	return 0, nil
 }
 
-func hookCmdStatus(args []string, env muxCLIEnv) (int, error) {
+func hookCmdStatus(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("hook status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	project := fs.Bool("project", false, "check project-local settings")
+	jsonOut := fs.Bool("json", g.JSON, "json output")
 	_, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
@@ -701,6 +702,25 @@ func hookCmdStatus(args []string, env muxCLIEnv) (int, error) {
 		Project:    *project,
 		ExtraPaths: extraPaths,
 	})
+	d, dErr := resolveMuxDaemon(muxGlobalOpts{ConfigPath: config.Path()})
+	if *jsonOut {
+		type daemonStatus struct {
+			Reachable  bool   `json:"reachable"`
+			SocketPath string `json:"socketPath,omitempty"`
+		}
+		ds := daemonStatus{Reachable: dErr == nil}
+		if dErr == nil {
+			ds.SocketPath = d.SocketPath
+		}
+		enc := json.NewEncoder(env.Stdout)
+		enc.SetIndent("", "  ")
+		return 0, enc.Encode(map[string]any{
+			"ok":        true,
+			"scope":     scope,
+			"harnesses": statuses,
+			"daemon":    ds,
+		})
+	}
 	fmt.Fprintf(env.Stdout, "Dodo External Agent Hooks (%s scope)\n", scope)
 	for _, st := range statuses {
 		state := "not found"
@@ -728,7 +748,7 @@ func hookCmdStatus(args []string, env muxCLIEnv) (int, error) {
 			fmt.Fprintf(env.Stdout, "  %-10s %-14s (%s)\n", st.ID, "detected", st.BinaryPath)
 		}
 	}
-	if d, dErr := resolveMuxDaemon(muxGlobalOpts{ConfigPath: config.Path()}); dErr == nil {
+	if dErr == nil {
 		fmt.Fprintf(env.Stdout, "  %-10s %-14s (%s)\n", "daemon", "reachable", d.SocketPath)
 	} else {
 		fmt.Fprintf(env.Stdout, "  %-10s %s\n", "daemon", "not running")

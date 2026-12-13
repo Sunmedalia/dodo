@@ -143,6 +143,7 @@ func BuildJSONSchema() map[string]any {
 			"$schema":                    map[string]any{"type": "string", "description": "JSON Schema URI or local file path for editor validation and completion"},
 			"activityIcons":              propFromMeta("activityIcons", nil),
 			"mouseCapture":               propFromMeta("mouseCapture", nil),
+			"sidebarShowPanes":           propFromMeta("sidebarShowPanes", nil),
 			"desktopNotifications":       propFromMeta("desktopNotifications", nil),
 			"trustedFolders":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Global-only list of trusted workspace directories (ignored in project config)"},
 			"shell":                      propFromMeta("shell", nil),

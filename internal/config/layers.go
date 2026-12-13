@@ -257,13 +257,13 @@ func canonicalizeKnownKeys(m map[string]json.RawMessage, knownKeys []string) (ou
 
 var (
 	topLevelCanonicalKeys = []string{
-		"$schema", "activityIcons", "mouseCapture", "desktopNotifications", "trustedFolders",
+		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "trustedFolders",
 		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
 		"sessionRestore", "windowSizePolicy", "multiClientMode", "extraPaths", "tools", "theme",
 		"keybindings", "agents", "defaultAgent", "agentReview", "nativeAgent", "secretBackend",
 	}
 	untrustedTopAllowlist = []string{
-		"$schema", "activityIcons", "mouseCapture", "desktopNotifications", "terminalScrollback",
+		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "terminalScrollback",
 		"terminalNotificationsInbox", "windowSizePolicy", "multiClientMode",
 		"theme", "agentReview", "nativeAgent",
 	}

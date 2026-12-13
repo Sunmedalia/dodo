@@ -150,10 +150,10 @@ func (m *WorkspaceManager) muxSwitchTab(req daemon.MuxSwitchTabRequest) (daemon.
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
 	}
-	tab := m.findTabInWorkspaceLocked(ws, req.Tab)
-	if tab == nil {
+	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	if err != nil {
 		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+		return daemon.MuxOKResponse{}, err
 	}
 	m.activeWSID = ws.ID
 	ws.WorkspaceTab = tab
@@ -170,10 +170,10 @@ func (m *WorkspaceManager) muxRenameTab(req daemon.MuxRenameRequest) (daemon.Mux
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
 	}
-	tab := m.findTabInWorkspaceLocked(ws, req.Tab)
-	if tab == nil {
+	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	if err != nil {
 		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+		return daemon.MuxOKResponse{}, err
 	}
 	tab.Title = strings.TrimSpace(req.Title)
 	wsID, tabID := ws.ID, tab.ID
@@ -189,10 +189,10 @@ func (m *WorkspaceManager) muxKillTab(req daemon.MuxKillTabRequest) (daemon.MuxO
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
 	}
-	tab := m.findTabInWorkspaceLocked(ws, req.Tab)
-	if tab == nil {
+	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	if err != nil {
 		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+		return daemon.MuxOKResponse{}, err
 	}
 	if !req.Force {
 		for _, id := range tab.allPaneIDs() {

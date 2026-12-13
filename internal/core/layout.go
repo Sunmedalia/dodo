@@ -281,11 +281,11 @@ func (n *LayoutNode) layoutRec(bounds Rect, rects map[int]Rect, dividers *[]Divi
 	}
 	ratio := clampRatio(n.Ratio)
 	if n.Axis == SplitHorizontal {
-		if bounds.W < 3 {
+		if bounds.W < 2 {
 			n.Left.layoutRec(bounds, rects, dividers)
 			return
 		}
-		avail := bounds.W - 1
+		avail := bounds.W
 		leftW := int(math.Round(float64(avail) * ratio))
 		if leftW < 1 {
 			leftW = 1
@@ -295,19 +295,20 @@ func (n *LayoutNode) layoutRec(bounds Rect, rects map[int]Rect, dividers *[]Divi
 		}
 		rightW := avail - leftW
 		leftR := Rect{X: bounds.X, Y: bounds.Y, W: leftW, H: bounds.H}
-		divR := Rect{X: bounds.X + leftW, Y: bounds.Y, W: 1, H: bounds.H}
-		rightR := Rect{X: bounds.X + leftW + 1, Y: bounds.Y, W: rightW, H: bounds.H}
+		// Draggable seam spans the 2 adjacent border columns between the two panes (no middle line).
+		divR := Rect{X: bounds.X + leftW - 1, Y: bounds.Y, W: 2, H: bounds.H}
+		rightR := Rect{X: bounds.X + leftW, Y: bounds.Y, W: rightW, H: bounds.H}
 		*dividers = append(*dividers, Divider{Node: n, Axis: SplitHorizontal, Bounds: bounds, Rect: divR})
 		n.Left.layoutRec(leftR, rects, dividers)
 		n.Right.layoutRec(rightR, rects, dividers)
 		return
 	}
 	// SplitVertical
-	if bounds.H < 3 {
+	if bounds.H < 2 {
 		n.Left.layoutRec(bounds, rects, dividers)
 		return
 	}
-	avail := bounds.H - 1
+	avail := bounds.H
 	topH := int(math.Round(float64(avail) * ratio))
 	if topH < 1 {
 		topH = 1
@@ -317,8 +318,9 @@ func (n *LayoutNode) layoutRec(bounds Rect, rects map[int]Rect, dividers *[]Divi
 	}
 	botH := avail - topH
 	topR := Rect{X: bounds.X, Y: bounds.Y, W: bounds.W, H: topH}
-	divR := Rect{X: bounds.X, Y: bounds.Y + topH, W: bounds.W, H: 1}
-	botR := Rect{X: bounds.X, Y: bounds.Y + topH + 1, W: bounds.W, H: botH}
+	// Draggable seam spans the 2 adjacent border rows between top and bottom panes (no middle line).
+	divR := Rect{X: bounds.X, Y: bounds.Y + topH - 1, W: bounds.W, H: 2}
+	botR := Rect{X: bounds.X, Y: bounds.Y + topH, W: bounds.W, H: botH}
 	*dividers = append(*dividers, Divider{Node: n, Axis: SplitVertical, Bounds: bounds, Rect: divR})
 	n.Left.layoutRec(topR, rects, dividers)
 	n.Right.layoutRec(botR, rects, dividers)

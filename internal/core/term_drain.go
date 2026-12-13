@@ -253,13 +253,9 @@ func (m *WorkspaceManager) WorkspaceTabsFor(wsID, activeTabID int) (int, []Works
 	}
 	tabs := make([]WorkspaceTabStatus, 0, len(ws.tabs))
 	for i, tab := range ws.tabs {
-		tabs = append(tabs, WorkspaceTabStatus{
-			ID:     tab.ID,
-			Index:  i + 1,
-			Title:  tabTitleLocked(ws, tab),
-			Active: tab == effectiveTab,
-			Hidden: len(tab.Hidden),
-		})
+		ts := tabStatusLocked(ws, tab, i)
+		ts.Active = tab == effectiveTab
+		tabs = append(tabs, ts)
 	}
 	return ws.ID, tabs
 }
