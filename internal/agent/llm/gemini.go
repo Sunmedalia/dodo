@@ -42,7 +42,7 @@ func (p *GeminiProvider) Capabilities() ProviderCapabilities {
 }
 
 func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
-	if p.apiKey == "" {
+	if p.apiKey == "" && !p.hasCustomHeader("x-goog-api-key", "authorization") {
 		return Usage{}, "", &APIError{Provider: p.id, StatusCode: 401, Message: "missing Gemini API key", Kind: ErrAuth}
 	}
 	req = ApplyCachePolicy("gemini", req)

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,10 +40,23 @@ type Theme struct {
 	Syntax     string `json:"syntax,omitempty"`
 }
 
+// ConfigSource tracks which configuration layer supplied an effective value.
+type ConfigSource string
+
+const (
+	SourceDefault ConfigSource = "default"
+	SourceGlobal  ConfigSource = "global"
+	SourceProject ConfigSource = "project"
+	SourceEnv     ConfigSource = "env"
+	SourceCLI     ConfigSource = "cli"
+)
+
 // Config holds the streamlined dodo workbench configuration.
 // Unknown JSON keys from earlier IDE/Remote versions are silently ignored on Load.
 type Config struct {
 	FilePath           string                    `json:"-"`
+	ProjectFilePath    string                    `json:"-"`
+	Schema             string                    `json:"$schema,omitempty"`
 	ActivityIcons      string                    `json:"activityIcons"`
 	MouseCapture       bool                      `json:"mouseCapture"`
 	TrustedFolders     []string                  `json:"trustedFolders,omitempty"`
@@ -59,8 +71,10 @@ type Config struct {
 	DefaultAgent       string                    `json:"defaultAgent,omitempty"`
 	AgentReview        AgentReviewConfig         `json:"agentReview,omitempty"`
 	NativeAgent        NativeAgentConfig         `json:"nativeAgent,omitempty"`
+	SecretBackend      string                    `json:"secretBackend,omitempty"`
 	AgentSecrets       map[string]string         `json:"-"`
 	AgentMCPSecrets    map[string]BoundMCPSecret `json:"-"`
+	Sources            map[string]ConfigSource   `json:"-"`
 	LoadWarnings       []string                  `json:"-"`
 }
 
@@ -86,98 +100,29 @@ func Path() string {
 	return filepath.Join(dir, "dodo", "config.json")
 }
 
-func Load(path string) (Config, error) {
-	c := Default()
-	c.FilePath, _ = filepath.Abs(path)
-	secretBundle, serr := LoadAllAgentSecrets(c.FilePath)
-	if serr != nil {
-		c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring %s: %v (API keys from it are unavailable)", filepath.Base(AgentSecretsPath(c.FilePath)), serr))
-		secretBundle = AgentSecretsBundle{}
+// ResolveGlobalConfigPath resolves the active global configuration file with
+// precedence: explicit CLI flag > DODO_CONFIG env > existing config.jsonc >
+// default UserConfigDir/dodo/config.json.
+func ResolveGlobalConfigPath(explicitFlag string) string {
+	if p := strings.TrimSpace(explicitFlag); p != "" {
+		return expandTildePath(p)
 	}
-	c.AgentSecrets = secretBundle.Providers
-	c.AgentMCPSecrets = secretBundle.MCPSecrets
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return c, nil
+	if envPath := strings.TrimSpace(os.Getenv("DODO_CONFIG")); envPath != "" {
+		return expandTildePath(envPath)
 	}
+	dir, err := os.UserConfigDir()
 	if err != nil {
-		return c, err
+		dir = "."
 	}
-	if err = json.Unmarshal(data, &c); err != nil {
-		return c, fmt.Errorf("config: %w", err)
+	jsoncPath := filepath.Join(dir, "dodo", "config.jsonc")
+	if info, err := os.Stat(jsoncPath); err == nil && !info.IsDir() {
+		return jsoncPath
 	}
-	defaultAgents := DefaultAgents()
-	var partial struct {
-		Agents      map[string]json.RawMessage `json:"agents"`
-		NativeAgent *struct {
-			Providers map[string]json.RawMessage `json:"providers"`
-		} `json:"nativeAgent"`
-		Theme json.RawMessage `json:"theme"`
-	}
-	if err = json.Unmarshal(data, &partial); err != nil {
-		return c, err
-	}
-	if len(partial.Theme) > 0 {
-		var choice struct{ Name string }
-		if err = json.Unmarshal(partial.Theme, &choice); err != nil {
-			return c, fmt.Errorf("theme: %w", err)
-		}
-		if choice.Name != "" {
-			preset, ok := FindTheme(choice.Name)
-			if !ok {
-				return c, fmt.Errorf("unknown theme %q", choice.Name)
-			}
-			c.Theme = preset.Theme
-			if err = json.Unmarshal(partial.Theme, &c.Theme); err != nil {
-				return c, err
-			}
-		}
-	}
-	if len(partial.Agents) > 0 {
-		merged := DefaultAgents()
-		for key, raw := range partial.Agents {
-			agent := defaultAgents[key]
-			if err = json.Unmarshal(raw, &agent); err != nil {
-				return c, fmt.Errorf("agents.%s: %w", key, err)
-			}
-			merged[key] = agent
-		}
-		c.Agents = merged
-	}
-	if err = c.normalizeAgents(); err != nil {
-		return c, err
-	}
-	if partial.NativeAgent != nil && len(partial.NativeAgent.Providers) > 0 {
-		defaultProviders := DefaultNativeAgentProviders()
-		mergedProviders := DefaultNativeAgentProviders()
-		for key, raw := range partial.NativeAgent.Providers {
-			prov := defaultProviders[key]
-			if err = json.Unmarshal(raw, &prov); err != nil {
-				return c, fmt.Errorf("nativeAgent.providers.%s: %w", key, err)
-			}
-			mergedProviders[key] = prov
-		}
-		c.NativeAgent.Providers = mergedProviders
-	}
-	if err = c.normalizeNativeAgent(); err != nil {
-		return c, err
-	}
-	if !ValidActivityIconMode(c.ActivityIcons) {
-		return c, fmt.Errorf("activityIcons must be auto, nerd, unicode, or ascii")
-	}
-	if c.Shell == "" {
-		c.Shell = terminal.DefaultShell()
-	}
-	if c.TerminalScrollback == 0 {
-		c.TerminalScrollback = 10000
-	}
-	if c.TerminalScrollback < 500 || c.TerminalScrollback > 100000 {
-		return c, fmt.Errorf("terminalScrollback must be between 500 and 100000")
-	}
-	if err = validateToolsMap("tools", c.Tools); err != nil {
-		return c, err
-	}
-	return c, nil
+	return filepath.Join(dir, "dodo", "config.json")
+}
+
+func Load(path string) (Config, error) {
+	return LoadWithOptions(LoadOptions{GlobalPath: path})
 }
 
 func (c Config) ToolResolverConfig(disableSystemProbe bool) toolpath.ResolverConfig {

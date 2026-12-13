@@ -20,6 +20,8 @@ import (
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
+	"dodo/internal/workspace"
 )
 
 // Exit codes for --agent-run (keep in sync with the flag help text).
@@ -78,7 +80,7 @@ func resolveCLIWorkspaceMCPTrust(cfg config.Config, ws string, explicitOptIn boo
 }
 
 func hasWorkspaceMCPConfig(ws string) bool {
-	for _, rel := range []string{".mcp.json", filepath.Join(".dodo", "mcp.json"), filepath.Join(".dodo", "mcp.json")} {
+	for _, rel := range []string{".mcp.json", filepath.Join(".dodo", "mcp.json")} {
 		if info, err := os.Stat(filepath.Join(ws, rel)); err == nil && !info.IsDir() {
 			return true
 		}
@@ -139,13 +141,14 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		return 1, errors.New("no LLM provider/model configured; configure nativeAgent in config.json or set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY")
 	}
 	apiKey, _ := config.ResolveProviderAPIKey(provID, provCfg, cfg.AgentSecrets)
-	provider, err := newAgentCLIProvider(provID, provCfg, apiKey, "")
+	provider, err := newAgentCLIProvider(provID, config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets), apiKey, "")
 	if err != nil {
 		return 1, err
 	}
 
-	host := agent.NewLocalHostEnv(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove || na.EffectiveMode() == "bypass")
-	host.SecretEnv = agent.ProviderSecretEnvNames(na)
+	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
+	host := agent.NewLocalHostEnvWithBackend(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove || na.EffectiveMode() == "bypass", backend)
+	host.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	enc := json.NewEncoder(os.Stdout)
 	var outMu sync.Mutex // harness already serializes events; keep output writes atomic regardless
 
@@ -244,10 +247,19 @@ func runACPServerCLI(cfg config.Config, autoApprove bool) error {
 	printConfigLoadWarnings(os.Stderr, cfg)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	cfgDir := ""
+	if cfg.FilePath != "" {
+		cfgDir = filepath.Dir(cfg.FilePath)
+	}
+	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
 	return acpserver.ServeStdio(ctx, acpserver.Options{
-		Version:     version,
-		Config:      cfg.NativeAgent,
-		Secrets:     cfg.AgentSecrets,
-		AutoApprove: autoApprove,
+		Version:        version,
+		Config:         cfg.NativeAgent,
+		ConfigDir:      cfgDir,
+		Secrets:        cfg.AgentSecrets,
+		MCPSecrets:     cfg.AgentMCPSecrets,
+		TrustedFolders: cfg.TrustedFolders,
+		Backend:        backend,
+		AutoApprove:    autoApprove,
 	})
 }

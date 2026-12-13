@@ -12,6 +12,7 @@ import (
 
 	"dodo/internal/agent"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 )
 
 // HookDecision represents the structured outcome returned by a lifecycle hook.
@@ -28,6 +29,7 @@ type HookRunner struct {
 	readOnly bool
 	isRemote bool
 	hooks    []config.AgentHookConfig
+	resolver *toolpath.Resolver
 }
 
 func NewHookRunner(root string, readOnly, isRemote bool, hooks []config.AgentHookConfig) *HookRunner {
@@ -37,6 +39,14 @@ func NewHookRunner(root string, readOnly, isRemote bool, hooks []config.AgentHoo
 		isRemote: isRemote,
 		hooks:    append([]config.AgentHookConfig(nil), hooks...),
 	}
+}
+
+// SetToolResolver configures optional ExtraPaths/Tools resolution for hook binaries.
+func (r *HookRunner) SetToolResolver(res *toolpath.Resolver) *HookRunner {
+	if r != nil {
+		r.resolver = res
+	}
+	return r
 }
 
 // RunEvent executes all enabled hooks matching event and toolName in order.
@@ -90,10 +100,22 @@ func (r *HookRunner) execOne(ctx context.Context, h config.AgentHookConfig, even
 	}
 	rawIn, _ := json.Marshal(inObj)
 
-	cmd := exec.CommandContext(runCtx, h.Command, h.Args...)
+	cmdBin := h.Command
+	env := append(os.Environ(), "DODO_HOOK_ACTIVE=1")
+	if r.resolver != nil {
+		if res, rerr := r.resolver.Resolve(toolpath.ResolveRequest{
+			Primary: toolpath.Candidate{Command: h.Command},
+		}); rerr == nil && res.Path != "" {
+			cmdBin = res.Path
+			env = toolpath.ApplyEnv(env, res.EnvPATH, r.resolver.ClientEnv(), nil)
+		} else {
+			env = toolpath.ApplyEnv(env, r.resolver.ChildEnvPATH(), r.resolver.ClientEnv(), nil)
+		}
+	}
+	cmd := exec.CommandContext(runCtx, cmdBin, h.Args...)
 	agent.ConfigureBackgroundCmd(cmd)
 	cmd.Dir = r.root
-	cmd.Env = append(os.Environ(), "DODO_HOOK_ACTIVE=1")
+	cmd.Env = env
 	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Stdin = bytes.NewReader(rawIn)
 	var stdout, stderr bytes.Buffer

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,8 +11,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
+
+	"dodo/internal/filelock"
 )
+
+var hookFileMu sync.Mutex
 
 const dodoHookCmdMarker = "hook emit --agent"
 
@@ -370,7 +376,7 @@ func DetectExternalHarnesses(opts HarnessDetectOptions) []ExternalHarnessStatus 
 				return p, nil
 			}
 			for _, dir := range opts.ExtraPaths {
-				dir = strings.TrimSpace(dir)
+				dir = expandTildePath(strings.TrimSpace(dir))
 				if dir == "" {
 					continue
 				}
@@ -668,8 +674,8 @@ func inspectExternalHookWithLookPath(agentID, path string, lookPathFn func(strin
 		return inspectAGYHookFile(path, data, content, lookPathFn)
 	}
 
-	var root map[string]any
-	if err := json.Unmarshal(data, &root); err != nil {
+	root, err := unmarshalHookJSONObject(path, data)
+	if err != nil {
 		if isDodoHookCmd(content, id) {
 			insp.Installed = true
 			insp.Issues = appendUniqueStr(insp.Issues, "settings file is not valid JSON")
@@ -832,8 +838,7 @@ func IsExternalHookInstalled(agentID, path string) bool {
 	if id == "agy" {
 		return inspectAGYHookFile(path, data, content, exec.LookPath).Installed
 	}
-	var root map[string]any
-	if err := json.Unmarshal(data, &root); err == nil {
+	if root, err := unmarshalHookJSONObject(path, data); err == nil {
 		hooksObj, _ := root["hooks"].(map[string]any)
 		for _, rawList := range hooksObj {
 			if list, ok := rawList.([]any); ok && hookListHasDodo(list, id) {
@@ -1000,88 +1005,96 @@ func buildCursorHooksMap(binary string) map[string]any {
 }
 
 func installStandardJSONHookFile(path, agent, binary string, events []string, dryRun bool) (InstallHookResult, error) {
-	bin := strings.TrimSpace(binary)
-	if bin == "" {
-		bin = "dodo"
-	}
-	root := map[string]any{}
-	if data, err := os.ReadFile(path); err == nil {
-		if len(strings.TrimSpace(string(data))) > 0 {
-			if err := json.Unmarshal(data, &root); err != nil {
-				return InstallHookResult{}, fmt.Errorf("parse %s: %w", path, err)
-			}
+	var out InstallHookResult
+	err := withHookFileLock(path, dryRun, func() error {
+		bin := strings.TrimSpace(binary)
+		if bin == "" {
+			bin = "dodo"
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return InstallHookResult{}, err
-	}
+		root := map[string]any{}
+		if data, err := os.ReadFile(path); err == nil {
+			parsed, perr := unmarshalHookJSONObject(path, data)
+			if perr != nil {
+				return fmt.Errorf("parse %s: %w", path, perr)
+			}
+			root = parsed
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 
-	var hooksObj map[string]any
-	if rawHooks, exists := root["hooks"]; exists && rawHooks != nil {
-		m, ok := rawHooks.(map[string]any)
-		if !ok {
-			return InstallHookResult{}, fmt.Errorf("parse %s: expected \"hooks\" to be a JSON object", path)
-		}
-		hooksObj = m
-	} else {
-		hooksObj = map[string]any{}
-	}
-	cmd := DodoHookCommand(bin, agent)
-	added := 0
-	updated := 0
-	var addedEvents []string
-	var updatedEvents []string
-	for _, ev := range events {
-		existing, _ := hooksObj[ev].([]any)
-		if hookListHasDodo(existing, agent) {
-			if upgraded, changed := upgradeStandardDodoHookList(existing, agent, bin); changed {
-				hooksObj[ev] = upgraded
-				updated++
-				updatedEvents = append(updatedEvents, ev)
+		var hooksObj map[string]any
+		if rawHooks, exists := root["hooks"]; exists && rawHooks != nil {
+			m, ok := rawHooks.(map[string]any)
+			if !ok {
+				return fmt.Errorf("parse %s: expected \"hooks\" to be a JSON object", path)
 			}
-			continue
+			hooksObj = m
+		} else {
+			hooksObj = map[string]any{}
 		}
-		entry := map[string]any{
-			"hooks": []any{
-				map[string]any{
-					"type":    "command",
-					"command": cmd,
+		cmd := DodoHookCommand(bin, agent)
+		added := 0
+		updated := 0
+		var addedEvents []string
+		var updatedEvents []string
+		for _, ev := range events {
+			var existing []any
+			if rawEv, exists := hooksObj[ev]; exists && rawEv != nil {
+				list, ok := rawEv.([]any)
+				if !ok {
+					return fmt.Errorf("parse %s: expected hooks.%s to be a JSON array", path, ev)
+				}
+				existing = list
+			}
+			if hookListHasDodo(existing, agent) {
+				if upgraded, changed := upgradeStandardDodoHookList(existing, agent, bin); changed {
+					hooksObj[ev] = upgraded
+					updated++
+					updatedEvents = append(updatedEvents, ev)
+				}
+				continue
+			}
+			entry := map[string]any{
+				"hooks": []any{
+					map[string]any{
+						"type":    "command",
+						"command": cmd,
+					},
 				},
-			},
+			}
+			if agent == "gemini" && (ev == "BeforeTool" || ev == "AfterTool") {
+				entry["matcher"] = "*"
+			} else if agent == "codex" && (ev == "PreToolUse" || ev == "PostToolUse") {
+				entry["matcher"] = ".*"
+			}
+			hooksObj[ev] = append(existing, entry)
+			added++
+			addedEvents = append(addedEvents, ev)
 		}
-		if agent == "gemini" && (ev == "BeforeTool" || ev == "AfterTool") {
-			entry["matcher"] = "*"
-		} else if agent == "codex" && (ev == "PreToolUse" || ev == "PostToolUse") {
-			entry["matcher"] = ".*"
-		}
-		hooksObj[ev] = append(existing, entry)
-		added++
-		addedEvents = append(addedEvents, ev)
-	}
-	root["hooks"] = hooksObj
+		root["hooks"] = hooksObj
 
-	encoded, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return InstallHookResult{}, err
-	}
-	encoded = append(encoded, '\n')
-	res := InstallHookResult{
-		Agent:            agent,
-		Path:             path,
-		Binary:           bin,
-		Added:            added,
-		Updated:          updated,
-		AddedEvents:      addedEvents,
-		UpdatedEvents:    updatedEvents,
-		AlreadyInstalled: added == 0 && updated == 0,
-		Preview:          string(encoded),
-	}
-	if dryRun || (added == 0 && updated == 0) {
-		return res, nil
-	}
-	if err := writeHookFileAtomic(path, encoded, 0o600); err != nil {
-		return InstallHookResult{}, err
-	}
-	return res, nil
+		encoded, err := marshalHookJSON(root)
+		if err != nil {
+			return err
+		}
+		res := InstallHookResult{
+			Agent:            agent,
+			Path:             path,
+			Binary:           bin,
+			Added:            added,
+			Updated:          updated,
+			AddedEvents:      addedEvents,
+			UpdatedEvents:    updatedEvents,
+			AlreadyInstalled: added == 0 && updated == 0,
+			Preview:          string(encoded),
+		}
+		out = res
+		if dryRun || (added == 0 && updated == 0) {
+			return nil
+		}
+		return writeHookFileAtomic(path, encoded, 0o600)
+	})
+	return out, err
 }
 
 // upgradeStandardDodoHookList repairs outdated standalone Dodo hook entries
@@ -1162,77 +1175,85 @@ func cloneMap(src map[string]any) map[string]any {
 }
 
 func installCursorHookFile(path, binary string, dryRun bool) (InstallHookResult, error) {
-	bin := strings.TrimSpace(binary)
-	if bin == "" {
-		bin = "dodo"
-	}
-	root := map[string]any{}
-	if data, err := os.ReadFile(path); err == nil {
-		if len(strings.TrimSpace(string(data))) > 0 {
-			if err := json.Unmarshal(data, &root); err != nil {
-				return InstallHookResult{}, fmt.Errorf("parse %s: %w", path, err)
+	var out InstallHookResult
+	err := withHookFileLock(path, dryRun, func() error {
+		bin := strings.TrimSpace(binary)
+		if bin == "" {
+			bin = "dodo"
+		}
+		root := map[string]any{}
+		if data, err := os.ReadFile(path); err == nil {
+			parsed, perr := unmarshalHookJSONObject(path, data)
+			if perr != nil {
+				return fmt.Errorf("parse %s: %w", path, perr)
 			}
+			root = parsed
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return InstallHookResult{}, err
-	}
-	if _, ok := root["version"]; !ok {
-		root["version"] = 1
-	}
-	var hooksObj map[string]any
-	if rawHooks, exists := root["hooks"]; exists && rawHooks != nil {
-		m, ok := rawHooks.(map[string]any)
-		if !ok {
-			return InstallHookResult{}, fmt.Errorf("parse %s: expected \"hooks\" to be a JSON object", path)
+		if _, ok := root["version"]; !ok {
+			root["version"] = 1
 		}
-		hooksObj = m
-	} else {
-		hooksObj = map[string]any{}
-	}
-	added := 0
-	updated := 0
-	var addedEvents []string
-	var updatedEvents []string
-	for _, spec := range cursorHookSpecs(bin) {
-		ev, cmd := spec[0], spec[1]
-		existing, _ := hooksObj[ev].([]any)
-		if hookListHasDodo(existing, "cursor") {
-			if upgraded, changed := upgradeStandardDodoHookList(existing, "cursor", bin); changed {
-				hooksObj[ev] = upgraded
-				updated++
-				updatedEvents = append(updatedEvents, ev)
+		var hooksObj map[string]any
+		if rawHooks, exists := root["hooks"]; exists && rawHooks != nil {
+			m, ok := rawHooks.(map[string]any)
+			if !ok {
+				return fmt.Errorf("parse %s: expected \"hooks\" to be a JSON object", path)
 			}
-			continue
+			hooksObj = m
+		} else {
+			hooksObj = map[string]any{}
 		}
-		hooksObj[ev] = append(existing, map[string]any{"command": cmd})
-		added++
-		addedEvents = append(addedEvents, ev)
-	}
-	root["hooks"] = hooksObj
+		added := 0
+		updated := 0
+		var addedEvents []string
+		var updatedEvents []string
+		for _, spec := range cursorHookSpecs(bin) {
+			ev, cmd := spec[0], spec[1]
+			var existing []any
+			if rawEv, exists := hooksObj[ev]; exists && rawEv != nil {
+				list, ok := rawEv.([]any)
+				if !ok {
+					return fmt.Errorf("parse %s: expected hooks.%s to be a JSON array", path, ev)
+				}
+				existing = list
+			}
+			if hookListHasDodo(existing, "cursor") {
+				if upgraded, changed := upgradeStandardDodoHookList(existing, "cursor", bin); changed {
+					hooksObj[ev] = upgraded
+					updated++
+					updatedEvents = append(updatedEvents, ev)
+				}
+				continue
+			}
+			hooksObj[ev] = append(existing, map[string]any{"command": cmd})
+			added++
+			addedEvents = append(addedEvents, ev)
+		}
+		root["hooks"] = hooksObj
 
-	encoded, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return InstallHookResult{}, err
-	}
-	encoded = append(encoded, '\n')
-	res := InstallHookResult{
-		Agent:            "cursor",
-		Path:             path,
-		Binary:           bin,
-		Added:            added,
-		Updated:          updated,
-		AddedEvents:      addedEvents,
-		UpdatedEvents:    updatedEvents,
-		AlreadyInstalled: added == 0 && updated == 0,
-		Preview:          string(encoded),
-	}
-	if dryRun || (added == 0 && updated == 0) {
-		return res, nil
-	}
-	if err := writeHookFileAtomic(path, encoded, 0o600); err != nil {
-		return InstallHookResult{}, err
-	}
-	return res, nil
+		encoded, err := marshalHookJSON(root)
+		if err != nil {
+			return err
+		}
+		res := InstallHookResult{
+			Agent:            "cursor",
+			Path:             path,
+			Binary:           bin,
+			Added:            added,
+			Updated:          updated,
+			AddedEvents:      addedEvents,
+			UpdatedEvents:    updatedEvents,
+			AlreadyInstalled: added == 0 && updated == 0,
+			Preview:          string(encoded),
+		}
+		out = res
+		if dryRun || (added == 0 && updated == 0) {
+			return nil
+		}
+		return writeHookFileAtomic(path, encoded, 0o600)
+	})
+	return out, err
 }
 
 type codexNotifyKind int
@@ -1752,6 +1773,16 @@ func extractCodexNotifyArgs(lines []string, r codexNotifyRange) ([]string, bool)
 }
 
 func installCodexHookFile(path, binary string, dryRun bool) (InstallHookResult, error) {
+	var out InstallHookResult
+	err := withHookFileLock(path, dryRun, func() error {
+		res, ierr := installCodexHookFileLocked(path, binary, dryRun)
+		out = res
+		return ierr
+	})
+	return out, err
+}
+
+func installCodexHookFileLocked(path, binary string, dryRun bool) (InstallHookResult, error) {
 	bin := strings.TrimSpace(binary)
 	if bin == "" {
 		bin = "dodo"
@@ -1852,6 +1883,16 @@ func installCodexHookFile(path, binary string, dryRun bool) (InstallHookResult, 
 }
 
 func uninstallCodexHookFile(path string, dryRun bool) (UninstallHookResult, error) {
+	var out UninstallHookResult
+	err := withHookFileLock(path, dryRun, func() error {
+		res, uerr := uninstallCodexHookFileLocked(path, dryRun)
+		out = res
+		return uerr
+	})
+	return out, err
+}
+
+func uninstallCodexHookFileLocked(path string, dryRun bool) (UninstallHookResult, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return UninstallHookResult{Agent: "codex", Path: path, NotFound: true, DryRun: dryRun}, nil
@@ -1929,6 +1970,16 @@ func uninstallCodexHookFile(path string, dryRun bool) (UninstallHookResult, erro
 }
 
 func uninstallJSONHookFile(path, agent string, dryRun bool) (UninstallHookResult, error) {
+	var out UninstallHookResult
+	err := withHookFileLock(path, dryRun, func() error {
+		res, uerr := uninstallJSONHookFileLocked(path, agent, dryRun)
+		out = res
+		return uerr
+	})
+	return out, err
+}
+
+func uninstallJSONHookFileLocked(path, agent string, dryRun bool) (UninstallHookResult, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return UninstallHookResult{Agent: agent, Path: path, NotFound: true, DryRun: dryRun}, nil
@@ -1936,8 +1987,8 @@ func uninstallJSONHookFile(path, agent string, dryRun bool) (UninstallHookResult
 	if err != nil {
 		return UninstallHookResult{}, err
 	}
-	root := map[string]any{}
-	if err := json.Unmarshal(data, &root); err != nil {
+	root, err := unmarshalHookJSONObject(path, data)
+	if err != nil {
 		return UninstallHookResult{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 	hooksObj, _ := root["hooks"].(map[string]any)
@@ -2003,11 +2054,10 @@ func uninstallJSONHookFile(path, agent string, dryRun bool) (UninstallHookResult
 	if dryRun {
 		return res, nil
 	}
-	encoded, err := json.MarshalIndent(root, "", "  ")
+	encoded, err := marshalHookJSON(root)
 	if err != nil {
 		return UninstallHookResult{}, err
 	}
-	encoded = append(encoded, '\n')
 	if err := writeHookFileAtomic(path, encoded, 0o600); err != nil {
 		return UninstallHookResult{}, err
 	}
@@ -2255,8 +2305,8 @@ func inspectAGYHookFile(path string, data []byte, content string, lookPathFn fun
 		Path:   path,
 		Exists: true,
 	}
-	var root map[string]any
-	if err := json.Unmarshal(data, &root); err != nil {
+	root, err := unmarshalHookJSONObject(path, data)
+	if err != nil {
 		if isDodoHookCmd(content, "agy") {
 			insp.Installed = true
 			insp.Issues = appendUniqueStr(insp.Issues, "hooks.json is not valid JSON")
@@ -2318,77 +2368,95 @@ func inspectAGYHookFile(path string, data []byte, content string, lookPathFn fun
 }
 
 func installAGYHookFile(path, binary string, dryRun bool) (InstallHookResult, error) {
-	bin := strings.TrimSpace(binary)
-	if bin == "" {
-		bin = "dodo"
-	}
-	root := map[string]any{}
-	if data, err := os.ReadFile(path); err == nil {
-		if len(strings.TrimSpace(string(data))) > 0 {
-			if err := json.Unmarshal(data, &root); err != nil {
-				return InstallHookResult{}, fmt.Errorf("parse %s: %w", path, err)
+	var out InstallHookResult
+	err := withHookFileLock(path, dryRun, func() error {
+		bin := strings.TrimSpace(binary)
+		if bin == "" {
+			bin = "dodo"
+		}
+		root := map[string]any{}
+		if data, err := os.ReadFile(path); err == nil {
+			parsed, perr := unmarshalHookJSONObject(path, data)
+			if perr != nil {
+				return fmt.Errorf("parse %s: %w", path, perr)
 			}
+			root = parsed
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return InstallHookResult{}, err
-	}
-	var dodoSpec map[string]any
-	if raw, exists := root["dodo"]; exists && raw != nil {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			return InstallHookResult{}, fmt.Errorf("parse %s: expected \"dodo\" hook entry to be a JSON object", path)
-		}
-		dodoSpec = m
-	} else {
-		dodoSpec = map[string]any{}
-	}
-	cmd := DodoHookCommand(bin, "agy")
-	added := 0
-	updated := 0
-	var addedEvents []string
-	var updatedEvents []string
-	for _, ev := range agyHookEvents {
-		existing, _ := dodoSpec[ev].([]any)
-		if hookListHasDodo(existing, "agy") {
-			if upgraded, changed := upgradeStandardDodoHookList(existing, "agy", bin); changed {
-				dodoSpec[ev] = upgraded
-				updated++
-				updatedEvents = append(updatedEvents, ev)
+		var dodoSpec map[string]any
+		if raw, exists := root["dodo"]; exists && raw != nil {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("parse %s: expected \"dodo\" hook entry to be a JSON object", path)
 			}
-			continue
+			dodoSpec = m
+		} else {
+			dodoSpec = map[string]any{}
 		}
-		dodoSpec[ev] = append(existing, agyEventEntry(ev, cmd))
-		added++
-		addedEvents = append(addedEvents, ev)
-	}
-	root["dodo"] = dodoSpec
+		cmd := DodoHookCommand(bin, "agy")
+		added := 0
+		updated := 0
+		var addedEvents []string
+		var updatedEvents []string
+		for _, ev := range agyHookEvents {
+			var existing []any
+			if rawEv, exists := dodoSpec[ev]; exists && rawEv != nil {
+				list, ok := rawEv.([]any)
+				if !ok {
+					return fmt.Errorf("parse %s: expected dodo.%s to be a JSON array", path, ev)
+				}
+				existing = list
+			}
+			if hookListHasDodo(existing, "agy") {
+				if upgraded, changed := upgradeStandardDodoHookList(existing, "agy", bin); changed {
+					dodoSpec[ev] = upgraded
+					updated++
+					updatedEvents = append(updatedEvents, ev)
+				}
+				continue
+			}
+			dodoSpec[ev] = append(existing, agyEventEntry(ev, cmd))
+			added++
+			addedEvents = append(addedEvents, ev)
+		}
+		root["dodo"] = dodoSpec
 
-	encoded, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return InstallHookResult{}, err
-	}
-	encoded = append(encoded, '\n')
-	res := InstallHookResult{
-		Agent:            "agy",
-		Path:             path,
-		Binary:           bin,
-		Added:            added,
-		Updated:          updated,
-		AddedEvents:      addedEvents,
-		UpdatedEvents:    updatedEvents,
-		AlreadyInstalled: added == 0 && updated == 0,
-		Preview:          string(encoded),
-	}
-	if dryRun || (added == 0 && updated == 0) {
-		return res, nil
-	}
-	if err := writeHookFileAtomic(path, encoded, 0o600); err != nil {
-		return InstallHookResult{}, err
-	}
-	return res, nil
+		encoded, err := marshalHookJSON(root)
+		if err != nil {
+			return err
+		}
+		res := InstallHookResult{
+			Agent:            "agy",
+			Path:             path,
+			Binary:           bin,
+			Added:            added,
+			Updated:          updated,
+			AddedEvents:      addedEvents,
+			UpdatedEvents:    updatedEvents,
+			AlreadyInstalled: added == 0 && updated == 0,
+			Preview:          string(encoded),
+		}
+		out = res
+		if dryRun || (added == 0 && updated == 0) {
+			return nil
+		}
+		return writeHookFileAtomic(path, encoded, 0o600)
+	})
+	return out, err
 }
 
 func uninstallAGYHookFile(path string, dryRun bool) (UninstallHookResult, error) {
+	var out UninstallHookResult
+	err := withHookFileLock(path, dryRun, func() error {
+		res, uerr := uninstallAGYHookFileLocked(path, dryRun)
+		out = res
+		return uerr
+	})
+	return out, err
+}
+
+func uninstallAGYHookFileLocked(path string, dryRun bool) (UninstallHookResult, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return UninstallHookResult{Agent: "agy", Path: path, NotFound: true, DryRun: dryRun}, nil
@@ -2396,8 +2464,8 @@ func uninstallAGYHookFile(path string, dryRun bool) (UninstallHookResult, error)
 	if err != nil {
 		return UninstallHookResult{}, err
 	}
-	root := map[string]any{}
-	if err := json.Unmarshal(data, &root); err != nil {
+	root, err := unmarshalHookJSONObject(path, data)
+	if err != nil {
 		return UninstallHookResult{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 	names := make([]string, 0, len(root))
@@ -2485,11 +2553,10 @@ func uninstallAGYHookFile(path string, dryRun bool) (UninstallHookResult, error)
 	if dryRun {
 		return res, nil
 	}
-	encoded, err := json.MarshalIndent(root, "", "  ")
+	encoded, err := marshalHookJSON(root)
 	if err != nil {
 		return UninstallHookResult{}, err
 	}
-	encoded = append(encoded, '\n')
 	if err := writeHookFileAtomic(path, encoded, 0o600); err != nil {
 		return UninstallHookResult{}, err
 	}
@@ -2764,6 +2831,16 @@ func inspectManagedJSHookFile(agent, path, content string, lookPathFn func(strin
 }
 
 func installManagedJSHookFile(path, agent, binary string, events []string, content string, dryRun bool) (InstallHookResult, error) {
+	var out InstallHookResult
+	err := withHookFileLock(path, dryRun, func() error {
+		res, ierr := installManagedJSHookFileLocked(path, agent, binary, events, content, dryRun)
+		out = res
+		return ierr
+	})
+	return out, err
+}
+
+func installManagedJSHookFileLocked(path, agent, binary string, events []string, content string, dryRun bool) (InstallHookResult, error) {
 	bin := strings.TrimSpace(binary)
 	if bin == "" {
 		bin = "dodo"
@@ -2812,6 +2889,16 @@ func installManagedJSHookFile(path, agent, binary string, events []string, conte
 }
 
 func uninstallManagedJSHookFile(path, agent string, events []string, dryRun bool) (UninstallHookResult, error) {
+	var out UninstallHookResult
+	err := withHookFileLock(path, dryRun, func() error {
+		res, uerr := uninstallManagedJSHookFileLocked(path, agent, events, dryRun)
+		out = res
+		return uerr
+	})
+	return out, err
+}
+
+func uninstallManagedJSHookFileLocked(path, agent string, events []string, dryRun bool) (UninstallHookResult, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return UninstallHookResult{Agent: agent, Path: path, NotFound: true, DryRun: dryRun}, nil
@@ -2849,8 +2936,67 @@ func uninstallManagedJSHookFile(path, agent string, events []string, dryRun bool
 	return res, nil
 }
 
+func withHookFileLock(path string, dryRun bool, fn func() error) error {
+	if dryRun || strings.TrimSpace(path) == "" {
+		return fn()
+	}
+	hookFileMu.Lock()
+	defer hookFileMu.Unlock()
+	unlock, err := filelock.Acquire(path)
+	if err != nil {
+		return fmt.Errorf("lock hook file %s: %w", path, err)
+	}
+	defer unlock()
+	return fn()
+}
+
+func unmarshalHookJSONObject(path string, data []byte) (map[string]any, error) {
+	clean := StripJSONC(data)
+	if len(bytes.TrimSpace(clean)) == 0 {
+		return map[string]any{}, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(clean))
+	dec.UseNumber()
+	var raw any
+	if err := dec.Decode(&raw); err != nil {
+		return nil, FormatJSONError(path, data, err)
+	}
+	if raw == nil {
+		return map[string]any{}, nil
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("expected top-level JSON object")
+	}
+	return obj, nil
+}
+
+func marshalHookJSON(v any) ([]byte, error) {
+	data, err := MarshalJSONClean(v)
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func expandTildePath(p string) string {
+	if p == "~" {
+		if h, err := os.UserHomeDir(); err == nil && h != "" {
+			return h
+		}
+		return p
+	}
+	if strings.HasPrefix(p, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(p, `~\`)) {
+		if h, err := os.UserHomeDir(); err == nil && h != "" {
+			return filepath.Join(h, p[2:])
+		}
+	}
+	return p
+}
+
 func writeHookFileAtomic(path string, data []byte, defaultPerm os.FileMode) error {
-	dir := filepath.Dir(path)
+	target := filelock.ResolveTarget(path)
+	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -2858,7 +3004,7 @@ func writeHookFileAtomic(path string, data []byte, defaultPerm os.FileMode) erro
 	if perm == 0 {
 		perm = 0o600
 	}
-	if info, err := os.Stat(path); err == nil {
+	if info, err := os.Stat(target); err == nil {
 		perm = info.Mode().Perm()
 	}
 	tmp, err := os.CreateTemp(dir, ".dodo-hook-*")
@@ -2866,19 +3012,30 @@ func writeHookFileAtomic(path string, data []byte, defaultPerm os.FileMode) erro
 		return err
 	}
 	tmpName := tmp.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpName)
 		return err
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	renamed = true
+	return nil
 }

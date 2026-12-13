@@ -598,18 +598,21 @@ func (a *App) openCommandPalette() {
 		{Label: "Switch Theme", Detail: "dodo (dark), dodo-paper (light), and 18+ presets", Action: func() {
 			a.openThemePickerModal()
 		}},
-		{Label: "Jump to Pending Permission", Detail: "Focus the agent waiting for approval", Badge: "Alt+P", Action: func() {
+	}
+	items = append(items, a.paletteSettingItems()...)
+	items = append(items,
+		ModalItem{Label: "Jump to Pending Permission", Detail: "Focus the agent waiting for approval", Badge: "Alt+P", Action: func() {
 			a.jumpToPermission()
 		}},
-		{Label: "Split Right (Choose Pane…)", Detail: "Split horizontally with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+V", Action: func() {
+		ModalItem{Label: "Split Right (Choose Pane…)", Detail: "Split horizontally with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+V", Action: func() {
 			a.openSplitPickerModal(core.SplitHorizontal)
 		}},
-		{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+S", Action: func() {
+		ModalItem{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+S", Action: func() {
 			a.openSplitPickerModal(core.SplitVertical)
 		}},
-		{Label: "Toggle Pane Zoom", Detail: "Maximize or restore active pane", Badge: "Alt+Z", Action: a.toggleZoom},
-		{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: "Ctrl+B", Action: a.toggleSidebar},
-	}
+		ModalItem{Label: "Toggle Pane Zoom", Detail: "Maximize or restore active pane", Badge: "Alt+Z", Action: a.toggleZoom},
+		ModalItem{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: "Ctrl+B", Action: a.toggleSidebar},
+	)
 	if ag := a.activeAgent(); ag != nil {
 		items = append(items,
 			ModalItem{Label: "Agent: Clear Conversation", Detail: "Reset current Agent session", Action: func() {
@@ -1071,89 +1074,12 @@ func (a *App) openModelPickerWithRemote(remotePID string, remote []llm.RemoteMod
 	if ag == nil {
 		return
 	}
-	snap := ag.Snapshot()
-	providers := a.cfg.NativeAgent.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
+	choices, selected, activePID := a.buildModelChoices(ag, remotePID, remote)
+	items := make([]ModalItem, 0, len(choices)+2)
+	for _, c := range choices {
+		items = append(items, c.toModalItem())
 	}
-	var items []ModalItem
-	selected := 0
-	for _, pid := range config.SortedProviderIDs(providers) {
-		pc := providers[pid]
-		if pc.Disabled {
-			continue
-		}
-		models := append([]config.ModelConfig(nil), pc.Models...)
-		include := func(id string, ctxWin int) {
-			if id == "" {
-				return
-			}
-			for _, m := range models {
-				if strings.EqualFold(m.ID, id) {
-					return
-				}
-			}
-			models = append(models, config.ModelConfig{ID: id, ContextWindow: ctxWin})
-		}
-		include(pc.DefaultModel, 0)
-		if snap.ProviderID == pid {
-			include(snap.Model, 0)
-		}
-		for _, catID := range catalogModelsForProvider(pid, pc.Kind) {
-			include(catID, 0)
-		}
-		if pid == remotePID {
-			for _, rm := range remote {
-				include(rm.ID, rm.ContextWindow)
-			}
-		}
-		_, keySrc := config.ResolveProviderAPIKey(pid, pc, a.cfg.AgentSecrets)
-		badge := "no key"
-		if keySrc != "" {
-			badge = "ready"
-		}
-		if pid == "ollama" && keySrc == "" {
-			badge = "local"
-		}
-		for _, mod := range models {
-			pID, mID := pid, mod.ID
-			if mID == "" {
-				continue
-			}
-			label := pID + " / " + mID
-			if pID == snap.ProviderID && mID == snap.Model {
-				label = "* " + label
-				selected = len(items)
-			}
-			detail := pc.EffectiveName(pID)
-			win := mod.ContextWindow
-			if win == 0 {
-				win = llm.KnownContextWindow(mID, pc, a.cfg.NativeAgent.ContextWindow)
-			}
-			if win > 0 {
-				detail = fmt.Sprintf("%dk · %s", win/1000, detail)
-			}
-			items = append(items, ModalItem{Label: label, Detail: detail,
-				Badge: badge,
-				Action: func() {
-					if err := ag.SetNativeProviderModel(pID, mID); err != nil {
-						a.Toast(err.Error())
-						return
-					}
-					_ = a.persistNativeConfig(func(na *config.NativeAgentConfig) error {
-						na.DefaultProvider = pID
-						na.DefaultModel = mID
-						return nil
-					})
-					a.Toast(fmt.Sprintf("Model: %s / %s", pID, mID))
-				},
-			})
-		}
-	}
-	curPID := snap.ProviderID
-	if curPID == "" {
-		curPID, _, _ = config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
-	}
+	curPID := fallback(activePID, "anthropic")
 	var anchorCopy *core.Rect
 	if anchor != nil {
 		c := *anchor
@@ -1191,53 +1117,33 @@ func (a *App) openModelPickerWithRemote(remotePID string, remote []llm.RemoteMod
 }
 
 func (a *App) openAPIKeyModal() {
-	providers := a.cfg.NativeAgent.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
-	}
-	var items []ModalItem
-	for _, pid := range config.SortedProviderIDs(providers) {
-		pID := pid
-		pc := providers[pid]
-		if pc.Disabled {
-			continue
-		}
-		_, keySrc := config.ResolveProviderAPIKey(pID, pc, a.cfg.AgentSecrets)
-		badge := "missing"
-		if keySrc != "" {
-			badge = keySrc
-		} else if pID == "ollama" {
-			badge = "local"
-		}
+	infos := a.collectAPIKeyChoices()
+	items := make([]ModalItem, 0, len(infos))
+	for _, info := range infos {
+		pID := info.providerID
 		items = append(items, ModalItem{
 			Label:  pID,
-			Detail: pc.EffectiveName(pID),
-			Badge:  badge,
+			Detail: info.detail,
+			Badge:  info.badge,
 			Action: func() {
 				a.openModal(&Modal{
 					Title:       "Set API Key for " + pID,
 					Placeholder: "Paste API key (empty clears saved key)…",
-					Hint:        "Saved securely to 0600 .agent-secrets.json & hot-applied · Esc cancels",
+					Hint:        "Saved securely to 0600 secret store & hot-applied · Esc cancels",
 					Secret:      true,
 					OnSubmit: func(key string) {
 						key = strings.TrimSpace(key)
-						if a.cfg.FilePath == "" {
-							a.cfg.FilePath = config.Path()
-						}
-						if a.cfg.AgentSecrets == nil {
-							a.cfg.AgentSecrets = map[string]string{}
-						}
-						if key == "" {
-							delete(a.cfg.AgentSecrets, pID)
-						} else {
-							a.cfg.AgentSecrets[pID] = key
-						}
-						if err := config.SaveAgentSecrets(a.cfg.FilePath, a.cfg.AgentSecrets); err != nil {
+						if err := a.persistAgentSecrets(func(secrets map[string]string) error {
+							if key == "" {
+								delete(secrets, pID)
+							} else {
+								secrets[pID] = key
+							}
+							return nil
+						}); err != nil {
 							a.Toast("Save key failed: " + err.Error())
 							return
 						}
-						a.mgr.UpdateConfig(a.cfg)
-						a.notifyConfigChanged(a.cfg.FilePath)
 						if key == "" {
 							a.Toast("Cleared saved API key for " + pID)
 						} else {
@@ -1258,24 +1164,17 @@ func (a *App) openAPIKeyModal() {
 }
 
 func (a *App) openThemePickerModal() {
-	presets := config.ThemePresets()
-	items := make([]ModalItem, 0, len(presets))
-	for _, pr := range presets {
-		name := pr.Theme.Name
-		items = append(items, ModalItem{
-			Label:  pr.Label,
-			Detail: pr.Description,
-			Badge:  pr.Tone(),
-			Action: func() {
-				a.SetTheme(name, true)
-			},
-		})
+	choices, selected := a.buildThemeChoices()
+	items := make([]ModalItem, 0, len(choices))
+	for _, c := range choices {
+		items = append(items, c.toModalItem())
 	}
 	a.openModal(&Modal{
 		Title:       "Switch Theme",
 		Placeholder: "Filter themes…",
-		Hint:        "Enter applies & saves theme to config.json",
+		Hint:        "* Current · Enter applies & saves theme to config",
 		Filterable:  true,
+		Selected:    selected,
 		mouseSelect: true,
 		Items:       items,
 	})

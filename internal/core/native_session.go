@@ -2,17 +2,21 @@ package core
 
 import (
 	"context"
-	"dodo/internal/agent/llm"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
+	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 )
 
@@ -34,8 +38,49 @@ func (h *nativeHostBridge) RequestPermission(ctx context.Context, req acp.Reques
 }
 
 type nativeRunner struct {
-	sess *harness.Session
-	ctrl *AgentController
+	sess               *harness.Session
+	ctrl               *AgentController
+	localHost          *agent.LocalHostEnv
+	mcpFingerprintMu   sync.Mutex
+	lastMCPFingerprint string
+}
+
+func computeMCPReconcileFingerprint(servers map[string]config.MCPServerConfig, secrets map[string]config.BoundMCPSecret, trusted bool) string {
+	payload := struct {
+		Servers map[string]config.MCPServerConfig `json:"servers"`
+		Secrets map[string]config.BoundMCPSecret  `json:"secrets"`
+		Trusted bool                              `json:"trusted"`
+	}{
+		Servers: servers,
+		Secrets: secrets,
+		Trusted: trusted,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (nr *nativeRunner) maybeReconcileMCP(na config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, trusted bool) {
+	if nr == nil || nr.sess == nil {
+		return
+	}
+	fp := computeMCPReconcileFingerprint(na.MCPServers, mcpSecrets, trusted)
+	nr.mcpFingerprintMu.Lock()
+	if nr.lastMCPFingerprint == fp {
+		nr.mcpFingerprintMu.Unlock()
+		return
+	}
+	nr.lastMCPFingerprint = fp
+	nr.mcpFingerprintMu.Unlock()
+
+	rev := nr.sess.AllocateMCPRevision()
+	naClone := config.CloneNativeAgentConfig(na)
+	secretsClone := config.CloneAgentMCPSecrets(mcpSecrets)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, _ = nr.sess.ReconcileMCPServersWithTrust(ctx, rev, naClone, secretsClone, trusted)
+	}()
 }
 
 type nativeRunnerInit struct {
@@ -56,6 +101,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	initVer := a.cfgVersion
 	cfg := a.cfg
 	root := a.root
+	backend := a.backend
 	mode := a.mode
 	modelOverridden := a.modelOverridden
 	overrideProvID := a.providerID
@@ -85,7 +131,8 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if factory == nil {
 		return nativeRunnerInit{}, errors.New("LLM provider factory is not set")
 	}
-	prov, err := factory(provID, provCfg, apiKey, "")
+	provCfgExpanded := config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets)
+	prov, err := factory(provID, provCfgExpanded, apiKey, "")
 	if err != nil {
 		return nativeRunnerInit{}, fmt.Errorf("init %s provider: %w", provID, err)
 	}
@@ -96,7 +143,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if subProvID != "" {
 		if spCfg, ok := na.Providers[subProvID]; ok && !spCfg.Disabled {
 			spKey, _ := config.ResolveProviderAPIKey(subProvID, spCfg, cfg.AgentSecrets)
-			if sp, spErr := factory(subProvID, spCfg, spKey, ""); spErr == nil {
+			if sp, spErr := factory(subProvID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); spErr == nil {
 				subProv = sp
 				if subModel == "" {
 					subModel = spCfg.DefaultModel
@@ -105,8 +152,8 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		}
 	}
 
-	localHost := agent.NewLocalHostEnv(root, false, false)
-	localHost.SecretEnv = agent.ProviderSecretEnvNames(na)
+	localHost := agent.NewLocalHostEnvWithBackend(root, false, false, backend)
+	localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	localHost.ExtraEnv = muxEnv
 	bridge := &nativeHostBridge{LocalHostEnv: localHost, ctrl: a}
 
@@ -114,6 +161,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if cfg.FilePath != "" {
 		configDir = filepath.Dir(cfg.FilePath)
 	}
+	wsMCPTrusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
 	sess, err := harness.NewSession(harness.Options{
 		Interactive:         true,
 		AgentName:           config.NativeAgentID,
@@ -122,7 +170,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		ConfigDir:           configDir,
 		Config:              na,
 		MCPSecrets:          cfg.AgentMCPSecrets,
-		WorkspaceMCPTrusted: config.IsLocalFolderTrusted(cfg.TrustedFolders, root),
+		WorkspaceMCPTrusted: wsMCPTrusted,
 		ProviderID:          provID,
 		ProviderCfg:         provCfg,
 		Provider:            prov,
@@ -138,14 +186,20 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	}
 
 	// Connect configured MCP servers asynchronously without blocking first prompt.
+	initMCPRev := sess.AllocateMCPRevision()
 	go func() {
 		mcpCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		_ = sess.ConnectMCPServers(mcpCtx)
+		_, _ = sess.ConnectMCPServersWithRevision(mcpCtx, initMCPRev)
 	}()
 
 	return nativeRunnerInit{
-		runner:     &nativeRunner{sess: sess, ctrl: a},
+		runner: &nativeRunner{
+			sess:               sess,
+			ctrl:               a,
+			localHost:          localHost,
+			lastMCPFingerprint: computeMCPReconcileFingerprint(na.MCPServers, cfg.AgentMCPSecrets, wsMCPTrusted),
+		},
 		cfgVersion: initVer,
 		providerID: provID,
 		model:      model,

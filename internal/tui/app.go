@@ -148,6 +148,11 @@ type App struct {
 	animFrame         int
 	lastInboxNoticeID uint64
 
+	// Automatic fsnotify config watcher & non-destructive error banner state
+	cfgWatcher         *config.ConfigWatcher
+	configWatchErr     string
+	configWatchErrPath string
+
 	// Event loop channels
 	notifyCh  chan struct{}
 	postCh    chan func()
@@ -240,15 +245,62 @@ func (a *App) RequestQuit() {
 	a.quitOnce.Do(func() { close(a.quitCh) })
 }
 
+func (a *App) activeWorkspaceRoot() string {
+	if a.mgr == nil {
+		return ""
+	}
+	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		return ws.Root
+	}
+	return a.mgr.Root()
+}
+
+func (a *App) startConfigWatcher() *config.ConfigWatcher {
+	if a.cfg.FilePath == "" {
+		return nil
+	}
+	w, err := config.NewConfigWatcher(config.LoadOptions{
+		GlobalPath:    a.cfg.FilePath,
+		WorkspaceRoot: a.activeWorkspaceRoot(),
+	})
+	if err != nil {
+		return nil
+	}
+	a.cfgWatcher = w
+	return w
+}
+
+func (a *App) handleConfigWatchEvent(ev config.WatchEvent) {
+	if ev.Err != nil {
+		a.configWatchErr = ev.Err.Error()
+		a.configWatchErrPath = ev.ChangedPath
+		a.Toast("Config error (keeping last valid config): " + ev.Err.Error())
+		return
+	}
+	a.configWatchErr = ""
+	a.configWatchErrPath = ""
+	a.applyLoadedConfig(ev.Config, false)
+	if len(ev.Config.LoadWarnings) == 0 {
+		a.Toast("Config auto-reloaded")
+	}
+}
+
 func (a *App) notifyConfigChanged(path string) {
+	if a.cfgWatcher != nil {
+		a.cfgWatcher.MarkSelfWrite()
+	}
 	if path == "" {
 		return
 	}
-	go func(p string) {
+	excludeID := ""
+	if a.daemon != nil {
+		excludeID = a.daemon.ID()
+	}
+	go func(p, ex string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, p, "")
-	}(path)
+		daemon.NotifyConfigChanged(ctx, p, ex)
+	}(path, excludeID)
 }
 
 // SetTheme applies a theme preset live and optionally persists it to config.json.
@@ -257,9 +309,6 @@ func (a *App) SetTheme(name string, persist bool) {
 	if !ok {
 		return
 	}
-	a.cfg.Theme = preset.Theme
-	a.palette, a.styles = buildTheme(a.cfg.Theme)
-	a.mgr.UpdateConfig(a.cfg)
 	if persist && a.cfg.FilePath != "" {
 		if err := config.SaveTheme(a.cfg.FilePath, name); err != nil {
 			a.Toast("Theme save failed: " + err.Error())
@@ -267,10 +316,13 @@ func (a *App) SetTheme(name string, persist bool) {
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
+	a.cfg.Theme = preset.Theme
+	a.palette, a.styles = buildTheme(a.cfg.Theme)
+	a.mgr.UpdateConfig(a.cfg)
 	a.Toast("Theme: " + preset.Label)
 }
 
-// reloadConfig reloads config.json + secrets sidecar from disk and applies them live.
+// reloadConfig reloads layered global + project config + secrets from disk and applies them live.
 func (a *App) reloadConfig(announce bool) {
 	if a.cfg.FilePath == "" {
 		if announce {
@@ -278,17 +330,42 @@ func (a *App) reloadConfig(announce bool) {
 		}
 		return
 	}
-	fresh, err := config.Load(a.cfg.FilePath)
+	fresh, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    a.cfg.FilePath,
+		WorkspaceRoot: a.activeWorkspaceRoot(),
+	})
 	if err != nil {
+		a.configWatchErr = err.Error()
+		a.configWatchErrPath = a.cfg.FilePath
 		a.Toast("Reload config failed: " + err.Error())
 		return
 	}
+	a.configWatchErr = ""
+	a.configWatchErrPath = ""
+	a.applyLoadedConfig(fresh, announce)
+}
+
+func (a *App) applyLoadedConfig(fresh config.Config, announce bool) {
 	a.cfg = fresh
 	a.palette, a.styles = buildTheme(fresh.Theme)
 	caps := terminal.DetectCurrentIconCapabilities()
 	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
 	a.setMouseCapture(fresh.MouseCapture)
+	split := fresh.AgentReview.EffectiveViewMode() == "split"
+	for _, dv := range a.diffViews {
+		if dv != nil {
+			dv.sideBySide = split
+		}
+	}
 	a.mgr.UpdateConfig(fresh)
+	for _, cv := range a.configViews {
+		if cv != nil {
+			a.refreshConfigHarnesses(cv)
+			if cv.skillsDone {
+				a.refreshConfigSkills(cv)
+			}
+		}
+	}
 	if len(fresh.LoadWarnings) > 0 {
 		a.Toast("Config reloaded (warning: " + fresh.LoadWarnings[0] + ")")
 	} else if announce {
@@ -522,12 +599,176 @@ func (a *App) persistAgentsConfig(mutate func(agents map[string]config.AgentConf
 	return nil
 }
 
+func (a *App) persistTools(tools map[string]string) error {
+	cleaned := make(map[string]string, len(tools))
+	for rawID, rawCmd := range tools {
+		id := strings.TrimSpace(rawID)
+		cmd := strings.TrimSpace(rawCmd)
+		if id == "" || cmd == "" {
+			continue
+		}
+		cleaned[id] = cmd
+	}
+	if err := config.ValidateTools(cleaned); err != nil {
+		return err
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveTools(a.cfg.FilePath, cleaned); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.Tools = cleaned
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistShellArgs(args []string) error {
+	cleaned := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg != "" {
+			cleaned = append(cleaned, arg)
+		}
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveShellArgs(a.cfg.FilePath, cleaned); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.ShellArgs = cleaned
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistAgentSecrets(mutate func(secrets map[string]string) error) error {
+	candidate := make(map[string]string, len(a.cfg.AgentSecrets))
+	for k, v := range a.cfg.AgentSecrets {
+		candidate[k] = v
+	}
+	if err := mutate(candidate); err != nil {
+		return err
+	}
+	cfgPath := a.cfg.FilePath
+	if cfgPath == "" {
+		cfgPath = config.ResolveGlobalConfigPath("")
+	}
+	store, _ := config.OpenSecretStore(cfgPath, a.cfg.SecretBackend)
+	if err := store.SaveProviders(candidate); err != nil {
+		return err
+	}
+	if a.cfg.FilePath == "" {
+		a.cfg.FilePath = cfgPath
+	}
+	a.cfg.AgentSecrets = candidate
+	a.mgr.UpdateConfig(a.cfg)
+	a.notifyConfigChanged(a.cfg.FilePath)
+	return nil
+}
+
+func (a *App) persistAgentMCPSecrets(mutate func(mcpSecrets map[string]config.BoundMCPSecret) error) error {
+	candidate := config.CloneAgentMCPSecrets(a.cfg.AgentMCPSecrets)
+	if candidate == nil {
+		candidate = map[string]config.BoundMCPSecret{}
+	}
+	if err := mutate(candidate); err != nil {
+		return err
+	}
+	cfgPath := a.cfg.FilePath
+	if cfgPath == "" {
+		cfgPath = config.ResolveGlobalConfigPath("")
+	}
+	store, _ := config.OpenSecretStore(cfgPath, a.cfg.SecretBackend)
+	if err := store.SaveMCPSecrets(candidate); err != nil {
+		return err
+	}
+	if a.cfg.FilePath == "" {
+		a.cfg.FilePath = cfgPath
+	}
+	a.cfg.AgentMCPSecrets = candidate
+	a.mgr.UpdateConfig(a.cfg)
+	a.notifyConfigChanged(a.cfg.FilePath)
+	return nil
+}
+
+func (a *App) persistSecretBackend(backend string) error {
+	norm := strings.ToLower(strings.TrimSpace(backend))
+	if a.cfg.FilePath != "" {
+		if err := config.SaveSecretBackend(a.cfg.FilePath, norm); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.SecretBackend = norm
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistThemeOverrides(overrides config.Theme) error {
+	if a.cfg.FilePath != "" {
+		if err := config.SaveThemeOverrides(a.cfg.FilePath, overrides); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	base := a.cfg.Theme
+	if preset, ok := config.FindTheme(base.Name); ok {
+		base = preset.Theme
+	}
+	if v := strings.TrimSpace(overrides.Background); v != "" {
+		base.Background = v
+	}
+	if v := strings.TrimSpace(overrides.Foreground); v != "" {
+		base.Foreground = v
+	}
+	if v := strings.TrimSpace(overrides.Accent); v != "" {
+		base.Accent = v
+	}
+	if v := strings.TrimSpace(overrides.Syntax); v != "" {
+		base.Syntax = v
+	}
+	a.cfg.Theme = base
+	a.palette, a.styles = buildTheme(a.cfg.Theme)
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) resetThemeOverrides() error {
+	if a.cfg.FilePath != "" {
+		if err := config.ResetThemeOverrides(a.cfg.FilePath); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	if preset, ok := config.FindTheme(a.cfg.Theme.Name); ok {
+		a.cfg.Theme = preset.Theme
+	}
+	a.palette, a.styles = buildTheme(a.cfg.Theme)
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) resetSettingPath(keyPath []string) error {
+	if a.cfg.FilePath == "" {
+		return nil
+	}
+	if err := config.DeleteSettingPath(a.cfg.FilePath, keyPath); err != nil {
+		return err
+	}
+	a.notifyConfigChanged(a.cfg.FilePath)
+	a.reloadConfig(false)
+	return nil
+}
+
 // SyncFocusWithActivePane aligns a.focus with the active pane's kind whenever
 // navigation/switching changes the active pane.
 func (a *App) SyncFocusWithActivePane() {
 	ws := a.mgr.ActiveWorkspace()
 	if ws == nil {
 		return
+	}
+	if a.cfgWatcher != nil {
+		a.cfgWatcher.SetWorkspaceRoot(ws.Root)
 	}
 	p := ws.ActivePane()
 	if p == nil {
@@ -670,6 +911,11 @@ func (a *App) Run(ctx context.Context) error {
 		syncTimers()
 	}
 
+	cfgWatcher := a.startConfigWatcher()
+	if cfgWatcher != nil {
+		defer cfgWatcher.Close()
+	}
+
 	drawNow()
 	for !a.quitFlag.Load() {
 		select {
@@ -680,6 +926,11 @@ func (a *App) Run(ctx context.Context) error {
 		case <-reloadSigCh:
 			a.reloadConfig(true)
 			drawNow()
+		case wev, ok := <-cfgWatcher.Events():
+			if ok {
+				a.handleConfigWatchEvent(wev)
+				drawNow()
+			}
 		case <-a.quitCh:
 			return nil
 		case fn := <-a.postCh:
@@ -915,6 +1166,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		syncTimers()
 	}
 
+	cfgWatcher := a.startConfigWatcher()
+	if cfgWatcher != nil {
+		defer cfgWatcher.Close()
+	}
+
 	for !a.quitFlag.Load() {
 		select {
 		case <-ctx.Done():
@@ -932,6 +1188,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		case <-reloadSigCh:
 			a.reloadConfig(true)
 			drawNow()
+		case wev, ok := <-cfgWatcher.Events():
+			if ok {
+				a.handleConfigWatchEvent(wev)
+				drawNow()
+			}
 		case fn := <-a.postCh:
 			fn()
 			drawNow()

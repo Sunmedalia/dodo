@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"dodo/internal/acp"
+	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
@@ -290,6 +291,9 @@ func (a *AgentController) UpdateConfig(cfg config.Config) {
 		}
 	}
 	if !a.isNative {
+		if agCfg, ok := cfg.Agents[a.agentID]; ok {
+			a.agentName = agCfg.EffectiveName(a.agentID)
+		}
 		a.mu.Unlock()
 		a.emitNotify()
 		return
@@ -366,19 +370,27 @@ func (a *AgentController) applyNativeConfigToRunner(
 	}
 	targetProvID := curProvID
 	targetModel := curModel
+	effectiveOverridden := false
 	if modelOverridden && overrideProvID != "" && overrideModel != "" {
-		targetProvID = overrideProvID
-		targetModel = overrideModel
+		if pc, ok := providers[overrideProvID]; ok && !pc.Disabled {
+			targetProvID = overrideProvID
+			targetModel = overrideModel
+			effectiveOverridden = true
+		}
 	}
 	targetPCfg := providers[targetProvID]
-	if !modelOverridden {
+	if !effectiveOverridden {
 		if newPID, newPCfg, newModel := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets); newPID != "" && newModel != "" {
 			targetProvID = newPID
 			targetPCfg = newPCfg
 			targetModel = newModel
 		}
 	}
+	if nr.localHost != nil {
+		nr.localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
+	}
 	nr.sess.UpdateRuntimeConfig(na, targetPCfg)
+	nr.maybeReconcileMCP(na, cfg.AgentMCPSecrets, config.IsLocalFolderTrusted(cfg.TrustedFolders, a.root))
 	if !modeOverridden {
 		if m := na.EffectiveMode(); m != "" && m != nr.sess.Mode() {
 			if err := nr.SetMode(m); err == nil {
@@ -388,7 +400,7 @@ func (a *AgentController) applyNativeConfigToRunner(
 	}
 	if factory != nil && targetProvID != "" && targetModel != "" {
 		apiKey, _ := config.ResolveProviderAPIKey(targetProvID, targetPCfg, cfg.AgentSecrets)
-		if prov, err := factory(targetProvID, targetPCfg, apiKey, ""); err == nil {
+		if prov, err := factory(targetProvID, config.ExpandProviderConfigHeaders(targetPCfg, cfg.AgentSecrets), apiKey, ""); err == nil {
 			nr.sess.SetProviderModel(targetProvID, targetPCfg, prov, targetModel)
 			res.providerID = targetProvID
 			res.model = targetModel
@@ -399,7 +411,7 @@ func (a *AgentController) applyNativeConfigToRunner(
 	if spID := strings.TrimSpace(na.SubagentProvider); spID != "" && factory != nil {
 		if spCfg, ok := providers[spID]; ok && !spCfg.Disabled {
 			spKey, _ := config.ResolveProviderAPIKey(spID, spCfg, cfg.AgentSecrets)
-			if sp, err := factory(spID, spCfg, spKey, ""); err == nil {
+			if sp, err := factory(spID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); err == nil {
 				subProv = sp
 				if subModel == "" {
 					subModel = spCfg.DefaultModel
@@ -1139,6 +1151,11 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 		}
 	}
 	timeoutSec := a.cfg.NativeAgent.EffectivePermissionTimeoutSec()
+	if !a.isNative {
+		if agCfg, ok := a.cfg.Agents[a.agentID]; ok {
+			timeoutSec = agCfg.EffectivePermissionTimeoutSec()
+		}
+	}
 	a.seq++
 	perm := &PendingPermission{
 		ID:        fmt.Sprintf("perm-%d", a.seq),

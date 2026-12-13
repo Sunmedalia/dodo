@@ -18,6 +18,7 @@ import (
 	gitservice "dodo/internal/git"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
+	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
 
@@ -272,13 +273,13 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		root = abs
 	}
 	root = filepath.Clean(root)
-	backend := opts.Backend
-	if backend == nil {
-		backend = workspace.NewLocalBackend()
-	}
 	cfg := opts.Config
 	if cfg.Shell == "" {
 		cfg = config.Default()
+	}
+	backend := opts.Backend
+	if backend == nil {
+		backend = workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(opts.SkipTermPTY)))
 	}
 	inboxPath := strings.TrimSpace(opts.InboxPath)
 	if inboxPath == "" && !opts.SkipTermPTY {
@@ -350,25 +351,53 @@ func themeDefaultColors(t config.Theme) (fg, bg color.Color) {
 }
 
 func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
+	if lb, ok := m.backend.(*workspace.LocalBackend); ok {
+		if r := lb.ToolResolver(); r != nil {
+			r.Configure(cfg.ToolResolverConfig(m.skipTermPTY))
+		}
+	}
 	fg, bg := themeDefaultColors(cfg.Theme)
+	var agents []*AgentController
 	m.mu.Lock()
 	m.cfg = cfg
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			if p.Agent != nil {
-				p.Agent.UpdateConfig(cfg)
+				agents = append(agents, p.Agent)
 			}
 			for _, tab := range p.Terms {
 				tab.VTMu.Lock()
 				if tab.Session != nil {
 					tab.Session.SetDefaultColors(fg, bg)
+					if cfg.TerminalScrollback > 0 {
+						tab.Session.SetScrollbackSize(cfg.TerminalScrollback)
+						if tab.Session.VT != nil {
+							if sbLen := tab.Session.VT.ScrollbackLen(); tab.Scroll > sbLen {
+								tab.Scroll = sbLen
+							}
+						}
+					}
 				}
 				tab.VTMu.Unlock()
 			}
 		}
 	}
 	m.mu.Unlock()
+	for _, ag := range agents {
+		ag.UpdateConfig(cfg)
+	}
 	m.emitChange()
+}
+
+// UpdateClientToolEnv forwards an attached daemon client's toolchain env
+// (PATH, VIRTUAL_ENV, GOPATH, etc.) to the local ToolResolver.
+func (m *WorkspaceManager) UpdateClientToolEnv(env map[string]string) bool {
+	if lb, ok := m.backend.(*workspace.LocalBackend); ok {
+		if r := lb.ToolResolver(); r != nil {
+			return r.SetClientEnv(env)
+		}
+	}
+	return false
 }
 
 func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, branch, baseRef string, kind PaneKind) (*Workspace, *Pane) {

@@ -471,16 +471,17 @@ func SortedProviderIDs(providers map[string]LLMProviderConfig) []string {
 	return append(out, custom...)
 }
 
-// ResolveProviderAPIKey returns the API key for provider id from the owner-only
-// secrets file first, falling back to the configured environment variable.
+// ResolveProviderAPIKey returns the API key for provider id from the configured
+// environment variable first (allowing explicit shell/CI/direnv overrides),
+// falling back to the owner-only secrets store (.agent-secrets.json or Keychain).
 func ResolveProviderAPIKey(providerID string, p LLMProviderConfig, secrets map[string]string) (key string, source string) {
-	if v := strings.TrimSpace(secrets[providerID]); v != "" {
-		return v, "secrets"
-	}
 	if envName := strings.TrimSpace(p.APIKeyEnv); envName != "" {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			return v, "env:" + envName
 		}
+	}
+	if v := strings.TrimSpace(secrets[providerID]); v != "" {
+		return v, "secrets"
 	}
 	return "", ""
 }
@@ -669,7 +670,7 @@ func (c *Config) normalizeNativeAgent() error {
 		return err
 	}
 	if !ValidThinkingDisplay(na.UI.ThinkingDisplay) {
-		return fmt.Errorf("nativeAgent.ui.thinkingDisplay must be stream_collapse, collapsed, or expanded")
+		return fmt.Errorf("nativeAgent.ui.thinkingDisplay must be stream_collapse, collapsed, expanded, or hidden")
 	}
 	na.UI.ThinkingDisplay = strings.ToLower(strings.TrimSpace(na.UI.ThinkingDisplay))
 	for id, m := range na.MCPServers {
@@ -817,7 +818,8 @@ type BoundMCPSecret struct {
 // (ID, source, workspace scope, connection target). When no exact match exists but
 // another bound credential record exists for the same ServerID, rebindRequired is true.
 func ResolveBoundMCPSecrets(entry DiscoveredMCPServer, store map[string]BoundMCPSecret) (secrets map[string]string, rebindRequired bool) {
-	if len(store) == 0 || strings.TrimSpace(entry.ID) == "" {
+	wantID := strings.TrimSpace(entry.ID)
+	if len(store) == 0 || wantID == "" {
 		return nil, false
 	}
 	key := MCPSecretBindingKey(entry)
@@ -825,7 +827,7 @@ func ResolveBoundMCPSecrets(entry DiscoveredMCPServer, store map[string]BoundMCP
 	wantScope := entry.EffectiveBindingScope()
 	wantTarget := MCPTargetIdentity(entry.Config)
 	if rec, ok := store[key]; ok {
-		if rec.ServerID == entry.ID &&
+		if strings.TrimSpace(rec.ServerID) == wantID &&
 			rec.Source == wantSource &&
 			rec.Scope == wantScope &&
 			rec.Target == wantTarget &&
@@ -838,7 +840,7 @@ func ResolveBoundMCPSecrets(entry DiscoveredMCPServer, store map[string]BoundMCP
 		}
 	}
 	for _, rec := range store {
-		if rec.ServerID == entry.ID && len(rec.Secrets) > 0 {
+		if strings.TrimSpace(rec.ServerID) == wantID && len(rec.Secrets) > 0 {
 			return nil, true
 		}
 	}
@@ -1126,66 +1128,52 @@ func AgentSecretsPath(configPath string) string {
 
 // LoadAllAgentSecrets reads provider API keys and bound MCP server secrets from the owner-only sidecar file.
 func LoadAllAgentSecrets(configPath string) (AgentSecretsBundle, error) {
-	if strings.TrimSpace(configPath) == "" {
-		return AgentSecretsBundle{}, nil
-	}
-	data, err := os.ReadFile(AgentSecretsPath(configPath))
-	if os.IsNotExist(err) {
-		return AgentSecretsBundle{}, nil
-	}
-	if err != nil {
-		return AgentSecretsBundle{}, fmt.Errorf("read agent secrets: %w", err)
-	}
-	var raw struct {
-		Providers  map[string]string          `json:"providers,omitempty"`
-		MCPSecrets map[string]json.RawMessage `json:"mcpSecrets,omitempty"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return AgentSecretsBundle{}, fmt.Errorf("invalid agent secrets file")
-	}
-	bundle := AgentSecretsBundle{
-		Providers: raw.Providers,
-	}
-	if len(raw.MCPSecrets) > 0 {
-		bundle.MCPSecrets = make(map[string]BoundMCPSecret, len(raw.MCPSecrets))
-		for k, item := range raw.MCPSecrets {
-			var rec BoundMCPSecret
-			if err := json.Unmarshal(item, &rec); err != nil {
-				// Ignore legacy/unbound records rather than leaking credentials across sources/targets.
-				continue
-			}
-			rec.ServerID = strings.TrimSpace(rec.ServerID)
-			rec.Source = strings.TrimSpace(rec.Source)
-			rec.Scope = strings.TrimSpace(rec.Scope)
-			rec.Target = strings.TrimSpace(rec.Target)
-			if rec.ServerID == "" || rec.Source == "" || rec.Target == "" || len(rec.Secrets) == 0 {
-				continue
-			}
-			bundle.MCPSecrets[k] = rec
-		}
-		if len(bundle.MCPSecrets) == 0 {
-			bundle.MCPSecrets = nil
-		}
-	}
-	return bundle, nil
+	bundle, _, err := loadAllAgentSecretsWithWarnings(configPath)
+	return bundle, err
 }
 
-// SaveAllAgentSecrets atomically writes provider API keys and bound MCP server secrets with 0600 permissions.
-func SaveAllAgentSecrets(configPath string, bundle AgentSecretsBundle) error {
-	cleanedProviders := make(map[string]string, len(bundle.Providers))
-	for k, v := range bundle.Providers {
+func loadAllAgentSecretsWithWarnings(configPath string) (AgentSecretsBundle, []string, error) {
+	if strings.TrimSpace(configPath) == "" {
+		return AgentSecretsBundle{}, nil, nil
+	}
+	var warnings []string
+	if warn, insecure := CheckAgentSecretsPermissions(configPath); insecure {
+		warnings = append(warnings, warn)
+	}
+	secPath := ResolveReadableAgentSecretsPath(configPath)
+	data, err := os.ReadFile(secPath)
+	if os.IsNotExist(err) {
+		return AgentSecretsBundle{}, warnings, nil
+	}
+	if err != nil {
+		return AgentSecretsBundle{}, warnings, fmt.Errorf("read agent secrets: %w", err)
+	}
+	bundle, err := decodeAgentSecretsJSON(data)
+	return bundle, warnings, err
+}
+
+func cleanProviderSecrets(providers map[string]string) (map[string]string, error) {
+	cleaned := make(map[string]string, len(providers))
+	for k, v := range providers {
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
 		if k == "" || v == "" {
 			continue
 		}
-		if strings.ContainsAny(v, "\r\n\x00") || len(v) > 4096 {
-			return fmt.Errorf("invalid API key for provider %q", k)
+		if strings.ContainsAny(k, "\r\n\x00") || len(k) > 256 {
+			return nil, fmt.Errorf("invalid provider secret key %q", k)
 		}
-		cleanedProviders[k] = v
+		if strings.ContainsAny(v, "\r\n\x00") || len(v) > 4096 {
+			return nil, fmt.Errorf("invalid API key for provider %q", k)
+		}
+		cleaned[k] = v
 	}
-	cleanedMCP := make(map[string]BoundMCPSecret, len(bundle.MCPSecrets))
-	for bindKey, rec := range bundle.MCPSecrets {
+	return cleaned, nil
+}
+
+func cleanBoundMCPSecrets(mcpSecrets map[string]BoundMCPSecret) (map[string]BoundMCPSecret, error) {
+	cleaned := make(map[string]BoundMCPSecret, len(mcpSecrets))
+	for bindKey, rec := range mcpSecrets {
 		bindKey = strings.TrimSpace(bindKey)
 		rec.ServerID = strings.TrimSpace(rec.ServerID)
 		rec.Source = strings.TrimSpace(rec.Source)
@@ -1201,15 +1189,31 @@ func SaveAllAgentSecrets(configPath string, bundle AgentSecretsBundle) error {
 			if hk == "" || hv == "" {
 				continue
 			}
-			if strings.ContainsAny(hk, "\r\n\x00") || strings.ContainsAny(hv, "\r\n\x00") || len(hv) > 4096 {
-				return fmt.Errorf("invalid secret %q for MCP server %q", hk, rec.ServerID)
+			if strings.ContainsAny(hk, "\r\n\x00:") || strings.ContainsAny(hv, "\r\n\x00") || len(hv) > 4096 {
+				return nil, fmt.Errorf("invalid secret %q for MCP server %q", hk, rec.ServerID)
 			}
 			sub[hk] = hv
 		}
 		if len(sub) > 0 {
 			rec.Secrets = sub
-			cleanedMCP[bindKey] = rec
+			cleaned[bindKey] = rec
 		}
+	}
+	return cleaned, nil
+}
+
+// SaveAllAgentSecrets atomically writes provider API keys and bound MCP server secrets with 0600 permissions.
+func SaveAllAgentSecrets(configPath string, bundle AgentSecretsBundle) error {
+	if strings.TrimSpace(configPath) == "" {
+		return fmt.Errorf("config path is required")
+	}
+	cleanedProviders, err := cleanProviderSecrets(bundle.Providers)
+	if err != nil {
+		return err
+	}
+	cleanedMCP, err := cleanBoundMCPSecrets(bundle.MCPSecrets)
+	if err != nil {
+		return err
 	}
 	changes := map[string]any{
 		"providers":  cleanedProviders,
@@ -1227,22 +1231,36 @@ func LoadAgentSecrets(configPath string) (map[string]string, error) {
 	return bundle.Providers, nil
 }
 
-// SaveAgentSecrets atomically writes provider API keys with 0600 permissions while preserving mcpSecrets.
+// SaveAgentSecrets atomically updates only the "providers" section of the 0600
+// secrets sidecar under both intra-process and cross-process locks, preserving
+// "mcpSecrets" without lock-free reads or silent error drops.
 func SaveAgentSecrets(configPath string, secrets map[string]string) error {
-	existing, _ := LoadAllAgentSecrets(configPath)
-	return SaveAllAgentSecrets(configPath, AgentSecretsBundle{
-		Providers:  secrets,
-		MCPSecrets: existing.MCPSecrets,
-	})
+	if strings.TrimSpace(configPath) == "" {
+		return fmt.Errorf("config path is required")
+	}
+	cleaned, err := cleanProviderSecrets(secrets)
+	if err != nil {
+		return err
+	}
+	return saveSettingsMode(AgentSecretsPath(configPath), map[string]any{
+		"providers": cleaned,
+	}, true)
 }
 
-// SaveAgentMCPSecrets atomically writes bound MCP secrets with 0600 permissions while preserving provider API keys.
+// SaveAgentMCPSecrets atomically updates only the "mcpSecrets" section of the
+// 0600 secrets sidecar under both intra-process and cross-process locks,
+// preserving "providers" without lock-free reads or silent error drops.
 func SaveAgentMCPSecrets(configPath string, mcpSecrets map[string]BoundMCPSecret) error {
-	existing, _ := LoadAllAgentSecrets(configPath)
-	return SaveAllAgentSecrets(configPath, AgentSecretsBundle{
-		Providers:  existing.Providers,
-		MCPSecrets: mcpSecrets,
-	})
+	if strings.TrimSpace(configPath) == "" {
+		return fmt.Errorf("config path is required")
+	}
+	cleaned, err := cleanBoundMCPSecrets(mcpSecrets)
+	if err != nil {
+		return err
+	}
+	return saveSettingsMode(AgentSecretsPath(configPath), map[string]any{
+		"mcpSecrets": cleaned,
+	}, true)
 }
 
 // ValidateNativeAgent validates a NativeAgentConfig with the same provider

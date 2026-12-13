@@ -1,103 +1,224 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"dodo/internal/filelock"
 )
 
 var settingsSaveMu sync.Mutex
 
-// Merge only the requested fields, preserving unknown keys, permissions and
-// config symlinks. Atomic replacement also protects the first settings save.
+// Merge only the requested fields, preserving unknown keys, comments (JSONC),
+// permissions and config symlinks. Cross-process file locking + atomic
+// replacement protects concurrent daemons and the first settings save.
 func saveSettings(path string, changes map[string]any) error {
 	return saveSettingsMode(path, changes, false)
 }
 
 func saveSettingsMode(path string, changes map[string]any, private bool) error {
-	return updateSettingsMode(path, private, func(settings map[string]json.RawMessage) error {
-		for key, value := range changes {
-			encoded, err := json.Marshal(value)
-			if err != nil {
-				return err
-			}
-			for existing := range settings {
-				if existing != key && strings.EqualFold(existing, key) {
-					delete(settings, existing)
-				}
-			}
-			settings[key] = encoded
-		}
-		return nil
-	})
+	keys := make([]string, 0, len(changes))
+	for k := range changes {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	ops := make([]JSONCPatch, 0, len(keys))
+	for _, k := range keys {
+		ops = append(ops, JSONCPatch{Path: []string{k}, Value: changes[k]})
+	}
+	return patchSettingsMode(path, private, ops)
 }
 
-func updateSettingsMode(path string, private bool, mutate func(settings map[string]json.RawMessage) error) error {
+// PatchSettings applies surgical JSON/JSONC patches atomically under cross-process lock.
+func PatchSettings(path string, ops []JSONCPatch) error {
+	return patchSettingsMode(path, false, ops)
+}
+
+// DeleteSettingPath removes a single nested or top-level key path (e.g. for Reset to Default).
+func DeleteSettingPath(path string, keyPath []string) error {
+	if len(keyPath) == 0 {
+		return fmt.Errorf("empty setting key path")
+	}
+	return patchSettingsMode(path, false, []JSONCPatch{{Path: keyPath, Delete: true}})
+}
+
+func patchSettingsMode(path string, private bool, ops []JSONCPatch) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("config path is required")
+	}
 	settingsSaveMu.Lock()
 	defer settingsSaveMu.Unlock()
 
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
+	target := filelock.ResolveTarget(path)
+	unlock, err := filelock.Acquire(target)
+	if err != nil {
+		return fmt.Errorf("lock config: %w", err)
 	}
-	settings := map[string]json.RawMessage{}
-	mode := os.FileMode(0600)
-	data, err := os.ReadFile(path)
+	defer unlock()
+
+	mode := os.FileMode(0o600)
+	raw, err := os.ReadFile(target)
 	if err == nil {
-		if err = json.Unmarshal(data, &settings); err != nil {
+		if info, statErr := os.Stat(target); statErr == nil {
+			mode = info.Mode().Perm()
+		}
+		var check map[string]json.RawMessage
+		if uerr := UnmarshalJSONC(target, raw, &check); uerr != nil {
+			if private {
+				backup := fmt.Sprintf("%s.corrupt-%d", target, time.Now().Unix())
+				_ = os.WriteFile(backup, raw, 0o600)
+				raw = []byte("{}\n")
+			} else {
+				return fmt.Errorf("read config: %w", uerr)
+			}
+		} else if check == nil {
+			raw = []byte("{}\n")
+		}
+	} else if os.IsNotExist(err) {
+		raw = []byte("{}\n")
+	} else {
+		return err
+	}
+	if private {
+		mode = 0o600
+	}
+
+	patched, err := PatchJSONC(raw, ops)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomicLocked(target, patched, mode)
+}
+
+func updateSettingsMode(path string, private bool, mutate func(settings map[string]json.RawMessage) error) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("config path is required")
+	}
+	settingsSaveMu.Lock()
+	defer settingsSaveMu.Unlock()
+
+	target := filelock.ResolveTarget(path)
+	unlock, err := filelock.Acquire(target)
+	if err != nil {
+		return fmt.Errorf("lock config: %w", err)
+	}
+	defer unlock()
+
+	settings := map[string]json.RawMessage{}
+	mode := os.FileMode(0o600)
+	raw, err := os.ReadFile(target)
+	hadFile := false
+	if err == nil {
+		hadFile = true
+		if err = UnmarshalJSONC(target, raw, &settings); err != nil {
 			if private {
 				// Back up a corrupted secrets sidecar so /apikey can self-heal instead of staying bricked.
-				backup := fmt.Sprintf("%s.corrupt-%d", path, time.Now().Unix())
-				_ = os.WriteFile(backup, data, 0600)
+				backup := fmt.Sprintf("%s.corrupt-%d", target, time.Now().Unix())
+				_ = os.WriteFile(backup, raw, 0o600)
 				settings = map[string]json.RawMessage{}
+				hadFile = false
 			} else {
 				return fmt.Errorf("read config: %w", err)
 			}
 		}
-		if info, err := os.Stat(path); err == nil {
+		if info, statErr := os.Stat(target); statErr == nil {
 			mode = info.Mode().Perm()
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if private {
-		mode = 0600
+		mode = 0o600
 	}
 	if settings == nil {
 		settings = map[string]json.RawMessage{}
+		hadFile = false
 	}
+
+	before := make(map[string]json.RawMessage, len(settings))
+	for k, v := range settings {
+		before[k] = append(json.RawMessage(nil), v...)
+	}
+
 	if err := mutate(settings); err != nil {
 		return err
 	}
-	data, err = json.MarshalIndent(settings, "", "  ")
+
+	var out []byte
+	if hadFile && (HasJSONCFeatures(raw) || strings.HasSuffix(strings.ToLower(target), ".jsonc")) {
+		var ops []JSONCPatch
+		for k := range before {
+			if _, ok := settings[k]; !ok {
+				ops = append(ops, JSONCPatch{Path: []string{k}, Delete: true})
+			}
+		}
+		afterKeys := make([]string, 0, len(settings))
+		for k := range settings {
+			afterKeys = append(afterKeys, k)
+		}
+		sort.Strings(afterKeys)
+		for _, k := range afterKeys {
+			prev, existed := before[k]
+			if !existed || !bytes.Equal(bytes.TrimSpace(prev), bytes.TrimSpace(settings[k])) {
+				ops = append(ops, JSONCPatch{Path: []string{k}, Raw: settings[k]})
+			}
+		}
+		out, err = PatchJSONC(raw, ops)
+		if err != nil {
+			return err
+		}
+	} else {
+		data, err := MarshalJSONClean(settings)
+		if err != nil {
+			return err
+		}
+		out = append(data, '\n')
+	}
+	return writeFileAtomicLocked(target, out, mode)
+}
+
+func writeFileAtomicLocked(target string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(target), ".dodo-config-*")
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".dodo-config-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
+	tmpName := f.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	if err = f.Chmod(mode); err != nil {
+		_ = f.Close()
 		return err
 	}
-	if _, err = f.Write(append(data, '\n')); err != nil {
+	if _, err = f.Write(data); err != nil {
+		_ = f.Close()
 		return err
 	}
 	if err = f.Sync(); err != nil {
+		_ = f.Close()
 		return err
 	}
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	if err = os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	renamed = true
+	return nil
 }
 
 func SaveActivityIcons(path, mode string) error {
@@ -133,6 +254,19 @@ func SaveShell(path, shell string) error {
 	return saveSettings(path, map[string]any{"shell": strings.TrimSpace(shell)})
 }
 
+func SaveShellArgs(path string, args []string) error {
+	cleaned := make([]string, 0, len(args))
+	for _, a := range args {
+		if a != "" {
+			cleaned = append(cleaned, a)
+		}
+	}
+	if len(cleaned) == 0 {
+		return DeleteSettingPath(path, []string{"shellArgs"})
+	}
+	return saveSettings(path, map[string]any{"shellArgs": cleaned})
+}
+
 func SaveExtraPaths(path string, extraPaths []string) error {
 	cleaned := make([]string, 0, len(extraPaths))
 	seen := make(map[string]bool, len(extraPaths))
@@ -145,6 +279,39 @@ func SaveExtraPaths(path string, extraPaths []string) error {
 		cleaned = append(cleaned, p)
 	}
 	return saveSettings(path, map[string]any{"extraPaths": cleaned})
+}
+
+func SaveTools(path string, tools map[string]string) error {
+	cleaned := make(map[string]string, len(tools))
+	for rawID, rawCmd := range tools {
+		id := strings.TrimSpace(rawID)
+		cmd := strings.TrimSpace(rawCmd)
+		if id == "" || cmd == "" {
+			continue
+		}
+		cleaned[id] = cmd
+	}
+	if err := validateToolsMap("tools", cleaned); err != nil {
+		return err
+	}
+	return saveSettings(path, map[string]any{"tools": cleaned})
+}
+
+func ValidateTools(tools map[string]string) error {
+	return validateToolsMap("tools", tools)
+}
+
+func SaveSecretBackend(path, backend string) error {
+	norm := strings.ToLower(strings.TrimSpace(backend))
+	switch norm {
+	case "", "file", "keychain":
+	default:
+		return fmt.Errorf("secretBackend must be file or keychain")
+	}
+	if norm == "" || norm == "file" {
+		return DeleteSettingPath(path, []string{"secretBackend"})
+	}
+	return saveSettings(path, map[string]any{"secretBackend": norm})
 }
 
 func ValidateAgents(agents map[string]AgentConfig) error {
@@ -170,7 +337,7 @@ func ValidateAgents(agents map[string]AgentConfig) error {
 			return fmt.Errorf("agents.%s: sensitiveFilePolicy must be confirm, block, or allow", id)
 		}
 		for k, v := range ag.Env {
-			if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+			if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "=\r\n\x00") || strings.ContainsRune(v, 0) {
 				return fmt.Errorf("agents.%s: invalid env variable %q", id, k)
 			}
 		}

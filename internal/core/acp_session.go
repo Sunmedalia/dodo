@@ -15,6 +15,7 @@ import (
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
 
@@ -50,7 +51,26 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 		return nil, fmt.Errorf("external agent %q not configured", agentID)
 	}
 	ctx := context.Background()
-	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, backend.LookPath)
+	trusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
+	lookPath := backend.LookPath
+	if lb, ok := backend.(*workspace.LocalBackend); ok {
+		if r := lb.ToolResolver(); r != nil {
+			lookPath = func(ctx context.Context, cmd string) (string, error) {
+				res, err := r.Resolve(toolpath.ResolveRequest{
+					ToolID:            "acp:" + agentID,
+					Primary:           toolpath.Candidate{Command: cmd},
+					WorkspaceRoot:     root,
+					Trusted:           trusted,
+					AllowProjectLocal: trusted,
+				})
+				if err != nil {
+					return "", err
+				}
+				return res.Path, nil
+			}
+		}
+	}
+	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, lookPath)
 	if !launch.Available {
 		return nil, fmt.Errorf("agent %q binary %q not found on PATH", agentID, agCfg.Command)
 	}
@@ -66,14 +86,26 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 		},
 	}
 
-	envMap := make(map[string]string, len(agCfg.Env)+len(muxEnv))
+	envMap := make(map[string]string, len(launch.Env)+len(agCfg.Env)+len(muxEnv))
 	for _, kv := range muxEnv {
 		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
 			envMap[k] = v
 		}
 	}
-	for k, v := range agCfg.Env {
+	for k, v := range launch.Env {
 		envMap[k] = v
+	}
+	for k, v := range agCfg.Env {
+		res := config.ExpandTemplate(v, config.ExpandOptions{
+			Secrets:        cfg.AgentSecrets,
+			AllowBareToken: false,
+		})
+		envMap[k] = res.Value
+	}
+
+	initTimeout := time.Duration(agCfg.EffectiveInitTimeoutSec()) * time.Second
+	if launch.MinInitTimeout > initTimeout {
+		initTimeout = launch.MinInitTimeout
 	}
 
 	opts := acp.StartOptions{
@@ -83,7 +115,9 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 		Args:          launch.Args,
 		Env:           envMap,
 		Root:          root,
+		Trusted:       trusted,
 		ClientVersion: "0.2.0",
+		InitTimeout:   initTimeout,
 		Capabilities:  acp.CapabilitiesFromConfig(agCfg),
 	}
 	client, err := backend.StartACP(ctx, opts, r)
@@ -129,7 +163,11 @@ func (r *acpRunner) currentHooks() (*harness.HookRunner, string) {
 	if len(hooks) == 0 {
 		return nil, agentID
 	}
-	return harness.NewHookRunner(root, false, false, hooks), agentID
+	hr := harness.NewHookRunner(root, false, false, hooks)
+	if lb, ok := r.ctrl.backend.(*workspace.LocalBackend); ok {
+		hr.SetToolResolver(lb.ToolResolver())
+	}
+	return hr, agentID
 }
 
 func (r *acpRunner) checkPreToolHook(ctx context.Context, toolName, summary string, payload map[string]any) error {
@@ -417,7 +455,7 @@ func (r *acpRunner) CreateTerminal(ctx context.Context, req acp.TerminalCreatePa
 
 	go func() {
 		defer close(tp.done)
-		host := agent.NewLocalHostEnv(r.ctrl.root, false, true)
+		host := agent.NewLocalHostEnvWithBackend(r.ctrl.root, false, true, r.ctrl.backend)
 		res, _ := host.RunHostCommand(runCtx, agent.CommandRequest{
 			Command: cmdStr,
 			CWD:     cwd,

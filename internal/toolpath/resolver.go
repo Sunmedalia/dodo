@@ -571,6 +571,49 @@ func (r *Resolver) Resolve(req ResolveRequest) (Resolution, error) {
 	}
 }
 
+// ChildEnvPATH returns an effective PATH combining configured ExtraPaths,
+// attached client PATH, and current process PATH (deduplicated, preserving order).
+func (r *Resolver) ChildEnvPATH() string {
+	if r == nil {
+		return os.Getenv("PATH")
+	}
+	cfg, clientEnv := r.snapshot()
+	home := r.resolveHome(cfg, clientEnv)
+	targetOS := r.goos
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	seen := make(map[string]bool)
+	var parts []string
+	add := func(raw string) {
+		p := ExpandHome(strings.TrimSpace(raw), home)
+		if p == "" {
+			return
+		}
+		key := p
+		if targetOS == "windows" {
+			key = strings.ToLower(p)
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		parts = append(parts, p)
+	}
+	for _, dir := range cfg.ExtraPaths {
+		add(dir)
+	}
+	if clientPath := clientEnv["PATH"]; clientPath != "" {
+		for _, dir := range filepath.SplitList(clientPath) {
+			add(dir)
+		}
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		add(dir)
+	}
+	return strings.Join(parts, string(os.PathListSeparator))
+}
+
 // LookPath is a convenience wrapper resolving a single infrastructure/CLI
 // binary without project-local probing.
 func (r *Resolver) LookPath(command string) (string, error) {
