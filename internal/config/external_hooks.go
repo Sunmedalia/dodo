@@ -510,21 +510,43 @@ func isBinaryResolvable(bin string, lookPathFn func(string) (string, error)) boo
 	return err == nil && strings.TrimSpace(p) != ""
 }
 
-// DodoHookCommand formats the shell command that external agents invoke to emit
-// hook events back to Dodo.
-func DodoHookCommand(binary, agent string) string {
+// formatShellBinary quotes binary when needed so it is safe as the leading
+// command word in POSIX sh / cmd invocations.
+func formatShellBinary(binary string) string {
 	bin := strings.TrimSpace(binary)
 	if bin == "" {
 		bin = "dodo"
 	}
 	if strings.ContainsAny(bin, " \t'\"$&|;<>()\\`") {
 		if strings.ContainsAny(bin, "`$") && !strings.ContainsRune(bin, '\'') {
-			bin = "'" + bin + "'"
-		} else {
-			bin = fmt.Sprintf("%q", bin)
+			return "'" + bin + "'"
 		}
+		return fmt.Sprintf("%q", bin)
 	}
-	return fmt.Sprintf("%s hook emit --agent %s", bin, agent)
+	return bin
+}
+
+// DodoHookCommand formats the shell command that external agents invoke to emit
+// hook events back to Dodo.
+func DodoHookCommand(binary, agent string) string {
+	return fmt.Sprintf("%s hook emit --agent %s", formatShellBinary(binary), agent)
+}
+
+// replaceShellCommandBinary replaces only the leading executable token of cmd
+// with newBinary, preserving any user-supplied flags or arguments verbatim.
+func replaceShellCommandBinary(cmd, newBinary string) string {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return cmd
+	}
+	wantBin := strings.TrimSpace(newBinary)
+	if wantBin == "" {
+		wantBin = "dodo"
+	}
+	if ExtractShellCommandBinary(trimmed) == wantBin {
+		return cmd
+	}
+	return formatShellBinary(wantBin) + skipShellWord(trimmed)
 }
 
 // ExtractShellCommandBinary extracts and unquotes the leading executable word
@@ -1011,7 +1033,7 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 	for _, ev := range events {
 		existing, _ := hooksObj[ev].([]any)
 		if hookListHasDodo(existing, agent) {
-			if upgraded, changed := upgradeStandardDodoHookList(existing, agent, cmd); changed {
+			if upgraded, changed := upgradeStandardDodoHookList(existing, agent, bin); changed {
 				hooksObj[ev] = upgraded
 				updated++
 				updatedEvents = append(updatedEvents, ev)
@@ -1064,8 +1086,9 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 
 // upgradeStandardDodoHookList repairs outdated standalone Dodo hook entries
 // (e.g. legacy invalid Claude matcher "*" or stale "dodo" binary path) while
-// leaving user-defined hooks and combined shell commands untouched.
-func upgradeStandardDodoHookList(list []any, agent, wantCmd string) ([]any, bool) {
+// preserving any user-added CLI flags (such as --no-inbox or --strict) as well
+// as user-defined hooks and combined shell commands.
+func upgradeStandardDodoHookList(list []any, agent, wantBinary string) ([]any, bool) {
 	changed := false
 	out := make([]any, len(list))
 	for i, item := range list {
@@ -1087,9 +1110,10 @@ func upgradeStandardDodoHookList(list []any, agent, wantCmd string) ([]any, bool
 				}
 				cmd, _ := hm["command"].(string)
 				if isStandaloneDodoHookCmd(cmd, agent) {
-					if cmd != wantCmd {
+					nextCmd := replaceShellCommandBinary(cmd, wantBinary)
+					if nextCmd != cmd {
 						cpH := cloneMap(hm)
-						cpH["command"] = wantCmd
+						cpH["command"] = nextCmd
 						newSub[j] = cpH
 						subChanged = true
 					}
@@ -1116,11 +1140,14 @@ func upgradeStandardDodoHookList(list []any, agent, wantCmd string) ([]any, bool
 			}
 			continue
 		}
-		if cmd, ok := m["command"].(string); ok && isStandaloneDodoHookCmd(cmd, agent) && cmd != wantCmd {
-			cpM := cloneMap(m)
-			cpM["command"] = wantCmd
-			out[i] = cpM
-			changed = true
+		if cmd, ok := m["command"].(string); ok && isStandaloneDodoHookCmd(cmd, agent) {
+			nextCmd := replaceShellCommandBinary(cmd, wantBinary)
+			if nextCmd != cmd {
+				cpM := cloneMap(m)
+				cpM["command"] = nextCmd
+				out[i] = cpM
+				changed = true
+			}
 		}
 	}
 	return out, changed
@@ -1170,7 +1197,7 @@ func installCursorHookFile(path, binary string, dryRun bool) (InstallHookResult,
 		ev, cmd := spec[0], spec[1]
 		existing, _ := hooksObj[ev].([]any)
 		if hookListHasDodo(existing, "cursor") {
-			if upgraded, changed := upgradeStandardDodoHookList(existing, "cursor", cmd); changed {
+			if upgraded, changed := upgradeStandardDodoHookList(existing, "cursor", bin); changed {
 				hooksObj[ev] = upgraded
 				updated++
 				updatedEvents = append(updatedEvents, ev)
@@ -1751,11 +1778,8 @@ func installCodexHookFile(path, binary string, dryRun bool) (InstallHookResult, 
 		}
 		if r.kind == codexNotifyStandaloneDodo {
 			// Check if the installed standalone notify already uses the requested binary.
-			curBin := ""
-			if args, ok := extractCodexNotifyArgs(lines, r); ok && len(args) > 0 {
-				curBin = args[0]
-			}
-			if curBin == bin {
+			curArgs, okArgs := extractCodexNotifyArgs(lines, r)
+			if okArgs && len(curArgs) > 0 && curArgs[0] == bin {
 				return InstallHookResult{
 					Agent:            "codex",
 					Path:             path,
@@ -1765,10 +1789,19 @@ func installCodexHookFile(path, binary string, dryRun bool) (InstallHookResult, 
 					Preview:          existing,
 				}, nil
 			}
-			// Upgrade standalone notify binary path in-place while preserving surrounding content.
+			// Upgrade only argv[0] in-place so any user-supplied flags (e.g. --no-inbox) are preserved.
+			newLine := line
+			if okArgs && len(curArgs) > 1 {
+				quoted := make([]string, len(curArgs))
+				quoted[0] = strconv.Quote(bin)
+				for idx := 1; idx < len(curArgs); idx++ {
+					quoted[idx] = strconv.Quote(curArgs[idx])
+				}
+				newLine = "notify = [" + strings.Join(quoted, ", ") + "]"
+			}
 			var rebuilt []string
 			rebuilt = append(rebuilt, lines[:r.startLine]...)
-			rebuilt = append(rebuilt, line)
+			rebuilt = append(rebuilt, newLine)
 			rebuilt = append(rebuilt, lines[r.endLine+1:]...)
 			updated := strings.Join(rebuilt, "\n")
 			res := InstallHookResult{
@@ -1922,17 +1955,22 @@ func uninstallJSONHookFile(path, agent string, dryRun bool) (UninstallHookResult
 			continue
 		}
 		var kept []any
+		evRemoved := 0
 		for _, item := range list {
 			pruned, keep, removedCmds, combined := pruneDodoFromHookEntry(item, agent)
 			for _, cmd := range removedCmds {
 				entries = append(entries, RemovedHookEntry{Event: ev, Command: cmd})
 				removedEvents = appendUniqueStr(removedEvents, ev)
 			}
+			evRemoved += len(removedCmds)
 			removed += len(removedCmds)
 			skippedCombined += combined
 			if keep {
 				kept = append(kept, pruned)
 			}
+		}
+		if evRemoved == 0 {
+			continue
 		}
 		if len(kept) == 0 {
 			delete(hooksObj, ev)
@@ -2312,7 +2350,7 @@ func installAGYHookFile(path, binary string, dryRun bool) (InstallHookResult, er
 	for _, ev := range agyHookEvents {
 		existing, _ := dodoSpec[ev].([]any)
 		if hookListHasDodo(existing, "agy") {
-			if upgraded, changed := upgradeStandardDodoHookList(existing, "agy", cmd); changed {
+			if upgraded, changed := upgradeStandardDodoHookList(existing, "agy", bin); changed {
 				dodoSpec[ev] = upgraded
 				updated++
 				updatedEvents = append(updatedEvents, ev)
@@ -2377,23 +2415,30 @@ func uninstallAGYHookFile(path string, dryRun bool) (UninstallHookResult, error)
 		if !ok {
 			continue
 		}
+		blockRemoved := 0
 		for _, ev := range orderedHookEventKeys(spec, "agy") {
 			list, ok := spec[ev].([]any)
 			if !ok {
 				continue
 			}
 			var kept []any
+			evRemoved := 0
 			for _, item := range list {
 				pruned, keep, removedCmds, combined := pruneDodoFromHookEntry(item, "agy")
 				for _, cmd := range removedCmds {
 					entries = append(entries, RemovedHookEntry{Event: ev, Command: cmd})
 					removedEvents = appendUniqueStr(removedEvents, ev)
 				}
+				evRemoved += len(removedCmds)
+				blockRemoved += len(removedCmds)
 				removed += len(removedCmds)
 				skippedCombined += combined
 				if keep {
 					kept = append(kept, pruned)
 				}
+			}
+			if evRemoved == 0 {
+				continue
 			}
 			if len(kept) == 0 {
 				delete(spec, ev)
@@ -2401,7 +2446,10 @@ func uninstallAGYHookFile(path string, dryRun bool) (UninstallHookResult, error)
 				spec[ev] = kept
 			}
 		}
-		// Drop the named hook block if no event arrays remain (ignoring optional "enabled" bool).
+		if blockRemoved == 0 {
+			continue
+		}
+		// Drop the named hook block ONLY if Dodo hooks were removed from it and no event arrays remain.
 		hasAnyEvent := false
 		for k, v := range spec {
 			if k == "enabled" {

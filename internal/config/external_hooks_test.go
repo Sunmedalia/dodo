@@ -907,3 +907,144 @@ func TestCodexHooksJSONInstallInspectAndUninstall(t *testing.T) {
 		t.Fatalf("expected codex hooks.json uninstall to keep my-codex-guard:\n%s", string(after))
 	}
 }
+
+func TestHookReinstallPreservesCustomUserFlagsInNestedFlatAndCodexCommands(t *testing.T) {
+	dir := t.TempDir()
+	newBin := "/opt/bin/dodo"
+
+	// 1. Nested hooks (Claude) with custom flags + legacy matcher "*": updates binary & strips "*" while keeping flags.
+	claudePath := filepath.Join(dir, "claude-flags.json")
+	claudeSeed := `{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {"type": "command", "command": "dodo hook emit --agent claude --no-inbox --strict"}
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "dodo hook emit --agent claude --no-inbox"}
+        ]
+      }
+    ]
+  }
+}`
+	if err := os.WriteFile(claudePath, []byte(claudeSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := InstallExternalHook("claude", claudePath, newBin, false)
+	if err != nil || res.Updated != 2 {
+		t.Fatalf("expected 2 updated claude events, got %+v err=%v", res, err)
+	}
+	raw, _ := os.ReadFile(claudePath)
+	if !strings.Contains(string(raw), `/opt/bin/dodo hook emit --agent claude --no-inbox --strict`) {
+		t.Fatalf("expected PreToolUse custom flags preserved:\n%s", string(raw))
+	}
+	if !strings.Contains(string(raw), `/opt/bin/dodo hook emit --agent claude --no-inbox`) {
+		t.Fatalf("expected Stop custom flags preserved:\n%s", string(raw))
+	}
+	if strings.Contains(string(raw), `"matcher": "*"`) {
+		t.Fatalf("expected invalid matcher \"*\" removed:\n%s", string(raw))
+	}
+
+	// Re-installing with the same binary must now be an idempotent no-op preserving custom flags.
+	noop, err := InstallExternalHook("claude", claudePath, newBin, false)
+	if err != nil || !noop.AlreadyInstalled || noop.Updated != 0 {
+		t.Fatalf("expected idempotent reinstall with preserved flags, got %+v err=%v", noop, err)
+	}
+
+	// 2. Flat command entries (Cursor) with custom flags: updates binary only.
+	cursorPath := filepath.Join(dir, "cursor-flags.json")
+	cursorSeed := `{
+  "version": 1,
+  "hooks": {
+    "stop": [
+      {"command": "dodo hook emit --agent cursor --event Stop --no-inbox --strict"}
+    ]
+  }
+}`
+	if err := os.WriteFile(cursorPath, []byte(cursorSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallExternalHook("cursor", cursorPath, newBin, false); err != nil {
+		t.Fatalf("cursor upgrade failed: %v", err)
+	}
+	cRaw, _ := os.ReadFile(cursorPath)
+	if !strings.Contains(string(cRaw), `/opt/bin/dodo hook emit --agent cursor --event Stop --no-inbox --strict`) {
+		t.Fatalf("expected flat cursor command flags preserved:\n%s", string(cRaw))
+	}
+
+	// 3. Codex TOML notify with extra user flags: updates argv[0] only.
+	codexPath := filepath.Join(dir, "codex-flags.toml")
+	if err := os.WriteFile(codexPath, []byte("notify = [\"dodo\", \"hook\", \"emit\", \"--agent\", \"codex\", \"--no-inbox\", \"--strict\"]\nmodel = \"gpt-5\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cxRes, err := InstallExternalHook("codex", codexPath, newBin, false)
+	if err != nil || cxRes.Updated != 1 {
+		t.Fatalf("expected codex notify upgrade, got %+v err=%v", cxRes, err)
+	}
+	cxRaw, _ := os.ReadFile(codexPath)
+	if !strings.Contains(string(cxRaw), `notify = ["/opt/bin/dodo", "hook", "emit", "--agent", "codex", "--no-inbox", "--strict"]`) {
+		t.Fatalf("expected codex notify extra flags preserved:\n%s", string(cxRaw))
+	}
+}
+
+func TestHookUninstallAGYAndJSONPreservesUnrelatedEmptyUserBlocks(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. AGY hooks.json with unrelated disabled/empty custom block must remain intact across install + uninstall.
+	agyPath := filepath.Join(dir, "agy-hooks.json")
+	agySeed := `{"custom":{"enabled":false,"Stop":[]}}`
+	if err := os.WriteFile(agyPath, []byte(agySeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallExternalHook("agy", agyPath, "/usr/local/bin/dodo", false); err != nil {
+		t.Fatalf("install agy failed: %v", err)
+	}
+	plan, err := PlanUninstallExternalHook("agy", agyPath)
+	if err != nil || !plan.PreservedUser {
+		t.Fatalf("expected agy uninstall plan to mark PreservedUser=true, got %+v err=%v", plan, err)
+	}
+	un, err := UninstallExternalHook("agy", agyPath)
+	if err != nil || !un.PreservedUser {
+		t.Fatalf("expected agy uninstall to preserve unrelated user block, got %+v err=%v", un, err)
+	}
+	var parsed map[string]any
+	raw, _ := os.ReadFile(agyPath)
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("failed to parse resulting agy hooks.json: %v\n%s", err, string(raw))
+	}
+	customBlock, ok := parsed["custom"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected unrelated 'custom' block preserved verbatim:\n%s", string(raw))
+	}
+	if enabled, ok := customBlock["enabled"].(bool); !ok || enabled {
+		t.Fatalf("expected custom.enabled=false preserved, got %+v", customBlock)
+	}
+	if stopArr, ok := customBlock["Stop"].([]any); !ok || len(stopArr) != 0 {
+		t.Fatalf("expected custom.Stop=[] preserved, got %+v", customBlock)
+	}
+	if _, hasDodo := parsed["dodo"]; hasDodo {
+		t.Fatalf("expected dodo block removed:\n%s", string(raw))
+	}
+
+	// 2. Claude settings.json with unrelated empty user event array must also remain intact.
+	claudePath := filepath.Join(dir, "claude-empty-ev.json")
+	if err := os.WriteFile(claudePath, []byte(`{"hooks":{"CustomEmpty":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallExternalHook("claude", claudePath, "/usr/local/bin/dodo", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UninstallExternalHook("claude", claudePath); err != nil {
+		t.Fatal(err)
+	}
+	cRaw, _ := os.ReadFile(claudePath)
+	if !strings.Contains(string(cRaw), `"CustomEmpty": []`) {
+		t.Fatalf("expected unrelated empty event array preserved in claude settings:\n%s", string(cRaw))
+	}
+}
