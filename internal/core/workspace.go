@@ -269,10 +269,11 @@ type WorkspaceManager struct {
 // TerminalThemeColors carries the resolved default foreground/background, ANSI
 // 0-15 palette, and dark/light polarity synchronized into embedded PTYs.
 type TerminalThemeColors struct {
-	FG      color.Color
-	BG      color.Color
-	Palette *[16]color.Color
-	IsLight bool
+	FG           color.Color
+	BG           color.Color
+	Palette      *[16]color.Color
+	IsLight      bool
+	IsLightKnown bool
 }
 
 func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
@@ -387,7 +388,7 @@ func themeTerminalColors(t config.Theme) TerminalThemeColors {
 		r, g, b, _ := bg.RGBA()
 		isLight = (299*int(r>>8)+587*int(g>>8)+114*int(b>>8))/1000 > 128
 	}
-	return TerminalThemeColors{FG: fg, BG: bg, Palette: palPtr, IsLight: isLight}
+	return TerminalThemeColors{FG: fg, BG: bg, Palette: palPtr, IsLight: isLight, IsLightKnown: bg != nil}
 }
 
 func (m *WorkspaceManager) effectiveTerminalColorsLocked() TerminalThemeColors {
@@ -424,14 +425,19 @@ func (m *WorkspaceManager) SetTerminalThemeColors(tc TerminalThemeColors) {
 
 func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
 	m.mu.Lock()
+	themeChanged := !m.cfg.Theme.Equal(cfg.Theme)
 	m.cfg = cfg
-	name := strings.ToLower(strings.TrimSpace(cfg.Theme.Name))
-	if !cfg.Theme.IsAuto() && name != "terminal-default" && !cfg.Theme.IsTransparent() {
-		m.customTermTheme = false
-		m.customTermColors = TerminalThemeColors{}
+	if themeChanged {
+		name := strings.ToLower(strings.TrimSpace(cfg.Theme.Name))
+		if !cfg.Theme.IsAuto() && name != "terminal-default" && !cfg.Theme.IsTransparent() {
+			m.customTermTheme = false
+			m.customTermColors = TerminalThemeColors{}
+		}
+		tc := m.effectiveTerminalColorsLocked()
+		m.applyConfigLocked(cfg, tc, true)
+	} else {
+		m.applyConfigLocked(cfg, TerminalThemeColors{}, false)
 	}
-	tc := m.effectiveTerminalColorsLocked()
-	m.applyConfigLocked(cfg, tc)
 	m.mu.Unlock()
 	m.emitChange()
 }
@@ -449,16 +455,19 @@ func (m *WorkspaceManager) UpdateConfigWithTerminalColors(cfg config.Config, tc 
 	m.cfg = cfg
 	m.customTermTheme = true
 	m.customTermColors = tc
-	m.applyConfigLocked(cfg, tc)
+	m.applyConfigLocked(cfg, tc, true)
 	m.mu.Unlock()
 	m.emitChange()
 }
 
-func (m *WorkspaceManager) applyConfigLocked(cfg config.Config, tc TerminalThemeColors) {
+func (m *WorkspaceManager) applyConfigLocked(cfg config.Config, tc TerminalThemeColors, syncTerminals bool) {
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			if p.Agent != nil {
 				p.Agent.UpdateConfig(cfg)
+			}
+			if !syncTerminals {
+				continue
 			}
 			for _, tab := range p.Terms {
 				tab.VTMu.Lock()
@@ -662,7 +671,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		tc := m.effectiveTerminalColorsLocked()
 		isLight := tc.IsLight
 		var isLightPtr *bool
-		if tc.BG != nil || m.customTermTheme {
+		if tc.BG != nil || tc.IsLightKnown {
 			isLightPtr = &isLight
 		}
 		opts := terminal.StartOptions{

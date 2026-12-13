@@ -782,31 +782,38 @@ func (a *App) themeBuildOpts() themeBuildOptions {
 	}
 }
 
+func clientHasThemeInfo(c *attachedClient) bool {
+	if c == nil {
+		return false
+	}
+	if c.colorTTY != nil {
+		if c.colorTTY.ColorScheme() != terminal.ColorSchemeUnknown {
+			return true
+		}
+		actual := c.colorTTY.DefaultColors()
+		if actual.Background.Valid() || actual.Foreground.Valid() {
+			return true
+		}
+	}
+	return c.colorFGBG != ""
+}
+
 func (a *App) selectPrimaryThemeClient() *attachedClient {
 	if a.mirror == nil || len(a.mirror.clients) == 0 {
 		return nil
 	}
 	if a.activeClientID != 0 {
-		if c := a.mirror.find(a.activeClientID); c != nil {
+		if c := a.mirror.find(a.activeClientID); clientHasThemeInfo(c) {
 			return c
 		}
 	}
 	if a.lastActiveClientID != 0 {
-		if c := a.mirror.find(a.lastActiveClientID); c != nil {
+		if c := a.mirror.find(a.lastActiveClientID); clientHasThemeInfo(c) {
 			return c
 		}
 	}
 	for _, c := range a.mirror.clients {
-		if c.colorTTY != nil {
-			if c.colorTTY.ColorScheme() != terminal.ColorSchemeUnknown {
-				return c
-			}
-			actual := c.colorTTY.DefaultColors()
-			if actual.Background.Valid() || actual.Foreground.Valid() {
-				return c
-			}
-		}
-		if c.colorFGBG != "" {
+		if clientHasThemeInfo(c) {
 			return c
 		}
 	}
@@ -904,11 +911,13 @@ func (a *App) paletteToTerminalColors() core.TerminalThemeColors {
 	if a.palette.UseTerminalPalette {
 		// In terminal-default, reset VT ANSI palette to nil (outer terminal native)
 		// while sharing outer terminal OSC 10/11 FG/BG & detected polarity when known.
+		isLight, known := terminal.DetectedLightMode(a.terminalScheme, a.terminalColors, terminal.DefaultColors{})
 		return core.TerminalThemeColors{
-			FG:      tcellColorToStd(a.terminalColors.Foreground),
-			BG:      tcellColorToStd(a.terminalColors.Background),
-			Palette: nil,
-			IsLight: a.palette.IsLight,
+			FG:           tcellColorToStd(a.terminalColors.Foreground),
+			BG:           tcellColorToStd(a.terminalColors.Background),
+			Palette:      nil,
+			IsLight:      isLight,
+			IsLightKnown: known,
 		}
 	}
 	fg := tcellColorToStd(a.palette.FG)
@@ -929,10 +938,11 @@ func (a *App) paletteToTerminalColors() core.TerminalThemeColors {
 		palPtr = &pal
 	}
 	return core.TerminalThemeColors{
-		FG:      fg,
-		BG:      bg,
-		Palette: palPtr,
-		IsLight: a.palette.IsLight,
+		FG:           fg,
+		BG:           bg,
+		Palette:      palPtr,
+		IsLight:      a.palette.IsLight,
+		IsLightKnown: bg != nil,
 	}
 }
 

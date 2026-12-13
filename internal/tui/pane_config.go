@@ -1342,9 +1342,11 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badge:      badge,
 				badgeStyle: bStyle,
 				onHighlight: func() {
+					v.themePreviewActive = true
 					a.previewThemePreset(preset)
 				},
 				action: func() {
+					v.themePreviewActive = false
 					a.SetTheme(name, true)
 				},
 			})
@@ -1358,6 +1360,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badgeStyle: boolBadgeStyle(transparent),
 				onHighlight: func() {
 					if v.themePreviewActive {
+						v.themePreviewActive = false
 						a.restoreThemePreview()
 					}
 				},
@@ -1377,6 +1380,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badgeStyle: "accent",
 				onHighlight: func() {
 					if v.themePreviewActive {
+						v.themePreviewActive = false
 						a.restoreThemePreview()
 					}
 				},
@@ -1391,6 +1395,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badgeStyle: "accent",
 				onHighlight: func() {
 					if v.themePreviewActive {
+						v.themePreviewActive = false
 						a.restoreThemePreview()
 					}
 				},
@@ -1430,6 +1435,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badge:      badge,
 				badgeStyle: bStyle,
 				onHighlight: func() {
+					v.themePreviewActive = true
 					a.previewThemePreset(preset)
 				},
 				action: func() {
@@ -1448,6 +1454,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 					} else {
 						a.Toast("Auto dark theme: " + preset.Label)
 					}
+					v.themePreviewActive = false
 					a.popConfigPage(v)
 				},
 			})
@@ -4117,6 +4124,7 @@ func (a *App) syncConfigHighlight(v *configPaneView, paneID int) {
 	visible := filterConfigItems(a.buildConfigItems(v, paneID), cur.filter)
 	if len(visible) == 0 {
 		if v.themePreviewActive {
+			v.themePreviewActive = false
 			a.restoreThemePreview()
 		}
 		return

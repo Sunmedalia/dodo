@@ -426,6 +426,8 @@ func TestEmbeddedPTYANSI16PaletteResolution(t *testing.T) {
 }
 
 func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
 	app, _, _, _ := newTestApp(t, 120, 36)
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	app.cfg.FilePath = cfgPath
@@ -497,6 +499,8 @@ func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T)
 }
 
 func TestSettingsThemePageOnHighlightLivePreviewEscRestoreAndConfirm(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
 	app, _, _, _ := newTestApp(t, 120, 36)
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	app.cfg.FilePath = cfgPath
@@ -959,5 +963,225 @@ func TestThemeModeExplicitDarkLightAndTransparentReverseCursorGuard(t *testing.T
 	}, nil)
 	if cr := contrastRatio(st.GetForeground(), st.GetBackground()); cr < 4.5 {
 		t.Fatalf("expected transparent-mode reverse cursor guard contrast >= 4.5, got %.2f (fg=%v bg=%v)", cr, st.GetForeground(), st.GetBackground())
+	}
+}
+
+func TestSettingsThemePreviewWorksAfterReloadAndHideRestore(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
+	app, _, _, _ := newTestApp(t, 120, 36)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	app.cfg.FilePath = cfgPath
+	app.SetTheme("dodo", true)
+	dodoBG := app.palette.BG
+
+	app.openConfigPane()
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.configView(p.ID)
+	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
+	app.Draw()
+
+	// Preview Tokyo Night, then reloadConfig clears preview while staying on Theme page.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
+	app.Draw()
+	if !app.themePreviewing || app.palette.BG == dodoBG {
+		t.Fatal("expected initial Settings preview active after Draw")
+	}
+	app.reloadConfig(false)
+	app.Draw()
+	if app.themePreviewing || app.palette.BG != dodoBG {
+		t.Fatalf("expected reloadConfig to reset preview, previewing=%v bg=%v", app.themePreviewing, app.palette.BG)
+	}
+
+	// Moving cursor again MUST re-arm v.themePreviewActive so Draw() keeps preview alive.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
+	dracPreset, _ := config.FindTheme("dracula")
+	dracBG := parseHexColor(dracPreset.Theme.Background, tcell.ColorDefault)
+	app.Draw()
+	if !app.themePreviewing || !v.themePreviewActive || app.palette.BG != dracBG {
+		t.Fatalf("expected preview after reloadConfig to survive Draw(): previewing=%v vActive=%v bg=%v want=%v",
+			app.themePreviewing, v.themePreviewActive, app.palette.BG, dracBG)
+	}
+
+	// Hide Settings -> preview clears; restore Settings -> moving cursor re-arms preview and survives Draw().
+	app.hideActivePane()
+	app.Draw()
+	if app.themePreviewing || app.palette.BG != dodoBG {
+		t.Fatalf("expected hideActivePane to clear preview, previewing=%v bg=%v", app.themePreviewing, app.palette.BG)
+	}
+	app.togglePane(core.PaneConfig)
+	app.Draw()
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "k", tcell.ModNone))
+	tnPreset, _ := config.FindTheme("tokyo-night")
+	tnBG := parseHexColor(tnPreset.Theme.Background, tcell.ColorDefault)
+	app.Draw()
+	if !app.themePreviewing || !v.themePreviewActive || app.palette.BG != tnBG {
+		t.Fatalf("expected preview after hide/restore to survive Draw(): previewing=%v vActive=%v bg=%v want=%v",
+			app.themePreviewing, v.themePreviewActive, app.palette.BG, tnBG)
+	}
+}
+
+func TestNonThemeUpdateConfigPreservesCustomTerminalThemeAndNoColor(t *testing.T) {
+	// 1. Under NO_COLOR=1 with a light theme, unrelated UpdateConfig must NOT push RGB BG to live PTYs.
+	t.Run("no_color_preserved", func(t *testing.T) {
+		t.Setenv("COLORFGBG", "")
+		t.Setenv("NO_COLOR", "1")
+		app, _, _, _ := newTestApp(t, 120, 36)
+		app.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+
+		tp := app.mgr.FocusKind(core.PaneTerminal)
+		tab := tp.ActiveTerminal()
+		be := &dummyTermBackend{closed: make(chan struct{})}
+		sess, err := terminal.StartBackendWithOptions(be, terminal.StartOptions{Width: 80, Height: 24})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		tab.VTMu.Lock()
+		tab.Session = sess
+		tab.Exited = false
+		tab.VTMu.Unlock()
+
+		origVTBG := sess.VT.BackgroundColor()
+		app.SetTheme("dodo-paper", false)
+		if tc := app.paletteToTerminalColors(); tc.IsLightKnown || tc.BG != nil || tc.FG != nil {
+			t.Fatalf("expected empty TerminalThemeColors under NO_COLOR=1, got %+v", tc)
+		}
+		if sess.VT.BackgroundColor() != origVTBG {
+			t.Fatalf("expected built-in default VT BG (%v) under NO_COLOR=1, got %v", origVTBG, sess.VT.BackgroundColor())
+		}
+		seqBefore := sess.CurrentFeedSeq()
+		if err := app.persistMouseCapture(false); err != nil {
+			t.Fatalf("persistMouseCapture: %v", err)
+		}
+		if sess.VT.BackgroundColor() != origVTBG {
+			t.Fatalf("unrelated UpdateConfig clobbered NO_COLOR PTY BG: before=%v after=%v", origVTBG, sess.VT.BackgroundColor())
+		}
+		if sess.CurrentFeedSeq() != seqBefore {
+			t.Fatalf("unrelated UpdateConfig spuriously re-pushed SetThemeColors (FeedSeq %d -> %d)", seqBefore, sess.CurrentFeedSeq())
+		}
+	})
+
+	// 2. With theme.mode:"light" overriding theme.name:"dodo", unrelated UpdateConfig must preserve light PTY BG.
+	t.Run("theme_mode_preserved", func(t *testing.T) {
+		t.Setenv("COLORFGBG", "")
+		t.Setenv("NO_COLOR", "")
+		app, _, _, _ := newTestApp(t, 120, 36)
+		app.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+
+		tp := app.mgr.FocusKind(core.PaneTerminal)
+		tab := tp.ActiveTerminal()
+		be := &dummyTermBackend{closed: make(chan struct{})}
+		sess, err := terminal.StartBackendWithOptions(be, terminal.StartOptions{Width: 80, Height: 24})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		tab.VTMu.Lock()
+		tab.Session = sess
+		tab.Exited = false
+		tab.VTMu.Unlock()
+
+		app.cfg.Theme = config.Theme{Name: "dodo", Mode: "light", Light: "dodo-paper", Background: "#121110"}
+		app.palette, app.styles = buildThemeWithOptions(app.cfg.Theme, app.themeBuildOpts())
+		app.mgr.UpdateConfigWithTerminalColors(app.cfg, app.paletteToTerminalColors())
+
+		r0, g0, b0, _ := sess.VT.BackgroundColor().RGBA()
+		if r0>>8 != 0xf7 || g0>>8 != 0xf3 || b0>>8 != 0xec {
+			t.Fatalf("expected dodo-paper VT BG #f7f3ec, got %#x %#x %#x", r0>>8, g0>>8, b0>>8)
+		}
+		if err := app.persistActivityIcons("ascii"); err != nil {
+			t.Fatalf("persistActivityIcons: %v", err)
+		}
+		r1, g1, b1, _ := sess.VT.BackgroundColor().RGBA()
+		if r1>>8 != 0xf7 || g1>>8 != 0xf3 || b1>>8 != 0xec {
+			t.Fatalf("unrelated UpdateConfig clobbered mode=light VT BG to %#x %#x %#x", r1>>8, g1>>8, b1>>8)
+		}
+	})
+}
+
+func TestUnprobedNewlyAttachedClientDoesNotFlashDark(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
+	cfg := config.Default()
+	cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+	cfg.Theme = config.Theme{
+		Name:  "auto",
+		Mode:  "auto",
+		Dark:  "tokyo-night",
+		Light: "tokyo-night-day",
+	}
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: t.TempDir(), Config: cfg, SkipTermPTY: true})
+	defer mgr.Close()
+
+	tp := mgr.FocusKind(core.PaneTerminal)
+	tab := tp.ActiveTerminal()
+	be := newRecordingTermBackend()
+	sess, err := terminal.StartBackendWithOptions(be, terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	tab.VTMu.Lock()
+	tab.Session = sess
+	tab.Exited = false
+	tab.VTMu.Unlock()
+
+	app := New(AppOptions{Manager: mgr, Config: cfg, Version: "test"})
+	app.mirror = newMirrorScreen()
+
+	// Client 1: already probed as Light.
+	ftty1 := newFakePipeTty()
+	defer ftty1.Close()
+	ctty1 := terminal.NewColorTty(ftty1)
+	go func() { _, _ = ftty1.w.Write([]byte("\x1b[?997;2n\x1b]11;rgb:f7f7/f3f3/ecec\x07")) }()
+	buf := make([]byte, 64)
+	_, _ = ctty1.Read(buf)
+
+	mt1 := tcellvt.NewMockTerm(tcellvt.MockOptSize{X: 100, Y: 30})
+	scr1, _ := tcell.NewTerminfoScreenFromTty(mt1)
+	_ = scr1.Init()
+	defer scr1.Fini()
+
+	app.mirror.add(&attachedClient{id: 1, screen: scr1, colorTTY: ctty1, width: 100, height: 30})
+	app.lastActiveClientID = 1
+	app.refreshTerminalTheme()
+	if app.palette.ResolvedName != "tokyo-night-day" || !app.palette.IsLight {
+		t.Fatalf("expected initial light theme from client 1, got %q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
+	}
+
+	// Subscribe child PTY to DEC 2031 and drain previous output.
+	sess.Feed([]byte("\x1b[?2031h"))
+	time.Sleep(40 * time.Millisecond)
+	_ = be.takeWritten()
+
+	// Attach Client 2 whose DEC 2031 / OSC 11 probe has NOT arrived yet.
+	ftty2 := newFakePipeTty()
+	defer ftty2.Close()
+	ctty2 := terminal.NewColorTty(ftty2)
+	mt2 := tcellvt.NewMockTerm(tcellvt.MockOptSize{X: 100, Y: 30})
+	scr2, _ := tcell.NewTerminfoScreenFromTty(mt2)
+	_ = scr2.Init()
+	defer scr2.Fini()
+
+	app.mirror.add(&attachedClient{id: 2, screen: scr2, colorTTY: ctty2, width: 100, height: 30})
+	app.lastActiveClientID = 2
+	app.refreshTerminalTheme()
+
+	if app.palette.ResolvedName != "tokyo-night-day" || !app.palette.IsLight {
+		t.Fatalf("unprobed newly attached client 2 flashed theme to %q (isLight=%v)", app.palette.ResolvedName, app.palette.IsLight)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if pushed := be.takeWritten(); strings.Contains(pushed, "\x1b[?997;1n") {
+		t.Fatalf("unprobed client 2 emitted spurious DEC 2031 dark flip: %q", pushed)
+	}
+
+	// Once Client 2 replies with DEC 2031 Dark, it cleanly takes over as primary.
+	go func() { _, _ = ftty2.w.Write([]byte("\x1b[?997;1n")) }()
+	_, _ = ctty2.Read(buf)
+	app.refreshTerminalTheme()
+	if app.palette.ResolvedName != "tokyo-night" || app.palette.IsLight {
+		t.Fatalf("expected probed client 2 dark reply to switch to tokyo-night, got %q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
 	}
 }
