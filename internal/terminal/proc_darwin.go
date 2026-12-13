@@ -12,10 +12,38 @@ import (
 )
 
 const (
-	darwinCtlKern       = 1
-	darwinKernProcArgs2 = 49
-	darwinSZOMB         = 5 // <sys/proc.h> SZOMB: awaiting collection by parent
+	darwinCtlKern           = 1
+	darwinKernProcArgs2     = 49
+	darwinSZOMB             = 5 // <sys/proc.h> SZOMB: awaiting collection by parent
+	darwinProcInfoCallPID   = 2 // PROC_INFO_CALL_PIDINFO
+	darwinProcPIDVnodePath  = 9 // PROC_PIDVNODEPATHINFO
+	darwinVnodePathInfoSize = 2352
+	darwinVnodeCdirPathOff  = 152 // offsetof(proc_vnodepathinfo, pvi_cdir.vip_path)
+	darwinMaxPathLen        = 1024
 )
+
+// processCWD queries XNU PROC_PIDVNODEPATHINFO for pid's current working
+// directory without spawning a subprocess or requiring CGO.
+func processCWD(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	var buf [darwinVnodePathInfoSize]byte
+	r1, _, errno := unix.Syscall6(
+		unix.SYS_PROC_INFO,
+		darwinProcInfoCallPID,
+		uintptr(pid),
+		darwinProcPIDVnodePath,
+		0,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+	)
+	if errno != 0 || int(r1) < darwinVnodeCdirPathOff+1 {
+		return ""
+	}
+	raw := buf[darwinVnodeCdirPathOff : darwinVnodeCdirPathOff+darwinMaxPathLen]
+	return darwinCString(raw)
+}
 
 func foregroundPGID(fd uintptr) int {
 	pgid, err := unix.IoctlGetInt(int(fd), unix.TIOCGPGRP)

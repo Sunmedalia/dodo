@@ -158,6 +158,9 @@ type WelcomeResponse struct {
 	Code               string          `json:"code,omitempty"`
 	Error              string          `json:"error,omitempty"`
 	ProtocolVersion    int             `json:"protocolVersion"`
+	Version            string          `json:"version,omitempty"`
+	BuildID            string          `json:"buildId,omitempty"`
+	BinaryHash         string          `json:"binaryHash,omitempty"`
 	ID                 string          `json:"id,omitempty"`
 	PID                int             `json:"pid,omitempty"`
 	Root               string          `json:"root,omitempty"`

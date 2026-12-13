@@ -87,6 +87,7 @@ type WorkspaceTab struct {
 	Layout       *LayoutNode
 	ActivePaneID int
 	ZoomedPaneID int
+	SyncInput    bool // broadcast terminal input across all visible terminal panes in this tab
 	// Hidden panes keep their resources alive while out of the layout.
 	Hidden []*HiddenPane
 }
@@ -251,6 +252,7 @@ type WorkspaceManager struct {
 	backend      workspace.Backend
 	daemonID     string
 	daemonSock   string
+	sessionPath  string
 	onChange     func()
 	onTermOutput func()
 	skipTermPTY  bool
@@ -387,7 +389,7 @@ func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
 	m.emitChange()
 }
 
-func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, branch, baseRef string, kind PaneKind) (*Workspace, *Pane) {
+func (m *WorkspaceManager) newEmptyWorkspaceLocked(title, root string, isWT bool, branch, baseRef string) *Workspace {
 	id := m.nextWSID
 	m.nextWSID++
 	ws := &Workspace{
@@ -404,6 +406,11 @@ func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, bra
 	}
 	checkoutRoot := ws.Root
 	ws.Review.onCheckout = func(branch string) { m.syncCheckoutBranch(checkoutRoot, branch) }
+	return ws
+}
+
+func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, branch, baseRef string, kind PaneKind) (*Workspace, *Pane) {
+	ws := m.newEmptyWorkspaceLocked(title, root, isWT, branch, baseRef)
 	return ws, m.newWorkspaceTabLocked(ws, kind)
 }
 
@@ -1020,6 +1027,38 @@ func (m *WorkspaceManager) CreateWorktreeWorkspace(ctx context.Context, name, ba
 	wsID := ws.ID
 	m.mu.Unlock()
 	m.publishEvent(daemon.MuxEvent{Type: "workspace.created", WorkspaceID: wsID, Detail: slug})
+	m.emitChange()
+	return ws, p, nil
+}
+
+// AttachExistingWorktreeWorkspace attaches an existing Git worktree directory
+// on disk as a workspace (used by session resurrection when the worktree already
+// exists so we never fail with git.ErrWorktreeExists).
+func (m *WorkspaceManager) AttachExistingWorktreeWorkspace(ctx context.Context, title, wtDir, branch, baseRef string, initialKind PaneKind) (*Workspace, *Pane, error) {
+	if initialKind == "" {
+		initialKind = PaneAgent
+	}
+	wtDir = filepath.Clean(strings.TrimSpace(wtDir))
+	if wtDir == "" {
+		return nil, nil, errors.New("worktree path is required")
+	}
+	st, err := os.Stat(wtDir)
+	if err != nil || !st.IsDir() {
+		return nil, nil, fmt.Errorf("worktree directory %q does not exist", wtDir)
+	}
+	if gs, gerr := m.backend.GitReadStatus(ctx, wtDir); gerr == nil && gs.Branch != "" {
+		branch = gs.Branch
+	}
+	if strings.TrimSpace(title) == "" {
+		title = filepath.Base(wtDir)
+	}
+	m.mu.Lock()
+	ws, p := m.newWorkspaceLocked(title, wtDir, true, branch, baseRef, initialKind)
+	m.workspaces = append(m.workspaces, ws)
+	m.activeWSID = ws.ID
+	wsID := ws.ID
+	m.mu.Unlock()
+	m.publishEvent(daemon.MuxEvent{Type: "workspace.created", WorkspaceID: wsID, Detail: title})
 	m.emitChange()
 	return ws, p, nil
 }

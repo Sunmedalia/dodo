@@ -56,6 +56,8 @@ type Server struct {
 	metaPath   string
 	configPath string
 	version    string
+	buildID    string
+	binaryHash string
 	startedAt  time.Time
 
 	listener net.Listener
@@ -102,6 +104,7 @@ func NewServer(id, sockPath, metaPath, configPath, version, initialRoot string) 
 		metaPath:      metaPath,
 		configPath:    CanonicalPath(configPath),
 		version:       version,
+		binaryHash:    CurrentBinaryHash(),
 		startedAt:     now,
 		listener:      ln,
 		attachCh:      make(chan AttachConnection, 4),
@@ -118,6 +121,22 @@ func NewServer(id, sockPath, metaPath, configPath, version, initialRoot string) 
 		return nil, err
 	}
 	return s, nil
+}
+
+// SetBuildIdentity records the daemon binary's build ID (and optional override
+// binary hash) so attaching clients can detect binary upgrades smoothly.
+func (s *Server) SetBuildIdentity(buildID, binaryHash string) {
+	s.stateMu.Lock()
+	s.buildID = buildID
+	if binaryHash != "" {
+		s.binaryHash = binaryHash
+	}
+	select {
+	case <-s.shutdownCh:
+	default:
+		_ = s.writeMetadataLocked()
+	}
+	s.stateMu.Unlock()
 }
 
 func (s *Server) ID() string                        { return s.id }
@@ -227,6 +246,8 @@ func (s *Server) writeMetadataLocked() error {
 		ConfigPath:         s.configPath,
 		SocketPath:         s.sockPath,
 		Version:            s.version,
+		BuildID:            s.buildID,
+		BinaryHash:         s.binaryHash,
 		StartedAt:          s.startedAt,
 		Attached:           s.state.Attached,
 		AttachedClients:    s.state.AttachedClients,
@@ -253,6 +274,9 @@ func (s *Server) currentWelcome(ok bool, errMsg string) WelcomeResponse {
 		OK:                 ok,
 		Error:              errMsg,
 		ProtocolVersion:    ProtocolVersion,
+		Version:            s.version,
+		BuildID:            s.buildID,
+		BinaryHash:         s.binaryHash,
 		ID:                 s.id,
 		PID:                os.Getpid(),
 		Root:               st.Root,

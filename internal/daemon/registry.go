@@ -32,6 +32,8 @@ type Metadata struct {
 	ConfigPath         string    `json:"configPath"`
 	SocketPath         string    `json:"socketPath"`
 	Version            string    `json:"version,omitempty"`
+	BuildID            string    `json:"buildId,omitempty"`
+	BinaryHash         string    `json:"binaryHash,omitempty"`
 	StartedAt          time.Time `json:"startedAt"`
 	Attached           bool      `json:"attached"`
 	AttachedClients    int       `json:"attachedClients,omitempty"`
@@ -70,6 +72,8 @@ type Info struct {
 	StartedAt          time.Time
 	LastAttachedAt     time.Time
 	Version            string
+	BuildID            string
+	BinaryHash         string
 	ProtocolVersion    int
 	SafeShutdown       bool
 	IdleShutdown       bool
@@ -616,6 +620,18 @@ func ListInDir(dir string) ([]Info, error) {
 		if attachedClients == 0 && resp.Attached {
 			attachedClients = 1
 		}
+		ver := resp.Version
+		if ver == "" {
+			ver = meta.Version
+		}
+		buildID := resp.BuildID
+		if buildID == "" {
+			buildID = meta.BuildID
+		}
+		binHash := resp.BinaryHash
+		if binHash == "" {
+			binHash = meta.BinaryHash
+		}
 		live = append(live, Info{
 			ID:                 id,
 			PID:                pid,
@@ -637,7 +653,9 @@ func ListInDir(dir string) ([]Info, error) {
 			RunningLanes:       resp.RunningLanes,
 			StartedAt:          started,
 			LastAttachedAt:     meta.LastAttachedAt,
-			Version:            meta.Version,
+			Version:            ver,
+			BuildID:            buildID,
+			BinaryHash:         binHash,
 			ProtocolVersion:    resp.ProtocolVersion,
 			SafeShutdown:       resp.SafeShutdown,
 			IdleShutdown:       resp.IdleShutdown,

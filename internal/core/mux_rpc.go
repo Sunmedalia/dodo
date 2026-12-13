@@ -369,6 +369,28 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 		}
 		return marshalControl(res)
 
+	case daemon.ActionMuxSaveSession:
+		var req daemon.MuxSessionSnapshotRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxSaveSession(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxRestoreSession:
+		var req daemon.MuxSessionSnapshotRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxRestoreSession(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
 	case daemon.ActionMuxBatch:
 		var req daemon.MuxBatchRequest
 		if err := decodeOptionalJSON(payload, &req); err != nil {

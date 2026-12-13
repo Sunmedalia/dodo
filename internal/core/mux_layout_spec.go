@@ -17,23 +17,84 @@ func (m *WorkspaceManager) muxDumpLayout(req daemon.MuxTargetRequest) (daemon.Mu
 	if ws == nil {
 		return daemon.MuxLayoutSpec{}, notFoundControl("workspace not found")
 	}
-	spec := daemon.MuxLayoutSpec{
-		Version:   1,
-		Workspace: ws.DisplayTitle(),
-		Tabs:      make([]daemon.MuxTabLayoutSpec, 0, len(ws.tabs)),
-	}
-	if ws.IsWorktree {
-		spec.Worktree = ws.Branch
-	}
-	for _, tab := range ws.tabs {
-		ts := daemon.MuxTabLayoutSpec{
-			Title:  tab.Title,
-			Active: tab == ws.WorkspaceTab,
-			Layout: dumpLayoutNodeLocked(ws, tab, tab.Layout),
-		}
-		spec.Tabs = append(spec.Tabs, ts)
+	spec := dumpWorkspaceSpecLocked(ws)
+	if spec.Workspace == "" {
+		spec.Workspace = ws.DisplayTitle()
 	}
 	return spec, nil
+}
+
+func (m *WorkspaceManager) muxSaveSession(req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
+	path, snap, err := m.SaveWorkbenchSnapshot(req.Path, nil)
+	if err != nil {
+		return daemon.MuxSessionSnapshotResponse{}, invalidControl("save session failed: " + err.Error())
+	}
+	tabs, panes, hidden := 0, 0, 0
+	for _, ws := range snap.Workspaces {
+		tabs += len(ws.Tabs)
+		for _, t := range ws.Tabs {
+			panes += countLayoutLeaves(t.Layout)
+			hidden += len(t.HiddenPanes)
+		}
+	}
+	return daemon.MuxSessionSnapshotResponse{
+		OK:          true,
+		Path:        path,
+		Workspaces:  len(snap.Workspaces),
+		Tabs:        tabs,
+		Panes:       panes,
+		HiddenPanes: hidden,
+	}, nil
+}
+
+func (m *WorkspaceManager) muxRestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
+	path := strings.TrimSpace(req.Path)
+	if path == "" {
+		path = m.SessionSnapshotPath()
+	}
+	snap, err := LoadWorkbenchSnapshot(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return daemon.MuxSessionSnapshotResponse{}, notFoundControl("no saved session snapshot found at " + path)
+		}
+		return daemon.MuxSessionSnapshotResponse{}, invalidControl(err.Error())
+	}
+	if !req.Force {
+		m.mu.RLock()
+		for _, ws := range m.workspaces {
+			for _, p := range ws.Panes {
+				if busy, reason := paneBusyForMuxLocked(p); busy {
+					m.mu.RUnlock()
+					return daemon.MuxSessionSnapshotResponse{}, busyControl("cannot restore session while " + reason + " (pass force=true to override)")
+				}
+			}
+		}
+		m.mu.RUnlock()
+	}
+	res, err := m.RestoreWorkbenchSnapshot(ctx, snap)
+	if err != nil {
+		return daemon.MuxSessionSnapshotResponse{}, invalidControl("restore session failed: " + err.Error())
+	}
+	return daemon.MuxSessionSnapshotResponse{
+		OK:          true,
+		Path:        path,
+		Workspaces:  res.Workspaces,
+		Tabs:        res.Tabs,
+		Panes:       res.Panes,
+		HiddenPanes: res.HiddenPanes,
+		Resumed:     res.ResumedAgent,
+		Warnings:    res.Warnings,
+	}, nil
+}
+
+func countLayoutLeaves(n *daemon.MuxLayoutNodeSpec) int {
+	if n == nil {
+		return 0
+	}
+	if n.Left != nil && n.Right != nil {
+		return countLayoutLeaves(n.Left) + countLayoutLeaves(n.Right)
+	}
+	return 1
 }
 
 func dumpLayoutNodeLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode) *daemon.MuxLayoutNodeSpec {

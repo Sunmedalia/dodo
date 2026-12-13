@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,24 +81,33 @@ type clickTarget struct {
 
 // AppOptions configures a new TUI workbench instance.
 type AppOptions struct {
-	Manager  *core.WorkspaceManager
-	Config   config.Config
-	Screen   tcell.Screen
-	Daemon   *daemon.Server
-	Headless bool
-	Version  string
-	OnQuit   func()
+	Manager             *core.WorkspaceManager
+	Config              config.Config
+	Screen              tcell.Screen
+	Daemon              *daemon.Server
+	Headless            bool
+	Version             string
+	SessionAutoSave     bool
+	StartupToast        string
+	RestoreSidebarOpen  *bool
+	RestoreSidebarWidth int
+	OnQuit              func()
 }
 
 // App is the clean presentation & input-routing shell for dodo.
 type App struct {
-	mgr       *core.WorkspaceManager
-	cfg       config.Config
-	screen    renderSurface
-	rawScreen tcell.Screen // non-nil only in standalone mode
-	daemon    *daemon.Server
-	headless  bool
-	version   string
+	mgr             *core.WorkspaceManager
+	cfg             config.Config
+	screen          renderSurface
+	rawScreen       tcell.Screen // non-nil only in standalone mode
+	daemon          *daemon.Server
+	headless        bool
+	version         string
+	sessionAutoSave bool
+	sessionSaver    *core.SessionAutoSaver
+	uiStateMu       sync.RWMutex
+	savedSideOpen   bool
+	savedSideWidth  int
 
 	palette Palette
 	styles  Styles
@@ -176,29 +186,41 @@ func New(opts AppOptions) *App {
 	caps := terminal.DetectCurrentIconCapabilities()
 	ascii := config.ResolveActivityIcons(cfg.ActivityIcons, caps) == "ascii"
 
+	sidebarOpen := true
+	if opts.RestoreSidebarOpen != nil {
+		sidebarOpen = *opts.RestoreSidebarOpen
+	}
 	a := &App{
-		mgr:         opts.Manager,
-		cfg:         cfg,
-		screen:      opts.Screen,
-		rawScreen:   opts.Screen,
-		daemon:      opts.Daemon,
-		headless:    opts.Headless,
-		version:     opts.Version,
-		palette:     pal,
-		styles:      st,
-		ascii:       ascii,
-		clip:        clipboard.Clipboard{},
-		focus:       FocusAgentInput,
-		sidebarOpen: true,
-		agentViews:  map[int]*agentPaneView{},
-		diffViews:   map[int]*diffPaneView{},
-		filesViews:  map[int]*filesPaneView{},
-		configViews: map[int]*configPaneView{},
-		inboxViews:   map[int]*inboxPaneView{},
-		notifyCh:     make(chan struct{}, 1),
-		termNotifyCh: make(chan struct{}, 1),
-		postCh:       make(chan func(), 64),
-		quitCh:      make(chan struct{}),
+		mgr:             opts.Manager,
+		cfg:             cfg,
+		screen:          opts.Screen,
+		rawScreen:       opts.Screen,
+		daemon:          opts.Daemon,
+		headless:        opts.Headless,
+		version:         opts.Version,
+		sessionAutoSave: opts.SessionAutoSave,
+		palette:         pal,
+		styles:          st,
+		ascii:           ascii,
+		clip:            clipboard.Clipboard{},
+		focus:           FocusAgentInput,
+		sidebarOpen:     sidebarOpen,
+		sidebarWidth:    opts.RestoreSidebarWidth,
+		savedSideOpen:   sidebarOpen,
+		savedSideWidth:  opts.RestoreSidebarWidth,
+		agentViews:      map[int]*agentPaneView{},
+		diffViews:       map[int]*diffPaneView{},
+		filesViews:      map[int]*filesPaneView{},
+		configViews:     map[int]*configPaneView{},
+		inboxViews:      map[int]*inboxPaneView{},
+		notifyCh:        make(chan struct{}, 1),
+		termNotifyCh:    make(chan struct{}, 1),
+		postCh:          make(chan func(), 64),
+		quitCh:          make(chan struct{}),
+	}
+	if opts.StartupToast != "" {
+		a.toast = opts.StartupToast
+		a.toastUntil = time.Now().Add(6 * time.Second)
 	}
 	if len(cfg.LoadWarnings) > 0 {
 		a.toast = "Config warning: " + cfg.LoadWarnings[0]
@@ -245,6 +267,63 @@ func (a *App) Post(fn func()) {
 func (a *App) Toast(msg string) {
 	a.toast = msg
 	a.toastUntil = time.Now().Add(3 * time.Second)
+}
+
+func (a *App) syncSavedUIState() {
+	a.uiStateMu.Lock()
+	a.savedSideOpen = a.sidebarOpen
+	a.savedSideWidth = a.sidebarWidth
+	a.uiStateMu.Unlock()
+}
+
+func (a *App) uiStateSnapshot() *core.WorkbenchUIState {
+	a.uiStateMu.RLock()
+	open := a.savedSideOpen
+	width := a.savedSideWidth
+	a.uiStateMu.RUnlock()
+	return &core.WorkbenchUIState{
+		SidebarOpen:  &open,
+		SidebarWidth: width,
+	}
+}
+
+func (a *App) saveSessionSnapshotNow() {
+	if a.mgr == nil {
+		return
+	}
+	a.syncSavedUIState()
+	path, snap, err := a.mgr.SaveWorkbenchSnapshot("", a.uiStateSnapshot())
+	if err != nil {
+		a.Toast("Save session failed: " + err.Error())
+		return
+	}
+	a.Toast(fmt.Sprintf("Saved session (%d workspace(s)) -> %s", len(snap.Workspaces), filepath.Base(path)))
+}
+
+func (a *App) restoreSessionSnapshotNow() {
+	if a.mgr == nil {
+		return
+	}
+	path := a.mgr.SessionSnapshotPath()
+	snap, err := core.LoadWorkbenchSnapshot(path)
+	if err != nil {
+		a.Toast("No saved session: " + err.Error())
+		return
+	}
+	res, err := a.mgr.RestoreWorkbenchSnapshot(context.Background(), snap)
+	if err != nil {
+		a.Toast("Restore session failed: " + err.Error())
+		return
+	}
+	if res.SidebarOpen != nil {
+		a.sidebarOpen = *res.SidebarOpen
+	}
+	if res.SidebarWidth > 0 {
+		a.sidebarWidth = res.SidebarWidth
+	}
+	a.syncSavedUIState()
+	a.SyncFocusWithActivePane()
+	a.Toast(fmt.Sprintf("Restored %d workspace(s), %d tab(s), %d pane(s)", res.Workspaces, res.Tabs, res.Panes))
 }
 
 // RequestQuit stops the main event loop.
@@ -903,6 +982,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		signal.Notify(reloadSigCh, sigs...)
 		defer signal.Stop(reloadSigCh)
 	}
+	termSigCh := make(chan os.Signal, 2)
+	signal.Notify(termSigCh, syscall.SIGTERM, os.Interrupt)
+	defer signal.Stop(termSigCh)
 
 	const frameMinInterval = time.Second / 30
 	frameTimer := time.NewTimer(time.Hour)
@@ -926,6 +1008,15 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	defer animTimer.Stop()
 	animArmed := false
 	defer detachAllClients(daemon.DetachShutdown)
+
+	if a.sessionAutoSave && a.mgr != nil {
+		a.sessionSaver = core.NewSessionAutoSaver(a.mgr, a.uiStateSnapshot)
+		a.sessionSaver.Start()
+		defer func() {
+			a.syncSavedUIState()
+			_ = a.sessionSaver.StopAndFlush()
+		}()
+	}
 
 	syncTimers := func() {
 		if a.screen == nil {
@@ -979,6 +1070,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	for !a.quitFlag.Load() {
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-termSigCh:
+			a.RequestQuit()
 			return nil
 		case <-a.daemon.ShutdownCh():
 			return nil
@@ -1035,6 +1129,10 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			}
 			drawNow()
 		case <-a.notifyCh:
+			a.syncSavedUIState()
+			if a.sessionSaver != nil {
+				a.sessionSaver.MarkDirty()
+			}
 			a.updateDaemonState(a.mirror.count())
 			if a.screen == nil {
 				continue
@@ -1191,6 +1289,7 @@ func (a *App) Draw() {
 	}
 	a.drawCanvas()
 	a.drawBottomBar()
+	a.syncSavedUIState()
 
 	if a.modal != nil {
 		a.drawModal(w, h)

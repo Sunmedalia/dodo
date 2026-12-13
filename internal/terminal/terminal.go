@@ -161,6 +161,7 @@ type Session struct {
 	FocusReporting    bool
 	Title             string
 	CWD               string
+	osc7Seen          bool
 	targetOS          string
 	targetHost        string
 	mouseModes        map[ansi.Mode]bool
@@ -409,6 +410,7 @@ func (s *Session) registerHandlers() {
 			if p := s.ParseFileURI(raw); p != "" {
 				s.stateMu.Lock()
 				s.CWD = p
+				s.osc7Seen = true
 				s.stateMu.Unlock()
 			}
 		},
@@ -743,6 +745,49 @@ func (s *Session) CWDString() string {
 	s.stateMu.RLock()
 	cwd := s.CWD
 	s.stateMu.RUnlock()
+	return cwd
+}
+
+// EffectiveCWD returns the terminal's current working directory, preferring
+// live OSC 7 updates and falling back to OS-level process CWD inspection
+// (Darwin PROC_PIDVNODEPATHINFO / Linux /proc/<pid>/cwd) when the shell has
+// not emitted OSC 7 yet.
+func (s *Session) EffectiveCWD() string {
+	if s == nil {
+		return ""
+	}
+	s.stateMu.RLock()
+	cwd := s.CWD
+	osc7 := s.osc7Seen
+	s.stateMu.RUnlock()
+	if osc7 && cwd != "" {
+		return cwd
+	}
+	if s.backend == nil {
+		s.fdMu.RLock()
+		closed := s.fdClosed
+		var fd uintptr
+		if !closed && s.file != nil {
+			fd = s.file.Fd()
+		}
+		shellPID := 0
+		if s.cmd != nil && s.cmd.Process != nil {
+			shellPID = s.cmd.Process.Pid
+		}
+		s.fdMu.RUnlock()
+		if !closed && fd > 0 {
+			if fg := foregroundPGID(fd); fg > 0 {
+				if p := processCWD(fg); p != "" {
+					return p
+				}
+			}
+		}
+		if shellPID > 0 {
+			if p := processCWD(shellPID); p != "" {
+				return p
+			}
+		}
+	}
 	return cwd
 }
 

@@ -213,8 +213,17 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
 		}
 		resp.Message = msg
+	case "resume":
+		sid := strings.TrimSpace(req.Value)
+		if sid == "" {
+			return daemon.MuxAgentResponse{}, invalidControl("session id is required for resume")
+		}
+		if err := ag.ResumeSession(sid); err != nil {
+			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+		}
+		resp.Message = "resumed " + sid
 	default:
-		return daemon.MuxAgentResponse{}, invalidControl("unknown agent op " + req.Op + " (use cancel|mode|model|switch|queue|clear|compact|rewind)")
+		return daemon.MuxAgentResponse{}, invalidControl("unknown agent op " + req.Op + " (use cancel|mode|model|switch|queue|clear|compact|rewind|resume)")
 	}
 	return resp, nil
 }

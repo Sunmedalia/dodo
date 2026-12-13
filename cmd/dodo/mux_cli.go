@@ -226,6 +226,8 @@ func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 		return muxCmdStart(globals, subArgs, env)
 	case "stop", "kill-daemon":
 		return muxCmdStop(globals, subArgs, env)
+	case "restart", "upgrade-restart":
+		return muxCmdRestart(globals, subArgs, env)
 	case "attach", "a":
 		return muxCmdAttach(globals, subArgs, env)
 	case "ls", "list":
@@ -300,6 +302,10 @@ func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 		return muxCmdDumpLayout(globals, subArgs, env)
 	case "apply", "apply-layout":
 		return muxCmdApplyLayout(globals, subArgs, env)
+	case "save-session":
+		return muxCmdSaveSession(globals, subArgs, env)
+	case "restore-session":
+		return muxCmdRestoreSession(globals, subArgs, env)
 	case "batch":
 		return muxCmdBatch(globals, subArgs, env)
 	case "hook":

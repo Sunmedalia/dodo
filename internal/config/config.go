@@ -48,10 +48,15 @@ type Config struct {
 	ActivityIcons      string                    `json:"activityIcons"`
 	MouseCapture       bool                      `json:"mouseCapture"`
 	TrustedFolders     []string                  `json:"trustedFolders,omitempty"`
-	Shell              string                    `json:"shell"`
-	ShellArgs          []string                  `json:"shellArgs,omitempty"`
-	TerminalScrollback int                       `json:"terminalScrollback,omitempty"`
-	ExtraPaths         []string                  `json:"extraPaths,omitempty"`
+	Shell                      string                    `json:"shell"`
+	ShellArgs                  []string                  `json:"shellArgs,omitempty"`
+	ShellIntegration           *bool                     `json:"shellIntegration,omitempty"`
+	TerminalScrollback         int                       `json:"terminalScrollback,omitempty"`
+	TerminalNotificationsInbox *bool                     `json:"terminalNotificationsInbox,omitempty"`
+	SessionRestore             string                    `json:"sessionRestore,omitempty"`   // "auto" (default) | "prompt" | "off"
+	WindowSizePolicy           string                    `json:"windowSizePolicy,omitempty"` // "smallest" (default) | "latest"
+	MultiClientMode            string                    `json:"multiClientMode,omitempty"`  // "mirror" (default) | "independent"
+	ExtraPaths                 []string                  `json:"extraPaths,omitempty"`
 	Tools              map[string]string         `json:"tools,omitempty"`
 	Theme              Theme                     `json:"theme"`
 	Keybindings        map[string]string         `json:"keybindings,omitempty"`
@@ -70,7 +75,11 @@ func Default() Config {
 		ActivityIcons:      "auto",
 		MouseCapture:       true,
 		Shell:              sh,
+		ShellIntegration:   BoolPtr(true),
 		TerminalScrollback: 10000,
+		SessionRestore:     "auto",
+		WindowSizePolicy:   "smallest",
+		MultiClientMode:    "mirror",
 		Theme:              ThemePresets()[0].Theme,
 		Keybindings:        map[string]string{},
 		Agents:             DefaultAgents(),
@@ -174,10 +183,51 @@ func Load(path string) (Config, error) {
 	if c.TerminalScrollback < 500 || c.TerminalScrollback > 100000 {
 		return c, fmt.Errorf("terminalScrollback must be between 500 and 100000")
 	}
+	switch strings.ToLower(strings.TrimSpace(c.SessionRestore)) {
+	case "", "auto":
+		c.SessionRestore = "auto"
+	case "prompt", "off":
+		c.SessionRestore = strings.ToLower(strings.TrimSpace(c.SessionRestore))
+	default:
+		return c, fmt.Errorf("sessionRestore must be auto, prompt, or off")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.WindowSizePolicy)) {
+	case "", "smallest":
+		c.WindowSizePolicy = "smallest"
+	case "latest":
+		c.WindowSizePolicy = "latest"
+	default:
+		return c, fmt.Errorf("windowSizePolicy must be smallest or latest")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.MultiClientMode)) {
+	case "", "mirror":
+		c.MultiClientMode = "mirror"
+	case "independent":
+		c.MultiClientMode = "independent"
+	default:
+		return c, fmt.Errorf("multiClientMode must be mirror or independent")
+	}
 	if err = validateToolsMap("tools", c.Tools); err != nil {
 		return c, err
 	}
 	return c, nil
+}
+
+// ShellIntegrationEnabled reports whether zero-config shell integration is enabled.
+func (c Config) ShellIntegrationEnabled() bool {
+	if c.ShellIntegration == nil {
+		return true
+	}
+	return *c.ShellIntegration
+}
+
+// TerminalNotificationsToInbox reports whether OSC 9/99/777 notifications are also
+// recorded in the human-targeted shared inbox.
+func (c Config) TerminalNotificationsToInbox() bool {
+	if c.TerminalNotificationsInbox == nil {
+		return true
+	}
+	return *c.TerminalNotificationsInbox
 }
 
 func (c Config) ToolResolverConfig(disableSystemProbe bool) toolpath.ResolverConfig {

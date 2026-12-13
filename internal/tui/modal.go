@@ -633,6 +633,14 @@ func (a *App) openCommandPalette() {
 			}},
 		)
 	}
+	items = append(items,
+		ModalItem{Label: "Session: Save Workbench Snapshot", Detail: "Persist workspaces, tabs, hidden panes, CWDs & Agent sessions", Action: func() {
+			a.saveSessionSnapshotNow()
+		}},
+		ModalItem{Label: "Session: Restore Last Snapshot", Detail: "Reconstruct saved workspaces, tabs & Agent sessions", Action: func() {
+			a.restoreSessionSnapshotNow()
+		}},
+	)
 	if a.daemon != nil {
 		items = append(items,
 			ModalItem{Label: "Detach from Daemon", Detail: "Leave workspaces running in background", Badge: "Ctrl+Q", Action: func() {

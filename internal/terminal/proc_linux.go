@@ -12,6 +12,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func processCWD(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	p, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "cwd"))
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(p)
+}
+
 func foregroundPGID(fd uintptr) int {
 	pgid, err := unix.IoctlGetInt(int(fd), unix.TIOCGPGRP)
 	if err != nil || pgid <= 0 {

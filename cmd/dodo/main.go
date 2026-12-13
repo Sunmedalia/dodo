@@ -59,6 +59,7 @@ func run() (int, error) {
 	cfgFlag := flag.String("config", config.Path(), "configuration file")
 	doctor := flag.Bool("doctor", false, "check toolchain, built-in dodo agent, and ACP Agents")
 	noDaemon := flag.Bool("no-daemon", false, "run directly in foreground without background daemon")
+	noSession := flag.Bool("no-session", false, "skip automatic session restoration on startup")
 	listDaemons := flag.Bool("list-daemons", false, "list running background project daemons")
 	killDaemon := flag.Bool("kill-daemon", false, "stop the background daemon matching the current or given directory")
 	killAllDaemons := flag.Bool("kill-all-daemons", false, "stop all running background daemons")
@@ -116,7 +117,11 @@ func run() (int, error) {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Println("dodo", version)
+		if buildID != "" && buildID != "dev" {
+			fmt.Printf("dodo %s (%s)\n", version, buildID)
+		} else {
+			fmt.Println("dodo", version)
+		}
 		return 0, nil
 	}
 
@@ -126,7 +131,7 @@ func run() (int, error) {
 	}
 
 	if *daemonServe {
-		if err := runDaemonServer(cfgPath, *daemonHeadless, *daemonID, *daemonSock, *daemonMeta, *daemonReadyFD, flag.Arg(0)); err != nil {
+		if err := runDaemonServer(cfgPath, *daemonHeadless, *noSession, *daemonID, *daemonSock, *daemonMeta, *daemonReadyFD, flag.Arg(0)); err != nil {
 			return 1, err
 		}
 		return 0, nil
@@ -173,7 +178,7 @@ func run() (int, error) {
 	if *noDaemon || !daemon.Supported() {
 		return 0, runStandalone(cfg, posArg)
 	}
-	return runWithDaemon(cfgPath, posArg)
+	return runWithDaemon(cfgPath, posArg, *noSession)
 }
 
 func resolveRootArg(arg string) (string, error) {
@@ -244,7 +249,7 @@ func runStandalone(cfg config.Config, target string) error {
 	return app.Run(context.Background())
 }
 
-func runWithDaemon(cfgPath, targetArg string) (int, error) {
+func runWithDaemon(cfgPath, targetArg string, noSession bool) (int, error) {
 	devTty, err := tcell.NewDevTty()
 	if err != nil {
 		return 1, err
@@ -262,6 +267,7 @@ func runWithDaemon(cfgPath, targetArg string) (int, error) {
 
 	var notice daemon.DetachPayload
 	var attachErr error
+	var upgradeHint string
 	for attempt := range 2 {
 		var sockPath string
 		var matchedExisting bool
@@ -273,6 +279,9 @@ func runWithDaemon(cfgPath, targetArg string) (int, error) {
 			if match, ok := daemon.FindBestMatch(list, targetDir); ok {
 				sockPath = match.SocketPath
 				matchedExisting = true
+				if mismatched, hint := daemon.CheckVersionUpgrade(match.Version, match.BuildID, match.BinaryHash, version, buildID, daemon.CurrentBinaryHash()); mismatched {
+					upgradeHint = hint
+				}
 				return nil
 			}
 			id, idErr := daemon.GenerateID()
@@ -291,8 +300,11 @@ func runWithDaemon(cfgPath, targetArg string) (int, error) {
 				"--daemon-sock", sockPath,
 				"--daemon-meta", metaPath,
 				"--config", cfgPath,
-				targetDir,
 			}
+			if noSession {
+				spawnArgs = append(spawnArgs, "--no-session")
+			}
+			spawnArgs = append(spawnArgs, targetDir)
 			return daemon.SpawnAndWait(exe, spawnArgs, 8*time.Second)
 		})
 		if err != nil {
@@ -307,11 +319,15 @@ func runWithDaemon(cfgPath, targetArg string) (int, error) {
 			break
 		}
 		if attempt == 0 && matchedExisting && (errors.Is(attachErr, syscall.ECONNREFUSED) || errors.Is(attachErr, syscall.ECONNRESET) || os.IsNotExist(attachErr) || strings.Contains(attachErr.Error(), "shutting down")) {
+			upgradeHint = ""
 			continue
 		}
 		break
 	}
 
+	if upgradeHint != "" {
+		fmt.Fprintln(os.Stderr, "dodo:", upgradeHint)
+	}
 	if notice.Message != "" {
 		fmt.Fprintln(os.Stderr, notice.Message)
 	}
@@ -321,7 +337,7 @@ func runWithDaemon(cfgPath, targetArg string) (int, error) {
 	return notice.ExitCode, nil
 }
 
-func runDaemonServer(cfgPath string, headless bool, id, sockPath, metaPath string, readyFD int, targetArg string) error {
+func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, metaPath string, readyFD int, targetArg string) error {
 	daemon.IgnoreSIGHUP()
 	if id == "" || sockPath == "" || metaPath == "" {
 		err := errors.New("missing internal daemon arguments")
@@ -358,19 +374,46 @@ func runDaemonServer(cfgPath string, headless bool, id, sockPath, metaPath strin
 	})
 	defer mgr.Close()
 
+	var restoreSideOpen *bool
+	var restoreSideW int
+	var startupToast string
+	if !noSession && cfg.SessionRestore != "off" {
+		snapPath := mgr.SessionSnapshotPath()
+		if snap, loadErr := core.LoadWorkbenchSnapshot(snapPath); loadErr == nil {
+			switch cfg.SessionRestore {
+			case "prompt":
+				startupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot"
+			default: // "auto"
+				if res, restErr := mgr.RestoreWorkbenchSnapshot(context.Background(), snap); restErr == nil {
+					restoreSideOpen = res.SidebarOpen
+					restoreSideW = res.SidebarWidth
+					startupToast = fmt.Sprintf("Restored session (%d workspace(s), %d tab(s), %d pane(s))", res.Workspaces, res.Tabs, res.Panes)
+					if len(res.Warnings) > 0 {
+						startupToast += " · " + res.Warnings[0]
+					}
+				}
+			}
+		}
+	}
+
 	srv, err := daemon.NewServer(id, sockPath, metaPath, cfgPath, version, root)
 	if err != nil {
 		daemon.SignalReady(readyFD, err)
 		return err
 	}
+	srv.SetBuildIdentity(buildID, daemon.CurrentBinaryHash())
 	defer srv.Close()
 
 	app = tui.New(tui.AppOptions{
-		Manager:  mgr,
-		Config:   cfg,
-		Daemon:   srv,
-		Headless: headless,
-		Version:  version,
+		Manager:             mgr,
+		Config:              cfg,
+		Daemon:              srv,
+		Headless:            headless,
+		Version:             version,
+		SessionAutoSave:     cfg.SessionRestore != "off",
+		StartupToast:        startupToast,
+		RestoreSidebarOpen:  restoreSideOpen,
+		RestoreSidebarWidth: restoreSideW,
 	})
 
 	attachTimeout := 15 * time.Second

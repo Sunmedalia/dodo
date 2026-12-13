@@ -37,6 +37,11 @@ type acpTermProc struct {
 }
 
 func (a *AgentController) initACPRunner() (agentRunner, error) {
+	r, _, err := a.initACPRunnerWithSession("")
+	return r, err
+}
+
+func (a *AgentController) initACPRunnerWithSession(resumeSessionID string) (agentRunner, bool, error) {
 	a.mu.RLock()
 	cfg := a.cfg
 	agentID := a.agentID
@@ -47,12 +52,12 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 
 	agCfg, ok := cfg.Agents[agentID]
 	if !ok {
-		return nil, fmt.Errorf("external agent %q not configured", agentID)
+		return nil, false, fmt.Errorf("external agent %q not configured", agentID)
 	}
 	ctx := context.Background()
 	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, backend.LookPath)
 	if !launch.Available {
-		return nil, fmt.Errorf("agent %q binary %q not found on PATH", agentID, agCfg.Command)
+		return nil, false, fmt.Errorf("agent %q binary %q not found on PATH", agentID, agCfg.Command)
 	}
 
 	r := &acpRunner{
@@ -88,21 +93,32 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 	}
 	client, err := backend.StartACP(ctx, opts, r)
 	if err != nil {
-		return nil, fmt.Errorf("start ACP agent %s: %w", agentID, err)
+		return nil, false, fmt.Errorf("start ACP agent %s: %w", agentID, err)
+	}
+	r.client = client
+	if sid := strings.TrimSpace(resumeSessionID); sid != "" {
+		if loadRes, lerr := client.LoadSession(ctx, sid, root, nil); lerr == nil {
+			r.sessionID = sid
+			if loadRes.Modes != nil && loadRes.Modes.CurrentModeID != "" {
+				a.mu.Lock()
+				a.mode = loadRes.Modes.CurrentModeID
+				a.mu.Unlock()
+			}
+			return r, true, nil
+		}
 	}
 	newRes, err := client.NewSession(ctx, root, nil)
 	if err != nil {
 		client.Close()
-		return nil, fmt.Errorf("ACP new session: %w", err)
+		return nil, false, fmt.Errorf("ACP new session: %w", err)
 	}
-	r.client = client
 	r.sessionID = newRes.SessionID
 	if newRes.Modes != nil && newRes.Modes.CurrentModeID != "" {
 		a.mu.Lock()
 		a.mode = newRes.Modes.CurrentModeID
 		a.mu.Unlock()
 	}
-	return r, nil
+	return r, false, nil
 }
 
 func (r *acpRunner) currentHooks() (*harness.HookRunner, string) {

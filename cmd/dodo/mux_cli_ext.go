@@ -974,3 +974,117 @@ func parseMuxBatchItems(data []byte) ([]daemon.MuxBatchItem, error) {
 	}
 	return items, nil
 }
+
+func muxCmdSaveSession(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux save-session", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var outPath string
+	fs.StringVar(&outPath, "out", "", "optional custom snapshot output path")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return 1, err
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var resp daemon.MuxSessionSnapshotResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{
+		Path: outPath,
+	}, &resp); err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	fmt.Fprintf(env.Stdout, "saved session snapshot (%d workspace(s), %d tab(s), %d pane(s), %d hidden) -> %s\n",
+		resp.Workspaces, resp.Tabs, resp.Panes, resp.HiddenPanes, resp.Path)
+	return 0, nil
+}
+
+func muxCmdRestoreSession(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux restore-session", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var inPath string
+	var force bool
+	fs.StringVar(&inPath, "file", "", "optional custom snapshot file path")
+	fs.BoolVar(&force, "force", false, "force restore even if panes are busy")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return 1, err
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var resp daemon.MuxSessionSnapshotResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxRestoreSession, daemon.MuxSessionSnapshotRequest{
+		Path:  inPath,
+		Force: force,
+	}, &resp); err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	fmt.Fprintf(env.Stdout, "restored session (%d workspace(s), %d tab(s), %d pane(s), %d hidden, %d agent(s) resumed)\n",
+		resp.Workspaces, resp.Tabs, resp.Panes, resp.HiddenPanes, resp.Resumed)
+	for _, w := range resp.Warnings {
+		fmt.Fprintf(env.Stderr, "warning: %s\n", w)
+	}
+	return 0, nil
+}
+
+func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux restart", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var force bool
+	fs.BoolVar(&force, "force", true, "force stop active daemon after saving session snapshot")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return 1, err
+	}
+	if !daemon.Supported() {
+		return 1, daemon.ErrUnsupported
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	// 1. Persist full workbench snapshot before stopping old daemon.
+	var saveResp daemon.MuxSessionSnapshotResponse
+	if err := daemon.Control(context.Background(), rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{}, &saveResp); err != nil {
+		if !g.JSON {
+			fmt.Fprintf(env.Stderr, "warning: pre-restart snapshot save failed (older daemon?): %v\n", err)
+		}
+	}
+	// 2. Stop existing daemon cleanly.
+	runtimeDir, err := daemon.RuntimeDir(g.ConfigPath)
+	if err != nil {
+		return 1, err
+	}
+	list, err := daemon.ListInDir(runtimeDir)
+	if err != nil {
+		return 1, err
+	}
+	var targetInfo *daemon.Info
+	for i := range list {
+		if list[i].SocketPath == rd.SocketPath || list[i].ID == rd.DaemonID {
+			targetInfo = &list[i]
+			break
+		}
+	}
+	if targetInfo != nil {
+		if err := daemon.StopDaemon(*targetInfo, force, 5*time.Second); err != nil {
+			return 1, fmt.Errorf("stop existing daemon %s: %w", targetInfo.ID, err)
+		}
+	}
+	// 3. Spawn replacement daemon with current binary (auto-restores saved snapshot).
+	startGlobals := g
+	startGlobals.Dir = rd.Root
+	return muxCmdStart(startGlobals, nil, env)
+}
