@@ -107,7 +107,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 	}
 	keyBadge := fmt.Sprintf("%d ready", configuredKeys)
 	keyStyle := "success"
-	if _, insecure := config.CheckAgentSecretsPermissions(a.cfg.FilePath); insecure {
+	if _, insecure := a.cachedSecretsPermissions(v); insecure {
 		keyBadge = "! perms"
 		keyStyle = "warning"
 	} else if configuredKeys == 0 {
@@ -308,7 +308,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 	viewMode := a.cfg.AgentReview.EffectiveViewMode()
 
 	wsRoot := a.activeWorkspaceRoot()
-	wsTrusted, wsDirectTrusted, trustParent := a.workspaceTrustDetail(wsRoot)
+	wsTrusted, wsDirectTrusted, trustParent := a.cachedWorkspaceTrustDetail(v, wsRoot)
 	trustBadge := boolBadge(wsTrusted)
 	if wsTrusted && !wsDirectTrusted {
 		trustBadge = "ON (parent)"
@@ -1357,7 +1357,7 @@ func (a *App) buildThemeOverridesConfigItems(v *configPaneView) []configItem {
 
 func (a *App) buildAPIKeysConfigItems(v *configPaneView) []configItem {
 	var items []configItem
-	if warn, insecure := config.CheckAgentSecretsPermissions(a.cfg.FilePath); insecure {
+	if warn, insecure := a.cachedSecretsPermissions(v); insecure {
 		items = append(items, configItem{
 			id:         "secrets.fixPerm",
 			category:   "Secrets",
@@ -1369,6 +1369,9 @@ func (a *App) buildAPIKeysConfigItems(v *configPaneView) []configItem {
 				if err := config.FixAgentSecretsPermissions(a.cfg.FilePath); err != nil {
 					a.Toast("chmod 600 failed: " + err.Error())
 					return
+				}
+				if v != nil {
+					v.secPermDone = false
 				}
 				a.reloadConfig(false)
 				a.Toast("Tightened secrets file permissions to 0600")
@@ -1517,6 +1520,39 @@ func (a *App) paletteSettingItems() []ModalItem {
 		}
 	}
 	return out
+}
+
+func (a *App) cachedSecretsPermissions(v *configPaneView) (string, bool) {
+	p := a.cfg.FilePath
+	if v != nil && v.secPermDone && v.secPermPath == p {
+		return v.secPermWarn, v.secPermInsecure
+	}
+	warn, insecure := config.CheckAgentSecretsPermissions(p)
+	if v != nil {
+		v.secPermPath = p
+		v.secPermWarn = warn
+		v.secPermInsecure = insecure
+		v.secPermDone = true
+	}
+	return warn, insecure
+}
+
+func (a *App) cachedWorkspaceTrustDetail(v *configPaneView, wsRoot string) (trusted, direct bool, parent string) {
+	if wsRoot == "" {
+		return false, false, ""
+	}
+	key := wsRoot + "\x00" + strings.Join(a.cfg.TrustedFolders, "\x00")
+	if v != nil && v.trustCacheKey == key {
+		return v.trustCached, v.trustDirect, v.trustParent
+	}
+	trusted, direct, parent = a.workspaceTrustDetail(wsRoot)
+	if v != nil {
+		v.trustCacheKey = key
+		v.trustCached = trusted
+		v.trustDirect = direct
+		v.trustParent = parent
+	}
+	return trusted, direct, parent
 }
 
 func (a *App) workspaceTrustDetail(wsRoot string) (trusted, direct bool, parent string) {

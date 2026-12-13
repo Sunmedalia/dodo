@@ -106,6 +106,14 @@ type configPaneView struct {
 	wsMCP            []config.DiscoveredMCPServer
 	wsMCPRoot        string
 	wsMCPDone        bool
+	secPermPath      string
+	secPermWarn      string
+	secPermInsecure  bool
+	secPermDone      bool
+	trustCacheKey    string
+	trustCached      bool
+	trustDirect      bool
+	trustParent      string
 	listRect         core.Rect
 	firstRow         int
 }

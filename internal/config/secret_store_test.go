@@ -101,12 +101,38 @@ func TestSecretsEmptyPathRejectedAndPermissionAudit(t *testing.T) {
 	}
 }
 
+type memMockKeychainStore struct {
+	bundle AgentSecretsBundle
+}
+
+func (m *memMockKeychainStore) BackendName() string { return "mock-keychain" }
+func (m *memMockKeychainStore) Load() (AgentSecretsBundle, []string, error) {
+	return AgentSecretsBundle{
+		Providers:  cloneStrMap(m.bundle.Providers),
+		MCPSecrets: CloneAgentMCPSecrets(m.bundle.MCPSecrets),
+	}, nil, nil
+}
+func (m *memMockKeychainStore) SaveProviders(p map[string]string) error {
+	m.bundle.Providers = cloneStrMap(p)
+	return nil
+}
+func (m *memMockKeychainStore) SaveMCPSecrets(s map[string]BoundMCPSecret) error {
+	m.bundle.MCPSecrets = CloneAgentMCPSecrets(s)
+	return nil
+}
+func (m *memMockKeychainStore) SaveAll(b AgentSecretsBundle) error {
+	m.bundle = AgentSecretsBundle{
+		Providers:  cloneStrMap(b.Providers),
+		MCPSecrets: CloneAgentMCPSecrets(b.MCPSecrets),
+	}
+	return nil
+}
+
 func TestMigrateSecretStoreRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	srcPath := filepath.Join(dir, "src.json")
-	dstPath := filepath.Join(dir, "dst.json")
 	src := &FileSecretStore{ConfigPath: srcPath}
-	dst := &FileSecretStore{ConfigPath: dstPath}
+	dst := &memMockKeychainStore{}
 
 	entry := DiscoveredMCPServer{
 		ID:     "srv",
@@ -118,6 +144,15 @@ func TestMigrateSecretStoreRoundTrip(t *testing.T) {
 		MCPSecrets: SetBoundMCPSecret(nil, entry, "token", "abc12345"),
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	// Refuses self-migration between identical backends so degraded fallback cannot wipe secrets!
+	if _, _, err := MigrateSecretStore(src, &FileSecretStore{ConfigPath: srcPath}); err == nil {
+		t.Fatal("expected MigrateSecretStore to refuse identical file->file backend migration")
+	}
+	stillIntact, _, err := src.Load()
+	if err != nil || stillIntact.Providers["openai"] != "sk-mig" || len(stillIntact.MCPSecrets) != 1 {
+		t.Fatalf("refused self-migration must preserve source secrets: %+v err=%v", stillIntact, err)
 	}
 
 	np, nm, err := MigrateSecretStore(src, dst)

@@ -613,13 +613,15 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 			secretKey = strings.TrimSpace(pos[1])
 		}
 		resolved, resolvedErr := resolveEntry(serverID)
+		rawWS := ""
 		canonWS := ""
 		if wsExplicit && wsRoot != "" {
-			canonWS = filepath.Clean(wsRoot)
-			if abs, aerr := filepath.Abs(canonWS); aerr == nil {
-				canonWS = abs
+			rawWS = filepath.Clean(wsRoot)
+			if abs, aerr := filepath.Abs(rawWS); aerr == nil {
+				rawWS = filepath.Clean(abs)
 			}
-			if real, rerr := filepath.EvalSymlinks(canonWS); rerr == nil {
+			canonWS = rawWS
+			if real, rerr := filepath.EvalSymlinks(rawWS); rerr == nil {
 				canonWS = filepath.Clean(real)
 			}
 		}
@@ -634,7 +636,8 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 					continue
 				}
 				if wsExplicit {
-					if strings.TrimSpace(rec.Scope) != canonWS {
+					recScope := filepath.Clean(strings.TrimSpace(rec.Scope))
+					if recScope != canonWS && recScope != rawWS {
 						continue
 					}
 				} else if strings.TrimSpace(rec.Source) != "global" {
@@ -720,8 +723,8 @@ func configCmdSecretBackend(args []string, env configCLIEnv) (int, error) {
 			return 0, nil
 		}
 		src, srcWarns := config.OpenSecretStore(cfgPath, srcName)
-		for _, w := range srcWarns {
-			fmt.Fprintf(env.Stderr, "warning: %s\n", w)
+		if src.BackendName() != srcName {
+			return 1, fmt.Errorf("source backend %q unavailable: %s", srcName, strings.Join(srcWarns, "; "))
 		}
 		dst, warns := config.OpenSecretStore(cfgPath, dstName)
 		if dst.BackendName() != dstName {

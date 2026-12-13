@@ -76,10 +76,14 @@ func KeychainAvailable() (bool, string) {
 }
 
 // MigrateSecretStore copies all secrets from src to dst, verifies readback
-// equality, and clears src only after verification succeeds.
+// equality, and clears src only after verification succeeds. Refuses migrating
+// between identical backend names so a degraded fallback cannot self-wipe.
 func MigrateSecretStore(src, dst SecretStore) (int, int, error) {
 	if src == nil || dst == nil {
 		return 0, 0, fmt.Errorf("source and destination secret stores are required")
+	}
+	if strings.EqualFold(strings.TrimSpace(src.BackendName()), strings.TrimSpace(dst.BackendName())) {
+		return 0, 0, fmt.Errorf("cannot migrate secrets between identical %q backends (refusing self-clear)", src.BackendName())
 	}
 	bundle, _, err := src.Load()
 	if err != nil {

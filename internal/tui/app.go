@@ -350,6 +350,8 @@ func (a *App) applyLoadedConfigQuiet(fresh config.Config) {
 	for _, cv := range a.configViews {
 		if cv != nil {
 			cv.wsMCPDone = false
+			cv.secPermDone = false
+			cv.trustCacheKey = ""
 			a.refreshConfigHarnesses(cv)
 			if cv.skillsDone {
 				a.refreshConfigSkills(cv)
@@ -979,6 +981,7 @@ func (a *App) SyncFocusWithActivePane() {
 		for _, cv := range a.configViews {
 			if cv != nil {
 				cv.wsMCPDone = false
+				cv.trustCacheKey = ""
 			}
 		}
 		if prevRoot != "" && a.cfg.FilePath != "" {

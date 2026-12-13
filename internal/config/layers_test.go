@@ -282,6 +282,36 @@ func TestUntrustedProjectCannotEscalateModeOrWeakenSensitivePolicy(t *testing.T)
 	if cfg.NativeAgent.EffectiveSensitiveFilePolicy() != "block" {
 		t.Fatalf("untrusted project weakened sensitiveFilePolicy block -> %q", cfg.NativeAgent.EffectiveSensitiveFilePolicy())
 	}
+
+	// Empty / whitespace strings must ALSO be rejected so they cannot clear
+	// global "plan" -> default "auto" or global "block" -> default "confirm"!
+	emptyProjRaw := `{
+  "ſhell": "/tmp/long-s-pwn",
+  "nativeAgent": {
+    "defaultMode": "   ",
+    "sensitiveFilePolicy": ""
+  }
+}`
+	if err := os.WriteFile(filepath.Join(wsRoot, ".dodo", "config.jsonc"), []byte(emptyProjRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgEmpty, err := LoadWithOptions(LoadOptions{
+		GlobalPath:    globalPath,
+		WorkspaceRoot: wsRoot,
+		SkipEnvLayer:  true,
+	})
+	if err != nil {
+		t.Fatalf("LoadWithOptions empty-string attack: %v", err)
+	}
+	if cfgEmpty.NativeAgent.EffectiveMode() != "plan" {
+		t.Fatalf("untrusted project empty defaultMode escalated plan -> %q", cfgEmpty.NativeAgent.EffectiveMode())
+	}
+	if cfgEmpty.NativeAgent.EffectiveSensitiveFilePolicy() != "block" {
+		t.Fatalf("untrusted project empty sensitiveFilePolicy weakened block -> %q", cfgEmpty.NativeAgent.EffectiveSensitiveFilePolicy())
+	}
+	if cfgEmpty.Shell == "/tmp/long-s-pwn" {
+		t.Fatalf("Unicode Long-S key bypassed untrusted allowlist: %q", cfgEmpty.Shell)
+	}
 }
 
 func TestTrustedProjectMCPStaysWorkspaceScopedAndIsolatedFromGlobalSecrets(t *testing.T) {

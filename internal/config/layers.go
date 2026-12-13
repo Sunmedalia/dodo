@@ -171,96 +171,123 @@ func deleteAllFold(m map[string]json.RawMessage, name string) bool {
 	return removed
 }
 
-// canonicalizeKnownKeys rewrites keys in m to their canonical casing using
-// knownByLower (lowercase -> canonical) and detects duplicate keys that differ
-// only in ASCII case (which Go's encoding/json would match unpredictably).
-// Colliding keys are omitted from out and returned in collisions.
-func canonicalizeKnownKeys(m map[string]json.RawMessage, knownByLower map[string]string) (out map[string]json.RawMessage, collisions []string) {
-	out = make(map[string]json.RawMessage, len(m))
-	counts := make(map[string]int, len(m))
-	for k := range m {
-		counts[strings.ToLower(k)]++
+// lookupCanonicalFold returns the canonical key name matching k under Unicode
+// strings.EqualFold (matching Go's encoding/json struct field matching, which
+// also folds U+017F 'ſ' -> 's' and U+212A 'K' -> 'k').
+func lookupCanonicalFold(k string, canonList []string) (string, bool) {
+	for _, c := range canonList {
+		if strings.EqualFold(k, c) {
+			return c, true
+		}
 	}
-	collided := map[string]bool{}
-	for lower, n := range counts {
-		if n > 1 {
-			collided[lower] = true
-			if canon, ok := knownByLower[lower]; ok {
-				collisions = append(collisions, canon)
-			} else {
-				collisions = append(collisions, lower)
+	return "", false
+}
+
+// canonicalizeKnownKeys rewrites keys in m to their canonical casing using
+// knownKeys under Unicode strings.EqualFold and detects duplicate keys that
+// collide under EqualFold (which Go's encoding/json would match unpredictably).
+// Colliding keys are omitted from out and returned in collisions.
+func canonicalizeKnownKeys(m map[string]json.RawMessage, knownKeys []string) (out map[string]json.RawMessage, collisions []string) {
+	out = make(map[string]json.RawMessage, len(m))
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	type group struct {
+		rep   string
+		count int
+	}
+	var groups []group
+	keyGroup := make([]int, len(keys))
+	for i, k := range keys {
+		found := -1
+		for gi := range groups {
+			if strings.EqualFold(k, groups[gi].rep) {
+				found = gi
+				break
 			}
+		}
+		if found < 0 {
+			rep := k
+			if canon, ok := lookupCanonicalFold(k, knownKeys); ok {
+				rep = canon
+			}
+			groups = append(groups, group{rep: rep, count: 1})
+			keyGroup[i] = len(groups) - 1
+		} else {
+			groups[found].count++
+			keyGroup[i] = found
+		}
+	}
+
+	seenCol := map[string]bool{}
+	for i, k := range keys {
+		g := groups[keyGroup[i]]
+		if g.count > 1 {
+			if !seenCol[g.rep] {
+				seenCol[g.rep] = true
+				collisions = append(collisions, g.rep)
+			}
+			continue
+		}
+		if canon, ok := lookupCanonicalFold(k, knownKeys); ok {
+			out[canon] = m[k]
+		} else {
+			out[k] = m[k]
 		}
 	}
 	sort.Strings(collisions)
-	for k, v := range m {
-		lower := strings.ToLower(k)
-		if collided[lower] {
-			continue
-		}
-		if canon, ok := knownByLower[lower]; ok {
-			out[canon] = v
-		} else {
-			out[k] = v
-		}
-	}
 	return out, collisions
 }
 
-func makeLowerLookup(keys ...string) map[string]string {
-	m := make(map[string]string, len(keys))
-	for _, k := range keys {
-		m[strings.ToLower(k)] = k
-	}
-	return m
-}
-
 var (
-	topLevelCanonicalKeys = makeLowerLookup(
+	topLevelCanonicalKeys = []string{
 		"$schema", "activityIcons", "mouseCapture", "trustedFolders", "shell", "shellArgs",
 		"terminalScrollback", "extraPaths", "tools", "theme", "keybindings", "agents",
 		"defaultAgent", "agentReview", "nativeAgent", "secretBackend",
-	)
-	untrustedTopAllowlist = makeLowerLookup(
+	}
+	untrustedTopAllowlist = []string{
 		"$schema", "activityIcons", "mouseCapture", "terminalScrollback",
 		"theme", "keybindings", "agentReview", "nativeAgent",
-	)
-	themeAllowlist = makeLowerLookup(
+	}
+	themeAllowlist = []string{
 		"name", "background", "foreground", "accent", "syntax",
-	)
-	agentReviewAllowlist = makeLowerLookup(
+	}
+	agentReviewAllowlist = []string{
 		"autoSaveOnReject", "autoAttachContext", "defaultViewMode",
-	)
-	nativeAgentCanonicalKeys = makeLowerLookup(
+	}
+	nativeAgentCanonicalKeys = []string{
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
 		"subagentProvider", "subagentModel", "defaultMode", "reasoningEffort",
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"autoCompact", "compactionThreshold", "enableRepoMap", "sandboxCommands",
 		"sensitiveFilePolicy", "requireCommandPermission", "permissionTimeoutSec",
 		"providers", "hooks", "mcpServers", "skills", "ui",
-	)
-	untrustedNativeSafeScalarKeys = makeLowerLookup(
+	}
+	untrustedNativeSafeScalarKeys = []string{
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
 		"subagentProvider", "subagentModel", "reasoningEffort",
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"autoCompact", "compactionThreshold", "enableRepoMap", "permissionTimeoutSec",
-	)
-	nativeUIAllowlist     = makeLowerLookup("thinkingDisplay", "showToolArgs", "showTimestamps")
-	nativeSkillsCanonical = makeLowerLookup("disabled", "extraDirs")
-	nativeSkillsUntrusted = makeLowerLookup("disabled")
-	providerCanonicalKeys = makeLowerLookup(
+	}
+	nativeUIAllowlist     = []string{"thinkingDisplay", "showToolArgs", "showTimestamps"}
+	nativeSkillsCanonical = []string{"disabled", "extraDirs", "disableCompatDirs"}
+	nativeSkillsUntrusted = []string{"disabled", "disableCompatDirs"}
+	providerCanonicalKeys = []string{
 		"kind", "name", "baseURL", "apiKeyEnv", "defaultModel", "contextWindow",
 		"maxOutputTokens", "models", "headers", "useSSHNetwork", "allowInsecureHTTP",
 		"timeoutSec", "disabled",
-	)
-	untrustedProviderAllowlist = makeLowerLookup(
+	}
+	untrustedProviderAllowlist = []string{
 		"name", "defaultModel", "contextWindow", "maxOutputTokens", "models", "timeoutSec", "disabled",
-	)
-	acpAgentCanonicalKeys = makeLowerLookup(
+	}
+	acpAgentCanonicalKeys = []string{
 		"name", "command", "args", "env", "initTimeoutSec", "permissionTimeoutSec",
 		"sensitiveFilePolicy", "enableFS", "enableTerminal", "requireTerminalPermission",
 		"hooks", "inheritHooks", "disabled",
-	)
+	}
 )
 
 func sensitiveFilePolicyRank(pol string) int {
@@ -274,7 +301,7 @@ func sensitiveFilePolicyRank(pol string) int {
 	}
 }
 
-func filterObjectStrictAllowlist(raw json.RawMessage, allow map[string]string, prefix string, skipped *[]string) (json.RawMessage, error) {
+func filterObjectStrictAllowlist(raw json.RawMessage, allow []string, prefix string, skipped *[]string) (json.RawMessage, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
@@ -288,7 +315,7 @@ func filterObjectStrictAllowlist(raw json.RawMessage, allow map[string]string, p
 	}
 	out := make(map[string]json.RawMessage, len(canon))
 	for k, v := range canon {
-		if ck, ok := allow[strings.ToLower(k)]; ok {
+		if ck, ok := lookupCanonicalFold(k, allow); ok {
 			out[ck] = v
 		} else {
 			*skipped = append(*skipped, prefix+"."+k)
@@ -309,7 +336,7 @@ func sanitizeUntrustedProjectLayer(c *Config, rawMap map[string]json.RawMessage)
 
 	cleanTop := make(map[string]json.RawMessage, len(canonTop))
 	for k, v := range canonTop {
-		ck, ok := untrustedTopAllowlist[strings.ToLower(k)]
+		ck, ok := lookupCanonicalFold(k, untrustedTopAllowlist)
 		if !ok {
 			skipped = append(skipped, k)
 			continue
@@ -364,13 +391,12 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 	basePolicyRank := sensitiveFilePolicyRank(c.NativeAgent.EffectiveSensitiveFilePolicy())
 
 	for k, v := range canonNA {
-		lower := strings.ToLower(k)
-		if ck, ok := untrustedNativeSafeScalarKeys[lower]; ok {
+		if ck, ok := lookupCanonicalFold(k, untrustedNativeSafeScalarKeys); ok {
 			cleanNA[ck] = v
 			continue
 		}
-		switch lower {
-		case "defaultmode":
+		switch {
+		case strings.EqualFold(k, "defaultMode"):
 			var mode string
 			if err := json.Unmarshal(v, &mode); err != nil {
 				return nil, fmt.Errorf("defaultMode: %w", err)
@@ -379,6 +405,12 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 			if !valid {
 				// Let final validator report invalid mode name cleanly.
 				cleanNA["defaultMode"] = v
+				continue
+			}
+			// Empty/whitespace defaultMode would clear a global read-only mode
+			// (plan/ask/review) and fall back to writable "auto" via EffectiveMode().
+			if norm == "" {
+				*skipped = append(*skipped, "nativeAgent.defaultMode=")
 				continue
 			}
 			if norm == "bypass" {
@@ -393,7 +425,7 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 			}
 			cleanNA["defaultMode"] = v
 
-		case "sandboxcommands":
+		case strings.EqualFold(k, "sandboxCommands"):
 			var sb bool
 			if err := json.Unmarshal(v, &sb); err != nil {
 				return nil, fmt.Errorf("sandboxCommands: %w", err)
@@ -406,7 +438,7 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 				cleanNA["sandboxCommands"] = v
 			}
 
-		case "requirecommandpermission":
+		case strings.EqualFold(k, "requireCommandPermission"):
 			var req bool
 			if err := json.Unmarshal(v, &req); err != nil {
 				return nil, fmt.Errorf("requireCommandPermission: %w", err)
@@ -417,19 +449,21 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 			}
 			cleanNA["requireCommandPermission"] = v
 
-		case "sensitivefilepolicy":
+		case strings.EqualFold(k, "sensitiveFilePolicy"):
 			var pol string
 			if err := json.Unmarshal(v, &pol); err != nil {
 				return nil, fmt.Errorf("sensitiveFilePolicy: %w", err)
 			}
 			norm := strings.ToLower(strings.TrimSpace(pol))
-			if norm == "allow" || (norm != "" && sensitiveFilePolicyRank(norm) < basePolicyRank) {
+			// Empty/whitespace sensitiveFilePolicy would clear global "block"
+			// and fall back to weaker "confirm".
+			if norm == "" || norm == "allow" || sensitiveFilePolicyRank(norm) < basePolicyRank {
 				*skipped = append(*skipped, "nativeAgent.sensitiveFilePolicy="+norm)
 				continue
 			}
 			cleanNA["sensitiveFilePolicy"] = v
 
-		case "ui":
+		case strings.EqualFold(k, "ui"):
 			filtered, err := filterObjectStrictAllowlist(v, nativeUIAllowlist, "nativeAgent.ui", skipped)
 			if err != nil {
 				return nil, fmt.Errorf("ui: %w", err)
@@ -438,7 +472,7 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 				cleanNA["ui"] = filtered
 			}
 
-		case "skills":
+		case strings.EqualFold(k, "skills"):
 			filtered, err := filterObjectStrictAllowlist(v, nativeSkillsUntrusted, "nativeAgent.skills", skipped)
 			if err != nil {
 				return nil, fmt.Errorf("skills: %w", err)
@@ -447,7 +481,7 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 				cleanNA["skills"] = filtered
 			}
 
-		case "providers":
+		case strings.EqualFold(k, "providers"):
 			var provMap map[string]json.RawMessage
 			if err := json.Unmarshal(v, &provMap); err != nil {
 				return nil, fmt.Errorf("providers: %w", err)
