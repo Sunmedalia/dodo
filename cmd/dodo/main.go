@@ -212,11 +212,13 @@ func runStandalone(cfg config.Config, target string) error {
 		return err
 	}
 	defer screen.Fini()
+	defer colorTTY.DisableColorSchemeNotifications()
 	if cfg.MouseCapture {
 		screen.EnableMouse()
 	}
 	screen.EnablePaste()
 	colorTTY.RequestColors()
+	colorTTY.EnableColorSchemeNotifications()
 
 	var app *tui.App
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
@@ -231,10 +233,11 @@ func runStandalone(cfg config.Config, target string) error {
 	defer mgr.Close()
 
 	app = tui.New(tui.AppOptions{
-		Manager: mgr,
-		Config:  cfg,
-		Screen:  screen,
-		Version: version,
+		Manager:  mgr,
+		Config:   cfg,
+		Screen:   screen,
+		ColorTTY: colorTTY,
+		Version:  version,
 	})
 	return app.Run(context.Background())
 }

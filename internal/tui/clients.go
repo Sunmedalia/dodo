@@ -36,6 +36,8 @@ type attachedClient struct {
 	screen        tcell.Screen
 	remoteTTY     *daemon.RemoteTty
 	colorTTY      *terminal.ColorTty
+	colorFGBG     string
+	noColor       bool
 	width         int
 	height        int
 	lastMouseBtns tcell.ButtonMask
@@ -388,6 +390,9 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 			deadline = 150 * time.Millisecond
 		}
 		_ = c.remoteTTY.SetWriteDeadline(time.Now().Add(deadline))
+	}
+	if c.colorTTY != nil {
+		c.colorTTY.DisableColorSchemeNotifications()
 	}
 	if c.screen != nil {
 		c.screen.Fini()

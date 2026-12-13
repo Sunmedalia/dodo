@@ -352,3 +352,93 @@ func TestCloseAsyncDoesNotBlockOnStalledBackendWrite(t *testing.T) {
 		t.Fatal("timed out waiting for background reapDone after Write unblocked")
 	}
 }
+
+func TestSessionThemePaletteOSC4AndChildDEC2031(t *testing.T) {
+	be := newStubPTYBackend()
+	var pal [16]color.Color
+	for i := 0; i < 16; i++ {
+		pal[i] = color.RGBA{R: uint8(i * 10), G: uint8(i*10 + 1), B: uint8(i*10 + 2), A: 0xff}
+	}
+	pal[11] = color.RGBA{R: 0x9a, G: 0x5b, B: 0x00, A: 0xff}
+	pal[15] = color.RGBA{R: 0x3a, G: 0x33, B: 0x2e, A: 0xff}
+	isLight := true
+	s, err := StartBackendWithOptions(be, StartOptions{
+		Width:     80,
+		Height:    24,
+		DefaultFG: color.RGBA{R: 0x24, G: 0x1f, B: 0x1c, A: 0xff},
+		DefaultBG: color.RGBA{R: 0xf7, G: 0xf3, B: 0xec, A: 0xff},
+		Palette:   &pal,
+		IsLight:   &isLight,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Verify VT.IndexedColor reflects synced palette.
+	r, g, b, _ := s.VT.IndexedColor(11).RGBA()
+	if r>>8 != 0x9a || g>>8 != 0x5b || b>>8 != 0x00 {
+		t.Fatalf("unexpected VT.IndexedColor(11): %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	readReply := func(wantSubstr string) {
+		t.Helper()
+		done := make(chan string, 1)
+		go func() {
+			var acc strings.Builder
+			buf := make([]byte, 256)
+			for {
+				n, err := be.inR.Read(buf)
+				if n > 0 {
+					acc.Write(buf[:n])
+					if strings.Contains(acc.String(), wantSubstr) {
+						done <- acc.String()
+						return
+					}
+				}
+				if err != nil {
+					done <- acc.String()
+					return
+				}
+			}
+		}()
+		select {
+		case got := <-done:
+			if !strings.Contains(got, wantSubstr) {
+				t.Fatalf("reply %q missing %q", got, wantSubstr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for reply containing %q", wantSubstr)
+		}
+	}
+
+	// OSC 4 query returns synced ANSI 11 RGB.
+	s.Feed([]byte("\x1b]4;11;?\x07"))
+	readReply("\x1b]4;11;rgb:9a9a/5b5b/0000\x07")
+
+	// OSC 4 override + OSC 104 reset restores synced theme palette slot.
+	s.Feed([]byte("\x1b]4;11;rgb:1111/2222/3333\x07"))
+	r, g, b, _ = s.VT.IndexedColor(11).RGBA()
+	if r>>8 != 0x11 || g>>8 != 0x22 || b>>8 != 0x33 {
+		t.Fatalf("OSC 4 did not update slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+	s.Feed([]byte("\x1b]104;11\x07"))
+	r, g, b, _ = s.VT.IndexedColor(11).RGBA()
+	if r>>8 != 0x9a || g>>8 != 0x5b || b>>8 != 0x00 {
+		t.Fatalf("OSC 104 did not restore theme slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	// Child DEC Mode 2031 query (?996n), DECRQM (?2031$p), and live dark push on theme switch.
+	s.Feed([]byte("\x1b[?996n"))
+	readReply("\x1b[?997;2n")
+	s.Feed([]byte("\x1b[?2031h"))
+	if !s.ColorSchemeReporting {
+		t.Fatal("expected ColorSchemeReporting enabled after CSI ?2031h")
+	}
+	s.Feed([]byte("\x1b[?2031$p"))
+	readReply("\x1b[?2031;1$y")
+
+	// Switch to dark theme -> child receives live CSI ?997;1n push.
+	s.SetThemeColors(color.RGBA{R: 0xed, G: 0xe8, B: 0xe1, A: 0xff}, color.RGBA{R: 0x12, G: 0x11, B: 0x10, A: 0xff}, nil, false)
+	readReply("\x1b[?997;1n")
+}

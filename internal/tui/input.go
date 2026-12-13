@@ -521,12 +521,14 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		if btns&tcell.WheelUp != 0 {
 			if m.Selected > 0 {
 				m.Selected--
+				m.notifyHighlight()
 			}
 			return
 		}
 		if btns&tcell.WheelDown != 0 {
 			if m.Selected+1 < len(m.Visible) {
 				m.Selected++
+				m.notifyHighlight()
 			}
 			return
 		}
@@ -639,6 +641,7 @@ func (a *App) handleMouseScroll(x, y, delta int) {
 			cv := a.configView(p.ID)
 			cur := cv.current()
 			cur.selected = max(0, cur.selected+delta)
+			a.syncConfigHighlight(cv, p.ID)
 		case core.PaneInbox:
 			iv := a.inboxView(p.ID)
 			if iv.detailID != 0 {

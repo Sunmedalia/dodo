@@ -82,3 +82,77 @@ func TestTerminalColorEnvironmentFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestColorTtyDEC2031NotificationsAndOnChange(t *testing.T) {
+	input := "a\x1b[?997;2nb\x1b[?997;1nc\x1b[?6nc\x1b[?997;2n"
+	underlying := &colorTestTTY{input: strings.NewReader(input)}
+	tty := NewColorTty(underlying)
+
+	var schemes []ColorScheme
+	tty.SetOnChange(func() {
+		schemes = append(schemes, tty.ColorScheme())
+	})
+
+	tty.EnableColorSchemeNotifications()
+	if got := underlying.output.String(); got != "\x1b[?2031h\x1b[?996n" {
+		t.Fatalf("EnableColorSchemeNotifications wrote %q, want %q", got, "\x1b[?2031h\x1b[?996n")
+	}
+
+	var forwarded bytes.Buffer
+	buf := make([]byte, 1) // Fragment every single byte across reads.
+	for {
+		n, err := tty.Read(buf)
+		forwarded.Write(buf[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if forwarded.String() != input {
+		t.Fatalf("DEC 2031 observer mutated input stream: got %q want %q", forwarded.String(), input)
+	}
+	if got := tty.ColorScheme(); got != ColorSchemeLight {
+		t.Fatalf("expected final ColorSchemeLight, got %v", got)
+	}
+	if len(schemes) != 3 || schemes[0] != ColorSchemeLight || schemes[1] != ColorSchemeDark || schemes[2] != ColorSchemeLight {
+		t.Fatalf("unexpected onChange scheme sequence: %+v", schemes)
+	}
+
+	// DisableColorSchemeNotifications writes reset exactly once.
+	underlying.output.Reset()
+	tty.DisableColorSchemeNotifications()
+	tty.DisableColorSchemeNotifications()
+	if got := underlying.output.String(); got != "\x1b[?2031l" {
+		t.Fatalf("DisableColorSchemeNotifications wrote %q, want %q", got, "\x1b[?2031l")
+	}
+}
+
+func TestDetectedLightModePrecedence(t *testing.T) {
+	darkRGB := tcell.NewRGBColor(0x12, 0x11, 0x10)
+	lightRGB := tcell.NewRGBColor(0xf7, 0xf3, 0xec)
+
+	// 1. DEC 2031 overrides OSC 11 and COLORFGBG.
+	if light, known := DetectedLightMode(ColorSchemeLight, DefaultColors{Background: darkRGB}, DefaultColors{Background: darkRGB}); !known || !light {
+		t.Fatalf("expected DEC 2031 Light to take precedence, got light=%v known=%v", light, known)
+	}
+	if light, known := DetectedLightMode(ColorSchemeDark, DefaultColors{Background: lightRGB}, DefaultColors{Background: lightRGB}); !known || light {
+		t.Fatalf("expected DEC 2031 Dark to take precedence, got light=%v known=%v", light, known)
+	}
+	// 2. OSC 11 overrides COLORFGBG when DEC 2031 is unknown.
+	if light, known := DetectedLightMode(ColorSchemeUnknown, DefaultColors{Background: lightRGB}, DefaultColors{Background: darkRGB}); !known || !light {
+		t.Fatalf("expected OSC 11 Light to override COLORFGBG, got light=%v known=%v", light, known)
+	}
+	// 3. COLORFGBG fallback when both DEC 2031 and OSC 11 are unknown.
+	if light, known := DetectedLightMode(ColorSchemeUnknown, DefaultColors{}, ColorsFromEnvValue("0;15")); !known || !light {
+		t.Fatalf("expected COLORFGBG light fallback, got light=%v known=%v", light, known)
+	}
+	if light, known := DetectedLightMode(ColorSchemeUnknown, DefaultColors{}, ColorsFromEnvValue("15;0")); !known || light {
+		t.Fatalf("expected COLORFGBG dark fallback, got light=%v known=%v", light, known)
+	}
+	// 4. Unknown when none are available.
+	if light, known := DetectedLightMode(ColorSchemeUnknown, DefaultColors{}, DefaultColors{}); known || light {
+		t.Fatalf("expected unknown=false when no signal available, got light=%v known=%v", light, known)
+	}
+}

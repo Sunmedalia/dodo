@@ -1,42 +1,53 @@
 package tui
 
 import (
+	"image/color"
 	"strconv"
 	"strings"
 
 	"dodo/internal/config"
+	"dodo/internal/core"
 	"dodo/internal/syntax"
+	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
+	"os"
 )
 
-// Palette holds the semantic colors for the Warm Editorial Craft design system.
+// Palette holds the semantic colors for the active Dodo workbench theme.
 type Palette struct {
-	BG            tcell.Color
-	Surface       tcell.Color
-	Raised        tcell.Color
-	ChromeBG      tcell.Color
-	FG            tcell.Color
-	Muted         tcell.Color
-	Disabled      tcell.Color
-	Accent        tcell.Color
-	OnAccent      tcell.Color
-	Border        tcell.Color
-	BorderFocus   tcell.Color
-	Selection     tcell.Color
-	Success       tcell.Color
-	Warning       tcell.Color
-	Danger        tcell.Color
-	Info          tcell.Color
-	DiffAddBG     tcell.Color
-	DiffAddFG     tcell.Color
-	DiffDelBG     tcell.Color
-	DiffDelFG     tcell.Color
-	CodeBG        tcell.Color
-	InlineCodeBG  tcell.Color
-	InlineCodeFG  tcell.Color
-	TableHeaderBG tcell.Color
-	QuoteBar      tcell.Color
-	IsLight       bool
+	BG                 tcell.Color
+	ReferenceBG        tcell.Color // opaque reference BG even when BG is ColorDefault (transparent mode)
+	Surface            tcell.Color
+	Raised             tcell.Color
+	ChromeBG           tcell.Color
+	FG                 tcell.Color
+	Muted              tcell.Color
+	Disabled           tcell.Color
+	Accent             tcell.Color
+	OnAccent           tcell.Color
+	OnWarning          tcell.Color
+	Border             tcell.Color
+	BorderFocus        tcell.Color
+	Selection          tcell.Color
+	Success            tcell.Color
+	Warning            tcell.Color
+	Danger             tcell.Color
+	Info               tcell.Color
+	DiffAddBG          tcell.Color
+	DiffAddFG          tcell.Color
+	DiffDelBG          tcell.Color
+	DiffDelFG          tcell.Color
+	CodeBG             tcell.Color
+	InlineCodeBG       tcell.Color
+	InlineCodeFG       tcell.Color
+	TableHeaderBG      tcell.Color
+	QuoteBar           tcell.Color
+	ANSI               [16]tcell.Color
+	IsLight            bool
+	UseTerminalPalette bool
+	TransparentBG      bool
+	NoColor            bool
+	ResolvedName       string
 }
 
 type Styles struct {
@@ -66,96 +77,444 @@ type Styles struct {
 	Strike      tcell.Style
 }
 
-func buildTheme(t config.Theme) (Palette, Styles) {
-	bg := parseHexColor(t.Background, tcell.NewRGBColor(0x12, 0x11, 0x10))
-	fg := parseHexColor(t.Foreground, tcell.NewRGBColor(0xED, 0xE8, 0xE1))
-	accent := parseHexColor(t.Accent, tcell.NewRGBColor(0xE8, 0x7A, 0x48))
+type terminalColorSource interface {
+	DefaultColors() terminal.DefaultColors
+	ColorScheme() terminal.ColorScheme
+	RequestColors()
+	EnableColorSchemeNotifications()
+	DisableColorSchemeNotifications()
+	SetOnChange(func())
+}
 
-	r, g, b := bg.RGB()
-	lum := (299*int(r) + 587*int(g) + 114*int(b)) / 1000
-	isLight := lum > 128
+type themeBuildOptions struct {
+	TermColors terminal.DefaultColors
+	Scheme     terminal.ColorScheme
+	NoColor    bool
+	ConfigPath string
+}
+
+func buildTheme(t config.Theme) (Palette, Styles) {
+	return buildThemeWithOptions(t, themeBuildOptions{})
+}
+
+func resolveEffectiveTheme(t config.Theme, opts themeBuildOptions) (config.Theme, string) {
+	mode := strings.ToLower(strings.TrimSpace(t.Mode))
+	isAuto := t.IsAuto()
+	if isAuto || mode == "dark" || mode == "light" {
+		target := t.EffectiveDark()
+		if mode == "light" {
+			target = t.EffectiveLight()
+		} else if isAuto {
+			if isLight, known := terminal.DetectedLightMode(opts.Scheme, opts.TermColors, terminal.DefaultColors{}); known && isLight {
+				target = t.EffectiveLight()
+			}
+		}
+		preset, ok := config.FindThemeInConfig(opts.ConfigPath, target)
+		if !ok {
+			if mode == "light" || target == "dodo-paper" {
+				preset, _ = config.FindTheme("dodo-paper")
+			} else {
+				preset, _ = config.FindTheme("dodo")
+			}
+		}
+		resolved := preset.Theme.Clone()
+		if t.IsTransparent() {
+			resolved.Background = "transparent"
+		}
+		if len(t.Overrides) > 0 {
+			if resolved.Overrides == nil {
+				resolved.Overrides = make(map[string]string, len(t.Overrides))
+			}
+			for k, v := range t.Overrides {
+				resolved.Overrides[k] = v
+			}
+		}
+		return resolved, resolved.Name
+	}
+
+	resolved := t.Clone()
+	// Fill missing semantic/ANSI fields from matching preset when a partial config.Theme is constructed directly.
+	if resolved.Name != "" && !strings.EqualFold(resolved.Name, "terminal-default") && (resolved.Success == "" || resolved.ANSI[1] == "") {
+		if preset, ok := config.FindThemeInConfig(opts.ConfigPath, resolved.Name); ok {
+			fillMissingFromPreset(&resolved, preset.Theme)
+		}
+	}
+	return resolved, resolved.Name
+}
+
+func fillMissingFromPreset(dst *config.Theme, base config.Theme) {
+	if dst.Background == "" {
+		dst.Background = base.Background
+	}
+	if dst.Foreground == "" {
+		dst.Foreground = base.Foreground
+	}
+	if dst.Accent == "" {
+		dst.Accent = base.Accent
+	}
+	if dst.Success == "" {
+		dst.Success = base.Success
+	}
+	if dst.Warning == "" {
+		dst.Warning = base.Warning
+	}
+	if dst.Danger == "" {
+		dst.Danger = base.Danger
+	}
+	if dst.Info == "" {
+		dst.Info = base.Info
+	}
+	if dst.DiffAddBG == "" {
+		dst.DiffAddBG = base.DiffAddBG
+	}
+	if dst.DiffAddFG == "" {
+		dst.DiffAddFG = base.DiffAddFG
+	}
+	if dst.DiffDelBG == "" {
+		dst.DiffDelBG = base.DiffDelBG
+	}
+	if dst.DiffDelFG == "" {
+		dst.DiffDelFG = base.DiffDelFG
+	}
+	for i := range 16 {
+		if dst.ANSI[i] == "" {
+			dst.ANSI[i] = base.ANSI[i]
+		}
+	}
+}
+
+func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Styles) {
+	resolved, resolvedName := resolveEffectiveTheme(t, opts)
+
+	if strings.EqualFold(strings.TrimSpace(resolved.Name), "terminal-default") {
+		p, st := buildTerminalDefaultTheme(resolved, opts)
+		p.ResolvedName = "terminal-default"
+		if opts.NoColor {
+			applyNoColorFallback(&p, &st)
+		}
+		return p, st
+	}
+
+	transparent := resolved.IsTransparent()
+
+	// Resolve opaque reference BG (needed for contrast math & PTY OSC 11 even when transparent).
+	var refBG tcell.Color
+	if transparent {
+		if preset, ok := config.FindThemeInConfig(opts.ConfigPath, resolvedName); ok && !preset.Theme.IsTransparent() {
+			refBG = parseHexColor(preset.Theme.Background, tcell.ColorDefault)
+		}
+		if !refBG.Valid() && opts.TermColors.Background.Valid() && opts.TermColors.Background.IsRGB() {
+			refBG = opts.TermColors.Background
+		}
+		if !refBG.Valid() {
+			fgProbe := parseHexColor(resolved.Foreground, tcell.NewRGBColor(0xED, 0xE8, 0xE1))
+			if colorIsLightWCAG(fgProbe) {
+				refBG = tcell.NewRGBColor(0x12, 0x11, 0x10)
+			} else {
+				refBG = tcell.NewRGBColor(0xF7, 0xF3, 0xEC)
+			}
+		}
+	} else {
+		refBG = parseHexColor(resolved.Background, tcell.NewRGBColor(0x12, 0x11, 0x10))
+	}
+
+	fg := parseHexColor(resolved.Foreground, tcell.NewRGBColor(0xED, 0xE8, 0xE1))
+	accent := parseHexColor(resolved.Accent, tcell.NewRGBColor(0xE8, 0x7A, 0x48))
+
+	// Apply top-level background/foreground/accent overrides early so derived surfaces adapt to them.
+	if ov, ok := resolved.Overrides["background"]; ok {
+		if strings.EqualFold(ov, "transparent") || strings.EqualFold(ov, "none") {
+			transparent = true
+		} else if c := parseHexColor(ov, tcell.ColorDefault); c.Valid() {
+			transparent = false
+			refBG = c
+		}
+	}
+	if ov, ok := resolved.Overrides["foreground"]; ok {
+		if c := parseHexColor(ov, tcell.ColorDefault); c.Valid() {
+			fg = c
+		}
+	}
+	if ov, ok := resolved.Overrides["accent"]; ok {
+		if c := parseHexColor(ov, tcell.ColorDefault); c.Valid() {
+			accent = c
+		}
+	}
+
+	isLight := colorIsLightWCAG(refBG)
 
 	var p Palette
-	p.BG = bg
+	p.BG = refBG
+	p.ReferenceBG = refBG
 	p.FG = fg
 	p.Accent = accent
 	p.IsLight = isLight
+	p.TransparentBG = transparent
+	p.ResolvedName = resolvedName
 
-	if t.Name == "terminal-default" {
-		p.BG = tcell.ColorDefault
-		p.Surface = tcell.ColorDefault
-		p.Raised = tcell.ColorDefault
-		p.ChromeBG = tcell.ColorDefault
-		p.FG = tcell.ColorDefault
-		p.Muted = tcell.ColorGray
-		p.Disabled = tcell.ColorDarkGray
-		p.OnAccent = tcell.ColorBlack
-		p.Border = tcell.ColorDarkGray
-		p.BorderFocus = accent
-		p.Selection = tcell.ColorNavy
-		p.Success = tcell.ColorGreen
-		p.Warning = tcell.ColorYellow
-		p.Danger = tcell.ColorRed
-		p.Info = tcell.ColorAqua
-		p.DiffAddBG = tcell.ColorDefault
-		p.DiffAddFG = tcell.ColorGreen
-		p.DiffDelBG = tcell.ColorDefault
-		p.DiffDelFG = tcell.ColorRed
-		p.CodeBG = tcell.ColorDefault
-		p.InlineCodeBG = tcell.ColorDefault
-		p.InlineCodeFG = tcell.ColorAqua
-		p.TableHeaderBG = tcell.ColorDefault
-		p.QuoteBar = tcell.ColorDarkGray
-	} else if isLight {
-		p.Surface = mixColor(bg, fg, 5)
-		p.Raised = mixColor(bg, fg, 10)
-		p.ChromeBG = mixColor(bg, fg, 7)
-		p.Muted = mixColor(fg, bg, 45)
-		p.Disabled = mixColor(fg, bg, 65)
-		p.OnAccent = tcell.NewRGBColor(0xFF, 0xFB, 0xF7)
-		p.Border = mixColor(bg, fg, 18)
-		p.BorderFocus = accent
-		p.Selection = mixColor(bg, accent, 18)
-		p.Success = tcell.NewRGBColor(0x1E, 0x7E, 0x48)
-		p.Warning = tcell.NewRGBColor(0xB4, 0x5A, 0x0A)
-		p.Danger = tcell.NewRGBColor(0xC2, 0x2F, 0x2F)
-		p.Info = tcell.NewRGBColor(0x1F, 0x62, 0xA8)
-		p.DiffAddBG = tcell.NewRGBColor(0xE2, 0xF2, 0xE6)
-		p.DiffAddFG = tcell.NewRGBColor(0x18, 0x61, 0x35)
-		p.DiffDelBG = tcell.NewRGBColor(0xF8, 0xE2, 0xE2)
-		p.DiffDelFG = tcell.NewRGBColor(0xA8, 0x24, 0x24)
-		p.CodeBG = mixColor(bg, fg, 6)
-		p.InlineCodeBG = mixColor(bg, fg, 11)
-		p.InlineCodeFG = mixColor(accent, fg, 35)
-		p.TableHeaderBG = mixColor(bg, fg, 10)
-		p.QuoteBar = mixColor(p.Border, accent, 45)
+	// Surfaces derived smoothly in perceptual OKLab space (or taken from explicit theme slots).
+	if isLight {
+		p.Surface = parseOr(resolved.Surface, mixOKLab(refBG, fg, 0.04))
+		p.Raised = parseOr(resolved.Raised, mixOKLab(refBG, fg, 0.08))
+		p.ChromeBG = parseOr(resolved.ChromeBG, mixOKLab(refBG, fg, 0.05))
+		p.CodeBG = mixOKLab(refBG, fg, 0.05)
+		p.InlineCodeBG = mixOKLab(refBG, fg, 0.10)
+		p.TableHeaderBG = mixOKLab(refBG, fg, 0.08)
+		p.Border = parseOr(resolved.Border, mixOKLab(refBG, fg, 0.22))
 	} else {
-		p.Surface = mixColor(bg, fg, 4)
-		p.Raised = mixColor(bg, fg, 9)
-		p.ChromeBG = mixColor(bg, fg, 5)
-		p.Muted = mixColor(fg, bg, 42)
-		p.Disabled = mixColor(fg, bg, 64)
-		p.OnAccent = tcell.NewRGBColor(0x14, 0x11, 0x0F)
-		p.Border = mixColor(bg, fg, 17)
-		p.BorderFocus = accent
-		p.Selection = mixColor(bg, accent, 22)
-		p.Success = tcell.NewRGBColor(0x78, 0xC2, 0x7A)
-		p.Warning = tcell.NewRGBColor(0xE6, 0xB4, 0x55)
-		p.Danger = tcell.NewRGBColor(0xE0, 0x6C, 0x75)
-		p.Info = tcell.NewRGBColor(0x73, 0xB8, 0xF1)
-		p.DiffAddBG = tcell.NewRGBColor(0x1C, 0x2D, 0x20)
-		p.DiffAddFG = tcell.NewRGBColor(0x8E, 0xDB, 0x93)
-		p.DiffDelBG = tcell.NewRGBColor(0x33, 0x1D, 0x20)
-		p.DiffDelFG = tcell.NewRGBColor(0xF0, 0x88, 0x8F)
-		p.CodeBG = mixColor(bg, fg, 5)
-		p.InlineCodeBG = mixColor(bg, fg, 12)
-		p.InlineCodeFG = mixColor(accent, fg, 45)
-		p.TableHeaderBG = mixColor(bg, fg, 9)
-		p.QuoteBar = mixColor(p.Border, accent, 45)
+		p.Surface = parseOr(resolved.Surface, mixOKLab(refBG, fg, 0.05))
+		p.Raised = parseOr(resolved.Raised, mixOKLab(refBG, fg, 0.10))
+		p.ChromeBG = parseOr(resolved.ChromeBG, mixOKLab(refBG, fg, 0.06))
+		p.CodeBG = mixOKLab(refBG, fg, 0.05)
+		p.InlineCodeBG = mixOKLab(refBG, fg, 0.12)
+		p.TableHeaderBG = mixOKLab(refBG, fg, 0.10)
+		p.Border = parseOr(resolved.Border, mixOKLab(refBG, fg, 0.20))
 	}
 
+	// Ensure elevated surfaces don't drag FG below WCAG AA 4.5:1 on tight-contrast themes.
+	if contrastRatio(fg, refBG) >= 4.5 {
+		if contrastRatio(fg, p.Surface) < 4.5 {
+			p.Surface = mixOKLab(refBG, fg, 0.025)
+		}
+		if contrastRatio(fg, p.Raised) < 4.5 {
+			p.Raised = mixOKLab(refBG, fg, 0.045)
+		}
+		if contrastRatio(fg, p.ChromeBG) < 4.5 {
+			p.ChromeBG = mixOKLab(refBG, fg, 0.03)
+		}
+		if contrastRatio(fg, p.CodeBG) < 4.5 {
+			p.CodeBG = mixOKLab(refBG, fg, 0.03)
+		}
+		if contrastRatio(fg, p.TableHeaderBG) < 4.5 {
+			p.TableHeaderBG = mixOKLab(refBG, fg, 0.045)
+		}
+	}
+
+	uiBGs := []tcell.Color{refBG, p.Surface, p.Raised, p.ChromeBG}
+	codeBGs := []tcell.Color{refBG, p.Surface, p.CodeBG}
+
+	// Text hierarchy: Muted >= 4.5:1 (WCAG AA normal text), Disabled >= 3.0:1 (line numbers / UI labels).
+	mutedRaw := parseOr(resolved.Muted, mixOKLab(fg, refBG, 0.30))
+	p.Muted = ensureContrastAgainstAll(mutedRaw, uiBGs, 4.5)
+
+	disabledRaw := parseOr(resolved.Disabled, mixOKLab(fg, refBG, 0.48))
+	p.Disabled = ensureContrastAgainstAll(disabledRaw, codeBGs, 3.0)
+
+	// Focus border >= 3.0:1 (WCAG 2.1 Non-Text Contrast) and Accent >= 4.5:1 against main surfaces.
+	p.Accent = ensureContrastAgainstAll(p.Accent, []tcell.Color{refBG, p.Surface, p.ChromeBG}, 4.5)
+	p.BorderFocus = ensureContrastOKLab(p.Accent, refBG, 3.0)
+
+	// Selection background guaranteed readable with FG >= 4.5:1.
+	if selExplicit := parseHexColor(resolved.Selection, tcell.ColorDefault); selExplicit.Valid() && contrastRatio(fg, selExplicit) >= 4.5 {
+		p.Selection = selExplicit
+	} else {
+		p.Selection = ensureSelectionBG(refBG, p.Accent, fg, isLight)
+	}
+
+	// Per-theme semantic palette (fallback defaults only if external theme omitted them) + WCAG AA guard.
+	var defSuccess, defWarning, defDanger, defInfo tcell.Color
+	if isLight {
+		defSuccess = tcell.NewRGBColor(0x1C, 0x6E, 0x3E)
+		defWarning = tcell.NewRGBColor(0x94, 0x4B, 0x06)
+		defDanger = tcell.NewRGBColor(0xB5, 0x26, 0x26)
+		defInfo = tcell.NewRGBColor(0x1B, 0x58, 0x99)
+	} else {
+		defSuccess = tcell.NewRGBColor(0x78, 0xC2, 0x7A)
+		defWarning = tcell.NewRGBColor(0xE6, 0xB4, 0x55)
+		defDanger = tcell.NewRGBColor(0xE8, 0x78, 0x80)
+		defInfo = tcell.NewRGBColor(0x73, 0xB8, 0xF1)
+	}
+	semBGs := []tcell.Color{refBG, p.Surface, p.ChromeBG}
+	p.Success = ensureContrastAgainstAll(parseOr(resolved.Success, defSuccess), semBGs, 4.5)
+	p.Warning = ensureContrastAgainstAll(parseOr(resolved.Warning, defWarning), semBGs, 4.5)
+	p.Danger = ensureContrastAgainstAll(parseOr(resolved.Danger, defDanger), semBGs, 4.5)
+	p.Info = ensureContrastAgainstAll(parseOr(resolved.Info, defInfo), semBGs, 4.5)
+
+	// Diff add / delete pairs with >= 4.5:1 contrast guarantee.
+	diffTint := 0.14
+	if isLight {
+		diffTint = 0.13
+	}
+	p.DiffAddBG = parseOr(resolved.DiffAddBG, mixOKLab(refBG, p.Success, diffTint))
+	p.DiffAddFG = ensureContrastOKLab(parseOr(resolved.DiffAddFG, p.Success), p.DiffAddBG, 4.5)
+	p.DiffDelBG = parseOr(resolved.DiffDelBG, mixOKLab(refBG, p.Danger, diffTint))
+	p.DiffDelFG = ensureContrastOKLab(parseOr(resolved.DiffDelFG, p.Danger), p.DiffDelBG, 4.5)
+
+	// Inline code & quote bar.
+	p.InlineCodeFG = ensureContrastOKLab(mixOKLab(p.Accent, fg, 0.35), p.InlineCodeBG, 4.5)
+	p.QuoteBar = mixOKLab(p.Border, p.Accent, 0.45)
+
+	// ANSI 16 palette (from theme preset/external file, filling missing slots coherently).
+	p.ANSI = buildANSIPalette(resolved.ANSI, p)
+
+	// Apply fine-grained theme.overrides (explicit user overrides take highest precedence).
+	hasExplicitSurfaceOverride := map[string]bool{}
+	hasExplicitOnAccent := false
+	hasExplicitOnWarning := false
+	for canon, rawVal := range resolved.Overrides {
+		if canon == "background" {
+			continue
+		}
+		c := parseHexColor(rawVal, tcell.ColorDefault)
+		if !c.Valid() {
+			continue
+		}
+		switch canon {
+		case "foreground":
+			p.FG = c
+		case "accent":
+			p.Accent = c
+		case "surface":
+			p.Surface = c
+			hasExplicitSurfaceOverride["surface"] = true
+		case "raised":
+			p.Raised = c
+			hasExplicitSurfaceOverride["raised"] = true
+		case "chromeBg":
+			p.ChromeBG = c
+			hasExplicitSurfaceOverride["chromeBg"] = true
+		case "muted":
+			p.Muted = c
+		case "disabled":
+			p.Disabled = c
+		case "border":
+			p.Border = c
+		case "borderFocus":
+			p.BorderFocus = c
+		case "selection":
+			p.Selection = c
+		case "onAccent":
+			p.OnAccent = c
+			hasExplicitOnAccent = true
+		case "onWarning":
+			p.OnWarning = c
+			hasExplicitOnWarning = true
+		case "success":
+			p.Success = c
+		case "warning":
+			p.Warning = c
+		case "danger":
+			p.Danger = c
+		case "info":
+			p.Info = c
+		case "diffAddBg":
+			p.DiffAddBG = c
+		case "diffAddFg":
+			p.DiffAddFG = c
+		case "diffDelBg":
+			p.DiffDelBG = c
+		case "diffDelFg":
+			p.DiffDelFG = c
+		case "codeBg":
+			p.CodeBG = c
+			hasExplicitSurfaceOverride["codeBg"] = true
+		case "inlineCodeBg":
+			p.InlineCodeBG = c
+		case "inlineCodeFg":
+			p.InlineCodeFG = c
+		case "tableHeaderBg":
+			p.TableHeaderBG = c
+			hasExplicitSurfaceOverride["tableHeaderBg"] = true
+		case "quoteBar":
+			p.QuoteBar = c
+		default:
+			if rest, ok := strings.CutPrefix(canon, "ansi"); ok {
+				if idx, err := strconv.Atoi(rest); err == nil && idx >= 0 && idx < 16 {
+					p.ANSI[idx] = c
+				}
+			}
+		}
+	}
+
+	// Adaptive pill foregrounds computed after any accent/warning overrides.
+	if !hasExplicitOnAccent {
+		p.OnAccent = bestOnColor(p.Accent)
+	}
+	if !hasExplicitOnWarning {
+		p.OnWarning = bestOnColor(p.Warning)
+	}
+
+	// Transparent canvas mode: clear window/panel backgrounds to ColorDefault while
+	// preserving all theme foreground, syntax, accent, semantic, selection, and ANSI 16 colors.
+	if transparent {
+		p.BG = tcell.ColorDefault
+		if !hasExplicitSurfaceOverride["surface"] {
+			p.Surface = tcell.ColorDefault
+		}
+		if !hasExplicitSurfaceOverride["raised"] {
+			p.Raised = tcell.ColorDefault
+		}
+		if !hasExplicitSurfaceOverride["chromeBg"] {
+			p.ChromeBG = tcell.ColorDefault
+		}
+		if !hasExplicitSurfaceOverride["codeBg"] {
+			p.CodeBG = tcell.ColorDefault
+		}
+		if !hasExplicitSurfaceOverride["tableHeaderBg"] {
+			p.TableHeaderBG = tcell.ColorDefault
+		}
+	}
+
+	st := buildStyles(p)
+	if opts.NoColor {
+		applyNoColorFallback(&p, &st)
+	}
+	return p, st
+}
+
+func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette, Styles) {
+	isLight, _ := terminal.DetectedLightMode(opts.Scheme, opts.TermColors, terminal.DefaultColors{})
+	accent := parseHexColor(t.Accent, tcell.ColorAqua)
+	if ov, ok := t.Overrides["accent"]; ok {
+		if c := parseHexColor(ov, tcell.ColorDefault); c.Valid() {
+			accent = c
+		}
+	}
+	var p Palette
+	p.BG = tcell.ColorDefault
+	p.ReferenceBG = opts.TermColors.Background
+	p.Surface = tcell.ColorDefault
+	p.Raised = tcell.ColorDefault
+	p.ChromeBG = tcell.ColorDefault
+	p.FG = tcell.ColorDefault
+	p.Muted = tcell.ColorGray
+	p.Disabled = tcell.ColorDarkGray
+	p.Accent = accent
+	p.OnAccent = bestOnColor(accent)
+	p.OnWarning = tcell.ColorBlack
+	p.Border = tcell.ColorDarkGray
+	p.BorderFocus = accent
+	p.Selection = tcell.ColorDefault
+	p.Success = tcell.ColorGreen
+	p.Warning = tcell.ColorYellow
+	p.Danger = tcell.ColorRed
+	p.Info = tcell.ColorAqua
+	p.DiffAddBG = tcell.ColorDefault
+	p.DiffAddFG = tcell.ColorGreen
+	p.DiffDelBG = tcell.ColorDefault
+	p.DiffDelFG = tcell.ColorRed
+	p.CodeBG = tcell.ColorDefault
+	p.InlineCodeBG = tcell.ColorDefault
+	p.InlineCodeFG = tcell.ColorAqua
+	p.TableHeaderBG = tcell.ColorDefault
+	p.QuoteBar = tcell.ColorDarkGray
+	p.IsLight = isLight
+	p.UseTerminalPalette = true
+	for i := range 16 {
+		p.ANSI[i] = tcell.PaletteColor(i)
+	}
+
+	st := buildStyles(p)
+	// Reverse video selection & pills guarantee readability on both dark and light outer terminals.
+	st.Selection = tcell.StyleDefault.Reverse(true)
+	st.AccentPill = tcell.StyleDefault.Foreground(p.Accent).Reverse(true).Bold(true)
+	st.WarningPill = tcell.StyleDefault.Foreground(p.Warning).Reverse(true).Bold(true)
+	return p, st
+}
+
+func buildStyles(p Palette) Styles {
 	base := tcell.StyleDefault.Background(p.BG).Foreground(p.FG)
-	st := Styles{
+	return Styles{
 		Base:        base,
 		Surface:     tcell.StyleDefault.Background(p.Surface).Foreground(p.FG),
 		Raised:      tcell.StyleDefault.Background(p.Raised).Foreground(p.FG),
@@ -168,7 +527,7 @@ func buildTheme(t config.Theme) (Palette, Styles) {
 		BorderFocus: base.Foreground(p.BorderFocus),
 		Success:     base.Foreground(p.Success),
 		Warning:     base.Foreground(p.Warning),
-		WarningPill: tcell.StyleDefault.Background(p.Warning).Foreground(p.OnAccent).Bold(true),
+		WarningPill: tcell.StyleDefault.Background(p.Warning).Foreground(p.OnWarning).Bold(true),
 		Danger:      base.Foreground(p.Danger),
 		Info:        base.Foreground(p.Info),
 		DiffAdd:     tcell.StyleDefault.Background(p.DiffAddBG).Foreground(p.DiffAddFG),
@@ -181,11 +540,130 @@ func buildTheme(t config.Theme) (Palette, Styles) {
 		Link:        base.Foreground(p.Info).Underline(true),
 		Strike:      base.Foreground(p.Muted).StrikeThrough(true),
 	}
-	return p, st
+}
+
+func applyNoColorFallback(p *Palette, st *Styles) {
+	p.NoColor = true
+	p.BG = tcell.ColorDefault
+	p.Surface = tcell.ColorDefault
+	p.Raised = tcell.ColorDefault
+	p.ChromeBG = tcell.ColorDefault
+	p.FG = tcell.ColorDefault
+	p.Muted = tcell.ColorDefault
+	p.Disabled = tcell.ColorDefault
+	p.Accent = tcell.ColorDefault
+	p.OnAccent = tcell.ColorDefault
+	p.OnWarning = tcell.ColorDefault
+	p.Border = tcell.ColorDefault
+	p.BorderFocus = tcell.ColorDefault
+	p.Selection = tcell.ColorDefault
+	p.Success = tcell.ColorDefault
+	p.Warning = tcell.ColorDefault
+	p.Danger = tcell.ColorDefault
+	p.Info = tcell.ColorDefault
+	p.DiffAddBG = tcell.ColorDefault
+	p.DiffAddFG = tcell.ColorDefault
+	p.DiffDelBG = tcell.ColorDefault
+	p.DiffDelFG = tcell.ColorDefault
+	p.CodeBG = tcell.ColorDefault
+	p.InlineCodeBG = tcell.ColorDefault
+	p.InlineCodeFG = tcell.ColorDefault
+	p.TableHeaderBG = tcell.ColorDefault
+	p.QuoteBar = tcell.ColorDefault
+
+	base := tcell.StyleDefault
+	*st = Styles{
+		Base:        base,
+		Surface:     base,
+		Raised:      base,
+		Chrome:      base,
+		Muted:       base.Dim(true),
+		Accent:      base.Bold(true),
+		AccentPill:  base.Reverse(true).Bold(true),
+		Selection:   base.Reverse(true),
+		Border:      base.Dim(true),
+		BorderFocus: base.Bold(true),
+		Success:     base.Bold(true),
+		Warning:     base.Bold(true).Underline(true),
+		WarningPill: base.Reverse(true).Bold(true),
+		Danger:      base.Bold(true).Underline(true),
+		Info:        base.Underline(true),
+		DiffAdd:     base.Bold(true),
+		DiffDel:     base.Dim(true),
+		CodeBlock:   base,
+		CodeBorder:  base.Dim(true),
+		InlineCode:  base.Bold(true),
+		TableHeader: base.Bold(true).Underline(true),
+		QuoteBar:    base.Dim(true),
+		Link:        base.Underline(true),
+		Strike:      base.Dim(true).StrikeThrough(true),
+	}
+}
+
+func buildANSIPalette(raw [16]string, p Palette) [16]tcell.Color {
+	var defaults [16]tcell.Color
+	if p.IsLight {
+		defaults = [16]tcell.Color{
+			p.FG,
+			p.Danger,
+			p.Success,
+			p.Warning,
+			p.Info,
+			p.Accent,
+			p.Info,
+			p.Muted,
+			p.Disabled,
+			ensureContrastOKLab(mixOKLab(p.Danger, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Success, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Warning, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Info, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Accent, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Info, p.FG, 0.15), p.ReferenceBG, 4.5),
+			p.FG,
+		}
+	} else {
+		defaults = [16]tcell.Color{
+			p.Surface,
+			p.Danger,
+			p.Success,
+			p.Warning,
+			p.Info,
+			p.Accent,
+			p.Info,
+			p.FG,
+			p.Muted,
+			ensureContrastOKLab(mixOKLab(p.Danger, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Success, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Warning, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Info, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Accent, p.FG, 0.15), p.ReferenceBG, 4.5),
+			ensureContrastOKLab(mixOKLab(p.Info, p.FG, 0.15), p.ReferenceBG, 4.5),
+			p.FG,
+		}
+	}
+	var out [16]tcell.Color
+	for i := range 16 {
+		if c := parseHexColor(raw[i], tcell.ColorDefault); c.Valid() {
+			out[i] = c
+		} else {
+			out[i] = defaults[i]
+		}
+	}
+	return out
+}
+
+func parseOr(hex string, fallback tcell.Color) tcell.Color {
+	if c := parseHexColor(hex, tcell.ColorDefault); c.Valid() {
+		return c
+	}
+	return fallback
 }
 
 func parseHexColor(hex string, fallback tcell.Color) tcell.Color {
 	s := strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
 	if len(s) != 6 {
 		return fallback
 	}
@@ -208,8 +686,31 @@ func mixColor(a, b tcell.Color, pct int) tcell.Color {
 	return tcell.NewRGBColor(int32(r), int32(g), int32(bl))
 }
 
+func tcellColorToStd(c tcell.Color) color.Color {
+	if !c.Valid() || c == tcell.ColorDefault || c == tcell.ColorReset || !c.IsRGB() {
+		return nil
+	}
+	r, g, b := c.RGB()
+	return color.RGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 0xff}
+}
+
 // syntaxStyle maps a lightweight syntax.TokenKind into a theme-harmonized style.
 func (p Palette) syntaxStyle(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
+	if p.NoColor {
+		base := tcell.StyleDefault
+		switch tok {
+		case syntax.TokenComment:
+			return base.Dim(true).Italic(true)
+		case syntax.TokenKeyword:
+			return base.Bold(true)
+		case syntax.TokenDecorator:
+			return base.Underline(true)
+		case syntax.TokenOperator:
+			return base.Dim(true)
+		default:
+			return base
+		}
+	}
 	base := tcell.StyleDefault.Background(bg).Foreground(p.FG)
 	switch tok {
 	case syntax.TokenComment:
@@ -231,4 +732,288 @@ func (p Palette) syntaxStyle(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
 	default:
 		return base
 	}
+}
+
+func (a *App) themeBuildOpts() themeBuildOptions {
+	return themeBuildOptions{
+		TermColors: a.terminalColors,
+		Scheme:     a.terminalScheme,
+		NoColor:    a.noColor,
+		ConfigPath: a.cfg.FilePath,
+	}
+}
+
+func (a *App) readTerminalEnvironment() (terminal.DefaultColors, terminal.ColorScheme, bool) {
+	if a.mirror != nil {
+		var colors terminal.DefaultColors
+		scheme := terminal.ColorSchemeUnknown
+		noColor := false
+
+		var ordered []*attachedClient
+		if a.activeClientID != 0 {
+			if c := a.mirror.find(a.activeClientID); c != nil {
+				ordered = append(ordered, c)
+			}
+		}
+		for _, c := range a.mirror.clients {
+			if c.id != a.activeClientID {
+				ordered = append(ordered, c)
+			}
+		}
+		for _, c := range ordered {
+			if c.noColor || (c.screen != nil && c.screen.Colors() == 0) {
+				noColor = true
+			}
+			if !colors.Background.Valid() && !colors.Foreground.Valid() && c.colorFGBG != "" {
+				colors = terminal.ColorsFromEnvValue(c.colorFGBG)
+			}
+			if c.colorTTY != nil {
+				if scheme == terminal.ColorSchemeUnknown {
+					if s := c.colorTTY.ColorScheme(); s != terminal.ColorSchemeUnknown {
+						scheme = s
+					}
+				}
+				actual := c.colorTTY.DefaultColors()
+				if actual.Foreground.Valid() {
+					colors.Foreground = actual.Foreground
+				}
+				if actual.Background.Valid() {
+					colors.Background = actual.Background
+				}
+			}
+		}
+		return colors, scheme, noColor
+	}
+
+	colors := terminal.ColorsFromEnv()
+	scheme := terminal.ColorSchemeUnknown
+	noColor := os.Getenv("NO_COLOR") != "" || (a.rawScreen != nil && a.rawScreen.Colors() == 0)
+
+	src := a.colorSource
+	if src == nil && a.rawScreen != nil {
+		if tty, ok := a.rawScreen.Tty(); ok {
+			if cs, ok := tty.(terminalColorSource); ok {
+				src = cs
+			}
+		}
+	}
+	if src != nil {
+		scheme = src.ColorScheme()
+		actual := src.DefaultColors()
+		if actual.Foreground.Valid() {
+			colors.Foreground = actual.Foreground
+		}
+		if actual.Background.Valid() {
+			colors.Background = actual.Background
+		}
+	}
+	return colors, scheme, noColor
+}
+
+func (a *App) requestTerminalColorProbe() {
+	if a.mirror != nil {
+		for _, c := range a.mirror.clients {
+			if c.colorTTY != nil {
+				c.colorTTY.RequestColors()
+			}
+		}
+		return
+	}
+	src := a.colorSource
+	if src == nil && a.rawScreen != nil {
+		if tty, ok := a.rawScreen.Tty(); ok {
+			if cs, ok := tty.(terminalColorSource); ok {
+				src = cs
+			}
+		}
+	}
+	if src != nil {
+		src.RequestColors()
+	}
+}
+
+func (a *App) paletteToTerminalColors() core.TerminalThemeColors {
+	if a.palette.UseTerminalPalette {
+		// In terminal-default, reset VT ANSI palette to nil (outer terminal native)
+		// while sharing outer terminal OSC 10/11 FG/BG & detected polarity when known.
+		return core.TerminalThemeColors{
+			FG:      tcellColorToStd(a.terminalColors.Foreground),
+			BG:      tcellColorToStd(a.terminalColors.Background),
+			Palette: nil,
+			IsLight: a.palette.IsLight,
+		}
+	}
+	fg := tcellColorToStd(a.palette.FG)
+	bg := tcellColorToStd(a.palette.BG)
+	if bg == nil {
+		bg = tcellColorToStd(a.palette.ReferenceBG)
+	}
+	var pal [16]color.Color
+	hasPal := false
+	for i := range 16 {
+		if c := tcellColorToStd(a.palette.ANSI[i]); c != nil {
+			pal[i] = c
+			hasPal = true
+		}
+	}
+	var palPtr *[16]color.Color
+	if hasPal {
+		palPtr = &pal
+	}
+	return core.TerminalThemeColors{
+		FG:      fg,
+		BG:      bg,
+		Palette: palPtr,
+		IsLight: a.palette.IsLight,
+	}
+}
+
+func (a *App) syncTerminalThemeColors() {
+	if a.mgr == nil {
+		return
+	}
+	a.mgr.SetTerminalThemeColors(a.paletteToTerminalColors())
+}
+
+func (a *App) refreshTerminalTheme() {
+	colors, scheme, noColor := a.readTerminalEnvironment()
+	schemeChanged := scheme != a.terminalScheme
+	changed := colors != a.terminalColors || schemeChanged || noColor != a.noColor
+	if !changed {
+		return
+	}
+	a.terminalColors = colors
+	a.terminalScheme = scheme
+	a.noColor = noColor
+	if schemeChanged && scheme != terminal.ColorSchemeUnknown {
+		// Refresh OSC 10/11 in background so terminal-default/transparent stays in sync.
+		a.requestTerminalColorProbe()
+	}
+	if a.themePreviewing {
+		return
+	}
+	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
+	a.syncTerminalThemeColors()
+}
+
+func (a *App) activeThemeName() string {
+	if a.cfg.Theme.IsAuto() {
+		return "auto"
+	}
+	if name := strings.TrimSpace(a.cfg.Theme.Name); name != "" {
+		return name
+	}
+	return "dodo"
+}
+
+func (a *App) activeThemeBadge() string {
+	name := a.activeThemeName()
+	if a.cfg.Theme.IsAuto() && a.palette.ResolvedName != "" {
+		name = "auto · " + a.palette.ResolvedName
+	}
+	if a.cfg.Theme.IsTransparent() && !strings.EqualFold(a.activeThemeName(), "terminal-default") {
+		name += " · glass"
+	}
+	return name
+}
+
+func (a *App) mergedThemeCandidate(preset config.ThemePreset) config.Theme {
+	next := preset.Theme.Clone()
+	if strings.EqualFold(preset.Theme.Name, "auto") {
+		next.Name = "auto"
+		next.Mode = "auto"
+		if d := strings.TrimSpace(a.cfg.Theme.Dark); d != "" {
+			next.Dark = d
+		}
+		if l := strings.TrimSpace(a.cfg.Theme.Light); l != "" {
+			next.Light = l
+		}
+	} else {
+		next.Mode = ""
+		if d := strings.TrimSpace(a.cfg.Theme.Dark); d != "" {
+			next.Dark = d
+		}
+		if l := strings.TrimSpace(a.cfg.Theme.Light); l != "" {
+			next.Light = l
+		}
+	}
+	if a.cfg.Theme.IsTransparent() && !strings.EqualFold(next.Name, "terminal-default") {
+		next.Background = "transparent"
+	}
+	if len(a.cfg.Theme.Overrides) > 0 {
+		next.Overrides = a.cfg.Theme.Clone().Overrides
+	}
+	return next
+}
+
+// previewThemePreset applies a live visual preview across the whole workbench
+// without persisting to disk or mutating a.cfg.Theme.
+func (a *App) previewThemePreset(preset config.ThemePreset) {
+	a.themePreviewing = true
+	cand := a.mergedThemeCandidate(preset)
+	a.palette, a.styles = buildThemeWithOptions(cand, a.themeBuildOpts())
+	a.syncTerminalThemeColors()
+}
+
+// restoreThemePreview cancels any live theme preview and restores savedTheme.
+func (a *App) restoreThemePreview(saved config.Theme) {
+	a.themePreviewing = false
+	a.palette, a.styles = buildThemeWithOptions(saved, a.themeBuildOpts())
+	a.syncTerminalThemeColors()
+}
+
+func (a *App) persistThemeBackground(transparent bool) error {
+	bg := ""
+	if transparent {
+		bg = "transparent"
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveThemeBackground(a.cfg.FilePath, bg); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	if transparent {
+		a.cfg.Theme.Background = "transparent"
+	} else {
+		if preset, ok := config.FindThemeInConfig(a.cfg.FilePath, a.activeThemeName()); ok {
+			a.cfg.Theme.Background = preset.Theme.Background
+		} else {
+			a.cfg.Theme.Background = "#121110"
+		}
+		if len(a.cfg.Theme.Overrides) > 0 {
+			if strings.EqualFold(a.cfg.Theme.Overrides["background"], "transparent") {
+				delete(a.cfg.Theme.Overrides, "background")
+			}
+		}
+	}
+	a.themePreviewing = false
+	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
+	if a.mgr != nil {
+		a.mgr.UpdateConfig(a.cfg)
+	}
+	a.syncTerminalThemeColors()
+	return nil
+}
+
+func (a *App) persistThemeAutoPair(dark, light string) error {
+	if a.cfg.FilePath != "" {
+		if err := config.SaveThemeAutoPair(a.cfg.FilePath, dark, light); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	if d := strings.TrimSpace(dark); d != "" {
+		a.cfg.Theme.Dark = d
+	}
+	if l := strings.TrimSpace(light); l != "" {
+		a.cfg.Theme.Light = l
+	}
+	a.themePreviewing = false
+	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
+	if a.mgr != nil {
+		a.mgr.UpdateConfig(a.cfg)
+	}
+	a.syncTerminalThemeColors()
+	return nil
 }

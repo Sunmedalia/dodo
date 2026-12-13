@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,6 +53,8 @@ type StartOptions struct {
 	ScrollbackLines int
 	DefaultFG       color.Color
 	DefaultBG       color.Color
+	Palette         *[16]color.Color
+	IsLight         *bool
 	// TargetOS identifies the operating system hosting the PTY (e.g. "linux",
 	// "darwin", "windows") so OSC 7 working directory paths are parsed using
 	// the remote host's path rules. Empty defaults to runtime.GOOS.
@@ -119,54 +123,58 @@ type Backend interface {
 // Session owns the PTY and emulator. The UI applies output through Feed or
 // DrainOutput, so rendering and emulator mutations stay serialized on the UI loop.
 type Session struct {
-	VT                *vt.Emulator
-	file              *os.File
-	cmd               *exec.Cmd
-	local             *localPTY
-	backend           Backend
-	done              chan struct{}
-	inputDone         chan struct{}
-	sendCh            chan inputJob
-	sendStop          chan struct{}
-	sendDone          chan struct{}
-	reapDone          chan struct{}
-	once              sync.Once
-	reapOnce          sync.Once
-	writeMu           sync.Mutex
-	fdMu              sync.RWMutex
-	fdClosed          bool
-	closeFGPGID       int
-	closeStart        time.Time
-	closeAlive        bool
-	closeReapSession  bool
-	exitSurvivors     map[int]int64
-	exitTTYDev        int64
-	outMu             sync.Mutex
-	outCond           *sync.Cond
-	outBuf            []byte
-	outPending        bool
-	outClosed         bool
-	Width, Height     int
-	scrollbackSize    int
-	FeedSeq           uint64
-	feedSeqAtomic     atomic.Uint64
-	MouseReporting    bool
-	BracketedPaste    bool
-	AltScreen         bool
-	AltScroll         bool
-	AppCursorKeys     bool
-	FocusReporting    bool
-	Title             string
-	CWD               string
-	targetOS          string
-	targetHost        string
-	mouseModes        map[ansi.Mode]bool
-	kittyStacks       [2]kittyStack
-	modifyOtherKeys   int
-	osc133            osc133Tracker
-	onBell            func()
-	onClipboard       func(string)
-	onCommandFinished func(exitCode int, hasCode bool)
+	VT                   *vt.Emulator
+	file                 *os.File
+	cmd                  *exec.Cmd
+	local                *localPTY
+	backend              Backend
+	done                 chan struct{}
+	inputDone            chan struct{}
+	sendCh               chan inputJob
+	sendStop             chan struct{}
+	sendDone             chan struct{}
+	reapDone             chan struct{}
+	once                 sync.Once
+	reapOnce             sync.Once
+	writeMu              sync.Mutex
+	fdMu                 sync.RWMutex
+	fdClosed             bool
+	closeFGPGID          int
+	closeStart           time.Time
+	closeAlive           bool
+	closeReapSession     bool
+	exitSurvivors        map[int]int64
+	exitTTYDev           int64
+	outMu                sync.Mutex
+	outCond              *sync.Cond
+	outBuf               []byte
+	outPending           bool
+	outClosed            bool
+	Width, Height        int
+	scrollbackSize       int
+	FeedSeq              uint64
+	feedSeqAtomic        atomic.Uint64
+	MouseReporting       bool
+	BracketedPaste       bool
+	AltScreen            bool
+	AltScroll            bool
+	AppCursorKeys        bool
+	FocusReporting       bool
+	ColorSchemeReporting bool
+	isLight              bool
+	themePalette         [16]color.Color
+	hasThemePalette      bool
+	Title                string
+	CWD                  string
+	targetOS             string
+	targetHost           string
+	mouseModes           map[ansi.Mode]bool
+	kittyStacks          [2]kittyStack
+	modifyOtherKeys      int
+	osc133               osc133Tracker
+	onBell               func()
+	onClipboard          func(string)
+	onCommandFinished    func(exitCode int, hasCode bool)
 }
 
 // Start launches a shell session using the legacy streaming output callback.
@@ -211,7 +219,7 @@ func StartWithOptions(opts StartOptions) (*Session, error) {
 		if strings.EqualFold(key, "TERM") || strings.EqualFold(key, "COLORTERM") || strings.EqualFold(key, "TERM_PROGRAM") {
 			continue
 		}
-		if opts.DefaultBG != nil && strings.EqualFold(key, "COLORFGBG") {
+		if (opts.DefaultBG != nil || opts.IsLight != nil) && strings.EqualFold(key, "COLORFGBG") {
 			continue
 		}
 		if strings.EqualFold(key, "PI_CLIPBOARD_OSC52") {
@@ -220,10 +228,14 @@ func StartWithOptions(opts StartOptions) (*Session, error) {
 		env = append(env, v)
 	}
 	env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Dodo")
-	if opts.DefaultBG != nil {
-		r, g, b, _ := opts.DefaultBG.RGBA()
-		lum := (299*int(r>>8) + 587*int(g>>8) + 114*int(b>>8)) / 1000
-		if lum > 128 {
+	if opts.IsLight != nil {
+		if *opts.IsLight {
+			env = append(env, "COLORFGBG=0;15")
+		} else {
+			env = append(env, "COLORFGBG=15;0")
+		}
+	} else if opts.DefaultBG != nil {
+		if stdColorIsLight(opts.DefaultBG) {
 			env = append(env, "COLORFGBG=0;15")
 		} else {
 			env = append(env, "COLORFGBG=15;0")
@@ -315,8 +327,15 @@ func startSession(rw io.ReadWriter, f *os.File, cmd *exec.Cmd, local *localPTY, 
 	}
 	s.outCond = sync.NewCond(&s.outMu)
 	s.VT.SetScrollbackSize(scrollback)
-	if opts.DefaultFG != nil || opts.DefaultBG != nil {
-		s.SetDefaultColors(opts.DefaultFG, opts.DefaultBG)
+	initLight := false
+	if opts.IsLight != nil {
+		initLight = *opts.IsLight
+	} else if opts.DefaultBG != nil {
+		initLight = stdColorIsLight(opts.DefaultBG)
+	}
+	s.isLight = initLight
+	if opts.DefaultFG != nil || opts.DefaultBG != nil || opts.Palette != nil {
+		s.SetThemeColors(opts.DefaultFG, opts.DefaultBG, opts.Palette, initLight)
 	}
 	s.registerHandlers()
 
@@ -382,6 +401,8 @@ func (s *Session) registerHandlers() {
 			s.AppCursorKeys = enabled
 		case ansi.ModeFocusEvent:
 			s.FocusReporting = enabled
+		case ansi.ModeLightDark:
+			s.ColorSchemeReporting = enabled
 		case decModeAltScroll:
 			s.AltScroll = enabled
 		}
@@ -452,6 +473,28 @@ func (s *Session) registerHandlers() {
 		s.VT.SendText(fmt.Sprintf("\x1b[>4;%dm", s.modifyOtherKeys))
 		return true
 	})
+	// DEC Mode 2031: color scheme query CSI ? 996 n -> CSI ? 997 ; 1/2 n
+	s.VT.RegisterCsiHandler(ansi.Command('?', 0, 'n'), func(params ansi.Params) bool {
+		n, _, ok := params.Param(0, 0)
+		if !ok || n != 996 {
+			return false
+		}
+		s.VT.SendText(ansi.LightDarkReport(!s.isLight))
+		return true
+	})
+	// DEC Mode 2031: DECRQM query CSI ? 2031 $ p -> CSI ? 2031 ; 1/2 $ y
+	s.VT.RegisterCsiHandler(ansi.Command('?', '$', 'p'), func(params ansi.Params) bool {
+		mode, _, ok := params.Param(0, 0)
+		if !ok || mode != int(ansi.ModeLightDark) {
+			return false
+		}
+		status := 2
+		if s.ColorSchemeReporting {
+			status = 1
+		}
+		s.VT.SendText(fmt.Sprintf("\x1b[?2031;%d$y", status))
+		return true
+	})
 	// Reset custom protocol & mode mirror state on RIS (ESC c), falling through to vt's fullReset.
 	s.VT.RegisterEscHandler('c', func() bool {
 		s.kittyStacks[0].reset()
@@ -459,12 +502,63 @@ func (s *Session) registerHandlers() {
 		s.modifyOtherKeys = 0
 		s.AppCursorKeys = false
 		s.FocusReporting = false
+		s.ColorSchemeReporting = false
 		s.BracketedPaste = false
 		s.AltScroll = true
 		clear(s.mouseModes)
 		s.MouseReporting = false
 		s.osc133.reset()
 		return false
+	})
+	// OSC 4: set/query indexed palette color (e.g. OSC 4;11;? BEL)
+	s.VT.RegisterOscHandler(4, func(data []byte) bool {
+		parts := bytes.Split(data, []byte{';'})
+		if len(parts) < 3 {
+			return true
+		}
+		for i := 1; i+1 < len(parts); i += 2 {
+			idx, err := strconv.Atoi(strings.TrimSpace(string(parts[i])))
+			if err != nil || idx < 0 || idx > 255 {
+				continue
+			}
+			spec := strings.TrimSpace(string(parts[i+1]))
+			if spec == "?" {
+				c := s.VT.IndexedColor(idx)
+				if c != nil {
+					xrgb := ansi.XRGBColor{Color: c}
+					s.VT.SendText(fmt.Sprintf("\x1b]4;%d;%s\x07", idx, xrgb.String()))
+				}
+			} else if c := ansi.XParseColor(spec); c != nil {
+				s.VT.SetIndexedColor(idx, c)
+			}
+		}
+		return true
+	})
+	// OSC 104: reset indexed palette color(s) back to active theme palette or default.
+	s.VT.RegisterOscHandler(104, func(data []byte) bool {
+		parts := bytes.Split(data, []byte{';'})
+		resetSlot := func(idx int) {
+			if idx < 0 || idx > 255 {
+				return
+			}
+			if idx < 16 && s.hasThemePalette && s.themePalette[idx] != nil {
+				s.VT.SetIndexedColor(idx, s.themePalette[idx])
+			} else {
+				s.VT.SetIndexedColor(idx, nil)
+			}
+		}
+		if len(parts) <= 1 || (len(parts) == 2 && len(bytes.TrimSpace(parts[1])) == 0) {
+			for i := 0; i < 256; i++ {
+				resetSlot(i)
+			}
+			return true
+		}
+		for _, rawIdx := range parts[1:] {
+			if idx, err := strconv.Atoi(strings.TrimSpace(string(rawIdx))); err == nil {
+				resetSlot(idx)
+			}
+		}
+		return true
 	})
 	// OSC 133 shell integration (FinalTerm / Kitty / Ghostty / WezTerm).
 	s.VT.RegisterOscHandler(133, s.handleOSC133)
@@ -830,6 +924,22 @@ func (s *Session) Blur() {
 	}
 }
 
+func stdColorIsLight(c color.Color) bool {
+	if c == nil {
+		return false
+	}
+	r16, g16, b16, _ := c.RGBA()
+	lin := func(v uint32) float64 {
+		x := float64(v>>8) / 255.0
+		if x <= 0.04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	lum := 0.2126*lin(r16) + 0.7152*lin(g16) + 0.0722*lin(b16)
+	return lum > 0.179
+}
+
 // SetDefaultColors updates the VT emulator's default foreground, background,
 // and cursor colors so OSC 10/11/12 queries from child TUIs match the active
 // Dodo theme. Passing nil for fg or bg resets that channel to the emulator's
@@ -841,6 +951,42 @@ func (s *Session) SetDefaultColors(fg, bg color.Color) {
 	s.VT.SetDefaultForegroundColor(fg)
 	s.VT.SetDefaultBackgroundColor(bg)
 	s.VT.SetDefaultCursorColor(fg)
+	isLight := stdColorIsLight(bg)
+	prevLight := s.isLight
+	s.isLight = isLight
+	if s.ColorSchemeReporting && prevLight != isLight {
+		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
+	}
+}
+
+// SetThemeColors updates default fg/bg/cursor, syncs the ANSI 0-15 indexed
+// color palette into charmbracelet/x/vt, and notifies child TUIs subscribed to
+// DEC Mode 2031 whenever dark/light polarity changes.
+func (s *Session) SetThemeColors(fg, bg color.Color, palette *[16]color.Color, isLight bool) {
+	if s == nil || s.VT == nil {
+		return
+	}
+	s.VT.SetDefaultForegroundColor(fg)
+	s.VT.SetDefaultBackgroundColor(bg)
+	s.VT.SetDefaultCursorColor(fg)
+	if palette != nil {
+		s.themePalette = *palette
+		s.hasThemePalette = true
+		for i := 0; i < 16; i++ {
+			s.VT.SetIndexedColor(i, palette[i])
+		}
+	} else {
+		s.themePalette = [16]color.Color{}
+		s.hasThemePalette = false
+		for i := 0; i < 16; i++ {
+			s.VT.SetIndexedColor(i, nil)
+		}
+	}
+	prevLight := s.isLight
+	s.isLight = isLight
+	if s.ColorSchemeReporting && prevLight != isLight {
+		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
+	}
 }
 
 // ClearScrollback wipes the main-screen scrollback buffer.

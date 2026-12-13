@@ -34,11 +34,30 @@ func ResolveActivityIcons(mode string, caps terminal.IconCapabilities) string {
 }
 
 type Theme struct {
-	Name       string `json:"name,omitempty"`
-	Background string `json:"background"`
-	Foreground string `json:"foreground"`
-	Accent     string `json:"accent"`
-	Syntax     string `json:"syntax,omitempty"`
+	Name       string            `json:"name,omitempty"`
+	Mode       string            `json:"mode,omitempty"`       // "", "auto", "dark", "light"
+	Dark       string            `json:"dark,omitempty"`       // theme name when auto/dark resolves to dark (default "dodo")
+	Light      string            `json:"light,omitempty"`      // theme name when auto/light resolves to light (default "dodo-paper")
+	Background string            `json:"background,omitempty"` // "#RRGGBB" or "transparent"
+	Foreground string            `json:"foreground,omitempty"` // "#RRGGBB"
+	Accent     string            `json:"accent,omitempty"`     // "#RRGGBB"
+	Success    string            `json:"success,omitempty"`
+	Warning    string            `json:"warning,omitempty"`
+	Danger     string            `json:"danger,omitempty"`
+	Info       string            `json:"info,omitempty"`
+	DiffAddBG  string            `json:"diffAddBg,omitempty"`
+	DiffAddFG  string            `json:"diffAddFg,omitempty"`
+	DiffDelBG  string            `json:"diffDelBg,omitempty"`
+	DiffDelFG  string            `json:"diffDelFg,omitempty"`
+	Surface    string            `json:"surface,omitempty"`
+	Raised     string            `json:"raised,omitempty"`
+	ChromeBG   string            `json:"chromeBg,omitempty"`
+	Muted      string            `json:"muted,omitempty"`
+	Disabled   string            `json:"disabled,omitempty"`
+	Border     string            `json:"border,omitempty"`
+	Selection  string            `json:"selection,omitempty"`
+	ANSI       [16]string        `json:"ansi,omitempty"`
+	Overrides  map[string]string `json:"overrides,omitempty"`
 }
 
 // Config holds the streamlined dodo workbench configuration.
@@ -96,6 +115,9 @@ func Load(path string) (Config, error) {
 	}
 	c.AgentSecrets = secretBundle.Providers
 	c.AgentMCPSecrets = secretBundle.MCPSecrets
+	if _, themeWarns := LoadExternalThemes(c.FilePath); len(themeWarns) > 0 {
+		c.LoadWarnings = append(c.LoadWarnings, themeWarns...)
+	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return c, nil
@@ -118,19 +140,52 @@ func Load(path string) (Config, error) {
 		return c, err
 	}
 	if len(partial.Theme) > 0 {
-		var choice struct{ Name string }
+		var choice struct {
+			Name  string `json:"name"`
+			Mode  string `json:"mode"`
+			Dark  string `json:"dark"`
+			Light string `json:"light"`
+		}
 		if err = json.Unmarshal(partial.Theme, &choice); err != nil {
 			return c, fmt.Errorf("theme: %w", err)
 		}
-		if choice.Name != "" {
-			preset, ok := FindTheme(choice.Name)
+		targetName := strings.TrimSpace(choice.Name)
+		mode := strings.ToLower(strings.TrimSpace(choice.Mode))
+		if targetName == "" && mode == "auto" {
+			targetName = "auto"
+		}
+		if targetName != "" {
+			preset, ok := FindThemeInConfig(c.FilePath, targetName)
 			if !ok {
-				return c, fmt.Errorf("unknown theme %q", choice.Name)
+				return c, fmt.Errorf("unknown theme %q", targetName)
 			}
-			c.Theme = preset.Theme
+			c.Theme = preset.Theme.Clone()
 			if err = json.Unmarshal(partial.Theme, &c.Theme); err != nil {
-				return c, err
+				return c, fmt.Errorf("theme: %w", err)
 			}
+			if c.Theme.Name == "" {
+				c.Theme.Name = preset.Theme.Name
+			}
+		} else if mode == "dark" || mode == "light" {
+			target := strings.TrimSpace(choice.Dark)
+			if target == "" {
+				target = "dodo"
+			}
+			if mode == "light" {
+				target = strings.TrimSpace(choice.Light)
+				if target == "" {
+					target = "dodo-paper"
+				}
+			}
+			if preset, ok := FindThemeInConfig(c.FilePath, target); ok {
+				c.Theme = preset.Theme.Clone()
+				if err = json.Unmarshal(partial.Theme, &c.Theme); err != nil {
+					return c, fmt.Errorf("theme: %w", err)
+				}
+			}
+		}
+		if err = validateTheme(&c.Theme, c.FilePath); err != nil {
+			return c, err
 		}
 	}
 	if len(partial.Agents) > 0 {

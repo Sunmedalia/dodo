@@ -42,6 +42,8 @@ const (
 	configPageMCP
 	configPageSkills
 	configPageTheme
+	configPageThemeAutoDark
+	configPageThemeAutoLight
 	configPageSessions
 )
 
@@ -64,28 +66,31 @@ type configInlineEdit struct {
 }
 
 type configItem struct {
-	label      string
-	detail     string
-	badge      string
-	badgeStyle string // "" | "accent" | "success" | "warning" | "muted"
-	action     func()
+	label       string
+	detail      string
+	badge       string
+	badgeStyle  string // "" | "accent" | "success" | "warning" | "muted"
+	action      func()
+	onHighlight func()
 }
 
 type configPaneView struct {
-	stack            []configPageFrame
-	edit             *configInlineEdit
-	remotePID        string
-	remoteModels     []llm.RemoteModel
-	sessions         []harness.SessionSummary
-	sessionsErr      string
-	sessionsDone     bool
-	harnesses        []config.ExternalHarnessStatus
-	harnessesDone    bool
-	hookProjectScope bool
-	skills           []skills.Skill
-	skillsDone       bool
-	listRect         core.Rect
-	firstRow         int
+	stack              []configPageFrame
+	edit               *configInlineEdit
+	remotePID          string
+	remoteModels       []llm.RemoteModel
+	sessions           []harness.SessionSummary
+	sessionsErr        string
+	sessionsDone       bool
+	harnesses          []config.ExternalHarnessStatus
+	harnessesDone      bool
+	hookProjectScope   bool
+	skills             []skills.Skill
+	skillsDone         bool
+	listRect           core.Rect
+	firstRow           int
+	themePreviewActive bool
+	themePreviewSaved  config.Theme
 }
 
 func newConfigPaneView() *configPaneView {
@@ -258,6 +263,10 @@ func (f configPageFrame) title() string {
 		return "Skills"
 	case configPageTheme:
 		return "Theme"
+	case configPageThemeAutoDark:
+		return "Auto Dark Theme"
+	case configPageThemeAutoLight:
+		return "Auto Light Theme"
 	case configPageSessions:
 		return "Sessions"
 	default:
@@ -472,10 +481,10 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 			},
 			{
 				label:      "Theme",
-				detail:     "Switch color palette live and persist to config.json",
-				badge:      fallback(a.cfg.Theme.Name, "dodo") + " " + navGlyph,
+				detail:     "Live hover preview · auto dark/light, transparent glass, external & 18+ presets",
+				badge:      a.activeThemeBadge() + " " + navGlyph,
 				badgeStyle: "muted",
-				action:     func() { v.push(configPageFrame{kind: configPageTheme}) },
+				action:     func() { a.enterThemeConfigPage(v, configPageTheme, a.activeThemeName()) },
 			},
 			{
 				label:      "Session History",
@@ -1304,22 +1313,146 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		return a.buildSkillsConfigItems(v)
 
 	case configPageTheme:
-		presets := config.ThemePresets()
-		items := make([]configItem, 0, len(presets))
+		presets := config.AllThemePresets(a.cfg.FilePath)
+		activeName := a.activeThemeName()
+		navGlyph := "›"
+		if a.ascii {
+			navGlyph = ">"
+		}
+		items := make([]configItem, 0, len(presets)+3)
 		for _, pr := range presets {
-			name := pr.Theme.Name
-			lbl := pr.Label
-			badge, bStyle := pr.Tone(), "muted"
-			if strings.EqualFold(name, a.cfg.Theme.Name) {
+			preset := pr
+			name := preset.Theme.Name
+			lbl := preset.Label
+			badge, bStyle := preset.Tone(), "muted"
+			if preset.Custom {
+				badge, bStyle = "custom · "+preset.Tone(), "accent"
+			}
+			detail := preset.Description
+			if strings.EqualFold(name, "auto") {
+				detail = fmt.Sprintf("Auto · dark: %s / light: %s", a.cfg.Theme.EffectiveDark(), a.cfg.Theme.EffectiveLight())
+			}
+			if strings.EqualFold(name, activeName) {
 				lbl = "* " + lbl
 				badge, bStyle = "active", "success"
 			}
 			items = append(items, configItem{
 				label:      lbl,
-				detail:     pr.Description,
+				detail:     detail,
 				badge:      badge,
 				badgeStyle: bStyle,
-				action:     func() { a.SetTheme(name, true) },
+				onHighlight: func() {
+					a.previewThemePreset(preset)
+				},
+				action: func() {
+					a.SetTheme(name, true)
+					v.themePreviewSaved = a.cfg.Theme.Clone()
+				},
+			})
+		}
+		transparent := a.cfg.Theme.IsTransparent()
+		items = append(items,
+			configItem{
+				label:      "Transparent Background",
+				detail:     "Keep theme accent & syntax colors while letting outer terminal background show through",
+				badge:      boolBadge(transparent),
+				badgeStyle: boolBadgeStyle(transparent),
+				onHighlight: func() {
+					if v.themePreviewActive {
+						a.restoreThemePreview(v.themePreviewSaved)
+					}
+				},
+				action: func() {
+					next := !a.cfg.Theme.IsTransparent()
+					if err := a.persistThemeBackground(next); err != nil {
+						a.Toast("Save failed: " + err.Error())
+						return
+					}
+					v.themePreviewSaved = a.cfg.Theme.Clone()
+					a.Toast("Transparent background: " + boolBadge(next))
+				},
+			},
+			configItem{
+				label:      "Auto Mode · Dark Theme",
+				detail:     "Theme used when mode is auto and outer terminal is dark",
+				badge:      a.cfg.Theme.EffectiveDark() + " " + navGlyph,
+				badgeStyle: "accent",
+				onHighlight: func() {
+					if v.themePreviewActive {
+						a.restoreThemePreview(v.themePreviewSaved)
+					}
+				},
+				action: func() {
+					a.enterThemeConfigPage(v, configPageThemeAutoDark, a.cfg.Theme.EffectiveDark())
+				},
+			},
+			configItem{
+				label:      "Auto Mode · Light Theme",
+				detail:     "Theme used when mode is auto and outer terminal is light",
+				badge:      a.cfg.Theme.EffectiveLight() + " " + navGlyph,
+				badgeStyle: "accent",
+				onHighlight: func() {
+					if v.themePreviewActive {
+						a.restoreThemePreview(v.themePreviewSaved)
+					}
+				},
+				action: func() {
+					a.enterThemeConfigPage(v, configPageThemeAutoLight, a.cfg.Theme.EffectiveLight())
+				},
+			},
+		)
+		return items
+
+	case configPageThemeAutoDark, configPageThemeAutoLight:
+		isLightSlot := cur.kind == configPageThemeAutoLight
+		currentTarget := a.cfg.Theme.EffectiveDark()
+		if isLightSlot {
+			currentTarget = a.cfg.Theme.EffectiveLight()
+		}
+		presets := config.AllThemePresets(a.cfg.FilePath)
+		items := make([]configItem, 0, len(presets))
+		for _, pr := range presets {
+			preset := pr
+			if strings.EqualFold(preset.Theme.Name, "auto") {
+				continue
+			}
+			name := preset.Theme.Name
+			lbl := preset.Label
+			badge, bStyle := preset.Tone(), "muted"
+			if preset.Custom {
+				badge, bStyle = "custom · "+preset.Tone(), "accent"
+			}
+			if strings.EqualFold(name, currentTarget) {
+				lbl = "* " + lbl
+				badge, bStyle = "active", "success"
+			}
+			items = append(items, configItem{
+				label:      lbl,
+				detail:     preset.Description,
+				badge:      badge,
+				badgeStyle: bStyle,
+				onHighlight: func() {
+					a.previewThemePreset(preset)
+				},
+				action: func() {
+					var err error
+					if isLightSlot {
+						err = a.persistThemeAutoPair("", name)
+					} else {
+						err = a.persistThemeAutoPair(name, "")
+					}
+					if err != nil {
+						a.Toast("Save failed: " + err.Error())
+						return
+					}
+					v.themePreviewSaved = a.cfg.Theme.Clone()
+					if isLightSlot {
+						a.Toast("Auto light theme: " + preset.Label)
+					} else {
+						a.Toast("Auto dark theme: " + preset.Label)
+					}
+					a.popConfigPage(v)
+				},
 			})
 		}
 		return items
@@ -3579,7 +3712,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		a.registerClick(core.Rect{X: hx, Y: inner.Y, W: bw, H: 1}, func() {
 			a.mgr.FocusPane(p.ID)
 			a.SyncFocusWithActivePane()
-			v.pop()
+			a.popConfigPage(v)
 		})
 		hx += bw + 1
 	}
@@ -3775,7 +3908,11 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	} else if cur.filtering {
 		hint = "Filtering · Enter keep · Esc clear"
 	} else if len(v.stack) > 1 {
-		hint = "j/k move · Enter select · / filter · Esc back"
+		if isThemeConfigPage(cur.kind) {
+			hint = "j/k live preview · Enter save · / filter · Esc restore"
+		} else {
+			hint = "j/k move · Enter select · / filter · Esc back"
+		}
 	}
 	a.put(inner.X+1, bottomLimit, max(0, inner.W-2), fitLabel(hint, max(0, inner.W-2)), a.styles.Muted)
 }
@@ -3828,15 +3965,18 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 			cur.filter = ""
 			cur.selected = 0
 			cur.scroll = 0
+			a.syncConfigHighlight(v, p.ID)
 		case "enter":
 			cur.filtering = false
 		case "up", "ctrl+p":
 			if cur.selected > 0 {
 				cur.selected--
+				a.syncConfigHighlight(v, p.ID)
 			}
 		case "down", "ctrl+n":
 			if cur.selected+1 < len(visible) {
 				cur.selected++
+				a.syncConfigHighlight(v, p.ID)
 			}
 		case "backspace":
 			if len(cur.filter) > 0 {
@@ -3844,6 +3984,7 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 				cur.filter = string(r[:len(r)-1])
 				cur.selected = 0
 				cur.scroll = 0
+				a.syncConfigHighlight(v, p.ID)
 			} else {
 				cur.filtering = false
 			}
@@ -3851,11 +3992,13 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 			cur.filter = ""
 			cur.selected = 0
 			cur.scroll = 0
+			a.syncConfigHighlight(v, p.ID)
 		default:
 			if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
 				cur.filter += s
 				cur.selected = 0
 				cur.scroll = 0
+				a.syncConfigHighlight(v, p.ID)
 			}
 		}
 		return
@@ -3868,36 +4011,116 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 			cur.filter = ""
 			cur.selected = 0
 			cur.scroll = 0
+			a.syncConfigHighlight(v, p.ID)
 			return
 		}
-		if v.pop() {
+		if a.popConfigPage(v) {
 			return
 		}
 		if a.mgr.CanClosePane(p.ID) {
 			a.closePane(p.ID)
 		}
 	case "backspace", "h", "left":
-		v.pop()
+		a.popConfigPage(v)
 	case "/":
 		cur.filtering = true
 	case "j", "down", "ctrl+n":
 		if cur.selected+1 < len(visible) {
 			cur.selected++
+			a.syncConfigHighlight(v, p.ID)
 		}
 	case "k", "up", "ctrl+p":
 		if cur.selected > 0 {
 			cur.selected--
+			a.syncConfigHighlight(v, p.ID)
 		}
 	case "g", "home":
 		cur.selected = 0
 		cur.scroll = 0
+		a.syncConfigHighlight(v, p.ID)
 	case "G", "end":
 		if len(visible) > 0 {
 			cur.selected = len(visible) - 1
+			a.syncConfigHighlight(v, p.ID)
 		}
 	case "enter", "space", "l", "right":
 		if cur.selected >= 0 && cur.selected < len(visible) && visible[cur.selected].action != nil {
 			visible[cur.selected].action()
 		}
+	}
+}
+
+func isThemeConfigPage(k configPageKind) bool {
+	return k == configPageTheme || k == configPageThemeAutoDark || k == configPageThemeAutoLight
+}
+
+func (a *App) enterThemeConfigPage(v *configPaneView, kind configPageKind, selectedName string) {
+	if !v.themePreviewActive {
+		v.themePreviewActive = true
+		v.themePreviewSaved = a.cfg.Theme.Clone()
+	}
+	presets := config.AllThemePresets(a.cfg.FilePath)
+	sel := 0
+	idx := 0
+	for _, pr := range presets {
+		if (kind == configPageThemeAutoDark || kind == configPageThemeAutoLight) && strings.EqualFold(pr.Theme.Name, "auto") {
+			continue
+		}
+		if strings.EqualFold(pr.Theme.Name, selectedName) {
+			sel = idx
+			break
+		}
+		idx++
+	}
+	v.push(configPageFrame{kind: kind, selected: sel})
+}
+
+func (a *App) popConfigPage(v *configPaneView) bool {
+	if v == nil {
+		return false
+	}
+	wasTheme := isThemeConfigPage(v.current().kind)
+	if !v.pop() {
+		return false
+	}
+	if wasTheme && v.themePreviewActive {
+		a.restoreThemePreview(v.themePreviewSaved)
+		if !isThemeConfigPage(v.current().kind) {
+			v.themePreviewActive = false
+		}
+	}
+	return true
+}
+
+func (a *App) cancelConfigPaneThemePreview(paneID int) {
+	if v, ok := a.configViews[paneID]; ok && v != nil && v.themePreviewActive {
+		a.restoreThemePreview(v.themePreviewSaved)
+		v.themePreviewActive = false
+	}
+}
+
+func (a *App) syncConfigHighlight(v *configPaneView, paneID int) {
+	if v == nil {
+		return
+	}
+	cur := v.current()
+	if !isThemeConfigPage(cur.kind) {
+		return
+	}
+	visible := filterConfigItems(a.buildConfigItems(v, paneID), cur.filter)
+	if len(visible) == 0 {
+		if v.themePreviewActive {
+			a.restoreThemePreview(v.themePreviewSaved)
+		}
+		return
+	}
+	if cur.selected < 0 {
+		cur.selected = 0
+	}
+	if cur.selected >= len(visible) {
+		cur.selected = len(visible) - 1
+	}
+	if visible[cur.selected].onHighlight != nil {
+		visible[cur.selected].onHighlight()
 	}
 }

@@ -393,17 +393,24 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 		lineIdx := v.codeScroll + row
 		lineY := y + row
 		bg := a.palette.BG
-		if hasSel && lineIdx >= selLo && lineIdx <= selHi {
+		isSel := hasSel && lineIdx >= selLo && lineIdx <= selHi
+		revSel := isSel && a.styles.Selection.HasReverse()
+		if isSel {
 			bg = a.palette.Selection
 		} else if focused && lineIdx == v.codeLine {
 			bg = a.palette.Raised
 		}
-		if bg != a.palette.BG {
+		if revSel {
+			a.fill(core.Rect{X: r.X, Y: lineY, W: r.W - 1, H: 1}, a.styles.Selection)
+		} else if bg != a.palette.BG {
 			a.fill(core.Rect{X: r.X, Y: lineY, W: r.W - 1, H: 1}, tcell.StyleDefault.Background(bg))
 		}
 		numSt := tcell.StyleDefault.Background(bg).Foreground(a.palette.Disabled)
 		if focused && lineIdx == v.codeLine {
 			numSt = tcell.StyleDefault.Background(bg).Foreground(a.palette.Accent).Bold(true)
+		}
+		if revSel {
+			numSt = a.styles.Selection
 		}
 		numFmt := fmt.Sprintf("%*d ", gutterW-1, lineIdx+1)
 		a.put(r.X, lineY, gutterW, numFmt, numSt)
@@ -412,7 +419,11 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 		if lineIdx < len(snap.LineSpans) {
 			spans = snap.LineSpans[lineIdx]
 		}
-		a.drawHighlightedLine(r.X+gutterW, lineY, codeW, snap.Lines[lineIdx], spans, bg)
+		if revSel {
+			a.put(r.X+gutterW, lineY, codeW, strings.ReplaceAll(snap.Lines[lineIdx], "\t", "  "), a.styles.Selection)
+		} else {
+			a.drawHighlightedLine(r.X+gutterW, lineY, codeW, snap.Lines[lineIdx], spans, bg)
+		}
 		clickedLine := lineIdx
 		paneID := p.ID
 		a.registerClick(core.Rect{X: r.X, Y: lineY, W: max(0, r.W-1), H: 1}, func() {

@@ -27,6 +27,8 @@ type AttachConnection struct {
 	WorkspaceMode string
 	ToolEnv       map[string]string
 	Multiplexer   string
+	ColorFGBG     string
+	NoColor       bool
 }
 
 // StateSnapshot holds live workspace metadata reported by App to the daemon server.
@@ -636,6 +638,8 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		WorkspaceMode: NormalizeWorkspaceMode(hello.WorkspaceMode),
 		ToolEnv:       FilterToolEnv(hello.ToolEnv),
 		Multiplexer:   string(clipboard.ParseMultiplexer(hello.Multiplexer)),
+		ColorFGBG:     hello.Env["COLORFGBG"],
+		NoColor:       hello.Env["NO_COLOR"] != "",
 	}
 	select {
 	case s.attachCh <- ac:

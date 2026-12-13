@@ -6,6 +6,7 @@ import (
 
 	"dodo/internal/core"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	vt "github.com/charmbracelet/x/vt"
 	"github.com/gdamore/tcell/v3"
 )
@@ -154,7 +155,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			if ch == "" {
 				ch = " "
 			}
-			st := a.uvCellStyle(cell.Style)
+			st := a.uvCellStyleForVT(cell.Style, tab.Session.VT)
 			a.screen.Put(inner.X+col, y+row, ch, st)
 		}
 	}
@@ -165,8 +166,12 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			vtStyle, blink := tab.Session.VT.CursorStyle()
 			curStyle := vtCursorStyleToTcell(vtStyle, blink)
 			curColor := a.defaultCursorColor()
-			if a.palette.BG.IsRGB() {
-				if vc := uvColorToTcell(tab.Session.VT.CursorColor()); vc.IsRGB() && colorLuminanceDiff(vc, a.palette.BG) >= 40 {
+			refBG := a.palette.BG
+			if !refBG.IsRGB() && a.palette.ReferenceBG.IsRGB() {
+				refBG = a.palette.ReferenceBG
+			}
+			if refBG.IsRGB() && !a.palette.NoColor {
+				if vc := a.uvColorToTcellForVT(tab.Session.VT.CursorColor(), tab.Session.VT); vc.IsRGB() && colorLuminanceDiff(vc, refBG) >= 40 {
 					curColor = vc
 				}
 			}
@@ -211,25 +216,31 @@ func colorLuminanceDiff(a, b tcell.Color) int {
 }
 
 func (a *App) uvCellStyle(us uv.Style) tcell.Style {
+	return a.uvCellStyleForVT(us, nil)
+}
+
+func (a *App) uvCellStyleForVT(us uv.Style, emu *vt.Emulator) tcell.Style {
 	fg := a.palette.FG
 	bg := a.palette.BG
 	explicitFg := false
-	if us.Fg != nil {
-		if c := uvColorToTcell(us.Fg); c.Valid() {
-			fg = c
-			explicitFg = true
+	if !a.palette.NoColor {
+		if us.Fg != nil {
+			if c := a.uvColorToTcellForVT(us.Fg, emu); c.Valid() {
+				fg = c
+				explicitFg = true
+			}
 		}
-	}
-	if us.Bg != nil {
-		if c := uvColorToTcell(us.Bg); c.Valid() {
-			bg = c
+		if us.Bg != nil {
+			if c := a.uvColorToTcellForVT(us.Bg, emu); c.Valid() {
+				bg = c
+			}
 		}
 	}
 
 	faint := us.Attrs&uv.AttrFaint != 0
 	reverse := us.Attrs&uv.AttrReverse != 0
 	conceal := us.Attrs&uv.AttrConceal != 0
-	resolvedRGB := fg.IsRGB() && bg.IsRGB()
+	resolvedRGB := fg.IsRGB() && bg.IsRGB() && !a.palette.NoColor
 
 	if faint && resolvedRGB && !reverse {
 		// Explicitly blend faint/dim foreground toward the cell background so
@@ -280,6 +291,49 @@ func (a *App) uvCellStyle(us uv.Style) tcell.Style {
 		st = st.Underline(true)
 	}
 	return st
+}
+
+func (a *App) resolveANSIIndex(idx int, emu *vt.Emulator) tcell.Color {
+	if idx < 0 || idx > 255 {
+		return tcell.ColorDefault
+	}
+	if a.palette.UseTerminalPalette {
+		// Pass ANSI palette indices directly through to the outer terminal unless
+		// the child explicitly customized a slot via OSC 4.
+		if emu != nil {
+			if ic := emu.IndexedColor(idx); ic != nil {
+				if _, isDefaultIdx := ic.(ansi.IndexedColor); !isDefaultIdx {
+					return uvColorToTcell(ic)
+				}
+			}
+		}
+		return tcell.PaletteColor(idx)
+	}
+	if emu != nil {
+		if ic := emu.IndexedColor(idx); ic != nil {
+			if _, isDefaultIdx := ic.(ansi.IndexedColor); !isDefaultIdx {
+				return uvColorToTcell(ic)
+			}
+		}
+	}
+	if idx < 16 && a.palette.ANSI[idx].Valid() {
+		return a.palette.ANSI[idx]
+	}
+	return uvColorToTcell(ansi.IndexedColor(idx))
+}
+
+func (a *App) uvColorToTcellForVT(c color.Color, emu *vt.Emulator) tcell.Color {
+	if c == nil {
+		return tcell.ColorDefault
+	}
+	switch v := c.(type) {
+	case ansi.BasicColor:
+		return a.resolveANSIIndex(int(v), emu)
+	case ansi.IndexedColor:
+		return a.resolveANSIIndex(int(v), emu)
+	default:
+		return uvColorToTcell(c)
+	}
 }
 
 func uvColorToTcell(c color.Color) tcell.Color {

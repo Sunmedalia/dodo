@@ -46,6 +46,7 @@ func (a *App) closeActivePane() {
 
 func (a *App) closePane(paneID int) {
 	doClose := func() {
+		a.cancelConfigPaneThemePreview(paneID)
 		if err := a.mgr.ClosePane(paneID); err != nil {
 			a.Toast(err.Error())
 			return

@@ -83,6 +83,7 @@ type AppOptions struct {
 	Manager  *core.WorkspaceManager
 	Config   config.Config
 	Screen   tcell.Screen
+	ColorTTY *terminal.ColorTty
 	Daemon   *daemon.Server
 	Headless bool
 	Version  string
@@ -91,18 +92,23 @@ type AppOptions struct {
 
 // App is the clean presentation & input-routing shell for dodo.
 type App struct {
-	mgr       *core.WorkspaceManager
-	cfg       config.Config
-	screen    renderSurface
-	rawScreen tcell.Screen // non-nil only in standalone mode
-	daemon    *daemon.Server
-	headless  bool
-	version   string
+	mgr         *core.WorkspaceManager
+	cfg         config.Config
+	screen      renderSurface
+	rawScreen   tcell.Screen // non-nil only in standalone mode
+	colorSource terminalColorSource
+	daemon      *daemon.Server
+	headless    bool
+	version     string
 
-	palette Palette
-	styles  Styles
-	ascii   bool
-	clip    clipboard.Clipboard
+	palette         Palette
+	styles          Styles
+	terminalColors  terminal.DefaultColors
+	terminalScheme  terminal.ColorScheme
+	noColor         bool
+	themePreviewing bool
+	ascii           bool
+	clip            clipboard.Clipboard
 
 	// Layout & focus state
 	focus         FocusTarget
@@ -170,7 +176,6 @@ func New(opts AppOptions) *App {
 	if cfg.Shell == "" {
 		cfg = config.Default()
 	}
-	pal, st := buildTheme(cfg.Theme)
 	caps := terminal.DetectCurrentIconCapabilities()
 	ascii := config.ResolveActivityIcons(cfg.ActivityIcons, caps) == "ascii"
 
@@ -182,8 +187,6 @@ func New(opts AppOptions) *App {
 		daemon:      opts.Daemon,
 		headless:    opts.Headless,
 		version:     opts.Version,
-		palette:     pal,
-		styles:      st,
 		ascii:       ascii,
 		clip:        clipboard.Clipboard{},
 		focus:       FocusAgentInput,
@@ -197,6 +200,23 @@ func New(opts AppOptions) *App {
 		postCh:      make(chan func(), 64),
 		quitCh:      make(chan struct{}),
 	}
+	if opts.ColorTTY != nil {
+		a.colorSource = opts.ColorTTY
+	} else if opts.Screen != nil {
+		if tty, ok := opts.Screen.Tty(); ok {
+			if cs, ok := tty.(terminalColorSource); ok {
+				a.colorSource = cs
+			}
+		}
+	}
+	if a.colorSource != nil {
+		a.colorSource.SetOnChange(func() {
+			a.Post(func() { a.refreshTerminalTheme() })
+		})
+	}
+	a.terminalColors, a.terminalScheme, a.noColor = a.readTerminalEnvironment()
+	a.palette, a.styles = buildThemeWithOptions(cfg.Theme, a.themeBuildOpts())
+	a.syncTerminalThemeColors()
 	if len(cfg.LoadWarnings) > 0 {
 		a.toast = "Config warning: " + cfg.LoadWarnings[0]
 		a.toastUntil = time.Now().Add(6 * time.Second)
@@ -253,13 +273,21 @@ func (a *App) notifyConfigChanged(path string) {
 
 // SetTheme applies a theme preset live and optionally persists it to config.json.
 func (a *App) SetTheme(name string, persist bool) {
-	preset, ok := config.FindTheme(name)
+	preset, ok := config.FindThemeInConfig(a.cfg.FilePath, name)
 	if !ok {
 		return
 	}
-	a.cfg.Theme = preset.Theme
-	a.palette, a.styles = buildTheme(a.cfg.Theme)
-	a.mgr.UpdateConfig(a.cfg)
+	a.themePreviewing = false
+	a.cfg.Theme = a.mergedThemeCandidate(preset)
+	if a.cfg.Theme.IsAuto() || strings.EqualFold(name, "terminal-default") {
+		a.requestTerminalColorProbe()
+		a.terminalColors, a.terminalScheme, a.noColor = a.readTerminalEnvironment()
+	}
+	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
+	if a.mgr != nil {
+		a.mgr.UpdateConfig(a.cfg)
+	}
+	a.syncTerminalThemeColors()
 	if persist && a.cfg.FilePath != "" {
 		if err := config.SaveTheme(a.cfg.FilePath, name); err != nil {
 			a.Toast("Theme save failed: " + err.Error())
@@ -267,7 +295,11 @@ func (a *App) SetTheme(name string, persist bool) {
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
-	a.Toast("Theme: " + preset.Label)
+	label := preset.Label
+	if a.cfg.Theme.IsAuto() && a.palette.ResolvedName != "" {
+		label = fmt.Sprintf("%s (%s)", preset.Label, a.palette.ResolvedName)
+	}
+	a.Toast("Theme: " + label)
 }
 
 // reloadConfig reloads config.json + secrets sidecar from disk and applies them live.
@@ -284,11 +316,17 @@ func (a *App) reloadConfig(announce bool) {
 		return
 	}
 	a.cfg = fresh
-	a.palette, a.styles = buildTheme(fresh.Theme)
+	a.themePreviewing = false
+	if fresh.Theme.IsAuto() || strings.EqualFold(fresh.Theme.Name, "terminal-default") {
+		a.requestTerminalColorProbe()
+	}
+	a.terminalColors, a.terminalScheme, a.noColor = a.readTerminalEnvironment()
+	a.palette, a.styles = buildThemeWithOptions(fresh.Theme, a.themeBuildOpts())
 	caps := terminal.DetectCurrentIconCapabilities()
 	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
 	a.setMouseCapture(fresh.MouseCapture)
 	a.mgr.UpdateConfig(fresh)
+	a.syncTerminalThemeColors()
 	if len(fresh.LoadWarnings) > 0 {
 		a.Toast("Config reloaded (warning: " + fresh.LoadWarnings[0] + ")")
 	} else if announce {
@@ -826,6 +864,13 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			conn.Screen.EnableMouse()
 		}
 		conn.Screen.EnablePaste()
+		if conn.ColorTTY != nil {
+			conn.ColorTTY.SetOnChange(func() {
+				a.Post(func() { a.refreshTerminalTheme() })
+			})
+			conn.ColorTTY.RequestColors()
+			conn.ColorTTY.EnableColorSchemeNotifications()
+		}
 
 		a.nextClientID++
 		c := &attachedClient{
@@ -833,10 +878,13 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			screen:    conn.Screen,
 			remoteTTY: conn.RemoteTTY,
 			colorTTY:  conn.ColorTTY,
+			colorFGBG: conn.ColorFGBG,
+			noColor:   conn.NoColor,
 			stopPoll:  make(chan struct{}),
 			pollDone:  make(chan struct{}),
 		}
 		a.mirror.add(c)
+		a.refreshTerminalTheme()
 		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
 		syncSurface()
 		if n := a.mirror.count(); n > 1 {
@@ -1043,7 +1091,7 @@ func pollScreenEvents(scr tcell.Screen, out chan<- tcell.Event, stop <-chan stru
 }
 
 func (a *App) defaultCursorColor() tcell.Color {
-	if !a.palette.FG.IsRGB() || !a.palette.BG.IsRGB() {
+	if a.palette.NoColor || !a.palette.FG.IsRGB() {
 		return tcell.ColorReset
 	}
 	return a.palette.FG
@@ -1054,6 +1102,7 @@ func (a *App) Draw() {
 	if a.screen == nil {
 		return
 	}
+	a.refreshTerminalTheme()
 	if a.mirror != nil {
 		a.mirror.setTheme(a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), a.ascii)
 	}
