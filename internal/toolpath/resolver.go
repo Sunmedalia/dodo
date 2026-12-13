@@ -584,6 +584,23 @@ func (r *Resolver) LookPath(command string) (string, error) {
 	return res.Path, nil
 }
 
+// ChildEnvPATH synthesizes an enriched PATH string incorporating configured
+// ExtraPaths and active process / attached client PATH directories. It returns
+// "" when neither ExtraPaths nor clientEnv PATH overrides are configured.
+func (r *Resolver) ChildEnvPATH() string {
+	if r == nil {
+		return ""
+	}
+	cfg, clientEnv := r.snapshot()
+	if len(cfg.ExtraPaths) == 0 && strings.TrimSpace(clientEnv["PATH"]) == "" {
+		return ""
+	}
+	home := r.resolveHome(cfg, clientEnv)
+	extraDirs := mergeUniqueDirs(home, cfg.ExtraPaths)
+	envDirs := activeEnvPATHDirs(clientEnv)
+	return buildChildPATH("", nil, extraDirs, envDirs, "", nil)
+}
+
 // ExpandHome expands leading "~" or "~/" against home.
 func ExpandHome(p, home string) string {
 	p = strings.TrimSpace(p)

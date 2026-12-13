@@ -48,15 +48,16 @@ type attachedClient struct {
 	remoteTTY     *daemon.RemoteTty
 	colorTTY      *terminal.ColorTty
 	multiplexer   clipboard.Multiplexer
-	termName      string
+	term          string
+	colorFGBG     string
 	isSSH         bool
+	focused       bool
 	width         int
 	height        int
 	lastMouseBtns tcell.ButtonMask
 	prefix        string
 	termLocked    bool
 	lockedPending []*tcell.EventKey
-	focused       bool
 	paste         pasteState
 	stopPoll      chan struct{}
 	pollDone      chan struct{}
@@ -423,6 +424,9 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 	}
 	if c.stopPoll != nil {
 		close(c.stopPoll)
+	}
+	if c.colorTTY != nil {
+		c.colorTTY.SetOnChange(nil)
 	}
 	if c.remoteTTY != nil {
 		c.remoteTTY.SetDetachNotice(reason, message, 0)

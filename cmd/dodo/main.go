@@ -228,19 +228,15 @@ func runStandalone(cfg config.Config, target string) error {
 				app.Notify()
 			}
 		},
-		OnClipboard: func(text string) {
-			if app != nil {
-				app.Post(func() { app.HandleTerminalClipboard(text) })
-			}
-		},
 	})
 	defer mgr.Close()
 
 	app = tui.New(tui.AppOptions{
-		Manager: mgr,
-		Config:  cfg,
-		Screen:  screen,
-		Version: version,
+		Manager:  mgr,
+		Config:   cfg,
+		Screen:   screen,
+		ColorTTY: colorTTY,
+		Version:  version,
 	})
 	return app.Run(context.Background())
 }
@@ -349,11 +345,6 @@ func runDaemonServer(cfgPath string, headless bool, id, sockPath, metaPath strin
 		OnChange: func() {
 			if app != nil {
 				app.Notify()
-			}
-		},
-		OnClipboard: func(text string) {
-			if app != nil {
-				app.Post(func() { app.HandleTerminalClipboard(text) })
 			}
 		},
 	})

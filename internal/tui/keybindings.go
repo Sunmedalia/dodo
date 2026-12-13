@@ -29,9 +29,10 @@ type keyTrieNode struct {
 }
 
 type keyRouter struct {
-	root       *keyTrieNode
-	lockedRoot *keyTrieNode
-	warnings   []string
+	root        *keyTrieNode
+	lockedRoot  *keyTrieNode
+	warnings    []string
+	invalidKeys []string
 }
 
 type defaultKeySpec struct {
@@ -79,6 +80,87 @@ var knownKeyActions = map[string]bool{
 	"pane.resize_right":         true,
 	"pane.resize_up":            true,
 	"pane.resize_down":          true,
+	"pane.hide":                 true,
+	"app.prefix":                true,
+	"app.settings":              true,
+	"app.hooks":                 true,
+	"app.reload_config":         true,
+	"app.switch_theme":          true,
+	"agent.toggle_thinking":     true,
+	"git.branches":              true,
+	"git.pr":                    true,
+}
+
+// canonicalKeyAction normalizes both PR #18 camelCase command IDs ("pane.terminal",
+// "app.quickOpen") and Ghostty/workbench snake_case action IDs ("pane.toggle_terminal",
+// "workbench.quick_open") to one canonical action name.
+func canonicalKeyAction(raw string) string {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	switch low {
+	case "app.quit":
+		return "workbench.quit"
+	case "app.commands":
+		return "workbench.command_palette"
+	case "app.quickopen":
+		return "workbench.quick_open"
+	case "app.reloadconfig":
+		return "app.reload_config"
+	case "app.switchtheme":
+		return "app.switch_theme"
+	case "view.togglesidebar":
+		return "workbench.toggle_sidebar"
+	case "view.togglezoom":
+		return "pane.zoom"
+	case "pane.agent":
+		return "pane.focus_agent"
+	case "pane.terminal":
+		return "pane.toggle_terminal"
+	case "pane.diff":
+		return "pane.toggle_diff"
+	case "pane.files":
+		return "pane.toggle_files"
+	case "pane.inbox":
+		return "workbench.open_inbox"
+	case "pane.splitright":
+		return "pane.split_right"
+	case "pane.splitdown":
+		return "pane.split_down"
+	case "pane.focusleft":
+		return "pane.nav_left"
+	case "pane.focusright":
+		return "pane.nav_right"
+	case "pane.focusup":
+		return "pane.nav_up"
+	case "pane.focusdown":
+		return "pane.nav_down"
+	case "pane.resizeleft":
+		return "pane.resize_left"
+	case "pane.resizeright":
+		return "pane.resize_right"
+	case "pane.resizeup":
+		return "pane.resize_up"
+	case "pane.resizedown":
+		return "pane.resize_down"
+	case "tab.new":
+		return "workbench.new_tab"
+	case "tab.prev":
+		return "workbench.prev_tab"
+	case "tab.next":
+		return "workbench.next_tab"
+	case "tab.close":
+		return "workbench.close_tab"
+	case "workspace.new":
+		return "workbench.new_workspace"
+	case "workspace.1", "workspace.2", "workspace.3", "workspace.4", "workspace.5",
+		"workspace.6", "workspace.7", "workspace.8", "workspace.9":
+		return "workbench.workspace_" + low[len(low)-1:]
+	case "agent.jumppermission":
+		return "workbench.jump_permission"
+	case "agent.togglethinking":
+		return "agent.toggle_thinking"
+	default:
+		return low
+	}
 }
 
 func defaultKeySpecs() []defaultKeySpec {
@@ -226,7 +308,8 @@ func canonicalizeKeyStep(raw string) (string, error) {
 		}
 		key = canonicalizeKeyName(low)
 	}
-	if key == "" {
+	switch key {
+	case "", "ctrl", "control", "alt", "opt", "option", "meta", "shift":
 		return "", fmt.Errorf("missing key name")
 	}
 	var b strings.Builder
@@ -361,10 +444,13 @@ func newKeyRouter(overrides map[string]string) *keyRouter {
 	sort.Strings(keys)
 
 	for _, rawKey := range keys {
-		rawAction := strings.ToLower(strings.TrimSpace(overrides[rawKey]))
+		rawAction := canonicalKeyAction(overrides[rawKey])
 		steps, err := parseKeyChord(rawKey)
 		if err != nil {
 			r.warnings = append(r.warnings, err.Error())
+			if trimmed := strings.TrimSpace(rawKey); trimmed != "" {
+				r.invalidKeys = append(r.invalidKeys, trimmed)
+			}
 			continue
 		}
 		if rawAction == "" || rawAction == "unbind" || rawAction == "none" {
@@ -388,6 +474,7 @@ func newKeyRouter(overrides map[string]string) *keyRouter {
 			r.lockedRoot.remove(steps)
 		}
 	}
+	sort.Strings(r.invalidKeys)
 	return r
 }
 
@@ -483,7 +570,36 @@ func (a *App) sendLiteralPrefixToTerminal() bool {
 }
 
 func (a *App) executeKeyAction(action string) bool {
-	switch action {
+	switch canonicalKeyAction(action) {
+	case "app.prefix":
+		a.setClientPrefix("ctrl+space")
+		return true
+	case "app.settings":
+		a.openConfigPane()
+		return true
+	case "app.hooks":
+		a.openHooksConfigPane()
+		return true
+	case "app.reload_config":
+		a.reloadConfig(true)
+		return true
+	case "app.switch_theme":
+		a.openThemePickerModal()
+		return true
+	case "pane.hide":
+		a.hideActivePane()
+		return true
+	case "agent.toggle_thinking":
+		if ag := a.activeAgent(); ag != nil {
+			ag.ToggleLatestThinking()
+		}
+		return true
+	case "git.branches":
+		a.openBranchModal()
+		return true
+	case "git.pr":
+		a.openPRView()
+		return true
 	case "workbench.quit":
 		if a.daemon != nil {
 			a.detachReq = true

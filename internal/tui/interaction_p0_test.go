@@ -155,7 +155,7 @@ func TestBracketedPasteTerminalAndOverflowSafety(t *testing.T) {
 
 	sendPasteSequence(app, "echo one\necho two")
 	got := waitForBufContains(t, buf, "\x1b[201~")
-	want := "\x1b[200~echo one\necho two\x1b[201~"
+	want := "\x1b[200~echo one\recho two\x1b[201~"
 	if got != want {
 		t.Fatalf("expected bracketed paste payload %q, got %q", want, got)
 	}
@@ -366,6 +366,8 @@ func TestPTYMouseForwardingAltScrollAndUniversalDragSelection(t *testing.T) {
 
 func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 	// 1. Direct OSC 52 via tcell.Screen.SetClipboard (MockTerm backend records it).
+	t.Setenv("TMUX", "")
+	t.Setenv("STY", "")
 	app, _, mt, _ := newTestApp(t, 120, 36)
 	app.localMux = clipboard.MultiplexerNone
 	app.localTerm = "xterm-256color"
@@ -395,12 +397,12 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 		screen:      scr2,
 		colorTTY:    terminal.NewColorTty(&writerMockTty{Tty: mt2, w: &muxOut}),
 		multiplexer: clipboard.MultiplexerTmux,
-		termName:    "tmux-256color",
+		term:        "tmux-256color",
 		focused:     true,
 	})
 	app.activeClientID = 1
 
-	// Child PTY emits OSC 52 -> OnClipboard callback -> HandleTerminalClipboard -> tmux DCS passthrough!
+	// Child PTY emits OSC 52 -> OnClipboard callback -> HandleTerminalClipboard -> tmux dual-emit!
 	_, tab, _ := attachPipeTerminal(t, app, func(text string) {
 		app.HandleTerminalClipboard(text)
 	})
@@ -409,10 +411,12 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 	tab.Session.Feed([]byte("\x1b]52;c;" + encoded + "\x07"))
 	tab.VTMu.Unlock()
 
-	wantStd := clipboard.EncodeOSC52("from-child-pty")
 	wantDCS := clipboard.EncodeOSC52Passthrough("from-child-pty", clipboard.MultiplexerTmux)
-	if !strings.Contains(muxOut.String(), wantStd) || !strings.Contains(muxOut.String(), wantDCS) {
-		t.Fatalf("expected tmux dual-emit (std %q + DCS %q), got %q", wantStd, wantDCS, muxOut.String())
+	if got := string(mt2.Backend().GetClipboard()); got != "from-child-pty" {
+		t.Fatalf("expected confirmed tmux SetClipboard %q, got %q", "from-child-pty", got)
+	}
+	if !strings.Contains(muxOut.String(), wantDCS) {
+		t.Fatalf("expected tmux DCS passthrough %q, got %q", wantDCS, muxOut.String())
 	}
 	if got := app.clip.Internal(); got != "from-child-pty" {
 		t.Fatalf("expected internal clipboard updated by OnClipboard, got %q", got)
@@ -427,7 +431,7 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 		screen:      &noClipboardScreen{Screen: scr2},
 		colorTTY:    terminal.NewColorTty(&writerMockTty{Tty: mt2, w: &fallbackOut}),
 		multiplexer: clipboard.MultiplexerNone,
-		termName:    "xterm-256color",
+		term:        "xterm-256color",
 		isSSH:       true,
 		focused:     true,
 	})
@@ -442,6 +446,17 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 	if !strings.Contains(fallbackOut.String(), wantFallback) {
 		t.Fatalf("expected direct OSC 52 sequence %q on TTY, got %q", wantFallback, fallbackOut.String())
 	}
+
+	// 2c. Non-broadcast writeOSC52 for a detached client ID must NOT leak/broadcast to other clients.
+	fallbackOut.Reset()
+	app.activeClientID = 999
+	if app.writeOSC52("should-not-broadcast", false) {
+		t.Fatal("expected writeOSC52 for detached activeClientID to return false")
+	}
+	if fallbackOut.String() != "" {
+		t.Fatalf("expected no OSC 52 broadcast to unrelated client, got %q", fallbackOut.String())
+	}
+	app.activeClientID = 0
 
 	// 3. Honest failure feedback when neither OS clipboard nor OSC 52 is available.
 	t.Setenv("SSH_CONNECTION", "1.2.3.4 1234 5.6.7.8 22")

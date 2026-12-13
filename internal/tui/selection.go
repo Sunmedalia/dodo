@@ -50,6 +50,9 @@ func (a *App) paneContentRect(p *core.Pane) core.Rect {
 		return core.Rect{}
 	}
 	if p.Kind == core.PaneTerminal {
+		if p.BodyRect.W > 0 && p.BodyRect.H > 0 {
+			return p.BodyRect
+		}
 		if tv := a.termViews[p.ID]; tv != nil && tv.contentRect.W > 0 && tv.contentRect.H > 0 {
 			return tv.contentRect
 		}

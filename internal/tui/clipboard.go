@@ -3,111 +3,184 @@ package tui
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"dodo/internal/clipboard"
 	"github.com/gdamore/tcell/v3"
 )
 
-// writeOSC52 writes text to the host terminal clipboard via OSC 52.
-//   - Inside tmux: emits BOTH standard OSC 52 (for `set-clipboard on`) and tmux
-//     DCS passthrough (for `allow-passthrough on`).
-//   - Inside GNU screen: emits chunked DCS passthrough.
-//   - Outside multiplexers: uses tcell's SetClipboard when DA1 advertised 52,
-//     or writes standard OSC 52 directly to the underlying TTY when TERM
-//     supports OSC 52 (avoiding tcell's silent no-op on non-DA1-52 terminals).
-func (a *App) writeOSC52(text string, broadcast bool) bool {
-	if !clipboard.CanOSC52(text) {
+type osc52Support uint8
+
+const (
+	osc52Unsupported osc52Support = iota
+	osc52BestEffort               // live non-legacy TTY whose DA1 omitted capability 52
+	osc52Confirmed                // screen.HasClipboard() == true (e.g. DA1 52)
+)
+
+func osc52CapabilityForScreen(scr tcell.Screen, tty io.Writer, term string) osc52Support {
+	if scr == nil {
+		return osc52Unsupported
+	}
+	if scr.HasClipboard() {
+		return osc52Confirmed
+	}
+	hasTTY := tty != nil
+	if !hasTTY {
+		_, hasTTY = scr.Tty()
+	}
+	if hasTTY && clipboard.SupportsOSC52(term) {
+		return osc52BestEffort
+	}
+	return osc52Unsupported
+}
+
+func emitOSC52ToTarget(scr tcell.Screen, tty io.Writer, text string, support osc52Support, mux clipboard.Multiplexer) bool {
+	if scr == nil || !clipboard.CanOSC52(text) || support == osc52Unsupported {
 		return false
 	}
-
-	writeToScreen := func(scr tcell.Screen, tty io.Writer, termName string, mux clipboard.Multiplexer) bool {
-		if scr == nil {
-			return false
+	resolveTTY := func() io.Writer {
+		if tty != nil {
+			return tty
 		}
-		resolveTTY := func() io.Writer {
-			if tty != nil {
-				return tty
-			}
-			if rawTTY, ok := scr.Tty(); ok {
-				return rawTTY
-			}
-			return nil
+		if rawTTY, ok := scr.Tty(); ok {
+			return rawTTY
 		}
-
-		switch mux {
-		case clipboard.MultiplexerTmux:
-			std := clipboard.EncodeOSC52(text)
-			dcs := clipboard.EncodeOSC52Passthrough(text, clipboard.MultiplexerTmux)
-			if w := resolveTTY(); w != nil {
-				// Emit standard OSC 52 (tmux set-clipboard) + DCS passthrough (allow-passthrough).
-				_, err := io.WriteString(w, std+dcs)
-				return err == nil
+		return nil
+	}
+	switch mux {
+	case clipboard.MultiplexerTmux:
+		// Emit both standard OSC 52 (for tmux `set-clipboard on`) and tmux DCS
+		// passthrough (for `set-clipboard external` + `allow-passthrough on`).
+		dcs := clipboard.EncodeOSC52Passthrough(text, mux)
+		if support == osc52Confirmed {
+			scr.SetClipboard([]byte(text))
+			if w := resolveTTY(); w != nil && dcs != "" {
+				_, _ = io.WriteString(w, dcs)
 			}
-			if scr.HasClipboard() {
-				scr.SetClipboard([]byte(text))
-				return true
-			}
-			return false
-
-		case clipboard.MultiplexerScreen:
-			dcs := clipboard.EncodeOSC52Passthrough(text, clipboard.MultiplexerScreen)
-			if dcs == "" {
-				return false
-			}
-			if w := resolveTTY(); w != nil {
-				_, err := io.WriteString(w, dcs)
-				return err == nil
-			}
-			if scr.HasClipboard() {
-				scr.SetClipboard([]byte(text))
-				return true
-			}
-			return false
-
-		default:
-			if !clipboard.SupportsOSC52(termName) {
-				return false
-			}
-			if scr.HasClipboard() {
-				scr.SetClipboard([]byte(text))
-				return true
-			}
-			if w := resolveTTY(); w != nil {
-				_, err := io.WriteString(w, clipboard.EncodeOSC52(text))
-				return err == nil
-			}
-			return false
+			return true
 		}
+		if w := resolveTTY(); w != nil {
+			_, err := io.WriteString(w, clipboard.EncodeOSC52(text)+dcs)
+			return err == nil
+		}
+		return false
+
+	case clipboard.MultiplexerScreen:
+		// GNU screen drops raw OSC 52, so prefer chunked DCS passthrough even
+		// when tcell reports HasClipboard()==true.
+		if w := resolveTTY(); w != nil {
+			if seq := clipboard.EncodeOSC52Passthrough(text, mux); seq != "" {
+				if _, err := io.WriteString(w, seq); err == nil {
+					return true
+				}
+			}
+		}
+		if support == osc52Confirmed {
+			scr.SetClipboard([]byte(text))
+			return true
+		}
+		return false
+
+	default:
+		if support == osc52Confirmed {
+			scr.SetClipboard([]byte(text))
+			return true
+		}
+		if w := resolveTTY(); w != nil {
+			_, err := io.WriteString(w, clipboard.EncodeOSC52(text))
+			return err == nil
+		}
+		return false
+	}
+}
+
+func (a *App) resolveLocalTerm() string {
+	if a.localTerm != "" {
+		return a.localTerm
+	}
+	return os.Getenv("TERM")
+}
+
+func (a *App) resolveLocalMux() clipboard.Multiplexer {
+	if a.localMux != clipboard.MultiplexerNone {
+		return a.localMux
+	}
+	return clipboard.DetectMultiplexer(os.Getenv)
+}
+
+func (a *App) writeOSC52Support(text string, broadcast bool) osc52Support {
+	if !clipboard.CanOSC52(text) {
+		return osc52Unsupported
+	}
+
+	writeClient := func(c *attachedClient) osc52Support {
+		if c == nil || c.screen == nil {
+			return osc52Unsupported
+		}
+		var w io.Writer
+		if c.colorTTY != nil {
+			w = c.colorTTY
+		}
+		term := c.term
+		if term == "" {
+			term = os.Getenv("TERM")
+		}
+		sup := osc52CapabilityForScreen(c.screen, w, term)
+		if sup == osc52Unsupported {
+			return osc52Unsupported
+		}
+		if c.multiplexer == clipboard.MultiplexerNone && !clipboard.SupportsOSC52(term) {
+			return osc52Unsupported
+		}
+		if emitOSC52ToTarget(c.screen, w, text, sup, c.multiplexer) {
+			return sup
+		}
+		return osc52Unsupported
 	}
 
 	if a.mirror != nil {
-		sent := false
 		if !broadcast && a.activeClientID != 0 {
-			if c := a.mirror.find(a.activeClientID); c != nil {
-				var w io.Writer
-				if c.colorTTY != nil {
-					w = c.colorTTY
-				}
-				return writeToScreen(c.screen, w, c.termName, c.multiplexer)
+			c := a.mirror.find(a.activeClientID)
+			if c == nil {
+				// Originating client detached before fallback ran; do not broadcast to unrelated clients.
+				return osc52Unsupported
 			}
+			return writeClient(c)
 		}
+		best := osc52Unsupported
 		for _, c := range a.mirror.clients {
-			var w io.Writer
-			if c.colorTTY != nil {
-				w = c.colorTTY
-			}
-			if writeToScreen(c.screen, w, c.termName, c.multiplexer) {
-				sent = true
+			if sup := writeClient(c); sup > best {
+				best = sup
 			}
 		}
-		return sent
+		return best
 	}
 
 	if a.rawScreen != nil {
-		return writeToScreen(a.rawScreen, nil, a.localTerm, a.localMux)
+		var w io.Writer
+		if cw, ok := a.colorSource.(io.Writer); ok {
+			w = cw
+		}
+		term := a.resolveLocalTerm()
+		mux := a.resolveLocalMux()
+		if mux == clipboard.MultiplexerNone && !clipboard.SupportsOSC52(term) {
+			return osc52Unsupported
+		}
+		sup := osc52CapabilityForScreen(a.rawScreen, w, term)
+		if sup == osc52Unsupported {
+			return osc52Unsupported
+		}
+		if emitOSC52ToTarget(a.rawScreen, w, text, sup, mux) {
+			return sup
+		}
 	}
-	return false
+	return osc52Unsupported
+}
+
+// writeOSC52 writes text to the host terminal clipboard via OSC 52.
+func (a *App) writeOSC52(text string, broadcast bool) bool {
+	return a.writeOSC52Support(text, broadcast) != osc52Unsupported
 }
 
 func (a *App) activeClientIsSSH() bool {
@@ -143,6 +216,7 @@ func (a *App) activeClientPrefersOSC52() bool {
 			if c := a.mirror.find(a.activeClientID); c != nil {
 				return c.isSSH || c.multiplexer != clipboard.MultiplexerNone
 			}
+			return false
 		}
 		for _, c := range a.mirror.clients {
 			if c.isSSH || c.multiplexer != clipboard.MultiplexerNone {
@@ -151,7 +225,7 @@ func (a *App) activeClientPrefersOSC52() bool {
 		}
 		return false
 	}
-	return clipboard.PreferOSC52() || a.localMux != clipboard.MultiplexerNone
+	return clipboard.PreferOSC52() || a.resolveLocalMux() != clipboard.MultiplexerNone
 }
 
 func formatCopySize(text string) string {
@@ -162,21 +236,40 @@ func formatCopySize(text string) string {
 	return fmt.Sprintf("%d chars", len([]rune(text)))
 }
 
-func (a *App) toastCopyResult(label, sizeDesc string, osOK, oscOK bool) {
+func (a *App) toastCopyResult(label, sizeDesc string, osOK bool, oscSent osc52Support) {
+	if label == "" {
+		return
+	}
 	switch {
 	case osOK:
 		a.Toast(fmt.Sprintf("Copied %s (%s)", label, sizeDesc))
-	case oscOK:
-		a.Toast(fmt.Sprintf("Copied %s via OSC 52 (%s)", label, sizeDesc))
+	case oscSent == osc52Confirmed:
+		a.Toast(fmt.Sprintf("Copied %s (%s · terminal clipboard)", label, sizeDesc))
+	case oscSent == osc52BestEffort:
+		a.Toast(fmt.Sprintf("Copied %s (%s · terminal clipboard unconfirmed)", label, sizeDesc))
 	default:
-		a.Toast(fmt.Sprintf("Copy to system clipboard failed — saved %s internally", label))
+		a.Toast(fmt.Sprintf("Copy to system clipboard failed — saved %s internally (%s)", label, sizeDesc))
 	}
+}
+
+func (a *App) osClipboardWriter() func(string) bool {
+	if a.clipWriteFn != nil {
+		return a.clipWriteFn
+	}
+	return a.clip.Write
 }
 
 // copyToClipboard saves text to the internal clipboard, attempts native OS
 // clipboard (asynchronously when the UI loop is running so helper timeouts never
 // stall input/rendering) + OSC 52, and always reports an honest Toast.
 func (a *App) copyToClipboard(text, label string) {
+	a.writeClipboard(text, label)
+}
+
+// writeClipboard records text in the in-process clipboard, emits terminal OSC 52
+// (including tmux/GNU screen DCS passthrough when applicable), writes to the host
+// platform clipboard when running locally, and optionally shows a toast notice.
+func (a *App) writeClipboard(text, label string) {
 	if text == "" {
 		return
 	}
@@ -187,26 +280,32 @@ func (a *App) copyToClipboard(text, label string) {
 	preferOSC := a.activeClientPrefersOSC52()
 
 	if isSSH {
-		oscOK := a.writeOSC52(text, false)
-		a.toastCopyResult(label, sizeDesc, false, oscOK)
+		oscSent := a.writeOSC52Support(text, false)
+		a.toastCopyResult(label, sizeDesc, false, oscSent)
 		return
 	}
 
-	oscSent := false
+	oscSent := osc52Unsupported
 	if preferOSC {
-		oscSent = a.writeOSC52(text, false)
+		oscSent = a.writeOSC52Support(text, false)
 	}
 
+	writeFn := a.osClipboardWriter()
 	if a.loopRunning.Load() {
+		a.clipSeq++
+		seq := a.clipSeq
 		clientID := a.activeClientID
 		go func() {
-			osOK := a.clip.Write(text)
+			osOK := writeFn(text)
 			a.Post(func() {
+				if seq != a.clipSeq {
+					return
+				}
 				oscOK := oscSent
-				if !osOK && !oscOK {
+				if !osOK && oscOK == osc52Unsupported {
 					prevID := a.activeClientID
 					a.activeClientID = clientID
-					oscOK = a.writeOSC52(text, false)
+					oscOK = a.writeOSC52Support(text, false)
 					a.activeClientID = prevID
 				}
 				a.toastCopyResult(label, sizeDesc, osOK, oscOK)
@@ -215,12 +314,11 @@ func (a *App) copyToClipboard(text, label string) {
 		return
 	}
 
-	osOK := a.clip.Write(text)
-	oscOK := oscSent
-	if !osOK && !oscOK {
-		oscOK = a.writeOSC52(text, false)
+	osOK := writeFn(text)
+	if !osOK && oscSent == osc52Unsupported {
+		oscSent = a.writeOSC52Support(text, false)
 	}
-	a.toastCopyResult(label, sizeDesc, osOK, oscOK)
+	a.toastCopyResult(label, sizeDesc, osOK, oscSent)
 }
 
 // HandleTerminalClipboard syncs OSC 52 writes emitted by child PTY applications
@@ -231,12 +329,14 @@ func (a *App) HandleTerminalClipboard(text string) {
 		return
 	}
 	a.clip.SetInternal(text)
-	_ = a.writeOSC52(text, true)
+	_ = a.writeOSC52Support(text, true)
 	if !a.allClientsSSH() {
+		writeFn := a.osClipboardWriter()
 		if a.loopRunning.Load() {
-			go func() { _ = a.clip.Write(text) }()
+			a.clipSeq++
+			go func() { _ = writeFn(text) }()
 		} else {
-			_ = a.clip.Write(text)
+			_ = writeFn(text)
 		}
 	}
 }

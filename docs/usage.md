@@ -121,7 +121,7 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 
 ### Terminal
 
-终端是真实 PTY，除全局快捷键外的所有按键都直接发给 shell。`Shift+PgUp` / `Shift+PgDn` 浏览回滚缓冲区，任意其他按键回到底部。
+终端是真实 PTY，除全局快捷键外的所有按键都直接发给 shell。`Shift+PgUp` / `Shift+PgDn` 浏览回滚缓冲区，任意其他按键回到底部。完整支持子应用的鼠标报告（SGR/Normal/Motion/Wheel，以及 AltScreen 下的 `AltScroll` 滚轮映射）、括号粘贴（`?2004`）、焦点事件通知（`?1004`）、热调整回滚行数（`terminalScrollback`）以及子进程 OSC 52 剪贴板同步（本地 / SSH / tmux / GNU screen 透传）。
 
 shell 以 0 退出时自动关闭该终端会话；非 0 退出时面板保留，按 `r` 重启，按 `Enter` / `Esc` / `q` / `Ctrl+D` 关闭。命令面板 **New Terminal Session** 可在同一个终端面板中再开一个 shell。
 
@@ -321,12 +321,15 @@ dodo --acp-serve                                # 以 ACP v1 stdio 服务端暴�
 
 | 字段 | 说明 |
 |---|---|
-| `theme.name` | 主题，也可以用 `/theme` 或命令面板 **Switch Theme** 切换并保存。内置 `dodo`、`dodo-paper`、`auto`、`terminal-default`，以及 Tokyo Night、Dracula、Nord、Gruvbox、Catppuccin、One Dark、Monokai、Rosé Pine、Solarized、GitHub、Evergarden 等深色 / 浅色主题 |
+| `theme.name` | 主题，也可以用 `/theme` 或命令面板 **Switch Theme** 切换并保存。内置 `dodo`、`dodo-paper`、`auto`（通过 OSC 10/11 与 `COLORFGBG` 自动探测宿主终端明暗与配色）、`terminal-default`，以及 Tokyo Night、Dracula、Nord、Gruvbox、Catppuccin、One Dark、Monokai、Rosé Pine、Solarized、GitHub、Evergarden 等深色 / 浅色主题 |
 | `mouseCapture` | 是否捕获鼠标（默认 `true`）。关闭后可以用终端原生的方式选择文字，但点击和拖动不再生效 |
 | `activityIcons` | `auto`（默认，按终端能力选择）/ `nerd` / `unicode` / `ascii`；终端字体缺少符号时用 `ascii` |
 | `shell` / `shellArgs` | 终端面板使用的 shell |
-| `terminalScrollback` | 终端回滚行数（默认 10000） |
-| `extraPaths` | 查找外部工具（如 ACP 适配器）时额外搜索的目录 |
+| `terminalScrollback` | 终端回滚行数（默认 10000，修改或热重载后会即时作用于运行中的终端） |
+| `extraPaths` | 查找外部工具（`git`、`rg`、`gh`、ACP 适配器及内置 Agent 命令）时额外搜索的目录，支持在 Settings 中热修改 |
+| `tools` | 按工具 ID 显式覆盖可执行文件路径（如 `git`、`rg`、`gh`、`acp:claude`），支持在 Settings → General & Workbench → Tool Path Overrides 中管理 |
+| `keybindings` | 全局快捷键自定义映射（`"<按键>": "<命令ID>"`，设为空字符串 `""` 可解绑默认快捷键，例如 `{"alt+t": "", "ctrl+alt+t": "pane.terminal", "f9": "app.settings"}`）。修改后会实时反映在命令面板的快捷键徽标中 |
+| `agentReview.defaultViewMode` | Diff 审阅默认视图模式（`unified` / `split`） |
 | `defaultAgent` | 新 Agent 面板默认使用的 Agent（默认 `dodo`） |
 | `agents.<id>` | ACP Agent 定义：`command`、`args`、`sensitiveFilePolicy`（`confirm` / `block` / `allow`）、`permissionTimeoutSec` |
 | `nativeAgent.defaultProvider` / `defaultModel` / `defaultMode` | dodo 默认的 Provider、模型与模式 |
@@ -336,9 +339,9 @@ dodo --acp-serve                                # 以 ACP v1 stdio 服务端暴�
 | `nativeAgent.backgroundCompaction` | 默认关闭。开启自动压缩且未设置单轮费用上限时，在接近阈值时提前生成摘要。未使用的摘要也可能计费 |
 | `nativeAgent.sensitiveFilePolicy` | 访问 `.env*`、`*.pem`、`*.key` 等敏感文件时的策略 |
 | `nativeAgent.requireCommandPermission` | `false`（默认）时 auto 模式只对高危命令弹审批；`true` 时构建、测试等普通命令也需审批 |
-| `nativeAgent.mcpServers` | MCP 服务器（`stdio` 或 `http`） |
+| `nativeAgent.mcpServers` | MCP 服务器（`stdio` 或 `http`）。在 Settings → MCP Servers 中增删改、切换信任工作区或配置绑定凭据（`0600` `.agent-secrets.json` 中的 `mcpSecrets`）会自动热重载运行中的会话，无需重启 |
 | `nativeAgent.hooks` | 在 `PreToolUse` / `PostToolUse` / `PostEdit` / `Stop` 事件上运行的命令 |
 | `nativeAgent.skills` | Skills 开关与额外目录。默认会读取项目内的 `.dodo/skills`、`.claude/skills`、`.agents/skills`，以及 `~/.claude/skills`、`~/.agents/skills` |
 | `nativeAgent.ui.thinkingDisplay` | thinking 的显示方式：`stream_collapse`（默认）/ `collapsed` / `expanded` |
 
-`keybindings` 与 `agentReview` 字段目前会被读取，但还没有生效，暂时不必配置。旧版本配置中多余的字段会被忽略，不会报错。
+旧版本配置中多余的字段会被静默忽略，不会报错。命令面板中的 **Reload Config** 或 Unix `SIGHUP` 会热重载 `config.json` 与 `.agent-secrets.json`（含主题、快捷键、工具路径、终端回滚行数与 MCP 连接）。

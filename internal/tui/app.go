@@ -83,6 +83,7 @@ type AppOptions struct {
 	Manager  *core.WorkspaceManager
 	Config   config.Config
 	Screen   tcell.Screen
+	ColorTTY *terminal.ColorTty
 	Daemon   *daemon.Server
 	Headless bool
 	Version  string
@@ -91,36 +92,42 @@ type AppOptions struct {
 
 // App is the clean presentation & input-routing shell for dodo.
 type App struct {
-	mgr       *core.WorkspaceManager
-	cfg       config.Config
-	screen    renderSurface
-	rawScreen tcell.Screen // non-nil only in standalone mode
-	daemon    *daemon.Server
-	headless  bool
-	version   string
+	mgr         *core.WorkspaceManager
+	cfg         config.Config
+	screen      renderSurface
+	rawScreen   tcell.Screen // non-nil only in standalone mode
+	colorSource terminalColorSource
+	daemon      *daemon.Server
+	headless    bool
+	version     string
 
-	palette   Palette
-	styles    Styles
-	ascii     bool
-	clip      clipboard.Clipboard
-	localMux  clipboard.Multiplexer
-	localTerm string
+	palette        Palette
+	styles         Styles
+	terminalColors terminal.DefaultColors
+	ascii          bool
+	clip           clipboard.Clipboard
+	clipWriteFn    func(string) bool
+	clipSeq        uint64
+	localMux       clipboard.Multiplexer
+	localTerm      string
 
 	// Layout & focus state
-	focus          FocusTarget
-	sidebarOpen    bool
-	sidebarManual  bool
-	sidebarWidth   int // 0 = auto default; >0 = user-resized width within [min, max]
-	sidebarIdx     int
-	prefix         string // armed chord prefix (e.g. "ctrl+space")
-	termLocked     bool   // Zellij-style passthrough lock for FocusTerminal
-	lockedPending  []*tcell.EventKey
-	windowFocused  bool
-	focusedTermTab *core.TerminalTab
-	paste          pasteState
-	keyRouter      *keyRouter
-	mru            *mruStore
-	compHistory    *composerHistoryStore
+	focus           FocusTarget
+	windowFocused   bool
+	focusedTermTab  *core.TerminalTab
+	focusedTermSess *terminal.Session
+	sidebarOpen     bool
+	sidebarManual   bool
+	sidebarWidth    int // 0 = auto default; >0 = user-resized width within [min, max]
+	sidebarIdx      int
+	prefix          string // armed chord prefix (e.g. "ctrl+space")
+	bindings        map[string]string
+	termLocked      bool // Zellij-style passthrough lock for FocusTerminal
+	lockedPending   []*tcell.EventKey
+	paste           pasteState
+	keyRouter       *keyRouter
+	mru             *mruStore
+	compHistory     *composerHistoryStore
 
 	// Per-pane / per-workspace lightweight view state
 	agentViews      map[int]*agentPaneView
@@ -163,13 +170,18 @@ type App struct {
 	lastInboxNoticeID uint64
 
 	// Event loop channels
-	notifyCh    chan struct{}
-	postCh      chan func()
-	quitCh      chan struct{}
-	quitOnce    sync.Once
-	quitFlag    atomic.Bool
-	loopRunning atomic.Bool
-	detachReq   bool
+	notifyCh        chan struct{}
+	termDataCh      chan struct{}
+	clipReadyCh     chan struct{}
+	pendingClipMu   sync.Mutex
+	pendingClipText string
+	hasPendingClip  bool
+	postCh          chan func()
+	quitCh          chan struct{}
+	quitOnce        sync.Once
+	quitFlag        atomic.Bool
+	loopRunning     atomic.Bool
+	detachReq       bool
 
 	// Active daemon attachment state
 	mirror         *mirrorScreen
@@ -185,7 +197,6 @@ func New(opts AppOptions) *App {
 	if cfg.Shell == "" {
 		cfg = config.Default()
 	}
-	pal, st := buildTheme(cfg.Theme)
 	caps := terminal.DetectCurrentIconCapabilities()
 	ascii := config.ResolveActivityIcons(cfg.ActivityIcons, caps) == "ascii"
 
@@ -197,16 +208,11 @@ func New(opts AppOptions) *App {
 		daemon:        opts.Daemon,
 		headless:      opts.Headless,
 		version:       opts.Version,
-		palette:       pal,
-		styles:        st,
 		ascii:         ascii,
 		clip:          clipboard.Clipboard{},
-		localMux:      clipboard.DetectMultiplexer(os.Getenv),
-		localTerm:     os.Getenv("TERM"),
 		focus:         FocusAgentInput,
 		windowFocused: true,
 		sidebarOpen:   true,
-		keyRouter:     newKeyRouter(cfg.Keybindings),
 		mru:           loadMRUStore(cfg.FilePath),
 		compHistory:   loadComposerHistoryStore(cfg.FilePath),
 		agentViews:    map[int]*agentPaneView{},
@@ -216,19 +222,77 @@ func New(opts AppOptions) *App {
 		configViews:   map[int]*configPaneView{},
 		inboxViews:    map[int]*inboxPaneView{},
 		notifyCh:      make(chan struct{}, 1),
+		termDataCh:    make(chan struct{}, 1),
+		clipReadyCh:   make(chan struct{}, 1),
 		postCh:        make(chan func(), 64),
 		quitCh:        make(chan struct{}),
 	}
+	if opts.ColorTTY != nil {
+		a.colorSource = opts.ColorTTY
+	} else if opts.Screen != nil {
+		if tty, ok := opts.Screen.Tty(); ok {
+			if cs, ok := tty.(terminalColorSource); ok {
+				a.colorSource = cs
+			}
+		}
+	}
+	if notifier, ok := a.colorSource.(interface{ SetOnChange(func()) }); ok {
+		notifier.SetOnChange(a.Notify)
+	}
+	a.terminalColors = a.readTerminalColors()
+	a.palette, a.styles = buildThemeWithColors(cfg.Theme, a.terminalColors)
+	a.syncAdaptiveTerminalColors()
+	invalidKeys := a.rebuildKeybindings()
 	if len(cfg.LoadWarnings) > 0 {
 		a.toast = "Config warning: " + cfg.LoadWarnings[0]
+		a.toastUntil = time.Now().Add(6 * time.Second)
+	} else if len(invalidKeys) > 0 {
+		a.toast = "Ignored invalid keybinding: " + invalidKeys[0]
 		a.toastUntil = time.Now().Add(6 * time.Second)
 	}
 	if opts.Manager != nil {
 		if latestID, _ := opts.Manager.LatestInboxNotice(); latestID > 0 {
 			a.lastInboxNoticeID = latestID
 		}
+		opts.Manager.SetClipboardHandler(a.enqueueTerminalClipboard)
 	}
 	return a
+}
+
+func (a *App) signalTerminalDataReady() {
+	select {
+	case a.termDataCh <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) enqueueTerminalClipboard(text string) {
+	if text == "" {
+		return
+	}
+	a.pendingClipMu.Lock()
+	a.pendingClipText = text
+	a.hasPendingClip = true
+	a.pendingClipMu.Unlock()
+	select {
+	case a.clipReadyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) drainPendingClipboard() {
+	a.pendingClipMu.Lock()
+	if !a.hasPendingClip {
+		a.pendingClipMu.Unlock()
+		return
+	}
+	text := a.pendingClipText
+	a.pendingClipText = ""
+	a.hasPendingClip = false
+	a.pendingClipMu.Unlock()
+	if text != "" {
+		a.HandleTerminalClipboard(text)
+	}
 }
 
 // Notify signals the event loop to repaint on the next tick/iteration.
@@ -266,11 +330,15 @@ func (a *App) notifyConfigChanged(path string) {
 	if path == "" {
 		return
 	}
-	go func(p string) {
+	excludeID := ""
+	if a.daemon != nil {
+		excludeID = a.daemon.ID()
+	}
+	go func(p, exclude string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, p, "")
-	}(path)
+		daemon.NotifyConfigChanged(ctx, p, exclude)
+	}(path, excludeID)
 }
 
 // SetTheme applies a theme preset live and optionally persists it to config.json.
@@ -280,8 +348,13 @@ func (a *App) SetTheme(name string, persist bool) {
 		return
 	}
 	a.cfg.Theme = preset.Theme
-	a.palette, a.styles = buildTheme(a.cfg.Theme)
+	if isTerminalAdaptiveTheme(name) {
+		a.requestTerminalColors()
+		a.terminalColors = a.readTerminalColors()
+	}
+	a.palette, a.styles = buildThemeWithColors(a.cfg.Theme, a.terminalColors)
 	a.mgr.UpdateConfig(a.cfg)
+	a.syncAdaptiveTerminalColors()
 	if persist && a.cfg.FilePath != "" {
 		if err := config.SaveTheme(a.cfg.FilePath, name); err != nil {
 			a.Toast("Theme save failed: " + err.Error())
@@ -306,14 +379,22 @@ func (a *App) reloadConfig(announce bool) {
 		return
 	}
 	a.cfg = fresh
-	a.keyRouter = newKeyRouter(fresh.Keybindings)
-	a.palette, a.styles = buildTheme(fresh.Theme)
+	if isTerminalAdaptiveTheme(fresh.Theme.Name) {
+		a.requestTerminalColors()
+		a.terminalColors = a.readTerminalColors()
+	}
+	a.palette, a.styles = buildThemeWithColors(fresh.Theme, a.terminalColors)
+	invalidKeys := a.rebuildKeybindings()
 	caps := terminal.DetectCurrentIconCapabilities()
 	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
 	a.setMouseCapture(fresh.MouseCapture)
-	a.mgr.UpdateConfig(fresh)
+	a.invalidateConfigMCPCache()
+	a.mgr.ReloadConfig(fresh)
+	a.syncAdaptiveTerminalColors()
 	if len(fresh.LoadWarnings) > 0 {
 		a.Toast("Config reloaded (warning: " + fresh.LoadWarnings[0] + ")")
+	} else if len(invalidKeys) > 0 {
+		a.Toast("Config reloaded (ignored invalid keybinding: " + invalidKeys[0] + ")")
 	} else if announce {
 		a.Toast("Config reloaded")
 	}
@@ -340,6 +421,27 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
 	a.cfg.NativeAgent = candidate
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistMCPSecrets(mutate func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret) error {
+	var next map[string]config.BoundMCPSecret
+	if a.cfg.FilePath != "" {
+		updated, err := config.UpdateAgentMCPSecrets(a.cfg.FilePath, mutate)
+		if err != nil {
+			return err
+		}
+		next = updated
+		a.notifyConfigChanged(a.cfg.FilePath)
+	} else {
+		candidate := config.CloneAgentMCPSecrets(a.cfg.AgentMCPSecrets)
+		if candidate == nil {
+			candidate = map[string]config.BoundMCPSecret{}
+		}
+		next = mutate(candidate)
+	}
+	a.cfg.AgentMCPSecrets = next
 	a.mgr.UpdateConfig(a.cfg)
 	return nil
 }
@@ -468,6 +570,30 @@ func (a *App) persistExtraPaths(paths []string) error {
 	return nil
 }
 
+func (a *App) persistTools(tools map[string]string) error {
+	cleaned := make(map[string]string, len(tools))
+	for rawID, rawCmd := range tools {
+		id := strings.TrimSpace(rawID)
+		cmd := strings.TrimSpace(rawCmd)
+		if id == "" || cmd == "" {
+			continue
+		}
+		cleaned[id] = cmd
+	}
+	if err := config.ValidateTools(cleaned); err != nil {
+		return err
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveTools(a.cfg.FilePath, cleaned); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.Tools = cleaned
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
 func (a *App) persistAgentReview(review config.AgentReviewConfig) error {
 	if a.cfg.FilePath != "" {
 		if err := config.SaveAgentReview(a.cfg.FilePath, review); err != nil {
@@ -573,42 +699,6 @@ func (a *App) SyncFocusWithActivePane() {
 	a.syncTerminalFocus()
 }
 
-func (a *App) effectiveWindowFocused() bool {
-	if a.mirror != nil {
-		return a.mirror.anyFocused()
-	}
-	return a.windowFocused
-}
-
-// syncTerminalFocus forwards DEC ?1004 FocusIn/FocusOut transitions to child PTYs
-// whenever the host window focus, modal overlay, active pane, or active terminal tab changes.
-func (a *App) syncTerminalFocus() {
-	var target *core.TerminalTab
-	if a.effectiveWindowFocused() && a.modal == nil && a.focus == FocusTerminal && a.mgr != nil {
-		if ws := a.mgr.ActiveWorkspace(); ws != nil {
-			if p := ws.ActivePane(); p != nil && p.Kind == core.PaneTerminal {
-				if tab := p.ActiveTerminal(); tab != nil && !tab.Exited && tab.Session != nil {
-					target = tab
-				}
-			}
-		}
-	}
-	if target == a.focusedTermTab {
-		return
-	}
-	if prev := a.focusedTermTab; prev != nil && prev.Session != nil {
-		prev.VTMu.Lock()
-		prev.Session.Blur()
-		prev.VTMu.Unlock()
-	}
-	a.focusedTermTab = target
-	if target != nil && target.Session != nil {
-		target.VTMu.Lock()
-		target.Session.Focus()
-		target.VTMu.Unlock()
-	}
-}
-
 func (a *App) agentView(paneID int) *agentPaneView {
 	v, ok := a.agentViews[paneID]
 	if !ok {
@@ -674,6 +764,11 @@ func (a *App) Run(ctx context.Context) error {
 		defer scr.Fini()
 	}
 
+	if a.mgr != nil {
+		a.mgr.SetTerminalDataReadyHandler(a.signalTerminalDataReady)
+		defer a.mgr.SetTerminalDataReadyHandler(nil)
+	}
+
 	evCh := make(chan tcell.Event, 64)
 	stopPoll := make(chan struct{})
 	go pollScreenEvents(a.rawScreen, evCh, stopPoll)
@@ -710,6 +805,27 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	defer animTimer.Stop()
 	animArmed := false
+
+	drainTimer := time.NewTimer(time.Hour)
+	if !drainTimer.Stop() {
+		select {
+		case <-drainTimer.C:
+		default:
+		}
+	}
+	defer drainTimer.Stop()
+	drainArmed := false
+	drainTerminals := func() {
+		if a.mgr == nil {
+			return
+		}
+		if a.mgr.DrainAllTerminals(core.DefaultTerminalDrainBytes) {
+			if !drainArmed {
+				drainTimer.Reset(4 * time.Millisecond)
+				drainArmed = true
+			}
+		}
+	}
 
 	syncTimers := func() {
 		stats := a.mgr.GlobalStats()
@@ -756,12 +872,20 @@ func (a *App) Run(ctx context.Context) error {
 		case fn := <-a.postCh:
 			fn()
 			drawNow()
+		case <-a.clipReadyCh:
+			a.drainPendingClipboard()
+			drawNow()
 		case ev, ok := <-evCh:
 			if !ok {
 				return nil
 			}
 			a.HandleEvent(ev)
 			drawNow()
+		case <-a.termDataCh:
+			drainTerminals()
+		case <-drainTimer.C:
+			drainArmed = false
+			drainTerminals()
 		case <-a.notifyCh:
 			if wait := frameMinInterval - time.Since(lastDraw); wait <= 0 {
 				drawNow()
@@ -806,6 +930,10 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	a.setAttachedClientCount(0)
 	a.loopRunning.Store(true)
 	defer a.loopRunning.Store(false)
+	if a.mgr != nil {
+		a.mgr.SetTerminalDataReadyHandler(a.signalTerminalDataReady)
+		defer a.mgr.SetTerminalDataReadyHandler(nil)
+	}
 
 	a.daemon.SetControlHandler(a.mgr.HandleControlRPC)
 	a.daemon.SetSubscribeHandler(a.mgr.HandleSubscribeRPC)
@@ -907,11 +1035,18 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		if conn.Screen == nil {
 			return
 		}
+		if len(conn.ToolEnv) > 0 && a.mgr != nil {
+			a.mgr.UpdateClientToolEnv(conn.ToolEnv)
+		}
 		if a.cfg.MouseCapture {
 			conn.Screen.EnableMouse()
 		}
 		conn.Screen.EnablePaste()
 		conn.Screen.EnableFocus()
+		if conn.ColorTTY != nil {
+			conn.ColorTTY.SetOnChange(a.Notify)
+			conn.ColorTTY.RequestColors()
+		}
 
 		a.nextClientID++
 		c := &attachedClient{
@@ -920,15 +1055,18 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			remoteTTY:   conn.RemoteTTY,
 			colorTTY:    conn.ColorTTY,
 			multiplexer: clipboard.ParseMultiplexer(conn.Multiplexer),
-			termName:    conn.Term,
-			isSSH:       conn.IsSSH,
+			term:        conn.Term,
+			colorFGBG:   conn.ColorFGBG,
+			isSSH:       conn.SSH,
 			focused:     true,
 			stopPoll:    make(chan struct{}),
 			pollDone:    make(chan struct{}),
 		}
 		a.mirror.add(c)
+		a.refreshTerminalTheme()
 		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
 		syncSurface()
+		a.syncTerminalFocus()
 		if n := a.mirror.count(); n > 1 {
 			vw, vh := a.mirror.Size()
 			a.Toast(fmt.Sprintf("Terminal attached (%d synced · %dx%d)", n, vw, vh))
@@ -962,6 +1100,27 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	}
 	defer animTimer.Stop()
 	animArmed := false
+
+	drainTimer := time.NewTimer(time.Hour)
+	if !drainTimer.Stop() {
+		select {
+		case <-drainTimer.C:
+		default:
+		}
+	}
+	defer drainTimer.Stop()
+	drainArmed := false
+	drainTerminals := func() {
+		if a.mgr == nil {
+			return
+		}
+		if a.mgr.DrainAllTerminals(core.DefaultTerminalDrainBytes) {
+			if !drainArmed {
+				drainTimer.Reset(4 * time.Millisecond)
+				drainArmed = true
+			}
+		}
+	}
 	defer detachAllClients(daemon.DetachShutdown)
 
 	syncTimers := func() {
@@ -1025,6 +1184,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		case fn := <-a.postCh:
 			fn()
 			drawNow()
+		case <-a.clipReadyCh:
+			a.drainPendingClipboard()
+			drawNow()
 		case ce := <-clientEvCh:
 			c := a.mirror.find(ce.clientID)
 			if c == nil {
@@ -1058,6 +1220,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 				continue
 			}
 			drawNow()
+		case <-a.termDataCh:
+			drainTerminals()
+		case <-drainTimer.C:
+			drainArmed = false
+			drainTerminals()
 		case <-a.notifyCh:
 			a.updateDaemonState(a.mirror.count())
 			if a.screen == nil {
@@ -1144,6 +1311,7 @@ func (a *App) Draw() {
 	if a.screen == nil {
 		return
 	}
+	a.refreshTerminalTheme()
 	if a.mirror != nil {
 		a.mirror.setTheme(a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), a.ascii)
 	}
@@ -1350,6 +1518,10 @@ func (a *App) drawCanvas() {
 		r, visible := rects[id]
 		p.Rect = r
 		if !visible {
+			p.BodyRect = core.Rect{}
+			if tv := a.termViews[id]; tv != nil {
+				tv.contentRect = core.Rect{}
+			}
 			continue
 		}
 		focused := ws.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil

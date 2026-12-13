@@ -99,6 +99,7 @@ func normalizeKey(e *tcell.EventKey) string {
 
 // HandleEvent processes a single tcell event on the UI event loop.
 func (a *App) HandleEvent(ev tcell.Event) {
+	a.refreshTerminalTheme()
 	switch e := ev.(type) {
 	case *tcell.EventResize:
 		if a.screen != nil && a.mirror == nil {
@@ -134,18 +135,34 @@ func (a *App) HandleEvent(ev tcell.Event) {
 			return
 		}
 		a.handleKey(e)
-	case *tcell.EventFocus:
-		if a.mirror != nil && a.activeClientID != 0 {
-			if c := a.mirror.find(a.activeClientID); c != nil {
-				c.focused = e.Focused
-			}
-		} else {
-			a.windowFocused = e.Focused
-		}
-		a.syncTerminalFocus()
 	case *tcell.EventMouse:
 		a.handleMouse(e)
+	case *tcell.EventFocus:
+		a.handleFocusEvent(e)
 	}
+	a.syncTerminalFocus()
+}
+
+func (a *App) handleFocusEvent(e *tcell.EventFocus) {
+	if a.mirror != nil && a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			c.focused = e.Focused
+		}
+	} else {
+		a.windowFocused = e.Focused
+	}
+	if e.Focused {
+		a.requestTerminalColors()
+		a.refreshTerminalTheme()
+	}
+}
+
+func singleLinePaste(s string) string {
+	s = strings.Trim(s, "\r\n")
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return s
 }
 
 func (a *App) clientPaste() *pasteState {
@@ -259,7 +276,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		}
 		tab.VTMu.Lock()
 		tab.Scroll = 0
-		tab.Session.Paste(text)
+		tab.Session.Paste(strings.ReplaceAll(text, "\n", "\r"))
 		tab.VTMu.Unlock()
 
 	case FocusAgentInput, FocusAgentLog:
@@ -416,7 +433,6 @@ func (a *App) handleKey(e *tcell.EventKey) {
 		router = newKeyRouter(a.cfg.Keybindings)
 		a.keyRouter = router
 	}
-
 	// --- Terminal Locked / Passthrough Mode (Zellij / tmux style) ---
 	if a.focus == FocusTerminal && a.clientTermLocked() {
 		pfx := a.clientPrefix()
@@ -828,10 +844,12 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		return
 	}
 
-	// Non-press hover / motion inside a mouse-reporting terminal pane (e.g. DEC ?1003 any-event).
+	// Pure hover motion (no button held before or now) inside a mouse-reporting terminal pane
+	// (e.g. DEC ?1003 any-event). Guarding both cur and prev buttons prevents cross-pane drag
+	// releases from injecting ghost mouse releases into a terminal.
 	ws := a.mgr.ActiveWorkspace()
 	if !anyPressed {
-		if !shiftHeld && ws != nil {
+		if !shiftHeld && btns&ptyClickButtonsMask == 0 && prevBtns&ptyClickButtonsMask == 0 && ws != nil {
 			for _, id := range ws.Layout.LeafIDs() {
 				p := ws.Panes[id]
 				if p == nil || p.Kind != core.PaneTerminal {
@@ -874,20 +892,22 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 	}
 
 	// 1. Check sidebar divider drag start
-	if a.sidebarDivider.Contains(x, y) {
+	if pressed && a.sidebarDivider.Contains(x, y) {
 		a.dragSidebar = true
 		a.dragClientID = a.activeClientID
 		return
 	}
 
 	// 2. Check split divider drag start
-	for _, d := range a.dividers {
-		if d.Rect.Contains(x, y) {
-			a.dragDivider = d.Node
-			a.dragAxis = d.Axis
-			a.dragBounds = d.Bounds
-			a.dragClientID = a.activeClientID
-			return
+	if pressed {
+		for _, d := range a.dividers {
+			if d.Rect.Contains(x, y) {
+				a.dragDivider = d.Node
+				a.dragAxis = d.Axis
+				a.dragBounds = d.Bounds
+				a.dragClientID = a.activeClientID
+				return
+			}
 		}
 	}
 
