@@ -112,7 +112,9 @@ func (m *Modal) refilter() {
 
 func (a *App) openModal(m *Modal) {
 	if !a.inModalAction {
-		a.modalStack = nil
+		a.dismissAllModals()
+	} else if a.modal != nil && a.modal != m && a.modal.OnCancel != nil {
+		a.modal.OnCancel()
 	}
 	m.refilter()
 	if m.OnHighlight != nil && len(m.Visible) > 0 && m.Selected >= 0 && m.Selected < len(m.Visible) {
@@ -456,6 +458,9 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 			if strings.EqualFold(it.Badge, "bypass") || strings.EqualFold(it.Badge, "danger") {
 				badgeSt = st.Foreground(a.palette.Warning).Bold(true)
 			}
+			if a.palette.NoColor {
+				badgeSt = st.Bold(true)
+			}
 			a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+it.Badge+" ", badgeSt)
 		}
 		avail := max(4, rowR.W-bw-2)
@@ -466,6 +471,9 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 			detailX := rowR.X + 1 + lw
 			detailAvail := avail - lw
 			detailSt := st.Foreground(a.palette.Muted)
+			if a.palette.NoColor {
+				detailSt = st.Dim(true)
+			}
 			if idx == m.Selected {
 				detailSt = st
 			}
@@ -1331,7 +1339,6 @@ func (a *App) openAPIKeyModal() {
 
 func (a *App) openThemePickerModal() {
 	presets := config.AllThemePresets(a.cfg.FilePath)
-	savedTheme := a.cfg.Theme.Clone()
 	committed := false
 	activeName := a.activeThemeName()
 	selected := 0
@@ -1380,7 +1387,7 @@ func (a *App) openThemePickerModal() {
 		Items:       items,
 		OnHighlight: func(it ModalItem, idx int) {
 			if idx < 0 || it.Value == "" {
-				a.restoreThemePreview(savedTheme)
+				a.restoreThemePreview()
 				return
 			}
 			if pr, ok := byKey[strings.ToLower(it.Value)]; ok {
@@ -1389,7 +1396,7 @@ func (a *App) openThemePickerModal() {
 		},
 		OnCancel: func() {
 			if !committed {
-				a.restoreThemePreview(savedTheme)
+				a.restoreThemePreview()
 			}
 		},
 	})

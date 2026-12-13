@@ -392,6 +392,7 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 		_ = c.remoteTTY.SetWriteDeadline(time.Now().Add(deadline))
 	}
 	if c.colorTTY != nil {
+		c.colorTTY.SetOnChange(nil)
 		c.colorTTY.DisableColorSchemeNotifications()
 	}
 	if c.screen != nil {

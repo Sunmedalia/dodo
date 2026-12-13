@@ -416,16 +416,53 @@ func TestSessionThemePaletteOSC4AndChildDEC2031(t *testing.T) {
 	s.Feed([]byte("\x1b]4;11;?\x07"))
 	readReply("\x1b]4;11;rgb:9a9a/5b5b/0000\x07")
 
-	// OSC 4 override + OSC 104 reset restores synced theme palette slot.
+	// OSC 4 override + SetThemeColors preservation + FeedSeq bump + OSC 104 reset.
+	seq0 := s.CurrentFeedSeq()
 	s.Feed([]byte("\x1b]4;11;rgb:1111/2222/3333\x07"))
+	if !s.HasOSC4Override(11) {
+		t.Fatal("expected HasOSC4Override(11) true after OSC 4")
+	}
+	if s.CurrentFeedSeq() <= seq0 {
+		t.Fatalf("expected OSC 4 to bump FeedSeq: before=%d after=%d", seq0, s.CurrentFeedSeq())
+	}
 	r, g, b, _ = s.VT.IndexedColor(11).RGBA()
 	if r>>8 != 0x11 || g>>8 != 0x22 || b>>8 != 0x33 {
 		t.Fatalf("OSC 4 did not update slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
 	}
-	s.Feed([]byte("\x1b]104;11\x07"))
+
+	// Updating theme palette must preserve OSC 4 slot 11, update non-overridden slot 15, and bump FeedSeq.
+	seq1 := s.CurrentFeedSeq()
+	pal2 := pal
+	pal2[11] = color.RGBA{R: 0xaa, G: 0xbb, B: 0xcc, A: 0xff}
+	pal2[15] = color.RGBA{R: 0x44, G: 0x55, B: 0x66, A: 0xff}
+	s.SetThemeColors(color.RGBA{R: 0x24, G: 0x1f, B: 0x1c, A: 0xff}, color.RGBA{R: 0xf7, G: 0xf3, B: 0xec, A: 0xff}, &pal2, true)
+	if s.CurrentFeedSeq() <= seq1 {
+		t.Fatalf("expected SetThemeColors to bump FeedSeq: before=%d after=%d", seq1, s.CurrentFeedSeq())
+	}
 	r, g, b, _ = s.VT.IndexedColor(11).RGBA()
-	if r>>8 != 0x9a || g>>8 != 0x5b || b>>8 != 0x00 {
-		t.Fatalf("OSC 104 did not restore theme slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
+	if r>>8 != 0x11 || g>>8 != 0x22 || b>>8 != 0x33 {
+		t.Fatalf("SetThemeColors clobbered child OSC 4 slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+	r, g, b, _ = s.VT.IndexedColor(15).RGBA()
+	if r>>8 != 0x44 || g>>8 != 0x55 || b>>8 != 0x66 {
+		t.Fatalf("SetThemeColors did not update non-overridden slot 15: %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	// OSC 104;11 clears override and restores latest synced theme palette slot (pal2[11]).
+	s.Feed([]byte("\x1b]104;11\x07"))
+	if s.HasOSC4Override(11) {
+		t.Fatal("expected HasOSC4Override(11) false after OSC 104")
+	}
+	r, g, b, _ = s.VT.IndexedColor(11).RGBA()
+	if r>>8 != 0xaa || g>>8 != 0xbb || b>>8 != 0xcc {
+		t.Fatalf("OSC 104 did not restore latest theme slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	// SetDefaultColors must also bump FeedSeq.
+	seq2 := s.CurrentFeedSeq()
+	s.SetDefaultColors(color.RGBA{R: 0x24, G: 0x1f, B: 0x1c, A: 0xff}, color.RGBA{R: 0xf7, G: 0xf3, B: 0xec, A: 0xff})
+	if s.CurrentFeedSeq() <= seq2 {
+		t.Fatalf("expected SetDefaultColors to bump FeedSeq: before=%d after=%d", seq2, s.CurrentFeedSeq())
 	}
 
 	// Child DEC Mode 2031 query (?996n), DECRQM (?2031$p), and live dark push on theme switch.

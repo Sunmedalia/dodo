@@ -106,6 +106,7 @@ type App struct {
 	terminalColors  terminal.DefaultColors
 	terminalScheme  terminal.ColorScheme
 	noColor         bool
+	lowColor        bool
 	themePreviewing bool
 	ascii           bool
 	clip            clipboard.Clipboard
@@ -163,11 +164,12 @@ type App struct {
 	detachReq bool
 
 	// Active daemon attachment state
-	mirror         *mirrorScreen
-	nextClientID   uint64
-	activeClientID uint64
-	attachedCount  int
-	screenMu       sync.Mutex
+	mirror             *mirrorScreen
+	nextClientID       uint64
+	activeClientID     uint64
+	lastActiveClientID uint64
+	attachedCount      int
+	screenMu           sync.Mutex
 }
 
 // New creates a TUI App bound to opts.Manager.
@@ -211,10 +213,10 @@ func New(opts AppOptions) *App {
 	}
 	if a.colorSource != nil {
 		a.colorSource.SetOnChange(func() {
-			a.Post(func() { a.refreshTerminalTheme() })
+			a.Notify()
 		})
 	}
-	a.terminalColors, a.terminalScheme, a.noColor = a.readTerminalEnvironment()
+	a.terminalColors, a.terminalScheme, a.noColor, a.lowColor = a.readTerminalEnvironment()
 	a.palette, a.styles = buildThemeWithOptions(cfg.Theme, a.themeBuildOpts())
 	a.syncTerminalThemeColors()
 	if len(cfg.LoadWarnings) > 0 {
@@ -264,11 +266,15 @@ func (a *App) notifyConfigChanged(path string) {
 	if path == "" {
 		return
 	}
-	go func(p string) {
+	excludeID := ""
+	if a.daemon != nil {
+		excludeID = a.daemon.ID()
+	}
+	go func(p, excl string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, p, "")
-	}(path)
+		daemon.NotifyConfigChanged(ctx, p, excl)
+	}(path, excludeID)
 }
 
 // SetTheme applies a theme preset live and optionally persists it to config.json.
@@ -277,23 +283,22 @@ func (a *App) SetTheme(name string, persist bool) {
 	if !ok {
 		return
 	}
-	a.themePreviewing = false
-	a.cfg.Theme = a.mergedThemeCandidate(preset)
-	if a.cfg.Theme.IsAuto() || strings.EqualFold(name, "terminal-default") {
-		a.requestTerminalColorProbe()
-		a.terminalColors, a.terminalScheme, a.noColor = a.readTerminalEnvironment()
-	}
-	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
-	if a.mgr != nil {
-		a.mgr.UpdateConfig(a.cfg)
-	}
-	a.syncTerminalThemeColors()
 	if persist && a.cfg.FilePath != "" {
 		if err := config.SaveTheme(a.cfg.FilePath, name); err != nil {
 			a.Toast("Theme save failed: " + err.Error())
 			return
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.themePreviewing = false
+	a.cfg.Theme = a.mergedThemeCandidate(preset)
+	if a.cfg.Theme.IsAuto() || strings.EqualFold(name, "terminal-default") {
+		a.requestTerminalColorProbe()
+		a.terminalColors, a.terminalScheme, a.noColor, a.lowColor = a.readTerminalEnvironment()
+	}
+	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
+	if a.mgr != nil {
+		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 	label := preset.Label
 	if a.cfg.Theme.IsAuto() && a.palette.ResolvedName != "" {
@@ -310,6 +315,7 @@ func (a *App) reloadConfig(announce bool) {
 		}
 		return
 	}
+	config.InvalidateExternalThemeCache()
 	fresh, err := config.Load(a.cfg.FilePath)
 	if err != nil {
 		a.Toast("Reload config failed: " + err.Error())
@@ -317,16 +323,23 @@ func (a *App) reloadConfig(announce bool) {
 	}
 	a.cfg = fresh
 	a.themePreviewing = false
+	for _, v := range a.configViews {
+		if v != nil {
+			v.themePreviewActive = false
+			v.themePresets = nil
+		}
+	}
 	if fresh.Theme.IsAuto() || strings.EqualFold(fresh.Theme.Name, "terminal-default") {
 		a.requestTerminalColorProbe()
 	}
-	a.terminalColors, a.terminalScheme, a.noColor = a.readTerminalEnvironment()
+	a.terminalColors, a.terminalScheme, a.noColor, a.lowColor = a.readTerminalEnvironment()
 	a.palette, a.styles = buildThemeWithOptions(fresh.Theme, a.themeBuildOpts())
 	caps := terminal.DetectCurrentIconCapabilities()
 	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
 	a.setMouseCapture(fresh.MouseCapture)
-	a.mgr.UpdateConfig(fresh)
-	a.syncTerminalThemeColors()
+	if a.mgr != nil {
+		a.mgr.UpdateConfigWithTerminalColors(fresh, a.paletteToTerminalColors())
+	}
 	if len(fresh.LoadWarnings) > 0 {
 		a.Toast("Config reloaded (warning: " + fresh.LoadWarnings[0] + ")")
 	} else if announce {
@@ -627,6 +640,12 @@ func (a *App) inboxView(paneID int) *inboxPaneView {
 
 // Run runs the foreground interactive TUI loop until the user quits.
 func (a *App) Run(ctx context.Context) error {
+	defer a.RequestQuit()
+	defer func() {
+		if a.colorSource != nil {
+			a.colorSource.SetOnChange(nil)
+		}
+	}()
 	if a.rawScreen == nil {
 		scr, err := tcell.NewScreen()
 		if err != nil {
@@ -768,6 +787,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	if a.daemon == nil {
 		return a.Run(ctx)
 	}
+	defer a.RequestQuit()
 	a.mirror = newMirrorScreen()
 	a.screen = nil
 	a.setAttachedClientCount(0)
@@ -824,6 +844,12 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			return false
 		}
 		clearClientDrag(id)
+		if a.lastActiveClientID == id {
+			a.lastActiveClientID = 0
+			if len(a.mirror.clients) > 0 {
+				a.lastActiveClientID = a.mirror.clients[0].id
+			}
+		}
 		remaining := a.mirror.count()
 		msg := a.detachNoticeText(reason, remaining)
 		finalizeAttachedClient(c, reason, msg)
@@ -840,6 +866,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		a.dragSidebar = false
 		a.dragDivider = nil
 		a.dragClientID = 0
+		a.lastActiveClientID = 0
 		syncSurface()
 		if len(all) == 0 {
 			return
@@ -866,7 +893,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		conn.Screen.EnablePaste()
 		if conn.ColorTTY != nil {
 			conn.ColorTTY.SetOnChange(func() {
-				a.Post(func() { a.refreshTerminalTheme() })
+				a.Notify()
 			})
 			conn.ColorTTY.RequestColors()
 			conn.ColorTTY.EnableColorSchemeNotifications()
@@ -884,6 +911,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			pollDone:  make(chan struct{}),
 		}
 		a.mirror.add(c)
+		a.lastActiveClientID = c.id
 		a.refreshTerminalTheme()
 		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
 		syncSurface()
@@ -996,12 +1024,14 @@ func (a *App) RunDaemon(ctx context.Context) error {
 				continue
 			}
 			if _, isResize := ce.ev.(*tcell.EventResize); isResize {
+				a.lastActiveClientID = ce.clientID
 				c.screen.Sync()
 				a.mirror.recomputeSize()
 				drawNow()
 				continue
 			}
 			a.activeClientID = ce.clientID
+			a.lastActiveClientID = ce.clientID
 			a.HandleEvent(ce.ev)
 			a.activeClientID = 0
 			if a.quitFlag.Load() {
@@ -1102,6 +1132,7 @@ func (a *App) Draw() {
 	if a.screen == nil {
 		return
 	}
+	a.reconcileThemePreview()
 	a.refreshTerminalTheme()
 	if a.mirror != nil {
 		a.mirror.setTheme(a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), a.ascii)
@@ -1200,8 +1231,11 @@ func (a *App) pruneClosedPaneViews() {
 			delete(a.filesViews, id)
 		}
 	}
-	for id := range a.configViews {
+	for id, v := range a.configViews {
 		if _, ok := live[id]; !ok {
+			if v != nil && v.themePreviewActive {
+				a.cancelConfigPaneThemePreview(id)
+			}
 			delete(a.configViews, id)
 		}
 	}

@@ -384,3 +384,143 @@ func TestThemeSaveDoesNotOverwriteInvalidConfigAndFollowsSymlink(t *testing.T) {
 		t.Fatal("saving through a config symlink broke its target", err)
 	}
 }
+
+func TestExternalThemeHardeningCachingGhosttyAndSaveBackgroundOverrides(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	themesDir := filepath.Join(dir, "themes")
+	if err := os.MkdirAll(themesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dotted Ghostty filename with quoted values & ignored non-theme extension.
+	ghostty := `
+background = "#282c34"
+foreground = '#abb2bf'
+selection-background = "#3e4451"
+palette = 0="#282c34"
+palette = 4="#61afef"
+`
+	if err := os.WriteFile(filepath.Join(themesDir, "OneDark.Pro"), []byte(ghostty), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(themesDir, "notes.txt"), []byte("ignore me"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Control chars / ANSI escapes sanitized from external JSON metadata & UTF-8 slug safe.
+	dirtyJSON := `{
+  "name": "warm\u001b[31m-theme\n",
+  "label": "Warm\tLabel\r\n\u001b]0;pwn\u0007",
+  "description": "Line1\nLine2\u007f",
+  "background": "#181825",
+  "foreground": "#cdd6f4",
+  "accent": "#cba6f7"
+}`
+	if err := os.WriteFile(filepath.Join(themesDir, "主题-暖色.json"), []byte(dirtyJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Oversized file (> 512 KiB) produces a warning and does not crash or load.
+	oversized := strings.Repeat(" ", 600*1024)
+	if err := os.WriteFile(filepath.Join(themesDir, "huge.json"), []byte(oversized), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	InvalidateExternalThemeCache()
+	loaded1, warns1 := LoadExternalThemes(cfgPath)
+	byName := map[string]ThemePreset{}
+	for _, pr := range loaded1 {
+		byName[pr.Theme.Name] = pr
+	}
+	od, ok := byName["onedark-pro"]
+	if !ok {
+		t.Fatalf("expected dotted Ghostty theme OneDark.Pro loaded as onedark-pro, got keys: %v (warns=%v)", byName, warns1)
+	}
+	if od.Theme.Background != "#282c34" || od.Theme.Foreground != "#abb2bf" || od.Theme.ANSI[4] != "#61afef" {
+		t.Fatalf("unexpected quoted Ghostty parse: %+v", od.Theme)
+	}
+	if _, exists := byName["notes.txt"]; exists {
+		t.Fatal("non-theme notes.txt should be ignored")
+	}
+
+	// Verify control-char sanitization.
+	foundClean := false
+	for _, pr := range loaded1 {
+		if strings.Contains(pr.Label, "\x1b") || strings.Contains(pr.Label, "\n") || strings.Contains(pr.Label, "\r") || strings.Contains(pr.Description, "\n") {
+			t.Fatalf("unsanitized control characters in external theme metadata: %+v", pr)
+		}
+		if strings.HasPrefix(pr.Theme.Name, "warm") {
+			foundClean = true
+		}
+	}
+	if !foundClean {
+		t.Fatalf("expected sanitized warm theme loaded, got %+v", loaded1)
+	}
+	if len(warns1) == 0 {
+		t.Fatal("expected load warning for oversized huge.json")
+	}
+
+	// 4. Verify cache hits return identical results and reflect new file changes.
+	loaded2, _ := LoadExternalThemes(cfgPath)
+	if len(loaded2) != len(loaded1) {
+		t.Fatalf("cache mismatch: %d vs %d", len(loaded2), len(loaded1))
+	}
+	if title := titleFromSlug("主题-暖色"); title != "主题 暖色" {
+		t.Fatalf("UTF-8 titleFromSlug corrupted non-ASCII slug: %q", title)
+	}
+
+	// 5. Exact WCAG isLightHex threshold around #757575 (dark) vs #767676 (light).
+	if isLightHex("#757575") {
+		t.Fatal("expected #757575 to be classified as dark (lum ~0.1779 <= 0.179)")
+	}
+	if !isLightHex("#767676") {
+		t.Fatal("expected #767676 to be classified as light (lum ~0.1812 > 0.179)")
+	}
+
+	// 6. SaveThemeBackground removes theme.overrides.background / bg both when enabling and disabling transparent.
+	initCfg := `{
+  "theme": {
+    "name": "dodo",
+    "overrides": {
+      "bg": "#112233",
+      "accent": "#ff8800"
+    }
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(initCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveThemeBackground(cfgPath, "transparent"); err != nil {
+		t.Fatalf("SaveThemeBackground(transparent): %v", err)
+	}
+	cTrans, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load after transparent save: %v", err)
+	}
+	if !cTrans.Theme.IsTransparent() {
+		t.Fatalf("expected theme transparent after SaveThemeBackground, got %+v", cTrans.Theme)
+	}
+	if _, hasBG := cTrans.Theme.Overrides["background"]; hasBG {
+		t.Fatalf("expected overrides.background cleared, got %+v", cTrans.Theme.Overrides)
+	}
+	if cTrans.Theme.Overrides["accent"] != "#ff8800" {
+		t.Fatalf("expected unrelated overrides.accent preserved, got %+v", cTrans.Theme.Overrides)
+	}
+
+	// Put overrides.background="transparent" back and verify SaveThemeBackground("", "") clears it cleanly.
+	withOvTrans := `{"theme":{"name":"dodo","overrides":{"background":"transparent"}}}`
+	if err := os.WriteFile(cfgPath, []byte(withOvTrans), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveThemeBackground(cfgPath, ""); err != nil {
+		t.Fatalf("SaveThemeBackground(''): %v", err)
+	}
+	cOpaque, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load after opaque save: %v", err)
+	}
+	if cOpaque.Theme.IsTransparent() {
+		t.Fatalf("expected opaque theme after SaveThemeBackground(''), got %+v", cOpaque.Theme)
+	}
+}

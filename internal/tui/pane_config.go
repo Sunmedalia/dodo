@@ -90,7 +90,7 @@ type configPaneView struct {
 	listRect           core.Rect
 	firstRow           int
 	themePreviewActive bool
-	themePreviewSaved  config.Theme
+	themePresets       []config.ThemePreset
 }
 
 func newConfigPaneView() *configPaneView {
@@ -1313,7 +1313,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		return a.buildSkillsConfigItems(v)
 
 	case configPageTheme:
-		presets := config.AllThemePresets(a.cfg.FilePath)
+		presets := a.configThemePresets(v)
 		activeName := a.activeThemeName()
 		navGlyph := "›"
 		if a.ascii {
@@ -1346,7 +1346,6 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				},
 				action: func() {
 					a.SetTheme(name, true)
-					v.themePreviewSaved = a.cfg.Theme.Clone()
 				},
 			})
 		}
@@ -1359,7 +1358,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badgeStyle: boolBadgeStyle(transparent),
 				onHighlight: func() {
 					if v.themePreviewActive {
-						a.restoreThemePreview(v.themePreviewSaved)
+						a.restoreThemePreview()
 					}
 				},
 				action: func() {
@@ -1368,7 +1367,6 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 						a.Toast("Save failed: " + err.Error())
 						return
 					}
-					v.themePreviewSaved = a.cfg.Theme.Clone()
 					a.Toast("Transparent background: " + boolBadge(next))
 				},
 			},
@@ -1379,7 +1377,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badgeStyle: "accent",
 				onHighlight: func() {
 					if v.themePreviewActive {
-						a.restoreThemePreview(v.themePreviewSaved)
+						a.restoreThemePreview()
 					}
 				},
 				action: func() {
@@ -1393,7 +1391,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badgeStyle: "accent",
 				onHighlight: func() {
 					if v.themePreviewActive {
-						a.restoreThemePreview(v.themePreviewSaved)
+						a.restoreThemePreview()
 					}
 				},
 				action: func() {
@@ -1409,7 +1407,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		if isLightSlot {
 			currentTarget = a.cfg.Theme.EffectiveLight()
 		}
-		presets := config.AllThemePresets(a.cfg.FilePath)
+		presets := a.configThemePresets(v)
 		items := make([]configItem, 0, len(presets))
 		for _, pr := range presets {
 			preset := pr
@@ -1445,7 +1443,6 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 						a.Toast("Save failed: " + err.Error())
 						return
 					}
-					v.themePreviewSaved = a.cfg.Theme.Clone()
 					if isLightSlot {
 						a.Toast("Auto light theme: " + preset.Label)
 					} else {
@@ -4054,15 +4051,23 @@ func isThemeConfigPage(k configPageKind) bool {
 	return k == configPageTheme || k == configPageThemeAutoDark || k == configPageThemeAutoLight
 }
 
-func (a *App) enterThemeConfigPage(v *configPaneView, kind configPageKind, selectedName string) {
-	if !v.themePreviewActive {
-		v.themePreviewActive = true
-		v.themePreviewSaved = a.cfg.Theme.Clone()
+func (a *App) configThemePresets(v *configPaneView) []config.ThemePreset {
+	if v != nil && len(v.themePresets) > 0 {
+		return v.themePresets
 	}
 	presets := config.AllThemePresets(a.cfg.FilePath)
+	if v != nil {
+		v.themePresets = presets
+	}
+	return presets
+}
+
+func (a *App) enterThemeConfigPage(v *configPaneView, kind configPageKind, selectedName string) {
+	v.themePreviewActive = true
+	v.themePresets = config.AllThemePresets(a.cfg.FilePath)
 	sel := 0
 	idx := 0
-	for _, pr := range presets {
+	for _, pr := range v.themePresets {
 		if (kind == configPageThemeAutoDark || kind == configPageThemeAutoLight) && strings.EqualFold(pr.Theme.Name, "auto") {
 			continue
 		}
@@ -4084,9 +4089,10 @@ func (a *App) popConfigPage(v *configPaneView) bool {
 		return false
 	}
 	if wasTheme && v.themePreviewActive {
-		a.restoreThemePreview(v.themePreviewSaved)
+		a.restoreThemePreview()
 		if !isThemeConfigPage(v.current().kind) {
 			v.themePreviewActive = false
+			v.themePresets = nil
 		}
 	}
 	return true
@@ -4094,8 +4100,9 @@ func (a *App) popConfigPage(v *configPaneView) bool {
 
 func (a *App) cancelConfigPaneThemePreview(paneID int) {
 	if v, ok := a.configViews[paneID]; ok && v != nil && v.themePreviewActive {
-		a.restoreThemePreview(v.themePreviewSaved)
 		v.themePreviewActive = false
+		v.themePresets = nil
+		a.restoreThemePreview()
 	}
 }
 
@@ -4110,7 +4117,7 @@ func (a *App) syncConfigHighlight(v *configPaneView, paneID int) {
 	visible := filterConfigItems(a.buildConfigItems(v, paneID), cur.filter)
 	if len(visible) == 0 {
 		if v.themePreviewActive {
-			a.restoreThemePreview(v.themePreviewSaved)
+			a.restoreThemePreview()
 		}
 		return
 	}

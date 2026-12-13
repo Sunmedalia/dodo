@@ -431,6 +431,30 @@ func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
 		m.customTermColors = TerminalThemeColors{}
 	}
 	tc := m.effectiveTerminalColorsLocked()
+	m.applyConfigLocked(cfg, tc)
+	m.mu.Unlock()
+	m.emitChange()
+}
+
+// UpdateConfigWithTerminalColors atomically updates config, agents, and all
+// live/future embedded PTY theme colors in a single pass, preventing double
+// DEC Mode 2031 polarity flips when the TUI has already resolved overrides,
+// auto mode, transparent reference BG, or NO_COLOR.
+func (m *WorkspaceManager) UpdateConfigWithTerminalColors(cfg config.Config, tc TerminalThemeColors) {
+	if tc.Palette != nil {
+		cp := *tc.Palette
+		tc.Palette = &cp
+	}
+	m.mu.Lock()
+	m.cfg = cfg
+	m.customTermTheme = true
+	m.customTermColors = tc
+	m.applyConfigLocked(cfg, tc)
+	m.mu.Unlock()
+	m.emitChange()
+}
+
+func (m *WorkspaceManager) applyConfigLocked(cfg config.Config, tc TerminalThemeColors) {
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			if p.Agent != nil {
@@ -445,8 +469,6 @@ func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
 			}
 		}
 	}
-	m.mu.Unlock()
-	m.emitChange()
 }
 
 func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, branch, baseRef string, kind PaneKind) (*Workspace, *Pane) {

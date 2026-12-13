@@ -164,6 +164,7 @@ type Session struct {
 	isLight              bool
 	themePalette         [16]color.Color
 	hasThemePalette      bool
+	osc4Override         [256]bool
 	Title                string
 	CWD                  string
 	targetOS             string
@@ -503,6 +504,19 @@ func (s *Session) registerHandlers() {
 		s.AppCursorKeys = false
 		s.FocusReporting = false
 		s.ColorSchemeReporting = false
+		s.osc4Override = [256]bool{}
+		if s.hasThemePalette {
+			for i := 0; i < 16; i++ {
+				s.VT.SetIndexedColor(i, s.themePalette[i])
+			}
+		} else {
+			for i := 0; i < 16; i++ {
+				s.VT.SetIndexedColor(i, nil)
+			}
+		}
+		for i := 16; i < 256; i++ {
+			s.VT.SetIndexedColor(i, nil)
+		}
 		s.BracketedPaste = false
 		s.AltScroll = true
 		clear(s.mouseModes)
@@ -516,6 +530,7 @@ func (s *Session) registerHandlers() {
 		if len(parts) < 3 {
 			return true
 		}
+		mutated := false
 		for i := 1; i+1 < len(parts); i += 2 {
 			idx, err := strconv.Atoi(strings.TrimSpace(string(parts[i])))
 			if err != nil || idx < 0 || idx > 255 {
@@ -529,27 +544,38 @@ func (s *Session) registerHandlers() {
 					s.VT.SendText(fmt.Sprintf("\x1b]4;%d;%s\x07", idx, xrgb.String()))
 				}
 			} else if c := ansi.XParseColor(spec); c != nil {
+				s.osc4Override[idx] = true
 				s.VT.SetIndexedColor(idx, c)
+				mutated = true
 			}
+		}
+		if mutated {
+			s.bumpFeedSeq()
 		}
 		return true
 	})
 	// OSC 104: reset indexed palette color(s) back to active theme palette or default.
 	s.VT.RegisterOscHandler(104, func(data []byte) bool {
 		parts := bytes.Split(data, []byte{';'})
+		mutated := false
 		resetSlot := func(idx int) {
 			if idx < 0 || idx > 255 {
 				return
 			}
+			s.osc4Override[idx] = false
 			if idx < 16 && s.hasThemePalette && s.themePalette[idx] != nil {
 				s.VT.SetIndexedColor(idx, s.themePalette[idx])
 			} else {
 				s.VT.SetIndexedColor(idx, nil)
 			}
+			mutated = true
 		}
 		if len(parts) <= 1 || (len(parts) == 2 && len(bytes.TrimSpace(parts[1])) == 0) {
 			for i := 0; i < 256; i++ {
 				resetSlot(i)
+			}
+			if mutated {
+				s.bumpFeedSeq()
 			}
 			return true
 		}
@@ -557,6 +583,9 @@ func (s *Session) registerHandlers() {
 			if idx, err := strconv.Atoi(strings.TrimSpace(string(rawIdx))); err == nil {
 				resetSlot(idx)
 			}
+		}
+		if mutated {
+			s.bumpFeedSeq()
 		}
 		return true
 	})
@@ -940,6 +969,15 @@ func stdColorIsLight(c color.Color) bool {
 	return lum > 0.179
 }
 
+// HasOSC4Override reports whether the child process explicitly set indexed
+// palette slot idx via OSC 4 (and has not reset it with OSC 104 or RIS).
+func (s *Session) HasOSC4Override(idx int) bool {
+	if s == nil || idx < 0 || idx >= len(s.osc4Override) {
+		return false
+	}
+	return s.osc4Override[idx]
+}
+
 // SetDefaultColors updates the VT emulator's default foreground, background,
 // and cursor colors so OSC 10/11/12 queries from child TUIs match the active
 // Dodo theme. Passing nil for fg or bg resets that channel to the emulator's
@@ -951,6 +989,7 @@ func (s *Session) SetDefaultColors(fg, bg color.Color) {
 	s.VT.SetDefaultForegroundColor(fg)
 	s.VT.SetDefaultBackgroundColor(bg)
 	s.VT.SetDefaultCursorColor(fg)
+	s.bumpFeedSeq()
 	isLight := stdColorIsLight(bg)
 	prevLight := s.isLight
 	s.isLight = isLight
@@ -960,8 +999,9 @@ func (s *Session) SetDefaultColors(fg, bg color.Color) {
 }
 
 // SetThemeColors updates default fg/bg/cursor, syncs the ANSI 0-15 indexed
-// color palette into charmbracelet/x/vt, and notifies child TUIs subscribed to
-// DEC Mode 2031 whenever dark/light polarity changes.
+// color palette into charmbracelet/x/vt (preserving any explicit child OSC 4
+// overrides), bumps FeedSeq, and notifies child TUIs subscribed to DEC Mode
+// 2031 whenever dark/light polarity changes.
 func (s *Session) SetThemeColors(fg, bg color.Color, palette *[16]color.Color, isLight bool) {
 	if s == nil || s.VT == nil {
 		return
@@ -973,15 +1013,20 @@ func (s *Session) SetThemeColors(fg, bg color.Color, palette *[16]color.Color, i
 		s.themePalette = *palette
 		s.hasThemePalette = true
 		for i := 0; i < 16; i++ {
-			s.VT.SetIndexedColor(i, palette[i])
+			if !s.osc4Override[i] {
+				s.VT.SetIndexedColor(i, palette[i])
+			}
 		}
 	} else {
 		s.themePalette = [16]color.Color{}
 		s.hasThemePalette = false
 		for i := 0; i < 16; i++ {
-			s.VT.SetIndexedColor(i, nil)
+			if !s.osc4Override[i] {
+				s.VT.SetIndexedColor(i, nil)
+			}
 		}
 	}
+	s.bumpFeedSeq()
 	prevLight := s.isLight
 	s.isLight = isLight
 	if s.ColorSchemeReporting && prevLight != isLight {

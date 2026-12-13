@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -49,8 +50,7 @@ func isLightHex(hex string) bool {
 		if c <= 0.04045 {
 			return c / 12.92
 		}
-		x := (c + 0.055) / 1.055
-		return x * x * (x*0.65 + 0.35) // fast monotonic approx; exact WCAG in tui/color_math.go
+		return math.Pow((c+0.055)/1.055, 2.4)
 	}
 	lum := 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
 	return lum > 0.179
@@ -219,7 +219,7 @@ func CanonicalThemeOverrideKey(raw string) (string, bool) {
 	return "", false
 }
 
-func validateTheme(t *Theme, configPath string) error {
+func validateTheme(t *Theme, presets []ThemePreset) error {
 	mode := strings.ToLower(strings.TrimSpace(t.Mode))
 	switch mode {
 	case "", "auto", "dark", "light":
@@ -231,7 +231,7 @@ func validateTheme(t *Theme, configPath string) error {
 		if strings.EqualFold(d, "auto") {
 			return fmt.Errorf("theme.dark cannot be %q", d)
 		}
-		if _, ok := FindThemeInConfig(configPath, d); !ok {
+		if _, ok := findThemeInPresets(presets, d); !ok {
 			return fmt.Errorf("unknown theme.dark %q", d)
 		}
 		t.Dark = d
@@ -240,7 +240,7 @@ func validateTheme(t *Theme, configPath string) error {
 		if strings.EqualFold(l, "auto") {
 			return fmt.Errorf("theme.light cannot be %q", l)
 		}
-		if _, ok := FindThemeInConfig(configPath, l); !ok {
+		if _, ok := findThemeInPresets(presets, l); !ok {
 			return fmt.Errorf("unknown theme.light %q", l)
 		}
 		t.Light = l
@@ -611,9 +611,30 @@ func SaveThemeBackground(path, background string) error {
 	}
 	return updateSettingsMode(path, false, func(settings map[string]json.RawMessage) error {
 		themeObj := extractThemeObject(settings)
-		if bg == "" {
-			delete(themeObj, "background")
-		} else {
+		for existing := range themeObj {
+			if strings.EqualFold(existing, "background") {
+				delete(themeObj, existing)
+			}
+		}
+		for existing, raw := range themeObj {
+			if !strings.EqualFold(existing, "overrides") {
+				continue
+			}
+			var overrides map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &overrides); err == nil {
+				for k := range overrides {
+					if canon, ok := CanonicalThemeOverrideKey(k); ok && canon == "background" {
+						delete(overrides, k)
+					}
+				}
+				if len(overrides) == 0 {
+					delete(themeObj, existing)
+				} else if ovRaw, err := json.Marshal(overrides); err == nil {
+					themeObj[existing] = ovRaw
+				}
+			}
+		}
+		if bg != "" {
 			if isTransparentKeyword(bg) {
 				bg = "transparent"
 			}

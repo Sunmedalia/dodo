@@ -2,6 +2,7 @@ package tui
 
 import (
 	"image/color"
+	"os"
 	"strconv"
 	"strings"
 
@@ -10,7 +11,6 @@ import (
 	"dodo/internal/syntax"
 	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
-	"os"
 )
 
 // Palette holds the semantic colors for the active Dodo workbench theme.
@@ -90,6 +90,7 @@ type themeBuildOptions struct {
 	TermColors terminal.DefaultColors
 	Scheme     terminal.ColorScheme
 	NoColor    bool
+	LowColor   bool
 	ConfigPath string
 }
 
@@ -241,6 +242,18 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 		}
 	}
 
+	// Guard against cross-polarity legacy background overrides (e.g. dark background
+	// retained from an earlier config after switching to a light theme preset).
+	_, hasExplicitFGOverride := resolved.Overrides["foreground"]
+	polarityMismatch := false
+	if !hasExplicitFGOverride && contrastRatio(fg, refBG) < 4.5 {
+		polarityMismatch = true
+		fg = ensureContrastOKLab(fg, refBG, 7.0)
+		if contrastRatio(fg, refBG) < 4.5 {
+			fg = bestOnColor(refBG)
+		}
+	}
+
 	isLight := colorIsLightWCAG(refBG)
 
 	var p Palette
@@ -345,7 +358,11 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 	p.QuoteBar = mixOKLab(p.Border, p.Accent, 0.45)
 
 	// ANSI 16 palette (from theme preset/external file, filling missing slots coherently).
-	p.ANSI = buildANSIPalette(resolved.ANSI, p)
+	rawANSI := resolved.ANSI
+	if polarityMismatch {
+		rawANSI = [16]string{}
+	}
+	p.ANSI = buildANSIPalette(rawANSI, p)
 
 	// Apply fine-grained theme.overrides (explicit user overrides take highest precedence).
 	hasExplicitSurfaceOverride := map[string]bool{}
@@ -458,16 +475,29 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 	st := buildStyles(p)
 	if opts.NoColor {
 		applyNoColorFallback(&p, &st)
+	} else if opts.LowColor {
+		// On 8/16-color terminals, Reverse video guarantees legible selection and pills.
+		st.Selection = tcell.StyleDefault.Reverse(true)
+		st.AccentPill = tcell.StyleDefault.Foreground(p.Accent).Reverse(true).Bold(true)
+		st.WarningPill = tcell.StyleDefault.Foreground(p.Warning).Reverse(true).Bold(true)
 	}
 	return p, st
 }
 
 func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette, Styles) {
 	isLight, _ := terminal.DetectedLightMode(opts.Scheme, opts.TermColors, terminal.DefaultColors{})
-	accent := parseHexColor(t.Accent, tcell.ColorAqua)
+	accent := tcell.ColorAqua
 	if ov, ok := t.Overrides["accent"]; ok {
 		if c := parseHexColor(ov, tcell.ColorDefault); c.Valid() {
 			accent = c
+		}
+	} else if aHex := strings.TrimSpace(t.Accent); aHex != "" {
+		// Honor explicit user top-level accent override while keeping the built-in
+		// terminal-default preset purely on ANSI palette colors (no hardcoded RGB).
+		if preset, ok := config.FindTheme("terminal-default"); !ok || !strings.EqualFold(aHex, preset.Theme.Accent) {
+			if c := parseHexColor(aHex, tcell.ColorDefault); c.Valid() {
+				accent = c
+			}
 		}
 	}
 	var p Palette
@@ -478,11 +508,11 @@ func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette,
 	p.ChromeBG = tcell.ColorDefault
 	p.FG = tcell.ColorDefault
 	p.Muted = tcell.ColorGray
-	p.Disabled = tcell.ColorDarkGray
+	p.Disabled = tcell.ColorGray
 	p.Accent = accent
 	p.OnAccent = bestOnColor(accent)
 	p.OnWarning = tcell.ColorBlack
-	p.Border = tcell.ColorDarkGray
+	p.Border = tcell.ColorGray
 	p.BorderFocus = accent
 	p.Selection = tcell.ColorDefault
 	p.Success = tcell.ColorGreen
@@ -497,7 +527,7 @@ func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette,
 	p.InlineCodeBG = tcell.ColorDefault
 	p.InlineCodeFG = tcell.ColorAqua
 	p.TableHeaderBG = tcell.ColorDefault
-	p.QuoteBar = tcell.ColorDarkGray
+	p.QuoteBar = tcell.ColorGray
 	p.IsLight = isLight
 	p.UseTerminalPalette = true
 	for i := range 16 {
@@ -505,6 +535,12 @@ func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette,
 	}
 
 	st := buildStyles(p)
+	if opts.LowColor {
+		// Avoid ANSI index 8 (ColorGray) collapsing to black on 8-color terminals.
+		st.Muted = tcell.StyleDefault.Dim(true)
+		st.Border = tcell.StyleDefault.Dim(true)
+		st.QuoteBar = tcell.StyleDefault.Dim(true)
+	}
 	// Reverse video selection & pills guarantee readability on both dark and light outer terminals.
 	st.Selection = tcell.StyleDefault.Reverse(true)
 	st.AccentPill = tcell.StyleDefault.Foreground(p.Accent).Reverse(true).Bold(true)
@@ -545,6 +581,7 @@ func buildStyles(p Palette) Styles {
 func applyNoColorFallback(p *Palette, st *Styles) {
 	p.NoColor = true
 	p.BG = tcell.ColorDefault
+	p.ReferenceBG = tcell.ColorDefault
 	p.Surface = tcell.ColorDefault
 	p.Raised = tcell.ColorDefault
 	p.ChromeBG = tcell.ColorDefault
@@ -570,6 +607,7 @@ func applyNoColorFallback(p *Palette, st *Styles) {
 	p.InlineCodeFG = tcell.ColorDefault
 	p.TableHeaderBG = tcell.ColorDefault
 	p.QuoteBar = tcell.ColorDefault
+	p.ANSI = [16]tcell.Color{}
 
 	base := tcell.StyleDefault
 	*st = Styles{
@@ -739,41 +777,67 @@ func (a *App) themeBuildOpts() themeBuildOptions {
 		TermColors: a.terminalColors,
 		Scheme:     a.terminalScheme,
 		NoColor:    a.noColor,
+		LowColor:   a.lowColor,
 		ConfigPath: a.cfg.FilePath,
 	}
 }
 
-func (a *App) readTerminalEnvironment() (terminal.DefaultColors, terminal.ColorScheme, bool) {
+func (a *App) selectPrimaryThemeClient() *attachedClient {
+	if a.mirror == nil || len(a.mirror.clients) == 0 {
+		return nil
+	}
+	if a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			return c
+		}
+	}
+	if a.lastActiveClientID != 0 {
+		if c := a.mirror.find(a.lastActiveClientID); c != nil {
+			return c
+		}
+	}
+	for _, c := range a.mirror.clients {
+		if c.colorTTY != nil {
+			if c.colorTTY.ColorScheme() != terminal.ColorSchemeUnknown {
+				return c
+			}
+			actual := c.colorTTY.DefaultColors()
+			if actual.Background.Valid() || actual.Foreground.Valid() {
+				return c
+			}
+		}
+		if c.colorFGBG != "" {
+			return c
+		}
+	}
+	return a.mirror.clients[0]
+}
+
+func (a *App) readTerminalEnvironment() (terminal.DefaultColors, terminal.ColorScheme, bool, bool) {
 	if a.mirror != nil {
+		if a.mirror.count() == 0 {
+			return a.terminalColors, a.terminalScheme, a.noColor, a.lowColor
+		}
 		var colors terminal.DefaultColors
 		scheme := terminal.ColorSchemeUnknown
 		noColor := false
+		lowColor := false
 
-		var ordered []*attachedClient
-		if a.activeClientID != 0 {
-			if c := a.mirror.find(a.activeClientID); c != nil {
-				ordered = append(ordered, c)
-			}
-		}
 		for _, c := range a.mirror.clients {
-			if c.id != a.activeClientID {
-				ordered = append(ordered, c)
-			}
-		}
-		for _, c := range ordered {
 			if c.noColor || (c.screen != nil && c.screen.Colors() == 0) {
 				noColor = true
 			}
-			if !colors.Background.Valid() && !colors.Foreground.Valid() && c.colorFGBG != "" {
-				colors = terminal.ColorsFromEnvValue(c.colorFGBG)
+			if c.screen != nil && c.screen.Colors() > 0 && c.screen.Colors() <= 16 {
+				lowColor = true
 			}
-			if c.colorTTY != nil {
-				if scheme == terminal.ColorSchemeUnknown {
-					if s := c.colorTTY.ColorScheme(); s != terminal.ColorSchemeUnknown {
-						scheme = s
-					}
-				}
-				actual := c.colorTTY.DefaultColors()
+		}
+		if primary := a.selectPrimaryThemeClient(); primary != nil {
+			if primary.colorFGBG != "" {
+				colors = terminal.ColorsFromEnvValue(primary.colorFGBG)
+			}
+			if primary.colorTTY != nil {
+				scheme = primary.colorTTY.ColorScheme()
+				actual := primary.colorTTY.DefaultColors()
 				if actual.Foreground.Valid() {
 					colors.Foreground = actual.Foreground
 				}
@@ -782,12 +846,13 @@ func (a *App) readTerminalEnvironment() (terminal.DefaultColors, terminal.ColorS
 				}
 			}
 		}
-		return colors, scheme, noColor
+		return colors, scheme, noColor, lowColor
 	}
 
 	colors := terminal.ColorsFromEnv()
 	scheme := terminal.ColorSchemeUnknown
 	noColor := os.Getenv("NO_COLOR") != "" || (a.rawScreen != nil && a.rawScreen.Colors() == 0)
+	lowColor := a.rawScreen != nil && a.rawScreen.Colors() > 0 && a.rawScreen.Colors() <= 16
 
 	src := a.colorSource
 	if src == nil && a.rawScreen != nil {
@@ -807,7 +872,7 @@ func (a *App) readTerminalEnvironment() (terminal.DefaultColors, terminal.ColorS
 			colors.Background = actual.Background
 		}
 	}
-	return colors, scheme, noColor
+	return colors, scheme, noColor, lowColor
 }
 
 func (a *App) requestTerminalColorProbe() {
@@ -833,6 +898,9 @@ func (a *App) requestTerminalColorProbe() {
 }
 
 func (a *App) paletteToTerminalColors() core.TerminalThemeColors {
+	if a.palette.NoColor {
+		return core.TerminalThemeColors{}
+	}
 	if a.palette.UseTerminalPalette {
 		// In terminal-default, reset VT ANSI palette to nil (outer terminal native)
 		// while sharing outer terminal OSC 10/11 FG/BG & detected polarity when known.
@@ -876,15 +944,20 @@ func (a *App) syncTerminalThemeColors() {
 }
 
 func (a *App) refreshTerminalTheme() {
-	colors, scheme, noColor := a.readTerminalEnvironment()
+	if a.mirror != nil && a.mirror.count() == 0 {
+		// Keep last active appearance and background PTYs undisturbed while detached.
+		return
+	}
+	colors, scheme, noColor, lowColor := a.readTerminalEnvironment()
 	schemeChanged := scheme != a.terminalScheme
-	changed := colors != a.terminalColors || schemeChanged || noColor != a.noColor
+	changed := colors != a.terminalColors || schemeChanged || noColor != a.noColor || lowColor != a.lowColor
 	if !changed {
 		return
 	}
 	a.terminalColors = colors
 	a.terminalScheme = scheme
 	a.noColor = noColor
+	a.lowColor = lowColor
 	if schemeChanged && scheme != terminal.ColorSchemeUnknown {
 		// Refresh OSC 10/11 in background so terminal-default/transparent stays in sync.
 		a.requestTerminalColorProbe()
@@ -896,9 +969,59 @@ func (a *App) refreshTerminalTheme() {
 	a.syncTerminalThemeColors()
 }
 
+func (a *App) hasActiveThemePreviewOwner() bool {
+	if a.modal != nil && a.modal.OnCancel != nil {
+		return true
+	}
+	if a.mgr == nil {
+		return false
+	}
+	ws := a.mgr.ActiveWorkspace()
+	if ws == nil || ws.Layout == nil {
+		return false
+	}
+	for id, v := range a.configViews {
+		if v == nil || !v.themePreviewActive || !isThemeConfigPage(v.current().kind) {
+			continue
+		}
+		if ws.ZoomedPaneID != 0 && ws.ZoomedPaneID != id {
+			continue
+		}
+		if ws.Layout.FindLeaf(id) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// reconcileThemePreview self-heals a.themePreviewing if the modal or Settings
+// theme pane that initiated preview was hidden, zoomed out, switched away from,
+// or closed via any code path (shortcuts, tabs, workspace switch, mux RPC).
+func (a *App) reconcileThemePreview() {
+	if !a.themePreviewing {
+		return
+	}
+	if a.hasActiveThemePreviewOwner() {
+		return
+	}
+	for _, v := range a.configViews {
+		if v != nil && v.themePreviewActive {
+			v.themePreviewActive = false
+			v.themePresets = nil
+		}
+	}
+	a.restoreThemePreview()
+}
+
 func (a *App) activeThemeName() string {
 	if a.cfg.Theme.IsAuto() {
 		return "auto"
+	}
+	switch strings.ToLower(strings.TrimSpace(a.cfg.Theme.Mode)) {
+	case "dark":
+		return a.cfg.Theme.EffectiveDark()
+	case "light":
+		return a.cfg.Theme.EffectiveLight()
 	}
 	if name := strings.TrimSpace(a.cfg.Theme.Name); name != "" {
 		return name
@@ -947,19 +1070,18 @@ func (a *App) mergedThemeCandidate(preset config.ThemePreset) config.Theme {
 }
 
 // previewThemePreset applies a live visual preview across the whole workbench
-// without persisting to disk or mutating a.cfg.Theme.
+// without persisting to disk, mutating a.cfg.Theme, or touching live PTYs.
 func (a *App) previewThemePreset(preset config.ThemePreset) {
 	a.themePreviewing = true
 	cand := a.mergedThemeCandidate(preset)
 	a.palette, a.styles = buildThemeWithOptions(cand, a.themeBuildOpts())
-	a.syncTerminalThemeColors()
 }
 
-// restoreThemePreview cancels any live theme preview and restores savedTheme.
-func (a *App) restoreThemePreview(saved config.Theme) {
+// restoreThemePreview cancels any live theme preview and rebuilds from the live
+// persisted config (a.cfg.Theme) so concurrent reloads are never rolled back.
+func (a *App) restoreThemePreview() {
 	a.themePreviewing = false
-	a.palette, a.styles = buildThemeWithOptions(saved, a.themeBuildOpts())
-	a.syncTerminalThemeColors()
+	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
 }
 
 func (a *App) persistThemeBackground(transparent bool) error {
@@ -973,6 +1095,9 @@ func (a *App) persistThemeBackground(transparent bool) error {
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
+	if len(a.cfg.Theme.Overrides) > 0 {
+		delete(a.cfg.Theme.Overrides, "background")
+	}
 	if transparent {
 		a.cfg.Theme.Background = "transparent"
 	} else {
@@ -981,18 +1106,12 @@ func (a *App) persistThemeBackground(transparent bool) error {
 		} else {
 			a.cfg.Theme.Background = "#121110"
 		}
-		if len(a.cfg.Theme.Overrides) > 0 {
-			if strings.EqualFold(a.cfg.Theme.Overrides["background"], "transparent") {
-				delete(a.cfg.Theme.Overrides, "background")
-			}
-		}
 	}
 	a.themePreviewing = false
 	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
 	if a.mgr != nil {
-		a.mgr.UpdateConfig(a.cfg)
+		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
-	a.syncTerminalThemeColors()
 	return nil
 }
 
@@ -1012,8 +1131,7 @@ func (a *App) persistThemeAutoPair(dark, light string) error {
 	a.themePreviewing = false
 	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
 	if a.mgr != nil {
-		a.mgr.UpdateConfig(a.cfg)
+		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
-	a.syncTerminalThemeColors()
 	return nil
 }

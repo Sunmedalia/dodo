@@ -115,9 +115,11 @@ func Load(path string) (Config, error) {
 	}
 	c.AgentSecrets = secretBundle.Providers
 	c.AgentMCPSecrets = secretBundle.MCPSecrets
-	if _, themeWarns := LoadExternalThemes(c.FilePath); len(themeWarns) > 0 {
+	externals, themeWarns := LoadExternalThemes(c.FilePath)
+	if len(themeWarns) > 0 {
 		c.LoadWarnings = append(c.LoadWarnings, themeWarns...)
 	}
+	allPresets := mergeThemePresets(ThemePresets(), externals)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return c, nil
@@ -155,7 +157,7 @@ func Load(path string) (Config, error) {
 			targetName = "auto"
 		}
 		if targetName != "" {
-			preset, ok := FindThemeInConfig(c.FilePath, targetName)
+			preset, ok := findThemeInPresets(allPresets, targetName)
 			if !ok {
 				return c, fmt.Errorf("unknown theme %q", targetName)
 			}
@@ -177,14 +179,14 @@ func Load(path string) (Config, error) {
 					target = "dodo-paper"
 				}
 			}
-			if preset, ok := FindThemeInConfig(c.FilePath, target); ok {
+			if preset, ok := findThemeInPresets(allPresets, target); ok {
 				c.Theme = preset.Theme.Clone()
 				if err = json.Unmarshal(partial.Theme, &c.Theme); err != nil {
 					return c, fmt.Errorf("theme: %w", err)
 				}
 			}
 		}
-		if err = validateTheme(&c.Theme, c.FilePath); err != nil {
+		if err = validateTheme(&c.Theme, allPresets); err != nil {
 			return c, err
 		}
 	}

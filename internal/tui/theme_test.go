@@ -2,11 +2,15 @@ package tui
 
 import (
 	"bytes"
+	"context"
+	"image/color"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -205,6 +209,8 @@ func (f *fakePipeTty) Stop() error                 { return nil }
 func (f *fakePipeTty) Close() error                { _ = f.w.Close(); return f.r.Close() }
 
 func TestAutoThemeWithDEC2031AndOSC11LiveSwitch(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
 	ftty := newFakePipeTty()
 	defer ftty.Close()
 	ctty := terminal.NewColorTty(ftty)
@@ -220,6 +226,7 @@ func TestAutoThemeWithDEC2031AndOSC11LiveSwitch(t *testing.T) {
 	defer scr.Fini()
 
 	cfg := config.Default()
+	cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
 	cfg.Theme = config.Theme{
 		Name:  "auto",
 		Mode:  "auto",
@@ -265,13 +272,13 @@ func TestAutoThemeWithDEC2031AndOSC11LiveSwitch(t *testing.T) {
 	if _, err := ctty.Read(buf); err != nil {
 		t.Fatal(err)
 	}
-	// Drain posted refresh callback on UI thread.
+	// Non-blocking wakeup signals notifyCh; next Draw() refreshes palette & PTYs.
 	select {
-	case fn := <-app.postCh:
-		fn()
+	case <-app.notifyCh:
 	default:
-		t.Fatal("expected ColorTty OnChange to enqueue refresh callback into app.postCh")
+		t.Fatal("expected ColorTty OnChange to signal app.notifyCh without blocking")
 	}
+	app.Draw()
 
 	if app.palette.ResolvedName != "tokyo-night-day" || !app.palette.IsLight {
 		t.Fatalf("expected DEC 2031 light push to switch to tokyo-night-day, got resolved=%q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
@@ -289,17 +296,19 @@ func TestAutoThemeWithDEC2031AndOSC11LiveSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case fn := <-app.postCh:
-		fn()
+	case <-app.notifyCh:
 	default:
-		t.Fatal("expected ColorTty OnChange callback on dark switch")
+		t.Fatal("expected ColorTty OnChange wakeup on dark switch")
 	}
+	app.Draw()
 	if app.palette.ResolvedName != "tokyo-night" || app.palette.IsLight {
 		t.Fatalf("expected DEC 2031 dark push to switch back to tokyo-night, got resolved=%q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
 	}
 }
 
 func TestAutoThemeOSC11FallbackAndNoColorEnv(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
 	// 1. OSC 11 light background reply switches default "auto" to "dodo-paper" when DEC 2031 is unavailable.
 	ftty := newFakePipeTty()
 	defer ftty.Close()
@@ -316,6 +325,7 @@ func TestAutoThemeOSC11FallbackAndNoColorEnv(t *testing.T) {
 	defer scr.Fini()
 
 	cfg := config.Default()
+	cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
 	cfg.Theme, _ = func() (config.Theme, bool) {
 		pr, ok := config.FindTheme("auto")
 		return pr.Theme, ok
@@ -334,11 +344,11 @@ func TestAutoThemeOSC11FallbackAndNoColorEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case fn := <-app.postCh:
-		fn()
+	case <-app.notifyCh:
 	default:
-		t.Fatal("expected OSC 11 reply to schedule refresh callback")
+		t.Fatal("expected OSC 11 reply to signal app.notifyCh")
 	}
+	app.Draw()
 	if app.palette.ResolvedName != "dodo-paper" || !app.palette.IsLight {
 		t.Fatalf("expected OSC 11 light reply to switch auto theme to dodo-paper, got resolved=%q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
 	}
@@ -353,7 +363,10 @@ func TestAutoThemeOSC11FallbackAndNoColorEnv(t *testing.T) {
 }
 
 func TestEmbeddedPTYANSI16PaletteResolution(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
 	app, _, _, _ := newTestApp(t, 120, 36)
+	app.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
 	tp := app.mgr.FocusKind(core.PaneTerminal)
 	tab := tp.ActiveTerminal()
 	be := &dummyTermBackend{closed: make(chan struct{})}
@@ -375,9 +388,9 @@ func TestEmbeddedPTYANSI16PaletteResolution(t *testing.T) {
 		cellW := sess.VT.CellAt(0, 0)
 		cellY := sess.VT.CellAt(1, 0)
 		cellI := sess.VT.CellAt(2, 0)
-		stW := app.uvCellStyleForVT(cellW.Style, sess.VT)
-		stY := app.uvCellStyleForVT(cellY.Style, sess.VT)
-		stI := app.uvCellStyleForVT(cellI.Style, sess.VT)
+		stW := app.uvCellStyleForSession(cellW.Style, sess)
+		stY := app.uvCellStyleForSession(cellY.Style, sess)
+		stI := app.uvCellStyleForSession(cellI.Style, sess)
 
 		if stW.GetForeground() != app.palette.ANSI[15] {
 			t.Fatalf("%s: expected ANSI 97 -> palette.ANSI[15] (%v), got %v", themeName, app.palette.ANSI[15], stW.GetForeground())
@@ -398,9 +411,9 @@ func TestEmbeddedPTYANSI16PaletteResolution(t *testing.T) {
 
 	// 2. Under terminal-default, ANSI 0..15 must pass through as tcell.PaletteColor(i).
 	app.SetTheme("terminal-default", false)
-	stW := app.uvCellStyleForVT(uv.Style{Fg: ansi.BrightWhite}, sess.VT)
-	stY := app.uvCellStyleForVT(uv.Style{Fg: ansi.Yellow}, sess.VT)
-	stIdx := app.uvCellStyleForVT(uv.Style{Fg: ansi.IndexedColor(15)}, sess.VT)
+	stW := app.uvCellStyleForSession(uv.Style{Fg: ansi.BrightWhite}, sess)
+	stY := app.uvCellStyleForSession(uv.Style{Fg: ansi.Yellow}, sess)
+	stIdx := app.uvCellStyleForSession(uv.Style{Fg: ansi.IndexedColor(15)}, sess)
 	if stW.GetForeground() != tcell.PaletteColor(15) {
 		t.Fatalf("terminal-default: expected PaletteColor(15) for BrightWhite, got %v", stW.GetForeground())
 	}
@@ -540,5 +553,411 @@ func TestSettingsThemePageOnHighlightLivePreviewEscRestoreAndConfirm(t *testing.
 	data, _ := os.ReadFile(cfgPath)
 	if !strings.Contains(string(data), `"tokyo-night"`) {
 		t.Fatalf("expected tokyo-night persisted in config.json:\n%s", string(data))
+	}
+}
+
+type recordingTermBackend struct {
+	dummyTermBackend
+	mu      sync.Mutex
+	written bytes.Buffer
+	notify  chan struct{}
+}
+
+func newRecordingTermBackend() *recordingTermBackend {
+	return &recordingTermBackend{
+		dummyTermBackend: dummyTermBackend{closed: make(chan struct{})},
+		notify:           make(chan struct{}, 8),
+	}
+}
+
+func (b *recordingTermBackend) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	b.written.Write(p)
+	b.mu.Unlock()
+	select {
+	case b.notify <- struct{}{}:
+	default:
+	}
+	return len(p), nil
+}
+
+func (b *recordingTermBackend) takeWritten() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.written.String()
+	b.written.Reset()
+	return s
+}
+
+func TestPreviewDoesNotPolluteLivePTYAndRespectsOSC4(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
+	app, _, _, _ := newTestApp(t, 120, 36)
+	app.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+	app.SetTheme("dodo", false)
+
+	tp := app.mgr.FocusKind(core.PaneTerminal)
+	tab := tp.ActiveTerminal()
+	be := newRecordingTermBackend()
+	sess, err := terminal.StartBackendWithOptions(be, terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	tab.VTMu.Lock()
+	tab.Session = sess
+	tab.Exited = false
+	tab.VTMu.Unlock()
+
+	app.syncTerminalThemeColors()
+
+	// Subscribe child PTY to DEC Mode 2031 and apply explicit child OSC 4 override on slot 3.
+	sess.Feed([]byte("\x1b[?2031h\x1b]4;3;rgb:1212/3434/5656\x07\x1b[33mY\x1b[97mW\x1b[0m"))
+	time.Sleep(40 * time.Millisecond)
+	_ = be.takeWritten()
+
+	paper, _ := config.FindTheme("dodo-paper")
+	origVTBG := sess.VT.BackgroundColor()
+
+	// Hover-preview light theme -> must NOT mutate VT BG, must NOT emit DEC 2031, must NOT clobber OSC 4 slot 3.
+	app.previewThemePreset(paper)
+	time.Sleep(50 * time.Millisecond)
+	if got := be.takeWritten(); strings.Contains(got, "\x1b[?997;") {
+		t.Fatalf("preview must not emit DEC 2031 to live PTY, got %q", got)
+	}
+	if sess.VT.BackgroundColor() != origVTBG {
+		t.Fatalf("preview must not mutate live PTY VT background: before=%v after=%v", origVTBG, sess.VT.BackgroundColor())
+	}
+	if !sess.HasOSC4Override(3) {
+		t.Fatal("expected OSC 4 override on slot 3 to remain intact during preview")
+	}
+	// Side-by-side preview still renders non-OSC4 ANSI 15 using preview palette, while preserving OSC 4 slot 3!
+	stY := app.uvCellStyleForSession(sess.VT.CellAt(0, 0).Style, sess)
+	stW := app.uvCellStyleForSession(sess.VT.CellAt(1, 0).Style, sess)
+	if stY.GetForeground() != tcell.NewRGBColor(0x12, 0x34, 0x56) {
+		t.Fatalf("expected child OSC 4 slot 3 (#123456) preserved during preview, got %v", stY.GetForeground())
+	}
+	if stW.GetForeground() != app.palette.ANSI[15] {
+		t.Fatalf("expected non-overridden ANSI 15 to preview live (%v), got %v", app.palette.ANSI[15], stW.GetForeground())
+	}
+
+	// Commit light theme via SetTheme -> single DEC 2031 push (no double flicker), OSC 4 slot 3 still preserved.
+	app.SetTheme("dodo-paper", false)
+	select {
+	case <-be.notify:
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for DEC 2031 push on SetTheme")
+	}
+	time.Sleep(50 * time.Millisecond)
+	pushed := be.takeWritten()
+	if count := strings.Count(pushed, "\x1b[?997;2n"); count != 1 {
+		t.Fatalf("expected exactly 1 DEC 2031 light push on SetTheme, got %d in %q", count, pushed)
+	}
+	if !sess.HasOSC4Override(3) {
+		t.Fatal("expected SetThemeColors to preserve child OSC 4 override on slot 3")
+	}
+	r, g, b, _ := sess.VT.IndexedColor(3).RGBA()
+	if r>>8 != 0x12 || g>>8 != 0x34 || b>>8 != 0x56 {
+		t.Fatalf("expected VT.IndexedColor(3) to stay #123456 after SetTheme, got %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	// Child sends OSC 104;3 -> clears override and restores dodo-paper ANSI[3].
+	sess.Feed([]byte("\x1b]104;3\x07"))
+	if sess.HasOSC4Override(3) {
+		t.Fatal("expected OSC 104;3 to clear OSC 4 override")
+	}
+	stYAfter := app.uvCellStyleForSession(sess.VT.CellAt(0, 0).Style, sess)
+	if stYAfter.GetForeground() != app.palette.ANSI[3] {
+		t.Fatalf("expected slot 3 after OSC 104 to match dodo-paper ANSI[3] (%v), got %v", app.palette.ANSI[3], stYAfter.GetForeground())
+	}
+}
+
+func TestColorTtyOnChangeNonBlockingAndRunClosesQuitCh(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
+	ftty := newFakePipeTty()
+	defer ftty.Close()
+	ctty := terminal.NewColorTty(ftty)
+
+	mt := tcellvt.NewMockTerm(tcellvt.MockOptSize{X: tcellvt.Col(100), Y: tcellvt.Row(30)})
+	scr, err := tcell.NewTerminfoScreenFromTty(mt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := scr.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer scr.Fini()
+
+	cfg := config.Default()
+	cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: t.TempDir(), Config: cfg, SkipTermPTY: true})
+	defer mgr.Close()
+
+	app := New(AppOptions{Manager: mgr, Config: cfg, Screen: scr, ColorTTY: ctty, Version: "test"})
+
+	// Fill postCh completely to prove ColorTty.Read's OnChange cannot deadlock even if postCh is saturated.
+	for i := 0; i < cap(app.postCh); i++ {
+		app.postCh <- func() {}
+	}
+	go func() { _, _ = ftty.w.Write([]byte("\x1b[?997;2n")) }()
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 32)
+		_, err := ctty.Read(buf)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ctty.Read failed: %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("ColorTty.Read blocked when app.postCh was full")
+	}
+
+	// Verify Run closes quitCh on context cancellation.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := app.Run(ctx); err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	select {
+	case <-app.quitCh:
+	default:
+		t.Fatal("expected App.Run to close quitCh on return via defer RequestQuit()")
+	}
+}
+
+func TestThemePreviewReconcilesOnHideCloseModalReplaceAndReload(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
+	app, _, _, _ := newTestApp(t, 120, 36)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	app.cfg.FilePath = cfgPath
+	app.SetTheme("dodo", true)
+	dodoBG := app.palette.BG
+
+	// 1. Preview in Settings -> hideActivePane() restores immediately.
+	app.openConfigPane()
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.configView(p.ID)
+	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
+	if !app.themePreviewing || app.palette.BG == dodoBG {
+		t.Fatal("expected Settings theme preview active")
+	}
+	app.hideActivePane()
+	if app.themePreviewing || app.palette.BG != dodoBG {
+		t.Fatalf("expected hideActivePane to cancel theme preview, previewing=%v bg=%v want=%v", app.themePreviewing, app.palette.BG, dodoBG)
+	}
+
+	// 2. Preview in /theme modal -> another openModal() triggers previous OnCancel and restores theme.
+	app.openThemePickerModal()
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+	if !app.themePreviewing || app.palette.BG == dodoBG {
+		t.Fatal("expected /theme modal preview active")
+	}
+	app.openCommandPalette()
+	if app.themePreviewing || app.palette.BG != dodoBG {
+		t.Fatalf("expected replacing /theme modal with command palette to restore theme, previewing=%v bg=%v", app.themePreviewing, app.palette.BG)
+	}
+	app.dismissAllModals()
+
+	// 3. Preview in /theme modal -> concurrent reloadConfig after disk change to "nord" -> Esc must NOT roll back to stale "dodo".
+	app.openThemePickerModal()
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+	if err := config.SaveTheme(cfgPath, "nord"); err != nil {
+		t.Fatal(err)
+	}
+	app.reloadConfig(false)
+	nordPreset, _ := config.FindTheme("nord")
+	nordBG := parseHexColor(nordPreset.Theme.Background, tcell.ColorDefault)
+	if app.palette.BG != nordBG || app.themePreviewing {
+		t.Fatalf("expected reloadConfig to apply nord (%v) and clear previewing, got bg=%v previewing=%v", nordBG, app.palette.BG, app.themePreviewing)
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+	if app.palette.BG != nordBG {
+		t.Fatalf("expected Esc after concurrent reloadConfig to stay on nord (%v), got %v", nordBG, app.palette.BG)
+	}
+
+	// 4. Preview in Settings on a second tab -> closing tab reconciles preview back to nord.
+	p2 := app.mgr.NewWorkspaceTabWithKind(core.PaneConfig)
+	app.initConfigPane(p2)
+	app.SyncFocusWithActivePane()
+	v2 := app.configView(p2.ID)
+	app.enterThemeConfigPage(v2, configPageTheme, app.activeThemeName())
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
+	if !app.themePreviewing {
+		t.Fatal("expected second-tab Settings preview active")
+	}
+	app.closeActiveTab()
+	if app.themePreviewing || app.palette.BG != nordBG {
+		t.Fatalf("expected closeActiveTab to cancel preview and restore nord (%v), previewing=%v bg=%v", nordBG, app.themePreviewing, app.palette.BG)
+	}
+}
+
+func TestMultiClientCoherentThemeAndZeroClientDetachPreservation(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
+	cfg := config.Default()
+	cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+	cfg.Theme = config.Theme{
+		Name:  "auto",
+		Mode:  "auto",
+		Dark:  "tokyo-night",
+		Light: "tokyo-night-day",
+	}
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: t.TempDir(), Config: cfg, SkipTermPTY: true})
+	defer mgr.Close()
+
+	app := New(AppOptions{Manager: mgr, Config: cfg, Version: "test"})
+	app.mirror = newMirrorScreen()
+
+	// Client 1: dark terminal; Client 2: light terminal.
+	ftty1 := newFakePipeTty()
+	defer ftty1.Close()
+	ctty1 := terminal.NewColorTty(ftty1)
+	go func() { _, _ = ftty1.w.Write([]byte("\x1b[?997;1n\x1b]11;rgb:1212/1111/1010\x07")) }()
+	buf := make([]byte, 64)
+	_, _ = ctty1.Read(buf)
+
+	ftty2 := newFakePipeTty()
+	defer ftty2.Close()
+	ctty2 := terminal.NewColorTty(ftty2)
+	go func() { _, _ = ftty2.w.Write([]byte("\x1b[?997;2n\x1b]11;rgb:f7f7/f3f3/ecec\x07")) }()
+	_, _ = ctty2.Read(buf)
+
+	mt1 := tcellvt.NewMockTerm(tcellvt.MockOptSize{X: 100, Y: 30})
+	scr1, _ := tcell.NewTerminfoScreenFromTty(mt1)
+	_ = scr1.Init()
+	defer scr1.Fini()
+
+	mt2 := tcellvt.NewMockTerm(tcellvt.MockOptSize{X: 100, Y: 30})
+	scr2, _ := tcell.NewTerminfoScreenFromTty(mt2)
+	_ = scr2.Init()
+	defer scr2.Fini()
+
+	app.mirror.add(&attachedClient{id: 1, screen: scr1, colorTTY: ctty1, width: 100, height: 30})
+	app.mirror.add(&attachedClient{id: 2, screen: scr2, colorTTY: ctty2, width: 100, height: 30})
+
+	// Active client 2 -> coherent light theme + light OSC 11 BG (never mixed with client 1).
+	app.lastActiveClientID = 2
+	app.refreshTerminalTheme()
+	if app.palette.ResolvedName != "tokyo-night-day" || !app.palette.IsLight {
+		t.Fatalf("expected coherent light theme from client 2, got resolved=%q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
+	}
+	if !colorIsLightWCAG(app.terminalColors.Background) {
+		t.Fatalf("expected client 2 light background preserved coherently, got %v", app.terminalColors.Background)
+	}
+
+	// Active client 1 -> coherent dark theme + dark OSC 11 BG.
+	app.lastActiveClientID = 1
+	app.refreshTerminalTheme()
+	if app.palette.ResolvedName != "tokyo-night" || app.palette.IsLight {
+		t.Fatalf("expected coherent dark theme from client 1, got resolved=%q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
+	}
+
+	// Switch back to client 2 (light), then detach ALL clients -> 0 clients must NOT reset to dark.
+	app.lastActiveClientID = 2
+	app.refreshTerminalTheme()
+	app.mirror.remove(1)
+	app.mirror.remove(2)
+	app.lastActiveClientID = 0
+	app.refreshTerminalTheme()
+	if app.palette.ResolvedName != "tokyo-night-day" || !app.palette.IsLight {
+		t.Fatalf("expected 0-client detach to preserve last light theme, got resolved=%q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
+	}
+}
+
+func TestSetThemeDiskFailureRollbackAndCrossPolarityOverrideContrast(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
+	app, _, _, _ := newTestApp(t, 120, 36)
+	app.SetTheme("dracula", false)
+	origBG := app.palette.BG
+
+	// Point FilePath at a directory so SaveTheme fails on disk write.
+	app.cfg.FilePath = t.TempDir()
+	app.SetTheme("nord", true)
+	if app.cfg.Theme.Name != "dracula" || app.palette.BG != origBG {
+		t.Fatalf("SetTheme must not mutate memory when disk persist fails: name=%q bg=%v", app.cfg.Theme.Name, app.palette.BG)
+	}
+
+	// Cross-polarity legacy top-level background override ("dodo-paper" with dark "#101010" background)
+	// must never produce unreadable dark-on-dark foreground or ANSI text.
+	paper, _ := config.FindTheme("dodo-paper")
+	mixed := paper.Theme.Clone()
+	mixed.Background = "#101010"
+	p, _ := buildTheme(mixed)
+	if cr := contrastRatio(p.FG, p.BG); cr < 4.5 {
+		t.Fatalf("expected cross-polarity background override to maintain FG/BG >= 4.5, got %.2f", cr)
+	}
+	if cr := contrastRatio(p.Muted, p.BG); cr < 4.5 {
+		t.Fatalf("expected cross-polarity Muted/BG >= 4.5, got %.2f", cr)
+	}
+	if cr := contrastRatio(p.ANSI[15], p.BG); cr < 4.5 {
+		t.Fatalf("expected cross-polarity ANSI[15]/BG >= 4.5, got %.2f", cr)
+	}
+}
+
+func TestNoColorEmptyTerminalColorsAndLowColorReverseFallback(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "1")
+	app, _, _, _ := newTestApp(t, 100, 30)
+	app.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+	app.SetTheme("dodo-paper", false)
+
+	tc := app.paletteToTerminalColors()
+	if tc.FG != nil || tc.BG != nil || tc.Palette != nil || tc.IsLight {
+		t.Fatalf("expected empty TerminalThemeColors under NO_COLOR=1, got %+v", tc)
+	}
+
+	// Low-color (8/16-color) terminal fallback uses Reverse(true) for Selection/Pills
+	// and terminal-default stays strictly on ANSI palette colors (no hardcoded RGB).
+	dodo, _ := config.FindTheme("dodo")
+	_, lowSt := buildThemeWithOptions(dodo.Theme, themeBuildOptions{LowColor: true})
+	if !lowSt.Selection.HasReverse() || !lowSt.AccentPill.HasReverse() || !lowSt.WarningPill.HasReverse() {
+		t.Fatal("expected LowColor=true to use Reverse(true) for Selection, AccentPill, and WarningPill")
+	}
+
+	td, _ := config.FindTheme("terminal-default")
+	tdP, tdSt := buildThemeWithOptions(td.Theme, themeBuildOptions{LowColor: true})
+	if tdP.Accent.IsRGB() {
+		t.Fatalf("expected built-in terminal-default Accent to be ANSI palette, got RGB %v", tdP.Accent)
+	}
+	if tdP.Border.IsRGB() || tdP.Disabled.IsRGB() || tdP.QuoteBar.IsRGB() {
+		t.Fatalf("expected terminal-default Border/Disabled/QuoteBar to avoid RGB DarkGray, got border=%v disabled=%v quote=%v", tdP.Border, tdP.Disabled, tdP.QuoteBar)
+	}
+	if !tdSt.Muted.HasDim() || !tdSt.Border.HasDim() {
+		t.Fatal("expected LowColor terminal-default Muted/Border to use Dim(true)")
+	}
+}
+
+func TestThemeModeExplicitDarkLightAndTransparentReverseCursorGuard(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
+	app, _, _, _ := newTestApp(t, 100, 30)
+	app.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+
+	// Explicit mode:"light" overrides name:"dracula" consistently in both resolveEffectiveTheme and activeThemeName.
+	app.cfg.Theme = config.Theme{Name: "dracula", Mode: "light", Light: "dodo-paper"}
+	app.palette, app.styles = buildThemeWithOptions(app.cfg.Theme, app.themeBuildOpts())
+	if app.activeThemeName() != "dodo-paper" || app.palette.ResolvedName != "dodo-paper" {
+		t.Fatalf("expected mode=light to report dodo-paper everywhere, active=%q resolved=%q", app.activeThemeName(), app.palette.ResolvedName)
+	}
+
+	// Transparent light theme + white reverse-video cursor must stay high-contrast using ReferenceBG.
+	paper, _ := config.FindTheme("dodo-paper")
+	glass := paper.Theme.Clone()
+	glass.Background = "transparent"
+	app.palette, app.styles = buildThemeWithOptions(glass, app.themeBuildOpts())
+	st := app.uvCellStyleForSession(uv.Style{
+		Fg:    color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff},
+		Attrs: uv.AttrReverse,
+	}, nil)
+	if cr := contrastRatio(st.GetForeground(), st.GetBackground()); cr < 4.5 {
+		t.Fatalf("expected transparent-mode reverse cursor guard contrast >= 4.5, got %.2f (fg=%v bg=%v)", cr, st.GetForeground(), st.GetBackground())
 	}
 }
