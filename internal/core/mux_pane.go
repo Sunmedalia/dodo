@@ -1,0 +1,477 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"dodo/internal/daemon"
+	"dodo/internal/terminal"
+)
+
+// --- Split ---
+
+func (m *WorkspaceManager) muxSplit(req daemon.MuxSplitRequest) (daemon.MuxSplitResponse, error) {
+	axis := SplitHorizontal
+	if strings.EqualFold(strings.TrimSpace(req.Axis), "vertical") {
+		axis = SplitVertical
+	}
+	kind := PaneTerminal
+	if req.Kind != "" {
+		k, ok := NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
+		if !ok {
+			return daemon.MuxSplitResponse{}, invalidControl("unknown pane kind " + req.Kind)
+		}
+		kind = k
+	}
+	ratio := req.Ratio
+	if ratio <= 0 {
+		ratio = 0.50
+	}
+
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	ws, target, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxSplitResponse{}, err
+	}
+	spawnDir := strings.TrimSpace(req.Dir)
+	if spawnDir != "" {
+		if !filepath.IsAbs(spawnDir) {
+			spawnDir = filepath.Join(ws.Root, spawnDir)
+		}
+		spawnDir = filepath.Clean(spawnDir)
+		st, statErr := os.Stat(spawnDir)
+		if statErr != nil || !st.IsDir() {
+			m.mu.Unlock()
+			return daemon.MuxSplitResponse{}, invalidControl(fmt.Sprintf("invalid directory %q", req.Dir))
+		}
+	}
+	tab := target.tab
+	prevActive := tab.ActivePaneID
+	p := m.splitPaneWithOptsLocked(ws, target, axis, kind, ratio, req.Before, terminalSpawnOpts{
+		Dir:   spawnDir,
+		Title: strings.TrimSpace(req.Title),
+		Cmd:   strings.TrimSpace(req.Cmd),
+	})
+	if req.Focus != nil && !*req.Focus {
+		tab.ActivePaneID = prevActive
+	}
+	info, meta := m.paneInfoLocked(ws, p)
+	m.mu.Unlock()
+
+	if meta != nil {
+		insp := terminal.InspectSnapshot(*meta)
+		info.Foreground = insp.Foreground
+		if insp.Agent != "" {
+			info.DetectedAgent = &daemon.MuxAgentBadge{ID: insp.Agent, Name: insp.AgentName}
+		}
+	}
+	m.emitChange()
+	return daemon.MuxSplitResponse{Pane: info}, nil
+}
+
+// --- Focus / Zoom / Resize / Layout ---
+
+func (m *WorkspaceManager) muxFocus(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	ws, p, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	if p != nil {
+		m.focusPaneLocked(ws, p)
+	}
+	paneID := ws.ActivePaneID
+	wsID := ws.ID
+	tabID := 0
+	if ws.WorkspaceTab != nil {
+		tabID = ws.WorkspaceTab.ID
+	}
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID, PaneID: paneID}, nil
+}
+
+func (m *WorkspaceManager) muxZoom(req daemon.MuxZoomRequest) (daemon.MuxZoomResponse, error) {
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	ws, p, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxZoomResponse{}, err
+	}
+	m.ensureVisibleLocked(p)
+	tab := p.tab
+	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+	case "on":
+		tab.ZoomedPaneID = p.ID
+	case "off":
+		tab.ZoomedPaneID = 0
+	default:
+		if tab.ZoomedPaneID == p.ID {
+			tab.ZoomedPaneID = 0
+		} else {
+			tab.ZoomedPaneID = p.ID
+		}
+	}
+	resp := daemon.MuxZoomResponse{
+		WorkspaceID:  ws.ID,
+		PaneID:       p.ID,
+		Zoomed:       tab.ZoomedPaneID != 0,
+		ZoomedPaneID: tab.ZoomedPaneID,
+	}
+	m.mu.Unlock()
+	m.emitChange()
+	return resp, nil
+}
+
+func (m *WorkspaceManager) muxResize(req daemon.MuxResizeRequest) (daemon.MuxOKResponse, error) {
+	var dir NavDir
+	switch strings.ToLower(strings.TrimSpace(req.Dir)) {
+	case "left", "l":
+		dir = DirLeft
+	case "right", "r":
+		dir = DirRight
+	case "up", "u":
+		dir = DirUp
+	case "down", "d":
+		dir = DirDown
+	default:
+		return daemon.MuxOKResponse{}, invalidControl("invalid resize direction " + req.Dir)
+	}
+	step := req.Step
+	if step <= 0 {
+		step = 0.05
+	}
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	ws, p, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	ok := ResizePane(p.tab.Layout, p.ID, dir, step)
+	wsID, paneID := ws.ID, p.ID
+	m.mu.Unlock()
+	if ok {
+		m.emitChange()
+	}
+	return daemon.MuxOKResponse{OK: ok, WorkspaceID: wsID, PaneID: paneID}, nil
+}
+
+func (m *WorkspaceManager) muxLayout(req daemon.MuxLayoutRequest) (daemon.MuxOKResponse, error) {
+	preset := LayoutPreset(strings.ToLower(strings.TrimSpace(req.Preset)))
+	switch preset {
+	case "columns":
+		preset = PresetEvenH
+	case "rows":
+		preset = PresetEvenV
+	}
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	if ws == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
+	}
+	tab := ws.WorkspaceTab
+	if strings.TrimSpace(req.Tab) != "" {
+		tab = m.findTabInWorkspaceLocked(ws, req.Tab)
+		if tab == nil {
+			m.mu.Unlock()
+			return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+		}
+	}
+	node, err := BuildPresetLayout(tab.Layout.LeafIDs(), preset)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, invalidControl(err.Error())
+	}
+	tab.Layout = node
+	tab.ZoomedPaneID = 0
+	wsID, tabID := ws.ID, tab.ID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID}, nil
+}
+
+// --- Kill Pane / Kill Workspace (with Busy Safety Guard) ---
+
+func (m *WorkspaceManager) muxKillPane(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	ws, p, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	if !req.Force {
+		if busy, reason := paneBusyForMuxLocked(p); busy {
+			m.mu.Unlock()
+			return daemon.MuxOKResponse{}, busyControl(reason)
+		}
+	}
+	wsID, paneID := ws.ID, p.ID
+	err = m.closePaneLocked(ws, paneID)
+	m.mu.Unlock()
+	if err != nil {
+		return daemon.MuxOKResponse{}, invalidControl(err.Error())
+	}
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
+}
+
+// --- Hide / Show / Toggle (Dodo Keep-Alive Companion Feature) ---
+
+func (m *WorkspaceManager) muxHide(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	ws, p, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	if err := m.hidePaneLocked(p); err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, invalidControl(err.Error())
+	}
+	wsID, paneID := ws.ID, p.ID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
+}
+
+func (m *WorkspaceManager) muxShow(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	ws, p, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	m.focusPaneLocked(ws, p)
+	wsID, paneID := ws.ID, p.ID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
+}
+
+func (m *WorkspaceManager) muxToggle(req daemon.MuxToggleRequest) (daemon.MuxOKResponse, error) {
+	kind, ok := NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
+	if !ok {
+		return daemon.MuxOKResponse{}, invalidControl("unknown pane kind " + req.Kind)
+	}
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	if ws == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
+	}
+	var msg string
+	var paneID int
+	if p := ws.FindPaneByKind(kind); p != nil && len(ws.Layout.LeafIDs()) > 1 {
+		paneID = p.ID
+		if err := m.hidePaneLocked(p); err != nil {
+			m.mu.Unlock()
+			return daemon.MuxOKResponse{}, invalidControl(err.Error())
+		}
+		msg = "hidden"
+	} else {
+		p := m.openKindLocked(ws, kind)
+		paneID = p.ID
+		msg = "shown"
+	}
+	wsID := ws.ID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID, Message: msg}, nil
+}
+
+func (m *WorkspaceManager) muxRenamePane(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error) {
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	ws, p, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, invalidControl("only terminal panes support custom titles")
+	}
+	t := p.ActiveTerminal()
+	if t == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, invalidControl("terminal pane has no active tab")
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		t.CustomTitle = false
+		if t.Session != nil {
+			t.VTMu.Lock()
+			if t.Session.Title != "" {
+				t.Title = t.Session.Title
+			}
+			t.VTMu.Unlock()
+		}
+	} else {
+		t.Title = title
+		t.CustomTitle = true
+	}
+	wsID, paneID := ws.ID, p.ID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
+}
+
+func (m *WorkspaceManager) muxRespawnPane(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	ws, p, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, invalidControl("respawn-pane only supports terminal panes")
+	}
+	if !req.Force {
+		if busy, reason := paneBusyForMuxLocked(p); busy {
+			m.mu.Unlock()
+			return daemon.MuxOKResponse{}, busyControl(reason)
+		}
+	}
+	var dir, title string
+	var oldSess *terminal.Session
+	if old := p.ActiveTerminal(); old != nil {
+		dir = old.Dir
+		if old.CustomTitle {
+			title = old.Title
+		}
+		for i, tab := range p.Terms {
+			if tab == old {
+				p.Terms = append(p.Terms[:i], p.Terms[i+1:]...)
+				oldSess = old.Session
+				break
+			}
+		}
+	}
+	m.spawnTerminalTabWithOptsLocked(ws, p, terminalSpawnOpts{Dir: dir, Title: title})
+	wsID, paneID := ws.ID, p.ID
+	m.mu.Unlock()
+	if oldSess != nil {
+		go oldSess.Close()
+	}
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
+}
+
+func (m *WorkspaceManager) muxSwapPane(req daemon.MuxSwapPaneRequest) (daemon.MuxOKResponse, error) {
+	if strings.TrimSpace(req.Target) == "" {
+		return daemon.MuxOKResponse{}, invalidControl("swap-pane requires a target pane")
+	}
+	req.Source = m.preResolveAgentPredicate(req.Source)
+	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.mu.Lock()
+	wsA, pA, err := m.resolveTargetLocked(req.Source)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	wsB, pB, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	if wsA != wsB {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, invalidControl("cannot swap panes across different workspaces")
+	}
+	if pA.ID == pB.ID {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{OK: true, WorkspaceID: wsA.ID, PaneID: pA.ID}, nil
+	}
+	m.ensureVisibleLocked(pA)
+	m.ensureVisibleLocked(pB)
+	leafA := pA.tab.Layout.FindLeaf(pA.ID)
+	leafB := pB.tab.Layout.FindLeaf(pB.ID)
+	if leafA == nil || leafB == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, invalidControl("cannot locate panes in layout")
+	}
+	tabA, tabB := pA.tab, pB.tab
+	leafA.PaneID, leafB.PaneID = pB.ID, pA.ID
+	pA.tab, pB.tab = tabB, tabA
+	if tabA != tabB {
+		if tabA.ActivePaneID == pA.ID {
+			tabA.ActivePaneID = pB.ID
+		}
+		if tabB.ActivePaneID == pB.ID {
+			tabB.ActivePaneID = pA.ID
+		}
+		if tabA.ZoomedPaneID == pA.ID {
+			tabA.ZoomedPaneID = 0
+		}
+		if tabB.ZoomedPaneID == pB.ID {
+			tabB.ZoomedPaneID = 0
+		}
+	}
+	wsID, paneID := wsA.ID, pA.ID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
+}
+
+// --- Open File in Files Pane ---
+
+func (m *WorkspaceManager) muxOpen(ctx context.Context, req daemon.MuxOpenRequest) (daemon.MuxOpenResponse, error) {
+	if strings.TrimSpace(req.Path) == "" {
+		return daemon.MuxOpenResponse{}, invalidControl("file path is required")
+	}
+	m.mu.Lock()
+	var ws *Workspace
+	var p *Pane
+	if strings.TrimSpace(req.Target) != "" {
+		var err error
+		ws, p, err = m.resolveTargetLocked(req.Target)
+		if err != nil {
+			m.mu.Unlock()
+			return daemon.MuxOpenResponse{}, err
+		}
+	} else {
+		ws = m.activeWorkspaceLocked()
+		if ws == nil {
+			m.mu.Unlock()
+			return daemon.MuxOpenResponse{}, notFoundControl("no active workspace")
+		}
+	}
+	if p == nil || p.Kind != PaneFiles {
+		p = m.openKindLocked(ws, PaneFiles)
+	} else {
+		m.focusPaneLocked(ws, p)
+	}
+	fc := p.Files
+	if fc == nil {
+		fc = ws.Files
+	}
+	wsID, paneID := ws.ID, p.ID
+	m.mu.Unlock()
+
+	if err := fc.OpenFile(ctx, req.Path); err != nil {
+		return daemon.MuxOpenResponse{}, invalidControl(err.Error())
+	}
+	m.emitChange()
+	return daemon.MuxOpenResponse{
+		OK:          true,
+		WorkspaceID: wsID,
+		PaneID:      paneID,
+		Path:        fc.Snapshot().RelPath,
+		Line:        req.Line,
+	}, nil
+}

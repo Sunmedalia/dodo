@@ -236,22 +236,33 @@ type ManagerOptions struct {
 	Backend     workspace.Backend
 	DaemonID    string
 	DaemonSock  string
-	InboxPath   string // optional override for shared inbox JSONL persistence
-	OnChange    func()
-	SkipTermPTY bool // for lightweight unit tests that don't spawn a shell
+	InboxPath    string // optional override for shared inbox JSONL persistence
+	OnChange     func()
+	OnTermOutput func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
+	SkipTermPTY  bool   // for lightweight unit tests that don't spawn a shell
 }
 
 // WorkspaceManager is the single source of truth for all workspaces, panes,
 // agents, terminals, diff reviews, and file previews.
 type WorkspaceManager struct {
-	mu          sync.RWMutex
-	root        string
-	cfg         config.Config
-	backend     workspace.Backend
-	daemonID    string
-	daemonSock  string
-	onChange    func()
-	skipTermPTY bool
+	mu           sync.RWMutex
+	root         string
+	cfg          config.Config
+	backend      workspace.Backend
+	daemonID     string
+	daemonSock   string
+	onChange     func()
+	onTermOutput func()
+	skipTermPTY  bool
+
+	uiAttached    atomic.Bool
+	drainOnce     sync.Once
+	drainStopOnce sync.Once
+	drainStarted  atomic.Bool
+	drainClosed   atomic.Bool
+	drainCh       chan struct{}
+	drainStop     chan struct{}
+	drainDone     chan struct{}
 
 	workspaces []*Workspace
 	switching  map[string]bool // checkout roots with a branch switch running
@@ -293,17 +304,21 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		inboxStore, _ = inbox.Open("", inbox.DefaultMaxMessages)
 	}
 	m := &WorkspaceManager{
-		root:        root,
-		cfg:         cfg,
-		backend:     backend,
-		daemonID:    opts.DaemonID,
-		daemonSock:  opts.DaemonSock,
-		onChange:    opts.OnChange,
-		skipTermPTY: opts.SkipTermPTY,
-		nextWSID:    1,
-		nextPaneID:  1,
-		events:      newMuxEventBus(),
-		inbox:       inboxStore,
+		root:         root,
+		cfg:          cfg,
+		backend:      backend,
+		daemonID:     opts.DaemonID,
+		daemonSock:   opts.DaemonSock,
+		onChange:     opts.OnChange,
+		onTermOutput: opts.OnTermOutput,
+		skipTermPTY:  opts.SkipTermPTY,
+		drainCh:      make(chan struct{}, 1),
+		drainStop:    make(chan struct{}),
+		drainDone:    make(chan struct{}),
+		nextWSID:     1,
+		nextPaneID:   1,
+		events:       newMuxEventBus(),
+		inbox:        inboxStore,
 	}
 	// Initialize workspace #1 on main repo root with a primary Agent pane.
 	branch := ""
@@ -317,6 +332,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 }
 
 func (m *WorkspaceManager) emitChange() {
+	m.nudgeBackgroundDrainIfStarted()
 	if m.onChange != nil {
 		m.onChange()
 	}
@@ -570,19 +586,8 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			DefaultFG:       defaultFG,
 			DefaultBG:       defaultBG,
 			Env:             env,
-			OnOutput: func(chunk []byte) {
-				tab.VTMu.Lock()
-				if tab.Session != nil {
-					tab.Session.Feed(chunk)
-				}
-				tab.VTMu.Unlock()
-				m.publishEvent(daemon.MuxEvent{
-					Type:        "pane.output",
-					WorkspaceID: wsID,
-					TabID:       wsTabID,
-					PaneID:      paneID,
-				})
-				m.emitChange()
+			OnDataReady: func() {
+				m.onTerminalDataReady(wsID, paneID, tab)
 			},
 			OnBell: func() {
 				m.publishEvent(daemon.MuxEvent{
@@ -630,10 +635,12 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				m.emitChange()
 			},
 		}
+		var startedSess *terminal.Session
 		if sess, err := m.backend.StartTerminalWithOptions(context.Background(), opts); err == nil {
 			tab.VTMu.Lock()
 			tab.Session = sess
 			tab.VTMu.Unlock()
+			startedSess = sess
 			if strings.TrimSpace(spawnOpts.Cmd) != "" {
 				_ = sess.SendInput(spawnOpts.Cmd, terminal.InputOptions{Submit: true})
 			}
@@ -641,6 +648,12 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			tab.Exited = true
 			tab.ExitErr = err
 		}
+		p.Terms = append(p.Terms, tab)
+		p.ActiveTab = len(p.Terms) - 1
+		if startedSess != nil && startedSess.HasPendingOutput() {
+			m.onTerminalDataReadyLocked(ws, p, tab)
+		}
+		return tab
 	}
 	p.Terms = append(p.Terms, tab)
 	p.ActiveTab = len(p.Terms) - 1
@@ -1473,6 +1486,7 @@ func (m *WorkspaceManager) JumpToPendingPermission() (*Workspace, *Pane, *Pendin
 
 // Close tears down every agent session, terminal PTY, and backend cleanly.
 func (m *WorkspaceManager) Close() {
+	m.stopBackgroundDrain()
 	m.mu.Lock()
 	var panes []*Pane
 	for _, ws := range m.workspaces {

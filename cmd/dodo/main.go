@@ -227,6 +227,11 @@ func runStandalone(cfg config.Config, target string) error {
 				app.Notify()
 			}
 		},
+		OnTermOutput: func() {
+			if app != nil {
+				app.NotifyTerm()
+			}
+		},
 	})
 	defer mgr.Close()
 
@@ -343,6 +348,11 @@ func runDaemonServer(cfgPath string, headless bool, id, sockPath, metaPath strin
 		OnChange: func() {
 			if app != nil {
 				app.Notify()
+			}
+		},
+		OnTermOutput: func() {
+			if app != nil {
+				app.NotifyTerm()
 			}
 		},
 	})

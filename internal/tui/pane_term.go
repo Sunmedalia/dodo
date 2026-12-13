@@ -119,9 +119,25 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		return
 	}
 
-	// Sync PTY dimensions to viewport
+	// Drain bounded PTY output inline on the UI loop and sync PTY dimensions
+	// under a single VTMu acquisition (zero lock contention with the PTY reader).
+	var drained int
+	defer func() {
+		if drained > 0 {
+			wsTabID := 0
+			if ws.WorkspaceTab != nil {
+				wsTabID = ws.WorkspaceTab.ID
+			}
+			a.mgr.PublishPaneOutput(ws.ID, wsTabID, p.ID)
+		}
+	}()
 	tab.VTMu.Lock()
 	defer tab.VTMu.Unlock()
+	var more bool
+	drained, more = tab.DrainOutputLocked(core.TermDrainBudgetBytes)
+	if more {
+		a.moreTermOutput = true
+	}
 	if tab.Session.VT.Width() != inner.W || tab.Session.VT.Height() != h {
 		_ = tab.Session.Resize(inner.W, h)
 	}

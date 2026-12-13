@@ -25,6 +25,8 @@ type AttachConnection struct {
 	TargetDir     string
 	TargetFile    string
 	WorkspaceMode string
+	ClientEnv     map[string]string
+	IconCaps      terminal.IconCapabilities
 	ToolEnv       map[string]string
 	Multiplexer   string
 }
@@ -199,6 +201,10 @@ func (s *Server) UpdateState(st StateSnapshot) {
 	}
 	if st.RunningLanes < 0 {
 		st.RunningLanes = 0
+	}
+	if st == s.state {
+		s.stateMu.Unlock()
+		return
 	}
 	s.state = st
 	if (st.Attached && !wasAttached) || st.AttachedClients > prevClients {
@@ -618,8 +624,9 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		PixelWidth:  hello.PixelWidth,
 		PixelHeight: hello.PixelHeight,
 	})
+	clientEnv := FilterClientEnv(hello.Env)
 	_ = rt.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	screen, colorTTY, err := InitRemoteScreen(rt, hello.Env)
+	screen, colorTTY, err := InitRemoteScreen(rt, clientEnv)
 	_ = rt.SetWriteDeadline(time.Time{})
 	if err != nil {
 		rt.SetDetachNotice(DetachError, "failed to initialize terminal screen: "+err.Error(), 1)
@@ -634,6 +641,8 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		TargetDir:     CanonicalPath(hello.TargetDir),
 		TargetFile:    CanonicalPath(hello.TargetFile),
 		WorkspaceMode: NormalizeWorkspaceMode(hello.WorkspaceMode),
+		ClientEnv:     clientEnv,
+		IconCaps:      DetectClientIconCapabilities(clientEnv),
 		ToolEnv:       FilterToolEnv(hello.ToolEnv),
 		Multiplexer:   string(clipboard.ParseMultiplexer(hello.Multiplexer)),
 	}

@@ -214,6 +214,7 @@ var clientEnvAllowlist = []string{
 	"COLORFGBG",
 	"TERM_PROGRAM",
 	"TERM_PROGRAM_VERSION",
+	"TERM_SESSION_ID",
 	"TCELL_TRUECOLOR",
 	"TCELL_KEYBOARD_PROTOCOL",
 	"TCELL_NEGOTIATE",
@@ -228,6 +229,31 @@ var clientEnvAllowlist = []string{
 	"LANG",
 	"LC_CTYPE",
 	"LC_ALL",
+	"DODO_ICONS",
+	"NERD_FONT",
+	"KITTY_WINDOW_ID",
+	"WEZTERM_EXECUTABLE",
+	"WT_SESSION",
+	"GHOSTTY_RESOURCES_DIR",
+	"KONSOLE_VERSION",
+}
+
+// FilterClientEnv returns a defensive copy containing only allowlisted client
+// terminal capability environment variables.
+func FilterClientEnv(env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for _, key := range clientEnvAllowlist {
+		if val, ok := env[key]; ok {
+			out[key] = val
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // CollectClientEnv captures terminal capability environment variables from the

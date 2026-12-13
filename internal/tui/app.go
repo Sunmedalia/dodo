@@ -149,9 +149,11 @@ type App struct {
 	lastInboxNoticeID uint64
 
 	// Event loop channels
-	notifyCh  chan struct{}
-	postCh    chan func()
-	quitCh    chan struct{}
+	notifyCh       chan struct{}
+	termNotifyCh   chan struct{}
+	moreTermOutput bool
+	postCh         chan func()
+	quitCh         chan struct{}
 	quitOnce  sync.Once
 	quitFlag  atomic.Bool
 	detachReq bool
@@ -192,9 +194,10 @@ func New(opts AppOptions) *App {
 		diffViews:   map[int]*diffPaneView{},
 		filesViews:  map[int]*filesPaneView{},
 		configViews: map[int]*configPaneView{},
-		inboxViews:  map[int]*inboxPaneView{},
-		notifyCh:    make(chan struct{}, 1),
-		postCh:      make(chan func(), 64),
+		inboxViews:   map[int]*inboxPaneView{},
+		notifyCh:     make(chan struct{}, 1),
+		termNotifyCh: make(chan struct{}, 1),
+		postCh:       make(chan func(), 64),
 		quitCh:      make(chan struct{}),
 	}
 	if len(cfg.LoadWarnings) > 0 {
@@ -213,6 +216,16 @@ func New(opts AppOptions) *App {
 func (a *App) Notify() {
 	select {
 	case a.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+// NotifyTerm signals that a visible terminal has buffered PTY output ready for
+// bounded draining on the next rendered frame. Unlike Notify, it does not write
+// daemon state metadata to disk.
+func (a *App) NotifyTerm() {
+	select {
+	case a.termNotifyCh <- struct{}{}:
 	default:
 	}
 }
@@ -285,8 +298,7 @@ func (a *App) reloadConfig(announce bool) {
 	}
 	a.cfg = fresh
 	a.palette, a.styles = buildTheme(fresh.Theme)
-	caps := terminal.DetectCurrentIconCapabilities()
-	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
+	a.syncEffectiveASCII()
 	a.setMouseCapture(fresh.MouseCapture)
 	a.mgr.UpdateConfig(fresh)
 	if len(fresh.LoadWarnings) > 0 {
@@ -332,10 +344,25 @@ func (a *App) persistActivityIcons(mode string) error {
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
 	a.cfg.ActivityIcons = mode
-	caps := terminal.DetectCurrentIconCapabilities()
-	a.ascii = config.ResolveActivityIcons(mode, caps) == "ascii"
+	a.syncEffectiveASCII()
 	a.mgr.UpdateConfig(a.cfg)
 	return nil
+}
+
+// syncEffectiveASCII resolves a.ascii per attached client without reading a
+// mutated global daemon environment. When multiple clients are attached in
+// mirror mode, any ASCII-only client safely degrades the shared canvas until
+// it detaches.
+func (a *App) syncEffectiveASCII() {
+	if a.mirror != nil && a.mirror.count() > 0 {
+		for _, c := range a.mirror.clients {
+			c.ascii = config.ResolveActivityIcons(a.cfg.ActivityIcons, c.iconCaps) == "ascii"
+		}
+		a.ascii = a.mirror.anyClientASCII()
+		return
+	}
+	caps := terminal.DetectCurrentIconCapabilities()
+	a.ascii = config.ResolveActivityIcons(a.cfg.ActivityIcons, caps) == "ascii"
 }
 
 func (a *App) persistMouseCapture(enabled bool) error {
@@ -611,6 +638,9 @@ func (a *App) Run(ctx context.Context) error {
 	go pollScreenEvents(a.rawScreen, evCh, stopPoll)
 	defer close(stopPoll)
 
+	a.mgr.SetUIAttached(true)
+	defer a.mgr.SetUIAttached(false)
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
@@ -665,8 +695,16 @@ func (a *App) Run(ctx context.Context) error {
 		case <-a.notifyCh:
 		default:
 		}
+		select {
+		case <-a.termNotifyCh:
+		default:
+		}
 		a.Draw()
 		lastDraw = time.Now()
+		if a.moreTermOutput && !framePending {
+			frameTimer.Reset(frameMinInterval)
+			framePending = true
+		}
 		syncTimers()
 	}
 
@@ -692,6 +730,13 @@ func (a *App) Run(ctx context.Context) error {
 			a.HandleEvent(ev)
 			drawNow()
 		case <-a.notifyCh:
+			if wait := frameMinInterval - time.Since(lastDraw); wait <= 0 {
+				drawNow()
+			} else if !framePending {
+				frameTimer.Reset(wait)
+				framePending = true
+			}
+		case <-a.termNotifyCh:
 			if wait := frameMinInterval - time.Since(lastDraw); wait <= 0 {
 				drawNow()
 			} else if !framePending {
@@ -776,6 +821,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		} else {
 			a.screen = nil
 		}
+		a.mgr.SetUIAttached(n > 0)
 		a.setAttachedClientCount(n)
 		a.updateDaemonState(n)
 	}
@@ -789,6 +835,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		remaining := a.mirror.count()
 		msg := a.detachNoticeText(reason, remaining)
 		finalizeAttachedClient(c, reason, msg)
+		a.syncEffectiveASCII()
 		syncSurface()
 		if remaining > 0 {
 			vw, vh := a.mirror.Size()
@@ -822,21 +869,27 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		if conn.Screen == nil {
 			return
 		}
-		if a.cfg.MouseCapture {
+		if a.cfg.MouseCapture && !strings.EqualFold(strings.TrimSpace(conn.ClientEnv["TCELL_MOUSE"]), "disable") {
 			conn.Screen.EnableMouse()
 		}
 		conn.Screen.EnablePaste()
 
 		a.nextClientID++
 		c := &attachedClient{
-			id:        a.nextClientID,
-			screen:    conn.Screen,
-			remoteTTY: conn.RemoteTTY,
-			colorTTY:  conn.ColorTTY,
-			stopPoll:  make(chan struct{}),
-			pollDone:  make(chan struct{}),
+			id:          a.nextClientID,
+			screen:      conn.Screen,
+			remoteTTY:   conn.RemoteTTY,
+			colorTTY:    conn.ColorTTY,
+			env:         conn.ClientEnv,
+			iconCaps:    conn.IconCaps,
+			multiplexer: clipboard.ParseMultiplexer(conn.Multiplexer),
+			ascii:       config.ResolveActivityIcons(a.cfg.ActivityIcons, conn.IconCaps) == "ascii",
+			stopPoll:    make(chan struct{}),
+			pollDone:    make(chan struct{}),
 		}
+		c.startRenderLoop()
 		a.mirror.add(c)
+		a.syncEffectiveASCII()
 		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
 		syncSurface()
 		if n := a.mirror.count(); n > 1 {
@@ -899,6 +952,10 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		case <-a.notifyCh:
 		default:
 		}
+		select {
+		case <-a.termNotifyCh:
+		default:
+		}
 		a.Draw()
 		lastDraw = time.Now()
 		// Prune any client whose socket failed or timed out during Show(),
@@ -911,6 +968,10 @@ func (a *App) RunDaemon(ctx context.Context) error {
 				a.Draw()
 				lastDraw = time.Now()
 			}
+		}
+		if a.screen != nil && a.moreTermOutput && !framePending {
+			frameTimer.Reset(frameMinInterval)
+			framePending = true
 		}
 		syncTimers()
 	}
@@ -947,12 +1008,17 @@ func (a *App) RunDaemon(ctx context.Context) error {
 				}
 				continue
 			}
-			if _, isResize := ce.ev.(*tcell.EventResize); isResize {
-				c.screen.Sync()
+			if resizeEv, isResize := ce.ev.(*tcell.EventResize); isResize {
+				w, h := resizeEv.Size()
+				if w > 0 && h > 0 {
+					c.width, c.height = w, h
+				}
+				c.enqueueSync()
 				a.mirror.recomputeSize()
 				drawNow()
 				continue
 			}
+			a.mirror.setLastActive(ce.clientID)
 			a.activeClientID = ce.clientID
 			a.HandleEvent(ce.ev)
 			a.activeClientID = 0
@@ -979,9 +1045,18 @@ func (a *App) RunDaemon(ctx context.Context) error {
 				frameTimer.Reset(wait)
 				framePending = true
 			}
+		case <-a.termNotifyCh:
+			if a.screen == nil {
+				continue
+			}
+			if wait := frameMinInterval - time.Since(lastDraw); wait <= 0 {
+				drawNow()
+			} else if !framePending {
+				frameTimer.Reset(wait)
+				framePending = true
+			}
 		case <-frameTimer.C:
 			framePending = false
-			a.updateDaemonState(a.mirror.count())
 			drawNow()
 		case <-animTimer.C:
 			animArmed = false
@@ -1051,6 +1126,7 @@ func (a *App) defaultCursorColor() tcell.Color {
 
 // Draw renders the entire frame cleanly from top to bottom.
 func (a *App) Draw() {
+	a.moreTermOutput = false
 	if a.screen == nil {
 		return
 	}

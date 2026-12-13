@@ -55,6 +55,7 @@ func dumpLayoutNodeLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode) *daem
 					cwd := t.Dir
 					if t.Session != nil {
 						t.VTMu.Lock()
+						t.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
 						if t.Session.CWD != "" {
 							cwd = t.Session.CWD
 						}

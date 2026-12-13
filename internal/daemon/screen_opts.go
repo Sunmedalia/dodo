@@ -1,16 +1,15 @@
 package daemon
 
 import (
-	"os"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
 )
-
-// screenInitMu serializes terminal capability environment updates and tScreen.Init
-// across sequential or overlapping client handshakes.
-var screenInitMu sync.Mutex
 
 const (
 	// initRemoteReadLimit caps bytes delivered to tcell during Screen.Init()
@@ -20,21 +19,81 @@ const (
 	maxBufferedScreenEvents = 65536
 )
 
-// InitRemoteScreen creates and initializes a tcell.Screen backed by ColorTty(rt)
-// using the attaching client's terminal capability environment variables.
-func InitRemoteScreen(rt *RemoteTty, env map[string]string) (tcell.Screen, *terminal.ColorTty, error) {
-	screenInitMu.Lock()
-	defer screenInitMu.Unlock()
+// DetectClientIconCapabilities probes terminal icon capabilities purely from
+// the client's forwarded environment map without touching process-global env.
+func DetectClientIconCapabilities(env map[string]string) terminal.IconCapabilities {
+	return terminal.DetectIconCapabilities(func(key string) string {
+		if env == nil {
+			return ""
+		}
+		return env[key]
+	}, runtime.GOOS)
+}
 
-	if env != nil {
-		applyClientEnv(env)
-	}
+func buildRemoteScreenOptions(env map[string]string) ([]tcell.TerminfoScreenOption, time.Duration) {
 	var opts []tcell.TerminfoScreenOption
-	if termName := env["TERM"]; termName != "" {
+	var escTimeout time.Duration
+	if env == nil {
+		return opts, escTimeout
+	}
+	if termName := strings.TrimSpace(env["TERM"]); termName != "" {
 		opts = append(opts, tcell.OptTerm(termName))
 	}
+	// Color capabilities isolated per client (never mutate process NO_COLOR / COLORTERM).
+	if strings.TrimSpace(env["NO_COLOR"]) != "" {
+		opts = append(opts, tcell.OptColors(0))
+	} else {
+		switch strings.ToLower(strings.TrimSpace(env["TCELL_TRUECOLOR"])) {
+		case "disable":
+			opts = append(opts, tcell.OptColors(256))
+		case "enable":
+			opts = append(opts, tcell.OptColors(1<<24))
+		default:
+			ct := strings.ToLower(strings.TrimSpace(env["COLORTERM"]))
+			if ct == "truecolor" || ct == "24bit" {
+				opts = append(opts, tcell.OptColors(1<<24))
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(env["TCELL_ALTSCREEN"]), "disable") {
+		opts = append(opts, tcell.OptAltScreen(false))
+	}
+	switch strings.ToLower(strings.TrimSpace(env["TCELL_KEYBOARD_PROTOCOL"])) {
+	case "legacy":
+		opts = append(opts, tcell.OptKeyboardProtocol(tcell.LegacyKeyboard))
+	case "kitty":
+		opts = append(opts, tcell.OptKeyboardProtocol(tcell.KittyKeyboard))
+	case "win32":
+		opts = append(opts, tcell.OptKeyboardProtocol(tcell.Win32Keyboard))
+	case "xterm":
+		opts = append(opts, tcell.OptKeyboardProtocol(tcell.XTermKeyboard))
+	}
+	switch strings.ToLower(strings.TrimSpace(env["TCELL_NEGOTIATE"])) {
+	case "disable":
+		opts = append(opts, tcell.OptNegotiation(false))
+	case "auto":
+		opts = append(opts, tcell.OptNegotiation(true))
+	}
+	if rawDelay := strings.TrimSpace(env["TCELL_ESCDELAY"]); rawDelay != "" {
+		if delay, err := strconv.Atoi(rawDelay); err == nil && delay > 0 {
+			escTimeout = time.Duration(delay) * time.Millisecond
+			opts = append(opts, tcell.OptEscapeTimeout(escTimeout))
+		}
+	}
+	return opts, escTimeout
+}
+
+// InitRemoteScreen creates and initializes a tcell.Screen backed by ColorTty(rt)
+// using the attaching client's terminal capability environment variables without
+// modifying daemon process-global environment variables.
+func InitRemoteScreen(rt *RemoteTty, env map[string]string) (tcell.Screen, *terminal.ColorTty, error) {
+	opts, escTimeout := buildRemoteScreenOptions(env)
 	rt.SetInitReadLimit(initRemoteReadLimit)
-	inputTTY := terminal.NewInputTty(rt, env["TERM"])
+	termName := ""
+	if env != nil {
+		termName = env["TERM"]
+	}
+	inputTTY := terminal.NewInputTtyWithOptions(rt, termName, escTimeout)
 	colorTTY := terminal.NewColorTty(inputTTY)
 	screen, err := tcell.NewTerminfoScreenFromTty(colorTTY, opts...)
 	if err != nil {
@@ -159,14 +218,4 @@ func (s *safeRemoteScreen) Fini() {
 		s.Screen.Fini()
 		<-s.pumpDone
 	})
-}
-
-func applyClientEnv(env map[string]string) {
-	for _, key := range clientEnvAllowlist {
-		if val, ok := env[key]; ok {
-			_ = os.Setenv(key, val)
-		} else {
-			_ = os.Unsetenv(key)
-		}
-	}
 }
