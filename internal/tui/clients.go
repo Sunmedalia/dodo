@@ -13,6 +13,14 @@ import (
 	"github.com/rivo/uniseg"
 )
 
+const maxPasteBytes = 1 << 20 // 1 MiB safety cap for bracketed paste buffering
+
+type pasteState struct {
+	active   bool
+	buf      strings.Builder
+	overflow bool
+}
+
 // renderSurface is the minimal drawing surface needed by App.Draw and pane
 // renderers. Both a single tcell.Screen (standalone mode) and mirrorScreen
 // (multi-terminal daemon mode) implement it.
@@ -21,6 +29,7 @@ type renderSurface interface {
 	Fill(rune, tcell.Style)
 	FillArea(x, y, w, h int, ch rune, style tcell.Style)
 	Put(x, y int, str string, style tcell.Style) (string, int)
+	Get(x, y int) (string, tcell.Style, int)
 	HideCursor()
 	ShowCursor(x, y int)
 	SetCursorStyle(cs tcell.CursorStyle, color ...tcell.Color)
@@ -47,9 +56,9 @@ type attachedClient struct {
 	height        int
 	lastMouseBtns tcell.ButtonMask
 	prefix        string
-	inPaste       bool
-	pasteOverflow bool
-	pasteBuf      strings.Builder
+	termLocked    bool
+	lockedPending []*tcell.EventKey
+	paste         pasteState
 	stopPoll      chan struct{}
 	pollDone      chan struct{}
 }
@@ -97,6 +106,24 @@ func (m *mirrorScreen) activePrefix() string {
 		}
 	}
 	return ""
+}
+
+func (m *mirrorScreen) activeTermLocked() bool {
+	for _, c := range m.clients {
+		if c.termLocked {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *mirrorScreen) anyFocused() bool {
+	for _, c := range m.clients {
+		if c.focused {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *mirrorScreen) find(id uint64) *attachedClient {
@@ -264,6 +291,13 @@ func (m *mirrorScreen) Put(x, y int, str string, style tcell.Style) (string, int
 		rem, width = c.screen.Put(x, y, str, style)
 	}
 	return rem, width
+}
+
+func (m *mirrorScreen) Get(x, y int) (string, tcell.Style, int) {
+	if len(m.clients) == 0 || x < 0 || y < 0 || x >= m.viewW || y >= m.viewH {
+		return " ", tcell.StyleDefault, 1
+	}
+	return m.clients[0].screen.Get(x, y)
 }
 
 func (m *mirrorScreen) HideCursor() {

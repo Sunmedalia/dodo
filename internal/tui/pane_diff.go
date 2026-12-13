@@ -416,6 +416,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 			if fp != nil {
 				fc := paneFilesCtrl(ws, fp)
 				_ = fc.OpenFile(context.Background(), rel)
+				a.recordMRUFile(ws.Root, rel)
 				fv := a.filesView(fp.ID)
 				fv.focusTree = false
 				fv.codeLine = 0

@@ -114,6 +114,7 @@ func (a *App) renderMarkdown(md string, w int, opts mdRenderOpts) []renderedLine
 		}
 	}
 
+	codeBlockSeq := 0
 	for n < len(lines) {
 		raw := lines[n]
 		t := strings.TrimSpace(raw)
@@ -140,7 +141,12 @@ func (a *App) renderMarkdown(md string, w int, opts mdRenderOpts) []renderedLine
 				block = append(block, lines[n])
 				n++
 			}
-			rows = append(rows, a.renderFencedCodeBlock(lang, block, w, unclosed && opts.Streaming, opts.ShowCodeLineNums)...)
+			codeBlockSeq++
+			codeRows := a.renderFencedCodeBlock(lang, block, w, unclosed && opts.Streaming, opts.ShowCodeLineNums)
+			if len(codeRows) > 0 {
+				codeRows[0].codeBlockNum = codeBlockSeq
+			}
+			rows = append(rows, codeRows...)
 			continue
 		}
 
@@ -1390,9 +1396,14 @@ func parseMarkdownLink(s string, openBracket int) (label string, endIdx int, ok 
 	return s[openBracket+1 : closeBracket], closeParen + 1, true
 }
 
-// extractLastCodeBlock returns the language and body of the last fenced code
-// block in md, used by the Shift+Y copy-code shortcut in Scroll mode.
-func extractLastCodeBlock(md string) (lang, code string, ok bool) {
+type fencedCodeBlock struct {
+	lang string
+	code string
+}
+
+// extractAllCodeBlocks returns every fenced code block in md in document order.
+func extractAllCodeBlocks(md string) []fencedCodeBlock {
+	var blocks []fencedCodeBlock
 	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
 		fc, fl, l, open := parseFenceOpen(lines[i])
@@ -1405,9 +1416,21 @@ func extractLastCodeBlock(md string) (lang, code string, ok bool) {
 			body = append(body, lines[i])
 			i++
 		}
-		lang = strings.TrimSpace(l)
-		code = strings.Join(body, "\n")
-		ok = true
+		blocks = append(blocks, fencedCodeBlock{
+			lang: strings.TrimSpace(l),
+			code: strings.Join(body, "\n"),
+		})
 	}
-	return lang, code, ok
+	return blocks
+}
+
+// extractLastCodeBlock returns the language and body of the last fenced code
+// block in md, used by the Shift+Y copy-code shortcut in Scroll mode.
+func extractLastCodeBlock(md string) (lang, code string, ok bool) {
+	blocks := extractAllCodeBlocks(md)
+	if len(blocks) == 0 {
+		return "", "", false
+	}
+	last := blocks[len(blocks)-1]
+	return last.lang, last.code, true
 }

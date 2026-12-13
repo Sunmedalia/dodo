@@ -48,19 +48,21 @@ const (
 )
 
 type configPageFrame struct {
-	kind       configPageKind
-	providerID string
-	agentID    string
-	selected   int
-	scroll     int
-	filter     string
-	filtering  bool
+	kind        configPageKind
+	providerID  string
+	agentID     string
+	selected    int
+	scroll      int
+	filter      string
+	filterInput TextInput
+	filtering   bool
 }
 
 type configInlineEdit struct {
 	title       string
 	placeholder string
 	value       string
+	input       TextInput
 	secret      bool
 	onSubmit    func(string) bool
 }
@@ -3960,22 +3962,26 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		pw := a.put(fR.X+1, fR.Y, max(0, fR.W-2), prefix, barSt.Foreground(a.palette.Accent))
 		textX := fR.X + 1 + pw
 		textAvail := max(0, fR.X+fR.W-1-textX)
-		if cur.filter != "" {
-			a.put(textX, fR.Y, textAvail, fitLabel(cur.filter, textAvail), barSt.Foreground(a.palette.FG))
-		} else {
-			ph := "Filter settings… (/ to search)"
-			if cur.kind == configPageModel {
-				ph = "Search models… (/ to search)"
-			}
-			if cur.filtering {
-				if cur.kind == configPageModel {
-					ph = "Search models…"
-				} else {
-					ph = "Filter…"
-				}
-			}
-			a.put(textX, fR.Y, textAvail, fitLabel(ph, textAvail), barSt.Foreground(a.palette.Muted))
+		ph := "Filter settings… (/ to search)"
+		if cur.kind == configPageModel {
+			ph = "Search models… (/ to search)"
 		}
+		if cur.filtering {
+			if cur.kind == configPageModel {
+				ph = "Search models…"
+			} else {
+				ph = "Filter…"
+			}
+		}
+		cur.filterInput.SyncFrom(cur.filter)
+		cx := cur.filterInput.Render(
+			a,
+			textX, fR.Y, textAvail,
+			barSt.Foreground(a.palette.FG),
+			barSt.Foreground(a.palette.Muted),
+			ph,
+			false,
+		)
 		a.registerClick(fR, func() {
 			a.mgr.FocusPane(p.ID)
 			a.SyncFocusWithActivePane()
@@ -3983,7 +3989,6 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 			cur.filtering = true
 		})
 		if focused && cur.filtering && v.edit == nil && a.screen != nil && a.modal == nil {
-			cx := min(fR.X+fR.W-1, textX+displayWidth(cur.filter))
 			a.screen.ShowCursor(cx, fR.Y)
 		}
 		y++
@@ -4095,17 +4100,16 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		a.put(inner.X+1, ey+1, max(0, inner.W-2), fitLabel(v.edit.title, max(0, inner.W-2)), a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		inR := core.Rect{X: inner.X + 1, Y: ey + 2, W: max(0, inner.W-2), H: 1}
 		a.fill(inR, a.styles.Surface)
-		shown := v.edit.value
-		if v.edit.secret && len(shown) > 0 {
-			shown = strings.Repeat("•", len([]rune(shown)))
-		}
-		if shown == "" {
-			a.put(inR.X+1, inR.Y, max(0, inR.W-2), fitLabel(v.edit.placeholder, max(0, inR.W-2)), a.styles.Surface.Foreground(a.palette.Muted))
-		} else {
-			a.put(inR.X+1, inR.Y, max(0, inR.W-2), fitLabel(shown, max(0, inR.W-2)), a.styles.Surface.Foreground(a.palette.FG))
-		}
+		v.edit.input.SyncFrom(v.edit.value)
+		cx := v.edit.input.Render(
+			a,
+			inR.X+1, inR.Y, max(0, inR.W-2),
+			a.styles.Surface.Foreground(a.palette.FG),
+			a.styles.Surface.Foreground(a.palette.Muted),
+			v.edit.placeholder,
+			v.edit.secret,
+		)
 		if focused && a.screen != nil && a.modal == nil {
-			cx := min(inR.X+inR.W-1, inR.X+1+displayWidth(shown))
 			a.screen.ShowCursor(cx, inR.Y)
 		}
 		a.put(inner.X+1, ey+3, max(0, inner.W-2), fitLabel("Enter save · Esc cancel edit", max(0, inner.W-2)), a.styles.Raised.Foreground(a.palette.Muted))
@@ -4148,16 +4152,10 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 			if ed.onSubmit == nil || ed.onSubmit(ed.value) {
 				v.edit = nil
 			}
-		case "backspace":
-			if len(v.edit.value) > 0 {
-				r := []rune(v.edit.value)
-				v.edit.value = string(r[:len(r)-1])
-			}
-		case "ctrl+u":
-			v.edit.value = ""
 		default:
-			if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				v.edit.value += s
+			v.edit.input.SyncFrom(v.edit.value)
+			if handled, changed := v.edit.input.HandleKey(e, name); handled && changed {
+				v.edit.value = v.edit.input.Value()
 			}
 		}
 		return
@@ -4172,6 +4170,7 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 		case "escape":
 			cur.filtering = false
 			cur.filter = ""
+			cur.filterInput.Clear()
 			cur.selected = 0
 			cur.scroll = 0
 		case "enter":
@@ -4185,21 +4184,18 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 				cur.selected++
 			}
 		case "backspace":
-			if len(cur.filter) > 0 {
-				r := []rune(cur.filter)
-				cur.filter = string(r[:len(r)-1])
+			cur.filterInput.SyncFrom(cur.filter)
+			if cur.filterInput.Empty() {
+				cur.filtering = false
+			} else if cur.filterInput.Backspace() {
+				cur.filter = cur.filterInput.Value()
 				cur.selected = 0
 				cur.scroll = 0
-			} else {
-				cur.filtering = false
 			}
-		case "ctrl+u":
-			cur.filter = ""
-			cur.selected = 0
-			cur.scroll = 0
 		default:
-			if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				cur.filter += s
+			cur.filterInput.SyncFrom(cur.filter)
+			if handled, changed := cur.filterInput.HandleKey(e, name); handled && changed {
+				cur.filter = cur.filterInput.Value()
 				cur.selected = 0
 				cur.scroll = 0
 			}
@@ -4212,6 +4208,7 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 	case "escape":
 		if cur.filter != "" {
 			cur.filter = ""
+			cur.filterInput.Clear()
 			cur.selected = 0
 			cur.scroll = 0
 			return
@@ -4230,14 +4227,29 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 		if cur.selected+1 < len(visible) {
 			cur.selected++
 		}
-	case "k", "up", "ctrl+p":
+	case "k", "up":
 		if cur.selected > 0 {
 			cur.selected--
 		}
-	case "g", "home":
+	case "pageup":
+		cur.selected = max(0, cur.selected-8)
+	case "pagedown":
+		if len(visible) > 0 {
+			cur.selected = min(len(visible)-1, cur.selected+8)
+		}
+	case "home":
 		cur.selected = 0
 		cur.scroll = 0
-	case "G", "end":
+	case "g":
+		if e.Str() == "G" {
+			if len(visible) > 0 {
+				cur.selected = len(visible) - 1
+			}
+		} else {
+			cur.selected = 0
+			cur.scroll = 0
+		}
+	case "shift+g", "end":
 		if len(visible) > 0 {
 			cur.selected = len(visible) - 1
 		}

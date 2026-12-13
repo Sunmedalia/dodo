@@ -107,6 +107,9 @@ type App struct {
 	ascii          bool
 	clip           clipboard.Clipboard
 	clipWriteFn    func(string) bool
+	clipSeq        uint64
+	localMux       clipboard.Multiplexer
+	localTerm      string
 
 	// Layout & focus state
 	focus           FocusTarget
@@ -117,14 +120,18 @@ type App struct {
 	sidebarManual   bool
 	sidebarWidth    int // 0 = auto default; >0 = user-resized width within [min, max]
 	sidebarIdx      int
-	prefix          string // "ctrl+space" when tmux-style fallback prefix is armed
+	prefix          string // armed chord prefix (e.g. "ctrl+space")
 	bindings        map[string]string
-	inPaste         bool
-	pasteOverflow   bool
-	pasteBuf        strings.Builder
+	termLocked      bool // Zellij-style passthrough lock for FocusTerminal
+	lockedPending   []*tcell.EventKey
+	paste           pasteState
+	keyRouter       *keyRouter
+	mru             *mruStore
+	compHistory     *composerHistoryStore
 
 	// Per-pane / per-workspace lightweight view state
 	agentViews      map[int]*agentPaneView
+	termViews       map[int]*termPaneView
 	diffViews       map[int]*diffPaneView
 	filesViews      map[int]*filesPaneView
 	configViews     map[int]*configPaneView
@@ -139,22 +146,22 @@ type App struct {
 	inModalAction bool
 
 	// Per-frame geometry & mouse hitboxes
-	topBarRect     core.Rect
-	sidebarRect    core.Rect
-	sidebarDivider core.Rect
-	canvasRect     core.Rect
-	bottomBarRect  core.Rect
-	dividers       []core.Divider
-	dragSidebar    bool
-	dragDivider    *core.LayoutNode
-	dragAxis       core.SplitAxis
-	dragBounds     core.Rect
-	dragTermPaneID int
-	dragTermTab    *core.TerminalTab
-	dragTermBtns   tcell.ButtonMask
-	dragClientID   uint64
-	lastMouseBtns  tcell.ButtonMask
-	clicks         []clickTarget
+	topBarRect       core.Rect
+	sidebarRect      core.Rect
+	sidebarDivider   core.Rect
+	canvasRect       core.Rect
+	bottomBarRect    core.Rect
+	dividers         []core.Divider
+	dragSidebar      bool
+	dragDivider      *core.LayoutNode
+	dragAxis         core.SplitAxis
+	dragBounds       core.Rect
+	dragClientID     uint64
+	ptyMousePaneID   int
+	ptyMouseClientID uint64
+	sel              textSelection
+	lastMouseBtns    tcell.ButtonMask
+	clicks           []clickTarget
 
 	// Transient toast notification & animation
 	toast             string
@@ -173,6 +180,7 @@ type App struct {
 	quitCh          chan struct{}
 	quitOnce        sync.Once
 	quitFlag        atomic.Bool
+	loopRunning     atomic.Bool
 	detachReq       bool
 
 	// Active daemon attachment state
@@ -205,7 +213,10 @@ func New(opts AppOptions) *App {
 		focus:         FocusAgentInput,
 		windowFocused: true,
 		sidebarOpen:   true,
+		mru:           loadMRUStore(cfg.FilePath),
+		compHistory:   loadComposerHistoryStore(cfg.FilePath),
 		agentViews:    map[int]*agentPaneView{},
+		termViews:     map[int]*termPaneView{},
 		diffViews:     map[int]*diffPaneView{},
 		filesViews:    map[int]*filesPaneView{},
 		configViews:   map[int]*configPaneView{},
@@ -280,7 +291,7 @@ func (a *App) drainPendingClipboard() {
 	a.hasPendingClip = false
 	a.pendingClipMu.Unlock()
 	if text != "" {
-		a.writeClipboard(text, "terminal")
+		a.HandleTerminalClipboard(text)
 	}
 }
 
@@ -692,6 +703,13 @@ func (a *App) agentView(paneID int) *agentPaneView {
 	v, ok := a.agentViews[paneID]
 	if !ok {
 		v = newAgentPaneView()
+		if a.compHistory != nil {
+			wsRoot := ""
+			if ws := a.mgr.ActiveWorkspace(); ws != nil {
+				wsRoot = ws.Root
+			}
+			v.history = a.compHistory.TextsForWorkspace(wsRoot)
+		}
 		a.agentViews[paneID] = v
 	}
 	return v
@@ -836,6 +854,9 @@ func (a *App) Run(ctx context.Context) error {
 		syncTimers()
 	}
 
+	a.loopRunning.Store(true)
+	defer a.loopRunning.Store(false)
+
 	drawNow()
 	for !a.quitFlag.Load() {
 		select {
@@ -907,6 +928,8 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	a.mirror = newMirrorScreen()
 	a.screen = nil
 	a.setAttachedClientCount(0)
+	a.loopRunning.Store(true)
+	defer a.loopRunning.Store(false)
 	if a.mgr != nil {
 		a.mgr.SetTerminalDataReadyHandler(a.signalTerminalDataReady)
 		defer a.mgr.SetTerminalDataReadyHandler(nil)
@@ -940,13 +963,17 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	clientEvCh := make(chan clientEvent, 128)
 
 	clearClientDrag := func(id uint64) {
-		if (a.dragSidebar || a.dragDivider != nil || a.dragTermTab != nil) && a.dragClientID == id {
+		if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID == id {
 			a.dragSidebar = false
 			a.dragDivider = nil
-			a.dragTermPaneID = 0
-			a.dragTermTab = nil
-			a.dragTermBtns = 0
 			a.dragClientID = 0
+		}
+		if a.ptyMousePaneID != 0 && a.ptyMouseClientID == id {
+			a.ptyMousePaneID = 0
+			a.ptyMouseClientID = 0
+		}
+		if (a.sel.pending || a.sel.dragging) && a.sel.clientID == id {
+			a.clearSelection()
 		}
 	}
 
@@ -983,10 +1010,10 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		all := a.mirror.takeAll()
 		a.dragSidebar = false
 		a.dragDivider = nil
-		a.dragTermPaneID = 0
-		a.dragTermTab = nil
-		a.dragTermBtns = 0
 		a.dragClientID = 0
+		a.ptyMousePaneID = 0
+		a.ptyMouseClientID = 0
+		a.clearSelection()
 		syncSurface()
 		a.syncTerminalFocus()
 		if len(all) == 0 {
@@ -1290,6 +1317,7 @@ func (a *App) Draw() {
 	}
 	a.syncInboxNotice()
 	a.reconcileFocus()
+	a.syncTerminalFocus()
 	w, h := a.screen.Size()
 	a.clicks = a.clicks[:0]
 	a.screen.Fill(' ', a.styles.Base)
@@ -1345,6 +1373,7 @@ func (a *App) Draw() {
 		}
 	}
 	a.drawCanvas()
+	a.drawSelectionOverlay()
 	a.drawBottomBar()
 
 	if a.modal != nil {
@@ -1358,7 +1387,7 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews) == 0 {
+	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews) == 0 {
 		return
 	}
 	live := make(map[int]struct{})
@@ -1367,9 +1396,15 @@ func (a *App) pruneClosedPaneViews() {
 			live[id] = struct{}{}
 		}
 	}
-	for id := range a.agentViews {
+	for id, av := range a.agentViews {
 		if _, ok := live[id]; !ok {
+			av.clearAttachments()
 			delete(a.agentViews, id)
+		}
+	}
+	for id := range a.termViews {
+		if _, ok := live[id]; !ok {
+			delete(a.termViews, id)
 		}
 	}
 	for id := range a.diffViews {
@@ -1484,6 +1519,9 @@ func (a *App) drawCanvas() {
 		p.Rect = r
 		if !visible {
 			p.BodyRect = core.Rect{}
+			if tv := a.termViews[id]; tv != nil {
+				tv.contentRect = core.Rect{}
+			}
 			continue
 		}
 		focused := ws.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil

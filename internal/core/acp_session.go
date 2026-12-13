@@ -218,8 +218,31 @@ func (r *acpRunner) runLifecycleHook(ctx context.Context, event, toolName string
 	}
 }
 
-func (r *acpRunner) Send(ctx context.Context, prompt string, _ []string) error {
+func (r *acpRunner) Send(ctx context.Context, prompt string, focusPaths []string) error {
+	return r.SendWithImages(ctx, prompt, focusPaths, nil)
+}
+
+func (r *acpRunner) SendWithImages(ctx context.Context, prompt string, _ []string, images []ImageAttachment) error {
 	blocks := []acp.ContentBlock{{Type: "text", Text: prompt}}
+	for _, img := range images {
+		if img.Data != "" {
+			mime := img.MimeType
+			if mime == "" {
+				mime = "image/png"
+			}
+			blocks = append(blocks, acp.ContentBlock{
+				Type:     "image",
+				MimeType: mime,
+				Data:     img.Data,
+				Name:     img.Label,
+			})
+		} else if img.Path != "" {
+			blocks = append(blocks, acp.ContentBlock{
+				Type: "text",
+				Text: "[Attached image path: " + img.Path + "]",
+			})
+		}
+	}
 	_, err := r.client.Prompt(ctx, r.sessionID, blocks)
 	stopPayload := map[string]any{"ok": err == nil}
 	if err != nil {

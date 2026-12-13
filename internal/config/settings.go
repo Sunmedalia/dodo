@@ -213,3 +213,18 @@ func SaveAgentReview(path string, review AgentReviewConfig) error {
 	}
 	return saveSettings(path, map[string]any{"agentReview": review})
 }
+
+func SaveKeybindings(path string, bindings map[string]string) error {
+	if bindings == nil {
+		bindings = map[string]string{}
+	}
+	cleaned := make(map[string]string, len(bindings))
+	for k, v := range bindings {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		cleaned[k] = strings.TrimSpace(v)
+	}
+	return saveSettings(path, map[string]any{"keybindings": cleaned})
+}

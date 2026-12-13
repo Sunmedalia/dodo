@@ -364,19 +364,17 @@ func TestClipboardOSC52ConfirmedTmuxAndScreenPassthrough(t *testing.T) {
 		t.Fatalf("expected confirmed screen DCS passthrough %q, got %q", wantScreenConfirmed, rawTTY.written())
 	}
 
-	// 4. Best-effort tmux over SSH emits both SetClipboard and tmux DCS passthrough.
+	// 4. Best-effort tmux over SSH (!HasClipboard()) writes both raw OSC 52
+	// (avoiding tcell's silent no-op SetClipboard) and tmux DCS passthrough directly to TTY.
 	scr.hasClip = false
 	scr.clips = nil
 	rawTTY.buf.Reset()
 	t.Setenv("STY", "")
 	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
 	app.writeClipboard("tmux text", "snippet")
-	if len(scr.clips) != 1 || scr.clips[0] != "tmux text" {
-		t.Fatalf("expected tmux SetClipboard, got %#v", scr.clips)
-	}
-	wantTmux := clipboard.EncodeOSC52Passthrough("tmux text", clipboard.MultiplexerTmux)
+	wantTmux := clipboard.EncodeOSC52("tmux text") + clipboard.EncodeOSC52Passthrough("tmux text", clipboard.MultiplexerTmux)
 	if rawTTY.written() != wantTmux {
-		t.Fatalf("expected tmux DCS passthrough %q, got %q", wantTmux, rawTTY.written())
+		t.Fatalf("expected best-effort tmux std+DCS OSC 52 %q, got %q", wantTmux, rawTTY.written())
 	}
 
 	// 5. Best-effort GNU screen emits chunked DCS passthrough without raw SetClipboard.

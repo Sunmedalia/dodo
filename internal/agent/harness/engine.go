@@ -938,6 +938,10 @@ func AvailableCommands() []acp.AvailableCommand {
 // Prompt executes one user turn (including slash commands, multi-step tool loop,
 // automatic LSP verification, compaction, checkpoints, guardrails, and hooks).
 func (s *Session) Prompt(parent context.Context, userPrompt string, extraContext []string, focusPaths []string) (stopReason string, turnErr error) {
+	return s.PromptWithImages(parent, userPrompt, extraContext, focusPaths, nil)
+}
+
+func (s *Session) PromptWithImages(parent context.Context, userPrompt string, extraContext []string, focusPaths []string, images []llm.ContentPart) (stopReason string, turnErr error) {
 	if !s.busy.CompareAndSwap(false, true) {
 		return "error", ErrSessionBusy
 	}
@@ -1044,6 +1048,11 @@ func (s *Session) Prompt(parent context.Context, userPrompt string, extraContext
 		}
 	}
 	userParts = append(userParts, llm.ContentPart{Type: "text", Text: userPrompt})
+	for _, img := range images {
+		if img.Type == "image" && img.Data != "" {
+			userParts = append(userParts, img)
+		}
+	}
 	userMsg := llm.Message{Role: llm.RoleUser, Parts: userParts}
 	if _, err := store.Append(SessionNode{
 		Kind:     NodeMessage,

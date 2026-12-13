@@ -11,6 +11,22 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+type termPaneView struct {
+	contentRect core.Rect
+}
+
+func (a *App) termView(paneID int) *termPaneView {
+	if a.termViews == nil {
+		a.termViews = map[int]*termPaneView{}
+	}
+	v, ok := a.termViews[paneID]
+	if !ok {
+		v = &termPaneView{}
+		a.termViews[paneID] = v
+	}
+	return v
+}
+
 func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
 	if p == nil {
 		return
@@ -120,7 +136,9 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		h--
 	}
 
-	p.BodyRect = core.Rect{X: inner.X, Y: y, W: inner.W, H: h}
+	bodyRect := core.Rect{X: inner.X, Y: y, W: inner.W, H: h}
+	p.BodyRect = bodyRect
+	a.termView(p.ID).contentRect = bodyRect
 
 	if tab == nil {
 		a.put(inner.X+1, y+1, max(0, inner.W-2), fitLabel("Terminal not running", max(0, inner.W-2)), a.styles.Muted)
@@ -145,7 +163,10 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	}
 
 	sbLen := tab.Session.VT.ScrollbackLen()
-	if tab.Scroll > sbLen {
+	if tab.Session.AltScreen {
+		tab.Scroll = 0
+		sbLen = 0
+	} else if tab.Scroll > sbLen {
 		tab.Scroll = sbLen
 	}
 
@@ -344,151 +365,29 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 		return
 	}
 
-	// Scrollback navigation in terminal
-	switch name {
-	case "shift+pageup":
-		tab.Scroll += 10
+	// Scrollback navigation in terminal (disabled while AltScreen is active).
+	tab.VTMu.Lock()
+	defer tab.VTMu.Unlock()
+	if tab.Exited || tab.Session == nil {
 		return
-	case "shift+pagedown":
-		tab.Scroll = max(0, tab.Scroll-10)
-		return
+	}
+	if !tab.Session.AltScreen {
+		switch name {
+		case "shift+pageup":
+			sbLen := tab.Session.VT.ScrollbackLen()
+			tab.Scroll = min(sbLen, tab.Scroll+10)
+			return
+		case "shift+pagedown":
+			tab.Scroll = max(0, tab.Scroll-10)
+			return
+		}
 	}
 
 	// Any interactive key snaps back to live bottom and forwards directly to PTY.
 	tab.Scroll = 0
 	if uk, ok := tcellEventToUVKey(e); ok {
-		tab.VTMu.Lock()
-		if tab.Session != nil {
-			tab.Session.Key(uk)
-		}
-		tab.VTMu.Unlock()
+		tab.Session.Key(uk)
 	}
-}
-
-func terminalMouseEventBase(e *tcell.EventMouse, x, y int, r core.Rect) uv.Mouse {
-	cx := max(r.X, min(x, r.X+max(1, r.W)-1))
-	cy := max(r.Y, min(y, r.Y+max(1, r.H)-1))
-	m := uv.Mouse{X: cx - r.X, Y: cy - r.Y}
-	if e.Modifiers()&tcell.ModCtrl != 0 {
-		m.Mod |= uv.ModCtrl
-	}
-	if e.Modifiers()&tcell.ModAlt != 0 {
-		m.Mod |= uv.ModAlt
-	}
-	if e.Modifiers()&tcell.ModShift != 0 {
-		m.Mod |= uv.ModShift
-	}
-	return m
-}
-
-const terminalMouseButtonMask = tcell.ButtonPrimary | tcell.ButtonMiddle | tcell.ButtonSecondary
-
-func forwardTerminalMouseButtons(sess *terminal.Session, base uv.Mouse, curBtns, prevBtns tcell.ButtonMask, wheel int) {
-	if sess == nil || !sess.MouseReporting {
-		return
-	}
-	if wheel != 0 {
-		wm := base
-		if wheel < 0 {
-			wm.Button = uv.MouseWheelUp
-		} else {
-			wm.Button = uv.MouseWheelDown
-		}
-		sess.Mouse(uv.MouseWheelEvent(wm))
-	}
-	released := prevBtns &^ curBtns
-	pressed := curBtns &^ prevBtns
-	buttons := [...]struct {
-		mask tcell.ButtonMask
-		btn  uv.MouseButton
-	}{
-		{tcell.ButtonPrimary, uv.MouseLeft},
-		{tcell.ButtonMiddle, uv.MouseMiddle},
-		{tcell.ButtonSecondary, uv.MouseRight},
-	}
-	for _, b := range buttons {
-		if released&b.mask != 0 {
-			rm := base
-			rm.Button = b.btn
-			sess.Mouse(uv.MouseReleaseEvent(rm))
-		}
-	}
-	for _, b := range buttons {
-		if pressed&b.mask != 0 {
-			pm := base
-			pm.Button = b.btn
-			sess.Mouse(uv.MouseClickEvent(pm))
-		}
-	}
-	if wheel == 0 && released == 0 && pressed == 0 {
-		mm := base
-		switch {
-		case curBtns&tcell.ButtonPrimary != 0:
-			mm.Button = uv.MouseLeft
-		case curBtns&tcell.ButtonMiddle != 0:
-			mm.Button = uv.MouseMiddle
-		case curBtns&tcell.ButtonSecondary != 0:
-			mm.Button = uv.MouseRight
-		}
-		sess.Mouse(uv.MouseMotionEvent(mm))
-	}
-}
-
-func (a *App) terminalBodyRect(p *core.Pane) core.Rect {
-	if p == nil {
-		return core.Rect{}
-	}
-	if p.BodyRect.W > 0 && p.BodyRect.H > 0 {
-		return p.BodyRect
-	}
-	// Fallback before first Draw (e.g. unit tests setting p.Rect directly).
-	if p.Rect.W > 2 && p.Rect.H > 2 {
-		return core.Rect{X: p.Rect.X + 1, Y: p.Rect.Y + 1, W: p.Rect.W - 2, H: p.Rect.H - 2}
-	}
-	return p.Rect
-}
-
-func (a *App) handleTerminalMouseWheel(p *core.Pane, e *tcell.EventMouse, x, y, delta int) {
-	t := p.ActiveTerminal()
-	if t == nil {
-		return
-	}
-	t.VTMu.Lock()
-	defer t.VTMu.Unlock()
-	if t.Session == nil || t.Exited {
-		t.Scroll = max(0, t.Scroll-delta)
-		return
-	}
-	r := a.terminalBodyRect(p)
-	if t.Session.MouseReporting && t.Scroll == 0 && r.W > 0 && r.H > 0 {
-		wm := terminalMouseEventBase(e, x, y, r)
-		if delta < 0 {
-			wm.Button = uv.MouseWheelUp
-		} else {
-			wm.Button = uv.MouseWheelDown
-		}
-		t.Session.Mouse(uv.MouseWheelEvent(wm))
-		return
-	}
-	if t.Session.AltScreen {
-		t.Scroll = 0
-		if t.Session.AltScroll {
-			keyCode := uv.KeyDown
-			if delta < 0 {
-				keyCode = uv.KeyUp
-			}
-			steps := delta
-			if steps < 0 {
-				steps = -steps
-			}
-			for range steps {
-				t.Session.Key(uv.Key{Code: keyCode})
-			}
-		}
-		return
-	}
-	sbLen := t.Session.VT.ScrollbackLen()
-	t.Scroll = max(0, min(sbLen, t.Scroll-delta))
 }
 
 func (a *App) anyWindowFocused() bool {
@@ -565,13 +464,23 @@ func tcellEventToUVKey(e *tcell.EventKey) (uv.Key, bool) {
 	switch {
 	case k >= tcell.KeyCtrlA && k <= tcell.KeyCtrlZ:
 		return uv.Key{Code: rune('a' + (k - tcell.KeyCtrlA)), Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyNUL:
+		return uv.Key{Code: ' ', Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyFS:
+		return uv.Key{Code: '\\', Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyGS:
+		return uv.Key{Code: ']', Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyRS:
+		return uv.Key{Code: '^', Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyUS:
+		return uv.Key{Code: '_', Mod: mod | uv.ModCtrl}, true
 	case k == tcell.KeyEnter:
 		return uv.Key{Code: uv.KeyEnter, Mod: mod}, true
 	case k == tcell.KeyTab:
 		return uv.Key{Code: uv.KeyTab, Mod: mod}, true
 	case k == tcell.KeyBacktab:
 		return uv.Key{Code: uv.KeyTab, Mod: mod | uv.ModShift}, true
-	case k == tcell.KeyBackspace:
+	case k == tcell.KeyBackspace, k == tcell.KeyBackspace2:
 		return uv.Key{Code: uv.KeyBackspace, Mod: mod}, true
 	case k == tcell.KeyDelete:
 		return uv.Key{Code: uv.KeyDelete, Mod: mod}, true
@@ -595,6 +504,30 @@ func tcellEventToUVKey(e *tcell.EventKey) (uv.Key, bool) {
 		return uv.Key{Code: uv.KeyPgDown, Mod: mod}, true
 	case k == tcell.KeyInsert:
 		return uv.Key{Code: uv.KeyInsert, Mod: mod}, true
+	case k == tcell.KeyF1:
+		return uv.Key{Code: uv.KeyF1, Mod: mod}, true
+	case k == tcell.KeyF2:
+		return uv.Key{Code: uv.KeyF2, Mod: mod}, true
+	case k == tcell.KeyF3:
+		return uv.Key{Code: uv.KeyF3, Mod: mod}, true
+	case k == tcell.KeyF4:
+		return uv.Key{Code: uv.KeyF4, Mod: mod}, true
+	case k == tcell.KeyF5:
+		return uv.Key{Code: uv.KeyF5, Mod: mod}, true
+	case k == tcell.KeyF6:
+		return uv.Key{Code: uv.KeyF6, Mod: mod}, true
+	case k == tcell.KeyF7:
+		return uv.Key{Code: uv.KeyF7, Mod: mod}, true
+	case k == tcell.KeyF8:
+		return uv.Key{Code: uv.KeyF8, Mod: mod}, true
+	case k == tcell.KeyF9:
+		return uv.Key{Code: uv.KeyF9, Mod: mod}, true
+	case k == tcell.KeyF10:
+		return uv.Key{Code: uv.KeyF10, Mod: mod}, true
+	case k == tcell.KeyF11:
+		return uv.Key{Code: uv.KeyF11, Mod: mod}, true
+	case k == tcell.KeyF12:
+		return uv.Key{Code: uv.KeyF12, Mod: mod}, true
 	case k == tcell.KeyRune:
 		s := e.Str()
 		if s == "" {

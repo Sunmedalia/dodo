@@ -391,6 +391,26 @@ func (r *nativeRunner) Send(ctx context.Context, prompt string, focusPaths []str
 	return err
 }
 
+func (r *nativeRunner) SendWithImages(ctx context.Context, prompt string, focusPaths []string, images []ImageAttachment) error {
+	var parts []llm.ContentPart
+	for _, img := range images {
+		if img.Data == "" {
+			continue
+		}
+		mime := img.MimeType
+		if mime == "" {
+			mime = "image/png"
+		}
+		parts = append(parts, llm.ContentPart{
+			Type:     "image",
+			MimeType: mime,
+			Data:     img.Data,
+		})
+	}
+	_, err := r.sess.PromptWithImages(ctx, prompt, nil, focusPaths, parts)
+	return err
+}
+
 func (r *nativeRunner) Cancel() {
 	r.sess.Cancel()
 }

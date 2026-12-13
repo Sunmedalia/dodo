@@ -3,9 +3,11 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"dodo/internal/core"
 	"dodo/internal/terminal"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -35,6 +37,18 @@ func normalizeKey(e *tcell.EventKey) string {
 	case k == tcell.KeyNUL:
 		name = "space"
 		m |= tcell.ModCtrl
+	case k == tcell.KeyFS:
+		name = "\\"
+		m |= tcell.ModCtrl
+	case k == tcell.KeyGS:
+		name = "]"
+		m |= tcell.ModCtrl
+	case k == tcell.KeyRS:
+		name = "^"
+		m |= tcell.ModCtrl
+	case k == tcell.KeyUS:
+		name = "_"
+		m |= tcell.ModCtrl
 	case k == tcell.KeyBacktab:
 		name = "tab"
 		m |= tcell.ModShift
@@ -48,7 +62,7 @@ func normalizeKey(e *tcell.EventKey) string {
 		name = "enter"
 	case k == tcell.KeyTab:
 		name = "tab"
-	case k == tcell.KeyBackspace:
+	case k == tcell.KeyBackspace, k == tcell.KeyBackspace2:
 		name = "backspace"
 	case k == tcell.KeyDelete:
 		name = "delete"
@@ -91,35 +105,36 @@ func (a *App) HandleEvent(ev tcell.Event) {
 		if a.screen != nil && a.mirror == nil {
 			a.screen.Sync()
 		}
-	case *terminal.EventInputOverflow:
-		if a.clientInPaste() {
-			a.setClientPasteOverflow(true)
-		} else {
-			a.Toast("Terminal input exceeded capacity. Some keys were dropped.")
-		}
 	case *tcell.EventPaste:
+		ps := a.clientPaste()
 		if e.Start() {
-			a.setClientPasteOverflow(false)
-			a.setClientInPaste(true)
-			a.clientPasteBuf().Reset()
+			ps.buf.Reset()
+			ps.active = true
+			ps.overflow = false
+		} else if ps.active {
+			text := ps.buf.String()
+			overflowed := ps.overflow
+			ps.buf.Reset()
+			ps.active = false
+			ps.overflow = false
+			a.handlePaste(text, overflowed)
 		}
-		if e.End() {
-			a.setClientInPaste(false)
-			buf := a.clientPasteBuf()
-			pasted := buf.String()
-			buf.Reset()
-			a.handlePaste(pasted)
-			if a.clientPasteOverflow() {
-				a.setClientPasteOverflow(false)
-				a.Toast("Paste exceeded input capacity. Check for missing text.")
-			}
+	case *terminal.EventInputOverflow:
+		ps := a.clientPaste()
+		if ps.active {
+			ps.overflow = true
+		} else {
+			a.Toast("Input burst overflow — some keystrokes were dropped")
 		}
 	case *tcell.EventKey:
-		if a.clientInPaste() {
-			a.clientPasteBuf().WriteString(pasteText(e))
-		} else {
-			a.handleKey(e)
+		if !e.Pressed() {
+			return
 		}
+		if ps := a.clientPaste(); ps.active {
+			a.appendPasteKey(ps, e)
+			return
+		}
+		a.handleKey(e)
 	case *tcell.EventMouse:
 		a.handleMouse(e)
 	case *tcell.EventFocus:
@@ -142,69 +157,6 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) {
 	}
 }
 
-func (a *App) clientInPaste() bool {
-	if a.mirror != nil && a.activeClientID != 0 {
-		if c := a.mirror.find(a.activeClientID); c != nil {
-			return c.inPaste
-		}
-	}
-	return a.inPaste
-}
-
-func (a *App) setClientInPaste(v bool) {
-	if a.mirror != nil && a.activeClientID != 0 {
-		if c := a.mirror.find(a.activeClientID); c != nil {
-			c.inPaste = v
-			return
-		}
-	}
-	a.inPaste = v
-}
-
-func (a *App) clientPasteOverflow() bool {
-	if a.mirror != nil && a.activeClientID != 0 {
-		if c := a.mirror.find(a.activeClientID); c != nil {
-			return c.pasteOverflow
-		}
-	}
-	return a.pasteOverflow
-}
-
-func (a *App) setClientPasteOverflow(v bool) {
-	if a.mirror != nil && a.activeClientID != 0 {
-		if c := a.mirror.find(a.activeClientID); c != nil {
-			c.pasteOverflow = v
-			return
-		}
-	}
-	a.pasteOverflow = v
-}
-
-func (a *App) clientPasteBuf() *strings.Builder {
-	if a.mirror != nil && a.activeClientID != 0 {
-		if c := a.mirror.find(a.activeClientID); c != nil {
-			return &c.pasteBuf
-		}
-	}
-	return &a.pasteBuf
-}
-
-func pasteText(e *tcell.EventKey) string {
-	switch e.Key() {
-	case tcell.KeyEnter:
-		return "\r"
-	case tcell.KeyTab:
-		return "\t"
-	case tcell.KeyEsc:
-		return "\x1b"
-	}
-	name := normalizeKey(e)
-	if len(name) == 6 && strings.HasPrefix(name, "ctrl+") && name[5] >= 'a' && name[5] <= 'z' {
-		return string([]byte{name[5] - 'a' + 1})
-	}
-	return e.Str()
-}
-
 func singleLinePaste(s string) string {
 	s = strings.Trim(s, "\r\n")
 	s = strings.ReplaceAll(s, "\r\n", " ")
@@ -213,21 +165,93 @@ func singleLinePaste(s string) string {
 	return s
 }
 
-func (a *App) handlePaste(text string) {
-	if text == "" {
+func (a *App) clientPaste() *pasteState {
+	if a.mirror != nil && a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			return &c.paste
+		}
+	}
+	return &a.paste
+}
+
+func (a *App) appendPasteKey(ps *pasteState, e *tcell.EventKey) {
+	var chunk string
+	switch e.Key() {
+	case tcell.KeyEnter:
+		chunk = "\r"
+	case tcell.KeyCtrlJ:
+		chunk = "\n"
+	case tcell.KeyTab:
+		chunk = "\t"
+	case tcell.KeyRune:
+		chunk = e.Str()
+	default:
+		if s := e.Str(); s != "" {
+			chunk = s
+		}
+	}
+	if chunk == "" {
 		return
 	}
-	// Tier 1: Active modal input / filter
-	if m := a.modal; m != nil {
-		if !m.Confirm && (m.Filterable || m.OnSubmit != nil) {
-			m.Input += singleLinePaste(text)
-			if m.Filterable {
-				m.Selected = 0
-				m.refilter()
-			}
+	if ps.buf.Len()+len(chunk) > maxPasteBytes {
+		ps.overflow = true
+		return
+	}
+	ps.buf.WriteString(chunk)
+}
+
+func normalizePasteNewlines(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+func sanitizeSingleLinePaste(s string) string {
+	s = normalizePasteNewlines(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func (a *App) handlePaste(raw string, overflowed bool) {
+	text := normalizePasteNewlines(raw)
+	if text == "" {
+		if overflowed {
+			a.Toast("Large paste truncated (input queue overflow)")
 		}
 		return
 	}
+
+	// Tier 1: Modal overlay takes priority over underlying panes.
+	if m := a.modal; m != nil {
+		if m.Filterable || m.OnSubmit != nil {
+			m.textInput.SyncFrom(m.Input)
+			if m.textInput.Insert(text) {
+				m.Input = m.textInput.Value()
+				if m.Filterable {
+					m.Selected = 0
+				}
+				m.refilter()
+			}
+		}
+		if overflowed {
+			a.Toast("Large paste truncated at input limit")
+		}
+		return
+	}
+
 	ws := a.mgr.ActiveWorkspace()
 	if ws == nil {
 		return
@@ -236,62 +260,94 @@ func (a *App) handlePaste(text string) {
 	if p == nil {
 		return
 	}
+
 	switch a.focus {
 	case FocusTerminal:
 		if p.Kind != core.PaneTerminal {
 			return
 		}
 		tab := p.ActiveTerminal()
-		if tab == nil {
+		if tab == nil || tab.Exited || tab.Session == nil {
+			return
+		}
+		if overflowed {
+			a.Toast("Large paste truncated (input overflow) — cancelled for terminal safety")
 			return
 		}
 		tab.VTMu.Lock()
-		if !tab.Exited && tab.Session != nil {
-			tab.Scroll = 0
-			tab.Session.Paste(text)
-		}
+		tab.Scroll = 0
+		tab.Session.Paste(strings.ReplaceAll(text, "\n", "\r"))
 		tab.VTMu.Unlock()
-	case FocusAgentInput:
-		if p.Kind != core.PaneAgent {
+
+	case FocusAgentInput, FocusAgentLog:
+		if p.Agent == nil {
 			return
 		}
+		a.focus = FocusAgentInput
 		v := a.agentView(p.ID)
-		norm := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-		v.insertText(norm)
-		a.refreshAgentAutocomplete(ws, v)
-	case FocusConfig:
-		if p.Kind != core.PaneConfig {
+		if v.histSearchActive {
+			if v.histSearchInput.Insert(text) {
+				v.histSearchIdx = 0
+				a.refreshHistorySearch(ws, v)
+			}
 			return
 		}
-		cv := a.configView(p.ID)
-		if cv.edit != nil {
-			cv.edit.value += singleLinePaste(text)
-		} else if cur := cv.current(); cur != nil && cur.filtering {
-			cur.filter += singleLinePaste(text)
+		if !a.tryAttachDraggedPaths(ws, v, text) {
+			v.recordUndo(editKindOther)
+			v.insertText(text)
+			v.histIdx = -1
+			v.desiredCol = -1
+			a.refreshAgentAutocomplete(ws, v)
 		}
+		if overflowed {
+			a.Toast("Large paste truncated at input limit")
+		}
+
 	case FocusFiles:
-		if p.Kind != core.PaneFiles {
-			return
+		v := a.filesView(p.ID)
+		if v.filterMode {
+			v.filterInput.SyncFrom(v.filter)
+			if v.filterInput.Insert(text) {
+				v.filter = v.filterInput.Value()
+				v.treeIdx = 0
+			}
+		} else if v.searchMode {
+			v.searchInput.SyncFrom(v.searchQuery)
+			if v.searchInput.Insert(text) {
+				v.searchQuery = v.searchInput.Value()
+			}
 		}
-		fv := a.filesView(p.ID)
-		if fv.filterMode {
-			fv.filter += singleLinePaste(text)
-			fv.treeIdx = 0
-			fv.treeScroll = 0
-		} else if fv.searchMode {
-			fv.searchQuery += singleLinePaste(text)
-		}
+
 	case FocusInbox:
-		if p.Kind != core.PaneInbox {
-			return
+		v := a.inboxView(p.ID)
+		if v.composing {
+			v.composeEditor.SyncFrom(v.composeInput)
+			if v.composeEditor.Insert(text) {
+				v.composeInput = v.composeEditor.Value()
+			}
+		} else if v.searching {
+			v.searchInput.SyncFrom(v.search)
+			if v.searchInput.Insert(text) {
+				v.search = v.searchInput.Value()
+				v.selected = 0
+				v.scroll = 0
+			}
 		}
-		iv := a.inboxView(p.ID)
-		if iv.composing {
-			iv.composeInput += singleLinePaste(text)
-		} else if iv.searching {
-			iv.search += singleLinePaste(text)
-			iv.selected = 0
-			iv.scroll = 0
+
+	case FocusConfig:
+		v := a.configView(p.ID)
+		if v.edit != nil {
+			v.edit.input.SyncFrom(v.edit.value)
+			if v.edit.input.Insert(text) {
+				v.edit.value = v.edit.input.Value()
+			}
+		} else if cur := v.current(); cur != nil && cur.filtering {
+			cur.filterInput.SyncFrom(cur.filter)
+			if cur.filterInput.Insert(text) {
+				cur.filter = cur.filterInput.Value()
+				cur.selected = 0
+				cur.scroll = 0
+			}
 		}
 	}
 }
@@ -322,37 +378,147 @@ func (a *App) activePrefix() string {
 	return a.prefix
 }
 
-// handleKey implements the strict 3-Tier Input Router:
+func (a *App) activePaneClaimsInlineCtrlP() bool {
+	ws := a.mgr.ActiveWorkspace()
+	if ws == nil {
+		return false
+	}
+	p := ws.ActivePane()
+	if p == nil {
+		return false
+	}
+	switch a.focus {
+	case FocusAgentInput:
+		if p.Kind == core.PaneAgent && a.agentView(p.ID).histSearchActive {
+			return true
+		}
+	case FocusConfig:
+		if p.Kind == core.PaneConfig {
+			if cur := a.configView(p.ID).current(); cur != nil && cur.filtering {
+				return true
+			}
+		}
+	case FocusInbox:
+		if p.Kind == core.PaneInbox {
+			if a.inboxView(p.ID).searching {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// handleKey implements the configurable 3-Tier Input Router:
 //
 //	Tier 1: Modal overlay (blocks everything underneath)
-//	Tier 2: Global workbench shortcuts (Alt+... and Ctrl+Space prefix — 100% consistent across all panes)
+//	Tier 2: Configurable Ghostty-style chord trie & workbench shortcuts
+//	        (bypassed in Terminal Locked / Passthrough mode except unlock/send_prefix)
 //	Tier 3: Focused pane local input (strictly by FocusTarget)
 func (a *App) handleKey(e *tcell.EventKey) {
+	if a.sel.active || a.sel.pending || a.sel.dragging {
+		a.clearSelection()
+	}
 	name := normalizeKey(e)
 
 	// --- Tier 1: Modal Overlay ---
 	if a.modal != nil {
 		a.setClientPrefix("")
+		a.setClientLockedPending(nil)
 		a.handleModalKey(e, name)
 		return
 	}
 
-	// --- Tier 2a: Armed Ctrl+Space prefix chord (tmux-style fallback for macOS Option) ---
-	if a.clientPrefix() == "ctrl+space" {
-		a.setClientPrefix("")
+	router := a.keyRouter
+	if router == nil {
+		router = newKeyRouter(a.cfg.Keybindings)
+		a.keyRouter = router
+	}
+	// --- Terminal Locked / Passthrough Mode (Zellij / tmux style) ---
+	if a.focus == FocusTerminal && a.clientTermLocked() {
+		pfx := a.clientPrefix()
+		if pfx != "" {
+			if name == "escape" {
+				a.setClientPrefix("")
+				a.setClientLockedPending(nil)
+				return
+			}
+			steps := append(strings.Split(pfx, ">"), name)
+			node := router.lockedRoot.lookup(steps)
+			if node != nil {
+				if node.entry != nil && len(node.children) == 0 {
+					a.setClientPrefix("")
+					a.setClientLockedPending(nil)
+					a.executeKeyAction(node.entry.action)
+					return
+				}
+				if len(node.children) > 0 {
+					a.setClientPrefix(strings.Join(steps, ">"))
+					a.setClientLockedPending(append(a.clientLockedPending(), e))
+					return
+				}
+			}
+			// Not an unlock / send_prefix chord: flush held leader key(s) + this key directly to PTY.
+			pending := a.clientLockedPending()
+			a.setClientPrefix("")
+			a.setClientLockedPending(nil)
+			for _, pe := range pending {
+				a.handleTerminalKey(pe, normalizeKey(pe))
+			}
+			a.handleTerminalKey(e, name)
+			return
+		}
+		if node := router.lockedRoot.lookup([]string{name}); node != nil {
+			if node.entry != nil && len(node.children) == 0 {
+				a.executeKeyAction(node.entry.action)
+				return
+			}
+			if len(node.children) > 0 {
+				a.setClientPrefix(name)
+				a.setClientLockedPending([]*tcell.EventKey{e})
+				return
+			}
+		}
+		a.handleTerminalKey(e, name)
+		return
+	}
+
+	// --- Tier 2a: Armed chord prefix (e.g. Ctrl+Space ...) ---
+	if pfx := a.clientPrefix(); pfx != "" {
 		if name == "escape" {
+			a.setClientPrefix("")
 			return
 		}
-		if a.handlePrefixChord(name) {
-			return
+		steps := append(strings.Split(pfx, ">"), name)
+		node := router.root.lookup(steps)
+		if node != nil {
+			if len(node.children) > 0 && node.entry == nil {
+				a.setClientPrefix(strings.Join(steps, ">"))
+				return
+			}
+			if node.entry != nil {
+				a.setClientPrefix("")
+				a.executeKeyAction(node.entry.action)
+				return
+			}
 		}
+		a.setClientPrefix("")
 		a.Toast("Unknown prefix key: " + name)
 		return
 	}
 
-	// --- Tier 2b: Global Workbench Shortcuts (always work regardless of FocusTarget) ---
-	if a.handleGlobalKey(name) {
-		return
+	// --- Tier 2b: Global workbench shortcuts & chord roots ---
+	if !(name == "ctrl+p" && a.activePaneClaimsInlineCtrlP()) {
+		if node := router.root.lookup([]string{name}); node != nil {
+			if node.entry != nil {
+				if node.entry.scope != scopeNonTerminal || a.focus != FocusTerminal {
+					a.executeKeyAction(node.entry.action)
+					return
+				}
+			} else if len(node.children) > 0 {
+				a.setClientPrefix(name)
+				return
+			}
+		}
 	}
 
 	// --- Tier 3: Focused Pane Local Input ---
@@ -372,74 +538,6 @@ func (a *App) handleKey(e *tcell.EventKey) {
 	case FocusInbox:
 		a.handleInboxKey(e, name)
 	}
-}
-
-func (a *App) handleGlobalKey(name string) bool {
-	if a.bindings == nil {
-		a.rebuildKeybindings()
-	}
-	cmdID, ok := a.bindings[name]
-	if !ok || cmdID == "" {
-		return false
-	}
-	if !a.executeGlobalCommand(cmdID) {
-		a.Toast("Unknown command: " + cmdID)
-	}
-	return true
-}
-
-func (a *App) handlePrefixChord(name string) bool {
-	switch name {
-	case "a":
-		return a.executeGlobalCommand("pane.agent")
-	case "t":
-		return a.executeGlobalCommand("pane.terminal")
-	case "d":
-		return a.executeGlobalCommand("pane.diff")
-	case "f":
-		return a.executeGlobalCommand("pane.files")
-	case "c", "n":
-		return a.executeGlobalCommand("workspace.new")
-	case "x", "w":
-		return a.executeGlobalCommand("pane.close")
-	case "z":
-		return a.executeGlobalCommand("view.toggleZoom")
-	case "+":
-		return a.executeGlobalCommand("tab.new")
-	case ",":
-		return a.executeGlobalCommand("tab.prev")
-	case ".":
-		return a.executeGlobalCommand("tab.next")
-	case "&":
-		return a.executeGlobalCommand("tab.close")
-	case "p":
-		return a.executeGlobalCommand("agent.jumpPermission")
-	case "i":
-		return a.executeGlobalCommand("pane.inbox")
-	case ":", "space":
-		return a.executeGlobalCommand("app.commands")
-	case "o":
-		return a.executeGlobalCommand("app.quickOpen")
-	case "b":
-		return a.executeGlobalCommand("view.toggleSidebar")
-	case "v", "\\", "%":
-		return a.executeGlobalCommand("pane.splitRight")
-	case "s", "-", "\"":
-		return a.executeGlobalCommand("pane.splitDown")
-	case "h", "left":
-		return a.executeGlobalCommand("pane.focusLeft")
-	case "j", "down":
-		return a.executeGlobalCommand("pane.focusDown")
-	case "k", "up":
-		return a.executeGlobalCommand("pane.focusUp")
-	case "l", "right":
-		return a.executeGlobalCommand("pane.focusRight")
-	case "q":
-		return a.executeGlobalCommand("app.quit")
-	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		return a.executeGlobalCommand("workspace." + name)
-	}
-	return false
 }
 
 func (a *App) jumpToPermission() {
@@ -530,49 +628,100 @@ func (a *App) setClientMouseBtns(btns tcell.ButtonMask) {
 	a.lastMouseBtns = btns
 }
 
+func tcellMouseModsToUV(m tcell.ModMask) uv.KeyMod {
+	var out uv.KeyMod
+	if m&tcell.ModShift != 0 {
+		out |= uv.ModShift
+	}
+	if m&tcell.ModAlt != 0 {
+		out |= uv.ModAlt
+	}
+	if m&tcell.ModCtrl != 0 {
+		out |= uv.ModCtrl
+	}
+	return out
+}
+
+const ptyClickButtonsMask = tcell.ButtonPrimary | tcell.ButtonSecondary | tcell.ButtonMiddle
+
+func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell.ButtonMask, mod tcell.ModMask) bool {
+	if p == nil || p.Kind != core.PaneTerminal {
+		return false
+	}
+	tab := p.ActiveTerminal()
+	if tab == nil || tab.Exited || tab.Session == nil {
+		return false
+	}
+	r := a.paneContentRect(p)
+	if r.W <= 0 || r.H <= 0 {
+		return false
+	}
+
+	tab.VTMu.Lock()
+	defer tab.VTMu.Unlock()
+	if !tab.Session.MouseReporting {
+		return false
+	}
+
+	cx, cy := clampToRect(x, y, r)
+	relX := cx - r.X
+	relY := cy - r.Y
+	uvMod := tcellMouseModsToUV(mod)
+
+	btnMap := []struct {
+		mask tcell.ButtonMask
+		btn  uv.MouseButton
+	}{
+		{tcell.ButtonPrimary, uv.MouseLeft},
+		{tcell.ButtonSecondary, uv.MouseRight},
+		{tcell.ButtonMiddle, uv.MouseMiddle},
+	}
+
+	sentEdge := false
+	for _, bm := range btnMap {
+		wasDown := prevBtns&bm.mask != 0
+		isDown := btns&bm.mask != 0
+		if isDown && !wasDown {
+			tab.Session.Mouse(uv.MouseClickEvent{X: relX, Y: relY, Button: bm.btn, Mod: uvMod})
+			sentEdge = true
+		} else if !isDown && wasDown {
+			tab.Session.Mouse(uv.MouseReleaseEvent{X: relX, Y: relY, Button: bm.btn, Mod: uvMod})
+			sentEdge = true
+		}
+	}
+	if !sentEdge {
+		heldBtn := uv.MouseNone
+		switch {
+		case btns&tcell.ButtonPrimary != 0:
+			heldBtn = uv.MouseLeft
+		case btns&tcell.ButtonSecondary != 0:
+			heldBtn = uv.MouseRight
+		case btns&tcell.ButtonMiddle != 0:
+			heldBtn = uv.MouseMiddle
+		}
+		tab.Session.Mouse(uv.MouseMotionEvent{X: relX, Y: relY, Button: heldBtn, Mod: uvMod})
+	}
+	return true
+}
+
 func (a *App) handleMouse(e *tcell.EventMouse) {
 	x, y := e.Position()
 	btns := e.Buttons()
+	mods := e.Modifiers()
 	prevBtns := a.clientMouseBtns()
 	a.setClientMouseBtns(btns)
 	pressed := btns&tcell.Button1 != 0 && prevBtns&tcell.Button1 == 0
+	anyPressed := btns&ptyClickButtonsMask != 0 && prevBtns&ptyClickButtonsMask == 0
+	shiftHeld := mods&tcell.ModShift != 0
 
-	// Prevent another attached terminal from disrupting an active drag.
-	if (a.dragSidebar || a.dragDivider != nil || a.dragTermTab != nil) && a.dragClientID != a.activeClientID {
+	// Prevent another attached terminal from disrupting an active drag or selection.
+	if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID != a.activeClientID {
 		return
 	}
-
-	// Active terminal mouse drag (forwards motion & release back to the captured PTY)
-	if a.dragTermTab != nil {
-		curTermBtns := btns & terminalMouseButtonMask
-		prevTermBtns := a.dragTermBtns
-		wheel := 0
-		if btns&tcell.WheelUp != 0 {
-			wheel = -3
-		} else if btns&tcell.WheelDown != 0 {
-			wheel = 3
-		}
-		tab := a.dragTermTab
-		var paneRect core.Rect
-		if ws := a.mgr.ActiveWorkspace(); ws != nil {
-			if tp := ws.Panes[a.dragTermPaneID]; tp != nil && tp.Kind == core.PaneTerminal {
-				paneRect = a.terminalBodyRect(tp)
-			}
-		}
-		tab.VTMu.Lock()
-		if !tab.Exited && tab.Session != nil && tab.Session.MouseReporting && paneRect.W > 0 && paneRect.H > 0 {
-			base := terminalMouseEventBase(e, x, y, paneRect)
-			forwardTerminalMouseButtons(tab.Session, base, curTermBtns, prevTermBtns, wheel)
-		}
-		tab.VTMu.Unlock()
-		if curTermBtns == 0 {
-			a.dragTermPaneID = 0
-			a.dragTermTab = nil
-			a.dragTermBtns = 0
-			a.dragClientID = 0
-		} else {
-			a.dragTermBtns = curTermBtns
-		}
+	if a.ptyMousePaneID != 0 && a.ptyMouseClientID != a.activeClientID {
+		return
+	}
+	if (a.sel.pending || a.sel.dragging) && a.sel.clientID != a.activeClientID {
 		return
 	}
 
@@ -632,6 +781,31 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		return
 	}
 
+	// Active PTY mouse grab: deliver drag & release clamped to pane even if pointer leaves bounds.
+	if a.ptyMousePaneID != 0 {
+		ws := a.mgr.ActiveWorkspace()
+		if ws != nil {
+			if p := ws.Panes[a.ptyMousePaneID]; p != nil {
+				a.forwardPTYMouseToPane(p, x, y, btns, prevBtns, mods)
+			}
+		}
+		if btns&ptyClickButtonsMask == 0 {
+			a.ptyMousePaneID = 0
+			a.ptyMouseClientID = 0
+		}
+		return
+	}
+
+	// Active local text drag-selection across any pane.
+	if a.sel.pending || a.sel.dragging {
+		if btns&tcell.Button1 != 0 {
+			a.updateDragSelection(x, y)
+		} else {
+			a.finishDragSelection()
+		}
+		return
+	}
+
 	// Ignore clicks/scrolls in the dim margin outside the shared viewport.
 	if a.screen != nil {
 		vw, vh := a.screen.Size()
@@ -663,45 +837,54 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		return
 	}
 
-	// Mouse wheel scrolling
-	if btns&tcell.WheelUp != 0 || btns&tcell.WheelDown != 0 {
-		delta := -3
-		if btns&tcell.WheelDown != 0 {
-			delta = 3
-		}
-		a.handleMouseScroll(e, x, y, delta)
+	// Mouse wheel scrolling (supports PTY mouse forwarding + AltScroll ?1007 + Shift override)
+	if btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0 {
+		a.clearSelection()
+		a.handleMouseWheel(x, y, btns, mods)
 		return
 	}
 
-	curTermBtns := btns & terminalMouseButtonMask
-	prevTermBtns := prevBtns & terminalMouseButtonMask
-	anyBtnPressed := (curTermBtns &^ prevTermBtns) != 0
+	// Pure hover motion (no button held before or now) inside a mouse-reporting terminal pane
+	// (e.g. DEC ?1003 any-event). Guarding both cur and prev buttons prevents cross-pane drag
+	// releases from injecting ghost mouse releases into a terminal.
+	ws := a.mgr.ActiveWorkspace()
+	if !anyPressed {
+		if !shiftHeld && btns&ptyClickButtonsMask == 0 && prevBtns&ptyClickButtonsMask == 0 && ws != nil {
+			for _, id := range ws.Layout.LeafIDs() {
+				p := ws.Panes[id]
+				if p == nil || p.Kind != core.PaneTerminal {
+					continue
+				}
+				if a.paneContentRect(p).Contains(x, y) {
+					a.forwardPTYMouseToPane(p, x, y, btns, prevBtns, mods)
+					return
+				}
+			}
+		}
+		return
+	}
 
-	if !pressed && !anyBtnPressed {
-		// Forward pure hover motion (no button held before or now) to child
-		// terminals that requested ModeMouseAnyEvent. Guarding both curTermBtns
-		// and prevTermBtns avoids injecting a ghost release when dragging from
-		// another pane into a terminal.
-		if curTermBtns == 0 && prevTermBtns == 0 {
-			if ws := a.mgr.ActiveWorkspace(); ws != nil {
-				for _, id := range ws.Layout.LeafIDs() {
-					p := ws.Panes[id]
-					if p == nil || p.Kind != core.PaneTerminal {
-						continue
-					}
-					bodyR := a.terminalBodyRect(p)
-					if !bodyR.Contains(x, y) {
-						continue
-					}
-					if tab := p.ActiveTerminal(); tab != nil {
-						tab.VTMu.Lock()
-						if !tab.Exited && tab.Session != nil && tab.Session.MouseReporting {
-							base := terminalMouseEventBase(e, x, y, bodyR)
-							forwardTerminalMouseButtons(tab.Session, base, 0, 0, 0)
+	// Clear any previous highlight when starting a new click.
+	a.clearSelection()
+
+	// Right/middle clicks: forward to mouse-reporting terminal PTY (unless Shift overrides).
+	if !pressed {
+		if !shiftHeld && ws != nil {
+			for _, id := range ws.Layout.LeafIDs() {
+				p := ws.Panes[id]
+				if p == nil || p.Kind != core.PaneTerminal {
+					continue
+				}
+				if a.paneContentRect(p).Contains(x, y) {
+					a.mgr.FocusPane(p.ID)
+					a.SyncFocusWithActivePane()
+					if a.forwardPTYMouseToPane(p, x, y, btns, prevBtns, mods) {
+						if btns&ptyClickButtonsMask != 0 {
+							a.ptyMousePaneID = p.ID
+							a.ptyMouseClientID = a.activeClientID
 						}
-						tab.VTMu.Unlock()
 					}
-					break
+					return
 				}
 			}
 		}
@@ -726,54 +909,86 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 				return
 			}
 		}
-
-		// 3. Check registered button/tab/row clicks (in reverse so topmost wins)
-		for i := len(a.clicks) - 1; i >= 0; i-- {
-			if a.clicks[i].rect.Contains(x, y) {
-				a.clicks[i].fn()
-				return
-			}
-		}
 	}
 
-	// 4. Click inside a pane focuses it (and forwards mouse events to PTY apps if MouseReporting is enabled)
-	ws := a.mgr.ActiveWorkspace()
+	// 3. Find pane under pointer (if any) and check whether click landed in its content area.
+	var hitPane *core.Pane
+	var hitContent core.Rect
 	if ws != nil {
 		for _, id := range ws.Layout.LeafIDs() {
 			if p := ws.Panes[id]; p != nil && p.Rect.Contains(x, y) {
-				a.mgr.FocusPane(p.ID)
-				a.SyncFocusWithActivePane()
-				if p.Kind == core.PaneTerminal {
-					bodyR := a.terminalBodyRect(p)
-					if bodyR.Contains(x, y) {
-						if tab := p.ActiveTerminal(); tab != nil {
-							tab.VTMu.Lock()
-							if !tab.Exited && tab.Session != nil && tab.Session.MouseReporting {
-								tab.Scroll = 0
-								base := terminalMouseEventBase(e, x, y, bodyR)
-								forwardTerminalMouseButtons(tab.Session, base, curTermBtns, prevTermBtns, 0)
-								if curTermBtns != 0 {
-									a.dragTermPaneID = p.ID
-									a.dragTermTab = tab
-									a.dragTermBtns = curTermBtns
-									a.dragClientID = a.activeClientID
-								}
-							}
-							tab.VTMu.Unlock()
-						}
-					}
-				}
-				return
+				hitPane = p
+				hitContent = a.paneContentRect(p)
+				break
 			}
 		}
 	}
+
+	// 4. PTY mouse forwarding for Terminal content clicks (Shift bypasses to local drag-select).
+	if hitPane != nil && hitPane.Kind == core.PaneTerminal && hitContent.Contains(x, y) && !shiftHeld {
+		a.mgr.FocusPane(hitPane.ID)
+		a.SyncFocusWithActivePane()
+		if a.forwardPTYMouseToPane(hitPane, x, y, btns, prevBtns, mods) {
+			a.ptyMousePaneID = hitPane.ID
+			a.ptyMouseClientID = a.activeClientID
+			return
+		}
+	}
+
+	// 5. Check registered button/tab/row clicks (in reverse so topmost wins).
+	var matchedClick func()
+	for i := len(a.clicks) - 1; i >= 0; i-- {
+		if a.clicks[i].rect.Contains(x, y) {
+			matchedClick = a.clicks[i].fn
+			break
+		}
+	}
+
+	// Chrome, pane border buttons, terminal tab bar, or Shift-free non-content clicks execute immediately.
+	if matchedClick != nil && (hitPane == nil || !hitContent.Contains(x, y)) {
+		matchedClick()
+		return
+	}
+
+	// Inside a pane's content area: focus it and start a pending drag-selection
+	// (if the user releases without moving, matchedClick executes cleanly; if they
+	// drag, text is selected and copied on release without toggling underlying rows).
+	if hitPane != nil {
+		a.mgr.FocusPane(hitPane.ID)
+		a.SyncFocusWithActivePane()
+		if hitContent.Contains(x, y) {
+			a.beginPendingSelection(x, y, hitPane, hitContent, matchedClick)
+			return
+		}
+	}
+	if matchedClick != nil {
+		matchedClick()
+	}
 }
 
-func (a *App) handleMouseScroll(e *tcell.EventMouse, x, y, delta int) {
+func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMask) {
 	ws := a.mgr.ActiveWorkspace()
 	if ws == nil {
 		return
 	}
+	shiftHeld := mods&tcell.ModShift != 0
+	var delta int
+	var uvWheel uv.MouseButton
+	switch {
+	case btns&tcell.WheelUp != 0:
+		delta = -3
+		uvWheel = uv.MouseWheelUp
+	case btns&tcell.WheelDown != 0:
+		delta = 3
+		uvWheel = uv.MouseWheelDown
+	case btns&tcell.WheelLeft != 0:
+		uvWheel = uv.MouseWheelLeft
+	case btns&tcell.WheelRight != 0:
+		uvWheel = uv.MouseWheelRight
+	default:
+		return
+	}
+
 	for _, id := range ws.Layout.LeafIDs() {
 		p := ws.Panes[id]
 		if p == nil || !p.Rect.Contains(x, y) {
@@ -781,11 +996,66 @@ func (a *App) handleMouseScroll(e *tcell.EventMouse, x, y, delta int) {
 		}
 		switch p.Kind {
 		case core.PaneAgent:
+			if delta == 0 {
+				return
+			}
 			v := a.agentView(p.ID)
+			if v.histSearchActive && len(v.histSearchHits) > 0 && v.histSearchRect.Contains(x, y) {
+				if delta < 0 && v.histSearchIdx > 0 {
+					v.histSearchIdx--
+				} else if delta > 0 && v.histSearchIdx+1 < len(v.histSearchHits) {
+					v.histSearchIdx++
+				}
+				return
+			}
+			if v.acMode != "" && len(v.acItems) > 0 && v.acRect.Contains(x, y) {
+				if delta < 0 && v.acIdx > 0 {
+					v.acIdx--
+				} else if delta > 0 && v.acIdx+1 < len(v.acItems) {
+					v.acIdx++
+				}
+				return
+			}
 			v.scrollBy(-delta) // wheel up -> increase scroll offset from bottom
 		case core.PaneTerminal:
-			a.handleTerminalMouseWheel(p, e, x, y, delta)
+			t := p.ActiveTerminal()
+			if t == nil || t.Session == nil {
+				return
+			}
+			r := a.paneContentRect(p)
+			t.VTMu.Lock()
+			if t.Session.MouseReporting && !shiftHeld && r.Contains(x, y) {
+				t.Session.Mouse(uv.MouseWheelEvent{
+					X:      x - r.X,
+					Y:      y - r.Y,
+					Button: uvWheel,
+					Mod:    tcellMouseModsToUV(mods),
+				})
+				t.VTMu.Unlock()
+				return
+			}
+			if t.Session.AltScreen {
+				if t.Session.AltScroll && delta != 0 {
+					key := uv.KeyUp
+					if delta > 0 {
+						key = uv.KeyDown
+					}
+					for range 3 {
+						t.Session.Key(uv.Key{Code: key})
+					}
+				}
+				t.VTMu.Unlock()
+				return
+			}
+			if delta != 0 {
+				sbLen := t.Session.VT.ScrollbackLen()
+				t.Scroll = max(0, min(sbLen, t.Scroll-delta))
+			}
+			t.VTMu.Unlock()
 		case core.PaneDiff:
+			if delta == 0 {
+				return
+			}
 			dv := a.diffView(p.ID)
 			if dv.showPR {
 				dv.prScroll = max(0, dv.prScroll+delta)
@@ -793,6 +1063,9 @@ func (a *App) handleMouseScroll(e *tcell.EventMouse, x, y, delta int) {
 				dv.scroll = max(0, dv.scroll+delta)
 			}
 		case core.PaneFiles:
+			if delta == 0 {
+				return
+			}
 			fv := a.filesView(p.ID)
 			scrollTree := fv.focusTree
 			if fv.treeRect.Contains(x, y) {
@@ -810,10 +1083,16 @@ func (a *App) handleMouseScroll(e *tcell.EventMouse, x, y, delta int) {
 				fv.codeScroll = max(0, fv.codeScroll+delta)
 			}
 		case core.PaneConfig:
+			if delta == 0 {
+				return
+			}
 			cv := a.configView(p.ID)
 			cur := cv.current()
 			cur.selected = max(0, cur.selected+delta)
 		case core.PaneInbox:
+			if delta == 0 {
+				return
+			}
 			iv := a.inboxView(p.ID)
 			if iv.detailID != 0 {
 				iv.detailScroll = max(0, iv.detailScroll+delta)
