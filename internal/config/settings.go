@@ -158,6 +158,22 @@ func SaveExtraPaths(path string, extraPaths []string) error {
 	return saveSettings(path, map[string]any{"extraPaths": cleaned})
 }
 
+func SaveTools(path string, tools map[string]string) error {
+	cleaned := make(map[string]string, len(tools))
+	for rawID, rawCmd := range tools {
+		id := strings.TrimSpace(rawID)
+		cmd := strings.TrimSpace(rawCmd)
+		if id == "" || cmd == "" {
+			continue
+		}
+		cleaned[id] = cmd
+	}
+	if err := validateToolsMap("tools", cleaned); err != nil {
+		return err
+	}
+	return saveSettings(path, map[string]any{"tools": cleaned})
+}
+
 func ValidateAgents(agents map[string]AgentConfig) error {
 	for id, ag := range agents {
 		if strings.TrimSpace(id) == "" {
@@ -207,4 +223,19 @@ func SaveAgentReview(path string, review AgentReviewConfig) error {
 		return fmt.Errorf("agentReview.defaultViewMode must be unified or split")
 	}
 	return saveSettings(path, map[string]any{"agentReview": review})
+}
+
+func SaveKeybindings(path string, bindings map[string]string) error {
+	if bindings == nil {
+		bindings = map[string]string{}
+	}
+	cleaned := make(map[string]string, len(bindings))
+	for k, v := range bindings {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		cleaned[k] = strings.TrimSpace(v)
+	}
+	return saveSettings(path, map[string]any{"keybindings": cleaned})
 }

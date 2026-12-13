@@ -233,10 +233,11 @@ func runStandalone(cfg config.Config, target string) error {
 	defer mgr.Close()
 
 	app := tui.New(tui.AppOptions{
-		Manager: mgr,
-		Config:  cfg,
-		Screen:  screen,
-		Version: version,
+		Manager:  mgr,
+		Config:   cfg,
+		Screen:   screen,
+		ColorTTY: colorTTY,
+		Version:  version,
 	})
 	appPtr.Store(app)
 	return app.Run(context.Background())

@@ -11,33 +11,38 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
-
-	"dodo/internal/text"
 )
+
+// Edit describes one byte-range text replacement in LF-normalized content.
+type Edit struct {
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+	Text  string `json:"text"`
+}
 
 const MaxReplaceFileBytes = 16 << 20
 
 // ReplaceFile describes planned replacements for one workspace file.
 type ReplaceFile struct {
-	Path       string      `json:"path"`
-	Rel        string      `json:"rel"`
-	Hash       [32]byte    `json:"hash"`
-	Mode       uint32      `json:"mode"`
-	BOM        bool        `json:"bom"`
-	CRLF       bool        `json:"crlf"`
-	Matches    int         `json:"matches"`
-	NewContent string      `json:"newContent"`
-	Edits      []text.Edit `json:"edits"`
-	Samples    []string    `json:"samples"`
-	Dirty      bool        `json:"dirty"`
+	Path       string   `json:"path"`
+	Rel        string   `json:"rel"`
+	Hash       [32]byte `json:"hash"`
+	Mode       uint32   `json:"mode"`
+	BOM        bool     `json:"bom"`
+	CRLF       bool     `json:"crlf"`
+	Matches    int      `json:"matches"`
+	NewContent string   `json:"newContent"`
+	Edits      []Edit   `json:"edits"`
+	Samples    []string `json:"samples"`
+	Dirty      bool     `json:"dirty"`
 }
 
 // ComputeReplacements finds and applies replacements across normalized LF text.
-func ComputeReplacements(source string, pattern *regexp.Regexp, replacement string, opts Options) (string, []text.Edit, []string, int) {
+func ComputeReplacements(source string, pattern *regexp.Regexp, replacement string, opts Options) (string, []Edit, []string, int) {
 	lines := strings.Split(source, "\n")
 	var out strings.Builder
 	out.Grow(len(source))
-	var edits []text.Edit
+	var edits []Edit
 	var samples []string
 	matches := 0
 	lineStart := 0
@@ -63,7 +68,7 @@ func ComputeReplacements(source string, pattern *regexp.Regexp, replacement stri
 			}
 			out.WriteString(line[pos:start])
 			out.WriteString(rep)
-			edits = append(edits, text.Edit{
+			edits = append(edits, Edit{
 				Start: lineStart + start,
 				End:   lineStart + end,
 				Text:  rep,

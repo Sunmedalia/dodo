@@ -953,6 +953,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 				fc := paneFilesCtrl(ws, fp)
 				fv := a.filesView(fp.ID)
 				a.focus = FocusFiles
+				a.recordMRUFile(ws.Root, rel)
 				a.openFileAsync(fc, fp.ID, rel, func() {
 					fv.focusTree = false
 					fv.codeLine = 0

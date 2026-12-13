@@ -210,6 +210,11 @@ func (c Config) ToolResolverConfig(disableSystemProbe bool) toolpath.ResolverCon
 	}
 }
 
+// ValidateTools validates tool override values (bare command, absolute path, or ~/path).
+func ValidateTools(tools map[string]string) error {
+	return validateToolsMap("tools", tools)
+}
+
 func validateToolsMap(prefix string, tools map[string]string) error {
 	for id, raw := range tools {
 		s := strings.TrimSpace(raw)

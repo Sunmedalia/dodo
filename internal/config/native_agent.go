@@ -1170,22 +1170,25 @@ func LoadAllAgentSecrets(configPath string) (AgentSecretsBundle, error) {
 	return bundle, nil
 }
 
-// SaveAllAgentSecrets atomically writes provider API keys and bound MCP server secrets with 0600 permissions.
-func SaveAllAgentSecrets(configPath string, bundle AgentSecretsBundle) error {
-	cleanedProviders := make(map[string]string, len(bundle.Providers))
-	for k, v := range bundle.Providers {
+func sanitizeAgentProviderSecrets(providers map[string]string) (map[string]string, error) {
+	cleaned := make(map[string]string, len(providers))
+	for k, v := range providers {
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
 		if k == "" || v == "" {
 			continue
 		}
 		if strings.ContainsAny(v, "\r\n\x00") || len(v) > 4096 {
-			return fmt.Errorf("invalid API key for provider %q", k)
+			return nil, fmt.Errorf("invalid API key for provider %q", k)
 		}
-		cleanedProviders[k] = v
+		cleaned[k] = v
 	}
-	cleanedMCP := make(map[string]BoundMCPSecret, len(bundle.MCPSecrets))
-	for bindKey, rec := range bundle.MCPSecrets {
+	return cleaned, nil
+}
+
+func sanitizeAgentMCPSecrets(mcpSecrets map[string]BoundMCPSecret) (map[string]BoundMCPSecret, error) {
+	cleaned := make(map[string]BoundMCPSecret, len(mcpSecrets))
+	for bindKey, rec := range mcpSecrets {
 		bindKey = strings.TrimSpace(bindKey)
 		rec.ServerID = strings.TrimSpace(rec.ServerID)
 		rec.Source = strings.TrimSpace(rec.Source)
@@ -1202,14 +1205,27 @@ func SaveAllAgentSecrets(configPath string, bundle AgentSecretsBundle) error {
 				continue
 			}
 			if strings.ContainsAny(hk, "\r\n\x00") || strings.ContainsAny(hv, "\r\n\x00") || len(hv) > 4096 {
-				return fmt.Errorf("invalid secret %q for MCP server %q", hk, rec.ServerID)
+				return nil, fmt.Errorf("invalid secret %q for MCP server %q", hk, rec.ServerID)
 			}
 			sub[hk] = hv
 		}
 		if len(sub) > 0 {
 			rec.Secrets = sub
-			cleanedMCP[bindKey] = rec
+			cleaned[bindKey] = rec
 		}
+	}
+	return cleaned, nil
+}
+
+// SaveAllAgentSecrets atomically writes provider API keys and bound MCP server secrets with 0600 permissions.
+func SaveAllAgentSecrets(configPath string, bundle AgentSecretsBundle) error {
+	cleanedProviders, err := sanitizeAgentProviderSecrets(bundle.Providers)
+	if err != nil {
+		return err
+	}
+	cleanedMCP, err := sanitizeAgentMCPSecrets(bundle.MCPSecrets)
+	if err != nil {
+		return err
 	}
 	changes := map[string]any{
 		"providers":  cleanedProviders,
@@ -1227,22 +1243,66 @@ func LoadAgentSecrets(configPath string) (map[string]string, error) {
 	return bundle.Providers, nil
 }
 
-// SaveAgentSecrets atomically writes provider API keys with 0600 permissions while preserving mcpSecrets.
+// SaveAgentSecrets atomically writes provider API keys with 0600 permissions
+// by patching only the "providers" section inside the settings save lock,
+// preserving "mcpSecrets" without an unlocked read-modify-write.
 func SaveAgentSecrets(configPath string, secrets map[string]string) error {
-	existing, _ := LoadAllAgentSecrets(configPath)
-	return SaveAllAgentSecrets(configPath, AgentSecretsBundle{
-		Providers:  secrets,
-		MCPSecrets: existing.MCPSecrets,
-	})
+	cleanedProviders, err := sanitizeAgentProviderSecrets(secrets)
+	if err != nil {
+		return err
+	}
+	return saveSettingsMode(AgentSecretsPath(configPath), map[string]any{
+		"providers": cleanedProviders,
+	}, true)
 }
 
-// SaveAgentMCPSecrets atomically writes bound MCP secrets with 0600 permissions while preserving provider API keys.
+// SaveAgentMCPSecrets atomically writes bound MCP secrets with 0600 permissions
+// by patching only the "mcpSecrets" section inside the settings save lock,
+// preserving provider API keys without an unlocked read-modify-write.
 func SaveAgentMCPSecrets(configPath string, mcpSecrets map[string]BoundMCPSecret) error {
-	existing, _ := LoadAllAgentSecrets(configPath)
-	return SaveAllAgentSecrets(configPath, AgentSecretsBundle{
-		Providers:  existing.Providers,
-		MCPSecrets: mcpSecrets,
+	cleanedMCP, err := sanitizeAgentMCPSecrets(mcpSecrets)
+	if err != nil {
+		return err
+	}
+	return saveSettingsMode(AgentSecretsPath(configPath), map[string]any{
+		"mcpSecrets": cleanedMCP,
+	}, true)
+}
+
+// UpdateAgentMCPSecrets atomically reads, mutates, sanitizes, and persists only
+// the "mcpSecrets" section inside settingsSaveMu while leaving "providers" intact.
+func UpdateAgentMCPSecrets(configPath string, mutate func(map[string]BoundMCPSecret) map[string]BoundMCPSecret) (map[string]BoundMCPSecret, error) {
+	var result map[string]BoundMCPSecret
+	err := updateSettingsMode(AgentSecretsPath(configPath), true, func(settings map[string]json.RawMessage) error {
+		cur := make(map[string]BoundMCPSecret)
+		for existing, raw := range settings {
+			if strings.EqualFold(existing, "mcpSecrets") {
+				var parsed map[string]BoundMCPSecret
+				if err := json.Unmarshal(raw, &parsed); err == nil {
+					cur = parsed
+				}
+				if existing != "mcpSecrets" {
+					delete(settings, existing)
+				}
+			}
+		}
+		next := mutate(cur)
+		cleaned, err := sanitizeAgentMCPSecrets(next)
+		if err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(cleaned)
+		if err != nil {
+			return err
+		}
+		settings["mcpSecrets"] = encoded
+		result = CloneAgentMCPSecrets(cleaned)
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // ValidateNativeAgent validates a NativeAgentConfig with the same provider

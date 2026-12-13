@@ -663,11 +663,21 @@ func (a *App) drawBottomBar() {
 	fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.AccentPill)
 	x += fw + 1
 
+	if a.activeTermLocked() {
+		lockLabel := " LOCKED · Ctrl+Space g "
+		if a.ascii {
+			lockLabel = " LOCKED (Ctrl+Space g) "
+		}
+		lw := a.drawPill(x, r.Y, lockLabel, a.styles.WarningPill)
+		a.registerClick(core.Rect{X: x, Y: r.Y, W: lw, H: 1}, a.unlockAllTerminalLocks)
+		x += lw + 1
+	}
+
 	// Right block: branch switcher (tabs live cleanly in the Top Bar without triple-duplication).
 	rx := r.X + r.W
 	minMiddle := 1
 	activePfx := a.activePrefix()
-	if activePfx == "ctrl+space" || a.toast != "" {
+	if activePfx != "" || a.toast != "" {
 		minMiddle = 20
 	}
 	if ws != nil {
@@ -694,9 +704,16 @@ func (a *App) drawBottomBar() {
 	}
 
 	avail := max(0, rx-x-1)
-	if activePfx == "ctrl+space" {
-		msg := a.cleanASCII("Prefix: a Agent · t Term · d Diff · f Files · z Zoom · , . Tab · + New Tab · & Close Tab · c New Workspace · x Close · hjkl Nav · 1-9 Workspace")
-		a.put(x, r.Y, avail, a.fit(msg, avail), a.styles.Chrome.Foreground(a.palette.Warning).Bold(true))
+	if activePfx != "" {
+		var msg string
+		if a.activeTermLocked() {
+			msg = fmt.Sprintf("Locked Prefix (%s): g Unlock · Ctrl+Space Send ^@ · Esc Cancel", activePfx)
+		} else if activePfx == "ctrl+space" {
+			msg = "Prefix: g Lock · Ctrl+Space Send ^@ · a Agent · t Term · d Diff · f Files · z Zoom · , . Tab · + New Tab · & Close Tab · c New Workspace · x Close · hjkl Nav · 1-9 Workspace"
+		} else {
+			msg = fmt.Sprintf("Prefix (%s): Esc Cancel", activePfx)
+		}
+		a.put(x, r.Y, avail, a.fit(a.cleanASCII(msg), avail), a.styles.Chrome.Foreground(a.palette.Warning).Bold(true))
 		return
 	}
 	if a.toast != "" && avail > 0 {

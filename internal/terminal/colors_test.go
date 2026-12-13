@@ -82,3 +82,34 @@ func TestTerminalColorEnvironmentFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestColorTtyOnChangeNotifiesWithoutDeadlock(t *testing.T) {
+	tty := NewColorTty(nil)
+	calls := 0
+	var last DefaultColors
+	tty.SetOnChange(func() {
+		calls++
+		// Must be safe to call DefaultColors() re-entrantly inside callback.
+		last = tty.DefaultColors()
+	})
+
+	tty.observe([]byte("\x1b]11;rgb:ffff/ffff/ffff\a"))
+	if calls != 1 || last.Background != tcell.GetColor("#ffffff") {
+		t.Fatalf("expected 1 callback with white bg, got calls=%d last=%+v", calls, last)
+	}
+	// Identical reply must not fire a redundant callback.
+	tty.observe([]byte("\x1b]11;rgb:ffff/ffff/ffff\a"))
+	if calls != 1 {
+		t.Fatalf("expected duplicate reply not to re-fire callback, got calls=%d", calls)
+	}
+	// Invalid reply must not fire callback.
+	tty.observe([]byte("\x1b]10;rgb:zz/00/00\a"))
+	if calls != 1 {
+		t.Fatalf("expected invalid reply not to fire callback, got calls=%d", calls)
+	}
+	// Valid FG reply updates and fires again.
+	tty.observe([]byte("\x1b]10;rgb:1111/2222/3333\x1b\\"))
+	if calls != 2 || last.Foreground != tcell.GetColor("#112233") {
+		t.Fatalf("expected 2nd callback with #112233 fg, got calls=%d last=%+v", calls, last)
+	}
+}

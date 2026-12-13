@@ -22,7 +22,7 @@ type filesPaneView struct {
 	followTree     bool
 	filterMode     bool
 	filter         string
-	filterInput    singleLineInputState
+	filterInput    TextInput
 	codeLine       int // 0-based cursor line in code viewer
 	codeScroll     int
 	followCode     bool
@@ -32,7 +32,7 @@ type filesPaneView struct {
 	selAnchor      int // >= 0 when visual line selection is active
 	searchMode     bool
 	searchQuery    string
-	searchInput    singleLineInputState
+	searchInput    TextInput
 
 	// Per-frame hit rects so mouse wheel scrolls whichever sub-panel is under the cursor.
 	treeRect core.Rect
@@ -296,9 +296,18 @@ func (a *App) drawFilesTree(r core.Rect, paneID int, fc *core.FilesController, v
 	if v.filterMode || v.filter != "" {
 		a.fill(core.Rect{X: r.X, Y: y, W: r.W, H: 1}, a.styles.Raised)
 		a.put(r.X+1, y, 1, "/", a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
-		inW := max(0, r.W-3)
-		showCur := focused && v.filterMode && a.modal == nil
-		a.drawSingleLineInput(r.X+2, y, inW, v.filter, &v.filterInput, false, a.styles.Raised.Foreground(a.palette.Accent), "filter", a.styles.Raised.Foreground(a.palette.Muted), showCur)
+		v.filterInput.SyncFrom(v.filter)
+		cx := v.filterInput.Render(
+			a,
+			r.X+2, y, max(0, r.W-3),
+			a.styles.Raised.Foreground(a.palette.Accent),
+			a.styles.Raised.Foreground(a.palette.Muted),
+			"filter"+a.ellipsis(),
+			false,
+		)
+		if focused && v.filterMode && a.screen != nil && a.modal == nil {
+			a.screen.ShowCursor(cx, y)
+		}
 		y++
 	} else {
 		hdrSt := a.styles.Surface.Foreground(a.palette.Muted).Bold(true)
@@ -375,6 +384,9 @@ func (a *App) drawFilesTree(r core.Rect, paneID int, fc *core.FilesController, v
 			if captured.Dir {
 				a.toggleDirAsync(fc, paneID, captured.Path)
 			} else {
+				if ws := a.mgr.ActiveWorkspace(); ws != nil {
+					a.recordMRUFile(ws.Root, captured.Path)
+				}
 				a.openFileAsync(fc, paneID, captured.Path, func() {
 					v.codeLine = 0
 					v.codeScroll = 0
@@ -516,11 +528,19 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 
 	if v.searchMode || v.searchQuery != "" {
 		a.fill(core.Rect{X: r.X, Y: y, W: r.W, H: 1}, a.styles.Surface)
-		prefix := "Find: "
-		pw := a.put(r.X+1, y, max(0, r.W-2), prefix, a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
-		inW := max(0, r.W-2-pw)
-		showCur := focused && v.searchMode && a.modal == nil
-		a.drawSingleLineInput(r.X+1+pw, y, inW, v.searchQuery, &v.searchInput, false, a.styles.Surface.Foreground(a.palette.Accent), "search", a.styles.Surface.Foreground(a.palette.Muted), showCur)
+		pw := a.put(r.X+1, y, max(0, r.W-2), "Find: ", a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
+		v.searchInput.SyncFrom(v.searchQuery)
+		cx := v.searchInput.Render(
+			a,
+			r.X+1+pw, y, max(0, r.W-2-pw),
+			a.styles.Surface.Foreground(a.palette.Accent),
+			a.styles.Surface.Foreground(a.palette.Muted),
+			"search"+a.ellipsis(),
+			false,
+		)
+		if focused && v.searchMode && a.screen != nil && a.modal == nil {
+			a.screen.ShowCursor(cx, y)
+		}
 		y++
 		h--
 	}
@@ -835,12 +855,14 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		case "escape":
 			v.filterMode = false
 			v.filter = ""
-			v.filterInput.sync("")
+			v.filterInput.Clear()
 			v.treeCacheValid = false
 		case "enter":
 			v.filterMode = false
 		default:
-			if handled, changed := v.filterInput.handleKey(&v.filter, e, name); handled && changed {
+			v.filterInput.SyncFrom(v.filter)
+			if handled, changed := v.filterInput.HandleKey(e, name); handled && changed {
+				v.filter = v.filterInput.Value()
 				v.treeIdx = 0
 				v.followTree = true
 				v.treeCacheValid = false
@@ -855,7 +877,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		case "escape":
 			v.searchMode = false
 			v.searchQuery = ""
-			v.searchInput.sync("")
+			v.searchInput.Clear()
 		case "enter":
 			v.searchMode = false
 			snap := fc.Snapshot()
@@ -866,7 +888,10 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 				a.findNextInFile(snap, v, true)
 			}
 		default:
-			v.searchInput.handleKey(&v.searchQuery, e, name)
+			v.searchInput.SyncFrom(v.searchQuery)
+			if handled, changed := v.searchInput.HandleKey(e, name); handled && changed {
+				v.searchQuery = v.searchInput.Value()
+			}
 		}
 		return
 	}
@@ -884,7 +909,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		case "escape":
 			if v.filter != "" {
 				v.filter = ""
-				v.filterInput.sync("")
+				v.filterInput.Clear()
 				v.treeIdx = 0
 				v.treeCacheValid = false
 				return
@@ -893,7 +918,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 			a.focus = FocusAgentInput
 		case "/":
 			v.filterMode = true
-			v.filterInput.sync(v.filter)
+			v.filterInput.SyncFrom(v.filter)
 		case "j", "down":
 			if v.treeIdx+1 < len(entries) {
 				v.treeIdx++
@@ -929,6 +954,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 				if ent.Dir {
 					a.toggleDirAsync(fc, p.ID, ent.Path)
 				} else {
+					a.recordMRUFile(ws.Root, ent.Path)
 					a.openFileAsync(fc, p.ID, ent.Path, func() {
 						v.codeLine = 0
 						v.codeScroll = 0
@@ -990,7 +1016,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		}
 		if v.searchQuery != "" {
 			v.searchQuery = ""
-			v.searchInput.sync("")
+			v.searchInput.SetValue("")
 			v.mdMatchLine = -1
 			return
 		}
@@ -1021,7 +1047,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 	case "/":
 		v.searchMode = true
 		v.searchQuery = ""
-		v.searchInput.sync("")
+		v.searchInput.SetValue("")
 		v.mdMatchLine = -1
 	case "j", "down":
 		if inMDPreview {

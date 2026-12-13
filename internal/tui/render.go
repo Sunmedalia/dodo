@@ -16,11 +16,12 @@ type styledRun struct {
 }
 
 type renderedLine struct {
-	text  string
-	style tcell.Style
-	spans []syntax.Span
-	runs  []styledRun
-	fill  bool
+	text         string
+	style        tcell.Style
+	spans        []syntax.Span
+	runs         []styledRun
+	fill         bool
+	codeBlockNum int // 1-based fenced code block header marker within an assistant reply
 }
 
 func newRunsLine(base tcell.Style, fill bool, runs ...styledRun) renderedLine {
@@ -911,9 +912,32 @@ func truncateStyledRuns(runs []styledRun, maxW int, ellipsis string, ellipsisSt 
 	return mergeStyledRuns(out)
 }
 
+type composerClusterPos struct {
+	startRune int
+	endRune   int
+	colStart  int
+	width     int
+}
+
+type composerVisualLine struct {
+	text      string
+	startRune int
+	endRune   int // rune offset of end of this visual line (before any trailing '\n')
+	clusters  []composerClusterPos
+}
+
 // wrapComposerLines wraps composer input on word boundaries while computing
 // the exact visual (curRow, curCol) for the rune cursor in a single pass.
 func wrapComposerLines(input []rune, cursor int, width int) (lines []string, curRow, curCol int) {
+	vlines, curRow, curCol := wrapComposerVisualLines(input, cursor, width)
+	lines = make([]string, len(vlines))
+	for i, vl := range vlines {
+		lines[i] = vl.text
+	}
+	return lines, curRow, curCol
+}
+
+func wrapComposerVisualLines(input []rune, cursor int, width int) (vlines []composerVisualLine, curRow, curCol int) {
 	if cursor < 0 {
 		cursor = 0
 	}
@@ -999,6 +1023,9 @@ func wrapComposerLines(input []rune, cursor int, width int) (lines []string, cur
 	flushWord()
 
 	var curLine strings.Builder
+	var curClusters []composerClusterPos
+	curStartRune := 0
+	curEndRune := 0
 	curW := 0
 	row := 0
 	foundCursor := false
@@ -1009,9 +1036,17 @@ func wrapComposerLines(input []rune, cursor int, width int) (lines []string, cur
 			foundCursor = true
 		}
 	}
-	commitLine := func() {
-		lines = append(lines, curLine.String())
+	commitLine := func(nextStartRune int) {
+		vlines = append(vlines, composerVisualLine{
+			text:      curLine.String(),
+			startRune: curStartRune,
+			endRune:   curEndRune,
+			clusters:  curClusters,
+		})
 		curLine.Reset()
+		curClusters = nil
+		curStartRune = nextStartRune
+		curEndRune = nextStartRune
 		curW = 0
 		row++
 	}
@@ -1020,27 +1055,40 @@ func wrapComposerLines(input []rune, cursor int, width int) (lines []string, cur
 		if tok.newline {
 			cl := tok.clusters[0]
 			matchCluster(cl)
-			commitLine()
+			curEndRune = cl.startRune
+			commitLine(cl.endRune)
 			continue
 		}
 		if !tok.space && curW > 0 && curW+tok.width > width {
-			commitLine()
+			commitLine(tok.clusters[0].startRune)
 		}
 		for _, cl := range tok.clusters {
 			if curW > 0 && curW+cl.width > width {
-				commitLine()
+				commitLine(cl.startRune)
 			}
 			matchCluster(cl)
+			curClusters = append(curClusters, composerClusterPos{
+				startRune: cl.startRune,
+				endRune:   cl.endRune,
+				colStart:  curW,
+				width:     cl.width,
+			})
 			curLine.WriteString(cl.text)
+			curEndRune = cl.endRune
 			curW += cl.width
 		}
 	}
-	lines = append(lines, curLine.String())
+	vlines = append(vlines, composerVisualLine{
+		text:      curLine.String(),
+		startRune: curStartRune,
+		endRune:   curEndRune,
+		clusters:  curClusters,
+	})
 	if !foundCursor {
 		curRow = row
 		curCol = curW
 	}
-	return lines, curRow, min(width, curCol)
+	return vlines, curRow, min(width, curCol)
 }
 
 // prevGraphemeBoundary returns the rune index of the grapheme cluster start

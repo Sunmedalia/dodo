@@ -14,6 +14,7 @@ import (
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/skills"
+	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"github.com/gdamore/tcell/v3"
@@ -27,6 +28,7 @@ const (
 	configPageDefaultAgent
 	configPageActivityIcons
 	configPageExtraPaths
+	configPageTools
 	configPageModel
 	configPageMode
 	configPageEffort
@@ -52,16 +54,16 @@ type configPageFrame struct {
 	selected    int
 	scroll      int
 	filter      string
+	filterInput TextInput
 	filtering   bool
-	filterInput singleLineInputState
 }
 
 type configInlineEdit struct {
 	title       string
 	placeholder string
 	value       string
+	input       TextInput
 	secret      bool
-	inputState  singleLineInputState
 	onSubmit    func(string) bool
 }
 
@@ -74,26 +76,30 @@ type configItem struct {
 }
 
 type configPaneView struct {
-	stack            []configPageFrame
-	edit             *configInlineEdit
-	remotePID        string
-	remoteModels     []llm.RemoteModel
-	sessions         []harness.SessionSummary
-	sessionsErr      string
-	sessionsDone     bool
-	sessionsLoading  bool
-	sessionsSeq      uint64
-	harnesses        []config.ExternalHarnessStatus
-	harnessesDone    bool
-	harnessesLoading bool
-	harnessesSeq     uint64
-	hookProjectScope bool
-	skills           []skills.Skill
-	skillsDone       bool
-	skillsLoading    bool
-	skillsSeq        uint64
-	listRect         core.Rect
-	firstRow         int
+	stack             []configPageFrame
+	edit              *configInlineEdit
+	remotePID         string
+	remoteModels      []llm.RemoteModel
+	sessions          []harness.SessionSummary
+	sessionsErr       string
+	sessionsDone      bool
+	sessionsLoading   bool
+	sessionsSeq       uint64
+	harnesses         []config.ExternalHarnessStatus
+	harnessesDone     bool
+	harnessesLoading  bool
+	harnessesSeq      uint64
+	hookProjectScope  bool
+	skills            []skills.Skill
+	skillsDone        bool
+	skillsLoading     bool
+	skillsSeq         uint64
+	wsMCPCacheValid   bool
+	wsMCPCacheRoot    string
+	wsMCPCacheTrusted bool
+	wsMCPCache        []config.DiscoveredMCPServer
+	listRect          core.Rect
+	firstRow          int
 }
 
 func newConfigPaneView() *configPaneView {
@@ -111,6 +117,9 @@ func (v *configPaneView) current() *configPageFrame {
 
 func (v *configPaneView) push(frame configPageFrame) {
 	v.edit = nil
+	if frame.kind == configPageMCP {
+		v.wsMCPCacheValid = false
+	}
 	v.stack = append(v.stack, frame)
 }
 
@@ -364,6 +373,8 @@ func (f configPageFrame) title() string {
 		return "Activity Icons"
 	case configPageExtraPaths:
 		return "Extra PATH Directories"
+	case configPageTools:
+		return "Tool Path Overrides"
 	case configPageModel:
 		return "Model & Provider"
 	case configPageMode:
@@ -649,6 +660,9 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 
 	case configPageExtraPaths:
 		return a.buildExtraPathsConfigItems(v)
+
+	case configPageTools:
+		return a.buildToolsConfigItems(v)
 
 	case configPageDisplay:
 		navGlyph := "›"
@@ -2109,6 +2123,10 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 	if len(a.cfg.ExtraPaths) > 0 {
 		extraSummary = fmt.Sprintf("%d dir(s)", len(a.cfg.ExtraPaths))
 	}
+	toolsSummary := "none"
+	if len(a.cfg.Tools) > 0 {
+		toolsSummary = fmt.Sprintf("%d override(s)", len(a.cfg.Tools))
+	}
 
 	return []configItem{
 		{
@@ -2215,6 +2233,13 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			badge:      extraSummary + " " + navGlyph,
 			badgeStyle: "muted",
 			action:     func() { v.push(configPageFrame{kind: configPageExtraPaths}) },
+		},
+		{
+			label:      "Tool Path Overrides",
+			detail:     "Explicit binary paths for git, rg, gh, or acp:<agent> (config.tools)",
+			badge:      toolsSummary + " " + navGlyph,
+			badgeStyle: "muted",
+			action:     func() { v.push(configPageFrame{kind: configPageTools}) },
 		},
 		{
 			label:      "Diff Review: Default View",
@@ -2416,6 +2441,96 @@ func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
 					}
 					a.refreshConfigHarnesses(v)
 					a.Toast("Added extraPath: " + shortenHomePath(dir))
+					return true
+				},
+			}
+		},
+	})
+	return items
+}
+
+func parseToolOverrideInput(raw string) (toolID, target string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", fmt.Errorf("Format: <toolID> <path-or-command>")
+	}
+	idx := strings.IndexAny(s, " \t\r\n")
+	if idx <= 0 {
+		return "", "", fmt.Errorf("Format: <toolID> <path-or-command>")
+	}
+	toolID = strings.TrimSpace(s[:idx])
+	rest := strings.TrimSpace(s[idx:])
+	if toolID == "" || rest == "" {
+		return "", "", fmt.Errorf("Format: <toolID> <path-or-command>")
+	}
+	if rest[0] == '"' || rest[0] == '\'' {
+		quote := rest[0]
+		if len(rest) < 2 || rest[len(rest)-1] != quote || strings.IndexByte(rest[1:len(rest)-1], quote) >= 0 {
+			return "", "", fmt.Errorf("unterminated or invalid quotes in tool path")
+		}
+		rest = strings.TrimSpace(rest[1 : len(rest)-1])
+		if rest == "" {
+			return "", "", fmt.Errorf("Format: <toolID> <path-or-command>")
+		}
+	}
+	return toolID, rest, nil
+}
+
+func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
+	ids := make([]string, 0, len(a.cfg.Tools))
+	for id := range a.cfg.Tools {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	items := make([]configItem, 0, len(ids)+1)
+	for _, id := range ids {
+		tid := id
+		target := a.cfg.Tools[id]
+		items = append(items, configItem{
+			label:      tid,
+			detail:     shortenHomePath(target) + " · Enter to remove",
+			badge:      "Remove",
+			badgeStyle: "warning",
+			action: func() {
+				next := make(map[string]string, len(a.cfg.Tools))
+				for k, val := range a.cfg.Tools {
+					if k != tid {
+						next[k] = val
+					}
+				}
+				if err := a.persistTools(next); err != nil {
+					a.Toast("Save tools failed: " + err.Error())
+					return
+				}
+				a.Toast("Removed tool override: " + tid)
+			},
+		})
+	}
+	items = append(items, configItem{
+		label:      "+ Set Tool Override…",
+		detail:     "Format: <toolID> <path|command> (e.g. git /opt/homebrew/bin/git, acp:claude ~/bin/claude-acp)",
+		badge:      "Add",
+		badgeStyle: "accent",
+		action: func() {
+			v.edit = &configInlineEdit{
+				title:       "Set Tool Override",
+				placeholder: "<toolID> <absolute-path | ~/path | command>",
+				onSubmit: func(raw string) bool {
+					toolID, target, err := parseToolOverrideInput(raw)
+					if err != nil {
+						a.Toast(err.Error())
+						return false
+					}
+					next := make(map[string]string, len(a.cfg.Tools)+1)
+					for k, val := range a.cfg.Tools {
+						next[k] = val
+					}
+					next[toolID] = target
+					if err := a.persistTools(next); err != nil {
+						a.Toast("Save tools failed: " + err.Error())
+						return false
+					}
+					a.Toast("Set tool override: " + toolID)
 					return true
 				},
 			}
@@ -2705,18 +2820,45 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, agentID string) []c
 	}
 }
 
-func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
-	servers := a.cfg.NativeAgent.MCPServers
-	ids := make([]string, 0, len(servers))
-	for id := range servers {
-		ids = append(ids, id)
+func (a *App) invalidateConfigMCPCache() {
+	for _, v := range a.configViews {
+		if v != nil {
+			v.wsMCPCacheValid = false
+			v.wsMCPCache = nil
+		}
 	}
-	sort.Strings(ids)
+}
 
-	items := make([]configItem, 0, len(ids)+2)
-	for _, id := range ids {
-		sid := id
-		srv := servers[id]
+func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
+	var wsMCP []config.DiscoveredMCPServer
+	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		trusted := config.IsLocalFolderTrusted(a.cfg.TrustedFolders, ws.Root)
+		if !v.wsMCPCacheValid || v.wsMCPCacheRoot != ws.Root || v.wsMCPCacheTrusted != trusted {
+			if trusted {
+				v.wsMCPCache = tools.DiscoverWorkspaceMCP(context.Background(), a.mgr.Backend(), ws.Root, false)
+			} else {
+				v.wsMCPCache = nil
+			}
+			v.wsMCPCacheRoot = ws.Root
+			v.wsMCPCacheTrusted = trusted
+			v.wsMCPCacheValid = true
+		}
+		wsMCP = v.wsMCPCache
+	}
+	entries := config.MergeMCPServers(a.cfg.NativeAgent.MCPServers, wsMCP)
+
+	liveByID := map[string]tools.MCPServerStatus{}
+	if ag := a.activeAgent(); ag != nil {
+		for _, st := range ag.MCPStatus() {
+			liveByID[st.ID] = st
+		}
+	}
+
+	items := make([]configItem, 0, len(entries)+2)
+	for _, entry := range entries {
+		ent := entry
+		sid := ent.ID
+		srv := ent.Config
 		tr := srv.EffectiveTransport()
 		target := srv.Command
 		if len(srv.Args) > 0 {
@@ -2725,17 +2867,52 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 		if tr == "http" {
 			target = srv.URL
 		}
+		boundSec, rebindNeeded := config.ResolveBoundMCPSecrets(ent, a.cfg.AgentMCPSecrets)
+		live, hasLive := liveByID[sid]
+		if hasLive && live.SecretRebindRequired {
+			rebindNeeded = true
+		}
+
 		lbl := sid
 		if !srv.Disabled {
 			lbl = "* " + lbl
 		}
+		detailParts := []string{tr, fallback(target, "(unset)"), fmt.Sprintf("%ds", srv.EffectiveTimeoutSec())}
+		if ent.EffectiveSource() != "global" {
+			detailParts = append(detailParts, ent.EffectiveSource())
+		}
+		if rebindNeeded {
+			detailParts = append(detailParts, "! rebind secret")
+		} else if len(boundSec) > 0 {
+			detailParts = append(detailParts, fmt.Sprintf("%d secret(s)", len(boundSec)))
+		}
+		badge := boolBadge(!srv.Disabled)
+		badgeSt := boolBadgeStyle(!srv.Disabled)
+		if hasLive && !srv.Disabled {
+			switch live.State {
+			case tools.MCPStateConnected:
+				badge = fmt.Sprintf("connected (%d)", len(live.Tools))
+				badgeSt = "success"
+			case tools.MCPStateConnecting:
+				badge = "connecting"
+				badgeSt = "accent"
+			case tools.MCPStateError:
+				badge = "error"
+				badgeSt = "warning"
+			}
+		}
+		if rebindNeeded {
+			badge = "rebind"
+			badgeSt = "warning"
+		}
+
 		items = append(items, configItem{
 			label:      lbl,
-			detail:     fmt.Sprintf("%s · %s · %ds", tr, fallback(target, "(unset)"), srv.EffectiveTimeoutSec()),
-			badge:      boolBadge(!srv.Disabled),
-			badgeStyle: boolBadgeStyle(!srv.Disabled),
+			detail:     strings.Join(detailParts, " · "),
+			badge:      badge,
+			badgeStyle: badgeSt,
 			action: func() {
-				a.openManageMCPServerModal(v, sid, srv)
+				a.openManageMCPServerModal(v, ent, live, hasLive)
 			},
 		})
 	}
@@ -2827,7 +3004,10 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.MCPServerConfig) {
+func (a *App) openManageMCPServerModal(v *configPaneView, entry config.DiscoveredMCPServer, live tools.MCPServerStatus, hasLive bool) {
+	id := entry.ID
+	srv := entry.Config
+	isGlobal := entry.EffectiveSource() == "global"
 	tr := srv.EffectiveTransport()
 	argsJSON := formatArgsJSON(srv.Args)
 	target := srv.Command
@@ -2837,12 +3017,25 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 	if tr == "http" {
 		target = srv.URL
 	}
-	toggleLbl := "Disable Server"
-	if srv.Disabled {
-		toggleLbl = "Enable Server"
+	boundSec, rebindNeeded := config.ResolveBoundMCPSecrets(entry, a.cfg.AgentMCPSecrets)
+	if hasLive && live.SecretRebindRequired {
+		rebindNeeded = true
 	}
+
+	secretSummary := "none"
+	if len(boundSec) > 0 {
+		keys := make([]string, 0, len(boundSec))
+		for k := range boundSec {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		secretSummary = strings.Join(keys, ", ") + " (bound, 0600)"
+	} else if rebindNeeded {
+		secretSummary = "! rebind required (source or target changed)"
+	}
+
 	bodyLines := []string{
-		fmt.Sprintf("Transport: %s · Timeout: %ds · Status: %s", tr, srv.EffectiveTimeoutSec(), boolBadge(!srv.Disabled)),
+		fmt.Sprintf("Source: %s · Transport: %s · Timeout: %ds · Status: %s", entry.EffectiveSource(), tr, srv.EffectiveTimeoutSec(), boolBadge(!srv.Disabled)),
 	}
 	if tr == "http" {
 		bodyLines = append(bodyLines, "Endpoint:  "+fallback(srv.URL, "(unset)"))
@@ -2850,8 +3043,22 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 		bodyLines = append(bodyLines, "Command:   "+fallback(srv.Command, "(unset)"))
 		bodyLines = append(bodyLines, "Args:      "+argsJSON)
 	}
-	items := []ModalItem{
-		{
+	bodyLines = append(bodyLines, "Secrets:   "+secretSummary)
+	if hasLive {
+		liveLine := fmt.Sprintf("Runtime:   %s (%d tool(s), %d resource(s), %d prompt(s))", live.State, len(live.Tools), len(live.Resources), len(live.Prompts))
+		if live.LastError != "" {
+			liveLine += " · " + live.LastError
+		}
+		bodyLines = append(bodyLines, liveLine)
+	}
+
+	var items []ModalItem
+	if isGlobal {
+		toggleLbl := "Disable Server"
+		if srv.Disabled {
+			toggleLbl = "Enable Server"
+		}
+		items = append(items, ModalItem{
 			Label:  toggleLbl,
 			Detail: "Toggle this MCP server ON / OFF in config.json",
 			Badge:  boolBadge(srv.Disabled),
@@ -2871,9 +3078,9 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 				}
 				a.Toast(fmt.Sprintf("MCP %s: %s", id, boolBadge(!nextDisabled)))
 			},
-		},
+		})
 	}
-	if tr == "http" {
+	if isGlobal && tr == "http" {
 		items = append(items, ModalItem{
 			Label:  "Edit Endpoint URL…",
 			Detail: fallback(srv.URL, "(unset)"),
@@ -2907,7 +3114,7 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 				}
 			},
 		})
-	} else {
+	} else if isGlobal {
 		items = append(items,
 			ModalItem{
 				Label:  "Edit Command…",
@@ -2977,8 +3184,8 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 			},
 		)
 	}
-	items = append(items,
-		ModalItem{
+	if isGlobal {
+		items = append(items, ModalItem{
 			Label:  "Edit Timeout (sec)…",
 			Detail: "0 = default 30s (2..300s)",
 			Badge:  fmt.Sprintf("%ds", srv.EffectiveTimeoutSec()),
@@ -3010,8 +3217,109 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 					},
 				}
 			},
+		})
+	}
+
+	defaultSecretKey := "MCP_API_TOKEN"
+	secretPlaceholder := "Token value (or KEY=VALUE for ${secret:KEY})"
+	if tr == "http" {
+		defaultSecretKey = "Authorization"
+		secretPlaceholder = "Bearer <token> (or KEY=VALUE for ${secret:KEY})"
+	}
+	secretBadge := "0600"
+	if rebindNeeded {
+		secretBadge = "rebind"
+	} else if len(boundSec) > 0 {
+		secretBadge = fmt.Sprintf("%d set", len(boundSec))
+	}
+	items = append(items, ModalItem{
+		Label:  "Set Bound Secret / Token…",
+		Detail: fmt.Sprintf("Bound to %s target in 0600 .agent-secrets.json (default key: %s)", entry.EffectiveSource(), defaultSecretKey),
+		Badge:  secretBadge,
+		Action: func() {
+			v.edit = &configInlineEdit{
+				title:       "MCP Secret (" + id + ")",
+				placeholder: secretPlaceholder,
+				secret:      true,
+				onSubmit: func(raw string) bool {
+					secKey, secVal, ok := parseMCPSecretInput(raw, defaultSecretKey)
+					if !ok {
+						a.Toast("Secret value cannot be empty")
+						return false
+					}
+					if err := a.persistMCPSecrets(func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret {
+						return config.SetBoundMCPSecret(store, entry, secKey, secVal)
+					}); err != nil {
+						a.Toast("Save MCP secret failed: " + err.Error())
+						return false
+					}
+					a.Toast(fmt.Sprintf("Saved bound MCP secret %s for %s (0600)", secKey, id))
+					return true
+				},
+			}
 		},
-		ModalItem{
+	})
+	entrySrc := entry.EffectiveSource()
+	entryScope := entry.EffectiveBindingScope()
+	hasScopedStale := false
+	if rebindNeeded {
+		for _, rec := range a.cfg.AgentMCPSecrets {
+			if rec.ServerID == id && rec.Source == entrySrc && rec.Scope == entryScope && len(rec.Secrets) > 0 {
+				hasScopedStale = true
+				break
+			}
+		}
+	}
+	if len(boundSec) > 0 || hasScopedStale {
+		items = append(items, ModalItem{
+			Label:  "Clear Bound Secrets",
+			Detail: "Remove saved credentials bound to this MCP server from .agent-secrets.json",
+			Badge:  "Clear",
+			Action: func() {
+				if err := a.persistMCPSecrets(func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret {
+					config.DeleteBoundMCPSecret(store, entry)
+					if hasScopedStale {
+						for bk, rec := range store {
+							if rec.ServerID == id && rec.Source == entrySrc && rec.Scope == entryScope {
+								delete(store, bk)
+							}
+						}
+					}
+					return store
+				}); err != nil {
+					a.Toast("Clear MCP secret failed: " + err.Error())
+					return
+				}
+				a.Toast("Cleared bound MCP secrets for " + id)
+			},
+		})
+	}
+	if ag := a.activeAgent(); ag != nil && !srv.Disabled {
+		items = append(items, ModalItem{
+			Label:  "Reconnect Server",
+			Detail: "Reconnect this MCP server in the active native agent session",
+			Badge:  "Live",
+			Action: func() {
+				a.Toast("Reconnecting MCP " + id + "…")
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					msg, err := ag.ReconnectMCPServer(ctx, id)
+					a.Post(func() {
+						if err != nil {
+							a.Toast("MCP reconnect failed: " + err.Error())
+						} else if strings.TrimSpace(msg) != "" {
+							a.Toast(msg)
+						} else {
+							a.Toast("Reconnected MCP: " + id)
+						}
+					})
+				}()
+			},
+		})
+	}
+	if isGlobal {
+		items = append(items, ModalItem{
 			Label:  "Delete Server…",
 			Detail: "Remove this server from nativeAgent.mcpServers in config.json",
 			Badge:  "Delete",
@@ -3031,17 +3339,21 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 							a.Toast("Delete MCP failed: " + err.Error())
 							return
 						}
+						_ = a.persistMCPSecrets(func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret {
+							config.DeleteBoundMCPSecret(store, entry)
+							return store
+						})
 						a.Toast("Deleted MCP server: " + id)
 					},
 				)
 			},
-		},
-		ModalItem{
-			Label:  "Cancel",
-			Badge:  "Esc",
-			Action: func() {},
-		},
-	)
+		})
+	}
+	items = append(items, ModalItem{
+		Label:  "Cancel",
+		Badge:  "Esc",
+		Action: func() {},
+	})
 	a.openModal(&Modal{
 		Title:       "MCP Server: " + id,
 		BodyLines:   bodyLines,
@@ -3061,6 +3373,40 @@ func formatArgsJSON(args []string) string {
 		return "[]"
 	}
 	return string(raw)
+}
+
+func isValidMCPSecretKey(k string) bool {
+	if k == "" {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		isLetter := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLetter && c != '_' {
+			return false
+		}
+		if !isLetter && !isDigit && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseMCPSecretInput(raw, defaultKey string) (key, value string, ok bool) {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return "", "", false
+	}
+	if k, rhs, hasEq := strings.Cut(val, "="); hasEq {
+		k = strings.TrimSpace(k)
+		rhs = strings.TrimSpace(rhs)
+		// Avoid misinterpreting base64 padding (e.g. "dGVzdA==") as KEY=VALUE.
+		if isValidMCPSecretKey(k) && rhs != "" && strings.Trim(rhs, "=") != "" {
+			return k, rhs, true
+		}
+	}
+	return defaultKey, val, true
 }
 
 func parseArgsJSON(raw string) ([]string, error) {
@@ -3772,13 +4118,14 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 				ph = "Filter" + a.ellipsis()
 			}
 		}
-		showFilterCur := focused && cur.filtering && v.edit == nil && a.modal == nil
-		a.drawSingleLineInput(
+		cur.filterInput.SyncFrom(cur.filter)
+		cx := cur.filterInput.Render(
+			a,
 			textX, fR.Y, textAvail,
-			cur.filter, &cur.filterInput, false,
 			barSt.Foreground(a.palette.FG),
-			ph, barSt.Foreground(a.palette.Muted),
-			showFilterCur,
+			barSt.Foreground(a.palette.Muted),
+			ph,
+			false,
 		)
 		a.registerClick(fR, func() {
 			a.mgr.FocusPane(p.ID)
@@ -3786,6 +4133,9 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 			v.edit = nil
 			cur.filtering = true
 		})
+		if focused && cur.filtering && v.edit == nil && a.screen != nil && a.modal == nil {
+			a.screen.ShowCursor(cx, fR.Y)
+		}
 		y++
 	}
 
@@ -3898,13 +4248,18 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		a.put(inner.X+1, ey+1, max(0, inner.W-2), a.fit(a.cleanASCII(v.edit.title), max(0, inner.W-2)), a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		inR := core.Rect{X: inner.X + 1, Y: ey + 2, W: max(0, inner.W-2), H: 1}
 		a.fill(inR, a.styles.Surface)
-		a.drawSingleLineInput(
+		v.edit.input.SyncFrom(v.edit.value)
+		cx := v.edit.input.Render(
+			a,
 			inR.X+1, inR.Y, max(0, inR.W-2),
-			v.edit.value, &v.edit.inputState, v.edit.secret,
 			a.styles.Surface.Foreground(a.palette.FG),
-			a.cleanASCII(v.edit.placeholder), a.styles.Surface.Foreground(a.palette.Muted),
-			focused && a.modal == nil,
+			a.styles.Surface.Foreground(a.palette.Muted),
+			a.cleanASCII(v.edit.placeholder),
+			v.edit.secret,
 		)
+		if focused && a.screen != nil && a.modal == nil {
+			a.screen.ShowCursor(cx, inR.Y)
+		}
 		a.put(inner.X+1, ey+3, max(0, inner.W-2), a.fit(a.cleanASCII("Enter save · Esc cancel edit"), max(0, inner.W-2)), a.styles.Raised.Foreground(a.palette.Muted))
 	}
 
@@ -3946,7 +4301,10 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 				v.edit = nil
 			}
 		default:
-			v.edit.inputState.handleKey(&v.edit.value, e, name)
+			v.edit.input.SyncFrom(v.edit.value)
+			if handled, changed := v.edit.input.HandleKey(e, name); handled && changed {
+				v.edit.value = v.edit.input.Value()
+			}
 		}
 		return
 	}
@@ -3960,7 +4318,7 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 		case "escape":
 			cur.filtering = false
 			cur.filter = ""
-			cur.filterInput.sync("")
+			cur.filterInput.Clear()
 			cur.selected = 0
 			cur.scroll = 0
 		case "enter":
@@ -3974,14 +4332,18 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 				cur.selected++
 			}
 		case "backspace":
-			if len(cur.filter) == 0 {
+			cur.filterInput.SyncFrom(cur.filter)
+			if cur.filterInput.Empty() {
 				cur.filtering = false
-			} else if handled, changed := cur.filterInput.handleKey(&cur.filter, e, name); handled && changed {
+			} else if cur.filterInput.Backspace() {
+				cur.filter = cur.filterInput.Value()
 				cur.selected = 0
 				cur.scroll = 0
 			}
 		default:
-			if handled, changed := cur.filterInput.handleKey(&cur.filter, e, name); handled && changed {
+			cur.filterInput.SyncFrom(cur.filter)
+			if handled, changed := cur.filterInput.HandleKey(e, name); handled && changed {
+				cur.filter = cur.filterInput.Value()
 				cur.selected = 0
 				cur.scroll = 0
 			}
@@ -3994,6 +4356,7 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 	case "escape":
 		if cur.filter != "" {
 			cur.filter = ""
+			cur.filterInput.Clear()
 			cur.selected = 0
 			cur.scroll = 0
 			return
@@ -4012,14 +4375,29 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 		if cur.selected+1 < len(visible) {
 			cur.selected++
 		}
-	case "k", "up", "ctrl+p":
+	case "k", "up":
 		if cur.selected > 0 {
 			cur.selected--
 		}
-	case "g", "home":
+	case "pageup":
+		cur.selected = max(0, cur.selected-8)
+	case "pagedown":
+		if len(visible) > 0 {
+			cur.selected = min(len(visible)-1, cur.selected+8)
+		}
+	case "home":
 		cur.selected = 0
 		cur.scroll = 0
-	case "G", "end":
+	case "g":
+		if e.Str() == "G" {
+			if len(visible) > 0 {
+				cur.selected = len(visible) - 1
+			}
+		} else {
+			cur.selected = 0
+			cur.scroll = 0
+		}
+	case "shift+g", "end":
 		if len(visible) > 0 {
 			cur.selected = len(visible) - 1
 		}

@@ -16,6 +16,7 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/config"
 	"dodo/internal/review"
+	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
 
@@ -36,15 +37,22 @@ type LocalHostEnv struct {
 }
 
 func NewLocalHostEnv(root string, readOnly, autoApprove bool) *LocalHostEnv {
+	return NewLocalHostEnvWithBackend(root, readOnly, autoApprove, nil)
+}
+
+func NewLocalHostEnvWithBackend(root string, readOnly, autoApprove bool, backend workspace.Backend) *LocalHostEnv {
 	abs, err := filepath.Abs(root)
 	if err == nil {
 		root = abs
+	}
+	if backend == nil {
+		backend = workspace.NewLocalBackend()
 	}
 	return &LocalHostEnv{
 		Root:         filepath.Clean(root),
 		ReadOnlyMode: readOnly,
 		AutoApprove:  autoApprove,
-		backend:      workspace.NewLocalBackend(),
+		backend:      backend,
 	}
 }
 
@@ -160,6 +168,15 @@ func (h *LocalHostEnv) RunHostCommand(ctx context.Context, req CommandRequest, o
 	defer cancel()
 
 	env := SanitizedCommandEnv(h.SecretEnv...)
+	if h.backend != nil {
+		if r := h.backend.ToolResolver(); r != nil {
+			if envPATH := r.ChildEnvPATH(); envPATH != "" {
+				env = toolpath.ApplyEnv(env, envPATH, r.ClientEnv(), nil)
+			} else if ce := r.ClientEnv(); len(ce) > 0 {
+				env = toolpath.ApplyEnv(env, "", ce, nil)
+			}
+		}
+	}
 	if len(h.ExtraEnv) > 0 {
 		env = mergeEnvPairs(env, h.ExtraEnv)
 	}

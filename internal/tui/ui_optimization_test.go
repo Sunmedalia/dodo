@@ -456,17 +456,13 @@ func TestFilesPaneLargeLineNumbersTruncatedBannerAndWrap(t *testing.T) {
 func TestSingleLineInputHorizontalPanningEditingAndSecretMask(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 60, 20)
 
-	var st singleLineInputState
-	val := ""
-	typeStr := func(s string) {
-		for _, r := range s {
-			st.handleKey(&val, tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone), "")
-		}
+	var ti TextInput
+	for _, r := range "abcdefghijklmnopqrstuvwxyz0123456789_TAIL_VISIBLE" {
+		ti.HandleKey(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone), "")
 	}
-	typeStr("abcdefghijklmnopqrstuvwxyz0123456789_TAIL_VISIBLE")
 
 	scr.Clear()
-	app.drawSingleLineInput(2, 2, 16, val, &st, false, app.styles.Base, "placeholder", app.styles.Muted, true)
+	ti.Render(app, 2, 2, 16, app.styles.Base, app.styles.Muted, "placeholder", false)
 	scr.Show()
 	row := strings.Split(screenText(scr), "\n")[2]
 	if !strings.Contains(row, "TAIL_VISIBLE") {
@@ -476,10 +472,10 @@ func TestSingleLineInputHorizontalPanningEditingAndSecretMask(t *testing.T) {
 		t.Fatalf("expected no right-truncation ellipsis hiding active input, got row %q", row)
 	}
 
-	// Home pans back to the prefix; ctrl+w deletes previous word; backspace deletes at cursor.
-	st.handleKey(&val, tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone), "home")
+	// Home pans back to the prefix.
+	ti.HandleKey(tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone), "home")
 	scr.Clear()
-	app.drawSingleLineInput(2, 2, 16, val, &st, false, app.styles.Base, "", app.styles.Muted, true)
+	ti.Render(app, 2, 2, 16, app.styles.Base, app.styles.Muted, "", false)
 	scr.Show()
 	row = strings.Split(screenText(scr), "\n")[2]
 	if !strings.Contains(row, "abcdefghij") {
@@ -488,8 +484,9 @@ func TestSingleLineInputHorizontalPanningEditingAndSecretMask(t *testing.T) {
 
 	// Secret mode masks with • (or * in ASCII mode) and never leaks plaintext.
 	app.ascii = true
+	ti.SetValue("super_secret_key_value")
 	scr.Clear()
-	app.drawSingleLineInput(2, 3, 12, "super_secret_key_value", &st, true, app.styles.Base, "", app.styles.Muted, true)
+	ti.Render(app, 2, 3, 12, app.styles.Base, app.styles.Muted, "", true)
 	scr.Show()
 	secRow := strings.Split(screenText(scr), "\n")[3]
 	if strings.Contains(secRow, "super") || strings.Contains(secRow, "value") || !strings.Contains(secRow, "***") {
@@ -519,14 +516,14 @@ func TestCenteredModalScrollbarMatchCountReadOnlyAndAsyncSessions(t *testing.T) 
 		t.Fatalf("expected scrollbar thumb in overflowing centered modal:\n%s", txt)
 	}
 
-	// Filtering narrows match count to X/Y (Total).
+	// Filtering narrows match count to X/Y (Total); fuzzy matching "Item 0" matches 01..09 + 10 + 20 = 11 items.
 	for _, ch := range "Item 0" {
 		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone))
 	}
 	app.Draw()
 	txt = screenText(scr)
-	if !strings.Contains(txt, "1/9 (25)") {
-		t.Fatalf("expected filtered match count 1/9 (25) in modal header:\n%s", txt)
+	if !strings.Contains(txt, "1/11 (25)") {
+		t.Fatalf("expected filtered match count 1/11 (25) in modal header:\n%s", txt)
 	}
 	app.dismissAllModals()
 
@@ -1076,12 +1073,11 @@ func TestWrappedFilesCursorStaysVisibleAndHorizScrollBounded(t *testing.T) {
 
 func TestSingleLineInputWideCharUnderCursorNotSplitByOverflowMarker(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 40, 12)
-	// "abcd中ef": width = 4 + 2 + 2 = 8; viewport maxW = 6 so "abcd中" fills cols [0..5]
-	// with cursor on '中' at col 4 == maxW-2, and "ef" overflows to the right.
-	val := "abcd中ef"
-	st := singleLineInputState{lastVal: val, cursor: 4, scrollX: 0, inited: true}
+	// "abcd中ef": width = 4 + 2 + 2 = 8; viewport width = 6 so "abcd中" fills cols [0..5]
+	// with cursor on '中' at col 4 == width-2, and "ef" overflows to the right.
+	ti := TextInput{runes: []rune("abcd中ef"), cursor: 4, scrollX: 0}
 	scr.Clear()
-	app.drawSingleLineInput(2, 2, 6, val, &st, false, app.styles.Base, "", app.styles.Muted, true)
+	ti.Render(app, 2, 2, 6, app.styles.Base, app.styles.Muted, "", false)
 	scr.Show()
 
 	ch, _, _ := scr.Get(2+4, 2)
@@ -1090,6 +1086,16 @@ func TestSingleLineInputWideCharUnderCursorNotSplitByOverflowMarker(t *testing.T
 	}
 	rightCh, _, _ := scr.Get(2+5, 2)
 	if rightCh == "›" || rightCh == ">" {
-		t.Fatalf("overflow marker must not split 2-cell wide char under cursor, got %q at col 5", rightCh)
+		t.Fatalf("wide char under cursor must not be split by overflow marker, got %q at col 5", rightCh)
+	}
+
+	// When viewport width = 5, cursor on 2-cell '中' at col 4 must pan scrollX so '中' renders intact.
+	tiNarrow := TextInput{runes: []rune("abcd中ef"), cursor: 4, scrollX: 0}
+	scr.Clear()
+	cx := tiNarrow.Render(app, 2, 4, 5, app.styles.Base, app.styles.Muted, "", false)
+	scr.Show()
+	narrowCh, _, _ := scr.Get(cx, 4)
+	if narrowCh != "中" {
+		t.Fatalf("expected wide char '中' intact at cursor column %d when width=5, got %q", cx, narrowCh)
 	}
 }

@@ -237,7 +237,10 @@ func paneBusy(p *Pane) bool {
 		}
 	}
 	for _, t := range p.Terms {
-		if t.Session != nil && !t.Exited {
+		t.VTMu.Lock()
+		running := t.Session != nil && !t.Exited
+		t.VTMu.Unlock()
+		if running {
 			return true
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,17 @@ func (v *agentPaneView) toggle(ag *core.AgentController, id string) {
 }
 
 func (v *agentPaneView) toggleWithJump(ag *core.AgentController, id string, jump bool) {
+	if id == "" || strings.HasPrefix(id, "code:") {
+		return
+	}
+	if v.blockRows != nil {
+		if screenRow, visible := v.blockRows[id]; visible {
+			v.anchorBlockID = id
+			v.anchorScreenY = screenRow
+			// Already visible on screen: toggle cleanly in place without yanking to row 1.
+			jump = false
+		}
+	}
 	if strings.HasPrefix(id, "group:") {
 		if v.expanded == nil {
 			v.expanded = map[string]bool{}
@@ -41,11 +53,9 @@ func (v *agentPaneView) toggleWithJump(ag *core.AgentController, id string, jump
 	} else {
 		ag.ToggleItem(id)
 	}
-	if id != "" {
-		v.selected = id
-		if jump {
-			v.jump = true
-		}
+	v.selected = id
+	if jump {
+		v.jump = true
 	}
 }
 
@@ -56,6 +66,28 @@ func (v *agentPaneView) hasBlock(id string) bool {
 		}
 	}
 	return false
+}
+
+func (v *agentPaneView) selectCopyTarget(key string) {
+	if len(v.copyTargets) == 0 {
+		return
+	}
+	i := -1
+	for k, id := range v.copyTargets {
+		if id == v.selected {
+			i = k
+			break
+		}
+	}
+	if i < 0 {
+		i = len(v.copyTargets) - 1
+	} else if key == "{" {
+		i = max(0, i-1)
+	} else {
+		i = min(i+1, len(v.copyTargets)-1)
+	}
+	v.selected = v.copyTargets[i]
+	v.jump = true
 }
 
 func (v *agentPaneView) selectBlock(key string) {
@@ -174,6 +206,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		v.expanded = map[string]bool{}
 	}
 	v.blocks = v.blocks[:0]
+	v.copyTargets = v.copyTargets[:0]
 	blocks := make([]transcriptBlock, 0, len(snap.Items))
 	total := 0
 
@@ -254,6 +287,21 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			}
 			v.cache[it.ID] = b
 		}
+		blockStart := total
+		if it.Kind == core.ItemAssistant {
+			msgID := "msg:" + it.ID
+			v.copyTargets = append(v.copyTargets, msgID)
+			blocks = append(blocks, transcriptBlock{id: msgID, start: blockStart, rows: b.rows})
+			total += len(b.rows)
+			for rowIdx, row := range b.rows {
+				if row.codeBlockNum > 0 {
+					codeID := "code:" + it.ID + ":" + strconv.Itoa(row.codeBlockNum-1)
+					v.copyTargets = append(v.copyTargets, codeID)
+					blocks = append(blocks, transcriptBlock{id: codeID, start: blockStart + rowIdx})
+				}
+			}
+			return
+		}
 		add(id, b.rows)
 	}
 	for i := 0; i < len(snap.Items); {
@@ -308,7 +356,17 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			}
 		}
 	}
-	if v.scrollLines > 0 && v.lastTotal > 0 {
+	v.lastViewportH = r.H
+	if v.anchorBlockID != "" {
+		for _, b := range blocks {
+			if b.id == v.anchorBlockID {
+				desiredStart := b.start - v.anchorScreenY
+				v.scrollLines = total - r.H - desiredStart
+				break
+			}
+		}
+		v.anchorBlockID = ""
+	} else if v.scrollLines > 0 && v.lastTotal > 0 {
 		v.scrollLines += total - v.lastTotal
 	}
 	v.lastTotal = total
@@ -323,12 +381,45 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	}
 	v.scrollLines = max(0, min(v.scrollLines, total-r.H))
 	start := max(0, total-r.H-v.scrollLines)
+	if v.blockRows == nil {
+		v.blockRows = map[string]int{}
+	} else {
+		clear(v.blockRows)
+	}
+	itemTextByID := make(map[string]string, len(snap.Items))
+	for _, it := range snap.Items {
+		if it.Kind == core.ItemAssistant {
+			itemTextByID[it.ID] = it.Text
+		}
+	}
+	v.visibleAssistantID = ""
+	v.visibleCodeID = ""
 	for _, b := range blocks {
+		if len(b.rows) == 0 {
+			// Virtual code-block anchor (for { / } navigation & visible-code tracking)
+			if b.start >= start && b.start < start+r.H {
+				v.blockRows[b.id] = b.start - start
+				if strings.HasPrefix(b.id, "code:") {
+					v.visibleCodeID = b.id
+				}
+			}
+			continue
+		}
 		if b.start >= start+r.H {
 			break
 		}
 		if b.start+len(b.rows) <= start {
 			continue
+		}
+		if b.id != "" && b.start >= start && b.start < start+r.H {
+			v.blockRows[b.id] = b.start - start
+		}
+		isAssistantBlock := strings.HasPrefix(b.id, "msg:")
+		assistantItemID := strings.TrimPrefix(b.id, "msg:")
+		var assistantCodeBlocks []fencedCodeBlock
+		if isAssistantBlock {
+			v.visibleAssistantID = assistantItemID
+			assistantCodeBlocks = extractAllCodeBlocks(itemTextByID[assistantItemID])
 		}
 		for i := max(0, start-b.start); i < len(b.rows) && b.start+i < start+r.H; i++ {
 			line := b.rows[i]
@@ -342,11 +433,25 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					line.spans = nil
 					line.fill = true
 				}
-				blockID := b.id
-				a.registerClick(core.Rect{X: r.X + 1, Y: y, W: w, H: 1}, func() {
-					// Clicking a block header toggles in place without jumping the viewport.
-					v.toggleWithJump(ag, blockID, false)
-				})
+				if !isAssistantBlock {
+					blockID := b.id
+					a.registerClick(core.Rect{X: r.X + 1, Y: y, W: w, H: 1}, func() {
+						// Clicking a collapsible block header toggles in place without jumping the viewport.
+						v.toggleWithJump(ag, blockID, false)
+					})
+				}
+			}
+			codeIdx := line.codeBlockNum - 1
+			var codeID string
+			if isAssistantBlock && codeIdx >= 0 {
+				codeID = "code:" + assistantItemID + ":" + strconv.Itoa(codeIdx)
+				if a.focus == FocusAgentLog && v.selected == codeID {
+					selectedHeader = true
+					line.style = a.styles.Selection
+					line.runs = nil
+					line.spans = nil
+					line.fill = true
+				}
 			}
 			bg := line.style.GetBackground()
 			if selectedHeader || line.fill || bg == a.palette.Raised || bg == a.palette.Selection || bg == a.palette.Surface || bg == a.palette.CodeBG || bg == a.palette.DiffAddBG || bg == a.palette.DiffDelBG {
@@ -355,6 +460,24 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				}
 			}
 			a.drawRenderedLine(r.X+1, y, w, line)
+			if isAssistantBlock && codeIdx >= 0 && codeIdx < len(assistantCodeBlocks) && w >= 24 && assistantItemID != lastAssistantID {
+				cb := assistantCodeBlocks[codeIdx]
+				if cb.code != "" {
+					copyLbl := " Copy "
+					cw := displayWidth(copyLbl)
+					cx := r.X + 1 + w - cw
+					a.drawPill(cx, y, copyLbl, a.styles.Raised.Foreground(a.palette.Accent))
+					codeText := cb.code
+					codeLang := cb.lang
+					a.registerClick(core.Rect{X: cx, Y: y, W: cw, H: 1}, func() {
+						lbl := "code block"
+						if codeLang != "" {
+							lbl = codeLang + " code block"
+						}
+						a.copyToClipboard(codeText, lbl)
+					})
+				}
+			}
 		}
 	}
 

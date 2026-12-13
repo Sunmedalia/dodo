@@ -15,6 +15,7 @@ import (
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
 
@@ -50,7 +51,27 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 		return nil, fmt.Errorf("external agent %q not configured", agentID)
 	}
 	ctx := context.Background()
-	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, backend.LookPath)
+	trusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
+	lookPath := func(lctx context.Context, bin string) (string, error) {
+		if r := backend.ToolResolver(); r != nil {
+			req := toolpath.ResolveRequest{
+				Primary:           toolpath.Candidate{Command: bin},
+				WorkspaceRoot:     root,
+				Trusted:           trusted,
+				AllowProjectLocal: true,
+			}
+			if bin == strings.TrimSpace(agCfg.Command) {
+				req.ToolID = "acp:" + agentID
+			}
+			res, err := r.Resolve(req)
+			if err == nil && res.Path != "" {
+				return res.Path, nil
+			}
+			return "", err
+		}
+		return backend.LookPath(lctx, bin)
+	}
+	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, lookPath)
 	if !launch.Available {
 		return nil, fmt.Errorf("agent %q binary %q not found on PATH", agentID, agCfg.Command)
 	}
@@ -197,8 +218,31 @@ func (r *acpRunner) runLifecycleHook(ctx context.Context, event, toolName string
 	}
 }
 
-func (r *acpRunner) Send(ctx context.Context, prompt string, _ []string) error {
+func (r *acpRunner) Send(ctx context.Context, prompt string, focusPaths []string) error {
+	return r.SendWithImages(ctx, prompt, focusPaths, nil)
+}
+
+func (r *acpRunner) SendWithImages(ctx context.Context, prompt string, _ []string, images []ImageAttachment) error {
 	blocks := []acp.ContentBlock{{Type: "text", Text: prompt}}
+	for _, img := range images {
+		if img.Data != "" {
+			mime := img.MimeType
+			if mime == "" {
+				mime = "image/png"
+			}
+			blocks = append(blocks, acp.ContentBlock{
+				Type:     "image",
+				MimeType: mime,
+				Data:     img.Data,
+				Name:     img.Label,
+			})
+		} else if img.Path != "" {
+			blocks = append(blocks, acp.ContentBlock{
+				Type: "text",
+				Text: "[Attached image path: " + img.Path + "]",
+			})
+		}
+	}
 	_, err := r.client.Prompt(ctx, r.sessionID, blocks)
 	stopPayload := map[string]any{"ok": err == nil}
 	if err != nil {
@@ -417,7 +461,7 @@ func (r *acpRunner) CreateTerminal(ctx context.Context, req acp.TerminalCreatePa
 
 	go func() {
 		defer close(tp.done)
-		host := agent.NewLocalHostEnv(r.ctrl.root, false, true)
+		host := agent.NewLocalHostEnvWithBackend(r.ctrl.root, false, true, r.ctrl.backend)
 		res, _ := host.RunHostCommand(runCtx, agent.CommandRequest{
 			Command: cmdStr,
 			CWD:     cwd,

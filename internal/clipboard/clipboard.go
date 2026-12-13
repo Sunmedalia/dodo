@@ -65,6 +65,15 @@ func DetectMultiplexer(getenv func(string) string) Multiplexer {
 	return MultiplexerNone
 }
 
+// EncodeOSC52 returns a standard OSC 52 clipboard write sequence (\x1b]52;c;<b64>\x07).
+// It returns "" when s is empty.
+func EncodeOSC52(s string) string {
+	if s == "" {
+		return ""
+	}
+	return "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(s)) + "\x07"
+}
+
 // EncodeOSC52Passthrough returns a DCS-wrapped OSC 52 sequence for tmux or GNU
 // screen. It returns "" when s is empty or mux does not require passthrough.
 func EncodeOSC52Passthrough(s string, mux Multiplexer) string {

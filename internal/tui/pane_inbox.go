@@ -18,13 +18,13 @@ type inboxPaneView struct {
 	detailScroll  int
 	filterKind    string // "" | "unread" | "permission" | "error" | "done" | "message"
 	search        string
+	searchInput   TextInput
 	searching     bool
-	searchInput   singleLineInputState
 	composing     bool
 	composeTo     string
 	composePrompt string
 	composeInput  string
-	composeState  singleLineInputState
+	composeEditor TextInput
 	returnTabID   int
 	listRect      core.Rect
 	detailRect    core.Rect
@@ -248,7 +248,7 @@ func (a *App) copyInboxMessage(msg inbox.Message) {
 		sb.WriteString("\n\n")
 		sb.WriteString(body)
 	}
-	a.copyTextAsync(sb.String(), fmt.Sprintf("Copied message #%d", msg.ID))
+	a.copyToClipboard(sb.String(), fmt.Sprintf("message #%d", msg.ID))
 }
 
 func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -400,14 +400,18 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			cw = 0
 		}
 		qW := max(1, inner.W-3-cw)
-		a.drawSingleLineInput(
+		v.searchInput.SyncFrom(v.search)
+		cx := v.searchInput.Render(
+			a,
 			inner.X+3, y, qW,
-			v.search, &v.searchInput, false,
 			a.styles.Raised.Foreground(a.palette.FG),
-			"Search sender, title, body, event, workspace"+a.ellipsis(),
 			a.styles.Raised.Foreground(a.palette.Muted),
-			focused && v.searching && a.modal == nil,
+			"Search sender, title, body, event, workspace"+a.ellipsis(),
+			false,
 		)
+		if focused && v.searching && a.screen != nil && a.modal == nil {
+			a.screen.ShowCursor(cx, y)
+		}
 		y++
 	}
 
@@ -900,13 +904,18 @@ func (a *App) drawInboxComposeBar(v *inboxPaneView, r core.Rect, focused bool) {
 		placeholder = "Type reply message" + a.ellipsis()
 	}
 	inW := max(1, r.X+r.W-px-1)
-	a.drawSingleLineInput(
+	v.composeEditor.SyncFrom(v.composeInput)
+	cx := v.composeEditor.Render(
+		a,
 		px, r.Y+2, inW,
-		v.composeInput, &v.composeState, false,
 		a.styles.Surface.Foreground(a.palette.FG),
-		placeholder, a.styles.Surface.Foreground(a.palette.Muted),
-		focused && a.modal == nil,
+		a.styles.Surface.Foreground(a.palette.Muted),
+		placeholder,
+		false,
 	)
+	if focused && a.screen != nil && a.modal == nil {
+		a.screen.ShowCursor(cx, r.Y+2)
+	}
 }
 
 func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
@@ -927,7 +936,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			v.composing = false
 			v.composeTo = ""
 			v.composeInput = ""
-			v.composeState.sync("")
+			v.composeEditor.Clear()
 		case "enter":
 			body := strings.TrimSpace(v.composeInput)
 			if v.composeTo != "" {
@@ -946,9 +955,12 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			v.composing = false
 			v.composeTo = ""
 			v.composeInput = ""
-			v.composeState.sync("")
+			v.composeEditor.Clear()
 		default:
-			v.composeState.handleKey(&v.composeInput, e, name)
+			v.composeEditor.SyncFrom(v.composeInput)
+			if handled, changed := v.composeEditor.HandleKey(e, name); handled && changed {
+				v.composeInput = v.composeEditor.Value()
+			}
 		}
 		return
 	}
@@ -1019,7 +1031,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		case "escape":
 			v.searching = false
 			v.search = ""
-			v.searchInput.sync("")
+			v.searchInput.Clear()
 			v.selected = 0
 			v.scroll = 0
 		case "enter":
@@ -1033,14 +1045,18 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 				v.selected++
 			}
 		case "backspace":
-			if len(v.search) == 0 {
+			v.searchInput.SyncFrom(v.search)
+			if v.searchInput.Empty() {
 				v.searching = false
-			} else if handled, changed := v.searchInput.handleKey(&v.search, e, name); handled && changed {
+			} else if v.searchInput.Backspace() {
+				v.search = v.searchInput.Value()
 				v.selected = 0
 				v.scroll = 0
 			}
 		default:
-			if handled, changed := v.searchInput.handleKey(&v.search, e, name); handled && changed {
+			v.searchInput.SyncFrom(v.search)
+			if handled, changed := v.searchInput.HandleKey(e, name); handled && changed {
+				v.search = v.searchInput.Value()
 				v.selected = 0
 				v.scroll = 0
 			}
@@ -1056,6 +1072,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 	case "escape":
 		if v.search != "" {
 			v.search = ""
+			v.searchInput.Clear()
 			v.selected = 0
 			v.scroll = 0
 			return
@@ -1067,7 +1084,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		if v.selected+1 < len(filtered) {
 			v.selected++
 		}
-	case "k", "up", "ctrl+p":
+	case "k", "up":
 		if v.selected > 0 {
 			v.selected--
 		}

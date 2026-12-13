@@ -241,6 +241,9 @@ func (a *App) emitDesktopNotification(title, body string) {
 				continue
 			}
 			termName, _ := c.screen.Terminal()
+			if termName == "" {
+				termName = c.term
+			}
 			proto := detectDesktopNotifyProtocol(termName, c.clientEnv)
 			mux := c.multiplexer
 			if mux == clipboard.MultiplexerNone && c.clientEnv != nil {
@@ -266,14 +269,23 @@ func (a *App) emitDesktopNotification(title, body string) {
 	}
 	if a.rawScreen != nil {
 		termName, _ := a.rawScreen.Terminal()
+		if termName == "" {
+			termName = a.resolveLocalTerm()
+		}
 		proto := detectDesktopNotifyProtocol(termName, nil)
-		mux := clipboard.DetectMultiplexer(os.Getenv)
+		mux := a.resolveLocalMux()
 		seq := encodeDesktopNotification(proto, title, body, mux)
 		if seq == "" {
 			return
 		}
-		if tty, ok := a.rawScreen.Tty(); ok {
-			_, _ = io.WriteString(tty, seq)
+		var w io.Writer
+		if cw, ok := a.colorSource.(io.Writer); ok {
+			w = cw
+		} else if tty, ok := a.rawScreen.Tty(); ok {
+			w = tty
+		}
+		if w != nil {
+			_, _ = io.WriteString(w, seq)
 		} else {
 			a.rawScreen.ShowNotification(sanitizeNotifyText(title, 64), sanitizeNotifyText(body, 180))
 		}

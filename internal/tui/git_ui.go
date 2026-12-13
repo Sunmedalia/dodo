@@ -753,8 +753,16 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 	case "escape", "p":
 		a.togglePRView(ws, v)
 	case "g":
-		a.refreshPR(ws, v)
-		a.Toast("Refreshing pull request…")
+		if e.Str() == "G" {
+			v.prScroll += 10000
+		} else {
+			a.refreshPR(ws, v)
+			a.Toast("Refreshing pull request…")
+		}
+	case "shift+g", "end":
+		v.prScroll += 10000
+	case "home":
+		v.prScroll = 0
 	case "j", "down":
 		v.prScroll++
 	case "k", "up":
