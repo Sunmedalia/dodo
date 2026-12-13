@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -119,26 +120,57 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 	timeout = min(timeout, 600*time.Second)
 
-	var tailBuf strings.Builder
+	const streamTailThrottle = 80 * time.Millisecond
+	var (
+		tailMu       sync.Mutex
+		tailBuf      strings.Builder
+		lastTailEmit time.Time
+		lastTailText string
+		tailDirty    bool
+	)
+	emitTailLocked := func(force bool) {
+		if ec.OnStreamTail == nil || !tailDirty {
+			return
+		}
+		now := time.Now()
+		if !force && !lastTailEmit.IsZero() && now.Sub(lastTailEmit) < streamTailThrottle {
+			return
+		}
+		tail := lastNLines(ansi.Strip(tailBuf.String()), 6)
+		tailDirty = false
+		if tail == lastTailText {
+			return
+		}
+		lastTailEmit = now
+		lastTailText = tail
+		ec.OnStreamTail(tail)
+	}
+
 	res, err := ec.Host.RunHostCommand(ctx, agent.CommandRequest{
 		Command:   in.Command,
 		CWD:       cwd,
 		Timeout:   timeout,
 		Sandbox:   ec.SandboxCommands,
 		OutputCap: 512 * 1024,
+		SpillDir:  ec.ScratchDir,
 	}, func(chunk []byte) {
 		if ec.OnStreamTail == nil || len(chunk) == 0 {
 			return
 		}
+		tailMu.Lock()
 		tailBuf.Write(chunk)
-		s := tailBuf.String()
-		if len(s) > 2048 {
-			s = s[len(s)-2048:]
+		if tailBuf.Len() > 4096 {
+			s := validUTF8Suffix(tailBuf.String(), 2048)
 			tailBuf.Reset()
 			tailBuf.WriteString(s)
 		}
-		ec.OnStreamTail(lastNLines(ansi.Strip(s), 6))
+		tailDirty = true
+		emitTailLocked(false)
+		tailMu.Unlock()
 	})
+	tailMu.Lock()
+	emitTailLocked(true)
+	tailMu.Unlock()
 	if err != nil {
 		return ToolOutput{
 			IsError: true,
@@ -148,21 +180,46 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 
 	cleanOut := ansi.Strip(res.Output)
-	shaped, spill := ShapeOutput(cleanOut, ec.ScratchDir, "cmd", 16*1024)
+	shaped, spill := ShapeOutputWithSpill(cleanOut, res.SpillPath, ec.ScratchDir, "cmd", 16*1024)
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Command: %s\nExit code: %d (elapsed: %s", in.Command, res.ExitCode, res.Duration.Round(time.Millisecond))
 	if res.TimedOut {
 		sb.WriteString(", TIMED OUT")
 	}
+	if res.Truncated {
+		fmt.Fprintf(&sb, ", TRUNCATED: %d bytes total, %d omitted from middle", res.TotalBytes, res.OmittedBytes)
+	}
 	sb.WriteString(")\n")
+	if res.Truncated && spill != "" && !strings.Contains(shaped, spill) {
+		fmt.Fprintf(&sb, "Full raw output saved to %s (page through it with Read file_path=%s offset=N)\n", spill, spill)
+	}
+	if res.SpillTruncated && spill != "" {
+		fmt.Fprintf(&sb, "Note: raw spill file %s reached the 32 MiB cap; later bytes beyond 32 MiB were not written to disk (tail is still preserved below).\n", spill)
+	}
 	if strings.TrimSpace(shaped) != "" {
 		sb.WriteString("\nOutput:\n")
 		sb.WriteString(shaped)
 	} else {
 		sb.WriteString("\n(no output)")
 	}
+	meta := map[string]any{
+		"executedCommand": in.Command,
+		"cwd":             cwd,
+		"exitCode":        res.ExitCode,
+		"timedOut":        res.TimedOut,
+		"truncated":       res.Truncated,
+	}
+	if res.SpillTruncated {
+		meta["spillTruncated"] = true
+	}
+	if res.TotalBytes > 0 {
+		meta["totalBytes"] = res.TotalBytes
+	}
+	if res.OmittedBytes > 0 {
+		meta["omittedBytes"] = res.OmittedBytes
+	}
 	return ToolOutput{
-		Metadata:  map[string]any{"executedCommand": in.Command, "cwd": cwd, "exitCode": res.ExitCode, "timedOut": res.TimedOut},
+		Metadata:  meta,
 		IsError:   res.ExitCode != 0 || res.TimedOut,
 		Title:     fmt.Sprintf("Run: %s (exit %d)", in.Command, res.ExitCode),
 		Text:      sb.String(),

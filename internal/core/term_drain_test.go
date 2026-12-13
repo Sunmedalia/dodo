@@ -216,6 +216,10 @@ func TestBackgroundHiddenTabConsumesVTWithoutTriggeringForegroundNotify(t *testi
 		t.Fatalf("HidePane failed: %v", err)
 	}
 
+	// Wait for initial async workspace setup (e.g. Files tree warmup) so any
+	// subsequent OnChange can only come from the hidden terminal output below.
+	mgr.bgWG.Wait()
+
 	// Reset counters after structural HidePane change.
 	onChangeCalls.Store(0)
 	onTermCalls.Store(0)

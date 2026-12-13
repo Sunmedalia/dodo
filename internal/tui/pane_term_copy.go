@@ -63,6 +63,20 @@ type termHint struct {
 }
 
 type termPaneView struct {
+	contentRect    core.Rect
+	session        *terminal.Session
+	feedSeq        uint64
+	width          int
+	height         int
+	scroll         int
+	palette        Palette
+	sbLen          int
+	cells          []termCell
+	cursorHidden   bool
+	cursorX        int
+	cursorY        int
+	cursorStyle    tcell.CursorStyle
+	cursorColor    tcell.Color
 	mode           termViewMode
 	cursorAbsRow   int
 	cursorCol      int
@@ -1088,13 +1102,13 @@ func (a *App) activeClientEnv(key string) string {
 	if a.mirror != nil {
 		if a.activeClientID != 0 {
 			if c := a.mirror.find(a.activeClientID); c != nil {
-				return c.env[key]
+				return c.clientEnv[key]
 			}
 		}
 		if len(a.mirror.clients) > 0 {
 			last := a.mirror.clients[len(a.mirror.clients)-1]
 			if last != nil {
-				return last.env[key]
+				return last.clientEnv[key]
 			}
 		}
 		return ""

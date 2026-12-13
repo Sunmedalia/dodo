@@ -156,13 +156,13 @@ func BuildSystemSections(mode string, host agent.HostEnv, pm ProjectMemory, repo
 
 Core Operating Rules:
 1. Verify before claiming: inspect real code with tools before proposing changes, and run tests/build checks after edits whenever possible.
-2. Tools: Read (line-numbered, page with offset/limit), Edit (exact old_string -> new_string; Read the file first; old_string must be unique or use replace_all), Write (create or fully overwrite; Read first when overwriting), Glob (find files), Grep (regex search), Bash (shell).
+2. Tools: Read (line-numbered, page with offset/limit), Edit (exact old_string -> new_string; Read the file first; old_string must be unique or use replace_all), Write (create or fully overwrite; Read first when overwriting), Glob (find files), Grep (regex search), Git (read-only status/diff/log/show/blame/branches), Bash (shell).
    - Use ListDir for one directory, Glob/Grep for recursive searches, and Outline to locate declarations before a targeted Read. Batch independent read-only calls together.
    - Prefer MultiEdit for several exact replacements in one previously Read file. Edits run in order and save once if all match.
    - If Edit reports the file changed or old_string was not found, Read the file again before retrying.
 3. After editing, verify with Bash (build/tests/linters) when possible.
 4. Use update_plan for multi-step work, keeping one step in_progress at a time.
-5. When a listed Skill applies to the task, call load_skill(name=...) first and follow its instructions; when MCP resources are relevant, use mcp_read_resource.
+5. When a listed Skill applies to the task, call load_skill(name=...) first and follow its instructions; when external MCP tools/resources are needed, call mcp_tool_search first to discover and activate matching MCP tools on demand.
 6. Delegate broad read-only codebase exploration or review to spawn_subagent when helpful so your main context stays focused.
 7. Respect security boundaries: never attempt to escape the workspace root or modify .git internals.`)
 
@@ -191,13 +191,13 @@ Core Operating Rules:
 	var modeDirective string
 	switch normMode {
 	case "plan":
-		modeDirective = "CURRENT MODE: PLAN (READ-ONLY). Research the codebase thoroughly using parallel read-only tools and update_plan, then produce a concrete, actionable implementation plan (Goal, Files to Change, Step-by-Step Design, Risks, and Verification). Do NOT attempt to edit files or run mutating commands."
+		modeDirective = "CURRENT MODE: PLAN (READ-ONLY). Research the codebase thoroughly using parallel read-only tools (Read, ListDir, Outline, Glob, Grep, Git, explore/review subagents) and update_plan, then produce a concrete, actionable implementation plan (Goal, Files to Change, Step-by-Step Design, Risks, and Verification). Mutating tools (Edit, MultiEdit, Write, Bash, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time in this mode — do NOT call them."
 	case "bypass":
 		modeDirective = "CURRENT MODE: BYPASS (AUTONOMOUS — PERMISSION PROMPTS BYPASSED). You have direct authorization to read, edit files, and run workspace commands without interactive confirmation prompts. Work methodically, verify edits with diagnostics/tests, stay strictly inside the workspace boundary, and conclude with a concise summary of changes and verification results."
 	case "ask":
-		modeDirective = "CURRENT MODE: ASK (STRICTLY READ-ONLY). Answer questions accurately grounded in workspace code without modifying files or running shell commands. Batch parallel read-only tool calls (ListDir, Outline, Read, Glob, Grep, and explore subagents) to inspect code quickly in minimal turns."
+		modeDirective = "CURRENT MODE: ASK (STRICTLY READ-ONLY). Answer questions accurately grounded in workspace code without modifying files or running shell commands. Batch parallel read-only tool calls (ListDir, Outline, Read, Glob, Grep, Git, and explore subagents) to inspect code quickly in minimal turns. Mutating tools (Edit, MultiEdit, Write, Bash, update_plan, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time — do NOT call them."
 	case "review":
-		modeDirective = "CURRENT MODE: REVIEW (READ-ONLY). Inspect diffs and code critically for bugs, regressions, security issues, and missing tests without modifying files."
+		modeDirective = "CURRENT MODE: REVIEW (READ-ONLY). Inspect diffs and code critically for bugs, regressions, security issues, and missing tests without modifying files. Use Git (status/diff/log/show/blame), Read, Outline, Glob, Grep, and review/explore subagents. Mutating tools (Edit, MultiEdit, Write, Bash, update_plan, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time — do NOT call them."
 	default: // "auto"
 		modeDirective = "CURRENT MODE: AUTO. You may read, plan, edit files, and run verification commands (commands run automatically; only high-risk commands — destructive deletes, privilege escalation, git history rewrite or force push, publishing/deploying, remote-script execution, and code the classifier cannot inspect such as inline interpreter programs (python -c, node -e, perl -e) or text piped into a shell — require user approval, and if one is rejected choose a safer approach instead of retrying it). Batch independent reads, verify with builds/tests, and finish with a clear summary of changes."
 	}
@@ -301,7 +301,7 @@ func MicroCompact(messages []llm.Message) ([]llm.Message, int) {
 func estimateSingleMessageTokens(m llm.Message) int {
 	total := 6
 	for _, p := range m.Parts {
-		total += llm.EstimateTokens(p.Text) + llm.EstimateTokens(string(p.Input)) + llm.EstimateTokens(p.ToolName) + 6
+		total += llm.EstimatePartTokens(p)
 	}
 	return total
 }
@@ -373,6 +373,12 @@ func BuildCompactionTranscript(msgs []llm.Message, maxBytes int) string {
 				}
 				transcript.WriteString(txt)
 				transcript.WriteByte('\n')
+			case "image":
+				mime := p.MimeType
+				if mime == "" {
+					mime = "image"
+				}
+				fmt.Fprintf(&transcript, "[Attached image (%s)]\n", mime)
 			case "tool_use":
 				args := string(p.Input)
 				if len(args) > 400 {
@@ -393,18 +399,30 @@ func BuildCompactionTranscript(msgs []llm.Message, maxBytes int) string {
 }
 
 func limitCompactionTranscript(raw string, maxBytes int) string {
-	if len(raw) <= maxBytes {
+	if maxBytes <= 0 || len(raw) <= maxBytes {
 		return raw
 	}
-	// Preserve opening 20% (initial User Goal / prior handoff) + latest 78% (recent work).
-	headCap := maxBytes / 5
-	tailCap := maxBytes - headCap - 96
-	if tailCap < 1024 {
-		return safeUTF8Suffix(raw, maxBytes)
+	const sep = "\n\n... [middle transcript omitted for compaction budget] ...\n\n"
+	if maxBytes <= len(sep)+32 {
+		// Even under very tight budgets, preserve opening goal + recent tail.
+		headCap := max(1, maxBytes/3)
+		tailCap := maxBytes - headCap - 5
+		if tailCap <= 0 {
+			return safeUTF8Prefix(raw, maxBytes)
+		}
+		return safeUTF8Prefix(raw, headCap) + "\n...\n" + safeUTF8Suffix(raw, tailCap)
 	}
-	return safeUTF8Prefix(raw, headCap) +
-		"\n\n... [middle transcript omitted for compaction budget] ...\n\n" +
-		safeUTF8Suffix(raw, tailCap)
+	// Preserve opening 20-25% (initial User Goal / prior handoff) + latest ~75% (recent work).
+	headCap := maxBytes / 5
+	if headCap < 64 {
+		headCap = maxBytes / 4
+	}
+	tailCap := maxBytes - headCap - len(sep)
+	if tailCap < 64 {
+		headCap = (maxBytes - len(sep)) / 3
+		tailCap = maxBytes - len(sep) - headCap
+	}
+	return safeUTF8Prefix(raw, headCap) + sep + safeUTF8Suffix(raw, tailCap)
 }
 
 // BuildExtractiveFallbackSummary builds a deterministic 6-section handoff summary

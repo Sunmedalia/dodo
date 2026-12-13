@@ -120,6 +120,93 @@ func (m *WorkspaceManager) RestorePaneInTab(paneID int) bool {
 	return m.FocusPaneInTab(paneID)
 }
 
+// FocusPaneByIDIn focuses paneID and returns its owning workspace, tab ID, and pane.
+// When mutateGlobal is false (independent multi-client mode), global m.activeWSID and
+// ws.WorkspaceTab are left untouched so other attached clients are not disturbed.
+func (m *WorkspaceManager) FocusPaneByIDIn(paneID int, mutateGlobal bool) (*Workspace, int, *Pane) {
+	if paneID <= 0 {
+		return nil, 0, nil
+	}
+	m.mu.Lock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil {
+			tabID := 0
+			if p.tab != nil {
+				tabID = p.tab.ID
+			}
+			if mutateGlobal {
+				m.focusPaneLocked(ws, p)
+			} else if p.tab != nil {
+				m.ensureVisibleLocked(p)
+				p.tab.ActivePaneID = p.ID
+				m.publishEvent(daemon.MuxEvent{Type: "pane.focused", WorkspaceID: ws.ID, TabID: p.tab.ID, PaneID: p.ID})
+			}
+			if p.tab != nil {
+				p.tab.ZoomedPaneID = 0
+			}
+			m.mu.Unlock()
+			m.emitChange()
+			return ws, tabID, p
+		}
+	}
+	m.mu.Unlock()
+	return nil, 0, nil
+}
+
+// JumpToPendingPermissionIn locates the first pane with a pending permission request,
+// focuses it inside its tab, and returns (ws, tabID, pane, perm). When mutateGlobal is
+// false, global m.activeWSID and ws.WorkspaceTab are left untouched.
+func (m *WorkspaceManager) JumpToPendingPermissionIn(mutateGlobal bool) (*Workspace, int, *Pane, *PendingPermission) {
+	m.mu.Lock()
+	for _, ws := range m.workspaces {
+		for _, tab := range ws.tabs {
+			for _, id := range tab.allPaneIDs() {
+				p := ws.Panes[id]
+				if p == nil {
+					continue
+				}
+				var perm *PendingPermission
+				if p.Agent != nil {
+					snap := p.Agent.summary()
+					if len(snap.Permissions) > 0 {
+						perm = snap.Permissions[0]
+					}
+				}
+				if perm == nil {
+					if ext := p.ExternalAgentStatus(); ext != nil && ext.State == "permission" {
+						title := ext.Message
+						if title == "" {
+							title = ext.Agent + " waiting for approval"
+						}
+						perm = &PendingPermission{
+							ID:        fmt.Sprintf("ext-perm-%d", p.ID),
+							AgentName: ext.Agent,
+							ToolName:  ext.Tool,
+							Title:     title,
+							CreatedAt: ext.UpdatedAt,
+						}
+					}
+				}
+				if perm == nil {
+					continue
+				}
+				if mutateGlobal {
+					m.focusPaneLocked(ws, p)
+				} else {
+					m.ensureVisibleLocked(p)
+					tab.ActivePaneID = p.ID
+				}
+				tab.ZoomedPaneID = 0
+				m.mu.Unlock()
+				m.emitChange()
+				return ws, tab.ID, p, perm
+			}
+		}
+	}
+	m.mu.Unlock()
+	return nil, 0, nil, nil
+}
+
 // PaneStateFor reports whether kind is visible, hidden, or absent in (wsID, tabID).
 func (m *WorkspaceManager) PaneStateFor(wsID, tabID int, kind PaneKind) PaneVisibility {
 	m.mu.RLock()

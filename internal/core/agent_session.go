@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"dodo/internal/acp"
+	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
@@ -114,6 +117,14 @@ type AgentSnapshot struct {
 	LastError                 string
 }
 
+// ImageAttachment represents a user-attached image (clipboard paste or dragged file).
+type ImageAttachment struct {
+	Path     string
+	Label    string
+	MimeType string
+	Data     string // base64-encoded image bytes
+}
+
 type agentRunner interface {
 	Send(ctx context.Context, prompt string, focusPaths []string) error
 	Cancel()
@@ -121,6 +132,10 @@ type agentRunner interface {
 	Rewind(ctx context.Context, checkpointID string) (string, error)
 	Compact(ctx context.Context, focus string) (string, error)
 	Close()
+}
+
+type imageSender interface {
+	SendWithImages(ctx context.Context, prompt string, focusPaths []string, images []ImageAttachment) error
 }
 
 // AgentController provides one unified conversation & tool-execution state machine
@@ -173,6 +188,8 @@ type AgentController struct {
 	muxEnv                    []string
 	onMuxEvent                func(eventType, detail string)
 	inboxHandler              func(ctx context.Context, req tools.InboxRequest) (string, error)
+	mcpHTTPTransport          http.RoundTripper
+	mcpStatuses               []tools.MCPServerStatus
 	rev                       atomic.Uint64
 }
 
@@ -232,6 +249,17 @@ func (a *AgentController) SetProviderFactory(fn func(id string, cfg config.LLMPr
 	a.mu.Unlock()
 }
 
+// SetMCPHTTPTransport overrides the HTTP transport used by managed HTTP MCP servers (primarily for tests).
+func (a *AgentController) SetMCPHTTPTransport(rt http.RoundTripper) {
+	a.mu.Lock()
+	a.mcpHTTPTransport = rt
+	nr, _ := a.runner.(*nativeRunner)
+	a.mu.Unlock()
+	if nr != nil && nr.sess != nil {
+		nr.sess.SetMCPHTTPTransport(rt)
+	}
+}
+
 // SetMuxHooks injects daemon/pane environment variables for child commands and
 // installs an event callback for mux wait/subscribe consumers.
 func (a *AgentController) SetMuxHooks(env []string, onEvent func(eventType, detail string)) {
@@ -272,10 +300,116 @@ func (a *AgentController) emitNotify() {
 	}
 }
 
-func (a *AgentController) UpdateConfig(cfg config.Config) {
+func mcpConfigChanged(prev, next config.Config, root string) bool {
+	if config.IsLocalFolderTrusted(prev.TrustedFolders, root) != config.IsLocalFolderTrusted(next.TrustedFolders, root) {
+		return true
+	}
+	if !reflect.DeepEqual(prev.NativeAgent.MCPServers, next.NativeAgent.MCPServers) {
+		return true
+	}
+	if !reflect.DeepEqual(prev.ProjectMCPServers, next.ProjectMCPServers) || prev.ProjectFilePath != next.ProjectFilePath {
+		return true
+	}
+	return !reflect.DeepEqual(prev.AgentMCPSecrets, next.AgentMCPSecrets)
+}
+
+type mcpReconcileTask struct {
+	nr      *nativeRunner
+	rev     uint64
+	naCfg   config.NativeAgentConfig
+	secrets map[string]config.BoundMCPSecret
+	trusted bool
+}
+
+// prepareNativeMCPReconcileLocked allocates the monotonic MCP revision and
+// snapshots config/trust state while the caller holds a.mu so concurrent
+// runner installs and UpdateConfig calls cannot invert revision order.
+func (a *AgentController) prepareNativeMCPReconcileLocked(nr *nativeRunner, cfg config.Config) *mcpReconcileTask {
+	if nr == nil || nr.sess == nil {
+		return nil
+	}
+	return &mcpReconcileTask{
+		nr:      nr,
+		rev:     nr.sess.AllocateMCPRevision(),
+		naCfg:   config.CloneNativeAgentConfig(cfg.NativeAgent),
+		secrets: config.CloneAgentMCPSecrets(cfg.AgentMCPSecrets),
+		trusted: config.IsLocalFolderTrusted(cfg.TrustedFolders, a.root),
+	}
+}
+
+func (a *AgentController) launchNativeMCPReconcile(task *mcpReconcileTask) {
+	if task == nil || task.nr == nil || task.nr.sess == nil {
+		return
+	}
+	go func(t *mcpReconcileTask) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		notes, applied := t.nr.sess.ReconcileMCPServersWithTrustRevision(ctx, t.rev, t.naCfg, t.secrets, t.trusted)
+		if !applied {
+			return
+		}
+		statuses := t.nr.sess.MCPStatus()
+		a.mu.Lock()
+		if !a.closed && a.runner == t.nr {
+			a.mcpStatuses = statuses
+			for _, note := range notes {
+				if strings.TrimSpace(note) != "" {
+					a.appendSystemLocked(note)
+				}
+			}
+		}
+		a.mu.Unlock()
+		a.emitNotify()
+	}(task)
+}
+
+// MCPStatus returns the latest live MCP server status snapshots for a native session.
+func (a *AgentController) MCPStatus() []tools.MCPServerStatus {
+	a.mu.RLock()
+	nr, _ := a.runner.(*nativeRunner)
+	cached := append([]tools.MCPServerStatus(nil), a.mcpStatuses...)
+	a.mu.RUnlock()
+	if nr != nil && nr.sess != nil {
+		return nr.sess.MCPStatus()
+	}
+	return cached
+}
+
+// ReconnectMCPServer reconnects one managed MCP server on the active native session.
+func (a *AgentController) ReconnectMCPServer(ctx context.Context, serverID string) (string, error) {
+	a.mu.RLock()
+	nr, _ := a.runner.(*nativeRunner)
+	a.mu.RUnlock()
+	if nr == nil || nr.sess == nil {
+		return "", fmt.Errorf("no active native agent session (send a prompt first)")
+	}
+	msg, err := nr.sess.ReconnectMCPServer(ctx, serverID)
+	statuses := nr.sess.MCPStatus()
 	a.mu.Lock()
+	if !a.closed && a.runner == nr {
+		a.mcpStatuses = statuses
+	}
+	a.mu.Unlock()
+	a.emitNotify()
+	return msg, err
+}
+
+func (a *AgentController) UpdateConfig(cfg config.Config) {
+	a.updateConfig(cfg, false)
+}
+
+// ReloadConfig applies fresh configuration and forces MCP reconciliation so
+// manual reloads also pick up edits to workspace .mcp.json / .dodo/mcp.json.
+func (a *AgentController) ReloadConfig(cfg config.Config) {
+	a.updateConfig(cfg, true)
+}
+
+func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool) {
+	a.mu.Lock()
+	prevCfg := a.cfg
 	a.cfg = cfg
 	a.cfgVersion++
+	mcpChanged := forceMCPReconcile || mcpConfigChanged(prevCfg, cfg, a.root)
 	na := cfg.NativeAgent
 	a.reasoningEffort = na.ReasoningEffort
 	thinkMode := na.UI.EffectiveThinkingDisplay()
@@ -291,6 +425,9 @@ func (a *AgentController) UpdateConfig(cfg config.Config) {
 		}
 	}
 	if !a.isNative {
+		if agCfg, ok := cfg.Agents[a.agentID]; ok {
+			a.agentName = agCfg.EffectiveName(a.agentID)
+		}
 		a.mu.Unlock()
 		a.emitNotify()
 		return
@@ -314,6 +451,10 @@ func (a *AgentController) UpdateConfig(cfg config.Config) {
 		return
 	}
 	native, _ := a.runner.(*nativeRunner)
+	var mcpTask *mcpReconcileTask
+	if native != nil && mcpChanged {
+		mcpTask = a.prepareNativeMCPReconcileLocked(native, cfg)
+	}
 	if a.turnActive {
 		a.pendingProviderRebuild = true
 		providers := na.Providers
@@ -324,6 +465,7 @@ func (a *AgentController) UpdateConfig(cfg config.Config) {
 		a.mu.Unlock()
 		if native != nil {
 			native.sess.UpdateRuntimeConfig(na, provCfg)
+			a.launchNativeMCPReconcile(mcpTask)
 		}
 		a.emitNotify()
 		return
@@ -332,6 +474,7 @@ func (a *AgentController) UpdateConfig(cfg config.Config) {
 
 	if native != nil {
 		a.syncNativeRunnerConfig(native)
+		a.launchNativeMCPReconcile(mcpTask)
 	}
 	a.emitNotify()
 }
@@ -367,17 +510,24 @@ func (a *AgentController) applyNativeConfigToRunner(
 	}
 	targetProvID := curProvID
 	targetModel := curModel
+	effectiveOverridden := false
 	if modelOverridden && overrideProvID != "" && overrideModel != "" {
-		targetProvID = overrideProvID
-		targetModel = overrideModel
+		if pc, ok := providers[overrideProvID]; ok && !pc.Disabled {
+			targetProvID = overrideProvID
+			targetModel = overrideModel
+			effectiveOverridden = true
+		}
 	}
 	targetPCfg := providers[targetProvID]
-	if !modelOverridden {
+	if !effectiveOverridden {
 		if newPID, newPCfg, newModel := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets); newPID != "" && newModel != "" {
 			targetProvID = newPID
 			targetPCfg = newPCfg
 			targetModel = newModel
 		}
+	}
+	if nr.localHost != nil {
+		nr.localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	}
 	nr.sess.UpdateRuntimeConfig(na, targetPCfg)
 	if !modeOverridden {
@@ -387,9 +537,11 @@ func (a *AgentController) applyNativeConfigToRunner(
 			}
 		}
 	}
+	var activeProv llm.Provider
 	if factory != nil && targetProvID != "" && targetModel != "" {
 		apiKey, _ := config.ResolveProviderAPIKey(targetProvID, targetPCfg, cfg.AgentSecrets)
-		if prov, err := factory(targetProvID, targetPCfg, apiKey, ""); err == nil {
+		if prov, err := factory(targetProvID, config.ExpandProviderConfigHeaders(targetPCfg, cfg.AgentSecrets), apiKey, ""); err == nil {
+			activeProv = prov
 			nr.sess.SetProviderModel(targetProvID, targetPCfg, prov, targetModel)
 			res.providerID = targetProvID
 			res.model = targetModel
@@ -400,7 +552,7 @@ func (a *AgentController) applyNativeConfigToRunner(
 	if spID := strings.TrimSpace(na.SubagentProvider); spID != "" && factory != nil {
 		if spCfg, ok := providers[spID]; ok && !spCfg.Disabled {
 			spKey, _ := config.ResolveProviderAPIKey(spID, spCfg, cfg.AgentSecrets)
-			if sp, err := factory(spID, spCfg, spKey, ""); err == nil {
+			if sp, err := factory(spID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); err == nil {
 				subProv = sp
 				if subModel == "" {
 					subModel = spCfg.DefaultModel
@@ -409,6 +561,13 @@ func (a *AgentController) applyNativeConfigToRunner(
 		}
 	}
 	nr.sess.SetSubagentProviderModel(subProv, subModel)
+	if factory != nil {
+		naWithDefaults := na
+		naWithDefaults.Providers = providers
+		compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(naWithDefaults, cfg.AgentSecrets, targetProvID, targetPCfg, activeProv, factory)
+		nr.sess.SetCompactionProviderModel(compProv, compProvCfg, compModel)
+		nr.sess.SetFallbacks(fallbacks)
+	}
 	return res
 }
 
@@ -421,6 +580,7 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 	curModel := init.model
 	curMode := init.mode
 	curEffort := init.effort
+	needMCPReconcile := false
 
 	a.rebuildMu.Lock()
 	defer a.rebuildMu.Unlock()
@@ -445,7 +605,12 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 			if postInstallLocked != nil {
 				postInstallLocked(nr)
 			}
+			var mcpTask *mcpReconcileTask
+			if needMCPReconcile {
+				mcpTask = a.prepareNativeMCPReconcileLocked(nr, a.cfg)
+			}
 			a.mu.Unlock()
+			a.launchNativeMCPReconcile(mcpTask)
 			return true
 		}
 		cfg := a.cfg
@@ -462,6 +627,7 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 		curMode = res.mode
 		curEffort = res.effort
 		appliedVer = targetVer
+		needMCPReconcile = true
 	}
 }
 
@@ -551,6 +717,38 @@ func (a *AgentController) sessionIDLocked() string {
 	return ""
 }
 
+// AgentAttentionSummary is a lightweight, zero-allocation snapshot of an
+// agent's attention state used by per-frame TUI attention rings and desktop
+// notifications without deep-copying transcript items or plans.
+type AgentAttentionSummary struct {
+	AgentName            string
+	State                string
+	TurnActive           bool
+	LastError            string
+	PermissionCount      int
+	FirstPermissionTitle string
+}
+
+// AttentionSummary returns the current attention state under a brief read lock.
+func (a *AgentController) AttentionSummary() AgentAttentionSummary {
+	if a == nil {
+		return AgentAttentionSummary{}
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	sum := AgentAttentionSummary{
+		AgentName:       a.agentName,
+		State:           a.state,
+		TurnActive:      a.turnActive,
+		LastError:       a.lastError,
+		PermissionCount: len(a.permissions),
+	}
+	if len(a.permissions) > 0 && a.permissions[0] != nil {
+		sum.FirstPermissionTitle = a.permissions[0].Title
+	}
+	return sum
+}
+
 func (a *AgentController) Snapshot() AgentSnapshot {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -624,6 +822,7 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	a.resetUsageLocked()
 	old := a.runner
 	a.runner = nil
+	a.mcpStatuses = nil
 	a.pendingProviderRebuild = false
 	a.appliedCfgVersion = 0
 	a.turnActive = false
@@ -714,6 +913,7 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 			a.mode = a.cfg.NativeAgent.EffectiveMode()
 		}
 		a.runner = nil
+		a.mcpStatuses = nil
 		a.resetUsageLocked()
 	}
 	a.isNative = true
@@ -723,9 +923,18 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 	a.cfg.NativeAgent.DefaultProvider, a.cfg.NativeAgent.DefaultModel = providerID, model
 	a.state, a.lastError = "ready", ""
 	a.appendSystemLocked("Model set to " + providerID + " / " + model)
+	naSnap := config.CloneNativeAgentConfig(a.cfg.NativeAgent)
+	naSnap.Providers = providers
+	secretsSnap := a.cfg.AgentSecrets
+	factorySnap := a.providerFactory
 	a.mu.Unlock()
 	if native != nil {
 		native.sess.SetProviderModel(providerID, pc, prov, model)
+		if factorySnap != nil {
+			compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(naSnap, secretsSnap, providerID, pc, prov, factorySnap)
+			native.sess.SetCompactionProviderModel(compProv, compProvCfg, compModel)
+			native.sess.SetFallbacks(fallbacks)
+		}
 	} else if old != nil {
 		old.Close()
 	}
@@ -791,6 +1000,7 @@ func (a *AgentController) Clear() error {
 	a.resetUsageLocked()
 	old := a.runner
 	a.runner = nil
+	a.mcpStatuses = nil
 	a.pendingProviderRebuild = false
 	a.appliedCfgVersion = 0
 	a.turnActive = false
@@ -812,9 +1022,12 @@ func (a *AgentController) Clear() error {
 // TakeDraft transfers undelivered text once, without overwriting current typing.
 func (a *AgentController) TakeDraft() string {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	d := a.draft
 	a.draft = ""
+	a.mu.Unlock()
+	if d != "" {
+		a.rev.Add(1)
+	}
 	return d
 }
 
@@ -849,9 +1062,32 @@ func (a *AgentController) Queue(prompt string, refs []string, follow bool) error
 
 // Send submits a user prompt asynchronously to the active runner.
 func (a *AgentController) Send(prompt string, focusPaths []string) error {
+	return a.SendWithAttachments(prompt, focusPaths, nil)
+}
+
+// SendWithAttachments submits a user prompt with optional image attachments.
+func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string, images []ImageAttachment) error {
 	prompt = strings.TrimSpace(prompt)
-	if prompt == "" {
+	if prompt == "" && len(images) == 0 {
 		return nil
+	}
+	if prompt == "" {
+		prompt = "Please analyze the attached image(s)."
+	}
+	displayPrompt := prompt
+	if len(images) > 0 {
+		var labels []string
+		for _, img := range images {
+			lbl := img.Label
+			if lbl == "" {
+				lbl = img.Path
+			}
+			if lbl == "" {
+				lbl = "image"
+			}
+			labels = append(labels, "[Image: "+lbl+"]")
+		}
+		displayPrompt = strings.Join(labels, " ") + "\n" + prompt
 	}
 	a.mu.Lock()
 	if a.closed {
@@ -864,7 +1100,7 @@ func (a *AgentController) Send(prompt string, focusPaths []string) error {
 	}
 	a.appendItemLocked(TranscriptItem{
 		Kind:      ItemUser,
-		Text:      prompt,
+		Text:      displayPrompt,
 		CreatedAt: time.Now(),
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -927,7 +1163,15 @@ func (a *AgentController) Send(prompt string, focusPaths []string) error {
 				a.mu.Unlock()
 			}
 		}
-		err = runner.Send(ctx, prompt, focusPaths)
+		if len(images) > 0 {
+			if sender, ok := runner.(imageSender); ok {
+				err = sender.SendWithImages(ctx, prompt, focusPaths, images)
+			} else {
+				err = runner.Send(ctx, prompt, focusPaths)
+			}
+		} else {
+			err = runner.Send(ctx, prompt, focusPaths)
+		}
 		a.mu.Lock()
 		if r, ok := runner.(*nativeRunner); ok {
 			steer, follow := r.sess.ClearQueues()
@@ -1157,15 +1401,27 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 			detail = strings.ToValidUTF8(detail[:240], "") + "…"
 		}
 	}
-	ruleKey := permissionRuleKey(toolName, title, string(req.ToolCall.RawInput))
+	ruleKey := permissionRuleKeyForCall(req.ToolCall.ToolCallID, toolName, title, string(req.ToolCall.RawInput))
+	allowAlwaysOffered := false
+	for _, o := range req.Options {
+		if o.Kind == acp.PermissionAllowAlways {
+			allowAlwaysOffered = true
+			break
+		}
+	}
 	a.mu.Lock()
-	if ruleKey != "" && a.allowedRules[ruleKey] {
+	if allowAlwaysOffered && ruleKey != "" && a.allowedRules[ruleKey] {
 		if res := pickPermissionResult(req.Options, acp.PermissionAllowAlways, acp.PermissionAllowOnce); res.Outcome.Outcome == "selected" {
 			a.mu.Unlock()
 			return res, nil
 		}
 	}
 	timeoutSec := a.cfg.NativeAgent.EffectivePermissionTimeoutSec()
+	if !a.isNative {
+		if agCfg, ok := a.cfg.Agents[a.agentID]; ok {
+			timeoutSec = agCfg.EffectivePermissionTimeoutSec()
+		}
+	}
 	a.seq++
 	perm := &PendingPermission{
 		ID:        fmt.Sprintf("perm-%d", a.seq),
@@ -1211,7 +1467,21 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 }
 
 func permissionRuleKey(toolName, title, rawInput string) string {
-	key := strings.TrimSpace(toolName) + "|" + strings.TrimSpace(title) + "|" + strings.TrimSpace(rawInput)
+	return permissionRuleKeyForCall("", toolName, title, rawInput)
+}
+
+func permissionRuleKeyForCall(toolCallID, toolName, title, rawInput string) string {
+	tn := strings.TrimSpace(toolName)
+	tl := strings.TrimSpace(title)
+	// MCP "Allow always (this MCP tool)" scopes to the MCP server/tool identity
+	// rather than exact JSON arguments so subsequent calls with different args match.
+	if strings.HasPrefix(tl, "MCP ") || strings.HasPrefix(strings.TrimSpace(toolCallID), "mcp-") {
+		if tn == "" && tl == "" {
+			return ""
+		}
+		return "mcp|" + tn + "|" + tl
+	}
+	key := tn + "|" + tl + "|" + strings.TrimSpace(rawInput)
 	if key == "||" {
 		return ""
 	}
@@ -1416,8 +1686,28 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	}
 	isNative := a.isNative
 	root := a.root
+	a.mu.Unlock()
+
+	exists, err := harness.SessionExists("", root, sessionID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("session %q not found", sessionID)
+	}
+
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return fmt.Errorf("agent controller is closed")
+	}
+	if a.turnActive {
+		a.mu.Unlock()
+		return fmt.Errorf("wait for the active turn before switching sessions")
+	}
 	old := a.runner
 	a.runner = nil
+	a.mcpStatuses = nil
 	a.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -1451,33 +1741,126 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	_, preview, _ := harness.LoadSessionPreview("", root, sessionID, 40)
+	lineage := init.runner.sess.Store().ActiveLineageNodes()
 
 	installed := a.installNativeRunner(context.Background(), init, func(nr *nativeRunner) {
 		a.isNative = true
 		a.agentID, a.agentName = config.NativeAgentID, config.NativeAgentID
+		a.mode = nr.sess.Mode()
 		a.resetUsageLocked()
 		a.items = nil
 		a.draft = ""
 		a.allowedRules = map[string]bool{}
 		a.state = "ready"
 		a.lastError = ""
-		for _, e := range preview {
-			switch e.Role {
-			case "user":
-				a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: e.Text, CreatedAt: e.Timestamp})
-			case "assistant":
-				a.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: e.Text, Finished: true, CreatedAt: e.Timestamp})
-			case "thinking":
-				a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: e.Text, Finished: true, Collapsed: true, CreatedAt: e.Timestamp})
-			case "tool":
-				st := "done"
-				if e.IsError {
-					st = "failed"
+		toolIdxByCallID := make(map[string]int)
+		replayMsg := func(msg llm.Message, ts time.Time) {
+			switch msg.Role {
+			case llm.RoleUser:
+				// The harness places internal guidance/references in leading parts
+				// and the user's actual prompt in the last non-empty text part.
+				for i := len(msg.Parts) - 1; i >= 0; i-- {
+					p := msg.Parts[i]
+					if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+						a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: p.Text, CreatedAt: ts})
+						break
+					}
 				}
-				a.appendItemLocked(TranscriptItem{Kind: ItemToolCall, Title: e.Title, Detail: e.Text, ToolStatus: st, Collapsed: true, CreatedAt: e.Timestamp})
-			default:
-				a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: e.Text, CreatedAt: e.Timestamp})
+			case llm.RoleAssistant:
+				for _, p := range msg.Parts {
+					switch p.Type {
+					case "thinking":
+						if p.Text != "" {
+							a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: p.Text, Finished: true, Collapsed: true, CreatedAt: ts})
+						}
+					case "redacted_thinking":
+						a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: "[Encrypted reasoning (redacted)]", Finished: true, Collapsed: true, CreatedAt: ts})
+					case "text":
+						if p.Text != "" {
+							a.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: p.Text, Finished: true, CreatedAt: ts})
+						}
+					case "tool_use":
+						args := ""
+						if a.cfg.NativeAgent.UI.EffectiveShowToolArgs() && len(p.Input) > 0 {
+							args = boundedDetail(string(p.Input))
+						}
+						idx := len(a.items)
+						a.appendItemLocked(TranscriptItem{
+							Kind:       ItemToolCall,
+							ID:         p.ToolCallID,
+							ToolName:   p.ToolName,
+							Title:      p.ToolName,
+							Args:       args,
+							ToolStatus: "done",
+							Collapsed:  true,
+							CreatedAt:  ts,
+						})
+						if p.ToolCallID != "" {
+							toolIdxByCallID[p.ToolCallID] = idx
+						}
+					}
+				}
+			case llm.RoleTool:
+				for _, p := range msg.Parts {
+					if p.Type != "tool_result" {
+						continue
+					}
+					st := "done"
+					if p.IsError {
+						st = "failed"
+					}
+					detail := boundedDetail(p.Text)
+					if idx, ok := toolIdxByCallID[p.ToolCallID]; ok && idx < len(a.items) {
+						a.items[idx].ToolStatus = st
+						a.items[idx].Detail = detail
+						if p.IsError {
+							a.items[idx].Collapsed = false
+						}
+					} else {
+						title := p.ToolName
+						if title == "" {
+							title = "Tool"
+						}
+						a.appendItemLocked(TranscriptItem{
+							Kind:       ItemToolCall,
+							ID:         p.ToolCallID,
+							ToolName:   p.ToolName,
+							Title:      title,
+							Detail:     detail,
+							ToolStatus: st,
+							Collapsed:  !p.IsError,
+							CreatedAt:  ts,
+						})
+					}
+				}
+			}
+		}
+		for _, node := range lineage {
+			switch node.Kind {
+			case harness.NodeCompaction:
+				if strings.TrimSpace(node.Summary) != "" {
+					a.appendItemLocked(TranscriptItem{
+						Kind:      ItemSystem,
+						Text:      "Context compacted:\n" + node.Summary,
+						CreatedAt: node.Timestamp,
+					})
+				}
+				for _, tm := range node.PreservedTail {
+					replayMsg(tm, node.Timestamp)
+				}
+			case harness.NodeMessage:
+				if node.Message != nil {
+					replayMsg(*node.Message, node.Timestamp)
+				}
+			case harness.NodeCheckpoint:
+				if node.CheckpointID != "" {
+					label := strings.TrimSpace(node.Label)
+					if label != "" {
+						a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: fmt.Sprintf("Checkpoint %s (%s)", node.CheckpointID, label), CreatedAt: node.Timestamp})
+					} else {
+						a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: "Checkpoint " + node.CheckpointID, CreatedAt: node.Timestamp})
+					}
+				}
 			}
 		}
 		a.appendSystemLocked("Resumed session " + sessionID)
@@ -1642,6 +2025,7 @@ func (a *AgentController) Close() {
 	}
 	r := a.runner
 	a.runner = nil
+	a.mcpStatuses = nil
 	a.cancelAllPermissionsLocked()
 	a.mu.Unlock()
 	if r != nil {

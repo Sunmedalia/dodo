@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"dodo/internal/agent/llm"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -13,6 +12,8 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
+	"dodo/internal/agent/llm"
+	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 )
 
@@ -34,8 +35,9 @@ func (h *nativeHostBridge) RequestPermission(ctx context.Context, req acp.Reques
 }
 
 type nativeRunner struct {
-	sess *harness.Session
-	ctrl *AgentController
+	sess      *harness.Session
+	ctrl      *AgentController
+	localHost *agent.LocalHostEnv
 }
 
 type nativeRunnerInit struct {
@@ -56,6 +58,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	initVer := a.cfgVersion
 	cfg := a.cfg
 	root := a.root
+	backend := a.backend
 	mode := a.mode
 	modelOverridden := a.modelOverridden
 	overrideProvID := a.providerID
@@ -63,6 +66,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	factory := a.providerFactory
 	muxEnv := append([]string(nil), a.muxEnv...)
 	inboxHandler := a.inboxHandler
+	mcpTransport := a.mcpHTTPTransport
 	a.mu.RUnlock()
 
 	na := cfg.NativeAgent
@@ -85,7 +89,8 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if factory == nil {
 		return nativeRunnerInit{}, errors.New("LLM provider factory is not set")
 	}
-	prov, err := factory(provID, provCfg, apiKey, "")
+	provCfgExpanded := config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets)
+	prov, err := factory(provID, provCfgExpanded, apiKey, "")
 	if err != nil {
 		return nativeRunnerInit{}, fmt.Errorf("init %s provider: %w", provID, err)
 	}
@@ -96,7 +101,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if subProvID != "" {
 		if spCfg, ok := na.Providers[subProvID]; ok && !spCfg.Disabled {
 			spKey, _ := config.ResolveProviderAPIKey(subProvID, spCfg, cfg.AgentSecrets)
-			if sp, spErr := factory(subProvID, spCfg, spKey, ""); spErr == nil {
+			if sp, spErr := factory(subProvID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); spErr == nil {
 				subProv = sp
 				if subModel == "" {
 					subModel = spCfg.DefaultModel
@@ -105,8 +110,10 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		}
 	}
 
-	localHost := agent.NewLocalHostEnv(root, false, false)
-	localHost.SecretEnv = agent.ProviderSecretEnvNames(na)
+	compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(na, cfg.AgentSecrets, provID, provCfg, prov, factory)
+
+	localHost := agent.NewLocalHostEnvWithBackend(root, false, false, backend)
+	localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	localHost.ExtraEnv = muxEnv
 	bridge := &nativeHostBridge{LocalHostEnv: localHost, ctrl: a}
 
@@ -114,6 +121,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if cfg.FilePath != "" {
 		configDir = filepath.Dir(cfg.FilePath)
 	}
+	wsMCPTrusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
 	sess, err := harness.NewSession(harness.Options{
 		Interactive:         true,
 		AgentName:           config.NativeAgentID,
@@ -122,13 +130,17 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		ConfigDir:           configDir,
 		Config:              na,
 		MCPSecrets:          cfg.AgentMCPSecrets,
-		WorkspaceMCPTrusted: config.IsLocalFolderTrusted(cfg.TrustedFolders, root),
+		WorkspaceMCPTrusted: wsMCPTrusted,
 		ProviderID:          provID,
 		ProviderCfg:         provCfg,
 		Provider:            prov,
 		Model:               model,
 		SubagentProvider:    subProv,
 		SubagentModel:       subModel,
+		CompactionProvider:  compProv,
+		CompactionModel:     compModel,
+		CompactionProvCfg:   compProvCfg,
+		Fallbacks:           fallbacks,
 		Host:                bridge,
 		InboxHandler:        inboxHandler,
 		OnEvent:             a.handleHarnessEvent,
@@ -136,22 +148,122 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if err != nil {
 		return nativeRunnerInit{}, err
 	}
+	if mcpTransport != nil {
+		sess.SetMCPHTTPTransport(mcpTransport)
+	}
 
-	// Connect configured MCP servers asynchronously without blocking first prompt.
+	// Connect configured MCP servers asynchronously using a monotonic revision so
+	// any subsequent hot-reload cleanly supersedes an in-flight initial connect.
+	initMCPRev := sess.AllocateMCPRevision()
 	go func() {
-		mcpCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		mcpCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		_ = sess.ConnectMCPServers(mcpCtx)
+		_, _ = sess.ConnectMCPServersWithRevision(mcpCtx, initMCPRev)
 	}()
 
 	return nativeRunnerInit{
-		runner:     &nativeRunner{sess: sess, ctrl: a},
+		runner: &nativeRunner{
+			sess:      sess,
+			ctrl:      a,
+			localHost: localHost,
+		},
 		cfgVersion: initVer,
 		providerID: provID,
 		model:      model,
 		mode:       sess.Mode(),
 		effort:     na.ReasoningEffort,
 	}, nil
+}
+
+func resolveCompactionAndFallbacks(
+	na config.NativeAgentConfig,
+	secrets map[string]string,
+	primaryProvID string,
+	primaryProvCfg config.LLMProviderConfig,
+	primaryProv llm.Provider,
+	factory func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error),
+) (llm.Provider, config.LLMProviderConfig, string, []harness.FallbackEntry) {
+	providers := na.Providers
+	if len(providers) == 0 {
+		providers = config.DefaultNativeAgentProviders()
+	}
+
+	var compProv llm.Provider
+	var compProvCfg config.LLMProviderConfig
+	compModel := strings.TrimSpace(na.CompactionModel)
+	if cpID := strings.TrimSpace(na.CompactionProvider); cpID != "" {
+		if cpCfg, ok := providers[cpID]; ok && !cpCfg.Disabled {
+			if cpID == primaryProvID && primaryProv != nil {
+				compProv = primaryProv
+				compProvCfg = cpCfg
+				if compModel == "" {
+					compModel = cpCfg.DefaultModel
+				}
+			} else if factory != nil {
+				cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, secrets)
+				if cp, cpErr := factory(cpID, config.ExpandProviderConfigHeaders(cpCfg, secrets), cpKey, ""); cpErr == nil {
+					compProv = cp
+					compProvCfg = cpCfg
+					if compModel == "" {
+						compModel = cpCfg.DefaultModel
+					}
+				}
+			}
+		}
+	} else if compModel != "" && primaryProv != nil {
+		compProv = primaryProv
+		compProvCfg = primaryProvCfg
+	}
+	if compProv == nil {
+		compModel = ""
+	}
+
+	var fallbacks []harness.FallbackEntry
+	seen := make(map[string]bool, len(na.FallbackModels))
+	for _, fb := range na.FallbackModels {
+		fbID := strings.TrimSpace(fb.Provider)
+		if fbID == "" {
+			continue
+		}
+		fbCfg, ok := providers[fbID]
+		if !ok || fbCfg.Disabled {
+			continue
+		}
+		fbModel := strings.TrimSpace(fb.Model)
+		if fbModel == "" {
+			fbModel = fbCfg.DefaultModel
+		}
+		if fbModel == "" {
+			continue
+		}
+		key := fbID + "\x00" + fbModel
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if fbID == primaryProvID && primaryProv != nil {
+			fallbacks = append(fallbacks, harness.FallbackEntry{
+				ProviderID:  fbID,
+				ProviderCfg: fbCfg,
+				Provider:    primaryProv,
+				Model:       fbModel,
+			})
+			continue
+		}
+		if factory == nil {
+			continue
+		}
+		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, secrets)
+		if fp, fpErr := factory(fbID, config.ExpandProviderConfigHeaders(fbCfg, secrets), fbKey, ""); fpErr == nil {
+			fallbacks = append(fallbacks, harness.FallbackEntry{
+				ProviderID:  fbID,
+				ProviderCfg: fbCfg,
+				Provider:    fp,
+				Model:       fbModel,
+			})
+		}
+	}
+	return compProv, compProvCfg, compModel, fallbacks
 }
 
 func boundedDetail(text string) string {
@@ -367,6 +479,8 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		if ev.Mode != "" {
 			a.mode = ev.Mode
 		}
+	case harness.EventMCPStatusChanged:
+		a.mcpStatuses = append([]tools.MCPServerStatus(nil), ev.MCPServers...)
 	case harness.EventSystemNotice, harness.EventCompacted:
 		if strings.TrimSpace(ev.Text) != "" {
 			a.appendSystemLocked(ev.Text)
@@ -378,6 +492,26 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 
 func (r *nativeRunner) Send(ctx context.Context, prompt string, focusPaths []string) error {
 	_, err := r.sess.Prompt(ctx, prompt, nil, focusPaths)
+	return err
+}
+
+func (r *nativeRunner) SendWithImages(ctx context.Context, prompt string, focusPaths []string, images []ImageAttachment) error {
+	var parts []llm.ContentPart
+	for _, img := range images {
+		if img.Data == "" {
+			continue
+		}
+		mime := img.MimeType
+		if mime == "" {
+			mime = "image/png"
+		}
+		parts = append(parts, llm.ContentPart{
+			Type:     "image",
+			MimeType: mime,
+			Data:     img.Data,
+		})
+	}
+	_, err := r.sess.PromptWithImages(ctx, prompt, nil, focusPaths, parts)
 	return err
 }
 

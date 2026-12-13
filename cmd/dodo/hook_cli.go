@@ -693,8 +693,13 @@ func hookCmdStatus(args []string, env muxCLIEnv) (int, error) {
 	if *project {
 		scope = "project"
 	}
+	var extraPaths []string
+	if cfg, cerr := config.Load(config.ResolveGlobalConfigPath("")); cerr == nil {
+		extraPaths = cfg.ExtraPaths
+	}
 	statuses := config.DetectExternalHarnesses(config.HarnessDetectOptions{
-		Project: *project,
+		Project:    *project,
+		ExtraPaths: extraPaths,
 	})
 	fmt.Fprintf(env.Stdout, "Dodo External Agent Hooks (%s scope)\n", scope)
 	for _, st := range statuses {

@@ -15,6 +15,7 @@ import (
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
 
@@ -55,7 +56,27 @@ func (a *AgentController) initACPRunnerWithSession(resumeSessionID string) (agen
 		return nil, false, fmt.Errorf("external agent %q not configured", agentID)
 	}
 	ctx := context.Background()
-	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, backend.LookPath)
+	trusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
+	lookPath := func(lctx context.Context, bin string) (string, error) {
+		if r := backend.ToolResolver(); r != nil {
+			req := toolpath.ResolveRequest{
+				Primary:           toolpath.Candidate{Command: bin},
+				WorkspaceRoot:     root,
+				Trusted:           trusted,
+				AllowProjectLocal: true,
+			}
+			if bin == strings.TrimSpace(agCfg.Command) {
+				req.ToolID = "acp:" + agentID
+			}
+			res, err := r.Resolve(req)
+			if err == nil && res.Path != "" {
+				return res.Path, nil
+			}
+			return "", err
+		}
+		return backend.LookPath(lctx, bin)
+	}
+	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, lookPath)
 	if !launch.Available {
 		return nil, false, fmt.Errorf("agent %q binary %q not found on PATH", agentID, agCfg.Command)
 	}
@@ -71,14 +92,26 @@ func (a *AgentController) initACPRunnerWithSession(resumeSessionID string) (agen
 		},
 	}
 
-	envMap := make(map[string]string, len(agCfg.Env)+len(muxEnv))
+	envMap := make(map[string]string, len(launch.Env)+len(agCfg.Env)+len(muxEnv))
 	for _, kv := range muxEnv {
 		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
 			envMap[k] = v
 		}
 	}
-	for k, v := range agCfg.Env {
+	for k, v := range launch.Env {
 		envMap[k] = v
+	}
+	for k, v := range agCfg.Env {
+		res := config.ExpandTemplate(v, config.ExpandOptions{
+			Secrets:        cfg.AgentSecrets,
+			AllowBareToken: false,
+		})
+		envMap[k] = res.Value
+	}
+
+	initTimeout := time.Duration(agCfg.EffectiveInitTimeoutSec()) * time.Second
+	if launch.MinInitTimeout > initTimeout {
+		initTimeout = launch.MinInitTimeout
 	}
 
 	opts := acp.StartOptions{
@@ -88,7 +121,9 @@ func (a *AgentController) initACPRunnerWithSession(resumeSessionID string) (agen
 		Args:          launch.Args,
 		Env:           envMap,
 		Root:          root,
+		Trusted:       trusted,
 		ClientVersion: "0.2.0",
+		InitTimeout:   initTimeout,
 		Capabilities:  acp.CapabilitiesFromConfig(agCfg),
 	}
 	client, err := backend.StartACP(ctx, opts, r)
@@ -145,7 +180,11 @@ func (r *acpRunner) currentHooks() (*harness.HookRunner, string) {
 	if len(hooks) == 0 {
 		return nil, agentID
 	}
-	return harness.NewHookRunner(root, false, false, hooks), agentID
+	hr := harness.NewHookRunner(root, false, false, hooks)
+	if r.ctrl != nil && r.ctrl.backend != nil {
+		hr.SetToolResolver(r.ctrl.backend.ToolResolver())
+	}
+	return hr, agentID
 }
 
 func (r *acpRunner) checkPreToolHook(ctx context.Context, toolName, summary string, payload map[string]any) error {
@@ -213,8 +252,31 @@ func (r *acpRunner) runLifecycleHook(ctx context.Context, event, toolName string
 	}
 }
 
-func (r *acpRunner) Send(ctx context.Context, prompt string, _ []string) error {
+func (r *acpRunner) Send(ctx context.Context, prompt string, focusPaths []string) error {
+	return r.SendWithImages(ctx, prompt, focusPaths, nil)
+}
+
+func (r *acpRunner) SendWithImages(ctx context.Context, prompt string, _ []string, images []ImageAttachment) error {
 	blocks := []acp.ContentBlock{{Type: "text", Text: prompt}}
+	for _, img := range images {
+		if img.Data != "" {
+			mime := img.MimeType
+			if mime == "" {
+				mime = "image/png"
+			}
+			blocks = append(blocks, acp.ContentBlock{
+				Type:     "image",
+				MimeType: mime,
+				Data:     img.Data,
+				Name:     img.Label,
+			})
+		} else if img.Path != "" {
+			blocks = append(blocks, acp.ContentBlock{
+				Type: "text",
+				Text: "[Attached image path: " + img.Path + "]",
+			})
+		}
+	}
 	_, err := r.client.Prompt(ctx, r.sessionID, blocks)
 	stopPayload := map[string]any{"ok": err == nil}
 	if err != nil {
@@ -433,7 +495,7 @@ func (r *acpRunner) CreateTerminal(ctx context.Context, req acp.TerminalCreatePa
 
 	go func() {
 		defer close(tp.done)
-		host := agent.NewLocalHostEnv(r.ctrl.root, false, true)
+		host := agent.NewLocalHostEnvWithBackend(r.ctrl.root, false, true, r.ctrl.backend)
 		res, _ := host.RunHostCommand(runCtx, agent.CommandRequest{
 			Command: cmdStr,
 			CWD:     cwd,

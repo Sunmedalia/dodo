@@ -65,6 +65,15 @@ func DetectMultiplexer(getenv func(string) string) Multiplexer {
 	return MultiplexerNone
 }
 
+// EncodeOSC52 returns a standard OSC 52 clipboard write sequence (\x1b]52;c;<b64>\x07).
+// It returns "" when s is empty.
+func EncodeOSC52(s string) string {
+	if s == "" {
+		return ""
+	}
+	return "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(s)) + "\x07"
+}
+
 // EncodeOSC52Passthrough returns a DCS-wrapped OSC 52 sequence for tmux or GNU
 // screen. It returns "" when s is empty or mux does not require passthrough.
 func EncodeOSC52Passthrough(s string, mux Multiplexer) string {
@@ -174,14 +183,22 @@ func (c *Clipboard) Cached() string {
 }
 func (c *Clipboard) Write(s string) bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.Text = s
+	c.mu.Unlock()
+	return platformClipboardWrite(s)
+}
+
+// WritePlatformOnly pushes s to the platform clipboard helper without mutating
+// the in-process clipboard text. Callers that already called SetInternal on the
+// UI thread use this from a background goroutine so stale writes cannot clobber
+// newer internal clipboard content.
+func (c *Clipboard) WritePlatformOnly(s string) bool {
 	return platformClipboardWrite(s)
 }
 func (c *Clipboard) Read() (string, bool) {
+	text, ok := platformClipboardRead()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	text, ok := platformClipboardRead()
 	if !ok {
 		return c.Text, false
 	}

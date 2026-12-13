@@ -137,6 +137,18 @@ func (s *clientFrameSurface) Put(x, y int, str string, style tcell.Style) (strin
 	return rem, gw
 }
 
+func (s *clientFrameSurface) Get(x, y int) (string, tcell.Style, int) {
+	if x < 0 || y < 0 || x >= s.viewW || y >= s.viewH {
+		return "", tcell.StyleDefault, 0
+	}
+	idx := y*s.viewW + x
+	if idx < 0 || idx >= len(s.cells) {
+		return "", tcell.StyleDefault, 0
+	}
+	c := s.cells[idx]
+	return c.str, c.style, int(c.width)
+}
+
 func (s *clientFrameSurface) HideCursor() { s.cursorVisible = false }
 
 func (s *clientFrameSurface) ShowCursor(x, y int) {
@@ -196,26 +208,28 @@ func (s *clientFrameSurface) Sync() { s.present(true) }
 // geometry, and workspace/tab view selection for Zellij / tmux grouped-session
 // style multi-client sessions (Client A views WS 1 while Client B views WS 2).
 type clientView struct {
-	wsID           int
-	tabByWS        map[int]int
-	focus          FocusTarget
-	sidebarOpen    bool
-	sidebarManual  bool
-	sidebarWidth   int
-	sidebarIdx     int
-	modal          *Modal
-	modalStack     []*Modal
-	toast          string
-	toastUntil     time.Time
-	topBarRect     core.Rect
-	sidebarRect    core.Rect
-	sidebarDivider core.Rect
-	canvasRect     core.Rect
-	bottomBarRect  core.Rect
-	dividers       []core.Divider
-	clicks         []clickTarget
-	popupClicks    []clickTarget
-	surface        *clientFrameSurface
+	wsID             int
+	tabByWS          map[int]int
+	focus            FocusTarget
+	sidebarOpen      bool
+	sidebarManual    bool
+	sidebarWidth     int
+	sidebarIdx       int
+	modal            *Modal
+	modalStack       []*Modal
+	toast            string
+	toastUntil       time.Time
+	topBarRect       core.Rect
+	sidebarRect      core.Rect
+	sidebarDivider   core.Rect
+	canvasRect       core.Rect
+	bottomBarRect    core.Rect
+	dividers         []core.Divider
+	clicks           []clickTarget
+	popupClicks      []clickTarget
+	paneRects        map[int]core.Rect
+	paneContentRects map[int]core.Rect
+	surface          *clientFrameSurface
 }
 
 func (a *App) ensureClientView(c *attachedClient) *clientView {
@@ -336,6 +350,19 @@ func (a *App) viewScope() (wsID, tabID int) {
 		return a.viewWSID, a.viewTabID
 	}
 	return 0, 0
+}
+
+// paneRect returns the rendered outer rect for pane p in the current client's view.
+// In independent multi-client mode, per-client paneRects prevent concurrent clients
+// viewing different tabs or viewport sizes from clobbering each other's hitboxes.
+func (a *App) paneRect(p *core.Pane) core.Rect {
+	if p == nil {
+		return core.Rect{}
+	}
+	if a.viewOverride && a.paneRects != nil {
+		return a.paneRects[p.ID]
+	}
+	return p.Rect
 }
 
 func (a *App) focusPane(paneID int) bool {
@@ -466,6 +493,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedDivs := a.dividers
 	savedClicks := a.clicks
 	savedPopupClicks := a.popupClicks
+	savedPaneRects := a.paneRects
+	savedPaneContentRects := a.paneContentRects
 
 	// Load client's independent read-only view selector (zero manager mutation).
 	a.viewOverride = true
@@ -490,6 +519,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.dividers = cv.dividers
 	a.clicks = cv.clicks
 	a.popupClicks = cv.popupClicks
+	a.paneRects = cv.paneRects
+	a.paneContentRects = cv.paneContentRects
 
 	fn()
 
@@ -516,6 +547,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.dividers = a.dividers
 	cv.clicks = a.clicks
 	cv.popupClicks = a.popupClicks
+	cv.paneRects = a.paneRects
+	cv.paneContentRects = a.paneContentRects
 
 	// Restore App fields.
 	a.viewOverride = savedViewOverride
@@ -541,6 +574,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.dividers = savedDivs
 	a.clicks = savedClicks
 	a.popupClicks = savedPopupClicks
+	a.paneRects = savedPaneRects
+	a.paneContentRects = savedPaneContentRects
 }
 
 func (a *App) syncVisibleViewsToManager() {

@@ -21,6 +21,7 @@ const (
 	cacheShardCount             = 16
 	maxClockRef                 = 3
 	binarySentinelCostBytes     = 256
+	watchFailBackoff            = 10 * time.Minute
 )
 
 type cacheCtxKey struct{}
@@ -107,6 +108,7 @@ type contentShard struct {
 	entries    map[string]*contentEntry
 	ring       []clockNode
 	nextGen    uint64
+	invalGen   uint64 // monotonic counter bumped on every invalidation to prevent stale cold-miss inserts
 	totalBytes int
 	maxBytes   int
 	hits       atomic.Uint64
@@ -208,6 +210,7 @@ func (s *contentShard) insertLocked(key string, size, mtimeNs int64, watcherID, 
 }
 
 func (s *contentShard) removeLocked(key string) {
+	s.invalGen++
 	if old, ok := s.entries[key]; ok {
 		s.totalBytes -= old.costBytes()
 		delete(s.entries, key)
@@ -216,6 +219,7 @@ func (s *contentShard) removeLocked(key string) {
 }
 
 func (s *contentShard) removeUnderLocked(prefixClean, prefixSlash string) {
+	s.invalGen++
 	if len(s.entries) == 0 || prefixClean == "" {
 		return
 	}
@@ -233,6 +237,7 @@ func (s *contentShard) removeUnderLocked(prefixClean, prefixSlash string) {
 }
 
 func (s *contentShard) clearLocked() {
+	s.invalGen++
 	clear(s.entries)
 	s.ring = s.ring[:0]
 	s.totalBytes = 0
@@ -255,10 +260,15 @@ type watchedRoot struct {
 	watcher  dirWatcher
 }
 
+type watchStartInFlight struct {
+	done chan struct{}
+	w    dirWatcher
+}
+
 // WorkspaceCache maintains a bounded, 16-shard CLOCK file-content cache and
 // workspace file-tree cache invalidated by OS directory change watchers (single-
-// handle recursive ReadDirectoryChangesW on Windows) and explicit write-through
-// calls on all platforms.
+// handle recursive ReadDirectoryChangesW on Windows, fsnotify on Unix) and
+// explicit write-through calls on all platforms.
 type WorkspaceCache struct {
 	enabled atomic.Bool
 	closed  atomic.Bool
@@ -268,8 +278,11 @@ type WorkspaceCache struct {
 	inFlightMu   sync.Mutex
 	inFlightTree map[treeKey]*treeInFlight
 
-	watchMu  sync.RWMutex
-	watchers []watchedRoot
+	watchMu          sync.RWMutex
+	watchers         []watchedRoot
+	failedWatchUntil map[string]time.Time
+	watchStartMu     sync.Mutex
+	watchInFlight    map[string]*watchStartInFlight
 
 	shards [cacheShardCount]*contentShard
 
@@ -291,8 +304,10 @@ func NewWorkspaceCacheWithCapacity(enabled bool, maxContentBytes int) *Workspace
 		perShard = max(1, maxContentBytes/cacheShardCount)
 	}
 	c := &WorkspaceCache{
-		trees:        make(map[treeKey]*treeRecord, 8),
-		inFlightTree: make(map[treeKey]*treeInFlight, 4),
+		trees:            make(map[treeKey]*treeRecord, 8),
+		inFlightTree:     make(map[treeKey]*treeInFlight, 4),
+		failedWatchUntil: make(map[string]time.Time, 4),
+		watchInFlight:    make(map[string]*watchStartInFlight, 4),
 	}
 	c.enabled.Store(enabled)
 	for i := range c.shards {
@@ -421,21 +436,78 @@ func (c *WorkspaceCache) ensureWatcher(canonRoot string) dirWatcher {
 			return w
 		}
 	}
+	if until, failed := c.failedWatchUntil[keyClean]; failed && time.Now().Before(until) {
+		c.watchMu.RUnlock()
+		return nil
+	}
 	c.watchMu.RUnlock()
 
-	c.watchMu.Lock()
+	// Deduplicate concurrent watcher startups per root WITHOUT holding c.watchMu
+	// across recursive filesystem scans so other workspaces stay completely unblocked.
+	c.watchStartMu.Lock()
+	if inflight, ok := c.watchInFlight[keyClean]; ok {
+		c.watchStartMu.Unlock()
+		<-inflight.done
+		if inflight.w != nil && inflight.w.Active() {
+			return inflight.w
+		}
+		return nil
+	}
+	inflight := &watchStartInFlight{done: make(chan struct{})}
+	if c.watchInFlight == nil {
+		c.watchInFlight = make(map[string]*watchStartInFlight, 4)
+	}
+	c.watchInFlight[keyClean] = inflight
+	c.watchStartMu.Unlock()
+
+	defer func() {
+		close(inflight.done)
+		c.watchStartMu.Lock()
+		delete(c.watchInFlight, keyClean)
+		c.watchStartMu.Unlock()
+	}()
+
+	// Re-check after winning the per-root slot.
+	c.watchMu.RLock()
+	if !c.Enabled() {
+		c.watchMu.RUnlock()
+		return nil
+	}
 	for _, wr := range c.watchers {
 		if wr.keyClean == keyClean && wr.watcher != nil && wr.watcher.Active() {
-			w := wr.watcher
-			c.watchMu.Unlock()
-			return w
+			inflight.w = wr.watcher
+			c.watchMu.RUnlock()
+			return wr.watcher
 		}
 	}
+	if until, failed := c.failedWatchUntil[keyClean]; failed && time.Now().Before(until) {
+		c.watchMu.RUnlock()
+		return nil
+	}
+	c.watchMu.RUnlock()
+
 	w := startPlatformDirWatcher(canonRoot, c)
 	if w == nil {
+		c.watchMu.Lock()
+		if c.failedWatchUntil == nil {
+			c.failedWatchUntil = make(map[string]time.Time, 4)
+		}
+		c.failedWatchUntil[keyClean] = time.Now().Add(watchFailBackoff)
 		c.watchMu.Unlock()
 		return nil
 	}
+	if c.closed.Load() {
+		w.Stop()
+		return nil
+	}
+
+	c.watchMu.Lock()
+	if c.closed.Load() {
+		c.watchMu.Unlock()
+		w.Stop()
+		return nil
+	}
+	delete(c.failedWatchUntil, keyClean)
 	var evicted []dirWatcher
 	// Replace inactive entry for same key or evict oldest when full.
 	kept := c.watchers[:0]
@@ -461,6 +533,7 @@ func (c *WorkspaceCache) ensureWatcher(canonRoot string) dirWatcher {
 		keySlash: cacheKeyWithSep(keyClean),
 		watcher:  w,
 	})
+	inflight.w = w
 	c.watchMu.Unlock()
 
 	for _, old := range evicted {
@@ -517,24 +590,24 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 		return build(ctx, root)
 	}
 	canon := canonicalCacheRoot(root)
-	w := c.ensureWatcher(canon)
-	if w == nil || !w.Active() {
-		return build(ctx, root)
-	}
-
 	tk := treeKey{rootKey: normalizeCacheKey(canon), includeHidden: includeHidden}
-	wID := w.ID()
-	wEpoch := w.TreeEpoch()
-
-	c.treeMu.RLock()
-	rec := c.trees[tk]
-	c.treeMu.RUnlock()
-	if rec != nil && rec.watcherID == wID && rec.watcherEpoch == wEpoch && w.Active() {
-		c.treeHits.Add(1)
-		return append([]string(nil), rec.files...), nil
+	w := c.ensureWatcher(canon)
+	watched := w != nil && w.Active()
+	var wID, wEpoch uint64
+	if watched {
+		wID = w.ID()
+		wEpoch = w.TreeEpoch()
+		c.treeMu.RLock()
+		rec := c.trees[tk]
+		c.treeMu.RUnlock()
+		if rec != nil && rec.watcherID == wID && rec.watcherEpoch == wEpoch && w.Active() {
+			c.treeHits.Add(1)
+			return append([]string(nil), rec.files...), nil
+		}
 	}
 
-	// Singleflight deduplication across concurrent list_files / search_files / repo_map calls.
+	// Singleflight deduplication across concurrent list_files / search_files / repo_map calls,
+	// even when a huge repository exceeds watch limits and skips persistent tree caching.
 	c.inFlightMu.Lock()
 	if inflight, ok := c.inFlightTree[tk]; ok {
 		c.inFlightMu.Unlock()
@@ -556,9 +629,12 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 	c.inFlightMu.Unlock()
 
 	c.treeMisses.Add(1)
-	startEpoch := w.TreeEpoch()
+	var startEpoch uint64
+	if watched {
+		startEpoch = w.TreeEpoch()
+	}
 	files, err := build(ctx, root)
-	if err == nil && len(files) <= maxCachedTreeEntries && w.Active() && w.TreeEpoch() == startEpoch {
+	if err == nil {
 		stored := &treeRecord{
 			root:         canon,
 			files:        append([]string(nil), files...),
@@ -566,10 +642,12 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 			watcherEpoch: startEpoch,
 			builtAt:      time.Now(),
 		}
-		c.treeMu.Lock()
-		c.trees[tk] = stored
-		c.treeMu.Unlock()
 		inflight.rec = stored
+		if watched && len(files) <= maxCachedTreeEntries && w.Active() && w.TreeEpoch() == startEpoch {
+			c.treeMu.Lock()
+			c.trees[tk] = stored
+			c.treeMu.Unlock()
+		}
 	}
 	inflight.err = err
 	close(inflight.done)
@@ -636,8 +714,10 @@ func (c *WorkspaceCache) ReadForSearch(absPath string) (SearchReadResult, error)
 		return SearchReadResult{Kind: SearchReadStreamFromDisk}, nil
 	}
 
-	// Non-watched stat-verified cache hit check.
+	// Snapshot shard invalidation generation BEFORE reading from disk so a
+	// concurrent InvalidatePath/InvalidatePrefix cannot be overwritten by stale bytes.
 	sh.mu.RLock()
+	startInvalGen := sh.invalGen
 	if e, ok := sh.entries[key]; ok && e.size == size && e.mtimeNs == mtimeNs {
 		touchContentEntry(e)
 		isBin := e.isBinary
@@ -679,7 +759,9 @@ func (c *WorkspaceCache) ReadForSearch(absPath string) (SearchReadResult, error)
 	}
 
 	sh.mu.Lock()
-	sh.insertLocked(key, size, mtimeNs, wID, cEpoch, isBin, data)
+	if sh.invalGen == startInvalGen {
+		sh.insertLocked(key, size, mtimeNs, wID, cEpoch, isBin, data)
+	}
 	sh.mu.Unlock()
 
 	if isBin {

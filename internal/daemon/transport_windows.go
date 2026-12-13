@@ -32,9 +32,9 @@ var (
 )
 
 func winOverlappedFileIO(proc *windows.LazyProc, h windows.Handle, buf []byte, ov *windows.Overlapped) error {
-	var ptr uintptr
+	var p *byte
 	if len(buf) > 0 {
-		ptr = uintptr(unsafe.Pointer(&buf[0]))
+		p = &buf[0]
 	}
 	// Per MSDN, pass NULL (0) for lpNumberOfBytes* when using an OVERLAPPED
 	// struct and read the transferred count via GetOverlappedResult. Calling
@@ -42,7 +42,7 @@ func winOverlappedFileIO(proc *windows.LazyProc, h windows.Handle, buf []byte, o
 	// unconditionally dereferencing *done when built with -race.
 	r1, _, err := proc.Call(
 		uintptr(h),
-		ptr,
+		uintptr(unsafe.Pointer(p)),
 		uintptr(uint32(len(buf))),
 		0,
 		uintptr(unsafe.Pointer(ov)),
@@ -480,6 +480,9 @@ func (c *winPipeConn) overlappedIO(buf []byte, isRead bool) (int, error) {
 		return 0, net.ErrClosed
 	}
 	defer c.releaseIO()
+	// Keep caller's buffer alive across the entire asynchronous overlapped I/O
+	// lifetime until GetOverlappedResult / CancelIoEx finishes.
+	defer runtime.KeepAlive(buf)
 
 	if !dl.IsZero() && !time.Now().Before(dl) {
 		return 0, winTimeoutError{}

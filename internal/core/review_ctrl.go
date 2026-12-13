@@ -39,6 +39,8 @@ type ReviewController struct {
 	// releases exactly once through EndRebase, so one switch finishing can
 	// never unfreeze the review for another that is still running.
 	rebaseHolds int
+	rebaseGen   uint64
+	stateGen    uint64 // monotonic counter bumped on every session mutation
 	// issues lists changed files that are not offered for review because
 	// their baseline or working copy could not be read safely.
 	issues []ReviewIssue
@@ -98,6 +100,7 @@ func (r *ReviewController) RecordAgentWrite(absPath, oldText string, oldExists b
 	rel := r.relPath(absPath)
 	r.mu.Lock()
 	r.session.UpsertFile(absPath, rel, oldText, oldExists, newText, true, review.SourceNativeAgent, agentName)
+	r.stateGen++
 	r.mu.Unlock()
 	if r.onChange != nil {
 		r.onChange()
@@ -130,110 +133,229 @@ func (r *ReviewController) bindCheckout(ctx context.Context) {
 // RefreshFromGit reconciles the review session with git working-tree modifications
 // so edits made by external CLI agents or shell commands are also reviewable.
 // If the checkout moved since the baselines were taken, the session is rebuilt.
+//
+// All disk reads, git subprocesses, and Myers/word-diff computations execute
+// outside r.mu so UI Draw() and branch switches never stall behind git I/O.
 func (r *ReviewController) RefreshFromGit(ctx context.Context) error {
 	if r == nil || r.backend == nil {
 		return nil
 	}
-	if r.Reloading() {
-		return ErrReviewReloading
-	}
-	status, err := r.backend.GitReadStatus(ctx, r.root)
-	if err != nil {
-		r.mu.Lock()
-		if r.rebaseHolds == 0 {
-			r.issues = []ReviewIssue{{Reason: "git status: " + err.Error()}}
+	for attempt := 0; attempt < 2; attempt++ {
+		r.mu.RLock()
+		if r.rebaseHolds > 0 {
+			r.mu.RUnlock()
+			return ErrReviewReloading
 		}
+		rebGen := r.rebaseGen
+		r.mu.RUnlock()
+
+		status, err := r.backend.GitReadStatus(ctx, r.root)
+		if err != nil {
+			r.mu.Lock()
+			if r.rebaseHolds == 0 && r.rebaseGen == rebGen {
+				r.issues = []ReviewIssue{{Reason: "git status: " + err.Error()}}
+			}
+			r.mu.Unlock()
+			return err
+		}
+
+		r.mu.RLock()
+		if r.rebaseHolds > 0 || r.rebaseGen != rebGen {
+			r.mu.RUnlock()
+			return ErrReviewReloading
+		}
+		stGen := r.stateGen
+		cur := checkoutOf(status)
+		rebuild := r.mustConfirm || (r.snap.known && r.snap != cur)
+		var tracked map[string]trackedFileSnap
+		if !rebuild && r.session != nil {
+			tracked = make(map[string]trackedFileSnap, len(r.session.Files))
+			for _, f := range r.session.Files {
+				if f == nil {
+					continue
+				}
+				tracked[f.AbsPath] = trackedFileSnap{
+					rel:             f.RelPath,
+					baseText:        f.BaseText,
+					baseExists:      f.BaseExists,
+					binary:          f.Binary,
+					baseUnavailable: f.BaseUnavailable,
+					ctxLines:        f.ContextLines,
+				}
+			}
+		}
+		r.mu.RUnlock()
+
+		plan := r.prepareGitRefresh(ctx, status, rebuild, tracked)
+
+		r.mu.Lock()
+		if r.rebaseHolds > 0 || r.rebaseGen != rebGen {
+			r.mu.Unlock()
+			return ErrReviewReloading
+		}
+		if r.stateGen != stGen {
+			// A concurrent RecordAgentWrite / Accept / Reject mutated the session
+			// while we ran git I/O outside r.mu. Never overwrite it with stale
+			// working-copy snapshots; retry once against the newer state.
+			r.mu.Unlock()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		r.commitGitRefreshLocked(plan, rebuild, cur)
+		r.stateGen++
 		r.mu.Unlock()
-		return err
-	}
-	r.mu.Lock()
-	if r.rebaseHolds > 0 {
-		r.mu.Unlock()
-		return ErrReviewReloading
-	}
-	cur := checkoutOf(status)
-	if r.mustConfirm || (r.snap.known && r.snap != cur) {
-		r.rebuildLocked(ctx, status)
-	} else {
-		r.refreshLocked(ctx, status)
-	}
-	r.snap, r.mustConfirm = cur, false
-	r.mu.Unlock()
-	r.reportCheckout(status)
-	if r.onChange != nil {
-		r.onChange()
+		r.reportCheckout(status)
+		if r.onChange != nil {
+			r.onChange()
+		}
+		return nil
 	}
 	return nil
+}
+
+type trackedFileSnap struct {
+	rel             string
+	baseText        string
+	baseExists      bool
+	binary          bool
+	baseUnavailable bool
+	ctxLines        int
+}
+
+type preparedFileUpdate struct {
+	absPath      string
+	relPath      string
+	snapBaseText string
+	working      workingCopy
+	diffRes      review.DiffResult
+	hasDiff      bool
+	prebuilt     *review.File
+}
+
+type gitRefreshPlan struct {
+	updates []preparedFileUpdate
+	issues  []ReviewIssue
+}
+
+func (r *ReviewController) prepareGitRefresh(ctx context.Context, status gitservice.Status, rebuild bool, tracked map[string]trackedFileSnap) gitRefreshPlan {
+	var plan gitRefreshPlan
+	seen := make(map[string]bool, len(status.Files))
+	for _, gf := range status.Files {
+		absPath := filepath.Join(r.root, filepath.FromSlash(gf.Path))
+		seen[absPath] = true
+		if !rebuild {
+			if tf, ok := tracked[absPath]; ok {
+				w := r.readWorking(absPath)
+				if w.err != nil {
+					plan.issues = append(plan.issues, ReviewIssue{Path: tf.rel, Reason: w.err.Error()})
+					plan.updates = append(plan.updates, preparedFileUpdate{absPath: absPath, relPath: tf.rel, working: w})
+					continue
+				}
+				upd := preparedFileUpdate{
+					absPath:      absPath,
+					relPath:      tf.rel,
+					snapBaseText: tf.baseText,
+					working:      w,
+				}
+				if !tf.binary && !tf.baseUnavailable {
+					ctxLines := tf.ctxLines
+					if ctxLines <= 0 {
+						ctxLines = review.DefaultContextLines
+					}
+					upd.diffRes = review.ComputeDiff(tf.baseText, w.text, ctxLines)
+					upd.hasDiff = true
+				}
+				plan.updates = append(plan.updates, upd)
+				continue
+			}
+		}
+		w := r.readWorking(absPath)
+		if w.err != nil {
+			plan.issues = append(plan.issues, ReviewIssue{Path: gf.Path, Reason: w.err.Error()})
+			continue
+		}
+		baseText, baseExists, err := r.backend.GitReadReviewBase(ctx, r.root, gf.Path, status.HasCommits)
+		if err != nil {
+			plan.issues = append(plan.issues, ReviewIssue{Path: gf.Path, Reason: err.Error()})
+			continue
+		}
+		f := review.NewFile(absPath, gf.Path, baseText, baseExists, w.text, w.exists, review.SourceWorkspaceGit, "git")
+		plan.updates = append(plan.updates, preparedFileUpdate{
+			absPath:  absPath,
+			relPath:  gf.Path,
+			working:  w,
+			prebuilt: f,
+		})
+	}
+	if !rebuild {
+		for absPath, tf := range tracked {
+			if seen[absPath] {
+				continue
+			}
+			w := r.readWorking(absPath)
+			if w.err != nil {
+				plan.issues = append(plan.issues, ReviewIssue{Path: tf.rel, Reason: w.err.Error()})
+				plan.updates = append(plan.updates, preparedFileUpdate{absPath: absPath, relPath: tf.rel, working: w})
+				continue
+			}
+			upd := preparedFileUpdate{
+				absPath:      absPath,
+				relPath:      tf.rel,
+				snapBaseText: tf.baseText,
+				working:      w,
+			}
+			if !tf.binary && !tf.baseUnavailable {
+				ctxLines := tf.ctxLines
+				if ctxLines <= 0 {
+					ctxLines = review.DefaultContextLines
+				}
+				upd.diffRes = review.ComputeDiff(tf.baseText, w.text, ctxLines)
+				upd.hasDiff = true
+			}
+			plan.updates = append(plan.updates, upd)
+		}
+	}
+	return plan
+}
+
+func (r *ReviewController) commitGitRefreshLocked(plan gitRefreshPlan, rebuild bool, cur checkout) {
+	if rebuild {
+		r.session = review.NewSession("ws", review.SourceNativeAgent, "dodo")
+	}
+	r.issues = append([]ReviewIssue(nil), plan.issues...)
+	for _, upd := range plan.updates {
+		if upd.prebuilt != nil {
+			if !rebuild {
+				if existing := r.session.FileByPath(upd.absPath); existing != nil {
+					existing.Recompute(upd.working.text, upd.working.exists)
+					continue
+				}
+			}
+			r.session.AddPrebuiltFile(upd.prebuilt)
+			continue
+		}
+		if upd.working.err != nil {
+			r.session.RemoveFile(upd.absPath)
+			continue
+		}
+		if f := r.session.FileByPath(upd.absPath); f != nil {
+			if upd.hasDiff && f.BaseText == upd.snapBaseText && !f.Binary && !f.BaseUnavailable {
+				f.ApplyDiff(upd.working.text, upd.working.exists, upd.diffRes)
+			} else {
+				f.Recompute(upd.working.text, upd.working.exists)
+			}
+		}
+	}
+	r.session.PruneClean()
+	r.snap, r.mustConfirm = cur, false
 }
 
 func (r *ReviewController) reportCheckout(status gitservice.Status) {
 	if r.onCheckout != nil && status.Branch != "" {
 		r.onCheckout(status.Branch)
 	}
-}
-
-// refreshLocked recomputes tracked files and adds new changes for an unchanged checkout.
-func (r *ReviewController) refreshLocked(ctx context.Context, status gitservice.Status) {
-	r.issues = nil
-	seen := make(map[string]bool, len(status.Files))
-	for _, gf := range status.Files {
-		absPath := filepath.Join(r.root, filepath.FromSlash(gf.Path))
-		seen[absPath] = true
-		r.applyGitFileLocked(ctx, status.HasCommits, gf.Path, absPath)
-	}
-	// Recompute other tracked files in case they were reverted externally.
-	for _, f := range append([]*review.File(nil), r.session.Files...) {
-		if f == nil || seen[f.AbsPath] {
-			continue
-		}
-		r.recomputeLocked(f)
-	}
-	r.session.PruneClean()
-}
-
-// rebuildLocked discards every baseline and loads the changes against status's HEAD.
-func (r *ReviewController) rebuildLocked(ctx context.Context, status gitservice.Status) {
-	r.session = review.NewSession("ws", review.SourceNativeAgent, "dodo")
-	r.issues = nil
-	for _, gf := range status.Files {
-		absPath := filepath.Join(r.root, filepath.FromSlash(gf.Path))
-		r.applyGitFileLocked(ctx, status.HasCommits, gf.Path, absPath)
-	}
-	r.session.PruneClean()
-}
-
-// applyGitFileLocked adds or recomputes one changed file. A file whose working
-// copy or baseline cannot be read as text is left out and recorded as an
-// issue: an item with a guessed side could make Reject delete or overwrite
-// real content.
-func (r *ReviewController) applyGitFileLocked(ctx context.Context, fromHEAD bool, rel, absPath string) {
-	if f := r.session.FileByPath(absPath); f != nil {
-		r.recomputeLocked(f)
-		return
-	}
-	w := r.readWorking(absPath)
-	if w.err != nil {
-		r.issues = append(r.issues, ReviewIssue{Path: rel, Reason: w.err.Error()})
-		return
-	}
-	baseText, baseExists, err := r.backend.GitReadReviewBase(ctx, r.root, rel, fromHEAD)
-	if err != nil {
-		r.issues = append(r.issues, ReviewIssue{Path: rel, Reason: err.Error()})
-		return
-	}
-	r.session.UpsertFile(absPath, rel, baseText, baseExists, w.text, w.exists, review.SourceWorkspaceGit, "git")
-}
-
-// recomputeLocked re-reads a tracked file. It drops the item, with an issue,
-// when the working copy is no longer reviewable text.
-func (r *ReviewController) recomputeLocked(f *review.File) {
-	w := r.readWorking(f.AbsPath)
-	if w.err != nil {
-		r.session.RemoveFile(f.AbsPath)
-		r.issues = append(r.issues, ReviewIssue{Path: f.RelPath, Reason: w.err.Error()})
-		return
-	}
-	f.Recompute(w.text, w.exists)
 }
 
 // workingCopy is one read of a working-tree file. err is set when the file
@@ -281,6 +403,8 @@ func (r *ReviewController) BeginRebase() {
 	}
 	r.mu.Lock()
 	r.rebaseHolds++
+	r.rebaseGen++
+	r.stateGen++
 	r.mu.Unlock()
 	if r.onChange != nil {
 		r.onChange()
@@ -315,19 +439,33 @@ func (r *ReviewController) rebuildFromGit(ctx context.Context) error {
 	if r.backend == nil {
 		return nil
 	}
+	r.mu.RLock()
+	gen := r.rebaseGen
+	r.mu.RUnlock()
 	status, err := r.backend.GitReadStatus(ctx, r.root)
-	r.mu.Lock()
 	if err != nil {
+		r.mu.Lock()
+		if r.rebaseGen != gen {
+			r.mu.Unlock()
+			return ErrReviewReloading
+		}
 		// The old baselines are wrong for the new HEAD whatever happens next:
 		// clear them, and rebuild on the next successful status read.
 		r.session = review.NewSession("ws", review.SourceNativeAgent, "dodo")
 		r.issues = []ReviewIssue{{Reason: "git status: " + err.Error()}}
 		r.snap, r.mustConfirm = checkout{}, true
+		r.stateGen++
 		r.mu.Unlock()
 		return err
 	}
-	r.rebuildLocked(ctx, status)
-	r.snap, r.mustConfirm = checkoutOf(status), false
+	plan := r.prepareGitRefresh(ctx, status, true, nil)
+	r.mu.Lock()
+	if r.rebaseGen != gen {
+		r.mu.Unlock()
+		return ErrReviewReloading
+	}
+	r.commitGitRefreshLocked(plan, true, checkoutOf(status))
+	r.stateGen++
 	r.mu.Unlock()
 	r.reportCheckout(status)
 	return nil
@@ -413,15 +551,27 @@ func (r *ReviewController) Files() []*review.File {
 // AcceptHunk accepts one hunk in fileIdx, moving the baseline forward.
 // It reports false with an error when the checkout moved or cannot be confirmed.
 func (r *ReviewController) AcceptHunk(fileIdx, hunkIdx int) (bool, error) {
-	return r.accept(fileIdx, func(f *review.File) bool { return f.AcceptHunk(hunkIdx) })
+	return r.acceptByIdx(fileIdx, func(f *review.File) bool { return f.AcceptHunk(hunkIdx) })
 }
 
 // AcceptFile accepts all pending hunks in fileIdx.
 func (r *ReviewController) AcceptFile(fileIdx int) (bool, error) {
-	return r.accept(fileIdx, func(f *review.File) bool { return f.AcceptAll() })
+	return r.acceptByIdx(fileIdx, func(f *review.File) bool { return f.AcceptAll() })
 }
 
-func (r *ReviewController) accept(fileIdx int, apply func(*review.File) bool) (bool, error) {
+// AcceptHunkByPath accepts one hunk in the file identified by absPath and
+// expectedRev (if non-zero), eliminating index-shift TOCTOU races on async UI actions.
+func (r *ReviewController) AcceptHunkByPath(absPath string, expectedRev uint64, hunkIdx int) (bool, error) {
+	return r.acceptByPath(absPath, expectedRev, func(f *review.File) bool { return f.AcceptHunk(hunkIdx) })
+}
+
+// AcceptFileByPath accepts all pending hunks in the file identified by absPath
+// and expectedRev (if non-zero).
+func (r *ReviewController) AcceptFileByPath(absPath string, expectedRev uint64) (bool, error) {
+	return r.acceptByPath(absPath, expectedRev, func(f *review.File) bool { return f.AcceptAll() })
+}
+
+func (r *ReviewController) acceptByIdx(fileIdx int, apply func(*review.File) bool) (bool, error) {
 	if r == nil {
 		return false, nil
 	}
@@ -440,6 +590,36 @@ func (r *ReviewController) accept(fileIdx int, apply func(*review.File) bool) (b
 	ok := apply(r.session.Files[fileIdx])
 	if ok {
 		r.session.PruneClean()
+		r.stateGen++
+	}
+	r.mu.Unlock()
+	if ok && r.onChange != nil {
+		r.onChange()
+	}
+	return ok, nil
+}
+
+func (r *ReviewController) acceptByPath(absPath string, expectedRev uint64, apply func(*review.File) bool) (bool, error) {
+	if r == nil || absPath == "" {
+		return false, nil
+	}
+	if err := r.verifyCheckout(context.Background()); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	if r.rebaseHolds > 0 {
+		r.mu.Unlock()
+		return false, ErrReviewReloading
+	}
+	f := r.session.FileByPath(absPath)
+	if f == nil || (expectedRev != 0 && f.Rev != expectedRev) {
+		r.mu.Unlock()
+		return false, ErrFileChanged
+	}
+	ok := apply(f)
+	if ok {
+		r.session.PruneClean()
+		r.stateGen++
 	}
 	r.mu.Unlock()
 	if ok && r.onChange != nil {
@@ -450,7 +630,7 @@ func (r *ReviewController) accept(fileIdx int, apply func(*review.File) bool) (b
 
 // RejectHunk reverts a single hunk back to its baseline on disk.
 func (r *ReviewController) RejectHunk(fileIdx, hunkIdx int) error {
-	return r.reject(fileIdx, func(f *review.File) (string, bool, bool) {
+	return r.reject(fileIdx, "", 0, func(f *review.File) (string, bool, bool) {
 		edit, ok := f.RejectHunkEdit(hunkIdx)
 		if !ok {
 			return "", false, false
@@ -461,14 +641,33 @@ func (r *ReviewController) RejectHunk(fileIdx, hunkIdx int) error {
 
 // RejectFile reverts the entire file back to its baseline (or deletes it if newly created).
 func (r *ReviewController) RejectFile(fileIdx int) error {
-	return r.reject(fileIdx, func(f *review.File) (string, bool, bool) {
+	return r.reject(fileIdx, "", 0, func(f *review.File) (string, bool, bool) {
+		return f.BaseText, f.BaseExists, true
+	})
+}
+
+// RejectHunkByPath reverts a single hunk in the file identified by absPath and
+// expectedRev (if non-zero) so shifted indices can never overwrite the wrong file.
+func (r *ReviewController) RejectHunkByPath(absPath string, expectedRev uint64, hunkIdx int) error {
+	return r.reject(-1, absPath, expectedRev, func(f *review.File) (string, bool, bool) {
+		edit, ok := f.RejectHunkEdit(hunkIdx)
+		if !ok {
+			return "", false, false
+		}
+		return review.ApplyByteEdit(f.CurrText, edit), true, true
+	})
+}
+
+// RejectFileByPath reverts the entire file identified by absPath and expectedRev.
+func (r *ReviewController) RejectFileByPath(absPath string, expectedRev uint64) error {
+	return r.reject(-1, absPath, expectedRev, func(f *review.File) (string, bool, bool) {
 		return f.BaseText, f.BaseExists, true
 	})
 }
 
 // reject writes the text chosen by plan back to disk after verifying that the
 // checkout and the file on disk still match what was reviewed.
-func (r *ReviewController) reject(fileIdx int, plan func(*review.File) (text string, exists, ok bool)) error {
+func (r *ReviewController) reject(fileIdx int, targetPath string, expectedRev uint64, plan func(*review.File) (text string, exists, ok bool)) error {
 	if r == nil {
 		return nil
 	}
@@ -480,13 +679,26 @@ func (r *ReviewController) reject(fileIdx int, plan func(*review.File) (text str
 		r.mu.Unlock()
 		return ErrReviewReloading
 	}
-	if fileIdx < 0 || fileIdx >= len(r.session.Files) {
-		r.mu.Unlock()
-		return nil
+	var f *review.File
+	if targetPath != "" {
+		f = r.session.FileByPath(targetPath)
+		if f == nil || (expectedRev != 0 && f.Rev != expectedRev) {
+			r.mu.Unlock()
+			return ErrFileChanged
+		}
+	} else {
+		if fileIdx < 0 || fileIdx >= len(r.session.Files) {
+			r.mu.Unlock()
+			return nil
+		}
+		f = r.session.Files[fileIdx]
 	}
-	f := r.session.Files[fileIdx]
 	absPath, snapText, snapExists := f.AbsPath, f.CurrText, f.CurrExists
 	newText, newExists, ok := plan(f)
+	if ok {
+		// Invalidate any in-flight RefreshFromGit snapshot started before this Reject.
+		r.stateGen++
+	}
 	r.mu.Unlock()
 	if !ok {
 		return nil
@@ -506,6 +718,7 @@ func (r *ReviewController) reject(fileIdx int, plan func(*review.File) (text str
 		tf.Recompute(newText, newExists)
 		r.session.PruneClean()
 	}
+	r.stateGen++
 	r.mu.Unlock()
 	if r.onChange != nil {
 		r.onChange()

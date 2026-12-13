@@ -90,6 +90,17 @@ func (InboxTool) Execute(ctx context.Context, ec *ExecContext, rawInput json.Raw
 	if req.Action == "" {
 		req.Action = "list"
 	}
+	if req.Action != "list" && ec != nil {
+		mode := strings.ToLower(strings.TrimSpace(ec.Mode))
+		if mode == "plan" || mode == "ask" || mode == "review" || (ec.Host != nil && ec.Host.ReadOnly()) {
+			return ToolOutput{
+				Metadata: map[string]any{"permissionDenied": true},
+				IsError:  true,
+				Title:    "Inbox " + req.Action,
+				Text:     fmt.Sprintf("Inbox action %q is disabled in %s mode (read-only). Only action \"list\" is permitted.", req.Action, mode),
+			}
+		}
+	}
 	if ec != nil && ec.InboxHandler != nil {
 		out, err := ec.InboxHandler(ctx, req)
 		if err != nil {

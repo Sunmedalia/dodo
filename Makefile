@@ -23,7 +23,7 @@ check:
 	go vet ./...
 
 bench:
-	go test ./internal/text ./internal/agent/tools -run '^$$' -bench . -benchmem -count=3
+	go test ./internal/agent/harness ./internal/agent/tools ./internal/review ./internal/search -run '^$$' -bench . -benchmem -count=3
 
 clean:
 	rm -f dodo dodo.exe cmd/dodo/rsrc_windows_*.syso coverage.out

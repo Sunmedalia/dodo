@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	defaultAnthropicBaseURL = "https://api.anthropic.com"
-	anthropicAPIVersion     = "2023-06-01"
+	defaultAnthropicBaseURL    = "https://api.anthropic.com"
+	anthropicAPIVersion        = "2023-06-01"
+	anthropicExtendedCacheBeta = "extended-cache-ttl-2025-04-11"
 )
 
 type AnthropicProvider struct {
@@ -42,11 +43,12 @@ func (p *AnthropicProvider) Capabilities() ProviderCapabilities {
 }
 
 func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
-	if p.apiKey == "" {
+	if p.apiKey == "" && !p.hasCustomHeader("x-api-key", "authorization") {
 		return Usage{}, "", &APIError{Provider: p.id, StatusCode: 401, Message: "missing Anthropic API key", Kind: ErrAuth}
 	}
+	cfg := p.cfgSnapshot()
 	req = ApplyCachePolicy("anthropic", req)
-	modelInfo := ResolveModelInfo(req.Model, p.cfg)
+	modelInfo := ResolveModelInfo(req.Model, cfg)
 
 	maxOut := req.MaxOutputTokens
 	if maxOut <= 0 {
@@ -62,12 +64,13 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		"stream":     true,
 	}
 
-	if sys := encodeAnthropicSystem(req.SystemSections); len(sys) > 0 {
+	cacheTTL := resolveAnthropicCacheTTL(req.CacheTTL, cfg.PromptCacheTTL)
+	if sys := encodeAnthropicSystemWithTTL(req.SystemSections, cacheTTL); len(sys) > 0 {
 		payload["system"] = sys
 	}
-	payload["messages"] = encodeAnthropicMessages(req.Messages)
+	payload["messages"] = encodeAnthropicMessagesWithTTL(req.Messages, cacheTTL)
 	if len(req.Tools) > 0 {
-		payload["tools"] = encodeAnthropicTools(req.Tools)
+		payload["tools"] = encodeAnthropicToolsWithTTL(req.Tools, cacheTTL)
 	}
 	effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
 	if effort != "" && effort != "off" && modelInfo.SupportsThinking {
@@ -103,6 +106,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		httpReq.Header.Set("Accept", "text/event-stream")
 		httpReq.Header.Set("x-api-key", p.apiKey)
 		httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
+		if cacheTTL == "1h" {
+			mergeHeaderCSV(httpReq.Header, "anthropic-beta", anthropicExtendedCacheBeta)
+		}
 		return httpReq, nil
 	}, func(status int, raw []byte, hdr http.Header) *APIError {
 		var env struct {
@@ -185,14 +191,31 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 						OutputTokens             int `json:"output_tokens"`
 						CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 						CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+						CacheCreation            *struct {
+							Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
+							Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
+						} `json:"cache_creation,omitempty"`
 					} `json:"usage"`
 				} `json:"message"`
 			}
 			if json.Unmarshal([]byte(ev.Data), &ms) == nil {
-				usage.InputTokens += ms.Message.Usage.InputTokens
-				usage.OutputTokens += ms.Message.Usage.OutputTokens
-				usage.CacheWriteTokens += ms.Message.Usage.CacheCreationInputTokens
-				usage.CacheReadTokens += ms.Message.Usage.CacheReadInputTokens
+				u := ms.Message.Usage
+				usage.InputTokens += u.InputTokens
+				usage.OutputTokens += u.OutputTokens
+				usage.CacheReadTokens += u.CacheReadInputTokens
+				cw := u.CacheCreationInputTokens
+				if u.CacheCreation != nil && (u.CacheCreation.Ephemeral5mInputTokens > 0 || u.CacheCreation.Ephemeral1hInputTokens > 0) {
+					usage.CacheWrite5mTokens += u.CacheCreation.Ephemeral5mInputTokens
+					usage.CacheWrite1hTokens += u.CacheCreation.Ephemeral1hInputTokens
+					if cw <= 0 {
+						cw = u.CacheCreation.Ephemeral5mInputTokens + u.CacheCreation.Ephemeral1hInputTokens
+					}
+				} else if cw > 0 && cacheTTL == "1h" {
+					usage.CacheWrite1hTokens += cw
+				} else if cw > 0 {
+					usage.CacheWrite5mTokens += cw
+				}
+				usage.CacheWriteTokens += cw
 			}
 		case "content_block_start":
 			var cbs struct {
@@ -336,7 +359,43 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 	return usage, stopReason, nil
 }
 
+func resolveAnthropicCacheTTL(reqTTL, cfgTTL string) string {
+	ttl := strings.ToLower(strings.TrimSpace(reqTTL))
+	if ttl == "" {
+		ttl = strings.ToLower(strings.TrimSpace(cfgTTL))
+	}
+	if ttl == "1h" {
+		return "1h"
+	}
+	return "5m"
+}
+
+func anthropicCacheControl(ttl string) map[string]string {
+	if ttl == "1h" {
+		return map[string]string{"type": "ephemeral", "ttl": "1h"}
+	}
+	return map[string]string{"type": "ephemeral"}
+}
+
+func mergeHeaderCSV(h http.Header, key, token string) {
+	cur := strings.TrimSpace(h.Get(key))
+	if cur == "" {
+		h.Set(key, token)
+		return
+	}
+	for _, part := range strings.Split(cur, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), token) {
+			return
+		}
+	}
+	h.Set(key, cur+","+token)
+}
+
 func encodeAnthropicSystem(sections []SystemSection) []map[string]any {
+	return encodeAnthropicSystemWithTTL(sections, "5m")
+}
+
+func encodeAnthropicSystemWithTTL(sections []SystemSection, cacheTTL string) []map[string]any {
 	var out []map[string]any
 	for _, s := range sections {
 		if strings.TrimSpace(s.Text) == "" {
@@ -347,7 +406,7 @@ func encodeAnthropicSystem(sections []SystemSection) []map[string]any {
 			"text": s.Text,
 		}
 		if s.CachePoint {
-			blk["cache_control"] = map[string]string{"type": "ephemeral"}
+			blk["cache_control"] = anthropicCacheControl(cacheTTL)
 		}
 		out = append(out, blk)
 	}
@@ -355,6 +414,10 @@ func encodeAnthropicSystem(sections []SystemSection) []map[string]any {
 }
 
 func encodeAnthropicTools(tools []ToolSpec) []map[string]any {
+	return encodeAnthropicToolsWithTTL(tools, "5m")
+}
+
+func encodeAnthropicToolsWithTTL(tools []ToolSpec, cacheTTL string) []map[string]any {
 	out := make([]map[string]any, 0, len(tools))
 	for i, t := range tools {
 		schema := t.InputSchema
@@ -367,7 +430,7 @@ func encodeAnthropicTools(tools []ToolSpec) []map[string]any {
 			"input_schema": json.RawMessage(schema),
 		}
 		if i == len(tools)-1 {
-			entry["cache_control"] = map[string]string{"type": "ephemeral"}
+			entry["cache_control"] = anthropicCacheControl(cacheTTL)
 		}
 		out = append(out, entry)
 	}
@@ -375,14 +438,31 @@ func encodeAnthropicTools(tools []ToolSpec) []map[string]any {
 }
 
 func encodeAnthropicMessages(msgs []Message) []map[string]any {
+	return encodeAnthropicMessagesWithTTL(msgs, "5m")
+}
+
+func encodeAnthropicMessagesWithTTL(msgs []Message, cacheTTL string) []map[string]any {
 	var out []map[string]any
 	appendRole := func(role string, blocks []map[string]any) {
 		if len(blocks) == 0 {
 			return
 		}
 		// Anthropic requires strictly alternating user/assistant turns; merge adjacent same-role blocks.
+		// Never keep duplicate cache_control markers inside a single merged physical turn.
 		if n := len(out); n > 0 && out[n-1]["role"] == role {
 			prev := out[n-1]["content"].([]map[string]any)
+			incomingHasCache := false
+			for _, b := range blocks {
+				if _, ok := b["cache_control"]; ok {
+					incomingHasCache = true
+					break
+				}
+			}
+			if incomingHasCache {
+				for _, b := range prev {
+					delete(b, "cache_control")
+				}
+			}
 			out[n-1]["content"] = append(prev, blocks...)
 			return
 		}
@@ -410,6 +490,22 @@ func encodeAnthropicMessages(msgs []Message) []map[string]any {
 					continue
 				}
 				blk = map[string]any{"type": "text", "text": p.Text}
+			case "image":
+				if p.Data == "" {
+					continue
+				}
+				mime := p.MimeType
+				if mime == "" {
+					mime = "image/png"
+				}
+				blk = map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": mime,
+						"data":       p.Data,
+					},
+				}
 			case "thinking":
 				if p.Signature == "" {
 					continue
@@ -447,7 +543,7 @@ func encodeAnthropicMessages(msgs []Message) []map[string]any {
 			}
 			if blk != nil {
 				if p.CachePoint && p.Type != "thinking" && p.Type != "redacted_thinking" {
-					blk["cache_control"] = map[string]string{"type": "ephemeral"}
+					blk["cache_control"] = anthropicCacheControl(cacheTTL)
 				}
 				blocks = append(blocks, blk)
 			}

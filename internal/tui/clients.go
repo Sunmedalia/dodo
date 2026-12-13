@@ -13,6 +13,14 @@ import (
 	"github.com/rivo/uniseg"
 )
 
+const maxPasteBytes = 1 << 20 // 1 MiB safety cap for bracketed paste buffering
+
+type pasteState struct {
+	active   bool
+	buf      strings.Builder
+	overflow bool
+}
+
 // renderSurface is the minimal drawing surface needed by App.Draw and pane
 // renderers. Both a single tcell.Screen (standalone mode) and mirrorScreen
 // (multi-terminal daemon mode) implement it.
@@ -21,6 +29,7 @@ type renderSurface interface {
 	Fill(rune, tcell.Style)
 	FillArea(x, y, w, h int, ch rune, style tcell.Style)
 	Put(x, y int, str string, style tcell.Style) (string, int)
+	Get(x, y int) (string, tcell.Style, int)
 	HideCursor()
 	ShowCursor(x, y int)
 	SetCursorStyle(cs tcell.CursorStyle, color ...tcell.Color)
@@ -86,15 +95,23 @@ type attachedClient struct {
 	screen        tcell.Screen
 	remoteTTY     *daemon.RemoteTty
 	colorTTY      *terminal.ColorTty
-	env           map[string]string
+	clientEnv     map[string]string
 	iconCaps      terminal.IconCapabilities
 	multiplexer   clipboard.Multiplexer
+	term          string
+	colorFGBG     string
+	noColor       bool
+	isSSH         bool
+	focused       bool
 	ascii         bool
 	width         int
 	height        int
 	lastMouseBtns tcell.ButtonMask
 	prefix        string
 	view          *clientView
+	termLocked    bool
+	lockedPending []*tcell.EventKey
+	paste         pasteState
 	stopPoll      chan struct{}
 	pollDone      chan struct{}
 
@@ -204,8 +221,8 @@ func (c *attachedClient) applyCtrlOp(op clientCtrlOp) {
 		if c.screen == nil {
 			return
 		}
-		if op.enable && !strings.EqualFold(strings.TrimSpace(c.env["TCELL_MOUSE"]), "disable") {
-			c.screen.EnableMouse()
+		if op.enable && !strings.EqualFold(strings.TrimSpace(c.clientEnv["TCELL_MOUSE"]), "disable") {
+			c.screen.EnableMouse(defaultMouseFlags)
 		} else {
 			c.screen.DisableMouse()
 		}
@@ -462,6 +479,24 @@ func (m *mirrorScreen) activePrefix() string {
 	return ""
 }
 
+func (m *mirrorScreen) activeTermLocked() bool {
+	for _, c := range m.clients {
+		if c.termLocked {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *mirrorScreen) anyFocused() bool {
+	for _, c := range m.clients {
+		if c.focused {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *mirrorScreen) find(id uint64) *attachedClient {
 	for _, c := range m.clients {
 		if c.id == id {
@@ -704,6 +739,13 @@ func (m *mirrorScreen) Put(x, y int, str string, style tcell.Style) (string, int
 	return rem, gw
 }
 
+func (m *mirrorScreen) Get(x, y int) (string, tcell.Style, int) {
+	if len(m.clients) == 0 || x < 0 || y < 0 || x >= m.viewW || y >= m.viewH {
+		return " ", tcell.StyleDefault, 1
+	}
+	return m.clients[0].screen.Get(x, y)
+}
+
 func (m *mirrorScreen) HideCursor() {
 	m.cursorVisible = false
 	for _, c := range m.clients {
@@ -908,6 +950,9 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 	if c.stopPoll != nil {
 		close(c.stopPoll)
 	}
+	if c.colorTTY != nil {
+		c.colorTTY.SetOnChange(nil)
+	}
 	if c.remoteTTY != nil {
 		c.remoteTTY.SetDetachNotice(reason, message, 0)
 		deadline := 300 * time.Millisecond
@@ -918,6 +963,10 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 	}
 	// Stop renderLoop BEFORE calling c.screen.Fini() so c.screen stays single-owned.
 	c.stopRenderLoop()
+	if c.colorTTY != nil {
+		c.colorTTY.SetOnChange(nil)
+		c.colorTTY.DisableColorSchemeNotifications()
+	}
 	if c.screen != nil {
 		c.screen.Fini()
 	}

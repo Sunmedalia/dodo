@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
 
@@ -83,16 +84,90 @@ type managedMCPServer struct {
 // MCPManager manages the lifecycle, dynamic tool registration, resources, and prompts
 // of all configured global and trusted-workspace MCP servers for one session.
 type MCPManager struct {
-	mu             sync.Mutex
-	notifyMu       sync.Mutex // serializes onChange notifications so newer snapshots are never overtaken
-	genSeq         uint64
-	appliedRev     uint64
-	closed         bool
-	registry       *Registry
-	secretEnvNames []string
-	httpTransport  http.RoundTripper
-	onChange       func([]MCPServerStatus)
-	servers        map[string]*managedMCPServer
+	mu              sync.Mutex
+	notifyMu        sync.Mutex // serializes onChange notifications so newer snapshots are never overtaken
+	genSeq          uint64
+	appliedRev      uint64
+	closed          bool
+	deferredLoading bool
+	registry        *Registry
+	secretEnvNames  []string
+	toolResolver    *toolpath.Resolver
+	httpTransport   http.RoundTripper
+	onChange        func([]MCPServerStatus)
+	servers         map[string]*managedMCPServer
+}
+
+// SetDeferredLoading controls whether dynamically discovered MCP tools and
+// mcp_read_resource are registered as deferred (discovered & activated via
+// mcp_tool_search) instead of eagerly injected into StableSpecs.
+// Switching from deferred (true) to eager (false) immediately promotes any
+// already-connected deferred MCP tools into StableSpecs.
+func (m *MCPManager) SetDeferredLoading(enabled bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.deferredLoading = enabled
+	reg := m.registry
+	var candidates []string
+	if !enabled && reg != nil {
+		seen := make(map[string]struct{})
+		addCandidate := func(name string) {
+			if _, dup := seen[name]; dup {
+				return
+			}
+			seen[name] = struct{}{}
+			candidates = append(candidates, name)
+		}
+		for _, srv := range m.servers {
+			if srv.client != nil && srv.status.State == MCPStateConnected {
+				for _, d := range srv.status.Tools {
+					addCandidate(MCPToolName(d.ServerID, d.Name))
+				}
+				if srv.status.Capabilities.Resources || len(srv.status.Resources) > 0 {
+					addCandidate("mcp_read_resource")
+				}
+			}
+		}
+	}
+	m.mu.Unlock()
+	if len(candidates) == 0 {
+		return
+	}
+	var toPromote []string
+	for _, name := range candidates {
+		if reg.IsDeferred(name) {
+			toPromote = append(toPromote, name)
+		}
+	}
+	sort.Strings(toPromote)
+	for _, name := range toPromote {
+		reg.ActivateDeferred(name)
+	}
+}
+
+// SetSecretEnvNames updates the LLM provider secret env var names scrubbed from
+// stdio MCP child processes and blocked from workspace ${env:...} expansion.
+func (m *MCPManager) SetSecretEnvNames(names []string) {
+	if m == nil {
+		return
+	}
+	copied := append([]string(nil), names...)
+	m.mu.Lock()
+	m.secretEnvNames = copied
+	m.mu.Unlock()
+}
+
+// SetToolResolver sets the toolpath.Resolver used to locate stdio MCP binaries
+// and inject ExtraPaths into stdio child PATH.
+func (m *MCPManager) SetToolResolver(r *toolpath.Resolver) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.toolResolver = r
+	m.mu.Unlock()
 }
 
 // SetHTTPTransport overrides the HTTP RoundTripper used for Streamable HTTP MCP servers (primarily for tests).
@@ -175,6 +250,31 @@ func DiscoverWorkspaceMCP(ctx context.Context, backend workspace.Backend, root s
 
 	scope := canonicalWorkspaceMCPScope(backend, root, isRemote)
 	var batches [][]config.DiscoveredMCPServer
+	// 1. Project config (.dodo/config.jsonc preferred over .dodo/config.json)
+	//    nativeAgent.mcpServers stay workspace-scoped (never promoted to global).
+	for _, rel := range []string{".dodo/config.jsonc", ".dodo/config.json"} {
+		data, ok := readRel(rel)
+		if !ok {
+			continue
+		}
+		source := "workspace:" + rel
+		parsed, err := config.ParseProjectConfigMCPServers(data, source)
+		if err != nil {
+			batches = append(batches, []config.DiscoveredMCPServer{{
+				ID:           rel,
+				Source:       source,
+				BindingScope: scope,
+				Error:        err.Error(),
+			}})
+		} else if len(parsed) > 0 {
+			for i := range parsed {
+				parsed[i].BindingScope = scope
+			}
+			batches = append(batches, parsed)
+		}
+		break
+	}
+	// 2. Dedicated workspace MCP manifests (.mcp.json, .dodo/mcp.json).
 	for _, rel := range []string{".mcp.json", ".dodo/mcp.json"} {
 		data, ok := readRel(rel)
 		if !ok {
@@ -400,17 +500,68 @@ func (m *MCPManager) ReconcileWithRevision(ctx context.Context, rev uint64, targ
 	}
 	m.notifyChanged()
 
-	for _, task := range toConnect {
+	if len(toConnect) == 0 {
+		return notes, true
+	}
+	// Connect independent MCP servers concurrently with bounded parallelism so
+	// one slow stdio/HTTP server never blocks others or exhausts a shared budget.
+	const maxParallelMCPConnect = 8
+	results := make([]string, len(toConnect))
+	started := make([]bool, len(toConnect))
+	sem := make(chan struct{}, min(len(toConnect), maxParallelMCPConnect))
+	var wg sync.WaitGroup
+	for i, task := range toConnect {
 		if ctx.Err() != nil {
 			break
 		}
-		if note, err := m.connectServer(ctx, task.id, task.gen); err != nil {
-			notes = append(notes, fmt.Sprintf("MCP %s unavailable: %v", task.id, err))
-		} else if note != "" {
-			notes = append(notes, note)
+		started[i] = true
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, t mcpConnectTask) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				m.markConnectCancelled(t.id, t.gen)
+				return
+			}
+			if note, err := m.connectServer(ctx, t.id, t.gen); err != nil {
+				results[idx] = fmt.Sprintf("MCP %s unavailable: %v", t.id, err)
+			} else if note != "" {
+				results[idx] = note
+			}
+		}(i, task)
+	}
+	wg.Wait()
+	cancelledAny := false
+	for i, task := range toConnect {
+		if !started[i] {
+			if m.markConnectCancelled(task.id, task.gen) {
+				cancelledAny = true
+			}
+		}
+	}
+	if cancelledAny {
+		m.notifyChanged()
+	}
+	for _, r := range results {
+		if r != "" {
+			notes = append(notes, r)
 		}
 	}
 	return notes, true
+}
+
+func (m *MCPManager) markConnectCancelled(id string, expectedGen uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.servers[id]
+	if m.closed || cur == nil || cur.attemptGen != expectedGen || cur.status.State != MCPStateConnecting {
+		return false
+	}
+	cur.cancel = nil
+	cur.status.State = MCPStateDisconnected
+	cur.status.LastError = "connection cancelled"
+	return true
 }
 
 // ReconnectOne disconnects (if connected) and reconnects server id.
@@ -496,7 +647,8 @@ func (m *MCPManager) connectServer(ctx context.Context, id string, expectedGen u
 		m.mu.Unlock()
 		return "", nil
 	}
-	attemptCtx, cancel := context.WithCancel(ctx)
+	perServerTimeout := time.Duration(srv.entry.Config.EffectiveTimeoutSec()) * time.Second
+	attemptCtx, cancel := context.WithTimeout(ctx, perServerTimeout)
 	if srv.cancel != nil {
 		prev := srv.cancel
 		prev()
@@ -507,6 +659,7 @@ func (m *MCPManager) connectServer(ctx context.Context, id string, expectedGen u
 	secrets := cloneStringMap(srv.secrets)
 	rebindRequired := srv.secretRebindRequired
 	secretEnvs := append([]string(nil), m.secretEnvNames...)
+	resolver := m.toolResolver
 	rt := m.httpTransport
 	m.mu.Unlock()
 	defer cancel()
@@ -514,6 +667,8 @@ func (m *MCPManager) connectServer(ctx context.Context, id string, expectedGen u
 	client, err := ConnectMCPWithOptions(attemptCtx, id, entry.Config, ConnectMCPOptions{
 		Secrets:        secrets,
 		SecretEnvNames: secretEnvs,
+		WorkspaceScope: entry.EffectiveSource() != "global",
+		ToolResolver:   resolver,
 		HTTPTransport:  rt,
 	})
 	if err != nil {
@@ -601,7 +756,12 @@ func (m *MCPManager) connectServer(ctx context.Context, id string, expectedGen u
 	m.unregisterServerToolsLocked(id)
 	if m.registry != nil {
 		for _, d := range toolDescs {
-			m.registry.Register(MCPToolAdapter{Client: client, Desc: d})
+			adapter := MCPToolAdapter{Client: client, Desc: d}
+			if m.deferredLoading {
+				m.registry.RegisterDeferred(adapter)
+			} else {
+				m.registry.Register(adapter)
+			}
 		}
 	}
 	m.syncResourceToolLocked()
@@ -643,10 +803,163 @@ func (m *MCPManager) syncResourceToolLocked() {
 		}
 	}
 	if hasResources {
-		m.registry.Register(MCPReadResourceTool{})
+		if m.deferredLoading {
+			m.registry.RegisterDeferred(MCPReadResourceTool{})
+		} else {
+			m.registry.Register(MCPReadResourceTool{})
+		}
 	} else {
 		m.registry.Unregister("mcp_read_resource")
 	}
+}
+
+// SearchAndActivateTools queries all managed MCP servers, activates matching
+// deferred tools in the Registry, and returns a concise schema report.
+func (m *MCPManager) SearchAndActivateTools(query, serverFilter string, limit int) string {
+	if m == nil {
+		return "No MCP servers are configured."
+	}
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	snaps := m.Snapshot()
+	if len(snaps) == 0 {
+		return "No MCP servers are configured for this session."
+	}
+
+	var statusParts []string
+	hasResources := false
+	for _, st := range snaps {
+		if serverFilter != "" && !strings.EqualFold(st.ID, serverFilter) {
+			continue
+		}
+		if st.State == MCPStateConnected {
+			statusParts = append(statusParts, fmt.Sprintf("%s (connected: %d tools, %d resources)", st.ID, len(st.Tools), len(st.Resources)))
+			if st.Capabilities.Resources || len(st.Resources) > 0 {
+				hasResources = true
+			}
+		} else {
+			statusParts = append(statusParts, fmt.Sprintf("%s (%s)", st.ID, st.State))
+		}
+	}
+	if len(statusParts) == 0 {
+		return fmt.Sprintf("No MCP server matching %q.", serverFilter)
+	}
+
+	tokens := strings.Fields(strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(query, "_", " "), "-", " ")))
+	type matchItem struct {
+		toolName   string
+		serverID   string
+		rawName    string
+		desc       string
+		readOnly   bool
+		schema     json.RawMessage
+		score      int
+		isResource bool
+	}
+	var matches []matchItem
+	scoreText := func(name, server, desc string, schema json.RawMessage) int {
+		if len(tokens) == 0 {
+			return 1
+		}
+		hayName := strings.ToLower(name + " " + server)
+		hayDesc := strings.ToLower(desc)
+		haySchema := strings.ToLower(string(schema))
+		score := 0
+		for _, tok := range tokens {
+			if strings.Contains(hayName, tok) {
+				score += 10
+			} else if strings.Contains(hayDesc, tok) {
+				score += 5
+			} else if strings.Contains(haySchema, tok) {
+				score += 2
+			}
+		}
+		return score
+	}
+	for _, st := range snaps {
+		if st.State != MCPStateConnected {
+			continue
+		}
+		if serverFilter != "" && !strings.EqualFold(st.ID, serverFilter) {
+			continue
+		}
+		for _, d := range st.Tools {
+			tName := MCPToolName(d.ServerID, d.Name)
+			sc := scoreText(tName+" "+d.Name, d.ServerID, d.Description, d.InputSchema)
+			if sc > 0 {
+				matches = append(matches, matchItem{
+					toolName: tName,
+					serverID: d.ServerID,
+					rawName:  d.Name,
+					desc:     d.Description,
+					readOnly: d.ReadOnlyHint,
+					schema:   d.InputSchema,
+					score:    sc,
+				})
+			}
+		}
+	}
+	if hasResources {
+		resTool := MCPReadResourceTool{}
+		if sc := scoreText(resTool.Name(), "mcp resource", resTool.Description(), resTool.Schema()); sc > 0 {
+			matches = append(matches, matchItem{
+				toolName:   resTool.Name(),
+				serverID:   "mcp",
+				rawName:    resTool.Name(),
+				desc:       resTool.Description(),
+				readOnly:   true,
+				schema:     resTool.Schema(),
+				score:      sc,
+				isResource: true,
+			})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
+		}
+		return matches[i].toolName < matches[j].toolName
+	})
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "MCP Servers: %s\n", strings.Join(statusParts, "; "))
+	if len(matches) == 0 {
+		if query != "" {
+			fmt.Fprintf(&sb, "No connected MCP tools matched %q. Call mcp_tool_search with an empty query to list available tools.", query)
+		} else {
+			sb.WriteString("No connected MCP tools are currently available.")
+		}
+		return sb.String()
+	}
+	totalMatches := len(matches)
+	if len(matches) > limit {
+		matches = matches[:limit]
+	}
+	fmt.Fprintf(&sb, "Activated %d of %d matching MCP tool(s):\n", len(matches), totalMatches)
+	for _, it := range matches {
+		if m.registry != nil {
+			m.registry.ActivateDeferred(it.toolName)
+		}
+		modeTag := "mutating"
+		if it.readOnly {
+			modeTag = "read-only"
+		}
+		fmt.Fprintf(&sb, "\n- %s [%s]", it.toolName, modeTag)
+		if !it.isResource {
+			fmt.Fprintf(&sb, " (server=%s, tool=%s)", it.serverID, it.rawName)
+		}
+		if strings.TrimSpace(it.desc) != "" {
+			fmt.Fprintf(&sb, "\n  Description: %s", strings.TrimSpace(it.desc))
+		}
+		if len(it.schema) > 0 {
+			fmt.Fprintf(&sb, "\n  Schema: %s", strings.TrimSpace(string(it.schema)))
+		}
+	}
+	return sb.String()
 }
 
 // Snapshot returns a sorted copy of every managed MCP server status.

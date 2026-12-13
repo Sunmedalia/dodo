@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,12 +31,40 @@ const (
 var streamIdleTimeout = 90 * time.Second
 
 type baseHTTPClient struct {
-	id         string
-	kind       string
-	cfg        config.LLMProviderConfig
-	apiKey     string
-	baseURL    string
-	httpClient *http.Client
+	id              string
+	kind            string
+	cfgMu           sync.RWMutex
+	cfg             config.LLMProviderConfig
+	apiKey          string
+	baseURL         string
+	expandedSecrets []string
+	httpClient      *http.Client
+}
+
+// ConfigUpdatable is optionally implemented by providers whose model pricing
+// and request settings can be refreshed at runtime without recreating connections.
+type ConfigUpdatable interface {
+	UpdateConfig(cfg config.LLMProviderConfig)
+}
+
+func (b *baseHTTPClient) cfgSnapshot() config.LLMProviderConfig {
+	b.cfgMu.RLock()
+	defer b.cfgMu.RUnlock()
+	return b.cfg
+}
+
+// UpdateConfig hot-reloads non-credential runtime fields (model overrides,
+// context/output limits, cache TTL) while preserving initialized Headers so
+// credential/secret expansion done at provider construction time is never
+// clobbered mid-turn; header or URL changes take effect on provider rebuild.
+func (b *baseHTTPClient) UpdateConfig(cfg config.LLMProviderConfig) {
+	b.cfgMu.Lock()
+	b.cfg.DefaultModel = cfg.DefaultModel
+	b.cfg.ContextWindow = cfg.ContextWindow
+	b.cfg.MaxOutputTokens = cfg.MaxOutputTokens
+	b.cfg.PromptCacheTTL = cfg.PromptCacheTTL
+	b.cfg.Models = append([]config.ModelConfig(nil), cfg.Models...)
+	b.cfgMu.Unlock()
 }
 
 func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string, defaultBaseURL string) (*baseHTTPClient, error) {
@@ -75,10 +104,23 @@ func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL
 	} else {
 		tr.Proxy = http.ProxyFromEnvironment
 	}
+	cloned := cfg
+	if len(cfg.Headers) > 0 {
+		resolvedHeaders := make(map[string]string, len(cfg.Headers))
+		for hk, hv := range cfg.Headers {
+			k := strings.TrimSpace(hk)
+			if k == "" {
+				continue
+			}
+			resolvedHeaders[k] = hv
+		}
+		cloned.Headers = resolvedHeaders
+	}
+	cloned.Models = append([]config.ModelConfig(nil), cfg.Models...)
 	return &baseHTTPClient{
 		id:      id,
 		kind:    strings.ToLower(strings.TrimSpace(cfg.Kind)),
-		cfg:     cfg,
+		cfg:     cloned,
 		apiKey:  strings.TrimSpace(apiKey),
 		baseURL: base,
 		httpClient: &http.Client{
@@ -87,15 +129,34 @@ func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL
 	}, nil
 }
 
+// hasCustomHeader reports whether cfg.Headers defines a non-empty value for any
+// of the given case-insensitive header names (enabling header-only auth).
+func (b *baseHTTPClient) hasCustomHeader(names ...string) bool {
+	cfg := b.cfgSnapshot()
+	for hk, hv := range cfg.Headers {
+		if strings.TrimSpace(hv) == "" {
+			continue
+		}
+		for _, want := range names {
+			if strings.EqualFold(strings.TrimSpace(hk), want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // secrets returns every credential that must be scrubbed from errors: the API
 // key and the values of all configured custom headers (Authorization,
 // x-api-key, ...).
 func (b *baseHTTPClient) secrets() []string {
-	out := make([]string, 0, 1+len(b.cfg.Headers))
+	cfg := b.cfgSnapshot()
+	out := make([]string, 0, 1+len(cfg.Headers)+len(b.expandedSecrets))
 	out = append(out, b.apiKey)
-	for _, v := range b.cfg.Headers {
+	for _, v := range cfg.Headers {
 		out = append(out, v)
 	}
+	out = append(out, b.expandedSecrets...)
 	return out
 }
 
@@ -111,10 +172,23 @@ func (b *baseHTTPClient) doWithRetry(ctx context.Context, buildReq func() (*http
 		if err != nil {
 			return nil, err
 		}
-		for hk, hv := range b.cfg.Headers {
-			if strings.TrimSpace(hk) != "" {
-				req.Header.Set(hk, hv)
+		cfg := b.cfgSnapshot()
+		for hk, hv := range cfg.Headers {
+			key := strings.TrimSpace(hk)
+			if key == "" {
+				continue
 			}
+			// Preserve provider-required beta flags (e.g. extended-cache-ttl-2025-04-11)
+			// by CSV-merging custom anthropic-beta tokens instead of overwriting.
+			if strings.EqualFold(key, "anthropic-beta") {
+				for _, tok := range strings.Split(hv, ",") {
+					if tok = strings.TrimSpace(tok); tok != "" {
+						mergeHeaderCSV(req.Header, "anthropic-beta", tok)
+					}
+				}
+				continue
+			}
+			req.Header.Set(key, hv)
 		}
 		resp, err := b.httpClient.Do(req)
 		if err != nil {
@@ -143,6 +217,9 @@ func (b *baseHTTPClient) doWithRetry(ctx context.Context, buildReq func() (*http
 			}
 			lastErr = apiErr
 			continue
+		}
+		if apiErr != nil && apiErr.Retryable() {
+			apiErr.PreStream = true
 		}
 		return nil, apiErr
 	}
@@ -192,7 +269,10 @@ func retryDelay(attempt int, retryAfter time.Duration) time.Duration {
 		if retryAfter > 60*time.Second {
 			return 60 * time.Second
 		}
-		return retryAfter
+		// Add up to 10% positive jitter to avoid synchronized retry storms.
+		jitterMax := max(int64(1), int64(retryAfter/10))
+		jitter := time.Duration(time.Now().UnixNano() % jitterMax)
+		return min(60*time.Second, retryAfter+jitter)
 	}
 	base := time.Duration(1<<uint(attempt)) * 500 * time.Millisecond
 	if base > 8*time.Second {
@@ -204,16 +284,46 @@ func retryDelay(attempt int, retryAfter time.Duration) time.Duration {
 }
 
 func parseRetryAfter(hdr http.Header) time.Duration {
-	v := strings.TrimSpace(hdr.Get("Retry-After"))
-	if v == "" {
+	if hdr == nil {
 		return 0
 	}
-	if secs, err := strconv.ParseFloat(v, 64); err == nil && secs > 0 {
-		return time.Duration(secs * float64(time.Second))
+	if ms := strings.TrimSpace(hdr.Get("retry-after-ms")); ms != "" {
+		if v, err := strconv.ParseFloat(ms, 64); err == nil && v >= 0 {
+			if v == 0 {
+				return 50 * time.Millisecond
+			}
+			return time.Duration(v * float64(time.Millisecond))
+		}
 	}
-	if t, err := http.ParseTime(v); err == nil {
-		if d := time.Until(t); d > 0 {
+	if v := strings.TrimSpace(hdr.Get("Retry-After")); v != "" {
+		if secs, err := strconv.ParseFloat(v, 64); err == nil && secs >= 0 {
+			if secs == 0 {
+				return 50 * time.Millisecond
+			}
+			return time.Duration(secs * float64(time.Second))
+		}
+		if t, err := http.ParseTime(v); err == nil {
+			if d := time.Until(t); d > 0 {
+				return d
+			}
+		}
+	}
+	for _, key := range []string{"x-ratelimit-reset-requests", "x-ratelimit-reset"} {
+		v := strings.TrimSpace(hdr.Get(key))
+		if v == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			return d
+		}
+		if secs, err := strconv.ParseFloat(v, 64); err == nil && secs > 0 {
+			if secs > 1_000_000_000 { // Unix timestamp
+				if d := time.Until(time.Unix(int64(secs), 0)); d > 0 {
+					return d
+				}
+			} else {
+				return time.Duration(secs * float64(time.Second))
+			}
 		}
 	}
 	return 0
@@ -268,7 +378,15 @@ func scanSSE(ctx context.Context, r io.Reader, handle func(sseEvent) error) erro
 		}
 		line, err := readBoundedLine(br, maxSSELineBytes)
 		if err != nil && !errors.Is(err, io.EOF) {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var apiErr *APIError
+			if errors.As(err, &apiErr) || errors.Is(err, ErrStreamTruncated) {
+				return err
+			}
+			// Wrap mid-stream network resets / unexpected EOF as retryable ErrStreamTruncated.
+			return newTruncatedError("stream", err.Error())
 		}
 		trimmed := strings.TrimRight(line, "\r\n")
 		if trimmed == "" {
@@ -317,7 +435,23 @@ func readBoundedLine(br *bufio.Reader, limit int) (string, error) {
 }
 
 // NewProvider instantiates a concrete streaming Provider for providerID.
+// Callers that need ${env:VAR} / ${secret:KEY} expansion should use
+// NewProviderWithSecrets or pre-expand once via config.ExpandProviderConfigHeaders
+// so secret values containing template-like text are never double-expanded.
 func NewProvider(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (Provider, error) {
+	return newProviderDirect(providerID, cfg, apiKey, proxyURL)
+}
+
+// NewProviderWithSecrets instantiates a concrete streaming Provider while
+// expanding ${env:VAR} and ${secret:KEY} placeholders in cfg.Headers exactly once.
+func NewProviderWithSecrets(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string, secrets map[string]string) (Provider, error) {
+	if len(cfg.Headers) > 0 {
+		cfg = config.ExpandProviderConfigHeaders(cfg, secrets)
+	}
+	return newProviderDirect(providerID, cfg, apiKey, proxyURL)
+}
+
+func newProviderDirect(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (Provider, error) {
 	kind := strings.ToLower(strings.TrimSpace(cfg.Kind))
 	switch kind {
 	case "anthropic":

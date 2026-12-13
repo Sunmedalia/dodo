@@ -9,6 +9,7 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/core"
+	"dodo/internal/inbox"
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/vt"
 )
@@ -190,5 +191,198 @@ func TestGroupedIndependentMultiClientViewsAndSameTabNegotiation(t *testing.T) {
 	}
 	if viewB.tabByWS[ws2.ID] == ws2OrigTabID {
 		t.Fatal("expected Client B's BreakPane to move Client B onto the newly created tab in ws2")
+	}
+}
+
+func TestIndependentClientsSameWorkspaceDifferentTabsPreservePaneRectsAndMouseHitTesting(t *testing.T) {
+	dir := t.TempDir()
+	newMock := func(w, h int) tcell.Screen {
+		mt := vt.NewMockTerm(vt.MockOptSize{X: vt.Col(w), Y: vt.Row(h)})
+		scr, err := tcell.NewTerminfoScreenFromTty(mt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := scr.Init(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { scr.Fini() })
+		return scr
+	}
+
+	scrA := newMock(120, 34)
+	scrB := newMock(100, 30)
+
+	cfg := config.Default()
+	cfg.MultiClientMode = "independent"
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:        dir,
+		Config:      cfg,
+		SkipTermPTY: true,
+	})
+	t.Cleanup(func() { mgr.Close() })
+
+	ws := mgr.Workspaces()[0]
+	tab1ID := ws.WorkspaceTab.ID
+	paneLeft := ws.ActivePane()
+	paneRight, err := mgr.SplitActiveIn(ws.ID, tab1ID, core.SplitHorizontal, core.PaneTerminal)
+	if err != nil || paneRight == nil {
+		t.Fatalf("failed to split tab1: %v", err)
+	}
+	mgr.FocusPaneInTab(paneLeft.ID)
+
+	_, tab2ID := mgr.NewWorkspaceTabIn(ws.ID, core.PaneDiff, false)
+	if tab2ID == 0 {
+		t.Fatal("failed to create tab2")
+	}
+
+	app := New(AppOptions{Manager: mgr, Config: cfg, Version: "test"})
+	app.mirror = newMirrorScreen()
+	clientA := &attachedClient{id: 1, screen: scrA, width: 120, height: 34}
+	clientB := &attachedClient{id: 2, screen: scrB, width: 100, height: 30}
+	app.mirror.add(clientA)
+	app.mirror.add(clientB)
+	app.screen = app.mirror
+	app.setAttachedClientCount(2)
+
+	viewA := app.ensureClientView(clientA)
+	viewB := app.ensureClientView(clientB)
+	viewA.wsID = ws.ID
+	viewA.tabByWS[ws.ID] = tab1ID
+	viewB.wsID = ws.ID
+	viewB.tabByWS[ws.ID] = tab2ID
+
+	// Render both clients (Client A renders Tab1, then Client B renders Tab2 of the SAME workspace).
+	app.drawIndependentClients()
+
+	// Client B rendering Tab2 must NOT zero Tab1's pane rects or Client A's per-client paneRects.
+	if paneLeft.Rect.W == 0 || paneRight.Rect.W == 0 {
+		t.Fatalf("Client B rendering Tab2 wiped Tab1 pane rects: left=%+v right=%+v", paneLeft.Rect, paneRight.Rect)
+	}
+	rRight := viewA.paneRects[paneRight.ID]
+	if rRight.W == 0 || rRight.H == 0 {
+		t.Fatalf("Client A missing per-client rect for Tab1 right pane: %+v", rRight)
+	}
+
+	// Client A clicks inside the right pane of Tab1 -> must focus paneRight.
+	app.activeClientID = clientA.id
+	app.withClientView(clientA, func() {
+		cx := rRight.X + rRight.W/2
+		cy := rRight.Y + rRight.H/2
+		app.HandleEvent(tcell.NewEventMouse(cx, cy, tcell.Button1, tcell.ModNone))
+		app.HandleEvent(tcell.NewEventMouse(cx, cy, tcell.ButtonNone, tcell.ModNone))
+	})
+	app.activeClientID = 0
+
+	if got := mgr.ViewSnapshotFor(ws.ID, tab1ID).ActivePaneID; got != paneRight.ID {
+		t.Fatalf("expected Client A click on Tab1 right pane to focus %d, got %d", paneRight.ID, got)
+	}
+
+	// Client A presses Alt+H -> spatial NavigateIn must move focus back to paneLeft.
+	app.activeClientID = clientA.id
+	app.withClientView(clientA, func() {
+		app.handleKey(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModAlt))
+	})
+	app.activeClientID = 0
+
+	if got := mgr.ViewSnapshotFor(ws.ID, tab1ID).ActivePaneID; got != paneLeft.ID {
+		t.Fatalf("expected Client A Alt+H to navigate back to %d, got %d", paneLeft.ID, got)
+	}
+}
+
+func TestIndependentClientGlobalActionsStayScopedToInvokingClient(t *testing.T) {
+	dir := t.TempDir()
+	newMock := func(w, h int) tcell.Screen {
+		mt := vt.NewMockTerm(vt.MockOptSize{X: vt.Col(w), Y: vt.Row(h)})
+		scr, err := tcell.NewTerminfoScreenFromTty(mt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := scr.Init(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { scr.Fini() })
+		return scr
+	}
+
+	scrA := newMock(120, 34)
+	scrB := newMock(120, 34)
+
+	cfg := config.Default()
+	cfg.MultiClientMode = "independent"
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:        dir,
+		Config:      cfg,
+		SkipTermPTY: true,
+	})
+	t.Cleanup(func() { mgr.Close() })
+
+	ws1 := mgr.Workspaces()[0]
+	ws2, ws2Pane := mgr.CreateSharedWorkspace("ws-two", core.PaneTerminal)
+	mgr.SwitchWorkspaceByID(ws1.ID)
+
+	app := New(AppOptions{Manager: mgr, Config: cfg, Version: "test"})
+	app.mirror = newMirrorScreen()
+	clientA := &attachedClient{id: 1, screen: scrA, width: 120, height: 34}
+	clientB := &attachedClient{id: 2, screen: scrB, width: 120, height: 34}
+	app.mirror.add(clientA)
+	app.mirror.add(clientB)
+	app.screen = app.mirror
+	app.setAttachedClientCount(2)
+
+	viewA := app.ensureClientView(clientA)
+	viewB := app.ensureClientView(clientB)
+	viewA.wsID = ws1.ID
+	viewA.tabByWS[ws1.ID] = ws1.WorkspaceTab.ID
+	viewB.wsID = ws1.ID
+	viewB.tabByWS[ws1.ID] = ws1.WorkspaceTab.ID
+
+	// 1. jumpToInboxPane invoked by Client B targeting ws2Pane moves ONLY Client B to ws2.
+	app.activeClientID = clientB.id
+	app.withClientView(clientB, func() {
+		app.jumpToInboxPane(inbox.Message{ID: 1, From: "codex", PaneID: ws2Pane.ID})
+	})
+	app.activeClientID = 0
+	if viewB.wsID != ws2.ID {
+		t.Fatalf("expected Client B jumpToInboxPane to move Client B to ws2 (%d), got %d", ws2.ID, viewB.wsID)
+	}
+	if viewA.wsID != ws1.ID || mgr.ActiveWorkspace().ID != ws1.ID {
+		t.Fatalf("jumpToInboxPane leaked to Client A (%d) or global activeWS (%d), want ws1 (%d)", viewA.wsID, mgr.ActiveWorkspace().ID, ws1.ID)
+	}
+
+	// 2. jumpToPermission invoked by Client B (reset back to ws1) for a pending external permission on ws2Pane.
+	viewB.wsID = ws1.ID
+	ws2Pane.SetExternalAgent(&core.ExternalAgentStatus{
+		Agent:   "claude",
+		State:   "permission",
+		Tool:    "bash",
+		Message: "Approve command",
+	})
+	app.activeClientID = clientB.id
+	app.withClientView(clientB, func() {
+		app.jumpToPermission()
+	})
+	app.activeClientID = 0
+	if viewB.wsID != ws2.ID {
+		t.Fatalf("expected Client B jumpToPermission to move Client B to ws2 (%d), got %d", ws2.ID, viewB.wsID)
+	}
+	if viewA.wsID != ws1.ID || mgr.ActiveWorkspace().ID != ws1.ID {
+		t.Fatalf("jumpToPermission leaked to Client A (%d) or global activeWS (%d), want ws1 (%d)", viewA.wsID, mgr.ActiveWorkspace().ID, ws1.ID)
+	}
+
+	// 3. openNewWorkspaceModal -> "New Shared Workspace" invoked by Client B switches ONLY Client B to ws3.
+	app.activeClientID = clientB.id
+	app.withClientView(clientB, func() {
+		app.openNewWorkspaceModal()
+		if app.modal == nil || len(app.modal.Items) < 2 {
+			t.Fatalf("expected New Workspace modal with shared option")
+		}
+		app.modal.Items[1].Action()
+	})
+	app.activeClientID = 0
+	if viewB.wsID == ws1.ID || viewB.wsID == ws2.ID {
+		t.Fatalf("expected Client B to switch to newly created workspace, still on %d", viewB.wsID)
+	}
+	if viewA.wsID != ws1.ID || mgr.ActiveWorkspace().ID != ws1.ID {
+		t.Fatalf("New Shared Workspace leaked to Client A (%d) or global activeWS (%d), want ws1 (%d)", viewA.wsID, mgr.ActiveWorkspace().ID, ws1.ID)
 	}
 }

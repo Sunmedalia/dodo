@@ -32,6 +32,14 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 		return ToolOutput{IsError: true, Text: "ListDir expects path, offset and limit as optional arguments."}
 	}
 	dir, err := ec.Host.PathGuard().ResolveDir(ctx, in.Path)
+	displayDir := ""
+	if err != nil && ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
+		if altDir, altRel, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
+			dir = altDir
+			displayDir = altRel
+			err = nil
+		}
+	}
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("ListDir denied: %v", err)}
 	}
@@ -65,7 +73,10 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 	if body.Len() == 0 {
 		fmt.Fprintf(&body, "(no entries at this offset; %d total)", len(entries))
 	}
-	return ToolOutput{Title: fmt.Sprintf("ListDir %s (%d)", relDisplay(displayRoot(ctx, ec), dir, ec.Host.IsRemote()), len(entries)), Text: body.String()}
+	if displayDir == "" {
+		displayDir = relDisplay(displayRoot(ctx, ec), dir, ec.Host.IsRemote())
+	}
+	return ToolOutput{Title: fmt.Sprintf("ListDir %s (%d)", displayDir, len(entries)), Text: body.String()}
 }
 
 type OutlineTool struct{}

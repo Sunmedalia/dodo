@@ -478,7 +478,7 @@ func (m *WorkspaceManager) muxExec(ctx context.Context, req daemon.MuxExecReques
 		timeout = 60 * time.Second
 	}
 	start := time.Now()
-	host := agent.NewLocalHostEnv(cwd, false, true)
+	host := agent.NewLocalHostEnvWithBackend(cwd, false, true, m.backend)
 	host.ExtraEnv = muxEnv
 	res, err := host.RunHostCommand(ctx, agent.CommandRequest{
 		Command: req.Command,

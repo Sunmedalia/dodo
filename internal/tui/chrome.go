@@ -167,7 +167,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 	anchorCopy := anchor
 	a.openModal(&Modal{
 		Title:       "Menu",
-		Hint:        "Enter / click runs action · Esc closes",
+		Hint:        "Enter / click runs action" + a.dotSep() + "Esc closes",
 		Items:       items,
 		Dropdown:    true,
 		Anchor:      &anchorCopy,
@@ -233,10 +233,17 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	closable := len(tabs) > 1
 	labelMax := make([]int, len(tabs))
 	widths := make([]int, len(tabs))
+	badges := make([]string, len(tabs))
 	active := 0
 	for i, tab := range tabs {
 		labelMax[i] = tabLabelMax
-		widths[i] = displayWidth(fitLabel(tab.Label(), tabLabelMax)) + 2 + 1 // pill + gap
+		bStr, _ := a.tabBadge(tab, a.styles.Chrome)
+		badges[i] = bStr
+		bw := 0
+		if bStr != "" {
+			bw = displayWidth(bStr) + 1
+		}
+		widths[i] = displayWidth(a.fit(tab.Label(), tabLabelMax)) + 2 + bw + 1 // pill + badge + gap
 		if tab.Active {
 			active = i
 			if closable {
@@ -267,9 +274,13 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 		if closable {
 			closeW = 2
 		}
-		room := end - x - overflowW - 2 - closeW - 1
+		badgeW := 0
+		if badges[active] != "" {
+			badgeW = displayWidth(badges[active]) + 1
+		}
+		room := end - x - overflowW - 2 - closeW - badgeW - 1
 		labelMax[active] = max(2, room)
-		widths[active] = displayWidth(fitLabel(tabs[active].Label(), labelMax[active])) + 2 + closeW + 1
+		widths[active] = displayWidth(a.fit(tabs[active].Label(), labelMax[active])) + 2 + closeW + badgeW + 1
 	}
 	for grew := true; grew; {
 		grew = false
@@ -304,8 +315,12 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 	if tab.Active {
 		st = a.styles.Selection.Bold(true)
 	}
-	label := " " + fitLabel(tab.Label(), labelMax) + " "
+	bText, bSt := a.tabBadge(tab, st)
+	label := " " + a.fit(tab.Label(), labelMax) + " "
 	w := a.drawPill(x, y, label, st)
+	if bText != "" {
+		w += a.drawPill(x+w, y, bText+" ", bSt)
+	}
 	a.registerClick(core.Rect{X: x, Y: y, W: w, H: 1}, func() {
 		a.switchWorkspaceTab(workspaceID, tab.ID)
 	})
@@ -359,7 +374,9 @@ func (a *App) sidebarEntries() []sidebarEntry {
 			wsID:   st.WorkspaceID,
 			ws:     st,
 		})
-		if len(st.Tabs) > 1 {
+		// Keep sidebar compact by default so active workspace tabs are not duplicated
+		// in both the Top Bar and Sidebar; expand child tabs on demand per workspace.
+		if len(st.Tabs) > 1 && a.sidebarExpanded[st.WorkspaceID] {
 			for j, tab := range st.Tabs {
 				entries = append(entries, sidebarEntry{
 					isTab:     true,
@@ -446,27 +463,42 @@ func (a *App) drawSidebar() {
 			}
 
 			badge, badgeSt := a.workspaceBadge(st, rowSt)
+			tabPill := ""
+			tabPillW := 0
 			if st.TabCount > 1 {
-				tabMark := "▤"
-				if a.ascii {
-					tabMark = "t"
+				expMark := a.caretRight()
+				if a.sidebarExpanded[st.WorkspaceID] {
+					expMark = a.caretDown()
 				}
-				badge = fmt.Sprintf("%d%s %s", st.TabCount, tabMark, badge)
+				tabPill = fmt.Sprintf("%s%dt", expMark, st.TabCount)
+				tabPillW = displayWidth(tabPill)
 			}
 			bw := displayWidth(badge)
+			rightUsed := 0
 			if bw > 0 && r.W > bw+6 {
 				a.put(r.X+r.W-bw-1, y, bw, badge, badgeSt)
-			} else {
-				bw = 0
+				rightUsed = bw + 1
+			}
+			wsID := e.wsID
+			entryIdx := idx
+			if tabPillW > 0 && r.W > rightUsed+tabPillW+7 {
+				tx := r.X + r.W - 1 - rightUsed - tabPillW
+				a.put(tx, y, tabPillW, tabPill, rowSt.Foreground(a.palette.Muted))
+				a.registerClick(core.Rect{X: tx, Y: y, W: tabPillW, H: 1}, func() {
+					if a.sidebarExpanded == nil {
+						a.sidebarExpanded = map[int]bool{}
+					}
+					a.sidebarExpanded[wsID] = !a.sidebarExpanded[wsID]
+				})
+				rightUsed += tabPillW + 1
 			}
 
 			label := fmt.Sprintf("%d %s", e.wsSlot, st.Title)
-			avail := max(2, r.W-bw-4)
-			a.put(r.X+2, y, avail, fitLabel(label, avail), rowSt)
+			avail := max(2, r.W-rightUsed-4)
+			a.put(r.X+2, y, avail, a.fit(label, avail), rowSt)
 
-			wsID := e.wsID
-			entryIdx := idx
-			a.registerClick(rowR, func() {
+			clickW := max(1, r.W-rightUsed)
+			a.registerClick(core.Rect{X: r.X, Y: y, W: clickW, H: 1}, func() {
 				a.sidebarIdx = entryIdx
 				a.switchWorkspaceByID(wsID)
 			})
@@ -477,7 +509,7 @@ func (a *App) drawSidebar() {
 				if a.ascii {
 					sub = "wt:" + strings.TrimPrefix(st.Branch, "dodo/")
 				}
-				a.put(r.X+4, y, max(0, r.W-5), fitLabel(sub, max(0, r.W-5)), a.styles.Surface.Foreground(a.palette.Disabled))
+				a.put(r.X+4, y, max(0, r.W-5), a.fit(sub, max(0, r.W-5)), a.styles.Surface.Foreground(a.palette.Disabled))
 				branchRowRect := core.Rect{X: r.X, Y: y, W: r.W, H: 1}
 				a.registerClick(branchRowRect, func() {
 					a.sidebarIdx = entryIdx
@@ -557,7 +589,7 @@ func (a *App) drawSidebar() {
 
 		labelX := prefixX + pw
 		avail := max(1, r.X+r.W-1-rightW-closeW-labelX)
-		a.put(labelX, y, avail, fitLabel(e.tab.Label(), avail), rowSt)
+		a.put(labelX, y, avail, a.fit(e.tab.Label(), avail), rowSt)
 
 		clickW := max(1, r.W-closeW-rightW)
 		a.registerClick(core.Rect{X: r.X, Y: y, W: clickW, H: 1}, func() {
@@ -574,7 +606,7 @@ func (a *App) drawSidebar() {
 	if btnR.W-2 < displayWidth(lbl) {
 		lbl = "+ New Workspace"
 	}
-	a.put(btnR.X+1, btnY, max(0, btnR.W-2), fitLabel(lbl, max(0, btnR.W-2)), a.styles.Raised.Foreground(a.palette.Accent))
+	a.put(btnR.X+1, btnY, max(0, btnR.W-2), a.fit(lbl, max(0, btnR.W-2)), a.styles.Raised.Foreground(a.palette.Accent))
 	a.registerClick(btnR, a.openNewWorkspaceModal)
 }
 
@@ -592,6 +624,8 @@ func (a *App) tabBadge(tab core.WorkspaceTabStatus, rowSt tcell.Style) (string, 
 		return spinnerGlyph(a.animFrame, a.ascii), rowSt.Foreground(a.palette.Accent).Bold(true)
 	case tab.HasError:
 		return pick("✕", "x"), rowSt.Foreground(a.palette.Danger)
+	case a.tabHasUnreadDone(tab):
+		return pick("✓", "ok"), rowSt.Foreground(a.palette.Success).Bold(true)
 	default:
 		return "", rowSt
 	}
@@ -612,6 +646,8 @@ func (a *App) workspaceBadge(st core.WorkspaceStatus, rowSt tcell.Style) (string
 		return spinnerGlyph(a.animFrame, a.ascii), rowSt.Foreground(a.palette.Accent).Bold(true)
 	case st.HasError:
 		return pick("✕", "x"), rowSt.Foreground(a.palette.Danger)
+	case a.workspaceHasUnreadDone(st):
+		return pick("✓", "ok"), rowSt.Foreground(a.palette.Success).Bold(true)
 	case st.ReviewFiles > 0:
 		return fmt.Sprintf("%s%d", pick("Δ", "D"), st.ReviewFiles), rowSt.Foreground(a.palette.Info)
 	default:
@@ -659,36 +695,22 @@ func (a *App) drawBottomBar() {
 		x += sw + 1
 	}
 
-	// Right block: tab switcher and branch switcher.
+	if a.activeTermLocked() {
+		lockLabel := " LOCKED · Ctrl+Space g "
+		if a.ascii {
+			lockLabel = " LOCKED (Ctrl+Space g) "
+		}
+		lw := a.drawPill(x, r.Y, lockLabel, a.styles.WarningPill)
+		a.registerClick(core.Rect{X: x, Y: r.Y, W: lw, H: 1}, a.unlockAllTerminalLocks)
+		x += lw + 1
+	}
+
+	// Right block: branch switcher (tabs live cleanly in the Top Bar without triple-duplication).
 	rx := r.X + r.W
 	minMiddle := 1
 	activePfx := a.activePrefix()
-	if activePfx == "ctrl+space" || a.toast != "" {
+	if activePfx != "" || a.toast != "" {
 		minMiddle = 20
-	}
-	rightPill := func(label string, st tcell.Style, onClick func(core.Rect)) {
-		w := displayWidth(label)
-		if w <= 0 || rx-w < x+minMiddle {
-			return
-		}
-		rx -= w
-		a.drawPill(rx, r.Y, label, st)
-		if onClick != nil {
-			pillRect := core.Rect{X: rx, Y: r.Y, W: w, H: 1}
-			a.registerClick(pillRect, func() { onClick(pillRect) })
-		}
-	}
-	if _, tabs := a.currentWorkspaceTabs(); len(tabs) > 0 {
-		tabCaret := " ▴"
-		if a.ascii {
-			tabCaret = " ^"
-		}
-		for _, tab := range tabs {
-			if tab.Active {
-				rightPill(fmt.Sprintf(" Tab %d/%d%s ", tab.Index, len(tabs), tabCaret), muted, a.openWorkspaceTabsDropdown)
-				break
-			}
-		}
 	}
 	if ws != nil {
 		if branch := a.mgr.WorkspaceBranch(ws); branch != "" {
@@ -701,7 +723,7 @@ func (a *App) drawBottomBar() {
 			maxBrW := min(28, rx-x-minMiddle-2)
 			brFixedW := displayWidth(brMark) + displayWidth(caret)
 			if maxBrW >= brFixedW+2 {
-				brLabel := " " + brMark + fitLabel(branch, maxBrW-brFixedW) + caret + " "
+				brLabel := " " + brMark + a.fit(branch, maxBrW-brFixedW) + caret + " "
 				bw := displayWidth(brLabel)
 				if rx-bw >= x+minMiddle {
 					rx -= bw
@@ -714,12 +736,48 @@ func (a *App) drawBottomBar() {
 	}
 
 	avail := max(0, rx-x-1)
-	if activePfx == "ctrl+space" {
-		msg := "Prefix: a Agent · t Term · d Diff · f Files · z Zoom · , . Tab · + New Tab · & Close Tab · c New Workspace · x Close · hjkl Nav · 1-9 Workspace"
-		a.put(x, r.Y, avail, fitLabel(msg, avail), a.styles.Chrome.Foreground(a.palette.Warning).Bold(true))
+	if activePfx != "" {
+		var msg string
+		if a.activeTermLocked() {
+			msg = fmt.Sprintf("Locked Prefix (%s): g Unlock · Ctrl+Space Send ^@ · Esc Cancel", activePfx)
+		} else if activePfx == "ctrl+space" {
+			msg = "Prefix: g Lock · Ctrl+Space Send ^@ · a Agent · t Term · d Diff · f Files · z Zoom · , . Tab · + New Tab · & Close Tab · c New Workspace · x Close · hjkl Nav · 1-9 Workspace"
+		} else {
+			msg = fmt.Sprintf("Prefix (%s): Esc Cancel", activePfx)
+		}
+		a.put(x, r.Y, avail, a.fit(a.cleanASCII(msg), avail), a.styles.Chrome.Foreground(a.palette.Warning).Bold(true))
 		return
 	}
-	if a.toast != "" {
-		a.put(x, r.Y, avail, fitLabel(a.toast, avail), a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
+	if a.toast != "" && avail > 0 {
+		toastSt := a.styles.Chrome.Foreground(a.palette.Info).Bold(true)
+		icon := ""
+		switch a.toastLevel {
+		case ToastError:
+			toastSt = a.styles.Chrome.Foreground(a.palette.Danger).Bold(true)
+			icon = a.crossGlyph() + " "
+		case ToastWarn:
+			toastSt = a.styles.Chrome.Foreground(a.palette.Warning).Bold(true)
+			icon = a.warnGlyph() + " "
+		case ToastSuccess:
+			toastSt = a.styles.Chrome.Foreground(a.palette.Success).Bold(true)
+			icon = a.checkGlyph() + " "
+		}
+		txt := a.cleanASCII(a.toast)
+		if icon != "" && !strings.HasPrefix(txt, icon) && !strings.HasPrefix(txt, "!") && !strings.HasPrefix(txt, "x ") && !strings.HasPrefix(txt, "ok ") && !strings.HasPrefix(txt, "⚠") && !strings.HasPrefix(txt, "✕") && !strings.HasPrefix(txt, "✓") {
+			txt = icon + txt
+		}
+		drawn := a.fit(txt, avail)
+		dw := a.put(x, r.Y, avail, drawn, toastSt)
+		if dw > 0 {
+			a.registerClick(core.Rect{X: x, Y: r.Y, W: dw, H: 1}, a.openToastHistoryModal)
+		}
+		return
+	}
+	if a.configWatchErr != "" && avail > 0 {
+		msg := a.warnGlyph() + " Config error: " + a.cleanASCII(a.configWatchErr)
+		w := a.put(x, r.Y, avail, a.fit(msg, avail), a.styles.Chrome.Foreground(a.palette.Danger).Bold(true))
+		if w > 0 {
+			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { a.openConfigPane() })
+		}
 	}
 }

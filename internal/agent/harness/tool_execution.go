@@ -101,6 +101,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 			Mode:                     mode,
 			AgentName:                s.agentName,
 			ScratchDir:               s.scratchDir,
+			AllowedReadRoots:         s.skillAllowedReadRoots(ctx),
 			Reads:                    s.reads,
 			SensitiveFilePolicy:      sensPolicy,
 			RequireCommandPermission: reqPerm,
@@ -143,6 +144,12 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 			},
 			ReadMCPResource: func(c context.Context, serverID, uri string) (string, string, error) {
 				return s.ReadMCPResource(c, serverID, uri)
+			},
+			SearchMCPTools: func(_ context.Context, query, server string, limit int) (string, error) {
+				if s.mcpMgr == nil {
+					return "No MCP servers are configured for this session.", nil
+				}
+				return s.mcpMgr.SearchAndActivateTools(query, server, limit), nil
 			},
 			InboxHandler: s.inboxHandler,
 		}

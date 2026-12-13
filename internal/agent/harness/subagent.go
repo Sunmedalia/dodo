@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
@@ -63,6 +62,10 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 	mainProvider, mainModel, mainCfg := s.provider, s.model, s.providerCfg
 	subProvider := s.subagentProvider
 	subModel := s.subagentModel
+	parentSessionID := ""
+	if s.store != nil {
+		parentSessionID = s.store.SessionID()
+	}
 	if subProvider == nil {
 		subProvider = s.provider
 	}
@@ -151,16 +154,66 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		s.emit(Event{Kind: EventSubagentDone, TurnID: turnID, SubagentID: subID, SubagentRole: role, Subagent: result, IsError: retErr != nil || result.Status == "failed", Title: fmt.Sprintf("Subagent[%s] %s (%d in / %d out)", role, result.Status, subUsage.TotalPromptTokens(), subUsage.OutputTokens), Text: report, Usage: &subUsage})
 	}()
 	toolSpecs := subReg.SpecsForMode(mode, false)
+	subAffinity := subID
+	if parentSessionID != "" {
+		subAffinity = parentSessionID + ":" + subID
+	}
+	subCacheTTL := cfgSnap.EffectivePromptCacheTTL(providerCfg)
+
+	subMicroCutoff := 0
+	compactSubagentHistory := func(tailBudget int) bool {
+		if len(messages) <= 2 {
+			return false
+		}
+		split := SelectCompactionSplit(messages, tailBudget)
+		if split < 2 {
+			split = len(messages)
+		}
+		// Convert token budget (~half of inputBudget) to bytes (~3 bytes/token),
+		// then verify estimated tokens fit within half of inputBudget.
+		byteBudget := max(256, inputBudget*3/2)
+		summary := limitCompactionTranscript(BuildExtractiveFallbackSummary(messages[1:split], ""), byteBudget)
+		if tokCap := max(64, inputBudget/2); llm.EstimateTokens(summary) > tokCap {
+			summary = limitCompactionTranscript(summary, max(128, 2*tokCap-1))
+		}
+		// Merge original task + compacted summary into a single RoleUser message
+		// so Anthropic does not merge two adjacent user turns into one cache bucket.
+		mergedText := req.Prompt + "\n\n[Subagent Context Compacted]\n" + summary
+		compacted := []llm.Message{
+			{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: mergedText}}},
+		}
+		if split < len(messages) {
+			compacted = append(compacted, messages[split:]...)
+		}
+		messages = compacted
+		subMicroCutoff = 0
+		return true
+	}
 
 	request := func(specs []llm.ToolSpec) llm.StreamRequest {
-		r := llm.StreamRequest{Model: subModel, SystemSections: sysSections, Messages: messages, Tools: specs, MaxOutputTokens: maxOutput, ReasoningEffort: "low"}
+		r := llm.StreamRequest{
+			Model:           subModel,
+			SystemSections:  sysSections,
+			Messages:        messages,
+			Tools:           specs,
+			MaxOutputTokens: maxOutput,
+			ReasoningEffort: "low",
+			SessionAffinity: subAffinity,
+			CacheTTL:        subCacheTTL,
+		}
+		if subMicroCutoff > 0 && subMicroCutoff < len(messages) {
+			r.Messages, _ = MicroCompactUpTo(messages, subMicroCutoff)
+		}
 		if len(messages) > 2 && llm.EstimateMessagesTokens(r) > inputBudget {
-			r.Messages, _ = MicroCompactUpTo(messages, len(messages)-1)
+			candCutoff := max(1, len(messages)-2)
+			pruned, count := MicroCompactUpTo(messages, candCutoff)
+			if count > 0 {
+				r.Messages = pruned
+				subMicroCutoff = candCutoff
+			}
 			if llm.EstimateMessagesTokens(r) > inputBudget {
-				split := SelectCompactionSplit(messages, inputBudget/3)
-				if split > 1 {
-					summary := limitCompactionTranscript(BuildExtractiveFallbackSummary(messages[1:split], ""), max(64, inputBudget/2))
-					r.Messages = append([]llm.Message{messages[0], {Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: summary}}}}, messages[split:]...)
+				if compactSubagentHistory(inputBudget / 3) {
+					r.Messages = messages
 				}
 			}
 		}
@@ -212,25 +265,16 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		})
 		subUsage.Add(u)
 		s.recordSubagentUsage(u)
-		if err != nil && ctx.Err() == nil && errors.Is(err, llm.ErrContextOverflow) && !overflowTrimmed && len(messages) > 3 {
+		if err != nil && ctx.Err() == nil && errors.Is(err, llm.ErrContextOverflow) && !overflowTrimmed && len(messages) > 2 {
 			overflowTrimmed = true
-			tailStart := SelectCompactionSplit(messages, inputBudget/6)
-			if tailStart < 2 {
-				tailStart = len(messages)
+			if compactSubagentHistory(inputBudget / 6) {
+				step--
+				continue
 			}
-			summary := limitCompactionTranscript(BuildExtractiveFallbackSummary(messages[1:tailStart], ""), inputBudget/2)
-			trimmed := []llm.Message{
-				messages[0],
-				{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "[Subagent Context Compacted]\n" + summary}}},
-			}
-			trimmed = append(trimmed, messages[tailStart:]...)
-			messages = trimmed
-			step--
-			continue
 		}
 		if err != nil && ctx.Err() == nil && isRetryableStreamError(err) && streamRetries < maxStreamRetries {
 			streamRetries++
-			if sleepCtx(ctx, time.Duration(streamRetries)*streamRetryBackoff) {
+			if sleepCtx(ctx, streamRetryDelay(err, streamRetries)) {
 				step--
 				continue
 			}
@@ -267,12 +311,13 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 			Mode:                     mode,
 			AgentName:                s.agentName + " (" + role + ")",
 			ScratchDir:               s.scratchDir,
+			AllowedReadRoots:         s.skillAllowedReadRoots(ctx),
 			SensitiveFilePolicy:      sensPolicy,
 			RequireCommandPermission: reqPerm,
 			BypassPermissions:        bypass,
 			SandboxCommands:          cfgSnap.SandboxCommands,
 			AllowSubagent:            false,
-			RecordBeforeWrite:        s.recordBeforeWrite,
+			RecordWritten:            s.cps().RecordWritten,
 		}
 		outputs := make([]tools.ToolOutput, len(pendingCalls))
 		runParallelSafeBatches(ctx, len(pendingCalls), func(ci int) bool {
@@ -375,12 +420,15 @@ const subagentWrapUpPrompt = "Your step budget for this delegated task is exhaus
 
 // subagentDeniedTools are never exposed to subagents even if they report ReadOnly.
 var subagentDeniedTools = map[string]bool{
-	"Edit":           true,
-	"MultiEdit":      true,
-	"Write":          true,
-	"spawn_subagent": true,
-	"update_plan":    true,
-	"load_skill":     true,
+	"Edit":              true,
+	"MultiEdit":         true,
+	"Write":             true,
+	"Inbox":             true,
+	"spawn_subagent":    true,
+	"update_plan":       true,
+	"load_skill":        true,
+	"mcp_tool_search":   true,
+	"mcp_read_resource": true,
 }
 
 // buildSubagentRegistry builds a strict WHITELIST registry for a subagent role:

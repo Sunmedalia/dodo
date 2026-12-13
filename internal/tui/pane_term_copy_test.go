@@ -194,7 +194,7 @@ func TestQuickHintRootFileWindowsBackslashWideCursorAndZoomedSyncInput(t *testin
 		t.Fatalf("SplitActive failed: %v", err)
 	}
 	var wroteP2 []byte
-	p2Backend := &recordingTermBackend{closed: make(chan struct{}), onWrite: func(b []byte) {
+	p2Backend := &syncRecordingTermBackend{closed: make(chan struct{}), onWrite: func(b []byte) {
 		wroteP2 = append(wroteP2, b...)
 	}}
 	sess2, err := terminal.StartBackendWithOptions(p2Backend, terminal.StartOptions{Dir: ws.Root, Width: 40, Height: 20})
@@ -216,21 +216,21 @@ func TestQuickHintRootFileWindowsBackslashWideCursorAndZoomedSyncInput(t *testin
 	}
 }
 
-type recordingTermBackend struct {
+type syncRecordingTermBackend struct {
 	closed  chan struct{}
 	onWrite func([]byte)
 }
 
-func (r *recordingTermBackend) Read([]byte) (int, error) { <-r.closed; return 0, os.ErrClosed }
-func (r *recordingTermBackend) Write(p []byte) (int, error) {
+func (r *syncRecordingTermBackend) Read([]byte) (int, error) { <-r.closed; return 0, os.ErrClosed }
+func (r *syncRecordingTermBackend) Write(p []byte) (int, error) {
 	if r.onWrite != nil {
 		r.onWrite(p)
 	}
 	return len(p), nil
 }
-func (r *recordingTermBackend) Resize(int, int) error { return nil }
-func (r *recordingTermBackend) Wait() error           { <-r.closed; return nil }
-func (r *recordingTermBackend) Close() error {
+func (r *syncRecordingTermBackend) Resize(int, int) error { return nil }
+func (r *syncRecordingTermBackend) Wait() error           { <-r.closed; return nil }
+func (r *syncRecordingTermBackend) Close() error {
 	select {
 	case <-r.closed:
 	default:
@@ -238,6 +238,6 @@ func (r *recordingTermBackend) Close() error {
 	}
 	return nil
 }
-func (r *recordingTermBackend) Inspect(string, string) (terminal.Inspection, bool) {
+func (r *syncRecordingTermBackend) Inspect(string, string) (terminal.Inspection, bool) {
 	return terminal.Inspection{}, false
 }

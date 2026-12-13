@@ -135,7 +135,7 @@ func BuildRepoMap(ctx context.Context, host agent.HostEnv, focusPaths []string, 
 func isCodeFileForRepoMap(rel string) bool {
 	ext := strings.ToLower(filepath.Ext(rel))
 	switch ext {
-	case ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".kt", ".rb", ".swift", ".cs", ".php":
+	case ".go", ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".kt", ".rb", ".swift", ".cs", ".php", ".sh", ".bash", ".zsh":
 		return true
 	}
 	return false

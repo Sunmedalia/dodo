@@ -102,8 +102,12 @@ func profileForPath(path string) (langProfile, bool) {
 		return langProfile{lineComment: "#", singleStr: true, keywords: wordSet("true false null yes no")}, true
 	case ext == ".sql":
 		return langProfile{lineComment: "--", blockStart: "/*", blockEnd: "*/", singleStr: true, keywords: sqlKeywords}, true
-	case ext == ".md" || ext == ".markdown":
+	case ext == ".md" || ext == ".markdown" || ext == ".mdx":
 		return langProfile{lineComment: "#", backtickStr: true}, true
+	case ext == ".html" || ext == ".htm" || ext == ".xml" || ext == ".svg":
+		return langProfile{blockStart: "<!--", blockEnd: "-->", singleStr: true, keywords: wordSet("DOCTYPE html head body div span p a img ul ol li table tr td th form input button script style meta link title section article nav header footer main")}, true
+	case ext == ".css" || ext == ".scss" || ext == ".less":
+		return langProfile{lineComment: "//", blockStart: "/*", blockEnd: "*/", singleStr: true, hashAt: true, keywords: wordSet("display position flex grid color background margin padding border width height font z-index overflow opacity transform transition animation media keyframes import important none auto inherit initial")}, true
 	default:
 		return langProfile{}, false
 	}
@@ -226,6 +230,58 @@ func HighlightSource(path string, source []byte) ([]Span, bool) {
 		}
 	}
 	return spans, true
+}
+
+// HighlightLines highlights text for path and slices the resulting byte-offset
+// spans into per-line local byte offsets suitable for line-oriented renderers
+// (Files viewer, Diff viewer, Markdown code blocks).
+func HighlightLines(path, text string) [][]Span {
+	if text == "" {
+		return nil
+	}
+	spans, ok := HighlightSource(path, []byte(text))
+	if !ok || len(spans) == 0 {
+		return nil
+	}
+	lineCount := strings.Count(text, "\n") + 1
+	perLine := make([][]Span, lineCount)
+	lineIdx := 0
+	lineStart := 0
+	spanIdx := 0
+
+	for i := 0; i <= len(text); i++ {
+		if i < len(text) && text[i] != '\n' {
+			continue
+		}
+		lineEnd := i
+		if lineEnd > lineStart && text[lineEnd-1] == '\r' {
+			lineEnd--
+		}
+		for spanIdx < len(spans) && spans[spanIdx].End <= lineStart {
+			spanIdx++
+		}
+		for k := spanIdx; k < len(spans) && spans[k].Start < lineEnd; k++ {
+			sp := spans[k]
+			s := sp.Start
+			if s < lineStart {
+				s = lineStart
+			}
+			e := sp.End
+			if e > lineEnd {
+				e = lineEnd
+			}
+			if e > s {
+				perLine[lineIdx] = append(perLine[lineIdx], Span{
+					Start: s - lineStart,
+					End:   e - lineStart,
+					Token: sp.Token,
+				})
+			}
+		}
+		lineIdx++
+		lineStart = i + 1
+	}
+	return perLine
 }
 
 func isIdentStart(b byte) bool {

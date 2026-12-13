@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -50,6 +51,7 @@ func newTestApp(t *testing.T, w, h int) (*App, tcell.Screen, vt.MockTerm, string
 		Screen:  scr,
 		Version: "0.2.0-test",
 	})
+	t.Cleanup(func() { app.Close() })
 	app.ascii = false // Glyph assertions are independent of the test runner terminal.
 	app.Draw()
 	return app, scr, mt, dir
@@ -87,8 +89,11 @@ func TestInitialRenderWideAndNarrow(t *testing.T) {
 	if strings.Contains(header, "Menu") || strings.Contains(header, "◆ dodo") {
 		t.Fatalf("expected Menu and brand moved out of top bar: %s", header)
 	}
-	if !strings.Contains(footer, "Menu ▴") || !strings.Contains(footer, "Agent") || !strings.Contains(footer, "Tab 1/1 ▴") {
-		t.Fatalf("expected Menu ▴, Agent focus pill, and Tab 1/1 ▴ in bottom bar: %s", footer)
+	if !strings.Contains(footer, "Menu ▴") || !strings.Contains(footer, "Agent") {
+		t.Fatalf("expected Menu ▴ and Agent focus pill in bottom bar: %s", footer)
+	}
+	if strings.Contains(footer, "Tab 1/1") {
+		t.Fatalf("expected bottom bar not to duplicate top-bar tab selector: %s", footer)
 	}
 	if strings.Contains(footer, "Menu ▾") || strings.Contains(footer, "⚙") || strings.Contains(footer, "◆ dodo") || strings.Contains(footer, "^K Commands") || strings.Contains(footer, "Enter Send") {
 		t.Fatalf("expected minimal bottom bar without hints, brand, or ^K Commands: %s", footer)
@@ -262,21 +267,13 @@ func TestWorkspaceSidebarAndTabButtons(t *testing.T) {
 		t.Fatalf("expected + Tab replaced by + in top bar: %s", tabRow)
 	}
 	bottomRowTxt := strings.Split(strings.TrimSuffix(screenText(scr), "\n"), "\n")[39]
-	if !strings.Contains(bottomRowTxt, "Tab 2/2 ▴") {
-		t.Fatalf("expected upward Tab 2/2 ▴ button in the bottom bar: %s", bottomRowTxt)
+	if strings.Contains(bottomRowTxt, "Tab 2/2") {
+		t.Fatalf("expected bottom bar not to duplicate top-bar tabs: %s", bottomRowTxt)
 	}
-	// Clicking bottom-bar Tab 2/2 ▴ opens an anchored pull-up menu above the bottom bar.
-	clickLabel(39, "Tab 2/2 ▴")
-	if app.modal == nil || !app.modal.Dropdown || app.modal.Anchor == nil {
-		t.Fatalf("expected bottom Tab button to open anchored pull-up dropdown, got %+v", app.modal)
-	}
-	if app.modal.rect.Y+app.modal.rect.H > 39 {
-		t.Fatalf("expected bottom Tab pull-up menu above bottom bar: rect=%+v", app.modal.rect)
-	}
-	// Click the first tab inside the pull-up menu to switch back to tab 1.
-	clickLabel(app.modal.itemRect.Y, strings.TrimSpace(first))
+	// Clicking the first tab directly in the Top Bar switches back to tab 1 and restores Files.
+	clickLabel(0, strings.TrimSpace(first))
 	if app.modal != nil || ws.ActivePane() != files {
-		t.Fatal("expected picking first tab from pull-up menu to restore its focused Files pane")
+		t.Fatal("expected clicking first tab in top bar to restore its focused Files pane")
 	}
 
 	// Verify + picker can also create a non-Agent tab (e.g. Terminal).
@@ -493,6 +490,14 @@ func TestAgentSlashAutocompleteAndDiffReviewFlow(t *testing.T) {
 		t.Fatalf("expected 1 pending diff file")
 	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "a", tcell.ModNone))
+	deadline := time.Now().Add(3 * time.Second)
+	for ws.Review.Summary().PendingFiles != 0 && time.Now().Before(deadline) {
+		select {
+		case fn := <-app.postCh:
+			fn()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	app.Draw()
 	if ws.Review.Summary().PendingFiles != 0 {
 		t.Fatalf("expected 0 pending diff files after accepting hunk")
@@ -948,7 +953,8 @@ func TestSidebarShowsAndControlsWorkspaceTabs(t *testing.T) {
 	app.mgr.RenameWorkspaceTab("Beta")
 	app.Draw()
 
-	// Both tabs should render as tree children in the left sidebar.
+	// By default, multi-tab workspaces stay compact in the sidebar (▸2t) to avoid
+	// duplicating the Top Bar tab strip, and expand on demand when clicking ▸2t.
 	lines := strings.Split(screenText(scr), "\n")
 	sidebarSlice := func(y int) string {
 		if y < 0 || y >= len(lines) {
@@ -965,13 +971,40 @@ func TestSidebarShowsAndControlsWorkspaceTabs(t *testing.T) {
 		}
 		return b.String()
 	}
-	var sb strings.Builder
-	for y := app.sidebarRect.Y; y < app.sidebarRect.Y+app.sidebarRect.H; y++ {
-		sb.WriteString(sidebarSlice(y))
-		sb.WriteByte('\n')
+	readSidebar := func() string {
+		var sb strings.Builder
+		for y := app.sidebarRect.Y; y < app.sidebarRect.Y+app.sidebarRect.H; y++ {
+			sb.WriteString(sidebarSlice(y))
+			sb.WriteByte('\n')
+		}
+		return sb.String()
 	}
-	if !strings.Contains(sb.String(), "├─ 1 Alpha") || !strings.Contains(sb.String(), "└─ 2 Beta") {
-		t.Fatalf("expected both tabs listed as tree items in sidebar:\n%s", sb.String())
+	compactSB := readSidebar()
+	if !strings.Contains(compactSB, "▸2t") {
+		t.Fatalf("expected compact ▸2t tab count badge in collapsed sidebar:\n%s", compactSB)
+	}
+	if strings.Contains(compactSB, "├─ 1 Alpha") {
+		t.Fatalf("expected child tabs hidden until workspace is expanded:\n%s", compactSB)
+	}
+	// Click the ▸2t pill to expand child tabs on demand.
+	toggleRow, toggleX := -1, -1
+	for y := app.sidebarRect.Y; y < app.sidebarRect.Y+app.sidebarRect.H; y++ {
+		part := sidebarSlice(y)
+		if pos := strings.Index(part, "▸2t"); pos >= 0 {
+			toggleRow = y
+			toggleX = displayWidth(part[:pos])
+			break
+		}
+	}
+	if toggleRow < 0 || toggleX < 0 {
+		t.Fatalf("expected clickable ▸2t badge in sidebar:\n%s", compactSB)
+	}
+	app.HandleEvent(tcell.NewEventMouse(toggleX, toggleRow, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(toggleX, toggleRow, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+	expandedSB := readSidebar()
+	if !strings.Contains(expandedSB, "├─ 1 Alpha") || !strings.Contains(expandedSB, "└─ 2 Beta") {
+		t.Fatalf("expected both tabs listed as tree items after expanding sidebar workspace:\n%s", expandedSB)
 	}
 
 	// Create a second workspace so we can verify cross-workspace direct tab click.

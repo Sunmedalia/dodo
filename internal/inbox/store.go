@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dodo/internal/filelock"
 )
 
 const (
@@ -170,7 +172,7 @@ func (s *Store) withFileLockLocked(fn func() error) error {
 	if s.path == "" {
 		return fn()
 	}
-	unlock, err := acquireFileLock(s.path)
+	unlock, err := filelock.Acquire(s.path)
 	if err != nil {
 		return err
 	}

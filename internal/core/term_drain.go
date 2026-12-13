@@ -469,27 +469,44 @@ func (m *WorkspaceManager) flushAllPendingTerminals(wsTarget string) {
 	m.mu.RUnlock()
 	for _, t := range tabs {
 		t.VTMu.Lock()
-		t.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
+		t.FlushOutputLocked(TermDrainBudgetBytes, maxRPCPreReadDrainBatches)
 		t.VTMu.Unlock()
 	}
 }
 
 // flushTargetTerminal drains pending PTY output for the resolved terminal
-// target WITHOUT holding m.mu.
+// target WITHOUT holding m.mu, capped at maxRPCPreReadDrainBatches so continuous
+// PTY floods cannot starve muxCapture or UI rendering.
 func (m *WorkspaceManager) flushTargetTerminal(target string) {
 	m.mu.RLock()
-	_, p, err := m.resolveTargetLocked(target)
+	ws, p, err := m.resolveTargetLocked(target)
 	var tab *TerminalTab
+	wsID, wsTabID, paneID := 0, 0, 0
 	if err == nil && p != nil && p.Kind == PaneTerminal {
 		if t := p.ActiveTerminal(); t != nil && t.Session != nil && t.Session.HasPendingOutput() {
 			tab = t
+			if ws != nil {
+				wsID = ws.ID
+			}
+			if p.tab != nil {
+				wsTabID = p.tab.ID
+			}
+			paneID = p.ID
 		}
 	}
 	m.mu.RUnlock()
-	if tab != nil {
-		tab.VTMu.Lock()
-		tab.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
-		tab.VTMu.Unlock()
+	if tab == nil {
+		return
+	}
+	tab.VTMu.Lock()
+	drained, more := tab.FlushOutputLocked(TermDrainBudgetBytes, maxRPCPreReadDrainBatches)
+	tab.VTMu.Unlock()
+	if drained > 0 {
+		m.PublishPaneOutput(wsID, wsTabID, paneID)
+		m.emitChange()
+	}
+	if more {
+		m.signalTerminalDataReady()
 	}
 }
 

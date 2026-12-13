@@ -18,11 +18,13 @@ type inboxPaneView struct {
 	detailScroll  int
 	filterKind    string // "" | "unread" | "permission" | "error" | "done" | "message"
 	search        string
+	searchInput   TextInput
 	searching     bool
 	composing     bool
 	composeTo     string
 	composePrompt string
 	composeInput  string
+	composeEditor TextInput
 	returnTabID   int
 	listRect      core.Rect
 	detailRect    core.Rect
@@ -171,6 +173,17 @@ func inboxRouteLabel(m inbox.Message) string {
 	return from + "→@" + m.To
 }
 
+func (a *App) inboxRouteDisplay(m inbox.Message) string {
+	from := strings.TrimSpace(m.From)
+	if from == "" {
+		from = "agent"
+	}
+	if m.IsBroadcast() {
+		return from
+	}
+	return from + a.arrowRight() + "@" + m.To
+}
+
 func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
 	if v == nil {
 		return
@@ -193,7 +206,13 @@ func (a *App) jumpToInboxPane(msg inbox.Message) {
 		a.Toast("This message is not linked to a specific pane")
 		return
 	}
-	if ws, target := a.mgr.FocusPaneByID(msg.PaneID); ws != nil && target != nil {
+	if ws, tabID, target := a.mgr.FocusPaneByIDIn(msg.PaneID, !a.viewOverride); ws != nil && target != nil {
+		if a.viewOverride {
+			a.viewWSID = ws.ID
+			if tabID > 0 {
+				a.viewTabID = tabID
+			}
+		}
 		a.SyncFocusWithActivePane()
 		a.Toast(fmt.Sprintf("Focused %%%d [%s]", msg.PaneID, msg.From))
 		return
@@ -240,8 +259,7 @@ func (a *App) copyInboxMessage(msg inbox.Message) {
 		sb.WriteString("\n\n")
 		sb.WriteString(body)
 	}
-	_ = a.clip.Write(sb.String())
-	a.Toast(fmt.Sprintf("Copied message #%d", msg.ID))
+	a.copyToClipboard(sb.String(), fmt.Sprintf("message #%d", msg.ID))
 }
 
 func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -393,13 +411,16 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			cw = 0
 		}
 		qW := max(1, inner.W-3-cw)
-		if v.search == "" {
-			a.put(inner.X+3, y, qW, fitLabel("Search sender, title, body, event, workspace…", qW), a.styles.Raised.Foreground(a.palette.Muted))
-		} else {
-			a.put(inner.X+3, y, qW, fitLabel(v.search, qW), a.styles.Raised.Foreground(a.palette.FG))
-		}
-		if focused && v.searching && a.modal == nil {
-			cx := min(inner.X+3+qW-1, inner.X+3+displayWidth(v.search))
+		v.searchInput.SyncFrom(v.search)
+		cx := v.searchInput.Render(
+			a,
+			inner.X+3, y, qW,
+			a.styles.Raised.Foreground(a.palette.FG),
+			a.styles.Raised.Foreground(a.palette.Muted),
+			"Search sender, title, body, event, workspace"+a.ellipsis(),
+			false,
+		)
+		if focused && v.searching && a.screen != nil && a.modal == nil {
 			a.screen.ShowCursor(cx, y)
 		}
 		y++
@@ -521,7 +542,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			}
 			rightText := kindTag
 			if isUnread {
-				rightText = "NEW · " + kindTag
+				rightText = "NEW" + a.dotSep() + kindTag
 			}
 			if tsStr != "" {
 				rightText += "  " + tsStr
@@ -552,7 +573,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			iconStr := a.inboxKindIcon(m.Kind) + " "
 			cx += a.put(cx, curY, max(0, line1End-cx), iconStr, baseSt.Foreground(kindColor).Bold(true))
 
-			routeStr := "[" + inboxRouteLabel(m) + "] "
+			routeStr := "[" + a.inboxRouteDisplay(m) + "] "
 			cx += a.put(cx, curY, max(0, line1End-cx), routeStr, baseSt.Foreground(a.palette.Accent).Bold(true))
 
 			sumSt := baseSt.Foreground(a.palette.FG)
@@ -560,7 +581,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 				sumSt = sumSt.Bold(true)
 			}
 			if rem := line1End - cx; rem > 0 {
-				a.put(cx, curY, rem, fitLabel(m.Summary(), rem), sumSt)
+				a.put(cx, curY, rem, a.fit(m.Summary(), rem), sumSt)
 			}
 
 			// Line 2: preview snippet + metadata (workspace / pane / event).
@@ -584,9 +605,9 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 					bodyPreview = strings.Join(strings.Fields(bodyPreview), " ")
 					meta = append(meta, bodyPreview)
 				}
-				subText := strings.Join(meta, " · ")
+				subText := strings.Join(meta, a.dotSep())
 				subSt := baseSt.Foreground(a.palette.Muted)
-				a.put(inner.X+4, curY+1, max(0, contentW-5), fitLabel(subText, max(0, contentW-5)), subSt)
+				a.put(inner.X+4, curY+1, max(0, contentW-5), a.fit(subText, max(0, contentW-5)), subSt)
 			}
 
 			rowIdx := idx
@@ -615,7 +636,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 	} else if v.searching {
 		hint = "Type to filter · Enter keep · Esc clear"
 	}
-	a.put(inner.X+1, bottomY, max(0, inner.W-2), fitLabel(hint, max(0, inner.W-2)), a.styles.Muted)
+	a.put(inner.X+1, bottomY, max(0, inner.W-2), a.fit(a.cleanASCII(hint), max(0, inner.W-2)), a.styles.Muted)
 }
 
 func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Message, msg inbox.Message, inner core.Rect, focused bool) {
@@ -744,14 +765,14 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 		details = append(details, "Read by: "+strings.Join(readers, ", "))
 	}
 	if len(details) > 0 {
-		metaLines = append(metaLines, strings.Join(details, " · "))
+		metaLines = append(metaLines, strings.Join(details, a.dotSep()))
 	}
 
 	if y+len(metaLines)+2 < inner.Y+inner.H {
 		metaR := core.Rect{X: inner.X, Y: y, W: inner.W, H: len(metaLines)}
 		a.fill(metaR, a.styles.Raised)
 		for i, ml := range metaLines {
-			a.put(inner.X+2, y+i, max(0, inner.W-4), fitLabel(ml, max(0, inner.W-4)), a.styles.Raised.Foreground(a.palette.Muted))
+			a.put(inner.X+2, y+i, max(0, inner.W-4), a.fit(a.cleanASCII(ml), max(0, inner.W-4)), a.styles.Raised.Foreground(a.palette.Muted))
 		}
 		y += len(metaLines)
 		a.put(inner.X, y, inner.W, strings.Repeat(g.h, inner.W), a.styles.Border)
@@ -861,7 +882,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	if v.composing {
 		hint = "Enter send · Esc cancel · prefix @agent for direct delivery"
 	}
-	a.put(inner.X+1, bottomY, max(0, inner.W-2), fitLabel(hint, max(0, inner.W-2)), a.styles.Muted)
+	a.put(inner.X+1, bottomY, max(0, inner.W-2), a.fit(a.cleanASCII(hint), max(0, inner.W-2)), a.styles.Muted)
 }
 
 func (a *App) drawInboxComposeBar(v *inboxPaneView, r core.Rect, focused bool) {
@@ -876,36 +897,34 @@ func (a *App) drawInboxComposeBar(v *inboxPaneView, r core.Rect, focused bool) {
 	if prompt == "" {
 		prompt = "Send to Agent Inbox"
 	}
-	a.put(r.X+1, r.Y+1, max(0, r.W-2), fitLabel("✎ "+prompt+" (Enter send · Esc cancel)", max(0, r.W-2)), a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
+	editMark := "✎ "
+	if a.ascii {
+		editMark = "* "
+	}
+	a.put(r.X+1, r.Y+1, max(0, r.W-2), a.fit(editMark+prompt+" (Enter send"+a.dotSep()+"Esc cancel)", max(0, r.W-2)), a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 
 	inR := core.Rect{X: r.X, Y: r.Y + 2, W: r.W, H: 1}
 	a.fill(inR, a.styles.Surface)
 	px := r.X + 1
 	px += a.put(px, r.Y+2, 2, "> ", a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
-	placeholder := "@codex please review (or plain text to broadcast)…"
+	placeholder := "@codex please review (or plain text to broadcast)" + a.ellipsis()
 	if v.composeTo != "" {
 		toPrefix := "@" + v.composeTo + " "
 		maxPrefix := max(0, r.X+r.W-px-6)
-		px += a.put(px, r.Y+2, maxPrefix, fitLabel(toPrefix, maxPrefix), a.styles.Surface.Foreground(a.palette.Info).Bold(true))
-		placeholder = "Type reply message…"
+		px += a.put(px, r.Y+2, maxPrefix, a.fit(toPrefix, maxPrefix), a.styles.Surface.Foreground(a.palette.Info).Bold(true))
+		placeholder = "Type reply message" + a.ellipsis()
 	}
 	inW := max(1, r.X+r.W-px-1)
-	if v.composeInput == "" {
-		a.put(px, r.Y+2, inW, fitLabel(placeholder, inW), a.styles.Surface.Foreground(a.palette.Muted))
-	} else {
-		shown := v.composeInput
-		// Keep the tail visible when input is longer than the field.
-		for displayWidth(shown) > inW && len([]rune(shown)) > 1 {
-			shown = string([]rune(shown)[1:])
-		}
-		a.put(px, r.Y+2, inW, shown, a.styles.Surface.Foreground(a.palette.FG))
-	}
-	if focused && a.modal == nil {
-		shown := v.composeInput
-		for displayWidth(shown) > inW && len([]rune(shown)) > 1 {
-			shown = string([]rune(shown)[1:])
-		}
-		cx := min(px+inW-1, px+displayWidth(shown))
+	v.composeEditor.SyncFrom(v.composeInput)
+	cx := v.composeEditor.Render(
+		a,
+		px, r.Y+2, inW,
+		a.styles.Surface.Foreground(a.palette.FG),
+		a.styles.Surface.Foreground(a.palette.Muted),
+		placeholder,
+		false,
+	)
+	if focused && a.screen != nil && a.modal == nil {
 		a.screen.ShowCursor(cx, r.Y+2)
 	}
 }
@@ -929,6 +948,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			v.composing = false
 			v.composeTo = ""
 			v.composeInput = ""
+			v.composeEditor.Clear()
 		case "enter":
 			body := strings.TrimSpace(v.composeInput)
 			if v.composeTo != "" {
@@ -947,16 +967,11 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			v.composing = false
 			v.composeTo = ""
 			v.composeInput = ""
-		case "backspace":
-			if len(v.composeInput) > 0 {
-				rs := []rune(v.composeInput)
-				v.composeInput = string(rs[:len(rs)-1])
-			}
-		case "ctrl+u":
-			v.composeInput = ""
+			v.composeEditor.Clear()
 		default:
-			if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				v.composeInput += s
+			v.composeEditor.SyncFrom(v.composeInput)
+			if handled, changed := v.composeEditor.HandleKey(e, name); handled && changed {
+				v.composeInput = v.composeEditor.Value()
 			}
 		}
 		return
@@ -1028,6 +1043,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		case "escape":
 			v.searching = false
 			v.search = ""
+			v.searchInput.Clear()
 			v.selected = 0
 			v.scroll = 0
 		case "enter":
@@ -1041,21 +1057,18 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 				v.selected++
 			}
 		case "backspace":
-			if len(v.search) > 0 {
-				rs := []rune(v.search)
-				v.search = string(rs[:len(rs)-1])
+			v.searchInput.SyncFrom(v.search)
+			if v.searchInput.Empty() {
+				v.searching = false
+			} else if v.searchInput.Backspace() {
+				v.search = v.searchInput.Value()
 				v.selected = 0
 				v.scroll = 0
-			} else {
-				v.searching = false
 			}
-		case "ctrl+u":
-			v.search = ""
-			v.selected = 0
-			v.scroll = 0
 		default:
-			if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				v.search += s
+			v.searchInput.SyncFrom(v.search)
+			if handled, changed := v.searchInput.HandleKey(e, name); handled && changed {
+				v.search = v.searchInput.Value()
 				v.selected = 0
 				v.scroll = 0
 			}
@@ -1071,6 +1084,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 	case "escape":
 		if v.search != "" {
 			v.search = ""
+			v.searchInput.Clear()
 			v.selected = 0
 			v.scroll = 0
 			return
@@ -1082,7 +1096,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		if v.selected+1 < len(filtered) {
 			v.selected++
 		}
-	case "k", "up", "ctrl+p":
+	case "k", "up":
 		if v.selected > 0 {
 			v.selected--
 		}

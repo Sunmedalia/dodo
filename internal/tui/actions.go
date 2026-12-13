@@ -17,6 +17,7 @@ func (a *App) togglePane(kind core.PaneKind) {
 	wsID, tabID := a.viewScope()
 	p := a.mgr.TogglePaneIn(wsID, tabID, kind)
 	a.initConfigPane(p)
+	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
 }
 
@@ -25,6 +26,7 @@ func (a *App) togglePaneVisibility(kind core.PaneKind) {
 	wsID, tabID := a.viewScope()
 	p := a.mgr.TogglePaneVisibilityIn(wsID, tabID, kind)
 	a.initConfigPane(p)
+	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
 }
 
@@ -34,6 +36,7 @@ func (a *App) hideActivePane() {
 		a.Toast(err.Error())
 		return
 	}
+	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
 	a.Toast("Pane hidden — still running (Ctrl+K → Restore Hidden Pane)")
 }
@@ -49,6 +52,7 @@ func (a *App) closeActivePane() {
 
 func (a *App) closePane(paneID int) {
 	doClose := func() {
+		a.cancelConfigPaneThemePreview(paneID)
 		if err := a.mgr.ClosePane(paneID); err != nil {
 			a.Toast(err.Error())
 			return
@@ -64,6 +68,7 @@ func (a *App) closePane(paneID int) {
 			if err := a.mgr.HidePane(paneID); err != nil {
 				a.Toast(err.Error())
 			}
+			a.reconcileThemePreview()
 			a.SyncFocusWithActivePane()
 		}})
 }
@@ -83,6 +88,7 @@ func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 			a.Toast(err.Error())
 			return
 		}
+		a.reconcileThemePreview()
 		if after != nil {
 			after()
 		}
@@ -128,8 +134,11 @@ func (a *App) closeWorkspace(wsID int) {
 		return
 	}
 	modal := a.modal
-	go func() {
-		snap, err := gitservice.SnapshotWorktreeChanges(context.Background(), root)
+	a.spawnBG(func(bgCtx context.Context) {
+		snap, err := gitservice.SnapshotWorktreeChanges(bgCtx, root)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			// Only update the confirm dialog this check belongs to; if the user
 			// has dismissed it or opened something else, drop the result.
@@ -139,7 +148,7 @@ func (a *App) closeWorkspace(wsID int) {
 			modal.Items[1] = a.worktreeRemovalItem(wsID, title, root, snap, err)
 			modal.refilter()
 		})
-	}()
+	})
 }
 
 // worktreeRemovalItem builds the "close and delete the worktree" option for a
@@ -198,8 +207,11 @@ func (a *App) closeWorkspaceAndRemoveWorktree(wsID int, title, root string, conf
 // stopped, so the forced path re-checks the changes one last time and, if they
 // differ from what was confirmed, asks again with the current list.
 func (a *App) removeWorktreeAsync(root string, confirmed *gitservice.WorktreeSnapshot) {
-	go func() {
-		err := a.mgr.RemoveWorktree(context.Background(), root, confirmed)
+	a.spawnBG(func(bgCtx context.Context) {
+		err := a.mgr.RemoveWorktree(bgCtx, root, confirmed)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if err == nil {
 				a.Toast("Removed worktree " + root)
@@ -224,7 +236,7 @@ func (a *App) removeWorktreeAsync(root string, confirmed *gitservice.WorktreeSna
 			a.openConfirmModal("Worktree changed — force-remove it?", discardDetail(root, current),
 				"Force-remove worktree", func() { a.removeWorktreeAsync(root, &current) })
 		})
-	}()
+	})
 }
 
 func (a *App) cycleWorkspaceTab(delta int) {

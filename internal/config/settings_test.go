@@ -130,3 +130,28 @@ func TestSaveShellExtraPathsAgentsAndReview(t *testing.T) {
 		t.Fatalf("claude agent = %+v", c.Agents["claude"])
 	}
 }
+
+func TestUpdateKeybindingsConfigPreservesEmptyUnbind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.jsonc")
+	if err := UpdateKeybindingsConfig(path, func(bindings map[string]string) error {
+		bindings["alt+t"] = ""
+		bindings["ctrl+t"] = "new_tab"
+		bindings["  "] = "ignored"
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateKeybindingsConfig: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if v, ok := cfg.Keybindings["alt+t"]; !ok || v != "" {
+		t.Fatalf("expected alt+t unbind entry preserved, got ok=%v v=%q map=%+v", ok, v, cfg.Keybindings)
+	}
+	if cfg.Keybindings["ctrl+t"] != "new_tab" {
+		t.Fatalf("expected ctrl+t=new_tab, got %+v", cfg.Keybindings)
+	}
+	if len(cfg.Keybindings) != 2 {
+		t.Fatalf("expected 2 keybindings, got %+v", cfg.Keybindings)
+	}
+}

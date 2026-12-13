@@ -30,13 +30,13 @@ func (p *OpenAIResponsesProvider) Capabilities() ProviderCapabilities {
 		SupportsPromptCache: true,
 		SupportsThinking:    true,
 		SupportsTools:       true,
-		SupportsAffinity:    true,
+		SupportsAffinity:    isOfficialOpenAIEndpoint(p.baseURL),
 	}
 }
 
 func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
 	req = ApplyCachePolicy("openai-responses", req)
-	modelInfo := ResolveModelInfo(req.Model, p.cfg)
+	modelInfo := ResolveModelInfo(req.Model, p.cfgSnapshot())
 
 	maxOut := req.MaxOutputTokens
 	if maxOut <= 0 {
@@ -360,6 +360,44 @@ func encodeOpenAIResponsesInput(msgs []Message) []map[string]any {
 	for _, m := range msgs {
 		switch m.Role {
 		case RoleUser:
+			hasImages := false
+			for _, p := range m.Parts {
+				if p.Type == "image" && p.Data != "" {
+					hasImages = true
+					break
+				}
+			}
+			if hasImages {
+				var content []map[string]any
+				for _, p := range m.Parts {
+					switch p.Type {
+					case "text":
+						if p.Text != "" {
+							content = append(content, map[string]any{"type": "input_text", "text": p.Text})
+						}
+					case "image":
+						if p.Data == "" {
+							continue
+						}
+						mime := p.MimeType
+						if mime == "" {
+							mime = "image/png"
+						}
+						content = append(content, map[string]any{
+							"type":      "input_image",
+							"image_url": "data:" + mime + ";base64," + p.Data,
+						})
+					}
+				}
+				if len(content) > 0 {
+					items = append(items, map[string]any{
+						"type":    "message",
+						"role":    "user",
+						"content": content,
+					})
+				}
+				continue
+			}
 			var sb strings.Builder
 			for _, p := range m.Parts {
 				if p.Type == "text" && p.Text != "" {
