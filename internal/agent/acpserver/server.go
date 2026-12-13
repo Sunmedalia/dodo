@@ -12,12 +12,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
+	"dodo/internal/workspace"
 	"github.com/sourcegraph/jsonrpc2"
 )
 
@@ -25,7 +27,11 @@ import (
 type Options struct {
 	Version          string
 	Config           config.NativeAgentConfig
+	ConfigDir        string
 	Secrets          map[string]string
+	MCPSecrets       map[string]config.BoundMCPSecret
+	TrustedFolders   []string
+	Backend          workspace.Backend
 	ProviderID       string
 	ProviderCfg      config.LLMProviderConfig
 	Provider         llm.Provider
@@ -339,7 +345,7 @@ func (s *Server) createSession(ctx context.Context, conn *jsonrpc2.Conn, cwd, se
 		if providerID != "" {
 			key, _ := config.ResolveProviderAPIKey(providerID, providerCfg, s.opts.Secrets)
 			var err error
-			provider, err = llm.NewProvider(providerID, providerCfg, key, "")
+			provider, err = llm.NewProviderWithSecrets(providerID, providerCfg, key, "", s.opts.Secrets)
 			if err != nil {
 				return nil, err
 			}
@@ -349,8 +355,8 @@ func (s *Server) createSession(ctx context.Context, conn *jsonrpc2.Conn, cwd, se
 		return nil, errors.New("no LLM provider configured for dodo")
 	}
 
-	host := agent.NewLocalHostEnv(cwd, false, s.opts.AutoApprove)
-	host.SecretEnv = agent.ProviderSecretEnvNames(s.opts.Config)
+	host := agent.NewLocalHostEnvWithBackend(cwd, false, s.opts.AutoApprove, s.opts.Backend)
+	host.SetSecretEnv(agent.ProviderSecretEnvNames(s.opts.Config))
 	var sid string
 	host.PermissionFn = func(pctx context.Context, preq acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
 		// Auto-approval never covers high-risk commands or hook "ask" gates: those are
@@ -420,30 +426,40 @@ func (s *Server) createSession(ctx context.Context, conn *jsonrpc2.Conn, cwd, se
 	}
 
 	sess, err := harness.NewSession(harness.Options{
-		StreamOutput:       harness.StreamAppendTextAndThinking,
-		AgentName:          config.NativeAgentID,
-		WorkspaceKey:       cwd,
-		SessionID:          sessionID,
-		SessionDir:         s.opts.SessionDir,
-		CheckpointDir:      s.opts.CheckpointDir,
-		Config:             s.opts.Config,
-		ProviderID:         providerID,
-		ProviderCfg:        providerCfg,
-		Provider:           provider,
-		Model:              model,
-		SubagentProvider:   s.opts.SubagentProvider,
-		SubagentModel:      s.opts.SubagentModel,
-		CompactionProvider: compProv,
-		CompactionModel:    compModel,
-		CompactionProvCfg:  compProvCfg,
-		Fallbacks:          fallbacks,
-		Host:               host,
+		StreamOutput:        harness.StreamAppendTextAndThinking,
+		AgentName:           config.NativeAgentID,
+		WorkspaceKey:        cwd,
+		SessionID:           sessionID,
+		SessionDir:          s.opts.SessionDir,
+		CheckpointDir:       s.opts.CheckpointDir,
+		ConfigDir:           s.opts.ConfigDir,
+		Config:              s.opts.Config,
+		MCPSecrets:          s.opts.MCPSecrets,
+		WorkspaceMCPTrusted: config.IsLocalFolderTrusted(s.opts.TrustedFolders, cwd),
+		ProviderID:          providerID,
+		ProviderCfg:         providerCfg,
+		Provider:            provider,
+		Model:               model,
+		SubagentProvider:    s.opts.SubagentProvider,
+		SubagentModel:       s.opts.SubagentModel,
+		CompactionProvider:  compProv,
+		CompactionModel:     compModel,
+		CompactionProvCfg:   compProvCfg,
+		Fallbacks:           fallbacks,
+		Host:                host,
 		OnEvent: func(ev harness.Event) {
 			s.forwardEvent(ctx, conn, sid, ev)
 		},
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(s.opts.Config.MCPServers) > 0 || config.IsLocalFolderTrusted(s.opts.TrustedFolders, cwd) {
+		go func() {
+			mcpCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			_ = sess.ConnectMCPServers(mcpCtx)
+		}()
 	}
 	sid = sess.SessionID()
 	s.mu.Lock()

@@ -373,6 +373,12 @@ func BuildCompactionTranscript(msgs []llm.Message, maxBytes int) string {
 				}
 				transcript.WriteString(txt)
 				transcript.WriteByte('\n')
+			case "image":
+				mime := p.MimeType
+				if mime == "" {
+					mime = "image"
+				}
+				fmt.Fprintf(&transcript, "[Attached image (%s)]\n", mime)
 			case "tool_use":
 				args := string(p.Input)
 				if len(args) > 400 {

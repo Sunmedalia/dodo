@@ -20,6 +20,8 @@ import (
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
+	"dodo/internal/workspace"
 )
 
 // Exit codes for --agent-run (keep in sync with the flag help text).
@@ -139,7 +141,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		return 1, errors.New("no LLM provider/model configured; configure nativeAgent in config.json or set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY")
 	}
 	apiKey, _ := config.ResolveProviderAPIKey(provID, provCfg, cfg.AgentSecrets)
-	provider, err := newAgentCLIProvider(provID, provCfg, apiKey, "")
+	provider, err := newAgentCLIProvider(provID, config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets), apiKey, "")
 	if err != nil {
 		return 1, err
 	}
@@ -149,7 +151,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	if spID := strings.TrimSpace(na.SubagentProvider); spID != "" {
 		if spCfg, ok := na.Providers[spID]; ok && !spCfg.Disabled {
 			spKey, _ := config.ResolveProviderAPIKey(spID, spCfg, cfg.AgentSecrets)
-			if sp, spErr := newAgentCLIProvider(spID, spCfg, spKey, ""); spErr == nil {
+			if sp, spErr := newAgentCLIProvider(spID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); spErr == nil {
 				subProv = sp
 				if subModel == "" {
 					subModel = spCfg.DefaultModel
@@ -164,7 +166,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	if cpID := strings.TrimSpace(na.CompactionProvider); cpID != "" {
 		if cpCfg, ok := na.Providers[cpID]; ok && !cpCfg.Disabled {
 			cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, cfg.AgentSecrets)
-			if cp, cpErr := newAgentCLIProvider(cpID, cpCfg, cpKey, ""); cpErr == nil {
+			if cp, cpErr := newAgentCLIProvider(cpID, config.ExpandProviderConfigHeaders(cpCfg, cfg.AgentSecrets), cpKey, ""); cpErr == nil {
 				compProv = cp
 				compProvCfg = cpCfg
 				if compModel == "" {
@@ -199,13 +201,15 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 			continue
 		}
 		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, cfg.AgentSecrets)
-		if fp, fpErr := newAgentCLIProvider(fbID, fbCfg, fbKey, ""); fpErr == nil {
+		if fp, fpErr := newAgentCLIProvider(fbID, config.ExpandProviderConfigHeaders(fbCfg, cfg.AgentSecrets), fbKey, ""); fpErr == nil {
 			fallbacks = append(fallbacks, harness.FallbackEntry{ProviderID: fbID, ProviderCfg: fbCfg, Provider: fp, Model: fbModel})
 		}
 	}
 
-	host := agent.NewLocalHostEnv(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove || na.EffectiveMode() == "bypass")
-	host.SecretEnv = agent.ProviderSecretEnvNames(na)
+	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
+	defer backend.Close()
+	host := agent.NewLocalHostEnvWithBackend(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove || na.EffectiveMode() == "bypass", backend)
+	host.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	enc := json.NewEncoder(os.Stdout)
 	var outMu sync.Mutex // harness already serializes events; keep output writes atomic regardless
 
@@ -310,10 +314,20 @@ func runACPServerCLI(cfg config.Config, autoApprove bool) error {
 	printConfigLoadWarnings(os.Stderr, cfg)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	cfgDir := ""
+	if cfg.FilePath != "" {
+		cfgDir = filepath.Dir(cfg.FilePath)
+	}
+	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
+	defer backend.Close()
 	return acpserver.ServeStdio(ctx, acpserver.Options{
-		Version:     version,
-		Config:      cfg.NativeAgent,
-		Secrets:     cfg.AgentSecrets,
-		AutoApprove: autoApprove,
+		Version:        version,
+		Config:         cfg.NativeAgent,
+		ConfigDir:      cfgDir,
+		Secrets:        cfg.AgentSecrets,
+		MCPSecrets:     cfg.AgentMCPSecrets,
+		TrustedFolders: cfg.TrustedFolders,
+		Backend:        backend,
+		AutoApprove:    autoApprove,
 	})
 }

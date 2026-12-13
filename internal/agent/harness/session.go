@@ -336,8 +336,61 @@ func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
 	return node, nil
 }
 
+func sanitizeMessageForDisk(msg llm.Message) (llm.Message, bool) {
+	hasImage := false
+	for _, p := range msg.Parts {
+		if p.Type == "image" && p.Data != "" {
+			hasImage = true
+			break
+		}
+	}
+	if !hasImage {
+		return msg, false
+	}
+	parts := make([]llm.ContentPart, len(msg.Parts))
+	for i, p := range msg.Parts {
+		if p.Type == "image" && p.Data != "" {
+			mime := p.MimeType
+			if mime == "" {
+				mime = "image"
+			}
+			parts[i] = llm.ContentPart{
+				Type: "text",
+				Text: fmt.Sprintf("[Attached image (%s) omitted from session log]", mime),
+			}
+			continue
+		}
+		parts[i] = p
+	}
+	msg.Parts = parts
+	return msg, true
+}
+
+func sanitizeNodeForDisk(node SessionNode) SessionNode {
+	if node.Message != nil {
+		if sanitized, changed := sanitizeMessageForDisk(*node.Message); changed {
+			node.Message = &sanitized
+		}
+	}
+	if len(node.PreservedTail) > 0 {
+		var tailCopy []llm.Message
+		for i, m := range node.PreservedTail {
+			if sanitized, changed := sanitizeMessageForDisk(m); changed {
+				if tailCopy == nil {
+					tailCopy = append([]llm.Message(nil), node.PreservedTail...)
+				}
+				tailCopy[i] = sanitized
+			}
+		}
+		if tailCopy != nil {
+			node.PreservedTail = tailCopy
+		}
+	}
+	return node
+}
+
 func appendSessionRecord(path string, node SessionNode, durable bool) (err error) {
-	raw, err := json.Marshal(node)
+	raw, err := json.Marshal(sanitizeNodeForDisk(node))
 	if err != nil {
 		return err
 	}
@@ -741,16 +794,27 @@ func summarizeSessionNodes(sid, leafID string, nodes []SessionNode) SessionSumma
 
 // LoadSessionPreview returns summary metadata and bounded transcript entries for History preview UI.
 func LoadSessionPreview(baseDir, workspaceKey, sessionID string, maxEntries int) (SessionSummary, []SessionPreviewEntry, error) {
-	if maxEntries <= 0 {
-		maxEntries = 32
-	}
 	st, err := OpenSessionStore(baseDir, workspaceKey, sessionID)
 	if err != nil {
 		return SessionSummary{}, nil, err
 	}
+	sum, entries := PreviewFromStore(st, maxEntries)
+	return sum, entries, nil
+}
+
+// PreviewFromStore extracts summary metadata and bounded transcript preview entries
+// from an already-opened SessionStore without re-reading or re-parsing JSONL from disk.
+func PreviewFromStore(st *SessionStore, maxEntries int) (SessionSummary, []SessionPreviewEntry) {
+	if st == nil {
+		return SessionSummary{}, nil
+	}
+	if maxEntries <= 0 {
+		maxEntries = 32
+	}
+	sessionID := st.SessionID()
 	allNodes := st.Nodes()
 	if len(allNodes) == 0 {
-		return SessionSummary{SessionID: sessionID, Title: "Empty session"}, nil, nil
+		return SessionSummary{SessionID: sessionID, Title: "Empty session"}, nil
 	}
 	sum := summarizeSessionNodes(sessionID, st.LeafID(), allNodes)
 	lineage := st.ActiveLineageNodes()
@@ -841,7 +905,7 @@ func LoadSessionPreview(baseDir, workspaceKey, sessionID string, maxEntries int)
 	if len(entries) > maxEntries {
 		entries = entries[len(entries)-maxEntries:]
 	}
-	return sum, entries, nil
+	return sum, entries
 }
 
 func truncatePreview(s string, maxChars int) string {

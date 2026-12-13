@@ -43,7 +43,7 @@ func (p *AnthropicProvider) Capabilities() ProviderCapabilities {
 }
 
 func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
-	if p.apiKey == "" {
+	if p.apiKey == "" && !p.hasCustomHeader("x-api-key", "authorization") {
 		return Usage{}, "", &APIError{Provider: p.id, StatusCode: 401, Message: "missing Anthropic API key", Kind: ErrAuth}
 	}
 	cfg := p.cfgSnapshot()
@@ -490,6 +490,22 @@ func encodeAnthropicMessagesWithTTL(msgs []Message, cacheTTL string) []map[strin
 					continue
 				}
 				blk = map[string]any{"type": "text", "text": p.Text}
+			case "image":
+				if p.Data == "" {
+					continue
+				}
+				mime := p.MimeType
+				if mime == "" {
+					mime = "image/png"
+				}
+				blk = map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": mime,
+						"data":       p.Data,
+					},
+				}
 			case "thinking":
 				if p.Signature == "" {
 					continue

@@ -89,12 +89,15 @@ const (
 
 // ContentPart is a provider-agnostic message block.
 type ContentPart struct {
-	Type string `json:"type"` // "text" | "thinking" | "redacted_thinking" | "tool_use" | "tool_result"
+	Type string `json:"type"` // "text" | "image" | "thinking" | "redacted_thinking" | "tool_use" | "tool_result"
 	Text string `json:"text,omitempty"`
 	// Signature is the Anthropic per-block thinking signature, or, on a
 	// "tool_use" part, the Gemini thoughtSignature of that functionCall part.
 	Signature string `json:"signature,omitempty"`
-	// Data holds the opaque payload of an Anthropic "redacted_thinking" block.
+	// MimeType identifies the media type (e.g. "image/png") for "image" parts.
+	MimeType string `json:"mimeType,omitempty"`
+	// Data holds the opaque payload of an Anthropic "redacted_thinking" block,
+	// or base64-encoded bytes for an "image" part.
 	Data string `json:"data,omitempty"`
 	// ItemID and EncryptedContent preserve OpenAI Responses API reasoning items
 	// across stateless (store:false) multi-turn tool loops.
@@ -532,13 +535,19 @@ func EstimateTokens(text string) int {
 	return n
 }
 
+// EstimatedImageTokens is a conservative fixed token budget per attached image
+// so visual inputs are neither undercounted (6 tokens) nor miscounted by raw
+// base64 byte length (~580k tokens for a 2 MiB PNG).
+const EstimatedImageTokens = 1600
+
 // EstimatePartTokens estimates prompt tokens contributed by a single ContentPart,
 // including opaque reasoning/signature/redacted blobs replayed across turns.
-// Image parts carry base64 payloads in Data that are billed by vision tile count
-// rather than raw base64 byte length, so they use a fixed conservative estimate.
 func EstimatePartTokens(p ContentPart) int {
 	if p.Type == "image" {
-		return 1600 + EstimateTokens(p.Text) + 6
+		if p.Data == "" {
+			return 0
+		}
+		return EstimatedImageTokens + EstimateTokens(p.Text)
 	}
 	return EstimateTokens(p.Text) +
 		EstimateTokens(string(p.Input)) +

@@ -4,30 +4,55 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"dodo/internal/core"
 	"dodo/internal/syntax"
 	"github.com/gdamore/tcell/v3"
 )
 
+const filesAsyncTimeout = 10 * time.Second
+
 type filesPaneView struct {
-	focusTree   bool
-	treeIdx     int
-	treeScroll  int
-	followTree  bool
-	filterMode  bool
-	filter      string
-	codeLine    int // 0-based cursor line in code viewer
-	codeScroll  int
-	followCode  bool
-	selAnchor   int // >= 0 when visual line selection is active
-	searchMode  bool
-	searchQuery string
+	focusTree      bool
+	treeIdx        int
+	treeScroll     int
+	followTree     bool
+	filterMode     bool
+	filter         string
+	filterInput    TextInput
+	codeLine       int // 0-based cursor line in code viewer
+	codeScroll     int
+	followCode     bool
+	horizScroll    int
+	maxHorizScroll int
+	wrap           bool
+	selAnchor      int // >= 0 when visual line selection is active
+	searchMode     bool
+	searchQuery    string
+	searchInput    TextInput
 
 	// Per-frame hit rects so mouse wheel scrolls whichever sub-panel is under the cursor.
 	treeRect core.Rect
 	codeRect core.Rect
+
+	// Cached tree rows keyed by (FilesController ptr, TreeRev, filter)
+	treeCacheFC        *core.FilesController
+	treeCacheRev       uint64
+	treeCacheFilter    string
+	treeCacheValid     bool
+	treeCacheRows      []core.TreeRow
+	treeCacheTruncated bool
+
+	// Async open / toggle guards & cancellation for superseded requests
+	treeSeq      uint64
+	openSeq      uint64
+	treeCancel   context.CancelFunc
+	openCancel   context.CancelFunc
+	togglingPath string
+	openingPath  string
 
 	// Markdown formatted preview state (active by default for .md / .markdown files).
 	lastOpenPath string
@@ -60,6 +85,25 @@ func (v *filesPaneView) syncOpenedFile(relPath string) {
 	v.mdRawMode = false
 	v.mdScroll = 0
 	v.mdMatchLine = -1
+	v.horizScroll = 0
+}
+
+func (v *filesPaneView) treeRowsCached(fc *core.FilesController) ([]core.TreeRow, bool) {
+	if fc == nil {
+		return nil, false
+	}
+	rev := fc.TreeRev()
+	if v.treeCacheValid && v.treeCacheFC == fc && v.treeCacheRev == rev && v.treeCacheFilter == v.filter {
+		return v.treeCacheRows, v.treeCacheTruncated
+	}
+	rows, truncated, snapRev := fc.TreeRowsWithRev(v.filter)
+	v.treeCacheFC = fc
+	v.treeCacheRev = snapRev
+	v.treeCacheFilter = v.filter
+	v.treeCacheRows = rows
+	v.treeCacheTruncated = truncated
+	v.treeCacheValid = true
+	return rows, truncated
 }
 
 func isMarkdownFile(relPath string) bool {
@@ -98,6 +142,93 @@ func paneFilesCtrl(ws *core.Workspace, p *core.Pane) *core.FilesController {
 	return nil
 }
 
+func (a *App) hasLoadingFiles() bool {
+	for _, fv := range a.filesViews {
+		if fv != nil && (fv.openingPath != "" || fv.togglingPath != "") {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) toggleDirAsync(fc *core.FilesController, paneID int, path string) {
+	if fc == nil || path == "" {
+		return
+	}
+	v := a.filesView(paneID)
+	if v.treeCancel != nil {
+		v.treeCancel()
+	}
+	// Flip expanded state and allocate treeGen synchronously on the UI thread
+	// before spawning so cancelled earlier workers can never mutate expanded or
+	// steal a newer generation.
+	gen := fc.ToggleDirState(path)
+	v.treeSeq++
+	seq := v.treeSeq
+	v.togglingPath = path
+	v.treeCacheValid = false
+	baseCtx := a.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	reqCtx, reqCancel := context.WithTimeout(baseCtx, filesAsyncTimeout)
+	v.treeCancel = reqCancel
+	a.spawnBG(func(bgCtx context.Context) {
+		defer reqCancel()
+		_ = fc.RefreshVisibleTreeWithGen(reqCtx, gen)
+		if bgCtx.Err() != nil {
+			return
+		}
+		a.Post(func() {
+			if v.treeSeq == seq {
+				v.togglingPath = ""
+				v.treeCacheValid = false
+			}
+		})
+	})
+}
+
+func (a *App) openFileAsync(fc *core.FilesController, paneID int, path string, onDone func()) {
+	if fc == nil || path == "" {
+		return
+	}
+	v := a.filesView(paneID)
+	if v.openCancel != nil {
+		v.openCancel()
+	}
+	// Allocate openGen synchronously on the UI thread before spawning so a late
+	// cancelled worker can never steal a higher generation and drop a newer click.
+	gen := fc.NextOpenGen()
+	v.openSeq++
+	seq := v.openSeq
+	v.openingPath = path
+	baseCtx := a.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	reqCtx, reqCancel := context.WithTimeout(baseCtx, filesAsyncTimeout)
+	v.openCancel = reqCancel
+	a.spawnBG(func(bgCtx context.Context) {
+		defer reqCancel()
+		err := fc.OpenFileWithGen(reqCtx, path, gen)
+		if bgCtx.Err() != nil {
+			return
+		}
+		a.Post(func() {
+			if v.openSeq != seq {
+				return
+			}
+			v.openingPath = ""
+			if err != nil {
+				a.Toast("Open failed: " + err.Error())
+			}
+			if onDone != nil {
+				onDone()
+			}
+		})
+	})
+}
+
 func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
 	fc := paneFilesCtrl(ws, p)
 	if ws == nil || p == nil || fc == nil {
@@ -106,20 +237,26 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	v := a.filesView(p.ID)
 	snap := fc.Snapshot()
 
-	title := "◇ Files"
+	fileMark := "◇"
 	if a.ascii {
-		title = "# Files"
+		fileMark = "#"
 	}
+	title := fileMark + " Files"
 	if snap.RelPath != "" {
-		title = "◇ " + snap.RelPath
-		if a.ascii {
-			title = "# " + snap.RelPath
-		}
+		title = fileMark + " " + snap.RelPath
 	}
 	badge, badgeSt := "", a.styles.Muted
-	if lo, hi, ok := v.selectedRange(); ok {
-		badge = fmt.Sprintf("L%d-L%d · Enter→@Agent", lo+1, hi+1)
+	switch {
+	case v.openingPath != "" || v.togglingPath != "":
+		badge = spinnerGlyph(a.animFrame, a.ascii) + " loading"
 		badgeSt = a.styles.Accent.Bold(true)
+	case v.selAnchor >= 0:
+		lo, hi, _ := v.selectedRange()
+		badge = fmt.Sprintf("L%d-L%d%sEnter%s@Agent", lo+1, hi+1, a.dotSep(), a.arrowRight())
+		badgeSt = a.styles.Accent.Bold(true)
+	case snap.Truncated:
+		badge = "TRUNCATED 1 MiB"
+		badgeSt = a.styles.Warning.Bold(true)
 	}
 
 	closable := len(ws.Layout.LeafIDs()) > 1
@@ -134,7 +271,7 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	if narrow {
 		if v.focusTree || snap.RelPath == "" {
 			v.focusTree = true
-			a.drawFilesTree(inner, fc, v, focused)
+			a.drawFilesTree(inner, p.ID, fc, v, focused)
 			return
 		}
 		a.drawFilesCode(inner, ws, p, fc, snap, v, focused, true)
@@ -143,7 +280,7 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 
 	treeW := min(26, inner.W/3)
 	treeR := core.Rect{X: inner.X, Y: inner.Y, W: treeW, H: inner.H}
-	a.drawFilesTree(treeR, fc, v, focused && v.focusTree)
+	a.drawFilesTree(treeR, p.ID, fc, v, focused && v.focusTree)
 	g := a.glyphs()
 	for y := inner.Y; y < inner.Y+inner.H; y++ {
 		a.put(inner.X+treeW, y, 1, g.v, a.styles.Border)
@@ -152,32 +289,43 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	a.drawFilesCode(codeR, ws, p, fc, snap, v, focused && !v.focusTree, false)
 }
 
-func (a *App) drawFilesTree(r core.Rect, fc *core.FilesController, v *filesPaneView, focused bool) {
+func (a *App) drawFilesTree(r core.Rect, paneID int, fc *core.FilesController, v *filesPaneView, focused bool) {
 	v.treeRect = r
 	a.fill(r, a.styles.Surface)
 	y := r.Y
 	if v.filterMode || v.filter != "" {
-		flt := "/" + v.filter
-		if v.filterMode {
-			flt += "_"
-		}
 		a.fill(core.Rect{X: r.X, Y: y, W: r.W, H: 1}, a.styles.Raised)
-		a.put(r.X+1, y, max(0, r.W-2), fitLabel(flt, max(0, r.W-2)), a.styles.Raised.Foreground(a.palette.Accent))
+		a.put(r.X+1, y, 1, "/", a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
+		v.filterInput.SyncFrom(v.filter)
+		cx := v.filterInput.Render(
+			a,
+			r.X+2, y, max(0, r.W-3),
+			a.styles.Raised.Foreground(a.palette.Accent),
+			a.styles.Raised.Foreground(a.palette.Muted),
+			"filter"+a.ellipsis(),
+			false,
+		)
+		if focused && v.filterMode && a.screen != nil && a.modal == nil {
+			a.screen.ShowCursor(cx, y)
+		}
 		y++
 	} else {
 		hdrSt := a.styles.Surface.Foreground(a.palette.Muted).Bold(true)
 		if focused {
 			hdrSt = a.styles.Surface.Foreground(a.palette.Accent).Bold(true)
 		}
-		a.put(r.X+1, y, max(0, r.W-2), fitLabel("FILES (/ filter)", max(0, r.W-2)), hdrSt)
+		a.put(r.X+1, y, max(0, r.W-2), a.fit("FILES (/ filter)", max(0, r.W-2)), hdrSt)
 		y++
 	}
 
-	entries := fc.Entries(v.filter)
+	entries, treeTruncated := v.treeRowsCached(fc)
 	if v.treeIdx >= len(entries) {
 		v.treeIdx = max(0, len(entries)-1)
 	}
 	listH := max(0, r.Y+r.H-y)
+	if treeTruncated && listH > 2 {
+		listH--
+	}
 	if v.followTree {
 		if v.treeIdx < v.treeScroll {
 			v.treeScroll = v.treeIdx
@@ -195,10 +343,20 @@ func (a *App) drawFilesTree(r core.Rect, fc *core.FilesController, v *filesPaneV
 		v.treeScroll = 0
 	}
 
+	hasSB := len(entries) > listH && r.W >= 8
+	contentW := r.W
+	if hasSB {
+		contentW--
+	}
+	fileDot := "· "
+	if a.ascii {
+		fileDot = "- "
+	}
+
 	for row := 0; row < min(listH, len(entries)-v.treeScroll); row++ {
 		idx := v.treeScroll + row
 		ent := entries[idx]
-		rowR := core.Rect{X: r.X, Y: y + row, W: r.W, H: 1}
+		rowR := core.Rect{X: r.X, Y: y + row, W: contentW, H: 1}
 		st := a.styles.Surface.Foreground(a.palette.FG)
 		if ent.Dir {
 			st = a.styles.Surface.Foreground(a.palette.Info)
@@ -208,34 +366,46 @@ func (a *App) drawFilesTree(r core.Rect, fc *core.FilesController, v *filesPaneV
 			a.fill(rowR, st)
 		}
 		indent := strings.Repeat("  ", ent.Depth)
-		icon := "· "
+		icon := fileDot
 		if ent.Dir {
-			if fc.IsExpanded(ent.Path) {
-				icon = "▾ "
+			if ent.Expanded {
+				icon = a.caretDown() + " "
 			} else {
-				icon = "▸ "
+				icon = a.caretRight() + " "
 			}
 		}
 		label := indent + icon + ent.Name
-		a.put(r.X+1, y+row, max(0, r.W-2), fitLabel(label, max(0, r.W-2)), st)
+		a.put(r.X+1, y+row, max(0, contentW-2), a.fit(label, max(0, contentW-2)), st)
 
 		captured := ent
 		capturedIdx := idx
 		a.registerClick(rowR, func() {
 			v.treeIdx = capturedIdx
 			if captured.Dir {
-				fc.ToggleDir(context.Background(), captured.Path)
+				a.toggleDirAsync(fc, paneID, captured.Path)
 			} else {
-				_ = fc.OpenFile(context.Background(), captured.Path)
-				v.codeLine = 0
-				v.codeScroll = 0
-				v.mdScroll = 0
-				v.mdRawMode = false
-				v.mdMatchLine = -1
-				v.selAnchor = -1
-				v.focusTree = false
+				if ws := a.mgr.ActiveWorkspace(); ws != nil {
+					a.recordMRUFile(ws.Root, captured.Path)
+				}
+				a.openFileAsync(fc, paneID, captured.Path, func() {
+					v.codeLine = 0
+					v.codeScroll = 0
+					v.horizScroll = 0
+					v.mdScroll = 0
+					v.mdRawMode = false
+					v.mdMatchLine = -1
+					v.selAnchor = -1
+					v.focusTree = false
+				})
 			}
 		})
+	}
+	if hasSB {
+		a.drawScrollbar(r.X+r.W-1, y, listH, len(entries), v.treeScroll, listH)
+	}
+	if treeTruncated && r.Y+r.H-1 >= y+listH {
+		notice := a.ellipsis() + " 2000+ entries (/ filter)"
+		a.put(r.X+1, r.Y+r.H-1, max(0, r.W-2), a.fit(notice, max(0, r.W-2)), a.styles.Surface.Foreground(a.palette.Warning))
 	}
 }
 
@@ -255,10 +425,7 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 		barR := core.Rect{X: r.X, Y: y, W: r.W, H: 1}
 		a.fill(barR, a.styles.Raised)
 		bx := r.X + 1
-		backLbl := "← Files"
-		if a.ascii {
-			backLbl = "<- Files"
-		}
+		backLbl := a.arrowLeft() + " Files"
 		bw := a.drawPill(bx, y, " "+backLbl+" ", a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
 		a.registerClick(core.Rect{X: bx, Y: y, W: bw, H: 1}, func() {
 			v.focusTree = true
@@ -314,19 +481,39 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 			})
 			rightLimit = rx - 1
 		}
+		if snap.Truncated {
+			truncLbl := " " + a.warnGlyph() + " 1 MiB cap "
+			tw := displayWidth(truncLbl)
+			if rightLimit-tw > bx+4 {
+				tx := rightLimit - tw
+				a.drawPill(tx, y, truncLbl, a.styles.WarningPill)
+				rightLimit = tx - 1
+			}
+		}
 		if avail := rightLimit - bx; avail > 2 {
 			pathLbl := snap.RelPath
 			if narrow {
 				pathLbl = filepath.Base(snap.RelPath)
 			}
-			a.put(bx, y, avail, fitLabel(pathLbl, avail), a.styles.Raised.Foreground(a.palette.Muted))
+			if !isMarkdownFile(snap.RelPath) || v.mdRawMode {
+				if v.wrap {
+					pathLbl += a.dotSep() + "Wrap"
+				} else if v.horizScroll > 0 {
+					pathLbl += fmt.Sprintf("%s+%d", a.dotSep(), v.horizScroll)
+				}
+			}
+			a.put(bx, y, avail, a.fit(pathLbl, avail), a.styles.Raised.Foreground(a.palette.Muted))
 		}
 		y++
 		h--
 	}
 
+	if v.openingPath != "" && snap.RelPath == "" {
+		a.put(r.X+2, y+1, max(0, r.W-4), spinnerGlyph(a.animFrame, a.ascii)+" Opening "+filepath.Base(v.openingPath)+a.ellipsis(), a.styles.Muted)
+		return
+	}
 	if snap.LoadErr != "" {
-		a.put(r.X+2, y+1, max(0, r.W-4), fitLabel("Error: "+snap.LoadErr, max(0, r.W-4)), a.styles.Danger)
+		a.put(r.X+2, y+1, max(0, r.W-4), a.fit("Error: "+snap.LoadErr, max(0, r.W-4)), a.styles.Danger)
 		return
 	}
 	if snap.Binary {
@@ -340,12 +527,20 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 	}
 
 	if v.searchMode || v.searchQuery != "" {
-		q := "Find: " + v.searchQuery
-		if v.searchMode {
-			q += "_"
-		}
 		a.fill(core.Rect{X: r.X, Y: y, W: r.W, H: 1}, a.styles.Surface)
-		a.put(r.X+1, y, max(0, r.W-2), fitLabel(q, max(0, r.W-2)), a.styles.Surface.Foreground(a.palette.Accent))
+		pw := a.put(r.X+1, y, max(0, r.W-2), "Find: ", a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
+		v.searchInput.SyncFrom(v.searchQuery)
+		cx := v.searchInput.Render(
+			a,
+			r.X+1+pw, y, max(0, r.W-2-pw),
+			a.styles.Surface.Foreground(a.palette.Accent),
+			a.styles.Surface.Foreground(a.palette.Muted),
+			"search"+a.ellipsis(),
+			false,
+		)
+		if focused && v.searchMode && a.screen != nil && a.modal == nil {
+			a.screen.ShowCursor(cx, y)
+		}
 		y++
 		h--
 	}
@@ -365,64 +560,246 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 	if v.codeLine < 0 {
 		v.codeLine = 0
 	}
+
+	// Reserve a bottom warning row when preview was truncated at 1 MiB.
+	viewH := h
+	showTruncFooter := snap.Truncated && h >= 4
+	if showTruncFooter {
+		viewH--
+	}
+
+	// Dynamic line-number gutter width so >=10,000 and >=100,000 lines never clip or collide.
+	digits := len(strconv.Itoa(max(1, total)))
+	gutterW := max(4, digits+1)
+	if r.W < gutterW+6 {
+		gutterW = max(3, r.W/3)
+	}
+	codeW := max(1, r.W-gutterW-1)
+	selLo, selHi, hasSel := v.selectedRange()
+
+	if v.wrap {
+		a.drawFilesCodeWrapped(core.Rect{X: r.X, Y: y, W: r.W, H: viewH}, p.ID, snap, v, focused, gutterW, codeW, selLo, selHi, hasSel)
+	} else {
+		if v.followCode {
+			if v.codeLine < v.codeScroll {
+				v.codeScroll = v.codeLine
+			}
+			if v.codeLine >= v.codeScroll+viewH {
+				v.codeScroll = v.codeLine - viewH + 1
+			}
+			v.followCode = false
+		}
+		maxCodeScroll := max(0, total-viewH)
+		if v.codeScroll > maxCodeScroll {
+			v.codeScroll = maxCodeScroll
+		}
+		if v.codeScroll < 0 {
+			v.codeScroll = 0
+		}
+
+		maxVisOver := 0
+		visCount := min(viewH, total-v.codeScroll)
+		for row := 0; row < visCount; row++ {
+			lw := displayWidth(expandTabs(snap.Lines[v.codeScroll+row], 2))
+			if over := lw - codeW; over > maxVisOver {
+				maxVisOver = over
+			}
+		}
+		v.maxHorizScroll = maxVisOver
+		if v.horizScroll > v.maxHorizScroll {
+			v.horizScroll = v.maxHorizScroll
+		}
+		if v.horizScroll < 0 {
+			v.horizScroll = 0
+		}
+
+		for row := 0; row < visCount; row++ {
+			lineIdx := v.codeScroll + row
+			lineY := y + row
+			bg := a.palette.BG
+			if hasSel && lineIdx >= selLo && lineIdx <= selHi {
+				bg = a.palette.Selection
+			} else if focused && lineIdx == v.codeLine {
+				bg = a.palette.Raised
+			}
+			if bg != a.palette.BG {
+				a.fill(core.Rect{X: r.X, Y: lineY, W: r.W - 1, H: 1}, tcell.StyleDefault.Background(bg))
+			}
+			numSt := tcell.StyleDefault.Background(bg).Foreground(a.palette.Disabled)
+			if focused && lineIdx == v.codeLine {
+				numSt = tcell.StyleDefault.Background(bg).Foreground(a.palette.Accent).Bold(true)
+			}
+			numFmt := fmt.Sprintf("%*d ", gutterW-1, lineIdx+1)
+			a.put(r.X, lineY, gutterW, numFmt, numSt)
+
+			var spans []syntax.Span
+			if lineIdx < len(snap.LineSpans) {
+				spans = snap.LineSpans[lineIdx]
+			}
+			baseSt := tcell.StyleDefault.Background(bg).Foreground(a.palette.FG)
+			if v.horizScroll == 0 {
+				a.drawStyledHighlightedLine(r.X+gutterW, lineY, codeW, snap.Lines[lineIdx], spans, baseSt)
+			} else {
+				runs := a.highlightedLineRuns(snap.Lines[lineIdx], spans, baseSt)
+				a.drawStyledRunsSlice(r.X+gutterW, lineY, codeW, v.horizScroll, runs, baseSt.Foreground(a.palette.Muted))
+			}
+			clickedLine := lineIdx
+			paneID := p.ID
+			a.registerClick(core.Rect{X: r.X, Y: lineY, W: max(0, r.W-1), H: 1}, func() {
+				a.mgr.FocusPane(paneID)
+				a.focus = FocusFiles
+				v.focusTree = false
+				v.codeLine = clickedLine
+			})
+		}
+		a.drawScrollbar(r.X+r.W-1, y, viewH, total, v.codeScroll, viewH)
+	}
+
+	if showTruncFooter {
+		fy := y + viewH
+		a.fill(core.Rect{X: r.X, Y: fy, W: r.W, H: 1}, a.styles.Surface)
+		msg := fmt.Sprintf(" %s File truncated at 1 MiB preview limit (%d lines shown)", a.warnGlyph(), total)
+		a.put(r.X, fy, r.W, a.fit(msg, r.W), a.styles.Surface.Foreground(a.palette.Warning).Bold(true))
+	}
+}
+
+func wrappedVisualRowCount(line string, codeW int) int {
+	if codeW <= 0 || line == "" {
+		return 1
+	}
+	w := displayWidth(expandTabs(line, 2))
+	if w <= codeW {
+		return 1
+	}
+	return (w + codeW - 1) / codeW
+}
+
+func (a *App) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePreviewSnapshot, v *filesPaneView, focused bool, gutterW, codeW, selLo, selHi int, hasSel bool) {
+	total := len(snap.Lines)
 	if v.followCode {
 		if v.codeLine < v.codeScroll {
 			v.codeScroll = v.codeLine
-		}
-		if v.codeLine >= v.codeScroll+h {
-			v.codeScroll = v.codeLine - h + 1
+		} else if v.codeLine < total && r.H > 0 {
+			// Walk backwards from v.codeLine so the cursor always stays inside
+			// the r.H visual row viewport even when preceding lines wrap deeply.
+			used := wrappedVisualRowCount(snap.Lines[v.codeLine], codeW)
+			firstVisible := v.codeLine
+			for i := v.codeLine - 1; i >= v.codeScroll; i-- {
+				h := wrappedVisualRowCount(snap.Lines[i], codeW)
+				if used+h > r.H {
+					break
+				}
+				used += h
+				firstVisible = i
+			}
+			if firstVisible > v.codeScroll {
+				v.codeScroll = firstVisible
+			}
 		}
 		v.followCode = false
 	}
-	maxCodeScroll := max(0, total-h)
-	if v.codeScroll > maxCodeScroll {
-		v.codeScroll = maxCodeScroll
+	if v.codeScroll >= total {
+		v.codeScroll = max(0, total-1)
 	}
 	if v.codeScroll < 0 {
 		v.codeScroll = 0
 	}
 
-	gutterW := 5
-	if r.W < 24 {
-		gutterW = 4
-	}
-	codeW := max(1, r.W-gutterW-1)
-	selLo, selHi, hasSel := v.selectedRange()
-
-	for row := 0; row < min(h, total-v.codeScroll); row++ {
-		lineIdx := v.codeScroll + row
-		lineY := y + row
+	blankGutter := strings.Repeat(" ", gutterW)
+	screenRow := 0
+	for lineIdx := v.codeScroll; lineIdx < total && screenRow < r.H; lineIdx++ {
 		bg := a.palette.BG
-		if hasSel && lineIdx >= selLo && lineIdx <= selHi {
+		isSel := hasSel && lineIdx >= selLo && lineIdx <= selHi
+		revSel := isSel && a.styles.Selection.HasReverse()
+		if isSel {
 			bg = a.palette.Selection
 		} else if focused && lineIdx == v.codeLine {
 			bg = a.palette.Raised
-		}
-		if bg != a.palette.BG {
-			a.fill(core.Rect{X: r.X, Y: lineY, W: r.W - 1, H: 1}, tcell.StyleDefault.Background(bg))
 		}
 		numSt := tcell.StyleDefault.Background(bg).Foreground(a.palette.Disabled)
 		if focused && lineIdx == v.codeLine {
 			numSt = tcell.StyleDefault.Background(bg).Foreground(a.palette.Accent).Bold(true)
 		}
-		numFmt := fmt.Sprintf("%*d ", gutterW-1, lineIdx+1)
-		a.put(r.X, lineY, gutterW, numFmt, numSt)
-
+		if revSel {
+			numSt = a.styles.Selection
+		}
+		baseSt := tcell.StyleDefault.Background(bg).Foreground(a.palette.FG)
+		if revSel {
+			baseSt = a.styles.Selection
+		}
 		var spans []syntax.Span
-		if lineIdx < len(snap.LineSpans) {
+		if !revSel && lineIdx < len(snap.LineSpans) {
 			spans = snap.LineSpans[lineIdx]
 		}
-		a.drawHighlightedLine(r.X+gutterW, lineY, codeW, snap.Lines[lineIdx], spans, bg)
-		clickedLine := lineIdx
-		paneID := p.ID
-		a.registerClick(core.Rect{X: r.X, Y: lineY, W: max(0, r.W-1), H: 1}, func() {
-			a.mgr.FocusPane(paneID)
-			a.focus = FocusFiles
-			v.focusTree = false
-			v.codeLine = clickedLine
-		})
+		runs := a.highlightedLineRuns(snap.Lines[lineIdx], spans, baseSt)
+		wrapped := [][]styledRun{{}}
+		if len(runs) > 0 {
+			wrapped = wrapStyledRunsPreserveSpace(runs, codeW, codeW)
+		}
+		for wi, wRuns := range wrapped {
+			if screenRow >= r.H {
+				break
+			}
+			lineY := r.Y + screenRow
+			if revSel {
+				a.fill(core.Rect{X: r.X, Y: lineY, W: r.W - 1, H: 1}, a.styles.Selection)
+			} else if bg != a.palette.BG {
+				a.fill(core.Rect{X: r.X, Y: lineY, W: r.W - 1, H: 1}, tcell.StyleDefault.Background(bg))
+			}
+			if wi == 0 {
+				a.put(r.X, lineY, gutterW, fmt.Sprintf("%*d ", gutterW-1, lineIdx+1), numSt)
+			} else {
+				a.put(r.X, lineY, gutterW, blankGutter, numSt)
+			}
+			a.drawRenderedLine(r.X+gutterW, lineY, codeW, renderedLine{runs: wRuns, style: baseSt})
+			clickedLine := lineIdx
+			a.registerClick(core.Rect{X: r.X, Y: lineY, W: max(0, r.W-1), H: 1}, func() {
+				a.mgr.FocusPane(paneID)
+				a.focus = FocusFiles
+				v.focusTree = false
+				v.codeLine = clickedLine
+			})
+			screenRow++
+		}
 	}
-	a.drawScrollbar(r.X+r.W-1, y, h, total, v.codeScroll, h)
+	a.drawScrollbar(r.X+r.W-1, r.Y, r.H, total, v.codeScroll, r.H)
+}
+
+func (a *App) highlightedLineRuns(line string, spans []syntax.Span, baseSt tcell.Style) []styledRun {
+	if line == "" {
+		return nil
+	}
+	if len(spans) == 0 {
+		return []styledRun{{text: expandTabs(line, 2), style: baseSt}}
+	}
+	bg := baseSt.GetBackground()
+	runs := make([]styledRun, 0, len(spans)*2+1)
+	byteIdx := 0
+	for _, sp := range spans {
+		if sp.Start > len(line) {
+			break
+		}
+		s := max(byteIdx, sp.Start)
+		e := min(len(line), sp.End)
+		if s > byteIdx {
+			runs = append(runs, styledRun{text: expandTabs(line[byteIdx:s], 2), style: baseSt})
+		}
+		if e > s {
+			spSt := a.palette.syntaxStyle(sp.Token, bg)
+			if baseSt.HasBold() {
+				spSt = spSt.Bold(true)
+			}
+			if baseSt.HasItalic() {
+				spSt = spSt.Italic(true)
+			}
+			runs = append(runs, styledRun{text: expandTabs(line[s:e], 2), style: spSt})
+			byteIdx = e
+		}
+	}
+	if byteIdx < len(line) {
+		runs = append(runs, styledRun{text: expandTabs(line[byteIdx:], 2), style: baseSt})
+	}
+	return runs
 }
 
 func (a *App) drawHighlightedLine(x, y, maxW int, line string, spans []syntax.Span, bg tcell.Color) {
@@ -488,18 +865,17 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		case "escape":
 			v.filterMode = false
 			v.filter = ""
+			v.filterInput.Clear()
+			v.treeCacheValid = false
 		case "enter":
 			v.filterMode = false
-		case "backspace":
-			if len(v.filter) > 0 {
-				r := []rune(v.filter)
-				v.filter = string(r[:len(r)-1])
-				v.treeIdx = 0
-			}
 		default:
-			if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				v.filter += s
+			v.filterInput.SyncFrom(v.filter)
+			if handled, changed := v.filterInput.HandleKey(e, name); handled && changed {
+				v.filter = v.filterInput.Value()
 				v.treeIdx = 0
+				v.followTree = true
+				v.treeCacheValid = false
 			}
 		}
 		return
@@ -511,6 +887,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		case "escape":
 			v.searchMode = false
 			v.searchQuery = ""
+			v.searchInput.Clear()
 		case "enter":
 			v.searchMode = false
 			snap := fc.Snapshot()
@@ -520,14 +897,10 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 			} else {
 				a.findNextInFile(snap, v, true)
 			}
-		case "backspace":
-			if len(v.searchQuery) > 0 {
-				r := []rune(v.searchQuery)
-				v.searchQuery = string(r[:len(r)-1])
-			}
 		default:
-			if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				v.searchQuery += s
+			v.searchInput.SyncFrom(v.searchQuery)
+			if handled, changed := v.searchInput.HandleKey(e, name); handled && changed {
+				v.searchQuery = v.searchInput.Value()
 			}
 		}
 		return
@@ -541,18 +914,21 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 	}
 
 	if v.focusTree {
-		entries := fc.Entries(v.filter)
+		entries, _ := v.treeRowsCached(fc)
 		switch name {
 		case "escape":
 			if v.filter != "" {
 				v.filter = ""
+				v.filterInput.Clear()
 				v.treeIdx = 0
+				v.treeCacheValid = false
 				return
 			}
 			a.mgr.FocusKind(core.PaneAgent)
 			a.focus = FocusAgentInput
 		case "/":
 			v.filterMode = true
+			v.filterInput.SyncFrom(v.filter)
 		case "j", "down":
 			if v.treeIdx+1 < len(entries) {
 				v.treeIdx++
@@ -567,8 +943,8 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 			// Collapse expanded dir, or jump back up to parent directory!
 			if v.treeIdx >= 0 && v.treeIdx < len(entries) {
 				ent := entries[v.treeIdx]
-				if ent.Dir && fc.IsExpanded(ent.Path) {
-					fc.ToggleDir(context.Background(), ent.Path)
+				if ent.Dir && ent.Expanded {
+					a.toggleDirAsync(fc, p.ID, ent.Path)
 					return
 				}
 				if ent.Depth > 0 {
@@ -586,16 +962,19 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 			if v.treeIdx >= 0 && v.treeIdx < len(entries) {
 				ent := entries[v.treeIdx]
 				if ent.Dir {
-					fc.ToggleDir(context.Background(), ent.Path)
+					a.toggleDirAsync(fc, p.ID, ent.Path)
 				} else {
-					_ = fc.OpenFile(context.Background(), ent.Path)
-					v.codeLine = 0
-					v.codeScroll = 0
-					v.mdScroll = 0
-					v.mdRawMode = false
-					v.mdMatchLine = -1
-					v.selAnchor = -1
-					v.focusTree = false
+					a.recordMRUFile(ws.Root, ent.Path)
+					a.openFileAsync(fc, p.ID, ent.Path, func() {
+						v.codeLine = 0
+						v.codeScroll = 0
+						v.horizScroll = 0
+						v.mdScroll = 0
+						v.mdRawMode = false
+						v.mdMatchLine = -1
+						v.selAnchor = -1
+						v.focusTree = false
+					})
 				}
 			}
 		}
@@ -618,9 +997,27 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 				a.Toast("Markdown: Formatted preview")
 			}
 		}
+	case "w":
+		if !inMDPreview {
+			v.wrap = !v.wrap
+			v.horizScroll = 0
+			if v.wrap {
+				a.Toast("Files: Soft wrap on")
+			} else {
+				a.Toast("Files: Soft wrap off")
+			}
+		}
+	case "0":
+		if !inMDPreview {
+			v.horizScroll = 0
+		}
 	case "y":
 		if len(snap.Lines) > 0 {
-			a.copyToClipboard(strings.Join(snap.Lines, "\n"), filepath.Base(snap.RelPath))
+			lbl := filepath.Base(snap.RelPath)
+			if snap.Truncated {
+				lbl += " (first 1 MiB, truncated)"
+			}
+			a.copyToClipboard(strings.Join(snap.Lines, "\n"), lbl)
 		}
 	case "escape":
 		if v.selAnchor >= 0 {
@@ -629,17 +1026,38 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		}
 		if v.searchQuery != "" {
 			v.searchQuery = ""
+			v.searchInput.SetValue("")
 			v.mdMatchLine = -1
 			return
 		}
 		// Always step back to the file tree first (critical on narrow panes!).
 		v.focusTree = true
-	case "backspace", "h", "left":
+	case "backspace":
 		v.selAnchor = -1
 		v.focusTree = true
+	case "h", "left":
+		if !inMDPreview && !v.wrap && v.horizScroll > 0 {
+			v.horizScroll = max(0, v.horizScroll-4)
+			return
+		}
+		v.selAnchor = -1
+		v.focusTree = true
+	case "l", "right":
+		if !inMDPreview && !v.wrap {
+			v.horizScroll = min(v.maxHorizScroll, v.horizScroll+4)
+		}
+	case "shift+left":
+		if !inMDPreview && !v.wrap {
+			v.horizScroll = max(0, v.horizScroll-12)
+		}
+	case "shift+right":
+		if !inMDPreview && !v.wrap {
+			v.horizScroll = min(v.maxHorizScroll, v.horizScroll+12)
+		}
 	case "/":
 		v.searchMode = true
 		v.searchQuery = ""
+		v.searchInput.SetValue("")
 		v.mdMatchLine = -1
 	case "j", "down":
 		if inMDPreview {
@@ -719,6 +1137,15 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 				}
 			}
 			a.sendRefToAgent(ws, ref)
+		}
+	default:
+		if !inMDPreview && !v.wrap {
+			switch e.Str() {
+			case "H":
+				v.horizScroll = max(0, v.horizScroll-12)
+			case "L":
+				v.horizScroll = min(v.maxHorizScroll, v.horizScroll+12)
+			}
 		}
 	}
 }

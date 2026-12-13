@@ -352,3 +352,130 @@ func TestCloseAsyncDoesNotBlockOnStalledBackendWrite(t *testing.T) {
 		t.Fatal("timed out waiting for background reapDone after Write unblocked")
 	}
 }
+
+func TestSessionThemePaletteOSC4AndChildDEC2031(t *testing.T) {
+	be := newStubPTYBackend()
+	var pal [16]color.Color
+	for i := 0; i < 16; i++ {
+		pal[i] = color.RGBA{R: uint8(i * 10), G: uint8(i*10 + 1), B: uint8(i*10 + 2), A: 0xff}
+	}
+	pal[11] = color.RGBA{R: 0x9a, G: 0x5b, B: 0x00, A: 0xff}
+	pal[15] = color.RGBA{R: 0x3a, G: 0x33, B: 0x2e, A: 0xff}
+	isLight := true
+	s, err := StartBackendWithOptions(be, StartOptions{
+		Width:     80,
+		Height:    24,
+		DefaultFG: color.RGBA{R: 0x24, G: 0x1f, B: 0x1c, A: 0xff},
+		DefaultBG: color.RGBA{R: 0xf7, G: 0xf3, B: 0xec, A: 0xff},
+		Palette:   &pal,
+		IsLight:   &isLight,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Verify VT.IndexedColor reflects synced palette.
+	r, g, b, _ := s.VT.IndexedColor(11).RGBA()
+	if r>>8 != 0x9a || g>>8 != 0x5b || b>>8 != 0x00 {
+		t.Fatalf("unexpected VT.IndexedColor(11): %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	readReply := func(wantSubstr string) {
+		t.Helper()
+		done := make(chan string, 1)
+		go func() {
+			var acc strings.Builder
+			buf := make([]byte, 256)
+			for {
+				n, err := be.inR.Read(buf)
+				if n > 0 {
+					acc.Write(buf[:n])
+					if strings.Contains(acc.String(), wantSubstr) {
+						done <- acc.String()
+						return
+					}
+				}
+				if err != nil {
+					done <- acc.String()
+					return
+				}
+			}
+		}()
+		select {
+		case got := <-done:
+			if !strings.Contains(got, wantSubstr) {
+				t.Fatalf("reply %q missing %q", got, wantSubstr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for reply containing %q", wantSubstr)
+		}
+	}
+
+	// OSC 4 query returns synced ANSI 11 RGB.
+	s.Feed([]byte("\x1b]4;11;?\x07"))
+	readReply("\x1b]4;11;rgb:9a9a/5b5b/0000\x07")
+
+	// OSC 4 override + SetThemeColors preservation + FeedSeq bump + OSC 104 reset.
+	seq0 := s.CurrentFeedSeq()
+	s.Feed([]byte("\x1b]4;11;rgb:1111/2222/3333\x07"))
+	if !s.HasOSC4Override(11) {
+		t.Fatal("expected HasOSC4Override(11) true after OSC 4")
+	}
+	if s.CurrentFeedSeq() <= seq0 {
+		t.Fatalf("expected OSC 4 to bump FeedSeq: before=%d after=%d", seq0, s.CurrentFeedSeq())
+	}
+	r, g, b, _ = s.VT.IndexedColor(11).RGBA()
+	if r>>8 != 0x11 || g>>8 != 0x22 || b>>8 != 0x33 {
+		t.Fatalf("OSC 4 did not update slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	// Updating theme palette must preserve OSC 4 slot 11, update non-overridden slot 15, and bump FeedSeq.
+	seq1 := s.CurrentFeedSeq()
+	pal2 := pal
+	pal2[11] = color.RGBA{R: 0xaa, G: 0xbb, B: 0xcc, A: 0xff}
+	pal2[15] = color.RGBA{R: 0x44, G: 0x55, B: 0x66, A: 0xff}
+	s.SetThemeColors(color.RGBA{R: 0x24, G: 0x1f, B: 0x1c, A: 0xff}, color.RGBA{R: 0xf7, G: 0xf3, B: 0xec, A: 0xff}, &pal2, true)
+	if s.CurrentFeedSeq() <= seq1 {
+		t.Fatalf("expected SetThemeColors to bump FeedSeq: before=%d after=%d", seq1, s.CurrentFeedSeq())
+	}
+	r, g, b, _ = s.VT.IndexedColor(11).RGBA()
+	if r>>8 != 0x11 || g>>8 != 0x22 || b>>8 != 0x33 {
+		t.Fatalf("SetThemeColors clobbered child OSC 4 slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+	r, g, b, _ = s.VT.IndexedColor(15).RGBA()
+	if r>>8 != 0x44 || g>>8 != 0x55 || b>>8 != 0x66 {
+		t.Fatalf("SetThemeColors did not update non-overridden slot 15: %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	// OSC 104;11 clears override and restores latest synced theme palette slot (pal2[11]).
+	s.Feed([]byte("\x1b]104;11\x07"))
+	if s.HasOSC4Override(11) {
+		t.Fatal("expected HasOSC4Override(11) false after OSC 104")
+	}
+	r, g, b, _ = s.VT.IndexedColor(11).RGBA()
+	if r>>8 != 0xaa || g>>8 != 0xbb || b>>8 != 0xcc {
+		t.Fatalf("OSC 104 did not restore latest theme slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	// SetDefaultColors must also bump FeedSeq.
+	seq2 := s.CurrentFeedSeq()
+	s.SetDefaultColors(color.RGBA{R: 0x24, G: 0x1f, B: 0x1c, A: 0xff}, color.RGBA{R: 0xf7, G: 0xf3, B: 0xec, A: 0xff})
+	if s.CurrentFeedSeq() <= seq2 {
+		t.Fatalf("expected SetDefaultColors to bump FeedSeq: before=%d after=%d", seq2, s.CurrentFeedSeq())
+	}
+
+	// Child DEC Mode 2031 query (?996n), DECRQM (?2031$p), and live dark push on theme switch.
+	s.Feed([]byte("\x1b[?996n"))
+	readReply("\x1b[?997;2n")
+	s.Feed([]byte("\x1b[?2031h"))
+	if !s.ColorSchemeReporting {
+		t.Fatal("expected ColorSchemeReporting enabled after CSI ?2031h")
+	}
+	s.Feed([]byte("\x1b[?2031$p"))
+	readReply("\x1b[?2031;1$y")
+
+	// Switch to dark theme -> child receives live CSI ?997;1n push.
+	s.SetThemeColors(color.RGBA{R: 0xed, G: 0xe8, B: 0xe1, A: 0xff}, color.RGBA{R: 0x12, G: 0x11, B: 0x10, A: 0xff}, nil, false)
+	readReply("\x1b[?997;1n")
+}

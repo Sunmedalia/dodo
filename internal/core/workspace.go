@@ -18,8 +18,13 @@ import (
 	gitservice "dodo/internal/git"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
+	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
+
+// DefaultTerminalDrainBytes bounds each coalesced PTY drain slice so bursty
+// terminal output cannot starve UI input or rendering.
+const DefaultTerminalDrainBytes = 64 * 1024
 
 // TerminalTab represents one live PTY session inside a Terminal pane.
 type TerminalTab struct {
@@ -33,6 +38,44 @@ type TerminalTab struct {
 	ExitCode    int
 	ExitErr     error
 	Scroll      int // lines scrolled up into scrollback (0 = live bottom)
+
+	wsID    int
+	wsTabID int
+	paneID  int
+}
+
+// IsExited reports whether the terminal tab's process has exited.
+func (t *TerminalTab) IsExited() bool {
+	if t == nil {
+		return true
+	}
+	t.VTMu.Lock()
+	exited := t.Exited
+	t.VTMu.Unlock()
+	return exited
+}
+
+// ExitStatus returns a thread-safe snapshot of the tab's exit state.
+func (t *TerminalTab) ExitStatus() (exited bool, code int, err error) {
+	if t == nil {
+		return true, 0, nil
+	}
+	t.VTMu.Lock()
+	exited, code, err = t.Exited, t.ExitCode, t.ExitErr
+	t.VTMu.Unlock()
+	return exited, code, err
+}
+
+// SetExited records process exit state under VTMu.
+func (t *TerminalTab) SetExited(code int, err error) {
+	if t == nil {
+		return
+	}
+	t.VTMu.Lock()
+	t.Exited = true
+	t.ExitCode = code
+	t.ExitErr = err
+	t.VTMu.Unlock()
 }
 
 type terminalSpawnOpts struct {
@@ -59,7 +102,8 @@ type Pane struct {
 	externalAgent atomic.Pointer[ExternalAgentStatus]
 
 	// Cached last layout rect for mouse hits and mux capture/resize.
-	Rect Rect
+	Rect     Rect
+	BodyRect Rect
 }
 
 // ExternalAgentStatus returns a thread-safe snapshot of the pane's external CLI
@@ -238,6 +282,7 @@ type ManagerOptions struct {
 	DaemonSock  string
 	InboxPath   string // optional override for shared inbox JSONL persistence
 	OnChange    func()
+	OnClipboard func(string)
 	SkipTermPTY bool // for lightweight unit tests that don't spawn a shell
 }
 
@@ -261,6 +306,37 @@ type WorkspaceManager struct {
 	nextPaneID int
 	events     *muxEventBus
 	inbox      *inbox.Store
+
+	// Tracked lifecycle context for background workspace tasks (e.g. initial
+	// tree index scan) so Close() cancels and waits before closing backend.
+	bgMu     sync.Mutex
+	bgClosed bool
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
+
+	cbMu            sync.RWMutex
+	onClipboard     func(string)
+	onTermDataReady func()
+
+	drainOnce     sync.Once
+	termDrainCh   chan struct{}
+	termDrainStop chan struct{}
+	termDrainDone chan struct{}
+	closed        atomic.Bool
+
+	customTermTheme  bool
+	customTermColors TerminalThemeColors
+}
+
+// TerminalThemeColors carries the resolved default foreground/background, ANSI
+// 0-15 palette, and dark/light polarity synchronized into embedded PTYs.
+type TerminalThemeColors struct {
+	FG           color.Color
+	BG           color.Color
+	Palette      *[16]color.Color
+	IsLight      bool
+	IsLightKnown bool
 }
 
 func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
@@ -272,13 +348,13 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		root = abs
 	}
 	root = filepath.Clean(root)
-	backend := opts.Backend
-	if backend == nil {
-		backend = workspace.NewLocalBackend()
-	}
 	cfg := opts.Config
 	if cfg.Shell == "" {
 		cfg = config.Default()
+	}
+	backend := opts.Backend
+	if backend == nil {
+		backend = workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(opts.SkipTermPTY)))
 	}
 	inboxPath := strings.TrimSpace(opts.InboxPath)
 	if inboxPath == "" && !opts.SkipTermPTY {
@@ -292,18 +368,25 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	if err != nil {
 		inboxStore, _ = inbox.Open("", inbox.DefaultMaxMessages)
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	m := &WorkspaceManager{
-		root:        root,
-		cfg:         cfg,
-		backend:     backend,
-		daemonID:    opts.DaemonID,
-		daemonSock:  opts.DaemonSock,
-		onChange:    opts.OnChange,
-		skipTermPTY: opts.SkipTermPTY,
-		nextWSID:    1,
-		nextPaneID:  1,
-		events:      newMuxEventBus(),
-		inbox:       inboxStore,
+		root:          root,
+		cfg:           cfg,
+		backend:       backend,
+		daemonID:      opts.DaemonID,
+		daemonSock:    opts.DaemonSock,
+		onChange:      opts.OnChange,
+		onClipboard:   opts.OnClipboard,
+		skipTermPTY:   opts.SkipTermPTY,
+		nextWSID:      1,
+		nextPaneID:    1,
+		events:        newMuxEventBus(),
+		inbox:         inboxStore,
+		bgCtx:         bgCtx,
+		bgCancel:      bgCancel,
+		termDrainCh:   make(chan struct{}, 1),
+		termDrainStop: make(chan struct{}),
+		termDrainDone: make(chan struct{}),
 	}
 	// Initialize workspace #1 on main repo root with a primary Agent pane.
 	branch := ""
@@ -322,6 +405,277 @@ func (m *WorkspaceManager) emitChange() {
 	}
 }
 
+func (m *WorkspaceManager) spawnBG(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	m.bgMu.Lock()
+	if m.bgClosed {
+		m.bgMu.Unlock()
+		return
+	}
+	ctx := m.bgCtx
+	m.bgWG.Add(1)
+	m.bgMu.Unlock()
+	go func() {
+		defer m.bgWG.Done()
+		fn(ctx)
+	}()
+}
+
+// SetClipboardHandler registers a callback invoked when a child PTY emits an
+// OSC 52 clipboard write. Callbacks must not acquire m.mu or TerminalTab.VTMu.
+func (m *WorkspaceManager) SetClipboardHandler(fn func(string)) {
+	m.cbMu.Lock()
+	m.onClipboard = fn
+	m.cbMu.Unlock()
+}
+
+func (m *WorkspaceManager) emitClipboard(text string) {
+	if text == "" {
+		return
+	}
+	m.cbMu.RLock()
+	fn := m.onClipboard
+	m.cbMu.RUnlock()
+	if fn != nil {
+		fn(text)
+	}
+}
+
+// SetTerminalDataReadyHandler installs an external event-loop wake callback
+// (used by tui.App) so coalesced terminal PTY output is drained cooperatively
+// via DrainAllTerminals on the UI loop. Passing nil restores the built-in
+// headless background drainer.
+func (m *WorkspaceManager) SetTerminalDataReadyHandler(fn func()) {
+	m.cbMu.Lock()
+	m.onTermDataReady = fn
+	m.cbMu.Unlock()
+	if !m.hasPendingTerminalOutput() {
+		return
+	}
+	if fn != nil {
+		fn()
+		return
+	}
+	if !m.closed.Load() {
+		m.ensureHeadlessDrainer()
+		select {
+		case m.termDrainCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (m *WorkspaceManager) signalTerminalDataReady() {
+	if m.closed.Load() {
+		return
+	}
+	m.cbMu.RLock()
+	fn := m.onTermDataReady
+	m.cbMu.RUnlock()
+	if fn != nil {
+		fn()
+		return
+	}
+	m.ensureHeadlessDrainer()
+	select {
+	case m.termDrainCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *WorkspaceManager) ensureHeadlessDrainer() {
+	m.drainOnce.Do(func() {
+		go func() {
+			defer close(m.termDrainDone)
+			for {
+				select {
+				case <-m.termDrainStop:
+					return
+				case <-m.termDrainCh:
+					for !m.closed.Load() {
+						// If an external UI loop took ownership, stop draining in background.
+						m.cbMu.RLock()
+						hasExternal := m.onTermDataReady != nil
+						m.cbMu.RUnlock()
+						if hasExternal {
+							break
+						}
+						if !m.DrainAllTerminals(DefaultTerminalDrainBytes) {
+							break
+						}
+					}
+				}
+			}
+		}()
+	})
+}
+
+func (m *WorkspaceManager) hasPendingTerminalOutput() bool {
+	m.mu.RLock()
+	var tabs []*TerminalTab
+	for _, ws := range m.workspaces {
+		for _, p := range ws.Panes {
+			tabs = append(tabs, p.Terms...)
+		}
+	}
+	m.mu.RUnlock()
+	for _, tab := range tabs {
+		tab.VTMu.Lock()
+		sess := tab.Session
+		tab.VTMu.Unlock()
+		if sess != nil && sess.HasPendingOutput() {
+			return true
+		}
+	}
+	return false
+}
+
+// maxRPCPreReadDrainBatches bounds synchronous RPC pre-read draining (2 * 64 KiB
+// = 128 KiB max per pane) so high-throughput PTY floods cannot starve m.mu or
+// stutter TUI rendering.
+const maxRPCPreReadDrainBatches = 2
+
+type terminalDrainNotice struct {
+	wsID    int
+	wsTabID int
+	paneID  int
+	drained bool
+	more    bool
+}
+
+// drainTerminalTabVTMuLocked drains up to maxBytes of buffered PTY output from
+// tab while the caller already holds tab.VTMu. It returns whether any bytes
+// were fed into the VT emulator and whether more buffered bytes remain.
+func (m *WorkspaceManager) drainTerminalTabVTMuLocked(tab *TerminalTab, maxBytes int) (drained bool, more bool) {
+	if tab == nil || tab.Session == nil {
+		return false, false
+	}
+	chunk, more := tab.Session.DrainOutput(maxBytes)
+	if len(chunk) > 0 {
+		tab.Session.Feed(chunk)
+		return true, more
+	}
+	return false, more
+}
+
+// drainTerminalTabBoundedVTMuLocked drains at most maxBatches chunks of
+// DefaultTerminalDrainBytes while the caller holds tab.VTMu so high-throughput
+// PTY streams cannot starve locks during synchronous RPC pre-reads.
+func (m *WorkspaceManager) drainTerminalTabBoundedVTMuLocked(tab *TerminalTab, maxBatches int) (drained bool, more bool) {
+	if tab == nil || tab.Session == nil {
+		return false, false
+	}
+	if maxBatches <= 0 {
+		maxBatches = 1
+	}
+	for i := 0; i < maxBatches; i++ {
+		d, rem := m.drainTerminalTabVTMuLocked(tab, DefaultTerminalDrainBytes)
+		if d {
+			drained = true
+		}
+		more = rem
+		if !more {
+			break
+		}
+	}
+	return drained, more
+}
+
+// notifyTerminalDrained publishes pane.output events, triggers UI repaints, and
+// re-arms terminal data draining for tabs drained during synchronous RPC reads.
+// Must be called after releasing both tab.VTMu and m.mu.
+func (m *WorkspaceManager) notifyTerminalDrained(notices []terminalDrainNotice) {
+	if len(notices) == 0 {
+		return
+	}
+	anyDrained := false
+	anyMore := false
+	for _, n := range notices {
+		if n.drained {
+			anyDrained = true
+			m.publishEvent(daemon.MuxEvent{
+				Type:        "pane.output",
+				WorkspaceID: n.wsID,
+				TabID:       n.wsTabID,
+				PaneID:      n.paneID,
+			})
+		}
+		if n.more {
+			anyMore = true
+		}
+	}
+	if anyDrained {
+		m.emitChange()
+	}
+	if anyMore {
+		m.signalTerminalDataReady()
+	}
+}
+
+// DrainTerminalTab drains up to maxBytes of coalesced PTY output from tab into
+// its VT emulator and emits pane.output / UI change notifications.
+func (m *WorkspaceManager) DrainTerminalTab(tab *TerminalTab, maxBytes int) (drained bool, more bool) {
+	if tab == nil {
+		return false, false
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultTerminalDrainBytes
+	}
+	tab.VTMu.Lock()
+	drained, more = m.drainTerminalTabVTMuLocked(tab, maxBytes)
+	tab.VTMu.Unlock()
+	if drained {
+		m.publishEvent(daemon.MuxEvent{
+			Type:        "pane.output",
+			WorkspaceID: tab.wsID,
+			TabID:       tab.wsTabID,
+			PaneID:      tab.paneID,
+		})
+		m.emitChange()
+	}
+	return drained, more
+}
+
+// FlushTerminalTab drains all currently buffered PTY output for tab.
+func (m *WorkspaceManager) FlushTerminalTab(tab *TerminalTab) {
+	if tab == nil {
+		return
+	}
+	for {
+		_, more := m.DrainTerminalTab(tab, DefaultTerminalDrainBytes)
+		if !more {
+			return
+		}
+	}
+}
+
+// DrainAllTerminals drains up to maxBytesPerTab of coalesced PTY output across
+// every live terminal tab and reports whether any tab still has buffered bytes.
+func (m *WorkspaceManager) DrainAllTerminals(maxBytesPerTab int) bool {
+	if maxBytesPerTab <= 0 {
+		maxBytesPerTab = DefaultTerminalDrainBytes
+	}
+	m.mu.RLock()
+	var tabs []*TerminalTab
+	for _, ws := range m.workspaces {
+		for _, p := range ws.Panes {
+			tabs = append(tabs, p.Terms...)
+		}
+	}
+	m.mu.RUnlock()
+
+	anyMore := false
+	for _, tab := range tabs {
+		_, more := m.DrainTerminalTab(tab, maxBytesPerTab)
+		if more {
+			anyMore = true
+		}
+	}
+	return anyMore
+}
+
 func (m *WorkspaceManager) Root() string               { return m.root }
 func (m *WorkspaceManager) Backend() workspace.Backend { return m.backend }
 
@@ -331,44 +685,209 @@ func (m *WorkspaceManager) Config() config.Config {
 	return m.cfg
 }
 
+func parseHexStdColor(raw string) color.Color {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
+	if len(s) != 6 {
+		return nil
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return nil
+	}
+	return color.RGBA{R: uint8((v >> 16) & 0xff), G: uint8((v >> 8) & 0xff), B: uint8(v & 0xff), A: 0xff}
+}
+
 func themeDefaultColors(t config.Theme) (fg, bg color.Color) {
 	if strings.EqualFold(strings.TrimSpace(t.Name), "terminal-default") {
 		return nil, nil
 	}
-	parseHex := func(raw string) color.Color {
-		s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
-		if len(s) != 6 {
-			return nil
-		}
-		v, err := strconv.ParseUint(s, 16, 32)
-		if err != nil {
-			return nil
-		}
-		return color.RGBA{R: uint8((v >> 16) & 0xff), G: uint8((v >> 8) & 0xff), B: uint8(v & 0xff), A: 0xff}
-	}
-	return parseHex(t.Foreground), parseHex(t.Background)
+	return parseHexStdColor(t.Foreground), parseHexStdColor(t.Background)
 }
 
-func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
-	fg, bg := themeDefaultColors(cfg.Theme)
+func themeTerminalColors(t config.Theme) TerminalThemeColors {
+	if strings.EqualFold(strings.TrimSpace(t.Name), "terminal-default") {
+		return TerminalThemeColors{}
+	}
+	fg, bg := themeDefaultColors(t)
+	var pal [16]color.Color
+	hasPal := false
+	for i := range 16 {
+		if c := parseHexStdColor(t.ANSI[i]); c != nil {
+			pal[i] = c
+			hasPal = true
+		}
+	}
+	var palPtr *[16]color.Color
+	if hasPal {
+		palPtr = &pal
+	}
+	isLight := false
+	if bg != nil {
+		r, g, b, _ := bg.RGBA()
+		isLight = (299*int(r>>8)+587*int(g>>8)+114*int(b>>8))/1000 > 128
+	}
+	return TerminalThemeColors{FG: fg, BG: bg, Palette: palPtr, IsLight: isLight, IsLightKnown: bg != nil}
+}
+
+func (m *WorkspaceManager) effectiveTerminalColorsLocked() TerminalThemeColors {
+	if m.customTermTheme {
+		return m.customTermColors
+	}
+	return themeTerminalColors(m.cfg.Theme)
+}
+
+// SetTerminalDefaultColors updates the effective OSC 10/11/12 default colors
+// reported by all live and future child PTYs.
+func (m *WorkspaceManager) SetTerminalDefaultColors(fg, bg color.Color) {
+	isLight := false
+	if bg != nil {
+		r, g, b, _ := bg.RGBA()
+		isLight = (299*int(r>>8)+587*int(g>>8)+114*int(b>>8))/1000 > 128
+	}
+	m.SetTerminalThemeColors(TerminalThemeColors{
+		FG:           fg,
+		BG:           bg,
+		IsLight:      isLight,
+		IsLightKnown: bg != nil,
+	})
+}
+
+// SetTerminalThemeColors synchronizes the resolved theme's foreground,
+// background, ANSI 0-15 palette, and light/dark flag into all live and future
+// embedded PTYs.
+func (m *WorkspaceManager) SetTerminalThemeColors(tc TerminalThemeColors) {
+	if tc.Palette != nil {
+		cp := *tc.Palette
+		tc.Palette = &cp
+	}
 	m.mu.Lock()
-	m.cfg = cfg
+	m.customTermTheme = true
+	m.customTermColors = tc
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
-			if p.Agent != nil {
-				p.Agent.UpdateConfig(cfg)
-			}
 			for _, tab := range p.Terms {
 				tab.VTMu.Lock()
 				if tab.Session != nil {
-					tab.Session.SetDefaultColors(fg, bg)
+					tab.Session.SetThemeColors(tc.FG, tc.BG, tc.Palette, tc.IsLight)
 				}
 				tab.VTMu.Unlock()
 			}
 		}
 	}
 	m.mu.Unlock()
+}
+
+func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
+	m.updateConfig(cfg, false, nil)
+}
+
+// ReloadConfig applies freshly loaded configuration across all workspaces and
+// forces MCP server re-discovery/reconciliation so manual reloads pick up
+// workspace .mcp.json edits even when config.json itself did not change.
+func (m *WorkspaceManager) ReloadConfig(cfg config.Config) {
+	m.updateConfig(cfg, true, nil)
+}
+
+// UpdateConfigWithTerminalColors atomically updates config, agents, and all
+// live/future embedded PTY theme colors in a single pass, preventing double
+// DEC Mode 2031 polarity flips when the TUI has already resolved overrides,
+// auto mode, transparent reference BG, or NO_COLOR.
+func (m *WorkspaceManager) UpdateConfigWithTerminalColors(cfg config.Config, tc TerminalThemeColors) {
+	m.updateConfig(cfg, false, &tc)
+}
+
+// ReloadConfigWithTerminalColors combines ReloadConfig with atomic terminal
+// theme synchronization.
+func (m *WorkspaceManager) ReloadConfigWithTerminalColors(cfg config.Config, tc TerminalThemeColors) {
+	m.updateConfig(cfg, true, &tc)
+}
+
+func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile bool, explicitTC *TerminalThemeColors) {
+	if m.backend != nil {
+		if r := m.backend.ToolResolver(); r != nil {
+			r.Configure(cfg.ToolResolverConfig(m.skipTermPTY))
+		}
+	}
+	var agents []*AgentController
+	m.mu.Lock()
+	scrollbackChanged := cfg.TerminalScrollback > 0 && cfg.TerminalScrollback != m.cfg.TerminalScrollback
+	syncTerminals := false
+	var tc TerminalThemeColors
+	if explicitTC != nil {
+		tc = *explicitTC
+		if tc.Palette != nil {
+			cp := *tc.Palette
+			tc.Palette = &cp
+		}
+		m.cfg = cfg
+		m.customTermTheme = true
+		m.customTermColors = tc
+		syncTerminals = true
+	} else {
+		themeChanged := !m.cfg.Theme.Equal(cfg.Theme)
+		m.cfg = cfg
+		if themeChanged {
+			name := strings.ToLower(strings.TrimSpace(cfg.Theme.Name))
+			if !cfg.Theme.IsAuto() && name != "terminal-default" && !cfg.Theme.IsTransparent() {
+				m.customTermTheme = false
+				m.customTermColors = TerminalThemeColors{}
+			}
+			tc = m.effectiveTerminalColorsLocked()
+			syncTerminals = true
+		}
+	}
+	for _, ws := range m.workspaces {
+		for _, p := range ws.Panes {
+			if p.Agent != nil {
+				agents = append(agents, p.Agent)
+			}
+			if !syncTerminals && !scrollbackChanged {
+				continue
+			}
+			for _, tab := range p.Terms {
+				tab.VTMu.Lock()
+				if tab.Session != nil {
+					if syncTerminals {
+						tab.Session.SetThemeColors(tc.FG, tc.BG, tc.Palette, tc.IsLight)
+					}
+					if scrollbackChanged {
+						tab.Session.SetScrollbackSize(cfg.TerminalScrollback)
+						if tab.Session.VT != nil {
+							if sbLen := tab.Session.VT.ScrollbackLen(); tab.Scroll > sbLen {
+								tab.Scroll = sbLen
+							}
+						}
+					}
+				}
+				tab.VTMu.Unlock()
+			}
+		}
+	}
+	m.mu.Unlock()
+	for _, ag := range agents {
+		if forceMCPReconcile {
+			ag.ReloadConfig(cfg)
+		} else {
+			ag.UpdateConfig(cfg)
+		}
+	}
 	m.emitChange()
+}
+
+// UpdateClientToolEnv forwards an attaching daemon client's toolchain
+// environment snapshot (PATH, VIRTUAL_ENV, GOPATH, NVM_DIR, etc.) into the
+// workspace backend's layered toolpath resolver.
+func (m *WorkspaceManager) UpdateClientToolEnv(env map[string]string) bool {
+	if m == nil || m.backend == nil || len(env) == 0 {
+		return false
+	}
+	if r := m.backend.ToolResolver(); r != nil {
+		return r.SetClientEnv(env)
+	}
+	return false
 }
 
 func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, branch, baseRef string, kind PaneKind) (*Workspace, *Pane) {
@@ -388,6 +907,15 @@ func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, bra
 	}
 	checkoutRoot := ws.Root
 	ws.Review.onCheckout = func(branch string) { m.syncCheckoutBranch(checkoutRoot, branch) }
+	if ws.Files != nil {
+		fc := ws.Files
+		m.spawnBG(func(ctx context.Context) {
+			if err := fc.RefreshTree(ctx); err != nil || ctx.Err() != nil {
+				return
+			}
+			m.emitChange()
+		})
+	}
 	return ws, m.newWorkspaceTabLocked(ws, kind)
 }
 
@@ -497,16 +1025,22 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 	case PaneTerminal:
 		m.spawnTerminalTabWithOptsLocked(ws, p, termOpts)
 	case PaneDiff:
-		go func() {
-			_ = ws.Review.RefreshFromGit(context.Background())
-			m.emitChange()
-		}()
+		rev := ws.Review
+		m.spawnBG(func(ctx context.Context) {
+			_ = rev.RefreshFromGit(ctx)
+			if ctx.Err() == nil {
+				m.emitChange()
+			}
+		})
 	case PaneFiles:
-		p.Files = NewFilesController(ws.Root, m.backend)
-		go func() {
-			_ = p.Files.RefreshTree(context.Background())
-			m.emitChange()
-		}()
+		fc := NewFilesController(ws.Root, m.backend)
+		p.Files = fc
+		m.spawnBG(func(ctx context.Context) {
+			_ = fc.RefreshTree(ctx)
+			if ctx.Err() == nil {
+				m.emitChange()
+			}
+		})
 	}
 	ws.Panes[id] = p
 	m.publishEvent(daemon.MuxEvent{
@@ -545,21 +1079,30 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		dir = filepath.Join(ws.Root, dir)
 	}
 	dir = filepath.Clean(dir)
+	wsTabID := 0
+	if p.tab != nil {
+		wsTabID = p.tab.ID
+	}
 	tab := &TerminalTab{
 		ID:          tabID,
 		Title:       title,
 		CustomTitle: customTitle,
 		Dir:         dir,
+		wsID:        ws.ID,
+		wsTabID:     wsTabID,
+		paneID:      p.ID,
 	}
 	if !m.skipTermPTY {
 		env := m.paneMuxEnvLocked(ws.ID, p.ID)
 		wsID := ws.ID
 		paneID := p.ID
-		wsTabID := 0
-		if p.tab != nil {
-			wsTabID = p.tab.ID
+		tc := m.effectiveTerminalColorsLocked()
+		isLight := tc.IsLight
+		var isLightPtr *bool
+		if tc.BG != nil || tc.IsLightKnown {
+			isLightPtr = &isLight
 		}
-		defaultFG, defaultBG := themeDefaultColors(m.cfg.Theme)
+		sessionReady := make(chan struct{})
 		opts := terminal.StartOptions{
 			Shell:           shell,
 			Args:            m.cfg.ShellArgs,
@@ -567,22 +1110,16 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			Width:           100,
 			Height:          30,
 			ScrollbackLines: m.cfg.TerminalScrollback,
-			DefaultFG:       defaultFG,
-			DefaultBG:       defaultBG,
+			DefaultFG:       tc.FG,
+			DefaultBG:       tc.BG,
+			Palette:         tc.Palette,
+			IsLight:         isLightPtr,
 			Env:             env,
-			OnOutput: func(chunk []byte) {
-				tab.VTMu.Lock()
-				if tab.Session != nil {
-					tab.Session.Feed(chunk)
-				}
-				tab.VTMu.Unlock()
-				m.publishEvent(daemon.MuxEvent{
-					Type:        "pane.output",
-					WorkspaceID: wsID,
-					TabID:       wsTabID,
-					PaneID:      paneID,
-				})
-				m.emitChange()
+			OnDataReady: func() {
+				m.signalTerminalDataReady()
+			},
+			OnClipboard: func(text string) {
+				m.emitClipboard(text)
 			},
 			OnBell: func() {
 				m.publishEvent(daemon.MuxEvent{
@@ -610,10 +1147,13 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				}
 			},
 			OnExited: func(info terminal.ExitInfo) {
+				// Wait until tab.Session is populated so fast-exiting commands
+				// never skip the final FlushTerminalTab and lose output.
+				<-sessionReady
+				// Drain any final buffered output before marking the tab exited.
+				m.FlushTerminalTab(tab)
+				tab.SetExited(info.Code, info.Err)
 				m.mu.Lock()
-				tab.Exited = true
-				tab.ExitCode = info.Code
-				tab.ExitErr = info.Err
 				p.SetExternalAgent(nil)
 				if info.Code == 0 {
 					m.closeTerminalTabLocked(ws, p, tab)
@@ -634,12 +1174,16 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			tab.VTMu.Lock()
 			tab.Session = sess
 			tab.VTMu.Unlock()
+			close(sessionReady)
+			if sess.HasPendingOutput() {
+				m.signalTerminalDataReady()
+			}
 			if strings.TrimSpace(spawnOpts.Cmd) != "" {
 				_ = sess.SendInput(spawnOpts.Cmd, terminal.InputOptions{Submit: true})
 			}
 		} else {
-			tab.Exited = true
-			tab.ExitErr = err
+			close(sessionReady)
+			tab.SetExited(0, err)
 		}
 	}
 	p.Terms = append(p.Terms, tab)
@@ -847,44 +1391,11 @@ func (m *WorkspaceManager) WorkspaceStatuses() []WorkspaceStatus {
 			st.ReviewFiles = ws.Review.Summary().PendingFiles
 		}
 		for i, tab := range ws.tabs {
-			ts := WorkspaceTabStatus{
-				ID:     tab.ID,
-				Index:  i + 1,
-				Title:  tabTitleLocked(ws, tab),
-				Active: tab == ws.WorkspaceTab,
-				Hidden: len(tab.Hidden),
-			}
-			for _, pid := range tab.allPaneIDs() {
-				p := ws.Panes[pid]
-				if p == nil {
-					continue
-				}
-				if p.Agent != nil {
-					as := p.Agent.summary()
-					if as.TurnActive {
-						ts.RunningCount++
-						st.RunningCount++
-					}
-					ts.PermCount += len(as.Permissions)
-					st.PermCount += len(as.Permissions)
-					if as.State == "error" {
-						ts.HasError = true
-						st.HasError = true
-					}
-				}
-				if ext := p.ExternalAgentStatus(); ext != nil {
-					switch ext.State {
-					case "running":
-						ts.RunningCount++
-						st.RunningCount++
-					case "permission":
-						ts.PermCount++
-						st.PermCount++
-					case "error":
-						ts.HasError = true
-						st.HasError = true
-					}
-				}
+			ts := tabStatusLocked(ws, tab, i)
+			st.RunningCount += ts.RunningCount
+			st.PermCount += ts.PermCount
+			if ts.HasError {
+				st.HasError = true
 			}
 			st.Tabs = append(st.Tabs, ts)
 		}
@@ -1113,8 +1624,12 @@ func closePaneResources(p *Pane) {
 		p.Agent.Close()
 	}
 	for _, t := range p.Terms {
-		if t.Session != nil {
-			t.Session.Close()
+		t.VTMu.Lock()
+		sess := t.Session
+		t.Session = nil
+		t.VTMu.Unlock()
+		if sess != nil {
+			sess.Close()
 		}
 	}
 }
@@ -1255,8 +1770,12 @@ func (m *WorkspaceManager) closeTerminalTabLocked(ws *Workspace, p *Pane, target
 				if p.ActiveTab >= len(p.Terms) {
 					p.ActiveTab = len(p.Terms) - 1
 				}
-				if t.Session != nil {
-					go t.Session.Close()
+				t.VTMu.Lock()
+				sess := t.Session
+				t.Session = nil
+				t.VTMu.Unlock()
+				if sess != nil {
+					go sess.Close()
 				}
 				return nil
 			}
@@ -1471,8 +1990,25 @@ func (m *WorkspaceManager) JumpToPendingPermission() (*Workspace, *Pane, *Pendin
 	return nil, nil, nil
 }
 
-// Close tears down every agent session, terminal PTY, and backend cleanly.
+// Close tears down every agent session, terminal PTY, background task, and backend cleanly.
 func (m *WorkspaceManager) Close() {
+	if m.closed.Swap(true) {
+		return
+	}
+	m.bgMu.Lock()
+	m.bgClosed = true
+	cancel := m.bgCancel
+	m.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	close(m.termDrainStop)
+	// Ensure drainOnce won't spawn a new goroutine after Close, and wait if it did.
+	drainerStarted := true
+	m.drainOnce.Do(func() { drainerStarted = false })
+	if drainerStarted {
+		<-m.termDrainDone
+	}
 	m.mu.Lock()
 	var panes []*Pane
 	for _, ws := range m.workspaces {
@@ -1486,6 +2022,9 @@ func (m *WorkspaceManager) Close() {
 	for _, p := range panes {
 		closePaneResources(p)
 	}
+	// Wait for tracked background goroutines (e.g. initial RefreshTree) to finish
+	// before closing the backend so Windows directory watchers/handles cannot resurrect.
+	m.bgWG.Wait()
 	if m.backend != nil {
 		_ = m.backend.Close()
 	}

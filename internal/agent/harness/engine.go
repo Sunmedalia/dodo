@@ -20,6 +20,7 @@ import (
 	"dodo/internal/agent/skills"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 )
 
 // EventKind categorizes real-time Harness lifecycle events streamed to UI / CLI / ACP server.
@@ -316,10 +317,16 @@ func NewSession(opts Options) (*Session, error) {
 		inboxHandler:        opts.InboxHandler,
 		onEvent:             opts.OnEvent,
 	}
+	var hostResolver *toolpath.Resolver
+	if b := opts.Host.Backend(); b != nil {
+		hostResolver = b.ToolResolver()
+	}
+	s.hooks.SetToolResolver(hostResolver)
 	s.mcpMgr = tools.NewMCPManager(reg, agent.ProviderSecretEnvNames(opts.Config), func(statuses []tools.MCPServerStatus) {
 		s.emit(Event{Kind: EventMCPStatusChanged, MCPServers: statuses})
 	})
 	s.mcpMgr.SetDeferredLoading(opts.Config.EffectiveMCPDeferredLoading() != "never")
+	s.mcpMgr.SetToolResolver(hostResolver)
 	s.restoreFromStore()
 	return s, nil
 }
@@ -468,6 +475,23 @@ func (s *Session) ReconcileMCPServers(ctx context.Context, cfg config.NativeAgen
 // ReconcileMCPServersWithRevision hot-reloads MCP server connections using a monotonic
 // revision so out-of-order background reloads or post-Close discoveries are discarded.
 func (s *Session) ReconcileMCPServersWithRevision(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret) ([]string, bool) {
+	return s.reconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets, false, false)
+}
+
+// ReconcileMCPServersWithTrust hot-reloads MCP server connections while also
+// updating workspace MCP trust state and scrubbed provider secret env names.
+func (s *Session) ReconcileMCPServersWithTrust(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, workspaceTrusted bool) ([]string, bool) {
+	return s.reconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets, true, workspaceTrusted)
+}
+
+// ReconcileMCPServersWithTrustRevision hot-reloads MCP server connections and updates
+// workspace MCP trust atomically under the same monotonic revision gate so out-of-order
+// reloads can never resurrect a revoked workspace trust decision.
+func (s *Session) ReconcileMCPServersWithTrustRevision(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, workspaceTrusted bool) ([]string, bool) {
+	return s.reconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets, true, workspaceTrusted)
+}
+
+func (s *Session) reconcileMCPServersWithRevision(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, setTrust bool, workspaceTrusted bool) ([]string, bool) {
 	clonedMCP := config.CloneMCPServersMap(cfg.MCPServers)
 	clonedSecrets := config.CloneAgentMCPSecrets(mcpSecrets)
 	s.mu.Lock()
@@ -483,9 +507,16 @@ func (s *Session) ReconcileMCPServersWithRevision(ctx context.Context, rev uint6
 		s.mcpAppliedConfigRev = rev
 		s.cfg.MCPServers = clonedMCP
 		s.mcpSecrets = clonedSecrets
+		if setTrust {
+			s.workspaceMCPTrusted = workspaceTrusted
+		}
 	}
 	trustWS := s.workspaceMCPTrusted
 	s.mu.Unlock()
+
+	if s.mcpMgr != nil {
+		s.mcpMgr.SetSecretEnvNames(agent.ProviderSecretEnvNames(cfg))
+	}
 
 	runCtx, stop := s.deriveSessionContext(ctx)
 	defer stop()
@@ -820,8 +851,16 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.UI = cloned.UI
 	effortChanged := s.reasoningEffort != normEffort
 	s.reasoningEffort = normEffort
-	s.hooks = NewHookRunner(s.host.WorkspaceRoot(), s.host.ReadOnly(), s.host.IsRemote(), cloned.Hooks)
+	var hostResolver *toolpath.Resolver
+	if b := s.host.Backend(); b != nil {
+		hostResolver = b.ToolResolver()
+	}
+	s.hooks = NewHookRunner(s.host.WorkspaceRoot(), s.host.ReadOnly(), s.host.IsRemote(), cloned.Hooks).SetToolResolver(hostResolver)
 	s.skillsCatalog = nil // reload lazily on next Skills() / prompt
+	s.projectMemLoaded = false
+	if s.mcpMgr != nil {
+		s.mcpMgr.SetSecretEnvNames(agent.ProviderSecretEnvNames(cloned))
+	}
 	s.providerCfg = provCfg
 	if up, ok := s.provider.(llm.ConfigUpdatable); ok {
 		up.UpdateConfig(provCfg)
@@ -1010,6 +1049,10 @@ func AvailableCommands() []acp.AvailableCommand {
 // Prompt executes one user turn (including slash commands, multi-step tool loop,
 // automatic LSP verification, compaction, checkpoints, guardrails, and hooks).
 func (s *Session) Prompt(parent context.Context, userPrompt string, extraContext []string, focusPaths []string) (stopReason string, turnErr error) {
+	return s.PromptWithImages(parent, userPrompt, extraContext, focusPaths, nil)
+}
+
+func (s *Session) PromptWithImages(parent context.Context, userPrompt string, extraContext []string, focusPaths []string, images []llm.ContentPart) (stopReason string, turnErr error) {
 	if !s.busy.CompareAndSwap(false, true) {
 		return "error", ErrSessionBusy
 	}
@@ -1116,6 +1159,11 @@ func (s *Session) Prompt(parent context.Context, userPrompt string, extraContext
 		}
 	}
 	userParts = append(userParts, llm.ContentPart{Type: "text", Text: userPrompt})
+	for _, img := range images {
+		if img.Type == "image" && img.Data != "" {
+			userParts = append(userParts, img)
+		}
+	}
 	userMsg := llm.Message{Role: llm.RoleUser, Parts: userParts}
 	if _, err := store.Append(SessionNode{
 		Kind:     NodeMessage,

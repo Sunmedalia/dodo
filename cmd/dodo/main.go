@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -55,8 +56,11 @@ func run() (int, error) {
 	if len(os.Args) >= 2 && os.Args[1] == "inbox" {
 		return runInboxCLI(os.Args[2:])
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "config" {
+		return runConfigCLI(os.Args[2:])
+	}
 
-	cfgFlag := flag.String("config", config.Path(), "configuration file")
+	cfgFlag := flag.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
 	doctor := flag.Bool("doctor", false, "check toolchain, built-in dodo agent, and ACP Agents")
 	noDaemon := flag.Bool("no-daemon", false, "run directly in foreground without background daemon")
 	listDaemons := flag.Bool("list-daemons", false, "list running background project daemons")
@@ -91,6 +95,7 @@ func run() (int, error) {
 		fmt.Fprintln(os.Stderr, "       dodo mux <command> [args...]")
 		fmt.Fprintln(os.Stderr, "       dodo hook <emit|config|install|uninstall|status|test> [args...]")
 		fmt.Fprintln(os.Stderr, "       dodo inbox <list|send|ack|watch|clear|path> [args...]")
+		fmt.Fprintln(os.Stderr, "       dodo config <path|schema|validate|effective|reload|secret|mcp-secret|secret-backend> [args...]")
 		fmt.Fprintln(os.Stderr, "")
 		flag.VisitAll(func(f *flag.Flag) {
 			if strings.HasPrefix(f.Name, "daemon-") {
@@ -142,12 +147,48 @@ func run() (int, error) {
 		return 0, cmdKillDaemon(cfgPath, flag.Arg(0), *force)
 	}
 
-	cfg, err := config.Load(cfgPath)
+	posArg := flag.Arg(0)
+	if !*doctor && !*acpServe && strings.TrimSpace(*agentRun) == "" && !*noDaemon && daemon.Supported() {
+		// Do not block attaching to an already-running daemon on a transient config edit error;
+		// the daemon validates and displays reload banners cleanly on its own.
+		return runWithDaemon(cfgPath, posArg)
+	}
+
+	wsRoot, _ := resolveRootArg(posArg)
+	var cliOverrides *config.CLIOverrides
+	if strings.TrimSpace(*agentMode) != "" ||
+		strings.TrimSpace(*agentProvider) != "" ||
+		strings.TrimSpace(*agentModel) != "" ||
+		*agentMaxSteps >= 0 ||
+		*agentMaxCost >= 0 {
+		ov := &config.CLIOverrides{
+			Mode:       strings.TrimSpace(*agentMode),
+			ProviderID: strings.TrimSpace(*agentProvider),
+			Model:      strings.TrimSpace(*agentModel),
+		}
+		if *agentMaxSteps >= 0 {
+			ms := *agentMaxSteps
+			ov.MaxSteps = &ms
+		}
+		if *agentMaxCost >= 0 {
+			mc := *agentMaxCost
+			ov.MaxCostUSD = &mc
+		}
+		cliOverrides = ov
+	}
+	cfg, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    cfgPath,
+		WorkspaceRoot: wsRoot,
+		CLIOverrides:  cliOverrides,
+	})
 	if err != nil {
 		return 1, err
 	}
 	if *doctor {
-		fmt.Print(config.Doctor(cfg))
+		fmt.Print(config.DoctorWithOptions(cfg, config.DoctorOptions{
+			WorkspaceRoot: wsRoot,
+			Trusted:       config.IsLocalFolderTrusted(cfg.TrustedFolders, wsRoot),
+		}))
 		return 0, nil
 	}
 	if *acpServe {
@@ -162,18 +203,13 @@ func run() (int, error) {
 			AutoApprove:       *agentAutoApprove,
 			TrustWorkspaceMCP: *agentTrustWorkspaceMCP,
 			JSONOutput:        *agentJSON,
-			Workspace:         flag.Arg(0),
+			Workspace:         posArg,
 			MaxSteps:          *agentMaxSteps,
 			MaxCostUSD:        *agentMaxCost,
 			Timeout:           *agentTimeout,
 		})
 	}
-
-	posArg := flag.Arg(0)
-	if *noDaemon || !daemon.Supported() {
-		return 0, runStandalone(cfg, posArg)
-	}
-	return runWithDaemon(cfgPath, posArg)
+	return 0, runStandalone(cfg, posArg)
 }
 
 func resolveRootArg(arg string) (string, error) {
@@ -212,30 +248,35 @@ func runStandalone(cfg config.Config, target string) error {
 		return err
 	}
 	defer screen.Fini()
+	defer colorTTY.DisableColorSchemeNotifications()
 	if cfg.MouseCapture {
-		screen.EnableMouse()
+		screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
 	}
 	screen.EnablePaste()
+	screen.EnableFocus()
 	colorTTY.RequestColors()
+	colorTTY.EnableColorSchemeNotifications()
 
-	var app *tui.App
+	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:   root,
 		Config: cfg,
 		OnChange: func() {
-			if app != nil {
-				app.Notify()
+			if a := appPtr.Load(); a != nil {
+				a.Notify()
 			}
 		},
 	})
 	defer mgr.Close()
 
-	app = tui.New(tui.AppOptions{
-		Manager: mgr,
-		Config:  cfg,
-		Screen:  screen,
-		Version: version,
+	app := tui.New(tui.AppOptions{
+		Manager:  mgr,
+		Config:   cfg,
+		Screen:   screen,
+		ColorTTY: colorTTY,
+		Version:  version,
 	})
+	appPtr.Store(app)
 	return app.Run(context.Background())
 }
 
@@ -323,26 +364,29 @@ func runDaemonServer(cfgPath string, headless bool, id, sockPath, metaPath strin
 		daemon.SignalReady(readyFD, err)
 		return err
 	}
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		daemon.SignalReady(readyFD, err)
-		return err
-	}
 	root, err := resolveRootArg(targetArg)
 	if err != nil {
 		daemon.SignalReady(readyFD, err)
 		return err
 	}
+	cfg, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    cfgPath,
+		WorkspaceRoot: root,
+	})
+	if err != nil {
+		daemon.SignalReady(readyFD, err)
+		return err
+	}
 
-	var app *tui.App
+	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:       root,
 		Config:     cfg,
 		DaemonID:   id,
 		DaemonSock: sockPath,
 		OnChange: func() {
-			if app != nil {
-				app.Notify()
+			if a := appPtr.Load(); a != nil {
+				a.Notify()
 			}
 		},
 	})
@@ -355,13 +399,14 @@ func runDaemonServer(cfgPath string, headless bool, id, sockPath, metaPath strin
 	}
 	defer srv.Close()
 
-	app = tui.New(tui.AppOptions{
+	app := tui.New(tui.AppOptions{
 		Manager:  mgr,
 		Config:   cfg,
 		Daemon:   srv,
 		Headless: headless,
 		Version:  version,
 	})
+	appPtr.Store(app)
 
 	attachTimeout := 15 * time.Second
 	if headless {

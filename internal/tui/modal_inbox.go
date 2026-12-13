@@ -26,10 +26,26 @@ func (a *App) syncInboxNotice() {
 	icon := a.inboxKindIcon(msg.Kind)
 	route := msg.From
 	if !msg.IsBroadcast() {
-		route += "→@" + msg.To
+		route += a.arrowRight() + "@" + msg.To
 	}
-	a.toast = fmt.Sprintf("%s [%s] %s", icon, route, msg.Summary())
-	a.toastUntil = time.Now().Add(5 * time.Second)
+	level := ToastInfo
+	switch msg.Kind {
+	case "error":
+		level = ToastError
+	case "permission":
+		level = ToastWarn
+	case "done":
+		level = ToastSuccess
+	}
+	text := fmt.Sprintf("%s [%s] %s", icon, route, msg.Summary())
+	now := time.Now()
+	// Avoid clobbering an interactive user-action toast set within the last 500ms,
+	// while still recording every inbox alert in toast history.
+	if a.toast != "" && !a.toastAt.IsZero() && now.Sub(a.toastAt) < 500*time.Millisecond {
+		a.recordToastHistory(level, text, now)
+		return
+	}
+	a.ToastWithLevel(level, text, 5*time.Second)
 }
 
 func (a *App) inboxKindIcon(kind string) string {

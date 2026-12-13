@@ -469,6 +469,10 @@ func (c *WorkspaceCache) ensureWatcher(canonRoot string) dirWatcher {
 
 	// Re-check after winning the per-root slot.
 	c.watchMu.RLock()
+	if !c.Enabled() {
+		c.watchMu.RUnlock()
+		return nil
+	}
 	for _, wr := range c.watchers {
 		if wr.keyClean == keyClean && wr.watcher != nil && wr.watcher.Active() {
 			inflight.w = wr.watcher

@@ -31,13 +31,14 @@ const (
 var streamIdleTimeout = 90 * time.Second
 
 type baseHTTPClient struct {
-	id         string
-	kind       string
-	cfgMu      sync.RWMutex
-	cfg        config.LLMProviderConfig
-	apiKey     string
-	baseURL    string
-	httpClient *http.Client
+	id              string
+	kind            string
+	cfgMu           sync.RWMutex
+	cfg             config.LLMProviderConfig
+	apiKey          string
+	baseURL         string
+	expandedSecrets []string
+	httpClient      *http.Client
 }
 
 // ConfigUpdatable is optionally implemented by providers whose model pricing
@@ -105,10 +106,15 @@ func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL
 	}
 	cloned := cfg
 	if len(cfg.Headers) > 0 {
-		cloned.Headers = make(map[string]string, len(cfg.Headers))
-		for k, v := range cfg.Headers {
-			cloned.Headers[k] = v
+		resolvedHeaders := make(map[string]string, len(cfg.Headers))
+		for hk, hv := range cfg.Headers {
+			k := strings.TrimSpace(hk)
+			if k == "" {
+				continue
+			}
+			resolvedHeaders[k] = hv
 		}
+		cloned.Headers = resolvedHeaders
 	}
 	cloned.Models = append([]config.ModelConfig(nil), cfg.Models...)
 	return &baseHTTPClient{
@@ -123,16 +129,34 @@ func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL
 	}, nil
 }
 
+// hasCustomHeader reports whether cfg.Headers defines a non-empty value for any
+// of the given case-insensitive header names (enabling header-only auth).
+func (b *baseHTTPClient) hasCustomHeader(names ...string) bool {
+	cfg := b.cfgSnapshot()
+	for hk, hv := range cfg.Headers {
+		if strings.TrimSpace(hv) == "" {
+			continue
+		}
+		for _, want := range names {
+			if strings.EqualFold(strings.TrimSpace(hk), want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // secrets returns every credential that must be scrubbed from errors: the API
 // key and the values of all configured custom headers (Authorization,
 // x-api-key, ...).
 func (b *baseHTTPClient) secrets() []string {
 	cfg := b.cfgSnapshot()
-	out := make([]string, 0, 1+len(cfg.Headers))
+	out := make([]string, 0, 1+len(cfg.Headers)+len(b.expandedSecrets))
 	out = append(out, b.apiKey)
 	for _, v := range cfg.Headers {
 		out = append(out, v)
 	}
+	out = append(out, b.expandedSecrets...)
 	return out
 }
 
@@ -411,7 +435,23 @@ func readBoundedLine(br *bufio.Reader, limit int) (string, error) {
 }
 
 // NewProvider instantiates a concrete streaming Provider for providerID.
+// Callers that need ${env:VAR} / ${secret:KEY} expansion should use
+// NewProviderWithSecrets or pre-expand once via config.ExpandProviderConfigHeaders
+// so secret values containing template-like text are never double-expanded.
 func NewProvider(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (Provider, error) {
+	return newProviderDirect(providerID, cfg, apiKey, proxyURL)
+}
+
+// NewProviderWithSecrets instantiates a concrete streaming Provider while
+// expanding ${env:VAR} and ${secret:KEY} placeholders in cfg.Headers exactly once.
+func NewProviderWithSecrets(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string, secrets map[string]string) (Provider, error) {
+	if len(cfg.Headers) > 0 {
+		cfg = config.ExpandProviderConfigHeaders(cfg, secrets)
+	}
+	return newProviderDirect(providerID, cfg, apiKey, proxyURL)
+}
+
+func newProviderDirect(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (Provider, error) {
 	kind := strings.ToLower(strings.TrimSpace(cfg.Kind))
 	switch kind {
 	case "anthropic":

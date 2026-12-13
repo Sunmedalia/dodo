@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
 
@@ -91,6 +92,7 @@ type MCPManager struct {
 	deferredLoading bool
 	registry        *Registry
 	secretEnvNames  []string
+	toolResolver    *toolpath.Resolver
 	httpTransport   http.RoundTripper
 	onChange        func([]MCPServerStatus)
 	servers         map[string]*managedMCPServer
@@ -143,6 +145,29 @@ func (m *MCPManager) SetDeferredLoading(enabled bool) {
 	for _, name := range toPromote {
 		reg.ActivateDeferred(name)
 	}
+}
+
+// SetSecretEnvNames updates the LLM provider secret env var names scrubbed from
+// stdio MCP child processes and blocked from workspace ${env:...} expansion.
+func (m *MCPManager) SetSecretEnvNames(names []string) {
+	if m == nil {
+		return
+	}
+	copied := append([]string(nil), names...)
+	m.mu.Lock()
+	m.secretEnvNames = copied
+	m.mu.Unlock()
+}
+
+// SetToolResolver sets the toolpath.Resolver used to locate stdio MCP binaries
+// and inject ExtraPaths into stdio child PATH.
+func (m *MCPManager) SetToolResolver(r *toolpath.Resolver) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.toolResolver = r
+	m.mu.Unlock()
 }
 
 // SetHTTPTransport overrides the HTTP RoundTripper used for Streamable HTTP MCP servers (primarily for tests).
@@ -225,6 +250,31 @@ func DiscoverWorkspaceMCP(ctx context.Context, backend workspace.Backend, root s
 
 	scope := canonicalWorkspaceMCPScope(backend, root, isRemote)
 	var batches [][]config.DiscoveredMCPServer
+	// 1. Project config (.dodo/config.jsonc preferred over .dodo/config.json)
+	//    nativeAgent.mcpServers stay workspace-scoped (never promoted to global).
+	for _, rel := range []string{".dodo/config.jsonc", ".dodo/config.json"} {
+		data, ok := readRel(rel)
+		if !ok {
+			continue
+		}
+		source := "workspace:" + rel
+		parsed, err := config.ParseProjectConfigMCPServers(data, source)
+		if err != nil {
+			batches = append(batches, []config.DiscoveredMCPServer{{
+				ID:           rel,
+				Source:       source,
+				BindingScope: scope,
+				Error:        err.Error(),
+			}})
+		} else if len(parsed) > 0 {
+			for i := range parsed {
+				parsed[i].BindingScope = scope
+			}
+			batches = append(batches, parsed)
+		}
+		break
+	}
+	// 2. Dedicated workspace MCP manifests (.mcp.json, .dodo/mcp.json).
 	for _, rel := range []string{".mcp.json", ".dodo/mcp.json"} {
 		data, ok := readRel(rel)
 		if !ok {
@@ -609,6 +659,7 @@ func (m *MCPManager) connectServer(ctx context.Context, id string, expectedGen u
 	secrets := cloneStringMap(srv.secrets)
 	rebindRequired := srv.secretRebindRequired
 	secretEnvs := append([]string(nil), m.secretEnvNames...)
+	resolver := m.toolResolver
 	rt := m.httpTransport
 	m.mu.Unlock()
 	defer cancel()
@@ -616,6 +667,8 @@ func (m *MCPManager) connectServer(ctx context.Context, id string, expectedGen u
 	client, err := ConnectMCPWithOptions(attemptCtx, id, entry.Config, ConnectMCPOptions{
 		Secrets:        secrets,
 		SecretEnvNames: secretEnvs,
+		WorkspaceScope: entry.EffectiveSource() != "global",
+		ToolResolver:   resolver,
 		HTTPTransport:  rt,
 	})
 	if err != nil {

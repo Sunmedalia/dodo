@@ -382,6 +382,42 @@ func encodeOpenAIChatMessagesForProvider(sections []SystemSection, msgs []Messag
 	for idx, m := range msgs {
 		switch m.Role {
 		case RoleUser:
+			hasImages := false
+			for _, p := range m.Parts {
+				if p.Type == "image" && p.Data != "" {
+					hasImages = true
+					break
+				}
+			}
+			if hasImages {
+				var content []map[string]any
+				for _, p := range m.Parts {
+					switch p.Type {
+					case "text":
+						if p.Text != "" {
+							content = append(content, map[string]any{"type": "text", "text": p.Text})
+						}
+					case "image":
+						if p.Data == "" {
+							continue
+						}
+						mime := p.MimeType
+						if mime == "" {
+							mime = "image/png"
+						}
+						content = append(content, map[string]any{
+							"type": "image_url",
+							"image_url": map[string]any{
+								"url": "data:" + mime + ";base64," + p.Data,
+							},
+						})
+					}
+				}
+				if len(content) > 0 {
+					out = append(out, map[string]any{"role": "user", "content": content})
+				}
+				continue
+			}
 			var sb strings.Builder
 			for _, p := range m.Parts {
 				if p.Type == "text" && p.Text != "" {
