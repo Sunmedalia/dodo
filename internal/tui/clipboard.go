@@ -266,10 +266,6 @@ func (a *App) copyToClipboard(text, label string) {
 	a.writeClipboard(text, label)
 }
 
-func (a *App) copyTextAsync(text, label string) {
-	a.writeClipboard(text, label)
-}
-
 // writeClipboard records text in the in-process clipboard, emits terminal OSC 52
 // (including tmux/GNU screen DCS passthrough when applicable), writes to the host
 // platform clipboard when running locally, and optionally shows a toast notice.

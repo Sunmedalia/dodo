@@ -385,8 +385,8 @@ func (l *LocalBackend) StartACP(ctx context.Context, opts acp.StartOptions, hand
 			ToolID:            "acp:" + opts.AgentID,
 			Primary:           toolpath.Candidate{Command: opts.Command},
 			WorkspaceRoot:     opts.Root,
-			Trusted:           true,
-			AllowProjectLocal: true,
+			Trusted:           opts.Trusted,
+			AllowProjectLocal: opts.Trusted,
 		})
 		if err == nil && res.Path != "" {
 			opts.Command = res.Path

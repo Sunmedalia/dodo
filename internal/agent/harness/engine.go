@@ -20,6 +20,7 @@ import (
 	"dodo/internal/agent/skills"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 )
 
 // EventKind categorizes real-time Harness lifecycle events streamed to UI / CLI / ACP server.
@@ -295,9 +296,15 @@ func NewSession(opts Options) (*Session, error) {
 		inboxHandler:        opts.InboxHandler,
 		onEvent:             opts.OnEvent,
 	}
+	var hostResolver *toolpath.Resolver
+	if b := opts.Host.Backend(); b != nil {
+		hostResolver = b.ToolResolver()
+	}
+	s.hooks.SetToolResolver(hostResolver)
 	s.mcpMgr = tools.NewMCPManager(reg, agent.ProviderSecretEnvNames(opts.Config), func(statuses []tools.MCPServerStatus) {
 		s.emit(Event{Kind: EventMCPStatusChanged, MCPServers: statuses})
 	})
+	s.mcpMgr.SetToolResolver(hostResolver)
 	s.restoreFromStore()
 	return s, nil
 }
@@ -446,6 +453,12 @@ func (s *Session) ReconcileMCPServersWithRevision(ctx context.Context, rev uint6
 	return s.reconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets, false, false)
 }
 
+// ReconcileMCPServersWithTrust hot-reloads MCP server connections while also
+// updating workspace MCP trust state and scrubbed provider secret env names.
+func (s *Session) ReconcileMCPServersWithTrust(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, workspaceTrusted bool) ([]string, bool) {
+	return s.reconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets, true, workspaceTrusted)
+}
+
 // ReconcileMCPServersWithTrustRevision hot-reloads MCP server connections and updates
 // workspace MCP trust atomically under the same monotonic revision gate so out-of-order
 // reloads can never resurrect a revoked workspace trust decision.
@@ -475,6 +488,10 @@ func (s *Session) reconcileMCPServersWithRevision(ctx context.Context, rev uint6
 	}
 	trustWS := s.workspaceMCPTrusted
 	s.mu.Unlock()
+
+	if s.mcpMgr != nil {
+		s.mcpMgr.SetSecretEnvNames(agent.ProviderSecretEnvNames(cfg))
+	}
 
 	runCtx, stop := s.deriveSessionContext(ctx)
 	defer stop()
@@ -770,8 +787,16 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.UI = cloned.UI
 	effortChanged := s.reasoningEffort != normEffort
 	s.reasoningEffort = normEffort
-	s.hooks = NewHookRunner(s.host.WorkspaceRoot(), s.host.ReadOnly(), s.host.IsRemote(), cloned.Hooks)
+	var hostResolver *toolpath.Resolver
+	if b := s.host.Backend(); b != nil {
+		hostResolver = b.ToolResolver()
+	}
+	s.hooks = NewHookRunner(s.host.WorkspaceRoot(), s.host.ReadOnly(), s.host.IsRemote(), cloned.Hooks).SetToolResolver(hostResolver)
 	s.skillsCatalog = nil // reload lazily on next Skills() / prompt
+	s.projectMemLoaded = false
+	if s.mcpMgr != nil {
+		s.mcpMgr.SetSecretEnvNames(agent.ProviderSecretEnvNames(cloned))
+	}
 	s.providerCfg = provCfg
 	s.modelInfo = llm.ResolveModelInfoWithOverrides(s.model, provCfg, s.cfg.ContextWindow, s.cfg.MaxOutputTokens)
 	win := s.modelInfo.ContextWindow

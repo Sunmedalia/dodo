@@ -739,5 +739,13 @@ func (a *App) drawBottomBar() {
 		if dw > 0 {
 			a.registerClick(core.Rect{X: x, Y: r.Y, W: dw, H: 1}, a.openToastHistoryModal)
 		}
+		return
+	}
+	if a.configWatchErr != "" && avail > 0 {
+		msg := a.warnGlyph() + " Config error: " + a.cleanASCII(a.configWatchErr)
+		w := a.put(x, r.Y, avail, a.fit(msg, avail), a.styles.Chrome.Foreground(a.palette.Danger).Bold(true))
+		if w > 0 {
+			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { a.openConfigPane() })
+		}
 	}
 }

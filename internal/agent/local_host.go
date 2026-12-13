@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -28,6 +29,7 @@ type LocalHostEnv struct {
 	AutoApprove  bool
 	// SecretEnv names extra environment variables (e.g. configured provider
 	// apiKeyEnv values) stripped from agent-run commands.
+	secretMu  sync.RWMutex
 	SecretEnv []string
 	// ExtraEnv holds key=value pairs appended/overridden on agent-run commands
 	// (e.g. DODO_DAEMON_SOCK / DODO_PANE_ID for mux self-orchestration).
@@ -40,6 +42,8 @@ func NewLocalHostEnv(root string, readOnly, autoApprove bool) *LocalHostEnv {
 	return NewLocalHostEnvWithBackend(root, readOnly, autoApprove, nil)
 }
 
+// NewLocalHostEnvWithBackend constructs a LocalHostEnv backed by an existing
+// workspace.Backend so git/search/commands share its configured ToolResolver.
 func NewLocalHostEnvWithBackend(root string, readOnly, autoApprove bool, backend workspace.Backend) *LocalHostEnv {
 	abs, err := filepath.Abs(root)
 	if err == nil {
@@ -54,6 +58,25 @@ func NewLocalHostEnvWithBackend(root string, readOnly, autoApprove bool, backend
 		AutoApprove:  autoApprove,
 		backend:      backend,
 	}
+}
+
+// SetSecretEnv safely updates the list of provider secret env var names
+// scrubbed from child commands (safe for concurrent hot-reloads).
+func (h *LocalHostEnv) SetSecretEnv(names []string) {
+	if h == nil {
+		return
+	}
+	copied := append([]string(nil), names...)
+	h.secretMu.Lock()
+	h.SecretEnv = copied
+	h.secretMu.Unlock()
+}
+
+func (h *LocalHostEnv) secretEnvSnapshot() []string {
+	h.secretMu.RLock()
+	out := append([]string(nil), h.SecretEnv...)
+	h.secretMu.RUnlock()
+	return out
 }
 
 func (h *LocalHostEnv) WorkspaceRoot() string      { return h.Root }
@@ -167,14 +190,10 @@ func (h *LocalHostEnv) RunHostCommand(ctx context.Context, req CommandRequest, o
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	env := SanitizedCommandEnv(h.SecretEnv...)
+	env := SanitizedCommandEnv(h.secretEnvSnapshot()...)
 	if h.backend != nil {
 		if r := h.backend.ToolResolver(); r != nil {
-			if envPATH := r.ChildEnvPATH(); envPATH != "" {
-				env = toolpath.ApplyEnv(env, envPATH, r.ClientEnv(), nil)
-			} else if ce := r.ClientEnv(); len(ce) > 0 {
-				env = toolpath.ApplyEnv(env, "", ce, nil)
-			}
+			env = toolpath.ApplyEnv(env, r.ChildEnvPATH(), r.ClientEnv(), nil)
 		}
 	}
 	if len(h.ExtraEnv) > 0 {

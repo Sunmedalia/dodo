@@ -10,7 +10,6 @@ import (
 	"hash/fnv"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -20,6 +19,7 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 )
 
 const maxMCPStderrBytes = 32 * 1024
@@ -74,27 +74,33 @@ type MCPPromptDescriptor struct {
 
 // ConnectMCPOptions supplies security and secret overrides when connecting an MCP server.
 type ConnectMCPOptions struct {
-	Secrets        map[string]string // from 0600 .agent-secrets.json mcpSecrets[serverID]
-	SecretEnvNames []string          // LLM provider API key env names to scrub from stdio children
-	HTTPTransport  http.RoundTripper // optional transport override (used in tests)
+	Secrets        map[string]string  // from 0600 .agent-secrets.json mcpSecrets[serverID]
+	SecretEnvNames []string           // LLM provider API key env names to scrub from stdio children
+	WorkspaceScope bool               // true when discovered from workspace .mcp.json / .dodo/mcp.json
+	ToolResolver   *toolpath.Resolver // optional resolver for ExtraPaths / tool overrides
+	HTTPTransport  http.RoundTripper  // optional transport override (used in tests)
 }
 
 // MCPClient connects to one external MCP server over stdio or HTTP JSON-RPC 2.0.
 type MCPClient struct {
-	id           string
-	cfg          config.MCPServerConfig
-	secrets      map[string]string
-	transport    string
-	httpClient   *http.Client
-	cmd          *exec.Cmd
-	procJob      io.Closer
-	stdin        io.WriteCloser
-	stdout       *bufio.Reader
-	writeMu      sync.Mutex
-	reqSeq       atomic.Int64
-	closed       atomic.Bool
-	serverInfo   MCPServerInfo
-	capabilities MCPServerCapabilities
+	id              string
+	cfg             config.MCPServerConfig
+	secrets         map[string]string
+	blockedEnvNames []string
+	redactMu        sync.Mutex
+	redactedSecrets []string
+	redactedSet     map[string]struct{}
+	transport       string
+	httpClient      *http.Client
+	cmd             *exec.Cmd
+	procJob         io.Closer
+	stdin           io.WriteCloser
+	stdout          *bufio.Reader
+	writeMu         sync.Mutex
+	reqSeq          atomic.Int64
+	closed          atomic.Bool
+	serverInfo      MCPServerInfo
+	capabilities    MCPServerCapabilities
 
 	// stdio: one long-lived reader goroutine routes responses by JSON-RPC id.
 	pendingMu sync.Mutex
@@ -123,26 +129,51 @@ func ConnectMCPWithOptions(ctx context.Context, serverID string, cfg config.MCPS
 		return nil, errors.New("mcp server is disabled")
 	}
 	tr := cfg.EffectiveTransport()
+	var blockedEnvs []string
+	if opts.WorkspaceScope {
+		blockedEnvs = append([]string(nil), opts.SecretEnvNames...)
+	}
 	c := &MCPClient{
-		id:        serverID,
-		cfg:       cfg,
-		secrets:   opts.Secrets,
-		transport: tr,
+		id:              serverID,
+		cfg:             cfg,
+		secrets:         opts.Secrets,
+		blockedEnvNames: blockedEnvs,
+		redactedSet:     map[string]struct{}{},
+		transport:       tr,
 		httpClient: &http.Client{
 			Timeout:   time.Duration(cfg.EffectiveTimeoutSec()) * time.Second,
 			Transport: opts.HTTPTransport,
 		},
 		pending: make(map[int64]chan json.RawMessage),
 	}
+	for _, sv := range opts.Secrets {
+		c.addRedactedSecrets([]string{sv})
+	}
 	if tr == "stdio" {
 		if strings.TrimSpace(cfg.Command) == "" {
 			return nil, fmt.Errorf("mcp server %s: command is required", serverID)
 		}
-		cmd := exec.Command(cfg.Command, cfg.Args...)
+		cmdBin := cfg.Command
+		extraPATH := ""
+		if opts.ToolResolver != nil {
+			if res, rerr := opts.ToolResolver.Resolve(toolpath.ResolveRequest{
+				ToolID:  "mcp:" + serverID,
+				Primary: toolpath.Candidate{Command: cfg.Command},
+			}); rerr == nil && res.Path != "" {
+				cmdBin = res.Path
+				extraPATH = res.EnvPATH
+			} else {
+				extraPATH = opts.ToolResolver.ChildEnvPATH()
+			}
+		}
+		cmd := exec.Command(cmdBin, cfg.Args...)
 		agent.ConfigureBackgroundCmd(cmd)
 		// Scrub LLM provider API key variables from stdio MCP subprocesses,
 		// then merge explicit cfg.Env (with ${env:VAR}/${secret:KEY} expansion) and secrets.
 		baseEnv := agent.SanitizedCommandEnv(opts.SecretEnvNames...)
+		if extraPATH != "" {
+			baseEnv = toolpath.ApplyEnv(baseEnv, extraPATH, nil, nil)
+		}
 		envMap := make(map[string]string, len(baseEnv)+len(cfg.Env)+len(opts.Secrets))
 		envOrder := make([]string, 0, len(baseEnv)+len(cfg.Env)+len(opts.Secrets))
 		setEnv := func(k, v string) {
@@ -159,15 +190,22 @@ func ConnectMCPWithOptions(ctx context.Context, serverID string, cfg config.MCPS
 				setEnv(k, v)
 			}
 		}
+		refSecrets := config.ReferencedSecretKeys(cfg.Env, opts.Secrets, true)
 		for k, v := range opts.Secrets {
-			// Skip HTTP-style header names when injecting default env secrets.
-			if strings.ContainsRune(k, '-') || strings.EqualFold(k, "authorization") {
+			// Skip HTTP-style header names or keys explicitly referenced via ${secret:KEY}.
+			if refSecrets[k] || strings.ContainsRune(k, '-') || strings.EqualFold(k, "authorization") {
 				continue
 			}
 			setEnv(k, v)
 		}
 		for k, v := range cfg.Env {
-			setEnv(k, expandMCPSecretValue(v, opts.Secrets))
+			exp := config.ExpandTemplate(v, config.ExpandOptions{
+				Secrets:         opts.Secrets,
+				BlockedEnvNames: blockedEnvs,
+				AllowBareToken:  true,
+			})
+			c.addRedactedSecrets(exp.ResolvedSecrets)
+			setEnv(k, exp.Value)
 		}
 		envList := make([]string, 0, len(envOrder))
 		for _, k := range envOrder {
@@ -272,6 +310,45 @@ func (c *MCPClient) RecentStderr() string {
 	return strings.TrimSpace(c.stderrBuf.String())
 }
 
+func (c *MCPClient) addRedactedSecrets(vals []string) {
+	if len(vals) == 0 {
+		return
+	}
+	c.redactMu.Lock()
+	if c.redactedSet == nil {
+		c.redactedSet = map[string]struct{}{}
+	}
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); len(s) >= 6 {
+			if _, exists := c.redactedSet[s]; !exists {
+				c.redactedSet[s] = struct{}{}
+				c.redactedSecrets = append(c.redactedSecrets, s)
+			}
+		}
+	}
+	c.redactMu.Unlock()
+}
+
+func (c *MCPClient) redact(s string) string {
+	if s == "" {
+		return s
+	}
+	c.redactMu.Lock()
+	secs := append([]string(nil), c.redactedSecrets...)
+	c.redactMu.Unlock()
+	out := s
+	for _, sec := range secs {
+		if len(sec) < 6 {
+			continue
+		}
+		out = strings.ReplaceAll(out, sec, "[REDACTED]")
+		if _, after, ok := strings.Cut(sec, " "); ok && len(strings.TrimSpace(after)) >= 6 {
+			out = strings.ReplaceAll(out, strings.TrimSpace(after), "[REDACTED]")
+		}
+	}
+	return out
+}
+
 func (c *MCPClient) readStderrLoop(r io.ReadCloser) {
 	defer r.Close()
 	buf := make([]byte, 4096)
@@ -295,38 +372,6 @@ func (c *MCPClient) readStderrLoop(r io.ReadCloser) {
 			return
 		}
 	}
-}
-
-func expandMCPSecretValue(raw string, secrets map[string]string) string {
-	if !strings.Contains(raw, "${") {
-		return raw
-	}
-	var out strings.Builder
-	for i := 0; i < len(raw); {
-		idx := strings.Index(raw[i:], "${")
-		if idx < 0 {
-			out.WriteString(raw[i:])
-			break
-		}
-		out.WriteString(raw[i : i+idx])
-		end := strings.IndexByte(raw[i+idx+2:], '}')
-		if end < 0 {
-			out.WriteString(raw[i+idx:])
-			break
-		}
-		token := raw[i+idx+2 : i+idx+2+end]
-		if key, ok := strings.CutPrefix(token, "secret:"); ok {
-			out.WriteString(secrets[strings.TrimSpace(key)])
-		} else if key, ok := strings.CutPrefix(token, "env:"); ok {
-			out.WriteString(os.Getenv(strings.TrimSpace(key)))
-		} else if v, ok := secrets[token]; ok {
-			out.WriteString(v)
-		} else {
-			out.WriteString(os.Getenv(token))
-		}
-		i = i + idx + 2 + end + 1
-	}
-	return out.String()
 }
 
 func (c *MCPClient) ListTools(ctx context.Context) ([]MCPToolDescriptor, error) {
@@ -672,13 +717,17 @@ func (c *MCPClient) notify(ctx context.Context, method string, params any) error
 	if c.transport == "http" {
 		resp, err := c.postHTTP(ctx, encoded)
 		if err != nil {
-			return err
+			return errors.New(c.redact(err.Error()))
 		}
 		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if msg := c.redact(strings.TrimSpace(string(body))); msg != "" {
+				return fmt.Errorf("mcp http status %d: %s", resp.StatusCode, msg)
+			}
 			return fmt.Errorf("mcp http status %d", resp.StatusCode)
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 		return nil
 	}
 	return c.writeLine(encoded)
@@ -695,15 +744,26 @@ func (c *MCPClient) writeLine(encoded []byte) error {
 }
 
 func (c *MCPClient) applyHTTPHeaders(req *http.Request) {
-	// Apply stored 0600 MCP secrets as headers first (e.g. Authorization),
-	// then explicit config headers (supporting ${secret:KEY} / ${env:VAR}).
+	// Apply stored 0600 MCP secrets that are NOT explicitly referenced via
+	// ${secret:KEY} templates in cfg.Headers (preventing accidental Token: header
+	// leaks while preserving backward-compatible implicit Authorization headers).
+	refSecrets := config.ReferencedSecretKeys(c.cfg.Headers, c.secrets, true)
 	for k, v := range c.secrets {
+		if refSecrets[k] {
+			continue
+		}
 		if k != "" && v != "" && !strings.ContainsAny(k, "\r\n\x00:") && !strings.ContainsAny(v, "\r\n\x00") {
 			req.Header.Set(k, v)
 		}
 	}
 	for k, v := range c.cfg.Headers {
-		req.Header.Set(k, expandMCPSecretValue(v, c.secrets))
+		exp := config.ExpandTemplate(v, config.ExpandOptions{
+			Secrets:         c.secrets,
+			BlockedEnvNames: c.blockedEnvNames,
+			AllowBareToken:  true,
+		})
+		c.addRedactedSecrets(exp.ResolvedSecrets)
+		req.Header.Set(k, exp.Value)
 	}
 	c.sessionMu.Lock()
 	if c.sessionID != "" {
@@ -748,26 +808,26 @@ func (c *MCPClient) call(ctx context.Context, method string, params any) (json.R
 	if c.transport == "http" {
 		resp, err := c.postHTTP(ctx, encoded)
 		if err != nil {
-			return nil, err
+			return nil, errors.New(c.redact(err.Error()))
 		}
 		defer resp.Body.Close()
 		limited := io.LimitReader(resp.Body, 8*1024*1024)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := io.ReadAll(io.LimitReader(limited, 4096))
-			return nil, fmt.Errorf("mcp http status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			return nil, fmt.Errorf("mcp http status %d: %s", resp.StatusCode, c.redact(strings.TrimSpace(string(body))))
 		}
 		if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 			msg, err := readSSEResponse(limited, id)
 			if err != nil {
-				return nil, err
+				return nil, errors.New(c.redact(err.Error()))
 			}
-			return unwrapJSONRPCResult(msg)
+			return c.unwrapResult(msg)
 		}
 		body, err := io.ReadAll(limited)
 		if err != nil {
-			return nil, err
+			return nil, errors.New(c.redact(err.Error()))
 		}
-		return unwrapJSONRPCResult(body)
+		return c.unwrapResult(body)
 	}
 
 	ch := make(chan json.RawMessage, 1)
@@ -800,8 +860,16 @@ func (c *MCPClient) call(ctx context.Context, method string, params any) (json.R
 		if !ok {
 			return nil, errors.New("mcp stdio connection closed")
 		}
-		return unwrapJSONRPCResult(line)
+		return c.unwrapResult(line)
 	}
+}
+
+func (c *MCPClient) unwrapResult(raw []byte) (json.RawMessage, error) {
+	res, err := unwrapJSONRPCResult(raw)
+	if err != nil {
+		return nil, errors.New(c.redact(err.Error()))
+	}
+	return res, nil
 }
 
 // readSSEResponse scans a Streamable HTTP SSE body for the JSON-RPC response

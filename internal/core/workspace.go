@@ -740,6 +740,7 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 			r.Configure(cfg.ToolResolverConfig(m.skipTermPTY))
 		}
 	}
+	var agents []*AgentController
 	m.mu.Lock()
 	prevTheme := strings.ToLower(strings.TrimSpace(m.cfg.Theme.Name))
 	m.cfg = cfg
@@ -753,11 +754,7 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			if p.Agent != nil {
-				if forceMCPReconcile {
-					p.Agent.ReloadConfig(cfg)
-				} else {
-					p.Agent.UpdateConfig(cfg)
-				}
+				agents = append(agents, p.Agent)
 			}
 			for _, tab := range p.Terms {
 				tab.VTMu.Lock()
@@ -765,8 +762,10 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 					tab.Session.SetDefaultColors(fg, bg)
 					if cfg.TerminalScrollback > 0 {
 						tab.Session.SetScrollbackSize(cfg.TerminalScrollback)
-						if sbLen := tab.Session.VT.ScrollbackLen(); tab.Scroll > sbLen {
-							tab.Scroll = sbLen
+						if tab.Session.VT != nil {
+							if sbLen := tab.Session.VT.ScrollbackLen(); tab.Scroll > sbLen {
+								tab.Scroll = sbLen
+							}
 						}
 					}
 				}
@@ -775,6 +774,13 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 		}
 	}
 	m.mu.Unlock()
+	for _, ag := range agents {
+		if forceMCPReconcile {
+			ag.ReloadConfig(cfg)
+		} else {
+			ag.UpdateConfig(cfg)
+		}
+	}
 	m.emitChange()
 }
 

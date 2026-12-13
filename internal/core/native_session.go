@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"dodo/internal/agent/llm"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
+	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 )
@@ -35,8 +35,9 @@ func (h *nativeHostBridge) RequestPermission(ctx context.Context, req acp.Reques
 }
 
 type nativeRunner struct {
-	sess *harness.Session
-	ctrl *AgentController
+	sess      *harness.Session
+	ctrl      *AgentController
+	localHost *agent.LocalHostEnv
 }
 
 type nativeRunnerInit struct {
@@ -57,6 +58,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	initVer := a.cfgVersion
 	cfg := a.cfg
 	root := a.root
+	backend := a.backend
 	mode := a.mode
 	modelOverridden := a.modelOverridden
 	overrideProvID := a.providerID
@@ -65,7 +67,6 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	muxEnv := append([]string(nil), a.muxEnv...)
 	inboxHandler := a.inboxHandler
 	mcpTransport := a.mcpHTTPTransport
-	backend := a.backend
 	a.mu.RUnlock()
 
 	na := cfg.NativeAgent
@@ -88,7 +89,8 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if factory == nil {
 		return nativeRunnerInit{}, errors.New("LLM provider factory is not set")
 	}
-	prov, err := factory(provID, provCfg, apiKey, "")
+	provCfgExpanded := config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets)
+	prov, err := factory(provID, provCfgExpanded, apiKey, "")
 	if err != nil {
 		return nativeRunnerInit{}, fmt.Errorf("init %s provider: %w", provID, err)
 	}
@@ -99,7 +101,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if subProvID != "" {
 		if spCfg, ok := na.Providers[subProvID]; ok && !spCfg.Disabled {
 			spKey, _ := config.ResolveProviderAPIKey(subProvID, spCfg, cfg.AgentSecrets)
-			if sp, spErr := factory(subProvID, spCfg, spKey, ""); spErr == nil {
+			if sp, spErr := factory(subProvID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); spErr == nil {
 				subProv = sp
 				if subModel == "" {
 					subModel = spCfg.DefaultModel
@@ -109,7 +111,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	}
 
 	localHost := agent.NewLocalHostEnvWithBackend(root, false, false, backend)
-	localHost.SecretEnv = agent.ProviderSecretEnvNames(na)
+	localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	localHost.ExtraEnv = muxEnv
 	bridge := &nativeHostBridge{LocalHostEnv: localHost, ctrl: a}
 
@@ -117,6 +119,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if cfg.FilePath != "" {
 		configDir = filepath.Dir(cfg.FilePath)
 	}
+	wsMCPTrusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
 	sess, err := harness.NewSession(harness.Options{
 		Interactive:         true,
 		AgentName:           config.NativeAgentID,
@@ -125,7 +128,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		ConfigDir:           configDir,
 		Config:              na,
 		MCPSecrets:          cfg.AgentMCPSecrets,
-		WorkspaceMCPTrusted: config.IsLocalFolderTrusted(cfg.TrustedFolders, root),
+		WorkspaceMCPTrusted: wsMCPTrusted,
 		ProviderID:          provID,
 		ProviderCfg:         provCfg,
 		Provider:            prov,
@@ -153,7 +156,11 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	}()
 
 	return nativeRunnerInit{
-		runner:     &nativeRunner{sess: sess, ctrl: a},
+		runner: &nativeRunner{
+			sess:      sess,
+			ctrl:      a,
+			localHost: localHost,
+		},
 		cfgVersion: initVer,
 		providerID: provID,
 		model:      model,

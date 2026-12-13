@@ -140,7 +140,10 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		return
 	}
 
+	v := a.termView(p.ID)
+	tab.VTMu.Lock()
 	if tab.Session == nil {
+		tab.VTMu.Unlock()
 		msg := "Terminal not running"
 		if tabExitErr != nil {
 			msg = "Terminal error: " + tabExitErr.Error()
@@ -149,7 +152,6 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		return
 	}
 
-	v := a.termView(p.ID)
 	curSeq := tab.Session.CurrentFeedSeq()
 	clampedScroll := tab.Scroll
 	if v.session == tab.Session && v.feedSeq == curSeq && clampedScroll > v.sbLen {
@@ -163,15 +165,13 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		v.scroll == clampedScroll &&
 		v.palette == a.palette &&
 		len(v.cells) == inner.W*h
+	scrollZero := clampedScroll == 0
 
-	if !cacheHit {
+	if cacheHit {
+		tab.VTMu.Unlock()
+	} else {
 		// Snapshot VT cells and cursor under VTMu, then release VTMu before writing
 		// cells to the screen surface (avoids stalling PTY readers during mirrorScreen fan-out).
-		tab.VTMu.Lock()
-		if tab.Session == nil {
-			tab.VTMu.Unlock()
-			return
-		}
 		if tab.Session.VT.Width() != inner.W || tab.Session.VT.Height() != h {
 			_ = tab.Session.Resize(inner.W, h)
 		}
@@ -182,6 +182,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		} else if tab.Scroll > sbLen {
 			tab.Scroll = sbLen
 		}
+		scrollZero = tab.Scroll == 0
 		need := inner.W * h
 		if cap(v.cells) < need {
 			v.cells = make([]termCell, need)
@@ -253,7 +254,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		}
 	}
 
-	if focused && tab.Scroll == 0 && a.modal == nil && !v.cursorHidden {
+	if focused && scrollZero && a.modal == nil && !v.cursorHidden {
 		if v.cursorX >= 0 && v.cursorX < inner.W && v.cursorY >= 0 && v.cursorY < h {
 			a.screen.SetCursorStyle(v.cursorStyle, v.cursorColor)
 			a.screen.ShowCursor(inner.X+v.cursorX, y+v.cursorY)

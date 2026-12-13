@@ -1,17 +1,23 @@
 //go:build windows
 
-package inbox
+package filelock
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/windows"
 )
 
-func acquireFileLock(path string) (func(), error) {
-	lockPath := path + ".lock"
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+// Acquire takes an exclusive cross-process file lock on ResolveTarget(path) + ".lock".
+func Acquire(path string) (func(), error) {
+	target := ResolveTarget(path)
+	if target == "" {
+		return nil, fmt.Errorf("filelock: empty path")
+	}
+	lockPath := target + ".lock"
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)

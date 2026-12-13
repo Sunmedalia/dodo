@@ -50,7 +50,7 @@ func FetchModels(ctx context.Context, providerID string, cfg config.LLMProviderC
 func (b *baseHTTPClient) fetchModels(ctx context.Context) ([]RemoteModel, error) {
 	switch b.kind {
 	case "anthropic":
-		if b.apiKey == "" {
+		if b.apiKey == "" && !b.hasCustomHeader("x-api-key", "authorization") {
 			return nil, &APIError{Provider: b.id, StatusCode: 401, Message: "missing Anthropic API key", Kind: ErrAuth}
 		}
 		endpoint := b.baseURL + "/v1/models?limit=200"
@@ -94,7 +94,7 @@ func (b *baseHTTPClient) fetchModels(ctx context.Context) ([]RemoteModel, error)
 		return finalizeRemoteModels(out), nil
 
 	case "gemini":
-		if b.apiKey == "" {
+		if b.apiKey == "" && !b.hasCustomHeader("x-goog-api-key", "authorization") {
 			return nil, &APIError{Provider: b.id, StatusCode: 401, Message: "missing Gemini API key", Kind: ErrAuth}
 		}
 		endpoint := b.baseURL + "/models?pageSize=200"

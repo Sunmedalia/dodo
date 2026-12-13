@@ -185,6 +185,12 @@ type App struct {
 	attention    paneAttentionTracker
 	notifyWriter io.Writer // optional override for deterministic tests
 
+	// Automatic fsnotify config watcher & non-destructive error banner state
+	cfgWatcher               *config.ConfigWatcher
+	configWatchErr           string
+	configWatchErrPath       string
+	lastWatchedWorkspaceRoot string
+
 	// Event loop channels & tracked background task lifecycle
 	notifyCh        chan struct{}
 	termDataCh      chan struct{}
@@ -275,6 +281,7 @@ func New(opts AppOptions) *App {
 		a.ToastWithLevel(ToastWarn, "Ignored invalid keybinding: "+invalidKeys[0], 6*time.Second)
 	}
 	if opts.Manager != nil {
+		a.lastWatchedWorkspaceRoot = a.activeWorkspaceRoot()
 		if latestID, _ := opts.Manager.LatestInboxNotice(); latestID > 0 {
 			a.lastInboxNoticeID = latestID
 		}
@@ -518,7 +525,54 @@ func (a *App) spawnBG(fn func(context.Context)) {
 	}()
 }
 
+func (a *App) activeWorkspaceRoot() string {
+	if a.mgr == nil {
+		return ""
+	}
+	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		return ws.Root
+	}
+	return a.mgr.Root()
+}
+
+func (a *App) startConfigWatcher() *config.ConfigWatcher {
+	if a.cfg.FilePath == "" {
+		return nil
+	}
+	w, err := config.NewConfigWatcher(config.LoadOptions{
+		GlobalPath:    a.cfg.FilePath,
+		WorkspaceRoot: a.activeWorkspaceRoot(),
+	})
+	if err != nil {
+		return nil
+	}
+	a.cfgWatcher = w
+	return w
+}
+
+func (a *App) handleConfigWatchEvent(ev config.WatchEvent) {
+	if ev.Err != nil {
+		a.configWatchErr = ev.Err.Error()
+		a.configWatchErrPath = ev.ChangedPath
+		a.Toast("Config error (keeping last valid config): " + ev.Err.Error())
+		return
+	}
+	a.configWatchErr = ""
+	a.configWatchErrPath = ""
+	invalidKeys := a.applyLoadedConfig(ev.Config, false)
+	if len(ev.Config.LoadWarnings) == 0 && len(invalidKeys) == 0 {
+		a.Toast("Config auto-reloaded")
+	}
+}
+
+func (a *App) markConfigSelfWrite() {
+	if a.cfgWatcher != nil {
+		a.cfgWatcher.MarkSelfWrite()
+	}
+}
+
 func (a *App) notifyConfigChanged(path string) {
+	a.markConfigSelfWrite()
 	if path == "" {
 		return
 	}
@@ -526,50 +580,39 @@ func (a *App) notifyConfigChanged(path string) {
 	if a.daemon != nil {
 		excludeID = a.daemon.ID()
 	}
-	go func(p, exclude string) {
+	go func(p, ex string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, p, exclude)
+		daemon.NotifyConfigChanged(ctx, p, ex)
 	}(path, excludeID)
 }
 
-// SetTheme applies a theme preset live and optionally persists it to config.json.
-func (a *App) SetTheme(name string, persist bool) {
-	preset, ok := config.FindTheme(name)
-	if !ok {
-		return
+// reloadAfterGlobalSave reloads effective layered config (global + project + env + secrets)
+// right after an in-process global save so Config.Sources, project overrides, and backend
+// secrets stay synchronized without overwriting the caller's toast or disrupting test flags.
+func (a *App) reloadAfterGlobalSave() bool {
+	if a.cfg.FilePath == "" {
+		return false
 	}
-	a.cfg.Theme = preset.Theme
-	if isTerminalAdaptiveTheme(name) {
-		a.requestTerminalColors()
-		a.terminalColors = a.readTerminalColors()
+	fresh, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    a.cfg.FilePath,
+		WorkspaceRoot: a.activeWorkspaceRoot(),
+	})
+	if err != nil {
+		return false
 	}
-	a.palette, a.styles = buildThemeWithColors(a.cfg.Theme, a.terminalColors)
-	a.mgr.UpdateConfig(a.cfg)
-	a.syncAdaptiveTerminalColors()
-	if persist && a.cfg.FilePath != "" {
-		if err := config.SaveTheme(a.cfg.FilePath, name); err != nil {
-			a.Toast("Theme save failed: " + err.Error())
-			return
-		}
-		a.notifyConfigChanged(a.cfg.FilePath)
+	prevIcons := a.cfg.ActivityIcons
+	prevASCII := a.ascii
+	a.configWatchErr = ""
+	a.configWatchErrPath = ""
+	_ = a.applyLoadedConfigQuiet(fresh, false)
+	if fresh.ActivityIcons == prevIcons {
+		a.ascii = prevASCII
 	}
-	a.Toast("Theme: " + preset.Label)
+	return true
 }
 
-// reloadConfig reloads config.json + secrets sidecar from disk and applies them live.
-func (a *App) reloadConfig(announce bool) {
-	if a.cfg.FilePath == "" {
-		if announce {
-			a.Toast("No config file path configured")
-		}
-		return
-	}
-	fresh, err := config.Load(a.cfg.FilePath)
-	if err != nil {
-		a.Toast("Reload config failed: " + err.Error())
-		return
-	}
+func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool) []string {
 	a.cfg = fresh
 	if isTerminalAdaptiveTheme(fresh.Theme.Name) {
 		a.requestTerminalColors()
@@ -580,9 +623,82 @@ func (a *App) reloadConfig(announce bool) {
 	caps := terminal.DetectCurrentIconCapabilities()
 	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
 	a.setMouseCapture(fresh.MouseCapture)
+	split := fresh.AgentReview.EffectiveViewMode() == "split"
+	for _, dv := range a.diffViews {
+		if dv != nil {
+			dv.sideBySide = split
+		}
+	}
 	a.invalidateConfigMCPCache()
-	a.mgr.ReloadConfig(fresh)
+	if forceMCPReconcile {
+		a.mgr.ReloadConfig(fresh)
+	} else {
+		a.mgr.UpdateConfig(fresh)
+	}
 	a.syncAdaptiveTerminalColors()
+	for _, cv := range a.configViews {
+		if cv != nil {
+			cv.wsMCPDone = false
+			cv.secPermDone = false
+			cv.trustCacheKey = ""
+			a.refreshConfigHarnesses(cv)
+			if cv.skillsDone {
+				a.refreshConfigSkills(cv)
+			}
+		}
+	}
+	return invalidKeys
+}
+
+// SetTheme applies a theme preset live and optionally persists it to config.json.
+func (a *App) SetTheme(name string, persist bool) {
+	preset, ok := config.FindTheme(name)
+	if !ok {
+		return
+	}
+	if persist && a.cfg.FilePath != "" {
+		if err := config.SaveTheme(a.cfg.FilePath, name); err != nil {
+			a.Toast("Theme save failed: " + err.Error())
+			return
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.Theme = preset.Theme
+	if isTerminalAdaptiveTheme(name) {
+		a.requestTerminalColors()
+		a.terminalColors = a.readTerminalColors()
+	}
+	a.palette, a.styles = buildThemeWithColors(a.cfg.Theme, a.terminalColors)
+	a.mgr.UpdateConfig(a.cfg)
+	a.syncAdaptiveTerminalColors()
+	a.Toast("Theme: " + preset.Label)
+}
+
+// reloadConfig reloads layered global + project config + secrets from disk and applies them live.
+func (a *App) reloadConfig(announce bool) {
+	if a.cfg.FilePath == "" {
+		if announce {
+			a.Toast("No config file path configured")
+		}
+		return
+	}
+	fresh, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    a.cfg.FilePath,
+		WorkspaceRoot: a.activeWorkspaceRoot(),
+	})
+	if err != nil {
+		a.configWatchErr = err.Error()
+		a.configWatchErrPath = a.cfg.FilePath
+		a.Toast("Reload config failed: " + err.Error())
+		return
+	}
+	a.configWatchErr = ""
+	a.configWatchErrPath = ""
+	a.applyLoadedConfig(fresh, announce)
+}
+
+func (a *App) applyLoadedConfig(fresh config.Config, announce bool) []string {
+	invalidKeys := a.applyLoadedConfigQuiet(fresh, true)
 	if len(fresh.LoadWarnings) > 0 {
 		a.Toast("Config reloaded (warning: " + fresh.LoadWarnings[0] + ")")
 	} else if len(invalidKeys) > 0 {
@@ -590,12 +706,31 @@ func (a *App) reloadConfig(announce bool) {
 	} else if announce {
 		a.Toast("Config reloaded")
 	}
+	return invalidKeys
 }
 
-// persistNativeConfig validates a mutated NativeAgentConfig copy, saves it
-// atomically to config.json, and only publishes to memory / workspaces / daemons
-// if both validation and disk persistence succeed.
+// persistNativeConfig atomically updates the global on-disk nativeAgent section
+// (running mutate once, validating, and preserving nested JSONC comments), then
+// reloads the effective layered config so Sources and project overrides stay accurate.
 func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) error) error {
+	if a.cfg.FilePath != "" {
+		if err := config.UpdateNativeAgentConfig(a.cfg.FilePath, mutate); err != nil {
+			return err
+		}
+		a.markConfigSelfWrite()
+		if !a.reloadAfterGlobalSave() {
+			candidate := config.CloneNativeAgentConfig(a.cfg.NativeAgent)
+			if candidate.Providers == nil {
+				candidate.Providers = config.DefaultNativeAgentProviders()
+			}
+			if err := mutate(&candidate); err == nil {
+				a.cfg.NativeAgent = candidate
+				a.mgr.UpdateConfig(a.cfg)
+			}
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+		return nil
+	}
 	candidate := config.CloneNativeAgentConfig(a.cfg.NativeAgent)
 	if candidate.Providers == nil {
 		candidate.Providers = config.DefaultNativeAgentProviders()
@@ -606,34 +741,7 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 	if err := config.ValidateNativeAgent(candidate); err != nil {
 		return err
 	}
-	if a.cfg.FilePath != "" {
-		if err := config.UpdateNativeAgentConfig(a.cfg.FilePath, mutate); err != nil {
-			return err
-		}
-		a.notifyConfigChanged(a.cfg.FilePath)
-	}
 	a.cfg.NativeAgent = candidate
-	a.mgr.UpdateConfig(a.cfg)
-	return nil
-}
-
-func (a *App) persistMCPSecrets(mutate func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret) error {
-	var next map[string]config.BoundMCPSecret
-	if a.cfg.FilePath != "" {
-		updated, err := config.UpdateAgentMCPSecrets(a.cfg.FilePath, mutate)
-		if err != nil {
-			return err
-		}
-		next = updated
-		a.notifyConfigChanged(a.cfg.FilePath)
-	} else {
-		candidate := config.CloneAgentMCPSecrets(a.cfg.AgentMCPSecrets)
-		if candidate == nil {
-			candidate = map[string]config.BoundMCPSecret{}
-		}
-		next = mutate(candidate)
-	}
-	a.cfg.AgentMCPSecrets = next
 	a.mgr.UpdateConfig(a.cfg)
 	return nil
 }
@@ -696,16 +804,6 @@ func (a *App) setMouseCapture(enabled bool) {
 			a.rawScreen.DisableMouse()
 		}
 	}
-}
-
-func (a *App) setClientFocused(focused bool) {
-	if a.mirror != nil && a.activeClientID != 0 {
-		if c := a.mirror.find(a.activeClientID); c != nil {
-			c.focused = focused
-			return
-		}
-	}
-	a.windowFocused = focused
 }
 
 func (a *App) isTerminalFocused() bool {
@@ -800,9 +898,33 @@ func (a *App) persistShell(shell string) error {
 }
 
 func (a *App) persistExtraPaths(paths []string) error {
-	cleaned := make([]string, 0, len(paths))
-	seen := make(map[string]bool, len(paths))
-	for _, raw := range paths {
+	return a.mutateExtraPaths(func(_ []string) ([]string, error) {
+		return paths, nil
+	})
+}
+
+func (a *App) mutateExtraPaths(mutate func(paths []string) ([]string, error)) error {
+	if a.cfg.FilePath != "" {
+		if err := config.UpdateExtraPathsConfig(a.cfg.FilePath, mutate); err != nil {
+			return err
+		}
+		a.markConfigSelfWrite()
+		if !a.reloadAfterGlobalSave() {
+			if next, err := mutate(append([]string(nil), a.cfg.ExtraPaths...)); err == nil {
+				a.cfg.ExtraPaths = next
+				a.mgr.UpdateConfig(a.cfg)
+			}
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+		return nil
+	}
+	next, err := mutate(append([]string(nil), a.cfg.ExtraPaths...))
+	if err != nil {
+		return err
+	}
+	cleaned := make([]string, 0, len(next))
+	seen := make(map[string]bool, len(next))
+	for _, raw := range next {
 		p := strings.TrimSpace(raw)
 		if p == "" || seen[p] {
 			continue
@@ -810,50 +932,44 @@ func (a *App) persistExtraPaths(paths []string) error {
 		seen[p] = true
 		cleaned = append(cleaned, p)
 	}
-	if a.cfg.FilePath != "" {
-		if err := config.SaveExtraPaths(a.cfg.FilePath, cleaned); err != nil {
-			return err
-		}
-		a.notifyConfigChanged(a.cfg.FilePath)
-	}
 	a.cfg.ExtraPaths = cleaned
 	a.mgr.UpdateConfig(a.cfg)
 	return nil
 }
 
-func (a *App) persistTools(tools map[string]string) error {
-	cleaned := make(map[string]string, len(tools))
-	for rawID, rawCmd := range tools {
-		id := strings.TrimSpace(rawID)
-		cmd := strings.TrimSpace(rawCmd)
-		if id == "" || cmd == "" {
-			continue
-		}
-		cleaned[id] = cmd
-	}
-	if err := config.ValidateTools(cleaned); err != nil {
-		return err
-	}
-	if a.cfg.FilePath != "" {
-		if err := config.SaveTools(a.cfg.FilePath, cleaned); err != nil {
-			return err
-		}
-		a.notifyConfigChanged(a.cfg.FilePath)
-	}
-	a.cfg.Tools = cleaned
-	a.mgr.UpdateConfig(a.cfg)
-	return nil
+func (a *App) persistAgentReview(review config.AgentReviewConfig) error {
+	return a.mutateAgentReview(func(r *config.AgentReviewConfig) error {
+		*r = review
+		return nil
+	})
 }
 
-func (a *App) persistAgentReview(review config.AgentReviewConfig) error {
+func (a *App) mutateAgentReview(mutate func(r *config.AgentReviewConfig) error) error {
 	if a.cfg.FilePath != "" {
-		if err := config.SaveAgentReview(a.cfg.FilePath, review); err != nil {
+		if err := config.UpdateAgentReviewConfig(a.cfg.FilePath, mutate); err != nil {
 			return err
 		}
+		a.markConfigSelfWrite()
+		if !a.reloadAfterGlobalSave() {
+			next := a.cfg.AgentReview
+			if err := mutate(&next); err == nil {
+				a.cfg.AgentReview = next
+				split := next.EffectiveViewMode() == "split"
+				for _, dv := range a.diffViews {
+					dv.sideBySide = split
+				}
+				a.mgr.UpdateConfig(a.cfg)
+			}
+		}
 		a.notifyConfigChanged(a.cfg.FilePath)
+		return nil
 	}
-	a.cfg.AgentReview = review
-	split := review.EffectiveViewMode() == "split"
+	next := a.cfg.AgentReview
+	if err := mutate(&next); err != nil {
+		return err
+	}
+	a.cfg.AgentReview = next
+	split := next.EffectiveViewMode() == "split"
 	for _, dv := range a.diffViews {
 		dv.sideBySide = split
 	}
@@ -876,7 +992,13 @@ func (a *App) persistTrustedFolders(folders []string) error {
 		if err := config.SaveTrustedFolders(a.cfg.FilePath, cleaned); err != nil {
 			return err
 		}
+		a.markConfigSelfWrite()
+		if !a.reloadAfterGlobalSave() {
+			a.cfg.TrustedFolders = cleaned
+			a.mgr.UpdateConfig(a.cfg)
+		}
 		a.notifyConfigChanged(a.cfg.FilePath)
+		return nil
 	}
 	a.cfg.TrustedFolders = cleaned
 	a.mgr.UpdateConfig(a.cfg)
@@ -884,6 +1006,17 @@ func (a *App) persistTrustedFolders(folders []string) error {
 }
 
 func (a *App) persistAgentsConfig(mutate func(agents map[string]config.AgentConfig) error) error {
+	if a.cfg.FilePath != "" {
+		if err := config.UpdateAgentsConfig(a.cfg.FilePath, mutate); err != nil {
+			return err
+		}
+		a.markConfigSelfWrite()
+		if !a.reloadAfterGlobalSave() {
+			a.mgr.UpdateConfig(a.cfg)
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+		return nil
+	}
 	src := a.cfg.Agents
 	if len(src) == 0 {
 		src = config.DefaultAgents()
@@ -911,14 +1044,274 @@ func (a *App) persistAgentsConfig(mutate func(agents map[string]config.AgentConf
 	if err := config.ValidateAgents(candidate); err != nil {
 		return err
 	}
+	a.cfg.Agents = candidate
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistTools(tools map[string]string) error {
+	return a.mutateTools(func(m map[string]string) error {
+		for k := range m {
+			delete(m, k)
+		}
+		for k, v := range tools {
+			m[k] = v
+		}
+		return nil
+	})
+}
+
+func (a *App) mutateTools(mutate func(tools map[string]string) error) error {
 	if a.cfg.FilePath != "" {
-		if err := config.SaveAgents(a.cfg.FilePath, candidate); err != nil {
+		if err := config.UpdateToolsConfig(a.cfg.FilePath, mutate); err != nil {
+			return err
+		}
+		a.markConfigSelfWrite()
+		if !a.reloadAfterGlobalSave() {
+			a.mgr.UpdateConfig(a.cfg)
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+		return nil
+	}
+	candidate := make(map[string]string, len(a.cfg.Tools))
+	for k, v := range a.cfg.Tools {
+		candidate[k] = v
+	}
+	if err := mutate(candidate); err != nil {
+		return err
+	}
+	cleaned := make(map[string]string, len(candidate))
+	for rawID, rawCmd := range candidate {
+		id := strings.TrimSpace(rawID)
+		cmd := strings.TrimSpace(rawCmd)
+		if id == "" || cmd == "" {
+			continue
+		}
+		cleaned[id] = cmd
+	}
+	if err := config.ValidateTools(cleaned); err != nil {
+		return err
+	}
+	a.cfg.Tools = cleaned
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistShellArgs(args []string) error {
+	cleaned := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg != "" {
+			cleaned = append(cleaned, arg)
+		}
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveShellArgs(a.cfg.FilePath, cleaned); err != nil {
 			return err
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
-	a.cfg.Agents = candidate
+	a.cfg.ShellArgs = cleaned
 	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistAgentSecrets(mutate func(secrets map[string]string) error) error {
+	candidate := make(map[string]string, len(a.cfg.AgentSecrets))
+	for k, v := range a.cfg.AgentSecrets {
+		candidate[k] = v
+	}
+	if err := mutate(candidate); err != nil {
+		return err
+	}
+	cfgPath := a.cfg.FilePath
+	if cfgPath == "" {
+		cfgPath = config.ResolveGlobalConfigPath("")
+	}
+	store, openWarns := config.OpenSecretStore(cfgPath, a.cfg.SecretBackend)
+	if err := store.SaveProviders(candidate); err != nil {
+		return err
+	}
+	a.markConfigSelfWrite()
+	if a.cfg.FilePath == "" {
+		a.cfg.FilePath = cfgPath
+	}
+	a.cfg.AgentSecrets = candidate
+	if len(openWarns) > 0 {
+		a.cfg.LoadWarnings = append(a.cfg.LoadWarnings, openWarns...)
+		a.Toast("Warning: " + openWarns[0])
+	}
+	a.mgr.UpdateConfig(a.cfg)
+	a.notifyConfigChanged(a.cfg.FilePath)
+	return nil
+}
+
+func (a *App) persistAgentMCPSecrets(mutate func(mcpSecrets map[string]config.BoundMCPSecret) error) error {
+	candidate := config.CloneAgentMCPSecrets(a.cfg.AgentMCPSecrets)
+	if candidate == nil {
+		candidate = map[string]config.BoundMCPSecret{}
+	}
+	if err := mutate(candidate); err != nil {
+		return err
+	}
+	cfgPath := a.cfg.FilePath
+	if cfgPath == "" {
+		cfgPath = config.ResolveGlobalConfigPath("")
+	}
+	store, openWarns := config.OpenSecretStore(cfgPath, a.cfg.SecretBackend)
+	if err := store.SaveMCPSecrets(candidate); err != nil {
+		return err
+	}
+	a.markConfigSelfWrite()
+	if a.cfg.FilePath == "" {
+		a.cfg.FilePath = cfgPath
+	}
+	a.cfg.AgentMCPSecrets = candidate
+	if len(openWarns) > 0 {
+		a.cfg.LoadWarnings = append(a.cfg.LoadWarnings, openWarns...)
+		a.Toast("Warning: " + openWarns[0])
+	}
+	a.mgr.UpdateConfig(a.cfg)
+	a.notifyConfigChanged(a.cfg.FilePath)
+	return nil
+}
+
+func (a *App) persistSecretBackend(backend string) error {
+	norm := strings.ToLower(strings.TrimSpace(backend))
+	if a.cfg.FilePath != "" {
+		if err := config.SaveSecretBackend(a.cfg.FilePath, norm); err != nil {
+			return err
+		}
+		a.markConfigSelfWrite()
+		if !a.reloadAfterGlobalSave() {
+			a.cfg.SecretBackend = norm
+			store, openWarns := config.OpenSecretStore(a.cfg.FilePath, norm)
+			if bundle, loadWarns, err := store.Load(); err == nil {
+				a.cfg.AgentSecrets = bundle.Providers
+				a.cfg.AgentMCPSecrets = bundle.MCPSecrets
+				a.cfg.LoadWarnings = append(a.cfg.LoadWarnings, append(openWarns, loadWarns...)...)
+			}
+			a.mgr.UpdateConfig(a.cfg)
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+		return nil
+	}
+	a.cfg.SecretBackend = norm
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistThemeColorOverride(field, val string) error {
+	f := strings.ToLower(strings.TrimSpace(field))
+	v := strings.TrimSpace(val)
+	if a.cfg.FilePath != "" {
+		if err := config.SaveThemeColorOverride(a.cfg.FilePath, f, v); err != nil {
+			return err
+		}
+		a.markConfigSelfWrite()
+		if !a.reloadAfterGlobalSave() {
+			a.applyThemeColorOverrideMemory(f, v)
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+		return nil
+	}
+	if v != "" && f != "syntax" && !config.ValidHexColor(v) {
+		return config.SaveThemeColorOverride("", f, v)
+	}
+	a.applyThemeColorOverrideMemory(f, v)
+	return nil
+}
+
+func (a *App) applyThemeColorOverrideMemory(field, val string) {
+	preset := a.cfg.Theme
+	if p, ok := config.FindTheme(a.cfg.Theme.Name); ok {
+		preset = p.Theme
+	}
+	switch field {
+	case "background":
+		if val == "" {
+			a.cfg.Theme.Background = preset.Background
+		} else {
+			a.cfg.Theme.Background = val
+		}
+	case "foreground":
+		if val == "" {
+			a.cfg.Theme.Foreground = preset.Foreground
+		} else {
+			a.cfg.Theme.Foreground = val
+		}
+	case "accent":
+		if val == "" {
+			a.cfg.Theme.Accent = preset.Accent
+		} else {
+			a.cfg.Theme.Accent = val
+		}
+	case "syntax":
+		if val == "" {
+			a.cfg.Theme.Syntax = preset.Syntax
+		} else {
+			a.cfg.Theme.Syntax = val
+		}
+	}
+	a.palette, a.styles = buildThemeWithColors(a.cfg.Theme, a.terminalColors)
+	a.mgr.UpdateConfig(a.cfg)
+}
+
+func (a *App) persistThemeOverrides(overrides config.Theme) error {
+	if a.cfg.FilePath != "" {
+		if err := config.SaveThemeOverrides(a.cfg.FilePath, overrides); err != nil {
+			return err
+		}
+		a.markConfigSelfWrite()
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	base := a.cfg.Theme
+	if preset, ok := config.FindTheme(base.Name); ok {
+		base = preset.Theme
+	}
+	if v := strings.TrimSpace(overrides.Background); v != "" {
+		base.Background = v
+	}
+	if v := strings.TrimSpace(overrides.Foreground); v != "" {
+		base.Foreground = v
+	}
+	if v := strings.TrimSpace(overrides.Accent); v != "" {
+		base.Accent = v
+	}
+	if v := strings.TrimSpace(overrides.Syntax); v != "" {
+		base.Syntax = v
+	}
+	a.cfg.Theme = base
+	a.palette, a.styles = buildThemeWithColors(a.cfg.Theme, a.terminalColors)
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) resetThemeOverrides() error {
+	if a.cfg.FilePath != "" {
+		if err := config.ResetThemeOverrides(a.cfg.FilePath); err != nil {
+			return err
+		}
+		a.markConfigSelfWrite()
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	if preset, ok := config.FindTheme(a.cfg.Theme.Name); ok {
+		a.cfg.Theme = preset.Theme
+	}
+	a.palette, a.styles = buildThemeWithColors(a.cfg.Theme, a.terminalColors)
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) resetSettingPath(keyPath []string) error {
+	if a.cfg.FilePath == "" {
+		return nil
+	}
+	if err := config.DeleteSettingPath(a.cfg.FilePath, keyPath); err != nil {
+		return err
+	}
+	a.markConfigSelfWrite()
+	a.notifyConfigChanged(a.cfg.FilePath)
+	a.reloadConfig(false)
 	return nil
 }
 
@@ -928,6 +1321,22 @@ func (a *App) SyncFocusWithActivePane() {
 	ws := a.mgr.ActiveWorkspace()
 	if ws == nil {
 		return
+	}
+	if ws.Root != a.lastWatchedWorkspaceRoot {
+		prevRoot := a.lastWatchedWorkspaceRoot
+		a.lastWatchedWorkspaceRoot = ws.Root
+		if a.cfgWatcher != nil {
+			a.cfgWatcher.SetWorkspaceRoot(ws.Root)
+		}
+		for _, cv := range a.configViews {
+			if cv != nil {
+				cv.wsMCPDone = false
+				cv.trustCacheKey = ""
+			}
+		}
+		if prevRoot != "" && a.cfg.FilePath != "" {
+			a.reloadConfig(false)
+		}
 	}
 	p := ws.ActivePane()
 	if p == nil {
@@ -1138,6 +1547,13 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}
 
+	cfgWatcher := a.startConfigWatcher()
+	var watchCh <-chan config.WatchEvent
+	if cfgWatcher != nil {
+		defer cfgWatcher.Close()
+		watchCh = cfgWatcher.Events()
+	}
+
 	a.loopRunning.Store(true)
 	defer a.loopRunning.Store(false)
 
@@ -1150,6 +1566,13 @@ func (a *App) Run(ctx context.Context) error {
 			return nil
 		case <-reloadSigCh:
 			a.reloadConfig(true)
+			drawNow()
+		case wev, ok := <-watchCh:
+			if !ok {
+				watchCh = nil
+				continue
+			}
+			a.handleConfigWatchEvent(wev)
 			drawNow()
 		case <-a.quitCh:
 			return nil
@@ -1547,6 +1970,13 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		return evDirty, false
 	}
 
+	cfgWatcher := a.startConfigWatcher()
+	var watchCh <-chan config.WatchEvent
+	if cfgWatcher != nil {
+		defer cfgWatcher.Close()
+		watchCh = cfgWatcher.Events()
+	}
+
 	for !a.quitFlag.Load() {
 		select {
 		case <-ctx.Done():
@@ -1563,6 +1993,13 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			drawNow()
 		case <-reloadSigCh:
 			a.reloadConfig(true)
+			drawNow()
+		case wev, ok := <-watchCh:
+			if !ok {
+				watchCh = nil
+				continue
+			}
+			a.handleConfigWatchEvent(wev)
 			drawNow()
 		case fn := <-a.postCh:
 			fn()

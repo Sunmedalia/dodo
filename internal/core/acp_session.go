@@ -87,14 +87,26 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 		},
 	}
 
-	envMap := make(map[string]string, len(agCfg.Env)+len(muxEnv))
+	envMap := make(map[string]string, len(launch.Env)+len(agCfg.Env)+len(muxEnv))
 	for _, kv := range muxEnv {
 		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
 			envMap[k] = v
 		}
 	}
-	for k, v := range agCfg.Env {
+	for k, v := range launch.Env {
 		envMap[k] = v
+	}
+	for k, v := range agCfg.Env {
+		res := config.ExpandTemplate(v, config.ExpandOptions{
+			Secrets:        cfg.AgentSecrets,
+			AllowBareToken: false,
+		})
+		envMap[k] = res.Value
+	}
+
+	initTimeout := time.Duration(agCfg.EffectiveInitTimeoutSec()) * time.Second
+	if launch.MinInitTimeout > initTimeout {
+		initTimeout = launch.MinInitTimeout
 	}
 
 	opts := acp.StartOptions{
@@ -104,7 +116,9 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 		Args:          launch.Args,
 		Env:           envMap,
 		Root:          root,
+		Trusted:       trusted,
 		ClientVersion: "0.2.0",
+		InitTimeout:   initTimeout,
 		Capabilities:  acp.CapabilitiesFromConfig(agCfg),
 	}
 	client, err := backend.StartACP(ctx, opts, r)
@@ -150,7 +164,11 @@ func (r *acpRunner) currentHooks() (*harness.HookRunner, string) {
 	if len(hooks) == 0 {
 		return nil, agentID
 	}
-	return harness.NewHookRunner(root, false, false, hooks), agentID
+	hr := harness.NewHookRunner(root, false, false, hooks)
+	if r.ctrl != nil && r.ctrl.backend != nil {
+		hr.SetToolResolver(r.ctrl.backend.ToolResolver())
+	}
+	return hr, agentID
 }
 
 func (r *acpRunner) checkPreToolHook(ctx context.Context, toolName, summary string, payload map[string]any) error {
