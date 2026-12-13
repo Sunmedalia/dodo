@@ -134,13 +134,13 @@ type App struct {
 	canvasRect     core.Rect
 	bottomBarRect  core.Rect
 	dividers       []core.Divider
-	dragSidebar   bool
-	dragDivider   *core.LayoutNode
-	dragAxis      core.SplitAxis
-	dragBounds    core.Rect
-	dragClientID  uint64
-	lastMouseBtns tcell.ButtonMask
-	clicks        []clickTarget
+	dragSidebar    bool
+	dragDivider    *core.LayoutNode
+	dragAxis       core.SplitAxis
+	dragBounds     core.Rect
+	dragClientID   uint64
+	lastMouseBtns  tcell.ButtonMask
+	clicks         []clickTarget
 
 	// Transient toast notification & animation
 	toast             string

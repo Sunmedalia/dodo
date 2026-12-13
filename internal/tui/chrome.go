@@ -630,7 +630,8 @@ func (a *App) drawBottomBar() {
 	// Right block: tab switcher and branch switcher.
 	rx := r.X + r.W
 	minMiddle := 1
-	if a.prefix == "ctrl+space" || a.toast != "" {
+	activePfx := a.activePrefix()
+	if activePfx == "ctrl+space" || a.toast != "" {
 		minMiddle = 20
 	}
 	rightPill := func(label string, st tcell.Style, onClick func(core.Rect)) {
@@ -681,7 +682,7 @@ func (a *App) drawBottomBar() {
 	}
 
 	avail := max(0, rx-x-1)
-	if a.prefix == "ctrl+space" {
+	if activePfx == "ctrl+space" {
 		msg := "Prefix: a Agent · t Term · d Diff · f Files · z Zoom · , . Tab · + New Tab · & Close Tab · c New Workspace · x Close · hjkl Nav · 1-9 Workspace"
 		a.put(x, r.Y, avail, fitLabel(msg, avail), a.styles.Chrome.Foreground(a.palette.Warning).Bold(true))
 		return

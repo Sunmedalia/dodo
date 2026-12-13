@@ -277,8 +277,88 @@ func TestRunDaemonMultiClientSocketAttachDetachAndShutdown(t *testing.T) {
 		return <-ch && len(ttyA.Output()) > prevOutA && len(ttyB.Output()) > prevOutB
 	})
 
-	// 5. Ctrl+Q on Client B detaches ONLY Client B with clear background/multi-client notice;
-	//    Client A stays connected and expands back to 140x40.
+	// 4b. Prefix chord isolation: A arms Ctrl+Space, B types 'q' (must enter composer and keep both attached),
+	//     then A presses 'q' (must detach ONLY A via Ctrl+Space q).
+	ttyA.inCh <- []byte{0x00} // Ctrl+Space (NUL)
+	waitUntil(t, 2*time.Second, "client A prefix armed", func() bool {
+		ch := make(chan bool, 1)
+		app.Post(func() {
+			if app.mirror == nil || len(app.mirror.clients) != 2 {
+				ch <- false
+				return
+			}
+			w, h := app.mirror.Size()
+			bottom := screenRegionText(app.mirror.clients[0].screen, 0, h-1, w, 1)
+			ch <- app.activePrefix() == "ctrl+space" && strings.Contains(bottom, "Prefix:")
+		})
+		return <-ch
+	})
+
+	ttyB.inCh <- []byte("q")
+	waitUntil(t, 2*time.Second, "client B 'q' enters input without triggering A's prefix detach", func() bool {
+		ch := make(chan bool, 1)
+		app.Post(func() {
+			if app.mirror == nil || len(app.mirror.clients) != 2 {
+				ch <- false
+				return
+			}
+			w, h := app.mirror.Size()
+			regA := screenRegionText(app.mirror.clients[0].screen, 0, 0, w, h)
+			regB := screenRegionText(app.mirror.clients[1].screen, 0, 0, w, h)
+			ch <- regA == regB && strings.Contains(regA, "sync-hiq") && app.activePrefix() == "ctrl+space"
+		})
+		return <-ch
+	})
+	select {
+	case res := <-doneB:
+		t.Fatalf("client B must not detach when typing 'q' while A has prefix armed: %+v", res)
+	default:
+	}
+	if resp, err := daemon.Ping(sockPath, 300*time.Millisecond); err != nil || resp.AttachedClients != 2 {
+		t.Fatalf("expected 2 attached clients after B typed 'q', got resp=%+v err=%v", resp, err)
+	}
+
+	ttyA.inCh <- []byte("q")
+	select {
+	case res := <-doneA:
+		if res.err != nil {
+			t.Fatalf("client A prefix-q detach error: %v", res.err)
+		}
+		if res.notice.Reason != daemon.DetachBackground {
+			t.Fatalf("expected DetachBackground on client A after Ctrl+Space q, got %+v", res.notice)
+		}
+		if !strings.Contains(res.notice.Message, "1 other terminal(s) still attached") {
+			t.Fatalf("unexpected client A detach notice: %q", res.notice.Message)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for client A to detach on Ctrl+Space q")
+	}
+	select {
+	case res := <-doneB:
+		t.Fatalf("client B should remain attached after A completes Ctrl+Space q: %+v", res)
+	default:
+	}
+	waitUntil(t, 2*time.Second, "only client B remains and prefix is cleared", func() bool {
+		resp, err := daemon.Ping(sockPath, 300*time.Millisecond)
+		if err != nil || !resp.Attached || resp.AttachedClients != 1 {
+			return false
+		}
+		ch := make(chan bool, 1)
+		app.Post(func() { ch <- app.activePrefix() == "" })
+		return <-ch
+	})
+
+	// 5. Reattach Terminal A (140x40), then Ctrl+Q on Client B detaches ONLY Client B
+	//    with clear background/multi-client notice while Client A stays connected and expands back to 140x40.
+	ttyA, doneA = startClient(140, 40)
+	waitUntil(t, 3*time.Second, "client A reattached alongside B", func() bool {
+		resp, err := daemon.Ping(sockPath, 300*time.Millisecond)
+		if err != nil || resp.AttachedClients != 2 {
+			return false
+		}
+		w, h := getSize()
+		return w == 112 && h == 32
+	})
 	ttyB.inCh <- []byte{0x11} // Ctrl+Q
 	select {
 	case res := <-doneB:
@@ -563,6 +643,14 @@ func TestRunDaemonUnexpectedDisconnectKeepsOtherClientsAlive(t *testing.T) {
 		return err == nil && resp.AttachedClients == 2
 	})
 
+	// Arm Ctrl+Space on Client B right before abrupt disconnect to ensure no stale prefix lingers.
+	ttyB.inCh <- []byte{0x00}
+	waitUntil(t, 2*time.Second, "client B prefix armed before disconnect", func() bool {
+		ch := make(chan bool, 1)
+		app.Post(func() { ch <- app.activePrefix() == "ctrl+space" })
+		return <-ch
+	})
+
 	// Simulate abrupt terminal window close on Client B (local TTY returns EOF).
 	_ = ttyB.Close()
 	select {
@@ -571,23 +659,37 @@ func TestRunDaemonUnexpectedDisconnectKeepsOtherClientsAlive(t *testing.T) {
 		t.Fatal("client B did not exit after local TTY closed")
 	}
 
-	// Client A must remain attached and immediately reclaim full 130x36 viewport.
-	waitUntil(t, 3*time.Second, "client A remains attached and expands to 130x36", func() bool {
+	// Client A must remain attached, clear any lingering prefix, and reclaim full 130x36 viewport.
+	waitUntil(t, 3*time.Second, "client A remains attached, prefix cleared, and expands to 130x36", func() bool {
 		resp, err := daemon.Ping(sockPath, 300*time.Millisecond)
 		if err != nil || !resp.Attached || resp.AttachedClients != 1 {
 			return false
 		}
-		ch := make(chan [2]int, 1)
+		ch := make(chan bool, 1)
 		app.Post(func() {
 			if app.screen == nil {
-				ch <- [2]int{0, 0}
+				ch <- false
 				return
 			}
 			w, h := app.screen.Size()
-			ch <- [2]int{w, h}
+			ch <- w == 130 && h == 36 && app.activePrefix() == ""
 		})
-		sz := <-ch
-		return sz[0] == 130 && sz[1] == 36
+		return <-ch
+	})
+
+	// Typing 'q' on Client A must insert into composer rather than detaching.
+	ttyA.inCh <- []byte("q")
+	waitUntil(t, 2*time.Second, "client A 'q' enters composer after B disconnected with prefix armed", func() bool {
+		ch := make(chan bool, 1)
+		app.Post(func() {
+			ws := app.mgr.ActiveWorkspace()
+			if app.mirror == nil || len(app.mirror.clients) != 1 || ws == nil {
+				ch <- false
+				return
+			}
+			ch <- string(app.agentView(ws.ActivePaneID).input) == "q"
+		})
+		return <-ch
 	})
 	select {
 	case err := <-doneA:

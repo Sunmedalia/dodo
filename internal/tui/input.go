@@ -98,6 +98,32 @@ func (a *App) HandleEvent(ev tcell.Event) {
 	}
 }
 
+func (a *App) clientPrefix() string {
+	if a.mirror != nil && a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			return c.prefix
+		}
+	}
+	return a.prefix
+}
+
+func (a *App) setClientPrefix(prefix string) {
+	if a.mirror != nil && a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			c.prefix = prefix
+			return
+		}
+	}
+	a.prefix = prefix
+}
+
+func (a *App) activePrefix() string {
+	if a.mirror != nil {
+		return a.mirror.activePrefix()
+	}
+	return a.prefix
+}
+
 // handleKey implements the strict 3-Tier Input Router:
 //
 //	Tier 1: Modal overlay (blocks everything underneath)
@@ -108,14 +134,14 @@ func (a *App) handleKey(e *tcell.EventKey) {
 
 	// --- Tier 1: Modal Overlay ---
 	if a.modal != nil {
-		a.prefix = ""
+		a.setClientPrefix("")
 		a.handleModalKey(e, name)
 		return
 	}
 
 	// --- Tier 2a: Armed Ctrl+Space prefix chord (tmux-style fallback for macOS Option) ---
-	if a.prefix == "ctrl+space" {
-		a.prefix = ""
+	if a.clientPrefix() == "ctrl+space" {
+		a.setClientPrefix("")
 		if name == "escape" {
 			return
 		}
@@ -126,7 +152,7 @@ func (a *App) handleKey(e *tcell.EventKey) {
 		return
 	}
 	if name == "ctrl+space" {
-		a.prefix = "ctrl+space"
+		a.setClientPrefix("ctrl+space")
 		return
 	}
 

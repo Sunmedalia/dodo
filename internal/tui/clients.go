@@ -39,6 +39,7 @@ type attachedClient struct {
 	width         int
 	height        int
 	lastMouseBtns tcell.ButtonMask
+	prefix        string
 	stopPoll      chan struct{}
 	pollDone      chan struct{}
 }
@@ -77,6 +78,15 @@ func (m *mirrorScreen) setTheme(marginSt, borderSt, mutedSt tcell.Style, ascii b
 
 func (m *mirrorScreen) count() int {
 	return len(m.clients)
+}
+
+func (m *mirrorScreen) activePrefix() string {
+	for _, c := range m.clients {
+		if c.prefix != "" {
+			return c.prefix
+		}
+	}
+	return ""
 }
 
 func (m *mirrorScreen) find(id uint64) *attachedClient {
