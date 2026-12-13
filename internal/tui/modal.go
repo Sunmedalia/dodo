@@ -658,8 +658,11 @@ func (a *App) openCommandPalette() {
 				a.Toast("Conversation cleared")
 			}},
 			ModalItem{Label: "Agent: Rewind Last Checkpoint", Detail: "Undo last dodo file edits", Action: func() {
-				go func() {
-					msg, err := ag.Rewind(context.Background())
+				a.spawnBG(func(bgCtx context.Context) {
+					msg, err := ag.Rewind(bgCtx)
+					if bgCtx.Err() != nil {
+						return
+					}
 					a.Post(func() {
 						if err != nil {
 							a.Toast(err.Error())
@@ -667,7 +670,7 @@ func (a *App) openCommandPalette() {
 							a.Toast(msg)
 						}
 					})
-				}()
+				})
 			}},
 		)
 	}
@@ -1020,8 +1023,11 @@ func (a *App) openNewWorkspaceModal() {
 							if name == "" {
 								return
 							}
-							go func() {
-								ws, _, err := a.mgr.CreateWorktreeWorkspace(context.Background(), name, "", core.PaneAgent)
+							a.spawnBG(func(bgCtx context.Context) {
+								ws, _, err := a.mgr.CreateWorktreeWorkspace(bgCtx, name, "", core.PaneAgent)
+								if bgCtx.Err() != nil {
+									return
+								}
 								a.Post(func() {
 									if err != nil {
 										a.Toast("Worktree error: " + err.Error())
@@ -1030,7 +1036,7 @@ func (a *App) openNewWorkspaceModal() {
 									a.SyncFocusWithActivePane()
 									a.Toast("Created worktree: " + ws.Branch)
 								})
-							}()
+							})
 						},
 					})
 				},

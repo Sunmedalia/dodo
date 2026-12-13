@@ -94,12 +94,15 @@ func detectDesktopNotifyProtocol(termName string, env map[string]string) desktop
 	progLow := strings.ToLower(lookup("TERM_PROGRAM"))
 
 	if lookup("KITTY_WINDOW_ID") != "" ||
-		lookup("GHOSTTY_RESOURCES_DIR") != "" ||
 		strings.Contains(termLow, "kitty") ||
-		strings.Contains(termLow, "ghostty") ||
-		strings.Contains(progLow, "ghostty") ||
 		strings.Contains(progLow, "kitty") {
 		return notifyOSC99
+	}
+	if lookup("GHOSTTY_RESOURCES_DIR") != "" ||
+		strings.Contains(termLow, "ghostty") ||
+		strings.Contains(progLow, "ghostty") {
+		// Ghostty stably supports OSC 777 across 1.0-1.2+ (OSC 99 support in 1.0-1.1 is partial).
+		return notifyOSC777
 	}
 	if lookup("CMUX_SURFACE_ID") != "" ||
 		lookup("ITERM_SESSION_ID") != "" ||
@@ -150,6 +153,8 @@ func sanitizeNotifyText(s string, maxRunes int) string {
 	return strings.TrimSpace(b.String())
 }
 
+const screenNotifyDCSChunkSize = 252
+
 // encodeDesktopNotification formats an OSC 99, OSC 9, or OSC 777 notification
 // and wraps it in tmux or GNU screen DCS passthrough when inside a multiplexer.
 func encodeDesktopNotification(proto desktopNotifyProtocol, title, body string, mux clipboard.Multiplexer) string {
@@ -161,13 +166,20 @@ func encodeDesktopNotification(proto desktopNotifyProtocol, title, body string, 
 	if t == "" {
 		t = "dodo"
 	}
+	// Inside GNU screen DCS passthrough (\x1bP...\x1b\\), an inner ST (\x1b\\)
+	// would prematurely close the outer DCS wrapper and corrupt terminal state.
+	// Use BEL (\x07) to terminate inner OSC sequences under GNU screen.
+	termSeq := "\x1b\\"
+	if mux == clipboard.MultiplexerScreen {
+		termSeq = "\x07"
+	}
 	var seq string
 	switch proto {
 	case notifyOSC99:
 		if b != "" {
-			seq = fmt.Sprintf("\x1b]99;i=dodo:d=0:p=title;%s\x1b\\\x1b]99;i=dodo:d=1:p=body;%s\x1b\\", t, b)
+			seq = fmt.Sprintf("\x1b]99;i=dodo:d=0:p=title;%s%s\x1b]99;i=dodo:d=1:p=body;%s%s", t, termSeq, b, termSeq)
 		} else {
-			seq = fmt.Sprintf("\x1b]99;i=dodo:d=1:p=title;%s\x1b\\", t)
+			seq = fmt.Sprintf("\x1b]99;i=dodo:d=1:p=title;%s%s", t, termSeq)
 		}
 	case notifyOSC9:
 		msg := t
@@ -176,7 +188,7 @@ func encodeDesktopNotification(proto desktopNotifyProtocol, title, body string, 
 		}
 		seq = fmt.Sprintf("\x1b]9;%s\x07", msg)
 	default: // notifyOSC777
-		seq = fmt.Sprintf("\x1b]777;notify;%s;%s\x1b\\", t, b)
+		seq = fmt.Sprintf("\x1b]777;notify;%s;%s%s", t, b, termSeq)
 	}
 	return wrapMultiplexerPassthrough(seq, mux)
 }
@@ -189,7 +201,17 @@ func wrapMultiplexerPassthrough(seq string, mux clipboard.Multiplexer) string {
 	case clipboard.MultiplexerTmux:
 		return "\x1bPtmux;" + strings.ReplaceAll(seq, "\x1b", "\x1b\x1b") + "\x1b\\"
 	case clipboard.MultiplexerScreen:
-		return "\x1bP" + seq + "\x1b\\"
+		// GNU screen 4.0.3 enforces MAXSTR=256 on DCS strings; chunk bodies to <=252 bytes
+		// (aligned with clipboard.EncodeOSC52Passthrough).
+		var out strings.Builder
+		out.Grow(len(seq) + (len(seq)/screenNotifyDCSChunkSize+1)*4)
+		for i := 0; i < len(seq); i += screenNotifyDCSChunkSize {
+			end := min(i+screenNotifyDCSChunkSize, len(seq))
+			out.WriteString("\x1bP")
+			out.WriteString(seq[i:end])
+			out.WriteString("\x1b\\")
+		}
+		return out.String()
 	default:
 		return seq
 	}
@@ -231,7 +253,7 @@ func (a *App) emitDesktopNotification(title, body string) {
 			}
 			if w != nil {
 				_, _ = io.WriteString(w, seq)
-			} else if proto == notifyOSC777 {
+			} else {
 				c.screen.ShowNotification(sanitizeNotifyText(title, 64), sanitizeNotifyText(body, 180))
 			}
 		}
@@ -247,7 +269,7 @@ func (a *App) emitDesktopNotification(title, body string) {
 		}
 		if tty, ok := a.rawScreen.Tty(); ok {
 			_, _ = io.WriteString(tty, seq)
-		} else if proto == notifyOSC777 {
+		} else {
 			a.rawScreen.ShowNotification(sanitizeNotifyText(title, 64), sanitizeNotifyText(body, 180))
 		}
 	}
@@ -258,19 +280,19 @@ func paneLiveState(p *core.Pane) (state, agentLabel, detail string) {
 		return "idle", "", ""
 	}
 	if p.Agent != nil {
-		snap := p.Agent.Snapshot()
-		label := snap.AgentName
+		sum := p.Agent.AttentionSummary()
+		label := sum.AgentName
 		if label == "" {
 			label = "dodo"
 		}
 		switch {
-		case len(snap.Permissions) > 0:
-			return "permission", label, snap.Permissions[0].Title
-		case snap.TurnActive:
-			return "running", label, snap.State
-		case snap.State == "error":
-			return "error", label, snap.LastError
-		case snap.State == "completed":
+		case sum.PermissionCount > 0:
+			return "permission", label, sum.FirstPermissionTitle
+		case sum.TurnActive:
+			return "running", label, sum.State
+		case sum.State == "error":
+			return "error", label, sum.LastError
+		case sum.State == "completed":
 			return "completed", label, "Turn completed"
 		default:
 			return "idle", label, ""
@@ -412,6 +434,10 @@ func (a *App) paneAttentionFor(paneID int) PaneAttention {
 		return AttentionNone
 	}
 	return a.attention.current[paneID]
+}
+
+func (a *App) hasUnreadDoneAttention() bool {
+	return len(a.attention.unreadDone) > 0
 }
 
 func (a *App) hasPulsingAttention() bool {

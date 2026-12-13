@@ -247,8 +247,11 @@ func (a *App) drawSingleLineInput(x, y, maxW int, val string, state *singleLineI
 		state.scrollX = 0
 	}
 
-	// Draw visible viewport slice [scrollX, scrollX+maxW).
+	// Draw visible viewport slice [scrollX, scrollX+maxW), tracking wide-char
+	// cell boundaries so overflow indicators never split a 2-cell glyph in half.
 	drawn := 0
+	leftWide := false  // true if cell 0 starts a 2-cell grapheme occupying [0,1]
+	rightWide := false // true if cell maxW-1 is the trailing half of a 2-cell grapheme at [maxW-2,maxW-1]
 	for _, cl := range clusters {
 		endCol := cl.col + cl.width
 		if endCol <= state.scrollX {
@@ -271,13 +274,22 @@ func (a *App) drawSingleLineInput(x, y, maxW int, val string, state *singleLineI
 		if drawn+cl.width > maxW {
 			break
 		}
+		if cl.width > 1 {
+			if drawn == 0 {
+				leftWide = true
+			}
+			if drawn+cl.width == maxW {
+				rightWide = true
+			}
+		}
 		if a.screen != nil {
 			a.screen.Put(x+drawn, y, cl.str, st)
 		}
 		drawn += cl.width
 	}
 
-	// Subtle horizontal overflow indicators (without covering the active cursor cell).
+	// Subtle horizontal overflow indicators (without covering the active cursor cell
+	// or leaving orphaned halves of 2-cell wide characters).
 	curScreenOff := curCol - state.scrollX
 	if a.screen != nil && maxW >= 4 {
 		leftMark, rightMark := "‹", "›"
@@ -286,9 +298,15 @@ func (a *App) drawSingleLineInput(x, y, maxW int, val string, state *singleLineI
 		}
 		indSt := st.Foreground(a.palette.Muted)
 		if state.scrollX > 0 && (!showCursor || curScreenOff > 0) {
+			if leftWide && (!showCursor || curScreenOff != 1) {
+				a.screen.Put(x+1, y, " ", st)
+			}
 			a.screen.Put(x, y, leftMark, indSt)
 		}
 		if totalW > state.scrollX+maxW && (!showCursor || curScreenOff < maxW-1) {
+			if rightWide && (!showCursor || curScreenOff != maxW-2) {
+				a.screen.Put(x+maxW-2, y, " ", st)
+			}
 			a.screen.Put(x+maxW-1, y, rightMark, indSt)
 		}
 	}

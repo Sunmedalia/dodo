@@ -302,10 +302,13 @@ func (a *App) fetchAndOpenModelPicker(targetProvider string, anchor *core.Rect) 
 		c := *anchor
 		anchorCopy = &c
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	a.spawnBG(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
 		remote, err := llm.FetchModels(ctx, pID, pc, key, "")
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if err != nil {
 				a.Toast("Fetch models failed: " + err.Error())
@@ -317,24 +320,32 @@ func (a *App) fetchAndOpenModelPicker(targetProvider string, anchor *core.Rect) 
 			}
 			a.openModelPickerWithRemote(pID, remote, anchorCopy)
 		})
-	}()
+	})
 }
 
 func (a *App) resumeSessionAsync(ag *core.AgentController, sid string) {
 	if ag == nil || strings.TrimSpace(sid) == "" {
 		return
 	}
+	a.resumeSeq++
+	seq := a.resumeSeq
 	a.Toast("Resuming session " + sid + a.ellipsis())
-	go func() {
+	a.spawnBG(func(bgCtx context.Context) {
 		err := ag.ResumeSession(sid)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
+			if a.resumeSeq != seq {
+				return
+			}
 			if err != nil {
 				a.Toast(err.Error())
 				return
 			}
 			a.Toast("Resumed session " + sid)
 		})
-	}()
+	})
 }
 
 func (a *App) openSessionsModal() {
@@ -351,8 +362,11 @@ func (a *App) openSessionsModal() {
 		mouseSelect: true,
 	}
 	a.openModal(loadingModal)
-	go func() {
+	a.spawnBG(func(bgCtx context.Context) {
 		sessions, err := ag.ListSessions(30)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if a.modal != loadingModal {
 				return
@@ -392,7 +406,7 @@ func (a *App) openSessionsModal() {
 			loadingModal.Hint = "Enter resumes conversation history" + a.dotSep() + "Esc cancel"
 			loadingModal.refilter()
 		})
-	}()
+	})
 }
 
 func catalogModelsForProvider(pid, kind string) []string {

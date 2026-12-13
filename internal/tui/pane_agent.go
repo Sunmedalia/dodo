@@ -129,13 +129,17 @@ func (v *agentPaneView) wrapComposerCached(width int) (lines []string, curRow, c
 }
 
 func (v *agentPaneView) agentSnapshot(ag *core.AgentController) core.AgentSnapshot {
+	// Capture rev BEFORE Snapshot(): any mutation that bumped rev to this value
+	// already released ag.mu before incrementing rev, so Snapshot() is guaranteed
+	// to observe at least rev. Reading rev after Snapshot() could tag an older
+	// snapshot with a newer revision and freeze stale UI permanently.
 	rev := ag.Revision()
 	if v.snapValid && v.snapAgent == ag && v.snapRev == rev {
 		return v.cachedSnap
 	}
 	snap := ag.Snapshot()
 	v.snapAgent = ag
-	v.snapRev = ag.Revision()
+	v.snapRev = rev
 	v.cachedSnap = snap
 	v.snapValid = true
 	return snap

@@ -17,15 +17,13 @@ import (
 const diffAsyncTimeout = 15 * time.Second
 
 type diffSyntaxCacheKey struct {
-	relPath   string
-	updatedAt int64
-	baseLen   int
-	currLen   int
+	relPath string
+	fileRev uint64
 }
 
 type diffRowsCacheKey struct {
 	relPath    string
-	updatedAt  int64
+	fileRev    uint64
 	hunkCount  int
 	added      int
 	removed    int
@@ -37,16 +35,17 @@ type diffRowsCacheKey struct {
 }
 
 type diffPaneView struct {
-	fileIdx     int
-	fileScroll  int
-	followFiles bool
-	hunkIdx     int
-	followHunk  bool
-	scroll      int
-	horizScroll int
-	wrap        bool
-	sideBySide  bool
-	focusFiles  bool // true = left file list focused, false = right diff content focused
+	fileIdx        int
+	fileScroll     int
+	followFiles    bool
+	hunkIdx        int
+	followHunk     bool
+	scroll         int
+	horizScroll    int
+	maxHorizScroll int
+	wrap           bool
+	sideBySide     bool
+	focusFiles     bool // true = left file list focused, false = right diff content focused
 
 	// Per-frame hitboxes for independent mouse-wheel scrolling
 	fileRect core.Rect
@@ -68,9 +67,12 @@ type diffPaneView struct {
 	unifiedRows  []unifiedRow
 	splitRows    []splitDiffRow
 
-	showPR   bool // show the pull request view instead of the change list
-	prScroll int
-	prNumber int // 0 = PR of the workspace's current branch
+	showPR           bool // show the pull request view instead of the change list
+	prScroll         int
+	prNumber         int // 0 = PR of the workspace's current branch
+	prRowsCacheKey   prRowsCacheKey
+	prRowsCacheValid bool
+	prCachedRows     []prRow
 }
 
 func (a *App) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -307,10 +309,8 @@ type splitDiffRow struct {
 
 func (a *App) ensureDiffSyntaxCache(f *review.File, v *diffPaneView) {
 	key := diffSyntaxCacheKey{
-		relPath:   f.RelPath,
-		updatedAt: f.UpdatedAt.UnixNano(),
-		baseLen:   len(f.BaseText),
-		currLen:   len(f.CurrText),
+		relPath: f.RelPath,
+		fileRev: f.Rev,
 	}
 	if v.synKey == key {
 		return
@@ -403,7 +403,7 @@ func diffMaxLineNum(f *review.File) int {
 func (a *App) ensureDiffRowsCache(bodyW int, f *review.File, v *diffPaneView, split bool) {
 	key := diffRowsCacheKey{
 		relPath:    f.RelPath,
-		updatedAt:  f.UpdatedAt.UnixNano(),
+		fileRev:    f.Rev,
 		hunkCount:  len(f.Hunks),
 		added:      f.Added,
 		removed:    f.Removed,
@@ -593,8 +593,50 @@ func (a *App) ensureDiffRowsCache(bodyW int, f *review.File, v *diffPaneView, sp
 	}
 
 	v.hunkStartRow = hunkStarts
+	maxHoriz := 0
+	if !v.wrap {
+		if split {
+			halfW := max(1, (bodyW-2)/2)
+			rightW := max(1, bodyW-1-halfW-1)
+			leftCodeW := max(1, halfW-(numW+1))
+			rightCodeW := max(1, rightW-(numW+1))
+			for _, sr := range v.splitRows {
+				if sr.isHdr {
+					continue
+				}
+				if over := styledRunsDisplayWidth(sr.leftRuns) - leftCodeW; over > maxHoriz {
+					maxHoriz = over
+				}
+				if over := styledRunsDisplayWidth(sr.rightRuns) - rightCodeW; over > maxHoriz {
+					maxHoriz = over
+				}
+			}
+		} else {
+			codeW := max(1, bodyW-1-(numW*2+4))
+			for _, ur := range v.unifiedRows {
+				if ur.isHdr {
+					continue
+				}
+				if over := styledRunsDisplayWidth(ur.codeRuns) - codeW; over > maxHoriz {
+					maxHoriz = over
+				}
+			}
+		}
+	}
+	v.maxHorizScroll = maxHoriz
+	if v.horizScroll > v.maxHorizScroll {
+		v.horizScroll = v.maxHorizScroll
+	}
 	v.rowsKey = key
 	v.rowsValid = true
+}
+
+func styledRunsDisplayWidth(runs []styledRun) int {
+	w := 0
+	for _, r := range runs {
+		w += displayWidth(r.text)
+	}
+	return w
 }
 
 func (a *App) syncDiffHunkScroll(v *diffPaneView, total, viewH int) {
@@ -621,6 +663,12 @@ func (a *App) drawDiffUnified(r core.Rect, v *diffPaneView) {
 	rows := v.unifiedRows
 	total := len(rows)
 	a.syncDiffHunkScroll(v, total, r.H)
+	if v.horizScroll > v.maxHorizScroll {
+		v.horizScroll = v.maxHorizScroll
+	}
+	if v.horizScroll < 0 {
+		v.horizScroll = 0
+	}
 	rowW := max(0, r.W-1)
 	for row := 0; row < min(r.H, total-v.scroll); row++ {
 		ur := rows[v.scroll+row]
@@ -656,6 +704,12 @@ func (a *App) drawDiffSideBySide(r core.Rect, v *diffPaneView) {
 	rightW := max(0, r.W-1-halfW-1)
 	total := len(rows)
 	a.syncDiffHunkScroll(v, total, r.H)
+	if v.horizScroll > v.maxHorizScroll {
+		v.horizScroll = v.maxHorizScroll
+	}
+	if v.horizScroll < 0 {
+		v.horizScroll = 0
+	}
 	g := a.glyphs()
 	scrollX := v.horizScroll
 	if v.wrap {
@@ -695,17 +749,20 @@ func (a *App) drawDiffSideBySide(r core.Rect, v *diffPaneView) {
 }
 
 func (a *App) refreshDiffAsync(ws *core.Workspace, v *diffPaneView) {
-	if ws == nil || ws.Review == nil || v == nil {
+	if ws == nil || ws.Review == nil || v == nil || v.mutating {
 		return
 	}
 	v.refreshSeq++
 	seq := v.refreshSeq
 	v.refreshing = true
 	rev := ws.Review
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), diffAsyncTimeout)
+	a.spawnBG(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, diffAsyncTimeout)
 		defer cancel()
 		err := rev.RefreshFromGit(ctx)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if v.refreshSeq != seq {
 				return
@@ -718,7 +775,7 @@ func (a *App) refreshDiffAsync(ws *core.Workspace, v *diffPaneView) {
 				a.Toast("Refreshed diff from git")
 			}
 		})
-	}()
+	})
 }
 
 func (a *App) hasRefreshingDiff() bool {
@@ -796,7 +853,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 		if v.focusFiles {
 			v.focusFiles = false
 		} else if !v.wrap {
-			v.horizScroll += 4
+			v.horizScroll = min(v.maxHorizScroll, v.horizScroll+4)
 		}
 	case "shift+left":
 		if !v.focusFiles && !v.wrap {
@@ -804,7 +861,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 		}
 	case "shift+right":
 		if !v.focusFiles && !v.wrap {
-			v.horizScroll += 12
+			v.horizScroll = min(v.maxHorizScroll, v.horizScroll+12)
 		}
 	case "0":
 		if !v.focusFiles {
@@ -914,7 +971,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 			return
 		case "L":
 			if !v.focusFiles && !v.wrap {
-				v.horizScroll += 12
+				v.horizScroll = min(v.maxHorizScroll, v.horizScroll+12)
 			}
 			return
 		case "a", "A", "r", "R":
@@ -922,33 +979,38 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 				a.Toast("Review baseline is reloading after a branch switch")
 				return
 			}
-			if v.mutating {
+			if v.mutating || v.refreshing {
 				return
 			}
 		default:
 			return
 		}
 		action := e.Str()
-		fileIdx := v.fileIdx
+		target := files[v.fileIdx]
+		absPath := target.AbsPath
+		fileRev := target.Rev
 		hunkIdx := v.hunkIdx
 		rev := ws.Review
 		v.mutating = true
-		go func() {
+		a.spawnBG(func(bgCtx context.Context) {
 			var (
 				ok  bool
 				err error
 			)
 			switch action {
 			case "a":
-				ok, err = rev.AcceptHunk(fileIdx, hunkIdx)
+				ok, err = rev.AcceptHunkByPath(absPath, fileRev, hunkIdx)
 			case "A":
-				ok, err = rev.AcceptFile(fileIdx)
+				ok, err = rev.AcceptFileByPath(absPath, fileRev)
 			case "r":
-				err = rev.RejectHunk(fileIdx, hunkIdx)
+				err = rev.RejectHunkByPath(absPath, fileRev, hunkIdx)
 				ok = err == nil
 			case "R":
-				err = rev.RejectFile(fileIdx)
+				err = rev.RejectFileByPath(absPath, fileRev)
 				ok = err == nil
+			}
+			if bgCtx.Err() != nil {
+				return
 			}
 			a.Post(func() {
 				v.mutating = false
@@ -982,7 +1044,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 					v.horizScroll = 0
 				}
 			})
-		}()
+		})
 	}
 }
 

@@ -525,6 +525,38 @@ func (a *AgentController) summary() AgentSnapshot {
 	return AgentSnapshot{TurnActive: a.turnActive, State: a.state, Permissions: append([]*PendingPermission(nil), a.permissions...)}
 }
 
+// AgentAttentionSummary is a lightweight, zero-allocation snapshot of an
+// agent's attention state used by per-frame TUI attention rings and desktop
+// notifications without deep-copying transcript items or plans.
+type AgentAttentionSummary struct {
+	AgentName            string
+	State                string
+	TurnActive           bool
+	LastError            string
+	PermissionCount      int
+	FirstPermissionTitle string
+}
+
+// AttentionSummary returns the current attention state under a brief read lock.
+func (a *AgentController) AttentionSummary() AgentAttentionSummary {
+	if a == nil {
+		return AgentAttentionSummary{}
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	sum := AgentAttentionSummary{
+		AgentName:       a.agentName,
+		State:           a.state,
+		TurnActive:      a.turnActive,
+		LastError:       a.lastError,
+		PermissionCount: len(a.permissions),
+	}
+	if len(a.permissions) > 0 && a.permissions[0] != nil {
+		sum.FirstPermissionTitle = a.permissions[0].Title
+	}
+	return sum
+}
+
 func (a *AgentController) Snapshot() AgentSnapshot {
 	a.mu.RLock()
 	defer a.mu.RUnlock()

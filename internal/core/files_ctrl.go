@@ -32,6 +32,9 @@ type FilesController struct {
 	treeTruncated bool
 	allFiles      []string
 	treeRev       atomic.Uint64
+	treeGen       atomic.Uint64
+	indexGen      atomic.Uint64
+	openGen       atomic.Uint64
 
 	currentPath string
 	currentRel  string
@@ -65,6 +68,7 @@ func (f *FilesController) RefreshVisibleTree(ctx context.Context) error {
 	if f == nil || f.backend == nil {
 		return nil
 	}
+	gen := f.treeGen.Add(1)
 	f.mu.RLock()
 	exp := make(map[string]bool, len(f.expanded))
 	for k, v := range f.expanded {
@@ -78,10 +82,14 @@ func (f *FilesController) RefreshVisibleTree(ctx context.Context) error {
 	}
 
 	f.mu.Lock()
+	if f.treeGen.Load() != gen || ctx.Err() != nil {
+		f.mu.Unlock()
+		return nil
+	}
 	f.entries = entries
 	f.treeTruncated = truncated
-	f.mu.Unlock()
 	f.treeRev.Add(1)
+	f.mu.Unlock()
 	return nil
 }
 
@@ -91,14 +99,19 @@ func (f *FilesController) RefreshFileIndex(ctx context.Context) error {
 	if f == nil || f.backend == nil {
 		return nil
 	}
+	gen := f.indexGen.Add(1)
 	allFiles, err := f.backend.ListFiles(ctx, f.root)
 	if err != nil {
 		return err
 	}
 	f.mu.Lock()
+	if f.indexGen.Load() != gen || ctx.Err() != nil {
+		f.mu.Unlock()
+		return nil
+	}
 	f.allFiles = allFiles
-	f.mu.Unlock()
 	f.treeRev.Add(1)
+	f.mu.Unlock()
 	return nil
 }
 
@@ -113,11 +126,20 @@ func (f *FilesController) RefreshTree(ctx context.Context) error {
 // TreeRows returns visible tree rows (with pre-resolved Expanded state) plus
 // whether the unfiltered tree hit the entry cap.
 func (f *FilesController) TreeRows(filter string) ([]TreeRow, bool) {
+	rows, trunc, _ := f.TreeRowsWithRev(filter)
+	return rows, trunc
+}
+
+// TreeRowsWithRev returns visible tree rows, the truncation flag, and the exact
+// TreeRev observed under f.mu.RLock() so UI caches can never tag an older
+// snapshot with a newer revision.
+func (f *FilesController) TreeRowsWithRev(filter string) ([]TreeRow, bool, uint64) {
 	if f == nil {
-		return nil, false
+		return nil, false, 0
 	}
 	f.mu.RLock()
 	defer f.mu.RUnlock()
+	rev := f.treeRev.Load()
 	q := strings.ToLower(strings.TrimSpace(filter))
 	if q == "" {
 		out := make([]TreeRow, len(f.entries))
@@ -127,7 +149,7 @@ func (f *FilesController) TreeRows(filter string) ([]TreeRow, bool) {
 				Expanded:  ent.Dir && f.expanded[ent.Path],
 			}
 		}
-		return out, f.treeTruncated
+		return out, f.treeTruncated, rev
 	}
 	// When filtering, search across all workspace files so nested files are immediately found.
 	var out []TreeRow
@@ -146,7 +168,7 @@ func (f *FilesController) TreeRows(filter string) ([]TreeRow, bool) {
 			}
 		}
 	}
-	return out, false
+	return out, false, rev
 }
 
 func (f *FilesController) Entries(filter string) []workspace.TreeEntry {
@@ -182,8 +204,8 @@ func (f *FilesController) ToggleDir(ctx context.Context, path string) {
 	} else {
 		f.expanded[path] = true
 	}
-	f.mu.Unlock()
 	f.treeRev.Add(1)
+	f.mu.Unlock()
 	_ = f.RefreshVisibleTree(ctx)
 }
 
@@ -197,10 +219,13 @@ func (f *FilesController) IsExpanded(path string) bool {
 }
 
 // OpenFile loads a file into the read-only viewer and computes syntax highlight spans.
+// Concurrent superseded calls are dropped before committing so slower large-file
+// reads can never overwrite a newer file selection.
 func (f *FilesController) OpenFile(ctx context.Context, path string) error {
 	if f == nil || f.backend == nil {
 		return nil
 	}
+	gen := f.openGen.Add(1)
 	abs := path
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(f.root, filepath.FromSlash(path))
@@ -214,6 +239,10 @@ func (f *FilesController) OpenFile(ctx context.Context, path string) error {
 	preview, err := f.backend.ReadPreview(ctx, abs, maxPreviewFileBytes)
 	if err != nil {
 		f.mu.Lock()
+		if f.openGen.Load() != gen || ctx.Err() != nil {
+			f.mu.Unlock()
+			return nil
+		}
 		f.currentPath = abs
 		f.currentRel = rel
 		f.lines = nil
@@ -227,6 +256,10 @@ func (f *FilesController) OpenFile(ctx context.Context, path string) error {
 
 	if bytes.IndexByte(preview.Data, 0) >= 0 || !utf8.Valid(preview.Data) {
 		f.mu.Lock()
+		if f.openGen.Load() != gen || ctx.Err() != nil {
+			f.mu.Unlock()
+			return nil
+		}
 		f.currentPath = abs
 		f.currentRel = rel
 		f.lines = nil
@@ -243,6 +276,10 @@ func (f *FilesController) OpenFile(ctx context.Context, path string) error {
 	lineSpans := syntax.HighlightLines(abs, decoded)
 
 	f.mu.Lock()
+	if f.openGen.Load() != gen || ctx.Err() != nil {
+		f.mu.Unlock()
+		return nil
+	}
 	f.currentPath = abs
 	f.currentRel = rel
 	f.lines = lines

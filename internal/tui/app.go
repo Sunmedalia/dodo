@@ -161,18 +161,25 @@ type App struct {
 	clipSeq           atomic.Uint64
 	clipWriteMu       sync.Mutex
 	branchPickerSeq   uint64
+	resumeSeq         uint64
 
 	// Per-pane visual attention rings & desktop notification emitter (OSC 9/99/777)
 	attention    paneAttentionTracker
 	notifyWriter io.Writer // optional override for deterministic tests
 
-	// Event loop channels
+	// Event loop channels & tracked background task lifecycle
 	notifyCh  chan struct{}
 	postCh    chan func()
 	quitCh    chan struct{}
 	quitOnce  sync.Once
 	quitFlag  atomic.Bool
 	detachReq bool
+
+	bgMu     sync.Mutex
+	bgClosed bool
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 
 	// Active daemon attachment state
 	mirror         *mirrorScreen
@@ -192,6 +199,7 @@ func New(opts AppOptions) *App {
 	caps := terminal.DetectCurrentIconCapabilities()
 	ascii := config.ResolveActivityIcons(cfg.ActivityIcons, caps) == "ascii"
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	a := &App{
 		mgr:             opts.Manager,
 		cfg:             cfg,
@@ -217,6 +225,8 @@ func New(opts AppOptions) *App {
 		notifyCh:        make(chan struct{}, 1),
 		postCh:          make(chan func(), 64),
 		quitCh:          make(chan struct{}),
+		bgCtx:           bgCtx,
+		bgCancel:        bgCancel,
 	}
 	if len(cfg.LoadWarnings) > 0 {
 		a.ToastWithLevel(ToastWarn, "Config warning: "+cfg.LoadWarnings[0], 6*time.Second)
@@ -419,38 +429,97 @@ func (a *App) copyTextAsync(text, label string) {
 	}()
 }
 
+func envIsSSH(env map[string]string) bool {
+	if env == nil {
+		return clipboard.IsSSHSession()
+	}
+	return env["SSH_CONNECTION"] != "" || env["SSH_TTY"] != "" || env["SSH_CLIENT"] != ""
+}
+
 func (a *App) emitOSC52BestEffort(text string) bool {
 	if !clipboard.CanOSC52(text) {
 		return false
 	}
-	prefer := clipboard.PreferOSC52()
+	preferLocal := clipboard.PreferOSC52()
 	if a.mirror != nil {
 		sent := false
 		for _, c := range a.mirror.clients {
 			if c == nil || c.screen == nil {
 				continue
 			}
-			if !prefer && !c.screen.HasClipboard() {
+			clientSSH := envIsSSH(c.clientEnv)
+			hasClip := c.screen.HasClipboard()
+			if !hasClip && !clientSSH && !preferLocal {
+				continue
+			}
+			termName, _ := c.screen.Terminal()
+			if termName == "" && c.clientEnv != nil {
+				termName = c.clientEnv["TERM"]
+			}
+			if !hasClip && !clipboard.SupportsOSC52(termName) {
 				continue
 			}
 			c.screen.SetClipboard([]byte(text))
-			sent = true
+			if hasClip || clientSSH {
+				sent = true
+			}
 		}
 		return sent
 	}
-	if a.rawScreen != nil && (prefer || a.rawScreen.HasClipboard()) {
-		if a.rawScreen.HasClipboard() || clipboard.SupportsOSC52(os.Getenv("TERM")) {
+	if a.rawScreen != nil && (preferLocal || a.rawScreen.HasClipboard()) {
+		termName, _ := a.rawScreen.Terminal()
+		if termName == "" {
+			termName = os.Getenv("TERM")
+		}
+		if a.rawScreen.HasClipboard() || clipboard.SupportsOSC52(termName) {
 			a.rawScreen.SetClipboard([]byte(text))
-			return true
+			return a.rawScreen.HasClipboard() || clipboard.IsSSHSession()
 		}
 	}
 	return false
 }
 
-// RequestQuit stops the main event loop.
+// RequestQuit stops the main event loop and cancels in-flight UI background tasks.
 func (a *App) RequestQuit() {
 	a.quitFlag.Store(true)
+	a.bgMu.Lock()
+	a.bgClosed = true
+	cancel := a.bgCancel
+	a.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	a.quitOnce.Do(func() { close(a.quitCh) })
+}
+
+// Close cancels all tracked App background tasks (gh/git/files/diff/config) and
+// waits for them to exit cleanly so working directories and subprocesses are
+// released before teardown.
+func (a *App) Close() {
+	a.RequestQuit()
+	a.bgWG.Wait()
+}
+
+// spawnBG runs fn in a tracked goroutine bound to the App's cancellable lifecycle context.
+func (a *App) spawnBG(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	a.bgMu.Lock()
+	if a.bgClosed {
+		a.bgMu.Unlock()
+		return
+	}
+	ctx := a.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.bgWG.Add(1)
+	a.bgMu.Unlock()
+	go func() {
+		defer a.bgWG.Done()
+		fn(ctx)
+	}()
 }
 
 func (a *App) notifyConfigChanged(path string) {
@@ -884,6 +953,7 @@ func (a *App) inboxView(paneID int) *inboxPaneView {
 
 // Run runs the foreground interactive TUI loop until the user quits.
 func (a *App) Run(ctx context.Context) error {
+	defer a.Close()
 	if a.rawScreen == nil {
 		scr, err := tcell.NewScreen()
 		if err != nil {
@@ -1013,7 +1083,9 @@ func (a *App) Run(ctx context.Context) error {
 					n = maxEventBatchDrain
 				}
 			}
-			scheduleDraw(inputFrameMinInterval)
+			if !a.quitFlag.Load() {
+				scheduleDraw(inputFrameMinInterval)
+			}
 		case ev, ok := <-evCh:
 			if !ok {
 				return nil
@@ -1085,6 +1157,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	if a.daemon == nil {
 		return a.Run(ctx)
 	}
+	defer a.Close()
 	a.mirror = newMirrorScreen()
 	a.screen = nil
 	a.setAttachedClientCount(0)
@@ -1368,7 +1441,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 					n = maxEventBatchDrain
 				}
 			}
-			scheduleDraw(inputFrameMinInterval)
+			if !a.quitFlag.Load() {
+				scheduleDraw(inputFrameMinInterval)
+			}
 		case ce := <-clientEvCh:
 			dirty, immediate := processClientEvent(ce)
 			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {

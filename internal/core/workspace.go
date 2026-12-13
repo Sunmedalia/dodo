@@ -261,6 +261,14 @@ type WorkspaceManager struct {
 	nextPaneID int
 	events     *muxEventBus
 	inbox      *inbox.Store
+
+	// Tracked lifecycle context for background workspace tasks (e.g. initial
+	// tree index scan) so Close() cancels and waits before closing backend.
+	bgMu     sync.Mutex
+	bgClosed bool
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 }
 
 func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
@@ -292,6 +300,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	if err != nil {
 		inboxStore, _ = inbox.Open("", inbox.DefaultMaxMessages)
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	m := &WorkspaceManager{
 		root:        root,
 		cfg:         cfg,
@@ -304,6 +313,8 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		nextPaneID:  1,
 		events:      newMuxEventBus(),
 		inbox:       inboxStore,
+		bgCtx:       bgCtx,
+		bgCancel:    bgCancel,
 	}
 	// Initialize workspace #1 on main repo root with a primary Agent pane.
 	branch := ""
@@ -320,6 +331,24 @@ func (m *WorkspaceManager) emitChange() {
 	if m.onChange != nil {
 		m.onChange()
 	}
+}
+
+func (m *WorkspaceManager) spawnBG(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	m.bgMu.Lock()
+	if m.bgClosed {
+		m.bgMu.Unlock()
+		return
+	}
+	ctx := m.bgCtx
+	m.bgWG.Add(1)
+	m.bgMu.Unlock()
+	go func() {
+		defer m.bgWG.Done()
+		fn(ctx)
+	}()
 }
 
 func (m *WorkspaceManager) Root() string               { return m.root }
@@ -390,10 +419,12 @@ func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, bra
 	ws.Review.onCheckout = func(branch string) { m.syncCheckoutBranch(checkoutRoot, branch) }
 	if ws.Files != nil {
 		fc := ws.Files
-		go func() {
-			_ = fc.RefreshTree(context.Background())
+		m.spawnBG(func(ctx context.Context) {
+			if err := fc.RefreshTree(ctx); err != nil || ctx.Err() != nil {
+				return
+			}
 			m.emitChange()
-		}()
+		})
 	}
 	return ws, m.newWorkspaceTabLocked(ws, kind)
 }
@@ -1445,8 +1476,16 @@ func (m *WorkspaceManager) JumpToPendingPermission() (*Workspace, *Pane, *Pendin
 	return nil, nil, nil
 }
 
-// Close tears down every agent session, terminal PTY, and backend cleanly.
+// Close tears down every agent session, terminal PTY, background task, and backend cleanly.
 func (m *WorkspaceManager) Close() {
+	m.bgMu.Lock()
+	m.bgClosed = true
+	cancel := m.bgCancel
+	m.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+
 	m.mu.Lock()
 	var panes []*Pane
 	for _, ws := range m.workspaces {
@@ -1460,6 +1499,9 @@ func (m *WorkspaceManager) Close() {
 	for _, p := range panes {
 		closePaneResources(p)
 	}
+	// Wait for tracked background goroutines (e.g. initial RefreshTree) to finish
+	// before closing the backend so Windows directory watchers/handles cannot resurrect.
+	m.bgWG.Wait()
 	if m.backend != nil {
 		_ = m.backend.Close()
 	}

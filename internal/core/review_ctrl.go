@@ -40,6 +40,7 @@ type ReviewController struct {
 	// never unfreeze the review for another that is still running.
 	rebaseHolds int
 	rebaseGen   uint64
+	stateGen    uint64 // monotonic counter bumped on every session mutation
 	// issues lists changed files that are not offered for review because
 	// their baseline or working copy could not be read safely.
 	issues []ReviewIssue
@@ -99,6 +100,7 @@ func (r *ReviewController) RecordAgentWrite(absPath, oldText string, oldExists b
 	rel := r.relPath(absPath)
 	r.mu.Lock()
 	r.session.UpsertFile(absPath, rel, oldText, oldExists, newText, true, review.SourceNativeAgent, agentName)
+	r.stateGen++
 	r.mu.Unlock()
 	if r.onChange != nil {
 		r.onChange()
@@ -138,58 +140,73 @@ func (r *ReviewController) RefreshFromGit(ctx context.Context) error {
 	if r == nil || r.backend == nil {
 		return nil
 	}
-	if r.Reloading() {
-		return ErrReviewReloading
-	}
-	status, err := r.backend.GitReadStatus(ctx, r.root)
-	if err != nil {
-		r.mu.Lock()
-		if r.rebaseHolds == 0 {
-			r.issues = []ReviewIssue{{Reason: "git status: " + err.Error()}}
+	for attempt := 0; attempt < 2; attempt++ {
+		if r.Reloading() {
+			return ErrReviewReloading
 		}
-		r.mu.Unlock()
-		return err
-	}
+		status, err := r.backend.GitReadStatus(ctx, r.root)
+		if err != nil {
+			r.mu.Lock()
+			if r.rebaseHolds == 0 {
+				r.issues = []ReviewIssue{{Reason: "git status: " + err.Error()}}
+			}
+			r.mu.Unlock()
+			return err
+		}
 
-	r.mu.RLock()
-	if r.rebaseHolds > 0 {
+		r.mu.RLock()
+		if r.rebaseHolds > 0 {
+			r.mu.RUnlock()
+			return ErrReviewReloading
+		}
+		rebGen := r.rebaseGen
+		stGen := r.stateGen
+		cur := checkoutOf(status)
+		rebuild := r.mustConfirm || (r.snap.known && r.snap != cur)
+		var tracked map[string]trackedFileSnap
+		if !rebuild && r.session != nil {
+			tracked = make(map[string]trackedFileSnap, len(r.session.Files))
+			for _, f := range r.session.Files {
+				if f == nil {
+					continue
+				}
+				tracked[f.AbsPath] = trackedFileSnap{
+					rel:             f.RelPath,
+					baseText:        f.BaseText,
+					baseExists:      f.BaseExists,
+					binary:          f.Binary,
+					baseUnavailable: f.BaseUnavailable,
+					ctxLines:        f.ContextLines,
+				}
+			}
+		}
 		r.mu.RUnlock()
-		return ErrReviewReloading
-	}
-	gen := r.rebaseGen
-	cur := checkoutOf(status)
-	rebuild := r.mustConfirm || (r.snap.known && r.snap != cur)
-	var tracked map[string]trackedFileSnap
-	if !rebuild && r.session != nil {
-		tracked = make(map[string]trackedFileSnap, len(r.session.Files))
-		for _, f := range r.session.Files {
-			if f == nil {
-				continue
-			}
-			tracked[f.AbsPath] = trackedFileSnap{
-				rel:             f.RelPath,
-				baseText:        f.BaseText,
-				baseExists:      f.BaseExists,
-				binary:          f.Binary,
-				baseUnavailable: f.BaseUnavailable,
-				ctxLines:        f.ContextLines,
-			}
+
+		plan := r.prepareGitRefresh(ctx, status, rebuild, tracked)
+
+		r.mu.Lock()
+		if r.rebaseHolds > 0 || r.rebaseGen != rebGen {
+			r.mu.Unlock()
+			return ErrReviewReloading
 		}
-	}
-	r.mu.RUnlock()
-
-	plan := r.prepareGitRefresh(ctx, status, rebuild, tracked)
-
-	r.mu.Lock()
-	if r.rebaseHolds > 0 || r.rebaseGen != gen {
+		if r.stateGen != stGen {
+			// A concurrent RecordAgentWrite / Accept / Reject mutated the session
+			// while we ran git I/O outside r.mu. Never overwrite it with stale
+			// working-copy snapshots; retry once against the newer state.
+			r.mu.Unlock()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		r.commitGitRefreshLocked(plan, rebuild, cur)
+		r.stateGen++
 		r.mu.Unlock()
-		return ErrReviewReloading
-	}
-	r.commitGitRefreshLocked(plan, rebuild, cur)
-	r.mu.Unlock()
-	r.reportCheckout(status)
-	if r.onChange != nil {
-		r.onChange()
+		r.reportCheckout(status)
+		if r.onChange != nil {
+			r.onChange()
+		}
+		return nil
 	}
 	return nil
 }
@@ -383,6 +400,7 @@ func (r *ReviewController) BeginRebase() {
 	r.mu.Lock()
 	r.rebaseHolds++
 	r.rebaseGen++
+	r.stateGen++
 	r.mu.Unlock()
 	if r.onChange != nil {
 		r.onChange()
@@ -417,20 +435,33 @@ func (r *ReviewController) rebuildFromGit(ctx context.Context) error {
 	if r.backend == nil {
 		return nil
 	}
+	r.mu.RLock()
+	gen := r.rebaseGen
+	r.mu.RUnlock()
 	status, err := r.backend.GitReadStatus(ctx, r.root)
 	if err != nil {
 		r.mu.Lock()
+		if r.rebaseGen != gen {
+			r.mu.Unlock()
+			return ErrReviewReloading
+		}
 		// The old baselines are wrong for the new HEAD whatever happens next:
 		// clear them, and rebuild on the next successful status read.
 		r.session = review.NewSession("ws", review.SourceNativeAgent, "dodo")
 		r.issues = []ReviewIssue{{Reason: "git status: " + err.Error()}}
 		r.snap, r.mustConfirm = checkout{}, true
+		r.stateGen++
 		r.mu.Unlock()
 		return err
 	}
 	plan := r.prepareGitRefresh(ctx, status, true, nil)
 	r.mu.Lock()
+	if r.rebaseGen != gen {
+		r.mu.Unlock()
+		return ErrReviewReloading
+	}
 	r.commitGitRefreshLocked(plan, true, checkoutOf(status))
+	r.stateGen++
 	r.mu.Unlock()
 	r.reportCheckout(status)
 	return nil
@@ -516,15 +547,27 @@ func (r *ReviewController) Files() []*review.File {
 // AcceptHunk accepts one hunk in fileIdx, moving the baseline forward.
 // It reports false with an error when the checkout moved or cannot be confirmed.
 func (r *ReviewController) AcceptHunk(fileIdx, hunkIdx int) (bool, error) {
-	return r.accept(fileIdx, func(f *review.File) bool { return f.AcceptHunk(hunkIdx) })
+	return r.acceptByIdx(fileIdx, func(f *review.File) bool { return f.AcceptHunk(hunkIdx) })
 }
 
 // AcceptFile accepts all pending hunks in fileIdx.
 func (r *ReviewController) AcceptFile(fileIdx int) (bool, error) {
-	return r.accept(fileIdx, func(f *review.File) bool { return f.AcceptAll() })
+	return r.acceptByIdx(fileIdx, func(f *review.File) bool { return f.AcceptAll() })
 }
 
-func (r *ReviewController) accept(fileIdx int, apply func(*review.File) bool) (bool, error) {
+// AcceptHunkByPath accepts one hunk in the file identified by absPath and
+// expectedRev (if non-zero), eliminating index-shift TOCTOU races on async UI actions.
+func (r *ReviewController) AcceptHunkByPath(absPath string, expectedRev uint64, hunkIdx int) (bool, error) {
+	return r.acceptByPath(absPath, expectedRev, func(f *review.File) bool { return f.AcceptHunk(hunkIdx) })
+}
+
+// AcceptFileByPath accepts all pending hunks in the file identified by absPath
+// and expectedRev (if non-zero).
+func (r *ReviewController) AcceptFileByPath(absPath string, expectedRev uint64) (bool, error) {
+	return r.acceptByPath(absPath, expectedRev, func(f *review.File) bool { return f.AcceptAll() })
+}
+
+func (r *ReviewController) acceptByIdx(fileIdx int, apply func(*review.File) bool) (bool, error) {
 	if r == nil {
 		return false, nil
 	}
@@ -543,6 +586,36 @@ func (r *ReviewController) accept(fileIdx int, apply func(*review.File) bool) (b
 	ok := apply(r.session.Files[fileIdx])
 	if ok {
 		r.session.PruneClean()
+		r.stateGen++
+	}
+	r.mu.Unlock()
+	if ok && r.onChange != nil {
+		r.onChange()
+	}
+	return ok, nil
+}
+
+func (r *ReviewController) acceptByPath(absPath string, expectedRev uint64, apply func(*review.File) bool) (bool, error) {
+	if r == nil || absPath == "" {
+		return false, nil
+	}
+	if err := r.verifyCheckout(context.Background()); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	if r.rebaseHolds > 0 {
+		r.mu.Unlock()
+		return false, ErrReviewReloading
+	}
+	f := r.session.FileByPath(absPath)
+	if f == nil || (expectedRev != 0 && f.Rev != expectedRev) {
+		r.mu.Unlock()
+		return false, ErrFileChanged
+	}
+	ok := apply(f)
+	if ok {
+		r.session.PruneClean()
+		r.stateGen++
 	}
 	r.mu.Unlock()
 	if ok && r.onChange != nil {
@@ -553,7 +626,7 @@ func (r *ReviewController) accept(fileIdx int, apply func(*review.File) bool) (b
 
 // RejectHunk reverts a single hunk back to its baseline on disk.
 func (r *ReviewController) RejectHunk(fileIdx, hunkIdx int) error {
-	return r.reject(fileIdx, func(f *review.File) (string, bool, bool) {
+	return r.reject(fileIdx, "", 0, func(f *review.File) (string, bool, bool) {
 		edit, ok := f.RejectHunkEdit(hunkIdx)
 		if !ok {
 			return "", false, false
@@ -564,14 +637,33 @@ func (r *ReviewController) RejectHunk(fileIdx, hunkIdx int) error {
 
 // RejectFile reverts the entire file back to its baseline (or deletes it if newly created).
 func (r *ReviewController) RejectFile(fileIdx int) error {
-	return r.reject(fileIdx, func(f *review.File) (string, bool, bool) {
+	return r.reject(fileIdx, "", 0, func(f *review.File) (string, bool, bool) {
+		return f.BaseText, f.BaseExists, true
+	})
+}
+
+// RejectHunkByPath reverts a single hunk in the file identified by absPath and
+// expectedRev (if non-zero) so shifted indices can never overwrite the wrong file.
+func (r *ReviewController) RejectHunkByPath(absPath string, expectedRev uint64, hunkIdx int) error {
+	return r.reject(-1, absPath, expectedRev, func(f *review.File) (string, bool, bool) {
+		edit, ok := f.RejectHunkEdit(hunkIdx)
+		if !ok {
+			return "", false, false
+		}
+		return review.ApplyByteEdit(f.CurrText, edit), true, true
+	})
+}
+
+// RejectFileByPath reverts the entire file identified by absPath and expectedRev.
+func (r *ReviewController) RejectFileByPath(absPath string, expectedRev uint64) error {
+	return r.reject(-1, absPath, expectedRev, func(f *review.File) (string, bool, bool) {
 		return f.BaseText, f.BaseExists, true
 	})
 }
 
 // reject writes the text chosen by plan back to disk after verifying that the
 // checkout and the file on disk still match what was reviewed.
-func (r *ReviewController) reject(fileIdx int, plan func(*review.File) (text string, exists, ok bool)) error {
+func (r *ReviewController) reject(fileIdx int, targetPath string, expectedRev uint64, plan func(*review.File) (text string, exists, ok bool)) error {
 	if r == nil {
 		return nil
 	}
@@ -583,13 +675,26 @@ func (r *ReviewController) reject(fileIdx int, plan func(*review.File) (text str
 		r.mu.Unlock()
 		return ErrReviewReloading
 	}
-	if fileIdx < 0 || fileIdx >= len(r.session.Files) {
-		r.mu.Unlock()
-		return nil
+	var f *review.File
+	if targetPath != "" {
+		f = r.session.FileByPath(targetPath)
+		if f == nil || (expectedRev != 0 && f.Rev != expectedRev) {
+			r.mu.Unlock()
+			return ErrFileChanged
+		}
+	} else {
+		if fileIdx < 0 || fileIdx >= len(r.session.Files) {
+			r.mu.Unlock()
+			return nil
+		}
+		f = r.session.Files[fileIdx]
 	}
-	f := r.session.Files[fileIdx]
 	absPath, snapText, snapExists := f.AbsPath, f.CurrText, f.CurrExists
 	newText, newExists, ok := plan(f)
+	if ok {
+		// Invalidate any in-flight RefreshFromGit snapshot started before this Reject.
+		r.stateGen++
+	}
 	r.mu.Unlock()
 	if !ok {
 		return nil
@@ -609,6 +714,7 @@ func (r *ReviewController) reject(fileIdx int, plan func(*review.File) (text str
 		tf.Recompute(newText, newExists)
 		r.session.PruneClean()
 	}
+	r.stateGen++
 	r.mu.Unlock()
 	if r.onChange != nil {
 		r.onChange()

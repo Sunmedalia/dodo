@@ -41,3 +41,23 @@ func TestReadPreviewTruncatesAtUTF8Boundary(t *testing.T) {
 		t.Fatalf("expected incomplete leading byte trimmed to %d bytes, got %d", capBytes-1, len(prev.Data))
 	}
 }
+
+func TestLocalBackendClosePreventsSearchCacheResurrection(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := NewLocalBackend()
+	if err := b.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if c := b.searchCacheInst(); c != nil {
+		t.Fatalf("expected searchCacheInst()==nil after Close, got %v", c)
+	}
+	// Invoking ListFiles/ReadTree after Close must never recreate WorkspaceCache or leak watchers.
+	_, _ = b.ListFiles(context.Background(), dir)
+	_, _, _ = b.ReadTree(context.Background(), dir, nil, 100)
+	if c := b.searchCacheInst(); c != nil {
+		t.Fatalf("expected searchCache not resurrected after Close, got %v", c)
+	}
+}

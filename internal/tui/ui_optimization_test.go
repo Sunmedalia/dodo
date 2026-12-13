@@ -13,6 +13,7 @@ import (
 	"dodo/internal/clipboard"
 	"dodo/internal/config"
 	"dodo/internal/core"
+	gitservice "dodo/internal/git"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
@@ -695,8 +696,8 @@ func TestDesktopNotificationProtocolsPassthroughSanitizationAndModes(t *testing.
 	if got := detectDesktopNotifyProtocol("xterm-kitty", map[string]string{}); got != notifyOSC99 {
 		t.Fatalf("expected kitty -> OSC 99, got %v", got)
 	}
-	if got := detectDesktopNotifyProtocol("xterm-256color", map[string]string{"GHOSTTY_RESOURCES_DIR": "/usr/share/ghostty"}); got != notifyOSC99 {
-		t.Fatalf("expected ghostty -> OSC 99, got %v", got)
+	if got := detectDesktopNotifyProtocol("xterm-256color", map[string]string{"GHOSTTY_RESOURCES_DIR": "/usr/share/ghostty"}); got != notifyOSC777 {
+		t.Fatalf("expected ghostty -> OSC 777, got %v", got)
 	}
 	if got := detectDesktopNotifyProtocol("xterm-256color", map[string]string{"CMUX_SURFACE_ID": "surf-1"}); got != notifyOSC9 {
 		t.Fatalf("expected cmux -> OSC 9, got %v", got)
@@ -728,8 +729,26 @@ func TestDesktopNotificationProtocolsPassthroughSanitizationAndModes(t *testing.
 		t.Fatalf("unexpected tmux-wrapped OSC 9 sequence: %q", osc9Tmux)
 	}
 	osc777Screen := encodeDesktopNotification(notifyOSC777, "dodo", "Done", clipboard.MultiplexerScreen)
-	if osc777Screen != "\x1bP\x1b]777;notify;dodo;Done\x1b\\\x1b\\" {
+	if osc777Screen != "\x1bP\x1b]777;notify;dodo;Done\x07\x1b\\" {
 		t.Fatalf("unexpected screen-wrapped OSC 777 sequence: %q", osc777Screen)
+	}
+	// Verify long GNU screen notification chunks bodies to <=252 bytes without inner ST (\x1b\\).
+	longScreen := encodeDesktopNotification(notifyOSC99, "dodo · very-long-workspace-title", strings.Repeat("A", 180), clipboard.MultiplexerScreen)
+	chunks := strings.Split(longScreen, "\x1b\\")
+	if len(chunks) < 3 { // at least 2 DCS chunks + trailing empty
+		t.Fatalf("expected long GNU screen notification split into multiple DCS chunks, got %d chunks: %q", len(chunks)-1, longScreen)
+	}
+	for i, ch := range chunks[:len(chunks)-1] {
+		if !strings.HasPrefix(ch, "\x1bP") {
+			t.Fatalf("chunk %d missing DCS prefix: %q", i, ch)
+		}
+		body := ch[2:]
+		if len(body) > screenNotifyDCSChunkSize {
+			t.Fatalf("chunk %d body len=%d exceeds GNU screen limit %d", i, len(body), screenNotifyDCSChunkSize)
+		}
+		if strings.Contains(body, "\x1b\\") {
+			t.Fatalf("chunk %d contains inner ST that would terminate DCS early: %q", i, body)
+		}
 	}
 
 	// Mode policy: off vs auto vs always + cooldown
@@ -905,4 +924,138 @@ func TestFullUIASCIIModeZeroUnicodeLeaks(t *testing.T) {
 
 	// Prevent unused import if terminal package is only used for helper verification
 	_ = terminal.DefaultShell
+}
+
+func TestPRRowCacheIsolatedPerDiffPane(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 140, 32)
+	ws := app.mgr.ActiveWorkspace()
+	app.mgr.SetWorkspaceBranch(ws.ID, "feat/pr-cache")
+
+	st := app.prStateFor(ws.Root)
+	st.listFetched = true
+	st.list = []gitservice.PRSummary{
+		{Number: 10, Title: "First PR", HeadRef: "feat/pr-cache", Author: "alice"},
+		{Number: 20, Title: "Second PR", HeadRef: "feat/other", Author: "bob"},
+	}
+	st.details[prKey(0, "feat/pr-cache")] = &prDetail{seq: 1, pr: &gitservice.PullRequest{Number: 10, Title: "First PR", State: "OPEN"}}
+	st.details[prKey(10, "feat/pr-cache")] = &prDetail{seq: 2, pr: &gitservice.PullRequest{Number: 10, Title: "First PR", State: "OPEN"}}
+	st.details[prKey(20, "feat/pr-cache")] = &prDetail{seq: 3, pr: &gitservice.PullRequest{Number: 20, Title: "Second PR", State: "OPEN"}}
+
+	p1 := app.mgr.FocusKind(core.PaneDiff)
+	p2, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneDiff)
+	if err != nil || p2 == nil {
+		t.Fatalf("SplitActive PaneDiff failed: %v", err)
+	}
+	v1 := app.diffView(p1.ID)
+	v2 := app.diffView(p2.ID)
+	v1.showPR = true
+	v2.showPR = true
+	app.Draw()
+
+	if !v1.prRowsCacheValid || !v2.prRowsCacheValid {
+		t.Fatalf("expected independent valid PR row caches for both diff panes: v1=%v v2=%v", v1.prRowsCacheValid, v2.prRowsCacheValid)
+	}
+
+	// Click "#20" inside pane 2 -> must update v2.prNumber ONLY (not v1.prNumber!).
+	clickX, clickY := -1, -1
+	for y := p2.Rect.Y + 1; y < p2.Rect.Y+p2.Rect.H-1; y++ {
+		var row strings.Builder
+		for x := p2.Rect.X; x < p2.Rect.X+p2.Rect.W; x++ {
+			ch, _, _ := scr.Get(x, y)
+			if ch == "" {
+				ch = " "
+			}
+			row.WriteString(ch)
+		}
+		if idx := strings.Index(row.String(), "#20"); idx >= 0 {
+			clickX = p2.Rect.X + displayWidth(row.String()[:idx]) + 1
+			clickY = y
+			break
+		}
+	}
+	if clickX < 0 {
+		t.Fatalf("could not find #20 in pane 2:\n%s", screenText(scr))
+	}
+	app.HandleEvent(tcell.NewEventMouse(clickX, clickY, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+
+	if v2.prNumber != 20 {
+		t.Fatalf("expected pane 2 prNumber=20 after click, got %d", v2.prNumber)
+	}
+	if v1.prNumber != 0 {
+		t.Fatalf("pane 1 prNumber was corrupted by pane 2 click: got %d, want 0", v1.prNumber)
+	}
+}
+
+func TestEventFocusTrueReturnsDirtyAndClearsUnreadDone(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 32)
+	tp := app.mgr.FocusKind(core.PaneTerminal)
+	app.SyncFocusWithActivePane()
+	app.Draw()
+
+	// Unfocus terminal, transition running -> completed -> pane gets AttentionDone.
+	app.HandleEvent(tcell.NewEventFocus(false))
+	tp.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "running"})
+	app.Draw()
+	tp.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "completed"})
+	app.Draw()
+	if got := app.paneAttentionFor(tp.ID); got != AttentionDone {
+		t.Fatalf("expected AttentionDone while terminal unfocused, got %v", got)
+	}
+
+	// Returning terminal focus must report dirty=true so Draw() clears AttentionDone immediately.
+	if dirty := app.HandleEvent(tcell.NewEventFocus(true)); !dirty {
+		t.Fatal("expected EventFocus(true) to return dirty=true while unreadDone exists")
+	}
+	app.Draw()
+	if got := app.paneAttentionFor(tp.ID); got != AttentionNone {
+		t.Fatalf("expected AttentionDone cleared immediately on focus return, got %v", got)
+	}
+}
+
+func TestWrappedFilesCursorStaysVisibleAndHorizScrollBounded(t *testing.T) {
+	app, scr, _, dir := newTestApp(t, 90, 14)
+	ws := app.mgr.ActiveWorkspace()
+	fp := app.mgr.FocusKind(core.PaneFiles)
+	app.SyncFocusWithActivePane()
+
+	// Build a file whose first 2 lines are very long (each wrapping into ~6 visual rows)
+	// followed by 8 short lines.
+	p := filepath.Join(dir, "wrap.txt")
+	var b strings.Builder
+	b.WriteString("L0_" + strings.Repeat("abcdef", 40) + "\n")
+	b.WriteString("L1_" + strings.Repeat("ghijkl", 40) + "\n")
+	for i := 2; i < 10; i++ {
+		fmt.Fprintf(&b, "SHORT_LINE_%d\n", i)
+	}
+	if err := os.WriteFile(p, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fc := paneFilesCtrl(ws, fp)
+	if err := fc.OpenFile(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	fv := app.filesView(fp.ID)
+	fv.focusTree = false
+	app.Draw()
+
+	// Unwrapped: pressing L repeatedly must clamp at maxHorizScroll (never unbounded).
+	for i := 0; i < 100; i++ {
+		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "L", tcell.ModNone))
+	}
+	if fv.horizScroll > fv.maxHorizScroll {
+		t.Fatalf("expected horizScroll (%d) bounded by maxHorizScroll (%d)", fv.horizScroll, fv.maxHorizScroll)
+	}
+
+	// Enable soft-wrap and step down to line 3 -> codeScroll must advance past long wrapped lines
+	// so SHORT_LINE_3 is actually visible on screen.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "w", tcell.ModNone))
+	for i := 0; i < 3; i++ {
+		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
+	}
+	app.Draw()
+	if !strings.Contains(screenText(scr), "SHORT_LINE_3") {
+		t.Fatalf("expected wrapped cursor line SHORT_LINE_3 scrolled into view:\n%s", screenText(scr))
+	}
 }

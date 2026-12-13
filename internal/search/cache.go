@@ -424,6 +424,10 @@ func (c *WorkspaceCache) ensureWatcher(canonRoot string) dirWatcher {
 	c.watchMu.RUnlock()
 
 	c.watchMu.Lock()
+	if !c.Enabled() {
+		c.watchMu.Unlock()
+		return nil
+	}
 	for _, wr := range c.watchers {
 		if wr.keyClean == keyClean && wr.watcher != nil && wr.watcher.Active() {
 			w := wr.watcher

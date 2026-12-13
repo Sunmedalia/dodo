@@ -4,8 +4,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var fileRevSeq atomic.Uint64
 
 // Source identifies how a reviewed change entered the review session.
 type Source string
@@ -52,6 +55,7 @@ type File struct {
 	LaneID             int
 	LaneTitle          string
 	UpdatedAt          time.Time
+	Rev                uint64
 
 	Hunks   []Hunk
 	Added   int
@@ -73,6 +77,7 @@ func NewFile(absPath, relPath, baseText string, baseExists bool, currText string
 		Source:       src,
 		AgentName:    agentName,
 		UpdatedAt:    time.Now(),
+		Rev:          fileRevSeq.Add(1),
 	}
 	f.Recompute(currText, currExists)
 	return f
@@ -86,6 +91,7 @@ func (f *File) Recompute(currText string, currExists bool) {
 	f.CurrText = currText
 	f.CurrExists = currExists
 	f.UpdatedAt = time.Now()
+	f.Rev = fileRevSeq.Add(1)
 	if f.Binary || f.BaseUnavailable {
 		f.Hunks = nil
 		f.Added = 0
@@ -112,6 +118,7 @@ func (f *File) ApplyDiff(currText string, currExists bool, res DiffResult) {
 	f.CurrText = currText
 	f.CurrExists = currExists
 	f.UpdatedAt = time.Now()
+	f.Rev = fileRevSeq.Add(1)
 	if f.Binary || f.BaseUnavailable {
 		f.Hunks = nil
 		f.Added = 0

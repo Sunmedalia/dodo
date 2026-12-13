@@ -35,6 +35,7 @@ type LocalBackend struct {
 
 	searchCacheMu sync.Mutex
 	searchCache   *search.WorkspaceCache
+	closed        bool
 }
 
 func NewLocalBackend() *LocalBackend {
@@ -104,6 +105,9 @@ func (l *LocalBackend) HomeDir(context.Context) (string, error) { return os.User
 func (l *LocalBackend) searchCacheInst() *search.WorkspaceCache {
 	l.searchCacheMu.Lock()
 	defer l.searchCacheMu.Unlock()
+	if l.closed {
+		return nil
+	}
 	if l.searchCache == nil {
 		l.searchCache = search.NewWorkspaceCache()
 	}
@@ -115,7 +119,11 @@ func (l *LocalBackend) searchCtx(ctx context.Context) context.Context {
 	if search.CacheFromContext(ctx) != nil {
 		return ctx
 	}
-	return search.WithCache(ctx, l.searchCacheInst())
+	c := l.searchCacheInst()
+	if c == nil {
+		return ctx
+	}
+	return search.WithCache(ctx, c)
 }
 
 func (l *LocalBackend) InvalidateSearchCache(paths []string, treeDirty bool) {
@@ -147,6 +155,7 @@ func (l *LocalBackend) InvalidateSearchCacheAll() {
 
 func (l *LocalBackend) Close() error {
 	l.searchCacheMu.Lock()
+	l.closed = true
 	c := l.searchCache
 	l.searchCache = nil
 	l.searchCacheMu.Unlock()

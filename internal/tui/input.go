@@ -93,6 +93,9 @@ func (a *App) HandleEvent(ev tcell.Event) bool {
 		return true
 	case *tcell.EventFocus:
 		a.setClientFocused(e.Focused)
+		if e.Focused && a.hasUnreadDoneAttention() {
+			return true
+		}
 		return false
 	case *tcell.EventKey:
 		a.handleKey(e)

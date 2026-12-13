@@ -16,22 +16,23 @@ import (
 const filesAsyncTimeout = 10 * time.Second
 
 type filesPaneView struct {
-	focusTree   bool
-	treeIdx     int
-	treeScroll  int
-	followTree  bool
-	filterMode  bool
-	filter      string
-	filterInput singleLineInputState
-	codeLine    int // 0-based cursor line in code viewer
-	codeScroll  int
-	followCode  bool
-	horizScroll int
-	wrap        bool
-	selAnchor   int // >= 0 when visual line selection is active
-	searchMode  bool
-	searchQuery string
-	searchInput singleLineInputState
+	focusTree      bool
+	treeIdx        int
+	treeScroll     int
+	followTree     bool
+	filterMode     bool
+	filter         string
+	filterInput    singleLineInputState
+	codeLine       int // 0-based cursor line in code viewer
+	codeScroll     int
+	followCode     bool
+	horizScroll    int
+	maxHorizScroll int
+	wrap           bool
+	selAnchor      int // >= 0 when visual line selection is active
+	searchMode     bool
+	searchQuery    string
+	searchInput    singleLineInputState
 
 	// Per-frame hit rects so mouse wheel scrolls whichever sub-panel is under the cursor.
 	treeRect core.Rect
@@ -45,9 +46,11 @@ type filesPaneView struct {
 	treeCacheRows      []core.TreeRow
 	treeCacheTruncated bool
 
-	// Async open / toggle guards
+	// Async open / toggle guards & cancellation for superseded requests
 	treeSeq      uint64
 	openSeq      uint64
+	treeCancel   context.CancelFunc
+	openCancel   context.CancelFunc
 	togglingPath string
 	openingPath  string
 
@@ -93,9 +96,9 @@ func (v *filesPaneView) treeRowsCached(fc *core.FilesController) ([]core.TreeRow
 	if v.treeCacheValid && v.treeCacheFC == fc && v.treeCacheRev == rev && v.treeCacheFilter == v.filter {
 		return v.treeCacheRows, v.treeCacheTruncated
 	}
-	rows, truncated := fc.TreeRows(v.filter)
+	rows, truncated, snapRev := fc.TreeRowsWithRev(v.filter)
 	v.treeCacheFC = fc
-	v.treeCacheRev = fc.TreeRev()
+	v.treeCacheRev = snapRev
 	v.treeCacheFilter = v.filter
 	v.treeCacheRows = rows
 	v.treeCacheTruncated = truncated
@@ -153,20 +156,27 @@ func (a *App) toggleDirAsync(fc *core.FilesController, paneID int, path string) 
 		return
 	}
 	v := a.filesView(paneID)
+	if v.treeCancel != nil {
+		v.treeCancel()
+	}
 	v.treeSeq++
 	seq := v.treeSeq
 	v.togglingPath = path
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), filesAsyncTimeout)
-		defer cancel()
-		fc.ToggleDir(ctx, path)
+	reqCtx, reqCancel := context.WithTimeout(a.bgCtx, filesAsyncTimeout)
+	v.treeCancel = reqCancel
+	a.spawnBG(func(bgCtx context.Context) {
+		defer reqCancel()
+		fc.ToggleDir(reqCtx, path)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if v.treeSeq == seq {
 				v.togglingPath = ""
 				v.treeCacheValid = false
 			}
 		})
-	}()
+	})
 }
 
 func (a *App) openFileAsync(fc *core.FilesController, paneID int, path string, onDone func()) {
@@ -174,13 +184,20 @@ func (a *App) openFileAsync(fc *core.FilesController, paneID int, path string, o
 		return
 	}
 	v := a.filesView(paneID)
+	if v.openCancel != nil {
+		v.openCancel()
+	}
 	v.openSeq++
 	seq := v.openSeq
 	v.openingPath = path
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), filesAsyncTimeout)
-		defer cancel()
-		err := fc.OpenFile(ctx, path)
+	reqCtx, reqCancel := context.WithTimeout(a.bgCtx, filesAsyncTimeout)
+	v.openCancel = reqCancel
+	a.spawnBG(func(bgCtx context.Context) {
+		defer reqCancel()
+		err := fc.OpenFile(reqCtx, path)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if v.openSeq != seq {
 				return
@@ -193,7 +210,7 @@ func (a *App) openFileAsync(fc *core.FilesController, paneID int, path string, o
 				onDone()
 			}
 		})
-	}()
+	})
 }
 
 func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -544,7 +561,23 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 			v.codeScroll = 0
 		}
 
-		for row := 0; row < min(viewH, total-v.codeScroll); row++ {
+		maxVisOver := 0
+		visCount := min(viewH, total-v.codeScroll)
+		for row := 0; row < visCount; row++ {
+			lw := displayWidth(expandTabs(snap.Lines[v.codeScroll+row], 2))
+			if over := lw - codeW; over > maxVisOver {
+				maxVisOver = over
+			}
+		}
+		v.maxHorizScroll = maxVisOver
+		if v.horizScroll > v.maxHorizScroll {
+			v.horizScroll = v.maxHorizScroll
+		}
+		if v.horizScroll < 0 {
+			v.horizScroll = 0
+		}
+
+		for row := 0; row < visCount; row++ {
 			lineIdx := v.codeScroll + row
 			lineY := y + row
 			bg := a.palette.BG
@@ -594,14 +627,38 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 	}
 }
 
+func wrappedVisualRowCount(line string, codeW int) int {
+	if codeW <= 0 || line == "" {
+		return 1
+	}
+	w := displayWidth(expandTabs(line, 2))
+	if w <= codeW {
+		return 1
+	}
+	return (w + codeW - 1) / codeW
+}
+
 func (a *App) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePreviewSnapshot, v *filesPaneView, focused bool, gutterW, codeW, selLo, selHi int, hasSel bool) {
 	total := len(snap.Lines)
 	if v.followCode {
 		if v.codeLine < v.codeScroll {
 			v.codeScroll = v.codeLine
-		}
-		if v.codeLine >= v.codeScroll+r.H {
-			v.codeScroll = max(0, v.codeLine-r.H/2)
+		} else if v.codeLine < total && r.H > 0 {
+			// Walk backwards from v.codeLine so the cursor always stays inside
+			// the r.H visual row viewport even when preceding lines wrap deeply.
+			used := wrappedVisualRowCount(snap.Lines[v.codeLine], codeW)
+			firstVisible := v.codeLine
+			for i := v.codeLine - 1; i >= v.codeScroll; i-- {
+				h := wrappedVisualRowCount(snap.Lines[i], codeW)
+				if used+h > r.H {
+					break
+				}
+				used += h
+				firstVisible = i
+			}
+			if firstVisible > v.codeScroll {
+				v.codeScroll = firstVisible
+			}
 		}
 		v.followCode = false
 	}
@@ -935,7 +992,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		v.focusTree = true
 	case "l", "right":
 		if !inMDPreview && !v.wrap {
-			v.horizScroll += 4
+			v.horizScroll = min(v.maxHorizScroll, v.horizScroll+4)
 		}
 	case "shift+left":
 		if !inMDPreview && !v.wrap {
@@ -943,7 +1000,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		}
 	case "shift+right":
 		if !inMDPreview && !v.wrap {
-			v.horizScroll += 12
+			v.horizScroll = min(v.maxHorizScroll, v.horizScroll+12)
 		}
 	case "/":
 		v.searchMode = true
@@ -1035,7 +1092,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 			case "H":
 				v.horizScroll = max(0, v.horizScroll-12)
 			case "L":
-				v.horizScroll += 12
+				v.horizScroll = min(v.maxHorizScroll, v.horizScroll+12)
 			}
 		}
 	}

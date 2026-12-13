@@ -43,10 +43,13 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 	}
 	a.branchPickerSeq++
 	seq := a.branchPickerSeq
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	a.spawnBG(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
 		branches, err := backend.GitBranches(ctx, root)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if a.branchPickerSeq != seq || a.modal != nil {
 				return
@@ -61,7 +64,7 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 			}
 			a.showBranchPicker(wsID, root, branches, anchorCopy)
 		})
-	}()
+	})
 }
 
 func (a *App) showBranchModal(wsID int, root string, branches []gitservice.Branch) {
@@ -209,15 +212,18 @@ func (a *App) confirmSwitchBranch(wsID int, root string, b gitservice.Branch) {
 			a.Toast(err.Error())
 			return
 		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		a.spawnBG(func(bgCtx context.Context) {
+			ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 			defer cancel()
 			err := finish(ctx, name)
+			if bgCtx.Err() != nil {
+				return
+			}
 			a.Post(func() {
 				a.invalidatePRDetails(root)
 				a.Toast(branchSwitchMessage(name, a.checkoutBranch(root, name), a.reviewIssueCount(root), err))
 			})
-		}()
+		})
 	})
 }
 
@@ -261,10 +267,6 @@ type prState struct {
 	listLimit   int
 	list        []gitservice.PRSummary
 	listErr     error
-
-	rowsCacheKey   prRowsCacheKey
-	rowsCacheValid bool
-	cachedRows     []prRow
 }
 
 // prKey identifies a pane's selection: an explicit PR number, or the PR of a branch.
@@ -326,10 +328,13 @@ func (a *App) fetchPRDetail(root, key string, number int) {
 	st.details[key] = d
 	seq := d.seq
 	backend := a.mgr.Backend()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), ghTimeout)
+	a.spawnBG(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
 		pr, err := backend.GitViewPullRequest(ctx, root, number)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			cur := a.prStateFor(root).details[key]
 			if cur == nil || cur.seq != seq {
@@ -337,7 +342,7 @@ func (a *App) fetchPRDetail(root, key string, number int) {
 			}
 			cur.loading, cur.pr, cur.err = false, pr, err
 		})
-	}()
+	})
 }
 
 func (a *App) fetchPRList(root string, limit int) {
@@ -346,10 +351,13 @@ func (a *App) fetchPRList(root string, limit int) {
 	st.listLoading, st.listLimit = true, limit
 	seq := st.listSeq
 	backend := a.mgr.Backend()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), ghTimeout)
+	a.spawnBG(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
 		list, err := backend.GitListPullRequests(ctx, root, limit)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			cur := a.prStateFor(root)
 			if cur.listSeq != seq {
@@ -358,7 +366,7 @@ func (a *App) fetchPRList(root string, limit int) {
 			cur.listLoading, cur.listFetched = false, true
 			cur.list, cur.listErr = list, err
 		})
-	}()
+	})
 }
 
 // refreshPR refetches the pane's PR and the open PR list.
@@ -468,8 +476,8 @@ func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focus
 	}
 
 	var rows []prRow
-	if !loading && st.rowsCacheValid && st.rowsCacheKey == cacheKey {
-		rows = st.cachedRows
+	if !loading && v.prRowsCacheValid && v.prRowsCacheKey == cacheKey {
+		rows = v.prCachedRows
 	} else {
 		add := func(text string, style tcell.Style, click func()) {
 			rows = append(rows, prRow{text: text, style: style, click: click})
@@ -557,11 +565,11 @@ func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focus
 			}
 		}
 		if !loading {
-			st.rowsCacheKey = cacheKey
-			st.cachedRows = rows
-			st.rowsCacheValid = true
+			v.prRowsCacheKey = cacheKey
+			v.prCachedRows = rows
+			v.prRowsCacheValid = true
 		} else {
-			st.rowsCacheValid = false
+			v.prRowsCacheValid = false
 		}
 	}
 
@@ -774,16 +782,19 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 		}
 		root := ws.Root
 		backend := a.mgr.Backend()
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), ghTimeout)
+		a.spawnBG(func(bgCtx context.Context) {
+			ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 			defer cancel()
 			err := backend.GitOpenPullRequest(ctx, root, number)
+			if bgCtx.Err() != nil {
+				return
+			}
 			a.Post(func() {
 				if err != nil {
 					a.Toast("Open PR failed: " + err.Error())
 				}
 			})
-		}()
+		})
 	case "n", "shift+n":
 		if len(st.list) == 0 {
 			return

@@ -189,8 +189,11 @@ func (a *App) refreshConfigSessionsAsync(v *configPaneView, ag *core.AgentContro
 	v.sessionsSeq++
 	seq := v.sessionsSeq
 	v.sessionsLoading = true
-	go func() {
+	a.spawnBG(func(bgCtx context.Context) {
 		s, err := ag.ListSessions(30)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if v.sessionsSeq != seq {
 				return
@@ -203,7 +206,7 @@ func (a *App) refreshConfigSessionsAsync(v *configPaneView, ag *core.AgentContro
 				v.sessions = s
 			}
 		})
-	}()
+	})
 }
 
 func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
@@ -223,8 +226,8 @@ func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
 	v.skillsSeq++
 	seq := v.skillsSeq
 	v.skillsLoading = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	a.spawnBG(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
 		cat := skills.Discover(ctx, skills.DiscoverOptions{
 			WorkspaceRoot: wsRoot,
@@ -232,6 +235,9 @@ func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
 			ConfigDir:     cfgDir,
 			Config:        skillsCfg,
 		})
+		if bgCtx.Err() != nil {
+			return
+		}
 		found := cat.All()
 		a.Post(func() {
 			if v.skillsSeq != seq {
@@ -241,13 +247,15 @@ func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
 			v.skillsDone = true
 			v.skillsLoading = false
 		})
-	}()
+	})
 }
 
 func (a *App) refreshConfigSkills(v *configPaneView) {
 	if v == nil {
 		return
 	}
+	// Bump skillsSeq so any earlier in-flight async discovery cannot overwrite this result.
+	v.skillsSeq++
 	wsRoot := ""
 	if ws := a.mgr.ActiveWorkspace(); ws != nil {
 		wsRoot = ws.Root
@@ -288,8 +296,11 @@ func (a *App) refreshConfigHarnessesAsync(v *configPaneView) {
 	v.harnessesSeq++
 	seq := v.harnessesSeq
 	v.harnessesLoading = true
-	go func() {
+	a.spawnBG(func(bgCtx context.Context) {
 		detected := config.DetectExternalHarnesses(opts)
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if v.harnessesSeq != seq {
 				return
@@ -298,13 +309,15 @@ func (a *App) refreshConfigHarnessesAsync(v *configPaneView) {
 			v.harnessesDone = true
 			v.harnessesLoading = false
 		})
-	}()
+	})
 }
 
 func (a *App) refreshConfigHarnesses(v *configPaneView) {
 	if v == nil {
 		return
 	}
+	// Bump harnessesSeq so any earlier in-flight async scan cannot overwrite this result.
+	v.harnessesSeq++
 	projectDir := ""
 	if ws := a.mgr.ActiveWorkspace(); ws != nil {
 		projectDir = ws.Root
@@ -1555,7 +1568,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			badgeStyle: "accent",
 			action: func() {
 				v.hookProjectScope = !v.hookProjectScope
-				a.refreshConfigHarnesses(v)
+				a.refreshConfigHarnessesAsync(v)
 				nextScope := "user"
 				if v.hookProjectScope {
 					nextScope = "project"
@@ -3162,7 +3175,7 @@ func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
 					a.Toast("Save failed: " + err.Error())
 					return
 				}
-				a.refreshConfigSkills(v)
+				a.refreshConfigSkillsAsync(v)
 				a.Toast("Disable compat skill dirs: " + boolBadge(next))
 			},
 		},

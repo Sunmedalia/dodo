@@ -51,6 +51,7 @@ func newTestApp(t *testing.T, w, h int) (*App, tcell.Screen, vt.MockTerm, string
 		Screen:  scr,
 		Version: "0.2.0-test",
 	})
+	t.Cleanup(func() { app.Close() })
 	app.ascii = false // Glyph assertions are independent of the test runner terminal.
 	app.Draw()
 	return app, scr, mt, dir
