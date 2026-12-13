@@ -813,6 +813,7 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 	}
 	var agents []*AgentController
 	m.mu.Lock()
+	scrollbackChanged := cfg.TerminalScrollback > 0 && cfg.TerminalScrollback != m.cfg.TerminalScrollback
 	syncTerminals := false
 	var tc TerminalThemeColors
 	if explicitTC != nil {
@@ -843,13 +844,16 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 			if p.Agent != nil {
 				agents = append(agents, p.Agent)
 			}
+			if !syncTerminals && !scrollbackChanged {
+				continue
+			}
 			for _, tab := range p.Terms {
 				tab.VTMu.Lock()
 				if tab.Session != nil {
 					if syncTerminals {
 						tab.Session.SetThemeColors(tc.FG, tc.BG, tc.Palette, tc.IsLight)
 					}
-					if cfg.TerminalScrollback > 0 {
+					if scrollbackChanged {
 						tab.Session.SetScrollbackSize(cfg.TerminalScrollback)
 						if tab.Session.VT != nil {
 							if sbLen := tab.Session.VT.ScrollbackLen(); tab.Scroll > sbLen {

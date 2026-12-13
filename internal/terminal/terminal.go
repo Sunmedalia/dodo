@@ -1101,6 +1101,9 @@ func (s *Session) ClearScrollback() {
 // SetScrollbackSize updates the maximum number of retained scrollback lines.
 func (s *Session) SetScrollbackSize(maxLines int) {
 	if s != nil && s.VT != nil && maxLines > 0 {
+		if s.scrollbackSize == maxLines {
+			return
+		}
 		s.scrollbackSize = maxLines
 		s.VT.SetScrollbackSize(maxLines)
 		s.bumpFeedSeq()
