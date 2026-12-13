@@ -438,7 +438,7 @@ func (r *acpRunner) CreateTerminal(ctx context.Context, req acp.TerminalCreatePa
 
 	go func() {
 		defer close(tp.done)
-		host := agent.NewLocalHostEnv(r.ctrl.root, false, true)
+		host := agent.NewLocalHostEnvWithBackend(r.ctrl.root, false, true, r.ctrl.backend)
 		res, _ := host.RunHostCommand(runCtx, agent.CommandRequest{
 			Command: cmdStr,
 			CWD:     cwd,

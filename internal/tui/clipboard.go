@@ -35,52 +35,50 @@ func emitOSC52ToTarget(scr tcell.Screen, tty io.Writer, text string, support osc
 	if scr == nil || !clipboard.CanOSC52(text) || support == osc52Unsupported {
 		return false
 	}
-	if support == osc52Confirmed {
-		scr.SetClipboard([]byte(text))
-		return true
+	resolveTTY := func() io.Writer {
+		if tty != nil {
+			return tty
+		}
+		if rawTTY, ok := scr.Tty(); ok {
+			return rawTTY
+		}
+		return nil
 	}
 	switch mux {
 	case clipboard.MultiplexerTmux:
 		// Emit both standard OSC 52 (for tmux `set-clipboard on`) and tmux DCS
-		// passthrough (for `set-clipboard external` + `allow-passthrough on`).
+		// passthrough (for `set-clipboard external` + `allow-passthrough on`),
+		// even when tcell reports HasClipboard()==true.
 		scr.SetClipboard([]byte(text))
-		if tty == nil {
-			if rawTTY, ok := scr.Tty(); ok {
-				tty = rawTTY
-			}
-		}
-		if tty != nil {
+		if w := resolveTTY(); w != nil {
 			if seq := clipboard.EncodeOSC52Passthrough(text, mux); seq != "" {
-				_, _ = tty.Write([]byte(seq))
+				_, _ = w.Write([]byte(seq))
 			}
 		}
 		return true
 	case clipboard.MultiplexerScreen:
-		// GNU screen drops raw OSC 52, so only chunked DCS passthrough can work.
-		if tty == nil {
-			if rawTTY, ok := scr.Tty(); ok {
-				tty = rawTTY
+		// GNU screen drops raw OSC 52, so prefer chunked DCS passthrough even
+		// when tcell reports HasClipboard()==true.
+		if w := resolveTTY(); w != nil {
+			if seq := clipboard.EncodeOSC52Passthrough(text, mux); seq != "" {
+				if _, err := w.Write([]byte(seq)); err == nil {
+					return true
+				}
 			}
 		}
-		if tty == nil {
-			return false
+		if support == osc52Confirmed {
+			scr.SetClipboard([]byte(text))
+			return true
 		}
-		seq := clipboard.EncodeOSC52Passthrough(text, mux)
-		if seq == "" {
-			return false
-		}
-		_, err := tty.Write([]byte(seq))
-		return err == nil
+		return false
 	default:
 		scr.SetClipboard([]byte(text))
 		return true
 	}
 }
 
-func (a *App) emitOSC52ForActiveClients(text string) (sent osc52Support, anySSH bool) {
-	if !clipboard.CanOSC52(text) {
-		return osc52Unsupported, clipboard.IsSSHSession()
-	}
+func (a *App) emitOSC52ForActiveClients(text string) (sent osc52Support, sshOnly bool) {
+	canOSC52 := clipboard.CanOSC52(text)
 	preferLocal := clipboard.PreferOSC52()
 	if a.mirror != nil {
 		var targets []*attachedClient
@@ -92,13 +90,20 @@ func (a *App) emitOSC52ForActiveClients(text string) (sent osc52Support, anySSH 
 		if len(targets) == 0 {
 			targets = a.mirror.clients
 		}
+		if len(targets) == 0 {
+			return osc52Unsupported, clipboard.IsSSHSession()
+		}
+		allSSH := true
 		for _, c := range targets {
 			if c == nil || c.screen == nil {
 				continue
 			}
 			isSSH := c.isSSH || clipboard.IsSSHSession()
-			if isSSH {
-				anySSH = true
+			if !isSSH {
+				allSSH = false
+			}
+			if !canOSC52 {
+				continue
 			}
 			term := c.term
 			if term == "" {
@@ -119,17 +124,16 @@ func (a *App) emitOSC52ForActiveClients(text string) (sent osc52Support, anySSH 
 				sent = sup
 			}
 		}
-		return sent, anySSH
+		return sent, allSSH
 	}
 
 	isSSH := clipboard.IsSSHSession()
-	anySSH = isSSH
-	if a.rawScreen == nil {
-		return osc52Unsupported, anySSH
+	if !canOSC52 || a.rawScreen == nil {
+		return osc52Unsupported, isSSH
 	}
 	sup := osc52CapabilityForScreen(a.rawScreen, os.Getenv("TERM"))
 	if sup == osc52Unsupported || (!isSSH && !preferLocal) {
-		return osc52Unsupported, anySSH
+		return osc52Unsupported, isSSH
 	}
 	var tty io.Writer
 	if w, ok := a.colorSource.(io.Writer); ok {
@@ -137,14 +141,14 @@ func (a *App) emitOSC52ForActiveClients(text string) (sent osc52Support, anySSH 
 	}
 	mux := clipboard.DetectMultiplexer(os.Getenv)
 	if emitOSC52ToTarget(a.rawScreen, tty, text, sup, mux) {
-		return sup, anySSH
+		return sup, isSSH
 	}
-	return osc52Unsupported, anySSH
+	return osc52Unsupported, isSSH
 }
 
 // writeClipboard records text in the in-process clipboard, emits terminal OSC 52
 // (including tmux/GNU screen DCS passthrough when applicable), writes to the host
-// platform clipboard, and optionally shows a toast notice.
+// platform clipboard when running locally, and optionally shows a toast notice.
 func (a *App) writeClipboard(text, label string) {
 	if text == "" {
 		return
@@ -152,11 +156,16 @@ func (a *App) writeClipboard(text, label string) {
 	a.clip.SetInternal(text)
 	oscSent, sshSession := a.emitOSC52ForActiveClients(text)
 
-	writeFn := a.clipWriteFn
-	if writeFn == nil {
-		writeFn = a.clip.Write
+	// In SSH sessions, do not invoke remote pbcopy/xclip/wl-copy on the server
+	// host — it can stall up to 1s or pollute the remote machine's clipboard.
+	systemOK := false
+	if !sshSession {
+		writeFn := a.clipWriteFn
+		if writeFn == nil {
+			writeFn = a.clip.Write
+		}
+		systemOK = writeFn(text)
 	}
-	systemOK := writeFn(text)
 
 	if label == "" {
 		return

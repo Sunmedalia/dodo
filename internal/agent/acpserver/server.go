@@ -18,6 +18,7 @@ import (
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
+	"dodo/internal/workspace"
 	"github.com/sourcegraph/jsonrpc2"
 )
 
@@ -33,6 +34,7 @@ type Options struct {
 	SubagentProvider llm.Provider
 	SubagentModel    string
 	AutoApprove      bool
+	Backend          workspace.Backend
 	SessionDir       string
 	CheckpointDir    string
 }
@@ -349,7 +351,7 @@ func (s *Server) createSession(ctx context.Context, conn *jsonrpc2.Conn, cwd, se
 		return nil, errors.New("no LLM provider configured for dodo")
 	}
 
-	host := agent.NewLocalHostEnv(cwd, false, s.opts.AutoApprove)
+	host := agent.NewLocalHostEnvWithBackend(cwd, false, s.opts.AutoApprove, s.opts.Backend)
 	host.SecretEnv = agent.ProviderSecretEnvNames(s.opts.Config)
 	var sid string
 	host.PermissionFn = func(pctx context.Context, preq acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {

@@ -391,6 +391,9 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 	if c.stopPoll != nil {
 		close(c.stopPoll)
 	}
+	if c.colorTTY != nil {
+		c.colorTTY.SetOnChange(nil)
+	}
 	if c.remoteTTY != nil {
 		c.remoteTTY.SetDetachNotice(reason, message, 0)
 		deadline := 300 * time.Millisecond

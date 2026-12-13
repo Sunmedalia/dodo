@@ -248,10 +248,13 @@ func runACPServerCLI(cfg config.Config, autoApprove bool) error {
 	printConfigLoadWarnings(os.Stderr, cfg)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
+	defer backend.Close()
 	return acpserver.ServeStdio(ctx, acpserver.Options{
 		Version:     version,
 		Config:      cfg.NativeAgent,
 		Secrets:     cfg.AgentSecrets,
 		AutoApprove: autoApprove,
+		Backend:     backend,
 	})
 }

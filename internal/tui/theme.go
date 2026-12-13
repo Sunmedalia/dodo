@@ -74,7 +74,8 @@ type terminalColorSource interface {
 }
 
 func isTerminalAdaptiveTheme(name string) bool {
-	return name == "auto" || name == "terminal-default"
+	n := strings.ToLower(strings.TrimSpace(name))
+	return n == "auto" || n == "terminal-default"
 }
 
 func buildTheme(t config.Theme) (Palette, Styles) {
@@ -86,8 +87,9 @@ func buildThemeWithColors(t config.Theme, termColors terminal.DefaultColors) (Pa
 	fg := parseHexColor(t.Foreground, tcell.NewRGBColor(0xED, 0xE8, 0xE1))
 	accent := parseHexColor(t.Accent, tcell.NewRGBColor(0xE8, 0x7A, 0x48))
 
-	useTerminalPalette := t.Name == "terminal-default"
-	if isTerminalAdaptiveTheme(t.Name) {
+	themeName := strings.ToLower(strings.TrimSpace(t.Name))
+	useTerminalPalette := themeName == "terminal-default"
+	if isTerminalAdaptiveTheme(themeName) {
 		if termColors.Background.Valid() {
 			bg = termColors.Background
 		}
@@ -98,7 +100,7 @@ func buildThemeWithColors(t config.Theme, termColors terminal.DefaultColors) (Pa
 		if termColors.Foreground.Valid() {
 			fg = termColors.Foreground
 		}
-		if t.Name == "auto" && !termColors.Background.Valid() {
+		if themeName == "auto" && !termColors.Background.Valid() {
 			useTerminalPalette = true
 		}
 	}
@@ -234,10 +236,36 @@ func tcellColorToStd(c tcell.Color) color.Color {
 	return color.RGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 0xff}
 }
 
+func clientTerminalColors(c *attachedClient) (colors terminal.DefaultColors, fromOSC bool) {
+	if c == nil {
+		return terminal.DefaultColors{}, false
+	}
+	if c.colorTTY != nil {
+		actual := c.colorTTY.DefaultColors()
+		if actual.Foreground.Valid() || actual.Background.Valid() {
+			if c.colorFGBG != "" {
+				env := terminal.ColorsFromEnvValue(c.colorFGBG)
+				if !actual.Foreground.Valid() {
+					actual.Foreground = env.Foreground
+				}
+				if !actual.Background.Valid() {
+					actual.Background = env.Background
+				}
+			}
+			return actual, true
+		}
+	}
+	if c.colorFGBG != "" {
+		return terminal.ColorsFromEnvValue(c.colorFGBG), false
+	}
+	return terminal.DefaultColors{}, false
+}
+
 func (a *App) readTerminalColors() terminal.DefaultColors {
-	var colors terminal.DefaultColors
 	if a.mirror != nil {
-		// Prefer the active attaching client, then fall back to the first attached client.
+		// Prefer the active attaching client, then fall back to attached clients
+		// in order — always taking FG/BG from a single client so light and dark
+		// terminals never produce a low-contrast hybrid palette.
 		var ordered []*attachedClient
 		if a.activeClientID != 0 {
 			if c := a.mirror.find(a.activeClientID); c != nil {
@@ -249,26 +277,21 @@ func (a *App) readTerminalColors() terminal.DefaultColors {
 				ordered = append(ordered, c)
 			}
 		}
+		var envFallback terminal.DefaultColors
+		hasEnvFallback := false
 		for _, c := range ordered {
-			if !colors.Background.Valid() && !colors.Foreground.Valid() && c.colorFGBG != "" {
-				colors = terminal.ColorsFromEnvValue(c.colorFGBG)
+			cand, fromOSC := clientTerminalColors(c)
+			if fromOSC {
+				return cand
 			}
-			if c.colorTTY != nil {
-				actual := c.colorTTY.DefaultColors()
-				if actual.Foreground.Valid() {
-					colors.Foreground = actual.Foreground
-				}
-				if actual.Background.Valid() {
-					colors.Background = actual.Background
-				}
-				if colors.Foreground.Valid() && colors.Background.Valid() {
-					break
-				}
+			if !hasEnvFallback && (cand.Background.Valid() || cand.Foreground.Valid()) {
+				envFallback = cand
+				hasEnvFallback = true
 			}
 		}
-		return colors
+		return envFallback
 	}
-	colors = terminal.ColorsFromEnv()
+	colors := terminal.ColorsFromEnv()
 	src := a.colorSource
 	if src == nil && a.rawScreen != nil {
 		if tty, ok := a.rawScreen.Tty(); ok {
@@ -317,7 +340,7 @@ func (a *App) syncAdaptiveTerminalColors() {
 	}
 	fg := tcellColorToStd(a.terminalColors.Foreground)
 	bg := tcellColorToStd(a.terminalColors.Background)
-	if a.cfg.Theme.Name == "auto" {
+	if strings.EqualFold(strings.TrimSpace(a.cfg.Theme.Name), "auto") {
 		if pfg := tcellColorToStd(a.palette.FG); pfg != nil {
 			fg = pfg
 		}

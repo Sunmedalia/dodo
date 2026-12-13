@@ -74,20 +74,24 @@ type configItem struct {
 }
 
 type configPaneView struct {
-	stack            []configPageFrame
-	edit             *configInlineEdit
-	remotePID        string
-	remoteModels     []llm.RemoteModel
-	sessions         []harness.SessionSummary
-	sessionsErr      string
-	sessionsDone     bool
-	harnesses        []config.ExternalHarnessStatus
-	harnessesDone    bool
-	hookProjectScope bool
-	skills           []skills.Skill
-	skillsDone       bool
-	listRect         core.Rect
-	firstRow         int
+	stack             []configPageFrame
+	edit              *configInlineEdit
+	remotePID         string
+	remoteModels      []llm.RemoteModel
+	sessions          []harness.SessionSummary
+	sessionsErr       string
+	sessionsDone      bool
+	harnesses         []config.ExternalHarnessStatus
+	harnessesDone     bool
+	hookProjectScope  bool
+	skills            []skills.Skill
+	skillsDone        bool
+	wsMCPCacheValid   bool
+	wsMCPCacheRoot    string
+	wsMCPCacheTrusted bool
+	wsMCPCache        []config.DiscoveredMCPServer
+	listRect          core.Rect
+	firstRow          int
 }
 
 func newConfigPaneView() *configPaneView {
@@ -105,6 +109,9 @@ func (v *configPaneView) current() *configPageFrame {
 
 func (v *configPaneView) push(frame configPageFrame) {
 	v.edit = nil
+	if frame.kind == configPageMCP {
+		v.wsMCPCacheValid = false
+	}
 	v.stack = append(v.stack, frame)
 }
 
@@ -2298,6 +2305,33 @@ func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
+func parseToolOverrideInput(raw string) (toolID, target string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", fmt.Errorf("Format: <toolID> <path-or-command>")
+	}
+	idx := strings.IndexAny(s, " \t\r\n")
+	if idx <= 0 {
+		return "", "", fmt.Errorf("Format: <toolID> <path-or-command>")
+	}
+	toolID = strings.TrimSpace(s[:idx])
+	rest := strings.TrimSpace(s[idx:])
+	if toolID == "" || rest == "" {
+		return "", "", fmt.Errorf("Format: <toolID> <path-or-command>")
+	}
+	if rest[0] == '"' || rest[0] == '\'' {
+		quote := rest[0]
+		if len(rest) < 2 || rest[len(rest)-1] != quote || strings.IndexByte(rest[1:len(rest)-1], quote) >= 0 {
+			return "", "", fmt.Errorf("unterminated or invalid quotes in tool path")
+		}
+		rest = strings.TrimSpace(rest[1 : len(rest)-1])
+		if rest == "" {
+			return "", "", fmt.Errorf("Format: <toolID> <path-or-command>")
+		}
+	}
+	return toolID, rest, nil
+}
+
 func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
 	ids := make([]string, 0, len(a.cfg.Tools))
 	for id := range a.cfg.Tools {
@@ -2338,25 +2372,21 @@ func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
 				title:       "Set Tool Override",
 				placeholder: "<toolID> <absolute-path | ~/path | command>",
 				onSubmit: func(raw string) bool {
-					fields, err := splitCommandArgs(raw)
+					toolID, target, err := parseToolOverrideInput(raw)
 					if err != nil {
 						a.Toast(err.Error())
-						return false
-					}
-					if len(fields) != 2 || strings.TrimSpace(fields[0]) == "" || strings.TrimSpace(fields[1]) == "" {
-						a.Toast("Format: <toolID> <path-or-command>")
 						return false
 					}
 					next := make(map[string]string, len(a.cfg.Tools)+1)
 					for k, val := range a.cfg.Tools {
 						next[k] = val
 					}
-					next[strings.TrimSpace(fields[0])] = strings.TrimSpace(fields[1])
+					next[toolID] = target
 					if err := a.persistTools(next); err != nil {
 						a.Toast("Save tools failed: " + err.Error())
 						return false
 					}
-					a.Toast("Set tool override: " + fields[0])
+					a.Toast("Set tool override: " + toolID)
 					return true
 				},
 			}
@@ -2646,10 +2676,30 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, agentID string) []c
 	}
 }
 
+func (a *App) invalidateConfigMCPCache() {
+	for _, v := range a.configViews {
+		if v != nil {
+			v.wsMCPCacheValid = false
+			v.wsMCPCache = nil
+		}
+	}
+}
+
 func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	var wsMCP []config.DiscoveredMCPServer
-	if ws := a.mgr.ActiveWorkspace(); ws != nil && config.IsLocalFolderTrusted(a.cfg.TrustedFolders, ws.Root) {
-		wsMCP = tools.DiscoverWorkspaceMCP(context.Background(), a.mgr.Backend(), ws.Root, false)
+	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		trusted := config.IsLocalFolderTrusted(a.cfg.TrustedFolders, ws.Root)
+		if !v.wsMCPCacheValid || v.wsMCPCacheRoot != ws.Root || v.wsMCPCacheTrusted != trusted {
+			if trusted {
+				v.wsMCPCache = tools.DiscoverWorkspaceMCP(context.Background(), a.mgr.Backend(), ws.Root, false)
+			} else {
+				v.wsMCPCache = nil
+			}
+			v.wsMCPCacheRoot = ws.Root
+			v.wsMCPCacheTrusted = trusted
+			v.wsMCPCacheValid = true
+		}
+		wsMCP = v.wsMCPCache
 	}
 	entries := config.MergeMCPServers(a.cfg.NativeAgent.MCPServers, wsMCP)
 
@@ -3065,7 +3115,18 @@ func (a *App) openManageMCPServerModal(v *configPaneView, entry config.Discovere
 			}
 		},
 	})
-	if len(boundSec) > 0 || rebindNeeded {
+	entrySrc := entry.EffectiveSource()
+	entryScope := entry.EffectiveBindingScope()
+	hasScopedStale := false
+	if rebindNeeded {
+		for _, rec := range a.cfg.AgentMCPSecrets {
+			if rec.ServerID == id && rec.Source == entrySrc && rec.Scope == entryScope && len(rec.Secrets) > 0 {
+				hasScopedStale = true
+				break
+			}
+		}
+	}
+	if len(boundSec) > 0 || hasScopedStale {
 		items = append(items, ModalItem{
 			Label:  "Clear Bound Secrets",
 			Detail: "Remove saved credentials bound to this MCP server from .agent-secrets.json",
@@ -3073,9 +3134,9 @@ func (a *App) openManageMCPServerModal(v *configPaneView, entry config.Discovere
 			Action: func() {
 				if err := a.persistMCPSecrets(func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret {
 					config.DeleteBoundMCPSecret(store, entry)
-					if rebindNeeded {
+					if hasScopedStale {
 						for bk, rec := range store {
-							if rec.ServerID == id {
+							if rec.ServerID == id && rec.Source == entrySrc && rec.Scope == entryScope {
 								delete(store, bk)
 							}
 						}

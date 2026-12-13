@@ -19,14 +19,26 @@ type DefaultColors struct {
 // All writes share a lock so color requests cannot split screen escape codes.
 type ColorTty struct {
 	tcell.Tty
-	writeMu sync.Mutex
-	mu      sync.Mutex
-	colors  DefaultColors
-	state   int
-	osc     []byte
+	writeMu  sync.Mutex
+	mu       sync.Mutex
+	colors   DefaultColors
+	onChange func()
+	state    int
+	osc      []byte
 }
 
 func NewColorTty(tty tcell.Tty) *ColorTty { return &ColorTty{Tty: tty} }
+
+// SetOnChange registers a non-blocking callback invoked whenever OSC 10/11
+// replies update the observed terminal default foreground/background colors.
+func (t *ColorTty) SetOnChange(fn func()) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.onChange = fn
+	t.mu.Unlock()
+}
 
 func (t *ColorTty) Write(p []byte) (int, error) {
 	t.writeMu.Lock()
@@ -112,11 +124,17 @@ func (t *ColorTty) acceptColor() {
 		return
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	prev := t.colors
 	if kind == "10" {
 		t.colors.Foreground = color
 	} else {
 		t.colors.Background = color
+	}
+	changed := t.colors != prev
+	cb := t.onChange
+	t.mu.Unlock()
+	if changed && cb != nil {
+		cb()
 	}
 }
 

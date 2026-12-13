@@ -31,8 +31,14 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	}
 	badge := "live"
 	badgeSt := a.styles.Success
-	if tab != nil && tab.Exited {
-		badge = fmt.Sprintf("exit(%d) · Esc close · r restart", tab.ExitCode)
+	var tabExited bool
+	var tabExitCode int
+	var tabExitErr error
+	if tab != nil {
+		tabExited, tabExitCode, tabExitErr = tab.ExitStatus()
+	}
+	if tab != nil && tabExited {
+		badge = fmt.Sprintf("exit(%d) · Esc close · r restart", tabExitCode)
 		badgeSt = a.styles.Warning
 	} else if tab != nil && tab.Scroll > 0 {
 		badge = fmt.Sprintf("scroll +%d", tab.Scroll)
@@ -116,18 +122,24 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 
 	p.BodyRect = core.Rect{X: inner.X, Y: y, W: inner.W, H: h}
 
-	if tab == nil || tab.Session == nil {
-		msg := "Terminal not running"
-		if tab != nil && tab.ExitErr != nil {
-			msg = "Terminal error: " + tab.ExitErr.Error()
-		}
-		a.put(inner.X+1, y+1, max(0, inner.W-2), fitLabel(msg, max(0, inner.W-2)), a.styles.Muted)
+	if tab == nil {
+		a.put(inner.X+1, y+1, max(0, inner.W-2), fitLabel("Terminal not running", max(0, inner.W-2)), a.styles.Muted)
 		return
 	}
 
 	// Sync PTY dimensions to viewport
 	tab.VTMu.Lock()
 	defer tab.VTMu.Unlock()
+	if tab.Session == nil {
+		msg := "Terminal not running"
+		if tab.ExitErr != nil {
+			msg = "Terminal error: " + tab.ExitErr.Error()
+		} else if tabExitErr != nil {
+			msg = "Terminal error: " + tabExitErr.Error()
+		}
+		a.put(inner.X+1, y+1, max(0, inner.W-2), fitLabel(msg, max(0, inner.W-2)), a.styles.Muted)
+		return
+	}
 	if tab.Session.VT.Width() != inner.W || tab.Session.VT.Height() != h {
 		_ = tab.Session.Resize(inner.W, h)
 	}
@@ -314,7 +326,10 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 	}
 
 	// When the shell has exited, let the user close the pane or restart with a single key.
-	if tab.Exited || tab.Session == nil {
+	tab.VTMu.Lock()
+	exitedOrClosed := tab.Exited || tab.Session == nil
+	tab.VTMu.Unlock()
+	if exitedOrClosed {
 		switch name {
 		case "enter", "escape", "q", "ctrl+d":
 			if err := a.mgr.CloseActiveTerminalTab(p.ID); err != nil {
@@ -500,14 +515,13 @@ func (a *App) syncTerminalFocus() {
 	if a.anyWindowFocused() && a.focus == FocusTerminal && a.modal == nil && a.mgr != nil {
 		if ws := a.mgr.ActiveWorkspace(); ws != nil {
 			if p := ws.ActivePane(); p != nil && p.Kind == core.PaneTerminal {
-				if tab := p.ActiveTerminal(); tab != nil && !tab.Exited {
+				if tab := p.ActiveTerminal(); tab != nil {
 					tab.VTMu.Lock()
-					sess := tab.Session
-					tab.VTMu.Unlock()
-					if sess != nil {
+					if !tab.Exited && tab.Session != nil {
 						desiredTab = tab
-						desiredSess = sess
+						desiredSess = tab.Session
 					}
+					tab.VTMu.Unlock()
 				}
 			}
 		}

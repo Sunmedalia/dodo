@@ -296,24 +296,44 @@ func mcpConfigChanged(prev, next config.Config, root string) bool {
 	return !reflect.DeepEqual(prev.AgentMCPSecrets, next.AgentMCPSecrets)
 }
 
-func (a *AgentController) reconcileNativeMCPAsync(nr *nativeRunner, cfg config.Config) {
+type mcpReconcileTask struct {
+	nr      *nativeRunner
+	rev     uint64
+	naCfg   config.NativeAgentConfig
+	secrets map[string]config.BoundMCPSecret
+	trusted bool
+}
+
+// prepareNativeMCPReconcileLocked allocates the monotonic MCP revision and
+// snapshots config/trust state while the caller holds a.mu so concurrent
+// runner installs and UpdateConfig calls cannot invert revision order.
+func (a *AgentController) prepareNativeMCPReconcileLocked(nr *nativeRunner, cfg config.Config) *mcpReconcileTask {
 	if nr == nil || nr.sess == nil {
+		return nil
+	}
+	return &mcpReconcileTask{
+		nr:      nr,
+		rev:     nr.sess.AllocateMCPRevision(),
+		naCfg:   config.CloneNativeAgentConfig(cfg.NativeAgent),
+		secrets: config.CloneAgentMCPSecrets(cfg.AgentMCPSecrets),
+		trusted: config.IsLocalFolderTrusted(cfg.TrustedFolders, a.root),
+	}
+}
+
+func (a *AgentController) launchNativeMCPReconcile(task *mcpReconcileTask) {
+	if task == nil || task.nr == nil || task.nr.sess == nil {
 		return
 	}
-	nr.sess.SetWorkspaceMCPTrusted(config.IsLocalFolderTrusted(cfg.TrustedFolders, a.root))
-	naCfg := config.CloneNativeAgentConfig(cfg.NativeAgent)
-	secrets := config.CloneAgentMCPSecrets(cfg.AgentMCPSecrets)
-	rev := nr.sess.AllocateMCPRevision()
-	go func() {
+	go func(t *mcpReconcileTask) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		notes, applied := nr.sess.ReconcileMCPServersWithRevision(ctx, rev, naCfg, secrets)
+		notes, applied := t.nr.sess.ReconcileMCPServersWithTrustRevision(ctx, t.rev, t.naCfg, t.secrets, t.trusted)
 		if !applied {
 			return
 		}
-		statuses := nr.sess.MCPStatus()
+		statuses := t.nr.sess.MCPStatus()
 		a.mu.Lock()
-		if !a.closed && a.runner == nr {
+		if !a.closed && a.runner == t.nr {
 			a.mcpStatuses = statuses
 			for _, note := range notes {
 				if strings.TrimSpace(note) != "" {
@@ -323,7 +343,7 @@ func (a *AgentController) reconcileNativeMCPAsync(nr *nativeRunner, cfg config.C
 		}
 		a.mu.Unlock()
 		a.emitNotify()
-	}()
+	}(task)
 }
 
 // MCPStatus returns the latest live MCP server status snapshots for a native session.
@@ -333,9 +353,7 @@ func (a *AgentController) MCPStatus() []tools.MCPServerStatus {
 	cached := append([]tools.MCPServerStatus(nil), a.mcpStatuses...)
 	a.mu.RUnlock()
 	if nr != nil && nr.sess != nil {
-		if live := nr.sess.MCPStatus(); len(live) > 0 {
-			return live
-		}
+		return nr.sess.MCPStatus()
 	}
 	return cached
 }
@@ -360,11 +378,21 @@ func (a *AgentController) ReconnectMCPServer(ctx context.Context, serverID strin
 }
 
 func (a *AgentController) UpdateConfig(cfg config.Config) {
+	a.updateConfig(cfg, false)
+}
+
+// ReloadConfig applies fresh configuration and forces MCP reconciliation so
+// manual reloads also pick up edits to workspace .mcp.json / .dodo/mcp.json.
+func (a *AgentController) ReloadConfig(cfg config.Config) {
+	a.updateConfig(cfg, true)
+}
+
+func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool) {
 	a.mu.Lock()
 	prevCfg := a.cfg
 	a.cfg = cfg
 	a.cfgVersion++
-	mcpChanged := mcpConfigChanged(prevCfg, cfg, a.root)
+	mcpChanged := forceMCPReconcile || mcpConfigChanged(prevCfg, cfg, a.root)
 	na := cfg.NativeAgent
 	a.reasoningEffort = na.ReasoningEffort
 	thinkMode := na.UI.EffectiveThinkingDisplay()
@@ -403,6 +431,10 @@ func (a *AgentController) UpdateConfig(cfg config.Config) {
 		return
 	}
 	native, _ := a.runner.(*nativeRunner)
+	var mcpTask *mcpReconcileTask
+	if native != nil && mcpChanged {
+		mcpTask = a.prepareNativeMCPReconcileLocked(native, cfg)
+	}
 	if a.turnActive {
 		a.pendingProviderRebuild = true
 		providers := na.Providers
@@ -413,9 +445,7 @@ func (a *AgentController) UpdateConfig(cfg config.Config) {
 		a.mu.Unlock()
 		if native != nil {
 			native.sess.UpdateRuntimeConfig(na, provCfg)
-			if mcpChanged {
-				a.reconcileNativeMCPAsync(native, cfg)
-			}
+			a.launchNativeMCPReconcile(mcpTask)
 		}
 		a.emitNotify()
 		return
@@ -424,9 +454,7 @@ func (a *AgentController) UpdateConfig(cfg config.Config) {
 
 	if native != nil {
 		a.syncNativeRunnerConfig(native)
-		if mcpChanged {
-			a.reconcileNativeMCPAsync(native, cfg)
-		}
+		a.launchNativeMCPReconcile(mcpTask)
 	}
 	a.emitNotify()
 }
@@ -517,7 +545,6 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 	curMode := init.mode
 	curEffort := init.effort
 	needMCPReconcile := false
-	var lastCfg config.Config
 
 	a.rebuildMu.Lock()
 	defer a.rebuildMu.Unlock()
@@ -542,10 +569,12 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 			if postInstallLocked != nil {
 				postInstallLocked(nr)
 			}
-			a.mu.Unlock()
+			var mcpTask *mcpReconcileTask
 			if needMCPReconcile {
-				a.reconcileNativeMCPAsync(nr, lastCfg)
+				mcpTask = a.prepareNativeMCPReconcileLocked(nr, a.cfg)
 			}
+			a.mu.Unlock()
+			a.launchNativeMCPReconcile(mcpTask)
 			return true
 		}
 		cfg := a.cfg
@@ -563,7 +592,6 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 		curEffort = res.effort
 		appliedVer = targetVer
 		needMCPReconcile = true
-		lastCfg = cfg
 	}
 }
 
@@ -700,6 +728,7 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	a.resetUsageLocked()
 	old := a.runner
 	a.runner = nil
+	a.mcpStatuses = nil
 	a.pendingProviderRebuild = false
 	a.appliedCfgVersion = 0
 	a.turnActive = false
@@ -790,6 +819,7 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 			a.mode = a.cfg.NativeAgent.EffectiveMode()
 		}
 		a.runner = nil
+		a.mcpStatuses = nil
 		a.resetUsageLocked()
 	}
 	a.isNative = true
@@ -867,6 +897,7 @@ func (a *AgentController) Clear() error {
 	a.resetUsageLocked()
 	old := a.runner
 	a.runner = nil
+	a.mcpStatuses = nil
 	a.pendingProviderRebuild = false
 	a.appliedCfgVersion = 0
 	a.turnActive = false
@@ -1492,6 +1523,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	root := a.root
 	old := a.runner
 	a.runner = nil
+	a.mcpStatuses = nil
 	a.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -1692,6 +1724,7 @@ func (a *AgentController) Close() {
 	}
 	r := a.runner
 	a.runner = nil
+	a.mcpStatuses = nil
 	a.cancelAllPermissionsLocked()
 	a.mu.Unlock()
 	if r != nil {

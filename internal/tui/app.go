@@ -163,13 +163,17 @@ type App struct {
 	lastInboxNoticeID uint64
 
 	// Event loop channels
-	notifyCh   chan struct{}
-	termDataCh chan struct{}
-	postCh     chan func()
-	quitCh     chan struct{}
-	quitOnce   sync.Once
-	quitFlag   atomic.Bool
-	detachReq  bool
+	notifyCh        chan struct{}
+	termDataCh      chan struct{}
+	clipReadyCh     chan struct{}
+	pendingClipMu   sync.Mutex
+	pendingClipText string
+	hasPendingClip  bool
+	postCh          chan func()
+	quitCh          chan struct{}
+	quitOnce        sync.Once
+	quitFlag        atomic.Bool
+	detachReq       bool
 
 	// Active daemon attachment state
 	mirror         *mirrorScreen
@@ -208,6 +212,7 @@ func New(opts AppOptions) *App {
 		inboxViews:    map[int]*inboxPaneView{},
 		notifyCh:      make(chan struct{}, 1),
 		termDataCh:    make(chan struct{}, 1),
+		clipReadyCh:   make(chan struct{}, 1),
 		postCh:        make(chan func(), 64),
 		quitCh:        make(chan struct{}),
 	}
@@ -220,23 +225,25 @@ func New(opts AppOptions) *App {
 			}
 		}
 	}
+	if notifier, ok := a.colorSource.(interface{ SetOnChange(func()) }); ok {
+		notifier.SetOnChange(a.Notify)
+	}
 	a.terminalColors = a.readTerminalColors()
 	a.palette, a.styles = buildThemeWithColors(cfg.Theme, a.terminalColors)
 	a.syncAdaptiveTerminalColors()
-	a.rebuildKeybindings()
+	invalidKeys := a.rebuildKeybindings()
 	if len(cfg.LoadWarnings) > 0 {
 		a.toast = "Config warning: " + cfg.LoadWarnings[0]
+		a.toastUntil = time.Now().Add(6 * time.Second)
+	} else if len(invalidKeys) > 0 {
+		a.toast = "Ignored invalid keybinding: " + invalidKeys[0]
 		a.toastUntil = time.Now().Add(6 * time.Second)
 	}
 	if opts.Manager != nil {
 		if latestID, _ := opts.Manager.LatestInboxNotice(); latestID > 0 {
 			a.lastInboxNoticeID = latestID
 		}
-		opts.Manager.SetClipboardHandler(func(text string) {
-			a.Post(func() {
-				a.writeClipboard(text, "terminal")
-			})
-		})
+		opts.Manager.SetClipboardHandler(a.enqueueTerminalClipboard)
 	}
 	return a
 }
@@ -245,6 +252,35 @@ func (a *App) signalTerminalDataReady() {
 	select {
 	case a.termDataCh <- struct{}{}:
 	default:
+	}
+}
+
+func (a *App) enqueueTerminalClipboard(text string) {
+	if text == "" {
+		return
+	}
+	a.pendingClipMu.Lock()
+	a.pendingClipText = text
+	a.hasPendingClip = true
+	a.pendingClipMu.Unlock()
+	select {
+	case a.clipReadyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) drainPendingClipboard() {
+	a.pendingClipMu.Lock()
+	if !a.hasPendingClip {
+		a.pendingClipMu.Unlock()
+		return
+	}
+	text := a.pendingClipText
+	a.pendingClipText = ""
+	a.hasPendingClip = false
+	a.pendingClipMu.Unlock()
+	if text != "" {
+		a.writeClipboard(text, "terminal")
 	}
 }
 
@@ -283,11 +319,15 @@ func (a *App) notifyConfigChanged(path string) {
 	if path == "" {
 		return
 	}
-	go func(p string) {
+	excludeID := ""
+	if a.daemon != nil {
+		excludeID = a.daemon.ID()
+	}
+	go func(p, exclude string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, p, "")
-	}(path)
+		daemon.NotifyConfigChanged(ctx, p, exclude)
+	}(path, excludeID)
 }
 
 // SetTheme applies a theme preset live and optionally persists it to config.json.
@@ -333,14 +373,17 @@ func (a *App) reloadConfig(announce bool) {
 		a.terminalColors = a.readTerminalColors()
 	}
 	a.palette, a.styles = buildThemeWithColors(fresh.Theme, a.terminalColors)
-	a.rebuildKeybindings()
+	invalidKeys := a.rebuildKeybindings()
 	caps := terminal.DetectCurrentIconCapabilities()
 	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
 	a.setMouseCapture(fresh.MouseCapture)
-	a.mgr.UpdateConfig(fresh)
+	a.invalidateConfigMCPCache()
+	a.mgr.ReloadConfig(fresh)
 	a.syncAdaptiveTerminalColors()
 	if len(fresh.LoadWarnings) > 0 {
 		a.Toast("Config reloaded (warning: " + fresh.LoadWarnings[0] + ")")
+	} else if len(invalidKeys) > 0 {
+		a.Toast("Config reloaded (ignored invalid keybinding: " + invalidKeys[0] + ")")
 	} else if announce {
 		a.Toast("Config reloaded")
 	}
@@ -372,18 +415,22 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 }
 
 func (a *App) persistMCPSecrets(mutate func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret) error {
-	candidate := config.CloneAgentMCPSecrets(a.cfg.AgentMCPSecrets)
-	if candidate == nil {
-		candidate = map[string]config.BoundMCPSecret{}
-	}
-	candidate = mutate(candidate)
+	var next map[string]config.BoundMCPSecret
 	if a.cfg.FilePath != "" {
-		if err := config.SaveAgentMCPSecrets(a.cfg.FilePath, candidate); err != nil {
+		updated, err := config.UpdateAgentMCPSecrets(a.cfg.FilePath, mutate)
+		if err != nil {
 			return err
 		}
+		next = updated
 		a.notifyConfigChanged(a.cfg.FilePath)
+	} else {
+		candidate := config.CloneAgentMCPSecrets(a.cfg.AgentMCPSecrets)
+		if candidate == nil {
+			candidate = map[string]config.BoundMCPSecret{}
+		}
+		next = mutate(candidate)
 	}
-	a.cfg.AgentMCPSecrets = candidate
+	a.cfg.AgentMCPSecrets = next
 	a.mgr.UpdateConfig(a.cfg)
 	return nil
 }
@@ -804,6 +851,9 @@ func (a *App) Run(ctx context.Context) error {
 		case fn := <-a.postCh:
 			fn()
 			drawNow()
+		case <-a.clipReadyCh:
+			a.drainPendingClipboard()
+			drawNow()
 		case ev, ok := <-evCh:
 			if !ok {
 				return nil
@@ -967,6 +1017,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		conn.Screen.EnablePaste()
 		conn.Screen.EnableFocus()
 		if conn.ColorTTY != nil {
+			conn.ColorTTY.SetOnChange(a.Notify)
 			conn.ColorTTY.RequestColors()
 		}
 
@@ -1105,6 +1156,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			drawNow()
 		case fn := <-a.postCh:
 			fn()
+			drawNow()
+		case <-a.clipReadyCh:
+			a.drainPendingClipboard()
 			drawNow()
 		case ce := <-clientEvCh:
 			c := a.mirror.find(ce.clientID)
@@ -1429,6 +1483,7 @@ func (a *App) drawCanvas() {
 		r, visible := rects[id]
 		p.Rect = r
 		if !visible {
+			p.BodyRect = core.Rect{}
 			continue
 		}
 		focused := ws.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil

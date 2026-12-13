@@ -44,6 +44,40 @@ type TerminalTab struct {
 	paneID  int
 }
 
+// IsExited reports whether the terminal tab's process has exited.
+func (t *TerminalTab) IsExited() bool {
+	if t == nil {
+		return true
+	}
+	t.VTMu.Lock()
+	exited := t.Exited
+	t.VTMu.Unlock()
+	return exited
+}
+
+// ExitStatus returns a thread-safe snapshot of the tab's exit state.
+func (t *TerminalTab) ExitStatus() (exited bool, code int, err error) {
+	if t == nil {
+		return true, 0, nil
+	}
+	t.VTMu.Lock()
+	exited, code, err = t.Exited, t.ExitCode, t.ExitErr
+	t.VTMu.Unlock()
+	return exited, code, err
+}
+
+// SetExited records process exit state under VTMu.
+func (t *TerminalTab) SetExited(code int, err error) {
+	if t == nil {
+		return
+	}
+	t.VTMu.Lock()
+	t.Exited = true
+	t.ExitCode = code
+	t.ExitErr = err
+	t.VTMu.Unlock()
+}
+
 type terminalSpawnOpts struct {
 	Dir   string
 	Title string
@@ -379,8 +413,19 @@ func (m *WorkspaceManager) SetTerminalDataReadyHandler(fn func()) {
 	m.cbMu.Lock()
 	m.onTermDataReady = fn
 	m.cbMu.Unlock()
-	if fn != nil && m.hasPendingTerminalOutput() {
+	if !m.hasPendingTerminalOutput() {
+		return
+	}
+	if fn != nil {
 		fn()
+		return
+	}
+	if !m.closed.Load() {
+		m.ensureHeadlessDrainer()
+		select {
+		case m.termDrainCh <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -449,6 +494,19 @@ func (m *WorkspaceManager) hasPendingTerminalOutput() bool {
 	return false
 }
 
+// maxRPCPreReadDrainBatches bounds synchronous RPC pre-read draining (2 * 64 KiB
+// = 128 KiB max per pane) so high-throughput PTY floods cannot starve m.mu or
+// stutter TUI rendering.
+const maxRPCPreReadDrainBatches = 2
+
+type terminalDrainNotice struct {
+	wsID    int
+	wsTabID int
+	paneID  int
+	drained bool
+	more    bool
+}
+
 // drainTerminalTabVTMuLocked drains up to maxBytes of buffered PTY output from
 // tab while the caller already holds tab.VTMu. It returns whether any bytes
 // were fed into the VT emulator and whether more buffered bytes remain.
@@ -462,6 +520,60 @@ func (m *WorkspaceManager) drainTerminalTabVTMuLocked(tab *TerminalTab, maxBytes
 		return true, more
 	}
 	return false, more
+}
+
+// drainTerminalTabBoundedVTMuLocked drains at most maxBatches chunks of
+// DefaultTerminalDrainBytes while the caller holds tab.VTMu so high-throughput
+// PTY streams cannot starve locks during synchronous RPC pre-reads.
+func (m *WorkspaceManager) drainTerminalTabBoundedVTMuLocked(tab *TerminalTab, maxBatches int) (drained bool, more bool) {
+	if tab == nil || tab.Session == nil {
+		return false, false
+	}
+	if maxBatches <= 0 {
+		maxBatches = 1
+	}
+	for i := 0; i < maxBatches; i++ {
+		d, rem := m.drainTerminalTabVTMuLocked(tab, DefaultTerminalDrainBytes)
+		if d {
+			drained = true
+		}
+		more = rem
+		if !more {
+			break
+		}
+	}
+	return drained, more
+}
+
+// notifyTerminalDrained publishes pane.output events, triggers UI repaints, and
+// re-arms terminal data draining for tabs drained during synchronous RPC reads.
+// Must be called after releasing both tab.VTMu and m.mu.
+func (m *WorkspaceManager) notifyTerminalDrained(notices []terminalDrainNotice) {
+	if len(notices) == 0 {
+		return
+	}
+	anyDrained := false
+	anyMore := false
+	for _, n := range notices {
+		if n.drained {
+			anyDrained = true
+			m.publishEvent(daemon.MuxEvent{
+				Type:        "pane.output",
+				WorkspaceID: n.wsID,
+				TabID:       n.wsTabID,
+				PaneID:      n.paneID,
+			})
+		}
+		if n.more {
+			anyMore = true
+		}
+	}
+	if anyDrained {
+		m.emitChange()
+	}
+	if anyMore {
+		m.signalTerminalDataReady()
+	}
 }
 
 // DrainTerminalTab drains up to maxBytes of coalesced PTY output from tab into
@@ -583,6 +695,17 @@ func (m *WorkspaceManager) SetTerminalDefaultColors(fg, bg color.Color) {
 }
 
 func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
+	m.updateConfig(cfg, false)
+}
+
+// ReloadConfig applies freshly loaded configuration across all workspaces and
+// forces MCP server re-discovery/reconciliation so manual reloads pick up
+// workspace .mcp.json edits even when config.json itself did not change.
+func (m *WorkspaceManager) ReloadConfig(cfg config.Config) {
+	m.updateConfig(cfg, true)
+}
+
+func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile bool) {
 	if m.backend != nil {
 		if r := m.backend.ToolResolver(); r != nil {
 			r.Configure(cfg.ToolResolverConfig(m.skipTermPTY))
@@ -601,7 +724,11 @@ func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			if p.Agent != nil {
-				p.Agent.UpdateConfig(cfg)
+				if forceMCPReconcile {
+					p.Agent.ReloadConfig(cfg)
+				} else {
+					p.Agent.UpdateConfig(cfg)
+				}
 			}
 			for _, tab := range p.Terms {
 				tab.VTMu.Lock()
@@ -827,6 +954,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		wsID := ws.ID
 		paneID := p.ID
 		defaultFG, defaultBG := m.effectiveTerminalDefaultColorsLocked()
+		sessionReady := make(chan struct{})
 		opts := terminal.StartOptions{
 			Shell:           shell,
 			Args:            m.cfg.ShellArgs,
@@ -869,12 +997,13 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				}
 			},
 			OnExited: func(info terminal.ExitInfo) {
+				// Wait until tab.Session is populated so fast-exiting commands
+				// never skip the final FlushTerminalTab and lose output.
+				<-sessionReady
 				// Drain any final buffered output before marking the tab exited.
 				m.FlushTerminalTab(tab)
+				tab.SetExited(info.Code, info.Err)
 				m.mu.Lock()
-				tab.Exited = true
-				tab.ExitCode = info.Code
-				tab.ExitErr = info.Err
 				p.SetExternalAgent(nil)
 				if info.Code == 0 {
 					m.closeTerminalTabLocked(ws, p, tab)
@@ -895,6 +1024,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			tab.VTMu.Lock()
 			tab.Session = sess
 			tab.VTMu.Unlock()
+			close(sessionReady)
 			if sess.HasPendingOutput() {
 				m.signalTerminalDataReady()
 			}
@@ -902,8 +1032,8 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				_ = sess.SendInput(spawnOpts.Cmd, terminal.InputOptions{Submit: true})
 			}
 		} else {
-			tab.Exited = true
-			tab.ExitErr = err
+			close(sessionReady)
+			tab.SetExited(0, err)
 		}
 	}
 	p.Terms = append(p.Terms, tab)

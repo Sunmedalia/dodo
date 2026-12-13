@@ -206,6 +206,7 @@ func pasteText(e *tcell.EventKey) string {
 }
 
 func singleLinePaste(s string) string {
+	s = strings.Trim(s, "\r\n")
 	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
@@ -241,12 +242,12 @@ func (a *App) handlePaste(text string) {
 			return
 		}
 		tab := p.ActiveTerminal()
-		if tab == nil || tab.Exited {
+		if tab == nil {
 			return
 		}
-		tab.Scroll = 0
 		tab.VTMu.Lock()
-		if tab.Session != nil {
+		if !tab.Exited && tab.Session != nil {
+			tab.Scroll = 0
 			tab.Session.Paste(text)
 		}
 		tab.VTMu.Unlock()
@@ -677,26 +678,31 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 	anyBtnPressed := (curTermBtns &^ prevTermBtns) != 0
 
 	if !pressed && !anyBtnPressed {
-		// Forward hover motion to child terminals that requested ModeMouseAnyEvent.
-		if ws := a.mgr.ActiveWorkspace(); ws != nil {
-			for _, id := range ws.Layout.LeafIDs() {
-				p := ws.Panes[id]
-				if p == nil || p.Kind != core.PaneTerminal {
-					continue
-				}
-				bodyR := a.terminalBodyRect(p)
-				if !bodyR.Contains(x, y) {
-					continue
-				}
-				if tab := p.ActiveTerminal(); tab != nil && !tab.Exited {
-					tab.VTMu.Lock()
-					if tab.Session != nil && tab.Session.MouseReporting {
-						base := terminalMouseEventBase(e, x, y, bodyR)
-						forwardTerminalMouseButtons(tab.Session, base, curTermBtns, prevTermBtns, 0)
+		// Forward pure hover motion (no button held before or now) to child
+		// terminals that requested ModeMouseAnyEvent. Guarding both curTermBtns
+		// and prevTermBtns avoids injecting a ghost release when dragging from
+		// another pane into a terminal.
+		if curTermBtns == 0 && prevTermBtns == 0 {
+			if ws := a.mgr.ActiveWorkspace(); ws != nil {
+				for _, id := range ws.Layout.LeafIDs() {
+					p := ws.Panes[id]
+					if p == nil || p.Kind != core.PaneTerminal {
+						continue
 					}
-					tab.VTMu.Unlock()
+					bodyR := a.terminalBodyRect(p)
+					if !bodyR.Contains(x, y) {
+						continue
+					}
+					if tab := p.ActiveTerminal(); tab != nil {
+						tab.VTMu.Lock()
+						if !tab.Exited && tab.Session != nil && tab.Session.MouseReporting {
+							base := terminalMouseEventBase(e, x, y, bodyR)
+							forwardTerminalMouseButtons(tab.Session, base, 0, 0, 0)
+						}
+						tab.VTMu.Unlock()
+					}
+					break
 				}
-				break
 			}
 		}
 		return
@@ -740,9 +746,9 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 				if p.Kind == core.PaneTerminal {
 					bodyR := a.terminalBodyRect(p)
 					if bodyR.Contains(x, y) {
-						if tab := p.ActiveTerminal(); tab != nil && !tab.Exited {
+						if tab := p.ActiveTerminal(); tab != nil {
 							tab.VTMu.Lock()
-							if tab.Session != nil && tab.Session.MouseReporting {
+							if !tab.Exited && tab.Session != nil && tab.Session.MouseReporting {
 								tab.Scroll = 0
 								base := terminalMouseEventBase(e, x, y, bodyR)
 								forwardTerminalMouseButtons(tab.Session, base, curTermBtns, prevTermBtns, 0)

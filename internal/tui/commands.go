@@ -63,36 +63,46 @@ func defaultGlobalKeybindings() map[string]string {
 
 // normalizeKeybindingKey canonicalizes a user-configured keybinding string such
 // as "Shift+Alt+N" or "Ctrl+Esc" into normalizeKey's canonical format
-// ("ctrl+alt+shift+<key>").
+// ("ctrl+alt+shift+<key>"). Unrecognized modifiers (e.g. "cmd+k", "super+t",
+// "ctr+k") are rejected by returning "" so they cannot silently strip to a bare
+// printable key and hijack typing globally.
 func normalizeKeybindingKey(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
 		return ""
 	}
+	if s == "+" {
+		return "+"
+	}
 	parts := strings.Split(s, "+")
 	var hasCtrl, hasAlt, hasShift bool
 	var key string
-	for i, part := range parts {
-		p := strings.TrimSpace(part)
-		if p == "" {
-			// Handle literal "+" key like "alt++" where trailing split part is empty.
-			if i == len(parts)-1 && len(parts) >= 2 && parts[len(parts)-2] == "" {
-				key = "+"
-			}
-			continue
-		}
+	for i := 0; i < len(parts); i++ {
+		p := strings.TrimSpace(parts[i])
 		if i < len(parts)-1 {
+			// Handle literal "+" key like "alt++" where trailing split parts are ["", ""].
+			if p == "" && i == len(parts)-2 && strings.TrimSpace(parts[len(parts)-1]) == "" {
+				key = "+"
+				break
+			}
 			switch p {
 			case "ctrl", "control":
 				hasCtrl = true
-				continue
 			case "alt", "opt", "option", "meta":
 				hasAlt = true
-				continue
 			case "shift":
 				hasShift = true
-				continue
+			default:
+				return ""
 			}
+			continue
+		}
+		if p == "" {
+			return ""
+		}
+		switch p {
+		case "ctrl", "control", "alt", "opt", "option", "meta", "shift":
+			return ""
 		}
 		key = p
 	}
@@ -167,12 +177,17 @@ func formatKeybindingBadge(key string) string {
 }
 
 // rebuildKeybindings constructs the active global keybinding table from defaults
-// overlaid with a.cfg.Keybindings (empty string unbinds a default shortcut).
-func (a *App) rebuildKeybindings() {
+// overlaid with a.cfg.Keybindings (empty string unbinds a default shortcut) and
+// returns any rejected user keybinding specs in sorted order.
+func (a *App) rebuildKeybindings() []string {
 	bindings := defaultGlobalKeybindings()
+	var invalid []string
 	for rawKey, rawCmd := range a.cfg.Keybindings {
 		k := normalizeKeybindingKey(rawKey)
 		if k == "" {
+			if trimmed := strings.TrimSpace(rawKey); trimmed != "" {
+				invalid = append(invalid, trimmed)
+			}
 			continue
 		}
 		cmdID := strings.TrimSpace(rawCmd)
@@ -182,7 +197,9 @@ func (a *App) rebuildKeybindings() {
 		}
 		bindings[k] = cmdID
 	}
+	sort.Strings(invalid)
 	a.bindings = bindings
+	return invalid
 }
 
 // shortcutBadge returns a formatted display badge for cmdID reflecting active

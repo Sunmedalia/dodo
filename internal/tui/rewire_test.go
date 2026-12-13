@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"dodo/internal/agent/tools"
 	"dodo/internal/clipboard"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -308,7 +310,7 @@ func TestClipboardOSC52ConfirmedTmuxAndScreenPassthrough(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	// 1. Confirmed OSC 52 over SSH uses Screen.SetClipboard directly.
+	// 1. Confirmed OSC 52 over SSH uses Screen.SetClipboard directly AND skips host pbcopy/xclip.
 	t.Setenv("SSH_CONNECTION", "1.2.3.4 1234 5.6.7.8 22")
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("TMUX", "")
@@ -316,20 +318,57 @@ func TestClipboardOSC52ConfirmedTmuxAndScreenPassthrough(t *testing.T) {
 	rawTTY := &stubOSC52TTY{}
 	scr := &osc52TestScreen{Screen: sim, hasClip: true, tty: rawTTY}
 	app := New(AppOptions{Manager: mgr, Config: config.Default(), Screen: scr})
-	app.clipWriteFn = func(string) bool { return false }
+	hostWriteCalls := 0
+	app.clipWriteFn = func(string) bool {
+		hostWriteCalls++
+		return true
+	}
 
 	app.writeClipboard("hello ssh", "snippet")
 	if len(scr.clips) != 1 || scr.clips[0] != "hello ssh" {
 		t.Fatalf("expected confirmed OSC 52 SetClipboard, got %#v", scr.clips)
 	}
+	if hostWriteCalls != 0 {
+		t.Fatalf("expected SSH clipboard write to skip remote host clipboard tool, got %d calls", hostWriteCalls)
+	}
 	if !strings.Contains(app.toast, "terminal clipboard") {
 		t.Fatalf("expected terminal clipboard toast, got %q", app.toast)
 	}
 
-	// 2. Best-effort tmux over SSH emits both SetClipboard and tmux DCS passthrough.
+	// 2. Confirmed tmux (HasClipboard()==true) STILL emits BOTH SetClipboard AND tmux DCS passthrough.
+	scr.hasClip = true
+	scr.clips = nil
+	rawTTY.buf.Reset()
+	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
+	app.writeClipboard("tmux confirmed", "snippet")
+	if len(scr.clips) != 1 || scr.clips[0] != "tmux confirmed" {
+		t.Fatalf("expected confirmed tmux SetClipboard, got %#v", scr.clips)
+	}
+	wantTmuxConfirmed := clipboard.EncodeOSC52Passthrough("tmux confirmed", clipboard.MultiplexerTmux)
+	if rawTTY.written() != wantTmuxConfirmed {
+		t.Fatalf("expected confirmed tmux DCS passthrough %q, got %q", wantTmuxConfirmed, rawTTY.written())
+	}
+
+	// 3. Confirmed GNU screen (HasClipboard()==true) STILL prefers chunked DCS passthrough over raw SetClipboard.
+	scr.hasClip = true
+	scr.clips = nil
+	rawTTY.buf.Reset()
+	t.Setenv("TMUX", "")
+	t.Setenv("STY", "12345.pts-0.host")
+	app.writeClipboard("screen confirmed", "snippet")
+	if len(scr.clips) != 0 {
+		t.Fatalf("confirmed GNU screen should use DCS passthrough instead of raw SetClipboard, got %#v", scr.clips)
+	}
+	wantScreenConfirmed := clipboard.EncodeOSC52Passthrough("screen confirmed", clipboard.MultiplexerScreen)
+	if rawTTY.written() != wantScreenConfirmed {
+		t.Fatalf("expected confirmed screen DCS passthrough %q, got %q", wantScreenConfirmed, rawTTY.written())
+	}
+
+	// 4. Best-effort tmux over SSH emits both SetClipboard and tmux DCS passthrough.
 	scr.hasClip = false
 	scr.clips = nil
 	rawTTY.buf.Reset()
+	t.Setenv("STY", "")
 	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
 	app.writeClipboard("tmux text", "snippet")
 	if len(scr.clips) != 1 || scr.clips[0] != "tmux text" {
@@ -340,7 +379,7 @@ func TestClipboardOSC52ConfirmedTmuxAndScreenPassthrough(t *testing.T) {
 		t.Fatalf("expected tmux DCS passthrough %q, got %q", wantTmux, rawTTY.written())
 	}
 
-	// 3. Best-effort GNU screen emits chunked DCS passthrough without raw SetClipboard.
+	// 5. Best-effort GNU screen emits chunked DCS passthrough without raw SetClipboard.
 	scr.clips = nil
 	rawTTY.buf.Reset()
 	t.Setenv("TMUX", "")
@@ -513,25 +552,41 @@ func TestSettingsBoundMCPSecretsAndToolsOverridesUI(t *testing.T) {
 		t.Fatalf("expected bound MCP secrets cleared, got %v", sec)
 	}
 
-	// 2. Navigate to Tool Path Overrides and add an override.
+	// 2. Navigate to Tool Path Overrides and add an override using a cross-platform absolute path.
 	cv.push(configPageFrame{kind: configPageTools})
 	toolItems := app.buildConfigItems(cv, p.ID)
 	toolItems[len(toolItems)-1].action()
 	if cv.edit == nil {
 		t.Fatal("expected inline edit for tool override")
 	}
-	if !cv.edit.onSubmit("git /usr/bin/git") {
-		t.Fatal("expected valid tool override submit to succeed")
+	gitOverride := filepath.Join(tmp, "bin", "git")
+	submitLine := "git " + gitOverride
+	if strings.ContainsAny(gitOverride, " \t") {
+		submitLine = `git "` + gitOverride + `"`
 	}
-	if app.cfg.Tools["git"] != "/usr/bin/git" {
-		t.Fatalf("expected cfg.Tools[git] = /usr/bin/git, got %+v", app.cfg.Tools)
+	if !cv.edit.onSubmit(submitLine) {
+		t.Fatalf("expected valid tool override submit (%q) to succeed; toast=%q", submitLine, app.toast)
+	}
+	if app.cfg.Tools["git"] != gitOverride {
+		t.Fatalf("expected cfg.Tools[git] = %q, got %+v", gitOverride, app.cfg.Tools)
 	}
 	reloaded3, err := config.Load(cfgPath)
 	if err != nil {
 		t.Fatalf("config.Load after tools save: %v", err)
 	}
-	if reloaded3.Tools["git"] != "/usr/bin/git" {
-		t.Fatalf("expected persisted tools.git = /usr/bin/git, got %+v", reloaded3.Tools)
+	if reloaded3.Tools["git"] != gitOverride {
+		t.Fatalf("expected persisted tools.git = %q, got %+v", gitOverride, reloaded3.Tools)
+	}
+
+	// Verify parseToolOverrideInput preserves Windows backslashes (quoted and unquoted).
+	if id, target, err := parseToolOverrideInput(`git C:\Tools\git.exe`); err != nil || id != "git" || target != `C:\Tools\git.exe` {
+		t.Fatalf("unquoted Windows path corrupted: id=%q target=%q err=%v", id, target, err)
+	}
+	if id, target, err := parseToolOverrideInput(`git "C:\Program Files\Git\cmd\git.exe"`); err != nil || id != "git" || target != `C:\Program Files\Git\cmd\git.exe` {
+		t.Fatalf("quoted Windows path corrupted: id=%q target=%q err=%v", id, target, err)
+	}
+	if _, _, err := parseToolOverrideInput(`git "C:\Program Files\Git\cmd\git.exe`); err == nil {
+		t.Fatal("expected unterminated quote error")
 	}
 
 	// Verify parseMCPSecretInput distinguishes KEY=VALUE from raw base64 tokens ending in ==.
@@ -541,4 +596,279 @@ func TestSettingsBoundMCPSecretsAndToolsOverridesUI(t *testing.T) {
 	if k, v, ok := parseMCPSecretInput("X-API-Key=sk-abc==", "Authorization"); !ok || k != "X-API-Key" || v != "sk-abc==" {
 		t.Fatalf("KEY=VALUE misparsed: k=%q v=%q ok=%v", k, v, ok)
 	}
+}
+
+func TestOSC52BurstDoesNotDeadlockUIAndCoalescesLatest(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "")
+	app, _, _, _ := newTestApp(t, 100, 30)
+	var written []string
+	app.clipWriteFn = func(s string) bool {
+		written = append(written, s)
+		return true
+	}
+
+	tp := app.mgr.FocusKind(core.PaneTerminal)
+	tab := tp.ActiveTerminal()
+	be := newMockTermBackend()
+	sess, err := terminal.StartBackendWithOptions(be, terminal.StartOptions{
+		Width:  60,
+		Height: 20,
+		OnClipboard: func(text string) {
+			app.enqueueTerminalClipboard(text)
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartBackendWithOptions: %v", err)
+	}
+	defer sess.Close()
+	tab.VTMu.Lock()
+	tab.Session = sess
+	tab.Exited = false
+	tab.VTMu.Unlock()
+
+	// Build a single burst of 120 OSC 52 sequences (> postCh cap 64).
+	var burst strings.Builder
+	for i := 0; i < 120; i++ {
+		payload := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1) + string(rune('a'+(i%26)))))
+		if i == 119 {
+			payload = base64.StdEncoding.EncodeToString([]byte("FINAL_OSC52_VALUE"))
+		}
+		burst.WriteString("\x1b]52;c;")
+		burst.WriteString(payload)
+		burst.WriteByte('\a')
+	}
+
+	done := make(chan struct{})
+	go func() {
+		tab.VTMu.Lock()
+		sess.Feed([]byte(burst.String()))
+		tab.VTMu.Unlock()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OSC 52 burst deadlocked Feed/OnClipboard")
+	}
+
+	// Exactly one notification should be queued and draining writes only the latest value.
+	select {
+	case <-app.clipReadyCh:
+	default:
+		t.Fatal("expected clipReadyCh signaled after OSC 52 burst")
+	}
+	app.drainPendingClipboard()
+	if len(written) != 1 || written[0] != "FINAL_OSC52_VALUE" {
+		t.Fatalf("expected coalesced single write of FINAL_OSC52_VALUE, got %#v", written)
+	}
+}
+
+func TestClearBoundMCPSecretsDoesNotDeleteOtherScopes(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	globalSrv := config.MCPServerConfig{Transport: "http", URL: "https://global.example.test/mcp"}
+	wsSrv := config.MCPServerConfig{Transport: "http", URL: "https://workspace.example.test/mcp"}
+
+	if err := os.WriteFile(filepath.Join(tmp, ".mcp.json"), []byte(`{"mcpServers":{"github":{"type":"http","url":"https://old-workspace.example.test/mcp"}}}`), 0o600); err != nil {
+		t.Fatalf("write old .mcp.json: %v", err)
+	}
+	cfg := config.Default()
+	cfg.FilePath = cfgPath
+	cfg.TrustedFolders = []string{tmp}
+	cfg.NativeAgent.MCPServers = map[string]config.MCPServerConfig{"github": globalSrv}
+
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: tmp, Config: cfg, SkipTermPTY: true})
+	defer mgr.Close()
+
+	discoveredOld := tools.DiscoverWorkspaceMCP(context.Background(), mgr.Backend(), tmp, false)
+	if len(discoveredOld) != 1 {
+		t.Fatalf("expected 1 old workspace MCP server, got %+v", discoveredOld)
+	}
+	wsOldEntry := discoveredOld[0]
+	globalEntry := config.DiscoveredMCPServer{ID: "github", Source: "global", Config: globalSrv}
+
+	store := config.SetBoundMCPSecret(nil, globalEntry, "Authorization", "Bearer global-secret")
+	store = config.SetBoundMCPSecret(store, wsOldEntry, "Authorization", "Bearer stale-ws-secret")
+	cfg.AgentMCPSecrets = store
+	if err := config.SaveAgentMCPSecrets(cfgPath, store); err != nil {
+		t.Fatalf("SaveAgentMCPSecrets: %v", err)
+	}
+	mgr.UpdateConfig(cfg)
+
+	// Change the workspace .mcp.json target URL so wsOldEntry becomes stale (rebindNeeded == true).
+	if err := os.WriteFile(filepath.Join(tmp, ".mcp.json"), []byte(`{"mcpServers":{"github":{"type":"http","url":"`+wsSrv.URL+`"}}}`), 0o600); err != nil {
+		t.Fatalf("rewrite .mcp.json: %v", err)
+	}
+
+	app := New(AppOptions{Manager: mgr, Config: cfg, Screen: newMockScreen(t, 120, 36)})
+	app.openConfigPane()
+	p := app.mgr.ActiveWorkspace().ActivePane()
+	cv := app.configView(p.ID)
+	cv.push(configPageFrame{kind: configPageMCP})
+
+	// Open modal for the workspace-scoped entry (which shadows global and has a stale ws binding).
+	items := app.buildConfigItems(cv, p.ID)
+	if len(items) == 0 || !strings.Contains(items[0].label, "github") {
+		t.Fatalf("expected github MCP item, got %+v", items)
+	}
+	items[0].action()
+	if app.modal == nil {
+		t.Fatal("expected workspace MCP modal")
+	}
+	var clearAction func()
+	for _, mi := range app.modal.Items {
+		if strings.Contains(mi.Label, "Clear Bound Secrets") {
+			clearAction = mi.Action
+			break
+		}
+	}
+	if clearAction == nil {
+		t.Fatal("expected Clear Bound Secrets action for stale workspace binding")
+	}
+	app.modal = nil
+	clearAction()
+
+	// Stale workspace binding must be removed while global github secret stays intact!
+	if sec, rebind := config.ResolveBoundMCPSecrets(globalEntry, app.cfg.AgentMCPSecrets); rebind || sec["Authorization"] != "Bearer global-secret" {
+		t.Fatalf("global secret was corrupted/deleted by workspace clear: sec=%v rebind=%v", sec, rebind)
+	}
+	if sec, _ := config.ResolveBoundMCPSecrets(wsOldEntry, app.cfg.AgentMCPSecrets); len(sec) != 0 {
+		t.Fatalf("expected stale workspace secret cleared, got %v", sec)
+	}
+}
+
+func TestZoomedTerminalClearsBodyRectAndCrossPaneDragReleaseIgnored(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 110, 30)
+	tp := app.mgr.FocusKind(core.PaneTerminal)
+	tab := tp.ActiveTerminal()
+	be := newMockTermBackend()
+	sess, err := terminal.StartBackendWithOptions(be, terminal.StartOptions{Width: 60, Height: 20})
+	if err != nil {
+		t.Fatalf("StartBackendWithOptions: %v", err)
+	}
+	defer sess.Close()
+	tab.VTMu.Lock()
+	tab.Session = sess
+	tab.Exited = false
+	sess.Feed([]byte("\x1b[?1003h\x1b[?1006h")) // ModeMouseAnyEvent + SGR
+	tab.VTMu.Unlock()
+
+	app.Draw()
+	oldBody := tp.BodyRect
+	if oldBody.W <= 0 || oldBody.H <= 0 {
+		t.Fatalf("expected terminal BodyRect after Draw, got %+v", oldBody)
+	}
+
+	// 1. Focus Agent and zoom it so Terminal is hidden -> BodyRect must be cleared.
+	agPane := app.mgr.FocusKind(core.PaneAgent)
+	app.toggleZoom()
+	app.Draw()
+	if tp.BodyRect != (core.Rect{}) {
+		t.Fatalf("expected hidden/zoomed terminal BodyRect cleared, got %+v", tp.BodyRect)
+	}
+	be.reset()
+	app.HandleEvent(tcell.NewEventMouse(oldBody.X+2, oldBody.Y+1, tcell.ButtonNone, tcell.ModNone))
+	time.Sleep(20 * time.Millisecond)
+	if got := be.output(); got != "" {
+		t.Fatalf("hidden terminal received ghost hover mouse event: %q", got)
+	}
+
+	// 2. Unzoom, press Button1 in Agent pane, drag into Terminal body, release Button1.
+	app.toggleZoom()
+	app.Draw()
+	be.reset()
+	app.HandleEvent(tcell.NewEventMouse(agPane.Rect.X+2, agPane.Rect.Y+2, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(tp.BodyRect.X+2, tp.BodyRect.Y+1, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(tp.BodyRect.X+2, tp.BodyRect.Y+1, tcell.ButtonNone, tcell.ModNone))
+	time.Sleep(20 * time.Millisecond)
+	if got := be.output(); got != "" {
+		t.Fatalf("cross-pane drag release injected ghost mouse event into terminal: %q", got)
+	}
+}
+
+func TestInvalidKeybindingModifiersRejectedAndWarned(t *testing.T) {
+	for _, bad := range []string{"cmd+k", "super+t", "ctr+x", "ctrl+alt", "+k", "alt+"} {
+		if got := normalizeKeybindingKey(bad); got != "" {
+			t.Fatalf("expected invalid keybinding %q rejected, got %q", bad, got)
+		}
+	}
+	if got := normalizeKeybindingKey("Alt++"); got != "alt++" {
+		t.Fatalf("expected Alt++ normalized to alt++, got %q", got)
+	}
+
+	cfg := config.Default()
+	cfg.Keybindings = map[string]string{
+		"cmd+k": "app.quit",
+	}
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: t.TempDir(), Config: cfg, SkipTermPTY: true})
+	defer mgr.Close()
+	app := New(AppOptions{Manager: mgr, Config: cfg, Screen: newMockScreen(t, 100, 30)})
+	if _, hijacked := app.bindings["k"]; hijacked {
+		t.Fatal("unknown modifier cmd+k must not hijack bare key 'k'")
+	}
+	if !strings.Contains(app.toast, "cmd+k") {
+		t.Fatalf("expected warning toast mentioning rejected keybinding cmd+k, got %q", app.toast)
+	}
+}
+
+func TestMultiClientColorsNoCrossClientMixingAndSingleLinePaste(t *testing.T) {
+	if !isTerminalAdaptiveTheme(" Auto ") || !isTerminalAdaptiveTheme("TERMINAL-DEFAULT") {
+		t.Fatal("expected case/whitespace-insensitive adaptive theme detection")
+	}
+	if got := singleLinePaste("\r\nfoo\nbar\r\n"); got != "foo bar" {
+		t.Fatalf("singleLinePaste trailing newline regression: got %q", got)
+	}
+
+	// Client 1 has only FG (light text), Client 2 has only BG (light background).
+	// readTerminalColors must NOT mix Client 1's FG with Client 2's BG.
+	ct1 := terminal.NewColorTty(nil)
+	ct1.SetOnChange(nil)
+	// Simulate OSC 10 on client 1 only (light FG #eeeeee), OSC 11 on client 2 only (light BG #ffffff).
+	ct1 = terminal.NewColorTty(&stubReadTTY{data: "\x1b]10;rgb:eeee/eeee/eeee\a"})
+	buf := make([]byte, 64)
+	_, _ = ct1.Read(buf)
+	ct2 := terminal.NewColorTty(&stubReadTTY{data: "\x1b]11;rgb:ffff/ffff/ffff\a"})
+	_, _ = ct2.Read(buf)
+
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+	app := New(AppOptions{Manager: mgr, Config: config.Default(), Screen: newMockScreen(t, 80, 24)})
+	app.mirror = newMirrorScreen()
+	app.mirror.clients = []*attachedClient{
+		{id: 1, colorTTY: ct1},
+		{id: 2, colorTTY: ct2},
+	}
+	got := app.readTerminalColors()
+	if got.Foreground != tcell.GetColor("#eeeeee") || got.Background.Valid() {
+		t.Fatalf("expected colors strictly from Client 1 without mixing Client 2 BG, got %+v", got)
+	}
+
+	// Verify P1-3: ColorTty OSC 11 reply immediately wakes app.notifyCh.
+	ctLive := terminal.NewColorTty(&stubReadTTY{data: "\x1b]11;rgb:fafa/f7f7/f2f2\a"})
+	app2 := New(AppOptions{Manager: mgr, Config: config.Default(), Screen: newMockScreen(t, 80, 24), ColorTTY: ctLive})
+	select {
+	case <-app2.notifyCh:
+	default:
+	}
+	_, _ = ctLive.Read(buf)
+	select {
+	case <-app2.notifyCh:
+	default:
+		t.Fatal("expected ColorTty OSC 11 reply to signal app.notifyCh immediately")
+	}
+}
+
+type stubReadTTY struct {
+	stubOSC52TTY
+	data string
+	off  int
+}
+
+func (s *stubReadTTY) Read(p []byte) (int, error) {
+	if s.off >= len(s.data) {
+		return 0, os.ErrClosed
+	}
+	n := copy(p, s.data[s.off:])
+	s.off += n
+	return n, nil
 }
