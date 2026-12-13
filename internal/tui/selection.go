@@ -91,9 +91,18 @@ func isWordCell(s string) bool {
 	return false
 }
 
+func alignWideStart(scr renderSurface, minX, x, y int) int {
+	if scr != nil && x > minX {
+		if _, _, prevW := scr.Get(x-1, y); prevW == 2 {
+			return x - 1
+		}
+	}
+	return x
+}
+
 func (a *App) beginPendingSelection(x, y int, p *core.Pane, clipRect core.Rect, deferredClick func()) {
 	now := time.Now()
-	if now.Sub(a.sel.lastClickAt) <= doubleClickWindow && a.sel.lastClickX == x && a.sel.lastClickY == y && a.sel.paneID == p.ID {
+	if deferredClick == nil && now.Sub(a.sel.lastClickAt) <= doubleClickWindow && a.sel.lastClickX == x && a.sel.lastClickY == y && a.sel.paneID == p.ID {
 		a.sel.clickCount++
 		if a.sel.clickCount > 3 {
 			a.sel.clickCount = 1
@@ -119,36 +128,52 @@ func (a *App) beginPendingSelection(x, y int, p *core.Pane, clipRect core.Rect, 
 	a.sel.deferredClick = deferredClick
 
 	// Double-click selects word; triple-click selects full visual line inside clipRect.
-	if a.sel.clickCount == 2 && a.screen != nil {
-		lx, rx := x, x
-		cellStr, _, _ := a.screen.Get(x, y)
-		if isWordCell(cellStr) {
-			for lx > clipRect.X {
-				prev, _, _ := a.screen.Get(lx-1, y)
-				if !isWordCell(prev) {
-					break
-				}
-				lx--
+	// Skip multi-click hijacking when this coordinate belongs to an interactive click
+	// target (buttons, tabs, tree rows, collapsible headers, etc.) so rapid clicks work.
+	if deferredClick == nil {
+		if a.sel.clickCount == 2 && a.screen != nil {
+			lx := alignWideStart(a.screen, clipRect.X, x, y)
+			rx := lx
+			cellStr, _, cellW := a.screen.Get(lx, y)
+			if cellW > 1 && rx+cellW-1 < clipRect.X+clipRect.W {
+				rx += cellW - 1
 			}
-			for rx+1 < clipRect.X+clipRect.W {
-				next, _, _ := a.screen.Get(rx+1, y)
-				if !isWordCell(next) {
-					break
+			if isWordCell(cellStr) {
+				for lx > clipRect.X {
+					probe := alignWideStart(a.screen, clipRect.X, lx-1, y)
+					prev, _, _ := a.screen.Get(probe, y)
+					if !isWordCell(prev) {
+						break
+					}
+					lx = probe
 				}
-				rx++
+				for rx+1 < clipRect.X+clipRect.W {
+					next, _, nw := a.screen.Get(rx+1, y)
+					if !isWordCell(next) {
+						break
+					}
+					if nw <= 0 {
+						nw = 1
+					}
+					rx += nw
+					if rx >= clipRect.X+clipRect.W {
+						rx = clipRect.X + clipRect.W - 1
+						break
+					}
+				}
 			}
+			a.sel.anchorX, a.sel.anchorY = lx, y
+			a.sel.focusX, a.sel.focusY = rx, y
+			a.sel.active = true
+			a.sel.dragging = true
+			a.sel.deferredClick = nil
+		} else if a.sel.clickCount == 3 {
+			a.sel.anchorX, a.sel.anchorY = clipRect.X, y
+			a.sel.focusX, a.sel.focusY = clipRect.X+clipRect.W-1, y
+			a.sel.active = true
+			a.sel.dragging = true
+			a.sel.deferredClick = nil
 		}
-		a.sel.anchorX, a.sel.anchorY = lx, y
-		a.sel.focusX, a.sel.focusY = rx, y
-		a.sel.active = true
-		a.sel.dragging = true
-		a.sel.deferredClick = nil
-	} else if a.sel.clickCount == 3 {
-		a.sel.anchorX, a.sel.anchorY = clipRect.X, y
-		a.sel.focusX, a.sel.focusY = clipRect.X+clipRect.W-1, y
-		a.sel.active = true
-		a.sel.dragging = true
-		a.sel.deferredClick = nil
 	}
 }
 
@@ -256,6 +281,14 @@ func (a *App) extractTerminalSelectionText(sx, sy, ex, ey int) (string, bool) {
 			return tab.Session.VT.CellAt(col, rowIdx)
 		}
 
+		if startCol > 0 {
+			if c := cellAt(startCol); c != nil && c.Width == 0 {
+				if prev := cellAt(startCol - 1); prev != nil && prev.Width == 2 {
+					startCol--
+				}
+			}
+		}
+
 		var line strings.Builder
 		lastNonBlankEnd := 0
 		for col := startCol; col <= endCol; col++ {
@@ -310,6 +343,7 @@ func (a *App) extractScreenSelectionText(sx, sy, ex, ey int) string {
 		if y == ey {
 			colEnd = min(r.X+r.W-1, ex)
 		}
+		colStart = alignWideStart(a.screen, r.X, colStart, y)
 		var sb strings.Builder
 		for x := colStart; x <= colEnd; {
 			str, _, w := a.screen.Get(x, y)
@@ -348,6 +382,7 @@ func (a *App) drawSelectionOverlay() {
 		if y == ey {
 			colEnd = min(r.X+r.W-1, ex)
 		}
+		colStart = alignWideStart(a.screen, r.X, colStart, y)
 		for x := colStart; x <= colEnd; {
 			str, st, w := a.screen.Get(x, y)
 			if w <= 0 {

@@ -83,6 +83,9 @@ func ApplyCachePolicy(kind string, req StreamRequest) StreamRequest {
 				if p.Type == "text" && p.Text == "" {
 					continue
 				}
+				if p.Type == "image" && p.Data == "" {
+					continue
+				}
 				p.CachePoint = true
 				marked++
 				break

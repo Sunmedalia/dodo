@@ -305,20 +305,40 @@ func prevWordBoundary(runes []rune, cursor int) int {
 		cursor = len(runes)
 	}
 	i := cursor
-	// Skip whitespace/newlines before the cursor.
-	for i > 0 && unicode.IsSpace(runes[i-1]) {
-		i = prevGraphemeBoundary(runes, i)
+	clusterLead := func(end int) (int, rune) {
+		prev := prevGraphemeBoundary(runes, end)
+		return prev, runes[prev]
+	}
+	// Skip whitespace/newlines before the cursor, classifying each grapheme
+	// cluster by its leading base rune so combining accents stay part of words.
+	for i > 0 {
+		prev, lead := clusterLead(i)
+		if !unicode.IsSpace(lead) {
+			break
+		}
+		i = prev
 	}
 	if i == 0 {
 		return 0
 	}
-	if isWordRune(runes[i-1]) {
-		for i > 0 && isWordRune(runes[i-1]) {
-			i = prevGraphemeBoundary(runes, i)
+	prev, lead := clusterLead(i)
+	if isWordRune(lead) {
+		i = prev
+		for i > 0 {
+			p, r := clusterLead(i)
+			if !isWordRune(r) {
+				break
+			}
+			i = p
 		}
 	} else {
-		for i > 0 && !unicode.IsSpace(runes[i-1]) && !isWordRune(runes[i-1]) {
-			i = prevGraphemeBoundary(runes, i)
+		i = prev
+		for i > 0 {
+			p, r := clusterLead(i)
+			if unicode.IsSpace(r) || isWordRune(r) {
+				break
+			}
+			i = p
 		}
 	}
 	return i

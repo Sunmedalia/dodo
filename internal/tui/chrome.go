@@ -633,7 +633,7 @@ func (a *App) drawBottomBar() {
 			lockLabel = " LOCKED (Ctrl+Space g) "
 		}
 		lw := a.drawPill(x, r.Y, lockLabel, a.styles.WarningPill)
-		a.registerClick(core.Rect{X: x, Y: r.Y, W: lw, H: 1}, a.toggleTerminalLock)
+		a.registerClick(core.Rect{X: x, Y: r.Y, W: lw, H: 1}, a.unlockAllTerminalLocks)
 		x += lw + 1
 	}
 

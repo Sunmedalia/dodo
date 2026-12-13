@@ -301,7 +301,7 @@ func MicroCompact(messages []llm.Message) ([]llm.Message, int) {
 func estimateSingleMessageTokens(m llm.Message) int {
 	total := 6
 	for _, p := range m.Parts {
-		total += llm.EstimateTokens(p.Text) + llm.EstimateTokens(string(p.Input)) + llm.EstimateTokens(p.ToolName) + 6
+		total += llm.EstimatePartTokens(p)
 	}
 	return total
 }
@@ -373,6 +373,12 @@ func BuildCompactionTranscript(msgs []llm.Message, maxBytes int) string {
 				}
 				transcript.WriteString(txt)
 				transcript.WriteByte('\n')
+			case "image":
+				mime := p.MimeType
+				if mime == "" {
+					mime = "image"
+				}
+				fmt.Fprintf(&transcript, "[Attached image (%s)]\n", mime)
 			case "tool_use":
 				args := string(p.Input)
 				if len(args) > 400 {

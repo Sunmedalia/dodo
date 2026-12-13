@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +37,7 @@ type composerHistoryStore struct {
 	mu      sync.Mutex
 	path    string
 	entries []historyEntry
+	writer  serializedFileWriter
 }
 
 func loadComposerHistoryStore(cfgPath string) *composerHistoryStore {
@@ -68,6 +71,10 @@ func loadComposerHistoryStore(cfgPath string) *composerHistoryStore {
 }
 
 func (s *composerHistoryStore) Append(wsRoot, text string) {
+	s.append(wsRoot, text, false)
+}
+
+func (s *composerHistoryStore) append(wsRoot, text string, async bool) {
 	if s == nil {
 		return
 	}
@@ -100,10 +107,14 @@ func (s *composerHistoryStore) Append(wsRoot, text string) {
 			}
 		}
 	}
+	payload := []byte(buf.String())
+	if async && path != "" && len(payload) > 0 {
+		s.writer.Write(path, payload, 0o600, true)
+	}
 	s.mu.Unlock()
 
-	if path != "" {
-		_ = writeFileAtomic(path, []byte(buf.String()), 0o600)
+	if !async && path != "" && len(payload) > 0 {
+		s.writer.Write(path, payload, 0o600, false)
 	}
 }
 
@@ -121,6 +132,10 @@ func (s *composerHistoryStore) TextsForWorkspace(wsRoot string) []string {
 		}
 	}
 	return out
+}
+
+func historyDisplayLine(text string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", " ↵ ")
 }
 
 type histSearchHit struct {
@@ -180,7 +195,7 @@ func (s *composerHistoryStore) Search(wsRoot, query string, sessionHistory []str
 			})
 			continue
 		}
-		singleLine := strings.ReplaceAll(c.text, "\n", " ")
+		singleLine := historyDisplayLine(c.text)
 		if res := fuzzyScore(q, singleLine, false); res.matched {
 			hits = append(hits, histSearchHit{
 				text:    c.text,
@@ -305,49 +320,125 @@ func imageMIMEForPath(p string) string {
 	}
 }
 
-// parseDraggedPaths parses shell-escaped, quoted, or file:// paths dropped
-// onto the terminal via bracketed paste. Returns nil unless EVERY token maps
-// to an existing regular file on disk.
+func isWindowsDrivePrefix(s string) bool {
+	return len(s) >= 3 &&
+		((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) &&
+		s[1] == ':' &&
+		(s[2] == '\\' || s[2] == '/')
+}
+
+func looksLikeWindowsPath(s string) bool {
+	return isWindowsDrivePrefix(s) || strings.HasPrefix(s, `\\`)
+}
+
+func parseFileURIToPathForOS(raw string, goos string) (string, bool) {
+	if !strings.HasPrefix(strings.ToLower(raw), "file://") {
+		return raw, true
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	p := u.Path
+	if goos == "windows" {
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			// UNC file://server/share/path -> \\server\share\path
+			return `\\` + u.Host + strings.ReplaceAll(p, "/", `\`), true
+		}
+		// file:///C:/Users/... -> C:\Users\...
+		if len(p) >= 3 && p[0] == '/' && isWindowsDrivePrefix(p[1:]) {
+			p = p[1:]
+		}
+		return strings.ReplaceAll(p, "/", `\`), true
+	}
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return "", false
+	}
+	if p == "" {
+		return "", false
+	}
+	return p, true
+}
+
+func stripMatchingOuterQuotes(s string) string {
+	if len(s) >= 2 {
+		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
+			return s[1 : len(s)-1]
+		}
+	}
+	return s
+}
+
+func resolveExistingDraggedFile(tok string) (string, bool) {
+	p, ok := parseFileURIToPathForOS(tok, runtime.GOOS)
+	if !ok || p == "" {
+		return "", false
+	}
+	if strings.HasPrefix(p, "~/") || (runtime.GOOS == "windows" && strings.HasPrefix(p, `~\`)) {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[2:])
+		}
+	}
+	if !filepath.IsAbs(p) {
+		return "", false
+	}
+	st, err := os.Stat(p)
+	if err != nil || st.IsDir() || !st.Mode().IsRegular() {
+		return "", false
+	}
+	return filepath.Clean(p), true
+}
+
+// parseDraggedPaths parses shell-escaped, quoted, unquoted Windows, or file://
+// paths dropped onto the terminal via bracketed paste. Returns nil unless EVERY
+// token maps to an existing regular file on disk.
 func parseDraggedPaths(raw string) []string {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.ContainsRune(s, '\n') {
 		return nil
 	}
-	tokens := splitShellPathTokens(s)
+	// Fast path: handle a single unquoted or outer-quoted path directly (natively
+	// supports unquoted Windows paths with spaces like C:\Users\Alice\screen shot.png).
+	if p, ok := resolveExistingDraggedFile(stripMatchingOuterQuotes(s)); ok {
+		return []string{p}
+	}
+
+	tokens := splitShellPathTokensForOS(s, runtime.GOOS)
 	if len(tokens) == 0 || len(tokens) > 8 {
 		return nil
 	}
 	paths := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
-		p := tok
-		if strings.HasPrefix(p, "file://") {
-			if u, err := url.Parse(p); err == nil && u.Path != "" {
-				p = u.Path
-			}
-		}
-		if !filepath.IsAbs(p) && !strings.HasPrefix(p, "~/") {
+		p, ok := resolveExistingDraggedFile(tok)
+		if !ok {
 			return nil
 		}
-		if strings.HasPrefix(p, "~/") {
-			if home, err := os.UserHomeDir(); err == nil {
-				p = filepath.Join(home, p[2:])
-			}
-		}
-		st, err := os.Stat(p)
-		if err != nil || st.IsDir() || !st.Mode().IsRegular() {
-			return nil
-		}
-		paths = append(paths, filepath.Clean(p))
+		paths = append(paths, p)
 	}
 	return paths
 }
 
 func splitShellPathTokens(s string) []string {
+	return splitShellPathTokensForOS(s, runtime.GOOS)
+}
+
+func splitShellPathTokensForOS(s string, goos string) []string {
 	var out []string
 	var cur strings.Builder
 	inSingle := false
 	inDouble := false
 	escaped := false
+
+	windowsBackslash := goos == "windows"
+	tokenIsWin := func(rest string) bool {
+		if windowsBackslash {
+			return true
+		}
+		if cur.Len() > 0 && looksLikeWindowsPath(cur.String()) {
+			return true
+		}
+		return looksLikeWindowsPath(rest)
+	}
 
 	flush := func() {
 		if cur.Len() > 0 {
@@ -355,7 +446,7 @@ func splitShellPathTokens(s string) []string {
 			cur.Reset()
 		}
 	}
-	for _, r := range s {
+	for i, r := range s {
 		if escaped {
 			cur.WriteRune(r)
 			escaped = false
@@ -372,7 +463,7 @@ func splitShellPathTokens(s string) []string {
 		if inDouble {
 			if r == '"' {
 				inDouble = false
-			} else if r == '\\' {
+			} else if r == '\\' && !tokenIsWin(s[i:]) {
 				escaped = true
 			} else {
 				cur.WriteRune(r)
@@ -381,7 +472,11 @@ func splitShellPathTokens(s string) []string {
 		}
 		switch r {
 		case '\\':
-			escaped = true
+			if tokenIsWin(s[i:]) {
+				cur.WriteRune(r)
+			} else {
+				escaped = true
+			}
 		case '\'':
 			inSingle = true
 		case '"':
@@ -462,7 +557,22 @@ func (v *agentPaneView) attachImageFile(path, mime string, tempFile bool) error 
 	if imgCount >= maxComposerImages {
 		return fmt.Errorf("max %d images per message", maxComposerImages)
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("read image failed: %w", err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat image failed: %w", err)
+	}
+	if st.Size() <= 0 {
+		return fmt.Errorf("empty image file")
+	}
+	if st.Size() > maxAttachmentImgBytes {
+		return fmt.Errorf("image exceeds 10 MiB limit")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxAttachmentImgBytes+1))
 	if err != nil {
 		return fmt.Errorf("read image failed: %w", err)
 	}
@@ -472,16 +582,14 @@ func (v *agentPaneView) attachImageFile(path, mime string, tempFile bool) error 
 	if len(data) > maxAttachmentImgBytes {
 		return fmt.Errorf("image exceeds 10 MiB limit")
 	}
-	if detected := clipboard.DetectImageMIME(data); detected != "" {
-		mime = detected
-	}
-	if mime == "" {
-		mime = "image/png"
+	detected := clipboard.DetectImageMIME(data)
+	if detected == "" {
+		return fmt.Errorf("unsupported or invalid image file")
 	}
 	v.attachments = append(v.attachments, composerAttachment{
 		Path:     path,
 		Label:    filepath.Base(path),
-		MimeType: mime,
+		MimeType: detected,
 		Data:     base64.StdEncoding.EncodeToString(data),
 		Size:     len(data),
 		IsImage:  true,
@@ -503,8 +611,12 @@ func (v *agentPaneView) attachImageBytes(data []byte, mime string) error {
 	if len(data) == 0 || len(data) > maxAttachmentImgBytes {
 		return fmt.Errorf("clipboard image empty or exceeds 10 MiB")
 	}
+	detected := clipboard.DetectImageMIME(data)
+	if detected == "" {
+		return fmt.Errorf("unsupported or invalid clipboard image")
+	}
 	ext := ".png"
-	switch mime {
+	switch detected {
 	case "image/jpeg":
 		ext = ".jpg"
 	case "image/gif":
@@ -512,29 +624,24 @@ func (v *agentPaneView) attachImageBytes(data []byte, mime string) error {
 	case "image/webp":
 		ext = ".webp"
 	}
-	tmp, err := os.CreateTemp("", "dodo-img-*"+ext)
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	_ = tmp.Close()
-
 	label := fmt.Sprintf("image-%d%s", imgCount+1, ext)
 	v.attachments = append(v.attachments, composerAttachment{
-		Path:     tmpPath,
 		Label:    label,
-		MimeType: mime,
+		MimeType: detected,
 		Data:     base64.StdEncoding.EncodeToString(data),
 		Size:     len(data),
 		IsImage:  true,
-		TempFile: true,
 	})
 	return nil
+}
+
+func (v *agentPaneView) clearAttachments() {
+	for _, att := range v.attachments {
+		if att.TempFile && att.Path != "" {
+			_ = os.Remove(att.Path)
+		}
+	}
+	v.attachments = nil
 }
 
 func (v *agentPaneView) removeAttachment(idx int) {
@@ -567,38 +674,67 @@ func (v *agentPaneView) takeCoreImageAttachments() ([]core.ImageAttachment, []st
 	return images, extraFiles
 }
 
+func (a *App) liveAgentView(paneID int) (*core.Workspace, *agentPaneView) {
+	if a.mgr == nil {
+		return nil, nil
+	}
+	curWS := a.mgr.ActiveWorkspace()
+	if curWS == nil {
+		return nil, nil
+	}
+	curPane := curWS.Panes[paneID]
+	if curPane == nil || curPane.Kind != core.PaneAgent {
+		return nil, nil
+	}
+	return curWS, a.agentView(paneID)
+}
+
+func (a *App) applyClipboardPasteText(paneID int, text string) {
+	curWS, av := a.liveAgentView(paneID)
+	if curWS == nil || av == nil {
+		return
+	}
+	if !a.tryAttachDraggedPaths(curWS, av, text) {
+		av.recordUndo(editKindOther)
+		av.insertText(normalizePasteNewlines(text))
+		av.histIdx = -1
+		av.desiredCol = -1
+		a.refreshAgentAutocomplete(curWS, av)
+	}
+}
+
+func (a *App) applyClipboardPasteImage(paneID int, data []byte, mime string) {
+	curWS, av := a.liveAgentView(paneID)
+	if curWS == nil || av == nil {
+		return
+	}
+	if err := av.attachImageBytes(data, mime); err != nil {
+		a.Toast(err.Error())
+		return
+	}
+	a.Toast(fmt.Sprintf("Attached clipboard image (%d KB)", max(1, len(data)/1024)))
+}
+
 func (a *App) pasteClipboardToComposer(ws *core.Workspace, p *core.Pane, v *agentPaneView) {
 	paneID := p.ID
+	if a.activeClientIsSSH() {
+		if text := a.clip.Internal(); text != "" {
+			a.applyClipboardPasteText(paneID, text)
+		} else {
+			a.Toast("Clipboard is empty")
+		}
+		return
+	}
 	go func() {
 		if data, mime, ok := clipboard.ReadImage(); ok {
 			a.Post(func() {
-				curWS := a.mgr.ActiveWorkspace()
-				if curWS == nil {
-					return
-				}
-				av := a.agentView(paneID)
-				if err := av.attachImageBytes(data, mime); err != nil {
-					a.Toast(err.Error())
-					return
-				}
-				a.Toast(fmt.Sprintf("Attached clipboard image (%d KB)", max(1, len(data)/1024)))
+				a.applyClipboardPasteImage(paneID, data, mime)
 			})
 			return
 		}
-		if text, ok := a.clip.Read(); ok && text != "" {
+		if text, _ := a.clip.Read(); text != "" {
 			a.Post(func() {
-				curWS := a.mgr.ActiveWorkspace()
-				if curWS == nil {
-					return
-				}
-				av := a.agentView(paneID)
-				if !a.tryAttachDraggedPaths(curWS, av, text) {
-					av.recordUndo(editKindOther)
-					av.insertText(normalizePasteNewlines(text))
-					av.histIdx = -1
-					av.desiredCol = -1
-					a.refreshAgentAutocomplete(curWS, av)
-				}
+				a.applyClipboardPasteText(paneID, text)
 			})
 			return
 		}
@@ -706,7 +842,7 @@ func (a *App) drawAgentHistorySearch(compRect core.Rect, ws *core.Workspace, v *
 			st = a.styles.Selection.Bold(true)
 			a.fill(core.Rect{X: inner.X, Y: inner.Y + 1 + i, W: inner.W, H: 1}, st)
 		}
-		singleLine := strings.ReplaceAll(hit.text, "\n", " ↵ ")
+		singleLine := historyDisplayLine(hit.text)
 		hiSt := st.Foreground(a.palette.Accent).Bold(true)
 		a.putHighlighted(inner.X+1, inner.Y+1+i, max(0, inner.W-2), singleLine, hit.matches, st, hiSt)
 		itemIdx := idx

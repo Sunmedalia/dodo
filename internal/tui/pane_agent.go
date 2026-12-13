@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1141,6 +1142,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.recordUndo(editKindOther)
 			v.input = nil
 			v.cursor = 0
+			v.clearAttachments()
 			v.histIdx = -1
 			v.histDraftSaved = false
 			v.desiredCol = -1
@@ -1485,7 +1487,7 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 				if ws != nil {
 					wsRoot = ws.Root
 				}
-				a.compHistory.Append(wsRoot, raw)
+				a.compHistory.append(wsRoot, raw, a.loopRunning.Load())
 			}
 		}
 		v.histIdx = -1
@@ -1628,7 +1630,9 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 	}
 
 	refs := mentions(raw)
+	savedAttachments := append([]composerAttachment(nil), v.attachments...)
 	images, extraFiles := v.takeCoreImageAttachments()
+	sendText := raw
 	if len(extraFiles) > 0 {
 		var suffix strings.Builder
 		for _, fp := range extraFiles {
@@ -1636,33 +1640,31 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			suffix.WriteString(fp)
 			suffix.WriteString("]")
 		}
-		raw += suffix.String()
+		sendText += suffix.String()
 	}
 	var err error
 	if snap.TurnActive && snap.IsNative {
 		if len(images) > 0 {
 			a.Toast("Wait for the current turn to finish before sending images")
 			accepted = false
-			// Restore image attachments since send was rejected.
-			for _, img := range images {
-				v.attachments = append(v.attachments, composerAttachment{
-					Path: img.Path, Label: img.Label, MimeType: img.MimeType, Data: img.Data, IsImage: true,
-				})
-			}
+			v.attachments = savedAttachments
 			return
 		}
-		err = p.Agent.Queue(raw, refs, follow)
+		err = p.Agent.Queue(sendText, refs, follow)
 	} else {
-		err = p.Agent.SendWithAttachments(raw, refs, images)
+		err = p.Agent.SendWithAttachments(sendText, refs, images)
 	}
 	if err != nil {
 		accepted = false
-		for _, img := range images {
-			v.attachments = append(v.attachments, composerAttachment{
-				Path: img.Path, Label: img.Label, MimeType: img.MimeType, Data: img.Data, IsImage: true,
-			})
-		}
+		v.attachments = savedAttachments
 		a.Toast(err.Error())
+		return
+	}
+	// Clean up any temp files owned by committed attachments.
+	for _, att := range savedAttachments {
+		if att.TempFile && att.Path != "" {
+			_ = os.Remove(att.Path)
+		}
 	}
 }
 

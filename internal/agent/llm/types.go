@@ -505,6 +505,22 @@ func EstimateTokens(text string) int {
 	return n
 }
 
+// EstimatedImageTokens is a conservative fixed token budget per attached image
+// so visual inputs are neither undercounted (6 tokens) nor miscounted by raw
+// base64 byte length (~580k tokens for a 2 MiB PNG).
+const EstimatedImageTokens = 1600
+
+// EstimatePartTokens estimates the token cost of a single ContentPart.
+func EstimatePartTokens(p ContentPart) int {
+	if p.Type == "image" {
+		if p.Data == "" {
+			return 0
+		}
+		return EstimatedImageTokens
+	}
+	return EstimateTokens(p.Text) + EstimateTokens(string(p.Input)) + EstimateTokens(p.ToolName) + 6
+}
+
 // EstimateMessagesTokens estimates total prompt tokens for system + messages + tools.
 func EstimateMessagesTokens(req StreamRequest) int {
 	total := 0
@@ -517,7 +533,7 @@ func EstimateMessagesTokens(req StreamRequest) int {
 	for _, m := range req.Messages {
 		total += 6
 		for _, p := range m.Parts {
-			total += EstimateTokens(p.Text) + EstimateTokens(string(p.Input)) + EstimateTokens(p.ToolName) + 6
+			total += EstimatePartTokens(p)
 		}
 	}
 	return total

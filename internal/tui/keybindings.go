@@ -295,6 +295,9 @@ func (n *keyTrieNode) insert(steps []string, entry keyBindingEntry) {
 	}
 	cp := entry
 	cur.entry = &cp
+	// Binding a shorter key replaces any longer chord subtree rooted here so
+	// single-key overrides (e.g. "ctrl+space": "workbench.toggle_lock") fire immediately.
+	cur.children = nil
 }
 
 func (n *keyTrieNode) remove(steps []string) {
@@ -305,7 +308,8 @@ func (n *keyTrieNode) remove(steps []string) {
 	removeRec = func(cur *keyTrieNode, idx int) bool {
 		if idx == len(steps) {
 			cur.entry = nil
-			return cur.entry == nil && len(cur.children) == 0
+			cur.children = nil
+			return true
 		}
 		child, ok := cur.children[steps[idx]]
 		if !ok {
@@ -430,6 +434,20 @@ func (a *App) setClientLockedPending(keys []*tcell.EventKey) {
 		}
 	}
 	a.lockedPending = keys
+}
+
+func (a *App) unlockAllTerminalLocks() {
+	if a.mirror != nil {
+		for _, c := range a.mirror.clients {
+			c.termLocked = false
+			c.prefix = ""
+			c.lockedPending = nil
+		}
+	}
+	a.termLocked = false
+	a.prefix = ""
+	a.lockedPending = nil
+	a.Toast("Terminal unlocked")
 }
 
 func (a *App) toggleTerminalLock() {

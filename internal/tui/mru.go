@@ -10,10 +10,65 @@ import (
 
 const maxMRUFilesPerWorkspace = 64
 
+type serializedFileWriter struct {
+	mu        sync.Mutex
+	writeMu   sync.Mutex
+	path      string
+	pending   []byte
+	perm      os.FileMode
+	scheduled bool
+}
+
+func (w *serializedFileWriter) Write(path string, data []byte, perm os.FileMode, async bool) {
+	if path == "" || len(data) == 0 {
+		return
+	}
+	if !async {
+		w.mu.Lock()
+		w.pending = nil
+		w.mu.Unlock()
+		w.writeMu.Lock()
+		_ = writeFileAtomic(path, data, perm)
+		w.writeMu.Unlock()
+		return
+	}
+	w.mu.Lock()
+	w.path = path
+	w.pending = data
+	w.perm = perm
+	if w.scheduled {
+		w.mu.Unlock()
+		return
+	}
+	w.scheduled = true
+	w.mu.Unlock()
+
+	go func() {
+		for {
+			w.mu.Lock()
+			p := w.path
+			d := w.pending
+			pm := w.perm
+			w.pending = nil
+			if len(d) == 0 {
+				w.scheduled = false
+				w.mu.Unlock()
+				return
+			}
+			w.mu.Unlock()
+
+			w.writeMu.Lock()
+			_ = writeFileAtomic(p, d, pm)
+			w.writeMu.Unlock()
+		}
+	}()
+}
+
 type mruStore struct {
-	mu    sync.Mutex
-	path  string
-	files map[string][]string // workspace root -> most-recent-first relative paths
+	mu     sync.Mutex
+	path   string
+	files  map[string][]string // workspace root -> most-recent-first relative paths
+	writer serializedFileWriter
 }
 
 func loadMRUStore(cfgPath string) *mruStore {
@@ -49,6 +104,10 @@ func normalizeMRUPath(wsRoot, p string) string {
 }
 
 func (s *mruStore) Record(wsRoot, relPath string) {
+	s.record(wsRoot, relPath, false)
+}
+
+func (s *mruStore) record(wsRoot, relPath string, async bool) {
 	if s == nil {
 		return
 	}
@@ -76,10 +135,14 @@ func (s *mruStore) Record(wsRoot, relPath string) {
 	if path != "" {
 		encoded, _ = json.MarshalIndent(s.files, "", "  ")
 	}
+	if async && path != "" && len(encoded) > 0 {
+		// Enqueue under s.mu so rapid async updates preserve exact mutation order.
+		s.writer.Write(path, encoded, 0o600, true)
+	}
 	s.mu.Unlock()
 
-	if path != "" && len(encoded) > 0 {
-		_ = writeFileAtomic(path, encoded, 0o600)
+	if !async && path != "" && len(encoded) > 0 {
+		s.writer.Write(path, encoded, 0o600, false)
 	}
 }
 
@@ -132,14 +195,18 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 func (a *App) recordMRUFile(wsRoot, relPath string) {
 	if a.mru == nil {
 		a.mru = loadMRUStore(a.cfg.FilePath)
 	}
-	a.mru.Record(wsRoot, relPath)
+	a.mru.record(wsRoot, relPath, a.loopRunning.Load())
 }
 
 func (a *App) fileMRUBoost(wsRoot, relPath string) int {

@@ -109,6 +109,20 @@ func TestBracketedPasteAgentComposerAndOverflow(t *testing.T) {
 		t.Fatalf("expected Tab inside paste NOT to change mode: %q -> %q", origMode, p.Agent.Snapshot().Mode)
 	}
 
+	// Windows/CRLF terminals emit KeyEnter (\r) + KeyCtrlJ (\n) per pasted newline;
+	// normalizePasteNewlines must collapse CRLF into a single '\n' (no double blank lines).
+	v.input = nil
+	v.cursor = 0
+	app.HandleEvent(tcell.NewEventPaste(true))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "line1", tcell.ModNone))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyCtrlJ, "", tcell.ModNone))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "line2", tcell.ModNone))
+	app.HandleEvent(tcell.NewEventPaste(false))
+	if got := string(v.input); got != "line1\nline2" {
+		t.Fatalf("expected CRLF paste collapsed to single newline, got %q", got)
+	}
+
 	// Overflow inside paste warns user while delivering buffered text to composer.
 	v.input = nil
 	v.cursor = 0
@@ -395,12 +409,38 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 	tab.Session.Feed([]byte("\x1b]52;c;" + encoded + "\x07"))
 	tab.VTMu.Unlock()
 
+	wantStd := clipboard.EncodeOSC52("from-child-pty")
 	wantDCS := clipboard.EncodeOSC52Passthrough("from-child-pty", clipboard.MultiplexerTmux)
-	if !strings.Contains(muxOut.String(), wantDCS) {
-		t.Fatalf("expected tmux DCS OSC 52 passthrough %q, got %q", wantDCS, muxOut.String())
+	if !strings.Contains(muxOut.String(), wantStd) || !strings.Contains(muxOut.String(), wantDCS) {
+		t.Fatalf("expected tmux dual-emit (std %q + DCS %q), got %q", wantStd, wantDCS, muxOut.String())
 	}
 	if got := app.clip.Internal(); got != "from-child-pty" {
 		t.Fatalf("expected internal clipboard updated by OnClipboard, got %q", got)
+	}
+
+	// 2b. Non-multiplexer terminal that did NOT advertise DA1 feature 52 (!HasClipboard())
+	// must fall back to writing raw OSC 52 directly to the TTY when TERM supports OSC 52.
+	var fallbackOut syncBuffer
+	app.mirror = newMirrorScreen()
+	app.mirror.add(&attachedClient{
+		id:          2,
+		screen:      &noClipboardScreen{Screen: scr2},
+		colorTTY:    terminal.NewColorTty(&writerMockTty{Tty: mt2, w: &fallbackOut}),
+		multiplexer: clipboard.MultiplexerNone,
+		termName:    "xterm-256color",
+		isSSH:       true,
+		focused:     true,
+	})
+	app.activeClientID = 2
+	if !app.activeClientIsSSH() {
+		t.Fatal("expected activeClientIsSSH() to honor attachedClient.isSSH")
+	}
+	if !app.writeOSC52("fallback-direct", false) {
+		t.Fatal("expected writeOSC52 direct TTY fallback to succeed when !HasClipboard()")
+	}
+	wantFallback := clipboard.EncodeOSC52("fallback-direct")
+	if !strings.Contains(fallbackOut.String(), wantFallback) {
+		t.Fatalf("expected direct OSC 52 sequence %q on TTY, got %q", wantFallback, fallbackOut.String())
 	}
 
 	// 3. Honest failure feedback when neither OS clipboard nor OSC 52 is available.
@@ -421,6 +461,83 @@ type writerMockTty struct {
 
 func (m *writerMockTty) Write(p []byte) (int, error) {
 	return m.w.Write(p)
+}
+
+type noClipboardScreen struct {
+	tcell.Screen
+}
+
+func (s *noClipboardScreen) HasClipboard() bool { return false }
+
+func TestKeybindingShortKeyOverrideUnbindAndMultiClientLockPill(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 36)
+	_, _, buf := attachPipeTerminal(t, app, nil)
+
+	// 1. Short-key override replacing default chord prefix ("ctrl+space": "workbench.toggle_lock")
+	// must lock AND unlock immediately without deadlocking on leftover child chords.
+	app.keyRouter = newKeyRouter(map[string]string{
+		"ctrl+space": "workbench.toggle_lock",
+	})
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyNUL, "", tcell.ModCtrl))
+	if !app.activeTermLocked() {
+		t.Fatal("expected single ctrl+space override to enter Locked mode immediately")
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyNUL, "", tcell.ModCtrl))
+	if app.activeTermLocked() {
+		t.Fatal("expected second ctrl+space override to exit Locked mode cleanly")
+	}
+
+	// 2. Unbinding a prefix root ("ctrl+space": "unbind") removes the entire prefix subtree.
+	app.keyRouter = newKeyRouter(map[string]string{
+		"ctrl+space": "unbind",
+	})
+	buf.Reset()
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyNUL, "", tcell.ModCtrl))
+	if app.activePrefix() != "" {
+		t.Fatalf("expected unbound ctrl+space NOT to arm prefix, got %q", app.activePrefix())
+	}
+	waitForBufContains(t, buf, "\x00")
+
+	// 3. Multi-client LOCKED pill click: Client 1 is locked, Client 2 clicks LOCKED pill
+	// -> Client 1 unlocks AND Client 2 does NOT get locked!
+	app.keyRouter = newKeyRouter(nil)
+	app.mirror = newMirrorScreen()
+	c1 := &attachedClient{id: 1, screen: app.rawScreen, focused: true, termLocked: true}
+	c2 := &attachedClient{id: 2, screen: app.rawScreen, focused: true, termLocked: false}
+	app.mirror.add(c1)
+	app.mirror.add(c2)
+	app.activeClientID = 2
+	app.unlockAllTerminalLocks()
+	if c1.termLocked || c2.termLocked {
+		t.Fatalf("expected unlockAllTerminalLocks to clear all client locks, got c1=%v c2=%v", c1.termLocked, c2.termLocked)
+	}
+}
+
+func TestDaemonLastClientDetachBlursTerminal(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 36)
+	_, tab, buf := attachPipeTerminal(t, app, nil)
+	tab.VTMu.Lock()
+	tab.Session.Feed([]byte("\x1b[?1004h"))
+	tab.VTMu.Unlock()
+
+	app.mirror = newMirrorScreen()
+	app.mirror.add(&attachedClient{id: 1, screen: app.rawScreen, focused: true})
+	app.mirror.add(&attachedClient{id: 2, screen: app.rawScreen, focused: true})
+	app.syncTerminalFocus()
+	buf.Reset()
+
+	// Detaching first client while second remains focused must keep terminal focused.
+	app.mirror.remove(1)
+	app.syncTerminalFocus()
+	time.Sleep(20 * time.Millisecond)
+	if strings.Contains(buf.String(), "\x1b[O") {
+		t.Fatalf("expected terminal to stay focused while client 2 remains attached, got %q", buf.String())
+	}
+
+	// Detaching last client must blur the terminal (\x1b[O).
+	app.mirror.remove(2)
+	app.syncTerminalFocus()
+	waitForBufContains(t, buf, "\x1b[O")
 }
 
 func TestFocusReportingWindowAndPaneTransitions(t *testing.T) {

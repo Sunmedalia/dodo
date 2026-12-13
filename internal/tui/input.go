@@ -160,7 +160,9 @@ func (a *App) clientPaste() *pasteState {
 func (a *App) appendPasteKey(ps *pasteState, e *tcell.EventKey) {
 	var chunk string
 	switch e.Key() {
-	case tcell.KeyEnter, tcell.KeyCtrlJ:
+	case tcell.KeyEnter:
+		chunk = "\r"
+	case tcell.KeyCtrlJ:
 		chunk = "\n"
 	case tcell.KeyTab:
 		chunk = "\t"
@@ -369,6 +371,10 @@ func (a *App) activePaneClaimsInlineCtrlP() bool {
 		return false
 	}
 	switch a.focus {
+	case FocusAgentInput:
+		if p.Kind == core.PaneAgent && a.agentView(p.ID).histSearchActive {
+			return true
+		}
 	case FocusConfig:
 		if p.Kind == core.PaneConfig {
 			if cur := a.configView(p.ID).current(); cur != nil && cur.filtering {

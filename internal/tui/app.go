@@ -163,12 +163,13 @@ type App struct {
 	lastInboxNoticeID uint64
 
 	// Event loop channels
-	notifyCh  chan struct{}
-	postCh    chan func()
-	quitCh    chan struct{}
-	quitOnce  sync.Once
-	quitFlag  atomic.Bool
-	detachReq bool
+	notifyCh    chan struct{}
+	postCh      chan func()
+	quitCh      chan struct{}
+	quitOnce    sync.Once
+	quitFlag    atomic.Bool
+	loopRunning atomic.Bool
+	detachReq   bool
 
 	// Active daemon attachment state
 	mirror         *mirrorScreen
@@ -737,6 +738,9 @@ func (a *App) Run(ctx context.Context) error {
 		syncTimers()
 	}
 
+	a.loopRunning.Store(true)
+	defer a.loopRunning.Store(false)
+
 	drawNow()
 	for !a.quitFlag.Load() {
 		select {
@@ -800,6 +804,8 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	a.mirror = newMirrorScreen()
 	a.screen = nil
 	a.setAttachedClientCount(0)
+	a.loopRunning.Store(true)
+	defer a.loopRunning.Store(false)
 
 	a.daemon.SetControlHandler(a.mgr.HandleControlRPC)
 	a.daemon.SetSubscribeHandler(a.mgr.HandleSubscribeRPC)
@@ -864,6 +870,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		msg := a.detachNoticeText(reason, remaining)
 		finalizeAttachedClient(c, reason, msg)
 		syncSurface()
+		a.syncTerminalFocus()
 		if remaining > 0 {
 			vw, vh := a.mirror.Size()
 			a.Toast(fmt.Sprintf("Terminal detached (%d remaining · %dx%d)", remaining, vw, vh))
@@ -876,7 +883,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		a.dragSidebar = false
 		a.dragDivider = nil
 		a.dragClientID = 0
+		a.ptyMousePaneID = 0
+		a.ptyMouseClientID = 0
+		a.clearSelection()
 		syncSurface()
+		a.syncTerminalFocus()
 		if len(all) == 0 {
 			return
 		}
@@ -1217,8 +1228,9 @@ func (a *App) pruneClosedPaneViews() {
 			live[id] = struct{}{}
 		}
 	}
-	for id := range a.agentViews {
+	for id, av := range a.agentViews {
 		if _, ok := live[id]; !ok {
+			av.clearAttachments()
 			delete(a.agentViews, id)
 		}
 	}

@@ -70,3 +70,48 @@ func TestEncodeImageContentPartsAcrossProviders(t *testing.T) {
 		t.Fatalf("gemini: unexpected inlineData %#v", inline)
 	}
 }
+
+func TestImageTokenEstimationAndCachePolicy(t *testing.T) {
+	// Simulate a large ~2 MiB base64 payload; token estimate must use fixed
+	// EstimatedImageTokens rather than 6 or raw base64 byte count (~580k).
+	bigB64 := base64.StdEncoding.EncodeToString(make([]byte, 2*1024*1024))
+	imgPart := ContentPart{Type: "image", MimeType: "image/png", Data: bigB64}
+	if got := EstimatePartTokens(imgPart); got != EstimatedImageTokens {
+		t.Fatalf("EstimatePartTokens(image) = %d, want %d", got, EstimatedImageTokens)
+	}
+	if got := EstimatePartTokens(ContentPart{Type: "image"}); got != 0 {
+		t.Fatalf("EstimatePartTokens(empty image) = %d, want 0", got)
+	}
+
+	req := StreamRequest{
+		Messages: []Message{{
+			Role: RoleUser,
+			Parts: []ContentPart{
+				{Type: "text", Text: "Inspect this"},
+				imgPart,
+				{Type: "image", MimeType: "image/png", Data: ""},
+			},
+		}},
+	}
+	est := EstimateMessagesTokens(req)
+	if est < EstimatedImageTokens || est > EstimatedImageTokens+100 {
+		t.Fatalf("EstimateMessagesTokens(image req) = %d, expected around %d", est, EstimatedImageTokens)
+	}
+
+	cached := ApplyCachePolicy("anthropic", req)
+	parts := cached.Messages[0].Parts
+	if parts[2].CachePoint {
+		t.Fatal("expected empty image part NOT to receive CachePoint")
+	}
+	if !parts[1].CachePoint {
+		t.Fatal("expected non-empty image part to receive Anthropic CachePoint")
+	}
+	anth := encodeAnthropicMessages(cached.Messages)
+	anthBlocks := anth[0]["content"].([]map[string]any)
+	if len(anthBlocks) != 2 {
+		t.Fatalf("expected 2 encoded anthropic blocks (empty image skipped), got %d", len(anthBlocks))
+	}
+	if _, hasCC := anthBlocks[1]["cache_control"]; !hasCC {
+		t.Fatalf("expected cache_control on encoded image block, got %#v", anthBlocks[1])
+	}
+}

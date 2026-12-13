@@ -5,9 +5,9 @@ package clipboard
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"time"
 )
@@ -30,6 +30,46 @@ func DetectImageMIME(data []byte) string {
 	}
 }
 
+func runCommandOutputBounded(ctx context.Context, maxBytes int64, name string, args ...string) ([]byte, bool) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false
+	}
+	data, readErr := io.ReadAll(io.LimitReader(stdout, maxBytes+1))
+	if int64(len(data)) > maxBytes {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, false
+	}
+	if err := cmd.Wait(); err != nil || readErr != nil {
+		return nil, false
+	}
+	if len(data) == 0 {
+		return nil, false
+	}
+	return data, true
+}
+
+func readFileBounded(path string, maxBytes int64) ([]byte, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || st.Size() <= 0 || st.Size() > maxBytes {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || len(data) == 0 || int64(len(data)) > maxBytes {
+		return nil, false
+	}
+	return data, true
+}
+
 // ReadImage reads an image payload from the system clipboard if one is present.
 func ReadImage() ([]byte, string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -38,8 +78,7 @@ func ReadImage() ([]byte, string, bool) {
 	switch runtime.GOOS {
 	case "darwin":
 		if path, err := exec.LookPath("pngpaste"); err == nil {
-			out, err := exec.CommandContext(ctx, path, "-").Output()
-			if err == nil && len(out) > 0 && len(out) <= maxClipboardImageBytes {
+			if out, ok := runCommandOutputBounded(ctx, maxClipboardImageBytes, path, "-"); ok {
 				if mime := DetectImageMIME(out); mime != "" {
 					return out, mime, true
 				}
@@ -53,7 +92,8 @@ func ReadImage() ([]byte, string, bool) {
 		_ = tmpFile.Close()
 		defer os.Remove(tmpPath)
 
-		script := `set outFile to POSIX file "` + filepath.ToSlash(tmpPath) + `"
+		script := `set outPath to (system attribute "DODO_CLIP_OUT")
+set outFile to POSIX file outPath
 try
 	set imgData to the clipboard as «class PNGf»
 	set fh to open for access outFile with write permission
@@ -66,11 +106,13 @@ on error
 	end try
 	error "no image"
 end try`
-		if err := exec.CommandContext(ctx, "osascript", "-e", script).Run(); err != nil {
+		cmd := exec.CommandContext(ctx, "osascript", "-e", script)
+		cmd.Env = append(os.Environ(), "DODO_CLIP_OUT="+tmpPath)
+		if err := cmd.Run(); err != nil {
 			return nil, "", false
 		}
-		data, err := os.ReadFile(tmpPath)
-		if err != nil || len(data) == 0 || len(data) > maxClipboardImageBytes {
+		data, ok := readFileBounded(tmpPath, maxClipboardImageBytes)
+		if !ok {
 			return nil, "", false
 		}
 		if mime := DetectImageMIME(data); mime != "" {
@@ -82,8 +124,7 @@ end try`
 		if os.Getenv("WAYLAND_DISPLAY") != "" {
 			if p, err := exec.LookPath("wl-paste"); err == nil {
 				for _, mime := range []string{"image/png", "image/jpeg", "image/webp"} {
-					out, err := exec.CommandContext(ctx, p, "--no-newline", "--type", mime).Output()
-					if err == nil && len(out) > 0 && len(out) <= maxClipboardImageBytes {
+					if out, ok := runCommandOutputBounded(ctx, maxClipboardImageBytes, p, "--no-newline", "--type", mime); ok {
 						if detected := DetectImageMIME(out); detected != "" {
 							return out, detected, true
 						}
@@ -94,8 +135,7 @@ end try`
 		if os.Getenv("DISPLAY") != "" {
 			if p, err := exec.LookPath("xclip"); err == nil {
 				for _, mime := range []string{"image/png", "image/jpeg"} {
-					out, err := exec.CommandContext(ctx, p, "-selection", "clipboard", "-t", mime, "-o").Output()
-					if err == nil && len(out) > 0 && len(out) <= maxClipboardImageBytes {
+					if out, ok := runCommandOutputBounded(ctx, maxClipboardImageBytes, p, "-selection", "clipboard", "-t", mime, "-o"); ok {
 						if detected := DetectImageMIME(out); detected != "" {
 							return out, detected, true
 						}

@@ -5,6 +5,7 @@ package clipboard
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"time"
@@ -28,7 +29,23 @@ func DetectImageMIME(data []byte) string {
 	}
 }
 
-// ReadImage reads a bitmap image from the Windows clipboard via PowerShell.
+func readFileBounded(path string, maxBytes int64) ([]byte, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || st.Size() <= 0 || st.Size() > maxBytes {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || len(data) == 0 || int64(len(data)) > maxBytes {
+		return nil, false
+	}
+	return data, true
+}
+
+// ReadImage reads a bitmap image from the Windows clipboard via PowerShell (STA).
 func ReadImage() ([]byte, string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -40,12 +57,22 @@ func ReadImage() ([]byte, string, bool) {
 	_ = tmpFile.Close()
 	defer os.Remove(tmpPath)
 
-	ps := `Add-Type -AssemblyName System.Windows.Forms; $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($img -ne $null) { $img.Save('` + tmpPath + `', [System.Drawing.Imaging.ImageFormat]::Png) } else { exit 1 }`
-	if err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command", ps).Run(); err != nil {
+	ps := `Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$img = [System.Windows.Forms.Clipboard]::GetImage()
+if ($img -eq $null) { exit 1 }
+try {
+	$img.Save($env:DODO_CLIP_OUT, [System.Drawing.Imaging.ImageFormat]::Png)
+} finally {
+	$img.Dispose()
+}`
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", ps)
+	cmd.Env = append(os.Environ(), "DODO_CLIP_OUT="+tmpPath)
+	if err := cmd.Run(); err != nil {
 		return nil, "", false
 	}
-	data, err := os.ReadFile(tmpPath)
-	if err != nil || len(data) == 0 || len(data) > maxClipboardImageBytes {
+	data, ok := readFileBounded(tmpPath, maxClipboardImageBytes)
+	if !ok {
 		return nil, "", false
 	}
 	if mime := DetectImageMIME(data); mime != "" {
