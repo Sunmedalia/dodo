@@ -40,10 +40,52 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if idleOnly && !force {
-		err = daemon.RequestIdleShutdown(rd.SocketPath, 5*time.Second)
+	stopOpts := daemon.ShutdownOptions{
+		Force:       force,
+		IdleOnly:    idleOnly && !force,
+		KeepSession: keepSession,
+		Timeout:     5 * time.Second,
+	}
+	var targetInfo *daemon.Info
+	if runtimeDir, rerr := daemon.RuntimeDir(g.ConfigPath); rerr == nil {
+		if list, lerr := daemon.ListInDir(runtimeDir); lerr == nil {
+			for i := range list {
+				if list[i].SocketPath == rd.SocketPath || (rd.DaemonID != "" && list[i].ID == rd.DaemonID) {
+					targetInfo = &list[i]
+					break
+				}
+			}
+		}
+	}
+	if targetInfo == nil {
+		info := daemon.Info{
+			ID:         rd.DaemonID,
+			SocketPath: rd.SocketPath,
+			Root:       rd.Root,
+		}
+		if resp, perr := daemon.Ping(rd.SocketPath, 2*time.Second); perr == nil {
+			if info.ID == "" {
+				info.ID = resp.ID
+			}
+			info.PID = resp.PID
+			if info.Root == "" {
+				info.Root = resp.Root
+			}
+			info.SafeShutdown = resp.SafeShutdown
+			info.IdleShutdown = resp.IdleShutdown
+		}
+		targetInfo = &info
+	}
+	if rd.Root == "" {
+		rd.Root = targetInfo.Root
+	}
+	if rd.DaemonID == "" {
+		rd.DaemonID = targetInfo.ID
+	}
+	if targetInfo.PID > 0 {
+		err = daemon.StopDaemonWithOptions(*targetInfo, stopOpts)
 	} else {
-		err = daemon.RequestShutdown(rd.SocketPath, force, 5*time.Second)
+		err = daemon.RequestShutdownWithOptions(rd.SocketPath, stopOpts)
 	}
 	if err != nil {
 		return 1, err
@@ -1170,7 +1212,11 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if root == "" {
 		root = targetInfo.Root
 	}
-	if err := daemon.StopDaemon(*targetInfo, force, 5*time.Second); err != nil {
+	if err := daemon.StopDaemonWithOptions(*targetInfo, daemon.ShutdownOptions{
+		Force:       force,
+		KeepSession: true,
+		Timeout:     5 * time.Second,
+	}); err != nil {
 		return 1, fmt.Errorf("stop existing daemon %s: %w", targetInfo.ID, err)
 	}
 	// 3. Spawn replacement daemon with current binary (auto-restores saved snapshot).
@@ -1180,7 +1226,7 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if root != "" {
 		startGlobals.Dir = root
 	}
-	return muxCmdStart(startGlobals, nil, env)
+	return muxCmdStart(startGlobals, []string{"--restore-session"}, env)
 }
 
 func muxCmdBalanceLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {

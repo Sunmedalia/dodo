@@ -370,28 +370,6 @@ func DoctorWithOptions(c Config, opts DoctorOptions) string {
 		}
 	}
 
-	out += "\nExternal ACP Agents:\n"
-	for _, id := range SortedAgentIDs(c.Agents) {
-		ag := c.Agents[id]
-		if ag.Disabled {
-			out += fmt.Sprintf("  %-22s disabled\n", id)
-			continue
-		}
-		res, e := r.Resolve(toolpath.ResolveRequest{
-			ToolID:  "acp:" + id,
-			Primary: toolpath.Candidate{Command: ag.Command},
-		})
-		p := "not found (optional)"
-		if e == nil {
-			p = fmt.Sprintf("%s %s", res.Path, res.Tag())
-		} else if id == "claude" || id == "codex" || id == "gemini" {
-			if npxRes, ne := r.Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: "npx"}}); ne == nil {
-				p = fmt.Sprintf("auto via %s", npxRes.Path)
-			}
-		}
-		out += fmt.Sprintf("  %-22s %s (%s)\n", id, p, ag.Command)
-	}
-
 	caps := terminal.DetectCurrentIconCapabilities()
 	effIcons := ResolveActivityIcons(c.ActivityIcons, caps)
 	out += fmt.Sprintf("\nTerminal:                %s (icons: %s)\n", caps.Terminal, effIcons)

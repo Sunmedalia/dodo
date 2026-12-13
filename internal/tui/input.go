@@ -165,6 +165,19 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 		a.windowFocused = e.Focused
 	}
 	dirty := false
+	if !e.Focused {
+		// Cancel in-flight pointer drags on window focus loss so releases outside
+		// the terminal window never leave stale drag state or trigger stale swaps.
+		if a.dragSidebar || a.dragDivider != nil || a.dragScrollbar != nil || a.dragTab != nil || a.dragPane != nil {
+			a.dragSidebar = false
+			a.dragDivider = nil
+			a.dragClientID = 0
+			a.dragScrollbar = nil
+			a.dragTab = nil
+			a.dragPane = nil
+			dirty = true
+		}
+	}
 	if e.Focused {
 		prevColors := a.terminalColors
 		prevScheme := a.terminalScheme
@@ -647,9 +660,10 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 				a.sidebarExpanded[e.wsID] = !a.sidebarExpanded[e.wsID]
 			} else if e.isTab && len(e.tab.Panes) > 1 {
 				if a.sidebarTabExpanded == nil {
-					a.sidebarTabExpanded = map[int]bool{}
+					a.sidebarTabExpanded = map[sidebarTabKey]bool{}
 				}
-				a.sidebarTabExpanded[e.tabID] = !a.sidebarTabExpanded[e.tabID]
+				k := sidebarTabKey{wsID: e.wsID, tabID: e.tabID}
+				a.sidebarTabExpanded[k] = !a.sidebarTabExpanded[k]
 			}
 		}
 	case "p":
@@ -664,11 +678,12 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 				a.sidebarExpanded[e.wsID] = true
 				return
 			}
-			if e.isTab && len(e.tab.Panes) > 1 && !a.sidebarTabExpanded[e.tabID] {
+			k := sidebarTabKey{wsID: e.wsID, tabID: e.tabID}
+			if e.isTab && len(e.tab.Panes) > 1 && !a.sidebarTabExpanded[k] {
 				if a.sidebarTabExpanded == nil {
-					a.sidebarTabExpanded = map[int]bool{}
+					a.sidebarTabExpanded = map[sidebarTabKey]bool{}
 				}
-				a.sidebarTabExpanded[e.tabID] = true
+				a.sidebarTabExpanded[k] = true
 				return
 			}
 		}
@@ -676,18 +691,19 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 	case "h", "left":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
-			if e.isPane && e.parentHasTabs && a.sidebarTabExpanded[e.tabID] {
-				delete(a.sidebarTabExpanded, e.tabID)
+			k := sidebarTabKey{wsID: e.wsID, tabID: e.tabID}
+			if e.isPane && e.parentHasTabs && a.sidebarTabExpanded[k] {
+				delete(a.sidebarTabExpanded, k)
 				for i := a.sidebarIdx - 1; i >= 0; i-- {
-					if entries[i].isTab && entries[i].tabID == e.tabID {
+					if entries[i].isTab && entries[i].wsID == e.wsID && entries[i].tabID == e.tabID {
 						a.sidebarIdx = i
 						break
 					}
 				}
 				return
 			}
-			if e.isTab && a.sidebarTabExpanded[e.tabID] {
-				delete(a.sidebarTabExpanded, e.tabID)
+			if e.isTab && a.sidebarTabExpanded[k] {
+				delete(a.sidebarTabExpanded, k)
 				return
 			}
 			if a.sidebarExpanded[e.wsID] {
@@ -718,8 +734,8 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 					a.restorePane(e.paneID)
 				} else {
 					a.focusPane(e.paneID)
-					a.SyncFocusWithActivePane()
 				}
+				a.SyncFocusWithActivePane()
 			case e.isTab:
 				a.switchWorkspaceTab(e.wsID, e.tabID)
 			default:
@@ -753,7 +769,6 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 				a.switchWorkspaceTab(e.wsID, e.tabID)
 				a.openRenameTabModalFor(e.wsID, e.tabID)
 			case e.isPane:
-				a.switchWorkspaceTab(e.wsID, e.tabID)
 				a.openRenamePaneModal(e.paneID)
 			default:
 				a.openRenameWorkspaceModal(e.wsID)
@@ -981,6 +996,8 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		}
 		if !a.dragTab.dragging && dxStart >= 2 {
 			a.dragTab.dragging = true
+			a.lastChromeAt = time.Time{}
+			a.lastPaneHeaderID = 0
 		}
 		stepDX := x - a.dragTab.curX
 		a.dragTab.curX = x
@@ -1011,9 +1028,10 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 					targetIdx = lastHit.index
 				}
 			}
-			// Directional gating prevents narrow-vs-wide tab ping-pong oscillation.
+			// Directional gating prevents narrow-vs-wide tab ping-pong oscillation
+			// (including vertical pointer jitter with stepDX == 0).
 			if targetIdx >= 0 && curIdx >= 0 {
-				if (targetIdx > curIdx && stepDX < 0) || (targetIdx < curIdx && stepDX > 0) {
+				if (targetIdx > curIdx && stepDX <= 0) || (targetIdx < curIdx && stepDX >= 0) {
 					targetIdx = -1
 				}
 			}
@@ -1029,13 +1047,26 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	if a.dragPane != nil {
 		if btns&tcell.Button1 == 0 {
 			srcID := a.dragPane.paneID
-			dstID := a.dragPane.targetPaneID
+			srcWS := a.dragPane.wsID
+			srcTab := a.dragPane.tabID
 			wasDragging := a.dragPane.dragging
 			a.dragPane = nil
-			if wasDragging && dstID != 0 && dstID != srcID {
-				if err := a.mgr.SwapPanes(srcID, dstID); err == nil {
-					a.focusPane(srcID)
-					a.SyncFocusWithActivePane()
+			if wasDragging {
+				dstID := 0
+				vsNow := a.currentView()
+				if vsNow.WS != nil && vsNow.WSID == srcWS && vsNow.TabID == srcTab && vsNow.ZoomedPaneID == 0 {
+					for _, id := range vsNow.LeafIDs {
+						if p := vsNow.WS.Panes[id]; p != nil && a.paneRect(p).Contains(x, y) {
+							dstID = id
+							break
+						}
+					}
+				}
+				if dstID != 0 && dstID != srcID {
+					if err := a.mgr.SwapPanes(srcID, dstID); err == nil {
+						a.focusPane(srcID)
+						a.SyncFocusWithActivePane()
+					}
 				}
 			}
 			return true
@@ -1050,19 +1081,23 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		}
 		if !a.dragPane.dragging && dx+dy >= 2 {
 			a.dragPane.dragging = true
+			a.lastChromeAt = time.Time{}
+			a.lastPaneHeaderID = 0
 		}
 		a.dragPane.curX = x
 		a.dragPane.curY = y
 		if a.dragPane.dragging {
+			vsNow := a.currentView()
+			if vsNow.WS == nil || vsNow.WSID != a.dragPane.wsID || vsNow.TabID != a.dragPane.tabID || vsNow.ZoomedPaneID != 0 {
+				a.dragPane = nil
+				return true
+			}
 			prevTarget := a.dragPane.targetPaneID
 			targetID := 0
-			vsNow := a.currentView()
-			if vsNow.WS != nil {
-				for _, id := range vsNow.LeafIDs {
-					if p := vsNow.WS.Panes[id]; p != nil && a.paneRect(p).Contains(x, y) {
-						targetID = id
-						break
-					}
+			for _, id := range vsNow.LeafIDs {
+				if p := vsNow.WS.Panes[id]; p != nil && a.paneRect(p).Contains(x, y) {
+					targetID = id
+					break
 				}
 			}
 			a.dragPane.targetPaneID = targetID
@@ -1410,7 +1445,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		a.lastPaneHeaderID = ph.paneID
 		a.focusPane(ph.paneID)
 		a.SyncFocusWithActivePane()
-		if len(vs.LeafIDs) > 1 {
+		if len(vs.LeafIDs) > 1 && vs.ZoomedPaneID == 0 {
 			a.dragPane = &paneDragState{
 				wsID:         ph.wsID,
 				tabID:        ph.tabID,

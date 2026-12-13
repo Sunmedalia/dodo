@@ -111,8 +111,8 @@ func dumpLayoutNodeLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode) *daem
 			switch p.Kind {
 			case PaneTerminal:
 				if t := p.ActiveTerminal(); t != nil {
-					if t.CustomTitle {
-						leaf.Title = t.Title
+					if title, custom := t.TitleSnapshot(); custom {
+						leaf.Title = title
 					}
 					cwd := t.Dir
 					if t.Session != nil {
@@ -138,6 +138,9 @@ func dumpLayoutNodeLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode) *daem
 				if snap := fc.Snapshot(); snap.RelPath != "" {
 					leaf.File = snap.RelPath
 				}
+			}
+			if leaf.Title == "" && strings.TrimSpace(p.CustomTitle) != "" {
+				leaf.Title = strings.TrimSpace(p.CustomTitle)
 			}
 		}
 		return leaf

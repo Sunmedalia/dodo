@@ -226,7 +226,7 @@ func paneMatchesHookAgent(p *Pane, agentName string) (sameAgent, busyTerm bool) 
 		}
 	}
 	if !busyTerm {
-		if t := p.ActiveTerminal(); t != nil && t.Session != nil && !t.Exited && t.Session.IsCommandRunning() {
+		if t := p.ActiveTerminal(); t != nil && t.Session != nil && !t.IsExited() && t.Session.IsCommandRunning() {
 			busyTerm = true
 		}
 	}

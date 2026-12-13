@@ -46,44 +46,45 @@ var builtinSlashCmds = []slashCmd{
 }
 
 type agentPaneView struct {
-	cache              map[string]cachedBlock
-	cacheWidth         int
-	cachePalette       Palette
-	cacheASCII         bool
-	cacheTimestamps    bool
-	cacheThinking      string
-	selected           string
-	blocks             []string
-	copyTargets        []string
-	visibleAssistantID string
-	visibleCodeID      string
-	expanded           map[string]bool
-	lastTotal          int
-	lastViewportH      int
-	lastStart          int
-	transcriptRect     core.Rect
-	transcriptLines    []string
-	blockRows          map[string]int
-	anchorBlockID      string
-	anchorScreenY      int
-	jump               bool
-	input              []rune
-	cursor             int
-	composerWidth      int
-	desiredCol         int // sticky display column across consecutive visual-line Up/Down (-1 = unset)
-	inputScroll        int // top visible visual line of composer input
-	inputScrollManual  bool
-	composerRect       core.Rect
-	inputAreaRect      core.Rect
-	history            []string
-	histIdx            int
-	histDraft          string
-	histDraftSaved     bool
-	undoStack          []composerUndoEntry
-	redoStack          []composerUndoEntry
-	attachments        []composerAttachment
-	scrollLines        int       // lines scrolled up from bottom (0 = pinned to bottom)
-	lastEscAt          time.Time // double-Esc detector for interactive rewind picker
+	cache                 map[string]cachedBlock
+	cacheWidth            int
+	cachePalette          Palette
+	cacheASCII            bool
+	cacheTimestamps       bool
+	cacheThinking         string
+	selected              string
+	blocks                []string
+	copyTargets           []string
+	visibleAssistantID    string
+	visibleCodeID         string
+	expanded              map[string]bool
+	lastTotal             int
+	lastViewportH         int
+	lastStart             int
+	transcriptRect        core.Rect
+	transcriptLines       []string
+	blockRows             map[string]int
+	anchorBlockID         string
+	anchorScreenY         int
+	jump                  bool
+	input                 []rune
+	cursor                int
+	composerWidth         int
+	desiredCol            int // sticky display column across consecutive visual-line Up/Down (-1 = unset)
+	inputScroll           int // top visible visual line of composer input
+	inputScrollManual     bool
+	composerRect          core.Rect
+	inputAreaRect         core.Rect
+	history               []string
+	histIdx               int
+	histDraft             string
+	histDraftPastedChunks []pastedTextChunk
+	histDraftSaved        bool
+	undoStack             []composerUndoEntry
+	redoStack             []composerUndoEntry
+	attachments           []composerAttachment
+	scrollLines           int       // lines scrolled up from bottom (0 = pinned to bottom)
+	lastEscAt             time.Time // double-Esc detector for interactive rewind picker
 
 	// Collapsible long pasted text tokens `[Pasted text #N +M lines]` & upward preview popover
 	pastedChunks            []pastedTextChunk
@@ -360,7 +361,7 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		v.acRect = core.Rect{}
 		v.histSearchRect = core.Rect{}
 		if ch := v.activePastePreview(focused && a.focus == FocusAgentInput); ch != nil {
-			a.drawAgentPastePreview(compRect, v, ch)
+			a.drawAgentPastePreview(inner.Y, compRect, v, ch)
 		} else {
 			v.pastePreviewRect = core.Rect{}
 		}
@@ -592,6 +593,11 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 	}
 	a.put(r.X+1, r.Y+1, 2, promptGlyph, a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
 
+	// Register composer focus click BEFORE per-token paste hitboxes so
+	// clicking `[Pasted text #N ...]` wins reverse hitbox lookup.
+	a.registerClick(core.Rect{X: r.X, Y: r.Y + 1, W: max(1, r.W-1), H: inputAreaH}, func() {
+		a.focus = FocusAgentInput
+	})
 	if len(v.input) == 0 {
 		v.inputScroll = 0
 		v.inputScrollManual = false
@@ -635,9 +641,6 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 			a.screen.ShowCursor(r.X+3+min(inputW, curCol), r.Y+1+curRow)
 		}
 	}
-	a.registerClick(core.Rect{X: r.X, Y: r.Y + 1, W: max(1, r.W-1), H: inputAreaH}, func() {
-		a.focus = FocusAgentInput
-	})
 
 	// Interactive footer: single line by default (Mode · Effort · CTX · CACHE · Tokens · Cost · Model).
 	// Only splits into 2 lines (footerH >= 2) when horizontal space is too narrow to fit full bars inline.
@@ -1332,7 +1335,6 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.cursor = 0
 			v.clearAttachments()
 			v.pastedChunks = nil
-			v.nextPasteID = 0
 			v.pastePreviewID = 0
 			v.pastePreviewHoverID = 0
 			v.pastePreviewDismissedID = 0
@@ -1340,6 +1342,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.pastePreviewScroll = 0
 			v.histIdx = -1
 			v.histDraftSaved = false
+			v.histDraftPastedChunks = nil
 			v.desiredCol = -1
 			v.acMode = ""
 			v.acItems = nil
@@ -1479,12 +1482,14 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		if len(v.history) > 0 {
 			if v.histIdx < 0 {
 				v.histDraft = string(v.input)
+				v.histDraftPastedChunks = clonePastedChunks(v.pastedChunks)
 				v.histDraftSaved = true
 				v.histIdx = len(v.history) - 1
 			} else if v.histIdx > 0 {
 				v.histIdx--
 			}
 			v.input = []rune(v.history[v.histIdx])
+			v.pastedChunks = nil
 			v.cursor = len(v.input)
 			v.desiredCol = -1
 			a.refreshAgentAutocomplete(ws, v)
@@ -1499,13 +1504,17 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			if v.histIdx+1 < len(v.history) {
 				v.histIdx++
 				v.input = []rune(v.history[v.histIdx])
+				v.pastedChunks = nil
 			} else {
 				v.histIdx = -1
 				if v.histDraftSaved {
 					v.input = []rune(v.histDraft)
+					v.pastedChunks = clonePastedChunks(v.histDraftPastedChunks)
+					v.histDraftPastedChunks = nil
 					v.histDraftSaved = false
 				} else {
 					v.input = nil
+					v.pastedChunks = nil
 				}
 			}
 			v.cursor = len(v.input)
@@ -1732,7 +1741,7 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 	if strings.HasPrefix(raw, "/") {
 		fields := strings.Fields(raw)
 		cmd := strings.ToLower(fields[0])
-		arg := strings.TrimSpace(strings.TrimPrefix(raw, fields[0]))
+		arg := strings.TrimSpace(strings.TrimPrefix(expandedRaw, fields[0]))
 		if snap.TurnActive && !isSlashCmdAllowedWhileRunning(cmd) {
 			a.Toast("Wait for this turn before running " + cmd)
 			accepted = false

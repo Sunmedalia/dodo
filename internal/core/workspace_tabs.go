@@ -138,14 +138,7 @@ func (m *WorkspaceManager) paneTagLocked(ws *Workspace, tab *WorkspaceTab, paneI
 		return "", ""
 	}
 	tag = fmt.Sprintf("%d%s", tabIdx, paneLetter(paneIdx))
-	wsSlot := 1
-	for i, cand := range m.workspaces {
-		if cand == ws {
-			wsSlot = i + 1
-			break
-		}
-	}
-	fullTag = fmt.Sprintf("%d:%s", wsSlot, tag)
+	fullTag = fmt.Sprintf("%d:%s", ws.ID, tag)
 	return tag, fullTag
 }
 
@@ -362,9 +355,11 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 		ps.Title = ct
 		ps.CustomTitle = true
 	} else if p.Kind == PaneTerminal {
-		if t := p.ActiveTerminal(); t != nil && t.CustomTitle && strings.TrimSpace(t.Title) != "" {
-			ps.Title = strings.TrimSpace(t.Title)
-			ps.CustomTitle = true
+		if t := p.ActiveTerminal(); t != nil {
+			if title, custom := t.TitleSnapshot(); custom && strings.TrimSpace(title) != "" {
+				ps.Title = strings.TrimSpace(title)
+				ps.CustomTitle = true
+			}
 		}
 	}
 	return ps, runningCount, permCount, hasError

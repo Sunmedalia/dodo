@@ -345,7 +345,6 @@ func (a *App) executeRewindPointAsync(ag *core.AgentController, pt core.RewindPo
 						v.desiredCol = -1
 						v.inputScrollManual = false
 						v.pastedChunks = nil
-						v.nextPasteID = 0
 						v.dismissPastePreview()
 					}
 					a.focus = FocusAgentInput

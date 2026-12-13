@@ -85,6 +85,7 @@ func run() (int, error) {
 	// Internal daemon launcher flags.
 	daemonServe := flag.Bool("daemon-serve", false, "")
 	daemonHeadless := flag.Bool("daemon-headless", false, "")
+	daemonRestoreSession := flag.Bool("daemon-restore-session", false, "")
 	daemonID := flag.String("daemon-id", "", "")
 	daemonSock := flag.String("daemon-sock", "", "")
 	daemonMeta := flag.String("daemon-meta", "", "")
@@ -135,7 +136,7 @@ func run() (int, error) {
 	}
 
 	if *daemonServe {
-		if err := runDaemonServer(cfgPath, *daemonHeadless, *noSession, strings.TrimSpace(*resumeFlag), *daemonID, *daemonSock, *daemonMeta, *daemonReadyFD, flag.Arg(0)); err != nil {
+		if err := runDaemonServer(cfgPath, *daemonHeadless, *noSession, *daemonRestoreSession, strings.TrimSpace(*resumeFlag), *daemonID, *daemonSock, *daemonMeta, *daemonReadyFD, flag.Arg(0)); err != nil {
 			return 1, err
 		}
 		return 0, nil
@@ -420,7 +421,7 @@ func runWithDaemon(cfgPath, targetArg string, noSession bool, resumeID string) (
 	return notice.ExitCode, nil
 }
 
-func runDaemonServer(cfgPath string, headless, noSession bool, resumeID, id, sockPath, metaPath string, readyFD int, targetArg string) error {
+func runDaemonServer(cfgPath string, headless, noSession, forceRestore bool, resumeID, id, sockPath, metaPath string, readyFD int, targetArg string) error {
 	daemon.IgnoreSIGHUP()
 	if id == "" || sockPath == "" || metaPath == "" {
 		err := errors.New("missing internal daemon arguments")
@@ -479,10 +480,14 @@ func runDaemonServer(cfgPath string, headless, noSession bool, resumeID, id, soc
 	var restoreSideW int
 	var startupToast string
 	var pauseAutoSave bool
-	if !noSession && cfg.SessionRestore != "off" {
+	if !noSession && (forceRestore || cfg.SessionRestore != "off") {
 		snapPath := mgr.SessionSnapshotPath()
 		if snap, loadErr := core.LoadWorkbenchSnapshot(snapPath); loadErr == nil {
-			switch cfg.SessionRestore {
+			mode := cfg.SessionRestore
+			if forceRestore {
+				mode = "auto"
+			}
+			switch mode {
 			case "prompt":
 				pauseAutoSave = true
 				startupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot (auto-save paused)"

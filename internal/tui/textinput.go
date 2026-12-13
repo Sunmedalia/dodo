@@ -116,6 +116,7 @@ func (ti *TextInput) Delete() bool {
 }
 
 func (ti *TextInput) KillToStart() bool {
+	ti.selectedAll = false
 	if ti.cursor <= 0 {
 		return false
 	}
@@ -126,6 +127,7 @@ func (ti *TextInput) KillToStart() bool {
 }
 
 func (ti *TextInput) KillToEnd() bool {
+	ti.selectedAll = false
 	if ti.cursor >= len(ti.runes) {
 		return false
 	}
@@ -134,6 +136,7 @@ func (ti *TextInput) KillToEnd() bool {
 }
 
 func (ti *TextInput) DeleteWordBackward() bool {
+	ti.selectedAll = false
 	if ti.cursor <= 0 {
 		return false
 	}

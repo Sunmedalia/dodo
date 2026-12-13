@@ -69,6 +69,11 @@ func (v *agentPaneView) insertPastedText(text string) (collapsed bool, chunk pas
 	if v.nextPasteID <= 0 {
 		v.nextPasteID = 1
 	}
+	for _, existing := range v.pastedChunks {
+		if existing.ID >= v.nextPasteID {
+			v.nextPasteID = existing.ID + 1
+		}
+	}
 	id := v.nextPasteID
 	v.nextPasteID++
 	token, lineCount := formatPastedToken(id, norm)
@@ -265,8 +270,11 @@ func (v *agentPaneView) activePastePreview(focused bool) *pastedTextChunk {
 	}
 	ch := v.pastedChunkAtCursor()
 	if ch == nil {
-		// Cursor left the token: clear any previous dismissal so re-entering opens again.
-		v.pastePreviewDismissedID = 0
+		// Cursor left the token: only clear dismissal if the pointer is not still
+		// hovering the dismissed token.
+		if v.pastePreviewHoverID == 0 || v.pastePreviewHoverID != v.pastePreviewDismissedID {
+			v.pastePreviewDismissedID = 0
+		}
 		if v.pastePreviewHoverID == 0 {
 			v.pastePreviewID = 0
 		}
@@ -333,11 +341,14 @@ func (a *App) handleAgentPasteHover(x, y int) bool {
 			// Keep preview open while pointer moves upward into the popover to scroll/close.
 			nextHover = prevHover
 		}
-		if nextHover != prevHover {
-			v.pastePreviewHoverID = nextHover
-			if nextHover == 0 && v.pastePreviewDismissedID == prevHover {
+		if nextHover == 0 && v.pastePreviewDismissedID != 0 {
+			curCh := v.pastedChunkAtCursor()
+			if curCh == nil || curCh.ID != v.pastePreviewDismissedID {
 				v.pastePreviewDismissedID = 0
 			}
+		}
+		if nextHover != prevHover {
+			v.pastePreviewHoverID = nextHover
 			if nextHover > 0 {
 				v.pastePreviewScroll = 0
 			}
@@ -469,24 +480,32 @@ func wrapPastePreviewLines(content string, maxW int) []string {
 
 // drawAgentPastePreview renders the upward preview popover directly above
 // compRect showing the full pasted content with scroll, Remove, and Close buttons.
-func (a *App) drawAgentPastePreview(compRect core.Rect, v *agentPaneView, ch *pastedTextChunk) {
-	if ch == nil || compRect.W < 18 || compRect.Y < 4 {
+// minY clamps the popover top inside the owning Agent pane interior so it never
+// overflows across a vertical split seam.
+func (a *App) drawAgentPastePreview(minY int, compRect core.Rect, v *agentPaneView, ch *pastedTextChunk) {
+	topBound := max(1, minY)
+	availH := compRect.Y - topBound
+	if ch == nil || compRect.W < 18 || availH < 4 {
 		v.pastePreviewRect = core.Rect{}
 		return
 	}
 	popW := min(compRect.W-2, max(36, compRect.W-4))
 	bodyW := max(8, popW-4)
 	lines := wrapPastePreviewLines(ch.Content, bodyW)
-	maxBodyH := min(12, max(1, compRect.Y-4))
+	maxBodyH := min(12, max(1, availH-3))
 	bodyH := min(maxBodyH, max(1, len(lines)))
-	popH := bodyH + 3 // top border + header row + body + bottom border (header inside top border? 2 borders + header = bodyH+3)
-	if popH > compRect.Y-1 {
-		popH = max(4, compRect.Y-1)
+	popH := bodyH + 3
+	if popH > availH {
+		popH = max(4, availH)
 		bodyH = max(1, popH-3)
 	}
-	popY := max(1, compRect.Y-popH)
+	popY := max(topBound, compRect.Y-popH)
 	popR := core.Rect{X: compRect.X + 1, Y: popY, W: popW, H: popH}
 	v.pastePreviewRect = popR
+
+	// Register a catch-all click sink on popR before buttons so clicks on the
+	// popover body never pass through to underlying transcript blocks.
+	a.registerClick(popR, func() {})
 
 	a.fill(popR, a.styles.Raised)
 	title := fmt.Sprintf("Pasted text #%d (%d lines · %d chars)", ch.ID, ch.LineCount, utf8.RuneCountInString(ch.Content))

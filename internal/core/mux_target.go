@@ -370,12 +370,19 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 		return ws, p, nil
 	}
 
-	// Support tab.pane syntax (e.g. "1.term", "2.2", "@2.%5", "tests.agent").
+	// Support tab.pane syntax (e.g. "1.term", "2.2", "@2.%5", "tests.agent"),
+	// while still falling back to dotted pane titles (e.g. "README.md", "v1.2")
+	// when the prefix before '.' is not an explicit tab locator and no tab matches.
 	if dot := strings.IndexByte(panePart, '.'); dot > 0 {
 		tabPart := strings.TrimSpace(panePart[:dot])
 		rest := strings.TrimSpace(panePart[dot+1:])
 		tb, err := m.findTabInWorkspaceStrictLocked(ws, tabPart)
 		if err != nil {
+			if !isExplicitTabLocator(tabPart) && !strings.Contains(err.Error(), "ambiguous") {
+				if p := m.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
+					return ws, p, nil
+				}
+			}
 			return nil, nil, err
 		}
 		return m.resolvePaneInTabLocked(ws, tb, rest)
@@ -502,6 +509,22 @@ func (m *WorkspaceManager) findPaneByTitleInWorkspaceLocked(ws *Workspace, title
 		}
 	}
 	return partial
+}
+
+func isExplicitTabLocator(spec string) bool {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "@") {
+		return true
+	}
+	switch strings.ToLower(s) {
+	case "active", "next", "prev", "previous":
+		return true
+	}
+	_, err := strconv.Atoi(s)
+	return err == nil
 }
 
 func (m *WorkspaceManager) findTabInWorkspaceLocked(ws *Workspace, spec string) *WorkspaceTab {

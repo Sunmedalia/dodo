@@ -340,7 +340,7 @@ func TestSidebarCollapseHidesAllPanesAndRemovesPanesPill(t *testing.T) {
 	app.sidebarExpanded[ws1.ID] = true
 	_, tabs := app.mgr.WorkspaceTabs()
 	if len(tabs) > 0 {
-		app.sidebarTabExpanded[tabs[0].ID] = true
+		app.sidebarTabExpanded[sidebarTabKey{wsID: ws1.ID, tabID: tabs[0].ID}] = true
 	}
 	expandedEntries := app.sidebarEntries()
 	hasChild := false
@@ -474,5 +474,41 @@ func TestPaneRenameViaDoubleClickModalAndSidebarDisplay(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected sidebar entry for pane %d to reflect custom title 'Backend Reviewer'", hdr.paneID)
+	}
+}
+
+func TestPRReviewPass1TUIHardening(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+
+	// 1. sidebarTabExpanded is scoped by (wsID, tabID) so Tab 1 in ws1 does not toggle Tab 1 in ws2.
+	ws1 := app.curView.WS
+	_, _ = app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	ws2, _ := app.mgr.CreateSharedWorkspace("second", core.PaneAgent)
+	_, _ = app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	app.sidebarExpanded[ws1.ID] = true
+	app.sidebarExpanded[ws2.ID] = true
+	app.sidebarTabExpanded[sidebarTabKey{wsID: ws1.ID, tabID: 1}] = true
+	ws2PaneRows := 0
+	for _, e := range app.sidebarEntries() {
+		if e.isPane && e.wsID == ws2.ID {
+			ws2PaneRows++
+		}
+	}
+	if ws2PaneRows != 0 {
+		t.Fatalf("expected ws2 tab 1 NOT expanded when only ws1 tab 1 is expanded, got %d ws2 pane rows", ws2PaneRows)
+	}
+
+	// 2. RequestQuit sets clearSnapshotOnExit, while RequestQuitPreservingSnapshot preserves snapshot.
+	app2, _, _, _ := newTestApp(t, 120, 36)
+	app2.RequestQuit()
+	if !app2.clearSnapshotOnExit.Load() || app2.preserveSnapshotOnExit.Load() {
+		t.Fatalf("expected RequestQuit to set clearSnapshotOnExit=true, preserve=false")
+	}
+	app3, _, _, _ := newTestApp(t, 120, 36)
+	app3.RequestQuitPreservingSnapshot()
+	if app3.clearSnapshotOnExit.Load() || !app3.preserveSnapshotOnExit.Load() {
+		t.Fatalf("expected RequestQuitPreservingSnapshot to set preserve=true, clear=false")
 	}
 }

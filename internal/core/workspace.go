@@ -80,6 +80,29 @@ func (t *TerminalTab) SetExited(code int, err error) {
 	t.VTMu.Unlock()
 }
 
+// TitleSnapshot returns a thread-safe snapshot of the tab's title and whether
+// it is a user-assigned custom title.
+func (t *TerminalTab) TitleSnapshot() (title string, custom bool) {
+	if t == nil {
+		return "", false
+	}
+	t.VTMu.Lock()
+	title, custom = t.Title, t.CustomTitle
+	t.VTMu.Unlock()
+	return title, custom
+}
+
+// SetTitleState updates the tab's title and CustomTitle flag under VTMu.
+func (t *TerminalTab) SetTitleState(title string, custom bool) {
+	if t == nil {
+		return
+	}
+	t.VTMu.Lock()
+	t.Title = title
+	t.CustomTitle = custom
+	t.VTMu.Unlock()
+}
+
 type terminalSpawnOpts struct {
 	Dir       string
 	Title     string
@@ -1317,6 +1340,9 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 			}
 		})
 	}
+	if ct := strings.TrimSpace(termOpts.Title); ct != "" {
+		p.CustomTitle = ct
+	}
 	ws.Panes[id] = p
 	m.publishEvent(daemon.MuxEvent{
 		Type:        "pane.created",
@@ -1978,8 +2004,48 @@ func (m *WorkspaceManager) ResetLastWorkspace(wsID int) error {
 	return nil
 }
 
-// RenamePane sets a user-defined custom title on paneID across any pane kind.
-// Passing an empty string restores the pane's automatic title.
+func (m *WorkspaceManager) defaultShellBaseTitleLocked() string {
+	shell := m.cfg.Shell
+	if shell == "" {
+		shell = terminal.DefaultShell()
+	}
+	base := filepath.Base(shell)
+	if base == "" {
+		return "shell"
+	}
+	return base
+}
+
+func (m *WorkspaceManager) applyPaneRenameLocked(p *Pane, trimmed string) {
+	if p == nil {
+		return
+	}
+	p.CustomTitle = trimmed
+	if p.Kind != PaneTerminal {
+		return
+	}
+	if trimmed == "" {
+		fallback := m.defaultShellBaseTitleLocked()
+		for _, t := range p.Terms {
+			if t == nil {
+				continue
+			}
+			t.VTMu.Lock()
+			t.CustomTitle = false
+			if t.Session != nil && t.Session.Title != "" && !looksLikeHostCWDTitle(t.Session.Title, t.Session.CWD) {
+				t.Title = t.Session.Title
+			} else {
+				t.Title = fallback
+			}
+			t.VTMu.Unlock()
+		}
+		return
+	}
+	if t := p.ActiveTerminal(); t != nil {
+		t.SetTitleState(trimmed, true)
+	}
+}
+
 func (m *WorkspaceManager) RenamePane(paneID int, title string) bool {
 	if m == nil || paneID <= 0 {
 		return false
@@ -1992,26 +2058,7 @@ func (m *WorkspaceManager) RenamePane(paneID int, title string) bool {
 		if p == nil {
 			continue
 		}
-		p.CustomTitle = trimmed
-		if p.Kind == PaneTerminal {
-			if t := p.ActiveTerminal(); t != nil {
-				if trimmed == "" {
-					t.CustomTitle = false
-					if t.Session != nil {
-						t.VTMu.Lock()
-						if t.Session.Title != "" && !looksLikeHostCWDTitle(t.Session.Title, t.Session.CWD) {
-							t.Title = t.Session.Title
-						} else {
-							t.Title = ""
-						}
-						t.VTMu.Unlock()
-					}
-				} else {
-					t.Title = trimmed
-					t.CustomTitle = true
-				}
-			}
-		}
+		m.applyPaneRenameLocked(p, trimmed)
 		found = true
 		break
 	}
@@ -2035,8 +2082,10 @@ func (m *WorkspaceManager) PaneCustomTitle(paneID int) string {
 				return p.CustomTitle
 			}
 			if p.Kind == PaneTerminal {
-				if t := p.ActiveTerminal(); t != nil && t.CustomTitle && strings.TrimSpace(t.Title) != "" {
-					return strings.TrimSpace(t.Title)
+				if t := p.ActiveTerminal(); t != nil {
+					if title, custom := t.TitleSnapshot(); custom && strings.TrimSpace(title) != "" {
+						return strings.TrimSpace(title)
+					}
 				}
 			}
 			return ""

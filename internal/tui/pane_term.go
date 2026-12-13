@@ -32,8 +32,12 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		title = "$ Terminal"
 	}
 	if tab != nil {
-		label := tab.Title
-		if !tab.CustomTitle {
+		label, custom := tab.TitleSnapshot()
+		if ct := a.mgr.PaneCustomTitle(p.ID); ct != "" {
+			label = ct
+			custom = true
+		}
+		if !custom {
 			if det != nil && det.AgentName != "" {
 				label = det.AgentName
 			} else if ext != nil && ext.Agent != "" {
@@ -197,7 +201,8 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		a.fill(tabBarR, a.styles.Surface)
 		tx := inner.X + 1
 		for i, t := range p.Terms {
-			lbl := fmt.Sprintf(" %d:%s ", i+1, t.Title)
+			tTitle, _ := t.TitleSnapshot()
+			lbl := fmt.Sprintf(" %d:%s ", i+1, tTitle)
 			w := displayWidth(lbl)
 			if tx+w >= inner.X+inner.W-4 {
 				break

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 )
@@ -18,6 +19,14 @@ func (m *WorkspaceManager) muxNewWorkspace(ctx context.Context, req daemon.MuxNe
 			return daemon.MuxNewWorkspaceResponse{}, invalidControl("unknown pane kind " + req.Kind)
 		}
 		kind = k
+	}
+	if req.AgentID != "" {
+		m.mu.RLock()
+		allowed := config.SelectsNativeAgent(m.cfg.Agents, req.AgentID)
+		m.mu.RUnlock()
+		if !allowed {
+			return daemon.MuxNewWorkspaceResponse{}, invalidControl("external ACP agents are disabled; built-in dodo agent is active")
+		}
 	}
 	var ws *Workspace
 	var err error
@@ -34,7 +43,9 @@ func (m *WorkspaceManager) muxNewWorkspace(ctx context.Context, req daemon.MuxNe
 	}
 	if req.AgentID != "" {
 		if ag := ws.PrimaryAgent(); ag != nil {
-			_ = ag.SwitchAgent(req.AgentID)
+			if err := ag.SwitchAgent(req.AgentID); err != nil {
+				return daemon.MuxNewWorkspaceResponse{}, invalidControl(err.Error())
+			}
 		}
 	}
 	m.mu.RLock()

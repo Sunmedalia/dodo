@@ -572,4 +572,56 @@ func TestInboxCLIGeneratedMessageIDsEndToEnd(t *testing.T) {
 	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Deleted 1") {
 		t.Fatalf("delete by generated id failed: code=%d err=%v out=%q", code, err, out.String())
 	}
+
+	// --since and --up-to accept generated msg_... IDs; nonexistent --reply-to fails; typo before clear does NOT clear!
+	out.Reset()
+	_, _ = runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"send", "--inbox-file", inboxFile, "--from", "claude", "--to", "codex", "Third message",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	var resp3 daemon.MuxInboxResponse
+	_ = json.Unmarshal(out.Bytes(), &resp3)
+	id3 := resp3.Message.DisplayID()
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"list", "--inbox-file", inboxFile, "--since", id2,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
+		t.Fatalf("list --since %s failed: code=%d err=%v", id2, code, err)
+	}
+	var sinceResp daemon.MuxInboxResponse
+	_ = json.Unmarshal(out.Bytes(), &sinceResp)
+	if len(sinceResp.Messages) != 1 || sinceResp.Messages[0].DisplayID() != id3 {
+		t.Fatalf("expected list --since %s to return only %s, got %+v", id2, id3, sinceResp.Messages)
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"ack", "--inbox-file", inboxFile, "--reader", "claude", "--up-to", id2,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 1") {
+		t.Fatalf("ack --up-to %s failed: code=%d err=%v out=%q", id2, code, err, out.String())
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"send", "--inbox-file", inboxFile, "--reply-to", "msg_000000000000", "bad reply",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+		t.Fatalf("expected nonexistent --reply-to to fail, got code=%d err=%v", code, err)
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"typo", "clear", "--all", "--inbox-file", inboxFile,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 || !strings.Contains(err.Error(), "unknown inbox subcommand") {
+		t.Fatalf("expected 'typo clear --all' to fail as unknown subcommand, got code=%d err=%v", code, err)
+	}
+	// Verify inbox was NOT wiped by 'typo clear --all'.
+	out.Reset()
+	_, _ = runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"list", "--inbox-file", inboxFile,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	var afterTypo daemon.MuxInboxResponse
+	_ = json.Unmarshal(out.Bytes(), &afterTypo)
+	if len(afterTypo.Messages) < 2 {
+		t.Fatalf("expected messages preserved after rejected typo command, got %d", len(afterTypo.Messages))
+	}
 }

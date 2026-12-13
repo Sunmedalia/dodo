@@ -40,7 +40,7 @@ func TestBashShellIntegrationWrapsPromptCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ShellInitScript(bash): %v", err)
 	}
-	if !strings.Contains(script, "__dodo_precmd_start; ${PROMPT_COMMAND}; __dodo_precmd_end") {
-		t.Fatalf("expected bash integration to bracket existing PROMPT_COMMAND so hooks do not trigger false 133;C:\n%s", script)
+	if !strings.Contains(script, `PROMPT_COMMAND=$'__dodo_precmd_start\n'"${PROMPT_COMMAND}"$'\n__dodo_precmd_end'`) || !strings.Contains(script, `return "$ec"`) {
+		t.Fatalf("expected bash integration to newline-bracket existing PROMPT_COMMAND and preserve exit code:\n%s", script)
 	}
 }

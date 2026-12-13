@@ -185,6 +185,9 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		v.cache = nil
 		v.expanded = nil
 		v.lastTotal = 0
+		v.lastStart = 0
+		v.transcriptRect = core.Rect{}
+		v.transcriptLines = v.transcriptLines[:0]
 		v.selected = ""
 		v.blocks = nil
 		v.scrollLines = 0

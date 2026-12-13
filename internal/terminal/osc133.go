@@ -402,6 +402,7 @@ if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
       printf '\033]133;D;%d\033\\' "$ec"
       __dodo_cmd_started=0
     fi
+    return "$ec"
   }
   __dodo_precmd_end() {
     __dodo_osc7
@@ -419,7 +420,7 @@ if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
   trap '__dodo_preexec' DEBUG
   if [[ "${PROMPT_COMMAND:-}" != *"__dodo_precmd"* ]]; then
     if [[ -n "${PROMPT_COMMAND:-}" ]]; then
-      PROMPT_COMMAND="__dodo_precmd_start; ${PROMPT_COMMAND}; __dodo_precmd_end"
+      PROMPT_COMMAND=$'__dodo_precmd_start\n'"${PROMPT_COMMAND}"$'\n__dodo_precmd_end'
     else
       PROMPT_COMMAND="__dodo_precmd"
     fi

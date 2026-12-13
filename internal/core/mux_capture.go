@@ -133,7 +133,8 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 		}
 	case PaneTerminal:
 		if t := p.ActiveTerminal(); t != nil {
-			info.Title = t.Title
+			tabTitle, tabCustom := t.TitleSnapshot()
+			info.Title = tabTitle
 			info.CWD = t.Dir
 			exited, exitCode, _ := t.ExitStatus()
 			info.Exited = exited
@@ -170,7 +171,7 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 				}
 				idle := !exited && t.Session.IsShellIdle()
 				info.Idle = &idle
-			} else if !t.CustomTitle && isGenericShellTitle(info.Title) {
+			} else if !tabCustom && isGenericShellTitle(info.Title) {
 				info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
 			}
 		} else {
@@ -243,7 +244,7 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 					custom := strings.TrimSpace(p.CustomTitle) != ""
 					if !custom {
 						if t := p.ActiveTerminal(); t != nil {
-							custom = t.CustomTitle
+							_, custom = t.TitleSnapshot()
 						}
 					}
 					tasks = append(tasks, paneInspectTask{

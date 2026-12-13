@@ -224,18 +224,11 @@ func (m *WorkspaceManager) handleAgentInboxTool(_ context.Context, wsID, paneID 
 		if kerr != nil {
 			return "", kerr
 		}
-		replyTo := req.ReplyTo
-		replyToCode := strings.TrimSpace(req.ReplyToRef)
-		if replyTo == 0 && replyToCode != "" {
-			if rid, rerr := m.ResolveInboxID(replyToCode); rerr == nil {
-				replyTo = rid
-			}
-		}
 		saved, err := m.postInboxErr(inbox.Message{
 			WorkspaceID: wsID,
 			PaneID:      paneID,
-			ReplyTo:     replyTo,
-			ReplyToCode: replyToCode,
+			ReplyTo:     req.ReplyTo,
+			ReplyToCode: strings.TrimSpace(req.ReplyToRef),
 			From:        from,
 			To:          req.To,
 			Kind:        kind,
@@ -294,6 +287,16 @@ func (m *WorkspaceManager) FocusPaneByID(paneID int) (*Workspace, *Pane) {
 	return nil, nil
 }
 
+func inboxControlErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(err.Error(), "not found") {
+		return notFoundControl(err.Error())
+	}
+	return invalidControl(err.Error())
+}
+
 func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	if action == "" {
@@ -311,13 +314,13 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if strings.TrimSpace(req.MessageRef) != "" {
 			rid, rerr := m.ResolveInboxID(req.MessageRef)
 			if rerr != nil {
-				return daemon.MuxInboxResponse{}, notFoundControl(rerr.Error())
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 			}
 			id = rid
 		} else if id == 0 && len(req.MessageRefs) > 0 {
 			rid, rerr := m.ResolveInboxID(req.MessageRefs[0])
 			if rerr != nil {
-				return daemon.MuxInboxResponse{}, notFoundControl(rerr.Error())
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 			}
 			id = rid
 		} else if id == 0 && len(req.IDs) > 0 {
@@ -340,6 +343,14 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if req.Limit < 0 {
 			return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("invalid limit %d: must be >= 0", req.Limit))
 		}
+		sinceID := req.SinceID
+		if sinceID == 0 && strings.TrimSpace(req.SinceRef) != "" {
+			rid, rerr := m.ResolveInboxID(req.SinceRef)
+			if rerr != nil {
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+			}
+			sinceID = rid
+		}
 		wsID := 0
 		if !req.AllWorkspaces {
 			wsID = req.WorkspaceID
@@ -354,7 +365,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		reader := strings.TrimSpace(req.Reader)
 		f := inbox.Filter{
 			WorkspaceID: wsID,
-			SinceID:     req.SinceID,
+			SinceID:     sinceID,
 			From:        req.From,
 			Kind:        req.Kind,
 			Limit:       req.Limit,
@@ -445,21 +456,12 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if kerr != nil {
 			return daemon.MuxInboxResponse{}, invalidControl(kerr.Error())
 		}
-		replyTo := req.ReplyTo
-		replyToCode := strings.TrimSpace(req.ReplyToRef)
-		if replyTo == 0 && replyToCode != "" {
-			rid, rerr := m.ResolveInboxID(replyToCode)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, notFoundControl(rerr.Error())
-			}
-			replyTo = rid
-		}
 		saved, err := m.postInboxErr(inbox.Message{
 			WorkspaceID: wsID,
 			Workspace:   wsTitle,
 			PaneID:      paneID,
-			ReplyTo:     replyTo,
-			ReplyToCode: replyToCode,
+			ReplyTo:     req.ReplyTo,
+			ReplyToCode: strings.TrimSpace(req.ReplyToRef),
 			From:        from,
 			To:          req.To,
 			Kind:        kind,
@@ -469,7 +471,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			FilePath:    req.FilePath,
 		})
 		if err != nil {
-			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
 		}
 		return daemon.MuxInboxResponse{
 			OK:       true,
@@ -487,16 +489,31 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if len(req.MessageRefs) > 0 {
 			resolved, rerr := m.ResolveInboxIDs(req.MessageRefs)
 			if rerr != nil {
-				return daemon.MuxInboxResponse{}, notFoundControl(rerr.Error())
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 			}
 			ids = append(ids, resolved...)
 		}
-		n, err := m.ackInboxErr(reader, req.UpToID, ids)
-		if err != nil {
-			if strings.Contains(err.Error(), "not found") {
-				return daemon.MuxInboxResponse{}, notFoundControl(err.Error())
+		upToID := req.UpToID
+		if upToID == 0 && strings.TrimSpace(req.UpToRef) != "" {
+			rid, rerr := m.ResolveInboxID(req.UpToRef)
+			if rerr != nil {
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 			}
-			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
+			upToID = rid
+		}
+		if len(ids) == 0 && upToID == 0 && strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := m.ResolveInboxID(req.MessageRef)
+			if rerr != nil {
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+			}
+			ids = []uint64{rid}
+		}
+		if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
+			ids = []uint64{req.MessageID}
+		}
+		n, err := m.ackInboxErr(reader, upToID, ids)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
 		}
 		return daemon.MuxInboxResponse{
 			OK:       true,
@@ -517,16 +534,26 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if len(req.MessageRefs) > 0 {
 			resolved, rerr := m.ResolveInboxIDs(req.MessageRefs)
 			if rerr != nil {
-				return daemon.MuxInboxResponse{}, notFoundControl(rerr.Error())
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 			}
 			ids = append(ids, resolved...)
 		}
+		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := m.ResolveInboxID(req.MessageRef)
+			if rerr != nil {
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+			}
+			ids = []uint64{rid}
+		}
+		if len(ids) == 0 && req.MessageID > 0 {
+			ids = []uint64{req.MessageID}
+		}
+		if len(ids) == 0 {
+			return daemon.MuxInboxResponse{}, invalidControl("inbox unack requires at least one message id")
+		}
 		n, err := m.inbox.Unack(reader, ids)
 		if err != nil {
-			if strings.Contains(err.Error(), "not found") {
-				return daemon.MuxInboxResponse{}, notFoundControl(err.Error())
-			}
-			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
 		}
 		if n > 0 {
 			m.emitChange()
@@ -543,14 +570,14 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if len(req.MessageRefs) > 0 {
 			resolved, rerr := m.ResolveInboxIDs(req.MessageRefs)
 			if rerr != nil {
-				return daemon.MuxInboxResponse{}, notFoundControl(rerr.Error())
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 			}
 			ids = append(ids, resolved...)
 		}
 		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
 			rid, rerr := m.ResolveInboxID(req.MessageRef)
 			if rerr != nil {
-				return daemon.MuxInboxResponse{}, notFoundControl(rerr.Error())
+				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 			}
 			ids = []uint64{rid}
 		}
@@ -562,10 +589,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		}
 		n, err := m.deleteInboxErr(ids)
 		if err != nil {
-			if strings.Contains(err.Error(), "not found") {
-				return daemon.MuxInboxResponse{}, notFoundControl(err.Error())
-			}
-			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
 		}
 		return daemon.MuxInboxResponse{
 			OK:       true,

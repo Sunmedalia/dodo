@@ -756,7 +756,9 @@ type MuxInboxRequest struct {
 	Reader        string   `json:"reader,omitempty"`
 	UnreadOnly    bool     `json:"unreadOnly,omitempty"`
 	SinceID       uint64   `json:"sinceId,omitempty"`
+	SinceRef      string   `json:"sinceRef,omitempty"`
 	UpToID        uint64   `json:"upToId,omitempty"`
+	UpToRef       string   `json:"upToRef,omitempty"`
 	IDs           []uint64 `json:"ids,omitempty"`
 	MessageRefs   []string `json:"messageRefs,omitempty"`
 	Limit         int      `json:"limit,omitempty"`

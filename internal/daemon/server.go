@@ -52,6 +52,14 @@ type StateSnapshot struct {
 	RunningLanes       int
 }
 
+// ShutdownOptions carries parameters for ModeShutdown RPC requests.
+type ShutdownOptions struct {
+	Force       bool
+	IdleOnly    bool
+	KeepSession bool
+	Timeout     time.Duration
+}
+
 // Server listens on a Unix domain socket and brokers client attach, ping, and
 // shutdown requests for a single Dodo workspace daemon.
 type Server struct {
@@ -76,13 +84,14 @@ type Server struct {
 	firstAttachCh   chan struct{}
 	firstAttachOnce sync.Once
 
-	stateMu             sync.RWMutex
-	state               StateSnapshot
-	lastAttachedAt      time.Time
-	shutdownHandler     func(force bool, timeout time.Duration) error
-	idleShutdownHandler func(force, idleOnly bool, timeout time.Duration) error
-	controlHandler      func(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error)
-	subscribeHandler    func(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error
+	stateMu                sync.RWMutex
+	state                  StateSnapshot
+	lastAttachedAt         time.Time
+	shutdownHandler        func(force bool, timeout time.Duration) error
+	idleShutdownHandler    func(force, idleOnly bool, timeout time.Duration) error
+	shutdownOptionsHandler func(opts ShutdownOptions) error
+	controlHandler         func(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error)
+	subscribeHandler       func(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error
 
 	wg sync.WaitGroup
 }
@@ -176,6 +185,14 @@ func (s *Server) SetShutdownHandler(fn func(force bool, timeout time.Duration) e
 func (s *Server) SetShutdownHandlerWithOptions(fn func(force, idleOnly bool, timeout time.Duration) error) {
 	s.stateMu.Lock()
 	s.idleShutdownHandler = fn
+	s.stateMu.Unlock()
+}
+
+// SetShutdownOptionsHandler installs a shutdown callback receiving full ShutdownOptions
+// including Force, IdleOnly, KeepSession, and Timeout.
+func (s *Server) SetShutdownOptionsHandler(fn func(opts ShutdownOptions) error) {
+	s.stateMu.Lock()
+	s.shutdownOptionsHandler = fn
 	s.stateMu.Unlock()
 }
 
@@ -390,6 +407,7 @@ func (s *Server) handleConn(conn net.Conn) {
 func (s *Server) handleShutdown(conn net.Conn, hello HelloRequest) {
 	defer conn.Close()
 	s.stateMu.RLock()
+	fullOptHandler := s.shutdownOptionsHandler
 	optHandler := s.idleShutdownHandler
 	handler := s.shutdownHandler
 	st := s.state
@@ -401,7 +419,14 @@ func (s *Server) handleShutdown(conn net.Conn, hello HelloRequest) {
 	}
 
 	var err error
-	if optHandler != nil {
+	if fullOptHandler != nil {
+		err = fullOptHandler(ShutdownOptions{
+			Force:       hello.Force,
+			IdleOnly:    hello.IdleOnly,
+			KeepSession: hello.KeepSession,
+			Timeout:     checkTimeout,
+		})
+	} else if optHandler != nil {
 		err = optHandler(hello.Force, hello.IdleOnly, checkTimeout)
 	} else {
 		if !hello.Force && hello.IdleOnly {

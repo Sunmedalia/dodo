@@ -1194,20 +1194,33 @@ func (a *AgentController) ListRewindPoints() []RewindPoint {
 	lineage := nr.sess.Store().ActiveLineageNodes()
 	cps := nr.sess.Checkpoints() // newest-first
 
-	// Map lineage node IDs to ordinal positions so we can associate each user
-	// turn with checkpoints recorded at or after that turn.
-	nodePos := make(map[string]int, len(lineage))
+	// Map active-lineage NodeCheckpoint positions so abandoned-branch checkpoints
+	// created before a conversation-only rewind are never misattributed to active turns.
+	lineageCPPos := make(map[string]int)
 	for i, n := range lineage {
-		nodePos[n.ID] = i
+		if n.Kind == harness.NodeCheckpoint && n.CheckpointID != "" {
+			lineageCPPos[n.CheckpointID] = i
+		}
 	}
-	cpPos := func(beforeID string) int {
-		if beforeID == "" {
-			return -1
+	// CheckpointStore.rewind(target) rolls back target and every newer checkpoint
+	// (cps[0..targetIdx] since cps is newest-first). Compute the exact union of
+	// affected file paths so the UI never under-reports reverted files.
+	unionFilesFrom := func(cpIdx int) []string {
+		if cpIdx < 0 || cpIdx >= len(cps) {
+			return nil
 		}
-		if pos, ok := nodePos[beforeID]; ok {
-			return pos
+		fileSet := make(map[string]bool)
+		var files []string
+		for j := 0; j <= cpIdx; j++ {
+			for fp := range cps[j].Files {
+				if !fileSet[fp] {
+					fileSet[fp] = true
+					files = append(files, fp)
+				}
+			}
 		}
-		return -2
+		sort.Strings(files)
+		return files
 	}
 
 	var pts []RewindPoint
@@ -1228,33 +1241,22 @@ func (a *AgentController) ListRewindPoints() []RewindPoint {
 		if prompt == "" {
 			continue
 		}
-		turnBeforePos := cpPos(node.ParentID)
-		// Find all checkpoints from this turn onward (oldest matching checkpoint
-		// is the one whose Rewind rolls back all edits from this turn onward).
+		// Find the oldest active-lineage checkpoint created at or after this user turn.
 		var earliestCPID string
-		fileSet := make(map[string]bool)
-		var files []string
-		// Iterate oldest-to-newest across cps (cps is newest-first).
+		earliestCPIdx := -1
 		for ci := len(cps) - 1; ci >= 0; ci-- {
 			cp := cps[ci]
-			pos := cpPos(cp.BeforeNodeID)
-			if pos == -2 {
+			cpPos, onActiveBranch := lineageCPPos[cp.ID]
+			if !onActiveBranch || cpPos <= i {
 				continue
 			}
-			if pos >= turnBeforePos {
-				if earliestCPID == "" {
-					earliestCPID = cp.ID
-				}
-				usedCPs[cp.ID] = true
-				for fp := range cp.Files {
-					if !fileSet[fp] {
-						fileSet[fp] = true
-						files = append(files, fp)
-					}
-				}
+			if earliestCPID == "" {
+				earliestCPID = cp.ID
+				earliestCPIdx = ci
 			}
+			usedCPs[cp.ID] = true
 		}
-		sort.Strings(files)
+		files := unionFilesFrom(earliestCPIdx)
 		id := "node:" + node.ParentID
 		if earliestCPID != "" {
 			id = earliestCPID
@@ -1270,16 +1272,15 @@ func (a *AgentController) ListRewindPoints() []RewindPoint {
 		})
 	}
 
-	// Include any standalone checkpoints that did not map to a user message node.
-	for _, cp := range cps {
+	// Include any standalone active-lineage checkpoints not mapped to a user message node.
+	for ci, cp := range cps {
 		if usedCPs[cp.ID] {
 			continue
 		}
-		files := make([]string, 0, len(cp.Files))
-		for fp := range cp.Files {
-			files = append(files, fp)
+		if _, onActiveBranch := lineageCPPos[cp.ID]; !onActiveBranch {
+			continue
 		}
-		sort.Strings(files)
+		files := unionFilesFrom(ci)
 		label := strings.TrimSpace(cp.Label)
 		if label == "" {
 			label = cp.ID
@@ -1376,16 +1377,19 @@ func (a *AgentController) RewindToPoint(ctx context.Context, pt RewindPoint, res
 	}()
 
 	var msg string
+	var rewindErr error
+	filesRestored := false
 	if restoreFiles && pt.CheckpointID != "" {
 		restored, err := nr.sess.Rewind(ctx, pt.CheckpointID)
 		if err != nil {
 			return "", err
 		}
+		filesRestored = true
 		// Ensure conversation also sits at pt.BeforeNodeID if the selected
 		// turn preceded the earliest file-editing checkpoint.
 		if nr.sess.Store().LeafID() != pt.BeforeNodeID {
 			if err := nr.sess.RewindConversation(pt.BeforeNodeID); err != nil {
-				return "", err
+				rewindErr = err
 			}
 		}
 		msg = fmt.Sprintf("Rewound conversation and restored %d file(s)", len(restored))
@@ -1401,11 +1405,16 @@ func (a *AgentController) RewindToPoint(ctx context.Context, pt RewindPoint, res
 	a.items = nil
 	a.draft = ""
 	a.replayLineageLocked(lineage)
-	a.appendSystemLocked(msg)
+	if rewindErr == nil {
+		a.appendSystemLocked(msg)
+	}
 	a.mu.Unlock()
 
-	if restoreFiles && a.review != nil {
+	if filesRestored && a.review != nil {
 		_ = a.review.RefreshFromGit(ctx)
+	}
+	if rewindErr != nil {
+		return "", rewindErr
 	}
 	return msg, nil
 }

@@ -1157,6 +1157,7 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 			Action: func() {
 				a.switchWorkspaceTab(wsID, tabID)
 				a.restorePane(paneID)
+				a.SyncFocusWithActivePane()
 			},
 		})
 	} else {
@@ -1197,17 +1198,19 @@ func (a *App) openJumpPaneModal() {
 	}
 	statuses := a.mgr.WorkspaceStatuses()
 	var items []ModalItem
-	for wsIdx, ws := range statuses {
-		wsSlot := wsIdx + 1
+	for _, ws := range statuses {
 		for _, tab := range ws.Tabs {
 			for _, ps := range tab.Panes {
 				tag := ps.Tag
 				if tag == "" {
 					tag = fmt.Sprintf("%%%d", ps.ID)
 				}
-				fullTag := fmt.Sprintf("%d:%s", wsSlot, tag)
+				fullTag := ps.FullTag
+				if fullTag == "" {
+					fullTag = fmt.Sprintf("%d:%s", ws.WorkspaceID, tag)
+				}
 				name := ps.Title
-				if ps.AgentName != "" {
+				if !ps.CustomTitle && ps.AgentName != "" {
 					name = ps.AgentName
 				}
 				state := ps.State
@@ -1229,8 +1232,8 @@ func (a *App) openJumpPaneModal() {
 							a.restorePane(paneID)
 						} else {
 							a.focusPane(paneID)
-							a.SyncFocusWithActivePane()
 						}
+						a.SyncFocusWithActivePane()
 					},
 				})
 			}

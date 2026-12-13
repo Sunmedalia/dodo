@@ -684,10 +684,18 @@ func hookCmdUninstall(args []string, env muxCLIEnv) (int, error) {
 func hookCmdStatus(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("hook status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	if g.ConfigPath == "" {
+		g.ConfigPath = config.ResolveGlobalConfigPath("")
+	}
+	bindCommonMuxFlags(fs, &g)
 	project := fs.Bool("project", false, "check project-local settings")
-	jsonOut := fs.Bool("json", g.JSON, "json output")
 	_, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(env.Stdout)
+			fs.Usage()
+			return 0, nil
+		}
 		return 1, err
 	}
 	scope := "user"
@@ -695,15 +703,15 @@ func hookCmdStatus(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		scope = "project"
 	}
 	var extraPaths []string
-	if cfg, cerr := config.Load(config.ResolveGlobalConfigPath("")); cerr == nil {
+	if cfg, cerr := config.Load(g.ConfigPath); cerr == nil {
 		extraPaths = cfg.ExtraPaths
 	}
 	statuses := config.DetectExternalHarnesses(config.HarnessDetectOptions{
 		Project:    *project,
 		ExtraPaths: extraPaths,
 	})
-	d, dErr := resolveMuxDaemon(muxGlobalOpts{ConfigPath: config.Path()})
-	if *jsonOut {
+	d, dErr := resolveMuxDaemon(g)
+	if g.JSON {
 		type daemonStatus struct {
 			Reachable  bool   `json:"reachable"`
 			SocketPath string `json:"socketPath,omitempty"`

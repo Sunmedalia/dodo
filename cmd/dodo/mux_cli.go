@@ -52,7 +52,7 @@ func runMuxCLI(args []string) (int, error) {
 // --json) that appear before the subcommand name, returning the remaining args.
 func extractMuxGlobals(args []string) (muxGlobalOpts, []string, error) {
 	opts := muxGlobalOpts{
-		ConfigPath: config.Path(),
+		ConfigPath: config.ResolveGlobalConfigPath(""),
 	}
 	var rest []string
 	i := 0
@@ -218,6 +218,14 @@ func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 	sub := strings.ToLower(strings.TrimSpace(rest[0]))
 	subArgs := rest[1:]
 
+	code, err := dispatchMuxSubcommand(globals, sub, subArgs, env)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0, nil
+	}
+	return code, err
+}
+
+func dispatchMuxSubcommand(globals muxGlobalOpts, sub string, subArgs []string, env muxCLIEnv) (int, error) {
 	switch sub {
 	case "help", "-h", "--help":
 		printMuxHelp(env.Stdout)
@@ -587,6 +595,7 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
 	noSession := fs.Bool("no-session", false, "start without restoring workspace session")
+	restoreSession := fs.Bool("restore-session", false, "automatically restore the saved workbench snapshot on startup")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -652,6 +661,8 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		if *noSession {
 			spawnArgs = append(spawnArgs, "--no-session")
+		} else if *restoreSession {
+			spawnArgs = append(spawnArgs, "--daemon-restore-session")
 		}
 		if targetFile != "" {
 			spawnArgs = append(spawnArgs, targetFile)
@@ -1187,6 +1198,9 @@ func muxCmdExec(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	var rawArgs []string
 	rawArgs = append(rawArgs, rawBeforeDash...)
 	if hasDashDash {
+		if len(rawBeforeDash) > 0 {
+			rawArgs = append(rawArgs, "--")
+		}
 		rawArgs = append(rawArgs, explicitAfterDash...)
 	}
 	if len(rawArgs) == 0 || strings.TrimSpace(rawArgs[0]) == "" {

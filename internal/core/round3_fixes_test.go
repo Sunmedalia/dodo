@@ -336,3 +336,60 @@ func TestDefaultSessionRestoreAndClearSessionSnapshot(t *testing.T) {
 		t.Fatalf("expected error loading removed snapshot after ClearSessionSnapshot")
 	}
 }
+
+func TestPRReviewPass1CoreHardening(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	// 1. FullTag uses ws.ID (not slice index) even after closing an earlier workspace.
+	ws2, _ := mgr.CreateSharedWorkspace("ws2", PaneTerminal)
+	ws3, _ := mgr.CreateSharedWorkspace("ws3", PaneTerminal)
+	if err := mgr.CloseWorkspace(ws2.ID); err != nil {
+		t.Fatalf("CloseWorkspace(ws2): %v", err)
+	}
+	p3 := ws3.ActivePane()
+	_, fullTag := mgr.PaneTag(p3.ID)
+	wantFull := fmt.Sprintf("%d:1a", ws3.ID)
+	if fullTag != wantFull {
+		t.Fatalf("expected FullTag=%q (using ws.ID), got %q", wantFull, fullTag)
+	}
+	mgr.mu.RLock()
+	_, resolved, rerr := mgr.resolveTargetLocked(fullTag)
+	mgr.mu.RUnlock()
+	if rerr != nil || resolved == nil || resolved.ID != p3.ID {
+		t.Fatalf("resolveTargetLocked(%q) = (%v, %v), want pane %%%d", fullTag, resolved, rerr, p3.ID)
+	}
+
+	// 2. Dotted custom pane titles (e.g. README.md) resolve via ws:README.md.
+	if !mgr.RenamePane(p3.ID, "README.md") {
+		t.Fatal("RenamePane README.md failed")
+	}
+	mgr.mu.RLock()
+	_, dottedPane, derr := mgr.resolveTargetLocked(fmt.Sprintf("%d:README.md", ws3.ID))
+	mgr.mu.RUnlock()
+	if derr != nil || dottedPane == nil || dottedPane.ID != p3.ID {
+		t.Fatalf("expected dotted pane title to resolve to %%%d, got (%v, %v)", p3.ID, dottedPane, derr)
+	}
+
+	// 3. Clearing terminal custom title restores non-empty shell fallback across sub-tabs.
+	if !mgr.RenamePane(p3.ID, "") {
+		t.Fatal("RenamePane clear failed")
+	}
+	tabTitle, tabCustom := p3.ActiveTerminal().TitleSnapshot()
+	if tabCustom || strings.TrimSpace(tabTitle) == "" {
+		t.Fatalf("expected non-empty fallback shell title with CustomTitle=false, got (%q, %v)", tabTitle, tabCustom)
+	}
+
+	// 4. muxNewWorkspace with external ACP agent fails cleanly without leaking workspace.
+	beforeWS := len(mgr.Workspaces())
+	if _, err := mgr.muxNewWorkspace(context.Background(), daemon.MuxNewWorkspaceRequest{AgentID: "claude"}); err == nil {
+		t.Fatal("expected muxNewWorkspace --agent claude to return disabled-ACP error")
+	}
+	if len(mgr.Workspaces()) != beforeWS {
+		t.Fatalf("expected no leaked workspace on rejected AgentID, count changed %d -> %d", beforeWS, len(mgr.Workspaces()))
+	}
+}

@@ -275,6 +275,11 @@ func (v *agentPaneView) undo() bool {
 	v.input = []rune(top.text)
 	v.cursor = min(len(v.input), max(0, top.cursor))
 	v.pastedChunks = clonePastedChunks(top.pastedChunks)
+	for _, ch := range v.pastedChunks {
+		if ch.ID >= v.nextPasteID {
+			v.nextPasteID = ch.ID + 1
+		}
+	}
 	v.histIdx = -1
 	v.desiredCol = -1
 	return true
@@ -294,6 +299,11 @@ func (v *agentPaneView) redo() bool {
 	v.input = []rune(top.text)
 	v.cursor = min(len(v.input), max(0, top.cursor))
 	v.pastedChunks = clonePastedChunks(top.pastedChunks)
+	for _, ch := range v.pastedChunks {
+		if ch.ID >= v.nextPasteID {
+			v.nextPasteID = ch.ID + 1
+		}
+	}
 	v.histIdx = -1
 	v.desiredCol = -1
 	return true

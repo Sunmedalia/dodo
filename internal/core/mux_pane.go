@@ -301,26 +301,7 @@ func (m *WorkspaceManager) muxRenamePane(req daemon.MuxRenameRequest) (daemon.Mu
 		return daemon.MuxOKResponse{}, err
 	}
 	title := strings.TrimSpace(req.Title)
-	p.CustomTitle = title
-	if p.Kind == PaneTerminal {
-		if t := p.ActiveTerminal(); t != nil {
-			if title == "" {
-				t.CustomTitle = false
-				if t.Session != nil {
-					t.VTMu.Lock()
-					if t.Session.Title != "" && !looksLikeHostCWDTitle(t.Session.Title, t.Session.CWD) {
-						t.Title = t.Session.Title
-					} else {
-						t.Title = ""
-					}
-					t.VTMu.Unlock()
-				}
-			} else {
-				t.Title = title
-				t.CustomTitle = true
-			}
-		}
-	}
+	m.applyPaneRenameLocked(p, title)
 	wsID, paneID := ws.ID, p.ID
 	m.mu.Unlock()
 	m.emitChange()

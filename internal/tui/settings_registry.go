@@ -393,7 +393,17 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			action: func() {
 				a.toggleSidebarShowPanes()
 			},
-			reset: a.makeResetAction("sidebarShowPanes", "Show Panes in Sidebar", func() error { return a.persistSidebarShowPanes(def.SidebarShowPanes) }),
+			reset: a.makeResetAction("sidebarShowPanes", "Show Panes in Sidebar", func() error {
+				if err := a.persistSidebarShowPanes(def.SidebarShowPanes); err != nil {
+					return err
+				}
+				if def.SidebarShowPanes {
+					a.expandAllSidebarNodes()
+				} else {
+					a.collapseAllSidebarNodes()
+				}
+				return nil
+			}),
 		},
 		{
 			id:         "desktopNotifications",

@@ -404,22 +404,30 @@ func (s *Store) Post(msg Message) (Message, error) {
 		} else {
 			msg.Code = strings.ToLower(strings.TrimSpace(msg.Code))
 		}
-		if msg.ReplyTo > 0 && strings.TrimSpace(msg.ReplyToCode) == "" {
+		if strings.TrimSpace(msg.ReplyToCode) != "" {
+			pid, rerr := s.resolveIDLocked(msg.ReplyToCode)
+			if rerr != nil {
+				return rerr
+			}
+			msg.ReplyTo = pid
+			msg.ReplyToCode = ""
 			for _, existing := range s.msgs {
-				if existing.ID == msg.ReplyTo {
+				if existing.ID == pid {
 					msg.ReplyToCode = existing.DisplayID()
 					break
 				}
 			}
-		} else if msg.ReplyTo == 0 && strings.TrimSpace(msg.ReplyToCode) != "" {
-			if pid, err := s.resolveIDLocked(msg.ReplyToCode); err == nil {
-				msg.ReplyTo = pid
-				for _, existing := range s.msgs {
-					if existing.ID == pid {
-						msg.ReplyToCode = existing.DisplayID()
-						break
-					}
+		} else if msg.ReplyTo > 0 {
+			matched := false
+			for _, existing := range s.msgs {
+				if existing.ID == msg.ReplyTo {
+					msg.ReplyToCode = existing.DisplayID()
+					matched = true
+					break
 				}
+			}
+			if !matched {
+				return fmt.Errorf("inbox message %s not found", FormatMessageID(msg.ReplyTo))
 			}
 		}
 		if msg.Timestamp.IsZero() {
@@ -1010,6 +1018,20 @@ func (s *Store) loadLocked() error {
 			m.Code = legacyDerivedMessageCode(m)
 		}
 		loaded = append(loaded, m)
+	}
+	// Backfill ReplyToCode for legacy JSONL replies referencing numeric IDs.
+	codeByID := make(map[uint64]string, len(loaded))
+	for _, m := range loaded {
+		if m.ID > 0 && m.Code != "" {
+			codeByID[m.ID] = m.Code
+		}
+	}
+	for i := range loaded {
+		if loaded[i].ReplyTo > 0 && strings.TrimSpace(loaded[i].ReplyToCode) == "" {
+			if c := codeByID[loaded[i].ReplyTo]; c != "" {
+				loaded[i].ReplyToCode = c
+			}
+		}
 	}
 	if len(loaded) > s.maxMsgs {
 		loaded = loaded[len(loaded)-s.maxMsgs:]

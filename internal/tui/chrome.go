@@ -424,7 +424,7 @@ func (a *App) sidebarEntries() []sidebarEntry {
 					ws:        st,
 					tab:       tab,
 				})
-				if len(tab.Panes) > 1 && a.sidebarTabExpanded[tab.ID] {
+				if len(tab.Panes) > 1 && a.sidebarTabExpanded[sidebarTabKey{wsID: st.WorkspaceID, tabID: tab.ID}] {
 					for k, pane := range tab.Panes {
 						entries = append(entries, sidebarEntry{
 							isPane:        true,
@@ -713,8 +713,8 @@ func (a *App) drawSidebar() {
 							a.restorePane(agPaneID)
 						} else {
 							a.focusPane(agPaneID)
-							a.SyncFocusWithActivePane()
 						}
+						a.SyncFocusWithActivePane()
 					})
 					y++
 				}
@@ -838,8 +838,8 @@ func (a *App) drawSidebar() {
 					a.restorePane(paneID)
 				} else {
 					a.focusPane(paneID)
-					a.SyncFocusWithActivePane()
 				}
+				a.SyncFocusWithActivePane()
 			})
 			a.registerRightClick(rowR, func() {
 				a.openPaneContextMenu(rowR, wsID, tabID, paneID, hidden)
@@ -856,7 +856,7 @@ func (a *App) drawSidebar() {
 			rowSt = a.styles.Raised.Foreground(a.palette.FG).Bold(true)
 			treeSt = a.styles.Raised.Foreground(a.palette.Accent)
 			a.fill(rowR, rowSt)
-			if !(len(e.tab.Panes) > 1 && a.sidebarTabExpanded[e.tabID]) {
+			if !(len(e.tab.Panes) > 1 && a.sidebarTabExpanded[sidebarTabKey{wsID: e.wsID, tabID: e.tabID}]) {
 				mark := "┃"
 				if a.ascii {
 					mark = ">"
@@ -920,7 +920,7 @@ func (a *App) drawSidebar() {
 		panePillW := 0
 		if len(e.tab.Panes) > 1 {
 			expMark := a.caretRight()
-			if a.sidebarTabExpanded[tabID] {
+			if a.sidebarTabExpanded[sidebarTabKey{wsID: wsID, tabID: tabID}] {
 				expMark = a.caretDown()
 			}
 			panePill = fmt.Sprintf("%s%dp", expMark, len(e.tab.Panes))
@@ -931,9 +931,10 @@ func (a *App) drawSidebar() {
 			a.put(px, y, panePillW, panePill, rowSt.Foreground(a.palette.Muted))
 			a.registerClick(core.Rect{X: px, Y: y, W: panePillW, H: 1}, func() {
 				if a.sidebarTabExpanded == nil {
-					a.sidebarTabExpanded = map[int]bool{}
+					a.sidebarTabExpanded = map[sidebarTabKey]bool{}
 				}
-				a.sidebarTabExpanded[tabID] = !a.sidebarTabExpanded[tabID]
+				k := sidebarTabKey{wsID: wsID, tabID: tabID}
+				a.sidebarTabExpanded[k] = !a.sidebarTabExpanded[k]
 			})
 			rightW += panePillW + 1
 		}

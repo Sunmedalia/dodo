@@ -17,6 +17,7 @@ type InboxRequest struct {
 	UnreadOnly    bool     `json:"unread_only,omitempty"`
 	AllWorkspaces bool     `json:"all_workspaces,omitempty"`
 	SinceID       uint64   `json:"since_id,omitempty"`
+	SinceRef      string   `json:"since_ref,omitempty"`
 	MessageID     uint64   `json:"message_id,omitempty"`
 	MessageRef    string   `json:"message_ref,omitempty"`
 	ReplyTo       uint64   `json:"reply_to,omitempty"`
@@ -28,6 +29,7 @@ type InboxRequest struct {
 	IDs           []uint64 `json:"ids,omitempty"`
 	IDRefs        []string `json:"id_refs,omitempty"`
 	UpToID        uint64   `json:"up_to_id,omitempty"`
+	UpToRef       string   `json:"up_to_ref,omitempty"`
 }
 
 func parseFlexMsgRef(raw json.RawMessage) (ref string, num uint64, err error) {
@@ -86,7 +88,7 @@ func (r *InboxRequest) UnmarshalJSON(data []byte) error {
 	r.Message = raw.Message
 
 	var err error
-	if _, r.SinceID, err = parseFlexMsgRef(raw.SinceID); err != nil {
+	if r.SinceRef, r.SinceID, err = parseFlexMsgRef(raw.SinceID); err != nil {
 		return fmt.Errorf("since_id: %w", err)
 	}
 	if r.MessageRef, r.MessageID, err = parseFlexMsgRef(raw.MessageID); err != nil {
@@ -95,7 +97,7 @@ func (r *InboxRequest) UnmarshalJSON(data []byte) error {
 	if r.ReplyToRef, r.ReplyTo, err = parseFlexMsgRef(raw.ReplyTo); err != nil {
 		return fmt.Errorf("reply_to: %w", err)
 	}
-	if _, r.UpToID, err = parseFlexMsgRef(raw.UpToID); err != nil {
+	if r.UpToRef, r.UpToID, err = parseFlexMsgRef(raw.UpToID); err != nil {
 		return fmt.Errorf("up_to_id: %w", err)
 	}
 	if len(raw.IDs) > 0 {
@@ -147,12 +149,15 @@ func (InboxTool) Schema() json.RawMessage {
       "description": "For action='list', include messages across all workspaces."
     },
     "since_id": {
-      "description": "For action='list', return only messages with sequence id > since_id."
+      "type": "string",
+      "description": "For action='list', return only messages posted after this message ID (e.g. 'msg_a7f3c91e4b2d' or legacy integer)."
     },
     "message_id": {
-      "description": "For action='get' or 'delete', target message ID (e.g. 'msg_a7f3c91e4b2d' or legacy integer)."
+      "type": "string",
+      "description": "For action='get'/'ack'/'unack'/'delete', target message ID (e.g. 'msg_a7f3c91e4b2d' or legacy integer)."
     },
     "reply_to": {
+      "type": "string",
       "description": "For action='send', optional parent message ID being replied to (e.g. 'msg_a7f3c91e4b2d')."
     },
     "limit": {
@@ -174,10 +179,12 @@ func (InboxTool) Schema() json.RawMessage {
     },
     "ids": {
       "type": "array",
+      "items": { "type": "string" },
       "description": "For action='ack'/'unack'/'delete', specific message IDs (e.g. ['msg_a7f3c91e4b2d'])."
     },
     "up_to_id": {
-      "description": "For action='ack', mark all messages with id <= up_to_id as read (0 = all)."
+      "type": "string",
+      "description": "For action='ack', mark all messages up to and including this message ID as read (e.g. 'msg_a7f3c91e4b2d', omit or '0' for all)."
     }
   },
   "required": ["action"]
@@ -261,9 +268,17 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		if req.AllWorkspaces {
 			listWS = 0
 		}
+		sinceID := req.SinceID
+		if sinceID == 0 && strings.TrimSpace(req.SinceRef) != "" {
+			rid, rerr := st.ResolveID(req.SinceRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			sinceID = rid
+		}
 		f := inbox.Filter{
 			WorkspaceID: listWS,
-			SinceID:     req.SinceID,
+			SinceID:     sinceID,
 			To:          req.To,
 			Kind:        req.Kind,
 			Limit:       limit,
@@ -384,7 +399,25 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 			}
 			ids = append(ids, resolved...)
 		}
-		n, err := st.Ack(reader, req.UpToID, ids)
+		upToID := req.UpToID
+		if upToID == 0 && strings.TrimSpace(req.UpToRef) != "" {
+			rid, rerr := st.ResolveID(req.UpToRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			upToID = rid
+		}
+		if len(ids) == 0 && upToID == 0 && strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := st.ResolveID(req.MessageRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = []uint64{rid}
+		}
+		if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
+			ids = []uint64{req.MessageID}
+		}
+		n, err := st.Ack(reader, upToID, ids)
 		if err != nil {
 			return "", err
 		}

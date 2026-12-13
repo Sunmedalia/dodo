@@ -152,6 +152,13 @@ type AppOptions struct {
 	OnQuit                    func()
 }
 
+// sidebarTabKey scopes sidebar tab expansion by (workspaceID, tabID) because
+// tab IDs are monotonic per workspace rather than globally unique.
+type sidebarTabKey struct {
+	wsID  int
+	tabID int
+}
+
 // App is the clean presentation & input-routing shell for dodo.
 type App struct {
 	mgr                  *core.WorkspaceManager
@@ -191,9 +198,9 @@ type App struct {
 	sidebarManual      bool
 	sidebarWidth       int // 0 = auto default; >0 = user-resized width within [min, max]
 	sidebarIdx         int
-	sidebarExpanded    map[int]bool // workspaces explicitly expanded in sidebar
-	sidebarTabExpanded map[int]bool // multi-tab workspace tabs explicitly expanded to show panes
-	prefix             string       // armed chord prefix (e.g. "ctrl+space")
+	sidebarExpanded    map[int]bool           // workspaces explicitly expanded in sidebar
+	sidebarTabExpanded map[sidebarTabKey]bool // multi-tab workspace tabs explicitly expanded to show panes
+	prefix             string                 // armed chord prefix (e.g. "ctrl+space")
 	bindings           map[string]string
 	termLocked         bool // Zellij-style passthrough lock for FocusTerminal
 	lockedPending      []*tcell.EventKey
@@ -276,20 +283,22 @@ type App struct {
 	lastWatchedWorkspaceRoot string
 
 	// Event loop channels & tracked background task lifecycle
-	notifyCh        chan struct{}
-	termNotifyCh    chan struct{}
-	moreTermOutput  bool
-	termDataCh      chan struct{}
-	clipReadyCh     chan struct{}
-	pendingClipMu   sync.Mutex
-	pendingClipText string
-	hasPendingClip  bool
-	postCh          chan func()
-	quitCh          chan struct{}
-	quitOnce        sync.Once
-	quitFlag        atomic.Bool
-	loopRunning     atomic.Bool
-	detachReq       bool
+	notifyCh               chan struct{}
+	termNotifyCh           chan struct{}
+	moreTermOutput         bool
+	termDataCh             chan struct{}
+	clipReadyCh            chan struct{}
+	pendingClipMu          sync.Mutex
+	pendingClipText        string
+	hasPendingClip         bool
+	postCh                 chan func()
+	quitCh                 chan struct{}
+	quitOnce               sync.Once
+	quitFlag               atomic.Bool
+	clearSnapshotOnExit    atomic.Bool
+	preserveSnapshotOnExit atomic.Bool
+	loopRunning            atomic.Bool
+	detachReq              bool
 
 	bgMu     sync.Mutex
 	bgClosed bool
@@ -345,7 +354,7 @@ func New(opts AppOptions) *App {
 		savedSideOpen:        sidebarOpen,
 		savedSideWidth:       opts.RestoreSidebarWidth,
 		sidebarExpanded:      map[int]bool{},
-		sidebarTabExpanded:   map[int]bool{},
+		sidebarTabExpanded:   map[sidebarTabKey]bool{},
 		mru:                  loadMRUStore(cfg.FilePath),
 		compHistory:          loadComposerHistoryStore(cfg.FilePath),
 		agentViews:           map[int]*agentPaneView{},
@@ -393,6 +402,9 @@ func New(opts AppOptions) *App {
 			a.lastInboxNoticeID = latestID
 		}
 		opts.Manager.SetClipboardHandler(a.enqueueTerminalClipboard)
+		if cfg.SidebarShowPanes {
+			a.expandAllSidebarNodes()
+		}
 	}
 	return a
 }
@@ -665,7 +677,12 @@ func (a *App) openToastHistoryModal() {
 }
 
 // RequestQuit stops the main event loop and cancels in-flight UI background tasks.
+// Explicit quit marks the saved workbench session snapshot for cleanup unless
+// RequestQuitPreservingSnapshot (or a keep-session shutdown RPC) was invoked.
 func (a *App) RequestQuit() {
+	if !a.preserveSnapshotOnExit.Load() {
+		a.clearSnapshotOnExit.Store(true)
+	}
 	a.quitFlag.Store(true)
 	a.bgMu.Lock()
 	a.bgClosed = true
@@ -675,6 +692,14 @@ func (a *App) RequestQuit() {
 		cancel()
 	}
 	a.quitOnce.Do(func() { close(a.quitCh) })
+}
+
+// RequestQuitPreservingSnapshot requests shutdown while keeping/flushing the
+// saved workbench session snapshot (used for SIGTERM/SIGINT and keep-session restarts).
+func (a *App) RequestQuitPreservingSnapshot() {
+	a.preserveSnapshotOnExit.Store(true)
+	a.clearSnapshotOnExit.Store(false)
+	a.RequestQuit()
 }
 
 // Close cancels all tracked App background tasks (gh/git/files/diff/config) and
@@ -1008,7 +1033,7 @@ func (a *App) expandAllSidebarNodes() {
 		a.sidebarExpanded = map[int]bool{}
 	}
 	if a.sidebarTabExpanded == nil {
-		a.sidebarTabExpanded = map[int]bool{}
+		a.sidebarTabExpanded = map[sidebarTabKey]bool{}
 	}
 	for _, st := range a.mgr.WorkspaceStatuses() {
 		if len(st.Tabs) > 1 || (len(st.Tabs) == 1 && len(st.Tabs[0].Panes) > 1) {
@@ -1016,7 +1041,7 @@ func (a *App) expandAllSidebarNodes() {
 		}
 		for _, tab := range st.Tabs {
 			if len(tab.Panes) > 1 {
-				a.sidebarTabExpanded[tab.ID] = true
+				a.sidebarTabExpanded[sidebarTabKey{wsID: st.WorkspaceID, tabID: tab.ID}] = true
 			}
 		}
 	}
@@ -1024,7 +1049,7 @@ func (a *App) expandAllSidebarNodes() {
 
 func (a *App) collapseAllSidebarNodes() {
 	a.sidebarExpanded = map[int]bool{}
-	a.sidebarTabExpanded = map[int]bool{}
+	a.sidebarTabExpanded = map[sidebarTabKey]bool{}
 }
 
 func (a *App) toggleSidebarShowPanes() {
@@ -1968,9 +1993,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 
 	a.daemon.SetControlHandler(a.mgr.HandleControlRPC)
 	a.daemon.SetSubscribeHandler(a.mgr.HandleSubscribeRPC)
-	a.daemon.SetShutdownHandlerWithOptions(func(force, idleOnly bool, _ time.Duration) error {
+	a.daemon.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {
 		stats := a.mgr.GlobalStats()
-		if idleOnly && !force {
+		if opts.IdleOnly && !opts.Force {
 			attached := a.attachedClientCount()
 			if attached > 1 {
 				return &daemon.ShutdownRefusedError{
@@ -1986,7 +2011,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 				return &daemon.ShutdownRefusedError{Message: "daemon has active agents or terminals"}
 			}
 		}
-		a.RequestQuit()
+		if opts.KeepSession {
+			a.RequestQuitPreservingSnapshot()
+		} else {
+			a.RequestQuit()
+		}
 		return nil
 	})
 	a.updateDaemonState(0)
@@ -1998,6 +2027,15 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			a.dragSidebar = false
 			a.dragDivider = nil
 			a.dragClientID = 0
+		}
+		if a.dragScrollbar != nil && a.dragScrollbar.clientID == id {
+			a.dragScrollbar = nil
+		}
+		if a.dragTab != nil && a.dragTab.clientID == id {
+			a.dragTab = nil
+		}
+		if a.dragPane != nil && a.dragPane.clientID == id {
+			a.dragPane = nil
 		}
 		if a.ptyMousePaneID != 0 && a.ptyMouseClientID == id {
 			a.ptyMousePaneID = 0
@@ -2051,6 +2089,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		a.dragSidebar = false
 		a.dragDivider = nil
 		a.dragClientID = 0
+		a.dragScrollbar = nil
+		a.dragTab = nil
+		a.dragPane = nil
 		a.lastActiveClientID = 0
 		a.ptyMousePaneID = 0
 		a.ptyMouseClientID = 0
@@ -2170,23 +2211,28 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	}
 	defer detachAllClients(daemon.DetachShutdown)
 
-	clearSnapshotOnExit := false
 	if a.sessionAutoSave && a.mgr != nil {
 		a.sessionSaver = core.NewSessionAutoSaver(a.mgr, a.uiStateSnapshot)
 		if a.pauseSessionAutoSave {
 			a.sessionSaver.SetPaused(true)
 		}
 		a.sessionSaver.Start()
-		defer func() {
-			if clearSnapshotOnExit {
+	}
+	defer func() {
+		if a.clearSnapshotOnExit.Load() && !a.preserveSnapshotOnExit.Load() {
+			if a.sessionSaver != nil {
 				a.sessionSaver.StopWithoutFlush()
-				_ = a.mgr.ClearSessionSnapshot()
-				return
 			}
+			if a.mgr != nil {
+				_ = a.mgr.ClearSessionSnapshot()
+			}
+			return
+		}
+		if a.sessionSaver != nil {
 			a.syncSavedUIState()
 			_ = a.sessionSaver.StopAndFlush()
-		}()
-	}
+		}
+	}()
 
 	syncTimers := func() {
 		if a.screen == nil {
@@ -2343,13 +2389,14 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-termSigCh:
-			a.RequestQuit()
+			a.RequestQuitPreservingSnapshot()
 			return nil
 		case <-a.daemon.ShutdownCh():
-			clearSnapshotOnExit = true
+			if !a.preserveSnapshotOnExit.Load() {
+				a.clearSnapshotOnExit.Store(true)
+			}
 			return nil
 		case <-a.quitCh:
-			clearSnapshotOnExit = true
 			return nil
 		case conn := <-a.daemon.AttachCh():
 			attachClient(conn)

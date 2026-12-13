@@ -151,8 +151,8 @@ func filterInboxMessages(newestFirst []inbox.Message, filterKind, search string)
 			}
 		}
 		if q != "" {
-			hay := strings.ToLower(fmt.Sprintf("%s #%d %s %s %s %s %s %s %s %s %s",
-				m.DisplayID(), m.ID, m.PaneTag, m.From, m.To, m.Kind, m.Event, m.Title, m.Body, m.Workspace, m.FilePath))
+			hay := strings.ToLower(fmt.Sprintf("%s %s #%d %s %s %s %s %s %s %s %s %s",
+				m.DisplayID(), m.ReplyDisplayID(), m.ID, m.PaneTag, m.From, m.To, m.Kind, m.Event, m.Title, m.Body, m.Workspace, m.FilePath))
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -464,6 +464,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			a.SyncFocusWithActivePane()
 			v.filterKind = key
 			v.selected = 0
+			v.selectedID = 0
 			v.scroll = 0
 		})
 		fx += w + 1
@@ -542,6 +543,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 						v.search = ""
 						v.searching = false
 						v.selected = 0
+						v.selectedID = 0
 						v.scroll = 0
 					})
 				} else {
@@ -1074,6 +1076,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		case "escape":
 			v.composing = false
 			v.composeTo = ""
+			v.composeReplyTo = 0
 			v.composeInput = ""
 			v.composeEditor.Clear()
 		case "enter":
@@ -1171,23 +1174,21 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 
 	// 3. Live search input.
 	if v.searching {
+		v.syncSelection(filtered)
 		switch name {
 		case "escape":
 			v.searching = false
 			v.search = ""
 			v.searchInput.Clear()
 			v.selected = 0
+			v.selectedID = 0
 			v.scroll = 0
 		case "enter":
 			v.searching = false
 		case "up", "ctrl+p":
-			if v.selected > 0 {
-				v.selected--
-			}
+			v.setSelectedIndex(filtered, v.selected-1)
 		case "down", "ctrl+n":
-			if v.selected+1 < len(filtered) {
-				v.selected++
-			}
+			v.setSelectedIndex(filtered, v.selected+1)
 		case "backspace":
 			v.searchInput.SyncFrom(v.search)
 			if v.searchInput.Empty() {
@@ -1195,6 +1196,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			} else if v.searchInput.Backspace() {
 				v.search = v.searchInput.Value()
 				v.selected = 0
+				v.selectedID = 0
 				v.scroll = 0
 			}
 		default:
@@ -1202,6 +1204,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			if handled, changed := v.searchInput.HandleKey(e, name); handled && changed {
 				v.search = v.searchInput.Value()
 				v.selected = 0
+				v.selectedID = 0
 				v.scroll = 0
 			}
 		}
@@ -1215,7 +1218,8 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		if v.search != "" {
 			v.search = ""
 			v.searchInput.Clear()
-			v.setSelectedIndex(filtered, 0)
+			v.selected = 0
+			v.selectedID = 0
 			v.scroll = 0
 			return
 		}
@@ -1287,6 +1291,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		}
 		v.filterKind = inboxFilterKinds[(cur+1)%len(inboxFilterKinds)].key
 		v.selected = 0
+		v.selectedID = 0
 		v.scroll = 0
 	case "shift+tab":
 		cur := 0
@@ -1298,6 +1303,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		}
 		v.filterKind = inboxFilterKinds[(cur-1+len(inboxFilterKinds))%len(inboxFilterKinds)].key
 		v.selected = 0
+		v.selectedID = 0
 		v.scroll = 0
 	case "shift+c":
 		if len(all) > 0 {
