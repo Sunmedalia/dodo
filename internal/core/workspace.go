@@ -388,6 +388,13 @@ func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, bra
 	}
 	checkoutRoot := ws.Root
 	ws.Review.onCheckout = func(branch string) { m.syncCheckoutBranch(checkoutRoot, branch) }
+	if ws.Files != nil {
+		fc := ws.Files
+		go func() {
+			_ = fc.RefreshTree(context.Background())
+			m.emitChange()
+		}()
+	}
 	return ws, m.newWorkspaceTabLocked(ws, kind)
 }
 
@@ -847,44 +854,11 @@ func (m *WorkspaceManager) WorkspaceStatuses() []WorkspaceStatus {
 			st.ReviewFiles = ws.Review.Summary().PendingFiles
 		}
 		for i, tab := range ws.tabs {
-			ts := WorkspaceTabStatus{
-				ID:     tab.ID,
-				Index:  i + 1,
-				Title:  tabTitleLocked(ws, tab),
-				Active: tab == ws.WorkspaceTab,
-				Hidden: len(tab.Hidden),
-			}
-			for _, pid := range tab.allPaneIDs() {
-				p := ws.Panes[pid]
-				if p == nil {
-					continue
-				}
-				if p.Agent != nil {
-					as := p.Agent.summary()
-					if as.TurnActive {
-						ts.RunningCount++
-						st.RunningCount++
-					}
-					ts.PermCount += len(as.Permissions)
-					st.PermCount += len(as.Permissions)
-					if as.State == "error" {
-						ts.HasError = true
-						st.HasError = true
-					}
-				}
-				if ext := p.ExternalAgentStatus(); ext != nil {
-					switch ext.State {
-					case "running":
-						ts.RunningCount++
-						st.RunningCount++
-					case "permission":
-						ts.PermCount++
-						st.PermCount++
-					case "error":
-						ts.HasError = true
-						st.HasError = true
-					}
-				}
+			ts := tabStatusLocked(ws, tab, i)
+			st.RunningCount += ts.RunningCount
+			st.PermCount += ts.PermCount
+			if ts.HasError {
+				st.HasError = true
 			}
 			st.Tabs = append(st.Tabs, ts)
 		}

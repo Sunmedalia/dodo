@@ -64,6 +64,81 @@ type agentPaneView struct {
 	modeRect   core.Rect
 	effortRect core.Rect
 	modelRect  core.Rect
+
+	// Per-pane render caches (avoid redundant Snapshot copies, regex scans, and wrapping)
+	snapAgent        *core.AgentController
+	snapRev          uint64
+	snapValid        bool
+	cachedSnap       core.AgentSnapshot
+	cachedInputText  string
+	cachedMentions   []string
+	cachedWrapWidth  int
+	cachedWrapCursor int
+	cachedWrapLines  []string
+	cachedCurRow     int
+	cachedCurCol     int
+	cachedWrapValid  bool
+}
+
+func runesEqualString(rs []rune, s string) bool {
+	i := 0
+	for _, r := range s {
+		if i >= len(rs) || rs[i] != r {
+			return false
+		}
+		i++
+	}
+	return i == len(rs)
+}
+
+func (v *agentPaneView) syncInputCache() {
+	if runesEqualString(v.input, v.cachedInputText) {
+		return
+	}
+	if len(v.input) == 0 {
+		v.cachedInputText = ""
+		v.cachedMentions = nil
+	} else {
+		v.cachedInputText = string(v.input)
+		v.cachedMentions = mentions(v.cachedInputText)
+	}
+	v.cachedWrapValid = false
+}
+
+func (v *agentPaneView) mentionsCached() []string {
+	v.syncInputCache()
+	return v.cachedMentions
+}
+
+func (v *agentPaneView) wrapComposerCached(width int) (lines []string, curRow, curCol int) {
+	v.syncInputCache()
+	if len(v.input) == 0 {
+		return []string{""}, 0, 0
+	}
+	if v.cachedWrapValid && v.cachedWrapWidth == width && v.cachedWrapCursor == v.cursor {
+		return v.cachedWrapLines, v.cachedCurRow, v.cachedCurCol
+	}
+	lines, curRow, curCol = wrapComposerLines(v.input, v.cursor, width)
+	v.cachedWrapLines = lines
+	v.cachedCurRow = curRow
+	v.cachedCurCol = curCol
+	v.cachedWrapWidth = width
+	v.cachedWrapCursor = v.cursor
+	v.cachedWrapValid = true
+	return lines, curRow, curCol
+}
+
+func (v *agentPaneView) agentSnapshot(ag *core.AgentController) core.AgentSnapshot {
+	rev := ag.Revision()
+	if v.snapValid && v.snapAgent == ag && v.snapRev == rev {
+		return v.cachedSnap
+	}
+	snap := ag.Snapshot()
+	v.snapAgent = ag
+	v.snapRev = ag.Revision()
+	v.cachedSnap = snap
+	v.snapValid = true
+	return snap
 }
 
 func newAgentPaneView() *agentPaneView {
@@ -92,7 +167,7 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		return
 	}
 	v := a.agentView(p.ID)
-	snap := p.Agent.Snapshot()
+	snap := v.agentSnapshot(p.Agent)
 	if snap.Draft != "" {
 		if d := p.Agent.TakeDraft(); d != "" {
 			if len(v.input) > 0 {
@@ -101,25 +176,22 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 			v.input = append([]rune(d), v.input...)
 			v.cursor += len([]rune(d))
 			v.acMode = ""
+			v.snapValid = false
 			a.Toast("Unsent messages restored")
 		}
 	}
 
+	// Keep the Agent header clean without duplicating Model/Mode already shown
+	// as interactive selectors in the Composer footer.
 	title := "◆ " + snap.AgentName
 	if a.ascii {
 		title = "* " + snap.AgentName
-	}
-	if snap.Model != "" {
-		title += "  /  " + snap.Model
-	}
-	if snap.Mode != "" {
-		title += "   " + snap.Mode
 	}
 
 	badge, badgeSt := "", a.styles.Muted
 	switch {
 	case len(snap.Permissions) > 0:
-		badge = fmt.Sprintf("⚠ perm(%d)", len(snap.Permissions))
+		badge = fmt.Sprintf("%s perm(%d)", a.warnGlyph(), len(snap.Permissions))
 		badgeSt = a.styles.WarningPill
 	case snap.TurnActive:
 		phase := snap.State
@@ -153,25 +225,30 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 
 	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
+	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, p.ID, a.paneAttentionFor(p.ID))
 	if inner.W < 6 || inner.H < 4 {
 		return
 	}
 
 	permH := 0
+	var permDetailWrapped []string
 	if len(snap.Permissions) > 0 {
 		detailLines := 1
 		if d := strings.TrimSpace(snap.Permissions[0].Detail); d != "" {
-			detailLines = min(3, max(1, len(wrapText(d, max(1, inner.W-3)))))
+			permDetailWrapped = wrapText(d, max(1, inner.W-3))
+			detailLines = min(3, max(1, len(permDetailWrapped)))
 		}
 		permH = min(3+detailLines, inner.H-3)
 	}
-	footerH := a.composerFooterHeight(inner.W, inner.H-permH, snap)
+	meters := a.buildUsageMeters(snap)
+	footerH := a.composerFooterHeightWithMeters(inner.W, inner.H-permH, snap, meters)
+	mentionList := v.mentionsCached()
 	extra := 0
-	if (snap.Pending > 0 || len(mentions(string(v.input))) > 0) && inner.H-permH-footerH >= 6 {
+	if (snap.Pending > 0 || len(mentionList) > 0) && inner.H-permH-footerH >= 6 {
 		extra = 1
 	}
-	inputLines, _, _ := wrapComposerLines(v.input, v.cursor, max(1, inner.W-4))
+	inputW := max(1, inner.W-4)
+	inputLines, curLineIdx, curCol := v.wrapComposerCached(inputW)
 	inputH := min(6, max(1, len(inputLines)), max(1, inner.H-permH-extra-footerH-2))
 	composerH := inputH + 1 + footerH + extra
 	planH := 0
@@ -201,13 +278,13 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 	// 3. Optional Inline Permission Approval Card
 	if permH > 0 {
-		a.drawInlinePermission(core.Rect{X: inner.X, Y: y, W: inner.W, H: permH}, p.Agent, snap.Permissions[0], len(snap.Permissions))
+		a.drawInlinePermission(core.Rect{X: inner.X, Y: y, W: inner.W, H: permH}, p.Agent, snap.Permissions[0], len(snap.Permissions), permDetailWrapped)
 		y += permH
 	}
 
 	// 4. Multi-line Composer at bottom
 	compRect := core.Rect{X: inner.X, Y: y, W: inner.W, H: composerH}
-	a.drawAgentComposer(compRect, p.ID, p.Agent, snap, v, focused && a.focus == FocusAgentInput, extra, footerH)
+	a.drawAgentComposerPrepared(compRect, p.ID, p.Agent, snap, v, focused && a.focus == FocusAgentInput, extra, footerH, mentionList, inputLines, curLineIdx, curCol, meters)
 
 	// 5. Optional Slash / @File Autocomplete Popup hovering just above Composer
 	if focused && a.focus == FocusAgentInput && v.acMode != "" && len(v.acItems) > 0 {
@@ -254,7 +331,7 @@ func (a *App) drawPlanStrip(r core.Rect, snap core.AgentSnapshot) {
 			mark = map[string]string{"✓": "x", "○": "-", "▸": ">"}[mark]
 		}
 		line := fmt.Sprintf(" %s %s", mark, pe.Content)
-		a.put(r.X, row, r.W-1, fitLabel(line, r.W-1), st)
+		a.put(r.X, row, r.W-1, a.fit(line, r.W-1), st)
 		row++
 	}
 }
@@ -276,7 +353,7 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot) {
 	for i, row := range [][2]string{
 		{"@file", "Attach a file or line range"},
 		{"/model", "Choose a provider and model"},
-		{"Tab", "Change mode · " + snap.Mode},
+		{"Tab", "Change mode" + a.dotSep() + snap.Mode},
 		{"Esc / y", "Scroll transcript & copy reply"},
 		{"Ctrl+O", "Toggle latest thinking block"},
 		{"Ctrl+K", "Browse commands"},
@@ -290,10 +367,10 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot) {
 	}
 }
 
-func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *core.PendingPermission, totalPerms int) {
+func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *core.PendingPermission, totalPerms int, wrappedDetail []string) {
 	a.fill(r, a.styles.Raised)
 	if r.H < 4 {
-		a.put(r.X, r.Y, r.W, fitLabel(perm.Title, r.W), a.styles.Raised.Foreground(a.palette.Warning))
+		a.put(r.X, r.Y, r.W, a.fit(perm.Title, r.W), a.styles.Raised.Foreground(a.palette.Warning))
 		return
 	}
 	g := a.glyphs()
@@ -302,15 +379,18 @@ func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *
 	if totalPerms > 1 {
 		countSuffix = fmt.Sprintf(" (1/%d)", totalPerms)
 	}
-	hdr := " ⚠ Permission Required" + countSuffix + ": " + perm.Title
-	a.put(r.X+1, r.Y+1, max(0, r.W-2), fitLabel(hdr, max(0, r.W-2)), a.styles.Raised.Foreground(a.palette.Warning).Bold(true))
+	hdr := " " + a.warnGlyph() + " Permission Required" + countSuffix + ": " + perm.Title
+	a.put(r.X+1, r.Y+1, max(0, r.W-2), a.fit(hdr, max(0, r.W-2)), a.styles.Raised.Foreground(a.palette.Warning).Bold(true))
 	detailRows := max(1, r.H-3)
 	if perm.Detail != "" {
-		wrapped := wrapText(strings.TrimSpace(perm.Detail), max(1, r.W-3))
+		wrapped := wrappedDetail
+		if wrapped == nil {
+			wrapped = wrapText(strings.TrimSpace(perm.Detail), max(1, r.W-3))
+		}
 		for i := 0; i < min(detailRows, len(wrapped)); i++ {
 			line := wrapped[i]
 			if i == detailRows-1 && len(wrapped) > detailRows {
-				line = fitLabel(line+"…", max(1, r.W-3))
+				line = a.fit(line+a.ellipsis(), max(1, r.W-3))
 			}
 			a.put(r.X+2, r.Y+2+i, max(0, r.W-3), line, a.styles.Raised.Foreground(a.palette.Muted))
 		}
@@ -353,6 +433,14 @@ func anchorPtr(r core.Rect) *core.Rect {
 }
 
 func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentController, snap core.AgentSnapshot, v *agentPaneView, focused bool, extra, footerH int) {
+	inputW := max(1, r.W-4)
+	mentionList := v.mentionsCached()
+	wrapped, curLineIdx, curCol := v.wrapComposerCached(inputW)
+	meters := a.buildUsageMeters(snap)
+	a.drawAgentComposerPrepared(r, paneID, ag, snap, v, focused, extra, footerH, mentionList, wrapped, curLineIdx, curCol, meters)
+}
+
+func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentController, snap core.AgentSnapshot, v *agentPaneView, focused bool, extra, footerH int, mentionList []string, wrapped []string, curLineIdx, curCol int, meters []usageMeter) {
 	if footerH < 1 {
 		footerH = 1
 	}
@@ -369,22 +457,27 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 	if extra > 0 {
 		x := r.X + 1
 		if snap.Pending > 0 {
-			x += a.drawPill(x, r.Y+1, fitLabel(fmt.Sprintf(" %d queued ", snap.Pending), r.W-2), a.styles.AccentPill) + 1
+			x += a.drawPill(x, r.Y+1, a.fit(fmt.Sprintf(" %d queued ", snap.Pending), r.W-2), a.styles.AccentPill) + 1
 		}
 		if len(snap.Queued) > 0 && x < r.X+r.W-8 {
 			width := max(1, r.X+r.W-x-2)
-			if len(mentions(string(v.input))) > 0 {
+			if len(mentionList) > 0 {
 				width /= 2
 			}
-			x += a.put(x, r.Y+1, width, fitLabel(strings.Join(snap.Queued, "   /   "), width), a.styles.Muted) + 1
+			x += a.put(x, r.Y+1, width, a.fit(strings.Join(snap.Queued, "   /   "), width), a.styles.Muted) + 1
 		}
-		for _, m := range mentions(string(v.input)) {
+		closeMark := "×"
+		if a.ascii {
+			closeMark = "x"
+		}
+		for _, m := range mentionList {
 			if r.X+r.W-x < 6 {
 				break
 			}
-			label := fitLabel(" @"+m+" × ", r.X+r.W-x-1)
+			label := a.fit(" @"+m+" "+closeMark+" ", r.X+r.W-x-1)
 			w := a.drawPill(x, r.Y+1, label, a.styles.Selection)
-			a.registerClick(core.Rect{X: x, Y: r.Y + 1, W: w, H: 1}, func() { v.removeMention(m) })
+			mCopy := m
+			a.registerClick(core.Rect{X: x, Y: r.Y + 1, W: w, H: 1}, func() { v.removeMention(mCopy) })
 			x += w + 1
 		}
 		r.Y++
@@ -399,9 +492,8 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 	}
 	a.put(r.X+1, r.Y+1, 2, promptGlyph, a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
 
-	raw := string(v.input)
-	if raw == "" {
-		ph := "Ask dodo anything…   @ file   / commands"
+	if len(v.input) == 0 {
+		ph := "Ask dodo anything" + a.ellipsis() + "   @ file   / commands"
 		if snap.IsNative && snap.TurnActive {
 			ph = "Enter to steer   Ctrl+G to queue   Ctrl+C to stop"
 		}
@@ -412,12 +504,11 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 				ph = "a  Allow once    r  Reject    Esc  Cancel"
 			}
 		}
-		a.put(r.X+3, r.Y+1, inputW, fitLabel(ph, inputW), a.styles.Surface.Foreground(a.palette.Muted))
+		a.put(r.X+3, r.Y+1, inputW, a.fit(ph, inputW), a.styles.Surface.Foreground(a.palette.Muted))
 		if focused && a.screen != nil && a.modal == nil {
 			a.screen.ShowCursor(r.X+3, r.Y+1)
 		}
 	} else {
-		wrapped, curLineIdx, curCol := wrapComposerLines(v.input, v.cursor, inputW)
 		startRow := max(0, len(wrapped)-inputAreaH)
 		if curLineIdx < startRow {
 			startRow = curLineIdx
@@ -435,15 +526,12 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 
 	// Interactive footer: single line by default (Mode · Effort · CTX · CACHE · Tokens · Cost · Model).
 	// Only splits into 2 lines (footerH >= 2) when horizontal space is too narrow to fit full bars inline.
-	showMeters := hasUsageMeters(snap)
+	showMeters := len(meters) > 0
 	metaY := r.Y + r.H - footerH
 	fx := r.X + 2
 	maxFX := r.X + r.W - 2
 	availW := max(0, maxFX-fx)
-	caret := " ▾"
-	if a.ascii {
-		caret = " v"
-	}
+	caret := " " + a.caretDown()
 	focusThisPane := func() {
 		if paneID > 0 && a.mgr.FocusPane(paneID) {
 			a.SyncFocusWithActivePane()
@@ -454,7 +542,7 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 			return core.Rect{}
 		}
 		avail := maxFX - fx
-		drawn := fitLabel(text, avail)
+		drawn := a.fit(text, avail)
 		dw := displayWidth(drawn)
 		if dw <= 0 {
 			return core.Rect{}
@@ -467,24 +555,21 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 		fx += dw
 		return segRect
 	}
-	wideSep, compactSep := "  ·  ", " · "
-	if a.ascii {
-		wideSep, compactSep = "  |  ", " | "
-	}
+	wideSep, compactSep := a.wideDotSep(), a.dotSep()
 	sepStr := wideSep
 	inlineBarW := 10
 	if footerH == 1 && showMeters {
-		if a.composerSingleLineWidth(snap, wideSep, 10) <= availW {
+		if a.composerSingleLineWidthWithMeters(snap, meters, wideSep, 10) <= availW {
 			sepStr = wideSep
 			inlineBarW = 10
-		} else if a.composerSingleLineWidth(snap, compactSep, 10) <= availW {
+		} else if a.composerSingleLineWidthWithMeters(snap, meters, compactSep, 10) <= availW {
 			sepStr = compactSep
 			inlineBarW = 10
 		} else {
 			sepStr = compactSep
 			inlineBarW = 0
 			for _, bw := range []int{6, 4} {
-				if a.composerSingleLineWidth(snap, compactSep, bw) <= availW {
+				if a.composerSingleLineWidthWithMeters(snap, meters, compactSep, bw) <= availW {
 					inlineBarW = bw
 					break
 				}
@@ -528,7 +613,7 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 		})
 	}
 	if footerH == 1 && showMeters {
-		for _, m := range a.buildUsageMeters(snap) {
+		for _, m := range meters {
 			putSep()
 			if fx >= maxFX {
 				break
@@ -556,32 +641,33 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 		})
 	}
 	if footerH >= 2 && showMeters {
-		a.drawUsageMetersRow(r.X+2, r.Y+r.H-1, maxFX, snap)
+		a.drawUsageMetersRowWithMeters(r.X+2, r.Y+r.H-1, maxFX, meters)
 	}
 }
 
 // composerFooterHeight keeps CTX/CACHE inline with effort on one row whenever
 // full 10-cell gauges fit horizontally, wrapping to 2 rows only when narrow.
 func (a *App) composerFooterHeight(innerW, availH int, snap core.AgentSnapshot) int {
-	if !hasUsageMeters(snap) || availH < 6 {
+	return a.composerFooterHeightWithMeters(innerW, availH, snap, a.buildUsageMeters(snap))
+}
+
+func (a *App) composerFooterHeightWithMeters(innerW, availH int, snap core.AgentSnapshot, meters []usageMeter) int {
+	if len(meters) == 0 || availH < 6 {
 		return 1
 	}
 	availW := max(0, innerW-4)
-	compactSep := " · "
-	if a.ascii {
-		compactSep = " | "
-	}
-	if a.composerSingleLineWidth(snap, compactSep, 10) <= availW {
+	if a.composerSingleLineWidthWithMeters(snap, meters, a.dotSep(), 10) <= availW {
 		return 1
 	}
 	return 2
 }
 
 func (a *App) composerSingleLineWidth(snap core.AgentSnapshot, sep string, barW int) int {
-	caret := " ▾"
-	if a.ascii {
-		caret = " v"
-	}
+	return a.composerSingleLineWidthWithMeters(snap, a.buildUsageMeters(snap), sep, barW)
+}
+
+func (a *App) composerSingleLineWidthWithMeters(snap core.AgentSnapshot, meters []usageMeter, sep string, barW int) int {
+	caret := " " + a.caretDown()
 	sepW := displayWidth(sep)
 	w := 0
 	add := func(segW int) {
@@ -603,7 +689,7 @@ func (a *App) composerSingleLineWidth(snap core.AgentSnapshot, sep string, barW 
 		}
 		add(displayWidth(effortLbl + caret))
 	}
-	for _, m := range a.buildUsageMeters(snap) {
+	for _, m := range meters {
 		add(m.displayWidth(barW))
 	}
 	if n := snap.InputTokens + snap.OutputTokens; n > 0 {
@@ -755,12 +841,12 @@ func (a *App) buildUsageMeters(snap core.AgentSnapshot) []usageMeter {
 }
 
 func (a *App) drawUsageMetersRow(startX, y, maxX int, snap core.AgentSnapshot) {
+	a.drawUsageMetersRowWithMeters(startX, y, maxX, a.buildUsageMeters(snap))
+}
+
+func (a *App) drawUsageMetersRowWithMeters(startX, y, maxX int, meters []usageMeter) {
 	avail := maxX - startX
-	if avail <= 0 {
-		return
-	}
-	meters := a.buildUsageMeters(snap)
-	if len(meters) == 0 {
+	if avail <= 0 || len(meters) == 0 {
 		return
 	}
 
@@ -1241,12 +1327,7 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			return
 		case "/sessions", "/resume":
 			if arg != "" {
-				if err := p.Agent.ResumeSession(arg); err != nil {
-					accepted = false
-					a.Toast(err.Error())
-				} else {
-					a.Toast("Resumed session " + arg)
-				}
+				a.resumeSessionAsync(p.Agent, arg)
 			} else {
 				a.openSessionsModal()
 			}
@@ -1405,13 +1486,12 @@ func (a *App) copyToClipboard(text, label string) {
 	if text == "" {
 		return
 	}
-	_ = a.clip.Write(text)
 	lines := strings.Count(text, "\n") + 1
+	detail := fmt.Sprintf("%d chars", len([]rune(text)))
 	if lines > 1 {
-		a.Toast(fmt.Sprintf("Copied %s (%d lines)", label, lines))
-	} else {
-		a.Toast(fmt.Sprintf("Copied %s (%d chars)", label, len([]rune(text))))
+		detail = fmt.Sprintf("%d lines", lines)
 	}
+	a.copyTextAsync(text, fmt.Sprintf("Copied %s (%s)", label, detail))
 }
 
 func (a *App) yankAgentSelection(snap core.AgentSnapshot, v *agentPaneView, codeOnly bool) {

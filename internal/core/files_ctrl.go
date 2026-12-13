@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"dodo/internal/syntax"
@@ -14,14 +15,23 @@ import (
 
 const maxPreviewFileBytes = 1 << 20 // 1 MiB read-only preview cap
 
+// TreeRow pairs a workspace.TreeEntry with its pre-resolved expansion state so
+// the UI render loop can cache filtered/visible rows without per-row locking.
+type TreeRow struct {
+	workspace.TreeEntry
+	Expanded bool
+}
+
 // FilesController manages a workspace's read-only file tree and syntax-highlighted preview.
 type FilesController struct {
-	mu       sync.RWMutex
-	root     string
-	backend  workspace.Backend
-	expanded map[string]bool
-	entries  []workspace.TreeEntry
-	allFiles []string
+	mu            sync.RWMutex
+	root          string
+	backend       workspace.Backend
+	expanded      map[string]bool
+	entries       []workspace.TreeEntry
+	treeTruncated bool
+	allFiles      []string
+	treeRev       atomic.Uint64
 
 	currentPath string
 	currentRel  string
@@ -33,16 +43,25 @@ type FilesController struct {
 }
 
 func NewFilesController(root string, backend workspace.Backend) *FilesController {
-	fc := &FilesController{
+	return &FilesController{
 		root:     filepath.Clean(root),
 		backend:  backend,
 		expanded: map[string]bool{},
 	}
-	_ = fc.RefreshTree(context.Background())
-	return fc
 }
 
-func (f *FilesController) RefreshTree(ctx context.Context) error {
+// TreeRev returns a monotonic revision bumped whenever tree entries, expanded
+// flags, or the full file index change.
+func (f *FilesController) TreeRev() uint64 {
+	if f == nil {
+		return 0
+	}
+	return f.treeRev.Load()
+}
+
+// RefreshVisibleTree reloads only the currently expanded tree entries without
+// triggering a full-repository ListFiles scan (fast for interactive ToggleDir).
+func (f *FilesController) RefreshVisibleTree(ctx context.Context) error {
 	if f == nil || f.backend == nil {
 		return nil
 	}
@@ -53,45 +72,91 @@ func (f *FilesController) RefreshTree(ctx context.Context) error {
 	}
 	f.mu.RUnlock()
 
-	entries, _, err := f.backend.ReadTree(ctx, f.root, exp, 2000)
+	entries, truncated, err := f.backend.ReadTree(ctx, f.root, exp, 2000)
 	if err != nil {
 		return err
 	}
-	allFiles, _ := f.backend.ListFiles(ctx, f.root)
 
 	f.mu.Lock()
 	f.entries = entries
-	f.allFiles = allFiles
+	f.treeTruncated = truncated
 	f.mu.Unlock()
+	f.treeRev.Add(1)
 	return nil
 }
 
-func (f *FilesController) Entries(filter string) []workspace.TreeEntry {
-	if f == nil {
+// RefreshFileIndex refreshes the flat repository file index used by filtering
+// and Quick Open (Ctrl+P).
+func (f *FilesController) RefreshFileIndex(ctx context.Context) error {
+	if f == nil || f.backend == nil {
 		return nil
+	}
+	allFiles, err := f.backend.ListFiles(ctx, f.root)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.allFiles = allFiles
+	f.mu.Unlock()
+	f.treeRev.Add(1)
+	return nil
+}
+
+func (f *FilesController) RefreshTree(ctx context.Context) error {
+	if err := f.RefreshVisibleTree(ctx); err != nil {
+		return err
+	}
+	_ = f.RefreshFileIndex(ctx)
+	return nil
+}
+
+// TreeRows returns visible tree rows (with pre-resolved Expanded state) plus
+// whether the unfiltered tree hit the entry cap.
+func (f *FilesController) TreeRows(filter string) ([]TreeRow, bool) {
+	if f == nil {
+		return nil, false
 	}
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	q := strings.ToLower(strings.TrimSpace(filter))
 	if q == "" {
-		out := make([]workspace.TreeEntry, len(f.entries))
-		copy(out, f.entries)
-		return out
+		out := make([]TreeRow, len(f.entries))
+		for i, ent := range f.entries {
+			out[i] = TreeRow{
+				TreeEntry: ent,
+				Expanded:  ent.Dir && f.expanded[ent.Path],
+			}
+		}
+		return out, f.treeTruncated
 	}
 	// When filtering, search across all workspace files so nested files are immediately found.
-	var out []workspace.TreeEntry
+	var out []TreeRow
 	for _, rel := range f.allFiles {
 		if strings.Contains(strings.ToLower(rel), q) {
-			out = append(out, workspace.TreeEntry{
-				Path:  filepath.Join(f.root, filepath.FromSlash(rel)),
-				Name:  rel,
-				Depth: 0,
-				Dir:   false,
+			out = append(out, TreeRow{
+				TreeEntry: workspace.TreeEntry{
+					Path:  filepath.Join(f.root, filepath.FromSlash(rel)),
+					Name:  rel,
+					Depth: 0,
+					Dir:   false,
+				},
 			})
 			if len(out) >= 200 {
 				break
 			}
 		}
+	}
+	return out, false
+}
+
+func (f *FilesController) Entries(filter string) []workspace.TreeEntry {
+	rows, _ := f.TreeRows(filter)
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]workspace.TreeEntry, len(rows))
+	for i, r := range rows {
+		out[i] = r.TreeEntry
 	}
 	return out
 }
@@ -118,7 +183,8 @@ func (f *FilesController) ToggleDir(ctx context.Context, path string) {
 		f.expanded[path] = true
 	}
 	f.mu.Unlock()
-	_ = f.RefreshTree(ctx)
+	f.treeRev.Add(1)
+	_ = f.RefreshVisibleTree(ctx)
 }
 
 func (f *FilesController) IsExpanded(path string) bool {
@@ -174,7 +240,7 @@ func (f *FilesController) OpenFile(ctx context.Context, path string) error {
 
 	decoded, _, _ := workspace.DecodeText(preview.Data)
 	lines := strings.Split(decoded, "\n")
-	lineSpans := computeLineSpans(abs, decoded, len(lines))
+	lineSpans := syntax.HighlightLines(abs, decoded)
 
 	f.mu.Lock()
 	f.currentPath = abs
@@ -214,48 +280,4 @@ func (f *FilesController) Snapshot() FilePreviewSnapshot {
 		Binary:    f.binary,
 		LoadErr:   f.loadErr,
 	}
-}
-
-func computeLineSpans(path, content string, lineCount int) [][]syntax.Span {
-	if lineCount <= 0 || len(content) == 0 {
-		return nil
-	}
-	spans, ok := syntax.HighlightSource(path, []byte(content))
-	if !ok || len(spans) == 0 {
-		return nil
-	}
-	lineStarts := make([]int, 0, lineCount+1)
-	lineStarts = append(lineStarts, 0)
-	for i := 0; i < len(content); i++ {
-		if content[i] == '\n' {
-			lineStarts = append(lineStarts, i+1)
-		}
-	}
-	lineStarts = append(lineStarts, len(content)+1)
-
-	out := make([][]syntax.Span, lineCount)
-	lineIdx := 0
-	for _, sp := range spans {
-		if sp.End <= sp.Start {
-			continue
-		}
-		for lineIdx+1 < len(lineStarts) && lineStarts[lineIdx+1] <= sp.Start {
-			lineIdx++
-		}
-		cur := lineIdx
-		for cur < lineCount && lineStarts[cur] < sp.End {
-			lStart := lineStarts[cur]
-			lEnd := lineStarts[cur+1]
-			if lEnd > 0 && lEnd-1 < len(content) && content[lEnd-1] == '\n' {
-				lEnd--
-			}
-			s := max(sp.Start, lStart) - lStart
-			e := min(sp.End, lEnd) - lStart
-			if e > s {
-				out[cur] = append(out[cur], syntax.Span{Start: s, End: e, Token: sp.Token})
-			}
-			cur++
-		}
-	}
-	return out
 }

@@ -731,8 +731,8 @@ func (s *Session) CurrentFeedSeq() uint64 {
 }
 
 func (s *Session) Feed(p []byte) {
-	s.bumpFeedSeq()
 	_, _ = s.VT.Write(p)
+	s.bumpFeedSeq()
 }
 
 // Key encodes and enqueues an interactive key press without blocking the UI loop.
@@ -841,13 +841,14 @@ func (s *Session) SetDefaultColors(fg, bg color.Color) {
 	s.VT.SetDefaultForegroundColor(fg)
 	s.VT.SetDefaultBackgroundColor(bg)
 	s.VT.SetDefaultCursorColor(fg)
+	s.bumpFeedSeq()
 }
 
 // ClearScrollback wipes the main-screen scrollback buffer.
 func (s *Session) ClearScrollback() {
 	if s != nil && s.VT != nil {
-		s.bumpFeedSeq()
 		s.VT.ClearScrollback()
+		s.bumpFeedSeq()
 	}
 }
 
@@ -855,8 +856,8 @@ func (s *Session) ClearScrollback() {
 func (s *Session) SetScrollbackSize(maxLines int) {
 	if s != nil && s.VT != nil && maxLines > 0 {
 		s.scrollbackSize = maxLines
-		s.bumpFeedSeq()
 		s.VT.SetScrollbackSize(maxLines)
+		s.bumpFeedSeq()
 	}
 }
 
@@ -897,8 +898,8 @@ func (s *Session) Resize(w, h int) error {
 	}
 	s.Width = w
 	s.Height = h
-	s.bumpFeedSeq()
 	s.VT.Resize(w, h)
+	s.bumpFeedSeq()
 	s.fdMu.RLock()
 	closed := s.fdClosed
 	backend := s.backend

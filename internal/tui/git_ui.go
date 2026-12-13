@@ -41,11 +41,20 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 		c := *anchor
 		anchorCopy = &c
 	}
+	a.branchPickerSeq++
+	seq := a.branchPickerSeq
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		branches, err := backend.GitBranches(ctx, root)
 		a.Post(func() {
+			if a.branchPickerSeq != seq || a.modal != nil {
+				return
+			}
+			curWS := a.mgr.ActiveWorkspace()
+			if curWS == nil || curWS.ID != wsID {
+				return
+			}
 			if err != nil {
 				a.Toast("Branches: " + err.Error())
 				return
@@ -159,6 +168,23 @@ func (a *App) reviewIssueCount(root string) int {
 	return 0
 }
 
+func (a *App) hasLoadingPR() bool {
+	for _, st := range a.prStates {
+		if st == nil {
+			continue
+		}
+		if st.listLoading {
+			return true
+		}
+		for _, d := range st.details {
+			if d != nil && d.loading {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func fallback(s, def string) string {
 	if strings.TrimSpace(s) == "" {
 		return def
@@ -212,6 +238,20 @@ type prDetail struct {
 // prState caches gh results per repository root; it is touched only on the UI
 // loop. Details are keyed by what a pane asks for (see prKey) so panes that
 // show different PRs of the same repository never read each other's result.
+type prRowsCacheKey struct {
+	key        string
+	detailSeq  uint64
+	listSeq    uint64
+	listCount  int
+	listLimit  int
+	listLoaded bool
+	branch     string
+	width      int
+	focused    bool
+	palette    Palette
+	ascii      bool
+}
+
 type prState struct {
 	details map[string]*prDetail
 
@@ -221,6 +261,10 @@ type prState struct {
 	listLimit   int
 	list        []gitservice.PRSummary
 	listErr     error
+
+	rowsCacheKey   prRowsCacheKey
+	rowsCacheValid bool
+	cachedRows     []prRow
 }
 
 // prKey identifies a pane's selection: an explicit PR number, or the PR of a branch.
@@ -403,97 +447,125 @@ func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focus
 	branch := a.mgr.WorkspaceBranch(ws)
 	// A branch switch or invalidation leaves no entry for this selection: load it.
 	a.ensurePR(ws, v)
-	_, d := a.prSelection(ws, v)
+	key, d := a.prSelection(ws, v)
 
 	w := max(4, r.W-3)
+	loading := d == nil || d.loading || st.listLoading || !st.listFetched
+	cacheKey := prRowsCacheKey{
+		key:        key,
+		listSeq:    st.listSeq,
+		listCount:  len(st.list),
+		listLimit:  st.listLimit,
+		listLoaded: st.listFetched,
+		branch:     branch,
+		width:      w,
+		focused:    focused,
+		palette:    a.palette,
+		ascii:      a.ascii,
+	}
+	if d != nil {
+		cacheKey.detailSeq = d.seq
+	}
+
 	var rows []prRow
-	add := func(text string, style tcell.Style, click func()) {
-		rows = append(rows, prRow{text: text, style: style, click: click})
-	}
-	addWrapped := func(text string, style tcell.Style) {
-		for _, ln := range wrapText(text, w) {
-			add(ln, style, nil)
+	if !loading && st.rowsCacheValid && st.rowsCacheKey == cacheKey {
+		rows = st.cachedRows
+	} else {
+		add := func(text string, style tcell.Style, click func()) {
+			rows = append(rows, prRow{text: text, style: style, click: click})
 		}
-	}
-	muted := a.styles.Base.Foreground(a.palette.Muted)
-	header := a.styles.Base.Foreground(a.palette.Muted).Bold(true)
-	if focused {
-		header = a.styles.Base.Foreground(a.palette.Accent).Bold(true)
-	}
-
-	if v.prNumber != 0 {
-		add("← Back to current branch PR  (c)", a.styles.Base.Foreground(a.palette.Accent), func() {
-			a.selectPR(ws, v, 0)
-		})
-	}
-
-	switch {
-	case d == nil || d.loading:
-		what := "this branch's pull request"
-		if v.prNumber > 0 {
-			what = fmt.Sprintf("pull request #%d", v.prNumber)
-		}
-		add(spinnerGlyph(int(time.Now().UnixMilli()/100), a.ascii)+" Loading "+what+" via gh…", muted, nil)
-	case d.err != nil:
-		addWrapped("⚠ "+d.err.Error(), a.styles.Warning)
-		add("Requires the GitHub CLI: install gh and run `gh auth login`.", muted, nil)
-	case d.pr == nil:
-		add("No pull request for branch "+fallback(branch, "(detached)")+".", muted, nil)
-		add("Push the branch and run `gh pr create` to open one.", muted, nil)
-	default:
-		a.appendPRDetail(&rows, d.pr, w, header, addWrapped)
-	}
-
-	// Open PR list (shared by all panes on this repository)
-	add("", a.styles.Base, nil)
-	switch {
-	case st.listErr != nil && !st.listLoading:
-		add("OPEN PULL REQUESTS", header, nil)
-		addWrapped("⚠ "+st.listErr.Error(), a.styles.Warning)
-	case !st.listFetched:
-		add("OPEN PULL REQUESTS", header, nil)
-		add("  loading…", muted, nil)
-	default:
-		title := fmt.Sprintf("OPEN PULL REQUESTS (%d)", len(st.list))
-		if len(st.list) >= st.listLimit {
-			title = fmt.Sprintf("OPEN PULL REQUESTS (newest %d)", len(st.list))
-		}
-		add(title, header, nil)
-		if len(st.list) == 0 {
-			add("  none", muted, nil)
-		}
-		shown := 0
-		if d != nil && d.pr != nil {
-			shown = d.pr.Number
-		}
-		for _, s := range st.list {
-			s := s
-			mark := "  "
-			style := a.styles.Base
-			if s.Number == shown {
-				mark = "▸ "
-				style = a.styles.Selection.Bold(true)
+		addWrapped := func(text string, style tcell.Style) {
+			for _, ln := range wrapText(text, w) {
+				add(ln, style, nil)
 			}
-			line := fmt.Sprintf("%s#%-4d %s", mark, s.Number, s.Title)
-			meta := "  " + s.HeadRef + " · @" + s.Author
-			if s.IsDraft {
-				meta += " · draft"
-			}
-			if s.HeadRef == branch {
-				meta += " · this branch"
-			}
-			add(line+meta, style, func() { a.selectPR(ws, v, s.Number) })
 		}
-		if st.listLoading {
-			add("  loading…", muted, nil)
-		} else if len(st.list) >= st.listLimit {
-			add(fmt.Sprintf("  … older PRs not shown · m loads %d more · # opens a PR by number", prPageSize), a.styles.Base.Foreground(a.palette.Accent), func() {
-				a.fetchPRList(ws.Root, st.listLimit+prPageSize)
+		muted := a.styles.Base.Foreground(a.palette.Muted)
+		header := a.styles.Base.Foreground(a.palette.Muted).Bold(true)
+		if focused {
+			header = a.styles.Base.Foreground(a.palette.Accent).Bold(true)
+		}
+
+		if v.prNumber != 0 {
+			add(a.arrowLeft()+" Back to current branch PR  (c)", a.styles.Base.Foreground(a.palette.Accent), func() {
+				a.selectPR(ws, v, 0)
 			})
 		}
+
+		switch {
+		case d == nil || d.loading:
+			what := "this branch's pull request"
+			if v.prNumber > 0 {
+				what = fmt.Sprintf("pull request #%d", v.prNumber)
+			}
+			add(spinnerGlyph(a.animFrame, a.ascii)+" Loading "+what+" via gh"+a.ellipsis(), muted, nil)
+		case d.err != nil:
+			addWrapped(a.warnGlyph()+" "+d.err.Error(), a.styles.Warning)
+			add("Requires the GitHub CLI: install gh and run `gh auth login`.", muted, nil)
+		case d.pr == nil:
+			add("No pull request for branch "+fallback(branch, "(detached)")+".", muted, nil)
+			add("Push the branch and run `gh pr create` to open one.", muted, nil)
+		default:
+			a.appendPRDetail(&rows, d.pr, w, header, addWrapped)
+		}
+
+		// Open PR list (shared by all panes on this repository)
+		add("", a.styles.Base, nil)
+		switch {
+		case st.listErr != nil && !st.listLoading:
+			add("OPEN PULL REQUESTS", header, nil)
+			addWrapped(a.warnGlyph()+" "+st.listErr.Error(), a.styles.Warning)
+		case !st.listFetched:
+			add("OPEN PULL REQUESTS", header, nil)
+			add("  "+spinnerGlyph(a.animFrame, a.ascii)+" loading"+a.ellipsis(), muted, nil)
+		default:
+			title := fmt.Sprintf("OPEN PULL REQUESTS (%d)", len(st.list))
+			if len(st.list) >= st.listLimit {
+				title = fmt.Sprintf("OPEN PULL REQUESTS (newest %d)", len(st.list))
+			}
+			add(title, header, nil)
+			if len(st.list) == 0 {
+				add("  none", muted, nil)
+			}
+			shown := 0
+			if d != nil && d.pr != nil {
+				shown = d.pr.Number
+			}
+			for _, s := range st.list {
+				s := s
+				mark := "  "
+				style := a.styles.Base
+				if s.Number == shown {
+					mark = a.caretRight() + " "
+					style = a.styles.Selection.Bold(true)
+				}
+				line := fmt.Sprintf("%s#%-4d %s", mark, s.Number, s.Title)
+				meta := "  " + s.HeadRef + a.dotSep() + "@" + s.Author
+				if s.IsDraft {
+					meta += a.dotSep() + "draft"
+				}
+				if s.HeadRef == branch {
+					meta += a.dotSep() + "this branch"
+				}
+				add(line+meta, style, func() { a.selectPR(ws, v, s.Number) })
+			}
+			if st.listLoading {
+				add("  "+spinnerGlyph(a.animFrame, a.ascii)+" loading"+a.ellipsis(), muted, nil)
+			} else if len(st.list) >= st.listLimit {
+				add(fmt.Sprintf("  %s older PRs not shown%sm loads %d more%s# opens a PR by number", a.ellipsis(), a.dotSep(), prPageSize, a.dotSep()), a.styles.Base.Foreground(a.palette.Accent), func() {
+					a.fetchPRList(ws.Root, st.listLimit+prPageSize)
+				})
+			}
+		}
+		if !loading {
+			st.rowsCacheKey = cacheKey
+			st.cachedRows = rows
+			st.rowsCacheValid = true
+		} else {
+			st.rowsCacheValid = false
+		}
 	}
 
-	hint := "g refresh · w browser · n/N next/prev · # open by number · m more · c current · p changes"
+	hint := a.cleanASCII("g refresh · w browser · n/N next/prev · # open by number · m more · c current · p changes")
 	total := len(rows)
 	bodyH := r.H - 1
 	if v.prScroll > max(0, total-bodyH) {
@@ -502,7 +574,7 @@ func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focus
 	for i := 0; i < min(bodyH, total-v.prScroll); i++ {
 		row := rows[v.prScroll+i]
 		y := r.Y + i
-		a.put(r.X+1, y, w, fitLabel(row.text, w), row.style)
+		a.put(r.X+1, y, w, a.fit(row.text, w), row.style)
 		if row.click != nil {
 			a.registerClick(core.Rect{X: r.X, Y: y, W: max(0, r.W-1), H: 1}, row.click)
 		}
@@ -510,7 +582,7 @@ func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focus
 	a.drawScrollbar(r.X+r.W-1, r.Y, bodyH, total, v.prScroll, bodyH)
 	hintR := core.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}
 	a.fill(hintR, a.styles.Raised)
-	a.put(r.X+1, hintR.Y, max(0, r.W-2), fitLabel(hint, max(0, r.W-2)), a.styles.Raised.Foreground(a.palette.Muted))
+	a.put(r.X+1, hintR.Y, max(0, r.W-2), a.fit(hint, max(0, r.W-2)), a.styles.Raised.Foreground(a.palette.Muted))
 }
 
 // openPRByNumberModal asks for a PR number, reaching PRs beyond the loaded list.
@@ -551,11 +623,11 @@ func (a *App) appendPRDetail(rows *[]prRow, pr *gitservice.PullRequest, w int, h
 	}
 	meta := state + "  @" + pr.Author
 	if t, err := time.Parse(time.RFC3339, pr.UpdatedAt); err == nil {
-		meta += " · updated " + t.Local().Format("2006-01-02 15:04")
+		meta += a.dotSep() + "updated " + t.Local().Format("2006-01-02 15:04")
 	}
 	add(meta, stateSt.Bold(true), nil)
-	add(pr.HeadRef+" → "+pr.BaseRef, base, nil)
-	add(fmt.Sprintf("+%d -%d · %d files · %d comments", pr.Additions, pr.Deletions, pr.ChangedFiles, pr.Comments), base.Foreground(a.palette.Info), nil)
+	add(pr.HeadRef+" "+a.arrowRight()+" "+pr.BaseRef, base, nil)
+	add(fmt.Sprintf("+%d -%d%s%d files%s%d comments", pr.Additions, pr.Deletions, a.dotSep(), pr.ChangedFiles, a.dotSep(), pr.Comments), base.Foreground(a.palette.Info), nil)
 
 	review := humanEnum(pr.ReviewDecision, "no decision")
 	reviewSt := muted
@@ -583,7 +655,11 @@ func (a *App) appendPRDetail(rows *[]prRow, pr *gitservice.PullRequest, w int, h
 			}
 		}
 		add("", base, nil)
-		add(fmt.Sprintf("CHECKS  ✓%d  ✗%d  ●%d", pass, fail, pend), header, nil)
+		if a.ascii {
+			add(fmt.Sprintf("CHECKS  +%d  x%d  *%d", pass, fail, pend), header, nil)
+		} else {
+			add(fmt.Sprintf("CHECKS  ✓%d  ✗%d  ●%d", pass, fail, pend), header, nil)
+		}
 		for _, c := range pr.Checks {
 			glyph, st := "●", a.styles.Warning
 			switch c.State() {
@@ -741,15 +817,15 @@ func (a *App) drawReviewIssues(r core.Rect, issues []core.ReviewIssue) core.Rect
 	}
 	st := a.styles.Surface.Foreground(a.palette.Warning)
 	a.fill(core.Rect{X: r.X, Y: r.Y, W: r.W, H: rows}, a.styles.Surface)
-	head := fmt.Sprintf("⚠ %d changed file(s) not reviewable · g retries", len(issues))
-	a.put(r.X+1, r.Y, max(0, r.W-2), fitLabel(head, max(0, r.W-2)), st.Bold(true))
+	head := fmt.Sprintf("%s %d changed file(s) not reviewable%sg retries", a.warnGlyph(), len(issues), a.dotSep())
+	a.put(r.X+1, r.Y, max(0, r.W-2), a.fit(head, max(0, r.W-2)), st.Bold(true))
 	for i := 1; i < rows; i++ {
 		is := issues[i-1]
 		line := "  " + fallback(is.Path, "(repository)") + ": " + is.Reason
 		if i == rows-1 && len(issues) > rows-1 {
-			line = fmt.Sprintf("  … and %d more", len(issues)-(rows-2))
+			line = fmt.Sprintf("  %s and %d more", a.ellipsis(), len(issues)-(rows-2))
 		}
-		a.put(r.X+1, r.Y+i, max(0, r.W-2), fitLabel(line, max(0, r.W-2)), st)
+		a.put(r.X+1, r.Y+i, max(0, r.W-2), a.fit(line, max(0, r.W-2)), st)
 	}
 	return core.Rect{X: r.X, Y: r.Y + rows, W: r.W, H: r.H - rows}
 }

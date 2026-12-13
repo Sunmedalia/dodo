@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"dodo/internal/acp"
 	"dodo/internal/config"
@@ -278,7 +279,7 @@ func (l *LocalBackend) ReadPreview(_ context.Context, path string, maxBytes int6
 	}
 	truncated := int64(len(data)) > maxBytes
 	if truncated {
-		data = data[:maxBytes]
+		data = trimIncompleteUTF8Tail(data[:maxBytes])
 	}
 	return PreviewData{
 		Data:            data,
@@ -286,6 +287,20 @@ func (l *LocalBackend) ReadPreview(_ context.Context, path string, maxBytes int6
 		Size:            st.Size(),
 		ModTimeUnixNano: st.ModTime().UnixNano(),
 	}, nil
+}
+
+func trimIncompleteUTF8Tail(b []byte) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	start := len(b) - 1
+	for i := 0; i < 3 && start > 0 && (b[start]&0xC0) == 0x80; i++ {
+		start--
+	}
+	if !utf8.FullRune(b[start:]) {
+		return b[:start]
+	}
+	return b
 }
 
 func verifyExpected(path string, expected *FileInfo) error {

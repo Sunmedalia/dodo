@@ -14,11 +14,51 @@ type WorkspaceTabStatus struct {
 	RunningCount int
 	PermCount    int
 	HasError     bool
+	PaneIDs      []int
 }
 
 // Label is the short display label, e.g. "1 Claude".
 func (s WorkspaceTabStatus) Label() string {
 	return fmt.Sprintf("%d %s", s.Index, s.Title)
+}
+
+func tabStatusLocked(ws *Workspace, tab *WorkspaceTab, index int) WorkspaceTabStatus {
+	paneIDs := tab.allPaneIDs()
+	ts := WorkspaceTabStatus{
+		ID:      tab.ID,
+		Index:   index + 1,
+		Title:   tabTitleLocked(ws, tab),
+		Active:  tab == ws.WorkspaceTab,
+		Hidden:  len(tab.Hidden),
+		PaneIDs: paneIDs,
+	}
+	for _, pid := range paneIDs {
+		p := ws.Panes[pid]
+		if p == nil {
+			continue
+		}
+		if p.Agent != nil {
+			as := p.Agent.summary()
+			if as.TurnActive {
+				ts.RunningCount++
+			}
+			ts.PermCount += len(as.Permissions)
+			if as.State == "error" {
+				ts.HasError = true
+			}
+		}
+		if ext := p.ExternalAgentStatus(); ext != nil {
+			switch ext.State {
+			case "running":
+				ts.RunningCount++
+			case "permission":
+				ts.PermCount++
+			case "error":
+				ts.HasError = true
+			}
+		}
+	}
+	return ts
 }
 
 func (m *WorkspaceManager) WorkspaceTabs() (workspaceID int, tabs []WorkspaceTabStatus) {
@@ -30,13 +70,7 @@ func (m *WorkspaceManager) WorkspaceTabs() (workspaceID int, tabs []WorkspaceTab
 	}
 	tabs = make([]WorkspaceTabStatus, 0, len(ws.tabs))
 	for i, tab := range ws.tabs {
-		tabs = append(tabs, WorkspaceTabStatus{
-			ID:     tab.ID,
-			Index:  i + 1,
-			Title:  tabTitleLocked(ws, tab),
-			Active: tab == ws.WorkspaceTab,
-			Hidden: len(tab.Hidden),
-		})
+		tabs = append(tabs, tabStatusLocked(ws, tab, i))
 	}
 	return ws.ID, tabs
 }

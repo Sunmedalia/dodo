@@ -90,26 +90,109 @@ func markdownCodeLangExt(lang string) string {
 	}
 }
 
+// streamingMarkdownState caches rendered rows for already-closed top-level
+// Markdown blocks so streaming deltas only re-parse and re-highlight the active
+// tail block (matching OpenCode/Pi's frozen-block incremental strategy).
+type streamingMarkdownState struct {
+	prevText         string
+	frozenByteOffset int
+	frozenRows       []renderedLine
+	hasRows          bool
+	lastWasBlank     bool
+}
+
+func splitLinesWithOffsets(s string) (lines []string, nextOffsets []int) {
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			line := s[start:i]
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			lines = append(lines, line)
+			nextOffsets = append(nextOffsets, i+1)
+			start = i + 1
+		}
+	}
+	line := s[start:]
+	if len(line) > 0 && line[len(line)-1] == '\r' {
+		line = line[:len(line)-1]
+	}
+	lines = append(lines, line)
+	nextOffsets = append(nextOffsets, len(s))
+	return lines, nextOffsets
+}
+
 func (a *App) renderSimpleMarkdown(md string, w int) []renderedLine {
 	return a.renderMarkdown(md, w, mdRenderOpts{ShowCodeLineNums: true})
 }
 
 func (a *App) renderMarkdown(md string, w int, opts mdRenderOpts) []renderedLine {
+	return a.renderMarkdownIncremental(md, w, opts, nil)
+}
+
+func (a *App) renderMarkdownIncremental(md string, w int, opts mdRenderOpts, state *streamingMarkdownState) []renderedLine {
 	if w < 1 {
 		w = 1
 	}
-	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
-	var rows []renderedLine
-	appendBlank := func() {
-		if len(rows) > 0 && strings.TrimSpace(rows[len(rows)-1].text) != "" {
-			rows = append(rows, renderedLine{text: "", style: a.styles.Base})
+
+	// Validate incremental state against current text prefix; reset if text was
+	// rewritten rather than appended (e.g. step reset or edit).
+	if state != nil {
+		if state.frozenByteOffset > len(md) || !strings.HasPrefix(md, state.prevText) {
+			*state = streamingMarkdownState{}
 		}
 	}
 
+	baseOffset := 0
+	hasRows := false
+	lastWasBlank := false
+	if state != nil && state.frozenByteOffset > 0 {
+		baseOffset = state.frozenByteOffset
+		hasRows = state.hasRows
+		lastWasBlank = state.lastWasBlank
+	}
+
+	tailMD := md[baseOffset:]
+	lines, nextOffsets := splitLinesWithOffsets(tailMD)
+	var tailRows []renderedLine
+
+	canFreeze := state != nil
+	commitStep := func(stepRows []renderedLine, consumedEnd int, freezable bool) {
+		if len(stepRows) > 0 {
+			hasRows = true
+			last := stepRows[len(stepRows)-1]
+			lastWasBlank = strings.TrimSpace(last.text) == "" && len(last.runs) == 0
+		}
+		if canFreeze && freezable && consumedEnd > 0 && consumedEnd <= len(nextOffsets) {
+			state.frozenRows = append(state.frozenRows, stepRows...)
+			state.frozenByteOffset = baseOffset + nextOffsets[consumedEnd-1]
+			state.hasRows = hasRows
+			state.lastWasBlank = lastWasBlank
+			return
+		}
+		canFreeze = false
+		tailRows = append(tailRows, stepRows...)
+	}
+
+	needBlank := func() bool {
+		return hasRows && !lastWasBlank
+	}
+	withLeadingBlank := func(step []renderedLine) []renderedLine {
+		if !needBlank() {
+			return step
+		}
+		out := make([]renderedLine, 0, len(step)+1)
+		out = append(out, renderedLine{text: "", style: a.styles.Base})
+		out = append(out, step...)
+		return out
+	}
+
 	n := 0
-	if opts.AllowFrontmatter {
+	if opts.AllowFrontmatter && baseOffset == 0 {
 		if fmRows, consumed := a.tryRenderFrontmatter(lines, w); consumed > 0 {
-			rows = append(rows, fmRows...)
+			freezable := consumed < len(lines)
+			commitStep(fmRows, consumed, freezable)
 			n = consumed
 		}
 	}
@@ -120,14 +203,17 @@ func (a *App) renderMarkdown(md string, w int, opts mdRenderOpts) []renderedLine
 
 		// Collapse repeated blank lines to a single breathing line.
 		if t == "" {
-			appendBlank()
+			var step []renderedLine
+			if needBlank() {
+				step = []renderedLine{{text: "", style: a.styles.Base}}
+			}
 			n++
+			commitStep(step, n, n < len(lines))
 			continue
 		}
 
 		// 1. Fenced code block (``` or ~~~, 3+ chars, up to 3 leading spaces).
 		if fenceChar, fenceLen, lang, ok := parseFenceOpen(raw); ok {
-			appendBlank()
 			var block []string
 			n++
 			unclosed := true
@@ -140,32 +226,36 @@ func (a *App) renderMarkdown(md string, w int, opts mdRenderOpts) []renderedLine
 				block = append(block, lines[n])
 				n++
 			}
-			rows = append(rows, a.renderFencedCodeBlock(lang, block, w, unclosed && opts.Streaming, opts.ShowCodeLineNums)...)
+			codeRows := a.renderFencedCodeBlock(lang, block, w, unclosed && opts.Streaming, opts.ShowCodeLineNums)
+			step := withLeadingBlank(codeRows)
+			freezable := !unclosed && n < len(lines)
+			commitStep(step, n, freezable)
 			continue
 		}
 
 		// 2. Horizontal rule (---, ***, ___, - - -, etc.) - check before Setext.
 		if isHorizontalRule(t) && w >= 4 {
-			appendBlank()
 			hr := "─"
 			if a.ascii {
 				hr = "-"
 			}
-			rows = append(rows, renderedLine{
+			step := withLeadingBlank([]renderedLine{{
 				text:  strings.Repeat(hr, max(4, w-1)),
 				style: a.styles.Border,
-			})
+			}})
 			n++
+			commitStep(step, n, n < len(lines))
 			continue
 		}
 
 		// 3. ATX Heading (# .. ######).
 		if level, body, ok := parseATXHeading(t); ok {
-			if len(rows) > 0 && level <= 3 {
-				appendBlank()
+			hRows := a.renderHeading(level, body, w)
+			if hasRows && level <= 3 {
+				hRows = withLeadingBlank(hRows)
 			}
-			rows = append(rows, a.renderHeading(level, body, w)...)
 			n++
+			commitStep(hRows, n, n < len(lines))
 			continue
 		}
 
@@ -173,11 +263,12 @@ func (a *App) renderMarkdown(md string, w int, opts mdRenderOpts) []renderedLine
 		if n+1 < len(lines) && !strings.HasPrefix(t, ">") && !strings.HasPrefix(t, "|") {
 			if _, _, _, _, isList := a.parseListItem(raw); !isList {
 				if level, ok := parseSetextUnderline(lines[n+1]); ok {
-					if len(rows) > 0 {
-						appendBlank()
+					hRows := a.renderHeading(level, t, w)
+					if hasRows {
+						hRows = withLeadingBlank(hRows)
 					}
-					rows = append(rows, a.renderHeading(level, t, w)...)
 					n += 2
+					commitStep(hRows, n, n < len(lines))
 					continue
 				}
 			}
@@ -185,30 +276,48 @@ func (a *App) renderMarkdown(md string, w int, opts mdRenderOpts) []renderedLine
 
 		// 5. GFM Table (header + separator + body rows).
 		if tbl, endIdx, ok := tryParseMarkdownTable(lines, n); ok {
-			appendBlank()
-			rows = append(rows, a.renderMarkdownTable(tbl, w)...)
+			step := withLeadingBlank(a.renderMarkdownTable(tbl, w))
 			n = endIdx
+			// Table is closed only once a subsequent non-table line has terminated.
+			commitStep(step, n, n+1 < len(lines))
 			continue
 		}
 
 		// 6. Blockquote (> / >> ...).
 		if depth, body, ok := parseBlockquoteLine(raw); ok {
-			rows = append(rows, a.renderBlockquoteLine(depth, body, w)...)
+			step := a.renderBlockquoteLine(depth, body, w)
 			n++
+			commitStep(step, n, n < len(lines))
 			continue
 		}
 
 		// 7. Task list, Unordered list, or Ordered list item.
 		if prefixRuns, contW, body, textBase, ok := a.parseListItem(raw); ok {
 			contPref := []styledRun{{text: strings.Repeat(" ", contW), style: a.styles.Base}}
-			rows = append(rows, a.renderPrefixedInlineLine(prefixRuns, contPref, body, textBase, w)...)
+			step := a.renderPrefixedInlineLine(prefixRuns, contPref, body, textBase, w)
 			n++
+			commitStep(step, n, n < len(lines))
 			continue
 		}
 
-		// 8. Normal paragraph line.
-		rows = append(rows, a.renderPrefixedInlineLine(nil, nil, raw, a.styles.Base, w)...)
+		// 8. Normal paragraph line. Wait until the following line is also newline-terminated
+		// before freezing so Setext heading underlines or GFM table separators cannot invalidate it.
+		step := a.renderPrefixedInlineLine(nil, nil, raw, a.styles.Base, w)
 		n++
+		commitStep(step, n, n+1 < len(lines))
+	}
+
+	if state != nil {
+		state.prevText = md
+	}
+
+	var rows []renderedLine
+	if state != nil && len(state.frozenRows) > 0 {
+		rows = make([]renderedLine, len(state.frozenRows)+len(tailRows))
+		copy(rows, state.frozenRows)
+		copy(rows[len(state.frozenRows):], tailRows)
+	} else {
+		rows = tailRows
 	}
 
 	// Trim trailing blank lines for clean block edges.
@@ -971,7 +1080,7 @@ func (a *App) renderMarkdownTable(tbl parsedTable, w int) []renderedLine {
 			sep = strings.Repeat("-", max(4, min(w-1, 24)))
 		}
 		if len(tbl.rows) == 0 {
-			rows = append(rows, a.renderPrefixedInlineLine(nil, nil, strings.Join(tbl.headers, " · "), a.styles.Accent.Bold(true), w)...)
+			rows = append(rows, a.renderPrefixedInlineLine(nil, nil, strings.Join(tbl.headers, a.dotSep()), a.styles.Accent.Bold(true), w)...)
 			return rows
 		}
 		contIndent := []styledRun{{text: "  ", style: a.styles.Base}}
@@ -983,7 +1092,7 @@ func (a *App) renderMarkdownTable(tbl parsedTable, w int) []renderedLine {
 				key := tbl.headers[c] + ": "
 				if displayWidth(key) > w-4 {
 					rows = append(rows, newRunsLine(a.styles.Accent.Bold(true), false,
-						styledRun{text: fitLabel(key, w), style: a.styles.Accent.Bold(true)},
+						styledRun{text: a.fit(key, w), style: a.styles.Accent.Bold(true)},
 					))
 					rows = append(rows, a.renderPrefixedInlineLine(contIndent, contIndent, row[c], a.styles.Base, w)...)
 					continue

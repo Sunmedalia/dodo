@@ -46,13 +46,14 @@ const (
 )
 
 type configPageFrame struct {
-	kind       configPageKind
-	providerID string
-	agentID    string
-	selected   int
-	scroll     int
-	filter     string
-	filtering  bool
+	kind        configPageKind
+	providerID  string
+	agentID     string
+	selected    int
+	scroll      int
+	filter      string
+	filtering   bool
+	filterInput singleLineInputState
 }
 
 type configInlineEdit struct {
@@ -60,6 +61,7 @@ type configInlineEdit struct {
 	placeholder string
 	value       string
 	secret      bool
+	inputState  singleLineInputState
 	onSubmit    func(string) bool
 }
 
@@ -79,11 +81,17 @@ type configPaneView struct {
 	sessions         []harness.SessionSummary
 	sessionsErr      string
 	sessionsDone     bool
+	sessionsLoading  bool
+	sessionsSeq      uint64
 	harnesses        []config.ExternalHarnessStatus
 	harnessesDone    bool
+	harnessesLoading bool
+	harnessesSeq     uint64
 	hookProjectScope bool
 	skills           []skills.Skill
 	skillsDone       bool
+	skillsLoading    bool
+	skillsSeq        uint64
 	listRect         core.Rect
 	firstRow         int
 }
@@ -124,14 +132,23 @@ func (a *App) configView(paneID int) *configPaneView {
 	return v
 }
 
-// initConfigPane ensures a Settings pane has its initial harness snapshot ready.
+func (a *App) hasLoadingConfig() bool {
+	for _, cv := range a.configViews {
+		if cv != nil && (cv.sessionsLoading || cv.harnessesLoading || cv.skillsLoading) {
+			return true
+		}
+	}
+	return false
+}
+
+// initConfigPane ensures a Settings pane kicks off its initial harness snapshot asynchronously.
 func (a *App) initConfigPane(p *core.Pane) {
 	if p == nil || p.Kind != core.PaneConfig {
 		return
 	}
 	v := a.configView(p.ID)
-	if !v.harnessesDone {
-		a.refreshConfigHarnesses(v)
+	if !v.harnessesDone && !v.harnessesLoading {
+		a.refreshConfigHarnessesAsync(v)
 	}
 }
 
@@ -148,13 +165,83 @@ func (a *App) openHooksConfigPane() {
 	if p != nil {
 		v := a.configView(p.ID)
 		v.edit = nil
-		a.refreshConfigHarnesses(v)
+		a.refreshConfigHarnessesAsync(v)
 		v.stack = []configPageFrame{
 			{kind: configPageRoot},
 			{kind: configPageHooks},
 		}
 	}
 	a.SyncFocusWithActivePane()
+}
+
+func (a *App) refreshConfigSessionsAsync(v *configPaneView, ag *core.AgentController) {
+	if v == nil {
+		return
+	}
+	v.sessions = nil
+	v.sessionsErr = ""
+	v.sessionsDone = false
+	if ag == nil {
+		v.sessionsDone = true
+		v.sessionsLoading = false
+		return
+	}
+	v.sessionsSeq++
+	seq := v.sessionsSeq
+	v.sessionsLoading = true
+	go func() {
+		s, err := ag.ListSessions(30)
+		a.Post(func() {
+			if v.sessionsSeq != seq {
+				return
+			}
+			v.sessionsLoading = false
+			v.sessionsDone = true
+			if err != nil {
+				v.sessionsErr = err.Error()
+			} else {
+				v.sessions = s
+			}
+		})
+	}()
+}
+
+func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
+	if v == nil {
+		return
+	}
+	wsRoot := ""
+	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		wsRoot = ws.Root
+	}
+	cfgDir := ""
+	if a.cfg.FilePath != "" {
+		cfgDir = filepath.Dir(a.cfg.FilePath)
+	}
+	backend := a.mgr.Backend()
+	skillsCfg := a.cfg.NativeAgent.Skills
+	v.skillsSeq++
+	seq := v.skillsSeq
+	v.skillsLoading = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cat := skills.Discover(ctx, skills.DiscoverOptions{
+			WorkspaceRoot: wsRoot,
+			Backend:       backend,
+			ConfigDir:     cfgDir,
+			Config:        skillsCfg,
+		})
+		found := cat.All()
+		a.Post(func() {
+			if v.skillsSeq != seq {
+				return
+			}
+			v.skills = found
+			v.skillsDone = true
+			v.skillsLoading = false
+		})
+	}()
 }
 
 func (a *App) refreshConfigSkills(v *configPaneView) {
@@ -177,6 +264,41 @@ func (a *App) refreshConfigSkills(v *configPaneView) {
 	})
 	v.skills = cat.All()
 	v.skillsDone = true
+	v.skillsLoading = false
+}
+
+func (a *App) refreshConfigHarnessesAsync(v *configPaneView) {
+	if v == nil {
+		return
+	}
+	if a.harnessDetectFn != nil {
+		// Injected deterministic detector (unit tests): execute immediately.
+		a.refreshConfigHarnesses(v)
+		return
+	}
+	projectDir := ""
+	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		projectDir = ws.Root
+	}
+	opts := config.HarnessDetectOptions{
+		ProjectDir: projectDir,
+		Project:    v.hookProjectScope,
+		ExtraPaths: append([]string(nil), a.cfg.ExtraPaths...),
+	}
+	v.harnessesSeq++
+	seq := v.harnessesSeq
+	v.harnessesLoading = true
+	go func() {
+		detected := config.DetectExternalHarnesses(opts)
+		a.Post(func() {
+			if v.harnessesSeq != seq {
+				return
+			}
+			v.harnesses = detected
+			v.harnessesDone = true
+			v.harnessesLoading = false
+		})
+	}()
 }
 
 func (a *App) refreshConfigHarnesses(v *configPaneView) {
@@ -197,6 +319,7 @@ func (a *App) refreshConfigHarnesses(v *configPaneView) {
 		ExtraPaths: a.cfg.ExtraPaths,
 	})
 	v.harnessesDone = true
+	v.harnessesLoading = false
 }
 
 func shortenHomePath(p string) string {
@@ -466,7 +589,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badge:      skillsBadge + " " + navGlyph,
 				badgeStyle: skillsStyle,
 				action: func() {
-					a.refreshConfigSkills(v)
+					a.refreshConfigSkillsAsync(v)
 					v.push(configPageFrame{kind: configPageSkills})
 				},
 			},
@@ -483,18 +606,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badge:      "Sessions " + navGlyph,
 				badgeStyle: "muted",
 				action: func() {
-					v.sessions = nil
-					v.sessionsErr = ""
-					v.sessionsDone = false
-					if ag != nil {
-						s, err := ag.ListSessions(30)
-						if err != nil {
-							v.sessionsErr = err.Error()
-						} else {
-							v.sessions = s
-						}
-					}
-					v.sessionsDone = true
+					a.refreshConfigSessionsAsync(v, ag)
 					v.push(configPageFrame{kind: configPageSessions})
 				},
 			},
@@ -505,9 +617,9 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badgeStyle: "accent",
 				action: func() {
 					a.reloadConfig(true)
-					a.refreshConfigHarnesses(v)
+					a.refreshConfigHarnessesAsync(v)
 					if v.skillsDone {
-						a.refreshConfigSkills(v)
+						a.refreshConfigSkillsAsync(v)
 					}
 				},
 			},
@@ -1325,6 +1437,9 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		return items
 
 	case configPageSessions:
+		if v.sessionsLoading && !v.sessionsDone {
+			return []configItem{{label: spinnerGlyph(a.animFrame, a.ascii) + " Loading saved sessions" + a.ellipsis(), detail: "Reading workspace session history"}}
+		}
 		if v.sessionsErr != "" {
 			return []configItem{{label: "Failed to list sessions", detail: v.sessionsErr, badge: "error", badgeStyle: "warning"}}
 		}
@@ -1341,21 +1456,14 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 			if title == "" {
 				title = sid
 			}
-			detail := fmt.Sprintf("%s · %d msg(s) · %s", s.UpdatedAt.Local().Format("01-02 15:04"), s.MessageCount, s.Model)
+			detail := fmt.Sprintf("%s%s%d msg(s)%s%s", s.UpdatedAt.Local().Format("01-02 15:04"), a.dotSep(), s.MessageCount, a.dotSep(), s.Model)
 			items = append(items, configItem{
-				label:      fitLabel(title, 48),
+				label:      a.fit(title, 48),
 				detail:     detail,
 				badge:      s.Mode,
 				badgeStyle: "muted",
 				action: func() {
-					if ag == nil {
-						return
-					}
-					if err := ag.ResumeSession(sid); err != nil {
-						a.Toast(err.Error())
-						return
-					}
-					a.Toast("Resumed session " + sid)
+					a.resumeSessionAsync(ag, sid)
 				},
 			})
 		}
@@ -1418,15 +1526,15 @@ func (a *App) rootHooksSummaryItem(v *configPaneView, navGlyph string) configIte
 		badge:      badge + " " + navGlyph,
 		badgeStyle: bStyle,
 		action: func() {
-			a.refreshConfigHarnesses(v)
+			a.refreshConfigHarnessesAsync(v)
 			v.push(configPageFrame{kind: configPageHooks})
 		},
 	}
 }
 
 func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
-	if !v.harnessesDone {
-		a.refreshConfigHarnesses(v)
+	if !v.harnessesDone && !v.harnessesLoading {
+		a.refreshConfigHarnessesAsync(v)
 	}
 	scope := "user"
 	scopeDetail := "Global user settings (~/.claude, ~/.gemini, ~/.codex, ~/.cursor, ~/.pi, ~/.config/opencode) · Enter toggles project"
@@ -2016,6 +2124,29 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 					return
 				}
 				a.Toast("Mouse capture: " + boolBadge(next))
+			},
+		},
+		{
+			label:      "Desktop Notifications",
+			detail:     "System terminal alerts via OSC 9/99/777 (auto | always | off)",
+			badge:      a.cfg.EffectiveDesktopNotifications(),
+			badgeStyle: boolBadgeStyle(a.cfg.EffectiveDesktopNotifications() != "off"),
+			action: func() {
+				curMode := a.cfg.EffectiveDesktopNotifications()
+				next := "always"
+				switch curMode {
+				case "auto":
+					next = "always"
+				case "always":
+					next = "off"
+				default:
+					next = "auto"
+				}
+				if err := a.persistDesktopNotifications(next); err != nil {
+					a.ToastWithLevel(ToastError, "Save desktopNotifications failed: "+err.Error(), 4*time.Second)
+					return
+				}
+				a.ToastWithLevel(ToastSuccess, "Desktop notifications: "+next, 3*time.Second)
 			},
 		},
 		{
@@ -3011,8 +3142,8 @@ func splitCommandArgs(raw string) ([]string, error) {
 }
 
 func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
-	if !v.skillsDone {
-		a.refreshConfigSkills(v)
+	if !v.skillsDone && !v.skillsLoading {
+		a.refreshConfigSkillsAsync(v)
 	}
 	skCfg := a.cfg.NativeAgent.Skills
 	extraStr := strings.Join(skCfg.ExtraDirs, ", ")
@@ -3583,9 +3714,9 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		})
 		hx += bw + 1
 	}
-	crumb := a.configBreadcrumb(v)
+	crumb := a.cleanASCII(a.configBreadcrumb(v))
 	availHdr := max(0, inner.X+inner.W-hx-1)
-	a.put(hx, inner.Y, availHdr, fitLabel(crumb, availHdr), a.styles.Surface.Bold(true))
+	a.put(hx, inner.Y, availHdr, a.fit(crumb, availHdr), a.styles.Surface.Bold(true))
 
 	y := inner.Y + 1
 	bottomLimit := inner.Y + inner.H - 1 // reserve 1 row for bottom hint
@@ -3614,32 +3745,31 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		pw := a.put(fR.X+1, fR.Y, max(0, fR.W-2), prefix, barSt.Foreground(a.palette.Accent))
 		textX := fR.X + 1 + pw
 		textAvail := max(0, fR.X+fR.W-1-textX)
-		if cur.filter != "" {
-			a.put(textX, fR.Y, textAvail, fitLabel(cur.filter, textAvail), barSt.Foreground(a.palette.FG))
-		} else {
-			ph := "Filter settings… (/ to search)"
-			if cur.kind == configPageModel {
-				ph = "Search models… (/ to search)"
-			}
-			if cur.filtering {
-				if cur.kind == configPageModel {
-					ph = "Search models…"
-				} else {
-					ph = "Filter…"
-				}
-			}
-			a.put(textX, fR.Y, textAvail, fitLabel(ph, textAvail), barSt.Foreground(a.palette.Muted))
+		ph := "Filter settings" + a.ellipsis() + " (/ to search)"
+		if cur.kind == configPageModel {
+			ph = "Search models" + a.ellipsis() + " (/ to search)"
 		}
+		if cur.filtering {
+			if cur.kind == configPageModel {
+				ph = "Search models" + a.ellipsis()
+			} else {
+				ph = "Filter" + a.ellipsis()
+			}
+		}
+		showFilterCur := focused && cur.filtering && v.edit == nil && a.modal == nil
+		a.drawSingleLineInput(
+			textX, fR.Y, textAvail,
+			cur.filter, &cur.filterInput, false,
+			barSt.Foreground(a.palette.FG),
+			ph, barSt.Foreground(a.palette.Muted),
+			showFilterCur,
+		)
 		a.registerClick(fR, func() {
 			a.mgr.FocusPane(p.ID)
 			a.SyncFocusWithActivePane()
 			v.edit = nil
 			cur.filtering = true
 		})
-		if focused && cur.filtering && v.edit == nil && a.screen != nil && a.modal == nil {
-			cx := min(fR.X+fR.W-1, textX+displayWidth(cur.filter))
-			a.screen.ShowCursor(cx, fR.Y)
-		}
 		y++
 	}
 
@@ -3692,8 +3822,9 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 				a.fill(rowR, st)
 			}
 			bw := 0
-			if it.badge != "" {
-				bw = displayWidth(it.badge) + 2
+			badge := a.cleanASCII(it.badge)
+			if badge != "" {
+				bw = displayWidth(badge) + 2
 				bSt := st.Foreground(a.palette.Muted)
 				switch it.badgeStyle {
 				case "accent":
@@ -3704,22 +3835,24 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 					bSt = st.Foreground(a.palette.Warning).Bold(true)
 				}
 				if bw < contentW-6 {
-					a.put(rowR.X+rowR.W-bw, rowY, bw, " "+it.badge+" ", bSt)
+					a.put(rowR.X+rowR.W-bw, rowY, bw, " "+badge+" ", bSt)
 				} else {
 					bw = 0
 				}
 			}
 			avail := max(4, contentW-bw-3)
-			lw := displayWidth(it.label)
-			if it.detail != "" && lw+displayWidth(sep)+4 < avail {
-				a.put(rowR.X+2, rowY, avail, fitLabel(it.label, avail), st)
+			lbl := a.cleanASCII(it.label)
+			det := a.cleanASCII(it.detail)
+			lw := displayWidth(lbl)
+			if det != "" && lw+displayWidth(sep)+4 < avail {
+				a.put(rowR.X+2, rowY, avail, a.fit(lbl, avail), st)
 				detSt := st.Foreground(a.palette.Muted)
 				if idx == cur.selected {
 					detSt = st
 				}
-				a.put(rowR.X+2+lw, rowY, avail-lw, fitLabel(sep+it.detail, avail-lw), detSt)
+				a.put(rowR.X+2+lw, rowY, avail-lw, a.fit(sep+det, avail-lw), detSt)
 			} else {
-				a.put(rowR.X+2, rowY, avail, fitLabel(it.label, avail), st)
+				a.put(rowR.X+2, rowY, avail, a.fit(lbl, avail), st)
 			}
 
 			clickIdx := idx
@@ -3746,23 +3879,17 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		g := a.glyphs()
 		a.put(inner.X, ey, inner.W, strings.Repeat(g.h, inner.W), a.styles.BorderFocus)
 		a.fill(core.Rect{X: inner.X, Y: ey + 1, W: inner.W, H: editH - 1}, a.styles.Raised)
-		a.put(inner.X+1, ey+1, max(0, inner.W-2), fitLabel(v.edit.title, max(0, inner.W-2)), a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
+		a.put(inner.X+1, ey+1, max(0, inner.W-2), a.fit(a.cleanASCII(v.edit.title), max(0, inner.W-2)), a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		inR := core.Rect{X: inner.X + 1, Y: ey + 2, W: max(0, inner.W-2), H: 1}
 		a.fill(inR, a.styles.Surface)
-		shown := v.edit.value
-		if v.edit.secret && len(shown) > 0 {
-			shown = strings.Repeat("•", len([]rune(shown)))
-		}
-		if shown == "" {
-			a.put(inR.X+1, inR.Y, max(0, inR.W-2), fitLabel(v.edit.placeholder, max(0, inR.W-2)), a.styles.Surface.Foreground(a.palette.Muted))
-		} else {
-			a.put(inR.X+1, inR.Y, max(0, inR.W-2), fitLabel(shown, max(0, inR.W-2)), a.styles.Surface.Foreground(a.palette.FG))
-		}
-		if focused && a.screen != nil && a.modal == nil {
-			cx := min(inR.X+inR.W-1, inR.X+1+displayWidth(shown))
-			a.screen.ShowCursor(cx, inR.Y)
-		}
-		a.put(inner.X+1, ey+3, max(0, inner.W-2), fitLabel("Enter save · Esc cancel edit", max(0, inner.W-2)), a.styles.Raised.Foreground(a.palette.Muted))
+		a.drawSingleLineInput(
+			inR.X+1, inR.Y, max(0, inR.W-2),
+			v.edit.value, &v.edit.inputState, v.edit.secret,
+			a.styles.Surface.Foreground(a.palette.FG),
+			a.cleanASCII(v.edit.placeholder), a.styles.Surface.Foreground(a.palette.Muted),
+			focused && a.modal == nil,
+		)
+		a.put(inner.X+1, ey+3, max(0, inner.W-2), a.fit(a.cleanASCII("Enter save · Esc cancel edit"), max(0, inner.W-2)), a.styles.Raised.Foreground(a.palette.Muted))
 	}
 
 	// 4. Footer hint line
@@ -3777,7 +3904,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	} else if len(v.stack) > 1 {
 		hint = "j/k move · Enter select · / filter · Esc back"
 	}
-	a.put(inner.X+1, bottomLimit, max(0, inner.W-2), fitLabel(hint, max(0, inner.W-2)), a.styles.Muted)
+	a.put(inner.X+1, bottomLimit, max(0, inner.W-2), a.fit(a.cleanASCII(hint), max(0, inner.W-2)), a.styles.Muted)
 }
 
 func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
@@ -3802,17 +3929,8 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 			if ed.onSubmit == nil || ed.onSubmit(ed.value) {
 				v.edit = nil
 			}
-		case "backspace":
-			if len(v.edit.value) > 0 {
-				r := []rune(v.edit.value)
-				v.edit.value = string(r[:len(r)-1])
-			}
-		case "ctrl+u":
-			v.edit.value = ""
 		default:
-			if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				v.edit.value += s
-			}
+			v.edit.inputState.handleKey(&v.edit.value, e, name)
 		}
 		return
 	}
@@ -3826,6 +3944,7 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 		case "escape":
 			cur.filtering = false
 			cur.filter = ""
+			cur.filterInput.sync("")
 			cur.selected = 0
 			cur.scroll = 0
 		case "enter":
@@ -3839,21 +3958,14 @@ func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
 				cur.selected++
 			}
 		case "backspace":
-			if len(cur.filter) > 0 {
-				r := []rune(cur.filter)
-				cur.filter = string(r[:len(r)-1])
+			if len(cur.filter) == 0 {
+				cur.filtering = false
+			} else if handled, changed := cur.filterInput.handleKey(&cur.filter, e, name); handled && changed {
 				cur.selected = 0
 				cur.scroll = 0
-			} else {
-				cur.filtering = false
 			}
-		case "ctrl+u":
-			cur.filter = ""
-			cur.selected = 0
-			cur.scroll = 0
 		default:
-			if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				cur.filter += s
+			if handled, changed := cur.filterInput.handleKey(&cur.filter, e, name); handled && changed {
 				cur.selected = 0
 				cur.scroll = 0
 			}

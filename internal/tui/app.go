@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -20,10 +21,14 @@ import (
 )
 
 const (
-	sidebarDefaultWidth  = 24
-	sidebarMinWidth      = 14
-	sidebarMaxWidth      = 44
-	sidebarHideThreshold = 4
+	sidebarDefaultWidth    = 24
+	sidebarMinWidth        = 14
+	sidebarMaxWidth        = 44
+	sidebarHideThreshold   = 4
+	defaultMouseFlags      = tcell.MouseButtonEvents | tcell.MouseDragEvents
+	inputFrameMinInterval  = time.Second / 60
+	notifyFrameMinInterval = time.Second / 30
+	maxEventBatchDrain     = 64
 )
 
 func sidebarMaxForScreen(screenW int) int {
@@ -105,15 +110,18 @@ type App struct {
 	clip    clipboard.Clipboard
 
 	// Layout & focus state
-	focus         FocusTarget
-	sidebarOpen   bool
-	sidebarManual bool
-	sidebarWidth  int // 0 = auto default; >0 = user-resized width within [min, max]
-	sidebarIdx    int
-	prefix        string // "ctrl+space" when tmux-style fallback prefix is armed
+	focus           FocusTarget
+	termFocused     bool
+	sidebarOpen     bool
+	sidebarManual   bool
+	sidebarWidth    int // 0 = auto default; >0 = user-resized width within [min, max]
+	sidebarIdx      int
+	sidebarExpanded map[int]bool // workspaces explicitly expanded in sidebar to show child tabs
+	prefix          string       // "ctrl+space" when tmux-style fallback prefix is armed
 
 	// Per-pane / per-workspace lightweight view state
 	agentViews      map[int]*agentPaneView
+	termViews       map[int]*termPaneView
 	diffViews       map[int]*diffPaneView
 	filesViews      map[int]*filesPaneView
 	configViews     map[int]*configPaneView
@@ -142,11 +150,21 @@ type App struct {
 	lastMouseBtns  tcell.ButtonMask
 	clicks         []clickTarget
 
-	// Transient toast notification & animation
+	// Transient toast notification, history & animation
 	toast             string
+	toastLevel        ToastLevel
+	toastAt           time.Time
 	toastUntil        time.Time
+	toastHistory      []toastEntry
 	animFrame         int
 	lastInboxNoticeID uint64
+	clipSeq           atomic.Uint64
+	clipWriteMu       sync.Mutex
+	branchPickerSeq   uint64
+
+	// Per-pane visual attention rings & desktop notification emitter (OSC 9/99/777)
+	attention    paneAttentionTracker
+	notifyWriter io.Writer // optional override for deterministic tests
 
 	// Event loop channels
 	notifyCh  chan struct{}
@@ -175,31 +193,33 @@ func New(opts AppOptions) *App {
 	ascii := config.ResolveActivityIcons(cfg.ActivityIcons, caps) == "ascii"
 
 	a := &App{
-		mgr:         opts.Manager,
-		cfg:         cfg,
-		screen:      opts.Screen,
-		rawScreen:   opts.Screen,
-		daemon:      opts.Daemon,
-		headless:    opts.Headless,
-		version:     opts.Version,
-		palette:     pal,
-		styles:      st,
-		ascii:       ascii,
-		clip:        clipboard.Clipboard{},
-		focus:       FocusAgentInput,
-		sidebarOpen: true,
-		agentViews:  map[int]*agentPaneView{},
-		diffViews:   map[int]*diffPaneView{},
-		filesViews:  map[int]*filesPaneView{},
-		configViews: map[int]*configPaneView{},
-		inboxViews:  map[int]*inboxPaneView{},
-		notifyCh:    make(chan struct{}, 1),
-		postCh:      make(chan func(), 64),
-		quitCh:      make(chan struct{}),
+		mgr:             opts.Manager,
+		cfg:             cfg,
+		screen:          opts.Screen,
+		rawScreen:       opts.Screen,
+		daemon:          opts.Daemon,
+		headless:        opts.Headless,
+		version:         opts.Version,
+		palette:         pal,
+		styles:          st,
+		ascii:           ascii,
+		clip:            clipboard.Clipboard{},
+		focus:           FocusAgentInput,
+		termFocused:     true,
+		sidebarOpen:     true,
+		sidebarExpanded: map[int]bool{},
+		agentViews:      map[int]*agentPaneView{},
+		termViews:       map[int]*termPaneView{},
+		diffViews:       map[int]*diffPaneView{},
+		filesViews:      map[int]*filesPaneView{},
+		configViews:     map[int]*configPaneView{},
+		inboxViews:      map[int]*inboxPaneView{},
+		notifyCh:        make(chan struct{}, 1),
+		postCh:          make(chan func(), 64),
+		quitCh:          make(chan struct{}),
 	}
 	if len(cfg.LoadWarnings) > 0 {
-		a.toast = "Config warning: " + cfg.LoadWarnings[0]
-		a.toastUntil = time.Now().Add(6 * time.Second)
+		a.ToastWithLevel(ToastWarn, "Config warning: "+cfg.LoadWarnings[0], 6*time.Second)
 	}
 	if opts.Manager != nil {
 		if latestID, _ := opts.Manager.LatestInboxNotice(); latestID > 0 {
@@ -228,10 +248,203 @@ func (a *App) Post(fn func()) {
 	}
 }
 
-// Toast displays a brief transient message in the bottom bar.
-func (a *App) Toast(msg string) {
+// ToastLevel classifies bottom-bar toast notifications with semantic styling.
+type ToastLevel uint8
+
+const (
+	ToastInfo ToastLevel = iota
+	ToastSuccess
+	ToastWarn
+	ToastError
+)
+
+type toastEntry struct {
+	Text  string
+	Level ToastLevel
+	At    time.Time
+}
+
+const maxToastHistory = 50
+
+func classifyToastLevel(msg string) ToastLevel {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	switch {
+	case strings.Contains(low, "failed"),
+		strings.Contains(low, "error"),
+		strings.Contains(low, "invalid"),
+		strings.Contains(low, "cannot "),
+		strings.HasPrefix(low, "✕ "),
+		strings.HasPrefix(low, "x ["):
+		return ToastError
+	case strings.Contains(low, "warning"),
+		strings.Contains(low, "warn"),
+		strings.Contains(low, "reloading"),
+		strings.Contains(low, "permission needed"),
+		strings.Contains(low, "unknown prefix"),
+		strings.Contains(low, "shadowed"),
+		strings.Contains(low, "truncated"),
+		strings.Contains(low, "internal only"),
+		strings.HasPrefix(low, "⚠ "),
+		strings.HasPrefix(low, "! ["):
+		return ToastWarn
+	case strings.HasPrefix(low, "saved"),
+		strings.HasPrefix(low, "copied"),
+		strings.HasPrefix(low, "accepted"),
+		strings.HasPrefix(low, "rejected"),
+		strings.HasPrefix(low, "refreshed"),
+		strings.HasPrefix(low, "switched"),
+		strings.HasPrefix(low, "resumed"),
+		strings.HasPrefix(low, "installed"),
+		strings.HasPrefix(low, "uninstalled"),
+		strings.HasPrefix(low, "cleared"),
+		strings.HasPrefix(low, "marked"),
+		strings.HasPrefix(low, "focused"),
+		strings.HasPrefix(low, "inserted"),
+		strings.HasPrefix(low, "sent "),
+		strings.HasPrefix(low, "restarted"),
+		strings.HasPrefix(low, "config reloaded"),
+		strings.HasPrefix(low, "created"),
+		strings.HasPrefix(low, "removed"),
+		strings.HasPrefix(low, "allowed"),
+		strings.HasPrefix(low, "✓ "):
+		return ToastSuccess
+	default:
+		return ToastInfo
+	}
+}
+
+// ToastWithLevel records a leveled toast in history and displays it in the bottom bar.
+func (a *App) ToastWithLevel(level ToastLevel, msg string, ttl time.Duration) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	if ttl <= 0 {
+		ttl = 3 * time.Second
+	}
+	now := time.Now()
 	a.toast = msg
-	a.toastUntil = time.Now().Add(3 * time.Second)
+	a.toastLevel = level
+	a.toastAt = now
+	a.toastUntil = now.Add(ttl)
+	a.recordToastHistory(level, msg, now)
+}
+
+func (a *App) recordToastHistory(level ToastLevel, msg string, at time.Time) {
+	a.toastHistory = append(a.toastHistory, toastEntry{Text: msg, Level: level, At: at})
+	if len(a.toastHistory) > maxToastHistory {
+		a.toastHistory = append([]toastEntry(nil), a.toastHistory[len(a.toastHistory)-maxToastHistory:]...)
+	}
+}
+
+// Toast displays a brief transient message in the bottom bar, automatically
+// inferring its semantic severity level and recording it in toastHistory.
+func (a *App) Toast(msg string) {
+	a.ToastWithLevel(classifyToastLevel(msg), msg, 3*time.Second)
+}
+
+func (a *App) ToastInfo(msg string)    { a.ToastWithLevel(ToastInfo, msg, 3*time.Second) }
+func (a *App) ToastSuccess(msg string) { a.ToastWithLevel(ToastSuccess, msg, 3*time.Second) }
+func (a *App) ToastWarn(msg string)    { a.ToastWithLevel(ToastWarn, msg, 4*time.Second) }
+func (a *App) ToastError(msg string)   { a.ToastWithLevel(ToastError, msg, 5*time.Second) }
+
+func (a *App) openToastHistoryModal() {
+	if len(a.toastHistory) == 0 {
+		a.ToastInfo("No recent notifications")
+		return
+	}
+	items := make([]ModalItem, 0, len(a.toastHistory))
+	for i := len(a.toastHistory) - 1; i >= 0; i-- {
+		e := a.toastHistory[i]
+		badge := "info"
+		switch e.Level {
+		case ToastSuccess:
+			badge = "ok"
+		case ToastWarn:
+			badge = "warn"
+		case ToastError:
+			badge = "error"
+		}
+		txt := e.Text
+		items = append(items, ModalItem{
+			Label:  a.cleanASCII(txt),
+			Detail: e.At.Local().Format("15:04:05"),
+			Badge:  badge,
+			Action: func() {
+				a.copyTextAsync(txt, "Copied notification")
+			},
+		})
+	}
+	a.openModal(&Modal{
+		Title:       "Notification & Toast History",
+		Placeholder: "Filter notifications" + a.ellipsis(),
+		Hint:        "Enter copies entry" + a.dotSep() + "Esc closes",
+		Filterable:  true,
+		mouseSelect: true,
+		Items:       items,
+	})
+}
+
+// copyTextAsync records text immediately in the process-local clipboard, emits
+// OSC 52 when over SSH or when preferred, and runs platform clipboard helpers
+// (pbcopy/wl-copy/xclip/xsel/Win32) off the UI thread so slow helpers never
+// stall rendering for up to 1s.
+func (a *App) copyTextAsync(text, label string) {
+	if text == "" {
+		return
+	}
+	a.clip.SetInternal(text)
+	oscSent := a.emitOSC52BestEffort(text)
+	if label != "" {
+		a.ToastSuccess(label)
+	}
+	seq := a.clipSeq.Add(1)
+	go func() {
+		a.clipWriteMu.Lock()
+		if a.clipSeq.Load() != seq {
+			a.clipWriteMu.Unlock()
+			return
+		}
+		ok := a.clip.WritePlatformOnly(text)
+		a.clipWriteMu.Unlock()
+		if ok || oscSent || label == "" {
+			return
+		}
+		a.Post(func() {
+			if a.clipSeq.Load() != seq {
+				return
+			}
+			a.ToastWarn(label + " (internal only)")
+		})
+	}()
+}
+
+func (a *App) emitOSC52BestEffort(text string) bool {
+	if !clipboard.CanOSC52(text) {
+		return false
+	}
+	prefer := clipboard.PreferOSC52()
+	if a.mirror != nil {
+		sent := false
+		for _, c := range a.mirror.clients {
+			if c == nil || c.screen == nil {
+				continue
+			}
+			if !prefer && !c.screen.HasClipboard() {
+				continue
+			}
+			c.screen.SetClipboard([]byte(text))
+			sent = true
+		}
+		return sent
+	}
+	if a.rawScreen != nil && (prefer || a.rawScreen.HasClipboard()) {
+		if a.rawScreen.HasClipboard() || clipboard.SupportsOSC52(os.Getenv("TERM")) {
+			a.rawScreen.SetClipboard([]byte(text))
+			return true
+		}
+	}
+	return false
 }
 
 // RequestQuit stops the main event loop.
@@ -351,6 +564,22 @@ func (a *App) persistMouseCapture(enabled bool) error {
 	return nil
 }
 
+func (a *App) persistDesktopNotifications(mode string) error {
+	if !config.ValidDesktopNotificationMode(mode) {
+		return config.SaveDesktopNotifications("", mode)
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if a.cfg.FilePath != "" {
+		if err := config.SaveDesktopNotifications(a.cfg.FilePath, mode); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.DesktopNotifications = mode
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
 func (a *App) setMouseCapture(enabled bool) {
 	if a.mirror != nil {
 		a.mirror.setMouseCapture(enabled)
@@ -358,9 +587,63 @@ func (a *App) setMouseCapture(enabled bool) {
 	}
 	if a.rawScreen != nil {
 		if enabled {
-			a.rawScreen.EnableMouse()
+			a.rawScreen.EnableMouse(defaultMouseFlags)
 		} else {
 			a.rawScreen.DisableMouse()
+		}
+	}
+}
+
+func (a *App) setClientFocused(focused bool) {
+	if a.mirror != nil && a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			c.focused = focused
+			return
+		}
+	}
+	a.termFocused = focused
+}
+
+func (a *App) isTerminalFocused() bool {
+	if a.mirror != nil {
+		if a.mirror.count() == 0 {
+			return false
+		}
+		for _, c := range a.mirror.clients {
+			if c.focused {
+				return true
+			}
+		}
+		return false
+	}
+	return a.termFocused
+}
+
+func (a *App) hasActiveSpinner() bool {
+	if a.mgr != nil && a.mgr.GlobalStats().RunningAgents > 0 {
+		return true
+	}
+	if a.hasLoadingPR() || a.hasRefreshingDiff() || a.hasLoadingFiles() || a.hasLoadingConfig() || a.hasPulsingAttention() {
+		return true
+	}
+	if a.modal != nil && a.modal.Loading {
+		return true
+	}
+	if a.mgr != nil {
+		for _, ws := range a.mgr.Workspaces() {
+			if ws != nil && ws.Review != nil && ws.Review.Reloading() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stopTimerClean(t *time.Timer) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
 		}
 	}
 }
@@ -558,6 +841,18 @@ func (a *App) agentView(paneID int) *agentPaneView {
 	return v
 }
 
+func (a *App) termView(paneID int) *termPaneView {
+	if a.termViews == nil {
+		a.termViews = map[int]*termPaneView{}
+	}
+	v, ok := a.termViews[paneID]
+	if !ok {
+		v = &termPaneView{}
+		a.termViews[paneID] = v
+	}
+	return v
+}
+
 func (a *App) diffView(paneID int) *diffPaneView {
 	v, ok := a.diffViews[paneID]
 	if !ok {
@@ -598,9 +893,10 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 		if a.cfg.MouseCapture {
-			scr.EnableMouse()
+			scr.EnableMouse(defaultMouseFlags)
 		}
 		scr.EnablePaste()
+		scr.EnableFocus()
 		a.rawScreen = scr
 		a.screen = scr
 		defer scr.Fini()
@@ -621,45 +917,56 @@ func (a *App) Run(ctx context.Context) error {
 		defer signal.Stop(reloadSigCh)
 	}
 
-	const frameMinInterval = time.Second / 30
 	frameTimer := time.NewTimer(time.Hour)
-	if !frameTimer.Stop() {
-		select {
-		case <-frameTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(frameTimer)
 	defer frameTimer.Stop()
 	framePending := false
+	frameDeadline := time.Time{}
 	lastDraw := time.Time{}
 
 	animTimer := time.NewTimer(time.Hour)
-	if !animTimer.Stop() {
-		select {
-		case <-animTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(animTimer)
 	defer animTimer.Stop()
 	animArmed := false
 
+	toastTimer := time.NewTimer(time.Hour)
+	stopTimerClean(toastTimer)
+	defer toastTimer.Stop()
+	toastArmed := false
+	toastDeadline := time.Time{}
+
 	syncTimers := func() {
-		stats := a.mgr.GlobalStats()
-		needAnim := stats.RunningAgents > 0 || a.toast != ""
-		if needAnim && !animArmed {
-			animTimer.Reset(80 * time.Millisecond)
-			animArmed = true
+		if a.hasActiveSpinner() {
+			if !animArmed {
+				animTimer.Reset(80 * time.Millisecond)
+				animArmed = true
+			}
+		} else if animArmed {
+			stopTimerClean(animTimer)
+			animArmed = false
+		}
+		if a.toast != "" && !a.toastUntil.IsZero() {
+			if !toastArmed || !toastDeadline.Equal(a.toastUntil) {
+				stopTimerClean(toastTimer)
+				wait := time.Until(a.toastUntil)
+				if wait < time.Millisecond {
+					wait = time.Millisecond
+				}
+				toastTimer.Reset(wait)
+				toastArmed = true
+				toastDeadline = a.toastUntil
+			}
+		} else if toastArmed {
+			stopTimerClean(toastTimer)
+			toastArmed = false
+			toastDeadline = time.Time{}
 		}
 	}
 	drawNow := func() {
 		if framePending {
-			if !frameTimer.Stop() {
-				select {
-				case <-frameTimer.C:
-				default:
-				}
-			}
+			stopTimerClean(frameTimer)
 			framePending = false
+			frameDeadline = time.Time{}
 		}
 		select {
 		case <-a.notifyCh:
@@ -668,6 +975,20 @@ func (a *App) Run(ctx context.Context) error {
 		a.Draw()
 		lastDraw = time.Now()
 		syncTimers()
+	}
+	scheduleDraw := func(minInterval time.Duration) {
+		wait := minInterval - time.Since(lastDraw)
+		if wait <= 0 {
+			drawNow()
+			return
+		}
+		target := time.Now().Add(wait)
+		if !framePending || target.Before(frameDeadline) {
+			stopTimerClean(frameTimer)
+			frameTimer.Reset(wait)
+			framePending = true
+			frameDeadline = target
+		}
 	}
 
 	drawNow()
@@ -684,36 +1005,70 @@ func (a *App) Run(ctx context.Context) error {
 			return nil
 		case fn := <-a.postCh:
 			fn()
-			drawNow()
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+				select {
+				case nextFn := <-a.postCh:
+					nextFn()
+				default:
+					n = maxEventBatchDrain
+				}
+			}
+			scheduleDraw(inputFrameMinInterval)
 		case ev, ok := <-evCh:
 			if !ok {
 				return nil
 			}
-			a.HandleEvent(ev)
-			drawNow()
-		case <-a.notifyCh:
-			if wait := frameMinInterval - time.Since(lastDraw); wait <= 0 {
-				drawNow()
-			} else if !framePending {
-				frameTimer.Reset(wait)
-				framePending = true
+			sawResize := false
+			if _, isResize := ev.(*tcell.EventResize); isResize {
+				sawResize = true
 			}
+			dirty := a.HandleEvent(ev)
+			closed := false
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+				select {
+				case nextEv, ok := <-evCh:
+					if !ok {
+						closed = true
+						n = maxEventBatchDrain
+						break
+					}
+					if _, isResize := nextEv.(*tcell.EventResize); isResize {
+						sawResize = true
+					}
+					if a.HandleEvent(nextEv) {
+						dirty = true
+					}
+				default:
+					n = maxEventBatchDrain
+				}
+			}
+			if closed {
+				return nil
+			}
+			if sawResize {
+				drawNow()
+			} else if dirty {
+				scheduleDraw(inputFrameMinInterval)
+			}
+		case <-a.notifyCh:
+			scheduleDraw(notifyFrameMinInterval)
 		case <-frameTimer.C:
 			framePending = false
+			frameDeadline = time.Time{}
 			drawNow()
+		case <-toastTimer.C:
+			toastArmed = false
+			toastDeadline = time.Time{}
+			if a.toast != "" && !time.Now().Before(a.toastUntil) {
+				a.toast = ""
+				drawNow()
+			} else {
+				syncTimers()
+			}
 		case <-animTimer.C:
 			animArmed = false
-			stats := a.mgr.GlobalStats()
-			needDraw := false
-			if stats.RunningAgents > 0 {
+			if a.hasActiveSpinner() {
 				a.animFrame++
-				needDraw = true
-			}
-			if a.toast != "" && time.Now().After(a.toastUntil) {
-				a.toast = ""
-				needDraw = true
-			}
-			if needDraw {
 				drawNow()
 			} else {
 				syncTimers()
@@ -823,18 +1178,22 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			return
 		}
 		if a.cfg.MouseCapture {
-			conn.Screen.EnableMouse()
+			conn.Screen.EnableMouse(defaultMouseFlags)
 		}
 		conn.Screen.EnablePaste()
+		conn.Screen.EnableFocus()
 
 		a.nextClientID++
 		c := &attachedClient{
-			id:        a.nextClientID,
-			screen:    conn.Screen,
-			remoteTTY: conn.RemoteTTY,
-			colorTTY:  conn.ColorTTY,
-			stopPoll:  make(chan struct{}),
-			pollDone:  make(chan struct{}),
+			id:          a.nextClientID,
+			screen:      conn.Screen,
+			remoteTTY:   conn.RemoteTTY,
+			colorTTY:    conn.ColorTTY,
+			clientEnv:   conn.ClientEnv,
+			multiplexer: clipboard.ParseMultiplexer(conn.Multiplexer),
+			focused:     true,
+			stopPoll:    make(chan struct{}),
+			pollDone:    make(chan struct{}),
 		}
 		a.mirror.add(c)
 		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
@@ -851,49 +1210,71 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		defer signal.Stop(reloadSigCh)
 	}
 
-	const frameMinInterval = time.Second / 30
 	frameTimer := time.NewTimer(time.Hour)
-	if !frameTimer.Stop() {
-		select {
-		case <-frameTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(frameTimer)
 	defer frameTimer.Stop()
 	framePending := false
+	frameDeadline := time.Time{}
 	lastDraw := time.Time{}
 
 	animTimer := time.NewTimer(time.Hour)
-	if !animTimer.Stop() {
-		select {
-		case <-animTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(animTimer)
 	defer animTimer.Stop()
 	animArmed := false
+
+	toastTimer := time.NewTimer(time.Hour)
+	stopTimerClean(toastTimer)
+	defer toastTimer.Stop()
+	toastArmed := false
+	toastDeadline := time.Time{}
+
 	defer detachAllClients(daemon.DetachShutdown)
 
 	syncTimers := func() {
 		if a.screen == nil {
+			if animArmed {
+				stopTimerClean(animTimer)
+				animArmed = false
+			}
+			if toastArmed {
+				stopTimerClean(toastTimer)
+				toastArmed = false
+				toastDeadline = time.Time{}
+			}
 			return
 		}
-		stats := a.mgr.GlobalStats()
-		if (stats.RunningAgents > 0 || a.toast != "") && !animArmed {
-			animTimer.Reset(100 * time.Millisecond)
-			animArmed = true
+		if a.hasActiveSpinner() {
+			if !animArmed {
+				animTimer.Reset(100 * time.Millisecond)
+				animArmed = true
+			}
+		} else if animArmed {
+			stopTimerClean(animTimer)
+			animArmed = false
+		}
+		if a.toast != "" && !a.toastUntil.IsZero() {
+			if !toastArmed || !toastDeadline.Equal(a.toastUntil) {
+				stopTimerClean(toastTimer)
+				wait := time.Until(a.toastUntil)
+				if wait < time.Millisecond {
+					wait = time.Millisecond
+				}
+				toastTimer.Reset(wait)
+				toastArmed = true
+				toastDeadline = a.toastUntil
+			}
+		} else if toastArmed {
+			stopTimerClean(toastTimer)
+			toastArmed = false
+			toastDeadline = time.Time{}
 		}
 	}
 	var drawNow func()
 	drawNow = func() {
 		if framePending {
-			if !frameTimer.Stop() {
-				select {
-				case <-frameTimer.C:
-				default:
-				}
-			}
+			stopTimerClean(frameTimer)
 			framePending = false
+			frameDeadline = time.Time{}
 		}
 		select {
 		case <-a.notifyCh:
@@ -913,6 +1294,51 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			}
 		}
 		syncTimers()
+	}
+	scheduleDraw := func(minInterval time.Duration) {
+		if a.screen == nil {
+			return
+		}
+		wait := minInterval - time.Since(lastDraw)
+		if wait <= 0 {
+			drawNow()
+			return
+		}
+		target := time.Now().Add(wait)
+		if !framePending || target.Before(frameDeadline) {
+			stopTimerClean(frameTimer)
+			frameTimer.Reset(wait)
+			framePending = true
+			frameDeadline = target
+		}
+	}
+
+	processClientEvent := func(ce clientEvent) (dirty, immediate bool) {
+		c := a.mirror.find(ce.clientID)
+		if c == nil {
+			return false, false
+		}
+		if ce.closed {
+			detachClient(ce.clientID, daemon.DetachDisconnect)
+			return a.screen != nil, a.screen != nil
+		}
+		if _, isResize := ce.ev.(*tcell.EventResize); isResize {
+			c.screen.Sync()
+			a.mirror.recomputeSize()
+			return true, true
+		}
+		a.activeClientID = ce.clientID
+		evDirty := a.HandleEvent(ce.ev)
+		a.activeClientID = 0
+		if a.quitFlag.Load() {
+			return false, false
+		}
+		if a.detachReq {
+			a.detachReq = false
+			detachClient(ce.clientID, daemon.DetachBackground)
+			return a.screen != nil, a.screen != nil
+		}
+		return evDirty, false
 	}
 
 	for !a.quitFlag.Load() {
@@ -934,71 +1360,66 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			drawNow()
 		case fn := <-a.postCh:
 			fn()
-			drawNow()
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+				select {
+				case nextFn := <-a.postCh:
+					nextFn()
+				default:
+					n = maxEventBatchDrain
+				}
+			}
+			scheduleDraw(inputFrameMinInterval)
 		case ce := <-clientEvCh:
-			c := a.mirror.find(ce.clientID)
-			if c == nil {
-				continue
-			}
-			if ce.closed {
-				detachClient(ce.clientID, daemon.DetachDisconnect)
-				if a.screen != nil {
-					drawNow()
+			dirty, immediate := processClientEvent(ce)
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+				select {
+				case nextCE := <-clientEvCh:
+					d, imm := processClientEvent(nextCE)
+					if d {
+						dirty = true
+					}
+					if imm {
+						immediate = true
+					}
+				default:
+					n = maxEventBatchDrain
 				}
+			}
+			if a.quitFlag.Load() || a.screen == nil {
 				continue
 			}
-			if _, isResize := ce.ev.(*tcell.EventResize); isResize {
-				c.screen.Sync()
-				a.mirror.recomputeSize()
+			if immediate {
 				drawNow()
-				continue
+			} else if dirty {
+				scheduleDraw(inputFrameMinInterval)
 			}
-			a.activeClientID = ce.clientID
-			a.HandleEvent(ce.ev)
-			a.activeClientID = 0
-			if a.quitFlag.Load() {
-				continue
-			}
-			if a.detachReq {
-				a.detachReq = false
-				detachClient(ce.clientID, daemon.DetachBackground)
-				if a.screen != nil {
-					drawNow()
-				}
-				continue
-			}
-			drawNow()
 		case <-a.notifyCh:
 			a.updateDaemonState(a.mirror.count())
+			scheduleDraw(notifyFrameMinInterval)
+		case <-frameTimer.C:
+			framePending = false
+			frameDeadline = time.Time{}
+			a.updateDaemonState(a.mirror.count())
+			drawNow()
+		case <-toastTimer.C:
+			toastArmed = false
+			toastDeadline = time.Time{}
 			if a.screen == nil {
 				continue
 			}
-			if wait := frameMinInterval - time.Since(lastDraw); wait <= 0 {
+			if a.toast != "" && !time.Now().Before(a.toastUntil) {
+				a.toast = ""
 				drawNow()
-			} else if !framePending {
-				frameTimer.Reset(wait)
-				framePending = true
+			} else {
+				syncTimers()
 			}
-		case <-frameTimer.C:
-			framePending = false
-			a.updateDaemonState(a.mirror.count())
-			drawNow()
 		case <-animTimer.C:
 			animArmed = false
 			if a.screen == nil {
 				continue
 			}
-			stats := a.mgr.GlobalStats()
-			needDraw := false
-			if stats.RunningAgents > 0 {
+			if a.hasActiveSpinner() {
 				a.animFrame++
-				needDraw = true
-			}
-			if a.toast != "" && time.Now().After(a.toastUntil) {
-				a.toast = ""
-				needDraw = true
-			}
-			if needDraw {
 				drawNow()
 			} else {
 				syncTimers()
@@ -1059,6 +1480,7 @@ func (a *App) Draw() {
 	}
 	a.syncInboxNotice()
 	a.reconcileFocus()
+	a.syncPaneAttention()
 	w, h := a.screen.Size()
 	a.clicks = a.clicks[:0]
 	a.screen.Fill(' ', a.styles.Base)
@@ -1066,7 +1488,11 @@ func (a *App) Draw() {
 	a.screen.SetCursorStyle(tcell.CursorStyleDefault, a.defaultCursorColor())
 
 	if w < 28 || h < 8 {
-		a.put(1, 0, max(0, w-2), "◆ dodo — enlarge terminal", a.styles.Accent.Bold(true))
+		msg := "◆ dodo — enlarge terminal"
+		if a.ascii {
+			msg = "* dodo -- enlarge terminal"
+		}
+		a.put(1, 0, max(0, w-2), msg, a.styles.Accent.Bold(true))
 		a.screen.Show()
 		return
 	}
@@ -1127,11 +1553,15 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews) == 0 {
+	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.prStates)+len(a.attention.lastState) == 0 {
 		return
 	}
 	live := make(map[int]struct{})
+	liveRoots := make(map[string]struct{})
 	for _, ws := range a.mgr.Workspaces() {
+		if ws.Root != "" {
+			liveRoots[ws.Root] = struct{}{}
+		}
 		for id := range ws.Panes {
 			live[id] = struct{}{}
 		}
@@ -1139,6 +1569,11 @@ func (a *App) pruneClosedPaneViews() {
 	for id := range a.agentViews {
 		if _, ok := live[id]; !ok {
 			delete(a.agentViews, id)
+		}
+	}
+	for id := range a.termViews {
+		if _, ok := live[id]; !ok {
+			delete(a.termViews, id)
 		}
 	}
 	for id := range a.diffViews {
@@ -1161,6 +1596,12 @@ func (a *App) pruneClosedPaneViews() {
 			delete(a.inboxViews, id)
 		}
 	}
+	for root := range a.prStates {
+		if _, ok := liveRoots[root]; !ok {
+			delete(a.prStates, root)
+		}
+	}
+	a.attention.prune(live)
 }
 
 // syncSidebarIndex keeps the sidebar cursor on the active tab (when expanded)

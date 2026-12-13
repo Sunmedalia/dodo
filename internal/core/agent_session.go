@@ -785,9 +785,12 @@ func (a *AgentController) Clear() error {
 // TakeDraft transfers undelivered text once, without overwriting current typing.
 func (a *AgentController) TakeDraft() string {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	d := a.draft
 	a.draft = ""
+	a.mu.Unlock()
+	if d != "" {
+		a.rev.Add(1)
+	}
 	return d
 }
 
@@ -1386,7 +1389,6 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.mu.Unlock()
 		return fmt.Errorf("wait for the active turn before switching sessions")
 	}
-	root := a.root
 	old := a.runner
 	a.runner = nil
 	a.mu.Unlock()
@@ -1398,7 +1400,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	_, preview, _ := harness.LoadSessionPreview("", root, sessionID, 40)
+	_, preview := harness.PreviewFromStore(init.runner.sess.Store(), 40)
 
 	installed := a.installNativeRunner(context.Background(), init, func(nr *nativeRunner) {
 		a.isNative = true

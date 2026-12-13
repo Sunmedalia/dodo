@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -213,29 +214,31 @@ func runStandalone(cfg config.Config, target string) error {
 	}
 	defer screen.Fini()
 	if cfg.MouseCapture {
-		screen.EnableMouse()
+		screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
 	}
 	screen.EnablePaste()
+	screen.EnableFocus()
 	colorTTY.RequestColors()
 
-	var app *tui.App
+	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:   root,
 		Config: cfg,
 		OnChange: func() {
-			if app != nil {
-				app.Notify()
+			if a := appPtr.Load(); a != nil {
+				a.Notify()
 			}
 		},
 	})
 	defer mgr.Close()
 
-	app = tui.New(tui.AppOptions{
+	app := tui.New(tui.AppOptions{
 		Manager: mgr,
 		Config:  cfg,
 		Screen:  screen,
 		Version: version,
 	})
+	appPtr.Store(app)
 	return app.Run(context.Background())
 }
 
@@ -334,15 +337,15 @@ func runDaemonServer(cfgPath string, headless bool, id, sockPath, metaPath strin
 		return err
 	}
 
-	var app *tui.App
+	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:       root,
 		Config:     cfg,
 		DaemonID:   id,
 		DaemonSock: sockPath,
 		OnChange: func() {
-			if app != nil {
-				app.Notify()
+			if a := appPtr.Load(); a != nil {
+				a.Notify()
 			}
 		},
 	})
@@ -355,13 +358,14 @@ func runDaemonServer(cfgPath string, headless bool, id, sockPath, metaPath strin
 	}
 	defer srv.Close()
 
-	app = tui.New(tui.AppOptions{
+	app := tui.New(tui.AppOptions{
 		Manager:  mgr,
 		Config:   cfg,
 		Daemon:   srv,
 		Headless: headless,
 		Version:  version,
 	})
+	appPtr.Store(app)
 
 	attachTimeout := 15 * time.Second
 	if headless {

@@ -613,16 +613,27 @@ func summarizeSessionNodes(sid, leafID string, nodes []SessionNode) SessionSumma
 
 // LoadSessionPreview returns summary metadata and bounded transcript entries for History preview UI.
 func LoadSessionPreview(baseDir, workspaceKey, sessionID string, maxEntries int) (SessionSummary, []SessionPreviewEntry, error) {
-	if maxEntries <= 0 {
-		maxEntries = 32
-	}
 	st, err := OpenSessionStore(baseDir, workspaceKey, sessionID)
 	if err != nil {
 		return SessionSummary{}, nil, err
 	}
+	sum, entries := PreviewFromStore(st, maxEntries)
+	return sum, entries, nil
+}
+
+// PreviewFromStore extracts summary metadata and bounded transcript preview entries
+// from an already-opened SessionStore without re-reading or re-parsing JSONL from disk.
+func PreviewFromStore(st *SessionStore, maxEntries int) (SessionSummary, []SessionPreviewEntry) {
+	if st == nil {
+		return SessionSummary{}, nil
+	}
+	if maxEntries <= 0 {
+		maxEntries = 32
+	}
+	sessionID := st.SessionID()
 	allNodes := st.Nodes()
 	if len(allNodes) == 0 {
-		return SessionSummary{SessionID: sessionID, Title: "Empty session"}, nil, nil
+		return SessionSummary{SessionID: sessionID, Title: "Empty session"}, nil
 	}
 	sum := summarizeSessionNodes(sessionID, st.LeafID(), allNodes)
 	lineage := st.ActiveLineageNodes()
@@ -713,7 +724,7 @@ func LoadSessionPreview(baseDir, workspaceKey, sessionID string, maxEntries int)
 	if len(entries) > maxEntries {
 		entries = entries[len(entries)-maxEntries:]
 	}
-	return sum, entries, nil
+	return sum, entries
 }
 
 func truncatePreview(s string, maxChars int) string {

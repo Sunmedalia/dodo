@@ -118,6 +118,17 @@ func SaveMouseCapture(path string, enabled bool) error {
 	return saveSettings(path, map[string]any{"mouseCapture": enabled})
 }
 
+func SaveDesktopNotifications(path, mode string) error {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "auto"
+	}
+	if !ValidDesktopNotificationMode(mode) {
+		return fmt.Errorf("desktopNotifications must be auto, always, or off")
+	}
+	return saveSettings(path, map[string]any{"desktopNotifications": mode})
+}
+
 func SaveTrustedFolders(path string, folders []string) error {
 	if folders == nil {
 		folders = []string{}

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"dodo/internal/clipboard"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
@@ -36,10 +37,13 @@ type attachedClient struct {
 	screen        tcell.Screen
 	remoteTTY     *daemon.RemoteTty
 	colorTTY      *terminal.ColorTty
+	clientEnv     map[string]string
+	multiplexer   clipboard.Multiplexer
 	width         int
 	height        int
 	lastMouseBtns tcell.ButtonMask
 	prefix        string
+	focused       bool
 	stopPoll      chan struct{}
 	pollDone      chan struct{}
 }
@@ -188,14 +192,14 @@ func (m *mirrorScreen) drawClientMargin(c *attachedClient, clientCount int) {
 		}
 		maxW := m.viewW - 4
 		if maxW >= 12 {
-			putRawOnScreen(c.screen, 2, m.viewH, maxW, fitLabel(caption, maxW), m.mutedStyle)
+			putRawOnScreen(c.screen, 2, m.viewH, maxW, fitLabelASCII(caption, maxW, m.ascii), m.mutedStyle)
 		}
 		return
 	}
 	// Wider-only terminal: place compact caption in the right margin if space permits.
 	if rightW := c.width - m.viewW - 2; rightW >= 10 && m.viewH >= 2 {
-		putRawOnScreen(c.screen, m.viewW+2, 0, rightW, fitLabel(fmt.Sprintf("%d clients", clientCount), rightW), m.mutedStyle)
-		putRawOnScreen(c.screen, m.viewW+2, 1, rightW, fitLabel(fmt.Sprintf("%dx%d", m.viewW, m.viewH), rightW), m.mutedStyle)
+		putRawOnScreen(c.screen, m.viewW+2, 0, rightW, fitLabelASCII(fmt.Sprintf("%d clients", clientCount), rightW, m.ascii), m.mutedStyle)
+		putRawOnScreen(c.screen, m.viewW+2, 1, rightW, fitLabelASCII(fmt.Sprintf("%dx%d", m.viewW, m.viewH), rightW, m.ascii), m.mutedStyle)
 	}
 }
 
@@ -319,7 +323,7 @@ func (m *mirrorScreen) Sync() {
 func (m *mirrorScreen) setMouseCapture(enabled bool) {
 	for _, c := range m.clients {
 		if enabled {
-			c.screen.EnableMouse()
+			c.screen.EnableMouse(defaultMouseFlags)
 		} else {
 			c.screen.DisableMouse()
 		}

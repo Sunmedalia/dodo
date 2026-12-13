@@ -82,20 +82,28 @@ func normalizeKey(e *tcell.EventKey) string {
 	return prefix.String() + name
 }
 
-// HandleEvent processes a single tcell event on the UI event loop.
-func (a *App) HandleEvent(ev tcell.Event) {
+// HandleEvent processes a single tcell event on the UI event loop and reports
+// whether visible UI state may have changed (dirty == false skips redrawing).
+func (a *App) HandleEvent(ev tcell.Event) bool {
 	switch e := ev.(type) {
 	case *tcell.EventResize:
 		if a.screen != nil && a.mirror == nil {
 			a.screen.Sync()
 		}
+		return true
+	case *tcell.EventFocus:
+		a.setClientFocused(e.Focused)
+		return false
 	case *tcell.EventKey:
 		a.handleKey(e)
+		return true
 	case *tcell.EventPaste:
 		// Bracketed paste boundaries are handled seamlessly via key/rune events.
+		return false
 	case *tcell.EventMouse:
-		a.handleMouse(e)
+		return a.handleMouse(e)
 	}
+	return false
 }
 
 func (a *App) clientPrefix() string {
@@ -373,8 +381,37 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		a.sidebarIdx = max(0, len(entries)-1)
 	}
 	switch name {
-	case "escape", "l", "right":
+	case "escape":
 		a.SyncFocusWithActivePane()
+	case "space":
+		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+			e := entries[a.sidebarIdx]
+			if !e.isTab && e.ws.TabCount > 1 {
+				if a.sidebarExpanded == nil {
+					a.sidebarExpanded = map[int]bool{}
+				}
+				a.sidebarExpanded[e.wsID] = !a.sidebarExpanded[e.wsID]
+			}
+		}
+	case "l", "right":
+		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+			e := entries[a.sidebarIdx]
+			if !e.isTab && e.ws.TabCount > 1 && !a.sidebarExpanded[e.wsID] {
+				if a.sidebarExpanded == nil {
+					a.sidebarExpanded = map[int]bool{}
+				}
+				a.sidebarExpanded[e.wsID] = true
+				return
+			}
+		}
+		a.SyncFocusWithActivePane()
+	case "h", "left":
+		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+			e := entries[a.sidebarIdx]
+			if a.sidebarExpanded[e.wsID] {
+				delete(a.sidebarExpanded, e.wsID)
+			}
+		}
 	case "j", "down":
 		if a.sidebarIdx+1 < len(entries) {
 			a.sidebarIdx++
@@ -441,7 +478,7 @@ func (a *App) setClientMouseBtns(btns tcell.ButtonMask) {
 	a.lastMouseBtns = btns
 }
 
-func (a *App) handleMouse(e *tcell.EventMouse) {
+func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	x, y := e.Position()
 	btns := e.Buttons()
 	prevBtns := a.clientMouseBtns()
@@ -450,7 +487,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 
 	// Prevent another attached terminal from disrupting an active drag.
 	if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID != a.activeClientID {
-		return
+		return false
 	}
 
 	// Active sidebar divider drag (resize within [min, max], or drag past hide threshold to collapse)
@@ -458,26 +495,29 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		if btns&tcell.Button1 == 0 {
 			a.dragSidebar = false
 			a.dragClientID = 0
-			return
+			return true
 		}
 		screenW := a.topBarRect.W
 		if screenW <= 0 && a.screen != nil {
 			screenW, _ = a.screen.Size()
 		}
 		if x <= sidebarHideThreshold {
+			changed := a.sidebarOpen || !a.sidebarManual || a.focus == FocusSidebar
 			a.sidebarOpen = false
 			a.sidebarManual = true
 			if a.focus == FocusSidebar {
 				a.SyncFocusWithActivePane()
 			}
-			return
+			return changed
 		}
 		maxW := sidebarMaxForScreen(screenW)
 		minW := min(sidebarMinWidth, maxW)
+		nextW := max(minW, min(maxW, x))
+		changed := !a.sidebarOpen || !a.sidebarManual || a.sidebarWidth != nextW
 		a.sidebarOpen = true
 		a.sidebarManual = true
-		a.sidebarWidth = max(minW, min(maxW, x))
-		return
+		a.sidebarWidth = nextW
+		return changed
 	}
 
 	// Active divider drag
@@ -485,8 +525,9 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		if btns&tcell.Button1 == 0 {
 			a.dragDivider = nil
 			a.dragClientID = 0
-			return
+			return true
 		}
+		prevRatio := a.dragDivider.Ratio
 		if a.dragAxis == core.SplitHorizontal && a.dragBounds.W > 2 {
 			ratio := float64(x-a.dragBounds.X) / float64(a.dragBounds.W-1)
 			if ratio < 0.15 {
@@ -506,14 +547,14 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 			}
 			a.dragDivider.Ratio = ratio
 		}
-		return
+		return a.dragDivider.Ratio != prevRatio
 	}
 
 	// Ignore clicks/scrolls in the dim margin outside the shared viewport.
 	if a.screen != nil {
 		vw, vh := a.screen.Size()
 		if x < 0 || y < 0 || x >= vw || y >= vh {
-			return
+			return false
 		}
 	}
 
@@ -521,23 +562,28 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		if btns&tcell.WheelUp != 0 {
 			if m.Selected > 0 {
 				m.Selected--
+				return true
 			}
-			return
+			return false
 		}
 		if btns&tcell.WheelDown != 0 {
 			if m.Selected+1 < len(m.Visible) {
 				m.Selected++
+				return true
 			}
-			return
+			return false
 		}
 		if pressed {
 			if !m.rect.Contains(x, y) {
 				a.dismissAllModals()
-			} else if m.mouseSelect && m.itemRect.Contains(x, y) {
+				return true
+			}
+			if m.mouseSelect && m.itemRect.Contains(x, y) {
 				a.activateModalItem(m.firstItem + y - m.itemRect.Y)
+				return true
 			}
 		}
-		return
+		return false
 	}
 
 	// Mouse wheel scrolling
@@ -547,18 +593,18 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 			delta = 3
 		}
 		a.handleMouseScroll(x, y, delta)
-		return
+		return true
 	}
 
 	if !pressed {
-		return
+		return false
 	}
 
 	// 1. Check sidebar divider drag start
 	if a.sidebarDivider.Contains(x, y) {
 		a.dragSidebar = true
 		a.dragClientID = a.activeClientID
-		return
+		return true
 	}
 
 	// 2. Check split divider drag start
@@ -568,29 +614,32 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 			a.dragAxis = d.Axis
 			a.dragBounds = d.Bounds
 			a.dragClientID = a.activeClientID
-			return
+			return true
 		}
 	}
 
-	// 2. Check registered button/tab/row clicks (in reverse so topmost wins)
+	// 3. Check registered button/tab/row clicks (in reverse so topmost wins)
 	for i := len(a.clicks) - 1; i >= 0; i-- {
 		if a.clicks[i].rect.Contains(x, y) {
 			a.clicks[i].fn()
-			return
+			return true
 		}
 	}
 
-	// 3. Click inside a pane focuses it
+	// 4. Click inside a pane focuses it
 	ws := a.mgr.ActiveWorkspace()
 	if ws != nil {
 		for _, id := range ws.Layout.LeafIDs() {
 			if p := ws.Panes[id]; p != nil && p.Rect.Contains(x, y) {
+				prevFocus := a.focus
+				prevPaneID := ws.ActivePaneID
 				a.mgr.FocusPane(p.ID)
 				a.SyncFocusWithActivePane()
-				return
+				return a.focus != prevFocus || ws.ActivePaneID != prevPaneID
 			}
 		}
 	}
+	return false
 }
 
 func (a *App) handleMouseScroll(x, y, delta int) {
@@ -615,6 +664,9 @@ func (a *App) handleMouseScroll(x, y, delta int) {
 			dv := a.diffView(p.ID)
 			if dv.showPR {
 				dv.prScroll = max(0, dv.prScroll+delta)
+			} else if dv.fileRect.Contains(x, y) || (dv.diffRect.W == 0 && dv.focusFiles) {
+				dv.followFiles = false
+				dv.fileScroll = max(0, dv.fileScroll+delta)
 			} else {
 				dv.scroll = max(0, dv.scroll+delta)
 			}

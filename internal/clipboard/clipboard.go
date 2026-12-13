@@ -174,14 +174,22 @@ func (c *Clipboard) Cached() string {
 }
 func (c *Clipboard) Write(s string) bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.Text = s
+	c.mu.Unlock()
+	return platformClipboardWrite(s)
+}
+
+// WritePlatformOnly pushes s to the platform clipboard helper without mutating
+// the in-process clipboard text. Callers that already called SetInternal on the
+// UI thread use this from a background goroutine so stale writes cannot clobber
+// newer internal clipboard content.
+func (c *Clipboard) WritePlatformOnly(s string) bool {
 	return platformClipboardWrite(s)
 }
 func (c *Clipboard) Read() (string, bool) {
+	text, ok := platformClipboardRead()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	text, ok := platformClipboardRead()
 	if !ok {
 		return c.Text, false
 	}

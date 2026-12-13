@@ -25,6 +25,7 @@ type AttachConnection struct {
 	TargetDir     string
 	TargetFile    string
 	WorkspaceMode string
+	ClientEnv     map[string]string
 	ToolEnv       map[string]string
 	Multiplexer   string
 }
@@ -627,6 +628,10 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		_ = rt.Close()
 		return
 	}
+	clientEnv := make(map[string]string, len(hello.Env))
+	for k, v := range hello.Env {
+		clientEnv[k] = v
+	}
 	ac := AttachConnection{
 		Screen:        screen,
 		ColorTTY:      colorTTY,
@@ -634,6 +639,7 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		TargetDir:     CanonicalPath(hello.TargetDir),
 		TargetFile:    CanonicalPath(hello.TargetFile),
 		WorkspaceMode: NormalizeWorkspaceMode(hello.WorkspaceMode),
+		ClientEnv:     clientEnv,
 		ToolEnv:       FilterToolEnv(hello.ToolEnv),
 		Multiplexer:   string(clipboard.ParseMultiplexer(hello.Multiplexer)),
 	}
