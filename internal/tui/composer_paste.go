@@ -221,18 +221,22 @@ func (v *agentPaneView) deletePastedTokenForward() bool {
 }
 
 // expandPastedTokens replaces every `[Pasted text #N ...]` placeholder token
-// in raw with its full original pasted text.
+// in raw with its full original pasted text in a single pass so one chunk's
+// content cannot accidentally match another chunk's placeholder token.
 func (v *agentPaneView) expandPastedTokens(raw string) string {
 	if len(v.pastedChunks) == 0 || raw == "" {
 		return raw
 	}
-	out := raw
+	pairs := make([]string, 0, len(v.pastedChunks)*2)
 	for _, ch := range v.pastedChunks {
 		if ch.Token != "" {
-			out = strings.ReplaceAll(out, ch.Token, ch.Content)
+			pairs = append(pairs, ch.Token, ch.Content)
 		}
 	}
-	return out
+	if len(pairs) == 0 {
+		return raw
+	}
+	return strings.NewReplacer(pairs...).Replace(raw)
 }
 
 // activePastePreview resolves which pasted chunk (if any) should be previewed

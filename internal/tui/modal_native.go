@@ -320,34 +320,45 @@ func (a *App) executeRewindPointAsync(ag *core.AgentController, pt core.RewindPo
 	if ag == nil {
 		return
 	}
+	originClientID := a.activeClientID
+	independent := a.viewOverride || a.isIndependentMultiClient()
 	a.spawnBG(func(bgCtx context.Context) {
 		msg, err := ag.RewindToPoint(bgCtx, pt, restoreFiles)
 		if bgCtx.Err() != nil {
 			return
 		}
 		a.Post(func() {
-			if err != nil {
-				a.Toast(err.Error())
-				return
-			}
-			// Restore the rewound turn's prompt into the composer so the user
-			// can immediately edit and resend it (Claude Code Esc-Esc workflow).
-			if p := a.currentPane(); p != nil && p.Agent == ag {
-				v := a.agentView(p.ID)
-				v.scrollLines = 0
-				if strings.TrimSpace(pt.Prompt) != "" {
-					v.recordUndo(editKindOther)
-					v.input = []rune(pt.Prompt)
-					v.cursor = len(v.input)
-					v.desiredCol = -1
-					v.inputScrollManual = false
-					v.pastedChunks = nil
-					v.nextPasteID = 0
-					v.dismissPastePreview()
+			apply := func() {
+				if err != nil {
+					a.Toast(err.Error())
+					return
 				}
-				a.focus = FocusAgentInput
+				// Restore the rewound turn's prompt into the composer so the user
+				// can immediately edit and resend it (Claude Code Esc-Esc workflow).
+				if p := a.currentPane(); p != nil && p.Agent == ag {
+					v := a.agentView(p.ID)
+					v.scrollLines = 0
+					if strings.TrimSpace(pt.Prompt) != "" {
+						v.recordUndo(editKindOther)
+						v.input = []rune(pt.Prompt)
+						v.cursor = len(v.input)
+						v.desiredCol = -1
+						v.inputScrollManual = false
+						v.pastedChunks = nil
+						v.nextPasteID = 0
+						v.dismissPastePreview()
+					}
+					a.focus = FocusAgentInput
+				}
+				a.Toast(msg)
 			}
-			a.Toast(msg)
+			if independent && a.mirror != nil && originClientID != 0 {
+				if c := a.mirror.find(originClientID); c != nil {
+					a.withClientView(c, apply)
+					return
+				}
+			}
+			apply()
 		})
 	})
 }

@@ -86,6 +86,12 @@ func parseTabPaneTag(s string) (tabIndex int, paneIdx int, ok bool) {
 		}
 		tabIndex = num
 	}
+	if i == 0 && len(s) != 1 {
+		// Without a tab number prefix, only single-letter pane tags ("a".."z")
+		// are accepted so 2-3 letter kind/direction aliases like "ai"/"sh"/"up"
+		// never collide with pane tag resolution.
+		return 0, 0, false
+	}
 	pIdx, ok := parsePaneLetter(s[i:])
 	if !ok {
 		return 0, 0, false
