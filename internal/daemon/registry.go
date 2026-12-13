@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,6 +31,8 @@ type Metadata struct {
 	ConfigPath         string    `json:"configPath"`
 	SocketPath         string    `json:"socketPath"`
 	Version            string    `json:"version,omitempty"`
+	BuildID            string    `json:"buildId,omitempty"`
+	BinaryHash         string    `json:"binaryHash,omitempty"`
 	StartedAt          time.Time `json:"startedAt"`
 	Attached           bool      `json:"attached"`
 	AttachedClients    int       `json:"attachedClients,omitempty"`
@@ -70,6 +71,8 @@ type Info struct {
 	StartedAt          time.Time
 	LastAttachedAt     time.Time
 	Version            string
+	BuildID            string
+	BinaryHash         string
 	ProtocolVersion    int
 	SafeShutdown       bool
 	IdleShutdown       bool
@@ -181,18 +184,10 @@ func RuntimeDir(configPath string) (string, error) {
 		return dir, nil
 	}
 	key := configNamespaceKey(configPath)
-	uid := os.Getuid()
-	var candidates []string
-	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
-		candidates = append(candidates, filepath.Join(xdg, "dodo-"+key))
-	}
-	if tmp := os.TempDir(); tmp != "" {
-		candidates = append(candidates, filepath.Join(tmp, fmt.Sprintf("dodo-%d-%s", uid, key)))
-	}
-	candidates = append(candidates, filepath.Join("/tmp", fmt.Sprintf("dodo-%d-%s", uid, key)))
+	candidates := platformRuntimeCandidates(key)
 	var lastErr error
 	for _, dir := range candidates {
-		if len(dir) > maxRuntimeDirLen {
+		if enforceRuntimeDirMaxLen() && len(dir) > maxRuntimeDirLen {
 			continue
 		}
 		if err := ensurePrivateDir(dir); err != nil {
@@ -258,7 +253,7 @@ func ReadMetadata(metaPath string) (Metadata, error) {
 
 func RemoveFiles(sockPath, metaPath string) {
 	if sockPath != "" {
-		_ = os.Remove(sockPath)
+		RemoveEndpoint(sockPath)
 	}
 	if metaPath != "" {
 		_ = os.Remove(metaPath)
@@ -270,7 +265,7 @@ func Ping(sockPath string, timeout time.Duration) (WelcomeResponse, error) {
 	if timeout <= 0 {
 		timeout = pingTimeout
 	}
-	conn, err := net.DialTimeout("unix", sockPath, timeout)
+	conn, err := DialDaemonContext(context.Background(), sockPath, timeout)
 	if err != nil {
 		return WelcomeResponse{}, err
 	}
@@ -312,8 +307,7 @@ func RequestReloadConfig(ctx context.Context, sockPath string, timeout time.Dura
 	if timeout <= 0 {
 		timeout = pingTimeout
 	}
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "unix", sockPath)
+	conn, err := DialDaemonContext(ctx, sockPath, timeout)
 	if err != nil {
 		return err
 	}
@@ -396,7 +390,7 @@ func NotifyConfigChangedInDir(ctx context.Context, dir, configPath, excludeID st
 		}
 		sockPath := meta.SocketPath
 		if sockPath == "" {
-			sockPath = filepath.Join(dir, strings.TrimSuffix(name, ".json")+".sock")
+			sockPath = DaemonEndpoint(dir, meta.ConfigPath, strings.TrimSuffix(name, ".json"))
 		}
 		if seen[sockPath] {
 			continue
@@ -491,7 +485,7 @@ func requestShutdownWithOptions(sockPath string, force, idleOnly bool, timeout t
 	if remaining <= 0 {
 		return &ShutdownTimeoutError{}
 	}
-	conn, err := net.DialTimeout("unix", sockPath, remaining)
+	conn, err := DialDaemonContext(context.Background(), sockPath, remaining)
 	if err != nil {
 		return err
 	}
@@ -582,7 +576,7 @@ func ListInDir(dir string) ([]Info, error) {
 		}
 		sockPath := meta.SocketPath
 		if sockPath == "" {
-			sockPath = filepath.Join(dir, strings.TrimSuffix(name, ".json")+".sock")
+			sockPath = DaemonEndpoint(dir, meta.ConfigPath, strings.TrimSuffix(name, ".json"))
 		}
 		knownSocks[filepath.Base(sockPath)] = true
 		resp, pingErr := Ping(sockPath, pingTimeout)
@@ -616,6 +610,18 @@ func ListInDir(dir string) ([]Info, error) {
 		if attachedClients == 0 && resp.Attached {
 			attachedClients = 1
 		}
+		ver := resp.Version
+		if ver == "" {
+			ver = meta.Version
+		}
+		buildID := resp.BuildID
+		if buildID == "" {
+			buildID = meta.BuildID
+		}
+		binHash := resp.BinaryHash
+		if binHash == "" {
+			binHash = meta.BinaryHash
+		}
 		live = append(live, Info{
 			ID:                 id,
 			PID:                pid,
@@ -637,7 +643,9 @@ func ListInDir(dir string) ([]Info, error) {
 			RunningLanes:       resp.RunningLanes,
 			StartedAt:          started,
 			LastAttachedAt:     meta.LastAttachedAt,
-			Version:            meta.Version,
+			Version:            ver,
+			BuildID:            buildID,
+			BinaryHash:         binHash,
 			ProtocolVersion:    resp.ProtocolVersion,
 			SafeShutdown:       resp.SafeShutdown,
 			IdleShutdown:       resp.IdleShutdown,

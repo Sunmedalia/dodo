@@ -94,30 +94,35 @@ const (
 // Config holds the streamlined dodo workbench configuration.
 // Unknown JSON keys from earlier IDE/Remote versions are silently ignored on Load.
 type Config struct {
-	FilePath             string                     `json:"-"`
-	ProjectFilePath      string                     `json:"-"`
-	Schema               string                     `json:"$schema,omitempty"`
-	ActivityIcons        string                     `json:"activityIcons"`
-	MouseCapture         bool                       `json:"mouseCapture"`
-	DesktopNotifications string                     `json:"desktopNotifications,omitempty"`
-	TrustedFolders       []string                   `json:"trustedFolders,omitempty"`
-	Shell                string                     `json:"shell"`
-	ShellArgs            []string                   `json:"shellArgs,omitempty"`
-	TerminalScrollback   int                        `json:"terminalScrollback,omitempty"`
-	ExtraPaths           []string                   `json:"extraPaths,omitempty"`
-	Tools                map[string]string          `json:"tools,omitempty"`
-	Theme                Theme                      `json:"theme"`
-	Keybindings          map[string]string          `json:"keybindings,omitempty"`
-	Agents               map[string]AgentConfig     `json:"agents,omitempty"`
-	DefaultAgent         string                     `json:"defaultAgent,omitempty"`
-	AgentReview          AgentReviewConfig          `json:"agentReview,omitempty"`
-	NativeAgent          NativeAgentConfig          `json:"nativeAgent,omitempty"`
-	SecretBackend        string                     `json:"secretBackend,omitempty"`
-	AgentSecrets         map[string]string          `json:"-"`
-	AgentMCPSecrets      map[string]BoundMCPSecret  `json:"-"`
-	ProjectMCPServers    map[string]MCPServerConfig `json:"-"` // trusted .dodo/config.json(c) mcpServers (workspace-scoped, never global)
-	Sources              map[string]ConfigSource    `json:"-"`
-	LoadWarnings         []string                   `json:"-"`
+	FilePath                   string                     `json:"-"`
+	ProjectFilePath            string                     `json:"-"`
+	Schema                     string                     `json:"$schema,omitempty"`
+	ActivityIcons              string                     `json:"activityIcons"`
+	MouseCapture               bool                       `json:"mouseCapture"`
+	DesktopNotifications       string                     `json:"desktopNotifications,omitempty"`
+	TrustedFolders             []string                   `json:"trustedFolders,omitempty"`
+	Shell                      string                     `json:"shell"`
+	ShellArgs                  []string                   `json:"shellArgs,omitempty"`
+	ShellIntegration           *bool                      `json:"shellIntegration,omitempty"`
+	TerminalScrollback         int                        `json:"terminalScrollback,omitempty"`
+	TerminalNotificationsInbox *bool                      `json:"terminalNotificationsInbox,omitempty"`
+	SessionRestore             string                     `json:"sessionRestore,omitempty"`   // "auto" (default) | "prompt" | "off"
+	WindowSizePolicy           string                     `json:"windowSizePolicy,omitempty"` // "smallest" (default) | "latest"
+	MultiClientMode            string                     `json:"multiClientMode,omitempty"`  // "mirror" (default) | "independent"
+	ExtraPaths                 []string                   `json:"extraPaths,omitempty"`
+	Tools                      map[string]string          `json:"tools,omitempty"`
+	Theme                      Theme                      `json:"theme"`
+	Keybindings                map[string]string          `json:"keybindings,omitempty"`
+	Agents                     map[string]AgentConfig     `json:"agents,omitempty"`
+	DefaultAgent               string                     `json:"defaultAgent,omitempty"`
+	AgentReview                AgentReviewConfig          `json:"agentReview,omitempty"`
+	NativeAgent                NativeAgentConfig          `json:"nativeAgent,omitempty"`
+	SecretBackend              string                     `json:"secretBackend,omitempty"`
+	AgentSecrets               map[string]string          `json:"-"`
+	AgentMCPSecrets            map[string]BoundMCPSecret  `json:"-"`
+	ProjectMCPServers          map[string]MCPServerConfig `json:"-"` // trusted .dodo/config.json(c) mcpServers (workspace-scoped, never global)
+	Sources                    map[string]ConfigSource    `json:"-"`
+	LoadWarnings               []string                   `json:"-"`
 }
 
 func Default() Config {
@@ -127,7 +132,11 @@ func Default() Config {
 		MouseCapture:         true,
 		DesktopNotifications: "auto",
 		Shell:                sh,
+		ShellIntegration:     BoolPtr(true),
 		TerminalScrollback:   10000,
+		SessionRestore:       "auto",
+		WindowSizePolicy:     "smallest",
+		MultiClientMode:      "mirror",
 		Theme:                ThemePresets()[0].Theme,
 		Keybindings:          map[string]string{},
 		Agents:               DefaultAgents(),
@@ -208,6 +217,23 @@ func (c Config) ProjectDiscoveredMCPServers(bindingScope string) []DiscoveredMCP
 
 func Load(path string) (Config, error) {
 	return LoadWithOptions(LoadOptions{GlobalPath: path})
+}
+
+// ShellIntegrationEnabled reports whether zero-config shell integration is enabled.
+func (c Config) ShellIntegrationEnabled() bool {
+	if c.ShellIntegration == nil {
+		return true
+	}
+	return *c.ShellIntegration
+}
+
+// TerminalNotificationsToInbox reports whether OSC 9/99/777 notifications are also
+// recorded in the human-targeted shared inbox.
+func (c Config) TerminalNotificationsToInbox() bool {
+	if c.TerminalNotificationsInbox == nil {
+		return true
+	}
+	return *c.TerminalNotificationsInbox
 }
 
 func (c Config) ToolResolverConfig(disableSystemProbe bool) toolpath.ResolverConfig {

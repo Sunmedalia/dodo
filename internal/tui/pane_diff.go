@@ -102,7 +102,7 @@ func (a *App) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.Rect, focuse
 		}
 	}
 
-	closable := len(ws.Layout.LeafIDs()) > 1
+	closable := len(a.curView.LeafIDs) > 1
 	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
 	if inner.W < 8 || inner.H < 4 {
 		return
@@ -788,11 +788,12 @@ func (a *App) hasRefreshingDiff() bool {
 }
 
 func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil || ws.Review == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil {
 		return
 	}
@@ -816,7 +817,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 			v.focusFiles = true
 			return
 		}
-		a.mgr.FocusKind(core.PaneAgent)
+		a.focusKind(core.PaneAgent)
 		a.focus = FocusAgentInput
 		return
 	}
@@ -948,7 +949,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 	case "o":
 		if v.fileIdx >= 0 && v.fileIdx < len(files) {
 			rel := files[v.fileIdx].RelPath
-			fp := a.mgr.FocusKind(core.PaneFiles)
+			fp := a.focusKind(core.PaneFiles)
 			if fp != nil {
 				fc := paneFilesCtrl(ws, fp)
 				fv := a.filesView(fp.ID)

@@ -257,12 +257,14 @@ func canonicalizeKnownKeys(m map[string]json.RawMessage, knownKeys []string) (ou
 
 var (
 	topLevelCanonicalKeys = []string{
-		"$schema", "activityIcons", "mouseCapture", "desktopNotifications", "trustedFolders", "shell", "shellArgs",
-		"terminalScrollback", "extraPaths", "tools", "theme", "keybindings", "agents",
-		"defaultAgent", "agentReview", "nativeAgent", "secretBackend",
+		"$schema", "activityIcons", "mouseCapture", "desktopNotifications", "trustedFolders",
+		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
+		"sessionRestore", "windowSizePolicy", "multiClientMode", "extraPaths", "tools", "theme",
+		"keybindings", "agents", "defaultAgent", "agentReview", "nativeAgent", "secretBackend",
 	}
 	untrustedTopAllowlist = []string{
 		"$schema", "activityIcons", "mouseCapture", "desktopNotifications", "terminalScrollback",
+		"terminalNotificationsInbox", "windowSizePolicy", "multiClientMode",
 		"theme", "agentReview", "nativeAgent",
 	}
 	themeAllowlist = []string{
@@ -1048,6 +1050,30 @@ func finalizeLoadedConfig(c *Config) error {
 	}
 	if c.TerminalScrollback < 500 || c.TerminalScrollback > 100000 {
 		return fmt.Errorf("terminalScrollback must be between 500 and 100000")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.SessionRestore)) {
+	case "", "auto":
+		c.SessionRestore = "auto"
+	case "prompt", "off":
+		c.SessionRestore = strings.ToLower(strings.TrimSpace(c.SessionRestore))
+	default:
+		return fmt.Errorf("sessionRestore must be auto, prompt, or off")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.WindowSizePolicy)) {
+	case "", "smallest":
+		c.WindowSizePolicy = "smallest"
+	case "latest":
+		c.WindowSizePolicy = "latest"
+	default:
+		return fmt.Errorf("windowSizePolicy must be smallest or latest")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.MultiClientMode)) {
+	case "", "mirror":
+		c.MultiClientMode = "mirror"
+	case "independent":
+		c.MultiClientMode = "independent"
+	default:
+		return fmt.Errorf("multiClientMode must be mirror or independent")
 	}
 	if err := validateToolsMap("tools", c.Tools); err != nil {
 		return err

@@ -38,6 +38,7 @@ type TerminalTab struct {
 	ExitCode    int
 	ExitErr     error
 	Scroll      int // lines scrolled up into scrollback (0 = live bottom)
+	UnreadAlert atomic.Bool
 
 	wsID    int
 	wsTabID int
@@ -79,9 +80,27 @@ func (t *TerminalTab) SetExited(code int, err error) {
 }
 
 type terminalSpawnOpts struct {
-	Dir   string
-	Title string
-	Cmd   string
+	Dir       string
+	Title     string
+	Cmd       string
+	DirectCmd bool
+}
+
+func shellDirectCommandArgs(shell, cmd string) []string {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(shell)), ".exe"))
+	base = strings.TrimPrefix(base, "-")
+	switch base {
+	case "cmd":
+		return []string{"/C", cmd}
+	case "pwsh", "powershell":
+		return []string{"-NoLogo", "-Command", cmd}
+	case "fish":
+		return []string{"-l", "-c", cmd}
+	case "zsh", "bash":
+		return []string{"-lc", cmd}
+	default:
+		return []string{"-c", cmd}
+	}
 }
 
 // Pane is one leaf view inside a workspace tab's BSP layout.
@@ -131,6 +150,7 @@ type WorkspaceTab struct {
 	Layout       *LayoutNode
 	ActivePaneID int
 	ZoomedPaneID int
+	SyncInput    bool // broadcast terminal input across all visible terminal panes in this tab
 	// Hidden panes keep their resources alive while out of the layout.
 	Hidden []*HiddenPane
 }
@@ -139,10 +159,11 @@ func (p *Pane) ActiveTerminal() *TerminalTab {
 	if p == nil || len(p.Terms) == 0 {
 		return nil
 	}
-	if p.ActiveTab < 0 || p.ActiveTab >= len(p.Terms) {
-		p.ActiveTab = 0
+	idx := p.ActiveTab
+	if idx < 0 || idx >= len(p.Terms) {
+		idx = 0
 	}
-	return p.Terms[p.ActiveTab]
+	return p.Terms[idx]
 }
 
 // Workspace represents one isolated development workspace (either sharing the main
@@ -159,6 +180,7 @@ type Workspace struct {
 	*WorkspaceTab // active tab
 	tabs          []*WorkspaceTab
 	nextTabID     int
+	Floating      *FloatingPane
 
 	Review *ReviewController
 	Files  *FilesController
@@ -275,37 +297,66 @@ type GlobalStats struct {
 
 // ManagerOptions configures a WorkspaceManager.
 type ManagerOptions struct {
-	Root        string
-	Config      config.Config
-	Backend     workspace.Backend
-	DaemonID    string
-	DaemonSock  string
-	InboxPath   string // optional override for shared inbox JSONL persistence
-	OnChange    func()
-	OnClipboard func(string)
-	SkipTermPTY bool // for lightweight unit tests that don't spawn a shell
+	Root            string
+	Config          config.Config
+	Backend         workspace.Backend
+	DaemonID        string
+	DaemonSock      string
+	InboxPath       string // optional override for shared inbox JSONL persistence
+	OnChange        func()
+	OnClipboard     func(string)
+	OnTermOutput    func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
+	OnTermClipboard func(text string)
+	OnTermNotify    func(title, body string)
+	OnTermProgress  func(p terminal.ProgressInfo)
+	SkipTermPTY     bool // for lightweight unit tests that don't spawn a shell
 }
 
 // WorkspaceManager is the single source of truth for all workspaces, panes,
 // agents, terminals, diff reviews, and file previews.
 type WorkspaceManager struct {
-	mu          sync.RWMutex
-	root        string
-	cfg         config.Config
-	backend     workspace.Backend
-	daemonID    string
-	daemonSock  string
-	onChange    func()
-	skipTermPTY bool
+	mu              sync.RWMutex
+	root            string
+	cfg             config.Config
+	backend         workspace.Backend
+	daemonID        string
+	daemonSock      string
+	sessionPath     string
+	snapshotSaveMu  sync.Mutex
+	uiStateFn       func() *WorkbenchUIState
+	onChange        func()
+	onTermOutput    func()
+	onTermClipboard func(string)
+	onTermNotify    func(title, body string)
+	onTermProgress  func(terminal.ProgressInfo)
+	skipTermPTY     bool
 
-	workspaces []*Workspace
-	switching  map[string]bool // checkout roots with a branch switch running
-	activeWSID int
-	lastPaneID int
-	nextWSID   int
-	nextPaneID int
-	events     *muxEventBus
-	inbox      *inbox.Store
+	uiAttached    atomic.Bool
+	drainOnce     sync.Once
+	drainStopOnce sync.Once
+	drainStarted  atomic.Bool
+	drainClosed   atomic.Bool
+	drainCh       chan struct{}
+	drainStop     chan struct{}
+	drainDone     chan struct{}
+
+	termEventOnce     sync.Once
+	termEventStopOnce sync.Once
+	termEventStarted  atomic.Bool
+	termEventClosed   atomic.Bool
+	termEventCh       chan func()
+	termEventStop     chan struct{}
+	termEventDone     chan struct{}
+
+	workspaces   []*Workspace
+	visibleViews []TabViewRef
+	switching    map[string]bool // checkout roots with a branch switch running
+	activeWSID   int
+	lastPaneID   int
+	nextWSID     int
+	nextPaneID   int
+	events       *muxEventBus
+	inbox        *inbox.Store
 
 	// Tracked lifecycle context for background workspace tasks (e.g. initial
 	// tree index scan) so Close() cancels and waits before closing backend.
@@ -319,7 +370,7 @@ type WorkspaceManager struct {
 	onClipboard     func(string)
 	onTermDataReady func()
 
-	drainOnce     sync.Once
+	termDrainOnce sync.Once
 	termDrainCh   chan struct{}
 	termDrainStop chan struct{}
 	termDrainDone chan struct{}
@@ -370,23 +421,33 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	m := &WorkspaceManager{
-		root:          root,
-		cfg:           cfg,
-		backend:       backend,
-		daemonID:      opts.DaemonID,
-		daemonSock:    opts.DaemonSock,
-		onChange:      opts.OnChange,
-		onClipboard:   opts.OnClipboard,
-		skipTermPTY:   opts.SkipTermPTY,
-		nextWSID:      1,
-		nextPaneID:    1,
-		events:        newMuxEventBus(),
-		inbox:         inboxStore,
-		bgCtx:         bgCtx,
-		bgCancel:      bgCancel,
-		termDrainCh:   make(chan struct{}, 1),
-		termDrainStop: make(chan struct{}),
-		termDrainDone: make(chan struct{}),
+		root:            root,
+		cfg:             cfg,
+		backend:         backend,
+		daemonID:        opts.DaemonID,
+		daemonSock:      opts.DaemonSock,
+		onChange:        opts.OnChange,
+		onClipboard:     opts.OnClipboard,
+		onTermOutput:    opts.OnTermOutput,
+		onTermClipboard: opts.OnTermClipboard,
+		onTermNotify:    opts.OnTermNotify,
+		onTermProgress:  opts.OnTermProgress,
+		skipTermPTY:     opts.SkipTermPTY,
+		drainCh:         make(chan struct{}, 1),
+		drainStop:       make(chan struct{}),
+		drainDone:       make(chan struct{}),
+		termEventCh:     make(chan func(), 256),
+		termEventStop:   make(chan struct{}),
+		termEventDone:   make(chan struct{}),
+		nextWSID:        1,
+		nextPaneID:      1,
+		events:          newMuxEventBus(),
+		inbox:           inboxStore,
+		bgCtx:           bgCtx,
+		bgCancel:        bgCancel,
+		termDrainCh:     make(chan struct{}, 1),
+		termDrainStop:   make(chan struct{}),
+		termDrainDone:   make(chan struct{}),
 	}
 	// Initialize workspace #1 on main repo root with a primary Agent pane.
 	branch := ""
@@ -400,6 +461,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 }
 
 func (m *WorkspaceManager) emitChange() {
+	m.nudgeBackgroundDrainIfStarted()
 	if m.onChange != nil {
 		m.onChange()
 	}
@@ -486,7 +548,7 @@ func (m *WorkspaceManager) signalTerminalDataReady() {
 }
 
 func (m *WorkspaceManager) ensureHeadlessDrainer() {
-	m.drainOnce.Do(func() {
+	m.termDrainOnce.Do(func() {
 		go func() {
 			defer close(m.termDrainDone)
 			for {
@@ -614,9 +676,9 @@ func (m *WorkspaceManager) notifyTerminalDrained(notices []terminalDrainNotice) 
 	}
 }
 
-// DrainTerminalTab drains up to maxBytes of coalesced PTY output from tab into
+// drainTerminalTabSimple drains up to maxBytes of coalesced PTY output from tab into
 // its VT emulator and emits pane.output / UI change notifications.
-func (m *WorkspaceManager) DrainTerminalTab(tab *TerminalTab, maxBytes int) (drained bool, more bool) {
+func (m *WorkspaceManager) drainTerminalTabSimple(tab *TerminalTab, maxBytes int) (drained bool, more bool) {
 	if tab == nil {
 		return false, false
 	}
@@ -644,7 +706,7 @@ func (m *WorkspaceManager) FlushTerminalTab(tab *TerminalTab) {
 		return
 	}
 	for {
-		_, more := m.DrainTerminalTab(tab, DefaultTerminalDrainBytes)
+		_, more := m.drainTerminalTabSimple(tab, DefaultTerminalDrainBytes)
 		if !more {
 			return
 		}
@@ -668,7 +730,7 @@ func (m *WorkspaceManager) DrainAllTerminals(maxBytesPerTab int) bool {
 
 	anyMore := false
 	for _, tab := range tabs {
-		_, more := m.DrainTerminalTab(tab, maxBytesPerTab)
+		_, more := m.drainTerminalTabSimple(tab, maxBytesPerTab)
 		if more {
 			anyMore = true
 		}
@@ -890,7 +952,7 @@ func (m *WorkspaceManager) UpdateClientToolEnv(env map[string]string) bool {
 	return false
 }
 
-func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, branch, baseRef string, kind PaneKind) (*Workspace, *Pane) {
+func (m *WorkspaceManager) newEmptyWorkspaceLocked(title, root string, isWT bool, branch, baseRef string) *Workspace {
 	id := m.nextWSID
 	m.nextWSID++
 	ws := &Workspace{
@@ -916,6 +978,11 @@ func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, bra
 			m.emitChange()
 		})
 	}
+	return ws
+}
+
+func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, branch, baseRef string, kind PaneKind) (*Workspace, *Pane) {
+	ws := m.newEmptyWorkspaceLocked(title, root, isWT, branch, baseRef)
 	return ws, m.newWorkspaceTabLocked(ws, kind)
 }
 
@@ -1102,51 +1169,123 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		if tc.BG != nil || tc.IsLightKnown {
 			isLightPtr = &isLight
 		}
+		shellArgs := m.cfg.ShellArgs
+		disableSI := !m.cfg.ShellIntegrationEnabled()
+		directCmd := spawnOpts.DirectCmd && strings.TrimSpace(spawnOpts.Cmd) != ""
+		if directCmd {
+			shellArgs = shellDirectCommandArgs(shell, strings.TrimSpace(spawnOpts.Cmd))
+			disableSI = true
+		}
 		sessionReady := make(chan struct{})
 		opts := terminal.StartOptions{
-			Shell:           shell,
-			Args:            m.cfg.ShellArgs,
-			Dir:             dir,
-			Width:           100,
-			Height:          30,
-			ScrollbackLines: m.cfg.TerminalScrollback,
-			DefaultFG:       tc.FG,
-			DefaultBG:       tc.BG,
-			Palette:         tc.Palette,
-			IsLight:         isLightPtr,
-			Env:             env,
+			Shell:                   shell,
+			Args:                    shellArgs,
+			Dir:                     dir,
+			Width:                   100,
+			Height:                  30,
+			ScrollbackLines:         m.cfg.TerminalScrollback,
+			DefaultFG:               tc.FG,
+			DefaultBG:               tc.BG,
+			Palette:                 tc.Palette,
+			IsLight:                 isLightPtr,
+			Env:                     env,
+			DisableShellIntegration: disableSI,
 			OnDataReady: func() {
-				m.signalTerminalDataReady()
+				m.onTerminalDataReady(wsID, paneID, tab)
+				m.cbMu.RLock()
+				hasExt := m.onTermDataReady != nil
+				m.cbMu.RUnlock()
+				if hasExt {
+					m.signalTerminalDataReady()
+				}
 			},
 			OnClipboard: func(text string) {
 				m.emitClipboard(text)
+				if m.onTermClipboard != nil {
+					m.enqueueTermEvent(func() {
+						m.onTermClipboard(text)
+					})
+				}
+			},
+			OnProgress: func(info terminal.ProgressInfo) {
+				m.enqueueTermEvent(func() {
+					m.publishEvent(daemon.MuxEvent{
+						Type:        "pane.progress",
+						WorkspaceID: wsID,
+						TabID:       wsTabID,
+						PaneID:      paneID,
+						Detail:      fmt.Sprintf("%d:%d", int(info.State), info.Percent),
+					})
+					if m.onTermProgress != nil {
+						m.onTermProgress(info)
+					}
+					m.emitTermOutput()
+				})
+			},
+			OnNotification: func(n terminal.Notification) {
+				tab.UnreadAlert.Store(true)
+				title := n.Title
+				if title == "" {
+					title = "Terminal %" + strconv.Itoa(paneID)
+				}
+				m.enqueueTermEvent(func() {
+					m.publishEvent(daemon.MuxEvent{
+						Type:        "pane.notify",
+						WorkspaceID: wsID,
+						TabID:       wsTabID,
+						PaneID:      paneID,
+						Detail:      n.Source,
+						Text:        strings.TrimSpace(title + ": " + n.Body),
+					})
+					if m.Config().TerminalNotificationsToInbox() {
+						_ = m.PostInbox(inbox.Message{
+							WorkspaceID: wsID,
+							PaneID:      paneID,
+							From:        "terminal",
+							To:          "human",
+							Kind:        "alert",
+							Event:       "terminal.notify",
+							Title:       title,
+							Body:        n.Body,
+						})
+					}
+					if m.onTermNotify != nil {
+						m.onTermNotify(title, n.Body)
+					}
+					m.emitChange()
+				})
 			},
 			OnBell: func() {
-				m.publishEvent(daemon.MuxEvent{
-					Type:        "pane.bell",
-					WorkspaceID: wsID,
-					TabID:       wsTabID,
-					PaneID:      paneID,
+				m.enqueueTermEvent(func() {
+					m.publishEvent(daemon.MuxEvent{
+						Type:        "pane.bell",
+						WorkspaceID: wsID,
+						TabID:       wsTabID,
+						PaneID:      paneID,
+					})
 				})
 			},
 			OnCommandFinished: func(exitCode int, hasCode bool) {
 				clearedExt := p.externalAgent.Swap(nil) != nil
-				ev := daemon.MuxEvent{
-					Type:        "pane.cmd_done",
-					WorkspaceID: wsID,
-					TabID:       wsTabID,
-					PaneID:      paneID,
-				}
-				if hasCode {
-					ec := exitCode
-					ev.ExitCode = &ec
-				}
-				m.publishEvent(ev)
-				if clearedExt {
-					m.emitChange()
-				}
+				m.enqueueTermEvent(func() {
+					ev := daemon.MuxEvent{
+						Type:        "pane.cmd_done",
+						WorkspaceID: wsID,
+						TabID:       wsTabID,
+						PaneID:      paneID,
+					}
+					if hasCode {
+						ec := exitCode
+						ev.ExitCode = &ec
+					}
+					m.publishEvent(ev)
+					if clearedExt {
+						m.emitChange()
+					}
+				})
 			},
 			OnExited: func(info terminal.ExitInfo) {
+				var closeFloating *Pane
 				// Wait until tab.Session is populated so fast-exiting commands
 				// never skip the final FlushTerminalTab and lose output.
 				<-sessionReady
@@ -1155,10 +1294,18 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				tab.SetExited(info.Code, info.Err)
 				m.mu.Lock()
 				p.SetExternalAgent(nil)
-				if info.Code == 0 {
+				if ws.Floating != nil && ws.Floating.Pane == p {
+					if info.Code == 0 && ws.Floating.CloseOnExit {
+						closeFloating = ws.Floating.Pane
+						ws.Floating = nil
+					}
+				} else if info.Code == 0 {
 					m.closeTerminalTabLocked(ws, p, tab)
 				}
 				m.mu.Unlock()
+				if closeFloating != nil {
+					go closePaneResources(closeFloating)
+				}
 				ec := info.Code
 				m.publishEvent(daemon.MuxEvent{
 					Type:        "pane.exited",
@@ -1170,21 +1317,27 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				m.emitChange()
 			},
 		}
+		var startedSess *terminal.Session
 		if sess, err := m.backend.StartTerminalWithOptions(context.Background(), opts); err == nil {
+			m.startBackgroundDrain()
 			tab.VTMu.Lock()
 			tab.Session = sess
 			tab.VTMu.Unlock()
+			startedSess = sess
 			close(sessionReady)
-			if sess.HasPendingOutput() {
-				m.signalTerminalDataReady()
-			}
-			if strings.TrimSpace(spawnOpts.Cmd) != "" {
+			if !directCmd && strings.TrimSpace(spawnOpts.Cmd) != "" {
 				_ = sess.SendInput(spawnOpts.Cmd, terminal.InputOptions{Submit: true})
 			}
 		} else {
 			close(sessionReady)
 			tab.SetExited(0, err)
 		}
+		p.Terms = append(p.Terms, tab)
+		p.ActiveTab = len(p.Terms) - 1
+		if startedSess != nil && startedSess.HasPendingOutput() {
+			m.onTerminalDataReadyLocked(ws, p, tab)
+		}
+		return tab
 	}
 	p.Terms = append(p.Terms, tab)
 	p.ActiveTab = len(p.Terms) - 1
@@ -1473,6 +1626,11 @@ func (m *WorkspaceManager) SwitchWorkspaceByID(id int) bool {
 
 // CreateSharedWorkspace creates a new workspace sharing the main repository root.
 func (m *WorkspaceManager) CreateSharedWorkspace(title string, initialKind PaneKind) (*Workspace, *Pane) {
+	return m.CreateSharedWorkspaceIn(title, initialKind, true)
+}
+
+// CreateSharedWorkspaceIn creates a new shared workspace and optionally switches global activeWSID to it.
+func (m *WorkspaceManager) CreateSharedWorkspaceIn(title string, initialKind PaneKind, activate bool) (*Workspace, *Pane) {
 	if initialKind == "" {
 		initialKind = PaneAgent
 	}
@@ -1488,7 +1646,9 @@ func (m *WorkspaceManager) CreateSharedWorkspace(title string, initialKind PaneK
 	}
 	ws, p := m.newWorkspaceLocked(title, m.root, false, branch, "", initialKind)
 	m.workspaces = append(m.workspaces, ws)
-	m.activeWSID = ws.ID
+	if activate {
+		m.activeWSID = ws.ID
+	}
 	wsID := ws.ID
 	m.mu.Unlock()
 	m.publishEvent(daemon.MuxEvent{Type: "workspace.created", WorkspaceID: wsID, Detail: title})
@@ -1498,6 +1658,11 @@ func (m *WorkspaceManager) CreateSharedWorkspace(title string, initialKind PaneK
 
 // CreateWorktreeWorkspace creates a Git worktree on a new branch and opens an isolated workspace for it.
 func (m *WorkspaceManager) CreateWorktreeWorkspace(ctx context.Context, name, baseRef string, initialKind PaneKind) (*Workspace, *Pane, error) {
+	return m.CreateWorktreeWorkspaceIn(ctx, name, baseRef, initialKind, true)
+}
+
+// CreateWorktreeWorkspaceIn creates a Git worktree workspace and optionally switches global activeWSID to it.
+func (m *WorkspaceManager) CreateWorktreeWorkspaceIn(ctx context.Context, name, baseRef string, initialKind PaneKind, activate bool) (*Workspace, *Pane, error) {
 	if initialKind == "" {
 		initialKind = PaneAgent
 	}
@@ -1514,10 +1679,44 @@ func (m *WorkspaceManager) CreateWorktreeWorkspace(ctx context.Context, name, ba
 	m.mu.Lock()
 	ws, p := m.newWorkspaceLocked(slug, info.Path, true, info.Branch, baseRef, initialKind)
 	m.workspaces = append(m.workspaces, ws)
-	m.activeWSID = ws.ID
+	if activate {
+		m.activeWSID = ws.ID
+	}
 	wsID := ws.ID
 	m.mu.Unlock()
 	m.publishEvent(daemon.MuxEvent{Type: "workspace.created", WorkspaceID: wsID, Detail: slug})
+	m.emitChange()
+	return ws, p, nil
+}
+
+// AttachExistingWorktreeWorkspace attaches an existing Git worktree directory
+// on disk as a workspace (used by session resurrection when the worktree already
+// exists so we never fail with git.ErrWorktreeExists).
+func (m *WorkspaceManager) AttachExistingWorktreeWorkspace(ctx context.Context, title, wtDir, branch, baseRef string, initialKind PaneKind) (*Workspace, *Pane, error) {
+	if initialKind == "" {
+		initialKind = PaneAgent
+	}
+	wtDir = filepath.Clean(strings.TrimSpace(wtDir))
+	if wtDir == "" {
+		return nil, nil, errors.New("worktree path is required")
+	}
+	st, err := os.Stat(wtDir)
+	if err != nil || !st.IsDir() {
+		return nil, nil, fmt.Errorf("worktree directory %q does not exist", wtDir)
+	}
+	if gs, gerr := m.backend.GitReadStatus(ctx, wtDir); gerr == nil && gs.Branch != "" {
+		branch = gs.Branch
+	}
+	if strings.TrimSpace(title) == "" {
+		title = filepath.Base(wtDir)
+	}
+	m.mu.Lock()
+	ws, p := m.newWorkspaceLocked(title, wtDir, true, branch, baseRef, initialKind)
+	m.workspaces = append(m.workspaces, ws)
+	m.activeWSID = ws.ID
+	wsID := ws.ID
+	m.mu.Unlock()
+	m.publishEvent(daemon.MuxEvent{Type: "workspace.created", WorkspaceID: wsID, Detail: title})
 	m.emitChange()
 	return ws, p, nil
 }
@@ -1546,9 +1745,12 @@ func (m *WorkspaceManager) CloseWorkspace(wsID int) error {
 		return fmt.Errorf("workspace %d not found", wsID)
 	}
 	ws := m.workspaces[idx]
-	panes := make([]*Pane, 0, len(ws.Panes))
+	panes := make([]*Pane, 0, len(ws.Panes)+1)
 	for _, p := range ws.Panes {
 		panes = append(panes, p)
+	}
+	if ws.Floating != nil && ws.Floating.Pane != nil {
+		panes = append(panes, ws.Floating.Pane)
 	}
 	m.workspaces = append(m.workspaces[:idx], m.workspaces[idx+1:]...)
 	if m.activeWSID == ws.ID {
@@ -1708,13 +1910,15 @@ func (m *WorkspaceManager) ClosePane(paneID int) error {
 // last tab and another pane exists, closes the terminal pane itself.
 func (m *WorkspaceManager) CloseActiveTerminalTab(paneID int) error {
 	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		m.mu.Unlock()
-		return fmt.Errorf("no active workspace")
+	var ws *Workspace
+	var p *Pane
+	for _, cand := range m.workspaces {
+		if cp := cand.Panes[paneID]; cp != nil {
+			ws, p = cand, cp
+			break
+		}
 	}
-	p := ws.Panes[paneID]
-	if p == nil || p.Kind != PaneTerminal {
+	if ws == nil || p == nil || p.Kind != PaneTerminal {
 		m.mu.Unlock()
 		return fmt.Errorf("terminal pane not found")
 	}
@@ -1730,13 +1934,15 @@ func (m *WorkspaceManager) CloseActiveTerminalTab(paneID int) error {
 // RestartActiveTerminalTab replaces an exited terminal tab with a fresh shell.
 func (m *WorkspaceManager) RestartActiveTerminalTab(paneID int) {
 	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		m.mu.Unlock()
-		return
+	var ws *Workspace
+	var p *Pane
+	for _, cand := range m.workspaces {
+		if cp := cand.Panes[paneID]; cp != nil {
+			ws, p = cand, cp
+			break
+		}
 	}
-	p := ws.Panes[paneID]
-	if p == nil || p.Kind != PaneTerminal {
+	if ws == nil || p == nil || p.Kind != PaneTerminal {
 		m.mu.Unlock()
 		return
 	}
@@ -1995,6 +2201,7 @@ func (m *WorkspaceManager) Close() {
 	if m.closed.Swap(true) {
 		return
 	}
+	m.stopBackgroundDrain()
 	m.bgMu.Lock()
 	m.bgClosed = true
 	cancel := m.bgCancel
@@ -2003,9 +2210,9 @@ func (m *WorkspaceManager) Close() {
 		cancel()
 	}
 	close(m.termDrainStop)
-	// Ensure drainOnce won't spawn a new goroutine after Close, and wait if it did.
+	// Ensure termDrainOnce won't spawn a new goroutine after Close, and wait if it did.
 	drainerStarted := true
-	m.drainOnce.Do(func() { drainerStarted = false })
+	m.termDrainOnce.Do(func() { drainerStarted = false })
 	if drainerStarted {
 		<-m.termDrainDone
 	}
@@ -2015,6 +2222,10 @@ func (m *WorkspaceManager) Close() {
 		for _, p := range ws.Panes {
 			panes = append(panes, p)
 		}
+		if ws.Floating != nil && ws.Floating.Pane != nil {
+			panes = append(panes, ws.Floating.Pane)
+			ws.Floating = nil
+		}
 		ws.Panes = nil
 	}
 	m.workspaces = nil
@@ -2022,10 +2233,36 @@ func (m *WorkspaceManager) Close() {
 	for _, p := range panes {
 		closePaneResources(p)
 	}
+	m.stopTermEventWorker()
 	// Wait for tracked background goroutines (e.g. initial RefreshTree) to finish
 	// before closing the backend so Windows directory watchers/handles cannot resurrect.
 	m.bgWG.Wait()
 	if m.backend != nil {
 		_ = m.backend.Close()
 	}
+}
+
+// SetActiveTerminalTab switches the active sub-tab within terminal paneID
+// under WorkspaceManager's lock and nudges background drain for newly hidden tabs.
+func (m *WorkspaceManager) SetActiveTerminalTab(paneID, idx int) bool {
+	m.mu.Lock()
+	changed := false
+	for _, ws := range m.workspaces {
+		p := ws.Panes[paneID]
+		if p == nil && ws.Floating != nil && ws.Floating.Pane != nil && ws.Floating.Pane.ID == paneID {
+			p = ws.Floating.Pane
+		}
+		if p != nil && p.Kind == PaneTerminal && idx >= 0 && idx < len(p.Terms) {
+			if p.ActiveTab != idx {
+				p.ActiveTab = idx
+				changed = true
+			}
+			break
+		}
+	}
+	m.mu.Unlock()
+	if changed {
+		m.emitChange()
+	}
+	return changed
 }

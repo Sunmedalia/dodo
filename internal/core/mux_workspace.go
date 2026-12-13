@@ -1,0 +1,231 @@
+package core
+
+import (
+	"context"
+	"strings"
+
+	"dodo/internal/daemon"
+	"dodo/internal/terminal"
+)
+
+// --- New Workspace ---
+
+func (m *WorkspaceManager) muxNewWorkspace(ctx context.Context, req daemon.MuxNewWorkspaceRequest) (daemon.MuxNewWorkspaceResponse, error) {
+	kind := PaneAgent
+	if req.Kind != "" {
+		k, ok := NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
+		if !ok {
+			return daemon.MuxNewWorkspaceResponse{}, invalidControl("unknown pane kind " + req.Kind)
+		}
+		kind = k
+	}
+	var ws *Workspace
+	var err error
+	if strings.TrimSpace(req.Worktree) != "" {
+		ws, _, err = m.CreateWorktreeWorkspace(ctx, req.Worktree, "", kind)
+		if err != nil {
+			return daemon.MuxNewWorkspaceResponse{}, invalidControl(err.Error())
+		}
+		if title := strings.TrimSpace(req.Title); title != "" {
+			m.RenameWorkspace(ws.ID, title)
+		}
+	} else {
+		ws, _ = m.CreateSharedWorkspace(req.Title, kind)
+	}
+	if req.AgentID != "" {
+		if ag := ws.PrimaryAgent(); ag != nil {
+			_ = ag.SwitchAgent(req.AgentID)
+		}
+	}
+	m.mu.RLock()
+	wi, tasks := m.wsInfoWithInspectLocked(ws)
+	m.mu.RUnlock()
+	applyInspectTasks([]*daemon.MuxWorkspaceInfo{&wi}, tasks)
+	return daemon.MuxNewWorkspaceResponse{Workspace: wi}, nil
+}
+
+func (m *WorkspaceManager) muxKillWorkspace(ctx context.Context, req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(req.Target)
+	if ws == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
+	}
+	if !req.Force {
+		for _, p := range ws.Panes {
+			if busy, reason := paneBusyForMuxLocked(p); busy {
+				m.mu.Unlock()
+				return daemon.MuxOKResponse{}, busyControl(reason)
+			}
+		}
+	}
+	wsID := ws.ID
+	isWT := ws.IsWorktree
+	wtRoot := ws.Root
+	m.mu.Unlock()
+
+	if err := m.CloseWorkspace(wsID); err != nil {
+		return daemon.MuxOKResponse{}, invalidControl(err.Error())
+	}
+	msg := ""
+	if req.RemoveWorktree && isWT {
+		if err := m.RemoveWorktree(ctx, wtRoot, nil); err != nil {
+			msg = err.Error()
+		} else {
+			msg = "worktree removed: " + wtRoot
+		}
+	}
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, Message: msg}, nil
+}
+
+// --- Tabs (3-Tier Model Parity) ---
+
+func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNewTabResponse, error) {
+	kind := PaneAgent
+	if req.Kind != "" {
+		k, ok := NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
+		if !ok {
+			return daemon.MuxNewTabResponse{}, invalidControl("unknown pane kind " + req.Kind)
+		}
+		kind = k
+	}
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	if ws == nil {
+		m.mu.Unlock()
+		return daemon.MuxNewTabResponse{}, notFoundControl("workspace not found")
+	}
+	prevTab := ws.WorkspaceTab
+	p := m.newWorkspaceTabLocked(ws, kind)
+	tab := p.tab
+	if title := strings.TrimSpace(req.Title); title != "" {
+		tab.Title = title
+	}
+	if req.Focus != nil && !*req.Focus && prevTab != nil {
+		ws.WorkspaceTab = prevTab
+	}
+	paneInfo, meta := m.paneInfoLocked(ws, p)
+	tabIdx := len(ws.tabs)
+	tabInfo := daemon.MuxTabInfo{
+		ID:           tab.ID,
+		WorkspaceID:  ws.ID,
+		Index:        tabIdx,
+		Title:        tabTitleLocked(ws, tab),
+		Active:       tab == ws.WorkspaceTab,
+		ActivePaneID: tab.ActivePaneID,
+		ZoomedPaneID: tab.ZoomedPaneID,
+		PaneCount:    len(tab.allPaneIDs()),
+		HiddenCount:  len(tab.Hidden),
+	}
+	m.mu.Unlock()
+
+	if meta != nil {
+		insp := terminal.InspectSnapshot(*meta)
+		paneInfo.Foreground = insp.Foreground
+		if insp.Agent != "" {
+			paneInfo.DetectedAgent = &daemon.MuxAgentBadge{ID: insp.Agent, Name: insp.AgentName}
+		}
+	}
+	m.emitChange()
+	return daemon.MuxNewTabResponse{Tab: tabInfo, Pane: paneInfo}, nil
+}
+
+func (m *WorkspaceManager) muxListTabs(req daemon.MuxListTabsRequest) (daemon.MuxListTabsResponse, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	if ws == nil {
+		return daemon.MuxListTabsResponse{}, notFoundControl("workspace not found")
+	}
+	return daemon.MuxListTabsResponse{
+		WorkspaceID: ws.ID,
+		Tabs:        m.wsTabsInfoLocked(ws),
+	}, nil
+}
+
+func (m *WorkspaceManager) muxSwitchTab(req daemon.MuxSwitchTabRequest) (daemon.MuxOKResponse, error) {
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	if ws == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
+	}
+	tab := m.findTabInWorkspaceLocked(ws, req.Tab)
+	if tab == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+	}
+	m.activeWSID = ws.ID
+	ws.WorkspaceTab = tab
+	wsID, tabID, paneID := ws.ID, tab.ID, tab.ActivePaneID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID, PaneID: paneID}, nil
+}
+
+func (m *WorkspaceManager) muxRenameTab(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error) {
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	if ws == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
+	}
+	tab := m.findTabInWorkspaceLocked(ws, req.Tab)
+	if tab == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+	}
+	tab.Title = strings.TrimSpace(req.Title)
+	wsID, tabID := ws.ID, tab.ID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID}, nil
+}
+
+func (m *WorkspaceManager) muxKillTab(req daemon.MuxKillTabRequest) (daemon.MuxOKResponse, error) {
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	if ws == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
+	}
+	tab := m.findTabInWorkspaceLocked(ws, req.Tab)
+	if tab == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+	}
+	if !req.Force {
+		for _, id := range tab.allPaneIDs() {
+			if busy, reason := paneBusyForMuxLocked(ws.Panes[id]); busy {
+				m.mu.Unlock()
+				return daemon.MuxOKResponse{}, busyControl(reason)
+			}
+		}
+	}
+	wsID, tabID := ws.ID, tab.ID
+	m.mu.Unlock()
+	if err := m.CloseWorkspaceTab(wsID, tabID); err != nil {
+		return daemon.MuxOKResponse{}, invalidControl(err.Error())
+	}
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID}, nil
+}
+
+// --- Rename Workspace / Rename Pane / Respawn Pane / Swap Pane ---
+
+func (m *WorkspaceManager) muxRenameWorkspace(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error) {
+	target := req.Workspace
+	if target == "" {
+		target = req.Target
+	}
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(target)
+	if ws == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
+	}
+	ws.Title = strings.TrimSpace(req.Title)
+	wsID := ws.ID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID}, nil
+}

@@ -349,7 +349,7 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			axis := split.axis
 			a.put(x, r.Y, controlW, " "+split.glyph+" ", a.styles.Accent.Bold(true))
 			a.registerClick(btnRect, func() {
-				if a.mgr.FocusPane(paneID) {
+				if a.focusPane(paneID) {
 					a.SyncFocusWithActivePane()
 					a.openSplitDropdown(axis, btnRect)
 				}
@@ -361,6 +361,31 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 		a.put(x, r.Y, controlW, " "+closeGlyph+" ", a.styles.Muted.Bold(true))
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
 			a.closePane(paneID)
+		})
+	}
+	return inner
+}
+
+// drawFloatingPaneFrame draws a floating popup header with only a popup close
+// control ([x] -> ClosePopup) and no BSP split buttons.
+func (a *App) drawFloatingPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, wsID int) core.Rect {
+	const controlW = 3
+	showClose := r.W >= 14 && r.H >= 3
+	controlsW := 0
+	if showClose {
+		controlsW = controlW
+	}
+	inner := a.drawPaneFrame(r, title, badge, badgeSt, focused, controlsW)
+	if showClose {
+		closeGlyph := "×"
+		if a.ascii {
+			closeGlyph = "x"
+		}
+		x := r.X + r.W - 1 - controlW
+		a.put(x, r.Y, controlW, " "+closeGlyph+" ", a.styles.Muted.Bold(true))
+		targetWSID := wsID
+		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
+			a.mgr.ClosePopup(targetWSID)
 		})
 	}
 	return inner

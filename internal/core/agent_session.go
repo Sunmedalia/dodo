@@ -100,6 +100,7 @@ type AgentSnapshot struct {
 	Verification              string
 	AgentID                   string
 	AgentName                 string
+	SessionID                 string
 	IsNative                  bool
 	ProviderID                string
 	Model                     string
@@ -691,6 +692,31 @@ func (a *AgentController) summary() AgentSnapshot {
 	return AgentSnapshot{TurnActive: a.turnActive, State: a.state, Permissions: append([]*PendingPermission(nil), a.permissions...)}
 }
 
+// SessionID returns the active Native or ACP session identifier for session
+// persistence and resurrection, or "" if the runner has not been initialized yet.
+func (a *AgentController) SessionID() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.sessionIDLocked()
+}
+
+func (a *AgentController) sessionIDLocked() string {
+	switch r := a.runner.(type) {
+	case *nativeRunner:
+		if r != nil && r.sess != nil {
+			return r.sess.SessionID()
+		}
+	case *acpRunner:
+		if r != nil {
+			return r.sessionID
+		}
+	}
+	return ""
+}
+
 // AgentAttentionSummary is a lightweight, zero-allocation snapshot of an
 // agent's attention state used by per-frame TUI attention rings and desktop
 // notifications without deep-copying transcript items or plans.
@@ -757,6 +783,7 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 		Verification:     a.verification,
 		AgentID:          a.agentID,
 		AgentName:        a.agentName,
+		SessionID:        a.sessionIDLocked(),
 		IsNative:         a.isNative,
 		ProviderID:       a.providerID,
 		Model:            a.model,
@@ -1641,7 +1668,8 @@ func (a *AgentController) ListSessions(limit int) ([]harness.SessionSummary, err
 	return harness.ListWorkspaceSessions("", root, limit)
 }
 
-// ResumeSession switches this Native Agent controller to a previously saved session.
+// ResumeSession switches this Agent controller (Native or external ACP) to a
+// previously saved session ID.
 func (a *AgentController) ResumeSession(sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -1656,6 +1684,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.mu.Unlock()
 		return fmt.Errorf("wait for the active turn before switching sessions")
 	}
+	isNative := a.isNative
 	root := a.root
 	a.mu.Unlock()
 
@@ -1682,6 +1711,30 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	a.mu.Unlock()
 	if old != nil {
 		old.Close()
+	}
+
+	if !isNative {
+		r, loaded, err := a.initACPRunnerWithSession(sessionID)
+		if err != nil {
+			return err
+		}
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			r.Close()
+			return fmt.Errorf("agent controller is closed")
+		}
+		a.runner = r
+		a.state = "ready"
+		a.lastError = ""
+		if loaded {
+			a.appendSystemLocked("Resumed ACP session " + sessionID)
+		} else {
+			a.appendSystemLocked("Started new ACP session (agent did not restore " + sessionID + ")")
+		}
+		a.mu.Unlock()
+		a.emitNotify()
+		return nil
 	}
 
 	init, err := a.initNativeRunnerWithSession(sessionID)

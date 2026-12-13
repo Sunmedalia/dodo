@@ -227,13 +227,13 @@ func (a *App) initConfigPane(p *core.Pane) {
 }
 
 func (a *App) openConfigPane() {
-	p := a.mgr.FocusKind(core.PaneConfig)
+	p := a.focusKind(core.PaneConfig)
 	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
 func (a *App) openHooksConfigPane() {
-	p := a.mgr.FocusKind(core.PaneConfig)
+	p := a.focusKind(core.PaneConfig)
 	if p != nil {
 		v := a.configView(p.ID)
 		v.edit = nil
@@ -687,7 +687,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	if a.ascii {
 		title = "* Settings"
 	}
-	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
+	closable := len(a.curView.LeafIDs) > 1
 	badge := "Esc close"
 	if v.edit != nil || cur.filtering || cur.filter != "" || v.globalSearch || v.modifiedOnly || len(v.stack) > 1 {
 		badge = "Esc back"
@@ -710,7 +710,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		}
 		bw := a.drawPill(hx, inner.Y, backLbl, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		a.registerClick(core.Rect{X: hx, Y: inner.Y, W: bw, H: 1}, func() {
-			a.mgr.FocusPane(p.ID)
+			a.focusPane(p.ID)
 			a.SyncFocusWithActivePane()
 			if v.globalSearch {
 				v.globalSearch = false
@@ -738,7 +738,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		mx := rightEdge - modW
 		a.drawPill(mx, inner.Y, modLbl, modSt)
 		a.registerClick(core.Rect{X: mx, Y: inner.Y, W: modW, H: 1}, func() {
-			a.mgr.FocusPane(p.ID)
+			a.focusPane(p.ID)
 			a.SyncFocusWithActivePane()
 			v.modifiedOnly = !v.modifiedOnly
 			cur.selected = 0
@@ -825,7 +825,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 			false,
 		)
 		a.registerClick(fR, func() {
-			a.mgr.FocusPane(p.ID)
+			a.focusPane(p.ID)
 			a.SyncFocusWithActivePane()
 			v.edit = nil
 			cur.filtering = true
@@ -951,7 +951,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 			clickIdx := idx
 			clickAction := it.action
 			a.registerClick(core.Rect{X: inner.X, Y: rowY, W: contentW, H: 1}, func() {
-				a.mgr.FocusPane(p.ID)
+				a.focusPane(p.ID)
 				a.SyncFocusWithActivePane()
 				cur.selected = clickIdx
 				if clickAction != nil {
@@ -1054,11 +1054,12 @@ func isGraphemeSpace(g string) bool {
 }
 
 func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil || p.Kind != core.PaneConfig {
 		return
 	}

@@ -47,6 +47,13 @@ const (
 	ActionMuxBatch           = "mux.batch"
 	ActionMuxHook            = "mux.hook"
 	ActionMuxInbox           = "mux.inbox"
+	ActionMuxSaveSession     = "mux.save_session"
+	ActionMuxRestoreSession  = "mux.restore_session"
+	ActionMuxBalanceLayout   = "mux.balance_layout"
+	ActionMuxBreakPane       = "mux.break_pane"
+	ActionMuxJoinPane        = "mux.join_pane"
+	ActionMuxSyncInput       = "mux.sync_input"
+	ActionMuxPopup           = "mux.popup"
 )
 
 // ControlError is returned by Control handlers and clients to carry a machine
@@ -488,34 +495,140 @@ type MuxOpenResponse struct {
 	Line        int    `json:"line,omitempty"`
 }
 
-// --- Declarative Layout Spec (dump-layout / apply) ---
+// --- Declarative Layout Spec & Session Resurrection Snapshot ---
+
+type MuxTerminalTabSpec struct {
+	Title       string `json:"title,omitempty"`
+	CustomTitle bool   `json:"customTitle,omitempty"`
+	Dir         string `json:"dir,omitempty"`
+	Active      bool   `json:"active,omitempty"`
+}
 
 type MuxLayoutNodeSpec struct {
-	Axis  string             `json:"axis,omitempty"` // "horizontal" | "vertical"
-	Ratio float64            `json:"ratio,omitempty"`
-	Left  *MuxLayoutNodeSpec `json:"left,omitempty"`
-	Right *MuxLayoutNodeSpec `json:"right,omitempty"`
+	NodeID int                `json:"nodeId,omitempty"`
+	Axis   string             `json:"axis,omitempty"` // "horizontal" | "vertical"
+	Ratio  float64            `json:"ratio,omitempty"`
+	Left   *MuxLayoutNodeSpec `json:"left,omitempty"`
+	Right  *MuxLayoutNodeSpec `json:"right,omitempty"`
 	// Leaf fields:
-	Kind    string `json:"kind,omitempty"` // "agent" | "terminal" | "files" | "diff"
-	Title   string `json:"title,omitempty"`
-	Dir     string `json:"dir,omitempty"`
-	Cmd     string `json:"cmd,omitempty"`
-	AgentID string `json:"agentId,omitempty"`
-	File    string `json:"file,omitempty"`
-	Focused bool   `json:"focused,omitempty"`
+	Kind           string               `json:"kind,omitempty"` // "agent" | "terminal" | "files" | "diff" | "config" | "inbox"
+	Title          string               `json:"title,omitempty"`
+	Dir            string               `json:"dir,omitempty"`
+	TerminalCWD    string               `json:"terminalCWD,omitempty"`
+	Terms          []MuxTerminalTabSpec `json:"terms,omitempty"`
+	Cmd            string               `json:"cmd,omitempty"`
+	AgentID        string               `json:"agentId,omitempty"`
+	AgentSessionID string               `json:"agentSessionId,omitempty"`
+	ProviderID     string               `json:"providerId,omitempty"`
+	Model          string               `json:"model,omitempty"`
+	Mode           string               `json:"mode,omitempty"`
+	File           string               `json:"file,omitempty"`
+	Focused        bool                 `json:"focused,omitempty"`
+	Hidden         bool                 `json:"hidden,omitempty"`
+}
+
+type MuxHiddenPaneSpec struct {
+	Pane     MuxLayoutNodeSpec `json:"pane"`
+	Siblings []int             `json:"siblings,omitempty"` // references visible leaf NodeIDs
+	Axis     string            `json:"axis,omitempty"`
+	Ratio    float64           `json:"ratio,omitempty"`
+	First    bool              `json:"first,omitempty"`
 }
 
 type MuxTabLayoutSpec struct {
-	Title  string             `json:"title,omitempty"`
-	Active bool               `json:"active,omitempty"`
-	Layout *MuxLayoutNodeSpec `json:"layout"`
+	Title       string              `json:"title,omitempty"`
+	Active      bool                `json:"active,omitempty"`
+	ZoomedNode  int                 `json:"zoomedNode,omitempty"`
+	SyncInput   bool                `json:"syncInput,omitempty"`
+	Layout      *MuxLayoutNodeSpec  `json:"layout"`
+	HiddenPanes []MuxHiddenPaneSpec `json:"hiddenPanes,omitempty"`
 }
 
 type MuxLayoutSpec struct {
-	Version   int                `json:"version"`
-	Workspace string             `json:"workspace,omitempty"`
-	Worktree  string             `json:"worktree,omitempty"`
-	Tabs      []MuxTabLayoutSpec `json:"tabs"`
+	Version    int                `json:"version"`
+	Workspace  string             `json:"workspace,omitempty"`
+	Root       string             `json:"root,omitempty"`
+	IsWorktree bool               `json:"isWorktree,omitempty"`
+	Worktree   string             `json:"worktree,omitempty"`
+	BaseRef    string             `json:"baseRef,omitempty"`
+	Tabs       []MuxTabLayoutSpec `json:"tabs"`
+}
+
+type WorkbenchSnapshot struct {
+	Version         int             `json:"version"`
+	SavedAt         time.Time       `json:"savedAt"`
+	ProjectRoot     string          `json:"projectRoot"`
+	ActiveWorkspace int             `json:"activeWorkspace"`
+	SidebarOpen     *bool           `json:"sidebarOpen,omitempty"`
+	SidebarWidth    int             `json:"sidebarWidth,omitempty"`
+	Workspaces      []MuxLayoutSpec `json:"workspaces"`
+}
+
+type MuxSessionSnapshotRequest struct {
+	Path  string `json:"path,omitempty"`
+	Force bool   `json:"force,omitempty"`
+}
+
+type MuxSessionSnapshotResponse struct {
+	OK          bool     `json:"ok"`
+	Path        string   `json:"path,omitempty"`
+	Workspaces  int      `json:"workspaces"`
+	Tabs        int      `json:"tabs"`
+	Panes       int      `json:"panes"`
+	HiddenPanes int      `json:"hiddenPanes,omitempty"`
+	Resumed     int      `json:"resumedAgents,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+type MuxBreakPaneRequest struct {
+	Target string `json:"target,omitempty"`
+	Title  string `json:"title,omitempty"`
+}
+
+type MuxBreakPaneResponse struct {
+	OK          bool        `json:"ok"`
+	WorkspaceID int         `json:"workspaceId"`
+	Tab         MuxTabInfo  `json:"tab"`
+	Pane        MuxPaneInfo `json:"pane"`
+}
+
+type MuxJoinPaneRequest struct {
+	Source string  `json:"source"`
+	Target string  `json:"target,omitempty"`
+	Axis   string  `json:"axis,omitempty"` // "horizontal" | "vertical"
+	Ratio  float64 `json:"ratio,omitempty"`
+	Before bool    `json:"before,omitempty"`
+}
+
+type MuxSyncInputRequest struct {
+	Target string `json:"target,omitempty"`
+	Mode   string `json:"mode,omitempty"` // "toggle" (default) | "on" | "off"
+}
+
+type MuxSyncInputResponse struct {
+	OK          bool `json:"ok"`
+	WorkspaceID int  `json:"workspaceId"`
+	TabID       int  `json:"tabId"`
+	SyncInput   bool `json:"syncInput"`
+}
+
+type MuxPopupRequest struct {
+	Target      string `json:"target,omitempty"`
+	Cmd         string `json:"cmd,omitempty"`
+	Dir         string `json:"dir,omitempty"`
+	Title       string `json:"title,omitempty"`
+	WidthPct    int    `json:"widthPct,omitempty"`
+	HeightPct   int    `json:"heightPct,omitempty"`
+	CloseOnExit *bool  `json:"closeOnExit,omitempty"`
+	Toggle      bool   `json:"toggle,omitempty"`
+	Close       bool   `json:"close,omitempty"`
+}
+
+type MuxPopupResponse struct {
+	OK          bool         `json:"ok"`
+	WorkspaceID int          `json:"workspaceId"`
+	Visible     bool         `json:"visible"`
+	Pane        *MuxPaneInfo `json:"pane,omitempty"`
 }
 
 type MuxApplyLayoutRequest struct {
@@ -666,8 +779,7 @@ func Control(ctx context.Context, sockPath, action string, req any, resp any) er
 		}
 		payload = b
 	}
-	dialer := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", sockPath)
+	conn, err := DialDaemonContext(ctx, sockPath, 3*time.Second)
 	if err != nil {
 		return err
 	}
@@ -745,8 +857,7 @@ func Subscribe(ctx context.Context, sockPath string, req MuxSubscribeRequest, on
 	if err != nil {
 		return err
 	}
-	dialer := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", sockPath)
+	conn, err := DialDaemonContext(ctx, sockPath, 3*time.Second)
 	if err != nil {
 		return err
 	}

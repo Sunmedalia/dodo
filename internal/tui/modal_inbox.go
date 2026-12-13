@@ -133,10 +133,10 @@ func (a *App) postHumanInboxMessage(to, body string) bool {
 		to = "*"
 	}
 	wsID, wsTitle, paneID := 0, "", 0
-	if ws := a.mgr.ActiveWorkspace(); ws != nil {
-		wsID = ws.ID
-		wsTitle = ws.DisplayTitle()
-		if p := ws.ActivePane(); p != nil && p.Kind != core.PaneInbox {
+	if vs := a.currentView(); vs.WS != nil {
+		wsID = vs.WSID
+		wsTitle = vs.WS.DisplayTitle()
+		if p := vs.ActivePane; p != nil && p.Kind != core.PaneInbox {
 			paneID = p.ID
 		}
 	}

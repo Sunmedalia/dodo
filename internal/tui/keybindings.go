@@ -81,6 +81,16 @@ var knownKeyActions = map[string]bool{
 	"pane.resize_up":            true,
 	"pane.resize_down":          true,
 	"pane.hide":                 true,
+	"pane.toggle_floating":      true,
+	"pane.toggle_sync_input":    true,
+	"pane.layout_presets":       true,
+	"pane.balance_layout":       true,
+	"pane.swap_prev":            true,
+	"pane.swap_next":            true,
+	"pane.break":                true,
+	"terminal.copy_mode":        true,
+	"terminal.copy_search":      true,
+	"terminal.quick_hints":      true,
 	"app.prefix":                true,
 	"app.settings":              true,
 	"app.hooks":                 true,
@@ -168,6 +178,7 @@ func defaultKeySpecs() []defaultKeySpec {
 		// Tier 2b: direct workbench shortcuts
 		{"ctrl+q", "workbench.quit", scopeGlobal},
 		{"alt+q", "workbench.quit", scopeGlobal},
+		{"alt+space", "pane.toggle_floating", scopeGlobal},
 		{"ctrl+k", "workbench.command_palette", scopeGlobal},
 		{"f1", "workbench.command_palette", scopeNonTerminal},
 		{"ctrl+p", "workbench.quick_open", scopeGlobal},
@@ -241,6 +252,16 @@ func defaultKeySpecs() []defaultKeySpec {
 		{"ctrl+space>l", "pane.nav_right", scopeGlobal},
 		{"ctrl+space>right", "pane.nav_right", scopeGlobal},
 		{"ctrl+space>q", "workbench.quit", scopeGlobal},
+		{"ctrl+space>shift+p", "pane.toggle_floating", scopeGlobal},
+		{"ctrl+space>shift+s", "pane.toggle_sync_input", scopeGlobal},
+		{"ctrl+space>shift+m", "pane.layout_presets", scopeGlobal},
+		{"ctrl+space>=", "pane.balance_layout", scopeGlobal},
+		{"ctrl+space>{", "pane.swap_prev", scopeGlobal},
+		{"ctrl+space>}", "pane.swap_next", scopeGlobal},
+		{"ctrl+space>!", "pane.break", scopeGlobal},
+		{"ctrl+space>[", "terminal.copy_mode", scopeGlobal},
+		{"ctrl+space>/", "terminal.copy_search", scopeGlobal},
+		{"ctrl+space>u", "terminal.quick_hints", scopeGlobal},
 	}
 	for i := 1; i <= 9; i++ {
 		digit := fmt.Sprintf("%d", i)
@@ -550,16 +571,12 @@ func (a *App) toggleTerminalLock() {
 }
 
 func (a *App) sendLiteralPrefixToTerminal() bool {
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil {
-		return false
-	}
-	p := ws.ActivePane()
+	p := a.currentPane()
 	if p == nil || p.Kind != core.PaneTerminal {
 		return false
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.Exited || tab.Session == nil {
+	if tab == nil || tab.IsExited() || tab.Session == nil {
 		return false
 	}
 	tab.VTMu.Lock()
@@ -588,6 +605,58 @@ func (a *App) executeKeyAction(action string) bool {
 		return true
 	case "pane.hide":
 		a.hideActivePane()
+		return true
+	case "pane.toggle_floating":
+		a.toggleFloatingPopup()
+		return true
+	case "pane.toggle_sync_input":
+		wsID, tabID := a.viewScope()
+		on := a.mgr.ToggleSyncInputIn(wsID, tabID)
+		if on {
+			a.Toast("Synchronize-panes ON (broadcasting to visible terminals)")
+		} else {
+			a.Toast("Synchronize-panes OFF")
+		}
+		return true
+	case "pane.layout_presets":
+		a.openLayoutPresetsModal()
+		return true
+	case "pane.balance_layout":
+		wsID, tabID := a.viewScope()
+		if a.mgr.BalanceLayoutIn(wsID, tabID) {
+			a.Toast("Balanced split ratios")
+		}
+		return true
+	case "pane.swap_prev":
+		wsID, tabID := a.viewScope()
+		if a.mgr.SwapActivePaneCycleIn(wsID, tabID, -1) {
+			a.Toast("Swapped pane with previous")
+		}
+		return true
+	case "pane.swap_next":
+		wsID, tabID := a.viewScope()
+		if a.mgr.SwapActivePaneCycleIn(wsID, tabID, 1) {
+			a.Toast("Swapped pane with next")
+		}
+		return true
+	case "pane.break":
+		if p := a.currentPane(); p != nil {
+			if _, err := a.breakPane(p.ID, ""); err != nil {
+				a.Toast(err.Error())
+			} else {
+				a.SyncFocusWithActivePane()
+				a.Toast("Moved pane to new tab")
+			}
+		}
+		return true
+	case "terminal.copy_mode":
+		a.enterTerminalCopyMode(false, false, false)
+		return true
+	case "terminal.copy_search":
+		a.enterTerminalCopyMode(true, false, false)
+		return true
+	case "terminal.quick_hints":
+		a.enterTerminalCopyMode(false, false, true)
 		return true
 	case "agent.toggle_thinking":
 		if ag := a.activeAgent(); ag != nil {
@@ -625,7 +694,7 @@ func (a *App) executeKeyAction(action string) bool {
 		}
 		return true
 	case "pane.focus_agent":
-		a.mgr.FocusKind(core.PaneAgent)
+		a.focusKind(core.PaneAgent)
 		a.focus = FocusAgentInput
 		return true
 	case "pane.toggle_terminal":
@@ -671,48 +740,55 @@ func (a *App) executeKeyAction(action string) bool {
 		a.openSplitPickerModal(core.SplitVertical)
 		return true
 	case "pane.nav_left":
-		if !a.mgr.Navigate(core.DirLeft) && a.sidebarRect.W > 0 {
+		wsID, tabID := a.viewScope()
+		if !a.mgr.NavigateIn(wsID, tabID, core.DirLeft) && a.sidebarRect.W > 0 {
 			a.focus = FocusSidebar
 		} else {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "pane.nav_right":
+		wsID, tabID := a.viewScope()
 		if a.focus == FocusSidebar {
 			a.SyncFocusWithActivePane()
-		} else if a.mgr.Navigate(core.DirRight) {
+		} else if a.mgr.NavigateIn(wsID, tabID, core.DirRight) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "pane.nav_up":
-		if a.mgr.Navigate(core.DirUp) {
+		wsID, tabID := a.viewScope()
+		if a.mgr.NavigateIn(wsID, tabID, core.DirUp) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "pane.nav_down":
-		if a.mgr.Navigate(core.DirDown) {
+		wsID, tabID := a.viewScope()
+		if a.mgr.NavigateIn(wsID, tabID, core.DirDown) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "pane.resize_left":
-		a.mgr.ResizeActive(core.DirLeft, 0.05)
+		wsID, tabID := a.viewScope()
+		a.mgr.ResizeActiveIn(wsID, tabID, core.DirLeft, 0.05)
 		return true
 	case "pane.resize_right":
-		a.mgr.ResizeActive(core.DirRight, 0.05)
+		wsID, tabID := a.viewScope()
+		a.mgr.ResizeActiveIn(wsID, tabID, core.DirRight, 0.05)
 		return true
 	case "pane.resize_up":
-		a.mgr.ResizeActive(core.DirUp, 0.05)
+		wsID, tabID := a.viewScope()
+		a.mgr.ResizeActiveIn(wsID, tabID, core.DirUp, 0.05)
 		return true
 	case "pane.resize_down":
-		a.mgr.ResizeActive(core.DirDown, 0.05)
+		wsID, tabID := a.viewScope()
+		a.mgr.ResizeActiveIn(wsID, tabID, core.DirDown, 0.05)
 		return true
 	case "workbench.workspace_1", "workbench.workspace_2", "workbench.workspace_3",
 		"workbench.workspace_4", "workbench.workspace_5", "workbench.workspace_6",
 		"workbench.workspace_7", "workbench.workspace_8", "workbench.workspace_9":
 		slot := int(action[len(action)-1] - '0')
-		if a.mgr.SwitchWorkspaceByIndex(slot) {
+		if a.switchWorkspaceByIndex(slot) {
 			a.sidebarIdx = slot - 1
-			a.SyncFocusWithActivePane()
 		}
 		return true
 	}

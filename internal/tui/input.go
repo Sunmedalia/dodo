@@ -271,11 +271,12 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		return
 	}
 
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil {
 		return
 	}
@@ -286,7 +287,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 			return
 		}
 		tab := p.ActiveTerminal()
-		if tab == nil || tab.Exited || tab.Session == nil {
+		if tab == nil || tab.IsExited() || tab.Session == nil {
 			return
 		}
 		if overflowed {
@@ -399,14 +400,11 @@ func (a *App) activePrefix() string {
 }
 
 func (a *App) activePaneClaimsInlineCtrlP() bool {
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil {
+	vs := a.currentView()
+	if vs.WS == nil || vs.ActivePane == nil {
 		return false
 	}
-	p := ws.ActivePane()
-	if p == nil {
-		return false
-	}
+	p := vs.ActivePane
 	switch a.focus {
 	case FocusAgentInput:
 		if p.Kind == core.PaneAgent && a.agentView(p.ID).histSearchActive {
@@ -428,9 +426,34 @@ func (a *App) activePaneClaimsInlineCtrlP() bool {
 	return false
 }
 
+// normalizeChordStep normalizes a follow-up key pressed after an armed chord prefix.
+// Uppercase ASCII letters always map to "shift+<lower>" (regardless of whether the
+// terminal attached ModShift), while shifted punctuation drops redundant "shift+"
+// so defaults like "ctrl+space>{", "ctrl+space>!", "ctrl+space>shift+s" match reliably.
+func normalizeChordStep(e *tcell.EventKey, fallback string) string {
+	if e != nil && e.Key() == tcell.KeyRune && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+		s := e.Str()
+		if len(s) == 1 {
+			if s[0] >= 'A' && s[0] <= 'Z' {
+				return "shift+" + strings.ToLower(s)
+			}
+			if s[0] < 'a' || s[0] > 'z' {
+				return s
+			}
+		}
+	}
+	return fallback
+}
+
+func (a *App) hasVisibleFloatingPopup() bool {
+	vs := a.currentView()
+	return vs.WS != nil && vs.Floating != nil && vs.Floating.Visible && vs.Floating.Pane != nil
+}
+
 // handleKey implements the configurable 3-Tier Input Router:
 //
 //	Tier 1: Modal overlay (blocks everything underneath)
+//	Tier 1.5: Visible floating popup overlay (below Modals, above regular panes; chord prefixes still work)
 //	Tier 2: Configurable Ghostty-style chord trie & workbench shortcuts
 //	        (bypassed in Terminal Locked / Passthrough mode except unlock/send_prefix)
 //	Tier 3: Focused pane local input (strictly by FocusTarget)
@@ -453,8 +476,10 @@ func (a *App) handleKey(e *tcell.EventKey) {
 		router = newKeyRouter(a.cfg.Keybindings)
 		a.keyRouter = router
 	}
+	floatingOpen := a.hasVisibleFloatingPopup()
+
 	// --- Terminal Locked / Passthrough Mode (Zellij / tmux style) ---
-	if a.focus == FocusTerminal && a.clientTermLocked() {
+	if !floatingOpen && a.focus == FocusTerminal && a.clientTermLocked() {
 		pfx := a.clientPrefix()
 		if pfx != "" {
 			if name == "escape" {
@@ -462,8 +487,13 @@ func (a *App) handleKey(e *tcell.EventKey) {
 				a.setClientLockedPending(nil)
 				return
 			}
-			steps := append(strings.Split(pfx, ">"), name)
+			step := normalizeChordStep(e, name)
+			steps := append(strings.Split(pfx, ">"), step)
 			node := router.lockedRoot.lookup(steps)
+			if node == nil && step != name {
+				steps = append(strings.Split(pfx, ">"), name)
+				node = router.lockedRoot.lookup(steps)
+			}
 			if node != nil {
 				if node.entry != nil && len(node.children) == 0 {
 					a.setClientPrefix("")
@@ -508,8 +538,13 @@ func (a *App) handleKey(e *tcell.EventKey) {
 			a.setClientPrefix("")
 			return
 		}
-		steps := append(strings.Split(pfx, ">"), name)
+		step := normalizeChordStep(e, name)
+		steps := append(strings.Split(pfx, ">"), step)
 		node := router.root.lookup(steps)
+		if node == nil && step != name {
+			steps = append(strings.Split(pfx, ">"), name)
+			node = router.root.lookup(steps)
+		}
 		if node != nil {
 			if len(node.children) > 0 && node.entry == nil {
 				a.setClientPrefix(strings.Join(steps, ">"))
@@ -524,6 +559,19 @@ func (a *App) handleKey(e *tcell.EventKey) {
 		a.setClientPrefix("")
 		a.Toast("Unknown prefix key: " + name)
 		return
+	}
+
+	// --- Tier 1.5: Floating Popup Terminal Overlay ---
+	// Allow chord prefix leaders (e.g. Ctrl+Space) to arm even while a floating popup
+	// is visible so Ctrl+Space [ (copy mode) and Ctrl+Space P (hide) continue to work.
+	if floatingOpen {
+		if node := router.root.lookup([]string{name}); node != nil && node.entry == nil && len(node.children) > 0 {
+			a.setClientPrefix(name)
+			return
+		}
+		if a.handleFloatingKey(e, name) {
+			return
+		}
 	}
 
 	// --- Tier 2b: Global workbench shortcuts & chord roots ---
@@ -561,10 +609,16 @@ func (a *App) handleKey(e *tcell.EventKey) {
 }
 
 func (a *App) jumpToPermission() {
-	ws, p, perm := a.mgr.JumpToPendingPermission()
+	ws, tabID, p, perm := a.mgr.JumpToPendingPermissionIn(!a.viewOverride)
 	if perm == nil {
 		a.Toast("No pending permissions")
 		return
+	}
+	if a.viewOverride && ws != nil {
+		a.viewWSID = ws.ID
+		if tabID > 0 {
+			a.viewTabID = tabID
+		}
 	}
 	a.SyncFocusWithActivePane()
 	if p != nil && p.Kind == core.PaneTerminal {
@@ -625,13 +679,12 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 			if e.isTab {
 				a.switchWorkspaceTab(e.wsID, e.tabID)
 			} else {
-				a.mgr.SwitchWorkspaceByID(e.wsID)
-				a.SyncFocusWithActivePane()
+				a.switchWorkspaceByID(e.wsID)
 			}
 		}
 	case "t":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
-			a.mgr.SwitchWorkspaceByID(entries[a.sidebarIdx].wsID)
+			a.switchWorkspaceByID(entries[a.sidebarIdx].wsID)
 		}
 		a.openNewTabPickerModal()
 	case "n":
@@ -649,7 +702,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
 			if e.isTab {
-				a.mgr.SwitchWorkspaceTab(e.wsID, e.tabID)
+				a.switchWorkspaceTab(e.wsID, e.tabID)
 				a.openRenameTabModal()
 			} else {
 				a.openRenameWorkspaceModal(e.wsID)
@@ -698,7 +751,7 @@ func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell
 		return false
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.Exited || tab.Session == nil {
+	if tab == nil || tab.IsExited() || tab.Session == nil {
 		return false
 	}
 	r := a.paneContentRect(p)
@@ -836,8 +889,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 
 	// Active PTY mouse grab: deliver drag & release clamped to pane even if pointer leaves bounds.
 	if a.ptyMousePaneID != 0 {
-		ws := a.mgr.ActiveWorkspace()
-		if ws != nil {
+		if ws := a.currentWorkspace(); ws != nil {
 			if p := ws.Panes[a.ptyMousePaneID]; p != nil {
 				a.forwardPTYMouseToPane(p, x, y, btns, prevBtns, mods)
 			}
@@ -899,6 +951,57 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		return false
 	}
 
+	// Tier 1.5: Visible floating popup intercepts mouse scroll & clicks so
+	// pointer events never bleed through into underlying BSP panes/dividers.
+	vs := a.currentView()
+	if vs.WS != nil && vs.Floating != nil && vs.Floating.Visible && vs.Floating.Pane != nil {
+		fp := vs.Floating.Pane
+		if btns&tcell.WheelUp != 0 || btns&tcell.WheelDown != 0 {
+			if fp.Rect.Contains(x, y) {
+				if tab := fp.ActiveTerminal(); tab != nil && tab.Session != nil {
+					tab.VTMu.Lock()
+					sbLen := tab.Session.VT.ScrollbackLen()
+					if btns&tcell.WheelUp != 0 {
+						tab.Scroll = min(sbLen, tab.Scroll+3)
+					} else {
+						tab.Scroll = max(0, tab.Scroll-3)
+					}
+					tab.VTMu.Unlock()
+					return true
+				}
+			}
+			return false
+		}
+		if pressed {
+			for i := len(a.popupClicks) - 1; i >= 0; i-- {
+				if a.popupClicks[i].rect.Contains(x, y) {
+					a.popupClicks[i].fn()
+					return true
+				}
+			}
+			if fp.Rect.Contains(x, y) && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
+				v := a.termView(fp.ID)
+				if tab := fp.ActiveTerminal(); tab != nil && tab.Session != nil && v.lastInnerRect.Contains(x, y) {
+					col := x - v.lastInnerRect.X
+					row := y - v.lastInnerRect.Y
+					tab.VTMu.Lock()
+					sbLen := tab.Session.VT.ScrollbackLen()
+					cell := termAbsCellAtLocked(tab.Session, sbLen, sbLen-tab.Scroll+row, col)
+					linkURL := ""
+					if cell != nil {
+						linkURL = cell.Link.URL
+					}
+					tab.VTMu.Unlock()
+					if linkURL != "" {
+						a.openTerminalURL(linkURL)
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+
 	// Mouse wheel scrolling (supports PTY mouse forwarding + AltScroll ?1007 + Shift override)
 	if btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0 {
 		a.clearSelection()
@@ -909,10 +1012,10 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	// Pure hover motion (no button held before or now) inside a mouse-reporting terminal pane
 	// (e.g. DEC ?1003 any-event). Guarding both cur and prev buttons prevents cross-pane drag
 	// releases from injecting ghost mouse releases into a terminal.
-	ws := a.mgr.ActiveWorkspace()
+	ws := vs.WS
 	if !anyPressed {
 		if !shiftHeld && btns&ptyClickButtonsMask == 0 && prevBtns&ptyClickButtonsMask == 0 && ws != nil {
-			for _, id := range ws.Layout.LeafIDs() {
+			for _, id := range vs.LeafIDs {
 				p := ws.Panes[id]
 				if p == nil || p.Kind != core.PaneTerminal {
 					continue
@@ -933,13 +1036,13 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	// Right/middle clicks: forward to mouse-reporting terminal PTY (unless Shift overrides).
 	if !pressed {
 		if !shiftHeld && ws != nil {
-			for _, id := range ws.Layout.LeafIDs() {
+			for _, id := range vs.LeafIDs {
 				p := ws.Panes[id]
 				if p == nil || p.Kind != core.PaneTerminal {
 					continue
 				}
 				if a.paneContentRect(p).Contains(x, y) {
-					a.mgr.FocusPane(p.ID)
+					a.focusPane(p.ID)
 					a.SyncFocusWithActivePane()
 					if a.forwardPTYMouseToPane(p, x, y, btns, prevBtns, mods) {
 						if btns&ptyClickButtonsMask != 0 {
@@ -978,8 +1081,8 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	var hitPane *core.Pane
 	var hitContent core.Rect
 	if ws != nil {
-		for _, id := range ws.Layout.LeafIDs() {
-			if p := ws.Panes[id]; p != nil && p.Rect.Contains(x, y) {
+		for _, id := range vs.LeafIDs {
+			if p := ws.Panes[id]; p != nil && a.paneRect(p).Contains(x, y) {
 				hitPane = p
 				hitContent = a.paneContentRect(p)
 				break
@@ -987,9 +1090,32 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		}
 	}
 
+	// 3.5 Ctrl/Meta+Click opens an OSC 8 hyperlink embedded at the clicked terminal cell.
+	if hitPane != nil && hitPane.Kind == core.PaneTerminal && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
+		v := a.termView(hitPane.ID)
+		if tab := hitPane.ActiveTerminal(); tab != nil && tab.Session != nil && v.lastInnerRect.Contains(x, y) {
+			col := x - v.lastInnerRect.X
+			row := y - v.lastInnerRect.Y
+			tab.VTMu.Lock()
+			sbLen := tab.Session.VT.ScrollbackLen()
+			cell := termAbsCellAtLocked(tab.Session, sbLen, sbLen-tab.Scroll+row, col)
+			linkURL := ""
+			if cell != nil {
+				linkURL = cell.Link.URL
+			}
+			tab.VTMu.Unlock()
+			if linkURL != "" {
+				a.focusPane(hitPane.ID)
+				a.SyncFocusWithActivePane()
+				a.openTerminalURL(linkURL)
+				return true
+			}
+		}
+	}
+
 	// 4. PTY mouse forwarding for Terminal content clicks (Shift bypasses to local drag-select).
 	if hitPane != nil && hitPane.Kind == core.PaneTerminal && hitContent.Contains(x, y) && !shiftHeld {
-		a.mgr.FocusPane(hitPane.ID)
+		a.focusPane(hitPane.ID)
 		a.SyncFocusWithActivePane()
 		if a.forwardPTYMouseToPane(hitPane, x, y, btns, prevBtns, mods) {
 			a.ptyMousePaneID = hitPane.ID
@@ -1017,7 +1143,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	// (if the user releases without moving, matchedClick executes cleanly; if they
 	// drag, text is selected and copied on release without toggling underlying rows).
 	if hitPane != nil {
-		a.mgr.FocusPane(hitPane.ID)
+		a.focusPane(hitPane.ID)
 		a.SyncFocusWithActivePane()
 		if hitContent.Contains(x, y) {
 			a.beginPendingSelection(x, y, hitPane, hitContent, matchedClick)
@@ -1033,7 +1159,8 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 }
 
 func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMask) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
@@ -1055,9 +1182,9 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 		return
 	}
 
-	for _, id := range ws.Layout.LeafIDs() {
+	for _, id := range vs.LeafIDs {
 		p := ws.Panes[id]
-		if p == nil || !p.Rect.Contains(x, y) {
+		if p == nil || !a.paneRect(p).Contains(x, y) {
 			continue
 		}
 		switch p.Kind {

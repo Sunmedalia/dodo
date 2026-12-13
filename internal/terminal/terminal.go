@@ -62,6 +62,8 @@ type StartOptions struct {
 	// TargetHost optionally names the remote SSH host hosting the PTY so OSC 7
 	// URIs carrying that hostname are accepted.
 	TargetHost string
+	// DisableShellIntegration opts out of zero-config OSC 133 + OSC 7 injection.
+	DisableShellIntegration bool
 	// OnDataReady is invoked at most once per coalesced output batch when bytes
 	// are buffered and waiting for DrainOutput. Mutually exclusive with OnOutput.
 	OnDataReady func()
@@ -71,6 +73,8 @@ type StartOptions struct {
 	OnBell            func()
 	OnClipboard       func(string)
 	OnCommandFinished func(exitCode int, hasCode bool)
+	OnProgress        func(ProgressInfo)
+	OnNotification    func(Notification)
 }
 
 // InputOptions controls how programmatic text (such as plugin output) is
@@ -150,6 +154,10 @@ type Session struct {
 	outBuf               []byte
 	outPending           bool
 	outClosed            bool
+	stateMu              sync.RWMutex
+	vtLifeMu             sync.Mutex
+	vtClosed             bool
+	vtParserState        vtGroundTracker
 	Width, Height        int
 	scrollbackSize       int
 	FeedSeq              uint64
@@ -167,15 +175,20 @@ type Session struct {
 	osc4Override         [256]bool
 	Title                string
 	CWD                  string
+	osc7Seen             bool
 	targetOS             string
 	targetHost           string
 	mouseModes           map[ansi.Mode]bool
 	kittyStacks          [2]kittyStack
 	modifyOtherKeys      int
 	osc133               osc133Tracker
+	osc99                osc99Tracker
+	progress             ProgressInfo
 	onBell               func()
 	onClipboard          func(string)
 	onCommandFinished    func(exitCode int, hasCode bool)
+	onProgress           func(ProgressInfo)
+	onNotification       func(Notification)
 }
 
 // Start launches a shell session using the legacy streaming output callback.
@@ -309,7 +322,8 @@ func StartWithOptions(opts StartOptions) (*Session, error) {
 		}
 	}
 
-	rw, f, cmd, local, err := startLocalPTY(shell, opts.Args, opts.Dir, env, w, h)
+	args, env := prepareShellIntegration(shell, opts.Args, env, !opts.DisableShellIntegration)
+	rw, f, cmd, local, err := startLocalPTY(shell, args, opts.Dir, env, w, h)
 	if err != nil {
 		return nil, err
 	}
@@ -381,6 +395,8 @@ func startSession(rw io.ReadWriter, f *os.File, cmd *exec.Cmd, local *localPTY, 
 		onBell:            opts.OnBell,
 		onClipboard:       opts.OnClipboard,
 		onCommandFinished: opts.OnCommandFinished,
+		onProgress:        opts.OnProgress,
+		onNotification:    opts.OnNotification,
 	}
 	s.outCond = sync.NewCond(&s.outMu)
 	s.VT.SetScrollbackSize(scrollback)
@@ -445,6 +461,8 @@ func startSession(rw io.ReadWriter, f *os.File, cmd *exec.Cmd, local *localPTY, 
 
 func (s *Session) registerHandlers() {
 	setMode := func(mode ansi.Mode, enabled bool) {
+		s.stateMu.Lock()
+		defer s.stateMu.Unlock()
 		switch mode {
 		case ansi.ModeMouseX10, ansi.ModeMouseNormal, ansi.ModeMouseHighlight, ansi.ModeMouseButtonEvent, ansi.ModeMouseAnyEvent:
 			s.mouseModes[mode] = enabled
@@ -467,11 +485,23 @@ func (s *Session) registerHandlers() {
 	s.VT.SetCallbacks(vt.Callbacks{
 		EnableMode:  func(mode ansi.Mode) { setMode(mode, true) },
 		DisableMode: func(mode ansi.Mode) { setMode(mode, false) },
-		AltScreen:   func(enabled bool) { s.AltScreen = enabled },
-		Title:       func(title string) { s.Title = sanitizeTitle(title) },
+		AltScreen: func(enabled bool) {
+			s.stateMu.Lock()
+			s.AltScreen = enabled
+			s.stateMu.Unlock()
+		},
+		Title: func(title string) {
+			sanitized := sanitizeTitle(title)
+			s.stateMu.Lock()
+			s.Title = sanitized
+			s.stateMu.Unlock()
+		},
 		WorkingDirectory: func(raw string) {
 			if p := s.ParseFileURI(raw); p != "" {
+				s.stateMu.Lock()
 				s.CWD = p
+				s.osc7Seen = true
+				s.stateMu.Unlock()
 			}
 		},
 		Bell: func() {
@@ -481,7 +511,7 @@ func (s *Session) registerHandlers() {
 		},
 	})
 	// Kitty Keyboard Protocol CSI handlers (main and alt screens have separate stacks).
-	activeKitty := func() *kittyStack {
+	activeKittyLocked := func() *kittyStack {
 		if s.AltScreen {
 			return &s.kittyStacks[1]
 		}
@@ -489,22 +519,30 @@ func (s *Session) registerHandlers() {
 	}
 	s.VT.RegisterCsiHandler(ansi.Command('>', 0, 'u'), func(params ansi.Params) bool {
 		flags, _, _ := params.Param(0, 0)
-		activeKitty().push(flags)
+		s.stateMu.Lock()
+		activeKittyLocked().push(flags)
+		s.stateMu.Unlock()
 		return true
 	})
 	s.VT.RegisterCsiHandler(ansi.Command('<', 0, 'u'), func(params ansi.Params) bool {
 		n, _, _ := params.Param(0, 1)
-		activeKitty().pop(n)
+		s.stateMu.Lock()
+		activeKittyLocked().pop(n)
+		s.stateMu.Unlock()
 		return true
 	})
 	s.VT.RegisterCsiHandler(ansi.Command('=', 0, 'u'), func(params ansi.Params) bool {
 		flags, _, _ := params.Param(0, 0)
 		mode, _, _ := params.Param(1, 1)
-		activeKitty().set(flags, mode)
+		s.stateMu.Lock()
+		activeKittyLocked().set(flags, mode)
+		s.stateMu.Unlock()
 		return true
 	})
 	s.VT.RegisterCsiHandler(ansi.Command('?', 0, 'u'), func(ansi.Params) bool {
-		flags := activeKitty().current()
+		s.stateMu.RLock()
+		flags := activeKittyLocked().current()
+		s.stateMu.RUnlock()
 		s.VT.SendText(fmt.Sprintf("\x1b[?%du", flags))
 		return true
 	})
@@ -518,7 +556,9 @@ func (s *Session) registerHandlers() {
 		if level < 0 {
 			level = 0
 		}
+		s.stateMu.Lock()
 		s.modifyOtherKeys = level
+		s.stateMu.Unlock()
 		return true
 	})
 	// XTerm modifyOtherKeys query: CSI ? 4 m -> CSI > 4 ; level m
@@ -527,7 +567,10 @@ func (s *Session) registerHandlers() {
 		if !ok || resource != 4 {
 			return false
 		}
-		s.VT.SendText(fmt.Sprintf("\x1b[>4;%dm", s.modifyOtherKeys))
+		s.stateMu.RLock()
+		level := s.modifyOtherKeys
+		s.stateMu.RUnlock()
+		s.VT.SendText(fmt.Sprintf("\x1b[>4;%dm", level))
 		return true
 	})
 	// DEC Mode 2031: color scheme query CSI ? 996 n -> CSI ? 997 ; 1/2 n
@@ -554,6 +597,7 @@ func (s *Session) registerHandlers() {
 	})
 	// Reset custom protocol & mode mirror state on RIS (ESC c), falling through to vt's fullReset.
 	s.VT.RegisterEscHandler('c', func() bool {
+		s.stateMu.Lock()
 		s.kittyStacks[0].reset()
 		s.kittyStacks[1].reset()
 		s.modifyOtherKeys = 0
@@ -577,7 +621,10 @@ func (s *Session) registerHandlers() {
 		s.AltScroll = true
 		clear(s.mouseModes)
 		s.MouseReporting = false
+		s.progress = ProgressInfo{}
+		s.stateMu.Unlock()
 		s.osc133.reset()
+		s.osc99.reset()
 		return false
 	})
 	// OSC 4: set/query indexed palette color (e.g. OSC 4;11;? BEL)
@@ -647,6 +694,10 @@ func (s *Session) registerHandlers() {
 	})
 	// OSC 133 shell integration (FinalTerm / Kitty / Ghostty / WezTerm).
 	s.VT.RegisterOscHandler(133, s.handleOSC133)
+	// Modern OSC 9 (iTerm2 notify & ConEmu/WT 9;4 progress), OSC 99 (Kitty notify), OSC 777 (VTE notify).
+	s.VT.RegisterOscHandler(9, s.handleOSC9)
+	s.VT.RegisterOscHandler(99, s.handleOSC99)
+	s.VT.RegisterOscHandler(777, s.handleOSC777)
 	// OSC 52 write-only clipboard support (never answer '?' read queries).
 	s.VT.RegisterOscHandler(52, func(data []byte) bool {
 		if s.onClipboard == nil {
@@ -715,8 +766,9 @@ func (s *Session) DrainOutput(maxBytes int) ([]byte, bool) {
 		s.outBuf = nil
 		s.outPending = false
 	} else {
-		chunk = append([]byte(nil), s.outBuf[:maxBytes]...)
-		remaining := copy(s.outBuf, s.outBuf[maxBytes:])
+		cut := findSafeDrainCut(s.outBuf, maxBytes)
+		chunk = append([]byte(nil), s.outBuf[:cut]...)
+		remaining := copy(s.outBuf, s.outBuf[cut:])
 		s.outBuf = s.outBuf[:remaining]
 		s.outPending = true
 		more = true
@@ -833,7 +885,7 @@ func (s *Session) SendInput(text string, opts InputOptions) error {
 	default:
 	}
 
-	useBracketed := s.BracketedPaste
+	useBracketed := s.BracketedPasteEnabled()
 	if opts.BracketedPaste != nil {
 		useBracketed = *opts.BracketedPaste
 	}
@@ -883,8 +935,111 @@ func (s *Session) SendInput(text string, opts InputOptions) error {
 	})
 }
 
+// CWDString returns the latest OSC 7 / initial working directory safely from any goroutine.
+func (s *Session) CWDString() string {
+	if s == nil {
+		return ""
+	}
+	s.stateMu.RLock()
+	cwd := s.CWD
+	s.stateMu.RUnlock()
+	return cwd
+}
+
+// EffectiveCWD returns the terminal's current working directory, preferring
+// live OSC 7 updates and falling back to OS-level process CWD inspection
+// (Darwin PROC_PIDVNODEPATHINFO / Linux /proc/<pid>/cwd) when the shell has
+// not emitted OSC 7 yet.
+func (s *Session) EffectiveCWD() string {
+	if s == nil {
+		return ""
+	}
+	s.stateMu.RLock()
+	cwd := s.CWD
+	osc7 := s.osc7Seen
+	s.stateMu.RUnlock()
+	if osc7 && cwd != "" {
+		return cwd
+	}
+	if s.backend == nil {
+		s.fdMu.RLock()
+		closed := s.fdClosed
+		var fd uintptr
+		if !closed && s.file != nil {
+			fd = s.file.Fd()
+		}
+		shellPID := 0
+		if s.cmd != nil && s.cmd.Process != nil {
+			shellPID = s.cmd.Process.Pid
+		}
+		s.fdMu.RUnlock()
+		if !closed && fd > 0 {
+			if fg := foregroundPGID(fd); fg > 0 {
+				if p := processCWD(fg); p != "" {
+					return p
+				}
+			}
+		}
+		if shellPID > 0 {
+			if p := processCWD(shellPID); p != "" {
+				return p
+			}
+		}
+	}
+	return cwd
+}
+
+// TitleString returns the latest OSC window title safely from any goroutine.
+func (s *Session) TitleString() string {
+	if s == nil {
+		return ""
+	}
+	s.stateMu.RLock()
+	title := s.Title
+	s.stateMu.RUnlock()
+	return title
+}
+
+// BracketedPasteEnabled reports whether DEC ?2004 bracketed paste is active safely from any goroutine.
+func (s *Session) BracketedPasteEnabled() bool {
+	if s == nil {
+		return false
+	}
+	s.stateMu.RLock()
+	on := s.BracketedPaste
+	s.stateMu.RUnlock()
+	return on
+}
+
+// ProgressState returns the latest OSC 9;4 progress indicator safely from any goroutine.
+func (s *Session) ProgressState() ProgressInfo {
+	if s == nil {
+		return ProgressInfo{}
+	}
+	s.stateMu.RLock()
+	p := s.progress
+	s.stateMu.RUnlock()
+	return p
+}
+
+// AltScreenActive reports whether the alternate screen buffer is active safely from any goroutine.
+func (s *Session) AltScreenActive() bool {
+	if s == nil {
+		return false
+	}
+	s.stateMu.RLock()
+	on := s.AltScreen
+	s.stateMu.RUnlock()
+	return on
+}
+
 // KeyEncodingState returns the current key-encoding mode state for this session.
 func (s *Session) KeyEncodingState() KeyEncodingState {
+	if s == nil {
+		return KeyEncodingState{}
+	}
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
 	flags := s.kittyStacks[0].current()
 	if s.AltScreen {
 		flags = s.kittyStacks[1].current()
@@ -910,6 +1065,15 @@ func (s *Session) CurrentFeedSeq() uint64 {
 }
 
 func (s *Session) Feed(p []byte) {
+	if s == nil || len(p) == 0 {
+		return
+	}
+	s.vtLifeMu.Lock()
+	defer s.vtLifeMu.Unlock()
+	if s.vtClosed || s.VT == nil {
+		return
+	}
+	s.vtParserState.advance(p)
 	_, _ = s.VT.Write(p)
 	s.bumpFeedSeq()
 }
@@ -933,7 +1097,7 @@ func (s *Session) Paste(text string) {
 		return
 	}
 	var payload []byte
-	if s.BracketedPaste {
+	if s.BracketedPasteEnabled() {
 		clean := stripBracketedPasteMarkers(text)
 		payload = make([]byte, 0, len(ansi.BracketedPasteStart)+len(clean)+len(ansi.BracketedPasteEnd))
 		payload = append(payload, ansi.BracketedPasteStart...)
@@ -1147,7 +1311,16 @@ func (s *Session) Resize(w, h int) error {
 	}
 	s.Width = w
 	s.Height = h
-	s.VT.Resize(w, h)
+	s.vtLifeMu.Lock()
+	if !s.vtClosed && s.VT != nil {
+		oldW, oldH := s.VT.Width(), s.VT.Height()
+		if oldW > 0 && oldH > 0 && oldW != w && !s.AltScreenActive() {
+			s.reflowPrimaryScreen(oldW, oldH, w, h)
+		} else {
+			s.VT.Resize(w, h)
+		}
+	}
+	s.vtLifeMu.Unlock()
 	s.bumpFeedSeq()
 	s.fdMu.RLock()
 	closed := s.fdClosed
@@ -1288,7 +1461,12 @@ func (s *Session) reapProcess() {
 		}
 		<-s.inputDone
 		<-s.sendDone
-		_ = s.VT.Close()
+		s.vtLifeMu.Lock()
+		if !s.vtClosed && s.VT != nil {
+			s.vtClosed = true
+			_ = s.VT.Close()
+		}
+		s.vtLifeMu.Unlock()
 	})
 }
 

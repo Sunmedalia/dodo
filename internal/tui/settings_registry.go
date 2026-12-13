@@ -1671,10 +1671,8 @@ func (a *App) paletteSettingItems() []ModalItem {
 				Badge:  fallback(a.cfg.ActivityIcons, "auto"),
 				Action: func() {
 					a.openConfigPane()
-					if ws := a.mgr.ActiveWorkspace(); ws != nil {
-						if p := ws.ActivePane(); p != nil && p.Kind == core.PaneConfig {
-							a.configView(p.ID).push(configPageFrame{kind: configPageActivityIcons})
-						}
+					if p := a.currentPane(); p != nil && p.Kind == core.PaneConfig {
+						a.configView(p.ID).push(configPageFrame{kind: configPageActivityIcons})
 					}
 				},
 			})

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,26 +86,37 @@ type clickTarget struct {
 
 // AppOptions configures a new TUI workbench instance.
 type AppOptions struct {
-	Manager  *core.WorkspaceManager
-	Config   config.Config
-	Screen   tcell.Screen
-	ColorTTY *terminal.ColorTty
-	Daemon   *daemon.Server
-	Headless bool
-	Version  string
-	OnQuit   func()
+	Manager                   *core.WorkspaceManager
+	Config                    config.Config
+	Screen                    tcell.Screen
+	ColorTTY                  *terminal.ColorTty
+	Daemon                    *daemon.Server
+	Headless                  bool
+	Version                   string
+	SessionAutoSave           bool
+	PauseAutoSaveUntilRestore bool
+	StartupToast              string
+	RestoreSidebarOpen        *bool
+	RestoreSidebarWidth       int
+	OnQuit                    func()
 }
 
 // App is the clean presentation & input-routing shell for dodo.
 type App struct {
-	mgr         *core.WorkspaceManager
-	cfg         config.Config
-	screen      renderSurface
-	rawScreen   tcell.Screen // non-nil only in standalone mode
-	colorSource terminalColorSource
-	daemon      *daemon.Server
-	headless    bool
-	version     string
+	mgr                  *core.WorkspaceManager
+	cfg                  config.Config
+	screen               renderSurface
+	rawScreen            tcell.Screen // non-nil only in standalone mode
+	colorSource          terminalColorSource
+	daemon               *daemon.Server
+	headless             bool
+	version              string
+	sessionAutoSave      bool
+	pauseSessionAutoSave bool
+	sessionSaver         *core.SessionAutoSaver
+	uiStateMu            sync.RWMutex
+	savedSideOpen        bool
+	savedSideWidth       int
 
 	palette         Palette
 	styles          Styles
@@ -171,6 +183,10 @@ type App struct {
 	sel              textSelection
 	lastMouseBtns    tcell.ButtonMask
 	clicks           []clickTarget
+	popupClicks      []clickTarget
+	inPopupRender    bool
+	paneRects        map[int]core.Rect
+	paneContentRects map[int]core.Rect
 
 	// Transient toast notification, history & animation
 	toast             string
@@ -197,6 +213,8 @@ type App struct {
 
 	// Event loop channels & tracked background task lifecycle
 	notifyCh        chan struct{}
+	termNotifyCh    chan struct{}
+	moreTermOutput  bool
 	termDataCh      chan struct{}
 	clipReadyCh     chan struct{}
 	pendingClipMu   sync.Mutex
@@ -222,6 +240,12 @@ type App struct {
 	lastActiveClientID uint64
 	attachedCount      int
 	screenMu           sync.Mutex
+
+	// Read-only view selector (used in independent multi-client mode and per-frame Draw snapshot).
+	viewOverride bool
+	viewWSID     int
+	viewTabID    int
+	curView      core.ViewSnapshot
 }
 
 // New creates a TUI App bound to opts.Manager.
@@ -233,36 +257,46 @@ func New(opts AppOptions) *App {
 	caps := terminal.DetectCurrentIconCapabilities()
 	ascii := config.ResolveActivityIcons(cfg.ActivityIcons, caps) == "ascii"
 
+	sidebarOpen := true
+	if opts.RestoreSidebarOpen != nil {
+		sidebarOpen = *opts.RestoreSidebarOpen
+	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	a := &App{
-		mgr:             opts.Manager,
-		cfg:             cfg,
-		screen:          opts.Screen,
-		rawScreen:       opts.Screen,
-		daemon:          opts.Daemon,
-		headless:        opts.Headless,
-		version:         opts.Version,
-		ascii:           ascii,
-		clip:            clipboard.Clipboard{},
-		focus:           FocusAgentInput,
-		windowFocused:   true,
-		sidebarOpen:     true,
-		sidebarExpanded: map[int]bool{},
-		mru:             loadMRUStore(cfg.FilePath),
-		compHistory:     loadComposerHistoryStore(cfg.FilePath),
-		agentViews:      map[int]*agentPaneView{},
-		termViews:       map[int]*termPaneView{},
-		diffViews:       map[int]*diffPaneView{},
-		filesViews:      map[int]*filesPaneView{},
-		configViews:     map[int]*configPaneView{},
-		inboxViews:      map[int]*inboxPaneView{},
-		notifyCh:        make(chan struct{}, 1),
-		termDataCh:      make(chan struct{}, 1),
-		clipReadyCh:     make(chan struct{}, 1),
-		postCh:          make(chan func(), 64),
-		quitCh:          make(chan struct{}),
-		bgCtx:           bgCtx,
-		bgCancel:        bgCancel,
+		mgr:                  opts.Manager,
+		cfg:                  cfg,
+		screen:               opts.Screen,
+		rawScreen:            opts.Screen,
+		daemon:               opts.Daemon,
+		headless:             opts.Headless,
+		version:              opts.Version,
+		sessionAutoSave:      opts.SessionAutoSave,
+		pauseSessionAutoSave: opts.PauseAutoSaveUntilRestore,
+		ascii:                ascii,
+		clip:                 clipboard.Clipboard{},
+		focus:                FocusAgentInput,
+		windowFocused:        true,
+		sidebarOpen:          sidebarOpen,
+		sidebarWidth:         opts.RestoreSidebarWidth,
+		savedSideOpen:        sidebarOpen,
+		savedSideWidth:       opts.RestoreSidebarWidth,
+		sidebarExpanded:      map[int]bool{},
+		mru:                  loadMRUStore(cfg.FilePath),
+		compHistory:          loadComposerHistoryStore(cfg.FilePath),
+		agentViews:           map[int]*agentPaneView{},
+		termViews:            map[int]*termPaneView{},
+		diffViews:            map[int]*diffPaneView{},
+		filesViews:           map[int]*filesPaneView{},
+		configViews:          map[int]*configPaneView{},
+		inboxViews:           map[int]*inboxPaneView{},
+		notifyCh:             make(chan struct{}, 1),
+		termNotifyCh:         make(chan struct{}, 1),
+		termDataCh:           make(chan struct{}, 1),
+		clipReadyCh:          make(chan struct{}, 1),
+		postCh:               make(chan func(), 64),
+		quitCh:               make(chan struct{}),
+		bgCtx:                bgCtx,
+		bgCancel:             bgCancel,
 	}
 	if opts.ColorTTY != nil {
 		a.colorSource = opts.ColorTTY
@@ -284,8 +318,11 @@ func New(opts AppOptions) *App {
 		a.ToastWithLevel(ToastWarn, "Config warning: "+cfg.LoadWarnings[0], 6*time.Second)
 	} else if len(invalidKeys) > 0 {
 		a.ToastWithLevel(ToastWarn, "Ignored invalid keybinding: "+invalidKeys[0], 6*time.Second)
+	} else if opts.StartupToast != "" {
+		a.ToastWithLevel(ToastInfo, opts.StartupToast, 6*time.Second)
 	}
 	if opts.Manager != nil {
+		opts.Manager.SetUIStateProvider(a.uiStateSnapshot)
 		a.lastWatchedWorkspaceRoot = a.activeWorkspaceRoot()
 		if latestID, _ := opts.Manager.LatestInboxNotice(); latestID > 0 {
 			a.lastInboxNoticeID = latestID
@@ -339,6 +376,16 @@ func (a *App) Notify() {
 	}
 }
 
+// NotifyTerm signals that a visible terminal has buffered PTY output ready for
+// bounded draining on the next rendered frame. Unlike Notify, it does not write
+// daemon state metadata to disk.
+func (a *App) NotifyTerm() {
+	select {
+	case a.termNotifyCh <- struct{}{}:
+	default:
+	}
+}
+
 // Post schedules fn to run safely on the single UI event loop.
 func (a *App) Post(fn func()) {
 	if fn == nil {
@@ -364,6 +411,71 @@ type toastEntry struct {
 	Text  string
 	Level ToastLevel
 	At    time.Time
+}
+
+func (a *App) syncSavedUIState() {
+	a.uiStateMu.Lock()
+	a.savedSideOpen = a.sidebarOpen
+	a.savedSideWidth = a.sidebarWidth
+	a.uiStateMu.Unlock()
+}
+
+func (a *App) uiStateSnapshot() *core.WorkbenchUIState {
+	a.uiStateMu.RLock()
+	open := a.savedSideOpen
+	width := a.savedSideWidth
+	a.uiStateMu.RUnlock()
+	return &core.WorkbenchUIState{
+		SidebarOpen:  &open,
+		SidebarWidth: width,
+	}
+}
+
+func (a *App) saveSessionSnapshotNow() {
+	if a.mgr == nil {
+		return
+	}
+	a.pauseSessionAutoSave = false
+	if a.sessionSaver != nil {
+		a.sessionSaver.SetPaused(false)
+	}
+	a.syncSavedUIState()
+	path, snap, err := a.mgr.SaveWorkbenchSnapshot("", a.uiStateSnapshot())
+	if err != nil {
+		a.Toast("Save session failed: " + err.Error())
+		return
+	}
+	a.Toast(fmt.Sprintf("Saved session (%d workspace(s)) -> %s", len(snap.Workspaces), filepath.Base(path)))
+}
+
+func (a *App) restoreSessionSnapshotNow() {
+	if a.mgr == nil {
+		return
+	}
+	path := a.mgr.SessionSnapshotPath()
+	snap, err := core.LoadWorkbenchSnapshot(path)
+	if err != nil {
+		a.Toast("No saved session: " + err.Error())
+		return
+	}
+	res, err := a.mgr.RestoreWorkbenchSnapshot(context.Background(), snap)
+	if err != nil {
+		a.Toast("Restore session failed: " + err.Error())
+		return
+	}
+	a.pauseSessionAutoSave = false
+	if a.sessionSaver != nil {
+		a.sessionSaver.SetPaused(false)
+	}
+	if res.SidebarOpen != nil {
+		a.sidebarOpen = *res.SidebarOpen
+	}
+	if res.SidebarWidth > 0 {
+		a.sidebarWidth = res.SidebarWidth
+	}
+	a.syncSavedUIState()
+	a.SyncFocusWithActivePane()
+	a.Toast(fmt.Sprintf("Restored %d workspace(s), %d tab(s), %d pane(s)", res.Workspaces, res.Tabs, res.Panes))
 }
 
 const maxToastHistory = 50
@@ -534,7 +646,7 @@ func (a *App) activeWorkspaceRoot() string {
 	if a.mgr == nil {
 		return ""
 	}
-	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+	if ws := a.currentWorkspace(); ws != nil {
 		return ws.Root
 	}
 	return a.mgr.Root()
@@ -632,9 +744,11 @@ func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool
 	a.terminalColors, a.terminalScheme, a.noColor, a.lowColor = a.readTerminalEnvironment()
 	a.palette, a.styles = buildThemeWithOptions(fresh.Theme, a.themeBuildOpts())
 	invalidKeys := a.rebuildKeybindings()
-	caps := terminal.DetectCurrentIconCapabilities()
-	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
+	a.syncEffectiveASCII()
 	a.setMouseCapture(fresh.MouseCapture)
+	if a.mirror != nil {
+		a.mirror.setPolicy(fresh.WindowSizePolicy)
+	}
 	split := fresh.AgentReview.EffectiveViewMode() == "split"
 	for _, dv := range a.diffViews {
 		if dv != nil {
@@ -778,10 +892,25 @@ func (a *App) persistActivityIcons(mode string) error {
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
 	a.cfg.ActivityIcons = mode
-	caps := terminal.DetectCurrentIconCapabilities()
-	a.ascii = config.ResolveActivityIcons(mode, caps) == "ascii"
+	a.syncEffectiveASCII()
 	a.mgr.UpdateConfig(a.cfg)
 	return nil
+}
+
+// syncEffectiveASCII resolves a.ascii per attached client without reading a
+// mutated global daemon environment. When multiple clients are attached in
+// mirror mode, any ASCII-only client safely degrades the shared canvas until
+// it detaches.
+func (a *App) syncEffectiveASCII() {
+	if a.mirror != nil && a.mirror.count() > 0 {
+		for _, c := range a.mirror.clients {
+			c.ascii = config.ResolveActivityIcons(a.cfg.ActivityIcons, c.iconCaps) == "ascii"
+		}
+		a.ascii = a.mirror.anyClientASCII()
+		return
+	}
+	caps := terminal.DetectCurrentIconCapabilities()
+	a.ascii = config.ResolveActivityIcons(a.cfg.ActivityIcons, caps) == "ascii"
 }
 
 func (a *App) persistMouseCapture(enabled bool) error {
@@ -1347,11 +1476,12 @@ func (a *App) resetSettingPath(keyPath []string) error {
 // SyncFocusWithActivePane aligns a.focus with the active pane's kind whenever
 // navigation/switching changes the active pane.
 func (a *App) SyncFocusWithActivePane() {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	if ws.Root != a.lastWatchedWorkspaceRoot {
+	if !a.viewOverride && ws.Root != a.lastWatchedWorkspaceRoot {
 		prevRoot := a.lastWatchedWorkspaceRoot
 		a.lastWatchedWorkspaceRoot = ws.Root
 		if a.cfgWatcher != nil {
@@ -1367,7 +1497,7 @@ func (a *App) SyncFocusWithActivePane() {
 			a.reloadConfig(false)
 		}
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil {
 		return
 	}
@@ -1394,24 +1524,12 @@ func (a *App) agentView(paneID int) *agentPaneView {
 		v = newAgentPaneView()
 		if a.compHistory != nil {
 			wsRoot := ""
-			if ws := a.mgr.ActiveWorkspace(); ws != nil {
+			if ws := a.currentWorkspace(); ws != nil {
 				wsRoot = ws.Root
 			}
 			v.history = a.compHistory.TextsForWorkspace(wsRoot)
 		}
 		a.agentViews[paneID] = v
-	}
-	return v
-}
-
-func (a *App) termView(paneID int) *termPaneView {
-	if a.termViews == nil {
-		a.termViews = map[int]*termPaneView{}
-	}
-	v, ok := a.termViews[paneID]
-	if !ok {
-		v = &termPaneView{}
-		a.termViews[paneID] = v
 	}
 	return v
 }
@@ -1480,6 +1598,9 @@ func (a *App) Run(ctx context.Context) error {
 	stopPoll := make(chan struct{})
 	go pollScreenEvents(a.rawScreen, evCh, stopPoll)
 	defer close(stopPoll)
+
+	a.mgr.SetUIAttached(true)
+	defer a.mgr.SetUIAttached(false)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM)
@@ -1562,8 +1683,17 @@ func (a *App) Run(ctx context.Context) error {
 		case <-a.notifyCh:
 		default:
 		}
+		select {
+		case <-a.termNotifyCh:
+		default:
+		}
 		a.Draw()
 		lastDraw = time.Now()
+		if a.moreTermOutput && !framePending {
+			frameTimer.Reset(inputFrameMinInterval)
+			framePending = true
+			frameDeadline = time.Now().Add(inputFrameMinInterval)
+		}
 		syncTimers()
 	}
 	scheduleDraw := func(minInterval time.Duration) {
@@ -1662,6 +1792,8 @@ func (a *App) Run(ctx context.Context) error {
 			} else if dirty {
 				scheduleDraw(inputFrameMinInterval)
 			}
+		case <-a.termNotifyCh:
+			scheduleDraw(inputFrameMinInterval)
 		case <-a.termDataCh:
 			drainTerminals()
 		case <-drainTimer.C:
@@ -1704,6 +1836,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	}
 	defer a.Close()
 	a.mirror = newMirrorScreen()
+	a.mirror.setPolicy(a.cfg.WindowSizePolicy)
 	a.screen = nil
 	a.setAttachedClientCount(0)
 	a.loopRunning.Store(true)
@@ -1762,6 +1895,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		} else {
 			a.screen = nil
 		}
+		a.mgr.SetUIAttached(n > 0)
 		a.setAttachedClientCount(n)
 		a.updateDaemonState(n)
 	}
@@ -1781,6 +1915,8 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		remaining := a.mirror.count()
 		msg := a.detachNoticeText(reason, remaining)
 		finalizeAttachedClient(c, reason, msg)
+		a.syncVisibleViewsToManager()
+		a.syncEffectiveASCII()
 		syncSurface()
 		a.syncTerminalFocus()
 		if remaining > 0 {
@@ -1823,7 +1959,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		if len(conn.ToolEnv) > 0 && a.mgr != nil {
 			a.mgr.UpdateClientToolEnv(conn.ToolEnv)
 		}
-		if a.cfg.MouseCapture {
+		if a.cfg.MouseCapture && !strings.EqualFold(strings.TrimSpace(conn.ClientEnv["TCELL_MOUSE"]), "disable") {
 			conn.Screen.EnableMouse(defaultMouseFlags)
 		}
 		conn.Screen.EnablePaste()
@@ -1841,16 +1977,24 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			remoteTTY:   conn.RemoteTTY,
 			colorTTY:    conn.ColorTTY,
 			clientEnv:   conn.ClientEnv,
+			iconCaps:    conn.IconCaps,
 			multiplexer: clipboard.ParseMultiplexer(conn.Multiplexer),
 			term:        conn.Term,
 			colorFGBG:   conn.ColorFGBG,
 			noColor:     conn.NoColor,
 			isSSH:       conn.SSH,
 			focused:     true,
+			ascii:       config.ResolveActivityIcons(a.cfg.ActivityIcons, conn.IconCaps) == "ascii",
 			stopPoll:    make(chan struct{}),
 			pollDone:    make(chan struct{}),
 		}
+		c.startRenderLoop()
 		a.mirror.add(c)
+		if a.isIndependentMultiClient() {
+			a.ensureClientView(c)
+			a.syncVisibleViewsToManager()
+		}
+		a.syncEffectiveASCII()
 		a.lastActiveClientID = c.id
 		a.refreshTerminalTheme()
 		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
@@ -1867,6 +2011,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		signal.Notify(reloadSigCh, sigs...)
 		defer signal.Stop(reloadSigCh)
 	}
+	termSigCh := make(chan os.Signal, 2)
+	signal.Notify(termSigCh, syscall.SIGTERM, os.Interrupt)
+	defer signal.Stop(termSigCh)
 
 	frameTimer := time.NewTimer(time.Hour)
 	stopTimerClean(frameTimer)
@@ -1902,6 +2049,18 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		}
 	}
 	defer detachAllClients(daemon.DetachShutdown)
+
+	if a.sessionAutoSave && a.mgr != nil {
+		a.sessionSaver = core.NewSessionAutoSaver(a.mgr, a.uiStateSnapshot)
+		if a.pauseSessionAutoSave {
+			a.sessionSaver.SetPaused(true)
+		}
+		a.sessionSaver.Start()
+		defer func() {
+			a.syncSavedUIState()
+			_ = a.sessionSaver.StopAndFlush()
+		}()
+	}
 
 	syncTimers := func() {
 		if a.screen == nil {
@@ -1953,7 +2112,15 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		case <-a.notifyCh:
 		default:
 		}
-		a.Draw()
+		select {
+		case <-a.termNotifyCh:
+		default:
+		}
+		if a.isIndependentMultiClient() {
+			a.drawIndependentClients()
+		} else {
+			a.Draw()
+		}
 		lastDraw = time.Now()
 		// Prune any client whose socket failed or timed out during Show(),
 		// then re-render once if remaining clients expanded to a new viewport.
@@ -1962,9 +2129,18 @@ func (a *App) RunDaemon(ctx context.Context) error {
 				detachClient(id, daemon.DetachDisconnect)
 			}
 			if a.screen != nil {
-				a.Draw()
+				if a.isIndependentMultiClient() {
+					a.drawIndependentClients()
+				} else {
+					a.Draw()
+				}
 				lastDraw = time.Now()
 			}
+		}
+		if a.screen != nil && a.moreTermOutput && !framePending {
+			frameTimer.Reset(inputFrameMinInterval)
+			framePending = true
+			frameDeadline = time.Now().Add(inputFrameMinInterval)
 		}
 		syncTimers()
 	}
@@ -1995,15 +2171,28 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			detachClient(ce.clientID, daemon.DetachDisconnect)
 			return a.screen != nil, a.screen != nil
 		}
-		if _, isResize := ce.ev.(*tcell.EventResize); isResize {
+		if resizeEv, isResize := ce.ev.(*tcell.EventResize); isResize {
 			a.lastActiveClientID = ce.clientID
-			c.screen.Sync()
+			w, h := resizeEv.Size()
+			if w > 0 && h > 0 {
+				c.width, c.height = w, h
+			}
+			c.enqueueSync()
 			a.mirror.recomputeSize()
 			return true, true
 		}
+		a.mirror.setLastActive(ce.clientID)
 		a.activeClientID = ce.clientID
 		a.lastActiveClientID = ce.clientID
-		evDirty := a.HandleEvent(ce.ev)
+		var evDirty bool
+		if a.isIndependentMultiClient() {
+			a.withClientView(c, func() {
+				evDirty = a.HandleEvent(ce.ev)
+			})
+			a.syncVisibleViewsToManager()
+		} else {
+			evDirty = a.HandleEvent(ce.ev)
+		}
 		a.activeClientID = 0
 		if a.quitFlag.Load() {
 			return false, false
@@ -2026,6 +2215,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	for !a.quitFlag.Load() {
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-termSigCh:
+			a.RequestQuit()
 			return nil
 		case <-a.daemon.ShutdownCh():
 			return nil
@@ -2087,12 +2279,21 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			} else if dirty {
 				scheduleDraw(inputFrameMinInterval)
 			}
+		case <-a.termNotifyCh:
+			if a.screen == nil {
+				continue
+			}
+			scheduleDraw(inputFrameMinInterval)
 		case <-a.termDataCh:
 			drainTerminals()
 		case <-drainTimer.C:
 			drainArmed = false
 			drainTerminals()
 		case <-a.notifyCh:
+			a.syncSavedUIState()
+			if a.sessionSaver != nil {
+				a.sessionSaver.MarkDirty()
+			}
 			a.updateDaemonState(a.mirror.count())
 			scheduleDraw(notifyFrameMinInterval)
 		case <-frameTimer.C:
@@ -2171,6 +2372,7 @@ func (a *App) defaultCursorColor() tcell.Color {
 
 // Draw renders the entire frame cleanly from top to bottom.
 func (a *App) Draw() {
+	a.moreTermOutput = false
 	if a.screen == nil {
 		return
 	}
@@ -2180,11 +2382,13 @@ func (a *App) Draw() {
 		a.mirror.setTheme(a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), a.ascii)
 	}
 	a.syncInboxNotice()
+	a.curView = a.currentView()
 	a.reconcileFocus()
 	a.syncPaneAttention()
 	a.syncTerminalFocus()
 	w, h := a.screen.Size()
 	a.clicks = a.clicks[:0]
+	a.popupClicks = a.popupClicks[:0]
 	a.screen.Fill(' ', a.styles.Base)
 	a.screen.HideCursor()
 	a.screen.SetCursorStyle(tcell.CursorStyleDefault, a.defaultCursorColor())
@@ -2244,6 +2448,11 @@ func (a *App) Draw() {
 	a.drawCanvas()
 	a.drawSelectionOverlay()
 	a.drawBottomBar()
+	a.syncSavedUIState()
+
+	if a.curView.WS != nil {
+		a.drawFloatingPane(a.curView, w, h)
+	}
 
 	if a.modal != nil {
 		a.drawModal(w, h)
@@ -2259,14 +2468,11 @@ func (a *App) pruneClosedPaneViews() {
 	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.prStates)+len(a.attention.lastState) == 0 {
 		return
 	}
-	live := make(map[int]struct{})
+	live := a.mgr.LivePaneIDs()
 	liveRoots := make(map[string]struct{})
 	for _, ws := range a.mgr.Workspaces() {
 		if ws.Root != "" {
 			liveRoots[ws.Root] = struct{}{}
-		}
-		for id := range ws.Panes {
-			live[id] = struct{}{}
 		}
 	}
 	for id, av := range a.agentViews {
@@ -2339,11 +2545,7 @@ func (a *App) reconcileFocus() {
 	if a.focus == FocusSidebar {
 		return
 	}
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil {
-		return
-	}
-	p := ws.ActivePane()
+	p := a.currentPane()
 	if p == nil {
 		return
 	}
@@ -2368,16 +2570,22 @@ func (a *App) reconcileFocus() {
 
 func (a *App) registerClick(r core.Rect, fn func()) {
 	if r.W > 0 && r.H > 0 && fn != nil {
-		a.clicks = append(a.clicks, clickTarget{rect: r, fn: fn})
+		if a.inPopupRender {
+			a.popupClicks = append(a.popupClicks, clickTarget{rect: r, fn: fn})
+		} else {
+			a.clicks = append(a.clicks, clickTarget{rect: r, fn: fn})
+		}
 	}
 }
 
 func (a *App) drawCanvas() {
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil || ws.Layout == nil {
+	vs := a.currentView()
+	a.curView = vs
+	ws := vs.WS
+	if ws == nil || vs.Layout == nil {
 		return
 	}
-	rects, divs := ws.Layout.Layout(a.canvasRect, ws.ZoomedPaneID)
+	rects, divs := vs.Layout.Layout(a.canvasRect, vs.ZoomedPaneID)
 	a.dividers = divs
 
 	// Draw split dividers
@@ -2392,21 +2600,43 @@ func (a *App) drawCanvas() {
 		}
 	}
 
-	// Refresh mouse hitboxes for all panes, including those hidden by zoom.
-	for id, p := range ws.Panes {
+	// Refresh mouse hitboxes for visible panes without clobbering sibling tabs'
+	// rects when multiple independent clients render different tabs of ws.
+	a.paneRects = make(map[int]core.Rect, len(rects))
+	a.paneContentRects = make(map[int]core.Rect, len(rects))
+	if !a.viewOverride {
+		for id, p := range ws.Panes {
+			if p == nil {
+				continue
+			}
+			if _, visible := rects[id]; !visible {
+				p.Rect = core.Rect{}
+				p.BodyRect = core.Rect{}
+				if tv := a.termViews[id]; tv != nil {
+					tv.contentRect = core.Rect{}
+				}
+			}
+		}
+	}
+	for _, id := range vs.LeafIDs {
+		p := ws.Panes[id]
 		if p == nil {
 			continue
 		}
 		r, visible := rects[id]
-		p.Rect = r
 		if !visible {
-			p.BodyRect = core.Rect{}
-			if tv := a.termViews[id]; tv != nil {
-				tv.contentRect = core.Rect{}
+			if !a.viewOverride {
+				p.Rect = core.Rect{}
+				p.BodyRect = core.Rect{}
+				if tv := a.termViews[id]; tv != nil {
+					tv.contentRect = core.Rect{}
+				}
 			}
 			continue
 		}
-		focused := ws.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil
+		a.paneRects[id] = r
+		p.Rect = r
+		focused := vs.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil
 		switch p.Kind {
 		case core.PaneAgent:
 			a.drawAgentPane(ws, p, r, focused)

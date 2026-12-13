@@ -260,3 +260,29 @@ func TestFormatMuxDaemonsOutputIncludesClients(t *testing.T) {
 		t.Fatalf("unexpected row fields %q from:\n%s", fields, got)
 	}
 }
+
+func TestMuxExtSubcommandFlagsDoNotPanic(t *testing.T) {
+	// Regression test for P0-3: ensure mux popup and all new mux subcommands
+	// register flags cleanly without duplicate flag panics (e.g. --dir).
+	cases := [][]string{
+		{"popup", "--help"},
+		{"popup", "--cwd", "/tmp", "--title", "git", "--help"},
+		{"-t", "%1", "popup", "--help"},
+		{"balance", "--help"},
+		{"-t", "1", "balance", "--help"},
+		{"break-pane", "--help"},
+		{"-t", "%2", "break-pane", "--help"},
+		{"join-pane", "--help"},
+		{"sync-panes", "--help"},
+		{"save-session", "--help"},
+		{"restore-session", "--help"},
+		{"restart", "--help"},
+	}
+	for _, argv := range cases {
+		var out, errBuf bytes.Buffer
+		_, err := runMuxCLIWithEnv(argv, muxCLIEnv{Stdout: &out, Stderr: &errBuf})
+		if err != nil && !strings.Contains(err.Error(), "help requested") {
+			t.Fatalf("argv %v returned unexpected error: %v (stderr=%s)", argv, err, errBuf.String())
+		}
+	}
+}

@@ -3,6 +3,8 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"sort"
+	"strings"
 
 	"dodo/internal/core"
 	"dodo/internal/terminal"
@@ -16,23 +18,6 @@ type termCell struct {
 	ch   string
 	st   tcell.Style
 	skip bool
-}
-
-type termPaneView struct {
-	contentRect  core.Rect
-	session      *terminal.Session
-	feedSeq      uint64
-	width        int
-	height       int
-	scroll       int
-	palette      Palette
-	sbLen        int
-	cells        []termCell
-	cursorHidden bool
-	cursorX      int
-	cursorY      int
-	cursorStyle  tcell.CursorStyle
-	cursorColor  tcell.Color
 }
 
 func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -53,6 +38,10 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			title += fmt.Sprintf(" (%d/%d)", p.ActiveTab+1, len(p.Terms))
 		}
 	}
+	v := a.termView(p.ID)
+	if focused && tab != nil {
+		tab.UnreadAlert.Store(false)
+	}
 	badge := "live"
 	badgeSt := a.styles.Success
 	var tabExited bool
@@ -61,12 +50,55 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	if tab != nil {
 		tabExited, tabExitCode, tabExitErr = tab.ExitStatus()
 	}
-	if tab != nil && tabExited {
+	if v.isActive() {
+		switch v.mode {
+		case termModeHint:
+			badge = "HINT"
+			badgeSt = a.styles.WarningPill
+		case termModeSearch:
+			badge = "SEARCH"
+			badgeSt = a.styles.AccentPill
+		default:
+			switch v.selMode {
+			case termSelChar:
+				badge = "VISUAL"
+				badgeSt = a.styles.AccentPill
+			case termSelLine:
+				badge = "V-LINE"
+				badgeSt = a.styles.AccentPill
+			case termSelBlock:
+				badge = "V-BLOCK"
+				badgeSt = a.styles.AccentPill
+			default:
+				badge = "COPY"
+				badgeSt = a.styles.WarningPill
+			}
+		}
+	} else if tab != nil && tabExited {
 		badge = fmt.Sprintf("exit(%d)%sEsc close%sr restart", tabExitCode, a.dotSep(), a.dotSep())
 		badgeSt = a.styles.Warning
 	} else if tab != nil && tab.Scroll > 0 {
 		badge = fmt.Sprintf("scroll +%d", tab.Scroll)
 		badgeSt = a.styles.Info
+	} else if tab != nil && tab.Session != nil && tab.Session.ProgressState().State != terminal.ProgressHidden {
+		prog := tab.Session.ProgressState()
+		switch prog.State {
+		case terminal.ProgressIndeterminate:
+			badge = spinnerGlyph(a.animFrame, a.ascii) + " busy"
+			badgeSt = a.styles.Accent.Bold(true)
+		case terminal.ProgressError:
+			badge = fmt.Sprintf("err %d%%", prog.Percent)
+			badgeSt = a.styles.Danger.Bold(true)
+		case terminal.ProgressPaused:
+			badge = fmt.Sprintf("paused %d%%", prog.Percent)
+			badgeSt = a.styles.Warning
+		default:
+			badge = fmt.Sprintf("%d%%", prog.Percent)
+			badgeSt = a.styles.Accent.Bold(true)
+		}
+	} else if tab != nil && tab.UnreadAlert.Load() {
+		badge = "notify"
+		badgeSt = a.styles.WarningPill
 	} else if ext := p.ExternalAgentStatus(); ext != nil {
 		switch ext.State {
 		case "permission":
@@ -90,10 +122,37 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		}
 	}
 
-	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
-	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, p.ID, a.paneAttentionFor(p.ID))
+	var inner core.Rect
+	if a.curView.Floating != nil && a.curView.Floating.Pane == p && ws != nil {
+		inner = a.drawFloatingPaneFrame(r, title, badge, badgeSt, focused, ws.ID)
+	} else {
+		closable := len(a.curView.LeafIDs) > 1
+		inner = a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, p.ID, a.paneAttentionFor(p.ID))
+	}
 	if inner.W < 2 || inner.H < 2 {
-		p.BodyRect = core.Rect{}
+		if a.paneContentRects != nil {
+			delete(a.paneContentRects, p.ID)
+		}
+		if !a.viewOverride {
+			p.BodyRect = core.Rect{}
+		}
+		// Still drain bounded PTY output when collapsed too small to render,
+		// so the 512 KiB backpressure buffer never stalls the child process.
+		if tab != nil {
+			tab.VTMu.Lock()
+			var drained int
+			var more bool
+			if tab.Session != nil && tab.Session.HasPendingOutput() {
+				drained, more = tab.DrainOutputLocked(core.TermDrainBudgetBytes)
+			}
+			tab.VTMu.Unlock()
+			if more {
+				a.moreTermOutput = true
+			}
+			if drained > 0 && ws != nil {
+				a.mgr.PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
+			}
+		}
 		return
 	}
 
@@ -116,16 +175,17 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				st = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
 			}
 			a.drawPill(tx, y, lbl, st)
+			paneID := p.ID
 			idx := i
 			a.registerClick(core.Rect{X: tx, Y: y, W: w, H: 1}, func() {
-				p.ActiveTab = idx
+				a.mgr.SetActiveTerminalTab(paneID, idx)
 				a.syncTerminalFocus()
 			})
 			tx += w + 1
 		}
 		a.drawPill(inner.X+inner.W-4, y, " + ", a.styles.Surface.Foreground(a.palette.Accent))
 		a.registerClick(core.Rect{X: inner.X + inner.W - 4, Y: y, W: 3, H: 1}, func() {
-			a.mgr.AddTerminalTab()
+			a.addTerminalTab()
 			a.syncTerminalFocus()
 		})
 		y++
@@ -135,13 +195,32 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	bodyRect := core.Rect{X: inner.X, Y: y, W: inner.W, H: h}
 	p.BodyRect = bodyRect
 	a.termView(p.ID).contentRect = bodyRect
+	if a.paneContentRects != nil {
+		a.paneContentRects[p.ID] = bodyRect
+	}
 
 	if tab == nil {
 		a.put(inner.X+1, y+1, max(0, inner.W-2), fitLabel("Terminal not running", max(0, inner.W-2)), a.styles.Muted)
 		return
 	}
 
-	v := a.termView(p.ID)
+	// Reserve 1 bottom status/search row while Copy Mode / Search / Quick-Hint is active.
+	showOverlayBar := v.isActive() && h >= 3
+	if showOverlayBar {
+		h--
+	}
+	v.lastViewW = inner.W
+	v.lastViewH = h
+	v.lastInnerRect = core.Rect{X: inner.X, Y: y, W: inner.W, H: h}
+
+	// Drain bounded PTY output inline on the UI loop and snapshot VT cells under
+	// a single VTMu acquisition, releasing VTMu before writing to the screen surface.
+	var drained int
+	defer func() {
+		if drained > 0 && ws != nil {
+			a.mgr.PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
+		}
+	}()
 	tab.VTMu.Lock()
 	if tab.Session == nil {
 		tab.VTMu.Unlock()
@@ -152,6 +231,11 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		a.put(inner.X+1, y+1, max(0, inner.W-2), a.fit(msg, max(0, inner.W-2)), a.styles.Muted)
 		return
 	}
+	var more bool
+	drained, more = tab.DrainOutputLocked(core.TermDrainBudgetBytes)
+	if more {
+		a.moreTermOutput = true
+	}
 
 	curSeq := tab.Session.CurrentFeedSeq()
 	clampedScroll := tab.Scroll
@@ -159,7 +243,8 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		clampedScroll = v.sbLen
 		tab.Scroll = clampedScroll
 	}
-	cacheHit := v.session == tab.Session &&
+	cacheHit := !v.isActive() &&
+		v.session == tab.Session &&
 		v.feedSeq == curSeq &&
 		v.width == inner.W &&
 		v.height == h &&
@@ -167,16 +252,16 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		v.palette == a.palette &&
 		len(v.cells) == inner.W*h
 	scrollZero := clampedScroll == 0
+	sbLen := v.sbLen
+	topAbs := sbLen - clampedScroll
 
 	if cacheHit {
 		tab.VTMu.Unlock()
 	} else {
-		// Snapshot VT cells and cursor under VTMu, then release VTMu before writing
-		// cells to the screen surface (avoids stalling PTY readers during mirrorScreen fan-out).
-		if tab.Session.VT.Width() != inner.W || tab.Session.VT.Height() != h {
+		if !v.isActive() && (tab.Session.VT.Width() != inner.W || tab.Session.VT.Height() != h) {
 			_ = tab.Session.Resize(inner.W, h)
 		}
-		sbLen := tab.Session.VT.ScrollbackLen()
+		sbLen = tab.Session.VT.ScrollbackLen()
 		if tab.Session.AltScreen {
 			tab.Scroll = 0
 			sbLen = 0
@@ -184,6 +269,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			tab.Scroll = sbLen
 		}
 		scrollZero = tab.Scroll == 0
+		topAbs = sbLen - tab.Scroll
 		need := inner.W * h
 		if cap(v.cells) < need {
 			v.cells = make([]termCell, need)
@@ -192,17 +278,23 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		}
 		for row := 0; row < h; row++ {
 			rowOff := row * inner.W
+			absRow := topAbs + row
+			matchLo, matchHi := 0, 0
+			if v.isActive() && len(v.matches) > 0 {
+				matchLo = sort.Search(len(v.matches), func(i int) bool {
+					return v.matches[i].absRow >= absRow
+				})
+				matchHi = matchLo
+				for matchHi < len(v.matches) && v.matches[matchHi].absRow == absRow {
+					matchHi++
+				}
+			}
 			for col := 0; col < inner.W; col++ {
 				var cell *uv.Cell
-				if tab.Scroll > 0 {
-					sbRow := sbLen - tab.Scroll + row
-					if sbRow < sbLen {
-						cell = tab.Session.VT.ScrollbackCellAt(col, sbRow)
-					} else {
-						cell = tab.Session.VT.CellAt(col, sbRow-sbLen)
-					}
+				if absRow < sbLen {
+					cell = tab.Session.VT.ScrollbackCellAt(col, absRow)
 				} else {
-					cell = tab.Session.VT.CellAt(col, row)
+					cell = tab.Session.VT.CellAt(col, absRow-sbLen)
 				}
 				if cell == nil || cell.Width == 0 {
 					v.cells[rowOff+col] = termCell{skip: true}
@@ -212,10 +304,35 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				if ch == "" {
 					ch = " "
 				}
-				v.cells[rowOff+col] = termCell{
-					ch: ch,
-					st: a.uvCellStyleForSession(cell.Style, tab.Session),
+				st := a.uvCellStyleForSession(cell.Style, tab.Session)
+				if cell.Link.URL != "" {
+					st = st.Url(cell.Link.URL)
+					if lid := terminal.ParseOSC8ID(cell.Link.Params); lid != "" {
+						st = st.UrlId(lid)
+					}
 				}
+				if v.isActive() {
+					if v.isCellSelected(absRow, col) {
+						st = a.styles.Selection
+					} else if matchLo < matchHi {
+						for mi := matchLo; mi < matchHi; mi++ {
+							m := v.matches[mi]
+							if col >= m.startCol && col < m.endCol {
+								if mi == v.matchIdx {
+									st = a.styles.AccentPill
+								} else {
+									st = a.styles.Selection
+								}
+								break
+							}
+						}
+					}
+					if v.mode == termModeCopy && absRow == v.cursorAbsRow &&
+						(col == v.cursorCol || (cell.Width == 2 && col+1 == v.cursorCol)) {
+						st = a.styles.AccentPill
+					}
+				}
+				v.cells[rowOff+col] = termCell{ch: ch, st: st}
 			}
 		}
 		v.cursorHidden = tab.Session.VT.CursorHidden()
@@ -259,7 +376,61 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		}
 	}
 
-	if focused && scrollZero && a.modal == nil && !v.cursorHidden {
+	// Render Quick-Hint labels over visible URL / OSC 8 / file path targets.
+	if v.mode == termModeHint {
+		for _, hint := range v.hints {
+			row := hint.absRow - topAbs
+			if row < 0 || row >= h || hint.label == "" {
+				continue
+			}
+			if v.hintInput != "" && !strings.HasPrefix(hint.label, v.hintInput) {
+				continue
+			}
+			col := hint.startCol
+			if col < 0 {
+				col = 0
+			}
+			lbl := strings.ToUpper(hint.label)
+			st := a.styles.WarningPill
+			if hint.kind == termHintFile {
+				st = a.styles.AccentPill
+			}
+			if col+len(lbl) <= inner.W {
+				a.put(inner.X+col, y+row, len(lbl), lbl, st)
+			}
+		}
+	}
+
+	if showOverlayBar {
+		barY := y + h
+		a.fill(core.Rect{X: inner.X, Y: barY, W: inner.W, H: 1}, a.styles.Surface)
+		var barText string
+		barSt := a.styles.Surface.Foreground(a.palette.Accent)
+		switch v.mode {
+		case termModeSearch:
+			prefix := "/"
+			if v.searchBackward {
+				prefix = "?"
+			}
+			matchStat := ""
+			if len(v.matches) > 0 {
+				matchStat = fmt.Sprintf("  (%d/%d)", v.matchIdx+1, len(v.matches))
+			} else if v.searchQuery != "" {
+				matchStat = "  (no match)"
+			}
+			barText = fmt.Sprintf(" %s%s_%s", prefix, v.searchQuery, matchStat)
+		case termModeHint:
+			barText = fmt.Sprintf(" HINT [%s]: type label to open · Shift+label send to Agent · Esc cancel", strings.ToUpper(v.hintInput))
+		default:
+			totalRows := max(1, sbLen+h)
+			barText = fmt.Sprintf(" COPY %d/%d · hjkl/wb move · v/V/C-v select · y copy · / search · [/] prompt · o hints · q exit",
+				v.cursorAbsRow+1, totalRows)
+			barSt = a.styles.Surface.Foreground(a.palette.Muted)
+		}
+		a.put(inner.X, barY, inner.W, fitLabel(barText, inner.W), barSt)
+	}
+
+	if focused && !v.isActive() && scrollZero && a.modal == nil && !v.cursorHidden {
 		if v.cursorX >= 0 && v.cursorX < inner.W && v.cursorY >= 0 && v.cursorY < h {
 			a.screen.SetCursorStyle(v.cursorStyle, v.cursorColor)
 			a.screen.ShowCursor(inner.X+v.cursorX, y+v.cursorY)
@@ -437,11 +608,12 @@ func uvColorToTcell(c color.Color) tcell.Color {
 }
 
 func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil || p.Kind != core.PaneTerminal {
 		return
 	}
@@ -469,10 +641,16 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 		return
 	}
 
+	// Route to Copy Mode / Search / Quick-Hint when active.
+	if v := a.termView(p.ID); v.isActive() {
+		a.handleTerminalCopyModeKey(ws, p, tab, v, e, name)
+		return
+	}
+
 	// Scrollback navigation in terminal (disabled while AltScreen is active).
 	tab.VTMu.Lock()
-	defer tab.VTMu.Unlock()
 	if tab.Exited || tab.Session == nil {
+		tab.VTMu.Unlock()
 		return
 	}
 	if !tab.Session.AltScreen {
@@ -480,17 +658,43 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 		case "shift+pageup":
 			sbLen := tab.Session.VT.ScrollbackLen()
 			tab.Scroll = min(sbLen, tab.Scroll+10)
+			tab.VTMu.Unlock()
 			return
 		case "shift+pagedown":
 			tab.Scroll = max(0, tab.Scroll-10)
+			tab.VTMu.Unlock()
 			return
 		}
 	}
 
-	// Any interactive key snaps back to live bottom and forwards directly to PTY.
+	// Any interactive key snaps back to live bottom and forwards directly to PTY
+	// (or broadcasts across all visible terminal panes in the tab when SyncInput
+	// is on and the tab is not zoomed onto a single pane).
 	tab.Scroll = 0
-	if uk, ok := tcellEventToUVKey(e); ok {
+	uk, ok := tcellEventToUVKey(e)
+	if !ok {
+		tab.VTMu.Unlock()
+		return
+	}
+	if !vs.SyncInput || vs.ZoomedPaneID != 0 {
 		tab.Session.Key(uk)
+		tab.VTMu.Unlock()
+		return
+	}
+	tab.VTMu.Unlock()
+	for _, id := range vs.LeafIDs {
+		tp := ws.Panes[id]
+		if tp == nil || tp.Kind != core.PaneTerminal {
+			continue
+		}
+		if tt := tp.ActiveTerminal(); tt != nil {
+			tt.VTMu.Lock()
+			if !tt.Exited && tt.Session != nil {
+				tt.Scroll = 0
+				tt.Session.Key(uk)
+			}
+			tt.VTMu.Unlock()
+		}
 	}
 }
 

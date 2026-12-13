@@ -46,22 +46,32 @@ func (a *App) clearSelection() {
 }
 
 func (a *App) paneContentRect(p *core.Pane) core.Rect {
-	if p == nil || p.Rect.W <= 2 || p.Rect.H <= 2 {
+	if p == nil {
+		return core.Rect{}
+	}
+	pr := a.paneRect(p)
+	if pr.W <= 2 || pr.H <= 2 {
 		return core.Rect{}
 	}
 	if p.Kind == core.PaneTerminal {
-		if p.BodyRect.W > 0 && p.BodyRect.H > 0 {
-			return p.BodyRect
-		}
-		if tv := a.termViews[p.ID]; tv != nil && tv.contentRect.W > 0 && tv.contentRect.H > 0 {
-			return tv.contentRect
+		if a.viewOverride && a.paneContentRects != nil {
+			if r := a.paneContentRects[p.ID]; r.W > 0 && r.H > 0 {
+				return r
+			}
+		} else {
+			if p.BodyRect.W > 0 && p.BodyRect.H > 0 {
+				return p.BodyRect
+			}
+			if tv := a.termViews[p.ID]; tv != nil && tv.contentRect.W > 0 && tv.contentRect.H > 0 {
+				return tv.contentRect
+			}
 		}
 	}
 	return core.Rect{
-		X: p.Rect.X + 1,
-		Y: p.Rect.Y + 1,
-		W: p.Rect.W - 2,
-		H: p.Rect.H - 2,
+		X: pr.X + 1,
+		Y: pr.Y + 1,
+		W: pr.W - 2,
+		H: pr.H - 2,
 	}
 }
 

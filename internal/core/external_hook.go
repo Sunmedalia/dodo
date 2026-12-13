@@ -232,8 +232,8 @@ func (m *WorkspaceManager) resolveHookTargetLocked(target, cwd string) (*Workspa
 				}
 				paneDir := wsRoot
 				if t := p.ActiveTerminal(); t != nil {
-					if t.Session != nil && t.Session.CWD != "" {
-						paneDir = canonicalHookPath(t.Session.CWD)
+					if cwd := t.Session.CWDString(); cwd != "" {
+						paneDir = canonicalHookPath(cwd)
 					} else if t.Dir != "" {
 						paneDir = canonicalHookPath(t.Dir)
 					}

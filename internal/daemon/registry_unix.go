@@ -12,6 +12,21 @@ import (
 
 func Supported() bool { return true }
 
+func platformRuntimeCandidates(key string) []string {
+	uid := os.Getuid()
+	var candidates []string
+	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
+		candidates = append(candidates, filepath.Join(xdg, "dodo-"+key))
+	}
+	if tmp := os.TempDir(); tmp != "" {
+		candidates = append(candidates, filepath.Join(tmp, fmt.Sprintf("dodo-%d-%s", uid, key)))
+	}
+	candidates = append(candidates, filepath.Join("/tmp", fmt.Sprintf("dodo-%d-%s", uid, key)))
+	return candidates
+}
+
+func enforceRuntimeDirMaxLen() bool { return true }
+
 func ensurePrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err

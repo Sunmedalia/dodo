@@ -49,7 +49,11 @@ func (a *App) openInboxPane() {
 	if a.mgr == nil {
 		return
 	}
-	p, prevTabID, _ := a.mgr.FocusOrOpenTabWithKind(core.PaneInbox)
+	wsID, tabID := a.viewScope()
+	p, targetTabID, prevTabID, _ := a.mgr.FocusOrOpenTabWithKindIn(wsID, tabID, core.PaneInbox, !a.viewOverride)
+	if a.viewOverride && targetTabID > 0 {
+		a.viewTabID = targetTabID
+	}
 	if p != nil {
 		v := a.inboxView(p.ID)
 		if prevTabID != 0 {
@@ -67,7 +71,8 @@ func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
 		a.closePane(p.ID)
 		return
 	}
-	wsID, tabID := a.mgr.ActiveWorkspaceTabID()
+	vs := a.currentView()
+	wsID, tabID := vs.WSID, vs.TabID
 	if a.mgr.CanCloseWorkspaceTab(wsID, tabID) {
 		returnTabID := 0
 		if v != nil {
@@ -75,7 +80,7 @@ func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
 		}
 		a.closeWorkspaceTabThen(wsID, tabID, func() {
 			if returnTabID != 0 && returnTabID != tabID {
-				a.mgr.SwitchWorkspaceTab(wsID, returnTabID)
+				a.switchWorkspaceTab(wsID, returnTabID)
 			}
 		})
 	}
@@ -201,7 +206,13 @@ func (a *App) jumpToInboxPane(msg inbox.Message) {
 		a.Toast("This message is not linked to a specific pane")
 		return
 	}
-	if ws, target := a.mgr.FocusPaneByID(msg.PaneID); ws != nil && target != nil {
+	if ws, tabID, target := a.mgr.FocusPaneByIDIn(msg.PaneID, !a.viewOverride); ws != nil && target != nil {
+		if a.viewOverride {
+			a.viewWSID = ws.ID
+			if tabID > 0 {
+				a.viewTabID = tabID
+			}
+		}
 		a.SyncFocusWithActivePane()
 		a.Toast(fmt.Sprintf("Focused %%%d [%s]", msg.PaneID, msg.From))
 		return
@@ -296,7 +307,7 @@ func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badge = "Esc clear"
 	}
 
-	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
+	closable := len(a.curView.LeafIDs) > 1
 	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, closable, p.ID)
 	if inner.W < 8 || inner.H < 4 {
 		return
@@ -327,7 +338,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 		rx -= w
 		a.drawPill(rx, y, label, st)
 		a.registerClick(core.Rect{X: rx, Y: y, W: w, H: 1}, func() {
-			a.mgr.FocusPane(p.ID)
+			a.focusPane(p.ID)
 			a.SyncFocusWithActivePane()
 			fn()
 		})
@@ -371,7 +382,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 		a.drawPill(fx, y, lbl, st)
 		key := fk.key
 		a.registerClick(core.Rect{X: fx, Y: y, W: w, H: 1}, func() {
-			a.mgr.FocusPane(p.ID)
+			a.focusPane(p.ID)
 			a.SyncFocusWithActivePane()
 			v.filterKind = key
 			v.selected = 0
@@ -602,7 +613,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			rowIdx := idx
 			msgCopy := m
 			a.registerClick(rowRect, func() {
-				a.mgr.FocusPane(p.ID)
+				a.focusPane(p.ID)
 				a.SyncFocusWithActivePane()
 				v.selected = rowIdx
 				a.openInboxDetail(v, msgCopy)
@@ -643,7 +654,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	}
 	bw := a.drawPill(inner.X+1, y, backLbl, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 	a.registerClick(core.Rect{X: inner.X + 1, Y: y, W: bw, H: 1}, func() {
-		a.mgr.FocusPane(p.ID)
+		a.focusPane(p.ID)
 		a.SyncFocusWithActivePane()
 		v.detailID = 0
 		v.detailScroll = 0
@@ -843,7 +854,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 			}
 			a.drawPill(ax, ay, lbl, st)
 			a.registerClick(core.Rect{X: ax, Y: ay, W: w, H: 1}, func() {
-				a.mgr.FocusPane(p.ID)
+				a.focusPane(p.ID)
 				a.SyncFocusWithActivePane()
 				fn()
 			})
@@ -919,11 +930,12 @@ func (a *App) drawInboxComposeBar(v *inboxPaneView, r core.Rect, focused bool) {
 }
 
 func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil || p.Kind != core.PaneInbox {
 		return
 	}

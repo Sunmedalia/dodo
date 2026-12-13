@@ -111,13 +111,23 @@ type InputTty struct {
 // NewInputTty creates an InputTty normalizing legacy Alt key sequences for the
 // given $TERM (falling back to os.Getenv("TERM") when empty).
 func NewInputTty(tty tcell.Tty, termName string) *InputTty {
+	return NewInputTtyWithOptions(tty, termName, 0)
+}
+
+// NewInputTtyWithOptions creates an InputTty with an explicit escape timeout
+// (falling back to defaultEscapeTimeoutFor when escTimeout <= 0) so callers
+// such as daemon remote screens never need to mutate process-global env vars.
+func NewInputTtyWithOptions(tty tcell.Tty, termName string, escTimeout time.Duration) *InputTty {
 	if termName == "" {
 		termName = os.Getenv("TERM")
+	}
+	if escTimeout <= 0 {
+		escTimeout = defaultEscapeTimeoutFor(runtime.GOOS)
 	}
 	return &InputTty{
 		Tty:          tty,
 		linuxConsole: termName == "linux" || strings.HasPrefix(termName, "linux-"),
-		escTimeout:   defaultEscapeTimeoutFor(runtime.GOOS),
+		escTimeout:   escTimeout,
 		seqTimeout:   defaultInputSeqTimeout,
 		nowFn:        time.Now,
 		drainCh:      make(chan struct{}),

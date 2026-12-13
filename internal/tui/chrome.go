@@ -25,7 +25,7 @@ func (a *App) toggleSidebar() {
 func (a *App) drawTopBar() {
 	r := a.topBarRect
 	a.fill(r, a.styles.Chrome)
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
 	stats := a.mgr.GlobalStats()
 
 	x := r.X + 1
@@ -74,7 +74,7 @@ func (a *App) drawTopBar() {
 			mark = "D"
 		}
 		pill(fmt.Sprintf(" %s%d ", mark, stats.PendingReviews), a.styles.Chrome.Foreground(a.palette.Info), func() {
-			a.mgr.FocusKind(core.PaneDiff)
+			a.focusKind(core.PaneDiff)
 			a.SyncFocusWithActivePane()
 		})
 	}
@@ -82,7 +82,7 @@ func (a *App) drawTopBar() {
 		pill(fmt.Sprintf(" %s %d active ", spinnerGlyph(a.animFrame, a.ascii), stats.RunningAgents),
 			a.styles.Chrome.Foreground(a.palette.Accent).Bold(true), nil)
 	}
-	if ws != nil && ws.ZoomedPaneID != 0 {
+	if vs.ZoomedPaneID != 0 {
 		pill(" ZOOM ", a.styles.AccentPill, a.toggleZoom)
 	}
 	if n := a.attachedClientCount(); n > 1 {
@@ -112,7 +112,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 	paneItem := func(kind core.PaneKind, label, shortcut string) ModalItem {
 		lbl := label
 		badge := shortcut
-		switch a.mgr.PaneState(kind) {
+		switch a.paneState(kind) {
 		case core.PaneVisible:
 			lbl = "* " + lbl
 			badge = "open"
@@ -135,7 +135,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 	if unreadInbox > 0 {
 		inboxBadge = fmt.Sprintf("%s %d", inboxMark, unreadInbox)
 	}
-	if a.mgr.PaneState(core.PaneInbox) == core.PaneVisible {
+	if a.paneState(core.PaneInbox) == core.PaneVisible {
 		inboxLabel = "* Inbox"
 		if unreadInbox == 0 {
 			inboxBadge = "open"
@@ -180,12 +180,25 @@ func (a *App) newWorkspaceTab() {
 }
 
 func (a *App) newWorkspaceTabWithKind(kind core.PaneKind) {
-	p := a.mgr.NewWorkspaceTabWithKind(kind)
+	wsID, _ := a.viewScope()
+	p, newTabID := a.mgr.NewWorkspaceTabIn(wsID, kind, !a.viewOverride)
+	if a.viewOverride && newTabID > 0 {
+		a.viewTabID = newTabID
+	}
 	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
 func (a *App) switchWorkspaceTab(workspaceID, tabID int) {
+	if a.viewOverride {
+		vs := a.mgr.ViewSnapshotFor(workspaceID, tabID)
+		if vs.WS != nil {
+			a.viewWSID = vs.WSID
+			a.viewTabID = vs.TabID
+			a.SyncFocusWithActivePane()
+		}
+		return
+	}
 	if a.mgr.SwitchWorkspaceTab(workspaceID, tabID) {
 		a.SyncFocusWithActivePane()
 	}
@@ -198,7 +211,7 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	if r.W <= 0 || r.H <= 0 {
 		return
 	}
-	workspaceID, tabs := a.mgr.WorkspaceTabs()
+	workspaceID, tabs := a.currentWorkspaceTabs()
 	if len(tabs) == 0 {
 		return
 	}
@@ -338,8 +351,24 @@ type sidebarEntry struct {
 
 func (a *App) sidebarEntries() []sidebarEntry {
 	statuses := a.mgr.WorkspaceStatuses()
+	var viewWSID, viewTabID int
+	if a.viewOverride {
+		vs := a.currentView()
+		viewWSID, viewTabID = vs.WSID, vs.TabID
+	}
 	entries := make([]sidebarEntry, 0, len(statuses)*2)
 	for i, st := range statuses {
+		if a.viewOverride {
+			st.Active = st.WorkspaceID == viewWSID
+			tabsCopy := make([]core.WorkspaceTabStatus, len(st.Tabs))
+			copy(tabsCopy, st.Tabs)
+			if st.Active {
+				for ti := range tabsCopy {
+					tabsCopy[ti].Active = tabsCopy[ti].ID == viewTabID
+				}
+			}
+			st.Tabs = tabsCopy
+		}
 		entries = append(entries, sidebarEntry{
 			wsSlot: i + 1,
 			wsID:   st.WorkspaceID,
@@ -470,9 +499,8 @@ func (a *App) drawSidebar() {
 
 			clickW := max(1, r.W-rightUsed)
 			a.registerClick(core.Rect{X: r.X, Y: y, W: clickW, H: 1}, func() {
-				a.mgr.SwitchWorkspaceByID(wsID)
 				a.sidebarIdx = entryIdx
-				a.SyncFocusWithActivePane()
+				a.switchWorkspaceByID(wsID)
 			})
 			y++
 
@@ -484,9 +512,8 @@ func (a *App) drawSidebar() {
 				a.put(r.X+4, y, max(0, r.W-5), a.fit(sub, max(0, r.W-5)), a.styles.Surface.Foreground(a.palette.Disabled))
 				branchRowRect := core.Rect{X: r.X, Y: y, W: r.W, H: 1}
 				a.registerClick(branchRowRect, func() {
-					a.mgr.SwitchWorkspaceByID(wsID)
 					a.sidebarIdx = entryIdx
-					a.SyncFocusWithActivePane()
+					a.switchWorkspaceByID(wsID)
 					a.openBranchDropdown(branchRowRect)
 				})
 				y++
@@ -637,7 +664,8 @@ func (a *App) drawBottomBar() {
 		return
 	}
 
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	stats := a.mgr.GlobalStats()
 	muted := a.styles.Chrome.Foreground(a.palette.Muted)
 
@@ -662,6 +690,10 @@ func (a *App) drawBottomBar() {
 
 	fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.AccentPill)
 	x += fw + 1
+	if vs.SyncInput {
+		sw := a.drawPill(x, r.Y, " SYNC ", a.styles.WarningPill)
+		x += sw + 1
+	}
 
 	if a.activeTermLocked() {
 		lockLabel := " LOCKED · Ctrl+Space g "

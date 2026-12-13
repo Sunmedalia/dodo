@@ -26,6 +26,7 @@ type AttachConnection struct {
 	TargetFile    string
 	WorkspaceMode string
 	ClientEnv     map[string]string
+	IconCaps      terminal.IconCapabilities
 	ToolEnv       map[string]string
 	Multiplexer   string
 	Term          string
@@ -59,6 +60,8 @@ type Server struct {
 	metaPath   string
 	configPath string
 	version    string
+	buildID    string
+	binaryHash string
 	startedAt  time.Time
 
 	listener net.Listener
@@ -88,14 +91,8 @@ func NewServer(id, sockPath, metaPath, configPath, version, initialRoot string) 
 	if !Supported() {
 		return nil, ErrUnsupported
 	}
-	_ = os.Remove(sockPath)
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := ListenDaemon(sockPath)
 	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(sockPath, 0600); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(sockPath)
 		return nil, err
 	}
 	now := time.Now().UTC()
@@ -105,6 +102,7 @@ func NewServer(id, sockPath, metaPath, configPath, version, initialRoot string) 
 		metaPath:      metaPath,
 		configPath:    CanonicalPath(configPath),
 		version:       version,
+		binaryHash:    CurrentBinaryHash(),
 		startedAt:     now,
 		listener:      ln,
 		attachCh:      make(chan AttachConnection, 4),
@@ -121,6 +119,22 @@ func NewServer(id, sockPath, metaPath, configPath, version, initialRoot string) 
 		return nil, err
 	}
 	return s, nil
+}
+
+// SetBuildIdentity records the daemon binary's build ID (and optional override
+// binary hash) so attaching clients can detect binary upgrades smoothly.
+func (s *Server) SetBuildIdentity(buildID, binaryHash string) {
+	s.stateMu.Lock()
+	s.buildID = buildID
+	if binaryHash != "" {
+		s.binaryHash = binaryHash
+	}
+	select {
+	case <-s.shutdownCh:
+	default:
+		_ = s.writeMetadataLocked()
+	}
+	s.stateMu.Unlock()
 }
 
 func (s *Server) ID() string                        { return s.id }
@@ -205,6 +219,10 @@ func (s *Server) UpdateState(st StateSnapshot) {
 	if st.RunningLanes < 0 {
 		st.RunningLanes = 0
 	}
+	if st == s.state {
+		s.stateMu.Unlock()
+		return
+	}
 	s.state = st
 	if (st.Attached && !wasAttached) || st.AttachedClients > prevClients {
 		s.lastAttachedAt = time.Now().UTC()
@@ -226,6 +244,8 @@ func (s *Server) writeMetadataLocked() error {
 		ConfigPath:         s.configPath,
 		SocketPath:         s.sockPath,
 		Version:            s.version,
+		BuildID:            s.buildID,
+		BinaryHash:         s.binaryHash,
 		StartedAt:          s.startedAt,
 		Attached:           s.state.Attached,
 		AttachedClients:    s.state.AttachedClients,
@@ -247,11 +267,16 @@ func (s *Server) writeMetadataLocked() error {
 func (s *Server) currentWelcome(ok bool, errMsg string) WelcomeResponse {
 	s.stateMu.RLock()
 	st := s.state
+	buildID := s.buildID
+	binaryHash := s.binaryHash
 	s.stateMu.RUnlock()
 	return WelcomeResponse{
 		OK:                 ok,
 		Error:              errMsg,
 		ProtocolVersion:    ProtocolVersion,
+		Version:            s.version,
+		BuildID:            buildID,
+		BinaryHash:         binaryHash,
 		ID:                 s.id,
 		PID:                os.Getpid(),
 		Root:               st.Root,
@@ -623,18 +648,15 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		PixelWidth:  hello.PixelWidth,
 		PixelHeight: hello.PixelHeight,
 	})
+	clientEnv := FilterClientEnv(hello.Env)
 	_ = rt.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	screen, colorTTY, err := InitRemoteScreen(rt, hello.Env)
+	screen, colorTTY, err := InitRemoteScreen(rt, clientEnv)
 	_ = rt.SetWriteDeadline(time.Time{})
 	if err != nil {
 		rt.SetDetachNotice(DetachError, "failed to initialize terminal screen: "+err.Error(), 1)
 		_ = rt.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
 		_ = rt.Close()
 		return
-	}
-	clientEnv := make(map[string]string, len(hello.Env))
-	for k, v := range hello.Env {
-		clientEnv[k] = v
 	}
 	ac := AttachConnection{
 		Screen:        screen,
@@ -644,6 +666,7 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		TargetFile:    CanonicalPath(hello.TargetFile),
 		WorkspaceMode: NormalizeWorkspaceMode(hello.WorkspaceMode),
 		ClientEnv:     clientEnv,
+		IconCaps:      DetectClientIconCapabilities(clientEnv),
 		ToolEnv:       FilterToolEnv(hello.ToolEnv),
 		Multiplexer:   string(clipboard.ParseMultiplexer(hello.Multiplexer)),
 		Term:          hello.Env["TERM"],

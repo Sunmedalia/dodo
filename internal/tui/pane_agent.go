@@ -262,7 +262,7 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badgeSt = a.styles.Danger.Bold(true)
 	}
 
-	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
+	closable := len(a.curView.LeafIDs) > 1
 	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, p.ID, a.paneAttentionFor(p.ID))
 	if inner.W < 6 || inner.H < 4 {
 		return
@@ -598,7 +598,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 	availW := max(0, maxFX-fx)
 	caret := " " + a.caretDown()
 	focusThisPane := func() {
-		if paneID > 0 && a.mgr.FocusPane(paneID) {
+		if paneID > 0 && a.focusPane(paneID) {
 			a.SyncFocusWithActivePane()
 		}
 	}
@@ -1028,11 +1028,12 @@ func (a *App) drawAgentAutocomplete(compRect core.Rect, v *agentPaneView) {
 }
 
 func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil || p.Agent == nil {
 		return
 	}
@@ -1420,7 +1421,7 @@ func (a *App) refreshAgentAutocomplete(ws *core.Workspace, v *agentPaneView) {
 			seen[strings.ToLower(c.name)] = true
 			all = append(all, c)
 		}
-		if p := ws.ActivePane(); p != nil && p.Agent != nil {
+		if p := a.currentPane(); p != nil && p.Agent != nil {
 			for _, hc := range p.Agent.AvailableSlashCommands() {
 				key := strings.ToLower(hc.Name)
 				if seen[key] {

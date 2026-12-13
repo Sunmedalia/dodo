@@ -259,7 +259,7 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badgeSt = a.styles.Warning.Bold(true)
 	}
 
-	closable := len(ws.Layout.LeafIDs()) > 1
+	closable := len(a.curView.LeafIDs) > 1
 	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
 	if inner.W < 6 || inner.H < 2 {
 		return
@@ -754,7 +754,7 @@ func (a *App) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePrevie
 			a.drawRenderedLine(r.X+gutterW, lineY, codeW, renderedLine{runs: wRuns, style: baseSt})
 			clickedLine := lineIdx
 			a.registerClick(core.Rect{X: r.X, Y: lineY, W: max(0, r.W-1), H: 1}, func() {
-				a.mgr.FocusPane(paneID)
+				a.focusPane(paneID)
 				a.focus = FocusFiles
 				v.focusTree = false
 				v.codeLine = clickedLine
@@ -848,11 +848,12 @@ func (a *App) drawStyledHighlightedLine(x, y, maxW int, line string, spans []syn
 }
 
 func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	fc := paneFilesCtrl(ws, p)
 	if p == nil || fc == nil {
 		return
@@ -924,7 +925,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 				v.treeCacheValid = false
 				return
 			}
-			a.mgr.FocusKind(core.PaneAgent)
+			a.focusKind(core.PaneAgent)
 			a.focus = FocusAgentInput
 		case "/":
 			v.filterMode = true
@@ -1201,7 +1202,7 @@ func (a *App) drawFilesMarkdownPreview(r core.Rect, snap core.FilePreviewSnapsho
 			a.drawRenderedLine(r.X+1, y, w, line)
 		}
 		a.registerClick(core.Rect{X: r.X, Y: y, W: max(0, r.W-1), H: 1}, func() {
-			a.mgr.FocusPane(paneID)
+			a.focusPane(paneID)
 			a.focus = FocusFiles
 			v.focusTree = false
 		})
@@ -1265,7 +1266,7 @@ func (a *App) findNextInFile(snap core.FilePreviewSnapshot, v *filesPaneView, fo
 
 // sendRefToAgent inserts @path or @path:L1-L2 directly into the active Agent composer and focuses it.
 func (a *App) sendRefToAgent(ws *core.Workspace, ref string) {
-	ap := a.mgr.FocusKind(core.PaneAgent)
+	ap := a.focusKind(core.PaneAgent)
 	if ap == nil {
 		return
 	}

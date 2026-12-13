@@ -1,6 +1,7 @@
 .PHONY: build build-windows test check run bench clean
 
-LDFLAGS ?= -s -w
+BUILD_ID ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+LDFLAGS ?= -s -w -X main.buildID=$(BUILD_ID)
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo ./cmd/dodo

@@ -226,6 +226,8 @@ func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 		return muxCmdStart(globals, subArgs, env)
 	case "stop", "kill-daemon":
 		return muxCmdStop(globals, subArgs, env)
+	case "restart", "upgrade-restart":
+		return muxCmdRestart(globals, subArgs, env)
 	case "attach", "a":
 		return muxCmdAttach(globals, subArgs, env)
 	case "ls", "list":
@@ -260,6 +262,16 @@ func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 		return muxCmdResize(globals, subArgs, env)
 	case "layout", "select-layout":
 		return muxCmdLayout(globals, subArgs, env)
+	case "balance", "balance-layout":
+		return muxCmdBalanceLayout(globals, subArgs, env)
+	case "break-pane", "breakp":
+		return muxCmdBreakPane(globals, subArgs, env)
+	case "join-pane", "joinp":
+		return muxCmdJoinPane(globals, subArgs, env)
+	case "sync-panes", "sync-input", "synchronize-panes":
+		return muxCmdSyncInput(globals, subArgs, env)
+	case "popup", "display-popup":
+		return muxCmdPopup(globals, subArgs, env)
 	case "hide":
 		return muxCmdHide(globals, subArgs, env)
 	case "show", "restore":
@@ -300,6 +312,10 @@ func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 		return muxCmdDumpLayout(globals, subArgs, env)
 	case "apply", "apply-layout":
 		return muxCmdApplyLayout(globals, subArgs, env)
+	case "save-session":
+		return muxCmdSaveSession(globals, subArgs, env)
+	case "restore-session":
+		return muxCmdRestoreSession(globals, subArgs, env)
 	case "batch":
 		return muxCmdBatch(globals, subArgs, env)
 	case "hook":
@@ -617,7 +633,7 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if idErr != nil {
 			return idErr
 		}
-		sockPath := filepath.Join(runtimeDir, id+".sock")
+		sockPath := daemon.DaemonEndpoint(runtimeDir, g.ConfigPath, id)
 		metaPath := filepath.Join(runtimeDir, id+".json")
 		exe, exeErr := os.Executable()
 		if exeErr != nil {

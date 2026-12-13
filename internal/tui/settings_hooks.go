@@ -75,7 +75,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 	if v.hookProjectScope {
 		scope = "project"
 		wsRoot := "."
-		if ws := a.mgr.ActiveWorkspace(); ws != nil && ws.Root != "" {
+		if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
 			wsRoot = shortenHomePath(ws.Root)
 		}
 		scopeDetail = fmt.Sprintf("Project-local settings (%s) · Enter toggles user", wsRoot)
@@ -925,7 +925,7 @@ func (a *App) formatHookDisplayPath(p string) string {
 		return ""
 	}
 	if a.mgr != nil {
-		if ws := a.mgr.ActiveWorkspace(); ws != nil && ws.Root != "" {
+		if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
 			prefix := ws.Root
 			if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
 				prefix += string(os.PathSeparator)

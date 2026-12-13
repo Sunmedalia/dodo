@@ -1,0 +1,629 @@
+package tui
+
+import (
+	"time"
+
+	"dodo/internal/core"
+	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
+)
+
+// clientFrameSurface implements renderSurface for a single attachedClient in
+// grouped-session independent view mode, pushing immutable frameSnapshots into
+// that client's non-blocking renderLoop (or directly to c.screen in sync tests).
+type clientFrameSurface struct {
+	client      *attachedClient
+	viewW       int
+	viewH       int
+	groupCount  int
+	policyLabel string
+
+	marginStyle tcell.Style
+	borderStyle tcell.Style
+	mutedStyle  tcell.Style
+	ascii       bool
+
+	fillRune      rune
+	fillStyle     tcell.Style
+	cells         []frameCell
+	cursorVisible bool
+	cursorX       int
+	cursorY       int
+	cursorStyle   tcell.CursorStyle
+	cursorColors  []tcell.Color
+}
+
+var _ renderSurface = (*clientFrameSurface)(nil)
+
+func newClientFrameSurface(c *attachedClient) *clientFrameSurface {
+	return &clientFrameSurface{
+		client:      c,
+		fillRune:    ' ',
+		policyLabel: "independent",
+		groupCount:  1,
+	}
+}
+
+func (s *clientFrameSurface) configure(viewW, viewH, groupCount int, policy string, marginSt, borderSt, mutedSt tcell.Style, ascii bool) {
+	s.viewW = max(1, viewW)
+	s.viewH = max(1, viewH)
+	s.groupCount = max(1, groupCount)
+	s.policyLabel = policy
+	s.marginStyle = marginSt
+	s.borderStyle = borderSt
+	s.mutedStyle = mutedSt
+	s.ascii = ascii
+	want := s.viewW * s.viewH
+	if len(s.cells) != want {
+		s.cells = make([]frameCell, want)
+	}
+}
+
+func (s *clientFrameSurface) Size() (int, int) { return s.viewW, s.viewH }
+
+func (s *clientFrameSurface) Fill(ch rune, style tcell.Style) {
+	s.fillRune = ch
+	s.fillStyle = style
+	want := s.viewW * s.viewH
+	if len(s.cells) != want {
+		s.cells = make([]frameCell, want)
+	}
+	fc := frameCell{str: string(ch), style: style, width: 1}
+	for i := range s.cells {
+		s.cells[i] = fc
+	}
+}
+
+func (s *clientFrameSurface) FillArea(x, y, w, h int, ch rune, style tcell.Style) {
+	if x < 0 {
+		w += x
+		x = 0
+	}
+	if y < 0 {
+		h += y
+		y = 0
+	}
+	if x+w > s.viewW {
+		w = s.viewW - x
+	}
+	if y+h > s.viewH {
+		h = s.viewH - y
+	}
+	if w <= 0 || h <= 0 {
+		return
+	}
+	fc := frameCell{str: string(ch), style: style, width: 1}
+	for row := y; row < y+h; row++ {
+		off := row * s.viewW
+		for col := x; col < x+w; col++ {
+			s.cells[off+col] = fc
+		}
+	}
+}
+
+func (s *clientFrameSurface) Put(x, y int, str string, style tcell.Style) (string, int) {
+	if x < 0 || y < 0 || x >= s.viewW || y >= s.viewH {
+		return "", 0
+	}
+	gw := 1
+	rem := ""
+	cellStr := str
+	if len(str) == 0 {
+		cellStr = " "
+	} else if len(str) > 1 || str[0] >= 0x80 {
+		g := uniseg.NewGraphemes(str)
+		if g.Next() {
+			cellStr = g.Str()
+			gw = max(1, g.Width())
+			if x+gw > s.viewW {
+				return "", 0
+			}
+			rem = str[len(cellStr):]
+		}
+	}
+	idx := y*s.viewW + x
+	if s.cells[idx].width == 0 && x > 0 {
+		s.cells[idx-1] = frameCell{str: " ", style: s.fillStyle, width: 1}
+	} else if s.cells[idx].width == 2 && x+1 < s.viewW {
+		s.cells[idx+1] = frameCell{str: " ", style: s.fillStyle, width: 1}
+	}
+	s.cells[idx] = frameCell{str: cellStr, style: style, width: uint8(min(2, gw))}
+	if gw == 2 && x+1 < s.viewW {
+		if s.cells[idx+1].width == 2 && x+2 < s.viewW {
+			s.cells[idx+2] = frameCell{str: " ", style: s.fillStyle, width: 1}
+		}
+		s.cells[idx+1] = frameCell{width: 0}
+	}
+	return rem, gw
+}
+
+func (s *clientFrameSurface) Get(x, y int) (string, tcell.Style, int) {
+	if x < 0 || y < 0 || x >= s.viewW || y >= s.viewH {
+		return "", tcell.StyleDefault, 0
+	}
+	idx := y*s.viewW + x
+	if idx < 0 || idx >= len(s.cells) {
+		return "", tcell.StyleDefault, 0
+	}
+	c := s.cells[idx]
+	return c.str, c.style, int(c.width)
+}
+
+func (s *clientFrameSurface) HideCursor() { s.cursorVisible = false }
+
+func (s *clientFrameSurface) ShowCursor(x, y int) {
+	if x < 0 || y < 0 || x >= s.viewW || y >= s.viewH {
+		s.cursorVisible = false
+		return
+	}
+	s.cursorVisible = true
+	s.cursorX = x
+	s.cursorY = y
+}
+
+func (s *clientFrameSurface) SetCursorStyle(cs tcell.CursorStyle, color ...tcell.Color) {
+	s.cursorStyle = cs
+	s.cursorColors = append(s.cursorColors[:0], color...)
+}
+
+func (s *clientFrameSurface) present(forceSync bool) {
+	if s.client == nil || s.viewW <= 0 || s.viewH <= 0 || len(s.cells) != s.viewW*s.viewH {
+		return
+	}
+	cellsCopy := make([]frameCell, len(s.cells))
+	copy(cellsCopy, s.cells)
+	var colorsCopy []tcell.Color
+	if len(s.cursorColors) > 0 {
+		colorsCopy = append([]tcell.Color(nil), s.cursorColors...)
+	}
+	snap := &frameSnapshot{
+		viewW:         s.viewW,
+		viewH:         s.viewH,
+		clientCount:   s.groupCount,
+		policyLabel:   s.policyLabel,
+		fillRune:      s.fillRune,
+		fillStyle:     s.fillStyle,
+		marginStyle:   s.marginStyle,
+		borderStyle:   s.borderStyle,
+		mutedStyle:    s.mutedStyle,
+		ascii:         s.ascii,
+		cells:         cellsCopy,
+		cursorVisible: s.cursorVisible,
+		cursorX:       s.cursorX,
+		cursorY:       s.cursorY,
+		cursorStyle:   s.cursorStyle,
+		cursorColors:  colorsCopy,
+	}
+	if s.client.asyncRender {
+		s.client.enqueueFrame(snap, forceSync)
+		return
+	}
+	renderSnapshotToScreen(s.client.screen, snap, forceSync)
+}
+
+func (s *clientFrameSurface) Show() { s.present(false) }
+func (s *clientFrameSurface) Sync() { s.present(true) }
+
+// clientView stores independent per-client navigation, focus, modal, sidebar,
+// geometry, and workspace/tab view selection for Zellij / tmux grouped-session
+// style multi-client sessions (Client A views WS 1 while Client B views WS 2).
+type clientView struct {
+	wsID             int
+	tabByWS          map[int]int
+	focus            FocusTarget
+	sidebarOpen      bool
+	sidebarManual    bool
+	sidebarWidth     int
+	sidebarIdx       int
+	modal            *Modal
+	modalStack       []*Modal
+	toast            string
+	toastUntil       time.Time
+	topBarRect       core.Rect
+	sidebarRect      core.Rect
+	sidebarDivider   core.Rect
+	canvasRect       core.Rect
+	bottomBarRect    core.Rect
+	dividers         []core.Divider
+	clicks           []clickTarget
+	popupClicks      []clickTarget
+	paneRects        map[int]core.Rect
+	paneContentRects map[int]core.Rect
+	surface          *clientFrameSurface
+}
+
+func (a *App) ensureClientView(c *attachedClient) *clientView {
+	if c == nil {
+		return nil
+	}
+	if c.view == nil {
+		wsID, tabID := a.mgr.ActiveViewContext()
+		c.view = &clientView{
+			wsID:         wsID,
+			tabByWS:      map[int]int{wsID: tabID},
+			focus:        a.focus,
+			sidebarOpen:  a.sidebarOpen,
+			sidebarWidth: a.sidebarWidth,
+			surface:      newClientFrameSurface(c),
+		}
+	}
+	if c.view.tabByWS == nil {
+		c.view.tabByWS = map[int]int{}
+	}
+	if c.view.surface == nil {
+		c.view.surface = newClientFrameSurface(c)
+	}
+	return c.view
+}
+
+func (a *App) isIndependentMultiClient() bool {
+	return a.mirror != nil && a.cfg.MultiClientMode == "independent"
+}
+
+// computeGroupViewport computes c's effective viewport in independent-view mode.
+// If c is the only client viewing (wsID, tabID), it renders at its full native
+// terminal size with zero conflict. If multiple clients view the same tab,
+// windowSizePolicy (smallest | latest) negotiates a shared tab viewport so the
+// underlying PTYs never thrash SIGWINCH across frames.
+func (a *App) computeGroupViewport(target *attachedClient) (viewW, viewH, groupCount int) {
+	if target == nil {
+		return 80, 24, 1
+	}
+	if !target.asyncRender && target.screen != nil {
+		w, h := target.screen.Size()
+		target.width, target.height = max(1, w), max(1, h)
+	}
+	tv := a.ensureClientView(target)
+	targetWS := tv.wsID
+	targetTab := tv.tabByWS[targetWS]
+
+	var peers []*attachedClient
+	for _, c := range a.mirror.clients {
+		if c == nil {
+			continue
+		}
+		if !c.asyncRender && c.screen != nil {
+			w, h := c.screen.Size()
+			c.width, c.height = max(1, w), max(1, h)
+		}
+		cv := a.ensureClientView(c)
+		if cv.wsID == targetWS && cv.tabByWS[cv.wsID] == targetTab {
+			peers = append(peers, c)
+		}
+	}
+	if len(peers) <= 1 {
+		return max(1, target.width), max(1, target.height), 1
+	}
+	if a.cfg.WindowSizePolicy == "latest" {
+		for _, p := range peers {
+			if p.id == a.mirror.lastActiveID {
+				return max(1, p.width), max(1, p.height), len(peers)
+			}
+		}
+		last := peers[len(peers)-1]
+		return max(1, last.width), max(1, last.height), len(peers)
+	}
+	minW, minH := peers[0].width, peers[0].height
+	for _, p := range peers[1:] {
+		if p.width < minW {
+			minW = p.width
+		}
+		if p.height < minH {
+			minH = p.height
+		}
+	}
+	return max(1, minW), max(1, minH), len(peers)
+}
+
+// currentView resolves the active (workspace, tab) context read-only without
+// mutating shared WorkspaceManager state.
+func (a *App) currentView() core.ViewSnapshot {
+	if a.mgr == nil {
+		return core.ViewSnapshot{}
+	}
+	if a.viewOverride {
+		return a.mgr.ViewSnapshotFor(a.viewWSID, a.viewTabID)
+	}
+	return a.mgr.ViewSnapshotFor(0, 0)
+}
+
+func (a *App) currentWorkspace() *core.Workspace {
+	return a.currentView().WS
+}
+
+func (a *App) currentPane() *core.Pane {
+	return a.currentView().ActivePane
+}
+
+func (a *App) currentWorkspaceTabs() (int, []core.WorkspaceTabStatus) {
+	if a.mgr == nil {
+		return 0, nil
+	}
+	if a.viewOverride {
+		return a.mgr.WorkspaceTabsFor(a.viewWSID, a.viewTabID)
+	}
+	return a.mgr.WorkspaceTabs()
+}
+
+func (a *App) viewScope() (wsID, tabID int) {
+	if a.viewOverride {
+		return a.viewWSID, a.viewTabID
+	}
+	return 0, 0
+}
+
+// paneRect returns the rendered outer rect for pane p in the current client's view.
+// In independent multi-client mode, per-client paneRects prevent concurrent clients
+// viewing different tabs or viewport sizes from clobbering each other's hitboxes.
+func (a *App) paneRect(p *core.Pane) core.Rect {
+	if p == nil {
+		return core.Rect{}
+	}
+	if a.viewOverride && a.paneRects != nil {
+		return a.paneRects[p.ID]
+	}
+	return p.Rect
+}
+
+func (a *App) focusPane(paneID int) bool {
+	if a.viewOverride {
+		return a.mgr.FocusPaneInTab(paneID)
+	}
+	return a.mgr.FocusPane(paneID)
+}
+
+func (a *App) restorePane(paneID int) bool {
+	if a.viewOverride {
+		return a.mgr.RestorePaneInTab(paneID)
+	}
+	return a.mgr.RestorePane(paneID)
+}
+
+func (a *App) focusKind(kind core.PaneKind) *core.Pane {
+	wsID, tabID := a.viewScope()
+	return a.mgr.FocusKindIn(wsID, tabID, kind)
+}
+
+func (a *App) paneState(kind core.PaneKind) core.PaneVisibility {
+	wsID, tabID := a.viewScope()
+	return a.mgr.PaneStateFor(wsID, tabID, kind)
+}
+
+func (a *App) hiddenPanes() []core.HiddenPane {
+	wsID, tabID := a.viewScope()
+	return a.mgr.HiddenPanesFor(wsID, tabID)
+}
+
+func (a *App) addTerminalTab() *core.TerminalTab {
+	wsID, tabID := a.viewScope()
+	return a.mgr.AddTerminalTabIn(wsID, tabID)
+}
+
+func (a *App) breakPane(paneID int, title string) (*core.WorkspaceTab, error) {
+	tab, err := a.mgr.BreakPaneIn(paneID, title, !a.viewOverride)
+	if err != nil {
+		return nil, err
+	}
+	if a.viewOverride && tab != nil {
+		a.viewTabID = tab.ID
+	}
+	return tab, nil
+}
+
+func (a *App) joinPane(srcID, dstID int, axis core.SplitAxis, ratio float64, before bool) error {
+	dstTabID, err := a.mgr.JoinPaneIn(srcID, dstID, axis, ratio, before, !a.viewOverride)
+	if err != nil {
+		return err
+	}
+	if a.viewOverride && dstTabID > 0 {
+		a.viewTabID = dstTabID
+	}
+	return nil
+}
+
+func (a *App) switchWorkspaceByID(wsID int) {
+	if a.viewOverride {
+		vs := a.mgr.ViewSnapshotFor(wsID, 0)
+		if vs.WS != nil {
+			a.viewWSID = vs.WSID
+			a.viewTabID = vs.TabID
+			a.SyncFocusWithActivePane()
+		}
+		return
+	}
+	if a.mgr.SwitchWorkspaceByID(wsID) {
+		a.SyncFocusWithActivePane()
+	}
+}
+
+func (a *App) switchWorkspaceByIndex(slot int) bool {
+	if a.viewOverride {
+		wsID := a.mgr.WorkspaceIDAtSlot(slot)
+		if wsID == 0 {
+			return false
+		}
+		a.switchWorkspaceByID(wsID)
+		return true
+	}
+	if a.mgr.SwitchWorkspaceByIndex(slot) {
+		a.SyncFocusWithActivePane()
+		return true
+	}
+	return false
+}
+
+// withClientView swaps App's single-threaded per-client view context to c's
+// independent view for the duration of fn WITHOUT mutating shared
+// WorkspaceManager activeWSID or ws.WorkspaceTab, then saves navigation/modal
+// updates back onto c.view.
+func (a *App) withClientView(c *attachedClient, fn func()) {
+	if c == nil {
+		fn()
+		return
+	}
+	cv := a.ensureClientView(c)
+	vw, vh, groupCount := a.computeGroupViewport(c)
+	policy := a.cfg.WindowSizePolicy
+	if groupCount <= 1 {
+		policy = "independent"
+	}
+	cv.surface.configure(vw, vh, groupCount, policy, a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), c.ascii)
+
+	// Save App global view fields.
+	savedViewOverride := a.viewOverride
+	savedViewWSID := a.viewWSID
+	savedViewTabID := a.viewTabID
+	savedCurView := a.curView
+	savedScreen := a.screen
+	savedASCII := a.ascii
+	savedFocus := a.focus
+	savedSideOpen := a.sidebarOpen
+	savedSideManual := a.sidebarManual
+	savedSideW := a.sidebarWidth
+	savedSideIdx := a.sidebarIdx
+	savedModal := a.modal
+	savedModalStack := a.modalStack
+	savedToast := a.toast
+	savedToastUntil := a.toastUntil
+	savedTop := a.topBarRect
+	savedSideRect := a.sidebarRect
+	savedSideDiv := a.sidebarDivider
+	savedCanvas := a.canvasRect
+	savedBot := a.bottomBarRect
+	savedDivs := a.dividers
+	savedClicks := a.clicks
+	savedPopupClicks := a.popupClicks
+	savedPaneRects := a.paneRects
+	savedPaneContentRects := a.paneContentRects
+
+	// Load client's independent read-only view selector (zero manager mutation).
+	a.viewOverride = true
+	a.viewWSID = cv.wsID
+	a.viewTabID = cv.tabByWS[cv.wsID]
+	a.screen = cv.surface
+	a.ascii = c.ascii
+	a.focus = cv.focus
+	a.sidebarOpen = cv.sidebarOpen
+	a.sidebarManual = cv.sidebarManual
+	a.sidebarWidth = cv.sidebarWidth
+	a.sidebarIdx = cv.sidebarIdx
+	a.modal = cv.modal
+	a.modalStack = cv.modalStack
+	a.toast = cv.toast
+	a.toastUntil = cv.toastUntil
+	a.topBarRect = cv.topBarRect
+	a.sidebarRect = cv.sidebarRect
+	a.sidebarDivider = cv.sidebarDivider
+	a.canvasRect = cv.canvasRect
+	a.bottomBarRect = cv.bottomBarRect
+	a.dividers = cv.dividers
+	a.clicks = cv.clicks
+	a.popupClicks = cv.popupClicks
+	a.paneRects = cv.paneRects
+	a.paneContentRects = cv.paneContentRects
+
+	fn()
+
+	// Persist client's updated view context back to cv (read-only resolution).
+	resolved := a.mgr.ViewSnapshotFor(a.viewWSID, a.viewTabID)
+	if resolved.WS != nil {
+		cv.wsID = resolved.WSID
+		cv.tabByWS[resolved.WSID] = resolved.TabID
+	}
+	cv.focus = a.focus
+	cv.sidebarOpen = a.sidebarOpen
+	cv.sidebarManual = a.sidebarManual
+	cv.sidebarWidth = a.sidebarWidth
+	cv.sidebarIdx = a.sidebarIdx
+	cv.modal = a.modal
+	cv.modalStack = a.modalStack
+	cv.toast = a.toast
+	cv.toastUntil = a.toastUntil
+	cv.topBarRect = a.topBarRect
+	cv.sidebarRect = a.sidebarRect
+	cv.sidebarDivider = a.sidebarDivider
+	cv.canvasRect = a.canvasRect
+	cv.bottomBarRect = a.bottomBarRect
+	cv.dividers = a.dividers
+	cv.clicks = a.clicks
+	cv.popupClicks = a.popupClicks
+	cv.paneRects = a.paneRects
+	cv.paneContentRects = a.paneContentRects
+
+	// Restore App fields.
+	a.viewOverride = savedViewOverride
+	a.viewWSID = savedViewWSID
+	a.viewTabID = savedViewTabID
+	a.curView = savedCurView
+	a.screen = savedScreen
+	a.ascii = savedASCII
+	a.focus = savedFocus
+	a.sidebarOpen = savedSideOpen
+	a.sidebarManual = savedSideManual
+	a.sidebarWidth = savedSideW
+	a.sidebarIdx = savedSideIdx
+	a.modal = savedModal
+	a.modalStack = savedModalStack
+	a.toast = savedToast
+	a.toastUntil = savedToastUntil
+	a.topBarRect = savedTop
+	a.sidebarRect = savedSideRect
+	a.sidebarDivider = savedSideDiv
+	a.canvasRect = savedCanvas
+	a.bottomBarRect = savedBot
+	a.dividers = savedDivs
+	a.clicks = savedClicks
+	a.popupClicks = savedPopupClicks
+	a.paneRects = savedPaneRects
+	a.paneContentRects = savedPaneContentRects
+}
+
+func (a *App) syncVisibleViewsToManager() {
+	if !a.isIndependentMultiClient() || a.mirror == nil || len(a.mirror.clients) == 0 {
+		a.mgr.SetVisibleViews(nil)
+		return
+	}
+	views := make([]core.TabViewRef, 0, len(a.mirror.clients))
+	for _, c := range a.mirror.clients {
+		cv := a.ensureClientView(c)
+		views = append(views, core.TabViewRef{
+			WorkspaceID: cv.wsID,
+			TabID:       cv.tabByWS[cv.wsID],
+		})
+	}
+	a.mgr.SetVisibleViews(views)
+}
+
+func (a *App) drawIndependentClients() {
+	if a.mirror == nil || len(a.mirror.clients) == 0 {
+		return
+	}
+	a.syncVisibleViewsToManager()
+	anyMore := false
+	for _, c := range a.mirror.clients {
+		a.withClientView(c, func() {
+			a.Draw()
+			if a.moreTermOutput {
+				anyMore = true
+			}
+		})
+	}
+	a.moreTermOutput = anyMore
+}
+
+func (a *App) toggleMultiClientMode() {
+	if a.cfg.MultiClientMode == "independent" {
+		a.cfg.MultiClientMode = "mirror"
+		a.mgr.SetVisibleViews(nil)
+		a.Toast("Multi-client mode: mirror (synchronized view)")
+	} else {
+		a.cfg.MultiClientMode = "independent"
+		if a.mirror != nil {
+			for _, c := range a.mirror.clients {
+				a.ensureClientView(c)
+			}
+			a.syncVisibleViewsToManager()
+		}
+		a.Toast("Multi-client mode: independent (grouped-session views)")
+	}
+}

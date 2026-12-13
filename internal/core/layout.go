@@ -443,6 +443,8 @@ func BuildPresetLayout(paneIDs []int, preset LayoutPreset) (*LayoutNode, error) 
 		return &LayoutNode{PaneID: paneIDs[0]}, nil
 	}
 	switch preset {
+	case PresetSingle:
+		return buildBalancedChain(paneIDs, SplitHorizontal), nil
 	case PresetMainLeft:
 		return &LayoutNode{
 			Axis:  SplitHorizontal,
@@ -470,15 +472,49 @@ func BuildPresetLayout(paneIDs []int, preset LayoutPreset) (*LayoutNode, error) 
 	}
 }
 
+// buildBalancedChain recursively bisects ids so even >=7 panes divide cleanly
+// without hitting the 0.15 clampRatio floor of a right-skewed chain.
 func buildBalancedChain(ids []int, axis SplitAxis) *LayoutNode {
 	if len(ids) == 1 {
 		return &LayoutNode{PaneID: ids[0]}
 	}
-	ratio := 1.0 / float64(len(ids))
+	mid := len(ids) / 2
+	ratio := float64(mid) / float64(len(ids))
 	return &LayoutNode{
 		Axis:  axis,
 		Ratio: clampRatio(ratio),
-		Left:  &LayoutNode{PaneID: ids[0]},
-		Right: buildBalancedChain(ids[1:], axis),
+		Left:  buildBalancedChain(ids[:mid], axis),
+		Right: buildBalancedChain(ids[mid:], axis),
 	}
+}
+
+// BalanceRatios equalizes split ratios across the existing tree topology by
+// weighting each internal split by the number of leaves along the same axis.
+func (n *LayoutNode) BalanceRatios() {
+	if n == nil || n.IsLeaf() {
+		return
+	}
+	n.Left.BalanceRatios()
+	n.Right.BalanceRatios()
+	leftWeight := n.Left.axisWeight(n.Axis)
+	rightWeight := n.Right.axisWeight(n.Axis)
+	total := leftWeight + rightWeight
+	if total <= 0 {
+		n.Ratio = 0.5
+		return
+	}
+	n.Ratio = clampRatio(float64(leftWeight) / float64(total))
+}
+
+func (n *LayoutNode) axisWeight(axis SplitAxis) int {
+	if n == nil {
+		return 0
+	}
+	if n.IsLeaf() {
+		return 1
+	}
+	if n.Axis == axis {
+		return n.Left.axisWeight(axis) + n.Right.axisWeight(axis)
+	}
+	return 1
 }
