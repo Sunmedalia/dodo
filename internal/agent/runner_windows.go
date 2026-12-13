@@ -3,7 +3,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -441,23 +440,12 @@ func runPlatformCommand(ctx context.Context, _, cwd string, req CommandRequest, 
 	if capBytes <= 0 {
 		capBytes = 256 * 1024
 	}
-	var (
-		buf       bytes.Buffer
-		truncated bool
-	)
+	capture := newHeadTailCapture(capBytes, req.SpillDir)
 	appendChunk := func(p []byte) {
 		if len(p) == 0 {
 			return
 		}
-		if buf.Len()+len(p) <= capBytes {
-			buf.Write(p)
-		} else {
-			truncated = true
-			rem := capBytes - buf.Len()
-			if rem > 0 {
-				buf.Write(p[:rem])
-			}
-		}
+		capture.Write(p)
 		if onOutput != nil {
 			onOutput(append([]byte(nil), p...))
 		}
@@ -685,17 +673,16 @@ func runPlatformCommand(ctx context.Context, _, cwd string, req CommandRequest, 
 		exitCode = readWinProcessExitCode(pi.Process)
 	}
 
-	rawBytes := buf.Bytes()
-	if truncated {
-		rawBytes = TrimTruncatedUTF8Tail(rawBytes)
-	}
-	outStr := DecodeCommandOutput(rawBytes)
+	outStr, truncated, totalBytes, omittedBytes, spillPath := capture.Finish()
 
 	return CommandResult{
-		Output:    outStr,
-		ExitCode:  exitCode,
-		TimedOut:  timedOut,
-		Truncated: truncated,
-		Duration:  elapsed,
+		Output:       outStr,
+		ExitCode:     exitCode,
+		TimedOut:     timedOut,
+		Truncated:    truncated,
+		TotalBytes:   totalBytes,
+		OmittedBytes: omittedBytes,
+		SpillPath:    spillPath,
+		Duration:     elapsed,
 	}, nil
 }

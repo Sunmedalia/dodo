@@ -268,8 +268,9 @@ type WorkspaceCache struct {
 	inFlightMu   sync.Mutex
 	inFlightTree map[treeKey]*treeInFlight
 
-	watchMu  sync.RWMutex
-	watchers []watchedRoot
+	watchMu          sync.RWMutex
+	watchers         []watchedRoot
+	failedWatchUntil map[string]time.Time
 
 	shards [cacheShardCount]*contentShard
 
@@ -291,8 +292,9 @@ func NewWorkspaceCacheWithCapacity(enabled bool, maxContentBytes int) *Workspace
 		perShard = max(1, maxContentBytes/cacheShardCount)
 	}
 	c := &WorkspaceCache{
-		trees:        make(map[treeKey]*treeRecord, 8),
-		inFlightTree: make(map[treeKey]*treeInFlight, 4),
+		trees:            make(map[treeKey]*treeRecord, 8),
+		inFlightTree:     make(map[treeKey]*treeInFlight, 4),
+		failedWatchUntil: make(map[string]time.Time, 4),
 	}
 	c.enabled.Store(enabled)
 	for i := range c.shards {
@@ -421,6 +423,10 @@ func (c *WorkspaceCache) ensureWatcher(canonRoot string) dirWatcher {
 			return w
 		}
 	}
+	if until, failed := c.failedWatchUntil[keyClean]; failed && time.Now().Before(until) {
+		c.watchMu.RUnlock()
+		return nil
+	}
 	c.watchMu.RUnlock()
 
 	c.watchMu.Lock()
@@ -431,11 +437,20 @@ func (c *WorkspaceCache) ensureWatcher(canonRoot string) dirWatcher {
 			return w
 		}
 	}
-	w := startPlatformDirWatcher(canonRoot, c)
-	if w == nil {
+	if until, failed := c.failedWatchUntil[keyClean]; failed && time.Now().Before(until) {
 		c.watchMu.Unlock()
 		return nil
 	}
+	w := startPlatformDirWatcher(canonRoot, c)
+	if w == nil {
+		if c.failedWatchUntil == nil {
+			c.failedWatchUntil = make(map[string]time.Time, 4)
+		}
+		c.failedWatchUntil[keyClean] = time.Now().Add(30 * time.Second)
+		c.watchMu.Unlock()
+		return nil
+	}
+	delete(c.failedWatchUntil, keyClean)
 	var evicted []dirWatcher
 	// Replace inactive entry for same key or evict oldest when full.
 	kept := c.watchers[:0]
@@ -517,24 +532,24 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 		return build(ctx, root)
 	}
 	canon := canonicalCacheRoot(root)
-	w := c.ensureWatcher(canon)
-	if w == nil || !w.Active() {
-		return build(ctx, root)
-	}
-
 	tk := treeKey{rootKey: normalizeCacheKey(canon), includeHidden: includeHidden}
-	wID := w.ID()
-	wEpoch := w.TreeEpoch()
-
-	c.treeMu.RLock()
-	rec := c.trees[tk]
-	c.treeMu.RUnlock()
-	if rec != nil && rec.watcherID == wID && rec.watcherEpoch == wEpoch && w.Active() {
-		c.treeHits.Add(1)
-		return append([]string(nil), rec.files...), nil
+	w := c.ensureWatcher(canon)
+	watched := w != nil && w.Active()
+	var wID, wEpoch uint64
+	if watched {
+		wID = w.ID()
+		wEpoch = w.TreeEpoch()
+		c.treeMu.RLock()
+		rec := c.trees[tk]
+		c.treeMu.RUnlock()
+		if rec != nil && rec.watcherID == wID && rec.watcherEpoch == wEpoch && w.Active() {
+			c.treeHits.Add(1)
+			return append([]string(nil), rec.files...), nil
+		}
 	}
 
-	// Singleflight deduplication across concurrent list_files / search_files / repo_map calls.
+	// Singleflight deduplication across concurrent list_files / search_files / repo_map calls,
+	// even when a huge repository exceeds watch limits and skips persistent tree caching.
 	c.inFlightMu.Lock()
 	if inflight, ok := c.inFlightTree[tk]; ok {
 		c.inFlightMu.Unlock()
@@ -556,9 +571,12 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 	c.inFlightMu.Unlock()
 
 	c.treeMisses.Add(1)
-	startEpoch := w.TreeEpoch()
+	var startEpoch uint64
+	if watched {
+		startEpoch = w.TreeEpoch()
+	}
 	files, err := build(ctx, root)
-	if err == nil && len(files) <= maxCachedTreeEntries && w.Active() && w.TreeEpoch() == startEpoch {
+	if err == nil {
 		stored := &treeRecord{
 			root:         canon,
 			files:        append([]string(nil), files...),
@@ -566,10 +584,12 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 			watcherEpoch: startEpoch,
 			builtAt:      time.Now(),
 		}
-		c.treeMu.Lock()
-		c.trees[tk] = stored
-		c.treeMu.Unlock()
 		inflight.rec = stored
+		if watched && len(files) <= maxCachedTreeEntries && w.Active() && w.TreeEpoch() == startEpoch {
+			c.treeMu.Lock()
+			c.trees[tk] = stored
+			c.treeMu.Unlock()
+		}
 	}
 	inflight.err = err
 	close(inflight.done)

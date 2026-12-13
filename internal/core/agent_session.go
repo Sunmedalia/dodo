@@ -408,6 +408,13 @@ func (a *AgentController) applyNativeConfigToRunner(
 		}
 	}
 	nr.sess.SetSubagentProviderModel(subProv, subModel)
+	mcpRev := nr.sess.AllocateMCPRevision()
+	mcpSecrets := config.CloneAgentMCPSecrets(cfg.AgentMCPSecrets)
+	go func() {
+		mcpCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		_, _ = nr.sess.ReconcileMCPServersWithRevision(mcpCtx, mcpRev, na, mcpSecrets)
+	}()
 	return res
 }
 
@@ -1130,9 +1137,16 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 			detail = strings.ToValidUTF8(detail[:240], "") + "…"
 		}
 	}
-	ruleKey := permissionRuleKey(toolName, title, string(req.ToolCall.RawInput))
+	ruleKey := permissionRuleKeyForCall(req.ToolCall.ToolCallID, toolName, title, string(req.ToolCall.RawInput))
+	allowAlwaysOffered := false
+	for _, o := range req.Options {
+		if o.Kind == acp.PermissionAllowAlways {
+			allowAlwaysOffered = true
+			break
+		}
+	}
 	a.mu.Lock()
-	if ruleKey != "" && a.allowedRules[ruleKey] {
+	if allowAlwaysOffered && ruleKey != "" && a.allowedRules[ruleKey] {
 		if res := pickPermissionResult(req.Options, acp.PermissionAllowAlways, acp.PermissionAllowOnce); res.Outcome.Outcome == "selected" {
 			a.mu.Unlock()
 			return res, nil
@@ -1184,7 +1198,21 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 }
 
 func permissionRuleKey(toolName, title, rawInput string) string {
-	key := strings.TrimSpace(toolName) + "|" + strings.TrimSpace(title) + "|" + strings.TrimSpace(rawInput)
+	return permissionRuleKeyForCall("", toolName, title, rawInput)
+}
+
+func permissionRuleKeyForCall(toolCallID, toolName, title, rawInput string) string {
+	tn := strings.TrimSpace(toolName)
+	tl := strings.TrimSpace(title)
+	// MCP "Allow always (this MCP tool)" scopes to the MCP server/tool identity
+	// rather than exact JSON arguments so subsequent calls with different args match.
+	if strings.HasPrefix(tl, "MCP ") || strings.HasPrefix(strings.TrimSpace(toolCallID), "mcp-") {
+		if tn == "" && tl == "" {
+			return ""
+		}
+		return "mcp|" + tn + "|" + tl
+	}
+	key := tn + "|" + tl + "|" + strings.TrimSpace(rawInput)
 	if key == "||" {
 		return ""
 	}
@@ -1387,6 +1415,25 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		return fmt.Errorf("wait for the active turn before switching sessions")
 	}
 	root := a.root
+	a.mu.Unlock()
+
+	exists, err := harness.SessionExists("", root, sessionID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("session %q not found", sessionID)
+	}
+
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return fmt.Errorf("agent controller is closed")
+	}
+	if a.turnActive {
+		a.mu.Unlock()
+		return fmt.Errorf("wait for the active turn before switching sessions")
+	}
 	old := a.runner
 	a.runner = nil
 	a.mu.Unlock()
@@ -1398,33 +1445,129 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	_, preview, _ := harness.LoadSessionPreview("", root, sessionID, 40)
+	lineage := init.runner.sess.Store().ActiveLineageNodes()
 
 	installed := a.installNativeRunner(context.Background(), init, func(nr *nativeRunner) {
 		a.isNative = true
 		a.agentID, a.agentName = config.NativeAgentID, config.NativeAgentID
+		a.mode = nr.sess.Mode()
 		a.resetUsageLocked()
 		a.items = nil
 		a.draft = ""
 		a.allowedRules = map[string]bool{}
 		a.state = "ready"
 		a.lastError = ""
-		for _, e := range preview {
-			switch e.Role {
-			case "user":
-				a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: e.Text, CreatedAt: e.Timestamp})
-			case "assistant":
-				a.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: e.Text, Finished: true, CreatedAt: e.Timestamp})
-			case "thinking":
-				a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: e.Text, Finished: true, Collapsed: true, CreatedAt: e.Timestamp})
-			case "tool":
-				st := "done"
-				if e.IsError {
-					st = "failed"
+		toolIdxByCallID := make(map[string]int)
+		replayMsg := func(msg llm.Message, ts time.Time) {
+			switch msg.Role {
+			case llm.RoleUser:
+				var sb strings.Builder
+				for _, p := range msg.Parts {
+					if p.Type == "text" && p.Text != "" {
+						if sb.Len() > 0 {
+							sb.WriteString("\n")
+						}
+						sb.WriteString(p.Text)
+					}
 				}
-				a.appendItemLocked(TranscriptItem{Kind: ItemToolCall, Title: e.Title, Detail: e.Text, ToolStatus: st, Collapsed: true, CreatedAt: e.Timestamp})
-			default:
-				a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: e.Text, CreatedAt: e.Timestamp})
+				if sb.Len() > 0 {
+					a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: sb.String(), CreatedAt: ts})
+				}
+			case llm.RoleAssistant:
+				for _, p := range msg.Parts {
+					switch p.Type {
+					case "thinking":
+						if p.Text != "" {
+							a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: p.Text, Finished: true, Collapsed: true, CreatedAt: ts})
+						}
+					case "redacted_thinking":
+						a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: "[Encrypted reasoning (redacted)]", Finished: true, Collapsed: true, CreatedAt: ts})
+					case "text":
+						if p.Text != "" {
+							a.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: p.Text, Finished: true, CreatedAt: ts})
+						}
+					case "tool_use":
+						args := ""
+						if a.cfg.NativeAgent.UI.EffectiveShowToolArgs() && len(p.Input) > 0 {
+							args = boundedDetail(string(p.Input))
+						}
+						idx := len(a.items)
+						a.appendItemLocked(TranscriptItem{
+							Kind:       ItemToolCall,
+							ID:         p.ToolCallID,
+							ToolName:   p.ToolName,
+							Title:      p.ToolName,
+							Args:       args,
+							ToolStatus: "done",
+							Collapsed:  true,
+							CreatedAt:  ts,
+						})
+						if p.ToolCallID != "" {
+							toolIdxByCallID[p.ToolCallID] = idx
+						}
+					}
+				}
+			case llm.RoleTool:
+				for _, p := range msg.Parts {
+					if p.Type != "tool_result" {
+						continue
+					}
+					st := "done"
+					if p.IsError {
+						st = "failed"
+					}
+					detail := boundedDetail(p.Text)
+					if idx, ok := toolIdxByCallID[p.ToolCallID]; ok && idx < len(a.items) {
+						a.items[idx].ToolStatus = st
+						a.items[idx].Detail = detail
+						if p.IsError {
+							a.items[idx].Collapsed = false
+						}
+					} else {
+						title := p.ToolName
+						if title == "" {
+							title = "Tool"
+						}
+						a.appendItemLocked(TranscriptItem{
+							Kind:       ItemToolCall,
+							ID:         p.ToolCallID,
+							ToolName:   p.ToolName,
+							Title:      title,
+							Detail:     detail,
+							ToolStatus: st,
+							Collapsed:  !p.IsError,
+							CreatedAt:  ts,
+						})
+					}
+				}
+			}
+		}
+		for _, node := range lineage {
+			switch node.Kind {
+			case harness.NodeCompaction:
+				if strings.TrimSpace(node.Summary) != "" {
+					a.appendItemLocked(TranscriptItem{
+						Kind:      ItemSystem,
+						Text:      "Context compacted:\n" + node.Summary,
+						CreatedAt: node.Timestamp,
+					})
+				}
+				for _, tm := range node.PreservedTail {
+					replayMsg(tm, node.Timestamp)
+				}
+			case harness.NodeMessage:
+				if node.Message != nil {
+					replayMsg(*node.Message, node.Timestamp)
+				}
+			case harness.NodeCheckpoint:
+				if node.CheckpointID != "" {
+					label := strings.TrimSpace(node.Label)
+					if label != "" {
+						a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: fmt.Sprintf("Checkpoint %s (%s)", node.CheckpointID, label), CreatedAt: node.Timestamp})
+					} else {
+						a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: "Checkpoint " + node.CheckpointID, CreatedAt: node.Timestamp})
+					}
+				}
 			}
 		}
 		a.appendSystemLocked("Resumed session " + sessionID)

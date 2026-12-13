@@ -15,7 +15,7 @@ type UpdatePlanTool struct{}
 
 func (UpdatePlanTool) Name() string   { return "update_plan" }
 func (UpdatePlanTool) Kind() string   { return "think" }
-func (UpdatePlanTool) ReadOnly() bool { return true }
+func (UpdatePlanTool) ReadOnly() bool { return false }
 func (UpdatePlanTool) Description() string {
 	return "Update the structured task plan shown to the user. Keep exactly one step in_progress at a time and mark finished steps completed."
 }

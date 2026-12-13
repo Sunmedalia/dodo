@@ -77,7 +77,15 @@ type LLMProviderConfig struct {
 	UseSSHNetwork     bool              `json:"useSSHNetwork,omitempty"`
 	AllowInsecureHTTP bool              `json:"allowInsecureHTTP,omitempty"`
 	TimeoutSec        int               `json:"timeoutSec,omitempty"`
+	PromptCacheTTL    string            `json:"promptCacheTTL,omitempty"` // "" | "5m" | "1h" | "auto"
 	Disabled          bool              `json:"disabled,omitempty"`
+}
+
+// FallbackTarget names a secondary provider/model pair tried when the primary
+// provider fails with rate limits, overload, or transport errors.
+type FallbackTarget struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
 }
 
 // EffectiveName returns the display label for provider id.
@@ -271,7 +279,12 @@ type NativeAgentConfig struct {
 	DefaultModel             string                       `json:"defaultModel,omitempty"`
 	SubagentProvider         string                       `json:"subagentProvider,omitempty"`
 	SubagentModel            string                       `json:"subagentModel,omitempty"`
-	DefaultMode              string                       `json:"defaultMode,omitempty"` // "auto" | "plan" | "bypass" | "ask" | "review" (legacy "code" -> "auto")
+	CompactionProvider       string                       `json:"compactionProvider,omitempty"`
+	CompactionModel          string                       `json:"compactionModel,omitempty"`
+	FallbackModels           []FallbackTarget             `json:"fallbackModels,omitempty"`
+	PromptCacheTTL           string                       `json:"promptCacheTTL,omitempty"`     // "" | "5m" | "1h" | "auto"
+	MCPDeferredLoading       string                       `json:"mcpDeferredLoading,omitempty"` // "" | "auto" | "always" | "never"
+	DefaultMode              string                       `json:"defaultMode,omitempty"`        // "auto" | "plan" | "bypass" | "ask" | "review" (legacy "code" -> "auto")
 	ReasoningEffort          string                       `json:"reasoningEffort,omitempty"`
 	ContextWindow            int                          `json:"contextWindow,omitempty"`
 	MaxOutputTokens          int                          `json:"maxOutputTokens,omitempty"`
@@ -398,6 +411,59 @@ func (n NativeAgentConfig) EffectivePermissionTimeoutSec() int {
 		return 3600
 	}
 	return n.PermissionTimeoutSec
+}
+
+// NormalizePromptCacheTTL validates and normalizes a prompt cache TTL setting.
+func NormalizePromptCacheTTL(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", true
+	case "5m", "1h", "auto":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// EffectivePromptCacheTTL resolves the concrete Anthropic cache TTL ("5m" or "1h")
+// honoring provider-level overrides first, then global nativeAgent.promptCacheTTL.
+// "auto" selects "1h" when PermissionTimeoutSec exceeds the 5-minute TTL (300s).
+func (n NativeAgentConfig) EffectivePromptCacheTTL(providerCfg LLMProviderConfig) string {
+	raw := strings.ToLower(strings.TrimSpace(providerCfg.PromptCacheTTL))
+	if raw == "" {
+		raw = strings.ToLower(strings.TrimSpace(n.PromptCacheTTL))
+	}
+	switch raw {
+	case "1h":
+		return "1h"
+	case "auto":
+		if n.EffectivePermissionTimeoutSec() > 300 {
+			return "1h"
+		}
+		return "5m"
+	default:
+		return "5m"
+	}
+}
+
+// NormalizeMCPDeferredLoading validates and normalizes mcpDeferredLoading.
+func NormalizeMCPDeferredLoading(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", true
+	case "auto", "always", "never":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// EffectiveMCPDeferredLoading returns "auto", "always", or "never" (default "auto").
+func (n NativeAgentConfig) EffectiveMCPDeferredLoading() string {
+	if v, ok := NormalizeMCPDeferredLoading(n.MCPDeferredLoading); ok && v != "" {
+		return v
+	}
+	return "auto"
 }
 
 // DefaultNativeAgentProviders returns built-in presets for major LLM providers.
@@ -623,7 +689,22 @@ func (c *Config) normalizeNativeAgent() error {
 				return fmt.Errorf("nativeAgent.providers.%s: invalid header %q", id, hk)
 			}
 		}
+		if normTTL, ok := NormalizePromptCacheTTL(p.PromptCacheTTL); ok {
+			p.PromptCacheTTL = normTTL
+		} else {
+			return fmt.Errorf("nativeAgent.providers.%s.promptCacheTTL must be 5m, 1h, or auto", id)
+		}
 		na.Providers[id] = p
+	}
+	if normTTL, ok := NormalizePromptCacheTTL(na.PromptCacheTTL); ok {
+		na.PromptCacheTTL = normTTL
+	} else {
+		return fmt.Errorf("nativeAgent.promptCacheTTL must be 5m, 1h, or auto")
+	}
+	if normDef, ok := NormalizeMCPDeferredLoading(na.MCPDeferredLoading); ok {
+		na.MCPDeferredLoading = normDef
+	} else {
+		return fmt.Errorf("nativeAgent.mcpDeferredLoading must be auto, always, or never")
 	}
 	if normMode, ok := NormalizeAgentMode(na.DefaultMode); ok {
 		na.DefaultMode = normMode
@@ -929,6 +1010,11 @@ func CloneNativeAgentConfig(na NativeAgentConfig) NativeAgentConfig {
 	out.RequireCommandPermission = cloneBool(na.RequireCommandPermission)
 	out.UI.ShowToolArgs = cloneBool(na.UI.ShowToolArgs)
 	out.UI.ShowTimestamps = cloneBool(na.UI.ShowTimestamps)
+	if len(na.FallbackModels) > 0 {
+		out.FallbackModels = append([]FallbackTarget(nil), na.FallbackModels...)
+	} else {
+		out.FallbackModels = nil
+	}
 	if na.Providers != nil {
 		out.Providers = make(map[string]LLMProviderConfig, len(na.Providers))
 		for id, p := range na.Providers {

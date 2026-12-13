@@ -1,0 +1,325 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"dodo/internal/acp"
+	"dodo/internal/agent"
+	"dodo/internal/config"
+)
+
+func TestStableSpecsAndModeReadOnlyGuards(t *testing.T) {
+	reg := DefaultRegistry()
+	stable := reg.StableSpecs(true)
+	hasEdit, hasGit, hasSearch := false, false, false
+	for _, sp := range stable {
+		switch sp.Name {
+		case "Edit":
+			hasEdit = true
+		case "Git":
+			hasGit = true
+		case "mcp_tool_search":
+			hasSearch = true
+		}
+	}
+	if !hasEdit || !hasGit || !hasSearch {
+		t.Fatalf("StableSpecs missing expected tools: edit=%v git=%v mcp_tool_search=%v", hasEdit, hasGit, hasSearch)
+	}
+	// update_plan is allowed in plan mode, but blocked in ask/review.
+	up, _ := reg.Get("update_plan")
+	if !AllowedInMode(up, "plan", true) || AllowedInMode(up, "ask", true) || AllowedInMode(up, "review", true) {
+		t.Fatalf("update_plan mode policy mismatch")
+	}
+	// Inbox action=send must be blocked in review mode, while list stays allowed.
+	root := t.TempDir()
+	host := agent.NewLocalHostEnv(root, false, false)
+	ec := &ExecContext{Host: host, Mode: "review"}
+	sendOut := (InboxTool{}).Execute(context.Background(), ec, json.RawMessage(`{"action":"send","to":"human","message":"hi"}`))
+	if !sendOut.IsError || sendOut.Metadata["permissionDenied"] != true {
+		t.Fatalf("expected Inbox send denied in review mode, got: %+v", sendOut)
+	}
+}
+
+func TestMCPParallelConnectDeferredSearchAndBypass(t *testing.T) {
+	var baseHits atomic.Int32
+	baseHandler := newFullMockMCPHandler(t, "Bearer ok", &baseHits)
+	slowHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw []byte
+		if r.Body != nil {
+			raw, _ = io.ReadAll(r.Body)
+		}
+		var env struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		if len(raw) > 0 && json.Unmarshal(raw, &env) == nil && env.Method == "tools/call" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      env.ID,
+				"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": "doc-result"}}},
+			})
+			return
+		}
+		if r.Method == http.MethodPost {
+			time.Sleep(180 * time.Millisecond)
+		}
+		if r.Body != nil {
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		baseHandler.ServeHTTP(w, r)
+	})
+
+	reg := DefaultRegistry()
+	mgr := NewMCPManager(reg, nil, nil)
+	mgr.SetDeferredLoading(true)
+	mgr.httpTransport = handlerRoundTripper{handler: slowHandler}
+	defer mgr.CloseAll()
+
+	entries := []config.DiscoveredMCPServer{
+		{ID: "srv1", Source: "global", Config: config.MCPServerConfig{Transport: "http", URL: "https://mock1.local/rpc", Headers: map[string]string{"Authorization": "${secret:tok}"}}},
+		{ID: "srv2", Source: "global", Config: config.MCPServerConfig{Transport: "http", URL: "https://mock2.local/rpc", Headers: map[string]string{"Authorization": "${secret:tok}"}}},
+		{ID: "srv3", Source: "global", Config: config.MCPServerConfig{Transport: "http", URL: "https://mock3.local/rpc", Headers: map[string]string{"Authorization": "${secret:tok}"}}},
+	}
+	var secrets map[string]config.BoundMCPSecret
+	for _, e := range entries {
+		secrets = config.SetBoundMCPSecret(secrets, e, "tok", "Bearer ok")
+	}
+
+	beforeStable := reg.StableSpecs(true)
+	start := time.Now()
+	notes := mgr.Reconcile(context.Background(), entries, secrets)
+	elapsed := time.Since(start)
+	if len(notes) != 3 {
+		t.Fatalf("expected 3 connect notes, got %v", notes)
+	}
+	// Serial would be 3 servers * >=3 round-trips * 220ms ≈ 2.0s; parallel stays ~0.7-1.1s.
+	if elapsed > 1800*time.Millisecond {
+		t.Fatalf("expected parallel MCP connect, took %v", elapsed)
+	}
+
+	// Deferred loading: StableSpecs must NOT have changed before mcp_tool_search!
+	afterConnectStable := reg.StableSpecs(true)
+	if len(afterConnectStable) != len(beforeStable) {
+		t.Fatalf("deferred MCP tools leaked into StableSpecs: before=%d after=%d", len(beforeStable), len(afterConnectStable))
+	}
+
+	// Search & activate a tool; verify it appends to tail of StableSpecs without shifting prefix.
+	searchOut := mgr.SearchAndActivateTools("query_docs", "srv1", 5)
+	if !strings.Contains(searchOut, MCPToolName("srv1", "query_docs")) {
+		t.Fatalf("unexpected search output: %s", searchOut)
+	}
+	afterActivateStable := reg.StableSpecs(true)
+	if len(afterActivateStable) != len(beforeStable)+1 {
+		t.Fatalf("expected 1 activated MCP tool appended, got %d vs %d", len(afterActivateStable), len(beforeStable))
+	}
+	for i := range beforeStable {
+		if afterActivateStable[i].Name != beforeStable[i].Name {
+			t.Fatalf("prefix tool[%d] shifted: %q -> %q", i, beforeStable[i].Name, afterActivateStable[i].Name)
+		}
+	}
+	if afterActivateStable[len(afterActivateStable)-1].Name != MCPToolName("srv1", "query_docs") {
+		t.Fatalf("expected activated tool at tail, got %q", afterActivateStable[len(afterActivateStable)-1].Name)
+	}
+
+	// BypassPermissions must skip interactive permission prompt on MCPToolAdapter.
+	tool, ok := reg.Get(MCPToolName("srv1", "query_docs"))
+	if !ok {
+		t.Fatal("expected tool in registry")
+	}
+	root := t.TempDir()
+	host := agent.NewLocalHostEnv(root, false, false)
+	prompts := 0
+	host.PermissionFn = func(_ context.Context, _ acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+		prompts++
+		return acp.SelectedPermissionResult("reject_once"), nil
+	}
+	deniedOut := tool.Execute(context.Background(), &ExecContext{Host: host, BypassPermissions: false}, json.RawMessage(`{"q":"test"}`))
+	if !deniedOut.IsError || deniedOut.Metadata["permissionDenied"] != true || prompts != 1 {
+		t.Fatalf("expected rejected call with permissionDenied metadata, got out=%+v prompts=%d", deniedOut, prompts)
+	}
+	bypassOut := tool.Execute(context.Background(), &ExecContext{Host: host, BypassPermissions: true}, json.RawMessage(`{"q":"test"}`))
+	if bypassOut.IsError || prompts != 1 {
+		t.Fatalf("expected BypassPermissions to skip prompt and succeed, got out=%+v prompts=%d", bypassOut, prompts)
+	}
+}
+
+func TestSkillAllowedReadRootsAllowReadListButDenyWrite(t *testing.T) {
+	ws := t.TempDir()
+	skillDir := t.TempDir()
+	scriptsDir := filepath.Join(skillDir, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(scriptsDir, "helper.py")
+	if err := os.WriteFile(scriptPath, []byte("def helper():\n    return 42\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(skillDir, ".env")
+	if err := os.WriteFile(envPath, []byte("SECRET=123\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	host := agent.NewLocalHostEnv(ws, false, false)
+	ec := &ExecContext{
+		Host:                host,
+		Mode:                "auto",
+		SensitiveFilePolicy: "block",
+		AllowedReadRoots:    []string{skillDir},
+	}
+
+	// Read bundled script succeeds.
+	readIn, _ := json.Marshal(map[string]any{"file_path": scriptPath})
+	readOut := (ReadTool{}).Execute(context.Background(), ec, readIn)
+	if readOut.IsError || !strings.Contains(readOut.Text, "def helper") {
+		t.Fatalf("expected Read of skill bundled script to succeed, got: %+v", readOut)
+	}
+	// ListDir on bundled scripts dir succeeds.
+	lsIn, _ := json.Marshal(map[string]any{"path": scriptsDir})
+	lsOut := (ListDirTool{}).Execute(context.Background(), ec, lsIn)
+	if lsOut.IsError || !strings.Contains(lsOut.Text, "helper.py") {
+		t.Fatalf("expected ListDir of skill scripts dir to succeed, got: %+v", lsOut)
+	}
+	// Sensitive files inside skill dir are still blocked by SensitiveFilePolicy.
+	envIn, _ := json.Marshal(map[string]any{"file_path": envPath})
+	envOut := (ReadTool{}).Execute(context.Background(), ec, envIn)
+	if !envOut.IsError {
+		t.Fatalf("expected sensitive .env inside skill dir to be blocked, got: %+v", envOut)
+	}
+	// Write to skill dir must still be strictly denied.
+	writeIn, _ := json.Marshal(map[string]any{"file_path": scriptPath, "content": "hacked"})
+	writeOut := (WriteTool{}).Execute(context.Background(), ec, writeIn)
+	if !writeOut.IsError {
+		t.Fatalf("expected Write to skill dir to be denied, got: %+v", writeOut)
+	}
+}
+
+func TestGitReadOnlyToolActionsAndSecurity(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\nfunc One() int { return 1 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("TOKEN=old\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".")
+	runGit("commit", "-m", "initial commit")
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\nfunc One() int { return 2 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("TOKEN=supersecret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	host := agent.NewLocalHostEnv(repo, true, false) // read-only host (like review mode)
+	ec := &ExecContext{Host: host, Mode: "review", SensitiveFilePolicy: "block"}
+	gt := GitTool{}
+
+	if !AllowedInMode(gt, "review", false) || !AllowedInMode(gt, "ask", false) || !AllowedInMode(gt, "plan", false) {
+		t.Fatal("Git tool must be allowed in review/ask/plan modes")
+	}
+
+	stOut := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"status"}`))
+	if stOut.IsError || !strings.Contains(stOut.Text, "app.go") {
+		t.Fatalf("git status failed: %+v", stOut)
+	}
+	diffOut := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"diff"}`))
+	if diffOut.IsError || !strings.Contains(diffOut.Text, "return 2") {
+		t.Fatalf("git diff failed: %+v", diffOut)
+	}
+	if strings.Contains(diffOut.Text, "supersecret") {
+		t.Fatalf("git diff leaked sensitive .env content: %s", diffOut.Text)
+	}
+	logOut := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"log","limit":5}`))
+	if logOut.IsError || !strings.Contains(logOut.Text, "initial commit") {
+		t.Fatalf("git log failed: %+v", logOut)
+	}
+	showOut := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"show","ref":"HEAD","stat_only":true}`))
+	if showOut.IsError || !strings.Contains(showOut.Text, "app.go") {
+		t.Fatalf("git show failed: %+v", showOut)
+	}
+	blameOut := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"blame","path":"app.go","start_line":1,"end_line":2}`))
+	if blameOut.IsError || !strings.Contains(blameOut.Text, "package app") {
+		t.Fatalf("git blame failed: %+v", blameOut)
+	}
+	brOut := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"branches"}`))
+	if brOut.IsError || !strings.Contains(brOut.Text, "main") {
+		t.Fatalf("git branches failed: %+v", brOut)
+	}
+	// Reject option injection in ref.
+	injOut := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"show","ref":"--output=/tmp/pwn"}`))
+	if !injOut.IsError {
+		t.Fatalf("expected option-injected ref to fail, got: %+v", injOut)
+	}
+}
+
+func TestBashHeadTailSpillTruncationAndThrottle(t *testing.T) {
+	ws := t.TempDir()
+	scratch := t.TempDir()
+	host := agent.NewLocalHostEnv(ws, false, true)
+
+	var tailCalls atomic.Int32
+	ec := &ExecContext{
+		Host:              host,
+		Mode:              "auto",
+		ScratchDir:        scratch,
+		BypassPermissions: true,
+		OnStreamTail: func(string) {
+			tailCalls.Add(1)
+		},
+	}
+
+	// Emit >600 KiB with unique head and tail sentinels across many fast writes.
+	cmdStr := `printf "HEAD_SENTINEL_START\n"; i=0; while [ $i -lt 6500 ]; do printf "filler-line-0123456789012345678901234567890123456789012345678901234567890123456789-%05d\n" "$i"; i=$((i+1)); done; printf "TAIL_ERROR_SENTINEL_END\n"`
+	rawIn, _ := json.Marshal(map[string]any{"command": cmdStr})
+	out := (BashTool{}).Execute(context.Background(), ec, rawIn)
+	if out.IsError {
+		t.Fatalf("unexpected bash error: %+v", out)
+	}
+	if !strings.Contains(out.Text, "HEAD_SENTINEL_START") {
+		t.Fatalf("expected head sentinel preserved, got:\n%s", out.Text[:min(400, len(out.Text))])
+	}
+	if !strings.Contains(out.Text, "TAIL_ERROR_SENTINEL_END") {
+		t.Fatalf("expected tail error sentinel preserved after >512KiB output, got tail:\n%s", out.Text[max(0, len(out.Text)-500):])
+	}
+	if out.Metadata["truncated"] != true {
+		t.Fatalf("expected metadata truncated=true, got %+v", out.Metadata)
+	}
+	if out.SpillPath == "" {
+		t.Fatal("expected full raw spill file path")
+	}
+	spillBytes, err := os.ReadFile(out.SpillPath)
+	if err != nil {
+		t.Fatalf("read spill file: %v", err)
+	}
+	if !strings.Contains(string(spillBytes), "HEAD_SENTINEL_START") || !strings.Contains(string(spillBytes), "TAIL_ERROR_SENTINEL_END") || len(spillBytes) < 550*1024 {
+		t.Fatalf("spill file incomplete: len=%d", len(spillBytes))
+	}
+	// With 80ms throttle, even 6500 lines must emit far fewer than 200 stream updates.
+	if calls := tailCalls.Load(); calls > 200 {
+		t.Fatalf("OnStreamTail was not throttled: got %d callbacks", calls)
+	}
+}

@@ -61,6 +61,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	overrideProvID := a.providerID
 	overrideModel := a.model
 	factory := a.providerFactory
+	backend := a.backend
 	muxEnv := append([]string(nil), a.muxEnv...)
 	inboxHandler := a.inboxHandler
 	a.mu.RUnlock()
@@ -105,7 +106,64 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		}
 	}
 
-	localHost := agent.NewLocalHostEnv(root, false, false)
+	var compProv llm.Provider
+	var compProvCfg config.LLMProviderConfig
+	compModel := strings.TrimSpace(na.CompactionModel)
+	compProvID := strings.TrimSpace(na.CompactionProvider)
+	if compProvID != "" {
+		if cpCfg, ok := na.Providers[compProvID]; ok && !cpCfg.Disabled {
+			cpKey, _ := config.ResolveProviderAPIKey(compProvID, cpCfg, cfg.AgentSecrets)
+			if cp, cpErr := factory(compProvID, cpCfg, cpKey, ""); cpErr == nil {
+				compProv = cp
+				compProvCfg = cpCfg
+				if compModel == "" {
+					compModel = cpCfg.DefaultModel
+				}
+			}
+		}
+	} else if compModel != "" {
+		compProv = prov
+		compProvCfg = provCfg
+	}
+
+	var fallbacks []harness.FallbackEntry
+	for _, fb := range na.FallbackModels {
+		fbID := strings.TrimSpace(fb.Provider)
+		if fbID == "" {
+			continue
+		}
+		fbCfg, ok := na.Providers[fbID]
+		if !ok || fbCfg.Disabled {
+			continue
+		}
+		fbModel := strings.TrimSpace(fb.Model)
+		if fbModel == "" {
+			fbModel = fbCfg.DefaultModel
+		}
+		if fbModel == "" {
+			continue
+		}
+		if fbID == provID {
+			fallbacks = append(fallbacks, harness.FallbackEntry{
+				ProviderID:  fbID,
+				ProviderCfg: fbCfg,
+				Provider:    prov,
+				Model:       fbModel,
+			})
+			continue
+		}
+		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, cfg.AgentSecrets)
+		if fp, fpErr := factory(fbID, fbCfg, fbKey, ""); fpErr == nil {
+			fallbacks = append(fallbacks, harness.FallbackEntry{
+				ProviderID:  fbID,
+				ProviderCfg: fbCfg,
+				Provider:    fp,
+				Model:       fbModel,
+			})
+		}
+	}
+
+	localHost := agent.NewLocalHostEnvWithBackend(root, backend, false, false)
 	localHost.SecretEnv = agent.ProviderSecretEnvNames(na)
 	localHost.ExtraEnv = muxEnv
 	bridge := &nativeHostBridge{LocalHostEnv: localHost, ctrl: a}
@@ -129,6 +187,10 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		Model:               model,
 		SubagentProvider:    subProv,
 		SubagentModel:       subModel,
+		CompactionProvider:  compProv,
+		CompactionModel:     compModel,
+		CompactionProvCfg:   compProvCfg,
+		Fallbacks:           fallbacks,
 		Host:                bridge,
 		InboxHandler:        inboxHandler,
 		OnEvent:             a.handleHarnessEvent,
@@ -137,11 +199,13 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		return nativeRunnerInit{}, err
 	}
 
-	// Connect configured MCP servers asynchronously without blocking first prompt.
+	// Connect configured MCP servers asynchronously (in parallel) without blocking first prompt.
+	// Pre-allocate the revision synchronously so any subsequent settings hot-reload takes precedence.
+	mcpRev := sess.AllocateMCPRevision()
 	go func() {
-		mcpCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		mcpCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		_ = sess.ConnectMCPServers(mcpCtx)
+		_, _ = sess.ConnectMCPServersWithRevision(mcpCtx, mcpRev)
 	}()
 
 	return nativeRunnerInit{
@@ -367,6 +431,8 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		if ev.Mode != "" {
 			a.mode = ev.Mode
 		}
+	case harness.EventMCPStatusChanged:
+		// Trigger UI refresh when MCP server connection states change.
 	case harness.EventSystemNotice, harness.EventCompacted:
 		if strings.TrimSpace(ev.Text) != "" {
 			a.appendSystemLocked(ev.Text)

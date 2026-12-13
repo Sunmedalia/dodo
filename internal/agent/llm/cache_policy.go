@@ -68,26 +68,69 @@ func ApplyCachePolicy(kind string, req StreamRequest) StreamRequest {
 			msgBudget = 2
 		}
 
-		// Mark the last msgBudget user/tool messages on their final cacheable content part.
+		// Mark the last msgBudget distinct physical "user" turns (Anthropic merges
+		// consecutive RoleUser/RoleTool messages into a single physical "user" turn).
+		// Without grouping across merged turns, trailing [RoleTool, RoleUser] pairs
+		// would consume both breakpoints inside the same final turn and leave the
+		// previous conversation turn uncached.
 		marked := 0
+		markedCurrentUserTurn := false
 		for i := len(out.Messages) - 1; i >= 0 && marked < msgBudget; i-- {
 			m := &out.Messages[i]
-			if m.Role != RoleUser && m.Role != RoleTool {
-				continue
-			}
-			for j := len(m.Parts) - 1; j >= 0; j-- {
-				p := &m.Parts[j]
-				if p.Type == "thinking" || p.Type == "redacted_thinking" {
+			switch m.Role {
+			case RoleAssistant:
+				if hasAnthropicEncodedBlock(*m) {
+					markedCurrentUserTurn = false
+				}
+			case RoleUser, RoleTool:
+				if markedCurrentUserTurn {
 					continue
 				}
-				if p.Type == "text" && p.Text == "" {
-					continue
+				for j := len(m.Parts) - 1; j >= 0; j-- {
+					p := &m.Parts[j]
+					if !isAnthropicCacheablePart(*p) {
+						continue
+					}
+					p.CachePoint = true
+					marked++
+					markedCurrentUserTurn = true
+					break
 				}
-				p.CachePoint = true
-				marked++
-				break
 			}
 		}
 	}
 	return out
+}
+
+func isAnthropicCacheablePart(p ContentPart) bool {
+	switch p.Type {
+	case "text":
+		return p.Text != ""
+	case "tool_result", "tool_use":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasAnthropicEncodedBlock(m Message) bool {
+	for _, p := range m.Parts {
+		switch p.Type {
+		case "text":
+			if p.Text != "" {
+				return true
+			}
+		case "thinking":
+			if p.Signature != "" {
+				return true
+			}
+		case "redacted_thinking":
+			if p.Data != "" {
+				return true
+			}
+		case "tool_use", "tool_result":
+			return true
+		}
+	}
+	return false
 }

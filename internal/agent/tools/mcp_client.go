@@ -924,21 +924,31 @@ func (a MCPToolAdapter) Schema() json.RawMessage {
 }
 
 func (a MCPToolAdapter) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
-	perm, perr := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
-		ToolCall: acp.ToolCallSummary{
-			ToolCallID: "mcp-" + sanitizeTag(a.Name()),
-			Title:      fmt.Sprintf("MCP %s/%s", a.Desc.ServerID, a.Desc.Name),
-			Kind:       a.Kind(),
-			RawInput:   raw,
-		},
-		Options: []acp.PermissionOption{
-			{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
-			{OptionID: "allow_always", Name: "Allow always (this MCP tool)", Kind: acp.PermissionAllowAlways},
-			{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce},
-		},
-	})
-	if perr != nil || perm.Outcome.Outcome != acp.OutcomeSelected || strings.HasPrefix(perm.Outcome.OptionID, "reject") {
-		return ToolOutput{IsError: true, Title: a.Name(), Text: "MCP tool call rejected by user."}
+	if ec == nil || ec.Host == nil {
+		return ToolOutput{IsError: true, Title: a.Name(), Text: "MCP tool execution requires a valid host context."}
+	}
+	if !ec.BypassPermissions {
+		perm, perr := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
+			ToolCall: acp.ToolCallSummary{
+				ToolCallID: "mcp-" + sanitizeTag(a.Name()),
+				Title:      fmt.Sprintf("MCP %s/%s", a.Desc.ServerID, a.Desc.Name),
+				Kind:       a.Kind(),
+				RawInput:   raw,
+			},
+			Options: []acp.PermissionOption{
+				{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
+				{OptionID: "allow_always", Name: "Allow always (this MCP tool)", Kind: acp.PermissionAllowAlways},
+				{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce},
+			},
+		})
+		if perr != nil || perm.Outcome.Outcome != acp.OutcomeSelected || strings.HasPrefix(perm.Outcome.OptionID, "reject") {
+			return ToolOutput{
+				Metadata: map[string]any{"permissionDenied": true},
+				IsError:  true,
+				Title:    a.Name() + " (permission denied)",
+				Text:     "MCP tool call rejected by user.",
+			}
+		}
 	}
 	text, isErr, err := a.Client.CallTool(ctx, a.Desc.Name, raw)
 	if err != nil {

@@ -40,15 +40,19 @@ type CommandRequest struct {
 	Timeout   time.Duration
 	Sandbox   bool
 	OutputCap int
+	SpillDir  string // optional: stream full raw output here when output exceeds OutputCap
 }
 
 // CommandResult captures bounded execution results from RunHostCommand.
 type CommandResult struct {
-	Output    string
-	ExitCode  int
-	TimedOut  bool
-	Truncated bool
-	Duration  time.Duration
+	Output       string
+	ExitCode     int
+	TimedOut     bool
+	Truncated    bool
+	TotalBytes   int64
+	OmittedBytes int64
+	SpillPath    string
+	Duration     time.Duration
 }
 
 // DiskText is a decoded (LF-normalized, BOM-stripped) text file read straight

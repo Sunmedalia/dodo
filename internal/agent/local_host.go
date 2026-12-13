@@ -36,15 +36,24 @@ type LocalHostEnv struct {
 }
 
 func NewLocalHostEnv(root string, readOnly, autoApprove bool) *LocalHostEnv {
+	return NewLocalHostEnvWithBackend(root, nil, readOnly, autoApprove)
+}
+
+// NewLocalHostEnvWithBackend constructs a LocalHostEnv reusing an existing
+// workspace.Backend (sharing its WorkspaceCache & OS directory watchers).
+func NewLocalHostEnvWithBackend(root string, backend workspace.Backend, readOnly, autoApprove bool) *LocalHostEnv {
 	abs, err := filepath.Abs(root)
 	if err == nil {
 		root = abs
+	}
+	if backend == nil {
+		backend = workspace.NewLocalBackend()
 	}
 	return &LocalHostEnv{
 		Root:         filepath.Clean(root),
 		ReadOnlyMode: readOnly,
 		AutoApprove:  autoApprove,
-		backend:      workspace.NewLocalBackend(),
+		backend:      backend,
 	}
 }
 

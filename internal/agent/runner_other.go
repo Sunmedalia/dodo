@@ -3,12 +3,10 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os/exec"
-	"sync"
 	"time"
 )
 
@@ -23,27 +21,13 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 	if capBytes <= 0 {
 		capBytes = 256 * 1024
 	}
-	var (
-		mu        sync.Mutex
-		buf       bytes.Buffer
-		truncated bool
-	)
+	capture := newHeadTailCapture(capBytes, req.SpillDir)
 	pw := &callbackWriter{
 		write: func(p []byte) {
 			if len(p) == 0 {
 				return
 			}
-			mu.Lock()
-			if buf.Len()+len(p) <= capBytes {
-				buf.Write(p)
-			} else {
-				truncated = true
-				rem := capBytes - buf.Len()
-				if rem > 0 {
-					buf.Write(p[:rem])
-				}
-			}
-			mu.Unlock()
+			capture.Write(p)
 			if onOutput != nil {
 				onOutput(append([]byte(nil), p...))
 			}
@@ -83,22 +67,26 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 	if timedOut {
 		exitCode = -1
 	}
-	mu.Lock()
-	raw := buf.Bytes()
-	trunc := truncated
-	mu.Unlock()
-	if trunc {
-		raw = TrimTruncatedUTF8Tail(raw)
-	}
-	out := DecodeCommandOutput(raw)
+	out, trunc, totalBytes, omittedBytes, spillPath := capture.Finish()
 	if runErr != nil && !timedOut && exitCode == -1 {
-		return CommandResult{Output: out, ExitCode: exitCode, Truncated: trunc, Duration: elapsed}, fmt.Errorf("run command: %w", runErr)
+		return CommandResult{
+			Output:       out,
+			ExitCode:     exitCode,
+			Truncated:    trunc,
+			TotalBytes:   totalBytes,
+			OmittedBytes: omittedBytes,
+			SpillPath:    spillPath,
+			Duration:     elapsed,
+		}, fmt.Errorf("run command: %w", runErr)
 	}
 	return CommandResult{
-		Output:    out,
-		ExitCode:  exitCode,
-		TimedOut:  timedOut,
-		Truncated: trunc,
-		Duration:  elapsed,
+		Output:       out,
+		ExitCode:     exitCode,
+		TimedOut:     timedOut,
+		Truncated:    trunc,
+		TotalBytes:   totalBytes,
+		OmittedBytes: omittedBytes,
+		SpillPath:    spillPath,
+		Duration:     elapsed,
 	}, nil
 }

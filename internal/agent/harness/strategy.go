@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"dodo/internal/acp"
@@ -48,6 +50,77 @@ type symbolFile struct {
 	path        string
 	names       []string
 	refs        map[string]bool
+	lastUsed    uint64
+}
+
+const maxCachedSymbolFiles = 2048
+
+// symbolLRUCache retains parsed file declarations/identifiers across turns
+// without wiping entries that fell outside a single turn's candidate window.
+type symbolLRUCache struct {
+	mu      sync.Mutex
+	clock   uint64
+	entries map[string]symbolFile
+}
+
+func (c *symbolLRUCache) get(rel string) (symbolFile, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return symbolFile{}, false
+	}
+	e, ok := c.entries[rel]
+	if ok {
+		c.clock++
+		e.lastUsed = c.clock
+		c.entries[rel] = e
+	}
+	return e, ok
+}
+
+func (c *symbolLRUCache) namesFor(rel string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return nil
+	}
+	return c.entries[rel].names
+}
+
+func (c *symbolLRUCache) putBatch(updates map[string]symbolFile, liveFiles map[string]struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]symbolFile, len(updates))
+	}
+	if len(liveFiles) > 0 {
+		for k := range c.entries {
+			if _, alive := liveFiles[k]; !alive {
+				delete(c.entries, k)
+			}
+		}
+	}
+	for rel, e := range updates {
+		c.clock++
+		e.lastUsed = c.clock
+		c.entries[rel] = e
+	}
+	if len(c.entries) <= maxCachedSymbolFiles {
+		return
+	}
+	type aged struct {
+		key      string
+		lastUsed uint64
+	}
+	all := make([]aged, 0, len(c.entries))
+	for k, v := range c.entries {
+		all = append(all, aged{key: k, lastUsed: v.lastUsed})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].lastUsed < all[j].lastUsed })
+	toEvict := len(c.entries) - maxCachedSymbolFiles
+	for i := 0; i < toEvict; i++ {
+		delete(c.entries, all[i].key)
+	}
 }
 
 var identifier = regexp.MustCompile(`[[:alpha:]_][[:alnum:]_]{2,}`)
@@ -90,9 +163,11 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 		rel, abs string
 		score    int
 	}
+	liveFiles := make(map[string]struct{}, len(files))
 	var candidates []candidate
 	for _, f := range files {
 		rel := normalizeRelPath(root, f, false)
+		liveFiles[rel] = struct{}{}
 		if !isCodeFileForRepoMap(rel) || acp.IsSensitiveReadPath(rel) {
 			continue
 		}
@@ -110,7 +185,7 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 		if terms[strings.ToLower(base)] {
 			score += 35
 		}
-		for _, name := range s.symbols[rel].names {
+		for _, name := range s.symbols.namesFor(rel) {
 			if terms[strings.ToLower(name)] {
 				score += 20
 				break
@@ -126,47 +201,70 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 	}
 	sort.Slice(candidates, rank)
 	candidates = candidates[:min(256, len(candidates))]
-	index := map[string]symbolFile{}
+
+	type scanResult struct {
+		ok    bool
+		entry symbolFile
+	}
+	scanned := make([]scanResult, len(candidates))
 	guard := s.host.PathGuard()
+	workers := min(max(1, runtime.GOMAXPROCS(0)), 8)
+	if len(candidates) < workers {
+		workers = max(1, len(candidates))
+	}
+	jobs := make(chan int, len(candidates))
+	for i := range candidates {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				c := candidates[idx]
+				path, err := guard.ResolveRead(ctx, root, c.abs)
+				if err != nil || acp.IsSensitiveReadPath(normalizeRelPath(root, path, false)) {
+					continue
+				}
+				stat, err := ws.Stat(ctx, path)
+				if err != nil || !stat.IsRegular {
+					continue
+				}
+				entry, ok := s.symbols.get(c.rel)
+				if !ok || entry.path != path || entry.size != stat.Size || entry.mtime != stat.ModTimeUnixNano || stat.ModTimeUnixNano == 0 {
+					data, err := ws.ReadPreview(ctx, path, 48*1024)
+					if err != nil {
+						continue
+					}
+					sum := sha256.Sum256(data.Data)
+					if !ok || entry.hash != sum {
+						entry = parseSymbolFile(path, data.Data, sum)
+					}
+					entry.size, entry.mtime, entry.path = stat.Size, stat.ModTimeUnixNano, path
+				}
+				scanned[idx] = scanResult{ok: true, entry: entry}
+			}
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return ""
+	}
+
+	updates := make(map[string]symbolFile, len(candidates))
 	var seeds []symbolFile
 	for i, c := range candidates {
-		if ctx.Err() != nil {
-			return ""
-		}
-		path, err := guard.ResolveRead(ctx, root, c.abs)
-		if err != nil || acp.IsSensitiveReadPath(normalizeRelPath(root, path, false)) {
+		if !scanned[i].ok {
 			continue
 		}
-		stat, err := ws.Stat(ctx, path)
-		if err != nil || !stat.IsRegular {
-			continue
-		}
-		entry, ok := s.symbols[c.rel]
-		if !ok || entry.path != path || entry.size != stat.Size || entry.mtime != stat.ModTimeUnixNano || stat.ModTimeUnixNano == 0 {
-			data, err := ws.ReadPreview(ctx, path, 48*1024)
-			if err != nil {
-				continue
-			}
-			sum := sha256.Sum256(data.Data)
-			if !ok || entry.hash != sum {
-				entry = symbolFile{hash: sum, refs: map[string]bool{}}
-				for _, decl := range syntax.ScanCodeDeclarations(path, data.Data) {
-					// Outline names can include a signature, while references are identifiers.
-					name, _, _ := strings.Cut(decl.Name, "(")
-					if !decl.IsLocal && len(name) > 2 {
-						entry.names = append(entry.names, name)
-					}
-				}
-				for _, word := range identifier.FindAllString(string(data.Data), 1500) {
-					entry.refs[strings.ToLower(word)] = true
-				}
-				for _, name := range entry.names {
-					delete(entry.refs, strings.ToLower(name))
-				}
-			}
-			entry.size, entry.mtime, entry.path = stat.Size, stat.ModTimeUnixNano, path
-		}
-		index[c.rel] = entry
+		entry := scanned[i].entry
+		updates[c.rel] = entry
 		for _, name := range entry.names {
 			if terms[strings.ToLower(name)] {
 				candidates[i].score += 60
@@ -177,9 +275,13 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 			seeds = append(seeds, entry)
 		}
 	}
-	s.symbols = index
+	s.symbols.putBatch(updates, liveFiles)
+
 	for i, c := range candidates {
-		entry := index[c.rel]
+		entry, ok := updates[c.rel]
+		if !ok {
+			continue
+		}
 		for _, seed := range seeds {
 			for _, name := range entry.names {
 				if seed.refs[strings.ToLower(name)] {
@@ -202,7 +304,7 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 		if c.score < 15 || len(lines) >= 8 {
 			break
 		}
-		entry, ok := index[c.rel]
+		entry, ok := updates[c.rel]
 		if !ok {
 			continue
 		}
@@ -216,4 +318,33 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 		return ""
 	}
 	return "[Potentially related files, verify with Read]\n" + strings.Join(lines, "\n")
+}
+
+func parseSymbolFile(path string, data []byte, sum [32]byte) symbolFile {
+	entry := symbolFile{hash: sum, refs: map[string]bool{}}
+	seenNames := map[string]bool{}
+	addName := func(n string) {
+		if len(n) <= 2 || seenNames[n] {
+			return
+		}
+		seenNames[n] = true
+		entry.names = append(entry.names, n)
+	}
+	for _, decl := range syntax.ScanCodeDeclarations(path, data) {
+		if decl.IsLocal {
+			continue
+		}
+		if decl.Owner != "" {
+			addName(decl.Owner)
+		}
+		name, _, _ := strings.Cut(decl.Name, "(")
+		addName(name)
+	}
+	for _, word := range identifier.FindAllString(string(data), 1500) {
+		entry.refs[strings.ToLower(word)] = true
+	}
+	for _, name := range entry.names {
+		delete(entry.refs, strings.ToLower(name))
+	}
+	return entry
 }

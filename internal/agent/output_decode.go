@@ -41,6 +41,23 @@ func TrimTruncatedUTF8Tail(b []byte) []byte {
 	return b
 }
 
+// TrimTruncatedUTF8Head trims 1–3 leading UTF-8 continuation bytes (0x80..0xBF)
+// left at the start of a ring-buffer tail slice cut mid-rune.
+func TrimTruncatedUTF8Head(b []byte) []byte {
+	if len(b) == 0 || utf8.Valid(b) {
+		return b
+	}
+	maxTrim := min(len(b), utf8.UTFMax-1)
+	trim := 0
+	for trim < maxTrim && (b[trim]&0xC0) == 0x80 {
+		trim++
+	}
+	if trim > 0 && utf8.Valid(b[trim:]) {
+		return b[trim:]
+	}
+	return b
+}
+
 // DecodeCommandOutput decodes raw subprocess stdout/stderr bytes to clean UTF-8.
 // Valid UTF-8 takes a zero-transcoding fast path; non-UTF-8 text falls back to
 // UTF-16 BOM or the active Windows console/OEM/CJK code page before resorting

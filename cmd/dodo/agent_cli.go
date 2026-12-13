@@ -78,7 +78,7 @@ func resolveCLIWorkspaceMCPTrust(cfg config.Config, ws string, explicitOptIn boo
 }
 
 func hasWorkspaceMCPConfig(ws string) bool {
-	for _, rel := range []string{".mcp.json", filepath.Join(".dodo", "mcp.json"), filepath.Join(".dodo", "mcp.json")} {
+	for _, rel := range []string{".mcp.json", filepath.Join(".dodo", "mcp.json")} {
 		if info, err := os.Stat(filepath.Join(ws, rel)); err == nil && !info.IsDir() {
 			return true
 		}
@@ -144,6 +144,66 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		return 1, err
 	}
 
+	var subProv llm.Provider
+	subModel := strings.TrimSpace(na.SubagentModel)
+	if spID := strings.TrimSpace(na.SubagentProvider); spID != "" {
+		if spCfg, ok := na.Providers[spID]; ok && !spCfg.Disabled {
+			spKey, _ := config.ResolveProviderAPIKey(spID, spCfg, cfg.AgentSecrets)
+			if sp, spErr := newAgentCLIProvider(spID, spCfg, spKey, ""); spErr == nil {
+				subProv = sp
+				if subModel == "" {
+					subModel = spCfg.DefaultModel
+				}
+			}
+		}
+	}
+
+	var compProv llm.Provider
+	var compProvCfg config.LLMProviderConfig
+	compModel := strings.TrimSpace(na.CompactionModel)
+	if cpID := strings.TrimSpace(na.CompactionProvider); cpID != "" {
+		if cpCfg, ok := na.Providers[cpID]; ok && !cpCfg.Disabled {
+			cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, cfg.AgentSecrets)
+			if cp, cpErr := newAgentCLIProvider(cpID, cpCfg, cpKey, ""); cpErr == nil {
+				compProv = cp
+				compProvCfg = cpCfg
+				if compModel == "" {
+					compModel = cpCfg.DefaultModel
+				}
+			}
+		}
+	} else if compModel != "" {
+		compProv = provider
+		compProvCfg = provCfg
+	}
+
+	var fallbacks []harness.FallbackEntry
+	for _, fb := range na.FallbackModels {
+		fbID := strings.TrimSpace(fb.Provider)
+		if fbID == "" {
+			continue
+		}
+		fbCfg, ok := na.Providers[fbID]
+		if !ok || fbCfg.Disabled {
+			continue
+		}
+		fbModel := strings.TrimSpace(fb.Model)
+		if fbModel == "" {
+			fbModel = fbCfg.DefaultModel
+		}
+		if fbModel == "" {
+			continue
+		}
+		if fbID == provID {
+			fallbacks = append(fallbacks, harness.FallbackEntry{ProviderID: fbID, ProviderCfg: fbCfg, Provider: provider, Model: fbModel})
+			continue
+		}
+		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, cfg.AgentSecrets)
+		if fp, fpErr := newAgentCLIProvider(fbID, fbCfg, fbKey, ""); fpErr == nil {
+			fallbacks = append(fallbacks, harness.FallbackEntry{ProviderID: fbID, ProviderCfg: fbCfg, Provider: fp, Model: fbModel})
+		}
+	}
+
 	host := agent.NewLocalHostEnv(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove || na.EffectiveMode() == "bypass")
 	host.SecretEnv = agent.ProviderSecretEnvNames(na)
 	enc := json.NewEncoder(os.Stdout)
@@ -170,6 +230,12 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		ProviderCfg:         provCfg,
 		Provider:            provider,
 		Model:               model,
+		SubagentProvider:    subProv,
+		SubagentModel:       subModel,
+		CompactionProvider:  compProv,
+		CompactionModel:     compModel,
+		CompactionProvCfg:   compProvCfg,
+		Fallbacks:           fallbacks,
 		Host:                host,
 		OnEvent: func(ev harness.Event) {
 			outMu.Lock()

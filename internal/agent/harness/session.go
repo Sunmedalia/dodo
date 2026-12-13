@@ -48,6 +48,7 @@ type SessionNode struct {
 	Label         string          `json:"label,omitempty"`
 	MetaKind      string          `json:"metaKind,omitempty"`
 	LeafID        string          `json:"leafId,omitempty"`
+	CutoffNodeID  string          `json:"cutoffNodeId,omitempty"`
 	Usage         *llm.Usage      `json:"usage,omitempty"`
 }
 
@@ -80,15 +81,17 @@ type SessionPreviewEntry struct {
 
 // SessionStore persists append-only JSONL branching session trees per workspace.
 type SessionStore struct {
-	active    []llm.Message
-	projected bool
-	mu        sync.Mutex
-	dir       string
-	sessionID string
-	path      string
-	nodes     []SessionNode
-	byID      map[string]int
-	leafID    string
+	active             []llm.Message
+	activeNodeIDs      []string
+	projected          bool
+	mu                 sync.Mutex
+	dir                string
+	sessionID          string
+	path               string
+	nodes              []SessionNode
+	byID               map[string]int
+	leafID             string
+	microCompactNodeID string
 }
 
 // ErrInvalidSessionID is returned when a session ID could escape its storage
@@ -207,8 +210,86 @@ func (s *SessionStore) SetLeaf(nodeID string) error {
 	}
 	s.projected = false
 	s.active = nil
+	s.activeNodeIDs = nil
 	s.leafID = nodeID
 	return nil
+}
+
+// SetMicroCompactCutoff persists the active branch's Stage-1 micro-compaction
+// boundary node ID as non-branch-advancing metadata so session reloads preserve
+// the exact pruned prefix without busting KV cache.
+func (s *SessionStore) SetMicroCompactCutoff(cutoffNodeID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.microCompactNodeID == cutoffNodeID {
+		return nil
+	}
+	if s.path != "" {
+		meta := SessionNode{
+			ID:           fmt.Sprintf("meta-%s", randomHex(4)),
+			Kind:         NodeMeta,
+			MetaKind:     "micro_compact",
+			CutoffNodeID: cutoffNodeID,
+			Timestamp:    time.Now().UTC(),
+		}
+		if err := appendSessionRecord(s.path, meta, false); err != nil {
+			return fmt.Errorf("persist micro-compact cutoff: %w", err)
+		}
+	}
+	s.microCompactNodeID = cutoffNodeID
+	return nil
+}
+
+// MicroCompactCutoffNodeID returns the last persisted micro-compact cutoff node ID.
+func (s *SessionStore) MicroCompactCutoffNodeID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.microCompactNodeID
+}
+
+// CutoffNodeIDAtMessageIndex returns the owning node ID of the last pruned
+// message (cutoff-1) in the current active projection, or "" if out of range.
+func (s *SessionStore) CutoffNodeIDAtMessageIndex(cutoff int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cutoff <= 0 {
+		return ""
+	}
+	if !s.projected {
+		s.active, s.activeNodeIDs = s.projectLocked()
+		s.projected = true
+	}
+	if cutoff > len(s.activeNodeIDs) {
+		cutoff = len(s.activeNodeIDs)
+	}
+	if cutoff <= 0 {
+		return ""
+	}
+	return s.activeNodeIDs[cutoff-1]
+}
+
+// ResolveMicroCompactCutoffIndex maps a persisted cutoff node ID back to its
+// message slice cutoff index on the current active lineage (0 if not present).
+func (s *SessionStore) ResolveMicroCompactCutoffIndex(cutoffNodeID string) int {
+	if cutoffNodeID == "" {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.projected {
+		s.active, s.activeNodeIDs = s.projectLocked()
+		s.projected = true
+	}
+	lastIdx := -1
+	for i, nid := range s.activeNodeIDs {
+		if nid == cutoffNodeID {
+			lastIdx = i
+		}
+	}
+	if lastIdx < 0 {
+		return 0
+	}
+	return lastIdx + 1
 }
 
 func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
@@ -228,14 +309,22 @@ func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
 	}
 	s.byID[node.ID] = len(s.nodes)
 	s.nodes = append(s.nodes, node)
-	if node.Kind == NodeMeta && strings.HasPrefix(node.MetaKind, "usage:") {
+	if node.Kind == NodeMeta && (strings.HasPrefix(node.MetaKind, "usage:") || node.MetaKind == "micro_compact") {
+		if node.MetaKind == "micro_compact" {
+			s.microCompactNodeID = node.CutoffNodeID
+		}
 		return node, nil
 	}
 	if node.ParentID != s.leafID || node.Kind == NodeCompaction {
 		s.projected = false
 		s.active = nil
+		s.activeNodeIDs = nil
+		if node.Kind == NodeCompaction {
+			s.microCompactNodeID = ""
+		}
 	} else if s.projected && node.Kind == NodeMessage && node.Message != nil {
 		s.active = append(s.active, cloneMessage(*node.Message))
+		s.activeNodeIDs = append(s.activeNodeIDs, node.ID)
 	}
 	s.leafID = node.ID
 	return node, nil
@@ -339,7 +428,7 @@ func (s *SessionStore) ActiveMessages() []llm.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.projected {
-		s.active = s.projectLocked()
+		s.active, s.activeNodeIDs = s.projectLocked()
 		s.projected = true
 	}
 	out := make([]llm.Message, len(s.active))
@@ -349,12 +438,13 @@ func (s *SessionStore) ActiveMessages() []llm.Message {
 	return recoverToolResults(out)
 }
 
-func (s *SessionStore) projectLocked() []llm.Message {
+func (s *SessionStore) projectLocked() ([]llm.Message, []string) {
 	chain := s.lineageLocked()
 	if len(chain) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]llm.Message, 0, len(chain))
+	nodeIDs := make([]string, 0, len(chain))
 	for _, n := range chain {
 		switch n.Kind {
 		case NodeCompaction:
@@ -366,15 +456,20 @@ func (s *SessionStore) projectLocked() []llm.Message {
 						Text: "[Compacted Session Context Handoff]\n" + n.Summary + n.Task.render(),
 					}},
 				})
+				nodeIDs = append(nodeIDs, n.ID)
 			}
-			out = append(out, n.PreservedTail...)
+			for _, tm := range n.PreservedTail {
+				out = append(out, tm)
+				nodeIDs = append(nodeIDs, n.ID)
+			}
 		case NodeMessage:
 			if n.Message != nil {
 				out = append(out, *n.Message)
+				nodeIDs = append(nodeIDs, n.ID)
 			}
 		}
 	}
-	return out
+	return out, nodeIDs
 }
 
 // recoverToolResults repairs the model projection without changing the journal
@@ -815,9 +910,14 @@ func (s *SessionStore) load() error {
 				if _, ok := s.byID[n.LeafID]; ok || n.LeafID == "" {
 					s.leafID = n.LeafID
 				}
+			} else if n.Kind == NodeMeta && n.MetaKind == "micro_compact" {
+				s.microCompactNodeID = n.CutoffNodeID
 			} else {
 				s.byID[n.ID] = len(s.nodes)
 				s.nodes = append(s.nodes, n)
+				if n.Kind == NodeCompaction {
+					s.microCompactNodeID = ""
+				}
 				if n.Kind != NodeMeta || !strings.HasPrefix(n.MetaKind, "usage:") {
 					s.leafID = n.ID
 				}

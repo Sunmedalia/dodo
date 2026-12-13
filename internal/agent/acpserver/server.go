@@ -520,6 +520,14 @@ func (s *Server) forwardEvent(ctx context.Context, conn *jsonrpc2.Conn, sessionI
 				Type:    "content",
 				Content: &acp.ContentBlock{Type: "text", Text: ev.Text},
 			})
+		} else if ev.Kind == harness.EventToolUpdate && ev.TermTail != "" {
+			content = append(content, acp.ToolCallContent{
+				Type:    "content",
+				Content: &acp.ContentBlock{Type: "text", Text: ev.TermTail},
+			})
+		}
+		if ev.Kind == harness.EventToolUpdate && len(content) == 0 && ev.Title == "" {
+			return
 		}
 		payload = map[string]any{
 			"sessionUpdate": kind,

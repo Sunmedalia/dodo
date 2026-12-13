@@ -49,7 +49,7 @@ func isOfficialOpenAIEndpoint(baseURL string) bool {
 
 func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
 	req = ApplyCachePolicy("openai-chat", req)
-	modelInfo := ResolveModelInfo(req.Model, p.cfg)
+	modelInfo := ResolveModelInfo(req.Model, p.cfgSnapshot())
 
 	maxOut := req.MaxOutputTokens
 	if maxOut <= 0 {

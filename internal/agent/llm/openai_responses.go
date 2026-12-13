@@ -30,13 +30,13 @@ func (p *OpenAIResponsesProvider) Capabilities() ProviderCapabilities {
 		SupportsPromptCache: true,
 		SupportsThinking:    true,
 		SupportsTools:       true,
-		SupportsAffinity:    true,
+		SupportsAffinity:    isOfficialOpenAIEndpoint(p.baseURL),
 	}
 }
 
 func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
 	req = ApplyCachePolicy("openai-responses", req)
-	modelInfo := ResolveModelInfo(req.Model, p.cfg)
+	modelInfo := ResolveModelInfo(req.Model, p.cfgSnapshot())
 
 	maxOut := req.MaxOutputTokens
 	if maxOut <= 0 {
