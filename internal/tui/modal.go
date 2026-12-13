@@ -548,7 +548,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Quick Open File", Detail: "Fuzzy open a file into Read-Only preview", Badge: "Ctrl+P", Action: func() {
 			a.openQuickOpenModal()
 		}},
-		{Label: "New Tab", Detail: "Open a new tab with its own layout in this workspace", Badge: "Alt+Shift+N", Action: a.newWorkspaceTab},
+		{Label: "New Tab (Choose Pane…)", Detail: "Open a new tab with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+Shift+N", Action: a.openNewTabPickerModal},
 		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: "Alt+.", Action: func() { a.cycleWorkspaceTab(1) }},
 		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: "Alt+,", Action: func() { a.cycleWorkspaceTab(-1) }},
 		{Label: "Switch Tab…", Detail: "Choose a tab in this workspace", Action: a.openWorkspaceTabsModal},
@@ -571,9 +571,9 @@ func (a *App) openCommandPalette() {
 			a.mgr.AddTerminalTab()
 			a.SyncFocusWithActivePane()
 		}},
-		{Label: "Native Agent Settings…", Detail: "Open Settings pane (model, mode, effort, endpoints, safety & budgets)", Badge: "/config", Action: a.openConfigPane},
-		{Label: "Manage Agent Hooks (Harnesses)…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor) & install/uninstall hooks", Badge: "Hooks", Action: a.openHooksConfigPane},
-		{Label: "Open Agent Inbox…", Detail: "View shared hook alerts & cross-harness messages", Badge: "Alt+I", Action: a.openInboxModal},
+		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, ACP agents, hooks, MCP, skills & theme)", Badge: "/settings", Action: a.openConfigPane},
+		{Label: "Settings: Agent Hooks (Harnesses)…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: "/hooks", Action: a.openHooksConfigPane},
+		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: "Alt+I", Action: a.openInboxPane},
 		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
 		{Label: "Switch Agent", Detail: "Choose built-in dodo or an external ACP Agent (Claude/Codex/Gemini)", Action: func() {
 			a.openAgentPickerModal()
@@ -601,10 +601,10 @@ func (a *App) openCommandPalette() {
 		{Label: "Jump to Pending Permission", Detail: "Focus the agent waiting for approval", Badge: "Alt+P", Action: func() {
 			a.jumpToPermission()
 		}},
-		{Label: "Split Right (Choose Pane…)", Detail: "Split horizontally with Agent / Terminal / Diff / Files", Badge: "Alt+V", Action: func() {
+		{Label: "Split Right (Choose Pane…)", Detail: "Split horizontally with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+V", Action: func() {
 			a.openSplitPickerModal(core.SplitHorizontal)
 		}},
-		{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Agent / Terminal / Diff / Files", Badge: "Alt+S", Action: func() {
+		{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+S", Action: func() {
 			a.openSplitPickerModal(core.SplitVertical)
 		}},
 		{Label: "Toggle Pane Zoom", Detail: "Maximize or restore active pane", Badge: "Alt+Z", Action: a.toggleZoom},
@@ -659,30 +659,55 @@ func (a *App) openCommandPalette() {
 }
 
 func (a *App) openWorkspaceTabsModal() {
+	a.openWorkspaceTabsPicker(nil)
+}
+
+func (a *App) openWorkspaceTabsDropdown(anchor core.Rect) {
+	a.openWorkspaceTabsPicker(&anchor)
+}
+
+func (a *App) openWorkspaceTabsPicker(anchor *core.Rect) {
 	wsID, tabs := a.mgr.WorkspaceTabs()
 	items := make([]ModalItem, 0, len(tabs))
 	selected := 0
 	for i, tab := range tabs {
+		tabID := tab.ID
+		label := tab.Label()
+		badge := ""
 		if tab.Active {
 			selected = i
+			label = "* " + label
+			badge = "active"
 		}
 		detail := ""
 		if tab.Hidden > 0 {
 			detail = fmt.Sprintf("%d hidden", tab.Hidden)
 		}
 		items = append(items, ModalItem{
-			Label:  tab.Label(),
+			Label:  label,
 			Detail: detail,
+			Badge:  badge,
 			Action: func() {
-				a.switchWorkspaceTab(wsID, tab.ID)
+				a.switchWorkspaceTab(wsID, tabID)
 			},
 		})
 	}
+	var anchorCopy *core.Rect
+	if anchor != nil {
+		c := *anchor
+		anchorCopy = &c
+	}
+	title := "Switch Tab"
+	if anchorCopy != nil {
+		title = "Tabs"
+	}
 	a.openModal(&Modal{
-		Title:       "Switch Tab",
+		Title:       title,
 		Placeholder: "Filter tabs…",
 		Hint:        "Click or Enter to switch · Alt+, / Alt+. cycle · Esc cancels",
 		Filterable:  true,
+		Dropdown:    anchorCopy != nil,
+		Anchor:      anchorCopy,
 		Items:       items,
 		Selected:    selected,
 		mouseSelect: true,
@@ -797,7 +822,9 @@ func paneKindLabel(kind core.PaneKind) string {
 	case core.PaneFiles:
 		return "Files"
 	case core.PaneConfig:
-		return "Config"
+		return "Settings"
+	case core.PaneInbox:
+		return "Inbox"
 	}
 	return string(kind)
 }
@@ -838,6 +865,64 @@ func (a *App) openQuickOpenModal() {
 	})
 }
 
+func (a *App) paneTypePickerItems(onPick func(core.PaneKind)) []ModalItem {
+	choices := []struct {
+		label string
+		kind  core.PaneKind
+	}{
+		{"Terminal", core.PaneTerminal},
+		{"Files", core.PaneFiles},
+		{"Diff", core.PaneDiff},
+		{"Agent", core.PaneAgent},
+		{"Settings", core.PaneConfig},
+		{"Inbox", core.PaneInbox},
+	}
+	items := make([]ModalItem, 0, len(choices))
+	for _, ch := range choices {
+		kind := ch.kind
+		items = append(items, ModalItem{
+			Label: ch.label,
+			Action: func() {
+				onPick(kind)
+			},
+		})
+	}
+	return items
+}
+
+func (a *App) openNewTabPickerModal() {
+	a.openNewTabPicker(nil)
+}
+
+func (a *App) openNewTabDropdown(anchor core.Rect) {
+	a.openNewTabPicker(&anchor)
+}
+
+func (a *App) openNewTabPicker(anchor *core.Rect) {
+	var anchorCopy *core.Rect
+	if anchor != nil {
+		c := *anchor
+		anchorCopy = &c
+	}
+	title := "New Tab"
+	if anchorCopy == nil {
+		title = "New Tab — Choose Pane Type"
+	}
+	items := a.paneTypePickerItems(func(kind core.PaneKind) {
+		a.newWorkspaceTabWithKind(kind)
+	})
+	a.openModal(&Modal{
+		Title:       title,
+		Placeholder: "Select pane type…",
+		Hint:        "Click or Enter to open tab · Esc cancels",
+		Filterable:  anchorCopy == nil,
+		Dropdown:    anchorCopy != nil,
+		Anchor:      anchorCopy,
+		mouseSelect: true,
+		Items:       items,
+	})
+}
+
 func (a *App) openSplitPickerModal(axis core.SplitAxis) {
 	a.openSplitPicker(axis, nil)
 }
@@ -855,28 +940,11 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 	if anchor == nil {
 		title = "Split " + dirLbl + " — Choose Pane Type"
 	}
-	items := []ModalItem{
-		{Label: "Terminal", Action: func() {
-			_, _ = a.mgr.SplitActive(axis, core.PaneTerminal)
-			a.SyncFocusWithActivePane()
-		}},
-		{Label: "Files", Action: func() {
-			_, _ = a.mgr.SplitActive(axis, core.PaneFiles)
-			a.SyncFocusWithActivePane()
-		}},
-		{Label: "Diff", Action: func() {
-			_, _ = a.mgr.SplitActive(axis, core.PaneDiff)
-			a.SyncFocusWithActivePane()
-		}},
-		{Label: "Agent", Action: func() {
-			_, _ = a.mgr.SplitActive(axis, core.PaneAgent)
-			a.SyncFocusWithActivePane()
-		}},
-		{Label: "Config", Action: func() {
-			_, _ = a.mgr.SplitActive(axis, core.PaneConfig)
-			a.SyncFocusWithActivePane()
-		}},
-	}
+	items := a.paneTypePickerItems(func(kind core.PaneKind) {
+		p, _ := a.mgr.SplitActive(axis, kind)
+		a.initConfigPane(p)
+		a.SyncFocusWithActivePane()
+	})
 	a.openModal(&Modal{
 		Title:       title,
 		Placeholder: "Select pane type…",

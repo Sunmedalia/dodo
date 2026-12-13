@@ -20,8 +20,9 @@ var builtinSlashCmds = []slashCmd{
 	{"/bypass", "Switch to Bypass mode (skip confirmation prompts in workspace)"},
 	{"/effort", "Set reasoning effort (off / low / medium / high / max)"},
 	{"/thinking", "Set thinking display (stream_collapse / expanded / collapsed / hidden)"},
-	{"/config", "Open Settings pane (Esc steps back one level)"},
-	{"/hooks", "Detect installed harnesses & install/uninstall Agent hooks"},
+	{"/settings", "Open Settings pane (general, model, safety, agents, hooks, MCP, skills & theme)"},
+	{"/config", "Alias for /settings"},
+	{"/hooks", "Open Settings → Agent Hooks (external harnesses & lifecycle hooks)"},
 	{"/inbox", "Open shared Agent Inbox (or /inbox [@agent] <msg> to send)"},
 	{"/agent", "Switch agent (dodo / Claude Code / Codex / Gemini)"},
 	{"/model", "Select LLM provider & model"},
@@ -1233,7 +1234,7 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			if strings.TrimSpace(arg) != "" {
 				a.postHumanInboxText(arg)
 			} else {
-				a.openInboxModal()
+				a.openInboxPane()
 			}
 			return
 		case "/sessions", "/resume":

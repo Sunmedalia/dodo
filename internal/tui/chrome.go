@@ -66,7 +66,7 @@ func (a *App) drawTopBar() {
 		if a.ascii {
 			mark = "M"
 		}
-		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome.Foreground(a.palette.Accent).Bold(true), a.openInboxModal)
+		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome.Foreground(a.palette.Accent).Bold(true), a.openInboxPane)
 	}
 	if stats.PendingReviews > 0 {
 		mark := "Δ"
@@ -91,14 +91,16 @@ func (a *App) drawTopBar() {
 	}
 }
 
-// openTopActionsDropdown opens the unified top-bar actions dropdown containing
-// pane toggles (Files, Diff, Term, Config), Command Palette (Cmd), and + Tab.
-func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendingReviews int) {
+// openTopActionsDropdown opens the unified Menu dropdown containing
+// pane toggles (Files, Diff, Term, Settings), Inbox, Commands, and + Tab.
+func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendingReviews, unreadInbox int) {
 	hiddenMark := "•"
 	diffMark := "Δ"
+	inboxMark := "✉"
 	if a.ascii {
 		hiddenMark = "*"
 		diffMark = "D"
+		inboxMark = "M"
 	}
 	paneItem := func(kind core.PaneKind, label, shortcut string) ModalItem {
 		lbl := label
@@ -121,13 +123,29 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 			Action: func() { a.togglePaneVisibility(kind) },
 		}
 	}
+	inboxLabel := "Inbox"
+	inboxBadge := "Alt+I"
+	if unreadInbox > 0 {
+		inboxBadge = fmt.Sprintf("%s %d", inboxMark, unreadInbox)
+	}
+	if a.mgr.PaneState(core.PaneInbox) == core.PaneVisible {
+		inboxLabel = "* Inbox"
+		if unreadInbox == 0 {
+			inboxBadge = "open"
+		}
+	}
 	items := []ModalItem{
 		paneItem(core.PaneFiles, "Files", "Alt+F"),
 		paneItem(core.PaneDiff, "Diff", "Alt+D"),
 		paneItem(core.PaneTerminal, "Term", "Alt+T"),
-		paneItem(core.PaneConfig, "Config", "/config"),
 		{
-			Label:  "Cmd",
+			Label:  inboxLabel,
+			Badge:  inboxBadge,
+			Action: a.openInboxPane,
+		},
+		paneItem(core.PaneConfig, "Settings", "/settings"),
+		{
+			Label:  "Commands",
 			Badge:  "Ctrl+K",
 			Action: a.openCommandPalette,
 		},
@@ -136,7 +154,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 		items = append(items, ModalItem{
 			Label:  "+ Tab",
 			Badge:  "Alt+Shift+N",
-			Action: a.newWorkspaceTab,
+			Action: a.openNewTabPickerModal,
 		})
 	}
 	anchorCopy := anchor
@@ -151,7 +169,12 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 }
 
 func (a *App) newWorkspaceTab() {
-	a.mgr.NewWorkspaceTab()
+	a.newWorkspaceTabWithKind(core.PaneAgent)
+}
+
+func (a *App) newWorkspaceTabWithKind(kind core.PaneKind) {
+	p := a.mgr.NewWorkspaceTabWithKind(kind)
+	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
@@ -181,7 +204,8 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	if end <= x {
 		if r.W >= newW {
 			w := a.drawPill(x, r.Y, newLabel, a.styles.AccentPill)
-			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, a.newWorkspaceTab)
+			plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
+			a.registerClick(plusRect, func() { a.openNewTabDropdown(plusRect) })
 		}
 		return
 	}
@@ -244,12 +268,14 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	}
 	if (lo > 0 || hi < len(tabs)-1) && x+moreW <= r.X+r.W {
 		w := a.drawPill(x, r.Y, moreLabel, a.styles.Raised)
-		a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, a.openWorkspaceTabsModal)
+		moreRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
+		a.registerClick(moreRect, func() { a.openWorkspaceTabsDropdown(moreRect) })
 		x += w + 1
 	}
 	if x+newW <= r.X+r.W {
 		w := a.drawPill(x, r.Y, newLabel, a.styles.AccentPill)
-		a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, a.newWorkspaceTab)
+		plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
+		a.registerClick(plusRect, func() { a.openNewTabDropdown(plusRect) })
 	}
 }
 
@@ -586,6 +612,19 @@ func (a *App) focusHints() string {
 		return "l/Enter Open · h/Esc Back · / Filter · v Select · @ Agent"
 	case FocusConfig:
 		return "j/k Move · Enter Select/Edit · / Filter · Esc Back"
+	case FocusInbox:
+		if ws := a.mgr.ActiveWorkspace(); ws != nil {
+			if p := ws.ActivePane(); p != nil && p.Kind == core.PaneInbox {
+				iv := a.inboxView(p.ID)
+				if iv.composing {
+					return "Enter Send · Esc Cancel · @agent Direct"
+				}
+				if iv.detailID != 0 {
+					return "j/k Scroll · g Jump Pane · r Reply · y Copy · [/] Prev/Next · Esc Back"
+				}
+			}
+		}
+		return "Enter Open · n Send · r Reply · o Jump · a Ack All · f Filter · / Search · Esc Close"
 	case FocusSidebar:
 		return "j/k Select · Enter Switch · t Tab · n New · r Rename · x Close · Esc Back"
 	}
@@ -606,9 +645,9 @@ func (a *App) drawBottomBar() {
 	muted := a.styles.Chrome.Foreground(a.palette.Muted)
 
 	// Left block: unified Menu button and active focus pill.
-	menuLabel := " Menu ▾ "
+	menuLabel := " Menu ▴ "
 	if a.ascii {
-		menuLabel = " Menu v "
+		menuLabel = " Menu ^ "
 	}
 	if r.W < 42 {
 		menuLabel = " ☰ "
@@ -620,7 +659,7 @@ func (a *App) drawBottomBar() {
 	mw := a.drawPill(x, r.Y, menuLabel, muted)
 	menuRect := core.Rect{X: x, Y: r.Y, W: mw, H: 1}
 	a.registerClick(menuRect, func() {
-		a.openTopActionsDropdown(menuRect, ws, stats.PendingReviews)
+		a.openTopActionsDropdown(menuRect, ws, stats.PendingReviews, stats.UnreadInbox)
 	})
 	x += mw
 
@@ -633,7 +672,7 @@ func (a *App) drawBottomBar() {
 	if a.prefix == "ctrl+space" || a.toast != "" {
 		minMiddle = 24
 	}
-	rightPill := func(label string, st tcell.Style, onClick func()) {
+	rightPill := func(label string, st tcell.Style, onClick func(core.Rect)) {
 		w := displayWidth(label)
 		if w <= 0 || rx-w < x+minMiddle {
 			return
@@ -641,24 +680,30 @@ func (a *App) drawBottomBar() {
 		rx -= w
 		a.drawPill(rx, r.Y, label, st)
 		if onClick != nil {
-			a.registerClick(core.Rect{X: rx, Y: r.Y, W: w, H: 1}, onClick)
+			pillRect := core.Rect{X: rx, Y: r.Y, W: w, H: 1}
+			a.registerClick(pillRect, func() { onClick(pillRect) })
 		}
 	}
-	rightPill(" ^K Commands ", muted, a.openCommandPalette)
+	rightPill(" ^K Commands ", muted, func(core.Rect) { a.openCommandPalette() })
 	if _, tabs := a.mgr.WorkspaceTabs(); len(tabs) > 1 {
+		tabCaret := " ▴"
+		if a.ascii {
+			tabCaret = " ^"
+		}
 		for _, tab := range tabs {
 			if tab.Active {
-				rightPill(fmt.Sprintf(" Tab %d/%d ", tab.Index, len(tabs)), muted, a.openWorkspaceTabsModal)
+				rightPill(fmt.Sprintf(" Tab %d/%d%s ", tab.Index, len(tabs), tabCaret), muted, a.openWorkspaceTabsDropdown)
+				break
 			}
 		}
 	}
 	if ws != nil {
 		if branch := a.mgr.WorkspaceBranch(ws); branch != "" {
 			brMark := "⎇ "
-			caret := " ▾"
+			caret := " ▴"
 			if a.ascii {
 				brMark = "git:"
-				caret = " v"
+				caret = " ^"
 			}
 			maxBrW := min(28, rx-x-minMiddle-2)
 			brFixedW := displayWidth(brMark) + displayWidth(caret)

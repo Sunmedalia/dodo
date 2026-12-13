@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/inbox"
+	uv "github.com/charmbracelet/ultraviolet"
+	xvt "github.com/charmbracelet/x/vt"
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/vt"
 )
@@ -81,8 +84,11 @@ func TestInitialRenderWideAndNarrow(t *testing.T) {
 	if strings.Contains(header, "Menu") || strings.Contains(header, "◆ dodo") {
 		t.Fatalf("expected Menu and brand moved out of top bar: %s", header)
 	}
-	if !strings.Contains(footer, "Menu ▾") || !strings.Contains(footer, "◆ dodo") {
-		t.Fatalf("expected Menu and brand in bottom bar: %s", footer)
+	if !strings.Contains(footer, "Menu ▴") || !strings.Contains(footer, "◆ dodo") {
+		t.Fatalf("expected upward Menu arrow and brand in bottom bar: %s", footer)
+	}
+	if strings.Contains(footer, "Menu ▾") || strings.Contains(footer, "⚙") {
+		t.Fatalf("did not expect downward Menu arrow or standalone gear icon in bottom bar: %s", footer)
 	}
 	if app.canvasRect.Y != 1 {
 		t.Fatalf("expected single-row top tab bar with canvas starting at 1, got %d", app.canvasRect.Y)
@@ -119,6 +125,7 @@ func TestCompactTopActionsRemainClickable(t *testing.T) {
 		{"Term", core.PaneTerminal},
 		{"Diff", core.PaneDiff},
 		{"Files", core.PaneFiles},
+		{"Settings", core.PaneConfig},
 	} {
 		footer := strings.Split(strings.TrimSuffix(screenText(scr), "\n"), "\n")[bottomRow]
 		pos := strings.Index(footer, " = ")
@@ -180,7 +187,7 @@ func TestWorkspaceSidebarAndTabButtons(t *testing.T) {
 	ws := app.mgr.ActiveWorkspace()
 	files := app.mgr.FocusKind(core.PaneFiles)
 	app.Draw()
-	// Bottom-bar Menu dropdown still works and opens above the bottom bar.
+	// Bottom-bar Menu dropdown opens above the bottom bar and includes Settings.
 	clickLabel(39, "Menu")
 	if app.modal == nil || !app.modal.Dropdown {
 		t.Fatalf("expected clicking bottom Menu to open unified dropdown, got %+v", app.modal)
@@ -188,13 +195,56 @@ func TestWorkspaceSidebarAndTabButtons(t *testing.T) {
 	if app.modal.rect.Y+app.modal.rect.H > 39 {
 		t.Fatalf("expected bottom Menu dropdown to open above bottom bar: rect=%+v", app.modal.rect)
 	}
+	hasSettingsInMenu := false
+	hasInboxInMenu := false
+	hasCommandsInMenu := false
+	hasLegacyCmdInMenu := false
+	for _, it := range app.modal.Visible {
+		if strings.Contains(it.Label, "Settings") {
+			hasSettingsInMenu = true
+		}
+		if strings.Contains(it.Label, "Inbox") {
+			hasInboxInMenu = true
+		}
+		if it.Label == "Commands" {
+			hasCommandsInMenu = true
+		}
+		if it.Label == "Cmd" {
+			hasLegacyCmdInMenu = true
+		}
+	}
+	if !hasSettingsInMenu || !hasInboxInMenu || !hasCommandsInMenu || hasLegacyCmdInMenu {
+		t.Fatalf("expected Settings, Inbox, and Commands (not Cmd) in bottom Menu dropdown, got %+v", app.modal.Visible)
+	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
 	app.Draw()
 
-	// Clicking compact "+" directly in the top bar creates a new tab without adding a second header row.
+	// Clicking compact "+" in the top bar opens an anchored pane-type picker dropdown
+	// (same choices as Split: Terminal / Files / Diff / Agent / Settings) instead of defaulting to Agent.
 	clickLabel(0, " + ")
-	if ws.ActivePane().Kind != core.PaneAgent || ws.FindPaneByKind(core.PaneFiles) != nil || files.Rect.W != 0 {
-		t.Fatal("expected a new tab with its own panes and mouse hitboxes")
+	if app.modal == nil || !app.modal.Dropdown || app.modal.Title != "New Tab" {
+		t.Fatalf("expected clicking + to open anchored New Tab dropdown, got %+v", app.modal)
+	}
+	if app.modal.rect.Y != 1 {
+		t.Fatalf("expected New Tab dropdown directly below top bar, rect=%+v", app.modal.rect)
+	}
+	if len(ws.Layout.LeafIDs()) == 0 || ws.ActivePane() != files {
+		t.Fatal("opening + picker must not create a tab before the user picks a pane type")
+	}
+	// Pick "Agent" (4th item, index 3) from the + dropdown.
+	agentIdx := -1
+	for i, it := range app.modal.Visible {
+		if it.Label == "Agent" {
+			agentIdx = i
+			break
+		}
+	}
+	if agentIdx < 0 {
+		t.Fatalf("expected Agent choice in New Tab picker, got %+v", app.modal.Visible)
+	}
+	clickLabel(app.modal.itemRect.Y+agentIdx, "Agent")
+	if app.modal != nil || ws.ActivePane().Kind != core.PaneAgent || ws.FindPaneByKind(core.PaneFiles) != nil || files.Rect.W != 0 {
+		t.Fatal("expected picking Agent in + dropdown to create a new tab with its own panes and mouse hitboxes")
 	}
 	if app.canvasRect.Y != 1 {
 		t.Fatalf("expected tabs to stay in the single top bar row, canvas Y=%d", app.canvasRect.Y)
@@ -208,13 +258,34 @@ func TestWorkspaceSidebarAndTabButtons(t *testing.T) {
 	if strings.Contains(tabRow, "+ Tab") {
 		t.Fatalf("expected + Tab replaced by + in top bar: %s", tabRow)
 	}
-	if !strings.Contains(screenText(scr), "Tab 2/2") {
-		t.Fatal("expected the tab position in the bottom bar")
+	bottomRowTxt := strings.Split(strings.TrimSuffix(screenText(scr), "\n"), "\n")[39]
+	if !strings.Contains(bottomRowTxt, "Tab 2/2 ▴") {
+		t.Fatalf("expected upward Tab 2/2 ▴ button in the bottom bar: %s", bottomRowTxt)
 	}
+	// Clicking bottom-bar Tab 2/2 ▴ opens an anchored pull-up menu above the bottom bar.
+	clickLabel(39, "Tab 2/2 ▴")
+	if app.modal == nil || !app.modal.Dropdown || app.modal.Anchor == nil {
+		t.Fatalf("expected bottom Tab button to open anchored pull-up dropdown, got %+v", app.modal)
+	}
+	if app.modal.rect.Y+app.modal.rect.H > 39 {
+		t.Fatalf("expected bottom Tab pull-up menu above bottom bar: rect=%+v", app.modal.rect)
+	}
+	// Click the first tab inside the pull-up menu to switch back to tab 1.
+	clickLabel(app.modal.itemRect.Y, strings.TrimSpace(first))
+	if app.modal != nil || ws.ActivePane() != files {
+		t.Fatal("expected picking first tab from pull-up menu to restore its focused Files pane")
+	}
+
+	// Verify + picker can also create a non-Agent tab (e.g. Terminal).
+	clickLabel(0, " + ")
+	clickLabel(app.modal.itemRect.Y, "Terminal")
+	if ws.ActivePane().Kind != core.PaneTerminal {
+		t.Fatalf("expected picking Terminal in + dropdown to open a Terminal tab, got %v", ws.ActivePane().Kind)
+	}
+	// Close the extra Terminal tab before testing narrow overflow.
+	app.closeActiveTab()
+	app.Draw()
 	clickLabel(0, first)
-	if ws.ActivePane() != files {
-		t.Fatal("expected the first tab to restore its focused Files pane")
-	}
 
 	// Add a 3rd tab so narrow width (28 cols) overflows into the "Tabs" picker button.
 	app.newWorkspaceTab()
@@ -248,10 +319,15 @@ func TestTabShortcutsAndPrefixParity(t *testing.T) {
 		app.HandleEvent(tcell.NewEventKey(tcell.KeyNUL, "", tcell.ModCtrl))
 		key(str, tcell.ModNone)
 	}
-	key("N", tcell.ModAlt) // Alt+Shift+N
+	key("N", tcell.ModAlt) // Alt+Shift+N opens New Tab pane picker
+	if app.modal == nil || !strings.HasPrefix(app.modal.Title, "New Tab") {
+		t.Fatalf("expected Alt+Shift+N to open New Tab pane picker, got %+v", app.modal)
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone)) // pick Terminal
+	app.Draw()
 	second := ws.WorkspaceTab
-	if second == first {
-		t.Fatal("expected Alt+Shift+N to open a new tab")
+	if second == first || ws.ActivePane().Kind != core.PaneTerminal {
+		t.Fatalf("expected confirming Alt+Shift+N picker to open a new Terminal tab, active=%+v", ws.ActivePane())
 	}
 	key(",", tcell.ModAlt)
 	if ws.WorkspaceTab != first {
@@ -266,9 +342,21 @@ func TestTabShortcutsAndPrefixParity(t *testing.T) {
 		t.Fatal("expected Ctrl+Space , to go to the previous tab")
 	}
 	prefix("+")
+	if app.modal == nil || !strings.HasPrefix(app.modal.Title, "New Tab") {
+		t.Fatalf("expected Ctrl+Space + to open New Tab pane picker, got %+v", app.modal)
+	}
+	// Select Settings (last option) from the New Tab picker.
+	for i, it := range app.modal.Visible {
+		if it.Label == "Settings" {
+			app.modal.Selected = i
+			break
+		}
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.Draw()
 	third := ws.WorkspaceTab
-	if third == first || third == second {
-		t.Fatal("expected Ctrl+Space + to open a tab")
+	if third == first || third == second || ws.ActivePane().Kind != core.PaneConfig {
+		t.Fatalf("expected Ctrl+Space + -> Settings to open a Settings tab, active=%+v", ws.ActivePane())
 	}
 	key("W", tcell.ModAlt) // Alt+Shift+W, idle tab closes without asking
 	if app.modal != nil || ws.WorkspaceTab == third {
@@ -939,14 +1027,19 @@ func TestSidebarShowsAndControlsWorkspaceTabs(t *testing.T) {
 		t.Fatalf("expected Beta tab closed via sidebar ×, remaining tabs=%+v", tabs)
 	}
 
-	// Keyboard navigation in FocusSidebar: press 't' to add a tab, move with j/k and switch via Enter.
+	// Keyboard navigation in FocusSidebar: press 't' to open New Tab picker, confirm to add a tab, move with j/k and switch via Enter.
 	app.focus = FocusSidebar
 	app.sidebarIdx = 0 // ws1
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "t", tcell.ModNone))
 	app.Draw()
+	if app.modal == nil || !strings.HasPrefix(app.modal.Title, "New Tab") {
+		t.Fatalf("expected 't' in sidebar to open New Tab pane picker, got %+v", app.modal)
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.Draw()
 	_, tabs = app.mgr.WorkspaceTabs()
 	if len(tabs) != 2 || !tabs[1].Active {
-		t.Fatalf("expected 't' in sidebar to create and activate 2nd tab, got %+v", tabs)
+		t.Fatalf("expected confirming 't' picker in sidebar to create and activate 2nd tab, got %+v", tabs)
 	}
 	app.focus = FocusSidebar
 	app.sidebarIdx = 1 // child tab 1 (Alpha)
@@ -1018,6 +1111,7 @@ func TestInboxToastTopBadgeModalAndJumpToPane(t *testing.T) {
 		Kind:        "done",
 		Event:       "Stop",
 		Title:       "Done: Auth tests passed",
+		Body:        "All 42 authentication tests passed.\nReady for review in auth_test.go.",
 	})
 	app.Draw()
 	txt := screenText(scr)
@@ -1029,43 +1123,163 @@ func TestInboxToastTopBadgeModalAndJumpToPane(t *testing.T) {
 		t.Fatalf("expected unread inbox badge ✉ 1 in top bar: %s", topRow)
 	}
 
-	// 2. Press Alt+I -> opens Agent Inbox modal with the unread message.
-	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModAlt))
-	app.Draw()
-	if app.modal == nil || !strings.Contains(app.modal.Title, "Agent Inbox (1 unread)") {
-		t.Fatalf("expected Agent Inbox modal with 1 unread, got %+v", app.modal)
+	// 2. Open Menu -> click Inbox button -> opens Inbox as a dedicated workspace tab.
+	footer := strings.Split(txt, "\n")[39]
+	menuPos := strings.Index(footer, "Menu")
+	if menuPos < 0 {
+		t.Fatalf("expected Menu button in bottom bar: %s", footer)
 	}
-
-	// Activate the message item -> marks read (badge gone) and jumps focus to source Terminal pane.
-	msgIdx := -1
+	app.HandleEvent(tcell.NewEventMouse(menuPos+2, 39, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(menuPos+2, 39, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+	if app.modal == nil {
+		t.Fatal("expected Menu dropdown to open")
+	}
+	inboxIdx := -1
 	for i, it := range app.modal.Visible {
-		if strings.Contains(it.Label, "Auth tests passed") {
-			msgIdx = i
+		if strings.Contains(it.Label, "Inbox") && strings.Contains(it.Badge, "1") {
+			inboxIdx = i
 			break
 		}
 	}
-	if msgIdx < 0 {
-		t.Fatalf("missing inbox message item in modal: %+v", app.modal.Visible)
+	if inboxIdx < 0 {
+		t.Fatalf("expected Inbox item with unread badge in Menu dropdown, got %+v", app.modal.Visible)
 	}
-	app.activateModalItem(msgIdx)
+	app.activateModalItem(inboxIdx)
 	app.Draw()
-	if app.focus != FocusTerminal || ws.ActivePaneID != tp.ID {
-		t.Fatalf("expected activating inbox item to focus source terminal pane %d, got focus=%v active=%d", tp.ID, app.focus, ws.ActivePaneID)
+
+	if app.focus != FocusInbox || ws.ActivePane() == nil || ws.ActivePane().Kind != core.PaneInbox {
+		t.Fatalf("expected Menu Inbox to open and focus PaneInbox tab, got focus=%v active=%+v", app.focus, ws.ActivePane())
 	}
-	if app.mgr.UnreadInboxCount("human", 0) != 0 {
-		t.Fatalf("expected unread count 0 after opening message, got %d", app.mgr.UnreadInboxCount("human", 0))
+	_, tabs := app.mgr.WorkspaceTabs()
+	if len(tabs) != 2 || !tabs[1].Active || tabs[1].Title != "Inbox" {
+		t.Fatalf("expected Inbox opened as tab 2, got %+v", tabs)
+	}
+	inboxPane := ws.ActivePane()
+	iv := app.inboxView(inboxPane.ID)
+	if iv.detailID != 0 {
+		t.Fatalf("expected Inbox to start in list view, got detailID=%d", iv.detailID)
 	}
 
-	// 3. Slash command `/inbox @codex please review` posts a direct message from human to codex.
+	// 3. Press Enter on the message -> marks read and opens full Detail View.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.Draw()
+	if iv.detailID == 0 {
+		t.Fatal("expected Enter on inbox row to open message detail view")
+	}
+	if app.mgr.UnreadInboxCount("human", 0) != 0 {
+		t.Fatalf("expected unread count 0 after opening message detail, got %d", app.mgr.UnreadInboxCount("human", 0))
+	}
+	detailScreen := screenText(scr)
+	if !strings.Contains(detailScreen, "All 42 authentication tests passed.") || !strings.Contains(detailScreen, "Back") {
+		t.Fatalf("expected full message body and Back button in detail view:\n%s", detailScreen)
+	}
+
+	// 4. Press Esc in Detail View -> returns to Inbox list; press Esc again -> closes Inbox tab back to Tab 1.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+	app.Draw()
+	if iv.detailID != 0 || app.focus != FocusInbox {
+		t.Fatalf("expected first Esc to exit detail view back to Inbox list, got detailID=%d focus=%v", iv.detailID, app.focus)
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+	app.Draw()
+	_, tabs = app.mgr.WorkspaceTabs()
+	if len(tabs) != 1 || !tabs[0].Active || app.focus == FocusInbox {
+		t.Fatalf("expected second Esc to close Inbox tab and return to Tab 1, got tabs=%+v focus=%v", tabs, app.focus)
+	}
+
+	// 5. Press Alt+I -> reopens Inbox tab; Enter opens detail; press g -> jumps focus to source Terminal pane.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModAlt))
+	app.Draw()
+	if app.focus != FocusInbox {
+		t.Fatalf("expected Alt+I to open FocusInbox, got %v", app.focus)
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.Draw()
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone))
+	app.Draw()
+	if app.focus != FocusTerminal || ws.ActivePaneID != tp.ID {
+		t.Fatalf("expected pressing g in inbox detail to focus source terminal pane %d, got focus=%v active=%d", tp.ID, app.focus, ws.ActivePaneID)
+	}
+
+	// 6. Inline compose (`n`) in Inbox tab posts a direct message from human to codex.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModAlt))
+	app.Draw()
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone)) // exit detail if still open
+	app.Draw()
+	if app.focus != FocusInbox {
+		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModAlt))
+		app.Draw()
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone))
+	for _, r := range "@codex please review" {
+		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone))
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	direct := app.mgr.ListInbox(inbox.Filter{DirectTo: "codex"})
+	if len(direct) != 1 || direct[0].From != "human" || direct[0].Body != "please review" {
+		t.Fatalf("expected direct message to codex via inline inbox compose, got %+v", direct)
+	}
+
+	// 7. Slash command `/inbox @gemini check diff` also posts a direct message.
 	app.mgr.FocusKind(core.PaneAgent)
 	app.SyncFocusWithActivePane()
 	ap := ws.ActivePane()
 	av := app.agentView(ap.ID)
-	av.input = []rune("/inbox @codex please review")
+	av.input = []rune("/inbox @gemini check diff")
 	av.cursor = len(av.input)
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	direct := app.mgr.ListInbox(inbox.Filter{DirectTo: "codex"})
-	if len(direct) != 1 || direct[0].From != "human" || direct[0].Body != "please review" {
-		t.Fatalf("expected direct message to codex via /inbox slash command, got %+v", direct)
+	directGemini := app.mgr.ListInbox(inbox.Filter{DirectTo: "gemini"})
+	if len(directGemini) != 1 || directGemini[0].From != "human" || directGemini[0].Body != "check diff" {
+		t.Fatalf("expected direct message to gemini via /inbox slash command, got %+v", directGemini)
+	}
+}
+
+func TestTerminalFaintBlendAndCursorStyle(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 36)
+	app.SetTheme("github-light", false)
+
+	// 1. Faint/dim text on a light theme must be visibly blended toward white BG rather than solid FG.
+	normalSt := app.uvCellStyle(uv.Style{})
+	faintSt := app.uvCellStyle(uv.Style{Attrs: uv.AttrFaint})
+	nr, ng, nb := normalSt.GetForeground().RGB()
+	fr, fg, fb := faintSt.GetForeground().RGB()
+	if fr <= nr+40 || fg <= ng+40 || fb <= nb+40 {
+		t.Fatalf("expected AttrFaint on github-light to blend visibly lighter than solid fg: normal=(%d,%d,%d) faint=(%d,%d,%d)", nr, ng, nb, fr, fg, fb)
+	}
+	if faintSt.HasDim() {
+		t.Fatalf("expected explicit RGB blend instead of relying on SGR 2 Dim for RGB themes")
+	}
+
+	// 2. Low-contrast reverse cell (e.g. near-white fg on white bg) falls back to high-contrast theme inversion.
+	revSt := app.uvCellStyle(uv.Style{
+		Fg:    color.RGBA{R: 250, G: 250, B: 250, A: 255},
+		Attrs: uv.AttrReverse,
+	})
+	if diff := colorLuminanceDiff(revSt.GetForeground(), revSt.GetBackground()); diff < 120 {
+		t.Fatalf("expected high contrast on guarded reverse cell, got luminance diff %d", diff)
+	}
+
+	// 3. RGB theme cursor color uses palette FG; terminal-default uses ColorReset and native Dim/Reverse.
+	if got := app.defaultCursorColor(); got != app.palette.FG {
+		t.Fatalf("expected defaultCursorColor=%v for RGB theme, got %v", app.palette.FG, got)
+	}
+	app.SetTheme("terminal-default", false)
+	if got := app.defaultCursorColor(); got != tcell.ColorReset {
+		t.Fatalf("expected ColorReset for terminal-default theme, got %v", got)
+	}
+	if defFaint := app.uvCellStyle(uv.Style{Attrs: uv.AttrFaint}); !defFaint.HasDim() {
+		t.Fatal("expected native Dim preserved on terminal-default theme")
+	}
+
+	// 4. VT cursor style translation.
+	if got := vtCursorStyleToTcell(xvt.CursorBar, false); got != tcell.CursorStyleSteadyBar {
+		t.Fatalf("expected SteadyBar, got %v", got)
+	}
+	if got := vtCursorStyleToTcell(xvt.CursorUnderline, true); got != tcell.CursorStyleBlinkingUnderline {
+		t.Fatalf("expected BlinkingUnderline, got %v", got)
+	}
+	if got := vtCursorStyleToTcell(xvt.CursorBlock, false); got != tcell.CursorStyleSteadyBlock {
+		t.Fatalf("expected SteadyBlock, got %v", got)
 	}
 }

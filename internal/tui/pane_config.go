@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
+	"dodo/internal/agent/skills"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"github.com/gdamore/tcell/v3"
@@ -19,15 +22,24 @@ type configPageKind uint8
 
 const (
 	configPageRoot configPageKind = iota
+	configPageGeneral
+	configPageDefaultAgent
+	configPageActivityIcons
+	configPageExtraPaths
 	configPageModel
 	configPageMode
 	configPageEffort
+	configPageDisplay
 	configPageThinking
 	configPageAPIKeys
 	configPageEndpoints
 	configPageProviderDetail
 	configPageSafety
+	configPageAgents
+	configPageAgentDetail
 	configPageHooks
+	configPageMCP
+	configPageSkills
 	configPageTheme
 	configPageSessions
 )
@@ -35,6 +47,7 @@ const (
 type configPageFrame struct {
 	kind       configPageKind
 	providerID string
+	agentID    string
 	selected   int
 	scroll     int
 	filter     string
@@ -68,6 +81,8 @@ type configPaneView struct {
 	harnesses        []config.ExternalHarnessStatus
 	harnessesDone    bool
 	hookProjectScope bool
+	skills           []skills.Skill
+	skillsDone       bool
 	listRect         core.Rect
 	firstRow         int
 }
@@ -108,15 +123,21 @@ func (a *App) configView(paneID int) *configPaneView {
 	return v
 }
 
+// initConfigPane ensures a Settings pane has its initial harness snapshot ready.
+func (a *App) initConfigPane(p *core.Pane) {
+	if p == nil || p.Kind != core.PaneConfig {
+		return
+	}
+	v := a.configView(p.ID)
+	if !v.harnessesDone {
+		a.refreshConfigHarnesses(v)
+	}
+}
+
 // openConfigPane opens or focuses the interactive Settings pane in the active tab.
 func (a *App) openConfigPane() {
 	p := a.mgr.FocusKind(core.PaneConfig)
-	if p != nil {
-		v := a.configView(p.ID)
-		if !v.harnessesDone {
-			a.refreshConfigHarnesses(v)
-		}
-	}
+	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
@@ -133,6 +154,28 @@ func (a *App) openHooksConfigPane() {
 		}
 	}
 	a.SyncFocusWithActivePane()
+}
+
+func (a *App) refreshConfigSkills(v *configPaneView) {
+	if v == nil {
+		return
+	}
+	wsRoot := ""
+	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		wsRoot = ws.Root
+	}
+	cfgDir := ""
+	if a.cfg.FilePath != "" {
+		cfgDir = filepath.Dir(a.cfg.FilePath)
+	}
+	cat := skills.Discover(context.Background(), skills.DiscoverOptions{
+		WorkspaceRoot: wsRoot,
+		Backend:       a.mgr.Backend(),
+		ConfigDir:     cfgDir,
+		Config:        a.cfg.NativeAgent.Skills,
+	})
+	v.skills = cat.All()
+	v.skillsDone = true
 }
 
 func (a *App) refreshConfigHarnesses(v *configPaneView) {
@@ -176,12 +219,22 @@ func (f configPageFrame) title() string {
 	switch f.kind {
 	case configPageRoot:
 		return "Settings"
+	case configPageGeneral:
+		return "General & Workbench"
+	case configPageDefaultAgent:
+		return "Default Agent"
+	case configPageActivityIcons:
+		return "Activity Icons"
+	case configPageExtraPaths:
+		return "Extra PATH Directories"
 	case configPageModel:
 		return "Model & Provider"
 	case configPageMode:
 		return "Default Mode"
 	case configPageEffort:
 		return "Reasoning Effort"
+	case configPageDisplay:
+		return "Display & Transcript"
 	case configPageThinking:
 		return "Thinking Display"
 	case configPageAPIKeys:
@@ -192,8 +245,16 @@ func (f configPageFrame) title() string {
 		return f.providerID
 	case configPageSafety:
 		return "Safety & Budgets"
+	case configPageAgents:
+		return "ACP Agents"
+	case configPageAgentDetail:
+		return f.agentID
 	case configPageHooks:
 		return "Agent Hooks"
+	case configPageMCP:
+		return "MCP Servers"
+	case configPageSkills:
+		return "Skills"
 	case configPageTheme:
 		return "Theme"
 	case configPageSessions:
@@ -259,7 +320,81 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		if provID != "" && model != "" {
 			modelSummary = provID + " / " + model
 		}
+		defaultAgent := fallback(a.cfg.DefaultAgent, config.NativeAgentID)
+
+		// Summarize API keys configured across enabled providers.
+		readyKeys, totalProviders := 0, 0
+		for _, pid := range config.SortedProviderIDs(providers) {
+			pc := providers[pid]
+			if pc.Disabled {
+				continue
+			}
+			totalProviders++
+			if _, src := config.ResolveProviderAPIKey(pid, pc, a.cfg.AgentSecrets); src != "" || pid == "ollama" {
+				readyKeys++
+			}
+		}
+		keysBadge, keysStyle := "Keys", "muted"
+		if totalProviders > 0 {
+			keysBadge = fmt.Sprintf("%d/%d ready", readyKeys, totalProviders)
+			if readyKeys > 0 {
+				keysStyle = "success"
+			}
+		}
+
+		// Summarize ACP agents.
+		acpAgents := a.cfg.Agents
+		if len(acpAgents) == 0 {
+			acpAgents = config.DefaultAgents()
+		}
+		enabledAgents := 0
+		for _, ac := range acpAgents {
+			if !ac.Disabled {
+				enabledAgents++
+			}
+		}
+		agentsBadge := fmt.Sprintf("%d/%d", enabledAgents, len(acpAgents))
+
+		// Summarize MCP servers.
+		mcpBadge, mcpStyle := "none", "muted"
+		if len(na.MCPServers) > 0 {
+			activeMCP := 0
+			for _, m := range na.MCPServers {
+				if !m.Disabled {
+					activeMCP++
+				}
+			}
+			mcpBadge = fmt.Sprintf("%d/%d", activeMCP, len(na.MCPServers))
+			if activeMCP > 0 {
+				mcpStyle = "success"
+			}
+		}
+
+		// Summarize Skills.
+		skillsBadge, skillsStyle := "Skills", "muted"
+		if v.skillsDone {
+			enabledSkills := 0
+			for _, sk := range v.skills {
+				if !sk.Disabled && sk.ShadowedBy == "" {
+					enabledSkills++
+				}
+			}
+			skillsBadge = fmt.Sprintf("%d/%d", enabledSkills, len(v.skills))
+			if enabledSkills > 0 {
+				skillsStyle = "success"
+			}
+		} else if len(na.Skills.Disabled) > 0 {
+			skillsBadge = fmt.Sprintf("%d disabled", len(na.Skills.Disabled))
+		}
+
 		return []configItem{
+			{
+				label:      "General & Workbench",
+				detail:     fmt.Sprintf("Default agent (%s), icons (%s), mouse, scrollback, shell, PATH & Diff review", defaultAgent, fallback(a.cfg.ActivityIcons, "auto")),
+				badge:      defaultAgent + " " + navGlyph,
+				badgeStyle: "accent",
+				action:     func() { v.push(configPageFrame{kind: configPageGeneral}) },
+			},
 			{
 				label:      "Model & Provider",
 				detail:     fmt.Sprintf("Active: %s (saved to config.json)", fallback(modelSummary, "not configured")),
@@ -282,10 +417,124 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				action:     func() { v.push(configPageFrame{kind: configPageEffort}) },
 			},
 			{
+				label:      "Display & Transcript",
+				detail:     fmt.Sprintf("Thinking: %s · Tool args: %s · Timestamps: %s", na.UI.EffectiveThinkingDisplay(), boolBadge(na.UI.EffectiveShowToolArgs()), boolBadge(na.UI.EffectiveShowTimestamps())),
+				badge:      na.UI.EffectiveThinkingDisplay() + " " + navGlyph,
+				badgeStyle: "muted",
+				action:     func() { v.push(configPageFrame{kind: configPageDisplay}) },
+			},
+			{
+				label:      "API Keys (0600 Secrets)",
+				detail:     "Set or clear provider API keys and hot-apply to live sessions",
+				badge:      keysBadge + " " + navGlyph,
+				badgeStyle: keysStyle,
+				action:     func() { v.push(configPageFrame{kind: configPageAPIKeys}) },
+			},
+			{
+				label:      "Provider Endpoints & Custom Models",
+				detail:     "Edit BaseURL, allowInsecureHTTP (LAN), or add custom model IDs",
+				badge:      fmt.Sprintf("%d providers %s", len(providers), navGlyph),
+				badgeStyle: "muted",
+				action:     func() { v.push(configPageFrame{kind: configPageEndpoints}) },
+			},
+			{
+				label:      "Safety, Context & Budgets",
+				detail:     "AutoCompact, threshold, RepoMap, Sandbox, Sensitive files, Context/Output/Step/Cost & Subagent",
+				badge:      na.EffectiveSensitiveFilePolicy() + " " + navGlyph,
+				badgeStyle: "muted",
+				action:     func() { v.push(configPageFrame{kind: configPageSafety}) },
+			},
+			{
+				label:      "ACP Agents",
+				detail:     "Configure external ACP agents (command, args, permissions & inheritHooks)",
+				badge:      agentsBadge + " " + navGlyph,
+				badgeStyle: "muted",
+				action:     func() { v.push(configPageFrame{kind: configPageAgents}) },
+			},
+			a.rootHooksSummaryItem(v, navGlyph),
+			{
+				label:      "MCP Servers",
+				detail:     "Manage stdio / HTTP Model Context Protocol servers (nativeAgent.mcpServers)",
+				badge:      mcpBadge + " " + navGlyph,
+				badgeStyle: mcpStyle,
+				action:     func() { v.push(configPageFrame{kind: configPageMCP}) },
+			},
+			{
+				label:      "Skills",
+				detail:     "Enable/disable discovered SKILL.md skills, compat dirs & extra skill paths",
+				badge:      skillsBadge + " " + navGlyph,
+				badgeStyle: skillsStyle,
+				action: func() {
+					a.refreshConfigSkills(v)
+					v.push(configPageFrame{kind: configPageSkills})
+				},
+			},
+			{
+				label:      "Theme",
+				detail:     "Switch color palette live and persist to config.json",
+				badge:      fallback(a.cfg.Theme.Name, "dodo") + " " + navGlyph,
+				badgeStyle: "muted",
+				action:     func() { v.push(configPageFrame{kind: configPageTheme}) },
+			},
+			{
+				label:      "Session History",
+				detail:     "Browse and resume saved Native Agent conversations in this workspace",
+				badge:      "Sessions " + navGlyph,
+				badgeStyle: "muted",
+				action: func() {
+					v.sessions = nil
+					v.sessionsErr = ""
+					v.sessionsDone = false
+					if ag != nil {
+						s, err := ag.ListSessions(30)
+						if err != nil {
+							v.sessionsErr = err.Error()
+						} else {
+							v.sessions = s
+						}
+					}
+					v.sessionsDone = true
+					v.push(configPageFrame{kind: configPageSessions})
+				},
+			},
+			{
+				label:      "Reload Config from Disk",
+				detail:     "Re-read config.json & secrets and hot-apply to all live sessions",
+				badge:      "Reload",
+				badgeStyle: "accent",
+				action: func() {
+					a.reloadConfig(true)
+					a.refreshConfigHarnesses(v)
+					if v.skillsDone {
+						a.refreshConfigSkills(v)
+					}
+				},
+			},
+		}
+
+	case configPageGeneral:
+		return a.buildGeneralConfigItems(v)
+
+	case configPageDefaultAgent:
+		return a.buildDefaultAgentConfigItems()
+
+	case configPageActivityIcons:
+		return a.buildActivityIconsConfigItems()
+
+	case configPageExtraPaths:
+		return a.buildExtraPathsConfigItems(v)
+
+	case configPageDisplay:
+		navGlyph := "›"
+		if a.ascii {
+			navGlyph = ">"
+		}
+		return []configItem{
+			{
 				label:      "Thinking Display",
 				detail:     "How thinking chains appear during & after streaming",
 				badge:      na.UI.EffectiveThinkingDisplay() + " " + navGlyph,
-				badgeStyle: "muted",
+				badgeStyle: "accent",
 				action:     func() { v.push(configPageFrame{kind: configPageThinking}) },
 			},
 			{
@@ -321,63 +570,6 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 					}
 					a.Toast("Show timestamps: " + boolBadge(next))
 				},
-			},
-			{
-				label:      "API Keys (0600 Secrets)",
-				detail:     "Set or clear provider API keys and hot-apply to live sessions",
-				badge:      "Keys " + navGlyph,
-				badgeStyle: "muted",
-				action:     func() { v.push(configPageFrame{kind: configPageAPIKeys}) },
-			},
-			{
-				label:      "Provider Endpoints & Custom Models",
-				detail:     "Edit BaseURL, allowInsecureHTTP (LAN), or add custom model IDs",
-				badge:      "Endpoints " + navGlyph,
-				badgeStyle: "muted",
-				action:     func() { v.push(configPageFrame{kind: configPageEndpoints}) },
-			},
-			{
-				label:      "Safety, Context & Budgets",
-				detail:     "AutoCompact, RepoMap, Sandbox, Sensitive files, Context/Step/Cost limits",
-				badge:      "Safety " + navGlyph,
-				badgeStyle: "muted",
-				action:     func() { v.push(configPageFrame{kind: configPageSafety}) },
-			},
-			a.rootHooksSummaryItem(v, navGlyph),
-			{
-				label:      "Theme",
-				detail:     "Switch color palette live and persist to config.json",
-				badge:      fallback(a.cfg.Theme.Name, "dodo") + " " + navGlyph,
-				badgeStyle: "muted",
-				action:     func() { v.push(configPageFrame{kind: configPageTheme}) },
-			},
-			{
-				label:      "Session History",
-				detail:     "Browse and resume saved Native Agent conversations in this workspace",
-				badge:      "Sessions " + navGlyph,
-				badgeStyle: "muted",
-				action: func() {
-					v.sessions = nil
-					v.sessionsErr = ""
-					v.sessionsDone = false
-					if ag != nil {
-						s, err := ag.ListSessions(30)
-						if err != nil {
-							v.sessionsErr = err.Error()
-						} else {
-							v.sessions = s
-						}
-					}
-					v.sessionsDone = true
-					v.push(configPageFrame{kind: configPageSessions})
-				},
-			},
-			{
-				label:      "Reload Config from Disk",
-				detail:     "Re-read config.json & secrets and hot-apply to all live sessions",
-				badge:      "Reload",
-				badgeStyle: "accent",
-				action:     func() { a.reloadConfig(true) },
 			},
 		}
 
@@ -782,6 +974,10 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		if na.ContextWindow > 0 {
 			ctxLbl = formatCompactTokens(na.ContextWindow)
 		}
+		outLbl := "auto"
+		if na.MaxOutputTokens > 0 {
+			outLbl = formatCompactTokens(na.MaxOutputTokens)
+		}
 		stepLbl := "unlimited"
 		if na.MaxStepsPerTurn > 0 {
 			stepLbl = strconv.Itoa(na.MaxStepsPerTurn)
@@ -791,16 +987,81 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 			costLbl = fmt.Sprintf("$%.2f", na.MaxCostUSDPerTurn)
 		}
 		timeoutLbl := fmt.Sprintf("%ds", na.EffectivePermissionTimeoutSec())
+		thresholdPct := int(na.EffectiveCompactionThreshold()*100 + 0.5)
+		subagentLbl := "inherit"
+		if na.SubagentProvider != "" && na.SubagentModel != "" {
+			subagentLbl = na.SubagentProvider + "/" + na.SubagentModel
+		} else if na.SubagentModel != "" {
+			subagentLbl = na.SubagentModel
+		} else if na.SubagentProvider != "" {
+			subagentLbl = na.SubagentProvider
+		}
 		return []configItem{
 			{
 				label:      "Auto-Compact Context",
-				detail:     fmt.Sprintf("Automatically summarize history at %.0f%% context", na.EffectiveCompactionThreshold()*100),
+				detail:     fmt.Sprintf("Automatically summarize history at %d%% context", thresholdPct),
 				badge:      boolBadge(na.EffectiveAutoCompact()),
 				badgeStyle: boolBadgeStyle(na.EffectiveAutoCompact()),
 				action: func() {
 					next := !na.EffectiveAutoCompact()
 					_ = a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.AutoCompact = &next; return nil })
 					a.Toast("Auto-Compact: " + boolBadge(next))
+				},
+			},
+			{
+				label:      "Compaction Threshold (%)",
+				detail:     "Context occupancy threshold for auto-compaction (40..95%, default 80%)",
+				badge:      fmt.Sprintf("%d%%", thresholdPct),
+				badgeStyle: "accent",
+				action: func() {
+					v.edit = &configInlineEdit{
+						title:       "Compaction Threshold (%)",
+						placeholder: "40..95 (e.g. 80) or 0.40..0.95; empty resets to 80%",
+						value:       strconv.Itoa(thresholdPct),
+						onSubmit: func(val string) bool {
+							raw := strings.TrimSuffix(strings.TrimSpace(val), "%")
+							if raw == "" {
+								if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.CompactionThreshold = 0; return nil }); err != nil {
+									a.Toast("Save failed: " + err.Error())
+									return false
+								}
+								a.Toast("Compaction threshold reset to default (80%)")
+								return true
+							}
+							f, err := strconv.ParseFloat(raw, 64)
+							if err != nil {
+								a.Toast("Enter a percentage between 40 and 95 (or 0.40..0.95)")
+								return false
+							}
+							if f > 1 {
+								f = f / 100.0
+							}
+							if f < 0.40 || f > 0.95 {
+								a.Toast("Threshold must be between 40% and 95%")
+								return false
+							}
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.CompactionThreshold = f; return nil }); err != nil {
+								a.Toast("Save failed: " + err.Error())
+								return false
+							}
+							a.Toast(fmt.Sprintf("Compaction threshold: %.0f%%", f*100))
+							return true
+						},
+					}
+				},
+			},
+			{
+				label:      "Background Compaction",
+				detail:     "Prepare context summaries asynchronously before hitting the threshold",
+				badge:      boolBadge(na.BackgroundCompaction),
+				badgeStyle: boolBadgeStyle(na.BackgroundCompaction),
+				action: func() {
+					next := !na.BackgroundCompaction
+					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.BackgroundCompaction = next; return nil }); err != nil {
+						a.Toast("Save failed: " + err.Error())
+						return
+					}
+					a.Toast("Background compaction: " + boolBadge(next))
 				},
 			},
 			{
@@ -881,6 +1142,36 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				},
 			},
 			{
+				label:      "Max Output Tokens Override",
+				detail:     "0 = use model default (or 256..200000 tokens)",
+				badge:      outLbl,
+				badgeStyle: "accent",
+				action: func() {
+					v.edit = &configInlineEdit{
+						title:       "Max Output Tokens Override",
+						placeholder: "0 = auto, or e.g. 8192, 16384",
+						value:       strconv.Itoa(na.MaxOutputTokens),
+						onSubmit: func(val string) bool {
+							n, err := strconv.Atoi(strings.TrimSpace(val))
+							if err != nil || (n != 0 && (n < 256 || n > 200_000)) {
+								a.Toast("Enter 0 (auto) or an integer between 256 and 200000")
+								return false
+							}
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.MaxOutputTokens = n; return nil }); err != nil {
+								a.Toast("Save failed: " + err.Error())
+								return false
+							}
+							if n == 0 {
+								a.Toast("Max output tokens reset to model default")
+							} else {
+								a.Toast("Max output tokens: " + formatCompactTokens(n))
+							}
+							return true
+						},
+					}
+				},
+			},
+			{
 				label:      "Max Steps per Turn",
 				detail:     "0 = unlimited (pause turn after N LLM steps)",
 				badge:      stepLbl,
@@ -949,10 +1240,67 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 					}
 				},
 			},
+			{
+				label:      "Subagent Model Override",
+				detail:     "Optional faster/cheaper provider/model for subagents (empty inherits main model)",
+				badge:      subagentLbl,
+				badgeStyle: "muted",
+				action: func() {
+					curVal := ""
+					if na.SubagentProvider != "" && na.SubagentModel != "" {
+						curVal = na.SubagentProvider + "/" + na.SubagentModel
+					} else if na.SubagentModel != "" {
+						curVal = na.SubagentModel
+					}
+					v.edit = &configInlineEdit{
+						title:       "Subagent Model (provider/model or model)",
+						placeholder: "e.g. anthropic/claude-haiku-4-5 (empty clears)",
+						value:       curVal,
+						onSubmit: func(val string) bool {
+							raw := strings.TrimSpace(val)
+							var sp, sm string
+							if raw != "" {
+								if slash := strings.IndexByte(raw, '/'); slash > 0 {
+									sp = strings.TrimSpace(raw[:slash])
+									sm = strings.TrimSpace(raw[slash+1:])
+								} else {
+									sm = raw
+								}
+							}
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+								c.SubagentProvider = sp
+								c.SubagentModel = sm
+								return nil
+							}); err != nil {
+								a.Toast("Save failed: " + err.Error())
+								return false
+							}
+							if raw == "" {
+								a.Toast("Subagent model reset to inherit main model")
+							} else {
+								a.Toast("Subagent model: " + raw)
+							}
+							return true
+						},
+					}
+				},
+			},
 		}
+
+	case configPageAgents:
+		return a.buildAgentsConfigItems(v)
+
+	case configPageAgentDetail:
+		return a.buildAgentDetailConfigItems(v, cur.agentID)
 
 	case configPageHooks:
 		return a.buildHooksConfigItems(v)
+
+	case configPageMCP:
+		return a.buildMCPConfigItems(v)
+
+	case configPageSkills:
+		return a.buildSkillsConfigItems(v)
 
 	case configPageTheme:
 		presets := config.ThemePresets()
@@ -1025,6 +1373,7 @@ func boolBadgeStyle(v bool) string {
 func (a *App) rootHooksSummaryItem(v *configPaneView, navGlyph string) configItem {
 	badge := "Hooks"
 	bStyle := "muted"
+	lifecycleCount := len(a.cfg.NativeAgent.Hooks)
 	if v.harnessesDone {
 		hooked, detected, needsRepair := 0, 0, 0
 		for _, h := range v.harnesses {
@@ -1050,9 +1399,21 @@ func (a *App) rootHooksSummaryItem(v *configPaneView, navGlyph string) configIte
 			bStyle = "accent"
 		}
 	}
+	if lifecycleCount > 0 {
+		ruleStr := fmt.Sprintf("%d rule", lifecycleCount)
+		if lifecycleCount > 1 {
+			ruleStr += "s"
+		}
+		if badge == "Hooks" {
+			badge = ruleStr
+			bStyle = "accent"
+		} else {
+			badge += " · " + ruleStr
+		}
+	}
 	return configItem{
 		label:      "Agent Hooks (Harnesses)",
-		detail:     "Detect installed harnesses (Claude, Gemini, Codex, Cursor, OpenCode, Pi, AGY) & install/uninstall hooks",
+		detail:     "External harnesses (Claude, Gemini, Codex, Cursor, OpenCode, Pi, AGY) & dodo lifecycle hooks",
 		badge:      badge + " " + navGlyph,
 		badgeStyle: bStyle,
 		action: func() {
@@ -1302,7 +1663,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		},
 	})
 
-	// Show configured config.json lifecycle hooks (nativeAgent.hooks) with live ON/OFF toggle.
+	// Show configured config.json lifecycle hooks (nativeAgent.hooks) with full management.
 	for i, hk := range a.cfg.NativeAgent.Hooks {
 		idx := i
 		h := hk
@@ -1314,24 +1675,1247 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		if len(h.Args) > 0 {
 			cmdSummary += " " + strings.Join(h.Args, " ")
 		}
+		detail := fmt.Sprintf("%s · %ds", cmdSummary, h.EffectiveTimeoutSec())
 		items = append(items, configItem{
 			label:      fmt.Sprintf("[dodo] %s (%s)", h.Event, tool),
-			detail:     cmdSummary,
+			detail:     detail,
 			badge:      boolBadge(!h.Disabled),
 			badgeStyle: boolBadgeStyle(!h.Disabled),
 			action: func() {
-				nextDisabled := !h.Disabled
-				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-					if idx < 0 || idx >= len(c.Hooks) {
-						return fmt.Errorf("hook index %d out of range", idx)
+				a.openManageLifecycleHookModal(v, idx, h)
+			},
+		})
+	}
+	items = append(items, configItem{
+		label:      "+ Add Dodo Lifecycle Hook…",
+		detail:     "Create a PreToolUse / PostToolUse / PostEdit / Stop shell hook in config.json",
+		badge:      "Add Hook",
+		badgeStyle: "accent",
+		action: func() {
+			a.openAddLifecycleHookModal(v)
+		},
+	})
+	return items
+}
+
+func (a *App) openAddLifecycleHookModal(v *configPaneView) {
+	events := []struct {
+		id, detail string
+	}{
+		{"PreToolUse", "Run before a Native Agent tool executes"},
+		{"PostToolUse", "Run after a Native Agent tool finishes"},
+		{"PostEdit", "Run after file edits (e.g. gofmt / prettier / linter)"},
+		{"Stop", "Run when a Native Agent turn finishes"},
+	}
+	items := make([]ModalItem, 0, len(events))
+	for _, ev := range events {
+		eventID := ev.id
+		items = append(items, ModalItem{
+			Label:  eventID,
+			Detail: ev.detail,
+			Action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Hook Command (" + eventID + ")",
+					placeholder: "e.g. gofmt -w $DODO_FILE  or  /path/to/hook.sh",
+					onSubmit: func(raw string) bool {
+						fields := strings.Fields(strings.TrimSpace(raw))
+						if len(fields) == 0 {
+							a.Toast("Enter a command to execute")
+							return false
+						}
+						hk := config.AgentHookConfig{
+							Event:   eventID,
+							Command: fields[0],
+							Args:    fields[1:],
+						}
+						if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+							c.Hooks = append(c.Hooks, hk)
+							return nil
+						}); err != nil {
+							a.Toast("Save hook failed: " + err.Error())
+							return false
+						}
+						a.Toast("Added lifecycle hook: " + eventID)
+						return true
+					},
+				}
+			},
+		})
+	}
+	a.openModal(&Modal{
+		Title:       "Add Dodo Lifecycle Hook",
+		Placeholder: "Select hook event…",
+		Hint:        "Enter chooses event · Esc cancels",
+		Items:       items,
+		NoBack:      true,
+		mouseSelect: true,
+	})
+}
+
+func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.AgentHookConfig) {
+	tool := fallback(h.MatchTool, "*")
+	cmdLine := h.Command
+	if len(h.Args) > 0 {
+		cmdLine += " " + strings.Join(h.Args, " ")
+	}
+	toggleLbl := "Disable Hook"
+	if h.Disabled {
+		toggleLbl = "Enable Hook"
+	}
+	a.openModal(&Modal{
+		Title: fmt.Sprintf("Lifecycle Hook: %s (%s)", h.Event, tool),
+		BodyLines: []string{
+			"Command: " + cmdLine,
+			fmt.Sprintf("Matcher: %s · Timeout: %ds · Status: %s", tool, h.EffectiveTimeoutSec(), boolBadge(!h.Disabled)),
+		},
+		Hint: "Enter select · Esc cancel",
+		Items: []ModalItem{
+			{
+				Label:  toggleLbl,
+				Detail: "Switch this lifecycle hook ON / OFF in config.json",
+				Badge:  boolBadge(h.Disabled),
+				Action: func() {
+					nextDisabled := !h.Disabled
+					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+						if idx < 0 || idx >= len(c.Hooks) {
+							return fmt.Errorf("hook index %d out of range", idx)
+						}
+						c.Hooks[idx].Disabled = nextDisabled
+						return nil
+					}); err != nil {
+						a.Toast("Save hook failed: " + err.Error())
+						return
 					}
-					c.Hooks[idx].Disabled = nextDisabled
-					return nil
-				}); err != nil {
-					a.Toast("Save hook failed: " + err.Error())
+					a.Toast(fmt.Sprintf("Hook %s: %s", h.Event, boolBadge(!nextDisabled)))
+				},
+			},
+			{
+				Label:  "Edit Command & Args…",
+				Detail: cmdLine,
+				Badge:  "Edit",
+				Action: func() {
+					v.edit = &configInlineEdit{
+						title:       "Hook Command (" + h.Event + ")",
+						placeholder: "command [args…]",
+						value:       cmdLine,
+						onSubmit: func(raw string) bool {
+							fields := strings.Fields(strings.TrimSpace(raw))
+							if len(fields) == 0 {
+								a.Toast("Command is required")
+								return false
+							}
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+								if idx < 0 || idx >= len(c.Hooks) {
+									return fmt.Errorf("hook index %d out of range", idx)
+								}
+								c.Hooks[idx].Command = fields[0]
+								c.Hooks[idx].Args = fields[1:]
+								return nil
+							}); err != nil {
+								a.Toast("Save hook failed: " + err.Error())
+								return false
+							}
+							a.Toast("Updated hook command")
+							return true
+						},
+					}
+				},
+			},
+			{
+				Label:  "Edit Tool Matcher…",
+				Detail: "Exact tool name (e.g. Bash, Write, Edit) or * for all tools",
+				Badge:  tool,
+				Action: func() {
+					v.edit = &configInlineEdit{
+						title:       "Tool Matcher (" + h.Event + ")",
+						placeholder: "* or tool name (empty = all)",
+						value:       h.MatchTool,
+						onSubmit: func(raw string) bool {
+							m := strings.TrimSpace(raw)
+							if m == "*" {
+								m = ""
+							}
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+								if idx < 0 || idx >= len(c.Hooks) {
+									return fmt.Errorf("hook index %d out of range", idx)
+								}
+								c.Hooks[idx].MatchTool = m
+								return nil
+							}); err != nil {
+								a.Toast("Save hook failed: " + err.Error())
+								return false
+							}
+							a.Toast("Updated hook matcher: " + fallback(m, "*"))
+							return true
+						},
+					}
+				},
+			},
+			{
+				Label:  "Edit Timeout (sec)…",
+				Detail: "0 = default 15s (1..120s)",
+				Badge:  fmt.Sprintf("%ds", h.EffectiveTimeoutSec()),
+				Action: func() {
+					v.edit = &configInlineEdit{
+						title:       "Hook Timeout (seconds)",
+						placeholder: "0 = default 15s (1..120)",
+						value:       strconv.Itoa(h.TimeoutSec),
+						onSubmit: func(raw string) bool {
+							n, err := strconv.Atoi(strings.TrimSpace(raw))
+							if err != nil || n < 0 || n > 120 {
+								a.Toast("Enter seconds between 0 and 120")
+								return false
+							}
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+								if idx < 0 || idx >= len(c.Hooks) {
+									return fmt.Errorf("hook index %d out of range", idx)
+								}
+								c.Hooks[idx].TimeoutSec = n
+								return nil
+							}); err != nil {
+								a.Toast("Save hook failed: " + err.Error())
+								return false
+							}
+							a.Toast(fmt.Sprintf("Hook timeout: %ds", n))
+							return true
+						},
+					}
+				},
+			},
+			{
+				Label:  "Delete Hook…",
+				Detail: "Remove this hook from nativeAgent.hooks in config.json",
+				Badge:  "Delete",
+				Action: func() {
+					a.openConfirmDetailsModal(
+						"Delete Lifecycle Hook?",
+						[]string{
+							fmt.Sprintf("Event:   %s (%s)", h.Event, tool),
+							fmt.Sprintf("Command: %s", cmdLine),
+						},
+						"Yes, delete hook",
+						func() {
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+								if idx < 0 || idx >= len(c.Hooks) {
+									return fmt.Errorf("hook index %d out of range", idx)
+								}
+								c.Hooks = append(c.Hooks[:idx], c.Hooks[idx+1:]...)
+								return nil
+							}); err != nil {
+								a.Toast("Delete hook failed: " + err.Error())
+								return
+							}
+							a.Toast("Deleted lifecycle hook: " + h.Event)
+						},
+					)
+				},
+			},
+			{
+				Label:  "Cancel",
+				Badge:  "Esc",
+				Action: func() {},
+			},
+		},
+		NoBack:      true,
+		mouseSelect: true,
+	})
+}
+
+func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
+	navGlyph := "›"
+	if a.ascii {
+		navGlyph = ">"
+	}
+	defaultAgent := fallback(a.cfg.DefaultAgent, config.NativeAgentID)
+	iconMode := fallback(a.cfg.ActivityIcons, "auto")
+	review := a.cfg.AgentReview
+	viewMode := review.EffectiveViewMode()
+
+	wsRoot := ""
+	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		wsRoot = filepath.Clean(ws.Root)
+	}
+	wsTrusted := false
+	for _, tf := range a.cfg.TrustedFolders {
+		if filepath.Clean(tf) == wsRoot && wsRoot != "" {
+			wsTrusted = true
+			break
+		}
+	}
+	trustDetail := fmt.Sprintf("%d trusted folder(s) in config.json", len(a.cfg.TrustedFolders))
+	if wsRoot != "" {
+		trustDetail = fmt.Sprintf("%s (%d total)", shortenHomePath(wsRoot), len(a.cfg.TrustedFolders))
+	}
+
+	extraSummary := "none"
+	if len(a.cfg.ExtraPaths) > 0 {
+		extraSummary = fmt.Sprintf("%d dir(s)", len(a.cfg.ExtraPaths))
+	}
+
+	return []configItem{
+		{
+			label:      "Default Agent",
+			detail:     "Agent launched in new workspaces & Agent panes (dodo or ACP agent)",
+			badge:      defaultAgent + " " + navGlyph,
+			badgeStyle: "accent",
+			action:     func() { v.push(configPageFrame{kind: configPageDefaultAgent}) },
+		},
+		{
+			label:      "Activity Icons",
+			detail:     "Glyph set for UI chrome & badges (auto | nerd | unicode | ascii)",
+			badge:      iconMode + " " + navGlyph,
+			badgeStyle: "accent",
+			action:     func() { v.push(configPageFrame{kind: configPageActivityIcons}) },
+		},
+		{
+			label:      "Mouse Capture",
+			detail:     "Enable terminal mouse clicks, wheel scrolling & drag-to-resize",
+			badge:      boolBadge(a.cfg.MouseCapture),
+			badgeStyle: boolBadgeStyle(a.cfg.MouseCapture),
+			action: func() {
+				next := !a.cfg.MouseCapture
+				if err := a.persistMouseCapture(next); err != nil {
+					a.Toast("Save mouseCapture failed: " + err.Error())
 					return
 				}
-				a.Toast(fmt.Sprintf("Hook %s: %s", h.Event, boolBadge(!nextDisabled)))
+				a.Toast("Mouse capture: " + boolBadge(next))
+			},
+		},
+		{
+			label:      "Terminal Scrollback (lines)",
+			detail:     "Scrollback buffer size per terminal tab (500..100000, default 10000)",
+			badge:      strconv.Itoa(a.cfg.TerminalScrollback),
+			badgeStyle: "accent",
+			action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Terminal Scrollback (lines)",
+					placeholder: "500..100000 (default 10000)",
+					value:       strconv.Itoa(a.cfg.TerminalScrollback),
+					onSubmit: func(val string) bool {
+						n, err := strconv.Atoi(strings.TrimSpace(val))
+						if err != nil || n < 500 || n > 100000 {
+							a.Toast("Enter lines between 500 and 100000")
+							return false
+						}
+						if err := a.persistTerminalScrollback(n); err != nil {
+							a.Toast("Save failed: " + err.Error())
+							return false
+						}
+						a.Toast(fmt.Sprintf("Terminal scrollback: %d lines", n))
+						return true
+					},
+				}
+			},
+		},
+		{
+			label:      "Default Shell",
+			detail:     "Shell binary for Terminal panes (empty resets to system default)",
+			badge:      fallback(shortenHomePath(a.cfg.Shell), "default"),
+			badgeStyle: "muted",
+			action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Default Shell",
+					placeholder: "e.g. /bin/zsh, /bin/bash (empty resets)",
+					value:       a.cfg.Shell,
+					onSubmit: func(val string) bool {
+						if err := a.persistShell(val); err != nil {
+							a.Toast("Save shell failed: " + err.Error())
+							return false
+						}
+						a.Toast("Default shell: " + a.cfg.Shell)
+						return true
+					},
+				}
+			},
+		},
+		{
+			label:      "Extra PATH Directories",
+			detail:     "Additional directories searched for CLI tools & external agent harnesses",
+			badge:      extraSummary + " " + navGlyph,
+			badgeStyle: "muted",
+			action:     func() { v.push(configPageFrame{kind: configPageExtraPaths}) },
+		},
+		{
+			label:      "Diff Review: Default View",
+			detail:     "Default diff presentation in Diff Review pane (unified ↔ split)",
+			badge:      viewMode,
+			badgeStyle: "accent",
+			action: func() {
+				next := a.cfg.AgentReview
+				if viewMode == "split" {
+					next.DefaultViewMode = "unified"
+				} else {
+					next.DefaultViewMode = "split"
+				}
+				if err := a.persistAgentReview(next); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Diff view mode: " + next.DefaultViewMode)
+			},
+		},
+		{
+			label:      "Diff Review: Auto-Save on Reject",
+			detail:     "Write reverted content to disk immediately when rejecting a hunk",
+			badge:      boolBadge(review.EffectiveAutoSaveOnReject()),
+			badgeStyle: boolBadgeStyle(review.EffectiveAutoSaveOnReject()),
+			action: func() {
+				next := a.cfg.AgentReview
+				val := !review.EffectiveAutoSaveOnReject()
+				next.AutoSaveOnReject = &val
+				if err := a.persistAgentReview(next); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Auto-save on reject: " + boolBadge(val))
+			},
+		},
+		{
+			label:      "Diff Review: Auto-Attach Context",
+			detail:     "Automatically attach active file & selection context chips to prompts",
+			badge:      boolBadge(review.EffectiveAutoAttachContext()),
+			badgeStyle: boolBadgeStyle(review.EffectiveAutoAttachContext()),
+			action: func() {
+				next := a.cfg.AgentReview
+				val := !review.EffectiveAutoAttachContext()
+				next.AutoAttachContext = &val
+				if err := a.persistAgentReview(next); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Auto-attach context: " + boolBadge(val))
+			},
+		},
+		{
+			label:      "Trust Current Workspace",
+			detail:     trustDetail,
+			badge:      boolBadge(wsTrusted),
+			badgeStyle: boolBadgeStyle(wsTrusted),
+			action: func() {
+				if wsRoot == "" {
+					return
+				}
+				var next []string
+				if wsTrusted {
+					for _, tf := range a.cfg.TrustedFolders {
+						if filepath.Clean(tf) != wsRoot {
+							next = append(next, tf)
+						}
+					}
+				} else {
+					next = append(append([]string(nil), a.cfg.TrustedFolders...), wsRoot)
+				}
+				if err := a.persistTrustedFolders(next); err != nil {
+					a.Toast("Save trustedFolders failed: " + err.Error())
+					return
+				}
+				if wsTrusted {
+					a.Toast("Removed workspace from trusted folders")
+				} else {
+					a.Toast("Trusted workspace: " + shortenHomePath(wsRoot))
+				}
+			},
+		},
+		{
+			label:      "Config File",
+			detail:     shortenHomePath(fallback(a.cfg.FilePath, config.Path())),
+			badge:      "Reload",
+			badgeStyle: "muted",
+			action: func() {
+				a.reloadConfig(true)
+				a.refreshConfigHarnesses(v)
+			},
+		},
+	}
+}
+
+func (a *App) buildDefaultAgentConfigItems() []configItem {
+	cur := fallback(a.cfg.DefaultAgent, config.NativeAgentID)
+	agents := a.cfg.Agents
+	if len(agents) == 0 {
+		agents = config.DefaultAgents()
+	}
+	items := []configItem{
+		{
+			label:      config.NativeAgentID + " — Built-in Go Agent",
+			detail:     "Native multi-provider harness (Anthropic / OpenAI / Gemini / DeepSeek / Ollama)",
+			badge:      "Built-in",
+			badgeStyle: "muted",
+			action: func() {
+				if err := a.persistDefaultAgent(config.NativeAgentID); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Default agent: " + config.NativeAgentID)
+			},
+		},
+	}
+	if config.SelectsNativeAgent(agents, cur) {
+		items[0].label = "* " + items[0].label
+		items[0].badge = "active"
+		items[0].badgeStyle = "success"
+	}
+	for _, id := range config.SortedAgentIDs(agents) {
+		aid := id
+		ac := agents[id]
+		if ac.Disabled {
+			continue
+		}
+		lbl := aid + " — " + ac.EffectiveName(aid)
+		badge, bStyle := "ACP", "muted"
+		if strings.EqualFold(cur, aid) {
+			lbl = "* " + lbl
+			badge, bStyle = "active", "success"
+		}
+		items = append(items, configItem{
+			label:      lbl,
+			detail:     ac.Command,
+			badge:      badge,
+			badgeStyle: bStyle,
+			action: func() {
+				if err := a.persistDefaultAgent(aid); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Default agent: " + aid)
+			},
+		})
+	}
+	return items
+}
+
+func (a *App) buildActivityIconsConfigItems() []configItem {
+	cur := fallback(a.cfg.ActivityIcons, "auto")
+	options := []struct {
+		id, detail string
+	}{
+		{"auto", "Detect terminal capabilities automatically"},
+		{"nerd", "Use Nerd Font icons when supported"},
+		{"unicode", "Use standard Unicode box & status glyphs"},
+		{"ascii", "Use plain ASCII characters only"},
+	}
+	items := make([]configItem, 0, len(options))
+	for _, opt := range options {
+		val := opt.id
+		lbl := val
+		badge, bStyle := "", ""
+		if strings.EqualFold(cur, val) {
+			lbl = "* " + lbl
+			badge, bStyle = "active", "success"
+		}
+		items = append(items, configItem{
+			label:      lbl,
+			detail:     opt.detail,
+			badge:      badge,
+			badgeStyle: bStyle,
+			action: func() {
+				if err := a.persistActivityIcons(val); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Activity icons: " + val)
+			},
+		})
+	}
+	return items
+}
+
+func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
+	items := make([]configItem, 0, len(a.cfg.ExtraPaths)+1)
+	for i, dir := range a.cfg.ExtraPaths {
+		idx := i
+		d := dir
+		items = append(items, configItem{
+			label:      shortenHomePath(d),
+			detail:     "Press Enter to remove from extraPaths",
+			badge:      "Remove",
+			badgeStyle: "warning",
+			action: func() {
+				next := make([]string, 0, len(a.cfg.ExtraPaths)-1)
+				for j, p := range a.cfg.ExtraPaths {
+					if j != idx {
+						next = append(next, p)
+					}
+				}
+				if err := a.persistExtraPaths(next); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.refreshConfigHarnesses(v)
+				a.Toast("Removed extraPath: " + shortenHomePath(d))
+			},
+		})
+	}
+	items = append(items, configItem{
+		label:      "+ Add Directory to extraPaths…",
+		detail:     "Add a bin directory (e.g. ~/.local/bin, /opt/homebrew/bin) for CLI & harness discovery",
+		badge:      "Add",
+		badgeStyle: "accent",
+		action: func() {
+			v.edit = &configInlineEdit{
+				title:       "Add Extra PATH Directory",
+				placeholder: "e.g. ~/.local/bin or /opt/homebrew/bin",
+				onSubmit: func(raw string) bool {
+					dir := strings.TrimSpace(raw)
+					if dir == "" {
+						return false
+					}
+					next := append(append([]string(nil), a.cfg.ExtraPaths...), dir)
+					if err := a.persistExtraPaths(next); err != nil {
+						a.Toast("Save failed: " + err.Error())
+						return false
+					}
+					a.refreshConfigHarnesses(v)
+					a.Toast("Added extraPath: " + shortenHomePath(dir))
+					return true
+				},
+			}
+		},
+	})
+	return items
+}
+
+func (a *App) buildAgentsConfigItems(v *configPaneView) []configItem {
+	navGlyph := "›"
+	if a.ascii {
+		navGlyph = ">"
+	}
+	agents := a.cfg.Agents
+	if len(agents) == 0 {
+		agents = config.DefaultAgents()
+	}
+	curDef := fallback(a.cfg.DefaultAgent, config.NativeAgentID)
+	items := make([]configItem, 0, len(agents))
+	for _, id := range config.SortedAgentIDs(agents) {
+		aid := id
+		ac := agents[id]
+		lbl := aid + " — " + ac.EffectiveName(aid)
+		badge, bStyle := "enabled "+navGlyph, "success"
+		if ac.Disabled {
+			badge, bStyle = "disabled "+navGlyph, "muted"
+		} else if strings.EqualFold(curDef, aid) {
+			lbl = "* " + lbl
+			badge, bStyle = "default "+navGlyph, "accent"
+		}
+		detail := ac.Command
+		if len(ac.Args) > 0 {
+			detail += " " + strings.Join(ac.Args, " ")
+		}
+		if ac.InheritHooks {
+			detail += " · inheritHooks"
+		}
+		if len(ac.Hooks) > 0 {
+			detail += fmt.Sprintf(" · %d hook(s)", len(ac.Hooks))
+		}
+		items = append(items, configItem{
+			label:      lbl,
+			detail:     detail,
+			badge:      badge,
+			badgeStyle: bStyle,
+			action: func() {
+				v.push(configPageFrame{kind: configPageAgentDetail, agentID: aid})
+			},
+		})
+	}
+	return items
+}
+
+func (a *App) buildAgentDetailConfigItems(v *configPaneView, agentID string) []configItem {
+	agents := a.cfg.Agents
+	if len(agents) == 0 {
+		agents = config.DefaultAgents()
+	}
+	ac, ok := agents[agentID]
+	if !ok {
+		return []configItem{{label: "Agent not found: " + agentID}}
+	}
+	isDefault := strings.EqualFold(a.cfg.DefaultAgent, agentID)
+	defBadge, defStyle := "Set Default", "accent"
+	if isDefault {
+		defBadge, defStyle = "active", "success"
+	}
+	sens := ac.EffectiveSensitiveFilePolicy()
+	argsStr := strings.Join(ac.Args, " ")
+	mutateAgent := func(fn func(*config.AgentConfig)) error {
+		return a.persistAgentsConfig(func(all map[string]config.AgentConfig) error {
+			cur := all[agentID]
+			fn(&cur)
+			all[agentID] = cur
+			return nil
+		})
+	}
+	return []configItem{
+		{
+			label:      "Set as Default Agent",
+			detail:     "Launch " + ac.EffectiveName(agentID) + " by default in new Agent panes",
+			badge:      defBadge,
+			badgeStyle: defStyle,
+			action: func() {
+				if ac.Disabled {
+					a.Toast("Enable this agent before setting it as default")
+					return
+				}
+				if err := a.persistDefaultAgent(agentID); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Default agent: " + agentID)
+			},
+		},
+		{
+			label:      "Enabled",
+			detail:     "Show this ACP agent in /agent picker and allow launching it",
+			badge:      boolBadge(!ac.Disabled),
+			badgeStyle: boolBadgeStyle(!ac.Disabled),
+			action: func() {
+				nextDisabled := !ac.Disabled
+				if err := mutateAgent(func(c *config.AgentConfig) { c.Disabled = nextDisabled }); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast(fmt.Sprintf("%s: %s", agentID, boolBadge(!nextDisabled)))
+			},
+		},
+		{
+			label:      "Command",
+			detail:     fallback(ac.Command, "(unset)"),
+			badge:      "Edit",
+			badgeStyle: "accent",
+			action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Command for " + agentID,
+					placeholder: "e.g. claude-agent-acp, gemini, codex-acp",
+					value:       ac.Command,
+					onSubmit: func(val string) bool {
+						cmd := strings.TrimSpace(val)
+						if err := mutateAgent(func(c *config.AgentConfig) { c.Command = cmd }); err != nil {
+							a.Toast("Save failed: " + err.Error())
+							return false
+						}
+						a.Toast("Updated command for " + agentID)
+						return true
+					},
+				}
+			},
+		},
+		{
+			label:      "Arguments",
+			detail:     fallback(argsStr, "(none)"),
+			badge:      "Edit",
+			badgeStyle: "muted",
+			action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Args for " + agentID,
+					placeholder: "Space-separated arguments (empty clears)",
+					value:       argsStr,
+					onSubmit: func(val string) bool {
+						args := strings.Fields(strings.TrimSpace(val))
+						if err := mutateAgent(func(c *config.AgentConfig) { c.Args = args }); err != nil {
+							a.Toast("Save failed: " + err.Error())
+							return false
+						}
+						a.Toast("Updated args for " + agentID)
+						return true
+					},
+				}
+			},
+		},
+		{
+			label:      "Sensitive File Policy",
+			detail:     "Cycle confirm → block → allow for .env / secrets / SSH files",
+			badge:      sens,
+			badgeStyle: "accent",
+			action: func() {
+				next := map[string]string{"confirm": "block", "block": "allow", "allow": "confirm"}[sens]
+				if err := mutateAgent(func(c *config.AgentConfig) { c.SensitiveFilePolicy = next }); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast(fmt.Sprintf("%s sensitiveFilePolicy: %s", agentID, next))
+			},
+		},
+		{
+			label:      "Permission Timeout (sec)",
+			detail:     "0 = default 600s (30..3600s)",
+			badge:      fmt.Sprintf("%ds", ac.EffectivePermissionTimeoutSec()),
+			badgeStyle: "accent",
+			action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Permission Timeout (" + agentID + ")",
+					placeholder: "0 = default 600s (30..3600)",
+					value:       strconv.Itoa(ac.PermissionTimeoutSec),
+					onSubmit: func(val string) bool {
+						n, err := strconv.Atoi(strings.TrimSpace(val))
+						if err != nil || n < 0 || n > 3600 {
+							a.Toast("Enter seconds between 0 and 3600")
+							return false
+						}
+						if err := mutateAgent(func(c *config.AgentConfig) { c.PermissionTimeoutSec = n }); err != nil {
+							a.Toast("Save failed: " + err.Error())
+							return false
+						}
+						a.Toast(fmt.Sprintf("%s permission timeout: %ds", agentID, n))
+						return true
+					},
+				}
+			},
+		},
+		{
+			label:      "Init Handshake Timeout (sec)",
+			detail:     "0 = default 20s (5..120s)",
+			badge:      fmt.Sprintf("%ds", ac.EffectiveInitTimeoutSec()),
+			badgeStyle: "muted",
+			action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Init Timeout (" + agentID + ")",
+					placeholder: "0 = default 20s (5..120)",
+					value:       strconv.Itoa(ac.InitTimeoutSec),
+					onSubmit: func(val string) bool {
+						n, err := strconv.Atoi(strings.TrimSpace(val))
+						if err != nil || n < 0 || n > 120 {
+							a.Toast("Enter seconds between 0 and 120")
+							return false
+						}
+						if err := mutateAgent(func(c *config.AgentConfig) { c.InitTimeoutSec = n }); err != nil {
+							a.Toast("Save failed: " + err.Error())
+							return false
+						}
+						a.Toast(fmt.Sprintf("%s init timeout: %ds", agentID, n))
+						return true
+					},
+				}
+			},
+		},
+		{
+			label:      "Enable File System Tools",
+			detail:     "Advertise fs/read_text_file & fs/write_text_file capabilities",
+			badge:      boolBadge(ac.FSEnabled()),
+			badgeStyle: boolBadgeStyle(ac.FSEnabled()),
+			action: func() {
+				next := !ac.FSEnabled()
+				if err := mutateAgent(func(c *config.AgentConfig) { c.EnableFS = &next }); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast(fmt.Sprintf("%s enableFS: %s", agentID, boolBadge(next)))
+			},
+		},
+		{
+			label:      "Enable Terminal Tools",
+			detail:     "Advertise terminal/* capabilities to this ACP agent",
+			badge:      boolBadge(ac.TerminalEnabled()),
+			badgeStyle: boolBadgeStyle(ac.TerminalEnabled()),
+			action: func() {
+				next := !ac.TerminalEnabled()
+				if err := mutateAgent(func(c *config.AgentConfig) { c.EnableTerminal = &next }); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast(fmt.Sprintf("%s enableTerminal: %s", agentID, boolBadge(next)))
+			},
+		},
+		{
+			label:      "Require Terminal Permission",
+			detail:     "Ask confirmation before executing unprompted terminal commands",
+			badge:      boolBadge(ac.RequiresTerminalPermission()),
+			badgeStyle: boolBadgeStyle(ac.RequiresTerminalPermission()),
+			action: func() {
+				next := !ac.RequiresTerminalPermission()
+				if err := mutateAgent(func(c *config.AgentConfig) { c.RequireTerminalPermission = &next }); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast(fmt.Sprintf("%s requireTerminalPermission: %s", agentID, boolBadge(next)))
+			},
+		},
+		{
+			label:      "Inherit Native Lifecycle Hooks",
+			detail:     "Also run nativeAgent.hooks when this ACP agent executes tools",
+			badge:      boolBadge(ac.InheritHooks),
+			badgeStyle: boolBadgeStyle(ac.InheritHooks),
+			action: func() {
+				next := !ac.InheritHooks
+				if err := mutateAgent(func(c *config.AgentConfig) { c.InheritHooks = next }); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast(fmt.Sprintf("%s inheritHooks: %s", agentID, boolBadge(next)))
+			},
+		},
+	}
+}
+
+func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
+	servers := a.cfg.NativeAgent.MCPServers
+	ids := make([]string, 0, len(servers))
+	for id := range servers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	items := make([]configItem, 0, len(ids)+2)
+	for _, id := range ids {
+		sid := id
+		srv := servers[id]
+		tr := srv.EffectiveTransport()
+		target := srv.Command
+		if len(srv.Args) > 0 {
+			target += " " + strings.Join(srv.Args, " ")
+		}
+		if tr == "http" {
+			target = srv.URL
+		}
+		lbl := sid
+		if !srv.Disabled {
+			lbl = "* " + lbl
+		}
+		items = append(items, configItem{
+			label:      lbl,
+			detail:     fmt.Sprintf("%s · %s · %ds", tr, fallback(target, "(unset)"), srv.EffectiveTimeoutSec()),
+			badge:      boolBadge(!srv.Disabled),
+			badgeStyle: boolBadgeStyle(!srv.Disabled),
+			action: func() {
+				a.openManageMCPServerModal(v, sid, srv)
+			},
+		})
+	}
+	items = append(items,
+		configItem{
+			label:      "+ Add Stdio MCP Server…",
+			detail:     "Format: <name> <command> [args…] (e.g. fs npx -y @modelcontextprotocol/server-filesystem .)",
+			badge:      "Stdio",
+			badgeStyle: "accent",
+			action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Add Stdio MCP Server",
+					placeholder: "<name> <command> [args…]",
+					onSubmit: func(raw string) bool {
+						fields := strings.Fields(strings.TrimSpace(raw))
+						if len(fields) < 2 {
+							a.Toast("Format: <name> <command> [args…]")
+							return false
+						}
+						name := fields[0]
+						srv := config.MCPServerConfig{
+							Transport: "stdio",
+							Command:   fields[1],
+							Args:      fields[2:],
+						}
+						if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+							if c.MCPServers == nil {
+								c.MCPServers = map[string]config.MCPServerConfig{}
+							}
+							c.MCPServers[name] = srv
+							return nil
+						}); err != nil {
+							a.Toast("Save MCP failed: " + err.Error())
+							return false
+						}
+						a.Toast("Added MCP server: " + name)
+						return true
+					},
+				}
+			},
+		},
+		configItem{
+			label:      "+ Add HTTP MCP Server…",
+			detail:     "Format: <name> <https://endpoint> (Streamable HTTP MCP server)",
+			badge:      "HTTP",
+			badgeStyle: "accent",
+			action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Add HTTP MCP Server",
+					placeholder: "<name> <https://example.com/mcp>",
+					onSubmit: func(raw string) bool {
+						fields := strings.Fields(strings.TrimSpace(raw))
+						if len(fields) != 2 {
+							a.Toast("Format: <name> <https://endpoint>")
+							return false
+						}
+						name := fields[0]
+						srv := config.MCPServerConfig{
+							Transport: "http",
+							URL:       fields[1],
+						}
+						if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+							if c.MCPServers == nil {
+								c.MCPServers = map[string]config.MCPServerConfig{}
+							}
+							c.MCPServers[name] = srv
+							return nil
+						}); err != nil {
+							a.Toast("Save MCP failed: " + err.Error())
+							return false
+						}
+						a.Toast("Added HTTP MCP server: " + name)
+						return true
+					},
+				}
+			},
+		},
+	)
+	return items
+}
+
+func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.MCPServerConfig) {
+	tr := srv.EffectiveTransport()
+	target := srv.Command
+	if len(srv.Args) > 0 {
+		target += " " + strings.Join(srv.Args, " ")
+	}
+	if tr == "http" {
+		target = srv.URL
+	}
+	toggleLbl := "Disable Server"
+	if srv.Disabled {
+		toggleLbl = "Enable Server"
+	}
+	editLbl := "Edit Command & Args…"
+	if tr == "http" {
+		editLbl = "Edit Endpoint URL…"
+	}
+	a.openModal(&Modal{
+		Title: "MCP Server: " + id,
+		BodyLines: []string{
+			fmt.Sprintf("Transport: %s · Timeout: %ds · Status: %s", tr, srv.EffectiveTimeoutSec(), boolBadge(!srv.Disabled)),
+			"Target:    " + fallback(target, "(unset)"),
+		},
+		Hint: "Enter select · Esc cancel",
+		Items: []ModalItem{
+			{
+				Label:  toggleLbl,
+				Detail: "Toggle this MCP server ON / OFF in config.json",
+				Badge:  boolBadge(srv.Disabled),
+				Action: func() {
+					nextDisabled := !srv.Disabled
+					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+						if c.MCPServers == nil {
+							return fmt.Errorf("server %q not found", id)
+						}
+						cur := c.MCPServers[id]
+						cur.Disabled = nextDisabled
+						c.MCPServers[id] = cur
+						return nil
+					}); err != nil {
+						a.Toast("Save MCP failed: " + err.Error())
+						return
+					}
+					a.Toast(fmt.Sprintf("MCP %s: %s", id, boolBadge(!nextDisabled)))
+				},
+			},
+			{
+				Label:  editLbl,
+				Detail: target,
+				Badge:  "Edit",
+				Action: func() {
+					v.edit = &configInlineEdit{
+						title:       "MCP " + id + " (" + tr + ")",
+						placeholder: "Enter command [args…] or https://…",
+						value:       target,
+						onSubmit: func(raw string) bool {
+							raw = strings.TrimSpace(raw)
+							if raw == "" {
+								a.Toast("Value cannot be empty")
+								return false
+							}
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+								cur := c.MCPServers[id]
+								if tr == "http" {
+									cur.URL = raw
+								} else {
+									fields := strings.Fields(raw)
+									cur.Command = fields[0]
+									cur.Args = fields[1:]
+								}
+								c.MCPServers[id] = cur
+								return nil
+							}); err != nil {
+								a.Toast("Save MCP failed: " + err.Error())
+								return false
+							}
+							a.Toast("Updated MCP server: " + id)
+							return true
+						},
+					}
+				},
+			},
+			{
+				Label:  "Edit Timeout (sec)…",
+				Detail: "0 = default 30s (2..300s)",
+				Badge:  fmt.Sprintf("%ds", srv.EffectiveTimeoutSec()),
+				Action: func() {
+					v.edit = &configInlineEdit{
+						title:       "MCP Timeout (" + id + ")",
+						placeholder: "0 = default 30s (2..300)",
+						value:       strconv.Itoa(srv.TimeoutSec),
+						onSubmit: func(raw string) bool {
+							n, err := strconv.Atoi(strings.TrimSpace(raw))
+							if err != nil || n < 0 || n > 300 {
+								a.Toast("Enter seconds between 0 and 300")
+								return false
+							}
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+								cur := c.MCPServers[id]
+								cur.TimeoutSec = n
+								c.MCPServers[id] = cur
+								return nil
+							}); err != nil {
+								a.Toast("Save MCP failed: " + err.Error())
+								return false
+							}
+							a.Toast(fmt.Sprintf("MCP %s timeout: %ds", id, n))
+							return true
+						},
+					}
+				},
+			},
+			{
+				Label:  "Delete Server…",
+				Detail: "Remove this server from nativeAgent.mcpServers in config.json",
+				Badge:  "Delete",
+				Action: func() {
+					a.openConfirmDetailsModal(
+						"Delete MCP Server?",
+						[]string{
+							"Server: " + id,
+							"Target: " + fallback(target, "(unset)"),
+						},
+						"Yes, delete "+id,
+						func() {
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+								delete(c.MCPServers, id)
+								return nil
+							}); err != nil {
+								a.Toast("Delete MCP failed: " + err.Error())
+								return
+							}
+							a.Toast("Deleted MCP server: " + id)
+						},
+					)
+				},
+			},
+			{
+				Label:  "Cancel",
+				Badge:  "Esc",
+				Action: func() {},
+			},
+		},
+		NoBack:      true,
+		mouseSelect: true,
+	})
+}
+
+func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
+	if !v.skillsDone {
+		a.refreshConfigSkills(v)
+	}
+	skCfg := a.cfg.NativeAgent.Skills
+	extraStr := strings.Join(skCfg.ExtraDirs, ", ")
+	items := []configItem{
+		{
+			label:      "Disable Compat Skill Dirs",
+			detail:     "Ignore ~/.claude/skills, ~/.agents/skills & workspace compat directories",
+			badge:      boolBadge(skCfg.DisableCompatDirs),
+			badgeStyle: boolBadgeStyle(skCfg.DisableCompatDirs),
+			action: func() {
+				next := !skCfg.DisableCompatDirs
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+					c.Skills.DisableCompatDirs = next
+					return nil
+				}); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.refreshConfigSkills(v)
+				a.Toast("Disable compat skill dirs: " + boolBadge(next))
+			},
+		},
+		{
+			label:      "Extra Skill Directories",
+			detail:     fallback(extraStr, "(none) — comma-separated directories containing SKILL.md folders"),
+			badge:      fmt.Sprintf("%d dir(s)", len(skCfg.ExtraDirs)),
+			badgeStyle: "muted",
+			action: func() {
+				v.edit = &configInlineEdit{
+					title:       "Extra Skill Directories",
+					placeholder: "Comma-separated paths (empty clears)",
+					value:       extraStr,
+					onSubmit: func(raw string) bool {
+						var dirs []string
+						for _, part := range strings.Split(raw, ",") {
+							if p := strings.TrimSpace(part); p != "" {
+								dirs = append(dirs, p)
+							}
+						}
+						if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+							c.Skills.ExtraDirs = dirs
+							return nil
+						}); err != nil {
+							a.Toast("Save failed: " + err.Error())
+							return false
+						}
+						a.refreshConfigSkills(v)
+						a.Toast(fmt.Sprintf("Saved %d extra skill dir(s)", len(dirs)))
+						return true
+					},
+				}
+			},
+		},
+		{
+			label:      "↻ Rescan Skills",
+			detail:     "Re-scan workspace, user, compat & extra skill directories",
+			badge:      fmt.Sprintf("%d found", len(v.skills)),
+			badgeStyle: "muted",
+			action: func() {
+				a.refreshConfigSkills(v)
+				a.Toast(fmt.Sprintf("Found %d skill(s)", len(v.skills)))
+			},
+		},
+	}
+	for _, sk := range v.skills {
+		s := sk
+		lbl := s.Name
+		if lbl == "" {
+			lbl = s.ID
+		}
+		if !s.Disabled && s.ShadowedBy == "" {
+			lbl = "* " + lbl
+		}
+		detail := fmt.Sprintf("[%s] %s", s.ScopeTag(), fallback(s.Description, shortenHomePath(s.FilePath)))
+		badge, bStyle := boolBadge(!s.Disabled), boolBadgeStyle(!s.Disabled)
+		if s.ShadowedBy != "" {
+			detail = fmt.Sprintf("[%s] shadowed by %s", s.ScopeTag(), s.ShadowedBy)
+			badge, bStyle = "shadowed", "muted"
+		}
+		items = append(items, configItem{
+			label:      lbl,
+			detail:     detail,
+			badge:      badge,
+			badgeStyle: bStyle,
+			action: func() {
+				if s.ShadowedBy != "" {
+					a.Toast(fmt.Sprintf("Skill %s is shadowed by %s", s.Name, s.ShadowedBy))
+					return
+				}
+				nextDisable := !s.Disabled
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+					var out []string
+					for _, d := range c.Skills.Disabled {
+						if !strings.EqualFold(strings.TrimSpace(d), s.ID) && !strings.EqualFold(strings.TrimSpace(d), s.Name) {
+							out = append(out, d)
+						}
+					}
+					if nextDisable {
+						out = append(out, s.ID)
+					}
+					c.Skills.Disabled = out
+					return nil
+				}); err != nil {
+					a.Toast("Save skills failed: " + err.Error())
+					return
+				}
+				a.refreshConfigSkills(v)
+				a.Toast(fmt.Sprintf("Skill %s: %s", s.Name, boolBadge(!nextDisable)))
 			},
 		})
 	}
@@ -1761,15 +3345,17 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	v := a.configView(p.ID)
 	cur := v.current()
 
-	title := "⚙ Config"
+	title := "⚙ Settings"
 	if a.ascii {
-		title = "* Config"
+		title = "* Settings"
 	}
+	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
 	badge := "Esc close"
 	if v.edit != nil || cur.filtering || cur.filter != "" || len(v.stack) > 1 {
 		badge = "Esc back"
+	} else if !closable {
+		badge = ""
 	}
-	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
 	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, closable, p.ID)
 	if inner.W < 8 || inner.H < 4 {
 		return
@@ -1826,7 +3412,10 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		if cur.filter != "" {
 			a.put(textX, fR.Y, textAvail, fitLabel(cur.filter, textAvail), barSt.Foreground(a.palette.FG))
 		} else {
-			ph := "Search models… (/ to search)"
+			ph := "Filter settings… (/ to search)"
+			if cur.kind == configPageModel {
+				ph = "Search models… (/ to search)"
+			}
 			if cur.filtering {
 				if cur.kind == configPageModel {
 					ph = "Search models…"
@@ -1973,6 +3562,9 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 
 	// 4. Footer hint line
 	hint := "j/k move · Enter select · / filter · Esc close"
+	if !closable {
+		hint = "j/k move · Enter select · / filter"
+	}
 	if v.edit != nil {
 		hint = "Editing value · Enter save · Esc back to " + cur.title()
 	} else if cur.filtering {

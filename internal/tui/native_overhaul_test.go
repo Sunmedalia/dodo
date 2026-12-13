@@ -877,3 +877,178 @@ func TestConfigPaneHooksRepairAndUninstallAllConfirmation(t *testing.T) {
 		t.Fatalf("expected Uninstall Complete summary listing removed files:\n%s", doneTxt)
 	}
 }
+
+func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
+	app, scr, _, dir := newTestApp(t, 140, 36)
+	cfgPath := filepath.Join(dir, "config.json")
+	app.cfg.FilePath = cfgPath
+
+	// Seed a workspace skill so Skills page discovers and can toggle it.
+	skillDir := filepath.Join(dir, ".dodo", "skills", "demo-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: demo-skill\ndescription: Demo workspace skill\n---\nHello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open Settings pane via /settings and verify title is "⚙ Settings".
+	ws := app.mgr.ActiveWorkspace()
+	ap := ws.ActivePane()
+	av := app.agentView(ap.ID)
+	av.input = []rune("/settings")
+	av.cursor = len(av.input)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.Draw()
+	cfgPane := ws.ActivePane()
+	if cfgPane == nil || cfgPane.Kind != core.PaneConfig || app.focus != FocusConfig {
+		t.Fatalf("expected /settings to focus Settings pane, got pane=%+v focus=%v", cfgPane, app.focus)
+	}
+	if txt := screenText(scr); !strings.Contains(txt, "⚙ Settings") || !strings.Contains(txt, "General & Workbench") || !strings.Contains(txt, "ACP Agents") || !strings.Contains(txt, "MCP Servers") || !strings.Contains(txt, "Skills") {
+		t.Fatalf("expected unified Settings sections rendered:\n%s", txt)
+	}
+	cv := app.configView(cfgPane.ID)
+
+	findItem := func(needle string) int {
+		t.Helper()
+		items := app.buildConfigItems(cv, cfgPane.ID)
+		for i, it := range items {
+			if strings.Contains(it.label, needle) {
+				return i
+			}
+		}
+		t.Fatalf("missing setting item %q in page %v: %+v", needle, cv.current().kind, items)
+		return -1
+	}
+	typeInline := func(val string) {
+		t.Helper()
+		if cv.edit == nil {
+			t.Fatal("expected inline editor active")
+		}
+		cv.edit.value = val
+		app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+		app.Draw()
+	}
+
+	// 1. General & Workbench: toggle Mouse Capture, Diff view mode, Trust workspace, and edit Scrollback.
+	cv.push(configPageFrame{kind: configPageGeneral})
+	cv.current().selected = findItem("Mouse Capture")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if app.cfg.MouseCapture {
+		t.Fatal("expected Mouse Capture toggled OFF")
+	}
+	cv.current().selected = findItem("Diff Review: Default View")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if app.cfg.AgentReview.EffectiveViewMode() != "split" {
+		t.Fatalf("expected Diff view mode switched to split, got %q", app.cfg.AgentReview.EffectiveViewMode())
+	}
+	cv.current().selected = findItem("Terminal Scrollback")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	typeInline("25000")
+	if app.cfg.TerminalScrollback != 25000 {
+		t.Fatalf("expected terminalScrollback=25000, got %d", app.cfg.TerminalScrollback)
+	}
+	cv.current().selected = findItem("Trust Current Workspace")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if len(app.cfg.TrustedFolders) != 1 || filepath.Clean(app.cfg.TrustedFolders[0]) != filepath.Clean(dir) {
+		t.Fatalf("expected workspace trusted, got %v", app.cfg.TrustedFolders)
+	}
+	cv.pop()
+
+	// 2. Safety & Budgets: edit Compaction Threshold & Subagent Model Override.
+	cv.push(configPageFrame{kind: configPageSafety})
+	cv.current().selected = findItem("Compaction Threshold")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	typeInline("70")
+	if app.cfg.NativeAgent.CompactionThreshold < 0.69 || app.cfg.NativeAgent.CompactionThreshold > 0.71 {
+		t.Fatalf("expected compactionThreshold 0.70, got %v", app.cfg.NativeAgent.CompactionThreshold)
+	}
+	cv.current().selected = findItem("Subagent Model Override")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	typeInline("anthropic/claude-haiku-4-5")
+	if app.cfg.NativeAgent.SubagentProvider != "anthropic" || app.cfg.NativeAgent.SubagentModel != "claude-haiku-4-5" {
+		t.Fatalf("unexpected subagent override: %s / %s", app.cfg.NativeAgent.SubagentProvider, app.cfg.NativeAgent.SubagentModel)
+	}
+	cv.pop()
+
+	// 3. ACP Agents: toggle Inherit Native Lifecycle Hooks for claude.
+	cv.push(configPageFrame{kind: configPageAgentDetail, agentID: "claude"})
+	cv.current().selected = findItem("Inherit Native Lifecycle Hooks")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !app.cfg.Agents["claude"].InheritHooks {
+		t.Fatal("expected claude inheritHooks toggled ON")
+	}
+	cv.pop()
+
+	// 4. Lifecycle Hooks inside Agent Hooks: add a PostEdit hook, toggle OFF, then delete with confirmation.
+	cv.push(configPageFrame{kind: configPageHooks})
+	cv.current().selected = findItem("Add Dodo Lifecycle Hook")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if app.modal == nil || !strings.Contains(app.modal.Title, "Add Dodo Lifecycle Hook") {
+		t.Fatalf("expected Add Dodo Lifecycle Hook event modal, got %+v", app.modal)
+	}
+	app.activateModalItem(2) // PostEdit
+	typeInline("gofmt -w $DODO_FILE")
+	if len(app.cfg.NativeAgent.Hooks) != 1 || app.cfg.NativeAgent.Hooks[0].Event != "PostEdit" || app.cfg.NativeAgent.Hooks[0].Command != "gofmt" {
+		t.Fatalf("expected PostEdit lifecycle hook persisted, got %+v", app.cfg.NativeAgent.Hooks)
+	}
+	// Open manage modal on the new hook -> toggle disabled.
+	cv.current().selected = findItem("[dodo] PostEdit")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if app.modal == nil || !strings.Contains(app.modal.Title, "Lifecycle Hook: PostEdit") {
+		t.Fatalf("expected Lifecycle Hook manage modal, got %+v", app.modal)
+	}
+	app.activateModalItem(0) // Disable Hook
+	if !app.cfg.NativeAgent.Hooks[0].Disabled {
+		t.Fatal("expected lifecycle hook disabled")
+	}
+	// Delete hook with confirmation.
+	cv.current().selected = findItem("[dodo] PostEdit")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.activateModalItem(4) // Delete Hook…
+	if app.modal == nil || !app.modal.Confirm {
+		t.Fatalf("expected confirm modal before deleting lifecycle hook, got %+v", app.modal)
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "y", tcell.ModNone))
+	if len(app.cfg.NativeAgent.Hooks) != 0 {
+		t.Fatalf("expected lifecycle hook deleted, got %+v", app.cfg.NativeAgent.Hooks)
+	}
+	cv.pop()
+
+	// 5. MCP Servers: add stdio server, toggle disabled, and delete with confirmation.
+	cv.push(configPageFrame{kind: configPageMCP})
+	cv.current().selected = findItem("Add Stdio MCP Server")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	typeInline("demo-mcp npx -y demo-server")
+	if srv, ok := app.cfg.NativeAgent.MCPServers["demo-mcp"]; !ok || srv.Command != "npx" || len(srv.Args) != 2 {
+		t.Fatalf("expected demo-mcp server added, got %+v", app.cfg.NativeAgent.MCPServers)
+	}
+	cv.current().selected = findItem("demo-mcp")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.activateModalItem(0) // Disable Server
+	if !app.cfg.NativeAgent.MCPServers["demo-mcp"].Disabled {
+		t.Fatal("expected demo-mcp disabled")
+	}
+	cv.pop()
+
+	// 6. Skills: discover and toggle workspace demo-skill OFF.
+	app.refreshConfigSkills(cv)
+	cv.push(configPageFrame{kind: configPageSkills})
+	cv.current().selected = findItem("demo-skill")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !app.cfg.NativeAgent.Skills.IsDisabled("demo-skill") {
+		t.Fatalf("expected demo-skill disabled, got %+v", app.cfg.NativeAgent.Skills.Disabled)
+	}
+
+	// Verify config.json reloads cleanly with all persisted settings intact.
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("expected saved config.json to load cleanly: %v", err)
+	}
+	if loaded.MouseCapture || loaded.TerminalScrollback != 25000 || loaded.AgentReview.EffectiveViewMode() != "split" {
+		t.Fatalf("reloaded general settings mismatch: %+v", loaded)
+	}
+	if !loaded.Agents["claude"].InheritHooks || !loaded.NativeAgent.MCPServers["demo-mcp"].Disabled || !loaded.NativeAgent.Skills.IsDisabled("demo-skill") {
+		t.Fatalf("reloaded agents/mcp/skills mismatch: agents=%+v mcp=%+v skills=%+v", loaded.Agents["claude"], loaded.NativeAgent.MCPServers, loaded.NativeAgent.Skills)
+	}
+}

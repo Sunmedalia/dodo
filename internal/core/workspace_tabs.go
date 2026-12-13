@@ -69,7 +69,9 @@ func tabTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
 	case PaneFiles:
 		return "Files"
 	case PaneConfig:
-		return "Config"
+		return "Settings"
+	case PaneInbox:
+		return "Inbox"
 	}
 	return "Tab"
 }
@@ -209,15 +211,94 @@ func paneBusy(p *Pane) bool {
 }
 
 func (m *WorkspaceManager) NewWorkspaceTab() {
+	m.NewWorkspaceTabWithKind(PaneAgent)
+}
+
+func (m *WorkspaceManager) NewWorkspaceTabWithKind(kind PaneKind) *Pane {
+	if kind == "" {
+		kind = PaneAgent
+	}
 	m.mu.Lock()
 	ws := m.activeWorkspaceLocked()
+	var p *Pane
 	if ws != nil {
-		m.newWorkspaceTabLocked(ws, PaneAgent)
+		p = m.newWorkspaceTabLocked(ws, kind)
 	}
 	m.mu.Unlock()
 	if ws != nil {
 		m.emitChange()
 	}
+	return p
+}
+
+// FocusOrOpenTabWithKind focuses an existing pane of kind in the active workspace
+// (searching the active tab first, then other tabs, restoring hidden panes if needed)
+// or opens a new workspace tab for kind. prevTabID is non-zero when switching from
+// a different tab so callers can offer an Esc-to-return flow.
+func (m *WorkspaceManager) FocusOrOpenTabWithKind(kind PaneKind) (pane *Pane, prevTabID int, openedNewTab bool) {
+	if kind == "" {
+		kind = PaneAgent
+	}
+	m.mu.Lock()
+	ws := m.activeWorkspaceLocked()
+	if ws == nil {
+		m.mu.Unlock()
+		return nil, 0, false
+	}
+	curTab := ws.WorkspaceTab
+	curTabID := 0
+	if curTab != nil {
+		curTabID = curTab.ID
+	}
+
+	findInTab := func(tab *WorkspaceTab) *Pane {
+		if tab == nil {
+			return nil
+		}
+		for _, id := range tab.Layout.LeafIDs() {
+			if p := ws.Panes[id]; p != nil && p.Kind == kind {
+				return p
+			}
+		}
+		if idx := tab.hiddenIndexByKind(kind); idx >= 0 {
+			if p := ws.Panes[tab.Hidden[idx].PaneID]; p != nil {
+				m.ensureVisibleLocked(p)
+				return p
+			}
+		}
+		return nil
+	}
+
+	if p := findInTab(curTab); p != nil {
+		if curTab.ZoomedPaneID != 0 && curTab.ZoomedPaneID != p.ID {
+			curTab.ZoomedPaneID = 0
+		}
+		curTab.ActivePaneID = p.ID
+		m.mu.Unlock()
+		m.emitChange()
+		return p, 0, false
+	}
+
+	for _, tab := range ws.tabs {
+		if tab == curTab {
+			continue
+		}
+		if p := findInTab(tab); p != nil {
+			ws.WorkspaceTab = tab
+			if tab.ZoomedPaneID != 0 && tab.ZoomedPaneID != p.ID {
+				tab.ZoomedPaneID = 0
+			}
+			tab.ActivePaneID = p.ID
+			m.mu.Unlock()
+			m.emitChange()
+			return p, curTabID, false
+		}
+	}
+
+	p := m.newWorkspaceTabLocked(ws, kind)
+	m.mu.Unlock()
+	m.emitChange()
+	return p, curTabID, true
 }
 
 func (m *WorkspaceManager) SwitchWorkspaceTab(workspaceID, tabID int) bool {

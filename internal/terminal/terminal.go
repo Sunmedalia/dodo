@@ -211,12 +211,24 @@ func StartWithOptions(opts StartOptions) (*Session, error) {
 		if strings.EqualFold(key, "TERM") || strings.EqualFold(key, "COLORTERM") || strings.EqualFold(key, "TERM_PROGRAM") {
 			continue
 		}
+		if opts.DefaultBG != nil && strings.EqualFold(key, "COLORFGBG") {
+			continue
+		}
 		if strings.EqualFold(key, "PI_CLIPBOARD_OSC52") {
 			hasPiOSC52 = true
 		}
 		env = append(env, v)
 	}
 	env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Dodo")
+	if opts.DefaultBG != nil {
+		r, g, b, _ := opts.DefaultBG.RGBA()
+		lum := (299*int(r>>8) + 587*int(g>>8) + 114*int(b>>8)) / 1000
+		if lum > 128 {
+			env = append(env, "COLORFGBG=0;15")
+		} else {
+			env = append(env, "COLORFGBG=15;0")
+		}
+	}
 	if !hasPiOSC52 {
 		// Dodo intercepts child OSC 52 writes and syncs them to the active
 		// local/host clipboard (including daemon and web-terminal sessions).

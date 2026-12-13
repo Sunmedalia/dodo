@@ -56,10 +56,19 @@ func TestClickBranchNameListsAndSwitchesLocalBranches(t *testing.T) {
 	app.mgr.SetWorkspaceBranch(ws.ID, "main")
 	app.Draw()
 
-	clickText(t, app, scr, 39, "⎇ main")
+	lines0 := strings.Split(strings.TrimSuffix(screenText(scr), "\n"), "\n")
+	if bottom0 := lines0[len(lines0)-1]; !strings.Contains(bottom0, "⎇ main ▴") {
+		t.Fatalf("expected upward branch caret ⎇ main ▴ in bottom bar: %s", bottom0)
+	}
+
+	clickText(t, app, scr, 39, "⎇ main ▴")
 	drainPosts(t, app)
-	if app.modal == nil || !strings.HasPrefix(app.modal.Title, "Local Branches") {
-		t.Fatalf("expected local branch modal, got %+v", app.modal)
+	if app.modal == nil || !app.modal.Dropdown || !strings.HasPrefix(app.modal.Title, "Local Branches") {
+		t.Fatalf("expected local branch pull-up dropdown, got %+v", app.modal)
+	}
+	app.Draw()
+	if app.modal.rect.Y+app.modal.rect.H > 39 {
+		t.Fatalf("expected branch dropdown to open above bottom bar: rect=%+v", app.modal.rect)
 	}
 	var names []string
 	for _, it := range app.modal.Items {

@@ -129,13 +129,71 @@ func SaveDefaultAgent(path, agentID string) error {
 	return saveSettings(path, map[string]any{"defaultAgent": strings.TrimSpace(agentID)})
 }
 
+func SaveShell(path, shell string) error {
+	return saveSettings(path, map[string]any{"shell": strings.TrimSpace(shell)})
+}
+
+func SaveExtraPaths(path string, extraPaths []string) error {
+	cleaned := make([]string, 0, len(extraPaths))
+	seen := make(map[string]bool, len(extraPaths))
+	for _, raw := range extraPaths {
+		p := strings.TrimSpace(raw)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		cleaned = append(cleaned, p)
+	}
+	return saveSettings(path, map[string]any{"extraPaths": cleaned})
+}
+
+func ValidateAgents(agents map[string]AgentConfig) error {
+	for id, ag := range agents {
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("agents: empty agent key")
+		}
+		if IsReservedAgentKey(id) {
+			return fmt.Errorf("agents.%s: %q is reserved for the built-in agent", id, NativeAgentID)
+		}
+		if !ag.Disabled && strings.TrimSpace(ag.Command) == "" {
+			return fmt.Errorf("agents.%s: command is required", id)
+		}
+		if ag.InitTimeoutSec < 0 || ag.InitTimeoutSec > 120 {
+			return fmt.Errorf("agents.%s: initTimeoutSec must be between 0 and 120", id)
+		}
+		if ag.PermissionTimeoutSec < 0 || ag.PermissionTimeoutSec > 3600 {
+			return fmt.Errorf("agents.%s: permissionTimeoutSec must be between 0 and 3600", id)
+		}
+		switch strings.ToLower(strings.TrimSpace(ag.SensitiveFilePolicy)) {
+		case "", "confirm", "block", "allow":
+		default:
+			return fmt.Errorf("agents.%s: sensitiveFilePolicy must be confirm, block, or allow", id)
+		}
+		for k, v := range ag.Env {
+			if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+				return fmt.Errorf("agents.%s: invalid env variable %q", id, k)
+			}
+		}
+		if err := validateAgentHooks(fmt.Sprintf("agents.%s.hooks", id), ag.Hooks); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func SaveAgents(path string, agents map[string]AgentConfig) error {
 	if agents == nil {
 		agents = map[string]AgentConfig{}
+	}
+	if err := ValidateAgents(agents); err != nil {
+		return err
 	}
 	return saveSettings(path, map[string]any{"agents": agents})
 }
 
 func SaveAgentReview(path string, review AgentReviewConfig) error {
+	if mode := review.DefaultViewMode; mode != "" && mode != "unified" && mode != "split" {
+		return fmt.Errorf("agentReview.defaultViewMode must be unified or split")
+	}
 	return saveSettings(path, map[string]any{"agentReview": review})
 }

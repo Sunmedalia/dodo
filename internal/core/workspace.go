@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -329,13 +331,41 @@ func (m *WorkspaceManager) Config() config.Config {
 	return m.cfg
 }
 
+func themeDefaultColors(t config.Theme) (fg, bg color.Color) {
+	if strings.EqualFold(strings.TrimSpace(t.Name), "terminal-default") {
+		return nil, nil
+	}
+	parseHex := func(raw string) color.Color {
+		s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+		if len(s) != 6 {
+			return nil
+		}
+		v, err := strconv.ParseUint(s, 16, 32)
+		if err != nil {
+			return nil
+		}
+		return color.RGBA{R: uint8((v >> 16) & 0xff), G: uint8((v >> 8) & 0xff), B: uint8(v & 0xff), A: 0xff}
+	}
+	return parseHex(t.Foreground), parseHex(t.Background)
+}
+
 func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
+	fg, bg := themeDefaultColors(cfg.Theme)
 	m.mu.Lock()
 	m.cfg = cfg
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			if p.Agent != nil {
 				p.Agent.UpdateConfig(cfg)
+			}
+			if fg != nil || bg != nil {
+				for _, tab := range p.Terms {
+					tab.VTMu.Lock()
+					if tab.Session != nil {
+						tab.Session.SetDefaultColors(fg, bg)
+					}
+					tab.VTMu.Unlock()
+				}
 			}
 		}
 	}
@@ -531,6 +561,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		if p.tab != nil {
 			wsTabID = p.tab.ID
 		}
+		defaultFG, defaultBG := themeDefaultColors(m.cfg.Theme)
 		opts := terminal.StartOptions{
 			Shell:           shell,
 			Args:            m.cfg.ShellArgs,
@@ -538,6 +569,8 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			Width:           100,
 			Height:          30,
 			ScrollbackLines: m.cfg.TerminalScrollback,
+			DefaultFG:       defaultFG,
+			DefaultBG:       defaultBG,
 			Env:             env,
 			OnOutput: func(chunk []byte) {
 				tab.VTMu.Lock()
