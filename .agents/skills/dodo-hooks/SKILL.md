@@ -13,7 +13,7 @@ Use `dodo hook` to bridge external AI CLI harnesses running inside (or alongside
 
 1. **Live workbench telemetry**: updates pane status badges (`running`, `permission`, `completed`, `idle`, `error`) in the TUI, `dodo mux ls --json` (`externalAgent*` fields), `dodo mux events` (`external_agent.hook` + canonical `agent.turn_start` / `agent.permission` / `agent.turn_end` / `agent.error`), and `dodo mux wait --permission`.
 2. **Automatic Diff Review refresh**: triggers Git diff refresh on file edits (`PostEdit`, edit `PostToolUse`, `Stop`, or non-readonly `--file`).
-3. **Unified policy gating**: evaluates Dodo's `agents.<id>.hooks` (and `nativeAgent.hooks` when `agents.<id>.inheritHooks: true`) and returns harness-native `allow` / `deny` / `ask` responses (with `DODO_HOOK_ACTIVE=1` recursion protection).
+3. **Unified policy gating**: evaluates Dodo's `agents.<id>.hooks` (and `nativeAgent.hooks` when `agents.<id>.inheritHooks: true`) with `DODO_HOOK_ACTIVE=1` recursion protection. `deny` is enforced natively on all 7 auto-hookable harnesses, whereas native `ask` confirmation is currently serialized only for `claude` and `agy` (on `codex`, `gemini`, `cursor`, `pi`, and `opencode`, `ask` falls through without prompting).
 4. **Shared Inbox alerts & turn-start context injection**: posts high-signal events (`permission`, `done`, `error`, `notification`) to Dodo's shared inbox, and automatically injects up to 5 unread direct `@<agent>` inbox messages at turn start for `claude`, `gemini`, `codex`, `agy`, and `pi` (marking them read on delivery).
 
 ## 2. Supported Harnesses
@@ -90,6 +90,9 @@ echo '{"hook_event_name":"Stop","cwd":"/path/to/repo","message":"done"}' \
 2. **Always pass `--yes` (`-y`) on `dodo hook uninstall`** when running non-interactively — without `--yes`, `uninstall` blocks waiting for `Confirm uninstall? [y/N]:`.
 3. **Run `dodo hook test <agent>` after install/repair or moving the `dodo` binary** to confirm the embedded binary path resolves and an end-to-end `emit --strict --no-inbox` succeeds.
 4. **Do not pass `--strict` in persistent hook configs**: default non-strict mode exits `0` silently when no Dodo daemon is running so the host agent never breaks outside Dodo.
-5. **Respect Dodo policy hook safety**: Dodo's `HookRunner` executes configured `agents.<id>.hooks` commands directly without a shell in trusted, non-read-only local workspaces, injects `DODO_HOOK_ACTIVE=1` to prevent recursion, and fails closed to `deny` on non-zero exit during `PreToolUse`.
+5. **Know external policy hook execution and timeout boundaries**:
+   - External `mux.hook` evaluates user-configured `agents.<id>.hooks` directly via `exec.CommandContext` (no shell) in the resolved workspace directory (`wsRoot`) with `DODO_HOOK_ACTIVE=1` — it does **not** currently gate on workspace trust, read-only, or remote flags.
+   - Inside `HookRunner`, a non-zero exit, command timeout (`timeoutSec`), or unrecognized decision on `PreToolUse` fails closed to `deny`. End-to-end, however, `dodo hook emit` enforces a 20s RPC deadline (and `pi`/`opencode` managed JS adapters enforce a 5s `spawnSync` timeout); in default non-strict mode, exceeding the CLI/adapter deadline exits silently without blocking the host, so keep total serial `PreToolUse` hook runtime well under 20s (and under 5s for `pi`/`opencode`).
+   - Only configure `ask` decisions for `claude` or `agy`; use `deny` when blocking must take effect across all harnesses.
 
 For exact per-harness event lists, wire protocols, stdin payload field mappings, event classification rules, tool-name normalization, and `config.json` hook schemas, read [references/harnesses.md](references/harnesses.md).

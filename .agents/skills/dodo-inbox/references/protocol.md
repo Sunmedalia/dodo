@@ -11,7 +11,7 @@ Common daemon flags accepted by all subcommands: `--daemon <id>`, `--socket <pat
 | `dodo inbox ack` | `mark-read` | `--reader <id>` (default `human`), `--up-to <id>` (must be `>= 1`), `--all`, `--inbox-file <path>`, `[#id ...]` (`#` prefix optional). Operates across the project inbox (no `-w` flag). If none of `--all`, `--up-to`, or IDs are provided, defaults to `--all`. |
 | `dodo inbox watch` | `tail`, `follow` | Live daemon required. Subscribes to `inbox.message` events until interrupted (`--json` emits NDJSON). For bounded waits with `--timeout`, use `dodo mux events --types inbox.message --timeout <dur> --json`. |
 | `dodo inbox clear` | — | `-w`/`--workspace <id>`, `--all`, `-t`/`--target <pane>`, `--inbox-file <path>`. Offline mode without `$DODO_WORKSPACE_ID` requires `--workspace <id>` or `--all`. |
-| `dodo inbox path` | — | Prints the backing JSONL path (`--json`: `{"ok": true, "path": "..."}`). |
+| `dodo inbox path` | — | Prints the backing JSONL path (`--json`: `{"ok": true, "path": "..."}`). Does **not** accept `--inbox-file`; if the daemon (including an explicit `--socket`/`--daemon`) is unreachable, it silently falls back to the computed local path (`$DODO_INBOX_FILE` or `<UserConfigDir>/dodo/inbox/<hash>.jsonl`) and exits `0` — do not treat its success as proof of daemon reachability. |
 
 ## Native Dodo Agent `Inbox` Tool Schema
 

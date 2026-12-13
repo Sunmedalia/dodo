@@ -22,8 +22,10 @@ All subcommands also work under `dodo mux hook <cmd>`.
 | `codex` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` (`matcher: ".*"`), `PostToolUse` (`matcher: ".*"`), `Stop` (default `hooks.json`; legacy `config.toml` also supported via `--config-file`) | `deny`: exit `2` + stderr reason + stdout `{"decision":"block","reason":"..."}`. Context: exit `0` + `hookSpecificOutput` (`UserPromptSubmit`, `additionalContext`). |
 | `cursor` | `beforeShellExecution` (`PreToolUse`/`Bash`), `afterFileEdit` (`PostEdit`/`Edit`), `stop` (`Stop`) | `deny`: exit `2` + `{"decision":"deny","reason":"..."}`. |
 | `agy` | `SessionStart`, `PreInvocation`, `PreToolUse` (`matcher: "*"`), `PostToolUse` (`matcher: "*"`), `Stop` (nested under `"dodo"` key in `hooks.json`) | Always prints valid JSON (`{}` fallback). `deny`/`ask`: exit `0` + `{"decision":"deny\|ask","reason":"..."}`. Context (on `PreInvocation` when `invocationNum == 0`): exit `0` + `{"injectSteps":[{"systemMessage":{"systemMessage":"..."}}]}`. |
-| `pi` | Managed JS extension: `before_agent_start`, `tool_call`, `tool_execution_end`, `ui_prompt_start`, `agent_settled`, `session_shutdown` | Calls `dodo hook emit --agent pi --json`. `deny` returns `{block: true, reason}`. `additionalContext` on `before_agent_start` returns `{message: {customType: "dodo-inbox", content, display: true}}`. |
-| `opencode` | Managed JS plugin: `tool.execute.before`, `tool.execute.after`, `session.idle`, `session.error`, `permission.asked`/`updated`, `file.edited`, `session.deleted` | Calls `dodo hook emit --agent opencode --json`. `deny` on `tool.execute.before` throws `new Error(reason)`. |
+| `pi` | Managed JS extension: `before_agent_start`, `tool_call`, `tool_execution_end`, `ui_prompt_start`, `agent_settled`, `session_shutdown` | Calls `dodo hook emit --agent pi --json` (`spawnSync` 5s timeout, fail-open on timeout/error). Only `deny` is enforced (`{block: true, reason}`; `ask` is ignored). `additionalContext` on `before_agent_start` returns `{message: {customType: "dodo-inbox", content, display: true}}`. |
+| `opencode` | Managed JS plugin: `tool.execute.before`, `tool.execute.after`, `session.idle`, `session.error`, `permission.asked`/`updated`, `file.edited`, `session.deleted` | Calls `dodo hook emit --agent opencode --json` (`spawnSync` 5s timeout, fail-open on timeout/error). Only `deny` on `tool.execute.before` is enforced (throws `new Error(reason)`; `ask` is ignored). |
+
+> **Native `ask` support**: `dodo hook emit` only serializes `decision: "ask"` into a host confirmation response for `claude` and `agy`. On `codex`, `gemini`, `cursor`, `pi`, and `opencode`, `ask` falls through without pausing for confirmation — use `deny` when a cross-harness block is required.
 
 ## Stdin JSON Payload Extraction (`emit`)
 
@@ -85,10 +87,13 @@ Configure per-external-agent policy hooks in `<UserConfigDir>/dodo/config.json` 
   }
 }
 ```
-- Events: `PreToolUse`, `PostToolUse`, `PostEdit`, `Stop`. `timeoutSec` defaults to `15` (clamped to `1..120`).
-- Stdin to hook command: `{"event": "...", "tool": "...", "workspace": "...", "payload": {...}}`.
-- Stdout JSON decision: `{"decision": "allow"|"deny"|"ask", "reason": "...", "feedback": "..."}`.
-- Non-zero exit on `PreToolUse` always fails closed to `deny`.
+- **Execution scope (`mux.hook`)**: runs user-configured commands directly (`exec.CommandContext`, no shell) with `wsRoot` as working directory and `DODO_HOOK_ACTIVE=1` (recursion guard). Unlike built-in native-agent sessions, external `mux.hook` invokes `NewHookRunner(wsRoot, false, false, hooks)` without checking workspace trust, read-only, or remote attributes.
+- **Events**: `PreToolUse`, `PostToolUse`, `PostEdit`, `Stop`.
+- **Two-layer timeouts & fail-closed vs end-to-end behavior**:
+  - Per-command `HookRunner` limit: `timeoutSec` defaults to `15` (clamped `1..120`). Inside `HookRunner`, a non-zero exit, command timeout, or unrecognized decision on `PreToolUse` fails closed to `deny`.
+  - End-to-end CLI / adapter limit: `dodo hook emit` enforces a `20s` total RPC deadline across all serial hooks for that event (and the managed `pi` / `opencode` JS adapters enforce a `5s` `spawnSync` timeout). In default non-strict mode, hitting the CLI/adapter deadline fails open (silent exit `0` / `null`) before a `deny` can reach the host — keep combined `PreToolUse` runtime safely below `20s` (`5s` for `pi`/`opencode`).
+- **Stdin to hook command**: `{"event": "...", "tool": "...", "workspace": "...", "payload": {...}}`.
+- **Stdout JSON decision**: `{"decision": "allow"|"deny"|"ask", "reason": "...", "feedback": "..."}` (`ask` is natively enforced only on `claude` and `agy`).
 
 ## RPC Schema (`mux.hook` in `dodo mux batch` / `emit --json`)
 

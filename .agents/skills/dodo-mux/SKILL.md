@@ -81,11 +81,18 @@ Inspect the exit code and JSON shape:
 ### C. Supervise Hooked External CLI Agents in Terminal Panes
 When Claude Code, Codex, Gemini CLI, AGY, Pi, or OpenCode runs inside a terminal pane with Dodo hooks installed (`dodo-hooks`):
 - `dodo mux ls --json` exposes `externalAgent`, `externalAgentState` (`running|permission|completed|idle|error`), and `externalAgentMessage` on that pane.
-- Because the interactive CLI remains the PTY foreground process, shell `--idle` stays `false` even after a turn ends. Subscribe to canonical lifecycle events instead of polling:
+- Because the interactive CLI remains the PTY foreground process, shell `--idle` stays `false` even after a turn ends. Use `dodo mux events` to watch canonical lifecycle events — **always start the subscription BEFORE sending the prompt**, because `mux events` has no replay buffer and only delivers events emitted after subscription:
   ```sh
-  dodo mux events -t "$PANE" --types agent.turn_end,agent.permission,agent.error --timeout 5m --json
+  # 1. Start subscribing before sending so fast turns cannot race past agent.turn_end:
+  EV_LOG=$(mktemp)
+  dodo mux events -t "$PANE" --types agent.turn_end,agent.permission,agent.error --timeout 5m --json > "$EV_LOG" &
+  EV_PID=$!
+
+  # 2. Dispatch the prompt, then watch "$EV_LOG" (stop $EV_PID and remove "$EV_LOG" once handled):
+  dodo mux send -t "$PANE" --paste --enter --delay 80ms "<prompt>"
   ```
-- `dodo mux wait -t "$PANE" --permission --timeout 5m` also wakes immediately when an external hook reports a permission prompt (`pendingPermissions: 1`).
+- **Taking over an already-running pane**: start `dodo mux events` first, then immediately check `dodo mux ls --json` (`externalAgentState`). If the state is already `completed`, `idle`, `permission`, or `error`, act on it immediately (killing the subscriber) instead of waiting for an event that already fired.
+- `dodo mux wait -t "$PANE" --permission --timeout 5m` also wakes immediately (and returns right away if already pending) when an external hook reports a permission prompt (`pendingPermissions: 1`).
 
 ### D. Parallel Git Worktree Execution
 ```sh

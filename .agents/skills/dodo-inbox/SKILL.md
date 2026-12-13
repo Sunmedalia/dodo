@@ -20,8 +20,8 @@ Dodo maintains a per-project shared mailbox so parallel AI harnesses (Dodo Nativ
 
 ### Online Daemon vs Offline JSONL Fallback
 - When a Dodo daemon is reachable, `dodo inbox` routes over `mux.inbox` RPC (publishing live `inbox.message` events and updating the TUI Inbox tab & unread badge immediately).
-- When no daemon is running (or `--inbox-file <path>` is passed), `list`, `send`, `ack`, `clear`, and `path` automatically fall back to the cross-process file-locked JSONL file (`$DODO_INBOX_FILE` or `<UserConfigDir>/dodo/inbox/<sha256(root)[:16]>.jsonl`).
-- Passing an explicit `--socket` or `--daemon` that is unreachable returns an error instead of silently falling back offline.
+- When no daemon is running (or `--inbox-file <path>` is passed), `list`, `send`, `ack`, and `clear` automatically fall back to the cross-process file-locked JSONL file (`$DODO_INBOX_FILE` or `<UserConfigDir>/dodo/inbox/<sha256(root)[:16]>.jsonl`). For those four commands, passing an unreachable explicit `--socket` or `--daemon` returns an error instead of silently falling back offline.
+- **`dodo inbox path` behaves differently**: it does **not** accept `--inbox-file`, and even when an explicit `--socket` or `--daemon` is unreachable, it silently falls back to the computed local path and exits `0`. Do **not** use `dodo inbox path` to verify daemon connectivity (use `dodo inbox list --limit 1 --json` or `dodo mux ls --json`).
 
 ## 2. Addressing & Automatic Context Injection
 
