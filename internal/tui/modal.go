@@ -558,17 +558,17 @@ func (a *App) openCommandPalette() {
 			a.openNewWorkspaceModal()
 		}},
 		{Label: "Rename Workspace", Detail: "Name the current workspace (empty restores auto name)", Action: func() {
-			if ws := a.mgr.ActiveWorkspace(); ws != nil {
+			if ws := a.currentWorkspace(); ws != nil {
 				a.openRenameWorkspaceModal(ws.ID)
 			}
 		}},
 		{Label: "Close Workspace", Detail: "Close the current workspace and all of its tabs", Action: func() {
-			if ws := a.mgr.ActiveWorkspace(); ws != nil {
+			if ws := a.currentWorkspace(); ws != nil {
 				a.closeWorkspace(ws.ID)
 			}
 		}},
 		{Label: "New Terminal Session", Detail: "Add a shell session inside the terminal pane", Action: func() {
-			a.mgr.AddTerminalTab()
+			a.addTerminalTab()
 			a.SyncFocusWithActivePane()
 		}},
 		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, ACP agents, hooks, MCP, skills & theme)", Badge: "/settings", Action: a.openConfigPane},
@@ -638,29 +638,30 @@ func (a *App) openCommandPalette() {
 			a.openLayoutPresetsModal()
 		}},
 		ModalItem{Label: "Layout: Balance Split Ratios", Detail: "Equalize current split ratios without altering topology", Badge: "Ctrl+Space =", Action: func() {
-			if a.mgr.BalanceActiveLayout() {
+			wsID, tabID := a.viewScope()
+			if a.mgr.BalanceLayoutIn(wsID, tabID) {
 				a.Toast("Balanced split ratios")
 			}
 		}},
 		ModalItem{Label: "Pane: Swap with Next Pane", Detail: "Swap active pane with next visible pane", Badge: "Ctrl+Space }", Action: func() {
-			if a.mgr.SwapActivePaneCycle(1) {
+			wsID, tabID := a.viewScope()
+			if a.mgr.SwapActivePaneCycleIn(wsID, tabID, 1) {
 				a.Toast("Swapped pane with next")
 			}
 		}},
 		ModalItem{Label: "Pane: Swap with Previous Pane", Detail: "Swap active pane with previous visible pane", Badge: "Ctrl+Space {", Action: func() {
-			if a.mgr.SwapActivePaneCycle(-1) {
+			wsID, tabID := a.viewScope()
+			if a.mgr.SwapActivePaneCycleIn(wsID, tabID, -1) {
 				a.Toast("Swapped pane with previous")
 			}
 		}},
 		ModalItem{Label: "Pane: Break Pane to New Tab", Detail: "Move active pane into its own tab (keep-alive)", Badge: "Ctrl+Space !", Action: func() {
-			if ws := a.mgr.ActiveWorkspace(); ws != nil {
-				if p := ws.ActivePane(); p != nil {
-					if _, err := a.mgr.BreakPane(p.ID, ""); err != nil {
-						a.Toast(err.Error())
-					} else {
-						a.SyncFocusWithActivePane()
-						a.Toast("Moved pane to new tab")
-					}
+			if p := a.currentPane(); p != nil {
+				if _, err := a.breakPane(p.ID, ""); err != nil {
+					a.Toast(err.Error())
+				} else {
+					a.SyncFocusWithActivePane()
+					a.Toast("Moved pane to new tab")
 				}
 			}
 		}},
@@ -668,7 +669,8 @@ func (a *App) openCommandPalette() {
 			a.openJoinPaneModal()
 		}},
 		ModalItem{Label: "Terminal: Toggle Synchronize Panes (Broadcast)", Detail: "Broadcast keyboard input to all visible terminals in tab", Badge: "Ctrl+Space S", Action: func() {
-			if a.mgr.ToggleSyncInput() {
+			wsID, tabID := a.viewScope()
+			if a.mgr.ToggleSyncInputIn(wsID, tabID) {
 				a.Toast("Synchronize-panes ON")
 			} else {
 				a.Toast("Synchronize-panes OFF")
@@ -796,11 +798,14 @@ func (a *App) openWorkspaceTabsPicker(anchor *core.Rect) {
 }
 
 func (a *App) openRenameTabModal() {
+	wsID, tabID := a.viewScope()
 	a.openModal(&Modal{
 		Title:       "Rename Tab",
 		Placeholder: "Tab name (empty = auto)…",
 		Hint:        "Enter saves · Esc cancels",
-		OnSubmit:    a.mgr.RenameWorkspaceTab,
+		OnSubmit: func(title string) {
+			a.mgr.RenameWorkspaceTabIn(wsID, tabID, title)
+		},
 	})
 }
 
@@ -817,7 +822,7 @@ func (a *App) openRenameWorkspaceModal(wsID int) {
 }
 
 func (a *App) openHiddenPanesModal() {
-	hidden := a.mgr.HiddenPanes()
+	hidden := a.hiddenPanes()
 	if len(hidden) == 0 {
 		a.Toast("No hidden panes in this tab")
 		return
@@ -829,7 +834,7 @@ func (a *App) openHiddenPanesModal() {
 			Label:  paneKindLabel(h.Kind),
 			Detail: fmt.Sprintf("pane %%%d · kept alive", h.PaneID),
 			Action: func() {
-				a.mgr.RestorePane(h.PaneID)
+				a.restorePane(h.PaneID)
 				a.SyncFocusWithActivePane()
 			},
 		})
@@ -911,7 +916,7 @@ func paneKindLabel(kind core.PaneKind) string {
 }
 
 func (a *App) openQuickOpenModal() {
-	ws := a.mgr.ActiveWorkspace()
+	ws := a.currentWorkspace()
 	if ws == nil || ws.Files == nil {
 		return
 	}
@@ -922,7 +927,7 @@ func (a *App) openQuickOpenModal() {
 		items = append(items, ModalItem{
 			Label: r,
 			Action: func() {
-				fp := a.mgr.FocusKind(core.PaneFiles)
+				fp := a.focusKind(core.PaneFiles)
 				if fp == nil {
 					return
 				}
@@ -1022,7 +1027,8 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 		title = "Split " + dirLbl + " — Choose Pane Type"
 	}
 	items := a.paneTypePickerItems(func(kind core.PaneKind) {
-		p, _ := a.mgr.SplitActive(axis, kind)
+		wsID, tabID := a.viewScope()
+		p, _ := a.mgr.SplitActiveIn(wsID, tabID, axis, kind)
 		a.initConfigPane(p)
 		a.SyncFocusWithActivePane()
 	})
@@ -1088,12 +1094,13 @@ func (a *App) openNewWorkspaceModal() {
 }
 
 func (a *App) openAgentPickerModal() {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil || ws.PrimaryAgent() == nil {
 		return
 	}
 	ag := ws.PrimaryAgent()
-	if p := ws.ActivePane(); p != nil && p.Agent != nil {
+	if p := vs.ActivePane; p != nil && p.Agent != nil {
 		ag = p.Agent
 	}
 	items := []ModalItem{

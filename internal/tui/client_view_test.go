@@ -145,4 +145,50 @@ func TestGroupedIndependentMultiClientViewsAndSameTabNegotiation(t *testing.T) {
 	if drifted {
 		t.Fatal("drawIndependentClients mutated shared manager activeWSID during concurrent reads")
 	}
+
+	// Regression test for Round-2 P1 #1: Client B interactions (split/toggle/focus/zoom/sync/break)
+	// MUST operate on ws2 (Client B's view) and MUST NOT disturb ws1 (Client A / global active).
+	ws1OrigLeaves := len(mgr.ViewSnapshotFor(ws1.ID, 0).LeafIDs)
+	ws1OrigSync := mgr.ViewSnapshotFor(ws1.ID, 0).SyncInput
+	ws1OrigZoom := mgr.ViewSnapshotFor(ws1.ID, 0).ZoomedPaneID
+	ws2OrigTabID := viewB.tabByWS[ws2.ID]
+
+	app.withClientView(clientB, func() {
+		// Split a Diff pane in ws2 via Alt+D (togglePane).
+		app.handleKey(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModAlt))
+		// Verify Menu PaneState reflects ws2 (Diff visible), not ws1 (Diff absent).
+		if st := app.paneState(core.PaneDiff); st != core.PaneVisible {
+			t.Fatalf("expected Client B paneState(Diff)=Visible on ws2, got %v", st)
+		}
+		// Toggle SyncInput & Zoom on ws2.
+		app.handleKey(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModCtrl))
+		app.handleKey(tcell.NewEventKey(tcell.KeyRune, "S", tcell.ModNone))
+		app.handleKey(tcell.NewEventKey(tcell.KeyRune, "z", tcell.ModAlt))
+		// Unzoom and click-focus ws2's other pane (FocusPaneInTab must NOT overwrite global activeWSID).
+		app.handleKey(tcell.NewEventKey(tcell.KeyRune, "z", tcell.ModAlt))
+		ws2Snap := app.currentView()
+		if len(ws2Snap.LeafIDs) < 2 {
+			t.Fatalf("expected >=2 panes in ws2 after Alt+D, got %d", len(ws2Snap.LeafIDs))
+		}
+		app.focusPane(ws2Snap.LeafIDs[0])
+		// Break active pane of ws2 into a new tab for Client B only.
+		app.handleKey(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModCtrl))
+		app.handleKey(tcell.NewEventKey(tcell.KeyRune, "!", tcell.ModNone))
+	})
+
+	if got := mgr.ActiveWorkspace().ID; got != ws1.ID {
+		t.Fatalf("Client B interactions mutated global activeWSID: got %d want %d", got, ws1.ID)
+	}
+	ws1After := mgr.ViewSnapshotFor(ws1.ID, 0)
+	if len(ws1After.LeafIDs) != ws1OrigLeaves || ws1After.SyncInput != ws1OrigSync || ws1After.ZoomedPaneID != ws1OrigZoom {
+		t.Fatalf("Client B interactions leaked into ws1: leaves=%d(want %d) sync=%v zoom=%d",
+			len(ws1After.LeafIDs), ws1OrigLeaves, ws1After.SyncInput, ws1After.ZoomedPaneID)
+	}
+	ws2OrigSnap := mgr.ViewSnapshotFor(ws2.ID, ws2OrigTabID)
+	if !ws2OrigSnap.SyncInput {
+		t.Fatal("expected Client B's Ctrl+Space S to enable SyncInput on ws2's tab")
+	}
+	if viewB.tabByWS[ws2.ID] == ws2OrigTabID {
+		t.Fatal("expected Client B's BreakPane to move Client B onto the newly created tab in ws2")
+	}
 }

@@ -14,20 +14,23 @@ import (
 
 // togglePane is the keyboard semantic: open -> focus -> hide (kept alive) -> restore.
 func (a *App) togglePane(kind core.PaneKind) {
-	p := a.mgr.TogglePane(kind)
+	wsID, tabID := a.viewScope()
+	p := a.mgr.TogglePaneIn(wsID, tabID, kind)
 	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
 // togglePaneVisibility is the top-bar button semantic: show <-> hide (kept alive).
 func (a *App) togglePaneVisibility(kind core.PaneKind) {
-	p := a.mgr.TogglePaneVisibility(kind)
+	wsID, tabID := a.viewScope()
+	p := a.mgr.TogglePaneVisibilityIn(wsID, tabID, kind)
 	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
 func (a *App) hideActivePane() {
-	if err := a.mgr.HideActivePane(); err != nil {
+	wsID, tabID := a.viewScope()
+	if err := a.mgr.HideActivePaneIn(wsID, tabID); err != nil {
 		a.Toast(err.Error())
 		return
 	}
@@ -250,7 +253,8 @@ func (a *App) cycleWorkspaceTab(delta int) {
 }
 
 func (a *App) toggleZoom() {
-	if a.mgr.ToggleZoom() {
+	wsID, tabID := a.viewScope()
+	if a.mgr.ToggleZoomIn(wsID, tabID) {
 		a.Toast("Pane zoomed (Alt+Z to restore)")
 	} else {
 		a.Toast("Pane restored")

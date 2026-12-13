@@ -74,7 +74,7 @@ func (a *App) drawTopBar() {
 			mark = "D"
 		}
 		pill(fmt.Sprintf(" %s%d ", mark, stats.PendingReviews), a.styles.Chrome.Foreground(a.palette.Info), func() {
-			a.mgr.FocusKind(core.PaneDiff)
+			a.focusKind(core.PaneDiff)
 			a.SyncFocusWithActivePane()
 		})
 	}
@@ -112,7 +112,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 	paneItem := func(kind core.PaneKind, label, shortcut string) ModalItem {
 		lbl := label
 		badge := shortcut
-		switch a.mgr.PaneState(kind) {
+		switch a.paneState(kind) {
 		case core.PaneVisible:
 			lbl = "* " + lbl
 			badge = "open"
@@ -135,7 +135,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 	if unreadInbox > 0 {
 		inboxBadge = fmt.Sprintf("%s %d", inboxMark, unreadInbox)
 	}
-	if a.mgr.PaneState(core.PaneInbox) == core.PaneVisible {
+	if a.paneState(core.PaneInbox) == core.PaneVisible {
 		inboxLabel = "* Inbox"
 		if unreadInbox == 0 {
 			inboxBadge = "open"
@@ -180,7 +180,11 @@ func (a *App) newWorkspaceTab() {
 }
 
 func (a *App) newWorkspaceTabWithKind(kind core.PaneKind) {
-	p := a.mgr.NewWorkspaceTabWithKind(kind)
+	wsID, _ := a.viewScope()
+	p, newTabID := a.mgr.NewWorkspaceTabIn(wsID, kind, !a.viewOverride)
+	if a.viewOverride && newTabID > 0 {
+		a.viewTabID = newTabID
+	}
 	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }

@@ -266,12 +266,13 @@ func (s *Session) handleOSC99(data []byte) bool {
 		s.osc99.mu.Unlock()
 		return true
 	default:
-		// Ignore unsupported Kitty OSC 99 metadata parts (e.g. icon, query '?').
-		if !exists {
+		// Ignore unsupported Kitty OSC 99 metadata parts (e.g. icon, query '?'),
+		// while still flushing any accumulated title/body when d=1 arrives on the final part.
+		if !exists && !done {
 			delete(s.osc99.pending, id)
+			s.osc99.mu.Unlock()
+			return true
 		}
-		s.osc99.mu.Unlock()
-		return true
 	}
 	var emit *Notification
 	if done {

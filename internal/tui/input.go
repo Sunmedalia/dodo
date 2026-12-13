@@ -215,7 +215,7 @@ func (a *App) handleGlobalKey(name string) bool {
 		a.toggleSidebar()
 		return true
 	case "alt+a":
-		a.mgr.FocusKind(core.PaneAgent)
+		a.focusKind(core.PaneAgent)
 		a.focus = FocusAgentInput
 		return true
 	case "alt+t":
@@ -261,40 +261,48 @@ func (a *App) handleGlobalKey(name string) bool {
 		a.openSplitPickerModal(core.SplitVertical)
 		return true
 	case "alt+h", "alt+left":
-		if !a.mgr.Navigate(core.DirLeft) && a.sidebarRect.W > 0 {
+		wsID, tabID := a.viewScope()
+		if !a.mgr.NavigateIn(wsID, tabID, core.DirLeft) && a.sidebarRect.W > 0 {
 			a.focus = FocusSidebar
 		} else {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "alt+l", "alt+right":
+		wsID, tabID := a.viewScope()
 		if a.focus == FocusSidebar {
 			a.SyncFocusWithActivePane()
-		} else if a.mgr.Navigate(core.DirRight) {
+		} else if a.mgr.NavigateIn(wsID, tabID, core.DirRight) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "alt+k", "alt+up":
-		if a.mgr.Navigate(core.DirUp) {
+		wsID, tabID := a.viewScope()
+		if a.mgr.NavigateIn(wsID, tabID, core.DirUp) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "alt+j", "alt+down":
-		if a.mgr.Navigate(core.DirDown) {
+		wsID, tabID := a.viewScope()
+		if a.mgr.NavigateIn(wsID, tabID, core.DirDown) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "alt+shift+h", "alt+shift+left":
-		a.mgr.ResizeActive(core.DirLeft, 0.05)
+		wsID, tabID := a.viewScope()
+		a.mgr.ResizeActiveIn(wsID, tabID, core.DirLeft, 0.05)
 		return true
 	case "alt+shift+l", "alt+shift+right":
-		a.mgr.ResizeActive(core.DirRight, 0.05)
+		wsID, tabID := a.viewScope()
+		a.mgr.ResizeActiveIn(wsID, tabID, core.DirRight, 0.05)
 		return true
 	case "alt+shift+k", "alt+shift+up":
-		a.mgr.ResizeActive(core.DirUp, 0.05)
+		wsID, tabID := a.viewScope()
+		a.mgr.ResizeActiveIn(wsID, tabID, core.DirUp, 0.05)
 		return true
 	case "alt+shift+j", "alt+shift+down":
-		a.mgr.ResizeActive(core.DirDown, 0.05)
+		wsID, tabID := a.viewScope()
+		a.mgr.ResizeActiveIn(wsID, tabID, core.DirDown, 0.05)
 		return true
 	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
 		slot := int(name[len(name)-1] - '0')
@@ -311,23 +319,26 @@ func (a *App) handlePrefixChord(e *tcell.EventKey, name string) bool {
 	if e != nil && e.Key() == tcell.KeyRune && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
 		switch e.Str() {
 		case "=":
-			if a.mgr.BalanceActiveLayout() {
+			wsID, tabID := a.viewScope()
+			if a.mgr.BalanceLayoutIn(wsID, tabID) {
 				a.Toast("Balanced split ratios")
 			}
 			return true
 		case "{":
-			if a.mgr.SwapActivePaneCycle(-1) {
+			wsID, tabID := a.viewScope()
+			if a.mgr.SwapActivePaneCycleIn(wsID, tabID, -1) {
 				a.Toast("Swapped pane with previous")
 			}
 			return true
 		case "}":
-			if a.mgr.SwapActivePaneCycle(1) {
+			wsID, tabID := a.viewScope()
+			if a.mgr.SwapActivePaneCycleIn(wsID, tabID, 1) {
 				a.Toast("Swapped pane with next")
 			}
 			return true
 		case "!":
 			if p := a.currentPane(); p != nil {
-				if _, err := a.mgr.BreakPane(p.ID, ""); err != nil {
+				if _, err := a.breakPane(p.ID, ""); err != nil {
 					a.Toast(err.Error())
 				} else {
 					a.SyncFocusWithActivePane()
@@ -336,7 +347,8 @@ func (a *App) handlePrefixChord(e *tcell.EventKey, name string) bool {
 			}
 			return true
 		case "S":
-			on := a.mgr.ToggleSyncInput()
+			wsID, tabID := a.viewScope()
+			on := a.mgr.ToggleSyncInputIn(wsID, tabID)
 			if on {
 				a.Toast("Synchronize-panes ON (broadcasting to visible terminals)")
 			} else {
@@ -454,7 +466,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		}
 	case "t":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
-			a.mgr.SwitchWorkspaceByID(entries[a.sidebarIdx].wsID)
+			a.switchWorkspaceByID(entries[a.sidebarIdx].wsID)
 		}
 		a.openNewTabPickerModal()
 	case "n":
@@ -472,7 +484,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
 			if e.isTab {
-				a.mgr.SwitchWorkspaceTab(e.wsID, e.tabID)
+				a.switchWorkspaceTab(e.wsID, e.tabID)
 				a.openRenameTabModal()
 			} else {
 				a.openRenameWorkspaceModal(e.wsID)
@@ -689,7 +701,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		ws := vs.WS
 		for _, id := range vs.LeafIDs {
 			if p := ws.Panes[id]; p != nil && p.Rect.Contains(x, y) {
-				a.mgr.FocusPane(p.ID)
+				a.focusPane(p.ID)
 				a.SyncFocusWithActivePane()
 				// Ctrl/Meta+Click opens an OSC 8 hyperlink embedded at the clicked terminal cell.
 				if p.Kind == core.PaneTerminal && e.Modifiers()&(tcell.ModCtrl|tcell.ModMeta) != 0 {

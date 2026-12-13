@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 
@@ -222,44 +223,45 @@ func runStandalone(cfg config.Config, target string) error {
 	screen.EnablePaste()
 	colorTTY.RequestColors()
 
-	var app *tui.App
+	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:   root,
 		Config: cfg,
 		OnChange: func() {
-			if app != nil {
-				app.Notify()
+			if a := appPtr.Load(); a != nil {
+				a.Notify()
 			}
 		},
 		OnTermOutput: func() {
-			if app != nil {
-				app.NotifyTerm()
+			if a := appPtr.Load(); a != nil {
+				a.NotifyTerm()
 			}
 		},
 		OnTermClipboard: func(text string) {
-			if app != nil {
-				app.HandleTermClipboard(text)
+			if a := appPtr.Load(); a != nil {
+				a.HandleTermClipboard(text)
 			}
 		},
 		OnTermNotify: func(title, body string) {
-			if app != nil {
-				app.HandleTermNotification(title, body)
+			if a := appPtr.Load(); a != nil {
+				a.HandleTermNotification(title, body)
 			}
 		},
 		OnTermProgress: func(info terminal.ProgressInfo) {
-			if app != nil {
-				app.HandleTermProgress(info)
+			if a := appPtr.Load(); a != nil {
+				a.HandleTermProgress(info)
 			}
 		},
 	})
 	defer mgr.Close()
 
-	app = tui.New(tui.AppOptions{
+	app := tui.New(tui.AppOptions{
 		Manager: mgr,
 		Config:  cfg,
 		Screen:  screen,
 		Version: version,
 	})
+	appPtr.Store(app)
 	return app.Run(context.Background())
 }
 
@@ -369,35 +371,35 @@ func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, met
 		return err
 	}
 
-	var app *tui.App
+	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:       root,
 		Config:     cfg,
 		DaemonID:   id,
 		DaemonSock: sockPath,
 		OnChange: func() {
-			if app != nil {
-				app.Notify()
+			if a := appPtr.Load(); a != nil {
+				a.Notify()
 			}
 		},
 		OnTermOutput: func() {
-			if app != nil {
-				app.NotifyTerm()
+			if a := appPtr.Load(); a != nil {
+				a.NotifyTerm()
 			}
 		},
 		OnTermClipboard: func(text string) {
-			if app != nil {
-				app.HandleTermClipboard(text)
+			if a := appPtr.Load(); a != nil {
+				a.HandleTermClipboard(text)
 			}
 		},
 		OnTermNotify: func(title, body string) {
-			if app != nil {
-				app.HandleTermNotification(title, body)
+			if a := appPtr.Load(); a != nil {
+				a.HandleTermNotification(title, body)
 			}
 		},
 		OnTermProgress: func(info terminal.ProgressInfo) {
-			if app != nil {
-				app.HandleTermProgress(info)
+			if a := appPtr.Load(); a != nil {
+				a.HandleTermProgress(info)
 			}
 		},
 	})
@@ -442,7 +444,7 @@ func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, met
 	srv.SetBuildIdentity(buildID, daemon.CurrentBinaryHash())
 	defer srv.Close()
 
-	app = tui.New(tui.AppOptions{
+	app := tui.New(tui.AppOptions{
 		Manager:                   mgr,
 		Config:                    cfg,
 		Daemon:                    srv,
@@ -454,6 +456,7 @@ func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, met
 		RestoreSidebarOpen:        restoreSideOpen,
 		RestoreSidebarWidth:       restoreSideW,
 	})
+	appPtr.Store(app)
 
 	attachTimeout := 15 * time.Second
 	if headless {

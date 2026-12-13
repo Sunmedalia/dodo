@@ -229,7 +229,7 @@ func (a *App) drawWorkbenchPaneFrame(r core.Rect, title, badge string, badgeSt t
 			axis := split.axis
 			a.put(x, r.Y, controlW, " "+split.glyph+" ", a.styles.Accent.Bold(true))
 			a.registerClick(btnRect, func() {
-				if a.mgr.FocusPane(paneID) {
+				if a.focusPane(paneID) {
 					a.SyncFocusWithActivePane()
 					a.openSplitDropdown(axis, btnRect)
 				}

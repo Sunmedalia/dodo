@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +27,36 @@ const (
 var (
 	modKernel32        = windows.NewLazySystemDLL("kernel32.dll")
 	procWaitNamedPipeW = modKernel32.NewProc("WaitNamedPipeW")
+	procReadFile       = modKernel32.NewProc("ReadFile")
+	procWriteFile      = modKernel32.NewProc("WriteFile")
 )
+
+func winOverlappedFileIO(proc *windows.LazyProc, h windows.Handle, buf []byte, ov *windows.Overlapped) error {
+	var ptr uintptr
+	if len(buf) > 0 {
+		ptr = uintptr(unsafe.Pointer(&buf[0]))
+	}
+	// Per MSDN, pass NULL (0) for lpNumberOfBytes* when using an OVERLAPPED
+	// struct and read the transferred count via GetOverlappedResult. Calling
+	// kernel32 ReadFile/WriteFile directly also avoids golang.org/x/sys/windows
+	// unconditionally dereferencing *done when built with -race.
+	r1, _, err := proc.Call(
+		uintptr(h),
+		ptr,
+		uintptr(uint32(len(buf))),
+		0,
+		uintptr(unsafe.Pointer(ov)),
+	)
+	runtime.KeepAlive(buf)
+	runtime.KeepAlive(ov)
+	if r1 == 0 {
+		if err == nil || errors.Is(err, windows.ERROR_SUCCESS) {
+			return windows.ERROR_INVALID_FUNCTION
+		}
+		return err
+	}
+	return nil
+}
 
 func waitNamedPipe(pathUTF16 *uint16, timeoutMs uint32) error {
 	r1, _, err := procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(pathUTF16)), uintptr(timeoutMs))
@@ -458,13 +488,11 @@ func (c *winPipeConn) overlappedIO(buf []byte, isRead bool) (int, error) {
 	var ov windows.Overlapped
 	ov.HEvent = ioEv
 
-	// Per MSDN, pass nil for lpNumberOfBytes* when using an OVERLAPPED struct
-	// and retrieve transferred byte count via GetOverlappedResult.
 	var err error
 	if isRead {
-		err = windows.ReadFile(h, buf, nil, &ov)
+		err = winOverlappedFileIO(procReadFile, h, buf, &ov)
 	} else {
-		err = windows.WriteFile(h, buf, nil, &ov)
+		err = winOverlappedFileIO(procWriteFile, h, buf, &ov)
 	}
 	if err == nil {
 		var n uint32
@@ -539,6 +567,10 @@ func (c *winPipeConn) overlappedIO(buf []byte, isRead bool) (int, error) {
 			}
 			c.mu.Unlock()
 		case uint32(windows.WAIT_TIMEOUT):
+			if !dl.IsZero() && time.Now().Before(dl) {
+				// Deadline exceeded 0x7fffffff ms (~24.8 days) wait slice; keep waiting.
+				continue
+			}
 			timedOut = true
 			_ = windows.CancelIoEx(h, &ov)
 			goto finish

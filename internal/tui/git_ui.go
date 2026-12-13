@@ -30,7 +30,7 @@ func (a *App) openBranchDropdown(anchor core.Rect) {
 }
 
 func (a *App) openBranchPicker(anchor *core.Rect) {
-	ws := a.mgr.ActiveWorkspace()
+	ws := a.currentWorkspace()
 	if ws == nil {
 		return
 	}
@@ -153,7 +153,7 @@ func (a *App) checkoutBranch(root, def string) string {
 
 // reviewIssueCount counts files left out of the Diff review of the active task on root.
 func (a *App) reviewIssueCount(root string) int {
-	if ws := a.mgr.ActiveWorkspace(); ws != nil && ws.Root == root {
+	if ws := a.currentWorkspace(); ws != nil && ws.Root == root {
 		return len(ws.Review.Issues())
 	}
 	return 0
@@ -340,8 +340,8 @@ func (a *App) togglePRView(ws *core.Workspace, v *diffPaneView) {
 
 // openPRView focuses the Diff pane and switches it to the pull request view.
 func (a *App) openPRView() {
-	p := a.mgr.FocusKind(core.PaneDiff)
-	ws := a.mgr.ActiveWorkspace()
+	p := a.focusKind(core.PaneDiff)
+	ws := a.currentWorkspace()
 	if p == nil || ws == nil {
 		return
 	}

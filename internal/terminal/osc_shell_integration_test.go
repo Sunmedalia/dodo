@@ -116,9 +116,14 @@ func TestModernOSC9_99_777_8AndPromptRows(t *testing.T) {
 	sess.Feed([]byte("\x1b]99;i=job1:d=1:p=body:e=1;" + b64Body + "\x1b\\"))
 	// Non-notification Kitty OSC 99 parts (close, icon, query) must NOT emit garbled notifications.
 	sess.Feed([]byte("\x1b]99;i=job2:p=close;\x1b\\\x1b]99;i=job3:p=icon;base64data\x1b\\\x1b]99;i=job4:p=?;\x1b\\"))
+	// Trailing d=1 on an ignored part (e.g. p=icon) must flush the already-accumulated title.
+	sess.Feed([]byte("\x1b]99;i=job5:d=0:p=title;IconTail\x1b\\\x1b]99;i=job5:d=1:p=icon;ignored\x1b\\"))
 
-	if len(gotNotifs) != 3 {
-		t.Fatalf("expected 3 notifications (osc9, osc777, osc99), got %+v", gotNotifs)
+	if len(gotNotifs) != 4 {
+		t.Fatalf("expected 4 notifications (osc9, osc777, osc99, osc99-tail-flush), got %+v", gotNotifs)
+	}
+	if gotNotifs[3].Source != "osc99" || gotNotifs[3].Title != "IconTail" || gotNotifs[3].Body != "" {
+		t.Fatalf("unexpected trailing-part-flushed osc99 notification: %+v", gotNotifs[3])
 	}
 	if gotNotifs[0].Source != "osc9" || gotNotifs[0].Body != "Build finished" {
 		t.Fatalf("unexpected osc9 notification: %+v", gotNotifs[0])

@@ -87,3 +87,23 @@ func TestFloatingPopupCopyModeSurvivalMouseIsolationAndCloseButton(t *testing.T)
 		t.Fatal("expected clicking popup [x] header button to close floating popup")
 	}
 }
+
+func TestFloatingPopupConcurrentMutationsAndDrawRaceFree(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 100, 30)
+	ws := app.mgr.ActiveWorkspace()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 40; i++ {
+			_, _ = app.mgr.OpenOrTogglePopup(core.PopupOptions{WorkspaceID: ws.ID, Title: "race", Toggle: true})
+			app.mgr.HidePopup(ws.ID)
+			_, _ = app.mgr.OpenOrTogglePopup(core.PopupOptions{WorkspaceID: ws.ID, Title: "race"})
+			app.mgr.ClosePopup(ws.ID)
+		}
+	}()
+	for i := 0; i < 60; i++ {
+		app.Draw()
+	}
+	<-done
+}

@@ -133,4 +133,15 @@ func TestReflowPowerlineSpacesOSC133RemapAndSplitEscapeSafety(t *testing.T) {
 	if cut := findSafeDrainCut(csiBuf, 10); cut != 5 {
 		t.Fatalf("findSafeDrainCut split CSI sequence: got %d want 5", cut)
 	}
+
+	// 5. vtOSCEsc followed by '[' transitions to vtCSI (not vtGround).
+	var tr vtGroundTracker
+	tr.advance([]byte("\x1b]0;title\x1b[31"))
+	if tr.inGround() || tr.state != vtCSI {
+		t.Fatalf("expected ESC [ after OSC to enter vtCSI, got state=%d", tr.state)
+	}
+	tr.advance([]byte("m"))
+	if !tr.inGround() {
+		t.Fatalf("expected 'm' to finish CSI back to ground, got state=%d", tr.state)
+	}
 }

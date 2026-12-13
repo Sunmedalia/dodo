@@ -1051,7 +1051,7 @@ func (a *App) openFileAtLine(ws *core.Workspace, path string, line int) {
 	if ws == nil || strings.TrimSpace(path) == "" {
 		return
 	}
-	fp := a.mgr.FocusKind(core.PaneFiles)
+	fp := a.focusKind(core.PaneFiles)
 	if fp == nil {
 		a.Toast("Could not open Files pane")
 		return

@@ -122,7 +122,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	}
 
 	var inner core.Rect
-	if ws != nil && ws.Floating != nil && ws.Floating.Pane == p {
+	if a.curView.Floating != nil && a.curView.Floating.Pane == p && ws != nil {
 		inner = a.drawFloatingPaneFrame(r, title, badge, badgeSt, focused, ws.ID)
 	} else {
 		closable := len(a.curView.LeafIDs) > 1
@@ -173,7 +173,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		}
 		a.drawPill(inner.X+inner.W-4, y, " + ", a.styles.Surface.Foreground(a.palette.Accent))
 		a.registerClick(core.Rect{X: inner.X + inner.W - 4, Y: y, W: 3, H: 1}, func() {
-			a.mgr.AddTerminalTab()
+			a.addTerminalTab()
 		})
 		y++
 		h--

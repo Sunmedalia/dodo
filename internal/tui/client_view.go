@@ -331,6 +331,69 @@ func (a *App) currentWorkspaceTabs() (int, []core.WorkspaceTabStatus) {
 	return a.mgr.WorkspaceTabs()
 }
 
+func (a *App) viewScope() (wsID, tabID int) {
+	if a.viewOverride {
+		return a.viewWSID, a.viewTabID
+	}
+	return 0, 0
+}
+
+func (a *App) focusPane(paneID int) bool {
+	if a.viewOverride {
+		return a.mgr.FocusPaneInTab(paneID)
+	}
+	return a.mgr.FocusPane(paneID)
+}
+
+func (a *App) restorePane(paneID int) bool {
+	if a.viewOverride {
+		return a.mgr.RestorePaneInTab(paneID)
+	}
+	return a.mgr.RestorePane(paneID)
+}
+
+func (a *App) focusKind(kind core.PaneKind) *core.Pane {
+	wsID, tabID := a.viewScope()
+	return a.mgr.FocusKindIn(wsID, tabID, kind)
+}
+
+func (a *App) paneState(kind core.PaneKind) core.PaneVisibility {
+	wsID, tabID := a.viewScope()
+	return a.mgr.PaneStateFor(wsID, tabID, kind)
+}
+
+func (a *App) hiddenPanes() []core.HiddenPane {
+	wsID, tabID := a.viewScope()
+	return a.mgr.HiddenPanesFor(wsID, tabID)
+}
+
+func (a *App) addTerminalTab() *core.TerminalTab {
+	wsID, tabID := a.viewScope()
+	return a.mgr.AddTerminalTabIn(wsID, tabID)
+}
+
+func (a *App) breakPane(paneID int, title string) (*core.WorkspaceTab, error) {
+	tab, err := a.mgr.BreakPaneIn(paneID, title, !a.viewOverride)
+	if err != nil {
+		return nil, err
+	}
+	if a.viewOverride && tab != nil {
+		a.viewTabID = tab.ID
+	}
+	return tab, nil
+}
+
+func (a *App) joinPane(srcID, dstID int, axis core.SplitAxis, ratio float64, before bool) error {
+	dstTabID, err := a.mgr.JoinPaneIn(srcID, dstID, axis, ratio, before, !a.viewOverride)
+	if err != nil {
+		return err
+	}
+	if a.viewOverride && dstTabID > 0 {
+		a.viewTabID = dstTabID
+	}
+	return nil
+}
+
 func (a *App) switchWorkspaceByID(wsID int) {
 	if a.viewOverride {
 		vs := a.mgr.ViewSnapshotFor(wsID, 0)

@@ -137,14 +137,14 @@ func (a *App) initConfigPane(p *core.Pane) {
 
 // openConfigPane opens or focuses the interactive Settings pane in the active tab.
 func (a *App) openConfigPane() {
-	p := a.mgr.FocusKind(core.PaneConfig)
+	p := a.focusKind(core.PaneConfig)
 	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
 // openHooksConfigPane opens the Settings pane directly on the Agent Hooks page.
 func (a *App) openHooksConfigPane() {
-	p := a.mgr.FocusKind(core.PaneConfig)
+	p := a.focusKind(core.PaneConfig)
 	if p != nil {
 		v := a.configView(p.ID)
 		v.edit = nil
@@ -162,7 +162,7 @@ func (a *App) refreshConfigSkills(v *configPaneView) {
 		return
 	}
 	wsRoot := ""
-	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+	if ws := a.currentWorkspace(); ws != nil {
 		wsRoot = ws.Root
 	}
 	cfgDir := ""
@@ -184,7 +184,7 @@ func (a *App) refreshConfigHarnesses(v *configPaneView) {
 		return
 	}
 	projectDir := ""
-	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+	if ws := a.currentWorkspace(); ws != nil {
 		projectDir = ws.Root
 	}
 	detect := a.harnessDetectFn
@@ -1433,7 +1433,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 	if v.hookProjectScope {
 		scope = "project"
 		wsRoot := "."
-		if ws := a.mgr.ActiveWorkspace(); ws != nil && ws.Root != "" {
+		if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
 			wsRoot = shortenHomePath(ws.Root)
 		}
 		scopeDetail = fmt.Sprintf("Project-local settings (%s) · Enter toggles user", wsRoot)
@@ -1969,7 +1969,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 	viewMode := review.EffectiveViewMode()
 
 	wsRoot := ""
-	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+	if ws := a.currentWorkspace(); ws != nil {
 		wsRoot = filepath.Clean(ws.Root)
 	}
 	wsTrusted := false
@@ -3386,7 +3386,7 @@ func (a *App) formatHookDisplayPath(p string) string {
 		return ""
 	}
 	if a.mgr != nil {
-		if ws := a.mgr.ActiveWorkspace(); ws != nil && ws.Root != "" {
+		if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
 			prefix := ws.Root
 			if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
 				prefix += string(os.PathSeparator)
@@ -3577,7 +3577,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		}
 		bw := a.drawPill(hx, inner.Y, backLbl, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		a.registerClick(core.Rect{X: hx, Y: inner.Y, W: bw, H: 1}, func() {
-			a.mgr.FocusPane(p.ID)
+			a.focusPane(p.ID)
 			a.SyncFocusWithActivePane()
 			v.pop()
 		})
@@ -3631,7 +3631,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 			a.put(textX, fR.Y, textAvail, fitLabel(ph, textAvail), barSt.Foreground(a.palette.Muted))
 		}
 		a.registerClick(fR, func() {
-			a.mgr.FocusPane(p.ID)
+			a.focusPane(p.ID)
 			a.SyncFocusWithActivePane()
 			v.edit = nil
 			cur.filtering = true
@@ -3725,7 +3725,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 			clickIdx := idx
 			clickAction := it.action
 			a.registerClick(rowR, func() {
-				a.mgr.FocusPane(p.ID)
+				a.focusPane(p.ID)
 				a.SyncFocusWithActivePane()
 				v.edit = nil
 				cur.filtering = false

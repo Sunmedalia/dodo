@@ -1369,13 +1369,15 @@ func (m *WorkspaceManager) ClosePane(paneID int) error {
 // last tab and another pane exists, closes the terminal pane itself.
 func (m *WorkspaceManager) CloseActiveTerminalTab(paneID int) error {
 	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		m.mu.Unlock()
-		return fmt.Errorf("no active workspace")
+	var ws *Workspace
+	var p *Pane
+	for _, cand := range m.workspaces {
+		if cp := cand.Panes[paneID]; cp != nil {
+			ws, p = cand, cp
+			break
+		}
 	}
-	p := ws.Panes[paneID]
-	if p == nil || p.Kind != PaneTerminal {
+	if ws == nil || p == nil || p.Kind != PaneTerminal {
 		m.mu.Unlock()
 		return fmt.Errorf("terminal pane not found")
 	}
@@ -1391,13 +1393,15 @@ func (m *WorkspaceManager) CloseActiveTerminalTab(paneID int) error {
 // RestartActiveTerminalTab replaces an exited terminal tab with a fresh shell.
 func (m *WorkspaceManager) RestartActiveTerminalTab(paneID int) {
 	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		m.mu.Unlock()
-		return
+	var ws *Workspace
+	var p *Pane
+	for _, cand := range m.workspaces {
+		if cp := cand.Panes[paneID]; cp != nil {
+			ws, p = cand, cp
+			break
+		}
 	}
-	p := ws.Panes[paneID]
-	if p == nil || p.Kind != PaneTerminal {
+	if ws == nil || p == nil || p.Kind != PaneTerminal {
 		m.mu.Unlock()
 		return
 	}

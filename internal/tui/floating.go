@@ -28,11 +28,12 @@ func computeFloatingRect(w, h, widthPct, heightPct int) core.Rect {
 	return core.Rect{X: fx, Y: fy, W: fw, H: fh}
 }
 
-func (a *App) drawFloatingPane(ws *core.Workspace, w, h int) {
-	if ws == nil || ws.Floating == nil || !ws.Floating.Visible || ws.Floating.Pane == nil {
+func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
+	ws := vs.WS
+	fp := vs.Floating
+	if ws == nil || fp == nil || !fp.Visible || fp.Pane == nil {
 		return
 	}
-	fp := ws.Floating
 	tab := fp.Pane.ActiveTerminal()
 	if tab != nil && tab.Exited && fp.CloseOnExit && tab.ExitCode == 0 {
 		a.mgr.ClosePopup(ws.ID)
@@ -135,7 +136,8 @@ func (a *App) openRunPopupPrompt() {
 
 func (a *App) openLayoutPresetsModal() {
 	apply := func(preset core.LayoutPreset, label string) {
-		if err := a.mgr.ApplyLayoutPreset(preset); err != nil {
+		wsID, tabID := a.viewScope()
+		if err := a.mgr.ApplyLayoutPresetIn(wsID, tabID, preset); err != nil {
 			a.Toast(err.Error())
 			return
 		}
@@ -153,7 +155,8 @@ func (a *App) openLayoutPresetsModal() {
 			{Label: "Even Vertical", Detail: "Equal-height stacked rows", Badge: "even-v", Action: func() { apply(core.PresetEvenV, "Even Vertical") }},
 			{Label: "Grid", Detail: "Two-row balanced grid", Badge: "grid", Action: func() { apply(core.PresetGrid, "Grid") }},
 			{Label: "Balance Split Ratios", Detail: "Equalize ratios without changing split topology", Badge: "Ctrl+Space =", Action: func() {
-				if a.mgr.BalanceActiveLayout() {
+				wsID, tabID := a.viewScope()
+				if a.mgr.BalanceLayoutIn(wsID, tabID) {
 					a.Toast("Balanced split ratios")
 				}
 			}},
@@ -182,7 +185,7 @@ func (a *App) openJoinPaneModal() {
 			Label:  label,
 			Detail: "Split target horizontally and move active pane there",
 			Action: func() {
-				if err := a.mgr.JoinPane(src.ID, dstID, core.SplitHorizontal, 0.5, false); err != nil {
+				if err := a.joinPane(src.ID, dstID, core.SplitHorizontal, 0.5, false); err != nil {
 					a.Toast("Join pane failed: " + err.Error())
 					return
 				}

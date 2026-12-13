@@ -445,7 +445,7 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 		caret = " v"
 	}
 	focusThisPane := func() {
-		if paneID > 0 && a.mgr.FocusPane(paneID) {
+		if paneID > 0 && a.focusPane(paneID) {
 			a.SyncFocusWithActivePane()
 		}
 	}
@@ -1086,7 +1086,7 @@ func (a *App) refreshAgentAutocomplete(ws *core.Workspace, v *agentPaneView) {
 			seen[strings.ToLower(c.name)] = true
 			all = append(all, c)
 		}
-		if p := ws.ActivePane(); p != nil && p.Agent != nil {
+		if p := a.currentPane(); p != nil && p.Agent != nil {
 			for _, hc := range p.Agent.AvailableSlashCommands() {
 				key := strings.ToLower(hc.Name)
 				if seen[key] {

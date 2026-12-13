@@ -416,7 +416,7 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 		clickedLine := lineIdx
 		paneID := p.ID
 		a.registerClick(core.Rect{X: r.X, Y: lineY, W: max(0, r.W-1), H: 1}, func() {
-			a.mgr.FocusPane(paneID)
+			a.focusPane(paneID)
 			a.focus = FocusFiles
 			v.focusTree = false
 			v.codeLine = clickedLine
@@ -550,7 +550,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 				v.treeIdx = 0
 				return
 			}
-			a.mgr.FocusKind(core.PaneAgent)
+			a.focusKind(core.PaneAgent)
 			a.focus = FocusAgentInput
 		case "/":
 			v.filterMode = true
@@ -775,7 +775,7 @@ func (a *App) drawFilesMarkdownPreview(r core.Rect, snap core.FilePreviewSnapsho
 			a.drawRenderedLine(r.X+1, y, w, line)
 		}
 		a.registerClick(core.Rect{X: r.X, Y: y, W: max(0, r.W-1), H: 1}, func() {
-			a.mgr.FocusPane(paneID)
+			a.focusPane(paneID)
 			a.focus = FocusFiles
 			v.focusTree = false
 		})
@@ -839,7 +839,7 @@ func (a *App) findNextInFile(snap core.FilePreviewSnapshot, v *filesPaneView, fo
 
 // sendRefToAgent inserts @path or @path:L1-L2 directly into the active Agent composer and focuses it.
 func (a *App) sendRefToAgent(ws *core.Workspace, ref string) {
-	ap := a.mgr.FocusKind(core.PaneAgent)
+	ap := a.focusKind(core.PaneAgent)
 	if ap == nil {
 		return
 	}

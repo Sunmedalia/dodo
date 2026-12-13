@@ -1338,8 +1338,8 @@ func (a *App) Draw() {
 	a.drawBottomBar()
 	a.syncSavedUIState()
 
-	if ws := a.curView.WS; ws != nil {
-		a.drawFloatingPane(ws, w, h)
+	if a.curView.WS != nil {
+		a.drawFloatingPane(a.curView, w, h)
 	}
 
 	if a.modal != nil {
@@ -1356,15 +1356,7 @@ func (a *App) pruneClosedPaneViews() {
 	if len(a.agentViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.termViews) == 0 {
 		return
 	}
-	live := make(map[int]struct{})
-	for _, ws := range a.mgr.Workspaces() {
-		for id := range ws.Panes {
-			live[id] = struct{}{}
-		}
-		if ws.Floating != nil && ws.Floating.Pane != nil {
-			live[ws.Floating.Pane.ID] = struct{}{}
-		}
-	}
+	live := a.mgr.LivePaneIDs()
 	for id := range a.termViews {
 		if _, ok := live[id]; !ok {
 			delete(a.termViews, id)

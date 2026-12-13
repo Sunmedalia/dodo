@@ -188,11 +188,16 @@ func (m *WorkspaceManager) ViewSnapshotFor(wsID, tabID int) ViewSnapshot {
 	if tab == nil && len(ws.tabs) > 0 {
 		tab = ws.tabs[0]
 	}
+	var fpCopy *FloatingPane
+	if ws.Floating != nil {
+		cp := *ws.Floating
+		fpCopy = &cp
+	}
 	snap := ViewSnapshot{
 		WS:       ws,
 		Tab:      tab,
 		WSID:     ws.ID,
-		Floating: ws.Floating,
+		Floating: fpCopy,
 	}
 	if tab != nil {
 		snap.TabID = tab.ID
@@ -269,6 +274,23 @@ func (m *WorkspaceManager) WorkspaceIDAtSlot(slot int) int {
 		return 0
 	}
 	return m.workspaces[idx].ID
+}
+
+// LivePaneIDs returns the set of all currently alive pane IDs across every
+// workspace (including hidden panes and floating popups) safely under m.mu.RLock().
+func (m *WorkspaceManager) LivePaneIDs() map[int]struct{} {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	live := make(map[int]struct{})
+	for _, ws := range m.workspaces {
+		for id := range ws.Panes {
+			live[id] = struct{}{}
+		}
+		if ws.Floating != nil && ws.Floating.Pane != nil {
+			live[ws.Floating.Pane.ID] = struct{}{}
+		}
+	}
+	return live
 }
 
 // isTabVisibleLocked reports whether tab is currently rendered on screen across

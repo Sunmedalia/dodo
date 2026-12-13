@@ -12,14 +12,14 @@ import (
 )
 
 func (a *App) activeAgent() *core.AgentController {
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil {
+	vs := a.currentView()
+	if vs.WS == nil {
 		return nil
 	}
-	if p := ws.ActivePane(); p != nil && p.Agent != nil {
+	if p := vs.ActivePane; p != nil && p.Agent != nil {
 		return p.Agent
 	}
-	return ws.PrimaryAgent()
+	return vs.WS.PrimaryAgent()
 }
 
 func boolBadge(v bool) string {

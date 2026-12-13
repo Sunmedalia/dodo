@@ -50,7 +50,8 @@ func (m *WorkspaceManager) ActiveFloatingPane() *FloatingPane {
 	if ws == nil || ws.Floating == nil || !ws.Floating.Visible {
 		return nil
 	}
-	return ws.Floating
+	cp := *ws.Floating
+	return &cp
 }
 
 // OpenOrTogglePopup opens, shows, toggles, or replaces the floating popup
@@ -79,10 +80,10 @@ func (m *WorkspaceManager) OpenOrTogglePopup(opts PopupOptions) (*FloatingPane, 
 		tab := ws.Floating.Pane.ActiveTerminal()
 		if tab != nil && !tab.Exited {
 			ws.Floating.Visible = !ws.Floating.Visible
-			fp := ws.Floating
+			cp := *ws.Floating
 			m.mu.Unlock()
 			m.emitChange()
-			return fp, nil
+			return &cp, nil
 		}
 	}
 
@@ -91,10 +92,10 @@ func (m *WorkspaceManager) OpenOrTogglePopup(opts PopupOptions) (*FloatingPane, 
 		tab := ws.Floating.Pane.ActiveTerminal()
 		if tab != nil && !tab.Exited {
 			ws.Floating.Visible = true
-			fp := ws.Floating
+			cp := *ws.Floating
 			m.mu.Unlock()
 			m.emitChange()
-			return fp, nil
+			return &cp, nil
 		}
 	}
 
@@ -139,13 +140,14 @@ func (m *WorkspaceManager) OpenOrTogglePopup(opts PopupOptions) (*FloatingPane, 
 		CloseOnExit: closeOnExit,
 	}
 	ws.Floating = fp
+	cp := *fp
 	m.mu.Unlock()
 
 	if oldPane != nil {
 		go closePaneResources(oldPane)
 	}
 	m.emitChange()
-	return fp, nil
+	return &cp, nil
 }
 
 // HidePopup hides the floating pane while keeping its PTY running in background.

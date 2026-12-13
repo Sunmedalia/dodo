@@ -99,7 +99,7 @@ func (t *vtGroundTracker) advance(p []byte) {
 			if b == '\\' {
 				t.state = vtGround
 			} else if b != 0x1b {
-				t.state = vtGround
+				t.state = vtEsc
 				i--
 			}
 		case vtDCS:
