@@ -86,7 +86,7 @@ func normalizeKey(e *tcell.EventKey) string {
 func (a *App) HandleEvent(ev tcell.Event) {
 	switch e := ev.(type) {
 	case *tcell.EventResize:
-		if a.screen != nil {
+		if a.screen != nil && a.mirror == nil {
 			a.screen.Sync()
 		}
 	case *tcell.EventKey:
@@ -96,6 +96,32 @@ func (a *App) HandleEvent(ev tcell.Event) {
 	case *tcell.EventMouse:
 		a.handleMouse(e)
 	}
+}
+
+func (a *App) clientPrefix() string {
+	if a.mirror != nil && a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			return c.prefix
+		}
+	}
+	return a.prefix
+}
+
+func (a *App) setClientPrefix(prefix string) {
+	if a.mirror != nil && a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			c.prefix = prefix
+			return
+		}
+	}
+	a.prefix = prefix
+}
+
+func (a *App) activePrefix() string {
+	if a.mirror != nil {
+		return a.mirror.activePrefix()
+	}
+	return a.prefix
 }
 
 // handleKey implements the strict 3-Tier Input Router:
@@ -108,14 +134,14 @@ func (a *App) handleKey(e *tcell.EventKey) {
 
 	// --- Tier 1: Modal Overlay ---
 	if a.modal != nil {
-		a.prefix = ""
+		a.setClientPrefix("")
 		a.handleModalKey(e, name)
 		return
 	}
 
 	// --- Tier 2a: Armed Ctrl+Space prefix chord (tmux-style fallback for macOS Option) ---
-	if a.prefix == "ctrl+space" {
-		a.prefix = ""
+	if a.clientPrefix() == "ctrl+space" {
+		a.setClientPrefix("")
 		if name == "escape" {
 			return
 		}
@@ -126,7 +152,7 @@ func (a *App) handleKey(e *tcell.EventKey) {
 		return
 	}
 	if name == "ctrl+space" {
-		a.prefix = "ctrl+space"
+		a.setClientPrefix("ctrl+space")
 		return
 	}
 
@@ -396,17 +422,42 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 	}
 }
 
+func (a *App) clientMouseBtns() tcell.ButtonMask {
+	if a.mirror != nil && a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			return c.lastMouseBtns
+		}
+	}
+	return a.lastMouseBtns
+}
+
+func (a *App) setClientMouseBtns(btns tcell.ButtonMask) {
+	if a.mirror != nil && a.activeClientID != 0 {
+		if c := a.mirror.find(a.activeClientID); c != nil {
+			c.lastMouseBtns = btns
+			return
+		}
+	}
+	a.lastMouseBtns = btns
+}
+
 func (a *App) handleMouse(e *tcell.EventMouse) {
 	x, y := e.Position()
 	btns := e.Buttons()
-	prevBtns := a.lastMouseBtns
-	a.lastMouseBtns = btns
+	prevBtns := a.clientMouseBtns()
+	a.setClientMouseBtns(btns)
 	pressed := btns&tcell.Button1 != 0 && prevBtns&tcell.Button1 == 0
+
+	// Prevent another attached terminal from disrupting an active drag.
+	if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID != a.activeClientID {
+		return
+	}
 
 	// Active sidebar divider drag (resize within [min, max], or drag past hide threshold to collapse)
 	if a.dragSidebar {
 		if btns&tcell.Button1 == 0 {
 			a.dragSidebar = false
+			a.dragClientID = 0
 			return
 		}
 		screenW := a.topBarRect.W
@@ -433,6 +484,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 	if a.dragDivider != nil {
 		if btns&tcell.Button1 == 0 {
 			a.dragDivider = nil
+			a.dragClientID = 0
 			return
 		}
 		if a.dragAxis == core.SplitHorizontal && a.dragBounds.W > 2 {
@@ -455,6 +507,14 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 			a.dragDivider.Ratio = ratio
 		}
 		return
+	}
+
+	// Ignore clicks/scrolls in the dim margin outside the shared viewport.
+	if a.screen != nil {
+		vw, vh := a.screen.Size()
+		if x < 0 || y < 0 || x >= vw || y >= vh {
+			return
+		}
 	}
 
 	if m := a.modal; m != nil {
@@ -497,6 +557,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 	// 1. Check sidebar divider drag start
 	if a.sidebarDivider.Contains(x, y) {
 		a.dragSidebar = true
+		a.dragClientID = a.activeClientID
 		return
 	}
 
@@ -506,6 +567,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 			a.dragDivider = d.Node
 			a.dragAxis = d.Axis
 			a.dragBounds = d.Bounds
+			a.dragClientID = a.activeClientID
 			return
 		}
 	}

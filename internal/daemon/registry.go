@@ -34,6 +34,7 @@ type Metadata struct {
 	Version            string    `json:"version,omitempty"`
 	StartedAt          time.Time `json:"startedAt"`
 	Attached           bool      `json:"attached"`
+	AttachedClients    int       `json:"attachedClients,omitempty"`
 	LastAttachedAt     time.Time `json:"lastAttachedAt,omitempty"`
 	OpenDocs           int       `json:"openDocs,omitempty"`
 	DirtyDocs          int       `json:"dirtyDocs,omitempty"`
@@ -55,6 +56,7 @@ type Info struct {
 	SocketPath         string
 	MetaPath           string
 	Attached           bool
+	AttachedClients    int
 	OpenDocs           int
 	DirtyDocs          int
 	Terminals          int
@@ -463,9 +465,9 @@ func requestShutdownWithOptions(sockPath string, force, idleOnly bool, timeout t
 					DirtyDocs: pingResp.DirtyDocs,
 				}
 			}
-			if pingResp.Attached {
+			if pingResp.Attached || pingResp.AttachedClients > 0 {
 				return &ShutdownRefusedError{
-					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", pingResp.Root),
+					Message: attachedRefusalMessage(pingResp.Root, pingResp.AttachedClients),
 				}
 			}
 			if pingResp.Terminals > 0 {
@@ -610,6 +612,10 @@ func ListInDir(dir string) ([]Info, error) {
 		if workspaceMode == "" {
 			workspaceMode = NormalizeWorkspaceMode(meta.WorkspaceMode)
 		}
+		attachedClients := resp.AttachedClients
+		if attachedClients == 0 && resp.Attached {
+			attachedClients = 1
+		}
 		live = append(live, Info{
 			ID:                 id,
 			PID:                pid,
@@ -617,7 +623,8 @@ func ListInDir(dir string) ([]Info, error) {
 			ConfigPath:         CanonicalPath(meta.ConfigPath),
 			SocketPath:         sockPath,
 			MetaPath:           metaPath,
-			Attached:           resp.Attached,
+			Attached:           resp.Attached || attachedClients > 0,
+			AttachedClients:    attachedClients,
 			OpenDocs:           resp.OpenDocs,
 			DirtyDocs:          resp.DirtyDocs,
 			Terminals:          resp.Terminals,
@@ -718,9 +725,9 @@ func StopIdleDaemon(info Info, timeout time.Duration) error {
 	if info.DirtyDocs > 0 {
 		return &UnsavedChangesError{Root: info.Root, DirtyDocs: info.DirtyDocs}
 	}
-	if info.Attached {
+	if info.Attached || info.AttachedClients > 0 {
 		return &ShutdownRefusedError{
-			Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", info.Root),
+			Message: attachedRefusalMessage(info.Root, info.AttachedClients),
 		}
 	}
 	if info.Terminals > 0 {
@@ -739,6 +746,13 @@ func StopIdleDaemon(info Info, timeout time.Duration) error {
 		}
 	}
 	return stopDaemonWithOptions(info, false, true, timeout)
+}
+
+func attachedRefusalMessage(root string, attachedClients int) string {
+	if attachedClients > 1 {
+		return fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", root, attachedClients)
+	}
+	return fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", root)
 }
 
 func activeWorkRefusalMessage(root string, activeAgents, pendingPermissions, runningLanes int) string {
