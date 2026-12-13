@@ -57,6 +57,7 @@ type ExecContext struct {
 	Mode                     string // "auto" | "plan" | "bypass" | "ask" | "review" (legacy "code" -> "auto")
 	AgentName                string
 	ScratchDir               string
+	AllowedReadRoots         []string     // read-only roots outside workspace (e.g. bundled skill scripts/references)
 	Reads                    *ReadTracker // nil disables read-before-write checks
 	SensitiveFilePolicy      string
 	RequireCommandPermission bool
@@ -71,6 +72,7 @@ type ExecContext struct {
 	SpawnSubagent     func(ctx context.Context, req SubagentRequest) (string, error)
 	LoadSkill         func(ctx context.Context, name string) (string, error)
 	ReadMCPResource   func(ctx context.Context, serverID, uri string) (string, string, error)
+	SearchMCPTools    func(ctx context.Context, query, server string, limit int) (string, error)
 	InboxHandler      func(ctx context.Context, req InboxRequest) (string, error)
 }
 
@@ -86,14 +88,24 @@ type Tool interface {
 
 // Registry holds built-in and dynamically attached (e.g. MCP) tools.
 // All operations are safe for concurrent use while MCP servers attach/detach.
+// Tools registered via RegisterDeferred stay callable via Get(name) and
+// discoverable via mcp_tool_search without inflating req.Tools or busting the
+// prompt cache prefix until explicitly activated via ActivateDeferred.
 type Registry struct {
-	mu    sync.RWMutex
-	order []string
-	byID  map[string]Tool
+	mu          sync.RWMutex
+	order       []string
+	byID        map[string]Tool
+	deferred    map[string]bool
+	activated   map[string]bool
+	activeOrder []string
 }
 
 func NewRegistry(tools ...Tool) *Registry {
-	r := &Registry{byID: make(map[string]Tool, len(tools))}
+	r := &Registry{
+		byID:      make(map[string]Tool, len(tools)),
+		deferred:  make(map[string]bool),
+		activated: make(map[string]bool),
+	}
 	for _, t := range tools {
 		r.Register(t)
 	}
@@ -109,10 +121,75 @@ func (r *Registry) Register(t Tool) {
 	if r.byID == nil {
 		r.byID = make(map[string]Tool)
 	}
-	if _, exists := r.byID[t.Name()]; !exists {
-		r.order = append(r.order, t.Name())
+	name := t.Name()
+	if _, exists := r.byID[name]; !exists {
+		r.order = append(r.order, name)
 	}
-	r.byID[t.Name()] = t
+	r.byID[name] = t
+	delete(r.deferred, name)
+}
+
+// RegisterDeferred registers t so it can be searched, inspected, and executed,
+// while omitting its full schema from StableSpecs until ActivateDeferred(name)
+// is called. If name was already activated earlier in the session, it remains active.
+func (r *Registry) RegisterDeferred(t Tool) {
+	if t == nil || t.Name() == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.byID == nil {
+		r.byID = make(map[string]Tool)
+	}
+	if r.deferred == nil {
+		r.deferred = make(map[string]bool)
+	}
+	if r.activated == nil {
+		r.activated = make(map[string]bool)
+	}
+	name := t.Name()
+	if _, exists := r.byID[name]; !exists {
+		r.order = append(r.order, name)
+	}
+	r.byID[name] = t
+	if !r.activated[name] {
+		r.deferred[name] = true
+	}
+}
+
+// ActivateDeferred promotes a deferred tool into the append-only active list so
+// subsequent StableSpecs calls include its schema at the tail without mutating
+// any earlier tool prefix.
+func (r *Registry) ActivateDeferred(name string) bool {
+	if name == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.byID[name]; !ok {
+		return false
+	}
+	// If already visible (eagerly registered or previously activated), leave its
+	// existing StableSpecs slot untouched so prompt-cache prefix order never shifts.
+	if !r.deferred[name] {
+		return true
+	}
+	if r.activated == nil {
+		r.activated = make(map[string]bool)
+	}
+	delete(r.deferred, name)
+	if !r.activated[name] {
+		r.activated[name] = true
+		r.activeOrder = append(r.activeOrder, name)
+	}
+	return true
+}
+
+// IsDeferred reports whether name is registered but currently hidden from StableSpecs.
+func (r *Registry) IsDeferred(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.deferred[name]
 }
 
 func (r *Registry) Unregister(name string) {
@@ -125,6 +202,7 @@ func (r *Registry) Unregister(name string) {
 		return
 	}
 	delete(r.byID, name)
+	delete(r.deferred, name)
 	for i, n := range r.order {
 		if n == name {
 			r.order = append(r.order[:i], r.order[i+1:]...)
@@ -146,6 +224,7 @@ func (r *Registry) UnregisterWhere(pred func(Tool) bool) int {
 		t := r.byID[name]
 		if t != nil && pred(t) {
 			delete(r.byID, name)
+			delete(r.deferred, name)
 			removed++
 			continue
 		}
@@ -167,6 +246,57 @@ func (r *Registry) Names() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return append([]string(nil), r.order...)
+}
+
+// StableSpecs returns the mode-invariant tool schema list for the primary
+// harness loop so switching between auto/plan/ask/review/bypass never mutates
+// the leading req.Tools array and never invalidates the provider KV prompt cache.
+// Deferred tools (e.g. asynchronously connected MCP tools) are omitted until
+// explicitly promoted via ActivateDeferred, at which point they are appended in
+// monotonic activation order at the tail of the slice.
+func (r *Registry) StableSpecs(allowSubagent bool) []llm.ToolSpec {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	builtins := make([]llm.ToolSpec, 0, len(r.order))
+	var eagerMCP []llm.ToolSpec
+	for _, name := range r.order {
+		if r.deferred[name] || r.activated[name] {
+			continue
+		}
+		t := r.byID[name]
+		if !AllowedInMode(t, "auto", allowSubagent) {
+			continue
+		}
+		spec := llm.ToolSpec{
+			Name:        t.Name(),
+			Description: t.Description(),
+			InputSchema: t.Schema(),
+		}
+		if strings.HasPrefix(name, "mcp__") {
+			eagerMCP = append(eagerMCP, spec)
+		} else {
+			builtins = append(builtins, spec)
+		}
+	}
+	if len(eagerMCP) > 1 {
+		sort.Slice(eagerMCP, func(i, j int) bool { return eagerMCP[i].Name < eagerMCP[j].Name })
+	}
+	out := append(builtins, eagerMCP...)
+	for _, name := range r.activeOrder {
+		if r.deferred[name] {
+			continue
+		}
+		t, ok := r.byID[name]
+		if !ok || !AllowedInMode(t, "auto", allowSubagent) {
+			continue
+		}
+		out = append(out, llm.ToolSpec{
+			Name:        t.Name(),
+			Description: t.Description(),
+			InputSchema: t.Schema(),
+		})
+	}
+	return out
 }
 
 // SpecsForMode returns tool schemas allowed in mode ("auto", "plan", "bypass",
@@ -229,11 +359,13 @@ func DefaultRegistry() *Registry {
 		WriteTool{},
 		GlobTool{},
 		GrepTool{},
+		GitTool{},
 		BashTool{},
 		UpdatePlanTool{},
 		SpawnSubagentTool{},
 		LoadSkillTool{},
 		InboxTool{},
+		MCPToolSearchTool{},
 	)
 }
 
@@ -244,11 +376,18 @@ var spillSeq atomic.Uint64
 // the omitted middle, and spills the complete output into scratchDir with an
 // actionable file pointer so the model never suffers context blow-up.
 func ShapeOutput(text, scratchDir, tag string, maxBytes int) (shaped string, spillPath string) {
+	return ShapeOutputWithSpill(text, "", scratchDir, tag, maxBytes)
+}
+
+// ShapeOutputWithSpill shapes text to maxBytes, reusing existingSpillPath when
+// the runner already streamed the complete raw output to disk so we never
+// overwrite a complete spill file with an already-truncated in-memory buffer.
+func ShapeOutputWithSpill(text, existingSpillPath, scratchDir, tag string, maxBytes int) (shaped string, spillPath string) {
 	if maxBytes <= 0 {
 		maxBytes = defaultOutputMaxBytes
 	}
 	if len(text) <= maxBytes {
-		return text, ""
+		return text, existingSpillPath
 	}
 	head := headKeepBytes
 	tail := tailKeepBytes
@@ -292,7 +431,10 @@ func ShapeOutput(text, scratchDir, tag string, maxBytes int) (shaped string, spi
 	totalLines := strings.Count(text, "\n") + 1
 
 	note := fmt.Sprintf("\n\n... [output truncated: %d bytes omitted across %d total lines", omitted, totalLines)
-	if scratchDir != "" {
+	if existingSpillPath != "" {
+		spillPath = existingSpillPath
+		note += fmt.Sprintf("; full raw output saved to %s (page through it with Read file_path=<that path> offset=N)", existingSpillPath)
+	} else if scratchDir != "" {
 		if err := os.MkdirAll(scratchDir, 0700); err == nil {
 			safeTag := sanitizeTag(tag)
 			fname := fmt.Sprintf("%s-%d.txt", safeTag, spillSeq.Add(1))

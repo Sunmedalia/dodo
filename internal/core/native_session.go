@@ -110,6 +110,8 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		}
 	}
 
+	compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(na, cfg.AgentSecrets, provID, provCfg, prov, factory)
+
 	localHost := agent.NewLocalHostEnvWithBackend(root, false, false, backend)
 	localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	localHost.ExtraEnv = muxEnv
@@ -135,6 +137,10 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		Model:               model,
 		SubagentProvider:    subProv,
 		SubagentModel:       subModel,
+		CompactionProvider:  compProv,
+		CompactionModel:     compModel,
+		CompactionProvCfg:   compProvCfg,
+		Fallbacks:           fallbacks,
 		Host:                bridge,
 		InboxHandler:        inboxHandler,
 		OnEvent:             a.handleHarnessEvent,
@@ -150,7 +156,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	// any subsequent hot-reload cleanly supersedes an in-flight initial connect.
 	initMCPRev := sess.AllocateMCPRevision()
 	go func() {
-		mcpCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		mcpCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		_, _ = sess.ConnectMCPServersWithRevision(mcpCtx, initMCPRev)
 	}()
@@ -167,6 +173,97 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		mode:       sess.Mode(),
 		effort:     na.ReasoningEffort,
 	}, nil
+}
+
+func resolveCompactionAndFallbacks(
+	na config.NativeAgentConfig,
+	secrets map[string]string,
+	primaryProvID string,
+	primaryProvCfg config.LLMProviderConfig,
+	primaryProv llm.Provider,
+	factory func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error),
+) (llm.Provider, config.LLMProviderConfig, string, []harness.FallbackEntry) {
+	providers := na.Providers
+	if len(providers) == 0 {
+		providers = config.DefaultNativeAgentProviders()
+	}
+
+	var compProv llm.Provider
+	var compProvCfg config.LLMProviderConfig
+	compModel := strings.TrimSpace(na.CompactionModel)
+	if cpID := strings.TrimSpace(na.CompactionProvider); cpID != "" {
+		if cpCfg, ok := providers[cpID]; ok && !cpCfg.Disabled {
+			if cpID == primaryProvID && primaryProv != nil {
+				compProv = primaryProv
+				compProvCfg = cpCfg
+				if compModel == "" {
+					compModel = cpCfg.DefaultModel
+				}
+			} else if factory != nil {
+				cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, secrets)
+				if cp, cpErr := factory(cpID, config.ExpandProviderConfigHeaders(cpCfg, secrets), cpKey, ""); cpErr == nil {
+					compProv = cp
+					compProvCfg = cpCfg
+					if compModel == "" {
+						compModel = cpCfg.DefaultModel
+					}
+				}
+			}
+		}
+	} else if compModel != "" && primaryProv != nil {
+		compProv = primaryProv
+		compProvCfg = primaryProvCfg
+	}
+	if compProv == nil {
+		compModel = ""
+	}
+
+	var fallbacks []harness.FallbackEntry
+	seen := make(map[string]bool, len(na.FallbackModels))
+	for _, fb := range na.FallbackModels {
+		fbID := strings.TrimSpace(fb.Provider)
+		if fbID == "" {
+			continue
+		}
+		fbCfg, ok := providers[fbID]
+		if !ok || fbCfg.Disabled {
+			continue
+		}
+		fbModel := strings.TrimSpace(fb.Model)
+		if fbModel == "" {
+			fbModel = fbCfg.DefaultModel
+		}
+		if fbModel == "" {
+			continue
+		}
+		key := fbID + "\x00" + fbModel
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if fbID == primaryProvID && primaryProv != nil {
+			fallbacks = append(fallbacks, harness.FallbackEntry{
+				ProviderID:  fbID,
+				ProviderCfg: fbCfg,
+				Provider:    primaryProv,
+				Model:       fbModel,
+			})
+			continue
+		}
+		if factory == nil {
+			continue
+		}
+		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, secrets)
+		if fp, fpErr := factory(fbID, config.ExpandProviderConfigHeaders(fbCfg, secrets), fbKey, ""); fpErr == nil {
+			fallbacks = append(fallbacks, harness.FallbackEntry{
+				ProviderID:  fbID,
+				ProviderCfg: fbCfg,
+				Provider:    fp,
+				Model:       fbModel,
+			})
+		}
+	}
+	return compProv, compProvCfg, compModel, fallbacks
 }
 
 func boundedDetail(text string) string {

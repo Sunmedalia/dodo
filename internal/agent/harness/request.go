@@ -49,19 +49,32 @@ type promptCalibration struct {
 	underestimate int
 }
 
+func staticSystemPrefix(sections []llm.SystemSection) []llm.SystemSection {
+	lastCached := -1
+	for i, s := range sections {
+		if s.CachePoint {
+			lastCached = i
+		}
+	}
+	if lastCached >= 0 {
+		return sections[:lastCached+1]
+	}
+	return sections
+}
+
 func newPromptCalibration(req llm.StreamRequest, estimated, reported int) promptCalibration {
 	if reported <= estimated {
 		return promptCalibration{}
 	}
 	return promptCalibration{
-		model: req.Model, effort: req.ReasoningEffort, system: req.SystemSections,
+		model: req.Model, effort: req.ReasoningEffort, system: staticSystemPrefix(req.SystemSections),
 		tools: req.Tools, underestimate: reported - estimated,
 	}
 }
 
 func (c promptCalibration) estimate(req llm.StreamRequest, estimated int) int {
 	if c.underestimate == 0 || req.Model != c.model || req.ReasoningEffort != c.effort ||
-		!slices.Equal(req.SystemSections, c.system) || !slices.EqualFunc(req.Tools, c.tools, sameToolSpec) {
+		!slices.Equal(staticSystemPrefix(req.SystemSections), c.system) || !slices.EqualFunc(req.Tools, c.tools, sameToolSpec) {
 		return estimated
 	}
 	return estimated + c.underestimate
@@ -138,6 +151,11 @@ func (s *Session) pruneRequest(turnID string, req *llm.StreamRequest, cutoff, be
 	s.requestMetrics.CompactionTokensBefore += before - prefix
 	s.requestMetrics.CompactionTokensAfter += after - prefix
 	s.mu.Unlock()
+	if store := s.Store(); store != nil {
+		if cutoffNodeID, cutoffOffset := store.CutoffAnchorAtMessageIndex(cutoff); cutoffNodeID != "" {
+			_ = store.SetMicroCompactCutoff(cutoffNodeID, cutoffOffset)
+		}
+	}
 	s.emit(Event{
 		Kind: EventCompacted, TurnID: turnID, SystemKind: "compaction",
 		Text: fmt.Sprintf("Pruned %d tool outputs (%s → %s tokens, ~%s saved)", count,

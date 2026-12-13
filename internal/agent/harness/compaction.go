@@ -136,13 +136,27 @@ func (p *pendingSummary) matches(store *SessionStore, model string, info llm.Mod
 	}
 	return false
 }
+func (s *Session) selectSummaryTarget(fallbackProv llm.Provider, fallbackModel string, fallbackInfo llm.ModelInfo) (llm.Provider, string, llm.ModelInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.compactionProvider != nil && strings.TrimSpace(s.compactionModel) != "" {
+		info := llm.ResolveModelInfoWithOverrides(s.compactionModel, s.compactionProvCfg, 0, 0)
+		return s.compactionProvider, s.compactionModel, info
+	}
+	if fallbackProv != nil && strings.TrimSpace(fallbackModel) != "" {
+		return fallbackProv, fallbackModel, fallbackInfo
+	}
+	return s.provider, s.model, s.modelInfo
+}
+
 func (s *Session) prepareSummary(parent context.Context, provider llm.Provider, model string, info llm.ModelInfo, store *SessionStore, history []llm.Message) *pendingSummary {
 	ctx, cancel := context.WithCancel(parent)
 	split := boundedSummarySplit(history, min(effectiveInputBudget(info)/5, 24000))
+	sumProv, sumModel, sumInfo := s.selectSummaryTarget(provider, model, info)
 	p := &pendingSummary{leaf: store.LeafID(), model: model, info: info, split: split, count: len(history), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
-		p.summary, p.err = s.generateSummary(ctx, provider, model, info, history[:split], "")
+		p.summary, p.err = s.generateSummary(ctx, sumProv, sumModel, sumInfo, history[:split], "")
 	}()
 	return p
 }
@@ -165,10 +179,13 @@ func (s *Session) generateSummary(ctx context.Context, provider llm.Provider, mo
 	var summary strings.Builder
 	var err error
 	if available := inputBudget - llm.EstimateMessagesTokens(summaryReq); available > 0 {
-		transcript := BuildCompactionTranscript(prefix, 64*1024)
+		// Scale transcript byte cap proportionally to the summary model's available
+		// input window (clamped to [64 KiB, 512 KiB]) rather than hardcoding 64 KiB.
+		transcriptCap := min(max(available*2, 64*1024), 512*1024)
+		transcript := BuildCompactionTranscript(prefix, transcriptCap)
 		if llm.EstimateTokens(transcript) > available {
 			// The estimator's densest encoding is one token per two bytes.
-			transcript = limitCompactionTranscript(transcript, 2*available-1)
+			transcript = limitCompactionTranscript(transcript, max(64, 2*available-1))
 		}
 		summaryReq.Messages[0].Parts[0].Text = transcript
 		s.mu.Lock()
@@ -217,16 +234,25 @@ func formatTokenCount(n int) string {
 }
 
 func (s *Session) compactInternal(ctx context.Context, focus string, allowFallback bool, forceFull bool) (string, error) {
-	return s.compactPrepared(ctx, focus, allowFallback, forceFull, nil)
+	return s.compactPreparedWithTarget(ctx, focus, allowFallback, forceFull, nil, nil, "", llm.ModelInfo{})
 }
 
 func (s *Session) compactPrepared(ctx context.Context, focus string, allowFallback, forceFull bool, prepared *pendingSummary) (string, error) {
+	return s.compactPreparedWithTarget(ctx, focus, allowFallback, forceFull, prepared, nil, "", llm.ModelInfo{})
+}
+
+func (s *Session) compactPreparedWithTarget(ctx context.Context, focus string, allowFallback, forceFull bool, prepared *pendingSummary, activeProv llm.Provider, activeModel string, activeInfo llm.ModelInfo) (string, error) {
 	defer prepared.stop()
 	s.mu.Lock()
 	provider := s.provider
 	model := s.model
 	modelInfo := s.modelInfo
 	s.mu.Unlock()
+	if activeProv != nil && strings.TrimSpace(activeModel) != "" {
+		provider = activeProv
+		model = activeModel
+		modelInfo = activeInfo
+	}
 	if provider == nil || model == "" {
 		return "", errors.New("cannot compact without a configured LLM provider")
 	}
@@ -267,7 +293,8 @@ func (s *Session) compactPrepared(ctx context.Context, focus string, allowFallba
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		sumText, err = s.generateSummary(ctx, provider, model, modelInfo, msgs[:splitIdx], focus)
+		sumProv, sumModel, sumInfo := s.selectSummaryTarget(provider, model, modelInfo)
+		sumText, err = s.generateSummary(ctx, sumProv, sumModel, sumInfo, msgs[:splitIdx], focus)
 	}
 	prefix, tail := msgs[:splitIdx], msgs[splitIdx:]
 	// Never fall back extractively or mutate the session tree if the turn/context was cancelled.

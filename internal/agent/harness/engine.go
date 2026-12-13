@@ -105,6 +105,15 @@ const (
 	StreamAppendTextAndThinking                     // ACP v1
 )
 
+// FallbackEntry pairs a backup provider, config, and model tried in order when
+// the primary provider fails before streaming visible output.
+type FallbackEntry struct {
+	ProviderID  string
+	ProviderCfg config.LLMProviderConfig
+	Provider    llm.Provider
+	Model       string
+}
+
 // Options configures a Harness Session.
 type Options struct {
 	PromptVersion string
@@ -131,6 +140,10 @@ type Options struct {
 	Model               string
 	SubagentProvider    llm.Provider
 	SubagentModel       string
+	CompactionProvider  llm.Provider
+	CompactionModel     string
+	CompactionProvCfg   config.LLMProviderConfig
+	Fallbacks           []FallbackEntry
 	Host                agent.HostEnv
 	Registry            *tools.Registry
 	InboxHandler        func(ctx context.Context, req tools.InboxRequest) (string, error)
@@ -174,6 +187,10 @@ type Session struct {
 	modelInfo           llm.ModelInfo
 	subagentProvider    llm.Provider
 	subagentModel       string
+	compactionProvider  llm.Provider
+	compactionModel     string
+	compactionProvCfg   config.LLMProviderConfig
+	fallbacks           []FallbackEntry
 	mode                string
 	reasoningEffort     string
 	host                agent.HostEnv
@@ -186,7 +203,7 @@ type Session struct {
 	inboxHandler        func(ctx context.Context, req tools.InboxRequest) (string, error)
 	onEvent             func(Event)
 
-	symbols            map[string]symbolFile
+	symbols            symbolLRUCache
 	projectMem         ProjectMemory
 	projectMemLoaded   bool
 	repoMapCache       string
@@ -286,6 +303,10 @@ func NewSession(opts Options) (*Session, error) {
 		modelInfo:           llm.ResolveModelInfoWithOverrides(opts.Model, opts.ProviderCfg, opts.Config.ContextWindow, opts.Config.MaxOutputTokens),
 		subagentProvider:    opts.SubagentProvider,
 		subagentModel:       opts.SubagentModel,
+		compactionProvider:  opts.CompactionProvider,
+		compactionModel:     opts.CompactionModel,
+		compactionProvCfg:   opts.CompactionProvCfg,
+		fallbacks:           append([]FallbackEntry(nil), opts.Fallbacks...),
 		mode:                mode,
 		reasoningEffort:     opts.Config.ReasoningEffort,
 		host:                opts.Host,
@@ -304,6 +325,7 @@ func NewSession(opts Options) (*Session, error) {
 	s.mcpMgr = tools.NewMCPManager(reg, agent.ProviderSecretEnvNames(opts.Config), func(statuses []tools.MCPServerStatus) {
 		s.emit(Event{Kind: EventMCPStatusChanged, MCPServers: statuses})
 	})
+	s.mcpMgr.SetDeferredLoading(opts.Config.EffectiveMCPDeferredLoading() != "never")
 	s.mcpMgr.SetToolResolver(hostResolver)
 	s.restoreFromStore()
 	return s, nil
@@ -339,6 +361,9 @@ func (s *Session) restoreFromStore() {
 	}
 	if lastMode != "" && lastMode != "bypass" && !config.IsWritableMode(lastMode) && s.mode == "auto" {
 		s.mode = lastMode
+	}
+	if cutoffID, cutoffOff := s.store.MicroCompactCutoffAnchor(); cutoffID != "" {
+		s.microCompactCutoff = s.store.ResolveMicroCompactCutoffIndex(cutoffID, cutoffOff)
 	}
 }
 
@@ -620,6 +645,38 @@ func (s *Session) loadSkillBody(ctx context.Context, name string, forModel bool)
 	return skills.LoadBody(ctx, s.host.Backend(), sk)
 }
 
+func (s *Session) skillAllowedReadRoots(ctx context.Context) []string {
+	if s.host == nil || s.host.IsRemote() {
+		return nil
+	}
+	cat := s.ensureSkillsCatalog(ctx)
+	if cat == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var roots []string
+	for _, sk := range cat.All() {
+		if sk.Disabled || strings.TrimSpace(sk.DirPath) == "" {
+			continue
+		}
+		// Only user- and admin-configured external skill scopes may be read
+		// outside WorkspaceRoot. Workspace-scoped skills remain strictly bounded
+		// by PathGuard so an untrusted repo cannot escape via .dodo/skills symlinks.
+		switch sk.Scope {
+		case skills.ScopeUser, skills.ScopeCompatUser, skills.ScopeExtra:
+		default:
+			continue
+		}
+		dir := filepath.Clean(sk.DirPath)
+		if _, dup := seen[dir]; dup {
+			continue
+		}
+		seen[dir] = struct{}{}
+		roots = append(roots, dir)
+	}
+	return roots
+}
+
 func (s *Session) ensureSkillsCatalog(ctx context.Context) *skills.Catalog {
 	s.mu.Lock()
 	if s.skillsCatalog != nil {
@@ -781,6 +838,13 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.SensitiveFilePolicy = cloned.SensitiveFilePolicy
 	s.cfg.RequireCommandPermission = cloned.RequireCommandPermission
 	s.cfg.PermissionTimeoutSec = cloned.PermissionTimeoutSec
+	s.cfg.PromptCacheTTL = cloned.PromptCacheTTL
+	s.cfg.MCPDeferredLoading = cloned.MCPDeferredLoading
+	mcpMgr := s.mcpMgr
+	mcpDeferred := cloned.EffectiveMCPDeferredLoading() != "never"
+	s.cfg.CompactionProvider = cloned.CompactionProvider
+	s.cfg.CompactionModel = cloned.CompactionModel
+	s.cfg.FallbackModels = cloned.FallbackModels
 	s.cfg.ReasoningEffort = normEffort
 	s.cfg.Hooks = cloned.Hooks
 	s.cfg.Skills = cloned.Skills
@@ -798,6 +862,9 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 		s.mcpMgr.SetSecretEnvNames(agent.ProviderSecretEnvNames(cloned))
 	}
 	s.providerCfg = provCfg
+	if up, ok := s.provider.(llm.ConfigUpdatable); ok {
+		up.UpdateConfig(provCfg)
+	}
 	s.modelInfo = llm.ResolveModelInfoWithOverrides(s.model, provCfg, s.cfg.ContextWindow, s.cfg.MaxOutputTokens)
 	win := s.modelInfo.ContextWindow
 	explicitWin := s.hasKnownContextWindowLocked()
@@ -805,6 +872,9 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
 	s.mu.Unlock()
+	if mcpMgr != nil {
+		mcpMgr.SetDeferredLoading(mcpDeferred)
+	}
 	if effortChanged {
 		s.emit(Event{Kind: EventEffortChanged, Effort: normEffort})
 	}
@@ -831,6 +901,22 @@ func (s *Session) SetSubagentProviderModel(provider llm.Provider, model string) 
 	s.mu.Lock()
 	s.subagentProvider = provider
 	s.subagentModel = strings.TrimSpace(model)
+	s.mu.Unlock()
+}
+
+// SetCompactionProviderModel updates the compaction summary provider/model at runtime.
+func (s *Session) SetCompactionProviderModel(provider llm.Provider, provCfg config.LLMProviderConfig, model string) {
+	s.mu.Lock()
+	s.compactionProvider = provider
+	s.compactionProvCfg = provCfg
+	s.compactionModel = strings.TrimSpace(model)
+	s.mu.Unlock()
+}
+
+// SetFallbacks updates the ordered provider/model failover chain at runtime.
+func (s *Session) SetFallbacks(entries []FallbackEntry) {
+	s.mu.Lock()
+	s.fallbacks = append([]FallbackEntry(nil), entries...)
 	s.mu.Unlock()
 }
 
@@ -931,7 +1017,7 @@ func AvailableModes(current string) *acp.SessionModeState {
 		AvailableModes: []acp.SessionMode{
 			{ID: "auto", Name: "Auto", Description: "Read, edit files, and run approved commands"},
 			{ID: "plan", Name: "Plan", Description: "Read-only research & structured implementation plan"},
-			{ID: "ask", Name: "Ask", Description: "Strictly read-only Q&A using path-guarded read, search, Git & LSP tools"},
+			{ID: "ask", Name: "Ask", Description: "Strictly read-only Q&A using path-guarded read, search, Outline & Git tools"},
 			{ID: "bypass", Name: "Bypass", Description: "Auto-approve all workspace commands & edits (skips prompts)"},
 		},
 	}
@@ -1161,6 +1247,9 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 	s.openQueue()
 	defer s.closeQueue()
 	s.turnCostNano.Store(0)
+	fallbackIdx := 0
+	var activeFallback *FallbackEntry
+	triedFallbacks := map[string]bool{providerID + "\x00" + model: true}
 
 turnLoop:
 	for step := 1; ; step++ {
@@ -1173,10 +1262,24 @@ turnLoop:
 		mode = s.mode
 		effort = s.reasoningEffort
 		modelInfo = s.modelInfo
+		providerCfg := s.providerCfg
+		fallbacks := append([]FallbackEntry(nil), s.fallbacks...)
 		cfgSnap = config.CloneNativeAgentConfig(s.cfg)
 		pinnedCutoff := s.microCompactCutoff
 		calibration := s.calibration
 		s.mu.Unlock()
+		stepProvider := provider
+		stepProviderID := providerID
+		stepModel := model
+		stepProviderCfg := providerCfg
+		stepModelInfo := modelInfo
+		if activeFallback != nil && activeFallback.Provider != nil {
+			stepProvider = activeFallback.Provider
+			stepProviderID = activeFallback.ProviderID
+			stepModel = activeFallback.Model
+			stepProviderCfg = activeFallback.ProviderCfg
+			stepModelInfo = llm.ResolveModelInfoWithOverrides(stepModel, stepProviderCfg, 0, 0)
+		}
 
 		autoCompactOn := cfgSnap.EffectiveAutoCompact()
 		compactRatio := cfgSnap.EffectiveCompactionThreshold()
@@ -1217,22 +1320,23 @@ turnLoop:
 
 		sysSections := BuildSystemSections(mode, s.host, pm, repoMap)
 		var toolSpecs []llm.ToolSpec
-		if modelInfo.SupportsTools {
-			toolSpecs = s.registry.SpecsForMode(mode, true)
+		if stepModelInfo.SupportsTools {
+			toolSpecs = s.registry.StableSpecs(true)
 		}
 		if background != nil && (!cfgSnap.BackgroundCompaction || cfgSnap.MaxCostUSDPerTurn > 0 || !autoCompactOn) {
 			background.stop()
 			background = nil
 		}
 		history := store.ActiveMessages()
-		effBudget, effMaxOut := effectiveBudgets(modelInfo)
+		effBudget, effMaxOut := effectiveBudgets(stepModelInfo)
 		req := llm.StreamRequest{
-			Model:           model,
+			Model:           stepModel,
 			SystemSections:  sysSections,
 			Tools:           toolSpecs,
 			MaxOutputTokens: effMaxOut,
 			ReasoningEffort: effort,
 			SessionAffinity: store.SessionID(),
+			CacheTTL:        cfgSnap.EffectivePromptCacheTTL(stepProviderCfg),
 		}
 		req.Messages, _ = MicroCompactUpTo(history, pinnedCutoff)
 
@@ -1269,7 +1373,7 @@ turnLoop:
 				// if the user adds more input while that summary is streaming.
 				if !prunedEnough && !summaryTried && store.LeafID() != lastCompactedLeaf {
 					summaryTried = true
-					_, err := s.compactPrepared(ctx, "", true, false, background)
+					_, err := s.compactPreparedWithTarget(ctx, "", true, false, background, stepProvider, stepModel, stepModelInfo)
 					background = nil
 					if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 						stopReason = acp.StopReasonCancelled
@@ -1383,11 +1487,11 @@ turnLoop:
 		outputPublished := false
 		if background == nil && cfgSnap.BackgroundCompaction && autoCompactOn && cfgSnap.MaxCostUSDPerTurn == 0 &&
 			len(history) >= 4 && estimated >= threshold*4/5 && estimated < threshold {
-			background = s.prepareSummary(ctx, provider, model, modelInfo, store, history)
+			background = s.prepareSummary(ctx, stepProvider, stepModel, stepModelInfo, store, history)
 		}
 		s.recordModelRequest(estimated, nextAttempt)
 		nextAttempt = modelInitial
-		usage, stepStop, err := provider.Stream(ctx, req, func(ev llm.StreamEvent) {
+		usage, stepStop, err := stepProvider.Stream(ctx, req, func(ev llm.StreamEvent) {
 			switch ev.Kind {
 			case llm.EventThinkingStart:
 				if !thinkingOpen {
@@ -1449,7 +1553,7 @@ turnLoop:
 					s.mu.Unlock()
 				}
 			}
-			s.recordUsage(usage, promptTokens)
+			s.recordUsageForModel(usage, promptTokens, stepModel, stepProviderCfg, stepModelInfo)
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
@@ -1470,7 +1574,7 @@ turnLoop:
 				background.stop()
 				background = nil
 				leaf := store.LeafID()
-				if _, cerr := s.compactInternal(ctx, "", true, forceFull); cerr == nil && leaf != store.LeafID() {
+				if _, cerr := s.compactPreparedWithTarget(ctx, "", true, forceFull, nil, stepProvider, stepModel, stepModelInfo); cerr == nil && leaf != store.LeafID() {
 					stage2Compactions++
 					lastCompactedLeaf = store.LeafID()
 					doom.NoteContextChanged()
@@ -1489,16 +1593,46 @@ turnLoop:
 				// Discard this step's partial text / thinking / tool calls (nothing was
 				// persisted yet) and retry the same step.
 				streamRetries++
+				waitDur := streamRetryDelay(err, streamRetries)
 				s.emit(Event{Kind: EventStepReset, TurnID: turnID, MessageID: msgID})
 				s.emit(Event{Kind: EventSystemNotice, TurnID: turnID, IsError: true, Text: fmt.Sprintf(
-					"Model response was interrupted (%v); discarding partial output and retrying (%d/%d)…", err, streamRetries, maxStreamRetries)})
-				if !sleepCtx(ctx, time.Duration(streamRetries)*streamRetryBackoff) {
+					"Model stream interrupted (%v); retrying in %s (%d/%d)…", err, waitDur.Round(time.Millisecond), streamRetries, maxStreamRetries)})
+				if !sleepCtx(ctx, waitDur) {
 					stopReason = acp.StopReasonCancelled
 					break
 				}
 				nextAttempt = modelStreamRetry
 				step--
 				continue
+			}
+			if !outputPublished && llm.ShouldFallback(err) && fallbackIdx < len(fallbacks) {
+				var nextFB *FallbackEntry
+				for fallbackIdx < len(fallbacks) {
+					cand := fallbacks[fallbackIdx]
+					fallbackIdx++
+					if cand.Provider == nil || strings.TrimSpace(cand.Model) == "" {
+						continue
+					}
+					key := cand.ProviderID + "\x00" + cand.Model
+					if triedFallbacks[key] || (cand.ProviderID == stepProviderID && cand.Model == stepModel) {
+						continue
+					}
+					triedFallbacks[key] = true
+					cp := cand
+					nextFB = &cp
+					break
+				}
+				if nextFB != nil {
+					activeFallback = nextFB
+					streamRetries = 0
+					s.emit(Event{Kind: EventStepReset, TurnID: turnID, MessageID: msgID})
+					s.emit(Event{Kind: EventSystemNotice, TurnID: turnID, Text: fmt.Sprintf(
+						"Provider %s/%s unavailable (%v); failing over to %s/%s…",
+						stepProviderID, stepModel, err, nextFB.ProviderID, nextFB.Model)})
+					nextAttempt = modelStreamRetry
+					step--
+					continue
+				}
 			}
 			closeThinking(false)
 			return "error", err
@@ -1526,8 +1660,8 @@ turnLoop:
 			if _, err := store.Append(SessionNode{
 				Kind:     NodeMessage,
 				Mode:     mode,
-				Provider: providerID,
-				Model:    model,
+				Provider: stepProviderID,
+				Model:    stepModel,
 				Message:  &aMsg,
 				Usage:    &uCopy,
 			}); err != nil {
@@ -1630,7 +1764,26 @@ func isRetryableStreamError(err error) bool {
 		return true
 	}
 	var apiErr *llm.APIError
-	return errors.As(err, &apiErr) && apiErr.Retryable()
+	if errors.As(err, &apiErr) {
+		// Pre-stream HTTP errors already exhausted transport-level retries;
+		// avoid multiplying retries (3x4=12) and proceed straight to fallback/error.
+		if apiErr.PreStream {
+			return false
+		}
+		return apiErr.Retryable()
+	}
+	return false
+}
+
+func streamRetryDelay(err error, attempt int) time.Duration {
+	var apiErr *llm.APIError
+	if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
+		if apiErr.RetryAfter > 60*time.Second {
+			return 60 * time.Second
+		}
+		return apiErr.RetryAfter
+	}
+	return time.Duration(attempt) * streamRetryBackoff
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
@@ -1709,6 +1862,9 @@ func (s *Session) rewindInternal(ctx context.Context, checkpointID string) ([]st
 	s.microCompactCutoff = 0
 	s.calibration = promptCalibration{}
 	s.mu.Unlock()
+	if store := s.Store(); store != nil {
+		_ = store.SetMicroCompactCutoff("", 0)
+	}
 	label := checkpointID
 	if label == "" {
 		label = "latest"
@@ -1853,6 +2009,8 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 		s.mu.Lock()
 		s.store = forked
 		s.checkpoints = forkedCPs
+		s.microCompactCutoff = 0
+		s.calibration = promptCalibration{}
 		s.totalUsage = llm.Usage{}
 		for _, n := range forked.Nodes() {
 			if n.Usage != nil {
@@ -2088,6 +2246,13 @@ func (s *Session) persistAdditionalUsage(kind string, u llm.Usage) {
 
 func (s *Session) recordUsage(delta llm.Usage, promptTokens int) {
 	s.mu.Lock()
+	m, pCfg, mInfo := s.model, s.providerCfg, s.modelInfo
+	s.mu.Unlock()
+	s.recordUsageForModel(delta, promptTokens, m, pCfg, mInfo)
+}
+
+func (s *Session) recordUsageForModel(delta llm.Usage, promptTokens int, activeModel string, activeProvCfg config.LLMProviderConfig, activeInfo llm.ModelInfo) {
+	s.mu.Lock()
 	s.totalUsage.Add(delta)
 	if promptTokens > 0 {
 		s.lastPromptTokens = promptTokens
@@ -2096,8 +2261,11 @@ func (s *Session) recordUsage(delta llm.Usage, promptTokens int) {
 	tot := s.totalUsage
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
-	win := s.modelInfo.ContextWindow
-	explicitWin := s.hasKnownContextWindowLocked()
+	win := activeInfo.ContextWindow
+	if win <= 0 {
+		win = s.modelInfo.ContextWindow
+	}
+	explicitWin := s.explicitContextWindow || s.cfg.ContextWindow > 0 || llm.KnownContextWindow(activeModel, activeProvCfg, s.cfg.ContextWindow) > 0
 	s.mu.Unlock()
 
 	dCopy := delta

@@ -43,7 +43,8 @@ func NewLocalHostEnv(root string, readOnly, autoApprove bool) *LocalHostEnv {
 }
 
 // NewLocalHostEnvWithBackend constructs a LocalHostEnv backed by an existing
-// workspace.Backend so git/search/commands share its configured ToolResolver.
+// workspace.Backend so git/search/commands share its configured ToolResolver,
+// WorkspaceCache, and OS directory watchers.
 func NewLocalHostEnvWithBackend(root string, readOnly, autoApprove bool, backend workspace.Backend) *LocalHostEnv {
 	abs, err := filepath.Abs(root)
 	if err == nil {

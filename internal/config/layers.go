@@ -277,7 +277,8 @@ var (
 	}
 	nativeAgentCanonicalKeys = []string{
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
-		"subagentProvider", "subagentModel", "defaultMode", "reasoningEffort",
+		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
+		"fallbackModels", "promptCacheTTL", "mcpDeferredLoading", "defaultMode", "reasoningEffort",
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"autoCompact", "compactionThreshold", "enableRepoMap", "sandboxCommands",
 		"sensitiveFilePolicy", "requireCommandPermission", "permissionTimeoutSec",
@@ -285,7 +286,8 @@ var (
 	}
 	untrustedNativeSafeScalarKeys = []string{
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
-		"subagentProvider", "subagentModel", "reasoningEffort",
+		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
+		"promptCacheTTL", "mcpDeferredLoading", "reasoningEffort",
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"autoCompact", "compactionThreshold", "enableRepoMap", "permissionTimeoutSec",
 	}
@@ -295,10 +297,10 @@ var (
 	providerCanonicalKeys = []string{
 		"kind", "name", "baseURL", "apiKeyEnv", "defaultModel", "contextWindow",
 		"maxOutputTokens", "models", "headers", "useSSHNetwork", "allowInsecureHTTP",
-		"timeoutSec", "disabled",
+		"timeoutSec", "promptCacheTTL", "disabled",
 	}
 	untrustedProviderAllowlist = []string{
-		"name", "defaultModel", "contextWindow", "maxOutputTokens", "models", "timeoutSec", "disabled",
+		"name", "defaultModel", "contextWindow", "maxOutputTokens", "models", "timeoutSec", "promptCacheTTL", "disabled",
 	}
 	acpAgentCanonicalKeys = []string{
 		"name", "command", "args", "env", "initTimeoutSec", "permissionTimeoutSec",

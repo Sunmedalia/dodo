@@ -107,10 +107,22 @@ func (ReadTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 // credit. Only Read should mark the returned disk hash as seen.
 func openForRead(ctx context.Context, ec *ExecContext, path, verb string) (string, string, agent.DiskText, *ToolOutput) {
 	resolved, err := ec.Host.PathGuard().ResolveRead(ctx, ec.Host.WorkspaceRoot(), path)
+	rel := ""
+	if err != nil {
+		if ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
+			if altResolved, altRel, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, path, false); ok {
+				resolved = altResolved
+				rel = altRel
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		return "", "", agent.DiskText{}, &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
 	}
-	rel := relDisplay(displayRoot(ctx, ec), resolved, ec.Host.IsRemote())
+	if rel == "" {
+		rel = relDisplay(displayRoot(ctx, ec), resolved, ec.Host.IsRemote())
+	}
 	if denied := checkSensitiveRead(ctx, ec, resolved, rel); denied != nil {
 		return "", "", agent.DiskText{}, denied
 	}
@@ -377,6 +389,17 @@ func (WriteTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessa
 // openForWrite resolves a write target and loads its current disk state.
 // A binary/oversized existing file is reported as an error.
 func openForWrite(ctx context.Context, ec *ExecContext, path, verb string) (string, string, agent.DiskText, *ToolOutput) {
+	if ec != nil {
+		mode := strings.ToLower(strings.TrimSpace(ec.Mode))
+		if mode == "plan" || mode == "ask" || mode == "review" {
+			return "", "", agent.DiskText{}, &ToolOutput{
+				Metadata: map[string]any{"permissionDenied": true},
+				IsError:  true,
+				Title:    verb + " denied",
+				Text:     fmt.Sprintf("%s is disabled in %s mode (read-only). Switch to auto mode via /auto to modify files.", verb, mode),
+			}
+		}
+	}
 	resolved, err := ec.Host.PathGuard().ResolveWrite(ctx, ec.Host.WorkspaceRoot(), path)
 	if err != nil {
 		return "", "", agent.DiskText{}, &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
@@ -504,4 +527,51 @@ func scratchSpillPath(scratchDir, requested string) (string, bool) {
 		return "", false
 	}
 	return target, true
+}
+
+// resolveAllowedReadRoot checks whether requested resolves inside any read-only
+// allowed root (such as user-level, compat, extra, or symlinked skill directories)
+// after canonicalizing symlinks on both the root and target.
+func resolveAllowedReadRoot(roots []string, requested string, wantDir bool) (string, string, bool) {
+	req := strings.TrimSpace(requested)
+	if req == "" || !filepath.IsAbs(req) {
+		return "", "", false
+	}
+	target, err := filepath.EvalSymlinks(filepath.Clean(req))
+	if err != nil {
+		return "", "", false
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", "", false
+	}
+	if wantDir && !info.IsDir() {
+		return "", "", false
+	}
+	if !wantDir && !info.Mode().IsRegular() {
+		return "", "", false
+	}
+	for _, root := range roots {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		base, err := filepath.EvalSymlinks(filepath.Clean(root))
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(base, target)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			continue
+		}
+		if !wantDir && rel == "." {
+			continue
+		}
+		display := filepath.Base(base)
+		if rel != "." {
+			display = filepath.ToSlash(filepath.Join(display, rel))
+		}
+		return target, display, true
+	}
+	return "", "", false
 }

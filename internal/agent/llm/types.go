@@ -40,6 +40,9 @@ type APIError struct {
 	Message    string
 	RetryAfter time.Duration
 	Kind       error // optional sentinel: ErrContextOverflow, ErrRateLimit, ErrAuth
+	// PreStream is true when HTTP transport retries were already exhausted
+	// before any response stream opened, preventing harness retry amplification.
+	PreStream bool
 }
 
 func (e *APIError) Error() string {
@@ -64,6 +67,12 @@ func (e *APIError) Retryable() bool {
 	switch e.StatusCode {
 	case 408, 429, 500, 502, 503, 504, 529:
 		return true
+	}
+	if e.StatusCode == 0 {
+		switch strings.ToLower(strings.TrimSpace(e.Code)) {
+		case "api_error", "server_error", "internal_error", "internal", "service_unavailable", "unavailable", "overloaded_error", "rate_limit_error", "resource_exhausted":
+			return true
+		}
 	}
 	return false
 }
@@ -123,12 +132,14 @@ type ToolSpec struct {
 
 // Usage tracks token consumption and estimated cost (in nano-USD = 1e-9 USD).
 type Usage struct {
-	InputTokens       int   `json:"inputTokens,omitempty"`
-	OutputTokens      int   `json:"outputTokens,omitempty"`
-	CacheReadTokens   int   `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens  int   `json:"cacheWriteTokens,omitempty"`
-	ReasoningTokens   int   `json:"reasoningTokens,omitempty"`
-	EstimatedCostNano int64 `json:"estimatedCostNano,omitempty"`
+	InputTokens        int   `json:"inputTokens,omitempty"`
+	OutputTokens       int   `json:"outputTokens,omitempty"`
+	CacheReadTokens    int   `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens   int   `json:"cacheWriteTokens,omitempty"`
+	CacheWrite5mTokens int   `json:"cacheWrite5mTokens,omitempty"`
+	CacheWrite1hTokens int   `json:"cacheWrite1hTokens,omitempty"`
+	ReasoningTokens    int   `json:"reasoningTokens,omitempty"`
+	EstimatedCostNano  int64 `json:"estimatedCostNano,omitempty"`
 }
 
 // Add accumulates another Usage sample into u.
@@ -137,6 +148,8 @@ func (u *Usage) Add(other Usage) {
 	u.OutputTokens += other.OutputTokens
 	u.CacheReadTokens += other.CacheReadTokens
 	u.CacheWriteTokens += other.CacheWriteTokens
+	u.CacheWrite5mTokens += other.CacheWrite5mTokens
+	u.CacheWrite1hTokens += other.CacheWrite1hTokens
 	u.ReasoningTokens += other.ReasoningTokens
 	u.EstimatedCostNano += other.EstimatedCostNano
 }
@@ -250,6 +263,7 @@ type StreamRequest struct {
 	Temperature     *float64
 	ReasoningEffort string // "" | "low" | "medium" | "high" | "max"
 	SessionAffinity string
+	CacheTTL        string // "" | "5m" | "1h"
 }
 
 // ProviderCapabilities advertises model/protocol features for harness planning.
@@ -270,20 +284,21 @@ type Provider interface {
 
 // ModelInfo describes context limits and pricing for token budgeting & cost display.
 type ModelInfo struct {
-	ID                     string
-	ContextWindow          int
-	MaxOutputTokens        int
-	InputPricePerMTok      float64
-	OutputPricePerMTok     float64
-	CacheReadPricePerMTok  float64
-	CacheWritePricePerMTok float64
-	SupportsThinking       bool
-	SupportsTools          bool
+	ID                       string
+	ContextWindow            int
+	MaxOutputTokens          int
+	InputPricePerMTok        float64
+	OutputPricePerMTok       float64
+	CacheReadPricePerMTok    float64
+	CacheWritePricePerMTok   float64
+	CacheWrite1hPricePerMTok float64
+	SupportsThinking         bool
+	SupportsTools            bool
 }
 
 // HasPricing reports whether any non-zero token price is known for this model.
 func (m ModelInfo) HasPricing() bool {
-	return m.InputPricePerMTok > 0 || m.OutputPricePerMTok > 0 || m.CacheReadPricePerMTok > 0 || m.CacheWritePricePerMTok > 0
+	return m.InputPricePerMTok > 0 || m.OutputPricePerMTok > 0 || m.CacheReadPricePerMTok > 0 || m.CacheWritePricePerMTok > 0 || m.CacheWrite1hPricePerMTok > 0
 }
 
 // BuiltinCatalog returns a copy of the built-in model metadata catalog.
@@ -296,26 +311,26 @@ func BuiltinCatalog() []ModelInfo {
 // prices (family fallbacks such as "claude-opus-4") deliberately report unknown
 // cost rather than a guess for newer, unlisted versions.
 var builtinModelCatalog = []ModelInfo{
-	// Anthropic
-	{ID: "claude-opus-4-6", ContextWindow: 200000, MaxOutputTokens: 128000, InputPricePerMTok: 5.0, OutputPricePerMTok: 25.0, CacheReadPricePerMTok: 0.50, CacheWritePricePerMTok: 6.25, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-opus-4-5", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 5.0, OutputPricePerMTok: 25.0, CacheReadPricePerMTok: 0.50, CacheWritePricePerMTok: 6.25, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-opus-4-1", ContextWindow: 200000, MaxOutputTokens: 32000, InputPricePerMTok: 15.0, OutputPricePerMTok: 75.0, CacheReadPricePerMTok: 1.5, CacheWritePricePerMTok: 18.75, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-opus-4-0", ContextWindow: 200000, MaxOutputTokens: 32000, InputPricePerMTok: 15.0, OutputPricePerMTok: 75.0, CacheReadPricePerMTok: 1.5, CacheWritePricePerMTok: 18.75, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-opus-4-2025", ContextWindow: 200000, MaxOutputTokens: 32000, InputPricePerMTok: 15.0, OutputPricePerMTok: 75.0, CacheReadPricePerMTok: 1.5, CacheWritePricePerMTok: 18.75, SupportsThinking: true, SupportsTools: true},
+	// Anthropic (5m cache write = 1.25x input, 1h cache write = 2.0x input)
+	{ID: "claude-opus-4-6", ContextWindow: 200000, MaxOutputTokens: 128000, InputPricePerMTok: 5.0, OutputPricePerMTok: 25.0, CacheReadPricePerMTok: 0.50, CacheWritePricePerMTok: 6.25, CacheWrite1hPricePerMTok: 10.0, SupportsThinking: true, SupportsTools: true},
+	{ID: "claude-opus-4-5", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 5.0, OutputPricePerMTok: 25.0, CacheReadPricePerMTok: 0.50, CacheWritePricePerMTok: 6.25, CacheWrite1hPricePerMTok: 10.0, SupportsThinking: true, SupportsTools: true},
+	{ID: "claude-opus-4-1", ContextWindow: 200000, MaxOutputTokens: 32000, InputPricePerMTok: 15.0, OutputPricePerMTok: 75.0, CacheReadPricePerMTok: 1.5, CacheWritePricePerMTok: 18.75, CacheWrite1hPricePerMTok: 30.0, SupportsThinking: true, SupportsTools: true},
+	{ID: "claude-opus-4-0", ContextWindow: 200000, MaxOutputTokens: 32000, InputPricePerMTok: 15.0, OutputPricePerMTok: 75.0, CacheReadPricePerMTok: 1.5, CacheWritePricePerMTok: 18.75, CacheWrite1hPricePerMTok: 30.0, SupportsThinking: true, SupportsTools: true},
+	{ID: "claude-opus-4-2025", ContextWindow: 200000, MaxOutputTokens: 32000, InputPricePerMTok: 15.0, OutputPricePerMTok: 75.0, CacheReadPricePerMTok: 1.5, CacheWritePricePerMTok: 18.75, CacheWrite1hPricePerMTok: 30.0, SupportsThinking: true, SupportsTools: true},
 	{ID: "claude-opus-4", ContextWindow: 200000, MaxOutputTokens: 32000, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-sonnet-4-6", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-sonnet-4-5", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-sonnet-4", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-haiku-4-5", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 1.0, OutputPricePerMTok: 5.0, CacheReadPricePerMTok: 0.10, CacheWritePricePerMTok: 1.25, SupportsThinking: true, SupportsTools: true},
+	{ID: "claude-sonnet-4-6", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, CacheWrite1hPricePerMTok: 6.0, SupportsThinking: true, SupportsTools: true},
+	{ID: "claude-sonnet-4-5", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, CacheWrite1hPricePerMTok: 6.0, SupportsThinking: true, SupportsTools: true},
+	{ID: "claude-sonnet-4", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, CacheWrite1hPricePerMTok: 6.0, SupportsThinking: true, SupportsTools: true},
+	{ID: "claude-haiku-4-5", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 1.0, OutputPricePerMTok: 5.0, CacheReadPricePerMTok: 0.10, CacheWritePricePerMTok: 1.25, CacheWrite1hPricePerMTok: 2.0, SupportsThinking: true, SupportsTools: true},
 	{ID: "claude-haiku-4", ContextWindow: 200000, MaxOutputTokens: 8192, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-3-7-sonnet", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, SupportsThinking: true, SupportsTools: true},
-	{ID: "claude-3-5-sonnet", ContextWindow: 200000, MaxOutputTokens: 8192, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, SupportsThinking: false, SupportsTools: true},
-	{ID: "claude-3-5-haiku", ContextWindow: 200000, MaxOutputTokens: 8192, InputPricePerMTok: 0.80, OutputPricePerMTok: 4.0, CacheReadPricePerMTok: 0.08, CacheWritePricePerMTok: 1.0, SupportsThinking: false, SupportsTools: true},
+	{ID: "claude-3-7-sonnet", ContextWindow: 200000, MaxOutputTokens: 64000, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, CacheWrite1hPricePerMTok: 6.0, SupportsThinking: true, SupportsTools: true},
+	{ID: "claude-3-5-sonnet", ContextWindow: 200000, MaxOutputTokens: 8192, InputPricePerMTok: 3.0, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.30, CacheWritePricePerMTok: 3.75, CacheWrite1hPricePerMTok: 6.0, SupportsThinking: false, SupportsTools: true},
+	{ID: "claude-3-5-haiku", ContextWindow: 200000, MaxOutputTokens: 8192, InputPricePerMTok: 0.80, OutputPricePerMTok: 4.0, CacheReadPricePerMTok: 0.08, CacheWritePricePerMTok: 1.0, CacheWrite1hPricePerMTok: 1.60, SupportsThinking: false, SupportsTools: true},
 	// OpenAI
-	{ID: "gpt-5.4", ContextWindow: 400000, MaxOutputTokens: 128000, SupportsThinking: true, SupportsTools: true},
-	{ID: "gpt-5.3", ContextWindow: 400000, MaxOutputTokens: 128000, SupportsThinking: true, SupportsTools: true},
-	{ID: "gpt-5.2", ContextWindow: 400000, MaxOutputTokens: 128000, SupportsThinking: true, SupportsTools: true},
-	{ID: "gpt-5.1", ContextWindow: 400000, MaxOutputTokens: 128000, SupportsThinking: true, SupportsTools: true},
+	{ID: "gpt-5.4", ContextWindow: 400000, MaxOutputTokens: 128000, InputPricePerMTok: 2.50, OutputPricePerMTok: 15.0, CacheReadPricePerMTok: 0.25, SupportsThinking: true, SupportsTools: true},
+	{ID: "gpt-5.3", ContextWindow: 400000, MaxOutputTokens: 128000, InputPricePerMTok: 1.75, OutputPricePerMTok: 14.0, CacheReadPricePerMTok: 0.175, SupportsThinking: true, SupportsTools: true},
+	{ID: "gpt-5.2", ContextWindow: 400000, MaxOutputTokens: 128000, InputPricePerMTok: 1.75, OutputPricePerMTok: 14.0, CacheReadPricePerMTok: 0.175, SupportsThinking: true, SupportsTools: true},
+	{ID: "gpt-5.1", ContextWindow: 400000, MaxOutputTokens: 128000, InputPricePerMTok: 1.25, OutputPricePerMTok: 10.0, CacheReadPricePerMTok: 0.125, SupportsThinking: true, SupportsTools: true},
 	{ID: "gpt-5-mini", ContextWindow: 400000, MaxOutputTokens: 128000, InputPricePerMTok: 0.25, OutputPricePerMTok: 2.0, CacheReadPricePerMTok: 0.025, SupportsThinking: true, SupportsTools: true},
 	{ID: "gpt-5-nano", ContextWindow: 400000, MaxOutputTokens: 128000, InputPricePerMTok: 0.05, OutputPricePerMTok: 0.40, CacheReadPricePerMTok: 0.005, SupportsThinking: true, SupportsTools: true},
 	{ID: "gpt-5", ContextWindow: 400000, MaxOutputTokens: 128000, InputPricePerMTok: 1.25, OutputPricePerMTok: 10.0, CacheReadPricePerMTok: 0.125, SupportsThinking: true, SupportsTools: true},
@@ -328,6 +343,9 @@ var builtinModelCatalog = []ModelInfo{
 	{ID: "o3", ContextWindow: 200000, MaxOutputTokens: 100000, InputPricePerMTok: 2.0, OutputPricePerMTok: 8.0, CacheReadPricePerMTok: 0.50, SupportsThinking: true, SupportsTools: true},
 	{ID: "o4-mini", ContextWindow: 200000, MaxOutputTokens: 100000, InputPricePerMTok: 1.10, OutputPricePerMTok: 4.40, CacheReadPricePerMTok: 0.275, SupportsThinking: true, SupportsTools: true},
 	// Google
+	{ID: "gemini-3.1-pro", ContextWindow: 1000000, MaxOutputTokens: 65536, InputPricePerMTok: 2.00, OutputPricePerMTok: 12.0, CacheReadPricePerMTok: 0.20, SupportsThinking: true, SupportsTools: true},
+	{ID: "gemini-3-pro", ContextWindow: 1000000, MaxOutputTokens: 65536, InputPricePerMTok: 2.00, OutputPricePerMTok: 12.0, CacheReadPricePerMTok: 0.20, SupportsThinking: true, SupportsTools: true},
+	{ID: "gemini-3-flash", ContextWindow: 1000000, MaxOutputTokens: 65536, InputPricePerMTok: 0.50, OutputPricePerMTok: 3.00, CacheReadPricePerMTok: 0.05, SupportsThinking: true, SupportsTools: true},
 	{ID: "gemini-3", ContextWindow: 1000000, MaxOutputTokens: 65536, SupportsThinking: true, SupportsTools: true},
 	{ID: "gemini-2.5-pro", ContextWindow: 1000000, MaxOutputTokens: 65536, InputPricePerMTok: 1.25, OutputPricePerMTok: 10.0, CacheReadPricePerMTok: 0.31, SupportsThinking: true, SupportsTools: true},
 	{ID: "gemini-2.5-flash", ContextWindow: 1000000, MaxOutputTokens: 65536, InputPricePerMTok: 0.30, OutputPricePerMTok: 2.50, CacheReadPricePerMTok: 0.075, SupportsThinking: true, SupportsTools: true},
@@ -473,8 +491,20 @@ func EstimateCostNano(u Usage, info ModelInfo) int64 {
 	// Price is USD per 1,000,000 tokens -> USD * 1000 nano-USD per token.
 	cost := float64(u.InputTokens)*info.InputPricePerMTok*1000.0 +
 		float64(u.OutputTokens)*info.OutputPricePerMTok*1000.0 +
-		float64(u.CacheReadTokens)*info.CacheReadPricePerMTok*1000.0 +
-		float64(u.CacheWriteTokens)*info.CacheWritePricePerMTok*1000.0
+		float64(u.CacheReadTokens)*info.CacheReadPricePerMTok*1000.0
+	if u.CacheWrite5mTokens > 0 || u.CacheWrite1hTokens > 0 {
+		price1h := info.CacheWrite1hPricePerMTok
+		if price1h <= 0 && info.InputPricePerMTok > 0 {
+			price1h = info.InputPricePerMTok * 2.0
+		}
+		cost += float64(u.CacheWrite5mTokens)*info.CacheWritePricePerMTok*1000.0 +
+			float64(u.CacheWrite1hTokens)*price1h*1000.0
+		if rem := u.CacheWriteTokens - u.CacheWrite5mTokens - u.CacheWrite1hTokens; rem > 0 {
+			cost += float64(rem) * info.CacheWritePricePerMTok * 1000.0
+		}
+	} else {
+		cost += float64(u.CacheWriteTokens) * info.CacheWritePricePerMTok * 1000.0
+	}
 	if cost <= 0 {
 		return 0
 	}
@@ -510,15 +540,21 @@ func EstimateTokens(text string) int {
 // base64 byte length (~580k tokens for a 2 MiB PNG).
 const EstimatedImageTokens = 1600
 
-// EstimatePartTokens estimates the token cost of a single ContentPart.
+// EstimatePartTokens estimates prompt tokens contributed by a single ContentPart,
+// including opaque reasoning/signature/redacted blobs replayed across turns.
 func EstimatePartTokens(p ContentPart) int {
 	if p.Type == "image" {
 		if p.Data == "" {
 			return 0
 		}
-		return EstimatedImageTokens
+		return EstimatedImageTokens + EstimateTokens(p.Text)
 	}
-	return EstimateTokens(p.Text) + EstimateTokens(string(p.Input)) + EstimateTokens(p.ToolName) + 6
+	return EstimateTokens(p.Text) +
+		EstimateTokens(string(p.Input)) +
+		EstimateTokens(p.ToolName) +
+		EstimateTokens(p.Data) +
+		EstimateTokens(p.Signature) +
+		EstimateTokens(p.EncryptedContent) + 6
 }
 
 // EstimateMessagesTokens estimates total prompt tokens for system + messages + tools.

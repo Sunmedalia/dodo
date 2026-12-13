@@ -46,7 +46,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 		return Usage{}, "", &APIError{Provider: p.id, StatusCode: 401, Message: "missing Gemini API key", Kind: ErrAuth}
 	}
 	req = ApplyCachePolicy("gemini", req)
-	modelInfo := ResolveModelInfo(req.Model, p.cfg)
+	modelInfo := ResolveModelInfo(req.Model, p.cfgSnapshot())
 
 	maxOut := req.MaxOutputTokens
 	if maxOut <= 0 {
