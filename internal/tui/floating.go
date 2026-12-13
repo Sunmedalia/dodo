@@ -1,0 +1,212 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"dodo/internal/core"
+	"github.com/gdamore/tcell/v3"
+)
+
+func computeFloatingRect(w, h, widthPct, heightPct int) core.Rect {
+	if widthPct <= 0 {
+		widthPct = 84
+	}
+	if heightPct <= 0 {
+		heightPct = 78
+	}
+	fw := max(32, min(w-4, (w*widthPct)/100))
+	fh := max(10, min(h-4, (h*heightPct)/100))
+	if fw > w {
+		fw = w
+	}
+	if fh > h {
+		fh = h
+	}
+	fx := (w - fw) / 2
+	fy := (h - fh) / 2
+	return core.Rect{X: fx, Y: fy, W: fw, H: fh}
+}
+
+func (a *App) drawFloatingPane(ws *core.Workspace, w, h int) {
+	if ws == nil || ws.Floating == nil || !ws.Floating.Visible || ws.Floating.Pane == nil {
+		return
+	}
+	fp := ws.Floating
+	tab := fp.Pane.ActiveTerminal()
+	if tab != nil && tab.Exited && fp.CloseOnExit && tab.ExitCode == 0 {
+		a.mgr.ClosePopup(ws.ID)
+		return
+	}
+
+	rect := computeFloatingRect(w, h, fp.WidthPct, fp.HeightPct)
+	fp.Pane.Rect = rect
+	// Fill elevated backing behind the floating overlay so underlying canvas cells don't bleed through.
+	a.fill(rect, a.styles.Base)
+	a.drawTerminalPane(ws, fp.Pane, rect, a.modal == nil)
+
+	// Draw compact floating hint label in top-left/right overlay cue.
+	if rect.W >= 24 {
+		hint := " popup · Alt+Space hide "
+		if a.ascii {
+			hint = " popup | Alt+Space hide "
+		}
+		hx := rect.X + rect.W - displayWidth(hint) - 2
+		if hx > rect.X+12 {
+			a.put(hx, rect.Y+rect.H-1, displayWidth(hint), hint, a.styles.Surface.Foreground(a.palette.Muted))
+		}
+	}
+}
+
+// handleFloatingKey intercepts Tier 1.5 input when a workspace floating popup is
+// visible (below Modals, above regular canvas panes).
+func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
+	ws := a.mgr.ActiveWorkspace()
+	if ws == nil || ws.Floating == nil || !ws.Floating.Visible || ws.Floating.Pane == nil {
+		return false
+	}
+	fp := ws.Floating
+	tab := fp.Pane.ActiveTerminal()
+	if name == "alt+space" {
+		a.mgr.HidePopup(ws.ID)
+		return true
+	}
+	if tab == nil || tab.Exited || tab.Session == nil {
+		switch name {
+		case "escape", "enter", "q", "ctrl+d":
+			a.mgr.ClosePopup(ws.ID)
+			return true
+		}
+		return true
+	}
+	if v := a.termView(fp.Pane.ID); v.isActive() {
+		a.handleTerminalCopyModeKey(ws, fp.Pane, tab, v, e, name)
+		return true
+	}
+	switch name {
+	case "shift+pageup":
+		tab.Scroll += 10
+		return true
+	case "shift+pagedown":
+		tab.Scroll = max(0, tab.Scroll-10)
+		return true
+	}
+	tab.Scroll = 0
+	if uk, ok := tcellEventToUVKey(e); ok {
+		tab.Session.Key(uk)
+	}
+	return true
+}
+
+func (a *App) toggleFloatingPopup() {
+	fp, err := a.mgr.OpenOrTogglePopup(core.PopupOptions{Toggle: true})
+	if err != nil {
+		a.Toast("Popup failed: " + err.Error())
+		return
+	}
+	if fp != nil && fp.Visible {
+		a.Toast("Popup open (Alt+Space or Ctrl+Space P to hide)")
+	}
+}
+
+func (a *App) openRunPopupPrompt() {
+	a.openModal(&Modal{
+		Title:       "Run Command in Floating Popup",
+		Placeholder: "e.g. lazygit, htop, git log --graph…",
+		Hint:        "Enter launch · Esc cancel (closes automatically on exit 0)",
+		OnSubmit: func(val string) {
+			cmd := strings.TrimSpace(val)
+			closeOnExit := cmd != ""
+			if _, err := a.mgr.OpenOrTogglePopup(core.PopupOptions{
+				Cmd:         cmd,
+				Title:       cmd,
+				CloseOnExit: &closeOnExit,
+			}); err != nil {
+				a.Toast("Popup failed: " + err.Error())
+			}
+		},
+	})
+}
+
+func (a *App) openLayoutPresetsModal() {
+	apply := func(preset core.LayoutPreset, label string) {
+		if err := a.mgr.ApplyLayoutPreset(preset); err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		a.Toast("Layout: " + label)
+	}
+	a.openModal(&Modal{
+		Title:       "Layout Presets",
+		Placeholder: "Filter preset…",
+		Hint:        "Enter apply · Esc close",
+		Filterable:  true,
+		mouseSelect: true,
+		Items: []ModalItem{
+			{Label: "Main-Left", Detail: "Primary pane on left (54%), companions stacked on right", Badge: "main-left", Action: func() { apply(core.PresetMainLeft, "Main-Left") }},
+			{Label: "Even Horizontal", Detail: "Equal-width side-by-side columns", Badge: "even-h", Action: func() { apply(core.PresetEvenH, "Even Horizontal") }},
+			{Label: "Even Vertical", Detail: "Equal-height stacked rows", Badge: "even-v", Action: func() { apply(core.PresetEvenV, "Even Vertical") }},
+			{Label: "Grid", Detail: "Two-row balanced grid", Badge: "grid", Action: func() { apply(core.PresetGrid, "Grid") }},
+			{Label: "Balance Split Ratios", Detail: "Equalize ratios without changing split topology", Badge: "Ctrl+Space =", Action: func() {
+				if a.mgr.BalanceActiveLayout() {
+					a.Toast("Balanced split ratios")
+				}
+			}},
+		},
+	})
+}
+
+func (a *App) openJoinPaneModal() {
+	ws := a.mgr.ActiveWorkspace()
+	if ws == nil {
+		return
+	}
+	src := ws.ActivePane()
+	if src == nil {
+		return
+	}
+	var items []ModalItem
+	for _, p := range ws.Panes {
+		if p == nil || p.ID == src.ID {
+			continue
+		}
+		dstID := p.ID
+		label := fmt.Sprintf("Join %%%d into %%%d (%s)", src.ID, p.ID, p.Kind)
+		items = append(items, ModalItem{
+			Label:  label,
+			Detail: "Split target horizontally and move active pane there",
+			Action: func() {
+				if err := a.mgr.JoinPane(src.ID, dstID, core.SplitHorizontal, 0.5, false); err != nil {
+					a.Toast("Join pane failed: " + err.Error())
+					return
+				}
+				a.SyncFocusWithActivePane()
+				a.Toast(fmt.Sprintf("Joined %%%d into %%%d", src.ID, dstID))
+			},
+		})
+	}
+	if len(items) == 0 {
+		a.Toast("No other panes in workspace to join into")
+		return
+	}
+	a.openModal(&Modal{
+		Title:       fmt.Sprintf("Join Pane %%%d Into…", src.ID),
+		Placeholder: "Pick destination pane…",
+		Hint:        "Enter join · Esc cancel",
+		Filterable:  true,
+		mouseSelect: true,
+		Items:       items,
+	})
+}
+
+func (a *App) toggleWindowSizePolicy() {
+	next := "latest"
+	if a.cfg.WindowSizePolicy == "latest" {
+		next = "smallest"
+	}
+	a.cfg.WindowSizePolicy = next
+	if a.mirror != nil {
+		a.mirror.setPolicy(next)
+	}
+	a.Toast("Multi-client windowSizePolicy: " + next)
+}

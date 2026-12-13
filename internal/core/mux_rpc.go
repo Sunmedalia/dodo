@@ -391,6 +391,61 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 		}
 		return marshalControl(res)
 
+	case daemon.ActionMuxBalanceLayout:
+		var req daemon.MuxTargetRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxBalanceLayout(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxBreakPane:
+		var req daemon.MuxBreakPaneRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxBreakPane(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxJoinPane:
+		var req daemon.MuxJoinPaneRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxJoinPane(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxSyncInput:
+		var req daemon.MuxSyncInputRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxSyncInput(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxPopup:
+		var req daemon.MuxPopupRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxPopup(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
 	case daemon.ActionMuxBatch:
 		var req daemon.MuxBatchRequest
 		if err := decodeOptionalJSON(payload, &req); err != nil {

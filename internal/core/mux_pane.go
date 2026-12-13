@@ -475,3 +475,167 @@ func (m *WorkspaceManager) muxOpen(ctx context.Context, req daemon.MuxOpenReques
 		Line:        req.Line,
 	}, nil
 }
+
+// --- Balance / Break / Join / Sync Input / Floating Popup ---
+
+func (m *WorkspaceManager) muxBalanceLayout(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(req.Target)
+	if ws == nil || ws.WorkspaceTab == nil || ws.Layout == nil {
+		m.mu.Unlock()
+		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
+	}
+	ws.Layout.BalanceRatios()
+	ws.ZoomedPaneID = 0
+	wsID, paneID := ws.ID, ws.ActivePaneID
+	m.mu.Unlock()
+	m.emitChange()
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
+}
+
+func (m *WorkspaceManager) muxBreakPane(req daemon.MuxBreakPaneRequest) (daemon.MuxBreakPaneResponse, error) {
+	m.mu.RLock()
+	ws, p, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.RUnlock()
+		return daemon.MuxBreakPaneResponse{}, err
+	}
+	wsID, paneID := ws.ID, p.ID
+	m.mu.RUnlock()
+
+	newTab, err := m.BreakPane(paneID, req.Title)
+	if err != nil {
+		return daemon.MuxBreakPaneResponse{}, invalidControl(err.Error())
+	}
+
+	m.mu.RLock()
+	var tabInfo daemon.MuxTabInfo
+	var paneInfo daemon.MuxPaneInfo
+	for _, w := range m.workspaces {
+		if w.ID == wsID {
+			for i, t := range w.tabs {
+				if t.ID == newTab.ID {
+					tabInfo = daemon.MuxTabInfo{
+						ID:           t.ID,
+						Index:        i + 1,
+						Title:        tabTitleLocked(w, t),
+						Active:       t == w.WorkspaceTab,
+						PaneCount:    len(t.allPaneIDs()),
+						ActivePaneID: t.ActivePaneID,
+					}
+					break
+				}
+			}
+			if pp := w.Panes[paneID]; pp != nil {
+				paneInfo, _ = m.paneInfoLocked(w, pp)
+			}
+			break
+		}
+	}
+	m.mu.RUnlock()
+	return daemon.MuxBreakPaneResponse{
+		OK:          true,
+		WorkspaceID: wsID,
+		Tab:         tabInfo,
+		Pane:        paneInfo,
+	}, nil
+}
+
+func (m *WorkspaceManager) muxJoinPane(req daemon.MuxJoinPaneRequest) (daemon.MuxOKResponse, error) {
+	if strings.TrimSpace(req.Source) == "" {
+		return daemon.MuxOKResponse{}, invalidControl("source pane target is required")
+	}
+	m.mu.RLock()
+	wsSrc, pSrc, err := m.resolveTargetLocked(req.Source)
+	if err != nil {
+		m.mu.RUnlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	_, pDst, err := m.resolveTargetLocked(req.Target)
+	if err != nil {
+		m.mu.RUnlock()
+		return daemon.MuxOKResponse{}, err
+	}
+	wsID, srcID, dstID := wsSrc.ID, pSrc.ID, pDst.ID
+	m.mu.RUnlock()
+
+	axis := SplitHorizontal
+	switch strings.ToLower(strings.TrimSpace(req.Axis)) {
+	case "vertical", "v", "down", "up", "rows":
+		axis = SplitVertical
+	}
+	if err := m.JoinPane(srcID, dstID, axis, req.Ratio, req.Before); err != nil {
+		return daemon.MuxOKResponse{}, invalidControl(err.Error())
+	}
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: srcID}, nil
+}
+
+func (m *WorkspaceManager) muxSyncInput(req daemon.MuxSyncInputRequest) (daemon.MuxSyncInputResponse, error) {
+	m.mu.Lock()
+	ws := m.findWorkspaceByTargetLocked(req.Target)
+	if ws == nil || ws.WorkspaceTab == nil {
+		m.mu.Unlock()
+		return daemon.MuxSyncInputResponse{}, notFoundControl("workspace not found")
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+	case "on", "true", "1", "enable":
+		ws.WorkspaceTab.SyncInput = true
+	case "off", "false", "0", "disable":
+		ws.WorkspaceTab.SyncInput = false
+	default:
+		ws.WorkspaceTab.SyncInput = !ws.WorkspaceTab.SyncInput
+	}
+	resp := daemon.MuxSyncInputResponse{
+		OK:          true,
+		WorkspaceID: ws.ID,
+		TabID:       ws.WorkspaceTab.ID,
+		SyncInput:   ws.WorkspaceTab.SyncInput,
+	}
+	m.mu.Unlock()
+	m.emitChange()
+	return resp, nil
+}
+
+func (m *WorkspaceManager) muxPopup(req daemon.MuxPopupRequest) (daemon.MuxPopupResponse, error) {
+	m.mu.RLock()
+	ws := m.findWorkspaceByTargetLocked(req.Target)
+	wsID := 0
+	if ws != nil {
+		wsID = ws.ID
+	}
+	m.mu.RUnlock()
+	if wsID == 0 {
+		return daemon.MuxPopupResponse{}, notFoundControl("workspace not found")
+	}
+	if req.Close {
+		m.ClosePopup(wsID)
+		return daemon.MuxPopupResponse{OK: true, WorkspaceID: wsID, Visible: false}, nil
+	}
+	fp, err := m.OpenOrTogglePopup(PopupOptions{
+		WorkspaceID: wsID,
+		Cmd:         req.Cmd,
+		Dir:         req.Dir,
+		Title:       req.Title,
+		WidthPct:    req.WidthPct,
+		HeightPct:   req.HeightPct,
+		CloseOnExit: req.CloseOnExit,
+		Toggle:      req.Toggle,
+	})
+	if err != nil {
+		return daemon.MuxPopupResponse{}, invalidControl(err.Error())
+	}
+	resp := daemon.MuxPopupResponse{
+		OK:          true,
+		WorkspaceID: wsID,
+		Visible:     fp != nil && fp.Visible,
+	}
+	if fp != nil && fp.Pane != nil {
+		resp.Pane = &daemon.MuxPaneInfo{
+			PaneID:      fp.Pane.ID,
+			WorkspaceID: wsID,
+			Kind:        string(PaneTerminal),
+			Title:       fp.Title,
+		}
+	}
+	return resp, nil
+}

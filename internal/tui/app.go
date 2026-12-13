@@ -381,6 +381,9 @@ func (a *App) reloadConfig(announce bool) {
 	a.palette, a.styles = buildTheme(fresh.Theme)
 	a.syncEffectiveASCII()
 	a.setMouseCapture(fresh.MouseCapture)
+	if a.mirror != nil {
+		a.mirror.setPolicy(fresh.WindowSizePolicy)
+	}
 	a.mgr.UpdateConfig(fresh)
 	if len(fresh.LoadWarnings) > 0 {
 		a.Toast("Config reloaded (warning: " + fresh.LoadWarnings[0] + ")")
@@ -857,6 +860,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		return a.Run(ctx)
 	}
 	a.mirror = newMirrorScreen()
+	a.mirror.setPolicy(a.cfg.WindowSizePolicy)
 	a.screen = nil
 	a.setAttachedClientCount(0)
 
@@ -1292,6 +1296,10 @@ func (a *App) Draw() {
 	a.drawCanvas()
 	a.drawBottomBar()
 	a.syncSavedUIState()
+
+	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		a.drawFloatingPane(ws, w, h)
+	}
 
 	if a.modal != nil {
 		a.drawModal(w, h)

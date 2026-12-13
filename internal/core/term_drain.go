@@ -107,6 +107,9 @@ func (m *WorkspaceManager) isTabVisibleLocked(ws *Workspace, p *Pane, tab *Termi
 	if ws.ID != m.activeWSID {
 		return false
 	}
+	if ws.Floating != nil && ws.Floating.Pane == p {
+		return ws.Floating.Visible && p.ActiveTerminal() == tab
+	}
 	if p.tab == nil || p.tab != ws.WorkspaceTab {
 		return false
 	}
@@ -128,7 +131,11 @@ func (m *WorkspaceManager) onTerminalDataReady(wsID, paneID int, tab *TerminalTa
 	if m.uiAttached.Load() {
 		for _, ws := range m.workspaces {
 			if ws.ID == wsID {
-				visible = m.isTabVisibleLocked(ws, ws.Panes[paneID], tab)
+				p := ws.Panes[paneID]
+				if p == nil && ws.Floating != nil && ws.Floating.Pane != nil && ws.Floating.Pane.ID == paneID {
+					p = ws.Floating.Pane
+				}
+				visible = m.isTabVisibleLocked(ws, p, tab)
 				break
 			}
 		}
@@ -289,6 +296,24 @@ func (m *WorkspaceManager) collectBackgroundDrainTargets() []pendingDrainTarget 
 						wsTabID: wsTabID,
 						paneID:  p.ID,
 						tab:     tab,
+					})
+				}
+			}
+		}
+		if ws.Floating != nil && ws.Floating.Pane != nil {
+			fp := ws.Floating.Pane
+			for _, tab := range fp.Terms {
+				if tab == nil || tab.Session == nil {
+					continue
+				}
+				if uiAttached && m.isTabVisibleLocked(ws, fp, tab) {
+					continue
+				}
+				if tab.Session.HasPendingOutput() {
+					targets = append(targets, pendingDrainTarget{
+						wsID:   ws.ID,
+						paneID: fp.ID,
+						tab:    tab,
 					})
 				}
 			}

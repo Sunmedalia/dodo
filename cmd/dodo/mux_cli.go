@@ -262,6 +262,16 @@ func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 		return muxCmdResize(globals, subArgs, env)
 	case "layout", "select-layout":
 		return muxCmdLayout(globals, subArgs, env)
+	case "balance", "balance-layout":
+		return muxCmdBalanceLayout(globals, subArgs, env)
+	case "break-pane", "breakp":
+		return muxCmdBreakPane(globals, subArgs, env)
+	case "join-pane", "joinp":
+		return muxCmdJoinPane(globals, subArgs, env)
+	case "sync-panes", "sync-input", "synchronize-panes":
+		return muxCmdSyncInput(globals, subArgs, env)
+	case "popup", "display-popup":
+		return muxCmdPopup(globals, subArgs, env)
 	case "hide":
 		return muxCmdHide(globals, subArgs, env)
 	case "show", "restore":

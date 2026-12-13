@@ -626,6 +626,10 @@ func (a *App) drawBottomBar() {
 
 	fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.AccentPill)
 	x += fw + 1
+	if ws != nil && ws.WorkspaceTab != nil && ws.WorkspaceTab.SyncInput {
+		sw := a.drawPill(x, r.Y, " SYNC ", a.styles.WarningPill)
+		x += sw + 1
+	}
 
 	// Right block: tab switcher and branch switcher.
 	rx := r.X + r.W

@@ -117,6 +117,7 @@ type Workspace struct {
 	*WorkspaceTab // active tab
 	tabs          []*WorkspaceTab
 	nextTabID     int
+	Floating      *FloatingPane
 
 	Review *ReviewController
 	Files  *FilesController
@@ -1147,9 +1148,12 @@ func (m *WorkspaceManager) CloseWorkspace(wsID int) error {
 		return fmt.Errorf("workspace %d not found", wsID)
 	}
 	ws := m.workspaces[idx]
-	panes := make([]*Pane, 0, len(ws.Panes))
+	panes := make([]*Pane, 0, len(ws.Panes)+1)
 	for _, p := range ws.Panes {
 		panes = append(panes, p)
+	}
+	if ws.Floating != nil && ws.Floating.Pane != nil {
+		panes = append(panes, ws.Floating.Pane)
 	}
 	m.workspaces = append(m.workspaces[:idx], m.workspaces[idx+1:]...)
 	if m.activeWSID == ws.ID {
@@ -1591,6 +1595,10 @@ func (m *WorkspaceManager) Close() {
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			panes = append(panes, p)
+		}
+		if ws.Floating != nil && ws.Floating.Pane != nil {
+			panes = append(panes, ws.Floating.Pane)
+			ws.Floating = nil
 		}
 		ws.Panes = nil
 	}

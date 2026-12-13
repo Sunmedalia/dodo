@@ -145,7 +145,7 @@ func (a *App) handleKey(e *tcell.EventKey) {
 		if name == "escape" {
 			return
 		}
-		if a.handlePrefixChord(name) {
+		if a.handlePrefixChord(e, name) {
 			return
 		}
 		a.Toast("Unknown prefix key: " + name)
@@ -153,6 +153,11 @@ func (a *App) handleKey(e *tcell.EventKey) {
 	}
 	if name == "ctrl+space" {
 		a.setClientPrefix("ctrl+space")
+		return
+	}
+
+	// --- Tier 1.5: Floating Popup Terminal Overlay ---
+	if a.handleFloatingKey(e, name) {
 		return
 	}
 
@@ -196,6 +201,9 @@ func (a *App) handleGlobalKey(name string) bool {
 		} else {
 			a.RequestQuit()
 		}
+		return true
+	case "alt+space":
+		a.toggleFloatingPopup()
 		return true
 	case "ctrl+k", "f1":
 		a.openCommandPalette()
@@ -299,7 +307,53 @@ func (a *App) handleGlobalKey(name string) bool {
 	return false
 }
 
-func (a *App) handlePrefixChord(name string) bool {
+func (a *App) handlePrefixChord(e *tcell.EventKey, name string) bool {
+	// Check exact rune casing first for shifted tmux/Zellij chords (S, P, M, {, }, !, =).
+	if e != nil && e.Key() == tcell.KeyRune && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+		switch e.Str() {
+		case "=":
+			if a.mgr.BalanceActiveLayout() {
+				a.Toast("Balanced split ratios")
+			}
+			return true
+		case "{":
+			if a.mgr.SwapActivePaneCycle(-1) {
+				a.Toast("Swapped pane with previous")
+			}
+			return true
+		case "}":
+			if a.mgr.SwapActivePaneCycle(1) {
+				a.Toast("Swapped pane with next")
+			}
+			return true
+		case "!":
+			if ws := a.mgr.ActiveWorkspace(); ws != nil {
+				if p := ws.ActivePane(); p != nil {
+					if _, err := a.mgr.BreakPane(p.ID, ""); err != nil {
+						a.Toast(err.Error())
+					} else {
+						a.SyncFocusWithActivePane()
+						a.Toast("Moved pane to new tab")
+					}
+				}
+			}
+			return true
+		case "S":
+			on := a.mgr.ToggleSyncInput()
+			if on {
+				a.Toast("Synchronize-panes ON (broadcasting to visible terminals)")
+			} else {
+				a.Toast("Synchronize-panes OFF")
+			}
+			return true
+		case "P":
+			a.toggleFloatingPopup()
+			return true
+		case "M":
+			a.openLayoutPresetsModal()
+			return true
+		}
+	}
 	switch name {
 	case "a":
 		return a.handleGlobalKey("alt+a")

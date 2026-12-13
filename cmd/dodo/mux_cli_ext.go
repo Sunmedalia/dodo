@@ -1088,3 +1088,212 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	startGlobals.Dir = rd.Root
 	return muxCmdStart(startGlobals, nil, env)
 }
+
+func muxCmdBalanceLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux balance", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var target string
+	fs.StringVar(&target, "target", "", "target workspace")
+	fs.StringVar(&target, "t", "", "target workspace (shorthand)")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return 1, err
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var resp daemon.MuxOKResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxBalanceLayout, daemon.MuxTargetRequest{Target: target}, &resp); err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	fmt.Fprintf(env.Stdout, "balanced layout in workspace %d\n", resp.WorkspaceID)
+	return 0, nil
+}
+
+func muxCmdBreakPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux break-pane", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var target, title string
+	fs.StringVar(&target, "target", "", "source pane target")
+	fs.StringVar(&target, "t", "", "source pane target (shorthand)")
+	fs.StringVar(&title, "title", "", "optional new tab title")
+	posArgs, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if target == "" && len(posArgs) > 0 {
+		target = posArgs[0]
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var resp daemon.MuxBreakPaneResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxBreakPane, daemon.MuxBreakPaneRequest{
+		Target: effectivePaneTarget(target, rd),
+		Title:  title,
+	}, &resp); err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	fmt.Fprintf(env.Stdout, "broke pane %%%d into tab %d (%s)\n", resp.Pane.PaneID, resp.Tab.Index, resp.Tab.Title)
+	return 0, nil
+}
+
+func muxCmdJoinPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux join-pane", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var src, dst, axis string
+	var ratio float64
+	var before bool
+	fs.StringVar(&src, "s", "", "source pane target")
+	fs.StringVar(&src, "source", "", "source pane target")
+	fs.StringVar(&dst, "t", "", "destination pane target")
+	fs.StringVar(&dst, "target", "", "destination pane target")
+	fs.StringVar(&axis, "axis", "horizontal", "split axis (horizontal|vertical)")
+	fs.Float64Var(&ratio, "ratio", 0.5, "split ratio (0.15..0.85)")
+	fs.BoolVar(&before, "before", false, "insert before destination pane")
+	posArgs, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if src == "" && len(posArgs) > 0 {
+		src = posArgs[0]
+	}
+	if dst == "" && len(posArgs) > 1 {
+		dst = posArgs[1]
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var resp daemon.MuxOKResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxJoinPane, daemon.MuxJoinPaneRequest{
+		Source: src,
+		Target: dst,
+		Axis:   axis,
+		Ratio:  ratio,
+		Before: before,
+	}, &resp); err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	fmt.Fprintf(env.Stdout, "joined pane %%%d\n", resp.PaneID)
+	return 0, nil
+}
+
+func muxCmdSyncInput(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux sync-panes", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var target string
+	var on, off bool
+	fs.StringVar(&target, "t", "", "target workspace")
+	fs.StringVar(&target, "target", "", "target workspace")
+	fs.BoolVar(&on, "on", false, "enable synchronize-panes")
+	fs.BoolVar(&off, "off", false, "disable synchronize-panes")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return 1, err
+	}
+	mode := "toggle"
+	if on {
+		mode = "on"
+	} else if off {
+		mode = "off"
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var resp daemon.MuxSyncInputResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSyncInput, daemon.MuxSyncInputRequest{
+		Target: target,
+		Mode:   mode,
+	}, &resp); err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	state := "off"
+	if resp.SyncInput {
+		state = "on"
+	}
+	fmt.Fprintf(env.Stdout, "synchronize-panes %s (workspace %d, tab %d)\n", state, resp.WorkspaceID, resp.TabID)
+	return 0, nil
+}
+
+func muxCmdPopup(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux popup", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var target, dir, title string
+	var widthPct, heightPct int
+	var toggle, closePopup, keepOpen bool
+	fs.StringVar(&target, "t", "", "target workspace")
+	fs.StringVar(&target, "target", "", "target workspace")
+	fs.StringVar(&dir, "dir", "", "working directory")
+	fs.StringVar(&title, "title", "", "popup window title")
+	fs.IntVar(&widthPct, "width", 84, "popup width percentage (25..98)")
+	fs.IntVar(&heightPct, "height", 78, "popup height percentage (25..95)")
+	fs.BoolVar(&toggle, "toggle", false, "toggle existing popup visibility")
+	fs.BoolVar(&closePopup, "close", false, "close and destroy popup")
+	fs.BoolVar(&keepOpen, "keep-open", false, "keep popup open after command exits")
+	posArgs, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	cmdStr := strings.Join(posArgs, " ")
+	var closeOnExit *bool
+	if keepOpen {
+		v := false
+		closeOnExit = &v
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var resp daemon.MuxPopupResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPopup, daemon.MuxPopupRequest{
+		Target:      target,
+		Cmd:         cmdStr,
+		Dir:         dir,
+		Title:       title,
+		WidthPct:    widthPct,
+		HeightPct:   heightPct,
+		CloseOnExit: closeOnExit,
+		Toggle:      toggle,
+		Close:       closePopup,
+	}, &resp); err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	if !resp.Visible {
+		fmt.Fprintf(env.Stdout, "popup closed/hidden in workspace %d\n", resp.WorkspaceID)
+	} else if resp.Pane != nil {
+		fmt.Fprintf(env.Stdout, "popup %%%d open in workspace %d (%s)\n", resp.Pane.PaneID, resp.WorkspaceID, resp.Pane.Title)
+	}
+	return 0, nil
+}

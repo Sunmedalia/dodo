@@ -634,6 +634,55 @@ func (a *App) openCommandPalette() {
 		)
 	}
 	items = append(items,
+		ModalItem{Label: "Layout: Presets (Main-Left / Even-H / Even-V / Grid)", Detail: "Rearrange visible panes with built-in layout presets", Badge: "Ctrl+Space M", Action: func() {
+			a.openLayoutPresetsModal()
+		}},
+		ModalItem{Label: "Layout: Balance Split Ratios", Detail: "Equalize current split ratios without altering topology", Badge: "Ctrl+Space =", Action: func() {
+			if a.mgr.BalanceActiveLayout() {
+				a.Toast("Balanced split ratios")
+			}
+		}},
+		ModalItem{Label: "Pane: Swap with Next Pane", Detail: "Swap active pane with next visible pane", Badge: "Ctrl+Space }", Action: func() {
+			if a.mgr.SwapActivePaneCycle(1) {
+				a.Toast("Swapped pane with next")
+			}
+		}},
+		ModalItem{Label: "Pane: Swap with Previous Pane", Detail: "Swap active pane with previous visible pane", Badge: "Ctrl+Space {", Action: func() {
+			if a.mgr.SwapActivePaneCycle(-1) {
+				a.Toast("Swapped pane with previous")
+			}
+		}},
+		ModalItem{Label: "Pane: Break Pane to New Tab", Detail: "Move active pane into its own tab (keep-alive)", Badge: "Ctrl+Space !", Action: func() {
+			if ws := a.mgr.ActiveWorkspace(); ws != nil {
+				if p := ws.ActivePane(); p != nil {
+					if _, err := a.mgr.BreakPane(p.ID, ""); err != nil {
+						a.Toast(err.Error())
+					} else {
+						a.SyncFocusWithActivePane()
+						a.Toast("Moved pane to new tab")
+					}
+				}
+			}
+		}},
+		ModalItem{Label: "Pane: Join Pane into Another Tab/Pane…", Detail: "Move active pane into another pane's split", Action: func() {
+			a.openJoinPaneModal()
+		}},
+		ModalItem{Label: "Terminal: Toggle Synchronize Panes (Broadcast)", Detail: "Broadcast keyboard input to all visible terminals in tab", Badge: "Ctrl+Space S", Action: func() {
+			if a.mgr.ToggleSyncInput() {
+				a.Toast("Synchronize-panes ON")
+			} else {
+				a.Toast("Synchronize-panes OFF")
+			}
+		}},
+		ModalItem{Label: "Popup: Toggle Floating Scratchpad Terminal", Detail: "Overlay terminal without disturbing BSP splits", Badge: "Alt+Space", Action: func() {
+			a.toggleFloatingPopup()
+		}},
+		ModalItem{Label: "Popup: Run Command in Floating Window…", Detail: "Launch lazygit/htop/command in temporary popup", Action: func() {
+			a.openRunPopupPrompt()
+		}},
+		ModalItem{Label: "Multi-Client: Toggle Window Size Policy", Detail: fmt.Sprintf("Switch smallest / latest (current: %s)", a.cfg.WindowSizePolicy), Action: func() {
+			a.toggleWindowSizePolicy()
+		}},
 		ModalItem{Label: "Terminal: Enter Copy Mode", Detail: "Vi scrollback navigation, visual selection & copy", Badge: "Ctrl+Space [", Action: func() {
 			a.enterTerminalCopyMode(false, false, false)
 		}},
