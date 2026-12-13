@@ -1052,9 +1052,9 @@ func finalizeLoadedConfig(c *Config) error {
 		return fmt.Errorf("terminalScrollback must be between 500 and 100000")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.SessionRestore)) {
-	case "", "auto":
-		c.SessionRestore = "auto"
-	case "prompt", "off":
+	case "", "prompt":
+		c.SessionRestore = "prompt"
+	case "auto", "off":
 		c.SessionRestore = strings.ToLower(strings.TrimSpace(c.SessionRestore))
 	default:
 		return fmt.Errorf("sessionRestore must be auto, prompt, or off")

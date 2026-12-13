@@ -272,7 +272,11 @@ func (a *App) startInboxComposeReply(v *inboxPaneView, replyTo string, replyToID
 	if replyTo != "" && replyTo != "human" {
 		v.composeTo = replyTo
 		if replyToID > 0 {
-			v.composePrompt = fmt.Sprintf("Reply to @%s (%s)", replyTo, inbox.FormatMessageID(replyToID))
+			parentLbl := inbox.FormatMessageID(replyToID)
+			if parent, ok := a.mgr.GetInbox(replyToID); ok {
+				parentLbl = parent.DisplayID()
+			}
+			v.composePrompt = fmt.Sprintf("Reply to @%s (%s)", replyTo, parentLbl)
 		} else {
 			v.composePrompt = "Reply to @" + replyTo
 		}
@@ -333,7 +337,7 @@ func (a *App) copyInboxMessage(msg inbox.Message) {
 		sb.WriteString("\n\n")
 		sb.WriteString(body)
 	}
-	a.copyToClipboard(sb.String(), fmt.Sprintf("message #%d", msg.ID))
+	a.copyToClipboard(sb.String(), fmt.Sprintf("message %s", msg.DisplayID()))
 }
 
 func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -642,7 +646,13 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			iconStr := a.inboxKindIcon(m.Kind) + " "
 			cx += a.put(cx, curY, max(0, line1End-cx), iconStr, baseSt.Foreground(kindColor).Bold(true))
 
-			idTag := m.DisplayID() + " "
+			idDisplay := m.DisplayID()
+			idShortened := false
+			if contentW < 56 && len(idDisplay) > 10 {
+				idDisplay = idDisplay[:10]
+				idShortened = true
+			}
+			idTag := idDisplay + " "
 			cx += a.put(cx, curY, max(0, line1End-cx), idTag, baseSt.Foreground(a.palette.Muted).Bold(isUnread))
 
 			routeStr := "[" + a.inboxRouteDisplay(m) + "] "
@@ -659,8 +669,15 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			// Line 2: preview snippet + metadata (reply-to / workspace / pane tag / event).
 			if rowH > 1 {
 				var meta []string
-				if m.ReplyTo > 0 {
-					meta = append(meta, "↪ "+inbox.FormatMessageID(m.ReplyTo))
+				if idShortened {
+					meta = append(meta, m.DisplayID())
+				}
+				if rd := m.ReplyDisplayID(); rd != "" {
+					replyArrow := "↪ "
+					if a.ascii {
+						replyArrow = "-> "
+					}
+					meta = append(meta, replyArrow+rd)
 				}
 				if m.Event != "" {
 					meta = append(meta, m.Event)
@@ -803,7 +820,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 		kx += a.drawPill(kx, y, kindPill, a.styles.Surface.Foreground(kindColor).Bold(true)) + 1
 	}
 	if curIdx >= 0 {
-		posLbl := fmt.Sprintf("#%d (%d/%d)", msg.ID, curIdx+1, len(all))
+		posLbl := fmt.Sprintf("%s (%d/%d)", msg.DisplayID(), curIdx+1, len(all))
 		if rem := rx - kx; rem > 2 {
 			a.put(kx, y, rem, fitLabel(posLbl, rem), a.styles.Surface.Foreground(a.palette.Muted))
 		}
@@ -821,8 +838,8 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	}
 	var metaLines []string
 	lineA := fmt.Sprintf("ID: %s   From: %s   To: %s", msg.DisplayID(), msg.From, toText)
-	if msg.ReplyTo > 0 {
-		lineA += "   ReplyTo: " + inbox.FormatMessageID(msg.ReplyTo)
+	if rd := msg.ReplyDisplayID(); rd != "" {
+		lineA += "   ReplyTo: " + rd
 	}
 	if timeText != "" {
 		lineA += "   Time: " + timeText

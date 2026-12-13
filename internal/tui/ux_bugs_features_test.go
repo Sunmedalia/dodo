@@ -437,3 +437,42 @@ func TestDoubleEscOpensRewindModalAndSlashResumeListed(t *testing.T) {
 		t.Fatalf("expected second Esc to invoke Rewind picker, modal=%+v toast=%q", app.modal, app.toast)
 	}
 }
+
+func TestPaneRenameViaDoubleClickModalAndSidebarDisplay(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	if _, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
+		t.Fatal(err)
+	}
+	app.Draw()
+	if len(app.paneHeaders) < 2 {
+		t.Fatalf("expected at least 2 pane header hitboxes, got %d", len(app.paneHeaders))
+	}
+	hdr := app.paneHeaders[0]
+	// Double-click pane header title opens Rename Pane modal.
+	app.HandleEvent(tcell.NewEventMouse(hdr.rect.X+1, hdr.rect.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(hdr.rect.X+1, hdr.rect.Y, tcell.ButtonNone, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(hdr.rect.X+1, hdr.rect.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(hdr.rect.X+1, hdr.rect.Y, tcell.ButtonNone, tcell.ModNone))
+	if app.modal == nil || app.modal.Title != "Rename Pane" {
+		t.Fatalf("expected double-click on pane header to open Rename Pane modal, got %+v", app.modal)
+	}
+	app.modal.Input = "Backend Reviewer"
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if got := app.mgr.PaneCustomTitle(hdr.paneID); got != "Backend Reviewer" {
+		t.Fatalf("expected custom pane title 'Backend Reviewer', got %q", got)
+	}
+
+	// Verify sidebar displays the custom pane title.
+	app.sidebarExpanded[app.curView.WS.ID] = true
+	app.Draw()
+	found := false
+	for _, e := range app.sidebarEntries() {
+		if e.isPane && e.paneID == hdr.paneID && e.pane.Title == "Backend Reviewer" && e.pane.CustomTitle {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected sidebar entry for pane %d to reflect custom title 'Backend Reviewer'", hdr.paneID)
+	}
+}

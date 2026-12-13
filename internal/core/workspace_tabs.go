@@ -9,18 +9,19 @@ import (
 
 // PaneStatus summarizes one pane inside a workspace tab for sidebar and tab UI.
 type PaneStatus struct {
-	ID        int
-	Tag       string // alphanumeric tag within workspace, e.g. "1a", "1b", "2a"
-	FullTag   string // workspace-qualified tag, e.g. "1:1a"
-	Kind      PaneKind
-	Title     string // display label (agent name when an agent is open, else pane kind/title)
-	AgentID   string // canonical agent id if an agent is open/detected
-	AgentName string // human display name of agent if open/detected
-	State     string // "", "running", "idle", "permission", "error", "done"
-	Tool      string // optional active tool name from external hook
-	Active    bool
-	Hidden    bool
-	Running   bool
+	ID          int
+	Tag         string // alphanumeric tag within workspace, e.g. "1a", "1b", "2a"
+	FullTag     string // workspace-qualified tag, e.g. "1:1a"
+	Kind        PaneKind
+	Title       string // display label (custom title, agent name, or pane kind/title)
+	CustomTitle bool   // true when the user set an explicit custom title on this pane
+	AgentID     string // canonical agent id if an agent is open/detected
+	AgentName   string // human display name of agent if open/detected
+	State       string // "", "running", "idle", "permission", "error", "done"
+	Tool        string // optional active tool name from external hook
+	Active      bool
+	Hidden      bool
+	Running     bool
 }
 
 // paneLetter converts a 0-based pane index into a lowercase letter tag:
@@ -356,6 +357,15 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 		ps.Title = "Inbox"
 	default:
 		ps.Title = string(p.Kind)
+	}
+	if ct := strings.TrimSpace(p.CustomTitle); ct != "" {
+		ps.Title = ct
+		ps.CustomTitle = true
+	} else if p.Kind == PaneTerminal {
+		if t := p.ActiveTerminal(); t != nil && t.CustomTitle && strings.TrimSpace(t.Title) != "" {
+			ps.Title = strings.TrimSpace(t.Title)
+			ps.CustomTitle = true
+		}
 	}
 	return ps, runningCount, permCount, hasError
 }

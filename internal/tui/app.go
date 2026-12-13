@@ -240,6 +240,7 @@ type App struct {
 	lastChromeAt     time.Time
 	lastChromeX      int
 	lastChromeY      int
+	lastPaneHeaderID int
 	clicks           []clickTarget
 	rightClicks      []clickTarget
 	doubleClicks     []clickTarget
@@ -2169,6 +2170,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	}
 	defer detachAllClients(daemon.DetachShutdown)
 
+	clearSnapshotOnExit := false
 	if a.sessionAutoSave && a.mgr != nil {
 		a.sessionSaver = core.NewSessionAutoSaver(a.mgr, a.uiStateSnapshot)
 		if a.pauseSessionAutoSave {
@@ -2176,6 +2178,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		}
 		a.sessionSaver.Start()
 		defer func() {
+			if clearSnapshotOnExit {
+				a.sessionSaver.StopWithoutFlush()
+				_ = a.mgr.ClearSessionSnapshot()
+				return
+			}
 			a.syncSavedUIState()
 			_ = a.sessionSaver.StopAndFlush()
 		}()
@@ -2339,8 +2346,10 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			a.RequestQuit()
 			return nil
 		case <-a.daemon.ShutdownCh():
+			clearSnapshotOnExit = true
 			return nil
 		case <-a.quitCh:
+			clearSnapshotOnExit = true
 			return nil
 		case conn := <-a.daemon.AttachCh():
 			attachClient(conn)

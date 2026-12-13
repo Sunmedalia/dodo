@@ -151,7 +151,7 @@ func BuildJSONSchema() map[string]any {
 			"shellIntegration":           map[string]any{"type": "boolean", "default": true, "description": "Enable zero-config shell integration (OSC 133/7)"},
 			"terminalScrollback":         propFromMeta("terminalScrollback", nil),
 			"terminalNotificationsInbox": map[string]any{"type": "boolean", "default": true, "description": "Record terminal OSC 9/99/777 notifications in the shared inbox"},
-			"sessionRestore":             map[string]any{"type": "string", "enum": []string{"auto", "prompt", "off"}, "default": "auto", "description": "Workbench session resurrection policy on daemon startup"},
+			"sessionRestore":             map[string]any{"type": "string", "enum": []string{"auto", "prompt", "off"}, "default": "prompt", "description": "Workbench session resurrection policy on daemon startup"},
 			"windowSizePolicy":           map[string]any{"type": "string", "enum": []string{"smallest", "latest"}, "default": "smallest", "description": "Viewport sizing policy when multiple clients attach"},
 			"multiClientMode":            map[string]any{"type": "string", "enum": []string{"mirror", "independent"}, "default": "mirror", "description": "Multi-client view synchronization mode"},
 			"extraPaths":                 propFromMeta("extraPaths", map[string]any{"items": map[string]any{"type": "string"}}),

@@ -750,12 +750,15 @@ type MuxInboxRequest struct {
 	Body          string   `json:"body,omitempty"`
 	FilePath      string   `json:"filePath,omitempty"`
 	ReplyTo       uint64   `json:"replyTo,omitempty"`
+	ReplyToRef    string   `json:"replyToRef,omitempty"`
 	MessageID     uint64   `json:"messageId,omitempty"`
+	MessageRef    string   `json:"messageRef,omitempty"`
 	Reader        string   `json:"reader,omitempty"`
 	UnreadOnly    bool     `json:"unreadOnly,omitempty"`
 	SinceID       uint64   `json:"sinceId,omitempty"`
 	UpToID        uint64   `json:"upToId,omitempty"`
 	IDs           []uint64 `json:"ids,omitempty"`
+	MessageRefs   []string `json:"messageRefs,omitempty"`
 	Limit         int      `json:"limit,omitempty"`
 }
 

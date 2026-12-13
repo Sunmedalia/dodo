@@ -761,6 +761,11 @@ func (a *App) openCommandPalette() {
 		{Label: "Switch Tab…", Detail: "Choose a tab in this workspace", Action: a.openWorkspaceTabsModal},
 		{Label: "Jump to Pane (by Tag)…", Detail: "Locate & focus any pane using its alphanumeric tag (e.g. 1a, 1b, 2a)", Action: a.openJumpPaneModal},
 		{Label: "Rename Tab", Detail: "Name the current tab (empty restores auto name)", Action: a.openRenameTabModal},
+		{Label: "Rename Pane", Detail: "Name the focused pane (empty restores auto name)", Action: func() {
+			if p := a.currentPane(); p != nil {
+				a.openRenamePaneModal(p.ID)
+			}
+		}},
 		{Label: "Close Tab", Detail: "Close the current tab and all of its panes", Badge: a.shortcutBadge("tab.close", ""), Action: a.closeActiveTab},
 		{Label: "New Workspace", Detail: "Start an isolated workspace in a shared root or Git worktree", Badge: a.shortcutBadge("workspace.new", ""), Action: func() {
 			a.openNewWorkspaceModal()
@@ -1028,6 +1033,34 @@ func (a *App) openRenameTabModalFor(wsID, tabID int) {
 	a.openModal(m)
 }
 
+// openRenamePaneModal renames a pane; an empty name restores its automatic title.
+func (a *App) openRenamePaneModal(paneID int) {
+	if paneID <= 0 {
+		return
+	}
+	current := a.mgr.PaneCustomTitle(paneID)
+	if current == "" {
+		current = a.mgr.PaneDisplayTitle(paneID)
+	}
+	m := &Modal{
+		Title:       "Rename Pane",
+		Input:       current,
+		Placeholder: "Pane name (empty = auto)…",
+		Hint:        "Enter saves · ←/→ edit existing · Esc cancels",
+		OnSubmit: func(title string) {
+			if a.mgr.RenamePane(paneID, title) {
+				if strings.TrimSpace(title) == "" {
+					a.Toast("Restored auto pane title")
+				} else {
+					a.Toast("Renamed pane to " + strings.TrimSpace(title))
+				}
+			}
+		},
+	}
+	m.textInput.SetValueSelected(current)
+	a.openModal(m)
+}
+
 // openRenameWorkspaceModal renames a workspace; an empty name restores the auto name.
 func (a *App) openRenameWorkspaceModal(wsID int) {
 	current := ""
@@ -1137,6 +1170,11 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 			},
 		})
 	}
+	items = append(items, ModalItem{
+		Label:  "Rename Pane…",
+		Detail: "Set or clear a custom title for this pane",
+		Action: func() { a.openRenamePaneModal(paneID) },
+	})
 	if a.mgr.CanClosePane(paneID) {
 		items = append(items, ModalItem{
 			Label:  "Close Pane",

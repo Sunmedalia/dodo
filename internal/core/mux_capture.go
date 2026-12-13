@@ -207,6 +207,9 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 	case PaneInbox:
 		info.Title = "Inbox"
 	}
+	if ct := strings.TrimSpace(p.CustomTitle); ct != "" {
+		info.Title = ct
+	}
 	return info, metaSnap
 }
 
@@ -237,9 +240,11 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 				info, meta := m.paneInfoLocked(ws, p)
 				panes = append(panes, info)
 				if meta != nil {
-					custom := false
-					if t := p.ActiveTerminal(); t != nil {
-						custom = t.CustomTitle
+					custom := strings.TrimSpace(p.CustomTitle) != ""
+					if !custom {
+						if t := p.ActiveTerminal(); t != nil {
+							custom = t.CustomTitle
+						}
 					}
 					tasks = append(tasks, paneInspectTask{
 						wsIdx:       0,

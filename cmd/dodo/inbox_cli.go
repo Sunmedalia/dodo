@@ -196,11 +196,11 @@ Usage:
 
 Commands:
   list (ls, read)    List messages in the shared inbox (online via daemon, or offline JSONL fallback)
-  get (show)         Fetch a single message by ID (e.g. M001, #1, or 1)
+  get (show)         Fetch a single message by ID (e.g. msg_a7f3c91e4b2d or legacy 1)
   send (post)        Post a message to the shared inbox (broadcast "*" or direct "@claude", "@codex", etc.)
-  ack                Mark messages as read for a reader (--reader human|claude|codex|dodo, accepts M001/#1/1)
+  ack                Mark messages as read for a reader (--reader human|claude|codex|dodo, accepts msg_... or 1)
   unack              Mark specific message ID(s) unread for a reader
-  delete (rm)        Delete specific message(s) by ID (e.g. M001 M002)
+  delete (rm)        Delete specific message(s) by ID (e.g. msg_a7f3c91e4b2d)
   watch              Stream incoming inbox.message events live from the Dodo daemon
   clear              Clear inbox messages (current workspace or --all)
   path               Print the persistent JSONL inbox file path ($DODO_INBOX_FILE)
@@ -420,10 +420,10 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			paneTag = fmt.Sprintf(" %%%d", m.PaneID)
 		}
 		replyTag := ""
-		if m.ReplyTo > 0 {
-			replyTag = " ->" + inbox.FormatMessageID(m.ReplyTo)
+		if rd := m.ReplyDisplayID(); rd != "" {
+			replyTag = " ->" + rd
 		}
-		fmt.Fprintf(env.Stdout, "%s %-5s %s  [%-16s%s] (%s)%s  %s\n",
+		fmt.Fprintf(env.Stdout, "%s %-16s %s  [%-16s%s] (%s)%s  %s\n",
 			mark, m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), route, paneTag, m.Kind, replyTag, m.Summary())
 		if m.Body != "" && m.Body != m.Title {
 			fmt.Fprintf(env.Stdout, "        %s\n", strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n        "))
@@ -446,7 +446,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	kind := fs.String("kind", "message", "message kind (message|hook|permission|error|done)")
 	title := fs.String("title", "", "optional concise headline")
 	attach := fs.String("file", "", "optional related file path")
-	replyToRaw := fs.String("reply-to", "", "optional parent message ID to reply to (e.g. M001 or 1)")
+	replyToRaw := fs.String("reply-to", "", "optional parent message ID to reply to (e.g. msg_a7f3c91e4b2d)")
 	wsFlag := fs.Int("workspace", 0, "workspace ID (defaults to $DODO_WORKSPACE_ID or active workspace)")
 	wsShort := fs.Int("w", 0, "workspace ID")
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
@@ -477,12 +477,14 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		sender = "cli"
 	}
 	var replyTo uint64
+	var replyToRef string
 	if strings.TrimSpace(*replyToRaw) != "" {
-		var rerr error
-		replyTo, rerr = inbox.ParseMessageID(*replyToRaw)
+		code, num, rerr := inbox.ParseMessageRef(*replyToRaw)
 		if rerr != nil {
 			return 1, rerr
 		}
+		replyToRef = code
+		replyTo = num
 	}
 	wsID := resolveWorkspaceIDFlag(*wsFlag, *wsShort)
 
@@ -497,6 +499,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		Body:        body,
 		FilePath:    *attach,
 		ReplyTo:     replyTo,
+		ReplyToRef:  replyToRef,
 	}
 
 	var resp daemon.MuxInboxResponse
@@ -524,6 +527,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		saved, err := st.Post(inbox.Message{
 			WorkspaceID: wsID,
 			ReplyTo:     replyTo,
+			ReplyToCode: replyToRef,
 			From:        sender,
 			To:          *to,
 			Kind:        *kind,
@@ -581,22 +585,28 @@ func inboxCmdAck(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, errors.New("invalid --up-to 0: message IDs must be >= 1 (use --all to mark all read)")
 	}
 	var ids []uint64
+	var refs []string
 	for _, p := range pos {
-		n, parseErr := inbox.ParseMessageID(p)
-		if parseErr != nil || n == 0 {
-			return 1, fmt.Errorf("invalid message id %q (must be >= 1, e.g. M001 or 1)", p)
+		code, n, parseErr := inbox.ParseMessageRef(p)
+		if parseErr != nil {
+			return 1, parseErr
 		}
-		ids = append(ids, n)
+		if code != "" {
+			refs = append(refs, code)
+		} else {
+			ids = append(ids, n)
+		}
 	}
-	if !*all && *upTo == 0 && len(ids) == 0 {
+	if !*all && *upTo == 0 && len(ids) == 0 && len(refs) == 0 {
 		*all = true
 	}
 
 	req := daemon.MuxInboxRequest{
-		Action: "ack",
-		Reader: *reader,
-		UpToID: *upTo,
-		IDs:    ids,
+		Action:      "ack",
+		Reader:      *reader,
+		UpToID:      *upTo,
+		IDs:         ids,
+		MessageRefs: refs,
 	}
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
@@ -613,7 +623,15 @@ func inboxCmdAck(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		n, err := st.Ack(*reader, *upTo, ids)
+		allIDs := append([]uint64(nil), ids...)
+		if len(refs) > 0 {
+			resolved, rerr := st.ResolveIDs(refs)
+			if rerr != nil {
+				return 1, rerr
+			}
+			allIDs = append(allIDs, resolved...)
+		}
+		n, err := st.Ack(*reader, *upTo, allIDs)
 		if err != nil {
 			return 1, err
 		}
@@ -647,13 +665,13 @@ func inboxCmdGet(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 0, nil
 	}
 	if len(pos) == 0 {
-		return 1, errors.New("usage: dodo inbox get <message-id> (e.g. M001 or 1)")
+		return 1, errors.New("usage: dodo inbox get <message-id> (e.g. msg_a7f3c91e4b2d or 1)")
 	}
-	id, err := inbox.ParseMessageID(pos[0])
+	code, id, err := inbox.ParseMessageRef(pos[0])
 	if err != nil {
 		return 1, err
 	}
-	req := daemon.MuxInboxRequest{Action: "get", MessageID: id}
+	req := daemon.MuxInboxRequest{Action: "get", MessageID: id, MessageRef: code}
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
 		if r, handled, err := callMuxInbox(g, req); handled {
@@ -669,9 +687,18 @@ func inboxCmdGet(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		msg, ok := st.Get(id)
-		if !ok {
-			return 1, fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
+		var msg inbox.Message
+		if code != "" {
+			msg, err = st.GetByRef(code)
+			if err != nil {
+				return 1, err
+			}
+		} else {
+			var ok bool
+			msg, ok = st.Get(id)
+			if !ok {
+				return 1, fmt.Errorf("inbox message %s not found", pos[0])
+			}
 		}
 		resp = daemon.MuxInboxResponse{OK: true, Path: path, Message: &msg}
 	}
@@ -682,9 +709,12 @@ func inboxCmdGet(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	m := resp.Message
 	if m == nil {
-		return 1, fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
+		return 1, fmt.Errorf("inbox message %s not found", pos[0])
 	}
 	fmt.Fprintf(env.Stdout, "%s  %s  [%s -> %s] (%s)\n", m.DisplayID(), m.Timestamp.Local().Format("2006-01-02 15:04:05"), m.From, m.To, m.Kind)
+	if rd := m.ReplyDisplayID(); rd != "" {
+		fmt.Fprintf(env.Stdout, "Reply-To: %s\n", rd)
+	}
 	if m.Title != "" {
 		fmt.Fprintf(env.Stdout, "Title: %s\n", m.Title)
 	}
@@ -712,14 +742,19 @@ func inboxCmdUnack(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, errors.New("usage: dodo inbox unack [--reader <name>] <message-id...>")
 	}
 	var ids []uint64
+	var refs []string
 	for _, p := range pos {
-		n, parseErr := inbox.ParseMessageID(p)
+		code, n, parseErr := inbox.ParseMessageRef(p)
 		if parseErr != nil {
 			return 1, parseErr
 		}
-		ids = append(ids, n)
+		if code != "" {
+			refs = append(refs, code)
+		} else {
+			ids = append(ids, n)
+		}
 	}
-	req := daemon.MuxInboxRequest{Action: "unack", Reader: *reader, IDs: ids}
+	req := daemon.MuxInboxRequest{Action: "unack", Reader: *reader, IDs: ids, MessageRefs: refs}
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
 		if r, handled, err := callMuxInbox(g, req); handled {
@@ -735,7 +770,15 @@ func inboxCmdUnack(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		n, err := st.Unack(*reader, ids)
+		allIDs := append([]uint64(nil), ids...)
+		if len(refs) > 0 {
+			resolved, rerr := st.ResolveIDs(refs)
+			if rerr != nil {
+				return 1, rerr
+			}
+			allIDs = append(allIDs, resolved...)
+		}
+		n, err := st.Unack(*reader, allIDs)
 		if err != nil {
 			return 1, err
 		}
@@ -764,17 +807,22 @@ func inboxCmdDelete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		return 0, nil
 	}
 	if len(pos) == 0 {
-		return 1, errors.New("usage: dodo inbox delete <message-id...> (e.g. M001 M002)")
+		return 1, errors.New("usage: dodo inbox delete <message-id...> (e.g. msg_a7f3c91e4b2d)")
 	}
 	var ids []uint64
+	var refs []string
 	for _, p := range pos {
-		n, parseErr := inbox.ParseMessageID(p)
+		code, n, parseErr := inbox.ParseMessageRef(p)
 		if parseErr != nil {
 			return 1, parseErr
 		}
-		ids = append(ids, n)
+		if code != "" {
+			refs = append(refs, code)
+		} else {
+			ids = append(ids, n)
+		}
 	}
-	req := daemon.MuxInboxRequest{Action: "delete", IDs: ids}
+	req := daemon.MuxInboxRequest{Action: "delete", IDs: ids, MessageRefs: refs}
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
 		if r, handled, err := callMuxInbox(g, req); handled {
@@ -790,7 +838,15 @@ func inboxCmdDelete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		if err != nil {
 			return 1, err
 		}
-		n, err := st.Delete(ids)
+		allIDs := append([]uint64(nil), ids...)
+		if len(refs) > 0 {
+			resolved, rerr := st.ResolveIDs(refs)
+			if rerr != nil {
+				return 1, rerr
+			}
+			allIDs = append(allIDs, resolved...)
+		}
+		n, err := st.Delete(allIDs)
 		if err != nil {
 			return 1, err
 		}

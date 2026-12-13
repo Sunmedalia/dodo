@@ -596,8 +596,23 @@ func cmdKillDaemon(cfgPath, targetArg string, force bool) error {
 	if err := daemon.StopDaemon(match, force, 8*time.Second); err != nil {
 		return err
 	}
+	clearDaemonSessionSnapshot(cfgPath, match.Root)
 	fmt.Printf("Stopped Dodo daemon %s (%s)\n", match.ID, match.Root)
 	return nil
+}
+
+func clearDaemonSessionSnapshot(cfgPath, root string) {
+	if strings.TrimSpace(root) == "" {
+		return
+	}
+	cfgDir := ""
+	if strings.TrimSpace(cfgPath) != "" {
+		cfgDir = filepath.Dir(cfgPath)
+	}
+	snapPath := core.DefaultSessionSnapshotPath(cfgDir, root)
+	if snapPath != "" {
+		_ = os.Remove(snapPath)
+	}
 }
 
 func cmdKillAllDaemons(cfgPath string, force bool) error {
@@ -620,6 +635,7 @@ func cmdKillAllDaemons(cfgPath string, force bool) error {
 		if err := daemon.StopDaemon(d, force, 8*time.Second); err != nil {
 			return err
 		}
+		clearDaemonSessionSnapshot(cfgPath, d.Root)
 		fmt.Printf("Stopped Dodo daemon %s (%s)\n", d.ID, d.Root)
 	}
 	return nil

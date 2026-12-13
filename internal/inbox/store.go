@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"bufio"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -30,13 +31,14 @@ const (
 // / native Inbox tool).
 type Message struct {
 	ID          uint64           `json:"id"`
-	Code        string           `json:"code,omitempty"` // canonical human-readable message ID, e.g. "M001"
+	Code        string           `json:"code,omitempty"` // canonical non-sequential message ID, e.g. "msg_a7f3c91e4b2d"
 	Timestamp   time.Time        `json:"timestamp"`
 	WorkspaceID int              `json:"workspaceId,omitempty"`
 	Workspace   string           `json:"workspace,omitempty"`
 	PaneID      int              `json:"paneId,omitempty"`
-	PaneTag     string           `json:"paneTag,omitempty"` // alphanumeric pane tag, e.g. "1a"
-	ReplyTo     uint64           `json:"replyTo,omitempty"` // parent message ID when replying
+	PaneTag     string           `json:"paneTag,omitempty"`     // alphanumeric pane tag, e.g. "1a"
+	ReplyTo     uint64           `json:"replyTo,omitempty"`     // parent internal sequence ID when replying
+	ReplyToCode string           `json:"replyToCode,omitempty"` // parent message ID code when replying
 	From        string           `json:"from"`
 	To          string           `json:"to,omitempty"` // "" or "*" = broadcast; otherwise recipient name (e.g. "claude", "codex", "dodo", "human", "%3", "1a")
 	Kind        string           `json:"kind"`         // "hook" | "message" | "permission" | "error" | "done"
@@ -47,8 +49,23 @@ type Message struct {
 	ReadBy      map[string]int64 `json:"readBy,omitempty"` // reader -> unix ms
 }
 
-// FormatMessageID formats a numeric message ID into its canonical alphanumeric
-// locator code (e.g. 1 -> "M001", 42 -> "M042", 1024 -> "M1024").
+// GenerateMessageCode produces an independently generated, non-sequential
+// 16-character message ID (e.g. "msg_a7f3c91e4b2d", 48 bits of cryptographic entropy).
+func GenerateMessageCode() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+		copy(b[:], sum[:6])
+	}
+	return "msg_" + hex.EncodeToString(b[:])
+}
+
+func legacyDerivedMessageCode(m Message) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("legacy:%d:%d:%s:%s", m.ID, m.Timestamp.UnixNano(), m.From, m.Title)))
+	return "msg_" + hex.EncodeToString(sum[:6])
+}
+
+// FormatMessageID formats a legacy numeric message ID when no generated Code is available.
 func FormatMessageID(id uint64) string {
 	if id == 0 {
 		return ""
@@ -56,7 +73,7 @@ func FormatMessageID(id uint64) string {
 	return fmt.Sprintf("M%03d", id)
 }
 
-// DisplayID returns the canonical message locator code (e.g. "M001").
+// DisplayID returns the canonical message locator ID (e.g. "msg_a7f3c91e4b2d").
 func (m Message) DisplayID() string {
 	if s := strings.TrimSpace(m.Code); s != "" {
 		return s
@@ -64,7 +81,57 @@ func (m Message) DisplayID() string {
 	return FormatMessageID(m.ID)
 }
 
-// ParseMessageID parses a message ID in canonical or legacy form:
+// ReplyDisplayID returns the canonical display ID of the parent message being replied to.
+func (m Message) ReplyDisplayID() string {
+	if s := strings.TrimSpace(m.ReplyToCode); s != "" {
+		return s
+	}
+	return FormatMessageID(m.ReplyTo)
+}
+
+// ParseMessageRef validates a message reference and classifies it as either a
+// generated code ("msg_a7f3c91e4b2d" or unambiguous prefix) or a legacy numeric ID ("1", "#1", "M001").
+func ParseMessageRef(raw string) (code string, numeric uint64, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", 0, errors.New("empty message id")
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "msg_") {
+		suffix := low[4:]
+		if len(suffix) >= 4 && isHexString(suffix) {
+			return "msg_" + suffix, 0, nil
+		}
+		return "", 0, fmt.Errorf("invalid message id %q (expected e.g. msg_a7f3c91e4b2d or numeric id >= 1)", raw)
+	}
+	if strings.HasPrefix(low, "msg-") {
+		suffix := low[4:]
+		if len(suffix) >= 6 && isHexString(suffix) {
+			return "msg_" + suffix, 0, nil
+		}
+		// Legacy "msg-1" numeric form still supported below.
+	}
+	n, perr := ParseMessageID(s)
+	if perr != nil {
+		return "", 0, fmt.Errorf("invalid message id %q (expected e.g. msg_a7f3c91e4b2d or numeric id >= 1)", raw)
+	}
+	return "", n, nil
+}
+
+func isHexString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseMessageID parses a legacy numeric message ID:
 // "M001", "m001", "M-001", "M1", "msg-1", "#1", or "1".
 func ParseMessageID(raw string) (uint64, error) {
 	s := strings.TrimSpace(raw)
@@ -85,7 +152,7 @@ func ParseMessageID(raw string) (uint64, error) {
 	}
 	n, err := strconv.ParseUint(low, 10, 64)
 	if err != nil || n == 0 {
-		return 0, fmt.Errorf("invalid message id %q (expected e.g. M001 or 1)", raw)
+		return 0, fmt.Errorf("invalid message id %q (expected e.g. msg_a7f3c91e4b2d or 1)", raw)
 	}
 	return n, nil
 }
@@ -320,7 +387,41 @@ func (s *Store) Post(msg Message) (Message, error) {
 		}
 		nextID := s.nextID + 1
 		msg.ID = nextID
-		msg.Code = FormatMessageID(nextID)
+		if strings.TrimSpace(msg.Code) == "" {
+			used := make(map[string]bool, len(s.msgs))
+			for _, existing := range s.msgs {
+				if existing.Code != "" {
+					used[strings.ToLower(existing.Code)] = true
+				}
+			}
+			for {
+				cand := GenerateMessageCode()
+				if !used[cand] {
+					msg.Code = cand
+					break
+				}
+			}
+		} else {
+			msg.Code = strings.ToLower(strings.TrimSpace(msg.Code))
+		}
+		if msg.ReplyTo > 0 && strings.TrimSpace(msg.ReplyToCode) == "" {
+			for _, existing := range s.msgs {
+				if existing.ID == msg.ReplyTo {
+					msg.ReplyToCode = existing.DisplayID()
+					break
+				}
+			}
+		} else if msg.ReplyTo == 0 && strings.TrimSpace(msg.ReplyToCode) != "" {
+			if pid, err := s.resolveIDLocked(msg.ReplyToCode); err == nil {
+				msg.ReplyTo = pid
+				for _, existing := range s.msgs {
+					if existing.ID == pid {
+						msg.ReplyToCode = existing.DisplayID()
+						break
+					}
+				}
+			}
+		}
 		if msg.Timestamp.IsZero() {
 			msg.Timestamp = time.Now().UTC()
 		}
@@ -556,6 +657,94 @@ func (s *Store) Get(id uint64) (Message, bool) {
 		}
 	}
 	return Message{}, false
+}
+
+// ResolveID resolves a message reference (generated code "msg_...", unambiguous
+// prefix, or legacy numeric ID "1"/"#1"/"M001") to its internal sequence ID.
+func (s *Store) ResolveID(ref string) (uint64, error) {
+	if s == nil {
+		return 0, errors.New("inbox store is nil")
+	}
+	s.syncIfDiskChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.resolveIDLocked(ref)
+}
+
+// ResolveIDs resolves one or more message references to internal sequence IDs.
+func (s *Store) ResolveIDs(refs []string) ([]uint64, error) {
+	if s == nil {
+		return nil, errors.New("inbox store is nil")
+	}
+	s.syncIfDiskChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]uint64, 0, len(refs))
+	for _, ref := range refs {
+		id, err := s.resolveIDLocked(ref)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func (s *Store) resolveIDLocked(ref string) (uint64, error) {
+	code, num, err := ParseMessageRef(ref)
+	if err != nil {
+		return 0, err
+	}
+	if code != "" {
+		// Exact case-insensitive code match first.
+		for _, m := range s.msgs {
+			if strings.EqualFold(m.Code, code) {
+				return m.ID, nil
+			}
+		}
+		// Unambiguous prefix match (at least 4 hex chars after "msg_").
+		if len(code) >= 8 {
+			var matches []Message
+			for _, m := range s.msgs {
+				if strings.HasPrefix(strings.ToLower(m.Code), code) {
+					matches = append(matches, m)
+				}
+			}
+			if len(matches) == 1 {
+				return matches[0].ID, nil
+			}
+			if len(matches) > 1 {
+				return 0, fmt.Errorf("ambiguous message id prefix %q matches %d messages", ref, len(matches))
+			}
+		}
+		return 0, fmt.Errorf("inbox message not found: %s", ref)
+	}
+	for _, m := range s.msgs {
+		if m.ID == num {
+			return m.ID, nil
+		}
+	}
+	return 0, fmt.Errorf("inbox message not found: %s", ref)
+}
+
+// GetByRef returns a single message matching ref (generated code or numeric ID).
+func (s *Store) GetByRef(ref string) (Message, error) {
+	if s == nil {
+		return Message{}, errors.New("inbox store is nil")
+	}
+	s.syncIfDiskChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	id, err := s.resolveIDLocked(ref)
+	if err != nil {
+		return Message{}, err
+	}
+	for _, m := range s.msgs {
+		if m.ID == id {
+			return cloneMessage(m), nil
+		}
+	}
+	return Message{}, fmt.Errorf("inbox message not found: %s", ref)
 }
 
 // Unack removes reader's read acknowledgement for the given message IDs.
@@ -818,7 +1007,7 @@ func (s *Store) loadLocked() error {
 			maxID = m.ID
 		}
 		if strings.TrimSpace(m.Code) == "" && m.ID > 0 {
-			m.Code = FormatMessageID(m.ID)
+			m.Code = legacyDerivedMessageCode(m)
 		}
 		loaded = append(loaded, m)
 	}

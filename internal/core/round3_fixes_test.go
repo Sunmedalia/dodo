@@ -74,9 +74,19 @@ func TestBugFixesAmbiguousTabRenamePaneTitleAndMoveTab(t *testing.T) {
 		t.Fatalf("expected empty rename-tab to restore auto title 'Term', got %+v", tabsAfterReset.Tabs)
 	}
 
-	// BUG-4: rename-pane on an agent pane reports the resolved pane ID and kind.
-	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: "agent", Title: "x"}); err == nil || !strings.Contains(err.Error(), "(agent)") {
-		t.Fatalf("expected descriptive non-terminal error naming (agent), got %v", err)
+	// Pane rename works for ANY pane kind (including agent panes), and empty title restores auto title.
+	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: "agent", Title: "Architect"}); err != nil {
+		t.Fatalf("expected rename-pane on agent pane to succeed, got %v", err)
+	}
+	listAfterRename := mgr.muxList(daemon.MuxListRequest{})
+	if len(listAfterRename.Workspaces) == 0 || listAfterRename.Workspaces[0].Panes[0].Title != "Architect" {
+		t.Fatalf("expected renamed agent pane title 'Architect', got %+v", listAfterRename)
+	}
+	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: "agent", Title: ""}); err != nil {
+		t.Fatalf("expected empty rename-pane to restore auto title, got %v", err)
+	}
+	if got := mgr.PaneCustomTitle(mgr.ActiveWorkspace().ActivePane().ID); got != "" {
+		t.Fatalf("expected cleared custom title, got %q", got)
 	}
 
 	// BUG-13: looksLikeHostCWDTitle identifies boilerplate user@host:cwd titles.
@@ -132,19 +142,22 @@ func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
 		t.Fatalf("expected agent Inbox tool to read message addressed to @%s, got out=%q err=%v", agentTag, listOut, err)
 	}
 
-	// Agent replies using ReplyTo and targets terminal pane tag (@1b).
-	sendOut, err := mgr.handleAgentInboxTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
-		Action:  "send",
-		To:      "@" + termTag,
-		ReplyTo: m1.ID,
-		Message: "ack from dodo",
-	})
-	if err != nil || !strings.Contains(sendOut, "M002") {
-		t.Fatalf("expected M002 reply posted, got out=%q err=%v", sendOut, err)
+	// Agent replies using ReplyToRef (generated msg_ ID) and targets terminal pane tag (@1b).
+	if !strings.HasPrefix(m1.DisplayID(), "msg_") || len(m1.DisplayID()) != 16 {
+		t.Fatalf("expected generated msg_ id for m1, got %q", m1.DisplayID())
 	}
+	sendOut, err := mgr.handleAgentInboxTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
+		Action:     "send",
+		To:         "@" + termTag,
+		ReplyToRef: m1.DisplayID(),
+		Message:    "ack from dodo",
+	})
 	m2, ok := mgr.GetInbox(2)
-	if !ok || m2.ReplyTo != m1.ID {
-		t.Fatalf("expected M002 to preserve ReplyTo=%d, got (%+v, %v)", m1.ID, m2, ok)
+	if !ok || m2.ReplyTo != m1.ID || m2.ReplyDisplayID() != m1.DisplayID() {
+		t.Fatalf("expected reply message to preserve ReplyTo=%d (%s), got (%+v, %v)", m1.ID, m1.DisplayID(), m2, ok)
+	}
+	if err != nil || !strings.Contains(sendOut, m2.DisplayID()) {
+		t.Fatalf("expected %s reply posted, got out=%q err=%v", m2.DisplayID(), sendOut, err)
 	}
 
 	// External hook UserPromptSubmit on termPane receives direct unread message addressed to @1b!
@@ -158,8 +171,8 @@ func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
 	}
 	var hookResp daemon.MuxHookResponse
 	_ = json.Unmarshal(raw, &hookResp)
-	if !strings.Contains(hookResp.AdditionalContext, "ack from dodo") || !strings.Contains(hookResp.AdditionalContext, "M002") {
-		t.Fatalf("expected UserPromptSubmit to inject @%s message M002, got %q", termTag, hookResp.AdditionalContext)
+	if !strings.Contains(hookResp.AdditionalContext, "ack from dodo") || !strings.Contains(hookResp.AdditionalContext, m2.DisplayID()) {
+		t.Fatalf("expected UserPromptSubmit to inject @%s message %s, got %q", termTag, m2.DisplayID(), hookResp.AdditionalContext)
 	}
 }
 
@@ -285,5 +298,41 @@ func TestBug1WorkspaceTabAndTabPaneIndexTargeting(t *testing.T) {
 	// Out-of-range bare tab number must fail loudly rather than hitting a pane ID.
 	if _, got, err := mgr.resolveTargetLocked("1:99"); err == nil {
 		t.Fatalf("expected error for out-of-range tab 1:99, got pane=%v", got)
+	}
+}
+
+func TestDefaultSessionRestoreAndClearSessionSnapshot(t *testing.T) {
+	if got := config.Default().SessionRestore; got != "prompt" {
+		t.Fatalf("expected default SessionRestore=\"prompt\" so reopening after daemon stop starts fresh, got %q", got)
+	}
+	dir := t.TempDir()
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        dir,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	// Rename an agent pane, save snapshot, verify snapshot exists with pane title, then ClearSessionSnapshot removes it.
+	p := mgr.ActiveWorkspace().ActivePane()
+	if !mgr.RenamePane(p.ID, "My Custom Agent") {
+		t.Fatal("RenamePane failed")
+	}
+	snapPath, _, err := mgr.SaveWorkbenchSnapshot("", nil)
+	if err != nil {
+		t.Fatalf("SaveWorkbenchSnapshot: %v", err)
+	}
+	snap, err := LoadWorkbenchSnapshot(snapPath)
+	if err != nil || len(snap.Workspaces) == 0 {
+		t.Fatalf("LoadWorkbenchSnapshot: snap=%+v err=%v", snap, err)
+	}
+	if gotTitle := snap.Workspaces[0].Tabs[0].Layout.Title; gotTitle != "My Custom Agent" {
+		t.Fatalf("expected persisted custom pane title 'My Custom Agent', got %q", gotTitle)
+	}
+	if err := mgr.ClearSessionSnapshot(); err != nil {
+		t.Fatalf("ClearSessionSnapshot: %v", err)
+	}
+	if _, err := LoadWorkbenchSnapshot(snapPath); err == nil {
+		t.Fatalf("expected error loading removed snapshot after ClearSessionSnapshot")
 	}
 }

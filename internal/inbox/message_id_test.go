@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -20,23 +21,47 @@ func TestMessageIDFormatParseGetUnackDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m1.DisplayID() != "M001" || m2.DisplayID() != "M002" {
-		t.Fatalf("unexpected display IDs: %q, %q", m1.DisplayID(), m2.DisplayID())
+	// Independently generated long non-sequential message IDs: msg_<12 random hex>.
+	for _, m := range []Message{m1, m2} {
+		id := m.DisplayID()
+		if !strings.HasPrefix(id, "msg_") || len(id) != 16 || !isHexString(id[4:]) {
+			t.Fatalf("expected generated msg_<12hex> display ID, got %q", id)
+		}
 	}
-	for _, raw := range []string{"M001", "m001", "M-001", "M1", "msg-1", "#1", "1"} {
-		got, err := ParseMessageID(raw)
-		if err != nil || got != 1 {
-			t.Fatalf("ParseMessageID(%q) = (%d, %v), want (1, nil)", raw, got, err)
+	if m1.DisplayID() == m2.DisplayID() {
+		t.Fatalf("expected distinct generated message IDs, both got %q", m1.DisplayID())
+	}
+	if m2.ReplyDisplayID() != m1.DisplayID() {
+		t.Fatalf("expected ReplyDisplayID %q, got %q", m1.DisplayID(), m2.ReplyDisplayID())
+	}
+
+	// ResolveID supports full generated ID, case-insensitive, unambiguous prefix, and legacy numeric refs.
+	for _, ref := range []string{
+		m1.DisplayID(),
+		strings.ToUpper(m1.DisplayID()),
+		m1.DisplayID()[:12],
+		"M001", "m001", "M-001", "M1", "msg-1", "#1", "1",
+	} {
+		got, err := st.ResolveID(ref)
+		if err != nil || got != m1.ID {
+			t.Fatalf("ResolveID(%q) = (%d, %v), want (%d, nil)", ref, got, err, m1.ID)
 		}
 	}
 	if _, err := ParseMessageID("0"); err == nil {
 		t.Fatal("expected error for id 0")
 	}
+	if _, err := st.ResolveID("msg_000000000000"); err == nil {
+		t.Fatal("expected not-found error for bogus generated code")
+	}
 
-	// Get by ID
+	// Get by numeric ID and by generated code ref.
 	got, ok := st.Get(m2.ID)
-	if !ok || got.ReplyTo != m1.ID || got.DisplayID() != "M002" {
+	if !ok || got.ReplyTo != m1.ID || got.DisplayID() != m2.DisplayID() {
 		t.Fatalf("Get(2) = (%+v, %v)", got, ok)
+	}
+	gotByRef, err := st.GetByRef(m2.DisplayID())
+	if err != nil || gotByRef.ID != m2.ID || gotByRef.ReplyToCode != m1.DisplayID() {
+		t.Fatalf("GetByRef(%q) = (%+v, %v)", m2.DisplayID(), gotByRef, err)
 	}
 
 	// Ack & Unack by ID
@@ -44,16 +69,16 @@ func TestMessageIDFormatParseGetUnackDelete(t *testing.T) {
 		t.Fatalf("Ack: n=%d err=%v", n, err)
 	}
 	if g1, _ := st.Get(m1.ID); !g1.IsReadBy("human") {
-		t.Fatal("expected M001 read after Ack")
+		t.Fatalf("expected %s read after Ack", m1.DisplayID())
 	}
 	if n, err := st.Unack("human", []uint64{m1.ID}); err != nil || n != 1 {
 		t.Fatalf("Unack: n=%d err=%v", n, err)
 	}
 	if g1, _ := st.Get(m1.ID); g1.IsReadBy("human") {
-		t.Fatal("expected M001 unread after Unack")
+		t.Fatalf("expected %s unread after Unack", m1.DisplayID())
 	}
 
-	// Delete single message by ID and verify persistence across reload
+	// Delete single message by ID and verify generated code persistence across reload.
 	if n, err := st.Delete([]uint64{m1.ID}); err != nil || n != 1 {
 		t.Fatalf("Delete: n=%d err=%v", n, err)
 	}
@@ -62,10 +87,10 @@ func TestMessageIDFormatParseGetUnackDelete(t *testing.T) {
 		t.Fatalf("re-Open: %v", err)
 	}
 	if _, ok := reloaded.Get(m1.ID); ok {
-		t.Fatal("expected M001 deleted after reload")
+		t.Fatalf("expected %s deleted after reload", m1.DisplayID())
 	}
-	if g2, ok := reloaded.Get(m2.ID); !ok || g2.DisplayID() != "M002" {
-		t.Fatalf("expected M002 preserved after reload, got (%+v, %v)", g2, ok)
+	if g2, ok := reloaded.Get(m2.ID); !ok || g2.DisplayID() != m2.DisplayID() || g2.ReplyDisplayID() != m1.DisplayID() {
+		t.Fatalf("expected %s preserved after reload, got (%+v, %v)", m2.DisplayID(), g2, ok)
 	}
 }
 

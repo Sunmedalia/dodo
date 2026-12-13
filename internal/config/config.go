@@ -107,7 +107,7 @@ type Config struct {
 	ShellIntegration           *bool                      `json:"shellIntegration,omitempty"`
 	TerminalScrollback         int                        `json:"terminalScrollback,omitempty"`
 	TerminalNotificationsInbox *bool                      `json:"terminalNotificationsInbox,omitempty"`
-	SessionRestore             string                     `json:"sessionRestore,omitempty"`   // "auto" (default) | "prompt" | "off"
+	SessionRestore             string                     `json:"sessionRestore,omitempty"`   // "prompt" (default) | "auto" | "off"
 	WindowSizePolicy           string                     `json:"windowSizePolicy,omitempty"` // "smallest" (default) | "latest"
 	MultiClientMode            string                     `json:"multiClientMode,omitempty"`  // "mirror" (default) | "independent"
 	ExtraPaths                 []string                   `json:"extraPaths,omitempty"`
@@ -135,7 +135,7 @@ func Default() Config {
 		Shell:                sh,
 		ShellIntegration:     BoolPtr(true),
 		TerminalScrollback:   10000,
-		SessionRestore:       "auto",
+		SessionRestore:       "prompt",
 		WindowSizePolicy:     "smallest",
 		MultiClientMode:      "mirror",
 		Theme:                ThemePresets()[0].Theme,

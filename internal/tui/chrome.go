@@ -481,10 +481,14 @@ func workspaceTerminalAgents(st core.WorkspaceStatus) []sidebarAgentSummary {
 			if p.Kind != core.PaneTerminal || p.AgentName == "" {
 				continue
 			}
+			lbl := p.AgentName
+			if p.CustomTitle && strings.TrimSpace(p.Title) != "" {
+				lbl = p.Title
+			}
 			out = append(out, sidebarAgentSummary{
 				tabID:  tab.ID,
 				paneID: p.ID,
-				name:   p.AgentName,
+				name:   lbl,
 				state:  p.State,
 				tool:   p.Tool,
 				hidden: p.Hidden,
@@ -810,7 +814,7 @@ func (a *App) drawSidebar() {
 			}
 
 			paneLabel := e.pane.Title
-			if e.pane.AgentName != "" {
+			if !e.pane.CustomTitle && e.pane.AgentName != "" {
 				paneLabel = e.pane.AgentName
 				if e.pane.Tool != "" && e.pane.State == "running" {
 					paneLabel += a.dotSep() + e.pane.Tool

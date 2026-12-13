@@ -322,6 +322,9 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 		controlsW += 2 * controlW
 	}
 	if paneID > 0 && a.mgr != nil {
+		if custom := a.mgr.PaneCustomTitle(paneID); custom != "" {
+			title = custom
+		}
 		if tag := a.mgr.PaneTagShort(paneID); tag != "" && !strings.HasPrefix(title, "["+tag+"]") {
 			title = "[" + tag + "] " + title
 		}

@@ -18,7 +18,7 @@ func TestInboxCLIOfflineSendListAckClearAndPath(t *testing.T) {
 	code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
 		"send", "--inbox-file", inboxFile, "--from", "claude", "--to", "*", "Build succeeded",
 	}, muxCLIEnv{Stdout: &out, Stderr: &out})
-	if err != nil || code != 0 || !strings.Contains(out.String(), "Posted inbox M001") {
+	if err != nil || code != 0 || !strings.Contains(out.String(), "Posted inbox msg_") {
 		t.Fatalf("inbox send 1 failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 
@@ -503,5 +503,73 @@ func TestRound3CLIBugFixes(t *testing.T) {
 	out.Reset()
 	if code, err := muxCmdSplit(muxGlobalOpts{}, []string{"-h"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "horizontal") {
 		t.Fatalf("expected mux split -h to print help and exit 0, got code=%d err=%v out=%q", code, err, out.String())
+	}
+}
+
+func TestInboxCLIGeneratedMessageIDsEndToEnd(t *testing.T) {
+	t.Setenv("DODO_WORKSPACE_ID", "")
+	inboxFile := filepath.Join(t.TempDir(), "gen-id-inbox.jsonl")
+	var out bytes.Buffer
+
+	// Send first message and extract its generated msg_<12hex> code.
+	code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"send", "--inbox-file", inboxFile, "--from", "claude", "--to", "codex", "First generated ID",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("send 1 failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var resp1 daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &resp1); err != nil || resp1.Message == nil {
+		t.Fatalf("unmarshal send 1 failed: %v out=%q", err, out.String())
+	}
+	id1 := resp1.Message.DisplayID()
+	if !strings.HasPrefix(id1, "msg_") || len(id1) != 16 {
+		t.Fatalf("expected 16-char generated msg_ id, got %q", id1)
+	}
+
+	// Send a reply referencing the generated ID via --reply-to.
+	out.Reset()
+	code, err = runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"send", "--inbox-file", inboxFile, "--from", "codex", "--to", "claude", "--reply-to", id1, "Second reply",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("send reply failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var resp2 daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &resp2); err != nil || resp2.Message == nil {
+		t.Fatalf("unmarshal reply failed: %v out=%q", err, out.String())
+	}
+	id2 := resp2.Message.DisplayID()
+	if id2 == id1 || !strings.HasPrefix(id2, "msg_") || resp2.Message.ReplyTo != resp1.Message.ID || resp2.Message.ReplyDisplayID() != id1 {
+		t.Fatalf("unexpected reply message: %+v", resp2.Message)
+	}
+
+	// get, ack, unack, delete all work with generated msg_ ID (and prefix).
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"get", "--inbox-file", inboxFile, id2[:12],
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), id2) || !strings.Contains(out.String(), id1) {
+		t.Fatalf("get by prefix failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"ack", "--inbox-file", inboxFile, "--reader", "codex", id1,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 1") {
+		t.Fatalf("ack by generated id failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"unack", "--inbox-file", inboxFile, "--reader", "codex", id1,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 1") {
+		t.Fatalf("unack by generated id failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"delete", "--inbox-file", inboxFile, id1,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Deleted 1") {
+		t.Fatalf("delete by generated id failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 }

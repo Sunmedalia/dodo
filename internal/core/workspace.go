@@ -117,11 +117,12 @@ type DetectedTerminalAgent struct {
 
 // Pane is one leaf view inside a workspace tab's BSP layout.
 type Pane struct {
-	ID    int
-	Kind  PaneKind
-	Agent *AgentController
-	Files *FilesController
-	tab   *WorkspaceTab
+	ID          int
+	Kind        PaneKind
+	CustomTitle string // optional user-assigned pane title (empty = auto)
+	Agent       *AgentController
+	Files       *FilesController
+	tab         *WorkspaceTab
 
 	// Terminal pane state (1..N tabs).
 	Terms     []*TerminalTab
@@ -1975,6 +1976,89 @@ func (m *WorkspaceManager) ResetLastWorkspace(wsID int) error {
 	m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: oldWS.ID, Detail: oldWS.DisplayTitle()})
 	m.emitChange()
 	return nil
+}
+
+// RenamePane sets a user-defined custom title on paneID across any pane kind.
+// Passing an empty string restores the pane's automatic title.
+func (m *WorkspaceManager) RenamePane(paneID int, title string) bool {
+	if m == nil || paneID <= 0 {
+		return false
+	}
+	trimmed := strings.TrimSpace(title)
+	m.mu.Lock()
+	var found bool
+	for _, ws := range m.workspaces {
+		p := ws.Panes[paneID]
+		if p == nil {
+			continue
+		}
+		p.CustomTitle = trimmed
+		if p.Kind == PaneTerminal {
+			if t := p.ActiveTerminal(); t != nil {
+				if trimmed == "" {
+					t.CustomTitle = false
+					if t.Session != nil {
+						t.VTMu.Lock()
+						if t.Session.Title != "" && !looksLikeHostCWDTitle(t.Session.Title, t.Session.CWD) {
+							t.Title = t.Session.Title
+						} else {
+							t.Title = ""
+						}
+						t.VTMu.Unlock()
+					}
+				} else {
+					t.Title = trimmed
+					t.CustomTitle = true
+				}
+			}
+		}
+		found = true
+		break
+	}
+	m.mu.Unlock()
+	if found {
+		m.emitChange()
+	}
+	return found
+}
+
+// PaneCustomTitle returns the user-assigned custom title for paneID, or "".
+func (m *WorkspaceManager) PaneCustomTitle(paneID int) string {
+	if m == nil || paneID <= 0 {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil {
+			if p.CustomTitle != "" {
+				return p.CustomTitle
+			}
+			if p.Kind == PaneTerminal {
+				if t := p.ActiveTerminal(); t != nil && t.CustomTitle && strings.TrimSpace(t.Title) != "" {
+					return strings.TrimSpace(t.Title)
+				}
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// PaneDisplayTitle returns the current display title of paneID (custom title if set, else auto title).
+func (m *WorkspaceManager) PaneDisplayTitle(paneID int) string {
+	if m == nil || paneID <= 0 {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil {
+			ps, _, _, _ := paneStatusLocked(p, false, false)
+			return ps.Title
+		}
+	}
+	return ""
 }
 
 // CloseWorkspace closes a workspace and stops its shells and agents (refuses

@@ -300,33 +300,26 @@ func (m *WorkspaceManager) muxRenamePane(req daemon.MuxRenameRequest) (daemon.Mu
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, err
 	}
-	if p.Kind != PaneTerminal {
-		tag, _ := m.paneTagLocked(ws, p.tab, p.ID)
-		idLabel := fmt.Sprintf("%%%d", p.ID)
-		if tag != "" {
-			idLabel = fmt.Sprintf("[%s] %%%d", tag, p.ID)
-		}
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, invalidControl(fmt.Sprintf("pane %s (%s) does not support custom titles; only terminal panes support custom titles", idLabel, p.Kind))
-	}
-	t := p.ActiveTerminal()
-	if t == nil {
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, invalidControl("terminal pane has no active tab")
-	}
 	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		t.CustomTitle = false
-		if t.Session != nil {
-			t.VTMu.Lock()
-			if t.Session.Title != "" {
-				t.Title = t.Session.Title
+	p.CustomTitle = title
+	if p.Kind == PaneTerminal {
+		if t := p.ActiveTerminal(); t != nil {
+			if title == "" {
+				t.CustomTitle = false
+				if t.Session != nil {
+					t.VTMu.Lock()
+					if t.Session.Title != "" && !looksLikeHostCWDTitle(t.Session.Title, t.Session.CWD) {
+						t.Title = t.Session.Title
+					} else {
+						t.Title = ""
+					}
+					t.VTMu.Unlock()
+				}
+			} else {
+				t.Title = title
+				t.CustomTitle = true
 			}
-			t.VTMu.Unlock()
 		}
-	} else {
-		t.Title = title
-		t.CustomTitle = true
 	}
 	wsID, paneID := ws.ID, p.ID
 	m.mu.Unlock()

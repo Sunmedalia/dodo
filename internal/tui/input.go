@@ -754,7 +754,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 				a.openRenameTabModalFor(e.wsID, e.tabID)
 			case e.isPane:
 				a.switchWorkspaceTab(e.wsID, e.tabID)
-				a.openRenameTabModalFor(e.wsID, e.tabID)
+				a.openRenamePaneModal(e.paneID)
 			default:
 				a.openRenameWorkspaceModal(e.wsID)
 			}
@@ -1384,12 +1384,30 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		}
 	}
 
-	// 4.5 Check press on a pane's title name to focus & start pane drag-to-swap.
+	// 4.5 Check press on a pane's title name: double-click renames the pane,
+	// single-click focuses it & arms pane drag-to-swap.
 	for i := len(a.paneHeaders) - 1; i >= 0; i-- {
 		ph := a.paneHeaders[i]
 		if !ph.rect.Contains(x, y) {
 			continue
 		}
+		now := time.Now()
+		dx := x - a.lastChromeX
+		if dx < 0 {
+			dx = -dx
+		}
+		if a.lastPaneHeaderID == ph.paneID && now.Sub(a.lastChromeAt) <= doubleClickWindow && dx <= 1 && y == a.lastChromeY {
+			a.lastChromeAt = time.Time{}
+			a.lastPaneHeaderID = 0
+			a.focusPane(ph.paneID)
+			a.SyncFocusWithActivePane()
+			a.openRenamePaneModal(ph.paneID)
+			return true
+		}
+		a.lastChromeAt = now
+		a.lastChromeX = x
+		a.lastChromeY = y
+		a.lastPaneHeaderID = ph.paneID
 		a.focusPane(ph.paneID)
 		a.SyncFocusWithActivePane()
 		if len(vs.LeafIDs) > 1 {

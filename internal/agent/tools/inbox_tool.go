@@ -18,33 +18,43 @@ type InboxRequest struct {
 	AllWorkspaces bool     `json:"all_workspaces,omitempty"`
 	SinceID       uint64   `json:"since_id,omitempty"`
 	MessageID     uint64   `json:"message_id,omitempty"`
+	MessageRef    string   `json:"message_ref,omitempty"`
 	ReplyTo       uint64   `json:"reply_to,omitempty"`
+	ReplyToRef    string   `json:"reply_to_ref,omitempty"`
 	Limit         int      `json:"limit,omitempty"`
 	Kind          string   `json:"kind,omitempty"`
 	Title         string   `json:"title,omitempty"`
 	Message       string   `json:"message,omitempty"`
 	IDs           []uint64 `json:"ids,omitempty"`
+	IDRefs        []string `json:"id_refs,omitempty"`
 	UpToID        uint64   `json:"up_to_id,omitempty"`
 }
 
-func parseFlexMsgID(raw json.RawMessage) (uint64, error) {
+func parseFlexMsgRef(raw json.RawMessage) (ref string, num uint64, err error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
-		return 0, nil
+		return "", 0, nil
 	}
-	var num uint64
-	if err := json.Unmarshal(raw, &num); err == nil {
-		return num, nil
+	var n uint64
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return "", n, nil
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
 		s = strings.TrimSpace(s)
 		if s == "" {
-			return 0, nil
+			return "", 0, nil
 		}
-		return inbox.ParseMessageID(s)
+		code, parsedNum, perr := inbox.ParseMessageRef(s)
+		if perr != nil {
+			return "", 0, perr
+		}
+		if code != "" {
+			return code, 0, nil
+		}
+		return "", parsedNum, nil
 	}
-	return 0, fmt.Errorf("invalid message id %s", trimmed)
+	return "", 0, fmt.Errorf("invalid message id %s", trimmed)
 }
 
 func (r *InboxRequest) UnmarshalJSON(data []byte) error {
@@ -76,26 +86,29 @@ func (r *InboxRequest) UnmarshalJSON(data []byte) error {
 	r.Message = raw.Message
 
 	var err error
-	if r.SinceID, err = parseFlexMsgID(raw.SinceID); err != nil {
+	if _, r.SinceID, err = parseFlexMsgRef(raw.SinceID); err != nil {
 		return fmt.Errorf("since_id: %w", err)
 	}
-	if r.MessageID, err = parseFlexMsgID(raw.MessageID); err != nil {
+	if r.MessageRef, r.MessageID, err = parseFlexMsgRef(raw.MessageID); err != nil {
 		return fmt.Errorf("message_id: %w", err)
 	}
-	if r.ReplyTo, err = parseFlexMsgID(raw.ReplyTo); err != nil {
+	if r.ReplyToRef, r.ReplyTo, err = parseFlexMsgRef(raw.ReplyTo); err != nil {
 		return fmt.Errorf("reply_to: %w", err)
 	}
-	if r.UpToID, err = parseFlexMsgID(raw.UpToID); err != nil {
+	if _, r.UpToID, err = parseFlexMsgRef(raw.UpToID); err != nil {
 		return fmt.Errorf("up_to_id: %w", err)
 	}
 	if len(raw.IDs) > 0 {
-		r.IDs = make([]uint64, 0, len(raw.IDs))
 		for _, item := range raw.IDs {
-			id, idErr := parseFlexMsgID(item)
+			ref, id, idErr := parseFlexMsgRef(item)
 			if idErr != nil {
 				return fmt.Errorf("ids: %w", idErr)
 			}
-			r.IDs = append(r.IDs, id)
+			if ref != "" {
+				r.IDRefs = append(r.IDRefs, ref)
+			} else {
+				r.IDs = append(r.IDs, id)
+			}
 		}
 	}
 	return nil
@@ -134,13 +147,13 @@ func (InboxTool) Schema() json.RawMessage {
       "description": "For action='list', include messages across all workspaces."
     },
     "since_id": {
-      "description": "For action='list', return only messages with id > since_id (accepts integer or 'M001')."
+      "description": "For action='list', return only messages with sequence id > since_id."
     },
     "message_id": {
-      "description": "For action='get' or 'delete', target message ID (accepts integer or 'M001')."
+      "description": "For action='get' or 'delete', target message ID (e.g. 'msg_a7f3c91e4b2d' or legacy integer)."
     },
     "reply_to": {
-      "description": "For action='send', optional parent message ID being replied to (accepts integer or 'M001')."
+      "description": "For action='send', optional parent message ID being replied to (e.g. 'msg_a7f3c91e4b2d')."
     },
     "limit": {
       "type": "integer",
@@ -161,7 +174,7 @@ func (InboxTool) Schema() json.RawMessage {
     },
     "ids": {
       "type": "array",
-      "description": "For action='ack'/'unack'/'delete', specific message IDs (accepts integers or strings like 'M001')."
+      "description": "For action='ack'/'unack'/'delete', specific message IDs (e.g. ['msg_a7f3c91e4b2d'])."
     },
     "up_to_id": {
       "description": "For action='ack', mark all messages with id <= up_to_id as read (0 = all)."
@@ -291,8 +304,8 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 				paneTag = " [" + m.PaneTag + "]"
 			}
 			replyTag := ""
-			if m.ReplyTo > 0 {
-				replyTag = " ->" + inbox.FormatMessageID(m.ReplyTo)
+			if rd := m.ReplyDisplayID(); rd != "" {
+				replyTag = " ->" + rd
 			}
 			fmt.Fprintf(&sb, "%s %s [%s] (%s) %s%s%s: %s\n",
 				mark, m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), m.Kind, route, paneTag, replyTag, m.Summary())
@@ -304,7 +317,19 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 
 	case "get":
 		id := req.MessageID
-		if id == 0 && len(req.IDs) > 0 {
+		if strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := st.ResolveID(req.MessageRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			id = rid
+		} else if id == 0 && len(req.IDRefs) > 0 {
+			rid, rerr := st.ResolveID(req.IDRefs[0])
+			if rerr != nil {
+				return "", rerr
+			}
+			id = rid
+		} else if id == 0 && len(req.IDs) > 0 {
 			id = req.IDs[0]
 		}
 		if id == 0 {
@@ -338,6 +363,7 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 			Workspace:   wsTitle,
 			PaneID:      paneID,
 			ReplyTo:     req.ReplyTo,
+			ReplyToCode: req.ReplyToRef,
 			From:        reader,
 			To:          req.To,
 			Kind:        kind,
@@ -350,14 +376,36 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		return fmt.Sprintf("Posted inbox %s (%s -> %s): %s", saved.DisplayID(), saved.From, saved.To, saved.Summary()), nil
 
 	case "ack":
-		n, err := st.Ack(reader, req.UpToID, req.IDs)
+		ids := append([]uint64(nil), req.IDs...)
+		if len(req.IDRefs) > 0 {
+			resolved, rerr := st.ResolveIDs(req.IDRefs)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = append(ids, resolved...)
+		}
+		n, err := st.Ack(reader, req.UpToID, ids)
 		if err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("Marked %d message(s) read for %s (%d remaining unread)", n, reader, st.UnreadCount(reader, wsID)), nil
 
 	case "unack":
-		ids := req.IDs
+		ids := append([]uint64(nil), req.IDs...)
+		if len(req.IDRefs) > 0 {
+			resolved, rerr := st.ResolveIDs(req.IDRefs)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = append(ids, resolved...)
+		}
+		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := st.ResolveID(req.MessageRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = []uint64{rid}
+		}
 		if len(ids) == 0 && req.MessageID > 0 {
 			ids = []uint64{req.MessageID}
 		}
@@ -371,7 +419,21 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		return fmt.Sprintf("Marked %d message(s) unread for %s (%d unread)", n, reader, st.UnreadCount(reader, wsID)), nil
 
 	case "delete":
-		ids := req.IDs
+		ids := append([]uint64(nil), req.IDs...)
+		if len(req.IDRefs) > 0 {
+			resolved, rerr := st.ResolveIDs(req.IDRefs)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = append(ids, resolved...)
+		}
+		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := st.ResolveID(req.MessageRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = []uint64{rid}
+		}
 		if len(ids) == 0 && req.MessageID > 0 {
 			ids = []uint64{req.MessageID}
 		}

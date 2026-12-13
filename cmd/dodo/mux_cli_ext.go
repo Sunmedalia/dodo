@@ -24,10 +24,11 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("mux stop", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	var force, idleOnly bool
+	var force, idleOnly, keepSession bool
 	fs.BoolVar(&force, "f", false, "force shutdown even with active terminals/agents")
 	fs.BoolVar(&force, "force", false, "force shutdown even with active terminals/agents")
 	fs.BoolVar(&idleOnly, "idle", false, "only shut down if daemon has no active clients, agents, or terminals")
+	fs.BoolVar(&keepSession, "keep-session", false, "preserve saved workbench session snapshot after stopping")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
@@ -46,6 +47,9 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	if err != nil {
 		return 1, err
+	}
+	if !keepSession {
+		clearDaemonSessionSnapshot(g.ConfigPath, rd.Root)
 	}
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "daemonId": rd.DaemonID, "root": rd.Root})
