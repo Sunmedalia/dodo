@@ -302,6 +302,210 @@ func TestMuxHookEvaluatesConfiguredAgentPreToolHook(t *testing.T) {
 	}
 }
 
+func TestMuxHookClaudePostToolUseEditTriggersPostEditAndCWDTargetsNonTerminalWorkspace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell hook test uses /bin/sh")
+	}
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	cfg := config.Default()
+	claudeCfg := cfg.Agents["claude"]
+	claudeCfg.Hooks = []config.AgentHookConfig{
+		{
+			Event:     "PostEdit",
+			MatchTool: "Edit",
+			Command:   "/bin/sh",
+			Args:      []string{"-c", `echo 'post-edit-ran'`},
+		},
+		{
+			Event:     "PostToolUse",
+			MatchTool: "Edit",
+			Command:   "/bin/sh",
+			Args:      []string{"-c", `echo 'post-tool-ran'`},
+		},
+	}
+	cfg.Agents["claude"] = claudeCfg
+
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        dir1,
+		Config:      cfg,
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	// Create a second workspace with NO terminal pane, keeping ws1 active.
+	mgr.mu.Lock()
+	ws2, _ := mgr.newWorkspaceLocked("ws2", dir2, false, "", "", PaneAgent)
+	mgr.workspaces = append(mgr.workspaces, ws2)
+	mgr.mu.Unlock()
+	if ws2 == nil {
+		t.Fatal("expected second workspace created")
+	}
+	mgr.SwitchWorkspaceByIndex(1)
+
+	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+		Agent:    "claude",
+		Event:    "PostToolUse",
+		Tool:     "Edit",
+		FilePath: filepath.Join(dir2, "main.go"),
+		CWD:      dir2,
+	}))
+	if err != nil {
+		t.Fatalf("mux.hook PostToolUse failed: %v", err)
+	}
+	var resp daemon.MuxHookResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.WorkspaceID != ws2.ID {
+		t.Fatalf("expected CWD %q to route to ws2 (%d), got workspace %d", dir2, ws2.ID, resp.WorkspaceID)
+	}
+	if !strings.Contains(resp.Feedback, "post-edit-ran") || !strings.Contains(resp.Feedback, "post-tool-ran") {
+		t.Fatalf("expected both PostEdit and PostToolUse feedback, got %q", resp.Feedback)
+	}
+}
+
+func TestMuxHookPostToolUseReadDoesNotTriggerPostEditWhileEditAndWriteDo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell hook test uses /bin/sh")
+	}
+	dir := t.TempDir()
+	counterFile := filepath.Join(dir, "post_edit_runs.log")
+	cfg := config.Default()
+	claudeCfg := cfg.Agents["claude"]
+	// Unrestricted MatchTool PostEdit hook: must ONLY fire for actual edit/write tools, never Read.
+	claudeCfg.Hooks = []config.AgentHookConfig{
+		{
+			Event:   "PostEdit",
+			Command: "/bin/sh",
+			Args:    []string{"-c", `echo edit-ran >> ` + counterFile + `; echo edit-ran`},
+		},
+	}
+	cfg.Agents["claude"] = claudeCfg
+
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        dir,
+		Config:      cfg,
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+	termPane := mgr.FocusKind(PaneTerminal)
+
+	sendPost := func(tool string) daemon.MuxHookResponse {
+		t.Helper()
+		raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+			Target:   "%" + intToStr(termPane.ID),
+			Agent:    "claude",
+			Event:    "PostToolUse",
+			Tool:     tool,
+			FilePath: filepath.Join(dir, "main.go"),
+			CWD:      dir,
+		}))
+		if err != nil {
+			t.Fatalf("mux.hook PostToolUse/%s failed: %v", tool, err)
+		}
+		var resp daemon.MuxHookResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// 1. Read with FilePath must NOT trigger PostEdit.
+	readResp := sendPost("Read")
+	if readResp.Feedback != "" {
+		t.Fatalf("PostToolUse/Read with file_path must not trigger PostEdit, got feedback=%q", readResp.Feedback)
+	}
+	if _, err := os.Stat(counterFile); !os.IsNotExist(err) {
+		t.Fatalf("expected PostEdit hook not to execute on Read, stat err=%v", err)
+	}
+
+	// 2. Edit triggers PostEdit exactly once.
+	editResp := sendPost("Edit")
+	if editResp.Feedback != "edit-ran" {
+		t.Fatalf("expected PostToolUse/Edit to run PostEdit once, got feedback=%q", editResp.Feedback)
+	}
+	data, err := os.ReadFile(counterFile)
+	if err != nil || len(strings.Split(strings.TrimSpace(string(data)), "\n")) != 1 {
+		t.Fatalf("expected 1 PostEdit execution after Edit, got %q err=%v", string(data), err)
+	}
+
+	// 3. Write triggers PostEdit exactly once more (total = 2).
+	writeResp := sendPost("Write")
+	if writeResp.Feedback != "edit-ran" {
+		t.Fatalf("expected PostToolUse/Write to run PostEdit once, got feedback=%q", writeResp.Feedback)
+	}
+	data, err = os.ReadFile(counterFile)
+	if err != nil || len(strings.Split(strings.TrimSpace(string(data)), "\n")) != 2 {
+		t.Fatalf("expected 2 PostEdit executions after Edit+Write, got %q err=%v", string(data), err)
+	}
+}
+
+func TestMuxHookNestedParentChildWorkspaceRoutesToChildAndRunsHookInChildDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell hook test uses /bin/sh")
+	}
+	parentDir := t.TempDir()
+	childDir := filepath.Join(parentDir, "child")
+	grandchildDir := filepath.Join(childDir, "pkg")
+	if err := os.MkdirAll(grandchildDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	claudeCfg := cfg.Agents["claude"]
+	claudeCfg.Hooks = []config.AgentHookConfig{
+		{
+			Event:   "PostToolUse",
+			Command: "/bin/sh",
+			Args:    []string{"-c", "pwd"},
+		},
+	}
+	cfg.Agents["claude"] = claudeCfg
+
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        parentDir,
+		Config:      cfg,
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	// Workspace 1 (parentDir) is active and has a Terminal pane.
+	if tp := mgr.FocusKind(PaneTerminal); tp == nil {
+		t.Fatal("expected terminal pane in parent workspace")
+	}
+
+	// Workspace 2 (parentDir/child) has ONLY an Agent pane (no Terminal pane), and ws1 stays active.
+	mgr.mu.Lock()
+	ws2, _ := mgr.newWorkspaceLocked("child", childDir, false, "", "", PaneAgent)
+	mgr.workspaces = append(mgr.workspaces, ws2)
+	mgr.mu.Unlock()
+	mgr.SwitchWorkspaceByIndex(1)
+
+	wantChildDir := canonicalHookPath(childDir)
+	for _, cwd := range []string{childDir, grandchildDir} {
+		raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+			Agent: "claude",
+			Event: "PostToolUse",
+			Tool:  "Bash",
+			CWD:   cwd,
+		}))
+		if err != nil {
+			t.Fatalf("mux.hook CWD=%q failed: %v", cwd, err)
+		}
+		var resp daemon.MuxHookResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.WorkspaceID != ws2.ID {
+			t.Fatalf("CWD=%q: expected nested child workspace %d, got workspace %d", cwd, ws2.ID, resp.WorkspaceID)
+		}
+		if gotDir := canonicalHookPath(strings.TrimSpace(resp.Feedback)); gotDir != wantChildDir {
+			t.Fatalf("CWD=%q: expected hook to execute in %q, got %q", cwd, wantChildDir, gotDir)
+		}
+	}
+}
+
 func mustMarshal(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	b, err := json.Marshal(v)

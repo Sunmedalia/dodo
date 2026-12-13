@@ -30,6 +30,7 @@ type ExternalAgentStatus struct {
 type ExternalHookClassification struct {
 	State         string // "running" | "permission" | "completed" | "idle" | "error" | "clear"
 	DodoEvent     string // optional "PreToolUse" | "PostToolUse" | "PostEdit" | "Stop"
+	IsEdit        bool   // true ONLY for explicit PostEdit or PostToolUse of an edit/write tool
 	RefreshDiff   bool
 	PostInbox     bool
 	InboxKind     string // "permission" | "done" | "error" | "hook"
@@ -46,7 +47,8 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 
 	isEditTool := lowTool == "edit" || lowTool == "write" || lowTool == "multiedit" ||
 		lowTool == "notebookedit" || lowTool == "write_file" || lowTool == "replace" ||
-		lowTool == "patch" || lowTool == "apply_patch"
+		lowTool == "patch" || lowTool == "apply_patch" || lowTool == "edit_file" ||
+		lowTool == "write_to_file" || lowTool == "replace_file_content" || lowTool == "multi_replace_file_content"
 
 	switch ev {
 	case "clear", "reset", "session_end", "sessionend":
@@ -56,11 +58,17 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 		return ExternalHookClassification{State: "running", DodoEvent: "PreToolUse"}
 
 	case "postedit", "post_edit":
-		return ExternalHookClassification{State: "running", DodoEvent: "PostEdit", RefreshDiff: true}
+		return ExternalHookClassification{State: "running", DodoEvent: "PostEdit", IsEdit: true, RefreshDiff: true}
 
 	case "posttooluse", "post_tool_use", "post_tool", "aftertool", "after_tool":
+		if payload != nil {
+			if errStr, ok := payload["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+				return ExternalHookClassification{State: "error", PostInbox: true, InboxKind: "error"}
+			}
+		}
 		c := ExternalHookClassification{State: "running", DodoEvent: "PostToolUse"}
 		if isEditTool {
+			c.IsEdit = true
 			c.RefreshDiff = true
 		}
 		return c
@@ -105,7 +113,18 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 	case "userpromptsubmit", "user_prompt_submit", "beforeagent", "before_agent":
 		return ExternalHookClassification{State: "running", InjectContext: true}
 
-	case "beforemodel", "before_model", "aftermodel", "after_model",
+	case "preinvocation", "pre_invocation":
+		// AGY fires PreInvocation before every model call in a turn; only inject
+		// unread inbox context on invocationNum == 0 (start of turn).
+		inject := true
+		if payload != nil {
+			if n, ok := payload["invocationNum"].(float64); ok && n > 0 {
+				inject = false
+			}
+		}
+		return ExternalHookClassification{State: "running", InjectContext: inject}
+
+	case "beforemodel", "before_model", "aftermodel", "after_model", "postinvocation", "post_invocation",
 		"subagentstart", "subagent_start", "sessionstart", "session_start",
 		"start", "running", "thinking", "turn_start", "exec", "working":
 		return ExternalHookClassification{State: "running"}
@@ -124,19 +143,89 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 	}
 }
 
+func canonicalHookPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
+type hookTargetCandidate struct {
+	exact    bool
+	dirLen   int
+	isTerm   bool
+	isActive bool
+	ws       *Workspace
+	pane     *Pane
+}
+
+func (c hookTargetCandidate) betterThan(other hookTargetCandidate) bool {
+	if other.ws == nil || other.pane == nil {
+		return c.ws != nil && c.pane != nil
+	}
+	if c.exact != other.exact {
+		return c.exact
+	}
+	if c.dirLen != other.dirLen {
+		return c.dirLen > other.dirLen
+	}
+	if c.isTerm != other.isTerm {
+		return c.isTerm
+	}
+	if c.isActive != other.isActive {
+		return c.isActive
+	}
+	return false
+}
+
+func matchHookPath(cwd, dir string) (matched bool, exact bool, dirLen int) {
+	if cwd == "" || dir == "" {
+		return false, false, 0
+	}
+	if cwd == dir {
+		return true, true, len(dir)
+	}
+	prefix := dir
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	if strings.HasPrefix(cwd, prefix) {
+		return true, false, len(dir)
+	}
+	return false, false, 0
+}
+
 func (m *WorkspaceManager) resolveHookTargetLocked(target, cwd string) (*Workspace, *Pane) {
 	if strings.TrimSpace(target) != "" {
 		if ws, p, err := m.resolveTargetLocked(target); err == nil && ws != nil && p != nil {
 			return ws, p
 		}
 	}
-	if cleanCWD := strings.TrimSpace(cwd); cleanCWD != "" {
-		cleanCWD = filepath.Clean(cleanCWD)
-		var bestWS *Workspace
-		var bestPane *Pane
-		bestScore := -1
+	if cleanCWD := canonicalHookPath(cwd); cleanCWD != "" {
+		var best hookTargetCandidate
 		for _, ws := range m.workspaces {
-			wsRoot := filepath.Clean(ws.Root)
+			wsRoot := canonicalHookPath(ws.Root)
+			isActive := ws.ID == m.activeWSID
+			if ok, exact, dirLen := matchHookPath(cleanCWD, wsRoot); ok {
+				if p := ws.ActivePane(); p != nil {
+					cand := hookTargetCandidate{
+						exact:    exact,
+						dirLen:   dirLen,
+						isTerm:   p.Kind == PaneTerminal,
+						isActive: isActive,
+						ws:       ws,
+						pane:     p,
+					}
+					if cand.betterThan(best) {
+						best = cand
+					}
+				}
+			}
 			for _, p := range ws.Panes {
 				if p == nil || p.Kind != PaneTerminal {
 					continue
@@ -144,29 +233,32 @@ func (m *WorkspaceManager) resolveHookTargetLocked(target, cwd string) (*Workspa
 				paneDir := wsRoot
 				if t := p.ActiveTerminal(); t != nil {
 					if t.Session != nil && t.Session.CWD != "" {
-						paneDir = filepath.Clean(t.Session.CWD)
+						paneDir = canonicalHookPath(t.Session.CWD)
 					} else if t.Dir != "" {
-						paneDir = filepath.Clean(t.Dir)
+						paneDir = canonicalHookPath(t.Dir)
 					}
 				}
-				score := pathMatchScore(cleanCWD, paneDir)
-				if score < 0 {
-					score = pathMatchScore(cleanCWD, wsRoot)
+				ok, exact, dirLen := matchHookPath(cleanCWD, paneDir)
+				if !ok {
+					ok, exact, dirLen = matchHookPath(cleanCWD, wsRoot)
 				}
-				if score >= 0 {
-					if ws.ID == m.activeWSID {
-						score += 1
+				if ok {
+					cand := hookTargetCandidate{
+						exact:    exact,
+						dirLen:   dirLen,
+						isTerm:   true,
+						isActive: isActive,
+						ws:       ws,
+						pane:     p,
 					}
-					if score > bestScore {
-						bestScore = score
-						bestWS = ws
-						bestPane = p
+					if cand.betterThan(best) {
+						best = cand
 					}
 				}
 			}
 		}
-		if bestWS != nil && bestPane != nil {
-			return bestWS, bestPane
+		if best.ws != nil && best.pane != nil {
+			return best.ws, best.pane
 		}
 	}
 	ws := m.activeWorkspaceLocked()
@@ -182,21 +274,13 @@ func (m *WorkspaceManager) resolveHookTargetLocked(target, cwd string) (*Workspa
 	return ws, ws.ActivePane()
 }
 
-func pathMatchScore(cwd, dir string) int {
-	if cwd == "" || dir == "" {
-		return -1
+func isReadOnlyHookTool(tool string) bool {
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "read", "read_file", "view_file", "glob", "list_dir", "find_by_name", "grep", "search", "grep_search", "outline":
+		return true
+	default:
+		return false
 	}
-	if cwd == dir {
-		return len(dir) + 1000
-	}
-	prefix := dir
-	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-		prefix += string(filepath.Separator)
-	}
-	if strings.HasPrefix(cwd, prefix) {
-		return len(dir)
-	}
-	return -1
 }
 
 // muxHook handles `ActionMuxHook` RPC calls emitted by `dodo hook` / `dodo mux hook`.
@@ -209,7 +293,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		agentName = "external"
 	}
 	cls := ClassifyExternalHookEvent(req.Event, req.Tool, req.Message, req.Payload)
-	if req.FilePath != "" {
+	if req.FilePath != "" && cls.DodoEvent != "PreToolUse" && !isReadOnlyHookTool(req.Tool) {
 		cls.RefreshDiff = true
 	}
 
@@ -362,10 +446,22 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 				payload["raw"] = req.Payload
 			}
 			toolName := normalizeExternalHookTool(req.Tool)
+			var feedbacks []string
+			// External agents like Claude Code emit PostToolUse for Edit/Write rather than a
+			// separate PostEdit event; trigger PostEdit hooks ONLY when an edit tool actually ran.
+			if cls.DodoEvent == "PostToolUse" && cls.IsEdit {
+				peDec := runner.RunEvent(ctx, "PostEdit", toolName, payload)
+				if fb := strings.TrimSpace(peDec.Feedback); fb != "" {
+					feedbacks = append(feedbacks, fb)
+				}
+			}
 			dec := runner.RunEvent(ctx, cls.DodoEvent, toolName, payload)
 			resp.Decision = dec.Decision
 			resp.Reason = dec.Reason
-			resp.Feedback = dec.Feedback
+			if fb := strings.TrimSpace(dec.Feedback); fb != "" {
+				feedbacks = append(feedbacks, fb)
+			}
+			resp.Feedback = strings.Join(feedbacks, "\n")
 		}
 	}
 
@@ -400,7 +496,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 
 func supportsHookContextInjection(agentName string) bool {
 	switch strings.ToLower(strings.TrimSpace(agentName)) {
-	case "claude", "gemini":
+	case "claude", "gemini", "codex", "agy":
 		return true
 	default:
 		return false
@@ -425,19 +521,19 @@ func hooksForExternalAgent(cfg config.Config, agentName string) []config.AgentHo
 
 func normalizeExternalHookTool(tool string) string {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "bash", "shell", "run_shell_command", "terminal", "command":
+	case "bash", "shell", "run_shell_command", "run_command", "terminal", "command":
 		return "Command"
-	case "read", "read_file":
+	case "read", "read_file", "view_file":
 		return "Read"
-	case "write", "write_file":
+	case "write", "write_file", "write_to_file":
 		return "Write"
-	case "edit", "replace", "apply_patch":
+	case "edit", "edit_file", "replace", "replace_file_content", "apply_patch":
 		return "Edit"
-	case "multiedit":
+	case "multiedit", "multi_replace_file_content":
 		return "MultiEdit"
-	case "glob", "list_dir":
+	case "glob", "list_dir", "find_by_name":
 		return "Glob"
-	case "grep", "search":
+	case "grep", "search", "grep_search":
 		return "Grep"
 	default:
 		return strings.TrimSpace(tool)
