@@ -507,6 +507,12 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 			info.ExitCode = t.ExitCode
 			if t.Session != nil {
 				t.VTMu.Lock()
+				for {
+					_, more := m.drainTerminalTabVTMuLocked(t, DefaultTerminalDrainBytes)
+					if !more {
+						break
+					}
+				}
 				info.Width = t.Session.Width
 				info.Height = t.Session.Height
 				info.AltScreen = t.Session.AltScreen
@@ -1250,6 +1256,12 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	case PaneTerminal:
 		if t := p.ActiveTerminal(); t != nil && t.Session != nil {
 			t.VTMu.Lock()
+			for {
+				_, more := m.drainTerminalTabVTMuLocked(t, DefaultTerminalDrainBytes)
+				if !more {
+					break
+				}
+			}
 			cap := t.Session.CaptureScreen(terminal.CaptureOptions{
 				ScrollbackLines: req.ScrollbackLines,
 				ANSI:            req.ANSI,

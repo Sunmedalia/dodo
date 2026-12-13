@@ -15,6 +15,7 @@ import (
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
 
@@ -50,7 +51,27 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 		return nil, fmt.Errorf("external agent %q not configured", agentID)
 	}
 	ctx := context.Background()
-	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, backend.LookPath)
+	trusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
+	lookPath := func(lctx context.Context, bin string) (string, error) {
+		if r := backend.ToolResolver(); r != nil {
+			req := toolpath.ResolveRequest{
+				Primary:           toolpath.Candidate{Command: bin},
+				WorkspaceRoot:     root,
+				Trusted:           trusted,
+				AllowProjectLocal: true,
+			}
+			if bin == strings.TrimSpace(agCfg.Command) {
+				req.ToolID = "acp:" + agentID
+			}
+			res, err := r.Resolve(req)
+			if err == nil && res.Path != "" {
+				return res.Path, nil
+			}
+			return "", err
+		}
+		return backend.LookPath(lctx, bin)
+	}
+	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, lookPath)
 	if !launch.Available {
 		return nil, fmt.Errorf("agent %q binary %q not found on PATH", agentID, agCfg.Command)
 	}

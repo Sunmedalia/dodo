@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"image/color"
 	"strconv"
 	"strings"
 
 	"dodo/internal/config"
 	"dodo/internal/syntax"
+	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -66,14 +68,42 @@ type Styles struct {
 	Strike      tcell.Style
 }
 
+type terminalColorSource interface {
+	DefaultColors() terminal.DefaultColors
+	RequestColors()
+}
+
+func isTerminalAdaptiveTheme(name string) bool {
+	return name == "auto" || name == "terminal-default"
+}
+
 func buildTheme(t config.Theme) (Palette, Styles) {
+	return buildThemeWithColors(t, terminal.DefaultColors{})
+}
+
+func buildThemeWithColors(t config.Theme, termColors terminal.DefaultColors) (Palette, Styles) {
 	bg := parseHexColor(t.Background, tcell.NewRGBColor(0x12, 0x11, 0x10))
 	fg := parseHexColor(t.Foreground, tcell.NewRGBColor(0xED, 0xE8, 0xE1))
 	accent := parseHexColor(t.Accent, tcell.NewRGBColor(0xE8, 0x7A, 0x48))
 
-	r, g, b := bg.RGB()
-	lum := (299*int(r) + 587*int(g) + 114*int(b)) / 1000
-	isLight := lum > 128
+	useTerminalPalette := t.Name == "terminal-default"
+	if isTerminalAdaptiveTheme(t.Name) {
+		if termColors.Background.Valid() {
+			bg = termColors.Background
+		}
+		if colorIsLight(bg) {
+			fg = tcell.NewRGBColor(0x24, 0x1F, 0x1C)
+			accent = tcell.NewRGBColor(0xA8, 0x43, 0x18)
+		}
+		if termColors.Foreground.Valid() {
+			fg = termColors.Foreground
+		}
+		if t.Name == "auto" && !termColors.Background.Valid() {
+			useTerminalPalette = true
+		}
+	}
+
+	isLight := colorIsLight(bg)
 
 	var p Palette
 	p.BG = bg
@@ -81,7 +111,7 @@ func buildTheme(t config.Theme) (Palette, Styles) {
 	p.Accent = accent
 	p.IsLight = isLight
 
-	if t.Name == "terminal-default" {
+	if useTerminalPalette {
 		p.BG = tcell.ColorDefault
 		p.Surface = tcell.ColorDefault
 		p.Raised = tcell.ColorDefault
@@ -90,6 +120,9 @@ func buildTheme(t config.Theme) (Palette, Styles) {
 		p.Muted = tcell.ColorGray
 		p.Disabled = tcell.ColorDarkGray
 		p.OnAccent = tcell.ColorBlack
+		if isLight {
+			p.OnAccent = tcell.ColorWhite
+		}
 		p.Border = tcell.ColorDarkGray
 		p.BorderFocus = accent
 		p.Selection = tcell.ColorNavy
@@ -182,6 +215,130 @@ func buildTheme(t config.Theme) (Palette, Styles) {
 		Strike:      base.Foreground(p.Muted).StrikeThrough(true),
 	}
 	return p, st
+}
+
+func colorIsLight(c tcell.Color) bool {
+	if !c.Valid() {
+		return false
+	}
+	r, g, b := c.RGB()
+	lum := (299*int(r) + 587*int(g) + 114*int(b)) / 1000
+	return lum > 128
+}
+
+func tcellColorToStd(c tcell.Color) color.Color {
+	if !c.Valid() || c == tcell.ColorDefault || c == tcell.ColorReset {
+		return nil
+	}
+	r, g, b := c.RGB()
+	return color.RGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 0xff}
+}
+
+func (a *App) readTerminalColors() terminal.DefaultColors {
+	var colors terminal.DefaultColors
+	if a.mirror != nil {
+		// Prefer the active attaching client, then fall back to the first attached client.
+		var ordered []*attachedClient
+		if a.activeClientID != 0 {
+			if c := a.mirror.find(a.activeClientID); c != nil {
+				ordered = append(ordered, c)
+			}
+		}
+		for _, c := range a.mirror.clients {
+			if c.id != a.activeClientID {
+				ordered = append(ordered, c)
+			}
+		}
+		for _, c := range ordered {
+			if !colors.Background.Valid() && !colors.Foreground.Valid() && c.colorFGBG != "" {
+				colors = terminal.ColorsFromEnvValue(c.colorFGBG)
+			}
+			if c.colorTTY != nil {
+				actual := c.colorTTY.DefaultColors()
+				if actual.Foreground.Valid() {
+					colors.Foreground = actual.Foreground
+				}
+				if actual.Background.Valid() {
+					colors.Background = actual.Background
+				}
+				if colors.Foreground.Valid() && colors.Background.Valid() {
+					break
+				}
+			}
+		}
+		return colors
+	}
+	colors = terminal.ColorsFromEnv()
+	src := a.colorSource
+	if src == nil && a.rawScreen != nil {
+		if tty, ok := a.rawScreen.Tty(); ok {
+			if cs, ok := tty.(terminalColorSource); ok {
+				src = cs
+			}
+		}
+	}
+	if src != nil {
+		actual := src.DefaultColors()
+		if actual.Foreground.Valid() {
+			colors.Foreground = actual.Foreground
+		}
+		if actual.Background.Valid() {
+			colors.Background = actual.Background
+		}
+	}
+	return colors
+}
+
+func (a *App) requestTerminalColors() {
+	if a.mirror != nil {
+		for _, c := range a.mirror.clients {
+			if c.colorTTY != nil {
+				c.colorTTY.RequestColors()
+			}
+		}
+		return
+	}
+	src := a.colorSource
+	if src == nil && a.rawScreen != nil {
+		if tty, ok := a.rawScreen.Tty(); ok {
+			if cs, ok := tty.(terminalColorSource); ok {
+				src = cs
+			}
+		}
+	}
+	if src != nil {
+		src.RequestColors()
+	}
+}
+
+func (a *App) syncAdaptiveTerminalColors() {
+	if a.mgr == nil || !isTerminalAdaptiveTheme(a.cfg.Theme.Name) {
+		return
+	}
+	fg := tcellColorToStd(a.terminalColors.Foreground)
+	bg := tcellColorToStd(a.terminalColors.Background)
+	if a.cfg.Theme.Name == "auto" {
+		if pfg := tcellColorToStd(a.palette.FG); pfg != nil {
+			fg = pfg
+		}
+		if pbg := tcellColorToStd(a.palette.BG); pbg != nil {
+			bg = pbg
+		}
+	}
+	a.mgr.SetTerminalDefaultColors(fg, bg)
+}
+
+func (a *App) refreshTerminalTheme() {
+	if !isTerminalAdaptiveTheme(a.cfg.Theme.Name) {
+		return
+	}
+	actual := a.readTerminalColors()
+	if actual == a.terminalColors {
+		return
+	}
+	a.terminalColors = actual
+	a.palette, a.styles = buildThemeWithColors(a.cfg.Theme, actual)
+	a.syncAdaptiveTerminalColors()
 }
 
 func parseHexColor(hex string, fallback tcell.Color) tcell.Color {

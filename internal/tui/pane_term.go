@@ -5,6 +5,7 @@ import (
 	"image/color"
 
 	"dodo/internal/core"
+	"dodo/internal/terminal"
 	uv "github.com/charmbracelet/ultraviolet"
 	vt "github.com/charmbracelet/x/vt"
 	"github.com/gdamore/tcell/v3"
@@ -74,6 +75,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
 	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
 	if inner.W < 2 || inner.H < 2 {
+		p.BodyRect = core.Rect{}
 		return
 	}
 
@@ -99,16 +101,20 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			idx := i
 			a.registerClick(core.Rect{X: tx, Y: y, W: w, H: 1}, func() {
 				p.ActiveTab = idx
+				a.syncTerminalFocus()
 			})
 			tx += w + 1
 		}
 		a.drawPill(inner.X+inner.W-4, y, " + ", a.styles.Surface.Foreground(a.palette.Accent))
 		a.registerClick(core.Rect{X: inner.X + inner.W - 4, Y: y, W: 3, H: 1}, func() {
 			a.mgr.AddTerminalTab()
+			a.syncTerminalFocus()
 		})
 		y++
 		h--
 	}
+
+	p.BodyRect = core.Rect{X: inner.X, Y: y, W: inner.W, H: h}
 
 	if tab == nil || tab.Session == nil {
 		msg := "Terminal not running"
@@ -336,7 +342,196 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 	// Any interactive key snaps back to live bottom and forwards directly to PTY.
 	tab.Scroll = 0
 	if uk, ok := tcellEventToUVKey(e); ok {
-		tab.Session.Key(uk)
+		tab.VTMu.Lock()
+		if tab.Session != nil {
+			tab.Session.Key(uk)
+		}
+		tab.VTMu.Unlock()
+	}
+}
+
+func terminalMouseEventBase(e *tcell.EventMouse, x, y int, r core.Rect) uv.Mouse {
+	cx := max(r.X, min(x, r.X+max(1, r.W)-1))
+	cy := max(r.Y, min(y, r.Y+max(1, r.H)-1))
+	m := uv.Mouse{X: cx - r.X, Y: cy - r.Y}
+	if e.Modifiers()&tcell.ModCtrl != 0 {
+		m.Mod |= uv.ModCtrl
+	}
+	if e.Modifiers()&tcell.ModAlt != 0 {
+		m.Mod |= uv.ModAlt
+	}
+	if e.Modifiers()&tcell.ModShift != 0 {
+		m.Mod |= uv.ModShift
+	}
+	return m
+}
+
+const terminalMouseButtonMask = tcell.ButtonPrimary | tcell.ButtonMiddle | tcell.ButtonSecondary
+
+func forwardTerminalMouseButtons(sess *terminal.Session, base uv.Mouse, curBtns, prevBtns tcell.ButtonMask, wheel int) {
+	if sess == nil || !sess.MouseReporting {
+		return
+	}
+	if wheel != 0 {
+		wm := base
+		if wheel < 0 {
+			wm.Button = uv.MouseWheelUp
+		} else {
+			wm.Button = uv.MouseWheelDown
+		}
+		sess.Mouse(uv.MouseWheelEvent(wm))
+	}
+	released := prevBtns &^ curBtns
+	pressed := curBtns &^ prevBtns
+	buttons := [...]struct {
+		mask tcell.ButtonMask
+		btn  uv.MouseButton
+	}{
+		{tcell.ButtonPrimary, uv.MouseLeft},
+		{tcell.ButtonMiddle, uv.MouseMiddle},
+		{tcell.ButtonSecondary, uv.MouseRight},
+	}
+	for _, b := range buttons {
+		if released&b.mask != 0 {
+			rm := base
+			rm.Button = b.btn
+			sess.Mouse(uv.MouseReleaseEvent(rm))
+		}
+	}
+	for _, b := range buttons {
+		if pressed&b.mask != 0 {
+			pm := base
+			pm.Button = b.btn
+			sess.Mouse(uv.MouseClickEvent(pm))
+		}
+	}
+	if wheel == 0 && released == 0 && pressed == 0 {
+		mm := base
+		switch {
+		case curBtns&tcell.ButtonPrimary != 0:
+			mm.Button = uv.MouseLeft
+		case curBtns&tcell.ButtonMiddle != 0:
+			mm.Button = uv.MouseMiddle
+		case curBtns&tcell.ButtonSecondary != 0:
+			mm.Button = uv.MouseRight
+		}
+		sess.Mouse(uv.MouseMotionEvent(mm))
+	}
+}
+
+func (a *App) terminalBodyRect(p *core.Pane) core.Rect {
+	if p == nil {
+		return core.Rect{}
+	}
+	if p.BodyRect.W > 0 && p.BodyRect.H > 0 {
+		return p.BodyRect
+	}
+	// Fallback before first Draw (e.g. unit tests setting p.Rect directly).
+	if p.Rect.W > 2 && p.Rect.H > 2 {
+		return core.Rect{X: p.Rect.X + 1, Y: p.Rect.Y + 1, W: p.Rect.W - 2, H: p.Rect.H - 2}
+	}
+	return p.Rect
+}
+
+func (a *App) handleTerminalMouseWheel(p *core.Pane, e *tcell.EventMouse, x, y, delta int) {
+	t := p.ActiveTerminal()
+	if t == nil {
+		return
+	}
+	t.VTMu.Lock()
+	defer t.VTMu.Unlock()
+	if t.Session == nil || t.Exited {
+		t.Scroll = max(0, t.Scroll-delta)
+		return
+	}
+	r := a.terminalBodyRect(p)
+	if t.Session.MouseReporting && t.Scroll == 0 && r.W > 0 && r.H > 0 {
+		wm := terminalMouseEventBase(e, x, y, r)
+		if delta < 0 {
+			wm.Button = uv.MouseWheelUp
+		} else {
+			wm.Button = uv.MouseWheelDown
+		}
+		t.Session.Mouse(uv.MouseWheelEvent(wm))
+		return
+	}
+	if t.Session.AltScreen {
+		t.Scroll = 0
+		if t.Session.AltScroll {
+			keyCode := uv.KeyDown
+			if delta < 0 {
+				keyCode = uv.KeyUp
+			}
+			steps := delta
+			if steps < 0 {
+				steps = -steps
+			}
+			for range steps {
+				t.Session.Key(uv.Key{Code: keyCode})
+			}
+		}
+		return
+	}
+	sbLen := t.Session.VT.ScrollbackLen()
+	t.Scroll = max(0, min(sbLen, t.Scroll-delta))
+}
+
+func (a *App) anyWindowFocused() bool {
+	if a.mirror != nil {
+		if len(a.mirror.clients) == 0 {
+			return false
+		}
+		for _, c := range a.mirror.clients {
+			if c.focused {
+				return true
+			}
+		}
+		return false
+	}
+	return a.windowFocused
+}
+
+// syncTerminalFocus delivers DEC ?1004 Focus/Blur notifications whenever focus
+// moves into or out of a live terminal session (pane switch, modal open/close,
+// terminal tab switch, or outer terminal window focus change).
+func (a *App) syncTerminalFocus() {
+	var desiredTab *core.TerminalTab
+	var desiredSess *terminal.Session
+	if a.anyWindowFocused() && a.focus == FocusTerminal && a.modal == nil && a.mgr != nil {
+		if ws := a.mgr.ActiveWorkspace(); ws != nil {
+			if p := ws.ActivePane(); p != nil && p.Kind == core.PaneTerminal {
+				if tab := p.ActiveTerminal(); tab != nil && !tab.Exited {
+					tab.VTMu.Lock()
+					sess := tab.Session
+					tab.VTMu.Unlock()
+					if sess != nil {
+						desiredTab = tab
+						desiredSess = sess
+					}
+				}
+			}
+		}
+	}
+	if desiredSess == a.focusedTermSess {
+		return
+	}
+	if a.focusedTermSess != nil {
+		if a.focusedTermTab != nil {
+			a.focusedTermTab.VTMu.Lock()
+			if a.focusedTermTab.Session == a.focusedTermSess {
+				a.focusedTermSess.Blur()
+			}
+			a.focusedTermTab.VTMu.Unlock()
+		} else {
+			a.focusedTermSess.Blur()
+		}
+	}
+	a.focusedTermTab = desiredTab
+	a.focusedTermSess = desiredSess
+	if desiredSess != nil && desiredTab != nil {
+		desiredTab.VTMu.Lock()
+		desiredSess.Focus()
+		desiredTab.VTMu.Unlock()
 	}
 }
 

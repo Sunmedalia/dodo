@@ -14,6 +14,7 @@ import (
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/skills"
+	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"github.com/gdamore/tcell/v3"
@@ -27,6 +28,7 @@ const (
 	configPageDefaultAgent
 	configPageActivityIcons
 	configPageExtraPaths
+	configPageTools
 	configPageModel
 	configPageMode
 	configPageEffort
@@ -228,6 +230,8 @@ func (f configPageFrame) title() string {
 		return "Activity Icons"
 	case configPageExtraPaths:
 		return "Extra PATH Directories"
+	case configPageTools:
+		return "Tool Path Overrides"
 	case configPageModel:
 		return "Model & Provider"
 	case configPageMode:
@@ -524,6 +528,9 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 
 	case configPageExtraPaths:
 		return a.buildExtraPathsConfigItems(v)
+
+	case configPageTools:
+		return a.buildToolsConfigItems(v)
 
 	case configPageDisplay:
 		navGlyph := "›"
@@ -1988,6 +1995,10 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 	if len(a.cfg.ExtraPaths) > 0 {
 		extraSummary = fmt.Sprintf("%d dir(s)", len(a.cfg.ExtraPaths))
 	}
+	toolsSummary := "none"
+	if len(a.cfg.Tools) > 0 {
+		toolsSummary = fmt.Sprintf("%d override(s)", len(a.cfg.Tools))
+	}
 
 	return []configItem{
 		{
@@ -2071,6 +2082,13 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			badge:      extraSummary + " " + navGlyph,
 			badgeStyle: "muted",
 			action:     func() { v.push(configPageFrame{kind: configPageExtraPaths}) },
+		},
+		{
+			label:      "Tool Path Overrides",
+			detail:     "Explicit binary paths for git, rg, gh, or acp:<agent> (config.tools)",
+			badge:      toolsSummary + " " + navGlyph,
+			badgeStyle: "muted",
+			action:     func() { v.push(configPageFrame{kind: configPageTools}) },
 		},
 		{
 			label:      "Diff Review: Default View",
@@ -2272,6 +2290,73 @@ func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
 					}
 					a.refreshConfigHarnesses(v)
 					a.Toast("Added extraPath: " + shortenHomePath(dir))
+					return true
+				},
+			}
+		},
+	})
+	return items
+}
+
+func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
+	ids := make([]string, 0, len(a.cfg.Tools))
+	for id := range a.cfg.Tools {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	items := make([]configItem, 0, len(ids)+1)
+	for _, id := range ids {
+		tid := id
+		target := a.cfg.Tools[id]
+		items = append(items, configItem{
+			label:      tid,
+			detail:     shortenHomePath(target) + " · Enter to remove",
+			badge:      "Remove",
+			badgeStyle: "warning",
+			action: func() {
+				next := make(map[string]string, len(a.cfg.Tools))
+				for k, val := range a.cfg.Tools {
+					if k != tid {
+						next[k] = val
+					}
+				}
+				if err := a.persistTools(next); err != nil {
+					a.Toast("Save tools failed: " + err.Error())
+					return
+				}
+				a.Toast("Removed tool override: " + tid)
+			},
+		})
+	}
+	items = append(items, configItem{
+		label:      "+ Set Tool Override…",
+		detail:     "Format: <toolID> <path|command> (e.g. git /opt/homebrew/bin/git, acp:claude ~/bin/claude-acp)",
+		badge:      "Add",
+		badgeStyle: "accent",
+		action: func() {
+			v.edit = &configInlineEdit{
+				title:       "Set Tool Override",
+				placeholder: "<toolID> <absolute-path | ~/path | command>",
+				onSubmit: func(raw string) bool {
+					fields, err := splitCommandArgs(raw)
+					if err != nil {
+						a.Toast(err.Error())
+						return false
+					}
+					if len(fields) != 2 || strings.TrimSpace(fields[0]) == "" || strings.TrimSpace(fields[1]) == "" {
+						a.Toast("Format: <toolID> <path-or-command>")
+						return false
+					}
+					next := make(map[string]string, len(a.cfg.Tools)+1)
+					for k, val := range a.cfg.Tools {
+						next[k] = val
+					}
+					next[strings.TrimSpace(fields[0])] = strings.TrimSpace(fields[1])
+					if err := a.persistTools(next); err != nil {
+						a.Toast("Save tools failed: " + err.Error())
+						return false
+					}
+					a.Toast("Set tool override: " + fields[0])
 					return true
 				},
 			}
@@ -2562,17 +2647,24 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, agentID string) []c
 }
 
 func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
-	servers := a.cfg.NativeAgent.MCPServers
-	ids := make([]string, 0, len(servers))
-	for id := range servers {
-		ids = append(ids, id)
+	var wsMCP []config.DiscoveredMCPServer
+	if ws := a.mgr.ActiveWorkspace(); ws != nil && config.IsLocalFolderTrusted(a.cfg.TrustedFolders, ws.Root) {
+		wsMCP = tools.DiscoverWorkspaceMCP(context.Background(), a.mgr.Backend(), ws.Root, false)
 	}
-	sort.Strings(ids)
+	entries := config.MergeMCPServers(a.cfg.NativeAgent.MCPServers, wsMCP)
 
-	items := make([]configItem, 0, len(ids)+2)
-	for _, id := range ids {
-		sid := id
-		srv := servers[id]
+	liveByID := map[string]tools.MCPServerStatus{}
+	if ag := a.activeAgent(); ag != nil {
+		for _, st := range ag.MCPStatus() {
+			liveByID[st.ID] = st
+		}
+	}
+
+	items := make([]configItem, 0, len(entries)+2)
+	for _, entry := range entries {
+		ent := entry
+		sid := ent.ID
+		srv := ent.Config
 		tr := srv.EffectiveTransport()
 		target := srv.Command
 		if len(srv.Args) > 0 {
@@ -2581,17 +2673,52 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 		if tr == "http" {
 			target = srv.URL
 		}
+		boundSec, rebindNeeded := config.ResolveBoundMCPSecrets(ent, a.cfg.AgentMCPSecrets)
+		live, hasLive := liveByID[sid]
+		if hasLive && live.SecretRebindRequired {
+			rebindNeeded = true
+		}
+
 		lbl := sid
 		if !srv.Disabled {
 			lbl = "* " + lbl
 		}
+		detailParts := []string{tr, fallback(target, "(unset)"), fmt.Sprintf("%ds", srv.EffectiveTimeoutSec())}
+		if ent.EffectiveSource() != "global" {
+			detailParts = append(detailParts, ent.EffectiveSource())
+		}
+		if rebindNeeded {
+			detailParts = append(detailParts, "! rebind secret")
+		} else if len(boundSec) > 0 {
+			detailParts = append(detailParts, fmt.Sprintf("%d secret(s)", len(boundSec)))
+		}
+		badge := boolBadge(!srv.Disabled)
+		badgeSt := boolBadgeStyle(!srv.Disabled)
+		if hasLive && !srv.Disabled {
+			switch live.State {
+			case tools.MCPStateConnected:
+				badge = fmt.Sprintf("connected (%d)", len(live.Tools))
+				badgeSt = "success"
+			case tools.MCPStateConnecting:
+				badge = "connecting"
+				badgeSt = "accent"
+			case tools.MCPStateError:
+				badge = "error"
+				badgeSt = "warning"
+			}
+		}
+		if rebindNeeded {
+			badge = "rebind"
+			badgeSt = "warning"
+		}
+
 		items = append(items, configItem{
 			label:      lbl,
-			detail:     fmt.Sprintf("%s · %s · %ds", tr, fallback(target, "(unset)"), srv.EffectiveTimeoutSec()),
-			badge:      boolBadge(!srv.Disabled),
-			badgeStyle: boolBadgeStyle(!srv.Disabled),
+			detail:     strings.Join(detailParts, " · "),
+			badge:      badge,
+			badgeStyle: badgeSt,
 			action: func() {
-				a.openManageMCPServerModal(v, sid, srv)
+				a.openManageMCPServerModal(v, ent, live, hasLive)
 			},
 		})
 	}
@@ -2683,7 +2810,10 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.MCPServerConfig) {
+func (a *App) openManageMCPServerModal(v *configPaneView, entry config.DiscoveredMCPServer, live tools.MCPServerStatus, hasLive bool) {
+	id := entry.ID
+	srv := entry.Config
+	isGlobal := entry.EffectiveSource() == "global"
 	tr := srv.EffectiveTransport()
 	argsJSON := formatArgsJSON(srv.Args)
 	target := srv.Command
@@ -2693,12 +2823,25 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 	if tr == "http" {
 		target = srv.URL
 	}
-	toggleLbl := "Disable Server"
-	if srv.Disabled {
-		toggleLbl = "Enable Server"
+	boundSec, rebindNeeded := config.ResolveBoundMCPSecrets(entry, a.cfg.AgentMCPSecrets)
+	if hasLive && live.SecretRebindRequired {
+		rebindNeeded = true
 	}
+
+	secretSummary := "none"
+	if len(boundSec) > 0 {
+		keys := make([]string, 0, len(boundSec))
+		for k := range boundSec {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		secretSummary = strings.Join(keys, ", ") + " (bound, 0600)"
+	} else if rebindNeeded {
+		secretSummary = "! rebind required (source or target changed)"
+	}
+
 	bodyLines := []string{
-		fmt.Sprintf("Transport: %s · Timeout: %ds · Status: %s", tr, srv.EffectiveTimeoutSec(), boolBadge(!srv.Disabled)),
+		fmt.Sprintf("Source: %s · Transport: %s · Timeout: %ds · Status: %s", entry.EffectiveSource(), tr, srv.EffectiveTimeoutSec(), boolBadge(!srv.Disabled)),
 	}
 	if tr == "http" {
 		bodyLines = append(bodyLines, "Endpoint:  "+fallback(srv.URL, "(unset)"))
@@ -2706,8 +2849,22 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 		bodyLines = append(bodyLines, "Command:   "+fallback(srv.Command, "(unset)"))
 		bodyLines = append(bodyLines, "Args:      "+argsJSON)
 	}
-	items := []ModalItem{
-		{
+	bodyLines = append(bodyLines, "Secrets:   "+secretSummary)
+	if hasLive {
+		liveLine := fmt.Sprintf("Runtime:   %s (%d tool(s), %d resource(s), %d prompt(s))", live.State, len(live.Tools), len(live.Resources), len(live.Prompts))
+		if live.LastError != "" {
+			liveLine += " · " + live.LastError
+		}
+		bodyLines = append(bodyLines, liveLine)
+	}
+
+	var items []ModalItem
+	if isGlobal {
+		toggleLbl := "Disable Server"
+		if srv.Disabled {
+			toggleLbl = "Enable Server"
+		}
+		items = append(items, ModalItem{
 			Label:  toggleLbl,
 			Detail: "Toggle this MCP server ON / OFF in config.json",
 			Badge:  boolBadge(srv.Disabled),
@@ -2727,9 +2884,9 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 				}
 				a.Toast(fmt.Sprintf("MCP %s: %s", id, boolBadge(!nextDisabled)))
 			},
-		},
+		})
 	}
-	if tr == "http" {
+	if isGlobal && tr == "http" {
 		items = append(items, ModalItem{
 			Label:  "Edit Endpoint URL…",
 			Detail: fallback(srv.URL, "(unset)"),
@@ -2763,7 +2920,7 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 				}
 			},
 		})
-	} else {
+	} else if isGlobal {
 		items = append(items,
 			ModalItem{
 				Label:  "Edit Command…",
@@ -2833,8 +2990,8 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 			},
 		)
 	}
-	items = append(items,
-		ModalItem{
+	if isGlobal {
+		items = append(items, ModalItem{
 			Label:  "Edit Timeout (sec)…",
 			Detail: "0 = default 30s (2..300s)",
 			Badge:  fmt.Sprintf("%ds", srv.EffectiveTimeoutSec()),
@@ -2866,8 +3023,98 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 					},
 				}
 			},
+		})
+	}
+
+	defaultSecretKey := "MCP_API_TOKEN"
+	secretPlaceholder := "Token value (or KEY=VALUE for ${secret:KEY})"
+	if tr == "http" {
+		defaultSecretKey = "Authorization"
+		secretPlaceholder = "Bearer <token> (or KEY=VALUE for ${secret:KEY})"
+	}
+	secretBadge := "0600"
+	if rebindNeeded {
+		secretBadge = "rebind"
+	} else if len(boundSec) > 0 {
+		secretBadge = fmt.Sprintf("%d set", len(boundSec))
+	}
+	items = append(items, ModalItem{
+		Label:  "Set Bound Secret / Token…",
+		Detail: fmt.Sprintf("Bound to %s target in 0600 .agent-secrets.json (default key: %s)", entry.EffectiveSource(), defaultSecretKey),
+		Badge:  secretBadge,
+		Action: func() {
+			v.edit = &configInlineEdit{
+				title:       "MCP Secret (" + id + ")",
+				placeholder: secretPlaceholder,
+				secret:      true,
+				onSubmit: func(raw string) bool {
+					secKey, secVal, ok := parseMCPSecretInput(raw, defaultSecretKey)
+					if !ok {
+						a.Toast("Secret value cannot be empty")
+						return false
+					}
+					if err := a.persistMCPSecrets(func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret {
+						return config.SetBoundMCPSecret(store, entry, secKey, secVal)
+					}); err != nil {
+						a.Toast("Save MCP secret failed: " + err.Error())
+						return false
+					}
+					a.Toast(fmt.Sprintf("Saved bound MCP secret %s for %s (0600)", secKey, id))
+					return true
+				},
+			}
 		},
-		ModalItem{
+	})
+	if len(boundSec) > 0 || rebindNeeded {
+		items = append(items, ModalItem{
+			Label:  "Clear Bound Secrets",
+			Detail: "Remove saved credentials bound to this MCP server from .agent-secrets.json",
+			Badge:  "Clear",
+			Action: func() {
+				if err := a.persistMCPSecrets(func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret {
+					config.DeleteBoundMCPSecret(store, entry)
+					if rebindNeeded {
+						for bk, rec := range store {
+							if rec.ServerID == id {
+								delete(store, bk)
+							}
+						}
+					}
+					return store
+				}); err != nil {
+					a.Toast("Clear MCP secret failed: " + err.Error())
+					return
+				}
+				a.Toast("Cleared bound MCP secrets for " + id)
+			},
+		})
+	}
+	if ag := a.activeAgent(); ag != nil && !srv.Disabled {
+		items = append(items, ModalItem{
+			Label:  "Reconnect Server",
+			Detail: "Reconnect this MCP server in the active native agent session",
+			Badge:  "Live",
+			Action: func() {
+				a.Toast("Reconnecting MCP " + id + "…")
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					msg, err := ag.ReconnectMCPServer(ctx, id)
+					a.Post(func() {
+						if err != nil {
+							a.Toast("MCP reconnect failed: " + err.Error())
+						} else if strings.TrimSpace(msg) != "" {
+							a.Toast(msg)
+						} else {
+							a.Toast("Reconnected MCP: " + id)
+						}
+					})
+				}()
+			},
+		})
+	}
+	if isGlobal {
+		items = append(items, ModalItem{
 			Label:  "Delete Server…",
 			Detail: "Remove this server from nativeAgent.mcpServers in config.json",
 			Badge:  "Delete",
@@ -2887,17 +3134,21 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 							a.Toast("Delete MCP failed: " + err.Error())
 							return
 						}
+						_ = a.persistMCPSecrets(func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret {
+							config.DeleteBoundMCPSecret(store, entry)
+							return store
+						})
 						a.Toast("Deleted MCP server: " + id)
 					},
 				)
 			},
-		},
-		ModalItem{
-			Label:  "Cancel",
-			Badge:  "Esc",
-			Action: func() {},
-		},
-	)
+		})
+	}
+	items = append(items, ModalItem{
+		Label:  "Cancel",
+		Badge:  "Esc",
+		Action: func() {},
+	})
 	a.openModal(&Modal{
 		Title:       "MCP Server: " + id,
 		BodyLines:   bodyLines,
@@ -2917,6 +3168,40 @@ func formatArgsJSON(args []string) string {
 		return "[]"
 	}
 	return string(raw)
+}
+
+func isValidMCPSecretKey(k string) bool {
+	if k == "" {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		isLetter := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLetter && c != '_' {
+			return false
+		}
+		if !isLetter && !isDigit && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseMCPSecretInput(raw, defaultKey string) (key, value string, ok bool) {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return "", "", false
+	}
+	if k, rhs, hasEq := strings.Cut(val, "="); hasEq {
+		k = strings.TrimSpace(k)
+		rhs = strings.TrimSpace(rhs)
+		// Avoid misinterpreting base64 padding (e.g. "dGVzdA==") as KEY=VALUE.
+		if isValidMCPSecretKey(k) && rhs != "" && strings.Trim(rhs, "=") != "" {
+			return k, rhs, true
+		}
+	}
+	return defaultKey, val, true
 }
 
 func parseArgsJSON(raw string) ([]string, error) {

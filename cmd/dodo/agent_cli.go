@@ -20,6 +20,8 @@ import (
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
+	"dodo/internal/toolpath"
+	"dodo/internal/workspace"
 )
 
 // Exit codes for --agent-run (keep in sync with the flag help text).
@@ -144,7 +146,9 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		return 1, err
 	}
 
-	host := agent.NewLocalHostEnv(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove || na.EffectiveMode() == "bypass")
+	cliBackend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
+	defer cliBackend.Close()
+	host := agent.NewLocalHostEnvWithBackend(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove || na.EffectiveMode() == "bypass", cliBackend)
 	host.SecretEnv = agent.ProviderSecretEnvNames(na)
 	enc := json.NewEncoder(os.Stdout)
 	var outMu sync.Mutex // harness already serializes events; keep output writes atomic regardless

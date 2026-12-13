@@ -433,6 +433,14 @@ func (s *Session) ConnectMCPServersWithRevision(ctx context.Context, rev uint64)
 	return s.mcpMgr.ReconcileWithRevision(runCtx, rev, merged, secrets)
 }
 
+// SetWorkspaceMCPTrusted updates whether workspace-declared MCP configs
+// (.dodo/mcp.json / .mcp.json) are trusted for subsequent MCP reconciliations.
+func (s *Session) SetWorkspaceMCPTrusted(trusted bool) {
+	s.mu.Lock()
+	s.workspaceMCPTrusted = trusted
+	s.mu.Unlock()
+}
+
 // ReconcileMCPServers hot-reloads MCP server connections without restarting the session.
 func (s *Session) ReconcileMCPServers(ctx context.Context, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret) []string {
 	rev := s.AllocateMCPRevision()

@@ -235,8 +235,7 @@ func (a *App) copyInboxMessage(msg inbox.Message) {
 		sb.WriteString("\n\n")
 		sb.WriteString(body)
 	}
-	_ = a.clip.Write(sb.String())
-	a.Toast(fmt.Sprintf("Copied message #%d", msg.ID))
+	a.writeClipboard(sb.String(), fmt.Sprintf("message #%d", msg.ID))
 }
 
 func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {

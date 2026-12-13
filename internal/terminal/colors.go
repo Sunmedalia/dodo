@@ -148,12 +148,17 @@ func parseTerminalColor(s string) (tcell.Color, bool) {
 
 // COLORFGBG is a fallback for terminals that do not answer OSC queries.
 func ColorsFromEnv() DefaultColors {
-	parts := strings.Split(os.Getenv("COLORFGBG"), ";")
+	return ColorsFromEnvValue(os.Getenv("COLORFGBG"))
+}
+
+// ColorsFromEnvValue parses a COLORFGBG value (e.g. "15;0" or "0;15") into DefaultColors.
+func ColorsFromEnvValue(val string) DefaultColors {
+	parts := strings.Split(strings.TrimSpace(val), ";")
 	if len(parts) < 2 {
 		return DefaultColors{}
 	}
 	parse := func(s string) tcell.Color {
-		n, err := strconv.Atoi(s)
+		n, err := strconv.Atoi(strings.TrimSpace(s))
 		if err != nil || n < 0 || n > 255 {
 			return tcell.ColorDefault
 		}
