@@ -10,6 +10,22 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+type termPaneView struct {
+	contentRect core.Rect
+}
+
+func (a *App) termView(paneID int) *termPaneView {
+	if a.termViews == nil {
+		a.termViews = map[int]*termPaneView{}
+	}
+	v, ok := a.termViews[paneID]
+	if !ok {
+		v = &termPaneView{}
+		a.termViews[paneID] = v
+	}
+	return v
+}
+
 func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
 	if p == nil {
 		return
@@ -111,6 +127,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	}
 
 	if tab == nil || tab.Session == nil {
+		a.termView(p.ID).contentRect = core.Rect{X: inner.X, Y: y, W: inner.W, H: h}
 		msg := "Terminal not running"
 		if tab != nil && tab.ExitErr != nil {
 			msg = "Terminal error: " + tab.ExitErr.Error()
@@ -118,6 +135,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		a.put(inner.X+1, y+1, max(0, inner.W-2), fitLabel(msg, max(0, inner.W-2)), a.styles.Muted)
 		return
 	}
+	a.termView(p.ID).contentRect = core.Rect{X: inner.X, Y: y, W: inner.W, H: h}
 
 	// Sync PTY dimensions to viewport
 	tab.VTMu.Lock()
@@ -127,7 +145,10 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	}
 
 	sbLen := tab.Session.VT.ScrollbackLen()
-	if tab.Scroll > sbLen {
+	if tab.Session.AltScreen {
+		tab.Scroll = 0
+		sbLen = 0
+	} else if tab.Scroll > sbLen {
 		tab.Scroll = sbLen
 	}
 
@@ -323,14 +344,19 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 		return
 	}
 
-	// Scrollback navigation in terminal
-	switch name {
-	case "shift+pageup":
-		tab.Scroll += 10
-		return
-	case "shift+pagedown":
-		tab.Scroll = max(0, tab.Scroll-10)
-		return
+	// Scrollback navigation in terminal (disabled while AltScreen is active).
+	tab.VTMu.Lock()
+	defer tab.VTMu.Unlock()
+	if !tab.Session.AltScreen {
+		switch name {
+		case "shift+pageup":
+			sbLen := tab.Session.VT.ScrollbackLen()
+			tab.Scroll = min(sbLen, tab.Scroll+10)
+			return
+		case "shift+pagedown":
+			tab.Scroll = max(0, tab.Scroll-10)
+			return
+		}
 	}
 
 	// Any interactive key snaps back to live bottom and forwards directly to PTY.
@@ -356,13 +382,23 @@ func tcellEventToUVKey(e *tcell.EventKey) (uv.Key, bool) {
 	switch {
 	case k >= tcell.KeyCtrlA && k <= tcell.KeyCtrlZ:
 		return uv.Key{Code: rune('a' + (k - tcell.KeyCtrlA)), Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyNUL:
+		return uv.Key{Code: ' ', Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyFS:
+		return uv.Key{Code: '\\', Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyGS:
+		return uv.Key{Code: ']', Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyRS:
+		return uv.Key{Code: '^', Mod: mod | uv.ModCtrl}, true
+	case k == tcell.KeyUS:
+		return uv.Key{Code: '_', Mod: mod | uv.ModCtrl}, true
 	case k == tcell.KeyEnter:
 		return uv.Key{Code: uv.KeyEnter, Mod: mod}, true
 	case k == tcell.KeyTab:
 		return uv.Key{Code: uv.KeyTab, Mod: mod}, true
 	case k == tcell.KeyBacktab:
 		return uv.Key{Code: uv.KeyTab, Mod: mod | uv.ModShift}, true
-	case k == tcell.KeyBackspace:
+	case k == tcell.KeyBackspace, k == tcell.KeyBackspace2:
 		return uv.Key{Code: uv.KeyBackspace, Mod: mod}, true
 	case k == tcell.KeyDelete:
 		return uv.Key{Code: uv.KeyDelete, Mod: mod}, true
@@ -386,6 +422,30 @@ func tcellEventToUVKey(e *tcell.EventKey) (uv.Key, bool) {
 		return uv.Key{Code: uv.KeyPgDown, Mod: mod}, true
 	case k == tcell.KeyInsert:
 		return uv.Key{Code: uv.KeyInsert, Mod: mod}, true
+	case k == tcell.KeyF1:
+		return uv.Key{Code: uv.KeyF1, Mod: mod}, true
+	case k == tcell.KeyF2:
+		return uv.Key{Code: uv.KeyF2, Mod: mod}, true
+	case k == tcell.KeyF3:
+		return uv.Key{Code: uv.KeyF3, Mod: mod}, true
+	case k == tcell.KeyF4:
+		return uv.Key{Code: uv.KeyF4, Mod: mod}, true
+	case k == tcell.KeyF5:
+		return uv.Key{Code: uv.KeyF5, Mod: mod}, true
+	case k == tcell.KeyF6:
+		return uv.Key{Code: uv.KeyF6, Mod: mod}, true
+	case k == tcell.KeyF7:
+		return uv.Key{Code: uv.KeyF7, Mod: mod}, true
+	case k == tcell.KeyF8:
+		return uv.Key{Code: uv.KeyF8, Mod: mod}, true
+	case k == tcell.KeyF9:
+		return uv.Key{Code: uv.KeyF9, Mod: mod}, true
+	case k == tcell.KeyF10:
+		return uv.Key{Code: uv.KeyF10, Mod: mod}, true
+	case k == tcell.KeyF11:
+		return uv.Key{Code: uv.KeyF11, Mod: mod}, true
+	case k == tcell.KeyF12:
+		return uv.Key{Code: uv.KeyF12, Mod: mod}, true
 	case k == tcell.KeyRune:
 		s := e.Str()
 		if s == "" {

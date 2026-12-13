@@ -238,6 +238,7 @@ type ManagerOptions struct {
 	DaemonSock  string
 	InboxPath   string // optional override for shared inbox JSONL persistence
 	OnChange    func()
+	OnClipboard func(text string)
 	SkipTermPTY bool // for lightweight unit tests that don't spawn a shell
 }
 
@@ -251,6 +252,7 @@ type WorkspaceManager struct {
 	daemonID    string
 	daemonSock  string
 	onChange    func()
+	onClipboard func(text string)
 	skipTermPTY bool
 
 	workspaces []*Workspace
@@ -299,6 +301,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		daemonID:    opts.DaemonID,
 		daemonSock:  opts.DaemonSock,
 		onChange:    opts.OnChange,
+		onClipboard: opts.OnClipboard,
 		skipTermPTY: opts.SkipTermPTY,
 		nextWSID:    1,
 		nextPaneID:  1,
@@ -591,6 +594,11 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 					TabID:       wsTabID,
 					PaneID:      paneID,
 				})
+			},
+			OnClipboard: func(text string) {
+				if m.onClipboard != nil {
+					m.onClipboard(text)
+				}
 			},
 			OnCommandFinished: func(exitCode int, hasCode bool) {
 				clearedExt := p.externalAgent.Swap(nil) != nil

@@ -113,6 +113,14 @@ type AgentSnapshot struct {
 	LastError                 string
 }
 
+// ImageAttachment represents a user-attached image (clipboard paste or dragged file).
+type ImageAttachment struct {
+	Path     string
+	Label    string
+	MimeType string
+	Data     string // base64-encoded image bytes
+}
+
 type agentRunner interface {
 	Send(ctx context.Context, prompt string, focusPaths []string) error
 	Cancel()
@@ -120,6 +128,10 @@ type agentRunner interface {
 	Rewind(ctx context.Context, checkpointID string) (string, error)
 	Compact(ctx context.Context, focus string) (string, error)
 	Close()
+}
+
+type imageSender interface {
+	SendWithImages(ctx context.Context, prompt string, focusPaths []string, images []ImageAttachment) error
 }
 
 // AgentController provides one unified conversation & tool-execution state machine
@@ -822,9 +834,32 @@ func (a *AgentController) Queue(prompt string, refs []string, follow bool) error
 
 // Send submits a user prompt asynchronously to the active runner.
 func (a *AgentController) Send(prompt string, focusPaths []string) error {
+	return a.SendWithAttachments(prompt, focusPaths, nil)
+}
+
+// SendWithAttachments submits a user prompt with optional image attachments.
+func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string, images []ImageAttachment) error {
 	prompt = strings.TrimSpace(prompt)
-	if prompt == "" {
+	if prompt == "" && len(images) == 0 {
 		return nil
+	}
+	if prompt == "" {
+		prompt = "Please analyze the attached image(s)."
+	}
+	displayPrompt := prompt
+	if len(images) > 0 {
+		var labels []string
+		for _, img := range images {
+			lbl := img.Label
+			if lbl == "" {
+				lbl = img.Path
+			}
+			if lbl == "" {
+				lbl = "image"
+			}
+			labels = append(labels, "[Image: "+lbl+"]")
+		}
+		displayPrompt = strings.Join(labels, " ") + "\n" + prompt
 	}
 	a.mu.Lock()
 	if a.closed {
@@ -837,7 +872,7 @@ func (a *AgentController) Send(prompt string, focusPaths []string) error {
 	}
 	a.appendItemLocked(TranscriptItem{
 		Kind:      ItemUser,
-		Text:      prompt,
+		Text:      displayPrompt,
 		CreatedAt: time.Now(),
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -900,7 +935,15 @@ func (a *AgentController) Send(prompt string, focusPaths []string) error {
 				a.mu.Unlock()
 			}
 		}
-		err = runner.Send(ctx, prompt, focusPaths)
+		if len(images) > 0 {
+			if sender, ok := runner.(imageSender); ok {
+				err = sender.SendWithImages(ctx, prompt, focusPaths, images)
+			} else {
+				err = runner.Send(ctx, prompt, focusPaths)
+			}
+		} else {
+			err = runner.Send(ctx, prompt, focusPaths)
+		}
 		a.mu.Lock()
 		if r, ok := runner.(*nativeRunner); ok {
 			steer, follow := r.sess.ClearQueues()

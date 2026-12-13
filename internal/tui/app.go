@@ -99,21 +99,32 @@ type App struct {
 	headless  bool
 	version   string
 
-	palette Palette
-	styles  Styles
-	ascii   bool
-	clip    clipboard.Clipboard
+	palette   Palette
+	styles    Styles
+	ascii     bool
+	clip      clipboard.Clipboard
+	localMux  clipboard.Multiplexer
+	localTerm string
 
 	// Layout & focus state
-	focus         FocusTarget
-	sidebarOpen   bool
-	sidebarManual bool
-	sidebarWidth  int // 0 = auto default; >0 = user-resized width within [min, max]
-	sidebarIdx    int
-	prefix        string // "ctrl+space" when tmux-style fallback prefix is armed
+	focus          FocusTarget
+	sidebarOpen    bool
+	sidebarManual  bool
+	sidebarWidth   int // 0 = auto default; >0 = user-resized width within [min, max]
+	sidebarIdx     int
+	prefix         string // armed chord prefix (e.g. "ctrl+space")
+	termLocked     bool   // Zellij-style passthrough lock for FocusTerminal
+	lockedPending  []*tcell.EventKey
+	windowFocused  bool
+	focusedTermTab *core.TerminalTab
+	paste          pasteState
+	keyRouter      *keyRouter
+	mru            *mruStore
+	compHistory    *composerHistoryStore
 
 	// Per-pane / per-workspace lightweight view state
 	agentViews      map[int]*agentPaneView
+	termViews       map[int]*termPaneView
 	diffViews       map[int]*diffPaneView
 	filesViews      map[int]*filesPaneView
 	configViews     map[int]*configPaneView
@@ -128,19 +139,22 @@ type App struct {
 	inModalAction bool
 
 	// Per-frame geometry & mouse hitboxes
-	topBarRect     core.Rect
-	sidebarRect    core.Rect
-	sidebarDivider core.Rect
-	canvasRect     core.Rect
-	bottomBarRect  core.Rect
-	dividers       []core.Divider
-	dragSidebar    bool
-	dragDivider    *core.LayoutNode
-	dragAxis       core.SplitAxis
-	dragBounds     core.Rect
-	dragClientID   uint64
-	lastMouseBtns  tcell.ButtonMask
-	clicks         []clickTarget
+	topBarRect       core.Rect
+	sidebarRect      core.Rect
+	sidebarDivider   core.Rect
+	canvasRect       core.Rect
+	bottomBarRect    core.Rect
+	dividers         []core.Divider
+	dragSidebar      bool
+	dragDivider      *core.LayoutNode
+	dragAxis         core.SplitAxis
+	dragBounds       core.Rect
+	dragClientID     uint64
+	ptyMousePaneID   int
+	ptyMouseClientID uint64
+	sel              textSelection
+	lastMouseBtns    tcell.ButtonMask
+	clicks           []clickTarget
 
 	// Transient toast notification & animation
 	toast             string
@@ -175,27 +189,34 @@ func New(opts AppOptions) *App {
 	ascii := config.ResolveActivityIcons(cfg.ActivityIcons, caps) == "ascii"
 
 	a := &App{
-		mgr:         opts.Manager,
-		cfg:         cfg,
-		screen:      opts.Screen,
-		rawScreen:   opts.Screen,
-		daemon:      opts.Daemon,
-		headless:    opts.Headless,
-		version:     opts.Version,
-		palette:     pal,
-		styles:      st,
-		ascii:       ascii,
-		clip:        clipboard.Clipboard{},
-		focus:       FocusAgentInput,
-		sidebarOpen: true,
-		agentViews:  map[int]*agentPaneView{},
-		diffViews:   map[int]*diffPaneView{},
-		filesViews:  map[int]*filesPaneView{},
-		configViews: map[int]*configPaneView{},
-		inboxViews:  map[int]*inboxPaneView{},
-		notifyCh:    make(chan struct{}, 1),
-		postCh:      make(chan func(), 64),
-		quitCh:      make(chan struct{}),
+		mgr:           opts.Manager,
+		cfg:           cfg,
+		screen:        opts.Screen,
+		rawScreen:     opts.Screen,
+		daemon:        opts.Daemon,
+		headless:      opts.Headless,
+		version:       opts.Version,
+		palette:       pal,
+		styles:        st,
+		ascii:         ascii,
+		clip:          clipboard.Clipboard{},
+		localMux:      clipboard.DetectMultiplexer(os.Getenv),
+		localTerm:     os.Getenv("TERM"),
+		focus:         FocusAgentInput,
+		windowFocused: true,
+		sidebarOpen:   true,
+		keyRouter:     newKeyRouter(cfg.Keybindings),
+		mru:           loadMRUStore(cfg.FilePath),
+		compHistory:   loadComposerHistoryStore(cfg.FilePath),
+		agentViews:    map[int]*agentPaneView{},
+		termViews:     map[int]*termPaneView{},
+		diffViews:     map[int]*diffPaneView{},
+		filesViews:    map[int]*filesPaneView{},
+		configViews:   map[int]*configPaneView{},
+		inboxViews:    map[int]*inboxPaneView{},
+		notifyCh:      make(chan struct{}, 1),
+		postCh:        make(chan func(), 64),
+		quitCh:        make(chan struct{}),
 	}
 	if len(cfg.LoadWarnings) > 0 {
 		a.toast = "Config warning: " + cfg.LoadWarnings[0]
@@ -284,6 +305,7 @@ func (a *App) reloadConfig(announce bool) {
 		return
 	}
 	a.cfg = fresh
+	a.keyRouter = newKeyRouter(fresh.Keybindings)
 	a.palette, a.styles = buildTheme(fresh.Theme)
 	caps := terminal.DetectCurrentIconCapabilities()
 	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
@@ -547,12 +569,56 @@ func (a *App) SyncFocusWithActivePane() {
 	case core.PaneInbox:
 		a.focus = FocusInbox
 	}
+	a.syncTerminalFocus()
+}
+
+func (a *App) effectiveWindowFocused() bool {
+	if a.mirror != nil {
+		return a.mirror.anyFocused()
+	}
+	return a.windowFocused
+}
+
+// syncTerminalFocus forwards DEC ?1004 FocusIn/FocusOut transitions to child PTYs
+// whenever the host window focus, modal overlay, active pane, or active terminal tab changes.
+func (a *App) syncTerminalFocus() {
+	var target *core.TerminalTab
+	if a.effectiveWindowFocused() && a.modal == nil && a.focus == FocusTerminal && a.mgr != nil {
+		if ws := a.mgr.ActiveWorkspace(); ws != nil {
+			if p := ws.ActivePane(); p != nil && p.Kind == core.PaneTerminal {
+				if tab := p.ActiveTerminal(); tab != nil && !tab.Exited && tab.Session != nil {
+					target = tab
+				}
+			}
+		}
+	}
+	if target == a.focusedTermTab {
+		return
+	}
+	if prev := a.focusedTermTab; prev != nil && prev.Session != nil {
+		prev.VTMu.Lock()
+		prev.Session.Blur()
+		prev.VTMu.Unlock()
+	}
+	a.focusedTermTab = target
+	if target != nil && target.Session != nil {
+		target.VTMu.Lock()
+		target.Session.Focus()
+		target.VTMu.Unlock()
+	}
 }
 
 func (a *App) agentView(paneID int) *agentPaneView {
 	v, ok := a.agentViews[paneID]
 	if !ok {
 		v = newAgentPaneView()
+		if a.compHistory != nil {
+			wsRoot := ""
+			if ws := a.mgr.ActiveWorkspace(); ws != nil {
+				wsRoot = ws.Root
+			}
+			v.history = a.compHistory.TextsForWorkspace(wsRoot)
+		}
 		a.agentViews[paneID] = v
 	}
 	return v
@@ -601,6 +667,7 @@ func (a *App) Run(ctx context.Context) error {
 			scr.EnableMouse()
 		}
 		scr.EnablePaste()
+		scr.EnableFocus()
 		a.rawScreen = scr
 		a.screen = scr
 		defer scr.Fini()
@@ -767,6 +834,13 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			a.dragDivider = nil
 			a.dragClientID = 0
 		}
+		if a.ptyMousePaneID != 0 && a.ptyMouseClientID == id {
+			a.ptyMousePaneID = 0
+			a.ptyMouseClientID = 0
+		}
+		if (a.sel.pending || a.sel.dragging) && a.sel.clientID == id {
+			a.clearSelection()
+		}
 	}
 
 	syncSurface := func() {
@@ -826,15 +900,20 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			conn.Screen.EnableMouse()
 		}
 		conn.Screen.EnablePaste()
+		conn.Screen.EnableFocus()
 
 		a.nextClientID++
 		c := &attachedClient{
-			id:        a.nextClientID,
-			screen:    conn.Screen,
-			remoteTTY: conn.RemoteTTY,
-			colorTTY:  conn.ColorTTY,
-			stopPoll:  make(chan struct{}),
-			pollDone:  make(chan struct{}),
+			id:          a.nextClientID,
+			screen:      conn.Screen,
+			remoteTTY:   conn.RemoteTTY,
+			colorTTY:    conn.ColorTTY,
+			multiplexer: clipboard.ParseMultiplexer(conn.Multiplexer),
+			termName:    conn.Term,
+			isSSH:       conn.IsSSH,
+			focused:     true,
+			stopPoll:    make(chan struct{}),
+			pollDone:    make(chan struct{}),
 		}
 		a.mirror.add(c)
 		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
@@ -1059,6 +1138,7 @@ func (a *App) Draw() {
 	}
 	a.syncInboxNotice()
 	a.reconcileFocus()
+	a.syncTerminalFocus()
 	w, h := a.screen.Size()
 	a.clicks = a.clicks[:0]
 	a.screen.Fill(' ', a.styles.Base)
@@ -1114,6 +1194,7 @@ func (a *App) Draw() {
 		}
 	}
 	a.drawCanvas()
+	a.drawSelectionOverlay()
 	a.drawBottomBar()
 
 	if a.modal != nil {
@@ -1127,7 +1208,7 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews) == 0 {
+	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews) == 0 {
 		return
 	}
 	live := make(map[int]struct{})
@@ -1139,6 +1220,11 @@ func (a *App) pruneClosedPaneViews() {
 	for id := range a.agentViews {
 		if _, ok := live[id]; !ok {
 			delete(a.agentViews, id)
+		}
+	}
+	for id := range a.termViews {
+		if _, ok := live[id]; !ok {
+			delete(a.termViews, id)
 		}
 	}
 	for id := range a.diffViews {
@@ -1215,6 +1301,7 @@ func (a *App) reconcileFocus() {
 	case core.PaneInbox:
 		a.focus = FocusInbox
 	}
+	a.syncTerminalFocus()
 }
 
 func (a *App) registerClick(r core.Rect, fn func()) {

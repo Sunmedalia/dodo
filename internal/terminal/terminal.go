@@ -185,6 +185,62 @@ func Start(shell, dir string, w, h int, output func([]byte), exited func(error))
 	})
 }
 
+// NewPipeSession creates an in-process terminal Session backed by an arbitrary
+// io.Writer (no child OS process) for deterministic testing of VT emulation,
+// key encoding, bracketed paste, mouse reporting, focus reporting, and OSC 52.
+func NewPipeSession(w io.Writer, width, height int, onClipboard func(string)) *Session {
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	if w == nil {
+		w = io.Discard
+	}
+	done := make(chan struct{})
+	pb := &pipeTermBackend{w: w, done: done}
+	s := &Session{
+		VT:             vt.NewEmulator(width, height),
+		backend:        pb,
+		done:           done,
+		inputDone:      make(chan struct{}),
+		sendCh:         make(chan inputJob, 256),
+		sendStop:       make(chan struct{}),
+		sendDone:       make(chan struct{}),
+		reapDone:       make(chan struct{}),
+		Width:          width,
+		Height:         height,
+		scrollbackSize: defaultScrollbackSize,
+		AltScroll:      true,
+		mouseModes:     map[ansi.Mode]bool{},
+		onClipboard:    onClipboard,
+	}
+	s.outCond = sync.NewCond(&s.outMu)
+	s.VT.SetScrollbackSize(defaultScrollbackSize)
+	s.registerHandlers()
+	writer := lockedWriter{mu: &s.writeMu, w: w}
+	go func() { defer close(s.inputDone); _, _ = io.Copy(writer, s.VT) }()
+	go s.runSendLoop(writer)
+	return s
+}
+
+type pipeTermBackend struct {
+	w         io.Writer
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (b *pipeTermBackend) Read([]byte) (int, error)                  { return 0, io.EOF }
+func (b *pipeTermBackend) Write(p []byte) (int, error)               { return b.w.Write(p) }
+func (b *pipeTermBackend) Resize(int, int) error                     { return nil }
+func (b *pipeTermBackend) Wait() error                               { return nil }
+func (b *pipeTermBackend) Inspect(string, string) (Inspection, bool) { return Inspection{}, false }
+func (b *pipeTermBackend) Close() error {
+	b.closeOnce.Do(func() { close(b.done) })
+	return nil
+}
+
 // StartWithOptions launches a PTY-backed terminal session with full configuration.
 func StartWithOptions(opts StartOptions) (*Session, error) {
 	w := max(1, opts.Width)

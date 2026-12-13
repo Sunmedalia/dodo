@@ -216,6 +216,7 @@ func runStandalone(cfg config.Config, target string) error {
 		screen.EnableMouse()
 	}
 	screen.EnablePaste()
+	screen.EnableFocus()
 	colorTTY.RequestColors()
 
 	var app *tui.App
@@ -225,6 +226,11 @@ func runStandalone(cfg config.Config, target string) error {
 		OnChange: func() {
 			if app != nil {
 				app.Notify()
+			}
+		},
+		OnClipboard: func(text string) {
+			if app != nil {
+				app.Post(func() { app.HandleTerminalClipboard(text) })
 			}
 		},
 	})
@@ -343,6 +349,11 @@ func runDaemonServer(cfgPath string, headless bool, id, sockPath, metaPath strin
 		OnChange: func() {
 			if app != nil {
 				app.Notify()
+			}
+		},
+		OnClipboard: func(text string) {
+			if app != nil {
+				app.Post(func() { app.HandleTerminalClipboard(text) })
 			}
 		},
 	})
