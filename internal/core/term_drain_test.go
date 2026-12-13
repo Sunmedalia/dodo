@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/daemon"
+	"dodo/internal/inbox"
 	"dodo/internal/terminal"
 	"dodo/internal/workspace"
 )
@@ -245,5 +247,162 @@ func TestBackgroundHiddenTabConsumesVTWithoutTriggeringForegroundNotify(t *testi
 	}
 	if got := onChangeCalls.Load(); got != 0 {
 		t.Fatalf("hidden terminal must not trigger foreground OnChange, got %d", got)
+	}
+}
+
+func TestOSCNotificationDuringConcurrentSnapshotAndWritersDoesNotDeadlock(t *testing.T) {
+	dir := t.TempDir()
+	wsBackend := &mockTermWSBackend{
+		LocalBackend: workspace.NewLocalBackend(),
+	}
+	cfg := config.Default()
+	tBool := true
+	cfg.TerminalNotificationsInbox = &tBool
+
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:    dir,
+		Config:  cfg,
+		Backend: wsBackend,
+	})
+	defer mgr.Close()
+
+	mgr.SetUIAttached(true)
+	p := mgr.FocusKind(PaneTerminal)
+	if p == nil {
+		t.Fatal("expected terminal pane")
+	}
+	tb := wsBackend.lastBackend()
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Writer hammering m.mu.Lock() to provoke RWMutex writer-priority deadlock
+	// if VT.Write callbacks ever recursively acquire m.mu.RLock().
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 80; i++ {
+			mgr.SetWorkspaceBranch(1, "main")
+			time.Sleep(time.Millisecond)
+		}
+	}()
+
+	// Concurrent snapshot/list/capture callers while OSC 9/99/777 bursts arrive.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			_ = mgr.DumpWorkbenchSnapshot(nil)
+			_ = mgr.muxList(daemon.MuxListRequest{})
+			_, _ = mgr.muxCapture(daemon.MuxCaptureRequest{Target: "term"})
+		}
+	}()
+
+	// Emit OSC 9, 99, 777 notifications into the PTY stream.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		burst := []byte("\x1b]9;Build complete\x07\x1b]777;notify;Tests;All passed\x07\x1b]99;i=1:p=title;Deploy\x1b\\\x1b]99;i=1:p=body;Live\x1b\\")
+		for i := 0; i < 20; i++ {
+			if _, err := tb.pw.Write(burst); err != nil {
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deadlock detected during concurrent OSC notifications, snapshots, and writers")
+	}
+
+	// Verify notifications actually arrived asynchronously in Inbox.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs := mgr.ListInbox(inbox.Filter{Limit: 10})
+		if len(msgs) > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected OSC notifications to be posted asynchronously to Inbox")
+}
+
+func TestVisibleToHiddenTransitionWithPendingOutputDoesNotStall(t *testing.T) {
+	dir := t.TempDir()
+	wsBackend := &mockTermWSBackend{
+		LocalBackend: workspace.NewLocalBackend(),
+	}
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:    dir,
+		Config:  config.Default(),
+		Backend: wsBackend,
+	})
+	defer mgr.Close()
+
+	mgr.SetUIAttached(true)
+	p := mgr.FocusKind(PaneTerminal)
+	if p == nil {
+		t.Fatal("expected terminal pane")
+	}
+	tab := p.ActiveTerminal()
+	tb := wsBackend.lastBackend()
+
+	// Write output while pane is visible so outPending flips false->true BEFORE
+	// any UI frame drains it.
+	if _, err := tb.pw.Write([]byte("VISIBLE_BEFORE_HIDE\r\n")); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !tab.Session.HasPendingOutput() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !tab.Session.HasPendingOutput() {
+		t.Fatal("expected output pending before hiding pane")
+	}
+
+	// Hide pane WITHOUT draining it first; then blast >600 KiB (>512 KiB buffer).
+	if err := mgr.HidePane(p.ID); err != nil {
+		t.Fatalf("HidePane failed: %v", err)
+	}
+	line := append(bytes.Repeat([]byte("Z"), 96), '\r', '\n')
+	payload := bytes.Repeat(line, 6400)
+	payload = append(payload, []byte("AFTER_HIDE_MARKER\r\n")...)
+
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := tb.pw.Write(payload)
+		writeDone <- err
+	}()
+
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("writer error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("hidden terminal stalled at 512 KiB backpressure after visible->hidden transition")
+	}
+
+	seen := false
+	endDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(endDeadline) {
+		tab.VTMu.Lock()
+		cap := tab.Session.CaptureScreen(terminal.CaptureOptions{ScrollbackLines: 50})
+		tab.VTMu.Unlock()
+		if strings.Contains(cap.Text, "AFTER_HIDE_MARKER") {
+			seen = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !seen {
+		t.Fatal("background drain did not deliver AFTER_HIDE_MARKER")
 	}
 }

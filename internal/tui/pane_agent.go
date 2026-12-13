@@ -152,7 +152,7 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badgeSt = a.styles.Danger.Bold(true)
 	}
 
-	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
+	closable := len(a.curView.LeafIDs) > 1
 	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
 	if inner.W < 6 || inner.H < 4 {
 		return
@@ -864,11 +864,12 @@ func (a *App) drawAgentAutocomplete(compRect core.Rect, v *agentPaneView) {
 }
 
 func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil || p.Agent == nil {
 		return
 	}

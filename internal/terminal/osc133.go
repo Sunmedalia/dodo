@@ -79,6 +79,41 @@ func (o *osc133Tracker) reset() {
 	o.mu.Unlock()
 }
 
+// remapRows translates recorded promptRows and cmdStartAbsRow across primary
+// screen width reflow using the oldAbsRow -> newAbsRow mapping (offset by
+// sbStart lines evicted from scrollback).
+func (o *osc133Tracker) remapRows(oldToNew []int, sbStart int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.promptRows) > 0 {
+		remapped := make([]int, 0, len(o.promptRows))
+		last := -1
+		for _, oldR := range o.promptRows {
+			if oldR < 0 || oldR >= len(oldToNew) {
+				continue
+			}
+			nr := oldToNew[oldR] - sbStart
+			if nr < 0 || nr == last {
+				continue
+			}
+			remapped = append(remapped, nr)
+			last = nr
+		}
+		o.promptRows = remapped
+	}
+	if o.hasCmdStart {
+		if o.cmdStartAbsRow >= 0 && o.cmdStartAbsRow < len(oldToNew) {
+			nr := oldToNew[o.cmdStartAbsRow] - sbStart
+			if nr < 0 {
+				nr = 0
+			}
+			o.cmdStartAbsRow = nr
+		} else {
+			o.hasCmdStart = false
+		}
+	}
+}
+
 // PromptRows returns recorded absolute row indices of OSC 133;A prompt markers
 // for Copy Mode prompt-to-prompt jumping.
 func (s *Session) PromptRows() []int {

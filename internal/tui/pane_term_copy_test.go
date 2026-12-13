@@ -124,3 +124,120 @@ func TestTerminalCopyModeSearchQuickHintAndOSC8Link(t *testing.T) {
 		t.Fatalf("expected Files pane jumped to 0-based line 3 (line 4), got %d", fv.codeLine)
 	}
 }
+
+func TestQuickHintRootFileWindowsBackslashWideCursorAndZoomedSyncInput(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 110, 32)
+	ws := app.mgr.ActiveWorkspace()
+	// Create root-level file AND nested file.
+	rootFile := filepath.Join(ws.Root, "main.go")
+	if err := os.WriteFile(rootFile, []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nestedFile := filepath.Join(ws.Root, "pkg", "worker.go")
+	if err := os.MkdirAll(filepath.Dir(nestedFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedFile, []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p1 := app.mgr.FocusKind(core.PaneTerminal)
+	tab1 := p1.ActiveTerminal()
+	sess1, err := terminal.StartBackendWithOptions(&dummyTermBackend{closed: make(chan struct{})}, terminal.StartOptions{
+		Dir:    ws.Root,
+		Width:  80,
+		Height: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sess1.Close() })
+	tab1.VTMu.Lock()
+	tab1.Session = sess1
+	sess1.Feed([]byte("中error main.go:2 and pkg\\worker.go:1\r\n"))
+	tab1.VTMu.Unlock()
+
+	app.SyncFocusWithActivePane()
+	app.Draw()
+
+	// 1. Quick-Hint matches both root-level main.go:2 and Windows backslash pkg\worker.go:1.
+	app.enterTerminalCopyMode(false, false, true)
+	v := app.termView(p1.ID)
+	sawRoot, sawWinSep := false, false
+	for _, h := range v.hints {
+		if h.kind == termHintFile && filepath.Base(h.target) == "main.go" && h.line == 2 {
+			sawRoot = true
+		}
+		if h.kind == termHintFile && strings.HasSuffix(h.target, filepath.Join("pkg", "worker.go")) && h.line == 1 {
+			sawWinSep = true
+		}
+	}
+	if !sawRoot || !sawWinSep {
+		t.Fatalf("expected both root main.go:2 and pkg\\worker.go:1 hints, got %+v", v.hints)
+	}
+	v.exitToLive(tab1)
+
+	// 2. Copy Mode cursor on column 1 (second cell of wide CJK '中' at col 0) still highlights col 0.
+	app.enterTerminalCopyMode(false, false, false)
+	v.cursorAbsRow = 0
+	v.cursorCol = 1
+	app.Draw()
+	_, st, _ := scr.Get(v.lastInnerRect.X, v.lastInnerRect.Y)
+	if st != app.styles.AccentPill {
+		t.Fatalf("expected wide-char cell at col 0 highlighted with AccentPill when cursorCol=1, got %+v", st)
+	}
+	v.exitToLive(tab1)
+
+	// 3. Zoomed SyncInput must NOT broadcast to occluded sibling terminal pane.
+	p2, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil || p2 == nil {
+		t.Fatalf("SplitActive failed: %v", err)
+	}
+	var wroteP2 []byte
+	p2Backend := &recordingTermBackend{closed: make(chan struct{}), onWrite: func(b []byte) {
+		wroteP2 = append(wroteP2, b...)
+	}}
+	sess2, err := terminal.StartBackendWithOptions(p2Backend, terminal.StartOptions{Dir: ws.Root, Width: 40, Height: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sess2.Close() })
+	p2.ActiveTerminal().VTMu.Lock()
+	p2.ActiveTerminal().Session = sess2
+	p2.ActiveTerminal().VTMu.Unlock()
+
+	app.mgr.FocusPane(p1.ID)
+	app.mgr.ToggleSyncInput()
+	app.mgr.ToggleZoom()
+	app.SyncFocusWithActivePane()
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "x", tcell.ModNone))
+	if len(wroteP2) != 0 {
+		t.Fatalf("zoomed SyncInput leaked keystrokes to occluded pane p2: %q", string(wroteP2))
+	}
+}
+
+type recordingTermBackend struct {
+	closed  chan struct{}
+	onWrite func([]byte)
+}
+
+func (r *recordingTermBackend) Read([]byte) (int, error) { <-r.closed; return 0, os.ErrClosed }
+func (r *recordingTermBackend) Write(p []byte) (int, error) {
+	if r.onWrite != nil {
+		r.onWrite(p)
+	}
+	return len(p), nil
+}
+func (r *recordingTermBackend) Resize(int, int) error { return nil }
+func (r *recordingTermBackend) Wait() error           { <-r.closed; return nil }
+func (r *recordingTermBackend) Close() error {
+	select {
+	case <-r.closed:
+	default:
+		close(r.closed)
+	}
+	return nil
+}
+func (r *recordingTermBackend) Inspect(string, string) (terminal.Inspection, bool) {
+	return terminal.Inspection{}, false
+}

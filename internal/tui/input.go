@@ -298,9 +298,8 @@ func (a *App) handleGlobalKey(name string) bool {
 		return true
 	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
 		slot := int(name[len(name)-1] - '0')
-		if a.mgr.SwitchWorkspaceByIndex(slot) {
+		if a.switchWorkspaceByIndex(slot) {
 			a.sidebarIdx = slot - 1
-			a.SyncFocusWithActivePane()
 		}
 		return true
 	}
@@ -327,14 +326,12 @@ func (a *App) handlePrefixChord(e *tcell.EventKey, name string) bool {
 			}
 			return true
 		case "!":
-			if ws := a.mgr.ActiveWorkspace(); ws != nil {
-				if p := ws.ActivePane(); p != nil {
-					if _, err := a.mgr.BreakPane(p.ID, ""); err != nil {
-						a.Toast(err.Error())
-					} else {
-						a.SyncFocusWithActivePane()
-						a.Toast("Moved pane to new tab")
-					}
+			if p := a.currentPane(); p != nil {
+				if _, err := a.mgr.BreakPane(p.ID, ""); err != nil {
+					a.Toast(err.Error())
+				} else {
+					a.SyncFocusWithActivePane()
+					a.Toast("Moved pane to new tab")
 				}
 			}
 			return true
@@ -452,8 +449,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 			if e.isTab {
 				a.switchWorkspaceTab(e.wsID, e.tabID)
 			} else {
-				a.mgr.SwitchWorkspaceByID(e.wsID)
-				a.SyncFocusWithActivePane()
+				a.switchWorkspaceByID(e.wsID)
 			}
 		}
 	case "t":
@@ -603,6 +599,51 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		return
 	}
 
+	// Tier 1.5: Visible floating popup intercepts mouse scroll & clicks so
+	// pointer events never bleed through into underlying BSP panes/dividers.
+	if vs := a.currentView(); vs.WS != nil && vs.Floating != nil && vs.Floating.Visible && vs.Floating.Pane != nil {
+		fp := vs.Floating.Pane
+		if btns&tcell.WheelUp != 0 || btns&tcell.WheelDown != 0 {
+			if fp.Rect.Contains(x, y) {
+				if tab := fp.ActiveTerminal(); tab != nil && tab.Session != nil {
+					if btns&tcell.WheelUp != 0 {
+						tab.Scroll += 3
+					} else {
+						tab.Scroll = max(0, tab.Scroll-3)
+					}
+				}
+			}
+			return
+		}
+		if pressed {
+			for i := len(a.popupClicks) - 1; i >= 0; i-- {
+				if a.popupClicks[i].rect.Contains(x, y) {
+					a.popupClicks[i].fn()
+					return
+				}
+			}
+			if fp.Rect.Contains(x, y) && e.Modifiers()&(tcell.ModCtrl|tcell.ModMeta) != 0 {
+				v := a.termView(fp.ID)
+				if tab := fp.ActiveTerminal(); tab != nil && tab.Session != nil && v.lastInnerRect.Contains(x, y) {
+					col := x - v.lastInnerRect.X
+					row := y - v.lastInnerRect.Y
+					tab.VTMu.Lock()
+					sbLen := tab.Session.VT.ScrollbackLen()
+					cell := termAbsCellAtLocked(tab.Session, sbLen, sbLen-tab.Scroll+row, col)
+					linkURL := ""
+					if cell != nil {
+						linkURL = cell.Link.URL
+					}
+					tab.VTMu.Unlock()
+					if linkURL != "" {
+						a.openTerminalURL(linkURL)
+					}
+				}
+			}
+		}
+		return
+	}
+
 	// Mouse wheel scrolling
 	if btns&tcell.WheelUp != 0 || btns&tcell.WheelDown != 0 {
 		delta := -3
@@ -644,9 +685,9 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 	}
 
 	// 3. Click inside a pane focuses it
-	ws := a.mgr.ActiveWorkspace()
-	if ws != nil {
-		for _, id := range ws.Layout.LeafIDs() {
+	if vs := a.currentView(); vs.WS != nil {
+		ws := vs.WS
+		for _, id := range vs.LeafIDs {
 			if p := ws.Panes[id]; p != nil && p.Rect.Contains(x, y) {
 				a.mgr.FocusPane(p.ID)
 				a.SyncFocusWithActivePane()
@@ -676,11 +717,12 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 }
 
 func (a *App) handleMouseScroll(x, y, delta int) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	for _, id := range ws.Layout.LeafIDs() {
+	for _, id := range vs.LeafIDs {
 		p := ws.Panes[id]
 		if p == nil || !p.Rect.Contains(x, y) {
 			continue

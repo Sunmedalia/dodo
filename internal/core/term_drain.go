@@ -135,41 +135,140 @@ func (m *WorkspaceManager) ActiveViewContext() (wsID, tabID int) {
 	return ws.ID, 0
 }
 
-// SelectViewContext temporarily switches the manager's active (workspace, tab)
-// pointer without emitting change events (used by independent per-client views
-// on the single UI goroutine).
-func (m *WorkspaceManager) SelectViewContext(wsID, tabID int) (prevWSID, prevTabID int, ok bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if cur := m.activeWorkspaceLocked(); cur != nil {
-		prevWSID = cur.ID
-		if cur.WorkspaceTab != nil {
-			prevTabID = cur.WorkspaceTab.ID
-		}
-	}
-	var targetWS *Workspace
-	for _, ws := range m.workspaces {
-		if ws.ID == wsID {
-			targetWS = ws
-			break
-		}
-	}
-	if targetWS == nil {
-		targetWS = m.activeWorkspaceLocked()
-	}
-	if targetWS == nil {
-		return prevWSID, prevTabID, false
-	}
-	m.activeWSID = targetWS.ID
-	if tabID > 0 {
-		for _, t := range targetWS.tabs {
-			if t.ID == tabID {
-				targetWS.WorkspaceTab = t
+// ViewSnapshot holds a read-only resolved (workspace, tab) context captured
+// under m.mu.RLock() so TUI rendering and independent multi-client views never
+// mutate shared m.activeWSID/ws.WorkspaceTab or read ws.WorkspaceTab unlocked.
+type ViewSnapshot struct {
+	WS           *Workspace
+	Tab          *WorkspaceTab
+	WSID         int
+	TabID        int
+	Layout       *LayoutNode
+	LeafIDs      []int
+	ActivePaneID int
+	ZoomedPaneID int
+	SyncInput    bool
+	ActivePane   *Pane
+	Floating     *FloatingPane
+}
+
+// ViewSnapshotFor resolves (wsID, tabID) read-only under m.mu.RLock(), falling
+// back to the manager's active workspace/tab when wsID <= 0 or no longer exists.
+func (m *WorkspaceManager) ViewSnapshotFor(wsID, tabID int) ViewSnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var ws *Workspace
+	if wsID > 0 {
+		for _, cand := range m.workspaces {
+			if cand.ID == wsID {
+				ws = cand
 				break
 			}
 		}
 	}
-	return prevWSID, prevTabID, true
+	if ws == nil {
+		ws = m.activeWorkspaceLocked()
+	}
+	if ws == nil {
+		return ViewSnapshot{}
+	}
+	var tab *WorkspaceTab
+	if tabID > 0 {
+		for _, t := range ws.tabs {
+			if t.ID == tabID {
+				tab = t
+				break
+			}
+		}
+	}
+	if tab == nil {
+		tab = ws.WorkspaceTab
+	}
+	if tab == nil && len(ws.tabs) > 0 {
+		tab = ws.tabs[0]
+	}
+	snap := ViewSnapshot{
+		WS:       ws,
+		Tab:      tab,
+		WSID:     ws.ID,
+		Floating: ws.Floating,
+	}
+	if tab != nil {
+		snap.TabID = tab.ID
+		snap.Layout = tab.Layout
+		snap.LeafIDs = tab.Layout.LeafIDs()
+		snap.ActivePaneID = tab.ActivePaneID
+		snap.ZoomedPaneID = tab.ZoomedPaneID
+		snap.SyncInput = tab.SyncInput
+		if p := ws.Panes[tab.ActivePaneID]; p != nil {
+			snap.ActivePane = p
+		} else {
+			for _, id := range snap.LeafIDs {
+				if p := ws.Panes[id]; p != nil {
+					snap.ActivePane = p
+					snap.ActivePaneID = id
+					break
+				}
+			}
+		}
+	}
+	return snap
+}
+
+// WorkspaceTabsFor returns the tab status strip for wsID, marking activeTabID
+// as Active read-only without mutating ws.WorkspaceTab.
+func (m *WorkspaceManager) WorkspaceTabsFor(wsID, activeTabID int) (int, []WorkspaceTabStatus) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var ws *Workspace
+	if wsID > 0 {
+		for _, cand := range m.workspaces {
+			if cand.ID == wsID {
+				ws = cand
+				break
+			}
+		}
+	}
+	if ws == nil {
+		ws = m.activeWorkspaceLocked()
+	}
+	if ws == nil {
+		return 0, nil
+	}
+	effectiveTab := ws.WorkspaceTab
+	if activeTabID > 0 {
+		for _, t := range ws.tabs {
+			if t.ID == activeTabID {
+				effectiveTab = t
+				break
+			}
+		}
+	}
+	tabs := make([]WorkspaceTabStatus, 0, len(ws.tabs))
+	for i, tab := range ws.tabs {
+		tabs = append(tabs, WorkspaceTabStatus{
+			ID:     tab.ID,
+			Index:  i + 1,
+			Title:  tabTitleLocked(ws, tab),
+			Active: tab == effectiveTab,
+			Hidden: len(tab.Hidden),
+		})
+	}
+	return ws.ID, tabs
+}
+
+// WorkspaceIDAtSlot returns the workspace ID for a 1-based slot index (Alt+1..9)
+// read-only without mutating m.activeWSID.
+func (m *WorkspaceManager) WorkspaceIDAtSlot(slot int) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	idx := slot - 1
+	if idx < 0 || idx >= len(m.workspaces) {
+		return 0
+	}
+	return m.workspaces[idx].ID
 }
 
 // isTabVisibleLocked reports whether tab is currently rendered on screen across
@@ -225,6 +324,12 @@ func (m *WorkspaceManager) isTabVisibleLocked(ws *Workspace, p *Pane, tab *Termi
 }
 
 func (m *WorkspaceManager) onTerminalDataReady(wsID, paneID int, tab *TerminalTab) {
+	// Ensure the background drain worker is running as soon as any session
+	// emits output, so if a visible terminal switches to hidden/background
+	// before the next UI frame drains it, emitChange()'s nudge always wakes
+	// the worker instead of letting the 512 KiB buffer stall.
+	m.startBackgroundDrain()
+
 	m.mu.RLock()
 	visible := false
 	if m.uiAttached.Load() {
@@ -249,11 +354,121 @@ func (m *WorkspaceManager) onTerminalDataReady(wsID, paneID int, tab *TerminalTa
 }
 
 func (m *WorkspaceManager) onTerminalDataReadyLocked(ws *Workspace, p *Pane, tab *TerminalTab) {
+	m.startBackgroundDrain()
 	if m.uiAttached.Load() && m.isTabVisibleLocked(ws, p, tab) {
 		m.emitTermOutput()
 		return
 	}
 	m.nudgeBackgroundDrain()
+}
+
+func (m *WorkspaceManager) enqueueTermEvent(fn func()) {
+	if m == nil || fn == nil || m.termEventClosed.Load() {
+		return
+	}
+	m.termEventOnce.Do(func() {
+		m.termEventStarted.Store(true)
+		go m.runTermEventWorker()
+	})
+	select {
+	case m.termEventCh <- fn:
+	default:
+		// Bounded queue: drop newest under extreme notification flood so VT.Write never blocks.
+	}
+}
+
+func (m *WorkspaceManager) runTermEventWorker() {
+	defer close(m.termEventDone)
+	for {
+		select {
+		case <-m.termEventStop:
+			for {
+				select {
+				case fn := <-m.termEventCh:
+					if fn != nil {
+						fn()
+					}
+				default:
+					return
+				}
+			}
+		case fn := <-m.termEventCh:
+			if fn != nil {
+				fn()
+			}
+		}
+	}
+}
+
+func (m *WorkspaceManager) stopTermEventWorker() {
+	if m == nil {
+		return
+	}
+	m.termEventClosed.Store(true)
+	m.termEventStopOnce.Do(func() {
+		close(m.termEventStop)
+	})
+	if m.termEventStarted.Load() {
+		<-m.termEventDone
+	}
+}
+
+// flushAllPendingTerminals drains pending PTY output across all terminal tabs
+// (optionally filtered to a single workspace target) WITHOUT holding m.mu.
+func (m *WorkspaceManager) flushAllPendingTerminals(wsTarget string) {
+	m.mu.RLock()
+	var tabs []*TerminalTab
+	var filterWS *Workspace
+	if wsTarget != "" {
+		filterWS = m.findWorkspaceByTargetLocked(wsTarget)
+	}
+	for _, ws := range m.workspaces {
+		if filterWS != nil && ws != filterWS {
+			continue
+		}
+		for _, p := range ws.Panes {
+			if p == nil || p.Kind != PaneTerminal {
+				continue
+			}
+			for _, t := range p.Terms {
+				if t != nil && t.Session != nil && t.Session.HasPendingOutput() {
+					tabs = append(tabs, t)
+				}
+			}
+		}
+		if ws.Floating != nil && ws.Floating.Pane != nil {
+			for _, t := range ws.Floating.Pane.Terms {
+				if t != nil && t.Session != nil && t.Session.HasPendingOutput() {
+					tabs = append(tabs, t)
+				}
+			}
+		}
+	}
+	m.mu.RUnlock()
+	for _, t := range tabs {
+		t.VTMu.Lock()
+		t.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
+		t.VTMu.Unlock()
+	}
+}
+
+// flushTargetTerminal drains pending PTY output for the resolved terminal
+// target WITHOUT holding m.mu.
+func (m *WorkspaceManager) flushTargetTerminal(target string) {
+	m.mu.RLock()
+	_, p, err := m.resolveTargetLocked(target)
+	var tab *TerminalTab
+	if err == nil && p != nil && p.Kind == PaneTerminal {
+		if t := p.ActiveTerminal(); t != nil && t.Session != nil && t.Session.HasPendingOutput() {
+			tab = t
+		}
+	}
+	m.mu.RUnlock()
+	if tab != nil {
+		tab.VTMu.Lock()
+		tab.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
+		tab.VTMu.Unlock()
+	}
 }
 
 func (m *WorkspaceManager) startBackgroundDrain() {

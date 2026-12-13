@@ -263,14 +263,16 @@ func (s *Server) writeMetadataLocked() error {
 func (s *Server) currentWelcome(ok bool, errMsg string) WelcomeResponse {
 	s.stateMu.RLock()
 	st := s.state
+	buildID := s.buildID
+	binaryHash := s.binaryHash
 	s.stateMu.RUnlock()
 	return WelcomeResponse{
 		OK:                 ok,
 		Error:              errMsg,
 		ProtocolVersion:    ProtocolVersion,
 		Version:            s.version,
-		BuildID:            s.buildID,
-		BinaryHash:         s.binaryHash,
+		BuildID:            buildID,
+		BinaryHash:         binaryHash,
 		ID:                 s.id,
 		PID:                os.Getpid(),
 		Root:               st.Root,

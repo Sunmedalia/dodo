@@ -92,7 +92,6 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 			info.ExitCode = t.ExitCode
 			if t.Session != nil {
 				t.VTMu.Lock()
-				t.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
 				info.Width = t.Session.Width
 				info.Height = t.Session.Height
 				info.AltScreen = t.Session.AltScreen
@@ -213,6 +212,7 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 // --- List ---
 
 func (m *WorkspaceManager) muxList(req daemon.MuxListRequest) daemon.MuxListResponse {
+	m.flushAllPendingTerminals(req.Workspace)
 	m.mu.RLock()
 	res := daemon.MuxListResponse{
 		DaemonID:   m.daemonID,
@@ -279,6 +279,7 @@ func (m *WorkspaceManager) muxList(req daemon.MuxListRequest) daemon.MuxListResp
 
 func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxCaptureResponse, error) {
 	req.Target = m.preResolveAgentPredicate(req.Target)
+	m.flushTargetTerminal(req.Target)
 	m.mu.RLock()
 	ws, p, err := m.resolveTargetLocked(req.Target)
 	if err != nil {
@@ -331,7 +332,6 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	case PaneTerminal:
 		if t := p.ActiveTerminal(); t != nil && t.Session != nil {
 			t.VTMu.Lock()
-			t.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
 			cap := t.Session.CaptureScreen(terminal.CaptureOptions{
 				ScrollbackLines: req.ScrollbackLines,
 				ANSI:            req.ANSI,

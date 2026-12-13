@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dodo/internal/agent/harness"
@@ -83,11 +84,20 @@ func (m *WorkspaceManager) SetSessionSnapshotPath(path string) {
 	m.mu.Unlock()
 }
 
+// SetUIStateProvider registers an optional TUI callback supplying sidebar state
+// when snapshots are saved via RPC (e.g. `dodo mux save-session` / `restart`).
+func (m *WorkspaceManager) SetUIStateProvider(fn func() *WorkbenchUIState) {
+	m.mu.Lock()
+	m.uiStateFn = fn
+	m.mu.Unlock()
+}
+
 // DumpWorkbenchSnapshot captures the full multi-workspace state including
 // tabs, BSP split ratios, hidden keep-alive panes (with sibling restoration
 // targets), zoomed pane, sync-input state, terminal sub-tabs & live CWDs,
 // open files, and Agent session IDs.
 func (m *WorkspaceManager) DumpWorkbenchSnapshot(ui *WorkbenchUIState) daemon.WorkbenchSnapshot {
+	m.flushAllPendingTerminals("")
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -217,9 +227,6 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 				}
 				cwd := t.Dir
 				if t.Session != nil {
-					t.VTMu.Lock()
-					t.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
-					t.VTMu.Unlock()
 					if ecwd := t.Session.EffectiveCWD(); ecwd != "" {
 						cwd = ecwd
 					}
@@ -275,8 +282,18 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 // SaveWorkbenchSnapshot atomically writes the full workbench snapshot to path
 // (or the default per-project snapshot path when path is empty).
 func (m *WorkspaceManager) SaveWorkbenchSnapshot(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error) {
+	m.snapshotSaveMu.Lock()
+	defer m.snapshotSaveMu.Unlock()
 	if strings.TrimSpace(path) == "" {
 		path = m.SessionSnapshotPath()
+	}
+	if ui == nil {
+		m.mu.RLock()
+		fn := m.uiStateFn
+		m.mu.RUnlock()
+		if fn != nil {
+			ui = fn()
+		}
 	}
 	snap := m.DumpWorkbenchSnapshot(ui)
 	if err := WriteWorkbenchSnapshotAtomic(path, snap); err != nil {
@@ -346,11 +363,24 @@ func LoadWorkbenchSnapshot(path string) (daemon.WorkbenchSnapshot, error) {
 	return snap, nil
 }
 
+// RestoreOptions customizes how RestoreWorkbenchSnapshot reconstructs state.
+type RestoreOptions struct {
+	// AsyncAgents runs potentially slow agent switches, session resumes (e.g.
+	// external ACP LoadSession), and git branch probes in a background goroutine
+	// so daemon startup never blocks SignalReady().
+	AsyncAgents bool
+}
+
 // RestoreWorkbenchSnapshot reconstructs workspaces, tabs, BSP splits, hidden
 // panels (preserving in-place sibling restoration), terminal CWDs/sub-tabs,
 // open files, and Agent sessions. Arbitrary shell Cmd fields are intentionally
 // never auto-executed during session resurrection for safety.
 func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap daemon.WorkbenchSnapshot) (*WorkbenchRestoreResult, error) {
+	return m.RestoreWorkbenchSnapshotWithOptions(ctx, snap, RestoreOptions{})
+}
+
+// RestoreWorkbenchSnapshotWithOptions reconstructs the workbench snapshot using opts.
+func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap daemon.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
 	if len(snap.Workspaces) == 0 {
 		return nil, fmt.Errorf("snapshot has no workspaces")
 	}
@@ -377,10 +407,14 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap da
 	var toClose []*Pane
 
 	m.mu.Lock()
-	// Collect existing panes to close after releasing lock.
+	// Collect existing panes (including floating popup panes) to close after releasing lock.
 	for _, oldWS := range m.workspaces {
 		for _, p := range oldWS.Panes {
 			toClose = append(toClose, p)
+		}
+		if oldWS.Floating != nil && oldWS.Floating.Pane != nil {
+			toClose = append(toClose, oldWS.Floating.Pane)
+			oldWS.Floating = nil
 		}
 	}
 	m.workspaces = nil
@@ -447,6 +481,9 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap da
 					kind = PaneTerminal
 				}
 				spawnDir := strings.TrimSpace(leaf.TerminalCWD)
+				if kind == PaneTerminal && len(leaf.Terms) > 0 && strings.TrimSpace(leaf.Terms[0].Dir) != "" {
+					spawnDir = strings.TrimSpace(leaf.Terms[0].Dir)
+				}
 				if spawnDir == "" {
 					spawnDir = strings.TrimSpace(leaf.Dir)
 				}
@@ -458,10 +495,18 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap da
 						spawnDir = ws.Root
 					}
 				}
+				spawnTitle := leaf.Title
+				if kind == PaneTerminal && len(leaf.Terms) > 0 {
+					if leaf.Terms[0].CustomTitle {
+						spawnTitle = leaf.Terms[0].Title
+					} else {
+						spawnTitle = ""
+					}
+				}
 				// Never execute leaf.Cmd on resurrection for safety.
 				p := m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{
 					Dir:   spawnDir,
-					Title: leaf.Title,
+					Title: spawnTitle,
 				})
 				res.Panes++
 				if leaf.NodeID > 0 {
@@ -483,6 +528,9 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap da
 						}
 						tdir := strings.TrimSpace(tspec.Dir)
 						if tdir != "" {
+							if !filepath.IsAbs(tdir) {
+								tdir = filepath.Join(ws.Root, tdir)
+							}
 							if st, err := os.Stat(tdir); err != nil || !st.IsDir() {
 								tdir = ws.Root
 							}
@@ -628,13 +676,6 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap da
 	m.activeWSID = createdWS[activeIdx].ID
 	m.mu.Unlock()
 
-	// Refresh git branches outside lock.
-	for _, ws := range createdWS {
-		if st, err := m.backend.GitReadStatus(ctx, ws.Root); err == nil && st.Branch != "" {
-			m.SetWorkspaceBranch(ws.ID, st.Branch)
-		}
-	}
-
 	// Tear down old panes asynchronously.
 	for _, old := range toClose {
 		go closePaneResources(old)
@@ -645,32 +686,55 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap da
 		_ = fo.fc.OpenFile(ctx, fo.path)
 	}
 
-	// Restore agent selections, modes, and persisted sessions safely.
-	for _, at := range agentTasks {
-		if at.agentID != "" && at.agentID != at.ag.Snapshot().AgentID {
-			if err := at.ag.SwitchAgent(at.agentID); err != nil {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("agent switch %q: %v", at.agentID, err))
+	runSlowTasks := func(taskCtx context.Context, recordRes bool) {
+		for _, ws := range createdWS {
+			if m.drainClosed.Load() {
+				return
+			}
+			if st, err := m.backend.GitReadStatus(taskCtx, ws.Root); err == nil && st.Branch != "" {
+				m.SetWorkspaceBranch(ws.ID, st.Branch)
 			}
 		}
-		if at.mode != "" {
-			_ = at.ag.SetMode(at.mode)
-		}
-		if at.providerID != "" && at.model != "" && at.ag.Snapshot().IsNative {
-			_ = at.ag.SetNativeProviderModel(at.providerID, at.model)
-		}
-		if at.sessionID != "" {
-			if at.ag.Snapshot().IsNative {
-				exists, _ := harness.SessionExists("", at.wsRoot, at.sessionID)
-				if !exists {
-					continue
+		for _, at := range agentTasks {
+			if m.drainClosed.Load() {
+				return
+			}
+			if at.agentID != "" && at.agentID != at.ag.Snapshot().AgentID {
+				if err := at.ag.SwitchAgent(at.agentID); err != nil && recordRes {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("agent switch %q: %v", at.agentID, err))
 				}
 			}
-			if err := at.ag.ResumeSession(at.sessionID); err != nil {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("resume agent session %s: %v", at.sessionID, err))
-			} else {
-				res.ResumedAgent++
+			if at.mode != "" {
+				_ = at.ag.SetMode(at.mode)
+			}
+			if at.providerID != "" && at.model != "" && at.ag.Snapshot().IsNative {
+				_ = at.ag.SetNativeProviderModel(at.providerID, at.model)
+			}
+			if at.sessionID != "" {
+				if at.ag.Snapshot().IsNative {
+					exists, _ := harness.SessionExists("", at.wsRoot, at.sessionID)
+					if !exists {
+						continue
+					}
+				}
+				if err := at.ag.ResumeSession(at.sessionID); err != nil {
+					if recordRes {
+						res.Warnings = append(res.Warnings, fmt.Sprintf("resume agent session %s: %v", at.sessionID, err))
+					}
+				} else if recordRes {
+					res.ResumedAgent++
+				}
 			}
 		}
+		if !recordRes {
+			m.emitChange()
+		}
+	}
+
+	if opts.AsyncAgents {
+		go runSlowTasks(context.Background(), false)
+	} else {
+		runSlowTasks(ctx, true)
 	}
 
 	m.emitChange()
@@ -681,15 +745,18 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap da
 // on state changes plus a periodic fallback timer, and supports synchronous
 // pre-exit flushes.
 type SessionAutoSaver struct {
-	mgr      *WorkspaceManager
-	uiFn     func() *WorkbenchUIState
-	debounce time.Duration
-	periodic time.Duration
-	dirtyCh  chan struct{}
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	stopOnce sync.Once
-	saveMu   sync.Mutex
+	mgr       *WorkspaceManager
+	uiFn      func() *WorkbenchUIState
+	debounce  time.Duration
+	periodic  time.Duration
+	dirtyCh   chan struct{}
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+	startOnce sync.Once
+	started   atomic.Bool
+	paused    atomic.Bool
+	stopOnce  sync.Once
+	saveMu    sync.Mutex
 }
 
 func NewSessionAutoSaver(mgr *WorkspaceManager, uiFn func() *WorkbenchUIState) *SessionAutoSaver {
@@ -704,15 +771,36 @@ func NewSessionAutoSaver(mgr *WorkspaceManager, uiFn func() *WorkbenchUIState) *
 	}
 }
 
+// SetPaused suspends or resumes automatic snapshot writes (used in
+// sessionRestore="prompt" mode so an un-restored saved snapshot is never
+// clobbered by a fresh empty workspace).
+func (s *SessionAutoSaver) SetPaused(paused bool) {
+	if s == nil {
+		return
+	}
+	s.paused.Store(paused)
+}
+
+// IsPaused reports whether automatic snapshot writes are currently suspended.
+func (s *SessionAutoSaver) IsPaused() bool {
+	if s == nil {
+		return false
+	}
+	return s.paused.Load()
+}
+
 func (s *SessionAutoSaver) Start() {
 	if s == nil {
 		return
 	}
-	go s.run()
+	s.startOnce.Do(func() {
+		s.started.Store(true)
+		go s.run()
+	})
 }
 
 func (s *SessionAutoSaver) MarkDirty() {
-	if s == nil {
+	if s == nil || s.paused.Load() {
 		return
 	}
 	select {
@@ -722,11 +810,14 @@ func (s *SessionAutoSaver) MarkDirty() {
 }
 
 func (s *SessionAutoSaver) SaveNow() error {
-	if s == nil || s.mgr == nil {
+	if s == nil || s.mgr == nil || s.paused.Load() {
 		return nil
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
+	if s.paused.Load() {
+		return nil
+	}
 	var ui *WorkbenchUIState
 	if s.uiFn != nil {
 		ui = s.uiFn()
@@ -742,7 +833,12 @@ func (s *SessionAutoSaver) StopAndFlush() error {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 	})
-	<-s.doneCh
+	if s.started.Load() {
+		<-s.doneCh
+	}
+	if s.paused.Load() {
+		return nil
+	}
 	return s.SaveNow()
 }
 

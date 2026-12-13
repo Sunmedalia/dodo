@@ -117,9 +117,11 @@ func TestRuntimeDirLengthAndIsolation(t *testing.T) {
 	if dirA == dirB {
 		t.Fatalf("expected distinct runtime dirs for distinct configs, both %s", dirA)
 	}
-	sampleSock := filepath.Join(dirA, "12345678.sock")
-	if len(sampleSock) >= 100 {
-		t.Fatalf("socket path too long for unix sun_path: %d (%s)", len(sampleSock), sampleSock)
+	if runtime.GOOS != "windows" {
+		sampleSock := filepath.Join(dirA, "12345678.sock")
+		if len(sampleSock) >= 100 {
+			t.Fatalf("socket path too long for unix sun_path: %d (%s)", len(sampleSock), sampleSock)
+		}
 	}
 }
 
@@ -400,12 +402,22 @@ func (f *fakeLocalTty) Output() string {
 
 func shortTestDir(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		return t.TempDir()
+	}
 	dir, err := os.MkdirTemp("/tmp", "sb-test-*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
+}
+
+func testDaemonEndpoint(dir, cfgPath, id string) string {
+	if cfgPath == "" {
+		cfgPath = filepath.Join(dir, "cfg.json")
+	}
+	return DaemonEndpoint(dir, cfgPath, id)
 }
 
 func TestServerAttachDetachPingAndCleanup(t *testing.T) {
@@ -423,10 +435,13 @@ func TestServerAttachDetachPingAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	cfgPath := filepath.Join(root, "config.json")
 	// Drop a stale dead-PID entry to verify ListInDir cleans it up.
-	staleSock := filepath.Join(dir, "dead0001.sock")
+	staleSock := testDaemonEndpoint(dir, cfgPath, "dead0001")
 	staleMeta := filepath.Join(dir, "dead0001.json")
-	_ = os.WriteFile(staleSock, nil, 0600)
+	if runtime.GOOS != "windows" {
+		_ = os.WriteFile(staleSock, nil, 0600)
+	}
 	_ = WriteMetadata(staleMeta, Metadata{
 		ProtocolVersion: ProtocolVersion,
 		ID:              "dead0001",
@@ -435,9 +450,9 @@ func TestServerAttachDetachPingAndCleanup(t *testing.T) {
 		SocketPath:      staleSock,
 	})
 
-	sockPath := filepath.Join(dir, "live0001.sock")
+	sockPath := testDaemonEndpoint(dir, cfgPath, "live0001")
 	metaPath := filepath.Join(dir, "live0001.json")
-	srv, err := NewServer("live0001", sockPath, metaPath, filepath.Join(root, "config.json"), "test", root)
+	srv, err := NewServer("live0001", sockPath, metaPath, cfgPath, "test", root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +616,8 @@ func TestServerInitialAttachWatchdog(t *testing.T) {
 		t.Skip("daemon unsupported on this platform")
 	}
 	dir := shortTestDir(t)
-	srv, err := NewServer("wd000001", filepath.Join(dir, "wd000001.sock"), filepath.Join(dir, "wd000001.json"), filepath.Join(dir, "cfg.json"), "test", dir)
+	cfgPath := filepath.Join(dir, "cfg.json")
+	srv, err := NewServer("wd000001", testDaemonEndpoint(dir, cfgPath, "wd000001"), filepath.Join(dir, "wd000001.json"), cfgPath, "test", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,10 +637,10 @@ func TestLegacyDaemonWithoutSafeShutdownRefusedUnlessForced(t *testing.T) {
 	}
 	dir := shortTestDir(t)
 	root := CanonicalPath(t.TempDir())
-	sockPath := filepath.Join(dir, "old00001.sock")
+	sockPath := testDaemonEndpoint(dir, "", "old00001")
 	metaPath := filepath.Join(dir, "old00001.json")
 
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := ListenDaemon(sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -729,9 +745,10 @@ func TestServerShutdownTimeoutAndInProgressCodes(t *testing.T) {
 		t.Skip("daemon unsupported on this platform")
 	}
 	dir := shortTestDir(t)
-	sockPath := filepath.Join(dir, "code0001.sock")
+	cfgPath := filepath.Join(dir, "cfg.json")
+	sockPath := testDaemonEndpoint(dir, cfgPath, "code0001")
 	metaPath := filepath.Join(dir, "code0001.json")
-	srv, err := NewServer("code0001", sockPath, metaPath, filepath.Join(dir, "cfg.json"), "test", dir)
+	srv, err := NewServer("code0001", sockPath, metaPath, cfgPath, "test", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -853,11 +870,7 @@ func TestReloadConfigBroadcastScopesByConfigAndExcludesSender(t *testing.T) {
 	if !Supported() {
 		t.Skip("daemon unsupported on this platform")
 	}
-	dir, err := os.MkdirTemp("/tmp", "sb-reload-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := shortTestDir(t)
 
 	cfgA := filepath.Join(t.TempDir(), "config-a.json")
 	cfgB := filepath.Join(t.TempDir(), "config-b.json")
@@ -865,21 +878,21 @@ func TestReloadConfigBroadcastScopesByConfigAndExcludesSender(t *testing.T) {
 	rootA2 := t.TempDir()
 	rootB := t.TempDir()
 
-	srvA1, err := NewServer("sender01", filepath.Join(dir, "sender01.sock"), filepath.Join(dir, "sender01.json"), cfgA, "test", rootA1)
+	srvA1, err := NewServer("sender01", testDaemonEndpoint(dir, cfgA, "sender01"), filepath.Join(dir, "sender01.json"), cfgA, "test", rootA1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srvA1.Start(5 * time.Second)
 	defer srvA1.Close()
 
-	srvA2, err := NewServer("siblin01", filepath.Join(dir, "siblin01.sock"), filepath.Join(dir, "siblin01.json"), cfgA, "test", rootA2)
+	srvA2, err := NewServer("siblin01", testDaemonEndpoint(dir, cfgA, "siblin01"), filepath.Join(dir, "siblin01.json"), cfgA, "test", rootA2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srvA2.Start(5 * time.Second)
 	defer srvA2.Close()
 
-	srvB, err := NewServer("otherc01", filepath.Join(dir, "otherc01.sock"), filepath.Join(dir, "otherc01.json"), cfgB, "test", rootB)
+	srvB, err := NewServer("otherc01", testDaemonEndpoint(dir, cfgB, "otherc01"), filepath.Join(dir, "otherc01.json"), cfgB, "test", rootB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,15 +930,11 @@ func TestRequestIdleShutdownRefusesAttachedAndTerminals(t *testing.T) {
 	if !Supported() {
 		t.Skip("daemon mode unsupported")
 	}
-	dir, err := os.MkdirTemp("/tmp", "sb-idle-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := shortTestDir(t)
 
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	root := t.TempDir()
-	srv, err := NewServer("idle0001", filepath.Join(dir, "idle0001.sock"), filepath.Join(dir, "idle0001.json"), cfgPath, "0.5.5", root)
+	srv, err := NewServer("idle0001", testDaemonEndpoint(dir, cfgPath, "idle0001"), filepath.Join(dir, "idle0001.json"), cfgPath, "0.5.5", root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -995,14 +1004,10 @@ func TestLegacyDaemonWithoutIdleShutdownRefusedForIdleStop(t *testing.T) {
 	if !Supported() {
 		t.Skip("daemon mode unsupported")
 	}
-	dir, err := os.MkdirTemp("/tmp", "sb-legacy-idle-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := shortTestDir(t)
 
 	root := t.TempDir()
-	sockPath := filepath.Join(dir, "oldidle1.sock")
+	sockPath := testDaemonEndpoint(dir, "", "oldidle1")
 	metaPath := filepath.Join(dir, "oldidle1.json")
 	if err := WriteMetadata(metaPath, Metadata{
 		ProtocolVersion: ProtocolVersion,
@@ -1016,7 +1021,7 @@ func TestLegacyDaemonWithoutIdleShutdownRefusedForIdleStop(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := ListenDaemon(sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1140,9 +1145,10 @@ func TestADEMetadataOmitEmptyAndStatePropagation(t *testing.T) {
 	}
 	dir := shortTestDir(t)
 	root := CanonicalPath(t.TempDir())
-	sockPath := filepath.Join(dir, "ade00001.sock")
+	cfgPath := filepath.Join(root, "config.json")
+	sockPath := testDaemonEndpoint(dir, cfgPath, "ade00001")
 	metaPath := filepath.Join(dir, "ade00001.json")
-	srv, err := NewServer("ade00001", sockPath, metaPath, filepath.Join(root, "config.json"), "test", root)
+	srv, err := NewServer("ade00001", sockPath, metaPath, cfgPath, "test", root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1215,9 +1221,10 @@ func TestAttachWithOptionsForwardsWorkspaceMode(t *testing.T) {
 
 	dir := shortTestDir(t)
 	root := CanonicalPath(t.TempDir())
-	sockPath := filepath.Join(dir, "att00001.sock")
+	cfgPath := filepath.Join(root, "config.json")
+	sockPath := testDaemonEndpoint(dir, cfgPath, "att00001")
 	metaPath := filepath.Join(dir, "att00001.json")
-	srv, err := NewServer("att00001", sockPath, metaPath, filepath.Join(root, "config.json"), "test", root)
+	srv, err := NewServer("att00001", sockPath, metaPath, cfgPath, "test", root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1279,9 +1286,10 @@ func TestIdleShutdownProtectsRunningLanes(t *testing.T) {
 	}
 	dir := shortTestDir(t)
 	root := CanonicalPath(t.TempDir())
-	sockPath := filepath.Join(dir, "lane0001.sock")
+	cfgPath := filepath.Join(root, "config.json")
+	sockPath := testDaemonEndpoint(dir, cfgPath, "lane0001")
 	metaPath := filepath.Join(dir, "lane0001.json")
-	srv, err := NewServer("lane0001", sockPath, metaPath, filepath.Join(root, "config.json"), "test", root)
+	srv, err := NewServer("lane0001", sockPath, metaPath, cfgPath, "test", root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1312,7 +1320,7 @@ func TestIdleShutdownProtectsRunningLanes(t *testing.T) {
 
 	// 2. Direct server-side ModeShutdown{IdleOnly: true} (without client Ping precheck)
 	// must also refuse when RunningLanes > 0.
-	conn, err := net.DialTimeout("unix", sockPath, time.Second)
+	conn, err := DialDaemonContext(context.Background(), sockPath, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1367,9 +1375,10 @@ func TestServerSubscribeStreamingAndValidation(t *testing.T) {
 	}
 	dir := shortTestDir(t)
 	root := CanonicalPath(t.TempDir())
-	sockPath := filepath.Join(dir, "sub00001.sock")
+	cfgPath := filepath.Join(root, "config.json")
+	sockPath := testDaemonEndpoint(dir, cfgPath, "sub00001")
 	metaPath := filepath.Join(dir, "sub00001.json")
-	srv, err := NewServer("sub00001", sockPath, metaPath, filepath.Join(root, "config.json"), "test", root)
+	srv, err := NewServer("sub00001", sockPath, metaPath, cfgPath, "test", root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1421,9 +1430,10 @@ func TestServerSubscribeShutdownUnblocksSlowClient(t *testing.T) {
 	}
 	dir := shortTestDir(t)
 	root := CanonicalPath(t.TempDir())
-	sockPath := filepath.Join(dir, "slow0001.sock")
+	cfgPath := filepath.Join(root, "config.json")
+	sockPath := testDaemonEndpoint(dir, cfgPath, "slow0001")
 	metaPath := filepath.Join(dir, "slow0001.json")
-	srv, err := NewServer("slow0001", sockPath, metaPath, filepath.Join(root, "config.json"), "test", root)
+	srv, err := NewServer("slow0001", sockPath, metaPath, cfgPath, "test", root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1447,7 +1457,7 @@ func TestServerSubscribeShutdownUnblocksSlowClient(t *testing.T) {
 	srv.Start(10 * time.Second)
 
 	// Dial and complete handshake, then stop reading to fill kernel socket buffer.
-	conn, err := net.DialTimeout("unix", sockPath, time.Second)
+	conn, err := DialDaemonContext(context.Background(), sockPath, time.Second)
 	if err != nil {
 		srv.Close()
 		t.Fatal(err)
@@ -1486,9 +1496,10 @@ func TestAttachedClientsStateAndIdleShutdown(t *testing.T) {
 	}
 	dir := shortTestDir(t)
 	root := CanonicalPath(t.TempDir())
-	sockPath := filepath.Join(dir, "multi001.sock")
+	cfgPath := filepath.Join(root, "config.json")
+	sockPath := testDaemonEndpoint(dir, cfgPath, "multi001")
 	metaPath := filepath.Join(dir, "multi001.json")
-	srv, err := NewServer("multi001", sockPath, metaPath, filepath.Join(root, "config.json"), "test", root)
+	srv, err := NewServer("multi001", sockPath, metaPath, cfgPath, "test", root)
 	if err != nil {
 		t.Fatal(err)
 	}

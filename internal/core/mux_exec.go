@@ -389,28 +389,33 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 
 func (m *WorkspaceManager) paneCurrentSeq(paneID int) uint64 {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	var termTab *TerminalTab
+	var agentSeq uint64
 	for _, ws := range m.workspaces {
 		if p := ws.Panes[paneID]; p != nil {
 			switch p.Kind {
 			case PaneTerminal:
 				if t := p.ActiveTerminal(); t != nil && t.Session != nil {
-					if t.Session.HasPendingOutput() {
-						t.VTMu.Lock()
-						t.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
-						t.VTMu.Unlock()
-					}
-					return t.Session.CurrentFeedSeq()
+					termTab = t
 				}
 			case PaneAgent:
 				if p.Agent != nil {
-					return p.Agent.Revision()
+					agentSeq = p.Agent.Revision()
 				}
 			}
-			return 0
+			break
 		}
 	}
-	return 0
+	m.mu.RUnlock()
+	if termTab != nil {
+		if termTab.Session.HasPendingOutput() {
+			termTab.VTMu.Lock()
+			termTab.FlushOutputLocked(TermDrainBudgetBytes, maxTermFlushChunks)
+			termTab.VTMu.Unlock()
+		}
+		return termTab.Session.CurrentFeedSeq()
+	}
+	return agentSeq
 }
 
 // --- Exec (Stateless Fast Default + Optional --in-pane Real PTY Shell Execution) ---

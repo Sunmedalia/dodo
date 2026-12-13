@@ -125,9 +125,10 @@ func (m *WorkspaceManager) OpenOrTogglePopup(opts PopupOptions) (*FloatingPane, 
 		NextTabID: 1,
 	}
 	m.spawnTerminalTabWithOptsLocked(ws, p, terminalSpawnOpts{
-		Dir:   opts.Dir,
-		Title: title,
-		Cmd:   cmdStr,
+		Dir:       opts.Dir,
+		Title:     title,
+		Cmd:       cmdStr,
+		DirectCmd: cmdStr != "" && closeOnExit,
 	})
 	fp := &FloatingPane{
 		Pane:        p,

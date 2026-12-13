@@ -122,7 +122,7 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badgeSt = a.styles.Accent.Bold(true)
 	}
 
-	closable := len(ws.Layout.LeafIDs()) > 1
+	closable := len(a.curView.LeafIDs) > 1
 	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
 	if inner.W < 6 || inner.H < 2 {
 		return
@@ -471,11 +471,12 @@ func (a *App) drawStyledHighlightedLine(x, y, maxW int, line string, spans []syn
 }
 
 func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	fc := paneFilesCtrl(ws, p)
 	if p == nil || fc == nil {
 		return

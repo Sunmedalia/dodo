@@ -187,3 +187,124 @@ func TestSessionAutoSaverStopAndFlush(t *testing.T) {
 		t.Fatalf("expected 1 workspace in flushed snapshot, got %d", len(snap.Workspaces))
 	}
 }
+
+func TestSessionAutoSaverPausedAndUnstartedStop(t *testing.T) {
+	root := t.TempDir()
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        root,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	snapPath := filepath.Join(t.TempDir(), "prompt.json")
+	mgr.SetSessionSnapshotPath(snapPath)
+	sentinel := []byte(`{"version":2,"workspaces":[{"workspace":"original"}]}`)
+	if err := os.WriteFile(snapPath, sentinel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. StopAndFlush without Start must NOT deadlock, and paused saver must NOT clobber disk.
+	saver := NewSessionAutoSaver(mgr, nil)
+	saver.SetPaused(true)
+	saver.MarkDirty()
+	if err := saver.SaveNow(); err != nil {
+		t.Fatalf("paused SaveNow failed: %v", err)
+	}
+	if err := saver.StopAndFlush(); err != nil {
+		t.Fatalf("paused unstarted StopAndFlush failed: %v", err)
+	}
+	got, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(sentinel) {
+		t.Fatalf("paused SessionAutoSaver overwrote saved snapshot: got %s", string(got))
+	}
+
+	// 2. UIStateProvider preserves sidebar state when RPC saves with nil ui.
+	sideOpen := false
+	mgr.SetUIStateProvider(func() *WorkbenchUIState {
+		return &WorkbenchUIState{SidebarOpen: &sideOpen, SidebarWidth: 34}
+	})
+	_, saved, err := mgr.SaveWorkbenchSnapshot(snapPath, nil)
+	if err != nil {
+		t.Fatalf("SaveWorkbenchSnapshot with provider failed: %v", err)
+	}
+	if saved.SidebarOpen == nil || *saved.SidebarOpen != false || saved.SidebarWidth != 34 {
+		t.Fatalf("expected UIStateProvider sidebar state preserved, got open=%v width=%d", saved.SidebarOpen, saved.SidebarWidth)
+	}
+}
+
+func TestSessionRestorePreservesSubTab0CWDAndClosesFloatingPopup(t *testing.T) {
+	root := t.TempDir()
+	dir0 := filepath.Join(root, "tab0dir")
+	dir1 := filepath.Join(root, "tab1dir")
+	if err := os.MkdirAll(dir0, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr1 := NewWorkspaceManager(ManagerOptions{
+		Root:        root,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr1.Close()
+
+	termPane := mgr1.FocusKind(PaneTerminal)
+	if termPane == nil {
+		t.Fatal("expected terminal pane")
+	}
+	mgr1.mu.Lock()
+	termPane.Terms[0].Dir = dir0
+	termPane.Terms[0].Title = "first-tab"
+	termPane.Terms[0].CustomTitle = true
+	ws1 := mgr1.activeWorkspaceLocked()
+	t1 := mgr1.spawnTerminalTabWithOptsLocked(ws1, termPane, terminalSpawnOpts{Dir: dir1, Title: "second-tab"})
+	_ = t1
+	// Active sub-tab is now index 1 (dir1), while sub-tab 0 is dir0.
+	mgr1.mu.Unlock()
+
+	snap := mgr1.DumpWorkbenchSnapshot(nil)
+
+	mgr2 := NewWorkspaceManager(ManagerOptions{
+		Root:        root,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr2.Close()
+
+	// Open a floating popup in mgr2 before restoring, to verify it is cleaned up on restore.
+	if _, err := mgr2.OpenOrTogglePopup(PopupOptions{Title: "temp-popup"}); err != nil {
+		t.Fatalf("OpenOrTogglePopup failed: %v", err)
+	}
+	if _, err := mgr2.RestoreWorkbenchSnapshot(context.Background(), snap); err != nil {
+		t.Fatalf("RestoreWorkbenchSnapshot failed: %v", err)
+	}
+
+	rws := mgr2.ActiveWorkspace()
+	if rws.Floating != nil {
+		t.Fatalf("expected old floating popup cleared on restore, got %+v", rws.Floating)
+	}
+	var restoredTerm *Pane
+	for _, p := range rws.Panes {
+		if p != nil && p.Kind == PaneTerminal {
+			restoredTerm = p
+			break
+		}
+	}
+	if restoredTerm == nil || len(restoredTerm.Terms) != 2 {
+		t.Fatalf("expected restored terminal pane with 2 sub-tabs, got %+v", restoredTerm)
+	}
+	if restoredTerm.Terms[0].Dir != dir0 || restoredTerm.Terms[0].Title != "first-tab" {
+		t.Fatalf("sub-tab 0 CWD/title clobbered: got dir=%q title=%q, want dir=%q title=first-tab",
+			restoredTerm.Terms[0].Dir, restoredTerm.Terms[0].Title, dir0)
+	}
+	if restoredTerm.Terms[1].Dir != dir1 || restoredTerm.Terms[1].Title != "second-tab" || restoredTerm.ActiveTab != 1 {
+		t.Fatalf("sub-tab 1 mismatch: got dir=%q title=%q activeTab=%d",
+			restoredTerm.Terms[1].Dir, restoredTerm.Terms[1].Title, restoredTerm.ActiveTab)
+	}
+}

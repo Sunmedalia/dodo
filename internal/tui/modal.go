@@ -702,6 +702,18 @@ func (a *App) openCommandPalette() {
 			a.restoreSessionSnapshotNow()
 		}},
 	)
+	if a.sessionSaver != nil && a.sessionSaver.IsPaused() {
+		items = append(items, ModalItem{
+			Label:  "Session: Resume Auto-Save (Discard Saved Snapshot)",
+			Detail: "Start auto-saving the current workspace instead of keeping the un-restored snapshot",
+			Action: func() {
+				a.pauseSessionAutoSave = false
+				a.sessionSaver.SetPaused(false)
+				a.sessionSaver.MarkDirty()
+				a.Toast("Session auto-save resumed")
+			},
+		})
+	}
 	if a.daemon != nil {
 		items = append(items,
 			ModalItem{Label: "Detach from Daemon", Detail: "Leave workspaces running in background", Badge: "Ctrl+Q", Action: func() {
@@ -736,7 +748,7 @@ func (a *App) openWorkspaceTabsDropdown(anchor core.Rect) {
 }
 
 func (a *App) openWorkspaceTabsPicker(anchor *core.Rect) {
-	wsID, tabs := a.mgr.WorkspaceTabs()
+	wsID, tabs := a.currentWorkspaceTabs()
 	items := make([]ModalItem, 0, len(tabs))
 	selected := 0
 	for i, tab := range tabs {

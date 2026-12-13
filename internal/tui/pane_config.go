@@ -3554,7 +3554,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	if a.ascii {
 		title = "* Settings"
 	}
-	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
+	closable := len(a.curView.LeafIDs) > 1
 	badge := "Esc close"
 	if v.edit != nil || cur.filtering || cur.filter != "" || len(v.stack) > 1 {
 		badge = "Esc back"
@@ -3781,11 +3781,12 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 }
 
 func (a *App) handleConfigKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil || p.Kind != core.PaneConfig {
 		return
 	}

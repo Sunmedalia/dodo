@@ -113,11 +113,17 @@ func (v *termPaneView) exitToLive(tab *core.TerminalTab) {
 }
 
 func (a *App) enterTerminalCopyMode(startSearch, backward, startHints bool) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	var p *core.Pane
+	if vs.Floating != nil && vs.Floating.Visible && vs.Floating.Pane != nil {
+		p = vs.Floating.Pane
+	} else {
+		p = vs.ActivePane
+	}
 	if p == nil || p.Kind != core.PaneTerminal {
 		a.Toast("Focus a terminal pane to use Copy Mode")
 		return
@@ -324,7 +330,7 @@ func (v *termPaneView) extractSelectionLocked(sess *terminal.Session, sbLen, w i
 	return strings.Join(lines, "\n")
 }
 
-func (v *termPaneView) runRegexSearchLocked(sess *terminal.Session, sbLen, vtW, vtH int) {
+func (v *termPaneView) runRegexSearchLocked(sess *terminal.Session, sbLen, vtW, vtH int, incremental bool) {
 	v.matches = nil
 	v.matchIdx = -1
 	v.searchRegexErr = ""
@@ -338,8 +344,20 @@ func (v *termPaneView) runRegexSearchLocked(sess *terminal.Session, sbLen, vtW, 
 		re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(q))
 	}
 	totalRows := sbLen + vtH
+	startRow, endRow := 0, totalRows
+	// Keep live incremental typing responsive even with 100k-line scrollback by
+	// scanning a bounded 5,000-row window around the cursor; Enter scans everything.
+	const maxIncrementalRows = 5000
+	if incremental && totalRows > maxIncrementalRows {
+		startRow = max(0, v.cursorAbsRow-maxIncrementalRows/2)
+		endRow = startRow + maxIncrementalRows
+		if endRow > totalRows {
+			endRow = totalRows
+			startRow = max(0, endRow-maxIncrementalRows)
+		}
+	}
 	const maxMatches = 2000
-	for r := 0; r < totalRows && len(v.matches) < maxMatches; r++ {
+	for r := startRow; r < endRow && len(v.matches) < maxMatches; r++ {
 		line, colOfByte, _ := termRowTextLocked(sess, sbLen, r, vtW)
 		if line == "" {
 			continue
@@ -706,7 +724,7 @@ func (a *App) handleTerminalSearchKey(tab *core.TerminalTab, v *termPaneView, e 
 		sbLen := tab.Session.VT.ScrollbackLen()
 		vtW := max(1, tab.Session.VT.Width())
 		vtH := max(1, tab.Session.VT.Height())
-		v.runRegexSearchLocked(tab.Session, sbLen, vtW, vtH)
+		v.runRegexSearchLocked(tab.Session, sbLen, vtW, vtH, false)
 		v.jumpToMatch(tab, sbLen, vtW, vtH)
 		tab.VTMu.Unlock()
 		v.mode = termModeCopy
@@ -726,19 +744,19 @@ func (a *App) handleTerminalSearchKey(tab *core.TerminalTab, v *termPaneView, e 
 			return
 		}
 	}
-	// Live incremental search update.
+	// Live incremental search update (bounded window for instant feedback).
 	tab.VTMu.Lock()
 	sbLen := tab.Session.VT.ScrollbackLen()
 	vtW := max(1, tab.Session.VT.Width())
 	vtH := max(1, tab.Session.VT.Height())
-	v.runRegexSearchLocked(tab.Session, sbLen, vtW, vtH)
+	v.runRegexSearchLocked(tab.Session, sbLen, vtW, vtH, true)
 	v.jumpToMatch(tab, sbLen, vtW, vtH)
 	tab.VTMu.Unlock()
 }
 
 var (
 	termHintURLRe  = regexp.MustCompile(`https?://[^\s<>"'\)\]\},;]+`)
-	termHintPathRe = regexp.MustCompile(`(?:~|\.\.?|/)?[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+(?::(\d+)(?::(\d+))?)?`)
+	termHintPathRe = regexp.MustCompile(`(?:(?:~|\.\.?|/|\\|[A-Za-z]:\\)?[A-Za-z0-9_.\-]+(?:[/\\][A-Za-z0-9_.\-]+)+(?::(\d+)(?::(\d+))?)?|\b[A-Za-z0-9_\-]+\.[A-Za-z0-9]{1,10}:(\d+)(?::(\d+))?)`)
 )
 
 func generateHintLabels(n int) []string {
@@ -779,18 +797,25 @@ func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab *core.
 		wsRoot = ws.Root
 	}
 
+	type snapRow struct {
+		absRow    int
+		line      string
+		colOfByte []int
+		osc8      []termHint
+	}
+
+	// Snapshot visible rows and OSC 8 hyperlinks under VTMu, then release VTMu
+	// BEFORE running regex scans and os.Stat file path resolution.
 	tab.VTMu.Lock()
 	sbLen := tab.Session.VT.ScrollbackLen()
 	vtW := max(1, tab.Session.VT.Width())
 	vtH := max(1, tab.Session.VT.Height())
 	topAbs := max(0, sbLen-tab.Scroll)
 
-	seenSpan := map[string]bool{}
-	var found []termHint
-
+	rows := make([]snapRow, 0, vtH)
 	for row := 0; row < vtH; row++ {
 		absRow := topAbs + row
-		// 1. Scan embedded OSC 8 hyperlinks directly from cells.
+		var osc8 []termHint
 		for col := 0; col < vtW; {
 			cell := termAbsCellAtLocked(tab.Session, sbLen, absRow, col)
 			if cell != nil && cell.Link.URL != "" {
@@ -803,25 +828,42 @@ func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab *core.
 					}
 					col++
 				}
-				key := fmt.Sprintf("%d:%d:%s", absRow, sc, linkURL)
-				if !seenSpan[key] {
-					seenSpan[key] = true
-					found = append(found, termHint{
-						kind:     termHintURL,
-						target:   linkURL,
-						display:  linkURL,
-						absRow:   absRow,
-						startCol: sc,
-						endCol:   col,
-					})
-				}
+				osc8 = append(osc8, termHint{
+					kind:     termHintURL,
+					target:   linkURL,
+					display:  linkURL,
+					absRow:   absRow,
+					startCol: sc,
+					endCol:   col,
+				})
 				continue
 			}
 			col++
 		}
-
-		// 2. Scan plain text for URLs and existing file[:line[:col]] paths.
 		line, colOfByte, _ := termRowTextLocked(tab.Session, sbLen, absRow, vtW)
+		rows = append(rows, snapRow{
+			absRow:    absRow,
+			line:      line,
+			colOfByte: colOfByte,
+			osc8:      osc8,
+		})
+	}
+	tab.VTMu.Unlock()
+
+	seenSpan := map[string]bool{}
+	var found []termHint
+
+	for _, sr := range rows {
+		absRow := sr.absRow
+		for _, link := range sr.osc8 {
+			key := fmt.Sprintf("%d:%d:%s", absRow, link.startCol, link.target)
+			if !seenSpan[key] {
+				seenSpan[key] = true
+				found = append(found, link)
+			}
+		}
+		line := sr.line
+		colOfByte := sr.colOfByte
 		if line == "" {
 			continue
 		}
@@ -851,18 +893,25 @@ func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab *core.
 			if strings.HasPrefix(full, "http://") || strings.HasPrefix(full, "https://") {
 				continue
 			}
-			// Skip substrings inside an already matched URL on this row.
 			if sub[0] >= 3 && strings.Contains(line[max(0, sub[0]-8):sub[0]], "://") {
 				continue
 			}
 			pathPart := full
 			lineNum, colNum := 0, 0
+			// Alternative 1 capture groups: sub[2..3] = line, sub[4..5] = col.
+			// Alternative 2 (root file:line) capture groups: sub[6..7] = line, sub[8..9] = col.
 			if sub[2] >= 0 && sub[3] > sub[2] {
 				pathPart = full[:sub[2]-sub[0]-1]
 				lineNum, _ = strconv.Atoi(line[sub[2]:sub[3]])
-			}
-			if sub[4] >= 0 && sub[5] > sub[4] {
-				colNum, _ = strconv.Atoi(line[sub[4]:sub[5]])
+				if sub[4] >= 0 && sub[5] > sub[4] {
+					colNum, _ = strconv.Atoi(line[sub[4]:sub[5]])
+				}
+			} else if len(sub) >= 8 && sub[6] >= 0 && sub[7] > sub[6] {
+				pathPart = full[:sub[6]-sub[0]-1]
+				lineNum, _ = strconv.Atoi(line[sub[6]:sub[7]])
+				if len(sub) >= 10 && sub[8] >= 0 && sub[9] > sub[8] {
+					colNum, _ = strconv.Atoi(line[sub[8]:sub[9]])
+				}
 			}
 			resolved := resolveHintFilePath(pathPart, cwd, wsRoot)
 			if resolved == "" || sub[0] >= len(colOfByte) {
@@ -887,7 +936,6 @@ func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab *core.
 			})
 		}
 	}
-	tab.VTMu.Unlock()
 
 	labels := generateHintLabels(len(found))
 	for i := range found {
@@ -902,6 +950,10 @@ func resolveHintFilePath(raw, cwd, wsRoot string) string {
 	p := strings.TrimSpace(raw)
 	if p == "" {
 		return ""
+	}
+	// Normalize Windows backslashes on POSIX or vice versa for relative paths.
+	if runtime.GOOS != "windows" && strings.Contains(p, `\`) {
+		p = strings.ReplaceAll(p, `\`, "/")
 	}
 	if strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -1032,6 +1084,24 @@ func (a *App) openFileAtLine(ws *core.Workspace, path string, line int) {
 	}
 }
 
+func (a *App) activeClientEnv(key string) string {
+	if a.mirror != nil {
+		if a.activeClientID != 0 {
+			if c := a.mirror.find(a.activeClientID); c != nil {
+				return c.env[key]
+			}
+		}
+		if len(a.mirror.clients) > 0 {
+			last := a.mirror.clients[len(a.mirror.clients)-1]
+			if last != nil {
+				return last.env[key]
+			}
+		}
+		return ""
+	}
+	return os.Getenv(key)
+}
+
 func (a *App) openTerminalURL(rawURL string) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Scheme == "" {
@@ -1043,15 +1113,16 @@ func (a *App) openTerminalURL(rawURL string) {
 		a.Toast("Blocked unsupported URL scheme: " + scheme)
 		return
 	}
-	if os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CONNECTION") != "" {
-		a.copyToClipboardWithOSC52(rawURL, "SSH session — copied URL to clipboard")
+	cleanURL := u.String()
+	if a.activeClientEnv("SSH_TTY") != "" || a.activeClientEnv("SSH_CONNECTION") != "" {
+		a.copyToClipboardWithOSC52(cleanURL, "SSH session — copied URL to clipboard")
 		return
 	}
-	if err := launchExternalURL(rawURL); err != nil {
-		a.copyToClipboardWithOSC52(rawURL, "Copied URL (open failed)")
+	if err := launchExternalURL(cleanURL); err != nil {
+		a.copyToClipboardWithOSC52(cleanURL, "Copied URL (open failed)")
 		return
 	}
-	a.Toast("Opened " + fitLabel(rawURL, 48))
+	a.Toast("Opened " + fitLabel(cleanURL, 48))
 }
 
 func launchExternalURL(rawURL string) error {
@@ -1064,7 +1135,11 @@ func launchExternalURL(rawURL string) error {
 	default:
 		cmd = exec.Command("xdg-open", rawURL)
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // copyToClipboardWithOSC52 writes text to the local OS clipboard AND forwards

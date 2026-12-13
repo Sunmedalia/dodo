@@ -2,8 +2,10 @@ package terminal
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -40,6 +42,15 @@ func TestPrepareShellIntegrationZeroConfig(t *testing.T) {
 		t.Fatalf("expected DODO_BASH_LOGIN=1, got %q", loginFlag)
 	}
 
+	// bash positional script argument must skip injection
+	args, env = prepareShellIntegration("/bin/bash", []string{"script.sh"}, nil, true)
+	if len(args) != 1 || args[0] != "script.sh" {
+		t.Fatalf("bash positional script arg must skip injection, got args=%v", args)
+	}
+	if _, ok := envLookup(env, "DODO_SHELL_INTEGRATION_DIR"); ok {
+		t.Fatalf("bash positional script arg must not set DODO_SHELL_INTEGRATION_DIR")
+	}
+
 	// fish: prepends vendor_conf.d root to XDG_DATA_DIRS
 	args, env = prepareShellIntegration("/opt/homebrew/bin/fish", nil, []string{"XDG_DATA_DIRS=/usr/share"}, true)
 	if len(args) != 0 {
@@ -54,10 +65,19 @@ func TestPrepareShellIntegrationZeroConfig(t *testing.T) {
 		t.Fatalf("expected fish vendor_conf.d script: %v", err)
 	}
 
-	// pwsh: injects -NoLogo -NoExit -File
+	// pwsh: injects -NoLogo -NoProfile -NoExit -File (so $PROFILE runs once)
 	args, _ = prepareShellIntegration("pwsh", nil, nil, true)
-	if len(args) < 4 || args[2] != "-File" || !strings.HasSuffix(args[3], "dodo-init.ps1") {
-		t.Fatalf("expected pwsh -File init, got %v", args)
+	if len(args) < 5 || args[1] != "-NoProfile" || args[3] != "-File" || !strings.HasSuffix(args[4], "dodo-init.ps1") {
+		t.Fatalf("expected pwsh -NoLogo -NoProfile -NoExit -File init, got %v", args)
+	}
+
+	// zsh .zshenv shim must preserve XDG ZDOTDIR set by user's ~/.zshenv
+	zshenvBytes, err := os.ReadFile(filepath.Join(zdot, ".zshenv"))
+	if err != nil {
+		t.Fatalf("read .zshenv shim: %v", err)
+	}
+	if !strings.Contains(string(zshenvBytes), `DODO_ORIG_ZDOTDIR="${ZDOTDIR}"`) {
+		t.Fatalf("zsh .zshenv shim missing XDG ZDOTDIR preservation:\n%s", string(zshenvBytes))
 	}
 
 	// Opt-out via env var or disabled flag
@@ -94,6 +114,8 @@ func TestModernOSC9_99_777_8AndPromptRows(t *testing.T) {
 	b64Body := base64.StdEncoding.EncodeToString([]byte("All 42 checks green"))
 	sess.Feed([]byte("\x1b]99;i=job1:d=0:p=title:u=2;CI Pipeline\x1b\\"))
 	sess.Feed([]byte("\x1b]99;i=job1:d=1:p=body:e=1;" + b64Body + "\x1b\\"))
+	// Non-notification Kitty OSC 99 parts (close, icon, query) must NOT emit garbled notifications.
+	sess.Feed([]byte("\x1b]99;i=job2:p=close;\x1b\\\x1b]99;i=job3:p=icon;base64data\x1b\\\x1b]99;i=job4:p=?;\x1b\\"))
 
 	if len(gotNotifs) != 3 {
 		t.Fatalf("expected 3 notifications (osc9, osc777, osc99), got %+v", gotNotifs)
@@ -123,5 +145,50 @@ func TestModernOSC9_99_777_8AndPromptRows(t *testing.T) {
 	rows := sess.PromptRows()
 	if len(rows) < 2 || rows[1] <= rows[0] {
 		t.Fatalf("expected >=2 ascending prompt rows, got %v", rows)
+	}
+}
+
+func TestShellIntegrationRejectsSymlinksAndScopesFallbackByUID(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		fb := shellIntegrationFallbackBase()
+		wantSuffix := fmt.Sprintf("dodo-%d", os.Getuid())
+		if !strings.HasSuffix(fb, wantSuffix) {
+			t.Fatalf("fallback dir %q must include UID suffix %q", fb, wantSuffix)
+		}
+	}
+
+	// 1. Symlink at appBase must fail-closed.
+	tmp := t.TempDir()
+	decoy := filepath.Join(tmp, "decoy")
+	if err := os.MkdirAll(decoy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symBase := filepath.Join(tmp, "dodo-link")
+	if err := os.Symlink(decoy, symBase); err != nil {
+		t.Skipf("symlink unsupported in test environment: %v", err)
+	}
+	if _, err := ensureShellIntegrationDirAt(symBase); err == nil {
+		t.Fatal("expected symlinked shell integration base dir to fail-closed")
+	}
+
+	// 2. Clean base succeeds and writes 0600 files; replacing .zshrc with a symlink fails closed.
+	goodBase := filepath.Join(tmp, "dodo-good")
+	root, err := ensureShellIntegrationDirAt(goodBase)
+	if err != nil {
+		t.Fatalf("ensureShellIntegrationDirAt clean base failed: %v", err)
+	}
+	zshrc := filepath.Join(root, "zsh", ".zshrc")
+	if err := os.Remove(zshrc); err != nil {
+		t.Fatal(err)
+	}
+	evil := filepath.Join(tmp, "evil.zsh")
+	if err := os.WriteFile(evil, []byte("echo pwned\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(evil, zshrc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureShellIntegrationDirAt(goodBase); err == nil {
+		t.Fatal("expected symlinked .zshrc file to fail-closed")
 	}
 }

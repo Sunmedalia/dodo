@@ -3,9 +3,11 @@ package terminal
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -66,36 +68,13 @@ func shellKindFromPath(shell string) string {
 	}
 }
 
-func ensureShellIntegrationDir() (string, error) {
-	shellIntDirMu.Lock()
-	defer shellIntDirMu.Unlock()
-
-	if shellIntDirPath != "" {
-		if st, err := os.Stat(shellIntDirPath); err == nil && st.IsDir() {
-			return shellIntDirPath, nil
-		}
-	}
-
+func shellIntegrationFiles() map[string]string {
 	zshSnippet, _ := ShellInitScript("zsh")
 	bashSnippet, _ := ShellInitScript("bash")
 	fishSnippet, _ := ShellInitScript("fish")
 	pwshSnippet, _ := ShellInitScript("pwsh")
 
-	h := sha256.New()
-	h.Write([]byte("dodo-si-v1\n"))
-	h.Write([]byte(zshSnippet))
-	h.Write([]byte(bashSnippet))
-	h.Write([]byte(fishSnippet))
-	h.Write([]byte(pwshSnippet))
-	tag := hex.EncodeToString(h.Sum(nil))[:12]
-
-	cacheBase, err := os.UserCacheDir()
-	if err != nil || cacheBase == "" {
-		cacheBase = os.TempDir()
-	}
-	root := filepath.Join(cacheBase, "dodo", "shell-integration", tag)
-
-	files := map[string]string{
+	return map[string]string{
 		filepath.Join("zsh", "dodo-init.zsh"): zshSnippet,
 		filepath.Join("zsh", ".zshenv"): `# Dodo zero-config zsh integration shim
 __dodo_si_dir="${ZDOTDIR}"
@@ -106,6 +85,9 @@ else
 fi
 if [[ -f "${ZDOTDIR:-$HOME}/.zshenv" ]]; then
   builtin source "${ZDOTDIR:-$HOME}/.zshenv"
+fi
+if [[ -n "${ZDOTDIR:-}" && "${ZDOTDIR}" != "${__dodo_si_dir}" ]]; then
+  DODO_ORIG_ZDOTDIR="${ZDOTDIR}"
 fi
 if [[ -o interactive && -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
   ZDOTDIR="${__dodo_si_dir}"
@@ -153,6 +135,9 @@ if [[ -n "${DODO_BASH_LOGIN:-}" ]]; then
   elif [[ -r "$HOME/.profile" ]]; then
     source "$HOME/.profile"
   fi
+  if [[ -z "$(trap -p EXIT)" ]]; then
+    trap '[[ -r "$HOME/.bash_logout" ]] && source "$HOME/.bash_logout"; [[ -r /etc/bash.bash_logout ]] && source /etc/bash.bash_logout' EXIT
+  fi
 else
   [[ -r /etc/bash.bashrc ]] && source /etc/bash.bashrc
   [[ -r "$HOME/.bashrc" ]] && source "$HOME/.bashrc"
@@ -166,18 +151,138 @@ fi
 if (Test-Path $PROFILE) { . $PROFILE }
 ` + pwshSnippet,
 	}
+}
 
-	for rel, content := range files {
-		full := filepath.Join(root, rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			return "", err
-		}
-		if _, err := os.Stat(full); err == nil {
+func ensureSafeDirStep(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	return verifyOwnedDir(dir)
+}
+
+func ensureSafeSubdirs(baseDir string, relParts ...string) (string, error) {
+	if err := ensureSafeDirStep(baseDir); err != nil {
+		return "", err
+	}
+	cur := baseDir
+	for _, part := range relParts {
+		if part == "" || part == "." {
 			continue
 		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		cur = filepath.Join(cur, part)
+		if err := ensureSafeDirStep(cur); err != nil {
 			return "", err
 		}
+	}
+	return cur, nil
+}
+
+func writeFileAtomicSecure(full string, content []byte) error {
+	dir := filepath.Dir(full)
+	tmp, err := os.CreateTemp(dir, ".dodo-si-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, full); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func ensureShellIntegrationDirAt(appBase string) (string, error) {
+	files := shellIntegrationFiles()
+	keys := make([]string, 0, len(files))
+	for k := range files {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	h := sha256.New()
+	h.Write([]byte("dodo-si-v2\n"))
+	for _, k := range keys {
+		h.Write([]byte(k))
+		h.Write([]byte{0})
+		h.Write([]byte(files[k]))
+		h.Write([]byte{0})
+	}
+	tag := hex.EncodeToString(h.Sum(nil))[:12]
+
+	// Ensure parent of appBase exists (e.g. ~/.cache), then enforce strict
+	// non-symlink/UID/0700 checks starting at appBase down through every leaf dir.
+	if parent := filepath.Dir(appBase); parent != "" && parent != appBase {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return "", err
+		}
+	}
+	root, err := ensureSafeSubdirs(appBase, "shell-integration", tag)
+	if err != nil {
+		return "", err
+	}
+
+	for _, rel := range keys {
+		content := files[rel]
+		subDir := filepath.Dir(rel)
+		if subDir != "." {
+			parts := strings.Split(subDir, string(filepath.Separator))
+			if _, err := ensureSafeSubdirs(root, parts...); err != nil {
+				return "", err
+			}
+		}
+		full := filepath.Join(root, rel)
+		ok, err := verifyOwnedRegularFile(full)
+		if err != nil {
+			return "", fmt.Errorf("unsafe existing shell integration file: %w", err)
+		}
+		if ok {
+			continue
+		}
+		if err := writeFileAtomicSecure(full, []byte(content)); err != nil {
+			return "", err
+		}
+	}
+	return root, nil
+}
+
+func ensureShellIntegrationDir() (string, error) {
+	shellIntDirMu.Lock()
+	defer shellIntDirMu.Unlock()
+
+	if shellIntDirPath != "" {
+		if err := verifyOwnedDir(shellIntDirPath); err == nil {
+			return shellIntDirPath, nil
+		}
+		shellIntDirPath = ""
+	}
+
+	var appBase string
+	if cacheBase, err := os.UserCacheDir(); err == nil && cacheBase != "" {
+		appBase = filepath.Join(cacheBase, "dodo")
+	} else {
+		appBase = shellIntegrationFallbackBase()
+	}
+
+	root, err := ensureShellIntegrationDirAt(appBase)
+	if err != nil {
+		return "", err
 	}
 	shellIntDirPath = root
 	return root, nil
@@ -185,8 +290,9 @@ if (Test-Path $PROFILE) { . $PROFILE }
 
 // prepareShellIntegration injects zero-config OSC 133 + OSC 7 shell integration
 // for interactive zsh, bash, fish, and pwsh sessions without modifying any user
-// dotfiles. Non-interactive invocations (-c, --norc, etc.) or explicit opt-outs
-// (DODO_SHELL_INTEGRATION=0 / DisableShellIntegration) are left untouched.
+// dotfiles. Non-interactive invocations (-c, --norc, script args, etc.) or
+// explicit opt-outs (DODO_SHELL_INTEGRATION=0 / DisableShellIntegration) are
+// left untouched.
 func prepareShellIntegration(shell string, args []string, env []string, enabled bool) ([]string, []string) {
 	if !enabled || shellIntegrationDisabledInEnv(env) {
 		return args, env
@@ -203,7 +309,7 @@ func prepareShellIntegration(shell string, args []string, env []string, enabled 
 	switch kind {
 	case "zsh":
 		for _, a := range args {
-			if a == "-c" || a == "-f" || a == "--no-rcs" || a == "-o" {
+			if a == "-c" || a == "-f" || a == "--no-rcs" || a == "-o" || a == "--" || !strings.HasPrefix(a, "-") {
 				return args, env
 			}
 		}
@@ -217,14 +323,25 @@ func prepareShellIntegration(shell string, args []string, env []string, enabled 
 	case "bash":
 		isLogin := false
 		filtered := make([]string, 0, len(args)+2)
-		for _, a := range args {
+		for i := 0; i < len(args); i++ {
+			a := args[i]
 			switch a {
-			case "-c", "--norc", "--rcfile", "--noprofile", "--init-file":
+			case "-c", "-s", "--", "--norc", "--rcfile", "--noprofile", "--init-file":
 				return args, env
 			case "-l", "--login":
 				isLogin = true
+			case "-o", "+o", "-O", "+O":
+				filtered = append(filtered, a)
+				if i+1 < len(args) {
+					i++
+					filtered = append(filtered, args[i])
+				}
 			default:
 				if strings.HasPrefix(a, "--rcfile=") || strings.HasPrefix(a, "--init-file=") {
+					return args, env
+				}
+				if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+") {
+					// Positional script argument (e.g. `bash script.sh`): skip interactive injection.
 					return args, env
 				}
 				filtered = append(filtered, a)
@@ -239,7 +356,7 @@ func prepareShellIntegration(shell string, args []string, env []string, enabled 
 
 	case "fish":
 		for _, a := range args {
-			if a == "-c" || a == "--command" || a == "--no-config" || a == "-N" {
+			if a == "-c" || a == "--command" || a == "--no-config" || a == "-N" || a == "--" || !strings.HasPrefix(a, "-") {
 				return args, env
 			}
 		}
@@ -263,12 +380,13 @@ func prepareShellIntegration(shell string, args []string, env []string, enabled 
 	case "pwsh":
 		for _, a := range args {
 			low := strings.ToLower(a)
-			if low == "-c" || low == "-command" || low == "-file" || low == "-f" || low == "-noprofile" {
+			if low == "-c" || low == "-command" || low == "-file" || low == "-f" || low == "-noprofile" || !strings.HasPrefix(a, "-") {
 				return args, env
 			}
 		}
 		outArgs := append([]string{}, args...)
-		outArgs = append(outArgs, "-NoLogo", "-NoExit", "-File", filepath.Join(siRoot, "pwsh", "dodo-init.ps1"))
+		// Pass -NoProfile so dodo-init.ps1 sources $PROFILE exactly once.
+		outArgs = append(outArgs, "-NoLogo", "-NoProfile", "-NoExit", "-File", filepath.Join(siRoot, "pwsh", "dodo-init.ps1"))
 		return outArgs, env
 	}
 	return args, env

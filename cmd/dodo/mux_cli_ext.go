@@ -1044,7 +1044,7 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
 	var force bool
-	fs.BoolVar(&force, "force", true, "force stop active daemon after saving session snapshot")
+	fs.BoolVar(&force, "force", false, "force stop active daemon after saving session snapshot (bypasses unsaved-buffer check)")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
@@ -1055,37 +1055,60 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	// 1. Persist full workbench snapshot before stopping old daemon.
+	// 1. Persist full workbench snapshot before stopping old daemon (bounded timeout).
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	var saveResp daemon.MuxSessionSnapshotResponse
-	if err := daemon.Control(context.Background(), rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{}, &saveResp); err != nil {
+	if err := daemon.Control(saveCtx, rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{}, &saveResp); err != nil {
 		if !g.JSON {
 			fmt.Fprintf(env.Stderr, "warning: pre-restart snapshot save failed (older daemon?): %v\n", err)
 		}
 	}
-	// 2. Stop existing daemon cleanly.
-	runtimeDir, err := daemon.RuntimeDir(g.ConfigPath)
-	if err != nil {
-		return 1, err
-	}
-	list, err := daemon.ListInDir(runtimeDir)
-	if err != nil {
-		return 1, err
-	}
+	saveCancel()
+	// 2. Stop existing daemon cleanly (synthesizing Info when resolved via --socket/env).
 	var targetInfo *daemon.Info
-	for i := range list {
-		if list[i].SocketPath == rd.SocketPath || list[i].ID == rd.DaemonID {
-			targetInfo = &list[i]
-			break
+	if runtimeDir, rerr := daemon.RuntimeDir(g.ConfigPath); rerr == nil {
+		if list, lerr := daemon.ListInDir(runtimeDir); lerr == nil {
+			for i := range list {
+				if list[i].SocketPath == rd.SocketPath || (rd.DaemonID != "" && list[i].ID == rd.DaemonID) {
+					targetInfo = &list[i]
+					break
+				}
+			}
 		}
 	}
-	if targetInfo != nil {
-		if err := daemon.StopDaemon(*targetInfo, force, 5*time.Second); err != nil {
-			return 1, fmt.Errorf("stop existing daemon %s: %w", targetInfo.ID, err)
+	root := rd.Root
+	if targetInfo == nil {
+		info := daemon.Info{
+			ID:         rd.DaemonID,
+			SocketPath: rd.SocketPath,
+			Root:       rd.Root,
 		}
+		if resp, perr := daemon.Ping(rd.SocketPath, 2*time.Second); perr == nil {
+			if info.ID == "" {
+				info.ID = resp.ID
+			}
+			info.PID = resp.PID
+			if info.Root == "" {
+				info.Root = resp.Root
+			}
+			info.SafeShutdown = resp.SafeShutdown
+			info.IdleShutdown = resp.IdleShutdown
+		}
+		targetInfo = &info
+	}
+	if root == "" {
+		root = targetInfo.Root
+	}
+	if err := daemon.StopDaemon(*targetInfo, force, 5*time.Second); err != nil {
+		return 1, fmt.Errorf("stop existing daemon %s: %w", targetInfo.ID, err)
 	}
 	// 3. Spawn replacement daemon with current binary (auto-restores saved snapshot).
 	startGlobals := g
-	startGlobals.Dir = rd.Root
+	startGlobals.DaemonID = ""
+	startGlobals.SocketPath = ""
+	if root != "" {
+		startGlobals.Dir = root
+	}
 	return muxCmdStart(startGlobals, nil, env)
 }
 
@@ -1093,9 +1116,7 @@ func muxCmdBalanceLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, er
 	fs := flag.NewFlagSet("mux balance", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	var target string
-	fs.StringVar(&target, "target", "", "target workspace")
-	fs.StringVar(&target, "t", "", "target workspace (shorthand)")
+	bindTargetMuxFlag(fs, &g)
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
@@ -1106,7 +1127,7 @@ func muxCmdBalanceLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, er
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxBalanceLayout, daemon.MuxTargetRequest{Target: target}, &resp); err != nil {
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxBalanceLayout, daemon.MuxTargetRequest{Target: g.Target}, &resp); err != nil {
 		return 1, err
 	}
 	if g.JSON {
@@ -1120,14 +1141,14 @@ func muxCmdBreakPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	fs := flag.NewFlagSet("mux break-pane", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	var target, title string
-	fs.StringVar(&target, "target", "", "source pane target")
-	fs.StringVar(&target, "t", "", "source pane target (shorthand)")
+	bindTargetMuxFlag(fs, &g)
+	var title string
 	fs.StringVar(&title, "title", "", "optional new tab title")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
 	}
+	target := g.Target
 	if target == "" && len(posArgs) > 0 {
 		target = posArgs[0]
 	}
@@ -1155,13 +1176,12 @@ func muxCmdJoinPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	fs := flag.NewFlagSet("mux join-pane", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	var src, dst, axis string
+	bindTargetMuxFlag(fs, &g)
+	var src, axis string
 	var ratio float64
 	var before bool
 	fs.StringVar(&src, "s", "", "source pane target")
 	fs.StringVar(&src, "source", "", "source pane target")
-	fs.StringVar(&dst, "t", "", "destination pane target")
-	fs.StringVar(&dst, "target", "", "destination pane target")
 	fs.StringVar(&axis, "axis", "horizontal", "split axis (horizontal|vertical)")
 	fs.Float64Var(&ratio, "ratio", 0.5, "split ratio (0.15..0.85)")
 	fs.BoolVar(&before, "before", false, "insert before destination pane")
@@ -1169,6 +1189,7 @@ func muxCmdJoinPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if err != nil {
 		return 1, err
 	}
+	dst := g.Target
 	if src == "" && len(posArgs) > 0 {
 		src = posArgs[0]
 	}
@@ -1202,10 +1223,8 @@ func muxCmdSyncInput(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	fs := flag.NewFlagSet("mux sync-panes", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	var target string
+	bindTargetMuxFlag(fs, &g)
 	var on, off bool
-	fs.StringVar(&target, "t", "", "target workspace")
-	fs.StringVar(&target, "target", "", "target workspace")
 	fs.BoolVar(&on, "on", false, "enable synchronize-panes")
 	fs.BoolVar(&off, "off", false, "disable synchronize-panes")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
@@ -1225,7 +1244,7 @@ func muxCmdSyncInput(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	defer cancel()
 	var resp daemon.MuxSyncInputResponse
 	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSyncInput, daemon.MuxSyncInputRequest{
-		Target: target,
+		Target: g.Target,
 		Mode:   mode,
 	}, &resp); err != nil {
 		return 1, err
@@ -1245,12 +1264,12 @@ func muxCmdPopup(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("mux popup", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	var target, dir, title string
+	bindTargetMuxFlag(fs, &g)
+	var cwd, title string
 	var widthPct, heightPct int
 	var toggle, closePopup, keepOpen bool
-	fs.StringVar(&target, "t", "", "target workspace")
-	fs.StringVar(&target, "target", "", "target workspace")
-	fs.StringVar(&dir, "dir", "", "working directory")
+	fs.StringVar(&cwd, "cwd", "", "working directory for popup process")
+	fs.StringVar(&cwd, "c", "", "working directory for popup process (shorthand)")
 	fs.StringVar(&title, "title", "", "popup window title")
 	fs.IntVar(&widthPct, "width", 84, "popup width percentage (25..98)")
 	fs.IntVar(&heightPct, "height", 78, "popup height percentage (25..95)")
@@ -1275,9 +1294,9 @@ func muxCmdPopup(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	defer cancel()
 	var resp daemon.MuxPopupResponse
 	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPopup, daemon.MuxPopupRequest{
-		Target:      target,
+		Target:      g.Target,
 		Cmd:         cmdStr,
-		Dir:         dir,
+		Dir:         cwd,
 		Title:       title,
 		WidthPct:    widthPct,
 		HeightPct:   heightPct,

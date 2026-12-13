@@ -390,7 +390,7 @@ func NotifyConfigChangedInDir(ctx context.Context, dir, configPath, excludeID st
 		}
 		sockPath := meta.SocketPath
 		if sockPath == "" {
-			sockPath = filepath.Join(dir, strings.TrimSuffix(name, ".json")+".sock")
+			sockPath = DaemonEndpoint(dir, meta.ConfigPath, strings.TrimSuffix(name, ".json"))
 		}
 		if seen[sockPath] {
 			continue
@@ -576,7 +576,7 @@ func ListInDir(dir string) ([]Info, error) {
 		}
 		sockPath := meta.SocketPath
 		if sockPath == "" {
-			sockPath = filepath.Join(dir, strings.TrimSuffix(name, ".json")+".sock")
+			sockPath = DaemonEndpoint(dir, meta.ConfigPath, strings.TrimSuffix(name, ".json"))
 		}
 		knownSocks[filepath.Base(sockPath)] = true
 		resp, pingErr := Ping(sockPath, pingTimeout)

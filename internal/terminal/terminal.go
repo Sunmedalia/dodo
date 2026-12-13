@@ -153,6 +153,7 @@ type Session struct {
 	stateMu           sync.RWMutex
 	vtLifeMu          sync.Mutex
 	vtClosed          bool
+	vtParserState     vtGroundTracker
 	Width, Height     int
 	scrollbackSize    int
 	FeedSeq           uint64
@@ -586,8 +587,9 @@ func (s *Session) DrainOutput(maxBytes int) ([]byte, bool) {
 		s.outBuf = nil
 		s.outPending = false
 	} else {
-		chunk = append([]byte(nil), s.outBuf[:maxBytes]...)
-		remaining := copy(s.outBuf, s.outBuf[maxBytes:])
+		cut := findSafeDrainCut(s.outBuf, maxBytes)
+		chunk = append([]byte(nil), s.outBuf[:cut]...)
+		remaining := copy(s.outBuf, s.outBuf[cut:])
 		s.outBuf = s.outBuf[:remaining]
 		s.outPending = true
 		more = true
@@ -893,6 +895,7 @@ func (s *Session) Feed(p []byte) {
 		return
 	}
 	s.bumpFeedSeq()
+	s.vtParserState.advance(p)
 	_, _ = s.VT.Write(p)
 }
 
@@ -1062,7 +1065,7 @@ func (s *Session) Resize(w, h int) error {
 	s.vtLifeMu.Lock()
 	if !s.vtClosed && s.VT != nil {
 		oldW, oldH := s.VT.Width(), s.VT.Height()
-		if oldW > 0 && oldH > 0 && !s.AltScreenActive() {
+		if oldW > 0 && oldH > 0 && oldW != w && !s.AltScreenActive() {
 			s.reflowPrimaryScreen(oldW, oldH, w, h)
 		} else {
 			s.VT.Resize(w, h)

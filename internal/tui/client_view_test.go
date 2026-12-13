@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"dodo/internal/config"
@@ -101,5 +102,47 @@ func TestGroupedIndependentMultiClientViewsAndSameTabNegotiation(t *testing.T) {
 	vwA2, vhA2, gA2 := app.computeGroupViewport(clientA)
 	if vwA2 != 95 || vhA2 != 28 || gA2 != 2 {
 		t.Fatalf("expected shared-tab group viewport 95x28 group=2 to prevent PTY SIGWINCH thrashing, got %dx%d group=%d", vwA2, vhA2, gA2)
+	}
+
+	// Regression test for P1-6: Client B switching workspaces/tabs & rendering
+	// concurrently with snapshot/active queries MUST NOT mutate mgr.ActiveWorkspace().
+	app.withClientView(clientB, func() {
+		app.handleKey(tcell.NewEventKey(tcell.KeyRune, "2", tcell.ModAlt))
+	})
+	if viewB.wsID != ws2.ID {
+		t.Fatalf("expected Client B Alt+2 to switch Client B view to ws2 (%d), got %d", ws2.ID, viewB.wsID)
+	}
+	if got := mgr.ActiveWorkspace().ID; got != ws1.ID {
+		t.Fatalf("independent Client B navigation must not mutate manager activeWSID: got %d want %d", got, ws1.ID)
+	}
+
+	var wg sync.WaitGroup
+	stopCh := make(chan struct{})
+	var drifted bool
+	var driftMu sync.Mutex
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stopCh:
+				return
+			default:
+				if mgr.ActiveWorkspace().ID != ws1.ID {
+					driftMu.Lock()
+					drifted = true
+					driftMu.Unlock()
+				}
+				_ = mgr.DumpWorkbenchSnapshot(nil)
+			}
+		}
+	}()
+	for i := 0; i < 40; i++ {
+		app.drawIndependentClients()
+	}
+	close(stopCh)
+	wg.Wait()
+	if drifted {
+		t.Fatal("drawIndependentClients mutated shared manager activeWSID during concurrent reads")
 	}
 }

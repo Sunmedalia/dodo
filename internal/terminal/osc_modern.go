@@ -256,10 +256,22 @@ func (s *Session) handleOSC99(data []byte) bool {
 		if acc.body.Len() < maxNotificationBytes {
 			acc.body.WriteString(payloadStr)
 		}
-	default: // "title"
+	case "", "title":
 		if acc.title.Len() < 512 {
 			acc.title.WriteString(payloadStr)
 		}
+	case "close":
+		// Notification dismissal control packet: clean up any pending state and do not emit.
+		delete(s.osc99.pending, id)
+		s.osc99.mu.Unlock()
+		return true
+	default:
+		// Ignore unsupported Kitty OSC 99 metadata parts (e.g. icon, query '?').
+		if !exists {
+			delete(s.osc99.pending, id)
+		}
+		s.osc99.mu.Unlock()
+		return true
 	}
 	var emit *Notification
 	if done {

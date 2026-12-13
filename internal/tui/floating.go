@@ -43,7 +43,9 @@ func (a *App) drawFloatingPane(ws *core.Workspace, w, h int) {
 	fp.Pane.Rect = rect
 	// Fill elevated backing behind the floating overlay so underlying canvas cells don't bleed through.
 	a.fill(rect, a.styles.Base)
+	a.inPopupRender = true
 	a.drawTerminalPane(ws, fp.Pane, rect, a.modal == nil)
+	a.inPopupRender = false
 
 	// Draw compact floating hint label in top-left/right overlay cue.
 	if rect.W >= 24 {
@@ -61,11 +63,12 @@ func (a *App) drawFloatingPane(ws *core.Workspace, w, h int) {
 // handleFloatingKey intercepts Tier 1.5 input when a workspace floating popup is
 // visible (below Modals, above regular canvas panes).
 func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil || ws.Floating == nil || !ws.Floating.Visible || ws.Floating.Pane == nil {
+	vs := a.currentView()
+	ws := vs.WS
+	if ws == nil || vs.Floating == nil || !vs.Floating.Visible || vs.Floating.Pane == nil {
 		return false
 	}
-	fp := ws.Floating
+	fp := vs.Floating
 	tab := fp.Pane.ActiveTerminal()
 	if name == "alt+space" {
 		a.mgr.HidePopup(ws.ID)
@@ -99,7 +102,7 @@ func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
 }
 
 func (a *App) toggleFloatingPopup() {
-	fp, err := a.mgr.OpenOrTogglePopup(core.PopupOptions{Toggle: true})
+	fp, err := a.mgr.OpenOrTogglePopup(core.PopupOptions{WorkspaceID: a.currentView().WSID, Toggle: true})
 	if err != nil {
 		a.Toast("Popup failed: " + err.Error())
 		return
@@ -110,6 +113,7 @@ func (a *App) toggleFloatingPopup() {
 }
 
 func (a *App) openRunPopupPrompt() {
+	wsID := a.currentView().WSID
 	a.openModal(&Modal{
 		Title:       "Run Command in Floating Popup",
 		Placeholder: "e.g. lazygit, htop, git log --graph…",
@@ -118,6 +122,7 @@ func (a *App) openRunPopupPrompt() {
 			cmd := strings.TrimSpace(val)
 			closeOnExit := cmd != ""
 			if _, err := a.mgr.OpenOrTogglePopup(core.PopupOptions{
+				WorkspaceID: wsID,
 				Cmd:         cmd,
 				Title:       cmd,
 				CloseOnExit: &closeOnExit,
@@ -157,11 +162,12 @@ func (a *App) openLayoutPresetsModal() {
 }
 
 func (a *App) openJoinPaneModal() {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	src := ws.ActivePane()
+	src := vs.ActivePane
 	if src == nil {
 		return
 	}

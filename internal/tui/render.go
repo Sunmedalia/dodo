@@ -246,6 +246,31 @@ func (a *App) drawWorkbenchPaneFrame(r core.Rect, title, badge string, badgeSt t
 	return inner
 }
 
+// drawFloatingPaneFrame draws a floating popup header with only a popup close
+// control ([x] -> ClosePopup) and no BSP split buttons.
+func (a *App) drawFloatingPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, wsID int) core.Rect {
+	const controlW = 3
+	showClose := r.W >= 14 && r.H >= 3
+	controlsW := 0
+	if showClose {
+		controlsW = controlW
+	}
+	inner := a.drawPaneFrame(r, title, badge, badgeSt, focused, controlsW)
+	if showClose {
+		closeGlyph := "×"
+		if a.ascii {
+			closeGlyph = "x"
+		}
+		x := r.X + r.W - 1 - controlW
+		a.put(x, r.Y, controlW, " "+closeGlyph+" ", a.styles.Muted.Bold(true))
+		targetWSID := wsID
+		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
+			a.mgr.ClosePopup(targetWSID)
+		})
+	}
+	return inner
+}
+
 func (a *App) drawScrollbar(x, y, h, total, offset, visible int) {
 	if h <= 0 || total <= visible {
 		return

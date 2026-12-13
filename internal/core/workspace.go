@@ -37,9 +37,27 @@ type TerminalTab struct {
 }
 
 type terminalSpawnOpts struct {
-	Dir   string
-	Title string
-	Cmd   string
+	Dir       string
+	Title     string
+	Cmd       string
+	DirectCmd bool
+}
+
+func shellDirectCommandArgs(shell, cmd string) []string {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(shell)), ".exe"))
+	base = strings.TrimPrefix(base, "-")
+	switch base {
+	case "cmd":
+		return []string{"/C", cmd}
+	case "pwsh", "powershell":
+		return []string{"-NoLogo", "-Command", cmd}
+	case "fish":
+		return []string{"-l", "-c", cmd}
+	case "zsh", "bash":
+		return []string{"-lc", cmd}
+	default:
+		return []string{"-c", cmd}
+	}
 }
 
 // Pane is one leaf view inside a workspace tab's BSP layout.
@@ -97,10 +115,11 @@ func (p *Pane) ActiveTerminal() *TerminalTab {
 	if p == nil || len(p.Terms) == 0 {
 		return nil
 	}
-	if p.ActiveTab < 0 || p.ActiveTab >= len(p.Terms) {
-		p.ActiveTab = 0
+	idx := p.ActiveTab
+	if idx < 0 || idx >= len(p.Terms) {
+		idx = 0
 	}
-	return p.Terms[p.ActiveTab]
+	return p.Terms[idx]
 }
 
 // Workspace represents one isolated development workspace (either sharing the main
@@ -258,6 +277,8 @@ type WorkspaceManager struct {
 	daemonID        string
 	daemonSock      string
 	sessionPath     string
+	snapshotSaveMu  sync.Mutex
+	uiStateFn       func() *WorkbenchUIState
 	onChange        func()
 	onTermOutput    func()
 	onTermClipboard func(string)
@@ -273,6 +294,14 @@ type WorkspaceManager struct {
 	drainCh       chan struct{}
 	drainStop     chan struct{}
 	drainDone     chan struct{}
+
+	termEventOnce     sync.Once
+	termEventStopOnce sync.Once
+	termEventStarted  atomic.Bool
+	termEventClosed   atomic.Bool
+	termEventCh       chan func()
+	termEventStop     chan struct{}
+	termEventDone     chan struct{}
 
 	workspaces   []*Workspace
 	visibleViews []TabViewRef
@@ -329,6 +358,9 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		drainCh:         make(chan struct{}, 1),
 		drainStop:       make(chan struct{}),
 		drainDone:       make(chan struct{}),
+		termEventCh:     make(chan func(), 256),
+		termEventStop:   make(chan struct{}),
+		termEventDone:   make(chan struct{}),
 		nextWSID:        1,
 		nextPaneID:      1,
 		events:          newMuxEventBus(),
@@ -595,9 +627,16 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			wsTabID = p.tab.ID
 		}
 		defaultFG, defaultBG := themeDefaultColors(m.cfg.Theme)
+		shellArgs := m.cfg.ShellArgs
+		disableSI := !m.cfg.ShellIntegrationEnabled()
+		directCmd := spawnOpts.DirectCmd && strings.TrimSpace(spawnOpts.Cmd) != ""
+		if directCmd {
+			shellArgs = shellDirectCommandArgs(shell, strings.TrimSpace(spawnOpts.Cmd))
+			disableSI = true
+		}
 		opts := terminal.StartOptions{
 			Shell:                   shell,
-			Args:                    m.cfg.ShellArgs,
+			Args:                    shellArgs,
 			Dir:                     dir,
 			Width:                   100,
 			Height:                  30,
@@ -605,27 +644,31 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			DefaultFG:               defaultFG,
 			DefaultBG:               defaultBG,
 			Env:                     env,
-			DisableShellIntegration: !m.cfg.ShellIntegrationEnabled(),
+			DisableShellIntegration: disableSI,
 			OnDataReady: func() {
 				m.onTerminalDataReady(wsID, paneID, tab)
 			},
 			OnClipboard: func(text string) {
-				if m.onTermClipboard != nil {
-					m.onTermClipboard(text)
-				}
+				m.enqueueTermEvent(func() {
+					if m.onTermClipboard != nil {
+						m.onTermClipboard(text)
+					}
+				})
 			},
 			OnProgress: func(info terminal.ProgressInfo) {
-				m.publishEvent(daemon.MuxEvent{
-					Type:        "pane.progress",
-					WorkspaceID: wsID,
-					TabID:       wsTabID,
-					PaneID:      paneID,
-					Detail:      fmt.Sprintf("%d:%d", int(info.State), info.Percent),
+				m.enqueueTermEvent(func() {
+					m.publishEvent(daemon.MuxEvent{
+						Type:        "pane.progress",
+						WorkspaceID: wsID,
+						TabID:       wsTabID,
+						PaneID:      paneID,
+						Detail:      fmt.Sprintf("%d:%d", int(info.State), info.Percent),
+					})
+					if m.onTermProgress != nil {
+						m.onTermProgress(info)
+					}
+					m.emitTermOutput()
 				})
-				if m.onTermProgress != nil {
-					m.onTermProgress(info)
-				}
-				m.emitTermOutput()
 			},
 			OnNotification: func(n terminal.Notification) {
 				tab.UnreadAlert.Store(true)
@@ -633,66 +676,81 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				if title == "" {
 					title = "Terminal %" + strconv.Itoa(paneID)
 				}
-				m.publishEvent(daemon.MuxEvent{
-					Type:        "pane.notify",
-					WorkspaceID: wsID,
-					TabID:       wsTabID,
-					PaneID:      paneID,
-					Detail:      n.Source,
-					Text:        strings.TrimSpace(title + ": " + n.Body),
-				})
-				if m.cfg.TerminalNotificationsToInbox() {
-					_ = m.PostInbox(inbox.Message{
+				m.enqueueTermEvent(func() {
+					m.publishEvent(daemon.MuxEvent{
+						Type:        "pane.notify",
 						WorkspaceID: wsID,
+						TabID:       wsTabID,
 						PaneID:      paneID,
-						From:        "terminal",
-						To:          "human",
-						Kind:        "alert",
-						Event:       "terminal.notify",
-						Title:       title,
-						Body:        n.Body,
+						Detail:      n.Source,
+						Text:        strings.TrimSpace(title + ": " + n.Body),
 					})
-				}
-				if m.onTermNotify != nil {
-					m.onTermNotify(title, n.Body)
-				}
-				m.emitChange()
+					if m.Config().TerminalNotificationsToInbox() {
+						_ = m.PostInbox(inbox.Message{
+							WorkspaceID: wsID,
+							PaneID:      paneID,
+							From:        "terminal",
+							To:          "human",
+							Kind:        "alert",
+							Event:       "terminal.notify",
+							Title:       title,
+							Body:        n.Body,
+						})
+					}
+					if m.onTermNotify != nil {
+						m.onTermNotify(title, n.Body)
+					}
+					m.emitChange()
+				})
 			},
 			OnBell: func() {
-				m.publishEvent(daemon.MuxEvent{
-					Type:        "pane.bell",
-					WorkspaceID: wsID,
-					TabID:       wsTabID,
-					PaneID:      paneID,
+				m.enqueueTermEvent(func() {
+					m.publishEvent(daemon.MuxEvent{
+						Type:        "pane.bell",
+						WorkspaceID: wsID,
+						TabID:       wsTabID,
+						PaneID:      paneID,
+					})
 				})
 			},
 			OnCommandFinished: func(exitCode int, hasCode bool) {
 				clearedExt := p.externalAgent.Swap(nil) != nil
-				ev := daemon.MuxEvent{
-					Type:        "pane.cmd_done",
-					WorkspaceID: wsID,
-					TabID:       wsTabID,
-					PaneID:      paneID,
-				}
-				if hasCode {
-					ec := exitCode
-					ev.ExitCode = &ec
-				}
-				m.publishEvent(ev)
-				if clearedExt {
-					m.emitChange()
-				}
+				m.enqueueTermEvent(func() {
+					ev := daemon.MuxEvent{
+						Type:        "pane.cmd_done",
+						WorkspaceID: wsID,
+						TabID:       wsTabID,
+						PaneID:      paneID,
+					}
+					if hasCode {
+						ec := exitCode
+						ev.ExitCode = &ec
+					}
+					m.publishEvent(ev)
+					if clearedExt {
+						m.emitChange()
+					}
+				})
 			},
 			OnExited: func(info terminal.ExitInfo) {
+				var closeFloating *Pane
 				m.mu.Lock()
 				tab.Exited = true
 				tab.ExitCode = info.Code
 				tab.ExitErr = info.Err
 				p.SetExternalAgent(nil)
-				if info.Code == 0 {
+				if ws.Floating != nil && ws.Floating.Pane == p {
+					if info.Code == 0 && ws.Floating.CloseOnExit {
+						closeFloating = ws.Floating.Pane
+						ws.Floating = nil
+					}
+				} else if info.Code == 0 {
 					m.closeTerminalTabLocked(ws, p, tab)
 				}
 				m.mu.Unlock()
+				if closeFloating != nil {
+					go closePaneResources(closeFloating)
+				}
 				ec := info.Code
 				m.publishEvent(daemon.MuxEvent{
 					Type:        "pane.exited",
@@ -706,11 +764,12 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		}
 		var startedSess *terminal.Session
 		if sess, err := m.backend.StartTerminalWithOptions(context.Background(), opts); err == nil {
+			m.startBackgroundDrain()
 			tab.VTMu.Lock()
 			tab.Session = sess
 			tab.VTMu.Unlock()
 			startedSess = sess
-			if strings.TrimSpace(spawnOpts.Cmd) != "" {
+			if !directCmd && strings.TrimSpace(spawnOpts.Cmd) != "" {
 				_ = sess.SendInput(spawnOpts.Cmd, terminal.InputOptions{Submit: true})
 			}
 		} else {
@@ -1608,7 +1667,33 @@ func (m *WorkspaceManager) Close() {
 	for _, p := range panes {
 		closePaneResources(p)
 	}
+	m.stopTermEventWorker()
 	if m.backend != nil {
 		_ = m.backend.Close()
 	}
+}
+
+// SetActiveTerminalTab switches the active sub-tab within terminal paneID
+// under WorkspaceManager's lock and nudges background drain for newly hidden tabs.
+func (m *WorkspaceManager) SetActiveTerminalTab(paneID, idx int) bool {
+	m.mu.Lock()
+	changed := false
+	for _, ws := range m.workspaces {
+		p := ws.Panes[paneID]
+		if p == nil && ws.Floating != nil && ws.Floating.Pane != nil && ws.Floating.Pane.ID == paneID {
+			p = ws.Floating.Pane
+		}
+		if p != nil && p.Kind == PaneTerminal && idx >= 0 && idx < len(p.Terms) {
+			if p.ActiveTab != idx {
+				p.ActiveTab = idx
+				changed = true
+			}
+			break
+		}
+	}
+	m.mu.Unlock()
+	if changed {
+		m.emitChange()
+	}
+	return changed
 }

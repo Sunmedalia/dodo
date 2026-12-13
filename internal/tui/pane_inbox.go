@@ -284,7 +284,7 @@ func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badge = "Esc clear"
 	}
 
-	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
+	closable := len(a.curView.LeafIDs) > 1
 	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, closable, p.ID)
 	if inner.W < 8 || inner.H < 4 {
 		return
@@ -906,11 +906,12 @@ func (a *App) drawInboxComposeBar(v *inboxPaneView, r core.Rect, focused bool) {
 }
 
 func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil || p.Kind != core.PaneInbox {
 		return
 	}

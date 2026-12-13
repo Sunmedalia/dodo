@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -145,20 +146,26 @@ func TestRunDaemonMultiClientSocketAttachDetachAndShutdown(t *testing.T) {
 	t.Setenv("TCELL_NEGOTIATE", "disable")
 	t.Setenv("TCELL_KEYBOARD_PROTOCOL", "legacy")
 
-	sockDir, err := os.MkdirTemp("/tmp", "dodo-mc-")
-	if err != nil {
-		t.Fatal(err)
+	var sockDir string
+	if runtime.GOOS == "windows" {
+		sockDir = t.TempDir()
+	} else {
+		var err error
+		sockDir, err = os.MkdirTemp("/tmp", "dodo-mc-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	sockPath := filepath.Join(sockDir, "mc000001.sock")
-	metaPath := filepath.Join(sockDir, "mc000001.json")
 	cfgPath := filepath.Join(root, "config.json")
+	sockPath := daemon.DaemonEndpoint(sockDir, cfgPath, "mc000001")
+	metaPath := filepath.Join(sockDir, "mc000001.json")
 
 	cfg := config.Default()
 	var app *App
@@ -578,16 +585,22 @@ func TestRunDaemonUnexpectedDisconnectKeepsOtherClientsAlive(t *testing.T) {
 	t.Setenv("TCELL_NEGOTIATE", "disable")
 	t.Setenv("TCELL_KEYBOARD_PROTOCOL", "legacy")
 
-	sockDir, err := os.MkdirTemp("/tmp", "dodo-dc-")
-	if err != nil {
-		t.Fatal(err)
+	var sockDir string
+	if runtime.GOOS == "windows" {
+		sockDir = t.TempDir()
+	} else {
+		var err error
+		sockDir, err = os.MkdirTemp("/tmp", "dodo-dc-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 
 	root := t.TempDir()
-	sockPath := filepath.Join(sockDir, "dc000001.sock")
-	metaPath := filepath.Join(sockDir, "dc000001.json")
 	cfgPath := filepath.Join(root, "config.json")
+	sockPath := daemon.DaemonEndpoint(sockDir, cfgPath, "dc000001")
+	metaPath := filepath.Join(sockDir, "dc000001.json")
 
 	cfg := config.Default()
 	var app *App

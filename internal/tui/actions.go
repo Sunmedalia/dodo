@@ -37,11 +37,11 @@ func (a *App) hideActivePane() {
 
 // closeActivePane destroys the focused pane, asking first if it is doing work.
 func (a *App) closeActivePane() {
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil {
+	vs := a.currentView()
+	if vs.WS == nil || vs.ActivePaneID == 0 {
 		return
 	}
-	a.closePane(ws.ActivePaneID)
+	a.closePane(vs.ActivePaneID)
 }
 
 func (a *App) closePane(paneID int) {
@@ -66,8 +66,8 @@ func (a *App) closePane(paneID int) {
 }
 
 func (a *App) closeActiveTab() {
-	wsID, tabID := a.mgr.ActiveWorkspaceTabID()
-	a.closeWorkspaceTab(wsID, tabID)
+	vs := a.currentView()
+	a.closeWorkspaceTab(vs.WSID, vs.TabID)
 }
 
 func (a *App) closeWorkspaceTab(wsID, tabID int) {
@@ -225,6 +225,23 @@ func (a *App) removeWorktreeAsync(root string, confirmed *gitservice.WorktreeSna
 }
 
 func (a *App) cycleWorkspaceTab(delta int) {
+	if a.viewOverride {
+		wsID, tabs := a.currentWorkspaceTabs()
+		if len(tabs) <= 1 {
+			a.Toast("Only one tab — Alt+Shift+N opens another")
+			return
+		}
+		cur := 0
+		for i, t := range tabs {
+			if t.Active {
+				cur = i
+				break
+			}
+		}
+		next := (cur + delta + len(tabs)) % len(tabs)
+		a.switchWorkspaceTab(wsID, tabs[next].ID)
+		return
+	}
 	if a.mgr.CycleWorkspaceTab(delta) {
 		a.SyncFocusWithActivePane()
 		return

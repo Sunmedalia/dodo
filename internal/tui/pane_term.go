@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"sort"
 	"strings"
 
 	"dodo/internal/core"
@@ -120,9 +121,27 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		}
 	}
 
-	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
+	var inner core.Rect
+	if ws != nil && ws.Floating != nil && ws.Floating.Pane == p {
+		inner = a.drawFloatingPaneFrame(r, title, badge, badgeSt, focused, ws.ID)
+	} else {
+		closable := len(a.curView.LeafIDs) > 1
+		inner = a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
+	}
 	if inner.W < 2 || inner.H < 2 {
+		// Still drain bounded PTY output when collapsed too small to render,
+		// so the 512 KiB backpressure buffer never stalls the child process.
+		if tab != nil && tab.Session != nil && tab.Session.HasPendingOutput() {
+			tab.VTMu.Lock()
+			drained, more := tab.DrainOutputLocked(core.TermDrainBudgetBytes)
+			tab.VTMu.Unlock()
+			if more {
+				a.moreTermOutput = true
+			}
+			if drained > 0 && ws != nil {
+				a.mgr.PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
+			}
+		}
 		return
 	}
 
@@ -145,9 +164,10 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				st = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
 			}
 			a.drawPill(tx, y, lbl, st)
+			paneID := p.ID
 			idx := i
 			a.registerClick(core.Rect{X: tx, Y: y, W: w, H: 1}, func() {
-				p.ActiveTab = idx
+				a.mgr.SetActiveTerminalTab(paneID, idx)
 			})
 			tx += w + 1
 		}
@@ -181,12 +201,8 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	// under a single VTMu acquisition (zero lock contention with the PTY reader).
 	var drained int
 	defer func() {
-		if drained > 0 {
-			wsTabID := 0
-			if ws.WorkspaceTab != nil {
-				wsTabID = ws.WorkspaceTab.ID
-			}
-			a.mgr.PublishPaneOutput(ws.ID, wsTabID, p.ID)
+		if drained > 0 && ws != nil {
+			a.mgr.PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
 		}
 	}()
 	tab.VTMu.Lock()
@@ -208,6 +224,16 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 
 	for row := 0; row < h; row++ {
 		absRow := topAbs + row
+		matchLo, matchHi := 0, 0
+		if v.isActive() && len(v.matches) > 0 {
+			matchLo = sort.Search(len(v.matches), func(i int) bool {
+				return v.matches[i].absRow >= absRow
+			})
+			matchHi = matchLo
+			for matchHi < len(v.matches) && v.matches[matchHi].absRow == absRow {
+				matchHi++
+			}
+		}
 		for col := 0; col < inner.W; col++ {
 			var cell *uv.Cell
 			if absRow < sbLen {
@@ -235,9 +261,10 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			if v.isActive() {
 				if v.isCellSelected(absRow, col) {
 					st = a.styles.Selection
-				} else if len(v.matches) > 0 {
-					for mi, m := range v.matches {
-						if m.absRow == absRow && col >= m.startCol && col < m.endCol {
+				} else if matchLo < matchHi {
+					for mi := matchLo; mi < matchHi; mi++ {
+						m := v.matches[mi]
+						if col >= m.startCol && col < m.endCol {
 							if mi == v.matchIdx {
 								st = a.styles.AccentPill
 							} else {
@@ -247,7 +274,8 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 						}
 					}
 				}
-				if v.mode == termModeCopy && absRow == v.cursorAbsRow && col == v.cursorCol {
+				if v.mode == termModeCopy && absRow == v.cursorAbsRow &&
+					(col == v.cursorCol || (cell.Width == 2 && col+1 == v.cursorCol)) {
 					st = a.styles.AccentPill
 				}
 			}
@@ -444,11 +472,12 @@ func uvColorToTcell(c color.Color) tcell.Color {
 }
 
 func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
-	ws := a.mgr.ActiveWorkspace()
+	vs := a.currentView()
+	ws := vs.WS
 	if ws == nil {
 		return
 	}
-	p := ws.ActivePane()
+	p := vs.ActivePane
 	if p == nil || p.Kind != core.PaneTerminal {
 		return
 	}
@@ -490,11 +519,12 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 	}
 
 	// Any interactive key snaps back to live bottom and forwards directly to PTY
-	// (or broadcasts across all visible terminal panes in the tab when SyncInput is on).
+	// (or broadcasts across all visible terminal panes in the tab when SyncInput
+	// is on and the tab is not zoomed onto a single pane).
 	tab.Scroll = 0
 	if uk, ok := tcellEventToUVKey(e); ok {
-		if ws.WorkspaceTab != nil && ws.WorkspaceTab.SyncInput {
-			for _, id := range ws.Layout.LeafIDs() {
+		if vs.SyncInput && vs.ZoomedPaneID == 0 {
+			for _, id := range vs.LeafIDs {
 				tp := ws.Panes[id]
 				if tp == nil || tp.Kind != core.PaneTerminal {
 					continue

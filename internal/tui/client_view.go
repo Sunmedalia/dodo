@@ -214,6 +214,7 @@ type clientView struct {
 	bottomBarRect  core.Rect
 	dividers       []core.Divider
 	clicks         []clickTarget
+	popupClicks    []clickTarget
 	surface        *clientFrameSurface
 }
 
@@ -300,9 +301,71 @@ func (a *App) computeGroupViewport(target *attachedClient) (viewW, viewH, groupC
 	return max(1, minW), max(1, minH), len(peers)
 }
 
-// withClientView swaps App's single-threaded view state and WorkspaceManager's
-// active (ws, tab) pointer to c's independent view for the duration of fn, then
-// saves any navigation/modal mutations back onto c.view.
+// currentView resolves the active (workspace, tab) context read-only without
+// mutating shared WorkspaceManager state.
+func (a *App) currentView() core.ViewSnapshot {
+	if a.mgr == nil {
+		return core.ViewSnapshot{}
+	}
+	if a.viewOverride {
+		return a.mgr.ViewSnapshotFor(a.viewWSID, a.viewTabID)
+	}
+	return a.mgr.ViewSnapshotFor(0, 0)
+}
+
+func (a *App) currentWorkspace() *core.Workspace {
+	return a.currentView().WS
+}
+
+func (a *App) currentPane() *core.Pane {
+	return a.currentView().ActivePane
+}
+
+func (a *App) currentWorkspaceTabs() (int, []core.WorkspaceTabStatus) {
+	if a.mgr == nil {
+		return 0, nil
+	}
+	if a.viewOverride {
+		return a.mgr.WorkspaceTabsFor(a.viewWSID, a.viewTabID)
+	}
+	return a.mgr.WorkspaceTabs()
+}
+
+func (a *App) switchWorkspaceByID(wsID int) {
+	if a.viewOverride {
+		vs := a.mgr.ViewSnapshotFor(wsID, 0)
+		if vs.WS != nil {
+			a.viewWSID = vs.WSID
+			a.viewTabID = vs.TabID
+			a.SyncFocusWithActivePane()
+		}
+		return
+	}
+	if a.mgr.SwitchWorkspaceByID(wsID) {
+		a.SyncFocusWithActivePane()
+	}
+}
+
+func (a *App) switchWorkspaceByIndex(slot int) bool {
+	if a.viewOverride {
+		wsID := a.mgr.WorkspaceIDAtSlot(slot)
+		if wsID == 0 {
+			return false
+		}
+		a.switchWorkspaceByID(wsID)
+		return true
+	}
+	if a.mgr.SwitchWorkspaceByIndex(slot) {
+		a.SyncFocusWithActivePane()
+		return true
+	}
+	return false
+}
+
+// withClientView swaps App's single-threaded per-client view context to c's
+// independent view for the duration of fn WITHOUT mutating shared
+// WorkspaceManager activeWSID or ws.WorkspaceTab, then saves navigation/modal
+// updates back onto c.view.
 func (a *App) withClientView(c *attachedClient, fn func()) {
 	if c == nil {
 		fn()
@@ -317,6 +380,10 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.surface.configure(vw, vh, groupCount, policy, a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), c.ascii)
 
 	// Save App global view fields.
+	savedViewOverride := a.viewOverride
+	savedViewWSID := a.viewWSID
+	savedViewTabID := a.viewTabID
+	savedCurView := a.curView
 	savedScreen := a.screen
 	savedASCII := a.ascii
 	savedFocus := a.focus
@@ -335,9 +402,12 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedBot := a.bottomBarRect
 	savedDivs := a.dividers
 	savedClicks := a.clicks
+	savedPopupClicks := a.popupClicks
 
-	// Load client's independent view.
-	prevWSID, prevTabID, _ := a.mgr.SelectViewContext(cv.wsID, cv.tabByWS[cv.wsID])
+	// Load client's independent read-only view selector (zero manager mutation).
+	a.viewOverride = true
+	a.viewWSID = cv.wsID
+	a.viewTabID = cv.tabByWS[cv.wsID]
 	a.screen = cv.surface
 	a.ascii = c.ascii
 	a.focus = cv.focus
@@ -356,13 +426,16 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.bottomBarRect = cv.bottomBarRect
 	a.dividers = cv.dividers
 	a.clicks = cv.clicks
+	a.popupClicks = cv.popupClicks
 
 	fn()
 
-	// Persist client's updated view context back to cv.
-	newWSID, newTabID := a.mgr.ActiveViewContext()
-	cv.wsID = newWSID
-	cv.tabByWS[newWSID] = newTabID
+	// Persist client's updated view context back to cv (read-only resolution).
+	resolved := a.mgr.ViewSnapshotFor(a.viewWSID, a.viewTabID)
+	if resolved.WS != nil {
+		cv.wsID = resolved.WSID
+		cv.tabByWS[resolved.WSID] = resolved.TabID
+	}
 	cv.focus = a.focus
 	cv.sidebarOpen = a.sidebarOpen
 	cv.sidebarManual = a.sidebarManual
@@ -379,8 +452,13 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.bottomBarRect = a.bottomBarRect
 	cv.dividers = a.dividers
 	cv.clicks = a.clicks
+	cv.popupClicks = a.popupClicks
 
 	// Restore App fields.
+	a.viewOverride = savedViewOverride
+	a.viewWSID = savedViewWSID
+	a.viewTabID = savedViewTabID
+	a.curView = savedCurView
 	a.screen = savedScreen
 	a.ascii = savedASCII
 	a.focus = savedFocus
@@ -399,9 +477,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.bottomBarRect = savedBot
 	a.dividers = savedDivs
 	a.clicks = savedClicks
-	if prevWSID > 0 {
-		a.mgr.SelectViewContext(prevWSID, prevTabID)
-	}
+	a.popupClicks = savedPopupClicks
 }
 
 func (a *App) syncVisibleViewsToManager() {

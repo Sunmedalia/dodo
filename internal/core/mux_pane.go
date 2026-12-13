@@ -494,6 +494,7 @@ func (m *WorkspaceManager) muxBalanceLayout(req daemon.MuxTargetRequest) (daemon
 }
 
 func (m *WorkspaceManager) muxBreakPane(req daemon.MuxBreakPaneRequest) (daemon.MuxBreakPaneResponse, error) {
+	req.Target = m.preResolveAgentPredicate(req.Target)
 	m.mu.RLock()
 	ws, p, err := m.resolveTargetLocked(req.Target)
 	if err != nil {
@@ -545,6 +546,8 @@ func (m *WorkspaceManager) muxJoinPane(req daemon.MuxJoinPaneRequest) (daemon.Mu
 	if strings.TrimSpace(req.Source) == "" {
 		return daemon.MuxOKResponse{}, invalidControl("source pane target is required")
 	}
+	req.Source = m.preResolveAgentPredicate(req.Source)
+	req.Target = m.preResolveAgentPredicate(req.Target)
 	m.mu.RLock()
 	wsSrc, pSrc, err := m.resolveTargetLocked(req.Source)
 	if err != nil {

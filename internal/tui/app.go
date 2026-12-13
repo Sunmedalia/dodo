@@ -81,33 +81,35 @@ type clickTarget struct {
 
 // AppOptions configures a new TUI workbench instance.
 type AppOptions struct {
-	Manager             *core.WorkspaceManager
-	Config              config.Config
-	Screen              tcell.Screen
-	Daemon              *daemon.Server
-	Headless            bool
-	Version             string
-	SessionAutoSave     bool
-	StartupToast        string
-	RestoreSidebarOpen  *bool
-	RestoreSidebarWidth int
-	OnQuit              func()
+	Manager                   *core.WorkspaceManager
+	Config                    config.Config
+	Screen                    tcell.Screen
+	Daemon                    *daemon.Server
+	Headless                  bool
+	Version                   string
+	SessionAutoSave           bool
+	PauseAutoSaveUntilRestore bool
+	StartupToast              string
+	RestoreSidebarOpen        *bool
+	RestoreSidebarWidth       int
+	OnQuit                    func()
 }
 
 // App is the clean presentation & input-routing shell for dodo.
 type App struct {
-	mgr             *core.WorkspaceManager
-	cfg             config.Config
-	screen          renderSurface
-	rawScreen       tcell.Screen // non-nil only in standalone mode
-	daemon          *daemon.Server
-	headless        bool
-	version         string
-	sessionAutoSave bool
-	sessionSaver    *core.SessionAutoSaver
-	uiStateMu       sync.RWMutex
-	savedSideOpen   bool
-	savedSideWidth  int
+	mgr                  *core.WorkspaceManager
+	cfg                  config.Config
+	screen               renderSurface
+	rawScreen            tcell.Screen // non-nil only in standalone mode
+	daemon               *daemon.Server
+	headless             bool
+	version              string
+	sessionAutoSave      bool
+	pauseSessionAutoSave bool
+	sessionSaver         *core.SessionAutoSaver
+	uiStateMu            sync.RWMutex
+	savedSideOpen        bool
+	savedSideWidth       int
 
 	palette Palette
 	styles  Styles
@@ -152,6 +154,8 @@ type App struct {
 	dragClientID   uint64
 	lastMouseBtns  tcell.ButtonMask
 	clicks         []clickTarget
+	popupClicks    []clickTarget
+	inPopupRender  bool
 
 	// Transient toast notification & animation
 	toast             string
@@ -175,6 +179,12 @@ type App struct {
 	activeClientID uint64
 	attachedCount  int
 	screenMu       sync.Mutex
+
+	// Read-only view selector (used in independent multi-client mode and per-frame Draw snapshot).
+	viewOverride bool
+	viewWSID     int
+	viewTabID    int
+	curView      core.ViewSnapshot
 }
 
 // New creates a TUI App bound to opts.Manager.
@@ -192,33 +202,34 @@ func New(opts AppOptions) *App {
 		sidebarOpen = *opts.RestoreSidebarOpen
 	}
 	a := &App{
-		mgr:             opts.Manager,
-		cfg:             cfg,
-		screen:          opts.Screen,
-		rawScreen:       opts.Screen,
-		daemon:          opts.Daemon,
-		headless:        opts.Headless,
-		version:         opts.Version,
-		sessionAutoSave: opts.SessionAutoSave,
-		palette:         pal,
-		styles:          st,
-		ascii:           ascii,
-		clip:            clipboard.Clipboard{},
-		focus:           FocusAgentInput,
-		sidebarOpen:     sidebarOpen,
-		sidebarWidth:    opts.RestoreSidebarWidth,
-		savedSideOpen:   sidebarOpen,
-		savedSideWidth:  opts.RestoreSidebarWidth,
-		agentViews:      map[int]*agentPaneView{},
-		diffViews:       map[int]*diffPaneView{},
-		filesViews:      map[int]*filesPaneView{},
-		configViews:     map[int]*configPaneView{},
-		inboxViews:      map[int]*inboxPaneView{},
-		termViews:       map[int]*termPaneView{},
-		notifyCh:        make(chan struct{}, 1),
-		termNotifyCh:    make(chan struct{}, 1),
-		postCh:          make(chan func(), 64),
-		quitCh:          make(chan struct{}),
+		mgr:                  opts.Manager,
+		cfg:                  cfg,
+		screen:               opts.Screen,
+		rawScreen:            opts.Screen,
+		daemon:               opts.Daemon,
+		headless:             opts.Headless,
+		version:              opts.Version,
+		sessionAutoSave:      opts.SessionAutoSave,
+		pauseSessionAutoSave: opts.PauseAutoSaveUntilRestore,
+		palette:              pal,
+		styles:               st,
+		ascii:                ascii,
+		clip:                 clipboard.Clipboard{},
+		focus:                FocusAgentInput,
+		sidebarOpen:          sidebarOpen,
+		sidebarWidth:         opts.RestoreSidebarWidth,
+		savedSideOpen:        sidebarOpen,
+		savedSideWidth:       opts.RestoreSidebarWidth,
+		agentViews:           map[int]*agentPaneView{},
+		diffViews:            map[int]*diffPaneView{},
+		filesViews:           map[int]*filesPaneView{},
+		configViews:          map[int]*configPaneView{},
+		inboxViews:           map[int]*inboxPaneView{},
+		termViews:            map[int]*termPaneView{},
+		notifyCh:             make(chan struct{}, 1),
+		termNotifyCh:         make(chan struct{}, 1),
+		postCh:               make(chan func(), 64),
+		quitCh:               make(chan struct{}),
 	}
 	if opts.StartupToast != "" {
 		a.toast = opts.StartupToast
@@ -229,6 +240,7 @@ func New(opts AppOptions) *App {
 		a.toastUntil = time.Now().Add(6 * time.Second)
 	}
 	if opts.Manager != nil {
+		opts.Manager.SetUIStateProvider(a.uiStateSnapshot)
 		if latestID, _ := opts.Manager.LatestInboxNotice(); latestID > 0 {
 			a.lastInboxNoticeID = latestID
 		}
@@ -293,6 +305,10 @@ func (a *App) saveSessionSnapshotNow() {
 	if a.mgr == nil {
 		return
 	}
+	a.pauseSessionAutoSave = false
+	if a.sessionSaver != nil {
+		a.sessionSaver.SetPaused(false)
+	}
 	a.syncSavedUIState()
 	path, snap, err := a.mgr.SaveWorkbenchSnapshot("", a.uiStateSnapshot())
 	if err != nil {
@@ -316,6 +332,10 @@ func (a *App) restoreSessionSnapshotNow() {
 	if err != nil {
 		a.Toast("Restore session failed: " + err.Error())
 		return
+	}
+	a.pauseSessionAutoSave = false
+	if a.sessionSaver != nil {
+		a.sessionSaver.SetPaused(false)
 	}
 	if res.SidebarOpen != nil {
 		a.sidebarOpen = *res.SidebarOpen
@@ -636,11 +656,7 @@ func (a *App) persistAgentsConfig(mutate func(agents map[string]config.AgentConf
 // SyncFocusWithActivePane aligns a.focus with the active pane's kind whenever
 // navigation/switching changes the active pane.
 func (a *App) SyncFocusWithActivePane() {
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil {
-		return
-	}
-	p := ws.ActivePane()
+	p := a.currentPane()
 	if p == nil {
 		return
 	}
@@ -1022,6 +1038,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 
 	if a.sessionAutoSave && a.mgr != nil {
 		a.sessionSaver = core.NewSessionAutoSaver(a.mgr, a.uiStateSnapshot)
+		if a.pauseSessionAutoSave {
+			a.sessionSaver.SetPaused(true)
+		}
 		a.sessionSaver.Start()
 		defer func() {
 			a.syncSavedUIState()
@@ -1258,9 +1277,11 @@ func (a *App) Draw() {
 		a.mirror.setTheme(a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), a.ascii)
 	}
 	a.syncInboxNotice()
+	a.curView = a.currentView()
 	a.reconcileFocus()
 	w, h := a.screen.Size()
 	a.clicks = a.clicks[:0]
+	a.popupClicks = a.popupClicks[:0]
 	a.screen.Fill(' ', a.styles.Base)
 	a.screen.HideCursor()
 	a.screen.SetCursorStyle(tcell.CursorStyleDefault, a.defaultCursorColor())
@@ -1317,7 +1338,7 @@ func (a *App) Draw() {
 	a.drawBottomBar()
 	a.syncSavedUIState()
 
-	if ws := a.mgr.ActiveWorkspace(); ws != nil {
+	if ws := a.curView.WS; ws != nil {
 		a.drawFloatingPane(ws, w, h)
 	}
 
@@ -1339,6 +1360,9 @@ func (a *App) pruneClosedPaneViews() {
 	for _, ws := range a.mgr.Workspaces() {
 		for id := range ws.Panes {
 			live[id] = struct{}{}
+		}
+		if ws.Floating != nil && ws.Floating.Pane != nil {
+			live[ws.Floating.Pane.ID] = struct{}{}
 		}
 	}
 	for id := range a.termViews {
@@ -1401,11 +1425,7 @@ func (a *App) reconcileFocus() {
 	if a.focus == FocusSidebar {
 		return
 	}
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil {
-		return
-	}
-	p := ws.ActivePane()
+	p := a.currentPane()
 	if p == nil {
 		return
 	}
@@ -1429,16 +1449,22 @@ func (a *App) reconcileFocus() {
 
 func (a *App) registerClick(r core.Rect, fn func()) {
 	if r.W > 0 && r.H > 0 && fn != nil {
-		a.clicks = append(a.clicks, clickTarget{rect: r, fn: fn})
+		if a.inPopupRender {
+			a.popupClicks = append(a.popupClicks, clickTarget{rect: r, fn: fn})
+		} else {
+			a.clicks = append(a.clicks, clickTarget{rect: r, fn: fn})
+		}
 	}
 }
 
 func (a *App) drawCanvas() {
-	ws := a.mgr.ActiveWorkspace()
-	if ws == nil || ws.Layout == nil {
+	vs := a.currentView()
+	a.curView = vs
+	ws := vs.WS
+	if ws == nil || vs.Layout == nil {
 		return
 	}
-	rects, divs := ws.Layout.Layout(a.canvasRect, ws.ZoomedPaneID)
+	rects, divs := vs.Layout.Layout(a.canvasRect, vs.ZoomedPaneID)
 	a.dividers = divs
 
 	// Draw split dividers
@@ -1463,7 +1489,7 @@ func (a *App) drawCanvas() {
 		if !visible {
 			continue
 		}
-		focused := ws.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil
+		focused := vs.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil
 		switch p.Kind {
 		case core.PaneAgent:
 			a.drawAgentPane(ws, p, r, focused)

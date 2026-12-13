@@ -406,14 +406,16 @@ func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, met
 	var restoreSideOpen *bool
 	var restoreSideW int
 	var startupToast string
+	var pauseAutoSave bool
 	if !noSession && cfg.SessionRestore != "off" {
 		snapPath := mgr.SessionSnapshotPath()
 		if snap, loadErr := core.LoadWorkbenchSnapshot(snapPath); loadErr == nil {
 			switch cfg.SessionRestore {
 			case "prompt":
-				startupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot"
+				pauseAutoSave = true
+				startupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot (auto-save paused)"
 			default: // "auto"
-				if res, restErr := mgr.RestoreWorkbenchSnapshot(context.Background(), snap); restErr == nil {
+				if res, restErr := mgr.RestoreWorkbenchSnapshotWithOptions(context.Background(), snap, core.RestoreOptions{AsyncAgents: true}); restErr == nil {
 					restoreSideOpen = res.SidebarOpen
 					restoreSideW = res.SidebarWidth
 					startupToast = fmt.Sprintf("Restored session (%d workspace(s), %d tab(s), %d pane(s))", res.Workspaces, res.Tabs, res.Panes)
@@ -421,6 +423,13 @@ func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, met
 						startupToast += " · " + res.Warnings[0]
 					}
 				}
+			}
+		} else if !os.IsNotExist(loadErr) {
+			backupPath := fmt.Sprintf("%s.corrupt.%d", snapPath, time.Now().Unix())
+			if renErr := os.Rename(snapPath, backupPath); renErr == nil {
+				startupToast = fmt.Sprintf("Corrupt session snapshot backed up to %s", filepath.Base(backupPath))
+			} else {
+				startupToast = "Corrupt session snapshot skipped: " + loadErr.Error()
 			}
 		}
 	}
@@ -434,15 +443,16 @@ func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, met
 	defer srv.Close()
 
 	app = tui.New(tui.AppOptions{
-		Manager:             mgr,
-		Config:              cfg,
-		Daemon:              srv,
-		Headless:            headless,
-		Version:             version,
-		SessionAutoSave:     cfg.SessionRestore != "off",
-		StartupToast:        startupToast,
-		RestoreSidebarOpen:  restoreSideOpen,
-		RestoreSidebarWidth: restoreSideW,
+		Manager:                   mgr,
+		Config:                    cfg,
+		Daemon:                    srv,
+		Headless:                  headless,
+		Version:                   version,
+		SessionAutoSave:           !noSession && cfg.SessionRestore != "off",
+		PauseAutoSaveUntilRestore: pauseAutoSave,
+		StartupToast:              startupToast,
+		RestoreSidebarOpen:        restoreSideOpen,
+		RestoreSidebarWidth:       restoreSideW,
 	})
 
 	attachTimeout := 15 * time.Second
