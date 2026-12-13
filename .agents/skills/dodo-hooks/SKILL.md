@@ -1,0 +1,98 @@
+---
+name: dodo-hooks
+description: Configure, install, verify, uninstall, and emit Dodo external-agent lifecycle hooks via `dodo hook` (alias `dodo mux hook`). Use when bridging external AI CLI harnesses (Claude Code, Gemini CLI, Codex CLI, Cursor, Antigravity/AGY, Pi, OpenCode, or custom CLI agents) into a Dodo workbench for live pane badges, automatic Diff Review refresh, policy gating, hook alerts, and turn-start inbox context injection.
+tags: [hooks, claude-code, codex, gemini-cli, opencode, pi, agy, cursor, agent-bridge, dodo]
+user-invocable: true
+---
+
+# Dodo Hooks (`dodo hook` / `dodo mux hook`)
+
+Use `dodo hook` to bridge external AI CLI harnesses running inside (or alongside) Dodo into the Dodo workbench daemon.
+
+## 1. What Dodo Hooks Enable
+
+1. **Live workbench telemetry**: updates pane status badges (`running`, `permission`, `completed`, `idle`, `error`) in the TUI, `dodo mux ls --json` (`externalAgent*` fields), `dodo mux events` (`external_agent.hook` + canonical `agent.turn_start` / `agent.permission` / `agent.turn_end` / `agent.error`), and `dodo mux wait --permission`.
+2. **Automatic Diff Review refresh**: triggers Git diff refresh on file edits (`PostEdit`, edit `PostToolUse`, `Stop`, or non-readonly `--file`).
+3. **Unified policy gating**: evaluates Dodo's `agents.<id>.hooks` (and `nativeAgent.hooks` when `agents.<id>.inheritHooks: true`) with `DODO_HOOK_ACTIVE=1` recursion protection. `deny` is enforced natively on all 7 auto-hookable harnesses, whereas native `ask` confirmation is currently serialized only for `claude` and `agy` (on `codex`, `gemini`, `cursor`, `pi`, and `opencode`, `ask` falls through without prompting).
+4. **Shared Inbox alerts & turn-start context injection**: posts high-signal events (`permission`, `done`, `error`, `notification`) to Dodo's shared inbox, and automatically injects up to 5 unread direct `@<agent>` inbox messages at turn start for `claude`, `gemini`, `codex`, `agy`, and `pi` (marking them read on delivery).
+
+## 2. Supported Harnesses
+
+### Auto-Installable Harnesses (`install` / `uninstall` / `test` / `config`)
+
+| Agent ID (Aliases) | User Scope Path | Project Scope (`--project`) | Auto Inbox Injection |
+|---|---|---|---|
+| `claude` (`claude-code`) | `~/.claude/settings.json` | `.claude/settings.local.json` | Yes (`UserPromptSubmit`) |
+| `gemini` (`gemini-cli`) | `~/.gemini/settings.json` | `.gemini/settings.json` | Yes (`BeforeAgent`) |
+| `codex` (`openai-codex`) | `~/.codex/hooks.json` | `.codex/hooks.json` | Yes (`UserPromptSubmit`) |
+| `cursor` (`cursor-agent`) | `~/.cursor/hooks.json` | `.cursor/hooks.json` | No |
+| `agy` (`antigravity`) | `~/.gemini/config/hooks.json` | `.agents/hooks.json` | Yes (`PreInvocation`, `invocationNum==0`) |
+| `pi` (`pi-coding-agent`) | `~/.pi/agent/extensions/dodo-hook.js` | `.pi/extensions/dodo-hook.js` | Yes (`before_agent_start`) |
+| `opencode` | `~/.config/opencode/plugins/dodo-hook.js` | `.opencode/plugins/dodo-hook.js` | No |
+
+### Generic / Manual Harnesses
+Other CLI agents (`goose`, `aider`, `qwen`, `kimi`, `cline`, `amp`, `kiro`, `copilot`, `droid`, or custom scripts) can emit events directly using `dodo hook emit --agent <name> --event <event>` (see `dodo hook config generic`).
+
+## 3. Standard Workflows
+
+### A. Inspect Installed Harnesses & Health
+```sh
+dodo hook status              # Check user-scope hooks + daemon reachability
+dodo hook status --project    # Check project-local hooks in current repo
+```
+Statuses: `hooked`, `needs repair` (prints exact fix command), `detected`, `not found`. Note: `status`, `install`, `uninstall`, and `test` emit human-readable output (only `emit` accepts `--json`).
+
+### B. Preview, Install (or Repair), and Verify End-to-End
+```sh
+# 1. Preview exact diff/file without writing to disk:
+dodo hook install claude --dry-run
+
+# 2. Install or repair (preserves existing user settings & custom hooks):
+dodo hook install claude              # user scope
+dodo hook install claude --project    # repo-local scope
+
+# Pin explicit binary if `dodo` is not on PATH:
+dodo hook install claude --binary /abs/path/to/dodo
+
+# 3. Validate config schema, binary path, daemon reachability, and E2E delivery:
+dodo hook test claude
+```
+`dodo hook install` is idempotent: re-running repairs broken binary paths or missing events without duplicating entries.
+
+### C. Uninstall Safely (Especially from Non-Interactive Harnesses)
+```sh
+# Always preview what will be removed first:
+dodo hook uninstall claude --dry-run
+
+# Execute removal non-interactively (REQUIRED in scripts/agent harnesses):
+dodo hook uninstall claude --yes
+```
+Other user settings, custom hooks, and combined shell hooks are preserved untouched.
+
+### D. Emit Custom Hook Events
+```sh
+# Flag-driven:
+dodo hook emit --agent my-agent --event PreToolUse --tool Bash --message "go test ./..."
+dodo hook emit --agent my-agent --event PostEdit --file internal/auth.go
+dodo hook emit --agent my-agent --event PermissionRequest --message "Approve deploy"
+dodo hook emit --agent my-agent --event Stop
+
+# Stdin JSON payload + strict JSON response (for testing/integration):
+echo '{"hook_event_name":"Stop","cwd":"/path/to/repo","message":"done"}' \
+  | dodo hook emit --agent claude --strict --no-inbox --json
+```
+- **Daemon & worktree routing**: resolves `--socket` / `$DODO_DAEMON_SOCK` / `--daemon` / `--dir`, and automatically falls back to matching `--cwd` against every running daemon's open workspaces and Git worktrees via `mux.list`.
+- **Inbox override**: `--inbox` forces inbox delivery even for low-signal events; `--no-inbox` suppresses inbox posting (useful for self-tests).
+
+## 4. Rules & Guardrails for Harnesses
+
+1. **Always preview with `--dry-run` before modifying user-level settings** (`~/.claude/settings.json`, `~/.gemini/config/hooks.json`, etc.), and prefer `--project` when the user only wants hooks enabled for the current repository.
+2. **Always pass `--yes` (`-y`) on `dodo hook uninstall`** when running non-interactively — without `--yes`, `uninstall` blocks waiting for `Confirm uninstall? [y/N]:`.
+3. **Run `dodo hook test <agent>` after install/repair or moving the `dodo` binary** to confirm the embedded binary path resolves and an end-to-end `emit --strict --no-inbox` succeeds.
+4. **Do not pass `--strict` in persistent hook configs**: default non-strict mode exits `0` silently when no Dodo daemon is running so the host agent never breaks outside Dodo.
+5. **Know external policy hook execution and timeout boundaries**:
+   - External `mux.hook` evaluates user-configured `agents.<id>.hooks` directly via `exec.CommandContext` (no shell) in the resolved workspace directory (`wsRoot`) with `DODO_HOOK_ACTIVE=1` — it does **not** currently gate on workspace trust, read-only, or remote flags.
+   - Inside `HookRunner`, a non-zero exit, command timeout (`timeoutSec`), or unrecognized decision on `PreToolUse` fails closed to `deny`. End-to-end, however, `dodo hook emit` enforces a 20s RPC deadline (and `pi`/`opencode` managed JS adapters enforce a 5s `spawnSync` timeout); in default non-strict mode, exceeding the CLI/adapter deadline exits silently without blocking the host, so keep total serial `PreToolUse` hook runtime well under 20s (and under 5s for `pi`/`opencode`).
+   - Only configure `ask` decisions for `claude` or `agy`; use `deny` when blocking must take effect across all harnesses.
+
+For exact per-harness event lists, wire protocols, stdin payload field mappings, event classification rules, tool-name normalization, and `config.json` hook schemas, read [references/harnesses.md](references/harnesses.md).
