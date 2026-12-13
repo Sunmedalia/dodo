@@ -779,8 +779,7 @@ func Control(ctx context.Context, sockPath, action string, req any, resp any) er
 		}
 		payload = b
 	}
-	dialer := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", sockPath)
+	conn, err := DialDaemonContext(ctx, sockPath, 3*time.Second)
 	if err != nil {
 		return err
 	}
@@ -858,8 +857,7 @@ func Subscribe(ctx context.Context, sockPath string, req MuxSubscribeRequest, on
 	if err != nil {
 		return err
 	}
-	dialer := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", sockPath)
+	conn, err := DialDaemonContext(ctx, sockPath, 3*time.Second)
 	if err != nil {
 		return err
 	}

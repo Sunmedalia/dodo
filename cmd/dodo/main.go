@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -303,7 +302,7 @@ func runWithDaemon(cfgPath, targetArg string, noSession bool) (int, error) {
 			if idErr != nil {
 				return idErr
 			}
-			sockPath = filepath.Join(runtimeDir, id+".sock")
+			sockPath = daemon.DaemonEndpoint(runtimeDir, cfgPath, id)
 			metaPath := filepath.Join(runtimeDir, id+".json")
 			exe, exeErr := os.Executable()
 			if exeErr != nil {
@@ -333,7 +332,7 @@ func runWithDaemon(cfgPath, targetArg string, noSession bool) (int, error) {
 		if attachErr == nil {
 			break
 		}
-		if attempt == 0 && matchedExisting && (errors.Is(attachErr, syscall.ECONNREFUSED) || errors.Is(attachErr, syscall.ECONNRESET) || os.IsNotExist(attachErr) || strings.Contains(attachErr.Error(), "shutting down")) {
+		if attempt == 0 && matchedExisting && daemon.IsRetryableAttachError(attachErr) {
 			upgradeHint = ""
 			continue
 		}

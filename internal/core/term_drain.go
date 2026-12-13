@@ -97,21 +97,120 @@ func (m *WorkspaceManager) emitTermOutput() {
 	m.emitChange()
 }
 
+// TabViewRef identifies a (workspace, workspace-tab) currently viewed by an
+// attached client in grouped-session independent view mode.
+type TabViewRef struct {
+	WorkspaceID int
+	TabID       int
+}
+
+// SetVisibleViews updates the set of (workspace, tab) pairs currently displayed
+// across all attached TUI clients in independent-view mode. Passing nil/empty
+// reverts visibility gating to the single active workspace & tab.
+func (m *WorkspaceManager) SetVisibleViews(views []TabViewRef) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if len(views) == 0 {
+		m.visibleViews = nil
+	} else {
+		m.visibleViews = append(m.visibleViews[:0], views...)
+	}
+	m.mu.Unlock()
+	m.nudgeBackgroundDrainIfStarted()
+}
+
+// ActiveViewContext returns the currently selected (workspaceID, tabID).
+func (m *WorkspaceManager) ActiveViewContext() (wsID, tabID int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ws := m.activeWorkspaceLocked()
+	if ws == nil {
+		return 0, 0
+	}
+	if ws.WorkspaceTab != nil {
+		return ws.ID, ws.WorkspaceTab.ID
+	}
+	return ws.ID, 0
+}
+
+// SelectViewContext temporarily switches the manager's active (workspace, tab)
+// pointer without emitting change events (used by independent per-client views
+// on the single UI goroutine).
+func (m *WorkspaceManager) SelectViewContext(wsID, tabID int) (prevWSID, prevTabID int, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cur := m.activeWorkspaceLocked(); cur != nil {
+		prevWSID = cur.ID
+		if cur.WorkspaceTab != nil {
+			prevTabID = cur.WorkspaceTab.ID
+		}
+	}
+	var targetWS *Workspace
+	for _, ws := range m.workspaces {
+		if ws.ID == wsID {
+			targetWS = ws
+			break
+		}
+	}
+	if targetWS == nil {
+		targetWS = m.activeWorkspaceLocked()
+	}
+	if targetWS == nil {
+		return prevWSID, prevTabID, false
+	}
+	m.activeWSID = targetWS.ID
+	if tabID > 0 {
+		for _, t := range targetWS.tabs {
+			if t.ID == tabID {
+				targetWS.WorkspaceTab = t
+				break
+			}
+		}
+	}
+	return prevWSID, prevTabID, true
+}
+
 // isTabVisibleLocked reports whether tab is currently rendered on screen across
-// all 4 visibility layers: active workspace, active workspace tab, non-hidden
-// BSP leaf not occluded by zoom, and active terminal sub-tab.
+// all 4 visibility layers: active workspace (or any client's viewed workspace
+// tab in independent-view mode), active workspace tab, non-hidden BSP leaf not
+// occluded by zoom, and active terminal sub-tab.
 func (m *WorkspaceManager) isTabVisibleLocked(ws *Workspace, p *Pane, tab *TerminalTab) bool {
 	if ws == nil || p == nil || tab == nil {
 		return false
 	}
-	if ws.ID != m.activeWSID {
-		return false
-	}
-	if ws.Floating != nil && ws.Floating.Pane == p {
-		return ws.Floating.Visible && p.ActiveTerminal() == tab
-	}
-	if p.tab == nil || p.tab != ws.WorkspaceTab {
-		return false
+	if len(m.visibleViews) > 0 {
+		matchedWS := false
+		matchedTab := false
+		for _, v := range m.visibleViews {
+			if v.WorkspaceID == ws.ID {
+				matchedWS = true
+				if p.tab != nil && (v.TabID == 0 || v.TabID == p.tab.ID) {
+					matchedTab = true
+					break
+				}
+			}
+		}
+		if !matchedWS {
+			return false
+		}
+		if ws.Floating != nil && ws.Floating.Pane == p {
+			return ws.Floating.Visible && p.ActiveTerminal() == tab
+		}
+		if !matchedTab || p.tab == nil {
+			return false
+		}
+	} else {
+		if ws.ID != m.activeWSID {
+			return false
+		}
+		if ws.Floating != nil && ws.Floating.Pane == p {
+			return ws.Floating.Visible && p.ActiveTerminal() == tab
+		}
+		if p.tab == nil || p.tab != ws.WorkspaceTab {
+			return false
+		}
 	}
 	if p.tab.hiddenIndex(p.ID) >= 0 {
 		return false

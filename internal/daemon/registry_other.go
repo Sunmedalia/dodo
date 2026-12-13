@@ -1,8 +1,12 @@
-//go:build !(darwin || linux || freebsd || openbsd || netbsd || dragonfly)
+//go:build !(darwin || linux || freebsd || openbsd || netbsd || dragonfly || windows)
 
 package daemon
 
 func Supported() bool { return false }
+
+func platformRuntimeCandidates(string) []string { return nil }
+
+func enforceRuntimeDirMaxLen() bool { return true }
 
 func ensurePrivateDir(string) error { return ErrUnsupported }
 

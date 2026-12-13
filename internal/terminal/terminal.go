@@ -1059,7 +1059,16 @@ func (s *Session) Resize(w, h int) error {
 	s.Width = w
 	s.Height = h
 	s.bumpFeedSeq()
-	s.VT.Resize(w, h)
+	s.vtLifeMu.Lock()
+	if !s.vtClosed && s.VT != nil {
+		oldW, oldH := s.VT.Width(), s.VT.Height()
+		if oldW > 0 && oldH > 0 && !s.AltScreenActive() {
+			s.reflowPrimaryScreen(oldW, oldH, w, h)
+		} else {
+			s.VT.Resize(w, h)
+		}
+	}
+	s.vtLifeMu.Unlock()
 	s.fdMu.RLock()
 	closed := s.fdClosed
 	backend := s.backend

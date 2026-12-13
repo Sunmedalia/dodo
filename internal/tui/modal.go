@@ -683,6 +683,9 @@ func (a *App) openCommandPalette() {
 		ModalItem{Label: "Multi-Client: Toggle Window Size Policy", Detail: fmt.Sprintf("Switch smallest / latest (current: %s)", a.cfg.WindowSizePolicy), Action: func() {
 			a.toggleWindowSizePolicy()
 		}},
+		ModalItem{Label: "Multi-Client: Toggle Independent Views (Grouped Session)", Detail: fmt.Sprintf("Switch mirror / independent per-client workspaces (current: %s)", a.cfg.MultiClientMode), Action: func() {
+			a.toggleMultiClientMode()
+		}},
 		ModalItem{Label: "Terminal: Enter Copy Mode", Detail: "Vi scrollback navigation, visual selection & copy", Badge: "Ctrl+Space [", Action: func() {
 			a.enterTerminalCopyMode(false, false, false)
 		}},

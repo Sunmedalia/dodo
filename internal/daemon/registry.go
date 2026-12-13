@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -185,18 +184,10 @@ func RuntimeDir(configPath string) (string, error) {
 		return dir, nil
 	}
 	key := configNamespaceKey(configPath)
-	uid := os.Getuid()
-	var candidates []string
-	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
-		candidates = append(candidates, filepath.Join(xdg, "dodo-"+key))
-	}
-	if tmp := os.TempDir(); tmp != "" {
-		candidates = append(candidates, filepath.Join(tmp, fmt.Sprintf("dodo-%d-%s", uid, key)))
-	}
-	candidates = append(candidates, filepath.Join("/tmp", fmt.Sprintf("dodo-%d-%s", uid, key)))
+	candidates := platformRuntimeCandidates(key)
 	var lastErr error
 	for _, dir := range candidates {
-		if len(dir) > maxRuntimeDirLen {
+		if enforceRuntimeDirMaxLen() && len(dir) > maxRuntimeDirLen {
 			continue
 		}
 		if err := ensurePrivateDir(dir); err != nil {
@@ -262,7 +253,7 @@ func ReadMetadata(metaPath string) (Metadata, error) {
 
 func RemoveFiles(sockPath, metaPath string) {
 	if sockPath != "" {
-		_ = os.Remove(sockPath)
+		RemoveEndpoint(sockPath)
 	}
 	if metaPath != "" {
 		_ = os.Remove(metaPath)
@@ -274,7 +265,7 @@ func Ping(sockPath string, timeout time.Duration) (WelcomeResponse, error) {
 	if timeout <= 0 {
 		timeout = pingTimeout
 	}
-	conn, err := net.DialTimeout("unix", sockPath, timeout)
+	conn, err := DialDaemonContext(context.Background(), sockPath, timeout)
 	if err != nil {
 		return WelcomeResponse{}, err
 	}
@@ -316,8 +307,7 @@ func RequestReloadConfig(ctx context.Context, sockPath string, timeout time.Dura
 	if timeout <= 0 {
 		timeout = pingTimeout
 	}
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "unix", sockPath)
+	conn, err := DialDaemonContext(ctx, sockPath, timeout)
 	if err != nil {
 		return err
 	}
@@ -495,7 +485,7 @@ func requestShutdownWithOptions(sockPath string, force, idleOnly bool, timeout t
 	if remaining <= 0 {
 		return &ShutdownTimeoutError{}
 	}
-	conn, err := net.DialTimeout("unix", sockPath, remaining)
+	conn, err := DialDaemonContext(context.Background(), sockPath, remaining)
 	if err != nil {
 		return err
 	}

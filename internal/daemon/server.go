@@ -87,14 +87,8 @@ func NewServer(id, sockPath, metaPath, configPath, version, initialRoot string) 
 	if !Supported() {
 		return nil, ErrUnsupported
 	}
-	_ = os.Remove(sockPath)
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := ListenDaemon(sockPath)
 	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(sockPath, 0600); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(sockPath)
 		return nil, err
 	}
 	now := time.Now().UTC()

@@ -94,6 +94,7 @@ type attachedClient struct {
 	height        int
 	lastMouseBtns tcell.ButtonMask
 	prefix        string
+	view          *clientView
 	stopPoll      chan struct{}
 	pollDone      chan struct{}
 

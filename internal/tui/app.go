@@ -920,6 +920,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		remaining := a.mirror.count()
 		msg := a.detachNoticeText(reason, remaining)
 		finalizeAttachedClient(c, reason, msg)
+		a.syncVisibleViewsToManager()
 		a.syncEffectiveASCII()
 		syncSurface()
 		if remaining > 0 {
@@ -974,6 +975,10 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		}
 		c.startRenderLoop()
 		a.mirror.add(c)
+		if a.isIndependentMultiClient() {
+			a.ensureClientView(c)
+			a.syncVisibleViewsToManager()
+		}
 		a.syncEffectiveASCII()
 		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
 		syncSurface()
@@ -1053,7 +1058,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		case <-a.termNotifyCh:
 		default:
 		}
-		a.Draw()
+		if a.isIndependentMultiClient() {
+			a.drawIndependentClients()
+		} else {
+			a.Draw()
+		}
 		lastDraw = time.Now()
 		// Prune any client whose socket failed or timed out during Show(),
 		// then re-render once if remaining clients expanded to a new viewport.
@@ -1062,7 +1071,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 				detachClient(id, daemon.DetachDisconnect)
 			}
 			if a.screen != nil {
-				a.Draw()
+				if a.isIndependentMultiClient() {
+					a.drawIndependentClients()
+				} else {
+					a.Draw()
+				}
 				lastDraw = time.Now()
 			}
 		}
@@ -1120,7 +1133,14 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			}
 			a.mirror.setLastActive(ce.clientID)
 			a.activeClientID = ce.clientID
-			a.HandleEvent(ce.ev)
+			if a.isIndependentMultiClient() {
+				a.withClientView(c, func() {
+					a.HandleEvent(ce.ev)
+				})
+				a.syncVisibleViewsToManager()
+			} else {
+				a.HandleEvent(ce.ev)
+			}
 			a.activeClientID = 0
 			if a.quitFlag.Load() {
 				continue

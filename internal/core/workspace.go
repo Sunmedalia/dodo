@@ -274,8 +274,9 @@ type WorkspaceManager struct {
 	drainStop     chan struct{}
 	drainDone     chan struct{}
 
-	workspaces []*Workspace
-	switching  map[string]bool // checkout roots with a branch switch running
+	workspaces   []*Workspace
+	visibleViews []TabViewRef
+	switching    map[string]bool // checkout roots with a branch switch running
 	activeWSID int
 	lastPaneID int
 	nextWSID   int

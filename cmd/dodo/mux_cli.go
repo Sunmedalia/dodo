@@ -633,7 +633,7 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if idErr != nil {
 			return idErr
 		}
-		sockPath := filepath.Join(runtimeDir, id+".sock")
+		sockPath := daemon.DaemonEndpoint(runtimeDir, g.ConfigPath, id)
 		metaPath := filepath.Join(runtimeDir, id+".json")
 		exe, exeErr := os.Executable()
 		if exeErr != nil {
