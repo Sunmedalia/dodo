@@ -127,68 +127,71 @@ type Backend interface {
 // Session owns the PTY and emulator. The UI applies output through Feed or
 // DrainOutput, so rendering and emulator mutations stay serialized on the UI loop.
 type Session struct {
-	VT                   *vt.Emulator
-	file                 *os.File
-	cmd                  *exec.Cmd
-	local                *localPTY
-	backend              Backend
-	done                 chan struct{}
-	inputDone            chan struct{}
-	sendCh               chan inputJob
-	sendStop             chan struct{}
-	sendDone             chan struct{}
-	reapDone             chan struct{}
-	once                 sync.Once
-	reapOnce             sync.Once
-	writeMu              sync.Mutex
-	fdMu                 sync.RWMutex
-	fdClosed             bool
-	closeFGPGID          int
-	closeStart           time.Time
-	closeAlive           bool
-	closeReapSession     bool
-	exitSurvivors        map[int]int64
-	exitTTYDev           int64
-	outMu                sync.Mutex
-	outCond              *sync.Cond
-	outBuf               []byte
-	outPending           bool
-	outClosed            bool
-	stateMu              sync.RWMutex
-	vtLifeMu             sync.Mutex
-	vtClosed             bool
-	vtParserState        vtGroundTracker
-	Width, Height        int
-	scrollbackSize       int
-	FeedSeq              uint64
-	feedSeqAtomic        atomic.Uint64
-	MouseReporting       bool
-	BracketedPaste       bool
-	AltScreen            bool
-	AltScroll            bool
-	AppCursorKeys        bool
-	FocusReporting       bool
-	ColorSchemeReporting bool
-	isLight              bool
-	themePalette         [16]color.Color
-	hasThemePalette      bool
-	osc4Override         [256]bool
-	Title                string
-	CWD                  string
-	osc7Seen             bool
-	targetOS             string
-	targetHost           string
-	mouseModes           map[ansi.Mode]bool
-	kittyStacks          [2]kittyStack
-	modifyOtherKeys      int
-	osc133               osc133Tracker
-	osc99                osc99Tracker
-	progress             ProgressInfo
-	onBell               func()
-	onClipboard          func(string)
-	onCommandFinished    func(exitCode int, hasCode bool)
-	onProgress           func(ProgressInfo)
-	onNotification       func(Notification)
+	VT                      *vt.Emulator
+	file                    *os.File
+	cmd                     *exec.Cmd
+	local                   *localPTY
+	backend                 Backend
+	done                    chan struct{}
+	inputDone               chan struct{}
+	sendCh                  chan inputJob
+	sendStop                chan struct{}
+	sendDone                chan struct{}
+	reapDone                chan struct{}
+	once                    sync.Once
+	reapOnce                sync.Once
+	writeMu                 sync.Mutex
+	fdMu                    sync.RWMutex
+	fdClosed                bool
+	closeFGPGID             int
+	closeStart              time.Time
+	closeAlive              bool
+	closeReapSession        bool
+	exitSurvivors           map[int]int64
+	exitTTYDev              int64
+	outMu                   sync.Mutex
+	outCond                 *sync.Cond
+	outBuf                  []byte
+	outPending              bool
+	outClosed               bool
+	stateMu                 sync.RWMutex
+	vtLifeMu                sync.Mutex
+	vtClosed                bool
+	vtParserState           vtGroundTracker
+	Width, Height           int
+	scrollbackSize          int
+	FeedSeq                 uint64
+	feedSeqAtomic           atomic.Uint64
+	lastOutputUnixNano      atomic.Int64
+	lastInterruptUnixNano   atomic.Int64
+	progressUpdatedUnixNano atomic.Int64
+	MouseReporting          bool
+	BracketedPaste          bool
+	AltScreen               bool
+	AltScroll               bool
+	AppCursorKeys           bool
+	FocusReporting          bool
+	ColorSchemeReporting    bool
+	isLight                 bool
+	themePalette            [16]color.Color
+	hasThemePalette         bool
+	osc4Override            [256]bool
+	Title                   string
+	CWD                     string
+	osc7Seen                bool
+	targetOS                string
+	targetHost              string
+	mouseModes              map[ansi.Mode]bool
+	kittyStacks             [2]kittyStack
+	modifyOtherKeys         int
+	osc133                  osc133Tracker
+	osc99                   osc99Tracker
+	progress                ProgressInfo
+	onBell                  func()
+	onClipboard             func(string)
+	onCommandFinished       func(exitCode int, hasCode bool)
+	onProgress              func(ProgressInfo)
+	onNotification          func(Notification)
 }
 
 // Start launches a shell session using the legacy streaming output callback.
@@ -861,6 +864,9 @@ func (s *Session) enqueueJob(job inputJob) error {
 	case <-s.sendDone:
 		return errors.New("terminal input stream is closed")
 	case s.sendCh <- job:
+		if isInterruptInput(job.payload) {
+			s.lastInterruptUnixNano.Store(time.Now().UnixNano())
+		}
 		return nil
 	default:
 		return errors.New("terminal input queue is full")
@@ -1022,6 +1028,73 @@ func (s *Session) ProgressState() ProgressInfo {
 	return p
 }
 
+// ClearProgress resets any active OSC 9;4 progress indicator to hidden.
+func (s *Session) ClearProgress() {
+	if s == nil {
+		return
+	}
+	s.stateMu.Lock()
+	changed := s.progress.State != ProgressHidden
+	s.progress = ProgressInfo{}
+	s.stateMu.Unlock()
+	if changed && s.onProgress != nil {
+		s.onProgress(ProgressInfo{})
+	}
+}
+
+// LastOutputAt returns the timestamp of the most recent PTY output fed into the session.
+func (s *Session) LastOutputAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastOutputUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// LastInterruptAt returns the timestamp of the most recent Ctrl+C or Esc sent to the PTY.
+func (s *Session) LastInterruptAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastInterruptUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// ProgressUpdatedAt returns when OSC 9;4 progress was last updated.
+func (s *Session) ProgressUpdatedAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.progressUpdatedUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+func isInterruptInput(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	// Single-byte Ctrl+C (0x03) or Esc (0x1b), or Kitty/modifyOtherKeys Ctrl+C / Esc.
+	if bytes.IndexByte(payload, 0x03) >= 0 {
+		return true
+	}
+	if len(payload) == 1 && payload[0] == 0x1b {
+		return true
+	}
+	if bytes.Equal(payload, []byte("\x1b[99;5u")) || bytes.Equal(payload, []byte("\x1b[27;5;99~")) || bytes.Equal(payload, []byte("\x1b[27u")) {
+		return true
+	}
+	return false
+}
+
 // AltScreenActive reports whether the alternate screen buffer is active safely from any goroutine.
 func (s *Session) AltScreenActive() bool {
 	if s == nil {
@@ -1075,6 +1148,7 @@ func (s *Session) Feed(p []byte) {
 	}
 	s.vtParserState.advance(p)
 	_, _ = s.VT.Write(p)
+	s.lastOutputUnixNano.Store(time.Now().UnixNano())
 	s.bumpFeedSeq()
 }
 
@@ -1274,30 +1348,55 @@ func (s *Session) SetScrollbackSize(maxLines int) {
 	}
 }
 
+// foregroundAndShellPID returns the PTY's current foreground process group ID
+// and the shell's PID when available on local Unix PTYs.
+func (s *Session) foregroundAndShellPID() (fgPGID, shellPID int) {
+	if s == nil || s.cmd == nil || s.cmd.Process == nil {
+		return 0, 0
+	}
+	shellPID = s.cmd.Process.Pid
+	if shellPID <= 0 {
+		return 0, 0
+	}
+	s.fdMu.RLock()
+	if !s.fdClosed && s.file != nil {
+		fgPGID = foregroundPGID(s.file.Fd())
+	}
+	s.fdMu.RUnlock()
+	return fgPGID, shellPID
+}
+
 // IsShellIdle reports whether the shell is currently idle at a prompt.
-// When OSC 133 shell integration is active it uses the exact prompt/running
-// state machine; otherwise it falls back to a fast TIOCGPGRP ioctl check.
+// On local Unix PTYs it cross-checks TIOCGPGRP first so a missed OSC 133;D
+// (for example after Ctrl+C or a subshell exit) never leaves the shell stuck
+// in a non-idle state, and a running child process is never misreported idle.
 func (s *Session) IsShellIdle() bool {
 	if s == nil {
 		return false
 	}
+	if fgPGID, shellPID := s.foregroundAndShellPID(); fgPGID > 0 && shellPID > 0 {
+		return fgPGID == shellPID
+	}
 	if snap := s.osc133.snapshot(); snap.Supported {
 		return snap.State == ShellStatePrompt || snap.State == ShellStateInput
 	}
-	if s.cmd == nil || s.cmd.Process == nil {
+	return false
+}
+
+// IsCommandRunning reports whether a foreground command or child program is
+// actively running inside the terminal (false when idle at a shell prompt or
+// when a newly opened shell has not yet launched any child process).
+func (s *Session) IsCommandRunning() bool {
+	if s == nil {
 		return false
 	}
-	shellPID := s.cmd.Process.Pid
-	if shellPID <= 0 {
-		return false
+	if fgPGID, shellPID := s.foregroundAndShellPID(); fgPGID > 0 && shellPID > 0 {
+		return fgPGID != shellPID
 	}
-	s.fdMu.RLock()
-	var pgid int
-	if !s.fdClosed && s.file != nil {
-		pgid = foregroundPGID(s.file.Fd())
+	if snap := s.osc133.snapshot(); snap.Supported {
+		return snap.State == ShellStateRunning
 	}
-	s.fdMu.RUnlock()
-	return pgid > 0 && pgid == shellPID
+	return false
 }
 
 func (s *Session) Resize(w, h int) error {

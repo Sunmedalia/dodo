@@ -138,6 +138,7 @@ type HelloRequest struct {
 	Mode            string            `json:"mode"`
 	Force           bool              `json:"force,omitempty"`
 	IdleOnly        bool              `json:"idleOnly,omitempty"`
+	KeepSession     bool              `json:"keepSession,omitempty"`
 	TimeoutMs       int               `json:"timeoutMs,omitempty"`
 	TargetDir       string            `json:"targetDir,omitempty"`
 	TargetFile      string            `json:"targetFile,omitempty"`

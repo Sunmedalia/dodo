@@ -12,15 +12,130 @@ import (
 
 // InboxRequest describes one operation invoked by the built-in Inbox tool.
 type InboxRequest struct {
-	Action     string   `json:"action"` // "list" | "send" | "ack"
-	To         string   `json:"to,omitempty"`
-	UnreadOnly bool     `json:"unread_only,omitempty"`
-	SinceID    uint64   `json:"since_id,omitempty"`
-	Limit      int      `json:"limit,omitempty"`
-	Title      string   `json:"title,omitempty"`
-	Message    string   `json:"message,omitempty"`
-	IDs        []uint64 `json:"ids,omitempty"`
-	UpToID     uint64   `json:"up_to_id,omitempty"`
+	Action        string   `json:"action"` // "list" | "get" | "send" | "ack" | "unack" | "delete"
+	To            string   `json:"to,omitempty"`
+	UnreadOnly    bool     `json:"unread_only,omitempty"`
+	AllWorkspaces bool     `json:"all_workspaces,omitempty"`
+	SinceID       uint64   `json:"since_id,omitempty"`
+	SinceRef      string   `json:"since_ref,omitempty"`
+	MessageID     uint64   `json:"message_id,omitempty"`
+	MessageRef    string   `json:"message_ref,omitempty"`
+	ReplyTo       uint64   `json:"reply_to,omitempty"`
+	ReplyToRef    string   `json:"reply_to_ref,omitempty"`
+	Limit         int      `json:"limit,omitempty"`
+	Kind          string   `json:"kind,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	Message       string   `json:"message,omitempty"`
+	IDs           []uint64 `json:"ids,omitempty"`
+	IDRefs        []string `json:"id_refs,omitempty"`
+	UpToID        uint64   `json:"up_to_id,omitempty"`
+	UpToRef       string   `json:"up_to_ref,omitempty"`
+}
+
+func parseFlexMsgRef(raw json.RawMessage, allowZero bool) (ref string, num uint64, err error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", 0, nil
+	}
+	var n uint64
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return "", n, nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		s = strings.TrimSpace(s)
+		if s == "" || (allowZero && s == "0") {
+			return "", 0, nil
+		}
+		code, parsedNum, perr := inbox.ParseMessageRef(s)
+		if perr != nil {
+			return "", 0, perr
+		}
+		if code != "" {
+			return code, 0, nil
+		}
+		return "", parsedNum, nil
+	}
+	return "", 0, fmt.Errorf("invalid message id %s", trimmed)
+}
+
+func (r *InboxRequest) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Action        string            `json:"action"`
+		To            string            `json:"to"`
+		UnreadOnly    bool              `json:"unread_only"`
+		AllWorkspaces bool              `json:"all_workspaces"`
+		SinceID       json.RawMessage   `json:"since_id"`
+		SinceRef      string            `json:"since_ref"`
+		MessageID     json.RawMessage   `json:"message_id"`
+		MessageRef    string            `json:"message_ref"`
+		ReplyTo       json.RawMessage   `json:"reply_to"`
+		ReplyToRef    string            `json:"reply_to_ref"`
+		Limit         int               `json:"limit"`
+		Kind          string            `json:"kind"`
+		Title         string            `json:"title"`
+		Message       string            `json:"message"`
+		IDs           []json.RawMessage `json:"ids"`
+		IDRefs        []string          `json:"id_refs"`
+		UpToID        json.RawMessage   `json:"up_to_id"`
+		UpToRef       string            `json:"up_to_ref"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	r.Action = raw.Action
+	r.To = raw.To
+	r.UnreadOnly = raw.UnreadOnly
+	r.AllWorkspaces = raw.AllWorkspaces
+	r.Limit = raw.Limit
+	r.Kind = raw.Kind
+	r.Title = raw.Title
+	r.Message = raw.Message
+
+	var err error
+	if r.SinceRef, r.SinceID, err = parseFlexMsgRef(raw.SinceID, true); err != nil {
+		return fmt.Errorf("since_id: %w", err)
+	}
+	if r.SinceRef == "" && r.SinceID == 0 && strings.TrimSpace(raw.SinceRef) != "" {
+		r.SinceRef = strings.TrimSpace(raw.SinceRef)
+	}
+	if r.MessageRef, r.MessageID, err = parseFlexMsgRef(raw.MessageID, false); err != nil {
+		return fmt.Errorf("message_id: %w", err)
+	}
+	if r.MessageRef == "" && r.MessageID == 0 && strings.TrimSpace(raw.MessageRef) != "" {
+		r.MessageRef = strings.TrimSpace(raw.MessageRef)
+	}
+	if r.ReplyToRef, r.ReplyTo, err = parseFlexMsgRef(raw.ReplyTo, false); err != nil {
+		return fmt.Errorf("reply_to: %w", err)
+	}
+	if r.ReplyToRef == "" && r.ReplyTo == 0 && strings.TrimSpace(raw.ReplyToRef) != "" {
+		r.ReplyToRef = strings.TrimSpace(raw.ReplyToRef)
+	}
+	if r.UpToRef, r.UpToID, err = parseFlexMsgRef(raw.UpToID, true); err != nil {
+		return fmt.Errorf("up_to_id: %w", err)
+	}
+	if r.UpToRef == "" && r.UpToID == 0 && strings.TrimSpace(raw.UpToRef) != "" {
+		r.UpToRef = strings.TrimSpace(raw.UpToRef)
+	}
+	if len(raw.IDs) > 0 {
+		for _, item := range raw.IDs {
+			ref, id, idErr := parseFlexMsgRef(item, false)
+			if idErr != nil {
+				return fmt.Errorf("ids: %w", idErr)
+			}
+			if ref != "" {
+				r.IDRefs = append(r.IDRefs, ref)
+			} else {
+				r.IDs = append(r.IDs, id)
+			}
+		}
+	}
+	for _, ref := range raw.IDRefs {
+		if s := strings.TrimSpace(ref); s != "" {
+			r.IDRefs = append(r.IDRefs, s)
+		}
+	}
+	return nil
 }
 
 // InboxTool allows the built-in dodo agent to read hook notifications and
@@ -40,24 +155,41 @@ func (InboxTool) Schema() json.RawMessage {
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["list", "send", "ack"],
-      "description": "Operation to perform: list messages, send a message to another harness or broadcast '*', or ack (mark read)."
+      "enum": ["list", "get", "send", "ack", "unack", "delete"],
+      "description": "Operation to perform: list messages, get a single message by ID, send a message, ack (mark read), unack (mark unread), or delete."
     },
     "to": {
       "type": "string",
-      "description": "Recipient harness name (e.g. 'claude', 'codex', 'gemini', 'human', or '*' for broadcast)."
+      "description": "Recipient harness name or pane tag (e.g. 'claude', 'codex', 'gemini', 'dodo', 'human', '1a', '%2', or '*' for broadcast)."
     },
     "unread_only": {
       "type": "boolean",
       "description": "For action='list', return only messages unread by this agent."
     },
+    "all_workspaces": {
+      "type": "boolean",
+      "description": "For action='list', include messages across all workspaces."
+    },
     "since_id": {
-      "type": "integer",
-      "description": "For action='list', return only messages with id > since_id."
+      "type": "string",
+      "description": "For action='list', return only messages posted after this message ID (e.g. 'msg_a7f3c91e4b2d' or legacy integer)."
+    },
+    "message_id": {
+      "type": "string",
+      "description": "For action='get'/'ack'/'unack'/'delete', target message ID (e.g. 'msg_a7f3c91e4b2d' or legacy integer)."
+    },
+    "reply_to": {
+      "type": "string",
+      "description": "For action='send', optional parent message ID being replied to (e.g. 'msg_a7f3c91e4b2d')."
     },
     "limit": {
       "type": "integer",
       "description": "For action='list', maximum number of recent messages to return (default 20)."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["message", "hook", "permission", "error", "done", "alert"],
+      "description": "For action='send', optional message kind (default 'message')."
     },
     "title": {
       "type": "string",
@@ -69,12 +201,12 @@ func (InboxTool) Schema() json.RawMessage {
     },
     "ids": {
       "type": "array",
-      "items": { "type": "integer" },
-      "description": "For action='ack', specific message IDs to mark as read."
+      "items": { "type": "string" },
+      "description": "For action='ack'/'unack'/'delete', specific message IDs (e.g. ['msg_a7f3c91e4b2d'])."
     },
     "up_to_id": {
-      "type": "integer",
-      "description": "For action='ack', mark all messages with id <= up_to_id as read (0 = all)."
+      "type": "string",
+      "description": "For action='ack', mark all messages up to and including this message ID as read (e.g. 'msg_a7f3c91e4b2d', omit or '0' for all)."
     }
   },
   "required": ["action"]
@@ -90,14 +222,14 @@ func (InboxTool) Execute(ctx context.Context, ec *ExecContext, rawInput json.Raw
 	if req.Action == "" {
 		req.Action = "list"
 	}
-	if req.Action != "list" && ec != nil {
+	if req.Action != "list" && req.Action != "get" && ec != nil {
 		mode := strings.ToLower(strings.TrimSpace(ec.Mode))
 		if mode == "plan" || mode == "ask" || mode == "review" || (ec.Host != nil && ec.Host.ReadOnly()) {
 			return ToolOutput{
 				Metadata: map[string]any{"permissionDenied": true},
 				IsError:  true,
 				Title:    "Inbox " + req.Action,
-				Text:     fmt.Sprintf("Inbox action %q is disabled in %s mode (read-only). Only action \"list\" is permitted.", req.Action, mode),
+				Text:     fmt.Sprintf("Inbox action %q is disabled in %s mode (read-only). Only action \"list\" and \"get\" are permitted.", req.Action, mode),
 			}
 		}
 	}
@@ -132,6 +264,12 @@ func (InboxTool) Execute(ctx context.Context, ec *ExecContext, rawInput json.Raw
 // ExecuteInboxRequest executes an InboxRequest against st and returns a concise
 // human- and LLM-friendly text summary.
 func ExecuteInboxRequest(st *inbox.Store, agentName string, wsID int, wsTitle string, paneID int, req InboxRequest) (string, error) {
+	return ExecuteInboxRequestWithAliases(st, agentName, nil, wsID, wsTitle, paneID, req)
+}
+
+// ExecuteInboxRequestWithAliases executes an InboxRequest while also matching
+// messages addressed to any of the caller's pane/tag aliases (e.g. "1a", "1:1a", "%1").
+func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases []string, wsID int, wsTitle string, paneID int, req InboxRequest) (string, error) {
 	if st == nil {
 		return "", fmt.Errorf("shared inbox is unavailable")
 	}
@@ -142,17 +280,44 @@ func ExecuteInboxRequest(st *inbox.Store, agentName string, wsID int, wsTitle st
 	switch req.Action {
 	case "list":
 		limit := req.Limit
-		if limit <= 0 {
+		if limit < 0 {
+			return "", fmt.Errorf("invalid limit %d: must be >= 0", limit)
+		}
+		if limit == 0 {
 			limit = 20
 		}
+		listWS := wsID
+		if req.AllWorkspaces {
+			listWS = 0
+		}
+		sinceID := req.SinceID
+		if sinceID == 0 && strings.TrimSpace(req.SinceRef) != "" {
+			rid, rerr := st.ResolveID(req.SinceRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			sinceID = rid
+		}
 		f := inbox.Filter{
-			WorkspaceID: wsID,
-			SinceID:     req.SinceID,
+			WorkspaceID: listWS,
+			SinceID:     sinceID,
 			To:          req.To,
+			Kind:        req.Kind,
 			Limit:       limit,
 		}
 		if f.To == "" {
-			f.To = reader
+			if len(aliases) > 0 {
+				toAny := make([]string, 0, 1+len(aliases))
+				toAny = append(toAny, reader)
+				for _, a := range aliases {
+					if a = strings.TrimSpace(a); a != "" {
+						toAny = append(toAny, a)
+					}
+				}
+				f.ToAny = toAny
+			} else {
+				f.To = reader
+			}
 		}
 		if req.UnreadOnly {
 			f.UnreadFor = reader
@@ -171,13 +336,48 @@ func ExecuteInboxRequest(st *inbox.Store, agentName string, wsID int, wsTitle st
 			if !m.IsBroadcast() {
 				route += " -> @" + m.To
 			}
-			fmt.Fprintf(&sb, "%s #%d [%s] (%s) %s: %s\n",
-				mark, m.ID, m.Timestamp.Local().Format("15:04:05"), m.Kind, route, m.Summary())
+			paneTag := ""
+			if m.PaneTag != "" {
+				paneTag = " [" + m.PaneTag + "]"
+			}
+			replyTag := ""
+			if rd := m.ReplyDisplayID(); rd != "" {
+				replyTag = " ->" + rd
+			}
+			fmt.Fprintf(&sb, "%s %s [%s] (%s) %s%s%s: %s\n",
+				mark, m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), m.Kind, route, paneTag, replyTag, m.Summary())
 			if m.Body != "" && m.Body != m.Title {
 				fmt.Fprintf(&sb, "    %s\n", strings.TrimSpace(m.Body))
 			}
 		}
 		return strings.TrimRight(sb.String(), "\n"), nil
+
+	case "get":
+		id := req.MessageID
+		if strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := st.ResolveID(req.MessageRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			id = rid
+		} else if id == 0 && len(req.IDRefs) > 0 {
+			rid, rerr := st.ResolveID(req.IDRefs[0])
+			if rerr != nil {
+				return "", rerr
+			}
+			id = rid
+		} else if id == 0 && len(req.IDs) > 0 {
+			id = req.IDs[0]
+		}
+		if id == 0 {
+			return "", fmt.Errorf("Inbox get requires message_id")
+		}
+		m, ok := st.Get(id)
+		if !ok {
+			return "", fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
+		}
+		return fmt.Sprintf("%s [%s] (%s) %s -> %s: %s\n%s",
+			m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), m.Kind, m.From, m.To, m.Title, m.Body), nil
 
 	case "send":
 		body := strings.TrimSpace(req.Message)
@@ -191,29 +391,117 @@ func ExecuteInboxRequest(st *inbox.Store, agentName string, wsID int, wsTitle st
 				title = title[:nl]
 			}
 		}
+		kind, err := inbox.ValidateKind(req.Kind)
+		if err != nil {
+			return "", err
+		}
 		saved, err := st.Post(inbox.Message{
 			WorkspaceID: wsID,
 			Workspace:   wsTitle,
 			PaneID:      paneID,
+			ReplyTo:     req.ReplyTo,
+			ReplyToCode: req.ReplyToRef,
 			From:        reader,
 			To:          req.To,
-			Kind:        "message",
+			Kind:        kind,
 			Title:       title,
 			Body:        body,
 		})
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Posted inbox #%d (%s -> %s): %s", saved.ID, saved.From, saved.To, saved.Summary()), nil
+		return fmt.Sprintf("Posted inbox %s (%s -> %s): %s", saved.DisplayID(), saved.From, saved.To, saved.Summary()), nil
 
 	case "ack":
-		n, err := st.Ack(reader, req.UpToID, req.IDs)
+		ids := append([]uint64(nil), req.IDs...)
+		if len(req.IDRefs) > 0 {
+			resolved, rerr := st.ResolveIDs(req.IDRefs)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = append(ids, resolved...)
+		}
+		upToID := req.UpToID
+		if upToID == 0 && strings.TrimSpace(req.UpToRef) != "" {
+			rid, rerr := st.ResolveID(req.UpToRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			upToID = rid
+		}
+		if len(ids) == 0 && upToID == 0 && strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := st.ResolveID(req.MessageRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = []uint64{rid}
+		}
+		if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
+			ids = []uint64{req.MessageID}
+		}
+		n, err := st.Ack(reader, upToID, ids)
 		if err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("Marked %d message(s) read for %s (%d remaining unread)", n, reader, st.UnreadCount(reader, wsID)), nil
 
+	case "unack":
+		ids := append([]uint64(nil), req.IDs...)
+		if len(req.IDRefs) > 0 {
+			resolved, rerr := st.ResolveIDs(req.IDRefs)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = append(ids, resolved...)
+		}
+		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := st.ResolveID(req.MessageRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = []uint64{rid}
+		}
+		if len(ids) == 0 && req.MessageID > 0 {
+			ids = []uint64{req.MessageID}
+		}
+		if len(ids) == 0 {
+			return "", fmt.Errorf("Inbox unack requires ids or message_id")
+		}
+		n, err := st.Unack(reader, ids)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Marked %d message(s) unread for %s (%d unread)", n, reader, st.UnreadCount(reader, wsID)), nil
+
+	case "delete":
+		ids := append([]uint64(nil), req.IDs...)
+		if len(req.IDRefs) > 0 {
+			resolved, rerr := st.ResolveIDs(req.IDRefs)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = append(ids, resolved...)
+		}
+		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
+			rid, rerr := st.ResolveID(req.MessageRef)
+			if rerr != nil {
+				return "", rerr
+			}
+			ids = []uint64{rid}
+		}
+		if len(ids) == 0 && req.MessageID > 0 {
+			ids = []uint64{req.MessageID}
+		}
+		if len(ids) == 0 {
+			return "", fmt.Errorf("Inbox delete requires ids or message_id")
+		}
+		n, err := st.Delete(ids)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Deleted %d inbox message(s)", n), nil
+
 	default:
-		return "", fmt.Errorf("unknown Inbox action %q (expected list|send|ack)", req.Action)
+		return "", fmt.Errorf("unknown Inbox action %q (expected list|get|send|ack|unack|delete)", req.Action)
 	}
 }

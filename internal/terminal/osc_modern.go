@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ProgressState represents ConEmu / Windows Terminal / Ghostty OSC 9;4 states.
@@ -144,6 +145,7 @@ func (s *Session) handleOSC9(data []byte) bool {
 		s.stateMu.Lock()
 		s.progress = info
 		s.stateMu.Unlock()
+		s.progressUpdatedUnixNano.Store(time.Now().UnixNano())
 		if s.onProgress != nil {
 			s.onProgress(info)
 		}

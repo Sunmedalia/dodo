@@ -257,13 +257,13 @@ func canonicalizeKnownKeys(m map[string]json.RawMessage, knownKeys []string) (ou
 
 var (
 	topLevelCanonicalKeys = []string{
-		"$schema", "activityIcons", "mouseCapture", "desktopNotifications", "trustedFolders",
+		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "trustedFolders",
 		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
 		"sessionRestore", "windowSizePolicy", "multiClientMode", "extraPaths", "tools", "theme",
 		"keybindings", "agents", "defaultAgent", "agentReview", "nativeAgent", "secretBackend",
 	}
 	untrustedTopAllowlist = []string{
-		"$schema", "activityIcons", "mouseCapture", "desktopNotifications", "terminalScrollback",
+		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "terminalScrollback",
 		"terminalNotificationsInbox", "windowSizePolicy", "multiClientMode",
 		"theme", "agentReview", "nativeAgent",
 	}
@@ -1052,9 +1052,9 @@ func finalizeLoadedConfig(c *Config) error {
 		return fmt.Errorf("terminalScrollback must be between 500 and 100000")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.SessionRestore)) {
-	case "", "auto":
-		c.SessionRestore = "auto"
-	case "prompt", "off":
+	case "", "prompt":
+		c.SessionRestore = "prompt"
+	case "auto", "off":
 		c.SessionRestore = strings.ToLower(strings.TrimSpace(c.SessionRestore))
 	default:
 		return fmt.Errorf("sessionRestore must be auto, prompt, or off")

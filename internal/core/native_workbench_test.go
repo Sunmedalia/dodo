@@ -122,8 +122,8 @@ func TestLegacyAliasACPAgentSelectedByController(t *testing.T) {
 	cfg.Agents["Native"] = config.AgentConfig{Name: "My Native ACP", Command: "my-acp-agent"}
 	cfg.DefaultAgent = "Native"
 	ctrl := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
-	if snap := ctrl.Snapshot(); snap.AgentID != "Native" {
-		t.Fatalf("legacy-alias ACP agent must be selected, got %q", snap.AgentID)
+	if snap := ctrl.Snapshot(); snap.AgentID != config.NativeAgentID || !snap.IsNative {
+		t.Fatalf("with ACP removed, controller must stay on built-in dodo agent, got %+v", snap)
 	}
 	if err := ctrl.SwitchAgent("dodo-native"); err != nil {
 		t.Fatal(err)

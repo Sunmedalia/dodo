@@ -12,22 +12,58 @@ import (
 )
 
 type inboxPaneView struct {
-	selected      int
-	scroll        int // index of first visible message in the filtered list
-	detailID      uint64
-	detailScroll  int
-	filterKind    string // "" | "unread" | "permission" | "error" | "done" | "message"
-	search        string
-	searchInput   TextInput
-	searching     bool
-	composing     bool
-	composeTo     string
-	composePrompt string
-	composeInput  string
-	composeEditor TextInput
-	returnTabID   int
-	listRect      core.Rect
-	detailRect    core.Rect
+	selected       int
+	selectedID     uint64 // stable message ID so new incoming messages never shift selection
+	scroll         int    // index of first visible message in the filtered list
+	detailID       uint64
+	detailScroll   int
+	filterKind     string // "" | "unread" | "permission" | "error" | "done" | "message"
+	search         string
+	searchInput    TextInput
+	searching      bool
+	composing      bool
+	composeTo      string
+	composeReplyTo uint64
+	composePrompt  string
+	composeInput   string
+	composeEditor  TextInput
+	returnTabID    int
+	listRect       core.Rect
+	detailRect     core.Rect
+}
+
+func (v *inboxPaneView) syncSelection(filtered []inbox.Message) {
+	if len(filtered) == 0 {
+		v.selected = 0
+		v.selectedID = 0
+		return
+	}
+	if v.selectedID != 0 {
+		for i, m := range filtered {
+			if m.ID == v.selectedID {
+				v.selected = i
+				return
+			}
+		}
+	}
+	if v.selected < 0 {
+		v.selected = 0
+	}
+	if v.selected >= len(filtered) {
+		v.selected = len(filtered) - 1
+	}
+	v.selectedID = filtered[v.selected].ID
+}
+
+func (v *inboxPaneView) setSelectedIndex(filtered []inbox.Message, idx int) {
+	if len(filtered) == 0 {
+		v.selected = 0
+		v.selectedID = 0
+		return
+	}
+	idx = max(0, min(len(filtered)-1, idx))
+	v.selected = idx
+	v.selectedID = filtered[idx].ID
 }
 
 var inboxFilterKinds = []struct {
@@ -115,8 +151,8 @@ func filterInboxMessages(newestFirst []inbox.Message, filterKind, search string)
 			}
 		}
 		if q != "" {
-			hay := strings.ToLower(fmt.Sprintf("#%d %s %s %s %s %s %s %s %s",
-				m.ID, m.From, m.To, m.Kind, m.Event, m.Title, m.Body, m.Workspace, m.FilePath))
+			hay := strings.ToLower(fmt.Sprintf("%s %s #%d %s %s %s %s %s %s %s %s %s",
+				m.DisplayID(), m.ReplyDisplayID(), m.ID, m.PaneTag, m.From, m.To, m.Kind, m.Event, m.Title, m.Body, m.Workspace, m.FilePath))
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -221,19 +257,61 @@ func (a *App) jumpToInboxPane(msg inbox.Message) {
 }
 
 func (a *App) startInboxCompose(v *inboxPaneView, replyTo string) {
+	a.startInboxComposeReply(v, replyTo, 0)
+}
+
+func (a *App) startInboxComposeReply(v *inboxPaneView, replyTo string, replyToID uint64) {
 	if v == nil {
 		return
 	}
 	v.searching = false
 	v.composing = true
 	v.composeInput = ""
+	v.composeReplyTo = replyToID
 	replyTo = inbox.NormalizeRecipient(replyTo)
 	if replyTo != "" && replyTo != "human" {
 		v.composeTo = replyTo
-		v.composePrompt = "Reply to @" + replyTo
+		if replyToID > 0 {
+			parentLbl := inbox.FormatMessageID(replyToID)
+			if parent, ok := a.mgr.GetInbox(replyToID); ok {
+				parentLbl = parent.DisplayID()
+			}
+			v.composePrompt = fmt.Sprintf("Reply to @%s (%s)", replyTo, parentLbl)
+		} else {
+			v.composePrompt = "Reply to @" + replyTo
+		}
 	} else {
 		v.composeTo = ""
 		v.composePrompt = "Send to Agent Inbox"
+	}
+}
+
+func (a *App) toggleInboxMessageRead(msg inbox.Message) {
+	if a.mgr == nil || msg.ID == 0 {
+		return
+	}
+	if msg.IsReadBy("human") {
+		a.mgr.UnackInbox("human", []uint64{msg.ID})
+		a.Toast("Marked " + msg.DisplayID() + " unread")
+	} else {
+		a.mgr.AckInbox("human", 0, []uint64{msg.ID})
+		a.Toast("Marked " + msg.DisplayID() + " read")
+	}
+}
+
+func (a *App) deleteInboxMessage(v *inboxPaneView, msg inbox.Message) {
+	if a.mgr == nil || msg.ID == 0 {
+		return
+	}
+	if a.mgr.DeleteInbox([]uint64{msg.ID}) > 0 {
+		if v != nil && v.detailID == msg.ID {
+			v.detailID = 0
+			v.detailScroll = 0
+		}
+		if v != nil && v.selectedID == msg.ID {
+			v.selectedID = 0
+		}
+		a.Toast("Deleted inbox message " + msg.DisplayID())
 	}
 }
 
@@ -259,7 +337,7 @@ func (a *App) copyInboxMessage(msg inbox.Message) {
 		sb.WriteString("\n\n")
 		sb.WriteString(body)
 	}
-	a.copyToClipboard(sb.String(), fmt.Sprintf("message #%d", msg.ID))
+	a.copyToClipboard(sb.String(), fmt.Sprintf("message %s", msg.DisplayID()))
 }
 
 func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -296,7 +374,7 @@ func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	title := mark + " Inbox"
 	badge := "Esc close"
 	if inDetail {
-		title = fmt.Sprintf("%s Inbox %s #%d", mark, sep, detailMsg.ID)
+		title = fmt.Sprintf("%s Inbox %s %s", mark, sep, detailMsg.DisplayID())
 		badge = "Esc back"
 	} else if unread > 0 {
 		title = fmt.Sprintf("%s Inbox (%d unread)", mark, unread)
@@ -386,6 +464,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			a.SyncFocusWithActivePane()
 			v.filterKind = key
 			v.selected = 0
+			v.selectedID = 0
 			v.scroll = 0
 		})
 		fx += w + 1
@@ -464,6 +543,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 						v.search = ""
 						v.searching = false
 						v.selected = 0
+						v.selectedID = 0
 						v.scroll = 0
 					})
 				} else {
@@ -481,12 +561,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			rowH = 1
 		}
 		visibleRows := max(1, listH/rowH)
-		if v.selected >= len(filtered) {
-			v.selected = len(filtered) - 1
-		}
-		if v.selected < 0 {
-			v.selected = 0
-		}
+		v.syncSelection(filtered)
 		if v.selected < v.scroll {
 			v.scroll = v.selected
 		}
@@ -573,6 +648,15 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			iconStr := a.inboxKindIcon(m.Kind) + " "
 			cx += a.put(cx, curY, max(0, line1End-cx), iconStr, baseSt.Foreground(kindColor).Bold(true))
 
+			idDisplay := m.DisplayID()
+			idShortened := false
+			if contentW < 56 && len(idDisplay) > 10 {
+				idDisplay = idDisplay[:10]
+				idShortened = true
+			}
+			idTag := idDisplay + " "
+			cx += a.put(cx, curY, max(0, line1End-cx), idTag, baseSt.Foreground(a.palette.Muted).Bold(isUnread))
+
 			routeStr := "[" + a.inboxRouteDisplay(m) + "] "
 			cx += a.put(cx, curY, max(0, line1End-cx), routeStr, baseSt.Foreground(a.palette.Accent).Bold(true))
 
@@ -584,18 +668,33 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 				a.put(cx, curY, rem, a.fit(m.Summary(), rem), sumSt)
 			}
 
-			// Line 2: preview snippet + metadata (workspace / pane / event).
+			// Line 2: preview snippet + metadata (reply-to / workspace / pane tag / event).
 			if rowH > 1 {
 				var meta []string
-				meta = append(meta, fmt.Sprintf("#%d", m.ID))
+				if idShortened {
+					meta = append(meta, m.DisplayID())
+				}
+				if rd := m.ReplyDisplayID(); rd != "" {
+					replyArrow := "↪ "
+					if a.ascii {
+						replyArrow = "-> "
+					}
+					meta = append(meta, replyArrow+rd)
+				}
 				if m.Event != "" {
 					meta = append(meta, m.Event)
 				}
 				if m.Workspace != "" {
 					meta = append(meta, m.Workspace)
 				}
-				if m.PaneID > 0 {
-					meta = append(meta, fmt.Sprintf("%%%d", m.PaneID))
+				if m.PaneTag != "" {
+					meta = append(meta, "["+m.PaneTag+"]")
+				} else if m.PaneID > 0 {
+					if tag := a.mgr.PaneTagShort(m.PaneID); tag != "" {
+						meta = append(meta, "["+tag+"]")
+					} else {
+						meta = append(meta, fmt.Sprintf("%%%d", m.PaneID))
+					}
 				}
 				if m.FilePath != "" {
 					meta = append(meta, m.FilePath)
@@ -616,13 +715,25 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 				a.focusPane(p.ID)
 				a.SyncFocusWithActivePane()
 				v.selected = rowIdx
+				v.selectedID = msgCopy.ID
 				a.openInboxDetail(v, msgCopy)
 			})
 			curY += rowH
 		}
 
 		if needSB {
-			a.drawScrollbar(inner.X+inner.W-1, y, listH, len(filtered), v.scroll, visibleRows)
+			filteredSnap := filtered
+			visSnap := visibleRows
+			a.drawInteractiveScrollbar(inner.X+inner.W-1, y, listH, len(filtered), v.scroll, visibleRows, func(topOffset int) {
+				v.scroll = max(0, min(maxScroll, topOffset))
+				if len(filteredSnap) > 0 {
+					if v.selected < v.scroll {
+						v.setSelectedIndex(filteredSnap, v.scroll)
+					} else if v.selected >= v.scroll+visSnap {
+						v.setSelectedIndex(filteredSnap, v.scroll+visSnap-1)
+					}
+				}
+			})
 		}
 	}
 
@@ -630,7 +741,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 		a.drawInboxComposeBar(v, core.Rect{X: inner.X, Y: listBottom, W: inner.W, H: composeH}, focused)
 	}
 
-	hint := "Enter/Click open detail · n send · r reply · o jump pane · a ack all · f filter · / search · Esc close"
+	hint := "Enter open · n send · r reply · m read/unread · d del · o pane · a ack all · / search · Esc close"
 	if v.composing {
 		hint = "Enter send · Esc cancel · prefix @agent for direct delivery"
 	} else if v.searching {
@@ -720,7 +831,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 		kx += a.drawPill(kx, y, kindPill, a.styles.Surface.Foreground(kindColor).Bold(true)) + 1
 	}
 	if curIdx >= 0 {
-		posLbl := fmt.Sprintf("#%d (%d/%d)", msg.ID, curIdx+1, len(all))
+		posLbl := fmt.Sprintf("%s (%d/%d)", msg.DisplayID(), curIdx+1, len(all))
 		if rem := rx - kx; rem > 2 {
 			a.put(kx, y, rem, fitLabel(posLbl, rem), a.styles.Surface.Foreground(a.palette.Muted))
 		}
@@ -737,7 +848,10 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 		timeText = msg.Timestamp.Local().Format("2006-01-02 15:04:05")
 	}
 	var metaLines []string
-	lineA := fmt.Sprintf("From: %s   To: %s", msg.From, toText)
+	lineA := fmt.Sprintf("ID: %s   From: %s   To: %s", msg.DisplayID(), msg.From, toText)
+	if rd := msg.ReplyDisplayID(); rd != "" {
+		lineA += "   ReplyTo: " + rd
+	}
 	if timeText != "" {
 		lineA += "   Time: " + timeText
 	}
@@ -750,8 +864,14 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	if msg.Workspace != "" {
 		details = append(details, "Workspace: "+msg.Workspace)
 	}
-	if msg.PaneID > 0 {
-		details = append(details, fmt.Sprintf("Pane: %%%d", msg.PaneID))
+	if msg.PaneTag != "" {
+		details = append(details, "Pane: ["+msg.PaneTag+"]")
+	} else if msg.PaneID > 0 {
+		if tag := a.mgr.PaneTagShort(msg.PaneID); tag != "" {
+			details = append(details, "Pane: ["+tag+"]")
+		} else {
+			details = append(details, fmt.Sprintf("Pane: %%%d", msg.PaneID))
+		}
 	}
 	if msg.FilePath != "" {
 		details = append(details, "File: "+msg.FilePath)
@@ -834,7 +954,9 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 		a.put(inner.X+2, y+row, bodyW, lines[idx].text, lines[idx].style)
 	}
 	if len(lines) > bodyH && bodyH > 0 {
-		a.drawScrollbar(inner.X+inner.W-1, y, bodyH, len(lines), v.detailScroll, bodyH)
+		a.drawInteractiveScrollbar(inner.X+inner.W-1, y, bodyH, len(lines), v.detailScroll, bodyH, func(topOffset int) {
+			v.detailScroll = max(0, min(maxScroll, topOffset))
+		})
 	}
 
 	if composeH > 0 {
@@ -861,24 +983,40 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 			ax += w + 1
 		}
 		if msg.PaneID > 0 {
-			drawBtn(fmt.Sprintf(" g Jump to %%%d ", msg.PaneID), a.styles.AccentPill, func() {
+			pLbl := fmt.Sprintf("%%%d", msg.PaneID)
+			if msg.PaneTag != "" {
+				pLbl = msg.PaneTag
+			} else if tag := a.mgr.PaneTagShort(msg.PaneID); tag != "" {
+				pLbl = tag
+			}
+			drawBtn(" g Jump "+pLbl+" ", a.styles.AccentPill, func() {
 				a.jumpToInboxPane(msg)
 			})
 		}
 		if sender := inbox.NormalizeRecipient(msg.From); sender != "" && sender != "human" {
 			drawBtn(" r Reply @"+sender+" ", a.styles.Raised.Foreground(a.palette.Accent).Bold(true), func() {
-				a.startInboxCompose(v, msg.From)
+				a.startInboxComposeReply(v, msg.From, msg.ID)
 			})
 		}
+		readLbl := " m Unread "
+		if !msg.IsReadBy("human") {
+			readLbl = " m Read "
+		}
+		drawBtn(readLbl, a.styles.Raised.Foreground(a.palette.FG), func() {
+			a.toggleInboxMessageRead(msg)
+		})
 		drawBtn(" y Copy ", a.styles.Raised.Foreground(a.palette.FG), func() {
 			a.copyInboxMessage(msg)
+		})
+		drawBtn(" d Del ", a.styles.Raised.Foreground(a.palette.Danger), func() {
+			a.deleteInboxMessage(v, msg)
 		})
 		drawBtn(" n New ", a.styles.Raised.Foreground(a.palette.FG), func() {
 			a.startInboxCompose(v, "")
 		})
 	}
 
-	hint := "j/k scroll · g jump pane · r reply · y copy · [/] prev/next · Esc back"
+	hint := "j/k scroll · g pane · r reply · m read/unread · d del · y copy · [/] prev/next · Esc back"
 	if v.composing {
 		hint = "Enter send · Esc cancel · prefix @agent for direct delivery"
 	}
@@ -947,6 +1085,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		case "escape":
 			v.composing = false
 			v.composeTo = ""
+			v.composeReplyTo = 0
 			v.composeInput = ""
 			v.composeEditor.Clear()
 		case "enter":
@@ -956,7 +1095,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 					a.Toast("Reply message cannot be empty")
 					return
 				}
-				if !a.postHumanInboxMessage(v.composeTo, body) {
+				if !a.postHumanInboxMessageWithReply(v.composeTo, body, v.composeReplyTo) {
 					return
 				}
 			} else {
@@ -966,6 +1105,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			}
 			v.composing = false
 			v.composeTo = ""
+			v.composeReplyTo = 0
 			v.composeInput = ""
 			v.composeEditor.Clear()
 		default:
@@ -1012,7 +1152,11 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		case "o", "enter":
 			a.jumpToInboxPane(msg)
 		case "r":
-			a.startInboxCompose(v, msg.From)
+			a.startInboxComposeReply(v, msg.From, msg.ID)
+		case "m":
+			a.toggleInboxMessageRead(msg)
+		case "d", "delete":
+			a.deleteInboxMessage(v, msg)
 		case "n":
 			a.startInboxCompose(v, "")
 		case "y":
@@ -1039,23 +1183,21 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 
 	// 3. Live search input.
 	if v.searching {
+		v.syncSelection(filtered)
 		switch name {
 		case "escape":
 			v.searching = false
 			v.search = ""
 			v.searchInput.Clear()
 			v.selected = 0
+			v.selectedID = 0
 			v.scroll = 0
 		case "enter":
 			v.searching = false
 		case "up", "ctrl+p":
-			if v.selected > 0 {
-				v.selected--
-			}
+			v.setSelectedIndex(filtered, v.selected-1)
 		case "down", "ctrl+n":
-			if v.selected+1 < len(filtered) {
-				v.selected++
-			}
+			v.setSelectedIndex(filtered, v.selected+1)
 		case "backspace":
 			v.searchInput.SyncFrom(v.search)
 			if v.searchInput.Empty() {
@@ -1063,6 +1205,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			} else if v.searchInput.Backspace() {
 				v.search = v.searchInput.Value()
 				v.selected = 0
+				v.selectedID = 0
 				v.scroll = 0
 			}
 		default:
@@ -1070,22 +1213,22 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			if handled, changed := v.searchInput.HandleKey(e, name); handled && changed {
 				v.search = v.searchInput.Value()
 				v.selected = 0
+				v.selectedID = 0
 				v.scroll = 0
 			}
 		}
 		return
 	}
 
-	// 4. List navigation & actions.
-	if v.selected >= len(filtered) {
-		v.selected = max(0, len(filtered)-1)
-	}
+	// 4. List navigation & actions (keep selection anchored by stable message ID).
+	v.syncSelection(filtered)
 	switch name {
 	case "escape":
 		if v.search != "" {
 			v.search = ""
 			v.searchInput.Clear()
 			v.selected = 0
+			v.selectedID = 0
 			v.scroll = 0
 			return
 		}
@@ -1093,35 +1236,25 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 	case "/":
 		v.searching = true
 	case "j", "down", "ctrl+n":
-		if v.selected+1 < len(filtered) {
-			v.selected++
-		}
+		v.setSelectedIndex(filtered, v.selected+1)
 	case "k", "up":
-		if v.selected > 0 {
-			v.selected--
-		}
+		v.setSelectedIndex(filtered, v.selected-1)
 	case "pagedown":
-		if len(filtered) > 0 {
-			v.selected = min(len(filtered)-1, v.selected+5)
-		}
+		v.setSelectedIndex(filtered, v.selected+5)
 	case "pageup":
-		v.selected = max(0, v.selected-5)
+		v.setSelectedIndex(filtered, v.selected-5)
 	case "home":
-		v.selected = 0
+		v.setSelectedIndex(filtered, 0)
 		v.scroll = 0
 	case "g":
 		if e.Str() == "G" {
-			if len(filtered) > 0 {
-				v.selected = len(filtered) - 1
-			}
+			v.setSelectedIndex(filtered, len(filtered)-1)
 		} else {
-			v.selected = 0
+			v.setSelectedIndex(filtered, 0)
 			v.scroll = 0
 		}
 	case "shift+g", "end":
-		if len(filtered) > 0 {
-			v.selected = len(filtered) - 1
-		}
+		v.setSelectedIndex(filtered, len(filtered)-1)
 	case "enter", "space", "l", "right":
 		if v.selected >= 0 && v.selected < len(filtered) {
 			a.openInboxDetail(v, filtered[v.selected])
@@ -1134,9 +1267,17 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		a.startInboxCompose(v, "")
 	case "r":
 		if v.selected >= 0 && v.selected < len(filtered) {
-			a.startInboxCompose(v, filtered[v.selected].From)
+			a.startInboxComposeReply(v, filtered[v.selected].From, filtered[v.selected].ID)
 		} else {
 			a.startInboxCompose(v, "")
+		}
+	case "m":
+		if v.selected >= 0 && v.selected < len(filtered) {
+			a.toggleInboxMessageRead(filtered[v.selected])
+		}
+	case "d", "delete":
+		if v.selected >= 0 && v.selected < len(filtered) {
+			a.deleteInboxMessage(v, filtered[v.selected])
 		}
 	case "y":
 		if v.selected >= 0 && v.selected < len(filtered) {
@@ -1159,6 +1300,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		}
 		v.filterKind = inboxFilterKinds[(cur+1)%len(inboxFilterKinds)].key
 		v.selected = 0
+		v.selectedID = 0
 		v.scroll = 0
 	case "shift+tab":
 		cur := 0
@@ -1170,6 +1312,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		}
 		v.filterKind = inboxFilterKinds[(cur-1+len(inboxFilterKinds))%len(inboxFilterKinds)].key
 		v.selected = 0
+		v.selectedID = 0
 		v.scroll = 0
 	case "shift+c":
 		if len(all) > 0 {

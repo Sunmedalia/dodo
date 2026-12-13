@@ -18,7 +18,7 @@ func TestInboxCLIOfflineSendListAckClearAndPath(t *testing.T) {
 	code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
 		"send", "--inbox-file", inboxFile, "--from", "claude", "--to", "*", "Build succeeded",
 	}, muxCLIEnv{Stdout: &out, Stderr: &out})
-	if err != nil || code != 0 || !strings.Contains(out.String(), "Posted inbox #1") {
+	if err != nil || code != 0 || !strings.Contains(out.String(), "Posted inbox msg_") {
 		t.Fatalf("inbox send 1 failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 
@@ -302,5 +302,326 @@ func TestInboxCLIMonotonicIDAcrossClearAndSinceCursor(t *testing.T) {
 	_ = json.Unmarshal(out.Bytes(), &listResp)
 	if len(listResp.Messages) != 1 || listResp.Messages[0].Title != "E" {
 		t.Fatalf("expected list --since 3 to return E, got %+v", listResp)
+	}
+}
+
+// TestInboxCLIFlagsBeforeSubcommand guards against global (and subcommand)
+// flags written before the subcommand silently degrading the command into
+// `list`, which exited 0 while dropping the message/ack/clear.
+func TestInboxCLIFlagsBeforeSubcommand(t *testing.T) {
+	inboxFile := filepath.Join(t.TempDir(), "inbox.jsonl")
+	var out bytes.Buffer
+
+	// 1. `--json` before `send` must still send (previously became `list`).
+	code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"--json", "send", "--inbox-file", inboxFile, "--from", "claude", "--to", "codex", "--title", "before", "hello",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("send with leading --json failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var sendResp daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &sendResp); err != nil {
+		t.Fatalf("send with leading --json did not emit a JSON message: %v out=%q", err, out.String())
+	}
+	if sendResp.Message == nil || sendResp.Message.Title != "before" {
+		t.Fatalf("send with leading --json was swallowed (got %+v)", sendResp)
+	}
+
+	// 2. A non-global flag before the subcommand is forwarded, not swallowed.
+	out.Reset()
+	code, err = runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"--inbox-file", inboxFile, "ack", "--reader", "codex", "--all",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("ack with leading --inbox-file failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var ackResp daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &ackResp); err != nil || ackResp.Affected != 1 {
+		t.Fatalf("ack with leading --inbox-file was swallowed: affected=%d err=%v out=%q", ackResp.Affected, err, out.String())
+	}
+
+	// 3. `path` behind a global flag must print a path, never "(inbox empty)".
+	out.Reset()
+	code, err = runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"--socket", filepath.Join(t.TempDir(), "no-daemon.sock"), "path",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("path with leading --socket failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	if strings.Contains(out.String(), "(inbox empty)") || !strings.Contains(out.String(), ".jsonl") {
+		t.Fatalf("path with leading --socket was swallowed: out=%q", out.String())
+	}
+
+	// 4. Bare `--json` (no subcommand) still means `list --json`.
+	out.Reset()
+	code, err = runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"--json", "--inbox-file", inboxFile,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("bare --json list failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var listResp daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &listResp); err != nil || len(listResp.Messages) != 1 {
+		t.Fatalf("bare --json did not list the inbox: err=%v out=%q", err, out.String())
+	}
+
+	// 5. Unknown subcommands still fail loudly instead of listing.
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{"bogus"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+		t.Fatalf("expected unknown subcommand to fail, got code=%d err=%v", code, err)
+	}
+}
+
+func TestRound3CLIBugFixes(t *testing.T) {
+	t.Setenv("DODO_WORKSPACE_ID", "")
+	inboxFile := filepath.Join(t.TempDir(), "round3-inbox.jsonl")
+	var out bytes.Buffer
+
+	// BUG-5: invalid --kind rejected.
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"send", "--inbox-file", inboxFile, "--kind", "bogus_kind", "hello",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+		t.Fatalf("expected invalid --kind to fail, got code=%d err=%v", code, err)
+	}
+
+	// Seed 1 valid message.
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"send", "--inbox-file", inboxFile, "--from", "claude", "valid msg",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
+		t.Fatalf("seed failed: code=%d err=%v", code, err)
+	}
+
+	// BUG-6: --limit 0 and --limit -1 rejected.
+	for _, lim := range []string{"0", "-1"} {
+		out.Reset()
+		if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+			"list", "--inbox-file", inboxFile, "--limit", lim,
+		}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+			t.Fatalf("expected --limit %s to fail, got code=%d err=%v", lim, code, err)
+		}
+	}
+
+	// BUG-7: ack on non-existent ID fails; ack JSON always includes "affected": 0 when already read.
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"ack", "--inbox-file", inboxFile, "99999",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+		t.Fatalf("expected ack 99999 to fail, got code=%d err=%v out=%q", code, err, out.String())
+	}
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"ack", "--inbox-file", inboxFile, "--all",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
+		t.Fatalf("first ack --all failed: code=%d err=%v", code, err)
+	}
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"ack", "--inbox-file", inboxFile, "--all",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
+		t.Fatalf("second ack --all failed: code=%d err=%v", code, err)
+	}
+	if !strings.Contains(out.String(), `"affected": 0`) {
+		t.Fatalf("expected JSON to explicitly contain affected: 0, got:\n%s", out.String())
+	}
+
+	// BUG-8: `dodo hook status --json` succeeds and outputs valid JSON.
+	out.Reset()
+	code, err := runHookCLIWithGlobals(muxGlobalOpts{}, []string{"status", "--json"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("hook status --json failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var hookStatus map[string]any
+	if err := json.Unmarshal(out.Bytes(), &hookStatus); err != nil || hookStatus["ok"] != true {
+		t.Fatalf("expected valid hook status JSON, got err=%v out=%q", err, out.String())
+	}
+
+	// BUG-9: `dodo mux exec "" --json` fails with missing command instead of running `--json`.
+	out.Reset()
+	if code, err := muxCmdExec(muxGlobalOpts{}, []string{"", "--json"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 || !strings.Contains(err.Error(), "exec requires a command") {
+		t.Fatalf("expected mux exec \"\" --json to reject empty command, got code=%d err=%v", code, err)
+	}
+
+	// BUG-3 & BUG-4 positional spec detection.
+	if !looksLikeTabSpec("1") || !looksLikeTabSpec("@2") || looksLikeTabSpec("my-tab-name") {
+		t.Fatal("looksLikeTabSpec mismatch")
+	}
+	if !looksLikePaneTargetSpec("%2") || !looksLikePaneTargetSpec("1b") || !looksLikePaneTargetSpec("1:1b") || looksLikePaneTargetSpec("custom title") {
+		t.Fatal("looksLikePaneTargetSpec mismatch")
+	}
+
+	// Round 4 BUG-2: `dodo mux exec "echo hi" --json` rejects trailing mux flags.
+	out.Reset()
+	if code, err := muxCmdExec(muxGlobalOpts{}, []string{"echo hi", "--json"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 || !strings.Contains(err.Error(), "must appear before the command") {
+		t.Fatalf("expected trailing --json on mux exec to error, got code=%d err=%v", code, err)
+	}
+
+	// Round 4 BUG-3: unack & delete on non-existent ID fail just like ack & get.
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"unack", "--inbox-file", inboxFile, "99999",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+		t.Fatalf("expected unack 99999 to fail, got code=%d err=%v", code, err)
+	}
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"delete", "--inbox-file", inboxFile, "99999",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+		t.Fatalf("expected delete 99999 to fail, got code=%d err=%v", code, err)
+	}
+
+	// Round 4 BUG-4: inbox list reports total & truncated in JSON and human output when capped by limit.
+	for i := 0; i < 4; i++ {
+		out.Reset()
+		_, _ = runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+			"send", "--inbox-file", inboxFile, "--from", "claude", "extra msg",
+		}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	}
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"list", "--inbox-file", inboxFile, "--limit", "2",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
+		t.Fatalf("list --limit 2 json failed: code=%d err=%v", code, err)
+	}
+	var truncResp daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &truncResp); err != nil || !truncResp.Truncated || truncResp.Total < 5 || len(truncResp.Messages) != 2 {
+		t.Fatalf("expected truncated JSON response with total>=5, got %+v err=%v", truncResp, err)
+	}
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"list", "--inbox-file", inboxFile, "--limit", "2",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "use --limit to see more") {
+		t.Fatalf("expected human truncation notice, got code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// Round 4 BUG-5: `dodo inbox list -h` prints usage and exits 0.
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{"list", "-h"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "-limit") {
+		t.Fatalf("expected inbox list -h to print usage and exit 0, got code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// Round 4 BUG-6: `dodo mux split -h` prints help and exits 0 without touching any daemon.
+	out.Reset()
+	if code, err := muxCmdSplit(muxGlobalOpts{}, []string{"-h"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "horizontal") {
+		t.Fatalf("expected mux split -h to print help and exit 0, got code=%d err=%v out=%q", code, err, out.String())
+	}
+}
+
+func TestInboxCLIGeneratedMessageIDsEndToEnd(t *testing.T) {
+	t.Setenv("DODO_WORKSPACE_ID", "")
+	inboxFile := filepath.Join(t.TempDir(), "gen-id-inbox.jsonl")
+	var out bytes.Buffer
+
+	// Send first message and extract its generated msg_<12hex> code.
+	code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"send", "--inbox-file", inboxFile, "--from", "claude", "--to", "codex", "First generated ID",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("send 1 failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var resp1 daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &resp1); err != nil || resp1.Message == nil {
+		t.Fatalf("unmarshal send 1 failed: %v out=%q", err, out.String())
+	}
+	id1 := resp1.Message.DisplayID()
+	if !strings.HasPrefix(id1, "msg_") || len(id1) != 16 {
+		t.Fatalf("expected 16-char generated msg_ id, got %q", id1)
+	}
+
+	// Send a reply referencing the generated ID via --reply-to.
+	out.Reset()
+	code, err = runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"send", "--inbox-file", inboxFile, "--from", "codex", "--to", "claude", "--reply-to", id1, "Second reply",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("send reply failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var resp2 daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &resp2); err != nil || resp2.Message == nil {
+		t.Fatalf("unmarshal reply failed: %v out=%q", err, out.String())
+	}
+	id2 := resp2.Message.DisplayID()
+	if id2 == id1 || !strings.HasPrefix(id2, "msg_") || resp2.Message.ReplyTo != resp1.Message.ID || resp2.Message.ReplyDisplayID() != id1 {
+		t.Fatalf("unexpected reply message: %+v", resp2.Message)
+	}
+
+	// get, ack, unack, delete all work with generated msg_ ID (and prefix).
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"get", "--inbox-file", inboxFile, id2[:12],
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), id2) || !strings.Contains(out.String(), id1) {
+		t.Fatalf("get by prefix failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"ack", "--inbox-file", inboxFile, "--reader", "codex", id1,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 1") {
+		t.Fatalf("ack by generated id failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"unack", "--inbox-file", inboxFile, "--reader", "codex", id1,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 1") {
+		t.Fatalf("unack by generated id failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"delete", "--inbox-file", inboxFile, id1,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Deleted 1") {
+		t.Fatalf("delete by generated id failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// --since and --up-to accept generated msg_... IDs; nonexistent --reply-to fails; typo before clear does NOT clear!
+	out.Reset()
+	_, _ = runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"send", "--inbox-file", inboxFile, "--from", "claude", "--to", "codex", "Third message",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	var resp3 daemon.MuxInboxResponse
+	_ = json.Unmarshal(out.Bytes(), &resp3)
+	id3 := resp3.Message.DisplayID()
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"list", "--inbox-file", inboxFile, "--since", id2,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
+		t.Fatalf("list --since %s failed: code=%d err=%v", id2, code, err)
+	}
+	var sinceResp daemon.MuxInboxResponse
+	_ = json.Unmarshal(out.Bytes(), &sinceResp)
+	if len(sinceResp.Messages) != 1 || sinceResp.Messages[0].DisplayID() != id3 {
+		t.Fatalf("expected list --since %s to return only %s, got %+v", id2, id3, sinceResp.Messages)
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"ack", "--inbox-file", inboxFile, "--reader", "claude", "--up-to", id2,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 1") {
+		t.Fatalf("ack --up-to %s failed: code=%d err=%v out=%q", id2, code, err, out.String())
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"send", "--inbox-file", inboxFile, "--reply-to", "msg_000000000000", "bad reply",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+		t.Fatalf("expected nonexistent --reply-to to fail, got code=%d err=%v", code, err)
+	}
+
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"typo", "clear", "--all", "--inbox-file", inboxFile,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 || !strings.Contains(err.Error(), "unknown inbox subcommand") {
+		t.Fatalf("expected 'typo clear --all' to fail as unknown subcommand, got code=%d err=%v", code, err)
+	}
+	// Verify inbox was NOT wiped by 'typo clear --all'.
+	out.Reset()
+	_, _ = runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"list", "--inbox-file", inboxFile,
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	var afterTypo daemon.MuxInboxResponse
+	_ = json.Unmarshal(out.Bytes(), &afterTypo)
+	if len(afterTypo.Messages) < 2 {
+		t.Fatalf("expected messages preserved after rejected typo command, got %d", len(afterTypo.Messages))
 	}
 }

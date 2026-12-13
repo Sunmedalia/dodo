@@ -300,29 +300,8 @@ func (m *WorkspaceManager) muxRenamePane(req daemon.MuxRenameRequest) (daemon.Mu
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, err
 	}
-	if p.Kind != PaneTerminal {
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, invalidControl("only terminal panes support custom titles")
-	}
-	t := p.ActiveTerminal()
-	if t == nil {
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, invalidControl("terminal pane has no active tab")
-	}
 	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		t.CustomTitle = false
-		if t.Session != nil {
-			t.VTMu.Lock()
-			if t.Session.Title != "" {
-				t.Title = t.Session.Title
-			}
-			t.VTMu.Unlock()
-		}
-	} else {
-		t.Title = title
-		t.CustomTitle = true
-	}
+	m.applyPaneRenameLocked(p, title)
 	wsID, paneID := ws.ID, p.ID
 	m.mu.Unlock()
 	m.emitChange()
@@ -351,8 +330,8 @@ func (m *WorkspaceManager) muxRespawnPane(req daemon.MuxTargetRequest) (daemon.M
 	var oldSess *terminal.Session
 	if old := p.ActiveTerminal(); old != nil {
 		dir = old.Dir
-		if old.CustomTitle {
-			title = old.Title
+		if tTitle, tCustom := old.TitleSnapshot(); tCustom {
+			title = tTitle
 		}
 		for i, tab := range p.Terms {
 			if tab == old {

@@ -76,7 +76,10 @@ func TestDoctorOutput(t *testing.T) {
 	if !strings.Contains(out, "dodo environment check") {
 		t.Fatalf("unexpected doctor output: %s", out)
 	}
-	if !strings.Contains(out, "dodo (built-in agent):") || !strings.Contains(out, "External ACP Agents:") {
+	if !strings.Contains(out, "dodo (built-in agent):") || !strings.Contains(out, "Configured LLM Providers:") {
 		t.Fatalf("missing expected doctor sections: %s", out)
+	}
+	if strings.Contains(out, "External ACP Agents:") {
+		t.Fatalf("expected External ACP Agents section removed from doctor output: %s", out)
 	}
 }

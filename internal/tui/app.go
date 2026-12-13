@@ -84,6 +84,57 @@ type clickTarget struct {
 	fn   func()
 }
 
+type scrollbarTarget struct {
+	rect     core.Rect
+	total    int
+	visible  int
+	offset   int // 0 = top, maxOffset = max(0, total-visible)
+	onScroll func(topOffset int)
+}
+
+type scrollbarDragState struct {
+	target     scrollbarTarget
+	grabOffset int // pointer offset from top of thumb
+	clientID   uint64
+}
+
+type tabDragHit struct {
+	rect  core.Rect
+	wsID  int
+	tabID int
+	index int // 0-based tab index
+}
+
+type tabDragState struct {
+	wsID     int
+	tabID    int
+	startX   int
+	startY   int
+	curX     int
+	dragging bool
+	clientID uint64
+}
+
+type paneHeaderHit struct {
+	rect   core.Rect
+	wsID   int
+	tabID  int
+	paneID int
+}
+
+type paneDragState struct {
+	wsID         int
+	tabID        int
+	paneID       int
+	startX       int
+	startY       int
+	curX         int
+	curY         int
+	targetPaneID int
+	dragging     bool
+	clientID     uint64
+}
+
 // AppOptions configures a new TUI workbench instance.
 type AppOptions struct {
 	Manager                   *core.WorkspaceManager
@@ -99,6 +150,13 @@ type AppOptions struct {
 	RestoreSidebarOpen        *bool
 	RestoreSidebarWidth       int
 	OnQuit                    func()
+}
+
+// sidebarTabKey scopes sidebar tab expansion by (workspaceID, tabID) because
+// tab IDs are monotonic per workspace rather than globally unique.
+type sidebarTabKey struct {
+	wsID  int
+	tabID int
 }
 
 // App is the clean presentation & input-routing shell for dodo.
@@ -132,23 +190,24 @@ type App struct {
 	localTerm       string
 
 	// Layout & focus state
-	focus           FocusTarget
-	windowFocused   bool
-	focusedTermTab  *core.TerminalTab
-	focusedTermSess *terminal.Session
-	sidebarOpen     bool
-	sidebarManual   bool
-	sidebarWidth    int // 0 = auto default; >0 = user-resized width within [min, max]
-	sidebarIdx      int
-	sidebarExpanded map[int]bool // workspaces explicitly expanded in sidebar to show child tabs
-	prefix          string       // armed chord prefix (e.g. "ctrl+space")
-	bindings        map[string]string
-	termLocked      bool // Zellij-style passthrough lock for FocusTerminal
-	lockedPending   []*tcell.EventKey
-	paste           pasteState
-	keyRouter       *keyRouter
-	mru             *mruStore
-	compHistory     *composerHistoryStore
+	focus              FocusTarget
+	windowFocused      bool
+	focusedTermTab     *core.TerminalTab
+	focusedTermSess    *terminal.Session
+	sidebarOpen        bool
+	sidebarManual      bool
+	sidebarWidth       int // 0 = auto default; >0 = user-resized width within [min, max]
+	sidebarIdx         int
+	sidebarExpanded    map[int]bool           // workspaces explicitly expanded in sidebar
+	sidebarTabExpanded map[sidebarTabKey]bool // multi-tab workspace tabs explicitly expanded to show panes
+	prefix             string                 // armed chord prefix (e.g. "ctrl+space")
+	bindings           map[string]string
+	termLocked         bool // Zellij-style passthrough lock for FocusTerminal
+	lockedPending      []*tcell.EventKey
+	paste              pasteState
+	keyRouter          *keyRouter
+	mru                *mruStore
+	compHistory        *composerHistoryStore
 
 	// Per-pane / per-workspace lightweight view state
 	agentViews      map[int]*agentPaneView
@@ -178,11 +237,23 @@ type App struct {
 	dragAxis         core.SplitAxis
 	dragBounds       core.Rect
 	dragClientID     uint64
+	dragScrollbar    *scrollbarDragState
+	dragTab          *tabDragState
+	dragPane         *paneDragState
 	ptyMousePaneID   int
 	ptyMouseClientID uint64
 	sel              textSelection
 	lastMouseBtns    tcell.ButtonMask
+	lastChromeAt     time.Time
+	lastChromeX      int
+	lastChromeY      int
+	lastPaneHeaderID int
 	clicks           []clickTarget
+	rightClicks      []clickTarget
+	doubleClicks     []clickTarget
+	scrollbars       []scrollbarTarget
+	tabHits          []tabDragHit
+	paneHeaders      []paneHeaderHit
 	popupClicks      []clickTarget
 	inPopupRender    bool
 	paneRects        map[int]core.Rect
@@ -212,20 +283,22 @@ type App struct {
 	lastWatchedWorkspaceRoot string
 
 	// Event loop channels & tracked background task lifecycle
-	notifyCh        chan struct{}
-	termNotifyCh    chan struct{}
-	moreTermOutput  bool
-	termDataCh      chan struct{}
-	clipReadyCh     chan struct{}
-	pendingClipMu   sync.Mutex
-	pendingClipText string
-	hasPendingClip  bool
-	postCh          chan func()
-	quitCh          chan struct{}
-	quitOnce        sync.Once
-	quitFlag        atomic.Bool
-	loopRunning     atomic.Bool
-	detachReq       bool
+	notifyCh               chan struct{}
+	termNotifyCh           chan struct{}
+	moreTermOutput         bool
+	termDataCh             chan struct{}
+	clipReadyCh            chan struct{}
+	pendingClipMu          sync.Mutex
+	pendingClipText        string
+	hasPendingClip         bool
+	postCh                 chan func()
+	quitCh                 chan struct{}
+	quitOnce               sync.Once
+	quitFlag               atomic.Bool
+	clearSnapshotOnExit    atomic.Bool
+	preserveSnapshotOnExit atomic.Bool
+	loopRunning            atomic.Bool
+	detachReq              bool
 
 	bgMu     sync.Mutex
 	bgClosed bool
@@ -281,6 +354,7 @@ func New(opts AppOptions) *App {
 		savedSideOpen:        sidebarOpen,
 		savedSideWidth:       opts.RestoreSidebarWidth,
 		sidebarExpanded:      map[int]bool{},
+		sidebarTabExpanded:   map[sidebarTabKey]bool{},
 		mru:                  loadMRUStore(cfg.FilePath),
 		compHistory:          loadComposerHistoryStore(cfg.FilePath),
 		agentViews:           map[int]*agentPaneView{},
@@ -328,6 +402,12 @@ func New(opts AppOptions) *App {
 			a.lastInboxNoticeID = latestID
 		}
 		opts.Manager.SetClipboardHandler(a.enqueueTerminalClipboard)
+		if cfg.SidebarShowPanes {
+			a.expandAllSidebarNodes()
+		}
+	}
+	if opts.Daemon != nil && opts.Manager != nil {
+		a.InstallDaemonHandlers()
 	}
 	return a
 }
@@ -600,7 +680,12 @@ func (a *App) openToastHistoryModal() {
 }
 
 // RequestQuit stops the main event loop and cancels in-flight UI background tasks.
+// Explicit quit marks the saved workbench session snapshot for cleanup unless
+// RequestQuitPreservingSnapshot (or a keep-session shutdown RPC) was invoked.
 func (a *App) RequestQuit() {
+	if !a.preserveSnapshotOnExit.Load() {
+		a.clearSnapshotOnExit.Store(true)
+	}
 	a.quitFlag.Store(true)
 	a.bgMu.Lock()
 	a.bgClosed = true
@@ -610,6 +695,14 @@ func (a *App) RequestQuit() {
 		cancel()
 	}
 	a.quitOnce.Do(func() { close(a.quitCh) })
+}
+
+// RequestQuitPreservingSnapshot requests shutdown while keeping/flushing the
+// saved workbench session snapshot (used for SIGTERM/SIGINT and keep-session restarts).
+func (a *App) RequestQuitPreservingSnapshot() {
+	a.preserveSnapshotOnExit.Store(true)
+	a.clearSnapshotOnExit.Store(false)
+	a.RequestQuit()
 }
 
 // Close cancels all tracked App background tasks (gh/git/files/diff/config) and
@@ -926,6 +1019,57 @@ func (a *App) persistMouseCapture(enabled bool) error {
 	return nil
 }
 
+func (a *App) persistSidebarShowPanes(enabled bool) error {
+	if a.cfg.FilePath != "" {
+		if err := config.SaveSidebarShowPanes(a.cfg.FilePath, enabled); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.SidebarShowPanes = enabled
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) expandAllSidebarNodes() {
+	if a.sidebarExpanded == nil {
+		a.sidebarExpanded = map[int]bool{}
+	}
+	if a.sidebarTabExpanded == nil {
+		a.sidebarTabExpanded = map[sidebarTabKey]bool{}
+	}
+	for _, st := range a.mgr.WorkspaceStatuses() {
+		if len(st.Tabs) > 1 || (len(st.Tabs) == 1 && len(st.Tabs[0].Panes) > 1) {
+			a.sidebarExpanded[st.WorkspaceID] = true
+		}
+		for _, tab := range st.Tabs {
+			if len(tab.Panes) > 1 {
+				a.sidebarTabExpanded[sidebarTabKey{wsID: st.WorkspaceID, tabID: tab.ID}] = true
+			}
+		}
+	}
+}
+
+func (a *App) collapseAllSidebarNodes() {
+	a.sidebarExpanded = map[int]bool{}
+	a.sidebarTabExpanded = map[sidebarTabKey]bool{}
+}
+
+func (a *App) toggleSidebarShowPanes() {
+	next := !a.cfg.SidebarShowPanes
+	if err := a.persistSidebarShowPanes(next); err != nil {
+		a.Toast("Save failed: " + err.Error())
+		return
+	}
+	if next {
+		a.expandAllSidebarNodes()
+		a.Toast("Sidebar panes: Expanded")
+	} else {
+		a.collapseAllSidebarNodes()
+		a.Toast("Sidebar panes: Collapsed")
+	}
+}
+
 func (a *App) persistDesktopNotifications(mode string) error {
 	if !config.ValidDesktopNotificationMode(mode) {
 		return config.SaveDesktopNotifications("", mode)
@@ -961,6 +1105,9 @@ func (a *App) isTerminalFocused() bool {
 }
 
 func (a *App) hasActiveSpinner() bool {
+	if a.hasEdgeAutoScroll() {
+		return true
+	}
 	if a.mgr != nil && a.mgr.GlobalStats().RunningAgents > 0 {
 		return true
 	}
@@ -1817,6 +1964,7 @@ func (a *App) Run(ctx context.Context) error {
 		case <-animTimer.C:
 			animArmed = false
 			if a.hasActiveSpinner() {
+				a.tickDragAutoScroll()
 				a.animFrame++
 				drawNow()
 			} else {
@@ -1825,6 +1973,43 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// InstallDaemonHandlers binds control, subscribe, and shutdown RPC handlers plus
+// initial daemon state onto a.daemon. Safe to invoke before daemon.Server.Start
+// so clients waking from SignalReady never race handler installation.
+func (a *App) InstallDaemonHandlers() {
+	if a.daemon == nil || a.mgr == nil {
+		return
+	}
+	a.daemon.SetControlHandler(a.mgr.HandleControlRPC)
+	a.daemon.SetSubscribeHandler(a.mgr.HandleSubscribeRPC)
+	a.daemon.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {
+		stats := a.mgr.GlobalStats()
+		if opts.IdleOnly && !opts.Force {
+			attached := a.attachedClientCount()
+			if attached > 1 {
+				return &daemon.ShutdownRefusedError{
+					Message: fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", a.mgr.Root(), attached),
+				}
+			}
+			if attached == 1 {
+				return &daemon.ShutdownRefusedError{
+					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", a.mgr.Root()),
+				}
+			}
+			if stats.RunningAgents > 0 || stats.Terminals > 0 {
+				return &daemon.ShutdownRefusedError{Message: "daemon has active agents or terminals"}
+			}
+		}
+		if opts.KeepSession {
+			a.RequestQuitPreservingSnapshot()
+		} else {
+			a.RequestQuit()
+		}
+		return nil
+	})
+	a.updateDaemonState(0)
 }
 
 // RunDaemon runs the workbench attached to a background daemon.Server, supporting
@@ -1846,30 +2031,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		defer a.mgr.SetTerminalDataReadyHandler(nil)
 	}
 
-	a.daemon.SetControlHandler(a.mgr.HandleControlRPC)
-	a.daemon.SetSubscribeHandler(a.mgr.HandleSubscribeRPC)
-	a.daemon.SetShutdownHandlerWithOptions(func(force, idleOnly bool, _ time.Duration) error {
-		stats := a.mgr.GlobalStats()
-		if idleOnly && !force {
-			attached := a.attachedClientCount()
-			if attached > 1 {
-				return &daemon.ShutdownRefusedError{
-					Message: fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", a.mgr.Root(), attached),
-				}
-			}
-			if attached == 1 {
-				return &daemon.ShutdownRefusedError{
-					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", a.mgr.Root()),
-				}
-			}
-			if stats.RunningAgents > 0 || stats.Terminals > 0 {
-				return &daemon.ShutdownRefusedError{Message: "daemon has active agents or terminals"}
-			}
-		}
-		a.RequestQuit()
-		return nil
-	})
-	a.updateDaemonState(0)
+	a.InstallDaemonHandlers()
 
 	clientEvCh := make(chan clientEvent, 128)
 
@@ -1878,6 +2040,15 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			a.dragSidebar = false
 			a.dragDivider = nil
 			a.dragClientID = 0
+		}
+		if a.dragScrollbar != nil && a.dragScrollbar.clientID == id {
+			a.dragScrollbar = nil
+		}
+		if a.dragTab != nil && a.dragTab.clientID == id {
+			a.dragTab = nil
+		}
+		if a.dragPane != nil && a.dragPane.clientID == id {
+			a.dragPane = nil
 		}
 		if a.ptyMousePaneID != 0 && a.ptyMouseClientID == id {
 			a.ptyMousePaneID = 0
@@ -1931,6 +2102,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		a.dragSidebar = false
 		a.dragDivider = nil
 		a.dragClientID = 0
+		a.dragScrollbar = nil
+		a.dragTab = nil
+		a.dragPane = nil
 		a.lastActiveClientID = 0
 		a.ptyMousePaneID = 0
 		a.ptyMouseClientID = 0
@@ -2056,11 +2230,22 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			a.sessionSaver.SetPaused(true)
 		}
 		a.sessionSaver.Start()
-		defer func() {
+	}
+	defer func() {
+		if a.clearSnapshotOnExit.Load() && !a.preserveSnapshotOnExit.Load() {
+			if a.sessionSaver != nil {
+				a.sessionSaver.StopWithoutFlush()
+			}
+			if a.mgr != nil {
+				_ = a.mgr.ClearSessionSnapshot()
+			}
+			return
+		}
+		if a.sessionSaver != nil {
 			a.syncSavedUIState()
 			_ = a.sessionSaver.StopAndFlush()
-		}()
-	}
+		}
+	}()
 
 	syncTimers := func() {
 		if a.screen == nil {
@@ -2217,7 +2402,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-termSigCh:
-			a.RequestQuit()
+			a.RequestQuitPreservingSnapshot()
 			return nil
 		case <-a.daemon.ShutdownCh():
 			return nil
@@ -2319,6 +2504,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 				continue
 			}
 			if a.hasActiveSpinner() {
+				a.tickDragAutoScroll()
 				a.animFrame++
 				drawNow()
 			} else {
@@ -2388,6 +2574,11 @@ func (a *App) Draw() {
 	a.syncTerminalFocus()
 	w, h := a.screen.Size()
 	a.clicks = a.clicks[:0]
+	a.rightClicks = a.rightClicks[:0]
+	a.doubleClicks = a.doubleClicks[:0]
+	a.scrollbars = a.scrollbars[:0]
+	a.tabHits = a.tabHits[:0]
+	a.paneHeaders = a.paneHeaders[:0]
 	a.popupClicks = a.popupClicks[:0]
 	a.screen.Fill(' ', a.styles.Base)
 	a.screen.HideCursor()
@@ -2435,14 +2626,14 @@ func (a *App) Draw() {
 	a.drawTopBar()
 	if sideW > 0 {
 		a.drawSidebar()
-		// Crisp draggable vertical divider between sidebar and canvas
+		// Crisp draggable vertical divider between sidebar and canvas (uniform border weight)
 		g := a.glyphs()
-		divGlyph, divSt := g.v, a.styles.Border
+		divSt := a.styles.Border
 		if a.dragSidebar {
-			divGlyph, divSt = g.focusV, a.styles.BorderFocus.Bold(true)
+			divSt = a.styles.BorderFocus
 		}
 		for y := bodyY; y < h-1; y++ {
-			a.put(sideW, y, 1, divGlyph, divSt)
+			a.put(sideW, y, 1, g.v, divSt)
 		}
 	}
 	a.drawCanvas()
@@ -2517,22 +2708,30 @@ func (a *App) pruneClosedPaneViews() {
 	a.attention.prune(live)
 }
 
-// syncSidebarIndex keeps the sidebar cursor on the active tab (when expanded)
+// syncSidebarIndex keeps the sidebar cursor on the active pane/tab (when expanded)
 // or active workspace unless the user is browsing the sidebar.
 func (a *App) syncSidebarIndex() {
 	if a.focus == FocusSidebar {
 		return
 	}
 	entries := a.sidebarEntries()
+	fallbackTab := -1
 	fallbackWS := -1
 	for i, e := range entries {
-		if e.isTab && e.ws.Active && e.tab.Active {
+		if e.isPane && e.ws.Active && e.tab.Active && e.pane.Active {
 			a.sidebarIdx = i
 			return
 		}
-		if !e.isTab && e.ws.Active {
+		if e.isTab && e.ws.Active && e.tab.Active {
+			fallbackTab = i
+		}
+		if !e.isTab && !e.isPane && e.ws.Active {
 			fallbackWS = i
 		}
+	}
+	if fallbackTab >= 0 {
+		a.sidebarIdx = fallbackTab
+		return
 	}
 	if fallbackWS >= 0 {
 		a.sidebarIdx = fallbackWS
@@ -2578,6 +2777,24 @@ func (a *App) registerClick(r core.Rect, fn func()) {
 	}
 }
 
+func (a *App) registerRightClick(r core.Rect, fn func()) {
+	if r.W > 0 && r.H > 0 && fn != nil {
+		a.rightClicks = append(a.rightClicks, clickTarget{rect: r, fn: fn})
+	}
+}
+
+func (a *App) registerDoubleClick(r core.Rect, fn func()) {
+	if r.W > 0 && r.H > 0 && fn != nil {
+		a.doubleClicks = append(a.doubleClicks, clickTarget{rect: r, fn: fn})
+	}
+}
+
+func (a *App) registerScrollbar(sb scrollbarTarget) {
+	if sb.rect.W > 0 && sb.rect.H > 0 && sb.total > sb.visible && sb.onScroll != nil {
+		a.scrollbars = append(a.scrollbars, sb)
+	}
+}
+
 func (a *App) drawCanvas() {
 	vs := a.currentView()
 	a.curView = vs
@@ -2587,18 +2804,6 @@ func (a *App) drawCanvas() {
 	}
 	rects, divs := vs.Layout.Layout(a.canvasRect, vs.ZoomedPaneID)
 	a.dividers = divs
-
-	// Draw split dividers
-	g := a.glyphs()
-	for _, d := range divs {
-		if d.Axis == core.SplitHorizontal {
-			for y := d.Rect.Y; y < d.Rect.Y+d.Rect.H; y++ {
-				a.put(d.Rect.X, y, 1, g.v, a.styles.Border)
-			}
-		} else {
-			a.put(d.Rect.X, d.Rect.Y, d.Rect.W, strings.Repeat(g.h, d.Rect.W), a.styles.Border)
-		}
-	}
 
 	// Refresh mouse hitboxes for visible panes without clobbering sibling tabs'
 	// rects when multiple independent clients render different tabs of ws.

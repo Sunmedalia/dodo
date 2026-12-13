@@ -11,9 +11,10 @@ import (
 )
 
 type paneInspectTask struct {
-	wsIdx   int
-	paneIdx int
-	snap    terminal.MetadataSnapshot
+	wsIdx       int
+	paneIdx     int
+	customTitle bool
+	snap        terminal.MetadataSnapshot
 }
 
 func applyInspectTasks(workspaces []*daemon.MuxWorkspaceInfo, tasks []paneInspectTask) {
@@ -33,8 +34,53 @@ func applyInspectTasks(workspaces []*daemon.MuxWorkspaceInfo, tasks []paneInspec
 				ID:   insp.Agent,
 				Name: insp.AgentName,
 			}
+			if !task.customTitle {
+				p.Title = insp.AgentName
+			}
 		}
 	}
+}
+
+// looksLikeHostCWDTitle reports whether an automatic shell OSC title is just
+// a boilerplate "user@host:cwd" or raw directory path duplicating CWD.
+func looksLikeHostCWDTitle(title, cwd string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return false
+	}
+	c := strings.TrimSpace(cwd)
+	if c != "" && (t == c || strings.HasSuffix(t, ":"+c) || strings.HasSuffix(t, ": "+c)) {
+		return true
+	}
+	if at := strings.IndexByte(t, '@'); at > 0 {
+		if colon := strings.IndexByte(t[at:], ':'); colon > 0 {
+			rest := strings.TrimSpace(t[at+colon+1:])
+			if strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "~") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isGenericShellTitle reports whether a terminal pane title is just a bare
+// shell name (e.g. "zsh", "bash") that duplicates the PROC/AGENT column.
+func isGenericShellTitle(title string) bool {
+	s := strings.ToLower(strings.TrimSpace(title))
+	s = strings.TrimSuffix(s, ".exe")
+	switch s {
+	case "", "sh", "zsh", "bash", "fish", "dash", "ksh", "tcsh", "csh", "ash", "nu", "pwsh", "powershell", "cmd", "terminal", "term":
+		return true
+	default:
+		return false
+	}
+}
+
+func defaultTerminalPaneTitle(tag string, paneID int) string {
+	if tag != "" {
+		return "Term " + tag
+	}
+	return fmt.Sprintf("Term %%%d", paneID)
 }
 
 func (m *WorkspaceManager) paneTabMetaLocked(ws *Workspace, tab *WorkspaceTab) (tabID, tabIdx int, tabTitle string) {
@@ -51,8 +97,11 @@ func (m *WorkspaceManager) paneTabMetaLocked(ws *Workspace, tab *WorkspaceTab) (
 
 func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPaneInfo, *terminal.MetadataSnapshot) {
 	tabID, tabIdx, tabTitle := m.paneTabMetaLocked(ws, p.tab)
+	tag, fullTag := m.paneTagLocked(ws, p.tab, p.ID)
 	info := daemon.MuxPaneInfo{
 		PaneID:         p.ID,
+		Tag:            tag,
+		FullTag:        fullTag,
 		WorkspaceID:    ws.ID,
 		WorkspaceTitle: ws.DisplayTitle(),
 		TabID:          tabID,
@@ -86,7 +135,8 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 		}
 	case PaneTerminal:
 		if t := p.ActiveTerminal(); t != nil {
-			info.Title = t.Title
+			tabTitle, tabCustom := t.TitleSnapshot()
+			info.Title = tabTitle
 			info.CWD = t.Dir
 			exited, exitCode, _ := t.ExitStatus()
 			info.Exited = exited
@@ -99,8 +149,11 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 				if t.Session.CWD != "" {
 					info.CWD = t.Session.CWD
 				}
-				if !t.CustomTitle && t.Session.Title != "" {
+				if !t.CustomTitle && t.Session.Title != "" && !looksLikeHostCWDTitle(t.Session.Title, info.CWD) {
 					info.Title = t.Session.Title
+				}
+				if !t.CustomTitle && isGenericShellTitle(info.Title) {
+					info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
 				}
 				if !t.Exited {
 					snap := t.Session.SnapshotMetadata(m.cfg.Shell)
@@ -120,9 +173,11 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 				}
 				idle := !exited && t.Session.IsShellIdle()
 				info.Idle = &idle
+			} else if !tabCustom && isGenericShellTitle(info.Title) {
+				info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
 			}
 		} else {
-			info.Title = "terminal"
+			info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
 		}
 		if ext := p.ExternalAgentStatus(); ext != nil {
 			info.ExternalAgent = ext.Agent
@@ -155,6 +210,9 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 	case PaneInbox:
 		info.Title = "Inbox"
 	}
+	if ct := strings.TrimSpace(p.CustomTitle); ct != "" {
+		info.Title = ct
+	}
 	return info, metaSnap
 }
 
@@ -185,10 +243,17 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 				info, meta := m.paneInfoLocked(ws, p)
 				panes = append(panes, info)
 				if meta != nil {
+					custom := strings.TrimSpace(p.CustomTitle) != ""
+					if !custom {
+						if t := p.ActiveTerminal(); t != nil {
+							_, custom = t.TitleSnapshot()
+						}
+					}
 					tasks = append(tasks, paneInspectTask{
-						wsIdx:   0,
-						paneIdx: len(panes) - 1,
-						snap:    *meta,
+						wsIdx:       0,
+						paneIdx:     len(panes) - 1,
+						customTitle: custom,
+						snap:        *meta,
 					})
 				}
 			}
@@ -239,16 +304,18 @@ func (m *WorkspaceManager) muxList(req daemon.MuxListRequest) daemon.MuxListResp
 		if hasKind {
 			var filtered []daemon.MuxPaneInfo
 			var filteredTasks []paneInspectTask
-			taskByOldIdx := make(map[int]terminal.MetadataSnapshot, len(wsTasks))
+			taskByOldIdx := make(map[int]paneInspectTask, len(wsTasks))
 			for _, tk := range wsTasks {
-				taskByOldIdx[tk.paneIdx] = tk.snap
+				taskByOldIdx[tk.paneIdx] = tk
 			}
 			for oldIdx, pi := range wi.Panes {
 				if PaneKind(pi.Kind) == wantKind {
 					newIdx := len(filtered)
 					filtered = append(filtered, pi)
-					if snap, ok := taskByOldIdx[oldIdx]; ok {
-						filteredTasks = append(filteredTasks, paneInspectTask{wsIdx: wsIdx, paneIdx: newIdx, snap: snap})
+					if tk, ok := taskByOldIdx[oldIdx]; ok {
+						tk.wsIdx = wsIdx
+						tk.paneIdx = newIdx
+						filteredTasks = append(filteredTasks, tk)
 					}
 				}
 			}
@@ -395,7 +462,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 				if !msg.IsReadBy("human") {
 					mark = "*"
 				}
-				fmt.Fprintf(&sb, "%s #%d [%s] (%s) %s\n", mark, msg.ID, msg.From, msg.Kind, msg.Summary())
+				fmt.Fprintf(&sb, "%s %s [%s] (%s) %s\n", mark, msg.DisplayID(), msg.From, msg.Kind, msg.Summary())
 			}
 			text = strings.TrimRight(sb.String(), "\n")
 		}

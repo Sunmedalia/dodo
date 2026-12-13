@@ -315,14 +315,34 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 	if tab.Active {
 		st = a.styles.Selection.Bold(true)
 	}
+	if a.dragTab != nil && a.dragTab.dragging && a.dragTab.wsID == workspaceID && a.dragTab.tabID == tab.ID {
+		st = a.styles.AccentPill.Bold(true)
+	}
 	bText, bSt := a.tabBadge(tab, st)
 	label := " " + a.fit(tab.Label(), labelMax) + " "
 	w := a.drawPill(x, y, label, st)
 	if bText != "" {
 		w += a.drawPill(x+w, y, bText+" ", bSt)
 	}
-	a.registerClick(core.Rect{X: x, Y: y, W: w, H: 1}, func() {
-		a.switchWorkspaceTab(workspaceID, tab.ID)
+	tabRect := core.Rect{X: x, Y: y, W: w, H: 1}
+	tabID := tab.ID
+	tabActive := tab.Active
+	a.tabHits = append(a.tabHits, tabDragHit{
+		rect:  tabRect,
+		wsID:  workspaceID,
+		tabID: tabID,
+		index: max(0, tab.Index-1),
+	})
+	a.registerClick(tabRect, func() {
+		a.switchWorkspaceTab(workspaceID, tabID)
+	})
+	if tabActive {
+		a.registerDoubleClick(tabRect, func() {
+			a.openRenameTabModalFor(workspaceID, tabID)
+		})
+	}
+	a.registerRightClick(tabRect, func() {
+		a.openTabContextMenu(tabRect, workspaceID, tabID)
 	})
 	if tab.Active && closable {
 		glyph := "×"
@@ -340,21 +360,26 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 }
 
 type sidebarEntry struct {
-	isTab     bool
-	isLastTab bool
-	wsSlot    int // 1-based workspace display index
-	wsID      int
-	tabID     int
-	ws        core.WorkspaceStatus
-	tab       core.WorkspaceTabStatus
+	isTab         bool
+	isLastTab     bool
+	isPane        bool
+	isLastPane    bool
+	parentHasTabs bool
+	wsSlot        int // 1-based workspace display index
+	wsID          int
+	tabID         int
+	paneID        int
+	ws            core.WorkspaceStatus
+	tab           core.WorkspaceTabStatus
+	pane          core.PaneStatus
 }
 
 func (a *App) sidebarEntries() []sidebarEntry {
 	statuses := a.mgr.WorkspaceStatuses()
-	var viewWSID, viewTabID int
+	var viewWSID, viewTabID, viewPaneID int
 	if a.viewOverride {
 		vs := a.currentView()
-		viewWSID, viewTabID = vs.WSID, vs.TabID
+		viewWSID, viewTabID, viewPaneID = vs.WSID, vs.TabID, vs.ActivePaneID
 	}
 	entries := make([]sidebarEntry, 0, len(statuses)*2)
 	for i, st := range statuses {
@@ -365,6 +390,14 @@ func (a *App) sidebarEntries() []sidebarEntry {
 			if st.Active {
 				for ti := range tabsCopy {
 					tabsCopy[ti].Active = tabsCopy[ti].ID == viewTabID
+					if tabsCopy[ti].Active && len(tabsCopy[ti].Panes) > 0 {
+						panesCopy := make([]core.PaneStatus, len(tabsCopy[ti].Panes))
+						copy(panesCopy, tabsCopy[ti].Panes)
+						for pi := range panesCopy {
+							panesCopy[pi].Active = panesCopy[pi].ID == viewPaneID
+						}
+						tabsCopy[ti].Panes = panesCopy
+					}
 				}
 			}
 			st.Tabs = tabsCopy
@@ -374,18 +407,54 @@ func (a *App) sidebarEntries() []sidebarEntry {
 			wsID:   st.WorkspaceID,
 			ws:     st,
 		})
-		// Keep sidebar compact by default so active workspace tabs are not duplicated
-		// in both the Top Bar and Sidebar; expand child tabs on demand per workspace.
-		if len(st.Tabs) > 1 && a.sidebarExpanded[st.WorkspaceID] {
+		// Strict hierarchical expand/collapse: when a workspace is collapsed,
+		// show ZERO child tab or pane rows beneath it.
+		if !a.sidebarExpanded[st.WorkspaceID] {
+			continue
+		}
+		if len(st.Tabs) > 1 {
 			for j, tab := range st.Tabs {
+				isLastTab := j == len(st.Tabs)-1
 				entries = append(entries, sidebarEntry{
 					isTab:     true,
-					isLastTab: j == len(st.Tabs)-1,
+					isLastTab: isLastTab,
 					wsSlot:    i + 1,
 					wsID:      st.WorkspaceID,
 					tabID:     tab.ID,
 					ws:        st,
 					tab:       tab,
+				})
+				if len(tab.Panes) > 1 && a.sidebarTabExpanded[sidebarTabKey{wsID: st.WorkspaceID, tabID: tab.ID}] {
+					for k, pane := range tab.Panes {
+						entries = append(entries, sidebarEntry{
+							isPane:        true,
+							isLastPane:    k == len(tab.Panes)-1,
+							isLastTab:     isLastTab,
+							parentHasTabs: true,
+							wsSlot:        i + 1,
+							wsID:          st.WorkspaceID,
+							tabID:         tab.ID,
+							paneID:        pane.ID,
+							ws:            st,
+							tab:           tab,
+							pane:          pane,
+						})
+					}
+				}
+			}
+		} else if len(st.Tabs) == 1 && len(st.Tabs[0].Panes) > 1 {
+			onlyTab := st.Tabs[0]
+			for k, pane := range onlyTab.Panes {
+				entries = append(entries, sidebarEntry{
+					isPane:     true,
+					isLastPane: k == len(onlyTab.Panes)-1,
+					wsSlot:     i + 1,
+					wsID:       st.WorkspaceID,
+					tabID:      onlyTab.ID,
+					paneID:     pane.ID,
+					ws:         st,
+					tab:        onlyTab,
+					pane:       pane,
 				})
 			}
 		}
@@ -393,7 +462,66 @@ func (a *App) sidebarEntries() []sidebarEntry {
 	return entries
 }
 
-// drawSidebar renders the left workspace and tab tree.
+// workspaceTerminalAgents collects open/detected CLI agents inside terminal
+// panes of a workspace so they remain visible in the sidebar even when the
+// full pane tree option is off.
+type sidebarAgentSummary struct {
+	tabID  int
+	paneID int
+	name   string
+	state  string
+	tool   string
+	hidden bool
+}
+
+func workspaceTerminalAgents(st core.WorkspaceStatus) []sidebarAgentSummary {
+	var out []sidebarAgentSummary
+	for _, tab := range st.Tabs {
+		for _, p := range tab.Panes {
+			if p.Kind != core.PaneTerminal || p.AgentName == "" {
+				continue
+			}
+			lbl := p.AgentName
+			if p.CustomTitle && strings.TrimSpace(p.Title) != "" {
+				lbl = p.Title
+			}
+			out = append(out, sidebarAgentSummary{
+				tabID:  tab.ID,
+				paneID: p.ID,
+				name:   lbl,
+				state:  p.State,
+				tool:   p.Tool,
+				hidden: p.Hidden,
+			})
+		}
+	}
+	return out
+}
+
+func (a *App) paneStatusBadge(state string, rowSt tcell.Style) (string, tcell.Style) {
+	pick := func(uni, ascii string) string {
+		if a.ascii {
+			return ascii
+		}
+		return uni
+	}
+	switch state {
+	case "permission":
+		return pick("⚠", "!"), rowSt.Foreground(a.palette.Warning).Bold(true)
+	case "running":
+		return spinnerGlyph(a.animFrame, a.ascii), rowSt.Foreground(a.palette.Accent).Bold(true)
+	case "error":
+		return pick("✕", "x"), rowSt.Foreground(a.palette.Danger)
+	case "done":
+		return pick("✓", "ok"), rowSt.Foreground(a.palette.Success).Bold(true)
+	case "idle":
+		return pick("●", "."), rowSt.Foreground(a.palette.Success)
+	default:
+		return "", rowSt
+	}
+}
+
+// drawSidebar renders the left workspace, tab, and optional pane/agent tree.
 func (a *App) drawSidebar() {
 	r := a.sidebarRect
 	a.fill(r, a.styles.Surface)
@@ -406,7 +534,8 @@ func (a *App) drawSidebar() {
 	if focused {
 		hdrSt = a.styles.Surface.Foreground(a.palette.Accent).Bold(true)
 	}
-	a.put(r.X+1, r.Y, r.W-2, "WORKSPACES", hdrSt)
+	hdrW := max(0, r.W-2)
+	a.put(r.X+1, r.Y, hdrW, a.fit("WORKSPACES", hdrW), hdrSt)
 
 	entries := a.sidebarEntries()
 	if a.sidebarIdx >= len(entries) {
@@ -419,8 +548,15 @@ func (a *App) drawSidebar() {
 
 	// Estimate row heights so the selected entry stays scrolled into view.
 	entryRows := func(e sidebarEntry) int {
-		if !e.isTab && e.ws.IsWorktree && e.ws.Branch != "" {
-			return 2
+		if !e.isTab && !e.isPane {
+			rows := 1
+			if e.ws.IsWorktree && e.ws.Branch != "" {
+				rows++
+			}
+			if !a.sidebarExpanded[e.wsID] {
+				rows += len(workspaceTerminalAgents(e.ws))
+			}
+			return rows
 		}
 		return 1
 	}
@@ -443,13 +579,13 @@ func (a *App) drawSidebar() {
 		}
 		e := entries[idx]
 		rowR := core.Rect{X: r.X, Y: y, W: r.W, H: 1}
-		if !e.isTab {
+		if !e.isTab && !e.isPane {
 			st := e.ws
 			rowSt := a.styles.Surface.Foreground(a.palette.Muted)
 			if st.Active {
 				rowSt = a.styles.Raised.Foreground(a.palette.FG).Bold(true)
 				a.fill(rowR, rowSt)
-				if len(st.Tabs) <= 1 {
+				if !a.sidebarExpanded[st.WorkspaceID] {
 					mark := "┃"
 					if a.ascii {
 						mark = ">"
@@ -472,15 +608,38 @@ func (a *App) drawSidebar() {
 				}
 				tabPill = fmt.Sprintf("%s%dt", expMark, st.TabCount)
 				tabPillW = displayWidth(tabPill)
+			} else if len(st.Tabs) == 1 && len(st.Tabs[0].Panes) > 1 {
+				expMark := a.caretRight()
+				if a.sidebarExpanded[st.WorkspaceID] {
+					expMark = a.caretDown()
+				}
+				tabPill = fmt.Sprintf("%s%dp", expMark, len(st.Tabs[0].Panes))
+				tabPillW = displayWidth(tabPill)
 			}
 			bw := displayWidth(badge)
 			rightUsed := 0
-			if bw > 0 && r.W > bw+6 {
-				a.put(r.X+r.W-bw-1, y, bw, badge, badgeSt)
-				rightUsed = bw + 1
-			}
 			wsID := e.wsID
 			entryIdx := idx
+			if r.W >= 14 {
+				closeGlyph := "×"
+				if a.ascii {
+					closeGlyph = "x"
+				}
+				closeX := r.X + r.W - 2
+				closeSt := rowSt.Foreground(a.palette.Disabled)
+				if st.Active || (focused && idx == a.sidebarIdx) {
+					closeSt = rowSt.Foreground(a.palette.Muted)
+				}
+				a.put(closeX, y, 1, closeGlyph, closeSt)
+				a.registerClick(core.Rect{X: closeX, Y: y, W: 2, H: 1}, func() {
+					a.closeWorkspace(wsID)
+				})
+				rightUsed += 2
+			}
+			if bw > 0 && r.W > rightUsed+bw+6 {
+				a.put(r.X+r.W-rightUsed-bw-1, y, bw, badge, badgeSt)
+				rightUsed += bw + 1
+			}
 			if tabPillW > 0 && r.W > rightUsed+tabPillW+7 {
 				tx := r.X + r.W - 1 - rightUsed - tabPillW
 				a.put(tx, y, tabPillW, tabPill, rowSt.Foreground(a.palette.Muted))
@@ -498,9 +657,19 @@ func (a *App) drawSidebar() {
 			a.put(r.X+2, y, avail, a.fit(label, avail), rowSt)
 
 			clickW := max(1, r.W-rightUsed)
-			a.registerClick(core.Rect{X: r.X, Y: y, W: clickW, H: 1}, func() {
+			wsClickR := core.Rect{X: r.X, Y: y, W: clickW, H: 1}
+			a.registerClick(wsClickR, func() {
 				a.sidebarIdx = entryIdx
 				a.switchWorkspaceByID(wsID)
+			})
+			if st.Active {
+				a.registerDoubleClick(wsClickR, func() {
+					a.sidebarIdx = entryIdx
+					a.openRenameWorkspaceModal(wsID)
+				})
+			}
+			a.registerRightClick(rowR, func() {
+				a.openWorkspaceContextMenu(rowR, wsID)
 			})
 			y++
 
@@ -518,6 +687,164 @@ func (a *App) drawSidebar() {
 				})
 				y++
 			}
+			// Show detected terminal CLI agents (Claude, Codex, AGY, OpenCode, Pi, OMP, Grok, etc.)
+			// with their live running state right beneath a collapsed workspace.
+			if !a.sidebarExpanded[st.WorkspaceID] {
+				for _, ag := range workspaceTerminalAgents(st) {
+					if y >= maxY {
+						break
+					}
+					agRowSt := a.styles.Surface.Foreground(a.palette.FG)
+					agBadge, agBadgeSt := a.paneStatusBadge(ag.state, agRowSt)
+					agLabel := ag.name
+					if ag.tool != "" && ag.state == "running" {
+						agLabel += a.dotSep() + ag.tool
+					}
+					bx := r.X + 4
+					if agBadge != "" {
+						bw := a.put(bx, y, max(0, r.W-5), agBadge+" ", agBadgeSt)
+						bx += bw
+					}
+					a.put(bx, y, max(0, r.X+r.W-1-bx), a.fit(agLabel, max(0, r.X+r.W-1-bx)), agRowSt)
+					agTabID, agPaneID, agHidden := ag.tabID, ag.paneID, ag.hidden
+					a.registerClick(core.Rect{X: r.X, Y: y, W: r.W, H: 1}, func() {
+						a.switchWorkspaceTab(wsID, agTabID)
+						if agHidden {
+							a.restorePane(agPaneID)
+						} else {
+							a.focusPane(agPaneID)
+						}
+						a.SyncFocusWithActivePane()
+					})
+					y++
+				}
+			}
+			continue
+		}
+
+		if e.isPane {
+			isCurrentPane := e.ws.Active && e.tab.Active && e.pane.Active && !e.pane.Hidden
+			rowSt := a.styles.Surface.Foreground(a.palette.Muted)
+			treeSt := a.styles.Surface.Foreground(a.palette.Disabled)
+			if e.pane.Hidden {
+				rowSt = a.styles.Surface.Foreground(a.palette.Disabled)
+			} else if isCurrentPane {
+				rowSt = a.styles.Raised.Foreground(a.palette.FG).Bold(true)
+				treeSt = a.styles.Raised.Foreground(a.palette.Accent)
+				a.fill(rowR, rowSt)
+				mark := "┃"
+				if a.ascii {
+					mark = ">"
+				}
+				a.put(r.X, y, 1, mark, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
+			} else if e.pane.AgentName != "" {
+				rowSt = a.styles.Surface.Foreground(a.palette.FG)
+			}
+			if focused && idx == a.sidebarIdx {
+				rowSt = a.styles.Selection.Bold(true)
+				treeSt = a.styles.Selection.Foreground(a.palette.Accent)
+				a.fill(rowR, rowSt)
+			}
+
+			var branchGlyph string
+			if e.parentHasTabs {
+				lead := "│ "
+				if e.isLastTab {
+					lead = "  "
+				}
+				conn := "├─ "
+				if e.isLastPane {
+					conn = "└─ "
+				}
+				if a.ascii {
+					if e.isLastTab {
+						lead = "  "
+					} else {
+						lead = "| "
+					}
+					conn = "|- "
+					if e.isLastPane {
+						conn = `\- `
+					}
+				}
+				branchGlyph = lead + conn
+			} else {
+				branchGlyph = "├─ "
+				if e.isLastPane {
+					branchGlyph = "└─ "
+				}
+				if a.ascii {
+					branchGlyph = "|- "
+					if e.isLastPane {
+						branchGlyph = `\- `
+					}
+				}
+			}
+
+			prefixX := r.X + 2
+			pw := a.put(prefixX, y, max(0, r.W-3), branchGlyph, treeSt)
+
+			rightW := 0
+			pBadge, pBadgeSt := a.paneStatusBadge(e.pane.State, rowSt)
+			if pBadge != "" && r.W > displayWidth(pBadge)+pw+5 {
+				bw := displayWidth(pBadge)
+				a.put(r.X+r.W-bw-1, y, bw, pBadge, pBadgeSt)
+				rightW = bw + 1
+			}
+			wsID, tabID, paneID, hidden := e.wsID, e.tabID, e.paneID, e.pane.Hidden
+			entryIdx := idx
+			closeW := 0
+			if r.W >= 16 && a.mgr.CanClosePane(paneID) {
+				closeGlyph := "×"
+				if a.ascii {
+					closeGlyph = "x"
+				}
+				closeX := r.X + r.W - 2 - rightW
+				if closeX > prefixX+pw+3 {
+					closeSt := rowSt.Foreground(a.palette.Disabled)
+					if isCurrentPane || (focused && idx == a.sidebarIdx) {
+						closeSt = rowSt.Foreground(a.palette.Muted)
+					}
+					a.put(closeX, y, 1, closeGlyph, closeSt)
+					closeW = 2
+					a.registerClick(core.Rect{X: closeX, Y: y, W: 2, H: 1}, func() {
+						a.closePane(paneID)
+					})
+				}
+			}
+
+			paneLabel := e.pane.Title
+			if !e.pane.CustomTitle && e.pane.AgentName != "" {
+				paneLabel = e.pane.AgentName
+				if e.pane.Tool != "" && e.pane.State == "running" {
+					paneLabel += a.dotSep() + e.pane.Tool
+				}
+			}
+			if e.pane.Tag != "" {
+				paneLabel = e.pane.Tag + " " + paneLabel
+			}
+			if e.pane.Hidden {
+				paneLabel += " (hidden)"
+			}
+			labelX := prefixX + pw
+			avail := max(1, r.X+r.W-1-rightW-closeW-labelX)
+			a.put(labelX, y, avail, a.fit(paneLabel, avail), rowSt)
+
+			clickW := max(1, r.W-closeW-rightW)
+			a.registerClick(core.Rect{X: r.X, Y: y, W: clickW, H: 1}, func() {
+				a.sidebarIdx = entryIdx
+				a.switchWorkspaceTab(wsID, tabID)
+				if hidden {
+					a.restorePane(paneID)
+				} else {
+					a.focusPane(paneID)
+				}
+				a.SyncFocusWithActivePane()
+			})
+			a.registerRightClick(rowR, func() {
+				a.openPaneContextMenu(rowR, wsID, tabID, paneID, hidden)
+			})
+			y++
 			continue
 		}
 
@@ -529,11 +856,13 @@ func (a *App) drawSidebar() {
 			rowSt = a.styles.Raised.Foreground(a.palette.FG).Bold(true)
 			treeSt = a.styles.Raised.Foreground(a.palette.Accent)
 			a.fill(rowR, rowSt)
-			mark := "┃"
-			if a.ascii {
-				mark = ">"
+			if !(len(e.tab.Panes) > 1 && a.sidebarTabExpanded[sidebarTabKey{wsID: e.wsID, tabID: e.tabID}]) {
+				mark := "┃"
+				if a.ascii {
+					mark = ">"
+				}
+				a.put(r.X, y, 1, mark, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 			}
-			a.put(r.X, y, 1, mark, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		} else if e.tab.Active {
 			// Active tab of an inactive workspace: subtle distinction.
 			rowSt = a.styles.Surface.Foreground(a.palette.FG)
@@ -587,14 +916,47 @@ func (a *App) drawSidebar() {
 			}
 		}
 
+		panePill := ""
+		panePillW := 0
+		if len(e.tab.Panes) > 1 {
+			expMark := a.caretRight()
+			if a.sidebarTabExpanded[sidebarTabKey{wsID: wsID, tabID: tabID}] {
+				expMark = a.caretDown()
+			}
+			panePill = fmt.Sprintf("%s%dp", expMark, len(e.tab.Panes))
+			panePillW = displayWidth(panePill)
+		}
+		if panePillW > 0 && r.X+r.W-1-rightW-closeW-panePillW > prefixX+pw+4 {
+			px := r.X + r.W - 1 - rightW - closeW - panePillW
+			a.put(px, y, panePillW, panePill, rowSt.Foreground(a.palette.Muted))
+			a.registerClick(core.Rect{X: px, Y: y, W: panePillW, H: 1}, func() {
+				if a.sidebarTabExpanded == nil {
+					a.sidebarTabExpanded = map[sidebarTabKey]bool{}
+				}
+				k := sidebarTabKey{wsID: wsID, tabID: tabID}
+				a.sidebarTabExpanded[k] = !a.sidebarTabExpanded[k]
+			})
+			rightW += panePillW + 1
+		}
+
 		labelX := prefixX + pw
 		avail := max(1, r.X+r.W-1-rightW-closeW-labelX)
 		a.put(labelX, y, avail, a.fit(e.tab.Label(), avail), rowSt)
 
 		clickW := max(1, r.W-closeW-rightW)
-		a.registerClick(core.Rect{X: r.X, Y: y, W: clickW, H: 1}, func() {
+		tabClickR := core.Rect{X: r.X, Y: y, W: clickW, H: 1}
+		a.registerClick(tabClickR, func() {
 			a.sidebarIdx = entryIdx
 			a.switchWorkspaceTab(wsID, tabID)
+		})
+		if isCurrentTab {
+			a.registerDoubleClick(tabClickR, func() {
+				a.sidebarIdx = entryIdx
+				a.openRenameTabModalFor(wsID, tabID)
+			})
+		}
+		a.registerRightClick(rowR, func() {
+			a.openTabContextMenu(rowR, wsID, tabID)
 		})
 		y++
 	}

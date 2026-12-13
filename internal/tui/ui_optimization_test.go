@@ -627,7 +627,7 @@ func TestPaneAttentionRingsAndClearOnFocus(t *testing.T) {
 	app.SyncFocusWithActivePane()
 	app.Draw()
 
-	// 1. Permission attention on unfocused pane B -> Warning border & pulsing badge.
+	// 1. Permission attention on unfocused pane B -> AttentionPermission + pulsing badge, uniform border.
 	paneB.SetExternalAgent(&core.ExternalAgentStatus{
 		Agent:   "claude",
 		State:   "permission",
@@ -643,11 +643,11 @@ func TestPaneAttentionRingsAndClearOnFocus(t *testing.T) {
 		t.Fatal("expected hasPulsingAttention()==true for permission pane")
 	}
 	_, leftSt, _ := scr.Get(paneB.Rect.X, paneB.Rect.Y+1)
-	if leftSt.GetForeground() != app.palette.Warning {
-		t.Fatalf("expected Warning left border rail on permission pane, got fg=%v want=%v", leftSt.GetForeground(), app.palette.Warning)
+	if leftSt.GetForeground() != app.palette.Border {
+		t.Fatalf("expected uniform unfocused Border color on paneB, got fg=%v want=%v", leftSt.GetForeground(), app.palette.Border)
 	}
 
-	// 2. Error attention on unfocused pane B -> Danger border.
+	// 2. Error attention on unfocused pane B -> AttentionError, uniform border.
 	paneB.SetExternalAgent(&core.ExternalAgentStatus{
 		Agent:   "claude",
 		State:   "error",
@@ -658,8 +658,8 @@ func TestPaneAttentionRingsAndClearOnFocus(t *testing.T) {
 		t.Fatalf("expected AttentionError for paneB, got %v", got)
 	}
 	_, errLeftSt, _ := scr.Get(paneB.Rect.X, paneB.Rect.Y+1)
-	if errLeftSt.GetForeground() != app.palette.Danger {
-		t.Fatalf("expected Danger left border rail on error pane, got fg=%v want=%v", errLeftSt.GetForeground(), app.palette.Danger)
+	if errLeftSt.GetForeground() != app.palette.Border {
+		t.Fatalf("expected uniform unfocused Border color on error pane, got fg=%v want=%v", errLeftSt.GetForeground(), app.palette.Border)
 	}
 
 	// 3. Running -> Completed transition while unfocused -> AttentionDone + tab/workspace badge, cleared on focus.
@@ -671,8 +671,8 @@ func TestPaneAttentionRingsAndClearOnFocus(t *testing.T) {
 		t.Fatalf("expected AttentionDone after background completion, got %v", got)
 	}
 	_, doneLeftSt, _ := scr.Get(paneB.Rect.X, paneB.Rect.Y+1)
-	if doneLeftSt.GetForeground() != app.palette.Success {
-		t.Fatalf("expected Success left border rail on unread-done pane, got fg=%v want=%v", doneLeftSt.GetForeground(), app.palette.Success)
+	if doneLeftSt.GetForeground() != app.palette.Border {
+		t.Fatalf("expected uniform unfocused Border color on unread-done pane, got fg=%v want=%v", doneLeftSt.GetForeground(), app.palette.Border)
 	}
 	statuses := app.mgr.WorkspaceStatuses()
 	if len(statuses) == 0 || !app.workspaceHasUnreadDone(statuses[0]) {

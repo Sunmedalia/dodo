@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 )
@@ -18,6 +19,14 @@ func (m *WorkspaceManager) muxNewWorkspace(ctx context.Context, req daemon.MuxNe
 			return daemon.MuxNewWorkspaceResponse{}, invalidControl("unknown pane kind " + req.Kind)
 		}
 		kind = k
+	}
+	if req.AgentID != "" {
+		m.mu.RLock()
+		allowed := config.SelectsNativeAgent(m.cfg.Agents, req.AgentID)
+		m.mu.RUnlock()
+		if !allowed {
+			return daemon.MuxNewWorkspaceResponse{}, invalidControl("external ACP agents are disabled; built-in dodo agent is active")
+		}
 	}
 	var ws *Workspace
 	var err error
@@ -34,7 +43,9 @@ func (m *WorkspaceManager) muxNewWorkspace(ctx context.Context, req daemon.MuxNe
 	}
 	if req.AgentID != "" {
 		if ag := ws.PrimaryAgent(); ag != nil {
-			_ = ag.SwitchAgent(req.AgentID)
+			if err := ag.SwitchAgent(req.AgentID); err != nil {
+				return daemon.MuxNewWorkspaceResponse{}, invalidControl(err.Error())
+			}
 		}
 	}
 	m.mu.RLock()
@@ -150,10 +161,10 @@ func (m *WorkspaceManager) muxSwitchTab(req daemon.MuxSwitchTabRequest) (daemon.
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
 	}
-	tab := m.findTabInWorkspaceLocked(ws, req.Tab)
-	if tab == nil {
+	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	if err != nil {
 		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+		return daemon.MuxOKResponse{}, err
 	}
 	m.activeWSID = ws.ID
 	ws.WorkspaceTab = tab
@@ -170,10 +181,10 @@ func (m *WorkspaceManager) muxRenameTab(req daemon.MuxRenameRequest) (daemon.Mux
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
 	}
-	tab := m.findTabInWorkspaceLocked(ws, req.Tab)
-	if tab == nil {
+	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	if err != nil {
 		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+		return daemon.MuxOKResponse{}, err
 	}
 	tab.Title = strings.TrimSpace(req.Title)
 	wsID, tabID := ws.ID, tab.ID
@@ -189,10 +200,10 @@ func (m *WorkspaceManager) muxKillTab(req daemon.MuxKillTabRequest) (daemon.MuxO
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
 	}
-	tab := m.findTabInWorkspaceLocked(ws, req.Tab)
-	if tab == nil {
+	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	if err != nil {
 		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
+		return daemon.MuxOKResponse{}, err
 	}
 	if !req.Force {
 		for _, id := range tab.allPaneIDs() {

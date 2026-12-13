@@ -11,9 +11,10 @@ import (
 // backed by rivo/uniseg. It supports full cursor navigation, word deletion,
 // safe paste insertion, secret masking, and cursor-following horizontal scroll.
 type TextInput struct {
-	runes   []rune
-	cursor  int
-	scrollX int // display-column offset of the leftmost visible grapheme
+	runes       []rune
+	cursor      int
+	scrollX     int // display-column offset of the leftmost visible grapheme
+	selectedAll bool
 }
 
 func (ti *TextInput) Value() string {
@@ -32,6 +33,16 @@ func (ti *TextInput) SetValue(s string) {
 	ti.runes = []rune(s)
 	ti.cursor = len(ti.runes)
 	ti.scrollX = 0
+	ti.selectedAll = false
+}
+
+// SetValueSelected pre-fills the input with s selected so typing replaces it
+// immediately while arrow/navigation keys deselect to allow editing in place.
+func (ti *TextInput) SetValueSelected(s string) {
+	ti.runes = []rune(s)
+	ti.cursor = len(ti.runes)
+	ti.scrollX = 0
+	ti.selectedAll = len(ti.runes) > 0
 }
 
 // SyncFrom keeps TextInput aligned when external code or tests directly
@@ -48,11 +59,13 @@ func (ti *TextInput) SyncFrom(s string) {
 
 func (ti *TextInput) Clear() bool {
 	if len(ti.runes) == 0 {
+		ti.selectedAll = false
 		return false
 	}
 	ti.runes = nil
 	ti.cursor = 0
 	ti.scrollX = 0
+	ti.selectedAll = false
 	return true
 }
 
@@ -60,6 +73,12 @@ func (ti *TextInput) Insert(s string) bool {
 	clean := sanitizeSingleLinePaste(s)
 	if clean == "" {
 		return false
+	}
+	if ti.selectedAll {
+		ti.runes = nil
+		ti.cursor = 0
+		ti.scrollX = 0
+		ti.selectedAll = false
 	}
 	ins := []rune(clean)
 	out := make([]rune, 0, len(ti.runes)+len(ins))
@@ -72,6 +91,9 @@ func (ti *TextInput) Insert(s string) bool {
 }
 
 func (ti *TextInput) Backspace() bool {
+	if ti.selectedAll {
+		return ti.Clear()
+	}
 	if ti.cursor <= 0 || len(ti.runes) == 0 {
 		return false
 	}
@@ -82,6 +104,9 @@ func (ti *TextInput) Backspace() bool {
 }
 
 func (ti *TextInput) Delete() bool {
+	if ti.selectedAll {
+		return ti.Clear()
+	}
 	if ti.cursor >= len(ti.runes) {
 		return false
 	}
@@ -91,6 +116,7 @@ func (ti *TextInput) Delete() bool {
 }
 
 func (ti *TextInput) KillToStart() bool {
+	ti.selectedAll = false
 	if ti.cursor <= 0 {
 		return false
 	}
@@ -101,6 +127,7 @@ func (ti *TextInput) KillToStart() bool {
 }
 
 func (ti *TextInput) KillToEnd() bool {
+	ti.selectedAll = false
 	if ti.cursor >= len(ti.runes) {
 		return false
 	}
@@ -109,6 +136,7 @@ func (ti *TextInput) KillToEnd() bool {
 }
 
 func (ti *TextInput) DeleteWordBackward() bool {
+	ti.selectedAll = false
 	if ti.cursor <= 0 {
 		return false
 	}
@@ -122,6 +150,7 @@ func (ti *TextInput) DeleteWordBackward() bool {
 }
 
 func (ti *TextInput) MoveLeft() bool {
+	ti.selectedAll = false
 	if ti.cursor <= 0 {
 		return false
 	}
@@ -130,6 +159,7 @@ func (ti *TextInput) MoveLeft() bool {
 }
 
 func (ti *TextInput) MoveRight() bool {
+	ti.selectedAll = false
 	if ti.cursor >= len(ti.runes) {
 		return false
 	}
@@ -138,6 +168,7 @@ func (ti *TextInput) MoveRight() bool {
 }
 
 func (ti *TextInput) MoveWordLeft() bool {
+	ti.selectedAll = false
 	if ti.cursor <= 0 {
 		return false
 	}
@@ -146,6 +177,7 @@ func (ti *TextInput) MoveWordLeft() bool {
 }
 
 func (ti *TextInput) MoveWordRight() bool {
+	ti.selectedAll = false
 	if ti.cursor >= len(ti.runes) {
 		return false
 	}
@@ -154,6 +186,7 @@ func (ti *TextInput) MoveWordRight() bool {
 }
 
 func (ti *TextInput) MoveHome() bool {
+	ti.selectedAll = false
 	if ti.cursor == 0 {
 		return false
 	}
@@ -162,6 +195,7 @@ func (ti *TextInput) MoveHome() bool {
 }
 
 func (ti *TextInput) MoveEnd() bool {
+	ti.selectedAll = false
 	if ti.cursor == len(ti.runes) {
 		return false
 	}
@@ -281,6 +315,10 @@ func (ti *TextInput) Render(a *App, x, y, width int, style, placeholderSt tcell.
 		ti.scrollX = 0
 	}
 
+	drawSt := style
+	if ti.selectedAll {
+		drawSt = a.styles.Selection
+	}
 	for _, c := range clusters {
 		if c.colStart+c.width <= ti.scrollX {
 			continue
@@ -294,7 +332,7 @@ func (ti *TextInput) Render(a *App, x, y, width int, style, placeholderSt tcell.
 			break
 		}
 		if a.screen != nil {
-			a.screen.Put(x+dx, y, c.str, style)
+			a.screen.Put(x+dx, y, c.str, drawSt)
 		}
 	}
 

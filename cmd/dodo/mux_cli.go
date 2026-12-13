@@ -52,7 +52,7 @@ func runMuxCLI(args []string) (int, error) {
 // --json) that appear before the subcommand name, returning the remaining args.
 func extractMuxGlobals(args []string) (muxGlobalOpts, []string, error) {
 	opts := muxGlobalOpts{
-		ConfigPath: config.Path(),
+		ConfigPath: config.ResolveGlobalConfigPath(""),
 	}
 	var rest []string
 	i := 0
@@ -218,6 +218,14 @@ func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 	sub := strings.ToLower(strings.TrimSpace(rest[0]))
 	subArgs := rest[1:]
 
+	code, err := dispatchMuxSubcommand(globals, sub, subArgs, env)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0, nil
+	}
+	return code, err
+}
+
+func dispatchMuxSubcommand(globals muxGlobalOpts, sub string, subArgs []string, env muxCLIEnv) (int, error) {
 	switch sub {
 	case "help", "-h", "--help":
 		printMuxHelp(env.Stdout)
@@ -376,7 +384,7 @@ AI Agent & Workbench Control:
   open <path[:line]>  Open a file in the Files preview pane (-t <target>)
 
 Layout, Tabs, Hide-Keepalive & Workspace Control:
-  split (sp)          Split a pane (-h|-v, -k terminal|agent|files|diff, -c dir, --title, --ratio, -b, -d, [cmd])
+  split (sp)          Split a pane (-x/--horizontal|-v/--vertical, -k terminal|agent|files|diff, -c dir, --title, --ratio, -b, -d, [cmd])
   new-workspace       Create a workspace (-n title, -w/--worktree slug, --agent, --kind)
   new-tab             Create a tab in a workspace (-w, -k, --title, -d)
   switch-tab          Switch active tab (-w, <id|index|title|next|prev>)
@@ -587,8 +595,12 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
 	noSession := fs.Bool("no-session", false, "start without restoring workspace session")
+	restoreSession := fs.Bool("restore-session", false, "automatically restore the saved workbench snapshot on startup")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	if !daemon.Supported() {
@@ -649,6 +661,8 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		if *noSession {
 			spawnArgs = append(spawnArgs, "--no-session")
+		} else if *restoreSession {
+			spawnArgs = append(spawnArgs, "--daemon-restore-session")
 		}
 		if targetFile != "" {
 			spawnArgs = append(spawnArgs, targetFile)
@@ -686,6 +700,9 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	if len(posArgs) > 0 && g.Dir == "" {
@@ -820,6 +837,9 @@ func formatMuxListOutput(w io.Writer, resp daemon.MuxListResponse, view string) 
 
 func printPaneRow(tw *tabwriter.Writer, ws daemon.MuxWorkspaceInfo, p daemon.MuxPaneInfo) {
 	idStr := fmt.Sprintf("%%%d", p.PaneID)
+	if p.Tag != "" {
+		idStr = fmt.Sprintf("[%s] %%%d", p.Tag, p.PaneID)
+	}
 	if p.Focused {
 		idStr += "*"
 	}
@@ -1154,10 +1174,50 @@ func muxCmdExec(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.BoolVar(&create, "create", false, "create a terminal pane if target does not exist (with --in-pane)")
 	fs.BoolVar(&inPane, "in-pane", false, "execute inside a real terminal pane PTY (preserves shell env/cwd)")
 	fs.BoolVar(&inPane, "pty", false, "execute inside a real terminal pane PTY (alias for --in-pane)")
-	if err := fs.Parse(args); err != nil {
+	// Split args on explicit "--" separator so callers can pass arbitrary flags
+	// to the target command while still rejecting accidental trailing mux flags
+	// such as `dodo mux exec "echo hi" --json`.
+	flagScanArgs := args
+	var explicitAfterDash []string
+	hasDashDash := false
+	for i, a := range args {
+		if a == "--" {
+			flagScanArgs = args[:i]
+			explicitAfterDash = args[i+1:]
+			hasDashDash = true
+			break
+		}
+	}
+	if err := fs.Parse(flagScanArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
-	cmd := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	rawBeforeDash := fs.Args()
+	var rawArgs []string
+	rawArgs = append(rawArgs, rawBeforeDash...)
+	if hasDashDash {
+		if len(rawBeforeDash) > 0 {
+			rawArgs = append(rawArgs, "--")
+		}
+		rawArgs = append(rawArgs, explicitAfterDash...)
+	}
+	if len(rawArgs) == 0 || strings.TrimSpace(rawArgs[0]) == "" {
+		return 1, errors.New("exec requires a command (e.g. dodo mux exec 'git status')")
+	}
+	for _, tok := range rawBeforeDash {
+		if len(tok) > 1 && tok[0] == '-' {
+			name := strings.TrimLeft(tok, "-")
+			if eq := strings.IndexByte(name, '='); eq >= 0 {
+				name = name[:eq]
+			}
+			if name == "h" || name == "help" || fs.Lookup(name) != nil {
+				return 1, fmt.Errorf("flag %q must appear before the command (or use '--' before command args), e.g.: dodo mux exec %s <command>", tok, tok)
+			}
+		}
+	}
+	cmd := strings.TrimSpace(strings.Join(rawArgs, " "))
 	if cmd == "" {
 		return 1, errors.New("exec requires a command (e.g. dodo mux exec 'git status')")
 	}
@@ -1212,8 +1272,10 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	var horiz, vert, detach, before bool
 	var axis, kind, cwd, title string
 	var ratio float64
-	fs.BoolVar(&horiz, "h", false, "split horizontally (left/right)")
+	fs.BoolVar(&horiz, "x", false, "split horizontally (left/right)")
+	fs.BoolVar(&horiz, "horizontal", false, "split horizontally (left/right)")
 	fs.BoolVar(&vert, "v", false, "split vertically (top/bottom)")
+	fs.BoolVar(&vert, "vertical", false, "split vertically (top/bottom)")
 	fs.StringVar(&axis, "axis", "", "split axis: horizontal|vertical")
 	fs.StringVar(&kind, "k", "terminal", "pane kind: terminal|agent|files|diff")
 	fs.StringVar(&kind, "kind", "terminal", "pane kind: terminal|agent|files|diff")
@@ -1227,6 +1289,9 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.BoolVar(&detach, "detach", false, "do not focus the newly created pane")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	if axis == "" {
@@ -1281,6 +1346,9 @@ func muxCmdNewWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	fs.StringVar(&kind, "kind", "", "optional extra pane kind (e.g. terminal)")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	if title == "" && len(posArgs) > 0 {
@@ -1319,6 +1387,9 @@ func muxCmdFocus(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindTargetMuxFlag(fs, &g)
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	target := g.Target
@@ -1356,6 +1427,9 @@ func muxCmdZoom(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.BoolVar(&off, "off", false, "unzoom workspace")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	mode := "toggle"
@@ -1409,6 +1483,9 @@ func muxCmdResize(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.Float64Var(&step, "step", 0.05, "ratio step (default 0.05)")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	if zoomToggle {
@@ -1480,6 +1557,9 @@ func muxCmdLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.StringVar(&tab, "tab", "", "target tab")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	if len(posArgs) == 0 {
@@ -1530,6 +1610,9 @@ func muxCmdKillPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	fs.BoolVar(&force, "force", false, "force close running agent pane")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	target := g.Target
@@ -1569,6 +1652,9 @@ func muxCmdKillWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, er
 	fs.BoolVar(&removeWT, "remove-worktree", false, "also safely remove git worktree directory after closing")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
 		return 1, err
 	}
 	target := g.Target

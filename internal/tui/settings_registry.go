@@ -115,10 +115,6 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		keyStyle = "warning"
 	}
 
-	agentsCount := len(a.cfg.Agents)
-	if agentsCount == 0 {
-		agentsCount = len(config.DefaultAgents())
-	}
 	mcpCount := len(na.MCPServers)
 	mcpBadge := fmt.Sprintf("%d server(s)", mcpCount)
 	mcpStyle := "muted"
@@ -134,17 +130,16 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 	if pr, ok := config.FindTheme(a.cfg.Theme.Name); ok {
 		themeLabel = pr.Label
 	}
-	defaultAgent := fallback(a.cfg.DefaultAgent, config.NativeAgentID)
 
 	items := []configItem{
 		{
 			id:         "page.general",
 			category:   "General",
 			label:      "General & Workbench",
-			detail:     fmt.Sprintf("Default agent (%s), shell, icons, mouse, scrollback, tools & workspace trust", defaultAgent),
-			badge:      defaultAgent + " " + navGlyph,
+			detail:     "Shell, icons, mouse, sidebar panes, scrollback, tools & workspace trust",
+			badge:      "General " + navGlyph,
 			badgeStyle: "accent",
-			keywords:   "general workbench shell icons mouse scrollback trust tools path diff",
+			keywords:   "general workbench shell icons mouse scrollback trust tools path diff sidebar panes",
 			action:     func() { v.push(configPageFrame{kind: configPageGeneral}) },
 		},
 		{
@@ -216,16 +211,6 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			badgeStyle: "muted",
 			keywords:   "safety budget compact sandbox permission sensitive steps cost context subagent",
 			action:     func() { v.push(configPageFrame{kind: configPageSafety}) },
-		},
-		{
-			id:         "page.agents",
-			category:   "ACP Agents",
-			label:      "ACP Agents",
-			detail:     "External coding agents (Claude, Gemini, Codex, OpenCode, Goose, custom) & env",
-			badge:      fmt.Sprintf("%d agents %s", agentsCount, navGlyph),
-			badgeStyle: "muted",
-			keywords:   "acp external agents claude codex gemini opencode goose",
-			action:     func() { v.push(configPageFrame{kind: configPageAgents}) },
 		},
 		a.rootHooksSummaryItem(v, navGlyph),
 		{
@@ -394,6 +379,31 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 				a.Toast("Mouse capture: " + boolBadge(next))
 			},
 			reset: a.makeResetAction("mouseCapture", "Mouse Capture", func() error { return a.persistMouseCapture(def.MouseCapture) }),
+		},
+		{
+			id:         "sidebarShowPanes",
+			category:   "General",
+			label:      "Show Panes in Sidebar",
+			detail:     "List panes and detected CLI agents under each workspace/tab in the left sidebar",
+			badge:      boolBadge(a.cfg.SidebarShowPanes),
+			badgeStyle: boolBadgeStyle(a.cfg.SidebarShowPanes),
+			sourceTag:  a.settingSourceTag("sidebarShowPanes"),
+			modified:   a.cfg.SidebarShowPanes != def.SidebarShowPanes,
+			keywords:   "sidebar pane panes tree agent status",
+			action: func() {
+				a.toggleSidebarShowPanes()
+			},
+			reset: a.makeResetAction("sidebarShowPanes", "Show Panes in Sidebar", func() error {
+				if err := a.persistSidebarShowPanes(def.SidebarShowPanes); err != nil {
+					return err
+				}
+				if def.SidebarShowPanes {
+					a.expandAllSidebarNodes()
+				} else {
+					a.collapseAllSidebarNodes()
+				}
+				return nil
+			}),
 		},
 		{
 			id:         "desktopNotifications",
@@ -1641,6 +1651,15 @@ func (a *App) paletteSettingItems() []ModalItem {
 						return
 					}
 					a.Toast("Mouse capture: " + boolBadge(next))
+				},
+			})
+		case "sidebarShowPanes":
+			out = append(out, ModalItem{
+				Label:  "Setting: Toggle Panes in Sidebar",
+				Detail: meta.Description,
+				Badge:  boolBadge(a.cfg.SidebarShowPanes),
+				Action: func() {
+					a.toggleSidebarShowPanes()
 				},
 			})
 		case "agentReview.defaultViewMode":

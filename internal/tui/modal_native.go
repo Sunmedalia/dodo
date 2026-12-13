@@ -222,13 +222,39 @@ func (a *App) resumeSessionAsync(ag *core.AgentController, sid string) {
 	})
 }
 
+func (a *App) resumeLatestSessionAsync(ag *core.AgentController) {
+	if ag == nil {
+		return
+	}
+	a.resumeSeq++
+	seq := a.resumeSeq
+	a.Toast("Resuming latest session" + a.ellipsis())
+	a.spawnBG(func(bgCtx context.Context) {
+		sid, err := ag.ResumeLatestSession()
+		if bgCtx.Err() != nil {
+			return
+		}
+		a.Post(func() {
+			if a.resumeSeq != seq {
+				return
+			}
+			if err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			a.Toast("Resumed session " + sid)
+		})
+	})
+}
+
 func (a *App) openSessionsModal() {
 	ag := a.activeAgent()
 	if ag == nil {
 		return
 	}
+	curSID := ag.SessionID()
 	loadingModal := &Modal{
-		Title:       "Resume Native Agent Session",
+		Title:       "Resume Saved Session",
 		Placeholder: "Filter sessions" + a.ellipsis(),
 		Hint:        "Loading saved sessions" + a.ellipsis() + a.dotSep() + "Esc cancel",
 		Filterable:  true,
@@ -266,11 +292,18 @@ func (a *App) openSessionsModal() {
 				if title == "" {
 					title = sid
 				}
+				badge := s.Mode
+				active := sid == curSID && curSID != ""
+				if active {
+					title = "* " + title
+					badge = "current"
+				}
 				detail := fmt.Sprintf("%s%s%d msg(s)%s%s", s.UpdatedAt.Local().Format("01-02 15:04"), a.dotSep(), s.MessageCount, a.dotSep(), s.Model)
 				items = append(items, ModalItem{
 					Label:  a.fit(title, 48),
 					Detail: detail,
-					Badge:  s.Mode,
+					Badge:  badge,
+					Active: active,
 					Action: func() {
 						a.resumeSessionAsync(ag, sid)
 					},
@@ -280,6 +313,144 @@ func (a *App) openSessionsModal() {
 			loadingModal.Hint = "Enter resumes conversation history" + a.dotSep() + "Esc cancel"
 			loadingModal.refilter()
 		})
+	})
+}
+
+func (a *App) executeRewindPointAsync(ag *core.AgentController, pt core.RewindPoint, restoreFiles bool) {
+	if ag == nil {
+		return
+	}
+	originClientID := a.activeClientID
+	independent := a.viewOverride || a.isIndependentMultiClient()
+	a.spawnBG(func(bgCtx context.Context) {
+		msg, err := ag.RewindToPoint(bgCtx, pt, restoreFiles)
+		if bgCtx.Err() != nil {
+			return
+		}
+		a.Post(func() {
+			apply := func() {
+				if err != nil {
+					a.Toast(err.Error())
+					return
+				}
+				// Restore the rewound turn's prompt into the composer so the user
+				// can immediately edit and resend it (Claude Code Esc-Esc workflow).
+				if p := a.currentPane(); p != nil && p.Agent == ag {
+					v := a.agentView(p.ID)
+					v.scrollLines = 0
+					if strings.TrimSpace(pt.Prompt) != "" {
+						v.recordUndo(editKindOther)
+						v.input = []rune(pt.Prompt)
+						v.cursor = len(v.input)
+						v.desiredCol = -1
+						v.inputScrollManual = false
+						v.pastedChunks = nil
+						v.dismissPastePreview()
+					}
+					a.focus = FocusAgentInput
+				}
+				a.Toast(msg)
+			}
+			if independent && a.mirror != nil && originClientID != 0 {
+				if c := a.mirror.find(originClientID); c != nil {
+					a.withClientView(c, apply)
+					return
+				}
+			}
+			apply()
+		})
+	})
+}
+
+// openRewindModal opens the interactive rewind point picker (triggered by
+// double-Esc in the Agent pane, /rewind, or the Command Palette).
+func (a *App) openRewindModal(ag *core.AgentController) {
+	if ag == nil {
+		ag = a.activeAgent()
+	}
+	if ag == nil {
+		a.Toast("No active agent session")
+		return
+	}
+	if ag.Snapshot().TurnActive {
+		a.Toast("Wait for the active turn to finish before rewinding")
+		return
+	}
+	pts := ag.ListRewindPoints()
+	if len(pts) == 0 {
+		a.Toast("No conversation turns or checkpoints to rewind")
+		return
+	}
+	items := make([]ModalItem, 0, len(pts))
+	for i, pt := range pts {
+		point := pt
+		promptLine := strings.ReplaceAll(strings.TrimSpace(point.Prompt), "\n", " ")
+		if promptLine == "" {
+			promptLine = point.ID
+		}
+		label := fmt.Sprintf("%d. %s", i+1, a.fit(promptLine, 46))
+		ts := ""
+		if !point.CreatedAt.IsZero() {
+			ts = point.CreatedAt.Local().Format("15:04:05")
+		}
+		badge := "chat"
+		detail := "conversation only"
+		if point.CheckpointID != "" && point.FilesCount > 0 {
+			badge = fmt.Sprintf("%df", point.FilesCount)
+			previewFiles := point.Files
+			if len(previewFiles) > 3 {
+				previewFiles = previewFiles[:3]
+			}
+			detail = fmt.Sprintf("%d file(s): %s", point.FilesCount, strings.Join(previewFiles, ", "))
+			if point.FilesCount > 3 {
+				detail += "…"
+			}
+		}
+		if ts != "" {
+			detail = ts + a.dotSep() + detail
+		}
+		items = append(items, ModalItem{
+			Label:  label,
+			Detail: detail,
+			Badge:  badge,
+			Action: func() {
+				if point.CheckpointID != "" && point.FilesCount > 0 {
+					a.openModal(&Modal{
+						Title: "Rewind Options",
+						Hint:  "Choose what to restore before this turn" + a.dotSep() + "Esc back",
+						Items: []ModalItem{
+							{
+								Label:  "Restore code and conversation",
+								Detail: fmt.Sprintf("Revert %d modified file(s) and roll back conversation", point.FilesCount),
+								Badge:  "files+chat",
+								Action: func() {
+									a.executeRewindPointAsync(ag, point, true)
+								},
+							},
+							{
+								Label:  "Restore conversation only",
+								Detail: "Roll back conversation branch while keeping file edits on disk",
+								Badge:  "chat only",
+								Action: func() {
+									a.executeRewindPointAsync(ag, point, false)
+								},
+							},
+						},
+						mouseSelect: true,
+					})
+					return
+				}
+				a.executeRewindPointAsync(ag, point, false)
+			},
+		})
+	}
+	a.openModal(&Modal{
+		Title:       "Rewind Conversation & Checkpoints",
+		Placeholder: "Filter turns or checkpoints" + a.ellipsis(),
+		Hint:        "Enter selects rewind point" + a.dotSep() + "Esc cancel",
+		Filterable:  true,
+		mouseSelect: true,
+		Items:       items,
 	})
 }
 

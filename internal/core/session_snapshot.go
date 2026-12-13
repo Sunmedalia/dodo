@@ -84,6 +84,22 @@ func (m *WorkspaceManager) SetSessionSnapshotPath(path string) {
 	m.mu.Unlock()
 }
 
+// ClearSessionSnapshot removes the saved workbench session snapshot file for
+// this manager (ignoring non-existence), used when a daemon is explicitly stopped.
+func (m *WorkspaceManager) ClearSessionSnapshot() error {
+	if m == nil {
+		return nil
+	}
+	path := m.SessionSnapshotPath()
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // SetUIStateProvider registers an optional TUI callback supplying sidebar state
 // when snapshots are saved via RPC (e.g. `dodo mux save-session` / `restart`).
 func (m *WorkspaceManager) SetUIStateProvider(fn func() *WorkbenchUIState) {
@@ -231,18 +247,19 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 						cwd = ecwd
 					}
 				}
+				tTitle, tCustom := t.TitleSnapshot()
 				ts := daemon.MuxTerminalTabSpec{
-					CustomTitle: t.CustomTitle,
+					CustomTitle: tCustom,
 					Dir:         cwd,
 					Active:      i == activeIdx,
 				}
-				if t.CustomTitle {
-					ts.Title = t.Title
+				if tCustom {
+					ts.Title = tTitle
 				}
 				terms = append(terms, ts)
 				if i == activeIdx {
-					if t.CustomTitle {
-						leaf.Title = t.Title
+					if tCustom && len(p.Terms) == 1 {
+						leaf.Title = tTitle
 					}
 					if cwd != "" {
 						leaf.TerminalCWD = cwd
@@ -275,6 +292,9 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 				leaf.File = rel
 			}
 		}
+	}
+	if leaf.Title == "" && strings.TrimSpace(p.CustomTitle) != "" {
+		leaf.Title = strings.TrimSpace(p.CustomTitle)
 	}
 	return leaf
 }
@@ -521,8 +541,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						}
 						if ti == 0 {
 							if len(p.Terms) > 0 && tspec.CustomTitle && tspec.Title != "" {
-								p.Terms[0].Title = tspec.Title
-								p.Terms[0].CustomTitle = true
+								p.Terms[0].SetTitleState(tspec.Title, true)
 							}
 							continue
 						}
@@ -568,6 +587,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						fileTasks = append(fileTasks, fileOpenTask{fc: fc, path: strings.TrimSpace(leaf.File)})
 					}
 				}
+				p.CustomTitle = strings.TrimSpace(leaf.Title)
 				return p
 			}
 
@@ -824,6 +844,19 @@ func (s *SessionAutoSaver) SaveNow() error {
 	}
 	_, _, err := s.mgr.SaveWorkbenchSnapshot("", ui)
 	return err
+}
+
+func (s *SessionAutoSaver) StopWithoutFlush() {
+	if s == nil {
+		return
+	}
+	s.paused.Store(true)
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+	})
+	if s.started.Load() {
+		<-s.doneCh
+	}
 }
 
 func (s *SessionAutoSaver) StopAndFlush() error {

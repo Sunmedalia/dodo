@@ -416,16 +416,22 @@ func NotifyConfigChangedInDir(ctx context.Context, dir, configPath, excludeID st
 // When force is false, it first verifies via Ping that the daemon advertises
 // SafeShutdown so older daemons lacking unsaved-change checks cannot lose drafts.
 func RequestShutdown(sockPath string, force bool, timeout time.Duration) error {
-	return requestShutdownWithOptions(sockPath, force, false, timeout)
+	return RequestShutdownWithOptions(sockPath, ShutdownOptions{Force: force, Timeout: timeout})
 }
 
 // RequestIdleShutdown asks a live daemon to exit only if it is completely idle
 // (detached, no running terminals, and no unsaved buffers).
 func RequestIdleShutdown(sockPath string, timeout time.Duration) error {
-	return requestShutdownWithOptions(sockPath, false, true, timeout)
+	return RequestShutdownWithOptions(sockPath, ShutdownOptions{IdleOnly: true, Timeout: timeout})
 }
 
-func requestShutdownWithOptions(sockPath string, force, idleOnly bool, timeout time.Duration) error {
+// RequestShutdownWithOptions sends a ModeShutdown RPC carrying explicit ShutdownOptions.
+func RequestShutdownWithOptions(sockPath string, opts ShutdownOptions) error {
+	return requestShutdownWithOptions(sockPath, opts)
+}
+
+func requestShutdownWithOptions(sockPath string, opts ShutdownOptions) error {
+	force, idleOnly, keepSession, timeout := opts.Force, opts.IdleOnly, opts.KeepSession, opts.Timeout
 	if timeout <= 0 {
 		timeout = shutdownTimeout
 	}
@@ -505,6 +511,7 @@ func requestShutdownWithOptions(sockPath string, force, idleOnly bool, timeout t
 		Mode:            ModeShutdown,
 		Force:           force,
 		IdleOnly:        idleOnly,
+		KeepSession:     keepSession,
 		TimeoutMs:       int(serverBudget / time.Millisecond),
 	}
 	if err := WriteJSONFrame(conn, FrameHello, req); err != nil {
@@ -718,7 +725,13 @@ func FindBestMatch(list []Info, targetDir string) (Info, bool) {
 // a pre-commit timeout, or an unreachable socket skips SIGTERM fallback so unsaved
 // buffers are never silently discarded.
 func StopDaemon(info Info, force bool, timeout time.Duration) error {
-	return stopDaemonWithOptions(info, force, false, timeout)
+	return StopDaemonWithOptions(info, ShutdownOptions{Force: force, Timeout: timeout})
+}
+
+// StopDaemonWithOptions gracefully stops a daemon via RPC using explicit ShutdownOptions
+// and waits for the process to exit before returning.
+func StopDaemonWithOptions(info Info, opts ShutdownOptions) error {
+	return stopDaemonWithOptions(info, opts)
 }
 
 // StopIdleDaemon stops a daemon only if it advertises IdleShutdown and has no
@@ -753,7 +766,7 @@ func StopIdleDaemon(info Info, timeout time.Duration) error {
 			Message: activeWorkRefusalMessage(info.Root, info.ActiveAgents, info.PendingPermissions, info.RunningLanes),
 		}
 	}
-	return stopDaemonWithOptions(info, false, true, timeout)
+	return stopDaemonWithOptions(info, ShutdownOptions{IdleOnly: true, Timeout: timeout})
 }
 
 func attachedRefusalMessage(root string, attachedClients int) string {
@@ -765,19 +778,22 @@ func attachedRefusalMessage(root string, attachedClients int) string {
 
 func activeWorkRefusalMessage(root string, activeAgents, pendingPermissions, runningLanes int) string {
 	if runningLanes <= 0 {
-		return fmt.Sprintf("cannot stop active daemon for %s: %d active ACP agent(s), %d pending permission(s)", root, activeAgents, pendingPermissions)
+		return fmt.Sprintf("cannot stop active daemon for %s: %d active agent(s), %d pending permission(s)", root, activeAgents, pendingPermissions)
 	}
 	if activeAgents == 0 && pendingPermissions == 0 {
 		return fmt.Sprintf("cannot stop active daemon for %s: %d running ADE lane(s)", root, runningLanes)
 	}
-	return fmt.Sprintf("cannot stop active daemon for %s: %d active ACP agent(s), %d pending permission(s), %d running ADE lane(s)", root, activeAgents, pendingPermissions, runningLanes)
+	return fmt.Sprintf("cannot stop active daemon for %s: %d active agent(s), %d pending permission(s), %d running ADE lane(s)", root, activeAgents, pendingPermissions, runningLanes)
 }
 
-func stopDaemonWithOptions(info Info, force, idleOnly bool, timeout time.Duration) error {
+func stopDaemonWithOptions(info Info, opts ShutdownOptions) error {
+	force, timeout := opts.Force, opts.Timeout
 	if timeout <= 0 {
 		timeout = shutdownTimeout
 	}
-	reqErr := requestShutdownWithOptions(info.SocketPath, force, idleOnly, minDuration(timeout, 2500*time.Millisecond))
+	reqOpts := opts
+	reqOpts.Timeout = minDuration(timeout, 2500*time.Millisecond)
+	reqErr := requestShutdownWithOptions(info.SocketPath, reqOpts)
 	if reqErr != nil {
 		if errors.Is(reqErr, ErrUnsavedChanges) || errors.Is(reqErr, ErrShutdownRefused) || errors.Is(reqErr, ErrShutdownTimeout) {
 			return reqErr
@@ -788,6 +804,9 @@ func stopDaemonWithOptions(info Info, force, idleOnly bool, timeout time.Duratio
 		}
 	}
 	if reqErr != nil {
+		if info.PID <= 0 {
+			return reqErr
+		}
 		if !processAlive(info.PID) {
 			RemoveFiles(info.SocketPath, info.MetaPath)
 			return nil
@@ -804,12 +823,22 @@ func stopDaemonWithOptions(info Info, force, idleOnly bool, timeout time.Duratio
 	} else {
 		deadline := time.Now().Add(timeout)
 		for time.Now().Before(deadline) {
-			if !processAlive(info.PID) {
-				RemoveFiles(info.SocketPath, info.MetaPath)
-				return nil
+			if info.PID > 0 {
+				if !processAlive(info.PID) {
+					RemoveFiles(info.SocketPath, info.MetaPath)
+					return nil
+				}
+			} else {
+				if _, perr := Ping(info.SocketPath, 150*time.Millisecond); perr != nil {
+					RemoveFiles(info.SocketPath, info.MetaPath)
+					return nil
+				}
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
+	}
+	if info.PID <= 0 {
+		return fmt.Errorf("daemon %s did not exit within %s", info.ID, timeout)
 	}
 	if err := terminateProcess(info.PID); err != nil && processAlive(info.PID) {
 		return err

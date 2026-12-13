@@ -1,0 +1,523 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"dodo/internal/core"
+	"dodo/internal/inbox"
+	"github.com/gdamore/tcell/v3"
+)
+
+func TestAgentTranscriptDragAutoScrollAndScrollbarDrag(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 32)
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.agentView(p.ID)
+
+	// Populate enough transcript lines to overflow viewport substantially.
+	var sb strings.Builder
+	for i := 1; i <= 50; i++ {
+		fmt.Fprintf(&sb, "Transcript line number %02d with selectable content\n", i)
+	}
+	p.Agent.AppendSystem(sb.String())
+	app.Draw()
+
+	if len(v.transcriptLines) <= v.transcriptRect.H {
+		t.Fatalf("expected overflowing transcript, got %d lines in %d height", len(v.transcriptLines), v.transcriptRect.H)
+	}
+
+	// 1. Drag scrollbar thumb to top -> scrolls up to top of transcript.
+	sbX := v.transcriptRect.X + v.transcriptRect.W
+	sbTopY := v.transcriptRect.Y
+	app.HandleEvent(tcell.NewEventMouse(sbX, sbTopY, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(sbX, sbTopY, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+	if v.scrollLines == 0 {
+		t.Fatalf("expected clicking/dragging scrollbar top to scroll up, got scrollLines=%d", v.scrollLines)
+	}
+	scrolledTop := v.scrollLines
+
+	// 2. Drag selection starting near top of transcript and dragging past bottom edge -> auto-scrolls downward!
+	startY := v.transcriptRect.Y + 1
+	belowY := v.transcriptRect.Y + v.transcriptRect.H + 2
+	app.HandleEvent(tcell.NewEventMouse(v.transcriptRect.X+2, startY, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(v.transcriptRect.X+20, belowY, tcell.Button1, tcell.ModNone))
+	if !app.sel.dragging || !app.sel.logical {
+		t.Fatalf("expected active logical transcript drag selection, got %+v", app.sel)
+	}
+	if v.scrollLines >= scrolledTop {
+		t.Fatalf("expected dragging past bottom edge to scroll downward (decrease scrollLines from %d), got %d", scrolledTop, v.scrollLines)
+	}
+	if !app.hasEdgeAutoScroll() {
+		t.Fatal("expected hasEdgeAutoScroll=true while pointer is held below transcript")
+	}
+	beforeTick := v.scrollLines
+	if !app.tickDragAutoScroll() || v.scrollLines >= beforeTick {
+		t.Fatalf("expected tickDragAutoScroll to continue scrolling down from %d, got %d", beforeTick, v.scrollLines)
+	}
+
+	// Release copies the multi-line selection including lines scrolled across.
+	app.HandleEvent(tcell.NewEventMouse(v.transcriptRect.X+20, belowY, tcell.ButtonNone, tcell.ModNone))
+	copied := app.clip.Internal()
+	if !strings.Contains(copied, "Transcript line number") || strings.Count(copied, "\n") < 5 {
+		t.Fatalf("expected multi-line transcript text copied across scroll, got %q", copied)
+	}
+}
+
+func TestAgentComposerMouseWheelAndScrollbarScroll(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 32)
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.agentView(p.ID)
+
+	var lines []string
+	for i := 1; i <= 14; i++ {
+		lines = append(lines, fmt.Sprintf("composer-line-%02d", i))
+	}
+	v.input = []rune(strings.Join(lines, "\n"))
+	v.cursor = len(v.input)
+	app.Draw()
+
+	if v.inputScroll == 0 {
+		t.Fatalf("expected composer scrolled to bottom for 14 lines, got inputScroll=%d", v.inputScroll)
+	}
+	origTranscriptScroll := v.scrollLines
+	origInputScroll := v.inputScroll
+
+	// Wheel up inside composer input area scrolls composer, NOT transcript.
+	cx := v.inputAreaRect.X + 4
+	cy := v.inputAreaRect.Y + 1
+	app.HandleEvent(tcell.NewEventMouse(cx, cy, tcell.WheelUp, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(cx, cy, tcell.WheelUp, tcell.ModNone))
+	app.Draw()
+	if v.inputScroll >= origInputScroll {
+		t.Fatalf("expected wheel up over composer to scroll up from %d, got %d", origInputScroll, v.inputScroll)
+	}
+	if v.scrollLines != origTranscriptScroll {
+		t.Fatalf("expected transcript scroll unchanged (%d), got %d", origTranscriptScroll, v.scrollLines)
+	}
+
+	// Drag composer scrollbar to top.
+	sbX := v.inputAreaRect.X + v.inputAreaRect.W - 1
+	app.HandleEvent(tcell.NewEventMouse(sbX, v.inputAreaRect.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(sbX, v.inputAreaRect.Y, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+	if v.inputScroll != 0 {
+		t.Fatalf("expected dragging composer scrollbar to top to set inputScroll=0, got %d", v.inputScroll)
+	}
+
+	// Typing snaps composer viewport back to cursor at bottom.
+	app.focus = FocusAgentInput
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "!", tcell.ModNone))
+	app.Draw()
+	if v.inputScroll == 0 {
+		t.Fatalf("expected typing at end to snap composer back to cursor, got inputScroll=0")
+	}
+}
+
+func TestCollapsedLongPastePopoverCloseRemoveAndSubmitExpand(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 120, 36)
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.agentView(p.ID)
+	app.focus = FocusAgentInput
+
+	var lines []string
+	for i := 1; i <= 14; i++ {
+		lines = append(lines, fmt.Sprintf("pasted-payload-line-%02d", i))
+	}
+	longPaste := strings.Join(lines, "\n")
+	sendPasteSequence(app, longPaste)
+	app.Draw()
+
+	wantToken := "[Pasted text #1 +13 lines]"
+	if got := string(v.input); got != wantToken {
+		t.Fatalf("expected collapsed paste token %q, got %q", wantToken, got)
+	}
+	// Right after pasting, cursor sits at end of token so popover is not obtrusively open yet.
+	if v.pastePreviewRect.H != 0 {
+		t.Fatalf("expected popover closed immediately after paste, got rect %+v", v.pastePreviewRect)
+	}
+
+	// Moving cursor onto the token opens upward preview popover above composer.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyLeft, "", tcell.ModNone))
+	app.Draw()
+	if v.pastePreviewRect.H == 0 || v.pastePreviewRect.Y >= v.composerRect.Y {
+		t.Fatalf("expected upward paste preview popover above composer (compY=%d), got %+v", v.composerRect.Y, v.pastePreviewRect)
+	}
+	txt := screenText(scr)
+	if !strings.Contains(txt, "pasted-payload-line-01") {
+		t.Fatalf("expected popover to display pasted content, screen:\n%s", txt)
+	}
+
+	// Pressing Escape closes the preview popover without removing the pasted token.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+	app.Draw()
+	if v.pastePreviewRect.H != 0 {
+		t.Fatalf("expected Escape to dismiss paste preview popover, got %+v", v.pastePreviewRect)
+	}
+	if string(v.input) != wantToken {
+		t.Fatalf("expected Escape to keep collapsed token, got %q", string(v.input))
+	}
+
+	// Backspace on the token removes it atomically.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyBackspace2, "", tcell.ModNone))
+	app.Draw()
+	if len(v.input) != 0 || len(v.pastedChunks) != 0 {
+		t.Fatalf("expected atomic deletion of collapsed token, got input=%q chunks=%d", string(v.input), len(v.pastedChunks))
+	}
+
+	// Paste again and verify expandPastedTokens returns the full original content.
+	sendPasteSequence(app, longPaste)
+	expanded := v.expandPastedTokens(string(v.input))
+	if expanded != longPaste {
+		t.Fatalf("expected expanded paste to match original (%d bytes), got (%d bytes)", len(longPaste), len(expanded))
+	}
+}
+
+func TestCloseConfirmationOnlyWhenRunning(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 36)
+	termPane := app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	if termPane == nil {
+		t.Fatal("expected terminal tab")
+	}
+	wsID, tabID := app.mgr.ActiveWorkspaceTabID()
+
+	// Closing an idle terminal tab must NOT prompt.
+	app.closeWorkspaceTab(wsID, tabID)
+	if app.modal != nil {
+		t.Fatalf("expected idle terminal tab to close without prompt, got modal %q", app.modal.Title)
+	}
+
+	// Open another terminal tab and mark it running -> closing MUST prompt.
+	runningPane := app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	runningPane.SetExternalAgent(&core.ExternalAgentStatus{
+		Agent:     "claude",
+		State:     "running",
+		UpdatedAt: time.Now(),
+	})
+	wsID, tabID = app.mgr.ActiveWorkspaceTabID()
+	app.closeWorkspaceTab(wsID, tabID)
+	if app.modal == nil || !app.modal.Confirm || app.modal.Title != "Close Tab?" {
+		t.Fatalf("expected Close Tab? confirmation modal for running tab, got %+v", app.modal)
+	}
+}
+
+func TestSidebarShowPanesAndDetectedAgentRenderingAndTabRename(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 140, 40)
+	termPane := app.mgr.FocusKind(core.PaneTerminal)
+	termPane.SetDetectedAgent(&core.DetectedTerminalAgent{
+		Agent:         "grok",
+		AgentName:     "Grok",
+		Foreground:    "grok",
+		Running:       true,
+		CommandActive: true,
+		UpdatedAt:     time.Now(),
+	})
+	app.Draw()
+
+	// Even with SidebarShowPanes=false, detected agent appears in the left sidebar.
+	out := screenText(scr)
+	if !strings.Contains(out, "Grok") {
+		t.Fatalf("expected detected agent Grok in sidebar, got:\n%s", out)
+	}
+
+	// Toggle sidebar panes on -> entries include individual panes under workspace.
+	app.toggleSidebarShowPanes()
+	app.Draw()
+	if !app.cfg.SidebarShowPanes {
+		t.Fatal("expected SidebarShowPanes=true after toggle")
+	}
+	entries := app.sidebarEntries()
+	foundPane := false
+	for _, e := range entries {
+		if e.isPane && e.paneID == termPane.ID && e.pane.AgentName == "Grok" && e.pane.Running {
+			foundPane = true
+			break
+		}
+	}
+	if !foundPane {
+		t.Fatalf("expected pane entry for Grok with Running=true in sidebarEntries, got %+v", entries)
+	}
+
+	// Rename active tab via modal: pre-filled with select-all; typing replaces cleanly.
+	app.openRenameTabModal()
+	if app.modal == nil || app.modal.Title != "Rename Tab" {
+		t.Fatalf("expected Rename Tab modal, got %+v", app.modal)
+	}
+	for _, r := range "Backend" {
+		key(app, string(r))
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	_, tabs := app.mgr.WorkspaceTabs()
+	if len(tabs) == 0 || tabs[0].Title != "Backend" {
+		t.Fatalf("expected active tab renamed to Backend, got %+v", tabs)
+	}
+}
+
+func TestWorkspaceCloseAlwaysConfirmsAndCanResetLastWorkspace(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	ws := app.mgr.ActiveWorkspace()
+	origID := ws.ID
+
+	// Even with only 1 workspace, closeWorkspace MUST open a confirmation modal.
+	app.closeWorkspace(ws.ID)
+	if app.modal == nil || !app.modal.Confirm || !strings.Contains(app.modal.Title, "Close Workspace") {
+		t.Fatalf("expected confirmation modal when closing sole workspace, got %+v", app.modal)
+	}
+	// Confirming resets to a fresh workspace cleanly.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if app.mgr.ActiveWorkspace().ID == origID {
+		t.Fatalf("expected sole workspace to be replaced by fresh workspace after confirm")
+	}
+}
+
+func TestUniformBordersPaneTagsAndInboxStableIDSelection(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 120, 36)
+	_, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Draw()
+	txt := screenText(scr)
+	if !strings.Contains(txt, "[1a]") || !strings.Contains(txt, "[1b]") {
+		t.Fatalf("expected alphanumeric pane tags [1a] and [1b] in pane headers:\n%s", txt)
+	}
+	// Verify no thick heavy vertical border character '┃' is used on pane borders.
+	rects, _ := app.curView.Layout.Layout(app.canvasRect, 0)
+	for _, r := range rects {
+		ch, _, _ := scr.Get(r.X, r.Y+1)
+		if ch == "┃" {
+			t.Fatalf("expected uniform thin pane borders without thick ┃ at (%d,%d)", r.X, r.Y+1)
+		}
+	}
+
+	// Inbox stable ID-based selection: selecting M001 stays on M001 when M003 arrives.
+	m1 := app.mgr.PostInbox(inbox.Message{From: "claude", To: "human", Kind: "message", Title: "first msg", Body: "first msg"})
+	_ = app.mgr.PostInbox(inbox.Message{From: "codex", To: "human", Kind: "message", Title: "second msg", Body: "second msg"})
+	app.openInboxPane()
+	app.Draw()
+	p := app.mgr.ActiveWorkspace().ActivePane()
+	v := app.inboxView(p.ID)
+	// Newest-first: index 0 = M002, index 1 = M001. Move down to M001.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+	app.Draw()
+	if v.selectedID != m1.ID {
+		t.Fatalf("expected selectedID=%d (M001), got %d", m1.ID, v.selectedID)
+	}
+	// Post a third message -> list prepends M003, selection MUST stay on M001!
+	_ = app.mgr.PostInbox(inbox.Message{From: "dodo", To: "human", Kind: "message", Title: "third msg", Body: "third msg"})
+	app.Draw()
+	if v.selectedID != m1.ID || v.selected != 2 {
+		t.Fatalf("expected selection anchored on M001 (idx 2), got id=%d idx=%d", v.selectedID, v.selected)
+	}
+	// Press 'd' to delete M001 directly by ID.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone))
+	if _, exists := app.mgr.GetInbox(m1.ID); exists {
+		t.Fatal("expected pressing 'd' in Inbox to delete selected message M001")
+	}
+}
+
+func TestSidebarCollapseHidesAllPanesAndRemovesPanesPill(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 140, 40)
+	// Add a second pane and a second tab to workspace 1, plus a second workspace.
+	_, _ = app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	_, _ = app.mgr.CreateSharedWorkspace("workspace-2", core.PaneTerminal)
+	ws1 := app.mgr.Workspaces()[0]
+	app.Draw()
+
+	// Header must NOT display the removed "▾Panes" / "Panes" toggle pill.
+	txt := screenText(scr)
+	if strings.Contains(txt, "▾Panes") || strings.Contains(txt, " Panes ") {
+		t.Fatalf("expected Panes toggle pill removed from WORKSPACES header:\n%s", txt)
+	}
+
+	// Expand workspace 1 and its first tab -> tabs and panes appear.
+	app.sidebarExpanded[ws1.ID] = true
+	_, tabs := app.mgr.WorkspaceTabs()
+	if len(tabs) > 0 {
+		app.sidebarTabExpanded[sidebarTabKey{wsID: ws1.ID, tabID: tabs[0].ID}] = true
+	}
+	expandedEntries := app.sidebarEntries()
+	hasChild := false
+	for _, e := range expandedEntries {
+		if e.wsID == ws1.ID && (e.isTab || e.isPane) {
+			hasChild = true
+			break
+		}
+	}
+	if !hasChild {
+		t.Fatalf("expected child tab/pane rows when workspace 1 is expanded, got %+v", expandedEntries)
+	}
+
+	// Collapse workspace 1 -> ZERO child tabs or panes may leak beneath workspace 1 (or workspace 2).
+	app.sidebarExpanded[ws1.ID] = false
+	collapsedEntries := app.sidebarEntries()
+	for _, e := range collapsedEntries {
+		if e.isTab || e.isPane {
+			t.Fatalf("expected ZERO child rows when all workspaces are collapsed, got leaked entry %+v", e)
+		}
+	}
+}
+
+func TestTabDragReorderAndPaneTitleDragSwap(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	// 1. Add a second tab and drag tab 1 past tab 2 to reorder.
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	wsID, origTabs := app.mgr.WorkspaceTabs()
+	if len(origTabs) != 2 {
+		t.Fatalf("expected 2 tabs, got %d", len(origTabs))
+	}
+	firstID, secondID := origTabs[0].ID, origTabs[1].ID
+	app.Draw()
+	if len(app.tabHits) < 2 {
+		t.Fatalf("expected at least 2 tab hitboxes, got %d", len(app.tabHits))
+	}
+	t0 := app.tabHits[0].rect
+	t1 := app.tabHits[1].rect
+	// Press on tab 0, drag onto tab 1, release.
+	app.HandleEvent(tcell.NewEventMouse(t0.X+1, t0.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(t1.X+1, t1.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(t1.X+1, t1.Y, tcell.ButtonNone, tcell.ModNone))
+	_, afterTabs := app.mgr.WorkspaceTabs()
+	if len(afterTabs) != 2 || afterTabs[0].ID != secondID || afterTabs[1].ID != firstID {
+		t.Fatalf("expected tab %d dragged after %d in ws %d, got %+v", firstID, secondID, wsID, afterTabs)
+	}
+
+	// 2. Split active tab into two panes and drag first pane's title name onto second pane to swap!
+	_, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Draw()
+	beforeOrder := app.curView.LeafIDs
+	if len(beforeOrder) != 2 || len(app.paneHeaders) < 2 {
+		t.Fatalf("expected 2 visible panes and 2 header hitboxes, leaves=%v headers=%d", beforeOrder, len(app.paneHeaders))
+	}
+	h0 := app.paneHeaders[0]
+	dstPane := app.curView.WS.Panes[beforeOrder[1]]
+	dstRect := app.paneRect(dstPane)
+	app.HandleEvent(tcell.NewEventMouse(h0.rect.X+1, h0.rect.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(dstRect.X+dstRect.W/2, dstRect.Y+dstRect.H/2, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(dstRect.X+dstRect.W/2, dstRect.Y+dstRect.H/2, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+	afterOrder := app.curView.LeafIDs
+	if len(afterOrder) != 2 || afterOrder[0] != beforeOrder[1] || afterOrder[1] != beforeOrder[0] {
+		t.Fatalf("expected panes swapped from %v to [%d %d], got %v", beforeOrder, beforeOrder[1], beforeOrder[0], afterOrder)
+	}
+}
+
+func TestDoubleEscOpensRewindModalAndSlashResumeListed(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 36)
+	// Verify /resume is explicitly registered in builtinSlashCmds.
+	foundResume := false
+	for _, sc := range builtinSlashCmds {
+		if sc.name == "/resume" {
+			foundResume = true
+			break
+		}
+	}
+	if !foundResume {
+		t.Fatal("expected /resume in builtinSlashCmds")
+	}
+
+	app.focus = FocusAgentInput
+
+	// Press Esc twice quickly -> should trigger openRewindModal (toast when 0 turns, modal when >=1 turn).
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+	if app.focus != FocusAgentLog {
+		t.Fatalf("expected first Esc to switch to FocusAgentLog, got %v", app.focus)
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+	if !strings.Contains(app.toast, "No conversation turns") && (app.modal == nil || !strings.Contains(app.modal.Title, "Rewind")) {
+		t.Fatalf("expected second Esc to invoke Rewind picker, modal=%+v toast=%q", app.modal, app.toast)
+	}
+}
+
+func TestPaneRenameViaDoubleClickModalAndSidebarDisplay(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	if _, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
+		t.Fatal(err)
+	}
+	app.Draw()
+	if len(app.paneHeaders) < 2 {
+		t.Fatalf("expected at least 2 pane header hitboxes, got %d", len(app.paneHeaders))
+	}
+	hdr := app.paneHeaders[0]
+	// Double-click pane header title opens Rename Pane modal.
+	app.HandleEvent(tcell.NewEventMouse(hdr.rect.X+1, hdr.rect.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(hdr.rect.X+1, hdr.rect.Y, tcell.ButtonNone, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(hdr.rect.X+1, hdr.rect.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(hdr.rect.X+1, hdr.rect.Y, tcell.ButtonNone, tcell.ModNone))
+	if app.modal == nil || app.modal.Title != "Rename Pane" {
+		t.Fatalf("expected double-click on pane header to open Rename Pane modal, got %+v", app.modal)
+	}
+	app.modal.Input = "Backend Reviewer"
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if got := app.mgr.PaneCustomTitle(hdr.paneID); got != "Backend Reviewer" {
+		t.Fatalf("expected custom pane title 'Backend Reviewer', got %q", got)
+	}
+
+	// Verify sidebar displays the custom pane title.
+	app.sidebarExpanded[app.curView.WS.ID] = true
+	app.Draw()
+	found := false
+	for _, e := range app.sidebarEntries() {
+		if e.isPane && e.paneID == hdr.paneID && e.pane.Title == "Backend Reviewer" && e.pane.CustomTitle {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected sidebar entry for pane %d to reflect custom title 'Backend Reviewer'", hdr.paneID)
+	}
+}
+
+func TestPRReviewPass1TUIHardening(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+
+	// 1. sidebarTabExpanded is scoped by (wsID, tabID) so Tab 1 in ws1 does not toggle Tab 1 in ws2.
+	ws1 := app.curView.WS
+	_, _ = app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	ws2, _ := app.mgr.CreateSharedWorkspace("second", core.PaneAgent)
+	_, _ = app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	app.sidebarExpanded[ws1.ID] = true
+	app.sidebarExpanded[ws2.ID] = true
+	app.sidebarTabExpanded[sidebarTabKey{wsID: ws1.ID, tabID: 1}] = true
+	ws2PaneRows := 0
+	for _, e := range app.sidebarEntries() {
+		if e.isPane && e.wsID == ws2.ID {
+			ws2PaneRows++
+		}
+	}
+	if ws2PaneRows != 0 {
+		t.Fatalf("expected ws2 tab 1 NOT expanded when only ws1 tab 1 is expanded, got %d ws2 pane rows", ws2PaneRows)
+	}
+
+	// 2. RequestQuit sets clearSnapshotOnExit, while RequestQuitPreservingSnapshot preserves snapshot.
+	app2, _, _, _ := newTestApp(t, 120, 36)
+	app2.RequestQuit()
+	if !app2.clearSnapshotOnExit.Load() || app2.preserveSnapshotOnExit.Load() {
+		t.Fatalf("expected RequestQuit to set clearSnapshotOnExit=true, preserve=false")
+	}
+	app3, _, _, _ := newTestApp(t, 120, 36)
+	app3.RequestQuitPreservingSnapshot()
+	if app3.clearSnapshotOnExit.Load() || !app3.preserveSnapshotOnExit.Load() {
+		t.Fatalf("expected RequestQuitPreservingSnapshot to set preserve=true, clear=false")
+	}
+
+	// 3. openRenameTabModal() pre-fills active tab title in standalone/mirror mode (never blank).
+	app.mgr.RenameWorkspaceTabIn(ws1.ID, 1, "MyWorkTab")
+	app.mgr.SwitchWorkspaceTab(ws1.ID, 1)
+	app.Draw()
+	app.openRenameTabModal()
+	if app.modal == nil || app.modal.Input != "MyWorkTab" {
+		t.Fatalf("expected openRenameTabModal to pre-fill 'MyWorkTab', got %+v", app.modal)
+	}
+}

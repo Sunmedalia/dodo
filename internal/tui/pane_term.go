@@ -25,14 +25,28 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		return
 	}
 	tab := p.ActiveTerminal()
+	det := p.DetectedAgentStatus()
+	ext := p.ExternalAgentStatus()
 	title := "› Terminal"
 	if a.ascii {
 		title = "$ Terminal"
 	}
 	if tab != nil {
-		title = "› " + tab.Title
+		label, custom := tab.TitleSnapshot()
+		if ct := a.mgr.PaneCustomTitle(p.ID); ct != "" {
+			label = ct
+			custom = true
+		}
+		if !custom {
+			if det != nil && det.AgentName != "" {
+				label = det.AgentName
+			} else if ext != nil && ext.Agent != "" {
+				label = ext.Agent
+			}
+		}
+		title = "› " + label
 		if a.ascii {
-			title = "$ " + tab.Title
+			title = "$ " + label
 		}
 		if len(p.Terms) > 1 {
 			title += fmt.Sprintf(" (%d/%d)", p.ActiveTab+1, len(p.Terms))
@@ -42,8 +56,8 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	if focused && tab != nil {
 		tab.UnreadAlert.Store(false)
 	}
-	badge := "live"
-	badgeSt := a.styles.Success
+	badge := "idle"
+	badgeSt := a.styles.Muted
 	var tabExited bool
 	var tabExitCode int
 	var tabExitErr error
@@ -84,7 +98,13 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		prog := tab.Session.ProgressState()
 		switch prog.State {
 		case terminal.ProgressIndeterminate:
-			badge = spinnerGlyph(a.animFrame, a.ascii) + " busy"
+			if det != nil && det.AgentName != "" {
+				badge = spinnerGlyph(a.animFrame, a.ascii) + " " + det.AgentName
+			} else if ext != nil && ext.Agent != "" {
+				badge = spinnerGlyph(a.animFrame, a.ascii) + " " + ext.Agent
+			} else {
+				badge = spinnerGlyph(a.animFrame, a.ascii) + " busy"
+			}
 			badgeSt = a.styles.Accent.Bold(true)
 		case terminal.ProgressError:
 			badge = fmt.Sprintf("err %d%%", prog.Percent)
@@ -99,7 +119,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	} else if tab != nil && tab.UnreadAlert.Load() {
 		badge = "notify"
 		badgeSt = a.styles.WarningPill
-	} else if ext := p.ExternalAgentStatus(); ext != nil {
+	} else if ext != nil {
 		switch ext.State {
 		case "permission":
 			badge = fmt.Sprintf("%s %s perm", a.warnGlyph(), ext.Agent)
@@ -119,6 +139,22 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		case "idle":
 			badge = ext.Agent + " idle"
 			badgeSt = a.styles.Muted
+		}
+	} else if det != nil && det.CommandActive {
+		if det.AgentName != "" {
+			if det.Running {
+				badge = spinnerGlyph(a.animFrame, a.ascii) + " " + det.AgentName
+				badgeSt = a.styles.Accent.Bold(true)
+			} else {
+				badge = det.AgentName + " idle"
+				badgeSt = a.styles.Success
+			}
+		} else if det.Foreground != "" {
+			badge = spinnerGlyph(a.animFrame, a.ascii) + " " + det.Foreground
+			badgeSt = a.styles.Accent
+		} else {
+			badge = spinnerGlyph(a.animFrame, a.ascii) + " running"
+			badgeSt = a.styles.Accent
 		}
 	}
 
@@ -165,7 +201,8 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		a.fill(tabBarR, a.styles.Surface)
 		tx := inner.X + 1
 		for i, t := range p.Terms {
-			lbl := fmt.Sprintf(" %d:%s ", i+1, t.Title)
+			tTitle, _ := t.TitleSnapshot()
+			lbl := fmt.Sprintf(" %d:%s ", i+1, tTitle)
 			w := displayWidth(lbl)
 			if tx+w >= inner.X+inner.W-4 {
 				break

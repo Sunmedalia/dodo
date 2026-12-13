@@ -146,6 +146,13 @@ var knownAgents = []agentSpec{
 		titles:   []string{"kimi"},
 	},
 	{
+		id:       "omp",
+		name:     "OMP",
+		tokens:   []string{"omp", "oh-my-pi"},
+		packages: []string{"@oh-my-pi/pi-coding-agent", "@oh-my-pi", "oh-my-pi"},
+		titles:   []string{"oh-my-pi", "oh my pi", "omp"},
+	},
+	{
 		id:       "pi",
 		name:     "Pi Agent",
 		tokens:   []string{"pi", "pi-coding-agent"},
@@ -172,6 +179,13 @@ var knownAgents = []agentSpec{
 		tokens:   []string{"droid"},
 		packages: []string{"factory-droid"},
 		titles:   []string{"factory droid"},
+	},
+	{
+		id:       "grok",
+		name:     "Grok",
+		tokens:   []string{"grok", "grok-cli"},
+		packages: []string{"@vibe-kit/grok-cli", "grok-cli"},
+		titles:   []string{"grok cli", "grok"},
 	},
 }
 

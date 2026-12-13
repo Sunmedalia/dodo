@@ -114,18 +114,13 @@ func TestSaveDefaultAgentAndReview(t *testing.T) {
 	}
 }
 
-func TestDoctorReportsACPAgents(t *testing.T) {
+func TestDoctorOmitsRemovedACPAgents(t *testing.T) {
 	cfg := Default()
-	cfg.Agents["custom-disabled"] = AgentConfig{
-		Name:     "Disabled Agent",
-		Command:  "nonexistent-acp-bin",
-		Disabled: true,
-	}
 	report := Doctor(cfg)
-	if !strings.Contains(report, "ACP Agents") {
-		t.Fatalf("expected Doctor report to include ACP Agents section, got:\n%s", report)
+	if !strings.Contains(report, "dodo (built-in agent):") {
+		t.Fatalf("expected Doctor report to include built-in dodo agent section, got:\n%s", report)
 	}
-	if !strings.Contains(report, "claude") || !strings.Contains(report, "custom-disabled") || !strings.Contains(report, "disabled") {
-		t.Fatalf("expected Doctor report to include preset and disabled agent status, got:\n%s", report)
+	if strings.Contains(report, "External ACP Agents:") {
+		t.Fatalf("expected Doctor report to omit removed External ACP Agents section, got:\n%s", report)
 	}
 }

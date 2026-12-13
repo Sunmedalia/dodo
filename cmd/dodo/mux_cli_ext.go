@@ -24,10 +24,11 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("mux stop", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	var force, idleOnly bool
+	var force, idleOnly, keepSession bool
 	fs.BoolVar(&force, "f", false, "force shutdown even with active terminals/agents")
 	fs.BoolVar(&force, "force", false, "force shutdown even with active terminals/agents")
 	fs.BoolVar(&idleOnly, "idle", false, "only shut down if daemon has no active clients, agents, or terminals")
+	fs.BoolVar(&keepSession, "keep-session", false, "preserve saved workbench session snapshot after stopping")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
@@ -39,13 +40,58 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if idleOnly && !force {
-		err = daemon.RequestIdleShutdown(rd.SocketPath, 5*time.Second)
+	stopOpts := daemon.ShutdownOptions{
+		Force:       force,
+		IdleOnly:    idleOnly && !force,
+		KeepSession: keepSession,
+		Timeout:     5 * time.Second,
+	}
+	var targetInfo *daemon.Info
+	if runtimeDir, rerr := daemon.RuntimeDir(g.ConfigPath); rerr == nil {
+		if list, lerr := daemon.ListInDir(runtimeDir); lerr == nil {
+			for i := range list {
+				if list[i].SocketPath == rd.SocketPath || (rd.DaemonID != "" && list[i].ID == rd.DaemonID) {
+					targetInfo = &list[i]
+					break
+				}
+			}
+		}
+	}
+	if targetInfo == nil {
+		info := daemon.Info{
+			ID:         rd.DaemonID,
+			SocketPath: rd.SocketPath,
+			Root:       rd.Root,
+		}
+		if resp, perr := daemon.Ping(rd.SocketPath, 2*time.Second); perr == nil {
+			if info.ID == "" {
+				info.ID = resp.ID
+			}
+			info.PID = resp.PID
+			if info.Root == "" {
+				info.Root = resp.Root
+			}
+			info.SafeShutdown = resp.SafeShutdown
+			info.IdleShutdown = resp.IdleShutdown
+		}
+		targetInfo = &info
+	}
+	if rd.Root == "" {
+		rd.Root = targetInfo.Root
+	}
+	if rd.DaemonID == "" {
+		rd.DaemonID = targetInfo.ID
+	}
+	if targetInfo.PID > 0 {
+		err = daemon.StopDaemonWithOptions(*targetInfo, stopOpts)
 	} else {
-		err = daemon.RequestShutdown(rd.SocketPath, force, 5*time.Second)
+		err = daemon.RequestShutdownWithOptions(rd.SocketPath, stopOpts)
 	}
 	if err != nil {
 		return 1, err
+	}
+	if !keepSession {
+		clearDaemonSessionSnapshot(g.ConfigPath, rd.Root)
 	}
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "daemonId": rd.DaemonID, "root": rd.Root})
@@ -413,6 +459,10 @@ func muxCmdRenameTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if err != nil {
 		return 1, err
 	}
+	if tab == "" && len(posArgs) >= 2 && looksLikeTabSpec(posArgs[0]) {
+		tab = posArgs[0]
+		posArgs = posArgs[1:]
+	}
 	title := strings.Join(posArgs, " ")
 	rd, err := resolveMuxDaemon(g)
 	if err != nil {
@@ -516,6 +566,10 @@ func muxCmdRenamePane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	if err != nil {
 		return 1, err
 	}
+	if g.Target == "" && len(posArgs) >= 2 && looksLikePaneTargetSpec(posArgs[0]) {
+		g.Target = posArgs[0]
+		posArgs = posArgs[1:]
+	}
 	title := strings.Join(posArgs, " ")
 	rd, err := resolveMuxDaemon(g)
 	if err != nil {
@@ -534,6 +588,65 @@ func muxCmdRenamePane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 		return 0, writeJSON(env.Stdout, resp)
 	}
 	return 0, nil
+}
+
+func looksLikeTabSpec(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if low == "active" || low == "next" || low == "prev" {
+		return true
+	}
+	if strings.HasPrefix(s, "@") {
+		if _, err := strconv.Atoi(strings.TrimPrefix(s, "@")); err == nil {
+			return true
+		}
+	}
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		return true
+	}
+	return false
+}
+
+func looksLikePaneTargetSpec(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "%") {
+		if _, err := strconv.Atoi(strings.TrimPrefix(s, "%")); err == nil {
+			return true
+		}
+	}
+	if colon := strings.IndexByte(s, ':'); colon > 0 && colon < len(s)-1 {
+		rest := s[colon+1:]
+		if strings.HasPrefix(rest, "%") || looksLikePaneTagToken(rest) {
+			return true
+		}
+	}
+	return looksLikePaneTagToken(s)
+}
+
+func looksLikePaneTagToken(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) < 2 || len(s) > 4 {
+		return false
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 || i == len(s) {
+		return false
+	}
+	for j := i; j < len(s); j++ {
+		if s[j] < 'a' || s[j] > 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 func muxCmdRespawnPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
@@ -1099,7 +1212,11 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if root == "" {
 		root = targetInfo.Root
 	}
-	if err := daemon.StopDaemon(*targetInfo, force, 5*time.Second); err != nil {
+	if err := daemon.StopDaemonWithOptions(*targetInfo, daemon.ShutdownOptions{
+		Force:       force,
+		KeepSession: true,
+		Timeout:     5 * time.Second,
+	}); err != nil {
 		return 1, fmt.Errorf("stop existing daemon %s: %w", targetInfo.ID, err)
 	}
 	// 3. Spawn replacement daemon with current binary (auto-restores saved snapshot).
@@ -1109,7 +1226,7 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if root != "" {
 		startGlobals.Dir = root
 	}
-	return muxCmdStart(startGlobals, nil, env)
+	return muxCmdStart(startGlobals, []string{"--restore-session"}, env)
 }
 
 func muxCmdBalanceLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {

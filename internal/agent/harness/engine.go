@@ -1852,6 +1852,28 @@ func (s *Session) Rewind(ctx context.Context, checkpointID string) ([]string, er
 	return s.rewindInternal(ctx, checkpointID)
 }
 
+// RewindConversation moves the session branch leaf back to beforeNodeID without
+// touching files on disk. Pass "" to rewind to before the first turn.
+func (s *Session) RewindConversation(beforeNodeID string) error {
+	if !s.busy.CompareAndSwap(false, true) {
+		return ErrSessionBusy
+	}
+	defer s.busy.Store(false)
+	store := s.Store()
+	if store == nil {
+		return errors.New("session store unavailable")
+	}
+	if err := store.SetLeaf(beforeNodeID); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.microCompactCutoff = 0
+	s.calibration = promptCalibration{}
+	s.mu.Unlock()
+	_ = store.SetMicroCompactCutoff("", 0)
+	return nil
+}
+
 func (s *Session) rewindInternal(ctx context.Context, checkpointID string) ([]string, error) {
 	store := s.Store()
 	_, restored, err := s.cps().rewind(ctx, s.host, checkpointID, s.agentName, store.HasNode, store.SetLeaf)

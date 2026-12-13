@@ -70,6 +70,18 @@ func SettingMetadata() []SettingMeta {
 			PaletteAction: true,
 		},
 		{
+			ID:            "sidebarShowPanes",
+			Path:          []string{"sidebarShowPanes"},
+			Category:      "general",
+			Label:         "Show Panes in Sidebar",
+			Description:   "List individual panes and detected CLI agents under each workspace/tab in the left sidebar",
+			Keywords:      []string{"sidebar", "pane", "panes", "tree", "agent", "status"},
+			Type:          "boolean",
+			Default:       false,
+			Scope:         "global",
+			PaletteAction: true,
+		},
+		{
 			ID:          "desktopNotifications",
 			Path:        []string{"desktopNotifications"},
 			Category:    "general",

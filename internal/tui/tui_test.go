@@ -870,13 +870,12 @@ func TestUppercaseLocalKeysReachTheirHandlers(t *testing.T) {
 func TestCloseLastWorkspaceAndPaneSkipConfirm(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 140, 40)
 	ws := app.mgr.ActiveWorkspace()
+	// Closing a workspace must ALWAYS prompt for confirmation, even when it is the last one.
 	app.closeWorkspace(ws.ID)
-	if app.modal != nil {
-		t.Fatal("expected closing the only workspace to skip confirmation modal")
+	if app.modal == nil || !app.modal.Confirm || !strings.Contains(app.modal.Title, "Close Workspace") {
+		t.Fatalf("expected closing workspace to open confirmation modal, got %+v", app.modal)
 	}
-	if !strings.Contains(app.toast, "cannot close") {
-		t.Fatalf("expected error toast for closing last workspace, got %q", app.toast)
-	}
+	app.modal = nil
 	app.toast = ""
 	app.closePane(ws.ActivePaneID)
 	if app.modal != nil {
@@ -1395,6 +1394,7 @@ func TestInboxEscConfirmsWhenHiddenShellRunning(t *testing.T) {
 	tp.ActiveTerminal().VTMu.Lock()
 	tp.ActiveTerminal().Session = sess
 	tp.ActiveTerminal().Exited = false
+	sess.Feed([]byte("\x1b]133;C\x07"))
 	tp.ActiveTerminal().VTMu.Unlock()
 	if err := app.mgr.HidePane(tp.ID); err != nil {
 		t.Fatalf("HidePane failed: %v", err)

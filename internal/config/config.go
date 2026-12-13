@@ -99,6 +99,7 @@ type Config struct {
 	Schema                     string                     `json:"$schema,omitempty"`
 	ActivityIcons              string                     `json:"activityIcons"`
 	MouseCapture               bool                       `json:"mouseCapture"`
+	SidebarShowPanes           bool                       `json:"sidebarShowPanes,omitempty"`
 	DesktopNotifications       string                     `json:"desktopNotifications,omitempty"`
 	TrustedFolders             []string                   `json:"trustedFolders,omitempty"`
 	Shell                      string                     `json:"shell"`
@@ -106,7 +107,7 @@ type Config struct {
 	ShellIntegration           *bool                      `json:"shellIntegration,omitempty"`
 	TerminalScrollback         int                        `json:"terminalScrollback,omitempty"`
 	TerminalNotificationsInbox *bool                      `json:"terminalNotificationsInbox,omitempty"`
-	SessionRestore             string                     `json:"sessionRestore,omitempty"`   // "auto" (default) | "prompt" | "off"
+	SessionRestore             string                     `json:"sessionRestore,omitempty"`   // "prompt" (default) | "auto" | "off"
 	WindowSizePolicy           string                     `json:"windowSizePolicy,omitempty"` // "smallest" (default) | "latest"
 	MultiClientMode            string                     `json:"multiClientMode,omitempty"`  // "mirror" (default) | "independent"
 	ExtraPaths                 []string                   `json:"extraPaths,omitempty"`
@@ -134,7 +135,7 @@ func Default() Config {
 		Shell:                sh,
 		ShellIntegration:     BoolPtr(true),
 		TerminalScrollback:   10000,
-		SessionRestore:       "auto",
+		SessionRestore:       "prompt",
 		WindowSizePolicy:     "smallest",
 		MultiClientMode:      "mirror",
 		Theme:                ThemePresets()[0].Theme,
@@ -367,28 +368,6 @@ func DoctorWithOptions(c Config, opts DoctorOptions) string {
 		for _, w := range c.LoadWarnings {
 			out += "  ! " + w + "\n"
 		}
-	}
-
-	out += "\nExternal ACP Agents:\n"
-	for _, id := range SortedAgentIDs(c.Agents) {
-		ag := c.Agents[id]
-		if ag.Disabled {
-			out += fmt.Sprintf("  %-22s disabled\n", id)
-			continue
-		}
-		res, e := r.Resolve(toolpath.ResolveRequest{
-			ToolID:  "acp:" + id,
-			Primary: toolpath.Candidate{Command: ag.Command},
-		})
-		p := "not found (optional)"
-		if e == nil {
-			p = fmt.Sprintf("%s %s", res.Path, res.Tag())
-		} else if id == "claude" || id == "codex" || id == "gemini" {
-			if npxRes, ne := r.Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: "npx"}}); ne == nil {
-				p = fmt.Sprintf("auto via %s", npxRes.Path)
-			}
-		}
-		out += fmt.Sprintf("  %-22s %s (%s)\n", id, p, ag.Command)
 	}
 
 	caps := terminal.DetectCurrentIconCapabilities()

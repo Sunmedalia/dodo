@@ -7,6 +7,7 @@ import (
 
 	"dodo/internal/core"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/rivo/uniseg"
 )
 
 const doubleClickWindow = 400 * time.Millisecond
@@ -25,6 +26,16 @@ type textSelection struct {
 	focusY        int
 	deferredClick func()
 
+	// Logical transcript selection (Agent pane) so dragging past top/bottom
+	// edges scrolls smoothly and copies off-screen text accurately.
+	logical    bool
+	anchorLine int
+	anchorCol  int
+	focusLine  int
+	focusCol   int
+	dragLastX  int
+	dragLastY  int
+
 	lastClickAt time.Time
 	lastClickX  int
 	lastClickY  int
@@ -38,10 +49,18 @@ func (s *textSelection) ordered() (sx, sy, ex, ey int) {
 	return s.focusX, s.focusY, s.anchorX, s.anchorY
 }
 
+func (s *textSelection) orderedLogical() (sLine, sCol, eLine, eCol int) {
+	if s.anchorLine < s.focusLine || (s.anchorLine == s.focusLine && s.anchorCol <= s.focusCol) {
+		return s.anchorLine, s.anchorCol, s.focusLine, s.focusCol
+	}
+	return s.focusLine, s.focusCol, s.anchorLine, s.anchorCol
+}
+
 func (a *App) clearSelection() {
 	a.sel.pending = false
 	a.sel.active = false
 	a.sel.dragging = false
+	a.sel.logical = false
 	a.sel.deferredClick = nil
 }
 
@@ -130,6 +149,7 @@ func (a *App) beginPendingSelection(x, y int, p *core.Pane, clipRect core.Rect, 
 	a.sel.pending = true
 	a.sel.active = false
 	a.sel.dragging = false
+	a.sel.logical = false
 	a.sel.clientID = a.activeClientID
 	a.sel.paneID = p.ID
 	a.sel.paneKind = p.Kind
@@ -138,7 +158,23 @@ func (a *App) beginPendingSelection(x, y int, p *core.Pane, clipRect core.Rect, 
 	a.sel.anchorY = y
 	a.sel.focusX = x
 	a.sel.focusY = y
+	a.sel.dragLastX = x
+	a.sel.dragLastY = y
 	a.sel.deferredClick = deferredClick
+
+	if p.Kind == core.PaneAgent {
+		if av := a.agentViews[p.ID]; av != nil && av.transcriptRect.Contains(x, y) && len(av.transcriptLines) > 0 {
+			a.sel.clipRect = av.transcriptRect
+			clipRect = av.transcriptRect
+			line := max(0, min(len(av.transcriptLines)-1, av.lastStart+(y-clipRect.Y)))
+			col := max(0, x-clipRect.X)
+			a.sel.logical = true
+			a.sel.anchorLine = line
+			a.sel.anchorCol = col
+			a.sel.focusLine = line
+			a.sel.focusCol = col
+		}
+	}
 
 	// Double-click selects word; triple-click selects full visual line inside clipRect.
 	// Skip multi-click hijacking when this coordinate belongs to an interactive click
@@ -177,12 +213,20 @@ func (a *App) beginPendingSelection(x, y int, p *core.Pane, clipRect core.Rect, 
 			}
 			a.sel.anchorX, a.sel.anchorY = lx, y
 			a.sel.focusX, a.sel.focusY = rx, y
+			if a.sel.logical {
+				a.sel.anchorCol = max(0, lx-clipRect.X)
+				a.sel.focusCol = max(0, rx-clipRect.X)
+			}
 			a.sel.active = true
 			a.sel.dragging = true
 			a.sel.deferredClick = nil
 		} else if a.sel.clickCount == 3 {
 			a.sel.anchorX, a.sel.anchorY = clipRect.X, y
 			a.sel.focusX, a.sel.focusY = clipRect.X+clipRect.W-1, y
+			if a.sel.logical {
+				a.sel.anchorCol = 0
+				a.sel.focusCol = max(0, clipRect.W-1)
+			}
 			a.sel.active = true
 			a.sel.dragging = true
 			a.sel.deferredClick = nil
@@ -190,12 +234,64 @@ func (a *App) beginPendingSelection(x, y int, p *core.Pane, clipRect core.Rect, 
 	}
 }
 
+func (a *App) hasEdgeAutoScroll() bool {
+	if !a.sel.dragging || !a.sel.logical {
+		return false
+	}
+	r := a.sel.clipRect
+	return a.sel.dragLastY < r.Y || a.sel.dragLastY >= r.Y+r.H
+}
+
+func (a *App) syncLogicalSelectionFocus(v *agentPaneView, cx, cy int) {
+	if v == nil || len(v.transcriptLines) == 0 {
+		return
+	}
+	maxScroll := max(0, len(v.transcriptLines)-v.lastViewportH)
+	if v.scrollLines > maxScroll {
+		v.scrollLines = maxScroll
+	}
+	if v.scrollLines < 0 {
+		v.scrollLines = 0
+	}
+	start := max(0, len(v.transcriptLines)-v.lastViewportH-v.scrollLines)
+	v.lastStart = start
+	line := max(0, min(len(v.transcriptLines)-1, start+(cy-a.sel.clipRect.Y)))
+	a.sel.focusLine = line
+	a.sel.focusCol = max(0, cx-a.sel.clipRect.X)
+}
+
+func (a *App) tickDragAutoScroll() bool {
+	if !a.hasEdgeAutoScroll() {
+		return false
+	}
+	v := a.agentViews[a.sel.paneID]
+	if v == nil || len(v.transcriptLines) <= v.lastViewportH {
+		return false
+	}
+	r := a.sel.clipRect
+	prevScroll := v.scrollLines
+	prevLine := a.sel.focusLine
+	maxScroll := max(0, len(v.transcriptLines)-v.lastViewportH)
+	if a.sel.dragLastY < r.Y {
+		step := max(1, min(3, r.Y-a.sel.dragLastY))
+		v.scrollLines = min(maxScroll, v.scrollLines+step)
+	} else if a.sel.dragLastY >= r.Y+r.H {
+		step := max(1, min(3, a.sel.dragLastY-(r.Y+r.H-1)))
+		v.scrollLines = max(0, v.scrollLines-step)
+	}
+	cx, cy := clampToRect(a.sel.dragLastX, a.sel.dragLastY, r)
+	a.syncLogicalSelectionFocus(v, cx, cy)
+	return v.scrollLines != prevScroll || a.sel.focusLine != prevLine
+}
+
 func (a *App) updateDragSelection(x, y int) {
 	if !a.sel.pending && !a.sel.dragging {
 		return
 	}
+	a.sel.dragLastX = x
+	a.sel.dragLastY = y
 	cx, cy := clampToRect(x, y, a.sel.clipRect)
-	if !a.sel.dragging && cx == a.sel.anchorX && cy == a.sel.anchorY {
+	if !a.sel.dragging && cx == a.sel.anchorX && cy == a.sel.anchorY && y >= a.sel.clipRect.Y && y < a.sel.clipRect.Y+a.sel.clipRect.H {
 		return
 	}
 	a.sel.dragging = true
@@ -203,6 +299,19 @@ func (a *App) updateDragSelection(x, y int) {
 	a.sel.deferredClick = nil
 	a.sel.focusX = cx
 	a.sel.focusY = cy
+	if a.sel.logical {
+		if v := a.agentViews[a.sel.paneID]; v != nil && len(v.transcriptLines) > 0 {
+			maxScroll := max(0, len(v.transcriptLines)-v.lastViewportH)
+			if y < a.sel.clipRect.Y {
+				step := max(1, min(3, a.sel.clipRect.Y-y))
+				v.scrollLines = min(maxScroll, v.scrollLines+step)
+			} else if y >= a.sel.clipRect.Y+a.sel.clipRect.H {
+				step := max(1, min(3, y-(a.sel.clipRect.Y+a.sel.clipRect.H-1)))
+				v.scrollLines = max(0, v.scrollLines-step)
+			}
+			a.syncLogicalSelectionFocus(v, cx, cy)
+		}
+	}
 }
 
 func (a *App) finishDragSelection() {
@@ -232,6 +341,11 @@ func (a *App) extractSelectionText() string {
 	if !a.sel.active || a.sel.clipRect.W <= 0 || a.sel.clipRect.H <= 0 {
 		return ""
 	}
+	if a.sel.logical {
+		if text, ok := a.extractLogicalTranscriptSelection(); ok {
+			return text
+		}
+	}
 	sx, sy, ex, ey := a.sel.ordered()
 	if a.sel.paneKind == core.PaneTerminal {
 		if text, ok := a.extractTerminalSelectionText(sx, sy, ex, ey); ok {
@@ -239,6 +353,61 @@ func (a *App) extractSelectionText() string {
 		}
 	}
 	return a.extractScreenSelectionText(sx, sy, ex, ey)
+}
+
+func sliceByDisplayCols(s string, startCol, endCol int) string {
+	if endCol < startCol || s == "" {
+		return ""
+	}
+	var sb strings.Builder
+	g := uniseg.NewGraphemes(s)
+	col := 0
+	for g.Next() {
+		gr := g.Str()
+		w := g.Width()
+		if w <= 0 {
+			w = 1
+		}
+		if col+w-1 >= startCol && col <= endCol {
+			sb.WriteString(gr)
+		}
+		col += w
+		if col > endCol {
+			break
+		}
+	}
+	return sb.String()
+}
+
+func (a *App) extractLogicalTranscriptSelection() (string, bool) {
+	v := a.agentViews[a.sel.paneID]
+	if v == nil || len(v.transcriptLines) == 0 {
+		return "", false
+	}
+	sLine, sCol, eLine, eCol := a.sel.orderedLogical()
+	if sLine < 0 {
+		sLine = 0
+	}
+	if eLine >= len(v.transcriptLines) {
+		eLine = len(v.transcriptLines) - 1
+	}
+	if eLine < sLine {
+		return "", false
+	}
+	out := make([]string, 0, eLine-sLine+1)
+	for ln := sLine; ln <= eLine; ln++ {
+		raw := v.transcriptLines[ln]
+		c0 := 0
+		c1 := max(0, a.sel.clipRect.W-1)
+		if ln == sLine {
+			c0 = max(0, sCol)
+		}
+		if ln == eLine {
+			c1 = max(0, eCol)
+		}
+		out = append(out, strings.TrimRight(sliceByDisplayCols(raw, c0, c1), " "))
+	}
+	return strings.Join(out, "\n"), true
 }
 
 func (a *App) extractTerminalSelectionText(sx, sy, ex, ey int) (string, bool) {
@@ -382,7 +551,35 @@ func (a *App) drawSelectionOverlay() {
 	if r.W <= 0 || r.H <= 0 {
 		return
 	}
-	sx, sy, ex, ey := a.sel.ordered()
+	var sx, sy, ex, ey int
+	if a.sel.logical {
+		v := a.agentViews[a.sel.paneID]
+		if v == nil || len(v.transcriptLines) == 0 {
+			return
+		}
+		sLine, sCol, eLine, eCol := a.sel.orderedLogical()
+		visStart := v.lastStart
+		visEnd := v.lastStart + r.H - 1
+		if eLine < visStart || sLine > visEnd {
+			return
+		}
+		if sLine < visStart {
+			sy = r.Y
+			sx = r.X
+		} else {
+			sy = r.Y + (sLine - visStart)
+			sx = r.X + sCol
+		}
+		if eLine > visEnd {
+			ey = r.Y + r.H - 1
+			ex = r.X + r.W - 1
+		} else {
+			ey = r.Y + (eLine - visStart)
+			ex = r.X + eCol
+		}
+	} else {
+		sx, sy, ex, ey = a.sel.ordered()
+	}
 	for y := sy; y <= ey; y++ {
 		if y < r.Y || y >= r.Y+r.H {
 			continue

@@ -36,6 +36,34 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 		return m.findPaneByIDLocked(id)
 	}
 
+	// 2.2 Global @N tab ID (or @N.<pane> scoped to tab @N).
+	if strings.HasPrefix(t, "@") {
+		tabSpec := t
+		panePart := ""
+		if dot := strings.IndexByte(t, '.'); dot > 0 {
+			tabSpec = strings.TrimSpace(t[:dot])
+			panePart = strings.TrimSpace(t[dot+1:])
+		}
+		ws, tab, err := m.findTabAcrossWorkspacesLocked(tabSpec)
+		if err != nil {
+			return nil, nil, err
+		}
+		if panePart == "" {
+			p, pErr := tabActivePaneLocked(ws, tab)
+			return ws, p, pErr
+		}
+		return m.resolvePaneInTabLocked(ws, tab, panePart)
+	}
+
+	// 2.5 Alphanumeric pane tag in active workspace: "1a", "2b", or single-letter "a"/"b" in active tab.
+	if tabIdx, paneIdx, ok := parseTabPaneTag(t); ok {
+		if ws := m.activeWorkspaceLocked(); ws != nil {
+			if p := m.findPaneByTagInWorkspaceLocked(ws, tabIdx, paneIdx); p != nil {
+				return ws, p, nil
+			}
+		}
+	}
+
 	// 3. Relative / directional targets (tmux & WezTerm style).
 	switch low {
 	case "last", "{last}":
@@ -171,7 +199,7 @@ func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *
 	prefix := strings.ToLower(strings.TrimSpace(t[:colon]))
 	val := strings.TrimSpace(t[colon+1:])
 	switch prefix {
-	case "kind", "title", "cwd", "agent", "state":
+	case "kind", "title", "cwd", "agent", "state", "tag":
 	default:
 		return nil, nil, false, nil
 	}
@@ -200,6 +228,10 @@ func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *
 				}
 				info, _ := m.paneInfoLocked(ws, p)
 				switch prefix {
+				case "tag":
+					if strings.EqualFold(info.Tag, val) || strings.EqualFold(info.FullTag, val) {
+						return ws, p, true, nil
+					}
 				case "kind":
 					if k, ok := NormalizePaneKind(valLow); ok && p.Kind == k {
 						return ws, p, true, nil
@@ -246,6 +278,89 @@ func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *
 	return nil, nil, true, notFoundControl("no pane matching " + t)
 }
 
+func tabActivePaneLocked(ws *Workspace, tab *WorkspaceTab) (*Pane, error) {
+	if ws == nil || tab == nil {
+		return nil, notFoundControl("tab not found")
+	}
+	if p := ws.Panes[tab.ActivePaneID]; p != nil {
+		return p, nil
+	}
+	if ids := tab.allPaneIDs(); len(ids) > 0 {
+		if p := ws.Panes[ids[0]]; p != nil {
+			return p, nil
+		}
+	}
+	return nil, notFoundControl("tab has no panes")
+}
+
+func (m *WorkspaceManager) findTabAcrossWorkspacesLocked(tabSpec string) (*Workspace, *WorkspaceTab, error) {
+	if aws := m.activeWorkspaceLocked(); aws != nil {
+		if tb, err := m.findTabInWorkspaceStrictLocked(aws, tabSpec); err == nil && tb != nil {
+			return aws, tb, nil
+		}
+	}
+	for _, ws := range m.workspaces {
+		if tb, err := m.findTabInWorkspaceStrictLocked(ws, tabSpec); err == nil && tb != nil {
+			return ws, tb, nil
+		}
+	}
+	return nil, nil, notFoundControl("tab " + tabSpec + " not found")
+}
+
+func (m *WorkspaceManager) resolvePaneInTabLocked(ws *Workspace, tab *WorkspaceTab, panePart string) (*Workspace, *Pane, error) {
+	if panePart == "" || strings.EqualFold(panePart, "active") {
+		p, err := tabActivePaneLocked(ws, tab)
+		return ws, p, err
+	}
+	// Single-letter or alphanumeric pane tag inside tab (e.g. "1:2.b", "@2.a").
+	if tabIdx, paneIdx, ok := parseTabPaneTag(panePart); ok && tabIdx == 0 {
+		if p := findPaneAtIndexInTabLocked(ws, tab, paneIdx); p != nil {
+			return ws, p, nil
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("pane %s not found in tab @%d", panePart, tab.ID))
+	}
+	// Explicit %N global pane ID inside this tab.
+	if strings.HasPrefix(panePart, "%") {
+		id, err := strconv.Atoi(strings.TrimPrefix(panePart, "%"))
+		if err != nil {
+			return nil, nil, invalidControl("invalid pane id " + panePart)
+		}
+		if p := ws.Panes[id]; p != nil && p.tab == tab {
+			return ws, p, nil
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("pane %%%d not found in tab @%d", id, tab.ID))
+	}
+	// Bare 1-based pane index within the tab (e.g. "1:2.2" -> 2nd pane of tab 2).
+	if idx, err := strconv.Atoi(panePart); err == nil {
+		if idx >= 1 {
+			if p := findPaneAtIndexInTabLocked(ws, tab, idx-1); p != nil {
+				return ws, p, nil
+			}
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("pane index %d not found in tab @%d (use %%N for pane ID)", idx, tab.ID))
+	}
+	// Kind alias.
+	if kind, ok := NormalizePaneKind(strings.ToLower(panePart)); ok {
+		for _, id := range tab.allPaneIDs() {
+			if p := ws.Panes[id]; p != nil && p.Kind == kind {
+				return ws, p, nil
+			}
+		}
+		return nil, nil, notFoundControl("no pane of kind " + string(kind) + " in tab")
+	}
+	// Title match within tab.
+	low := strings.ToLower(panePart)
+	for _, id := range tab.allPaneIDs() {
+		if p := ws.Panes[id]; p != nil {
+			info, _ := m.paneInfoLocked(ws, p)
+			if strings.EqualFold(info.Title, panePart) || strings.Contains(strings.ToLower(info.Title), low) {
+				return ws, p, nil
+			}
+		}
+	}
+	return nil, nil, notFoundControl("pane " + panePart + " not found in tab")
+}
+
 func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart string) (*Workspace, *Pane, error) {
 	if panePart == "" || strings.EqualFold(panePart, "active") {
 		p := ws.ActivePane()
@@ -255,68 +370,120 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 		return ws, p, nil
 	}
 
-	// Support tab.pane syntax (e.g. "1.term", "@2.agent", "tests.%5").
-	var targetTab *WorkspaceTab
+	// Support tab.pane syntax (e.g. "1.term", "2.2", "@2.%5", "tests.agent"),
+	// while still falling back to dotted pane titles (e.g. "README.md", "v1.2")
+	// when the prefix before '.' is not an explicit tab locator and no tab matches.
 	if dot := strings.IndexByte(panePart, '.'); dot > 0 {
 		tabPart := strings.TrimSpace(panePart[:dot])
 		rest := strings.TrimSpace(panePart[dot+1:])
-		if tb := m.findTabInWorkspaceLocked(ws, tabPart); tb != nil {
-			targetTab = tb
-			panePart = rest
-			if panePart == "" || strings.EqualFold(panePart, "active") {
-				if p := ws.Panes[tb.ActivePaneID]; p != nil {
+		tb, err := m.findTabInWorkspaceStrictLocked(ws, tabPart)
+		if err != nil {
+			if !isExplicitTabLocator(tabPart) && !strings.Contains(err.Error(), "ambiguous") {
+				if p := m.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
 					return ws, p, nil
 				}
-				if ids := tb.allPaneIDs(); len(ids) > 0 {
-					return ws, ws.Panes[ids[0]], nil
-				}
-				return nil, nil, notFoundControl("tab has no panes")
 			}
+			return nil, nil, err
+		}
+		return m.resolvePaneInTabLocked(ws, tb, rest)
+	}
+
+	// Explicit @ID tab selector inside workspace (e.g. "1:@2", "main:@2").
+	if strings.HasPrefix(panePart, "@") {
+		tb, err := m.findTabInWorkspaceStrictLocked(ws, panePart)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, pErr := tabActivePaneLocked(ws, tb)
+		return ws, p, pErr
+	}
+
+	// Alphanumeric pane tag inside workspace (e.g. "2:1a", "main:2b", "2:b").
+	if tabIdx, paneIdx, ok := parseTabPaneTag(panePart); ok {
+		if p := m.findPaneByTagInWorkspaceLocked(ws, tabIdx, paneIdx); p != nil {
+			return ws, p, nil
 		}
 	}
 
-	// %N or bare N inside workspace.
-	numStr := strings.TrimPrefix(panePart, "%")
-	if id, err := strconv.Atoi(numStr); err == nil {
-		if p := ws.Panes[id]; p != nil && (targetTab == nil || p.tab == targetTab) {
+	// Explicit %N pane ID inside workspace (e.g. "1:%3", "main:%2").
+	if strings.HasPrefix(panePart, "%") {
+		id, err := strconv.Atoi(strings.TrimPrefix(panePart, "%"))
+		if err != nil {
+			return nil, nil, invalidControl("invalid pane id " + panePart)
+		}
+		if p := ws.Panes[id]; p != nil {
 			return ws, p, nil
 		}
 		return nil, nil, notFoundControl(fmt.Sprintf("pane %%%d not found in workspace %s", id, ws.DisplayTitle()))
 	}
 
+	// Bare numeric tab index inside workspace (e.g. "1:2" -> tab 2's active pane).
+	// Never silently reinterpret an out-of-range bare number as a pane ID.
+	if n, err := strconv.Atoi(panePart); err == nil {
+		if n >= 1 && n <= len(ws.tabs) {
+			p, pErr := tabActivePaneLocked(ws, ws.tabs[n-1])
+			return ws, p, pErr
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("tab %d not found in workspace %s (use %%N for pane ID, e.g. %s:%%%d)", n, ws.DisplayTitle(), ws.DisplayTitle(), n))
+	}
+
 	// Kind alias.
 	if kind, ok := NormalizePaneKind(strings.ToLower(panePart)); ok {
-		if targetTab != nil {
-			for _, id := range targetTab.allPaneIDs() {
-				if p := ws.Panes[id]; p != nil && p.Kind == kind {
-					return ws, p, nil
-				}
-			}
-			return nil, nil, notFoundControl("no pane of kind " + string(kind) + " in tab")
-		}
 		if p := ws.FindPaneByKindAny(kind); p != nil {
 			return ws, p, nil
 		}
 		return nil, nil, notFoundControl("no pane of kind " + string(kind) + " in workspace " + ws.DisplayTitle())
 	}
 
-	// Title match.
-	if targetTab != nil {
-		low := strings.ToLower(panePart)
-		for _, id := range targetTab.allPaneIDs() {
-			if p := ws.Panes[id]; p != nil {
-				info, _ := m.paneInfoLocked(ws, p)
-				if strings.EqualFold(info.Title, panePart) || strings.Contains(strings.ToLower(info.Title), low) {
-					return ws, p, nil
-				}
-			}
-		}
-		return nil, nil, notFoundControl("pane " + panePart + " not found in tab")
-	}
+	// Pane title match.
 	if p := m.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
 		return ws, p, nil
 	}
+
+	// Fallback: unique tab title match inside workspace (e.g. "1:logs").
+	if tb, err := m.findTabInWorkspaceStrictLocked(ws, panePart); err == nil && tb != nil {
+		p, pErr := tabActivePaneLocked(ws, tb)
+		return ws, p, pErr
+	}
 	return nil, nil, notFoundControl("pane " + panePart + " not found in workspace " + ws.DisplayTitle())
+}
+
+func findPaneAtIndexInTabLocked(ws *Workspace, tab *WorkspaceTab, paneIdx int) *Pane {
+	if ws == nil || tab == nil || paneIdx < 0 {
+		return nil
+	}
+	ordered := tab.Layout.LeafIDs()
+	seen := make(map[int]bool, len(ordered))
+	for i, pid := range ordered {
+		seen[pid] = true
+		if i == paneIdx {
+			return ws.Panes[pid]
+		}
+	}
+	idx := len(ordered)
+	for _, hp := range tab.Hidden {
+		if hp == nil || seen[hp.PaneID] {
+			continue
+		}
+		if idx == paneIdx {
+			return ws.Panes[hp.PaneID]
+		}
+		idx++
+	}
+	return nil
+}
+
+func (m *WorkspaceManager) findPaneByTagInWorkspaceLocked(ws *Workspace, tabIndex, paneIdx int) *Pane {
+	if ws == nil || paneIdx < 0 {
+		return nil
+	}
+	var tab *WorkspaceTab
+	if tabIndex == 0 {
+		tab = ws.WorkspaceTab
+	} else if tabIndex >= 1 && tabIndex <= len(ws.tabs) {
+		tab = ws.tabs[tabIndex-1]
+	}
+	return findPaneAtIndexInTabLocked(ws, tab, paneIdx)
 }
 
 func (m *WorkspaceManager) findPaneByTitleInWorkspaceLocked(ws *Workspace, title string) *Pane {
@@ -344,29 +511,53 @@ func (m *WorkspaceManager) findPaneByTitleInWorkspaceLocked(ws *Workspace, title
 	return partial
 }
 
+func isExplicitTabLocator(spec string) bool {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "@") {
+		return true
+	}
+	switch strings.ToLower(s) {
+	case "active", "next", "prev", "previous":
+		return true
+	}
+	_, err := strconv.Atoi(s)
+	return err == nil
+}
+
 func (m *WorkspaceManager) findTabInWorkspaceLocked(ws *Workspace, spec string) *WorkspaceTab {
+	tab, _ := m.findTabInWorkspaceStrictLocked(ws, spec)
+	return tab
+}
+
+func (m *WorkspaceManager) findTabInWorkspaceStrictLocked(ws *Workspace, spec string) (*WorkspaceTab, error) {
 	if ws == nil {
-		return nil
+		return nil, notFoundControl("workspace not found")
 	}
 	s := strings.TrimSpace(spec)
 	if s == "" || strings.EqualFold(s, "active") {
-		return ws.WorkspaceTab
+		if ws.WorkspaceTab == nil {
+			return nil, notFoundControl("no active tab")
+		}
+		return ws.WorkspaceTab, nil
 	}
 	// @ID matches exact tab.ID.
 	if strings.HasPrefix(s, "@") {
 		if id, err := strconv.Atoi(strings.TrimPrefix(s, "@")); err == nil {
 			for _, tab := range ws.tabs {
 				if tab.ID == id {
-					return tab
+					return tab, nil
 				}
 			}
 		}
-		return nil
+		return nil, notFoundControl("tab " + s + " not found")
 	}
 	low := strings.ToLower(s)
 	if low == "next" || low == "prev" {
 		if len(ws.tabs) == 0 {
-			return nil
+			return nil, notFoundControl("workspace has no tabs")
 		}
 		cur := 0
 		for i, tab := range ws.tabs {
@@ -379,26 +570,38 @@ func (m *WorkspaceManager) findTabInWorkspaceLocked(ws *Workspace, spec string) 
 		if low == "prev" {
 			delta = -1
 		}
-		return ws.tabs[(cur+delta+len(ws.tabs))%len(ws.tabs)]
+		return ws.tabs[(cur+delta+len(ws.tabs))%len(ws.tabs)], nil
 	}
-	// Numeric: prefer exact tab.ID, then 1-based index.
+	// Numeric: a bare number is the 1-based index shown by `list-tabs`, which is
+	// also what `ws:tab.pane` means. Exact IDs stay reachable via `@ID`.
 	if n, err := strconv.Atoi(s); err == nil {
+		if n >= 1 && n <= len(ws.tabs) {
+			return ws.tabs[n-1], nil
+		}
 		for _, tab := range ws.tabs {
 			if tab.ID == n {
-				return tab
+				return tab, nil
 			}
 		}
-		if n >= 1 && n <= len(ws.tabs) {
-			return ws.tabs[n-1]
-		}
+		return nil, notFoundControl("tab " + s + " not found")
 	}
-	// Title match.
-	for _, tab := range ws.tabs {
+	// Title match — reject ambiguous duplicate titles so destructive commands
+	// like `kill-tab Term` never silently destroy the wrong tab.
+	var matches []*WorkspaceTab
+	var matchDescs []string
+	for i, tab := range ws.tabs {
 		if strings.EqualFold(tabTitleLocked(ws, tab), s) || strings.EqualFold(tab.Title, s) {
-			return tab
+			matches = append(matches, tab)
+			matchDescs = append(matchDescs, fmt.Sprintf("%d/@%d", i+1, tab.ID))
 		}
 	}
-	return nil
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return nil, invalidControl(fmt.Sprintf("ambiguous tab title %q matches %d tabs (%s); specify tab index or @id", s, len(matches), strings.Join(matchDescs, ", ")))
+	}
+	return nil, notFoundControl("tab " + s + " not found")
 }
 
 func (m *WorkspaceManager) findWorkspaceByTargetLocked(target string) *Workspace {

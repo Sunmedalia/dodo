@@ -185,6 +185,9 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		v.cache = nil
 		v.expanded = nil
 		v.lastTotal = 0
+		v.lastStart = 0
+		v.transcriptRect = core.Rect{}
+		v.transcriptLines = v.transcriptLines[:0]
 		v.selected = ""
 		v.blocks = nil
 		v.scrollLines = 0
@@ -381,6 +384,32 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	}
 	v.scrollLines = max(0, min(v.scrollLines, total-r.H))
 	start := max(0, total-r.H-v.scrollLines)
+	v.transcriptRect = core.Rect{X: r.X, Y: r.Y, W: max(1, r.W-1), H: r.H}
+	v.lastStart = start
+	v.lastViewportH = r.H
+	if cap(v.transcriptLines) < total {
+		v.transcriptLines = make([]string, total)
+	} else {
+		v.transcriptLines = v.transcriptLines[:total]
+	}
+	for _, b := range blocks {
+		for i, line := range b.rows {
+			idx := b.start + i
+			if idx < 0 || idx >= total {
+				continue
+			}
+			txt := line.text
+			if txt == "" && len(line.runs) > 0 {
+				var sb strings.Builder
+				for _, rn := range line.runs {
+					sb.WriteString(rn.text)
+				}
+				txt = sb.String()
+			}
+			// Match the 1-cell left margin used by drawRenderedLine(r.X+1, ...).
+			v.transcriptLines[idx] = " " + txt
+		}
+	}
 	if v.blockRows == nil {
 		v.blockRows = map[string]int{}
 	} else {
@@ -505,7 +534,10 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		}
 	}
 
-	a.drawScrollbar(r.X+r.W-1, r.Y, r.H, total, start, r.H)
+	maxOff := max(0, total-r.H)
+	a.drawInteractiveScrollbar(r.X+r.W-1, r.Y, r.H, total, start, r.H, func(topOffset int) {
+		v.scrollLines = max(0, min(maxOff, maxOff-topOffset))
+	})
 }
 
 func (a *App) arrow(collapsed bool) string {
