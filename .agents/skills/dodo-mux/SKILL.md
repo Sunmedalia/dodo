@@ -1,6 +1,6 @@
 ---
 name: dodo-mux
-description: Control and orchestrate Dodo terminal & AI-agent workspaces via `dodo mux` (alias `dodo mx`). Use when an external or inner agent harness needs to run commands in persistent PTYs, split panes/tabs, manage Git worktree workspaces, drive interactive TUIs or peer CLI agents (Claude Code, Codex, Gemini CLI), capture terminal screens or structured agent state, stream live events, approve agent permissions, or apply declarative workspace layouts.
+description: Control and orchestrate Dodo terminal & AI-agent workspaces via `dodo mux` (alias `dodo mx`). Use when an external or inner agent harness needs to start or inspect a Dodo daemon, run commands in persistent PTYs, split panes/tabs, manage Git worktree workspaces, drive interactive TUIs or peer CLI agents (Claude Code, Codex, Gemini CLI), supervise Dodo Agent panes, approve permissions, stream live events, apply declarative layouts, or run headless `dodo --agent-run`.
 tags: [terminal, multiplexer, tmux, worktree, agent-orchestration, dodo]
 user-invocable: true
 ---
@@ -9,16 +9,18 @@ user-invocable: true
 
 Use `dodo mux` to control a running Dodo workbench daemon from any agent harness or script. Always pass `--json` when parsing results programmatically.
 
+For external CLI agent hook bridging (`dodo hook`) and shared multi-harness messaging (`dodo inbox`), also see companion skills `dodo-hooks` and `dodo-inbox`.
+
 ## 1. Connect to a Daemon
 
-- **Inside a Dodo terminal or agent pane**: `$DODO_DAEMON_SOCK`, `$DODO_DAEMON_ID`, `$DODO_WORKSPACE_ID`, and `$DODO_PANE_ID` are auto-injected — `dodo mux` connects with zero flags.
+- **Inside a Dodo terminal or agent pane**: `$DODO_DAEMON_SOCK`, `$DODO_DAEMON_ID`, `$DODO_WORKSPACE_ID`, `$DODO_PANE_ID`, and `$DODO_INBOX_FILE` are auto-injected — `dodo mux` connects with zero flags.
 - **From an external harness** (Claude Code, Codex, Gemini CLI, Antigravity, scripts):
-  1. Ensure a headless daemon is running (idempotent — reuses existing daemon for that directory):
+  1. Ensure a headless daemon is running (idempotent — reuses an existing daemon for that directory):
      ```sh
      dodo mux start /path/to/repo --json
      ```
-  2. Target it with `--dir /path/to/repo`, `--daemon <id-prefix>`, or `--socket <path>` (if only one daemon is running or `cwd` matches its root, auto-discovery works without flags).
-  3. Inspect live workspaces, tabs, panes, foreground processes, and detected CLI agents:
+  2. Target it with `--socket <path>`, `--daemon <id-prefix>`, or `--dir /path/to/repo` (if `cwd` matches a daemon root or only one daemon is running, auto-discovery works without flags; list daemons with `dodo mux ls --daemons --json`).
+  3. Inspect live workspaces, tabs, panes, foreground processes, detected CLI agents, and external hook status:
      ```sh
      dodo mux ls --json
      ```
@@ -34,23 +36,25 @@ Use `dodo mux` to control a running Dodo workbench daemon from any agent harness
 | Background dev server / watcher / interactive TUI | `dodo mux split -v -k terminal --title srv -d` → `send -t srv "<cmd>" Enter --wait-match "<ready-re>" --timeout 30s --capture` |
 | Drive a peer CLI agent inside a terminal pane | `dodo mux send -t agent:claude --paste --enter --delay 80ms "<prompt>" --stable 2s --timeout 2m --capture` |
 | Drive a Dodo Agent pane (Native / ACP) | `dodo mux send -t agent "<prompt>" --wait-idle --wait-permission --timeout 5m --capture --json` |
-| Unblock an Agent waiting on permission | `dodo mux permissions --json` → `dodo mux approve --id <perm-id> --allow` (or `--deny`) |
+| Unblock an Agent waiting on permission | `dodo mux permissions --json` → `dodo mux approve --id <perm-id> --allow` (or `--always` / `--deny` / `--cancel`) |
 | Parallel isolated branch work | `dodo mux new-workspace --worktree <slug> --kind terminal --json` |
-| Watch without polling | `dodo mux wait` (event-driven, exit `124` on timeout), `dodo mux events --json`, or `dodo mux follow -t <pane>` |
+| Watch without polling | `dodo mux wait` (exit `124` on timeout), `dodo mux events --json`, or `dodo mux follow -t <pane>` |
 | Bulk multi-step setup in 1 socket round-trip | `dodo mux batch --stop-on-error < ops.jsonl` or `dodo mux apply layout.json` |
+| One-shot headless Dodo agent (no daemon needed) | `dodo --agent-run "<prompt>" --agent-mode auto --agent-auto-approve --agent-json` |
+| Bridge external CLI hooks or async peer handoffs | Use `dodo hook` (`dodo-hooks` skill) / `dodo inbox` (`dodo-inbox` skill) |
 
 ## 3. Target Addressing (`-t`)
 
 | Format | Meaning |
 |---|---|
-| `""` / `active` / `.` | Active pane (or `$DODO_PANE_ID` when inside Dodo) |
+| `""` / `active` / `.` | Active pane (or `$DODO_PANE_ID` when inside the same Dodo daemon) |
 | `%3` | Global pane ID (preferred in scripts — unambiguous) |
-| `last` / `next` / `prev` | Previously focused pane, or next/prev visible pane |
+| `last` / `next` / `prev` | Previously focused pane, or next/prev visible pane (`{last}`/`{next}`/`{prev}` also accepted) |
 | `left` / `right` / `up` / `down` | Directional neighbor in current tab |
-| `term` / `agent` / `diff` / `files` | First matching kind (searches active tab visible → hidden keep-alive → other tabs → other workspaces) |
-| `ws:pane` / `ws:tab.pane` | Scoped by workspace (ID, title, or branch) and optional tab (index, `@id`, or title), e.g. `fix-auth:term`, `1:2.%5` |
+| `term` / `agent` / `diff` / `files` / `inbox` / `config` | First matching kind (active tab visible → hidden keep-alive → other tabs → other workspaces); aliases: `shell`/`sh`, `ai`/`chat`, `review`, `file`/`code`/`viewer`, `messages`/`mail`, `settings` |
+| `ws:pane` / `ws:tab.pane` | Scoped by workspace (ID, title, or branch) and optional tab (`@id`, 1-based index, or title), e.g. `fix-auth:term`, `1:2.%5` |
 | `title:X` / `cwd:X` / `agent:X` / `kind:X` | Predicate selectors (`agent:claude` matches both Agent panes and terminal-hosted CLI agents) |
-| `state:busy\|idle\|perm\|hidden\|exited` | State predicate selector |
+| `state:busy\|idle\|perm\|hidden\|exited` | State predicate selector (`running` aliases `busy`; `permission` aliases `perm`) |
 
 ## 4. Standard Workflows
 
@@ -68,32 +72,42 @@ dodo mux send -t "$PANE" "go test ./..." Enter --wait-idle --timeout 2m --captur
 dodo mux send -t agent "Fix the failing unit test in auth.go" \
   --wait-idle --wait-permission --timeout 5m --capture --json
 ```
-Check `.wait.reason` in the JSON response:
-- `"idle"` → turn finished; read `.capture.agent.lastAssistantText`, `.capture.agent.toolCalls`, `.capture.agent.verification`.
-- `"permission"` → agent blocked on approval; inspect `dodo mux permissions --json`, evaluate safety, run `dodo mux approve --id <id> --allow` (or `--deny`), then resume waiting with `dodo mux wait -t agent --idle --permission --capture --json`.
-- Exit code `124` → timed out; inspect `.capture` or interrupt with `dodo mux agent -t agent cancel`.
+Inspect the exit code and JSON shape:
+- **Exit `0`**: returns `MuxSendResponse` — inspect `.wait.reason`:
+  - `"idle"` → turn finished; read `.capture.agent.lastAssistantText`, `.capture.agent.toolCalls`, `.capture.agent.verification`.
+  - `"permission"` → agent blocked on approval; inspect `dodo mux permissions --json`, evaluate safety, run `dodo mux approve --id <id> --allow` (or `--deny`), then resume with `dodo mux wait -t agent --idle --permission --capture --json` (which returns flat `MuxWaitResponse` with `.reason` and `.capture`).
+- **Exit `124` (timeout)**: stdout emits flat `MuxWaitResponse` (`{.matched: false, .reason: "timeout", .capture: {...}}`, **not** nested under `.wait`); inspect `.capture` or interrupt with `dodo mux agent -t agent cancel`.
 
-### C. Parallel Git Worktree Execution
+### C. Supervise Hooked External CLI Agents in Terminal Panes
+When Claude Code, Codex, Gemini CLI, AGY, Pi, or OpenCode runs inside a terminal pane with Dodo hooks installed (`dodo-hooks`):
+- `dodo mux ls --json` exposes `externalAgent`, `externalAgentState` (`running|permission|completed|idle|error`), and `externalAgentMessage` on that pane.
+- Because the interactive CLI remains the PTY foreground process, shell `--idle` stays `false` even after a turn ends. Subscribe to canonical lifecycle events instead of polling:
+  ```sh
+  dodo mux events -t "$PANE" --types agent.turn_end,agent.permission,agent.error --timeout 5m --json
+  ```
+- `dodo mux wait -t "$PANE" --permission --timeout 5m` also wakes immediately when an external hook reports a permission prompt (`pendingPermissions: 1`).
+
+### D. Parallel Git Worktree Execution
 ```sh
 WS_JSON=$(dodo mux new-workspace --worktree fix-auth --kind terminal --json)
 dodo mux exec -t fix-auth:term --in-pane --json "git status -s && go test ./..."
-# Clean up when finished (use --remove-worktree to also delete clean worktree dir):
+# Clean up when finished (--remove-worktree safely deletes a clean worktree dir):
 dodo mux kill-workspace fix-auth --remove-worktree
 ```
 
-### D. Event-Driven Observation (Avoid Sleep/Poll Loops)
+### E. Event-Driven Observation (Avoid Sleep/Poll Loops)
 ```sh
 # Wait for server readiness or process exit:
 dodo mux wait -t srv --match "listening on :8080" --exit --timeout 30s --capture
 
 # Stream workbench events as NDJSON:
-dodo mux events --types pane.exited,pane.cmd_done,agent.permission --timeout 60s --json
+dodo mux events --types pane.exited,pane.cmd_done,agent.permission,external_agent.hook,inbox.message --timeout 60s --json
 
 # Tail live output deltas from a pane:
 dodo mux follow -t srv --no-snapshot --timeout 30s
 ```
 
-### E. Keep-Alive Hide/Restore & Declarative Layouts
+### F. Keep-Alive Hide/Restore & Declarative Layouts
 - Hide a pane without killing its process: `dodo mux hide -t srv`; restore later with `dodo mux show -t srv` (or `dodo mux toggle terminal`).
 - Snapshot and recreate multi-tab/split environments:
   ```sh
@@ -104,9 +118,13 @@ dodo mux follow -t srv --no-snapshot --timeout 30s
 ## 5. Rules & Guardrails for Harnesses
 
 1. **Always pin `%<paneId>`** returned by `split` / `ls --json` for subsequent `send` / `wait` / `capture` / `kill-pane` calls so focus changes never hijack your target.
-2. **Use `--paste --enter`** (not bare positional text) when sending multi-line text, code blocks, or prompts to interactive TUIs so embedded newlines do not prematurely submit.
-3. **Respect busy protection**: `kill-pane`, `kill-workspace`, `kill-tab`, `respawn-pane`, and `apply` refuse to destroy busy agents or running foreground commands (`code: "busy"`). Inspect with `capture` first; only pass `-f`/`--force` when intentionally terminating active work.
-4. **Always bound waits with `--timeout`** and handle exit code `124` explicitly.
-5. **Prefer `exec` over `send`** for non-interactive commands unless you need persistent shell state (`exec --in-pane`) or an interactive PTY (`send` + `wait`).
+2. **Put `dodo mux exec` flags BEFORE `<cmd>`**: unlike other subcommands, `exec` stops parsing flags at the first positional argument so command flags (`ls -la`, `go test -v`) pass through verbatim.
+3. **Know `send` differences by pane kind and `--stdin` behavior**:
+   - Terminal panes: use `--paste --enter` (or `--stdin --paste --enter`) for multi-line text/prompts so embedded newlines never prematurely submit; tmux key names (`Enter`, `C-c`, `Esc`, `Up`, `Tab`) work when neither `-l`/`--literal` nor `--paste` is set.
+   - With `--stdin` (without `--paste`), `send` automatically enables `--literal` — always pass `--enter` (`-E`) rather than a positional `Enter` token.
+   - Dodo `agent` panes: positional args are joined verbatim as the prompt — do **not** append a literal `Enter` token.
+4. **Respect busy protection**: `kill-pane`, `kill-workspace`, `kill-tab`, `respawn-pane`, and `apply` refuse to destroy busy agents or running foreground commands (`code: "busy"`). Inspect with `capture` first; only pass `-f`/`--force` when intentionally terminating active work.
+5. **Always bound waits with `--timeout`** and handle exit code `124` explicitly (remember timeout `--json` emits flat `MuxWaitResponse`).
+6. **Prefer `exec` over `send`** for non-interactive commands unless you need persistent shell state (`exec --in-pane`) or an interactive PTY (`send` + `wait`).
 
-For the full list of subcommands, flags, batch JSONL format, and JSON response fields, read [references/commands.md](references/commands.md).
+For the full list of subcommands, flags, tmux key specs, batch JSONL format, JSON schemas, and headless `--agent-run` / `--acp-serve` options, read [references/commands.md](references/commands.md).
