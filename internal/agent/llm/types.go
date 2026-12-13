@@ -534,7 +534,12 @@ func EstimateTokens(text string) int {
 
 // EstimatePartTokens estimates prompt tokens contributed by a single ContentPart,
 // including opaque reasoning/signature/redacted blobs replayed across turns.
+// Image parts carry base64 payloads in Data that are billed by vision tile count
+// rather than raw base64 byte length, so they use a fixed conservative estimate.
 func EstimatePartTokens(p ContentPart) int {
+	if p.Type == "image" {
+		return 1600 + EstimateTokens(p.Text) + 6
+	}
 	return EstimateTokens(p.Text) +
 		EstimateTokens(string(p.Input)) +
 		EstimateTokens(p.ToolName) +

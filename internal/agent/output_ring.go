@@ -4,35 +4,32 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
-	"sync/atomic"
 )
 
 const maxRunnerSpillBytes = 32 * 1024 * 1024 // 32 MiB ceiling for streamed spill files
 
-var runnerSpillSeq atomic.Uint64
-
 // headTailCapture captures bounded command output while preserving BOTH the
 // head (command start context) and the tail (compiler errors / test summaries)
 // via a circular tail buffer, and optionally streaming the complete raw output
-// to a 0600 spill file under spillDir when output exceeds capBytes.
+// to a unique 0600 spill file under spillDir when output exceeds capBytes.
 type headTailCapture struct {
-	mu           sync.Mutex
-	capBytes     int
-	headCap      int
-	tailCap      int
-	spillDir     string
-	head         bytes.Buffer
-	tail         []byte
-	tailPos      int
-	tailFull     bool
-	truncated    bool
-	totalBytes   int64
-	spillFile    *os.File
-	spillPath    string
-	spillWritten int64
-	spillFailed  bool
+	mu             sync.Mutex
+	capBytes       int
+	headCap        int
+	tailCap        int
+	spillDir       string
+	head           bytes.Buffer
+	tail           []byte
+	tailPos        int
+	tailFull       bool
+	truncated      bool
+	totalBytes     int64
+	spillFile      *os.File
+	spillPath      string
+	spillWritten   int64
+	spillTruncated bool
+	spillFailed    bool
 }
 
 func newHeadTailCapture(capBytes int, spillDir string) *headTailCapture {
@@ -103,14 +100,15 @@ func (c *headTailCapture) openSpillLocked(initial []byte) {
 		c.spillFailed = true
 		return
 	}
-	full := filepath.Join(c.spillDir, fmt.Sprintf("cmd-raw-%d.txt", runnerSpillSeq.Add(1)))
-	f, err := os.OpenFile(full, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	// Use os.CreateTemp so spill filenames never collide across process restarts.
+	f, err := os.CreateTemp(c.spillDir, "cmd-raw-*.txt")
 	if err != nil {
 		c.spillFailed = true
 		return
 	}
+	_ = f.Chmod(0600)
 	c.spillFile = f
-	c.spillPath = full
+	c.spillPath = f.Name()
 	c.writeSpillLocked(initial)
 }
 
@@ -120,11 +118,13 @@ func (c *headTailCapture) writeSpillLocked(p []byte) {
 	}
 	rem := int64(maxRunnerSpillBytes) - c.spillWritten
 	if rem <= 0 {
+		c.spillTruncated = true
 		return
 	}
 	chunk := p
 	if int64(len(chunk)) > rem {
 		chunk = chunk[:rem]
+		c.spillTruncated = true
 	}
 	n, err := c.spillFile.Write(chunk)
 	c.spillWritten += int64(n)
@@ -178,7 +178,7 @@ func (c *headTailCapture) tailBytesLocked() []byte {
 
 // Finish closes any open spill file and returns the decoded head+tail output
 // alongside exact truncation accounting.
-func (c *headTailCapture) Finish() (output string, truncated bool, totalBytes, omittedBytes int64, spillPath string) {
+func (c *headTailCapture) Finish() (output string, truncated bool, totalBytes, omittedBytes int64, spillPath string, spillTruncated bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.spillFile != nil {
@@ -187,8 +187,9 @@ func (c *headTailCapture) Finish() (output string, truncated bool, totalBytes, o
 	}
 	totalBytes = c.totalBytes
 	spillPath = c.spillPath
+	spillTruncated = c.spillTruncated
 	if !c.truncated {
-		return DecodeCommandOutput(c.head.Bytes()), false, totalBytes, 0, ""
+		return DecodeCommandOutput(c.head.Bytes()), false, totalBytes, 0, "", false
 	}
 	headBytes := TrimTruncatedUTF8Tail(c.head.Bytes())
 	tailBytes := TrimTruncatedUTF8Head(c.tailBytesLocked())
@@ -199,5 +200,5 @@ func (c *headTailCapture) Finish() (output string, truncated bool, totalBytes, o
 	headStr := DecodeCommandOutput(headBytes)
 	tailStr := DecodeCommandOutput(tailBytes)
 	mid := fmt.Sprintf("\n... [%d bytes omitted from middle of %d total bytes; head+tail preserved] ...\n", omittedBytes, totalBytes)
-	return headStr + mid + tailStr, true, totalBytes, omittedBytes, spillPath
+	return headStr + mid + tailStr, true, totalBytes, omittedBytes, spillPath, spillTruncated
 }

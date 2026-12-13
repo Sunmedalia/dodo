@@ -3,12 +3,14 @@ package tools
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -276,6 +278,159 @@ func TestGitReadOnlyToolActionsAndSecurity(t *testing.T) {
 	}
 }
 
+func TestGitSensitiveFilePolicyBypassDefenses(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	// Deliberately configure adversarial user git settings that break naive diff header parsers.
+	runGit("config", "diff.noprefix", "true")
+	runGit("config", "diff.mnemonicPrefix", "true")
+	runGit("config", "core.quotepath", "true")
+
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "dir with space"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, rel), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("app.go", "package app\nvar X = 1\n")
+	mustWrite(".env", "ROOT_SECRET=v1\n")
+	mustWrite("sub/.env", "SUB_SECRET=v1\n")
+	mustWrite("dir with space/.env", "SPACE_SECRET=v1\n")
+	runGit("add", ".")
+	runGit("commit", "-m", "base")
+
+	// Create a merge commit touching .env so `git show HEAD` produces `diff --cc .env`.
+	runGit("checkout", "-b", "side")
+	mustWrite(".env", "ROOT_SECRET=v1\nSIDE_SECRET=side\n")
+	runGit("commit", "-am", "side env")
+	runGit("checkout", "main")
+	mustWrite("app.go", "package app\nvar X = 2\n")
+	mustWrite(".env", "MAIN_SECRET=main\nROOT_SECRET=v1\n")
+	runGit("commit", "-am", "main env")
+	// Merge with conflict resolved manually so merge commit carries a combined diff (`diff --cc`).
+	_ = exec.Command("git", "-C", repo, "merge", "--no-commit", "side").Run()
+	mustWrite(".env", "MAIN_SECRET=main\nROOT_SECRET=v2\nSIDE_SECRET=side\n")
+	runGit("add", ".env")
+	runGit("commit", "-m", "merge env")
+
+	// Unstaged modifications in root, sub, and directory with spaces.
+	mustWrite("app.go", "package app\nvar X = 3\n")
+	mustWrite(".env", "ROOT_SECRET=UNSTAGED_ROOT_LEAK\n")
+	mustWrite("sub/.env", "SUB_SECRET=UNSTAGED_SUB_LEAK\n")
+	mustWrite("dir with space/.env", "SPACE_SECRET=UNSTAGED_SPACE_LEAK\n")
+
+	host := agent.NewLocalHostEnv(repo, true, false)
+	ec := &ExecContext{Host: host, Mode: "review", SensitiveFilePolicy: "block"}
+	gt := GitTool{}
+
+	// 1. Blob syntax via `:` must be rejected in show and diff.
+	for _, raw := range []string{
+		`{"action":"show","ref":"HEAD:.env"}`,
+		`{"action":"show","ref":":.env"}`,
+		`{"action":"diff","base":"HEAD~1:.env","head":"HEAD:.env"}`,
+	} {
+		out := gt.Execute(context.Background(), ec, json.RawMessage(raw))
+		if !out.IsError {
+			t.Fatalf("expected blob syntax %s to be rejected, got: %s", raw, out.Text)
+		}
+	}
+
+	// 2. Directory path arguments (".", "sub") must NOT skip sensitive hunk redaction.
+	for _, raw := range []string{
+		`{"action":"diff","path":"."}`,
+		`{"action":"diff","path":"sub"}`,
+		`{"action":"diff"}`,
+	} {
+		out := gt.Execute(context.Background(), ec, json.RawMessage(raw))
+		if out.IsError {
+			t.Fatalf("diff %s unexpectedly failed: %+v", raw, out)
+		}
+		for _, leak := range []string{"UNSTAGED_ROOT_LEAK", "UNSTAGED_SUB_LEAK", "UNSTAGED_SPACE_LEAK", "ROOT_SECRET", "SUB_SECRET", "SPACE_SECRET"} {
+			if strings.Contains(out.Text, leak) {
+				t.Fatalf("diff %s leaked %q:\n%s", raw, leak, out.Text)
+			}
+		}
+	}
+
+	// 3. Merge commit `show` (`diff --cc` / `diff --combined`) must redact sensitive hunks.
+	showMerge := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"show","ref":"HEAD"}`))
+	if showMerge.IsError {
+		t.Fatalf("show merge HEAD failed: %+v", showMerge)
+	}
+	for _, leak := range []string{"MAIN_SECRET", "SIDE_SECRET", "ROOT_SECRET"} {
+		if strings.Contains(showMerge.Text, leak) {
+			t.Fatalf("merge commit show leaked %q:\n%s", leak, showMerge.Text)
+		}
+	}
+}
+
+func TestMCPDeferredDisablePromotesAndCancelledConnectClearsState(t *testing.T) {
+	var hits atomic.Int32
+	handler := newFullMockMCPHandler(t, "Bearer ok", &hits)
+	reg := DefaultRegistry()
+	mgr := NewMCPManager(reg, nil, nil)
+	mgr.SetDeferredLoading(true)
+	mgr.httpTransport = handlerRoundTripper{handler: handler}
+	defer mgr.CloseAll()
+
+	entry := config.DiscoveredMCPServer{
+		ID:     "docs",
+		Source: "global",
+		Config: config.MCPServerConfig{Transport: "http", URL: "https://mock-docs.local/rpc", Headers: map[string]string{"Authorization": "${secret:tok}"}},
+	}
+	secrets := config.SetBoundMCPSecret(nil, entry, "tok", "Bearer ok")
+	beforeLen := len(reg.StableSpecs(true))
+	mgr.Reconcile(context.Background(), []config.DiscoveredMCPServer{entry}, secrets)
+	if len(reg.StableSpecs(true)) != beforeLen {
+		t.Fatal("expected deferred tool excluded before disabling deferred mode")
+	}
+
+	// Switching deferred loading off must immediately promote already-connected tools into StableSpecs.
+	mgr.SetDeferredLoading(false)
+	found := false
+	for _, sp := range reg.StableSpecs(true) {
+		if sp.Name == MCPToolName("docs", "query_docs") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected SetDeferredLoading(false) to immediately promote already-connected deferred MCP tools")
+	}
+
+	// Pre-cancelled context during Reconcile must transition servers to Disconnected, never leaving them stuck Connecting.
+	reg2 := DefaultRegistry()
+	mgr2 := NewMCPManager(reg2, nil, nil)
+	mgr2.httpTransport = handlerRoundTripper{handler: handler}
+	defer mgr2.CloseAll()
+
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	mgr2.Reconcile(cctx, []config.DiscoveredMCPServer{entry}, secrets)
+	for _, st := range mgr2.Snapshot() {
+		if st.State == MCPStateConnecting {
+			t.Fatalf("cancelled Reconcile left server %q stuck in connecting state: %+v", st.ID, st)
+		}
+	}
+}
+
 func TestBashHeadTailSpillTruncationAndThrottle(t *testing.T) {
 	ws := t.TempDir()
 	scratch := t.TempDir()
@@ -292,18 +447,38 @@ func TestBashHeadTailSpillTruncationAndThrottle(t *testing.T) {
 		},
 	}
 
-	// Emit >600 KiB with unique head and tail sentinels across many fast writes.
-	cmdStr := `printf "HEAD_SENTINEL_START\n"; i=0; while [ $i -lt 6500 ]; do printf "filler-line-0123456789012345678901234567890123456789012345678901234567890123456789-%05d\n" "$i"; i=$((i+1)); done; printf "TAIL_ERROR_SENTINEL_END\n"`
+	// Emit >600 KiB with dynamically constructed head and tail sentinels so the
+	// literal sentinel strings never appear in the echoed "Command:" header.
+	var cmdStr string
+	if runtime.GOOS == "windows" {
+		psScript := strings.Join([]string{
+			"[Console]::WriteLine('HEAD_' + 'SENTINEL_START')",
+			"$line = 'filler-line-' + ('0123456789' * 8)",
+			"for ($i = 0; $i -lt 6500; $i++) { [Console]::WriteLine(\"$line-$i\") }",
+			"[Console]::WriteLine('TAIL_ERROR_' + 'SENTINEL_END')",
+		}, "\n")
+		utf16le := make([]byte, 0, len(psScript)*2)
+		for i := 0; i < len(psScript); i++ {
+			utf16le = append(utf16le, psScript[i], 0)
+		}
+		cmdStr = "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(utf16le)
+	} else {
+		cmdStr = `printf "HEAD_%s\n" "SENTINEL_START"; i=0; while [ $i -lt 6500 ]; do printf "filler-line-0123456789012345678901234567890123456789012345678901234567890123456789-%05d\n" "$i"; i=$((i+1)); done; printf "TAIL_ERROR_%s\n" "SENTINEL_END"`
+	}
 	rawIn, _ := json.Marshal(map[string]any{"command": cmdStr})
 	out := (BashTool{}).Execute(context.Background(), ec, rawIn)
 	if out.IsError {
 		t.Fatalf("unexpected bash error: %+v", out)
 	}
-	if !strings.Contains(out.Text, "HEAD_SENTINEL_START") {
-		t.Fatalf("expected head sentinel preserved, got:\n%s", out.Text[:min(400, len(out.Text))])
+	_, outputBody, hasBody := strings.Cut(out.Text, "\nOutput:\n")
+	if !hasBody {
+		t.Fatalf("expected Output section in BashTool result, got:\n%s", out.Text)
 	}
-	if !strings.Contains(out.Text, "TAIL_ERROR_SENTINEL_END") {
-		t.Fatalf("expected tail error sentinel preserved after >512KiB output, got tail:\n%s", out.Text[max(0, len(out.Text)-500):])
+	if !strings.Contains(outputBody, "HEAD_SENTINEL_START") {
+		t.Fatalf("expected head sentinel preserved in output body, got:\n%s", outputBody[:min(400, len(outputBody))])
+	}
+	if !strings.Contains(outputBody, "TAIL_ERROR_SENTINEL_END") {
+		t.Fatalf("expected tail error sentinel preserved after >512KiB output, got tail:\n%s", outputBody[max(0, len(outputBody)-500):])
 	}
 	if out.Metadata["truncated"] != true {
 		t.Fatalf("expected metadata truncated=true, got %+v", out.Metadata)

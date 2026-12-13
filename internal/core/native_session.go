@@ -106,62 +106,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		}
 	}
 
-	var compProv llm.Provider
-	var compProvCfg config.LLMProviderConfig
-	compModel := strings.TrimSpace(na.CompactionModel)
-	compProvID := strings.TrimSpace(na.CompactionProvider)
-	if compProvID != "" {
-		if cpCfg, ok := na.Providers[compProvID]; ok && !cpCfg.Disabled {
-			cpKey, _ := config.ResolveProviderAPIKey(compProvID, cpCfg, cfg.AgentSecrets)
-			if cp, cpErr := factory(compProvID, cpCfg, cpKey, ""); cpErr == nil {
-				compProv = cp
-				compProvCfg = cpCfg
-				if compModel == "" {
-					compModel = cpCfg.DefaultModel
-				}
-			}
-		}
-	} else if compModel != "" {
-		compProv = prov
-		compProvCfg = provCfg
-	}
-
-	var fallbacks []harness.FallbackEntry
-	for _, fb := range na.FallbackModels {
-		fbID := strings.TrimSpace(fb.Provider)
-		if fbID == "" {
-			continue
-		}
-		fbCfg, ok := na.Providers[fbID]
-		if !ok || fbCfg.Disabled {
-			continue
-		}
-		fbModel := strings.TrimSpace(fb.Model)
-		if fbModel == "" {
-			fbModel = fbCfg.DefaultModel
-		}
-		if fbModel == "" {
-			continue
-		}
-		if fbID == provID {
-			fallbacks = append(fallbacks, harness.FallbackEntry{
-				ProviderID:  fbID,
-				ProviderCfg: fbCfg,
-				Provider:    prov,
-				Model:       fbModel,
-			})
-			continue
-		}
-		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, cfg.AgentSecrets)
-		if fp, fpErr := factory(fbID, fbCfg, fbKey, ""); fpErr == nil {
-			fallbacks = append(fallbacks, harness.FallbackEntry{
-				ProviderID:  fbID,
-				ProviderCfg: fbCfg,
-				Provider:    fp,
-				Model:       fbModel,
-			})
-		}
-	}
+	compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(na, cfg.AgentSecrets, provID, provCfg, prov, factory)
 
 	localHost := agent.NewLocalHostEnvWithBackend(root, backend, false, false)
 	localHost.SecretEnv = agent.ProviderSecretEnvNames(na)
@@ -216,6 +161,97 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		mode:       sess.Mode(),
 		effort:     na.ReasoningEffort,
 	}, nil
+}
+
+func resolveCompactionAndFallbacks(
+	na config.NativeAgentConfig,
+	secrets map[string]string,
+	primaryProvID string,
+	primaryProvCfg config.LLMProviderConfig,
+	primaryProv llm.Provider,
+	factory func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error),
+) (llm.Provider, config.LLMProviderConfig, string, []harness.FallbackEntry) {
+	providers := na.Providers
+	if len(providers) == 0 {
+		providers = config.DefaultNativeAgentProviders()
+	}
+
+	var compProv llm.Provider
+	var compProvCfg config.LLMProviderConfig
+	compModel := strings.TrimSpace(na.CompactionModel)
+	if cpID := strings.TrimSpace(na.CompactionProvider); cpID != "" {
+		if cpCfg, ok := providers[cpID]; ok && !cpCfg.Disabled {
+			if cpID == primaryProvID && primaryProv != nil {
+				compProv = primaryProv
+				compProvCfg = cpCfg
+				if compModel == "" {
+					compModel = cpCfg.DefaultModel
+				}
+			} else if factory != nil {
+				cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, secrets)
+				if cp, cpErr := factory(cpID, cpCfg, cpKey, ""); cpErr == nil {
+					compProv = cp
+					compProvCfg = cpCfg
+					if compModel == "" {
+						compModel = cpCfg.DefaultModel
+					}
+				}
+			}
+		}
+	} else if compModel != "" && primaryProv != nil {
+		compProv = primaryProv
+		compProvCfg = primaryProvCfg
+	}
+	if compProv == nil {
+		compModel = ""
+	}
+
+	var fallbacks []harness.FallbackEntry
+	seen := make(map[string]bool, len(na.FallbackModels))
+	for _, fb := range na.FallbackModels {
+		fbID := strings.TrimSpace(fb.Provider)
+		if fbID == "" {
+			continue
+		}
+		fbCfg, ok := providers[fbID]
+		if !ok || fbCfg.Disabled {
+			continue
+		}
+		fbModel := strings.TrimSpace(fb.Model)
+		if fbModel == "" {
+			fbModel = fbCfg.DefaultModel
+		}
+		if fbModel == "" {
+			continue
+		}
+		key := fbID + "\x00" + fbModel
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if fbID == primaryProvID && primaryProv != nil {
+			fallbacks = append(fallbacks, harness.FallbackEntry{
+				ProviderID:  fbID,
+				ProviderCfg: fbCfg,
+				Provider:    primaryProv,
+				Model:       fbModel,
+			})
+			continue
+		}
+		if factory == nil {
+			continue
+		}
+		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, secrets)
+		if fp, fpErr := factory(fbID, fbCfg, fbKey, ""); fpErr == nil {
+			fallbacks = append(fallbacks, harness.FallbackEntry{
+				ProviderID:  fbID,
+				ProviderCfg: fbCfg,
+				Provider:    fp,
+				Model:       fbModel,
+			})
+		}
+	}
+	return compProv, compProvCfg, compModel, fallbacks
 }
 
 func boundedDetail(text string) string {

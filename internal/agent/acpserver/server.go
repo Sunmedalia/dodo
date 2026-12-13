@@ -370,21 +370,74 @@ func (s *Server) createSession(ctx context.Context, conn *jsonrpc2.Conn, cwd, se
 		return res, nil
 	}
 
+	var compProv llm.Provider
+	var compProvCfg config.LLMProviderConfig
+	compModel := strings.TrimSpace(s.opts.Config.CompactionModel)
+	providers := s.opts.Config.Providers
+	if len(providers) == 0 {
+		providers = config.DefaultNativeAgentProviders()
+	}
+	if cpID := strings.TrimSpace(s.opts.Config.CompactionProvider); cpID != "" {
+		if cpCfg, ok := providers[cpID]; ok && !cpCfg.Disabled {
+			cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, s.opts.Secrets)
+			if cp, cpErr := llm.NewProvider(cpID, cpCfg, cpKey, ""); cpErr == nil {
+				compProv = cp
+				compProvCfg = cpCfg
+				if compModel == "" {
+					compModel = cpCfg.DefaultModel
+				}
+			}
+		}
+	} else if compModel != "" {
+		compProv = provider
+		compProvCfg = providerCfg
+	}
+	var fallbacks []harness.FallbackEntry
+	for _, fb := range s.opts.Config.FallbackModels {
+		fbID := strings.TrimSpace(fb.Provider)
+		if fbID == "" {
+			continue
+		}
+		fbCfg, ok := providers[fbID]
+		if !ok || fbCfg.Disabled {
+			continue
+		}
+		fbModel := strings.TrimSpace(fb.Model)
+		if fbModel == "" {
+			fbModel = fbCfg.DefaultModel
+		}
+		if fbModel == "" {
+			continue
+		}
+		if fbID == providerID {
+			fallbacks = append(fallbacks, harness.FallbackEntry{ProviderID: fbID, ProviderCfg: fbCfg, Provider: provider, Model: fbModel})
+			continue
+		}
+		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, s.opts.Secrets)
+		if fp, fpErr := llm.NewProvider(fbID, fbCfg, fbKey, ""); fpErr == nil {
+			fallbacks = append(fallbacks, harness.FallbackEntry{ProviderID: fbID, ProviderCfg: fbCfg, Provider: fp, Model: fbModel})
+		}
+	}
+
 	sess, err := harness.NewSession(harness.Options{
-		StreamOutput:     harness.StreamAppendTextAndThinking,
-		AgentName:        config.NativeAgentID,
-		WorkspaceKey:     cwd,
-		SessionID:        sessionID,
-		SessionDir:       s.opts.SessionDir,
-		CheckpointDir:    s.opts.CheckpointDir,
-		Config:           s.opts.Config,
-		ProviderID:       providerID,
-		ProviderCfg:      providerCfg,
-		Provider:         provider,
-		Model:            model,
-		SubagentProvider: s.opts.SubagentProvider,
-		SubagentModel:    s.opts.SubagentModel,
-		Host:             host,
+		StreamOutput:       harness.StreamAppendTextAndThinking,
+		AgentName:          config.NativeAgentID,
+		WorkspaceKey:       cwd,
+		SessionID:          sessionID,
+		SessionDir:         s.opts.SessionDir,
+		CheckpointDir:      s.opts.CheckpointDir,
+		Config:             s.opts.Config,
+		ProviderID:         providerID,
+		ProviderCfg:        providerCfg,
+		Provider:           provider,
+		Model:              model,
+		SubagentProvider:   s.opts.SubagentProvider,
+		SubagentModel:      s.opts.SubagentModel,
+		CompactionProvider: compProv,
+		CompactionModel:    compModel,
+		CompactionProvCfg:  compProvCfg,
+		Fallbacks:          fallbacks,
+		Host:               host,
 		OnEvent: func(ev harness.Event) {
 			s.forwardEvent(ctx, conn, sid, ev)
 		},

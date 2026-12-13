@@ -355,8 +355,8 @@ func (s *Session) restoreFromStore() {
 	if lastMode != "" && lastMode != "bypass" && !config.IsWritableMode(lastMode) && s.mode == "auto" {
 		s.mode = lastMode
 	}
-	if cutoffID := s.store.MicroCompactCutoffNodeID(); cutoffID != "" {
-		s.microCompactCutoff = s.store.ResolveMicroCompactCutoffIndex(cutoffID)
+	if cutoffID, cutoffOff := s.store.MicroCompactCutoffAnchor(); cutoffID != "" {
+		s.microCompactCutoff = s.store.ResolveMicroCompactCutoffIndex(cutoffID, cutoffOff)
 	}
 }
 
@@ -628,6 +628,14 @@ func (s *Session) skillAllowedReadRoots(ctx context.Context) []string {
 		if sk.Disabled || strings.TrimSpace(sk.DirPath) == "" {
 			continue
 		}
+		// Only user- and admin-configured external skill scopes may be read
+		// outside WorkspaceRoot. Workspace-scoped skills remain strictly bounded
+		// by PathGuard so an untrusted repo cannot escape via .dodo/skills symlinks.
+		switch sk.Scope {
+		case skills.ScopeUser, skills.ScopeCompatUser, skills.ScopeExtra:
+		default:
+			continue
+		}
 		dir := filepath.Clean(sk.DirPath)
 		if _, dup := seen[dir]; dup {
 			continue
@@ -801,9 +809,8 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.PermissionTimeoutSec = cloned.PermissionTimeoutSec
 	s.cfg.PromptCacheTTL = cloned.PromptCacheTTL
 	s.cfg.MCPDeferredLoading = cloned.MCPDeferredLoading
-	if s.mcpMgr != nil {
-		s.mcpMgr.SetDeferredLoading(cloned.EffectiveMCPDeferredLoading() != "never")
-	}
+	mcpMgr := s.mcpMgr
+	mcpDeferred := cloned.EffectiveMCPDeferredLoading() != "never"
 	s.cfg.CompactionProvider = cloned.CompactionProvider
 	s.cfg.CompactionModel = cloned.CompactionModel
 	s.cfg.FallbackModels = cloned.FallbackModels
@@ -826,6 +833,9 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
 	s.mu.Unlock()
+	if mcpMgr != nil {
+		mcpMgr.SetDeferredLoading(mcpDeferred)
+	}
 	if effortChanged {
 		s.emit(Event{Kind: EventEffortChanged, Effort: normEffort})
 	}
@@ -852,6 +862,22 @@ func (s *Session) SetSubagentProviderModel(provider llm.Provider, model string) 
 	s.mu.Lock()
 	s.subagentProvider = provider
 	s.subagentModel = strings.TrimSpace(model)
+	s.mu.Unlock()
+}
+
+// SetCompactionProviderModel updates the compaction summary provider/model at runtime.
+func (s *Session) SetCompactionProviderModel(provider llm.Provider, provCfg config.LLMProviderConfig, model string) {
+	s.mu.Lock()
+	s.compactionProvider = provider
+	s.compactionProvCfg = provCfg
+	s.compactionModel = strings.TrimSpace(model)
+	s.mu.Unlock()
+}
+
+// SetFallbacks updates the ordered provider/model failover chain at runtime.
+func (s *Session) SetFallbacks(entries []FallbackEntry) {
+	s.mu.Lock()
+	s.fallbacks = append([]FallbackEntry(nil), entries...)
 	s.mu.Unlock()
 }
 
@@ -1175,6 +1201,7 @@ func (s *Session) Prompt(parent context.Context, userPrompt string, extraContext
 	s.turnCostNano.Store(0)
 	fallbackIdx := 0
 	var activeFallback *FallbackEntry
+	triedFallbacks := map[string]bool{providerID + "\x00" + model: true}
 
 turnLoop:
 	for step := 1; ; step++ {
@@ -1298,7 +1325,7 @@ turnLoop:
 				// if the user adds more input while that summary is streaming.
 				if !prunedEnough && !summaryTried && store.LeafID() != lastCompactedLeaf {
 					summaryTried = true
-					_, err := s.compactPrepared(ctx, "", true, false, background)
+					_, err := s.compactPreparedWithTarget(ctx, "", true, false, background, stepProvider, stepModel, stepModelInfo)
 					background = nil
 					if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 						stopReason = acp.StopReasonCancelled
@@ -1412,7 +1439,7 @@ turnLoop:
 		outputPublished := false
 		if background == nil && cfgSnap.BackgroundCompaction && autoCompactOn && cfgSnap.MaxCostUSDPerTurn == 0 &&
 			len(history) >= 4 && estimated >= threshold*4/5 && estimated < threshold {
-			background = s.prepareSummary(ctx, provider, model, modelInfo, store, history)
+			background = s.prepareSummary(ctx, stepProvider, stepModel, stepModelInfo, store, history)
 		}
 		s.recordModelRequest(estimated, nextAttempt)
 		nextAttempt = modelInitial
@@ -1478,7 +1505,7 @@ turnLoop:
 					s.mu.Unlock()
 				}
 			}
-			s.recordUsage(usage, promptTokens)
+			s.recordUsageForModel(usage, promptTokens, stepModel, stepProviderCfg, stepModelInfo)
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
@@ -1499,7 +1526,7 @@ turnLoop:
 				background.stop()
 				background = nil
 				leaf := store.LeafID()
-				if _, cerr := s.compactInternal(ctx, "", true, forceFull); cerr == nil && leaf != store.LeafID() {
+				if _, cerr := s.compactPreparedWithTarget(ctx, "", true, forceFull, nil, stepProvider, stepModel, stepModelInfo); cerr == nil && leaf != store.LeafID() {
 					stage2Compactions++
 					lastCompactedLeaf = store.LeafID()
 					doom.NoteContextChanged()
@@ -1538,9 +1565,11 @@ turnLoop:
 					if cand.Provider == nil || strings.TrimSpace(cand.Model) == "" {
 						continue
 					}
-					if cand.ProviderID == stepProviderID && cand.Model == stepModel {
+					key := cand.ProviderID + "\x00" + cand.Model
+					if triedFallbacks[key] || (cand.ProviderID == stepProviderID && cand.Model == stepModel) {
 						continue
 					}
+					triedFallbacks[key] = true
 					cp := cand
 					nextFB = &cp
 					break
@@ -1786,7 +1815,7 @@ func (s *Session) rewindInternal(ctx context.Context, checkpointID string) ([]st
 	s.calibration = promptCalibration{}
 	s.mu.Unlock()
 	if store := s.Store(); store != nil {
-		_ = store.SetMicroCompactCutoff("")
+		_ = store.SetMicroCompactCutoff("", 0)
 	}
 	label := checkpointID
 	if label == "" {
@@ -2169,6 +2198,13 @@ func (s *Session) persistAdditionalUsage(kind string, u llm.Usage) {
 
 func (s *Session) recordUsage(delta llm.Usage, promptTokens int) {
 	s.mu.Lock()
+	m, pCfg, mInfo := s.model, s.providerCfg, s.modelInfo
+	s.mu.Unlock()
+	s.recordUsageForModel(delta, promptTokens, m, pCfg, mInfo)
+}
+
+func (s *Session) recordUsageForModel(delta llm.Usage, promptTokens int, activeModel string, activeProvCfg config.LLMProviderConfig, activeInfo llm.ModelInfo) {
+	s.mu.Lock()
 	s.totalUsage.Add(delta)
 	if promptTokens > 0 {
 		s.lastPromptTokens = promptTokens
@@ -2177,8 +2213,11 @@ func (s *Session) recordUsage(delta llm.Usage, promptTokens int) {
 	tot := s.totalUsage
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
-	win := s.modelInfo.ContextWindow
-	explicitWin := s.hasKnownContextWindowLocked()
+	win := activeInfo.ContextWindow
+	if win <= 0 {
+		win = s.modelInfo.ContextWindow
+	}
+	explicitWin := s.explicitContextWindow || s.cfg.ContextWindow > 0 || llm.KnownContextWindow(activeModel, activeProvCfg, s.cfg.ContextWindow) > 0
 	s.mu.Unlock()
 
 	dCopy := delta

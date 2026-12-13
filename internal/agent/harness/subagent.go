@@ -423,6 +423,7 @@ var subagentDeniedTools = map[string]bool{
 	"Edit":              true,
 	"MultiEdit":         true,
 	"Write":             true,
+	"Inbox":             true,
 	"spawn_subagent":    true,
 	"update_plan":       true,
 	"load_skill":        true,

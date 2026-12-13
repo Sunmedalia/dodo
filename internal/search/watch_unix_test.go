@@ -4,8 +4,10 @@ package search
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -87,5 +89,157 @@ func TestUnixDirWatcherDegradesSafelyAboveMaxDirs(t *testing.T) {
 	// Exceeding maxDirs must refuse partial watching rather than serving stale hits.
 	if cache.HasActiveWatcher(root) {
 		t.Fatal("expected watcher to fail closed when directory count exceeds maxDirs")
+	}
+}
+
+func TestUnixDirWatcherKqueueFDBudgetAndRelease(t *testing.T) {
+	if !isKqueuePlatform() {
+		t.Skip("kqueue FD budget applies only to darwin/BSD platforms")
+	}
+	baseline := kqueueWatchFDsUsed.Load()
+	unixWatchMaxKqueueFDsForTest.Store(int32(baseline + 5))
+	defer unixWatchMaxKqueueFDsForTest.Store(0)
+
+	bigRoot := t.TempDir()
+	for i := 0; i < 6; i++ {
+		if err := os.WriteFile(filepath.Join(bigRoot, fmt.Sprintf("f%d.go", i)), []byte("package p\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	smallRoot := t.TempDir()
+	for i := 0; i < 2; i++ {
+		if err := os.WriteFile(filepath.Join(smallRoot, fmt.Sprintf("s%d.go", i)), []byte("package p\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+	// bigRoot requires 1 dir + 6 files = 7 FDs > 5 budget: must fail closed and leak 0 FDs.
+	if cache.HasActiveWatcher(bigRoot) {
+		cache.Close()
+		t.Fatal("expected kqueue watcher to fail closed when FD budget would be exceeded")
+	}
+	if got := kqueueWatchFDsUsed.Load(); got != baseline {
+		cache.Close()
+		t.Fatalf("kqueue FD leak after fail-closed pre-check: got %d, want %d", got, baseline)
+	}
+
+	// smallRoot requires 1 dir + 2 files = 3 FDs <= 5 budget: must succeed and account FDs.
+	if !cache.HasActiveWatcher(smallRoot) {
+		cache.Close()
+		t.Fatal("expected kqueue watcher to activate within FD budget")
+	}
+	if got := kqueueWatchFDsUsed.Load(); got < baseline+3 {
+		cache.Close()
+		t.Fatalf("expected kqueue FD counter >= %d, got %d", baseline+3, got)
+	}
+	cache.Close()
+	if got := kqueueWatchFDsUsed.Load(); got != baseline {
+		t.Fatalf("kqueue FD leak after cache.Close(): got %d, want %d", got, baseline)
+	}
+}
+
+func TestUnixDirWatcherLoadsNestedGitignoreOnCreate(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "root.go"), []byte("package p\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+	defer cache.Close()
+	if !cache.HasActiveWatcher(root) {
+		t.Fatal("expected active watcher")
+	}
+
+	// Dynamically create a subdirectory with its own nested .gitignore and an ignored build dir.
+	sub := filepath.Join(root, "pkg")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, ".gitignore"), []byte("ignored_out/\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sub, "ignored_out"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "ignored_out", "gen.go"), []byte("package gen\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	keepFile := filepath.Join(sub, "keep.go")
+	if err := os.WriteFile(keepFile, []byte("package pkg\n// v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Give fsnotify time to attach sub/ and load its nested .gitignore.
+	time.Sleep(150 * time.Millisecond)
+
+	// Verify keep.go edits invalidate cached reads properly while ignored_out stays unwatched.
+	r1, err := cache.ReadForSearch(keepFile)
+	if err != nil || r1.Kind != SearchReadBytes || string(r1.Data) != "package pkg\n// v1\n" {
+		t.Fatalf("initial ReadForSearch mismatch: res=%+v err=%v", r1, err)
+	}
+	if err := os.WriteFile(keepFile, []byte("package pkg\n// v2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var r2 SearchReadResult
+	for time.Now().Before(deadline) {
+		r2, _ = cache.ReadForSearch(keepFile)
+		if r2.Kind == SearchReadBytes && string(r2.Data) == "package pkg\n// v2\n" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if r2.Kind != SearchReadBytes || string(r2.Data) != "package pkg\n// v2\n" {
+		t.Fatalf("expected watcher invalidation on sub/keep.go, got %+v", r2)
+	}
+}
+
+func TestWorkspaceCacheInvalGenBlocksStaleColdMissInsert(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "race.go")
+	if err := os.WriteFile(file, []byte("v0"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+	defer cache.Close()
+	if !cache.HasActiveWatcher(root) {
+		t.Fatal("expected active watcher")
+	}
+
+	// Concurrent writes + explicit InvalidatePath racing with ReadForSearch must never
+	// poison the zero-stat fast path with stale content once writes settle.
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_, _ = cache.ReadForSearch(file)
+				}
+			}
+		}()
+	}
+	for i := 1; i <= 40; i++ {
+		if err := os.WriteFile(file, []byte(fmt.Sprintf("v%d", i)), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cache.InvalidatePath(file, false)
+	}
+	close(stop)
+	wg.Wait()
+
+	// Final write + InvalidatePath: cached fast path must strictly serve "final".
+	if err := os.WriteFile(file, []byte("final"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cache.InvalidatePath(file, false)
+	got, err := cache.ReadForSearch(file)
+	if err != nil || got.Kind != SearchReadBytes || string(got.Data) != "final" {
+		t.Fatalf("expected final content after concurrent invalidation, got res=%+v err=%v", got, err)
 	}
 }

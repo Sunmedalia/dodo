@@ -673,16 +673,17 @@ func runPlatformCommand(ctx context.Context, _, cwd string, req CommandRequest, 
 		exitCode = readWinProcessExitCode(pi.Process)
 	}
 
-	outStr, truncated, totalBytes, omittedBytes, spillPath := capture.Finish()
+	outStr, truncated, totalBytes, omittedBytes, spillPath, spillTrunc := capture.Finish()
 
 	return CommandResult{
-		Output:       outStr,
-		ExitCode:     exitCode,
-		TimedOut:     timedOut,
-		Truncated:    truncated,
-		TotalBytes:   totalBytes,
-		OmittedBytes: omittedBytes,
-		SpillPath:    spillPath,
-		Duration:     elapsed,
+		Output:         outStr,
+		ExitCode:       exitCode,
+		TimedOut:       timedOut,
+		Truncated:      truncated,
+		TotalBytes:     totalBytes,
+		OmittedBytes:   omittedBytes,
+		SpillPath:      spillPath,
+		SpillTruncated: spillTrunc,
+		Duration:       elapsed,
 	}, nil
 }

@@ -49,6 +49,7 @@ type SessionNode struct {
 	MetaKind      string          `json:"metaKind,omitempty"`
 	LeafID        string          `json:"leafId,omitempty"`
 	CutoffNodeID  string          `json:"cutoffNodeId,omitempty"`
+	CutoffOffset  int             `json:"cutoffOffset,omitempty"`
 	Usage         *llm.Usage      `json:"usage,omitempty"`
 }
 
@@ -79,10 +80,15 @@ type SessionPreviewEntry struct {
 	IsError   bool
 }
 
+type msgAnchor struct {
+	nodeID string
+	subIdx int
+}
+
 // SessionStore persists append-only JSONL branching session trees per workspace.
 type SessionStore struct {
 	active             []llm.Message
-	activeNodeIDs      []string
+	activeAnchors      []msgAnchor
 	projected          bool
 	mu                 sync.Mutex
 	dir                string
@@ -92,6 +98,7 @@ type SessionStore struct {
 	byID               map[string]int
 	leafID             string
 	microCompactNodeID string
+	microCompactOffset int
 }
 
 // ErrInvalidSessionID is returned when a session ID could escape its storage
@@ -210,18 +217,22 @@ func (s *SessionStore) SetLeaf(nodeID string) error {
 	}
 	s.projected = false
 	s.active = nil
-	s.activeNodeIDs = nil
+	s.activeAnchors = nil
 	s.leafID = nodeID
 	return nil
 }
 
 // SetMicroCompactCutoff persists the active branch's Stage-1 micro-compaction
-// boundary node ID as non-branch-advancing metadata so session reloads preserve
-// the exact pruned prefix without busting KV cache.
-func (s *SessionStore) SetMicroCompactCutoff(cutoffNodeID string) error {
+// boundary (node ID + sub-index within that node) as non-branch-advancing
+// metadata so session reloads preserve the exact pruned prefix even across
+// NodeCompaction preserved tails and recoverToolResults repairs.
+func (s *SessionStore) SetMicroCompactCutoff(cutoffNodeID string, cutoffOffset int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.microCompactNodeID == cutoffNodeID {
+	if cutoffNodeID == "" {
+		cutoffOffset = 0
+	}
+	if s.microCompactNodeID == cutoffNodeID && s.microCompactOffset == cutoffOffset {
 		return nil
 	}
 	if s.path != "" {
@@ -230,6 +241,7 @@ func (s *SessionStore) SetMicroCompactCutoff(cutoffNodeID string) error {
 			Kind:         NodeMeta,
 			MetaKind:     "micro_compact",
 			CutoffNodeID: cutoffNodeID,
+			CutoffOffset: cutoffOffset,
 			Timestamp:    time.Now().UTC(),
 		}
 		if err := appendSessionRecord(s.path, meta, false); err != nil {
@@ -237,59 +249,51 @@ func (s *SessionStore) SetMicroCompactCutoff(cutoffNodeID string) error {
 		}
 	}
 	s.microCompactNodeID = cutoffNodeID
+	s.microCompactOffset = cutoffOffset
 	return nil
 }
 
-// MicroCompactCutoffNodeID returns the last persisted micro-compact cutoff node ID.
-func (s *SessionStore) MicroCompactCutoffNodeID() string {
+// MicroCompactCutoffAnchor returns the last persisted (nodeID, subOffset) cutoff anchor.
+func (s *SessionStore) MicroCompactCutoffAnchor() (string, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.microCompactNodeID
+	return s.microCompactNodeID, s.microCompactOffset
 }
 
-// CutoffNodeIDAtMessageIndex returns the owning node ID of the last pruned
-// message (cutoff-1) in the current active projection, or "" if out of range.
-func (s *SessionStore) CutoffNodeIDAtMessageIndex(cutoff int) string {
+// CutoffAnchorAtMessageIndex returns the exact post-recovery (nodeID, subOffset)
+// anchor of the last pruned message (cutoff-1) in ActiveMessages().
+func (s *SessionStore) CutoffAnchorAtMessageIndex(cutoff int) (string, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cutoff <= 0 {
-		return ""
+		return "", 0
 	}
-	if !s.projected {
-		s.active, s.activeNodeIDs = s.projectLocked()
-		s.projected = true
-	}
-	if cutoff > len(s.activeNodeIDs) {
-		cutoff = len(s.activeNodeIDs)
+	_, anchors := s.activeRecoveredLocked()
+	if cutoff > len(anchors) {
+		cutoff = len(anchors)
 	}
 	if cutoff <= 0 {
-		return ""
+		return "", 0
 	}
-	return s.activeNodeIDs[cutoff-1]
+	a := anchors[cutoff-1]
+	return a.nodeID, a.subIdx
 }
 
-// ResolveMicroCompactCutoffIndex maps a persisted cutoff node ID back to its
-// message slice cutoff index on the current active lineage (0 if not present).
-func (s *SessionStore) ResolveMicroCompactCutoffIndex(cutoffNodeID string) int {
+// ResolveMicroCompactCutoffIndex maps a persisted (nodeID, subOffset) cutoff
+// anchor back to its exact message slice cutoff index in ActiveMessages().
+func (s *SessionStore) ResolveMicroCompactCutoffIndex(cutoffNodeID string, cutoffOffset int) int {
 	if cutoffNodeID == "" {
 		return 0
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.projected {
-		s.active, s.activeNodeIDs = s.projectLocked()
-		s.projected = true
-	}
-	lastIdx := -1
-	for i, nid := range s.activeNodeIDs {
-		if nid == cutoffNodeID {
-			lastIdx = i
+	_, anchors := s.activeRecoveredLocked()
+	for i, a := range anchors {
+		if a.nodeID == cutoffNodeID && a.subIdx == cutoffOffset {
+			return i + 1
 		}
 	}
-	if lastIdx < 0 {
-		return 0
-	}
-	return lastIdx + 1
+	return 0
 }
 
 func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
@@ -312,19 +316,21 @@ func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
 	if node.Kind == NodeMeta && (strings.HasPrefix(node.MetaKind, "usage:") || node.MetaKind == "micro_compact") {
 		if node.MetaKind == "micro_compact" {
 			s.microCompactNodeID = node.CutoffNodeID
+			s.microCompactOffset = node.CutoffOffset
 		}
 		return node, nil
 	}
 	if node.ParentID != s.leafID || node.Kind == NodeCompaction {
 		s.projected = false
 		s.active = nil
-		s.activeNodeIDs = nil
+		s.activeAnchors = nil
 		if node.Kind == NodeCompaction {
 			s.microCompactNodeID = ""
+			s.microCompactOffset = 0
 		}
 	} else if s.projected && node.Kind == NodeMessage && node.Message != nil {
 		s.active = append(s.active, cloneMessage(*node.Message))
-		s.activeNodeIDs = append(s.activeNodeIDs, node.ID)
+		s.activeAnchors = append(s.activeAnchors, msgAnchor{nodeID: node.ID, subIdx: 0})
 	}
 	s.leafID = node.ID
 	return node, nil
@@ -424,30 +430,37 @@ func (s *SessionStore) lineageLocked() []SessionNode {
 
 // ActiveMessages reconstructs the active branch from the latest Compaction node
 // (or root) through leafID into normalized llm.Message slices ready for inference.
-func (s *SessionStore) ActiveMessages() []llm.Message {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *SessionStore) activeRecoveredLocked() ([]llm.Message, []msgAnchor) {
 	if !s.projected {
-		s.active, s.activeNodeIDs = s.projectLocked()
+		s.active, s.activeAnchors = s.projectLocked()
 		s.projected = true
 	}
 	out := make([]llm.Message, len(s.active))
 	for i, m := range s.active {
 		out[i] = cloneMessage(m)
 	}
-	return recoverToolResults(out)
+	anchors := append([]msgAnchor(nil), s.activeAnchors...)
+	return recoverToolResultsWithAnchors(out, anchors)
 }
 
-func (s *SessionStore) projectLocked() ([]llm.Message, []string) {
+func (s *SessionStore) ActiveMessages() []llm.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msgs, _ := s.activeRecoveredLocked()
+	return msgs
+}
+
+func (s *SessionStore) projectLocked() ([]llm.Message, []msgAnchor) {
 	chain := s.lineageLocked()
 	if len(chain) == 0 {
 		return nil, nil
 	}
 	out := make([]llm.Message, 0, len(chain))
-	nodeIDs := make([]string, 0, len(chain))
+	anchors := make([]msgAnchor, 0, len(chain))
 	for _, n := range chain {
 		switch n.Kind {
 		case NodeCompaction:
+			sub := 0
 			if strings.TrimSpace(n.Summary) != "" {
 				out = append(out, llm.Message{
 					Role: llm.RoleUser,
@@ -456,32 +469,48 @@ func (s *SessionStore) projectLocked() ([]llm.Message, []string) {
 						Text: "[Compacted Session Context Handoff]\n" + n.Summary + n.Task.render(),
 					}},
 				})
-				nodeIDs = append(nodeIDs, n.ID)
+				anchors = append(anchors, msgAnchor{nodeID: n.ID, subIdx: sub})
+				sub++
 			}
 			for _, tm := range n.PreservedTail {
 				out = append(out, tm)
-				nodeIDs = append(nodeIDs, n.ID)
+				anchors = append(anchors, msgAnchor{nodeID: n.ID, subIdx: sub})
+				sub++
 			}
 		case NodeMessage:
 			if n.Message != nil {
 				out = append(out, *n.Message)
-				nodeIDs = append(nodeIDs, n.ID)
+				anchors = append(anchors, msgAnchor{nodeID: n.ID, subIdx: 0})
 			}
 		}
 	}
-	return out, nodeIDs
+	return out, anchors
 }
 
 // recoverToolResults repairs the model projection without changing the journal
 // or guessing whether an interrupted tool already changed the workspace.
 func recoverToolResults(messages []llm.Message) []llm.Message {
+	out, _ := recoverToolResultsWithAnchors(messages, nil)
+	return out
+}
+
+func recoverToolResultsWithAnchors(messages []llm.Message, anchors []msgAnchor) ([]llm.Message, []msgAnchor) {
 	out := make([]llm.Message, 0, len(messages))
+	outAnchors := make([]msgAnchor, 0, len(messages))
+	anchorAt := func(idx int) msgAnchor {
+		if idx >= 0 && idx < len(anchors) {
+			return anchors[idx]
+		}
+		return msgAnchor{}
+	}
 	for i := 0; i < len(messages); i++ {
 		msg := messages[i]
 		if msg.Role == llm.RoleTool {
 			continue
 		}
+		a := anchorAt(i)
 		out = append(out, msg)
+		outAnchors = append(outAnchors, a)
 		if msg.Role != llm.RoleAssistant {
 			continue
 		}
@@ -491,12 +520,15 @@ func recoverToolResults(messages []llm.Message) []llm.Message {
 			pairedToolResults(msg.Parts, messages[i+1].Parts) {
 			i++
 			out = append(out, messages[i])
+			outAnchors = append(outAnchors, anchorAt(i))
 			continue
 		}
 
 		var results map[string]llm.ContentPart
+		lastToolAnchor := msgAnchor{nodeID: a.nodeID + ":recovered", subIdx: a.subIdx}
 		for i+1 < len(messages) && messages[i+1].Role == llm.RoleTool {
 			i++
+			lastToolAnchor = anchorAt(i)
 			if results == nil {
 				results = make(map[string]llm.ContentPart)
 			}
@@ -523,9 +555,10 @@ func recoverToolResults(messages []llm.Message) []llm.Message {
 		}
 		if len(paired) > 0 {
 			out = append(out, llm.Message{Role: llm.RoleTool, Parts: paired})
+			outAnchors = append(outAnchors, lastToolAnchor)
 		}
 	}
-	return out
+	return out, outAnchors
 }
 
 func pairedToolResults(assistant, results []llm.ContentPart) bool {
@@ -912,11 +945,13 @@ func (s *SessionStore) load() error {
 				}
 			} else if n.Kind == NodeMeta && n.MetaKind == "micro_compact" {
 				s.microCompactNodeID = n.CutoffNodeID
+				s.microCompactOffset = n.CutoffOffset
 			} else {
 				s.byID[n.ID] = len(s.nodes)
 				s.nodes = append(s.nodes, n)
 				if n.Kind == NodeCompaction {
 					s.microCompactNodeID = ""
+					s.microCompactOffset = 0
 				}
 				if n.Kind != NodeMeta || !strings.HasPrefix(n.MetaKind, "usage:") {
 					s.leafID = n.ID

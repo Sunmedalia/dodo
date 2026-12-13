@@ -193,6 +193,9 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	if res.Truncated && spill != "" && !strings.Contains(shaped, spill) {
 		fmt.Fprintf(&sb, "Full raw output saved to %s (page through it with Read file_path=%s offset=N)\n", spill, spill)
 	}
+	if res.SpillTruncated && spill != "" {
+		fmt.Fprintf(&sb, "Note: raw spill file %s reached the 32 MiB cap; later bytes beyond 32 MiB were not written to disk (tail is still preserved below).\n", spill)
+	}
 	if strings.TrimSpace(shaped) != "" {
 		sb.WriteString("\nOutput:\n")
 		sb.WriteString(shaped)
@@ -205,6 +208,9 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		"exitCode":        res.ExitCode,
 		"timedOut":        res.TimedOut,
 		"truncated":       res.Truncated,
+	}
+	if res.SpillTruncated {
+		meta["spillTruncated"] = true
 	}
 	if res.TotalBytes > 0 {
 		meta["totalBytes"] = res.TotalBytes

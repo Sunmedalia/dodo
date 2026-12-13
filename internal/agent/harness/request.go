@@ -152,8 +152,8 @@ func (s *Session) pruneRequest(turnID string, req *llm.StreamRequest, cutoff, be
 	s.requestMetrics.CompactionTokensAfter += after - prefix
 	s.mu.Unlock()
 	if store := s.Store(); store != nil {
-		if cutoffNodeID := store.CutoffNodeIDAtMessageIndex(cutoff); cutoffNodeID != "" {
-			_ = store.SetMicroCompactCutoff(cutoffNodeID)
+		if cutoffNodeID, cutoffOffset := store.CutoffAnchorAtMessageIndex(cutoff); cutoffNodeID != "" {
+			_ = store.SetMicroCompactCutoff(cutoffNodeID, cutoffOffset)
 		}
 	}
 	s.emit(Event{

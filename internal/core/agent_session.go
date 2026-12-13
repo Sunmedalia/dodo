@@ -386,9 +386,11 @@ func (a *AgentController) applyNativeConfigToRunner(
 			}
 		}
 	}
+	var activeProv llm.Provider
 	if factory != nil && targetProvID != "" && targetModel != "" {
 		apiKey, _ := config.ResolveProviderAPIKey(targetProvID, targetPCfg, cfg.AgentSecrets)
 		if prov, err := factory(targetProvID, targetPCfg, apiKey, ""); err == nil {
+			activeProv = prov
 			nr.sess.SetProviderModel(targetProvID, targetPCfg, prov, targetModel)
 			res.providerID = targetProvID
 			res.model = targetModel
@@ -408,6 +410,13 @@ func (a *AgentController) applyNativeConfigToRunner(
 		}
 	}
 	nr.sess.SetSubagentProviderModel(subProv, subModel)
+	if factory != nil {
+		naWithDefaults := na
+		naWithDefaults.Providers = providers
+		compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(naWithDefaults, cfg.AgentSecrets, targetProvID, targetPCfg, activeProv, factory)
+		nr.sess.SetCompactionProviderModel(compProv, compProvCfg, compModel)
+		nr.sess.SetFallbacks(fallbacks)
+	}
 	mcpRev := nr.sess.AllocateMCPRevision()
 	mcpSecrets := config.CloneAgentMCPSecrets(cfg.AgentMCPSecrets)
 	go func() {
@@ -703,9 +712,18 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 	a.cfg.NativeAgent.DefaultProvider, a.cfg.NativeAgent.DefaultModel = providerID, model
 	a.state, a.lastError = "ready", ""
 	a.appendSystemLocked("Model set to " + providerID + " / " + model)
+	naSnap := config.CloneNativeAgentConfig(a.cfg.NativeAgent)
+	naSnap.Providers = providers
+	secretsSnap := a.cfg.AgentSecrets
+	factorySnap := a.providerFactory
 	a.mu.Unlock()
 	if native != nil {
 		native.sess.SetProviderModel(providerID, pc, prov, model)
+		if factorySnap != nil {
+			compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(naSnap, secretsSnap, providerID, pc, prov, factorySnap)
+			native.sess.SetCompactionProviderModel(compProv, compProvCfg, compModel)
+			native.sess.SetFallbacks(fallbacks)
+		}
 	} else if old != nil {
 		old.Close()
 	}
@@ -1461,17 +1479,14 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		replayMsg := func(msg llm.Message, ts time.Time) {
 			switch msg.Role {
 			case llm.RoleUser:
-				var sb strings.Builder
-				for _, p := range msg.Parts {
-					if p.Type == "text" && p.Text != "" {
-						if sb.Len() > 0 {
-							sb.WriteString("\n")
-						}
-						sb.WriteString(p.Text)
+				// The harness places internal guidance/references in leading parts
+				// and the user's actual prompt in the last non-empty text part.
+				for i := len(msg.Parts) - 1; i >= 0; i-- {
+					p := msg.Parts[i]
+					if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+						a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: p.Text, CreatedAt: ts})
+						break
 					}
-				}
-				if sb.Len() > 0 {
-					a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: sb.String(), CreatedAt: ts})
 				}
 			case llm.RoleAssistant:
 				for _, p := range msg.Parts {

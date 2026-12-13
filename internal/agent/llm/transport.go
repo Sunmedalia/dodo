@@ -52,10 +52,17 @@ func (b *baseHTTPClient) cfgSnapshot() config.LLMProviderConfig {
 	return b.cfg
 }
 
-// UpdateConfig hot-reloads per-provider model overrides, headers, and cache TTL.
+// UpdateConfig hot-reloads non-credential runtime fields (model overrides,
+// context/output limits, cache TTL) while preserving initialized Headers so
+// credential/secret expansion done at provider construction time is never
+// clobbered mid-turn; header or URL changes take effect on provider rebuild.
 func (b *baseHTTPClient) UpdateConfig(cfg config.LLMProviderConfig) {
 	b.cfgMu.Lock()
-	b.cfg = cfg
+	b.cfg.DefaultModel = cfg.DefaultModel
+	b.cfg.ContextWindow = cfg.ContextWindow
+	b.cfg.MaxOutputTokens = cfg.MaxOutputTokens
+	b.cfg.PromptCacheTTL = cfg.PromptCacheTTL
+	b.cfg.Models = append([]config.ModelConfig(nil), cfg.Models...)
 	b.cfgMu.Unlock()
 }
 
@@ -96,10 +103,18 @@ func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL
 	} else {
 		tr.Proxy = http.ProxyFromEnvironment
 	}
+	cloned := cfg
+	if len(cfg.Headers) > 0 {
+		cloned.Headers = make(map[string]string, len(cfg.Headers))
+		for k, v := range cfg.Headers {
+			cloned.Headers[k] = v
+		}
+	}
+	cloned.Models = append([]config.ModelConfig(nil), cfg.Models...)
 	return &baseHTTPClient{
 		id:      id,
 		kind:    strings.ToLower(strings.TrimSpace(cfg.Kind)),
-		cfg:     cfg,
+		cfg:     cloned,
 		apiKey:  strings.TrimSpace(apiKey),
 		baseURL: base,
 		httpClient: &http.Client{
@@ -135,9 +150,21 @@ func (b *baseHTTPClient) doWithRetry(ctx context.Context, buildReq func() (*http
 		}
 		cfg := b.cfgSnapshot()
 		for hk, hv := range cfg.Headers {
-			if strings.TrimSpace(hk) != "" {
-				req.Header.Set(hk, hv)
+			key := strings.TrimSpace(hk)
+			if key == "" {
+				continue
 			}
+			// Preserve provider-required beta flags (e.g. extended-cache-ttl-2025-04-11)
+			// by CSV-merging custom anthropic-beta tokens instead of overwriting.
+			if strings.EqualFold(key, "anthropic-beta") {
+				for _, tok := range strings.Split(hv, ",") {
+					if tok = strings.TrimSpace(tok); tok != "" {
+						mergeHeaderCSV(req.Header, "anthropic-beta", tok)
+					}
+				}
+				continue
+			}
+			req.Header.Set(key, hv)
 		}
 		resp, err := b.httpClient.Do(req)
 		if err != nil {

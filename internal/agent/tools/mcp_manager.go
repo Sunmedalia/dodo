@@ -99,13 +99,32 @@ type MCPManager struct {
 // SetDeferredLoading controls whether dynamically discovered MCP tools and
 // mcp_read_resource are registered as deferred (discovered & activated via
 // mcp_tool_search) instead of eagerly injected into StableSpecs.
+// Switching from deferred (true) to eager (false) immediately promotes any
+// already-connected deferred MCP tools into StableSpecs.
 func (m *MCPManager) SetDeferredLoading(enabled bool) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	m.deferredLoading = enabled
+	reg := m.registry
+	var toPromote []string
+	if !enabled && reg != nil {
+		for _, srv := range m.servers {
+			if srv.client != nil && srv.status.State == MCPStateConnected {
+				for _, d := range srv.status.Tools {
+					toPromote = append(toPromote, MCPToolName(d.ServerID, d.Name))
+				}
+				if srv.status.Capabilities.Resources || len(srv.status.Resources) > 0 {
+					toPromote = append(toPromote, "mcp_read_resource")
+				}
+			}
+		}
+	}
 	m.mu.Unlock()
+	for _, name := range toPromote {
+		reg.ActivateDeferred(name)
+	}
 }
 
 // SetHTTPTransport overrides the HTTP RoundTripper used for Streamable HTTP MCP servers (primarily for tests).
@@ -420,18 +439,21 @@ func (m *MCPManager) ReconcileWithRevision(ctx context.Context, rev uint64, targ
 	// one slow stdio/HTTP server never blocks others or exhausts a shared budget.
 	const maxParallelMCPConnect = 8
 	results := make([]string, len(toConnect))
+	started := make([]bool, len(toConnect))
 	sem := make(chan struct{}, min(len(toConnect), maxParallelMCPConnect))
 	var wg sync.WaitGroup
 	for i, task := range toConnect {
 		if ctx.Err() != nil {
 			break
 		}
+		started[i] = true
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(idx int, t mcpConnectTask) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			if ctx.Err() != nil {
+				m.markConnectCancelled(t.id, t.gen)
 				return
 			}
 			if note, err := m.connectServer(ctx, t.id, t.gen); err != nil {
@@ -442,12 +464,36 @@ func (m *MCPManager) ReconcileWithRevision(ctx context.Context, rev uint64, targ
 		}(i, task)
 	}
 	wg.Wait()
+	cancelledAny := false
+	for i, task := range toConnect {
+		if !started[i] {
+			if m.markConnectCancelled(task.id, task.gen) {
+				cancelledAny = true
+			}
+		}
+	}
+	if cancelledAny {
+		m.notifyChanged()
+	}
 	for _, r := range results {
 		if r != "" {
 			notes = append(notes, r)
 		}
 	}
 	return notes, true
+}
+
+func (m *MCPManager) markConnectCancelled(id string, expectedGen uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.servers[id]
+	if m.closed || cur == nil || cur.attemptGen != expectedGen || cur.status.State != MCPStateConnecting {
+		return false
+	}
+	cur.cancel = nil
+	cur.status.State = MCPStateDisconnected
+	cur.status.LastError = "connection cancelled"
+	return true
 }
 
 // ReconnectOne disconnects (if connected) and reconnects server id.

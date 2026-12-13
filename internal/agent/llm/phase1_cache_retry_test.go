@@ -241,3 +241,124 @@ func TestParseRetryAfterAndFallbackProvider(t *testing.T) {
 		t.Fatalf("context overflow must not fail over, got err=%v", err)
 	}
 }
+
+func TestAnthropicCustomBetaHeaderMergedWithExtendedTTLAndUpdateConfigPreservesHeaders(t *testing.T) {
+	var gotBeta string
+	var gotAuth string
+	prov, err := NewAnthropicProvider("anthropic", config.LLMProviderConfig{
+		Kind:              "anthropic",
+		BaseURL:           "https://mock-anthropic.local",
+		AllowInsecureHTTP: true,
+		Headers: map[string]string{
+			"anthropic-beta": "interleaved-thinking-2025-05-14",
+			"X-Custom-Auth":  "expanded-secret",
+		},
+	}, "sk-test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// UpdateConfig must preserve initialized Headers (avoiding secret expansion clobber).
+	prov.UpdateConfig(config.LLMProviderConfig{
+		PromptCacheTTL: "1h",
+		Headers:        map[string]string{"X-Custom-Auth": "${secret:unexpanded}"},
+	})
+	prov.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotBeta = r.Header.Get("anthropic-beta")
+			gotAuth = r.Header.Get("X-Custom-Auth")
+			body := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	}
+	_, _, err = prov.Stream(context.Background(), StreamRequest{
+		Model:          "claude-sonnet-4-5",
+		CacheTTL:       "1h",
+		SystemSections: []SystemSection{{Text: "static", CachePoint: true}},
+		Messages:       []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotBeta, "interleaved-thinking-2025-05-14") || !strings.Contains(gotBeta, anthropicExtendedCacheBeta) {
+		t.Fatalf("expected CSV-merged anthropic-beta containing both flags, got %q", gotBeta)
+	}
+	if gotAuth != "expanded-secret" {
+		t.Fatalf("UpdateConfig clobbered initialized custom header: got %q, want %q", gotAuth, "expanded-secret")
+	}
+}
+
+func TestEstimatePartTokensHandlesImageWithoutBase64Bomb(t *testing.T) {
+	imgPart := ContentPart{
+		Type: "image",
+		Data: strings.Repeat("A", 2*1024*1024), // 2 MiB base64
+	}
+	toks := EstimatePartTokens(imgPart)
+	if toks <= 0 || toks > 5000 {
+		t.Fatalf("2 MiB image part estimated as %d tokens (expected fixed budget ~1606, not base64 byte explosion)", toks)
+	}
+	if !isAnthropicCacheablePart(imgPart) {
+		t.Fatal("expected image part with non-empty Data to be recognized as Anthropic cacheable")
+	}
+}
+
+type recordingFailoverProvider struct {
+	id         string
+	err        error
+	calls      int
+	lastReq    StreamRequest
+	updatedCfg config.LLMProviderConfig
+}
+
+func (r *recordingFailoverProvider) ID() string   { return r.id }
+func (r *recordingFailoverProvider) Kind() string { return "anthropic" }
+func (r *recordingFailoverProvider) Capabilities() ProviderCapabilities {
+	return ProviderCapabilities{SupportsTools: true}
+}
+func (r *recordingFailoverProvider) UpdateConfig(cfg config.LLMProviderConfig) {
+	r.updatedCfg = cfg
+}
+func (r *recordingFailoverProvider) Stream(_ context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
+	r.calls++
+	r.lastReq = req
+	if r.err != nil {
+		return Usage{}, "", r.err
+	}
+	if onEvent != nil {
+		onEvent(StreamEvent{Kind: EventTextDelta, Text: "ok"})
+	}
+	return Usage{InputTokens: 5, OutputTokens: 2}, "end_turn", nil
+}
+
+func TestFallbackProviderClampsMaxOutputDedupsTriedAndUpdatesConfig(t *testing.T) {
+	primary := &recordingFailoverProvider{id: "p1", err: &APIError{Provider: "p1", StatusCode: 529, Kind: ErrRateLimit, PreStream: true}}
+	badDup := &recordingFailoverProvider{id: "p2", err: &APIError{Provider: "p2", StatusCode: 503, Kind: ErrRateLimit, PreStream: true}}
+	good := &recordingFailoverProvider{id: "p3"}
+
+	fb := NewFallbackProvider(primary, []FallbackCandidate{
+		{Provider: badDup, Model: "m-bad"},
+		{Provider: badDup, Model: "m-bad"}, // duplicate must be skipped via tried map
+		{Provider: good, Model: "m-small", ProviderCfg: config.LLMProviderConfig{MaxOutputTokens: 4096}},
+	}, nil)
+
+	// Verify ConfigUpdatable forwarding.
+	var up ConfigUpdatable = fb
+	up.UpdateConfig(config.LLMProviderConfig{PromptCacheTTL: "1h"})
+	if primary.updatedCfg.PromptCacheTTL != "1h" {
+		t.Fatalf("FallbackProvider.UpdateConfig did not forward to primary: %+v", primary.updatedCfg)
+	}
+
+	_, stop, err := fb.Stream(context.Background(), StreamRequest{Model: "m1", MaxOutputTokens: 32000}, nil)
+	if err != nil || stop != "end_turn" {
+		t.Fatalf("FallbackProvider.Stream failed: stop=%q err=%v", stop, err)
+	}
+	if badDup.calls != 1 {
+		t.Fatalf("duplicate failing fallback candidate was called %d times, want 1", badDup.calls)
+	}
+	if good.lastReq.MaxOutputTokens != 4096 {
+		t.Fatalf("expected backup MaxOutputTokens clamped to 4096, got %d", good.lastReq.MaxOutputTokens)
+	}
+}

@@ -106,6 +106,8 @@ func isAnthropicCacheablePart(p ContentPart) bool {
 	switch p.Type {
 	case "text":
 		return p.Text != ""
+	case "image":
+		return p.Data != ""
 	case "tool_result", "tool_use":
 		return true
 	default:
@@ -118,6 +120,10 @@ func hasAnthropicEncodedBlock(m Message) bool {
 		switch p.Type {
 		case "text":
 			if p.Text != "" {
+				return true
+			}
+		case "image":
+			if p.Data != "" {
 				return true
 			}
 		case "thinking":

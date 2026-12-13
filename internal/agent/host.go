@@ -45,14 +45,15 @@ type CommandRequest struct {
 
 // CommandResult captures bounded execution results from RunHostCommand.
 type CommandResult struct {
-	Output       string
-	ExitCode     int
-	TimedOut     bool
-	Truncated    bool
-	TotalBytes   int64
-	OmittedBytes int64
-	SpillPath    string
-	Duration     time.Duration
+	Output         string
+	ExitCode       int
+	TimedOut       bool
+	Truncated      bool
+	TotalBytes     int64
+	OmittedBytes   int64
+	SpillPath      string
+	SpillTruncated bool
+	Duration       time.Duration
 }
 
 // DiskText is a decoded (LF-normalized, BOM-stripped) text file read straight

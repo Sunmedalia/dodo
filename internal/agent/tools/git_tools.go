@@ -206,13 +206,19 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 			if err != nil {
 				return ToolOutput{IsError: true, Title: "Git diff " + relPath, Text: fmt.Sprintf("git diff failed: %v", err)}
 			}
+			out = redactSensitiveDiffHunks(out, ec)
 			if strings.TrimSpace(out) == "" {
 				out = "(no diff)"
 			}
 			shaped, spill := ShapeOutput(out, ec.ScratchDir, "git-diff", 16*1024)
 			return ToolOutput{Title: "Git diff " + relPath, Text: shaped, SpillPath: spill}
 		}
-		args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv"}
+		args := []string{
+			"-c", "core.quotepath=false",
+			"-c", "diff.noprefix=false",
+			"-c", "diff.mnemonicPrefix=false",
+			"diff", "--no-color", "--no-ext-diff", "--no-textconv",
+		}
 		if in.StatOnly {
 			args = append(args, "--stat")
 		}
@@ -222,22 +228,25 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 		base := strings.TrimSpace(in.Base)
 		head := strings.TrimSpace(in.Head)
 		if base != "" {
-			if err := validateGitReadRef(base); err != nil {
+			resolvedBase, err := resolveGitCommitRef(ctx, root, base)
+			if err != nil {
 				return ToolOutput{IsError: true, Title: "Git diff", Text: "invalid base ref: " + err.Error()}
 			}
 			if head != "" {
-				if err := validateGitReadRef(head); err != nil {
+				resolvedHead, err := resolveGitCommitRef(ctx, root, head)
+				if err != nil {
 					return ToolOutput{IsError: true, Title: "Git diff", Text: "invalid head ref: " + err.Error()}
 				}
-				args = append(args, base+"..."+head)
+				args = append(args, resolvedBase+"..."+resolvedHead)
 			} else {
-				args = append(args, base)
+				args = append(args, resolvedBase)
 			}
 		} else if head != "" {
-			if err := validateGitReadRef(head); err != nil {
+			resolvedHead, err := resolveGitCommitRef(ctx, root, head)
+			if err != nil {
 				return ToolOutput{IsError: true, Title: "Git diff", Text: "invalid head ref: " + err.Error()}
 			}
-			args = append(args, head)
+			args = append(args, resolvedHead)
 		}
 		args = append(args, "--")
 		if relPath != "" {
@@ -247,7 +256,7 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 		if err != nil {
 			return ToolOutput{IsError: true, Title: "Git diff", Text: fmt.Sprintf("git diff failed: %v", err)}
 		}
-		if relPath == "" && !in.StatOnly {
+		if !in.StatOnly {
 			out = redactSensitiveDiffHunks(out, ec)
 		}
 		if strings.TrimSpace(out) == "" {
@@ -291,10 +300,11 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 			args = append(args, "--since="+since)
 		}
 		if ref := strings.TrimSpace(in.Ref); ref != "" {
-			if err := validateGitReadRef(ref); err != nil {
+			resolvedRef, err := resolveGitCommitRef(ctx, root, ref)
+			if err != nil {
 				return ToolOutput{IsError: true, Title: "Git log", Text: "invalid ref: " + err.Error()}
 			}
-			args = append(args, ref)
+			args = append(args, resolvedRef)
 		}
 		args = append(args, "--")
 		if relPath != "" {
@@ -322,14 +332,20 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 		if ref == "" {
 			ref = "HEAD"
 		}
-		if err := validateGitReadRef(ref); err != nil {
+		resolvedRef, err := resolveGitCommitRef(ctx, root, ref)
+		if err != nil {
 			return ToolOutput{IsError: true, Title: "Git show", Text: "invalid ref: " + err.Error()}
 		}
-		args := []string{"show", "--no-color", "--no-ext-diff", "--no-textconv"}
+		args := []string{
+			"-c", "core.quotepath=false",
+			"-c", "diff.noprefix=false",
+			"-c", "diff.mnemonicPrefix=false",
+			"show", "--no-color", "--no-ext-diff", "--no-textconv",
+		}
 		if in.StatOnly {
 			args = append(args, "--stat")
 		}
-		args = append(args, ref, "--")
+		args = append(args, resolvedRef, "--")
 		if relPath != "" {
 			args = append(args, relPath)
 		}
@@ -337,7 +353,7 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 		if err != nil {
 			return ToolOutput{IsError: true, Title: "Git show " + ref, Text: fmt.Sprintf("git show failed: %v", err)}
 		}
-		if relPath == "" && !in.StatOnly {
+		if !in.StatOnly {
 			out = redactSensitiveDiffHunks(out, ec)
 		}
 		shaped, spill := ShapeOutput(out, ec.ScratchDir, "git-show", 16*1024)
@@ -386,46 +402,143 @@ func validateGitReadRef(ref string) error {
 	if ref == "" || strings.HasPrefix(ref, "-") {
 		return fmt.Errorf("ref must not be empty or start with '-'")
 	}
+	if strings.Contains(ref, ":") {
+		return fmt.Errorf("blob/tree syntax (':') is not allowed; pass a commit ref and use the path argument")
+	}
 	if strings.IndexFunc(ref, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
 		return fmt.Errorf("ref contains invalid whitespace or control characters")
 	}
 	return nil
 }
 
+// resolveGitCommitRef validates ref and verifies via git rev-parse that it
+// resolves strictly to a commit object (blocking raw blob/tree reads like HEAD:.env).
+func resolveGitCommitRef(ctx context.Context, root, ref string) (string, error) {
+	if err := validateGitReadRef(ref); err != nil {
+		return "", err
+	}
+	out, err := gitservice.Run(ctx, root, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("ref %q does not resolve to a commit: %w", ref, err)
+	}
+	sha := strings.TrimSpace(out)
+	if sha == "" {
+		return "", fmt.Errorf("ref %q resolved to empty commit hash", ref)
+	}
+	return sha, nil
+}
+
+func cleanDiffPathToken(p string) string {
+	p = strings.TrimSpace(p)
+	p = strings.Trim(p, `"`)
+	for _, pref := range []string{"a/", "b/", "i/", "w/", "c/", "o/"} {
+		if strings.HasPrefix(p, pref) {
+			p = strings.TrimPrefix(p, pref)
+			break
+		}
+	}
+	return filepath.ToSlash(p)
+}
+
+func diffSectionPaths(headerLine string) []string {
+	switch {
+	case strings.HasPrefix(headerLine, "diff --git "):
+		rest := strings.TrimPrefix(headerLine, "diff --git ")
+		if idx := strings.Index(rest, " b/"); idx >= 0 {
+			return []string{cleanDiffPathToken(rest[:idx]), cleanDiffPathToken(rest[idx+1:])}
+		}
+		if idx := strings.Index(rest, ` "b/`); idx >= 0 {
+			return []string{cleanDiffPathToken(rest[:idx]), cleanDiffPathToken(rest[idx+1:])}
+		}
+		fields := strings.Fields(rest)
+		out := make([]string, 0, len(fields))
+		for _, f := range fields {
+			out = append(out, cleanDiffPathToken(f))
+		}
+		return out
+	case strings.HasPrefix(headerLine, "diff --cc "):
+		return []string{cleanDiffPathToken(strings.TrimPrefix(headerLine, "diff --cc "))}
+	case strings.HasPrefix(headerLine, "diff --combined "):
+		return []string{cleanDiffPathToken(strings.TrimPrefix(headerLine, "diff --combined "))}
+	}
+	return nil
+}
+
+func isSensitiveDiffPaths(paths []string) bool {
+	for _, p := range paths {
+		if p != "" && p != "/dev/null" && acp.IsSensitiveReadPath(p) {
+			return true
+		}
+	}
+	return false
+}
+
 // redactSensitiveDiffHunks omits patch bodies for sensitive files (such as .env
-// or private keys) in whole-repo diffs unless policy explicitly allows them.
+// or private keys) across standard, renamed, and merge-commit diffs unless
+// sensitiveFilePolicy explicitly allows them.
 func redactSensitiveDiffHunks(diffText string, ec *ExecContext) string {
 	if diffText == "" || ec == nil || ec.BypassPermissions || ec.SensitiveFilePolicy == "allow" {
 		return diffText
 	}
 	lines := strings.Split(diffText, "\n")
-	var sb strings.Builder
-	skipping := false
-	for i, line := range lines {
-		if strings.HasPrefix(line, "diff --git ") {
-			skipping = false
-			// Parse "diff --git a/<p1> b/<p2>"
-			rest := strings.TrimPrefix(line, "diff --git ")
-			parts := strings.SplitN(rest, " b/", 2)
-			p1 := strings.TrimPrefix(parts[0], "a/")
-			p2 := ""
-			if len(parts) == 2 {
-				p2 = parts[1]
-			}
-			if acp.IsSensitiveReadPath(p1) || (p2 != "" && acp.IsSensitiveReadPath(p2)) {
-				skipping = true
-				sb.WriteString(line)
-				sb.WriteString("\n[diff omitted: sensitive file protected by sensitiveFilePolicy]\n")
-				continue
-			}
+	var out []string
+	var section []string
+	sectionHeader := ""
+	sectionSensitive := false
+	inDiff := false
+
+	flushSection := func() {
+		if !inDiff {
+			return
 		}
-		if skipping {
+		if sectionSensitive {
+			out = append(out, sectionHeader, "[diff omitted: sensitive file protected by sensitiveFilePolicy]")
+		} else {
+			out = append(out, section...)
+		}
+		section = nil
+		sectionHeader = ""
+		sectionSensitive = false
+	}
+
+	for _, line := range lines {
+		if strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "diff --cc ") || strings.HasPrefix(line, "diff --combined ") {
+			flushSection()
+			inDiff = true
+			sectionHeader = line
+			sectionSensitive = isSensitiveDiffPaths(diffSectionPaths(line))
+			section = append(section, line)
 			continue
 		}
-		sb.WriteString(line)
-		if i < len(lines)-1 {
-			sb.WriteByte('\n')
+		if !inDiff {
+			out = append(out, line)
+			continue
+		}
+		if !sectionSensitive {
+			// Defense-in-depth: also inspect --- / +++ / rename from / rename to headers.
+			switch {
+			case strings.HasPrefix(line, "--- "):
+				if isSensitiveDiffPaths([]string{cleanDiffPathToken(strings.TrimPrefix(line, "--- "))}) {
+					sectionSensitive = true
+				}
+			case strings.HasPrefix(line, "+++ "):
+				if isSensitiveDiffPaths([]string{cleanDiffPathToken(strings.TrimPrefix(line, "+++ "))}) {
+					sectionSensitive = true
+				}
+			case strings.HasPrefix(line, "rename from "):
+				if isSensitiveDiffPaths([]string{cleanDiffPathToken(strings.TrimPrefix(line, "rename from "))}) {
+					sectionSensitive = true
+				}
+			case strings.HasPrefix(line, "rename to "):
+				if isSensitiveDiffPaths([]string{cleanDiffPathToken(strings.TrimPrefix(line, "rename to "))}) {
+					sectionSensitive = true
+				}
+			}
+		}
+		if !sectionSensitive {
+			section = append(section, line)
 		}
 	}
-	return sb.String()
+	flushSection()
+	return strings.Join(out, "\n")
 }

@@ -67,26 +67,28 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 	if timedOut {
 		exitCode = -1
 	}
-	out, trunc, totalBytes, omittedBytes, spillPath := capture.Finish()
+	out, trunc, totalBytes, omittedBytes, spillPath, spillTrunc := capture.Finish()
 	if runErr != nil && !timedOut && exitCode == -1 {
 		return CommandResult{
-			Output:       out,
-			ExitCode:     exitCode,
-			Truncated:    trunc,
-			TotalBytes:   totalBytes,
-			OmittedBytes: omittedBytes,
-			SpillPath:    spillPath,
-			Duration:     elapsed,
+			Output:         out,
+			ExitCode:       exitCode,
+			Truncated:      trunc,
+			TotalBytes:     totalBytes,
+			OmittedBytes:   omittedBytes,
+			SpillPath:      spillPath,
+			SpillTruncated: spillTrunc,
+			Duration:       elapsed,
 		}, fmt.Errorf("run command: %w", runErr)
 	}
 	return CommandResult{
-		Output:       out,
-		ExitCode:     exitCode,
-		TimedOut:     timedOut,
-		Truncated:    trunc,
-		TotalBytes:   totalBytes,
-		OmittedBytes: omittedBytes,
-		SpillPath:    spillPath,
-		Duration:     elapsed,
+		Output:         out,
+		ExitCode:       exitCode,
+		TimedOut:       timedOut,
+		Truncated:      trunc,
+		TotalBytes:     totalBytes,
+		OmittedBytes:   omittedBytes,
+		SpillPath:      spillPath,
+		SpillTruncated: spillTrunc,
+		Duration:       elapsed,
 	}, nil
 }

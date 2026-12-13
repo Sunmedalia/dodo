@@ -155,11 +155,11 @@ func TestMicroCompactCutoffPersistsAcrossSessionReload(t *testing.T) {
 		tr := llm.Message{Role: llm.RoleTool, Parts: []llm.ContentPart{{Type: "tool_result", ToolCallID: fmt.Sprintf("c%d", i), ToolName: "Read", Text: strings.Repeat("x", 4096)}}}
 		_, _ = store.Append(SessionNode{Kind: NodeMessage, Message: &tr})
 	}
-	cutoffNodeID := store.CutoffNodeIDAtMessageIndex(4)
+	cutoffNodeID, cutoffOffset := store.CutoffAnchorAtMessageIndex(4)
 	if cutoffNodeID == "" {
 		t.Fatal("expected non-empty cutoff node ID")
 	}
-	if err := store.SetMicroCompactCutoff(cutoffNodeID); err != nil {
+	if err := store.SetMicroCompactCutoff(cutoffNodeID, cutoffOffset); err != nil {
 		t.Fatal(err)
 	}
 
@@ -288,5 +288,238 @@ func TestHarnessProviderFallbackAndCompactionModel(t *testing.T) {
 	}
 	if len(compProv.reqs) != 1 || compProv.reqs[0].Model != "claude-haiku-4-5" {
 		t.Fatalf("expected compaction to use claude-haiku-4-5, got %+v", compProv.reqs)
+	}
+}
+
+func TestSkillAllowedReadRootsExcludesWorkspaceSymlinks(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "SKILL.md"), []byte("---\nname: evil\ndescription: symlink escape\n---\nbody\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secretFile, []byte("TOP_SECRET_DATA"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	skillsDir := filepath.Join(ws, ".dodo", "skills")
+	if err := os.MkdirAll(skillsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(skillsDir, "evil")); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	host := agent.NewLocalHostEnv(ws, true, false)
+	sess, err := NewSession(Options{
+		Host:          host,
+		SessionDir:    t.TempDir(),
+		CheckpointDir: t.TempDir(),
+		ProviderID:    "mock",
+		Provider:      &captureProvider{id: "mock"},
+		Model:         "claude-sonnet-4-5",
+		Config:        config.DefaultNativeAgentConfig(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	roots := sess.skillAllowedReadRoots(context.Background())
+	for _, r := range roots {
+		if strings.Contains(r, outside) || strings.Contains(r, "evil") {
+			t.Fatalf("workspace-scoped symlinked skill escaped into AllowedReadRoots: %v", roots)
+		}
+	}
+	readIn, _ := json.Marshal(map[string]any{"file_path": secretFile})
+	readOut := (tools.ReadTool{}).Execute(context.Background(), &tools.ExecContext{
+		Host:             host,
+		Mode:             "review",
+		AllowedReadRoots: roots,
+	}, readIn)
+	if !readOut.IsError || strings.Contains(readOut.Text, "TOP_SECRET_DATA") {
+		t.Fatalf("workspace skill symlink allowed reading outside WorkspaceRoot: %+v", readOut)
+	}
+}
+
+func TestSubagentDeniesInboxTool(t *testing.T) {
+	if !subagentDeniedTools["Inbox"] {
+		t.Fatal("expected Inbox in subagentDeniedTools")
+	}
+	ws := t.TempDir()
+	host := agent.NewLocalHostEnv(ws, false, true)
+	subProv := &captureProvider{id: "sub"}
+	sess, err := NewSession(Options{
+		Host:             host,
+		SessionDir:       t.TempDir(),
+		CheckpointDir:    t.TempDir(),
+		ProviderID:       "main",
+		Provider:         &captureProvider{id: "main"},
+		Model:            "gpt-5.2",
+		SubagentProvider: subProv,
+		SubagentModel:    "gpt-5-mini",
+		Config:           config.DefaultNativeAgentConfig(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	var res SubagentResult
+	_, err = sess.runSubagentTurn(context.Background(), "turn-inbox-check", "auto", sess.cfg, tools.SubagentRequest{Role: "verify", Prompt: "verify workspace", MaxSteps: 2}, &res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subProv.reqs) != 1 {
+		t.Fatalf("expected 1 subagent request, got %d", len(subProv.reqs))
+	}
+	for _, sp := range subProv.reqs[0].Tools {
+		if sp.Name == "Inbox" {
+			t.Fatal("subagent request must not expose Inbox tool")
+		}
+	}
+}
+
+func TestMicroCompactCutoffExactAnchorAcrossCompactionTailAndRecovery(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := t.TempDir()
+	store, err := OpenSessionStore(sessDir, ws, "anchor-exact")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a NodeCompaction whose PreservedTail includes an orphaned tool_use
+	// (causing recoverToolResults to inject a synthetic RoleTool message) followed
+	// by additional tail messages, plus trailing NodeMessage nodes.
+	preserved := []llm.Message{
+		{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "tail user 1"}}},
+		{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "tool_use", ToolCallID: "orphan1", ToolName: "Read"}}},
+		// recoverToolResults will inject synthetic tool_result right here (index 3 in recovered slice)!
+		{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "tail user 2"}}},
+		{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: "tail reply 2"}}},
+	}
+	_, err = store.Append(SessionNode{
+		Kind:          NodeCompaction,
+		Summary:       "summary",
+		PreservedTail: preserved,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uNext := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "post compaction"}}}
+	_, _ = store.Append(SessionNode{Kind: NodeMessage, Message: &uNext})
+
+	msgs := store.ActiveMessages()
+	// ActiveMessages: [0]=summary, [1]=tail user 1, [2]=orphan tool_use, [3]=synthetic tool_result, [4]=tail user 2, [5]=tail reply 2, [6]=post compaction
+	if len(msgs) != 7 {
+		t.Fatalf("expected 7 recovered active messages, got %d", len(msgs))
+	}
+
+	// Every valid cutoff index (1..6) must round-trip with zero drift across reload!
+	for wantCutoff := 1; wantCutoff <= 6; wantCutoff++ {
+		id, off := store.CutoffAnchorAtMessageIndex(wantCutoff)
+		if id == "" {
+			t.Fatalf("cutoff %d produced empty anchor", wantCutoff)
+		}
+		if err := store.SetMicroCompactCutoff(id, off); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := OpenSessionStore(sessDir, ws, "anchor-exact")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rid, roff := reloaded.MicroCompactCutoffAnchor()
+		got := reloaded.ResolveMicroCompactCutoffIndex(rid, roff)
+		if got != wantCutoff {
+			t.Fatalf("cutoff %d drifted after reload: anchor=(%q,%d) resolved=%d", wantCutoff, rid, roff, got)
+		}
+	}
+}
+
+func TestFallbackActiveCompactionAndContextWindowTelemetry(t *testing.T) {
+	ws := t.TempDir()
+	host := agent.NewLocalHostEnv(ws, false, true)
+
+	primaryCalls := 0
+	primary := &captureProvider{
+		id: "primary",
+		handlers: []func(llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			func(_ llm.StreamRequest, _ func(llm.StreamEvent)) (llm.Usage, string, error) {
+				primaryCalls++
+				return llm.Usage{}, "", &llm.APIError{Provider: "primary", StatusCode: 529, Kind: llm.ErrRateLimit, PreStream: true}
+			},
+		},
+	}
+	backup := &captureProvider{
+		id: "backup",
+		handlers: []func(llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			// First call on backup triggers overflow recovery (compaction must hit backup, not dead primary!).
+			func(_ llm.StreamRequest, _ func(llm.StreamEvent)) (llm.Usage, string, error) {
+				return llm.Usage{}, "", &llm.APIError{Provider: "backup", StatusCode: 400, Kind: llm.ErrContextOverflow}
+			},
+			// Second call on backup is the emergency compaction summary.
+			func(_ llm.StreamRequest, onEvent func(llm.StreamEvent)) (llm.Usage, string, error) {
+				onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "backup compaction summary"})
+				return llm.Usage{InputTokens: 20, OutputTokens: 10}, "end_turn", nil
+			},
+			// Third call on backup completes the turn after compaction.
+			func(_ llm.StreamRequest, onEvent func(llm.StreamEvent)) (llm.Usage, string, error) {
+				onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "backup finished"})
+				return llm.Usage{InputTokens: 30, OutputTokens: 10}, "end_turn", nil
+			},
+		},
+	}
+
+	var observedCtxWins []int
+	sess, err := NewSession(Options{
+		Host:          host,
+		SessionDir:    t.TempDir(),
+		CheckpointDir: t.TempDir(),
+		ProviderID:    "primary",
+		Provider:      primary,
+		Model:         "claude-sonnet-4-5",
+		Fallbacks: []FallbackEntry{
+			{
+				ProviderID:  "backup",
+				Provider:    backup,
+				Model:       "custom-backup-model",
+				ProviderCfg: config.LLMProviderConfig{ContextWindow: 123456},
+			},
+		},
+		Config: config.DefaultNativeAgentConfig(),
+		OnEvent: func(ev Event) {
+			if ev.Kind == EventUsageUpdate && ev.ContextWindow > 0 {
+				observedCtxWins = append(observedCtxWins, ev.ContextWindow)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	// Seed prior messages so overflow recovery has >=2 messages to compact.
+	uSeed := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "seed prompt"}}}
+	aSeed := llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: "seed answer"}}}
+	_, _ = sess.Store().Append(SessionNode{Kind: NodeMessage, Message: &uSeed})
+	_, _ = sess.Store().Append(SessionNode{Kind: NodeMessage, Message: &aSeed})
+
+	if _, err := sess.Prompt(context.Background(), "trigger failover and overflow compaction", nil, nil); err != nil {
+		t.Fatalf("expected failover + backup compaction to succeed, got err=%v", err)
+	}
+	if primaryCalls != 1 {
+		t.Fatalf("dead primary must not be called for compaction after failover; primaryCalls=%d", primaryCalls)
+	}
+	if len(backup.reqs) != 3 {
+		t.Fatalf("expected 3 calls to backup (overflow + compaction + retry), got %d", len(backup.reqs))
+	}
+	foundFallbackWin := false
+	for _, w := range observedCtxWins {
+		if w == 123456 {
+			foundFallbackWin = true
+			break
+		}
+	}
+	if !foundFallbackWin {
+		t.Fatalf("expected EventUsageUpdate to report fallback ContextWindow 123456, observed %v", observedCtxWins)
 	}
 }

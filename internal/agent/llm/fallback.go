@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"dodo/internal/config"
 )
 
-// FallbackCandidate pairs an initialized Provider with the model ID to request on failover.
+// FallbackCandidate pairs an initialized Provider, its config, and the model ID
+// to request on failover.
 type FallbackCandidate struct {
-	Provider Provider
-	Model    string
+	Provider    Provider
+	ProviderCfg config.LLMProviderConfig
+	Model       string
 }
 
 // FallbackProvider wraps a primary Provider with an ordered failover chain.
@@ -36,6 +40,13 @@ func (f *FallbackProvider) Capabilities() ProviderCapabilities {
 	return f.primary.Capabilities()
 }
 
+// UpdateConfig forwards runtime provider config updates to the wrapped primary provider.
+func (f *FallbackProvider) UpdateConfig(cfg config.LLMProviderConfig) {
+	if up, ok := f.primary.(ConfigUpdatable); ok {
+		up.UpdateConfig(cfg)
+	}
+}
+
 func (f *FallbackProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
 	emitted := false
 	wrapped := func(ev StreamEvent) {
@@ -53,6 +64,9 @@ func (f *FallbackProvider) Stream(ctx context.Context, req StreamRequest, onEven
 	}
 	lastErr := err
 	fromID := f.primary.ID()
+	tried := map[string]bool{
+		fromID + "\x00" + req.Model: true,
+	}
 	for _, cand := range f.candidates {
 		if cand.Provider == nil {
 			continue
@@ -61,9 +75,11 @@ func (f *FallbackProvider) Stream(ctx context.Context, req StreamRequest, onEven
 		if targetModel == "" {
 			targetModel = req.Model
 		}
-		if cand.Provider.ID() == fromID && targetModel == req.Model {
+		key := cand.Provider.ID() + "\x00" + targetModel
+		if tried[key] {
 			continue
 		}
+		tried[key] = true
 		if ctx.Err() != nil {
 			return Usage{}, "", ctx.Err()
 		}
@@ -72,6 +88,12 @@ func (f *FallbackProvider) Stream(ctx context.Context, req StreamRequest, onEven
 		}
 		fbReq := req
 		fbReq.Model = targetModel
+		// Clamp MaxOutputTokens to the backup model's ceiling so failover from a
+		// high-output model (e.g. 128k) to a lower-cap backup never triggers HTTP 400.
+		candInfo := ResolveModelInfo(targetModel, cand.ProviderCfg)
+		if candInfo.MaxOutputTokens > 0 && (fbReq.MaxOutputTokens <= 0 || fbReq.MaxOutputTokens > candInfo.MaxOutputTokens) {
+			fbReq.MaxOutputTokens = candInfo.MaxOutputTokens
+		}
 		emitted = false
 		u, st, ferr := cand.Provider.Stream(ctx, fbReq, wrapped)
 		if ferr == nil {

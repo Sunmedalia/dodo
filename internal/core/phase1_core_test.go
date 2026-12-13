@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +87,12 @@ func (noopCoreProvider) Stream(_ context.Context, _ llm.StreamRequest, _ func(ll
 }
 
 func TestResumeSessionReplaysFullTranscriptAndRejectsMissingID(t *testing.T) {
+	// Isolate user config dir so tests never write into the developer's real Dodo session store.
+	cfgHome := t.TempDir()
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("APPDATA", cfgHome)
+
 	root := t.TempDir()
 	cfg := config.Default()
 	cfg.NativeAgent.DefaultProvider = "anthropic"
@@ -101,17 +108,20 @@ func TestResumeSessionReplaysFullTranscriptAndRejectsMissingID(t *testing.T) {
 		t.Fatal("expected error resuming non-existent session ID")
 	}
 
-	// Create a real persisted session with long (>400B) messages, thinking, and tool calls.
+	// Create a real persisted session with long (>400B) messages, leading harness scaffolding, thinking, and tool calls.
 	store, err := harness.OpenSessionStore("", root, "full-replay-test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = harness.DeleteSession("", "", root, "full-replay-test") }()
+	defer func() { _ = harness.DeleteSession("", root, "full-replay-test", "") }()
 
 	longUser := "USER_START " + strings.Repeat("u", 500) + " USER_END"
 	longThink := "THINK_START " + strings.Repeat("t", 400) + " THINK_END"
 	longAssist := "ASSIST_START " + strings.Repeat("a", 600) + " ASSIST_END"
-	uMsg := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: longUser}}}
+	uMsg := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{
+		{Type: "text", Text: "[INTERNAL_SCAFFOLDING_DO_NOT_DISPLAY] @main.go context"},
+		{Type: "text", Text: longUser},
+	}}
 	aMsg := llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{
 		{Type: "thinking", Text: longThink, Signature: "sig"},
 		{Type: "tool_use", ToolCallID: "tc1", ToolName: "Read", Input: json.RawMessage(`{"file_path":"main.go"}`)},
@@ -135,6 +145,9 @@ func TestResumeSessionReplaysFullTranscriptAndRejectsMissingID(t *testing.T) {
 	for _, it := range items {
 		switch it.Kind {
 		case ItemUser:
+			if strings.Contains(it.Text, "INTERNAL_SCAFFOLDING_DO_NOT_DISPLAY") {
+				t.Fatalf("ResumeSession leaked internal user scaffolding into ItemUser bubble: %q", it.Text)
+			}
 			if strings.Contains(it.Text, "USER_END") {
 				foundUser = true
 			}
@@ -154,5 +167,65 @@ func TestResumeSessionReplaysFullTranscriptAndRejectsMissingID(t *testing.T) {
 	}
 	if !foundUser || !foundThink || !foundAssist || !foundTool {
 		t.Fatalf("lossy resume replay: user=%v think=%v assist=%v tool=%v", foundUser, foundThink, foundAssist, foundTool)
+	}
+}
+
+func TestHotReloadAndModelSwitchRebuildCompactionAndFallbacks(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("APPDATA", cfgHome)
+
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.NativeAgent.DefaultProvider = "anthropic"
+	cfg.NativeAgent.DefaultModel = "claude-sonnet-4-5"
+
+	var createdMu sync.Mutex
+	created := map[string]int{}
+	ctrl := NewAgentController(root, cfg, workspace.NewLocalBackend(), nil, nil)
+	ctrl.SetProviderFactory(func(id string, _ config.LLMProviderConfig, _, _ string) (llm.Provider, error) {
+		createdMu.Lock()
+		created[id]++
+		createdMu.Unlock()
+		return noopCoreProvider{}, nil
+	})
+	defer ctrl.Close()
+
+	// Create a persisted session and resume it so ctrl holds a live nativeRunner.
+	store, err := harness.OpenSessionStore("", root, "hot-reload-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = harness.DeleteSession("", root, "hot-reload-test", "") }()
+	uMsg := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "hello"}}}
+	_, _ = store.Append(harness.SessionNode{Kind: harness.NodeMessage, Message: &uMsg})
+	if err := ctrl.ResumeSession("hot-reload-test"); err != nil {
+		t.Fatalf("ResumeSession failed: %v", err)
+	}
+
+	// Hot-reload config adding a separate CompactionProvider (openai) and FallbackModels (gemini).
+	cfg2 := cfg
+	cfg2.NativeAgent.CompactionProvider = "openai"
+	cfg2.NativeAgent.CompactionModel = "gpt-5-mini"
+	cfg2.NativeAgent.FallbackModels = []config.FallbackTarget{{Provider: "gemini", Model: "gemini-3-flash"}}
+	ctrl.UpdateConfig(cfg2)
+	createdMu.Lock()
+	openaiCnt, geminiCnt := created["openai"], created["gemini"]
+	createdMu.Unlock()
+	if openaiCnt == 0 || geminiCnt == 0 {
+		t.Fatalf("UpdateConfig did not rebuild compaction/fallback providers: openai=%d gemini=%d", openaiCnt, geminiCnt)
+	}
+
+	// SetNativeProviderModel must also refresh compaction/fallback wiring for the new active provider.
+	beforeGemini := geminiCnt
+	if err := ctrl.SetNativeProviderModel("openai", "gpt-5.2"); err != nil {
+		t.Fatalf("SetNativeProviderModel failed: %v", err)
+	}
+	createdMu.Lock()
+	afterGemini := created["gemini"]
+	createdMu.Unlock()
+	if afterGemini <= beforeGemini {
+		t.Fatalf("SetNativeProviderModel did not refresh fallback providers: before=%d after=%d", beforeGemini, afterGemini)
 	}
 }

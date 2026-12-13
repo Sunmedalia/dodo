@@ -172,3 +172,54 @@ def top():
 		})
 	}
 }
+
+func TestOutlineRustLifetimesGenericImplAndCppDigitSeparators(t *testing.T) {
+	rustSrc := `pub fn borrow<'a>(x: &'a str, y: &'static str) -> &'a str {
+    let brace = '{';
+    let _ = (brace, y);
+    x
+}
+
+impl<T: Clone> std::convert::From<Vec<T>> for Wrapper<T> where T: std::fmt::Debug {
+    pub fn from_vec(v: Vec<T>) -> Self {
+        let _ = v;
+        todo!()
+    }
+}`
+	rdoc := Open("lifetimes.rs", []byte(rustSrc))
+	rsyms, _ := rdoc.Outline(100)
+	byName := make(map[string]OutlineSymbol, len(rsyms))
+	for _, s := range rsyms {
+		byName[s.Name] = s
+	}
+	if s, ok := byName["borrow()"]; !ok || s.StartLine != 0 || s.EndLine != 4 {
+		t.Fatalf("Rust borrow() with lifetimes/char literal bounds = %+v (ok=%v), want 0..4; all=%+v", s, ok, rsyms)
+	}
+	if s, ok := byName["Wrapper"]; !ok || s.Kind != "impl" || s.StartLine != 6 || s.EndLine != 11 {
+		t.Fatalf("Rust generic trait impl Wrapper bounds = %+v (ok=%v), want impl 6..11; all=%+v", s, ok, rsyms)
+	}
+	if s, ok := byName["Wrapper.from_vec()"]; !ok || s.StartLine != 7 || s.EndLine != 10 {
+		t.Fatalf("Rust Wrapper.from_vec() bounds = %+v (ok=%v), want 7..10; all=%+v", s, ok, rsyms)
+	}
+
+	cppSrc := `class Counter {
+public:
+    int compute() {
+        int big = 1'000'000;
+        int hex = 0xDE'AD;
+        return big + hex;
+    }
+};`
+	cdoc := Open("counter.cpp", []byte(cppSrc))
+	csyms, _ := cdoc.Outline(100)
+	cByName := make(map[string]OutlineSymbol, len(csyms))
+	for _, s := range csyms {
+		cByName[s.Name] = s
+	}
+	if s, ok := cByName["Counter"]; !ok || s.StartLine != 0 || s.EndLine != 7 {
+		t.Fatalf("C++ Counter bounds = %+v (ok=%v), want 0..7; all=%+v", s, ok, csyms)
+	}
+	if s, ok := cByName["Counter.compute()"]; !ok || s.StartLine != 2 || s.EndLine != 6 {
+		t.Fatalf("C++ compute() with digit separators bounds = %+v (ok=%v), want 2..6; all=%+v", s, ok, csyms)
+	}
+}
