@@ -536,22 +536,24 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			modified:   viewMode != "unified",
 			keywords:   "diff review split unified side-by-side",
 			action: func() {
-				next := a.cfg.AgentReview
+				nextMode := "split"
 				if viewMode == "split" {
-					next.DefaultViewMode = "unified"
-				} else {
-					next.DefaultViewMode = "split"
+					nextMode = "unified"
 				}
-				if err := a.persistAgentReview(next); err != nil {
+				if err := a.mutateAgentReview(func(r *config.AgentReviewConfig) error {
+					r.DefaultViewMode = nextMode
+					return nil
+				}); err != nil {
 					a.Toast("Save failed: " + err.Error())
 					return
 				}
-				a.Toast("Diff view mode: " + next.DefaultViewMode)
+				a.Toast("Diff view mode: " + nextMode)
 			},
 			reset: a.makeResetAction("agentReview.defaultViewMode", "Diff View Mode", func() error {
-				next := a.cfg.AgentReview
-				next.DefaultViewMode = ""
-				return a.persistAgentReview(next)
+				return a.mutateAgentReview(func(r *config.AgentReviewConfig) error {
+					r.DefaultViewMode = ""
+					return nil
+				})
 			}),
 		},
 		{
@@ -881,7 +883,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			badge:      boolBadge(na.EffectiveRequireCommandPermission()),
 			badgeStyle: boolBadgeStyle(na.EffectiveRequireCommandPermission()),
 			sourceTag:  a.settingSourceTag("nativeAgent.requireCommandPermission"),
-			modified:   !na.EffectiveRequireCommandPermission(),
+			modified:   na.EffectiveRequireCommandPermission(),
 			keywords:   "require command permission prompt security",
 			action: func() {
 				next := !na.EffectiveRequireCommandPermission()
@@ -1146,13 +1148,31 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("nativeAgent.subagentModel", "Subagent Model", func() error {
-				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+			reset: func() {
+				if a.cfg.FilePath != "" {
+					if err := config.PatchSettings(a.cfg.FilePath, []config.JSONCPatch{
+						{Path: []string{"nativeAgent", "subagentProvider"}, Delete: true},
+						{Path: []string{"nativeAgent", "subagentModel"}, Delete: true},
+					}); err != nil {
+						a.Toast("Reset failed: " + err.Error())
+						return
+					}
+					a.markConfigSelfWrite()
+					a.reloadAfterGlobalSave()
+					a.notifyConfigChanged(a.cfg.FilePath)
+					a.Toast("Reset Subagent Model to default")
+					return
+				}
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
 					c.SubagentProvider = ""
 					c.SubagentModel = ""
 					return nil
-				})
-			}),
+				}); err != nil {
+					a.Toast("Reset failed: " + err.Error())
+					return
+				}
+				a.Toast("Reset Subagent Model to default")
+			},
 		},
 	}
 }
@@ -1258,60 +1278,71 @@ func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 
 func (a *App) buildThemeOverridesConfigItems(v *configPaneView) []configItem {
 	cur := a.cfg.Theme
-	editColor := func(field, label, current string, set func(*config.Theme, string)) configItem {
+	preset := cur
+	if p, ok := config.FindTheme(cur.Name); ok {
+		preset = p.Theme
+	}
+	editColor := func(field, label, current, presetVal string, hexOnly bool) configItem {
+		isMod := strings.TrimSpace(current) != "" && !strings.EqualFold(strings.TrimSpace(current), strings.TrimSpace(presetVal))
+		ph := "#RRGGBB (empty clears override)"
+		det := "Hex #RRGGBB override (empty restores preset color)"
+		if !hexOnly {
+			ph = "Syntax theme name (empty restores preset)"
+			det = "Syntax highlight palette override (empty restores preset)"
+		}
 		return configItem{
 			id:         "theme." + field,
 			category:   "Theme",
 			label:      label,
-			detail:     "Hex #RRGGBB override (empty uses active preset value)",
+			detail:     det,
 			badge:      fallback(current, "(preset)"),
 			badgeStyle: "accent",
+			sourceTag:  a.settingSourceTag("theme." + field),
+			modified:   isMod,
 			action: func() {
 				v.startEdit(&configInlineEdit{
 					title:       label,
-					placeholder: "#RRGGBB (empty clears override)",
+					placeholder: ph,
 					value:       current,
 					onSubmit: func(raw string) bool {
 						val := strings.TrimSpace(raw)
-						if val != "" && !config.ValidHexColor(val) {
+						if hexOnly && val != "" && !config.ValidHexColor(val) {
 							v.setEditError("Enter a valid #RRGGBB hex color (e.g. #1e1e2e)")
 							return false
 						}
-						ov := config.Theme{
-							Background: cur.Background,
-							Foreground: cur.Foreground,
-							Accent:     cur.Accent,
-							Syntax:     cur.Syntax,
-						}
-						set(&ov, val)
-						if err := a.persistThemeOverrides(ov); err != nil {
+						if err := a.persistThemeColorOverride(field, val); err != nil {
 							v.setEditError(err.Error())
 							return false
 						}
-						a.Toast("Updated " + label)
+						if val == "" {
+							a.Toast("Reset " + label + " to preset")
+						} else {
+							a.Toast("Updated " + label)
+						}
 						return true
 					},
 				})
 			},
 			reset: func() {
-				if err := a.resetThemeOverrides(); err != nil {
+				if err := a.persistThemeColorOverride(field, ""); err != nil {
 					a.Toast("Reset failed: " + err.Error())
 					return
 				}
-				a.Toast("Reset theme overrides to preset")
+				a.Toast("Reset " + label + " to preset")
 			},
 		}
 	}
 	return []configItem{
-		editColor("background", "Background Color", cur.Background, func(t *config.Theme, s string) { t.Background = s }),
-		editColor("foreground", "Foreground Color", cur.Foreground, func(t *config.Theme, s string) { t.Foreground = s }),
-		editColor("accent", "Accent Color", cur.Accent, func(t *config.Theme, s string) { t.Accent = s }),
+		editColor("background", "Background Color", cur.Background, preset.Background, true),
+		editColor("foreground", "Foreground Color", cur.Foreground, preset.Foreground, true),
+		editColor("accent", "Accent Color", cur.Accent, preset.Accent, true),
+		editColor("syntax", "Syntax Palette", cur.Syntax, preset.Syntax, false),
 		{
 			id:         "theme.resetOverrides",
 			category:   "Theme",
-			label:      "Reset Custom Color Overrides",
-			detail:     "Clear custom hex overrides and restore active preset colors",
-			badge:      "Reset",
+			label:      "Reset All Custom Color Overrides",
+			detail:     "Clear all custom overrides and restore active preset colors",
+			badge:      "Reset All",
 			badgeStyle: "warning",
 			action: func() {
 				if err := a.resetThemeOverrides(); err != nil {
@@ -1395,6 +1426,7 @@ func (a *App) allSearchableSettings(v *configPaneView, paneID int) []configItem 
 	all = append(all, a.buildGeneralConfigItems(v)...)
 	all = append(all, a.buildDisplayConfigItems(v)...)
 	all = append(all, a.buildSafetyConfigItems(v)...)
+	all = append(all, a.buildThemeOverridesConfigItems(v)...)
 	all = append(all, a.buildAPIKeysConfigItems(v)...)
 	all = append(all, a.buildEndpointsConfigItems(v)...)
 	all = append(all, a.buildAgentsConfigItems(v)...)
@@ -1421,32 +1453,7 @@ func (a *App) allSearchableSettings(v *configPaneView, paneID int) []configItem 
 }
 
 func (a *App) countModifiedSettings(v *configPaneView) int {
-	n := 0
-	for _, it := range a.buildGeneralConfigItems(v) {
-		if it.modified || it.sourceTag != "" {
-			n++
-		}
-	}
-	for _, it := range a.buildDisplayConfigItems(v) {
-		if it.modified || it.sourceTag != "" {
-			n++
-		}
-	}
-	for _, it := range a.buildSafetyConfigItems(v) {
-		if it.modified || it.sourceTag != "" {
-			n++
-		}
-	}
-	if a.cfg.Theme.Name != "" && a.cfg.Theme.Name != config.Default().Theme.Name {
-		n++
-	}
-	if a.cfg.NativeAgent.ReasoningEffort != "" {
-		n++
-	}
-	if a.cfg.NativeAgent.DefaultMode != "" && a.cfg.NativeAgent.DefaultMode != "auto" {
-		n++
-	}
-	return n
+	return len(filterConfigItems(a.allSearchableSettings(v, 0), "", true, true))
 }
 
 // paletteSettingItems generates Command Palette quick actions directly from the
@@ -1483,9 +1490,10 @@ func (a *App) paletteSettingItems() []ModalItem {
 				Detail: meta.Description,
 				Badge:  cur,
 				Action: func() {
-					rev := a.cfg.AgentReview
-					rev.DefaultViewMode = nextMode
-					if err := a.persistAgentReview(rev); err != nil {
+					if err := a.mutateAgentReview(func(r *config.AgentReviewConfig) error {
+						r.DefaultViewMode = nextMode
+						return nil
+					}); err != nil {
 						a.Toast("Save failed: " + err.Error())
 						return
 					}

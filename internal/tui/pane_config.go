@@ -14,6 +14,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
 )
 
 type configPageKind uint8
@@ -102,8 +103,23 @@ type configPaneView struct {
 	hookProjectScope bool
 	skills           []skills.Skill
 	skillsDone       bool
+	wsMCP            []config.DiscoveredMCPServer
+	wsMCPRoot        string
+	wsMCPDone        bool
 	listRect         core.Rect
 	firstRow         int
+}
+
+func splitGraphemes(s string) []string {
+	if s == "" {
+		return nil
+	}
+	var out []string
+	gr := uniseg.NewGraphemes(s)
+	for gr.Next() {
+		out = append(out, gr.Str())
+	}
+	return out
 }
 
 func newConfigPaneView() *configPaneView {
@@ -117,7 +133,7 @@ func (v *configPaneView) startEdit(ed *configInlineEdit) {
 		v.edit = nil
 		return
 	}
-	ed.cursor = len([]rune(ed.value))
+	ed.cursor = len(splitGraphemes(ed.value))
 	ed.errMsg = ""
 	v.edit = ed
 }
@@ -545,7 +561,10 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		hx += bw + 1
 	}
 
-	modCount := a.countModifiedSettings(v)
+	// Compute searchable items once when needed so Modified:N and global/modified
+	// lists stay consistent without rebuilding item lists multiple times per frame.
+	allSearchable := a.allSearchableSettings(v, p.ID)
+	modCount := len(filterConfigItems(allSearchable, "", true, true))
 	modLbl := fmt.Sprintf(" Modified:%d ", modCount)
 	modW := displayWidth(modLbl)
 	modSt := a.styles.Surface.Foreground(a.palette.Muted)
@@ -590,9 +609,19 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		}
 	}
 
-	pageItems := a.buildConfigItems(v, p.ID)
+	useGlobal := v.globalSearch || (cur.kind == configPageRoot && strings.TrimSpace(cur.filter) != "") || (cur.kind == configPageRoot && v.modifiedOnly)
+	var visible []configItem
+	var rawPageCount int
+	if useGlobal {
+		visible = filterConfigItems(allSearchable, cur.filter, v.modifiedOnly, true)
+		rawPageCount = len(visible)
+	} else {
+		pageItems := a.buildConfigItems(v, p.ID)
+		rawPageCount = len(pageItems)
+		visible = filterConfigItems(pageItems, cur.filter, v.modifiedOnly, false)
+	}
 	availRowsNoSearch := max(1, bottomLimit-editH-y)
-	autoSearch := cur.kind == configPageModel && len(pageItems) > availRowsNoSearch
+	autoSearch := cur.kind == configPageModel && rawPageCount > availRowsNoSearch
 
 	// Search / filter bar (supports global cross-category search from Root or Ctrl+F anywhere)
 	if (cur.filtering || cur.filter != "" || v.globalSearch || autoSearch) && y < bottomLimit-editH-1 {
@@ -645,7 +674,6 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	listBottom := bottomLimit - editH
 	listH := max(1, listBottom-y)
 
-	visible := a.visibleConfigItems(v, p.ID)
 	if cur.selected >= len(visible) {
 		cur.selected = max(0, len(visible)-1)
 	}
@@ -782,38 +810,39 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		a.fill(inR, a.styles.Raised)
 		fieldW := max(1, inR.W-2)
 
-		runes := []rune(v.edit.value)
+		clusters := splitGraphemes(v.edit.value)
 		if v.edit.cursor < 0 {
 			v.edit.cursor = 0
 		}
-		if v.edit.cursor > len(runes) {
-			v.edit.cursor = len(runes)
+		if v.edit.cursor > len(clusters) {
+			v.edit.cursor = len(clusters)
 		}
-		shownRunes := runes
+		shownClusters := clusters
 		if v.edit.secret {
-			shownRunes = make([]rune, len(runes))
-			for i := range shownRunes {
-				shownRunes[i] = '•'
+			shownClusters = make([]string, len(clusters))
+			for i := range shownClusters {
+				shownClusters[i] = "•"
 			}
 		}
-		if len(shownRunes) == 0 {
+		if len(shownClusters) == 0 {
 			a.put(inR.X+1, inR.Y, fieldW, fitLabel(v.edit.placeholder, fieldW), a.styles.Raised.Foreground(a.palette.Muted))
 			v.edit.scrollX = 0
 			if focused && a.screen != nil && a.modal == nil {
 				a.screen.ShowCursor(inR.X+1, inR.Y)
 			}
 		} else {
-			curCol := displayWidth(string(shownRunes[:v.edit.cursor]))
+			curCol := displayWidth(strings.Join(shownClusters[:v.edit.cursor], ""))
 			if curCol < v.edit.scrollX {
 				v.edit.scrollX = curCol
 			}
 			if curCol >= v.edit.scrollX+fieldW {
 				v.edit.scrollX = curCol - fieldW + 1
 			}
-			visibleText := sliceDisplayColumns(string(shownRunes), v.edit.scrollX, fieldW)
+			visibleText, actualStart := sliceDisplayColumns(shownClusters, v.edit.scrollX, fieldW)
+			v.edit.scrollX = actualStart
 			a.put(inR.X+1, inR.Y, fieldW, visibleText, a.styles.Raised.Foreground(a.palette.FG))
 			if focused && a.screen != nil && a.modal == nil {
-				cx := min(inR.X+inR.W-1, inR.X+1+(curCol-v.edit.scrollX))
+				cx := min(inR.X+inR.W-1, inR.X+1+max(0, curCol-actualStart))
 				a.screen.ShowCursor(cx, inR.Y)
 			}
 		}
@@ -840,27 +869,47 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	a.put(inner.X+1, hintY, max(0, inner.W-2), fitLabel(hint, max(0, inner.W-2)), a.styles.Surface.Foreground(a.palette.Muted))
 }
 
-func sliceDisplayColumns(s string, startCol, maxCols int) string {
-	if maxCols <= 0 {
-		return ""
+// sliceDisplayColumns slices grapheme clusters starting at or just after
+// startCol (never splitting a wide CJK or emoji grapheme in half) and returns
+// both the visible text and the actual starting display column so cursor
+// positioning stays exact.
+func sliceDisplayColumns(clusters []string, startCol, maxCols int) (string, int) {
+	if maxCols <= 0 || len(clusters) == 0 {
+		return "", 0
 	}
 	var out strings.Builder
 	col := 0
+	actualStart := -1
 	written := 0
-	for _, r := range s {
-		w := displayWidth(string(r))
-		if col+w <= startCol {
+	for _, cl := range clusters {
+		w := displayWidth(cl)
+		if col < startCol {
 			col += w
 			continue
+		}
+		if actualStart < 0 {
+			actualStart = col
 		}
 		if written+w > maxCols {
 			break
 		}
-		out.WriteRune(r)
+		out.WriteString(cl)
 		written += w
 		col += w
 	}
-	return out.String()
+	if actualStart < 0 {
+		actualStart = col
+	}
+	return out.String(), actualStart
+}
+
+func isGraphemeSpace(g string) bool {
+	for _, r := range g {
+		if !unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return g != ""
 }
 
 func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
@@ -875,14 +924,14 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 	v := a.configView(p.ID)
 	cur := v.current()
 
-	// 1. Inline editor active — full cursor navigation & mid-string editing
+	// 1. Inline editor active — full grapheme-safe cursor navigation & mid-string editing
 	if v.edit != nil {
-		runes := []rune(v.edit.value)
+		clusters := splitGraphemes(v.edit.value)
 		if v.edit.cursor < 0 {
 			v.edit.cursor = 0
 		}
-		if v.edit.cursor > len(runes) {
-			v.edit.cursor = len(runes)
+		if v.edit.cursor > len(clusters) {
+			v.edit.cursor = len(clusters)
 		}
 		switch name {
 		case "escape":
@@ -898,24 +947,24 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 				v.edit.cursor--
 			}
 		case "right":
-			if v.edit.cursor < len(runes) {
+			if v.edit.cursor < len(clusters) {
 				v.edit.cursor++
 			}
 		case "home", "ctrl+a":
 			v.edit.cursor = 0
 		case "end", "ctrl+e":
-			v.edit.cursor = len(runes)
+			v.edit.cursor = len(clusters)
 		case "backspace":
 			if v.edit.cursor > 0 {
-				runes = append(runes[:v.edit.cursor-1], runes[v.edit.cursor:]...)
-				v.edit.value = string(runes)
+				clusters = append(clusters[:v.edit.cursor-1], clusters[v.edit.cursor:]...)
+				v.edit.value = strings.Join(clusters, "")
 				v.edit.cursor--
 				v.edit.errMsg = ""
 			}
 		case "delete":
-			if v.edit.cursor < len(runes) {
-				runes = append(runes[:v.edit.cursor], runes[v.edit.cursor+1:]...)
-				v.edit.value = string(runes)
+			if v.edit.cursor < len(clusters) {
+				clusters = append(clusters[:v.edit.cursor], clusters[v.edit.cursor+1:]...)
+				v.edit.value = strings.Join(clusters, "")
 				v.edit.errMsg = ""
 			}
 		case "ctrl+u":
@@ -923,28 +972,28 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			v.edit.cursor = 0
 			v.edit.errMsg = ""
 		case "ctrl+k":
-			v.edit.value = string(runes[:v.edit.cursor])
+			v.edit.value = strings.Join(clusters[:v.edit.cursor], "")
 			v.edit.errMsg = ""
 		case "ctrl+w":
 			pos := v.edit.cursor
-			for pos > 0 && unicode.IsSpace(runes[pos-1]) {
+			for pos > 0 && isGraphemeSpace(clusters[pos-1]) {
 				pos--
 			}
-			for pos > 0 && !unicode.IsSpace(runes[pos-1]) {
+			for pos > 0 && !isGraphemeSpace(clusters[pos-1]) {
 				pos--
 			}
-			runes = append(runes[:pos], runes[v.edit.cursor:]...)
-			v.edit.value = string(runes)
+			clusters = append(clusters[:pos], clusters[v.edit.cursor:]...)
+			v.edit.value = strings.Join(clusters, "")
 			v.edit.cursor = pos
 			v.edit.errMsg = ""
 		default:
 			if txt := ev.Str(); txt != "" && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				ins := []rune(txt)
-				next := make([]rune, 0, len(runes)+len(ins))
-				next = append(next, runes[:v.edit.cursor]...)
+				ins := splitGraphemes(txt)
+				next := make([]string, 0, len(clusters)+len(ins))
+				next = append(next, clusters[:v.edit.cursor]...)
 				next = append(next, ins...)
-				next = append(next, runes[v.edit.cursor:]...)
-				v.edit.value = string(next)
+				next = append(next, clusters[v.edit.cursor:]...)
+				v.edit.value = strings.Join(next, "")
 				v.edit.cursor += len(ins)
 				v.edit.errMsg = ""
 			}

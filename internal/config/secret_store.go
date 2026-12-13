@@ -7,11 +7,42 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
+	"time"
 
 	"dodo/internal/filelock"
 )
+
+const keychainCommandTimeout = 8 * time.Second
+
+func acquireKeychainFileLock(configPath string) (func(), error) {
+	p := strings.TrimSpace(configPath)
+	if p == "" {
+		return func() {}, nil
+	}
+	return filelock.Acquire(AgentSecretsPath(p) + ".keychain")
+}
+
+func normalizeSecretBundleForCompare(b AgentSecretsBundle) AgentSecretsBundle {
+	out := AgentSecretsBundle{}
+	if len(b.Providers) > 0 {
+		if cp, err := cleanProviderSecrets(b.Providers); err == nil && len(cp) > 0 {
+			out.Providers = cp
+		}
+	}
+	if len(b.MCPSecrets) > 0 {
+		if cm, err := cleanBoundMCPSecrets(b.MCPSecrets); err == nil && len(cm) > 0 {
+			out.MCPSecrets = cm
+		}
+	}
+	return out
+}
+
+func secretBundlesEqual(a, b AgentSecretsBundle) bool {
+	return reflect.DeepEqual(normalizeSecretBundleForCompare(a), normalizeSecretBundleForCompare(b))
+}
 
 // SecretStore abstracts persistence of provider API keys and target-bound MCP secrets.
 type SecretStore interface {
@@ -61,9 +92,9 @@ func MigrateSecretStore(src, dst SecretStore) (int, int, error) {
 	if err != nil {
 		return 0, 0, fmt.Errorf("verify readback from %s: %w", dst.BackendName(), err)
 	}
-	if len(verify.Providers) != len(bundle.Providers) || len(verify.MCPSecrets) != len(bundle.MCPSecrets) {
-		return 0, 0, fmt.Errorf("migration verification mismatch: wrote (%d providers, %d mcp) but read (%d, %d)",
-			len(bundle.Providers), len(bundle.MCPSecrets), len(verify.Providers), len(verify.MCPSecrets))
+	if !secretBundlesEqual(bundle, verify) {
+		return 0, 0, fmt.Errorf("migration verification mismatch between %s and %s (wrote %d providers, %d mcp; read %d providers, %d mcp)",
+			src.BackendName(), dst.BackendName(), len(bundle.Providers), len(bundle.MCPSecrets), len(verify.Providers), len(verify.MCPSecrets))
 	}
 	if err := src.SaveAll(AgentSecretsBundle{}); err != nil {
 		return len(bundle.Providers), len(bundle.MCPSecrets), fmt.Errorf("migrated to %s, but failed clearing %s: %w", dst.BackendName(), src.BackendName(), err)

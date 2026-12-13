@@ -89,6 +89,7 @@ type MCPClient struct {
 	blockedEnvNames []string
 	redactMu        sync.Mutex
 	redactedSecrets []string
+	redactedSet     map[string]struct{}
 	transport       string
 	httpClient      *http.Client
 	cmd             *exec.Cmd
@@ -137,6 +138,7 @@ func ConnectMCPWithOptions(ctx context.Context, serverID string, cfg config.MCPS
 		cfg:             cfg,
 		secrets:         opts.Secrets,
 		blockedEnvNames: blockedEnvs,
+		redactedSet:     map[string]struct{}{},
 		transport:       tr,
 		httpClient: &http.Client{
 			Timeout:   time.Duration(cfg.EffectiveTimeoutSec()) * time.Second,
@@ -145,9 +147,7 @@ func ConnectMCPWithOptions(ctx context.Context, serverID string, cfg config.MCPS
 		pending: make(map[int64]chan json.RawMessage),
 	}
 	for _, sv := range opts.Secrets {
-		if len(strings.TrimSpace(sv)) >= 6 {
-			c.redactedSecrets = append(c.redactedSecrets, strings.TrimSpace(sv))
-		}
+		c.addRedactedSecrets([]string{sv})
 	}
 	if tr == "stdio" {
 		if strings.TrimSpace(cfg.Command) == "" {
@@ -315,9 +315,15 @@ func (c *MCPClient) addRedactedSecrets(vals []string) {
 		return
 	}
 	c.redactMu.Lock()
+	if c.redactedSet == nil {
+		c.redactedSet = map[string]struct{}{}
+	}
 	for _, v := range vals {
 		if s := strings.TrimSpace(v); len(s) >= 6 {
-			c.redactedSecrets = append(c.redactedSecrets, s)
+			if _, exists := c.redactedSet[s]; !exists {
+				c.redactedSet[s] = struct{}{}
+				c.redactedSecrets = append(c.redactedSecrets, s)
+			}
 		}
 	}
 	c.redactMu.Unlock()
@@ -711,13 +717,17 @@ func (c *MCPClient) notify(ctx context.Context, method string, params any) error
 	if c.transport == "http" {
 		resp, err := c.postHTTP(ctx, encoded)
 		if err != nil {
-			return err
+			return errors.New(c.redact(err.Error()))
 		}
 		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if msg := c.redact(strings.TrimSpace(string(body))); msg != "" {
+				return fmt.Errorf("mcp http status %d: %s", resp.StatusCode, msg)
+			}
 			return fmt.Errorf("mcp http status %d", resp.StatusCode)
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 		return nil
 	}
 	return c.writeLine(encoded)
@@ -809,15 +819,15 @@ func (c *MCPClient) call(ctx context.Context, method string, params any) (json.R
 		if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 			msg, err := readSSEResponse(limited, id)
 			if err != nil {
-				return nil, err
+				return nil, errors.New(c.redact(err.Error()))
 			}
-			return unwrapJSONRPCResult(msg)
+			return c.unwrapResult(msg)
 		}
 		body, err := io.ReadAll(limited)
 		if err != nil {
-			return nil, err
+			return nil, errors.New(c.redact(err.Error()))
 		}
-		return unwrapJSONRPCResult(body)
+		return c.unwrapResult(body)
 	}
 
 	ch := make(chan json.RawMessage, 1)
@@ -850,8 +860,16 @@ func (c *MCPClient) call(ctx context.Context, method string, params any) (json.R
 		if !ok {
 			return nil, errors.New("mcp stdio connection closed")
 		}
-		return unwrapJSONRPCResult(line)
+		return c.unwrapResult(line)
 	}
+}
+
+func (c *MCPClient) unwrapResult(raw []byte) (json.RawMessage, error) {
+	res, err := unwrapJSONRPCResult(raw)
+	if err != nil {
+		return nil, errors.New(c.redact(err.Error()))
+	}
+	return res, nil
 }
 
 // readSSEResponse scans a Streamable HTTP SSE body for the JSON-RPC response

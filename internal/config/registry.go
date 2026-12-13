@@ -310,7 +310,7 @@ func SettingMetadata() []SettingMeta {
 			Description: "Show HH:MM timestamp markers on transcript turns",
 			Keywords:    []string{"timestamp", "time", "clock", "transcript"},
 			Type:        "boolean",
-			Default:     false,
+			Default:     true,
 			Scope:       "both",
 		},
 
@@ -381,7 +381,7 @@ func SettingMetadata() []SettingMeta {
 			Description: "Prompt before running shell commands in auto mode",
 			Keywords:    []string{"permission", "confirm", "prompt", "command", "security"},
 			Type:        "boolean",
-			Default:     true,
+			Default:     false,
 			Scope:       "both",
 			TrustGated:  true,
 		},

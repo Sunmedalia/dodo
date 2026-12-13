@@ -158,6 +158,463 @@ func sameCanonicalPath(a, b string) bool {
 	return ca == cb
 }
 
+// deleteAllFold removes every key in m matching name case-insensitively and
+// reports whether at least one matching key was removed.
+func deleteAllFold(m map[string]json.RawMessage, name string) bool {
+	removed := false
+	for k := range m {
+		if strings.EqualFold(k, name) {
+			delete(m, k)
+			removed = true
+		}
+	}
+	return removed
+}
+
+// canonicalizeKnownKeys rewrites keys in m to their canonical casing using
+// knownByLower (lowercase -> canonical) and detects duplicate keys that differ
+// only in ASCII case (which Go's encoding/json would match unpredictably).
+// Colliding keys are omitted from out and returned in collisions.
+func canonicalizeKnownKeys(m map[string]json.RawMessage, knownByLower map[string]string) (out map[string]json.RawMessage, collisions []string) {
+	out = make(map[string]json.RawMessage, len(m))
+	counts := make(map[string]int, len(m))
+	for k := range m {
+		counts[strings.ToLower(k)]++
+	}
+	collided := map[string]bool{}
+	for lower, n := range counts {
+		if n > 1 {
+			collided[lower] = true
+			if canon, ok := knownByLower[lower]; ok {
+				collisions = append(collisions, canon)
+			} else {
+				collisions = append(collisions, lower)
+			}
+		}
+	}
+	sort.Strings(collisions)
+	for k, v := range m {
+		lower := strings.ToLower(k)
+		if collided[lower] {
+			continue
+		}
+		if canon, ok := knownByLower[lower]; ok {
+			out[canon] = v
+		} else {
+			out[k] = v
+		}
+	}
+	return out, collisions
+}
+
+func makeLowerLookup(keys ...string) map[string]string {
+	m := make(map[string]string, len(keys))
+	for _, k := range keys {
+		m[strings.ToLower(k)] = k
+	}
+	return m
+}
+
+var (
+	topLevelCanonicalKeys = makeLowerLookup(
+		"$schema", "activityIcons", "mouseCapture", "trustedFolders", "shell", "shellArgs",
+		"terminalScrollback", "extraPaths", "tools", "theme", "keybindings", "agents",
+		"defaultAgent", "agentReview", "nativeAgent", "secretBackend",
+	)
+	untrustedTopAllowlist = makeLowerLookup(
+		"$schema", "activityIcons", "mouseCapture", "terminalScrollback",
+		"theme", "keybindings", "agentReview", "nativeAgent",
+	)
+	themeAllowlist = makeLowerLookup(
+		"name", "background", "foreground", "accent", "syntax",
+	)
+	agentReviewAllowlist = makeLowerLookup(
+		"autoSaveOnReject", "autoAttachContext", "defaultViewMode",
+	)
+	nativeAgentCanonicalKeys = makeLowerLookup(
+		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
+		"subagentProvider", "subagentModel", "defaultMode", "reasoningEffort",
+		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
+		"autoCompact", "compactionThreshold", "enableRepoMap", "sandboxCommands",
+		"sensitiveFilePolicy", "requireCommandPermission", "permissionTimeoutSec",
+		"providers", "hooks", "mcpServers", "skills", "ui",
+	)
+	untrustedNativeSafeScalarKeys = makeLowerLookup(
+		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
+		"subagentProvider", "subagentModel", "reasoningEffort",
+		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
+		"autoCompact", "compactionThreshold", "enableRepoMap", "permissionTimeoutSec",
+	)
+	nativeUIAllowlist     = makeLowerLookup("thinkingDisplay", "showToolArgs", "showTimestamps")
+	nativeSkillsCanonical = makeLowerLookup("disabled", "extraDirs")
+	nativeSkillsUntrusted = makeLowerLookup("disabled")
+	providerCanonicalKeys = makeLowerLookup(
+		"kind", "name", "baseURL", "apiKeyEnv", "defaultModel", "contextWindow",
+		"maxOutputTokens", "models", "headers", "useSSHNetwork", "allowInsecureHTTP",
+		"timeoutSec", "disabled",
+	)
+	untrustedProviderAllowlist = makeLowerLookup(
+		"name", "defaultModel", "contextWindow", "maxOutputTokens", "models", "timeoutSec", "disabled",
+	)
+	acpAgentCanonicalKeys = makeLowerLookup(
+		"name", "command", "args", "env", "initTimeoutSec", "permissionTimeoutSec",
+		"sensitiveFilePolicy", "enableFS", "enableTerminal", "requireTerminalPermission",
+		"hooks", "inheritHooks", "disabled",
+	)
+)
+
+func sensitiveFilePolicyRank(pol string) int {
+	switch strings.ToLower(strings.TrimSpace(pol)) {
+	case "allow":
+		return 0
+	case "block":
+		return 2
+	default: // "", "confirm"
+		return 1
+	}
+}
+
+func filterObjectStrictAllowlist(raw json.RawMessage, allow map[string]string, prefix string, skipped *[]string) (json.RawMessage, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err
+	}
+	if obj == nil {
+		return nil, nil
+	}
+	canon, collisions := canonicalizeKnownKeys(obj, allow)
+	for _, col := range collisions {
+		*skipped = append(*skipped, prefix+"."+col)
+	}
+	out := make(map[string]json.RawMessage, len(canon))
+	for k, v := range canon {
+		if ck, ok := allow[strings.ToLower(k)]; ok {
+			out[ck] = v
+		} else {
+			*skipped = append(*skipped, prefix+"."+k)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(out)
+}
+
+func sanitizeUntrustedProjectLayer(c *Config, rawMap map[string]json.RawMessage) (map[string]json.RawMessage, []string, error) {
+	var skipped []string
+	canonTop, collisions := canonicalizeKnownKeys(rawMap, topLevelCanonicalKeys)
+	for _, col := range collisions {
+		skipped = append(skipped, col)
+	}
+
+	cleanTop := make(map[string]json.RawMessage, len(canonTop))
+	for k, v := range canonTop {
+		ck, ok := untrustedTopAllowlist[strings.ToLower(k)]
+		if !ok {
+			skipped = append(skipped, k)
+			continue
+		}
+		switch ck {
+		case "theme":
+			filtered, err := filterObjectStrictAllowlist(v, themeAllowlist, "theme", &skipped)
+			if err != nil {
+				return nil, nil, fmt.Errorf("theme: %w", err)
+			}
+			if len(filtered) > 0 {
+				cleanTop["theme"] = filtered
+			}
+		case "agentReview":
+			filtered, err := filterObjectStrictAllowlist(v, agentReviewAllowlist, "agentReview", &skipped)
+			if err != nil {
+				return nil, nil, fmt.Errorf("agentReview: %w", err)
+			}
+			if len(filtered) > 0 {
+				cleanTop["agentReview"] = filtered
+			}
+		case "nativeAgent":
+			filtered, err := sanitizeUntrustedNativeAgent(c, v, &skipped)
+			if err != nil {
+				return nil, nil, fmt.Errorf("nativeAgent: %w", err)
+			}
+			if len(filtered) > 0 {
+				cleanTop["nativeAgent"] = filtered
+			}
+		default:
+			cleanTop[ck] = v
+		}
+	}
+	return cleanTop, skipped, nil
+}
+
+func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]string) (json.RawMessage, error) {
+	var naObj map[string]json.RawMessage
+	if err := json.Unmarshal(naRaw, &naObj); err != nil {
+		return nil, err
+	}
+	if naObj == nil {
+		return nil, nil
+	}
+	canonNA, collisions := canonicalizeKnownKeys(naObj, nativeAgentCanonicalKeys)
+	for _, col := range collisions {
+		*skipped = append(*skipped, "nativeAgent."+col)
+	}
+
+	cleanNA := make(map[string]json.RawMessage, len(canonNA))
+	baseMode := c.NativeAgent.EffectiveMode()
+	basePolicyRank := sensitiveFilePolicyRank(c.NativeAgent.EffectiveSensitiveFilePolicy())
+
+	for k, v := range canonNA {
+		lower := strings.ToLower(k)
+		if ck, ok := untrustedNativeSafeScalarKeys[lower]; ok {
+			cleanNA[ck] = v
+			continue
+		}
+		switch lower {
+		case "defaultmode":
+			var mode string
+			if err := json.Unmarshal(v, &mode); err != nil {
+				return nil, fmt.Errorf("defaultMode: %w", err)
+			}
+			norm, valid := NormalizeAgentMode(mode)
+			if !valid {
+				// Let final validator report invalid mode name cleanly.
+				cleanNA["defaultMode"] = v
+				continue
+			}
+			if norm == "bypass" {
+				*skipped = append(*skipped, "nativeAgent.defaultMode=bypass")
+				continue
+			}
+			// Never permit an untrusted repository to escalate a read-only/ask base mode
+			// (plan/ask/review) to a writable mode (auto).
+			if !IsWritableMode(baseMode) && IsWritableMode(norm) {
+				*skipped = append(*skipped, "nativeAgent.defaultMode="+norm)
+				continue
+			}
+			cleanNA["defaultMode"] = v
+
+		case "sandboxcommands":
+			var sb bool
+			if err := json.Unmarshal(v, &sb); err != nil {
+				return nil, fmt.Errorf("sandboxCommands: %w", err)
+			}
+			if !sb && c.NativeAgent.SandboxCommands {
+				*skipped = append(*skipped, "nativeAgent.sandboxCommands=false")
+				continue
+			}
+			if sb {
+				cleanNA["sandboxCommands"] = v
+			}
+
+		case "requirecommandpermission":
+			var req bool
+			if err := json.Unmarshal(v, &req); err != nil {
+				return nil, fmt.Errorf("requireCommandPermission: %w", err)
+			}
+			if !req {
+				*skipped = append(*skipped, "nativeAgent.requireCommandPermission=false")
+				continue
+			}
+			cleanNA["requireCommandPermission"] = v
+
+		case "sensitivefilepolicy":
+			var pol string
+			if err := json.Unmarshal(v, &pol); err != nil {
+				return nil, fmt.Errorf("sensitiveFilePolicy: %w", err)
+			}
+			norm := strings.ToLower(strings.TrimSpace(pol))
+			if norm == "allow" || (norm != "" && sensitiveFilePolicyRank(norm) < basePolicyRank) {
+				*skipped = append(*skipped, "nativeAgent.sensitiveFilePolicy="+norm)
+				continue
+			}
+			cleanNA["sensitiveFilePolicy"] = v
+
+		case "ui":
+			filtered, err := filterObjectStrictAllowlist(v, nativeUIAllowlist, "nativeAgent.ui", skipped)
+			if err != nil {
+				return nil, fmt.Errorf("ui: %w", err)
+			}
+			if len(filtered) > 0 {
+				cleanNA["ui"] = filtered
+			}
+
+		case "skills":
+			filtered, err := filterObjectStrictAllowlist(v, nativeSkillsUntrusted, "nativeAgent.skills", skipped)
+			if err != nil {
+				return nil, fmt.Errorf("skills: %w", err)
+			}
+			if len(filtered) > 0 {
+				cleanNA["skills"] = filtered
+			}
+
+		case "providers":
+			var provMap map[string]json.RawMessage
+			if err := json.Unmarshal(v, &provMap); err != nil {
+				return nil, fmt.Errorf("providers: %w", err)
+			}
+			cleanProv := make(map[string]json.RawMessage, len(provMap))
+			for pid, singleRaw := range provMap {
+				if _, existsGlobal := c.NativeAgent.Providers[pid]; !existsGlobal {
+					*skipped = append(*skipped, "nativeAgent.providers."+pid)
+					continue
+				}
+				filtered, err := filterObjectStrictAllowlist(singleRaw, untrustedProviderAllowlist, "nativeAgent.providers."+pid, skipped)
+				if err != nil {
+					return nil, fmt.Errorf("providers.%s: %w", pid, err)
+				}
+				if len(filtered) > 0 {
+					cleanProv[pid] = filtered
+				}
+			}
+			if len(cleanProv) > 0 {
+				enc, err := json.Marshal(cleanProv)
+				if err != nil {
+					return nil, err
+				}
+				cleanNA["providers"] = enc
+			}
+
+		default:
+			*skipped = append(*skipped, "nativeAgent."+k)
+		}
+	}
+	if len(cleanNA) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(cleanNA)
+}
+
+func canonicalizeTrustedProjectLayer(rawMap map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	canonTop, cols := canonicalizeKnownKeys(rawMap, topLevelCanonicalKeys)
+	if len(cols) > 0 {
+		return nil, fmt.Errorf("duplicate case-colliding key(s): %s", strings.Join(cols, ", "))
+	}
+	if raw, ok := canonTop["theme"]; ok {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("theme: %w", err)
+		}
+		if obj != nil {
+			cObj, cCols := canonicalizeKnownKeys(obj, themeAllowlist)
+			if len(cCols) > 0 {
+				return nil, fmt.Errorf("theme: duplicate case-colliding key(s): %s", strings.Join(cCols, ", "))
+			}
+			if enc, err := json.Marshal(cObj); err == nil {
+				canonTop["theme"] = enc
+			}
+		}
+	}
+	if raw, ok := canonTop["agentReview"]; ok {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("agentReview: %w", err)
+		}
+		if obj != nil {
+			cObj, cCols := canonicalizeKnownKeys(obj, agentReviewAllowlist)
+			if len(cCols) > 0 {
+				return nil, fmt.Errorf("agentReview: duplicate case-colliding key(s): %s", strings.Join(cCols, ", "))
+			}
+			if enc, err := json.Marshal(cObj); err == nil {
+				canonTop["agentReview"] = enc
+			}
+		}
+	}
+	if raw, ok := canonTop["agents"]; ok {
+		var agMap map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &agMap); err != nil {
+			return nil, fmt.Errorf("agents: %w", err)
+		}
+		for aid, aRaw := range agMap {
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(aRaw, &obj); err != nil {
+				return nil, fmt.Errorf("agents.%s: %w", aid, err)
+			}
+			if obj != nil {
+				cObj, cCols := canonicalizeKnownKeys(obj, acpAgentCanonicalKeys)
+				if len(cCols) > 0 {
+					return nil, fmt.Errorf("agents.%s: duplicate case-colliding key(s): %s", aid, strings.Join(cCols, ", "))
+				}
+				if enc, err := json.Marshal(cObj); err == nil {
+					agMap[aid] = enc
+				}
+			}
+		}
+		if enc, err := json.Marshal(agMap); err == nil {
+			canonTop["agents"] = enc
+		}
+	}
+	if raw, ok := canonTop["nativeAgent"]; ok {
+		var naObj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &naObj); err != nil {
+			return nil, fmt.Errorf("nativeAgent: %w", err)
+		}
+		if naObj != nil {
+			cNA, cCols := canonicalizeKnownKeys(naObj, nativeAgentCanonicalKeys)
+			if len(cCols) > 0 {
+				return nil, fmt.Errorf("nativeAgent: duplicate case-colliding key(s): %s", strings.Join(cCols, ", "))
+			}
+			if uiRaw, hasUI := cNA["ui"]; hasUI {
+				var obj map[string]json.RawMessage
+				if err := json.Unmarshal(uiRaw, &obj); err != nil {
+					return nil, fmt.Errorf("nativeAgent.ui: %w", err)
+				}
+				if obj != nil {
+					cObj, uCols := canonicalizeKnownKeys(obj, nativeUIAllowlist)
+					if len(uCols) > 0 {
+						return nil, fmt.Errorf("nativeAgent.ui: duplicate case-colliding key(s): %s", strings.Join(uCols, ", "))
+					}
+					if enc, err := json.Marshal(cObj); err == nil {
+						cNA["ui"] = enc
+					}
+				}
+			}
+			if skRaw, hasSK := cNA["skills"]; hasSK {
+				var obj map[string]json.RawMessage
+				if err := json.Unmarshal(skRaw, &obj); err != nil {
+					return nil, fmt.Errorf("nativeAgent.skills: %w", err)
+				}
+				if obj != nil {
+					cObj, sCols := canonicalizeKnownKeys(obj, nativeSkillsCanonical)
+					if len(sCols) > 0 {
+						return nil, fmt.Errorf("nativeAgent.skills: duplicate case-colliding key(s): %s", strings.Join(sCols, ", "))
+					}
+					if enc, err := json.Marshal(cObj); err == nil {
+						cNA["skills"] = enc
+					}
+				}
+			}
+			if pRaw, hasP := cNA["providers"]; hasP {
+				var pMap map[string]json.RawMessage
+				if err := json.Unmarshal(pRaw, &pMap); err != nil {
+					return nil, fmt.Errorf("nativeAgent.providers: %w", err)
+				}
+				for pid, sRaw := range pMap {
+					var obj map[string]json.RawMessage
+					if err := json.Unmarshal(sRaw, &obj); err != nil {
+						return nil, fmt.Errorf("nativeAgent.providers.%s: %w", pid, err)
+					}
+					if obj != nil {
+						cObj, pCols := canonicalizeKnownKeys(obj, providerCanonicalKeys)
+						if len(pCols) > 0 {
+							return nil, fmt.Errorf("nativeAgent.providers.%s: duplicate case-colliding key(s): %s", pid, strings.Join(pCols, ", "))
+						}
+						if enc, err := json.Marshal(cObj); err == nil {
+							pMap[pid] = enc
+						}
+					}
+				}
+				if enc, err := json.Marshal(pMap); err == nil {
+					cNA["providers"] = enc
+				}
+			}
+			if enc, err := json.Marshal(cNA); err == nil {
+				canonTop["nativeAgent"] = enc
+			}
+		}
+	}
+	return canonTop, nil
+}
+
 // applyConfigLayer merges a single JSON/JSONC file onto c, enforcing the graded
 // trust boundary when source == SourceProject.
 func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, trusted bool) error {
@@ -182,110 +639,28 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		return "", nil, false
 	}
 
-	var skipped []string
 	isProject := source == SourceProject
 
-	// trustedFolders is NEVER permitted from project config.
-	if k, _, ok := findKey(rawMap, "trustedFolders"); ok && isProject {
-		delete(rawMap, k)
-		c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("project config %s: ignoring trustedFolders (global-only)", filepath.Base(path)))
+	// trustedFolders and secretBackend are ALWAYS global-only and stripped
+	// case-insensitively across all matching keys in any project config.
+	if isProject {
+		if deleteAllFold(rawMap, "trustedFolders") {
+			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("project config %s: ignoring trustedFolders (global-only)", filepath.Base(path)))
+		}
+		if deleteAllFold(rawMap, "secretBackend") {
+			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("project config %s: ignoring secretBackend (global-only)", filepath.Base(path)))
+		}
 	}
 
-	// Enforce graded trust boundary for untrusted project configs.
+	// Enforce graded trust boundary for untrusted project configs via strict
+	// default-deny allowlist; canonicalize & reject case-colliding keys on trusted
+	// project configs as well.
 	if isProject && !trusted {
-		for _, gated := range []string{"shell", "shellArgs", "extraPaths", "tools", "agents", "secretBackend"} {
-			if k, _, ok := findKey(rawMap, gated); ok {
-				delete(rawMap, k)
-				skipped = append(skipped, gated)
-			}
+		cleanTop, skipped, err := sanitizeUntrustedProjectLayer(c, rawMap)
+		if err != nil {
+			return fmt.Errorf("config: %w", err)
 		}
-		if naKey, naRaw, ok := findKey(rawMap, "nativeAgent"); ok {
-			naObj := map[string]json.RawMessage{}
-			if err := json.Unmarshal(naRaw, &naObj); err != nil {
-				return fmt.Errorf("nativeAgent: %w", err)
-			}
-			for _, gated := range []string{"hooks", "mcpServers"} {
-				if k, _, exists := findKey(naObj, gated); exists {
-					delete(naObj, k)
-					skipped = append(skipped, "nativeAgent."+gated)
-				}
-			}
-			if k, raw, exists := findKey(naObj, "defaultMode"); exists {
-				var mode string
-				if json.Unmarshal(raw, &mode) == nil && strings.EqualFold(strings.TrimSpace(mode), "bypass") {
-					delete(naObj, k)
-					skipped = append(skipped, "nativeAgent.defaultMode=bypass")
-				}
-			}
-			if k, raw, exists := findKey(naObj, "sandboxCommands"); exists {
-				var sb bool
-				if json.Unmarshal(raw, &sb) == nil && !sb && c.NativeAgent.SandboxCommands {
-					delete(naObj, k)
-					skipped = append(skipped, "nativeAgent.sandboxCommands=false")
-				}
-			}
-			if k, raw, exists := findKey(naObj, "requireCommandPermission"); exists {
-				var req bool
-				if json.Unmarshal(raw, &req) == nil && !req {
-					delete(naObj, k)
-					skipped = append(skipped, "nativeAgent.requireCommandPermission=false")
-				}
-			}
-			if k, raw, exists := findKey(naObj, "sensitiveFilePolicy"); exists {
-				var pol string
-				if json.Unmarshal(raw, &pol) == nil && strings.EqualFold(strings.TrimSpace(pol), "allow") {
-					delete(naObj, k)
-					skipped = append(skipped, "nativeAgent.sensitiveFilePolicy=allow")
-				}
-			}
-			if skKey, skRaw, exists := findKey(naObj, "skills"); exists {
-				skObj := map[string]json.RawMessage{}
-				if json.Unmarshal(skRaw, &skObj) == nil {
-					if ek, _, hasExtra := findKey(skObj, "extraDirs"); hasExtra {
-						delete(skObj, ek)
-						skipped = append(skipped, "nativeAgent.skills.extraDirs")
-						if enc, err := json.Marshal(skObj); err == nil {
-							naObj[skKey] = enc
-						}
-					}
-				}
-			}
-			if pKey, pRaw, exists := findKey(naObj, "providers"); exists {
-				provMap := map[string]json.RawMessage{}
-				if json.Unmarshal(pRaw, &provMap) == nil {
-					for pid, singleRaw := range provMap {
-						pObj := map[string]json.RawMessage{}
-						if json.Unmarshal(singleRaw, &pObj) != nil {
-							continue
-						}
-						changed := false
-						for _, pg := range []string{"baseURL", "headers", "allowInsecureHTTP", "useSSHNetwork"} {
-							if gk, _, has := findKey(pObj, pg); has {
-								delete(pObj, gk)
-								skipped = append(skipped, fmt.Sprintf("nativeAgent.providers.%s.%s", pid, pg))
-								changed = true
-							}
-						}
-						if _, existsGlobal := c.NativeAgent.Providers[pid]; !existsGlobal {
-							delete(provMap, pid)
-							skipped = append(skipped, fmt.Sprintf("nativeAgent.providers.%s", pid))
-							continue
-						}
-						if changed {
-							if enc, err := json.Marshal(pObj); err == nil {
-								provMap[pid] = enc
-							}
-						}
-					}
-					if enc, err := json.Marshal(provMap); err == nil {
-						naObj[pKey] = enc
-					}
-				}
-			}
-			if enc, err := json.Marshal(naObj); err == nil {
-				rawMap[naKey] = enc
-			}
-		}
+		rawMap = cleanTop
 		if len(skipped) > 0 {
 			sort.Strings(skipped)
 			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf(
@@ -293,6 +668,12 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 				filepath.Base(path), strings.Join(skipped, ", "),
 			))
 		}
+	} else if isProject {
+		canonTop, err := canonicalizeTrustedProjectLayer(rawMap)
+		if err != nil {
+			return fmt.Errorf("config %s: %w", filepath.Base(path), err)
+		}
+		rawMap = canonTop
 	}
 
 	// Record provenance for all remaining keys in this layer.
@@ -447,22 +828,23 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		}
 		mergedNA.Providers = mergedProviders
 
-		// MCPServers: per-key merge when project layer specifies mcpServers.
+		// MCPServers: project-level .dodo/config.json(c) mcpServers MUST stay
+		// workspace-scoped in c.ProjectMCPServers and NEVER merge into global
+		// c.NativeAgent.MCPServers (which would bypass WorkspaceScope env scrubbing
+		// and allow hijacking global BoundMCPSecret entries).
 		if isProject {
-			mergedMCP := CloneMCPServersMap(prevNative.MCPServers)
+			mergedNA.MCPServers = CloneMCPServersMap(prevNative.MCPServers)
 			if len(naPartial.MCPServers) > 0 {
-				if mergedMCP == nil {
-					mergedMCP = map[string]MCPServerConfig{}
-				}
+				projMCP := make(map[string]MCPServerConfig, len(naPartial.MCPServers))
 				for id, mRaw := range naPartial.MCPServers {
-					srv := mergedMCP[id]
+					var srv MCPServerConfig
 					if err := json.Unmarshal(mRaw, &srv); err != nil {
 						return fmt.Errorf("nativeAgent.mcpServers.%s: %w", id, err)
 					}
-					mergedMCP[id] = srv
+					projMCP[id] = srv
 				}
+				c.ProjectMCPServers = projMCP
 			}
-			mergedNA.MCPServers = mergedMCP
 		}
 
 		// UI & Skills: merge onto prevNative so partial project UI overrides don't clear sibling fields.
@@ -552,6 +934,11 @@ func finalizeLoadedConfig(c *Config) error {
 	}
 	if err := c.normalizeNativeAgent(); err != nil {
 		return err
+	}
+	for id, srv := range c.ProjectMCPServers {
+		if err := ValidateMCPServerConfig(id, srv); err != nil {
+			return fmt.Errorf("project nativeAgent.mcpServers.%s: %w", id, err)
+		}
 	}
 	if !ValidActivityIconMode(c.ActivityIcons) {
 		return fmt.Errorf("activityIcons must be auto, nerd, unicode, or ascii")

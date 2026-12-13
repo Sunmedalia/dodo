@@ -51,13 +51,13 @@ func BuildJSONSchema() map[string]any {
 		"properties": map[string]any{
 			"event": map[string]any{
 				"type":        "string",
-				"enum":        []string{"PreToolUse", "PostToolUse", "PostEdit", "Stop", "UserPromptSubmit"},
+				"enum":        []string{"PreToolUse", "PostToolUse", "PostEdit", "Stop"},
 				"description": "Lifecycle event triggering this hook",
 			},
 			"matchTool":  map[string]any{"type": "string", "description": "Optional tool name or '*' wildcard"},
 			"command":    map[string]any{"type": "string", "description": "Executable binary or script path"},
 			"args":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"timeoutSec": map[string]any{"type": "integer", "minimum": 0, "maximum": 300, "default": 15},
+			"timeoutSec": map[string]any{"type": "integer", "minimum": 0, "maximum": 120, "default": 15},
 			"disabled":   map[string]any{"type": "boolean", "default": false},
 		},
 		"required": []string{"event", "command"},
@@ -66,16 +66,16 @@ func BuildJSONSchema() map[string]any {
 	modelSchema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"id":               map[string]any{"type": "string"},
-			"name":             map[string]any{"type": "string"},
-			"contextWindow":    map[string]any{"type": "integer", "minimum": 0},
-			"maxOutputTokens":  map[string]any{"type": "integer", "minimum": 0},
-			"inputPricePerM":   map[string]any{"type": "number", "minimum": 0},
-			"outputPricePerM":  map[string]any{"type": "number", "minimum": 0},
-			"cacheReadPerM":    map[string]any{"type": "number", "minimum": 0},
-			"cacheWritePerM":   map[string]any{"type": "number", "minimum": 0},
-			"supportsThinking": map[string]any{"type": "boolean"},
-			"supportsTools":    map[string]any{"type": "boolean"},
+			"id":                     map[string]any{"type": "string"},
+			"name":                   map[string]any{"type": "string"},
+			"contextWindow":          map[string]any{"type": "integer", "minimum": 0},
+			"maxOutputTokens":        map[string]any{"type": "integer", "minimum": 0},
+			"inputPricePerMTok":      map[string]any{"type": "number", "minimum": 0},
+			"outputPricePerMTok":     map[string]any{"type": "number", "minimum": 0},
+			"cacheReadPricePerMTok":  map[string]any{"type": "number", "minimum": 0},
+			"cacheWritePricePerMTok": map[string]any{"type": "number", "minimum": 0},
+			"supportsThinking":       map[string]any{"type": "boolean"},
+			"supportsTools":          map[string]any{"type": "boolean"},
 		},
 		"required": []string{"id"},
 	}
@@ -154,7 +154,17 @@ func BuildJSONSchema() map[string]any {
 			"theme": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"name":       propFromMeta("theme.name", nil),
+					"name": func() map[string]any {
+						p := propFromMeta("theme.name", nil)
+						if enumVals, ok := p["enum"]; ok {
+							delete(p, "enum")
+							p["anyOf"] = []any{
+								map[string]any{"enum": enumVals},
+								map[string]any{"type": "string"},
+							}
+						}
+						return p
+					}(),
 					"background": propFromMeta("theme.background", map[string]any{"pattern": hexPattern}),
 					"foreground": propFromMeta("theme.foreground", map[string]any{"pattern": hexPattern}),
 					"accent":     propFromMeta("theme.accent", map[string]any{"pattern": hexPattern}),

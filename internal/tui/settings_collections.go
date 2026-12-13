@@ -474,7 +474,15 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 											}
 										}
 										if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+											if c.Providers == nil {
+												c.Providers = map[string]config.LLMProviderConfig{}
+											}
 											cur := c.Providers[pID]
+											if len(cur.Models) == 0 {
+												if def, ok := config.DefaultNativeAgentProviders()[pID]; ok {
+													cur.Models = append([]config.ModelConfig(nil), def.Models...)
+												}
+											}
 											if idx < len(cur.Models) {
 												cur.Models[idx].ContextWindow = cw
 												cur.Models[idx].MaxOutputTokens = mo
@@ -497,7 +505,15 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 							Badge:  "Delete",
 							Action: func() {
 								if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+									if c.Providers == nil {
+										c.Providers = map[string]config.LLMProviderConfig{}
+									}
 									cur := c.Providers[pID]
+									if len(cur.Models) == 0 {
+										if def, ok := config.DefaultNativeAgentProviders()[pID]; ok {
+											cur.Models = append([]config.ModelConfig(nil), def.Models...)
+										}
+									}
 									if idx >= 0 && idx < len(cur.Models) {
 										cur.Models = append(cur.Models[:idx], cur.Models[idx+1:]...)
 									}
@@ -552,7 +568,15 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 						mc.MaxOutputTokens = n
 					}
 					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+						if c.Providers == nil {
+							c.Providers = map[string]config.LLMProviderConfig{}
+						}
 						cur := c.Providers[pID]
+						if len(cur.Models) == 0 {
+							if def, ok := config.DefaultNativeAgentProviders()[pID]; ok {
+								cur.Models = append([]config.ModelConfig(nil), def.Models...)
+							}
+						}
 						cur.Models = append(cur.Models, mc)
 						c.Providers[pID] = cur
 						return nil
@@ -1021,28 +1045,36 @@ func (a *App) buildAgentHooksConfigItems(v *configPaneView, aid string) []config
 							Label: "Toggle Enabled",
 							Badge: boolBadge(h.Disabled),
 							Action: func() {
-								_ = a.persistAgentsConfig(func(m map[string]config.AgentConfig) error {
+								nextDisabled := !h.Disabled
+								if err := a.persistAgentsConfig(func(m map[string]config.AgentConfig) error {
 									cur := m[aid]
 									if idx < len(cur.Hooks) {
-										cur.Hooks[idx].Disabled = !cur.Hooks[idx].Disabled
+										cur.Hooks[idx].Disabled = nextDisabled
 									}
 									m[aid] = cur
 									return nil
-								})
+								}); err != nil {
+									a.Toast("Save agent hook failed: " + err.Error())
+									return
+								}
+								a.Toast("Agent hook: " + boolBadge(!nextDisabled))
 							},
 						},
 						{
 							Label: "Delete Hook",
 							Badge: "Delete",
 							Action: func() {
-								_ = a.persistAgentsConfig(func(m map[string]config.AgentConfig) error {
+								if err := a.persistAgentsConfig(func(m map[string]config.AgentConfig) error {
 									cur := m[aid]
 									if idx < len(cur.Hooks) {
 										cur.Hooks = append(cur.Hooks[:idx], cur.Hooks[idx+1:]...)
 									}
 									m[aid] = cur
 									return nil
-								})
+								}); err != nil {
+									a.Toast("Delete agent hook failed: " + err.Error())
+									return
+								}
 								a.Toast("Deleted agent hook")
 							},
 						},
@@ -1095,6 +1127,19 @@ func (a *App) buildAgentHooksConfigItems(v *configPaneView, aid string) []config
 
 // --- MCP Servers & Bound Secrets ---
 
+func (a *App) cachedWorkspaceMCP(v *configPaneView, wsRoot string) []config.DiscoveredMCPServer {
+	if v == nil || wsRoot == "" || a.mgr == nil {
+		return nil
+	}
+	if v.wsMCPDone && v.wsMCPRoot == wsRoot {
+		return v.wsMCP
+	}
+	v.wsMCP = tools.DiscoverWorkspaceMCP(context.Background(), a.mgr.Backend(), wsRoot, false)
+	v.wsMCPRoot = wsRoot
+	v.wsMCPDone = true
+	return v.wsMCP
+}
+
 func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	servers := a.cfg.NativeAgent.MCPServers
 	ids := make([]string, 0, len(servers))
@@ -1137,9 +1182,11 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 		})
 	}
 
-	// Show workspace-discovered MCP servers (.mcp.json / .dodo/mcp.json) with trust & bound-secret access.
+	// Show workspace-discovered MCP servers (.dodo/config.jsonc / .mcp.json / .dodo/mcp.json)
+	// using the per-pane cache (invalidated on workspace switch / config reload) so redraws
+	// never perform synchronous disk reads every frame.
 	if wsRoot := a.activeWorkspaceRoot(); wsRoot != "" && a.mgr != nil {
-		wsMCP := tools.DiscoverWorkspaceMCP(context.Background(), a.mgr.Backend(), wsRoot, false)
+		wsMCP := a.cachedWorkspaceMCP(v, wsRoot)
 		trusted := config.IsLocalFolderTrusted(a.cfg.TrustedFolders, wsRoot)
 		for _, disc := range wsMCP {
 			entry := disc
@@ -1550,11 +1597,10 @@ func (a *App) openManageBoundMCPSecretsModal(v *configPaneView, entry config.Dis
 			Badge:  "Rebind",
 			Action: func() {
 				if err := a.persistAgentMCPSecrets(func(store map[string]config.BoundMCPSecret) error {
-					wantID := strings.TrimSpace(entry.ID)
 					var oldSecrets map[string]string
 					var oldKeys []string
 					for bk, rec := range store {
-						if strings.TrimSpace(rec.ServerID) == wantID && len(rec.Secrets) > 0 {
+						if config.BoundMCPSecretMatchesEntryIdentity(rec, entry) && len(rec.Secrets) > 0 {
 							oldKeys = append(oldKeys, bk)
 							if oldSecrets == nil {
 								oldSecrets = map[string]string{}
@@ -1563,6 +1609,9 @@ func (a *App) openManageBoundMCPSecretsModal(v *configPaneView, entry config.Dis
 								oldSecrets[sk] = sv
 							}
 						}
+					}
+					if len(oldSecrets) == 0 {
+						return fmt.Errorf("no prior bound secrets in %s scope (add a new bound secret instead)", entry.EffectiveSource())
 					}
 					for _, bk := range oldKeys {
 						delete(store, bk)
@@ -1668,9 +1717,8 @@ func (a *App) openManageBoundMCPSecretsModal(v *configPaneView, entry config.Dis
 			Badge:  "Clear",
 			Action: func() {
 				if err := a.persistAgentMCPSecrets(func(store map[string]config.BoundMCPSecret) error {
-					wantID := strings.TrimSpace(entry.ID)
 					for bk, rec := range store {
-						if strings.TrimSpace(rec.ServerID) == wantID {
+						if config.BoundMCPSecretMatchesEntryIdentity(rec, entry) {
 							delete(store, bk)
 						}
 					}
@@ -1707,13 +1755,15 @@ func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
 			badgeStyle: "warning",
 			modified:   true,
 			action: func() {
-				var next []string
-				for _, cur := range a.cfg.ExtraPaths {
-					if cur != p {
-						next = append(next, cur)
+				if err := a.mutateExtraPaths(func(cur []string) ([]string, error) {
+					var next []string
+					for _, item := range cur {
+						if item != p {
+							next = append(next, item)
+						}
 					}
-				}
-				if err := a.persistExtraPaths(next); err != nil {
+					return next, nil
+				}); err != nil {
 					a.Toast("Save extraPaths failed: " + err.Error())
 					return
 				}
@@ -1738,8 +1788,9 @@ func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
 						v.setEditError("Directory path cannot be empty")
 						return false
 					}
-					next := append(append([]string(nil), a.cfg.ExtraPaths...), dir)
-					if err := a.persistExtraPaths(next); err != nil {
+					if err := a.mutateExtraPaths(func(cur []string) ([]string, error) {
+						return append(cur, dir), nil
+					}); err != nil {
 						v.setEditError(err.Error())
 						return false
 					}
@@ -1771,13 +1822,10 @@ func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
 			badgeStyle: "warning",
 			modified:   true,
 			action: func() {
-				next := make(map[string]string, len(a.cfg.Tools))
-				for k, val := range a.cfg.Tools {
-					if k != tid {
-						next[k] = val
-					}
-				}
-				if err := a.persistTools(next); err != nil {
+				if err := a.mutateTools(func(m map[string]string) error {
+					delete(m, tid)
+					return nil
+				}); err != nil {
 					a.Toast("Save tools failed: " + err.Error())
 					return
 				}
@@ -1806,12 +1854,12 @@ func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
 						v.setEditError("Format: <toolID> <path-or-command>")
 						return false
 					}
-					next := make(map[string]string, len(a.cfg.Tools)+1)
-					for k, val := range a.cfg.Tools {
-						next[k] = val
-					}
-					next[strings.TrimSpace(fields[0])] = strings.TrimSpace(fields[1])
-					if err := a.persistTools(next); err != nil {
+					tid := strings.TrimSpace(fields[0])
+					cmdPath := strings.TrimSpace(fields[1])
+					if err := a.mutateTools(func(m map[string]string) error {
+						m[tid] = cmdPath
+						return nil
+					}); err != nil {
 						v.setEditError(err.Error())
 						return false
 					}

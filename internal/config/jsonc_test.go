@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -128,5 +130,61 @@ func TestPatchJSONCHandlesEmptyAndNestedCreation(t *testing.T) {
 	}
 	if got.NativeAgent.MaxStepsPerTurn != 40 {
 		t.Fatalf("maxStepsPerTurn = %d, want 40", got.NativeAgent.MaxStepsPerTurn)
+	}
+}
+
+func TestPatchJSONCSingleLineObjectWithTrailingComma(t *testing.T) {
+	patched, err := PatchJSONC([]byte(`{"a": 1,}`), []JSONCPatch{
+		{Path: []string{"b"}, Value: 2},
+	})
+	if err != nil {
+		t.Fatalf("PatchJSONC failed: %v", err)
+	}
+	var m map[string]int
+	if err := UnmarshalJSONC("single.jsonc", patched, &m); err != nil {
+		t.Fatalf("patched single-line JSONC invalid: %v\noutput: %s", err, string(patched))
+	}
+	if m["a"] != 1 || m["b"] != 2 {
+		t.Fatalf("unexpected decoded map: %+v (raw=%s)", m, string(patched))
+	}
+}
+
+func TestUpdateNativeAgentConfigPreservesNestedJSONCComments(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.jsonc")
+	orig := `{
+  // Top-level comment
+  "nativeAgent": {
+    // Keep this inner comment!
+    "defaultModel": "claude-sonnet-4-6",
+    "maxStepsPerTurn": 25 // trailing comment
+  }
+}
+`
+	if err := os.WriteFile(cfgPath, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateNativeAgentConfig(cfgPath, func(na *NativeAgentConfig) error {
+		na.MaxStepsPerTurn = 60
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateNativeAgentConfig: %v", err)
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "// Keep this inner comment!") {
+		t.Fatalf("nested comment inside nativeAgent was lost:\n%s", text)
+	}
+	if !strings.Contains(text, "// Top-level comment") {
+		t.Fatalf("top-level comment was lost:\n%s", text)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load after UpdateNativeAgentConfig: %v", err)
+	}
+	if cfg.NativeAgent.MaxStepsPerTurn != 60 || cfg.NativeAgent.DefaultModel != "claude-sonnet-4-6" {
+		t.Fatalf("unexpected reloaded values: steps=%d model=%q", cfg.NativeAgent.MaxStepsPerTurn, cfg.NativeAgent.DefaultModel)
 	}
 }

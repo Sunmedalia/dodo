@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -44,15 +45,28 @@ func newKeychainSecretStore(configPath string) (SecretStore, error) {
 
 func (w *windowsDPAPIStore) BackendName() string { return "keychain" }
 
+func (w *windowsDPAPIStore) lockTarget() (string, func(), error) {
+	target := filelock.ResolveTarget(w.dpapiPath)
+	unlock, err := filelock.Acquire(target)
+	if err != nil {
+		return "", nil, err
+	}
+	return target, unlock, nil
+}
+
 func (w *windowsDPAPIStore) Load() (AgentSecretsBundle, []string, error) {
 	winKeychainMu.Lock()
 	defer winKeychainMu.Unlock()
-	b, err := w.loadLocked()
+	target, unlock, err := w.lockTarget()
+	if err != nil {
+		return AgentSecretsBundle{}, nil, err
+	}
+	defer unlock()
+	b, err := w.loadLocked(target)
 	return b, nil, err
 }
 
-func (w *windowsDPAPIStore) loadLocked() (AgentSecretsBundle, error) {
-	target := filelock.ResolveTarget(w.dpapiPath)
+func (w *windowsDPAPIStore) loadLocked(target string) (AgentSecretsBundle, error) {
 	raw, err := os.ReadFile(target)
 	if os.IsNotExist(err) {
 		return AgentSecretsBundle{}, nil
@@ -60,40 +74,46 @@ func (w *windowsDPAPIStore) loadLocked() (AgentSecretsBundle, error) {
 	if err != nil {
 		return AgentSecretsBundle{}, err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), keychainCommandTimeout)
+	defer cancel()
 	script := `Add-Type -AssemblyName System.Security; $b=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); $p=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Text.Encoding]::UTF8.GetString($p))`
-	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
 	cmd.Stdin = bytes.NewReader(raw)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return AgentSecretsBundle{}, fmt.Errorf("DPAPI decrypt timed out after %s", keychainCommandTimeout)
+		}
 		return AgentSecretsBundle{}, fmt.Errorf("DPAPI decrypt: %s (%w)", strings.TrimSpace(stderr.String()), err)
 	}
 	return decodeAgentSecretsJSON(stdout.Bytes())
 }
 
-func (w *windowsDPAPIStore) saveAllLocked(bundle AgentSecretsBundle) error {
-	target := filelock.ResolveTarget(w.dpapiPath)
-	unlock, err := filelock.Acquire(target)
-	if err != nil {
-		return err
-	}
-	defer unlock()
+func (w *windowsDPAPIStore) saveAllLocked(target string, bundle AgentSecretsBundle) error {
 	if len(bundle.Providers) == 0 && len(bundle.MCPSecrets) == 0 {
-		_ = os.Remove(target)
+		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		return nil
 	}
 	encoded, err := json.Marshal(bundle)
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), keychainCommandTimeout)
+	defer cancel()
 	script := `Add-Type -AssemblyName System.Security; $raw=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); $enc=[Security.Cryptography.ProtectedData]::Protect($raw,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($enc))`
-	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
 	cmd.Stdin = strings.NewReader(base64.StdEncoding.EncodeToString(encoded))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("DPAPI encrypt timed out after %s", keychainCommandTimeout)
+		}
 		return fmt.Errorf("DPAPI encrypt: %s (%w)", strings.TrimSpace(stderr.String()), err)
 	}
 	return writeFileAtomicLocked(target, append(bytes.TrimSpace(stdout.Bytes()), '\n'), 0o600)
@@ -110,7 +130,12 @@ func (w *windowsDPAPIStore) SaveAll(bundle AgentSecretsBundle) error {
 	}
 	winKeychainMu.Lock()
 	defer winKeychainMu.Unlock()
-	return w.saveAllLocked(AgentSecretsBundle{Providers: cp, MCPSecrets: cm})
+	target, unlock, err := w.lockTarget()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return w.saveAllLocked(target, AgentSecretsBundle{Providers: cp, MCPSecrets: cm})
 }
 
 func (w *windowsDPAPIStore) SaveProviders(providers map[string]string) error {
@@ -120,12 +145,17 @@ func (w *windowsDPAPIStore) SaveProviders(providers map[string]string) error {
 	}
 	winKeychainMu.Lock()
 	defer winKeychainMu.Unlock()
-	existing, err := w.loadLocked()
+	target, unlock, err := w.lockTarget()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	existing, err := w.loadLocked(target)
 	if err != nil {
 		return err
 	}
 	existing.Providers = cp
-	return w.saveAllLocked(existing)
+	return w.saveAllLocked(target, existing)
 }
 
 func (w *windowsDPAPIStore) SaveMCPSecrets(mcpSecrets map[string]BoundMCPSecret) error {
@@ -135,10 +165,15 @@ func (w *windowsDPAPIStore) SaveMCPSecrets(mcpSecrets map[string]BoundMCPSecret)
 	}
 	winKeychainMu.Lock()
 	defer winKeychainMu.Unlock()
-	existing, err := w.loadLocked()
+	target, unlock, err := w.lockTarget()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	existing, err := w.loadLocked(target)
 	if err != nil {
 		return err
 	}
 	existing.MCPSecrets = cm
-	return w.saveAllLocked(existing)
+	return w.saveAllLocked(target, existing)
 }

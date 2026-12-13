@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -320,6 +321,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		},
 	})
 
+	hooksFromProject := a.cfg.Sources["nativeAgent.hooks"] == config.SourceProject
 	for i, hk := range a.cfg.NativeAgent.Hooks {
 		idx := i
 		h := hk
@@ -328,15 +330,26 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		if len(h.Args) > 0 {
 			cmdSummary += " " + strings.Join(h.Args, " ")
 		}
+		detail := fmt.Sprintf("%s · %ds", cmdSummary, h.EffectiveTimeoutSec())
+		srcTag := ""
+		if hooksFromProject {
+			srcTag = "[project]"
+			detail += " · defined in project config"
+		}
 		items = append(items, configItem{
 			id:         fmt.Sprintf("hooks.native.%d", idx),
 			category:   "Hooks",
 			label:      fmt.Sprintf("[dodo] %s (%s)", h.Event, tool),
-			detail:     fmt.Sprintf("%s · %ds", cmdSummary, h.EffectiveTimeoutSec()),
+			detail:     detail,
 			badge:      boolBadge(!h.Disabled),
 			badgeStyle: boolBadgeStyle(!h.Disabled),
+			sourceTag:  srcTag,
 			modified:   true,
 			action: func() {
+				if hooksFromProject {
+					a.Toast("Hook is defined in " + filepath.Base(a.cfg.ProjectFilePath) + " — edit project config directly")
+					return
+				}
 				a.openManageLifecycleHookModal(v, idx, h)
 			},
 		})
@@ -362,7 +375,6 @@ var lifecycleHookEvents = []struct {
 	{"PostToolUse", "Run after a Native Agent tool finishes"},
 	{"PostEdit", "Run after file edits (e.g. gofmt / prettier / linter)"},
 	{"Stop", "Run when a Native Agent turn finishes"},
-	{"UserPromptSubmit", "Run before sending a user prompt"},
 }
 
 func (a *App) openAddLifecycleHookModal(v *configPaneView) {

@@ -1012,7 +1012,9 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 			bin = "dodo"
 		}
 		root := map[string]any{}
+		var origRaw []byte
 		if data, err := os.ReadFile(path); err == nil {
+			origRaw = data
 			parsed, perr := unmarshalHookJSONObject(path, data)
 			if perr != nil {
 				return fmt.Errorf("parse %s: %w", path, perr)
@@ -1073,7 +1075,7 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 		}
 		root["hooks"] = hooksObj
 
-		encoded, err := marshalHookJSON(root)
+		encoded, err := marshalHookRootPreservingJSONC(origRaw, root, "hooks")
 		if err != nil {
 			return err
 		}
@@ -1182,7 +1184,9 @@ func installCursorHookFile(path, binary string, dryRun bool) (InstallHookResult,
 			bin = "dodo"
 		}
 		root := map[string]any{}
+		var origRaw []byte
 		if data, err := os.ReadFile(path); err == nil {
+			origRaw = data
 			parsed, perr := unmarshalHookJSONObject(path, data)
 			if perr != nil {
 				return fmt.Errorf("parse %s: %w", path, perr)
@@ -1232,7 +1236,7 @@ func installCursorHookFile(path, binary string, dryRun bool) (InstallHookResult,
 		}
 		root["hooks"] = hooksObj
 
-		encoded, err := marshalHookJSON(root)
+		encoded, err := marshalHookRootPreservingJSONC(origRaw, root, "version", "hooks")
 		if err != nil {
 			return err
 		}
@@ -2054,7 +2058,7 @@ func uninstallJSONHookFileLocked(path, agent string, dryRun bool) (UninstallHook
 	if dryRun {
 		return res, nil
 	}
-	encoded, err := marshalHookJSON(root)
+	encoded, err := marshalHookRootPreservingJSONC(data, root, "hooks")
 	if err != nil {
 		return UninstallHookResult{}, err
 	}
@@ -2375,7 +2379,9 @@ func installAGYHookFile(path, binary string, dryRun bool) (InstallHookResult, er
 			bin = "dodo"
 		}
 		root := map[string]any{}
+		var origRaw []byte
 		if data, err := os.ReadFile(path); err == nil {
+			origRaw = data
 			parsed, perr := unmarshalHookJSONObject(path, data)
 			if perr != nil {
 				return fmt.Errorf("parse %s: %w", path, perr)
@@ -2422,7 +2428,7 @@ func installAGYHookFile(path, binary string, dryRun bool) (InstallHookResult, er
 		}
 		root["dodo"] = dodoSpec
 
-		encoded, err := marshalHookJSON(root)
+		encoded, err := marshalHookRootPreservingJSONC(origRaw, root, "dodo")
 		if err != nil {
 			return err
 		}
@@ -2478,6 +2484,7 @@ func uninstallAGYHookFileLocked(path string, dryRun bool) (UninstallHookResult, 
 	skippedCombined := 0
 	var entries []RemovedHookEntry
 	var removedEvents []string
+	var touchedBlocks []string
 	for _, name := range names {
 		spec, ok := root[name].(map[string]any)
 		if !ok {
@@ -2517,6 +2524,7 @@ func uninstallAGYHookFileLocked(path string, dryRun bool) (UninstallHookResult, 
 		if blockRemoved == 0 {
 			continue
 		}
+		touchedBlocks = append(touchedBlocks, name)
 		// Drop the named hook block ONLY if Dodo hooks were removed from it and no event arrays remain.
 		hasAnyEvent := false
 		for k, v := range spec {
@@ -2553,7 +2561,7 @@ func uninstallAGYHookFileLocked(path string, dryRun bool) (UninstallHookResult, 
 	if dryRun {
 		return res, nil
 	}
-	encoded, err := marshalHookJSON(root)
+	encoded, err := marshalHookRootPreservingJSONC(data, root, touchedBlocks...)
 	if err != nil {
 		return UninstallHookResult{}, err
 	}
@@ -2977,6 +2985,23 @@ func marshalHookJSON(v any) ([]byte, error) {
 		return nil, err
 	}
 	return append(data, '\n'), nil
+}
+
+func marshalHookRootPreservingJSONC(origRaw []byte, root map[string]any, touchedKeys ...string) ([]byte, error) {
+	if len(origRaw) > 0 && HasJSONCFeatures(origRaw) && len(touchedKeys) > 0 {
+		ops := make([]JSONCPatch, 0, len(touchedKeys))
+		for _, k := range touchedKeys {
+			if val, exists := root[k]; exists {
+				ops = append(ops, JSONCPatch{Path: []string{k}, Value: val})
+			} else {
+				ops = append(ops, JSONCPatch{Path: []string{k}, Delete: true})
+			}
+		}
+		if patched, err := PatchJSONC(origRaw, ops); err == nil {
+			return patched, nil
+		}
+	}
+	return marshalHookJSON(root)
 }
 
 func expandTildePath(p string) string {

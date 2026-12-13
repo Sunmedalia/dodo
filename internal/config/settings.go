@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -97,6 +98,73 @@ func patchSettingsMode(path string, private bool, ops []JSONCPatch) error {
 	return writeFileAtomicLocked(target, patched, mode)
 }
 
+// patchSecretsSectionWithLegacySeed atomically updates one section of the 0600
+// secrets sidecar under process + cross-process locks. When migrating from
+// config.json to config.jsonc and the new sidecar does not yet exist, it seeds
+// from legacyPath (returning an error if unreadable) so the untouched section
+// ("providers" or "mcpSecrets") is never silently lost.
+func patchSecretsSectionWithLegacySeed(path, legacyPath string, ops []JSONCPatch) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("config path is required")
+	}
+	settingsSaveMu.Lock()
+	defer settingsSaveMu.Unlock()
+
+	target := filelock.ResolveTarget(path)
+	unlock, err := filelock.Acquire(target)
+	if err != nil {
+		return fmt.Errorf("lock secrets: %w", err)
+	}
+	defer unlock()
+
+	raw, err := os.ReadFile(target)
+	if os.IsNotExist(err) {
+		legacyTarget := filelock.ResolveTarget(legacyPath)
+		if legacyTarget != "" && legacyTarget != target {
+			if legacyUnlock, lerr := filelock.Acquire(legacyTarget); lerr == nil {
+				legacyRaw, rerr := os.ReadFile(legacyTarget)
+				legacyUnlock()
+				if rerr == nil {
+					var check map[string]json.RawMessage
+					if uerr := UnmarshalJSONC(legacyTarget, legacyRaw, &check); uerr != nil {
+						return fmt.Errorf("read legacy secrets %s before migration: %w", filepath.Base(legacyTarget), uerr)
+					}
+					if check != nil {
+						raw = legacyRaw
+					} else {
+						raw = []byte("{}\n")
+					}
+				} else if os.IsNotExist(rerr) {
+					raw = []byte("{}\n")
+				} else {
+					return fmt.Errorf("read legacy secrets %s: %w", filepath.Base(legacyTarget), rerr)
+				}
+			} else {
+				return fmt.Errorf("lock legacy secrets: %w", lerr)
+			}
+		} else {
+			raw = []byte("{}\n")
+		}
+	} else if err == nil {
+		var check map[string]json.RawMessage
+		if uerr := UnmarshalJSONC(target, raw, &check); uerr != nil {
+			backup := fmt.Sprintf("%s.corrupt-%d", target, time.Now().Unix())
+			_ = os.WriteFile(backup, raw, 0o600)
+			raw = []byte("{}\n")
+		} else if check == nil {
+			raw = []byte("{}\n")
+		}
+	} else {
+		return err
+	}
+
+	patched, err := PatchJSONC(raw, ops)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomicLocked(target, patched, 0o600)
+}
+
 func updateSettingsMode(path string, private bool, mutate func(settings map[string]json.RawMessage) error) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("config path is required")
@@ -153,23 +221,7 @@ func updateSettingsMode(path string, private bool, mutate func(settings map[stri
 
 	var out []byte
 	if hadFile && (HasJSONCFeatures(raw) || strings.HasSuffix(strings.ToLower(target), ".jsonc")) {
-		var ops []JSONCPatch
-		for k := range before {
-			if _, ok := settings[k]; !ok {
-				ops = append(ops, JSONCPatch{Path: []string{k}, Delete: true})
-			}
-		}
-		afterKeys := make([]string, 0, len(settings))
-		for k := range settings {
-			afterKeys = append(afterKeys, k)
-		}
-		sort.Strings(afterKeys)
-		for _, k := range afterKeys {
-			prev, existed := before[k]
-			if !existed || !bytes.Equal(bytes.TrimSpace(prev), bytes.TrimSpace(settings[k])) {
-				ops = append(ops, JSONCPatch{Path: []string{k}, Raw: settings[k]})
-			}
-		}
+		ops := diffJSONObjectPatches(nil, before, settings, 4)
 		out, err = PatchJSONC(raw, ops)
 		if err != nil {
 			return err
@@ -182,6 +234,52 @@ func updateSettingsMode(path string, private bool, mutate func(settings map[stri
 		out = append(data, '\n')
 	}
 	return writeFileAtomicLocked(target, out, mode)
+}
+
+// diffJSONObjectPatches computes minimal leaf-level JSONCPatch operations
+// between two JSON object maps so nested JSONC comments (e.g. inside
+// "nativeAgent", "providers", "agents", "theme") are preserved across edits.
+func diffJSONObjectPatches(prefix []string, before, after map[string]json.RawMessage, maxDepth int) []JSONCPatch {
+	var ops []JSONCPatch
+	delKeys := make([]string, 0)
+	for k := range before {
+		if _, ok := after[k]; !ok {
+			delKeys = append(delKeys, k)
+		}
+	}
+	sort.Strings(delKeys)
+	for _, k := range delKeys {
+		p := append(append([]string(nil), prefix...), k)
+		ops = append(ops, JSONCPatch{Path: p, Delete: true})
+	}
+
+	afterKeys := make([]string, 0, len(after))
+	for k := range after {
+		afterKeys = append(afterKeys, k)
+	}
+	sort.Strings(afterKeys)
+	for _, k := range afterKeys {
+		p := append(append([]string(nil), prefix...), k)
+		nextRaw := bytes.TrimSpace(after[k])
+		prevRaw, existed := before[k]
+		if !existed {
+			ops = append(ops, JSONCPatch{Path: p, Raw: nextRaw})
+			continue
+		}
+		prevTrim := bytes.TrimSpace(prevRaw)
+		if bytes.Equal(prevTrim, nextRaw) {
+			continue
+		}
+		if maxDepth > 0 && bytes.HasPrefix(prevTrim, []byte("{")) && bytes.HasPrefix(nextRaw, []byte("{")) {
+			var prevObj, nextObj map[string]json.RawMessage
+			if json.Unmarshal(prevTrim, &prevObj) == nil && json.Unmarshal(nextRaw, &nextObj) == nil && prevObj != nil && nextObj != nil {
+				ops = append(ops, diffJSONObjectPatches(p, prevObj, nextObj, maxDepth-1)...)
+				continue
+			}
+		}
+		ops = append(ops, JSONCPatch{Path: p, Raw: nextRaw})
+	}
+	return ops
 }
 
 func writeFileAtomicLocked(target string, data []byte, mode os.FileMode) error {
@@ -363,4 +461,184 @@ func SaveAgentReview(path string, review AgentReviewConfig) error {
 		return fmt.Errorf("agentReview.defaultViewMode must be unified or split")
 	}
 	return saveSettings(path, map[string]any{"agentReview": review})
+}
+
+// UpdateAgentsConfig reads only the global on-disk "agents" map (never merged
+// project overrides), seeds missing built-in agents for mutation, validates the
+// result, and persists only customized or previously stored entries so built-in
+// defaults and project-layer overrides never leak into global config.
+func UpdateAgentsConfig(configPath string, mutate func(agents map[string]AgentConfig) error) error {
+	return updateSettingsMode(configPath, false, func(settings map[string]json.RawMessage) error {
+		diskAgents := map[string]AgentConfig{}
+		hadDiskKey := map[string]bool{}
+		for existing, raw := range settings {
+			if strings.EqualFold(existing, "agents") {
+				var rawMap map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &rawMap); err != nil {
+					return fmt.Errorf("parse agents config: %w", err)
+				}
+				defaults := DefaultAgents()
+				for id, itemRaw := range rawMap {
+					ag := defaults[id]
+					if err := json.Unmarshal(itemRaw, &ag); err != nil {
+						return fmt.Errorf("parse agents.%s: %w", id, err)
+					}
+					diskAgents[id] = ag
+					hadDiskKey[id] = true
+				}
+				if existing != "agents" {
+					delete(settings, existing)
+				}
+			}
+		}
+		defaults := DefaultAgents()
+		working := cloneAgentsMap(defaults)
+		if working == nil {
+			working = map[string]AgentConfig{}
+		}
+		for id, ag := range diskAgents {
+			working[id] = ag
+		}
+		if err := mutate(working); err != nil {
+			return err
+		}
+		if err := ValidateAgents(working); err != nil {
+			return err
+		}
+		toPersist := map[string]AgentConfig{}
+		for id, ag := range working {
+			def, isDefault := defaults[id]
+			if !isDefault || hadDiskKey[id] || !reflect.DeepEqual(ag, def) {
+				toPersist[id] = ag
+			}
+		}
+		if len(toPersist) == 0 {
+			delete(settings, "agents")
+			return nil
+		}
+		enc, err := json.Marshal(toPersist)
+		if err != nil {
+			return err
+		}
+		settings["agents"] = enc
+		return nil
+	})
+}
+
+// UpdateToolsConfig reads only the global on-disk "tools" map, applies mutate,
+// validates, and writes back without leaking project-layer tool overrides.
+func UpdateToolsConfig(configPath string, mutate func(tools map[string]string) error) error {
+	return updateSettingsMode(configPath, false, func(settings map[string]json.RawMessage) error {
+		toolsMap := map[string]string{}
+		for existing, raw := range settings {
+			if strings.EqualFold(existing, "tools") {
+				if err := json.Unmarshal(raw, &toolsMap); err != nil {
+					return fmt.Errorf("parse tools config: %w", err)
+				}
+				if existing != "tools" {
+					delete(settings, existing)
+				}
+			}
+		}
+		if toolsMap == nil {
+			toolsMap = map[string]string{}
+		}
+		if err := mutate(toolsMap); err != nil {
+			return err
+		}
+		cleaned := make(map[string]string, len(toolsMap))
+		for rawID, rawCmd := range toolsMap {
+			id := strings.TrimSpace(rawID)
+			cmd := strings.TrimSpace(rawCmd)
+			if id == "" || cmd == "" {
+				continue
+			}
+			cleaned[id] = cmd
+		}
+		if err := validateToolsMap("tools", cleaned); err != nil {
+			return err
+		}
+		if len(cleaned) == 0 {
+			delete(settings, "tools")
+			return nil
+		}
+		enc, err := json.Marshal(cleaned)
+		if err != nil {
+			return err
+		}
+		settings["tools"] = enc
+		return nil
+	})
+}
+
+// UpdateExtraPathsConfig reads only the global on-disk "extraPaths" list,
+// applies mutate, deduplicates, and writes back without leaking project paths.
+func UpdateExtraPathsConfig(configPath string, mutate func(paths []string) ([]string, error)) error {
+	return updateSettingsMode(configPath, false, func(settings map[string]json.RawMessage) error {
+		var cur []string
+		for existing, raw := range settings {
+			if strings.EqualFold(existing, "extraPaths") {
+				if err := json.Unmarshal(raw, &cur); err != nil {
+					return fmt.Errorf("parse extraPaths config: %w", err)
+				}
+				if existing != "extraPaths" {
+					delete(settings, existing)
+				}
+			}
+		}
+		next, err := mutate(cur)
+		if err != nil {
+			return err
+		}
+		cleaned := make([]string, 0, len(next))
+		seen := make(map[string]bool, len(next))
+		for _, raw := range next {
+			p := strings.TrimSpace(raw)
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+			cleaned = append(cleaned, p)
+		}
+		if len(cleaned) == 0 {
+			delete(settings, "extraPaths")
+			return nil
+		}
+		enc, err := json.Marshal(cleaned)
+		if err != nil {
+			return err
+		}
+		settings["extraPaths"] = enc
+		return nil
+	})
+}
+
+// UpdateAgentReviewConfig reads only the global on-disk "agentReview" object,
+// applies mutate, validates, and writes back without leaking project overrides.
+func UpdateAgentReviewConfig(configPath string, mutate func(r *AgentReviewConfig) error) error {
+	return updateSettingsMode(configPath, false, func(settings map[string]json.RawMessage) error {
+		var rev AgentReviewConfig
+		for existing, raw := range settings {
+			if strings.EqualFold(existing, "agentReview") {
+				if err := json.Unmarshal(raw, &rev); err != nil {
+					return fmt.Errorf("parse agentReview config: %w", err)
+				}
+				if existing != "agentReview" {
+					delete(settings, existing)
+				}
+			}
+		}
+		if err := mutate(&rev); err != nil {
+			return err
+		}
+		if mode := rev.DefaultViewMode; mode != "" && mode != "unified" && mode != "split" {
+			return fmt.Errorf("agentReview.defaultViewMode must be unified or split")
+		}
+		enc, err := json.Marshal(rev)
+		if err != nil {
+			return err
+		}
+		settings["agentReview"] = enc
+		return nil
+	})
 }

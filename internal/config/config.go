@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"dodo/internal/terminal"
@@ -54,28 +55,29 @@ const (
 // Config holds the streamlined dodo workbench configuration.
 // Unknown JSON keys from earlier IDE/Remote versions are silently ignored on Load.
 type Config struct {
-	FilePath           string                    `json:"-"`
-	ProjectFilePath    string                    `json:"-"`
-	Schema             string                    `json:"$schema,omitempty"`
-	ActivityIcons      string                    `json:"activityIcons"`
-	MouseCapture       bool                      `json:"mouseCapture"`
-	TrustedFolders     []string                  `json:"trustedFolders,omitempty"`
-	Shell              string                    `json:"shell"`
-	ShellArgs          []string                  `json:"shellArgs,omitempty"`
-	TerminalScrollback int                       `json:"terminalScrollback,omitempty"`
-	ExtraPaths         []string                  `json:"extraPaths,omitempty"`
-	Tools              map[string]string         `json:"tools,omitempty"`
-	Theme              Theme                     `json:"theme"`
-	Keybindings        map[string]string         `json:"keybindings,omitempty"`
-	Agents             map[string]AgentConfig    `json:"agents,omitempty"`
-	DefaultAgent       string                    `json:"defaultAgent,omitempty"`
-	AgentReview        AgentReviewConfig         `json:"agentReview,omitempty"`
-	NativeAgent        NativeAgentConfig         `json:"nativeAgent,omitempty"`
-	SecretBackend      string                    `json:"secretBackend,omitempty"`
-	AgentSecrets       map[string]string         `json:"-"`
-	AgentMCPSecrets    map[string]BoundMCPSecret `json:"-"`
-	Sources            map[string]ConfigSource   `json:"-"`
-	LoadWarnings       []string                  `json:"-"`
+	FilePath           string                     `json:"-"`
+	ProjectFilePath    string                     `json:"-"`
+	Schema             string                     `json:"$schema,omitempty"`
+	ActivityIcons      string                     `json:"activityIcons"`
+	MouseCapture       bool                       `json:"mouseCapture"`
+	TrustedFolders     []string                   `json:"trustedFolders,omitempty"`
+	Shell              string                     `json:"shell"`
+	ShellArgs          []string                   `json:"shellArgs,omitempty"`
+	TerminalScrollback int                        `json:"terminalScrollback,omitempty"`
+	ExtraPaths         []string                   `json:"extraPaths,omitempty"`
+	Tools              map[string]string          `json:"tools,omitempty"`
+	Theme              Theme                      `json:"theme"`
+	Keybindings        map[string]string          `json:"keybindings,omitempty"`
+	Agents             map[string]AgentConfig     `json:"agents,omitempty"`
+	DefaultAgent       string                     `json:"defaultAgent,omitempty"`
+	AgentReview        AgentReviewConfig          `json:"agentReview,omitempty"`
+	NativeAgent        NativeAgentConfig          `json:"nativeAgent,omitempty"`
+	SecretBackend      string                     `json:"secretBackend,omitempty"`
+	AgentSecrets       map[string]string          `json:"-"`
+	AgentMCPSecrets    map[string]BoundMCPSecret  `json:"-"`
+	ProjectMCPServers  map[string]MCPServerConfig `json:"-"` // trusted .dodo/config.json(c) mcpServers (workspace-scoped, never global)
+	Sources            map[string]ConfigSource    `json:"-"`
+	LoadWarnings       []string                   `json:"-"`
 }
 
 func Default() Config {
@@ -119,6 +121,48 @@ func ResolveGlobalConfigPath(explicitFlag string) string {
 		return jsoncPath
 	}
 	return filepath.Join(dir, "dodo", "config.json")
+}
+
+// ProjectMCPSource returns the workspace-scoped MCP source label for
+// ProjectMCPServers (e.g. "workspace:.dodo/config.jsonc").
+func (c Config) ProjectMCPSource() string {
+	base := filepath.Base(strings.TrimSpace(c.ProjectFilePath))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "workspace:.dodo/config.jsonc"
+	}
+	return "workspace:.dodo/" + base
+}
+
+// ProjectDiscoveredMCPServers returns workspace-scoped DiscoveredMCPServer
+// entries declared in a trusted project .dodo/config.json(c) file, tagged with
+// a non-global Source and canonical BindingScope so they stay subject to
+// workspace secret-env scrubbing and target-bound credential isolation.
+func (c Config) ProjectDiscoveredMCPServers(bindingScope string) []DiscoveredMCPServer {
+	if len(c.ProjectMCPServers) == 0 {
+		return nil
+	}
+	source := c.ProjectMCPSource()
+	scope := strings.TrimSpace(bindingScope)
+	ids := make([]string, 0, len(c.ProjectMCPServers))
+	for id := range c.ProjectMCPServers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]DiscoveredMCPServer, 0, len(ids))
+	for _, id := range ids {
+		srv := CloneMCPServerConfig(c.ProjectMCPServers[id])
+		entry := DiscoveredMCPServer{
+			ID:           id,
+			Source:       source,
+			BindingScope: scope,
+			Config:       srv,
+		}
+		if err := ValidateMCPServerConfig(id, srv); err != nil {
+			entry.Error = err.Error()
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func Load(path string) (Config, error) {

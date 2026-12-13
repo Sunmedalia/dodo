@@ -7,28 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/sys/unix"
 )
-
-// ResolveTarget resolves symlinks on path (or its parent directory if path does
-// not yet exist) so symlink aliases and canonical targets serialize on the same
-// lock file and preserve dotfiles symlinks on atomic rename.
-func ResolveTarget(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
-	}
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return real
-	}
-	dir := filepath.Dir(path)
-	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
-		return filepath.Join(realDir, filepath.Base(path))
-	}
-	return filepath.Clean(path)
-}
 
 // Acquire takes an exclusive cross-process advisory file lock on
 // ResolveTarget(path) + ".lock". Callers must also hold any necessary

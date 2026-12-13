@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/daemon"
+	"dodo/internal/workspace"
 )
 
 type configCLIEnv struct {
@@ -321,8 +323,14 @@ func configCmdSecret(args []string, env configCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	store, _ := config.OpenSecretStore(cfgPath, cfg.SecretBackend)
-	bundle, _, err := store.Load()
+	store, openWarns := config.OpenSecretStore(cfgPath, cfg.SecretBackend)
+	for _, w := range openWarns {
+		fmt.Fprintf(env.Stderr, "warning: %s\n", w)
+	}
+	bundle, loadWarns, err := store.Load()
+	for _, w := range loadWarns {
+		fmt.Fprintf(env.Stderr, "warning: %s\n", w)
+	}
 	if err != nil {
 		return 1, err
 	}
@@ -419,8 +427,14 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	store, _ := config.OpenSecretStore(cfgPath, cfg.SecretBackend)
-	bundle, _, err := store.Load()
+	store, openWarns := config.OpenSecretStore(cfgPath, cfg.SecretBackend)
+	for _, w := range openWarns {
+		fmt.Fprintf(env.Stderr, "warning: %s\n", w)
+	}
+	bundle, loadWarns, err := store.Load()
+	for _, w := range loadWarns {
+		fmt.Fprintf(env.Stderr, "warning: %s\n", w)
+	}
 	if err != nil {
 		return 1, err
 	}
@@ -428,16 +442,35 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 		bundle.MCPSecrets = map[string]config.BoundMCPSecret{}
 	}
 
+	wsExplicit := strings.TrimSpace(*wsFlag) != ""
+	var wsEntries []config.DiscoveredMCPServer
+	if wsRoot != "" {
+		wsEntries = tools.DiscoverWorkspaceMCP(context.Background(), workspace.NewLocalBackend(), wsRoot, false)
+	}
+	allEntries := config.MergeMCPServers(cfg.NativeAgent.MCPServers, wsEntries)
+
 	resolveEntry := func(serverID string) (config.DiscoveredMCPServer, error) {
-		srv, ok := cfg.NativeAgent.MCPServers[serverID]
-		if !ok {
-			return config.DiscoveredMCPServer{}, fmt.Errorf("MCP server %q not found in config", serverID)
+		if wsExplicit {
+			for _, e := range wsEntries {
+				if e.ID == serverID {
+					return e, nil
+				}
+			}
+			return config.DiscoveredMCPServer{}, fmt.Errorf("MCP server %q not found in workspace %s", serverID, wsRoot)
 		}
-		return config.DiscoveredMCPServer{
-			ID:     serverID,
-			Source: "global",
-			Config: srv,
-		}, nil
+		if srv, ok := cfg.NativeAgent.MCPServers[serverID]; ok {
+			return config.DiscoveredMCPServer{
+				ID:     serverID,
+				Source: "global",
+				Config: srv,
+			}, nil
+		}
+		for _, e := range wsEntries {
+			if e.ID == serverID {
+				return e, nil
+			}
+		}
+		return config.DiscoveredMCPServer{}, fmt.Errorf("MCP server %q not found in config", serverID)
 	}
 
 	switch action {
@@ -465,10 +498,11 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 			}
 			sort.Strings(skeys)
 			rebind := false
-			if srv, ok := cfg.NativeAgent.MCPServers[rec.ServerID]; ok {
-				_, rebind = config.ResolveBoundMCPSecrets(config.DiscoveredMCPServer{
-					ID: rec.ServerID, Source: "global", Config: srv,
-				}, bundle.MCPSecrets)
+			for _, e := range allEntries {
+				if config.BoundMCPSecretMatchesEntryIdentity(rec, e) {
+					_, rebind = config.ResolveBoundMCPSecrets(e, bundle.MCPSecrets)
+					break
+				}
 			}
 			out = append(out, item{
 				BindKey:  bk,
@@ -494,7 +528,7 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 			if it.Rebind {
 				flagStr = " [REBIND REQUIRED]"
 			}
-			fmt.Fprintf(env.Stdout, "  %-16s keys=[%s] target=%s%s\n", it.ServerID, strings.Join(it.Keys, ","), it.Target, flagStr)
+			fmt.Fprintf(env.Stdout, "  %-16s source=%-24s keys=[%s] target=%s%s\n", it.ServerID, it.Source, strings.Join(it.Keys, ","), it.Target, flagStr)
 		}
 		return 0, nil
 
@@ -526,7 +560,7 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		daemon.NotifyConfigChanged(ctx, cfgPath, "")
-		fmt.Fprintf(env.Stdout, "Bound secret %q for MCP server %q (target: %s)\n", secretKey, serverID, config.MCPTargetIdentity(entry.Config))
+		fmt.Fprintf(env.Stdout, "Bound secret %q for MCP server %q (%s, target: %s)\n", secretKey, serverID, entry.EffectiveSource(), config.MCPTargetIdentity(entry.Config))
 		return 0, nil
 
 	case "rebind":
@@ -541,7 +575,7 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 		var collected map[string]string
 		var oldKeys []string
 		for bk, rec := range bundle.MCPSecrets {
-			if strings.TrimSpace(rec.ServerID) == serverID && len(rec.Secrets) > 0 {
+			if config.BoundMCPSecretMatchesEntryIdentity(rec, entry) && len(rec.Secrets) > 0 {
 				oldKeys = append(oldKeys, bk)
 				if collected == nil {
 					collected = map[string]string{}
@@ -552,7 +586,7 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 			}
 		}
 		if len(collected) == 0 {
-			return 1, fmt.Errorf("no existing bound secrets found for MCP server %q", serverID)
+			return 1, fmt.Errorf("no existing bound secrets found for MCP server %q (%s)", serverID, entry.EffectiveSource())
 		}
 		for _, bk := range oldKeys {
 			delete(bundle.MCPSecrets, bk)
@@ -566,7 +600,7 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		daemon.NotifyConfigChanged(ctx, cfgPath, "")
-		fmt.Fprintf(env.Stdout, "Rebound %d secret(s) for MCP server %q to %s\n", len(collected), serverID, config.MCPTargetIdentity(entry.Config))
+		fmt.Fprintf(env.Stdout, "Rebound %d secret(s) for MCP server %q (%s) to %s\n", len(collected), serverID, entry.EffectiveSource(), config.MCPTargetIdentity(entry.Config))
 		return 0, nil
 
 	case "delete", "rm":
@@ -578,9 +612,34 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 		if len(pos) >= 2 {
 			secretKey = strings.TrimSpace(pos[1])
 		}
+		resolved, resolvedErr := resolveEntry(serverID)
+		canonWS := ""
+		if wsExplicit && wsRoot != "" {
+			canonWS = filepath.Clean(wsRoot)
+			if abs, aerr := filepath.Abs(canonWS); aerr == nil {
+				canonWS = abs
+			}
+			if real, rerr := filepath.EvalSymlinks(canonWS); rerr == nil {
+				canonWS = filepath.Clean(real)
+			}
+		}
 		for bk, rec := range bundle.MCPSecrets {
-			if strings.TrimSpace(rec.ServerID) != serverID {
-				continue
+			if resolvedErr == nil {
+				if !config.BoundMCPSecretMatchesEntryIdentity(rec, resolved) {
+					continue
+				}
+			} else {
+				// Server already removed from config: still isolate by global vs explicit workspace scope.
+				if strings.TrimSpace(rec.ServerID) != serverID {
+					continue
+				}
+				if wsExplicit {
+					if strings.TrimSpace(rec.Scope) != canonWS {
+						continue
+					}
+				} else if strings.TrimSpace(rec.Source) != "global" {
+					continue
+				}
 			}
 			if secretKey == "" {
 				delete(bundle.MCPSecrets, bk)
@@ -644,6 +703,9 @@ func configCmdSecretBackend(args []string, env configCLIEnv) (int, error) {
 		if err := config.SaveSecretBackend(cfgPath, target); err != nil {
 			return 1, err
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		daemon.NotifyConfigChanged(ctx, cfgPath, "")
 		fmt.Fprintf(env.Stdout, "Set secretBackend=%s in %s\n", target, cfgPath)
 		return 0, nil
 
@@ -657,7 +719,10 @@ func configCmdSecretBackend(args []string, env configCLIEnv) (int, error) {
 			fmt.Fprintf(env.Stdout, "Already using %s backend\n", dstName)
 			return 0, nil
 		}
-		src, _ := config.OpenSecretStore(cfgPath, srcName)
+		src, srcWarns := config.OpenSecretStore(cfgPath, srcName)
+		for _, w := range srcWarns {
+			fmt.Fprintf(env.Stderr, "warning: %s\n", w)
+		}
 		dst, warns := config.OpenSecretStore(cfgPath, dstName)
 		if dst.BackendName() != dstName {
 			return 1, fmt.Errorf("target backend %q unavailable: %s", dstName, strings.Join(warns, "; "))
@@ -669,6 +734,9 @@ func configCmdSecretBackend(args []string, env configCLIEnv) (int, error) {
 		if err := config.SaveSecretBackend(cfgPath, dstName); err != nil {
 			return 1, err
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		daemon.NotifyConfigChanged(ctx, cfgPath, "")
 		fmt.Fprintf(env.Stdout, "Migrated %d provider key(s) and %d MCP secret record(s) from %s to %s\n", nProv, nMCP, srcName, dstName)
 		return 0, nil
 

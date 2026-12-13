@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -48,7 +49,9 @@ func (k *darwinKeychainStore) runSecurity(stdin string, args ...string) (string,
 	if k.execFn != nil {
 		return k.execFn(stdin, args...)
 	}
-	cmd := exec.Command("/usr/bin/security", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), keychainCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/security", args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -57,6 +60,9 @@ func (k *darwinKeychainStore) runSecurity(stdin string, args ...string) (string,
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("macOS Keychain timed out after %s (keychain may be locked)", keychainCommandTimeout)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
@@ -71,23 +77,13 @@ func (k *darwinKeychainStore) BackendName() string { return "keychain" }
 func (k *darwinKeychainStore) Load() (AgentSecretsBundle, []string, error) {
 	darwinKeychainMu.Lock()
 	defer darwinKeychainMu.Unlock()
-	out, err := k.runSecurity("", "find-generic-password", "-s", k.service, "-a", k.account, "-w")
+	unlock, err := acquireKeychainFileLock(k.configPath)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "could not be found") ||
-			strings.Contains(strings.ToLower(err.Error()), "itemnotfound") {
-			return AgentSecretsBundle{}, nil, nil
-		}
-		return AgentSecretsBundle{}, nil, fmt.Errorf("read macOS Keychain: %w", err)
+		return AgentSecretsBundle{}, nil, err
 	}
-	if out == "" {
-		return AgentSecretsBundle{}, nil, nil
-	}
-	raw := []byte(out)
-	if decoded, decErr := hex.DecodeString(out); decErr == nil && len(decoded) > 0 && decoded[0] == '{' {
-		raw = decoded
-	}
-	bundle, err := decodeAgentSecretsJSON(raw)
-	return bundle, nil, err
+	defer unlock()
+	b, err := k.loadLocked()
+	return b, nil, err
 }
 
 func (k *darwinKeychainStore) SaveAll(bundle AgentSecretsBundle) error {
@@ -101,6 +97,11 @@ func (k *darwinKeychainStore) SaveAll(bundle AgentSecretsBundle) error {
 	}
 	darwinKeychainMu.Lock()
 	defer darwinKeychainMu.Unlock()
+	unlock, err := acquireKeychainFileLock(k.configPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return k.saveAllLocked(AgentSecretsBundle{
 		Providers:  cleanedProviders,
 		MCPSecrets: cleanedMCP,
@@ -114,6 +115,11 @@ func (k *darwinKeychainStore) SaveProviders(providers map[string]string) error {
 	}
 	darwinKeychainMu.Lock()
 	defer darwinKeychainMu.Unlock()
+	unlock, err := acquireKeychainFileLock(k.configPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	existing, err := k.loadLocked()
 	if err != nil {
 		return err
@@ -129,6 +135,11 @@ func (k *darwinKeychainStore) SaveMCPSecrets(mcpSecrets map[string]BoundMCPSecre
 	}
 	darwinKeychainMu.Lock()
 	defer darwinKeychainMu.Unlock()
+	unlock, err := acquireKeychainFileLock(k.configPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	existing, err := k.loadLocked()
 	if err != nil {
 		return err

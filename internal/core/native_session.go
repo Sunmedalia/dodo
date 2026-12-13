@@ -45,26 +45,30 @@ type nativeRunner struct {
 	lastMCPFingerprint string
 }
 
-func computeMCPReconcileFingerprint(servers map[string]config.MCPServerConfig, secrets map[string]config.BoundMCPSecret, trusted bool) string {
+func computeMCPReconcileFingerprint(servers map[string]config.MCPServerConfig, projectServers map[string]config.MCPServerConfig, projectFile string, secrets map[string]config.BoundMCPSecret, trusted bool) string {
 	payload := struct {
-		Servers map[string]config.MCPServerConfig `json:"servers"`
-		Secrets map[string]config.BoundMCPSecret  `json:"secrets"`
-		Trusted bool                              `json:"trusted"`
+		Servers        map[string]config.MCPServerConfig `json:"servers"`
+		ProjectServers map[string]config.MCPServerConfig `json:"projectServers"`
+		ProjectFile    string                            `json:"projectFile"`
+		Secrets        map[string]config.BoundMCPSecret  `json:"secrets"`
+		Trusted        bool                              `json:"trusted"`
 	}{
-		Servers: servers,
-		Secrets: secrets,
-		Trusted: trusted,
+		Servers:        servers,
+		ProjectServers: projectServers,
+		ProjectFile:    projectFile,
+		Secrets:        secrets,
+		Trusted:        trusted,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
-func (nr *nativeRunner) maybeReconcileMCP(na config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, trusted bool) {
+func (nr *nativeRunner) maybeReconcileMCP(na config.NativeAgentConfig, projectServers map[string]config.MCPServerConfig, projectFile string, mcpSecrets map[string]config.BoundMCPSecret, trusted bool) {
 	if nr == nil || nr.sess == nil {
 		return
 	}
-	fp := computeMCPReconcileFingerprint(na.MCPServers, mcpSecrets, trusted)
+	fp := computeMCPReconcileFingerprint(na.MCPServers, projectServers, projectFile, mcpSecrets, trusted)
 	nr.mcpFingerprintMu.Lock()
 	if nr.lastMCPFingerprint == fp {
 		nr.mcpFingerprintMu.Unlock()
@@ -198,7 +202,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 			sess:               sess,
 			ctrl:               a,
 			localHost:          localHost,
-			lastMCPFingerprint: computeMCPReconcileFingerprint(na.MCPServers, cfg.AgentMCPSecrets, wsMCPTrusted),
+			lastMCPFingerprint: computeMCPReconcileFingerprint(na.MCPServers, cfg.ProjectMCPServers, cfg.ProjectFilePath, cfg.AgentMCPSecrets, wsMCPTrusted),
 		},
 		cfgVersion: initVer,
 		providerID: provID,

@@ -133,3 +133,67 @@ func TestMigrateSecretStoreRoundTrip(t *testing.T) {
 		t.Fatalf("src should be cleared after verified migration: %+v err=%v", gotSrc, err)
 	}
 }
+
+func TestSaveAgentSecretsMigratesLegacyJSONSidecarToJSONCWithoutWipingMCP(t *testing.T) {
+	dir := t.TempDir()
+	legacyCfg := filepath.Join(dir, "config.json")
+	jsoncCfg := filepath.Join(dir, "config.jsonc")
+
+	entry := DiscoveredMCPServer{
+		ID:     "docs",
+		Source: "global",
+		Config: MCPServerConfig{Transport: "http", URL: "https://docs.example.test/mcp"},
+	}
+	if err := SaveAllAgentSecrets(legacyCfg, AgentSecretsBundle{
+		Providers:  map[string]string{"openai": "sk-old"},
+		MCPSecrets: SetBoundMCPSecret(nil, entry, "TOKEN", "mcp-secret-keep"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First provider save targeting config.jsonc must seed mcpSecrets from config.json.agent-secrets.json.
+	if err := SaveAgentSecrets(jsoncCfg, map[string]string{"openai": "sk-new", "anthropic": "sk-ant"}); err != nil {
+		t.Fatalf("SaveAgentSecrets on jsonc: %v", err)
+	}
+	got, err := LoadAllAgentSecrets(jsoncCfg)
+	if err != nil {
+		t.Fatalf("LoadAllAgentSecrets: %v", err)
+	}
+	if got.Providers["openai"] != "sk-new" || got.Providers["anthropic"] != "sk-ant" {
+		t.Fatalf("unexpected providers after migration: %+v", got.Providers)
+	}
+	mcpSec, rebind := ResolveBoundMCPSecrets(entry, got.MCPSecrets)
+	if rebind || mcpSec["TOKEN"] != "mcp-secret-keep" {
+		t.Fatalf("legacy mcpSecrets lost on first jsonc provider save: got=%+v rebind=%v", mcpSec, rebind)
+	}
+}
+
+type corruptReadbackStore struct {
+	bundle AgentSecretsBundle
+}
+
+func (c *corruptReadbackStore) BackendName() string { return "corrupt-mock" }
+func (c *corruptReadbackStore) Load() (AgentSecretsBundle, []string, error) {
+	// Return same map length but corrupted value!
+	return AgentSecretsBundle{Providers: map[string]string{"openai": "sk-CORRUPTED"}}, nil, nil
+}
+func (c *corruptReadbackStore) SaveProviders(map[string]string) error          { return nil }
+func (c *corruptReadbackStore) SaveMCPSecrets(map[string]BoundMCPSecret) error { return nil }
+func (c *corruptReadbackStore) SaveAll(b AgentSecretsBundle) error             { c.bundle = b; return nil }
+
+func TestMigrateSecretStoreRejectsValueMismatchSameLength(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	src := &FileSecretStore{ConfigPath: cfgPath}
+	if err := src.SaveAll(AgentSecretsBundle{Providers: map[string]string{"openai": "sk-real-value"}}); err != nil {
+		t.Fatal(err)
+	}
+	dst := &corruptReadbackStore{}
+	if _, _, err := MigrateSecretStore(src, dst); err == nil {
+		t.Fatal("expected MigrateSecretStore to fail when readback value differs despite identical map length")
+	}
+	// Source MUST NOT be cleared when verification fails!
+	stillThere, _, err := src.Load()
+	if err != nil || stillThere.Providers["openai"] != "sk-real-value" {
+		t.Fatalf("source was unexpectedly modified after failed migration: %+v err=%v", stillThere, err)
+	}
+}

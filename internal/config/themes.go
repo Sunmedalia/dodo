@@ -124,6 +124,26 @@ func SaveThemeOverrides(path string, overrides Theme) error {
 	return patchSettingsMode(path, false, ops)
 }
 
+// SaveThemeColorOverride updates or clears a single theme color/syntax override
+// ("background", "foreground", "accent", or "syntax") without touching the
+// remaining theme keys or clobbering unrelated overrides.
+func SaveThemeColorOverride(path, field, val string) error {
+	f := strings.ToLower(strings.TrimSpace(field))
+	switch f {
+	case "background", "foreground", "accent", "syntax":
+	default:
+		return fmt.Errorf("unknown theme override field %q", field)
+	}
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return patchSettingsMode(path, false, []JSONCPatch{{Path: []string{"theme", f}, Delete: true}})
+	}
+	if f != "syntax" && !ValidHexColor(v) {
+		return fmt.Errorf("theme.%s must be a #RRGGBB hex color", f)
+	}
+	return patchSettingsMode(path, false, []JSONCPatch{{Path: []string{"theme", f}, Value: v}})
+}
+
 // ResetThemeOverrides clears custom theme color overrides while keeping the active theme name.
 func ResetThemeOverrides(path string) error {
 	return patchSettingsMode(path, false, []JSONCPatch{

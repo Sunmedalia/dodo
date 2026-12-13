@@ -446,15 +446,23 @@ func insertJSONCMember(src []byte, objStart, objEnd int, members []jsoncMember, 
 	singleLine := !bytes.ContainsRune(src[objStart:objEnd], '\n')
 	if singleLine {
 		var buf bytes.Buffer
-		buf.Write(src[:last.valEnd])
-		if last.trailingComma < 0 {
+		if last.trailingComma >= 0 {
+			insertAfter := last.trailingComma + 1
+			buf.Write(src[:insertAfter])
+			buf.WriteString(" ")
+			buf.Write(keyEncoded)
+			buf.WriteString(": ")
+			buf.Write(valEncoded)
+			buf.Write(src[insertAfter:])
+		} else {
+			buf.Write(src[:last.valEnd])
 			buf.WriteByte(',')
+			buf.WriteString(" ")
+			buf.Write(keyEncoded)
+			buf.WriteString(": ")
+			buf.Write(valEncoded)
+			buf.Write(src[last.valEnd:])
 		}
-		buf.WriteString(" ")
-		buf.Write(keyEncoded)
-		buf.WriteString(": ")
-		buf.Write(valEncoded)
-		buf.Write(src[last.valEnd:])
 		return buf.Bytes(), nil
 	}
 

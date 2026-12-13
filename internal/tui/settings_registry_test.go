@@ -206,3 +206,91 @@ func TestSettingsPersistErrorsNotSwallowedReloadSyncsDiffAndParentTrust(t *testi
 		t.Fatal("expected Command Palette to include registry-generated setting actions")
 	}
 }
+
+func TestSettingsReviewFixesDefaultsThemeSingleOverrideAndNoGlobalLeak(t *testing.T) {
+	app, cfgPath, wsDir := newSettingsTestApp(t, `{}`)
+	app.openConfigPane()
+	cv := app.configView(app.mgr.ActiveWorkspace().ActivePane().ID)
+
+	// 1. Clean default config must report Modified:0 (requireCommandPermission default is false).
+	if mod := app.countModifiedSettings(cv); mod != 0 {
+		t.Fatalf("expected clean default config to have 0 modified settings, got %d", mod)
+	}
+
+	// 2. Single-color theme override writes ONLY that single color key and resetting it clears ONLY that key.
+	if err := app.persistThemeColorOverride("accent", "#abcdef"); err != nil {
+		t.Fatalf("persistThemeColorOverride accent: %v", err)
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"accent"`) || strings.Contains(string(raw), `"background"`) || strings.Contains(string(raw), `"foreground"`) {
+		t.Fatalf("single color override unexpectedly wrote sibling preset colors:\n%s", string(raw))
+	}
+	if err := app.persistThemeColorOverride("background", "#112233"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.persistThemeColorOverride("accent", ""); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(cfgPath)
+	if strings.Contains(string(raw), `"accent"`) || !strings.Contains(string(raw), `"#112233"`) {
+		t.Fatalf("resetting single color override should only remove accent and keep background:\n%s", string(raw))
+	}
+
+	// 3. Resetting Subagent Model Override clears BOTH subagentProvider and subagentModel.
+	if err := app.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+		c.SubagentProvider = "openai"
+		c.SubagentModel = "gpt-5.4-mini"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range app.buildSafetyConfigItems(cv) {
+		if it.id == "nativeAgent.subagentModel" && it.reset != nil {
+			it.reset()
+		}
+	}
+	if app.cfg.NativeAgent.SubagentProvider != "" || app.cfg.NativeAgent.SubagentModel != "" {
+		t.Fatalf("expected both subagentProvider and subagentModel cleared, got %q / %q", app.cfg.NativeAgent.SubagentProvider, app.cfg.NativeAgent.SubagentModel)
+	}
+
+	// 4. Project config trusted-folder toggle reloads project settings immediately and global edits
+	//    do NOT leak project tools or untouched built-in default agents into global config.
+	if err := os.MkdirAll(filepath.Join(wsDir, ".dodo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projCfg := `{"tools": {"rg": "proj-rg"}, "nativeAgent": {"maxStepsPerTurn": 77}}`
+	if err := os.WriteFile(filepath.Join(wsDir, ".dodo", "config.jsonc"), []byte(projCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.reloadConfig(false)
+	if app.cfg.Tools["rg"] != "" {
+		t.Fatalf("untrusted project tool should not be active yet: %+v", app.cfg.Tools)
+	}
+	// Trust workspace -> persistTrustedFolders must reload immediately!
+	if err := app.persistTrustedFolders([]string{wsDir}); err != nil {
+		t.Fatal(err)
+	}
+	if app.cfg.Tools["rg"] != "proj-rg" {
+		t.Fatalf("expected persistTrustedFolders to reload newly trusted project tools, got %+v", app.cfg.Tools)
+	}
+	// Add a global tool -> must NOT write project's "rg": "proj-rg" into global config!
+	if err := app.mutateTools(func(m map[string]string) error {
+		m["git"] = "global-git"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	globalRaw, _ := os.ReadFile(cfgPath)
+	if strings.Contains(string(globalRaw), "proj-rg") {
+		t.Fatalf("project tool override leaked into global config:\n%s", string(globalRaw))
+	}
+
+	// 5. Grapheme-safe CJK sliceDisplayColumns never splits double-width runes or drifts startCol.
+	vis, actualStart := sliceDisplayColumns(splitGraphemes("中文ABC"), 1, 4)
+	if actualStart != 2 || vis != "文AB" {
+		t.Fatalf("sliceDisplayColumns CJK mid-char = (%q, %d), want (\"文AB\", 2)", vis, actualStart)
+	}
+}

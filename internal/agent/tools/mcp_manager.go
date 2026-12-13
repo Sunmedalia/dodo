@@ -200,6 +200,31 @@ func DiscoverWorkspaceMCP(ctx context.Context, backend workspace.Backend, root s
 
 	scope := canonicalWorkspaceMCPScope(backend, root, isRemote)
 	var batches [][]config.DiscoveredMCPServer
+	// 1. Project config (.dodo/config.jsonc preferred over .dodo/config.json)
+	//    nativeAgent.mcpServers stay workspace-scoped (never promoted to global).
+	for _, rel := range []string{".dodo/config.jsonc", ".dodo/config.json"} {
+		data, ok := readRel(rel)
+		if !ok {
+			continue
+		}
+		source := "workspace:" + rel
+		parsed, err := config.ParseProjectConfigMCPServers(data, source)
+		if err != nil {
+			batches = append(batches, []config.DiscoveredMCPServer{{
+				ID:           rel,
+				Source:       source,
+				BindingScope: scope,
+				Error:        err.Error(),
+			}})
+		} else if len(parsed) > 0 {
+			for i := range parsed {
+				parsed[i].BindingScope = scope
+			}
+			batches = append(batches, parsed)
+		}
+		break
+	}
+	// 2. Dedicated workspace MCP manifests (.mcp.json, .dodo/mcp.json).
 	for _, rel := range []string{".mcp.json", ".dodo/mcp.json"} {
 		data, ok := readRel(rel)
 		if !ok {

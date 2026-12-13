@@ -390,7 +390,7 @@ func (a *AgentController) applyNativeConfigToRunner(
 		nr.localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	}
 	nr.sess.UpdateRuntimeConfig(na, targetPCfg)
-	nr.maybeReconcileMCP(na, cfg.AgentMCPSecrets, config.IsLocalFolderTrusted(cfg.TrustedFolders, a.root))
+	nr.maybeReconcileMCP(na, cfg.ProjectMCPServers, cfg.ProjectFilePath, cfg.AgentMCPSecrets, config.IsLocalFolderTrusted(cfg.TrustedFolders, a.root))
 	if !modeOverridden {
 		if m := na.EffectiveMode(); m != "" && m != nr.sess.Mode() {
 			if err := nr.SetMode(m); err == nil {

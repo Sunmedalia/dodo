@@ -814,6 +814,16 @@ type BoundMCPSecret struct {
 	Secrets  map[string]string `json:"secrets,omitempty"`
 }
 
+// BoundMCPSecretMatchesEntryIdentity reports whether rec belongs to the same
+// logical MCP server declaration (ServerID, Source, and canonical Scope),
+// ignoring Target so Rebind/Clear only affect the intended server and never
+// clobber a same-named server in global config or another workspace.
+func BoundMCPSecretMatchesEntryIdentity(rec BoundMCPSecret, entry DiscoveredMCPServer) bool {
+	return strings.TrimSpace(rec.ServerID) == strings.TrimSpace(entry.ID) &&
+		strings.TrimSpace(rec.Source) == entry.EffectiveSource() &&
+		strings.TrimSpace(rec.Scope) == entry.EffectiveBindingScope()
+}
+
 // ResolveBoundMCPSecrets returns a cloned copy of credentials bound to entry's exact
 // (ID, source, workspace scope, connection target). When no exact match exists but
 // another bound credential record exists for the same ServerID, rebindRequired is true.
@@ -1080,6 +1090,77 @@ func ParseMCPConfigFile(data []byte, source string) ([]DiscoveredMCPServer, erro
 	return out, nil
 }
 
+// ParseProjectConfigMCPServers extracts workspace-scoped nativeAgent.mcpServers
+// declarations from a project .dodo/config.json(c) file without promoting them
+// into global scope.
+func ParseProjectConfigMCPServers(data []byte, source string) ([]DiscoveredMCPServer, error) {
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return nil, nil
+	}
+	var root map[string]json.RawMessage
+	if err := UnmarshalJSONC(source, data, &root); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", source, err)
+	}
+	var naRaw json.RawMessage
+	naMatches := 0
+	for k, v := range root {
+		if strings.EqualFold(k, "nativeAgent") {
+			naMatches++
+			naRaw = v
+		}
+	}
+	if naMatches > 1 {
+		return nil, fmt.Errorf("parse %s: duplicate case-colliding nativeAgent key", source)
+	}
+	if len(naRaw) == 0 {
+		return nil, nil
+	}
+	var naObj map[string]json.RawMessage
+	if err := json.Unmarshal(naRaw, &naObj); err != nil {
+		return nil, fmt.Errorf("parse %s nativeAgent: %w", source, err)
+	}
+	var mcpRaw json.RawMessage
+	mcpMatches := 0
+	for k, v := range naObj {
+		if strings.EqualFold(k, "mcpServers") {
+			mcpMatches++
+			mcpRaw = v
+		}
+	}
+	if mcpMatches > 1 {
+		return nil, fmt.Errorf("parse %s: duplicate case-colliding nativeAgent.mcpServers key", source)
+	}
+	if len(mcpRaw) == 0 {
+		return nil, nil
+	}
+	var entries map[string]MCPServerConfig
+	if err := json.Unmarshal(mcpRaw, &entries); err != nil {
+		return nil, fmt.Errorf("parse %s nativeAgent.mcpServers: %w", source, err)
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(entries))
+	for id := range entries {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]DiscoveredMCPServer, 0, len(ids))
+	for _, id := range ids {
+		cfg := entries[id]
+		item := DiscoveredMCPServer{
+			ID:     id,
+			Source: source,
+			Config: cfg,
+		}
+		if err := ValidateMCPServerConfig(id, cfg); err != nil {
+			item.Error = err.Error()
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
 // MergeMCPServers merges global config.json MCP servers with workspace-discovered
 // entries in deterministic order. Later entries override earlier ones by server ID.
 func MergeMCPServers(global map[string]MCPServerConfig, workspace ...[]DiscoveredMCPServer) []DiscoveredMCPServer {
@@ -1233,7 +1314,8 @@ func LoadAgentSecrets(configPath string) (map[string]string, error) {
 
 // SaveAgentSecrets atomically updates only the "providers" section of the 0600
 // secrets sidecar under both intra-process and cross-process locks, preserving
-// "mcpSecrets" without lock-free reads or silent error drops.
+// "mcpSecrets" (including migrating from a legacy config.json sidecar when
+// switching to config.jsonc) without lock-free reads or silent error drops.
 func SaveAgentSecrets(configPath string, secrets map[string]string) error {
 	if strings.TrimSpace(configPath) == "" {
 		return fmt.Errorf("config path is required")
@@ -1242,14 +1324,17 @@ func SaveAgentSecrets(configPath string, secrets map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return saveSettingsMode(AgentSecretsPath(configPath), map[string]any{
-		"providers": cleaned,
-	}, true)
+	return patchSecretsSectionWithLegacySeed(
+		AgentSecretsPath(configPath),
+		ResolveReadableAgentSecretsPath(configPath),
+		[]JSONCPatch{{Path: []string{"providers"}, Value: cleaned}},
+	)
 }
 
 // SaveAgentMCPSecrets atomically updates only the "mcpSecrets" section of the
 // 0600 secrets sidecar under both intra-process and cross-process locks,
-// preserving "providers" without lock-free reads or silent error drops.
+// preserving "providers" (including migrating from a legacy config.json sidecar
+// when switching to config.jsonc) without lock-free reads or silent error drops.
 func SaveAgentMCPSecrets(configPath string, mcpSecrets map[string]BoundMCPSecret) error {
 	if strings.TrimSpace(configPath) == "" {
 		return fmt.Errorf("config path is required")
@@ -1258,9 +1343,11 @@ func SaveAgentMCPSecrets(configPath string, mcpSecrets map[string]BoundMCPSecret
 	if err != nil {
 		return err
 	}
-	return saveSettingsMode(AgentSecretsPath(configPath), map[string]any{
-		"mcpSecrets": cleaned,
-	}, true)
+	return patchSecretsSectionWithLegacySeed(
+		AgentSecretsPath(configPath),
+		ResolveReadableAgentSecretsPath(configPath),
+		[]JSONCPatch{{Path: []string{"mcpSecrets"}, Value: cleaned}},
+	)
 }
 
 // ValidateNativeAgent validates a NativeAgentConfig with the same provider

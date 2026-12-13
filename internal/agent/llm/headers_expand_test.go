@@ -71,3 +71,45 @@ func TestProviderHeadersExpandEnvAndSecretAndAllowHeaderOnlyAuth(t *testing.T) {
 		t.Fatalf("reply = %q, want OK", reply.String())
 	}
 }
+
+func TestProviderHeadersNotDoubleExpanded(t *testing.T) {
+	t.Setenv("SHOULD_NOT_EXPAND", "LEAKED_ENV_VALUE")
+	var gotHeader string
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotHeader = r.Header.Get("X-Secret-Literal")
+		body := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\n\n" +
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n" +
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+
+	cfg := config.LLMProviderConfig{
+		Kind:    "anthropic",
+		BaseURL: "https://proxy.example.test",
+		Headers: map[string]string{
+			"X-Secret-Literal": "${secret:literal_template}",
+		},
+	}
+	prov, err := NewProviderWithSecrets("anthropic", cfg, "sk-api", "", map[string]string{
+		"literal_template": "prefix-${env:SHOULD_NOT_EXPAND}-suffix",
+	})
+	if err != nil {
+		t.Fatalf("NewProviderWithSecrets: %v", err)
+	}
+	prov.(*AnthropicProvider).httpClient.Transport = rt
+	_, _, err = prov.Stream(context.Background(), StreamRequest{
+		Model:           "claude-sonnet-4-6",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+		MaxOutputTokens: 16,
+	}, func(StreamEvent) {})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if gotHeader != "prefix-${env:SHOULD_NOT_EXPAND}-suffix" {
+		t.Fatalf("header was double-expanded: got %q", gotHeader)
+	}
+}

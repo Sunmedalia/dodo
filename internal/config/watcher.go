@@ -37,6 +37,7 @@ type ConfigWatcher struct {
 	watchedDirs map[string]struct{}
 	lastFP      string
 	lastHadErr  bool
+	writeGen    uint64 // monotonic counter bumped on MarkSelfWrite / SetWorkspaceRoot to drop stale in-flight reloads
 	closed      bool
 
 	events chan WatchEvent
@@ -102,19 +103,22 @@ func (w *ConfigWatcher) SetWorkspaceRoot(root string) {
 		return
 	}
 	w.opts.WorkspaceRoot = clean
+	w.writeGen++
 	w.syncWatchesLocked()
 	w.lastFP = w.computeFingerprintLocked()
 	w.mu.Unlock()
 }
 
 // MarkSelfWrite refreshes the recorded file content fingerprint right after an
-// in-process UI write so the watcher suppresses a redundant self-reload.
+// in-process UI write so the watcher suppresses a redundant self-reload and
+// discards any concurrent in-flight flush reading older state.
 func (w *ConfigWatcher) MarkSelfWrite() {
 	if w == nil {
 		return
 	}
 	w.mu.Lock()
 	if !w.closed {
+		w.writeGen++
 		w.syncWatchesLocked()
 		w.lastFP = w.computeFingerprintLocked()
 		w.lastHadErr = false
@@ -159,6 +163,7 @@ func (w *ConfigWatcher) targetFilesLocked() []string {
 	if w.opts.GlobalPath != "" {
 		add(w.opts.GlobalPath)
 		add(AgentSecretsPath(w.opts.GlobalPath))
+		add(w.opts.GlobalPath + ".agent-secrets.dpapi")
 		if alt := ResolveReadableAgentSecretsPath(w.opts.GlobalPath); alt != "" {
 			add(alt)
 		}
@@ -332,12 +337,13 @@ func (w *ConfigWatcher) run() {
 			return
 		}
 		opts := w.opts
+		genBefore := w.writeGen
 		w.mu.Unlock()
 
 		fresh, err := LoadWithOptions(opts)
 
 		w.mu.Lock()
-		if w.closed {
+		if w.closed || w.writeGen != genBefore {
 			w.mu.Unlock()
 			return
 		}

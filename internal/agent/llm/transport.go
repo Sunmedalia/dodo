@@ -76,27 +76,23 @@ func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL
 	} else {
 		tr.Proxy = http.ProxyFromEnvironment
 	}
-	resolvedHeaders := make(map[string]string, len(cfg.Headers))
-	var expandedSecrets []string
-	for hk, hv := range cfg.Headers {
-		k := strings.TrimSpace(hk)
-		if k == "" {
-			continue
+	if len(cfg.Headers) > 0 {
+		resolvedHeaders := make(map[string]string, len(cfg.Headers))
+		for hk, hv := range cfg.Headers {
+			k := strings.TrimSpace(hk)
+			if k == "" {
+				continue
+			}
+			resolvedHeaders[k] = hv
 		}
-		res := config.ExpandTemplate(hv, config.ExpandOptions{})
-		resolvedHeaders[k] = res.Value
-		expandedSecrets = append(expandedSecrets, res.ResolvedSecrets...)
-	}
-	if len(resolvedHeaders) > 0 {
 		cfg.Headers = resolvedHeaders
 	}
 	return &baseHTTPClient{
-		id:              id,
-		kind:            strings.ToLower(strings.TrimSpace(cfg.Kind)),
-		cfg:             cfg,
-		apiKey:          strings.TrimSpace(apiKey),
-		baseURL:         base,
-		expandedSecrets: expandedSecrets,
+		id:      id,
+		kind:    strings.ToLower(strings.TrimSpace(cfg.Kind)),
+		cfg:     cfg,
+		apiKey:  strings.TrimSpace(apiKey),
+		baseURL: base,
 		httpClient: &http.Client{
 			Transport: tr,
 		},
@@ -350,20 +346,23 @@ func readBoundedLine(br *bufio.Reader, limit int) (string, error) {
 }
 
 // NewProvider instantiates a concrete streaming Provider for providerID.
+// Callers that need ${env:VAR} / ${secret:KEY} expansion should use
+// NewProviderWithSecrets or pre-expand once via config.ExpandProviderConfigHeaders
+// so secret values containing template-like text are never double-expanded.
 func NewProvider(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (Provider, error) {
-	return NewProviderWithSecrets(providerID, cfg, apiKey, proxyURL, nil)
+	return newProviderDirect(providerID, cfg, apiKey, proxyURL)
 }
 
 // NewProviderWithSecrets instantiates a concrete streaming Provider while
-// expanding ${env:VAR} and ${secret:KEY} placeholders in cfg.Headers.
+// expanding ${env:VAR} and ${secret:KEY} placeholders in cfg.Headers exactly once.
 func NewProviderWithSecrets(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string, secrets map[string]string) (Provider, error) {
 	if len(cfg.Headers) > 0 {
-		expanded := make(map[string]string, len(cfg.Headers))
-		for hk, hv := range cfg.Headers {
-			expanded[hk] = config.ExpandTemplate(hv, config.ExpandOptions{Secrets: secrets}).Value
-		}
-		cfg.Headers = expanded
+		cfg = config.ExpandProviderConfigHeaders(cfg, secrets)
 	}
+	return newProviderDirect(providerID, cfg, apiKey, proxyURL)
+}
+
+func newProviderDirect(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (Provider, error) {
 	kind := strings.ToLower(strings.TrimSpace(cfg.Kind))
 	switch kind {
 	case "anthropic":

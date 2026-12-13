@@ -96,3 +96,22 @@ func TestResolveTargetFollowsSymlinkAndEmptyFails(t *testing.T) {
 		t.Fatalf("ResolveTarget(%q) = %q, want %q", link, got, want)
 	}
 }
+
+func TestResolveTargetPreservesDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	dotfilesDir := filepath.Join(dir, "dotfiles")
+	if err := os.MkdirAll(dotfilesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missingTarget := filepath.Join(dotfilesDir, "config.jsonc")
+	link := filepath.Join(dir, "config.jsonc")
+	if err := os.Symlink(missingTarget, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	got := ResolveTarget(link)
+	realDotfiles, _ := filepath.EvalSymlinks(dotfilesDir)
+	want := filepath.Join(realDotfiles, "config.jsonc")
+	if got != want {
+		t.Fatalf("ResolveTarget(dangling %q) = %q, want %q", link, got, want)
+	}
+}

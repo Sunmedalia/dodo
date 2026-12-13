@@ -154,9 +154,31 @@ func run() (int, error) {
 	}
 
 	wsRoot, _ := resolveRootArg(posArg)
+	var cliOverrides *config.CLIOverrides
+	if strings.TrimSpace(*agentMode) != "" ||
+		strings.TrimSpace(*agentProvider) != "" ||
+		strings.TrimSpace(*agentModel) != "" ||
+		*agentMaxSteps >= 0 ||
+		*agentMaxCost >= 0 {
+		ov := &config.CLIOverrides{
+			Mode:       strings.TrimSpace(*agentMode),
+			ProviderID: strings.TrimSpace(*agentProvider),
+			Model:      strings.TrimSpace(*agentModel),
+		}
+		if *agentMaxSteps >= 0 {
+			ms := *agentMaxSteps
+			ov.MaxSteps = &ms
+		}
+		if *agentMaxCost >= 0 {
+			mc := *agentMaxCost
+			ov.MaxCostUSD = &mc
+		}
+		cliOverrides = ov
+	}
 	cfg, err := config.LoadWithOptions(config.LoadOptions{
 		GlobalPath:    cfgPath,
 		WorkspaceRoot: wsRoot,
+		CLIOverrides:  cliOverrides,
 	})
 	if err != nil {
 		return 1, err
