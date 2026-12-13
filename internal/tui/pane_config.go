@@ -967,7 +967,10 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			}
 			return
 		case "down", "ctrl+n":
-			cur.selected++
+			visible := a.visibleConfigItems(v, p.ID)
+			if cur.selected+1 < len(visible) {
+				cur.selected++
+			}
 			return
 		case "backspace":
 			cur.filterInput.SyncFrom(cur.filter)
@@ -1038,7 +1041,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		if cur.selected > 0 {
 			cur.selected--
 		}
-	case "down", "j":
+	case "down", "j", "ctrl+n":
 		if cur.selected+1 < len(visible) {
 			cur.selected++
 		}

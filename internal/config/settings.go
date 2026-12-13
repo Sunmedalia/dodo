@@ -677,11 +677,10 @@ func UpdateKeybindingsConfig(configPath string, mutate func(bindings map[string]
 		cleaned := make(map[string]string, len(cur))
 		for k, v := range cur {
 			k = strings.TrimSpace(k)
-			v = strings.TrimSpace(v)
-			if k == "" || v == "" {
+			if k == "" {
 				continue
 			}
-			cleaned[k] = v
+			cleaned[k] = strings.TrimSpace(v)
 		}
 		if len(cleaned) == 0 {
 			delete(settings, "keybindings")

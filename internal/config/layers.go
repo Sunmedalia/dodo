@@ -250,7 +250,7 @@ var (
 	}
 	untrustedTopAllowlist = []string{
 		"$schema", "activityIcons", "mouseCapture", "terminalScrollback",
-		"theme", "keybindings", "agentReview", "nativeAgent",
+		"theme", "agentReview", "nativeAgent",
 	}
 	themeAllowlist = []string{
 		"name", "background", "foreground", "accent", "syntax",

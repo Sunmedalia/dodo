@@ -21,7 +21,6 @@ import (
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/toolpath"
-	"dodo/internal/workspace"
 )
 
 // EventKind categorizes real-time Harness lifecycle events streamed to UI / CLI / ACP server.
@@ -298,8 +297,8 @@ func NewSession(opts Options) (*Session, error) {
 		onEvent:             opts.OnEvent,
 	}
 	var hostResolver *toolpath.Resolver
-	if lb, ok := opts.Host.Backend().(*workspace.LocalBackend); ok {
-		hostResolver = lb.ToolResolver()
+	if b := opts.Host.Backend(); b != nil {
+		hostResolver = b.ToolResolver()
 	}
 	s.hooks.SetToolResolver(hostResolver)
 	s.mcpMgr = tools.NewMCPManager(reg, agent.ProviderSecretEnvNames(opts.Config), func(statuses []tools.MCPServerStatus) {

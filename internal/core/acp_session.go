@@ -165,8 +165,8 @@ func (r *acpRunner) currentHooks() (*harness.HookRunner, string) {
 		return nil, agentID
 	}
 	hr := harness.NewHookRunner(root, false, false, hooks)
-	if lb, ok := r.ctrl.backend.(*workspace.LocalBackend); ok {
-		hr.SetToolResolver(lb.ToolResolver())
+	if r.ctrl != nil && r.ctrl.backend != nil {
+		hr.SetToolResolver(r.ctrl.backend.ToolResolver())
 	}
 	return hr, agentID
 }

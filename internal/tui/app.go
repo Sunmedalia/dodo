@@ -367,8 +367,8 @@ func (a *App) handleConfigWatchEvent(ev config.WatchEvent) {
 	}
 	a.configWatchErr = ""
 	a.configWatchErrPath = ""
-	a.applyLoadedConfig(ev.Config, false)
-	if len(ev.Config.LoadWarnings) == 0 {
+	invalidKeys := a.applyLoadedConfig(ev.Config, false)
+	if len(ev.Config.LoadWarnings) == 0 && len(invalidKeys) == 0 {
 		a.Toast("Config auto-reloaded")
 	}
 }
@@ -505,7 +505,7 @@ func (a *App) reloadConfig(announce bool) {
 	a.applyLoadedConfig(fresh, announce)
 }
 
-func (a *App) applyLoadedConfig(fresh config.Config, announce bool) {
+func (a *App) applyLoadedConfig(fresh config.Config, announce bool) []string {
 	invalidKeys := a.applyLoadedConfigQuiet(fresh, true)
 	if len(fresh.LoadWarnings) > 0 {
 		a.Toast("Config reloaded (warning: " + fresh.LoadWarnings[0] + ")")
@@ -514,6 +514,7 @@ func (a *App) applyLoadedConfig(fresh config.Config, announce bool) {
 	} else if announce {
 		a.Toast("Config reloaded")
 	}
+	return invalidKeys
 }
 
 // persistNativeConfig atomically updates the global on-disk nativeAgent section
@@ -549,27 +550,6 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 		return err
 	}
 	a.cfg.NativeAgent = candidate
-	a.mgr.UpdateConfig(a.cfg)
-	return nil
-}
-
-func (a *App) persistMCPSecrets(mutate func(store map[string]config.BoundMCPSecret) map[string]config.BoundMCPSecret) error {
-	var next map[string]config.BoundMCPSecret
-	if a.cfg.FilePath != "" {
-		updated, err := config.UpdateAgentMCPSecrets(a.cfg.FilePath, mutate)
-		if err != nil {
-			return err
-		}
-		next = updated
-		a.notifyConfigChanged(a.cfg.FilePath)
-	} else {
-		candidate := config.CloneAgentMCPSecrets(a.cfg.AgentMCPSecrets)
-		if candidate == nil {
-			candidate = map[string]config.BoundMCPSecret{}
-		}
-		next = mutate(candidate)
-	}
-	a.cfg.AgentMCPSecrets = next
 	a.mgr.UpdateConfig(a.cfg)
 	return nil
 }
