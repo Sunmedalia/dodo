@@ -35,9 +35,11 @@ func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
 		return
 	}
 	tab := fp.Pane.ActiveTerminal()
-	if tab != nil && tab.Exited && fp.CloseOnExit && tab.ExitCode == 0 {
-		a.mgr.ClosePopup(ws.ID)
-		return
+	if tab != nil {
+		if exited, exitCode, _ := tab.ExitStatus(); exited && fp.CloseOnExit && exitCode == 0 {
+			a.mgr.ClosePopup(ws.ID)
+			return
+		}
 	}
 
 	rect := computeFloatingRect(w, h, fp.WidthPct, fp.HeightPct)
@@ -75,7 +77,7 @@ func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
 		a.mgr.HidePopup(ws.ID)
 		return true
 	}
-	if tab == nil || tab.Exited || tab.Session == nil {
+	if tab == nil || tab.IsExited() || tab.Session == nil {
 		switch name {
 		case "escape", "enter", "q", "ctrl+d":
 			a.mgr.ClosePopup(ws.ID)

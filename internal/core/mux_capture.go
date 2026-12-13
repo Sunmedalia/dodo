@@ -88,8 +88,9 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 		if t := p.ActiveTerminal(); t != nil {
 			info.Title = t.Title
 			info.CWD = t.Dir
-			info.Exited = t.Exited
-			info.ExitCode = t.ExitCode
+			exited, exitCode, _ := t.ExitStatus()
+			info.Exited = exited
+			info.ExitCode = exitCode
 			if t.Session != nil {
 				t.VTMu.Lock()
 				info.Width = t.Session.Width
@@ -105,6 +106,9 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 					snap := t.Session.SnapshotMetadata(m.cfg.Shell)
 					metaSnap = &snap
 				}
+				exited = t.Exited
+				info.Exited = exited
+				info.ExitCode = t.ExitCode
 				t.VTMu.Unlock()
 
 				info.FeedSeq = t.Session.CurrentFeedSeq()
@@ -114,7 +118,7 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 					ec := osc.LastExitCode
 					info.LastExitCode = &ec
 				}
-				idle := !t.Exited && t.Session.IsShellIdle()
+				idle := !exited && t.Session.IsShellIdle()
 				info.Idle = &idle
 			}
 		} else {

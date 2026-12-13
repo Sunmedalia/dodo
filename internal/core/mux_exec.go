@@ -561,7 +561,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		}
 	}
 	t := p.ActiveTerminal()
-	if t == nil || t.Session == nil || t.Exited {
+	if t == nil || t.Session == nil || t.IsExited() {
 		m.mu.Unlock()
 		return daemon.MuxExecResponse{}, invalidControl("target terminal pane has no running shell")
 	}

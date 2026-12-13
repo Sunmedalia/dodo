@@ -576,7 +576,7 @@ func (a *App) sendLiteralPrefixToTerminal() bool {
 		return false
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.Exited || tab.Session == nil {
+	if tab == nil || tab.IsExited() || tab.Session == nil {
 		return false
 	}
 	tab.VTMu.Lock()

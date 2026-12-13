@@ -439,7 +439,7 @@ func paneBusyForMuxLocked(p *Pane) (bool, string) {
 	}
 	if p.Kind == PaneTerminal {
 		for _, t := range p.Terms {
-			if t.Session != nil && !t.Exited && !t.Session.IsShellIdle() {
+			if t.Session != nil && !t.IsExited() && !t.Session.IsShellIdle() {
 				return true, fmt.Sprintf("terminal pane %%%d has a running foreground command (use -f/--force to close)", p.ID)
 			}
 		}
@@ -491,7 +491,7 @@ func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
 					continue
 				}
 				t := p.ActiveTerminal()
-				if t == nil || t.Session == nil || t.Exited {
+				if t == nil || t.Session == nil || t.IsExited() {
 					continue
 				}
 				t.VTMu.Lock()

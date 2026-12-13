@@ -649,8 +649,8 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 
 	// Scrollback navigation in terminal (disabled while AltScreen is active).
 	tab.VTMu.Lock()
-	defer tab.VTMu.Unlock()
 	if tab.Exited || tab.Session == nil {
+		tab.VTMu.Unlock()
 		return
 	}
 	if !tab.Session.AltScreen {
@@ -658,9 +658,11 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 		case "shift+pageup":
 			sbLen := tab.Session.VT.ScrollbackLen()
 			tab.Scroll = min(sbLen, tab.Scroll+10)
+			tab.VTMu.Unlock()
 			return
 		case "shift+pagedown":
 			tab.Scroll = max(0, tab.Scroll-10)
+			tab.VTMu.Unlock()
 			return
 		}
 	}
@@ -669,20 +671,29 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 	// (or broadcasts across all visible terminal panes in the tab when SyncInput
 	// is on and the tab is not zoomed onto a single pane).
 	tab.Scroll = 0
-	if uk, ok := tcellEventToUVKey(e); ok {
-		if vs.SyncInput && vs.ZoomedPaneID == 0 {
-			for _, id := range vs.LeafIDs {
-				tp := ws.Panes[id]
-				if tp == nil || tp.Kind != core.PaneTerminal {
-					continue
-				}
-				if tt := tp.ActiveTerminal(); tt != nil && !tt.Exited && tt.Session != nil {
-					tt.Scroll = 0
-					tt.Session.Key(uk)
-				}
+	uk, ok := tcellEventToUVKey(e)
+	if !ok {
+		tab.VTMu.Unlock()
+		return
+	}
+	if !vs.SyncInput || vs.ZoomedPaneID != 0 {
+		tab.Session.Key(uk)
+		tab.VTMu.Unlock()
+		return
+	}
+	tab.VTMu.Unlock()
+	for _, id := range vs.LeafIDs {
+		tp := ws.Panes[id]
+		if tp == nil || tp.Kind != core.PaneTerminal {
+			continue
+		}
+		if tt := tp.ActiveTerminal(); tt != nil {
+			tt.VTMu.Lock()
+			if !tt.Exited && tt.Session != nil {
+				tt.Scroll = 0
+				tt.Session.Key(uk)
 			}
-		} else {
-			tab.Session.Key(uk)
+			tt.VTMu.Unlock()
 		}
 	}
 }

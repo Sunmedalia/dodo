@@ -287,7 +287,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 			return
 		}
 		tab := p.ActiveTerminal()
-		if tab == nil || tab.Exited || tab.Session == nil {
+		if tab == nil || tab.IsExited() || tab.Session == nil {
 			return
 		}
 		if overflowed {
@@ -751,7 +751,7 @@ func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell
 		return false
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.Exited || tab.Session == nil {
+	if tab == nil || tab.IsExited() || tab.Session == nil {
 		return false
 	}
 	r := a.paneContentRect(p)

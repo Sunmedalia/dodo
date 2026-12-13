@@ -78,7 +78,7 @@ func (m *WorkspaceManager) OpenOrTogglePopup(opts PopupOptions) (*FloatingPane, 
 	// Toggle existing persistent floating pane when no new command was given.
 	if opts.Toggle && cmdStr == "" && ws.Floating != nil && ws.Floating.Pane != nil {
 		tab := ws.Floating.Pane.ActiveTerminal()
-		if tab != nil && !tab.Exited {
+		if tab != nil && !tab.IsExited() {
 			ws.Floating.Visible = !ws.Floating.Visible
 			cp := *ws.Floating
 			m.mu.Unlock()
@@ -90,7 +90,7 @@ func (m *WorkspaceManager) OpenOrTogglePopup(opts PopupOptions) (*FloatingPane, 
 	// Reuse hidden live scratchpad popup when simply showing without a new cmd.
 	if cmdStr == "" && ws.Floating != nil && ws.Floating.Pane != nil {
 		tab := ws.Floating.Pane.ActiveTerminal()
-		if tab != nil && !tab.Exited {
+		if tab != nil && !tab.IsExited() {
 			ws.Floating.Visible = true
 			cp := *ws.Floating
 			m.mu.Unlock()
