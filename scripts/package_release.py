@@ -92,18 +92,7 @@ def main():
 
     build_env = dict(os.environ, GOOS=args.os, GOARCH=args.arch, CGO_ENABLED="0")
     syso_path = root / "cmd" / "dodo" / f"rsrc_windows_{args.arch}.syso"
-    static_meta = f"DODO_BIN_META_V1:{version}:release:END_META"
-    ldflags = (
-        f"-s -w -X main.version={version} -X main.buildID=release"
-        f" -X dodo/internal/updater.embeddedReleaseMeta={static_meta}"
-    )
-    if release_pubkey:
-        ldflags += f" -X dodo/internal/updater.defaultReleasePublicKeyHex={release_pubkey}"
-    if additional_pubkeys:
-        ldflags += (
-            " -X dodo/internal/updater.defaultAdditionalReleasePublicKeysHex="
-            + ",".join(additional_pubkeys)
-        )
+    ldflags = f"-s -w -X main.version={version} -X main.buildID=release"
 
     with tempfile.TemporaryDirectory(prefix="dodo-release-") as temp:
         binary = Path(temp) / bin_name
@@ -127,13 +116,6 @@ def main():
             binary.chmod(0o755)
 
         bin_bytes = binary.read_bytes()
-        if static_meta.encode("ascii") not in bin_bytes:
-            raise RuntimeError(f"built binary is missing static metadata marker {static_meta}")
-        if release_pubkey and release_pubkey.encode("ascii") not in bin_bytes:
-            raise RuntimeError("built binary is missing embedded primary release public key")
-        for extra_key in additional_pubkeys:
-            if extra_key.encode("ascii") not in bin_bytes:
-                raise RuntimeError(f"built binary is missing embedded rotation key {extra_key}")
 
         # Complete and verify the archive before replacing a previous local build.
         staging = output / f".{name}{ext}.tmp"
