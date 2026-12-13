@@ -169,6 +169,11 @@ func (r *Registry) ActivateDeferred(name string) bool {
 	if _, ok := r.byID[name]; !ok {
 		return false
 	}
+	// If already visible (eagerly registered or previously activated), leave its
+	// existing StableSpecs slot untouched so prompt-cache prefix order never shifts.
+	if !r.deferred[name] {
+		return true
+	}
 	if r.activated == nil {
 		r.activated = make(map[string]bool)
 	}

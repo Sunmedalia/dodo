@@ -108,20 +108,38 @@ func (m *MCPManager) SetDeferredLoading(enabled bool) {
 	m.mu.Lock()
 	m.deferredLoading = enabled
 	reg := m.registry
-	var toPromote []string
+	var candidates []string
 	if !enabled && reg != nil {
+		seen := make(map[string]struct{})
+		addCandidate := func(name string) {
+			if _, dup := seen[name]; dup {
+				return
+			}
+			seen[name] = struct{}{}
+			candidates = append(candidates, name)
+		}
 		for _, srv := range m.servers {
 			if srv.client != nil && srv.status.State == MCPStateConnected {
 				for _, d := range srv.status.Tools {
-					toPromote = append(toPromote, MCPToolName(d.ServerID, d.Name))
+					addCandidate(MCPToolName(d.ServerID, d.Name))
 				}
 				if srv.status.Capabilities.Resources || len(srv.status.Resources) > 0 {
-					toPromote = append(toPromote, "mcp_read_resource")
+					addCandidate("mcp_read_resource")
 				}
 			}
 		}
 	}
 	m.mu.Unlock()
+	if len(candidates) == 0 {
+		return
+	}
+	var toPromote []string
+	for _, name := range candidates {
+		if reg.IsDeferred(name) {
+			toPromote = append(toPromote, name)
+		}
+	}
+	sort.Strings(toPromote)
 	for _, name := range toPromote {
 		reg.ActivateDeferred(name)
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -186,6 +187,7 @@ type unixDirWatcher struct {
 	reservedFDs int64
 	rootRules   []ignoreRule
 	fdsReleased bool
+	fswClosed   bool
 
 	stopOnce sync.Once
 	done     chan struct{}
@@ -236,7 +238,7 @@ func startPlatformDirWatcher(canonRoot string, cache *WorkspaceCache) dirWatcher
 
 	for _, pd := range planned {
 		if err := fsw.Add(pd.path); err != nil {
-			_ = fsw.Close()
+			w.closeFsw(pd.path)
 			w.releaseAllFDs()
 			return nil
 		}
@@ -250,6 +252,43 @@ func startPlatformDirWatcher(canonRoot string, cache *WorkspaceCache) dirWatcher
 	w.active.Store(true)
 	go w.loop()
 	return w
+}
+
+// closeFsw tears down the underlying fsnotify.Watcher safely.
+// On kqueue platforms (macOS/BSD), fsnotify@v1.9.0's kqueue.Close() sets
+// isClosed=true BEFORE iterating watches to call Remove(), causing remove() to
+// return early without ever calling unix.Close(info.wd) and permanently leaking
+// every O_EVTONLY descriptor. Explicitly removing all watched paths while fsw
+// is still open ensures every kernel FD is closed before Close() runs.
+func (w *unixDirWatcher) closeFsw(extraFailedPath string) {
+	w.mu.Lock()
+	if w.fswClosed {
+		w.mu.Unlock()
+		return
+	}
+	w.fswClosed = true
+	if w.kqueue {
+		dirs := make([]string, 0, len(w.watchedDirs))
+		for d := range w.watchedDirs {
+			dirs = append(dirs, d)
+		}
+		clear(w.watchedDirs)
+		clear(w.dirRules)
+		clear(w.dirFDs)
+		// Remove deepest directories first so child watches are closed cleanly before parents.
+		sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+		if extraFailedPath != "" {
+			_ = w.fsw.Remove(extraFailedPath)
+		}
+		for _, d := range dirs {
+			_ = w.fsw.Remove(d)
+		}
+		for _, p := range w.fsw.WatchList() {
+			_ = w.fsw.Remove(p)
+		}
+	}
+	_ = w.fsw.Close()
+	w.mu.Unlock()
 }
 
 func (w *unixDirWatcher) releaseAllFDs() {
@@ -277,7 +316,7 @@ func (w *unixDirWatcher) BumpContentEpoch()    { w.contentEpoch.Add(1) }
 func (w *unixDirWatcher) Stop() {
 	w.stopOnce.Do(func() {
 		w.active.Store(false)
-		_ = w.fsw.Close()
+		w.closeFsw("")
 		<-w.done
 		w.releaseAllFDs()
 	})
@@ -288,7 +327,7 @@ func (w *unixDirWatcher) degradeAndInvalidate() {
 	w.BumpTreeEpoch()
 	w.BumpContentEpoch()
 	w.cache.InvalidatePrefix(w.root)
-	_ = w.fsw.Close()
+	w.closeFsw("")
 	w.releaseAllFDs()
 }
 
@@ -356,7 +395,7 @@ func (w *unixDirWatcher) handleEvent(ev fsnotify.Event) {
 						return
 					}
 					w.mu.Lock()
-					if w.fdsReleased {
+					if w.fdsReleased || w.fswClosed {
 						w.mu.Unlock()
 						releaseKqueueFDs(1)
 						return
@@ -370,6 +409,10 @@ func (w *unixDirWatcher) handleEvent(ev fsnotify.Event) {
 		if ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
 			var released int64
 			w.mu.Lock()
+			if w.fswClosed {
+				w.mu.Unlock()
+				return
+			}
 			prefix := p + string(filepath.Separator)
 			removedDir := false
 			for d := range w.watchedDirs {
@@ -410,7 +453,7 @@ func (w *unixDirWatcher) handleEvent(ev fsnotify.Event) {
 
 func (w *unixDirWatcher) addSubtreeOnCreate(dirPath string) bool {
 	w.mu.Lock()
-	if w.fdsReleased {
+	if w.fdsReleased || w.fswClosed {
 		w.mu.Unlock()
 		return false
 	}
@@ -442,7 +485,7 @@ func (w *unixDirWatcher) addSubtreeOnCreate(dirPath string) bool {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.fdsReleased || len(w.watchedDirs)+len(planned) > w.maxDirs {
+	if w.fdsReleased || w.fswClosed || len(w.watchedDirs)+len(planned) > w.maxDirs {
 		if w.kqueue {
 			releaseKqueueFDs(addFDs)
 		}
@@ -455,6 +498,8 @@ func (w *unixDirWatcher) addSubtreeOnCreate(dirPath string) bool {
 		}
 		if err := w.fsw.Add(pd.path); err != nil {
 			if w.kqueue {
+				// Clean up any partial O_EVTONLY FDs opened inside pd.path before Add failed.
+				_ = w.fsw.Remove(pd.path)
 				releaseKqueueFDs(addFDs - addedFDs)
 			}
 			return false

@@ -379,6 +379,20 @@ func TestGitSensitiveFilePolicyBypassDefenses(t *testing.T) {
 			t.Fatalf("merge commit show leaked %q:\n%s", leak, showMerge.Text)
 		}
 	}
+
+	// 4. Non-sensitive file removing a `-- path/.env` comment line (rendered as `--- path/.env`
+	// inside the @@ hunk body) must NOT be falsely redacted!
+	mustWrite("schema.sql", "-- path/.env\nSELECT 1;\n")
+	runGit("add", "schema.sql")
+	runGit("commit", "-m", "add sql comment")
+	mustWrite("schema.sql", "SELECT 2;\n")
+	sqlDiff := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"diff","path":"schema.sql"}`))
+	if sqlDiff.IsError {
+		t.Fatalf("sql diff failed: %+v", sqlDiff)
+	}
+	if strings.Contains(sqlDiff.Text, "diff omitted: sensitive file") || !strings.Contains(sqlDiff.Text, "SELECT 2;") {
+		t.Fatalf("non-sensitive file with `--- path/.env` inside hunk body was falsely redacted:\n%s", sqlDiff.Text)
+	}
 }
 
 func TestMCPDeferredDisablePromotesAndCancelledConnectClearsState(t *testing.T) {
@@ -413,6 +427,58 @@ func TestMCPDeferredDisablePromotesAndCancelledConnectClearsState(t *testing.T) 
 	}
 	if !found {
 		t.Fatal("expected SetDeferredLoading(false) to immediately promote already-connected deferred MCP tools")
+	}
+
+	// Switching deferred loading off must immediately promote already-connected deferred tools
+	// in deterministic sorted order without reordering already-eager tools.
+	entriesMulti := []config.DiscoveredMCPServer{
+		{ID: "zeta", Source: "global", Config: config.MCPServerConfig{Transport: "http", URL: "https://mock-zeta.local/rpc", Headers: map[string]string{"Authorization": "${secret:tok}"}}},
+		{ID: "alpha", Source: "global", Config: config.MCPServerConfig{Transport: "http", URL: "https://mock-alpha.local/rpc", Headers: map[string]string{"Authorization": "${secret:tok}"}}},
+	}
+	var multiSecrets map[string]config.BoundMCPSecret
+	for _, e := range entriesMulti {
+		multiSecrets = config.SetBoundMCPSecret(multiSecrets, e, "tok", "Bearer ok")
+	}
+	regMulti := DefaultRegistry()
+	mgrMulti := NewMCPManager(regMulti, nil, nil)
+	mgrMulti.SetDeferredLoading(true)
+	mgrMulti.httpTransport = handlerRoundTripper{handler: handler}
+	defer mgrMulti.CloseAll()
+	mgrMulti.Reconcile(context.Background(), entriesMulti, multiSecrets)
+	mgrMulti.SetDeferredLoading(false)
+	specsAfter := regMulti.StableSpecs(true)
+	alphaIdx, zetaIdx := -1, -1
+	for i, sp := range specsAfter {
+		switch sp.Name {
+		case MCPToolName("alpha", "query_docs"):
+			alphaIdx = i
+		case MCPToolName("zeta", "query_docs"):
+			zetaIdx = i
+		}
+	}
+	if alphaIdx < 0 || zetaIdx < 0 || alphaIdx > zetaIdx {
+		t.Fatalf("expected deterministic sorted promotion alpha < zeta, got alphaIdx=%d zetaIdx=%d", alphaIdx, zetaIdx)
+	}
+
+	// Calling SetDeferredLoading(false) repeatedly on already-eager MCP servers must keep StableSpecs byte-identical.
+	regEager := DefaultRegistry()
+	mgrEager := NewMCPManager(regEager, nil, nil)
+	mgrEager.SetDeferredLoading(false)
+	mgrEager.httpTransport = handlerRoundTripper{handler: handler}
+	defer mgrEager.CloseAll()
+	mgrEager.Reconcile(context.Background(), entriesMulti, multiSecrets)
+	eagerBefore := regEager.StableSpecs(true)
+	for i := 0; i < 5; i++ {
+		mgrEager.SetDeferredLoading(false)
+		eagerAfter := regEager.StableSpecs(true)
+		if len(eagerBefore) != len(eagerAfter) {
+			t.Fatalf("SetDeferredLoading(false) changed eager tool count: %d -> %d", len(eagerBefore), len(eagerAfter))
+		}
+		for j := range eagerBefore {
+			if eagerBefore[j].Name != eagerAfter[j].Name {
+				t.Fatalf("SetDeferredLoading(false) reordered eager StableSpecs[%d]: %q -> %q", j, eagerBefore[j].Name, eagerAfter[j].Name)
+			}
+		}
 	}
 
 	// Pre-cancelled context during Reconcile must transition servers to Disconnected, never leaving them stuck Connecting.

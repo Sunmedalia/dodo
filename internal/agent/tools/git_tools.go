@@ -486,6 +486,7 @@ func redactSensitiveDiffHunks(diffText string, ec *ExecContext) string {
 	sectionHeader := ""
 	sectionSensitive := false
 	inDiff := false
+	inHunk := false
 
 	flushSection := func() {
 		if !inDiff {
@@ -499,12 +500,14 @@ func redactSensitiveDiffHunks(diffText string, ec *ExecContext) string {
 		section = nil
 		sectionHeader = ""
 		sectionSensitive = false
+		inHunk = false
 	}
 
 	for _, line := range lines {
 		if strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "diff --cc ") || strings.HasPrefix(line, "diff --combined ") {
 			flushSection()
 			inDiff = true
+			inHunk = false
 			sectionHeader = line
 			sectionSensitive = isSensitiveDiffPaths(diffSectionPaths(line))
 			section = append(section, line)
@@ -514,8 +517,14 @@ func redactSensitiveDiffHunks(diffText string, ec *ExecContext) string {
 			out = append(out, line)
 			continue
 		}
-		if !sectionSensitive {
-			// Defense-in-depth: also inspect --- / +++ / rename from / rename to headers.
+		if !inHunk && strings.HasPrefix(line, "@@") {
+			inHunk = true
+		}
+		if !sectionSensitive && !inHunk {
+			// Defense-in-depth: inspect file headers (--- / +++ / rename / copy)
+			// strictly BEFORE the first @@ hunk header so deleted source lines
+			// such as `-- path/.env` (rendered as `--- path/.env`) never trigger
+			// false redaction on non-sensitive files.
 			switch {
 			case strings.HasPrefix(line, "--- "):
 				if isSensitiveDiffPaths([]string{cleanDiffPathToken(strings.TrimPrefix(line, "--- "))}) {
@@ -531,6 +540,14 @@ func redactSensitiveDiffHunks(diffText string, ec *ExecContext) string {
 				}
 			case strings.HasPrefix(line, "rename to "):
 				if isSensitiveDiffPaths([]string{cleanDiffPathToken(strings.TrimPrefix(line, "rename to "))}) {
+					sectionSensitive = true
+				}
+			case strings.HasPrefix(line, "copy from "):
+				if isSensitiveDiffPaths([]string{cleanDiffPathToken(strings.TrimPrefix(line, "copy from "))}) {
+					sectionSensitive = true
+				}
+			case strings.HasPrefix(line, "copy to "):
+				if isSensitiveDiffPaths([]string{cleanDiffPathToken(strings.TrimPrefix(line, "copy to "))}) {
 					sectionSensitive = true
 				}
 			}

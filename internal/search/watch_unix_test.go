@@ -11,7 +11,28 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+func countOpenFDs(t *testing.T) int {
+	t.Helper()
+	if f, err := os.Open("/dev/fd"); err == nil {
+		names, rerr := f.Readdirnames(-1)
+		_ = f.Close()
+		if rerr == nil && len(names) > 0 {
+			return len(names)
+		}
+	}
+	// Fallback when /dev/fd is restricted: probe open descriptors directly via fcntl(F_GETFD).
+	n := 0
+	for fd := 0; fd < 4096; fd++ {
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err == nil {
+			n++
+		}
+	}
+	return n
+}
 
 func TestUnixDirWatcherCachesAndInvalidatesTreeAndContent(t *testing.T) {
 	root := t.TempDir()
@@ -136,6 +157,53 @@ func TestUnixDirWatcherKqueueFDBudgetAndRelease(t *testing.T) {
 	cache.Close()
 	if got := kqueueWatchFDsUsed.Load(); got != baseline {
 		t.Fatalf("kqueue FD leak after cache.Close(): got %d, want %d", got, baseline)
+	}
+
+	// Verify real OS-level kernel O_EVTONLY FDs are closed across repeated watch/close cycles
+	// (guards against the upstream fsnotify@v1.9.0 kqueue.Close() FD-leak bug).
+	unixWatchMaxKqueueFDsForTest.Store(0)
+	osBaseline := countOpenFDs(t)
+	cycleRoot := t.TempDir()
+	subDir := filepath.Join(cycleRoot, "nested")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12; i++ {
+		dir := cycleRoot
+		if i%2 == 0 {
+			dir = subDir
+		}
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file_%d.go", i)), []byte("package p\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 4 cycles * >=14 O_EVTONLY FDs/cycle = 56+ FDs; any leak will exceed osBaseline+3.
+	for cycle := 0; cycle < 4; cycle++ {
+		c := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+		if !c.HasActiveWatcher(cycleRoot) {
+			c.Close()
+			t.Fatalf("cycle %d: expected active kqueue watcher", cycle)
+		}
+		if cycle == 0 {
+			activeFDs := countOpenFDs(t)
+			if activeFDs < osBaseline+10 {
+				c.Close()
+				t.Fatalf("expected active kqueue watcher to open >=10 OS FDs (baseline=%d active=%d)", osBaseline, activeFDs)
+			}
+		}
+		c.Close()
+	}
+	deadline := time.Now().Add(1 * time.Second)
+	afterCount := 0
+	for time.Now().Before(deadline) {
+		afterCount = countOpenFDs(t)
+		if afterCount <= osBaseline+2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if afterCount > osBaseline+2 {
+		t.Fatalf("real OS kqueue FD leak after 4 open/close cycles: before=%d after=%d", osBaseline, afterCount)
 	}
 }
 
