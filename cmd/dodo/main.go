@@ -248,12 +248,14 @@ func runStandalone(cfg config.Config, target string) error {
 		return err
 	}
 	defer screen.Fini()
+	defer colorTTY.DisableColorSchemeNotifications()
 	if cfg.MouseCapture {
 		screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
 	}
 	screen.EnablePaste()
 	screen.EnableFocus()
 	colorTTY.RequestColors()
+	colorTTY.EnableColorSchemeNotifications()
 
 	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{

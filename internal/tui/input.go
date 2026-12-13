@@ -166,9 +166,10 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 	dirty := false
 	if e.Focused {
 		prevColors := a.terminalColors
-		a.requestTerminalColors()
+		prevScheme := a.terminalScheme
+		a.requestTerminalColorProbe()
 		a.refreshTerminalTheme()
-		if a.terminalColors != prevColors || a.hasUnreadDoneAttention() {
+		if a.terminalColors != prevColors || a.terminalScheme != prevScheme || a.hasUnreadDoneAttention() {
 			dirty = true
 		}
 	}
@@ -872,6 +873,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		if btns&tcell.WheelUp != 0 {
 			if m.Selected > 0 {
 				m.Selected--
+				m.notifyHighlight()
 				return true
 			}
 			return false
@@ -879,6 +881,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		if btns&tcell.WheelDown != 0 {
 			if m.Selected+1 < len(m.Visible) {
 				m.Selected++
+				m.notifyHighlight()
 				return true
 			}
 			return false
@@ -1155,6 +1158,7 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 			cv := a.configView(p.ID)
 			cur := cv.current()
 			cur.selected = max(0, cur.selected+delta)
+			a.syncConfigHighlight(cv, p.ID)
 		case core.PaneInbox:
 			if delta == 0 {
 				return

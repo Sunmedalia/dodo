@@ -325,9 +325,18 @@ type WorkspaceManager struct {
 	termDrainDone chan struct{}
 	closed        atomic.Bool
 
-	customTermColors bool
-	customTermFG     color.Color
-	customTermBG     color.Color
+	customTermTheme  bool
+	customTermColors TerminalThemeColors
+}
+
+// TerminalThemeColors carries the resolved default foreground/background, ANSI
+// 0-15 palette, and dark/light polarity synchronized into embedded PTYs.
+type TerminalThemeColors struct {
+	FG           color.Color
+	BG           color.Color
+	Palette      *[16]color.Color
+	IsLight      bool
+	IsLightKnown bool
 }
 
 func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
@@ -676,45 +685,93 @@ func (m *WorkspaceManager) Config() config.Config {
 	return m.cfg
 }
 
+func parseHexStdColor(raw string) color.Color {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
+	if len(s) != 6 {
+		return nil
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return nil
+	}
+	return color.RGBA{R: uint8((v >> 16) & 0xff), G: uint8((v >> 8) & 0xff), B: uint8(v & 0xff), A: 0xff}
+}
+
 func themeDefaultColors(t config.Theme) (fg, bg color.Color) {
 	if strings.EqualFold(strings.TrimSpace(t.Name), "terminal-default") {
 		return nil, nil
 	}
-	parseHex := func(raw string) color.Color {
-		s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
-		if len(s) != 6 {
-			return nil
-		}
-		v, err := strconv.ParseUint(s, 16, 32)
-		if err != nil {
-			return nil
-		}
-		return color.RGBA{R: uint8((v >> 16) & 0xff), G: uint8((v >> 8) & 0xff), B: uint8(v & 0xff), A: 0xff}
-	}
-	return parseHex(t.Foreground), parseHex(t.Background)
+	return parseHexStdColor(t.Foreground), parseHexStdColor(t.Background)
 }
 
-func (m *WorkspaceManager) effectiveTerminalDefaultColorsLocked() (fg, bg color.Color) {
-	if m.customTermColors {
-		return m.customTermFG, m.customTermBG
+func themeTerminalColors(t config.Theme) TerminalThemeColors {
+	if strings.EqualFold(strings.TrimSpace(t.Name), "terminal-default") {
+		return TerminalThemeColors{}
 	}
-	return themeDefaultColors(m.cfg.Theme)
+	fg, bg := themeDefaultColors(t)
+	var pal [16]color.Color
+	hasPal := false
+	for i := range 16 {
+		if c := parseHexStdColor(t.ANSI[i]); c != nil {
+			pal[i] = c
+			hasPal = true
+		}
+	}
+	var palPtr *[16]color.Color
+	if hasPal {
+		palPtr = &pal
+	}
+	isLight := false
+	if bg != nil {
+		r, g, b, _ := bg.RGBA()
+		isLight = (299*int(r>>8)+587*int(g>>8)+114*int(b>>8))/1000 > 128
+	}
+	return TerminalThemeColors{FG: fg, BG: bg, Palette: palPtr, IsLight: isLight, IsLightKnown: bg != nil}
+}
+
+func (m *WorkspaceManager) effectiveTerminalColorsLocked() TerminalThemeColors {
+	if m.customTermTheme {
+		return m.customTermColors
+	}
+	return themeTerminalColors(m.cfg.Theme)
 }
 
 // SetTerminalDefaultColors updates the effective OSC 10/11/12 default colors
-// reported by all live and future child PTYs (used when adaptive themes resolve
-// the outer terminal's foreground/background via ColorTty OSC 10/11 probing).
+// reported by all live and future child PTYs.
 func (m *WorkspaceManager) SetTerminalDefaultColors(fg, bg color.Color) {
+	isLight := false
+	if bg != nil {
+		r, g, b, _ := bg.RGBA()
+		isLight = (299*int(r>>8)+587*int(g>>8)+114*int(b>>8))/1000 > 128
+	}
+	m.SetTerminalThemeColors(TerminalThemeColors{
+		FG:           fg,
+		BG:           bg,
+		IsLight:      isLight,
+		IsLightKnown: bg != nil,
+	})
+}
+
+// SetTerminalThemeColors synchronizes the resolved theme's foreground,
+// background, ANSI 0-15 palette, and light/dark flag into all live and future
+// embedded PTYs.
+func (m *WorkspaceManager) SetTerminalThemeColors(tc TerminalThemeColors) {
+	if tc.Palette != nil {
+		cp := *tc.Palette
+		tc.Palette = &cp
+	}
 	m.mu.Lock()
-	m.customTermColors = true
-	m.customTermFG = fg
-	m.customTermBG = bg
+	m.customTermTheme = true
+	m.customTermColors = tc
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			for _, tab := range p.Terms {
 				tab.VTMu.Lock()
 				if tab.Session != nil {
-					tab.Session.SetDefaultColors(fg, bg)
+					tab.Session.SetThemeColors(tc.FG, tc.BG, tc.Palette, tc.IsLight)
 				}
 				tab.VTMu.Unlock()
 			}
@@ -724,17 +781,31 @@ func (m *WorkspaceManager) SetTerminalDefaultColors(fg, bg color.Color) {
 }
 
 func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
-	m.updateConfig(cfg, false)
+	m.updateConfig(cfg, false, nil)
 }
 
 // ReloadConfig applies freshly loaded configuration across all workspaces and
 // forces MCP server re-discovery/reconciliation so manual reloads pick up
 // workspace .mcp.json edits even when config.json itself did not change.
 func (m *WorkspaceManager) ReloadConfig(cfg config.Config) {
-	m.updateConfig(cfg, true)
+	m.updateConfig(cfg, true, nil)
 }
 
-func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile bool) {
+// UpdateConfigWithTerminalColors atomically updates config, agents, and all
+// live/future embedded PTY theme colors in a single pass, preventing double
+// DEC Mode 2031 polarity flips when the TUI has already resolved overrides,
+// auto mode, transparent reference BG, or NO_COLOR.
+func (m *WorkspaceManager) UpdateConfigWithTerminalColors(cfg config.Config, tc TerminalThemeColors) {
+	m.updateConfig(cfg, false, &tc)
+}
+
+// ReloadConfigWithTerminalColors combines ReloadConfig with atomic terminal
+// theme synchronization.
+func (m *WorkspaceManager) ReloadConfigWithTerminalColors(cfg config.Config, tc TerminalThemeColors) {
+	m.updateConfig(cfg, true, &tc)
+}
+
+func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile bool, explicitTC *TerminalThemeColors) {
 	if m.backend != nil {
 		if r := m.backend.ToolResolver(); r != nil {
 			r.Configure(cfg.ToolResolverConfig(m.skipTermPTY))
@@ -742,25 +813,47 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 	}
 	var agents []*AgentController
 	m.mu.Lock()
-	prevTheme := strings.ToLower(strings.TrimSpace(m.cfg.Theme.Name))
-	m.cfg = cfg
-	name := strings.ToLower(strings.TrimSpace(cfg.Theme.Name))
-	if (name != "auto" && name != "terminal-default") || name != prevTheme {
-		m.customTermColors = false
-		m.customTermFG = nil
-		m.customTermBG = nil
+	scrollbackChanged := cfg.TerminalScrollback > 0 && cfg.TerminalScrollback != m.cfg.TerminalScrollback
+	syncTerminals := false
+	var tc TerminalThemeColors
+	if explicitTC != nil {
+		tc = *explicitTC
+		if tc.Palette != nil {
+			cp := *tc.Palette
+			tc.Palette = &cp
+		}
+		m.cfg = cfg
+		m.customTermTheme = true
+		m.customTermColors = tc
+		syncTerminals = true
+	} else {
+		themeChanged := !m.cfg.Theme.Equal(cfg.Theme)
+		m.cfg = cfg
+		if themeChanged {
+			name := strings.ToLower(strings.TrimSpace(cfg.Theme.Name))
+			if !cfg.Theme.IsAuto() && name != "terminal-default" && !cfg.Theme.IsTransparent() {
+				m.customTermTheme = false
+				m.customTermColors = TerminalThemeColors{}
+			}
+			tc = m.effectiveTerminalColorsLocked()
+			syncTerminals = true
+		}
 	}
-	fg, bg := m.effectiveTerminalDefaultColorsLocked()
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			if p.Agent != nil {
 				agents = append(agents, p.Agent)
 			}
+			if !syncTerminals && !scrollbackChanged {
+				continue
+			}
 			for _, tab := range p.Terms {
 				tab.VTMu.Lock()
 				if tab.Session != nil {
-					tab.Session.SetDefaultColors(fg, bg)
-					if cfg.TerminalScrollback > 0 {
+					if syncTerminals {
+						tab.Session.SetThemeColors(tc.FG, tc.BG, tc.Palette, tc.IsLight)
+					}
+					if scrollbackChanged {
 						tab.Session.SetScrollbackSize(cfg.TerminalScrollback)
 						if tab.Session.VT != nil {
 							if sbLen := tab.Session.VT.ScrollbackLen(); tab.Scroll > sbLen {
@@ -1003,7 +1096,12 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		env := m.paneMuxEnvLocked(ws.ID, p.ID)
 		wsID := ws.ID
 		paneID := p.ID
-		defaultFG, defaultBG := m.effectiveTerminalDefaultColorsLocked()
+		tc := m.effectiveTerminalColorsLocked()
+		isLight := tc.IsLight
+		var isLightPtr *bool
+		if tc.BG != nil || tc.IsLightKnown {
+			isLightPtr = &isLight
+		}
 		sessionReady := make(chan struct{})
 		opts := terminal.StartOptions{
 			Shell:           shell,
@@ -1012,8 +1110,10 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			Width:           100,
 			Height:          30,
 			ScrollbackLines: m.cfg.TerminalScrollback,
-			DefaultFG:       defaultFG,
-			DefaultBG:       defaultBG,
+			DefaultFG:       tc.FG,
+			DefaultBG:       tc.BG,
+			Palette:         tc.Palette,
+			IsLight:         isLightPtr,
 			Env:             env,
 			OnDataReady: func() {
 				m.signalTerminalDataReady()

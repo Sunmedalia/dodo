@@ -53,11 +53,31 @@ func ResolveActivityIcons(mode string, caps terminal.IconCapabilities) string {
 }
 
 type Theme struct {
-	Name       string `json:"name,omitempty"`
-	Background string `json:"background"`
-	Foreground string `json:"foreground"`
-	Accent     string `json:"accent"`
-	Syntax     string `json:"syntax,omitempty"`
+	Name       string            `json:"name,omitempty"`
+	Mode       string            `json:"mode,omitempty"`       // "", "auto", "dark", "light"
+	Dark       string            `json:"dark,omitempty"`       // theme name when auto/dark resolves to dark (default "dodo")
+	Light      string            `json:"light,omitempty"`      // theme name when auto/light resolves to light (default "dodo-paper")
+	Background string            `json:"background,omitempty"` // "#RRGGBB" or "transparent"
+	Foreground string            `json:"foreground,omitempty"` // "#RRGGBB"
+	Accent     string            `json:"accent,omitempty"`     // "#RRGGBB"
+	Syntax     string            `json:"syntax,omitempty"`
+	Success    string            `json:"success,omitempty"`
+	Warning    string            `json:"warning,omitempty"`
+	Danger     string            `json:"danger,omitempty"`
+	Info       string            `json:"info,omitempty"`
+	DiffAddBG  string            `json:"diffAddBg,omitempty"`
+	DiffAddFG  string            `json:"diffAddFg,omitempty"`
+	DiffDelBG  string            `json:"diffDelBg,omitempty"`
+	DiffDelFG  string            `json:"diffDelFg,omitempty"`
+	Surface    string            `json:"surface,omitempty"`
+	Raised     string            `json:"raised,omitempty"`
+	ChromeBG   string            `json:"chromeBg,omitempty"`
+	Muted      string            `json:"muted,omitempty"`
+	Disabled   string            `json:"disabled,omitempty"`
+	Border     string            `json:"border,omitempty"`
+	Selection  string            `json:"selection,omitempty"`
+	ANSI       [16]string        `json:"ansi,omitempty"`
+	Overrides  map[string]string `json:"overrides,omitempty"`
 }
 
 // ConfigSource tracks which configuration layer supplied an effective value.

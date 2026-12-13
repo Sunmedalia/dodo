@@ -709,7 +709,9 @@ func (a *App) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePrevie
 	screenRow := 0
 	for lineIdx := v.codeScroll; lineIdx < total && screenRow < r.H; lineIdx++ {
 		bg := a.palette.BG
-		if hasSel && lineIdx >= selLo && lineIdx <= selHi {
+		isSel := hasSel && lineIdx >= selLo && lineIdx <= selHi
+		revSel := isSel && a.styles.Selection.HasReverse()
+		if isSel {
 			bg = a.palette.Selection
 		} else if focused && lineIdx == v.codeLine {
 			bg = a.palette.Raised
@@ -718,9 +720,15 @@ func (a *App) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePrevie
 		if focused && lineIdx == v.codeLine {
 			numSt = tcell.StyleDefault.Background(bg).Foreground(a.palette.Accent).Bold(true)
 		}
+		if revSel {
+			numSt = a.styles.Selection
+		}
 		baseSt := tcell.StyleDefault.Background(bg).Foreground(a.palette.FG)
+		if revSel {
+			baseSt = a.styles.Selection
+		}
 		var spans []syntax.Span
-		if lineIdx < len(snap.LineSpans) {
+		if !revSel && lineIdx < len(snap.LineSpans) {
 			spans = snap.LineSpans[lineIdx]
 		}
 		runs := a.highlightedLineRuns(snap.Lines[lineIdx], spans, baseSt)
@@ -733,7 +741,9 @@ func (a *App) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePrevie
 				break
 			}
 			lineY := r.Y + screenRow
-			if bg != a.palette.BG {
+			if revSel {
+				a.fill(core.Rect{X: r.X, Y: lineY, W: r.W - 1, H: 1}, a.styles.Selection)
+			} else if bg != a.palette.BG {
 				a.fill(core.Rect{X: r.X, Y: lineY, W: r.W - 1, H: 1}, tcell.StyleDefault.Background(bg))
 			}
 			if wi == 0 {

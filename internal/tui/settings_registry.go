@@ -259,7 +259,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			badge:      themeLabel + " " + navGlyph,
 			badgeStyle: "accent",
 			keywords:   "theme color palette dark light background foreground accent",
-			action:     func() { v.push(configPageFrame{kind: configPageTheme}) },
+			action:     func() { a.enterThemeConfigPage(v, configPageTheme, a.activeThemeName()) },
 		},
 		{
 			id:         "page.sessions",
@@ -1278,19 +1278,161 @@ func (a *App) buildActivityIconsConfigItems() []configItem {
 
 func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 	navGlyph := a.navGlyph()
-	choices, _ := a.buildThemeChoices()
-	items := make([]configItem, 0, len(choices)+1)
-	items = append(items, configItem{
-		id:         "theme.overrides",
-		category:   "Theme",
-		label:      "Custom Color Overrides…",
-		detail:     fmt.Sprintf("BG=%s · FG=%s · Accent=%s · Syntax=%s", a.cfg.Theme.Background, a.cfg.Theme.Foreground, a.cfg.Theme.Accent, fallback(a.cfg.Theme.Syntax, "auto")),
-		badge:      "Customize " + navGlyph,
-		badgeStyle: "muted",
-		action:     func() { v.push(configPageFrame{kind: configPageThemeOverrides}) },
-	})
-	for _, c := range choices {
-		items = append(items, c.toConfigItem("Theme"))
+	presets := a.configThemePresets(v)
+	activeName := a.activeThemeName()
+	items := make([]configItem, 0, len(presets)+4)
+	for _, pr := range presets {
+		preset := pr
+		name := preset.Theme.Name
+		lbl := preset.Label
+		badge, bStyle := preset.Tone(), "muted"
+		if preset.Custom {
+			badge, bStyle = "custom · "+preset.Tone(), "accent"
+		}
+		detail := preset.Description
+		if strings.EqualFold(name, "auto") {
+			detail = fmt.Sprintf("Auto · dark: %s / light: %s", a.cfg.Theme.EffectiveDark(), a.cfg.Theme.EffectiveLight())
+		}
+		if strings.EqualFold(name, activeName) {
+			lbl = "* " + lbl
+			badge, bStyle = "active", "success"
+		}
+		items = append(items, configItem{
+			id:         "theme.preset." + name,
+			category:   "Theme",
+			label:      lbl,
+			detail:     detail,
+			badge:      badge,
+			badgeStyle: bStyle,
+			onHighlight: func() {
+				v.themePreviewActive = true
+				a.previewThemePreset(preset)
+			},
+			action: func() {
+				v.themePreviewActive = false
+				a.SetTheme(name, true)
+			},
+		})
+	}
+	transparent := a.cfg.Theme.IsTransparent()
+	restoreOnHighlight := func() {
+		if v.themePreviewActive {
+			v.themePreviewActive = false
+			a.restoreThemePreview()
+		}
+	}
+	items = append(items,
+		configItem{
+			id:          "theme.transparent",
+			category:    "Theme",
+			label:       "Transparent Background",
+			detail:      "Keep theme accent & syntax colors while letting outer terminal background show through",
+			badge:       boolBadge(transparent),
+			badgeStyle:  boolBadgeStyle(transparent),
+			onHighlight: restoreOnHighlight,
+			action: func() {
+				next := !a.cfg.Theme.IsTransparent()
+				if err := a.persistThemeBackground(next); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Transparent background: " + boolBadge(next))
+			},
+		},
+		configItem{
+			id:          "theme.autoDark",
+			category:    "Theme",
+			label:       "Auto Mode · Dark Theme",
+			detail:      "Theme used when mode is auto and outer terminal is dark",
+			badge:       a.cfg.Theme.EffectiveDark() + " " + navGlyph,
+			badgeStyle:  "accent",
+			onHighlight: restoreOnHighlight,
+			action: func() {
+				a.enterThemeConfigPage(v, configPageThemeAutoDark, a.cfg.Theme.EffectiveDark())
+			},
+		},
+		configItem{
+			id:          "theme.autoLight",
+			category:    "Theme",
+			label:       "Auto Mode · Light Theme",
+			detail:      "Theme used when mode is auto and outer terminal is light",
+			badge:       a.cfg.Theme.EffectiveLight() + " " + navGlyph,
+			badgeStyle:  "accent",
+			onHighlight: restoreOnHighlight,
+			action: func() {
+				a.enterThemeConfigPage(v, configPageThemeAutoLight, a.cfg.Theme.EffectiveLight())
+			},
+		},
+		configItem{
+			id:          "theme.overrides",
+			category:    "Theme",
+			label:       "Custom Color Overrides…",
+			detail:      fmt.Sprintf("BG=%s · FG=%s · Accent=%s · Syntax=%s", a.cfg.Theme.Background, a.cfg.Theme.Foreground, a.cfg.Theme.Accent, fallback(a.cfg.Theme.Syntax, "auto")),
+			badge:       "Customize " + navGlyph,
+			badgeStyle:  "muted",
+			onHighlight: restoreOnHighlight,
+			action: func() {
+				restoreOnHighlight()
+				v.push(configPageFrame{kind: configPageThemeOverrides})
+			},
+		},
+	)
+	return items
+}
+
+func (a *App) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool) []configItem {
+	currentTarget := a.cfg.Theme.EffectiveDark()
+	if isLightSlot {
+		currentTarget = a.cfg.Theme.EffectiveLight()
+	}
+	presets := a.configThemePresets(v)
+	items := make([]configItem, 0, len(presets))
+	for _, pr := range presets {
+		preset := pr
+		if strings.EqualFold(preset.Theme.Name, "auto") {
+			continue
+		}
+		name := preset.Theme.Name
+		lbl := preset.Label
+		badge, bStyle := preset.Tone(), "muted"
+		if preset.Custom {
+			badge, bStyle = "custom · "+preset.Tone(), "accent"
+		}
+		if strings.EqualFold(name, currentTarget) {
+			lbl = "* " + lbl
+			badge, bStyle = "active", "success"
+		}
+		items = append(items, configItem{
+			id:         "theme.autoPair." + name,
+			category:   "Theme",
+			label:      lbl,
+			detail:     preset.Description,
+			badge:      badge,
+			badgeStyle: bStyle,
+			onHighlight: func() {
+				v.themePreviewActive = true
+				a.previewThemePreset(preset)
+			},
+			action: func() {
+				var err error
+				if isLightSlot {
+					err = a.persistThemeAutoPair("", name)
+				} else {
+					err = a.persistThemeAutoPair(name, "")
+				}
+				if err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				if isLightSlot {
+					a.Toast("Auto light theme: " + preset.Label)
+				} else {
+					a.Toast("Auto dark theme: " + preset.Label)
+				}
+				v.themePreviewActive = false
+				a.popConfigPage(v)
+			},
+		})
 	}
 	return items
 }
@@ -1298,7 +1440,7 @@ func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 func (a *App) buildThemeOverridesConfigItems(v *configPaneView) []configItem {
 	cur := a.cfg.Theme
 	preset := cur
-	if p, ok := config.FindTheme(cur.Name); ok {
+	if p, ok := config.FindThemeInConfig(a.cfg.FilePath, cur.Name); ok {
 		preset = p.Theme
 	}
 	editColor := func(field, label, current, presetVal string, hexOnly bool) configItem {

@@ -50,6 +50,8 @@ const (
 	configPageSkills
 	configPageTheme
 	configPageThemeOverrides
+	configPageThemeAutoDark
+	configPageThemeAutoLight
 	configPageSessions
 )
 
@@ -78,53 +80,56 @@ type configInlineEdit struct {
 }
 
 type configItem struct {
-	id         string
-	category   string
-	label      string
-	detail     string
-	badge      string
-	badgeStyle string // "" | "accent" | "success" | "warning" | "muted"
-	sourceTag  string // "" | "[project]" | "[env]" | "[cli]"
-	modified   bool
-	keywords   string
-	action     func()
-	reset      func() // single-key Reset to Default ('r')
+	id          string
+	category    string
+	label       string
+	detail      string
+	badge       string
+	badgeStyle  string // "" | "accent" | "success" | "warning" | "muted"
+	sourceTag   string // "" | "[project]" | "[env]" | "[cli]"
+	modified    bool
+	keywords    string
+	action      func()
+	onHighlight func()
+	reset       func() // single-key Reset to Default ('r')
 }
 
 type configPaneView struct {
-	stack            []configPageFrame
-	edit             *configInlineEdit
-	modifiedOnly     bool
-	globalSearch     bool
-	remotePID        string
-	remoteModels     []llm.RemoteModel
-	sessions         []harness.SessionSummary
-	sessionsErr      string
-	sessionsDone     bool
-	sessionsLoading  bool
-	sessionsSeq      uint64
-	harnesses        []config.ExternalHarnessStatus
-	harnessesDone    bool
-	harnessesLoading bool
-	harnessesSeq     uint64
-	hookProjectScope bool
-	skills           []skills.Skill
-	skillsDone       bool
-	skillsLoading    bool
-	skillsSeq        uint64
-	wsMCP            []config.DiscoveredMCPServer
-	wsMCPRoot        string
-	wsMCPDone        bool
-	secPermPath      string
-	secPermWarn      string
-	secPermInsecure  bool
-	secPermDone      bool
-	trustCacheKey    string
-	trustCached      bool
-	trustDirect      bool
-	trustParent      string
-	listRect         core.Rect
-	firstRow         int
+	stack              []configPageFrame
+	edit               *configInlineEdit
+	modifiedOnly       bool
+	globalSearch       bool
+	remotePID          string
+	remoteModels       []llm.RemoteModel
+	sessions           []harness.SessionSummary
+	sessionsErr        string
+	sessionsDone       bool
+	sessionsLoading    bool
+	sessionsSeq        uint64
+	harnesses          []config.ExternalHarnessStatus
+	harnessesDone      bool
+	harnessesLoading   bool
+	harnessesSeq       uint64
+	hookProjectScope   bool
+	skills             []skills.Skill
+	skillsDone         bool
+	skillsLoading      bool
+	skillsSeq          uint64
+	wsMCP              []config.DiscoveredMCPServer
+	wsMCPRoot          string
+	wsMCPDone          bool
+	secPermPath        string
+	secPermWarn        string
+	secPermInsecure    bool
+	secPermDone        bool
+	trustCacheKey      string
+	trustCached        bool
+	trustDirect        bool
+	trustParent        string
+	themePreviewActive bool
+	themePresets       []config.ThemePreset
+	listRect           core.Rect
+	firstRow           int
 }
 
 func splitGraphemes(s string) []string {
@@ -466,6 +471,10 @@ func (f configPageFrame) title() string {
 		return "Theme"
 	case configPageThemeOverrides:
 		return "Theme Color Overrides"
+	case configPageThemeAutoDark:
+		return "Auto Dark Theme"
+	case configPageThemeAutoLight:
+		return "Auto Light Theme"
 	case configPageSessions:
 		return "Saved Sessions"
 	default:
@@ -579,6 +588,10 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		return a.buildThemeConfigItems(v)
 	case configPageThemeOverrides:
 		return a.buildThemeOverridesConfigItems(v)
+	case configPageThemeAutoDark:
+		return a.buildThemeAutoPairConfigItems(v, false)
+	case configPageThemeAutoLight:
+		return a.buildThemeAutoPairConfigItems(v, true)
 	case configPageSessions:
 		if v.sessionsLoading && !v.sessionsDone {
 			return []configItem{{label: spinnerGlyph(a.animFrame, a.ascii) + " Loading saved sessions" + a.ellipsis(), detail: "Reading workspace session history"}}
@@ -705,7 +718,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 				cur.filtering = false
 				return
 			}
-			v.pop()
+			a.popConfigPage(v)
 		})
 		hx += bw + 1
 	}
@@ -1086,19 +1099,23 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			v.globalSearch = false
 			cur.selected = 0
 			cur.scroll = 0
+			a.syncConfigHighlight(v, p.ID)
 			return
 		case "enter":
 			cur.filtering = false
+			a.syncConfigHighlight(v, p.ID)
 			return
 		case "up", "ctrl+p":
 			if cur.selected > 0 {
 				cur.selected--
+				a.syncConfigHighlight(v, p.ID)
 			}
 			return
 		case "down", "ctrl+n":
 			visible := a.visibleConfigItems(v, p.ID)
 			if cur.selected+1 < len(visible) {
 				cur.selected++
+				a.syncConfigHighlight(v, p.ID)
 			}
 			return
 		case "backspace":
@@ -1109,6 +1126,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 				cur.filter = cur.filterInput.Value()
 				cur.selected = 0
 				cur.scroll = 0
+				a.syncConfigHighlight(v, p.ID)
 			}
 			return
 		default:
@@ -1117,6 +1135,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 				cur.filter = cur.filterInput.Value()
 				cur.selected = 0
 				cur.scroll = 0
+				a.syncConfigHighlight(v, p.ID)
 			}
 			return
 		}
@@ -1144,15 +1163,17 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			v.globalSearch = false
 			cur.selected = 0
 			cur.scroll = 0
+			a.syncConfigHighlight(v, p.ID)
 			return
 		}
 		if v.modifiedOnly {
 			v.modifiedOnly = false
 			cur.selected = 0
 			cur.scroll = 0
+			a.syncConfigHighlight(v, p.ID)
 			return
 		}
-		if v.pop() {
+		if a.popConfigPage(v) {
 			return
 		}
 		if a.mgr.CanClosePane(p.ID) {
@@ -1163,26 +1184,32 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			v.globalSearch = false
 			cur.filter = ""
 			cur.filterInput.Clear()
+			a.syncConfigHighlight(v, p.ID)
 			return
 		}
-		v.pop()
+		a.popConfigPage(v)
 	case "up", "k":
 		if cur.selected > 0 {
 			cur.selected--
+			a.syncConfigHighlight(v, p.ID)
 		}
 	case "down", "j", "ctrl+n":
 		if cur.selected+1 < len(visible) {
 			cur.selected++
+			a.syncConfigHighlight(v, p.ID)
 		}
 	case "pageup", "pgup":
 		cur.selected = max(0, cur.selected-8)
+		a.syncConfigHighlight(v, p.ID)
 	case "pagedown", "pgdn":
 		if len(visible) > 0 {
 			cur.selected = min(len(visible)-1, cur.selected+8)
+			a.syncConfigHighlight(v, p.ID)
 		}
 	case "home":
 		cur.selected = 0
 		cur.scroll = 0
+		a.syncConfigHighlight(v, p.ID)
 	case "g":
 		if ev.Str() == "G" {
 			if len(visible) > 0 {
@@ -1192,9 +1219,11 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			cur.selected = 0
 			cur.scroll = 0
 		}
+		a.syncConfigHighlight(v, p.ID)
 	case "shift+g", "end":
 		if len(visible) > 0 {
 			cur.selected = len(visible) - 1
+			a.syncConfigHighlight(v, p.ID)
 		}
 	case "enter", "right", "l", " ":
 		if len(visible) > 0 && visible[cur.selected].action != nil {
@@ -1206,6 +1235,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		v.modifiedOnly = !v.modifiedOnly
 		cur.selected = 0
 		cur.scroll = 0
+		a.syncConfigHighlight(v, p.ID)
 	case "r":
 		if len(visible) > 0 {
 			if visible[cur.selected].reset != nil {
@@ -1214,5 +1244,91 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 				a.Toast("This entry cannot be reset individually")
 			}
 		}
+	}
+}
+
+func isThemeConfigPage(k configPageKind) bool {
+	return k == configPageTheme || k == configPageThemeAutoDark || k == configPageThemeAutoLight
+}
+
+func (a *App) configThemePresets(v *configPaneView) []config.ThemePreset {
+	if v != nil && len(v.themePresets) > 0 {
+		return v.themePresets
+	}
+	presets := config.AllThemePresets(a.cfg.FilePath)
+	if v != nil {
+		v.themePresets = presets
+	}
+	return presets
+}
+
+func (a *App) enterThemeConfigPage(v *configPaneView, kind configPageKind, selectedName string) {
+	v.themePreviewActive = true
+	v.themePresets = config.AllThemePresets(a.cfg.FilePath)
+	sel := 0
+	idx := 0
+	for _, pr := range v.themePresets {
+		if (kind == configPageThemeAutoDark || kind == configPageThemeAutoLight) && strings.EqualFold(pr.Theme.Name, "auto") {
+			continue
+		}
+		if strings.EqualFold(pr.Theme.Name, selectedName) {
+			sel = idx
+			break
+		}
+		idx++
+	}
+	v.push(configPageFrame{kind: kind, selected: sel})
+}
+
+func (a *App) popConfigPage(v *configPaneView) bool {
+	if v == nil {
+		return false
+	}
+	wasTheme := isThemeConfigPage(v.current().kind)
+	if !v.pop() {
+		return false
+	}
+	if wasTheme && v.themePreviewActive {
+		a.restoreThemePreview()
+		if !isThemeConfigPage(v.current().kind) {
+			v.themePreviewActive = false
+			v.themePresets = nil
+		}
+	}
+	return true
+}
+
+func (a *App) cancelConfigPaneThemePreview(paneID int) {
+	if v, ok := a.configViews[paneID]; ok && v != nil && v.themePreviewActive {
+		v.themePreviewActive = false
+		v.themePresets = nil
+		a.restoreThemePreview()
+	}
+}
+
+func (a *App) syncConfigHighlight(v *configPaneView, paneID int) {
+	if v == nil {
+		return
+	}
+	cur := v.current()
+	if !isThemeConfigPage(cur.kind) {
+		return
+	}
+	visible := a.visibleConfigItems(v, paneID)
+	if len(visible) == 0 {
+		if v.themePreviewActive {
+			v.themePreviewActive = false
+			a.restoreThemePreview()
+		}
+		return
+	}
+	if cur.selected < 0 {
+		cur.selected = 0
+	}
+	if cur.selected >= len(visible) {
+		cur.selected = len(visible) - 1
+	}
+	if visible[cur.selected].onHighlight != nil {
+		visible[cur.selected].onHighlight()
 	}
 }

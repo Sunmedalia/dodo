@@ -79,6 +79,19 @@ func LoadWithOptions(opts LoadOptions) (Config, error) {
 		}
 	}
 
+	// Load external themes alongside global config so both global and project
+	// layers can reference user-installed custom themes.
+	var allPresets []ThemePreset
+	if c.FilePath != "" {
+		externals, themeWarns := LoadExternalThemes(c.FilePath)
+		if len(themeWarns) > 0 {
+			c.LoadWarnings = append(c.LoadWarnings, themeWarns...)
+		}
+		allPresets = mergeThemePresets(ThemePresets(), externals)
+	} else {
+		allPresets = ThemePresets()
+	}
+
 	// Layer 1: Global config file (JSON / JSONC).
 	if globalPath != "" {
 		data, err := os.ReadFile(globalPath)
@@ -86,7 +99,7 @@ func LoadWithOptions(opts LoadOptions) (Config, error) {
 			return c, err
 		}
 		if err == nil {
-			if err := applyConfigLayer(&c, globalPath, data, SourceGlobal, true); err != nil {
+			if err := applyConfigLayer(&c, globalPath, data, SourceGlobal, true, allPresets); err != nil {
 				return c, err
 			}
 		}
@@ -120,7 +133,7 @@ func LoadWithOptions(opts LoadOptions) (Config, error) {
 			}
 			if err == nil {
 				trusted := IsLocalFolderTrusted(c.TrustedFolders, opts.WorkspaceRoot)
-				if err := applyConfigLayer(&c, absProj, data, SourceProject, trusted); err != nil {
+				if err := applyConfigLayer(&c, absProj, data, SourceProject, trusted, allPresets); err != nil {
 					return c, err
 				}
 			}
@@ -253,7 +266,11 @@ var (
 		"theme", "agentReview", "nativeAgent",
 	}
 	themeAllowlist = []string{
-		"name", "background", "foreground", "accent", "syntax",
+		"name", "mode", "dark", "light", "background", "foreground", "accent", "syntax",
+		"success", "warning", "danger", "info",
+		"diffAddBg", "diffAddFg", "diffDelBg", "diffDelFg",
+		"surface", "raised", "chromeBg", "muted", "disabled", "border", "selection",
+		"ansi", "overrides",
 	}
 	agentReviewAllowlist = []string{
 		"autoSaveOnReject", "autoAttachContext", "defaultViewMode",
@@ -651,7 +668,7 @@ func canonicalizeTrustedProjectLayer(rawMap map[string]json.RawMessage) (map[str
 
 // applyConfigLayer merges a single JSON/JSONC file onto c, enforcing the graded
 // trust boundary when source == SourceProject.
-func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, trusted bool) error {
+func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, trusted bool, allPresets []ThemePreset) error {
 	rawMap := map[string]json.RawMessage{}
 	if err := UnmarshalJSONC(path, data, &rawMap); err != nil {
 		return fmt.Errorf("config: %w", err)
@@ -776,22 +793,63 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		}
 	}
 
-	// Theme merge (supports named presets + partial overrides across both global & project).
+	// Theme merge (supports named presets, external themes, auto/dark/light mode,
+	// transparent backgrounds, and partial overrides across global & project).
 	if _, themeRaw, ok := findKey(rawMap, "theme"); ok && len(themeRaw) > 0 {
-		var choice struct{ Name string }
+		var choice struct {
+			Name  string `json:"name"`
+			Mode  string `json:"mode"`
+			Dark  string `json:"dark"`
+			Light string `json:"light"`
+		}
 		if err := json.Unmarshal(themeRaw, &choice); err != nil {
 			return fmt.Errorf("theme: %w", err)
 		}
-		baseTheme := prevTheme
-		if choice.Name != "" {
-			preset, found := FindTheme(choice.Name)
-			if !found {
-				return fmt.Errorf("unknown theme %q", choice.Name)
-			}
-			baseTheme = preset.Theme
+		if len(allPresets) == 0 {
+			allPresets = ThemePresets()
 		}
-		if err := json.Unmarshal(themeRaw, &baseTheme); err != nil {
-			return fmt.Errorf("theme: %w", err)
+		baseTheme := prevTheme.Clone()
+		targetName := strings.TrimSpace(choice.Name)
+		mode := strings.ToLower(strings.TrimSpace(choice.Mode))
+		if targetName == "" && mode == "auto" {
+			targetName = "auto"
+		}
+		if targetName != "" {
+			preset, found := findThemeInPresets(allPresets, targetName)
+			if !found {
+				return fmt.Errorf("unknown theme %q", targetName)
+			}
+			baseTheme = preset.Theme.Clone()
+			if err := json.Unmarshal(themeRaw, &baseTheme); err != nil {
+				return fmt.Errorf("theme: %w", err)
+			}
+			if baseTheme.Name == "" {
+				baseTheme.Name = preset.Theme.Name
+			}
+		} else if mode == "dark" || mode == "light" {
+			target := strings.TrimSpace(choice.Dark)
+			if target == "" {
+				target = "dodo"
+			}
+			if mode == "light" {
+				target = strings.TrimSpace(choice.Light)
+				if target == "" {
+					target = "dodo-paper"
+				}
+			}
+			if preset, found := findThemeInPresets(allPresets, target); found {
+				baseTheme = preset.Theme.Clone()
+			}
+			if err := json.Unmarshal(themeRaw, &baseTheme); err != nil {
+				return fmt.Errorf("theme: %w", err)
+			}
+		} else {
+			if err := json.Unmarshal(themeRaw, &baseTheme); err != nil {
+				return fmt.Errorf("theme: %w", err)
+			}
+		}
+		if err := validateTheme(&baseTheme, allPresets); err != nil {
+			return err
 		}
 		c.Theme = baseTheme
 	} else {

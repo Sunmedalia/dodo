@@ -16,6 +16,7 @@ import (
 func (a *App) togglePane(kind core.PaneKind) {
 	p := a.mgr.TogglePane(kind)
 	a.initConfigPane(p)
+	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
 }
 
@@ -23,6 +24,7 @@ func (a *App) togglePane(kind core.PaneKind) {
 func (a *App) togglePaneVisibility(kind core.PaneKind) {
 	p := a.mgr.TogglePaneVisibility(kind)
 	a.initConfigPane(p)
+	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
 }
 
@@ -31,6 +33,7 @@ func (a *App) hideActivePane() {
 		a.Toast(err.Error())
 		return
 	}
+	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
 	a.Toast("Pane hidden — still running (Ctrl+K → Restore Hidden Pane)")
 }
@@ -46,6 +49,7 @@ func (a *App) closeActivePane() {
 
 func (a *App) closePane(paneID int) {
 	doClose := func() {
+		a.cancelConfigPaneThemePreview(paneID)
 		if err := a.mgr.ClosePane(paneID); err != nil {
 			a.Toast(err.Error())
 			return
@@ -61,6 +65,7 @@ func (a *App) closePane(paneID int) {
 			if err := a.mgr.HidePane(paneID); err != nil {
 				a.Toast(err.Error())
 			}
+			a.reconcileThemePreview()
 			a.SyncFocusWithActivePane()
 		}})
 }
@@ -80,6 +85,7 @@ func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 			a.Toast(err.Error())
 			return
 		}
+		a.reconcileThemePreview()
 		if after != nil {
 			after()
 		}

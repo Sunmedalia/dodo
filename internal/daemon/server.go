@@ -30,6 +30,7 @@ type AttachConnection struct {
 	Multiplexer   string
 	Term          string
 	ColorFGBG     string
+	NoColor       bool
 	SSH           bool
 }
 
@@ -647,6 +648,7 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		Multiplexer:   string(clipboard.ParseMultiplexer(hello.Multiplexer)),
 		Term:          hello.Env["TERM"],
 		ColorFGBG:     hello.Env["COLORFGBG"],
+		NoColor:       hello.Env["NO_COLOR"] != "",
 		SSH:           hello.Env["SSH_CONNECTION"] != "" || hello.Env["SSH_TTY"] != "" || hello.Env["SSH_CLIENT"] != "",
 	}
 	select {

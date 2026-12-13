@@ -16,6 +16,8 @@ type ModalItem struct {
 	Label    string
 	Detail   string
 	Badge    string
+	Value    string
+	Active   bool
 	MRUBoost int
 	Action   func()
 }
@@ -34,6 +36,8 @@ type Modal struct {
 	Visible     []ModalItem
 	Selected    int
 	OnSubmit    func(input string)
+	OnHighlight func(item ModalItem, idx int)
+	OnCancel    func()
 
 	// Confirm modals accept y/n shortcuts in addition to Enter/Esc.
 	Confirm bool
@@ -48,12 +52,45 @@ type Modal struct {
 	NoBack   bool
 	Loading  bool
 
-	rect           core.Rect
-	mouseSelect    bool
-	itemRect       core.Rect
-	firstItem      int
-	visibleMatches [][]int
-	textInput      TextInput
+	rect            core.Rect
+	mouseSelect     bool
+	itemRect        core.Rect
+	firstItem       int
+	visibleMatches  [][]int
+	textInput       TextInput
+	lastHiliteInit  bool
+	lastHiliteEmpty bool
+	lastHiliteKey   string
+}
+
+func (m *Modal) notifyHighlight() {
+	if m == nil || m.OnHighlight == nil {
+		return
+	}
+	if len(m.Visible) == 0 {
+		if !m.lastHiliteInit || !m.lastHiliteEmpty {
+			m.lastHiliteInit = true
+			m.lastHiliteEmpty = true
+			m.lastHiliteKey = ""
+			m.OnHighlight(ModalItem{}, -1)
+		}
+		return
+	}
+	if m.Selected < 0 {
+		m.Selected = 0
+	}
+	if m.Selected >= len(m.Visible) {
+		m.Selected = len(m.Visible) - 1
+	}
+	it := m.Visible[m.Selected]
+	key := it.Value + "\x00" + it.Label + "\x00" + it.Detail
+	if m.lastHiliteInit && !m.lastHiliteEmpty && m.lastHiliteKey == key {
+		return
+	}
+	m.lastHiliteInit = true
+	m.lastHiliteEmpty = false
+	m.lastHiliteKey = key
+	m.OnHighlight(it, m.Selected)
 }
 
 func (m *Modal) refilter() {
@@ -107,6 +144,9 @@ func (m *Modal) refilter() {
 			if it.Badge != "" {
 				combined += " " + it.Badge
 			}
+			if it.Value != "" {
+				combined += " " + it.Value
+			}
 			if res := fuzzyScore(q, combined, m.IsFilePath); res.matched {
 				lblLen := len([]rune(it.Label))
 				var lblIdx []int
@@ -141,13 +181,24 @@ func (m *Modal) refilter() {
 
 func (a *App) openModal(m *Modal) {
 	if !a.inModalAction {
-		a.modalStack = nil
+		a.dismissAllModals()
+	} else if a.modal != nil && a.modal != m && a.modal.OnCancel != nil {
+		a.modal.OnCancel()
 	}
 	m.refilter()
+	if m.OnHighlight != nil && len(m.Visible) > 0 && m.Selected >= 0 && m.Selected < len(m.Visible) {
+		it := m.Visible[m.Selected]
+		m.lastHiliteInit = true
+		m.lastHiliteEmpty = false
+		m.lastHiliteKey = it.Value + "\x00" + it.Label + "\x00" + it.Detail
+	}
 	a.modal = m
 }
 
 func (a *App) closeModalOrBack() {
+	if a.modal != nil && a.modal.OnCancel != nil {
+		a.modal.OnCancel()
+	}
 	if n := len(a.modalStack); n > 0 {
 		a.modal = a.modalStack[n-1]
 		a.modalStack = a.modalStack[:n-1]
@@ -157,6 +208,14 @@ func (a *App) closeModalOrBack() {
 }
 
 func (a *App) dismissAllModals() {
+	if a.modal != nil && a.modal.OnCancel != nil {
+		a.modal.OnCancel()
+	}
+	for i := len(a.modalStack) - 1; i >= 0; i-- {
+		if a.modalStack[i] != nil && a.modalStack[i].OnCancel != nil {
+			a.modalStack[i].OnCancel()
+		}
+	}
 	a.modal = nil
 	a.modalStack = nil
 }
@@ -301,6 +360,9 @@ func (a *App) drawModal(screenW, screenH int) {
 				it := m.Visible[idx]
 				rowR := core.Rect{X: m.itemRect.X, Y: listY + row, W: m.itemRect.W, H: 1}
 				st := a.styles.Raised
+				if it.Active && idx != m.Selected {
+					st = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
+				}
 				if idx == m.Selected {
 					st = a.styles.Selection.Bold(true)
 					a.fill(rowR, st)
@@ -309,7 +371,14 @@ func (a *App) drawModal(screenW, screenH int) {
 				badge := a.cleanASCII(it.Badge)
 				if badge != "" {
 					bw = displayWidth(badge) + 2
-					a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+badge+" ", st.Foreground(a.palette.Accent))
+					badgeSt := st.Foreground(a.palette.Accent)
+					if it.Active || strings.EqualFold(it.Badge, "active") {
+						badgeSt = st.Foreground(a.palette.Success).Bold(true)
+					}
+					if a.palette.NoColor {
+						badgeSt = st.Bold(true)
+					}
+					a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+badge+" ", badgeSt)
 				}
 				avail := max(4, rowR.W-bw-2)
 				lbl := a.cleanASCII(it.Label)
@@ -513,6 +582,9 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 			if strings.EqualFold(it.Badge, "bypass") || strings.EqualFold(it.Badge, "danger") {
 				badgeSt = st.Foreground(a.palette.Warning).Bold(true)
 			}
+			if a.palette.NoColor {
+				badgeSt = st.Bold(true)
+			}
 			a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+badge+" ", badgeSt)
 		}
 		avail := max(4, rowR.W-bw-2)
@@ -529,6 +601,9 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 			detailX := rowR.X + 1 + drawnW
 			detailAvail := avail - drawnW
 			detailSt := st.Foreground(a.palette.Muted)
+			if a.palette.NoColor {
+				detailSt = st.Dim(true)
+			}
 			if idx == m.Selected {
 				detailSt = st
 			}
@@ -582,16 +657,19 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 			m.Input = ""
 			m.Selected = 0
 			m.refilter()
+			m.notifyHighlight()
 			return
 		}
 		a.closeModalOrBack()
 	case "up", "ctrl+p":
 		if m.Selected > 0 {
 			m.Selected--
+			m.notifyHighlight()
 		}
 	case "down", "ctrl+n":
 		if m.Selected+1 < len(m.Visible) {
 			m.Selected++
+			m.notifyHighlight()
 		}
 	case "pageup":
 		m.Selected = max(0, m.Selected-8)
@@ -628,11 +706,13 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 			case "j":
 				if m.Selected+1 < len(m.Visible) {
 					m.Selected++
+					m.notifyHighlight()
 				}
 				return
 			case "k":
 				if m.Selected > 0 {
 					m.Selected--
+					m.notifyHighlight()
 				}
 				return
 			}
@@ -646,6 +726,7 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 						m.Selected = 0
 					}
 					m.refilter()
+					m.notifyHighlight()
 				}
 			}
 		}
@@ -722,7 +803,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Reload Config", Detail: "Reload config.json & secrets and hot-apply to live sessions", Badge: a.shortcutBadge("app.reloadConfig", ""), Action: func() {
 			a.reloadConfig(true)
 		}},
-		{Label: "Switch Theme", Detail: "dodo (dark), dodo-paper (light), and 18+ presets", Badge: a.shortcutBadge("app.switchTheme", ""), Action: func() {
+		{Label: "Switch Theme", Detail: "Live preview · auto, dodo, dodo-paper, external & 18+ presets", Badge: a.activeThemeBadge(), Action: func() {
 			a.openThemePickerModal()
 		}},
 	}
@@ -1311,18 +1392,66 @@ func (a *App) openAPIKeyModal() {
 }
 
 func (a *App) openThemePickerModal() {
-	choices, selected := a.buildThemeChoices()
-	items := make([]ModalItem, 0, len(choices))
-	for _, c := range choices {
-		items = append(items, c.toModalItem())
+	presets := config.AllThemePresets(a.cfg.FilePath)
+	committed := false
+	activeName := a.activeThemeName()
+	selected := 0
+
+	byKey := make(map[string]config.ThemePreset, len(presets))
+	items := make([]ModalItem, 0, len(presets))
+	for _, pr := range presets {
+		preset := pr
+		name := preset.Theme.Name
+		byKey[strings.ToLower(name)] = preset
+
+		isActive := strings.EqualFold(name, activeName)
+		lbl := preset.Label
+		badge := preset.Tone()
+		if preset.Custom {
+			badge = "custom · " + badge
+		}
+		detail := preset.Description
+		if strings.EqualFold(name, "auto") {
+			detail = fmt.Sprintf("Auto · dark: %s / light: %s", a.cfg.Theme.EffectiveDark(), a.cfg.Theme.EffectiveLight())
+		}
+		if isActive {
+			selected = len(items)
+			lbl = "* " + lbl
+			badge = "active"
+		}
+		items = append(items, ModalItem{
+			Label:  lbl,
+			Detail: detail,
+			Badge:  badge,
+			Value:  name,
+			Active: isActive,
+			Action: func() {
+				committed = true
+				a.SetTheme(name, true)
+			},
+		})
 	}
 	a.openModal(&Modal{
 		Title:       "Switch Theme",
 		Placeholder: "Filter themes…",
-		Hint:        "* Current · Enter applies & saves theme to config",
+		Hint:        "↑/↓ live preview · * active · Enter save · Esc restore",
 		Filterable:  true,
-		Selected:    selected,
 		mouseSelect: true,
+		Selected:    selected,
 		Items:       items,
+		OnHighlight: func(it ModalItem, idx int) {
+			if idx < 0 || it.Value == "" {
+				a.restoreThemePreview()
+				return
+			}
+			if pr, ok := byKey[strings.ToLower(it.Value)]; ok {
+				a.previewThemePreset(pr)
+			}
+		},
+		OnCancel: func() {
+			if !committed {
+				a.restoreThemePreview()
+			}
+		},
 	})
 }

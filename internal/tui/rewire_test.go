@@ -47,11 +47,19 @@ func (f *fakeColorSource) DefaultColors() terminal.DefaultColors {
 	return f.colors
 }
 
+func (f *fakeColorSource) ColorScheme() terminal.ColorScheme {
+	return terminal.ColorSchemeUnknown
+}
+
 func (f *fakeColorSource) RequestColors() {
 	f.mu.Lock()
 	f.requests++
 	f.mu.Unlock()
 }
+
+func (f *fakeColorSource) EnableColorSchemeNotifications()  {}
+func (f *fakeColorSource) DisableColorSchemeNotifications() {}
+func (f *fakeColorSource) SetOnChange(func())               {}
 
 func (f *fakeColorSource) setColors(c terminal.DefaultColors) {
 	f.mu.Lock()
@@ -87,20 +95,20 @@ func TestColorTtyAutoThemeAdaptsLightAndDarkAndFocusReprobes(t *testing.T) {
 	src := &fakeColorSource{}
 	app.colorSource = src
 
-	// Without OSC 11 reply, auto falls back to terminal-default palette (ColorDefault).
+	// Without OSC 11 reply, auto defaults to its dark pair ("dodo").
 	app.terminalColors = terminal.DefaultColors{}
-	app.palette, app.styles = buildThemeWithColors(cfg.Theme, app.terminalColors)
-	if app.palette.BG != tcell.ColorDefault {
-		t.Fatalf("expected auto theme without OSC 11 reply to use ColorDefault, got %v", app.palette.BG)
+	app.palette, app.styles = buildThemeWithOptions(cfg.Theme, app.themeBuildOpts())
+	if app.palette.IsLight || app.palette.ResolvedName != "dodo" {
+		t.Fatalf("expected auto theme without OSC 11 reply to resolve to dark dodo preset, got light=%v resolved=%q", app.palette.IsLight, app.palette.ResolvedName)
 	}
 
-	// Dark OSC 10/11 reply adapts to dark RGB palette.
+	// Dark OSC 10/11 reply keeps dark pair ("dodo").
 	darkBG := tcell.NewRGBColor(0x16, 0x18, 0x1E)
 	darkFG := tcell.NewRGBColor(0xE6, 0xEC, 0xF5)
 	src.setColors(terminal.DefaultColors{Background: darkBG, Foreground: darkFG})
 	app.Draw()
-	if app.palette.IsLight || app.palette.BG != darkBG || app.palette.FG != darkFG {
-		t.Fatalf("expected dark adapted palette, got light=%v bg=%v fg=%v", app.palette.IsLight, app.palette.BG, app.palette.FG)
+	if app.palette.IsLight || app.palette.ResolvedName != "dodo" {
+		t.Fatalf("expected dark adapted palette (dodo), got light=%v resolved=%q", app.palette.IsLight, app.palette.ResolvedName)
 	}
 
 	// Switching outer terminal to light theme (e.g. macOS appearance switch) adapts live on focus + draw.
@@ -111,8 +119,8 @@ func TestColorTtyAutoThemeAdaptsLightAndDarkAndFocusReprobes(t *testing.T) {
 	if src.requestCount() < 1 {
 		t.Fatal("expected EventFocus(true) to re-probe OSC 10/11 via RequestColors")
 	}
-	if !app.palette.IsLight || app.palette.BG != lightBG || app.palette.FG != lightFG {
-		t.Fatalf("expected light adapted palette, got light=%v bg=%v fg=%v", app.palette.IsLight, app.palette.BG, app.palette.FG)
+	if !app.palette.IsLight || app.palette.ResolvedName != "dodo-paper" {
+		t.Fatalf("expected light adapted palette (dodo-paper), got light=%v resolved=%q", app.palette.IsLight, app.palette.ResolvedName)
 	}
 }
 

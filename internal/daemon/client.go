@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"dodo/internal/clipboard"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -184,6 +185,9 @@ done:
 	close(stopCh)
 	devTty.NotifyResize(nil)
 	signal.Stop(sigCh)
+	// Always disable DEC Mode 2031 notifications before closing the outer TTY
+	// so abnormal daemon disconnects or signals never leave DSR 997 reports active.
+	_ = writeAll(devTty, []byte(ansi.ResetModeLightDark))
 	_ = devTty.Drain()
 	select {
 	case <-stdinDone:

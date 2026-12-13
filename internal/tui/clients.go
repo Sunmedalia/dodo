@@ -51,6 +51,7 @@ type attachedClient struct {
 	multiplexer   clipboard.Multiplexer
 	term          string
 	colorFGBG     string
+	noColor       bool
 	isSSH         bool
 	focused       bool
 	width         int
@@ -436,6 +437,10 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 			deadline = 150 * time.Millisecond
 		}
 		_ = c.remoteTTY.SetWriteDeadline(time.Now().Add(deadline))
+	}
+	if c.colorTTY != nil {
+		c.colorTTY.SetOnChange(nil)
+		c.colorTTY.DisableColorSchemeNotifications()
 	}
 	if c.screen != nil {
 		c.screen.Fini()

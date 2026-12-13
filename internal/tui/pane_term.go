@@ -7,6 +7,7 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/terminal"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	vt "github.com/charmbracelet/x/vt"
 	"github.com/gdamore/tcell/v3"
 )
@@ -213,7 +214,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				}
 				v.cells[rowOff+col] = termCell{
 					ch: ch,
-					st: a.uvCellStyle(cell.Style),
+					st: a.uvCellStyleForSession(cell.Style, tab.Session),
 				}
 			}
 		}
@@ -225,8 +226,12 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			vtStyle, blink := tab.Session.VT.CursorStyle()
 			v.cursorStyle = vtCursorStyleToTcell(vtStyle, blink)
 			curColor := a.defaultCursorColor()
-			if a.palette.BG.IsRGB() {
-				if vc := uvColorToTcell(tab.Session.VT.CursorColor()); vc.IsRGB() && colorLuminanceDiff(vc, a.palette.BG) >= 40 {
+			refBG := a.palette.BG
+			if !refBG.IsRGB() && a.palette.ReferenceBG.IsRGB() {
+				refBG = a.palette.ReferenceBG
+			}
+			if refBG.IsRGB() && !a.palette.NoColor {
+				if vc := a.uvColorToTcellForSession(tab.Session.VT.CursorColor(), tab.Session); vc.IsRGB() && colorLuminanceDiff(vc, refBG) >= 40 {
 					curColor = vc
 				}
 			}
@@ -297,25 +302,32 @@ func colorLuminanceDiff(a, b tcell.Color) int {
 }
 
 func (a *App) uvCellStyle(us uv.Style) tcell.Style {
+	return a.uvCellStyleForSession(us, nil)
+}
+
+func (a *App) uvCellStyleForSession(us uv.Style, sess *terminal.Session) tcell.Style {
 	fg := a.palette.FG
 	bg := a.palette.BG
 	explicitFg := false
-	if us.Fg != nil {
-		if c := uvColorToTcell(us.Fg); c.Valid() {
-			fg = c
-			explicitFg = true
+	if !a.palette.NoColor {
+		if us.Fg != nil {
+			if c := a.uvColorToTcellForSession(us.Fg, sess); c.Valid() {
+				fg = c
+				explicitFg = true
+			}
 		}
-	}
-	if us.Bg != nil {
-		if c := uvColorToTcell(us.Bg); c.Valid() {
-			bg = c
+		if us.Bg != nil {
+			if c := a.uvColorToTcellForSession(us.Bg, sess); c.Valid() {
+				bg = c
+			}
 		}
 	}
 
 	faint := us.Attrs&uv.AttrFaint != 0
 	reverse := us.Attrs&uv.AttrReverse != 0
 	conceal := us.Attrs&uv.AttrConceal != 0
-	resolvedRGB := fg.IsRGB() && bg.IsRGB()
+	resolvedRGB := fg.IsRGB() && bg.IsRGB() && !a.palette.NoColor
+	reverseHandled := false
 
 	if faint && resolvedRGB && !reverse {
 		// Explicitly blend faint/dim foreground toward the cell background so
@@ -327,16 +339,28 @@ func (a *App) uvCellStyle(us uv.Style) tcell.Style {
 		}
 		fg = mixColor(fg, bg, pct)
 	}
-	if reverse && resolvedRGB {
-		if colorLuminanceDiff(fg, bg) < 40 {
-			// Guard against invisible reverse-video cursors when a child TUI
-			// uses dark-mode white foreground on a light workbench background.
-			fg, bg = a.palette.BG, a.palette.FG
-		} else {
-			fg, bg = bg, fg
+	if reverse && !a.palette.NoColor {
+		refBG := bg
+		if !refBG.IsRGB() && a.palette.ReferenceBG.IsRGB() {
+			refBG = a.palette.ReferenceBG
 		}
-		if faint {
-			bg = mixColor(bg, fg, 22)
+		if resolvedRGB {
+			if colorLuminanceDiff(fg, bg) < 40 {
+				// Guard against invisible reverse-video cursors when a child TUI
+				// uses dark-mode white foreground on a light workbench background.
+				fg, bg = a.palette.BG, a.palette.FG
+			} else {
+				fg, bg = bg, fg
+			}
+			if faint {
+				bg = mixColor(bg, fg, 22)
+			}
+			reverseHandled = true
+		} else if a.palette.TransparentBG && fg.IsRGB() && refBG.IsRGB() && colorLuminanceDiff(fg, refBG) < 40 {
+			// Guard against low-contrast reverse cursor in transparent background mode
+			// using ReferenceBG so the cursor stays legible over frosted glass.
+			fg, bg = a.palette.ReferenceBG, a.palette.FG
+			reverseHandled = true
 		}
 	}
 	if conceal && resolvedRGB {
@@ -350,7 +374,7 @@ func (a *App) uvCellStyle(us uv.Style) tcell.Style {
 	if us.Attrs&uv.AttrItalic != 0 {
 		st = st.Italic(true)
 	}
-	if reverse && !resolvedRGB {
+	if reverse && !reverseHandled {
 		st = st.Reverse(true)
 	}
 	if faint && !resolvedRGB {
@@ -366,6 +390,39 @@ func (a *App) uvCellStyle(us uv.Style) tcell.Style {
 		st = st.Underline(true)
 	}
 	return st
+}
+
+func (a *App) resolveANSIIndex(idx int, sess *terminal.Session) tcell.Color {
+	if idx < 0 || idx > 255 {
+		return tcell.ColorDefault
+	}
+	// Honor explicit child OSC 4 customizations above theme palette & preview.
+	if sess != nil && sess.VT != nil && sess.HasOSC4Override(idx) {
+		if ic := sess.VT.IndexedColor(idx); ic != nil {
+			return uvColorToTcell(ic)
+		}
+	}
+	if a.palette.UseTerminalPalette {
+		return tcell.PaletteColor(idx)
+	}
+	if idx < 16 && a.palette.ANSI[idx].Valid() {
+		return a.palette.ANSI[idx]
+	}
+	return uvColorToTcell(ansi.IndexedColor(idx))
+}
+
+func (a *App) uvColorToTcellForSession(c color.Color, sess *terminal.Session) tcell.Color {
+	if c == nil {
+		return tcell.ColorDefault
+	}
+	switch v := c.(type) {
+	case ansi.BasicColor:
+		return a.resolveANSIIndex(int(v), sess)
+	case ansi.IndexedColor:
+		return a.resolveANSIIndex(int(v), sess)
+	default:
+		return uvColorToTcell(c)
+	}
 }
 
 func uvColorToTcell(c color.Color) tcell.Color {
