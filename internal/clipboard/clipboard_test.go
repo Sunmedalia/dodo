@@ -168,4 +168,29 @@ func TestDetectMultiplexerAndEncodeOSC52Passthrough(t *testing.T) {
 	if EncodeOSC52Passthrough("", MultiplexerTmux) != "" || EncodeOSC52Passthrough(sample, MultiplexerNone) != "" {
 		t.Fatal("expected empty passthrough for empty text or MultiplexerNone")
 	}
+	wantStd := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(sample)) + "\x07"
+	if got := EncodeOSC52(sample); got != wantStd {
+		t.Fatalf("EncodeOSC52(%q) = %q, want %q", sample, got, wantStd)
+	}
+	if EncodeOSC52("") != "" {
+		t.Fatal("EncodeOSC52 empty should return empty string")
+	}
+}
+
+func TestDetectImageMIME(t *testing.T) {
+	if got := DetectImageMIME([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0}); got != "image/png" {
+		t.Fatalf("png mime = %q", got)
+	}
+	if got := DetectImageMIME([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0, 0}); got != "image/jpeg" {
+		t.Fatalf("jpeg mime = %q", got)
+	}
+	if got := DetectImageMIME([]byte("GIF89a......")); got != "image/gif" {
+		t.Fatalf("gif mime = %q", got)
+	}
+	if got := DetectImageMIME([]byte("RIFF\x00\x00\x00\x00WEBPextra")); got != "image/webp" {
+		t.Fatalf("webp mime = %q", got)
+	}
+	if got := DetectImageMIME([]byte("not an image at all")); got != "" {
+		t.Fatalf("plain text should not detect as image, got %q", got)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -573,31 +574,117 @@ func FindTheme(name string) (ThemePreset, bool) {
 	return ThemePreset{}, false
 }
 
-// SaveTheme changes only the theme selection, retaining unrelated settings,
-// custom theme color overrides, auto dark/light pairs, and unknown keys.
+// SaveTheme selects a built-in or external theme preset, updating theme.mode
+// for "auto" and clearing stale hex color overrides (background unless
+// "transparent", foreground, accent, syntax) while retaining unrelated
+// settings, comments, auto dark/light pairs, theme.overrides, and unknown keys.
 func SaveTheme(path, name string) error {
 	if _, ok := FindThemeInConfig(path, name); !ok {
 		return fmt.Errorf("unknown theme %q", name)
 	}
-	return updateSettingsMode(path, false, func(settings map[string]json.RawMessage) error {
-		themeObj := extractThemeObject(settings)
-		nameRaw, err := json.Marshal(name)
-		if err != nil {
-			return err
+	keepTransparentBG := false
+	if data, err := os.ReadFile(path); err == nil {
+		var raw struct {
+			Theme struct {
+				Background string `json:"background"`
+			} `json:"theme"`
 		}
-		themeObj["name"] = nameRaw
-		if strings.EqualFold(name, "auto") {
-			modeRaw, _ := json.Marshal("auto")
-			themeObj["mode"] = modeRaw
-		} else {
-			delete(themeObj, "mode")
+		if UnmarshalJSONC(path, data, &raw) == nil && isTransparentKeyword(raw.Theme.Background) {
+			keepTransparentBG = true
 		}
-		encoded, err := json.Marshal(themeObj)
-		if err != nil {
-			return err
+	}
+	ops := []JSONCPatch{
+		{Path: []string{"theme", "name"}, Value: name},
+		{Path: []string{"theme", "foreground"}, Delete: true},
+		{Path: []string{"theme", "accent"}, Delete: true},
+		{Path: []string{"theme", "syntax"}, Delete: true},
+	}
+	if !keepTransparentBG {
+		ops = append(ops, JSONCPatch{Path: []string{"theme", "background"}, Delete: true})
+	}
+	if strings.EqualFold(name, "auto") {
+		ops = append(ops, JSONCPatch{Path: []string{"theme", "mode"}, Value: "auto"})
+	} else {
+		ops = append(ops, JSONCPatch{Path: []string{"theme", "mode"}, Delete: true})
+	}
+	return patchSettingsMode(path, false, ops)
+}
+
+// ValidHexColor reports whether s is a valid #RRGGBB hex color string.
+func ValidHexColor(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for _, r := range s[1:] {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", r) {
+			return false
 		}
-		settings["theme"] = encoded
+	}
+	return true
+}
+
+// SaveThemeOverrides persists explicit per-color theme overrides on top of the
+// current theme selection. Empty fields are deleted so the preset value applies.
+func SaveThemeOverrides(path string, overrides Theme) error {
+	var ops []JSONCPatch
+	setOrDelColor := func(field, val string) error {
+		v := strings.TrimSpace(val)
+		if v == "" {
+			ops = append(ops, JSONCPatch{Path: []string{"theme", field}, Delete: true})
+			return nil
+		}
+		if !ValidHexColor(v) {
+			return fmt.Errorf("theme.%s must be a #RRGGBB hex color", field)
+		}
+		ops = append(ops, JSONCPatch{Path: []string{"theme", field}, Value: v})
 		return nil
+	}
+	if err := setOrDelColor("background", overrides.Background); err != nil {
+		return err
+	}
+	if err := setOrDelColor("foreground", overrides.Foreground); err != nil {
+		return err
+	}
+	if err := setOrDelColor("accent", overrides.Accent); err != nil {
+		return err
+	}
+	if syn := strings.TrimSpace(overrides.Syntax); syn == "" {
+		ops = append(ops, JSONCPatch{Path: []string{"theme", "syntax"}, Delete: true})
+	} else {
+		ops = append(ops, JSONCPatch{Path: []string{"theme", "syntax"}, Value: syn})
+	}
+	return patchSettingsMode(path, false, ops)
+}
+
+// SaveThemeColorOverride updates or clears a single theme color/syntax override
+// ("background", "foreground", "accent", or "syntax") without touching the
+// remaining theme keys or clobbering unrelated overrides.
+func SaveThemeColorOverride(path, field, val string) error {
+	f := strings.ToLower(strings.TrimSpace(field))
+	switch f {
+	case "background", "foreground", "accent", "syntax":
+	default:
+		return fmt.Errorf("unknown theme override field %q", field)
+	}
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return patchSettingsMode(path, false, []JSONCPatch{{Path: []string{"theme", f}, Delete: true}})
+	}
+	if f != "syntax" && !ValidHexColor(v) {
+		return fmt.Errorf("theme.%s must be a #RRGGBB hex color", f)
+	}
+	return patchSettingsMode(path, false, []JSONCPatch{{Path: []string{"theme", f}, Value: v}})
+}
+
+// ResetThemeOverrides clears custom theme color overrides while keeping the active theme name.
+func ResetThemeOverrides(path string) error {
+	return patchSettingsMode(path, false, []JSONCPatch{
+		{Path: []string{"theme", "background"}, Delete: true},
+		{Path: []string{"theme", "foreground"}, Delete: true},
+		{Path: []string{"theme", "accent"}, Delete: true},
+		{Path: []string{"theme", "syntax"}, Delete: true},
+		{Path: []string{"theme", "overrides"}, Delete: true},
 	})
 }
 

@@ -314,6 +314,7 @@ type ContentBlock struct {
 	Title       string            `json:"title,omitempty"`
 	Description string            `json:"description,omitempty"`
 	MimeType    string            `json:"mimeType,omitempty"`
+	Data        string            `json:"data,omitempty"`
 	Resource    *EmbeddedResource `json:"resource,omitempty"`
 }
 

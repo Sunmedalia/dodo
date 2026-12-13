@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -134,17 +135,19 @@ func TestNativeAgentConfigValidationRejectsInsecureAndInvalid(t *testing.T) {
 	}
 }
 
-func TestResolveProviderAPIKeyFallbackToEnv(t *testing.T) {
+func TestResolveProviderAPIKeyEnvOverridesSecrets(t *testing.T) {
 	t.Setenv("TEST_DODO_LLM_KEY", "env-key-42")
 	p := LLMProviderConfig{Kind: "openai-chat", APIKeyEnv: "TEST_DODO_LLM_KEY"}
-	key, src := ResolveProviderAPIKey("custom", p, nil)
+	// Environment variable overrides stored secrets (standard CLI/12-factor precedence).
+	key, src := ResolveProviderAPIKey("custom", p, map[string]string{"custom": "file-key-99"})
 	if key != "env-key-42" || src != "env:TEST_DODO_LLM_KEY" {
-		t.Fatalf("got (%q, %q)", key, src)
+		t.Fatalf("expected env override, got (%q, %q)", key, src)
 	}
-	// Secrets sidecar takes precedence over env.
+	// Falls back to stored secrets when env is unset.
+	t.Setenv("TEST_DODO_LLM_KEY", "")
 	key, src = ResolveProviderAPIKey("custom", p, map[string]string{"custom": "file-key-99"})
 	if key != "file-key-99" || src != "secrets" {
-		t.Fatalf("got (%q, %q)", key, src)
+		t.Fatalf("expected secrets fallback, got (%q, %q)", key, src)
 	}
 }
 
@@ -476,5 +479,59 @@ func TestRequireCommandPermissionDefaultsOffForAutoMode(t *testing.T) {
 	na.RequireCommandPermission = &off
 	if na.EffectiveRequireCommandPermission() {
 		t.Fatal("explicit requireCommandPermission=false must be honored")
+	}
+}
+
+func TestSaveAgentSecretsAndMCPSecretsPreserveSiblingsConcurrently(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	entry := DiscoveredMCPServer{
+		ID:     "github",
+		Source: "global",
+		Config: MCPServerConfig{Transport: "http", URL: "https://mcp.example.com/github"},
+	}
+
+	if err := SaveAgentSecrets(cfgPath, map[string]string{"anthropic": "sk-ant-initial"}); err != nil {
+		t.Fatalf("SaveAgentSecrets initial: %v", err)
+	}
+	mcpStore := SetBoundMCPSecret(nil, entry, "Authorization", "Bearer init")
+	if err := SaveAgentMCPSecrets(cfgPath, mcpStore); err != nil {
+		t.Fatalf("SaveAgentMCPSecrets initial: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 40)
+	for i := 0; i < 15; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := SaveAgentSecrets(cfgPath, map[string]string{"anthropic": "sk-ant-kept"}); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := UpdateAgentMCPSecrets(cfgPath, func(cur map[string]BoundMCPSecret) map[string]BoundMCPSecret {
+				return SetBoundMCPSecret(cur, entry, "Authorization", "Bearer kept")
+			}); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent secret save error: %v", err)
+	}
+
+	bundle, err := LoadAllAgentSecrets(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadAllAgentSecrets: %v", err)
+	}
+	if bundle.Providers["anthropic"] != "sk-ant-kept" {
+		t.Fatalf("expected provider key preserved, got %+v", bundle.Providers)
+	}
+	got, rebind := ResolveBoundMCPSecrets(entry, bundle.MCPSecrets)
+	if rebind || got["Authorization"] != "Bearer kept" {
+		t.Fatalf("expected MCP secret preserved, got=%+v rebind=%v", got, rebind)
 	}
 }

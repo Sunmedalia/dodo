@@ -42,7 +42,7 @@ func (p *GeminiProvider) Capabilities() ProviderCapabilities {
 }
 
 func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
-	if p.apiKey == "" {
+	if p.apiKey == "" && !p.hasCustomHeader("x-goog-api-key", "authorization") {
 		return Usage{}, "", &APIError{Provider: p.id, StatusCode: 401, Message: "missing Gemini API key", Kind: ErrAuth}
 	}
 	req = ApplyCachePolicy("gemini", req)
@@ -292,6 +292,20 @@ func encodeGeminiContents(msgs []Message) []map[string]any {
 				if p.Text != "" {
 					parts = append(parts, map[string]any{"text": p.Text})
 				}
+			case "image":
+				if p.Data == "" {
+					continue
+				}
+				mime := p.MimeType
+				if mime == "" {
+					mime = "image/png"
+				}
+				parts = append(parts, map[string]any{
+					"inlineData": map[string]any{
+						"mimeType": mime,
+						"data":     p.Data,
+					},
+				})
 			case "thinking", "redacted_thinking":
 				// Thought summaries are not replayed: Gemini validates only the
 				// thoughtSignature attached to the original functionCall part.

@@ -71,21 +71,6 @@ func ThemeDirs(configPath string) []string {
 	return out
 }
 
-func sameCanonicalPath(a, b string) bool {
-	aa, err1 := filepath.Abs(a)
-	bb, err2 := filepath.Abs(b)
-	if err1 != nil || err2 != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
-	}
-	if ra, err := filepath.EvalSymlinks(aa); err == nil {
-		aa = ra
-	}
-	if rb, err := filepath.EvalSymlinks(bb); err == nil {
-		bb = rb
-	}
-	return aa == bb
-}
-
 func canonicalDir(d string) string {
 	abs, err := filepath.Abs(d)
 	if err != nil {

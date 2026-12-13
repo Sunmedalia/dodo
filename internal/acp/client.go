@@ -82,6 +82,7 @@ type StartOptions struct {
 	Args            []string
 	Env             map[string]string
 	Root            string
+	Trusted         bool
 	ClientVersion   string
 	InitTimeout     time.Duration
 	WriteTimeout    time.Duration

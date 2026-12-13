@@ -2,14 +2,24 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	"dodo/internal/clipboard"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
 	"github.com/rivo/uniseg"
 )
+
+const maxPasteBytes = 1 << 20 // 1 MiB safety cap for bracketed paste buffering
+
+type pasteState struct {
+	active   bool
+	buf      strings.Builder
+	overflow bool
+}
 
 // renderSurface is the minimal drawing surface needed by App.Draw and pane
 // renderers. Both a single tcell.Screen (standalone mode) and mirrorScreen
@@ -19,6 +29,7 @@ type renderSurface interface {
 	Fill(rune, tcell.Style)
 	FillArea(x, y, w, h int, ch rune, style tcell.Style)
 	Put(x, y int, str string, style tcell.Style) (string, int)
+	Get(x, y int) (string, tcell.Style, int)
 	HideCursor()
 	ShowCursor(x, y int)
 	SetCursorStyle(cs tcell.CursorStyle, color ...tcell.Color)
@@ -36,12 +47,20 @@ type attachedClient struct {
 	screen        tcell.Screen
 	remoteTTY     *daemon.RemoteTty
 	colorTTY      *terminal.ColorTty
+	clientEnv     map[string]string
+	multiplexer   clipboard.Multiplexer
+	term          string
 	colorFGBG     string
 	noColor       bool
+	isSSH         bool
+	focused       bool
 	width         int
 	height        int
 	lastMouseBtns tcell.ButtonMask
 	prefix        string
+	termLocked    bool
+	lockedPending []*tcell.EventKey
+	paste         pasteState
 	stopPoll      chan struct{}
 	pollDone      chan struct{}
 }
@@ -89,6 +108,24 @@ func (m *mirrorScreen) activePrefix() string {
 		}
 	}
 	return ""
+}
+
+func (m *mirrorScreen) activeTermLocked() bool {
+	for _, c := range m.clients {
+		if c.termLocked {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *mirrorScreen) anyFocused() bool {
+	for _, c := range m.clients {
+		if c.focused {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *mirrorScreen) find(id uint64) *attachedClient {
@@ -190,14 +227,14 @@ func (m *mirrorScreen) drawClientMargin(c *attachedClient, clientCount int) {
 		}
 		maxW := m.viewW - 4
 		if maxW >= 12 {
-			putRawOnScreen(c.screen, 2, m.viewH, maxW, fitLabel(caption, maxW), m.mutedStyle)
+			putRawOnScreen(c.screen, 2, m.viewH, maxW, fitLabelASCII(caption, maxW, m.ascii), m.mutedStyle)
 		}
 		return
 	}
 	// Wider-only terminal: place compact caption in the right margin if space permits.
 	if rightW := c.width - m.viewW - 2; rightW >= 10 && m.viewH >= 2 {
-		putRawOnScreen(c.screen, m.viewW+2, 0, rightW, fitLabel(fmt.Sprintf("%d clients", clientCount), rightW), m.mutedStyle)
-		putRawOnScreen(c.screen, m.viewW+2, 1, rightW, fitLabel(fmt.Sprintf("%dx%d", m.viewW, m.viewH), rightW), m.mutedStyle)
+		putRawOnScreen(c.screen, m.viewW+2, 0, rightW, fitLabelASCII(fmt.Sprintf("%d clients", clientCount), rightW, m.ascii), m.mutedStyle)
+		putRawOnScreen(c.screen, m.viewW+2, 1, rightW, fitLabelASCII(fmt.Sprintf("%dx%d", m.viewW, m.viewH), rightW, m.ascii), m.mutedStyle)
 	}
 }
 
@@ -256,6 +293,13 @@ func (m *mirrorScreen) Put(x, y int, str string, style tcell.Style) (string, int
 		rem, width = c.screen.Put(x, y, str, style)
 	}
 	return rem, width
+}
+
+func (m *mirrorScreen) Get(x, y int) (string, tcell.Style, int) {
+	if len(m.clients) == 0 || x < 0 || y < 0 || x >= m.viewW || y >= m.viewH {
+		return " ", tcell.StyleDefault, 1
+	}
+	return m.clients[0].screen.Get(x, y)
 }
 
 func (m *mirrorScreen) HideCursor() {
@@ -321,7 +365,7 @@ func (m *mirrorScreen) Sync() {
 func (m *mirrorScreen) setMouseCapture(enabled bool) {
 	for _, c := range m.clients {
 		if enabled {
-			c.screen.EnableMouse()
+			c.screen.EnableMouse(defaultMouseFlags)
 		} else {
 			c.screen.DisableMouse()
 		}
@@ -382,6 +426,9 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 	}
 	if c.stopPoll != nil {
 		close(c.stopPoll)
+	}
+	if c.colorTTY != nil {
+		c.colorTTY.SetOnChange(nil)
 	}
 	if c.remoteTTY != nil {
 		c.remoteTTY.SetDetachNotice(reason, message, 0)

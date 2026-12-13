@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestUpdateNativeAgentConfigAndSaveThemePreservesOverrides(t *testing.T) {
+func TestUpdateNativeAgentConfigAndSaveThemeClearsStaleColorOverrides(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 	initial := `{
@@ -15,7 +15,8 @@ func TestUpdateNativeAgentConfigAndSaveThemePreservesOverrides(t *testing.T) {
   "theme": {
     "name": "dodo",
     "background": "#101010",
-    "accent": "#ff8800"
+    "accent": "#ff8800",
+    "customThemeMeta": true
   }
 }`
 	if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
@@ -37,18 +38,31 @@ func TestUpdateNativeAgentConfigAndSaveThemePreservesOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	if !strings.Contains(text, `"customKey": 42`) {
-		t.Fatalf("expected unknown key preserved:\n%s", text)
+	if !strings.Contains(text, `"customKey": 42`) || !strings.Contains(text, `"customThemeMeta": true`) {
+		t.Fatalf("expected unknown keys preserved:\n%s", text)
 	}
-	if !strings.Contains(text, `"background": "#101010"`) || !strings.Contains(text, `"name": "dodo-paper"`) {
-		t.Fatalf("expected SaveTheme to preserve custom color overrides:\n%s", text)
+	if strings.Contains(text, `"background"`) || strings.Contains(text, `"accent"`) {
+		t.Fatalf("expected SaveTheme to clear stale dark color overrides when switching to light preset:\n%s", text)
+	}
+	if !strings.Contains(text, `"name": "dodo-paper"`) {
+		t.Fatalf("expected theme name dodo-paper:\n%s", text)
 	}
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
+	if cfg.Theme.Background != "#F7F3EC" {
+		t.Fatalf("expected dodo-paper light background #F7F3EC, got %q", cfg.Theme.Background)
+	}
 	if cfg.NativeAgent.ReasoningEffort != "high" || cfg.NativeAgent.UI.EffectiveThinkingDisplay() != ThinkingDisplayHidden {
 		t.Fatalf("unexpected reloaded nativeAgent: %+v", cfg.NativeAgent)
+	}
+	if err := SaveThemeOverrides(path, Theme{Accent: "#123456"}); err != nil {
+		t.Fatalf("SaveThemeOverrides: %v", err)
+	}
+	cfg2, err := Load(path)
+	if err != nil || cfg2.Theme.Accent != "#123456" || cfg2.Theme.Background != "#F7F3EC" {
+		t.Fatalf("unexpected theme after SaveThemeOverrides: %+v err=%v", cfg2.Theme, err)
 	}
 }
 

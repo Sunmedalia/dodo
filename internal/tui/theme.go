@@ -34,8 +34,10 @@ type Palette struct {
 	Danger             tcell.Color
 	Info               tcell.Color
 	DiffAddBG          tcell.Color
+	DiffAddWordBG      tcell.Color
 	DiffAddFG          tcell.Color
 	DiffDelBG          tcell.Color
+	DiffDelWordBG      tcell.Color
 	DiffDelFG          tcell.Color
 	CodeBG             tcell.Color
 	InlineCodeBG       tcell.Color
@@ -62,12 +64,16 @@ type Styles struct {
 	Border      tcell.Style
 	BorderFocus tcell.Style
 	Success     tcell.Style
+	SuccessPill tcell.Style
 	Warning     tcell.Style
 	WarningPill tcell.Style
 	Danger      tcell.Style
+	DangerPill  tcell.Style
 	Info        tcell.Style
 	DiffAdd     tcell.Style
+	DiffAddWord tcell.Style
 	DiffDel     tcell.Style
+	DiffDelWord tcell.Style
 	CodeBlock   tcell.Style
 	CodeBorder  tcell.Style
 	InlineCode  tcell.Style
@@ -92,6 +98,11 @@ type themeBuildOptions struct {
 	NoColor    bool
 	LowColor   bool
 	ConfigPath string
+}
+
+func isTerminalAdaptiveTheme(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return n == "auto" || n == "terminal-default"
 }
 
 func buildTheme(t config.Theme) (Palette, Styles) {
@@ -349,8 +360,10 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 		diffTint = 0.13
 	}
 	p.DiffAddBG = parseOr(resolved.DiffAddBG, mixOKLab(refBG, p.Success, diffTint))
+	p.DiffAddWordBG = mixOKLab(p.DiffAddBG, p.Success, 0.25)
 	p.DiffAddFG = ensureContrastOKLab(parseOr(resolved.DiffAddFG, p.Success), p.DiffAddBG, 4.5)
 	p.DiffDelBG = parseOr(resolved.DiffDelBG, mixOKLab(refBG, p.Danger, diffTint))
+	p.DiffDelWordBG = mixOKLab(p.DiffDelBG, p.Danger, 0.25)
 	p.DiffDelFG = ensureContrastOKLab(parseOr(resolved.DiffDelFG, p.Danger), p.DiffDelBG, 4.5)
 
 	// Inline code & quote bar.
@@ -520,8 +533,10 @@ func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette,
 	p.Danger = tcell.ColorRed
 	p.Info = tcell.ColorAqua
 	p.DiffAddBG = tcell.ColorDefault
+	p.DiffAddWordBG = tcell.ColorDarkGreen
 	p.DiffAddFG = tcell.ColorGreen
 	p.DiffDelBG = tcell.ColorDefault
+	p.DiffDelWordBG = tcell.ColorMaroon
 	p.DiffDelFG = tcell.ColorRed
 	p.CodeBG = tcell.ColorDefault
 	p.InlineCodeBG = tcell.ColorDefault
@@ -562,12 +577,16 @@ func buildStyles(p Palette) Styles {
 		Border:      base.Foreground(p.Border),
 		BorderFocus: base.Foreground(p.BorderFocus),
 		Success:     base.Foreground(p.Success),
+		SuccessPill: tcell.StyleDefault.Background(p.Success).Foreground(p.OnAccent).Bold(true),
 		Warning:     base.Foreground(p.Warning),
 		WarningPill: tcell.StyleDefault.Background(p.Warning).Foreground(p.OnWarning).Bold(true),
 		Danger:      base.Foreground(p.Danger),
+		DangerPill:  tcell.StyleDefault.Background(p.Danger).Foreground(p.OnAccent).Bold(true),
 		Info:        base.Foreground(p.Info),
 		DiffAdd:     tcell.StyleDefault.Background(p.DiffAddBG).Foreground(p.DiffAddFG),
+		DiffAddWord: tcell.StyleDefault.Background(p.DiffAddWordBG).Foreground(p.DiffAddFG).Bold(true),
 		DiffDel:     tcell.StyleDefault.Background(p.DiffDelBG).Foreground(p.DiffDelFG),
+		DiffDelWord: tcell.StyleDefault.Background(p.DiffDelWordBG).Foreground(p.DiffDelFG).Bold(true),
 		CodeBlock:   tcell.StyleDefault.Background(p.CodeBG).Foreground(p.FG),
 		CodeBorder:  tcell.StyleDefault.Background(p.CodeBG).Foreground(p.Border),
 		InlineCode:  tcell.StyleDefault.Background(p.InlineCodeBG).Foreground(p.InlineCodeFG),
@@ -599,8 +618,10 @@ func applyNoColorFallback(p *Palette, st *Styles) {
 	p.Danger = tcell.ColorDefault
 	p.Info = tcell.ColorDefault
 	p.DiffAddBG = tcell.ColorDefault
+	p.DiffAddWordBG = tcell.ColorDefault
 	p.DiffAddFG = tcell.ColorDefault
 	p.DiffDelBG = tcell.ColorDefault
+	p.DiffDelWordBG = tcell.ColorDefault
 	p.DiffDelFG = tcell.ColorDefault
 	p.CodeBG = tcell.ColorDefault
 	p.InlineCodeBG = tcell.ColorDefault
@@ -622,12 +643,16 @@ func applyNoColorFallback(p *Palette, st *Styles) {
 		Border:      base.Dim(true),
 		BorderFocus: base.Bold(true),
 		Success:     base.Bold(true),
+		SuccessPill: base.Reverse(true).Bold(true),
 		Warning:     base.Bold(true).Underline(true),
 		WarningPill: base.Reverse(true).Bold(true),
 		Danger:      base.Bold(true).Underline(true),
+		DangerPill:  base.Reverse(true).Bold(true),
 		Info:        base.Underline(true),
 		DiffAdd:     base.Bold(true),
+		DiffAddWord: base.Reverse(true).Bold(true),
 		DiffDel:     base.Dim(true),
+		DiffDelWord: base.Reverse(true).Dim(true),
 		CodeBlock:   base,
 		CodeBorder:  base.Dim(true),
 		InlineCode:  base.Bold(true),
@@ -697,6 +722,121 @@ func parseOr(hex string, fallback tcell.Color) tcell.Color {
 	return fallback
 }
 
+func colorIsLight(c tcell.Color) bool {
+	if !c.Valid() {
+		return false
+	}
+	r, g, b := c.RGB()
+	lum := (299*int(r) + 587*int(g) + 114*int(b)) / 1000
+	return lum > 128
+}
+
+func tcellColorToStd(c tcell.Color) color.Color {
+	if !c.Valid() || c == tcell.ColorDefault || c == tcell.ColorReset {
+		return nil
+	}
+	r, g, b := c.RGB()
+	return color.RGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 0xff}
+}
+
+func clientTerminalColors(c *attachedClient) (colors terminal.DefaultColors, fromOSC bool) {
+	if c == nil {
+		return terminal.DefaultColors{}, false
+	}
+	if c.colorTTY != nil {
+		actual := c.colorTTY.DefaultColors()
+		if actual.Foreground.Valid() || actual.Background.Valid() {
+			if c.colorFGBG != "" {
+				env := terminal.ColorsFromEnvValue(c.colorFGBG)
+				if !actual.Foreground.Valid() {
+					actual.Foreground = env.Foreground
+				}
+				if !actual.Background.Valid() {
+					actual.Background = env.Background
+				}
+			}
+			return actual, true
+		}
+	}
+	if c.colorFGBG != "" {
+		return terminal.ColorsFromEnvValue(c.colorFGBG), false
+	}
+	return terminal.DefaultColors{}, false
+}
+
+func (a *App) readTerminalColors() terminal.DefaultColors {
+	if a.mirror != nil {
+		// Prefer the active attaching client, then fall back to attached clients
+		// in order — always taking FG/BG from a single client so light and dark
+		// terminals never produce a low-contrast hybrid palette.
+		var ordered []*attachedClient
+		if a.activeClientID != 0 {
+			if c := a.mirror.find(a.activeClientID); c != nil {
+				ordered = append(ordered, c)
+			}
+		}
+		for _, c := range a.mirror.clients {
+			if c.id != a.activeClientID {
+				ordered = append(ordered, c)
+			}
+		}
+		var envFallback terminal.DefaultColors
+		hasEnvFallback := false
+		for _, c := range ordered {
+			cand, fromOSC := clientTerminalColors(c)
+			if fromOSC {
+				return cand
+			}
+			if !hasEnvFallback && (cand.Background.Valid() || cand.Foreground.Valid()) {
+				envFallback = cand
+				hasEnvFallback = true
+			}
+		}
+		return envFallback
+	}
+	colors := terminal.ColorsFromEnv()
+	src := a.colorSource
+	if src == nil && a.rawScreen != nil {
+		if tty, ok := a.rawScreen.Tty(); ok {
+			if cs, ok := tty.(terminalColorSource); ok {
+				src = cs
+			}
+		}
+	}
+	if src != nil {
+		actual := src.DefaultColors()
+		if actual.Foreground.Valid() {
+			colors.Foreground = actual.Foreground
+		}
+		if actual.Background.Valid() {
+			colors.Background = actual.Background
+		}
+	}
+	return colors
+}
+
+func (a *App) requestTerminalColors() {
+	if a.mirror != nil {
+		for _, c := range a.mirror.clients {
+			if c.colorTTY != nil {
+				c.colorTTY.RequestColors()
+			}
+		}
+		return
+	}
+	src := a.colorSource
+	if src == nil && a.rawScreen != nil {
+		if tty, ok := a.rawScreen.Tty(); ok {
+			if cs, ok := tty.(terminalColorSource); ok {
+				src = cs
+			}
+		}
+	}
+	if src != nil {
+		src.RequestColors()
+	}
+}
+
 func parseHexColor(hex string, fallback tcell.Color) tcell.Color {
 	s := strings.TrimPrefix(strings.TrimSpace(hex), "#")
 	if len(s) == 3 {
@@ -722,14 +862,6 @@ func mixColor(a, b tcell.Color, pct int) tcell.Color {
 	g := (int(ag)*(100-pct) + int(bg)*pct) / 100
 	bl := (int(ab)*(100-pct) + int(bb)*pct) / 100
 	return tcell.NewRGBColor(int32(r), int32(g), int32(bl))
-}
-
-func tcellColorToStd(c tcell.Color) color.Color {
-	if !c.Valid() || c == tcell.ColorDefault || c == tcell.ColorReset || !c.IsRGB() {
-		return nil
-	}
-	r, g, b := c.RGB()
-	return color.RGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 0xff}
 }
 
 // syntaxStyle maps a lightweight syntax.TokenKind into a theme-harmonized style.

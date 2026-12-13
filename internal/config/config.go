@@ -1,10 +1,10 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"dodo/internal/terminal"
@@ -17,6 +17,25 @@ func ValidActivityIconMode(mode string) bool {
 		return true
 	}
 	return false
+}
+
+func ValidDesktopNotificationMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "auto", "always", "off":
+		return true
+	}
+	return false
+}
+
+func (c Config) EffectiveDesktopNotifications() string {
+	switch strings.ToLower(strings.TrimSpace(c.DesktopNotifications)) {
+	case "always":
+		return "always"
+	case "off":
+		return "off"
+	default:
+		return "auto"
+	}
 }
 
 func ResolveActivityIcons(mode string, caps terminal.IconCapabilities) string {
@@ -41,6 +60,7 @@ type Theme struct {
 	Background string            `json:"background,omitempty"` // "#RRGGBB" or "transparent"
 	Foreground string            `json:"foreground,omitempty"` // "#RRGGBB"
 	Accent     string            `json:"accent,omitempty"`     // "#RRGGBB"
+	Syntax     string            `json:"syntax,omitempty"`
 	Success    string            `json:"success,omitempty"`
 	Warning    string            `json:"warning,omitempty"`
 	Danger     string            `json:"danger,omitempty"`
@@ -60,40 +80,58 @@ type Theme struct {
 	Overrides  map[string]string `json:"overrides,omitempty"`
 }
 
+// ConfigSource tracks which configuration layer supplied an effective value.
+type ConfigSource string
+
+const (
+	SourceDefault ConfigSource = "default"
+	SourceGlobal  ConfigSource = "global"
+	SourceProject ConfigSource = "project"
+	SourceEnv     ConfigSource = "env"
+	SourceCLI     ConfigSource = "cli"
+)
+
 // Config holds the streamlined dodo workbench configuration.
 // Unknown JSON keys from earlier IDE/Remote versions are silently ignored on Load.
 type Config struct {
-	FilePath           string                    `json:"-"`
-	ActivityIcons      string                    `json:"activityIcons"`
-	MouseCapture       bool                      `json:"mouseCapture"`
-	TrustedFolders     []string                  `json:"trustedFolders,omitempty"`
-	Shell              string                    `json:"shell"`
-	ShellArgs          []string                  `json:"shellArgs,omitempty"`
-	TerminalScrollback int                       `json:"terminalScrollback,omitempty"`
-	ExtraPaths         []string                  `json:"extraPaths,omitempty"`
-	Tools              map[string]string         `json:"tools,omitempty"`
-	Theme              Theme                     `json:"theme"`
-	Keybindings        map[string]string         `json:"keybindings,omitempty"`
-	Agents             map[string]AgentConfig    `json:"agents,omitempty"`
-	DefaultAgent       string                    `json:"defaultAgent,omitempty"`
-	AgentReview        AgentReviewConfig         `json:"agentReview,omitempty"`
-	NativeAgent        NativeAgentConfig         `json:"nativeAgent,omitempty"`
-	AgentSecrets       map[string]string         `json:"-"`
-	AgentMCPSecrets    map[string]BoundMCPSecret `json:"-"`
-	LoadWarnings       []string                  `json:"-"`
+	FilePath             string                     `json:"-"`
+	ProjectFilePath      string                     `json:"-"`
+	Schema               string                     `json:"$schema,omitempty"`
+	ActivityIcons        string                     `json:"activityIcons"`
+	MouseCapture         bool                       `json:"mouseCapture"`
+	DesktopNotifications string                     `json:"desktopNotifications,omitempty"`
+	TrustedFolders       []string                   `json:"trustedFolders,omitempty"`
+	Shell                string                     `json:"shell"`
+	ShellArgs            []string                   `json:"shellArgs,omitempty"`
+	TerminalScrollback   int                        `json:"terminalScrollback,omitempty"`
+	ExtraPaths           []string                   `json:"extraPaths,omitempty"`
+	Tools                map[string]string          `json:"tools,omitempty"`
+	Theme                Theme                      `json:"theme"`
+	Keybindings          map[string]string          `json:"keybindings,omitempty"`
+	Agents               map[string]AgentConfig     `json:"agents,omitempty"`
+	DefaultAgent         string                     `json:"defaultAgent,omitempty"`
+	AgentReview          AgentReviewConfig          `json:"agentReview,omitempty"`
+	NativeAgent          NativeAgentConfig          `json:"nativeAgent,omitempty"`
+	SecretBackend        string                     `json:"secretBackend,omitempty"`
+	AgentSecrets         map[string]string          `json:"-"`
+	AgentMCPSecrets      map[string]BoundMCPSecret  `json:"-"`
+	ProjectMCPServers    map[string]MCPServerConfig `json:"-"` // trusted .dodo/config.json(c) mcpServers (workspace-scoped, never global)
+	Sources              map[string]ConfigSource    `json:"-"`
+	LoadWarnings         []string                   `json:"-"`
 }
 
 func Default() Config {
 	sh := terminal.DefaultShell()
 	return Config{
-		ActivityIcons:      "auto",
-		MouseCapture:       true,
-		Shell:              sh,
-		TerminalScrollback: 10000,
-		Theme:              ThemePresets()[0].Theme,
-		Keybindings:        map[string]string{},
-		Agents:             DefaultAgents(),
-		NativeAgent:        DefaultNativeAgentConfig(),
+		ActivityIcons:        "auto",
+		MouseCapture:         true,
+		DesktopNotifications: "auto",
+		Shell:                sh,
+		TerminalScrollback:   10000,
+		Theme:                ThemePresets()[0].Theme,
+		Keybindings:          map[string]string{},
+		Agents:               DefaultAgents(),
+		NativeAgent:          DefaultNativeAgentConfig(),
 	}
 }
 
@@ -105,136 +143,71 @@ func Path() string {
 	return filepath.Join(dir, "dodo", "config.json")
 }
 
-func Load(path string) (Config, error) {
-	c := Default()
-	c.FilePath, _ = filepath.Abs(path)
-	secretBundle, serr := LoadAllAgentSecrets(c.FilePath)
-	if serr != nil {
-		c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring %s: %v (API keys from it are unavailable)", filepath.Base(AgentSecretsPath(c.FilePath)), serr))
-		secretBundle = AgentSecretsBundle{}
+// ResolveGlobalConfigPath resolves the active global configuration file with
+// precedence: explicit CLI flag > DODO_CONFIG env > existing config.jsonc >
+// default UserConfigDir/dodo/config.json.
+func ResolveGlobalConfigPath(explicitFlag string) string {
+	if p := strings.TrimSpace(explicitFlag); p != "" {
+		return expandTildePath(p)
 	}
-	c.AgentSecrets = secretBundle.Providers
-	c.AgentMCPSecrets = secretBundle.MCPSecrets
-	externals, themeWarns := LoadExternalThemes(c.FilePath)
-	if len(themeWarns) > 0 {
-		c.LoadWarnings = append(c.LoadWarnings, themeWarns...)
+	if envPath := strings.TrimSpace(os.Getenv("DODO_CONFIG")); envPath != "" {
+		return expandTildePath(envPath)
 	}
-	allPresets := mergeThemePresets(ThemePresets(), externals)
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return c, nil
-	}
+	dir, err := os.UserConfigDir()
 	if err != nil {
-		return c, err
+		dir = "."
 	}
-	if err = json.Unmarshal(data, &c); err != nil {
-		return c, fmt.Errorf("config: %w", err)
+	jsoncPath := filepath.Join(dir, "dodo", "config.jsonc")
+	if info, err := os.Stat(jsoncPath); err == nil && !info.IsDir() {
+		return jsoncPath
 	}
-	defaultAgents := DefaultAgents()
-	var partial struct {
-		Agents      map[string]json.RawMessage `json:"agents"`
-		NativeAgent *struct {
-			Providers map[string]json.RawMessage `json:"providers"`
-		} `json:"nativeAgent"`
-		Theme json.RawMessage `json:"theme"`
+	return filepath.Join(dir, "dodo", "config.json")
+}
+
+// ProjectMCPSource returns the workspace-scoped MCP source label for
+// ProjectMCPServers (e.g. "workspace:.dodo/config.jsonc").
+func (c Config) ProjectMCPSource() string {
+	base := filepath.Base(strings.TrimSpace(c.ProjectFilePath))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "workspace:.dodo/config.jsonc"
 	}
-	if err = json.Unmarshal(data, &partial); err != nil {
-		return c, err
+	return "workspace:.dodo/" + base
+}
+
+// ProjectDiscoveredMCPServers returns workspace-scoped DiscoveredMCPServer
+// entries declared in a trusted project .dodo/config.json(c) file, tagged with
+// a non-global Source and canonical BindingScope so they stay subject to
+// workspace secret-env scrubbing and target-bound credential isolation.
+func (c Config) ProjectDiscoveredMCPServers(bindingScope string) []DiscoveredMCPServer {
+	if len(c.ProjectMCPServers) == 0 {
+		return nil
 	}
-	if len(partial.Theme) > 0 {
-		var choice struct {
-			Name  string `json:"name"`
-			Mode  string `json:"mode"`
-			Dark  string `json:"dark"`
-			Light string `json:"light"`
+	source := c.ProjectMCPSource()
+	scope := strings.TrimSpace(bindingScope)
+	ids := make([]string, 0, len(c.ProjectMCPServers))
+	for id := range c.ProjectMCPServers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]DiscoveredMCPServer, 0, len(ids))
+	for _, id := range ids {
+		srv := CloneMCPServerConfig(c.ProjectMCPServers[id])
+		entry := DiscoveredMCPServer{
+			ID:           id,
+			Source:       source,
+			BindingScope: scope,
+			Config:       srv,
 		}
-		if err = json.Unmarshal(partial.Theme, &choice); err != nil {
-			return c, fmt.Errorf("theme: %w", err)
+		if err := ValidateMCPServerConfig(id, srv); err != nil {
+			entry.Error = err.Error()
 		}
-		targetName := strings.TrimSpace(choice.Name)
-		mode := strings.ToLower(strings.TrimSpace(choice.Mode))
-		if targetName == "" && mode == "auto" {
-			targetName = "auto"
-		}
-		if targetName != "" {
-			preset, ok := findThemeInPresets(allPresets, targetName)
-			if !ok {
-				return c, fmt.Errorf("unknown theme %q", targetName)
-			}
-			c.Theme = preset.Theme.Clone()
-			if err = json.Unmarshal(partial.Theme, &c.Theme); err != nil {
-				return c, fmt.Errorf("theme: %w", err)
-			}
-			if c.Theme.Name == "" {
-				c.Theme.Name = preset.Theme.Name
-			}
-		} else if mode == "dark" || mode == "light" {
-			target := strings.TrimSpace(choice.Dark)
-			if target == "" {
-				target = "dodo"
-			}
-			if mode == "light" {
-				target = strings.TrimSpace(choice.Light)
-				if target == "" {
-					target = "dodo-paper"
-				}
-			}
-			if preset, ok := findThemeInPresets(allPresets, target); ok {
-				c.Theme = preset.Theme.Clone()
-				if err = json.Unmarshal(partial.Theme, &c.Theme); err != nil {
-					return c, fmt.Errorf("theme: %w", err)
-				}
-			}
-		}
-		if err = validateTheme(&c.Theme, allPresets); err != nil {
-			return c, err
-		}
+		out = append(out, entry)
 	}
-	if len(partial.Agents) > 0 {
-		merged := DefaultAgents()
-		for key, raw := range partial.Agents {
-			agent := defaultAgents[key]
-			if err = json.Unmarshal(raw, &agent); err != nil {
-				return c, fmt.Errorf("agents.%s: %w", key, err)
-			}
-			merged[key] = agent
-		}
-		c.Agents = merged
-	}
-	if err = c.normalizeAgents(); err != nil {
-		return c, err
-	}
-	if partial.NativeAgent != nil && len(partial.NativeAgent.Providers) > 0 {
-		defaultProviders := DefaultNativeAgentProviders()
-		mergedProviders := DefaultNativeAgentProviders()
-		for key, raw := range partial.NativeAgent.Providers {
-			prov := defaultProviders[key]
-			if err = json.Unmarshal(raw, &prov); err != nil {
-				return c, fmt.Errorf("nativeAgent.providers.%s: %w", key, err)
-			}
-			mergedProviders[key] = prov
-		}
-		c.NativeAgent.Providers = mergedProviders
-	}
-	if err = c.normalizeNativeAgent(); err != nil {
-		return c, err
-	}
-	if !ValidActivityIconMode(c.ActivityIcons) {
-		return c, fmt.Errorf("activityIcons must be auto, nerd, unicode, or ascii")
-	}
-	if c.Shell == "" {
-		c.Shell = terminal.DefaultShell()
-	}
-	if c.TerminalScrollback == 0 {
-		c.TerminalScrollback = 10000
-	}
-	if c.TerminalScrollback < 500 || c.TerminalScrollback > 100000 {
-		return c, fmt.Errorf("terminalScrollback must be between 500 and 100000")
-	}
-	if err = validateToolsMap("tools", c.Tools); err != nil {
-		return c, err
-	}
-	return c, nil
+	return out
+}
+
+func Load(path string) (Config, error) {
+	return LoadWithOptions(LoadOptions{GlobalPath: path})
 }
 
 func (c Config) ToolResolverConfig(disableSystemProbe bool) toolpath.ResolverConfig {
@@ -244,6 +217,11 @@ func (c Config) ToolResolverConfig(disableSystemProbe bool) toolpath.ResolverCon
 		ShellProbeMode:     toolpath.ShellProbeLogin,
 		DisableSystemProbe: disableSystemProbe,
 	}
+}
+
+// ValidateTools validates tool override values (bare command, absolute path, or ~/path).
+func ValidateTools(tools map[string]string) error {
+	return validateToolsMap("tools", tools)
 }
 
 func validateToolsMap(prefix string, tools map[string]string) error {

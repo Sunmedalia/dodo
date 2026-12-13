@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,9 +15,12 @@ import (
 )
 
 type cachedBlock struct {
-	item      core.TranscriptItem
-	streaming bool
-	rows      []renderedLine
+	item          core.TranscriptItem
+	streaming     bool
+	rows          []renderedLine
+	mdState       *streamingMarkdownState
+	lastAnimFrame int
+	lastDur       string
 }
 
 type transcriptBlock struct {
@@ -30,6 +34,17 @@ func (v *agentPaneView) toggle(ag *core.AgentController, id string) {
 }
 
 func (v *agentPaneView) toggleWithJump(ag *core.AgentController, id string, jump bool) {
+	if id == "" || strings.HasPrefix(id, "code:") {
+		return
+	}
+	if v.blockRows != nil {
+		if screenRow, visible := v.blockRows[id]; visible {
+			v.anchorBlockID = id
+			v.anchorScreenY = screenRow
+			// Already visible on screen: toggle cleanly in place without yanking to row 1.
+			jump = false
+		}
+	}
 	if strings.HasPrefix(id, "group:") {
 		if v.expanded == nil {
 			v.expanded = map[string]bool{}
@@ -38,11 +53,9 @@ func (v *agentPaneView) toggleWithJump(ag *core.AgentController, id string, jump
 	} else {
 		ag.ToggleItem(id)
 	}
-	if id != "" {
-		v.selected = id
-		if jump {
-			v.jump = true
-		}
+	v.selected = id
+	if jump {
+		v.jump = true
 	}
 }
 
@@ -53,6 +66,28 @@ func (v *agentPaneView) hasBlock(id string) bool {
 		}
 	}
 	return false
+}
+
+func (v *agentPaneView) selectCopyTarget(key string) {
+	if len(v.copyTargets) == 0 {
+		return
+	}
+	i := -1
+	for k, id := range v.copyTargets {
+		if id == v.selected {
+			i = k
+			break
+		}
+	}
+	if i < 0 {
+		i = len(v.copyTargets) - 1
+	} else if key == "{" {
+		i = max(0, i-1)
+	} else {
+		i = min(i+1, len(v.copyTargets)-1)
+	}
+	v.selected = v.copyTargets[i]
+	v.jump = true
 }
 
 func (v *agentPaneView) selectBlock(key string) {
@@ -171,6 +206,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		v.expanded = map[string]bool{}
 	}
 	v.blocks = v.blocks[:0]
+	v.copyTargets = v.copyTargets[:0]
 	blocks := make([]transcriptBlock, 0, len(snap.Items))
 	total := 0
 
@@ -194,7 +230,9 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		blocks = append(blocks, transcriptBlock{id, total, rows})
 		total += len(rows)
 	}
+	seenIDs := make(map[string]struct{}, len(snap.Items))
 	item := func(it core.TranscriptItem) {
+		seenIDs[it.ID] = struct{}{}
 		if it.Kind == core.ItemThinking && thinkMode == config.ThinkingDisplayHidden {
 			return
 		}
@@ -205,13 +243,64 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		streaming := it.Kind == core.ItemAssistant && lastAssistantID != "" && it.ID == lastAssistantID
 		live := it.ToolStatus == "running" || (it.Kind == core.ItemThinking && !it.Finished)
 		b, ok := v.cache[it.ID]
-		if !ok || b.item != it || b.streaming != streaming || live {
+		switch {
+		case ok && b.item == it && b.streaming == streaming:
+			// Exact match: if this is a live running tool or unfinished thinking block,
+			// only refresh header row 0 when spinner frame or elapsed duration changed,
+			// keeping bodyRows 100% frozen without reflowing JSON/diffs/text.
+			if live && len(b.rows) > 0 {
+				dur := formatItemDuration(it, a.ascii)
+				if b.lastAnimFrame != a.animFrame || b.lastDur != dur {
+					b.rows[0] = a.renderLiveItemHeader(it, w, dur)
+					b.lastAnimFrame = a.animFrame
+					b.lastDur = dur
+					v.cache[it.ID] = b
+				}
+			}
+		case it.Kind == core.ItemAssistant:
+			mdState := b.mdState
+			if !ok || mdState == nil {
+				mdState = &streamingMarkdownState{}
+			}
+			mdRows := a.renderMarkdownIncremental(it.Text, w, mdRenderOpts{
+				Streaming:        streaming,
+				ShowCodeLineNums: true,
+			}, mdState)
+			rows := make([]renderedLine, 0, len(mdRows)+1)
+			rows = append(rows, renderedLine{text: "", style: a.styles.Base})
+			rows = append(rows, mdRows...)
 			b = cachedBlock{
 				item:      it,
 				streaming: streaming,
-				rows:      a.transcriptRows(it, w, thinkMode, streaming),
+				rows:      rows,
+				mdState:   mdState,
 			}
 			v.cache[it.ID] = b
+		default:
+			dur := formatItemDuration(it, a.ascii)
+			b = cachedBlock{
+				item:          it,
+				streaming:     streaming,
+				rows:          a.transcriptRows(it, w, thinkMode, streaming),
+				lastAnimFrame: a.animFrame,
+				lastDur:       dur,
+			}
+			v.cache[it.ID] = b
+		}
+		blockStart := total
+		if it.Kind == core.ItemAssistant {
+			msgID := "msg:" + it.ID
+			v.copyTargets = append(v.copyTargets, msgID)
+			blocks = append(blocks, transcriptBlock{id: msgID, start: blockStart, rows: b.rows})
+			total += len(b.rows)
+			for rowIdx, row := range b.rows {
+				if row.codeBlockNum > 0 {
+					codeID := "code:" + it.ID + ":" + strconv.Itoa(row.codeBlockNum-1)
+					v.copyTargets = append(v.copyTargets, codeID)
+					blocks = append(blocks, transcriptBlock{id: codeID, start: blockStart + rowIdx})
+				}
+			}
+			return
 		}
 		add(id, b.rows)
 	}
@@ -225,21 +314,25 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					{text: a.arrow(!v.expanded[id]) + " ", style: a.styles.Success},
 					{text: "Explored", style: a.styles.Success.Bold(true)},
 				}
+				timesMark := "×"
+				if a.ascii {
+					timesMark = "x"
+				}
 				if reads > 0 {
 					runs = append(runs,
-						styledRun{text: "  ·  ", style: a.styles.Muted},
-						styledRun{text: fmt.Sprintf("Read × %d", reads), style: a.styles.Base},
+						styledRun{text: a.wideDotSep(), style: a.styles.Muted},
+						styledRun{text: fmt.Sprintf("Read %s %d", timesMark, reads), style: a.styles.Base},
 					)
 				}
 				if searches := explores - reads; searches > 0 {
 					runs = append(runs,
-						styledRun{text: "  ·  ", style: a.styles.Muted},
-						styledRun{text: fmt.Sprintf("Search × %d", searches), style: a.styles.Base},
+						styledRun{text: a.wideDotSep(), style: a.styles.Muted},
+						styledRun{text: fmt.Sprintf("Search %s %d", timesMark, searches), style: a.styles.Base},
 					)
 				}
 				if ms > 0 {
 					runs = append(runs,
-						styledRun{text: "  ·  ", style: a.styles.Muted},
+						styledRun{text: a.wideDotSep(), style: a.styles.Muted},
 						styledRun{text: fmt.Sprintf("%dms total", ms), style: a.styles.Muted},
 					)
 				}
@@ -256,7 +349,24 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		item(it)
 		i++
 	}
-	if v.scrollLines > 0 && v.lastTotal > 0 {
+	if len(v.cache) > len(seenIDs) {
+		for k := range v.cache {
+			if _, ok := seenIDs[k]; !ok {
+				delete(v.cache, k)
+			}
+		}
+	}
+	v.lastViewportH = r.H
+	if v.anchorBlockID != "" {
+		for _, b := range blocks {
+			if b.id == v.anchorBlockID {
+				desiredStart := b.start - v.anchorScreenY
+				v.scrollLines = total - r.H - desiredStart
+				break
+			}
+		}
+		v.anchorBlockID = ""
+	} else if v.scrollLines > 0 && v.lastTotal > 0 {
 		v.scrollLines += total - v.lastTotal
 	}
 	v.lastTotal = total
@@ -271,12 +381,45 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	}
 	v.scrollLines = max(0, min(v.scrollLines, total-r.H))
 	start := max(0, total-r.H-v.scrollLines)
+	if v.blockRows == nil {
+		v.blockRows = map[string]int{}
+	} else {
+		clear(v.blockRows)
+	}
+	itemTextByID := make(map[string]string, len(snap.Items))
+	for _, it := range snap.Items {
+		if it.Kind == core.ItemAssistant {
+			itemTextByID[it.ID] = it.Text
+		}
+	}
+	v.visibleAssistantID = ""
+	v.visibleCodeID = ""
 	for _, b := range blocks {
+		if len(b.rows) == 0 {
+			// Virtual code-block anchor (for { / } navigation & visible-code tracking)
+			if b.start >= start && b.start < start+r.H {
+				v.blockRows[b.id] = b.start - start
+				if strings.HasPrefix(b.id, "code:") {
+					v.visibleCodeID = b.id
+				}
+			}
+			continue
+		}
 		if b.start >= start+r.H {
 			break
 		}
 		if b.start+len(b.rows) <= start {
 			continue
+		}
+		if b.id != "" && b.start >= start && b.start < start+r.H {
+			v.blockRows[b.id] = b.start - start
+		}
+		isAssistantBlock := strings.HasPrefix(b.id, "msg:")
+		assistantItemID := strings.TrimPrefix(b.id, "msg:")
+		var assistantCodeBlocks []fencedCodeBlock
+		if isAssistantBlock {
+			v.visibleAssistantID = assistantItemID
+			assistantCodeBlocks = extractAllCodeBlocks(itemTextByID[assistantItemID])
 		}
 		for i := max(0, start-b.start); i < len(b.rows) && b.start+i < start+r.H; i++ {
 			line := b.rows[i]
@@ -290,11 +433,25 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					line.spans = nil
 					line.fill = true
 				}
-				blockID := b.id
-				a.registerClick(core.Rect{X: r.X + 1, Y: y, W: w, H: 1}, func() {
-					// Clicking a block header toggles in place without jumping the viewport.
-					v.toggleWithJump(ag, blockID, false)
-				})
+				if !isAssistantBlock {
+					blockID := b.id
+					a.registerClick(core.Rect{X: r.X + 1, Y: y, W: w, H: 1}, func() {
+						// Clicking a collapsible block header toggles in place without jumping the viewport.
+						v.toggleWithJump(ag, blockID, false)
+					})
+				}
+			}
+			codeIdx := line.codeBlockNum - 1
+			var codeID string
+			if isAssistantBlock && codeIdx >= 0 {
+				codeID = "code:" + assistantItemID + ":" + strconv.Itoa(codeIdx)
+				if a.focus == FocusAgentLog && v.selected == codeID {
+					selectedHeader = true
+					line.style = a.styles.Selection
+					line.runs = nil
+					line.spans = nil
+					line.fill = true
+				}
 			}
 			bg := line.style.GetBackground()
 			if selectedHeader || line.fill || bg == a.palette.Raised || bg == a.palette.Selection || bg == a.palette.Surface || bg == a.palette.CodeBG || bg == a.palette.DiffAddBG || bg == a.palette.DiffDelBG {
@@ -303,6 +460,24 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				}
 			}
 			a.drawRenderedLine(r.X+1, y, w, line)
+			if isAssistantBlock && codeIdx >= 0 && codeIdx < len(assistantCodeBlocks) && w >= 24 && assistantItemID != lastAssistantID {
+				cb := assistantCodeBlocks[codeIdx]
+				if cb.code != "" {
+					copyLbl := " Copy "
+					cw := displayWidth(copyLbl)
+					cx := r.X + 1 + w - cw
+					a.drawPill(cx, y, copyLbl, a.styles.Raised.Foreground(a.palette.Accent))
+					codeText := cb.code
+					codeLang := cb.lang
+					a.registerClick(core.Rect{X: cx, Y: y, W: cw, H: 1}, func() {
+						lbl := "code block"
+						if codeLang != "" {
+							lbl = codeLang + " code block"
+						}
+						a.copyToClipboard(codeText, lbl)
+					})
+				}
+			}
 		}
 	}
 
@@ -312,10 +487,10 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		if a.ascii {
 			arrow = "v"
 		}
-		pillLbl := fmt.Sprintf(" %s %d below · G ", arrow, v.scrollLines)
+		pillLbl := fmt.Sprintf(" %s %d below%sG ", arrow, v.scrollLines, a.dotSep())
 		pillSt := a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
 		if snap.TurnActive {
-			pillLbl = fmt.Sprintf(" %s Streaming · G ", arrow)
+			pillLbl = fmt.Sprintf(" %s Streaming%sG ", arrow, a.dotSep())
 			pillSt = a.styles.AccentPill
 		}
 		pw := displayWidth(pillLbl)
@@ -348,6 +523,85 @@ func (a *App) arrow(collapsed bool) string {
 
 var toolDiffStatRe = regexp.MustCompile(`^(.*?)\s+(\+\d+)\s+([−-]\d+)\s*$`)
 
+func formatItemDuration(it core.TranscriptItem, ascii bool) string {
+	ms := it.DurationMs
+	if it.ToolStatus == "running" || (it.Kind == core.ItemThinking && !it.Finished && !it.CreatedAt.IsZero()) {
+		ms = time.Since(it.CreatedAt).Milliseconds()
+	}
+	if ms <= 0 {
+		return ""
+	}
+	d := time.Duration(ms) * time.Millisecond
+	if d >= time.Second {
+		d = d.Round(100 * time.Millisecond)
+	}
+	sep := "  ·  "
+	if ascii {
+		sep = "  |  "
+	}
+	return sep + d.String()
+}
+
+func (a *App) renderLiveItemHeader(it core.TranscriptItem, w int, dur string) renderedLine {
+	switch it.Kind {
+	case core.ItemThinking:
+		return a.renderThinkingHeaderLine(it, w, dur)
+	case core.ItemToolCall:
+		return a.renderToolItemHeaderLine(it, w, dur)
+	default:
+		return renderedLine{}
+	}
+}
+
+func (a *App) renderThinkingHeaderLine(it core.TranscriptItem, w int, dur string) renderedLine {
+	headerSt := a.styles.Muted.Italic(true)
+	var header string
+	if !it.Finished {
+		spin := spinnerGlyph(a.animFrame, a.ascii)
+		header = a.arrow(it.Collapsed) + " " + spin + " Thinking" + dur
+		headerSt = a.styles.Accent.Italic(true)
+	} else {
+		header = a.arrow(it.Collapsed) + " Thinking" + dur
+		if it.Collapsed {
+			if sum := thinkingSummary(it.Text); sum != "" {
+				sep := "  ·  "
+				if a.ascii {
+					sep = "  |  "
+				}
+				rem := w - displayWidth(header) - displayWidth(sep)
+				if rem >= 8 {
+					header += sep + fitLabelASCII(sum, rem, a.ascii)
+				}
+			}
+		}
+	}
+	return renderedLine{text: fitLabelASCII(header, w, a.ascii), style: headerSt}
+}
+
+func (a *App) renderToolItemHeaderLine(it core.TranscriptItem, w int, dur string) renderedLine {
+	icon, st := "✓", a.styles.Success
+	if a.ascii {
+		icon = "ok"
+	}
+	switch it.ToolStatus {
+	case "running":
+		icon, st = spinnerGlyph(a.animFrame, a.ascii), a.styles.Accent
+	case "failed":
+		icon, st = "!", a.styles.Danger
+	case "stopped":
+		icon, st = "-", a.styles.Muted
+	}
+	title := it.Title
+	if title == "" {
+		title = it.ToolName
+	}
+	if displayWidth(dur) > w/2 {
+		dur = ""
+	}
+	prefix := a.arrow(it.Collapsed) + " " + icon + " "
+	return a.renderToolHeaderLine(prefix, title, dur, w, st)
+}
+
 func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, streaming bool) []renderedLine {
 	var rows []renderedLine
 	add := func(text string, st tcell.Style) { rows = append(rows, renderedLine{text: text, style: st}) }
@@ -356,18 +610,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 			add(prefix+line, st)
 		}
 	}
-	dur := ""
-	ms := it.DurationMs
-	if it.ToolStatus == "running" || (it.Kind == core.ItemThinking && !it.Finished && !it.CreatedAt.IsZero()) {
-		ms = time.Since(it.CreatedAt).Milliseconds()
-	}
-	if ms > 0 {
-		d := time.Duration(ms) * time.Millisecond
-		if d >= time.Second {
-			d = d.Round(100 * time.Millisecond)
-		}
-		dur = "  ·  " + d.String()
-	}
+	dur := formatItemDuration(it, a.ascii)
 	switch it.Kind {
 	case core.ItemUser:
 		add("", a.styles.Base)
@@ -412,25 +655,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 		if a.ascii {
 			bar = "| "
 		}
-		headerSt := a.styles.Muted.Italic(true)
-		var header string
-		if !it.Finished {
-			spin := spinnerGlyph(a.animFrame, a.ascii)
-			header = a.arrow(it.Collapsed) + " " + spin + " Thinking" + dur
-			headerSt = a.styles.Accent.Italic(true)
-		} else {
-			header = a.arrow(it.Collapsed) + " Thinking" + dur
-			if it.Collapsed {
-				if sum := thinkingSummary(it.Text); sum != "" {
-					sep := "  ·  "
-					rem := w - displayWidth(header) - displayWidth(sep)
-					if rem >= 8 {
-						header += sep + fitLabel(sum, rem)
-					}
-				}
-			}
-		}
-		add(fitLabel(header, w), headerSt)
+		rows = append(rows, a.renderThinkingHeaderLine(it, w, dur))
 		if !it.Collapsed && strings.TrimSpace(it.Text) != "" {
 			bodyLines := wrapWordText(strings.TrimSpace(it.Text), max(1, w-displayWidth(bar)))
 			// During live streaming in stream_collapse mode (unless manually expanded),
@@ -456,32 +681,16 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 			}
 		}
 	case core.ItemToolCall:
-		icon, st := "✓", a.styles.Success
-		if a.ascii {
-			icon = "ok"
-		}
-		switch it.ToolStatus {
-		case "running":
-			icon, st = spinnerGlyph(a.animFrame, a.ascii), a.styles.Accent
-		case "failed":
-			icon, st = "!", a.styles.Danger
-		case "stopped":
-			icon, st = "-", a.styles.Muted
-		}
-		title := it.Title
-		if title == "" {
-			title = it.ToolName
-		}
-		if displayWidth(dur) > w/2 {
-			dur = ""
-		}
-		prefix := a.arrow(it.Collapsed) + " " + icon + " "
-		rows = append(rows, a.renderToolHeaderLine(prefix, title, dur, w, st))
+		rows = append(rows, a.renderToolItemHeaderLine(it, w, dur))
 		if !it.Collapsed {
 			rows = append(rows, a.renderToolBodyRows(it, w)...)
 		}
 	case core.ItemSystem:
-		wrap(it.Text, "· ", a.styles.Info)
+		pfx := "· "
+		if a.ascii {
+			pfx = "* "
+		}
+		wrap(it.Text, pfx, a.styles.Info)
 	case core.ItemError:
 		wrap(it.Text, "! ", a.styles.Danger.Bold(true))
 	}
@@ -501,7 +710,7 @@ func (a *App) renderToolHeaderLine(prefix, title, dur string, w int, st tcell.St
 		statText = "  " + addedStat + " " + removedStat
 	}
 	avail := max(1, w-displayWidth(prefix)-displayWidth(statText)-displayWidth(dur))
-	fitted := fitLabel(baseTitle, avail)
+	fitted := fitLabelASCII(baseTitle, avail, a.ascii)
 
 	runs := []styledRun{
 		{text: prefix, style: st},
@@ -646,7 +855,7 @@ func (a *App) formatToolArgs(raw string, bodyW int) []toolBodyEntry {
 		sort.Strings(keys)
 		var out []toolBodyEntry
 		for _, k := range keys {
-			val := formatCompactJSONValue(obj[k], 160)
+			val := formatCompactJSONValue(obj[k], 160, a.ascii)
 			keyPart := k + ": "
 			keyW := displayWidth(keyPart)
 			valLines := wrapWordText(val, max(4, bodyW-keyW))
@@ -681,12 +890,16 @@ func (a *App) formatToolArgs(raw string, bodyW int) []toolBodyEntry {
 	return out
 }
 
-func formatCompactJSONValue(v any, maxChars int) string {
+func formatCompactJSONValue(v any, maxChars int, ascii bool) string {
+	nlMark, ell := "↵", "…"
+	if ascii {
+		nlMark, ell = "\\n", "..."
+	}
 	switch tv := v.(type) {
 	case string:
-		s := strings.ReplaceAll(strings.ReplaceAll(tv, "\r\n", "\n"), "\n", "↵")
+		s := strings.ReplaceAll(strings.ReplaceAll(tv, "\r\n", "\n"), "\n", nlMark)
 		if len([]rune(s)) > maxChars {
-			return string([]rune(s)[:maxChars]) + "…"
+			return string([]rune(s)[:maxChars]) + ell
 		}
 		return s
 	default:
@@ -696,7 +909,7 @@ func formatCompactJSONValue(v any, maxChars int) string {
 		}
 		s := string(b)
 		if len([]rune(s)) > maxChars {
-			return string([]rune(s)[:maxChars]) + "…"
+			return string([]rune(s)[:maxChars]) + ell
 		}
 		return s
 	}
