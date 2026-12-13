@@ -202,14 +202,19 @@ func wrapMultiplexerPassthrough(seq string, mux clipboard.Multiplexer) string {
 		return "\x1bPtmux;" + strings.ReplaceAll(seq, "\x1b", "\x1b\x1b") + "\x1b\\"
 	case clipboard.MultiplexerScreen:
 		// GNU screen 4.0.3 enforces MAXSTR=256 on DCS strings; chunk bodies to <=252 bytes
-		// (aligned with clipboard.EncodeOSC52Passthrough).
+		// (aligned with clipboard.EncodeOSC52Passthrough). Never end a chunk on a bare ESC
+		// byte (\x1b), which would merge with the closing \x1b\\ terminator.
 		var out strings.Builder
 		out.Grow(len(seq) + (len(seq)/screenNotifyDCSChunkSize+1)*4)
-		for i := 0; i < len(seq); i += screenNotifyDCSChunkSize {
+		for i := 0; i < len(seq); {
 			end := min(i+screenNotifyDCSChunkSize, len(seq))
+			if end < len(seq) && end-i > 1 && seq[end-1] == '\x1b' {
+				end--
+			}
 			out.WriteString("\x1bP")
 			out.WriteString(seq[i:end])
 			out.WriteString("\x1b\\")
+			i = end
 		}
 		return out.String()
 	default:

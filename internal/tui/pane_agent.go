@@ -1360,8 +1360,12 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			return
 		case "/rewind":
 			targetID := arg
-			go func() {
-				msg, err := p.Agent.RewindTo(context.Background(), targetID)
+			ag := p.Agent
+			a.spawnBG(func(bgCtx context.Context) {
+				msg, err := ag.RewindTo(bgCtx, targetID)
+				if bgCtx.Err() != nil {
+					return
+				}
 				a.Post(func() {
 					if err != nil {
 						a.Toast(err.Error())
@@ -1369,12 +1373,16 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 						a.Toast(msg)
 					}
 				})
-			}()
+			})
 			return
 		case "/compact":
 			focusArg := arg
-			go func() {
-				msg, err := p.Agent.CompactWithFocus(context.Background(), focusArg)
+			ag := p.Agent
+			a.spawnBG(func(bgCtx context.Context) {
+				msg, err := ag.CompactWithFocus(bgCtx, focusArg)
+				if bgCtx.Err() != nil {
+					return
+				}
 				a.Post(func() {
 					if err != nil {
 						a.Toast(err.Error())
@@ -1382,7 +1390,7 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 						a.Toast(msg)
 					}
 				})
-			}()
+			})
 			return
 		case "/help":
 			p.Agent.AppendSystem("Shortcuts: Alt+T Terminal | Alt+D Diff | Alt+F Files (again = hide, kept alive) | Alt+A Agent | Alt+W Close Pane | Alt+N New Workspace | Alt+1..9 Switch Workspace | Alt+Shift+N New Tab | Alt+,/Alt+. Switch Tab | Alt+Shift+W Close Tab | Alt+Z Zoom | Alt+P Permissions | Ctrl+K Command Palette | Ctrl+P Quick Open | Ctrl+Space tmux prefix")

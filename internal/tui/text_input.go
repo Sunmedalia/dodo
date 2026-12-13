@@ -304,10 +304,15 @@ func (a *App) drawSingleLineInput(x, y, maxW int, val string, state *singleLineI
 			a.screen.Put(x, y, leftMark, indSt)
 		}
 		if totalW > state.scrollX+maxW && (!showCursor || curScreenOff < maxW-1) {
-			if rightWide && (!showCursor || curScreenOff != maxW-2) {
-				a.screen.Put(x+maxW-2, y, " ", st)
+			if rightWide && showCursor && curScreenOff == maxW-2 {
+				// Cursor sits on a 2-cell wide character occupying [maxW-2, maxW-1];
+				// skip drawing the right overflow marker so we never split the glyph under cursor.
+			} else {
+				if rightWide {
+					a.screen.Put(x+maxW-2, y, " ", st)
+				}
+				a.screen.Put(x+maxW-1, y, rightMark, indSt)
 			}
-			a.screen.Put(x+maxW-1, y, rightMark, indSt)
 		}
 	}
 

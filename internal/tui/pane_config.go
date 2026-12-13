@@ -3654,10 +3654,13 @@ func (a *App) fetchConfigPaneModels(paneID int, targetProvider string) {
 	}
 	key, _ := config.ResolveProviderAPIKey(targetProvider, pc, a.cfg.AgentSecrets)
 	a.Toast("Fetching models from " + targetProvider + "…")
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	a.spawnBG(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
 		remote, err := llm.FetchModels(ctx, targetProvider, pc, key, "")
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if err != nil {
 				a.Toast("Fetch models failed: " + err.Error())
@@ -3672,7 +3675,7 @@ func (a *App) fetchConfigPaneModels(paneID int, targetProvider string) {
 			v.remoteModels = remote
 			a.Toast(fmt.Sprintf("Loaded %d model(s) from %s", len(remote), targetProvider))
 		})
-	}()
+	})
 }
 
 func filterConfigItems(items []configItem, q string) []configItem {

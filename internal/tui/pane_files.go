@@ -159,14 +159,23 @@ func (a *App) toggleDirAsync(fc *core.FilesController, paneID int, path string) 
 	if v.treeCancel != nil {
 		v.treeCancel()
 	}
+	// Flip expanded state and allocate treeGen synchronously on the UI thread
+	// before spawning so cancelled earlier workers can never mutate expanded or
+	// steal a newer generation.
+	gen := fc.ToggleDirState(path)
 	v.treeSeq++
 	seq := v.treeSeq
 	v.togglingPath = path
-	reqCtx, reqCancel := context.WithTimeout(a.bgCtx, filesAsyncTimeout)
+	v.treeCacheValid = false
+	baseCtx := a.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	reqCtx, reqCancel := context.WithTimeout(baseCtx, filesAsyncTimeout)
 	v.treeCancel = reqCancel
 	a.spawnBG(func(bgCtx context.Context) {
 		defer reqCancel()
-		fc.ToggleDir(reqCtx, path)
+		_ = fc.RefreshVisibleTreeWithGen(reqCtx, gen)
 		if bgCtx.Err() != nil {
 			return
 		}
@@ -187,14 +196,21 @@ func (a *App) openFileAsync(fc *core.FilesController, paneID int, path string, o
 	if v.openCancel != nil {
 		v.openCancel()
 	}
+	// Allocate openGen synchronously on the UI thread before spawning so a late
+	// cancelled worker can never steal a higher generation and drop a newer click.
+	gen := fc.NextOpenGen()
 	v.openSeq++
 	seq := v.openSeq
 	v.openingPath = path
-	reqCtx, reqCancel := context.WithTimeout(a.bgCtx, filesAsyncTimeout)
+	baseCtx := a.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	reqCtx, reqCancel := context.WithTimeout(baseCtx, filesAsyncTimeout)
 	v.openCancel = reqCancel
 	a.spawnBG(func(bgCtx context.Context) {
 		defer reqCancel()
-		err := fc.OpenFile(reqCtx, path)
+		err := fc.OpenFileWithGen(reqCtx, path, gen)
 		if bgCtx.Err() != nil {
 			return
 		}

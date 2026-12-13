@@ -749,6 +749,20 @@ func TestDesktopNotificationProtocolsPassthroughSanitizationAndModes(t *testing.
 		if strings.Contains(body, "\x1b\\") {
 			t.Fatalf("chunk %d contains inner ST that would terminate DCS early: %q", i, body)
 		}
+		if strings.HasSuffix(body, "\x1b") {
+			t.Fatalf("chunk %d ends with bare ESC byte before DCS terminator: %q", i, body)
+		}
+	}
+	// Explicit boundary test: payload with ESC at index 251 (last byte of a 252-byte chunk)
+	// must step back by 1 byte so the chunk does not end with bare \x1b before \x1b\\.
+	escAtBoundary := strings.Repeat("X", screenNotifyDCSChunkSize-1) + "\x1b]9;tail\x07"
+	wrappedBoundary := wrapMultiplexerPassthrough(escAtBoundary, clipboard.MultiplexerScreen)
+	bChunks := strings.Split(wrappedBoundary, "\x1b\\")
+	for i, ch := range bChunks[:len(bChunks)-1] {
+		body := strings.TrimPrefix(ch, "\x1bP")
+		if strings.HasSuffix(body, "\x1b") {
+			t.Fatalf("boundary chunk %d ended on bare ESC: %q", i, body)
+		}
 	}
 
 	// Mode policy: off vs auto vs always + cooldown
@@ -1057,5 +1071,25 @@ func TestWrappedFilesCursorStaysVisibleAndHorizScrollBounded(t *testing.T) {
 	app.Draw()
 	if !strings.Contains(screenText(scr), "SHORT_LINE_3") {
 		t.Fatalf("expected wrapped cursor line SHORT_LINE_3 scrolled into view:\n%s", screenText(scr))
+	}
+}
+
+func TestSingleLineInputWideCharUnderCursorNotSplitByOverflowMarker(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 40, 12)
+	// "abcd中ef": width = 4 + 2 + 2 = 8; viewport maxW = 6 so "abcd中" fills cols [0..5]
+	// with cursor on '中' at col 4 == maxW-2, and "ef" overflows to the right.
+	val := "abcd中ef"
+	st := singleLineInputState{lastVal: val, cursor: 4, scrollX: 0, inited: true}
+	scr.Clear()
+	app.drawSingleLineInput(2, 2, 6, val, &st, false, app.styles.Base, "", app.styles.Muted, true)
+	scr.Show()
+
+	ch, _, _ := scr.Get(2+4, 2)
+	if ch != "中" {
+		t.Fatalf("expected wide char '中' under cursor intact at col 4, got %q", ch)
+	}
+	rightCh, _, _ := scr.Get(2+5, 2)
+	if rightCh == "›" || rightCh == ">" {
+		t.Fatalf("overflow marker must not split 2-cell wide char under cursor, got %q at col 5", rightCh)
 	}
 }

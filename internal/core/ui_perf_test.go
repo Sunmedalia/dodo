@@ -354,3 +354,135 @@ func TestReviewControllerStateGenAndPathRevGuard(t *testing.T) {
 		t.Fatalf("expected b.go restored to baseline, got %q", string(rawB))
 	}
 }
+
+func TestFilesControllerCancelledOlderWorkerCannotStealGen(t *testing.T) {
+	dir := t.TempDir()
+	file1 := filepath.Join(dir, "one.go")
+	file2 := filepath.Join(dir, "two.go")
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file1, []byte("package one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file2, []byte("package two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	local := workspace.NewLocalBackend()
+	defer local.Close()
+	fc := NewFilesController(dir, local)
+
+	// Simulate rapid double-click: caller allocates gen1 then cancels ctx1 and allocates gen2.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	gen1 := fc.NextOpenGen()
+	cancel1()
+	gen2 := fc.NextOpenGen()
+
+	// Even if G2 runs first and cancelled G1 enters late, G1 cannot steal gen2 or drop file2.
+	if err := fc.OpenFileWithGen(context.Background(), file2, gen2); err != nil {
+		t.Fatalf("OpenFileWithGen(file2) failed: %v", err)
+	}
+	if err := fc.OpenFileWithGen(ctx1, file1, gen1); err != nil {
+		t.Fatalf("cancelled OpenFileWithGen(file1) failed: %v", err)
+	}
+	if got := fc.Snapshot().RelPath; got != "two.go" {
+		t.Fatalf("expected two.go preserved, got %q", got)
+	}
+
+	// ToggleDirState flips expanded synchronously and allocates monotonic treeGen.
+	tGen1 := fc.ToggleDirState(sub)
+	if !fc.IsExpanded(sub) {
+		t.Fatal("expected ToggleDirState to mark sub expanded synchronously")
+	}
+	tGen2 := fc.ToggleDirState(sub)
+	if fc.IsExpanded(sub) {
+		t.Fatal("expected second ToggleDirState to collapse sub synchronously")
+	}
+	if tGen2 <= tGen1 {
+		t.Fatalf("expected strictly increasing treeGen: %d -> %d", tGen1, tGen2)
+	}
+	if err := fc.RefreshVisibleTreeWithGen(context.Background(), tGen2); err != nil {
+		t.Fatalf("RefreshVisibleTreeWithGen(tGen2) failed: %v", err)
+	}
+	if err := fc.RefreshVisibleTreeWithGen(ctx1, tGen1); err != nil {
+		t.Fatalf("cancelled RefreshVisibleTreeWithGen(tGen1) failed: %v", err)
+	}
+}
+
+func TestWorkspaceManagerCloseTracksPaneDiffAndPaneFilesGoroutines(t *testing.T) {
+	dir := t.TempDir()
+	local := workspace.NewLocalBackend()
+	spy := &spyWorkspaceBackend{
+		Backend:       local,
+		readTreeGate:  make(chan struct{}),
+		readTreeEnter: make(chan struct{}, 4),
+	}
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        dir,
+		Backend:     spy,
+		SkipTermPTY: true,
+	})
+	// Open PaneFiles and PaneDiff, both of which spawn background refreshes via m.spawnBG.
+	_ = mgr.FocusKind(PaneFiles)
+	_ = mgr.FocusKind(PaneDiff)
+	// Wait until at least 2 ReadTree calls (workspace + PaneFiles) have entered.
+	for seen := 0; seen < 2; seen++ {
+		select {
+		case <-spy.readTreeEnter:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for ReadTree #%d", seen+1)
+		}
+	}
+
+	mgr.Close()
+	if spy.closeSawActive.Load() {
+		t.Fatal("backend.Close() ran while a PaneFiles/Workspace background goroutine was still active")
+	}
+	if !spy.closed.Load() {
+		t.Fatal("expected backend.Close() called")
+	}
+}
+
+func TestReviewControllerRefreshFromGitRejectsStaleStatusAcrossRebase(t *testing.T) {
+	dir := t.TempDir()
+	local := workspace.NewLocalBackend()
+	defer local.Close()
+	spy := &spyWorkspaceBackend{
+		Backend:        local,
+		gitStatusGate:  make(chan struct{}),
+		gitStatusEnter: make(chan struct{}, 1),
+		gitStatusVal: gitservice.Status{
+			Root:       dir,
+			Branch:     "old-branch",
+			Head:       "111",
+			HasCommits: true,
+		},
+	}
+	rc := NewReviewController(dir, spy, nil)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- rc.RefreshFromGit(context.Background())
+	}()
+	select {
+	case <-spy.gitStatusEnter:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RefreshFromGit to enter GitReadStatus")
+	}
+
+	// Concurrent branch switch bumps rebaseGen while GitReadStatus is still blocked.
+	rc.BeginRebase()
+	_ = rc.EndRebase(context.Background(), false)
+
+	close(spy.gitStatusGate)
+	select {
+	case err := <-errCh:
+		if err != ErrReviewReloading {
+			t.Fatalf("expected ErrReviewReloading when rebaseGen moved during GitReadStatus, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RefreshFromGit to return")
+	}
+}

@@ -68,7 +68,19 @@ func (f *FilesController) RefreshVisibleTree(ctx context.Context) error {
 	if f == nil || f.backend == nil {
 		return nil
 	}
-	gen := f.treeGen.Add(1)
+	return f.RefreshVisibleTreeWithGen(ctx, f.treeGen.Add(1))
+}
+
+// RefreshVisibleTreeWithGen reloads visible tree entries for a caller-allocated
+// generation token so cancelled older workers can never steal a newer generation
+// or overwrite fresher tree state.
+func (f *FilesController) RefreshVisibleTreeWithGen(ctx context.Context, gen uint64) error {
+	if f == nil || f.backend == nil {
+		return nil
+	}
+	if ctx.Err() != nil || f.treeGen.Load() != gen {
+		return nil
+	}
 	f.mu.RLock()
 	exp := make(map[string]bool, len(f.expanded))
 	for k, v := range f.expanded {
@@ -194,9 +206,12 @@ func (f *FilesController) AllFiles() []string {
 	return out
 }
 
-func (f *FilesController) ToggleDir(ctx context.Context, path string) {
+// ToggleDirState synchronously flips path's expanded flag under f.mu, bumps
+// TreeRev, and allocates a monotonic treeGen token for an asynchronous
+// RefreshVisibleTreeWithGen call.
+func (f *FilesController) ToggleDirState(path string) uint64 {
 	if f == nil {
-		return
+		return 0
 	}
 	f.mu.Lock()
 	if f.expanded[path] {
@@ -205,8 +220,17 @@ func (f *FilesController) ToggleDir(ctx context.Context, path string) {
 		f.expanded[path] = true
 	}
 	f.treeRev.Add(1)
+	gen := f.treeGen.Add(1)
 	f.mu.Unlock()
-	_ = f.RefreshVisibleTree(ctx)
+	return gen
+}
+
+func (f *FilesController) ToggleDir(ctx context.Context, path string) {
+	if f == nil {
+		return
+	}
+	gen := f.ToggleDirState(path)
+	_ = f.RefreshVisibleTreeWithGen(ctx, gen)
 }
 
 func (f *FilesController) IsExpanded(path string) bool {
@@ -218,6 +242,15 @@ func (f *FilesController) IsExpanded(path string) bool {
 	return f.expanded[path]
 }
 
+// NextOpenGen allocates a monotonic OpenFile generation token synchronously on
+// the calling thread before spawning an asynchronous read.
+func (f *FilesController) NextOpenGen() uint64 {
+	if f == nil {
+		return 0
+	}
+	return f.openGen.Add(1)
+}
+
 // OpenFile loads a file into the read-only viewer and computes syntax highlight spans.
 // Concurrent superseded calls are dropped before committing so slower large-file
 // reads can never overwrite a newer file selection.
@@ -225,7 +258,19 @@ func (f *FilesController) OpenFile(ctx context.Context, path string) error {
 	if f == nil || f.backend == nil {
 		return nil
 	}
-	gen := f.openGen.Add(1)
+	return f.OpenFileWithGen(ctx, path, f.NextOpenGen())
+}
+
+// OpenFileWithGen loads path using a caller-allocated openGen token so a
+// cancelled earlier worker scheduled late can never steal a higher generation
+// and silently suppress a newer user selection.
+func (f *FilesController) OpenFileWithGen(ctx context.Context, path string, gen uint64) error {
+	if f == nil || f.backend == nil {
+		return nil
+	}
+	if ctx.Err() != nil || f.openGen.Load() != gen {
+		return nil
+	}
 	abs := path
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(f.root, filepath.FromSlash(path))

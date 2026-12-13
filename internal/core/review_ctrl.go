@@ -141,13 +141,18 @@ func (r *ReviewController) RefreshFromGit(ctx context.Context) error {
 		return nil
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		if r.Reloading() {
+		r.mu.RLock()
+		if r.rebaseHolds > 0 {
+			r.mu.RUnlock()
 			return ErrReviewReloading
 		}
+		rebGen := r.rebaseGen
+		r.mu.RUnlock()
+
 		status, err := r.backend.GitReadStatus(ctx, r.root)
 		if err != nil {
 			r.mu.Lock()
-			if r.rebaseHolds == 0 {
+			if r.rebaseHolds == 0 && r.rebaseGen == rebGen {
 				r.issues = []ReviewIssue{{Reason: "git status: " + err.Error()}}
 			}
 			r.mu.Unlock()
@@ -155,11 +160,10 @@ func (r *ReviewController) RefreshFromGit(ctx context.Context) error {
 		}
 
 		r.mu.RLock()
-		if r.rebaseHolds > 0 {
+		if r.rebaseHolds > 0 || r.rebaseGen != rebGen {
 			r.mu.RUnlock()
 			return ErrReviewReloading
 		}
-		rebGen := r.rebaseGen
 		stGen := r.stateGen
 		cur := checkoutOf(status)
 		rebuild := r.mustConfirm || (r.snap.known && r.snap != cur)

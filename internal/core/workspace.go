@@ -535,16 +535,22 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 	case PaneTerminal:
 		m.spawnTerminalTabWithOptsLocked(ws, p, termOpts)
 	case PaneDiff:
-		go func() {
-			_ = ws.Review.RefreshFromGit(context.Background())
-			m.emitChange()
-		}()
+		rev := ws.Review
+		m.spawnBG(func(ctx context.Context) {
+			_ = rev.RefreshFromGit(ctx)
+			if ctx.Err() == nil {
+				m.emitChange()
+			}
+		})
 	case PaneFiles:
-		p.Files = NewFilesController(ws.Root, m.backend)
-		go func() {
-			_ = p.Files.RefreshTree(context.Background())
-			m.emitChange()
-		}()
+		fc := NewFilesController(ws.Root, m.backend)
+		p.Files = fc
+		m.spawnBG(func(ctx context.Context) {
+			_ = fc.RefreshTree(ctx)
+			if ctx.Err() == nil {
+				m.emitChange()
+			}
+		})
 	}
 	ws.Panes[id] = p
 	m.publishEvent(daemon.MuxEvent{
