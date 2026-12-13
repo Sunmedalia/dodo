@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/core"
 	"dodo/internal/inbox"
 )
 
@@ -67,27 +68,59 @@ func (a *App) openSendInboxModal() {
 	})
 }
 
-func (a *App) postHumanInboxText(raw string) {
+func parseHumanInboxInput(raw string) (to, body, errMsg string) {
 	text := strings.TrimSpace(raw)
-	if text == "" || a.mgr == nil {
-		return
+	if text == "" {
+		return "", "", "Message cannot be empty"
 	}
-	to := "*"
-	body := text
 	if strings.HasPrefix(text, "@") {
-		if sp := strings.IndexAny(text, " \t"); sp > 1 {
-			to = strings.TrimPrefix(text[:sp], "@")
-			body = strings.TrimSpace(text[sp+1:])
+		sp := strings.IndexAny(text, " \t")
+		if sp < 0 {
+			recip := strings.TrimSpace(strings.TrimPrefix(text, "@"))
+			if recip == "" {
+				return "", "", "Enter @agent followed by a message"
+			}
+			return "", "", fmt.Sprintf("Enter a message after @%s", recip)
 		}
+		recip := strings.TrimSpace(strings.TrimPrefix(text[:sp], "@"))
+		rest := strings.TrimSpace(text[sp+1:])
+		if recip == "" {
+			return "", "", "Enter @agent followed by a message"
+		}
+		if rest == "" {
+			return "", "", fmt.Sprintf("Enter a message after @%s", recip)
+		}
+		return recip, rest, ""
 	}
-	if body == "" {
-		return
+	return "*", text, ""
+}
+
+func (a *App) postHumanInboxText(raw string) bool {
+	to, body, errMsg := parseHumanInboxInput(raw)
+	if errMsg != "" {
+		a.Toast(errMsg)
+		return false
+	}
+	return a.postHumanInboxMessage(to, body)
+}
+
+func (a *App) postHumanInboxMessage(to, body string) bool {
+	body = strings.TrimSpace(body)
+	if body == "" || a.mgr == nil {
+		if body == "" {
+			a.Toast("Message cannot be empty")
+		}
+		return false
+	}
+	to = strings.TrimSpace(to)
+	if to == "" {
+		to = "*"
 	}
 	wsID, wsTitle, paneID := 0, "", 0
 	if ws := a.mgr.ActiveWorkspace(); ws != nil {
 		wsID = ws.ID
 		wsTitle = ws.DisplayTitle()
-		if p := ws.ActivePane(); p != nil {
+		if p := ws.ActivePane(); p != nil && p.Kind != core.PaneInbox {
 			paneID = p.ID
 		}
 	}
@@ -106,4 +139,5 @@ func (a *App) postHumanInboxText(raw string) {
 		dest = "@" + saved.To
 	}
 	a.Toast(fmt.Sprintf("Sent inbox #%d to %s", saved.ID, dest))
+	return true
 }

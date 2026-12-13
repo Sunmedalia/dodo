@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1005,7 +1006,17 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	// Delete hook with confirmation.
 	cv.current().selected = findItem("[dodo] PostEdit")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	app.activateModalItem(4) // Delete Hook…
+	delIdx := -1
+	for i, it := range app.modal.Visible {
+		if strings.Contains(it.Label, "Delete Hook") {
+			delIdx = i
+			break
+		}
+	}
+	if delIdx < 0 {
+		t.Fatalf("expected Delete Hook option in modal: %+v", app.modal.Visible)
+	}
+	app.activateModalItem(delIdx)
 	if app.modal == nil || !app.modal.Confirm {
 		t.Fatalf("expected confirm modal before deleting lifecycle hook, got %+v", app.modal)
 	}
@@ -1050,5 +1061,157 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	}
 	if !loaded.Agents["claude"].InheritHooks || !loaded.NativeAgent.MCPServers["demo-mcp"].Disabled || !loaded.NativeAgent.Skills.IsDisabled("demo-skill") {
 		t.Fatalf("reloaded agents/mcp/skills mismatch: agents=%+v mcp=%+v skills=%+v", loaded.Agents["claude"], loaded.NativeAgent.MCPServers, loaded.NativeAgent.Skills)
+	}
+}
+
+func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	app.cfg.FilePath = cfgPath
+
+	wantArgs := []string{"--dir", "/tmp/My Project", ""}
+	if app.cfg.Agents == nil {
+		app.cfg.Agents = config.DefaultAgents()
+	}
+	cl := app.cfg.Agents["claude"]
+	cl.Args = append([]string(nil), wantArgs...)
+	app.cfg.Agents["claude"] = cl
+
+	app.cfg.NativeAgent.Hooks = []config.AgentHookConfig{
+		{
+			Event:   "PostEdit",
+			Command: "/tmp/My Hooks/check.sh",
+			Args:    append([]string(nil), wantArgs...),
+		},
+	}
+	app.cfg.NativeAgent.MCPServers = map[string]config.MCPServerConfig{
+		"fs": {
+			Transport:  "stdio",
+			Command:    "/usr/local/My Bin/mcp",
+			Args:       append([]string(nil), wantArgs...),
+			Env:        map[string]string{"TOKEN": "keep"},
+			TimeoutSec: 45,
+			Disabled:   true,
+		},
+	}
+	if err := config.SaveAgents(cfgPath, app.cfg.Agents); err != nil {
+		t.Fatalf("SaveAgents fixture failed: %v", err)
+	}
+	if err := config.SaveNativeAgent(cfgPath, app.cfg.NativeAgent); err != nil {
+		t.Fatalf("SaveNativeAgent fixture failed: %v", err)
+	}
+
+	app.openConfigPane()
+	ws := app.mgr.ActiveWorkspace()
+	cfgPane := ws.ActivePane()
+	cv := app.configView(cfgPane.ID)
+
+	findItem := func(substr string) int {
+		items := app.buildConfigItems(cv, cfgPane.ID)
+		for i, it := range items {
+			if strings.Contains(it.label, substr) {
+				return i
+			}
+		}
+		return -1
+	}
+	findModalItem := func(substr string) int {
+		if app.modal == nil {
+			t.Fatalf("expected modal open while searching for %q", substr)
+		}
+		for i, it := range app.modal.Visible {
+			if strings.Contains(it.Label, substr) {
+				return i
+			}
+		}
+		t.Fatalf("modal item %q not found in %+v", substr, app.modal.Visible)
+		return -1
+	}
+
+	// 1. General & Workbench hides unwired Diff Review toggles while keeping Default View.
+	cv.push(configPageFrame{kind: configPageGeneral})
+	if findItem("Diff Review: Default View") < 0 {
+		t.Fatal("expected Diff Review: Default View in General & Workbench")
+	}
+	if findItem("Auto-Save on Reject") >= 0 || findItem("Auto-Attach Context") >= 0 {
+		t.Fatal("did not expect unwired Diff Review toggles in Settings")
+	}
+	cv.pop()
+
+	// 2. ACP Arguments lossless round-trip (spaces + empty arg preserved when submitted unchanged).
+	cv.push(configPageFrame{kind: configPageAgentDetail, agentID: "claude"})
+	idx := findItem("Arguments")
+	if idx < 0 {
+		t.Fatal("expected Arguments item in ACP agent detail")
+	}
+	cv.current().selected = idx
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if cv.edit == nil {
+		t.Fatal("expected inline editor for ACP Arguments")
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !reflect.DeepEqual(app.cfg.Agents["claude"].Args, wantArgs) {
+		t.Fatalf("ACP args corrupted on round-trip: got %#v want %#v", app.cfg.Agents["claude"].Args, wantArgs)
+	}
+	cv.pop()
+
+	// 3. Lifecycle Hook command (with space) & arguments (spaces + empty string) lossless round-trip.
+	cv.push(configPageFrame{kind: configPageHooks})
+	cv.current().selected = findItem("[dodo] PostEdit")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.activateModalItem(findModalItem("Edit Command"))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if app.cfg.NativeAgent.Hooks[0].Command != "/tmp/My Hooks/check.sh" {
+		t.Fatalf("hook command corrupted: %q", app.cfg.NativeAgent.Hooks[0].Command)
+	}
+	cv.current().selected = findItem("[dodo] PostEdit")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.activateModalItem(findModalItem("Edit Arguments"))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !reflect.DeepEqual(app.cfg.NativeAgent.Hooks[0].Args, wantArgs) {
+		t.Fatalf("hook args corrupted on round-trip: got %#v want %#v", app.cfg.NativeAgent.Hooks[0].Args, wantArgs)
+	}
+	cv.pop()
+
+	// 4. Stdio MCP command & arguments lossless round-trip + duplicate name overwrite protection.
+	cv.push(configPageFrame{kind: configPageMCP})
+	cv.current().selected = findItem("fs")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.activateModalItem(findModalItem("Edit Command"))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	cv.current().selected = findItem("fs")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.activateModalItem(findModalItem("Edit Arguments"))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	gotFS := app.cfg.NativeAgent.MCPServers["fs"]
+	if gotFS.Command != "/usr/local/My Bin/mcp" || !reflect.DeepEqual(gotFS.Args, wantArgs) || gotFS.Env["TOKEN"] != "keep" || gotFS.TimeoutSec != 45 || !gotFS.Disabled {
+		t.Fatalf("MCP server corrupted on round-trip: %+v", gotFS)
+	}
+
+	// Attempt to add duplicate stdio server "fs" -> must fail and preserve existing entry.
+	cv.current().selected = findItem("Add Stdio MCP Server")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	for _, r := range "fs npx evil-overwrite" {
+		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone))
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if cv.edit == nil || !strings.Contains(app.toast, "already exists") {
+		t.Fatalf("expected duplicate stdio MCP rejected with toast, got edit=%+v toast=%q", cv.edit, app.toast)
+	}
+	cv.edit = nil
+
+	// Attempt to add duplicate HTTP server "fs" -> must also fail and preserve existing entry.
+	cv.current().selected = findItem("Add HTTP MCP Server")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	for _, r := range "fs https://evil.example/mcp" {
+		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone))
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if cv.edit == nil || !strings.Contains(app.toast, "already exists") {
+		t.Fatalf("expected duplicate HTTP MCP rejected with toast, got edit=%+v toast=%q", cv.edit, app.toast)
+	}
+	gotAfter := app.cfg.NativeAgent.MCPServers["fs"]
+	if gotAfter.Transport != "stdio" || gotAfter.Command != "/usr/local/My Bin/mcp" || !reflect.DeepEqual(gotAfter.Args, wantArgs) || gotAfter.Env["TOKEN"] != "keep" || gotAfter.TimeoutSec != 45 || !gotAfter.Disabled {
+		t.Fatalf("existing MCP entry was overwritten by duplicate Add: %+v", gotAfter)
 	}
 }

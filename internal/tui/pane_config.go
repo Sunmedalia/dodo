@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1716,10 +1717,14 @@ func (a *App) openAddLifecycleHookModal(v *configPaneView) {
 			Action: func() {
 				v.edit = &configInlineEdit{
 					title:       "Hook Command (" + eventID + ")",
-					placeholder: "e.g. gofmt -w $DODO_FILE  or  /path/to/hook.sh",
+					placeholder: `e.g. gofmt -w $DODO_FILE  or  "/path/with space/hook.sh" "--dir" "/tmp/My Project"`,
 					onSubmit: func(raw string) bool {
-						fields := strings.Fields(strings.TrimSpace(raw))
-						if len(fields) == 0 {
+						fields, err := splitCommandArgs(raw)
+						if err != nil {
+							a.Toast(err.Error())
+							return false
+						}
+						if len(fields) == 0 || strings.TrimSpace(fields[0]) == "" {
 							a.Toast("Enter a command to execute")
 							return false
 						}
@@ -1754,9 +1759,10 @@ func (a *App) openAddLifecycleHookModal(v *configPaneView) {
 
 func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.AgentHookConfig) {
 	tool := fallback(h.MatchTool, "*")
+	argsJSON := formatArgsJSON(h.Args)
 	cmdLine := h.Command
 	if len(h.Args) > 0 {
-		cmdLine += " " + strings.Join(h.Args, " ")
+		cmdLine += " " + argsJSON
 	}
 	toggleLbl := "Disable Hook"
 	if h.Disabled {
@@ -1765,7 +1771,8 @@ func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.
 	a.openModal(&Modal{
 		Title: fmt.Sprintf("Lifecycle Hook: %s (%s)", h.Event, tool),
 		BodyLines: []string{
-			"Command: " + cmdLine,
+			"Command: " + fallback(h.Command, "(unset)"),
+			"Args:    " + argsJSON,
 			fmt.Sprintf("Matcher: %s · Timeout: %ds · Status: %s", tool, h.EffectiveTimeoutSec(), boolBadge(!h.Disabled)),
 		},
 		Hint: "Enter select · Esc cancel",
@@ -1790,17 +1797,17 @@ func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.
 				},
 			},
 			{
-				Label:  "Edit Command & Args…",
-				Detail: cmdLine,
+				Label:  "Edit Command…",
+				Detail: fallback(h.Command, "(unset)"),
 				Badge:  "Edit",
 				Action: func() {
 					v.edit = &configInlineEdit{
 						title:       "Hook Command (" + h.Event + ")",
-						placeholder: "command [args…]",
-						value:       cmdLine,
+						placeholder: "Executable path or command name",
+						value:       h.Command,
 						onSubmit: func(raw string) bool {
-							fields := strings.Fields(strings.TrimSpace(raw))
-							if len(fields) == 0 {
+							cmd := strings.TrimSpace(raw)
+							if cmd == "" {
 								a.Toast("Command is required")
 								return false
 							}
@@ -1808,14 +1815,44 @@ func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.
 								if idx < 0 || idx >= len(c.Hooks) {
 									return fmt.Errorf("hook index %d out of range", idx)
 								}
-								c.Hooks[idx].Command = fields[0]
-								c.Hooks[idx].Args = fields[1:]
+								c.Hooks[idx].Command = cmd
 								return nil
 							}); err != nil {
 								a.Toast("Save hook failed: " + err.Error())
 								return false
 							}
 							a.Toast("Updated hook command")
+							return true
+						},
+					}
+				},
+			},
+			{
+				Label:  "Edit Arguments…",
+				Detail: argsJSON,
+				Badge:  "JSON",
+				Action: func() {
+					v.edit = &configInlineEdit{
+						title:       "Hook Arguments (" + h.Event + ")",
+						placeholder: `JSON array e.g. ["--dir","/tmp/My Project",""] (empty clears)`,
+						value:       argsJSON,
+						onSubmit: func(raw string) bool {
+							args, err := parseArgsJSON(raw)
+							if err != nil {
+								a.Toast("Invalid args: " + err.Error())
+								return false
+							}
+							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+								if idx < 0 || idx >= len(c.Hooks) {
+									return fmt.Errorf("hook index %d out of range", idx)
+								}
+								c.Hooks[idx].Args = args
+								return nil
+							}); err != nil {
+								a.Toast("Save hook failed: " + err.Error())
+								return false
+							}
+							a.Toast("Updated hook arguments")
 							return true
 						},
 					}
@@ -2052,38 +2089,6 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 					return
 				}
 				a.Toast("Diff view mode: " + next.DefaultViewMode)
-			},
-		},
-		{
-			label:      "Diff Review: Auto-Save on Reject",
-			detail:     "Write reverted content to disk immediately when rejecting a hunk",
-			badge:      boolBadge(review.EffectiveAutoSaveOnReject()),
-			badgeStyle: boolBadgeStyle(review.EffectiveAutoSaveOnReject()),
-			action: func() {
-				next := a.cfg.AgentReview
-				val := !review.EffectiveAutoSaveOnReject()
-				next.AutoSaveOnReject = &val
-				if err := a.persistAgentReview(next); err != nil {
-					a.Toast("Save failed: " + err.Error())
-					return
-				}
-				a.Toast("Auto-save on reject: " + boolBadge(val))
-			},
-		},
-		{
-			label:      "Diff Review: Auto-Attach Context",
-			detail:     "Automatically attach active file & selection context chips to prompts",
-			badge:      boolBadge(review.EffectiveAutoAttachContext()),
-			badgeStyle: boolBadgeStyle(review.EffectiveAutoAttachContext()),
-			action: func() {
-				next := a.cfg.AgentReview
-				val := !review.EffectiveAutoAttachContext()
-				next.AutoAttachContext = &val
-				if err := a.persistAgentReview(next); err != nil {
-					a.Toast("Save failed: " + err.Error())
-					return
-				}
-				a.Toast("Auto-attach context: " + boolBadge(val))
 			},
 		},
 		{
@@ -2335,10 +2340,17 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, agentID string) []c
 		defBadge, defStyle = "active", "success"
 	}
 	sens := ac.EffectiveSensitiveFilePolicy()
-	argsStr := strings.Join(ac.Args, " ")
+	argsJSON := formatArgsJSON(ac.Args)
+	argsDetail := "(none)"
+	if len(ac.Args) > 0 {
+		argsDetail = argsJSON
+	}
 	mutateAgent := func(fn func(*config.AgentConfig)) error {
 		return a.persistAgentsConfig(func(all map[string]config.AgentConfig) error {
-			cur := all[agentID]
+			cur, ok := all[agentID]
+			if !ok {
+				return fmt.Errorf("agent %q not found", agentID)
+			}
 			fn(&cur)
 			all[agentID] = cur
 			return nil
@@ -2400,16 +2412,20 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, agentID string) []c
 		},
 		{
 			label:      "Arguments",
-			detail:     fallback(argsStr, "(none)"),
-			badge:      "Edit",
+			detail:     argsDetail,
+			badge:      "JSON",
 			badgeStyle: "muted",
 			action: func() {
 				v.edit = &configInlineEdit{
 					title:       "Args for " + agentID,
-					placeholder: "Space-separated arguments (empty clears)",
-					value:       argsStr,
+					placeholder: `JSON array e.g. ["--dir","/tmp/My Project",""] (empty clears)`,
+					value:       argsJSON,
 					onSubmit: func(val string) bool {
-						args := strings.Fields(strings.TrimSpace(val))
+						args, err := parseArgsJSON(val)
+						if err != nil {
+							a.Toast("Invalid args: " + err.Error())
+							return false
+						}
 						if err := mutateAgent(func(c *config.AgentConfig) { c.Args = args }); err != nil {
 							a.Toast("Save failed: " + err.Error())
 							return false
@@ -2582,16 +2598,20 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	items = append(items,
 		configItem{
 			label:      "+ Add Stdio MCP Server…",
-			detail:     "Format: <name> <command> [args…] (e.g. fs npx -y @modelcontextprotocol/server-filesystem .)",
+			detail:     "Format: <name> <command> [args…] (supports quotes for spaces)",
 			badge:      "Stdio",
 			badgeStyle: "accent",
 			action: func() {
 				v.edit = &configInlineEdit{
 					title:       "Add Stdio MCP Server",
-					placeholder: "<name> <command> [args…]",
+					placeholder: `<name> <command> [args…]`,
 					onSubmit: func(raw string) bool {
-						fields := strings.Fields(strings.TrimSpace(raw))
-						if len(fields) < 2 {
+						fields, err := splitCommandArgs(raw)
+						if err != nil {
+							a.Toast(err.Error())
+							return false
+						}
+						if len(fields) < 2 || strings.TrimSpace(fields[0]) == "" || strings.TrimSpace(fields[1]) == "" {
 							a.Toast("Format: <name> <command> [args…]")
 							return false
 						}
@@ -2604,6 +2624,9 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 						if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
 							if c.MCPServers == nil {
 								c.MCPServers = map[string]config.MCPServerConfig{}
+							}
+							if _, exists := c.MCPServers[name]; exists {
+								return fmt.Errorf("MCP server %q already exists — select it above to edit", name)
 							}
 							c.MCPServers[name] = srv
 							return nil
@@ -2641,6 +2664,9 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 							if c.MCPServers == nil {
 								c.MCPServers = map[string]config.MCPServerConfig{}
 							}
+							if _, exists := c.MCPServers[name]; exists {
+								return fmt.Errorf("MCP server %q already exists — select it above to edit", name)
+							}
 							c.MCPServers[name] = srv
 							return nil
 						}); err != nil {
@@ -2659,9 +2685,10 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 
 func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.MCPServerConfig) {
 	tr := srv.EffectiveTransport()
+	argsJSON := formatArgsJSON(srv.Args)
 	target := srv.Command
 	if len(srv.Args) > 0 {
-		target += " " + strings.Join(srv.Args, " ")
+		target += " " + argsJSON
 	}
 	if tr == "http" {
 		target = srv.URL
@@ -2670,139 +2697,317 @@ func (a *App) openManageMCPServerModal(v *configPaneView, id string, srv config.
 	if srv.Disabled {
 		toggleLbl = "Enable Server"
 	}
-	editLbl := "Edit Command & Args…"
-	if tr == "http" {
-		editLbl = "Edit Endpoint URL…"
+	bodyLines := []string{
+		fmt.Sprintf("Transport: %s · Timeout: %ds · Status: %s", tr, srv.EffectiveTimeoutSec(), boolBadge(!srv.Disabled)),
 	}
-	a.openModal(&Modal{
-		Title: "MCP Server: " + id,
-		BodyLines: []string{
-			fmt.Sprintf("Transport: %s · Timeout: %ds · Status: %s", tr, srv.EffectiveTimeoutSec(), boolBadge(!srv.Disabled)),
-			"Target:    " + fallback(target, "(unset)"),
-		},
-		Hint: "Enter select · Esc cancel",
-		Items: []ModalItem{
-			{
-				Label:  toggleLbl,
-				Detail: "Toggle this MCP server ON / OFF in config.json",
-				Badge:  boolBadge(srv.Disabled),
-				Action: func() {
-					nextDisabled := !srv.Disabled
-					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-						if c.MCPServers == nil {
-							return fmt.Errorf("server %q not found", id)
-						}
-						cur := c.MCPServers[id]
-						cur.Disabled = nextDisabled
-						c.MCPServers[id] = cur
-						return nil
-					}); err != nil {
-						a.Toast("Save MCP failed: " + err.Error())
-						return
+	if tr == "http" {
+		bodyLines = append(bodyLines, "Endpoint:  "+fallback(srv.URL, "(unset)"))
+	} else {
+		bodyLines = append(bodyLines, "Command:   "+fallback(srv.Command, "(unset)"))
+		bodyLines = append(bodyLines, "Args:      "+argsJSON)
+	}
+	items := []ModalItem{
+		{
+			Label:  toggleLbl,
+			Detail: "Toggle this MCP server ON / OFF in config.json",
+			Badge:  boolBadge(srv.Disabled),
+			Action: func() {
+				nextDisabled := !srv.Disabled
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+					cur, ok := c.MCPServers[id]
+					if !ok {
+						return fmt.Errorf("MCP server %q not found", id)
 					}
-					a.Toast(fmt.Sprintf("MCP %s: %s", id, boolBadge(!nextDisabled)))
-				},
+					cur.Disabled = nextDisabled
+					c.MCPServers[id] = cur
+					return nil
+				}); err != nil {
+					a.Toast("Save MCP failed: " + err.Error())
+					return
+				}
+				a.Toast(fmt.Sprintf("MCP %s: %s", id, boolBadge(!nextDisabled)))
 			},
-			{
-				Label:  editLbl,
-				Detail: target,
+		},
+	}
+	if tr == "http" {
+		items = append(items, ModalItem{
+			Label:  "Edit Endpoint URL…",
+			Detail: fallback(srv.URL, "(unset)"),
+			Badge:  "Edit",
+			Action: func() {
+				v.edit = &configInlineEdit{
+					title:       "MCP " + id + " (http)",
+					placeholder: "https://example.com/mcp",
+					value:       srv.URL,
+					onSubmit: func(raw string) bool {
+						raw = strings.TrimSpace(raw)
+						if raw == "" {
+							a.Toast("Endpoint URL cannot be empty")
+							return false
+						}
+						if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+							cur, ok := c.MCPServers[id]
+							if !ok {
+								return fmt.Errorf("MCP server %q not found", id)
+							}
+							cur.URL = raw
+							c.MCPServers[id] = cur
+							return nil
+						}); err != nil {
+							a.Toast("Save MCP failed: " + err.Error())
+							return false
+						}
+						a.Toast("Updated MCP server: " + id)
+						return true
+					},
+				}
+			},
+		})
+	} else {
+		items = append(items,
+			ModalItem{
+				Label:  "Edit Command…",
+				Detail: fallback(srv.Command, "(unset)"),
 				Badge:  "Edit",
 				Action: func() {
 					v.edit = &configInlineEdit{
-						title:       "MCP " + id + " (" + tr + ")",
-						placeholder: "Enter command [args…] or https://…",
-						value:       target,
+						title:       "MCP Command (" + id + ")",
+						placeholder: "Executable path or command name",
+						value:       srv.Command,
 						onSubmit: func(raw string) bool {
-							raw = strings.TrimSpace(raw)
-							if raw == "" {
-								a.Toast("Value cannot be empty")
+							cmd := strings.TrimSpace(raw)
+							if cmd == "" {
+								a.Toast("Command cannot be empty")
 								return false
 							}
 							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-								cur := c.MCPServers[id]
-								if tr == "http" {
-									cur.URL = raw
-								} else {
-									fields := strings.Fields(raw)
-									cur.Command = fields[0]
-									cur.Args = fields[1:]
+								cur, ok := c.MCPServers[id]
+								if !ok {
+									return fmt.Errorf("MCP server %q not found", id)
 								}
+								cur.Command = cmd
 								c.MCPServers[id] = cur
 								return nil
 							}); err != nil {
 								a.Toast("Save MCP failed: " + err.Error())
 								return false
 							}
-							a.Toast("Updated MCP server: " + id)
+							a.Toast("Updated MCP command: " + id)
 							return true
 						},
 					}
 				},
 			},
-			{
-				Label:  "Edit Timeout (sec)…",
-				Detail: "0 = default 30s (2..300s)",
-				Badge:  fmt.Sprintf("%ds", srv.EffectiveTimeoutSec()),
+			ModalItem{
+				Label:  "Edit Arguments…",
+				Detail: argsJSON,
+				Badge:  "JSON",
 				Action: func() {
 					v.edit = &configInlineEdit{
-						title:       "MCP Timeout (" + id + ")",
-						placeholder: "0 = default 30s (2..300)",
-						value:       strconv.Itoa(srv.TimeoutSec),
+						title:       "MCP Arguments (" + id + ")",
+						placeholder: `JSON array e.g. ["--dir","/tmp/My Project",""] (empty clears)`,
+						value:       argsJSON,
 						onSubmit: func(raw string) bool {
-							n, err := strconv.Atoi(strings.TrimSpace(raw))
-							if err != nil || n < 0 || n > 300 {
-								a.Toast("Enter seconds between 0 and 300")
+							args, err := parseArgsJSON(raw)
+							if err != nil {
+								a.Toast("Invalid args: " + err.Error())
 								return false
 							}
 							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-								cur := c.MCPServers[id]
-								cur.TimeoutSec = n
+								cur, ok := c.MCPServers[id]
+								if !ok {
+									return fmt.Errorf("MCP server %q not found", id)
+								}
+								cur.Args = args
 								c.MCPServers[id] = cur
 								return nil
 							}); err != nil {
 								a.Toast("Save MCP failed: " + err.Error())
 								return false
 							}
-							a.Toast(fmt.Sprintf("MCP %s timeout: %ds", id, n))
+							a.Toast("Updated MCP arguments: " + id)
 							return true
 						},
 					}
 				},
 			},
-			{
-				Label:  "Delete Server…",
-				Detail: "Remove this server from nativeAgent.mcpServers in config.json",
-				Badge:  "Delete",
-				Action: func() {
-					a.openConfirmDetailsModal(
-						"Delete MCP Server?",
-						[]string{
-							"Server: " + id,
-							"Target: " + fallback(target, "(unset)"),
-						},
-						"Yes, delete "+id,
-						func() {
-							if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-								delete(c.MCPServers, id)
-								return nil
-							}); err != nil {
-								a.Toast("Delete MCP failed: " + err.Error())
-								return
+		)
+	}
+	items = append(items,
+		ModalItem{
+			Label:  "Edit Timeout (sec)…",
+			Detail: "0 = default 30s (2..300s)",
+			Badge:  fmt.Sprintf("%ds", srv.EffectiveTimeoutSec()),
+			Action: func() {
+				v.edit = &configInlineEdit{
+					title:       "MCP Timeout (" + id + ")",
+					placeholder: "0 = default 30s (2..300)",
+					value:       strconv.Itoa(srv.TimeoutSec),
+					onSubmit: func(raw string) bool {
+						n, err := strconv.Atoi(strings.TrimSpace(raw))
+						if err != nil || n < 0 || n > 300 {
+							a.Toast("Enter seconds between 0 and 300")
+							return false
+						}
+						if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+							cur, ok := c.MCPServers[id]
+							if !ok {
+								return fmt.Errorf("MCP server %q not found", id)
 							}
-							a.Toast("Deleted MCP server: " + id)
-						},
-					)
-				},
-			},
-			{
-				Label:  "Cancel",
-				Badge:  "Esc",
-				Action: func() {},
+							cur.TimeoutSec = n
+							c.MCPServers[id] = cur
+							return nil
+						}); err != nil {
+							a.Toast("Save MCP failed: " + err.Error())
+							return false
+						}
+						a.Toast(fmt.Sprintf("MCP %s timeout: %ds", id, n))
+						return true
+					},
+				}
 			},
 		},
+		ModalItem{
+			Label:  "Delete Server…",
+			Detail: "Remove this server from nativeAgent.mcpServers in config.json",
+			Badge:  "Delete",
+			Action: func() {
+				a.openConfirmDetailsModal(
+					"Delete MCP Server?",
+					[]string{
+						"Server: " + id,
+						"Target: " + fallback(target, "(unset)"),
+					},
+					"Yes, delete "+id,
+					func() {
+						if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+							delete(c.MCPServers, id)
+							return nil
+						}); err != nil {
+							a.Toast("Delete MCP failed: " + err.Error())
+							return
+						}
+						a.Toast("Deleted MCP server: " + id)
+					},
+				)
+			},
+		},
+		ModalItem{
+			Label:  "Cancel",
+			Badge:  "Esc",
+			Action: func() {},
+		},
+	)
+	a.openModal(&Modal{
+		Title:       "MCP Server: " + id,
+		BodyLines:   bodyLines,
+		Hint:        "Enter select · Esc cancel",
+		Items:       items,
 		NoBack:      true,
 		mouseSelect: true,
 	})
+}
+
+func formatArgsJSON(args []string) string {
+	if len(args) == 0 {
+		return "[]"
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+func parseArgsJSON(raw string) ([]string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "[]" {
+		return nil, nil
+	}
+	if strings.HasPrefix(s, "[") {
+		var ptrs []*string
+		if err := json.Unmarshal([]byte(s), &ptrs); err != nil {
+			return nil, fmt.Errorf("invalid JSON string array: %w", err)
+		}
+		if len(ptrs) == 0 {
+			return nil, nil
+		}
+		out := make([]string, len(ptrs))
+		for i, p := range ptrs {
+			if p == nil {
+				return nil, fmt.Errorf("argument %d must be a JSON string, not null", i)
+			}
+			out[i] = *p
+		}
+		return out, nil
+	}
+	return splitCommandArgs(s)
+}
+
+// splitCommandArgs tokenizes a command line while honoring single/double quotes,
+// backslash escapes, and explicit empty quoted tokens ("" or ”).
+func splitCommandArgs(raw string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	var quote rune
+	escaped := false
+
+	for _, r := range raw {
+		if escaped {
+			cur.WriteRune(r)
+			inToken = true
+			escaped = false
+			continue
+		}
+		switch quote {
+		case '\'':
+			if r == '\'' {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+			inToken = true
+		case '"':
+			switch r {
+			case '"':
+				quote = 0
+			case '\\':
+				escaped = true
+			default:
+				cur.WriteRune(r)
+			}
+			inToken = true
+		default:
+			switch r {
+			case ' ', '\t', '\n', '\r':
+				if inToken {
+					args = append(args, cur.String())
+					cur.Reset()
+					inToken = false
+				}
+			case '\'', '"':
+				quote = r
+				inToken = true
+			case '\\':
+				escaped = true
+				inToken = true
+			default:
+				cur.WriteRune(r)
+				inToken = true
+			}
+		}
+	}
+	if escaped {
+		return nil, fmt.Errorf("trailing backslash escape")
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unterminated %c quote", quote)
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args, nil
 }
 
 func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {

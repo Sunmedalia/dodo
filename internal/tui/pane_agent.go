@@ -1232,7 +1232,9 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			return
 		case "/inbox":
 			if strings.TrimSpace(arg) != "" {
-				a.postHumanInboxText(arg)
+				if !a.postHumanInboxText(arg) {
+					accepted = false
+				}
 			} else {
 				a.openInboxPane()
 			}

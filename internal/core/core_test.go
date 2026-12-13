@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/daemon"
+	"dodo/internal/terminal"
 )
 
 type stubLLMProvider struct {
@@ -486,5 +489,119 @@ func TestThemeDefaultColors(t *testing.T) {
 	}
 	if fg2, bg2 := themeDefaultColors(defPreset.Theme); fg2 != nil || bg2 != nil {
 		t.Fatalf("expected nil colors for terminal-default, got fg=%v bg=%v", fg2, bg2)
+	}
+}
+
+type stubTermBackend struct {
+	mu     sync.Mutex
+	closed chan struct{}
+	once   sync.Once
+	wrote  chan []byte
+}
+
+func newStubTermBackend() *stubTermBackend {
+	return &stubTermBackend{
+		closed: make(chan struct{}),
+		wrote:  make(chan []byte, 16),
+	}
+}
+
+func (b *stubTermBackend) Read(_ []byte) (int, error) {
+	<-b.closed
+	return 0, io.EOF
+}
+
+func (b *stubTermBackend) Write(p []byte) (int, error) {
+	cp := append([]byte(nil), p...)
+	select {
+	case b.wrote <- cp:
+	default:
+	}
+	return len(p), nil
+}
+
+func (b *stubTermBackend) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+
+func (b *stubTermBackend) Resize(_, _ int) error { return nil }
+func (b *stubTermBackend) Wait() error           { <-b.closed; return nil }
+func (b *stubTermBackend) Inspect(_, _ string) (terminal.Inspection, bool) {
+	return terminal.Inspection{}, false
+}
+
+func TestUpdateConfigResetsExistingTerminalDefaultColors(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	tp := mgr.FocusKind(PaneTerminal)
+	if tp == nil || tp.ActiveTerminal() == nil {
+		t.Fatal("expected terminal pane and tab")
+	}
+	tab := tp.ActiveTerminal()
+	backend := newStubTermBackend()
+	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatalf("StartBackendWithOptions failed: %v", err)
+	}
+	tab.VTMu.Lock()
+	tab.Session = sess
+	tab.Exited = false
+	tab.VTMu.Unlock()
+
+	lightPreset, ok := config.FindTheme("github-light")
+	if !ok {
+		t.Fatal("expected github-light preset")
+	}
+	cfg := mgr.Config()
+	cfg.Theme = lightPreset.Theme
+	mgr.UpdateConfig(cfg)
+
+	tab.VTMu.Lock()
+	r, g, b, _ := sess.VT.BackgroundColor().RGBA()
+	cr, cg, cb, _ := sess.VT.CursorColor().RGBA()
+	tab.VTMu.Unlock()
+	if r>>8 != 0xff || g>>8 != 0xff || b>>8 != 0xff {
+		t.Fatalf("expected github-light white background on existing session, got %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+	if cr>>8 != 0x24 || cg>>8 != 0x29 || cb>>8 != 0x2e {
+		t.Fatalf("expected github-light cursor color synced to theme fg #24292e, got %#x %#x %#x", cr>>8, cg>>8, cb>>8)
+	}
+
+	defPreset, ok := config.FindTheme("terminal-default")
+	if !ok {
+		t.Fatal("expected terminal-default preset")
+	}
+	cfg.Theme = defPreset.Theme
+	mgr.UpdateConfig(cfg)
+
+	tab.VTMu.Lock()
+	r2, g2, b2, _ := sess.VT.BackgroundColor().RGBA()
+	fr2, fg2, fb2, _ := sess.VT.ForegroundColor().RGBA()
+	// Feed an OSC 11 query through the VT emulator and verify it replies with reset black bg.
+	_, writeErr := sess.VT.Write([]byte("\x1b]11;?\x07"))
+	tab.VTMu.Unlock()
+	if writeErr != nil {
+		t.Fatalf("OSC 11 write failed: %v", writeErr)
+	}
+	if r2>>8 != 0 || g2>>8 != 0 || b2>>8 != 0 {
+		t.Fatalf("expected terminal-default to reset existing session bg to emulator default black, got %#x %#x %#x", r2>>8, g2>>8, b2>>8)
+	}
+	if fr2>>8 != 0xff || fg2>>8 != 0xff || fb2>>8 != 0xff {
+		t.Fatalf("expected terminal-default to reset existing session fg to emulator default white, got %#x %#x %#x", fr2>>8, fg2>>8, fb2>>8)
+	}
+
+	select {
+	case resp := <-backend.wrote:
+		if !strings.Contains(string(resp), "rgb:0000/0000/0000") {
+			t.Fatalf("expected OSC 11 query to return reset black bg, got %q", string(resp))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OSC 11 response")
 	}
 }

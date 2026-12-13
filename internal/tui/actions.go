@@ -71,10 +71,17 @@ func (a *App) closeActiveTab() {
 }
 
 func (a *App) closeWorkspaceTab(wsID, tabID int) {
+	a.closeWorkspaceTabThen(wsID, tabID, nil)
+}
+
+func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 	doClose := func() {
 		if err := a.mgr.CloseWorkspaceTab(wsID, tabID); err != nil {
 			a.Toast(err.Error())
 			return
+		}
+		if after != nil {
+			after()
 		}
 		a.SyncFocusWithActivePane()
 	}

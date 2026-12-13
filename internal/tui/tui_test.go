@@ -3,14 +3,17 @@ package tui
 import (
 	"context"
 	"image/color"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/inbox"
+	"dodo/internal/terminal"
 	uv "github.com/charmbracelet/ultraviolet"
 	xvt "github.com/charmbracelet/x/vt"
 	"github.com/gdamore/tcell/v3"
@@ -1314,5 +1317,155 @@ func TestAgentComposerUniformInputBackground(t *testing.T) {
 		if bg := st.GetBackground(); bg != app.palette.Surface {
 			t.Fatalf("composer input cell (%d,%d) has bg=%v, want uniform Surface=%v", x, inputY, bg, app.palette.Surface)
 		}
+	}
+}
+
+type dummyTermBackend struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (b *dummyTermBackend) Read(_ []byte) (int, error)  { <-b.closed; return 0, io.EOF }
+func (b *dummyTermBackend) Write(p []byte) (int, error) { return len(p), nil }
+func (b *dummyTermBackend) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+func (b *dummyTermBackend) Resize(_, _ int) error { return nil }
+func (b *dummyTermBackend) Wait() error           { <-b.closed; return nil }
+func (b *dummyTermBackend) Inspect(_, _ string) (terminal.Inspection, bool) {
+	return terminal.Inspection{}, false
+}
+
+func TestInboxEscConfirmsWhenHiddenShellRunning(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	_, tab1ID := app.mgr.ActiveWorkspaceTabID()
+
+	// Open Inbox as tab 2.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModAlt))
+	app.Draw()
+	ws := app.mgr.ActiveWorkspace()
+	_, tab2ID := app.mgr.ActiveWorkspaceTabID()
+	if tab2ID == tab1ID || app.focus != FocusInbox {
+		t.Fatalf("expected Inbox tab 2 active, got tab=%d focus=%v", tab2ID, app.focus)
+	}
+
+	// Split a live terminal on the Inbox tab, then hide it so Inbox is the only visible pane.
+	tp, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil || tp == nil || tp.ActiveTerminal() == nil {
+		t.Fatalf("expected split terminal pane, got %+v err=%v", tp, err)
+	}
+	sess, err := terminal.StartBackendWithOptions(&dummyTermBackend{closed: make(chan struct{})}, terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatalf("StartBackendWithOptions failed: %v", err)
+	}
+	tp.ActiveTerminal().VTMu.Lock()
+	tp.ActiveTerminal().Session = sess
+	tp.ActiveTerminal().Exited = false
+	tp.ActiveTerminal().VTMu.Unlock()
+	if err := app.mgr.HidePane(tp.ID); err != nil {
+		t.Fatalf("HidePane failed: %v", err)
+	}
+	app.SyncFocusWithActivePane()
+	app.Draw()
+
+	// Pressing Esc in Inbox must prompt before killing the hidden shell.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+	app.Draw()
+	if app.modal == nil || !app.modal.Confirm || app.modal.Title != "Close Tab?" {
+		t.Fatalf("expected Close Tab confirm modal when hidden shell is running, got %+v", app.modal)
+	}
+	_, tabs := app.mgr.WorkspaceTabs()
+	if len(tabs) != 2 || ws.Panes[tp.ID] == nil {
+		t.Fatalf("expected tab 2 and hidden terminal preserved before confirm, tabs=%+v", tabs)
+	}
+
+	// Cancel -> tab 2 and hidden terminal stay alive.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone))
+	app.Draw()
+	_, tabs = app.mgr.WorkspaceTabs()
+	if len(tabs) != 2 || ws.Panes[tp.ID] == nil {
+		t.Fatalf("expected canceling confirm to keep tab 2 and hidden terminal alive")
+	}
+
+	// Press Esc again and confirm -> closes tab 2 and returns to tab 1.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "y", tcell.ModNone))
+	app.Draw()
+	_, curTabID := app.mgr.ActiveWorkspaceTabID()
+	_, tabs = app.mgr.WorkspaceTabs()
+	if len(tabs) != 1 || curTabID != tab1ID {
+		t.Fatalf("expected confirmed Esc close to remove Inbox tab and return to tab %d, got tab=%d tabs=%+v", tab1ID, curTabID, tabs)
+	}
+}
+
+func TestInboxEmptyDirectedReplyDoesNotBroadcast(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	ws := app.mgr.ActiveWorkspace()
+	app.mgr.PostInbox(inbox.Message{
+		WorkspaceID: ws.ID,
+		From:        "codex",
+		To:          "*",
+		Kind:        "done",
+		Title:       "Finished review",
+	})
+
+	// Open Inbox and press r to reply to @codex.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModAlt))
+	app.Draw()
+	p := ws.ActivePane()
+	iv := app.inboxView(p.ID)
+
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "r", tcell.ModNone))
+	if !iv.composing || iv.composeTo != "codex" || iv.composeInput != "" {
+		t.Fatalf("expected reply compose targeted to codex with empty input, got %+v", iv)
+	}
+
+	// Pressing Enter with empty reply body must keep editing and NOT broadcast anything.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !iv.composing || iv.composeTo != "codex" {
+		t.Fatalf("expected empty directed reply to stay in compose mode, got %+v", iv)
+	}
+	if got := app.mgr.ListInbox(inbox.Filter{}); len(got) != 1 {
+		t.Fatalf("expected zero messages sent on empty directed reply, got %+v", got)
+	}
+
+	// Typing a real reply and pressing Enter delivers directly to @codex (not broadcast).
+	for _, r := range "looks good" {
+		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone))
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if iv.composing || iv.composeTo != "" {
+		t.Fatalf("expected compose closed after valid reply, got %+v", iv)
+	}
+	direct := app.mgr.ListInbox(inbox.Filter{DirectTo: "codex"})
+	if len(direct) != 1 || direct[0].IsBroadcast() || direct[0].Body != "looks good" {
+		t.Fatalf("expected direct reply to codex, got %+v", direct)
+	}
+	if direct[0].PaneID != 0 {
+		t.Fatalf("expected message sent from Inbox pane not to link back to Inbox paneID, got %d", direct[0].PaneID)
+	}
+
+	// Direct `@codex` without a body through freeform postHumanInboxText must also be rejected.
+	if app.postHumanInboxText("@codex   ") {
+		t.Fatal("expected bare @codex without body to be rejected")
+	}
+	if got := app.mgr.ListInbox(inbox.Filter{}); len(got) != 2 {
+		t.Fatalf("expected bare @codex not to broadcast, got %+v", got)
+	}
+
+	// `/inbox @codex` missing body in Agent composer must keep user's input for editing.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone)) // close Inbox tab
+	app.Draw()
+	ap := ws.ActivePane()
+	av := app.agentView(ap.ID)
+	av.input = []rune("/inbox @codex")
+	av.cursor = len(av.input)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if string(av.input) != "/inbox @codex" {
+		t.Fatalf("expected invalid /inbox @codex slash command to keep composer input, got %q", string(av.input))
+	}
+	if got := app.mgr.ListInbox(inbox.Filter{}); len(got) != 2 {
+		t.Fatalf("expected invalid /inbox @codex not to post any message, got %+v", got)
 	}
 }

@@ -165,8 +165,8 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			vtStyle, blink := tab.Session.VT.CursorStyle()
 			curStyle := vtCursorStyleToTcell(vtStyle, blink)
 			curColor := a.defaultCursorColor()
-			if vc := uvColorToTcell(tab.Session.VT.CursorColor()); vc.IsRGB() {
-				if !a.palette.BG.IsRGB() || colorLuminanceDiff(vc, a.palette.BG) >= 40 {
+			if a.palette.BG.IsRGB() {
+				if vc := uvColorToTcell(tab.Session.VT.CursorColor()); vc.IsRGB() && colorLuminanceDiff(vc, a.palette.BG) >= 40 {
 					curColor = vc
 				}
 			}

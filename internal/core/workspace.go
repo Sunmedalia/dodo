@@ -358,14 +358,12 @@ func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
 			if p.Agent != nil {
 				p.Agent.UpdateConfig(cfg)
 			}
-			if fg != nil || bg != nil {
-				for _, tab := range p.Terms {
-					tab.VTMu.Lock()
-					if tab.Session != nil {
-						tab.Session.SetDefaultColors(fg, bg)
-					}
-					tab.VTMu.Unlock()
+			for _, tab := range p.Terms {
+				tab.VTMu.Lock()
+				if tab.Session != nil {
+					tab.Session.SetDefaultColors(fg, bg)
 				}
+				tab.VTMu.Unlock()
 			}
 		}
 	}

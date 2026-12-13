@@ -20,6 +20,7 @@ type inboxPaneView struct {
 	search        string
 	searching     bool
 	composing     bool
+	composeTo     string
 	composePrompt string
 	composeInput  string
 	returnTabID   int
@@ -70,14 +71,11 @@ func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
 		if v != nil {
 			returnTabID = v.returnTabID
 		}
-		if err := a.mgr.CloseWorkspaceTab(wsID, tabID); err != nil {
-			a.Toast(err.Error())
-			return
-		}
-		if returnTabID != 0 && returnTabID != tabID {
-			a.mgr.SwitchWorkspaceTab(wsID, returnTabID)
-		}
-		a.SyncFocusWithActivePane()
+		a.closeWorkspaceTabThen(wsID, tabID, func() {
+			if returnTabID != 0 && returnTabID != tabID {
+				a.mgr.SwitchWorkspaceTab(wsID, returnTabID)
+			}
+		})
 	}
 }
 
@@ -204,13 +202,14 @@ func (a *App) startInboxCompose(v *inboxPaneView, replyTo string) {
 	}
 	v.searching = false
 	v.composing = true
+	v.composeInput = ""
 	replyTo = inbox.NormalizeRecipient(replyTo)
 	if replyTo != "" && replyTo != "human" {
+		v.composeTo = replyTo
 		v.composePrompt = "Reply to @" + replyTo
-		v.composeInput = "@" + replyTo + " "
 	} else {
+		v.composeTo = ""
 		v.composePrompt = "Send to Agent Inbox"
-		v.composeInput = ""
 	}
 }
 
@@ -876,24 +875,32 @@ func (a *App) drawInboxComposeBar(v *inboxPaneView, r core.Rect, focused bool) {
 
 	inR := core.Rect{X: r.X, Y: r.Y + 2, W: r.W, H: 1}
 	a.fill(inR, a.styles.Surface)
-	a.put(r.X+1, r.Y+2, 2, "> ", a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
-	inW := max(1, r.W-4)
+	px := r.X + 1
+	px += a.put(px, r.Y+2, 2, "> ", a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
+	placeholder := "@codex please review (or plain text to broadcast)…"
+	if v.composeTo != "" {
+		toPrefix := "@" + v.composeTo + " "
+		maxPrefix := max(0, r.X+r.W-px-6)
+		px += a.put(px, r.Y+2, maxPrefix, fitLabel(toPrefix, maxPrefix), a.styles.Surface.Foreground(a.palette.Info).Bold(true))
+		placeholder = "Type reply message…"
+	}
+	inW := max(1, r.X+r.W-px-1)
 	if v.composeInput == "" {
-		a.put(r.X+3, r.Y+2, inW, fitLabel("@codex please review (or plain text to broadcast)…", inW), a.styles.Surface.Foreground(a.palette.Muted))
+		a.put(px, r.Y+2, inW, fitLabel(placeholder, inW), a.styles.Surface.Foreground(a.palette.Muted))
 	} else {
 		shown := v.composeInput
 		// Keep the tail visible when input is longer than the field.
 		for displayWidth(shown) > inW && len([]rune(shown)) > 1 {
 			shown = string([]rune(shown)[1:])
 		}
-		a.put(r.X+3, r.Y+2, inW, shown, a.styles.Surface.Foreground(a.palette.FG))
+		a.put(px, r.Y+2, inW, shown, a.styles.Surface.Foreground(a.palette.FG))
 	}
 	if focused && a.modal == nil {
 		shown := v.composeInput
 		for displayWidth(shown) > inW && len([]rune(shown)) > 1 {
 			shown = string([]rune(shown)[1:])
 		}
-		cx := min(r.X+3+inW-1, r.X+3+displayWidth(shown))
+		cx := min(px+inW-1, px+displayWidth(shown))
 		a.screen.ShowCursor(cx, r.Y+2)
 	}
 }
@@ -914,14 +921,26 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		switch name {
 		case "escape":
 			v.composing = false
+			v.composeTo = ""
 			v.composeInput = ""
 		case "enter":
-			raw := strings.TrimSpace(v.composeInput)
-			v.composing = false
-			v.composeInput = ""
-			if raw != "" {
-				a.postHumanInboxText(raw)
+			body := strings.TrimSpace(v.composeInput)
+			if v.composeTo != "" {
+				if body == "" {
+					a.Toast("Reply message cannot be empty")
+					return
+				}
+				if !a.postHumanInboxMessage(v.composeTo, body) {
+					return
+				}
+			} else {
+				if !a.postHumanInboxText(body) {
+					return
+				}
 			}
+			v.composing = false
+			v.composeTo = ""
+			v.composeInput = ""
 		case "backspace":
 			if len(v.composeInput) > 0 {
 				rs := []rune(v.composeInput)

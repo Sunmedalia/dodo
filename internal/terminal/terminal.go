@@ -830,18 +830,17 @@ func (s *Session) Blur() {
 	}
 }
 
-// SetDefaultColors updates the VT emulator's default foreground and background
-// colors so OSC 10/11 queries from child TUIs match the active Dodo theme.
+// SetDefaultColors updates the VT emulator's default foreground, background,
+// and cursor colors so OSC 10/11/12 queries from child TUIs match the active
+// Dodo theme. Passing nil for fg or bg resets that channel to the emulator's
+// built-in default (white foreground/cursor, black background).
 func (s *Session) SetDefaultColors(fg, bg color.Color) {
 	if s == nil || s.VT == nil {
 		return
 	}
-	if fg != nil {
-		s.VT.SetDefaultForegroundColor(fg)
-	}
-	if bg != nil {
-		s.VT.SetDefaultBackgroundColor(bg)
-	}
+	s.VT.SetDefaultForegroundColor(fg)
+	s.VT.SetDefaultBackgroundColor(bg)
+	s.VT.SetDefaultCursorColor(fg)
 }
 
 // ClearScrollback wipes the main-screen scrollback buffer.
