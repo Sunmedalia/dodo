@@ -249,16 +249,17 @@ Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，顶栏和
 
 ## 后台守护进程
 
-在 macOS / Linux 上，`dodo .` 默认启动或复用该目录的后台守护进程，再把界面附着上去。关闭终端窗口或按 `Ctrl+Q` 只会 detach，Workspace、终端和 Agent 继续在后台运行；再次执行 `dodo .` 或 `dodo mux attach` 即可回到原样。Windows 上不支持守护进程，始终以前台模式运行。
+在 macOS / Linux 上，`dodo .` 默认启动或复用该目录的后台守护进程，再把界面附着上去。**支持多个终端同时附着到同一个守护进程同步展示与操作**：在 B 终端运行 `dodo .`（或 `dodo mux attach`）时，A 终端不会关闭，所有终端按最小公共窗口尺寸实时同步画面（较大窗口边缘显示边框与尺寸提示，顶栏显示 `⧉ N clients`），任一终端缩放或脱离后其余终端自动调整尺寸。关闭单个终端窗口或按 `Ctrl+Q` 只会 detach 当前终端并输出后台运行提示，其余终端以及 Workspace、终端和 Agent 继续保持运行。Windows 上不支持守护进程，始终以前台模式运行。
 
 ```sh
 dodo --no-daemon .          # 前台运行，退出即结束
-dodo --list-daemons         # 列出运行中的守护进程
+dodo --list-daemons         # 列出运行中的守护进程与已连接终端数（CLIENTS）
+dodo mux ls --daemons       # 同上，支持 --json 输出完整状态
 dodo --kill-daemon .        # 停止当前目录的守护进程（--force 强制）
 dodo --kill-all-daemons     # 停止所有守护进程
 ```
 
-在界面中，命令面板的 **Shutdown Daemon** 会停止守护进程以及其中的所有面板。
+在界面中，命令面板的 **Shutdown Daemon** 会停止守护进程、断开全部附着终端并关闭其中的所有面板。
 
 ## `dodo mux` 自动化
 

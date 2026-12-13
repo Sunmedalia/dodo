@@ -724,16 +724,7 @@ func muxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, view string) (int
 			fmt.Fprintln(env.Stdout, "No running Dodo daemons.")
 			return 0, nil
 		}
-		tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tPID\tSTATE\tTERMS\tAGENTS\tROOT")
-		for _, info := range list {
-			st := "headless"
-			if info.Attached {
-				st = "attached"
-			}
-			fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%d\t%s\n", info.ID, info.PID, st, info.Terminals, info.ActiveLanes, info.Root)
-		}
-		return 0, tw.Flush()
+		return 0, formatMuxDaemonsOutput(env.Stdout, list)
 	}
 
 	rd, err := resolveMuxDaemon(g)
@@ -753,6 +744,19 @@ func muxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, view string) (int
 		return 0, writeJSON(env.Stdout, resp)
 	}
 	return 0, formatMuxListOutput(env.Stdout, resp, view)
+}
+
+func formatMuxDaemonsOutput(w io.Writer, list []daemon.Info) error {
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tPID\tSTATE\tCLIENTS\tTERMS\tAGENTS\tROOT")
+	for _, info := range list {
+		st := "headless"
+		if info.Attached {
+			st = "attached"
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%d\t%d\t%s\n", info.ID, info.PID, st, info.AttachedClients, info.Terminals, info.ActiveAgents, info.Root)
+	}
+	return tw.Flush()
 }
 
 func formatMuxListOutput(w io.Writer, resp daemon.MuxListResponse, view string) error {

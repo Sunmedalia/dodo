@@ -218,3 +218,45 @@ func TestMuxShellInitAndBatchParsing(t *testing.T) {
 		t.Fatalf("expected error on conflicting approve flags, got code=%d err=%v", code, err)
 	}
 }
+
+func TestFormatMuxDaemonsOutputIncludesClients(t *testing.T) {
+	var buf bytes.Buffer
+	list := []daemon.Info{
+		{
+			ID:              "abcd1234",
+			PID:             4242,
+			Attached:        true,
+			AttachedClients: 2,
+			Terminals:       3,
+			ActiveAgents:    1,
+			Root:            "/repo/a",
+		},
+		{
+			ID:              "efgh5678",
+			PID:             5151,
+			Attached:        false,
+			AttachedClients: 0,
+			Terminals:       0,
+			ActiveAgents:    0,
+			Root:            "/repo/b",
+		},
+	}
+	if err := formatMuxDaemonsOutput(&buf, list); err != nil {
+		t.Fatalf("formatMuxDaemonsOutput failed: %v", err)
+	}
+	got := buf.String()
+	for _, want := range []string{"CLIENTS", "abcd1234", "attached", "efgh5678", "headless", "/repo/a", "/repo/b"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in daemon list output:\n%s", want, got)
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(got), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 lines (header + 2 daemons), got %d:\n%s", len(lines), got)
+	}
+	fields := strings.Fields(lines[1])
+	// ID PID STATE CLIENTS TERMS AGENTS ROOT
+	if len(fields) != 7 || fields[2] != "attached" || fields[3] != "2" || fields[4] != "3" || fields[5] != "1" {
+		t.Fatalf("unexpected row fields %q from:\n%s", fields, got)
+	}
+}

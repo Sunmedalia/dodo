@@ -33,6 +33,7 @@ type AttachConnection struct {
 type StateSnapshot struct {
 	Root               string
 	Attached           bool
+	AttachedClients    int
 	OpenDocs           int
 	DirtyDocs          int
 	Terminals          int
@@ -178,10 +179,19 @@ func (s *Server) SetSubscribeHandler(fn func(ctx context.Context, payload json.R
 func (s *Server) UpdateState(st StateSnapshot) {
 	s.stateMu.Lock()
 	wasAttached := s.state.Attached
+	prevClients := s.state.AttachedClients
 	if st.Root != "" {
 		st.Root = CanonicalPath(st.Root)
 	} else {
 		st.Root = s.state.Root
+	}
+	if st.AttachedClients < 0 {
+		st.AttachedClients = 0
+	}
+	if st.AttachedClients > 0 {
+		st.Attached = true
+	} else if st.Attached {
+		st.AttachedClients = 1
 	}
 	st.WorkspaceMode = NormalizeWorkspaceMode(st.WorkspaceMode)
 	if st.ActiveLanes < 0 {
@@ -191,7 +201,7 @@ func (s *Server) UpdateState(st StateSnapshot) {
 		st.RunningLanes = 0
 	}
 	s.state = st
-	if st.Attached && !wasAttached {
+	if (st.Attached && !wasAttached) || st.AttachedClients > prevClients {
 		s.lastAttachedAt = time.Now().UTC()
 	}
 	select {
@@ -213,6 +223,7 @@ func (s *Server) writeMetadataLocked() error {
 		Version:            s.version,
 		StartedAt:          s.startedAt,
 		Attached:           s.state.Attached,
+		AttachedClients:    s.state.AttachedClients,
 		LastAttachedAt:     s.lastAttachedAt,
 		OpenDocs:           s.state.OpenDocs,
 		DirtyDocs:          s.state.DirtyDocs,
@@ -240,6 +251,7 @@ func (s *Server) currentWelcome(ok bool, errMsg string) WelcomeResponse {
 		PID:                os.Getpid(),
 		Root:               st.Root,
 		Attached:           st.Attached,
+		AttachedClients:    st.AttachedClients,
 		OpenDocs:           st.OpenDocs,
 		DirtyDocs:          st.DirtyDocs,
 		Terminals:          st.Terminals,
@@ -363,9 +375,9 @@ func (s *Server) handleShutdown(conn net.Conn, hello HelloRequest) {
 		err = optHandler(hello.Force, hello.IdleOnly, checkTimeout)
 	} else {
 		if !hello.Force && hello.IdleOnly {
-			if st.Attached {
+			if st.Attached || st.AttachedClients > 0 {
 				err = &ShutdownRefusedError{
-					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", st.Root),
+					Message: attachedRefusalMessage(st.Root, st.AttachedClients),
 				}
 			} else if st.Terminals > 0 {
 				err = &ShutdownRefusedError{

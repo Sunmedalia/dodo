@@ -1479,3 +1479,63 @@ func TestServerSubscribeShutdownUnblocksSlowClient(t *testing.T) {
 		t.Fatal("Server.Close hung waiting for blocked subscriber write")
 	}
 }
+
+func TestAttachedClientsStateAndIdleShutdown(t *testing.T) {
+	if !Supported() {
+		t.Skip("daemon unsupported on this platform")
+	}
+	dir := shortTestDir(t)
+	root := CanonicalPath(t.TempDir())
+	sockPath := filepath.Join(dir, "multi001.sock")
+	metaPath := filepath.Join(dir, "multi001.json")
+	srv, err := NewServer("multi001", sockPath, metaPath, filepath.Join(root, "config.json"), "test", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start(10 * time.Second)
+	defer srv.Close()
+
+	// Legacy Attached:true without explicit AttachedClients normalizes to 1.
+	srv.UpdateState(StateSnapshot{Root: root, Attached: true})
+	resp, err := Ping(sockPath, time.Second)
+	if err != nil {
+		t.Fatalf("Ping failed: %v", err)
+	}
+	if !resp.Attached || resp.AttachedClients != 1 {
+		t.Fatalf("expected Attached=true AttachedClients=1, got %+v", resp)
+	}
+
+	// Multiple attached clients set Attached=true and propagate through Ping, Metadata, and ListInDir.
+	srv.UpdateState(StateSnapshot{Root: root, AttachedClients: 2, ActiveAgents: 1, Terminals: 1})
+	resp, err = Ping(sockPath, time.Second)
+	if err != nil {
+		t.Fatalf("Ping failed: %v", err)
+	}
+	if !resp.Attached || resp.AttachedClients != 2 {
+		t.Fatalf("expected Attached=true AttachedClients=2, got %+v", resp)
+	}
+	meta, err := ReadMetadata(metaPath)
+	if err != nil {
+		t.Fatalf("ReadMetadata failed: %v", err)
+	}
+	if !meta.Attached || meta.AttachedClients != 2 {
+		t.Fatalf("expected metadata Attached=true AttachedClients=2, got %+v", meta)
+	}
+	list, err := ListInDir(dir)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListInDir failed: len=%d err=%v", len(list), err)
+	}
+	if !list[0].Attached || list[0].AttachedClients != 2 {
+		t.Fatalf("expected ListInDir Info Attached=true AttachedClients=2, got %+v", list[0])
+	}
+
+	// Idle shutdown must refuse and mention the plural client count.
+	err = RequestIdleShutdown(sockPath, time.Second)
+	if !errors.Is(err, ErrShutdownRefused) || !strings.Contains(err.Error(), "2 client terminals are currently attached") {
+		t.Fatalf("expected plural attached-client refusal, got %v", err)
+	}
+	err = StopIdleDaemon(list[0], time.Second)
+	if !errors.Is(err, ErrShutdownRefused) || !strings.Contains(err.Error(), "2 client terminals are currently attached") {
+		t.Fatalf("expected plural StopIdleDaemon refusal, got %v", err)
+	}
+}

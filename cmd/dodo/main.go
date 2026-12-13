@@ -389,13 +389,13 @@ func cmdListDaemons(cfgPath string) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tPID\tSTATE\tAGENTS\tTERMS\tROOT")
+	fmt.Fprintln(tw, "ID\tPID\tSTATE\tCLIENTS\tAGENTS\tTERMS\tROOT")
 	for _, d := range list {
 		state := "detached"
 		if d.Attached {
 			state = "attached"
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%d\t%s\n", d.ID, d.PID, state, d.ActiveAgents, d.Terminals, d.Root)
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%d\t%d\t%s\n", d.ID, d.PID, state, d.AttachedClients, d.ActiveAgents, d.Terminals, d.Root)
 	}
 	return tw.Flush()
 }
@@ -420,7 +420,11 @@ func cmdKillDaemon(cfgPath, targetArg string, force bool) error {
 	if !ok {
 		return fmt.Errorf("no running daemon matches %s", targetDir)
 	}
-	return daemon.RequestShutdown(match.SocketPath, force, 8*time.Second)
+	if err := daemon.StopDaemon(match, force, 8*time.Second); err != nil {
+		return err
+	}
+	fmt.Printf("Stopped Dodo daemon %s (%s)\n", match.ID, match.Root)
+	return nil
 }
 
 func cmdKillAllDaemons(cfgPath string, force bool) error {
@@ -435,10 +439,15 @@ func cmdKillAllDaemons(cfgPath string, force bool) error {
 	if err != nil {
 		return err
 	}
+	if len(list) == 0 {
+		fmt.Println("No running dodo daemons.")
+		return nil
+	}
 	for _, d := range list {
-		if err := daemon.RequestShutdown(d.SocketPath, force, 8*time.Second); err != nil {
+		if err := daemon.StopDaemon(d, force, 8*time.Second); err != nil {
 			return err
 		}
+		fmt.Printf("Stopped Dodo daemon %s (%s)\n", d.ID, d.Root)
 	}
 	return nil
 }

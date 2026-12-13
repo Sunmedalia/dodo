@@ -162,6 +162,7 @@ type WelcomeResponse struct {
 	PID                int             `json:"pid,omitempty"`
 	Root               string          `json:"root,omitempty"`
 	Attached           bool            `json:"attached,omitempty"`
+	AttachedClients    int             `json:"attachedClients,omitempty"`
 	OpenDocs           int             `json:"openDocs,omitempty"`
 	DirtyDocs          int             `json:"dirtyDocs,omitempty"`
 	Terminals          int             `json:"terminals,omitempty"`

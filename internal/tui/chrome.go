@@ -85,6 +85,13 @@ func (a *App) drawTopBar() {
 	if ws != nil && ws.ZoomedPaneID != 0 {
 		pill(" ZOOM ", a.styles.AccentPill, a.toggleZoom)
 	}
+	if n := a.attachedClientCount(); n > 1 {
+		label := fmt.Sprintf(" ⧉ %d clients ", n)
+		if a.ascii {
+			label = fmt.Sprintf(" %d clients ", n)
+		}
+		pill(label, a.styles.Chrome.Foreground(a.palette.Info), nil)
+	}
 
 	if tabsW := rx - x + 1; tabsW > 0 {
 		a.drawWorkspaceTabs(core.Rect{X: x, Y: r.Y, W: tabsW, H: 1})

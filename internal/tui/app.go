@@ -2,10 +2,12 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -89,12 +91,13 @@ type AppOptions struct {
 
 // App is the clean presentation & input-routing shell for dodo.
 type App struct {
-	mgr      *core.WorkspaceManager
-	cfg      config.Config
-	screen   tcell.Screen
-	daemon   *daemon.Server
-	headless bool
-	version  string
+	mgr       *core.WorkspaceManager
+	cfg       config.Config
+	screen    renderSurface
+	rawScreen tcell.Screen // non-nil only in standalone mode
+	daemon    *daemon.Server
+	headless  bool
+	version   string
 
 	palette Palette
 	styles  Styles
@@ -131,12 +134,13 @@ type App struct {
 	canvasRect     core.Rect
 	bottomBarRect  core.Rect
 	dividers       []core.Divider
-	dragSidebar    bool
-	dragDivider    *core.LayoutNode
-	dragAxis       core.SplitAxis
-	dragBounds     core.Rect
-	lastMouseBtns  tcell.ButtonMask
-	clicks         []clickTarget
+	dragSidebar   bool
+	dragDivider   *core.LayoutNode
+	dragAxis      core.SplitAxis
+	dragBounds    core.Rect
+	dragClientID  uint64
+	lastMouseBtns tcell.ButtonMask
+	clicks        []clickTarget
 
 	// Transient toast notification & animation
 	toast             string
@@ -149,12 +153,15 @@ type App struct {
 	postCh    chan func()
 	quitCh    chan struct{}
 	quitOnce  sync.Once
-	quitFlag  bool
+	quitFlag  atomic.Bool
 	detachReq bool
 
 	// Active daemon attachment state
-	remoteTTY *daemon.RemoteTty
-	screenMu  sync.Mutex
+	mirror         *mirrorScreen
+	nextClientID   uint64
+	activeClientID uint64
+	attachedCount  int
+	screenMu       sync.Mutex
 }
 
 // New creates a TUI App bound to opts.Manager.
@@ -171,6 +178,7 @@ func New(opts AppOptions) *App {
 		mgr:         opts.Manager,
 		cfg:         cfg,
 		screen:      opts.Screen,
+		rawScreen:   opts.Screen,
 		daemon:      opts.Daemon,
 		headless:    opts.Headless,
 		version:     opts.Version,
@@ -228,7 +236,7 @@ func (a *App) Toast(msg string) {
 
 // RequestQuit stops the main event loop.
 func (a *App) RequestQuit() {
-	a.quitFlag = true
+	a.quitFlag.Store(true)
 	a.quitOnce.Do(func() { close(a.quitCh) })
 }
 
@@ -279,16 +287,7 @@ func (a *App) reloadConfig(announce bool) {
 	a.palette, a.styles = buildTheme(fresh.Theme)
 	caps := terminal.DetectCurrentIconCapabilities()
 	a.ascii = config.ResolveActivityIcons(fresh.ActivityIcons, caps) == "ascii"
-	a.screenMu.Lock()
-	scr := a.screen
-	a.screenMu.Unlock()
-	if scr != nil {
-		if fresh.MouseCapture {
-			scr.EnableMouse()
-		} else {
-			scr.DisableMouse()
-		}
-	}
+	a.setMouseCapture(fresh.MouseCapture)
 	a.mgr.UpdateConfig(fresh)
 	if len(fresh.LoadWarnings) > 0 {
 		a.Toast("Config reloaded (warning: " + fresh.LoadWarnings[0] + ")")
@@ -347,18 +346,36 @@ func (a *App) persistMouseCapture(enabled bool) error {
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
 	a.cfg.MouseCapture = enabled
-	a.screenMu.Lock()
-	scr := a.screen
-	a.screenMu.Unlock()
-	if scr != nil {
-		if enabled {
-			scr.EnableMouse()
-		} else {
-			scr.DisableMouse()
-		}
-	}
+	a.setMouseCapture(enabled)
 	a.mgr.UpdateConfig(a.cfg)
 	return nil
+}
+
+func (a *App) setMouseCapture(enabled bool) {
+	if a.mirror != nil {
+		a.mirror.setMouseCapture(enabled)
+		return
+	}
+	if a.rawScreen != nil {
+		if enabled {
+			a.rawScreen.EnableMouse()
+		} else {
+			a.rawScreen.DisableMouse()
+		}
+	}
+}
+
+func (a *App) attachedClientCount() int {
+	a.screenMu.Lock()
+	n := a.attachedCount
+	a.screenMu.Unlock()
+	return n
+}
+
+func (a *App) setAttachedClientCount(n int) {
+	a.screenMu.Lock()
+	a.attachedCount = n
+	a.screenMu.Unlock()
 }
 
 func (a *App) persistTerminalScrollback(lines int) error {
@@ -572,7 +589,7 @@ func (a *App) inboxView(paneID int) *inboxPaneView {
 
 // Run runs the foreground interactive TUI loop until the user quits.
 func (a *App) Run(ctx context.Context) error {
-	if a.screen == nil {
+	if a.rawScreen == nil {
 		scr, err := tcell.NewScreen()
 		if err != nil {
 			return err
@@ -584,13 +601,14 @@ func (a *App) Run(ctx context.Context) error {
 			scr.EnableMouse()
 		}
 		scr.EnablePaste()
+		a.rawScreen = scr
 		a.screen = scr
 		defer scr.Fini()
 	}
 
 	evCh := make(chan tcell.Event, 64)
 	stopPoll := make(chan struct{})
-	go pollScreenEvents(a.screen, evCh, stopPoll)
+	go pollScreenEvents(a.rawScreen, evCh, stopPoll)
 	defer close(stopPoll)
 
 	sigCh := make(chan os.Signal, 1)
@@ -653,7 +671,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	drawNow()
-	for !a.quitFlag {
+	for !a.quitFlag.Load() {
 		select {
 		case <-ctx.Done():
 			return nil
@@ -706,55 +724,101 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 // RunDaemon runs the workbench attached to a background daemon.Server, supporting
-// headless startup, seamless client attach/detach, and live `dodo mux` control RPCs.
+// headless startup, concurrent multi-terminal synchronized attach/detach, and live
+// `dodo mux` control RPCs.
 func (a *App) RunDaemon(ctx context.Context) error {
 	if a.daemon == nil {
 		return a.Run(ctx)
 	}
+	a.mirror = newMirrorScreen()
+	a.screen = nil
+	a.setAttachedClientCount(0)
+
 	a.daemon.SetControlHandler(a.mgr.HandleControlRPC)
 	a.daemon.SetSubscribeHandler(a.mgr.HandleSubscribeRPC)
 	a.daemon.SetShutdownHandlerWithOptions(func(force, idleOnly bool, _ time.Duration) error {
 		stats := a.mgr.GlobalStats()
 		if idleOnly && !force {
-			a.screenMu.Lock()
-			attached := a.screen != nil
-			a.screenMu.Unlock()
-			if attached || stats.RunningAgents > 0 || stats.Terminals > 0 {
-				return &daemon.ShutdownRefusedError{Message: "daemon has active session, agents, or terminals"}
+			attached := a.attachedClientCount()
+			if attached > 1 {
+				return &daemon.ShutdownRefusedError{
+					Message: fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", a.mgr.Root(), attached),
+				}
+			}
+			if attached == 1 {
+				return &daemon.ShutdownRefusedError{
+					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", a.mgr.Root()),
+				}
+			}
+			if stats.RunningAgents > 0 || stats.Terminals > 0 {
+				return &daemon.ShutdownRefusedError{Message: "daemon has active agents or terminals"}
 			}
 		}
 		a.RequestQuit()
 		return nil
 	})
-	a.updateDaemonState(false)
+	a.updateDaemonState(0)
 
-	var evCh chan tcell.Event
-	var stopPoll chan struct{}
+	clientEvCh := make(chan clientEvent, 128)
 
-	detachScreen := func(reason string) {
-		if stopPoll != nil {
-			close(stopPoll)
-			stopPoll = nil
-			evCh = nil
+	clearClientDrag := func(id uint64) {
+		if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID == id {
+			a.dragSidebar = false
+			a.dragDivider = nil
+			a.dragClientID = 0
 		}
-		a.screenMu.Lock()
-		scr := a.screen
-		rtty := a.remoteTTY
-		a.screen = nil
-		a.remoteTTY = nil
-		a.screenMu.Unlock()
-		if scr != nil {
-			scr.Fini()
-		}
-		if rtty != nil {
-			rtty.SetDetachNotice(reason, "", 0)
-			_ = rtty.Close()
-		}
-		a.updateDaemonState(false)
 	}
 
-	attachScreen := func(conn daemon.AttachConnection) {
-		detachScreen(daemon.DetachTakeover)
+	syncSurface := func() {
+		n := a.mirror.count()
+		if n > 0 {
+			a.screen = a.mirror
+		} else {
+			a.screen = nil
+		}
+		a.setAttachedClientCount(n)
+		a.updateDaemonState(n)
+	}
+
+	detachClient := func(id uint64, reason string) bool {
+		c, _ := a.mirror.remove(id)
+		if c == nil {
+			return false
+		}
+		clearClientDrag(id)
+		remaining := a.mirror.count()
+		msg := a.detachNoticeText(reason, remaining)
+		finalizeAttachedClient(c, reason, msg)
+		syncSurface()
+		if remaining > 0 {
+			vw, vh := a.mirror.Size()
+			a.Toast(fmt.Sprintf("Terminal detached (%d remaining · %dx%d)", remaining, vw, vh))
+		}
+		return true
+	}
+
+	detachAllClients := func(reason string) {
+		all := a.mirror.takeAll()
+		a.dragSidebar = false
+		a.dragDivider = nil
+		a.dragClientID = 0
+		syncSurface()
+		if len(all) == 0 {
+			return
+		}
+		msg := a.detachNoticeText(reason, 0)
+		var wg sync.WaitGroup
+		for _, c := range all {
+			wg.Add(1)
+			go func(cl *attachedClient) {
+				defer wg.Done()
+				finalizeAttachedClient(cl, reason, msg)
+			}(c)
+		}
+		wg.Wait()
+	}
+
+	attachClient := func(conn daemon.AttachConnection) {
 		if conn.Screen == nil {
 			return
 		}
@@ -762,16 +826,23 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			conn.Screen.EnableMouse()
 		}
 		conn.Screen.EnablePaste()
-		a.screenMu.Lock()
-		a.screen = conn.Screen
-		a.remoteTTY = conn.RemoteTTY
-		a.screenMu.Unlock()
 
-		evCh = make(chan tcell.Event, 64)
-		stopPoll = make(chan struct{})
-		go pollScreenEvents(conn.Screen, evCh, stopPoll)
-		a.updateDaemonState(true)
-		a.Draw()
+		a.nextClientID++
+		c := &attachedClient{
+			id:        a.nextClientID,
+			screen:    conn.Screen,
+			remoteTTY: conn.RemoteTTY,
+			colorTTY:  conn.ColorTTY,
+			stopPoll:  make(chan struct{}),
+			pollDone:  make(chan struct{}),
+		}
+		a.mirror.add(c)
+		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
+		syncSurface()
+		if n := a.mirror.count(); n > 1 {
+			vw, vh := a.mirror.Size()
+			a.Toast(fmt.Sprintf("Terminal attached (%d synced · %dx%d)", n, vw, vh))
+		}
 	}
 
 	reloadSigCh := make(chan os.Signal, 1)
@@ -801,7 +872,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	}
 	defer animTimer.Stop()
 	animArmed := false
-	defer detachScreen(daemon.DetachShutdown)
+	defer detachAllClients(daemon.DetachShutdown)
 
 	syncTimers := func() {
 		if a.screen == nil {
@@ -813,7 +884,8 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			animArmed = true
 		}
 	}
-	drawNow := func() {
+	var drawNow func()
+	drawNow = func() {
 		if framePending {
 			if !frameTimer.Stop() {
 				select {
@@ -829,10 +901,21 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		}
 		a.Draw()
 		lastDraw = time.Now()
+		// Prune any client whose socket failed or timed out during Show(),
+		// then re-render once if remaining clients expanded to a new viewport.
+		if dead := a.mirror.disconnectedIDs(); len(dead) > 0 {
+			for _, id := range dead {
+				detachClient(id, daemon.DetachDisconnect)
+			}
+			if a.screen != nil {
+				a.Draw()
+				lastDraw = time.Now()
+			}
+		}
 		syncTimers()
 	}
 
-	for !a.quitFlag {
+	for !a.quitFlag.Load() {
 		select {
 		case <-ctx.Done():
 			return nil
@@ -841,9 +924,8 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		case <-a.quitCh:
 			return nil
 		case conn := <-a.daemon.AttachCh():
-			attachScreen(conn)
-			lastDraw = time.Now()
-			syncTimers()
+			attachClient(conn)
+			drawNow()
 		case <-a.daemon.ReloadCh():
 			a.reloadConfig(false)
 			drawNow()
@@ -853,20 +935,41 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		case fn := <-a.postCh:
 			fn()
 			drawNow()
-		case ev, ok := <-evCh:
-			if !ok {
-				detachScreen(daemon.DetachDisconnect)
+		case ce := <-clientEvCh:
+			c := a.mirror.find(ce.clientID)
+			if c == nil {
 				continue
 			}
-			a.HandleEvent(ev)
+			if ce.closed {
+				detachClient(ce.clientID, daemon.DetachDisconnect)
+				if a.screen != nil {
+					drawNow()
+				}
+				continue
+			}
+			if _, isResize := ce.ev.(*tcell.EventResize); isResize {
+				c.screen.Sync()
+				a.mirror.recomputeSize()
+				drawNow()
+				continue
+			}
+			a.activeClientID = ce.clientID
+			a.HandleEvent(ce.ev)
+			a.activeClientID = 0
+			if a.quitFlag.Load() {
+				continue
+			}
 			if a.detachReq {
 				a.detachReq = false
-				detachScreen(daemon.DetachBackground)
+				detachClient(ce.clientID, daemon.DetachBackground)
+				if a.screen != nil {
+					drawNow()
+				}
 				continue
 			}
 			drawNow()
 		case <-a.notifyCh:
-			a.updateDaemonState(a.screen != nil)
+			a.updateDaemonState(a.mirror.count())
 			if a.screen == nil {
 				continue
 			}
@@ -878,7 +981,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			}
 		case <-frameTimer.C:
 			framePending = false
-			a.updateDaemonState(a.screen != nil)
+			a.updateDaemonState(a.mirror.count())
 			drawNow()
 		case <-animTimer.C:
 			animArmed = false
@@ -905,14 +1008,15 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) updateDaemonState(attached bool) {
+func (a *App) updateDaemonState(attachedClients int) {
 	if a.daemon == nil {
 		return
 	}
 	g := a.mgr.GlobalStats()
 	a.daemon.UpdateState(daemon.StateSnapshot{
 		Root:               a.mgr.Root(),
-		Attached:           attached,
+		Attached:           attachedClients > 0,
+		AttachedClients:    attachedClients,
 		Terminals:          g.Terminals,
 		ActiveAgents:       g.ActiveAgents,
 		PendingPermissions: g.PendingPermissions,
@@ -949,6 +1053,9 @@ func (a *App) defaultCursorColor() tcell.Color {
 func (a *App) Draw() {
 	if a.screen == nil {
 		return
+	}
+	if a.mirror != nil {
+		a.mirror.setTheme(a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), a.ascii)
 	}
 	a.syncInboxNotice()
 	a.reconcileFocus()
