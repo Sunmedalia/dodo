@@ -293,7 +293,7 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot) {
 func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *core.PendingPermission, totalPerms int) {
 	a.fill(r, a.styles.Raised)
 	if r.H < 4 {
-		a.put(r.X, r.Y, r.W, fitLabel(perm.Title, r.W), a.styles.Warning)
+		a.put(r.X, r.Y, r.W, fitLabel(perm.Title, r.W), a.styles.Raised.Foreground(a.palette.Warning))
 		return
 	}
 	g := a.glyphs()
@@ -397,7 +397,7 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 	if a.ascii {
 		promptGlyph = "> "
 	}
-	a.put(r.X+1, r.Y+1, 2, promptGlyph, a.styles.Accent.Bold(true))
+	a.put(r.X+1, r.Y+1, 2, promptGlyph, a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
 
 	raw := string(v.input)
 	if raw == "" {
@@ -412,7 +412,7 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 				ph = "a  Allow once    r  Reject    Esc  Cancel"
 			}
 		}
-		a.put(r.X+3, r.Y+1, inputW, fitLabel(ph, inputW), a.styles.Muted)
+		a.put(r.X+3, r.Y+1, inputW, fitLabel(ph, inputW), a.styles.Surface.Foreground(a.palette.Muted))
 		if focused && a.screen != nil && a.modal == nil {
 			a.screen.ShowCursor(r.X+3, r.Y+1)
 		}

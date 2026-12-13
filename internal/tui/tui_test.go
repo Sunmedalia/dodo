@@ -84,11 +84,11 @@ func TestInitialRenderWideAndNarrow(t *testing.T) {
 	if strings.Contains(header, "Menu") || strings.Contains(header, "◆ dodo") {
 		t.Fatalf("expected Menu and brand moved out of top bar: %s", header)
 	}
-	if !strings.Contains(footer, "Menu ▴") || !strings.Contains(footer, "◆ dodo") {
-		t.Fatalf("expected upward Menu arrow and brand in bottom bar: %s", footer)
+	if !strings.Contains(footer, "Menu ▴") || !strings.Contains(footer, "Agent") || !strings.Contains(footer, "Tab 1/1 ▴") {
+		t.Fatalf("expected Menu ▴, Agent focus pill, and Tab 1/1 ▴ in bottom bar: %s", footer)
 	}
-	if strings.Contains(footer, "Menu ▾") || strings.Contains(footer, "⚙") {
-		t.Fatalf("did not expect downward Menu arrow or standalone gear icon in bottom bar: %s", footer)
+	if strings.Contains(footer, "Menu ▾") || strings.Contains(footer, "⚙") || strings.Contains(footer, "◆ dodo") || strings.Contains(footer, "^K Commands") || strings.Contains(footer, "Enter Send") {
+		t.Fatalf("expected minimal bottom bar without hints, brand, or ^K Commands: %s", footer)
 	}
 	if app.canvasRect.Y != 1 {
 		t.Fatalf("expected single-row top tab bar with canvas starting at 1, got %d", app.canvasRect.Y)
@@ -1281,5 +1281,38 @@ func TestTerminalFaintBlendAndCursorStyle(t *testing.T) {
 	}
 	if got := vtCursorStyleToTcell(xvt.CursorBlock, false); got != tcell.CursorStyleSteadyBlock {
 		t.Fatalf("expected SteadyBlock, got %v", got)
+	}
+}
+
+func TestAgentComposerUniformInputBackground(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 120, 36)
+	app.SetTheme("github-light", false)
+	app.Draw()
+
+	// Locate the placeholder input row in the dodo harness pane.
+	lines := strings.Split(strings.TrimSuffix(screenText(scr), "\n"), "\n")
+	inputY := -1
+	for y, ln := range lines {
+		if strings.Contains(ln, "Ask dodo anything") {
+			inputY = y
+			break
+		}
+	}
+	if inputY < 0 {
+		t.Fatalf("expected composer placeholder row on screen:\n%s", screenText(scr))
+	}
+	ws := app.mgr.ActiveWorkspace()
+	ap := ws.ActivePane()
+	if ap == nil {
+		t.Fatal("expected active agent pane")
+	}
+	// Every inner cell on the composer input row (left padding, prompt glyph,
+	// placeholder text, and trailing empty space) must share the exact same
+	// Surface background so there is no white-vs-gray seam/shadow.
+	for x := ap.Rect.X + 1; x < ap.Rect.X+ap.Rect.W-1; x++ {
+		_, st, _ := scr.Get(x, inputY)
+		if bg := st.GetBackground(); bg != app.palette.Surface {
+			t.Fatalf("composer input cell (%d,%d) has bg=%v, want uniform Surface=%v", x, inputY, bg, app.palette.Surface)
+		}
 	}
 }
