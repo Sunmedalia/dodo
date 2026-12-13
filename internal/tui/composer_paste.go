@@ -116,6 +116,11 @@ func (v *agentPaneView) findPastedTokenSpan(token string) (start, end int, ok bo
 // from v.input by editing or history replacement.
 func (v *agentPaneView) pruneOrphanedPastedChunks() {
 	if len(v.pastedChunks) == 0 {
+		v.pastePreviewID = 0
+		v.pastePreviewHoverID = 0
+		v.pastePreviewDismissedID = 0
+		v.pastePreviewRect = core.Rect{}
+		v.pastePreviewScroll = 0
 		return
 	}
 	kept := v.pastedChunks[:0]
@@ -131,6 +136,18 @@ func (v *agentPaneView) pruneOrphanedPastedChunks() {
 		v.pastePreviewDismissedID = 0
 		v.pastePreviewRect = core.Rect{}
 		v.pastePreviewScroll = 0
+		return
+	}
+	if v.pastePreviewID != 0 && v.pastedChunkByID(v.pastePreviewID) == nil {
+		v.pastePreviewID = 0
+		v.pastePreviewRect = core.Rect{}
+		v.pastePreviewScroll = 0
+	}
+	if v.pastePreviewHoverID != 0 && v.pastedChunkByID(v.pastePreviewHoverID) == nil {
+		v.pastePreviewHoverID = 0
+	}
+	if v.pastePreviewDismissedID != 0 && v.pastedChunkByID(v.pastePreviewDismissedID) == nil {
+		v.pastePreviewDismissedID = 0
 	}
 }
 
@@ -306,7 +323,6 @@ func (v *agentPaneView) dismissPastePreview() bool {
 		return false
 	}
 	v.pastePreviewDismissedID = id
-	v.pastePreviewHoverID = 0
 	v.pastePreviewID = 0
 	v.pastePreviewRect = core.Rect{}
 	return true

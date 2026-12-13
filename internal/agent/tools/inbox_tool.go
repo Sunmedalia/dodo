@@ -32,7 +32,7 @@ type InboxRequest struct {
 	UpToRef       string   `json:"up_to_ref,omitempty"`
 }
 
-func parseFlexMsgRef(raw json.RawMessage) (ref string, num uint64, err error) {
+func parseFlexMsgRef(raw json.RawMessage, allowZero bool) (ref string, num uint64, err error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return "", 0, nil
@@ -44,7 +44,7 @@ func parseFlexMsgRef(raw json.RawMessage) (ref string, num uint64, err error) {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
 		s = strings.TrimSpace(s)
-		if s == "" {
+		if s == "" || (allowZero && s == "0") {
 			return "", 0, nil
 		}
 		code, parsedNum, perr := inbox.ParseMessageRef(s)
@@ -66,14 +66,19 @@ func (r *InboxRequest) UnmarshalJSON(data []byte) error {
 		UnreadOnly    bool              `json:"unread_only"`
 		AllWorkspaces bool              `json:"all_workspaces"`
 		SinceID       json.RawMessage   `json:"since_id"`
+		SinceRef      string            `json:"since_ref"`
 		MessageID     json.RawMessage   `json:"message_id"`
+		MessageRef    string            `json:"message_ref"`
 		ReplyTo       json.RawMessage   `json:"reply_to"`
+		ReplyToRef    string            `json:"reply_to_ref"`
 		Limit         int               `json:"limit"`
 		Kind          string            `json:"kind"`
 		Title         string            `json:"title"`
 		Message       string            `json:"message"`
 		IDs           []json.RawMessage `json:"ids"`
+		IDRefs        []string          `json:"id_refs"`
 		UpToID        json.RawMessage   `json:"up_to_id"`
+		UpToRef       string            `json:"up_to_ref"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -88,21 +93,33 @@ func (r *InboxRequest) UnmarshalJSON(data []byte) error {
 	r.Message = raw.Message
 
 	var err error
-	if r.SinceRef, r.SinceID, err = parseFlexMsgRef(raw.SinceID); err != nil {
+	if r.SinceRef, r.SinceID, err = parseFlexMsgRef(raw.SinceID, true); err != nil {
 		return fmt.Errorf("since_id: %w", err)
 	}
-	if r.MessageRef, r.MessageID, err = parseFlexMsgRef(raw.MessageID); err != nil {
+	if r.SinceRef == "" && r.SinceID == 0 && strings.TrimSpace(raw.SinceRef) != "" {
+		r.SinceRef = strings.TrimSpace(raw.SinceRef)
+	}
+	if r.MessageRef, r.MessageID, err = parseFlexMsgRef(raw.MessageID, false); err != nil {
 		return fmt.Errorf("message_id: %w", err)
 	}
-	if r.ReplyToRef, r.ReplyTo, err = parseFlexMsgRef(raw.ReplyTo); err != nil {
+	if r.MessageRef == "" && r.MessageID == 0 && strings.TrimSpace(raw.MessageRef) != "" {
+		r.MessageRef = strings.TrimSpace(raw.MessageRef)
+	}
+	if r.ReplyToRef, r.ReplyTo, err = parseFlexMsgRef(raw.ReplyTo, false); err != nil {
 		return fmt.Errorf("reply_to: %w", err)
 	}
-	if r.UpToRef, r.UpToID, err = parseFlexMsgRef(raw.UpToID); err != nil {
+	if r.ReplyToRef == "" && r.ReplyTo == 0 && strings.TrimSpace(raw.ReplyToRef) != "" {
+		r.ReplyToRef = strings.TrimSpace(raw.ReplyToRef)
+	}
+	if r.UpToRef, r.UpToID, err = parseFlexMsgRef(raw.UpToID, true); err != nil {
 		return fmt.Errorf("up_to_id: %w", err)
+	}
+	if r.UpToRef == "" && r.UpToID == 0 && strings.TrimSpace(raw.UpToRef) != "" {
+		r.UpToRef = strings.TrimSpace(raw.UpToRef)
 	}
 	if len(raw.IDs) > 0 {
 		for _, item := range raw.IDs {
-			ref, id, idErr := parseFlexMsgRef(item)
+			ref, id, idErr := parseFlexMsgRef(item, false)
 			if idErr != nil {
 				return fmt.Errorf("ids: %w", idErr)
 			}
@@ -111,6 +128,11 @@ func (r *InboxRequest) UnmarshalJSON(data []byte) error {
 			} else {
 				r.IDs = append(r.IDs, id)
 			}
+		}
+	}
+	for _, ref := range raw.IDRefs {
+		if s := strings.TrimSpace(ref); s != "" {
+			r.IDRefs = append(r.IDRefs, s)
 		}
 	}
 	return nil

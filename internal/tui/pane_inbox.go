@@ -722,8 +722,17 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 		}
 
 		if needSB {
+			filteredSnap := filtered
+			visSnap := visibleRows
 			a.drawInteractiveScrollbar(inner.X+inner.W-1, y, listH, len(filtered), v.scroll, visibleRows, func(topOffset int) {
 				v.scroll = max(0, min(maxScroll, topOffset))
+				if len(filteredSnap) > 0 {
+					if v.selected < v.scroll {
+						v.setSelectedIndex(filteredSnap, v.scroll)
+					} else if v.selected >= v.scroll+visSnap {
+						v.setSelectedIndex(filteredSnap, v.scroll+visSnap-1)
+					}
+				}
 			})
 		}
 	}

@@ -247,18 +247,19 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 						cwd = ecwd
 					}
 				}
+				tTitle, tCustom := t.TitleSnapshot()
 				ts := daemon.MuxTerminalTabSpec{
-					CustomTitle: t.CustomTitle,
+					CustomTitle: tCustom,
 					Dir:         cwd,
 					Active:      i == activeIdx,
 				}
-				if t.CustomTitle {
-					ts.Title = t.Title
+				if tCustom {
+					ts.Title = tTitle
 				}
 				terms = append(terms, ts)
 				if i == activeIdx {
-					if t.CustomTitle {
-						leaf.Title = t.Title
+					if tCustom && len(p.Terms) == 1 {
+						leaf.Title = tTitle
 					}
 					if cwd != "" {
 						leaf.TerminalCWD = cwd
@@ -540,8 +541,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						}
 						if ti == 0 {
 							if len(p.Terms) > 0 && tspec.CustomTitle && tspec.Title != "" {
-								p.Terms[0].Title = tspec.Title
-								p.Terms[0].CustomTitle = true
+								p.Terms[0].SetTitleState(tspec.Title, true)
 							}
 							continue
 						}
@@ -587,9 +587,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						fileTasks = append(fileTasks, fileOpenTask{fc: fc, path: strings.TrimSpace(leaf.File)})
 					}
 				}
-				if ct := strings.TrimSpace(leaf.Title); ct != "" {
-					p.CustomTitle = ct
-				}
+				p.CustomTitle = strings.TrimSpace(leaf.Title)
 				return p
 			}
 

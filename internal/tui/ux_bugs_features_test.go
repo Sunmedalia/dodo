@@ -511,4 +511,13 @@ func TestPRReviewPass1TUIHardening(t *testing.T) {
 	if app3.clearSnapshotOnExit.Load() || !app3.preserveSnapshotOnExit.Load() {
 		t.Fatalf("expected RequestQuitPreservingSnapshot to set preserve=true, clear=false")
 	}
+
+	// 3. openRenameTabModal() pre-fills active tab title in standalone/mirror mode (never blank).
+	app.mgr.RenameWorkspaceTabIn(ws1.ID, 1, "MyWorkTab")
+	app.mgr.SwitchWorkspaceTab(ws1.ID, 1)
+	app.Draw()
+	app.openRenameTabModal()
+	if app.modal == nil || app.modal.Input != "MyWorkTab" {
+		t.Fatalf("expected openRenameTabModal to pre-fill 'MyWorkTab', got %+v", app.modal)
+	}
 }

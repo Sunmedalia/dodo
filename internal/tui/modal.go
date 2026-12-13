@@ -1003,19 +1003,22 @@ func (a *App) openWorkspaceTabsPicker(anchor *core.Rect) {
 }
 
 func (a *App) openRenameTabModal() {
-	wsID, tabID := a.viewScope()
-	a.openRenameTabModalFor(wsID, tabID)
+	vs := a.currentView()
+	a.openRenameTabModalFor(vs.WSID, vs.TabID)
 }
 
 func (a *App) openRenameTabModalFor(wsID, tabID int) {
 	current := ""
 	_, tabs := a.mgr.WorkspaceTabsFor(wsID, tabID)
 	for _, t := range tabs {
-		if t.ID == tabID {
+		if t.ID == tabID || (tabID == 0 && t.Active) {
 			if t.CustomTitle {
 				current = t.RawTitle
 			} else {
 				current = t.Title
+			}
+			if tabID == 0 {
+				tabID = t.ID
 			}
 			break
 		}

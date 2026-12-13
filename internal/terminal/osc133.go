@@ -418,8 +418,10 @@ if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
     __dodo_precmd_end
   }
   trap '__dodo_preexec' DEBUG
-  if [[ "${PROMPT_COMMAND:-}" != *"__dodo_precmd"* ]]; then
-    if [[ -n "${PROMPT_COMMAND:-}" ]]; then
+  if [[ "${PROMPT_COMMAND[*]:-}" != *"__dodo_precmd"* ]]; then
+    if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a "* ]]; then
+      PROMPT_COMMAND=(__dodo_precmd_start "${PROMPT_COMMAND[@]}" __dodo_precmd_end)
+    elif [[ -n "${PROMPT_COMMAND:-}" ]]; then
       PROMPT_COMMAND=$'__dodo_precmd_start\n'"${PROMPT_COMMAND}"$'\n__dodo_precmd_end'
     else
       PROMPT_COMMAND="__dodo_precmd"

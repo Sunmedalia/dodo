@@ -128,6 +128,11 @@ func (f *FilesController) RefreshFileIndex(ctx context.Context) error {
 }
 
 func (f *FilesController) RefreshTree(ctx context.Context) error {
+	if f != nil {
+		if inv, ok := f.backend.(workspace.SearchCacheInvalidator); ok {
+			inv.InvalidateSearchCachePrefix(f.root)
+		}
+	}
 	if err := f.RefreshVisibleTree(ctx); err != nil {
 		return err
 	}

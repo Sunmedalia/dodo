@@ -330,8 +330,8 @@ func (m *WorkspaceManager) muxRespawnPane(req daemon.MuxTargetRequest) (daemon.M
 	var oldSess *terminal.Session
 	if old := p.ActiveTerminal(); old != nil {
 		dir = old.Dir
-		if old.CustomTitle {
-			title = old.Title
+		if tTitle, tCustom := old.TitleSnapshot(); tCustom {
+			title = tTitle
 		}
 		for i, tab := range p.Terms {
 			if tab == old {

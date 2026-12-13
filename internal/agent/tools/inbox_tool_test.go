@@ -126,4 +126,14 @@ func TestInboxToolSchemaAndGeneratedIDCursors(t *testing.T) {
 	if !badReply.IsError {
 		t.Fatalf("expected send with bogus reply_to to error, got %+v", badReply)
 	}
+
+	// String "0" is accepted for since_id and up_to_id per schema docs.
+	zeroSince := tool.Execute(context.Background(), reader, json.RawMessage(`{"action":"list","since_id":"0"}`))
+	if zeroSince.IsError {
+		t.Fatalf("expected since_id \"0\" to succeed, got %+v", zeroSince)
+	}
+	zeroUpTo := tool.Execute(context.Background(), reader, json.RawMessage(`{"action":"ack","up_to_id":"0"}`))
+	if zeroUpTo.IsError {
+		t.Fatalf("expected up_to_id \"0\" to succeed, got %+v", zeroUpTo)
+	}
 }

@@ -280,6 +280,7 @@ func (v *agentPaneView) undo() bool {
 			v.nextPasteID = ch.ID + 1
 		}
 	}
+	v.pruneOrphanedPastedChunks()
 	v.histIdx = -1
 	v.desiredCol = -1
 	return true
@@ -304,6 +305,7 @@ func (v *agentPaneView) redo() bool {
 			v.nextPasteID = ch.ID + 1
 		}
 	}
+	v.pruneOrphanedPastedChunks()
 	v.histIdx = -1
 	v.desiredCol = -1
 	return true
@@ -788,6 +790,8 @@ func (a *App) acceptHistorySearch(ws *core.Workspace, v *agentPaneView) {
 	if v.histSearchIdx >= 0 && v.histSearchIdx < len(v.histSearchHits) {
 		v.recordUndo(editKindOther)
 		v.input = []rune(v.histSearchHits[v.histSearchIdx].text)
+		v.pastedChunks = nil
+		v.pruneOrphanedPastedChunks()
 		v.cursor = len(v.input)
 		v.histIdx = -1
 		v.desiredCol = -1

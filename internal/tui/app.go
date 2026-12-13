@@ -406,6 +406,9 @@ func New(opts AppOptions) *App {
 			a.expandAllSidebarNodes()
 		}
 	}
+	if opts.Daemon != nil && opts.Manager != nil {
+		a.InstallDaemonHandlers()
+	}
 	return a
 }
 
@@ -1972,25 +1975,13 @@ func (a *App) Run(ctx context.Context) error {
 	return nil
 }
 
-// RunDaemon runs the workbench attached to a background daemon.Server, supporting
-// headless startup, concurrent multi-terminal synchronized attach/detach, and live
-// `dodo mux` control RPCs.
-func (a *App) RunDaemon(ctx context.Context) error {
-	if a.daemon == nil {
-		return a.Run(ctx)
+// InstallDaemonHandlers binds control, subscribe, and shutdown RPC handlers plus
+// initial daemon state onto a.daemon. Safe to invoke before daemon.Server.Start
+// so clients waking from SignalReady never race handler installation.
+func (a *App) InstallDaemonHandlers() {
+	if a.daemon == nil || a.mgr == nil {
+		return
 	}
-	defer a.Close()
-	a.mirror = newMirrorScreen()
-	a.mirror.setPolicy(a.cfg.WindowSizePolicy)
-	a.screen = nil
-	a.setAttachedClientCount(0)
-	a.loopRunning.Store(true)
-	defer a.loopRunning.Store(false)
-	if a.mgr != nil {
-		a.mgr.SetTerminalDataReadyHandler(a.signalTerminalDataReady)
-		defer a.mgr.SetTerminalDataReadyHandler(nil)
-	}
-
 	a.daemon.SetControlHandler(a.mgr.HandleControlRPC)
 	a.daemon.SetSubscribeHandler(a.mgr.HandleSubscribeRPC)
 	a.daemon.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {
@@ -2019,6 +2010,28 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		return nil
 	})
 	a.updateDaemonState(0)
+}
+
+// RunDaemon runs the workbench attached to a background daemon.Server, supporting
+// headless startup, concurrent multi-terminal synchronized attach/detach, and live
+// `dodo mux` control RPCs.
+func (a *App) RunDaemon(ctx context.Context) error {
+	if a.daemon == nil {
+		return a.Run(ctx)
+	}
+	defer a.Close()
+	a.mirror = newMirrorScreen()
+	a.mirror.setPolicy(a.cfg.WindowSizePolicy)
+	a.screen = nil
+	a.setAttachedClientCount(0)
+	a.loopRunning.Store(true)
+	defer a.loopRunning.Store(false)
+	if a.mgr != nil {
+		a.mgr.SetTerminalDataReadyHandler(a.signalTerminalDataReady)
+		defer a.mgr.SetTerminalDataReadyHandler(nil)
+	}
+
+	a.InstallDaemonHandlers()
 
 	clientEvCh := make(chan clientEvent, 128)
 
@@ -2392,9 +2405,6 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			a.RequestQuitPreservingSnapshot()
 			return nil
 		case <-a.daemon.ShutdownCh():
-			if !a.preserveSnapshotOnExit.Load() {
-				a.clearSnapshotOnExit.Store(true)
-			}
 			return nil
 		case <-a.quitCh:
 			return nil

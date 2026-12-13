@@ -98,65 +98,6 @@ func countLayoutLeaves(n *daemon.MuxLayoutNodeSpec) int {
 	return 1
 }
 
-func dumpLayoutNodeLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode) *daemon.MuxLayoutNodeSpec {
-	if n == nil {
-		return nil
-	}
-	if n.IsLeaf() {
-		leaf := &daemon.MuxLayoutNodeSpec{
-			Focused: tab.ActivePaneID == n.PaneID,
-		}
-		if p := ws.Panes[n.PaneID]; p != nil {
-			leaf.Kind = string(p.Kind)
-			switch p.Kind {
-			case PaneTerminal:
-				if t := p.ActiveTerminal(); t != nil {
-					if title, custom := t.TitleSnapshot(); custom {
-						leaf.Title = title
-					}
-					cwd := t.Dir
-					if t.Session != nil {
-						t.VTMu.Lock()
-						if t.Session.CWD != "" {
-							cwd = t.Session.CWD
-						}
-						t.VTMu.Unlock()
-					}
-					if cwd != "" && cwd != ws.Root {
-						leaf.Dir = cwd
-					}
-				}
-			case PaneAgent:
-				if p.Agent != nil {
-					leaf.AgentID = p.Agent.Snapshot().AgentID
-				}
-			case PaneFiles:
-				fc := p.Files
-				if fc == nil {
-					fc = ws.Files
-				}
-				if snap := fc.Snapshot(); snap.RelPath != "" {
-					leaf.File = snap.RelPath
-				}
-			}
-			if leaf.Title == "" && strings.TrimSpace(p.CustomTitle) != "" {
-				leaf.Title = strings.TrimSpace(p.CustomTitle)
-			}
-		}
-		return leaf
-	}
-	axis := "horizontal"
-	if n.Axis == SplitVertical {
-		axis = "vertical"
-	}
-	return &daemon.MuxLayoutNodeSpec{
-		Axis:  axis,
-		Ratio: n.Ratio,
-		Left:  dumpLayoutNodeLocked(ws, tab, n.Left),
-		Right: dumpLayoutNodeLocked(ws, tab, n.Right),
-	}
-}
-
 func validateLayoutNodeSpec(n *daemon.MuxLayoutNodeSpec, baseRoot string) error {
 	if n == nil {
 		return fmt.Errorf("layout node cannot be nil")

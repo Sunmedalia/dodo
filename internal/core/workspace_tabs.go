@@ -390,6 +390,7 @@ func tabStatusLocked(ws *Workspace, tab *WorkspaceTab, index int) WorkspaceTabSt
 		}
 		ps, rc, pc, errFlag := paneStatusLocked(p, pid == tab.ActivePaneID, false)
 		ps.Tag = fmt.Sprintf("%d%s", index+1, paneLetter(panePos))
+		ps.FullTag = fmt.Sprintf("%d:%s", ws.ID, ps.Tag)
 		panePos++
 		ts.Panes = append(ts.Panes, ps)
 		ts.RunningCount += rc
@@ -408,6 +409,7 @@ func tabStatusLocked(ws *Workspace, tab *WorkspaceTab, index int) WorkspaceTabSt
 		}
 		ps, rc, pc, errFlag := paneStatusLocked(p, false, true)
 		ps.Tag = fmt.Sprintf("%d%s", index+1, paneLetter(panePos))
+		ps.FullTag = fmt.Sprintf("%d:%s", ws.ID, ps.Tag)
 		panePos++
 		ts.Panes = append(ts.Panes, ps)
 		ts.RunningCount += rc

@@ -804,6 +804,9 @@ func stopDaemonWithOptions(info Info, opts ShutdownOptions) error {
 		}
 	}
 	if reqErr != nil {
+		if info.PID <= 0 {
+			return reqErr
+		}
 		if !processAlive(info.PID) {
 			RemoveFiles(info.SocketPath, info.MetaPath)
 			return nil
@@ -820,12 +823,22 @@ func stopDaemonWithOptions(info Info, opts ShutdownOptions) error {
 	} else {
 		deadline := time.Now().Add(timeout)
 		for time.Now().Before(deadline) {
-			if !processAlive(info.PID) {
-				RemoveFiles(info.SocketPath, info.MetaPath)
-				return nil
+			if info.PID > 0 {
+				if !processAlive(info.PID) {
+					RemoveFiles(info.SocketPath, info.MetaPath)
+					return nil
+				}
+			} else {
+				if _, perr := Ping(info.SocketPath, 150*time.Millisecond); perr != nil {
+					RemoveFiles(info.SocketPath, info.MetaPath)
+					return nil
+				}
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
+	}
+	if info.PID <= 0 {
+		return fmt.Errorf("daemon %s did not exit within %s", info.ID, timeout)
 	}
 	if err := terminateProcess(info.PID); err != nil && processAlive(info.PID) {
 		return err

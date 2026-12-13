@@ -166,14 +166,25 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 	}
 	dirty := false
 	if !e.Focused {
-		// Cancel in-flight pointer drags on window focus loss so releases outside
-		// the terminal window never leave stale drag state or trigger stale swaps.
-		if a.dragSidebar || a.dragDivider != nil || a.dragScrollbar != nil || a.dragTab != nil || a.dragPane != nil {
+		// Cancel this client's in-flight pointer drags on window focus loss so
+		// releases outside the terminal window never leave stale drag state,
+		// without interrupting another attached client's active drag.
+		owner := a.activeClientID
+		if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID == owner {
 			a.dragSidebar = false
 			a.dragDivider = nil
 			a.dragClientID = 0
+			dirty = true
+		}
+		if a.dragScrollbar != nil && a.dragScrollbar.clientID == owner {
 			a.dragScrollbar = nil
+			dirty = true
+		}
+		if a.dragTab != nil && a.dragTab.clientID == owner {
 			a.dragTab = nil
+			dirty = true
+		}
+		if a.dragPane != nil && a.dragPane.clientID == owner {
 			a.dragPane = nil
 			dirty = true
 		}
@@ -364,6 +375,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 			if v.searchInput.Insert(text) {
 				v.search = v.searchInput.Value()
 				v.selected = 0
+				v.selectedID = 0
 				v.scroll = 0
 			}
 		}
@@ -1053,16 +1065,19 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			a.dragPane = nil
 			if wasDragging {
 				dstID := 0
+				srcInView := false
 				vsNow := a.currentView()
 				if vsNow.WS != nil && vsNow.WSID == srcWS && vsNow.TabID == srcTab && vsNow.ZoomedPaneID == 0 {
 					for _, id := range vsNow.LeafIDs {
+						if id == srcID {
+							srcInView = true
+						}
 						if p := vsNow.WS.Panes[id]; p != nil && a.paneRect(p).Contains(x, y) {
 							dstID = id
-							break
 						}
 					}
 				}
-				if dstID != 0 && dstID != srcID {
+				if srcInView && dstID != 0 && dstID != srcID {
 					if err := a.mgr.SwapPanes(srcID, dstID); err == nil {
 						a.focusPane(srcID)
 						a.SyncFocusWithActivePane()
@@ -1701,11 +1716,13 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 			if iv.detailID != 0 {
 				iv.detailScroll = max(0, iv.detailScroll+delta)
 			} else {
+				filtered := filterInboxMessages(a.inboxAllNewestFirst(), iv.filterKind, iv.search)
+				iv.syncSelection(filtered)
 				step := 1
 				if delta < 0 {
 					step = -1
 				}
-				iv.selected = max(0, iv.selected+step)
+				iv.setSelectedIndex(filtered, iv.selected+step)
 			}
 		}
 		return

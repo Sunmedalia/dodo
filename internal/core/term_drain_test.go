@@ -329,6 +329,7 @@ func TestOSCNotificationDuringConcurrentSnapshotAndWritersDoesNotDeadlock(t *tes
 	// Verify notifications actually arrived asynchronously in Inbox.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
+		mgr.DrainAllTerminals(DefaultTerminalDrainBytes)
 		msgs := mgr.ListInbox(inbox.Filter{Limit: 10})
 		if len(msgs) > 0 {
 			return

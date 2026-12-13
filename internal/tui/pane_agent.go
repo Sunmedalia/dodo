@@ -1245,7 +1245,8 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	}
 
 	// Dismiss collapsed paste preview popover on Escape without deleting the pasted content.
-	if name == "escape" && (v.pastePreviewID != 0 || v.pastePreviewHoverID != 0) {
+	if name == "escape" && ((v.pastePreviewID != 0 && v.pastedChunkByID(v.pastePreviewID) != nil) ||
+		(v.pastePreviewHoverID != 0 && v.pastePreviewHoverID != v.pastePreviewDismissedID && v.pastedChunkByID(v.pastePreviewHoverID) != nil)) {
 		v.lastEscAt = time.Time{}
 		v.dismissPastePreview()
 		return
@@ -1490,6 +1491,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			}
 			v.input = []rune(v.history[v.histIdx])
 			v.pastedChunks = nil
+			v.pruneOrphanedPastedChunks()
 			v.cursor = len(v.input)
 			v.desiredCol = -1
 			a.refreshAgentAutocomplete(ws, v)
@@ -1505,6 +1507,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 				v.histIdx++
 				v.input = []rune(v.history[v.histIdx])
 				v.pastedChunks = nil
+				v.pruneOrphanedPastedChunks()
 			} else {
 				v.histIdx = -1
 				if v.histDraftSaved {
@@ -1516,6 +1519,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 					v.input = nil
 					v.pastedChunks = nil
 				}
+				v.pruneOrphanedPastedChunks()
 			}
 			v.cursor = len(v.input)
 			v.desiredCol = -1
@@ -1724,6 +1728,7 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 		v.input = nil
 		v.cursor = 0
 		v.pastedChunks = nil
+		v.histDraftPastedChunks = nil
 		v.nextPasteID = 0
 		v.pastePreviewID = 0
 		v.pastePreviewHoverID = 0

@@ -66,7 +66,9 @@ func looksLikeHostCWDTitle(title, cwd string) bool {
 // isGenericShellTitle reports whether a terminal pane title is just a bare
 // shell name (e.g. "zsh", "bash") that duplicates the PROC/AGENT column.
 func isGenericShellTitle(title string) bool {
-	switch strings.ToLower(strings.TrimSpace(title)) {
+	s := strings.ToLower(strings.TrimSpace(title))
+	s = strings.TrimSuffix(s, ".exe")
+	switch s {
 	case "", "sh", "zsh", "bash", "fish", "dash", "ksh", "tcsh", "csh", "ash", "nu", "pwsh", "powershell", "cmd", "terminal", "term":
 		return true
 	default:
@@ -460,7 +462,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 				if !msg.IsReadBy("human") {
 					mark = "*"
 				}
-				fmt.Fprintf(&sb, "%s #%d [%s] (%s) %s\n", mark, msg.ID, msg.From, msg.Kind, msg.Summary())
+				fmt.Fprintf(&sb, "%s %s [%s] (%s) %s\n", mark, msg.DisplayID(), msg.From, msg.Kind, msg.Summary())
 			}
 			text = strings.TrimRight(sb.String(), "\n")
 		}
