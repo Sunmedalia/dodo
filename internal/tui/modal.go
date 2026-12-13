@@ -634,6 +634,15 @@ func (a *App) openCommandPalette() {
 		)
 	}
 	items = append(items,
+		ModalItem{Label: "Terminal: Enter Copy Mode", Detail: "Vi scrollback navigation, visual selection & copy", Badge: "Ctrl+Space [", Action: func() {
+			a.enterTerminalCopyMode(false, false, false)
+		}},
+		ModalItem{Label: "Terminal: Search Scrollback (Regex)", Detail: "Regex search across full terminal scrollback", Badge: "Ctrl+Space /", Action: func() {
+			a.enterTerminalCopyMode(true, false, false)
+		}},
+		ModalItem{Label: "Terminal: Quick-Hint URLs & Files", Detail: "Jump to file:line in Files pane or open URL", Badge: "Ctrl+Space u", Action: func() {
+			a.enterTerminalCopyMode(false, false, true)
+		}},
 		ModalItem{Label: "Session: Save Workbench Snapshot", Detail: "Persist workspaces, tabs, hidden panes, CWDs & Agent sessions", Action: func() {
 			a.saveSessionSnapshotNow()
 		}},

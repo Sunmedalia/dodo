@@ -58,6 +58,8 @@ type StartOptions struct {
 	// TargetHost optionally names the remote SSH host hosting the PTY so OSC 7
 	// URIs carrying that hostname are accepted.
 	TargetHost string
+	// DisableShellIntegration opts out of zero-config OSC 133 + OSC 7 injection.
+	DisableShellIntegration bool
 	// OnDataReady is invoked at most once per coalesced output batch when bytes
 	// are buffered and waiting for DrainOutput. Mutually exclusive with OnOutput.
 	OnDataReady func()
@@ -67,6 +69,8 @@ type StartOptions struct {
 	OnBell            func()
 	OnClipboard       func(string)
 	OnCommandFinished func(exitCode int, hasCode bool)
+	OnProgress        func(ProgressInfo)
+	OnNotification    func(Notification)
 }
 
 // InputOptions controls how programmatic text (such as plugin output) is
@@ -168,9 +172,13 @@ type Session struct {
 	kittyStacks       [2]kittyStack
 	modifyOtherKeys   int
 	osc133            osc133Tracker
+	osc99             osc99Tracker
+	progress          ProgressInfo
 	onBell            func()
 	onClipboard       func(string)
 	onCommandFinished func(exitCode int, hasCode bool)
+	onProgress        func(ProgressInfo)
+	onNotification    func(Notification)
 }
 
 // Start launches a shell session using the legacy streaming output callback.
@@ -244,7 +252,8 @@ func StartWithOptions(opts StartOptions) (*Session, error) {
 		}
 	}
 
-	rw, f, cmd, local, err := startLocalPTY(shell, opts.Args, opts.Dir, env, w, h)
+	args, env := prepareShellIntegration(shell, opts.Args, env, !opts.DisableShellIntegration)
+	rw, f, cmd, local, err := startLocalPTY(shell, args, opts.Dir, env, w, h)
 	if err != nil {
 		return nil, err
 	}
@@ -316,6 +325,8 @@ func startSession(rw io.ReadWriter, f *os.File, cmd *exec.Cmd, local *localPTY, 
 		onBell:            opts.OnBell,
 		onClipboard:       opts.OnClipboard,
 		onCommandFinished: opts.OnCommandFinished,
+		onProgress:        opts.OnProgress,
+		onNotification:    opts.OnNotification,
 	}
 	s.outCond = sync.NewCond(&s.outMu)
 	s.VT.SetScrollbackSize(scrollback)
@@ -495,12 +506,18 @@ func (s *Session) registerHandlers() {
 		s.AltScroll = true
 		clear(s.mouseModes)
 		s.MouseReporting = false
+		s.progress = ProgressInfo{}
 		s.stateMu.Unlock()
 		s.osc133.reset()
+		s.osc99.reset()
 		return false
 	})
 	// OSC 133 shell integration (FinalTerm / Kitty / Ghostty / WezTerm).
 	s.VT.RegisterOscHandler(133, s.handleOSC133)
+	// Modern OSC 9 (iTerm2 notify & ConEmu/WT 9;4 progress), OSC 99 (Kitty notify), OSC 777 (VTE notify).
+	s.VT.RegisterOscHandler(9, s.handleOSC9)
+	s.VT.RegisterOscHandler(99, s.handleOSC99)
+	s.VT.RegisterOscHandler(777, s.handleOSC777)
 	// OSC 52 write-only clipboard support (never answer '?' read queries).
 	s.VT.RegisterOscHandler(52, func(data []byte) bool {
 		if s.onClipboard == nil {
@@ -811,6 +828,17 @@ func (s *Session) BracketedPasteEnabled() bool {
 	on := s.BracketedPaste
 	s.stateMu.RUnlock()
 	return on
+}
+
+// ProgressState returns the latest OSC 9;4 progress indicator safely from any goroutine.
+func (s *Session) ProgressState() ProgressInfo {
+	if s == nil {
+		return ProgressInfo{}
+	}
+	s.stateMu.RLock()
+	p := s.progress
+	s.stateMu.RUnlock()
+	return p
 }
 
 // AltScreenActive reports whether the alternate screen buffer is active safely from any goroutine.

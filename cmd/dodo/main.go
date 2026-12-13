@@ -237,6 +237,21 @@ func runStandalone(cfg config.Config, target string) error {
 				app.NotifyTerm()
 			}
 		},
+		OnTermClipboard: func(text string) {
+			if app != nil {
+				app.HandleTermClipboard(text)
+			}
+		},
+		OnTermNotify: func(title, body string) {
+			if app != nil {
+				app.HandleTermNotification(title, body)
+			}
+		},
+		OnTermProgress: func(info terminal.ProgressInfo) {
+			if app != nil {
+				app.HandleTermProgress(info)
+			}
+		},
 	})
 	defer mgr.Close()
 
@@ -369,6 +384,21 @@ func runDaemonServer(cfgPath string, headless, noSession bool, id, sockPath, met
 		OnTermOutput: func() {
 			if app != nil {
 				app.NotifyTerm()
+			}
+		},
+		OnTermClipboard: func(text string) {
+			if app != nil {
+				app.HandleTermClipboard(text)
+			}
+		},
+		OnTermNotify: func(title, body string) {
+			if app != nil {
+				app.HandleTermNotification(title, body)
+			}
+		},
+		OnTermProgress: func(info terminal.ProgressInfo) {
+			if app != nil {
+				app.HandleTermProgress(info)
 			}
 		},
 	})

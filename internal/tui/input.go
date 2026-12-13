@@ -347,6 +347,15 @@ func (a *App) handlePrefixChord(name string) bool {
 		return a.handleGlobalKey("alt+l")
 	case "q":
 		return a.handleGlobalKey("ctrl+q")
+	case "[":
+		a.enterTerminalCopyMode(false, false, false)
+		return true
+	case "/":
+		a.enterTerminalCopyMode(true, false, false)
+		return true
+	case "u":
+		a.enterTerminalCopyMode(false, false, true)
+		return true
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		return a.handleGlobalKey("alt+" + name)
 	}
@@ -587,6 +596,25 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 			if p := ws.Panes[id]; p != nil && p.Rect.Contains(x, y) {
 				a.mgr.FocusPane(p.ID)
 				a.SyncFocusWithActivePane()
+				// Ctrl/Meta+Click opens an OSC 8 hyperlink embedded at the clicked terminal cell.
+				if p.Kind == core.PaneTerminal && e.Modifiers()&(tcell.ModCtrl|tcell.ModMeta) != 0 {
+					v := a.termView(p.ID)
+					if tab := p.ActiveTerminal(); tab != nil && tab.Session != nil && v.lastInnerRect.Contains(x, y) {
+						col := x - v.lastInnerRect.X
+						row := y - v.lastInnerRect.Y
+						tab.VTMu.Lock()
+						sbLen := tab.Session.VT.ScrollbackLen()
+						cell := termAbsCellAtLocked(tab.Session, sbLen, sbLen-tab.Scroll+row, col)
+						linkURL := ""
+						if cell != nil {
+							linkURL = cell.Link.URL
+						}
+						tab.VTMu.Unlock()
+						if linkURL != "" {
+							a.openTerminalURL(linkURL)
+						}
+					}
+				}
 				return
 			}
 		}

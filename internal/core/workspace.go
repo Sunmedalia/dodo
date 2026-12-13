@@ -33,6 +33,7 @@ type TerminalTab struct {
 	ExitCode    int
 	ExitErr     error
 	Scroll      int // lines scrolled up into scrollback (0 = live bottom)
+	UnreadAlert atomic.Bool
 }
 
 type terminalSpawnOpts struct {
@@ -238,24 +239,30 @@ type ManagerOptions struct {
 	DaemonID    string
 	DaemonSock  string
 	InboxPath    string // optional override for shared inbox JSONL persistence
-	OnChange     func()
-	OnTermOutput func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
-	SkipTermPTY  bool   // for lightweight unit tests that don't spawn a shell
+	OnChange        func()
+	OnTermOutput    func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
+	OnTermClipboard func(text string)
+	OnTermNotify    func(title, body string)
+	OnTermProgress  func(p terminal.ProgressInfo)
+	SkipTermPTY     bool // for lightweight unit tests that don't spawn a shell
 }
 
 // WorkspaceManager is the single source of truth for all workspaces, panes,
 // agents, terminals, diff reviews, and file previews.
 type WorkspaceManager struct {
-	mu           sync.RWMutex
-	root         string
-	cfg          config.Config
-	backend      workspace.Backend
-	daemonID     string
-	daemonSock   string
-	sessionPath  string
-	onChange     func()
-	onTermOutput func()
-	skipTermPTY  bool
+	mu              sync.RWMutex
+	root            string
+	cfg             config.Config
+	backend         workspace.Backend
+	daemonID        string
+	daemonSock      string
+	sessionPath     string
+	onChange        func()
+	onTermOutput    func()
+	onTermClipboard func(string)
+	onTermNotify    func(title, body string)
+	onTermProgress  func(terminal.ProgressInfo)
+	skipTermPTY     bool
 
 	uiAttached    atomic.Bool
 	drainOnce     sync.Once
@@ -311,9 +318,12 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		backend:      backend,
 		daemonID:     opts.DaemonID,
 		daemonSock:   opts.DaemonSock,
-		onChange:     opts.OnChange,
-		onTermOutput: opts.OnTermOutput,
-		skipTermPTY:  opts.SkipTermPTY,
+		onChange:        opts.OnChange,
+		onTermOutput:    opts.OnTermOutput,
+		onTermClipboard: opts.OnTermClipboard,
+		onTermNotify:    opts.OnTermNotify,
+		onTermProgress:  opts.OnTermProgress,
+		skipTermPTY:     opts.SkipTermPTY,
 		drainCh:      make(chan struct{}, 1),
 		drainStop:    make(chan struct{}),
 		drainDone:    make(chan struct{}),
@@ -584,17 +594,67 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		}
 		defaultFG, defaultBG := themeDefaultColors(m.cfg.Theme)
 		opts := terminal.StartOptions{
-			Shell:           shell,
-			Args:            m.cfg.ShellArgs,
-			Dir:             dir,
-			Width:           100,
-			Height:          30,
-			ScrollbackLines: m.cfg.TerminalScrollback,
-			DefaultFG:       defaultFG,
-			DefaultBG:       defaultBG,
-			Env:             env,
+			Shell:                   shell,
+			Args:                    m.cfg.ShellArgs,
+			Dir:                     dir,
+			Width:                   100,
+			Height:                  30,
+			ScrollbackLines:         m.cfg.TerminalScrollback,
+			DefaultFG:               defaultFG,
+			DefaultBG:               defaultBG,
+			Env:                     env,
+			DisableShellIntegration: !m.cfg.ShellIntegrationEnabled(),
 			OnDataReady: func() {
 				m.onTerminalDataReady(wsID, paneID, tab)
+			},
+			OnClipboard: func(text string) {
+				if m.onTermClipboard != nil {
+					m.onTermClipboard(text)
+				}
+			},
+			OnProgress: func(info terminal.ProgressInfo) {
+				m.publishEvent(daemon.MuxEvent{
+					Type:        "pane.progress",
+					WorkspaceID: wsID,
+					TabID:       wsTabID,
+					PaneID:      paneID,
+					Detail:      fmt.Sprintf("%d:%d", int(info.State), info.Percent),
+				})
+				if m.onTermProgress != nil {
+					m.onTermProgress(info)
+				}
+				m.emitTermOutput()
+			},
+			OnNotification: func(n terminal.Notification) {
+				tab.UnreadAlert.Store(true)
+				title := n.Title
+				if title == "" {
+					title = "Terminal %" + strconv.Itoa(paneID)
+				}
+				m.publishEvent(daemon.MuxEvent{
+					Type:        "pane.notify",
+					WorkspaceID: wsID,
+					TabID:       wsTabID,
+					PaneID:      paneID,
+					Detail:      n.Source,
+					Text:        strings.TrimSpace(title + ": " + n.Body),
+				})
+				if m.cfg.TerminalNotificationsToInbox() {
+					_ = m.PostInbox(inbox.Message{
+						WorkspaceID: wsID,
+						PaneID:      paneID,
+						From:        "terminal",
+						To:          "human",
+						Kind:        "alert",
+						Event:       "terminal.notify",
+						Title:       title,
+						Body:        n.Body,
+					})
+				}
+				if m.onTermNotify != nil {
+					m.onTermNotify(title, n.Body)
+				}
+				m.emitChange()
 			},
 			OnBell: func() {
 				m.publishEvent(daemon.MuxEvent{

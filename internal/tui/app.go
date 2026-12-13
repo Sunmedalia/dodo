@@ -128,6 +128,7 @@ type App struct {
 	filesViews      map[int]*filesPaneView
 	configViews     map[int]*configPaneView
 	inboxViews      map[int]*inboxPaneView
+	termViews       map[int]*termPaneView
 	prStates        map[string]*prState // gh pull request cache keyed by workspace root
 	prSeq           uint64              // monotonic gh request id; rejects stale results
 	harnessDetectFn func(config.HarnessDetectOptions) []config.ExternalHarnessStatus
@@ -213,6 +214,7 @@ func New(opts AppOptions) *App {
 		filesViews:      map[int]*filesPaneView{},
 		configViews:     map[int]*configPaneView{},
 		inboxViews:      map[int]*inboxPaneView{},
+		termViews:       map[int]*termPaneView{},
 		notifyCh:        make(chan struct{}, 1),
 		termNotifyCh:    make(chan struct{}, 1),
 		postCh:          make(chan func(), 64),
@@ -1302,13 +1304,18 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews) == 0 {
+	if len(a.agentViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.termViews) == 0 {
 		return
 	}
 	live := make(map[int]struct{})
 	for _, ws := range a.mgr.Workspaces() {
 		for id := range ws.Panes {
 			live[id] = struct{}{}
+		}
+	}
+	for id := range a.termViews {
+		if _, ok := live[id]; !ok {
+			delete(a.termViews, id)
 		}
 	}
 	for id := range a.agentViews {

@@ -44,7 +44,10 @@ type osc133Tracker struct {
 	lastCmdANSI        []string
 	lastCmdPlainJoined []string
 	lastCmdANSIJoined  []string
+	promptRows         []int
 }
+
+const maxRecordedPromptRows = 1000
 
 func (o *osc133Tracker) snapshot() OSC133Snapshot {
 	o.mu.RLock()
@@ -72,7 +75,20 @@ func (o *osc133Tracker) reset() {
 	o.lastCmdANSI = nil
 	o.lastCmdPlainJoined = nil
 	o.lastCmdANSIJoined = nil
+	o.promptRows = nil
 	o.mu.Unlock()
+}
+
+// PromptRows returns recorded absolute row indices of OSC 133;A prompt markers
+// for Copy Mode prompt-to-prompt jumping.
+func (s *Session) PromptRows() []int {
+	if s == nil {
+		return nil
+	}
+	s.osc133.mu.RLock()
+	out := append([]int(nil), s.osc133.promptRows...)
+	s.osc133.mu.RUnlock()
+	return out
 }
 
 // OSC133State returns a thread-safe snapshot of the session's OSC 133 shell
@@ -169,9 +185,18 @@ func (s *Session) handleOSC133(data []byte) bool {
 
 	switch marker {
 	case "A":
+		absRow, _ := s.currentAbsCursorRow()
 		s.osc133.mu.Lock()
 		s.osc133.supported = true
 		s.osc133.state = ShellStatePrompt
+		if len(s.osc133.promptRows) == 0 || s.osc133.promptRows[len(s.osc133.promptRows)-1] != absRow {
+			if len(s.osc133.promptRows) >= maxRecordedPromptRows {
+				copy(s.osc133.promptRows, s.osc133.promptRows[1:])
+				s.osc133.promptRows[len(s.osc133.promptRows)-1] = absRow
+			} else {
+				s.osc133.promptRows = append(s.osc133.promptRows, absRow)
+			}
+		}
 		s.osc133.mu.Unlock()
 	case "B":
 		s.osc133.mu.Lock()
@@ -378,7 +403,27 @@ if not set -q __DODO_SHELL_INTEGRATION
 end
 `, nil
 
+	case "pwsh", "powershell":
+		return `# Dodo Mux shell integration for PowerShell (OSC 133 + OSC 7)
+if (-not $global:__DodoShellIntegration) {
+  $global:__DodoShellIntegration = $true
+  $global:__DodoOrigPrompt = $function:prompt
+  function global:prompt {
+    $ec = $LASTEXITCODE
+    if ($null -eq $ec) { $ec = 0 }
+    $esc = [char]27
+    $out = "${esc}]133;D;${ec}${esc}\"
+    $cwd = (Get-Location).ProviderPath
+    $out += "${esc}]7;file://$($env:COMPUTERNAME)/$($cwd -replace '\\','/')${esc}\"
+    $out += "${esc}]133;A${esc}\"
+    if ($global:__DodoOrigPrompt) { $out += (& $global:__DodoOrigPrompt) } else { $out += "PS $cwd> " }
+    $out += "${esc}]133;B${esc}\"
+    return $out
+  }
+}
+`, nil
+
 	default:
-		return "", fmt.Errorf("unsupported shell %q (supported: zsh, bash, fish)", shell)
+		return "", fmt.Errorf("unsupported shell %q (supported: zsh, bash, fish, pwsh)", shell)
 	}
 }
