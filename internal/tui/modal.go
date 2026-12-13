@@ -46,6 +46,7 @@ type Modal struct {
 	Dropdown bool
 	Anchor   *core.Rect
 	NoBack   bool
+	Loading  bool
 
 	rect           core.Rect
 	mouseSelect    bool
@@ -171,10 +172,10 @@ func (a *App) drawModal(screenW, screenH int) {
 	}
 	w := min(78, screenW-2, max(36, screenW-8))
 	listH := min(14, max(0, len(m.Visible)))
-	if len(m.Items) > 0 && listH == 0 {
-		listH = 1 // show "No matches"
+	if (len(m.Items) > 0 || m.Loading) && listH == 0 {
+		listH = 1 // show "No matches" or loading spinner
 	}
-	showInput := !(len(m.BodyLines) > 0 && !m.Filterable && m.OnSubmit == nil)
+	showInput := m.Filterable || m.OnSubmit != nil
 	bodyH := 0
 	if len(m.BodyLines) > 0 {
 		bodyH = min(12, len(m.BodyLines))
@@ -211,11 +212,30 @@ func (a *App) drawModal(screenW, screenH int) {
 	if len(a.modalStack) > 0 {
 		escBadge = "Esc back"
 	}
-	inner := a.drawPaneFrame(m.rect, m.Title, escBadge, a.styles.Muted, true, 0)
+	headerBadge := escBadge
+	headerBadgeSt := a.styles.Muted
+	switch {
+	case m.Loading:
+		headerBadge = spinnerGlyph(a.animFrame, a.ascii) + " loading"
+		headerBadgeSt = a.styles.Accent.Bold(true)
+	case len(m.Items) > 0:
+		visN := len(m.Visible)
+		totN := len(m.Items)
+		var countBadge string
+		if visN == 0 {
+			countBadge = fmt.Sprintf("0/%d", totN)
+		} else if visN != totN {
+			countBadge = fmt.Sprintf("%d/%d (%d)", m.Selected+1, visN, totN)
+		} else {
+			countBadge = fmt.Sprintf("%d/%d", m.Selected+1, totN)
+		}
+		headerBadge = countBadge + a.dotSep() + escBadge
+	}
+	inner := a.drawPaneFrame(m.rect, m.Title, headerBadge, headerBadgeSt, true, 0)
 
 	curY := inner.Y
 	if showInput {
-		// Input field row
+		// Input field row with horizontal cursor-following panning
 		inR := core.Rect{X: inner.X + 1, Y: curY, W: max(0, inner.W-2), H: 1}
 		a.fill(inR, a.styles.Surface)
 		m.textInput.SyncFrom(m.Input)
@@ -224,7 +244,7 @@ func (a *App) drawModal(screenW, screenH int) {
 			inR.X+1, inR.Y, max(0, inR.W-2),
 			a.styles.Surface.Foreground(a.palette.FG),
 			a.styles.Surface.Foreground(a.palette.Muted),
-			m.Placeholder,
+			a.cleanASCII(m.Placeholder),
 			m.Secret,
 		)
 		if a.screen != nil {
@@ -238,7 +258,7 @@ func (a *App) drawModal(screenW, screenH int) {
 		for i := 0; i < bodyH; i++ {
 			line := m.BodyLines[i]
 			if i == bodyH-1 && bodyH < len(m.BodyLines) {
-				line = fmt.Sprintf("… (+%d more)", len(m.BodyLines)-bodyH+1)
+				line = fmt.Sprintf("%s (+%d more)", a.ellipsis(), len(m.BodyLines)-bodyH+1)
 			}
 			st := a.styles.Raised.Foreground(a.palette.FG)
 			trim := strings.TrimSpace(line)
@@ -250,14 +270,16 @@ func (a *App) drawModal(screenW, screenH int) {
 			case strings.HasPrefix(trim, "("), strings.HasPrefix(trim, "Note:"):
 				st = a.styles.Raised.Foreground(a.palette.Muted)
 			}
-			a.put(inner.X+1, curY+i, bodyW, fitLabel(line, bodyW), st)
+			a.put(inner.X+1, curY+i, bodyW, a.fit(a.cleanASCII(line), bodyW), st)
 		}
 		curY += bodyH + 1
 	}
 
-	// Items list
+	// Items list with scrollbar
 	listY := curY
-	if len(m.Items) > 0 {
+	if m.Loading && len(m.Items) == 0 {
+		a.put(inner.X+2, listY, max(0, inner.W-4), spinnerGlyph(a.animFrame, a.ascii)+" Loading"+a.ellipsis(), a.styles.Accent)
+	} else if len(m.Items) > 0 {
 		if len(m.Visible) == 0 {
 			a.put(inner.X+2, listY, max(0, inner.W-4), "No matching items", a.styles.Muted)
 		} else {
@@ -266,8 +288,14 @@ func (a *App) drawModal(screenW, screenH int) {
 				start = m.Selected - listH + 1
 			}
 			rows := min(listH, len(m.Visible)-start)
-			m.itemRect = core.Rect{X: inner.X + 1, Y: listY, W: max(0, inner.W-2), H: rows}
+			hasSB := len(m.Visible) > listH && inner.W > 12
+			itemW := max(0, inner.W-2)
+			if hasSB {
+				itemW = max(0, itemW-1)
+			}
+			m.itemRect = core.Rect{X: inner.X + 1, Y: listY, W: itemW, H: rows}
 			m.firstItem = start
+			sep := a.wideDotSep()
 			for row := 0; row < rows; row++ {
 				idx := start + row
 				it := m.Visible[idx]
@@ -278,36 +306,42 @@ func (a *App) drawModal(screenW, screenH int) {
 					a.fill(rowR, st)
 				}
 				bw := 0
-				if it.Badge != "" {
-					bw = displayWidth(it.Badge) + 2
-					a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+it.Badge+" ", st.Foreground(a.palette.Accent))
+				badge := a.cleanASCII(it.Badge)
+				if badge != "" {
+					bw = displayWidth(badge) + 2
+					a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+badge+" ", st.Foreground(a.palette.Accent))
 				}
 				avail := max(4, rowR.W-bw-2)
+				lbl := a.cleanASCII(it.Label)
+				det := a.cleanASCII(it.Detail)
 				var hi []int
 				if idx < len(m.visibleMatches) {
 					hi = m.visibleMatches[idx]
 				}
 				hiSt := st.Foreground(a.palette.Accent).Bold(true)
-				if it.Detail != "" {
-					lw := a.putHighlighted(rowR.X+1, rowR.Y, avail, it.Label, hi, st, hiSt)
+				if det != "" {
+					lw := a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
 					rem := avail - lw
 					if rem > 5 {
 						detailSt := st.Foreground(a.palette.Muted)
 						if idx == m.Selected {
 							detailSt = st
 						}
-						a.put(rowR.X+1+lw, rowR.Y, rem, fitLabel("  ·  "+it.Detail, rem), detailSt)
+						a.put(rowR.X+1+lw, rowR.Y, rem, a.fit(sep+det, rem), detailSt)
 					}
 				} else {
-					a.putHighlighted(rowR.X+1, rowR.Y, avail, it.Label, hi, st, hiSt)
+					a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
 				}
+			}
+			if hasSB {
+				a.drawScrollbar(inner.X+inner.W-1, listY, listH, len(m.Visible), start, listH)
 			}
 		}
 	}
 
 	// Footer hint
 	if m.Hint != "" && inner.H >= 3 {
-		a.put(inner.X+1, inner.Y+inner.H-1, max(0, inner.W-2), fitLabel(m.Hint, max(0, inner.W-2)), a.styles.Muted)
+		a.put(inner.X+1, inner.Y+inner.H-1, max(0, inner.W-2), a.fit(a.cleanASCII(m.Hint), max(0, inner.W-2)), a.styles.Muted)
 	}
 }
 
@@ -396,7 +430,13 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 
 	a.fill(m.rect, a.styles.Raised)
 	badge := ""
-	if visibleCount > listH {
+	if visibleCount != len(m.Items) && len(m.Items) > 0 {
+		if visibleCount == 0 {
+			badge = fmt.Sprintf("0/%d", len(m.Items))
+		} else {
+			badge = fmt.Sprintf("%d/%d (%d)", m.Selected+1, visibleCount, len(m.Items))
+		}
+	} else if visibleCount > listH {
 		badge = fmt.Sprintf("%d/%d", m.Selected+1, visibleCount)
 	} else if m.Filterable && m.Input == "" && filterRows == 0 {
 		badge = "type to filter"
@@ -419,7 +459,7 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 		textAvail := max(0, inR.X+inR.W-1-textX)
 		ph := m.Placeholder
 		if ph == "" {
-			ph = "Search…"
+			ph = "Search" + a.ellipsis()
 		}
 		m.textInput.SyncFrom(m.Input)
 		cx := m.textInput.Render(
@@ -427,7 +467,7 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 			textX, inR.Y, textAvail,
 			a.styles.Surface.Foreground(a.palette.FG),
 			a.styles.Surface.Foreground(a.palette.Muted),
-			ph,
+			a.cleanASCII(ph),
 			m.Secret,
 		)
 		if a.screen != nil {
@@ -466,23 +506,25 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 			a.fill(rowR, st)
 		}
 		bw := 0
-		if it.Badge != "" {
-			bw = displayWidth(it.Badge) + 2
+		badge := a.cleanASCII(it.Badge)
+		if badge != "" {
+			bw = displayWidth(badge) + 2
 			badgeSt := st.Foreground(a.palette.Accent)
 			if strings.EqualFold(it.Badge, "bypass") || strings.EqualFold(it.Badge, "danger") {
 				badgeSt = st.Foreground(a.palette.Warning).Bold(true)
 			}
-			a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+it.Badge+" ", badgeSt)
+			a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+badge+" ", badgeSt)
 		}
 		avail := max(4, rowR.W-bw-2)
-		lbl := it.Label
+		lbl := a.cleanASCII(it.Label)
+		det := a.cleanASCII(it.Detail)
 		lw := displayWidth(lbl)
 		var hi []int
 		if idx < len(m.visibleMatches) {
 			hi = m.visibleMatches[idx]
 		}
 		hiSt := st.Foreground(a.palette.Accent).Bold(true)
-		if it.Detail != "" && lw+displayWidth(sep)+4 < avail {
+		if det != "" && lw+displayWidth(sep)+4 < avail {
 			drawnW := a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
 			detailX := rowR.X + 1 + drawnW
 			detailAvail := avail - drawnW
@@ -490,7 +532,7 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 			if idx == m.Selected {
 				detailSt = st
 			}
-			a.put(detailX, rowR.Y, detailAvail, fitLabel(sep+it.Detail, detailAvail), detailSt)
+			a.put(detailX, rowR.Y, detailAvail, a.fit(sep+det, detailAvail), detailSt)
 		} else {
 			a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
 		}
@@ -580,7 +622,8 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 			}
 		}
 	default:
-		if !m.Filterable && m.OnSubmit == nil && !m.Confirm {
+		editable := !m.Confirm && (m.Filterable || m.OnSubmit != nil)
+		if !editable && !m.Confirm {
 			switch name {
 			case "j":
 				if m.Selected+1 < len(m.Visible) {
@@ -594,7 +637,7 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 				return
 			}
 		}
-		if !m.Confirm && (m.Filterable || m.OnSubmit != nil) {
+		if editable {
 			m.textInput.SyncFrom(m.Input)
 			if handled, changed := m.textInput.HandleKey(e, name); handled {
 				if changed {
@@ -658,6 +701,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Settings: Agent Hooks (Harnesses)…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
 		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
 		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
+		{Label: "Notification & Toast History…", Detail: "Review recent status, warning, and error toasts", Action: a.openToastHistoryModal},
 		{Label: "Switch Agent", Detail: "Choose built-in dodo or an external ACP Agent (Claude/Codex/Gemini)", Action: func() {
 			a.openAgentPickerModal()
 		}},
@@ -706,8 +750,11 @@ func (a *App) openCommandPalette() {
 				a.Toast("Conversation cleared")
 			}},
 			ModalItem{Label: "Agent: Rewind Last Checkpoint", Detail: "Undo last dodo file edits", Action: func() {
-				go func() {
-					msg, err := ag.Rewind(context.Background())
+				a.spawnBG(func(bgCtx context.Context) {
+					msg, err := ag.Rewind(bgCtx)
+					if bgCtx.Err() != nil {
+						return
+					}
 					a.Post(func() {
 						if err != nil {
 							a.Toast(err.Error())
@@ -715,7 +762,7 @@ func (a *App) openCommandPalette() {
 							a.Toast(msg)
 						}
 					})
-				}()
+				})
 			}},
 		)
 	}
@@ -941,20 +988,22 @@ func (a *App) openQuickOpenModal() {
 					return
 				}
 				fc := paneFilesCtrl(ws, fp)
-				_ = fc.OpenFile(context.Background(), r)
 				fv := a.filesView(fp.ID)
-				fv.focusTree = false
-				fv.codeLine = 0
-				fv.codeScroll = 0
-				fv.selAnchor = -1
 				a.focus = FocusFiles
+				a.openFileAsync(fc, fp.ID, r, func() {
+					fv.focusTree = false
+					fv.codeLine = 0
+					fv.codeScroll = 0
+					fv.horizScroll = 0
+					fv.selAnchor = -1
+				})
 			},
 		})
 	}
 	a.openModal(&Modal{
 		Title:       "Quick Open File (Read-Only)",
-		Placeholder: "Fuzzy filter workspace files…",
-		Hint:        "Click or Enter opens file in Read-Only preview · Esc cancels",
+		Placeholder: "Fuzzy filter workspace files" + a.ellipsis(),
+		Hint:        "Click or Enter opens file in Read-Only preview" + a.dotSep() + "Esc cancels",
 		Filterable:  true,
 		IsFilePath:  true,
 		mouseSelect: true,
@@ -1057,7 +1106,7 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 func (a *App) openNewWorkspaceModal() {
 	a.openModal(&Modal{
 		Title:       "New Workspace",
-		Placeholder: "Choose isolation mode…",
+		Placeholder: "Choose isolation mode" + a.ellipsis(),
 		Hint:        "Git Worktree isolates branch, files, terminal cwd & diff review",
 		Filterable:  true,
 		mouseSelect: true,
@@ -1076,8 +1125,11 @@ func (a *App) openNewWorkspaceModal() {
 							if name == "" {
 								return
 							}
-							go func() {
-								ws, _, err := a.mgr.CreateWorktreeWorkspace(context.Background(), name, "", core.PaneAgent)
+							a.spawnBG(func(bgCtx context.Context) {
+								ws, _, err := a.mgr.CreateWorktreeWorkspace(bgCtx, name, "", core.PaneAgent)
+								if bgCtx.Err() != nil {
+									return
+								}
 								a.Post(func() {
 									if err != nil {
 										a.Toast("Worktree error: " + err.Error())
@@ -1086,7 +1138,7 @@ func (a *App) openNewWorkspaceModal() {
 									a.SyncFocusWithActivePane()
 									a.Toast("Created worktree: " + ws.Branch)
 								})
-							}()
+							})
 						},
 					})
 				},

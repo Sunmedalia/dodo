@@ -8,27 +8,61 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
+)
+
+type cmdCacheKey struct {
+	path           string
+	waylandDisplay string
+	display        string
+}
+
+var (
+	cmdCacheMu    sync.Mutex
+	cmdCacheSet   bool
+	cmdCacheEnv   cmdCacheKey
+	cmdCacheRead  []string
+	cmdCacheWrite []string
 )
 
 func commands() (read, write []string) {
 	if runtime.GOOS == "darwin" {
 		return []string{"pbpaste"}, []string{"pbcopy"}
 	}
-	if os.Getenv("WAYLAND_DISPLAY") != "" {
+	key := cmdCacheKey{
+		path:           os.Getenv("PATH"),
+		waylandDisplay: os.Getenv("WAYLAND_DISPLAY"),
+		display:        os.Getenv("DISPLAY"),
+	}
+	cmdCacheMu.Lock()
+	if cmdCacheSet && cmdCacheEnv == key {
+		r, w := cmdCacheRead, cmdCacheWrite
+		cmdCacheMu.Unlock()
+		return r, w
+	}
+	cmdCacheMu.Unlock()
+
+	if key.waylandDisplay != "" {
 		if _, e := exec.LookPath("wl-copy"); e == nil {
-			return []string{"wl-paste", "--no-newline"}, []string{"wl-copy"}
+			read, write = []string{"wl-paste", "--no-newline"}, []string{"wl-copy"}
 		}
 	}
-	if os.Getenv("DISPLAY") != "" {
+	if len(write) == 0 && key.display != "" {
 		if _, e := exec.LookPath("xclip"); e == nil {
-			return []string{"xclip", "-selection", "clipboard", "-o"}, []string{"xclip", "-selection", "clipboard"}
-		}
-		if _, e := exec.LookPath("xsel"); e == nil {
-			return []string{"xsel", "--clipboard", "--output"}, []string{"xsel", "--clipboard", "--input"}
+			read, write = []string{"xclip", "-selection", "clipboard", "-o"}, []string{"xclip", "-selection", "clipboard"}
+		} else if _, e := exec.LookPath("xsel"); e == nil {
+			read, write = []string{"xsel", "--clipboard", "--output"}, []string{"xsel", "--clipboard", "--input"}
 		}
 	}
-	return nil, nil
+
+	cmdCacheMu.Lock()
+	cmdCacheEnv = key
+	cmdCacheRead = read
+	cmdCacheWrite = write
+	cmdCacheSet = true
+	cmdCacheMu.Unlock()
+	return read, write
 }
 
 func platformClipboardAvailable() bool {

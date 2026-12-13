@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,14 +162,14 @@ func TestRunDaemonMultiClientSocketAttachDetachAndShutdown(t *testing.T) {
 	cfgPath := filepath.Join(root, "config.json")
 
 	cfg := config.Default()
-	var app *App
+	var appPtr atomic.Pointer[App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:        root,
 		Config:      cfg,
 		SkipTermPTY: true,
 		OnChange: func() {
-			if app != nil {
-				app.Notify()
+			if a := appPtr.Load(); a != nil {
+				a.Notify()
 			}
 		},
 	})
@@ -180,13 +181,14 @@ func TestRunDaemonMultiClientSocketAttachDetachAndShutdown(t *testing.T) {
 	}
 	defer srv.Close()
 
-	app = New(AppOptions{
+	app := New(AppOptions{
 		Manager:  mgr,
 		Config:   cfg,
 		Daemon:   srv,
 		Headless: true,
 		Version:  "0.2.0-test",
 	})
+	appPtr.Store(app)
 	srv.Start(0)
 
 	runDone := make(chan error, 1)
@@ -590,14 +592,14 @@ func TestRunDaemonUnexpectedDisconnectKeepsOtherClientsAlive(t *testing.T) {
 	cfgPath := filepath.Join(root, "config.json")
 
 	cfg := config.Default()
-	var app *App
+	var appPtr atomic.Pointer[App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:        root,
 		Config:      cfg,
 		SkipTermPTY: true,
 		OnChange: func() {
-			if app != nil {
-				app.Notify()
+			if a := appPtr.Load(); a != nil {
+				a.Notify()
 			}
 		},
 	})
@@ -609,13 +611,14 @@ func TestRunDaemonUnexpectedDisconnectKeepsOtherClientsAlive(t *testing.T) {
 	}
 	defer srv.Close()
 
-	app = New(AppOptions{
+	app := New(AppOptions{
 		Manager:  mgr,
 		Config:   cfg,
 		Daemon:   srv,
 		Headless: true,
 		Version:  "0.2.0-test",
 	})
+	appPtr.Store(app)
 	srv.Start(0)
 
 	ctx, cancel := context.WithCancel(context.Background())

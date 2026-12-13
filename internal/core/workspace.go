@@ -307,6 +307,14 @@ type WorkspaceManager struct {
 	events     *muxEventBus
 	inbox      *inbox.Store
 
+	// Tracked lifecycle context for background workspace tasks (e.g. initial
+	// tree index scan) so Close() cancels and waits before closing backend.
+	bgMu     sync.Mutex
+	bgClosed bool
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
+
 	cbMu            sync.RWMutex
 	onClipboard     func(string)
 	onTermDataReady func()
@@ -351,6 +359,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	if err != nil {
 		inboxStore, _ = inbox.Open("", inbox.DefaultMaxMessages)
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	m := &WorkspaceManager{
 		root:          root,
 		cfg:           cfg,
@@ -364,6 +373,8 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		nextPaneID:    1,
 		events:        newMuxEventBus(),
 		inbox:         inboxStore,
+		bgCtx:         bgCtx,
+		bgCancel:      bgCancel,
 		termDrainCh:   make(chan struct{}, 1),
 		termDrainStop: make(chan struct{}),
 		termDrainDone: make(chan struct{}),
@@ -383,6 +394,24 @@ func (m *WorkspaceManager) emitChange() {
 	if m.onChange != nil {
 		m.onChange()
 	}
+}
+
+func (m *WorkspaceManager) spawnBG(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	m.bgMu.Lock()
+	if m.bgClosed {
+		m.bgMu.Unlock()
+		return
+	}
+	ctx := m.bgCtx
+	m.bgWG.Add(1)
+	m.bgMu.Unlock()
+	go func() {
+		defer m.bgWG.Done()
+		fn(ctx)
+	}()
 }
 
 // SetClipboardHandler registers a callback invoked when a child PTY emits an
@@ -785,6 +814,15 @@ func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, bra
 	}
 	checkoutRoot := ws.Root
 	ws.Review.onCheckout = func(branch string) { m.syncCheckoutBranch(checkoutRoot, branch) }
+	if ws.Files != nil {
+		fc := ws.Files
+		m.spawnBG(func(ctx context.Context) {
+			if err := fc.RefreshTree(ctx); err != nil || ctx.Err() != nil {
+				return
+			}
+			m.emitChange()
+		})
+	}
 	return ws, m.newWorkspaceTabLocked(ws, kind)
 }
 
@@ -894,16 +932,22 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 	case PaneTerminal:
 		m.spawnTerminalTabWithOptsLocked(ws, p, termOpts)
 	case PaneDiff:
-		go func() {
-			_ = ws.Review.RefreshFromGit(context.Background())
-			m.emitChange()
-		}()
+		rev := ws.Review
+		m.spawnBG(func(ctx context.Context) {
+			_ = rev.RefreshFromGit(ctx)
+			if ctx.Err() == nil {
+				m.emitChange()
+			}
+		})
 	case PaneFiles:
-		p.Files = NewFilesController(ws.Root, m.backend)
-		go func() {
-			_ = p.Files.RefreshTree(context.Background())
-			m.emitChange()
-		}()
+		fc := NewFilesController(ws.Root, m.backend)
+		p.Files = fc
+		m.spawnBG(func(ctx context.Context) {
+			_ = fc.RefreshTree(ctx)
+			if ctx.Err() == nil {
+				m.emitChange()
+			}
+		})
 	}
 	ws.Panes[id] = p
 	m.publishEvent(daemon.MuxEvent{
@@ -1247,44 +1291,11 @@ func (m *WorkspaceManager) WorkspaceStatuses() []WorkspaceStatus {
 			st.ReviewFiles = ws.Review.Summary().PendingFiles
 		}
 		for i, tab := range ws.tabs {
-			ts := WorkspaceTabStatus{
-				ID:     tab.ID,
-				Index:  i + 1,
-				Title:  tabTitleLocked(ws, tab),
-				Active: tab == ws.WorkspaceTab,
-				Hidden: len(tab.Hidden),
-			}
-			for _, pid := range tab.allPaneIDs() {
-				p := ws.Panes[pid]
-				if p == nil {
-					continue
-				}
-				if p.Agent != nil {
-					as := p.Agent.summary()
-					if as.TurnActive {
-						ts.RunningCount++
-						st.RunningCount++
-					}
-					ts.PermCount += len(as.Permissions)
-					st.PermCount += len(as.Permissions)
-					if as.State == "error" {
-						ts.HasError = true
-						st.HasError = true
-					}
-				}
-				if ext := p.ExternalAgentStatus(); ext != nil {
-					switch ext.State {
-					case "running":
-						ts.RunningCount++
-						st.RunningCount++
-					case "permission":
-						ts.PermCount++
-						st.PermCount++
-					case "error":
-						ts.HasError = true
-						st.HasError = true
-					}
-				}
+			ts := tabStatusLocked(ws, tab, i)
+			st.RunningCount += ts.RunningCount
+			st.PermCount += ts.PermCount
+			if ts.HasError {
+				st.HasError = true
 			}
 			st.Tabs = append(st.Tabs, ts)
 		}
@@ -1879,10 +1890,17 @@ func (m *WorkspaceManager) JumpToPendingPermission() (*Workspace, *Pane, *Pendin
 	return nil, nil, nil
 }
 
-// Close tears down every agent session, terminal PTY, and backend cleanly.
+// Close tears down every agent session, terminal PTY, background task, and backend cleanly.
 func (m *WorkspaceManager) Close() {
 	if m.closed.Swap(true) {
 		return
+	}
+	m.bgMu.Lock()
+	m.bgClosed = true
+	cancel := m.bgCancel
+	m.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	close(m.termDrainStop)
 	// Ensure drainOnce won't spawn a new goroutine after Close, and wait if it did.
@@ -1904,6 +1922,9 @@ func (m *WorkspaceManager) Close() {
 	for _, p := range panes {
 		closePaneResources(p)
 	}
+	// Wait for tracked background goroutines (e.g. initial RefreshTree) to finish
+	// before closing the backend so Windows directory watchers/handles cannot resurrect.
+	m.bgWG.Wait()
 	if m.backend != nil {
 		_ = m.backend.Close()
 	}

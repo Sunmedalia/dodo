@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"dodo/internal/acp"
 	"dodo/internal/config"
@@ -34,6 +35,7 @@ type LocalBackend struct {
 
 	searchCacheMu sync.Mutex
 	searchCache   *search.WorkspaceCache
+	closed        bool
 }
 
 func NewLocalBackend() *LocalBackend {
@@ -103,6 +105,9 @@ func (l *LocalBackend) HomeDir(context.Context) (string, error) { return os.User
 func (l *LocalBackend) searchCacheInst() *search.WorkspaceCache {
 	l.searchCacheMu.Lock()
 	defer l.searchCacheMu.Unlock()
+	if l.closed {
+		return nil
+	}
 	if l.searchCache == nil {
 		l.searchCache = search.NewWorkspaceCache()
 	}
@@ -114,7 +119,11 @@ func (l *LocalBackend) searchCtx(ctx context.Context) context.Context {
 	if search.CacheFromContext(ctx) != nil {
 		return ctx
 	}
-	return search.WithCache(ctx, l.searchCacheInst())
+	c := l.searchCacheInst()
+	if c == nil {
+		return ctx
+	}
+	return search.WithCache(ctx, c)
 }
 
 func (l *LocalBackend) InvalidateSearchCache(paths []string, treeDirty bool) {
@@ -146,6 +155,7 @@ func (l *LocalBackend) InvalidateSearchCacheAll() {
 
 func (l *LocalBackend) Close() error {
 	l.searchCacheMu.Lock()
+	l.closed = true
 	c := l.searchCache
 	l.searchCache = nil
 	l.searchCacheMu.Unlock()
@@ -278,7 +288,7 @@ func (l *LocalBackend) ReadPreview(_ context.Context, path string, maxBytes int6
 	}
 	truncated := int64(len(data)) > maxBytes
 	if truncated {
-		data = data[:maxBytes]
+		data = trimIncompleteUTF8Tail(data[:maxBytes])
 	}
 	return PreviewData{
 		Data:            data,
@@ -286,6 +296,20 @@ func (l *LocalBackend) ReadPreview(_ context.Context, path string, maxBytes int6
 		Size:            st.Size(),
 		ModTimeUnixNano: st.ModTime().UnixNano(),
 	}, nil
+}
+
+func trimIncompleteUTF8Tail(b []byte) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	start := len(b) - 1
+	for i := 0; i < 3 && start > 0 && (b[start]&0xC0) == 0x80; i++ {
+		start--
+	}
+	if !utf8.FullRune(b[start:]) {
+		return b[:start]
+	}
+	return b
 }
 
 func verifyExpected(path string, expected *FileInfo) error {

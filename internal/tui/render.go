@@ -88,6 +88,72 @@ func (a *App) drawRenderedLine(x, y, maxW int, line renderedLine) {
 	a.put(x, y, maxW, line.text, line.style)
 }
 
+// drawStyledRunsSlice renders the horizontal cell window [scrollX, scrollX+maxW)
+// of runs at (x, y), placing a subtle overflow indicator on the right edge when
+// content continues past the viewport.
+func (a *App) drawStyledRunsSlice(x, y, maxW, scrollX int, runs []styledRun, overflowSt tcell.Style) {
+	if a.screen == nil || maxW <= 0 || len(runs) == 0 {
+		return
+	}
+	if scrollX < 0 {
+		scrollX = 0
+	}
+	col := 0 // logical display column across runs
+	drawn := 0
+	overflowed := false
+	for _, run := range runs {
+		if run.text == "" {
+			continue
+		}
+		g := uniseg.NewGraphemes(run.text)
+		for g.Next() {
+			str := g.Str()
+			if str == "\t" {
+				str = "  "
+			}
+			for _, r := range str {
+				if r < 32 || r == 127 {
+					str = " "
+					break
+				}
+			}
+			w := max(1, uniseg.StringWidth(str))
+			nextCol := col + w
+			if nextCol <= scrollX {
+				col = nextCol
+				continue
+			}
+			if col < scrollX {
+				// Wide grapheme straddling the left edge: pad the remaining visible cell.
+				pad := nextCol - scrollX
+				for p := 0; p < pad && drawn < maxW; p++ {
+					a.screen.Put(x+drawn, y, " ", run.style)
+					drawn++
+				}
+				col = nextCol
+				continue
+			}
+			if drawn+w > maxW {
+				overflowed = true
+				break
+			}
+			a.screen.Put(x+drawn, y, str, run.style)
+			drawn += w
+			col = nextCol
+		}
+		if overflowed {
+			break
+		}
+	}
+	if overflowed && maxW >= 2 {
+		mark := "›"
+		if a.ascii {
+			mark = ">"
+		}
+		a.screen.Put(x+maxW-1, y, mark, overflowSt)
+	}
+}
+
 type boxGlyphs struct {
 	tl, tr, bl, br, h, v, focusV string
 }
@@ -144,6 +210,10 @@ func (a *App) drawPill(x, y int, label string, st tcell.Style) int {
 }
 
 func (a *App) drawPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, controlsW int) core.Rect {
+	return a.drawPaneFrameWithAttention(r, title, badge, badgeSt, focused, controlsW, AttentionNone)
+}
+
+func (a *App) drawPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, controlsW int, attn PaneAttention) core.Rect {
 	if r.W < 4 || r.H < 3 {
 		return r
 	}
@@ -157,6 +227,49 @@ func (a *App) drawPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Styl
 		softSt = a.styles.Base.Foreground(mixColor(a.palette.Border, a.palette.BorderFocus, 50))
 		leftGlyph = g.focusV
 		leftSt = bSt.Bold(true)
+	}
+
+	// cmux-inspired visual attention rings so approval/error/completed panes
+	// stand out immediately across parallel multi-agent splits.
+	switch attn {
+	case AttentionPermission:
+		bSt = a.styles.Warning.Bold(true)
+		softSt = a.styles.Warning
+		leftGlyph = g.focusV
+		leftSt = a.styles.Warning.Bold(true)
+		if badge == "" {
+			badge = a.warnGlyph() + " approval"
+		}
+		if (a.animFrame/5)%2 == 1 {
+			badgeSt = a.styles.AccentPill
+		} else {
+			badgeSt = a.styles.WarningPill
+		}
+	case AttentionError:
+		bSt = a.styles.Danger
+		if focused {
+			bSt = bSt.Bold(true)
+		}
+		softSt = a.styles.Danger
+		leftGlyph = g.focusV
+		leftSt = a.styles.Danger.Bold(true)
+		if badge == "" {
+			badge = a.crossGlyph() + " error"
+		}
+		if !focused {
+			badgeSt = a.styles.DangerPill
+		}
+	case AttentionDone:
+		if !focused {
+			bSt = a.styles.Success
+			softSt = a.styles.Base.Foreground(mixColor(a.palette.Border, a.palette.Success, 45))
+			leftGlyph = g.focusV
+			leftSt = a.styles.Success.Bold(true)
+			if badge == "" {
+				badge = a.checkGlyph() + " done"
+			}
+			badgeSt = a.styles.SuccessPill
+		}
 	}
 
 	// Corners
@@ -180,19 +293,21 @@ func (a *App) drawPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Styl
 	// Embedded header title & status badge
 	titleX := r.X + 2
 	headerEnd := r.X + r.W - 1 - controlsW
-	if avail := headerEnd - titleX - 2; avail > 0 && title != "" {
-		if badge != "" {
-			badgeW := displayWidth(badge) + 2
+	cleanTitle := a.cleanASCII(title)
+	cleanBadge := a.cleanASCII(badge)
+	if avail := headerEnd - titleX - 2; avail > 0 && cleanTitle != "" {
+		if cleanBadge != "" {
+			badgeW := displayWidth(cleanBadge) + 2
 			if badgeW+5 <= avail {
-				a.put(headerEnd-badgeW, r.Y, badgeW, " "+badge+" ", badgeSt)
+				a.put(headerEnd-badgeW, r.Y, badgeW, " "+cleanBadge+" ", badgeSt)
 				avail -= badgeW + 1
 			}
 		}
 		tSt := a.styles.Muted
-		if focused {
+		if focused || attn == AttentionPermission || attn == AttentionError {
 			tSt = a.styles.Base.Bold(true)
 		}
-		a.put(titleX, r.Y, avail+2, " "+fitLabel(title, avail)+" ", tSt)
+		a.put(titleX, r.Y, avail+2, " "+a.fit(cleanTitle, avail)+" ", tSt)
 	}
 
 	return core.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}
@@ -200,6 +315,10 @@ func (a *App) drawPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Styl
 
 // drawWorkbenchPaneFrame adds the split and close controls to a pane header.
 func (a *App) drawWorkbenchPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int) core.Rect {
+	return a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, paneID, AttentionNone)
+}
+
+func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int, attn PaneAttention) core.Rect {
 	const controlW = 3
 	showClose := closable && r.W >= 14 && r.H >= 3
 	controlsW := 0
@@ -211,7 +330,7 @@ func (a *App) drawWorkbenchPaneFrame(r core.Rect, title, badge string, badgeSt t
 	if showSplit {
 		controlsW += 2 * controlW
 	}
-	inner := a.drawPaneFrame(r, title, badge, badgeSt, focused, controlsW)
+	inner := a.drawPaneFrameWithAttention(r, title, badge, badgeSt, focused, controlsW, attn)
 	rightGlyph, downGlyph, closeGlyph := "◫", "⊟", "×"
 	if a.ascii {
 		rightGlyph, downGlyph, closeGlyph = "|", "-", "x"
@@ -276,28 +395,191 @@ func displayWidth(s string) int {
 }
 
 func fitLabel(s string, maxW int) string {
+	return fitLabelASCII(s, maxW, false)
+}
+
+func fitLabelASCII(s string, maxW int, ascii bool) string {
 	if maxW <= 0 {
 		return ""
 	}
 	if displayWidth(s) <= maxW {
 		return s
 	}
-	if maxW <= 1 {
-		return "…"
+	ell := "…"
+	ellW := 1
+	if ascii {
+		if maxW >= 3 {
+			ell = "..."
+			ellW = 3
+		} else {
+			ell = "."
+			ellW = 1
+		}
+	}
+	if maxW <= ellW {
+		return ell[:min(len(ell), maxW)]
 	}
 	var b strings.Builder
 	w := 0
 	g := uniseg.NewGraphemes(s)
 	for g.Next() {
 		gw := max(1, g.Width())
-		if w+gw+1 > maxW {
+		if w+gw+ellW > maxW {
 			break
 		}
 		b.WriteString(g.Str())
 		w += gw
 	}
-	b.WriteString("…")
+	b.WriteString(ell)
 	return b.String()
+}
+
+func (a *App) fit(s string, maxW int) string {
+	return fitLabelASCII(s, maxW, a.ascii)
+}
+
+func (a *App) dotSep() string {
+	if a.ascii {
+		return " | "
+	}
+	return " · "
+}
+
+func (a *App) wideDotSep() string {
+	if a.ascii {
+		return "  |  "
+	}
+	return "  ·  "
+}
+
+func (a *App) ellipsis() string {
+	if a.ascii {
+		return "..."
+	}
+	return "…"
+}
+
+func (a *App) arrowRight() string {
+	if a.ascii {
+		return "->"
+	}
+	return "→"
+}
+
+func (a *App) arrowLeft() string {
+	if a.ascii {
+		return "<-"
+	}
+	return "←"
+}
+
+func (a *App) warnGlyph() string {
+	if a.ascii {
+		return "!"
+	}
+	return "⚠"
+}
+
+func (a *App) checkGlyph() string {
+	if a.ascii {
+		return "ok"
+	}
+	return "✓"
+}
+
+func (a *App) crossGlyph() string {
+	if a.ascii {
+		return "x"
+	}
+	return "✕"
+}
+
+func (a *App) caretRight() string {
+	if a.ascii {
+		return ">"
+	}
+	return "▸"
+}
+
+func (a *App) caretDown() string {
+	if a.ascii {
+		return "v"
+	}
+	return "▾"
+}
+
+func (a *App) secretMask() string {
+	if a.ascii {
+		return "*"
+	}
+	return "•"
+}
+
+func (a *App) emDash() string {
+	if a.ascii {
+		return "--"
+	}
+	return "—"
+}
+
+var asciiUIReplacer = strings.NewReplacer(
+	"·", "|",
+	"—", "--",
+	"–", "-",
+	"…", "...",
+	"→", "->",
+	"←", "<-",
+	"↔", "<->",
+	"↑", "^",
+	"↓", "v",
+	"×", "x",
+	"✕", "x",
+	"✓", "ok",
+	"✗", "x",
+	"⚠", "!",
+	"●", "*",
+	"•", "*",
+	"▸", ">",
+	"▾", "v",
+	"▴", "^",
+	"▶", ">",
+	"↻", "~",
+	"✎", "*",
+	"↵", "\\n",
+	"◆", "*",
+	"◇", "#",
+	"Δ", "D",
+	"✉", "M",
+	"◧", "[|]",
+	"☰", "=",
+	"⧉", "",
+	"⎇", "git:",
+	"▤", "t",
+	"◫", "|",
+	"⊟", "-",
+	"⇄", "<->",
+	"⌕", "/",
+	"‹", "<",
+	"›", ">",
+	"┃", "|",
+	"▎", ">",
+	"│", "|",
+	"─", "-",
+	"╭", "+",
+	"╮", "+",
+	"╰", "+",
+	"╯", "+",
+	"├", "|",
+	"└", "\\",
+)
+
+// cleanASCII converts UI chrome Unicode glyphs to readable 7-bit ASCII when
+// a.ascii is enabled, while leaving arbitrary text untouched in Unicode mode.
+func (a *App) cleanASCII(s string) string {
+	if !a.ascii || s == "" {
+		return s
+	}
+	return asciiUIReplacer.Replace(s)
 }
 
 // wrapText wraps text into visual lines of at most width cells, preserving explicit newlines.

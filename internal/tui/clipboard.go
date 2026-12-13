@@ -242,13 +242,13 @@ func (a *App) toastCopyResult(label, sizeDesc string, osOK bool, oscSent osc52Su
 	}
 	switch {
 	case osOK:
-		a.Toast(fmt.Sprintf("Copied %s (%s)", label, sizeDesc))
+		a.ToastSuccess(fmt.Sprintf("Copied %s (%s)", label, sizeDesc))
 	case oscSent == osc52Confirmed:
-		a.Toast(fmt.Sprintf("Copied %s (%s · terminal clipboard)", label, sizeDesc))
+		a.ToastSuccess(fmt.Sprintf("Copied %s (%s%sterminal clipboard)", label, sizeDesc, a.dotSep()))
 	case oscSent == osc52BestEffort:
-		a.Toast(fmt.Sprintf("Copied %s (%s · terminal clipboard unconfirmed)", label, sizeDesc))
+		a.ToastSuccess(fmt.Sprintf("Copied %s (%s%sterminal clipboard unconfirmed)", label, sizeDesc, a.dotSep()))
 	default:
-		a.Toast(fmt.Sprintf("Copy to system clipboard failed — saved %s internally (%s)", label, sizeDesc))
+		a.ToastWarn(fmt.Sprintf("Copy to system clipboard failed %s saved %s internally (%s)", a.emDash(), label, sizeDesc))
 	}
 }
 
@@ -256,7 +256,7 @@ func (a *App) osClipboardWriter() func(string) bool {
 	if a.clipWriteFn != nil {
 		return a.clipWriteFn
 	}
-	return a.clip.Write
+	return a.clip.WritePlatformOnly
 }
 
 // copyToClipboard saves text to the internal clipboard, attempts native OS
@@ -292,13 +292,18 @@ func (a *App) writeClipboard(text, label string) {
 
 	writeFn := a.osClipboardWriter()
 	if a.loopRunning.Load() {
-		a.clipSeq++
-		seq := a.clipSeq
+		seq := a.clipSeq.Add(1)
 		clientID := a.activeClientID
 		go func() {
+			a.clipWriteMu.Lock()
+			if a.clipSeq.Load() != seq {
+				a.clipWriteMu.Unlock()
+				return
+			}
 			osOK := writeFn(text)
+			a.clipWriteMu.Unlock()
 			a.Post(func() {
-				if seq != a.clipSeq {
+				if seq != a.clipSeq.Load() {
 					return
 				}
 				oscOK := oscSent
@@ -333,8 +338,14 @@ func (a *App) HandleTerminalClipboard(text string) {
 	if !a.allClientsSSH() {
 		writeFn := a.osClipboardWriter()
 		if a.loopRunning.Load() {
-			a.clipSeq++
-			go func() { _ = writeFn(text) }()
+			seq := a.clipSeq.Add(1)
+			go func() {
+				a.clipWriteMu.Lock()
+				if a.clipSeq.Load() == seq {
+					_ = writeFn(text)
+				}
+				a.clipWriteMu.Unlock()
+			}()
 		} else {
 			_ = writeFn(text)
 		}

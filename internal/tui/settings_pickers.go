@@ -405,11 +405,14 @@ func (a *App) fetchProviderModelsAsync(targetProvider string, onLoaded func(pid 
 	}
 	pc = config.ExpandProviderConfigHeaders(pc, a.cfg.AgentSecrets)
 	key, _ := config.ResolveProviderAPIKey(targetProvider, pc, a.cfg.AgentSecrets)
-	a.Toast("Fetching models from " + targetProvider + "…")
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	a.Toast("Fetching models from " + targetProvider + a.ellipsis())
+	a.spawnBG(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
 		remote, err := llm.FetchModels(ctx, targetProvider, pc, key, "")
+		if bgCtx.Err() != nil {
+			return
+		}
 		a.Post(func() {
 			if err != nil {
 				a.Toast("Fetch models failed: " + err.Error())
@@ -424,7 +427,7 @@ func (a *App) fetchProviderModelsAsync(targetProvider string, onLoaded func(pid 
 				onLoaded(targetProvider, remote)
 			}
 		})
-	}()
+	})
 }
 
 // --- API Key choices (shared by configPageAPIKeys & openAPIKeyModal) ---
@@ -501,11 +504,7 @@ func (a *App) buildSessionChoices(ag *core.AgentController, sessions []harness.S
 					a.Toast("No active Dodo Agent pane")
 					return
 				}
-				if err := ag.ResumeSession(sid); err != nil {
-					a.Toast("Resume failed: " + err.Error())
-					return
-				}
-				a.Toast("Resumed session " + sid)
+				a.resumeSessionAsync(ag, sid)
 			},
 		})
 	}

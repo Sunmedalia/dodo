@@ -4,8 +4,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var fileRevSeq atomic.Uint64
 
 // Source identifies how a reviewed change entered the review session.
 type Source string
@@ -52,6 +55,7 @@ type File struct {
 	LaneID             int
 	LaneTitle          string
 	UpdatedAt          time.Time
+	Rev                uint64
 
 	Hunks   []Hunk
 	Added   int
@@ -73,6 +77,7 @@ func NewFile(absPath, relPath, baseText string, baseExists bool, currText string
 		Source:       src,
 		AgentName:    agentName,
 		UpdatedAt:    time.Now(),
+		Rev:          fileRevSeq.Add(1),
 	}
 	f.Recompute(currText, currExists)
 	return f
@@ -86,6 +91,7 @@ func (f *File) Recompute(currText string, currExists bool) {
 	f.CurrText = currText
 	f.CurrExists = currExists
 	f.UpdatedAt = time.Now()
+	f.Rev = fileRevSeq.Add(1)
 	if f.Binary || f.BaseUnavailable {
 		f.Hunks = nil
 		f.Added = 0
@@ -97,6 +103,28 @@ func (f *File) Recompute(currText string, currExists bool) {
 		ctxLines = DefaultContextLines
 	}
 	res := ComputeDiff(f.BaseText, f.CurrText, ctxLines)
+	f.Hunks = res.Hunks
+	f.Added = res.Added
+	f.Removed = res.Removed
+	f.TooLarge = res.TooLarge
+}
+
+// ApplyDiff updates the current text snapshot using a precomputed DiffResult
+// (allowing controllers to run Myers/word diff outside their mutex).
+func (f *File) ApplyDiff(currText string, currExists bool, res DiffResult) {
+	if f == nil {
+		return
+	}
+	f.CurrText = currText
+	f.CurrExists = currExists
+	f.UpdatedAt = time.Now()
+	f.Rev = fileRevSeq.Add(1)
+	if f.Binary || f.BaseUnavailable {
+		f.Hunks = nil
+		f.Added = 0
+		f.Removed = 0
+		return
+	}
 	f.Hunks = res.Hunks
 	f.Added = res.Added
 	f.Removed = res.Removed
@@ -279,6 +307,31 @@ func (s *Session) UpsertFile(absPath, relPath, baseText string, baseExists bool,
 	s.Files = append(s.Files, f)
 	s.sortFiles()
 	return f
+}
+
+// AddPrebuiltFile inserts a precomputed *File into the session (replacing any
+// entry with the same cleaned path).
+func (s *Session) AddPrebuiltFile(f *File) {
+	if s == nil || f == nil {
+		return
+	}
+	if s.byPath == nil {
+		s.byPath = make(map[string]*File)
+	}
+	key := cleanKey(f.AbsPath)
+	if old := s.byPath[key]; old != nil {
+		for i, cur := range s.Files {
+			if cur == old {
+				s.Files[i] = f
+				s.byPath[key] = f
+				s.sortFiles()
+				return
+			}
+		}
+	}
+	s.byPath[key] = f
+	s.Files = append(s.Files, f)
+	s.sortFiles()
 }
 
 // RemoveFile removes a file from the review session (for instance after deleting a rejected new file).

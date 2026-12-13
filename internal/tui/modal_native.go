@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -196,32 +197,89 @@ func (a *App) fetchAndOpenModelPicker(targetProvider string, anchor *core.Rect) 
 	})
 }
 
+func (a *App) resumeSessionAsync(ag *core.AgentController, sid string) {
+	if ag == nil || strings.TrimSpace(sid) == "" {
+		return
+	}
+	a.resumeSeq++
+	seq := a.resumeSeq
+	a.Toast("Resuming session " + sid + a.ellipsis())
+	a.spawnBG(func(bgCtx context.Context) {
+		err := ag.ResumeSession(sid)
+		if bgCtx.Err() != nil {
+			return
+		}
+		a.Post(func() {
+			if a.resumeSeq != seq {
+				return
+			}
+			if err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			a.Toast("Resumed session " + sid)
+		})
+	})
+}
+
 func (a *App) openSessionsModal() {
 	ag := a.activeAgent()
 	if ag == nil {
 		return
 	}
-	sessions, err := ag.ListSessions(30)
-	if err != nil {
-		a.Toast("List sessions failed: " + err.Error())
-		return
-	}
-	if len(sessions) == 0 {
-		a.Toast("No saved Native Agent sessions in this workspace")
-		return
-	}
-	choices := a.buildSessionChoices(ag, sessions)
-	items := make([]ModalItem, 0, len(choices))
-	for _, c := range choices {
-		items = append(items, c.toModalItem())
-	}
-	a.openModal(&Modal{
+	loadingModal := &Modal{
 		Title:       "Resume Native Agent Session",
-		Placeholder: "Filter sessions…",
-		Hint:        "Enter resumes conversation history · Esc cancel",
+		Placeholder: "Filter sessions" + a.ellipsis(),
+		Hint:        "Loading saved sessions" + a.ellipsis() + a.dotSep() + "Esc cancel",
 		Filterable:  true,
+		Loading:     true,
 		mouseSelect: true,
-		Items:       items,
+	}
+	a.openModal(loadingModal)
+	a.spawnBG(func(bgCtx context.Context) {
+		sessions, err := ag.ListSessions(30)
+		if bgCtx.Err() != nil {
+			return
+		}
+		a.Post(func() {
+			if a.modal != loadingModal {
+				return
+			}
+			loadingModal.Loading = false
+			if err != nil {
+				a.closeModalOrBack()
+				a.Toast("List sessions failed: " + err.Error())
+				return
+			}
+			if len(sessions) == 0 {
+				a.closeModalOrBack()
+				a.Toast("No saved Native Agent sessions in this workspace")
+				return
+			}
+			items := make([]ModalItem, 0, len(sessions))
+			for _, s := range sessions {
+				sid := s.SessionID
+				title := s.Title
+				if title == "" {
+					title = s.PreviewSnippet
+				}
+				if title == "" {
+					title = sid
+				}
+				detail := fmt.Sprintf("%s%s%d msg(s)%s%s", s.UpdatedAt.Local().Format("01-02 15:04"), a.dotSep(), s.MessageCount, a.dotSep(), s.Model)
+				items = append(items, ModalItem{
+					Label:  a.fit(title, 48),
+					Detail: detail,
+					Badge:  s.Mode,
+					Action: func() {
+						a.resumeSessionAsync(ag, sid)
+					},
+				})
+			}
+			loadingModal.Items = items
+			loadingModal.Hint = "Enter resumes conversation history" + a.dotSep() + "Esc cancel"
+			loadingModal.refilter()
+		})
 	})
 }
 

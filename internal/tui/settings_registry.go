@@ -247,7 +247,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			badgeStyle: "muted",
 			keywords:   "skills skill.md compat dirs",
 			action: func() {
-				a.refreshConfigSkills(v)
+				a.refreshConfigSkillsAsync(v)
 				v.push(configPageFrame{kind: configPageSkills})
 			},
 		},
@@ -270,17 +270,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			badgeStyle: "muted",
 			keywords:   "sessions resume history",
 			action: func() {
-				v.sessions = nil
-				v.sessionsErr = ""
-				v.sessionsDone = false
-				if ag != nil {
-					if list, err := ag.ListSessions(30); err != nil {
-						v.sessionsErr = err.Error()
-					} else {
-						v.sessions = list
-					}
-				}
-				v.sessionsDone = true
+				a.refreshConfigSessionsAsync(v, ag)
 				v.push(configPageFrame{kind: configPageSessions})
 			},
 		},
@@ -404,6 +394,35 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 				a.Toast("Mouse capture: " + boolBadge(next))
 			},
 			reset: a.makeResetAction("mouseCapture", "Mouse Capture", func() error { return a.persistMouseCapture(def.MouseCapture) }),
+		},
+		{
+			id:         "desktopNotifications",
+			category:   "General",
+			label:      "Desktop Notifications",
+			detail:     "Terminal OSC desktop alerts for permissions & long tasks (auto | always | off)",
+			badge:      a.cfg.EffectiveDesktopNotifications(),
+			badgeStyle: boolBadgeStyle(a.cfg.EffectiveDesktopNotifications() != "off"),
+			sourceTag:  a.settingSourceTag("desktopNotifications"),
+			modified:   a.cfg.EffectiveDesktopNotifications() != def.EffectiveDesktopNotifications(),
+			keywords:   "notifications desktop osc bell alerts",
+			action: func() {
+				curMode := a.cfg.EffectiveDesktopNotifications()
+				next := "always"
+				switch curMode {
+				case "auto":
+					next = "always"
+				case "always":
+					next = "off"
+				default:
+					next = "auto"
+				}
+				if err := a.persistDesktopNotifications(next); err != nil {
+					a.Toast("Save desktopNotifications failed: " + err.Error())
+					return
+				}
+				a.Toast("Desktop notifications: " + next)
+			},
+			reset: a.makeResetAction("desktopNotifications", "Desktop Notifications", func() error { return a.persistDesktopNotifications(def.DesktopNotifications) }),
 		},
 		{
 			id:         "terminalScrollback",

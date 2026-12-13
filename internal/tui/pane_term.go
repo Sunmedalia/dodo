@@ -11,20 +11,27 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-type termPaneView struct {
-	contentRect core.Rect
+type termCell struct {
+	ch   string
+	st   tcell.Style
+	skip bool
 }
 
-func (a *App) termView(paneID int) *termPaneView {
-	if a.termViews == nil {
-		a.termViews = map[int]*termPaneView{}
-	}
-	v, ok := a.termViews[paneID]
-	if !ok {
-		v = &termPaneView{}
-		a.termViews[paneID] = v
-	}
-	return v
+type termPaneView struct {
+	contentRect  core.Rect
+	session      *terminal.Session
+	feedSeq      uint64
+	width        int
+	height       int
+	scroll       int
+	palette      Palette
+	sbLen        int
+	cells        []termCell
+	cursorHidden bool
+	cursorX      int
+	cursorY      int
+	cursorStyle  tcell.CursorStyle
+	cursorColor  tcell.Color
 }
 
 func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -54,7 +61,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		tabExited, tabExitCode, tabExitErr = tab.ExitStatus()
 	}
 	if tab != nil && tabExited {
-		badge = fmt.Sprintf("exit(%d) · Esc close · r restart", tabExitCode)
+		badge = fmt.Sprintf("exit(%d)%sEsc close%sr restart", tabExitCode, a.dotSep(), a.dotSep())
 		badgeSt = a.styles.Warning
 	} else if tab != nil && tab.Scroll > 0 {
 		badge = fmt.Sprintf("scroll +%d", tab.Scroll)
@@ -62,31 +69,19 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	} else if ext := p.ExternalAgentStatus(); ext != nil {
 		switch ext.State {
 		case "permission":
-			mark := "⚠"
-			if a.ascii {
-				mark = "!"
-			}
-			badge = fmt.Sprintf("%s %s perm", mark, ext.Agent)
+			badge = fmt.Sprintf("%s %s perm", a.warnGlyph(), ext.Agent)
 			badgeSt = a.styles.WarningPill
 		case "running":
 			badge = fmt.Sprintf("%s %s", spinnerGlyph(a.animFrame, a.ascii), ext.Agent)
 			if ext.Tool != "" {
-				badge += " · " + ext.Tool
+				badge += a.dotSep() + ext.Tool
 			}
 			badgeSt = a.styles.Accent.Bold(true)
 		case "error":
-			mark := "✕"
-			if a.ascii {
-				mark = "x"
-			}
-			badge = fmt.Sprintf("%s %s err", mark, ext.Agent)
+			badge = fmt.Sprintf("%s %s err", a.crossGlyph(), ext.Agent)
 			badgeSt = a.styles.Danger.Bold(true)
 		case "completed":
-			mark := "✓"
-			if a.ascii {
-				mark = "ok"
-			}
-			badge = fmt.Sprintf("%s %s done", mark, ext.Agent)
+			badge = fmt.Sprintf("%s %s done", a.checkGlyph(), ext.Agent)
 			badgeSt = a.styles.Success
 		case "idle":
 			badge = ext.Agent + " idle"
@@ -95,7 +90,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	}
 
 	closable := ws != nil && len(ws.Layout.LeafIDs()) > 1
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
+	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, p.ID, a.paneAttentionFor(p.ID))
 	if inner.W < 2 || inner.H < 2 {
 		p.BodyRect = core.Rect{}
 		return
@@ -145,72 +140,124 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		return
 	}
 
-	// Sync PTY dimensions to viewport
+	v := a.termView(p.ID)
 	tab.VTMu.Lock()
-	defer tab.VTMu.Unlock()
 	if tab.Session == nil {
+		tab.VTMu.Unlock()
 		msg := "Terminal not running"
-		if tab.ExitErr != nil {
-			msg = "Terminal error: " + tab.ExitErr.Error()
-		} else if tabExitErr != nil {
+		if tabExitErr != nil {
 			msg = "Terminal error: " + tabExitErr.Error()
 		}
-		a.put(inner.X+1, y+1, max(0, inner.W-2), fitLabel(msg, max(0, inner.W-2)), a.styles.Muted)
+		a.put(inner.X+1, y+1, max(0, inner.W-2), a.fit(msg, max(0, inner.W-2)), a.styles.Muted)
 		return
 	}
-	if tab.Session.VT.Width() != inner.W || tab.Session.VT.Height() != h {
-		_ = tab.Session.Resize(inner.W, h)
-	}
 
-	sbLen := tab.Session.VT.ScrollbackLen()
-	if tab.Session.AltScreen {
-		tab.Scroll = 0
-		sbLen = 0
-	} else if tab.Scroll > sbLen {
-		tab.Scroll = sbLen
+	curSeq := tab.Session.CurrentFeedSeq()
+	clampedScroll := tab.Scroll
+	if v.session == tab.Session && v.feedSeq == curSeq && clampedScroll > v.sbLen {
+		clampedScroll = v.sbLen
+		tab.Scroll = clampedScroll
 	}
+	cacheHit := v.session == tab.Session &&
+		v.feedSeq == curSeq &&
+		v.width == inner.W &&
+		v.height == h &&
+		v.scroll == clampedScroll &&
+		v.palette == a.palette &&
+		len(v.cells) == inner.W*h
+	scrollZero := clampedScroll == 0
 
-	for row := 0; row < h; row++ {
-		for col := 0; col < inner.W; col++ {
-			var cell *uv.Cell
-			if tab.Scroll > 0 {
-				sbRow := sbLen - tab.Scroll + row
-				if sbRow < sbLen {
-					cell = tab.Session.VT.ScrollbackCellAt(col, sbRow)
-				} else {
-					cell = tab.Session.VT.CellAt(col, sbRow-sbLen)
-				}
-			} else {
-				cell = tab.Session.VT.CellAt(col, row)
-			}
-			if cell == nil {
-				continue
-			}
-			if cell.Width == 0 {
-				continue
-			}
-			ch := cell.Content
-			if ch == "" {
-				ch = " "
-			}
-			st := a.uvCellStyle(cell.Style)
-			a.screen.Put(inner.X+col, y+row, ch, st)
+	if cacheHit {
+		tab.VTMu.Unlock()
+	} else {
+		// Snapshot VT cells and cursor under VTMu, then release VTMu before writing
+		// cells to the screen surface (avoids stalling PTY readers during mirrorScreen fan-out).
+		if tab.Session.VT.Width() != inner.W || tab.Session.VT.Height() != h {
+			_ = tab.Session.Resize(inner.W, h)
 		}
-	}
-
-	if focused && tab.Scroll == 0 && a.modal == nil && !tab.Session.VT.CursorHidden() {
-		pos := tab.Session.VT.CursorPosition()
-		if pos.X >= 0 && pos.X < inner.W && pos.Y >= 0 && pos.Y < h {
+		sbLen := tab.Session.VT.ScrollbackLen()
+		if tab.Session.AltScreen {
+			tab.Scroll = 0
+			sbLen = 0
+		} else if tab.Scroll > sbLen {
+			tab.Scroll = sbLen
+		}
+		scrollZero = tab.Scroll == 0
+		need := inner.W * h
+		if cap(v.cells) < need {
+			v.cells = make([]termCell, need)
+		} else {
+			v.cells = v.cells[:need]
+		}
+		for row := 0; row < h; row++ {
+			rowOff := row * inner.W
+			for col := 0; col < inner.W; col++ {
+				var cell *uv.Cell
+				if tab.Scroll > 0 {
+					sbRow := sbLen - tab.Scroll + row
+					if sbRow < sbLen {
+						cell = tab.Session.VT.ScrollbackCellAt(col, sbRow)
+					} else {
+						cell = tab.Session.VT.CellAt(col, sbRow-sbLen)
+					}
+				} else {
+					cell = tab.Session.VT.CellAt(col, row)
+				}
+				if cell == nil || cell.Width == 0 {
+					v.cells[rowOff+col] = termCell{skip: true}
+					continue
+				}
+				ch := cell.Content
+				if ch == "" {
+					ch = " "
+				}
+				v.cells[rowOff+col] = termCell{
+					ch: ch,
+					st: a.uvCellStyle(cell.Style),
+				}
+			}
+		}
+		v.cursorHidden = tab.Session.VT.CursorHidden()
+		if !v.cursorHidden {
+			pos := tab.Session.VT.CursorPosition()
+			v.cursorX = pos.X
+			v.cursorY = pos.Y
 			vtStyle, blink := tab.Session.VT.CursorStyle()
-			curStyle := vtCursorStyleToTcell(vtStyle, blink)
+			v.cursorStyle = vtCursorStyleToTcell(vtStyle, blink)
 			curColor := a.defaultCursorColor()
 			if a.palette.BG.IsRGB() {
 				if vc := uvColorToTcell(tab.Session.VT.CursorColor()); vc.IsRGB() && colorLuminanceDiff(vc, a.palette.BG) >= 40 {
 					curColor = vc
 				}
 			}
-			a.screen.SetCursorStyle(curStyle, curColor)
-			a.screen.ShowCursor(inner.X+pos.X, y+pos.Y)
+			v.cursorColor = curColor
+		}
+		v.session = tab.Session
+		v.feedSeq = tab.Session.CurrentFeedSeq()
+		v.width = inner.W
+		v.height = h
+		v.scroll = tab.Scroll
+		v.palette = a.palette
+		v.sbLen = sbLen
+		tab.VTMu.Unlock()
+	}
+
+	// Replay cached cell grid outside tab.VTMu.
+	for row := 0; row < h; row++ {
+		rowOff := row * inner.W
+		for col := 0; col < inner.W; col++ {
+			c := v.cells[rowOff+col]
+			if c.skip {
+				continue
+			}
+			a.screen.Put(inner.X+col, y+row, c.ch, c.st)
+		}
+	}
+
+	if focused && scrollZero && a.modal == nil && !v.cursorHidden {
+		if v.cursorX >= 0 && v.cursorX < inner.W && v.cursorY >= 0 && v.cursorY < h {
+			a.screen.SetCursorStyle(v.cursorStyle, v.cursorColor)
+			a.screen.ShowCursor(inner.X+v.cursorX, y+v.cursorY)
 		}
 	}
 }

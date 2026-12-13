@@ -682,6 +682,38 @@ func (a *AgentController) summary() AgentSnapshot {
 	return AgentSnapshot{TurnActive: a.turnActive, State: a.state, Permissions: append([]*PendingPermission(nil), a.permissions...)}
 }
 
+// AgentAttentionSummary is a lightweight, zero-allocation snapshot of an
+// agent's attention state used by per-frame TUI attention rings and desktop
+// notifications without deep-copying transcript items or plans.
+type AgentAttentionSummary struct {
+	AgentName            string
+	State                string
+	TurnActive           bool
+	LastError            string
+	PermissionCount      int
+	FirstPermissionTitle string
+}
+
+// AttentionSummary returns the current attention state under a brief read lock.
+func (a *AgentController) AttentionSummary() AgentAttentionSummary {
+	if a == nil {
+		return AgentAttentionSummary{}
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	sum := AgentAttentionSummary{
+		AgentName:       a.agentName,
+		State:           a.state,
+		TurnActive:      a.turnActive,
+		LastError:       a.lastError,
+		PermissionCount: len(a.permissions),
+	}
+	if len(a.permissions) > 0 && a.permissions[0] != nil {
+		sum.FirstPermissionTitle = a.permissions[0].Title
+	}
+	return sum
+}
+
 func (a *AgentController) Snapshot() AgentSnapshot {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -945,9 +977,12 @@ func (a *AgentController) Clear() error {
 // TakeDraft transfers undelivered text once, without overwriting current typing.
 func (a *AgentController) TakeDraft() string {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	d := a.draft
 	a.draft = ""
+	a.mu.Unlock()
+	if d != "" {
+		a.rev.Add(1)
+	}
 	return d
 }
 
@@ -1582,7 +1617,6 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.mu.Unlock()
 		return fmt.Errorf("wait for the active turn before switching sessions")
 	}
-	root := a.root
 	old := a.runner
 	a.runner = nil
 	a.mcpStatuses = nil
@@ -1595,7 +1629,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	_, preview, _ := harness.LoadSessionPreview("", root, sessionID, 40)
+	_, preview := harness.PreviewFromStore(init.runner.sess.Store(), 40)
 
 	installed := a.installNativeRunner(context.Background(), init, func(nr *nativeRunner) {
 		a.isNative = true

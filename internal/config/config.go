@@ -19,6 +19,25 @@ func ValidActivityIconMode(mode string) bool {
 	return false
 }
 
+func ValidDesktopNotificationMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "auto", "always", "off":
+		return true
+	}
+	return false
+}
+
+func (c Config) EffectiveDesktopNotifications() string {
+	switch strings.ToLower(strings.TrimSpace(c.DesktopNotifications)) {
+	case "always":
+		return "always"
+	case "off":
+		return "off"
+	default:
+		return "auto"
+	}
+}
+
 func ResolveActivityIcons(mode string, caps terminal.IconCapabilities) string {
 	if caps.ExplicitOverride && (caps.ActivityIcons == "nerd" || caps.ActivityIcons == "unicode" || caps.ActivityIcons == "ascii") {
 		return caps.ActivityIcons
@@ -55,42 +74,44 @@ const (
 // Config holds the streamlined dodo workbench configuration.
 // Unknown JSON keys from earlier IDE/Remote versions are silently ignored on Load.
 type Config struct {
-	FilePath           string                     `json:"-"`
-	ProjectFilePath    string                     `json:"-"`
-	Schema             string                     `json:"$schema,omitempty"`
-	ActivityIcons      string                     `json:"activityIcons"`
-	MouseCapture       bool                       `json:"mouseCapture"`
-	TrustedFolders     []string                   `json:"trustedFolders,omitempty"`
-	Shell              string                     `json:"shell"`
-	ShellArgs          []string                   `json:"shellArgs,omitempty"`
-	TerminalScrollback int                        `json:"terminalScrollback,omitempty"`
-	ExtraPaths         []string                   `json:"extraPaths,omitempty"`
-	Tools              map[string]string          `json:"tools,omitempty"`
-	Theme              Theme                      `json:"theme"`
-	Keybindings        map[string]string          `json:"keybindings,omitempty"`
-	Agents             map[string]AgentConfig     `json:"agents,omitempty"`
-	DefaultAgent       string                     `json:"defaultAgent,omitempty"`
-	AgentReview        AgentReviewConfig          `json:"agentReview,omitempty"`
-	NativeAgent        NativeAgentConfig          `json:"nativeAgent,omitempty"`
-	SecretBackend      string                     `json:"secretBackend,omitempty"`
-	AgentSecrets       map[string]string          `json:"-"`
-	AgentMCPSecrets    map[string]BoundMCPSecret  `json:"-"`
-	ProjectMCPServers  map[string]MCPServerConfig `json:"-"` // trusted .dodo/config.json(c) mcpServers (workspace-scoped, never global)
-	Sources            map[string]ConfigSource    `json:"-"`
-	LoadWarnings       []string                   `json:"-"`
+	FilePath             string                     `json:"-"`
+	ProjectFilePath      string                     `json:"-"`
+	Schema               string                     `json:"$schema,omitempty"`
+	ActivityIcons        string                     `json:"activityIcons"`
+	MouseCapture         bool                       `json:"mouseCapture"`
+	DesktopNotifications string                     `json:"desktopNotifications,omitempty"`
+	TrustedFolders       []string                   `json:"trustedFolders,omitempty"`
+	Shell                string                     `json:"shell"`
+	ShellArgs            []string                   `json:"shellArgs,omitempty"`
+	TerminalScrollback   int                        `json:"terminalScrollback,omitempty"`
+	ExtraPaths           []string                   `json:"extraPaths,omitempty"`
+	Tools                map[string]string          `json:"tools,omitempty"`
+	Theme                Theme                      `json:"theme"`
+	Keybindings          map[string]string          `json:"keybindings,omitempty"`
+	Agents               map[string]AgentConfig     `json:"agents,omitempty"`
+	DefaultAgent         string                     `json:"defaultAgent,omitempty"`
+	AgentReview          AgentReviewConfig          `json:"agentReview,omitempty"`
+	NativeAgent          NativeAgentConfig          `json:"nativeAgent,omitempty"`
+	SecretBackend        string                     `json:"secretBackend,omitempty"`
+	AgentSecrets         map[string]string          `json:"-"`
+	AgentMCPSecrets      map[string]BoundMCPSecret  `json:"-"`
+	ProjectMCPServers    map[string]MCPServerConfig `json:"-"` // trusted .dodo/config.json(c) mcpServers (workspace-scoped, never global)
+	Sources              map[string]ConfigSource    `json:"-"`
+	LoadWarnings         []string                   `json:"-"`
 }
 
 func Default() Config {
 	sh := terminal.DefaultShell()
 	return Config{
-		ActivityIcons:      "auto",
-		MouseCapture:       true,
-		Shell:              sh,
-		TerminalScrollback: 10000,
-		Theme:              ThemePresets()[0].Theme,
-		Keybindings:        map[string]string{},
-		Agents:             DefaultAgents(),
-		NativeAgent:        DefaultNativeAgentConfig(),
+		ActivityIcons:        "auto",
+		MouseCapture:         true,
+		DesktopNotifications: "auto",
+		Shell:                sh,
+		TerminalScrollback:   10000,
+		Theme:                ThemePresets()[0].Theme,
+		Keybindings:          map[string]string{},
+		Agents:               DefaultAgents(),
+		NativeAgent:          DefaultNativeAgentConfig(),
 	}
 }
 

@@ -244,12 +244,12 @@ func canonicalizeKnownKeys(m map[string]json.RawMessage, knownKeys []string) (ou
 
 var (
 	topLevelCanonicalKeys = []string{
-		"$schema", "activityIcons", "mouseCapture", "trustedFolders", "shell", "shellArgs",
+		"$schema", "activityIcons", "mouseCapture", "desktopNotifications", "trustedFolders", "shell", "shellArgs",
 		"terminalScrollback", "extraPaths", "tools", "theme", "keybindings", "agents",
 		"defaultAgent", "agentReview", "nativeAgent", "secretBackend",
 	}
 	untrustedTopAllowlist = []string{
-		"$schema", "activityIcons", "mouseCapture", "terminalScrollback",
+		"$schema", "activityIcons", "mouseCapture", "desktopNotifications", "terminalScrollback",
 		"theme", "agentReview", "nativeAgent",
 	}
 	themeAllowlist = []string{
@@ -976,6 +976,9 @@ func finalizeLoadedConfig(c *Config) error {
 	}
 	if !ValidActivityIconMode(c.ActivityIcons) {
 		return fmt.Errorf("activityIcons must be auto, nerd, unicode, or ascii")
+	}
+	if !ValidDesktopNotificationMode(c.DesktopNotifications) {
+		return fmt.Errorf("desktopNotifications must be auto, always, or off")
 	}
 	if c.Shell == "" {
 		c.Shell = terminal.DefaultShell()

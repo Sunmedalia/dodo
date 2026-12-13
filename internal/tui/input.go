@@ -97,14 +97,18 @@ func normalizeKey(e *tcell.EventKey) string {
 	return prefix.String() + name
 }
 
-// HandleEvent processes a single tcell event on the UI event loop.
-func (a *App) HandleEvent(ev tcell.Event) {
+// HandleEvent processes a single tcell event on the UI event loop and reports
+// whether visible UI state may have changed (dirty == false skips redrawing).
+func (a *App) HandleEvent(ev tcell.Event) bool {
+	prevColors := a.terminalColors
 	a.refreshTerminalTheme()
+	dirty := a.terminalColors != prevColors
 	switch e := ev.(type) {
 	case *tcell.EventResize:
 		if a.screen != nil && a.mirror == nil {
 			a.screen.Sync()
 		}
+		dirty = true
 	case *tcell.EventPaste:
 		ps := a.clientPaste()
 		if e.Start() {
@@ -118,6 +122,7 @@ func (a *App) HandleEvent(ev tcell.Event) {
 			ps.active = false
 			ps.overflow = false
 			a.handlePaste(text, overflowed)
+			dirty = true
 		}
 	case *terminal.EventInputOverflow:
 		ps := a.clientPaste()
@@ -125,25 +130,32 @@ func (a *App) HandleEvent(ev tcell.Event) {
 			ps.overflow = true
 		} else {
 			a.Toast("Input burst overflow — some keystrokes were dropped")
+			dirty = true
 		}
 	case *tcell.EventKey:
 		if !e.Pressed() {
-			return
+			return dirty
 		}
 		if ps := a.clientPaste(); ps.active {
 			a.appendPasteKey(ps, e)
-			return
+			return dirty
 		}
 		a.handleKey(e)
+		dirty = true
 	case *tcell.EventMouse:
-		a.handleMouse(e)
+		if a.handleMouse(e) {
+			dirty = true
+		}
 	case *tcell.EventFocus:
-		a.handleFocusEvent(e)
+		if a.handleFocusEvent(e) {
+			dirty = true
+		}
 	}
 	a.syncTerminalFocus()
+	return dirty
 }
 
-func (a *App) handleFocusEvent(e *tcell.EventFocus) {
+func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 	if a.mirror != nil && a.activeClientID != 0 {
 		if c := a.mirror.find(a.activeClientID); c != nil {
 			c.focused = e.Focused
@@ -151,10 +163,16 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) {
 	} else {
 		a.windowFocused = e.Focused
 	}
+	dirty := false
 	if e.Focused {
+		prevColors := a.terminalColors
 		a.requestTerminalColors()
 		a.refreshTerminalTheme()
+		if a.terminalColors != prevColors || a.hasUnreadDoneAttention() {
+			dirty = true
+		}
 	}
+	return dirty
 }
 
 func singleLinePaste(s string) string {
@@ -561,8 +579,37 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		a.sidebarIdx = max(0, len(entries)-1)
 	}
 	switch name {
-	case "escape", "l", "right":
+	case "escape":
 		a.SyncFocusWithActivePane()
+	case "space":
+		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+			e := entries[a.sidebarIdx]
+			if !e.isTab && e.ws.TabCount > 1 {
+				if a.sidebarExpanded == nil {
+					a.sidebarExpanded = map[int]bool{}
+				}
+				a.sidebarExpanded[e.wsID] = !a.sidebarExpanded[e.wsID]
+			}
+		}
+	case "l", "right":
+		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+			e := entries[a.sidebarIdx]
+			if !e.isTab && e.ws.TabCount > 1 && !a.sidebarExpanded[e.wsID] {
+				if a.sidebarExpanded == nil {
+					a.sidebarExpanded = map[int]bool{}
+				}
+				a.sidebarExpanded[e.wsID] = true
+				return
+			}
+		}
+		a.SyncFocusWithActivePane()
+	case "h", "left":
+		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+			e := entries[a.sidebarIdx]
+			if a.sidebarExpanded[e.wsID] {
+				delete(a.sidebarExpanded, e.wsID)
+			}
+		}
 	case "j", "down":
 		if a.sidebarIdx+1 < len(entries) {
 			a.sidebarIdx++
@@ -705,7 +752,7 @@ func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell
 	return true
 }
 
-func (a *App) handleMouse(e *tcell.EventMouse) {
+func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	x, y := e.Position()
 	btns := e.Buttons()
 	mods := e.Modifiers()
@@ -717,13 +764,13 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 
 	// Prevent another attached terminal from disrupting an active drag or selection.
 	if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID != a.activeClientID {
-		return
+		return false
 	}
 	if a.ptyMousePaneID != 0 && a.ptyMouseClientID != a.activeClientID {
-		return
+		return false
 	}
 	if (a.sel.pending || a.sel.dragging) && a.sel.clientID != a.activeClientID {
-		return
+		return false
 	}
 
 	// Active sidebar divider drag (resize within [min, max], or drag past hide threshold to collapse)
@@ -731,26 +778,29 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		if btns&tcell.Button1 == 0 {
 			a.dragSidebar = false
 			a.dragClientID = 0
-			return
+			return true
 		}
 		screenW := a.topBarRect.W
 		if screenW <= 0 && a.screen != nil {
 			screenW, _ = a.screen.Size()
 		}
 		if x <= sidebarHideThreshold {
+			changed := a.sidebarOpen || !a.sidebarManual || a.focus == FocusSidebar
 			a.sidebarOpen = false
 			a.sidebarManual = true
 			if a.focus == FocusSidebar {
 				a.SyncFocusWithActivePane()
 			}
-			return
+			return changed
 		}
 		maxW := sidebarMaxForScreen(screenW)
 		minW := min(sidebarMinWidth, maxW)
+		nextW := max(minW, min(maxW, x))
+		changed := !a.sidebarOpen || !a.sidebarManual || a.sidebarWidth != nextW
 		a.sidebarOpen = true
 		a.sidebarManual = true
-		a.sidebarWidth = max(minW, min(maxW, x))
-		return
+		a.sidebarWidth = nextW
+		return changed
 	}
 
 	// Active divider drag
@@ -758,8 +808,9 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		if btns&tcell.Button1 == 0 {
 			a.dragDivider = nil
 			a.dragClientID = 0
-			return
+			return true
 		}
+		prevRatio := a.dragDivider.Ratio
 		if a.dragAxis == core.SplitHorizontal && a.dragBounds.W > 2 {
 			ratio := float64(x-a.dragBounds.X) / float64(a.dragBounds.W-1)
 			if ratio < 0.15 {
@@ -779,7 +830,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 			}
 			a.dragDivider.Ratio = ratio
 		}
-		return
+		return a.dragDivider.Ratio != prevRatio
 	}
 
 	// Active PTY mouse grab: deliver drag & release clamped to pane even if pointer leaves bounds.
@@ -794,24 +845,26 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 			a.ptyMousePaneID = 0
 			a.ptyMouseClientID = 0
 		}
-		return
+		return false
 	}
 
 	// Active local text drag-selection across any pane.
 	if a.sel.pending || a.sel.dragging {
 		if btns&tcell.Button1 != 0 {
+			prevDragging := a.sel.dragging
+			prevFX, prevFY := a.sel.focusX, a.sel.focusY
 			a.updateDragSelection(x, y)
-		} else {
-			a.finishDragSelection()
+			return a.sel.dragging != prevDragging || a.sel.focusX != prevFX || a.sel.focusY != prevFY
 		}
-		return
+		a.finishDragSelection()
+		return true
 	}
 
 	// Ignore clicks/scrolls in the dim margin outside the shared viewport.
 	if a.screen != nil {
 		vw, vh := a.screen.Size()
 		if x < 0 || y < 0 || x >= vw || y >= vh {
-			return
+			return false
 		}
 	}
 
@@ -819,30 +872,35 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		if btns&tcell.WheelUp != 0 {
 			if m.Selected > 0 {
 				m.Selected--
+				return true
 			}
-			return
+			return false
 		}
 		if btns&tcell.WheelDown != 0 {
 			if m.Selected+1 < len(m.Visible) {
 				m.Selected++
+				return true
 			}
-			return
+			return false
 		}
 		if pressed {
 			if !m.rect.Contains(x, y) {
 				a.dismissAllModals()
-			} else if m.mouseSelect && m.itemRect.Contains(x, y) {
+				return true
+			}
+			if m.mouseSelect && m.itemRect.Contains(x, y) {
 				a.activateModalItem(m.firstItem + y - m.itemRect.Y)
+				return true
 			}
 		}
-		return
+		return false
 	}
 
 	// Mouse wheel scrolling (supports PTY mouse forwarding + AltScroll ?1007 + Shift override)
 	if btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0 {
 		a.clearSelection()
 		a.handleMouseWheel(x, y, btns, mods)
-		return
+		return true
 	}
 
 	// Pure hover motion (no button held before or now) inside a mouse-reporting terminal pane
@@ -858,14 +916,15 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 				}
 				if a.paneContentRect(p).Contains(x, y) {
 					a.forwardPTYMouseToPane(p, x, y, btns, prevBtns, mods)
-					return
+					return false
 				}
 			}
 		}
-		return
+		return false
 	}
 
 	// Clear any previous highlight when starting a new click.
+	hadSel := a.sel.active
 	a.clearSelection()
 
 	// Right/middle clicks: forward to mouse-reporting terminal PTY (unless Shift overrides).
@@ -885,18 +944,18 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 							a.ptyMouseClientID = a.activeClientID
 						}
 					}
-					return
+					return true
 				}
 			}
 		}
-		return
+		return hadSel
 	}
 
 	// 1. Check sidebar divider drag start
 	if pressed && a.sidebarDivider.Contains(x, y) {
 		a.dragSidebar = true
 		a.dragClientID = a.activeClientID
-		return
+		return true
 	}
 
 	// 2. Check split divider drag start
@@ -907,7 +966,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 				a.dragAxis = d.Axis
 				a.dragBounds = d.Bounds
 				a.dragClientID = a.activeClientID
-				return
+				return true
 			}
 		}
 	}
@@ -932,7 +991,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		if a.forwardPTYMouseToPane(hitPane, x, y, btns, prevBtns, mods) {
 			a.ptyMousePaneID = hitPane.ID
 			a.ptyMouseClientID = a.activeClientID
-			return
+			return true
 		}
 	}
 
@@ -948,7 +1007,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 	// Chrome, pane border buttons, terminal tab bar, or Shift-free non-content clicks execute immediately.
 	if matchedClick != nil && (hitPane == nil || !hitContent.Contains(x, y)) {
 		matchedClick()
-		return
+		return true
 	}
 
 	// Inside a pane's content area: focus it and start a pending drag-selection
@@ -959,12 +1018,15 @@ func (a *App) handleMouse(e *tcell.EventMouse) {
 		a.SyncFocusWithActivePane()
 		if hitContent.Contains(x, y) {
 			a.beginPendingSelection(x, y, hitPane, hitContent, matchedClick)
-			return
+			return true
 		}
+		return true
 	}
 	if matchedClick != nil {
 		matchedClick()
+		return true
 	}
+	return hadSel
 }
 
 func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMask) {
@@ -1060,6 +1122,9 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 			dv := a.diffView(p.ID)
 			if dv.showPR {
 				dv.prScroll = max(0, dv.prScroll+delta)
+			} else if dv.fileRect.Contains(x, y) || (dv.diffRect.W == 0 && dv.focusFiles) {
+				dv.followFiles = false
+				dv.fileScroll = max(0, dv.fileScroll+delta)
 			} else {
 				dv.scroll = max(0, dv.scroll+delta)
 			}

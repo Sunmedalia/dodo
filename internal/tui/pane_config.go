@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	"dodo/internal/agent/harness"
@@ -100,11 +101,17 @@ type configPaneView struct {
 	sessions         []harness.SessionSummary
 	sessionsErr      string
 	sessionsDone     bool
+	sessionsLoading  bool
+	sessionsSeq      uint64
 	harnesses        []config.ExternalHarnessStatus
 	harnessesDone    bool
+	harnessesLoading bool
+	harnessesSeq     uint64
 	hookProjectScope bool
 	skills           []skills.Skill
 	skillsDone       bool
+	skillsLoading    bool
+	skillsSeq        uint64
 	wsMCP            []config.DiscoveredMCPServer
 	wsMCPRoot        string
 	wsMCPDone        bool
@@ -195,13 +202,22 @@ func (a *App) configView(paneID int) *configPaneView {
 	return v
 }
 
+func (a *App) hasLoadingConfig() bool {
+	for _, cv := range a.configViews {
+		if cv != nil && (cv.sessionsLoading || cv.harnessesLoading || cv.skillsLoading) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) initConfigPane(p *core.Pane) {
 	if p == nil || p.Kind != core.PaneConfig {
 		return
 	}
 	v := a.configView(p.ID)
-	if !v.harnessesDone {
-		a.refreshConfigHarnesses(v)
+	if !v.harnessesDone && !v.harnessesLoading {
+		a.refreshConfigHarnessesAsync(v)
 	}
 }
 
@@ -217,7 +233,7 @@ func (a *App) openHooksConfigPane() {
 		v := a.configView(p.ID)
 		v.edit = nil
 		v.globalSearch = false
-		a.refreshConfigHarnesses(v)
+		a.refreshConfigHarnessesAsync(v)
 		v.stack = []configPageFrame{
 			{kind: configPageRoot},
 			{kind: configPageHooks},
@@ -226,10 +242,84 @@ func (a *App) openHooksConfigPane() {
 	a.SyncFocusWithActivePane()
 }
 
+func (a *App) refreshConfigSessionsAsync(v *configPaneView, ag *core.AgentController) {
+	if v == nil {
+		return
+	}
+	v.sessions = nil
+	v.sessionsErr = ""
+	v.sessionsDone = false
+	if ag == nil {
+		v.sessionsDone = true
+		v.sessionsLoading = false
+		return
+	}
+	v.sessionsSeq++
+	seq := v.sessionsSeq
+	v.sessionsLoading = true
+	a.spawnBG(func(bgCtx context.Context) {
+		s, err := ag.ListSessions(30)
+		if bgCtx.Err() != nil {
+			return
+		}
+		a.Post(func() {
+			if v.sessionsSeq != seq {
+				return
+			}
+			v.sessionsLoading = false
+			v.sessionsDone = true
+			if err != nil {
+				v.sessionsErr = err.Error()
+			} else {
+				v.sessions = s
+			}
+		})
+	})
+}
+
+func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
+	if v == nil {
+		return
+	}
+	wsRoot := a.activeWorkspaceRoot()
+	cfgDir := ""
+	if a.cfg.FilePath != "" {
+		cfgDir = filepath.Dir(a.cfg.FilePath)
+	}
+	backend := a.mgr.Backend()
+	skillsCfg := a.cfg.NativeAgent.Skills
+	v.skillsSeq++
+	seq := v.skillsSeq
+	v.skillsLoading = true
+	a.spawnBG(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
+		defer cancel()
+		cat := skills.Discover(ctx, skills.DiscoverOptions{
+			WorkspaceRoot: wsRoot,
+			Backend:       backend,
+			ConfigDir:     cfgDir,
+			Config:        skillsCfg,
+		})
+		if bgCtx.Err() != nil {
+			return
+		}
+		found := cat.All()
+		a.Post(func() {
+			if v.skillsSeq != seq {
+				return
+			}
+			v.skills = found
+			v.skillsDone = true
+			v.skillsLoading = false
+		})
+	})
+}
+
 func (a *App) refreshConfigSkills(v *configPaneView) {
 	if v == nil {
 		return
 	}
+	v.skillsSeq++
 	wsRoot := a.activeWorkspaceRoot()
 	cfgDir := ""
 	if a.cfg.FilePath != "" {
@@ -243,12 +333,47 @@ func (a *App) refreshConfigSkills(v *configPaneView) {
 	})
 	v.skills = cat.All()
 	v.skillsDone = true
+	v.skillsLoading = false
+}
+
+func (a *App) refreshConfigHarnessesAsync(v *configPaneView) {
+	if v == nil {
+		return
+	}
+	if a.harnessDetectFn != nil {
+		a.refreshConfigHarnesses(v)
+		return
+	}
+	projectDir := a.activeWorkspaceRoot()
+	opts := config.HarnessDetectOptions{
+		ProjectDir: projectDir,
+		Project:    v.hookProjectScope,
+		ExtraPaths: append([]string(nil), a.cfg.ExtraPaths...),
+	}
+	v.harnessesSeq++
+	seq := v.harnessesSeq
+	v.harnessesLoading = true
+	a.spawnBG(func(bgCtx context.Context) {
+		detected := config.DetectExternalHarnesses(opts)
+		if bgCtx.Err() != nil {
+			return
+		}
+		a.Post(func() {
+			if v.harnessesSeq != seq {
+				return
+			}
+			v.harnesses = detected
+			v.harnessesDone = true
+			v.harnessesLoading = false
+		})
+	})
 }
 
 func (a *App) refreshConfigHarnesses(v *configPaneView) {
 	if v == nil {
 		return
 	}
+	v.harnessesSeq++
 	projectDir := a.activeWorkspaceRoot()
 	detect := a.harnessDetectFn
 	if detect == nil {
@@ -260,6 +385,7 @@ func (a *App) refreshConfigHarnesses(v *configPaneView) {
 		ExtraPaths: a.cfg.ExtraPaths,
 	})
 	v.harnessesDone = true
+	v.harnessesLoading = false
 }
 
 func shortenHomePath(p string) string {
@@ -454,6 +580,9 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 	case configPageThemeOverrides:
 		return a.buildThemeOverridesConfigItems(v)
 	case configPageSessions:
+		if v.sessionsLoading && !v.sessionsDone {
+			return []configItem{{label: spinnerGlyph(a.animFrame, a.ascii) + " Loading saved sessions" + a.ellipsis(), detail: "Reading workspace session history"}}
+		}
 		if v.sessionsErr != "" {
 			return []configItem{{label: "Failed to list sessions", detail: v.sessionsErr, badge: "Error", badgeStyle: "warning"}}
 		}

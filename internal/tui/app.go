@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -20,10 +21,14 @@ import (
 )
 
 const (
-	sidebarDefaultWidth  = 24
-	sidebarMinWidth      = 14
-	sidebarMaxWidth      = 44
-	sidebarHideThreshold = 4
+	sidebarDefaultWidth    = 24
+	sidebarMinWidth        = 14
+	sidebarMaxWidth        = 44
+	sidebarHideThreshold   = 4
+	defaultMouseFlags      = tcell.MouseButtonEvents | tcell.MouseDragEvents
+	inputFrameMinInterval  = time.Second / 60
+	notifyFrameMinInterval = time.Second / 30
+	maxEventBatchDrain     = 64
 )
 
 func sidebarMaxForScreen(screenW int) int {
@@ -107,7 +112,6 @@ type App struct {
 	ascii          bool
 	clip           clipboard.Clipboard
 	clipWriteFn    func(string) bool
-	clipSeq        uint64
 	localMux       clipboard.Multiplexer
 	localTerm      string
 
@@ -120,7 +124,8 @@ type App struct {
 	sidebarManual   bool
 	sidebarWidth    int // 0 = auto default; >0 = user-resized width within [min, max]
 	sidebarIdx      int
-	prefix          string // armed chord prefix (e.g. "ctrl+space")
+	sidebarExpanded map[int]bool // workspaces explicitly expanded in sidebar to show child tabs
+	prefix          string       // armed chord prefix (e.g. "ctrl+space")
 	bindings        map[string]string
 	termLocked      bool // Zellij-style passthrough lock for FocusTerminal
 	lockedPending   []*tcell.EventKey
@@ -163,11 +168,22 @@ type App struct {
 	lastMouseBtns    tcell.ButtonMask
 	clicks           []clickTarget
 
-	// Transient toast notification & animation
+	// Transient toast notification, history & animation
 	toast             string
+	toastLevel        ToastLevel
+	toastAt           time.Time
 	toastUntil        time.Time
+	toastHistory      []toastEntry
 	animFrame         int
 	lastInboxNoticeID uint64
+	clipSeq           atomic.Uint64
+	clipWriteMu       sync.Mutex
+	branchPickerSeq   uint64
+	resumeSeq         uint64
+
+	// Per-pane visual attention rings & desktop notification emitter (OSC 9/99/777)
+	attention    paneAttentionTracker
+	notifyWriter io.Writer // optional override for deterministic tests
 
 	// Automatic fsnotify config watcher & non-destructive error banner state
 	cfgWatcher               *config.ConfigWatcher
@@ -175,7 +191,7 @@ type App struct {
 	configWatchErrPath       string
 	lastWatchedWorkspaceRoot string
 
-	// Event loop channels
+	// Event loop channels & tracked background task lifecycle
 	notifyCh        chan struct{}
 	termDataCh      chan struct{}
 	clipReadyCh     chan struct{}
@@ -188,6 +204,12 @@ type App struct {
 	quitFlag        atomic.Bool
 	loopRunning     atomic.Bool
 	detachReq       bool
+
+	bgMu     sync.Mutex
+	bgClosed bool
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 
 	// Active daemon attachment state
 	mirror         *mirrorScreen
@@ -206,32 +228,36 @@ func New(opts AppOptions) *App {
 	caps := terminal.DetectCurrentIconCapabilities()
 	ascii := config.ResolveActivityIcons(cfg.ActivityIcons, caps) == "ascii"
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	a := &App{
-		mgr:           opts.Manager,
-		cfg:           cfg,
-		screen:        opts.Screen,
-		rawScreen:     opts.Screen,
-		daemon:        opts.Daemon,
-		headless:      opts.Headless,
-		version:       opts.Version,
-		ascii:         ascii,
-		clip:          clipboard.Clipboard{},
-		focus:         FocusAgentInput,
-		windowFocused: true,
-		sidebarOpen:   true,
-		mru:           loadMRUStore(cfg.FilePath),
-		compHistory:   loadComposerHistoryStore(cfg.FilePath),
-		agentViews:    map[int]*agentPaneView{},
-		termViews:     map[int]*termPaneView{},
-		diffViews:     map[int]*diffPaneView{},
-		filesViews:    map[int]*filesPaneView{},
-		configViews:   map[int]*configPaneView{},
-		inboxViews:    map[int]*inboxPaneView{},
-		notifyCh:      make(chan struct{}, 1),
-		termDataCh:    make(chan struct{}, 1),
-		clipReadyCh:   make(chan struct{}, 1),
-		postCh:        make(chan func(), 64),
-		quitCh:        make(chan struct{}),
+		mgr:             opts.Manager,
+		cfg:             cfg,
+		screen:          opts.Screen,
+		rawScreen:       opts.Screen,
+		daemon:          opts.Daemon,
+		headless:        opts.Headless,
+		version:         opts.Version,
+		ascii:           ascii,
+		clip:            clipboard.Clipboard{},
+		focus:           FocusAgentInput,
+		windowFocused:   true,
+		sidebarOpen:     true,
+		sidebarExpanded: map[int]bool{},
+		mru:             loadMRUStore(cfg.FilePath),
+		compHistory:     loadComposerHistoryStore(cfg.FilePath),
+		agentViews:      map[int]*agentPaneView{},
+		termViews:       map[int]*termPaneView{},
+		diffViews:       map[int]*diffPaneView{},
+		filesViews:      map[int]*filesPaneView{},
+		configViews:     map[int]*configPaneView{},
+		inboxViews:      map[int]*inboxPaneView{},
+		notifyCh:        make(chan struct{}, 1),
+		termDataCh:      make(chan struct{}, 1),
+		clipReadyCh:     make(chan struct{}, 1),
+		postCh:          make(chan func(), 64),
+		quitCh:          make(chan struct{}),
+		bgCtx:           bgCtx,
+		bgCancel:        bgCancel,
 	}
 	if opts.ColorTTY != nil {
 		a.colorSource = opts.ColorTTY
@@ -250,11 +276,9 @@ func New(opts AppOptions) *App {
 	a.syncAdaptiveTerminalColors()
 	invalidKeys := a.rebuildKeybindings()
 	if len(cfg.LoadWarnings) > 0 {
-		a.toast = "Config warning: " + cfg.LoadWarnings[0]
-		a.toastUntil = time.Now().Add(6 * time.Second)
+		a.ToastWithLevel(ToastWarn, "Config warning: "+cfg.LoadWarnings[0], 6*time.Second)
 	} else if len(invalidKeys) > 0 {
-		a.toast = "Ignored invalid keybinding: " + invalidKeys[0]
-		a.toastUntil = time.Now().Add(6 * time.Second)
+		a.ToastWithLevel(ToastWarn, "Ignored invalid keybinding: "+invalidKeys[0], 6*time.Second)
 	}
 	if opts.Manager != nil {
 		a.lastWatchedWorkspaceRoot = a.activeWorkspaceRoot()
@@ -321,16 +345,184 @@ func (a *App) Post(fn func()) {
 	}
 }
 
-// Toast displays a brief transient message in the bottom bar.
-func (a *App) Toast(msg string) {
-	a.toast = msg
-	a.toastUntil = time.Now().Add(3 * time.Second)
+// ToastLevel classifies bottom-bar toast notifications with semantic styling.
+type ToastLevel uint8
+
+const (
+	ToastInfo ToastLevel = iota
+	ToastSuccess
+	ToastWarn
+	ToastError
+)
+
+type toastEntry struct {
+	Text  string
+	Level ToastLevel
+	At    time.Time
 }
 
-// RequestQuit stops the main event loop.
+const maxToastHistory = 50
+
+func classifyToastLevel(msg string) ToastLevel {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	switch {
+	case strings.Contains(low, "failed"),
+		strings.Contains(low, "error"),
+		strings.Contains(low, "invalid"),
+		strings.Contains(low, "cannot "),
+		strings.HasPrefix(low, "✕ "),
+		strings.HasPrefix(low, "x ["):
+		return ToastError
+	case strings.Contains(low, "warning"),
+		strings.Contains(low, "warn"),
+		strings.Contains(low, "reloading"),
+		strings.Contains(low, "permission needed"),
+		strings.Contains(low, "unknown prefix"),
+		strings.Contains(low, "shadowed"),
+		strings.Contains(low, "truncated"),
+		strings.Contains(low, "internal only"),
+		strings.HasPrefix(low, "⚠ "),
+		strings.HasPrefix(low, "! ["):
+		return ToastWarn
+	case strings.HasPrefix(low, "saved"),
+		strings.HasPrefix(low, "copied"),
+		strings.HasPrefix(low, "accepted"),
+		strings.HasPrefix(low, "rejected"),
+		strings.HasPrefix(low, "refreshed"),
+		strings.HasPrefix(low, "switched"),
+		strings.HasPrefix(low, "resumed"),
+		strings.HasPrefix(low, "installed"),
+		strings.HasPrefix(low, "uninstalled"),
+		strings.HasPrefix(low, "cleared"),
+		strings.HasPrefix(low, "marked"),
+		strings.HasPrefix(low, "focused"),
+		strings.HasPrefix(low, "inserted"),
+		strings.HasPrefix(low, "sent "),
+		strings.HasPrefix(low, "restarted"),
+		strings.HasPrefix(low, "config reloaded"),
+		strings.HasPrefix(low, "created"),
+		strings.HasPrefix(low, "removed"),
+		strings.HasPrefix(low, "allowed"),
+		strings.HasPrefix(low, "✓ "):
+		return ToastSuccess
+	default:
+		return ToastInfo
+	}
+}
+
+// ToastWithLevel records a leveled toast in history and displays it in the bottom bar.
+func (a *App) ToastWithLevel(level ToastLevel, msg string, ttl time.Duration) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	if ttl <= 0 {
+		ttl = 3 * time.Second
+	}
+	now := time.Now()
+	a.toast = msg
+	a.toastLevel = level
+	a.toastAt = now
+	a.toastUntil = now.Add(ttl)
+	a.recordToastHistory(level, msg, now)
+}
+
+func (a *App) recordToastHistory(level ToastLevel, msg string, at time.Time) {
+	a.toastHistory = append(a.toastHistory, toastEntry{Text: msg, Level: level, At: at})
+	if len(a.toastHistory) > maxToastHistory {
+		a.toastHistory = append([]toastEntry(nil), a.toastHistory[len(a.toastHistory)-maxToastHistory:]...)
+	}
+}
+
+// Toast displays a brief transient message in the bottom bar, automatically
+// inferring its semantic severity level and recording it in toastHistory.
+func (a *App) Toast(msg string) {
+	a.ToastWithLevel(classifyToastLevel(msg), msg, 3*time.Second)
+}
+
+func (a *App) ToastInfo(msg string)    { a.ToastWithLevel(ToastInfo, msg, 3*time.Second) }
+func (a *App) ToastSuccess(msg string) { a.ToastWithLevel(ToastSuccess, msg, 3*time.Second) }
+func (a *App) ToastWarn(msg string)    { a.ToastWithLevel(ToastWarn, msg, 4*time.Second) }
+func (a *App) ToastError(msg string)   { a.ToastWithLevel(ToastError, msg, 5*time.Second) }
+
+func (a *App) openToastHistoryModal() {
+	if len(a.toastHistory) == 0 {
+		a.ToastInfo("No recent notifications")
+		return
+	}
+	items := make([]ModalItem, 0, len(a.toastHistory))
+	for i := len(a.toastHistory) - 1; i >= 0; i-- {
+		e := a.toastHistory[i]
+		badge := "info"
+		switch e.Level {
+		case ToastSuccess:
+			badge = "ok"
+		case ToastWarn:
+			badge = "warn"
+		case ToastError:
+			badge = "error"
+		}
+		txt := e.Text
+		items = append(items, ModalItem{
+			Label:  a.cleanASCII(txt),
+			Detail: e.At.Local().Format("15:04:05"),
+			Badge:  badge,
+			Action: func() {
+				a.copyToClipboard(txt, "notification")
+			},
+		})
+	}
+	a.openModal(&Modal{
+		Title:       "Notification & Toast History",
+		Placeholder: "Filter notifications" + a.ellipsis(),
+		Hint:        "Enter copies entry" + a.dotSep() + "Esc closes",
+		Filterable:  true,
+		mouseSelect: true,
+		Items:       items,
+	})
+}
+
+// RequestQuit stops the main event loop and cancels in-flight UI background tasks.
 func (a *App) RequestQuit() {
 	a.quitFlag.Store(true)
+	a.bgMu.Lock()
+	a.bgClosed = true
+	cancel := a.bgCancel
+	a.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	a.quitOnce.Do(func() { close(a.quitCh) })
+}
+
+// Close cancels all tracked App background tasks (gh/git/files/diff/config) and
+// waits for them to exit cleanly so working directories and subprocesses are
+// released before teardown.
+func (a *App) Close() {
+	a.RequestQuit()
+	a.bgWG.Wait()
+}
+
+// spawnBG runs fn in a tracked goroutine bound to the App's cancellable lifecycle context.
+func (a *App) spawnBG(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	a.bgMu.Lock()
+	if a.bgClosed {
+		a.bgMu.Unlock()
+		return
+	}
+	ctx := a.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.bgWG.Add(1)
+	a.bgMu.Unlock()
+	go func() {
+		defer a.bgWG.Done()
+		fn(ctx)
+	}()
 }
 
 func (a *App) activeWorkspaceRoot() string {
@@ -584,6 +776,22 @@ func (a *App) persistMouseCapture(enabled bool) error {
 	return nil
 }
 
+func (a *App) persistDesktopNotifications(mode string) error {
+	if !config.ValidDesktopNotificationMode(mode) {
+		return config.SaveDesktopNotifications("", mode)
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if a.cfg.FilePath != "" {
+		if err := config.SaveDesktopNotifications(a.cfg.FilePath, mode); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.DesktopNotifications = mode
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
 func (a *App) setMouseCapture(enabled bool) {
 	if a.mirror != nil {
 		a.mirror.setMouseCapture(enabled)
@@ -591,9 +799,42 @@ func (a *App) setMouseCapture(enabled bool) {
 	}
 	if a.rawScreen != nil {
 		if enabled {
-			a.rawScreen.EnableMouse()
+			a.rawScreen.EnableMouse(defaultMouseFlags)
 		} else {
 			a.rawScreen.DisableMouse()
+		}
+	}
+}
+
+func (a *App) isTerminalFocused() bool {
+	return a.anyWindowFocused()
+}
+
+func (a *App) hasActiveSpinner() bool {
+	if a.mgr != nil && a.mgr.GlobalStats().RunningAgents > 0 {
+		return true
+	}
+	if a.hasLoadingPR() || a.hasRefreshingDiff() || a.hasLoadingFiles() || a.hasLoadingConfig() || a.hasPulsingAttention() {
+		return true
+	}
+	if a.modal != nil && a.modal.Loading {
+		return true
+	}
+	if a.mgr != nil {
+		for _, ws := range a.mgr.Workspaces() {
+			if ws != nil && ws.Review != nil && ws.Review.Reloading() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stopTimerClean(t *time.Timer) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
 		}
 	}
 }
@@ -1134,6 +1375,18 @@ func (a *App) agentView(paneID int) *agentPaneView {
 	return v
 }
 
+func (a *App) termView(paneID int) *termPaneView {
+	if a.termViews == nil {
+		a.termViews = map[int]*termPaneView{}
+	}
+	v, ok := a.termViews[paneID]
+	if !ok {
+		v = &termPaneView{}
+		a.termViews[paneID] = v
+	}
+	return v
+}
+
 func (a *App) diffView(paneID int) *diffPaneView {
 	v, ok := a.diffViews[paneID]
 	if !ok {
@@ -1165,6 +1418,7 @@ func (a *App) inboxView(paneID int) *inboxPaneView {
 
 // Run runs the foreground interactive TUI loop until the user quits.
 func (a *App) Run(ctx context.Context) error {
+	defer a.Close()
 	if a.rawScreen == nil {
 		scr, err := tcell.NewScreen()
 		if err != nil {
@@ -1174,7 +1428,7 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 		if a.cfg.MouseCapture {
-			scr.EnableMouse()
+			scr.EnableMouse(defaultMouseFlags)
 		}
 		scr.EnablePaste()
 		scr.EnableFocus()
@@ -1203,35 +1457,26 @@ func (a *App) Run(ctx context.Context) error {
 		defer signal.Stop(reloadSigCh)
 	}
 
-	const frameMinInterval = time.Second / 30
 	frameTimer := time.NewTimer(time.Hour)
-	if !frameTimer.Stop() {
-		select {
-		case <-frameTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(frameTimer)
 	defer frameTimer.Stop()
 	framePending := false
+	frameDeadline := time.Time{}
 	lastDraw := time.Time{}
 
 	animTimer := time.NewTimer(time.Hour)
-	if !animTimer.Stop() {
-		select {
-		case <-animTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(animTimer)
 	defer animTimer.Stop()
 	animArmed := false
 
+	toastTimer := time.NewTimer(time.Hour)
+	stopTimerClean(toastTimer)
+	defer toastTimer.Stop()
+	toastArmed := false
+	toastDeadline := time.Time{}
+
 	drainTimer := time.NewTimer(time.Hour)
-	if !drainTimer.Stop() {
-		select {
-		case <-drainTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(drainTimer)
 	defer drainTimer.Stop()
 	drainArmed := false
 	drainTerminals := func() {
@@ -1247,22 +1492,37 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	syncTimers := func() {
-		stats := a.mgr.GlobalStats()
-		needAnim := stats.RunningAgents > 0 || a.toast != ""
-		if needAnim && !animArmed {
-			animTimer.Reset(80 * time.Millisecond)
-			animArmed = true
+		if a.hasActiveSpinner() {
+			if !animArmed {
+				animTimer.Reset(80 * time.Millisecond)
+				animArmed = true
+			}
+		} else if animArmed {
+			stopTimerClean(animTimer)
+			animArmed = false
+		}
+		if a.toast != "" && !a.toastUntil.IsZero() {
+			if !toastArmed || !toastDeadline.Equal(a.toastUntil) {
+				stopTimerClean(toastTimer)
+				wait := time.Until(a.toastUntil)
+				if wait < time.Millisecond {
+					wait = time.Millisecond
+				}
+				toastTimer.Reset(wait)
+				toastArmed = true
+				toastDeadline = a.toastUntil
+			}
+		} else if toastArmed {
+			stopTimerClean(toastTimer)
+			toastArmed = false
+			toastDeadline = time.Time{}
 		}
 	}
 	drawNow := func() {
 		if framePending {
-			if !frameTimer.Stop() {
-				select {
-				case <-frameTimer.C:
-				default:
-				}
-			}
+			stopTimerClean(frameTimer)
 			framePending = false
+			frameDeadline = time.Time{}
 		}
 		select {
 		case <-a.notifyCh:
@@ -1271,6 +1531,20 @@ func (a *App) Run(ctx context.Context) error {
 		a.Draw()
 		lastDraw = time.Now()
 		syncTimers()
+	}
+	scheduleDraw := func(minInterval time.Duration) {
+		wait := minInterval - time.Since(lastDraw)
+		if wait <= 0 {
+			drawNow()
+			return
+		}
+		target := time.Now().Add(wait)
+		if !framePending || target.Before(frameDeadline) {
+			stopTimerClean(frameTimer)
+			frameTimer.Reset(wait)
+			framePending = true
+			frameDeadline = target
+		}
 	}
 
 	cfgWatcher := a.startConfigWatcher()
@@ -1304,44 +1578,80 @@ func (a *App) Run(ctx context.Context) error {
 			return nil
 		case fn := <-a.postCh:
 			fn()
-			drawNow()
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+				select {
+				case nextFn := <-a.postCh:
+					nextFn()
+				default:
+					n = maxEventBatchDrain
+				}
+			}
+			if !a.quitFlag.Load() {
+				scheduleDraw(inputFrameMinInterval)
+			}
 		case <-a.clipReadyCh:
 			a.drainPendingClipboard()
-			drawNow()
+			scheduleDraw(notifyFrameMinInterval)
 		case ev, ok := <-evCh:
 			if !ok {
 				return nil
 			}
-			a.HandleEvent(ev)
-			drawNow()
+			sawResize := false
+			if _, isResize := ev.(*tcell.EventResize); isResize {
+				sawResize = true
+			}
+			dirty := a.HandleEvent(ev)
+			closed := false
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+				select {
+				case nextEv, ok := <-evCh:
+					if !ok {
+						closed = true
+						n = maxEventBatchDrain
+						break
+					}
+					if _, isResize := nextEv.(*tcell.EventResize); isResize {
+						sawResize = true
+					}
+					if a.HandleEvent(nextEv) {
+						dirty = true
+					}
+				default:
+					n = maxEventBatchDrain
+				}
+			}
+			if closed {
+				return nil
+			}
+			if sawResize {
+				drawNow()
+			} else if dirty {
+				scheduleDraw(inputFrameMinInterval)
+			}
 		case <-a.termDataCh:
 			drainTerminals()
 		case <-drainTimer.C:
 			drainArmed = false
 			drainTerminals()
 		case <-a.notifyCh:
-			if wait := frameMinInterval - time.Since(lastDraw); wait <= 0 {
-				drawNow()
-			} else if !framePending {
-				frameTimer.Reset(wait)
-				framePending = true
-			}
+			scheduleDraw(notifyFrameMinInterval)
 		case <-frameTimer.C:
 			framePending = false
+			frameDeadline = time.Time{}
 			drawNow()
+		case <-toastTimer.C:
+			toastArmed = false
+			toastDeadline = time.Time{}
+			if a.toast != "" && !time.Now().Before(a.toastUntil) {
+				a.toast = ""
+				drawNow()
+			} else {
+				syncTimers()
+			}
 		case <-animTimer.C:
 			animArmed = false
-			stats := a.mgr.GlobalStats()
-			needDraw := false
-			if stats.RunningAgents > 0 {
+			if a.hasActiveSpinner() {
 				a.animFrame++
-				needDraw = true
-			}
-			if a.toast != "" && time.Now().After(a.toastUntil) {
-				a.toast = ""
-				needDraw = true
-			}
-			if needDraw {
 				drawNow()
 			} else {
 				syncTimers()
@@ -1358,6 +1668,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	if a.daemon == nil {
 		return a.Run(ctx)
 	}
+	defer a.Close()
 	a.mirror = newMirrorScreen()
 	a.screen = nil
 	a.setAttachedClientCount(0)
@@ -1472,7 +1783,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			a.mgr.UpdateClientToolEnv(conn.ToolEnv)
 		}
 		if a.cfg.MouseCapture {
-			conn.Screen.EnableMouse()
+			conn.Screen.EnableMouse(defaultMouseFlags)
 		}
 		conn.Screen.EnablePaste()
 		conn.Screen.EnableFocus()
@@ -1487,6 +1798,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			screen:      conn.Screen,
 			remoteTTY:   conn.RemoteTTY,
 			colorTTY:    conn.ColorTTY,
+			clientEnv:   conn.ClientEnv,
 			multiplexer: clipboard.ParseMultiplexer(conn.Multiplexer),
 			term:        conn.Term,
 			colorFGBG:   conn.ColorFGBG,
@@ -1512,35 +1824,26 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		defer signal.Stop(reloadSigCh)
 	}
 
-	const frameMinInterval = time.Second / 30
 	frameTimer := time.NewTimer(time.Hour)
-	if !frameTimer.Stop() {
-		select {
-		case <-frameTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(frameTimer)
 	defer frameTimer.Stop()
 	framePending := false
+	frameDeadline := time.Time{}
 	lastDraw := time.Time{}
 
 	animTimer := time.NewTimer(time.Hour)
-	if !animTimer.Stop() {
-		select {
-		case <-animTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(animTimer)
 	defer animTimer.Stop()
 	animArmed := false
 
+	toastTimer := time.NewTimer(time.Hour)
+	stopTimerClean(toastTimer)
+	defer toastTimer.Stop()
+	toastArmed := false
+	toastDeadline := time.Time{}
+
 	drainTimer := time.NewTimer(time.Hour)
-	if !drainTimer.Stop() {
-		select {
-		case <-drainTimer.C:
-		default:
-		}
-	}
+	stopTimerClean(drainTimer)
 	defer drainTimer.Stop()
 	drainArmed := false
 	drainTerminals := func() {
@@ -1558,24 +1861,49 @@ func (a *App) RunDaemon(ctx context.Context) error {
 
 	syncTimers := func() {
 		if a.screen == nil {
+			if animArmed {
+				stopTimerClean(animTimer)
+				animArmed = false
+			}
+			if toastArmed {
+				stopTimerClean(toastTimer)
+				toastArmed = false
+				toastDeadline = time.Time{}
+			}
 			return
 		}
-		stats := a.mgr.GlobalStats()
-		if (stats.RunningAgents > 0 || a.toast != "") && !animArmed {
-			animTimer.Reset(100 * time.Millisecond)
-			animArmed = true
+		if a.hasActiveSpinner() {
+			if !animArmed {
+				animTimer.Reset(100 * time.Millisecond)
+				animArmed = true
+			}
+		} else if animArmed {
+			stopTimerClean(animTimer)
+			animArmed = false
+		}
+		if a.toast != "" && !a.toastUntil.IsZero() {
+			if !toastArmed || !toastDeadline.Equal(a.toastUntil) {
+				stopTimerClean(toastTimer)
+				wait := time.Until(a.toastUntil)
+				if wait < time.Millisecond {
+					wait = time.Millisecond
+				}
+				toastTimer.Reset(wait)
+				toastArmed = true
+				toastDeadline = a.toastUntil
+			}
+		} else if toastArmed {
+			stopTimerClean(toastTimer)
+			toastArmed = false
+			toastDeadline = time.Time{}
 		}
 	}
 	var drawNow func()
 	drawNow = func() {
 		if framePending {
-			if !frameTimer.Stop() {
-				select {
-				case <-frameTimer.C:
-				default:
-				}
-			}
+			stopTimerClean(frameTimer)
 			framePending = false
+			frameDeadline = time.Time{}
 		}
 		select {
 		case <-a.notifyCh:
@@ -1595,6 +1923,51 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			}
 		}
 		syncTimers()
+	}
+	scheduleDraw := func(minInterval time.Duration) {
+		if a.screen == nil {
+			return
+		}
+		wait := minInterval - time.Since(lastDraw)
+		if wait <= 0 {
+			drawNow()
+			return
+		}
+		target := time.Now().Add(wait)
+		if !framePending || target.Before(frameDeadline) {
+			stopTimerClean(frameTimer)
+			frameTimer.Reset(wait)
+			framePending = true
+			frameDeadline = target
+		}
+	}
+
+	processClientEvent := func(ce clientEvent) (dirty, immediate bool) {
+		c := a.mirror.find(ce.clientID)
+		if c == nil {
+			return false, false
+		}
+		if ce.closed {
+			detachClient(ce.clientID, daemon.DetachDisconnect)
+			return a.screen != nil, a.screen != nil
+		}
+		if _, isResize := ce.ev.(*tcell.EventResize); isResize {
+			c.screen.Sync()
+			a.mirror.recomputeSize()
+			return true, true
+		}
+		a.activeClientID = ce.clientID
+		evDirty := a.HandleEvent(ce.ev)
+		a.activeClientID = 0
+		if a.quitFlag.Load() {
+			return false, false
+		}
+		if a.detachReq {
+			a.detachReq = false
+			detachClient(ce.clientID, daemon.DetachBackground)
+			return a.screen != nil, a.screen != nil
+		}
+		return evDirty, false
 	}
 
 	cfgWatcher := a.startConfigWatcher()
@@ -1630,43 +2003,44 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			drawNow()
 		case fn := <-a.postCh:
 			fn()
-			drawNow()
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+				select {
+				case nextFn := <-a.postCh:
+					nextFn()
+				default:
+					n = maxEventBatchDrain
+				}
+			}
+			if !a.quitFlag.Load() {
+				scheduleDraw(inputFrameMinInterval)
+			}
 		case <-a.clipReadyCh:
 			a.drainPendingClipboard()
-			drawNow()
+			scheduleDraw(notifyFrameMinInterval)
 		case ce := <-clientEvCh:
-			c := a.mirror.find(ce.clientID)
-			if c == nil {
-				continue
-			}
-			if ce.closed {
-				detachClient(ce.clientID, daemon.DetachDisconnect)
-				if a.screen != nil {
-					drawNow()
+			dirty, immediate := processClientEvent(ce)
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+				select {
+				case nextCE := <-clientEvCh:
+					d, imm := processClientEvent(nextCE)
+					if d {
+						dirty = true
+					}
+					if imm {
+						immediate = true
+					}
+				default:
+					n = maxEventBatchDrain
 				}
+			}
+			if a.quitFlag.Load() || a.screen == nil {
 				continue
 			}
-			if _, isResize := ce.ev.(*tcell.EventResize); isResize {
-				c.screen.Sync()
-				a.mirror.recomputeSize()
+			if immediate {
 				drawNow()
-				continue
+			} else if dirty {
+				scheduleDraw(inputFrameMinInterval)
 			}
-			a.activeClientID = ce.clientID
-			a.HandleEvent(ce.ev)
-			a.activeClientID = 0
-			if a.quitFlag.Load() {
-				continue
-			}
-			if a.detachReq {
-				a.detachReq = false
-				detachClient(ce.clientID, daemon.DetachBackground)
-				if a.screen != nil {
-					drawNow()
-				}
-				continue
-			}
-			drawNow()
 		case <-a.termDataCh:
 			drainTerminals()
 		case <-drainTimer.C:
@@ -1674,35 +2048,31 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			drainTerminals()
 		case <-a.notifyCh:
 			a.updateDaemonState(a.mirror.count())
+			scheduleDraw(notifyFrameMinInterval)
+		case <-frameTimer.C:
+			framePending = false
+			frameDeadline = time.Time{}
+			a.updateDaemonState(a.mirror.count())
+			drawNow()
+		case <-toastTimer.C:
+			toastArmed = false
+			toastDeadline = time.Time{}
 			if a.screen == nil {
 				continue
 			}
-			if wait := frameMinInterval - time.Since(lastDraw); wait <= 0 {
+			if a.toast != "" && !time.Now().Before(a.toastUntil) {
+				a.toast = ""
 				drawNow()
-			} else if !framePending {
-				frameTimer.Reset(wait)
-				framePending = true
+			} else {
+				syncTimers()
 			}
-		case <-frameTimer.C:
-			framePending = false
-			a.updateDaemonState(a.mirror.count())
-			drawNow()
 		case <-animTimer.C:
 			animArmed = false
 			if a.screen == nil {
 				continue
 			}
-			stats := a.mgr.GlobalStats()
-			needDraw := false
-			if stats.RunningAgents > 0 {
+			if a.hasActiveSpinner() {
 				a.animFrame++
-				needDraw = true
-			}
-			if a.toast != "" && time.Now().After(a.toastUntil) {
-				a.toast = ""
-				needDraw = true
-			}
-			if needDraw {
 				drawNow()
 			} else {
 				syncTimers()
@@ -1764,6 +2134,7 @@ func (a *App) Draw() {
 	}
 	a.syncInboxNotice()
 	a.reconcileFocus()
+	a.syncPaneAttention()
 	a.syncTerminalFocus()
 	w, h := a.screen.Size()
 	a.clicks = a.clicks[:0]
@@ -1772,7 +2143,11 @@ func (a *App) Draw() {
 	a.screen.SetCursorStyle(tcell.CursorStyleDefault, a.defaultCursorColor())
 
 	if w < 28 || h < 8 {
-		a.put(1, 0, max(0, w-2), "◆ dodo — enlarge terminal", a.styles.Accent.Bold(true))
+		msg := "◆ dodo — enlarge terminal"
+		if a.ascii {
+			msg = "* dodo -- enlarge terminal"
+		}
+		a.put(1, 0, max(0, w-2), msg, a.styles.Accent.Bold(true))
 		a.screen.Show()
 		return
 	}
@@ -1834,11 +2209,15 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews) == 0 {
+	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.prStates)+len(a.attention.lastState) == 0 {
 		return
 	}
 	live := make(map[int]struct{})
+	liveRoots := make(map[string]struct{})
 	for _, ws := range a.mgr.Workspaces() {
+		if ws.Root != "" {
+			liveRoots[ws.Root] = struct{}{}
+		}
 		for id := range ws.Panes {
 			live[id] = struct{}{}
 		}
@@ -1874,6 +2253,12 @@ func (a *App) pruneClosedPaneViews() {
 			delete(a.inboxViews, id)
 		}
 	}
+	for root := range a.prStates {
+		if _, ok := liveRoots[root]; !ok {
+			delete(a.prStates, root)
+		}
+	}
+	a.attention.prune(live)
 }
 
 // syncSidebarIndex keeps the sidebar cursor on the active tab (when expanded)

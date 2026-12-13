@@ -70,6 +70,18 @@ func SettingMetadata() []SettingMeta {
 			PaletteAction: true,
 		},
 		{
+			ID:          "desktopNotifications",
+			Path:        []string{"desktopNotifications"},
+			Category:    "general",
+			Label:       "Desktop Notifications",
+			Description: "Terminal OSC desktop alerts for permissions & long tasks (auto | always | off)",
+			Keywords:    []string{"notifications", "desktop", "osc", "bell", "alerts"},
+			Type:        "string",
+			Enum:        []string{"auto", "always", "off"},
+			Default:     "auto",
+			Scope:       "global",
+		},
+		{
 			ID:          "terminalScrollback",
 			Path:        []string{"terminalScrollback"},
 			Category:    "general",

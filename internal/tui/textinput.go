@@ -100,6 +100,14 @@ func (ti *TextInput) KillToStart() bool {
 	return true
 }
 
+func (ti *TextInput) KillToEnd() bool {
+	if ti.cursor >= len(ti.runes) {
+		return false
+	}
+	ti.runes = append([]rune(nil), ti.runes[:ti.cursor]...)
+	return true
+}
+
 func (ti *TextInput) DeleteWordBackward() bool {
 	if ti.cursor <= 0 {
 		return false
@@ -174,6 +182,8 @@ func (ti *TextInput) HandleKey(e *tcell.EventKey, name string) (handled bool, ch
 		return true, ti.DeleteWordBackward()
 	case "ctrl+u":
 		return true, ti.KillToStart()
+	case "ctrl+k":
+		return true, ti.KillToEnd()
 	case "left":
 		ti.MoveLeft()
 		return true, false
@@ -210,7 +220,7 @@ func (ti *TextInput) Render(a *App, x, y, width int, style, placeholderSt tcell.
 	if len(ti.runes) == 0 {
 		ti.scrollX = 0
 		if placeholder != "" {
-			a.put(x, y, width, fitLabel(placeholder, width), placeholderSt)
+			a.put(x, y, width, a.fit(a.cleanASCII(placeholder), width), placeholderSt)
 		}
 		return x
 	}
@@ -227,6 +237,7 @@ func (ti *TextInput) Render(a *App, x, y, width int, style, placeholderSt tcell.
 	runePos := 0
 	colPos := 0
 	cursorCol := 0
+	cursorWidth := 1
 	cursorFound := false
 	for g.Next() {
 		gr := g.Str()
@@ -234,11 +245,12 @@ func (ti *TextInput) Render(a *App, x, y, width int, style, placeholderSt tcell.
 		disp := gr
 		gw := max(1, g.Width())
 		if secret {
-			disp = "•"
-			gw = 1
+			disp = a.secretMask()
+			gw = max(1, displayWidth(disp))
 		}
 		if !cursorFound && ti.cursor <= runePos {
 			cursorCol = colPos
+			cursorWidth = gw
 			cursorFound = true
 		}
 		clusters = append(clusters, cluster{
@@ -253,12 +265,15 @@ func (ti *TextInput) Render(a *App, x, y, width int, style, placeholderSt tcell.
 	}
 	if !cursorFound {
 		cursorCol = colPos
+		cursorWidth = 1
 	}
 
-	// Keep cursor inside [scrollX, scrollX + width - 1] (leaving room for cursor at end).
+	// Keep cursor (and any 2-cell wide grapheme under it) inside [scrollX, scrollX + width).
 	visibleSpan := max(1, width-1)
 	if cursorCol < ti.scrollX {
 		ti.scrollX = cursorCol
+	} else if cursorCol+cursorWidth > ti.scrollX+width {
+		ti.scrollX = cursorCol + cursorWidth - width
 	} else if cursorCol > ti.scrollX+visibleSpan {
 		ti.scrollX = cursorCol - visibleSpan
 	}
