@@ -135,17 +135,19 @@ func TestNativeAgentConfigValidationRejectsInsecureAndInvalid(t *testing.T) {
 	}
 }
 
-func TestResolveProviderAPIKeyFallbackToEnv(t *testing.T) {
+func TestResolveProviderAPIKeyEnvOverridesSecrets(t *testing.T) {
 	t.Setenv("TEST_DODO_LLM_KEY", "env-key-42")
 	p := LLMProviderConfig{Kind: "openai-chat", APIKeyEnv: "TEST_DODO_LLM_KEY"}
-	key, src := ResolveProviderAPIKey("custom", p, nil)
+	// Environment variable overrides stored secrets (standard CLI/12-factor precedence).
+	key, src := ResolveProviderAPIKey("custom", p, map[string]string{"custom": "file-key-99"})
 	if key != "env-key-42" || src != "env:TEST_DODO_LLM_KEY" {
-		t.Fatalf("got (%q, %q)", key, src)
+		t.Fatalf("expected env override, got (%q, %q)", key, src)
 	}
-	// Secrets sidecar takes precedence over env.
+	// Falls back to stored secrets when env is unset.
+	t.Setenv("TEST_DODO_LLM_KEY", "")
 	key, src = ResolveProviderAPIKey("custom", p, map[string]string{"custom": "file-key-99"})
 	if key != "file-key-99" || src != "secrets" {
-		t.Fatalf("got (%q, %q)", key, src)
+		t.Fatalf("expected secrets fallback, got (%q, %q)", key, src)
 	}
 }
 

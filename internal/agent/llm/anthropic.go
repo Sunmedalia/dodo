@@ -42,7 +42,7 @@ func (p *AnthropicProvider) Capabilities() ProviderCapabilities {
 }
 
 func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
-	if p.apiKey == "" {
+	if p.apiKey == "" && !p.hasCustomHeader("x-api-key", "authorization") {
 		return Usage{}, "", &APIError{Provider: p.id, StatusCode: 401, Message: "missing Anthropic API key", Kind: ErrAuth}
 	}
 	req = ApplyCachePolicy("anthropic", req)

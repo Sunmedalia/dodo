@@ -340,6 +340,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 			v.edit.input.SyncFrom(v.edit.value)
 			if v.edit.input.Insert(text) {
 				v.edit.value = v.edit.input.Value()
+				v.edit.errMsg = ""
 			}
 		} else if cur := v.current(); cur != nil && cur.filtering {
 			cur.filterInput.SyncFrom(cur.filter)
