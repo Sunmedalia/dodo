@@ -13,6 +13,7 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
+	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 )
 
@@ -63,6 +64,8 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	factory := a.providerFactory
 	muxEnv := append([]string(nil), a.muxEnv...)
 	inboxHandler := a.inboxHandler
+	mcpTransport := a.mcpHTTPTransport
+	backend := a.backend
 	a.mu.RUnlock()
 
 	na := cfg.NativeAgent
@@ -105,7 +108,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		}
 	}
 
-	localHost := agent.NewLocalHostEnv(root, false, false)
+	localHost := agent.NewLocalHostEnvWithBackend(root, false, false, backend)
 	localHost.SecretEnv = agent.ProviderSecretEnvNames(na)
 	localHost.ExtraEnv = muxEnv
 	bridge := &nativeHostBridge{LocalHostEnv: localHost, ctrl: a}
@@ -136,12 +139,17 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if err != nil {
 		return nativeRunnerInit{}, err
 	}
+	if mcpTransport != nil {
+		sess.SetMCPHTTPTransport(mcpTransport)
+	}
 
-	// Connect configured MCP servers asynchronously without blocking first prompt.
+	// Connect configured MCP servers asynchronously using a monotonic revision so
+	// any subsequent hot-reload cleanly supersedes an in-flight initial connect.
+	initMCPRev := sess.AllocateMCPRevision()
 	go func() {
 		mcpCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		_ = sess.ConnectMCPServers(mcpCtx)
+		_, _ = sess.ConnectMCPServersWithRevision(mcpCtx, initMCPRev)
 	}()
 
 	return nativeRunnerInit{
@@ -367,6 +375,8 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		if ev.Mode != "" {
 			a.mode = ev.Mode
 		}
+	case harness.EventMCPStatusChanged:
+		a.mcpStatuses = append([]tools.MCPServerStatus(nil), ev.MCPServers...)
 	case harness.EventSystemNotice, harness.EventCompacted:
 		if strings.TrimSpace(ev.Text) != "" {
 			a.appendSystemLocked(ev.Text)

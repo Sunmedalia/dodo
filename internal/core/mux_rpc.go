@@ -465,6 +465,10 @@ func (m *WorkspaceManager) paneTabMetaLocked(ws *Workspace, tab *WorkspaceTab) (
 }
 
 func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPaneInfo, *terminal.MetadataSnapshot) {
+	return m.paneInfoCollectDrainLocked(ws, p, nil)
+}
+
+func (m *WorkspaceManager) paneInfoCollectDrainLocked(ws *Workspace, p *Pane, drain *[]terminalDrainNotice) (daemon.MuxPaneInfo, *terminal.MetadataSnapshot) {
 	tabID, tabIdx, tabTitle := m.paneTabMetaLocked(ws, p.tab)
 	info := daemon.MuxPaneInfo{
 		PaneID:         p.ID,
@@ -503,33 +507,55 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 		if t := p.ActiveTerminal(); t != nil {
 			info.Title = t.Title
 			info.CWD = t.Dir
-			info.Exited = t.Exited
-			info.ExitCode = t.ExitCode
-			if t.Session != nil {
-				t.VTMu.Lock()
-				info.Width = t.Session.Width
-				info.Height = t.Session.Height
-				info.AltScreen = t.Session.AltScreen
-				if t.Session.CWD != "" {
-					info.CWD = t.Session.CWD
+			t.VTMu.Lock()
+			exited := t.Exited
+			exitCode := t.ExitCode
+			sess := t.Session
+			var drained, more bool
+			if sess != nil {
+				drained, more = m.drainTerminalTabBoundedVTMuLocked(t, maxRPCPreReadDrainBatches)
+				info.Width = sess.Width
+				info.Height = sess.Height
+				info.AltScreen = sess.AltScreen
+				if sess.CWD != "" {
+					info.CWD = sess.CWD
 				}
-				if !t.CustomTitle && t.Session.Title != "" {
-					info.Title = t.Session.Title
+				if !t.CustomTitle && sess.Title != "" {
+					info.Title = sess.Title
 				}
-				if !t.Exited {
-					snap := t.Session.SnapshotMetadata(m.cfg.Shell)
+				if !exited {
+					snap := sess.SnapshotMetadata(m.cfg.Shell)
 					metaSnap = &snap
 				}
-				t.VTMu.Unlock()
+			}
+			t.VTMu.Unlock()
 
-				info.FeedSeq = t.Session.CurrentFeedSeq()
-				osc := t.Session.OSC133State()
+			info.Exited = exited
+			info.ExitCode = exitCode
+			if sess != nil {
+				if drained || more {
+					notice := terminalDrainNotice{
+						wsID:    t.wsID,
+						wsTabID: t.wsTabID,
+						paneID:  t.paneID,
+						drained: drained,
+						more:    more,
+					}
+					if drain != nil {
+						*drain = append(*drain, notice)
+					} else {
+						go m.notifyTerminalDrained([]terminalDrainNotice{notice})
+					}
+				}
+
+				info.FeedSeq = sess.CurrentFeedSeq()
+				osc := sess.OSC133State()
 				info.ShellState = osc.State
 				if osc.HasExitCode {
 					ec := osc.LastExitCode
 					info.LastExitCode = &ec
 				}
-				idle := !t.Exited && t.Session.IsShellIdle()
+				idle := !exited && sess.IsShellIdle()
 				info.Idle = &idle
 			}
 		} else {
@@ -587,13 +613,14 @@ func (m *WorkspaceManager) wsTabsInfoLocked(ws *Workspace) []daemon.MuxTabInfo {
 	return tabs
 }
 
-func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWorkspaceInfo, []paneInspectTask) {
+func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWorkspaceInfo, []paneInspectTask, []terminalDrainNotice) {
 	panes := make([]daemon.MuxPaneInfo, 0, len(ws.Panes))
 	var tasks []paneInspectTask
+	var drained []terminalDrainNotice
 	for _, tab := range ws.tabs {
 		for _, id := range tab.allPaneIDs() {
 			if p := ws.Panes[id]; p != nil {
-				info, meta := m.paneInfoLocked(ws, p)
+				info, meta := m.paneInfoCollectDrainLocked(ws, p, &drained)
 				panes = append(panes, info)
 				if meta != nil {
 					tasks = append(tasks, paneInspectTask{
@@ -621,7 +648,7 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 		ZoomedPaneID: ws.ZoomedPaneID,
 		Tabs:         m.wsTabsInfoLocked(ws),
 		Panes:        panes,
-	}, tasks
+	}, tasks, drained
 }
 
 // --- Target Resolution v2 ---
@@ -1055,7 +1082,11 @@ func paneBusyForMuxLocked(p *Pane) (bool, string) {
 	}
 	if p.Kind == PaneTerminal {
 		for _, t := range p.Terms {
-			if t.Session != nil && !t.Exited && !t.Session.IsShellIdle() {
+			t.VTMu.Lock()
+			sess := t.Session
+			exited := t.Exited
+			t.VTMu.Unlock()
+			if sess != nil && !exited && !sess.IsShellIdle() {
 				return true, fmt.Sprintf("terminal pane %%%d has a running foreground command (use -f/--force to close)", p.ID)
 			}
 		}
@@ -1077,13 +1108,15 @@ func (m *WorkspaceManager) muxList(req daemon.MuxListRequest) daemon.MuxListResp
 	}
 	wantKind, hasKind := NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
 	var allTasks []paneInspectTask
+	var drainNotices []terminalDrainNotice
 	for _, ws := range m.workspaces {
 		if req.Workspace != "" {
 			if m.findWorkspaceByTargetLocked(req.Workspace) != ws {
 				continue
 			}
 		}
-		wi, wsTasks := m.wsInfoWithInspectLocked(ws)
+		wi, wsTasks, wsDrained := m.wsInfoWithInspectLocked(ws)
+		drainNotices = append(drainNotices, wsDrained...)
 		wsIdx := len(res.Workspaces)
 		if hasKind {
 			var filtered []daemon.MuxPaneInfo
@@ -1121,6 +1154,7 @@ func (m *WorkspaceManager) muxList(req daemon.MuxListRequest) daemon.MuxListResp
 		res.Workspaces = append(res.Workspaces, wi)
 	}
 	m.mu.RUnlock()
+	m.notifyTerminalDrained(drainNotices)
 
 	wsPtrs := make([]*daemon.MuxWorkspaceInfo, len(res.Workspaces))
 	for i := range res.Workspaces {
@@ -1174,10 +1208,14 @@ func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
 					continue
 				}
 				t := p.ActiveTerminal()
-				if t == nil || t.Session == nil || t.Exited {
+				if t == nil {
 					continue
 				}
 				t.VTMu.Lock()
+				if t.Session == nil || t.Exited {
+					t.VTMu.Unlock()
+					continue
+				}
 				snap := t.Session.SnapshotMetadata(m.cfg.Shell)
 				t.VTMu.Unlock()
 				cands = append(cands, termCand{paneID: p.ID, snap: snap})
@@ -1204,11 +1242,13 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		m.mu.RUnlock()
 		return daemon.MuxCaptureResponse{}, err
 	}
-	info, metaSnap := m.paneInfoLocked(ws, p)
+	var drainNotices []terminalDrainNotice
+	info, metaSnap := m.paneInfoCollectDrainLocked(ws, p, &drainNotices)
 
 	// Fast unchanged path via SinceSeq before doing any screen/transcript rendering.
 	if req.SinceSeq > 0 && info.FeedSeq > 0 && info.FeedSeq == req.SinceSeq {
 		m.mu.RUnlock()
+		m.notifyTerminalDrained(drainNotices)
 		return daemon.MuxCaptureResponse{
 			DaemonID:           m.daemonID,
 			WorkspaceID:        info.WorkspaceID,
@@ -1248,29 +1288,33 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	captureInbox := false
 	switch p.Kind {
 	case PaneTerminal:
-		if t := p.ActiveTerminal(); t != nil && t.Session != nil {
+		if t := p.ActiveTerminal(); t != nil {
 			t.VTMu.Lock()
-			cap := t.Session.CaptureScreen(terminal.CaptureOptions{
-				ScrollbackLines: req.ScrollbackLines,
-				ANSI:            req.ANSI,
-				Raw:             req.Raw,
-				JoinWrapped:     req.JoinWrapped,
-				LastCommand:     req.LastCommand,
-			})
-			t.VTMu.Unlock()
-			text = cap.Text
-			cursor = &daemon.MuxCursorInfo{X: cap.CursorX, Y: cap.CursorY, Visible: cap.CursorVisible}
-			scrollbackLen = cap.ScrollbackLen
-			altScreen = cap.AltScreen
-			bracketedPaste = cap.BracketedPaste
-			feedSeq = cap.FeedSeq
-			shellState = cap.ShellState
-			cmdSeq = cap.CmdSeq
-			lastExitCode = cap.LastExitCode
-			info.Width = cap.Width
-			info.Height = cap.Height
-			if cap.CWD != "" {
-				info.CWD = cap.CWD
+			if t.Session != nil {
+				cap := t.Session.CaptureScreen(terminal.CaptureOptions{
+					ScrollbackLines: req.ScrollbackLines,
+					ANSI:            req.ANSI,
+					Raw:             req.Raw,
+					JoinWrapped:     req.JoinWrapped,
+					LastCommand:     req.LastCommand,
+				})
+				t.VTMu.Unlock()
+				text = cap.Text
+				cursor = &daemon.MuxCursorInfo{X: cap.CursorX, Y: cap.CursorY, Visible: cap.CursorVisible}
+				scrollbackLen = cap.ScrollbackLen
+				altScreen = cap.AltScreen
+				bracketedPaste = cap.BracketedPaste
+				feedSeq = cap.FeedSeq
+				shellState = cap.ShellState
+				cmdSeq = cap.CmdSeq
+				lastExitCode = cap.LastExitCode
+				info.Width = cap.Width
+				info.Height = cap.Height
+				if cap.CWD != "" {
+					info.CWD = cap.CWD
+				}
+			} else {
+				t.VTMu.Unlock()
 			}
 		}
 	case PaneAgent:
@@ -1295,6 +1339,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		captureInbox = true
 	}
 	m.mu.RUnlock()
+	m.notifyTerminalDrained(drainNotices)
 
 	if captureInbox {
 		msgs := m.ListInbox(inbox.Filter{Limit: 50})
@@ -1915,7 +1960,7 @@ func (m *WorkspaceManager) muxExec(ctx context.Context, req daemon.MuxExecReques
 		timeout = 60 * time.Second
 	}
 	start := time.Now()
-	host := agent.NewLocalHostEnv(cwd, false, true)
+	host := agent.NewLocalHostEnvWithBackend(cwd, false, true, m.backend)
 	host.ExtraEnv = muxEnv
 	res, err := host.RunHostCommand(ctx, agent.CommandRequest{
 		Command: req.Command,
@@ -1998,11 +2043,18 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		}
 	}
 	t := p.ActiveTerminal()
-	if t == nil || t.Session == nil || t.Exited {
+	var sess *terminal.Session
+	var tabExited bool
+	if t != nil {
+		t.VTMu.Lock()
+		sess = t.Session
+		tabExited = t.Exited
+		t.VTMu.Unlock()
+	}
+	if t == nil || sess == nil || tabExited {
 		m.mu.Unlock()
 		return daemon.MuxExecResponse{}, invalidControl("target terminal pane has no running shell")
 	}
-	sess := t.Session
 	paneID := p.ID
 	wsID := ws.ID
 	m.mu.Unlock()
@@ -2214,8 +2266,10 @@ func (m *WorkspaceManager) muxSplit(req daemon.MuxSplitRequest) (daemon.MuxSplit
 	if req.Focus != nil && !*req.Focus {
 		tab.ActivePaneID = prevActive
 	}
-	info, meta := m.paneInfoLocked(ws, p)
+	var drainNotices []terminalDrainNotice
+	info, meta := m.paneInfoCollectDrainLocked(ws, p, &drainNotices)
 	m.mu.Unlock()
+	m.notifyTerminalDrained(drainNotices)
 
 	if meta != nil {
 		insp := terminal.InspectSnapshot(*meta)
@@ -2258,8 +2312,9 @@ func (m *WorkspaceManager) muxNewWorkspace(ctx context.Context, req daemon.MuxNe
 		}
 	}
 	m.mu.RLock()
-	wi, tasks := m.wsInfoWithInspectLocked(ws)
+	wi, tasks, drainNotices := m.wsInfoWithInspectLocked(ws)
 	m.mu.RUnlock()
+	m.notifyTerminalDrained(drainNotices)
 	applyInspectTasks([]*daemon.MuxWorkspaceInfo{&wi}, tasks)
 	return daemon.MuxNewWorkspaceResponse{Workspace: wi}, nil
 }
@@ -2542,7 +2597,8 @@ func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNew
 	if req.Focus != nil && !*req.Focus && prevTab != nil {
 		ws.WorkspaceTab = prevTab
 	}
-	paneInfo, meta := m.paneInfoLocked(ws, p)
+	var drainNotices []terminalDrainNotice
+	paneInfo, meta := m.paneInfoCollectDrainLocked(ws, p, &drainNotices)
 	tabIdx := len(ws.tabs)
 	tabInfo := daemon.MuxTabInfo{
 		ID:           tab.ID,
@@ -2556,6 +2612,7 @@ func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNew
 		HiddenCount:  len(tab.Hidden),
 	}
 	m.mu.Unlock()
+	m.notifyTerminalDrained(drainNotices)
 
 	if meta != nil {
 		insp := terminal.InspectSnapshot(*meta)

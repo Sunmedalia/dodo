@@ -2,9 +2,11 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	"dodo/internal/clipboard"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
@@ -36,10 +38,18 @@ type attachedClient struct {
 	screen        tcell.Screen
 	remoteTTY     *daemon.RemoteTty
 	colorTTY      *terminal.ColorTty
+	multiplexer   clipboard.Multiplexer
+	term          string
+	colorFGBG     string
+	isSSH         bool
+	focused       bool
 	width         int
 	height        int
 	lastMouseBtns tcell.ButtonMask
 	prefix        string
+	inPaste       bool
+	pasteOverflow bool
+	pasteBuf      strings.Builder
 	stopPoll      chan struct{}
 	pollDone      chan struct{}
 }
@@ -380,6 +390,9 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 	}
 	if c.stopPoll != nil {
 		close(c.stopPoll)
+	}
+	if c.colorTTY != nil {
+		c.colorTTY.SetOnChange(nil)
 	}
 	if c.remoteTTY != nil {
 		c.remoteTTY.SetDetachNotice(reason, message, 0)

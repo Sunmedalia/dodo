@@ -281,8 +281,9 @@ func (m *WorkspaceManager) muxApplyLayout(ctx context.Context, req daemon.MuxApp
 	}
 	ws.WorkspaceTab = activeTab
 	m.activeWSID = ws.ID
-	wi, tasks := m.wsInfoWithInspectLocked(ws)
+	wi, tasks, drainNotices := m.wsInfoWithInspectLocked(ws)
 	m.mu.Unlock()
+	m.notifyTerminalDrained(drainNotices)
 
 	for _, old := range toClose {
 		go closePaneResources(old)

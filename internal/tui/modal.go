@@ -531,30 +531,30 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 
 func (a *App) openCommandPalette() {
 	items := []ModalItem{
-		{Label: "Toggle Terminal", Detail: "Open / focus / hide (kept alive) the terminal pane", Badge: "Alt+T", Action: func() {
+		{Label: "Toggle Terminal", Detail: "Open / focus / hide (kept alive) the terminal pane", Badge: a.shortcutBadge("pane.terminal", ""), Action: func() {
 			a.togglePane(core.PaneTerminal)
 		}},
-		{Label: "Toggle Diff Review", Detail: "Open / focus / hide multi-file Agent & Git diff review", Badge: "Alt+D", Action: func() {
+		{Label: "Toggle Diff Review", Detail: "Open / focus / hide multi-file Agent & Git diff review", Badge: a.shortcutBadge("pane.diff", ""), Action: func() {
 			a.togglePane(core.PaneDiff)
 		}},
-		{Label: "Toggle Files (Read-Only)", Detail: "Open / focus / hide read-only file browser & viewer", Badge: "Alt+F", Action: func() {
+		{Label: "Toggle Files (Read-Only)", Detail: "Open / focus / hide read-only file browser & viewer", Badge: a.shortcutBadge("pane.files", ""), Action: func() {
 			a.togglePane(core.PaneFiles)
 		}},
-		{Label: "Git: Local Branches…", Detail: "List local branches and switch this workspace's checkout", Action: a.openBranchModal},
-		{Label: "Git: Pull Request", Detail: "Show the current branch's PR, checks, reviews and open PRs (gh)", Action: a.openPRView},
-		{Label: "Hide Pane", Detail: "Hide the focused pane but keep it running", Action: a.hideActivePane},
+		{Label: "Git: Local Branches…", Detail: "List local branches and switch this workspace's checkout", Badge: a.shortcutBadge("git.branches", ""), Action: a.openBranchModal},
+		{Label: "Git: Pull Request", Detail: "Show the current branch's PR, checks, reviews and open PRs (gh)", Badge: a.shortcutBadge("git.pr", ""), Action: a.openPRView},
+		{Label: "Hide Pane", Detail: "Hide the focused pane but keep it running", Badge: a.shortcutBadge("pane.hide", ""), Action: a.hideActivePane},
 		{Label: "Restore Hidden Pane…", Detail: "Bring back a hidden pane of this tab", Action: a.openHiddenPanesModal},
-		{Label: "Close Pane", Detail: "Destroy the focused pane (stops its shell / agent)", Badge: "Alt+W", Action: a.closeActivePane},
-		{Label: "Quick Open File", Detail: "Fuzzy open a file into Read-Only preview", Badge: "Ctrl+P", Action: func() {
+		{Label: "Close Pane", Detail: "Destroy the focused pane (stops its shell / agent)", Badge: a.shortcutBadge("pane.close", ""), Action: a.closeActivePane},
+		{Label: "Quick Open File", Detail: "Fuzzy open a file into Read-Only preview", Badge: a.shortcutBadge("app.quickOpen", ""), Action: func() {
 			a.openQuickOpenModal()
 		}},
-		{Label: "New Tab (Choose Pane…)", Detail: "Open a new tab with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+Shift+N", Action: a.openNewTabPickerModal},
-		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: "Alt+.", Action: func() { a.cycleWorkspaceTab(1) }},
-		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: "Alt+,", Action: func() { a.cycleWorkspaceTab(-1) }},
+		{Label: "New Tab (Choose Pane…)", Detail: "Open a new tab with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("tab.new", ""), Action: a.openNewTabPickerModal},
+		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: a.shortcutBadge("tab.next", ""), Action: func() { a.cycleWorkspaceTab(1) }},
+		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: a.shortcutBadge("tab.prev", ""), Action: func() { a.cycleWorkspaceTab(-1) }},
 		{Label: "Switch Tab…", Detail: "Choose a tab in this workspace", Action: a.openWorkspaceTabsModal},
 		{Label: "Rename Tab", Detail: "Name the current tab (empty restores auto name)", Action: a.openRenameTabModal},
-		{Label: "Close Tab", Detail: "Close the current tab and all of its panes", Badge: "Alt+Shift+W", Action: a.closeActiveTab},
-		{Label: "New Workspace", Detail: "Start an isolated workspace in a shared root or Git worktree", Badge: "Alt+N", Action: func() {
+		{Label: "Close Tab", Detail: "Close the current tab and all of its panes", Badge: a.shortcutBadge("tab.close", ""), Action: a.closeActiveTab},
+		{Label: "New Workspace", Detail: "Start an isolated workspace in a shared root or Git worktree", Badge: a.shortcutBadge("workspace.new", ""), Action: func() {
 			a.openNewWorkspaceModal()
 		}},
 		{Label: "Rename Workspace", Detail: "Name the current workspace (empty restores auto name)", Action: func() {
@@ -571,9 +571,9 @@ func (a *App) openCommandPalette() {
 			a.mgr.AddTerminalTab()
 			a.SyncFocusWithActivePane()
 		}},
-		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, ACP agents, hooks, MCP, skills & theme)", Badge: "/settings", Action: a.openConfigPane},
-		{Label: "Settings: Agent Hooks (Harnesses)…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: "/hooks", Action: a.openHooksConfigPane},
-		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: "Alt+I", Action: a.openInboxPane},
+		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, ACP agents, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.openConfigPane},
+		{Label: "Settings: Agent Hooks (Harnesses)…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
+		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
 		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
 		{Label: "Switch Agent", Detail: "Choose built-in dodo or an external ACP Agent (Claude/Codex/Gemini)", Action: func() {
 			a.openAgentPickerModal()
@@ -583,7 +583,7 @@ func (a *App) openCommandPalette() {
 		}},
 		{Label: "Set Reasoning Effort…", Detail: "Configure off / low / medium / high / max reasoning budget", Badge: "/effort", Action: a.openEffortPickerModal},
 		{Label: "Set Thinking Display…", Detail: "stream_collapse / expanded / collapsed / hidden", Badge: "/thinking", Action: a.openThinkingDisplayModal},
-		{Label: "Toggle Latest Thinking Block", Detail: "Expand or collapse the most recent thinking chain", Badge: "Ctrl+O", Action: func() {
+		{Label: "Toggle Latest Thinking Block", Detail: "Expand or collapse the most recent thinking chain", Badge: a.shortcutBadge("agent.toggleThinking", "Ctrl+O"), Action: func() {
 			if ag := a.activeAgent(); ag != nil {
 				ag.ToggleLatestThinking()
 			}
@@ -592,23 +592,23 @@ func (a *App) openCommandPalette() {
 			a.openAPIKeyModal()
 		}},
 		{Label: "Resume Saved Session…", Detail: "Continue a previous Native Agent conversation in this workspace", Badge: "/sessions", Action: a.openSessionsModal},
-		{Label: "Reload Config", Detail: "Reload config.json & secrets and hot-apply to live sessions", Action: func() {
+		{Label: "Reload Config", Detail: "Reload config.json & secrets and hot-apply to live sessions", Badge: a.shortcutBadge("app.reloadConfig", ""), Action: func() {
 			a.reloadConfig(true)
 		}},
-		{Label: "Switch Theme", Detail: "dodo (dark), dodo-paper (light), and 18+ presets", Action: func() {
+		{Label: "Switch Theme", Detail: "dodo (dark), dodo-paper (light), and 18+ presets", Badge: a.shortcutBadge("app.switchTheme", ""), Action: func() {
 			a.openThemePickerModal()
 		}},
-		{Label: "Jump to Pending Permission", Detail: "Focus the agent waiting for approval", Badge: "Alt+P", Action: func() {
+		{Label: "Jump to Pending Permission", Detail: "Focus the agent waiting for approval", Badge: a.shortcutBadge("agent.jumpPermission", ""), Action: func() {
 			a.jumpToPermission()
 		}},
-		{Label: "Split Right (Choose Pane…)", Detail: "Split horizontally with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+V", Action: func() {
+		{Label: "Split Right (Choose Pane…)", Detail: "Split horizontally with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("pane.splitRight", ""), Action: func() {
 			a.openSplitPickerModal(core.SplitHorizontal)
 		}},
-		{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+S", Action: func() {
+		{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("pane.splitDown", ""), Action: func() {
 			a.openSplitPickerModal(core.SplitVertical)
 		}},
-		{Label: "Toggle Pane Zoom", Detail: "Maximize or restore active pane", Badge: "Alt+Z", Action: a.toggleZoom},
-		{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: "Ctrl+B", Action: a.toggleSidebar},
+		{Label: "Toggle Pane Zoom", Detail: "Maximize or restore active pane", Badge: a.shortcutBadge("view.toggleZoom", ""), Action: a.toggleZoom},
+		{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: a.shortcutBadge("view.toggleSidebar", ""), Action: a.toggleSidebar},
 	}
 	if ag := a.activeAgent(); ag != nil {
 		items = append(items,
@@ -635,7 +635,7 @@ func (a *App) openCommandPalette() {
 	}
 	if a.daemon != nil {
 		items = append(items,
-			ModalItem{Label: "Detach from Daemon", Detail: "Leave workspaces running in background", Badge: "Ctrl+Q", Action: func() {
+			ModalItem{Label: "Detach from Daemon", Detail: "Leave workspaces running in background", Badge: a.shortcutBadge("app.quit", ""), Action: func() {
 				a.detachReq = true
 			}},
 			ModalItem{Label: "Shutdown Daemon", Detail: "Stop background daemon and all panes", Action: func() {
@@ -643,7 +643,7 @@ func (a *App) openCommandPalette() {
 			}},
 		)
 	} else {
-		items = append(items, ModalItem{Label: "Quit dodo", Detail: "Exit workbench", Badge: "Ctrl+Q", Action: func() {
+		items = append(items, ModalItem{Label: "Quit dodo", Detail: "Exit workbench", Badge: a.shortcutBadge("app.quit", ""), Action: func() {
 			a.RequestQuit()
 		}})
 	}

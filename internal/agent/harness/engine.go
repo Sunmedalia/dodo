@@ -443,6 +443,17 @@ func (s *Session) ReconcileMCPServers(ctx context.Context, cfg config.NativeAgen
 // ReconcileMCPServersWithRevision hot-reloads MCP server connections using a monotonic
 // revision so out-of-order background reloads or post-Close discoveries are discarded.
 func (s *Session) ReconcileMCPServersWithRevision(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret) ([]string, bool) {
+	return s.reconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets, false, false)
+}
+
+// ReconcileMCPServersWithTrustRevision hot-reloads MCP server connections and updates
+// workspace MCP trust atomically under the same monotonic revision gate so out-of-order
+// reloads can never resurrect a revoked workspace trust decision.
+func (s *Session) ReconcileMCPServersWithTrustRevision(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, workspaceTrusted bool) ([]string, bool) {
+	return s.reconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets, true, workspaceTrusted)
+}
+
+func (s *Session) reconcileMCPServersWithRevision(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, setTrust bool, workspaceTrusted bool) ([]string, bool) {
 	clonedMCP := config.CloneMCPServersMap(cfg.MCPServers)
 	clonedSecrets := config.CloneAgentMCPSecrets(mcpSecrets)
 	s.mu.Lock()
@@ -458,6 +469,9 @@ func (s *Session) ReconcileMCPServersWithRevision(ctx context.Context, rev uint6
 		s.mcpAppliedConfigRev = rev
 		s.cfg.MCPServers = clonedMCP
 		s.mcpSecrets = clonedSecrets
+		if setTrust {
+			s.workspaceMCPTrusted = workspaceTrusted
+		}
 	}
 	trustWS := s.workspaceMCPTrusted
 	s.mu.Unlock()

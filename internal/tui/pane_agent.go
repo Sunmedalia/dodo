@@ -1402,16 +1402,7 @@ func moveComposerCursorLine(v *agentPaneView, delta int) bool {
 }
 
 func (a *App) copyToClipboard(text, label string) {
-	if text == "" {
-		return
-	}
-	_ = a.clip.Write(text)
-	lines := strings.Count(text, "\n") + 1
-	if lines > 1 {
-		a.Toast(fmt.Sprintf("Copied %s (%d lines)", label, lines))
-	} else {
-		a.Toast(fmt.Sprintf("Copied %s (%d chars)", label, len([]rune(text))))
-	}
+	a.writeClipboard(text, label)
 }
 
 func (a *App) yankAgentSelection(snap core.AgentSnapshot, v *agentPaneView, codeOnly bool) {

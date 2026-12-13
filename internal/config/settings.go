@@ -147,6 +147,22 @@ func SaveExtraPaths(path string, extraPaths []string) error {
 	return saveSettings(path, map[string]any{"extraPaths": cleaned})
 }
 
+func SaveTools(path string, tools map[string]string) error {
+	cleaned := make(map[string]string, len(tools))
+	for rawID, rawCmd := range tools {
+		id := strings.TrimSpace(rawID)
+		cmd := strings.TrimSpace(rawCmd)
+		if id == "" || cmd == "" {
+			continue
+		}
+		cleaned[id] = cmd
+	}
+	if err := validateToolsMap("tools", cleaned); err != nil {
+		return err
+	}
+	return saveSettings(path, map[string]any{"tools": cleaned})
+}
+
 func ValidateAgents(agents map[string]AgentConfig) error {
 	for id, ag := range agents {
 		if strings.TrimSpace(id) == "" {
