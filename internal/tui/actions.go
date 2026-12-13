@@ -14,13 +14,15 @@ import (
 
 // togglePane is the keyboard semantic: open -> focus -> hide (kept alive) -> restore.
 func (a *App) togglePane(kind core.PaneKind) {
-	a.mgr.TogglePane(kind)
+	p := a.mgr.TogglePane(kind)
+	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
 // togglePaneVisibility is the top-bar button semantic: show <-> hide (kept alive).
 func (a *App) togglePaneVisibility(kind core.PaneKind) {
-	a.mgr.TogglePaneVisibility(kind)
+	p := a.mgr.TogglePaneVisibility(kind)
+	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
@@ -55,7 +57,7 @@ func (a *App) closePane(paneID int) {
 		return
 	}
 	a.openConfirmModal("Close Pane?", "A running shell or agent turn in this pane will be stopped", "Close pane", doClose,
-		ModalItem{Label: "Hide instead", Detail: "Keep it running out of view", Action: func() {
+		ModalItem{Label: "Hide (keep running)", Detail: "Minimize out of view without stopping it (Menu / Ctrl+K restores)", Action: func() {
 			if err := a.mgr.HidePane(paneID); err != nil {
 				a.Toast(err.Error())
 			}
@@ -69,10 +71,17 @@ func (a *App) closeActiveTab() {
 }
 
 func (a *App) closeWorkspaceTab(wsID, tabID int) {
+	a.closeWorkspaceTabThen(wsID, tabID, nil)
+}
+
+func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 	doClose := func() {
 		if err := a.mgr.CloseWorkspaceTab(wsID, tabID); err != nil {
 			a.Toast(err.Error())
 			return
+		}
+		if after != nil {
+			after()
 		}
 		a.SyncFocusWithActivePane()
 	}

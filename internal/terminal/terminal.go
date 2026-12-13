@@ -211,12 +211,24 @@ func StartWithOptions(opts StartOptions) (*Session, error) {
 		if strings.EqualFold(key, "TERM") || strings.EqualFold(key, "COLORTERM") || strings.EqualFold(key, "TERM_PROGRAM") {
 			continue
 		}
+		if opts.DefaultBG != nil && strings.EqualFold(key, "COLORFGBG") {
+			continue
+		}
 		if strings.EqualFold(key, "PI_CLIPBOARD_OSC52") {
 			hasPiOSC52 = true
 		}
 		env = append(env, v)
 	}
 	env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Dodo")
+	if opts.DefaultBG != nil {
+		r, g, b, _ := opts.DefaultBG.RGBA()
+		lum := (299*int(r>>8) + 587*int(g>>8) + 114*int(b>>8)) / 1000
+		if lum > 128 {
+			env = append(env, "COLORFGBG=0;15")
+		} else {
+			env = append(env, "COLORFGBG=15;0")
+		}
+	}
 	if !hasPiOSC52 {
 		// Dodo intercepts child OSC 52 writes and syncs them to the active
 		// local/host clipboard (including daemon and web-terminal sessions).
@@ -818,18 +830,17 @@ func (s *Session) Blur() {
 	}
 }
 
-// SetDefaultColors updates the VT emulator's default foreground and background
-// colors so OSC 10/11 queries from child TUIs match the active Dodo theme.
+// SetDefaultColors updates the VT emulator's default foreground, background,
+// and cursor colors so OSC 10/11/12 queries from child TUIs match the active
+// Dodo theme. Passing nil for fg or bg resets that channel to the emulator's
+// built-in default (white foreground/cursor, black background).
 func (s *Session) SetDefaultColors(fg, bg color.Color) {
 	if s == nil || s.VT == nil {
 		return
 	}
-	if fg != nil {
-		s.VT.SetDefaultForegroundColor(fg)
-	}
-	if bg != nil {
-		s.VT.SetDefaultBackgroundColor(bg)
-	}
+	s.VT.SetDefaultForegroundColor(fg)
+	s.VT.SetDefaultBackgroundColor(bg)
+	s.VT.SetDefaultCursorColor(fg)
 }
 
 // ClearScrollback wipes the main-screen scrollback buffer.

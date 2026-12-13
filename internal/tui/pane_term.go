@@ -6,6 +6,7 @@ import (
 
 	"dodo/internal/core"
 	uv "github.com/charmbracelet/ultraviolet"
+	vt "github.com/charmbracelet/x/vt"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -158,37 +159,122 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		}
 	}
 
-	if focused && tab.Scroll == 0 && a.modal == nil {
+	if focused && tab.Scroll == 0 && a.modal == nil && !tab.Session.VT.CursorHidden() {
 		pos := tab.Session.VT.CursorPosition()
 		if pos.X >= 0 && pos.X < inner.W && pos.Y >= 0 && pos.Y < h {
+			vtStyle, blink := tab.Session.VT.CursorStyle()
+			curStyle := vtCursorStyleToTcell(vtStyle, blink)
+			curColor := a.defaultCursorColor()
+			if a.palette.BG.IsRGB() {
+				if vc := uvColorToTcell(tab.Session.VT.CursorColor()); vc.IsRGB() && colorLuminanceDiff(vc, a.palette.BG) >= 40 {
+					curColor = vc
+				}
+			}
+			a.screen.SetCursorStyle(curStyle, curColor)
 			a.screen.ShowCursor(inner.X+pos.X, y+pos.Y)
 		}
 	}
 }
 
+func vtCursorStyleToTcell(style vt.CursorStyle, blink bool) tcell.CursorStyle {
+	switch style {
+	case vt.CursorUnderline:
+		if blink {
+			return tcell.CursorStyleBlinkingUnderline
+		}
+		return tcell.CursorStyleSteadyUnderline
+	case vt.CursorBar:
+		if blink {
+			return tcell.CursorStyleBlinkingBar
+		}
+		return tcell.CursorStyleSteadyBar
+	default:
+		if blink {
+			return tcell.CursorStyleBlinkingBlock
+		}
+		return tcell.CursorStyleSteadyBlock
+	}
+}
+
+func colorLuminanceDiff(a, b tcell.Color) int {
+	if !a.IsRGB() || !b.IsRGB() {
+		return 255
+	}
+	ar, ag, ab := a.RGB()
+	br, bg, bb := b.RGB()
+	la := (299*int(ar) + 587*int(ag) + 114*int(ab)) / 1000
+	lb := (299*int(br) + 587*int(bg) + 114*int(bb)) / 1000
+	if la > lb {
+		return la - lb
+	}
+	return lb - la
+}
+
 func (a *App) uvCellStyle(us uv.Style) tcell.Style {
-	st := a.styles.Base
+	fg := a.palette.FG
+	bg := a.palette.BG
+	explicitFg := false
 	if us.Fg != nil {
 		if c := uvColorToTcell(us.Fg); c.Valid() {
-			st = st.Foreground(c)
+			fg = c
+			explicitFg = true
 		}
 	}
 	if us.Bg != nil {
 		if c := uvColorToTcell(us.Bg); c.Valid() {
-			st = st.Background(c)
+			bg = c
 		}
 	}
+
+	faint := us.Attrs&uv.AttrFaint != 0
+	reverse := us.Attrs&uv.AttrReverse != 0
+	conceal := us.Attrs&uv.AttrConceal != 0
+	resolvedRGB := fg.IsRGB() && bg.IsRGB()
+
+	if faint && resolvedRGB && !reverse {
+		// Explicitly blend faint/dim foreground toward the cell background so
+		// ghost-text autocomplete (e.g. Claude Code prompt suggestions) stays
+		// visibly muted across all outer terminals regardless of SGR 2 / contrast settings.
+		pct := 50
+		if explicitFg {
+			pct = 36
+		}
+		fg = mixColor(fg, bg, pct)
+	}
+	if reverse && resolvedRGB {
+		if colorLuminanceDiff(fg, bg) < 40 {
+			// Guard against invisible reverse-video cursors when a child TUI
+			// uses dark-mode white foreground on a light workbench background.
+			fg, bg = a.palette.BG, a.palette.FG
+		} else {
+			fg, bg = bg, fg
+		}
+		if faint {
+			bg = mixColor(bg, fg, 22)
+		}
+	}
+	if conceal && resolvedRGB {
+		fg = bg
+	}
+
+	st := tcell.StyleDefault.Foreground(fg).Background(bg)
 	if us.Attrs&uv.AttrBold != 0 {
 		st = st.Bold(true)
 	}
 	if us.Attrs&uv.AttrItalic != 0 {
 		st = st.Italic(true)
 	}
-	if us.Attrs&uv.AttrReverse != 0 {
+	if reverse && !resolvedRGB {
 		st = st.Reverse(true)
 	}
-	if us.Attrs&uv.AttrFaint != 0 {
+	if faint && !resolvedRGB {
 		st = st.Dim(true)
+	}
+	if us.Attrs&uv.AttrBlink != 0 || us.Attrs&uv.AttrRapidBlink != 0 {
+		st = st.Blink(true)
+	}
+	if us.Attrs&uv.AttrStrikethrough != 0 {
+		st = st.StrikeThrough(true)
 	}
 	if us.Underline != uv.UnderlineNone {
 		st = st.Underline(true)

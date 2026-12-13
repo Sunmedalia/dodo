@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/daemon"
+	"dodo/internal/terminal"
 )
 
 type stubLLMProvider struct {
@@ -395,5 +398,210 @@ func TestAddTerminalTabRestoresHiddenAndSpawnsNewTab(t *testing.T) {
 	}
 	if len(termPane.Terms) != 2 {
 		t.Fatalf("expected 2 terminal tabs after AddTerminalTab on hidden terminal, got %d", len(termPane.Terms))
+	}
+}
+
+func TestNewWorkspaceTabWithKind(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	for _, tc := range []struct {
+		kind  PaneKind
+		title string
+	}{
+		{PaneTerminal, "Term"},
+		{PaneFiles, "Files"},
+		{PaneDiff, "Diff"},
+		{PaneConfig, "Settings"},
+		{PaneInbox, "Inbox"},
+	} {
+		p := mgr.NewWorkspaceTabWithKind(tc.kind)
+		if p == nil || p.Kind != tc.kind {
+			t.Fatalf("NewWorkspaceTabWithKind(%s) = %+v", tc.kind, p)
+		}
+		_, tabs := mgr.WorkspaceTabs()
+		last := tabs[len(tabs)-1]
+		if !last.Active || last.Title != tc.title {
+			t.Fatalf("expected active tab title %q for kind %s, got %+v", tc.title, tc.kind, last)
+		}
+	}
+}
+
+func TestFocusOrOpenTabWithKind(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	wsID, tab1ID := mgr.ActiveWorkspaceTabID()
+	p1, prevID, opened := mgr.FocusOrOpenTabWithKind(PaneInbox)
+	if p1 == nil || p1.Kind != PaneInbox || !opened || prevID != tab1ID {
+		t.Fatalf("expected new Inbox tab from tab %d, got pane=%+v prev=%d opened=%v", tab1ID, p1, prevID, opened)
+	}
+	_, tabs := mgr.WorkspaceTabs()
+	if len(tabs) != 2 || !tabs[1].Active || tabs[1].Title != "Inbox" {
+		t.Fatalf("expected 2 tabs with active Inbox tab, got %+v", tabs)
+	}
+
+	// Calling again while already on Inbox focuses in place without duplicating tabs.
+	p2, prevID2, opened2 := mgr.FocusOrOpenTabWithKind(PaneInbox)
+	if p2 != p1 || opened2 || prevID2 != 0 {
+		t.Fatalf("expected FocusOrOpenTabWithKind to reuse active Inbox pane, got pane=%+v prev=%d opened=%v", p2, prevID2, opened2)
+	}
+
+	// Switch back to tab 1, then FocusOrOpenTabWithKind switches to existing Inbox tab and returns tab1ID.
+	if !mgr.SwitchWorkspaceTab(wsID, tab1ID) {
+		t.Fatal("failed switching back to tab 1")
+	}
+	p3, prevID3, opened3 := mgr.FocusOrOpenTabWithKind(PaneInbox)
+	if p3 != p1 || opened3 || prevID3 != tab1ID {
+		t.Fatalf("expected switch to existing Inbox tab from tab %d, got pane=%+v prev=%d opened=%v", tab1ID, p3, prevID3, opened3)
+	}
+	_, tabs = mgr.WorkspaceTabs()
+	if len(tabs) != 2 {
+		t.Fatalf("expected still 2 tabs (no duplicate Inbox tab), got %+v", tabs)
+	}
+}
+
+func TestThemeDefaultColors(t *testing.T) {
+	lightPreset, ok := config.FindTheme("github-light")
+	if !ok {
+		t.Fatal("expected github-light theme preset")
+	}
+	fg, bg := themeDefaultColors(lightPreset.Theme)
+	if fg == nil || bg == nil {
+		t.Fatalf("expected RGB colors for github-light, got fg=%v bg=%v", fg, bg)
+	}
+	r, g, b, _ := bg.RGBA()
+	if r>>8 != 0xff || g>>8 != 0xff || b>>8 != 0xff {
+		t.Fatalf("expected white background for github-light, got %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+
+	defPreset, ok := config.FindTheme("terminal-default")
+	if !ok {
+		t.Fatal("expected terminal-default theme preset")
+	}
+	if fg2, bg2 := themeDefaultColors(defPreset.Theme); fg2 != nil || bg2 != nil {
+		t.Fatalf("expected nil colors for terminal-default, got fg=%v bg=%v", fg2, bg2)
+	}
+}
+
+type stubTermBackend struct {
+	mu     sync.Mutex
+	closed chan struct{}
+	once   sync.Once
+	wrote  chan []byte
+}
+
+func newStubTermBackend() *stubTermBackend {
+	return &stubTermBackend{
+		closed: make(chan struct{}),
+		wrote:  make(chan []byte, 16),
+	}
+}
+
+func (b *stubTermBackend) Read(_ []byte) (int, error) {
+	<-b.closed
+	return 0, io.EOF
+}
+
+func (b *stubTermBackend) Write(p []byte) (int, error) {
+	cp := append([]byte(nil), p...)
+	select {
+	case b.wrote <- cp:
+	default:
+	}
+	return len(p), nil
+}
+
+func (b *stubTermBackend) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+
+func (b *stubTermBackend) Resize(_, _ int) error { return nil }
+func (b *stubTermBackend) Wait() error           { <-b.closed; return nil }
+func (b *stubTermBackend) Inspect(_, _ string) (terminal.Inspection, bool) {
+	return terminal.Inspection{}, false
+}
+
+func TestUpdateConfigResetsExistingTerminalDefaultColors(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	tp := mgr.FocusKind(PaneTerminal)
+	if tp == nil || tp.ActiveTerminal() == nil {
+		t.Fatal("expected terminal pane and tab")
+	}
+	tab := tp.ActiveTerminal()
+	backend := newStubTermBackend()
+	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatalf("StartBackendWithOptions failed: %v", err)
+	}
+	tab.VTMu.Lock()
+	tab.Session = sess
+	tab.Exited = false
+	tab.VTMu.Unlock()
+
+	lightPreset, ok := config.FindTheme("github-light")
+	if !ok {
+		t.Fatal("expected github-light preset")
+	}
+	cfg := mgr.Config()
+	cfg.Theme = lightPreset.Theme
+	mgr.UpdateConfig(cfg)
+
+	tab.VTMu.Lock()
+	r, g, b, _ := sess.VT.BackgroundColor().RGBA()
+	cr, cg, cb, _ := sess.VT.CursorColor().RGBA()
+	tab.VTMu.Unlock()
+	if r>>8 != 0xff || g>>8 != 0xff || b>>8 != 0xff {
+		t.Fatalf("expected github-light white background on existing session, got %#x %#x %#x", r>>8, g>>8, b>>8)
+	}
+	if cr>>8 != 0x24 || cg>>8 != 0x29 || cb>>8 != 0x2e {
+		t.Fatalf("expected github-light cursor color synced to theme fg #24292e, got %#x %#x %#x", cr>>8, cg>>8, cb>>8)
+	}
+
+	defPreset, ok := config.FindTheme("terminal-default")
+	if !ok {
+		t.Fatal("expected terminal-default preset")
+	}
+	cfg.Theme = defPreset.Theme
+	mgr.UpdateConfig(cfg)
+
+	tab.VTMu.Lock()
+	r2, g2, b2, _ := sess.VT.BackgroundColor().RGBA()
+	fr2, fg2, fb2, _ := sess.VT.ForegroundColor().RGBA()
+	// Feed an OSC 11 query through the VT emulator and verify it replies with reset black bg.
+	_, writeErr := sess.VT.Write([]byte("\x1b]11;?\x07"))
+	tab.VTMu.Unlock()
+	if writeErr != nil {
+		t.Fatalf("OSC 11 write failed: %v", writeErr)
+	}
+	if r2>>8 != 0 || g2>>8 != 0 || b2>>8 != 0 {
+		t.Fatalf("expected terminal-default to reset existing session bg to emulator default black, got %#x %#x %#x", r2>>8, g2>>8, b2>>8)
+	}
+	if fr2>>8 != 0xff || fg2>>8 != 0xff || fb2>>8 != 0xff {
+		t.Fatalf("expected terminal-default to reset existing session fg to emulator default white, got %#x %#x %#x", fr2>>8, fg2>>8, fb2>>8)
+	}
+
+	select {
+	case resp := <-backend.wrote:
+		if !strings.Contains(string(resp), "rgb:0000/0000/0000") {
+			t.Fatalf("expected OSC 11 query to return reset black bg, got %q", string(resp))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OSC 11 response")
 	}
 }

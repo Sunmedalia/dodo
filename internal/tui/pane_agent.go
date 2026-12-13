@@ -20,8 +20,9 @@ var builtinSlashCmds = []slashCmd{
 	{"/bypass", "Switch to Bypass mode (skip confirmation prompts in workspace)"},
 	{"/effort", "Set reasoning effort (off / low / medium / high / max)"},
 	{"/thinking", "Set thinking display (stream_collapse / expanded / collapsed / hidden)"},
-	{"/config", "Open Settings pane (Esc steps back one level)"},
-	{"/hooks", "Detect installed harnesses & install/uninstall Agent hooks"},
+	{"/settings", "Open Settings pane (general, model, safety, agents, hooks, MCP, skills & theme)"},
+	{"/config", "Alias for /settings"},
+	{"/hooks", "Open Settings → Agent Hooks (external harnesses & lifecycle hooks)"},
 	{"/inbox", "Open shared Agent Inbox (or /inbox [@agent] <msg> to send)"},
 	{"/agent", "Switch agent (dodo / Claude Code / Codex / Gemini)"},
 	{"/model", "Select LLM provider & model"},
@@ -292,7 +293,7 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot) {
 func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *core.PendingPermission, totalPerms int) {
 	a.fill(r, a.styles.Raised)
 	if r.H < 4 {
-		a.put(r.X, r.Y, r.W, fitLabel(perm.Title, r.W), a.styles.Warning)
+		a.put(r.X, r.Y, r.W, fitLabel(perm.Title, r.W), a.styles.Raised.Foreground(a.palette.Warning))
 		return
 	}
 	g := a.glyphs()
@@ -396,7 +397,7 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 	if a.ascii {
 		promptGlyph = "> "
 	}
-	a.put(r.X+1, r.Y+1, 2, promptGlyph, a.styles.Accent.Bold(true))
+	a.put(r.X+1, r.Y+1, 2, promptGlyph, a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
 
 	raw := string(v.input)
 	if raw == "" {
@@ -411,7 +412,7 @@ func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentControlle
 				ph = "a  Allow once    r  Reject    Esc  Cancel"
 			}
 		}
-		a.put(r.X+3, r.Y+1, inputW, fitLabel(ph, inputW), a.styles.Muted)
+		a.put(r.X+3, r.Y+1, inputW, fitLabel(ph, inputW), a.styles.Surface.Foreground(a.palette.Muted))
 		if focused && a.screen != nil && a.modal == nil {
 			a.screen.ShowCursor(r.X+3, r.Y+1)
 		}
@@ -1231,9 +1232,11 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			return
 		case "/inbox":
 			if strings.TrimSpace(arg) != "" {
-				a.postHumanInboxText(arg)
+				if !a.postHumanInboxText(arg) {
+					accepted = false
+				}
 			} else {
-				a.openInboxModal()
+				a.openInboxPane()
 			}
 			return
 		case "/sessions", "/resume":

@@ -16,6 +16,7 @@ import (
 
 	"dodo/internal/agent"
 	"dodo/internal/daemon"
+	"dodo/internal/inbox"
 	"dodo/internal/review"
 	"dodo/internal/terminal"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -561,7 +562,9 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 			info.Title = "Files"
 		}
 	case PaneConfig:
-		info.Title = "Config"
+		info.Title = "Settings"
+	case PaneInbox:
+		info.Title = "Inbox"
 	}
 	return info, metaSnap
 }
@@ -1242,6 +1245,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	var lastExitCode *int
 	var agentCap *daemon.MuxAgentCapture
 
+	captureInbox := false
 	switch p.Kind {
 	case PaneTerminal:
 		if t := p.ActiveTerminal(); t != nil && t.Session != nil {
@@ -1287,8 +1291,29 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		text = strings.Join(snap.Lines, "\n")
 	case PaneConfig:
 		text = "Native Agent Settings"
+	case PaneInbox:
+		captureInbox = true
 	}
 	m.mu.RUnlock()
+
+	if captureInbox {
+		msgs := m.ListInbox(inbox.Filter{Limit: 50})
+		if len(msgs) == 0 {
+			text = "Agent Inbox (empty)"
+		} else {
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "Agent Inbox (%d messages, %d unread)\n", len(msgs), m.UnreadInboxCount("human", 0))
+			for i := len(msgs) - 1; i >= 0; i-- {
+				msg := msgs[i]
+				mark := " "
+				if !msg.IsReadBy("human") {
+					mark = "*"
+				}
+				fmt.Fprintf(&sb, "%s #%d [%s] (%s) %s\n", mark, msg.ID, msg.From, msg.Kind, msg.Summary())
+			}
+			text = strings.TrimRight(sb.String(), "\n")
+		}
+	}
 
 	var fg string
 	var detAgent *daemon.MuxAgentBadge

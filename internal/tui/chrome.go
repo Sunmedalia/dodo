@@ -66,7 +66,7 @@ func (a *App) drawTopBar() {
 		if a.ascii {
 			mark = "M"
 		}
-		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome.Foreground(a.palette.Accent).Bold(true), a.openInboxModal)
+		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome.Foreground(a.palette.Accent).Bold(true), a.openInboxPane)
 	}
 	if stats.PendingReviews > 0 {
 		mark := "Δ"
@@ -91,14 +91,16 @@ func (a *App) drawTopBar() {
 	}
 }
 
-// openTopActionsDropdown opens the unified top-bar actions dropdown containing
-// pane toggles (Files, Diff, Term, Config), Command Palette (Cmd), and + Tab.
-func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendingReviews int) {
+// openTopActionsDropdown opens the unified Menu dropdown containing
+// pane toggles (Files, Diff, Term, Settings), Inbox, Commands, and + Tab.
+func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendingReviews, unreadInbox int) {
 	hiddenMark := "•"
 	diffMark := "Δ"
+	inboxMark := "✉"
 	if a.ascii {
 		hiddenMark = "*"
 		diffMark = "D"
+		inboxMark = "M"
 	}
 	paneItem := func(kind core.PaneKind, label, shortcut string) ModalItem {
 		lbl := label
@@ -121,13 +123,29 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 			Action: func() { a.togglePaneVisibility(kind) },
 		}
 	}
+	inboxLabel := "Inbox"
+	inboxBadge := "Alt+I"
+	if unreadInbox > 0 {
+		inboxBadge = fmt.Sprintf("%s %d", inboxMark, unreadInbox)
+	}
+	if a.mgr.PaneState(core.PaneInbox) == core.PaneVisible {
+		inboxLabel = "* Inbox"
+		if unreadInbox == 0 {
+			inboxBadge = "open"
+		}
+	}
 	items := []ModalItem{
 		paneItem(core.PaneFiles, "Files", "Alt+F"),
 		paneItem(core.PaneDiff, "Diff", "Alt+D"),
 		paneItem(core.PaneTerminal, "Term", "Alt+T"),
-		paneItem(core.PaneConfig, "Config", "/config"),
 		{
-			Label:  "Cmd",
+			Label:  inboxLabel,
+			Badge:  inboxBadge,
+			Action: a.openInboxPane,
+		},
+		paneItem(core.PaneConfig, "Settings", "/settings"),
+		{
+			Label:  "Commands",
 			Badge:  "Ctrl+K",
 			Action: a.openCommandPalette,
 		},
@@ -136,7 +154,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 		items = append(items, ModalItem{
 			Label:  "+ Tab",
 			Badge:  "Alt+Shift+N",
-			Action: a.newWorkspaceTab,
+			Action: a.openNewTabPickerModal,
 		})
 	}
 	anchorCopy := anchor
@@ -151,7 +169,12 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 }
 
 func (a *App) newWorkspaceTab() {
-	a.mgr.NewWorkspaceTab()
+	a.newWorkspaceTabWithKind(core.PaneAgent)
+}
+
+func (a *App) newWorkspaceTabWithKind(kind core.PaneKind) {
+	p := a.mgr.NewWorkspaceTabWithKind(kind)
+	a.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
@@ -181,7 +204,8 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	if end <= x {
 		if r.W >= newW {
 			w := a.drawPill(x, r.Y, newLabel, a.styles.AccentPill)
-			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, a.newWorkspaceTab)
+			plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
+			a.registerClick(plusRect, func() { a.openNewTabDropdown(plusRect) })
 		}
 		return
 	}
@@ -244,12 +268,14 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	}
 	if (lo > 0 || hi < len(tabs)-1) && x+moreW <= r.X+r.W {
 		w := a.drawPill(x, r.Y, moreLabel, a.styles.Raised)
-		a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, a.openWorkspaceTabsModal)
+		moreRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
+		a.registerClick(moreRect, func() { a.openWorkspaceTabsDropdown(moreRect) })
 		x += w + 1
 	}
 	if x+newW <= r.X+r.W {
 		w := a.drawPill(x, r.Y, newLabel, a.styles.AccentPill)
-		a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, a.newWorkspaceTab)
+		plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
+		a.registerClick(plusRect, func() { a.openNewTabDropdown(plusRect) })
 	}
 }
 
@@ -559,41 +585,8 @@ func (a *App) workspaceBadge(st core.WorkspaceStatus, rowSt tcell.Style) (string
 	}
 }
 
-// focusHints lists only the focused pane's local keys; globals live in the palette.
-func (a *App) focusHints() string {
-	switch a.focus {
-	case FocusAgentInput:
-		if ws := a.mgr.ActiveWorkspace(); ws != nil {
-			if p := ws.ActivePane(); p != nil && p.Agent != nil && p.Agent.RunningNative() {
-				return "Enter Steer · Ctrl+G Queue · Ctrl+C Cancel · Esc Browse"
-			}
-		}
-		return "Enter Send · Alt+Enter Newline · Tab Mode · / Cmd · @ File"
-	case FocusAgentLog:
-		return "[ / ] Select · Space Toggle · y/Y Copy · j/k Scroll · G Latest · Esc Input"
-	case FocusTerminal:
-		return "PTY Live · Shift+PgUp Scroll · Alt+T Hide · ^Space Prefix"
-	case FocusDiff:
-		return "n/N Hunk · a/r Hunk · A/R File · v Split · o Open · Tab Files↔Diff"
-	case FocusFiles:
-		if ws := a.mgr.ActiveWorkspace(); ws != nil {
-			if p := ws.ActivePane(); p != nil {
-				if fc := paneFilesCtrl(ws, p); fc != nil && isMarkdownFile(fc.Snapshot().RelPath) {
-					return "m Preview/Raw · j/k Scroll · / Search · y Copy · @ Agent · Esc Back"
-				}
-			}
-		}
-		return "l/Enter Open · h/Esc Back · / Filter · v Select · @ Agent"
-	case FocusConfig:
-		return "j/k Move · Enter Select/Edit · / Filter · Esc Back"
-	case FocusSidebar:
-		return "j/k Select · Enter Switch · t Tab · n New · r Rename · x Close · Esc Back"
-	}
-	return ""
-}
-
-// drawBottomBar renders Menu, focus, local hints (or toast / prefix prompt),
-// and the right-anchored workspace identity (brand, title, branch) & palette controls.
+// drawBottomBar renders Menu and active focus on the left, transient prefix/toast
+// notifications in the middle when active, and branch + tab pickers on the right.
 func (a *App) drawBottomBar() {
 	r := a.bottomBarRect
 	a.fill(r, a.styles.Chrome)
@@ -606,9 +599,9 @@ func (a *App) drawBottomBar() {
 	muted := a.styles.Chrome.Foreground(a.palette.Muted)
 
 	// Left block: unified Menu button and active focus pill.
-	menuLabel := " Menu ▾ "
+	menuLabel := " Menu ▴ "
 	if a.ascii {
-		menuLabel = " Menu v "
+		menuLabel = " Menu ^ "
 	}
 	if r.W < 42 {
 		menuLabel = " ☰ "
@@ -620,20 +613,20 @@ func (a *App) drawBottomBar() {
 	mw := a.drawPill(x, r.Y, menuLabel, muted)
 	menuRect := core.Rect{X: x, Y: r.Y, W: mw, H: 1}
 	a.registerClick(menuRect, func() {
-		a.openTopActionsDropdown(menuRect, ws, stats.PendingReviews)
+		a.openTopActionsDropdown(menuRect, ws, stats.PendingReviews, stats.UnreadInbox)
 	})
 	x += mw
 
 	fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.AccentPill)
 	x += fw + 1
 
-	// Right block: commands, tab position, branch switcher, workspace title, and brand.
+	// Right block: tab switcher and branch switcher.
 	rx := r.X + r.W
-	minMiddle := 16
+	minMiddle := 1
 	if a.prefix == "ctrl+space" || a.toast != "" {
-		minMiddle = 24
+		minMiddle = 20
 	}
-	rightPill := func(label string, st tcell.Style, onClick func()) {
+	rightPill := func(label string, st tcell.Style, onClick func(core.Rect)) {
 		w := displayWidth(label)
 		if w <= 0 || rx-w < x+minMiddle {
 			return
@@ -641,24 +634,29 @@ func (a *App) drawBottomBar() {
 		rx -= w
 		a.drawPill(rx, r.Y, label, st)
 		if onClick != nil {
-			a.registerClick(core.Rect{X: rx, Y: r.Y, W: w, H: 1}, onClick)
+			pillRect := core.Rect{X: rx, Y: r.Y, W: w, H: 1}
+			a.registerClick(pillRect, func() { onClick(pillRect) })
 		}
 	}
-	rightPill(" ^K Commands ", muted, a.openCommandPalette)
-	if _, tabs := a.mgr.WorkspaceTabs(); len(tabs) > 1 {
+	if _, tabs := a.mgr.WorkspaceTabs(); len(tabs) > 0 {
+		tabCaret := " ▴"
+		if a.ascii {
+			tabCaret = " ^"
+		}
 		for _, tab := range tabs {
 			if tab.Active {
-				rightPill(fmt.Sprintf(" Tab %d/%d ", tab.Index, len(tabs)), muted, a.openWorkspaceTabsModal)
+				rightPill(fmt.Sprintf(" Tab %d/%d%s ", tab.Index, len(tabs), tabCaret), muted, a.openWorkspaceTabsDropdown)
+				break
 			}
 		}
 	}
 	if ws != nil {
 		if branch := a.mgr.WorkspaceBranch(ws); branch != "" {
 			brMark := "⎇ "
-			caret := " ▾"
+			caret := " ▴"
 			if a.ascii {
 				brMark = "git:"
-				caret = " v"
+				caret = " ^"
 			}
 			maxBrW := min(28, rx-x-minMiddle-2)
 			brFixedW := displayWidth(brMark) + displayWidth(caret)
@@ -673,41 +671,9 @@ func (a *App) drawBottomBar() {
 				}
 			}
 		}
-		if title := ws.DisplayTitle(); title != "" {
-			maxTitleW := min(24, rx-x-minMiddle-2)
-			if maxTitleW >= 4 {
-				tLabel := " " + fitLabel(title, maxTitleW) + " "
-				tw := displayWidth(tLabel)
-				if rx-tw >= x+minMiddle {
-					rx -= tw
-					a.drawPill(rx, r.Y, tLabel, a.styles.Chrome.Bold(true))
-				}
-			}
-		}
-	}
-	brand := "◆ dodo"
-	sep := "·"
-	if a.ascii {
-		brand = "* dodo"
-		sep = "|"
-	}
-	brandWithSep := " " + brand + " " + sep
-	if ws == nil {
-		brandWithSep = " " + brand + " "
-	}
-	if bw := displayWidth(brandWithSep); rx-bw >= x+minMiddle {
-		rx -= bw
-		bpw := a.put(rx, r.Y, bw, " "+brand+" ", a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
-		if ws != nil {
-			a.put(rx+bpw, r.Y, 1, sep, a.styles.Chrome.Foreground(a.palette.Disabled))
-		}
-	} else if sbw := displayWidth(" dodo "); rx-sbw >= x+minMiddle {
-		rx -= sbw
-		a.put(rx, r.Y, sbw, " dodo ", a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 	}
 
 	avail := max(0, rx-x-1)
-
 	if a.prefix == "ctrl+space" {
 		msg := "Prefix: a Agent · t Term · d Diff · f Files · z Zoom · , . Tab · + New Tab · & Close Tab · c New Workspace · x Close · hjkl Nav · 1-9 Workspace"
 		a.put(x, r.Y, avail, fitLabel(msg, avail), a.styles.Chrome.Foreground(a.palette.Warning).Bold(true))
@@ -715,7 +681,5 @@ func (a *App) drawBottomBar() {
 	}
 	if a.toast != "" {
 		a.put(x, r.Y, avail, fitLabel(a.toast, avail), a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
-		return
 	}
-	a.put(x, r.Y, avail, fitLabel(a.focusHints(), avail), muted)
 }

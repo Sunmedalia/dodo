@@ -72,3 +72,61 @@ func TestSaveBasicSettings(t *testing.T) {
 		t.Fatalf("activityIcons = %q", c.ActivityIcons)
 	}
 }
+
+func TestSaveShellExtraPathsAgentsAndReview(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	if err := SaveShell(path, "/bin/zsh"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveExtraPaths(path, []string{" /opt/homebrew/bin ", "", "/opt/homebrew/bin", "~/.local/bin"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveAgentReview(path, AgentReviewConfig{DefaultViewMode: "invalid"}); err == nil {
+		t.Fatal("expected invalid defaultViewMode to fail")
+	}
+	if err := SaveAgentReview(path, AgentReviewConfig{
+		AutoSaveOnReject:  BoolPtr(false),
+		AutoAttachContext: BoolPtr(true),
+		DefaultViewMode:   "split",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SaveAgents(path, map[string]AgentConfig{
+		"dodo": {Command: "bad"},
+	}); err == nil {
+		t.Fatal("expected reserved dodo key to be rejected")
+	}
+	if err := SaveAgents(path, map[string]AgentConfig{
+		"custom": {Command: ""},
+	}); err == nil {
+		t.Fatal("expected enabled agent with empty command to be rejected")
+	}
+	agents := DefaultAgents()
+	cl := agents["claude"]
+	cl.InheritHooks = true
+	cl.PermissionTimeoutSec = 300
+	agents["claude"] = cl
+	if err := SaveAgents(path, agents); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Shell != "/bin/zsh" {
+		t.Fatalf("shell = %q", c.Shell)
+	}
+	if len(c.ExtraPaths) != 2 || c.ExtraPaths[0] != "/opt/homebrew/bin" || c.ExtraPaths[1] != "~/.local/bin" {
+		t.Fatalf("extraPaths = %v", c.ExtraPaths)
+	}
+	if c.AgentReview.EffectiveViewMode() != "split" || c.AgentReview.EffectiveAutoSaveOnReject() {
+		t.Fatalf("agentReview = %+v", c.AgentReview)
+	}
+	if !c.Agents["claude"].InheritHooks || c.Agents["claude"].PermissionTimeoutSec != 300 {
+		t.Fatalf("claude agent = %+v", c.Agents["claude"])
+	}
+}

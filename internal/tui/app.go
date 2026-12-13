@@ -44,6 +44,7 @@ const (
 	FocusDiff
 	FocusFiles
 	FocusConfig
+	FocusInbox
 	FocusSidebar
 )
 
@@ -60,7 +61,9 @@ func (f FocusTarget) Label() string {
 	case FocusFiles:
 		return "Files (RO)"
 	case FocusConfig:
-		return "Config"
+		return "Settings"
+	case FocusInbox:
+		return "Inbox"
 	case FocusSidebar:
 		return "Workspaces"
 	default:
@@ -111,6 +114,7 @@ type App struct {
 	diffViews       map[int]*diffPaneView
 	filesViews      map[int]*filesPaneView
 	configViews     map[int]*configPaneView
+	inboxViews      map[int]*inboxPaneView
 	prStates        map[string]*prState // gh pull request cache keyed by workspace root
 	prSeq           uint64              // monotonic gh request id; rejects stale results
 	harnessDetectFn func(config.HarnessDetectOptions) []config.ExternalHarnessStatus
@@ -180,6 +184,7 @@ func New(opts AppOptions) *App {
 		diffViews:   map[int]*diffPaneView{},
 		filesViews:  map[int]*filesPaneView{},
 		configViews: map[int]*configPaneView{},
+		inboxViews:  map[int]*inboxPaneView{},
 		notifyCh:    make(chan struct{}, 1),
 		postCh:      make(chan func(), 64),
 		quitCh:      make(chan struct{}),
@@ -317,6 +322,189 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 	return nil
 }
 
+func (a *App) persistActivityIcons(mode string) error {
+	if !config.ValidActivityIconMode(mode) {
+		return config.SaveActivityIcons("", mode)
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveActivityIcons(a.cfg.FilePath, mode); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.ActivityIcons = mode
+	caps := terminal.DetectCurrentIconCapabilities()
+	a.ascii = config.ResolveActivityIcons(mode, caps) == "ascii"
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistMouseCapture(enabled bool) error {
+	if a.cfg.FilePath != "" {
+		if err := config.SaveMouseCapture(a.cfg.FilePath, enabled); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.MouseCapture = enabled
+	a.screenMu.Lock()
+	scr := a.screen
+	a.screenMu.Unlock()
+	if scr != nil {
+		if enabled {
+			scr.EnableMouse()
+		} else {
+			scr.DisableMouse()
+		}
+	}
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistTerminalScrollback(lines int) error {
+	if lines < 500 || lines > 100000 {
+		return config.SaveTerminalScrollback("", lines)
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveTerminalScrollback(a.cfg.FilePath, lines); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.TerminalScrollback = lines
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistDefaultAgent(agentID string) error {
+	agentID = strings.TrimSpace(agentID)
+	if a.cfg.FilePath != "" {
+		if err := config.SaveDefaultAgent(a.cfg.FilePath, agentID); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.DefaultAgent = agentID
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistShell(shell string) error {
+	shell = strings.TrimSpace(shell)
+	if a.cfg.FilePath != "" {
+		if err := config.SaveShell(a.cfg.FilePath, shell); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	if shell == "" {
+		a.cfg.Shell = terminal.DefaultShell()
+	} else {
+		a.cfg.Shell = shell
+	}
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistExtraPaths(paths []string) error {
+	cleaned := make([]string, 0, len(paths))
+	seen := make(map[string]bool, len(paths))
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		cleaned = append(cleaned, p)
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveExtraPaths(a.cfg.FilePath, cleaned); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.ExtraPaths = cleaned
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistAgentReview(review config.AgentReviewConfig) error {
+	if a.cfg.FilePath != "" {
+		if err := config.SaveAgentReview(a.cfg.FilePath, review); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.AgentReview = review
+	split := review.EffectiveViewMode() == "split"
+	for _, dv := range a.diffViews {
+		dv.sideBySide = split
+	}
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistTrustedFolders(folders []string) error {
+	cleaned := make([]string, 0, len(folders))
+	seen := make(map[string]bool, len(folders))
+	for _, raw := range folders {
+		p := strings.TrimSpace(raw)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		cleaned = append(cleaned, p)
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveTrustedFolders(a.cfg.FilePath, cleaned); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.TrustedFolders = cleaned
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
+func (a *App) persistAgentsConfig(mutate func(agents map[string]config.AgentConfig) error) error {
+	src := a.cfg.Agents
+	if len(src) == 0 {
+		src = config.DefaultAgents()
+	}
+	candidate := make(map[string]config.AgentConfig, len(src))
+	for k, v := range src {
+		cp := v
+		if len(v.Args) > 0 {
+			cp.Args = append([]string(nil), v.Args...)
+		}
+		if len(v.Env) > 0 {
+			cp.Env = make(map[string]string, len(v.Env))
+			for ek, ev := range v.Env {
+				cp.Env[ek] = ev
+			}
+		}
+		if len(v.Hooks) > 0 {
+			cp.Hooks = append([]config.AgentHookConfig(nil), v.Hooks...)
+		}
+		candidate[k] = cp
+	}
+	if err := mutate(candidate); err != nil {
+		return err
+	}
+	if err := config.ValidateAgents(candidate); err != nil {
+		return err
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveAgents(a.cfg.FilePath, candidate); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.Agents = candidate
+	a.mgr.UpdateConfig(a.cfg)
+	return nil
+}
+
 // SyncFocusWithActivePane aligns a.focus with the active pane's kind whenever
 // navigation/switching changes the active pane.
 func (a *App) SyncFocusWithActivePane() {
@@ -339,6 +527,8 @@ func (a *App) SyncFocusWithActivePane() {
 		a.focus = FocusFiles
 	case core.PaneConfig:
 		a.focus = FocusConfig
+	case core.PaneInbox:
+		a.focus = FocusInbox
 	}
 }
 
@@ -354,7 +544,9 @@ func (a *App) agentView(paneID int) *agentPaneView {
 func (a *App) diffView(paneID int) *diffPaneView {
 	v, ok := a.diffViews[paneID]
 	if !ok {
-		v = &diffPaneView{}
+		v = &diffPaneView{
+			sideBySide: a.cfg.AgentReview.EffectiveViewMode() == "split",
+		}
 		a.diffViews[paneID] = v
 	}
 	return v
@@ -365,6 +557,15 @@ func (a *App) filesView(paneID int) *filesPaneView {
 	if !ok {
 		v = newFilesPaneView()
 		a.filesViews[paneID] = v
+	}
+	return v
+}
+
+func (a *App) inboxView(paneID int) *inboxPaneView {
+	v, ok := a.inboxViews[paneID]
+	if !ok {
+		v = &inboxPaneView{}
+		a.inboxViews[paneID] = v
 	}
 	return v
 }
@@ -737,6 +938,13 @@ func pollScreenEvents(scr tcell.Screen, out chan<- tcell.Event, stop <-chan stru
 	}
 }
 
+func (a *App) defaultCursorColor() tcell.Color {
+	if !a.palette.FG.IsRGB() || !a.palette.BG.IsRGB() {
+		return tcell.ColorReset
+	}
+	return a.palette.FG
+}
+
 // Draw renders the entire frame cleanly from top to bottom.
 func (a *App) Draw() {
 	if a.screen == nil {
@@ -748,6 +956,7 @@ func (a *App) Draw() {
 	a.clicks = a.clicks[:0]
 	a.screen.Fill(' ', a.styles.Base)
 	a.screen.HideCursor()
+	a.screen.SetCursorStyle(tcell.CursorStyleDefault, a.defaultCursorColor())
 
 	if w < 28 || h < 8 {
 		a.put(1, 0, max(0, w-2), "◆ dodo — enlarge terminal", a.styles.Accent.Bold(true))
@@ -811,7 +1020,7 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews) == 0 {
+	if len(a.agentViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews) == 0 {
 		return
 	}
 	live := make(map[int]struct{})
@@ -838,6 +1047,11 @@ func (a *App) pruneClosedPaneViews() {
 	for id := range a.configViews {
 		if _, ok := live[id]; !ok {
 			delete(a.configViews, id)
+		}
+	}
+	for id := range a.inboxViews {
+		if _, ok := live[id]; !ok {
+			delete(a.inboxViews, id)
 		}
 	}
 }
@@ -891,6 +1105,8 @@ func (a *App) reconcileFocus() {
 		a.focus = FocusFiles
 	case core.PaneConfig:
 		a.focus = FocusConfig
+	case core.PaneInbox:
+		a.focus = FocusInbox
 	}
 }
 
@@ -942,6 +1158,8 @@ func (a *App) drawCanvas() {
 			a.drawFilesPane(ws, p, r, focused)
 		case core.PaneConfig:
 			a.drawConfigPane(ws, p, r, focused)
+		case core.PaneInbox:
+			a.drawInboxPane(ws, p, r, focused)
 		}
 	}
 }

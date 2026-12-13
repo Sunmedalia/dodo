@@ -149,6 +149,8 @@ func (a *App) handleKey(e *tcell.EventKey) {
 		a.handleFilesKey(e, name)
 	case FocusConfig:
 		a.handleConfigKey(e, name)
+	case FocusInbox:
+		a.handleInboxKey(e, name)
 	}
 }
 
@@ -195,7 +197,7 @@ func (a *App) handleGlobalKey(name string) bool {
 		a.openNewWorkspaceModal()
 		return true
 	case "alt+shift+n":
-		a.newWorkspaceTab()
+		a.openNewTabPickerModal()
 		return true
 	case "alt+,":
 		a.cycleWorkspaceTab(-1)
@@ -216,7 +218,7 @@ func (a *App) handleGlobalKey(name string) bool {
 		a.jumpToPermission()
 		return true
 	case "alt+i":
-		a.openInboxModal()
+		a.openInboxPane()
 		return true
 	case "alt+v":
 		a.openSplitPickerModal(core.SplitHorizontal)
@@ -369,7 +371,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			a.mgr.SwitchWorkspaceByID(entries[a.sidebarIdx].wsID)
 		}
-		a.newWorkspaceTab()
+		a.openNewTabPickerModal()
 	case "n":
 		a.openNewWorkspaceModal()
 	case "x", "delete":
@@ -575,6 +577,17 @@ func (a *App) handleMouseScroll(x, y, delta int) {
 			cv := a.configView(p.ID)
 			cur := cv.current()
 			cur.selected = max(0, cur.selected+delta)
+		case core.PaneInbox:
+			iv := a.inboxView(p.ID)
+			if iv.detailID != 0 {
+				iv.detailScroll = max(0, iv.detailScroll+delta)
+			} else {
+				step := 1
+				if delta < 0 {
+					step = -1
+				}
+				iv.selected = max(0, iv.selected+step)
+			}
 		}
 		return
 	}
