@@ -116,9 +116,21 @@ func TestInboxValidationTruncationNotFoundAckAndTagAliases(t *testing.T) {
 		t.Fatalf("expected UTF-8 title bytes <= %d, got %d", maxTitleBytes, len(mZH.Title))
 	}
 
-	// BUG-7: Ack explicit non-existent ID returns not-found error.
+	// BUG-7 & BUG-3: Ack, Unack, and Delete on non-existent ID 99999 all return not-found error.
 	if _, err := st.Ack("human", 0, []uint64{99999}); err == nil {
 		t.Fatal("expected Ack on non-existent ID 99999 to return error")
+	}
+	if _, err := st.Unack("human", []uint64{99999}); err == nil {
+		t.Fatal("expected Unack on non-existent ID 99999 to return error")
+	}
+	if _, err := st.Delete([]uint64{99999}); err == nil {
+		t.Fatal("expected Delete on non-existent ID 99999 to return error")
+	}
+
+	// BUG-4: ListWithMeta reports total & truncated accurately.
+	msgs, total, truncated := st.ListWithMeta(Filter{Limit: 2})
+	if len(msgs) != 2 || total < 3 || !truncated {
+		t.Fatalf("expected ListWithMeta(Limit=2) truncated with total>=3, got len=%d total=%d truncated=%v", len(msgs), total, truncated)
 	}
 
 	// Req #1: DirectToAny & ToAny match pane tags like "1b" or "%3".

@@ -448,4 +448,60 @@ func TestRound3CLIBugFixes(t *testing.T) {
 	if !looksLikePaneTargetSpec("%2") || !looksLikePaneTargetSpec("1b") || !looksLikePaneTargetSpec("1:1b") || looksLikePaneTargetSpec("custom title") {
 		t.Fatal("looksLikePaneTargetSpec mismatch")
 	}
+
+	// Round 4 BUG-2: `dodo mux exec "echo hi" --json` rejects trailing mux flags.
+	out.Reset()
+	if code, err := muxCmdExec(muxGlobalOpts{}, []string{"echo hi", "--json"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 || !strings.Contains(err.Error(), "must appear before the command") {
+		t.Fatalf("expected trailing --json on mux exec to error, got code=%d err=%v", code, err)
+	}
+
+	// Round 4 BUG-3: unack & delete on non-existent ID fail just like ack & get.
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"unack", "--inbox-file", inboxFile, "99999",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+		t.Fatalf("expected unack 99999 to fail, got code=%d err=%v", code, err)
+	}
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"delete", "--inbox-file", inboxFile, "99999",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil || code == 0 {
+		t.Fatalf("expected delete 99999 to fail, got code=%d err=%v", code, err)
+	}
+
+	// Round 4 BUG-4: inbox list reports total & truncated in JSON and human output when capped by limit.
+	for i := 0; i < 4; i++ {
+		out.Reset()
+		_, _ = runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+			"send", "--inbox-file", inboxFile, "--from", "claude", "extra msg",
+		}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	}
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
+		"list", "--inbox-file", inboxFile, "--limit", "2",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
+		t.Fatalf("list --limit 2 json failed: code=%d err=%v", code, err)
+	}
+	var truncResp daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &truncResp); err != nil || !truncResp.Truncated || truncResp.Total < 5 || len(truncResp.Messages) != 2 {
+		t.Fatalf("expected truncated JSON response with total>=5, got %+v err=%v", truncResp, err)
+	}
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
+		"list", "--inbox-file", inboxFile, "--limit", "2",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "use --limit to see more") {
+		t.Fatalf("expected human truncation notice, got code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// Round 4 BUG-5: `dodo inbox list -h` prints usage and exits 0.
+	out.Reset()
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{"list", "-h"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "-limit") {
+		t.Fatalf("expected inbox list -h to print usage and exit 0, got code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// Round 4 BUG-6: `dodo mux split -h` prints help and exits 0 without touching any daemon.
+	out.Reset()
+	if code, err := muxCmdSplit(muxGlobalOpts{}, []string{"-h"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "horizontal") {
+		t.Fatalf("expected mux split -h to print help and exit 0, got code=%d err=%v out=%q", code, err, out.String())
+	}
 }

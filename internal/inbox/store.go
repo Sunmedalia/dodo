@@ -383,8 +383,15 @@ func (s *Store) Post(msg Message) (Message, error) {
 
 // List returns matching messages in chronological (ascending ID) order.
 func (s *Store) List(f Filter) []Message {
+	msgs, _, _ := s.ListWithMeta(f)
+	return msgs
+}
+
+// ListWithMeta returns matching messages in ascending ID order along with the
+// total matching count before Limit capping and whether truncation occurred.
+func (s *Store) ListWithMeta(f Filter) (msgs []Message, total int, truncated bool) {
 	if s == nil {
-		return nil
+		return nil, 0, false
 	}
 	s.syncIfDiskChanged()
 	s.mu.RLock()
@@ -443,10 +450,12 @@ func (s *Store) List(f Filter) []Message {
 		}
 		out = append(out, cloneMessage(m))
 	}
+	total = len(out)
 	if f.Limit > 0 && len(out) > f.Limit {
 		out = out[len(out)-f.Limit:]
+		truncated = true
 	}
-	return out
+	return out, total, truncated
 }
 
 // Ack marks matching messages as read by reader. If ids is non-empty, only
@@ -576,16 +585,32 @@ func (s *Store) Unack(reader string, ids []uint64) (int, error) {
 				return err
 			}
 		}
+		foundIDs := make(map[uint64]bool, len(idSet))
 		candidate := make([]Message, len(s.msgs))
 		for i, orig := range s.msgs {
 			m := cloneMessage(orig)
-			if idSet[m.ID] && m.ReadBy != nil {
-				if _, exists := m.ReadBy[r]; exists {
-					delete(m.ReadBy, r)
-					updated++
+			if idSet[m.ID] {
+				foundIDs[m.ID] = true
+				if m.ReadBy != nil {
+					if _, exists := m.ReadBy[r]; exists {
+						delete(m.ReadBy, r)
+						updated++
+					}
 				}
 			}
 			candidate[i] = m
+		}
+		if len(foundIDs) < len(idSet) {
+			var missing []string
+			seenMissing := make(map[uint64]bool)
+			for _, id := range ids {
+				if !foundIDs[id] && !seenMissing[id] {
+					seenMissing[id] = true
+					missing = append(missing, FormatMessageID(id))
+				}
+			}
+			updated = 0
+			return fmt.Errorf("inbox message not found: %s", strings.Join(missing, ", "))
 		}
 		if updated > 0 && s.path != "" {
 			if err := s.rewriteMsgsLocked(candidate); err != nil {
@@ -627,13 +652,27 @@ func (s *Store) Delete(ids []uint64) (int, error) {
 				return err
 			}
 		}
+		foundIDs := make(map[uint64]bool, len(idSet))
 		kept := make([]Message, 0, len(s.msgs))
 		for _, m := range s.msgs {
 			if idSet[m.ID] {
+				foundIDs[m.ID] = true
 				removed++
 				continue
 			}
 			kept = append(kept, cloneMessage(m))
+		}
+		if len(foundIDs) < len(idSet) {
+			var missing []string
+			seenMissing := make(map[uint64]bool)
+			for _, id := range ids {
+				if !foundIDs[id] && !seenMissing[id] {
+					seenMissing[id] = true
+					missing = append(missing, FormatMessageID(id))
+				}
+			}
+			removed = 0
+			return fmt.Errorf("inbox message not found: %s", strings.Join(missing, ", "))
 		}
 		if removed > 0 && s.path != "" {
 			if err := s.rewriteMsgsLocked(kept); err != nil {

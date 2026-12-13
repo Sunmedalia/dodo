@@ -63,6 +63,24 @@ func looksLikeHostCWDTitle(title, cwd string) bool {
 	return false
 }
 
+// isGenericShellTitle reports whether a terminal pane title is just a bare
+// shell name (e.g. "zsh", "bash") that duplicates the PROC/AGENT column.
+func isGenericShellTitle(title string) bool {
+	switch strings.ToLower(strings.TrimSpace(title)) {
+	case "", "sh", "zsh", "bash", "fish", "dash", "ksh", "tcsh", "csh", "ash", "nu", "pwsh", "powershell", "cmd", "terminal", "term":
+		return true
+	default:
+		return false
+	}
+}
+
+func defaultTerminalPaneTitle(tag string, paneID int) string {
+	if tag != "" {
+		return "Term " + tag
+	}
+	return fmt.Sprintf("Term %%%d", paneID)
+}
+
 func (m *WorkspaceManager) paneTabMetaLocked(ws *Workspace, tab *WorkspaceTab) (tabID, tabIdx int, tabTitle string) {
 	if tab == nil {
 		return 0, 0, ""
@@ -131,6 +149,9 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 				if !t.CustomTitle && t.Session.Title != "" && !looksLikeHostCWDTitle(t.Session.Title, info.CWD) {
 					info.Title = t.Session.Title
 				}
+				if !t.CustomTitle && isGenericShellTitle(info.Title) {
+					info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
+				}
 				if !t.Exited {
 					snap := t.Session.SnapshotMetadata(m.cfg.Shell)
 					metaSnap = &snap
@@ -149,9 +170,11 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 				}
 				idle := !exited && t.Session.IsShellIdle()
 				info.Idle = &idle
+			} else if !t.CustomTitle && isGenericShellTitle(info.Title) {
+				info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
 			}
 		} else {
-			info.Title = "terminal"
+			info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
 		}
 		if ext := p.ExternalAgentStatus(); ext != nil {
 			info.ExternalAgent = ext.Agent

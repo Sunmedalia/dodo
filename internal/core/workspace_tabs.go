@@ -428,11 +428,8 @@ func (m *WorkspaceManager) WorkspaceTabs() (workspaceID int, tabs []WorkspaceTab
 	return ws.ID, tabs
 }
 
-// tabTitleLocked returns the user title or a name derived from the tab's first pane.
-func tabTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
-	if t := strings.TrimSpace(tab.Title); t != "" {
-		return t
-	}
+// tabBaseTitleLocked derives the default (un-numbered) title from the tab's first pane.
+func tabBaseTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
 	ids := tab.Layout.LeafIDs()
 	if len(ids) == 0 {
 		return "Tab"
@@ -467,6 +464,34 @@ func tabTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
 		return "Inbox"
 	}
 	return "Tab"
+}
+
+// tabTitleLocked returns the user title or a name derived from the tab's first pane.
+// When multiple auto-titled tabs in the same workspace share the same base name
+// (e.g. multiple "Term" tabs), each gets its 1-based tab index suffix ("Term 2", "Term 3")
+// so list-tabs and title lookups stay unambiguous.
+func tabTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
+	if t := strings.TrimSpace(tab.Title); t != "" {
+		return t
+	}
+	base := tabBaseTitleLocked(ws, tab)
+	if ws == nil || len(ws.tabs) <= 1 {
+		return base
+	}
+	sameCount := 0
+	tabIdx := 0
+	for i, other := range ws.tabs {
+		if other == tab {
+			tabIdx = i + 1
+		}
+		if strings.TrimSpace(other.Title) == "" && strings.EqualFold(tabBaseTitleLocked(ws, other), base) {
+			sameCount++
+		}
+	}
+	if sameCount > 1 && tabIdx > 0 {
+		return fmt.Sprintf("%s %d", base, tabIdx)
+	}
+	return base
 }
 
 // RenameWorkspaceTab sets the active tab's title; an empty title restores the auto name.

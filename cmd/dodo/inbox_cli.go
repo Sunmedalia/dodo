@@ -268,6 +268,19 @@ func callMuxInbox(g muxGlobalOpts, req daemon.MuxInboxRequest) (daemon.MuxInboxR
 	return resp, true, nil
 }
 
+func parseInboxFlags(fs *flag.FlagSet, args []string, out io.Writer) ([]string, bool, error) {
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		if out != nil {
+			fmt.Fprintf(out, "Usage: dodo %s [options]\n", fs.Name())
+			fs.SetOutput(out)
+			fs.PrintDefaults()
+		}
+		return nil, true, nil
+	}
+	return pos, false, err
+}
+
 func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("inbox list", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -287,8 +300,10 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	allWS := fs.Bool("all", false, "include messages from all workspaces")
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
 
-	if _, err := parseInterspersedFlags(fs, args); err != nil {
+	if _, helped, err := parseInboxFlags(fs, args, env.Stdout); err != nil {
 		return 1, err
+	} else if helped {
+		return 0, nil
 	}
 	limitExplicit := false
 	fs.Visit(func(f *flag.Flag) {
@@ -361,11 +376,14 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if rdr == "" {
 			rdr = "human"
 		}
+		msgs, total, truncated := st.ListWithMeta(f)
 		resp = daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     path,
-			Messages: st.List(f),
-			Unread:   st.UnreadCount(rdr, wsID),
+			OK:        true,
+			Path:      path,
+			Messages:  msgs,
+			Total:     total,
+			Truncated: truncated,
+			Unread:    st.UnreadCount(rdr, wsID),
 		}
 	}
 
@@ -411,6 +429,9 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			fmt.Fprintf(env.Stdout, "        %s\n", strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n        "))
 		}
 	}
+	if resp.Truncated && resp.Total > len(resp.Messages) {
+		fmt.Fprintf(env.Stdout, "(showing %d of %d messages; use --limit to see more)\n", len(resp.Messages), resp.Total)
+	}
 	return 0, nil
 }
 
@@ -430,9 +451,12 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	wsShort := fs.Int("w", 0, "workspace ID")
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
 
-	pos, err := parseInterspersedFlags(fs, args)
+	pos, helped, err := parseInboxFlags(fs, args, env.Stdout)
 	if err != nil {
 		return 1, err
+	}
+	if helped {
+		return 0, nil
 	}
 	body := strings.TrimSpace(strings.Join(pos, " "))
 	if body == "" && env.Stdin != nil && !isTerminalReader(env.Stdin) {
@@ -540,9 +564,12 @@ func inboxCmdAck(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	all := fs.Bool("all", false, "mark all messages as read for reader")
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
 
-	pos, err := parseInterspersedFlags(fs, args)
+	pos, helped, err := parseInboxFlags(fs, args, env.Stdout)
 	if err != nil {
 		return 1, err
+	}
+	if helped {
+		return 0, nil
 	}
 	upToExplicit := false
 	fs.Visit(func(f *flag.Flag) {
@@ -612,9 +639,12 @@ func inboxCmdGet(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
 
-	pos, err := parseInterspersedFlags(fs, args)
+	pos, helped, err := parseInboxFlags(fs, args, env.Stdout)
 	if err != nil {
 		return 1, err
+	}
+	if helped {
+		return 0, nil
 	}
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo inbox get <message-id> (e.g. M001 or 1)")
@@ -671,9 +701,12 @@ func inboxCmdUnack(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	reader := fs.String("reader", "human", "reader identity (human|claude|codex|gemini|dodo)")
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
 
-	pos, err := parseInterspersedFlags(fs, args)
+	pos, helped, err := parseInboxFlags(fs, args, env.Stdout)
 	if err != nil {
 		return 1, err
+	}
+	if helped {
+		return 0, nil
 	}
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo inbox unack [--reader <name>] <message-id...>")
@@ -723,9 +756,12 @@ func inboxCmdDelete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	bindCommonMuxFlags(fs, &g)
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
 
-	pos, err := parseInterspersedFlags(fs, args)
+	pos, helped, err := parseInboxFlags(fs, args, env.Stdout)
 	if err != nil {
 		return 1, err
+	}
+	if helped {
+		return 0, nil
 	}
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo inbox delete <message-id...> (e.g. M001 M002)")
@@ -794,8 +830,10 @@ func inboxCmdClear(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	wsShort := fs.Int("w", 0, "workspace ID to clear")
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
 
-	if _, err := parseInterspersedFlags(fs, args); err != nil {
+	if _, helped, err := parseInboxFlags(fs, args, env.Stdout); err != nil {
 		return 1, err
+	} else if helped {
+		return 0, nil
 	}
 	wsID := resolveWorkspaceIDFlag(*wsFlag, *wsShort)
 	req := daemon.MuxInboxRequest{
@@ -845,8 +883,10 @@ func inboxCmdPath(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("inbox path", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	bindCommonMuxFlags(fs, &g)
-	if _, err := parseInterspersedFlags(fs, args); err != nil {
+	if _, helped, err := parseInboxFlags(fs, args, env.Stdout); err != nil {
 		return 1, err
+	} else if helped {
+		return 0, nil
 	}
 	path := ""
 	if r, ok, err := callMuxInbox(g, daemon.MuxInboxRequest{Action: "path"}); ok && err == nil && r.Path != "" {
@@ -866,8 +906,10 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("inbox watch", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	bindCommonMuxFlags(fs, &g)
-	if _, err := parseInterspersedFlags(fs, args); err != nil {
+	if _, helped, err := parseInboxFlags(fs, args, env.Stdout); err != nil {
 		return 1, err
+	} else if helped {
+		return 0, nil
 	}
 	d, err := resolveMuxDaemon(g)
 	if err != nil {

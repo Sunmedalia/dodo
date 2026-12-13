@@ -24,7 +24,7 @@ func TestBugFixesAmbiguousTabRenamePaneTitleAndMoveTab(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	// Create two terminal tabs both titled "Term" (BUG-12).
+	// Create two terminal tabs: BUG-7 gives them distinct default titles ("Term 2", "Term 3").
 	t1, err := mgr.muxNewTab(daemon.MuxNewTabRequest{Kind: "terminal"})
 	if err != nil {
 		t.Fatal(err)
@@ -33,12 +33,45 @@ func TestBugFixesAmbiguousTabRenamePaneTitleAndMoveTab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.muxKillTab(daemon.MuxKillTabRequest{Tab: "Term"}); err == nil || !strings.Contains(err.Error(), "ambiguous") {
-		t.Fatalf("expected ambiguous tab title error for kill-tab Term, got %v", err)
+	tabsResp, err := mgr.muxListTabs(daemon.MuxListTabsRequest{})
+	if err != nil || len(tabsResp.Tabs) != 3 {
+		t.Fatalf("muxListTabs = (%+v, %v)", tabsResp, err)
+	}
+	if tabsResp.Tabs[1].Title != "Term 2" || tabsResp.Tabs[2].Title != "Term 3" {
+		t.Fatalf("expected distinct default terminal tab titles Term 2 / Term 3, got %q / %q", tabsResp.Tabs[1].Title, tabsResp.Tabs[2].Title)
+	}
+
+	// BUG-8: default terminal pane TITLE is distinct ("Term 2a" / "Term 3a") rather than repeating "zsh".
+	listResp := mgr.muxList(daemon.MuxListRequest{})
+	if len(listResp.Workspaces) == 0 || len(listResp.Workspaces[0].Panes) < 3 {
+		t.Fatalf("expected 3 panes in muxList, got %+v", listResp)
+	}
+	if listResp.Workspaces[0].Panes[1].Title != "Term 2a" || listResp.Workspaces[0].Panes[2].Title != "Term 3a" {
+		t.Fatalf("expected distinct default terminal pane titles Term 2a / Term 3a, got %q / %q",
+			listResp.Workspaces[0].Panes[1].Title, listResp.Workspaces[0].Panes[2].Title)
+	}
+
+	// Explicit duplicate custom titles still fail loudly as ambiguous.
+	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: "2", Title: "Dup"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: "3", Title: "Dup"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.muxKillTab(daemon.MuxKillTabRequest{Tab: "Dup"}); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("expected ambiguous tab title error for kill-tab Dup, got %v", err)
 	}
 	// Specifying exact @id succeeds cleanly.
 	if _, err := mgr.muxKillTab(daemon.MuxKillTabRequest{Tab: fmt.Sprintf("@%d", t2.Tab.ID)}); err != nil {
 		t.Fatalf("expected kill-tab @%d to succeed, got %v", t2.Tab.ID, err)
+	}
+	// Empty title resets tab back to auto title ("Term").
+	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: "2", Title: ""}); err != nil {
+		t.Fatal(err)
+	}
+	tabsAfterReset, _ := mgr.muxListTabs(daemon.MuxListTabsRequest{})
+	if len(tabsAfterReset.Tabs) != 2 || tabsAfterReset.Tabs[1].Title != "Term" {
+		t.Fatalf("expected empty rename-tab to restore auto title 'Term', got %+v", tabsAfterReset.Tabs)
 	}
 
 	// BUG-4: rename-pane on an agent pane reports the resolved pane ID and kind.
@@ -197,5 +230,60 @@ func TestListRewindPointsAndConversationRewindRebuildsTranscript(t *testing.T) {
 	}
 	if !foundFirst || foundSecond {
 		t.Fatalf("expected transcript rebuilt to first turn only, got items=%+v", snap.Items)
+	}
+}
+
+func TestBug1WorkspaceTabAndTabPaneIndexTargeting(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	// Tab 1: pane p1 (%1), split to add p2 (%2).
+	p1 := mgr.ActiveWorkspace().ActivePane()
+	p2, err := mgr.SplitActive(SplitHorizontal, PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Tab 2 (@tab2ID): pane p3 (%3), split to add p4 (%4).
+	p3 := mgr.NewWorkspaceTabWithKind(PaneTerminal)
+	tab2ID := p3.tab.ID
+	p4, err := mgr.SplitActive(SplitHorizontal, PaneFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Switch active pane in tab 2 back to p3 so tab 2 active pane is p3.
+	mgr.FocusPaneByID(p3.ID)
+	// Tab 3: pane p5 (%5).
+	p5 := mgr.NewWorkspaceTabWithKind(PaneDiff)
+
+	mgr.mu.RLock()
+	defer mgr.mu.RUnlock()
+
+	cases := map[string]int{
+		"1:2":                          p3.ID, // ws1 tab 2 active pane (NOT pane %2!)
+		"1:3":                          p5.ID, // ws1 tab 3 active pane
+		fmt.Sprintf("1:@%d", tab2ID):   p3.ID,
+		fmt.Sprintf("@%d", tab2ID):     p3.ID,
+		fmt.Sprintf("1:2.%%%d", p3.ID): p3.ID,
+		"1:2.2":                        p4.ID, // 2nd pane of tab 2 (NOT pane %2!)
+		"1:1.2":                        p2.ID, // 2nd pane of tab 1
+		fmt.Sprintf("1:%%%d", p2.ID):   p2.ID,
+		"1a":                           p1.ID,
+		"1b":                           p2.ID,
+		"2a":                           p3.ID,
+		"2b":                           p4.ID,
+	}
+	for spec, wantID := range cases {
+		_, got, err := mgr.resolveTargetLocked(spec)
+		if err != nil || got == nil || got.ID != wantID {
+			t.Fatalf("resolveTargetLocked(%q) = (pane=%v, err=%v), want %%%d", spec, got, err, wantID)
+		}
+	}
+	// Out-of-range bare tab number must fail loudly rather than hitting a pane ID.
+	if _, got, err := mgr.resolveTargetLocked("1:99"); err == nil {
+		t.Fatalf("expected error for out-of-range tab 1:99, got pane=%v", got)
 	}
 }

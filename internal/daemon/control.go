@@ -761,12 +761,14 @@ type MuxInboxRequest struct {
 
 // MuxInboxResponse returns inbox items, mutation counts, or the backing JSONL path.
 type MuxInboxResponse struct {
-	OK       bool            `json:"ok"`
-	Path     string          `json:"path,omitempty"`
-	Message  *inbox.Message  `json:"message,omitempty"`
-	Messages []inbox.Message `json:"messages,omitempty"`
-	Unread   int             `json:"unread,omitempty"`
-	Affected int             `json:"affected"`
+	OK        bool            `json:"ok"`
+	Path      string          `json:"path,omitempty"`
+	Message   *inbox.Message  `json:"message,omitempty"`
+	Messages  []inbox.Message `json:"messages,omitempty"`
+	Total     int             `json:"total,omitempty"`
+	Truncated bool            `json:"truncated,omitempty"`
+	Unread    int             `json:"unread,omitempty"`
+	Affected  int             `json:"affected"`
 }
 
 // Control sends a single ModeControl RPC to a running Dodo daemon socket and

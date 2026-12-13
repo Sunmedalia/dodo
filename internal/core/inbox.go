@@ -78,6 +78,14 @@ func (m *WorkspaceManager) ListInbox(f inbox.Filter) []inbox.Message {
 	return m.inbox.List(f)
 }
 
+// ListInboxWithMeta returns matching inbox messages plus total matching count and truncation flag.
+func (m *WorkspaceManager) ListInboxWithMeta(f inbox.Filter) ([]inbox.Message, int, bool) {
+	if m == nil || m.inbox == nil {
+		return nil, 0, false
+	}
+	return m.inbox.ListWithMeta(f)
+}
+
 // AckInbox marks messages as read for reader and notifies attached UI clients.
 func (m *WorkspaceManager) AckInbox(reader string, upToID uint64, ids []uint64) int {
 	n, _ := m.ackInboxErr(reader, upToID, ids)
@@ -330,16 +338,18 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			}
 			f.UnreadFor = reader
 		}
-		msgs := m.ListInbox(f)
+		msgs, total, truncated := m.ListInboxWithMeta(f)
 		unreadReader := reader
 		if unreadReader == "" {
 			unreadReader = "human"
 		}
 		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     m.InboxPath(),
-			Messages: msgs,
-			Unread:   m.UnreadInboxCount(unreadReader, wsID),
+			OK:        true,
+			Path:      m.InboxPath(),
+			Messages:  msgs,
+			Total:     total,
+			Truncated: truncated,
+			Unread:    m.UnreadInboxCount(unreadReader, wsID),
 		}, nil
 
 	case "send":
@@ -451,7 +461,10 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		}
 		n, err := m.inbox.Unack(reader, req.IDs)
 		if err != nil {
-			return daemon.MuxInboxResponse{}, err
+			if strings.Contains(err.Error(), "not found") {
+				return daemon.MuxInboxResponse{}, notFoundControl(err.Error())
+			}
+			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
 		}
 		if n > 0 {
 			m.emitChange()
@@ -472,7 +485,10 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		}
 		n, err := m.deleteInboxErr(req.IDs)
 		if err != nil {
-			return daemon.MuxInboxResponse{}, err
+			if strings.Contains(err.Error(), "not found") {
+				return daemon.MuxInboxResponse{}, notFoundControl(err.Error())
+			}
+			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
 		}
 		return daemon.MuxInboxResponse{
 			OK:       true,
