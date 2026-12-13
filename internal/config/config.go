@@ -44,10 +44,10 @@ type Theme struct {
 // Config holds the streamlined dodo workbench configuration.
 // Unknown JSON keys from earlier IDE/Remote versions are silently ignored on Load.
 type Config struct {
-	FilePath           string                    `json:"-"`
-	ActivityIcons      string                    `json:"activityIcons"`
-	MouseCapture       bool                      `json:"mouseCapture"`
-	TrustedFolders     []string                  `json:"trustedFolders,omitempty"`
+	FilePath                   string                    `json:"-"`
+	ActivityIcons              string                    `json:"activityIcons"`
+	MouseCapture               bool                      `json:"mouseCapture"`
+	TrustedFolders             []string                  `json:"trustedFolders,omitempty"`
 	Shell                      string                    `json:"shell"`
 	ShellArgs                  []string                  `json:"shellArgs,omitempty"`
 	ShellIntegration           *bool                     `json:"shellIntegration,omitempty"`
@@ -57,16 +57,16 @@ type Config struct {
 	WindowSizePolicy           string                    `json:"windowSizePolicy,omitempty"` // "smallest" (default) | "latest"
 	MultiClientMode            string                    `json:"multiClientMode,omitempty"`  // "mirror" (default) | "independent"
 	ExtraPaths                 []string                  `json:"extraPaths,omitempty"`
-	Tools              map[string]string         `json:"tools,omitempty"`
-	Theme              Theme                     `json:"theme"`
-	Keybindings        map[string]string         `json:"keybindings,omitempty"`
-	Agents             map[string]AgentConfig    `json:"agents,omitempty"`
-	DefaultAgent       string                    `json:"defaultAgent,omitempty"`
-	AgentReview        AgentReviewConfig         `json:"agentReview,omitempty"`
-	NativeAgent        NativeAgentConfig         `json:"nativeAgent,omitempty"`
-	AgentSecrets       map[string]string         `json:"-"`
-	AgentMCPSecrets    map[string]BoundMCPSecret `json:"-"`
-	LoadWarnings       []string                  `json:"-"`
+	Tools                      map[string]string         `json:"tools,omitempty"`
+	Theme                      Theme                     `json:"theme"`
+	Keybindings                map[string]string         `json:"keybindings,omitempty"`
+	Agents                     map[string]AgentConfig    `json:"agents,omitempty"`
+	DefaultAgent               string                    `json:"defaultAgent,omitempty"`
+	AgentReview                AgentReviewConfig         `json:"agentReview,omitempty"`
+	NativeAgent                NativeAgentConfig         `json:"nativeAgent,omitempty"`
+	AgentSecrets               map[string]string         `json:"-"`
+	AgentMCPSecrets            map[string]BoundMCPSecret `json:"-"`
+	LoadWarnings               []string                  `json:"-"`
 }
 
 func Default() Config {

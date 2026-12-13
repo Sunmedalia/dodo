@@ -129,7 +129,7 @@ func (m *WorkspaceManager) SwapActivePaneCycle(delta int) bool {
 			break
 		}
 	}
-	otherIdx := ((idx + delta) % len(ids) + len(ids)) % len(ids)
+	otherIdx := ((idx+delta)%len(ids) + len(ids)) % len(ids)
 	aID, bID := ids[idx], ids[otherIdx]
 	m.mu.RUnlock()
 	return m.SwapPanes(aID, bID) == nil

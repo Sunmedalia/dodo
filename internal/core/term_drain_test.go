@@ -90,8 +90,8 @@ func TestStartupFirstByteNotLostAndBoundedBackpressureDrain(t *testing.T) {
 
 	var onTermCalls atomic.Int64
 	mgr := NewWorkspaceManager(ManagerOptions{
-		Root:   dir,
-		Config: config.Default(),
+		Root:    dir,
+		Config:  config.Default(),
 		Backend: wsBackend,
 		OnTermOutput: func() {
 			onTermCalls.Add(1)

@@ -165,9 +165,9 @@ type App struct {
 	moreTermOutput bool
 	postCh         chan func()
 	quitCh         chan struct{}
-	quitOnce  sync.Once
-	quitFlag  atomic.Bool
-	detachReq bool
+	quitOnce       sync.Once
+	quitFlag       atomic.Bool
+	detachReq      bool
 
 	// Active daemon attachment state
 	mirror         *mirrorScreen

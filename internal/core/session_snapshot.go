@@ -681,15 +681,15 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap da
 // on state changes plus a periodic fallback timer, and supports synchronous
 // pre-exit flushes.
 type SessionAutoSaver struct {
-	mgr       *WorkspaceManager
-	uiFn      func() *WorkbenchUIState
-	debounce  time.Duration
-	periodic  time.Duration
-	dirtyCh   chan struct{}
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	stopOnce  sync.Once
-	saveMu    sync.Mutex
+	mgr      *WorkspaceManager
+	uiFn     func() *WorkbenchUIState
+	debounce time.Duration
+	periodic time.Duration
+	dirtyCh  chan struct{}
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+	stopOnce sync.Once
+	saveMu   sync.Mutex
 }
 
 func NewSessionAutoSaver(mgr *WorkspaceManager, uiFn func() *WorkbenchUIState) *SessionAutoSaver {

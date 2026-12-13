@@ -234,12 +234,12 @@ type GlobalStats struct {
 
 // ManagerOptions configures a WorkspaceManager.
 type ManagerOptions struct {
-	Root        string
-	Config      config.Config
-	Backend     workspace.Backend
-	DaemonID    string
-	DaemonSock  string
-	InboxPath    string // optional override for shared inbox JSONL persistence
+	Root            string
+	Config          config.Config
+	Backend         workspace.Backend
+	DaemonID        string
+	DaemonSock      string
+	InboxPath       string // optional override for shared inbox JSONL persistence
 	OnChange        func()
 	OnTermOutput    func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
 	OnTermClipboard func(text string)
@@ -277,12 +277,12 @@ type WorkspaceManager struct {
 	workspaces   []*Workspace
 	visibleViews []TabViewRef
 	switching    map[string]bool // checkout roots with a branch switch running
-	activeWSID int
-	lastPaneID int
-	nextWSID   int
-	nextPaneID int
-	events     *muxEventBus
-	inbox      *inbox.Store
+	activeWSID   int
+	lastPaneID   int
+	nextWSID     int
+	nextPaneID   int
+	events       *muxEventBus
+	inbox        *inbox.Store
 }
 
 func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
@@ -315,24 +315,24 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		inboxStore, _ = inbox.Open("", inbox.DefaultMaxMessages)
 	}
 	m := &WorkspaceManager{
-		root:         root,
-		cfg:          cfg,
-		backend:      backend,
-		daemonID:     opts.DaemonID,
-		daemonSock:   opts.DaemonSock,
+		root:            root,
+		cfg:             cfg,
+		backend:         backend,
+		daemonID:        opts.DaemonID,
+		daemonSock:      opts.DaemonSock,
 		onChange:        opts.OnChange,
 		onTermOutput:    opts.OnTermOutput,
 		onTermClipboard: opts.OnTermClipboard,
 		onTermNotify:    opts.OnTermNotify,
 		onTermProgress:  opts.OnTermProgress,
 		skipTermPTY:     opts.SkipTermPTY,
-		drainCh:      make(chan struct{}, 1),
-		drainStop:    make(chan struct{}),
-		drainDone:    make(chan struct{}),
-		nextWSID:     1,
-		nextPaneID:   1,
-		events:       newMuxEventBus(),
-		inbox:        inboxStore,
+		drainCh:         make(chan struct{}, 1),
+		drainStop:       make(chan struct{}),
+		drainDone:       make(chan struct{}),
+		nextWSID:        1,
+		nextPaneID:      1,
+		events:          newMuxEventBus(),
+		inbox:           inboxStore,
 	}
 	// Initialize workspace #1 on main repo root with a primary Agent pane.
 	branch := ""
