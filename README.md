@@ -1,9 +1,31 @@
-# ◆ dodo
+<div align="center">
 
-![Go](https://img.shields.io/badge/Go-1.26.2%2B-E87A48?logo=go&logoColor=white)
-![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
+# dodo
 
-**dodo** 是一个终端原生的 AI Agent 工作台：聚焦 **多 Agent 并行（Native + ACP）**、**真实 PTY 终端**、**多文件 Diff 审阅**、**Git Worktree 隔离** 与 **只读代码预览**。纯 Go 编写、零 CGO、单二进制，支持 macOS / Linux / Windows。
+多 Agent 并行 · 真实 PTY 终端 · 多文件 Diff 审阅 · Git Worktree 隔离
+
+[![Go](https://img.shields.io/badge/Go-1.26.2%2B-E87A48?logo=go&logoColor=white)](go.mod)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-64748B)](#快速开始)
+[![CGO](https://img.shields.io/badge/CGO-free-2E8B57)](#快速开始)
+
+[快速开始](#快速开始) · [核心能力](#核心能力) · [快捷键](#快捷键速查) · [Agent](#原生-agent) · [`dodo mux`](#dodo-mux) · [配置](#配置) · [使用指南](docs/usage.md)
+
+</div>
+
+---
+
+<p align="center">
+  <img src="docs/images/workbench.png" alt="dodo 工作台" width="860" />
+</p>
+
+**dodo** 把多个 AI Agent、真实终端、代码改动审阅与 Git Worktree 收进同一个终端界面。它以 **纯 Go、零 CGO、单二进制** 交付，在 macOS、Linux、Windows 上开箱即用。
+
+## 为什么是 dodo
+
+- **并行而不混乱**：每个 Workspace 都有独立的分支、终端目录与 Diff 基线，多个 Agent 同时工作互不干扰。
+- **自带 Agent，也能接外部 Agent**：内置 `dodo` Agent，同时通过 ACP v1 接入 Claude Code、Codex、Gemini CLI，共享同一套对话与审阅体验。
+- **改动可控**：每一处 Agent 或 Git 改动都经过逐 Hunk / 逐文件的审阅，接受或拒绝由你决定。
+- **可脚本化**：`dodo mux` 提供类 tmux 的命令行接口，方便自动化与 Agent 之间的协作。
 
 ## 快速开始
 
@@ -15,102 +37,143 @@ make build
 ./dodo .                 # 在当前目录启动工作台
 ```
 
-也可以 `go install ./cmd/dodo` 安装到 Go bin 目录。建议使用支持 UTF-8、鼠标与真彩色的终端。
-
-完整的界面说明、各面板按键、Agent、`dodo mux` 与配置项见 **[使用指南](docs/usage.md)**。
+也可以使用 `go install ./cmd/dodo` 安装到 Go bin 目录。建议使用支持 UTF-8、鼠标与真彩色的终端。
 
 ## 核心能力
 
 | 能力 | 说明 |
 |---|---|
-| **聚焦工作台布局** | 三层模型 **Workspace → Tab → Pane**：左侧 Workspace 列表（`Ctrl+B` 折叠）、每个 Workspace 内多个 Tab（各自独立分屏，单 Tab 时不占标签栏）、Tab 内 Agent 主区 + 副面板（`Alt+T` 终端 / `Alt+D` Diff 审阅 / `Alt+F` 只读代码），底层保留完整 BSP 分屏 |
-| **隐藏保活** | 再按一次 `Alt+T/D/F`（或点顶栏按钮）只是**隐藏**面板：终端进程、滚动与选中状态都保留，再按一次原位恢复；顶栏按钮以 `•` 标记“已隐藏仍在运行”。只有 `Alt+W` / 面板 `×` 才真正关闭 |
-| **统一三层快捷键** | Modal → 全局 `Alt+...`（附 `Ctrl+Space` 等价 tmux 前缀，macOS Option 兜底）→ 面板局部键，所有面板零冲突 |
-| **内置 Agent：dodo** | 纯 Go Agent Harness，支持 Anthropic / OpenAI / Gemini / DeepSeek / Ollama，内联权限审批、`@file` 与 `/cmd` 补全、检查点回滚 |
-| **外部 ACP Agent 编排** | 通过 ACP v1 统一接入 Claude Code、Codex、Gemini CLI，与内置 dodo 共享同一套对话与审阅体验 |
-| **多文件 Diff 审阅** | 逐 Hunk (`a`/`r`) 或逐文件 (`A`/`R`) 接受/拒绝 Agent 与 Git 改动，支持 Unified 与 Side-by-Side (`v`) |
-| **只读代码预览联动** | 零依赖轻量语法高亮只读查看，支持 `v` 选行 + `Enter` / `@` 直接插入 `@path:L1-L2` 到 Agent 输入框 |
-| **Git Worktree 隔离** | `Alt+N` 一键创建共享目录或独立 Git Worktree Workspace，分支、终端目录与 Diff 基线完全隔离 |
-| **后台 Daemon 与 `dodo mux`** | macOS/Linux 默认守护进程保活；`dodo mux` 提供类 tmux CLI 控制分屏、发送按键、捕获输出、等待条件与执行命令 |
-
-界面内置 `dodo`（暗色）与 `dodo-paper`（浅色）以及 18+ 社区主题（`Ctrl+K` → Switch Theme）。
+| **三层工作台** | **Workspace → Tab → Pane**：左侧 Workspace 列表（`Ctrl+B` 折叠），每个 Workspace 内多个 Tab，Tab 内 Agent 主区搭配副面板；底层保留完整 BSP 分屏 |
+| **隐藏保活** | 再按一次面板快捷键只是**隐藏**：终端进程、滚动与选中状态全部保留，再按原位恢复；只有 `Alt+W` 或面板 `×` 才真正关闭 |
+| **统一快捷键** | Modal → 全局 `Alt+…` → 面板局部键三层路由，所有面板零冲突；`Ctrl+Space` 作为 tmux 风格前缀兜底 |
+| **内置 `dodo` Agent** | 纯 Go Agent Harness，支持 Anthropic / OpenAI / Gemini / DeepSeek / Ollama，内联权限审批、`@file` 与 `/cmd` 补全、检查点回滚 |
+| **外部 ACP Agent** | 统一接入 Claude Code、Codex、Gemini CLI，与内置 `dodo` 共用对话与审阅 |
+| **多文件 Diff 审阅** | 逐 Hunk（`a`/`r`）或逐文件（`A`/`R`）接受或拒绝改动，支持 Unified 与 Side-by-Side（`v`） |
+| **只读代码预览** | 轻量语法高亮，`v` 选行后按 `Enter` 或 `@` 即可把 `@path:L1-L2` 插入 Agent 输入框 |
+| **Git Worktree 隔离** | `Alt+N` 一键创建共享目录或独立 Worktree 的 Workspace，分支、终端与 Diff 基线完全隔离 |
+| **守护进程与 `dodo mux`** | macOS / Linux 默认由后台守护进程保活；`dodo mux` 可控制分屏、发送按键、捕获输出、等待条件并执行命令 |
+| **主题** | 内置暗色 `dodo` 与浅色 `dodo-paper`，另有 18+ 社区主题（`Ctrl+K` → Switch Theme） |
 
 ## 快捷键速查
 
-所有全局快捷键在任意面板（含终端 PTY 与 Agent 输入框）下均一致生效；如果终端未把 Option 映射为 Alt，可用 `Ctrl+Space` 前缀等价触发。
+全局快捷键在任何面板（包括终端 PTY 与 Agent 输入框）中均一致生效。若终端未把 Option 映射为 Alt，可使用 `Ctrl+Space` 前缀等价触发。
 
-| 快捷键 | `Ctrl+Space` 前缀 | 功能 |
+**Workspace 与 Tab**
+
+| 快捷键 | 前缀 | 功能 |
 |---|---|---|
-| `Alt+1..9` | `Ctrl+Space 1..9` | 切换 Workspace 1..9 |
+| `Alt+1..9` | `Ctrl+Space 1..9` | 切换到第 1–9 个 Workspace |
 | `Alt+N` | `Ctrl+Space c` | 新建 Workspace（共享目录或 Git Worktree） |
 | `Alt+Shift+N` | `Ctrl+Space +` | 在当前 Workspace 新建 Tab |
 | `Alt+,` / `Alt+.` | `Ctrl+Space ,` / `.` | 上一个 / 下一个 Tab |
 | `Alt+Shift+W` | `Ctrl+Space &` | 关闭当前 Tab（有运行中进程时确认） |
+| `Ctrl+B` | `Ctrl+Space b` | 折叠 / 展开 Workspace 列表 |
+
+**面板**
+
+| 快捷键 | 前缀 | 功能 |
+|---|---|---|
 | `Alt+A` | `Ctrl+Space a` | 聚焦 Agent 主面板 |
-| `Alt+T` | `Ctrl+Space t` | 打开 / 聚焦 / 隐藏（保活）Terminal 副面板 |
-| `Alt+D` | `Ctrl+Space d` | 打开 / 聚焦 / 隐藏（保活）Diff Review 副面板 |
-| `Alt+F` | `Ctrl+Space f` | 打开 / 聚焦 / 隐藏（保活）Files 只读预览副面板 |
+| `Alt+T` | `Ctrl+Space t` | 打开 / 聚焦 / 隐藏 Terminal 副面板 |
+| `Alt+D` | `Ctrl+Space d` | 打开 / 聚焦 / 隐藏 Diff 审阅面板 |
+| `Alt+F` | `Ctrl+Space f` | 打开 / 聚焦 / 隐藏 Files 只读预览 |
 | `Alt+h/j/k/l` | `Ctrl+Space h/j/k/l` | 在可见面板与侧栏之间切换焦点 |
 | `Alt+Z` | `Ctrl+Space z` | 放大 / 还原当前面板 |
-| `Alt+V` / `Alt+S` | `Ctrl+Space v` / `s` | 向右 / 向下自由分屏 |
-| `Alt+W` | `Ctrl+Space x` | 关闭当前面板（销毁；有运行中 shell / Agent 时确认，可改为隐藏） |
+| `Alt+V` / `Alt+S` | `Ctrl+Space v` / `s` | 向右 / 向下分屏 |
+| `Alt+W` | `Ctrl+Space x` | 关闭当前面板（有运行中进程时确认，可改为隐藏） |
 | `Alt+P` | `Ctrl+Space p` | 跳转到待审批的 Permission 请求 |
+
+**其他**
+
+| 快捷键 | 前缀 | 功能 |
+|---|---|---|
 | `Ctrl+K` / `F1` | `Ctrl+Space :` | 打开统一 Command Palette |
 | `Ctrl+P` | `Ctrl+Space o` | Quick Open 文件（只读预览） |
-| `Ctrl+B` | `Ctrl+Space b` | 折叠 / 展开左侧 Workspace 列表 |
 | `Ctrl+Q` | `Ctrl+Space q` | Detach 守护进程（前台模式下退出） |
 
-## 原生 Agent 对话
+## 原生 Agent
 
-- 执行中按 `Enter` 调整当前任务，尚未启动的工具会跳过。按 `Ctrl+G` 把消息排到当前任务结束后执行。`Ctrl+C` 中断任务，尚未送达的消息恢复到输入框。
-- **思考链展示与推理强度**：`/effort [off|low|medium|high|max]` 控制推理强度；`/thinking [stream_collapse|expanded|collapsed|hidden]` 控制展示策略（默认流式 6 行紧凑预览 + 正文开始即自动折叠为带摘要单行）；随时按 `Ctrl+O` 一键展开/折叠最近思考块（浏览模式下按 `t` 切换全部）。
-- **配置中心与热重载**：`/config` 打开 Native Agent 设置中心（模型/Effort/Thinking/API Key/BaseURL 与局域网 `allowInsecureHTTP`/安全与预算/历史会话），偏好改动默认持久化到 `config.json` 并热同步至运行中会话；支持命令面板 **Reload Config** 与 Unix `SIGHUP` 热重载。
-- 输入 `@main.go:L10-L30` 或 `@"my file.go":L12` 引用文件。点击输入框上的引用标签可删除。每条消息最多读取 8 个引用、每个最多 300 行，正文总预算 32 KiB，仍受路径和敏感文件策略约束。
-- `Esc` 进入记录浏览，`[` 和 `]` 选择工具或思考记录，`Space` 展开或折叠，`G` 回到底部。也可以点击记录标题（原地展开不跳屏）。
-- `Tab` 循环切换 auto、plan、ask、review。需要跳过交互审批时显式使用 `/mode bypass`。空闲时用 `/model` 切换原生模型并保留会话（支持动态拉取 `/models` 或输入自定义模型 ID）。
-- 内置编辑工具改动文件后，若没有识别到后续测试、构建或静态检查，工作台会提醒模型一次。验证状态只反映识别到的直接命令及其退出结果。复合命令、子代理报告和自定义脚本可能显示为未验证。
+内置 `dodo` Agent 面向日常开发的完整循环：读代码、改代码、跑验证、等待审批。
+
+- **随时调整**：执行中按 `Enter` 修改当前任务，尚未启动的工具会被跳过；`Ctrl+G` 把消息排到当前任务结束后执行；`Ctrl+C` 中断任务，未送达的消息回到输入框。
+- **思考链与推理强度**：`/effort [off|low|medium|high|max]` 设置推理强度；`/thinking [stream_collapse|expanded|collapsed|hidden]` 设置展示方式；`Ctrl+O` 一键展开或折叠最近的思考块。
+- **引用文件**：输入 `@main.go:L10-L30` 或 `@"my file.go":L12`。每条消息最多 8 个引用、每个最多 300 行、正文总预算 32 KiB，并受路径与敏感文件策略约束。
+- **模式**：`Tab` 循环切换 `auto` / `plan` / `ask` / `review`。`auto` 模式只对高危命令弹出审批，其余低风险命令直接执行。需要跳过所有审批时才显式使用 `/mode bypass`。
+- **模型与配置**：`/model` 切换模型并保留会话（支持动态拉取列表或输入自定义模型 ID）；`/config` 打开设置中心，偏好变更会热同步到运行中的会话。
+- **验证提醒**：编辑文件后若未检测到后续的测试、构建或静态检查，工作台会提醒模型一次。
 
 ## 常用命令
 
 ```sh
-dodo .                                 # 启动工作台（macOS/Linux 默认由后台守护进程保活）
+dodo .                                 # 启动工作台（macOS/Linux 默认由守护进程保活）
 dodo --no-daemon .                     # 前台运行，不启用守护进程
 dodo --list-daemons                    # 查看运行中的守护进程
 dodo --kill-daemon .                   # 停止当前目录的守护进程
 dodo --doctor                          # 检查工具链、内置 dodo 与 ACP Agent
 dodo --agent-run "explain main.go"     # 无头运行内置 dodo
-dodo --acp-serve                       # 作为标准 ACP v1 stdio 服务端
+dodo --acp-serve                       # 作为标准 ACP v1 stdio 服务端运行
 ```
 
-### `dodo mux`（别名 `dodo mx`）
+## `dodo mux`
+
+`dodo mux`（别名 `dodo mx`）是工作台的命令行接口，适合脚本、CI 与 Agent 之间的协作。
 
 ```sh
-dodo mux start .                       # 无界面启动（或复用）项目守护进程
-dodo mux ls --json                     # 列出所有 Workspace、Tab 与 Pane（含实时 CWD/前台进程/Agent 探测）
-dodo mux split -v -k terminal -c ./api --title srv
+dodo mux start .                                   # 无界面启动（或复用）项目守护进程
+dodo mux ls --json                                 # 列出 Workspace、Tab、Pane 及实时 CWD / 前台进程 / Agent 状态
+dodo mux split -v -k terminal -c ./api --title srv # 垂直分屏并打开终端
 dodo mux send -t srv "go test ./..." Enter --wait-idle --capture
-dodo mux exec "git status -s"          # 无状态快速执行（加 --in-pane 可在真实终端 Shell 中保留环境执行）
+dodo mux exec "git status -s"                      # 无状态快速执行（加 --in-pane 可在真实 Shell 中执行）
 dodo mux capture -t srv -S 200 -J --last-cmd --json
-dodo mux events --json                 # 流式订阅工作台实时事件（另支持 follow 跟踪终端输出）
-dodo mux permissions && dodo mux approve --allow
+dodo mux events --json                             # 订阅工作台实时事件
+dodo mux permissions && dodo mux approve --allow   # 查看并批准待审批请求
 dodo mux new-workspace --worktree fix-auth --kind terminal
 dodo mux dump-layout > layout.json && dodo mux apply --new-workspace layout.json
-dodo mux attach                        # 附着回交互式 TUI
+dodo mux attach                                    # 重新附着到交互式 TUI
 ```
 
-## 架构概览
+## 架构
 
-- `internal/core`：无头工作台编排内核（`WorkspaceManager`、`Workspace`、统一 Native/ACP `AgentController`、BSP 布局、`ReviewController`、`FilesController`、`dodo mux` RPC 处理器），完全不依赖终端 UI，可独立竞态单测。
-- `internal/tui`：精简表现层与三层输入路由器（`tcell/v3`），包含 Chrome（TopBar / Sidebar / BottomBar）、四大聚焦面板（Agent / Terminal / Diff / Files）与统一 Modal 弹窗。
-- 底层引擎：`internal/agent`、`internal/acp`、`internal/terminal`、`internal/review`、`internal/git`、`internal/daemon`、`internal/workspace`、`internal/syntax`、`internal/search`。
+```
+┌──────────────────────────────────────────────────────────┐
+│  internal/tui      表现层：Chrome · 四大面板 · Modal · 输入路由 │
+├──────────────────────────────────────────────────────────┤
+│  internal/core     无头编排内核：WorkspaceManager · 布局 ·     │
+│                    Agent 控制器 · Review · Files · mux RPC  │
+├──────────────────────────────────────────────────────────┤
+│  agent · acp · terminal · review · git · daemon · workspace │
+│  syntax · search · config                                 │
+└──────────────────────────────────────────────────────────┘
+```
+
+- **`internal/core`** 完全不依赖终端 UI，可独立进行竞态单测。
+- **`internal/tui`** 基于 `tcell/v3`，只负责渲染与输入。
 
 ## 配置
 
-配置文件位于 `<UserConfigDir>/dodo/config.json`（macOS：`~/Library/Application Support/dodo/`，Linux：`~/.config/dodo/`，Windows：`%AppData%\dodo\`）。完整示例见 [`config.example.json`](config.example.json)，API 密钥保存在配置文件旁、权限为 `0600` 的 `config.json.agent-secrets.json`（也可在应用内用 `/apikey` 配置）。旧版本 `config.json` 中的多余字段会在加载时静默兼容。
+配置文件位于系统的用户配置目录下的 `dodo/config.json`：
+
+| 平台 | 路径 |
+|---|---|
+| macOS | `~/Library/Application Support/dodo/config.json` |
+| Linux | `~/.config/dodo/config.json` |
+| Windows | `%AppData%\dodo\config.json` |
+
+- 完整示例见 [`config.example.json`](config.example.json)。
+- API 密钥保存在配置文件旁、权限为 `0600` 的 `config.json.agent-secrets.json` 中，也可在应用内通过 `/apikey` 设置。
+- 旧版本配置中多余的字段会在加载时静默兼容。
 
 ## 开发
 
 ```sh
-make build      # 构建
-make check      # go test -race ./... && go vet ./...
+make build           # 构建
+make test            # go test ./...
+make check           # go test -race ./... && go vet ./...
+make build-windows   # 交叉构建 Windows 版本（含版本资源）
 ```
+
+贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)，性能说明见 [docs/performance.md](docs/performance.md)。
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。

@@ -122,7 +122,7 @@ func (a *AgentController) initACPRunnerWithSession(resumeSessionID string) (agen
 		Env:           envMap,
 		Root:          root,
 		Trusted:       trusted,
-		ClientVersion: "0.2.0",
+		ClientVersion: "0.1.0",
 		InitTimeout:   initTimeout,
 		Capabilities:  acp.CapabilitiesFromConfig(agCfg),
 	}
