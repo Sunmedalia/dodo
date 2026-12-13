@@ -2,14 +2,10 @@ package core
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -17,6 +13,7 @@ import (
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
+	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 )
 
@@ -38,53 +35,9 @@ func (h *nativeHostBridge) RequestPermission(ctx context.Context, req acp.Reques
 }
 
 type nativeRunner struct {
-	sess               *harness.Session
-	ctrl               *AgentController
-	localHost          *agent.LocalHostEnv
-	mcpFingerprintMu   sync.Mutex
-	lastMCPFingerprint string
-}
-
-func computeMCPReconcileFingerprint(servers map[string]config.MCPServerConfig, projectServers map[string]config.MCPServerConfig, projectFile string, secrets map[string]config.BoundMCPSecret, trusted bool) string {
-	payload := struct {
-		Servers        map[string]config.MCPServerConfig `json:"servers"`
-		ProjectServers map[string]config.MCPServerConfig `json:"projectServers"`
-		ProjectFile    string                            `json:"projectFile"`
-		Secrets        map[string]config.BoundMCPSecret  `json:"secrets"`
-		Trusted        bool                              `json:"trusted"`
-	}{
-		Servers:        servers,
-		ProjectServers: projectServers,
-		ProjectFile:    projectFile,
-		Secrets:        secrets,
-		Trusted:        trusted,
-	}
-	raw, _ := json.Marshal(payload)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
-func (nr *nativeRunner) maybeReconcileMCP(na config.NativeAgentConfig, projectServers map[string]config.MCPServerConfig, projectFile string, mcpSecrets map[string]config.BoundMCPSecret, trusted bool) {
-	if nr == nil || nr.sess == nil {
-		return
-	}
-	fp := computeMCPReconcileFingerprint(na.MCPServers, projectServers, projectFile, mcpSecrets, trusted)
-	nr.mcpFingerprintMu.Lock()
-	if nr.lastMCPFingerprint == fp {
-		nr.mcpFingerprintMu.Unlock()
-		return
-	}
-	nr.lastMCPFingerprint = fp
-	nr.mcpFingerprintMu.Unlock()
-
-	rev := nr.sess.AllocateMCPRevision()
-	naClone := config.CloneNativeAgentConfig(na)
-	secretsClone := config.CloneAgentMCPSecrets(mcpSecrets)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		_, _ = nr.sess.ReconcileMCPServersWithTrust(ctx, rev, naClone, secretsClone, trusted)
-	}()
+	sess      *harness.Session
+	ctrl      *AgentController
+	localHost *agent.LocalHostEnv
 }
 
 type nativeRunnerInit struct {
@@ -113,6 +66,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	factory := a.providerFactory
 	muxEnv := append([]string(nil), a.muxEnv...)
 	inboxHandler := a.inboxHandler
+	mcpTransport := a.mcpHTTPTransport
 	a.mu.RUnlock()
 
 	na := cfg.NativeAgent
@@ -188,8 +142,12 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if err != nil {
 		return nativeRunnerInit{}, err
 	}
+	if mcpTransport != nil {
+		sess.SetMCPHTTPTransport(mcpTransport)
+	}
 
-	// Connect configured MCP servers asynchronously without blocking first prompt.
+	// Connect configured MCP servers asynchronously using a monotonic revision so
+	// any subsequent hot-reload cleanly supersedes an in-flight initial connect.
 	initMCPRev := sess.AllocateMCPRevision()
 	go func() {
 		mcpCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -199,10 +157,9 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 
 	return nativeRunnerInit{
 		runner: &nativeRunner{
-			sess:               sess,
-			ctrl:               a,
-			localHost:          localHost,
-			lastMCPFingerprint: computeMCPReconcileFingerprint(na.MCPServers, cfg.ProjectMCPServers, cfg.ProjectFilePath, cfg.AgentMCPSecrets, wsMCPTrusted),
+			sess:      sess,
+			ctrl:      a,
+			localHost: localHost,
 		},
 		cfgVersion: initVer,
 		providerID: provID,
@@ -425,6 +382,8 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		if ev.Mode != "" {
 			a.mode = ev.Mode
 		}
+	case harness.EventMCPStatusChanged:
+		a.mcpStatuses = append([]tools.MCPServerStatus(nil), ev.MCPServers...)
 	case harness.EventSystemNotice, harness.EventCompacted:
 		if strings.TrimSpace(ev.Text) != "" {
 			a.appendSystemLocked(ev.Text)
@@ -436,6 +395,26 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 
 func (r *nativeRunner) Send(ctx context.Context, prompt string, focusPaths []string) error {
 	_, err := r.sess.Prompt(ctx, prompt, nil, focusPaths)
+	return err
+}
+
+func (r *nativeRunner) SendWithImages(ctx context.Context, prompt string, focusPaths []string, images []ImageAttachment) error {
+	var parts []llm.ContentPart
+	for _, img := range images {
+		if img.Data == "" {
+			continue
+		}
+		mime := img.MimeType
+		if mime == "" {
+			mime = "image/png"
+		}
+		parts = append(parts, llm.ContentPart{
+			Type:     "image",
+			MimeType: mime,
+			Data:     img.Data,
+		})
+	}
+	_, err := r.sess.PromptWithImages(ctx, prompt, nil, focusPaths, parts)
 	return err
 }
 

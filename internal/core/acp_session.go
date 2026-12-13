@@ -52,23 +52,24 @@ func (a *AgentController) initACPRunner() (agentRunner, error) {
 	}
 	ctx := context.Background()
 	trusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
-	lookPath := backend.LookPath
-	if lb, ok := backend.(*workspace.LocalBackend); ok {
-		if r := lb.ToolResolver(); r != nil {
-			lookPath = func(ctx context.Context, cmd string) (string, error) {
-				res, err := r.Resolve(toolpath.ResolveRequest{
-					ToolID:            "acp:" + agentID,
-					Primary:           toolpath.Candidate{Command: cmd},
-					WorkspaceRoot:     root,
-					Trusted:           trusted,
-					AllowProjectLocal: trusted,
-				})
-				if err != nil {
-					return "", err
-				}
+	lookPath := func(lctx context.Context, bin string) (string, error) {
+		if r := backend.ToolResolver(); r != nil {
+			req := toolpath.ResolveRequest{
+				Primary:           toolpath.Candidate{Command: bin},
+				WorkspaceRoot:     root,
+				Trusted:           trusted,
+				AllowProjectLocal: true,
+			}
+			if bin == strings.TrimSpace(agCfg.Command) {
+				req.ToolID = "acp:" + agentID
+			}
+			res, err := r.Resolve(req)
+			if err == nil && res.Path != "" {
 				return res.Path, nil
 			}
+			return "", err
 		}
+		return backend.LookPath(lctx, bin)
 	}
 	launch := acp.ResolveAgentLaunch(ctx, agentID, agCfg, lookPath)
 	if !launch.Available {
@@ -235,8 +236,31 @@ func (r *acpRunner) runLifecycleHook(ctx context.Context, event, toolName string
 	}
 }
 
-func (r *acpRunner) Send(ctx context.Context, prompt string, _ []string) error {
+func (r *acpRunner) Send(ctx context.Context, prompt string, focusPaths []string) error {
+	return r.SendWithImages(ctx, prompt, focusPaths, nil)
+}
+
+func (r *acpRunner) SendWithImages(ctx context.Context, prompt string, _ []string, images []ImageAttachment) error {
 	blocks := []acp.ContentBlock{{Type: "text", Text: prompt}}
+	for _, img := range images {
+		if img.Data != "" {
+			mime := img.MimeType
+			if mime == "" {
+				mime = "image/png"
+			}
+			blocks = append(blocks, acp.ContentBlock{
+				Type:     "image",
+				MimeType: mime,
+				Data:     img.Data,
+				Name:     img.Label,
+			})
+		} else if img.Path != "" {
+			blocks = append(blocks, acp.ContentBlock{
+				Type: "text",
+				Text: "[Attached image path: " + img.Path + "]",
+			})
+		}
+	}
 	_, err := r.client.Prompt(ctx, r.sessionID, blocks)
 	stopPayload := map[string]any{"ok": err == nil}
 	if err != nil {

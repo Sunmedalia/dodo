@@ -147,6 +147,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	}
 
 	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
+	defer backend.Close()
 	host := agent.NewLocalHostEnvWithBackend(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove || na.EffectiveMode() == "bypass", backend)
 	host.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	enc := json.NewEncoder(os.Stdout)
@@ -252,6 +253,7 @@ func runACPServerCLI(cfg config.Config, autoApprove bool) error {
 		cfgDir = filepath.Dir(cfg.FilePath)
 	}
 	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
+	defer backend.Close()
 	return acpserver.ServeStdio(ctx, acpserver.Options{
 		Version:        version,
 		Config:         cfg.NativeAgent,

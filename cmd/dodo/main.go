@@ -251,6 +251,7 @@ func runStandalone(cfg config.Config, target string) error {
 		screen.EnableMouse()
 	}
 	screen.EnablePaste()
+	screen.EnableFocus()
 	colorTTY.RequestColors()
 
 	var app *tui.App
@@ -266,10 +267,11 @@ func runStandalone(cfg config.Config, target string) error {
 	defer mgr.Close()
 
 	app = tui.New(tui.AppOptions{
-		Manager: mgr,
-		Config:  cfg,
-		Screen:  screen,
-		Version: version,
+		Manager:  mgr,
+		Config:   cfg,
+		Screen:   screen,
+		ColorTTY: colorTTY,
+		Version:  version,
 	})
 	return app.Run(context.Background())
 }

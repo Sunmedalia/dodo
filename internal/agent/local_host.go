@@ -191,8 +191,8 @@ func (h *LocalHostEnv) RunHostCommand(ctx context.Context, req CommandRequest, o
 	defer cancel()
 
 	env := SanitizedCommandEnv(h.secretEnvSnapshot()...)
-	if lb, ok := h.backend.(*workspace.LocalBackend); ok {
-		if r := lb.ToolResolver(); r != nil {
+	if h.backend != nil {
+		if r := h.backend.ToolResolver(); r != nil {
 			env = toolpath.ApplyEnv(env, r.ChildEnvPATH(), r.ClientEnv(), nil)
 		}
 	}

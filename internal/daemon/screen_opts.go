@@ -80,7 +80,7 @@ func newSafeRemoteScreen(raw tcell.Screen, rt *RemoteTty) *safeRemoteScreen {
 
 func isCriticalScreenEvent(ev tcell.Event) bool {
 	switch ev.(type) {
-	case *tcell.EventError, *tcell.EventResize, *tcell.EventPaste:
+	case *tcell.EventError, *tcell.EventResize, *tcell.EventPaste, *tcell.EventFocus:
 		return true
 	default:
 		return false

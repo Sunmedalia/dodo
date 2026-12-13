@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"dodo/internal/agent/llm"
@@ -12,10 +13,11 @@ import (
 )
 
 type ModalItem struct {
-	Label  string
-	Detail string
-	Badge  string
-	Action func()
+	Label    string
+	Detail   string
+	Badge    string
+	MRUBoost int
+	Action   func()
 }
 
 // Modal is the single unified overlay widget powering Command Palette, Quick Open,
@@ -27,6 +29,7 @@ type Modal struct {
 	Input       string
 	Secret      bool
 	Filterable  bool
+	IsFilePath  bool
 	Items       []ModalItem
 	Visible     []ModalItem
 	Selected    int
@@ -44,29 +47,91 @@ type Modal struct {
 	Anchor   *core.Rect
 	NoBack   bool
 
-	rect        core.Rect
-	mouseSelect bool
-	itemRect    core.Rect
-	firstItem   int
+	rect           core.Rect
+	mouseSelect    bool
+	itemRect       core.Rect
+	firstItem      int
+	visibleMatches [][]int
+	textInput      TextInput
 }
 
 func (m *Modal) refilter() {
 	if !m.Filterable {
 		m.Visible = m.Items
+		m.visibleMatches = nil
 		return
 	}
-	q := strings.ToLower(strings.TrimSpace(m.Input))
+	q := strings.TrimSpace(m.Input)
 	if q == "" {
-		m.Visible = m.Items
-	} else {
-		var out []ModalItem
+		hasMRU := false
 		for _, it := range m.Items {
-			hay := strings.ToLower(it.Label + " " + it.Detail + " " + it.Badge)
-			if strings.Contains(hay, q) {
-				out = append(out, it)
+			if it.MRUBoost > 0 {
+				hasMRU = true
+				break
 			}
 		}
+		if hasMRU {
+			out := make([]ModalItem, len(m.Items))
+			copy(out, m.Items)
+			sort.SliceStable(out, func(i, j int) bool {
+				return out[i].MRUBoost > out[j].MRUBoost
+			})
+			m.Visible = out
+		} else {
+			m.Visible = m.Items
+		}
+		m.visibleMatches = nil
+	} else {
+		type scoredItem struct {
+			item    ModalItem
+			score   int
+			matches []int
+		}
+		scored := make([]scoredItem, 0, len(m.Items))
+		for _, it := range m.Items {
+			// Prefer fuzzy match directly against Label so highlights align cleanly;
+			// fall back to combined Label + Detail + Badge for multi-field queries.
+			if res := fuzzyScore(q, it.Label, m.IsFilePath); res.matched {
+				scored = append(scored, scoredItem{
+					item:    it,
+					score:   res.score + 20 + it.MRUBoost,
+					matches: res.indices,
+				})
+				continue
+			}
+			combined := it.Label
+			if it.Detail != "" {
+				combined += " " + it.Detail
+			}
+			if it.Badge != "" {
+				combined += " " + it.Badge
+			}
+			if res := fuzzyScore(q, combined, m.IsFilePath); res.matched {
+				lblLen := len([]rune(it.Label))
+				var lblIdx []int
+				for _, idx := range res.indices {
+					if idx < lblLen {
+						lblIdx = append(lblIdx, idx)
+					}
+				}
+				scored = append(scored, scoredItem{
+					item:    it,
+					score:   res.score + it.MRUBoost,
+					matches: lblIdx,
+				})
+			}
+		}
+		sort.SliceStable(scored, func(i, j int) bool {
+			return scored[i].score > scored[j].score
+		})
+		out := make([]ModalItem, len(scored))
+		matches := make([][]int, len(scored))
+		for i, s := range scored {
+			out[i] = s.item
+			matches[i] = s.matches
+		}
 		m.Visible = out
+		m.visibleMatches = matches
 	}
 	if m.Selected >= len(m.Visible) {
 		m.Selected = max(0, len(m.Visible)-1)
@@ -153,17 +218,16 @@ func (a *App) drawModal(screenW, screenH int) {
 		// Input field row
 		inR := core.Rect{X: inner.X + 1, Y: curY, W: max(0, inner.W-2), H: 1}
 		a.fill(inR, a.styles.Surface)
-		shown := m.Input
-		if m.Secret && len(shown) > 0 {
-			shown = strings.Repeat("•", len([]rune(shown)))
-		}
-		if shown == "" {
-			a.put(inR.X+1, inR.Y, max(0, inR.W-2), fitLabel(m.Placeholder, max(0, inR.W-2)), a.styles.Surface.Foreground(a.palette.Muted))
-		} else {
-			a.put(inR.X+1, inR.Y, max(0, inR.W-2), fitLabel(shown, max(0, inR.W-2)), a.styles.Surface.Foreground(a.palette.FG))
-		}
+		m.textInput.SyncFrom(m.Input)
+		cx := m.textInput.Render(
+			a,
+			inR.X+1, inR.Y, max(0, inR.W-2),
+			a.styles.Surface.Foreground(a.palette.FG),
+			a.styles.Surface.Foreground(a.palette.Muted),
+			m.Placeholder,
+			m.Secret,
+		)
 		if a.screen != nil {
-			cx := min(inR.X+inR.W-1, inR.X+1+displayWidth(shown))
 			a.screen.ShowCursor(cx, inR.Y)
 		}
 		curY += 2
@@ -219,11 +283,24 @@ func (a *App) drawModal(screenW, screenH int) {
 					a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+it.Badge+" ", st.Foreground(a.palette.Accent))
 				}
 				avail := max(4, rowR.W-bw-2)
-				lbl := it.Label
-				if it.Detail != "" {
-					lbl += "  ·  " + it.Detail
+				var hi []int
+				if idx < len(m.visibleMatches) {
+					hi = m.visibleMatches[idx]
 				}
-				a.put(rowR.X+1, rowR.Y, avail, fitLabel(lbl, avail), st)
+				hiSt := st.Foreground(a.palette.Accent).Bold(true)
+				if it.Detail != "" {
+					lw := a.putHighlighted(rowR.X+1, rowR.Y, avail, it.Label, hi, st, hiSt)
+					rem := avail - lw
+					if rem > 5 {
+						detailSt := st.Foreground(a.palette.Muted)
+						if idx == m.Selected {
+							detailSt = st
+						}
+						a.put(rowR.X+1+lw, rowR.Y, rem, fitLabel("  ·  "+it.Detail, rem), detailSt)
+					}
+				} else {
+					a.putHighlighted(rowR.X+1, rowR.Y, avail, it.Label, hi, st, hiSt)
+				}
 			}
 		}
 	}
@@ -340,17 +417,20 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 		prefixW := a.put(inR.X+1, inR.Y, max(0, inR.W-2), prefix, a.styles.Surface.Foreground(a.palette.Accent))
 		textX := inR.X + 1 + prefixW
 		textAvail := max(0, inR.X+inR.W-1-textX)
-		if m.Input == "" {
-			ph := m.Placeholder
-			if ph == "" {
-				ph = "Search…"
-			}
-			a.put(textX, inR.Y, textAvail, fitLabel(ph, textAvail), a.styles.Surface.Foreground(a.palette.Muted))
-		} else {
-			a.put(textX, inR.Y, textAvail, fitLabel(m.Input, textAvail), a.styles.Surface.Foreground(a.palette.FG))
+		ph := m.Placeholder
+		if ph == "" {
+			ph = "Search…"
 		}
+		m.textInput.SyncFrom(m.Input)
+		cx := m.textInput.Render(
+			a,
+			textX, inR.Y, textAvail,
+			a.styles.Surface.Foreground(a.palette.FG),
+			a.styles.Surface.Foreground(a.palette.Muted),
+			ph,
+			m.Secret,
+		)
 		if a.screen != nil {
-			cx := min(inR.X+inR.W-1, textX+displayWidth(m.Input))
 			a.screen.ShowCursor(cx, inR.Y)
 		}
 		listY++
@@ -397,17 +477,22 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 		avail := max(4, rowR.W-bw-2)
 		lbl := it.Label
 		lw := displayWidth(lbl)
+		var hi []int
+		if idx < len(m.visibleMatches) {
+			hi = m.visibleMatches[idx]
+		}
+		hiSt := st.Foreground(a.palette.Accent).Bold(true)
 		if it.Detail != "" && lw+displayWidth(sep)+4 < avail {
-			a.put(rowR.X+1, rowR.Y, avail, fitLabel(lbl, avail), st)
-			detailX := rowR.X + 1 + lw
-			detailAvail := avail - lw
+			drawnW := a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
+			detailX := rowR.X + 1 + drawnW
+			detailAvail := avail - drawnW
 			detailSt := st.Foreground(a.palette.Muted)
 			if idx == m.Selected {
 				detailSt = st
 			}
 			a.put(detailX, rowR.Y, detailAvail, fitLabel(sep+it.Detail, detailAvail), detailSt)
 		} else {
-			a.put(rowR.X+1, rowR.Y, avail, fitLabel(lbl, avail), st)
+			a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
 		}
 	}
 	if hasSB {
@@ -451,6 +536,7 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 	switch name {
 	case "escape":
 		if m.Dropdown && m.Filterable && m.Input != "" {
+			m.textInput.Clear()
 			m.Input = ""
 			m.Selected = 0
 			m.refilter()
@@ -464,6 +550,12 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 	case "down", "ctrl+n":
 		if m.Selected+1 < len(m.Visible) {
 			m.Selected++
+		}
+	case "pageup":
+		m.Selected = max(0, m.Selected-8)
+	case "pagedown":
+		if len(m.Visible) > 0 {
+			m.Selected = min(len(m.Visible)-1, m.Selected+8)
 		}
 	case "enter":
 		if m.Confirm {
@@ -487,19 +579,6 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 				a.modalStack = nil
 			}
 		}
-	case "backspace":
-		if len(m.Input) > 0 {
-			r := []rune(m.Input)
-			m.Input = string(r[:len(r)-1])
-			m.Selected = 0
-			m.refilter()
-		}
-	case "ctrl+u":
-		if len(m.Input) > 0 {
-			m.Input = ""
-			m.Selected = 0
-			m.refilter()
-		}
 	default:
 		if !m.Filterable && m.OnSubmit == nil && !m.Confirm {
 			switch name {
@@ -515,13 +594,16 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 				return
 			}
 		}
-		if s := e.Str(); s != "" && !m.Confirm && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-			if m.Filterable || m.OnSubmit != nil {
-				m.Input += s
-				if m.Filterable {
-					m.Selected = 0
+		if !m.Confirm && (m.Filterable || m.OnSubmit != nil) {
+			m.textInput.SyncFrom(m.Input)
+			if handled, changed := m.textInput.HandleKey(e, name); handled {
+				if changed {
+					m.Input = m.textInput.Value()
+					if m.Filterable {
+						m.Selected = 0
+					}
+					m.refilter()
 				}
-				m.refilter()
 			}
 		}
 	}
@@ -531,30 +613,31 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 
 func (a *App) openCommandPalette() {
 	items := []ModalItem{
-		{Label: "Toggle Terminal", Detail: "Open / focus / hide (kept alive) the terminal pane", Badge: "Alt+T", Action: func() {
+		{Label: "Toggle Terminal", Detail: "Open / focus / hide (kept alive) the terminal pane", Badge: a.shortcutBadge("pane.terminal", ""), Action: func() {
 			a.togglePane(core.PaneTerminal)
 		}},
-		{Label: "Toggle Diff Review", Detail: "Open / focus / hide multi-file Agent & Git diff review", Badge: "Alt+D", Action: func() {
+		{Label: "Toggle Terminal Lock (Passthrough)", Detail: "Lock / unlock terminal passthrough so all keys go straight to PTY", Badge: a.shortcutBadge("workbench.toggle_lock", "Ctrl+Space g"), Action: a.toggleTerminalLock},
+		{Label: "Toggle Diff Review", Detail: "Open / focus / hide multi-file Agent & Git diff review", Badge: a.shortcutBadge("pane.diff", ""), Action: func() {
 			a.togglePane(core.PaneDiff)
 		}},
-		{Label: "Toggle Files (Read-Only)", Detail: "Open / focus / hide read-only file browser & viewer", Badge: "Alt+F", Action: func() {
+		{Label: "Toggle Files (Read-Only)", Detail: "Open / focus / hide read-only file browser & viewer", Badge: a.shortcutBadge("pane.files", ""), Action: func() {
 			a.togglePane(core.PaneFiles)
 		}},
-		{Label: "Git: Local Branches…", Detail: "List local branches and switch this workspace's checkout", Action: a.openBranchModal},
-		{Label: "Git: Pull Request", Detail: "Show the current branch's PR, checks, reviews and open PRs (gh)", Action: a.openPRView},
-		{Label: "Hide Pane", Detail: "Hide the focused pane but keep it running", Action: a.hideActivePane},
+		{Label: "Git: Local Branches…", Detail: "List local branches and switch this workspace's checkout", Badge: a.shortcutBadge("git.branches", ""), Action: a.openBranchModal},
+		{Label: "Git: Pull Request", Detail: "Show the current branch's PR, checks, reviews and open PRs (gh)", Badge: a.shortcutBadge("git.pr", ""), Action: a.openPRView},
+		{Label: "Hide Pane", Detail: "Hide the focused pane but keep it running", Badge: a.shortcutBadge("pane.hide", ""), Action: a.hideActivePane},
 		{Label: "Restore Hidden Pane…", Detail: "Bring back a hidden pane of this tab", Action: a.openHiddenPanesModal},
-		{Label: "Close Pane", Detail: "Destroy the focused pane (stops its shell / agent)", Badge: "Alt+W", Action: a.closeActivePane},
-		{Label: "Quick Open File", Detail: "Fuzzy open a file into Read-Only preview", Badge: "Ctrl+P", Action: func() {
+		{Label: "Close Pane", Detail: "Destroy the focused pane (stops its shell / agent)", Badge: a.shortcutBadge("pane.close", ""), Action: a.closeActivePane},
+		{Label: "Quick Open File", Detail: "Fuzzy open a file into Read-Only preview", Badge: a.shortcutBadge("app.quickOpen", ""), Action: func() {
 			a.openQuickOpenModal()
 		}},
-		{Label: "New Tab (Choose Pane…)", Detail: "Open a new tab with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+Shift+N", Action: a.openNewTabPickerModal},
-		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: "Alt+.", Action: func() { a.cycleWorkspaceTab(1) }},
-		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: "Alt+,", Action: func() { a.cycleWorkspaceTab(-1) }},
+		{Label: "New Tab (Choose Pane…)", Detail: "Open a new tab with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("tab.new", ""), Action: a.openNewTabPickerModal},
+		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: a.shortcutBadge("tab.next", ""), Action: func() { a.cycleWorkspaceTab(1) }},
+		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: a.shortcutBadge("tab.prev", ""), Action: func() { a.cycleWorkspaceTab(-1) }},
 		{Label: "Switch Tab…", Detail: "Choose a tab in this workspace", Action: a.openWorkspaceTabsModal},
 		{Label: "Rename Tab", Detail: "Name the current tab (empty restores auto name)", Action: a.openRenameTabModal},
-		{Label: "Close Tab", Detail: "Close the current tab and all of its panes", Badge: "Alt+Shift+W", Action: a.closeActiveTab},
-		{Label: "New Workspace", Detail: "Start an isolated workspace in a shared root or Git worktree", Badge: "Alt+N", Action: func() {
+		{Label: "Close Tab", Detail: "Close the current tab and all of its panes", Badge: a.shortcutBadge("tab.close", ""), Action: a.closeActiveTab},
+		{Label: "New Workspace", Detail: "Start an isolated workspace in a shared root or Git worktree", Badge: a.shortcutBadge("workspace.new", ""), Action: func() {
 			a.openNewWorkspaceModal()
 		}},
 		{Label: "Rename Workspace", Detail: "Name the current workspace (empty restores auto name)", Action: func() {
@@ -571,9 +654,9 @@ func (a *App) openCommandPalette() {
 			a.mgr.AddTerminalTab()
 			a.SyncFocusWithActivePane()
 		}},
-		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, ACP agents, hooks, MCP, skills & theme)", Badge: "/settings", Action: a.openConfigPane},
-		{Label: "Settings: Agent Hooks (Harnesses)…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: "/hooks", Action: a.openHooksConfigPane},
-		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: "Alt+I", Action: a.openInboxPane},
+		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, ACP agents, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.openConfigPane},
+		{Label: "Settings: Agent Hooks (Harnesses)…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
+		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
 		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
 		{Label: "Switch Agent", Detail: "Choose built-in dodo or an external ACP Agent (Claude/Codex/Gemini)", Action: func() {
 			a.openAgentPickerModal()
@@ -583,7 +666,7 @@ func (a *App) openCommandPalette() {
 		}},
 		{Label: "Set Reasoning Effort…", Detail: "Configure off / low / medium / high / max reasoning budget", Badge: "/effort", Action: a.openEffortPickerModal},
 		{Label: "Set Thinking Display…", Detail: "stream_collapse / expanded / collapsed / hidden", Badge: "/thinking", Action: a.openThinkingDisplayModal},
-		{Label: "Toggle Latest Thinking Block", Detail: "Expand or collapse the most recent thinking chain", Badge: "Ctrl+O", Action: func() {
+		{Label: "Toggle Latest Thinking Block", Detail: "Expand or collapse the most recent thinking chain", Badge: a.shortcutBadge("agent.toggleThinking", "Ctrl+O"), Action: func() {
 			if ag := a.activeAgent(); ag != nil {
 				ag.ToggleLatestThinking()
 			}
@@ -592,26 +675,26 @@ func (a *App) openCommandPalette() {
 			a.openAPIKeyModal()
 		}},
 		{Label: "Resume Saved Session…", Detail: "Continue a previous Native Agent conversation in this workspace", Badge: "/sessions", Action: a.openSessionsModal},
-		{Label: "Reload Config", Detail: "Reload config.json & secrets and hot-apply to live sessions", Action: func() {
+		{Label: "Reload Config", Detail: "Reload config.json & secrets and hot-apply to live sessions", Badge: a.shortcutBadge("app.reloadConfig", ""), Action: func() {
 			a.reloadConfig(true)
 		}},
-		{Label: "Switch Theme", Detail: "dodo (dark), dodo-paper (light), and 18+ presets", Action: func() {
+		{Label: "Switch Theme", Detail: "dodo (dark), dodo-paper (light), and 18+ presets", Badge: a.shortcutBadge("app.switchTheme", ""), Action: func() {
 			a.openThemePickerModal()
 		}},
 	}
 	items = append(items, a.paletteSettingItems()...)
 	items = append(items,
-		ModalItem{Label: "Jump to Pending Permission", Detail: "Focus the agent waiting for approval", Badge: "Alt+P", Action: func() {
+		ModalItem{Label: "Jump to Pending Permission", Detail: "Focus the agent waiting for approval", Badge: a.shortcutBadge("agent.jumpPermission", ""), Action: func() {
 			a.jumpToPermission()
 		}},
-		ModalItem{Label: "Split Right (Choose Pane…)", Detail: "Split horizontally with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+V", Action: func() {
+		ModalItem{Label: "Split Right (Choose Pane…)", Detail: "Split horizontally with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("pane.splitRight", ""), Action: func() {
 			a.openSplitPickerModal(core.SplitHorizontal)
 		}},
-		ModalItem{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: "Alt+S", Action: func() {
+		ModalItem{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("pane.splitDown", ""), Action: func() {
 			a.openSplitPickerModal(core.SplitVertical)
 		}},
-		ModalItem{Label: "Toggle Pane Zoom", Detail: "Maximize or restore active pane", Badge: "Alt+Z", Action: a.toggleZoom},
-		ModalItem{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: "Ctrl+B", Action: a.toggleSidebar},
+		ModalItem{Label: "Toggle Pane Zoom", Detail: "Maximize or restore active pane", Badge: a.shortcutBadge("view.toggleZoom", ""), Action: a.toggleZoom},
+		ModalItem{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: a.shortcutBadge("view.toggleSidebar", ""), Action: a.toggleSidebar},
 	)
 	if ag := a.activeAgent(); ag != nil {
 		items = append(items,
@@ -638,7 +721,7 @@ func (a *App) openCommandPalette() {
 	}
 	if a.daemon != nil {
 		items = append(items,
-			ModalItem{Label: "Detach from Daemon", Detail: "Leave workspaces running in background", Badge: "Ctrl+Q", Action: func() {
+			ModalItem{Label: "Detach from Daemon", Detail: "Leave workspaces running in background", Badge: a.shortcutBadge("app.quit", ""), Action: func() {
 				a.detachReq = true
 			}},
 			ModalItem{Label: "Shutdown Daemon", Detail: "Stop background daemon and all panes", Action: func() {
@@ -646,7 +729,7 @@ func (a *App) openCommandPalette() {
 			}},
 		)
 	} else {
-		items = append(items, ModalItem{Label: "Quit dodo", Detail: "Exit workbench", Badge: "Ctrl+Q", Action: func() {
+		items = append(items, ModalItem{Label: "Quit dodo", Detail: "Exit workbench", Badge: a.shortcutBadge("app.quit", ""), Action: func() {
 			a.RequestQuit()
 		}})
 	}
@@ -838,12 +921,21 @@ func (a *App) openQuickOpenModal() {
 		return
 	}
 	files := ws.Files.AllFiles()
+	wsRoot := ws.Root
 	items := make([]ModalItem, 0, len(files))
 	for _, rel := range files {
 		r := rel
+		boost := a.fileMRUBoost(wsRoot, r)
+		badge := ""
+		if boost > 0 {
+			badge = "recent"
+		}
 		items = append(items, ModalItem{
-			Label: r,
+			Label:    r,
+			Badge:    badge,
+			MRUBoost: boost,
 			Action: func() {
+				a.recordMRUFile(wsRoot, r)
 				fp := a.mgr.FocusKind(core.PaneFiles)
 				if fp == nil {
 					return
@@ -861,9 +953,11 @@ func (a *App) openQuickOpenModal() {
 	}
 	a.openModal(&Modal{
 		Title:       "Quick Open File (Read-Only)",
-		Placeholder: "Filter workspace files…",
-		Hint:        "Enter opens file in Read-Only preview · Esc cancels",
+		Placeholder: "Fuzzy filter workspace files…",
+		Hint:        "Click or Enter opens file in Read-Only preview · Esc cancels",
 		Filterable:  true,
+		IsFilePath:  true,
+		mouseSelect: true,
 		Items:       items,
 	})
 }
@@ -966,6 +1060,7 @@ func (a *App) openNewWorkspaceModal() {
 		Placeholder: "Choose isolation mode…",
 		Hint:        "Git Worktree isolates branch, files, terminal cwd & diff review",
 		Filterable:  true,
+		mouseSelect: true,
 		Items: []ModalItem{
 			{
 				Label:  "New Git Worktree Workspace",

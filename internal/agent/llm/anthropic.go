@@ -410,6 +410,22 @@ func encodeAnthropicMessages(msgs []Message) []map[string]any {
 					continue
 				}
 				blk = map[string]any{"type": "text", "text": p.Text}
+			case "image":
+				if p.Data == "" {
+					continue
+				}
+				mime := p.MimeType
+				if mime == "" {
+					mime = "image/png"
+				}
+				blk = map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": mime,
+						"data":       p.Data,
+					},
+				}
 			case "thinking":
 				if p.Signature == "" {
 					continue

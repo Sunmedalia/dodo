@@ -27,18 +27,18 @@ func boolBadge(v bool) string {
 	return "OFF"
 }
 
-func (a *App) applyEffortPreference(ag *core.AgentController, effort string) {
+func (a *App) applyEffortPreference(ag *core.AgentController, effort string) bool {
 	norm, ok := config.NormalizeReasoningEffort(effort)
 	if !ok {
 		a.Toast(fmt.Sprintf("Invalid effort %q (expected off|low|medium|high|max)", effort))
-		return
+		return false
 	}
 	if err := a.persistNativeConfig(func(na *config.NativeAgentConfig) error {
 		na.ReasoningEffort = norm
 		return nil
 	}); err != nil {
 		a.Toast("Save effort failed: " + err.Error())
-		return
+		return false
 	}
 	if ag != nil {
 		_ = ag.SetReasoningEffort(norm)
@@ -48,9 +48,10 @@ func (a *App) applyEffortPreference(ag *core.AgentController, effort string) {
 		lbl = "default"
 	}
 	a.Toast("Reasoning effort: " + lbl)
+	return true
 }
 
-func (a *App) applyThinkingDisplayPreference(ag *core.AgentController, mode string) {
+func (a *App) applyThinkingDisplayPreference(ag *core.AgentController, mode string) bool {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	switch mode {
 	case "stream":
@@ -64,7 +65,7 @@ func (a *App) applyThinkingDisplayPreference(ag *core.AgentController, mode stri
 	}
 	if !config.ValidThinkingDisplay(mode) {
 		a.Toast(fmt.Sprintf("Invalid thinking display %q (stream_collapse|expanded|collapsed|hidden)", mode))
-		return
+		return false
 	}
 	if mode == "" {
 		mode = config.ThinkingDisplayStreamCollapse
@@ -74,15 +75,16 @@ func (a *App) applyThinkingDisplayPreference(ag *core.AgentController, mode stri
 		return nil
 	}); err != nil {
 		a.Toast("Save failed: " + err.Error())
-		return
+		return false
 	}
 	if ag != nil {
 		if err := ag.SetThinkingDisplay(mode); err != nil {
 			a.Toast(err.Error())
-			return
+			return false
 		}
 	}
 	a.Toast("Thinking display: " + mode)
+	return true
 }
 
 func (a *App) openEffortPickerModal() {

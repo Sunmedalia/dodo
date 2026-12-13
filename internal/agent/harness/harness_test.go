@@ -1578,6 +1578,52 @@ func TestHarnessSessionCloseAndCancelDiscardInFlightMCPDiscovery(t *testing.T) {
 			t.Fatalf("expected cancelled discovery not to populate MCPStatus, got %+v", snaps)
 		}
 	})
+
+	t.Run("stale trust revision cannot resurrect revoked workspace trust", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.WriteFile(filepath.Join(ws, ".mcp.json"), []byte(`{"mcpServers":{"ws-srv":{"type":"http","url":"https://ws.local/rpc","disabled":true}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		host := agent.NewLocalHostEnv(ws, false, true)
+		sess, err := NewSession(Options{
+			WorkspaceKey:        ws,
+			SessionDir:          t.TempDir(),
+			CheckpointDir:       t.TempDir(),
+			ConfigDir:           t.TempDir(),
+			HomeDir:             t.TempDir(),
+			Config:              config.DefaultNativeAgentConfig(),
+			WorkspaceMCPTrusted: false,
+			ProviderID:          "anthropic",
+			Provider:            &eventProvider{},
+			Model:               "claude-sonnet-4-5",
+			Host:                host,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+
+		revOldTrusted := sess.AllocateMCPRevision()
+		revNewUntrusted := sess.AllocateMCPRevision()
+
+		if _, applied := sess.ReconcileMCPServersWithTrustRevision(context.Background(), revNewUntrusted, config.DefaultNativeAgentConfig(), nil, false); !applied {
+			t.Fatal("expected newer untrusted revision to apply")
+		}
+		if _, applied := sess.ReconcileMCPServersWithTrustRevision(context.Background(), revOldTrusted, config.DefaultNativeAgentConfig(), nil, true); applied {
+			t.Fatal("expected stale trusted revision to be rejected")
+		}
+		if snaps := sess.MCPStatus(); len(snaps) != 0 {
+			t.Fatalf("expected workspace MCP not discovered after stale trusted rev rejection, got %+v", snaps)
+		}
+		// Subsequent non-trust-overriding reconcile must still see workspaceMCPTrusted == false.
+		revFollowUp := sess.AllocateMCPRevision()
+		if _, applied := sess.ReconcileMCPServersWithRevision(context.Background(), revFollowUp, config.DefaultNativeAgentConfig(), nil); !applied {
+			t.Fatal("expected follow-up revision to apply")
+		}
+		if snaps := sess.MCPStatus(); len(snaps) != 0 {
+			t.Fatalf("expected workspace trust to remain false, got %+v", snaps)
+		}
+	})
 }
 
 func TestHarnessPromptPrefixStabilityAcrossFocusChangesAndMultiStepReads(t *testing.T) {

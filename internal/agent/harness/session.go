@@ -241,8 +241,61 @@ func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
 	return node, nil
 }
 
+func sanitizeMessageForDisk(msg llm.Message) (llm.Message, bool) {
+	hasImage := false
+	for _, p := range msg.Parts {
+		if p.Type == "image" && p.Data != "" {
+			hasImage = true
+			break
+		}
+	}
+	if !hasImage {
+		return msg, false
+	}
+	parts := make([]llm.ContentPart, len(msg.Parts))
+	for i, p := range msg.Parts {
+		if p.Type == "image" && p.Data != "" {
+			mime := p.MimeType
+			if mime == "" {
+				mime = "image"
+			}
+			parts[i] = llm.ContentPart{
+				Type: "text",
+				Text: fmt.Sprintf("[Attached image (%s) omitted from session log]", mime),
+			}
+			continue
+		}
+		parts[i] = p
+	}
+	msg.Parts = parts
+	return msg, true
+}
+
+func sanitizeNodeForDisk(node SessionNode) SessionNode {
+	if node.Message != nil {
+		if sanitized, changed := sanitizeMessageForDisk(*node.Message); changed {
+			node.Message = &sanitized
+		}
+	}
+	if len(node.PreservedTail) > 0 {
+		var tailCopy []llm.Message
+		for i, m := range node.PreservedTail {
+			if sanitized, changed := sanitizeMessageForDisk(m); changed {
+				if tailCopy == nil {
+					tailCopy = append([]llm.Message(nil), node.PreservedTail...)
+				}
+				tailCopy[i] = sanitized
+			}
+		}
+		if tailCopy != nil {
+			node.PreservedTail = tailCopy
+		}
+	}
+	return node
+}
+
 func appendSessionRecord(path string, node SessionNode, durable bool) (err error) {
-	raw, err := json.Marshal(node)
+	raw, err := json.Marshal(sanitizeNodeForDisk(node))
 	if err != nil {
 		return err
 	}

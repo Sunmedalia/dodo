@@ -53,21 +53,23 @@ const (
 )
 
 type configPageFrame struct {
-	kind       configPageKind
-	providerID string
-	agentID    string
-	mcpID      string
-	filter     string
-	filtering  bool
-	selected   int
-	scroll     int
+	kind        configPageKind
+	providerID  string
+	agentID     string
+	mcpID       string
+	filter      string
+	filterInput TextInput
+	filtering   bool
+	selected    int
+	scroll      int
 }
 
 type configInlineEdit struct {
 	title       string
 	placeholder string
 	value       string
-	cursor      int // rune offset inside value
+	input       TextInput
+	cursor      int // grapheme offset inside value
 	scrollX     int // horizontal display-column scroll offset
 	secret      bool
 	errMsg      string
@@ -141,9 +143,19 @@ func (v *configPaneView) startEdit(ed *configInlineEdit) {
 		v.edit = nil
 		return
 	}
+	ed.input.SetValue(ed.value)
 	ed.cursor = len(splitGraphemes(ed.value))
 	ed.errMsg = ""
 	v.edit = ed
+}
+
+func (a *App) invalidateConfigMCPCache() {
+	for _, cv := range a.configViews {
+		if cv != nil {
+			cv.wsMCPDone = false
+			cv.wsMCP = nil
+		}
+	}
 }
 
 func (v *configPaneView) setEditError(msg string) {
@@ -646,26 +658,30 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		pw := a.put(fR.X+1, fR.Y, max(0, fR.W-2), prefix, barSt.Foreground(a.palette.Accent))
 		textX := fR.X + 1 + pw
 		textAvail := max(0, fR.X+fR.W-1-textX)
-		if cur.filter != "" {
-			a.put(textX, fR.Y, textAvail, fitLabel(cur.filter, textAvail), barSt.Foreground(a.palette.FG))
-		} else {
-			ph := "Filter settings… (/ to search)"
-			if v.globalSearch || cur.kind == configPageRoot {
-				ph = "Search all settings across categories… (/ or Ctrl+F)"
-			} else if cur.kind == configPageModel {
-				ph = "Search models… (/ to search)"
-			}
-			if cur.filtering {
-				if cur.kind == configPageModel {
-					ph = "Search models…"
-				} else if v.globalSearch || cur.kind == configPageRoot {
-					ph = "Global search…"
-				} else {
-					ph = "Filter…"
-				}
-			}
-			a.put(textX, fR.Y, textAvail, fitLabel(ph, textAvail), barSt.Foreground(a.palette.Muted))
+		ph := "Filter settings… (/ to search)"
+		if v.globalSearch || cur.kind == configPageRoot {
+			ph = "Search all settings across categories… (/ or Ctrl+F)"
+		} else if cur.kind == configPageModel {
+			ph = "Search models… (/ to search)"
 		}
+		if cur.filtering {
+			if cur.kind == configPageModel {
+				ph = "Search models…"
+			} else if v.globalSearch || cur.kind == configPageRoot {
+				ph = "Global search…"
+			} else {
+				ph = "Filter…"
+			}
+		}
+		cur.filterInput.SyncFrom(cur.filter)
+		cx := cur.filterInput.Render(
+			a,
+			textX, fR.Y, textAvail,
+			barSt.Foreground(a.palette.FG),
+			barSt.Foreground(a.palette.Muted),
+			ph,
+			false,
+		)
 		a.registerClick(fR, func() {
 			a.mgr.FocusPane(p.ID)
 			a.SyncFocusWithActivePane()
@@ -673,7 +689,6 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 			cur.filtering = true
 		})
 		if focused && cur.filtering && v.edit == nil && a.screen != nil && a.modal == nil {
-			cx := min(fR.X+fR.W-1, textX+displayWidth(cur.filter))
 			a.screen.ShowCursor(cx, fR.Y)
 		}
 		y++
@@ -818,41 +833,17 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		a.fill(inR, a.styles.Raised)
 		fieldW := max(1, inR.W-2)
 
-		clusters := splitGraphemes(v.edit.value)
-		if v.edit.cursor < 0 {
-			v.edit.cursor = 0
-		}
-		if v.edit.cursor > len(clusters) {
-			v.edit.cursor = len(clusters)
-		}
-		shownClusters := clusters
-		if v.edit.secret {
-			shownClusters = make([]string, len(clusters))
-			for i := range shownClusters {
-				shownClusters[i] = "•"
-			}
-		}
-		if len(shownClusters) == 0 {
-			a.put(inR.X+1, inR.Y, fieldW, fitLabel(v.edit.placeholder, fieldW), a.styles.Raised.Foreground(a.palette.Muted))
-			v.edit.scrollX = 0
-			if focused && a.screen != nil && a.modal == nil {
-				a.screen.ShowCursor(inR.X+1, inR.Y)
-			}
-		} else {
-			curCol := displayWidth(strings.Join(shownClusters[:v.edit.cursor], ""))
-			if curCol < v.edit.scrollX {
-				v.edit.scrollX = curCol
-			}
-			if curCol >= v.edit.scrollX+fieldW {
-				v.edit.scrollX = curCol - fieldW + 1
-			}
-			visibleText, actualStart := sliceDisplayColumns(shownClusters, v.edit.scrollX, fieldW)
-			v.edit.scrollX = actualStart
-			a.put(inR.X+1, inR.Y, fieldW, visibleText, a.styles.Raised.Foreground(a.palette.FG))
-			if focused && a.screen != nil && a.modal == nil {
-				cx := min(inR.X+inR.W-1, inR.X+1+max(0, curCol-actualStart))
-				a.screen.ShowCursor(cx, inR.Y)
-			}
+		v.edit.input.SyncFrom(v.edit.value)
+		cx := v.edit.input.Render(
+			a,
+			inR.X+1, inR.Y, fieldW,
+			a.styles.Raised.Foreground(a.palette.FG),
+			a.styles.Raised.Foreground(a.palette.Muted),
+			v.edit.placeholder,
+			v.edit.secret,
+		)
+		if focused && a.screen != nil && a.modal == nil {
+			a.screen.ShowCursor(cx, inR.Y)
 		}
 
 		nextY := eR.Y + 2
@@ -932,15 +923,8 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 	v := a.configView(p.ID)
 	cur := v.current()
 
-	// 1. Inline editor active — full grapheme-safe cursor navigation & mid-string editing
+	// 1. Inline editor active — full grapheme-safe cursor navigation & mid-string editing via TextInput
 	if v.edit != nil {
-		clusters := splitGraphemes(v.edit.value)
-		if v.edit.cursor < 0 {
-			v.edit.cursor = 0
-		}
-		if v.edit.cursor > len(clusters) {
-			v.edit.cursor = len(clusters)
-		}
 		switch name {
 		case "escape":
 			v.edit = nil
@@ -950,60 +934,14 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			if ed.onSubmit == nil || ed.onSubmit(ed.value) {
 				v.edit = nil
 			}
-		case "left":
-			if v.edit.cursor > 0 {
-				v.edit.cursor--
-			}
-		case "right":
-			if v.edit.cursor < len(clusters) {
-				v.edit.cursor++
-			}
-		case "home", "ctrl+a":
-			v.edit.cursor = 0
-		case "end", "ctrl+e":
-			v.edit.cursor = len(clusters)
-		case "backspace":
-			if v.edit.cursor > 0 {
-				clusters = append(clusters[:v.edit.cursor-1], clusters[v.edit.cursor:]...)
-				v.edit.value = strings.Join(clusters, "")
-				v.edit.cursor--
-				v.edit.errMsg = ""
-			}
-		case "delete":
-			if v.edit.cursor < len(clusters) {
-				clusters = append(clusters[:v.edit.cursor], clusters[v.edit.cursor+1:]...)
-				v.edit.value = strings.Join(clusters, "")
-				v.edit.errMsg = ""
-			}
-		case "ctrl+u":
-			v.edit.value = ""
-			v.edit.cursor = 0
-			v.edit.errMsg = ""
-		case "ctrl+k":
-			v.edit.value = strings.Join(clusters[:v.edit.cursor], "")
-			v.edit.errMsg = ""
-		case "ctrl+w":
-			pos := v.edit.cursor
-			for pos > 0 && isGraphemeSpace(clusters[pos-1]) {
-				pos--
-			}
-			for pos > 0 && !isGraphemeSpace(clusters[pos-1]) {
-				pos--
-			}
-			clusters = append(clusters[:pos], clusters[v.edit.cursor:]...)
-			v.edit.value = strings.Join(clusters, "")
-			v.edit.cursor = pos
-			v.edit.errMsg = ""
 		default:
-			if txt := ev.Str(); txt != "" && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				ins := splitGraphemes(txt)
-				next := make([]string, 0, len(clusters)+len(ins))
-				next = append(next, clusters[:v.edit.cursor]...)
-				next = append(next, ins...)
-				next = append(next, clusters[v.edit.cursor:]...)
-				v.edit.value = strings.Join(next, "")
-				v.edit.cursor += len(ins)
-				v.edit.errMsg = ""
+			v.edit.input.SyncFrom(v.edit.value)
+			if handled, changed := v.edit.input.HandleKey(ev, name); handled {
+				if changed {
+					v.edit.value = v.edit.input.Value()
+					v.edit.errMsg = ""
+				}
+				v.edit.cursor = v.edit.input.Cursor()
 			}
 		}
 		return
@@ -1014,6 +952,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		switch name {
 		case "escape":
 			cur.filter = ""
+			cur.filterInput.Clear()
 			cur.filtering = false
 			v.globalSearch = false
 			cur.selected = 0
@@ -1022,32 +961,28 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		case "enter":
 			cur.filtering = false
 			return
-		case "backspace":
-			runes := []rune(cur.filter)
-			if len(runes) > 0 {
-				cur.filter = string(runes[:len(runes)-1])
-				cur.selected = 0
-				cur.scroll = 0
-			} else {
-				cur.filtering = false
-			}
-			return
-		case "ctrl+u":
-			cur.filter = ""
-			cur.selected = 0
-			cur.scroll = 0
-			return
-		case "up":
+		case "up", "ctrl+p":
 			if cur.selected > 0 {
 				cur.selected--
 			}
 			return
-		case "down":
+		case "down", "ctrl+n":
 			cur.selected++
 			return
+		case "backspace":
+			cur.filterInput.SyncFrom(cur.filter)
+			if cur.filterInput.Empty() {
+				cur.filtering = false
+			} else if cur.filterInput.Backspace() {
+				cur.filter = cur.filterInput.Value()
+				cur.selected = 0
+				cur.scroll = 0
+			}
+			return
 		default:
-			if txt := ev.Str(); txt != "" && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-				cur.filter += txt
+			cur.filterInput.SyncFrom(cur.filter)
+			if handled, changed := cur.filterInput.HandleKey(ev, name); handled && changed {
+				cur.filter = cur.filterInput.Value()
 				cur.selected = 0
 				cur.scroll = 0
 			}
@@ -1073,6 +1008,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 	case "escape":
 		if cur.filter != "" || v.globalSearch {
 			cur.filter = ""
+			cur.filterInput.Clear()
 			v.globalSearch = false
 			cur.selected = 0
 			cur.scroll = 0
@@ -1094,6 +1030,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		if v.globalSearch {
 			v.globalSearch = false
 			cur.filter = ""
+			cur.filterInput.Clear()
 			return
 		}
 		v.pop()
@@ -1105,15 +1042,25 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		if cur.selected+1 < len(visible) {
 			cur.selected++
 		}
-	case "pgup":
-		cur.selected = max(0, cur.selected-10)
-	case "pgdn":
+	case "pageup", "pgup":
+		cur.selected = max(0, cur.selected-8)
+	case "pagedown", "pgdn":
 		if len(visible) > 0 {
-			cur.selected = min(len(visible)-1, cur.selected+10)
+			cur.selected = min(len(visible)-1, cur.selected+8)
 		}
 	case "home":
 		cur.selected = 0
-	case "end":
+		cur.scroll = 0
+	case "g":
+		if ev.Str() == "G" {
+			if len(visible) > 0 {
+				cur.selected = len(visible) - 1
+			}
+		} else {
+			cur.selected = 0
+			cur.scroll = 0
+		}
+	case "shift+g", "end":
 		if len(visible) > 0 {
 			cur.selected = len(visible) - 1
 		}

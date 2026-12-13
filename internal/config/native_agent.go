@@ -1350,6 +1350,43 @@ func SaveAgentMCPSecrets(configPath string, mcpSecrets map[string]BoundMCPSecret
 	)
 }
 
+// UpdateAgentMCPSecrets atomically reads, mutates, sanitizes, and persists only
+// the "mcpSecrets" section inside process + cross-process locks while leaving
+// "providers" intact.
+func UpdateAgentMCPSecrets(configPath string, mutate func(map[string]BoundMCPSecret) map[string]BoundMCPSecret) (map[string]BoundMCPSecret, error) {
+	var result map[string]BoundMCPSecret
+	err := updateSettingsMode(AgentSecretsPath(configPath), true, func(settings map[string]json.RawMessage) error {
+		cur := make(map[string]BoundMCPSecret)
+		for existing, raw := range settings {
+			if strings.EqualFold(existing, "mcpSecrets") {
+				var parsed map[string]BoundMCPSecret
+				if err := json.Unmarshal(raw, &parsed); err == nil {
+					cur = parsed
+				}
+				if existing != "mcpSecrets" {
+					delete(settings, existing)
+				}
+			}
+		}
+		next := mutate(cur)
+		cleaned, err := cleanBoundMCPSecrets(next)
+		if err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(cleaned)
+		if err != nil {
+			return err
+		}
+		settings["mcpSecrets"] = encoded
+		result = CloneAgentMCPSecrets(cleaned)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // ValidateNativeAgent validates a NativeAgentConfig with the same provider
 // defaults and normalization rules used by Config.Load, so callers can reject
 // invalid edits before persisting to disk.
