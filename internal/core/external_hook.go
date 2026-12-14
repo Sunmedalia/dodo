@@ -277,21 +277,24 @@ func paneMatchesHookAgent(p *Pane, agentName, sessionID string, cls ExternalHook
 
 	// Score state affinity so Stop/PostToolUse hooks land on the pane that is
 	// actually running, and start/running hooks prefer a pane with recent submit
-	// or autonomous activity over a completely idle sibling pane.
+	// or autonomous activity over a completely idle sibling pane. Never award
+	// affinity when the pane owns a different active SessionID.
 	isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse"
 	isExtRunning := ext != nil && ext.State == "running"
 	isDetRunning := det != nil && det.Running
-	if isSettling {
-		if isExtRunning {
-			stateAffinity = 2
-		} else if isDetRunning || recentActivity {
-			stateAffinity = 1
-		}
-	} else if cls.State == "running" {
-		if isExtRunning && noSessionConflict {
-			stateAffinity = 2
-		} else if isDetRunning || recentActivity {
-			stateAffinity = 1
+	if noSessionConflict {
+		if isSettling {
+			if isExtRunning {
+				stateAffinity = 2
+			} else if isDetRunning || recentActivity {
+				stateAffinity = 1
+			}
+		} else if cls.State == "running" {
+			if isExtRunning {
+				stateAffinity = 2
+			} else if isDetRunning || recentActivity {
+				stateAffinity = 1
+			}
 		}
 	}
 	return sameSession, noSessionConflict, sameAgent, stateAffinity, busyTerm
@@ -339,25 +342,26 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 				}
 			}
 
-			// 2. If req.CWD clearly points into a different workspace (not ws),
-			// fall through to cross-workspace CWD resolution instead of pinning
-			// onto the stale env workspace.
+			// 2. If req.CWD clearly points into a different workspace (or a more
+			// specific nested worktree workspace than ws), fall through to
+			// cross-workspace CWD resolution instead of pinning onto the stale
+			// env workspace.
 			if cleanCWD := canonicalHookPath(req.CWD); cleanCWD != "" {
 				wsRoot := canonicalHookPath(ws.Root)
-				inEnvWS, _, _ := matchHookPath(cleanCWD, wsRoot)
+				inEnvWS, envExact, envDirLen := matchHookPath(cleanCWD, wsRoot)
 				if !inEnvWS {
 					if t := p.ActiveTerminal(); t != nil {
 						if pcwd := t.Session.CWDString(); pcwd != "" {
-							inEnvWS, _, _ = matchHookPath(cleanCWD, canonicalHookPath(pcwd))
+							inEnvWS, envExact, envDirLen = matchHookPath(cleanCWD, canonicalHookPath(pcwd))
 						}
 					}
 				}
-				if !inEnvWS {
-					for _, otherWS := range m.workspaces {
-						if otherWS == nil || otherWS.ID == ws.ID {
-							continue
-						}
-						if ok, _, _ := matchHookPath(cleanCWD, canonicalHookPath(otherWS.Root)); ok {
+				for _, otherWS := range m.workspaces {
+					if otherWS == nil || otherWS.ID == ws.ID {
+						continue
+					}
+					if ok, otherExact, otherDirLen := matchHookPath(cleanCWD, canonicalHookPath(otherWS.Root)); ok {
+						if !inEnvWS || (otherExact && !envExact) || otherDirLen > envDirLen {
 							ws, p = nil, nil
 							break
 						}
@@ -407,9 +411,10 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 				if altBest.pane != nil {
 					_, _, _, envAff, _ := paneMatchesHookAgent(p, agentName, sessID, cls, now)
 					envIsActive := activePane != nil && p.ID == activePane.ID
-					// Only redirect if sibling has strictly stronger activity,
-					// or equal activity AND is focused while envPane is not.
-					if altBest.stateAffinity > envAff || (altBest.stateAffinity == envAff && altBest.isActivePane && !envIsActive) {
+					// Redirect when the env pane belongs to a different session,
+					// or when the sibling has strictly stronger activity, or equal
+					// activity AND is focused while envPane is not.
+					if envHasConflict || altBest.stateAffinity > envAff || (altBest.stateAffinity == envAff && altBest.isActivePane && !envIsActive) {
 						return ws, altBest.pane
 					}
 				}

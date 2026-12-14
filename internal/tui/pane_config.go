@@ -771,7 +771,7 @@ func (a *App) visibleConfigItems(v *configPaneView, paneID int) []configItem {
 	cur := v.current()
 	useGlobal := v.globalSearch || (cur.kind == configPageRoot && strings.TrimSpace(cur.filter) != "") || (cur.kind == configPageRoot && v.modifiedOnly)
 	if useGlobal {
-		all := a.allSearchableSettings(v, paneID)
+		all := a.cachedSearchableSettings(v, paneID)
 		return filterConfigItems(all, cur.filter, v.modifiedOnly, true)
 	}
 	all := a.buildConfigItems(v, paneID)
@@ -1455,6 +1455,9 @@ func (a *App) cachedSearchableSettings(v *configPaneView, paneID int) []configIt
 		return v.searchableCache
 	}
 	items := a.allSearchableSettings(v, paneID)
+	// Recompute key after building because allSearchableSettings lazily
+	// populates cached flags (wsMCPDone, secPermDone) on first draw.
+	key = a.configCacheKey(v)
 	v.searchableCache = items
 	v.searchableKey = key
 	v.modifiedCount = len(filterConfigItems(items, "", true, true))

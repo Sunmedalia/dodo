@@ -220,4 +220,32 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 	if extB := paneB.ExternalAgentStatus(); extB == nil || extB.State != "running" || extB.SessionID != "conv-B2" {
 		t.Fatalf("expected paneB to receive conv-B2, got %+v", extB)
 	}
+
+	// Case 3: Pane A is actively running conv-A and focused while shared daemon
+	// delivers conv-B3 with stale DODO_PANE_ID=%paneA -> must route to Pane B
+	// without clobbering conv-A on Pane A.
+	paneA.SetExternalAgent(&ExternalAgentStatus{
+		Agent:     "agy",
+		State:     "running",
+		SessionID: "conv-A",
+		UpdatedAt: time.Now(),
+	})
+	paneB.SetExternalAgent(nil)
+	mgr.FocusPane(paneA.ID)
+	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
+		Target:        fmt.Sprintf("%%%d", paneA.ID),
+		TargetFromEnv: true,
+		Agent:         "agy",
+		Event:         "PreInvocation",
+		SessionID:     "conv-B3",
+		CWD:           dir,
+	}); err != nil {
+		t.Fatalf("shared-daemon PreInvocation conv-B3: %v", err)
+	}
+	if extA := paneA.ExternalAgentStatus(); extA == nil || extA.State != "running" || extA.SessionID != "conv-A" {
+		t.Fatalf("expected running paneA (conv-A) not clobbered by conv-B3, got %+v", extA)
+	}
+	if extB := paneB.ExternalAgentStatus(); extB == nil || extB.State != "running" || extB.SessionID != "conv-B3" {
+		t.Fatalf("expected paneB to receive conv-B3, got %+v", extB)
+	}
 }

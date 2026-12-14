@@ -875,6 +875,7 @@ func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool
 			cv.trustCacheKey = ""
 			cv.modCountKey = ""
 			cv.searchableKey = ""
+			cv.themePresets = nil
 			a.refreshConfigHarnessesAsync(cv)
 			if cv.skillsDone {
 				a.refreshConfigSkills(cv)

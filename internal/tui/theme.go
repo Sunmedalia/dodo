@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"image/color"
 	"os"
 	"sort"
@@ -1260,12 +1259,12 @@ func themeCacheKey(t config.Theme, opts themeBuildOptions, cfgRev uint64) string
 		sb.WriteByte('L')
 	}
 	if opts.TermColors.Background.Valid() {
-		r, g, b := opts.TermColors.Background.RGB()
-		sb.WriteString(fmt.Sprintf("|bg:%x,%x,%x", r, g, b))
+		sb.WriteString("|bg:")
+		sb.WriteString(strconv.FormatUint(uint64(opts.TermColors.Background), 16))
 	}
 	if opts.TermColors.Foreground.Valid() {
-		r, g, b := opts.TermColors.Foreground.RGB()
-		sb.WriteString(fmt.Sprintf("|fg:%x,%x,%x", r, g, b))
+		sb.WriteString("|fg:")
+		sb.WriteString(strconv.FormatUint(uint64(opts.TermColors.Foreground), 16))
 	}
 	if len(t.Overrides) > 0 {
 		keys := make([]string, 0, len(t.Overrides))
