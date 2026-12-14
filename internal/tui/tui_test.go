@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"image/color"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"dodo/internal/acp"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/inbox"
@@ -886,54 +888,77 @@ func TestCloseLastWorkspaceAndPaneSkipConfirm(t *testing.T) {
 func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 140, 40)
 	app.Draw()
-	if app.sidebarRect.W != sidebarDefaultWidth || app.sidebarDivider.X != sidebarDefaultWidth {
-		t.Fatalf("expected initial sidebar width %d and divider at x=%d, got rect=%+v div=%+v",
-			sidebarDefaultWidth, sidebarDefaultWidth, app.sidebarRect, app.sidebarDivider)
+	if app.sidebarRect.W != sidebarDefaultWidth || app.canvasRect.X != sidebarDefaultWidth || app.sidebarDivider.X != app.canvasRect.X {
+		t.Fatalf("expected initial sidebar width %d flush against canvas at x=%d with drag handle on pane left border, got side=%+v canvas=%+v div=%+v",
+			sidebarDefaultWidth, sidebarDefaultWidth, app.sidebarRect, app.canvasRect, app.sidebarDivider)
 	}
-	// When idle, the divider column is a clean breathing gutter (no duplicate vertical bar).
-	if ch, _, _ := scr.Get(app.sidebarDivider.X, app.sidebarDivider.Y+2); ch != " " && ch != "" {
-		t.Fatalf("expected clean breathing gutter at idle sidebar divider, got %q", ch)
+	// The pane's own left border is at canvasRect.X; no separate vertical workspace line exists to its left.
+	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "╭" {
+		t.Fatalf("expected pane top-left corner ╭ at x=%d, got %q", app.canvasRect.X, ch)
+	}
+	if ch, _, _ := scr.Get(app.canvasRect.X-1, app.canvasRect.Y+2); ch != " " && ch != "" {
+		t.Fatalf("expected no separate workspace divider line left of pane border, got %q", ch)
+	}
+	btnRow := screenRegionText(scr, app.sidebarRect.X, app.sidebarRect.Y+app.sidebarRect.H-1, app.sidebarRect.W, 1)
+	if !strings.Contains(btnRow, "+ Workspace") || strings.Contains(btnRow, "New") {
+		t.Fatalf("expected sidebar button to show '+ Workspace' without 'New', got %q", btnRow)
 	}
 
-	// Start dragging the sidebar vertical divider -> active resize guide lights up.
-	divX, divY := app.sidebarDivider.X, app.sidebarDivider.Y+2
+	// Start dragging the pane's left border -> resizes sidebar directly without drawing a second vertical line.
+	divX, divY := app.canvasRect.X, app.canvasRect.Y+2
 	app.HandleEvent(tcell.NewEventMouse(divX, divY, tcell.Button1, tcell.ModNone))
 	if !app.dragSidebar {
-		t.Fatal("expected mouse press on sidebar divider to start sidebar drag")
+		t.Fatal("expected mouse press on leftmost pane border to start sidebar drag")
 	}
 	app.Draw()
-	if ch, st, _ := scr.Get(app.sidebarDivider.X, divY); ch != "│" || st != app.styles.BorderFocus {
-		t.Fatalf("expected active drag guide line │ in BorderFocus, got ch=%q st=%v", ch, st)
+	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "╭" {
+		t.Fatalf("expected pane corner ╭ preserved while dragging, got %q", ch)
+	}
+	if ch, _, _ := scr.Get(app.canvasRect.X, divY); ch != "│" {
+		t.Fatalf("expected pane left border │ at drag column, got %q", ch)
+	}
+	if ch, _, _ := scr.Get(app.canvasRect.X-1, divY); ch != " " && ch != "" {
+		t.Fatalf("expected no duplicate workspace line beside pane border during drag, got %q", ch)
 	}
 
-	// Drag right to 34 -> resizes to 34.
+	// Drag right to 34 -> resizes to 34 and moves pane left border directly to x=34.
 	app.HandleEvent(tcell.NewEventMouse(34, divY, tcell.Button1, tcell.ModNone))
 	app.Draw()
-	if app.sidebarRect.W != 34 {
-		t.Fatalf("expected sidebar resized to 34, got %d", app.sidebarRect.W)
+	if app.sidebarRect.W != 34 || app.canvasRect.X != 34 {
+		t.Fatalf("expected sidebar resized to 34 with pane border at x=34, got side=%+v canvas=%+v", app.sidebarRect, app.canvasRect)
+	}
+	if ch, _, _ := scr.Get(34, divY); ch != "│" {
+		t.Fatalf("expected pane left border │ moved to x=34, got %q", ch)
+	}
+	if ch, _, _ := scr.Get(33, divY); ch != " " && ch != "" {
+		t.Fatalf("expected no extra workspace line at x=33 during drag, got %q", ch)
 	}
 
 	// Drag far right (x=120) -> clamped at sidebarMaxForScreen(140) == sidebarMaxWidth (44).
 	app.HandleEvent(tcell.NewEventMouse(120, divY, tcell.Button1, tcell.ModNone))
 	app.Draw()
 	wantMax := sidebarMaxForScreen(140)
-	if app.sidebarRect.W != wantMax {
-		t.Fatalf("expected sidebar clamped to max %d, got %d", wantMax, app.sidebarRect.W)
+	if app.sidebarRect.W != wantMax || app.canvasRect.X != wantMax {
+		t.Fatalf("expected sidebar clamped to max %d, got side=%d canvasX=%d", wantMax, app.sidebarRect.W, app.canvasRect.X)
 	}
 
 	// Drag left to x=6 (above hide threshold 4, below min 14) -> clamped at sidebarMinWidth (14).
 	app.HandleEvent(tcell.NewEventMouse(6, divY, tcell.Button1, tcell.ModNone))
 	app.Draw()
-	if app.sidebarRect.W != sidebarMinWidth {
-		t.Fatalf("expected sidebar clamped to min %d, got %d", sidebarMinWidth, app.sidebarRect.W)
+	if app.sidebarRect.W != sidebarMinWidth || app.canvasRect.X != sidebarMinWidth {
+		t.Fatalf("expected sidebar clamped to min %d, got side=%d canvasX=%d", sidebarMinWidth, app.sidebarRect.W, app.canvasRect.X)
+	}
+	minBtnRow := screenRegionText(scr, 0, app.sidebarRect.Y+app.sidebarRect.H-1, app.sidebarRect.W, 1)
+	if !strings.Contains(minBtnRow, "+ Workspace") {
+		t.Fatalf("expected '+ Workspace' to fit without ellipsis at sidebarMinWidth=%d, got %q", sidebarMinWidth, minBtnRow)
 	}
 
 	// Drag left past hide threshold (x=3) -> collapses sidebar and leaves FocusSidebar.
 	app.focus = FocusSidebar
 	app.HandleEvent(tcell.NewEventMouse(3, divY, tcell.Button1, tcell.ModNone))
 	app.Draw()
-	if app.sidebarOpen || app.sidebarRect.W != 0 {
-		t.Fatalf("expected dragging past hide threshold to hide sidebar, open=%v rect=%+v", app.sidebarOpen, app.sidebarRect)
+	if app.sidebarOpen || app.sidebarRect.W != 0 || app.canvasRect.X != 0 {
+		t.Fatalf("expected dragging past hide threshold to hide sidebar, open=%v side=%+v canvas=%+v", app.sidebarOpen, app.sidebarRect, app.canvasRect)
 	}
 	if app.focus == FocusSidebar {
 		t.Fatal("expected focus to leave sidebar when hidden by drag")
@@ -1423,17 +1448,24 @@ func TestInboxEscConfirmsWhenHiddenShellRunning(t *testing.T) {
 	tp.ActiveTerminal().Exited = false
 	sess.Feed([]byte("\x1b]133;C\x07"))
 	tp.ActiveTerminal().VTMu.Unlock()
+	// Mark a hooked agent as actively running in the hidden terminal pane -> Esc in Inbox must prompt.
+	tp.SetExternalAgent(&core.ExternalAgentStatus{
+		Agent:     "claude",
+		State:     "running",
+		Tool:      "Bash",
+		UpdatedAt: time.Now(),
+	})
 	if err := app.mgr.HidePane(tp.ID); err != nil {
 		t.Fatalf("HidePane failed: %v", err)
 	}
 	app.SyncFocusWithActivePane()
 	app.Draw()
 
-	// Pressing Esc in Inbox must prompt before killing the hidden shell.
+	// Pressing Esc in Inbox must prompt before killing the hidden running agent.
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
 	app.Draw()
 	if app.modal == nil || !app.modal.Confirm || app.modal.Title != "Close Tab?" {
-		t.Fatalf("expected Close Tab confirm modal when hidden shell is running, got %+v", app.modal)
+		t.Fatalf("expected Close Tab confirm modal when hidden agent is running, got %+v", app.modal)
 	}
 	_, tabs := app.mgr.WorkspaceTabs()
 	if len(tabs) != 2 || ws.Panes[tp.ID] == nil {
@@ -1553,8 +1585,8 @@ func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 	}
 
 	uniBorder := readTopBorder()
-	if !strings.Contains(uniBorder, " ◫  ⊟ ─ × ") {
-		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟ ─ × ", uniBorder)
+	if !strings.Contains(uniBorder, " ◫  ⊟  ⤢ ─ × ") {
+		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟  ⤢ ─ × ", uniBorder)
 	}
 
 	t.Logf("unicode header: %q", uniBorder)
@@ -1587,12 +1619,339 @@ func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 		t.Fatalf("missing ◫ split button in pane header %q", uniBorder)
 	}
 
-	// ASCII mode must use "=" for split-down so it does not read as part of the "---" frame.
+	// ASCII mode must use "=" for split-down and "Z" for fullscreen so they do not blend into "---".
 	app.ascii = true
 	app.Draw()
 	asciiBorder := readTopBorder()
-	if !strings.Contains(asciiBorder, " |  = - x ") {
-		t.Fatalf("expected ASCII %q controls in pane border, got %q", " |  = - x ", asciiBorder)
+	if !strings.Contains(asciiBorder, " |  =  Z - x ") {
+		t.Fatalf("expected ASCII %q controls in pane border, got %q", " |  =  Z - x ", asciiBorder)
 	}
 	t.Logf("ascii header:   %q", asciiBorder)
+}
+
+func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 120, 32)
+	app.Draw()
+	ws := app.mgr.ActiveWorkspace()
+	only := ws.ActivePane()
+	if only == nil {
+		t.Fatal("expected initial active pane")
+	}
+	readBorder := func(p *core.Pane) string {
+		var sb strings.Builder
+		for x := p.Rect.X; x < p.Rect.X+p.Rect.W; x++ {
+			cell, _, _ := scr.Get(x, p.Rect.Y)
+			sb.WriteString(cell)
+		}
+		return sb.String()
+	}
+	clickGlyph := func(p *core.Pane, glyph string) {
+		t.Helper()
+		for x := p.Rect.X; x < p.Rect.X+p.Rect.W; x++ {
+			if cell, _, _ := scr.Get(x, p.Rect.Y); cell == glyph {
+				app.HandleEvent(tcell.NewEventMouse(x, p.Rect.Y, tcell.Button1, tcell.ModNone))
+				app.HandleEvent(tcell.NewEventMouse(x, p.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+				app.Draw()
+				return
+			}
+		}
+		t.Fatalf("glyph %q not found in pane header %q", glyph, readBorder(p))
+	}
+
+	// 1. Even on a single-pane tab, both fullscreen (⤢) and close (×) buttons are rendered.
+	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  ⤢ ─ × ") {
+		t.Fatalf("expected fullscreen and close controls on single-pane header, got %q", b)
+	}
+
+	// 2. Clicking ⤢ expands the pane to full screen (0,0,120,32) and hides top bar, bottom bar, and sidebar.
+	clickGlyph(only, "⤢")
+	if app.topBarRect != (core.Rect{}) || app.bottomBarRect != (core.Rect{}) || app.sidebarRect != (core.Rect{}) {
+		t.Fatalf("expected top/bottom bars and sidebar hidden in fullscreen, got top=%+v bot=%+v side=%+v",
+			app.topBarRect, app.bottomBarRect, app.sidebarRect)
+	}
+	if want := (core.Rect{X: 0, Y: 0, W: 120, H: 32}); only.Rect != want {
+		t.Fatalf("expected fullscreen pane rect %+v, got %+v", want, only.Rect)
+	}
+	// The ⤢ button itself lights up in AccentPill while fullscreen.
+	zoomPillLit := false
+	for x := only.Rect.X; x < only.Rect.X+only.Rect.W; x++ {
+		if cell, st, _ := scr.Get(x, only.Rect.Y); cell == "⤢" && st == app.styles.AccentPill {
+			zoomPillLit = true
+			break
+		}
+	}
+	if !zoomPillLit {
+		t.Fatalf("expected active AccentPill highlight on ⤢ while fullscreen")
+	}
+
+	// 3. Clicking ⤢ again restores top bar, bottom bar, sidebar, and normal canvas.
+	clickGlyph(only, "⤢")
+	if app.topBarRect.H != 1 || app.bottomBarRect.H != 1 || app.sidebarRect.W == 0 {
+		t.Fatalf("expected chrome restored after exiting fullscreen, got top=%+v bot=%+v side=%+v",
+			app.topBarRect, app.bottomBarRect, app.sidebarRect)
+	}
+
+	// 3b. Pressing Ctrl+B (toggleSidebar) while in fullscreen exits fullscreen and opens sidebar.
+	clickGlyph(only, "⤢")
+	app.toggleSidebar()
+	app.Draw()
+	if app.topBarRect.H != 1 || app.sidebarRect.W == 0 {
+		t.Fatalf("expected toggleSidebar from fullscreen to exit fullscreen and show sidebar, got top=%+v side=%+v",
+			app.topBarRect, app.sidebarRect)
+	}
+
+	// 4. Open a second tab with a single busy Terminal pane -> clicking × asks to confirm
+	//    WITHOUT offering an invalid "Hide (keep running)" option, and confirming closes tab 2.
+	termTabPane := app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	termTabPane.SetExternalAgent(&core.ExternalAgentStatus{
+		Agent:     "claude",
+		State:     "running",
+		UpdatedAt: time.Now(),
+	})
+	app.SyncFocusWithActivePane()
+	app.Draw()
+	if b := readBorder(termTabPane); !strings.Contains(b, " × ") {
+		t.Fatalf("expected × close button on sole pane in tab 2, got %q", b)
+	}
+	clickGlyph(termTabPane, "×")
+	if app.modal == nil || app.modal.Title != "Close Pane?" {
+		t.Fatalf("expected Close Pane? confirm modal for busy sole pane, got %+v", app.modal)
+	}
+	for _, it := range app.modal.Items {
+		if strings.Contains(it.Label, "Hide") {
+			t.Fatalf("sole visible pane confirm modal must not offer invalid Hide option: %+v", app.modal.Items)
+		}
+	}
+	// Confirm close (first item: Close pane) -> closes pane & tab 2 cleanly.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.Draw()
+	if _, tabs := app.mgr.WorkspaceTabs(); len(tabs) != 1 {
+		t.Fatalf("expected confirming × on sole pane in tab 2 to close tab 2, remaining tabs=%d", len(tabs))
+	}
+}
+
+func TestTopBarAgentDoneNoticeAndHookOnlyTerminalStatus(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 140, 40)
+	termPane, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatalf("SplitActive: %v", err)
+	}
+	// Focus Agent pane so termPane is unfocused in the background.
+	agPane := app.mgr.FocusKind(core.PaneAgent)
+	app.SyncFocusWithActivePane()
+	app.Draw()
+
+	// 1. Plain terminal command (no hook) must NOT show running badge or top-bar active pill.
+	termPane.SetDetectedAgent(&core.DetectedTerminalAgent{
+		Foreground:    "sleep",
+		Running:       true,
+		CommandActive: true,
+		UpdatedAt:     time.Now(),
+	})
+	app.Draw()
+	topRow := screenRegionText(scr, 0, 0, 140, 1)
+	if strings.Contains(topRow, "active") {
+		t.Fatalf("expected plain terminal command not to show active pill in top bar: %q", topRow)
+	}
+	termHeader := screenRegionText(scr, termPane.Rect.X, termPane.Rect.Y, termPane.Rect.W, 1)
+	if strings.Contains(termHeader, "sleep") || strings.Contains(termHeader, "running") || strings.Contains(termHeader, "idle") {
+		t.Fatalf("expected plain terminal header free of running/idle badges, got %q", termHeader)
+	}
+
+	// 2. Hook running -> top-right shows "1 active"; hook completed -> top-right shows "✓ claude done".
+	t1 := time.Now()
+	termPane.SetExternalAgent(&core.ExternalAgentStatus{
+		Agent:     "claude",
+		State:     "running",
+		Tool:      "Edit",
+		UpdatedAt: t1,
+	})
+	app.Draw()
+	topRow = screenRegionText(scr, 0, 0, 140, 1)
+	if !strings.Contains(topRow, "1 active") {
+		t.Fatalf("expected top-right '1 active' pill for hooked running agent, got %q", topRow)
+	}
+
+	termPane.SetExternalAgent(&core.ExternalAgentStatus{
+		Agent:     "claude",
+		State:     "completed",
+		Message:   "All tests green",
+		UpdatedAt: t1.Add(time.Second),
+	})
+	app.Draw()
+	topRow = screenRegionText(scr, 0, 0, 140, 1)
+	if !strings.Contains(topRow, "✓ claude done") {
+		t.Fatalf("expected top-right completion pill '✓ claude done', got %q", topRow)
+	}
+
+	// Clicking the top-right completion pill jumps straight to termPane and clears the unread badge.
+	pillX := -1
+	for x := 0; x < 140; x++ {
+		if ch, st, _ := scr.Get(x, 0); ch == "✓" && st == app.styles.SuccessPill {
+			pillX = x
+			break
+		}
+	}
+	if pillX < 0 {
+		t.Fatalf("expected ✓ pill in SuccessPill style on top bar: %q", topRow)
+	}
+	app.HandleEvent(tcell.NewEventMouse(pillX, 0, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(pillX, 0, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+	if app.mgr.ActiveWorkspace().ActivePane() != termPane {
+		t.Fatalf("expected clicking top-right done pill to focus completed pane %d", termPane.ID)
+	}
+	topRow = screenRegionText(scr, 0, 0, 140, 1)
+	if strings.Contains(topRow, "claude done") {
+		t.Fatalf("expected top-right done pill cleared after jumping to pane: %q", topRow)
+	}
+
+	// 3. Repeat completion on focused pane (e.g. Codex notify hook) shows transient top-right pill.
+	termPane.SetExternalAgent(&core.ExternalAgentStatus{
+		Agent:     "codex",
+		State:     "completed",
+		Message:   "Turn 2 done",
+		UpdatedAt: t1.Add(2 * time.Second),
+	})
+	app.Draw()
+	topRow = screenRegionText(scr, 0, 0, 140, 1)
+	if !strings.Contains(topRow, "✓ codex done") {
+		t.Fatalf("expected transient top-right pill '✓ codex done' on focused pane completion, got %q", topRow)
+	}
+	_ = agPane
+}
+
+func TestPermissionDetailsButtonShowsFullScrollableCommandAndResolves(t *testing.T) {
+	app, scr, _, root := newTestApp(t, 100, 26)
+	agPane := app.mgr.ActiveWorkspace().ActivePane()
+	if agPane == nil || agPane.Agent == nil {
+		t.Fatal("expected active agent pane")
+	}
+
+	var cmdLines []string
+	cmdLines = append(cmdLines, "rm -rf /tmp/staging-dir && \\")
+	for i := 1; i <= 24; i++ {
+		cmdLines = append(cmdLines, "  echo \"long-command-step-"+strings.Repeat("x", 36)+"\" && \\")
+	}
+	cmdLines = append(cmdLines, "  echo FINAL_COMMAND_TAIL_TOKEN_987654")
+	longCmd := strings.Join(cmdLines, "\n")
+
+	rawIn, err := json.Marshal(map[string]any{
+		"command": longCmd,
+		"cwd":     root,
+		"risk":    "high",
+		"reason":  "destructive removal outside workspace",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan acp.RequestPermissionResult, 1)
+	go func() {
+		res, _ := agPane.Agent.RequestPermission(context.Background(), acp.RequestPermissionParams{
+			ToolCall: acp.ToolCallSummary{
+				ToolCallID: "native-cmd-test",
+				Title:      "Run [HIGH]: " + longCmd,
+				Kind:       "execute",
+				RawInput:   rawIn,
+			},
+			Options: []acp.PermissionOption{
+				{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
+				{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce},
+			},
+		})
+		done <- res
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(agPane.Agent.Snapshot().Permissions) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(agPane.Agent.Snapshot().Permissions) != 1 {
+		t.Fatal("timed out waiting for pending permission")
+	}
+
+	app.Draw()
+	fullScreen := screenRegionText(scr, 0, 0, 100, 26)
+	if !strings.Contains(fullScreen, "[d] Details") {
+		t.Fatalf("expected clickable '[d] Details' button on inline permission card, screen:\n%s", fullScreen)
+	}
+	if strings.Contains(fullScreen, "FINAL_COMMAND_TAIL_TOKEN_987654") {
+		t.Fatalf("expected inline card to abbreviate very long command before opening Details")
+	}
+
+	// Find and click the '[d] Details' button on the permission header row.
+	clickX, clickY := -1, -1
+	for y := 0; y < 26 && clickX < 0; y++ {
+		row := screenRegionText(scr, 0, y, 100, 1)
+		if idx := strings.Index(row, "[d] Details"); idx >= 0 {
+			clickX = idx + 1
+			clickY = y
+		}
+	}
+	if clickX < 0 {
+		t.Fatal("could not locate '[d] Details' click coordinates")
+	}
+	app.HandleEvent(tcell.NewEventMouse(clickX, clickY, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+
+	if app.modal == nil || app.modal.Title != "Command Approval Details" || !app.modal.ScrollableBody {
+		t.Fatalf("expected scrollable Command Approval Details modal after clicking Details, got %+v", app.modal)
+	}
+	modalTextTop := screenRegionText(scr, app.modal.rect.X, app.modal.rect.Y, app.modal.rect.W, app.modal.rect.H)
+	if !strings.Contains(modalTextTop, "Risk: HIGH") || !strings.Contains(modalTextTop, "rm -rf /tmp/staging-dir") {
+		t.Fatalf("expected Risk and start of command in details modal, got:\n%s", modalTextTop)
+	}
+
+	// Scroll to the bottom of the command using End key and verify the tail is completely visible.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnd, "", tcell.ModNone))
+	app.Draw()
+	modalTextBot := screenRegionText(scr, app.modal.rect.X, app.modal.rect.Y, app.modal.rect.W, app.modal.rect.H)
+	if !strings.Contains(modalTextBot, "FINAL_COMMAND_TAIL_TOKEN_987654") {
+		t.Fatalf("expected full untruncated command tail visible after scrolling to End, got:\n%s", modalTextBot)
+	}
+
+	// Press 'c' inside modal to copy the full command while keeping modal open.
+	app.clipWriteFn = func(string) bool { return true }
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone))
+	if app.modal == nil {
+		t.Fatal("expected copying full command to keep details modal open")
+	}
+	if gotClip := app.clip.Internal(); gotClip != longCmd {
+		t.Fatalf("expected copied clipboard text to match full command (%d bytes), got %d bytes", len(longCmd), len(gotClip))
+	}
+
+	// Press Esc to close details without deciding, then press 'd' shortcut to reopen, then 'a' to allow once.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+	app.Draw()
+	if app.modal != nil {
+		t.Fatal("expected Esc to close details modal")
+	}
+	if len(agPane.Agent.Snapshot().Permissions) != 1 {
+		t.Fatal("expected closing details modal not to resolve pending permission")
+	}
+
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone))
+	app.Draw()
+	if app.modal == nil || app.modal.Title != "Command Approval Details" {
+		t.Fatalf("expected 'd' shortcut to reopen Command Approval Details modal, got %+v", app.modal)
+	}
+
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "a", tcell.ModNone))
+	app.Draw()
+	if app.modal != nil {
+		t.Fatal("expected approving from details modal to dismiss modal")
+	}
+	select {
+	case res := <-done:
+		if res.Outcome.OptionID != "allow_once" {
+			t.Fatalf("expected allow_once outcome, got %+v", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for permission resolution")
+	}
 }

@@ -23,7 +23,6 @@ type configPageKind uint8
 const (
 	configPageRoot configPageKind = iota
 	configPageGeneral
-	configPageDefaultAgent
 	configPageActivityIcons
 	configPageExtraPaths
 	configPageTools
@@ -43,10 +42,6 @@ const (
 	configPageProviderHeaders
 	configPageProviderModels
 	configPageSafety
-	configPageAgents
-	configPageAgentDetail
-	configPageAgentEnv
-	configPageAgentHooks
 	configPageHooks
 	configPageMCP
 	configPageMCPEnv
@@ -63,7 +58,6 @@ type configPageFrame struct {
 	kind        configPageKind
 	providerID  string
 	modelID     string
-	agentID     string
 	mcpID       string
 	filter      string
 	filterInput TextInput
@@ -572,8 +566,6 @@ func (f configPageFrame) title() string {
 		return "Settings"
 	case configPageGeneral:
 		return "General & Workbench"
-	case configPageDefaultAgent:
-		return "Default Agent"
 	case configPageActivityIcons:
 		return "Activity Icons"
 	case configPageExtraPaths:
@@ -615,14 +607,6 @@ func (f configPageFrame) title() string {
 		return fallback(f.providerID, "Provider") + " Models"
 	case configPageSafety:
 		return "Safety & Budgets"
-	case configPageAgents:
-		return "ACP Agents"
-	case configPageAgentDetail:
-		return fallback(f.agentID, "Agent")
-	case configPageAgentEnv:
-		return fallback(f.agentID, "Agent") + " Env"
-	case configPageAgentHooks:
-		return fallback(f.agentID, "Agent") + " Hooks"
 	case configPageHooks:
 		return "Agent Hooks"
 	case configPageMCP:
@@ -674,8 +658,6 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		return a.buildRootConfigItems(v, ag)
 	case configPageGeneral:
 		return a.buildGeneralConfigItems(v)
-	case configPageDefaultAgent:
-		return a.buildDefaultAgentConfigItems()
 	case configPageActivityIcons:
 		return a.buildActivityIconsConfigItems()
 	case configPageExtraPaths:
@@ -728,14 +710,6 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		return a.buildProviderModelsConfigItems(v, cur.providerID)
 	case configPageSafety:
 		return a.buildSafetyConfigItems(v)
-	case configPageAgents:
-		return a.buildAgentsConfigItems(v)
-	case configPageAgentDetail:
-		return a.buildAgentDetailConfigItems(v, cur.agentID)
-	case configPageAgentEnv:
-		return a.buildAgentEnvConfigItems(v, cur.agentID)
-	case configPageAgentHooks:
-		return a.buildAgentHooksConfigItems(v, cur.agentID)
 	case configPageHooks:
 		return a.buildHooksConfigItems(v)
 	case configPageMCP:
@@ -844,14 +818,14 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	if a.ascii {
 		title = "* Settings"
 	}
-	closable := len(a.curView.LeafIDs) > 1
+	canClose := a.mgr.CanClosePane(p.ID)
 	badge := "Esc close"
 	if v.edit != nil || cur.filtering || cur.filter != "" || v.globalSearch || v.modifiedOnly || len(v.stack) > 1 {
 		badge = "Esc back"
-	} else if !closable {
+	} else if !canClose {
 		badge = ""
 	}
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, closable, p.ID)
+	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, true, p.ID)
 	if inner.W < 8 || inner.H < 4 {
 		return
 	}

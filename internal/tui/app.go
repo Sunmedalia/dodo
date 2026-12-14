@@ -33,7 +33,7 @@ const (
 )
 
 func sidebarMaxForScreen(screenW int) int {
-	byCanvas := screenW - 25 // 1 col divider + at least 24 cols for canvas
+	byCanvas := screenW - 24 // at least 24 cols for canvas
 	byRatio := (screenW * 2) / 5
 	lim := min(sidebarMaxWidth, byCanvas, byRatio)
 	if lim < sidebarMinWidth {
@@ -1198,19 +1198,6 @@ func (a *App) persistTerminalScrollback(lines int) error {
 	return nil
 }
 
-func (a *App) persistDefaultAgent(agentID string) error {
-	agentID = strings.TrimSpace(agentID)
-	if a.cfg.FilePath != "" {
-		if err := config.SaveDefaultAgent(a.cfg.FilePath, agentID); err != nil {
-			return err
-		}
-		a.notifyConfigChanged(a.cfg.FilePath)
-	}
-	a.cfg.DefaultAgent = agentID
-	a.updateManagerConfig()
-	return nil
-}
-
 func (a *App) persistShell(shell string) error {
 	shell = strings.TrimSpace(shell)
 	if a.cfg.FilePath != "" {
@@ -1332,50 +1319,6 @@ func (a *App) persistTrustedFolders(folders []string) error {
 		return nil
 	}
 	a.cfg.TrustedFolders = cleaned
-	a.updateManagerConfig()
-	return nil
-}
-
-func (a *App) persistAgentsConfig(mutate func(agents map[string]config.AgentConfig) error) error {
-	if a.cfg.FilePath != "" {
-		if err := config.UpdateAgentsConfig(a.cfg.FilePath, mutate); err != nil {
-			return err
-		}
-		a.markConfigSelfWrite()
-		if !a.reloadAfterGlobalSave() {
-			a.updateManagerConfig()
-		}
-		a.notifyConfigChanged(a.cfg.FilePath)
-		return nil
-	}
-	src := a.cfg.Agents
-	if len(src) == 0 {
-		src = config.DefaultAgents()
-	}
-	candidate := make(map[string]config.AgentConfig, len(src))
-	for k, v := range src {
-		cp := v
-		if len(v.Args) > 0 {
-			cp.Args = append([]string(nil), v.Args...)
-		}
-		if len(v.Env) > 0 {
-			cp.Env = make(map[string]string, len(v.Env))
-			for ek, ev := range v.Env {
-				cp.Env[ek] = ev
-			}
-		}
-		if len(v.Hooks) > 0 {
-			cp.Hooks = append([]config.AgentHookConfig(nil), v.Hooks...)
-		}
-		candidate[k] = cp
-	}
-	if err := mutate(candidate); err != nil {
-		return err
-	}
-	if err := config.ValidateAgents(candidate); err != nil {
-		return err
-	}
-	a.cfg.Agents = candidate
 	a.updateManagerConfig()
 	return nil
 }
@@ -1840,16 +1783,16 @@ func (a *App) Run(ctx context.Context) error {
 			stopTimerClean(animTimer)
 			animArmed = false
 		}
-		if a.toast != "" && !a.toastUntil.IsZero() {
-			if !toastArmed || !toastDeadline.Equal(a.toastUntil) {
+		if dl := a.nextNoticeDeadline(); !dl.IsZero() {
+			if !toastArmed || !toastDeadline.Equal(dl) {
 				stopTimerClean(toastTimer)
-				wait := time.Until(a.toastUntil)
+				wait := time.Until(dl)
 				if wait < time.Millisecond {
 					wait = time.Millisecond
 				}
 				toastTimer.Reset(wait)
 				toastArmed = true
-				toastDeadline = a.toastUntil
+				toastDeadline = dl
 			}
 		} else if toastArmed {
 			stopTimerClean(toastTimer)
@@ -1992,8 +1935,7 @@ func (a *App) Run(ctx context.Context) error {
 		case <-toastTimer.C:
 			toastArmed = false
 			toastDeadline = time.Time{}
-			if a.toast != "" && !time.Now().Before(a.toastUntil) {
-				a.toast = ""
+			if a.expireNotices(time.Now()) {
 				drawNow()
 			} else {
 				syncTimers()
@@ -2306,16 +2248,16 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			stopTimerClean(animTimer)
 			animArmed = false
 		}
-		if a.toast != "" && !a.toastUntil.IsZero() {
-			if !toastArmed || !toastDeadline.Equal(a.toastUntil) {
+		if dl := a.nextNoticeDeadline(); !dl.IsZero() {
+			if !toastArmed || !toastDeadline.Equal(dl) {
 				stopTimerClean(toastTimer)
-				wait := time.Until(a.toastUntil)
+				wait := time.Until(dl)
 				if wait < time.Millisecond {
 					wait = time.Millisecond
 				}
 				toastTimer.Reset(wait)
 				toastArmed = true
-				toastDeadline = a.toastUntil
+				toastDeadline = dl
 			}
 		} else if toastArmed {
 			stopTimerClean(toastTimer)
@@ -2529,8 +2471,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			if a.screen == nil {
 				continue
 			}
-			if a.toast != "" && !time.Now().Before(a.toastUntil) {
-				a.toast = ""
+			if a.expireNotices(time.Now()) {
 				drawNow()
 			} else {
 				syncTimers()
@@ -2640,52 +2581,58 @@ func (a *App) Draw() {
 		return
 	}
 
-	bodyY := 1
-	a.syncSidebarIndex()
-	a.topBarRect = core.Rect{X: 0, Y: 0, W: w, H: 1}
-	a.bottomBarRect = core.Rect{X: 0, Y: h - 1, W: w, H: 1}
-	bodyH := h - bodyY - 1
-
-	sideW := 0
-	a.sidebarDivider = core.Rect{}
-	if a.sidebarOpen && (w >= 88 || a.sidebarManual) {
-		maxW := sidebarMaxForScreen(w)
-		minW := min(sidebarMinWidth, maxW)
-		want := a.sidebarWidth
-		if want <= 0 {
-			want = min(sidebarDefaultWidth, max(8, w/4))
-		}
-		sideW = max(minW, min(maxW, want))
-	}
-	if sideW > 0 {
-		a.sidebarRect = core.Rect{X: 0, Y: bodyY, W: sideW, H: bodyH}
-		a.sidebarDivider = core.Rect{X: sideW, Y: bodyY, W: 1, H: bodyH}
-		a.canvasRect = core.Rect{X: sideW + 1, Y: bodyY, W: w - sideW - 1, H: bodyH}
-	} else {
+	if fullscreen := a.curView.ZoomedPaneID > 0 && a.curView.Layout != nil && a.curView.Layout.FindLeaf(a.curView.ZoomedPaneID) != nil; fullscreen {
+		a.topBarRect = core.Rect{}
+		a.bottomBarRect = core.Rect{}
 		a.sidebarRect = core.Rect{}
-		a.canvasRect = core.Rect{X: 0, Y: bodyY, W: w, H: bodyH}
+		a.sidebarDivider = core.Rect{}
+		a.canvasRect = core.Rect{X: 0, Y: 0, W: w, H: h}
 		if a.focus == FocusSidebar {
 			a.SyncFocusWithActivePane()
 		}
-	}
+		a.drawCanvas()
+		a.drawSelectionOverlay()
+		a.syncSavedUIState()
+	} else {
+		bodyY := 1
+		a.syncSidebarIndex()
+		a.topBarRect = core.Rect{X: 0, Y: 0, W: w, H: 1}
+		a.bottomBarRect = core.Rect{X: 0, Y: h - 1, W: w, H: 1}
+		bodyH := h - bodyY - 1
 
-	a.drawTopBar()
-	if sideW > 0 {
-		a.drawSidebar()
-		// Keep a clean 1-cell breathing gutter between the sidebar rail and the
-		// framed canvas panes so there is no redundant double vertical line; light
-		// up the resize guide line only while actively dragging the gutter.
-		if a.dragSidebar && (a.activeClientID == 0 || a.dragClientID == a.activeClientID) {
-			g := a.glyphs()
-			for y := bodyY; y < h-1; y++ {
-				a.put(sideW, y, 1, g.v, a.styles.BorderFocus)
+		sideW := 0
+		a.sidebarDivider = core.Rect{}
+		if a.sidebarOpen && (w >= 88 || a.sidebarManual) {
+			maxW := sidebarMaxForScreen(w)
+			minW := min(sidebarMinWidth, maxW)
+			want := a.sidebarWidth
+			if want <= 0 {
+				want = min(sidebarDefaultWidth, max(8, w/4))
+			}
+			sideW = max(minW, min(maxW, want))
+		}
+		if sideW > 0 {
+			a.sidebarRect = core.Rect{X: 0, Y: bodyY, W: sideW, H: bodyH}
+			a.canvasRect = core.Rect{X: sideW, Y: bodyY, W: w - sideW, H: bodyH}
+			// Resize the sidebar by dragging the leftmost pane border directly (no separate divider line).
+			a.sidebarDivider = core.Rect{X: a.canvasRect.X, Y: bodyY, W: 1, H: bodyH}
+		} else {
+			a.sidebarRect = core.Rect{}
+			a.canvasRect = core.Rect{X: 0, Y: bodyY, W: w, H: bodyH}
+			if a.focus == FocusSidebar {
+				a.SyncFocusWithActivePane()
 			}
 		}
+
+		a.drawTopBar()
+		if sideW > 0 {
+			a.drawSidebar()
+		}
+		a.drawCanvas()
+		a.drawSelectionOverlay()
+		a.drawBottomBar()
+		a.syncSavedUIState()
 	}
-	a.drawCanvas()
-	a.drawSelectionOverlay()
-	a.drawBottomBar()
-	a.syncSavedUIState()
 
 	if a.curView.WS != nil {
 		a.drawFloatingPane(a.curView, w, h)

@@ -23,7 +23,7 @@
 ## 为什么是 dodo
 
 - **并行而不混乱**：每个 Workspace 都有独立的分支、终端目录与 Diff 基线，多个 Agent 同时工作互不干扰。
-- **自带 Agent，也能接外部 Agent**：内置 `dodo` Agent，同时通过 ACP v1 接入 Claude Code、Codex、Gemini CLI，共享同一套对话与审阅体验。
+- **自带 Agent，也能编排外部 CLI**：内置 `dodo` Agent，同时可在真实 PTY 终端中并行运行 Claude Code、Codex、Gemini CLI 等外部 Agent 并通过 `dodo hook` 桥接实时状态与审阅体验。
 - **改动可控**：每一处 Agent 或 Git 改动都经过逐 Hunk / 逐文件的审阅，接受或拒绝由你决定。
 - **可脚本化**：`dodo mux` 提供类 tmux 的命令行接口，方便自动化与 Agent 之间的协作。
 
@@ -47,7 +47,7 @@ make build
 | **隐藏保活** | 再按一次面板快捷键只是**隐藏**：终端进程、滚动与选中状态全部保留，再按原位恢复；只有 `Alt+W` 或面板 `×` 才真正关闭 |
 | **统一快捷键** | Modal → 全局 `Alt+…` → 面板局部键三层路由，所有面板零冲突；`Ctrl+Space` 作为 tmux 风格前缀兜底 |
 | **内置 `dodo` Agent** | 纯 Go Agent Harness，支持 Anthropic / OpenAI / Gemini / DeepSeek / Ollama，内联权限审批、`@file` 与 `/cmd` 补全、检查点回滚 |
-| **外部 ACP Agent** | 统一接入 Claude Code、Codex、Gemini CLI，与内置 `dodo` 共用对话与审阅 |
+| **外部 CLI Agent 桥接** | 在 PTY 终端中运行 Claude Code、Codex、Gemini CLI 等，通过 `dodo hook` 实时同步状态、权限提醒与 Inbox 协作 |
 | **多文件 Diff 审阅** | 逐 Hunk（`a`/`r`）或逐文件（`A`/`R`）接受或拒绝改动，支持 Unified 与 Side-by-Side（`v`） |
 | **只读代码预览** | 轻量语法高亮，`v` 选行后按 `Enter` 或 `@` 即可把 `@path:L1-L2` 插入 Agent 输入框 |
 | **Git Worktree 隔离** | `Alt+N` 一键创建共享目录或独立 Worktree 的 Workspace，分支、终端与 Diff 基线完全隔离 |
@@ -109,9 +109,8 @@ dodo .                                 # 启动工作台（macOS/Linux 默认由
 dodo --no-daemon .                     # 前台运行，不启用守护进程
 dodo --list-daemons                    # 查看运行中的守护进程
 dodo --kill-daemon .                   # 停止当前目录的守护进程
-dodo --doctor                          # 检查工具链、内置 dodo 与 ACP Agent
+dodo --doctor                          # 检查工具链与内置 dodo Agent
 dodo --agent-run "explain main.go"     # 无头运行内置 dodo
-dodo --acp-serve                       # 作为标准 ACP v1 stdio 服务端运行
 ```
 
 ## `dodo mux`
@@ -141,7 +140,7 @@ dodo mux attach                                    # 重新附着到交互式 TU
 │  internal/core     无头编排内核：WorkspaceManager · 布局 ·     │
 │                    Agent 控制器 · Review · Files · mux RPC  │
 ├──────────────────────────────────────────────────────────┤
-│  agent · acp · terminal · review · git · daemon · workspace │
+│  agent · terminal · review · git · daemon · workspace     │
 │  syntax · search · config                                 │
 └──────────────────────────────────────────────────────────┘
 ```

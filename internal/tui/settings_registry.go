@@ -282,7 +282,6 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 	navGlyph := a.navGlyph()
 	def := config.Default()
-	defaultAgent := fallback(a.cfg.DefaultAgent, config.NativeAgentID)
 	iconMode := fallback(a.cfg.ActivityIcons, "auto")
 	viewMode := a.cfg.AgentReview.EffectiveViewMode()
 
@@ -316,19 +315,6 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 	}
 
 	return []configItem{
-		{
-			id:         "defaultAgent",
-			category:   "General",
-			label:      "Default Agent",
-			detail:     "Agent for new workspaces",
-			badge:      defaultAgent + " " + navGlyph,
-			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("defaultAgent"),
-			modified:   defaultAgent != config.NativeAgentID,
-			keywords:   "default agent dodo claude codex gemini",
-			action:     func() { v.push(configPageFrame{kind: configPageDefaultAgent}) },
-			reset:      a.makeResetAction("defaultAgent", "Default Agent", func() error { return a.persistDefaultAgent("") }),
-		},
 		{
 			id:         "nativeAgent.enabled",
 			category:   "General",
@@ -1210,55 +1196,6 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 	}
 }
 
-func (a *App) buildDefaultAgentConfigItems() []configItem {
-	cur := fallback(a.cfg.DefaultAgent, config.NativeAgentID)
-	items := []configItem{
-		{
-			id:         "defaultAgent.dodo",
-			category:   "General",
-			label:      markActive(cur == config.NativeAgentID, "dodo (Built-in Native Agent)"),
-			detail:     "Built-in LLM agent",
-			badge:      activeBadge(cur == config.NativeAgentID),
-			badgeStyle: activeStyle(cur == config.NativeAgentID),
-			action: func() {
-				if err := a.persistDefaultAgent(config.NativeAgentID); err != nil {
-					a.Toast("Save failed: " + err.Error())
-					return
-				}
-				a.Toast("Default agent: dodo")
-			},
-		},
-	}
-	agents := a.cfg.Agents
-	if len(agents) == 0 {
-		agents = config.DefaultAgents()
-	}
-	for _, id := range config.SortedAgentIDs(agents) {
-		aid := id
-		ag := agents[id]
-		if ag.Disabled {
-			continue
-		}
-		isAct := cur == aid
-		items = append(items, configItem{
-			id:         "defaultAgent." + aid,
-			category:   "General",
-			label:      markActive(isAct, fmt.Sprintf("%s (%s)", ag.EffectiveName(aid), aid)),
-			detail:     ag.Command,
-			badge:      activeBadge(isAct),
-			badgeStyle: activeStyle(isAct),
-			action: func() {
-				if err := a.persistDefaultAgent(aid); err != nil {
-					a.Toast("Save failed: " + err.Error())
-					return
-				}
-				a.Toast("Default agent: " + aid)
-			},
-		})
-	}
-	return items
-}
-
 func (a *App) buildActivityIconsConfigItems() []configItem {
 	cur := fallback(a.cfg.ActivityIcons, "auto")
 	opts := []struct{ id, detail string }{
@@ -1623,7 +1560,6 @@ func (a *App) allSearchableSettings(v *configPaneView, paneID int) []configItem 
 			all = append(all, it)
 		}
 	}
-	all = append(all, a.buildAgentsConfigItems(v)...)
 	all = append(all, a.buildMCPConfigItems(v)...)
 	all = append(all, a.buildSkillsConfigItems(v)...)
 	all = append(all, a.buildHooksConfigItems(v)...)

@@ -62,8 +62,8 @@ func TestSaveBasicSettings(t *testing.T) {
 	if c.MouseCapture {
 		t.Fatalf("mouseCapture should be false")
 	}
-	if c.DefaultAgent != "codex" {
-		t.Fatalf("defaultAgent = %q", c.DefaultAgent)
+	if c.DefaultAgent != NativeAgentID {
+		t.Fatalf("defaultAgent = %q, want %q", c.DefaultAgent, NativeAgentID)
 	}
 	if len(c.TrustedFolders) != 1 || c.TrustedFolders[0] != "/tmp/demo" {
 		t.Fatalf("trustedFolders = %v", c.TrustedFolders)
@@ -99,16 +99,12 @@ func TestSaveShellExtraPathsAgentsAndReview(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected reserved dodo key to be rejected")
 	}
-	if err := SaveAgents(path, map[string]AgentConfig{
-		"custom": {Command: ""},
-	}); err == nil {
-		t.Fatal("expected enabled agent with empty command to be rejected")
+	agents := map[string]AgentConfig{
+		"claude": {
+			InheritHooks:         true,
+			PermissionTimeoutSec: 300,
+		},
 	}
-	agents := DefaultAgents()
-	cl := agents["claude"]
-	cl.InheritHooks = true
-	cl.PermissionTimeoutSec = 300
-	agents["claude"] = cl
 	if err := SaveAgents(path, agents); err != nil {
 		t.Fatal(err)
 	}

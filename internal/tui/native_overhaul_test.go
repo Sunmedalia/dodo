@@ -1008,14 +1008,19 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	}
 	cv.pop()
 
-	// 3. ACP Agents: toggle Inherit Native Lifecycle Hooks for claude.
-	cv.push(configPageFrame{kind: configPageAgentDetail, agentID: "claude"})
-	cv.current().selected = findItem("Inherit Native Lifecycle Hooks")
-	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	if !app.cfg.Agents["claude"].InheritHooks {
-		t.Fatal("expected claude inheritHooks toggled ON")
+	// 3. Verify ACP settings (Default Agent & ACP Agents) are completely absent from General and Global Search.
+	cv.push(configPageFrame{kind: configPageGeneral})
+	for _, it := range app.buildConfigItems(cv, cfgPane.ID) {
+		if it.id == "defaultAgent" || strings.Contains(it.label, "Default Agent") {
+			t.Fatalf("expected removed Default Agent setting to be absent from General & Workbench, got %+v", it)
+		}
 	}
 	cv.pop()
+	for _, it := range app.allSearchableSettings(cv, cfgPane.ID) {
+		if it.id == "defaultAgent" || strings.Contains(strings.ToUpper(it.category), "ACP") || strings.Contains(strings.ToUpper(it.label), "ACP") {
+			t.Fatalf("unexpected ACP setting exposed in global search: %+v", it)
+		}
+	}
 
 	// 4. Lifecycle Hooks inside Agent Hooks: add a PostEdit hook, toggle OFF, then delete with confirmation.
 	cv.push(configPageFrame{kind: configPageHooks})
@@ -1095,8 +1100,8 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	if loaded.MouseCapture || loaded.TerminalScrollback != 25000 || loaded.AgentReview.EffectiveViewMode() != "split" {
 		t.Fatalf("reloaded general settings mismatch: %+v", loaded)
 	}
-	if !loaded.Agents["claude"].InheritHooks || !loaded.NativeAgent.MCPServers["demo-mcp"].Disabled || !loaded.NativeAgent.Skills.IsDisabled("demo-skill") {
-		t.Fatalf("reloaded agents/mcp/skills mismatch: agents=%+v mcp=%+v skills=%+v", loaded.Agents["claude"], loaded.NativeAgent.MCPServers, loaded.NativeAgent.Skills)
+	if !loaded.NativeAgent.MCPServers["demo-mcp"].Disabled || !loaded.NativeAgent.Skills.IsDisabled("demo-skill") {
+		t.Fatalf("reloaded mcp/skills mismatch: mcp=%+v skills=%+v", loaded.NativeAgent.MCPServers, loaded.NativeAgent.Skills)
 	}
 }
 
@@ -1106,12 +1111,6 @@ func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testin
 	app.cfg.FilePath = cfgPath
 
 	wantArgs := []string{"--dir", "/tmp/My Project", ""}
-	if app.cfg.Agents == nil {
-		app.cfg.Agents = config.DefaultAgents()
-	}
-	cl := app.cfg.Agents["claude"]
-	cl.Args = append([]string(nil), wantArgs...)
-	app.cfg.Agents["claude"] = cl
 
 	app.cfg.NativeAgent.Hooks = []config.AgentHookConfig{
 		{
@@ -1129,9 +1128,6 @@ func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testin
 			TimeoutSec: 45,
 			Disabled:   true,
 		},
-	}
-	if err := config.SaveAgents(cfgPath, app.cfg.Agents); err != nil {
-		t.Fatalf("SaveAgents fixture failed: %v", err)
 	}
 	if err := config.SaveNativeAgent(cfgPath, app.cfg.NativeAgent); err != nil {
 		t.Fatalf("SaveNativeAgent fixture failed: %v", err)
@@ -1174,24 +1170,7 @@ func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testin
 	}
 	cv.pop()
 
-	// 2. ACP Arguments lossless round-trip (spaces + empty arg preserved when submitted unchanged).
-	cv.push(configPageFrame{kind: configPageAgentDetail, agentID: "claude"})
-	idx := findItem("Arguments")
-	if idx < 0 {
-		t.Fatal("expected Arguments item in ACP agent detail")
-	}
-	cv.current().selected = idx
-	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	if cv.edit == nil {
-		t.Fatal("expected inline editor for ACP Arguments")
-	}
-	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	if !reflect.DeepEqual(app.cfg.Agents["claude"].Args, wantArgs) {
-		t.Fatalf("ACP args corrupted on round-trip: got %#v want %#v", app.cfg.Agents["claude"].Args, wantArgs)
-	}
-	cv.pop()
-
-	// 3. Lifecycle Hook command (with space) & arguments (spaces + empty string) lossless round-trip.
+	// 2. Lifecycle Hook command (with space) & arguments (spaces + empty string) lossless round-trip.
 	cv.push(configPageFrame{kind: configPageHooks})
 	cv.current().selected = findItem("[dodo] PostEdit")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))

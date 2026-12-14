@@ -14,7 +14,6 @@ var fileRevSeq atomic.Uint64
 type Source string
 
 const (
-	SourceACP           Source = "acp"
 	SourceNativeAgent   Source = "native-agent"
 	SourceTerminalAgent Source = "terminal-agent"
 	SourceWorkspaceGit  Source = "workspace-git"

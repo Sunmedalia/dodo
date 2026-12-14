@@ -88,7 +88,7 @@ func hasWorkspaceMCPConfig(ws string) bool {
 }
 
 // printConfigLoadWarnings surfaces non-fatal config.Load problems on stderr
-// (stdout is reserved for agent output / NDJSON / the ACP stream).
+// (stdout is reserved for agent output / NDJSON).
 func printConfigLoadWarnings(w io.Writer, cfg config.Config) {
 	for _, warn := range cfg.LoadWarnings {
 		fmt.Fprintf(w, "dodo: warning: %s\n", warn)

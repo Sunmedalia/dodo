@@ -31,21 +31,42 @@ const (
 	notifyOSC99                               // Kitty, Ghostty
 )
 
-const desktopNotifyCooldown = 3 * time.Second
+const (
+	desktopNotifyCooldown = 3 * time.Second
+	agentDoneNoticeTTL    = 6 * time.Second
+)
+
+type completedAgentNotice struct {
+	paneID    int
+	wsID      int
+	wsTitle   string
+	agentName string
+	at        time.Time
+}
 
 type paneAttentionTracker struct {
-	lastState    map[int]string
-	unreadDone   map[int]bool
-	current      map[int]PaneAttention
-	lastNotifyAt map[int]time.Time
+	lastState       map[int]string
+	lastCompletedAt map[int]time.Time
+	unreadDone      map[int]bool
+	unreadDoneInfo  map[int]completedAgentNotice
+	current         map[int]PaneAttention
+	lastNotifyAt    map[int]time.Time
+	recentDone      *completedAgentNotice
+	recentDoneUntil time.Time
 }
 
 func (t *paneAttentionTracker) ensureInit() {
 	if t.lastState == nil {
 		t.lastState = map[int]string{}
 	}
+	if t.lastCompletedAt == nil {
+		t.lastCompletedAt = map[int]time.Time{}
+	}
 	if t.unreadDone == nil {
 		t.unreadDone = map[int]bool{}
+	}
+	if t.unreadDoneInfo == nil {
+		t.unreadDoneInfo = map[int]completedAgentNotice{}
 	}
 	if t.current == nil {
 		t.current = map[int]PaneAttention{}
@@ -61,9 +82,19 @@ func (t *paneAttentionTracker) prune(live map[int]struct{}) {
 			delete(t.lastState, id)
 		}
 	}
+	for id := range t.lastCompletedAt {
+		if _, ok := live[id]; !ok {
+			delete(t.lastCompletedAt, id)
+		}
+	}
 	for id := range t.unreadDone {
 		if _, ok := live[id]; !ok {
 			delete(t.unreadDone, id)
+		}
+	}
+	for id := range t.unreadDoneInfo {
+		if _, ok := live[id]; !ok {
+			delete(t.unreadDoneInfo, id)
 		}
 	}
 	for id := range t.current {
@@ -74,6 +105,12 @@ func (t *paneAttentionTracker) prune(live map[int]struct{}) {
 	for id := range t.lastNotifyAt {
 		if _, ok := live[id]; !ok {
 			delete(t.lastNotifyAt, id)
+		}
+	}
+	if t.recentDone != nil {
+		if _, ok := live[t.recentDone.paneID]; !ok {
+			t.recentDone = nil
+			t.recentDoneUntil = time.Time{}
 		}
 	}
 }
@@ -292,9 +329,9 @@ func (a *App) emitDesktopNotification(title, body string) {
 	}
 }
 
-func paneLiveState(p *core.Pane) (state, agentLabel, detail string) {
+func paneLiveState(p *core.Pane) (state, agentLabel, detail string, completedAt time.Time) {
 	if p == nil {
-		return "idle", "", ""
+		return "idle", "", "", time.Time{}
 	}
 	if p.Agent != nil {
 		sum := p.Agent.AttentionSummary()
@@ -304,15 +341,15 @@ func paneLiveState(p *core.Pane) (state, agentLabel, detail string) {
 		}
 		switch {
 		case sum.PermissionCount > 0:
-			return "permission", label, sum.FirstPermissionTitle
+			return "permission", label, sum.FirstPermissionTitle, time.Time{}
 		case sum.TurnActive:
-			return "running", label, sum.State
+			return "running", label, sum.State, time.Time{}
 		case sum.State == "error":
-			return "error", label, sum.LastError
+			return "error", label, sum.LastError, time.Time{}
 		case sum.State == "completed":
-			return "completed", label, "Turn completed"
+			return "completed", label, "Turn completed", sum.CompletedAt
 		default:
-			return "idle", label, ""
+			return "idle", label, "", time.Time{}
 		}
 	}
 	if ext := p.ExternalAgentStatus(); ext != nil {
@@ -325,16 +362,18 @@ func paneLiveState(p *core.Pane) (state, agentLabel, detail string) {
 			detail = ext.Tool
 		}
 		switch ext.State {
-		case "permission", "running", "error", "completed":
-			return ext.State, label, detail
+		case "permission", "running", "error":
+			return ext.State, label, detail, time.Time{}
+		case "completed":
+			return "completed", label, detail, ext.UpdatedAt
 		}
 	}
-	return "idle", "", ""
+	return "idle", "", "", time.Time{}
 }
 
-// syncPaneAttention updates per-pane attention rings and emits edge-triggered
-// desktop notifications (OSC 9 / 99 / 777) on permission, error, and background
-// completion transitions.
+// syncPaneAttention updates per-pane attention rings, top-right completion
+// indicators, and edge-triggered desktop notifications (OSC 9 / 99 / 777)
+// on permission, error, and completion transitions.
 func (a *App) syncPaneAttention() {
 	if a.mgr == nil {
 		return
@@ -342,29 +381,66 @@ func (a *App) syncPaneAttention() {
 	a.attention.ensureInit()
 
 	activeWS := a.mgr.ActiveWorkspace()
-	activeWSID := 0
-	activePaneID := 0
-	activeVisible := map[int]bool{}
-	if activeWS != nil {
-		activeWSID = activeWS.ID
+	focusedPanes := map[int]bool{}
+	visiblePanes := map[int]bool{}
+	if a.isIndependentMultiClient() && a.mirror != nil && len(a.mirror.clients) > 0 {
+		for _, c := range a.mirror.clients {
+			if c == nil {
+				continue
+			}
+			cv := a.ensureClientView(c)
+			vs := a.mgr.ViewSnapshotFor(cv.wsID, cv.tabByWS[cv.wsID])
+			if vs.WS == nil {
+				continue
+			}
+			for _, id := range vs.LeafIDs {
+				visiblePanes[id] = true
+			}
+			if cv.focus != FocusSidebar && cv.modal == nil && vs.ActivePaneID > 0 {
+				focusedPanes[vs.ActivePaneID] = true
+			}
+		}
+		if a.viewOverride && a.curView.WS != nil {
+			for _, id := range a.curView.LeafIDs {
+				visiblePanes[id] = true
+			}
+			if a.focus != FocusSidebar && a.modal == nil && a.curView.ActivePaneID > 0 {
+				focusedPanes[a.curView.ActivePaneID] = true
+			}
+		}
+	} else if a.viewOverride && a.curView.WS != nil {
+		if a.focus != FocusSidebar && a.modal == nil && a.curView.ActivePaneID > 0 {
+			focusedPanes[a.curView.ActivePaneID] = true
+		}
+		for _, id := range a.curView.LeafIDs {
+			visiblePanes[id] = true
+		}
+	} else if activeWS != nil {
 		if a.focus != FocusSidebar && a.modal == nil {
-			if ap := activeWS.ActivePane(); ap != nil {
-				activePaneID = ap.ID
+			if ap := activeWS.ActivePane(); ap != nil && ap.ID > 0 {
+				focusedPanes[ap.ID] = true
 			}
 		}
 		if activeWS.Layout != nil {
 			for _, id := range activeWS.Layout.LeafIDs() {
-				activeVisible[id] = true
+				visiblePanes[id] = true
 			}
 		}
 	}
+	now := time.Now()
 	termFocused := a.isTerminalFocused()
-	if termFocused && activePaneID > 0 {
-		delete(a.attention.unreadDone, activePaneID)
+	if termFocused {
+		for pid := range focusedPanes {
+			delete(a.attention.unreadDone, pid)
+			delete(a.attention.unreadDoneInfo, pid)
+		}
+	}
+	if a.attention.recentDone != nil && !now.Before(a.attention.recentDoneUntil) {
+		a.attention.recentDone = nil
+		a.attention.recentDoneUntil = time.Time{}
 	}
 
 	mode := a.cfg.EffectiveDesktopNotifications()
-	now := time.Now()
 	canNotify := func(paneID int) bool {
 		if mode == "off" {
 			return false
@@ -384,19 +460,29 @@ func (a *App) syncPaneAttention() {
 			if p == nil {
 				continue
 			}
-			state, agentLabel, detail := paneLiveState(p)
+			state, agentLabel, detail, completedAt := paneLiveState(p)
 			prev, seen := a.attention.lastState[pid]
+			prevCompletedAt := a.attention.lastCompletedAt[pid]
 			a.attention.lastState[pid] = state
+			if !completedAt.IsZero() {
+				a.attention.lastCompletedAt[pid] = completedAt
+			}
 
-			isFocusedPane := ws.ID == activeWSID && pid == activePaneID && termFocused
-			inBackgroundTab := ws.ID != activeWSID || !activeVisible[pid]
+			isFocusedPane := focusedPanes[pid] && termFocused
+			inBackgroundTab := !visiblePanes[pid]
 
 			if state == "running" {
 				delete(a.attention.unreadDone, pid)
+				delete(a.attention.unreadDoneInfo, pid)
+				if a.attention.recentDone != nil && a.attention.recentDone.paneID == pid {
+					a.attention.recentDone = nil
+					a.attention.recentDoneUntil = time.Time{}
+				}
 			}
 
+			repeatHookCompletion := seen && state == "completed" && !completedAt.IsZero() && !completedAt.Equal(prevCompletedAt)
 			// Edge-triggered transitions
-			if seen && state != prev {
+			if (seen && state != prev) || repeatHookCompletion {
 				switch state {
 				case "permission":
 					if canNotify(pid) && (mode == "always" || !isFocusedPane) {
@@ -417,10 +503,21 @@ func (a *App) syncPaneAttention() {
 						a.attention.lastNotifyAt[pid] = now
 					}
 				case "completed":
+					notice := completedAgentNotice{
+						paneID:    pid,
+						wsID:      ws.ID,
+						wsTitle:   wsTitle,
+						agentName: agentLabel,
+						at:        now,
+					}
 					if !isFocusedPane {
 						a.attention.unreadDone[pid] = true
+						a.attention.unreadDoneInfo[pid] = notice
+					} else {
+						a.attention.recentDone = &notice
+						a.attention.recentDoneUntil = now.Add(agentDoneNoticeTTL)
 					}
-					if prev == "running" && canNotify(pid) && (mode == "always" || !termFocused || inBackgroundTab) {
+					if (prev == "running" || repeatHookCompletion) && canNotify(pid) && (mode == "always" || !termFocused || inBackgroundTab) {
 						body := detail
 						if body == "" {
 							body = "Task completed"
@@ -444,6 +541,98 @@ func (a *App) syncPaneAttention() {
 			}
 		}
 	}
+}
+
+// topBarDoneNotice returns the top-right completion pill text and target pane
+// when one or more agents have finished executing.
+func (a *App) topBarDoneNotice() (label string, targetPaneID int, isUnread bool) {
+	mark := "✓"
+	if a.ascii {
+		mark = "ok"
+	}
+	if n := len(a.attention.unreadDone); n > 0 {
+		var latest completedAgentNotice
+		hasLatest := false
+		for pid := range a.attention.unreadDone {
+			info, ok := a.attention.unreadDoneInfo[pid]
+			if !ok {
+				info = completedAgentNotice{paneID: pid}
+			}
+			if !hasLatest || info.at.After(latest.at) || (info.at.Equal(latest.at) && info.paneID > latest.paneID) {
+				latest = info
+				hasLatest = true
+			}
+		}
+		if n == 1 {
+			name := strings.TrimSpace(latest.agentName)
+			if name == "" {
+				name = "agent"
+			}
+			return fmt.Sprintf(" %s %s done ", mark, a.fit(name, 14)), latest.paneID, true
+		}
+		return fmt.Sprintf(" %s %d done ", mark, n), latest.paneID, true
+	}
+	if a.attention.recentDone != nil && time.Now().Before(a.attention.recentDoneUntil) {
+		name := strings.TrimSpace(a.attention.recentDone.agentName)
+		if name == "" {
+			name = "agent"
+		}
+		return fmt.Sprintf(" %s %s done ", mark, a.fit(name, 14)), a.attention.recentDone.paneID, false
+	}
+	return "", 0, false
+}
+
+func (a *App) jumpToCompletedAgent(paneID int) {
+	if paneID <= 0 || a.mgr == nil {
+		return
+	}
+	delete(a.attention.unreadDone, paneID)
+	delete(a.attention.unreadDoneInfo, paneID)
+	delete(a.attention.current, paneID)
+	if a.attention.recentDone != nil && a.attention.recentDone.paneID == paneID {
+		a.attention.recentDone = nil
+		a.attention.recentDoneUntil = time.Time{}
+	}
+	ws, tabID, _ := a.mgr.FocusPaneByIDIn(paneID, !a.viewOverride)
+	if a.viewOverride && ws != nil {
+		a.viewWSID = ws.ID
+		if tabID > 0 {
+			a.viewTabID = tabID
+		}
+	}
+	a.SyncFocusWithActivePane()
+}
+
+func (a *App) dismissRecentDoneNotice() {
+	a.attention.recentDone = nil
+	a.attention.recentDoneUntil = time.Time{}
+}
+
+func (a *App) nextNoticeDeadline() time.Time {
+	var dl time.Time
+	if a.toast != "" && !a.toastUntil.IsZero() {
+		dl = a.toastUntil
+	}
+	if a.attention.recentDone != nil && !a.attention.recentDoneUntil.IsZero() {
+		if dl.IsZero() || a.attention.recentDoneUntil.Before(dl) {
+			dl = a.attention.recentDoneUntil
+		}
+	}
+	return dl
+}
+
+func (a *App) expireNotices(now time.Time) bool {
+	changed := false
+	if a.toast != "" && !a.toastUntil.IsZero() && !now.Before(a.toastUntil) {
+		a.toast = ""
+		changed = true
+	}
+	if a.attention.recentDone != nil && !a.attention.recentDoneUntil.IsZero() && !now.Before(a.attention.recentDoneUntil) {
+		a.attention.recentDone = nil
+		a.attention.recentDoneUntil = time.Time{}
+		changed = true
+	}
+	return changed
 }
 
 func (a *App) paneAttentionFor(paneID int) PaneAttention {

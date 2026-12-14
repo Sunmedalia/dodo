@@ -45,6 +45,14 @@ type Modal struct {
 	// BodyLines renders optional multi-line read-only details above Items
 	// (used by confirmation dialogs and operation summaries).
 	BodyLines []string
+	// ScrollableBody dynamically wraps BodyLines to the modal width and enables
+	// vertical scrolling with a scrollbar instead of truncating at 12 lines.
+	ScrollableBody bool
+	// Wide uses a larger modal footprint (up to 110 cols) for inspecting long
+	// commands or multi-line details.
+	Wide bool
+	// OnKey optionally intercepts key events before default modal handling.
+	OnKey func(e *tcell.EventKey, name string) bool
 
 	// Dropdown renders as a compact anchored menu at Anchor instead of a centered dialog.
 	Dropdown bool
@@ -56,6 +64,11 @@ type Modal struct {
 	mouseSelect     bool
 	itemRect        core.Rect
 	firstItem       int
+	bodyScroll      int
+	bodyRect        core.Rect
+	bodyWrapW       int
+	bodyWrapped     []string
+	bodyViewH       int
 	visibleMatches  [][]int
 	textInput       TextInput
 	lastHiliteInit  bool
@@ -224,6 +237,26 @@ func (a *App) dismissAllModals() {
 	a.modalStack = nil
 }
 
+func ensureModalBodyWrapped(m *Modal, width int) []string {
+	if width < 4 {
+		width = 4
+	}
+	if m.bodyWrapW == width && m.bodyWrapped != nil {
+		return m.bodyWrapped
+	}
+	out := make([]string, 0, len(m.BodyLines))
+	for _, raw := range m.BodyLines {
+		if raw == "" {
+			out = append(out, "")
+			continue
+		}
+		out = append(out, wrapText(raw, width)...)
+	}
+	m.bodyWrapW = width
+	m.bodyWrapped = out
+	return out
+}
+
 func (a *App) drawModal(screenW, screenH int) {
 	m := a.modal
 	if m == nil {
@@ -234,41 +267,91 @@ func (a *App) drawModal(screenW, screenH int) {
 		return
 	}
 	w := min(78, screenW-2, max(36, screenW-8))
+	if m.Wide {
+		w = min(110, screenW-2, max(44, screenW-4))
+	}
 	listH := min(14, max(0, len(m.Visible)))
 	if (len(m.Items) > 0 || m.Loading) && listH == 0 {
 		listH = 1 // show "No matches" or loading spinner
 	}
 	showInput := m.Filterable || m.OnSubmit != nil
 	bodyH := 0
-	if len(m.BodyLines) > 0 {
-		bodyH = min(12, len(m.BodyLines))
-	}
-	var h int
-	if showInput {
-		h = 5 + listH
-		if bodyH > 0 {
-			h += bodyH + 1
+	var wrappedBody []string
+	bodyHasSB := false
+	bodyTextW := max(4, w-4)
+	var h, y int
+	if m.ScrollableBody && len(m.BodyLines) > 0 {
+		maxH := max(8, screenH-4)
+		if screenH < 14 {
+			maxH = max(6, screenH-2)
+		}
+		fixedH := 4
+		if listH == 0 {
+			fixedH = 3
+		}
+		if showInput {
+			fixedH += 2
+		}
+		if listH > 0 {
+			listH = min(listH, 10, max(1, maxH-fixedH-2))
+		}
+		availBodyH := max(2, maxH-fixedH-listH)
+		if m.bodyWrapW == max(4, w-5) && w-2 > 12 && m.bodyWrapped != nil && len(m.bodyWrapped) > availBodyH {
+			bodyHasSB = true
+			bodyTextW = max(4, w-5)
+			wrappedBody = m.bodyWrapped
+			bodyH = availBodyH
+		} else {
+			wrappedBody = ensureModalBodyWrapped(m, bodyTextW)
+			bodyH = min(len(wrappedBody), availBodyH)
+			if len(wrappedBody) > bodyH && w-2 > 12 {
+				bodyHasSB = true
+				bodyTextW = max(4, w-5)
+				wrappedBody = ensureModalBodyWrapped(m, bodyTextW)
+				bodyH = min(len(wrappedBody), availBodyH)
+			}
+		}
+		h = min(maxH, fixedH+bodyH+listH)
+		y = max(1, (screenH-h)/2)
+		maxScroll := max(0, len(wrappedBody)-bodyH)
+		if m.bodyScroll > maxScroll {
+			m.bodyScroll = maxScroll
+		}
+		if m.bodyScroll < 0 {
+			m.bodyScroll = 0
 		}
 	} else {
-		h = 4 + bodyH + listH
-	}
-	if h > screenH-4 {
-		h = max(6, screenH-4)
-		if !showInput {
-			avail := max(2, h-4)
-			if listH > avail-1 {
-				listH = max(1, avail/2)
-			}
-			bodyH = max(1, min(len(m.BodyLines), avail-listH))
-		} else {
-			listH = max(1, h-5)
-			bodyH = 0
+		if len(m.BodyLines) > 0 {
+			bodyH = min(12, len(m.BodyLines))
 		}
+		if showInput {
+			h = 5 + listH
+			if bodyH > 0 {
+				h += bodyH + 1
+			}
+		} else {
+			h = 4 + bodyH + listH
+		}
+		if h > screenH-4 {
+			h = max(6, screenH-4)
+			if !showInput {
+				avail := max(2, h-4)
+				if listH > avail-1 {
+					listH = max(1, avail/2)
+				}
+				bodyH = max(1, min(len(m.BodyLines), avail-listH))
+			} else {
+				listH = max(1, h-5)
+				bodyH = 0
+			}
+		}
+		y = max(1, (screenH-h)/3)
 	}
 	x := (screenW - w) / 2
-	y := max(1, (screenH-h)/3)
 	m.rect = core.Rect{X: x, Y: y, W: w, H: h}
 	m.itemRect = core.Rect{}
+	m.bodyRect = core.Rect{}
+	m.bodyViewH = 0
 
 	a.fill(m.rect, a.styles.Raised)
 	escBadge := "Esc"
@@ -281,6 +364,8 @@ func (a *App) drawModal(screenW, screenH int) {
 	case m.Loading:
 		headerBadge = spinnerGlyph(a.animFrame, a.ascii) + " loading"
 		headerBadgeSt = a.styles.Accent.Bold(true)
+	case m.ScrollableBody && len(wrappedBody) > bodyH && bodyH > 0:
+		headerBadge = fmt.Sprintf("L%d-%d/%d", m.bodyScroll+1, min(len(wrappedBody), m.bodyScroll+bodyH), len(wrappedBody)) + a.dotSep() + escBadge
 	case len(m.Items) > 0:
 		visN := len(m.Visible)
 		totN := len(m.Items)
@@ -317,23 +402,47 @@ func (a *App) drawModal(screenW, screenH int) {
 	}
 
 	if bodyH > 0 {
-		bodyW := max(0, inner.W-2)
-		for i := 0; i < bodyH; i++ {
-			line := m.BodyLines[i]
-			if i == bodyH-1 && bodyH < len(m.BodyLines) {
-				line = fmt.Sprintf("%s (+%d more)", a.ellipsis(), len(m.BodyLines)-bodyH+1)
+		if m.ScrollableBody && len(wrappedBody) > 0 {
+			m.bodyRect = core.Rect{X: inner.X + 1, Y: curY, W: bodyTextW, H: bodyH}
+			m.bodyViewH = bodyH
+			for i := 0; i < bodyH && m.bodyScroll+i < len(wrappedBody); i++ {
+				line := wrappedBody[m.bodyScroll+i]
+				st := a.styles.Raised.Foreground(a.palette.FG)
+				trim := strings.TrimSpace(line)
+				switch {
+				case strings.HasPrefix(trim, "Risk:"):
+					if strings.Contains(strings.ToUpper(trim), "HIGH") {
+						st = a.styles.Raised.Foreground(a.palette.Danger).Bold(true)
+					} else {
+						st = a.styles.Raised.Foreground(a.palette.Warning).Bold(true)
+					}
+				case strings.HasPrefix(trim, "CWD:"), strings.HasPrefix(trim, "Tool:"), strings.HasPrefix(trim, "Title:"), strings.HasPrefix(trim, "Command:"), strings.HasPrefix(trim, "Payload:"):
+					st = a.styles.Raised.Foreground(a.palette.Info).Bold(true)
+				}
+				a.put(inner.X+1, curY+i, bodyTextW, a.cleanASCII(line), st)
 			}
-			st := a.styles.Raised.Foreground(a.palette.FG)
-			trim := strings.TrimSpace(line)
-			switch {
-			case strings.HasPrefix(trim, "[OK]"):
-				st = a.styles.Raised.Foreground(a.palette.Success)
-			case strings.HasPrefix(trim, "[FAIL]"), strings.HasPrefix(trim, "!"):
-				st = a.styles.Raised.Foreground(a.palette.Warning)
-			case strings.HasPrefix(trim, "("), strings.HasPrefix(trim, "Note:"):
-				st = a.styles.Raised.Foreground(a.palette.Muted)
+			if bodyHasSB {
+				a.drawScrollbar(inner.X+inner.W-1, curY, bodyH, len(wrappedBody), m.bodyScroll, bodyH)
 			}
-			a.put(inner.X+1, curY+i, bodyW, a.fit(a.cleanASCII(line), bodyW), st)
+		} else {
+			bodyW := max(0, inner.W-2)
+			for i := 0; i < bodyH; i++ {
+				line := m.BodyLines[i]
+				if i == bodyH-1 && bodyH < len(m.BodyLines) {
+					line = fmt.Sprintf("%s (+%d more)", a.ellipsis(), len(m.BodyLines)-bodyH+1)
+				}
+				st := a.styles.Raised.Foreground(a.palette.FG)
+				trim := strings.TrimSpace(line)
+				switch {
+				case strings.HasPrefix(trim, "[OK]"):
+					st = a.styles.Raised.Foreground(a.palette.Success)
+				case strings.HasPrefix(trim, "[FAIL]"), strings.HasPrefix(trim, "!"):
+					st = a.styles.Raised.Foreground(a.palette.Warning)
+				case strings.HasPrefix(trim, "("), strings.HasPrefix(trim, "Note:"):
+					st = a.styles.Raised.Foreground(a.palette.Muted)
+				}
+				a.put(inner.X+1, curY+i, bodyW, a.fit(a.cleanASCII(line), bodyW), st)
+			}
 		}
 		curY += bodyH + 1
 	}
@@ -644,6 +753,56 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 	if m == nil {
 		return
 	}
+	if m.OnKey != nil && m.OnKey(e, name) {
+		return
+	}
+	if m.ScrollableBody {
+		maxScroll := max(0, len(m.bodyWrapped)-max(1, m.bodyViewH))
+		switch name {
+		case "tab":
+			if len(m.Visible) > 0 {
+				m.Selected = (m.Selected + 1) % len(m.Visible)
+				m.notifyHighlight()
+			}
+			return
+		case "backtab", "shift+tab":
+			if len(m.Visible) > 0 {
+				m.Selected = (m.Selected - 1 + len(m.Visible)) % len(m.Visible)
+				m.notifyHighlight()
+			}
+			return
+		case "pageup":
+			m.bodyScroll = max(0, m.bodyScroll-max(1, m.bodyViewH-2))
+			return
+		case "pagedown":
+			m.bodyScroll = min(maxScroll, m.bodyScroll+max(1, m.bodyViewH-2))
+			return
+		case "home":
+			m.bodyScroll = 0
+			return
+		case "end":
+			m.bodyScroll = maxScroll
+			return
+		case "up", "ctrl+p", "k":
+			if maxScroll > 0 {
+				m.bodyScroll = max(0, m.bodyScroll-1)
+				return
+			}
+		case "down", "ctrl+n", "j":
+			if maxScroll > 0 {
+				m.bodyScroll = min(maxScroll, m.bodyScroll+1)
+				return
+			}
+		}
+		if e.Str() == "g" {
+			m.bodyScroll = 0
+			return
+		}
+		if e.Str() == "G" {
+			m.bodyScroll = maxScroll
+			return
+		}
+	}
 	if m.Confirm {
 		switch name {
 		case "y":
@@ -846,7 +1005,7 @@ func (a *App) openCommandPalette() {
 		ModalItem{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("pane.splitDown", ""), Action: func() {
 			a.openSplitPickerModal(core.SplitVertical)
 		}},
-		ModalItem{Label: "Toggle Pane Zoom", Detail: "Maximize or restore active pane", Badge: a.shortcutBadge("view.toggleZoom", ""), Action: a.toggleZoom},
+		ModalItem{Label: "Toggle Pane Fullscreen", Detail: "Fullscreen (zoom) or restore active pane", Badge: a.shortcutBadge("view.toggleZoom", ""), Action: a.toggleZoom},
 		ModalItem{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: a.shortcutBadge("view.toggleSidebar", ""), Action: a.toggleSidebar},
 	)
 	if ag := a.activeAgent(); ag != nil {

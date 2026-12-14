@@ -36,7 +36,6 @@ type ExternalHarnessStatus struct {
 	HookIssues   []string `json:"hookIssues,omitempty"`
 	SettingsPath string   `json:"settingsPath,omitempty"`
 	Scope        string   `json:"scope,omitempty"` // "user" | "project"
-	ACPAgentID   string   `json:"acpAgentId,omitempty"`
 	Note         string   `json:"note,omitempty"`
 }
 
@@ -105,7 +104,6 @@ type externalHarnessSpec struct {
 	binaries     []string
 	userDir      string // relative to home dir, e.g. ".claude"
 	supportsHook bool
-	acpAgentID   string
 	note         string
 }
 
@@ -116,7 +114,6 @@ var externalHarnessSpecs = []externalHarnessSpec{
 		binaries:     []string{"claude", "claude-code"},
 		userDir:      ".claude",
 		supportsHook: true,
-		acpAgentID:   "claude",
 	},
 	{
 		id:           "gemini",
@@ -124,7 +121,6 @@ var externalHarnessSpecs = []externalHarnessSpec{
 		binaries:     []string{"gemini", "gemini-cli"},
 		userDir:      ".gemini",
 		supportsHook: true,
-		acpAgentID:   "gemini",
 	},
 	{
 		id:           "codex",
@@ -132,7 +128,6 @@ var externalHarnessSpecs = []externalHarnessSpec{
 		binaries:     []string{"codex", "openai-codex"},
 		userDir:      ".codex",
 		supportsHook: true,
-		acpAgentID:   "codex",
 	},
 	{
 		id:           "cursor",
@@ -147,7 +142,6 @@ var externalHarnessSpecs = []externalHarnessSpec{
 		binaries:     []string{"opencode"},
 		userDir:      filepath.Join(".config", "opencode"),
 		supportsHook: true,
-		acpAgentID:   "opencode",
 	},
 	{
 		id:           "pi",
@@ -164,11 +158,10 @@ var externalHarnessSpecs = []externalHarnessSpec{
 		supportsHook: true,
 	},
 	{
-		id:         "goose",
-		name:       "Goose",
-		binaries:   []string{"goose"},
-		acpAgentID: "goose",
-		note:       "Use /agent goose (ACP) or dodo hook emit --agent goose",
+		id:       "goose",
+		name:     "Goose",
+		binaries: []string{"goose"},
+		note:     "Run in Terminal pane; report status via dodo hook emit --agent goose",
 	},
 	{
 		id:       "aider",
@@ -401,7 +394,6 @@ func DetectExternalHarnesses(opts HarnessDetectOptions) []ExternalHarnessStatus 
 			Name:         spec.name,
 			SupportsHook: spec.supportsHook,
 			Scope:        scope,
-			ACPAgentID:   spec.acpAgentID,
 			Note:         spec.note,
 		}
 		for _, bin := range spec.binaries {

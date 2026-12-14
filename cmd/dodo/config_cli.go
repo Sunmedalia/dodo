@@ -262,7 +262,6 @@ func configCmdEffective(args []string, env configCLIEnv) (int, error) {
 		fmt.Fprintf(env.Stdout, "Project: %s\n", cfg.ProjectFilePath)
 	}
 	fmt.Fprintf(env.Stdout, "Theme:   %s [%s]\n", cfg.Theme.Name, sourceLabel(cfg.Sources, "theme.name"))
-	fmt.Fprintf(env.Stdout, "Agent:   %s [%s]\n", fallbackStr(cfg.DefaultAgent, config.NativeAgentID), sourceLabel(cfg.Sources, "defaultAgent"))
 	pid, _, model := config.ResolveActiveNativeProvider(cfg.NativeAgent, cfg.AgentSecrets)
 	modelDisplay := "(not configured)"
 	if pid != "" && model != "" {

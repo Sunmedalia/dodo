@@ -127,14 +127,13 @@ Supported action names:
   - Timeout (exit `124`): flat `MuxWaitResponse` → `{paneRef, paneUid, workspaceRef, paneId, workspaceId, matched: false, reason: "timeout", elapsedMs, capture}`.
 - **Control error codes**: `timeout`, `not_found`, `invalid`, `unsupported`, `busy`.
 
-## Headless One-Shot Agent & ACP Server (No Mux Daemon Required)
+## Headless One-Shot Agent (No Mux Daemon Required)
 
 ```sh
-dodo --doctor                                     # Verify toolchain, built-in dodo, and ACP adapters
+dodo --doctor                                     # Verify toolchain and built-in dodo agent
 dodo --agent-run "fix the failing test" \
   --agent-mode auto --agent-auto-approve \
   --agent-max-steps 50 --agent-max-cost 2 --agent-timeout 30m --agent-json [dir]
-dodo --acp-serve [--agent-auto-approve]           # Expose built-in dodo as an ACP v1 stdio server
 ```
 - Flags: `--agent-mode <auto|plan|ask|review|bypass>`, `--agent-provider <id>`, `--agent-model <id>`, `--agent-auto-approve`, `--agent-trust-workspace-mcp`, `--agent-json` (NDJSON events), `--agent-max-steps <N>` (`-1` config, `0` unlimited), `--agent-max-cost <USD>` (`-1` config, `0` unlimited), `--agent-timeout <dur>`.
 - Exit codes for `--agent-run`: `0` = completed (`end_turn`), `1` = error, `2` = cancelled / step or cost limit (`max_turn_requests`) / `max_tokens` / refusal / timeout.

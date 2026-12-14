@@ -991,7 +991,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		return false
 	}
 
-	// Active sidebar divider drag (resize within [min, max], or drag past hide threshold to collapse)
+	// Active sidebar resize drag via the leftmost pane border (clamp within [min, max], or drag past hide threshold to collapse)
 	if a.dragSidebar {
 		if btns&tcell.Button1 == 0 {
 			a.dragSidebar = false
@@ -1247,6 +1247,13 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	}
 	if m := a.modal; m != nil {
 		if btns&tcell.WheelUp != 0 {
+			if m.ScrollableBody && len(m.bodyWrapped) > m.bodyViewH && !m.itemRect.Contains(x, y) {
+				if m.bodyScroll > 0 {
+					m.bodyScroll = max(0, m.bodyScroll-3)
+					return true
+				}
+				return false
+			}
 			if m.Selected > 0 {
 				m.Selected--
 				m.notifyHighlight()
@@ -1255,6 +1262,14 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			return false
 		}
 		if btns&tcell.WheelDown != 0 {
+			if m.ScrollableBody && len(m.bodyWrapped) > m.bodyViewH && !m.itemRect.Contains(x, y) {
+				maxScroll := len(m.bodyWrapped) - m.bodyViewH
+				if m.bodyScroll < maxScroll {
+					m.bodyScroll = min(maxScroll, m.bodyScroll+3)
+					return true
+				}
+				return false
+			}
 			if m.Selected+1 < len(m.Visible) {
 				m.Selected++
 				m.notifyHighlight()
@@ -1391,7 +1406,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		return hadSel
 	}
 
-	// 1. Check sidebar divider drag start
+	// 1. Check sidebar resize drag start on the leftmost pane border
 	if pressed && a.sidebarDivider.Contains(x, y) {
 		a.dragSidebar = true
 		a.dragClientID = a.activeClientID

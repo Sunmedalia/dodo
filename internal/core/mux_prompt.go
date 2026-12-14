@@ -16,7 +16,7 @@ const (
 )
 
 // muxPrompt provides a first-class agent prompting primitive that works across
-// both native/ACP Agent panes and external CLI agents running inside Terminal
+// both built-in dodo Agent panes and external CLI agents running inside Terminal
 // panes, optionally waiting and classifying completion vs blocked vs stalled.
 func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRequest) (daemon.MuxPromptResponse, error) {
 	prompt := strings.TrimSpace(req.Prompt)

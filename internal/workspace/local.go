@@ -13,7 +13,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"dodo/internal/acp"
 	"dodo/internal/config"
 	gitservice "dodo/internal/git"
 	"dodo/internal/search"
@@ -548,40 +547,6 @@ func (l *LocalBackend) GitReadBaseContent(ctx context.Context, root, relPath str
 
 func (l *LocalBackend) GitDiff(ctx context.Context, root string, f gitservice.File, staged bool) (string, error) {
 	return gitservice.Diff(l.toolCtx(ctx), root, f, staged)
-}
-
-func (l *LocalBackend) StartACP(ctx context.Context, opts acp.StartOptions, handler acp.HostHandler) (*acp.Client, error) {
-	if strings.TrimSpace(opts.Command) != "" {
-		r := l.resolverFor(ctx)
-		res, err := r.Resolve(toolpath.ResolveRequest{
-			ToolID:            "acp:" + opts.AgentID,
-			Primary:           toolpath.Candidate{Command: opts.Command},
-			WorkspaceRoot:     opts.Root,
-			Trusted:           opts.Trusted,
-			AllowProjectLocal: opts.Trusted,
-		})
-		if err == nil && res.Path != "" {
-			opts.Command = res.Path
-			if res.EnvPATH != "" {
-				hasPath := false
-				for k := range opts.Env {
-					if strings.EqualFold(k, "PATH") {
-						hasPath = true
-						break
-					}
-				}
-				if !hasPath {
-					envCopy := make(map[string]string, len(opts.Env)+1)
-					for k, v := range opts.Env {
-						envCopy[k] = v
-					}
-					envCopy["PATH"] = res.EnvPATH
-					opts.Env = envCopy
-				}
-			}
-		}
-	}
-	return acp.Start(ctx, opts, handler)
 }
 
 func (l *LocalBackend) StartTerminal(_ context.Context, shell, dir string, w, h int, onOutput func([]byte), onExit func(error)) (*terminal.Session, error) {

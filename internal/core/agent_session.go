@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -53,14 +54,15 @@ type TranscriptItem struct {
 
 // PendingPermission is an interactive approval request waiting on the user.
 type PendingPermission struct {
-	ID        string
-	AgentName string
-	ToolName  string
-	Title     string
-	Detail    string
-	Risk      string
-	Options   []acp.PermissionOption
-	CreatedAt time.Time
+	ID         string
+	AgentName  string
+	ToolName   string
+	Title      string
+	Detail     string // compact summary shown inline on the permission card
+	FullDetail string // complete untruncated RawInput payload for the Details viewer
+	Risk       string
+	Options    []acp.PermissionOption
+	CreatedAt  time.Time
 
 	ruleKey string
 	respCh  chan acp.RequestPermissionResult
@@ -139,8 +141,8 @@ type imageSender interface {
 	SendWithImages(ctx context.Context, prompt string, focusPaths []string, images []ImageAttachment) error
 }
 
-// AgentController provides one unified conversation & tool-execution state machine
-// backed by either Dodo's built-in agent (dodo) or an external ACP v1 Agent.
+// AgentController provides the conversation & tool-execution state machine
+// backed by Dodo's built-in agent (dodo).
 type AgentController struct {
 	mu      sync.RWMutex
 	root    string
@@ -158,6 +160,7 @@ type AgentController struct {
 	reasoningEffort string
 	state           string
 	turnActive      bool
+	completedAt     time.Time
 	allowedRules    map[string]bool
 	items           []TranscriptItem
 	plan            []acp.PlanEntry
@@ -669,7 +672,7 @@ func (a *AgentController) summary() AgentSnapshot {
 	return AgentSnapshot{TurnActive: a.turnActive, State: a.state, Permissions: append([]*PendingPermission(nil), a.permissions...)}
 }
 
-// SessionID returns the active Native or ACP session identifier for session
+// SessionID returns the active agent session identifier for session
 // persistence and resurrection, or "" if the runner has not been initialized yet.
 func (a *AgentController) SessionID() string {
 	if a == nil {
@@ -694,6 +697,7 @@ type AgentAttentionSummary struct {
 	AgentName            string
 	State                string
 	TurnActive           bool
+	CompletedAt          time.Time
 	LastError            string
 	PermissionCount      int
 	FirstPermissionTitle string
@@ -710,6 +714,7 @@ func (a *AgentController) AttentionSummary() AgentAttentionSummary {
 		AgentName:       a.agentName,
 		State:           a.state,
 		TurnActive:      a.turnActive,
+		CompletedAt:     a.completedAt,
 		LastError:       a.lastError,
 		PermissionCount: len(a.permissions),
 	}
@@ -1528,6 +1533,11 @@ func pickPermissionResult(opts []acp.PermissionOption, preferred ...string) acp.
 	return acp.CancelledPermissionResult()
 }
 
+// RequestPermission blocks until the user resolves req or ctx/timeout expires.
+func (a *AgentController) RequestPermission(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+	return a.requestPermission(ctx, req)
+}
+
 func (a *AgentController) requestPermission(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
 	title := "Permission Request"
 	toolName := ""
@@ -1538,10 +1548,19 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 	if req.ToolCall.Kind != "" {
 		toolName = req.ToolCall.Kind
 	}
+	fullDetail := ""
+	risk := ""
 	if len(req.ToolCall.RawInput) > 0 {
-		detail = string(req.ToolCall.RawInput)
+		fullDetail = string(req.ToolCall.RawInput)
+		detail = fullDetail
 		if len(detail) > 240 {
 			detail = strings.ToValidUTF8(detail[:240], "") + "…"
+		}
+		var meta struct {
+			Risk string `json:"risk"`
+		}
+		if json.Unmarshal(req.ToolCall.RawInput, &meta) == nil {
+			risk = strings.TrimSpace(meta.Risk)
 		}
 	}
 	ruleKey := permissionRuleKeyForCall(req.ToolCall.ToolCallID, toolName, title, string(req.ToolCall.RawInput))
@@ -1567,15 +1586,17 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 	}
 	a.seq++
 	perm := &PendingPermission{
-		ID:        fmt.Sprintf("perm-%d", a.seq),
-		AgentName: a.agentName,
-		ToolName:  toolName,
-		Title:     title,
-		Detail:    detail,
-		Options:   append([]acp.PermissionOption(nil), req.Options...),
-		CreatedAt: time.Now(),
-		ruleKey:   ruleKey,
-		respCh:    make(chan acp.RequestPermissionResult, 1),
+		ID:         fmt.Sprintf("perm-%d", a.seq),
+		AgentName:  a.agentName,
+		ToolName:   toolName,
+		Title:      title,
+		Detail:     detail,
+		FullDetail: fullDetail,
+		Risk:       risk,
+		Options:    append([]acp.PermissionOption(nil), req.Options...),
+		CreatedAt:  time.Now(),
+		ruleKey:    ruleKey,
+		respCh:     make(chan acp.RequestPermissionResult, 1),
 	}
 	a.permissions = append(a.permissions, perm)
 	a.mu.Unlock()

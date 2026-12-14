@@ -424,8 +424,8 @@ func TestLegacyAliasACPAgentStillSelectedAfterUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("legacy config must still load: %v", err)
 	}
-	if c.DefaultAgent != "Native" {
-		t.Fatalf("defaultAgent = %q, want the configured ACP agent \"Native\"", c.DefaultAgent)
+	if c.DefaultAgent != NativeAgentID {
+		t.Fatalf("defaultAgent = %q, want %q", c.DefaultAgent, NativeAgentID)
 	}
 	for _, id := range []string{"Native", "native"} {
 		if SelectsNativeAgent(c.Agents, id) {

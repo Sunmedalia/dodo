@@ -46,9 +46,11 @@ func TestScreenBlockedIntegratesWithStatsJumpCaptureAndPrecedence(t *testing.T) 
 		UpdatedAt: time.Now(),
 	})
 
+	// Hookless screen-classified state must NOT inflate TUI GlobalStats.PendingPermissions,
+	// while still working for muxCapture and state:blocked CLI queries.
 	stats := mgr.GlobalStats()
-	if stats.PendingPermissions != 1 {
-		t.Fatalf("expected GlobalStats.PendingPermissions=1 for screen-blocked pane, got %+v", stats)
+	if stats.PendingPermissions != 0 {
+		t.Fatalf("expected GlobalStats.PendingPermissions=0 without explicit hook, got %+v", stats)
 	}
 
 	// Capture must expose Blocked + BlockSource="screen".
@@ -68,13 +70,7 @@ func TestScreenBlockedIntegratesWithStatsJumpCaptureAndPrecedence(t *testing.T) 
 		t.Fatalf("state:blocked resolved (%v, %v), want pane %d", resolved, rerr, termPane.ID)
 	}
 
-	// Alt+P jump must locate the screen-blocked terminal pane.
-	_, jp, perm := mgr.JumpToPendingPermission()
-	if jp == nil || jp.ID != termPane.ID || perm == nil {
-		t.Fatalf("JumpToPendingPermission = (%v, %v), want pane %d", jp, perm, termPane.ID)
-	}
-
-	// Hook permission takes strict precedence over screen classifier.
+	// Hook permission activates GlobalStats.PendingPermissions, Alt+P jump, and takes strict precedence over screen classifier.
 	termPane.SetExternalAgent(&ExternalAgentStatus{
 		Agent:     "claude",
 		State:     "permission",
@@ -82,6 +78,14 @@ func TestScreenBlockedIntegratesWithStatsJumpCaptureAndPrecedence(t *testing.T) 
 		Message:   "Run rm -rf dist",
 		UpdatedAt: time.Now(),
 	})
+	stats = mgr.GlobalStats()
+	if stats.PendingPermissions != 1 {
+		t.Fatalf("expected GlobalStats.PendingPermissions=1 for hook permission, got %+v", stats)
+	}
+	_, jp, perm := mgr.JumpToPendingPermission()
+	if jp == nil || jp.ID != termPane.ID || perm == nil {
+		t.Fatalf("JumpToPendingPermission = (%v, %v), want pane %d", jp, perm, termPane.ID)
+	}
 	capHook, err := mgr.muxCapture(daemon.MuxCaptureRequest{Target: termPane.ScopeRef(ws.ID)})
 	if err != nil {
 		t.Fatalf("muxCapture (hook): %v", err)

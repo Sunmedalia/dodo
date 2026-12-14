@@ -168,7 +168,7 @@ func (m *WorkspaceManager) hidePaneLocked(p *Pane) error {
 	}
 	tab.Layout = newRoot
 	tab.Hidden = append(tab.Hidden, h)
-	if tab.ZoomedPaneID == p.ID || len(tab.Layout.LeafIDs()) <= 1 {
+	if tab.ZoomedPaneID == p.ID || (tab.ZoomedPaneID > 0 && tab.Layout.FindLeaf(tab.ZoomedPaneID) == nil) {
 		tab.ZoomedPaneID = 0
 	}
 	if tab.ActivePaneID == p.ID {

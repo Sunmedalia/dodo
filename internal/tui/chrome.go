@@ -9,6 +9,17 @@ import (
 )
 
 func (a *App) toggleSidebar() {
+	vs := a.currentView()
+	if vs.ZoomedPaneID > 0 && vs.Layout != nil && vs.Layout.FindLeaf(vs.ZoomedPaneID) != nil {
+		wsID, tabID := a.viewScope()
+		a.mgr.ToggleZoomIn(wsID, tabID)
+		a.sidebarOpen = true
+		a.sidebarManual = true
+		if a.sidebarWidth > 0 && a.sidebarWidth < sidebarMinWidth {
+			a.sidebarWidth = sidebarDefaultWidth
+		}
+		return
+	}
 	a.sidebarOpen = a.sidebarRect.W == 0
 	a.sidebarManual = true
 	if a.sidebarOpen && a.sidebarWidth > 0 && a.sidebarWidth < sidebarMinWidth {
@@ -49,7 +60,6 @@ func (a *App) frameWorkspaceStatuses() []core.WorkspaceStatus {
 func (a *App) drawTopBar() {
 	r := a.topBarRect
 	a.fill(r, a.styles.Chrome)
-	vs := a.currentView()
 	stats := a.frameGlobalStats()
 
 	x := r.X + 1
@@ -85,6 +95,17 @@ func (a *App) drawTopBar() {
 		}
 		pill(fmt.Sprintf(" %s %d perm ", mark, stats.PendingPermissions), a.styles.WarningPill, a.jumpToPermission)
 	}
+	if doneLabel, donePaneID, isUnread := a.topBarDoneNotice(); doneLabel != "" {
+		targetID := donePaneID
+		unread := isUnread
+		pill(doneLabel, a.styles.SuccessPill, func() {
+			if unread {
+				a.jumpToCompletedAgent(targetID)
+			} else {
+				a.dismissRecentDoneNotice()
+			}
+		})
+	}
 	if stats.UnreadInbox > 0 {
 		mark := "✉"
 		if a.ascii {
@@ -105,9 +126,6 @@ func (a *App) drawTopBar() {
 	if stats.RunningAgents > 0 {
 		pill(fmt.Sprintf(" %s %d active ", spinnerGlyph(a.animFrame, a.ascii), stats.RunningAgents),
 			a.styles.Chrome.Foreground(a.palette.Accent).Bold(true), nil)
-	}
-	if vs.ZoomedPaneID != 0 {
-		pill(" ZOOM ", a.styles.AccentPill, a.toggleZoom)
 	}
 	if n := a.attachedClientCount(); n > 1 {
 		label := fmt.Sprintf(" ⧉ %d clients ", n)
@@ -985,11 +1003,17 @@ func (a *App) drawSidebar() {
 	btnY := r.Y + r.H - 1
 	btnR := core.Rect{X: r.X + 1, Y: btnY, W: max(0, r.W-2), H: 1}
 	a.fill(btnR, a.styles.Raised)
-	lbl := "+ New Workspace  Alt+N"
-	if btnR.W-2 < displayWidth(lbl) {
-		lbl = "+ New Workspace"
+	lbl := "+ Workspace"
+	lblPad := 1
+	lblMaxW := max(0, btnR.W-2)
+	if lblMaxW < displayWidth(lbl) && btnR.W > lblMaxW {
+		lblMaxW = max(0, btnR.W-1)
+		if lblMaxW < displayWidth(lbl) {
+			lblPad = 0
+			lblMaxW = btnR.W
+		}
 	}
-	a.put(btnR.X+1, btnY, max(0, btnR.W-2), a.fit(lbl, max(0, btnR.W-2)), a.styles.Raised.Foreground(a.palette.Accent))
+	a.put(btnR.X+lblPad, btnY, lblMaxW, a.fit(lbl, lblMaxW), a.styles.Raised.Foreground(a.palette.Accent))
 	a.registerClick(btnR, a.openNewWorkspaceModal)
 }
 

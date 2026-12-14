@@ -47,13 +47,13 @@ func TestIdleTerminalPaneIsNotBusyAndDetectedAgentPopulatesSidebarStatus(t *test
 		t.Fatalf("expected RunningCount=0 on fresh idle terminal tab, got %d", statuses[0].RunningCount)
 	}
 
-	// Detected agent sitting idle in foreground: appears in tab/pane status with agent name,
-	// does NOT spin as running, and does mark busy only when external/command is running.
+	// Detected agent without hook: populates auto title / agent name,
+	// but running/busy state is strictly hook-driven (never spins or marks busy without a hook).
 	termPane.SetDetectedAgent(&DetectedTerminalAgent{
 		Agent:         "omp",
 		AgentName:     "OMP",
 		Foreground:    "omp",
-		Running:       false,
+		Running:       true,
 		CommandActive: true,
 		UpdatedAt:     time.Now(),
 	})
@@ -72,13 +72,27 @@ func TestIdleTerminalPaneIsNotBusyAndDetectedAgentPopulatesSidebarStatus(t *test
 		t.Fatalf("expected auto tab title OMP for detected agent, got %q", foundTab.Title)
 	}
 	if foundTab.RunningCount != 0 {
-		t.Fatalf("expected idle detected agent RunningCount=0, got %d", foundTab.RunningCount)
+		t.Fatalf("expected unhooked detected agent RunningCount=0, got %d", foundTab.RunningCount)
 	}
-	if len(foundTab.Panes) != 1 || foundTab.Panes[0].AgentName != "OMP" || foundTab.Panes[0].State != "idle" {
-		t.Fatalf("unexpected PaneStatus for idle OMP: %+v", foundTab.Panes)
+	if mgr.PaneBusy(termPane.ID) || mgr.GlobalStats().RunningAgents != 0 {
+		t.Fatalf("expected unhooked detected agent not busy and RunningAgents=0, got busy=%v stats=%+v", mgr.PaneBusy(termPane.ID), mgr.GlobalStats())
+	}
+	if len(foundTab.Panes) != 1 || foundTab.Panes[0].AgentName != "OMP" || foundTab.Panes[0].State != "" || foundTab.Panes[0].Running {
+		t.Fatalf("unexpected PaneStatus for unhooked OMP: %+v", foundTab.Panes)
 	}
 
-	// Now mark agent actively running -> RunningCount=1 and PaneBusy=true.
+	// Plain terminal command (no agent, no hook) must never report running or busy.
+	termPane.SetDetectedAgent(&DetectedTerminalAgent{
+		Foreground:    "npm",
+		Running:       true,
+		CommandActive: true,
+		UpdatedAt:     time.Now(),
+	})
+	if mgr.PaneBusy(termPane.ID) || mgr.WorkspaceStatuses()[0].RunningCount != 0 || mgr.GlobalStats().RunningAgents != 0 {
+		t.Fatalf("expected plain terminal command ignored for pane running status")
+	}
+
+	// Now mark agent actively running via hook -> RunningCount=1, RunningAgents=1, PaneBusy=true.
 	termPane.SetExternalAgent(&ExternalAgentStatus{
 		Agent:     "claude",
 		State:     "running",

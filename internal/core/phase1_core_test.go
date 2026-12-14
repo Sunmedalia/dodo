@@ -225,3 +225,66 @@ func TestHotReloadAndModelSwitchRebuildCompactionAndFallbacks(t *testing.T) {
 		t.Fatalf("SetNativeProviderModel did not refresh fallback providers: before=%d after=%d", beforeGemini, afterGemini)
 	}
 }
+
+func TestRequestPermissionPreservesFullDetailForLongCommands(t *testing.T) {
+	root := t.TempDir()
+	ctrl := NewAgentController(root, config.Default(), workspace.NewLocalBackend(), nil, nil)
+	defer ctrl.Close()
+
+	longCmd := "rm -rf /tmp/build-cache && " + strings.Repeat("echo step-with-long-argument-segment && ", 15) + "echo FINAL_UNTRUNCATED_MARKER"
+	rawIn, err := json.Marshal(map[string]any{
+		"command": longCmd,
+		"cwd":     root,
+		"risk":    "high",
+		"reason":  "destructive delete",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan acp.RequestPermissionResult, 1)
+	go func() {
+		res, _ := ctrl.RequestPermission(context.Background(), acp.RequestPermissionParams{
+			ToolCall: acp.ToolCallSummary{
+				ToolCallID: "native-cmd-long",
+				Title:      "Run [HIGH]: " + longCmd,
+				Kind:       "execute",
+				RawInput:   rawIn,
+			},
+			Options: []acp.PermissionOption{
+				{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
+				{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce},
+			},
+		})
+		done <- res
+	}()
+
+	var got *PendingPermission
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := ctrl.Snapshot()
+		if len(snap.Permissions) == 1 {
+			got = snap.Permissions[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got == nil {
+		t.Fatal("timed out waiting for pending permission")
+	}
+	if !strings.HasSuffix(got.Detail, "…") {
+		t.Fatalf("expected inline Detail summary to be truncated with ellipsis, got %q", got.Detail)
+	}
+	if got.FullDetail != string(rawIn) {
+		t.Fatalf("expected FullDetail to preserve full RawInput (%d bytes), got %d bytes", len(rawIn), len(got.FullDetail))
+	}
+	if got.Risk != "high" {
+		t.Fatalf("expected extracted Risk='high', got %q", got.Risk)
+	}
+	if !ctrl.ResolvePermission(got.ID, "reject") {
+		t.Fatal("expected ResolvePermission reject to succeed")
+	}
+	res := <-done
+	if res.Outcome.OptionID != "reject_once" {
+		t.Fatalf("unexpected outcome: %+v", res)
+	}
+}

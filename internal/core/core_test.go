@@ -618,3 +618,49 @@ func TestUpdateConfigResetsExistingTerminalDefaultColors(t *testing.T) {
 		t.Fatal("timed out waiting for OSC 11 response")
 	}
 }
+
+func TestCanHidePaneAndFullscreenZoomInvariants(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), SkipTermPTY: true})
+	t.Cleanup(mgr.Close)
+	ws := mgr.ActiveWorkspace()
+	agent := ws.ActivePane()
+
+	// Single pane in single tab: neither closable nor hideable.
+	if mgr.CanHidePane(agent.ID) {
+		t.Fatal("sole pane must not be hideable")
+	}
+	if mgr.CanClosePane(agent.ID) {
+		t.Fatal("sole pane in sole tab must not be closable")
+	}
+
+	// Open second tab -> sole pane in tab 2 is closable (closes tab), but still not hideable.
+	secondPane := mgr.NewWorkspaceTabWithKind(PaneTerminal)
+	if !mgr.CanClosePane(secondPane.ID) {
+		t.Fatal("sole pane in multi-tab workspace should be closable")
+	}
+	if mgr.CanHidePane(secondPane.ID) {
+		t.Fatal("sole visible pane in tab 2 must not be hideable")
+	}
+
+	// Split tab 2 -> both panes become hideable; muxZoom on non-active pane focuses it;
+	// hiding the other pane keeps fullscreen zoom on the zoomed pane.
+	thirdPane, err := mgr.SplitActive(SplitHorizontal, PaneFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !mgr.CanHidePane(secondPane.ID) || !mgr.CanHidePane(thirdPane.ID) {
+		t.Fatal("expected both split panes hideable")
+	}
+	if _, err := mgr.muxZoom(daemon.MuxZoomRequest{Target: mgr.PaneRefByID(secondPane.ID), Mode: "on"}); err != nil {
+		t.Fatalf("muxZoom: %v", err)
+	}
+	if ws.ZoomedPaneID != secondPane.ID || ws.ActivePaneID != secondPane.ID {
+		t.Fatalf("expected muxZoom to zoom and focus p%d, got zoom=%d active=%d", secondPane.ID, ws.ZoomedPaneID, ws.ActivePaneID)
+	}
+	if err := mgr.HidePane(thirdPane.ID); err != nil {
+		t.Fatalf("HidePane: %v", err)
+	}
+	if ws.ZoomedPaneID != secondPane.ID {
+		t.Fatalf("expected hiding sibling pane to keep fullscreen zoom on p%d, got %d", secondPane.ID, ws.ZoomedPaneID)
+	}
+}

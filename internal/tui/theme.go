@@ -510,6 +510,7 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 		// On 8/16-color terminals, Reverse video guarantees legible selection and pills.
 		st.Selection = tcell.StyleDefault.Reverse(true)
 		st.AccentPill = tcell.StyleDefault.Foreground(p.Accent).Reverse(true).Bold(true)
+		st.SuccessPill = tcell.StyleDefault.Foreground(p.Success).Reverse(true).Bold(true)
 		st.WarningPill = tcell.StyleDefault.Foreground(p.Warning).Reverse(true).Bold(true)
 	}
 	return p, st
@@ -577,6 +578,7 @@ func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette,
 	// Reverse video selection & pills guarantee readability on both dark and light outer terminals.
 	st.Selection = tcell.StyleDefault.Reverse(true)
 	st.AccentPill = tcell.StyleDefault.Foreground(p.Accent).Reverse(true).Bold(true)
+	st.SuccessPill = tcell.StyleDefault.Foreground(p.Success).Reverse(true).Bold(true)
 	st.WarningPill = tcell.StyleDefault.Foreground(p.Warning).Reverse(true).Bold(true)
 	return p, st
 }

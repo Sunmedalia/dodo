@@ -197,7 +197,7 @@ func fastSingleWidthGlyph(s string) bool {
 	switch s {
 	case "─", "│", "┃", "━", "╭", "╮", "╰", "╯", "├", "└", "┼", "┬", "┴", "┤",
 		"·", "•", "×", "✕", "✓", "✗", "▸", "▾", "▴", "▶", "↻", "◆", "◇", "Δ",
-		"⇄", "⇅", "‹", "›", "▎", "…", "—", "–", "→", "←", "↔", "↑", "↓":
+		"⇄", "⇅", "⤢", "‹", "›", "▎", "…", "—", "–", "→", "←", "↔", "↑", "↓":
 		return true
 	}
 	return false
@@ -395,15 +395,23 @@ func (a *App) splitDropdownAnchoredIn(r core.Rect) bool {
 
 func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int, attn PaneAttention) core.Rect {
 	const (
-		controlW   = 3 // " ◫ " / " ⊟ " / " × " (3-cell click target)
-		controlGap = 1 // frame-line segment separating split group from close
+		controlW   = 3 // " ◫ " / " ⊟ " / " ⤢ " / " × " (3-cell click target)
+		controlGap = 1 // frame-line segment separating layout actions from close
 	)
-	// Header layout:  ─ ◫  ⊟ ─ × ╮
-	// Split actions sit together as one group; a short frame segment sets the
-	// destructive close action apart.
+	// Header layout:  ─ ◫  ⊟  ⤢ ─ × ╮
+	// Split & fullscreen actions sit together as one group; a short frame
+	// segment sets the destructive close action apart.
 	showClose := closable && r.W >= 14 && r.H >= 3
 	controlsW := 0
 	if showClose {
+		controlsW += controlW
+	}
+	// Fullscreen toggle is available on any workbench pane with room.
+	showZoom := paneID > 0 && r.W-controlsW >= 14 && r.H >= 3
+	if showZoom {
+		if controlsW > 0 {
+			controlsW += controlGap
+		}
 		controlsW += controlW
 	}
 	// While this pane's split dropdown is open the modal steals focus; keep the
@@ -412,7 +420,7 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 	// Split buttons only on the focused pane keep unfocused headers quiet.
 	showSplit := (focused || splitMenuHere) && r.W-controlsW >= 16 && r.H >= 3
 	if showSplit {
-		if controlsW > 0 {
+		if !showZoom && controlsW > 0 {
 			controlsW += controlGap
 		}
 		controlsW += 2 * controlW
@@ -448,10 +456,10 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			paneID: paneID,
 		})
 	}
-	rightGlyph, downGlyph, closeGlyph := "◫", "⊟", "×"
+	rightGlyph, downGlyph, zoomGlyph, closeGlyph := "◫", "⊟", "⤢", "×"
 	if a.ascii {
 		// "=" not "-": a "-" would read as part of the "---" frame line.
-		rightGlyph, downGlyph, closeGlyph = "|", "=", "x"
+		rightGlyph, downGlyph, zoomGlyph, closeGlyph = "|", "=", "Z", "x"
 	}
 	frameSt := a.styles.Border
 	if frameFocused {
@@ -478,10 +486,25 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			})
 			x += controlW
 		}
-		if showClose {
-			a.put(x, r.Y, 1, a.glyphs().h, frameSt)
-			x += controlGap
+	}
+	if showZoom {
+		isZoomed := a.curView.ZoomedPaneID == paneID
+		zoomGlyphSt := a.styles.Muted.Bold(true)
+		if frameFocused {
+			zoomGlyphSt = a.styles.Accent.Bold(true)
 		}
+		a.drawPaneControlButton(x, r.Y, zoomGlyph, frameSt, zoomGlyphSt, isZoomed, a.styles.AccentPill)
+		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
+			if a.focusPane(paneID) {
+				a.SyncFocusWithActivePane()
+				a.toggleZoom()
+			}
+		})
+		x += controlW
+	}
+	if (showSplit || showZoom) && showClose {
+		a.put(x, r.Y, 1, a.glyphs().h, frameSt)
+		x += controlGap
 	}
 	if showClose {
 		a.drawPaneControlButton(x, r.Y, closeGlyph, frameSt, a.styles.Muted.Bold(true), false, tcell.Style{})
@@ -759,6 +782,7 @@ var asciiUIReplacer = strings.NewReplacer(
 	"▤", "t",
 	"◫", "|",
 	"⊟", "-",
+	"⤢", "Z",
 	"⇄", "<->",
 	"⌕", "/",
 	"‹", "<",

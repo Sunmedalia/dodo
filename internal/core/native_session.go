@@ -309,6 +309,7 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 			a.state = "cancelled"
 		case acp.StopReasonEndTurn:
 			a.state = "completed"
+			a.completedAt = time.Now()
 		case "error":
 			a.state = "error"
 		default:

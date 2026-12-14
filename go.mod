@@ -10,7 +10,6 @@ require (
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/gdamore/tcell/v3 v3.6.0
 	github.com/rivo/uniseg v0.4.7
-	github.com/sourcegraph/jsonrpc2 v0.2.1
 	golang.org/x/sys v0.49.0
 	golang.org/x/text v0.42.0
 )

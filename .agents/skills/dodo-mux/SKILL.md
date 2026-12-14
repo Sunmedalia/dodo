@@ -35,7 +35,7 @@ For external CLI agent hook bridging (`dodo hook`) and shared multi-harness mess
 | Stateful shell command (keeps `cd`, `export`, venv) | `dodo mux exec --in-pane --create -t <pane> --json "<cmd>"` |
 | Background dev server / watcher / interactive TUI | `dodo mux split -v -k terminal --title srv -d` → `send -t srv "<cmd>" Enter --wait-match "<ready-re>" --timeout 30s --capture` |
 | Drive a peer CLI agent inside a terminal pane | `dodo mux send -t agent:claude --paste --enter --delay 80ms "<prompt>" --stable 2s --timeout 2m --capture` |
-| Drive a Dodo Agent pane (Native / ACP) | `dodo mux send -t agent "<prompt>" --wait-idle --wait-permission --timeout 5m --capture --json` |
+| Drive a Dodo Agent pane | `dodo mux send -t agent "<prompt>" --wait-idle --wait-permission --timeout 5m --capture --json` |
 | Unblock an Agent waiting on permission | `dodo mux permissions --json` → `dodo mux approve --id <perm-id> --allow` (or `--always` / `--deny` / `--cancel`) |
 | Parallel isolated branch work | `dodo mux new-workspace --worktree <slug> --kind terminal --json` |
 | Watch without polling | `dodo mux wait` (exit `124` on timeout), `dodo mux events --json`, or `dodo mux follow -t <pane>` |
@@ -134,4 +134,4 @@ dodo mux follow -t srv --no-snapshot --timeout 30s
 5. **Always bound waits with `--timeout`** and handle exit code `124` explicitly (remember timeout `--json` emits flat `MuxWaitResponse`).
 6. **Prefer `exec` over `send`** for non-interactive commands unless you need persistent shell state (`exec --in-pane`) or an interactive PTY (`send` + `wait`).
 
-For the full list of subcommands, flags, tmux key specs, batch JSONL format, JSON schemas, and headless `--agent-run` / `--acp-serve` options, read [references/commands.md](references/commands.md).
+For the full list of subcommands, flags, tmux key specs, batch JSONL format, JSON schemas, and headless `--agent-run` options, read [references/commands.md](references/commands.md).

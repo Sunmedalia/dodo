@@ -210,8 +210,7 @@ func (a *App) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.Rect, focuse
 		badgeSt = a.styles.Info
 	}
 
-	closable := len(a.curView.LeafIDs) > 1
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
+	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, true, p.ID)
 	if inner.W < 8 || inner.H < 4 {
 		return
 	}

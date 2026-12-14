@@ -117,22 +117,12 @@ func BuildJSONSchema() map[string]any {
 		},
 	}
 
-	acpAgentSchema := map[string]any{
+	externalAgentHookSchema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"name":                      map[string]any{"type": "string"},
-			"command":                   map[string]any{"type": "string"},
-			"args":                      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"env":                       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Subprocess environment variables; supports ${env:VAR} and ${secret:KEY}"},
-			"initTimeoutSec":            map[string]any{"type": "integer", "minimum": 0, "maximum": 120, "default": 20},
-			"permissionTimeoutSec":      map[string]any{"type": "integer", "minimum": 0, "maximum": 3600, "default": 600},
-			"sensitiveFilePolicy":       map[string]any{"type": "string", "enum": []string{"confirm", "block", "allow"}, "default": "confirm"},
-			"enableFS":                  map[string]any{"type": "boolean", "default": true},
-			"enableTerminal":            map[string]any{"type": "boolean", "default": true},
-			"requireTerminalPermission": map[string]any{"type": "boolean", "default": true},
-			"hooks":                     map[string]any{"type": "array", "items": hookSchema},
-			"inheritHooks":              map[string]any{"type": "boolean", "default": false},
-			"disabled":                  map[string]any{"type": "boolean", "default": false},
+			"hooks":        map[string]any{"type": "array", "items": hookSchema},
+			"inheritHooks": map[string]any{"type": "boolean", "default": false},
+			"disabled":     map[string]any{"type": "boolean", "default": false},
 		},
 	}
 
@@ -159,7 +149,6 @@ func BuildJSONSchema() map[string]any {
 			"multiClientMode":            map[string]any{"type": "string", "enum": []string{"mirror", "independent"}, "default": "mirror", "description": "Multi-client view synchronization mode"},
 			"extraPaths":                 propFromMeta("extraPaths", map[string]any{"items": map[string]any{"type": "string"}}),
 			"tools":                      propFromMeta("tools", map[string]any{"additionalProperties": map[string]any{"type": "string"}}),
-			"defaultAgent":               propFromMeta("defaultAgent", nil),
 			"secretBackend":              propFromMeta("secretBackend", nil),
 			"keybindings":                map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 			"worktree": map[string]any{
@@ -254,8 +243,8 @@ func BuildJSONSchema() map[string]any {
 			},
 			"agents": map[string]any{
 				"type":                 "object",
-				"description":          "External ACP agent configurations keyed by agent ID",
-				"additionalProperties": acpAgentSchema,
+				"description":          "Per-external-CLI-agent hook policies keyed by agent ID (e.g. claude, codex, gemini)",
+				"additionalProperties": externalAgentHookSchema,
 			},
 			"nativeAgent": map[string]any{
 				"type":        "object",

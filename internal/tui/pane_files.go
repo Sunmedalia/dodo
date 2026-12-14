@@ -259,8 +259,7 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badgeSt = a.styles.Warning.Bold(true)
 	}
 
-	closable := len(a.curView.LeafIDs) > 1
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, closable, p.ID)
+	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, true, p.ID)
 	if inner.W < 6 || inner.H < 2 {
 		return
 	}

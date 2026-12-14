@@ -394,9 +394,8 @@ func LoadWorkbenchSnapshot(path string) (daemon.WorkbenchSnapshot, error) {
 
 // RestoreOptions customizes how RestoreWorkbenchSnapshot reconstructs state.
 type RestoreOptions struct {
-	// AsyncAgents runs potentially slow agent switches, session resumes (e.g.
-	// external ACP LoadSession), and git branch probes in a background goroutine
-	// so daemon startup never blocks SignalReady().
+	// AsyncAgents runs potentially slow session resumes and git branch probes in
+	// a background goroutine so daemon startup never blocks SignalReady().
 	AsyncAgents bool
 }
 

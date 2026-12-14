@@ -1,6 +1,6 @@
 // Package review implements a pure-Go multi-file diff/hunk engine, word-level
 // diff spans, snapshot baselines, and self-write filtering for reviewing
-// external and ACP agent edits across a workspace.
+// built-in and external CLI agent edits across a workspace.
 package review
 
 import (

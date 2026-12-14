@@ -1,4 +1,4 @@
-// Package workspace provides local filesystem, search, git, ACP, and terminal
+// Package workspace provides local filesystem, search, git, and terminal
 // services for the dodo workbench and native agent harness.
 package workspace
 
@@ -7,7 +7,6 @@ import (
 	"os"
 	"time"
 
-	"dodo/internal/acp"
 	"dodo/internal/config"
 	gitservice "dodo/internal/git"
 	"dodo/internal/search"
@@ -188,9 +187,6 @@ type Backend interface {
 	GitReadBaseContent(ctx context.Context, root, relPath string) (string, bool, error)
 	GitReadReviewBase(ctx context.Context, root, relPath string, fromHEAD bool) (string, bool, error)
 	GitDiff(ctx context.Context, root string, f gitservice.File, staged bool) (string, error)
-
-	// External ACP Agents
-	StartACP(ctx context.Context, opts acp.StartOptions, handler acp.HostHandler) (*acp.Client, error)
 
 	// Integrated Terminal
 	StartTerminal(ctx context.Context, shell, dir string, w, h int, onOutput func([]byte), onExit func(error)) (*terminal.Session, error)

@@ -449,7 +449,7 @@ AI Agent & Workbench Control:
 
 Layout, Tabs, Hide-Keepalive & Workspace Control:
   split (sp)          Split a pane (-x/--horizontal|-v/--vertical, -k terminal|agent|files|diff, -c dir, --title, --ratio, -b, -d, [cmd])
-  new-workspace       Create a workspace (-n title, -w/--worktree slug, --agent, --kind)
+  new-workspace       Create a workspace (-n title, -w/--worktree slug, --kind)
   new-tab             Create a tab in a workspace (-w, -k, --title, -d)
   switch-tab          Switch active tab (-w, <tN|wN:tN|tb_<hex>|title|next|prev>)
   rename-tab          Rename a tab (-w, --tab, <title>)

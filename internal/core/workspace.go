@@ -2280,9 +2280,7 @@ func (m *WorkspaceManager) GlobalStats() GlobalStats {
 				}
 				g.PendingPermissions += len(as.Permissions)
 			}
-			ext := p.ExternalAgentStatus()
-			det := p.DetectedAgentStatus()
-			if ext != nil {
+			if ext := p.ExternalAgentStatus(); ext != nil {
 				g.ActiveAgents++
 				switch ext.State {
 				case "running":
@@ -2290,18 +2288,6 @@ func (m *WorkspaceManager) GlobalStats() GlobalStats {
 				case "permission":
 					g.PendingPermissions++
 				}
-				if ext.State != "permission" && det.IsScreenBlocked() {
-					g.PendingPermissions++
-				}
-			} else if det != nil && det.Agent != "" {
-				g.ActiveAgents++
-				if det.IsScreenBlocked() {
-					g.PendingPermissions++
-				} else if det.Running {
-					g.RunningAgents++
-				}
-			} else if det.IsScreenBlocked() {
-				g.PendingPermissions++
 			}
 			if p.Kind == PaneTerminal {
 				g.Terminals += len(p.Terms)
@@ -3052,6 +3038,47 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 	}
 	leaves := tab.Layout.LeafIDs()
 	if len(leaves) <= 1 {
+		// Promote the first valid hidden pane if this tab still has hidden panes.
+		if len(tab.Hidden) > 0 {
+			var promoted *HiddenPane
+			for len(tab.Hidden) > 0 {
+				cand := tab.Hidden[0]
+				tab.Hidden = tab.Hidden[1:]
+				if cand != nil && ws.Panes[cand.PaneID] != nil {
+					promoted = cand
+					break
+				}
+			}
+			if promoted != nil {
+				delete(ws.Panes, paneID)
+				tab.Layout = &LayoutNode{PaneID: promoted.PaneID}
+				tab.ActivePaneID = promoted.PaneID
+				tab.ZoomedPaneID = 0
+				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID})
+				go closePaneResources(p)
+				return nil
+			}
+		}
+		// If this pane is the sole pane in its tab and other tabs exist, close the tab.
+		if len(ws.tabs) > 1 {
+			idx := -1
+			for i, t := range ws.tabs {
+				if t == tab {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				delete(ws.Panes, paneID)
+				ws.tabs = append(ws.tabs[:idx], ws.tabs[idx+1:]...)
+				if tab == ws.WorkspaceTab {
+					ws.WorkspaceTab = ws.tabs[min(idx, len(ws.tabs)-1)]
+				}
+				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID})
+				go closePaneResources(p)
+				return nil
+			}
+		}
 		return fmt.Errorf("cannot close the only pane in workspace")
 	}
 	newRoot, ok := RemoveLeaf(tab.Layout, paneID)
@@ -3060,7 +3087,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 	}
 	delete(ws.Panes, paneID)
 	tab.Layout = newRoot
-	if tab.ZoomedPaneID == paneID || len(tab.Layout.LeafIDs()) <= 1 {
+	if tab.ZoomedPaneID == paneID || (tab.ZoomedPaneID > 0 && tab.Layout.FindLeaf(tab.ZoomedPaneID) == nil) {
 		tab.ZoomedPaneID = 0
 	}
 	if tab.ActivePaneID == paneID {
@@ -3226,19 +3253,6 @@ func (m *WorkspaceManager) JumpToPendingPermission() (*Workspace, *Pane, *Pendin
 						ToolName:  ext.Tool,
 						Title:     title,
 						CreatedAt: ext.UpdatedAt,
-					}
-					m.focusPaneLocked(ws, p)
-					tab.ZoomedPaneID = 0
-					m.mu.Unlock()
-					m.emitChange()
-					return ws, p, perm
-				}
-				if blocked, src, _, summary, agName, permID := paneBlockStatus(p); blocked && src == "screen" {
-					perm := &PendingPermission{
-						ID:        permID,
-						AgentName: agName + " · screen",
-						Title:     summary,
-						CreatedAt: time.Now(),
 					}
 					m.focusPaneLocked(ws, p)
 					tab.ZoomedPaneID = 0

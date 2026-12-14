@@ -12,7 +12,7 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 - [Workspace 与 Git Worktree](#workspace-与-git-worktree)
 - [后台守护进程](#后台守护进程)
 - [`dodo mux` 自动化](#dodo-mux-自动化)
-- [无头运行与 ACP 服务端](#无头运行与-acp-服务端)
+- [无头运行](#无头运行)
 - [配置](#配置)
 
 ---
@@ -195,11 +195,10 @@ Diff 审阅基线绑定到当时的 checkout（HEAD 与分支）。如果在终�
 
 ## Agent
 
-### 切换 Agent、模型与 API Key
+### 模型与 API Key
 
-- **dodo**（ID `dodo`，旧 ID `dodo-native` 仍兼容）是内置的纯 Go Agent，支持 Anthropic、OpenAI、Gemini、DeepSeek，以及 Ollama 等 OpenAI 兼容服务。
-- **ACP Agent**：Claude Code、Codex、Gemini CLI 等，通过 ACP v1 接入，需要在 `PATH` 中安装对应的适配器（如 `claude-agent-acp`、`codex-acp`）。`dodo --doctor` 会检查它们是否可用。
-- `/agent` 或命令面板 **Switch Agent** 切换 Agent；`/model` 选择 dodo 的 Provider 与模型；`/apikey` 保存 API Key。
+- **dodo** 是内置的纯 Go Agent，支持 Anthropic、OpenAI、Gemini、DeepSeek，以及 Ollama 等 OpenAI 兼容服务。
+- `/model` 选择 Provider 与模型；`/apikey` 保存 API Key；外部 CLI Agent（Claude Code、Codex、Gemini CLI 等）可在 Terminal 面板中直接运行并通过 `dodo hook` 桥接状态。
 
 ### 模式
 
@@ -219,7 +218,6 @@ Diff 审阅基线绑定到当时的 checkout（HEAD 与分支）。如果在终�
 | 命令 | 功能 |
 |---|---|
 | `/mode` | 切换或设置模式 |
-| `/agent` | 切换 Agent |
 | `/model` | 选择 Provider 与模型 |
 | `/apikey` | 配置 API Key |
 | `/worktree` | 新建 Git Worktree Workspace |
@@ -240,7 +238,7 @@ Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，顶栏和
 
 ## Workspace 与 Git Worktree
 
-`Alt+N`（或 `/worktree`、侧栏底部 `+ New Workspace`）提供两种 Workspace：
+`Alt+N`（或 `/worktree`、侧栏底部 `+ Workspace`）提供两种 Workspace：
 
 - **Git Worktree Workspace**（推荐）：在 `<仓库>/.worktrees/<名称>` 下创建独立工作树和 `dodo/<名称>` 分支。终端工作目录、Files 预览与 Diff 基线都限定在这个工作树内，多个 Agent 可以并行修改而互不干扰。在受信任的仓库中，可通过 `.dodo/config.jsonc` 配置 `worktree.copyFiles`（如 `[".env", ".env.local"]`，自动防路径穿越与 symlink 逃逸）、`worktree.setup`（创建后自动初始化，支持 `DODO_REPO_ROOT`/`DODO_WORKTREE_ROOT`/`DODO_WORKTREE_BRANCH`/`DODO_WORKSPACE_REF` 环境变量）与 `worktree.teardown`（删除前清理）。
 - **Shared Workspace**：与主仓库共享同一目录，适合不需要隔离的辅助工作。
@@ -257,7 +255,7 @@ dodo --list-daemons         # 列出运行中的守护进程与已连接终端�
 dodo mux ls --daemons       # 同上，支持 --json 输出完整状态
 dodo --remote user@host /srv/repo   # 通过 SSH 桥接附着（或自动拉起）远端守护进程，零新增公网端口
 dodo mux --remote user@host ps      # 任意 dodo mux 命令均支持 --remote 通过 SSH 控制远端工作台
-dodo search-sessions "jwt" --all    # 跨会话全文搜索内置与 ACP Agent 历史记录（支持 --role / --regex / --since / --json）
+dodo search-sessions "jwt" --all    # 跨会话全文搜索内置 dodo Agent 历史记录（支持 --role / --regex / --since / --json）
 dodo --kill-daemon .        # 停止当前目录的守护进程（--force 强制）
 dodo --kill-all-daemons     # 停止所有守护进程
 ```
@@ -304,15 +302,14 @@ dodo mux batch < ops.jsonl                         # 单连接批量执行多条
 
 目标（`-t`）写法：留空 / `active` / `.` 表示当前面板（在 dodo 终端与内置 Agent 子进程内默认注入 `$DODO_DAEMON_SOCK` / `$DODO_PANE_REF` / `$DODO_PANE_UID` / `$DODO_WORKSPACE_REF`）；**规范稳定句柄**为带作用域的 `w1:t1:p2`（以及 `w1:t1`、`w1`）或跨重启持久化的不透明 UID（`pn_<hex>`、`tb_<hex>`、`ws_<hex>`）；`last` / `next` / `prev` / `left` / `right` / `up` / `down` 表示相对/方向定位；`term` / `agent` / `diff` / `files` 会依次检索当前 Tab 可见面板、隐藏保活面板、其他 Tab 与其他 Workspace；`ws:pane` 支持跨工作区定位（如 `w1:term`、`fix-auth:t2:p3`）；还支持 `uid:`、`ref:`、`title:`、`cwd:`、`agent:`、`state:busy|idle|perm|hidden` 谓词选择器。
 
-## 无头运行与 ACP 服务端
+## 无头运行
 
 ```sh
-dodo --doctor                                   # 检查工具链、内置 dodo 与 ACP Agent
+dodo --doctor                                   # 检查工具链与内置 dodo Agent
 dodo --agent-run "explain main.go"              # 无头运行一次内置 dodo
 dodo --agent-run "fix the failing test" \
      --agent-mode auto --agent-auto-approve \
      --agent-max-steps 50 --agent-max-cost 2 --agent-timeout 30m --agent-json
-dodo --acp-serve                                # 以 ACP v1 stdio 服务端暴露内置 dodo
 ```
 
 `--agent-run` 的退出码：`0` 完成，`1` 出错，`2` 取消、达到步数或预算上限、`max_tokens` 或模型拒绝。`--agent-provider` / `--agent-model` 可临时覆盖模型；`--agent-trust-workspace-mcp` 允许启动工作区里 `.dodo/mcp.json` / `.mcp.json` 声明的 MCP 服务器。
@@ -336,14 +333,13 @@ dodo --acp-serve                                # 以 ACP v1 stdio 服务端暴�
 | `activityIcons` | `auto`（默认，按终端能力选择）/ `nerd` / `unicode` / `ascii`；终端字体缺少符号时用 `ascii` |
 | `shell` / `shellArgs` | 终端面板使用的 shell |
 | `terminalScrollback` | 终端回滚行数（默认 10000，修改或热重载后会即时作用于运行中的终端） |
-| `extraPaths` | 查找外部工具（`git`、`rg`、`gh`、ACP 适配器及内置 Agent 命令）时额外搜索的目录，支持在 Settings 中热修改 |
-| `tools` | 按工具 ID 显式覆盖可执行文件路径（如 `git`、`rg`、`gh`、`acp:claude`），支持在 Settings → General & Workbench → Tool Path Overrides 中管理 |
+| `extraPaths` | 查找外部工具（`git`、`rg`、`gh` 及内置 Agent 命令）时额外搜索的目录，支持在 Settings 中热修改 |
+| `tools` | 按工具 ID 显式覆盖可执行文件路径（如 `git`、`rg`、`gh`），支持在 Settings → General & Workbench → Tool Path Overrides 中管理 |
 | `keybindings` | 全局快捷键自定义映射（`"<按键>": "<命令ID>"`，设为空字符串 `""` 可解绑默认快捷键，例如 `{"alt+t": "", "ctrl+alt+t": "pane.terminal", "f9": "app.settings"}`）。修改后会实时反映在命令面板的快捷键徽标中 |
 | `worktree` | Git Worktree 生命周期（仅受信任项目生效）：`copyFiles`（如 `[".env", ".env.local"]`）、`setup`（创建后脚本）、`teardown`（删除前脚本）、`setupTimeoutSec` / `teardownTimeoutSec` |
 | `scripts` | 项目快捷命令（仅受信任项目生效）：支持字符串简写（`"test": "go test ./..."`）或对象（`cmd`/`cwd`/`env`/`mode`: `once`/`service`/`popup`/`title`）；支持在 `Ctrl+K` 命令面板与 `dodo mux scripts` / `run-script` 中一键执行，并自动只读发现 `package.json` / `Makefile` 目标 |
 | `agentReview.defaultViewMode` | Diff 审阅默认视图模式（`unified` / `split`） |
-| `defaultAgent` | 新 Agent 面板默认使用的 Agent（默认 `dodo`） |
-| `agents.<id>` | ACP Agent 定义：`command`、`args`、`sensitiveFilePolicy`（`confirm` / `block` / `allow`）、`permissionTimeoutSec` |
+| `agents.<id>` | 外部终端 CLI Agent（如 `claude`、`codex`、`gemini`）在 `dodo hook` 下的钩子策略：`hooks`、`inheritHooks`、`disabled` |
 | `nativeAgent.defaultProvider` / `defaultModel` / `defaultMode` | dodo 默认的 Provider、模型与模式 |
 | `nativeAgent.providers.<id>` | Provider 定义：`kind`（`anthropic` / `openai-chat` / `openai-responses` / `gemini`）、`baseURL`、`apiKeyEnv`、`defaultModel`、`models`、`headers` |
 | `nativeAgent.maxStepsPerTurn` / `maxCostUSDPerTurn` | 每轮步数与费用上限，`0` 表示不限 |

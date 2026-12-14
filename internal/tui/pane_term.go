@@ -38,10 +38,10 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			custom = true
 		}
 		if !custom {
-			if det != nil && det.AgentName != "" {
-				label = det.AgentName
-			} else if ext != nil && ext.Agent != "" {
+			if ext != nil && ext.Agent != "" {
 				label = ext.Agent
+			} else if det != nil && det.AgentName != "" {
+				label = det.AgentName
 			}
 		}
 		title = "› " + label
@@ -56,7 +56,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	if focused && tab != nil {
 		tab.UnreadAlert.Store(false)
 	}
-	badge := "idle"
+	badge := ""
 	badgeSt := a.styles.Muted
 	var tabExited bool
 	var tabExitCode int
@@ -122,50 +122,13 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			badge = ext.Agent + " idle"
 			badgeSt = a.styles.Muted
 		}
-	} else if tab != nil && tab.Session != nil && tab.Session.ProgressState().State != terminal.ProgressHidden {
-		prog := tab.Session.ProgressState()
-		switch prog.State {
-		case terminal.ProgressIndeterminate:
-			if det != nil && det.AgentName != "" {
-				badge = spinnerGlyph(a.animFrame, a.ascii) + " " + det.AgentName
-			} else {
-				badge = spinnerGlyph(a.animFrame, a.ascii) + " busy"
-			}
-			badgeSt = a.styles.Accent.Bold(true)
-		case terminal.ProgressError:
-			badge = fmt.Sprintf("err %d%%", prog.Percent)
-			badgeSt = a.styles.Danger.Bold(true)
-		case terminal.ProgressPaused:
-			badge = fmt.Sprintf("paused %d%%", prog.Percent)
-			badgeSt = a.styles.Warning
-		default:
-			badge = fmt.Sprintf("%d%%", prog.Percent)
-			badgeSt = a.styles.Accent.Bold(true)
-		}
-	} else if det != nil && det.CommandActive {
-		if det.AgentName != "" {
-			if det.Running {
-				badge = spinnerGlyph(a.animFrame, a.ascii) + " " + det.AgentName
-				badgeSt = a.styles.Accent.Bold(true)
-			} else {
-				badge = det.AgentName + " idle"
-				badgeSt = a.styles.Success
-			}
-		} else if det.Foreground != "" {
-			badge = spinnerGlyph(a.animFrame, a.ascii) + " " + det.Foreground
-			badgeSt = a.styles.Accent
-		} else {
-			badge = spinnerGlyph(a.animFrame, a.ascii) + " running"
-			badgeSt = a.styles.Accent
-		}
 	}
 
 	var inner core.Rect
 	if a.curView.Floating != nil && a.curView.Floating.Pane == p && ws != nil {
 		inner = a.drawFloatingPaneFrame(r, title, badge, badgeSt, focused, ws.ID)
 	} else {
-		closable := len(a.curView.LeafIDs) > 1
-		inner = a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, p.ID, a.paneAttentionFor(p.ID))
+		inner = a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
 	}
 	if inner.W < 2 || inner.H < 2 {
 		if a.paneContentRects != nil {

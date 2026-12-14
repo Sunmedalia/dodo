@@ -925,6 +925,9 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 			baseAgents = DefaultAgents()
 		}
 		merged := cloneAgentsMap(baseAgents)
+		if merged == nil {
+			merged = make(map[string]AgentConfig, len(rawAgents))
+		}
 		defaults := DefaultAgents()
 		for key, itemRaw := range rawAgents {
 			ag, existed := merged[key]

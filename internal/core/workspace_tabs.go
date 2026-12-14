@@ -3,8 +3,6 @@ package core
 import (
 	"fmt"
 	"strings"
-
-	"dodo/internal/terminal"
 )
 
 // PaneStatus summarizes one pane inside a workspace tab for sidebar and tab UI.
@@ -120,6 +118,8 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 			case as.State == "error":
 				ps.State = "error"
 				hasError = true
+			case as.State == "completed":
+				ps.State = "done"
 			default:
 				ps.State = "idle"
 			}
@@ -131,91 +131,39 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 			if t := strings.TrimSpace(tab.Title); t != "" && tab.CustomTitle {
 				ps.Title = t
 			}
-			sess := tab.Session
-			exited := tab.Exited
 			tab.VTMu.Unlock()
-			var prog terminal.ProgressInfo
-			if sess != nil && !exited {
-				prog = sess.ProgressState()
-			}
-			ext := p.ExternalAgentStatus()
-			det := p.DetectedAgentStatus()
-			if det != nil && det.Agent != "" {
-				ps.AgentID = det.Agent
-				ps.AgentName = displayAgentLabel(det.Agent, det.AgentName)
-			} else if ext != nil && ext.Agent != "" {
-				ps.AgentID = ext.Agent
-				ps.AgentName = displayAgentLabel(ext.Agent, "")
-			}
-			if ps.AgentName != "" && (ps.Title == "Term" || ps.Title == "") {
-				ps.Title = ps.AgentName
-			}
-			switch {
-			case ext != nil && ext.State == "permission":
-				ps.Tool = ext.Tool
+		}
+		ext := p.ExternalAgentStatus()
+		det := p.DetectedAgentStatus()
+		if ext != nil && ext.Agent != "" {
+			ps.AgentID = ext.Agent
+			ps.AgentName = displayAgentLabel(ext.Agent, "")
+		} else if det != nil && det.Agent != "" {
+			ps.AgentID = det.Agent
+			ps.AgentName = displayAgentLabel(det.Agent, det.AgentName)
+		}
+		if ps.AgentName != "" && (ps.Title == "Term" || ps.Title == "") {
+			ps.Title = ps.AgentName
+		}
+		// Terminal pane running/permission/error/done state is driven strictly by
+		// explicit agent hooks; plain terminal commands and PTY heuristics are ignored.
+		if ext != nil {
+			ps.Tool = ext.Tool
+			switch ext.State {
+			case "permission":
 				ps.State = "permission"
 				permCount = 1
-			case det.IsScreenBlocked():
-				ps.State = "permission"
-				permCount = 1
-			case ext != nil:
-				ps.Tool = ext.Tool
-				switch ext.State {
-				case "running":
-					ps.State = "running"
-					ps.Running = true
-					runningCount = 1
-				case "error":
-					ps.State = "error"
-					hasError = true
-				case "completed":
-					ps.State = "done"
-				case "idle":
-					ps.State = "idle"
-				}
-			case prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal:
+			case "running":
 				ps.State = "running"
 				ps.Running = true
 				runningCount = 1
-			case det != nil && det.CommandActive:
-				if det.Agent != "" {
-					if det.Running {
-						ps.State = "running"
-						ps.Running = true
-						runningCount = 1
-					} else {
-						ps.State = "idle"
-					}
-				} else {
-					ps.State = "running"
-					ps.Running = true
-					runningCount = 1
-				}
-			}
-		} else {
-			if ext := p.ExternalAgentStatus(); ext != nil {
-				ps.AgentID = ext.Agent
-				ps.AgentName = displayAgentLabel(ext.Agent, "")
-				if ps.AgentName != "" {
-					ps.Title = ps.AgentName
-				}
-				ps.Tool = ext.Tool
-				switch ext.State {
-				case "running":
-					ps.State = "running"
-					ps.Running = true
-					runningCount = 1
-				case "permission":
-					ps.State = "permission"
-					permCount = 1
-				case "error":
-					ps.State = "error"
-					hasError = true
-				case "completed":
-					ps.State = "done"
-				case "idle":
-					ps.State = "idle"
-				}
+			case "error":
+				ps.State = "error"
+				hasError = true
+			case "completed":
+				ps.State = "done"
+			case "idle":
+				ps.State = "idle"
 			}
 		}
 	case PaneDiff:
@@ -327,11 +275,11 @@ func tabBaseTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
 		}
 		return "Agent"
 	case PaneTerminal:
-		if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
-			return displayAgentLabel(det.Agent, det.AgentName)
-		}
 		if ext := p.ExternalAgentStatus(); ext != nil && ext.Agent != "" {
 			return displayAgentLabel(ext.Agent, "")
+		}
+		if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
+			return displayAgentLabel(det.Agent, det.AgentName)
 		}
 		return "Term"
 	case PaneDiff:
@@ -420,7 +368,7 @@ func (m *WorkspaceManager) ActiveWorkspaceTabID() (workspaceID, tabID int) {
 	return ws.ID, ws.WorkspaceTab.ID
 }
 
-// TabActivity reports whether closing tabID would stop a running agent or live shell.
+// TabActivity reports whether closing tabID would stop a running agent turn or pending permission.
 func (m *WorkspaceManager) TabActivity(workspaceID, tabID int) (busy bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -441,7 +389,7 @@ func (m *WorkspaceManager) TabActivity(workspaceID, tabID int) (busy bool) {
 	return false
 }
 
-// WorkspaceActivity reports whether closing the workspace would stop a running agent or live shell.
+// WorkspaceActivity reports whether closing the workspace would stop a running agent turn or pending permission.
 func (m *WorkspaceManager) WorkspaceActivity(workspaceID int) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -457,14 +405,35 @@ func (m *WorkspaceManager) WorkspaceActivity(workspaceID int) bool {
 	return false
 }
 
-// CanClosePane reports whether paneID can currently be closed without violating
-// the invariant that a tab keeps at least one visible pane.
+// CanHidePane reports whether paneID is currently visible and can be hidden
+// without leaving its tab with zero visible panes.
+func (m *WorkspaceManager) CanHidePane(paneID int) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil && p.tab != nil {
+			return p.tab.hiddenIndex(paneID) < 0 && len(p.tab.Layout.LeafIDs()) > 1
+		}
+	}
+	return false
+}
+
+// CanClosePane reports whether paneID can currently be closed without closing
+// the sole remaining pane in the workspace.
 func (m *WorkspaceManager) CanClosePane(paneID int) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, ws := range m.workspaces {
-		if p := ws.Panes[paneID]; p != nil {
-			return p.tab.hiddenIndex(paneID) >= 0 || len(p.tab.Layout.LeafIDs()) > 1
+		if p := ws.Panes[paneID]; p != nil && p.tab != nil {
+			if p.tab.hiddenIndex(paneID) >= 0 || len(p.tab.Layout.LeafIDs()) > 1 || len(ws.tabs) > 1 {
+				return true
+			}
+			for _, h := range p.tab.Hidden {
+				if h != nil && ws.Panes[h.PaneID] != nil {
+					return true
+				}
+			}
+			return false
 		}
 	}
 	return false
@@ -478,7 +447,7 @@ func (m *WorkspaceManager) CanCloseWorkspaceTab(workspaceID, tabID int) bool {
 	return idx >= 0 && len(ws.tabs) > 1
 }
 
-// PaneBusy reports whether closing paneID would stop a running agent turn, pending permission, or active terminal command.
+// PaneBusy reports whether closing paneID would stop a running agent turn or pending agent permission.
 func (m *WorkspaceManager) PaneBusy(paneID int) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -502,21 +471,6 @@ func paneBusy(p *Pane) bool {
 	}
 	if ext := p.ExternalAgentStatus(); ext != nil {
 		if ext.State == "running" || ext.State == "permission" {
-			return true
-		}
-	}
-	for _, t := range p.Terms {
-		t.VTMu.Lock()
-		sess := t.Session
-		exited := t.Exited
-		t.VTMu.Unlock()
-		if sess == nil || exited {
-			continue
-		}
-		if sess.IsCommandRunning() {
-			return true
-		}
-		if prog := sess.ProgressState(); (prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal) && !sess.IsShellIdle() {
 			return true
 		}
 	}

@@ -22,8 +22,8 @@ func TestLoadDefaultWhenMissing(t *testing.T) {
 	if !c.MouseCapture {
 		t.Fatalf("expected MouseCapture default true")
 	}
-	if len(c.Agents) == 0 {
-		t.Fatalf("expected default ACP agents populated")
+	if len(c.Agents) != 0 {
+		t.Fatalf("expected no built-in ACP agents populated by default, got %+v", c.Agents)
 	}
 }
 
@@ -55,8 +55,8 @@ func TestLoadIgnoresLegacyIDEKeys(t *testing.T) {
 	if c.TerminalScrollback != 20000 {
 		t.Fatalf("expected scrollback 20000, got %d", c.TerminalScrollback)
 	}
-	if c.DefaultAgent != "claude" {
-		t.Fatalf("expected defaultAgent claude, got %q", c.DefaultAgent)
+	if c.DefaultAgent != NativeAgentID {
+		t.Fatalf("expected legacy defaultAgent normalized to %q, got %q", NativeAgentID, c.DefaultAgent)
 	}
 }
 

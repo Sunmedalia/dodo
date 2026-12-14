@@ -33,18 +33,6 @@ func SettingMetadata() []SettingMeta {
 	return []SettingMeta{
 		// --- General & Workbench ---
 		{
-			ID:            "defaultAgent",
-			Path:          []string{"defaultAgent"},
-			Category:      "general",
-			Label:         "Default Agent",
-			Description:   "Agent launched in new workspaces & Agent panes (dodo or ACP agent ID)",
-			Keywords:      []string{"agent", "acp", "claude", "codex", "gemini", "dodo"},
-			Type:          "string",
-			Default:       NativeAgentID,
-			Scope:         "both",
-			PaletteAction: true,
-		},
-		{
 			ID:            "activityIcons",
 			Path:          []string{"activityIcons"},
 			Category:      "general",
@@ -147,7 +135,7 @@ func SettingMetadata() []SettingMeta {
 			Path:        []string{"tools"},
 			Category:    "general",
 			Label:       "Tool Path Overrides",
-			Description: "Explicit binary paths for git, rg, gh, or acp:<agent>",
+			Description: "Explicit binary paths for git, rg, gh, or other CLI tools",
 			Keywords:    []string{"tools", "git", "rg", "ripgrep", "binary", "override"},
 			Type:        "object",
 			Default:     map[string]string{},

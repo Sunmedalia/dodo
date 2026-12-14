@@ -63,14 +63,17 @@ func (a *App) closePane(paneID int) {
 		doClose()
 		return
 	}
-	a.openConfirmModal("Close Pane?", "A running shell or agent turn in this pane will be stopped", "Close pane", doClose,
-		ModalItem{Label: "Hide (keep running)", Detail: "Minimize out of view without stopping it (Menu / Ctrl+K restores)", Action: func() {
+	var extra []ModalItem
+	if a.mgr.CanHidePane(paneID) {
+		extra = append(extra, ModalItem{Label: "Hide (keep running)", Detail: "Minimize out of view without stopping it (Menu / Ctrl+K restores)", Action: func() {
 			if err := a.mgr.HidePane(paneID); err != nil {
 				a.Toast(err.Error())
 			}
 			a.reconcileThemePreview()
 			a.SyncFocusWithActivePane()
 		}})
+	}
+	a.openConfirmModal("Close Pane?", "An active agent turn in this pane will be stopped", "Close pane", doClose, extra...)
 }
 
 func (a *App) closeActiveTab() {
@@ -98,7 +101,7 @@ func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 		doClose()
 		return
 	}
-	a.openConfirmModal("Close Tab?", "Running shells / agent turns in this tab will be stopped", "Close tab", doClose)
+	a.openConfirmModal("Close Tab?", "Active agent turns in this tab will be stopped", "Close tab", doClose)
 }
 
 // closeWorkspace always asks for confirmation before closing a workspace;
@@ -282,9 +285,7 @@ func (a *App) cycleWorkspaceTab(delta int) {
 
 func (a *App) toggleZoom() {
 	wsID, tabID := a.viewScope()
-	if a.mgr.ToggleZoomIn(wsID, tabID) {
-		a.Toast("Pane zoomed (Alt+Z to restore)")
-	} else {
+	if !a.mgr.ToggleZoomIn(wsID, tabID) {
 		a.Toast("Pane restored")
 	}
 }

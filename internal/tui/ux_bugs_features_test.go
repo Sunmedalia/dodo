@@ -219,7 +219,8 @@ func TestSidebarShowPanesAndDetectedAgentRenderingAndTabRename(t *testing.T) {
 	})
 	app.Draw()
 
-	// Even with SidebarShowPanes=false, detected agent appears in the left sidebar.
+	// Even with SidebarShowPanes=false, detected agent appears in the left sidebar,
+	// while running status requires an explicit hook (ExternalAgentStatus).
 	out := screenText(scr)
 	if !strings.Contains(out, "Grok") {
 		t.Fatalf("expected detected agent Grok in sidebar, got:\n%s", out)
@@ -232,15 +233,35 @@ func TestSidebarShowPanesAndDetectedAgentRenderingAndTabRename(t *testing.T) {
 		t.Fatal("expected SidebarShowPanes=true after toggle")
 	}
 	entries := app.sidebarEntries()
-	foundPane := false
+	foundUnhooked := false
 	for _, e := range entries {
-		if e.isPane && e.paneID == termPane.ID && e.pane.AgentName == "Grok" && e.pane.Running {
-			foundPane = true
+		if e.isPane && e.paneID == termPane.ID && e.pane.AgentName == "Grok" && !e.pane.Running && e.pane.State == "" {
+			foundUnhooked = true
 			break
 		}
 	}
-	if !foundPane {
-		t.Fatalf("expected pane entry for Grok with Running=true in sidebarEntries, got %+v", entries)
+	if !foundUnhooked {
+		t.Fatalf("expected unhooked Grok pane entry with Running=false State=\"\" in sidebarEntries, got %+v", entries)
+	}
+
+	// Reporting running via hook marks the pane entry Running=true cleanly.
+	termPane.SetExternalAgent(&core.ExternalAgentStatus{
+		Agent:     "grok",
+		State:     "running",
+		Tool:      "Bash",
+		UpdatedAt: time.Now(),
+	})
+	app.Draw()
+	entries = app.sidebarEntries()
+	foundHooked := false
+	for _, e := range entries {
+		if e.isPane && e.paneID == termPane.ID && e.pane.AgentName == "Grok" && e.pane.Running && e.pane.State == "running" {
+			foundHooked = true
+			break
+		}
+	}
+	if !foundHooked {
+		t.Fatalf("expected hooked Grok pane entry with Running=true in sidebarEntries, got %+v", entries)
 	}
 
 	// Rename active tab via modal: pre-filled with select-all; typing replaces cleanly.

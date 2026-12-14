@@ -58,7 +58,7 @@ func TestReviewFileSequentialHunkAcceptRejectAndUndo(t *testing.T) {
 	base := "L1\nfunc alpha() int { return 1 }\nL3\nL4\nL5\nL6\nL7\nL8\nL9\nL10\nfunc beta() int { return 10 }\nL12\n"
 	curr := "L1\nfunc alpha() int { return 2 }\nL3\nL4\nL5\nL6\nL7\nL8\nL9\nL10\nfunc beta() int { return 20 }\nL12\n"
 
-	f := NewFile("/ws/demo.go", "demo.go", base, true, curr, true, SourceACP, "Claude")
+	f := NewFile("/ws/demo.go", "demo.go", base, true, curr, true, SourceNativeAgent, "dodo")
 	if len(f.Hunks) != 2 {
 		t.Fatalf("expected 2 separate hunks, got %d", len(f.Hunks))
 	}
@@ -197,12 +197,12 @@ func TestTooLargeFallbackWordDiffAndSession(t *testing.T) {
 	}
 
 	// Session UpsertFile / Summary / PruneClean including empty newly created file.
-	s := NewSession("t1", SourceACP, "Claude")
-	fEmpty := s.UpsertFile("/ws/empty.txt", "empty.txt", "", false, "", true, SourceACP, "Claude")
+	s := NewSession("t1", SourceNativeAgent, "dodo")
+	fEmpty := s.UpsertFile("/ws/empty.txt", "empty.txt", "", false, "", true, SourceNativeAgent, "dodo")
 	if !fEmpty.Pending() {
 		t.Fatal("expected empty newly-created file to be pending")
 	}
-	s.UpsertFile("/ws/same.txt", "same.txt", "same\n", true, "same\n", true, SourceACP, "Claude")
+	s.UpsertFile("/ws/same.txt", "same.txt", "same\n", true, "same\n", true, SourceNativeAgent, "dodo")
 	s.PruneClean()
 	if sum := s.Summary(); sum.TotalFiles != 1 || sum.PendingFiles != 1 {
 		t.Fatalf("expected 1 pending file after PruneClean, got %+v", sum)

@@ -103,11 +103,11 @@ func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
 	if p == nil || a.mgr == nil {
 		return
 	}
-	if a.mgr.CanClosePane(p.ID) {
+	vs := a.currentView()
+	if len(vs.LeafIDs) > 1 {
 		a.closePane(p.ID)
 		return
 	}
-	vs := a.currentView()
 	wsID, tabID := vs.WSID, vs.TabID
 	if a.mgr.CanCloseWorkspaceTab(wsID, tabID) {
 		returnTabID := 0
@@ -419,8 +419,7 @@ func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badge = "Esc clear"
 	}
 
-	closable := len(a.curView.LeafIDs) > 1
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, closable, p.ID)
+	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, true, p.ID)
 	if inner.W < 8 || inner.H < 4 {
 		return
 	}

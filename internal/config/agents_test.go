@@ -28,15 +28,12 @@ func TestAgentConfigDefaultsAndMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if cfg.DefaultAgent != "claude" {
-		t.Fatalf("expected defaultAgent claude, got %q", cfg.DefaultAgent)
+	if cfg.DefaultAgent != NativeAgentID {
+		t.Fatalf("expected legacy defaultAgent normalized to %q, got %q", NativeAgentID, cfg.DefaultAgent)
 	}
 	cl, ok := cfg.Agents["claude"]
 	if !ok {
-		t.Fatalf("expected claude preset merged")
-	}
-	if cl.Command != "claude-agent-acp" {
-		t.Fatalf("expected claude default command preserved, got %q", cl.Command)
+		t.Fatalf("expected claude entry loaded")
 	}
 	if len(cl.Args) != 1 || cl.Args[0] != "--debug" {
 		t.Fatalf("expected overridden args, got %#v", cl.Args)
@@ -47,9 +44,9 @@ func TestAgentConfigDefaultsAndMerge(t *testing.T) {
 	if !cl.FSEnabled() || !cl.TerminalEnabled() || !cl.RequiresTerminalPermission() {
 		t.Fatalf("expected default capabilities true")
 	}
-	// Other built-in presets should still be present.
-	if _, ok := cfg.Agents["gemini"]; !ok {
-		t.Fatalf("expected gemini preset preserved")
+	// Built-in ACP presets are no longer auto-populated.
+	if _, ok := cfg.Agents["gemini"]; ok {
+		t.Fatalf("did not expect built-in ACP preset gemini populated")
 	}
 	cust, ok := cfg.Agents["custom"]
 	if !ok {
@@ -71,7 +68,6 @@ func TestAgentConfigValidationErrors(t *testing.T) {
 		name string
 		raw  string
 	}{
-		{"emptyCommand", `{"agents":{"broken":{"name":"Broken"}}}`},
 		{"badTimeout", `{"agents":{"claude":{"initTimeoutSec":999}}}`},
 		{"badEnv", `{"agents":{"claude":{"env":{"BAD=KEY":"1"}}}}`},
 		{"badPermTimeout", `{"agents":{"claude":{"permissionTimeoutSec":99999}}}`},
@@ -109,7 +105,7 @@ func TestSaveDefaultAgentAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DefaultAgent != "gemini" || cfg.AgentReview.EffectiveAutoSaveOnReject() || cfg.AgentReview.EffectiveViewMode() != "split" {
+	if cfg.DefaultAgent != NativeAgentID || cfg.AgentReview.EffectiveAutoSaveOnReject() || cfg.AgentReview.EffectiveViewMode() != "split" {
 		t.Fatalf("unexpected loaded config: %+v", cfg)
 	}
 }

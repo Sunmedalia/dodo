@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// AgentConfig configures a single ACP (Agent Client Protocol) coding agent
-// launched as a host-managed subprocess in trusted workspaces.
+// AgentConfig configures per-external-CLI-agent hook policies (used by `dodo hook`)
+// and preserves legacy config fields so existing config files continue to load cleanly.
 type AgentConfig struct {
 	Name                      string            `json:"name,omitempty"`
 	Command                   string            `json:"command"`
@@ -94,8 +94,7 @@ func (a AgentConfig) EffectiveSensitiveFilePolicy() string {
 	}
 }
 
-// AgentReviewConfig controls the aggregated multi-file diff review workflow
-// and ACP editor context attachment defaults.
+// AgentReviewConfig controls the aggregated multi-file diff review workflow.
 type AgentReviewConfig struct {
 	AutoSaveOnReject  *bool  `json:"autoSaveOnReject,omitempty"`
 	AutoAttachContext *bool  `json:"autoAttachContext,omitempty"`
@@ -109,8 +108,8 @@ func (r AgentReviewConfig) EffectiveAutoSaveOnReject() bool {
 	return r.AutoSaveOnReject == nil || *r.AutoSaveOnReject
 }
 
-// EffectiveAutoAttachContext reports whether the ACP composer automatically
-// attaches active file and selection context chips before sending a prompt.
+// EffectiveAutoAttachContext reports whether active file and selection context
+// chips are automatically attached before sending a prompt.
 func (r AgentReviewConfig) EffectiveAutoAttachContext() bool {
 	return r.AutoAttachContext == nil || *r.AutoAttachContext
 }
@@ -123,35 +122,10 @@ func (r AgentReviewConfig) EffectiveViewMode() string {
 	return "unified"
 }
 
-// DefaultAgents returns built-in presets for well-known ACP-compatible CLI agents.
-// None are spawned automatically; Dodo only probes availability and launches
-// an agent when explicitly initiated by the user inside a trusted workspace.
+// DefaultAgents returns an empty map; built-in external ACP presets have been
+// removed in favor of Dodo's built-in agent and `dodo hook` terminal bridges.
 func DefaultAgents() map[string]AgentConfig {
-	return map[string]AgentConfig{
-		"claude": {
-			Name:    "Claude Code (ACP)",
-			Command: "claude-agent-acp",
-		},
-		"gemini": {
-			Name:    "Gemini CLI (ACP)",
-			Command: "gemini",
-			Args:    []string{"--experimental-acp"},
-		},
-		"codex": {
-			Name:    "Codex (ACP)",
-			Command: "codex-acp",
-		},
-		"opencode": {
-			Name:    "OpenCode (ACP)",
-			Command: "opencode",
-			Args:    []string{"acp"},
-		},
-		"goose": {
-			Name:    "Goose (ACP)",
-			Command: "goose",
-			Args:    []string{"acp"},
-		},
-	}
+	return map[string]AgentConfig{}
 }
 
 // SortedAgentIDs returns agent keys in a stable, user-friendly order:
@@ -178,7 +152,7 @@ func SortedAgentIDs(agents map[string]AgentConfig) []string {
 
 func (c *Config) normalizeAgents() error {
 	if c.Agents == nil {
-		c.Agents = DefaultAgents()
+		c.Agents = map[string]AgentConfig{}
 	}
 	for id, ag := range c.Agents {
 		if strings.TrimSpace(id) == "" {
@@ -187,11 +161,8 @@ func (c *Config) normalizeAgents() error {
 		if IsReservedAgentKey(id) {
 			// Keep config load (and --doctor) working: skip the shadowed entry with a warning.
 			delete(c.Agents, id)
-			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring agents.%s: the key %q is reserved for the built-in agent; rename this ACP agent", id, NativeAgentID))
+			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring agents.%s: the key %q is reserved for the built-in agent", id, NativeAgentID))
 			continue
-		}
-		if !ag.Disabled && strings.TrimSpace(ag.Command) == "" {
-			return fmt.Errorf("agents.%s: command is required", id)
 		}
 		if ag.InitTimeoutSec < 0 || ag.InitTimeoutSec > 120 {
 			return fmt.Errorf("agents.%s: initTimeoutSec must be between 0 and 120", id)
@@ -217,13 +188,7 @@ func (c *Config) normalizeAgents() error {
 	if mode := c.AgentReview.DefaultViewMode; mode != "" && mode != "unified" && mode != "split" {
 		return fmt.Errorf("agentReview.defaultViewMode must be unified or split")
 	}
-	if SelectsNativeAgent(c.Agents, c.DefaultAgent) {
-		c.DefaultAgent = NativeAgentID
-	} else if c.DefaultAgent != "" {
-		if _, ok := c.Agents[c.DefaultAgent]; !ok {
-			// Keep config load resilient if a user removed a previously saved default agent.
-			c.DefaultAgent = ""
-		}
-	}
+	// Built-in dodo is the only active agent runtime; normalize any legacy defaultAgent value.
+	c.DefaultAgent = NativeAgentID
 	return nil
 }

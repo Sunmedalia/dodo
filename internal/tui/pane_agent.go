@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -285,8 +287,7 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badgeSt = a.styles.Danger.Bold(true)
 	}
 
-	closable := len(a.curView.LeafIDs) > 1
-	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, p.ID, a.paneAttentionFor(p.ID))
+	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
 	if inner.W < 6 || inner.H < 4 {
 		return
 	}
@@ -445,8 +446,25 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot) {
 
 func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *core.PendingPermission, totalPerms int, wrappedDetail []string) {
 	a.fill(r, a.styles.Raised)
+	detSt := a.styles.Surface.Foreground(a.palette.Accent).Bold(true)
+	if a.palette.NoColor {
+		detSt = a.styles.Raised.Reverse(true)
+	}
+	permCopy := perm
 	if r.H < 4 {
-		a.put(r.X, r.Y, r.W, a.fit(perm.Title, r.W), a.styles.Raised.Foreground(a.palette.Warning))
+		oneLineTitle := strings.Join(strings.Fields(perm.Title), " ")
+		detLabel := " [d] Details "
+		detW := displayWidth(detLabel)
+		if r.W >= detW+10 {
+			a.put(r.X, r.Y, r.W-detW-1, a.fit(oneLineTitle, r.W-detW-1), a.styles.Raised.Foreground(a.palette.Warning))
+			detX := r.X + r.W - detW
+			a.drawPill(detX, r.Y, detLabel, detSt)
+			a.registerClick(core.Rect{X: detX, Y: r.Y, W: detW, H: 1}, func() {
+				a.openPermissionDetailsModal(ag, permCopy)
+			})
+		} else {
+			a.put(r.X, r.Y, r.W, a.fit(oneLineTitle, r.W), a.styles.Raised.Foreground(a.palette.Warning))
+		}
 		return
 	}
 	g := a.glyphs()
@@ -455,20 +473,44 @@ func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *
 	if totalPerms > 1 {
 		countSuffix = fmt.Sprintf(" (1/%d)", totalPerms)
 	}
-	hdr := " " + a.warnGlyph() + " Permission Required" + countSuffix + ": " + perm.Title
-	a.put(r.X+1, r.Y+1, max(0, r.W-2), a.fit(hdr, max(0, r.W-2)), a.styles.Raised.Foreground(a.palette.Warning).Bold(true))
+	detLabel := " [d] Details "
+	if r.W < 36 {
+		detLabel = " [d] "
+	}
+	detW := displayWidth(detLabel)
+	showDetails := r.W >= detW+12
+	hdrMaxW := max(0, r.W-2)
+	if showDetails {
+		hdrMaxW = max(0, r.W-2-detW-1)
+	}
+	oneLineTitle := strings.Join(strings.Fields(perm.Title), " ")
+	hdr := " " + a.warnGlyph() + " Permission Required" + countSuffix + ": " + oneLineTitle
+	a.put(r.X+1, r.Y+1, hdrMaxW, a.fit(hdr, hdrMaxW), a.styles.Raised.Foreground(a.palette.Warning).Bold(true))
+	if showDetails {
+		detX := r.X + r.W - 1 - detW
+		a.drawPill(detX, r.Y+1, detLabel, detSt)
+		a.registerClick(core.Rect{X: detX, Y: r.Y + 1, W: detW, H: 1}, func() {
+			a.openPermissionDetailsModal(ag, permCopy)
+		})
+	}
 	detailRows := max(1, r.H-3)
 	if perm.Detail != "" {
 		wrapped := wrappedDetail
 		if wrapped == nil {
 			wrapped = wrapText(strings.TrimSpace(perm.Detail), max(1, r.W-3))
 		}
-		for i := 0; i < min(detailRows, len(wrapped)); i++ {
+		shownRows := min(detailRows, len(wrapped))
+		for i := 0; i < shownRows; i++ {
 			line := wrapped[i]
 			if i == detailRows-1 && len(wrapped) > detailRows {
 				line = a.fit(line+a.ellipsis(), max(1, r.W-3))
 			}
 			a.put(r.X+2, r.Y+2+i, max(0, r.W-3), line, a.styles.Raised.Foreground(a.palette.Muted))
+		}
+		if shownRows > 0 && r.W > 3 {
+			a.registerClick(core.Rect{X: r.X + 2, Y: r.Y + 2, W: r.W - 3, H: shownRows}, func() {
+				a.openPermissionDetailsModal(ag, permCopy)
+			})
 		}
 	}
 
@@ -499,6 +541,208 @@ func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *
 			bx += w + 1
 		}
 	}
+}
+
+func formatPermissionDetails(perm *core.PendingPermission) (modalTitle string, lines []string, copyText, copyLabel string) {
+	modalTitle = "Permission Details"
+	if perm == nil {
+		return modalTitle, nil, "", ""
+	}
+	raw := strings.TrimSpace(perm.FullDetail)
+	if raw == "" {
+		raw = strings.TrimSpace(perm.Detail)
+	}
+	if raw != "" {
+		var obj map[string]any
+		if json.Unmarshal([]byte(raw), &obj) == nil && obj != nil {
+			if cmd, ok := obj["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+				modalTitle = "Command Approval Details"
+				copyText = cmd
+				copyLabel = "command"
+				riskStr := strings.TrimSpace(perm.Risk)
+				if s, ok := obj["risk"].(string); ok && strings.TrimSpace(s) != "" {
+					riskStr = strings.TrimSpace(s)
+				}
+				reasonStr := ""
+				if s, ok := obj["reason"].(string); ok {
+					reasonStr = strings.TrimSpace(s)
+				}
+				if riskStr != "" || reasonStr != "" {
+					rl := "Risk: "
+					if riskStr != "" {
+						rl += strings.ToUpper(riskStr)
+					}
+					if reasonStr != "" {
+						if riskStr != "" {
+							rl += " — "
+						}
+						rl += reasonStr
+					}
+					lines = append(lines, rl)
+				}
+				if cwd, ok := obj["cwd"].(string); ok && strings.TrimSpace(cwd) != "" {
+					lines = append(lines, "CWD: "+strings.TrimSpace(cwd))
+				}
+				if len(lines) > 0 {
+					lines = append(lines, "")
+				}
+				lines = append(lines, "Command:")
+				cmdLines := strings.Split(strings.ReplaceAll(cmd, "\r\n", "\n"), "\n")
+				lines = append(lines, cmdLines...)
+				return modalTitle, lines, copyText, copyLabel
+			}
+			// Structured non-command JSON payload (e.g. MCP tool or PreToolUse hook).
+			if perm.Title != "" {
+				lines = append(lines, "Title: "+perm.Title)
+			}
+			if perm.ToolName != "" {
+				lines = append(lines, "Tool: "+perm.ToolName)
+			}
+			var pretty bytes.Buffer
+			if json.Indent(&pretty, []byte(raw), "", "  ") == nil {
+				if len(lines) > 0 {
+					lines = append(lines, "")
+				}
+				lines = append(lines, "Payload:")
+				lines = append(lines, strings.Split(pretty.String(), "\n")...)
+				return modalTitle, lines, pretty.String(), "payload"
+			}
+		}
+	}
+	if perm.Title != "" {
+		lines = append(lines, "Title: "+perm.Title)
+	}
+	if perm.ToolName != "" {
+		lines = append(lines, "Tool: "+perm.ToolName)
+	}
+	if raw != "" {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		if perm.ToolName == "execute" {
+			lines = append(lines, "Command:")
+		} else {
+			lines = append(lines, "Payload:")
+		}
+		lines = append(lines, strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")...)
+		copyText = raw
+		copyLabel = "details"
+	} else if perm.Title != "" {
+		copyText = perm.Title
+		copyLabel = "details"
+	}
+	return modalTitle, lines, copyText, copyLabel
+}
+
+func (a *App) openPermissionDetailsModal(ag *core.AgentController, perm *core.PendingPermission) {
+	if perm == nil {
+		return
+	}
+	title, bodyLines, copyText, copyLabel := formatPermissionDetails(perm)
+	pid := perm.ID
+	var modal *Modal
+	items := []ModalItem{
+		{
+			Label:  "Allow once",
+			Detail: "Approve this request one time",
+			Badge:  "a / Alt+Y",
+			Action: func() {
+				a.resolvePermissionWithToast(ag, pid, "allow_once")
+			},
+		},
+	}
+	if perm.CanAlways() {
+		items = append(items, ModalItem{
+			Label:  "Allow always",
+			Detail: "Remember approval for this exact command/tool in this session",
+			Badge:  "A",
+			Action: func() {
+				a.resolvePermissionWithToast(ag, pid, "allow_always")
+			},
+		})
+	}
+	items = append(items, ModalItem{
+		Label:  "Reject",
+		Detail: "Deny execution and return rejection to the agent",
+		Badge:  "r / Alt+R",
+		Action: func() {
+			a.resolvePermissionWithToast(ag, pid, "reject")
+		},
+	})
+	if copyText != "" {
+		items = append(items, ModalItem{
+			Label:  "Copy full " + copyLabel,
+			Detail: "Copy untruncated text to clipboard",
+			Badge:  "c",
+			Action: func() {
+				a.copyToClipboard(copyText, copyLabel)
+				// Keep the details modal open so the user can still inspect or approve.
+				a.modal = modal
+			},
+		})
+	}
+	items = append(items, ModalItem{
+		Label:  "Back",
+		Detail: "Close details without deciding yet",
+		Badge:  "Esc",
+		Action: func() {},
+	})
+	modal = &Modal{
+		Title:          title,
+		Hint:           "↑↓/Wheel scroll · Tab/Enter action · a Allow · r Reject · c Copy · Esc close",
+		BodyLines:      bodyLines,
+		ScrollableBody: true,
+		Wide:           true,
+		NoBack:         true,
+		mouseSelect:    true,
+		Items:          items,
+		OnKey: func(e *tcell.EventKey, name string) bool {
+			switch name {
+			case "alt+y":
+				a.dismissAllModals()
+				a.resolvePermissionWithToast(ag, pid, "allow_once")
+				return true
+			case "alt+shift+y":
+				if perm.CanAlways() {
+					a.dismissAllModals()
+					a.resolvePermissionWithToast(ag, pid, "allow_always")
+					return true
+				}
+			case "alt+r":
+				a.dismissAllModals()
+				a.resolvePermissionWithToast(ag, pid, "reject")
+				return true
+			}
+			if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+				switch e.Str() {
+				case "a":
+					a.dismissAllModals()
+					a.resolvePermissionWithToast(ag, pid, "allow_once")
+					return true
+				case "A":
+					if perm.CanAlways() {
+						a.dismissAllModals()
+						a.resolvePermissionWithToast(ag, pid, "allow_always")
+						return true
+					}
+				case "r":
+					a.dismissAllModals()
+					a.resolvePermissionWithToast(ag, pid, "reject")
+					return true
+				case "c":
+					if copyText != "" {
+						a.copyToClipboard(copyText, copyLabel)
+						return true
+					}
+				case "q":
+					a.closeModalOrBack()
+					return true
+				}
+			}
+			return false
+		},
+	}
+	a.openModal(modal)
 }
 
 func anchorPtr(r core.Rect) *core.Rect {
@@ -1283,6 +1527,9 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 				return
 			}
 			a.resolvePermissionWithToast(p.Agent, perm.ID, "reject")
+			return
+		case "d":
+			a.openPermissionDetailsModal(p.Agent, perm)
 			return
 		}
 		if name == "escape" {

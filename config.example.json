@@ -25,30 +25,6 @@
       "title": "dev-server"
     }
   },
-  "defaultAgent": "dodo",
-  "agents": {
-    "claude": {
-      "name": "Claude Code (ACP)",
-      "command": "claude-agent-acp",
-      "args": [],
-      "sensitiveFilePolicy": "confirm",
-      "permissionTimeoutSec": 600,
-      "inheritHooks": false,
-      "hooks": []
-    },
-    "gemini": {
-      "name": "Gemini CLI (ACP)",
-      "command": "gemini",
-      "args": [
-        "--experimental-acp"
-      ]
-    },
-    "codex": {
-      "name": "Codex (ACP)",
-      "command": "codex-acp",
-      "args": []
-    }
-  },
   "agentReview": {
     "autoSaveOnReject": true,
     "autoAttachContext": true,

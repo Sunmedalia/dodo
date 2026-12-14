@@ -12,13 +12,12 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"dodo/internal/acp"
 	"dodo/internal/agent/harness"
 )
 
 type unifiedSessionSearchHit struct {
 	SessionID   string    `json:"sessionId"`
-	Source      string    `json:"source"` // "native" | "acp"
+	Source      string    `json:"source"` // "native"
 	AgentID     string    `json:"agentId,omitempty"`
 	Title       string    `json:"title"`
 	Model       string    `json:"model,omitempty"`
@@ -94,20 +93,8 @@ func runSearchSessionsCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	acpHits, err := acp.SearchSessionRecords(acp.SessionSearchOptions{
-		WorkspaceKey:  wsKey,
-		AllWorkspaces: allWS,
-		Query:         query,
-		Regex:         useRegex,
-		Role:          role,
-		Since:         sinceTime,
-		Limit:         limit,
-	})
-	if err != nil {
-		return 1, err
-	}
 
-	merged := make([]unifiedSessionSearchHit, 0, len(nativeHits)+len(acpHits))
+	merged := make([]unifiedSessionSearchHit, 0, len(nativeHits))
 	for _, h := range nativeHits {
 		merged = append(merged, unifiedSessionSearchHit{
 			SessionID:   h.SessionID,
@@ -118,21 +105,6 @@ func runSearchSessionsCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 			Mode:        h.Mode,
 			MatchedRole: h.MatchedRole,
 			MatchedTool: h.MatchedTool,
-			Snippet:     h.Snippet,
-			MatchCount:  h.MatchCount,
-			UpdatedAt:   h.UpdatedAt,
-			Score:       h.Score,
-		})
-	}
-	for _, h := range acpHits {
-		merged = append(merged, unifiedSessionSearchHit{
-			SessionID:   h.SessionID,
-			Source:      h.Source,
-			AgentID:     h.AgentID,
-			Title:       h.Title,
-			Model:       h.Model,
-			Mode:        h.Mode,
-			MatchedRole: h.MatchedRole,
 			Snippet:     h.Snippet,
 			MatchCount:  h.MatchCount,
 			UpdatedAt:   h.UpdatedAt,

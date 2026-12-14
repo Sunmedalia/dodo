@@ -133,6 +133,9 @@ func (m *WorkspaceManager) muxZoom(req daemon.MuxZoomRequest) (daemon.MuxZoomRes
 			tab.ZoomedPaneID = p.ID
 		}
 	}
+	if tab.ZoomedPaneID > 0 {
+		tab.ActivePaneID = tab.ZoomedPaneID
+	}
 	resp := daemon.MuxZoomResponse{
 		WorkspaceID:  ws.ID,
 		PaneID:       p.ID,

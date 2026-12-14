@@ -430,9 +430,6 @@ func ValidateAgents(agents map[string]AgentConfig) error {
 		if IsReservedAgentKey(id) {
 			return fmt.Errorf("agents.%s: %q is reserved for the built-in agent", id, NativeAgentID)
 		}
-		if !ag.Disabled && strings.TrimSpace(ag.Command) == "" {
-			return fmt.Errorf("agents.%s: command is required", id)
-		}
 		if ag.InitTimeoutSec < 0 || ag.InitTimeoutSec > 120 {
 			return fmt.Errorf("agents.%s: initTimeoutSec must be between 0 and 120", id)
 		}
