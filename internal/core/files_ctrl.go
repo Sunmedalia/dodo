@@ -36,6 +36,7 @@ type FilesController struct {
 	indexGen      atomic.Uint64
 	openGen       atomic.Uint64
 
+	currentText string
 	currentPath string
 	currentRel  string
 	lines       []string
@@ -295,6 +296,7 @@ func (f *FilesController) OpenFileWithGen(ctx context.Context, path string, gen 
 		}
 		f.currentPath = abs
 		f.currentRel = rel
+		f.currentText = ""
 		f.lines = nil
 		f.lineSpans = nil
 		f.truncated = false
@@ -312,6 +314,7 @@ func (f *FilesController) OpenFileWithGen(ctx context.Context, path string, gen 
 		}
 		f.currentPath = abs
 		f.currentRel = rel
+		f.currentText = ""
 		f.lines = nil
 		f.lineSpans = nil
 		f.truncated = preview.Truncated
@@ -321,7 +324,18 @@ func (f *FilesController) OpenFileWithGen(ctx context.Context, path string, gen 
 		return nil
 	}
 
+	if ctx.Err() != nil || f.openGen.Load() != gen {
+		return nil
+	}
 	decoded, _, _ := workspace.DecodeText(preview.Data)
+	// Always re-read the backend, but reuse the highlighted immutable snapshot
+	// when the content and truncation flag are identical.
+	f.mu.RLock()
+	unchanged := f.currentPath == abs && f.lines != nil && f.currentText == decoded && f.truncated == preview.Truncated
+	f.mu.RUnlock()
+	if unchanged || ctx.Err() != nil || f.openGen.Load() != gen {
+		return nil
+	}
 	lines := strings.Split(decoded, "\n")
 	lineSpans := syntax.HighlightLines(abs, decoded)
 
@@ -332,6 +346,7 @@ func (f *FilesController) OpenFileWithGen(ctx context.Context, path string, gen 
 	}
 	f.currentPath = abs
 	f.currentRel = rel
+	f.currentText = decoded
 	f.lines = lines
 	f.lineSpans = lineSpans
 	f.truncated = preview.Truncated

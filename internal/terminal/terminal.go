@@ -778,9 +778,10 @@ func (s *Session) DrainOutput(maxBytes int) ([]byte, bool) {
 		s.outPending = false
 	} else {
 		cut := findSafeDrainCut(s.outBuf, maxBytes)
-		chunk = append([]byte(nil), s.outBuf[:cut]...)
-		remaining := copy(s.outBuf, s.outBuf[cut:])
-		s.outBuf = s.outBuf[:remaining]
+		// Hand off the prefix without shifting the entire backlog. Limit its
+		// capacity so an append by the consumer cannot overwrite pending data.
+		chunk = s.outBuf[:cut:cut]
+		s.outBuf = s.outBuf[cut:]
 		s.outPending = true
 		more = true
 	}

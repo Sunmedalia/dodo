@@ -53,6 +53,7 @@ type filesPaneView struct {
 	openCancel   context.CancelFunc
 	togglingPath string
 	openingPath  string
+	openingAt    time.Time
 
 	// Markdown formatted preview state (active by default for .md / .markdown files).
 	lastOpenPath string
@@ -201,6 +202,7 @@ func (a *App) openFileAsync(fc *core.FilesController, paneID int, path string, o
 	gen := fc.NextOpenGen()
 	v.openSeq++
 	seq := v.openSeq
+	v.openingAt = time.Now()
 	v.openingPath = path
 	baseCtx := a.bgCtx
 	if baseCtx == nil {
@@ -247,7 +249,7 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 	badge, badgeSt := "", a.styles.Muted
 	switch {
-	case v.openingPath != "" || v.togglingPath != "":
+	case (v.openingPath != "" && time.Since(v.openingAt) >= 150*time.Millisecond) || v.togglingPath != "":
 		badge = spinnerGlyph(a.animFrame, a.ascii) + " loading"
 		badgeSt = a.styles.Accent.Bold(true)
 	case v.selAnchor >= 0:
@@ -508,6 +510,9 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 	}
 
 	if v.openingPath != "" && snap.RelPath == "" {
+		if time.Since(v.openingAt) < 150*time.Millisecond {
+			return
+		}
 		a.put(r.X+2, y+1, max(0, r.W-4), spinnerGlyph(a.animFrame, a.ascii)+" Opening "+filepath.Base(v.openingPath)+a.ellipsis(), a.styles.Muted)
 		return
 	}

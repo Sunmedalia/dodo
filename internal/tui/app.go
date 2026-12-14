@@ -27,10 +27,19 @@ const (
 	sidebarMaxWidth        = 44
 	sidebarHideThreshold   = 4
 	defaultMouseFlags      = tcell.MouseButtonEvents | tcell.MouseDragEvents
+	keyFrameMinInterval    = 4 * time.Millisecond
 	inputFrameMinInterval  = time.Second / 60
 	notifyFrameMinInterval = time.Second / 30
 	maxEventBatchDrain     = 64
 )
+
+// Avoid waiting a full background output frame for interactive shell echo.
+func terminalFrameInterval(lastInput time.Time) time.Duration {
+	if time.Since(lastInput) < 40*time.Millisecond {
+		return keyFrameMinInterval
+	}
+	return inputFrameMinInterval
+}
 
 func sidebarMaxForScreen(screenW int) int {
 	byCanvas := screenW - 24 // at least 24 cols for canvas
@@ -298,6 +307,7 @@ type App struct {
 	termNotifyCh           chan struct{}
 	moreTermOutput         bool
 	termDataCh             chan struct{}
+	readyTabs              readyTabQueue
 	clipReadyCh            chan struct{}
 	pendingClipMu          sync.Mutex
 	pendingClipText        string
@@ -426,7 +436,8 @@ func New(opts AppOptions) *App {
 	return a
 }
 
-func (a *App) signalTerminalDataReady() {
+func (a *App) signalTerminalDataReady(tab *core.TerminalTab) {
+	a.readyTabs.add(tab)
 	select {
 	case a.termDataCh <- struct{}{}:
 	default:
@@ -639,6 +650,13 @@ func (a *App) ToastWithLevel(level ToastLevel, msg string, ttl time.Duration) {
 }
 
 func (a *App) recordToastHistory(level ToastLevel, msg string, at time.Time) {
+	if n := len(a.toastHistory); n > 0 {
+		last := &a.toastHistory[n-1]
+		if last.Text == msg && last.Level == level && at.Sub(last.At) < time.Second {
+			last.At = at
+			return
+		}
+	}
 	a.toastHistory = append(a.toastHistory, toastEntry{Text: msg, Level: level, At: at})
 	if len(a.toastHistory) > maxToastHistory {
 		a.toastHistory = append([]toastEntry(nil), a.toastHistory[len(a.toastHistory)-maxToastHistory:]...)
@@ -1717,7 +1735,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	if a.mgr != nil {
-		a.mgr.SetTerminalDataReadyHandler(a.signalTerminalDataReady)
+		a.mgr.SetReadyTabHandler(a.signalTerminalDataReady)
 		defer a.mgr.SetTerminalDataReadyHandler(nil)
 	}
 
@@ -1745,6 +1763,7 @@ func (a *App) Run(ctx context.Context) error {
 	framePending := false
 	frameDeadline := time.Time{}
 	lastDraw := time.Time{}
+	var lastInput time.Time
 
 	animTimer := time.NewTimer(time.Hour)
 	stopTimerClean(animTimer)
@@ -1765,7 +1784,7 @@ func (a *App) Run(ctx context.Context) error {
 		if a.mgr == nil {
 			return
 		}
-		if a.mgr.DrainAllTerminals(core.DefaultTerminalDrainBytes) {
+		if a.drainReadyTabs() {
 			if !drainArmed {
 				drainTimer.Reset(4 * time.Millisecond)
 				drainArmed = true
@@ -1848,6 +1867,10 @@ func (a *App) Run(ctx context.Context) error {
 	a.loopRunning.Store(true)
 	defer a.loopRunning.Store(false)
 
+	// tcell can queue an initial resize for the dimensions already painted.
+	// Avoid a second full-screen write that can block the first keystroke.
+	initialW, initialH := a.screen.Size()
+	firstResize := true
 	drawNow()
 	for !a.quitFlag.Load() {
 		select {
@@ -1887,13 +1910,17 @@ func (a *App) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			sawResize := false
-			if _, isResize := ev.(*tcell.EventResize); isResize {
-				sawResize = true
+			_, sawResize := ev.(*tcell.EventResize)
+			if sawResize && firstResize {
+				firstResize = false
+				if w, h := a.screen.Size(); w == initialW && h == initialH {
+					continue
+				}
 			}
-			dirty := a.HandleEvent(ev)
+			batchStart := time.Now()
+			dirty := !sawResize && a.HandleEvent(ev)
 			closed := false
-			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load() && time.Since(batchStart) < 2*time.Millisecond; n++ {
 				select {
 				case nextEv, ok := <-evCh:
 					if !ok {
@@ -1903,6 +1930,7 @@ func (a *App) Run(ctx context.Context) error {
 					}
 					if _, isResize := nextEv.(*tcell.EventResize); isResize {
 						sawResize = true
+						continue
 					}
 					if a.HandleEvent(nextEv) {
 						dirty = true
@@ -1915,12 +1943,15 @@ func (a *App) Run(ctx context.Context) error {
 				return nil
 			}
 			if sawResize {
+				firstResize = false
+				a.screen.Sync()
 				drawNow()
 			} else if dirty {
-				scheduleDraw(inputFrameMinInterval)
+				lastInput = batchStart
+				scheduleDraw(keyFrameMinInterval)
 			}
 		case <-a.termNotifyCh:
-			scheduleDraw(inputFrameMinInterval)
+			scheduleDraw(terminalFrameInterval(lastInput))
 		case <-a.termDataCh:
 			drainTerminals()
 		case <-drainTimer.C:
@@ -2006,7 +2037,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	a.loopRunning.Store(true)
 	defer a.loopRunning.Store(false)
 	if a.mgr != nil {
-		a.mgr.SetTerminalDataReadyHandler(a.signalTerminalDataReady)
+		a.mgr.SetReadyTabHandler(a.signalTerminalDataReady)
 		defer a.mgr.SetTerminalDataReadyHandler(nil)
 	}
 
@@ -2174,6 +2205,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	framePending := false
 	frameDeadline := time.Time{}
 	lastDraw := time.Time{}
+	var lastInput time.Time
 
 	animTimer := time.NewTimer(time.Hour)
 	stopTimerClean(animTimer)
@@ -2194,7 +2226,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		if a.mgr == nil {
 			return
 		}
-		if a.mgr.DrainAllTerminals(core.DefaultTerminalDrainBytes) {
+		if a.drainReadyTabs() {
 			if !drainArmed {
 				drainTimer.Reset(4 * time.Millisecond)
 				drainArmed = true
@@ -2338,6 +2370,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		if resizeEv, isResize := ce.ev.(*tcell.EventResize); isResize {
 			a.lastActiveClientID = ce.clientID
 			w, h := resizeEv.Size()
+			if w == c.width && h == c.height {
+				return false, false
+			}
 			if w > 0 && h > 0 {
 				c.width, c.height = w, h
 			}
@@ -2420,8 +2455,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			a.drainPendingClipboard()
 			scheduleDraw(notifyFrameMinInterval)
 		case ce := <-clientEvCh:
+			batchStart := time.Now()
 			dirty, immediate := processClientEvent(ce)
-			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load(); n++ {
+			for n := 1; n < maxEventBatchDrain && !a.quitFlag.Load() && time.Since(batchStart) < 2*time.Millisecond; n++ {
 				select {
 				case nextCE := <-clientEvCh:
 					d, imm := processClientEvent(nextCE)
@@ -2441,13 +2477,14 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			if immediate {
 				drawNow()
 			} else if dirty {
-				scheduleDraw(inputFrameMinInterval)
+				lastInput = batchStart
+				scheduleDraw(keyFrameMinInterval)
 			}
 		case <-a.termNotifyCh:
 			if a.screen == nil {
 				continue
 			}
-			scheduleDraw(inputFrameMinInterval)
+			scheduleDraw(terminalFrameInterval(lastInput))
 		case <-a.termDataCh:
 			drainTerminals()
 		case <-drainTimer.C:
@@ -2555,6 +2592,7 @@ func (a *App) Draw() {
 		a.mirror.setTheme(a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), a.ascii)
 	}
 	a.syncInboxNotice()
+	a.curView = core.ViewSnapshot{}
 	a.curView = a.currentView()
 	a.reconcileFocus()
 	a.syncPaneAttention()

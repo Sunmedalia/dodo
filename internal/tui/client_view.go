@@ -324,6 +324,9 @@ func (a *App) computeGroupViewport(target *attachedClient) (viewW, viewH, groupC
 // currentView resolves the active (workspace, tab) context read-only without
 // mutating shared WorkspaceManager state.
 func (a *App) currentView() core.ViewSnapshot {
+	if a.inDrawFrame && a.curView.WS != nil {
+		return a.curView
+	}
 	if a.mgr == nil {
 		return core.ViewSnapshot{}
 	}

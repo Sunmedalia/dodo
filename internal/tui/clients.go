@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -257,6 +258,7 @@ func (c *attachedClient) applyCtrlOp(op clientCtrlOp) {
 
 func (c *attachedClient) renderLoop() {
 	defer close(c.renderDone)
+	var previous *frameSnapshot
 	for {
 		select {
 		case <-c.stopRender:
@@ -282,8 +284,9 @@ func (c *attachedClient) renderLoop() {
 				c.applyCtrlOp(op)
 			}
 			if snap != nil {
-				renderSnapshotToScreen(c.screen, snap, needSync)
+				previous = renderFrame(c.screen, snap, previous, needSync)
 			} else if needSync && c.screen != nil {
+				previous = nil
 				c.screen.Sync()
 			}
 
@@ -298,8 +301,14 @@ func (c *attachedClient) renderLoop() {
 }
 
 func renderSnapshotToScreen(scr tcell.Screen, snap *frameSnapshot, forceSync bool) {
+	renderFrame(scr, snap, nil, forceSync)
+}
+
+// Compare against the last frame actually displayed by this client. The
+// mailbox may skip arbitrarily many intermediate snapshots.
+func renderFrame(scr tcell.Screen, snap, prev *frameSnapshot, forceSync bool) *frameSnapshot {
 	if scr == nil || snap == nil || snap.viewW <= 0 || snap.viewH <= 0 {
-		return
+		return nil
 	}
 	cw, ch := scr.Size()
 	if cw < 1 {
@@ -309,11 +318,13 @@ func renderSnapshotToScreen(scr tcell.Screen, snap *frameSnapshot, forceSync boo
 		ch = 1
 	}
 
+	exact := cw == snap.viewW && ch == snap.viewH
+	incremental := exact && !forceSync && prev != nil && prev.viewW == cw && prev.viewH == ch && prev.fillStyle == snap.fillStyle && prev.fillRune == snap.fillRune
 	if cw > snap.viewW || ch > snap.viewH {
 		scr.Fill(' ', snap.marginStyle)
 		scr.FillArea(0, 0, min(cw, snap.viewW), min(ch, snap.viewH), snap.fillRune, snap.fillStyle)
 		drawClientMarginOnScreen(scr, cw, ch, snap)
-	} else {
+	} else if !incremental {
 		scr.Fill(snap.fillRune, snap.fillStyle)
 	}
 
@@ -323,6 +334,14 @@ func renderSnapshotToScreen(scr tcell.Screen, snap *frameSnapshot, forceSync boo
 
 	for y := 0; y < drawH; y++ {
 		rowOff := y * snap.viewW
+		if incremental {
+			end := rowOff + drawW
+			if slices.Equal(prev.cells[rowOff:end], snap.cells[rowOff:end]) {
+				continue
+			}
+			// Clear the complete changed row, including stale wide glyph tails.
+			scr.FillArea(0, y, drawW, 1, snap.fillRune, snap.fillStyle)
+		}
 		for x := 0; x < drawW; x++ {
 			cell := snap.cells[rowOff+x]
 			if cell.width == 0 {
@@ -358,6 +377,10 @@ func renderSnapshotToScreen(scr tcell.Screen, snap *frameSnapshot, forceSync boo
 	} else {
 		scr.Show()
 	}
+	if exact {
+		return snap
+	}
+	return nil
 }
 
 func drawClientMarginOnScreen(scr tcell.Screen, cw, ch int, snap *frameSnapshot) {

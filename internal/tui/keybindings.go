@@ -590,14 +590,14 @@ func (a *App) sendLiteralPrefixToTerminal() bool {
 		return false
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.IsExited() || tab.Session == nil {
+	if tab == nil || tab.IsExited() {
 		return false
 	}
 	tab.VTMu.Lock()
 	tab.Scroll = 0
-	tab.Session.Key(uv.Key{Code: ' ', Mod: uv.ModCtrl})
+	sent := tab.SendInputLocked(uv.Key{Code: ' ', Mod: uv.ModCtrl}, "")
 	tab.VTMu.Unlock()
-	return true
+	return sent
 }
 
 func (a *App) executeKeyAction(action string) bool {

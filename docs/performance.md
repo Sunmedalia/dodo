@@ -35,3 +35,24 @@ make check      # go test -race ./... && go vet ./...
 make bench      # 运行 harness / tools / review / search 基准（-benchmem -count=3）
 go mod verify
 ```
+
+## 工作台交互基准
+
+在 Apple M4、macOS arm64、Go 1.26.2 上，各取三次运行的中位数。
+
+| 场景 | 对照 | 优化路径 |
+| --- | ---: | ---: |
+| 140×42 模拟终端，单行变化，完整绘制与增量绘制 | 123.4 µs | 52.9 µs |
+| 1 个终端，遍历与直接定位 | 46.2 ns | 3.7 ns |
+| 10 个终端，遍历与直接定位 | 209.5 ns | 3.6 ns |
+| 30 个终端，遍历与直接定位 | 465.1 ns | 3.7 ns |
+
+绘制基准只统计客户端应用快照到模拟屏幕的成本。定位基准使用无 PTY 的空标签，隔离遍历成本，未计入队列、实际读写和 VT 解析。上述数字无法代表完整启动时间或按键到显示的延迟。
+
+交互式新建终端先提交布局，后台启动 shell。自动恢复优先启动可见终端，最多四个并发任务。启动期间按顺序缓冲最多 128 次输入、合计最多 1 MiB 文本，超限时取消整批待发送输入并提示。命令行 mux 创建终端仍保留同步启动。
+
+```sh
+go test ./internal/tui -run '^$' -bench 'Benchmark(Daemon|Workbench)Frame' -benchmem -count=3
+go test ./internal/core -run '^$' -bench BenchmarkTerminalWake -benchmem -benchtime=200ms -count=3
+go test -race ./internal/core ./internal/tui -run 'Test(InteractiveTerminalStartup|IncrementalFrameMatchesFullRedraw|ReadyTabsFairOrder|PreviewReuseChecksContent)'
+```

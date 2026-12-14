@@ -229,3 +229,74 @@ func TestPerClientASCIIIsolationAndRecovery(t *testing.T) {
 	}
 	_ = strings.TrimSpace("")
 }
+
+func TestIncrementalFrameMatchesFullRedraw(t *testing.T) {
+	_, scr, _, _ := newTestApp(t, 80, 24)
+	_, ref, _, _ := newTestApp(t, 80, 24)
+	s := &clientFrameSurface{viewW: 80, viewH: 24}
+	var prev *frameSnapshot
+	for i, glyph := range []string{"界", "a", " ", "語", "x"} {
+		s.Fill(' ', tcell.StyleDefault)
+		s.Put(5, 3, glyph, tcell.StyleDefault.Bold(true))
+		s.Put(7, 5, "b", tcell.StyleDefault)
+		snap := &frameSnapshot{viewW: 80, viewH: 24, fillRune: ' ', cells: append([]frameCell(nil), s.cells...)}
+		prev = renderFrame(scr, snap, prev, i == 3)
+		renderSnapshotToScreen(ref, snap, false)
+		for y := 0; y < 24; y++ {
+			for x := 0; x < 80; x++ {
+				a, st, w := scr.Get(x, y)
+				b, bst, bw := ref.Get(x, y)
+				if a != b || st != bst || w != bw {
+					t.Fatalf("frame %d at %d,%d: %q vs %q", i, x, y, a, b)
+				}
+			}
+		}
+	}
+}
+
+func TestReadyTabsFairOrder(t *testing.T) {
+	var q readyTabQueue
+	a, b := new(core.TerminalTab), new(core.TerminalTab)
+	q.add(a)
+	q.add(a)
+	q.add(b)
+	if got, _ := q.pop(); got != a {
+		t.Fatal("first producer lost")
+	}
+	q.add(a)
+	for _, want := range []*core.TerminalTab{b, a} {
+		if got, ok := q.pop(); !ok || got != want {
+			t.Fatal("producer skipped")
+		}
+	}
+	if _, ok := q.pop(); ok {
+		t.Fatal("duplicate wakeup")
+	}
+}
+
+func BenchmarkDaemonFrame(b *testing.B) {
+	for _, mode := range []string{"full", "incremental"} {
+		b.Run(mode, func(b *testing.B) {
+			_, scr, _, _ := newTestApp(b, 140, 42)
+			s := &clientFrameSurface{viewW: 140, viewH: 42}
+			s.Fill(' ', tcell.StyleDefault)
+			for i := range s.cells {
+				s.cells[i].str = "x"
+			}
+			snap := &frameSnapshot{viewW: 140, viewH: 42, fillRune: ' ', cells: s.cells}
+			other := *snap
+			other.cells = append([]frameCell(nil), snap.cells...)
+			other.cells[300].str = "y"
+			next := &other
+			var prev *frameSnapshot
+			b.ReportAllocs()
+			for b.Loop() {
+				if mode == "full" {
+					prev = nil
+				}
+				prev = renderFrame(scr, snap, prev, false)
+				snap, next = next, snap
+			}
+		})
+	}
+}

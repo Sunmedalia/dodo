@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // DefaultTerminalDrainBytes bounds each coalesced PTY drain slice so bursty
@@ -29,21 +31,66 @@ const DefaultTerminalDrainBytes = 64 * 1024
 
 // TerminalTab represents one live PTY session inside a Terminal pane.
 type TerminalTab struct {
-	ID          int
-	Title       string
-	CustomTitle bool
-	Dir         string
-	VTMu        sync.Mutex
-	Session     *terminal.Session
-	Exited      bool
-	ExitCode    int
-	ExitErr     error
-	Scroll      int // lines scrolled up into scrollback (0 = live bottom)
-	UnreadAlert atomic.Bool
+	ID            int
+	Title         string
+	CustomTitle   bool
+	Dir           string
+	VTMu          sync.Mutex
+	Session       *terminal.Session
+	Exited        bool
+	ExitCode      int
+	ExitErr       error
+	Scroll        int // lines scrolled up into scrollback (0 = live bottom)
+	UnreadAlert   atomic.Bool
+	startingAt    time.Time // protected by VTMu
+	pendingInput  []startupInput
+	pendingBytes  int
+	inputOverflow bool
 
 	wsID    int
 	wsTabID int
 	paneID  int
+}
+
+type startupInput struct {
+	key   uv.Key
+	paste string
+}
+
+func (i startupInput) send(s *terminal.Session) {
+	if i.paste != "" {
+		s.Paste(i.paste)
+	} else {
+		s.Key(i.key)
+	}
+}
+
+// StartingAtLocked returns zero unless the shell is starting. Caller holds VTMu.
+func (t *TerminalTab) StartingAtLocked() time.Time { return t.startingAt }
+
+// SendInputLocked preserves ordering across startup. Discard the entire pending
+// batch on overflow so Enter cannot submit a partially buffered command.
+// Caller holds VTMu. A non-empty paste takes precedence over key.
+func (t *TerminalTab) SendInputLocked(key uv.Key, paste string) bool {
+	if t.Exited {
+		return false
+	}
+	in := startupInput{key, paste}
+	if t.Session != nil {
+		in.send(t.Session)
+		return true
+	}
+	if t.startingAt.IsZero() || t.inputOverflow {
+		return false
+	}
+	if len(t.pendingInput) >= 128 || t.pendingBytes+len(paste)+len(key.Text) > 1<<20 {
+		t.pendingInput = nil
+		t.inputOverflow = true
+		return false
+	}
+	t.pendingBytes += len(paste) + len(key.Text)
+	t.pendingInput = append(t.pendingInput, in)
+	return true
 }
 
 // ActiveSession returns a thread-safe snapshot of the tab's terminal session.
@@ -114,7 +161,16 @@ func (t *TerminalTab) SetTitleState(title string, custom bool) {
 	t.VTMu.Unlock()
 }
 
+type terminalStart struct {
+	ws   *Workspace
+	pane *Pane
+	tab  *TerminalTab
+	run  func(context.Context)
+}
+
 type terminalSpawnOpts struct {
+	interactive  bool
+	restoreQueue *[]terminalStart
 	Dir          string
 	Title        string
 	Cmd          string
@@ -547,7 +603,7 @@ type WorkspaceManager struct {
 
 	cbMu             sync.RWMutex
 	onClipboard      func(string)
-	onTermDataReady  func()
+	onTermDataReady  func(*TerminalTab)
 	onLastPaneExited func()
 
 	termDrainOnce   sync.Once
@@ -635,13 +691,12 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		termInspectDone: make(chan struct{}),
 	}
 	// Initialize workspace #1 on main repo root with a primary Agent pane.
-	branch := ""
-	if st, err := backend.GitReadStatus(context.Background(), root); err == nil {
-		branch = st.Branch
-	}
-	if branch == "" {
-		if b, ok := gitservice.ReadHeadBranch(root); ok {
-			branch = b
+	// The local workbench only needs the branch label here. A full status
+	// walks untracked files and can block first paint in a large checkout.
+	branch, _ := gitservice.ReadHeadBranch(root)
+	if opts.Backend != nil {
+		if st, err := backend.GitReadStatus(context.Background(), root); err == nil && st.Branch != "" {
+			branch = st.Branch
 		}
 	}
 	ws, _ := m.newWorkspaceLocked("main", root, false, branch, "", PaneAgent)
@@ -1067,6 +1122,16 @@ func (m *WorkspaceManager) emitLastPaneExited() bool {
 // via DrainAllTerminals on the UI loop. Passing nil restores the built-in
 // headless background drainer.
 func (m *WorkspaceManager) SetTerminalDataReadyHandler(fn func()) {
+	if fn == nil {
+		m.SetReadyTabHandler(nil)
+		return
+	}
+	m.SetReadyTabHandler(func(*TerminalTab) { fn() })
+}
+
+// SetReadyTabHandler identifies the producer so the UI need not scan all
+// workspaces on every PTY write. A nil tab requests a catch-up scan.
+func (m *WorkspaceManager) SetReadyTabHandler(fn func(*TerminalTab)) {
 	m.cbMu.Lock()
 	m.onTermDataReady = fn
 	m.cbMu.Unlock()
@@ -1074,7 +1139,7 @@ func (m *WorkspaceManager) SetTerminalDataReadyHandler(fn func()) {
 		return
 	}
 	if fn != nil {
-		fn()
+		fn(nil)
 		return
 	}
 	if !m.closed.Load() {
@@ -1094,7 +1159,7 @@ func (m *WorkspaceManager) signalTerminalDataReady() {
 	fn := m.onTermDataReady
 	m.cbMu.RUnlock()
 	if fn != nil {
-		fn()
+		fn(nil)
 		return
 	}
 	m.ensureHeadlessDrainer()
@@ -1820,6 +1885,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			disableSI = true
 		}
 		sessionReady := make(chan struct{})
+		discarded := false // published by closing sessionReady
 		opts := terminal.StartOptions{
 			Shell:                   shell,
 			Args:                    shellArgs,
@@ -1836,10 +1902,10 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			OnDataReady: func() {
 				m.onTerminalDataReady(wsID, paneID, tab)
 				m.cbMu.RLock()
-				hasExt := m.onTermDataReady != nil
+				fn := m.onTermDataReady
 				m.cbMu.RUnlock()
-				if hasExt {
-					m.signalTerminalDataReady()
+				if fn != nil && !m.closed.Load() {
+					fn(tab)
 				}
 			},
 			OnClipboard: func(text string) {
@@ -1938,6 +2004,11 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				// Wait until tab.Session is populated so fast-exiting commands
 				// never skip the final FlushTerminalTab and lose output.
 				<-sessionReady
+				// A late start may have been discarded after close or restart.
+				// Do not report an exit for the replacement pane.
+				if discarded {
+					return
+				}
 				// Drain any final buffered output before marking the tab exited.
 				m.FlushTerminalTab(tab)
 				tab.SetExited(info.Code, info.Err)
@@ -1971,6 +2042,61 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 					m.emitLastPaneExited()
 				}
 			},
+		}
+		if spawnOpts.interactive || spawnOpts.restoreQueue != nil {
+			tab.startingAt = time.Now()
+			p.Terms = append(p.Terms, tab)
+			p.ActiveTab = len(p.Terms) - 1
+			// Publish the layout immediately. Only plain UI shells and snapshot
+			// restoration use this path, never synchronous mux command launches.
+			live := func() bool {
+				return !m.closed.Load() && m.workspaceIndexLocked(ws) >= 0 && ws.Panes[p.ID] == p && slices.Contains(p.Terms, tab)
+			}
+			start := func(ctx context.Context) {
+				m.mu.RLock()
+				ok := live()
+				m.mu.RUnlock()
+				if !ok || ctx.Err() != nil {
+					return
+				}
+				timer := time.AfterFunc(150*time.Millisecond, m.emitChange)
+				sess, err := m.backend.StartTerminalWithOptions(ctx, opts)
+				timer.Stop()
+				m.mu.Lock()
+				if !live() {
+					discarded = true
+					m.mu.Unlock()
+					close(sessionReady)
+					if sess != nil {
+						sess.Close()
+					}
+					return
+				}
+				tab.VTMu.Lock()
+				tab.startingAt = time.Time{}
+				if err != nil {
+					tab.Exited, tab.ExitErr = true, err
+				} else {
+					tab.Session = sess
+					for _, in := range tab.pendingInput {
+						in.send(sess)
+					}
+				}
+				tab.pendingInput = nil
+				tab.VTMu.Unlock()
+				close(sessionReady)
+				if sess != nil && sess.HasPendingOutput() {
+					m.onTerminalDataReadyLocked(ws, p, tab)
+				}
+				m.mu.Unlock()
+				m.emitChange()
+			}
+			if q := spawnOpts.restoreQueue; q != nil {
+				*q = append(*q, terminalStart{ws, p, tab, start})
+			} else {
+				m.spawnBG(start)
+			}
+			return tab
 		}
 		var startedSess *terminal.Session
 		if sess, err := m.backend.StartTerminalWithOptions(context.Background(), opts); err == nil {

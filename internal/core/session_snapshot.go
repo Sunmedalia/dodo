@@ -397,6 +397,8 @@ type RestoreOptions struct {
 	// AsyncAgents runs potentially slow session resumes and git branch probes in
 	// a background goroutine so daemon startup never blocks SignalReady().
 	AsyncAgents bool
+	// AsyncViews restores file previews in the background and schedules visible shells first with up to four shell workers.
+	AsyncViews bool
 }
 
 // RestoreWorkbenchSnapshot reconstructs workspaces, tabs, BSP splits, hidden
@@ -432,6 +434,11 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 	}
 	var agentTasks []agentRestoreTask
 	var fileTasks []fileOpenTask
+	var starts []terminalStart
+	var queue *[]terminalStart
+	if opts.AsyncViews {
+		queue = &starts
+	}
 	var toClose []*Pane
 
 	m.mu.Lock()
@@ -564,6 +571,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 				}
 				// Never execute leaf.Cmd on resurrection for safety.
 				p := m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{
+					restoreQueue: queue,
 					Dir:          spawnDir,
 					Title:        spawnTitle,
 					PresetPaneID: leaf.PaneID,
@@ -600,8 +608,9 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 							tTitle = tspec.Title
 						}
 						m.spawnTerminalTabWithOptsLocked(ws, p, terminalSpawnOpts{
-							Dir:   tdir,
-							Title: tTitle,
+							restoreQueue: queue,
+							Dir:          tdir,
+							Title:        tTitle,
 						})
 					}
 					if activeTermIdx >= 0 && activeTermIdx < len(p.Terms) {
@@ -744,6 +753,28 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		activeIdx = 0
 	}
 	m.activeWSID = createdWS[activeIdx].ID
+	// Order after the full layout (including hidden and zoomed panes) is known.
+	if len(starts) > 0 {
+		jobs := make(chan func(context.Context), len(starts))
+		for _, visible := range []bool{true, false} {
+			for _, s := range starts {
+				if m.isTabVisibleLocked(s.ws, s.pane, s.tab) == visible {
+					jobs <- s.run
+				}
+			}
+		}
+		close(jobs)
+		for range min(4, len(starts)) {
+			m.spawnBG(func(ctx context.Context) {
+				for job := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					job(ctx)
+				}
+			})
+		}
+	}
 	m.mu.Unlock()
 
 	// Tear down old panes asynchronously.
@@ -751,9 +782,20 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		go closePaneResources(old)
 	}
 
-	// Restore open files.
+	// Reserve generations before returning so a late restore cannot supersede
+	// a file the user opens immediately after attaching.
 	for _, fo := range fileTasks {
-		_ = fo.fc.OpenFile(ctx, fo.path)
+		if opts.AsyncViews {
+			gen := fo.fc.NextOpenGen()
+			m.spawnBG(func(ctx context.Context) {
+				_ = fo.fc.OpenFileWithGen(ctx, fo.path, gen)
+				if ctx.Err() == nil {
+					m.emitChange()
+				}
+			})
+		} else {
+			_ = fo.fc.OpenFile(ctx, fo.path)
+		}
 	}
 
 	runSlowTasks := func(taskCtx context.Context, recordRes bool) {
@@ -802,7 +844,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 	}
 
 	if opts.AsyncAgents {
-		go runSlowTasks(context.Background(), false)
+		m.spawnBG(func(ctx context.Context) { runSlowTasks(ctx, false) })
 	} else {
 		runSlowTasks(ctx, true)
 	}

@@ -143,11 +143,15 @@ func (a *App) enterTerminalCopyMode(startSearch, backward, startHints bool) {
 		return
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.Session == nil {
+	if tab == nil {
 		return
 	}
 	v := a.termView(p.ID)
 	tab.VTMu.Lock()
+	if tab.Session == nil {
+		tab.VTMu.Unlock()
+		return
+	}
 	sbLen := tab.Session.VT.ScrollbackLen()
 	vtH := tab.Session.VT.Height()
 	vtW := tab.Session.VT.Width()
@@ -440,6 +444,10 @@ func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab *c
 	}
 
 	tab.VTMu.Lock()
+	if tab.Session == nil {
+		tab.VTMu.Unlock()
+		return
+	}
 	sbLen := tab.Session.VT.ScrollbackLen()
 	vtW := max(1, tab.Session.VT.Width())
 	vtH := max(1, tab.Session.VT.Height())
@@ -760,6 +768,10 @@ func (a *App) handleTerminalSearchKey(tab *core.TerminalTab, v *termPaneView, e 
 	}
 	// Live incremental search update (bounded window for instant feedback).
 	tab.VTMu.Lock()
+	if tab.Session == nil {
+		tab.VTMu.Unlock()
+		return
+	}
 	sbLen := tab.Session.VT.ScrollbackLen()
 	vtW := max(1, tab.Session.VT.Width())
 	vtH := max(1, tab.Session.VT.Height())
@@ -796,10 +808,14 @@ func generateHintLabels(n int) []string {
 
 func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab *core.TerminalTab, v *termPaneView) {
 	v.hints = nil
-	if tab == nil || tab.Session == nil {
+	if tab == nil {
 		return
 	}
-	cwd := tab.Session.EffectiveCWD()
+	sess := tab.ActiveSession()
+	if sess == nil {
+		return
+	}
+	cwd := sess.EffectiveCWD()
 	if cwd == "" {
 		cwd = tab.Dir
 	}
@@ -821,6 +837,10 @@ func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab *core.
 	// Snapshot visible rows and OSC 8 hyperlinks under VTMu, then release VTMu
 	// BEFORE running regex scans and os.Stat file path resolution.
 	tab.VTMu.Lock()
+	if tab.Session == nil {
+		tab.VTMu.Unlock()
+		return
+	}
 	sbLen := tab.Session.VT.ScrollbackLen()
 	vtW := max(1, tab.Session.VT.Width())
 	vtH := max(1, tab.Session.VT.Height())

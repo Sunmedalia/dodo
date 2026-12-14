@@ -23,7 +23,7 @@ import (
 	"github.com/gdamore/tcell/v3/vt"
 )
 
-func newTestApp(t *testing.T, w, h int) (*App, tcell.Screen, vt.MockTerm, string) {
+func newTestApp(t testing.TB, w, h int) (*App, tcell.Screen, vt.MockTerm, string) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n"), 0644); err != nil {
@@ -1953,5 +1953,66 @@ func TestPermissionDetailsButtonShowsFullScrollableCommandAndResolves(t *testing
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for permission resolution")
+	}
+}
+
+func BenchmarkWorkbenchFrame(b *testing.B) {
+	for _, mode := range []string{"idle", "picker", "terminal"} {
+		b.Run(mode, func(b *testing.B) {
+			a, _, _, _ := newTestApp(b, 140, 42)
+			b.ReportAllocs()
+			for b.Loop() {
+				switch mode {
+				case "picker":
+					if a.modal == nil {
+						a.openNewTabPickerModal()
+					} else {
+						a.modal = nil
+					}
+				case "terminal":
+					a.togglePaneVisibility(core.PaneTerminal)
+				}
+				a.Draw()
+			}
+		})
+	}
+}
+
+type initialResizeScreen struct {
+	tcell.Screen
+	events chan tcell.Event
+	syncs  int
+}
+
+func (s *initialResizeScreen) EventQ() chan tcell.Event { return s.events }
+func (s *initialResizeScreen) Sync()                    { s.syncs++; s.Screen.Sync() }
+
+func TestInitialResizeDoesNotRepaintOrSwallowInput(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 100, 32)
+	s := &initialResizeScreen{Screen: scr, events: make(chan tcell.Event, 2)}
+	defer close(s.events)
+	a.screen, a.rawScreen = s, s
+	s.events <- tcell.NewEventResize(100, 32)
+	s.events <- tcell.NewEventKey(tcell.KeyRune, "t", tcell.ModAlt)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+				if p := a.mgr.ViewSnapshotFor(0, 0).ActivePane; p != nil && p.Kind == core.PaneTerminal {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	if err := a.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.syncs != 0 || ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("unexpected redraw or missed key: syncs=%d, ctx=%v", s.syncs, ctx.Err())
 	}
 }
