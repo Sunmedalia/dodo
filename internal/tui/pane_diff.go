@@ -146,13 +146,13 @@ type diffPaneView struct {
 	issueListIdx          int
 	issueListScroll       int
 	issueListManualScroll bool
-	issueNumber         int
-	issueScroll         int
-	issueListRect       core.Rect
-	issueDetailRect     core.Rect
-	issueRowsCacheKey   issueRowsCacheKey
-	issueRowsCacheValid bool
-	issueCachedRows     []richDetailRow
+	issueNumber           int
+	issueScroll           int
+	issueListRect         core.Rect
+	issueDetailRect       core.Rect
+	issueRowsCacheKey     issueRowsCacheKey
+	issueRowsCacheValid   bool
+	issueCachedRows       []richDetailRow
 }
 
 // richDetailRow represents one rendered line inside PR / Issue detail views,
