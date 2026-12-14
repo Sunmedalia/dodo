@@ -202,6 +202,62 @@ func TestTerminalExitCascadesTabWorkspacePopupAndLastPane(t *testing.T) {
 		t.Fatalf("expected popup-guard workspace to close after popup dismissed, got %d workspaces", len(mgr.Workspaces()))
 	}
 
+	// 4c. Explicitly closing a single-pane terminal workspace via CloseWorkspace
+	// must NOT fire SetLastPaneExitedHandler when its detached terminal exits with code 0.
+	spuriousQuit := make(chan struct{}, 1)
+	mgr.SetLastPaneExitedHandler(func() {
+		select {
+		case spuriousQuit <- struct{}{}:
+		default:
+		}
+	})
+	wsDetached, wsDetachedPane := mgr.CreateSharedWorkspace("close-ws", PaneTerminal)
+	if wsDetached == nil || wsDetachedPane == nil {
+		t.Fatal("CreateSharedWorkspace close-ws failed")
+	}
+	detachedTab := wsDetachedPane.ActiveTerminal()
+	if err := mgr.CloseWorkspace(wsDetached.ID); err != nil {
+		t.Fatalf("CloseWorkspace failed: %v", err)
+	}
+	waitFor(func() bool {
+		exited, _, _ := detachedTab.ExitStatus()
+		return exited
+	}, "expected detached workspace terminal to finish exiting")
+	select {
+	case <-spuriousQuit:
+		t.Fatal("closing a detached workspace must not invoke SetLastPaneExitedHandler while another workspace remains")
+	case <-time.After(100 * time.Millisecond):
+	}
+	mgr.SetLastPaneExitedHandler(nil)
+
+	// 4d. Restarting a terminal tab while its previous session exits with code 0
+	// must NOT close the freshly restarted terminal pane/tab.
+	termRestartPane := mgr.NewWorkspaceTabWithKind(PaneTerminal)
+	if termRestartPane == nil || termRestartPane.tab == nil {
+		t.Fatal("expected terminal tab for restart test")
+	}
+	termRestartTab := termRestartPane.tab
+	oldTermTab := termRestartPane.ActiveTerminal()
+	mgr.RestartActiveTerminalTab(termRestartPane.ID)
+	newTermTab := termRestartPane.ActiveTerminal()
+	if newTermTab == nil || newTermTab == oldTermTab {
+		t.Fatal("expected RestartActiveTerminalTab to replace active terminal tab")
+	}
+	waitFor(func() bool {
+		exited, _, _ := oldTermTab.ExitStatus()
+		return exited
+	}, "expected replaced terminal tab session to exit")
+	time.Sleep(80 * time.Millisecond)
+	mgr.mu.RLock()
+	stillPresent := ws.Panes[termRestartPane.ID] == termRestartPane && termRestartPane.ActiveTerminal() == newTermTab
+	mgr.mu.RUnlock()
+	if !stillPresent {
+		t.Fatal("stale OnExited from replaced terminal tab closed the restarted terminal pane")
+	}
+	if err := mgr.CloseWorkspaceTab(ws.ID, termRestartTab.ID); err != nil {
+		t.Fatalf("CloseWorkspaceTab restart cleanup failed: %v", err)
+	}
+
 	// 5. Sole remaining terminal pane in sole workspace invokes SetLastPaneExitedHandler on exit 0.
 	cb2 := &captureArgsTermBackend{LocalBackend: workspace.NewLocalBackend()}
 	mgr2 := NewWorkspaceManager(ManagerOptions{

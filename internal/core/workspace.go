@@ -1664,13 +1664,15 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				m.mu.Lock()
 				p.SetExternalAgent(nil)
 				p.SetDetectedAgent(nil)
-				if ws.Floating != nil && ws.Floating.Pane == p {
-					if info.Code == 0 && info.Err == nil && ws.Floating.CloseOnExit {
-						closeFloating = ws.Floating.Pane
-						ws.Floating = nil
+				if !m.closed.Load() && m.workspaceIndexLocked(ws) >= 0 {
+					if ws.Floating != nil && ws.Floating.Pane == p {
+						if info.Code == 0 && info.Err == nil && ws.Floating.CloseOnExit && p.ActiveTerminal() == tab {
+							closeFloating = ws.Floating.Pane
+							ws.Floating = nil
+						}
+					} else if info.Code == 0 && info.Err == nil {
+						closeLastApp, _ = m.closeTerminalTabCascadeLocked(ws, p, tab)
 					}
-				} else if info.Code == 0 && info.Err == nil && !m.closed.Load() {
-					closeLastApp, _ = m.closeTerminalTabCascadeLocked(ws, p, tab)
 				}
 				m.mu.Unlock()
 				if closeFloating != nil {
@@ -2541,6 +2543,15 @@ func (m *WorkspaceManager) RestartActiveTerminalTab(paneID int) {
 	m.emitChange()
 }
 
+func (m *WorkspaceManager) workspaceIndexLocked(ws *Workspace) int {
+	for i, cand := range m.workspaces {
+		if cand == ws {
+			return i
+		}
+	}
+	return -1
+}
+
 func (m *WorkspaceManager) closeTerminalTabLocked(ws *Workspace, p *Pane, target *TerminalTab) error {
 	_, err := m.closeTerminalTabCascadeLocked(ws, p, target)
 	return err
@@ -2550,25 +2561,39 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 	if ws == nil || p == nil {
 		return false, fmt.Errorf("terminal pane not found")
 	}
+	wsIdx := m.workspaceIndexLocked(ws)
+	if wsIdx < 0 {
+		return false, nil
+	}
 	if _, stillExists := ws.Panes[p.ID]; !stillExists {
 		return false, nil
 	}
-	if len(p.Terms) > 1 && target != nil {
+	if target != nil {
+		targetIdx := -1
 		for i, t := range p.Terms {
 			if t == target {
-				p.Terms = append(p.Terms[:i], p.Terms[i+1:]...)
-				if p.ActiveTab >= len(p.Terms) {
-					p.ActiveTab = len(p.Terms) - 1
-				}
-				t.VTMu.Lock()
-				sess := t.Session
-				t.Session = nil
-				t.VTMu.Unlock()
-				if sess != nil {
-					go sess.Close()
-				}
-				return false, nil
+				targetIdx = i
+				break
 			}
+		}
+		if targetIdx < 0 {
+			// Stale callback for a terminal tab that was already closed or restarted.
+			return false, nil
+		}
+		if len(p.Terms) > 1 {
+			t := p.Terms[targetIdx]
+			p.Terms = append(p.Terms[:targetIdx], p.Terms[targetIdx+1:]...)
+			if p.ActiveTab >= len(p.Terms) {
+				p.ActiveTab = len(p.Terms) - 1
+			}
+			t.VTMu.Lock()
+			sess := t.Session
+			t.Session = nil
+			t.VTMu.Unlock()
+			if sess != nil {
+				go sess.Close()
+			}
+			return false, nil
 		}
 	}
 	if p.tab != nil && (p.tab.hiddenIndex(p.ID) >= 0 || len(p.tab.Layout.LeafIDs()) > 1) {
@@ -2625,36 +2650,24 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 	}
 	// If this pane is the sole pane in the workspace and other workspaces exist, close the workspace.
 	if len(m.workspaces) > 1 {
-		wsIdx := -1
-		for i, cand := range m.workspaces {
-			if cand == ws {
-				wsIdx = i
-				break
-			}
+		var tabID int
+		if p.tab != nil {
+			tabID = p.tab.ID
 		}
-		if wsIdx >= 0 {
-			var tabID int
-			if p.tab != nil {
-				tabID = p.tab.ID
-			}
-			panes := make([]*Pane, 0, len(ws.Panes)+1)
-			for _, wp := range ws.Panes {
-				panes = append(panes, wp)
-			}
-			if ws.Floating != nil && ws.Floating.Pane != nil {
-				panes = append(panes, ws.Floating.Pane)
-			}
-			m.workspaces = append(m.workspaces[:wsIdx], m.workspaces[wsIdx+1:]...)
-			if m.activeWSID == ws.ID {
-				m.activeWSID = m.workspaces[min(wsIdx, len(m.workspaces)-1)].ID
-			}
-			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tabID, PaneID: p.ID})
-			m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: ws.ID})
-			for _, wp := range panes {
-				go closePaneResources(wp)
-			}
-			return false, nil
+		panes := make([]*Pane, 0, len(ws.Panes))
+		for _, wp := range ws.Panes {
+			panes = append(panes, wp)
 		}
+		m.workspaces = append(m.workspaces[:wsIdx], m.workspaces[wsIdx+1:]...)
+		if m.activeWSID == ws.ID {
+			m.activeWSID = m.workspaces[min(wsIdx, len(m.workspaces)-1)].ID
+		}
+		m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tabID, PaneID: p.ID})
+		m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: ws.ID})
+		for _, wp := range panes {
+			go closePaneResources(wp)
+		}
+		return false, nil
 	}
 	return true, fmt.Errorf("cannot close the only pane in workspace")
 }
