@@ -446,6 +446,61 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 		}
 		return marshalControl(res)
 
+	case daemon.ActionMuxScripts:
+		var req daemon.MuxScriptsRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxScripts(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxRunScript:
+		var req daemon.MuxRunScriptRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxRunScript(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxPrompt:
+		var req daemon.MuxPromptRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxPrompt(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxPorts:
+		var req daemon.MuxPortsRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxPorts(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxPS:
+		var req daemon.MuxPSRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxPS(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
 	case daemon.ActionMuxBatch:
 		var req daemon.MuxBatchRequest
 		if err := decodeOptionalJSON(payload, &req); err != nil {

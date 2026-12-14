@@ -7,6 +7,24 @@
   },
   "extraPaths": [],
   "tools": {},
+  "worktree": {
+    "copyFiles": [
+      ".env",
+      ".env.local"
+    ],
+    "setup": [],
+    "teardown": [],
+    "setupTimeoutSec": 300,
+    "teardownTimeoutSec": 60
+  },
+  "scripts": {
+    "test": "go test ./...",
+    "dev": {
+      "cmd": "npm run dev",
+      "mode": "service",
+      "title": "dev-server"
+    }
+  },
   "defaultAgent": "dodo",
   "agents": {
     "claude": {

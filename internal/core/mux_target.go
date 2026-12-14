@@ -27,16 +27,36 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 		return ws, p, nil
 	}
 
-	// 2. Global %N pane ID.
+	// 1.1 Canonical opaque entity UIDs: pn_<hex>, tb_<hex>, ws_<hex>.
+	if ws, p, matched, err := m.resolveOpaqueUIDLocked(t); matched {
+		return ws, p, err
+	}
+
+	// 1.2 Canonical scoped stable handles: w<N>:t<N>:p<N>, w<N>:t<N>, w<N>.
+	if ref, ok := ParseScopedRef(t); ok {
+		return m.resolveScopedRefLocked(ref)
+	}
+
+	strict := IsStrictTargetMode()
+
+	// 2. [DEPRECATED LEGACY] Global %N pane ID.
 	if strings.HasPrefix(t, "%") {
 		id, err := strconv.Atoi(strings.TrimPrefix(t, "%"))
 		if err != nil {
 			return nil, nil, invalidControl("invalid pane id " + t)
 		}
-		return m.findPaneByIDLocked(id)
+		ws, p, ferr := m.findPaneByIDLocked(id)
+		if strict {
+			canonical := ""
+			if ferr == nil && ws != nil && p != nil {
+				canonical = p.ScopeRef(ws.ID)
+			}
+			return nil, nil, legacyTargetError(t, canonical)
+		}
+		return ws, p, ferr
 	}
 
-	// 2.2 Global @N tab ID (or @N.<pane> scoped to tab @N).
+	// 2.2 [DEPRECATED LEGACY] Global @N tab ID (or @N.<pane> scoped to tab @N).
 	if strings.HasPrefix(t, "@") {
 		tabSpec := t
 		panePart := ""
@@ -46,19 +66,35 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 		}
 		ws, tab, err := m.findTabAcrossWorkspacesLocked(tabSpec)
 		if err != nil {
+			if strict {
+				return nil, nil, legacyTargetError(t, "")
+			}
 			return nil, nil, err
 		}
+		var p *Pane
+		var pErr error
 		if panePart == "" {
-			p, pErr := tabActivePaneLocked(ws, tab)
-			return ws, p, pErr
+			p, pErr = tabActivePaneLocked(ws, tab)
+		} else {
+			ws, p, pErr = m.resolvePaneInTabLocked(ws, tab, panePart)
 		}
-		return m.resolvePaneInTabLocked(ws, tab, panePart)
+		if strict {
+			canonical := tab.ScopeRef(ws.ID)
+			if pErr == nil && p != nil && panePart != "" {
+				canonical = p.ScopeRef(ws.ID)
+			}
+			return nil, nil, legacyTargetError(t, canonical)
+		}
+		return ws, p, pErr
 	}
 
-	// 2.5 Alphanumeric pane tag in active workspace: "1a", "2b", or single-letter "a"/"b" in active tab.
+	// 2.5 [DEPRECATED LEGACY] Alphanumeric positional pane tag in active workspace: "1a", "2b", or "a"/"b".
 	if tabIdx, paneIdx, ok := parseTabPaneTag(t); ok {
 		if ws := m.activeWorkspaceLocked(); ws != nil {
 			if p := m.findPaneByTagInWorkspaceLocked(ws, tabIdx, paneIdx); p != nil {
+				if strict {
+					return nil, nil, legacyTargetError(t, p.ScopeRef(ws.ID))
+				}
 				return ws, p, nil
 			}
 		}
@@ -127,10 +163,24 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 		return ws, p, err
 	}
 
-	// 5. Scoped target: ws:pane or ws:tab.pane (e.g. "fix-auth:term", "2:1.agent", "main:%3").
+	// 5. Scoped target: ws:pane or ws:tab.pane (e.g. "w1:term", "fix-auth:term", "w1:t2:p3").
 	if colon := strings.IndexByte(t, ':'); colon >= 0 {
 		wsPart := strings.TrimSpace(t[:colon])
 		panePart := strings.TrimSpace(t[colon+1:])
+		if strict {
+			if id, err := strconv.Atoi(wsPart); err == nil {
+				ws := m.findWorkspaceByIDLocked(id)
+				canonical := ""
+				if ws != nil {
+					if _, p, perr := m.resolvePaneInWorkspaceLocked(ws, panePart); perr == nil && p != nil {
+						canonical = p.ScopeRef(ws.ID)
+					} else {
+						canonical = ws.ScopeRef()
+					}
+				}
+				return nil, nil, legacyTargetError(t, canonical)
+			}
+		}
 		ws := m.findWorkspaceByTargetLocked(wsPart)
 		if ws == nil {
 			return nil, nil, notFoundControl("workspace " + wsPart + " not found")
@@ -153,16 +203,27 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 		return nil, nil, notFoundControl("no pane of kind " + string(kind))
 	}
 
-	// 7. Workspace target (ID, title, or branch).
-	if ws := m.findWorkspaceByTargetLocked(t); ws != nil {
-		if p := ws.ActivePane(); p != nil {
+	// 7. Workspace target (canonical wN/ws_uid, title, branch, or [DEPRECATED] bare numeric ID).
+	if id, numErr := strconv.Atoi(t); numErr == nil {
+		if ws := m.findWorkspaceByIDLocked(id); ws != nil {
+			if strict {
+				return nil, nil, legacyTargetError(t, ws.ScopeRef())
+			}
+			if p := ws.ActivePane(); p != nil {
+				return ws, p, nil
+			}
+		}
+		if ws, p, err := m.findPaneByIDLocked(id); err == nil {
+			if strict {
+				return nil, nil, legacyTargetError(t, p.ScopeRef(ws.ID))
+			}
 			return ws, p, nil
 		}
-	}
-
-	// 8. Bare numeric pane ID fallback (e.g. "3" when no workspace has ID 3).
-	if id, err := strconv.Atoi(t); err == nil {
-		if ws, p, err := m.findPaneByIDLocked(id); err == nil {
+		if strict {
+			return nil, nil, legacyTargetError(t, "")
+		}
+	} else if ws := m.findWorkspaceByTargetLocked(t); ws != nil {
+		if p := ws.ActivePane(); p != nil {
 			return ws, p, nil
 		}
 	}
@@ -182,6 +243,81 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 	return nil, nil, notFoundControl("target " + t + " not found")
 }
 
+func (m *WorkspaceManager) resolveOpaqueUIDLocked(raw string) (*Workspace, *Pane, bool, error) {
+	s := strings.TrimSpace(raw)
+	switch {
+	case strings.HasPrefix(s, UIDPrefixPane):
+		for _, ws := range m.workspaces {
+			for _, p := range ws.Panes {
+				if p != nil && strings.EqualFold(p.UID, s) {
+					return ws, p, true, nil
+				}
+			}
+		}
+		return nil, nil, true, notFoundControl("pane uid " + s + " not found")
+	case strings.HasPrefix(s, UIDPrefixTab):
+		for _, ws := range m.workspaces {
+			for _, tab := range ws.tabs {
+				if tab != nil && strings.EqualFold(tab.UID, s) {
+					p, err := tabActivePaneLocked(ws, tab)
+					return ws, p, true, err
+				}
+			}
+		}
+		return nil, nil, true, notFoundControl("tab uid " + s + " not found")
+	case strings.HasPrefix(s, UIDPrefixWorkspace):
+		for _, ws := range m.workspaces {
+			if strings.EqualFold(ws.UID, s) {
+				p := ws.ActivePane()
+				if p == nil {
+					return nil, nil, true, notFoundControl("workspace " + ws.ScopeRef() + " has no active pane")
+				}
+				return ws, p, true, nil
+			}
+		}
+		return nil, nil, true, notFoundControl("workspace uid " + s + " not found")
+	default:
+		return nil, nil, false, nil
+	}
+}
+
+func (m *WorkspaceManager) resolveScopedRefLocked(ref ScopedRef) (*Workspace, *Pane, error) {
+	var ws *Workspace
+	for _, cand := range m.workspaces {
+		if cand.ID == ref.WorkspaceID {
+			ws = cand
+			break
+		}
+	}
+	if ws == nil {
+		return nil, nil, notFoundControl("workspace " + WorkspaceRef(ref.WorkspaceID) + " not found")
+	}
+	switch ref.Kind {
+	case ScopedRefWorkspace:
+		p := ws.ActivePane()
+		if p == nil {
+			return nil, nil, notFoundControl("workspace " + ws.ScopeRef() + " has no active pane")
+		}
+		return ws, p, nil
+	case ScopedRefTab:
+		for _, tab := range ws.tabs {
+			if tab.ID == ref.TabID {
+				p, err := tabActivePaneLocked(ws, tab)
+				return ws, p, err
+			}
+		}
+		return nil, nil, notFoundControl("tab " + TabRef(ref.WorkspaceID, ref.TabID) + " not found")
+	case ScopedRefPane:
+		p := ws.Panes[ref.PaneID]
+		if p == nil || p.tab == nil || p.tab.ID != ref.TabID {
+			return nil, nil, notFoundControl("pane " + PaneRef(ref.WorkspaceID, ref.TabID, ref.PaneID) + " not found")
+		}
+		return ws, p, nil
+	default:
+		return nil, nil, invalidControl("invalid scoped ref")
+	}
+}
+
 func (m *WorkspaceManager) findPaneByIDLocked(id int) (*Workspace, *Pane, error) {
 	for _, ws := range m.workspaces {
 		if p := ws.Panes[id]; p != nil {
@@ -199,12 +335,30 @@ func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *
 	prefix := strings.ToLower(strings.TrimSpace(t[:colon]))
 	val := strings.TrimSpace(t[colon+1:])
 	switch prefix {
-	case "kind", "title", "cwd", "agent", "state", "tag":
+	case "uid", "ref", "kind", "title", "cwd", "agent", "state", "tag":
 	default:
 		return nil, nil, false, nil
 	}
 	if val == "" {
 		return nil, nil, true, invalidControl("empty predicate value in " + t)
+	}
+	if prefix == "uid" {
+		ws, p, matched, err := m.resolveOpaqueUIDLocked(val)
+		if matched {
+			return ws, p, true, err
+		}
+		return nil, nil, true, notFoundControl("uid " + val + " not found")
+	}
+	if prefix == "ref" {
+		ref, ok := ParseScopedRef(val)
+		if !ok {
+			return nil, nil, true, invalidControl("invalid scoped ref " + val)
+		}
+		ws, p, err := m.resolveScopedRefLocked(ref)
+		return ws, p, true, err
+	}
+	if prefix == "tag" && IsStrictTargetMode() {
+		return nil, nil, true, legacyTargetError(t, "")
 	}
 	valLow := strings.ToLower(val)
 
@@ -258,8 +412,8 @@ func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *
 						if info.Idle != nil && *info.Idle && !info.Exited {
 							return ws, p, true, nil
 						}
-					case "perm", "permission":
-						if info.PendingPermissions > 0 {
+					case "perm", "permission", "blocked":
+						if info.Blocked || info.PendingPermissions > 0 {
 							return ws, p, true, nil
 						}
 					case "hidden":
@@ -312,32 +466,57 @@ func (m *WorkspaceManager) resolvePaneInTabLocked(ws *Workspace, tab *WorkspaceT
 		p, err := tabActivePaneLocked(ws, tab)
 		return ws, p, err
 	}
-	// Single-letter or alphanumeric pane tag inside tab (e.g. "1:2.b", "@2.a").
-	if tabIdx, paneIdx, ok := parseTabPaneTag(panePart); ok && tabIdx == 0 {
-		if p := findPaneAtIndexInTabLocked(ws, tab, paneIdx); p != nil {
+	// Canonical opaque pane UID inside this tab.
+	if strings.HasPrefix(panePart, UIDPrefixPane) {
+		for _, id := range tab.allPaneIDs() {
+			if p := ws.Panes[id]; p != nil && strings.EqualFold(p.UID, panePart) {
+				return ws, p, nil
+			}
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("pane %s not found in tab %s", panePart, tab.ScopeRef(ws.ID)))
+	}
+	// Canonical local p<N> pane ref inside this tab.
+	if id, ok := parsePrefixedPositiveInt(panePart, 'p'); ok {
+		if p := ws.Panes[id]; p != nil && p.tab == tab {
 			return ws, p, nil
 		}
-		return nil, nil, notFoundControl(fmt.Sprintf("pane %s not found in tab @%d", panePart, tab.ID))
+		return nil, nil, notFoundControl(fmt.Sprintf("pane %s not found in tab %s", PaneRef(ws.ID, tab.ID, id), tab.ScopeRef(ws.ID)))
 	}
-	// Explicit %N global pane ID inside this tab.
+	// [DEPRECATED LEGACY] Single-letter or alphanumeric pane tag inside tab (e.g. "1:2.b", "@2.a").
+	if tabIdx, paneIdx, ok := parseTabPaneTag(panePart); ok && tabIdx == 0 {
+		if p := findPaneAtIndexInTabLocked(ws, tab, paneIdx); p != nil {
+			if IsStrictTargetMode() {
+				return nil, nil, legacyTargetError(panePart, p.ScopeRef(ws.ID))
+			}
+			return ws, p, nil
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("pane %s not found in tab %s", panePart, tab.ScopeRef(ws.ID)))
+	}
+	// [DEPRECATED LEGACY] Explicit %N global pane ID inside this tab.
 	if strings.HasPrefix(panePart, "%") {
 		id, err := strconv.Atoi(strings.TrimPrefix(panePart, "%"))
 		if err != nil {
 			return nil, nil, invalidControl("invalid pane id " + panePart)
 		}
 		if p := ws.Panes[id]; p != nil && p.tab == tab {
+			if IsStrictTargetMode() {
+				return nil, nil, legacyTargetError(panePart, p.ScopeRef(ws.ID))
+			}
 			return ws, p, nil
 		}
-		return nil, nil, notFoundControl(fmt.Sprintf("pane %%%d not found in tab @%d", id, tab.ID))
+		return nil, nil, notFoundControl(fmt.Sprintf("pane %%%d not found in tab %s", id, tab.ScopeRef(ws.ID)))
 	}
-	// Bare 1-based pane index within the tab (e.g. "1:2.2" -> 2nd pane of tab 2).
+	// [DEPRECATED LEGACY] Bare 1-based pane index within the tab (e.g. "1:2.2").
 	if idx, err := strconv.Atoi(panePart); err == nil {
 		if idx >= 1 {
 			if p := findPaneAtIndexInTabLocked(ws, tab, idx-1); p != nil {
+				if IsStrictTargetMode() {
+					return nil, nil, legacyTargetError(panePart, p.ScopeRef(ws.ID))
+				}
 				return ws, p, nil
 			}
 		}
-		return nil, nil, notFoundControl(fmt.Sprintf("pane index %d not found in tab @%d (use %%N for pane ID)", idx, tab.ID))
+		return nil, nil, notFoundControl(fmt.Sprintf("pane index %d not found in tab %s (use %s:p<N> for stable pane ref)", idx, tab.ScopeRef(ws.ID), tab.ScopeRef(ws.ID)))
 	}
 	// Kind alias.
 	if kind, ok := NormalizePaneKind(strings.ToLower(panePart)); ok {
@@ -370,7 +549,52 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 		return ws, p, nil
 	}
 
-	// Support tab.pane syntax (e.g. "1.term", "2.2", "@2.%5", "tests.agent"),
+	// Canonical opaque UID inside workspace.
+	if strings.HasPrefix(panePart, UIDPrefixPane) {
+		for _, p := range ws.Panes {
+			if p != nil && strings.EqualFold(p.UID, panePart) {
+				return ws, p, nil
+			}
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("pane %s not found in workspace %s", panePart, ws.ScopeRef()))
+	}
+	if strings.HasPrefix(panePart, UIDPrefixTab) {
+		for _, tab := range ws.tabs {
+			if tab != nil && strings.EqualFold(tab.UID, panePart) {
+				p, pErr := tabActivePaneLocked(ws, tab)
+				return ws, p, pErr
+			}
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("tab %s not found in workspace %s", panePart, ws.ScopeRef()))
+	}
+
+	// Canonical scoped tab:pane inside workspace (e.g. "fix-auth:t2:p5" or "fix-auth:t2:term").
+	if colon := strings.IndexByte(panePart, ':'); colon > 0 {
+		tabPart := strings.TrimSpace(panePart[:colon])
+		rest := strings.TrimSpace(panePart[colon+1:])
+		if tb, err := m.findTabInWorkspaceStrictLocked(ws, tabPart); err == nil && tb != nil {
+			return m.resolvePaneInTabLocked(ws, tb, rest)
+		}
+	}
+
+	// Canonical local p<N> or t<N> inside workspace (e.g. "w1:p3", "fix-auth:t2").
+	if id, ok := parsePrefixedPositiveInt(panePart, 'p'); ok {
+		if p := ws.Panes[id]; p != nil {
+			return ws, p, nil
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("pane p%d not found in workspace %s", id, ws.ScopeRef()))
+	}
+	if id, ok := parsePrefixedPositiveInt(panePart, 't'); ok {
+		for _, tab := range ws.tabs {
+			if tab.ID == id {
+				p, pErr := tabActivePaneLocked(ws, tab)
+				return ws, p, pErr
+			}
+		}
+		return nil, nil, notFoundControl(fmt.Sprintf("tab %s not found in workspace %s", TabRef(ws.ID, id), ws.ScopeRef()))
+	}
+
+	// Support tab.pane syntax (e.g. "t1.term", "1.term", "tests.agent"),
 	// while still falling back to dotted pane titles (e.g. "README.md", "v1.2")
 	// when the prefix before '.' is not an explicit tab locator and no tab matches.
 	if dot := strings.IndexByte(panePart, '.'); dot > 0 {
@@ -388,43 +612,55 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 		return m.resolvePaneInTabLocked(ws, tb, rest)
 	}
 
-	// Explicit @ID tab selector inside workspace (e.g. "1:@2", "main:@2").
+	// [DEPRECATED LEGACY] Explicit @ID tab selector inside workspace (e.g. "1:@2", "main:@2").
 	if strings.HasPrefix(panePart, "@") {
 		tb, err := m.findTabInWorkspaceStrictLocked(ws, panePart)
 		if err != nil {
 			return nil, nil, err
 		}
+		if IsStrictTargetMode() {
+			return nil, nil, legacyTargetError(panePart, tb.ScopeRef(ws.ID))
+		}
 		p, pErr := tabActivePaneLocked(ws, tb)
 		return ws, p, pErr
 	}
 
-	// Alphanumeric pane tag inside workspace (e.g. "2:1a", "main:2b", "2:b").
+	// [DEPRECATED LEGACY] Alphanumeric pane tag inside workspace (e.g. "2:1a", "main:2b", "2:b").
 	if tabIdx, paneIdx, ok := parseTabPaneTag(panePart); ok {
 		if p := m.findPaneByTagInWorkspaceLocked(ws, tabIdx, paneIdx); p != nil {
+			if IsStrictTargetMode() {
+				return nil, nil, legacyTargetError(panePart, p.ScopeRef(ws.ID))
+			}
 			return ws, p, nil
 		}
 	}
 
-	// Explicit %N pane ID inside workspace (e.g. "1:%3", "main:%2").
+	// [DEPRECATED LEGACY] Explicit %N pane ID inside workspace (e.g. "1:%3", "main:%2").
 	if strings.HasPrefix(panePart, "%") {
 		id, err := strconv.Atoi(strings.TrimPrefix(panePart, "%"))
 		if err != nil {
 			return nil, nil, invalidControl("invalid pane id " + panePart)
 		}
 		if p := ws.Panes[id]; p != nil {
+			if IsStrictTargetMode() {
+				return nil, nil, legacyTargetError(panePart, p.ScopeRef(ws.ID))
+			}
 			return ws, p, nil
 		}
 		return nil, nil, notFoundControl(fmt.Sprintf("pane %%%d not found in workspace %s", id, ws.DisplayTitle()))
 	}
 
-	// Bare numeric tab index inside workspace (e.g. "1:2" -> tab 2's active pane).
+	// [DEPRECATED LEGACY] Bare numeric tab index inside workspace (e.g. "1:2" -> tab 2's active pane).
 	// Never silently reinterpret an out-of-range bare number as a pane ID.
 	if n, err := strconv.Atoi(panePart); err == nil {
 		if n >= 1 && n <= len(ws.tabs) {
+			if IsStrictTargetMode() {
+				return nil, nil, legacyTargetError(panePart, ws.tabs[n-1].ScopeRef(ws.ID))
+			}
 			p, pErr := tabActivePaneLocked(ws, ws.tabs[n-1])
 			return ws, p, pErr
 		}
-		return nil, nil, notFoundControl(fmt.Sprintf("tab %d not found in workspace %s (use %%N for pane ID, e.g. %s:%%%d)", n, ws.DisplayTitle(), ws.DisplayTitle(), n))
+		return nil, nil, notFoundControl(fmt.Sprintf("tab %d not found in workspace %s (use %s:t<N>:p<M> for stable ref)", n, ws.DisplayTitle(), ws.ScopeRef()))
 	}
 
 	// Kind alias.
@@ -516,7 +752,13 @@ func isExplicitTabLocator(spec string) bool {
 	if s == "" {
 		return false
 	}
-	if strings.HasPrefix(s, "@") {
+	if strings.HasPrefix(s, "@") || strings.HasPrefix(s, UIDPrefixTab) {
+		return true
+	}
+	if _, ok := parsePrefixedPositiveInt(s, 't'); ok {
+		return true
+	}
+	if ref, ok := ParseScopedRef(s); ok && ref.Kind == ScopedRefTab {
 		return true
 	}
 	switch strings.ToLower(s) {
@@ -543,11 +785,44 @@ func (m *WorkspaceManager) findTabInWorkspaceStrictLocked(ws *Workspace, spec st
 		}
 		return ws.WorkspaceTab, nil
 	}
-	// @ID matches exact tab.ID.
+	// Canonical opaque tab UID (tb_<hex>).
+	if strings.HasPrefix(s, UIDPrefixTab) {
+		for _, tab := range ws.tabs {
+			if tab != nil && strings.EqualFold(tab.UID, s) {
+				return tab, nil
+			}
+		}
+		return nil, notFoundControl("tab " + s + " not found")
+	}
+	// Canonical scoped tab ref (w<N>:t<M>).
+	if ref, ok := ParseScopedRef(s); ok && ref.Kind == ScopedRefTab {
+		if ref.WorkspaceID != ws.ID {
+			return nil, notFoundControl("tab " + s + " not found in workspace " + ws.ScopeRef())
+		}
+		for _, tab := range ws.tabs {
+			if tab.ID == ref.TabID {
+				return tab, nil
+			}
+		}
+		return nil, notFoundControl("tab " + s + " not found")
+	}
+	// Canonical local tab ref (t<M>).
+	if id, ok := parsePrefixedPositiveInt(s, 't'); ok {
+		for _, tab := range ws.tabs {
+			if tab.ID == id {
+				return tab, nil
+			}
+		}
+		return nil, notFoundControl("tab " + TabRef(ws.ID, id) + " not found")
+	}
+	// [DEPRECATED LEGACY] @ID matches exact tab.ID.
 	if strings.HasPrefix(s, "@") {
 		if id, err := strconv.Atoi(strings.TrimPrefix(s, "@")); err == nil {
 			for _, tab := range ws.tabs {
 				if tab.ID == id {
+					if IsStrictTargetMode() {
+						return nil, legacyTargetError(s, tab.ScopeRef(ws.ID))
+					}
 					return tab, nil
 				}
 			}
@@ -604,16 +879,61 @@ func (m *WorkspaceManager) findTabInWorkspaceStrictLocked(ws *Workspace, spec st
 	return nil, notFoundControl("tab " + s + " not found")
 }
 
+func (m *WorkspaceManager) findWorkspaceByIDLocked(id int) *Workspace {
+	for _, ws := range m.workspaces {
+		if ws.ID == id {
+			return ws
+		}
+	}
+	return nil
+}
+
+func (m *WorkspaceManager) resolveWorkspaceTargetLocked(target string) (*Workspace, error) {
+	t := strings.TrimSpace(target)
+	if IsStrictTargetMode() && t != "" {
+		if id, err := strconv.Atoi(t); err == nil {
+			canonical := ""
+			if ws := m.findWorkspaceByIDLocked(id); ws != nil {
+				canonical = ws.ScopeRef()
+			}
+			return nil, legacyTargetError(t, canonical)
+		}
+	}
+	ws := m.findWorkspaceByTargetLocked(t)
+	if ws == nil {
+		if t == "" {
+			return nil, notFoundControl("no active workspace")
+		}
+		return nil, notFoundControl("workspace " + t + " not found")
+	}
+	return ws, nil
+}
+
 func (m *WorkspaceManager) findWorkspaceByTargetLocked(target string) *Workspace {
 	t := strings.TrimSpace(target)
 	if t == "" || strings.EqualFold(t, "active") {
 		return m.activeWorkspaceLocked()
 	}
-	if id, err := strconv.Atoi(t); err == nil {
+	// Canonical opaque workspace UID (ws_<hex>).
+	if strings.HasPrefix(t, UIDPrefixWorkspace) {
 		for _, ws := range m.workspaces {
-			if ws.ID == id {
+			if strings.EqualFold(ws.UID, t) {
 				return ws
 			}
+		}
+		return nil
+	}
+	// Canonical workspace ref (w<N>).
+	if id, ok := parsePrefixedPositiveInt(t, 'w'); ok {
+		return m.findWorkspaceByIDLocked(id)
+	}
+	// [DEPRECATED LEGACY] Bare numeric workspace ID (disabled in DODO_STRICT_TARGETS=1).
+	if id, err := strconv.Atoi(t); err == nil {
+		if IsStrictTargetMode() {
+			return nil
+		}
+		if ws := m.findWorkspaceByIDLocked(id); ws != nil {
+			return ws
 		}
 	}
 	low := strings.ToLower(t)
@@ -672,8 +992,9 @@ func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
 		return target
 	}
 	type termCand struct {
-		paneID int
-		snap   terminal.MetadataSnapshot
+		paneRef string
+		paneID  int
+		snap    terminal.MetadataSnapshot
 	}
 	var cands []termCand
 	order := make([]*Workspace, 0, len(m.workspaces))
@@ -700,7 +1021,7 @@ func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
 				t.VTMu.Lock()
 				snap := t.Session.SnapshotMetadata(m.cfg.Shell)
 				t.VTMu.Unlock()
-				cands = append(cands, termCand{paneID: p.ID, snap: snap})
+				cands = append(cands, termCand{paneRef: PaneRef(ws.ID, tab.ID, p.ID), paneID: p.ID, snap: snap})
 			}
 		}
 	}
@@ -710,6 +1031,9 @@ func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
 	for _, c := range cands {
 		insp := terminal.InspectSnapshot(c.snap)
 		if insp.Agent != "" && (strings.EqualFold(insp.Agent, val) || strings.Contains(strings.ToLower(insp.AgentName), valLow)) {
+			if c.paneRef != "" {
+				return c.paneRef
+			}
 			return fmt.Sprintf("%%%d", c.paneID)
 		}
 	}

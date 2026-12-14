@@ -99,6 +99,10 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 	tabID, tabIdx, tabTitle := m.paneTabMetaLocked(ws, p.tab)
 	tag, fullTag := m.paneTagLocked(ws, p.tab, p.ID)
 	info := daemon.MuxPaneInfo{
+		Ref:            PaneRef(ws.ID, tabID, p.ID),
+		UID:            p.UID,
+		WorkspaceRef:   WorkspaceRef(ws.ID),
+		TabRef:         TabRef(ws.ID, tabID),
 		PaneID:         p.ID,
 		Tag:            tag,
 		FullTag:        fullTag,
@@ -191,6 +195,17 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 				info.Idle = &busy
 			}
 		}
+		if blocked, src, kind, summary, _, _ := paneBlockStatus(p); blocked {
+			info.Blocked = true
+			info.BlockSource = src
+			info.BlockKind = kind
+			info.BlockSummary = summary
+			if info.PendingPermissions == 0 {
+				info.PendingPermissions = 1
+			}
+			busy := false
+			info.Idle = &busy
+		}
 	case PaneDiff:
 		sum := ws.Review.Summary()
 		info.Title = fmt.Sprintf("Diff (%d)", sum.PendingFiles)
@@ -210,6 +225,14 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 	case PaneInbox:
 		info.Title = "Inbox"
 	}
+	if p.Kind == PaneAgent && info.PendingPermissions > 0 {
+		if blocked, src, kind, summary, _, _ := paneBlockStatus(p); blocked {
+			info.Blocked = true
+			info.BlockSource = src
+			info.BlockKind = kind
+			info.BlockSummary = summary
+		}
+	}
 	if ct := strings.TrimSpace(p.CustomTitle); ct != "" {
 		info.Title = ct
 	}
@@ -220,6 +243,9 @@ func (m *WorkspaceManager) wsTabsInfoLocked(ws *Workspace) []daemon.MuxTabInfo {
 	tabs := make([]daemon.MuxTabInfo, 0, len(ws.tabs))
 	for i, tab := range ws.tabs {
 		tabs = append(tabs, daemon.MuxTabInfo{
+			Ref:          TabRef(ws.ID, tab.ID),
+			UID:          tab.UID,
+			WorkspaceRef: WorkspaceRef(ws.ID),
 			ID:           tab.ID,
 			WorkspaceID:  ws.ID,
 			Index:        i + 1,
@@ -263,7 +289,9 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 	if ws.WorkspaceTab != nil {
 		activeTabID = ws.WorkspaceTab.ID
 	}
-	return daemon.MuxWorkspaceInfo{
+	wi := daemon.MuxWorkspaceInfo{
+		Ref:          WorkspaceRef(ws.ID),
+		UID:          ws.UID,
 		ID:           ws.ID,
 		Title:        ws.DisplayTitle(),
 		Active:       ws.ID == m.activeWSID,
@@ -275,7 +303,15 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 		ZoomedPaneID: ws.ZoomedPaneID,
 		Tabs:         m.wsTabsInfoLocked(ws),
 		Panes:        panes,
-	}, tasks
+	}
+	if st := ws.SetupStatus(); st != nil {
+		wi.SetupState = st.State
+		wi.SetupMessage = st.Message
+		if len(st.CopiedFiles) > 0 {
+			wi.CopiedFiles = append([]string(nil), st.CopiedFiles...)
+		}
+	}
+	return wi, tasks
 }
 
 // --- List ---
@@ -364,6 +400,10 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		m.mu.RUnlock()
 		return daemon.MuxCaptureResponse{
 			DaemonID:           m.daemonID,
+			WorkspaceRef:       info.WorkspaceRef,
+			TabRef:             info.TabRef,
+			PaneRef:            info.Ref,
+			PaneUID:            info.UID,
 			WorkspaceID:        info.WorkspaceID,
 			WorkspaceTitle:     info.WorkspaceTitle,
 			TabID:              info.TabID,
@@ -385,6 +425,12 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 			AgentState:         info.AgentState,
 			AgentTurnActive:    info.AgentTurnActive,
 			PendingPermissions: info.PendingPermissions,
+			Blocked:            info.Blocked,
+			BlockSource:        info.BlockSource,
+			BlockKind:          info.BlockKind,
+			BlockSummary:       info.BlockSummary,
+			ExternalAgent:      info.ExternalAgent,
+			ExternalAgentState: info.ExternalAgentState,
 			Changed:            false,
 		}, nil
 	}
@@ -397,34 +443,37 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	var shellState string
 	var lastExitCode *int
 	var agentCap *daemon.MuxAgentCapture
+	detStatus := p.DetectedAgentStatus()
 
 	captureInbox := false
 	switch p.Kind {
 	case PaneTerminal:
-		if t := p.ActiveTerminal(); t != nil && t.Session != nil {
+		if t := p.ActiveTerminal(); t != nil {
 			t.VTMu.Lock()
-			cap := t.Session.CaptureScreen(terminal.CaptureOptions{
-				ScrollbackLines: req.ScrollbackLines,
-				ANSI:            req.ANSI,
-				Raw:             req.Raw,
-				JoinWrapped:     req.JoinWrapped,
-				LastCommand:     req.LastCommand,
-			})
-			t.VTMu.Unlock()
-			text = cap.Text
-			cursor = &daemon.MuxCursorInfo{X: cap.CursorX, Y: cap.CursorY, Visible: cap.CursorVisible}
-			scrollbackLen = cap.ScrollbackLen
-			altScreen = cap.AltScreen
-			bracketedPaste = cap.BracketedPaste
-			feedSeq = cap.FeedSeq
-			shellState = cap.ShellState
-			cmdSeq = cap.CmdSeq
-			lastExitCode = cap.LastExitCode
-			info.Width = cap.Width
-			info.Height = cap.Height
-			if cap.CWD != "" {
-				info.CWD = cap.CWD
+			if t.Session != nil {
+				cap := t.Session.CaptureScreen(terminal.CaptureOptions{
+					ScrollbackLines: req.ScrollbackLines,
+					ANSI:            req.ANSI,
+					Raw:             req.Raw,
+					JoinWrapped:     req.JoinWrapped,
+					LastCommand:     req.LastCommand,
+				})
+				text = cap.Text
+				cursor = &daemon.MuxCursorInfo{X: cap.CursorX, Y: cap.CursorY, Visible: cap.CursorVisible}
+				scrollbackLen = cap.ScrollbackLen
+				altScreen = cap.AltScreen
+				bracketedPaste = cap.BracketedPaste
+				feedSeq = cap.FeedSeq
+				shellState = cap.ShellState
+				cmdSeq = cap.CmdSeq
+				lastExitCode = cap.LastExitCode
+				info.Width = cap.Width
+				info.Height = cap.Height
+				if cap.CWD != "" {
+					info.CWD = cap.CWD
+				}
 			}
+			t.VTMu.Unlock()
 		}
 	case PaneAgent:
 		if p.Agent != nil {
@@ -474,7 +523,15 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		insp := terminal.InspectSnapshot(*metaSnap)
 		fg = insp.Foreground
 		if insp.Agent != "" {
-			detAgent = &daemon.MuxAgentBadge{ID: insp.Agent, Name: insp.AgentName}
+			running := detStatus != nil && detStatus.Agent == insp.Agent && detStatus.Running
+			detAgent = &daemon.MuxAgentBadge{ID: insp.Agent, Name: insp.AgentName, Running: running}
+		}
+	}
+	if detAgent == nil && detStatus != nil && detStatus.Agent != "" {
+		detAgent = &daemon.MuxAgentBadge{
+			ID:      detStatus.Agent,
+			Name:    detStatus.AgentName,
+			Running: detStatus.Running,
 		}
 	}
 
@@ -496,6 +553,10 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	}
 	return daemon.MuxCaptureResponse{
 		DaemonID:           m.daemonID,
+		WorkspaceRef:       info.WorkspaceRef,
+		TabRef:             info.TabRef,
+		PaneRef:            info.Ref,
+		PaneUID:            info.UID,
 		WorkspaceID:        info.WorkspaceID,
 		WorkspaceTitle:     info.WorkspaceTitle,
 		TabID:              info.TabID,
@@ -523,6 +584,12 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		AgentState:         info.AgentState,
 		AgentTurnActive:    info.AgentTurnActive,
 		PendingPermissions: info.PendingPermissions,
+		Blocked:            info.Blocked,
+		BlockSource:        info.BlockSource,
+		BlockKind:          info.BlockKind,
+		BlockSummary:       info.BlockSummary,
+		ExternalAgent:      info.ExternalAgent,
+		ExternalAgentState: info.ExternalAgentState,
 		Agent:              agentCap,
 		Hash:               hash,
 		Changed:            changed,

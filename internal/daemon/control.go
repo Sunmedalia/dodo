@@ -54,6 +54,11 @@ const (
 	ActionMuxJoinPane        = "mux.join_pane"
 	ActionMuxSyncInput       = "mux.sync_input"
 	ActionMuxPopup           = "mux.popup"
+	ActionMuxScripts         = "mux.scripts"
+	ActionMuxRunScript       = "mux.run_script"
+	ActionMuxPrompt          = "mux.prompt"
+	ActionMuxPorts           = "mux.ports"
+	ActionMuxPS              = "mux.ps"
 )
 
 // ControlError is returned by Control handlers and clients to carry a machine
@@ -77,8 +82,9 @@ func (e *ControlError) Error() string {
 // --- Shared Mux Control DTOs ---
 
 type MuxAgentBadge struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Running bool   `json:"running,omitempty"`
 }
 
 type MuxCursorInfo struct {
@@ -88,9 +94,13 @@ type MuxCursorInfo struct {
 }
 
 type MuxPaneInfo struct {
+	Ref                string         `json:"ref,omitempty"`          // canonical scoped stable handle, e.g. "w1:t1:p2"
+	UID                string         `json:"uid,omitempty"`          // opaque persistent pane UID, e.g. "pn_9f2a8c1b"
+	WorkspaceRef       string         `json:"workspaceRef,omitempty"` // canonical workspace handle, e.g. "w1"
+	TabRef             string         `json:"tabRef,omitempty"`       // canonical tab handle, e.g. "w1:t1"
 	PaneID             int            `json:"paneId"`
-	Tag                string         `json:"tag,omitempty"`     // alphanumeric pane tag within workspace, e.g. "1a", "1b", "2a"
-	FullTag            string         `json:"fullTag,omitempty"` // global workspace-qualified tag, e.g. "1:1a"
+	Tag                string         `json:"tag,omitempty"`     // deprecated positional pane tag within workspace, e.g. "1a"
+	FullTag            string         `json:"fullTag,omitempty"` // deprecated workspace-qualified positional tag, e.g. "1:1a"
 	WorkspaceID        int            `json:"workspaceId"`
 	WorkspaceTitle     string         `json:"workspaceTitle"`
 	TabID              int            `json:"tabId,omitempty"`
@@ -122,9 +132,16 @@ type MuxPaneInfo struct {
 	ExternalAgent      string         `json:"externalAgent,omitempty"`
 	ExternalAgentState string         `json:"externalAgentState,omitempty"`
 	ExternalAgentMsg   string         `json:"externalAgentMessage,omitempty"`
+	Blocked            bool           `json:"blocked,omitempty"`
+	BlockSource        string         `json:"blockSource,omitempty"` // "native" | "hook" | "screen"
+	BlockKind          string         `json:"blockKind,omitempty"`   // "permission" | "confirm" | "question" | "input"
+	BlockSummary       string         `json:"blockSummary,omitempty"`
 }
 
 type MuxTabInfo struct {
+	Ref          string `json:"ref,omitempty"`          // canonical scoped tab handle, e.g. "w1:t2"
+	UID          string `json:"uid,omitempty"`          // opaque persistent tab UID, e.g. "tb_3d7e10a4"
+	WorkspaceRef string `json:"workspaceRef,omitempty"` // canonical workspace handle, e.g. "w1"
 	ID           int    `json:"id"`
 	WorkspaceID  int    `json:"workspaceId"`
 	Index        int    `json:"index"`
@@ -137,12 +154,17 @@ type MuxTabInfo struct {
 }
 
 type MuxWorkspaceInfo struct {
+	Ref          string        `json:"ref,omitempty"` // canonical workspace handle, e.g. "w1"
+	UID          string        `json:"uid,omitempty"` // opaque persistent workspace UID, e.g. "ws_a1b2c3d4"
 	ID           int           `json:"id"`
 	Title        string        `json:"title"`
 	Active       bool          `json:"active"`
 	Worktree     bool          `json:"worktree,omitempty"`
 	WorkRoot     string        `json:"workRoot,omitempty"`
 	Branch       string        `json:"branch,omitempty"`
+	SetupState   string        `json:"setupState,omitempty"`   // "" | "running" | "ok" | "failed" | "skipped_untrusted"
+	SetupMessage string        `json:"setupMessage,omitempty"` // human summary of last copy/setup outcome
+	CopiedFiles  []string      `json:"copiedFiles,omitempty"`  // relative paths copied into the worktree
 	ActiveTabID  int           `json:"activeTabId,omitempty"`
 	ActivePaneID int           `json:"activePaneId"`
 	ZoomedPaneID int           `json:"zoomedPaneId,omitempty"`
@@ -227,6 +249,10 @@ type MuxAgentCapture struct {
 
 type MuxCaptureResponse struct {
 	DaemonID           string           `json:"daemonId,omitempty"`
+	WorkspaceRef       string           `json:"workspaceRef,omitempty"`
+	TabRef             string           `json:"tabRef,omitempty"`
+	PaneRef            string           `json:"paneRef,omitempty"`
+	PaneUID            string           `json:"paneUid,omitempty"`
 	WorkspaceID        int              `json:"workspaceId"`
 	WorkspaceTitle     string           `json:"workspaceTitle"`
 	TabID              int              `json:"tabId,omitempty"`
@@ -254,6 +280,12 @@ type MuxCaptureResponse struct {
 	AgentState         string           `json:"agentState,omitempty"`
 	AgentTurnActive    bool             `json:"agentTurnActive,omitempty"`
 	PendingPermissions int              `json:"pendingPermissions,omitempty"`
+	Blocked            bool             `json:"blocked,omitempty"`
+	BlockSource        string           `json:"blockSource,omitempty"`
+	BlockKind          string           `json:"blockKind,omitempty"`
+	BlockSummary       string           `json:"blockSummary,omitempty"`
+	ExternalAgent      string           `json:"externalAgent,omitempty"`
+	ExternalAgentState string           `json:"externalAgentState,omitempty"`
 	Agent              *MuxAgentCapture `json:"agent,omitempty"`
 	Hash               string           `json:"hash"`
 	Changed            bool             `json:"changed"`
@@ -261,11 +293,27 @@ type MuxCaptureResponse struct {
 	Lines              []string         `json:"lines"`
 }
 
+type MuxBlockInfo struct {
+	Source       string `json:"source"`         // "native" | "hook" | "screen"
+	Kind         string `json:"kind,omitempty"` // "permission" | "confirm" | "question" | "input"
+	Summary      string `json:"summary,omitempty"`
+	PermissionID string `json:"permissionId,omitempty"`
+}
+
+type MuxStallInfo struct {
+	SilentMs    int64  `json:"silentMs"`
+	LastFeedSeq uint64 `json:"lastFeedSeq,omitempty"`
+	Foreground  string `json:"foreground,omitempty"`
+}
+
 type MuxWaitRequest struct {
 	Target          string `json:"target,omitempty"`
 	Match           string `json:"match,omitempty"`
 	Idle            bool   `json:"idle,omitempty"`
 	Permission      bool   `json:"permission,omitempty"`
+	Blocked         bool   `json:"blocked,omitempty"`
+	StallMs         int    `json:"stallMs,omitempty"`
+	Error           bool   `json:"error,omitempty"`
 	StableMs        int    `json:"stableMs,omitempty"`
 	Exit            bool   `json:"exit,omitempty"`
 	IntervalMs      int    `json:"intervalMs,omitempty"`
@@ -276,18 +324,56 @@ type MuxWaitRequest struct {
 	JoinWrapped     bool   `json:"joinWrapped,omitempty"`
 	LastCommand     bool   `json:"lastCommand,omitempty"`
 	AfterSend       bool   `json:"afterSend,omitempty"`
+	WaitForCommand  bool   `json:"waitForCommand,omitempty"`
 	PreFeedSeq      uint64 `json:"preFeedSeq,omitempty"`
 	PreCmdSeq       uint64 `json:"preCmdSeq,omitempty"`
 }
 
 type MuxWaitResponse struct {
-	PaneID      int                 `json:"paneId"`
-	WorkspaceID int                 `json:"workspaceId"`
-	Matched     bool                `json:"matched"`
-	Reason      string              `json:"reason"` // "match" | "idle" | "stable" | "exit" | "permission" | "timeout"
-	MatchedLine string              `json:"matchedLine,omitempty"`
-	ElapsedMs   int64               `json:"elapsedMs"`
-	Capture     *MuxCaptureResponse `json:"capture,omitempty"`
+	PaneRef      string              `json:"paneRef,omitempty"`
+	PaneUID      string              `json:"paneUid,omitempty"`
+	WorkspaceRef string              `json:"workspaceRef,omitempty"`
+	PaneID       int                 `json:"paneId"`
+	WorkspaceID  int                 `json:"workspaceId"`
+	Matched      bool                `json:"matched"`
+	State        string              `json:"state,omitempty"` // "completed" | "blocked" | "stalled" | "error" | "exited" | "matched" | "timeout"
+	Reason       string              `json:"reason"`          // "match" | "idle" | "stable" | "exit" | "permission" | "blocked" | "stalled" | "error" | "timeout"
+	MatchedLine  string              `json:"matchedLine,omitempty"`
+	ErrorMessage string              `json:"errorMessage,omitempty"`
+	BlockInfo    *MuxBlockInfo       `json:"blockInfo,omitempty"`
+	StallInfo    *MuxStallInfo       `json:"stallInfo,omitempty"`
+	ElapsedMs    int64               `json:"elapsedMs"`
+	Capture      *MuxCaptureResponse `json:"capture,omitempty"`
+}
+
+type MuxPromptRequest struct {
+	Target          string `json:"target,omitempty"`
+	Prompt          string `json:"prompt"`
+	Wait            bool   `json:"wait,omitempty"`
+	TimeoutMs       int    `json:"timeoutMs,omitempty"`
+	StallMs         int    `json:"stallMs,omitempty"`
+	Capture         bool   `json:"capture,omitempty"`
+	ScrollbackLines int    `json:"scrollbackLines,omitempty"`
+	LastLines       int    `json:"lastLines,omitempty"`
+	JoinWrapped     bool   `json:"joinWrapped,omitempty"`
+}
+
+type MuxPromptResponse struct {
+	OK           bool                `json:"ok"`
+	WorkspaceRef string              `json:"workspaceRef,omitempty"`
+	PaneRef      string              `json:"paneRef,omitempty"`
+	PaneUID      string              `json:"paneUid,omitempty"`
+	WorkspaceID  int                 `json:"workspaceId"`
+	PaneID       int                 `json:"paneId"`
+	Kind         string              `json:"kind"`            // "agent" | "terminal"
+	State        string              `json:"state,omitempty"` // "sent" | "completed" | "blocked" | "stalled" | "error" | "exited" | "timeout"
+	ElapsedMs    int64               `json:"elapsedMs,omitempty"`
+	BlockInfo    *MuxBlockInfo       `json:"blockInfo,omitempty"`
+	StallInfo    *MuxStallInfo       `json:"stallInfo,omitempty"`
+	ErrorMessage string              `json:"errorMessage,omitempty"`
+	Reply        string              `json:"reply,omitempty"`
+	Wait         *MuxWaitResponse    `json:"wait,omitempty"`
+	Capture      *MuxCaptureResponse `json:"capture,omitempty"`
 }
 
 type MuxSendRequest struct {
@@ -311,12 +397,15 @@ type MuxSendRequest struct {
 }
 
 type MuxSendResponse struct {
-	PaneID      int                 `json:"paneId"`
-	WorkspaceID int                 `json:"workspaceId"`
-	Kind        string              `json:"kind"`
-	SentActions int                 `json:"sentActions"`
-	Wait        *MuxWaitResponse    `json:"wait,omitempty"`
-	Capture     *MuxCaptureResponse `json:"capture,omitempty"`
+	PaneRef      string              `json:"paneRef,omitempty"`
+	PaneUID      string              `json:"paneUid,omitempty"`
+	WorkspaceRef string              `json:"workspaceRef,omitempty"`
+	PaneID       int                 `json:"paneId"`
+	WorkspaceID  int                 `json:"workspaceId"`
+	Kind         string              `json:"kind"`
+	SentActions  int                 `json:"sentActions"`
+	Wait         *MuxWaitResponse    `json:"wait,omitempty"`
+	Capture      *MuxCaptureResponse `json:"capture,omitempty"`
 }
 
 type MuxExecRequest struct {
@@ -328,12 +417,14 @@ type MuxExecRequest struct {
 }
 
 type MuxExecResponse struct {
-	PaneID      int    `json:"paneId"`
-	WorkspaceID int    `json:"workspaceId"`
-	ExitCode    int    `json:"exitCode"`
-	Output      string `json:"output"`
-	ElapsedMs   int64  `json:"elapsedMs"`
-	InPane      bool   `json:"inPane,omitempty"`
+	PaneRef      string `json:"paneRef,omitempty"`
+	WorkspaceRef string `json:"workspaceRef,omitempty"`
+	PaneID       int    `json:"paneId"`
+	WorkspaceID  int    `json:"workspaceId"`
+	ExitCode     int    `json:"exitCode"`
+	Output       string `json:"output"`
+	ElapsedMs    int64  `json:"elapsedMs"`
+	InPane       bool   `json:"inPane,omitempty"`
 }
 
 type MuxSplitRequest struct {
@@ -353,10 +444,12 @@ type MuxSplitResponse struct {
 }
 
 type MuxNewWorkspaceRequest struct {
-	Title    string `json:"title,omitempty"`
-	Worktree string `json:"worktree,omitempty"`
-	AgentID  string `json:"agentId,omitempty"`
-	Kind     string `json:"kind,omitempty"` // optional initial pane kind
+	Title     string `json:"title,omitempty"`
+	Worktree  string `json:"worktree,omitempty"`
+	AgentID   string `json:"agentId,omitempty"`
+	Kind      string `json:"kind,omitempty"` // optional initial pane kind
+	NoSetup   bool   `json:"noSetup,omitempty"`
+	WaitSetup bool   `json:"waitSetup,omitempty"`
 }
 
 type MuxNewWorkspaceResponse struct {
@@ -367,6 +460,7 @@ type MuxTargetRequest struct {
 	Target         string `json:"target,omitempty"`
 	Force          bool   `json:"force,omitempty"`
 	RemoveWorktree bool   `json:"removeWorktree,omitempty"`
+	NoTeardown     bool   `json:"noTeardown,omitempty"`
 }
 
 type MuxZoomRequest struct {
@@ -508,7 +602,9 @@ type MuxTerminalTabSpec struct {
 
 type MuxLayoutNodeSpec struct {
 	NodeID int                `json:"nodeId,omitempty"`
-	Axis   string             `json:"axis,omitempty"` // "horizontal" | "vertical"
+	PaneID int                `json:"paneId,omitempty"` // preserved stable numeric ID for session resurrection
+	UID    string             `json:"uid,omitempty"`    // preserved opaque pane UID
+	Axis   string             `json:"axis,omitempty"`   // "horizontal" | "vertical"
 	Ratio  float64            `json:"ratio,omitempty"`
 	Left   *MuxLayoutNodeSpec `json:"left,omitempty"`
 	Right  *MuxLayoutNodeSpec `json:"right,omitempty"`
@@ -538,6 +634,8 @@ type MuxHiddenPaneSpec struct {
 }
 
 type MuxTabLayoutSpec struct {
+	TabID       int                 `json:"tabId,omitempty"`
+	UID         string              `json:"uid,omitempty"`
 	Title       string              `json:"title,omitempty"`
 	Active      bool                `json:"active,omitempty"`
 	ZoomedNode  int                 `json:"zoomedNode,omitempty"`
@@ -547,13 +645,16 @@ type MuxTabLayoutSpec struct {
 }
 
 type MuxLayoutSpec struct {
-	Version    int                `json:"version"`
-	Workspace  string             `json:"workspace,omitempty"`
-	Root       string             `json:"root,omitempty"`
-	IsWorktree bool               `json:"isWorktree,omitempty"`
-	Worktree   string             `json:"worktree,omitempty"`
-	BaseRef    string             `json:"baseRef,omitempty"`
-	Tabs       []MuxTabLayoutSpec `json:"tabs"`
+	Version     int                `json:"version"`
+	WorkspaceID int                `json:"workspaceId,omitempty"`
+	UID         string             `json:"uid,omitempty"`
+	NextTabID   int                `json:"nextTabId,omitempty"`
+	Workspace   string             `json:"workspace,omitempty"`
+	Root        string             `json:"root,omitempty"`
+	IsWorktree  bool               `json:"isWorktree,omitempty"`
+	Worktree    string             `json:"worktree,omitempty"`
+	BaseRef     string             `json:"baseRef,omitempty"`
+	Tabs        []MuxTabLayoutSpec `json:"tabs"`
 }
 
 type WorkbenchSnapshot struct {
@@ -561,6 +662,8 @@ type WorkbenchSnapshot struct {
 	SavedAt         time.Time       `json:"savedAt"`
 	ProjectRoot     string          `json:"projectRoot"`
 	ActiveWorkspace int             `json:"activeWorkspace"`
+	NextWSID        int             `json:"nextWorkspaceId,omitempty"`
+	NextPaneID      int             `json:"nextPaneId,omitempty"`
 	SidebarOpen     *bool           `json:"sidebarOpen,omitempty"`
 	SidebarWidth    int             `json:"sidebarWidth,omitempty"`
 	Workspaces      []MuxLayoutSpec `json:"workspaces"`
@@ -683,23 +786,31 @@ type MuxSubscribeRequest struct {
 }
 
 type MuxEvent struct {
-	Seq         uint64 `json:"seq"`
-	Type        string `json:"type"`
-	TimestampMs int64  `json:"timestampMs"`
-	WorkspaceID int    `json:"workspaceId,omitempty"`
-	TabID       int    `json:"tabId,omitempty"`
-	PaneID      int    `json:"paneId,omitempty"`
-	ExitCode    *int   `json:"exitCode,omitempty"`
-	Detail      string `json:"detail,omitempty"`
-	Text        string `json:"text,omitempty"`
+	Seq          uint64 `json:"seq"`
+	Type         string `json:"type"`
+	TimestampMs  int64  `json:"timestampMs"`
+	WorkspaceRef string `json:"workspaceRef,omitempty"`
+	TabRef       string `json:"tabRef,omitempty"`
+	PaneRef      string `json:"paneRef,omitempty"`
+	PaneUID      string `json:"paneUid,omitempty"`
+	WorkspaceID  int    `json:"workspaceId,omitempty"`
+	TabID        int    `json:"tabId,omitempty"`
+	PaneID       int    `json:"paneId,omitempty"`
+	ExitCode     *int   `json:"exitCode,omitempty"`
+	Detail       string `json:"detail,omitempty"`
+	Text         string `json:"text,omitempty"`
 }
 
 type MuxOKResponse struct {
-	OK          bool   `json:"ok"`
-	Message     string `json:"message,omitempty"`
-	WorkspaceID int    `json:"workspaceId,omitempty"`
-	PaneID      int    `json:"paneId,omitempty"`
-	TabID       int    `json:"tabId,omitempty"`
+	OK           bool   `json:"ok"`
+	Message      string `json:"message,omitempty"`
+	WorkspaceRef string `json:"workspaceRef,omitempty"`
+	TabRef       string `json:"tabRef,omitempty"`
+	PaneRef      string `json:"paneRef,omitempty"`
+	PaneUID      string `json:"paneUid,omitempty"`
+	WorkspaceID  int    `json:"workspaceId,omitempty"`
+	PaneID       int    `json:"paneId,omitempty"`
+	TabID        int    `json:"tabId,omitempty"`
 }
 
 // MuxHookRequest carries an external CLI agent lifecycle event (e.g. Claude Code,
@@ -777,6 +888,131 @@ type MuxInboxResponse struct {
 	Affected  int             `json:"affected"`
 }
 
+// --- Project Scripts ---
+
+type MuxScriptInfo struct {
+	Name        string            `json:"name"`
+	Cmd         string            `json:"cmd"`
+	CWD         string            `json:"cwd,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	Mode        string            `json:"mode"` // "once" | "service" | "popup"
+	Title       string            `json:"title,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Source      string            `json:"source"` // "config" | "package.json" | "Makefile"
+	Trusted     bool              `json:"trusted"`
+}
+
+type MuxScriptsRequest struct {
+	Workspace         string `json:"workspace,omitempty"`
+	IncludeDiscovered *bool  `json:"includeDiscovered,omitempty"`
+}
+
+type MuxScriptsResponse struct {
+	WorkspaceRef     string          `json:"workspaceRef,omitempty"`
+	WorkspaceID      int             `json:"workspaceId"`
+	WorkspaceRoot    string          `json:"workspaceRoot"`
+	WorkspaceTrusted bool            `json:"workspaceTrusted"`
+	Scripts          []MuxScriptInfo `json:"scripts"`
+}
+
+type MuxRunScriptRequest struct {
+	Workspace         string `json:"workspace,omitempty"`
+	Name              string `json:"name"`
+	Restart           bool   `json:"restart,omitempty"`
+	Popup             bool   `json:"popup,omitempty"`
+	InPane            bool   `json:"inPane,omitempty"`
+	Wait              bool   `json:"wait,omitempty"`
+	TimeoutMs         int    `json:"timeoutMs,omitempty"`
+	AllowDiscovered   *bool  `json:"allowDiscovered,omitempty"`
+	AllowUntrustedRun bool   `json:"allowUntrustedRun,omitempty"`
+}
+
+type MuxRunScriptResponse struct {
+	OK           bool          `json:"ok"`
+	WorkspaceRef string        `json:"workspaceRef,omitempty"`
+	WorkspaceID  int           `json:"workspaceId"`
+	PaneRef      string        `json:"paneRef,omitempty"`
+	PaneUID      string        `json:"paneUid,omitempty"`
+	PaneID       int           `json:"paneId,omitempty"`
+	Script       MuxScriptInfo `json:"script"`
+	Reused       bool          `json:"reused,omitempty"`
+	Popup        bool          `json:"popup,omitempty"`
+	ExitCode     *int          `json:"exitCode,omitempty"`
+	Output       string        `json:"output,omitempty"`
+	ElapsedMs    int64         `json:"elapsedMs,omitempty"`
+}
+
+// --- Listening Ports & Cross-Worktree Overview (mux ports / mux ps) ---
+
+type MuxPortInfo struct {
+	WorkspaceRef   string `json:"workspaceRef,omitempty"`
+	WorkspaceID    int    `json:"workspaceId"`
+	WorkspaceTitle string `json:"workspaceTitle,omitempty"`
+	PaneRef        string `json:"paneRef,omitempty"`
+	PaneUID        string `json:"paneUid,omitempty"`
+	PaneID         int    `json:"paneId"`
+	PaneTitle      string `json:"paneTitle,omitempty"`
+	Proto          string `json:"proto"` // "tcp" | "tcp6"
+	Address        string `json:"address"`
+	Port           int    `json:"port"`
+	PID            int    `json:"pid"`
+	Process        string `json:"process,omitempty"`
+	URL            string `json:"url,omitempty"`
+}
+
+type MuxPortsRequest struct {
+	Workspace string `json:"workspace,omitempty"`
+}
+
+type MuxPortsResponse struct {
+	DaemonID string        `json:"daemonId,omitempty"`
+	Root     string        `json:"root,omitempty"`
+	Ports    []MuxPortInfo `json:"ports"`
+}
+
+type MuxWorkspacePSInfo struct {
+	DaemonID           string        `json:"daemonId,omitempty"`
+	Ref                string        `json:"ref"`
+	UID                string        `json:"uid,omitempty"`
+	ID                 int           `json:"id"`
+	Title              string        `json:"title"`
+	Active             bool          `json:"active"`
+	Worktree           bool          `json:"worktree,omitempty"`
+	Root               string        `json:"root"`
+	Branch             string        `json:"branch,omitempty"`
+	BaseBranch         string        `json:"baseBranch,omitempty"`
+	Dirty              bool          `json:"dirty,omitempty"`
+	DirtyFiles         int           `json:"dirtyFiles,omitempty"`
+	Ahead              int           `json:"ahead,omitempty"`
+	Behind             int           `json:"behind,omitempty"`
+	MergeConflicts     bool          `json:"mergeConflicts,omitempty"`
+	PendingReviews     int           `json:"pendingReviews,omitempty"`
+	AgentState         string        `json:"agentState"` // "blocked" | "error" | "running" | "idle"
+	ActiveAgents       int           `json:"activeAgents,omitempty"`
+	RunningAgents      int           `json:"runningAgents,omitempty"`
+	PendingPermissions int           `json:"pendingPermissions,omitempty"`
+	BlockedPaneRef     string        `json:"blockedPaneRef,omitempty"`
+	BlockSource        string        `json:"blockSource,omitempty"`
+	BlockSummary       string        `json:"blockSummary,omitempty"`
+	SetupState         string        `json:"setupState,omitempty"`
+	TabCount           int           `json:"tabCount"`
+	PaneCount          int           `json:"paneCount"`
+	Ports              []MuxPortInfo `json:"ports,omitempty"`
+	LastActivityMs     int64         `json:"lastActivityMs,omitempty"`
+}
+
+type MuxPSRequest struct {
+	Workspace    string `json:"workspace,omitempty"`
+	IncludePorts *bool  `json:"includePorts,omitempty"`
+	NoCache      bool   `json:"noCache,omitempty"`
+}
+
+type MuxPSResponse struct {
+	DaemonID   string               `json:"daemonId,omitempty"`
+	Root       string               `json:"root"`
+	Workspaces []MuxWorkspacePSInfo `json:"workspaces"`
+}
+
 // Control sends a single ModeControl RPC to a running Dodo daemon socket and
 // decodes its JSON response into resp (when resp is non-nil).
 func Control(ctx context.Context, sockPath, action string, req any, resp any) error {
@@ -791,7 +1027,7 @@ func Control(ctx context.Context, sockPath, action string, req any, resp any) er
 		}
 		payload = b
 	}
-	conn, err := DialDaemonContext(ctx, sockPath, 3*time.Second)
+	conn, err := DialEndpoint(ctx, sockPath, 3*time.Second)
 	if err != nil {
 		return err
 	}
@@ -869,7 +1105,7 @@ func Subscribe(ctx context.Context, sockPath string, req MuxSubscribeRequest, on
 	if err != nil {
 		return err
 	}
-	conn, err := DialDaemonContext(ctx, sockPath, 3*time.Second)
+	conn, err := DialEndpoint(ctx, sockPath, 3*time.Second)
 	if err != nil {
 		return err
 	}

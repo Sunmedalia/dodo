@@ -242,7 +242,7 @@ Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，顶栏和
 
 `Alt+N`（或 `/worktree`、侧栏底部 `+ New Workspace`）提供两种 Workspace：
 
-- **Git Worktree Workspace**（推荐）：在 `<仓库>/.worktrees/<名称>` 下创建独立工作树和 `dodo/<名称>` 分支。终端工作目录、Files 预览与 Diff 基线都限定在这个工作树内，多个 Agent 可以并行修改而互不干扰。
+- **Git Worktree Workspace**（推荐）：在 `<仓库>/.worktrees/<名称>` 下创建独立工作树和 `dodo/<名称>` 分支。终端工作目录、Files 预览与 Diff 基线都限定在这个工作树内，多个 Agent 可以并行修改而互不干扰。在受信任的仓库中，可通过 `.dodo/config.jsonc` 配置 `worktree.copyFiles`（如 `[".env", ".env.local"]`，自动防路径穿越与 symlink 逃逸）、`worktree.setup`（创建后自动初始化，支持 `DODO_REPO_ROOT`/`DODO_WORKTREE_ROOT`/`DODO_WORKTREE_BRANCH`/`DODO_WORKSPACE_REF` 环境变量）与 `worktree.teardown`（删除前清理）。
 - **Shared Workspace**：与主仓库共享同一目录，适合不需要隔离的辅助工作。
 
 关闭 Worktree Workspace 时，确认框中可以选择 **Close & remove worktree** 同时删除工作树目录（分支保留）。确认框打开后会在后台检查工作树：有未提交改动时，该选项变为 **Close & force-remove worktree**，并列出将丢弃的改动数和文件。强制删除只会丢弃确认框里列出的改动：Workspace 关闭、终端和 Agent 停止后会重新核对一次，如果改动有变化（新增、替换、内容被修改，或暂存了新的版本），工作树会保留，并弹出列出当前改动的新确认框。删除失败时 Workspace 照常关闭，底栏提示工作树被保留的原因。
@@ -255,6 +255,9 @@ Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，顶栏和
 dodo --no-daemon .          # 前台运行，退出即结束
 dodo --list-daemons         # 列出运行中的守护进程与已连接终端数（CLIENTS）
 dodo mux ls --daemons       # 同上，支持 --json 输出完整状态
+dodo --remote user@host /srv/repo   # 通过 SSH 桥接附着（或自动拉起）远端守护进程，零新增公网端口
+dodo mux --remote user@host ps      # 任意 dodo mux 命令均支持 --remote 通过 SSH 控制远端工作台
+dodo search-sessions "jwt" --all    # 跨会话全文搜索内置与 ACP Agent 历史记录（支持 --role / --regex / --since / --json）
 dodo --kill-daemon .        # 停止当前目录的守护进程（--force 强制）
 dodo --kill-all-daemons     # 停止所有守护进程
 ```
@@ -275,24 +278,31 @@ dodo mux send -t srv "go test ./..." Enter --wait-idle --capture
 dodo mux exec "git status -s"                      # 无状态快速执行，返回干净输出与退出码
 dodo mux exec --in-pane -t srv "pwd"               # 在真实终端 Shell 中执行，保留 cd/export/venv 状态
 dodo mux capture -t srv -S 200 -J --last-cmd --json # 抓屏（-J 拼接软换行，--last-cmd 仅取上次 OSC 133 命令输出）
-dodo mux wait -t agent --idle --permission         # 事件驱动等待空闲或 Agent 权限请求
+dodo mux wait -t agent --idle --blocked --stall 120s --error  # 事件驱动等待完成/审批阻塞(10)/卡顿(11)/错误(12)/超时(124)
+dodo mux prompt -t claude "fix failing tests" --wait --stall 120s --json  # 一等 Agent 提问并区分 completed/blocked/stalled/error
+dodo mux ports --all                                     # 零 CGO 探测各终端进程树监听 TCP 端口（--all 汇总所有守护进程）
+dodo mux ps --all                                        # 跨 Worktree 总览：Git dirty/ahead/behind、Agent/阻塞状态、Diff 与端口
 dodo mux events --json                             # 订阅工作台实时事件流（NDJSON）
 dodo mux follow -t srv                             # 流式跟踪终端新增输出
 dodo mux shell-init zsh                            # 输出 OSC 133 + OSC 7 Shell 集成脚本
 dodo mux permissions --json                        # 列出待审批权限请求
 dodo mux approve --allow                           # 远程审批（--allow | --always | --deny | --cancel）
 dodo mux agent mode plan                           # 控制 Agent（cancel|mode|model|switch|queue|clear|compact|rewind）
+dodo mux new-workspace --worktree fix-auth --wait-setup  # 新建 Worktree 并等待 copyFiles/setup 完成（可传 --no-setup）
+dodo mux kill-workspace w2 --remove-worktree             # 关闭并清理 Worktree（先执行 teardown，可传 --no-teardown）
+dodo mux scripts                                         # 列出项目快捷命令（.dodo/config.jsonc + package.json / Makefile）
+dodo mux run-script test --wait                          # 执行项目快捷命令（支持 --restart / --popup / --in-pane / --wait）
 dodo mux open main.go:42                           # 在 Files 只读预览面板打开指定文件
 dodo mux hide -t srv && dodo mux show -t srv       # 隐藏保活 / 恢复面板（或 toggle terminal|diff|files|agent）
 dodo mux new-tab -k terminal --title logs          # 三层模型 Tab 管理（list-tabs/switch-tab/rename-tab/kill-tab）
-dodo mux swap-pane %1 %2                           # 交换面板位置；另有 respawn-pane / rename-pane / rename-workspace
-dodo mux kill-pane %4                              # 关闭面板（忙碌的 Agent/终端需传 -f/--force）
+dodo mux swap-pane w1:t1:p1 w1:t1:p2               # 交换面板位置；另有 respawn-pane / rename-pane / rename-workspace
+dodo mux kill-pane w1:t1:p4                        # 关闭面板（忙碌的 Agent/终端需传 -f/--force）
 dodo mux dump-layout > layout.json                 # 导出声明式布局模板
 dodo mux apply --new-workspace layout.json         # 一键重建多 Tab/分屏工作区
 dodo mux batch < ops.jsonl                         # 单连接批量执行多条控制 RPC
 ```
 
-目标（`-t`）写法：留空 / `active` / `.` 表示当前面板（在 dodo 终端与内置/ACP Agent 子进程内默认注入 `$DODO_DAEMON_SOCK` / `$DODO_PANE_ID`）；`%3` 表示面板 ID；`last` / `next` / `prev` / `left` / `right` / `up` / `down` 表示相对/方向定位；`term` / `agent` / `diff` / `files` 会依次检索当前 Tab 可见面板、隐藏保活面板、其他 Tab 与其他 Workspace；`ws:pane` 与 `ws:tab.pane` 支持跨工作区/Tab 精确定位；还支持 `title:`、`cwd:`、`agent:`、`state:busy|idle|perm|hidden` 谓词选择器。
+目标（`-t`）写法：留空 / `active` / `.` 表示当前面板（在 dodo 终端与内置 Agent 子进程内默认注入 `$DODO_DAEMON_SOCK` / `$DODO_PANE_REF` / `$DODO_PANE_UID` / `$DODO_WORKSPACE_REF`）；**规范稳定句柄**为带作用域的 `w1:t1:p2`（以及 `w1:t1`、`w1`）或跨重启持久化的不透明 UID（`pn_<hex>`、`tb_<hex>`、`ws_<hex>`）；`last` / `next` / `prev` / `left` / `right` / `up` / `down` 表示相对/方向定位；`term` / `agent` / `diff` / `files` 会依次检索当前 Tab 可见面板、隐藏保活面板、其他 Tab 与其他 Workspace；`ws:pane` 支持跨工作区定位（如 `w1:term`、`fix-auth:t2:p3`）；还支持 `uid:`、`ref:`、`title:`、`cwd:`、`agent:`、`state:busy|idle|perm|hidden` 谓词选择器。旧语法（`%N`、`@N`、`1a`/`1:1a`、裸数字 ID）已进入逐步废弃阶段，可设置 `DODO_STRICT_TARGETS=1` 开启严格校验并获取规范迁移提示。
 
 ## 无头运行与 ACP 服务端
 
@@ -329,6 +339,8 @@ dodo --acp-serve                                # 以 ACP v1 stdio 服务端暴�
 | `extraPaths` | 查找外部工具（`git`、`rg`、`gh`、ACP 适配器及内置 Agent 命令）时额外搜索的目录，支持在 Settings 中热修改 |
 | `tools` | 按工具 ID 显式覆盖可执行文件路径（如 `git`、`rg`、`gh`、`acp:claude`），支持在 Settings → General & Workbench → Tool Path Overrides 中管理 |
 | `keybindings` | 全局快捷键自定义映射（`"<按键>": "<命令ID>"`，设为空字符串 `""` 可解绑默认快捷键，例如 `{"alt+t": "", "ctrl+alt+t": "pane.terminal", "f9": "app.settings"}`）。修改后会实时反映在命令面板的快捷键徽标中 |
+| `worktree` | Git Worktree 生命周期（仅受信任项目生效）：`copyFiles`（如 `[".env", ".env.local"]`）、`setup`（创建后脚本）、`teardown`（删除前脚本）、`setupTimeoutSec` / `teardownTimeoutSec` |
+| `scripts` | 项目快捷命令（仅受信任项目生效）：支持字符串简写（`"test": "go test ./..."`）或对象（`cmd`/`cwd`/`env`/`mode`: `once`/`service`/`popup`/`title`）；支持在 `Ctrl+K` 命令面板与 `dodo mux scripts` / `run-script` 中一键执行，并自动只读发现 `package.json` / `Makefile` 目标 |
 | `agentReview.defaultViewMode` | Diff 审阅默认视图模式（`unified` / `split`） |
 | `defaultAgent` | 新 Agent 面板默认使用的 Agent（默认 `dodo`） |
 | `agents.<id>` | ACP Agent 定义：`command`、`args`、`sensitiveFilePolicy`（`confirm` / `block` / `allow`）、`permissionTimeoutSec` |

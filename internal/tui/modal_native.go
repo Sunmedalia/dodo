@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -348,7 +349,13 @@ func (a *App) openSessionsModal() {
 				a.Toast("No saved Native Agent sessions in this workspace")
 				return
 			}
-			items := make([]ModalItem, 0, len(sessions))
+			items := make([]ModalItem, 0, len(sessions)+1)
+			items = append(items, ModalItem{
+				Label:  "Search Across All Transcripts (Full-Text)…",
+				Detail: "Search message bodies, tool calls, and outputs across saved sessions",
+				Badge:  "search",
+				Action: a.openSessionSearchModal,
+			})
 			for _, s := range sessions {
 				sid := s.SessionID
 				title := s.Title
@@ -379,6 +386,84 @@ func (a *App) openSessionsModal() {
 			loadingModal.Hint = "Enter resumes conversation history" + a.dotSep() + "Esc cancel"
 			loadingModal.refilter()
 		})
+	})
+}
+
+func (a *App) openSessionSearchModal() {
+	ag := a.activeAgent()
+	if ag == nil {
+		a.Toast("No active agent pane")
+		return
+	}
+	a.openModal(&Modal{
+		Title:       "Search Agent Sessions (Full-Text)",
+		Placeholder: "Enter search query across saved session transcripts…",
+		Hint:        "Enter searches transcripts in this workspace · Esc cancel",
+		OnSubmit: func(query string) {
+			query = strings.TrimSpace(query)
+			if query == "" {
+				return
+			}
+			resultsModal := &Modal{
+				Title:       fmt.Sprintf("Session Matches: %q", query),
+				Placeholder: "Filter matches…",
+				Hint:        "Searching saved sessions… · Esc cancel",
+				Filterable:  true,
+				Loading:     true,
+				mouseSelect: true,
+			}
+			a.openModal(resultsModal)
+			a.spawnBG(func(bgCtx context.Context) {
+				hits, err := ag.SearchSessions(harness.SessionSearchOptions{
+					Query: query,
+					Limit: 40,
+				})
+				if bgCtx.Err() != nil {
+					return
+				}
+				a.Post(func() {
+					if a.modal != resultsModal {
+						return
+					}
+					resultsModal.Loading = false
+					if err != nil {
+						a.closeModalOrBack()
+						a.Toast("Session search failed: " + err.Error())
+						return
+					}
+					if len(hits) == 0 {
+						a.closeModalOrBack()
+						a.Toast(fmt.Sprintf("No saved sessions matched %q", query))
+						return
+					}
+					items := make([]ModalItem, 0, len(hits))
+					for _, h := range hits {
+						h := h
+						role := h.MatchedRole
+						if h.MatchedTool != "" {
+							role += ":" + h.MatchedTool
+						}
+						badge := fmt.Sprintf("%s · %d hit(s)", role, h.MatchCount)
+						detail := h.Snippet
+						if !h.UpdatedAt.IsZero() {
+							detail = h.UpdatedAt.Local().Format("01-02 15:04") + a.dotSep() + detail
+						}
+						items = append(items, ModalItem{
+							Label:  a.fit(h.Title, 48),
+							Detail: detail,
+							Badge:  badge,
+							Value:  h.SessionID,
+							Action: func() {
+								a.resumeSessionAsync(ag, h.SessionID)
+							},
+						})
+					}
+					resultsModal.Items = items
+					resultsModal.Hint = "Enter resumes matching session" + a.dotSep() + "Esc cancel"
+					resultsModal.refilter()
+				})
+			})
+		},
 	})
 }
 

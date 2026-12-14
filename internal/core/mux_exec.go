@@ -30,13 +30,14 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 	}
 	kind := p.Kind
 	paneID := p.ID
+	paneRef := p.ScopeRef(ws.ID)
+	paneUID := p.UID
 	wsID := ws.ID
+	wsRef := ws.ScopeRef()
 	agentCtrl := p.Agent
 	var termSess *terminal.Session
 	if kind == PaneTerminal {
-		if t := p.ActiveTerminal(); t != nil {
-			termSess = t.Session
-		}
+		termSess = p.ActiveTerminal().ActiveSession()
 	}
 	m.mu.RUnlock()
 
@@ -116,14 +117,21 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 	}
 
 	res := daemon.MuxSendResponse{
-		PaneID:      paneID,
-		WorkspaceID: wsID,
-		Kind:        string(kind),
-		SentActions: sent,
+		PaneRef:      paneRef,
+		PaneUID:      paneUID,
+		WorkspaceRef: wsRef,
+		PaneID:       paneID,
+		WorkspaceID:  wsID,
+		Kind:         string(kind),
+		SentActions:  sent,
+	}
+	waitTarget := paneRef
+	if waitTarget == "" {
+		waitTarget = fmt.Sprintf("%%%d", paneID)
 	}
 	if req.WaitMatch != "" || req.WaitIdle || req.WaitPermission || req.StableMs > 0 || req.WaitExit {
 		wres, err := m.muxWait(ctx, daemon.MuxWaitRequest{
-			Target:          fmt.Sprintf("%%%d", paneID),
+			Target:          waitTarget,
 			Match:           req.WaitMatch,
 			Idle:            req.WaitIdle,
 			Permission:      req.WaitPermission,
@@ -148,7 +156,7 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 	}
 	if req.Capture {
 		cap, err := m.muxCapture(daemon.MuxCaptureRequest{
-			Target:          fmt.Sprintf("%%%d", paneID),
+			Target:          waitTarget,
 			ScrollbackLines: req.ScrollbackLines,
 			LastLines:       req.LastLines,
 			JoinWrapped:     req.JoinWrapped,
@@ -191,8 +199,13 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		return daemon.MuxWaitResponse{}, err
 	}
 	initWSID := initWS.ID
+	initWSRef := initWS.ScopeRef()
 	targetPaneID := initPane.ID
-	targetSpec := fmt.Sprintf("%%%d", targetPaneID)
+	targetPaneUID := initPane.UID
+	targetSpec := initPane.ScopeRef(initWSID)
+	if targetSpec == "" {
+		targetSpec = fmt.Sprintf("%%%d", targetPaneID)
+	}
 	m.mu.RUnlock()
 
 	evCh, unsub := m.events.Subscribe(targetPaneID, 64)
@@ -200,17 +213,22 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 
 	start := time.Now()
 	deadline := start.Add(timeout)
+	stallDur := time.Duration(req.StallMs) * time.Millisecond
 
 	lastHash := ""
 	lastSeq := uint64(0)
 	hasSeq := false
 	stableSince := start
 	lastFeedAt := start
+	lastActivityAt := start
 	sawBusy := false
+	sawDetectedRunning := false
 	sawNewOutput := false
 
 	const afterSendGrace = 180 * time.Millisecond
 	const afterSendQuietGrace = 120 * time.Millisecond
+	const freshCommandStartupGrace = 1500 * time.Millisecond
+	const freshCommandQuietGrace = 500 * time.Millisecond
 
 	var lastCap daemon.MuxCaptureResponse
 	haveCap := false
@@ -220,7 +238,7 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 
 	for {
 		// Fast-skip CaptureScreen when only matching text and FeedSeq has not advanced.
-		needCapture := !haveCap || req.Idle || req.Exit || req.Permission || stableDur > 0
+		needCapture := !haveCap || req.Idle || req.Exit || req.Permission || req.Blocked || req.Error || stableDur > 0 || stallDur > 0
 		if !needCapture {
 			curSeq := m.paneCurrentSeq(targetPaneID)
 			if curSeq == 0 || !hasSeq || curSeq != lastSeq {
@@ -242,11 +260,15 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 				var ce *daemon.ControlError
 				if req.Exit && errors.As(err, &ce) && ce.Code == daemon.CodeControlNotFound {
 					resp := daemon.MuxWaitResponse{
-						PaneID:      targetPaneID,
-						WorkspaceID: initWSID,
-						Matched:     true,
-						Reason:      "exit",
-						ElapsedMs:   time.Since(start).Milliseconds(),
+						PaneRef:      targetSpec,
+						PaneUID:      targetPaneUID,
+						WorkspaceRef: initWSRef,
+						PaneID:       targetPaneID,
+						WorkspaceID:  initWSID,
+						Matched:      true,
+						State:        "exited",
+						Reason:       "exit",
+						ElapsedMs:    time.Since(start).Milliseconds(),
 					}
 					if req.Capture && haveCap {
 						capCopy := lastCap
@@ -257,11 +279,16 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 				}
 				return daemon.MuxWaitResponse{}, err
 			}
+			nowTick := time.Now()
+			if haveCap && cap.Hash != lastCap.Hash {
+				lastActivityAt = nowTick
+			}
 			lastCap = cap
 			haveCap = true
 			if cap.FeedSeq > 0 {
 				if hasSeq && cap.FeedSeq != lastSeq {
-					lastFeedAt = time.Now()
+					lastFeedAt = nowTick
+					lastActivityAt = nowTick
 				}
 				if req.AfterSend && cap.FeedSeq > req.PreFeedSeq {
 					sawNewOutput = true
@@ -275,14 +302,52 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		if cap.Idle != nil && !*cap.Idle {
 			sawBusy = true
 		}
+		if cap.AgentTurnActive || cap.ExternalAgentState == "running" {
+			sawBusy = true
+		}
+		if cap.DetectedAgent != nil && cap.DetectedAgent.Running {
+			sawBusy = true
+			sawDetectedRunning = true
+		}
+
+		// On-demand heuristic screen approval check for active terminals so wait --blocked
+		// doesn't have to lag behind the 500ms background terminal inspector.
+		if (req.Blocked || req.Permission) && !cap.Blocked && cap.Kind == string(PaneTerminal) && !cap.Exited &&
+			cap.Idle != nil && !*cap.Idle && time.Since(lastFeedAt) >= terminal.DefaultScreenBlockQuietDuration {
+			detAgentID := ""
+			if cap.DetectedAgent != nil {
+				detAgentID = cap.DetectedAgent.ID
+			}
+			sc := terminal.ClassifyScreenState(cap.Lines, terminal.ScreenClassifyOptions{
+				Agent:         detAgentID,
+				QuietFor:      time.Since(lastFeedAt),
+				CommandActive: true,
+			})
+			if sc.State == "blocked" {
+				cap.Blocked = true
+				cap.BlockSource = sc.Source
+				cap.BlockKind = sc.Kind
+				cap.BlockSummary = sc.PromptLine
+				if cap.PendingPermissions == 0 {
+					cap.PendingPermissions = 1
+				}
+				lastCap = cap
+			}
+		}
 
 		matched := false
+		state := ""
 		reason := ""
 		matchedLine := ""
+		errMsg := ""
+		var blockInfo *daemon.MuxBlockInfo
+		var stallInfo *daemon.MuxStallInfo
+
 		if re != nil {
 			for _, line := range cap.Lines {
 				if re.MatchString(line) {
 					matched = true
+					state = "matched"
 					reason = "match"
 					matchedLine = line
 					break
@@ -292,31 +357,106 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		if !matched && req.Exit && cap.Exited {
 			matched = true
 			reason = "exit"
+			state = "exited"
+			if req.Error && cap.ExitCode != 0 {
+				state = "error"
+				errMsg = fmt.Sprintf("process exited with code %d", cap.ExitCode)
+			}
 		}
-		if !matched && req.Permission && cap.PendingPermissions > 0 {
+		if !matched && (req.Blocked || req.Permission) && (cap.Blocked || cap.PendingPermissions > 0) {
 			matched = true
-			reason = "permission"
+			state = "blocked"
+			if req.Blocked {
+				reason = "blocked"
+			} else {
+				reason = "permission"
+			}
+			src := cap.BlockSource
+			if src == "" {
+				if cap.Kind == string(PaneAgent) {
+					src = "native"
+				} else {
+					src = "hook"
+				}
+			}
+			kind := cap.BlockKind
+			if kind == "" {
+				kind = "permission"
+			}
+			permID := ""
+			if cap.Agent != nil && len(cap.Agent.Permissions) > 0 {
+				permID = cap.Agent.Permissions[0].ID
+			}
+			blockInfo = &daemon.MuxBlockInfo{
+				Source:       src,
+				Kind:         kind,
+				Summary:      cap.BlockSummary,
+				PermissionID: permID,
+			}
 		}
-		if !matched && req.Idle && cap.Idle != nil && *cap.Idle {
+		if !matched && req.Error {
+			if cap.Agent != nil && !cap.AgentTurnActive && strings.TrimSpace(cap.Agent.LastError) != "" {
+				matched = true
+				state = "error"
+				reason = "error"
+				errMsg = strings.TrimSpace(cap.Agent.LastError)
+			} else if cap.ExternalAgentState == "error" {
+				matched = true
+				state = "error"
+				reason = "error"
+				errMsg = "external agent reported error"
+			}
+		}
+		detectedAgentIdle := cap.Kind == string(PaneTerminal) && cap.ExternalAgentState == "" &&
+			cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" &&
+			!cap.DetectedAgent.Running && !cap.Blocked && cap.PendingPermissions == 0
+		if !matched && req.Idle && ((cap.Idle != nil && *cap.Idle) || (cap.Kind == string(PaneTerminal) && (cap.ExternalAgentState == "completed" || cap.ExternalAgentState == "idle")) || detectedAgentIdle) {
 			if !req.AfterSend {
 				matched = true
+				state = "completed"
 				reason = "idle"
+			} else if detectedAgentIdle && (cap.Idle == nil || !*cap.Idle) {
+				// Hookless external CLI agent running inside a terminal pane: wait for
+				// observed running -> idle transition or output settling after send.
+				if sawDetectedRunning || (sawNewOutput && time.Since(lastFeedAt) >= afterSendQuietGrace) {
+					matched = true
+					state = "completed"
+					reason = "idle"
+				}
+			} else if req.WaitForCommand {
+				// Freshly spawned interactive shell running an initial command:
+				// when OSC 133 shell integration is active, require an actual command
+				// completion (CmdSeq > PreCmdSeq) or observed busy -> idle transition
+				// instead of matching the initial startup prompt prematurely.
+				if cap.CmdSeq > req.PreCmdSeq || sawBusy {
+					matched = true
+					state = "completed"
+					reason = "idle"
+				} else if cap.ShellState == "" && ((sawNewOutput && time.Since(lastFeedAt) >= freshCommandQuietGrace) || (!sawNewOutput && time.Since(start) >= freshCommandStartupGrace)) {
+					matched = true
+					state = "completed"
+					reason = "idle"
+				}
 			} else {
-				// Anti-race gate after `send ... Enter --wait-idle`:
+				// Anti-race gate after `send`/`prompt`:
 				// 1. OSC 133 command completion incremented CmdSeq -> deterministic!
 				// 2. Observed busy -> idle transition -> deterministic!
-				// 3. Builtin command with no child fork: wait brief quiet grace after output.
+				// 3. Builtin command / fast turn: wait brief quiet grace after output.
 				if cap.CmdSeq > req.PreCmdSeq {
 					matched = true
+					state = "completed"
 					reason = "idle"
 				} else if sawBusy {
 					matched = true
+					state = "completed"
 					reason = "idle"
 				} else if sawNewOutput && time.Since(lastFeedAt) >= afterSendQuietGrace {
 					matched = true
+					state = "completed"
 					reason = "idle"
 				} else if time.Since(start) >= afterSendGrace && !sawNewOutput {
 					matched = true
+					state = "completed"
 					reason = "idle"
 				}
 			}
@@ -327,17 +467,38 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 				stableSince = time.Now()
 			} else if (!req.AfterSend || sawNewOutput || time.Since(start) >= afterSendGrace) && time.Since(stableSince) >= stableDur {
 				matched = true
+				state = "completed"
 				reason = "stable"
+			}
+		}
+		if !matched && stallDur > 0 && !cap.Exited && !cap.Blocked && cap.PendingPermissions == 0 {
+			isBusy := cap.AgentTurnActive || cap.ExternalAgentState == "running" || (cap.DetectedAgent != nil && cap.DetectedAgent.Running) || (cap.Idle != nil && !*cap.Idle)
+			if isBusy && time.Since(lastActivityAt) >= stallDur {
+				matched = true
+				state = "stalled"
+				reason = "stalled"
+				stallInfo = &daemon.MuxStallInfo{
+					SilentMs:    time.Since(lastActivityAt).Milliseconds(),
+					LastFeedSeq: cap.FeedSeq,
+					Foreground:  cap.Foreground,
+				}
 			}
 		}
 		if matched {
 			resp := daemon.MuxWaitResponse{
-				PaneID:      cap.PaneID,
-				WorkspaceID: cap.WorkspaceID,
-				Matched:     true,
-				Reason:      reason,
-				MatchedLine: matchedLine,
-				ElapsedMs:   time.Since(start).Milliseconds(),
+				PaneRef:      cap.PaneRef,
+				PaneUID:      cap.PaneUID,
+				WorkspaceRef: cap.WorkspaceRef,
+				PaneID:       cap.PaneID,
+				WorkspaceID:  cap.WorkspaceID,
+				Matched:      true,
+				State:        state,
+				Reason:       reason,
+				MatchedLine:  matchedLine,
+				ErrorMessage: errMsg,
+				BlockInfo:    blockInfo,
+				StallInfo:    stallInfo,
+				ElapsedMs:    time.Since(start).Milliseconds(),
 			}
 			if req.Capture {
 				resp.Capture = &cap
@@ -348,11 +509,15 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			resp := daemon.MuxWaitResponse{
-				PaneID:      cap.PaneID,
-				WorkspaceID: cap.WorkspaceID,
-				Matched:     false,
-				Reason:      "timeout",
-				ElapsedMs:   time.Since(start).Milliseconds(),
+				PaneRef:      cap.PaneRef,
+				PaneUID:      cap.PaneUID,
+				WorkspaceRef: cap.WorkspaceRef,
+				PaneID:       cap.PaneID,
+				WorkspaceID:  cap.WorkspaceID,
+				Matched:      false,
+				State:        "timeout",
+				Reason:       "timeout",
+				ElapsedMs:    time.Since(start).Milliseconds(),
 			}
 			if req.Capture {
 				resp.Capture = &cap

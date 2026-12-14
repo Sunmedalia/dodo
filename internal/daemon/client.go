@@ -31,7 +31,7 @@ func Attach(sockPath, targetDir, targetFile string, devTty tcell.Tty) (DetachPay
 // overrides (such as WorkspaceMode) and proxies devTty I/O and resize events
 // until the daemon detaches or exits. It always restores devTty before returning.
 func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty, opts AttachOptions) (DetachPayload, error) {
-	conn, err := DialDaemonContext(context.Background(), sockPath, 5*time.Second)
+	conn, err := DialEndpoint(context.Background(), sockPath, 5*time.Second)
 	if err != nil {
 		return DetachPayload{}, err
 	}

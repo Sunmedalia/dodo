@@ -540,6 +540,8 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		tabID = p.tab.ID
 	}
 	paneID := p.ID
+	paneRef := PaneRef(wsID, tabID, paneID)
+	paneUID := p.UID
 	paneTag, paneFullTag := m.paneTagLocked(ws, p.tab, p.ID)
 	review := ws.Review
 	cfg := m.cfg
@@ -720,6 +722,12 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	}
 	if cls.InjectContext && acceptCtx && resp.Decision == "" && m.inbox != nil && agentName != "" && agentName != "external" {
 		aliases := []string{agentName}
+		if paneRef != "" {
+			aliases = append(aliases, paneRef)
+		}
+		if paneUID != "" {
+			aliases = append(aliases, paneUID)
+		}
 		if paneTag != "" {
 			aliases = append(aliases, paneTag)
 		}

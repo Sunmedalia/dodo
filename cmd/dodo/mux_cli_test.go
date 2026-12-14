@@ -117,18 +117,100 @@ func TestMuxHelpAndListFormatting(t *testing.T) {
 			t.Fatalf("expected %q in list output:\n%s", want, s)
 		}
 	}
+
+	// Canonical scoped ref output takes precedence when Ref/TabID is populated.
+	resp.Workspaces[0].Ref = "w1"
+	resp.Workspaces[0].UID = "ws_12345678"
+	resp.Workspaces[0].Panes[0].Ref = "w1:t1:p1"
+	resp.Workspaces[0].Panes[0].TabID = 1
+	resp.Workspaces[0].Panes[1].Ref = "w1:t1:p2"
+	resp.Workspaces[0].Panes[1].TabID = 1
+	tbl.Reset()
+	if err := formatMuxListOutput(&tbl, resp, "tree"); err != nil {
+		t.Fatalf("formatMuxListOutput (canonical refs) failed: %v", err)
+	}
+	sCanon := tbl.String()
+	for _, want := range []string{"w1:t1:p1*", "w1:t1:p2", "w1:main"} {
+		if !strings.Contains(sCanon, want) {
+			t.Fatalf("expected %q in canonical list output:\n%s", want, sCanon)
+		}
+	}
+}
+
+func TestMuxExitCodeForState(t *testing.T) {
+	cases := map[string]int{
+		"completed": 0,
+		"idle":      0,
+		"sent":      0,
+		"blocked":   muxExitBlocked,
+		"stalled":   muxExitStalled,
+		"error":     muxExitError,
+		"timeout":   muxExitTimeout,
+	}
+	for st, want := range cases {
+		if got := muxExitCodeForState(st); got != want {
+			t.Fatalf("muxExitCodeForState(%q) = %d, want %d", st, got, want)
+		}
+	}
+}
+
+func TestResolveMuxDaemonRemoteSSHEndpoint(t *testing.T) {
+	rd, err := resolveMuxDaemon(muxGlobalOpts{
+		Remote:    "alice@devbox:2222",
+		Dir:       "/srv/app",
+		RemoteBin: "/opt/bin/dodo",
+	})
+	if err != nil {
+		t.Fatalf("resolveMuxDaemon(--remote): %v", err)
+	}
+	if !daemon.IsSSHEndpoint(rd.SocketPath) {
+		t.Fatalf("expected ssh:// endpoint, got %q", rd.SocketPath)
+	}
+	spec, err := daemon.ParseSSHRemote(rd.SocketPath)
+	if err != nil {
+		t.Fatalf("ParseSSHRemote: %v", err)
+	}
+	if spec.User != "alice" || spec.Host != "devbox" || spec.Port != 2222 || spec.Dir != "/srv/app" || spec.RemoteBin != "/opt/bin/dodo" {
+		t.Fatalf("unexpected remote spec: %+v", spec)
+	}
+}
+
+func TestParseSinceFilter(t *testing.T) {
+	now := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
+	if got, err := parseSinceFilter("7d", now); err != nil || !got.Equal(now.Add(-7*24*time.Hour)) {
+		t.Fatalf("parseSinceFilter(7d) = (%v, %v)", got, err)
+	}
+	if got, err := parseSinceFilter("24h", now); err != nil || !got.Equal(now.Add(-24*time.Hour)) {
+		t.Fatalf("parseSinceFilter(24h) = (%v, %v)", got, err)
+	}
+	if got, err := parseSinceFilter("2026-01-15", now); err != nil || got.Year() != 2026 || got.Month() != 1 || got.Day() != 15 {
+		t.Fatalf("parseSinceFilter(date) = (%v, %v)", got, err)
+	}
+	if _, err := parseSinceFilter("not-a-date", now); err == nil {
+		t.Fatal("expected error for invalid --since filter")
+	}
 }
 
 func TestEffectivePaneTargetEnvFallback(t *testing.T) {
+	t.Setenv("DODO_PANE_REF", "")
+	t.Setenv("DODO_PANE_UID", "")
 	t.Setenv("DODO_PANE_ID", "%7")
 	if got := effectivePaneTarget("", resolvedDaemon{SameEnv: true}); got != "%7" {
-		t.Fatalf("expected %%7 from env, got %q", got)
+		t.Fatalf("expected %%7 from legacy env, got %q", got)
+	}
+	t.Setenv("DODO_PANE_UID", "pn_abcdef12")
+	if got := effectivePaneTarget("", resolvedDaemon{SameEnv: true}); got != "pn_abcdef12" {
+		t.Fatalf("expected DODO_PANE_UID to beat legacy DODO_PANE_ID, got %q", got)
+	}
+	t.Setenv("DODO_PANE_REF", "w1:t2:p7")
+	if got := effectivePaneTarget("", resolvedDaemon{SameEnv: true}); got != "w1:t2:p7" {
+		t.Fatalf("expected DODO_PANE_REF to beat DODO_PANE_UID/DODO_PANE_ID, got %q", got)
 	}
 	if got := effectivePaneTarget("term", resolvedDaemon{SameEnv: true}); got != "term" {
 		t.Fatalf("explicit target should override env, got %q", got)
 	}
 	if got := effectivePaneTarget("", resolvedDaemon{SameEnv: false}); got != "" {
-		t.Fatalf("different daemon should not inherit DODO_PANE_ID, got %q", got)
+		t.Fatalf("different daemon should not inherit pane env, got %q", got)
 	}
 }
 
@@ -168,6 +250,11 @@ func TestMuxSubcommandsDoNotPanicOnFlagRegistration(t *testing.T) {
 		{"rename-pane", muxCmdRenamePane},
 		{"respawn-pane", muxCmdRespawnPane},
 		{"swap-pane", muxCmdSwapPane},
+		{"scripts", muxCmdScripts},
+		{"run-script", muxCmdRunScript},
+		{"prompt", muxCmdPrompt},
+		{"ports", muxCmdPorts},
+		{"ps", muxCmdPS},
 		{"kill-pane", muxCmdKillPane},
 		{"kill-workspace", muxCmdKillWorkspace},
 		{"permissions", muxCmdPermissions},

@@ -58,6 +58,12 @@ func run() (int, error) {
 	if len(os.Args) >= 2 && os.Args[1] == "config" {
 		return runConfigCLI(os.Args[2:])
 	}
+	if len(os.Args) >= 2 && (os.Args[1] == "search-sessions" || os.Args[1] == "search") {
+		return runSearchSessionsCLI(os.Args[2:])
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "daemon" {
+		return runDaemonSubcommandCLI(os.Args[2:])
+	}
 
 	cfgFlag := flag.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
 	doctor := flag.Bool("doctor", false, "check toolchain and built-in dodo agent")
@@ -68,6 +74,8 @@ func run() (int, error) {
 	killDaemon := flag.Bool("kill-daemon", false, "stop the background daemon matching the current or given directory")
 	killAllDaemons := flag.Bool("kill-all-daemons", false, "stop all running background daemons")
 	force := flag.Bool("force", false, "force stop background daemon(s)")
+	remoteFlag := flag.String("remote", "", "attach to a remote dodo daemon over SSH (e.g. user@host or user@host:2222)")
+	remoteBinFlag := flag.String("remote-bin", "", "remote dodo executable path when using --remote (default \"dodo\")")
 	showVersion := flag.Bool("version", false, "print version")
 
 	// Built-in dodo agent headless CLI flags.
@@ -93,7 +101,9 @@ func run() (int, error) {
 
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: dodo [options] [directory]")
-		fmt.Fprintln(os.Stderr, "       dodo mux <command> [args...]")
+		fmt.Fprintln(os.Stderr, "       dodo --remote <user@host[:port]> [remote-dir]")
+		fmt.Fprintln(os.Stderr, "       dodo mux [--remote <host>] <command> [args...]")
+		fmt.Fprintln(os.Stderr, "       dodo search-sessions <query> [--all] [--role user|assistant|tool] [--regex] [--json]")
 		fmt.Fprintln(os.Stderr, "       dodo hook <emit|config|install|uninstall|status|test> [args...]")
 		fmt.Fprintln(os.Stderr, "       dodo inbox <list|send|ack|watch|clear|path> [args...]")
 		fmt.Fprintln(os.Stderr, "       dodo config <path|schema|validate|effective|reload|secret|mcp-secret|secret-backend> [args...]")
@@ -153,6 +163,20 @@ func run() (int, error) {
 	}
 
 	posArg := flag.Arg(0)
+	if strings.TrimSpace(*remoteFlag) != "" {
+		spec, err := daemon.ParseSSHRemote(*remoteFlag)
+		if err != nil {
+			return 1, err
+		}
+		if strings.TrimSpace(posArg) != "" {
+			spec.Dir = strings.TrimSpace(posArg)
+		}
+		if strings.TrimSpace(*remoteBinFlag) != "" {
+			spec.RemoteBin = strings.TrimSpace(*remoteBinFlag)
+		}
+		spec.AutoStart = true
+		return runRemoteAttach(daemon.FormatSSHRemoteEndpoint(spec), spec.Host, spec.Dir)
+	}
 	if !*doctor && strings.TrimSpace(*agentRun) == "" && !*noDaemon && daemon.Supported() {
 		// Do not block attaching to an already-running daemon on a transient config edit error;
 		// the daemon validates and displays reload banners cleanly on its own.

@@ -176,6 +176,7 @@ func (m *WorkspaceManager) BreakPane(paneID int, tabTitle string) (*WorkspaceTab
 
 	newTab := &WorkspaceTab{
 		ID:           ws.nextTabID,
+		UID:          NewEntityUID(UIDPrefixTab),
 		Title:        strings.TrimSpace(tabTitle),
 		Layout:       &LayoutNode{PaneID: p.ID},
 		ActivePaneID: p.ID,

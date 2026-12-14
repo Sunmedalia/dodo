@@ -19,13 +19,35 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-const muxExitTimeout = 124
+const (
+	muxExitBlocked = 10
+	muxExitStalled = 11
+	muxExitError   = 12
+	muxExitTimeout = 124
+)
+
+func muxExitCodeForState(state string) int {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "blocked":
+		return muxExitBlocked
+	case "stalled":
+		return muxExitStalled
+	case "error":
+		return muxExitError
+	case "timeout":
+		return muxExitTimeout
+	default:
+		return 0
+	}
+}
 
 type muxGlobalOpts struct {
 	ConfigPath string
 	DaemonID   string
 	SocketPath string
 	Dir        string
+	Remote     string
+	RemoteBin  string
 	Target     string
 	JSON       bool
 }
@@ -108,6 +130,24 @@ func extractMuxGlobals(args []string) (muxGlobalOpts, []string, error) {
 		case strings.HasPrefix(a, "--dir="):
 			opts.Dir = strings.TrimPrefix(a, "--dir=")
 			i++
+		case a == "--remote":
+			if i+1 >= len(args) {
+				return opts, nil, errors.New("--remote requires a host spec (e.g. user@host or user@host:2222)")
+			}
+			opts.Remote = args[i+1]
+			i += 2
+		case strings.HasPrefix(a, "--remote="):
+			opts.Remote = strings.TrimPrefix(a, "--remote=")
+			i++
+		case a == "--remote-bin":
+			if i+1 >= len(args) {
+				return opts, nil, errors.New("--remote-bin requires a path")
+			}
+			opts.RemoteBin = args[i+1]
+			i += 2
+		case strings.HasPrefix(a, "--remote-bin="):
+			opts.RemoteBin = strings.TrimPrefix(a, "--remote-bin=")
+			i++
 		case a == "-t" || a == "--target":
 			if i+1 >= len(args) {
 				return opts, nil, errors.New("-t/--target requires a target spec")
@@ -140,6 +180,12 @@ func bindCommonMuxFlags(fs *flag.FlagSet, g *muxGlobalOpts) {
 	bindOnce("daemon", func() { fs.StringVar(&g.DaemonID, "daemon", g.DaemonID, "target daemon ID") })
 	bindOnce("socket", func() { fs.StringVar(&g.SocketPath, "socket", g.SocketPath, "target daemon socket path") })
 	bindOnce("dir", func() { fs.StringVar(&g.Dir, "dir", g.Dir, "target project directory") })
+	bindOnce("remote", func() {
+		fs.StringVar(&g.Remote, "remote", g.Remote, "remote SSH host (e.g. user@host or user@host:2222)")
+	})
+	bindOnce("remote-bin", func() {
+		fs.StringVar(&g.RemoteBin, "remote-bin", g.RemoteBin, "remote dodo executable (default \"dodo\")")
+	})
 	bindOnce("json", func() { fs.BoolVar(&g.JSON, "json", g.JSON, "emit structured JSON output") })
 }
 
@@ -280,6 +326,24 @@ func dispatchMuxSubcommand(globals muxGlobalOpts, sub string, subArgs []string, 
 		return muxCmdSyncInput(globals, subArgs, env)
 	case "popup", "display-popup":
 		return muxCmdPopup(globals, subArgs, env)
+	case "scripts", "list-scripts":
+		return muxCmdScripts(globals, subArgs, env)
+	case "run-script", "script":
+		return muxCmdRunScript(globals, subArgs, env)
+	case "prompt":
+		return muxCmdPrompt(globals, subArgs, env)
+	case "ports":
+		return muxCmdPorts(globals, subArgs, env)
+	case "ps", "overview", "status":
+		return muxCmdPS(globals, subArgs, env)
+	case "search-sessions", "search":
+		if globals.JSON {
+			subArgs = append([]string{"--json"}, subArgs...)
+		}
+		if globals.Dir != "" {
+			subArgs = append([]string{"--dir", globals.Dir}, subArgs...)
+		}
+		return runSearchSessionsCLIWithEnv(subArgs, env)
 	case "hide":
 		return muxCmdHide(globals, subArgs, env)
 	case "show", "restore":
@@ -401,7 +465,13 @@ Layout, Tabs, Hide-Keepalive & Workspace Control:
   rename-pane         Set custom title on a terminal pane (-t, <title>)
   respawn-pane        Restart shell in a terminal pane (-t, -f/--force)
   kill-pane (killp)   Close a pane ([target] / -t <target>, -f/--force for busy panes)
-  kill-workspace      Close a workspace ([target] / -t <target>, -f/--force, --remove-worktree)
+  kill-workspace      Close a workspace ([target] / -t <target>, -f/--force, --remove-worktree, --no-teardown)
+  prompt <text>       Send a prompt to an Agent or CLI-agent terminal (--wait distinguishes completed/blocked/stalled/error)
+  ports               List listening TCP ports owned by terminal panes (-w, --all, --json)
+  ps                  Cross-worktree overview: Git status, Agent/blocked state, Diffs & ports (--all, --no-ports, --json)
+  search-sessions     Full-text search across saved Agent session transcripts (--all, --role, --regex, --since, --json)
+  scripts             List project shortcut commands from .dodo/config.jsonc, package.json & Makefile
+  run-script <name>   Run a named project script (-w, --restart, --popup, --in-pane, --wait)
   dump-layout         Export workspace layout as declarative JSON (-w)
   apply <file|->      Apply a declarative layout JSON (-w, --new-workspace)
   batch [file]        Execute batch JSONL control RPCs over one connection (--stop-on-error)
@@ -409,19 +479,22 @@ Layout, Tabs, Hide-Keepalive & Workspace Control:
   inbox <cmd>         Shared multi-harness mailbox (list|send|ack|watch|clear|path)
 
 Target Formats (-t):
-  "" / active / .     Active pane (or $DODO_PANE_ID when inside a Dodo terminal/agent)
-  %3                  Global pane ID
+  "" / active / .     Active pane (or $DODO_PANE_REF / $DODO_PANE_UID inside a Dodo terminal/agent)
+  w1:t1:p2            Canonical scoped pane ref (also w1:t1 for tab, w1 for workspace)
+  pn_<hex>            Opaque persistent pane UID (also tb_<hex>, ws_<hex>)
   last|next|prev      Previous focused pane or next/prev visible pane
   left|right|up|down  Neighbor pane in direction
   term|agent|diff|files  Matching pane kind (active tab -> hidden -> other tabs -> other workspaces)
-  ws:pane             Workspace (ID, title, or branch) + pane (%ID, kind, or title)
-  ws:tab.pane         Workspace + tab (index, @ID, or title) + pane
-  agent:X / title:X / cwd:X / state:busy|idle|perm|hidden  Predicate selectors
+  ws:pane             Workspace (wN, title, or branch) + pane (pN, tN:pN, kind, or title)
+  agent:X / title:X / cwd:X / state:busy|idle|perm|hidden / uid:X / ref:X  Predicate selectors
+  Legacy (deprecated; set DODO_STRICT_TARGETS=1 to reject): %N, @N, 1a/1:1a, bare numeric IDs
 
 Examples:
   dodo mux start .
+  dodo mux new-workspace --worktree fix-auth --wait-setup
+  dodo mux scripts && dodo mux run-script test --wait
   dodo mux split -v -k terminal -c ./internal --title tests
-  dodo mux send -t tests "go test ./..." Enter --wait-idle --capture
+  dodo mux send -t w1:t1:p2 "go test ./..." Enter --wait-idle --capture
   dodo mux exec --in-pane -t tests "pwd"
   dodo mux capture -t tests --last-cmd -J --json
   dodo mux events --json
@@ -438,6 +511,30 @@ type resolvedDaemon struct {
 }
 
 func resolveMuxDaemon(g muxGlobalOpts) (resolvedDaemon, error) {
+	if strings.TrimSpace(g.Remote) != "" {
+		spec, err := daemon.ParseSSHRemote(g.Remote)
+		if err != nil {
+			return resolvedDaemon{}, err
+		}
+		if strings.TrimSpace(g.Dir) != "" {
+			spec.Dir = strings.TrimSpace(g.Dir)
+		}
+		if strings.TrimSpace(g.DaemonID) != "" {
+			spec.DaemonID = strings.TrimSpace(g.DaemonID)
+		}
+		if strings.TrimSpace(g.SocketPath) != "" {
+			spec.Socket = strings.TrimSpace(g.SocketPath)
+		}
+		if strings.TrimSpace(g.RemoteBin) != "" {
+			spec.RemoteBin = strings.TrimSpace(g.RemoteBin)
+		}
+		return resolvedDaemon{
+			SocketPath: daemon.FormatSSHRemoteEndpoint(spec),
+			DaemonID:   spec.DaemonID,
+			Root:       spec.Dir,
+			SameEnv:    false,
+		}, nil
+	}
 	if !daemon.Supported() {
 		return resolvedDaemon{}, daemon.ErrUnsupported
 	}
@@ -562,6 +659,12 @@ func effectivePaneTarget(explicit string, rd resolvedDaemon) string {
 		return strings.TrimSpace(explicit)
 	}
 	if rd.SameEnv {
+		if envRef := strings.TrimSpace(os.Getenv("DODO_PANE_REF")); envRef != "" {
+			return envRef
+		}
+		if envUID := strings.TrimSpace(os.Getenv("DODO_PANE_UID")); envUID != "" {
+			return envUID
+		}
 		if envPane := strings.TrimSpace(os.Getenv("DODO_PANE_ID")); envPane != "" {
 			return envPane
 		}
@@ -796,7 +899,7 @@ func formatMuxListOutput(w io.Writer, resp daemon.MuxListResponse, view string) 
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
 	switch view {
 	case "workspaces":
-		fmt.Fprintln(tw, "ID\tTITLE\tBRANCH\tPANES\tACTIVE\tROOT")
+		fmt.Fprintln(tw, "REF\tUID\tTITLE\tBRANCH\tPANES\tSETUP\tACTIVE\tROOT")
 		for _, ws := range resp.Workspaces {
 			act := ""
 			if ws.Active {
@@ -810,7 +913,19 @@ func formatMuxListOutput(w io.Writer, resp daemon.MuxListResponse, view string) 
 			if root == "" {
 				root = resp.Root
 			}
-			fmt.Fprintf(tw, "%d\t%s\t%s\t%d\t%s\t%s\n", ws.ID, ws.Title, branch, len(ws.Panes), act, root)
+			wsRef := ws.Ref
+			if wsRef == "" {
+				wsRef = fmt.Sprintf("w%d", ws.ID)
+			}
+			wsUID := ws.UID
+			if wsUID == "" {
+				wsUID = "-"
+			}
+			setup := ws.SetupState
+			if setup == "" {
+				setup = "-"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n", wsRef, wsUID, ws.Title, branch, len(ws.Panes), setup, act, root)
 		}
 		return tw.Flush()
 
@@ -836,9 +951,13 @@ func formatMuxListOutput(w io.Writer, resp daemon.MuxListResponse, view string) 
 }
 
 func printPaneRow(tw *tabwriter.Writer, ws daemon.MuxWorkspaceInfo, p daemon.MuxPaneInfo) {
-	idStr := fmt.Sprintf("%%%d", p.PaneID)
-	if p.Tag != "" {
-		idStr = fmt.Sprintf("[%s] %%%d", p.Tag, p.PaneID)
+	idStr := p.Ref
+	if idStr == "" {
+		if p.WorkspaceID > 0 && p.TabID > 0 && p.PaneID > 0 {
+			idStr = fmt.Sprintf("w%d:t%d:p%d", p.WorkspaceID, p.TabID, p.PaneID)
+		} else {
+			idStr = fmt.Sprintf("%%%d", p.PaneID)
+		}
 	}
 	if p.Focused {
 		idStr += "*"
@@ -849,9 +968,13 @@ func printPaneRow(tw *tabwriter.Writer, ws daemon.MuxWorkspaceInfo, p daemon.Mux
 	if p.Collapsed {
 		idStr += "H" // hidden: alive but out of the layout
 	}
-	wsLabel := fmt.Sprintf("%d:%s", ws.ID, ws.Title)
-	if len(ws.Tabs) > 1 && p.TabIndex > 0 {
-		wsLabel = fmt.Sprintf("%d:%s[T%d]", ws.ID, ws.Title, p.TabIndex)
+	wsRef := ws.Ref
+	if wsRef == "" {
+		wsRef = fmt.Sprintf("w%d", ws.ID)
+	}
+	wsLabel := fmt.Sprintf("%s:%s", wsRef, ws.Title)
+	if len(ws.Tabs) > 1 && p.TabID > 0 {
+		wsLabel = fmt.Sprintf("%s:%s[t%d]", wsRef, ws.Title, p.TabID)
 	}
 	size := fmt.Sprintf("%dx%d", p.Width, p.Height)
 	state := "-"
@@ -860,6 +983,12 @@ func printPaneRow(tw *tabwriter.Writer, ws daemon.MuxWorkspaceInfo, p daemon.Mux
 	case "terminal":
 		if p.Exited {
 			state = fmt.Sprintf("exited(%d)", p.ExitCode)
+		} else if p.Blocked {
+			if p.BlockSource != "" {
+				state = fmt.Sprintf("blocked(%s)", p.BlockSource)
+			} else {
+				state = "blocked"
+			}
 		} else if p.Idle != nil && *p.Idle {
 			state = "idle"
 		} else {
@@ -1085,15 +1214,18 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
 	var (
-		matchRe, stableStr, intervalStr, timeoutStr string
-		idle, perm, exitCond, captureAfter          bool
-		joinWrapped, lastCmd                        bool
-		scrollback, lastLines                       int
+		matchRe, stableStr, stallStr, intervalStr, timeoutStr string
+		idle, perm, blocked, waitErr, exitCond, captureAfter  bool
+		joinWrapped, lastCmd                                  bool
+		scrollback, lastLines                                 int
 	)
 	fs.StringVar(&matchRe, "m", "", "wait until screen text matches regex")
 	fs.StringVar(&matchRe, "match", "", "wait until screen text matches regex")
 	fs.BoolVar(&idle, "idle", false, "wait until shell/agent is idle")
 	fs.BoolVar(&perm, "permission", false, "wait until agent requests permission approval")
+	fs.BoolVar(&blocked, "blocked", false, "wait until agent/terminal is blocked on approval (native, hook, or screen)")
+	fs.StringVar(&stallStr, "stall", "", "return stalled (exit 11) if busy with no output/activity for duration (e.g. 120s)")
+	fs.BoolVar(&waitErr, "error", false, "wait until agent reports an error or process exits non-zero")
 	fs.StringVar(&stableStr, "stable", "", "wait until screen hash is stable for duration (e.g. 500ms)")
 	fs.BoolVar(&exitCond, "exit", false, "wait until terminal process exits")
 	fs.StringVar(&intervalStr, "interval", "100ms", "fallback check interval (default 100ms; event-driven)")
@@ -1116,6 +1248,10 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	stallDur, err := parseFlexibleDuration(stallStr, 0)
+	if err != nil {
+		return 1, err
+	}
 	interval, err := parseFlexibleDuration(intervalStr, 100*time.Millisecond)
 	if err != nil {
 		return 1, err
@@ -1124,8 +1260,8 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if matchRe == "" && !idle && !perm && stableDur <= 0 && !exitCond {
-		return 1, errors.New("wait requires at least one of --match, --idle, --permission, --stable, or --exit")
+	if matchRe == "" && !idle && !perm && !blocked && !waitErr && stableDur <= 0 && stallDur <= 0 && !exitCond {
+		return 1, errors.New("wait requires at least one of --match, --idle, --permission, --blocked, --stall, --error, --stable, or --exit")
 	}
 
 	rd, err := resolveMuxDaemon(g)
@@ -1141,6 +1277,9 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		Match:           matchRe,
 		Idle:            idle,
 		Permission:      perm,
+		Blocked:         blocked,
+		StallMs:         int(stallDur / time.Millisecond),
+		Error:           waitErr,
 		StableMs:        int(stableDur / time.Millisecond),
 		Exit:            exitCond,
 		IntervalMs:      int(interval / time.Millisecond),
@@ -1154,13 +1293,17 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return handleWaitControlError(err, g.JSON, captureAfter, env)
 	}
+	exitCode := 0
+	if blocked || stallDur > 0 || waitErr {
+		exitCode = muxExitCodeForState(resp.State)
+	}
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, resp)
+		return exitCode, writeJSON(env.Stdout, resp)
 	}
 	if captureAfter && resp.Capture != nil && resp.Capture.Text != "" {
 		fmt.Fprintln(env.Stdout, resp.Capture.Text)
 	}
-	return 0, nil
+	return exitCode, nil
 }
 
 func muxCmdExec(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
@@ -1329,7 +1472,11 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "%%%d\n", resp.Pane.PaneID)
+	paneRef := resp.Pane.Ref
+	if paneRef == "" {
+		paneRef = fmt.Sprintf("%%%d", resp.Pane.PaneID)
+	}
+	fmt.Fprintf(env.Stdout, "%s\n", paneRef)
 	return 0, nil
 }
 
@@ -1338,12 +1485,15 @@ func muxCmdNewWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
 	var title, worktree, agentID, kind string
+	var noSetup, waitSetup bool
 	fs.StringVar(&title, "n", "", "workspace title")
 	fs.StringVar(&title, "title", "", "workspace title")
 	fs.StringVar(&worktree, "w", "", "create isolated Git worktree with branch slug")
 	fs.StringVar(&worktree, "worktree", "", "create isolated Git worktree with branch slug")
 	fs.StringVar(&agentID, "agent", "", "agent ID for initial agent pane")
 	fs.StringVar(&kind, "kind", "", "optional extra pane kind (e.g. terminal)")
+	fs.BoolVar(&noSetup, "no-setup", false, "skip configured worktree copyFiles and setup commands")
+	fs.BoolVar(&waitSetup, "wait-setup", false, "wait for worktree setup commands to complete before returning")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -1361,22 +1511,35 @@ func muxCmdNewWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	timeout := 10 * time.Second
 	if worktree != "" {
 		timeout = 35 * time.Second
+		if waitSetup {
+			timeout = 6 * time.Minute
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var resp daemon.MuxNewWorkspaceResponse
 	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxNewWorkspace, daemon.MuxNewWorkspaceRequest{
-		Title:    title,
-		Worktree: worktree,
-		AgentID:  agentID,
-		Kind:     kind,
+		Title:     title,
+		Worktree:  worktree,
+		AgentID:   agentID,
+		Kind:      kind,
+		NoSetup:   noSetup,
+		WaitSetup: waitSetup,
 	}, &resp); err != nil {
 		return 1, err
 	}
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "workspace %d (%s)\n", resp.Workspace.ID, resp.Workspace.Title)
+	wsRef := resp.Workspace.Ref
+	if wsRef == "" {
+		wsRef = fmt.Sprintf("w%d", resp.Workspace.ID)
+	}
+	if resp.Workspace.SetupMessage != "" {
+		fmt.Fprintf(env.Stdout, "workspace %s (%s) · %s\n", wsRef, resp.Workspace.Title, resp.Workspace.SetupMessage)
+	} else {
+		fmt.Fprintf(env.Stdout, "workspace %s (%s)\n", wsRef, resp.Workspace.Title)
+	}
 	return 0, nil
 }
 
@@ -1646,10 +1809,11 @@ func muxCmdKillWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, er
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
-	var force, removeWT bool
+	var force, removeWT, noTeardown bool
 	fs.BoolVar(&force, "f", false, "force close workspace with busy agents/terminals")
 	fs.BoolVar(&force, "force", false, "force close workspace with busy agents/terminals")
 	fs.BoolVar(&removeWT, "remove-worktree", false, "also safely remove git worktree directory after closing")
+	fs.BoolVar(&noTeardown, "no-teardown", false, "skip configured worktree teardown commands")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -1665,13 +1829,18 @@ func muxCmdKillWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, er
 	if err != nil {
 		return 1, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	timeout := 15 * time.Second
+	if removeWT && !noTeardown {
+		timeout = 75 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var resp daemon.MuxOKResponse
 	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxKillWorkspace, daemon.MuxTargetRequest{
 		Target:         target,
 		Force:          force,
 		RemoveWorktree: removeWT,
+		NoTeardown:     noTeardown,
 	}, &resp); err != nil {
 		return 1, err
 	}

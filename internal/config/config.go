@@ -114,6 +114,8 @@ type Config struct {
 	Tools                      map[string]string          `json:"tools,omitempty"`
 	Theme                      Theme                      `json:"theme"`
 	Keybindings                map[string]string          `json:"keybindings,omitempty"`
+	Worktree                   WorktreeConfig             `json:"worktree,omitempty"`
+	Scripts                    map[string]ProjectScript   `json:"scripts,omitempty"`
 	Agents                     map[string]AgentConfig     `json:"agents,omitempty"`
 	DefaultAgent               string                     `json:"defaultAgent,omitempty"`
 	AgentReview                AgentReviewConfig          `json:"agentReview,omitempty"`
@@ -124,6 +126,18 @@ type Config struct {
 	ProjectMCPServers          map[string]MCPServerConfig `json:"-"` // trusted .dodo/config.json(c) mcpServers (workspace-scoped, never global)
 	Sources                    map[string]ConfigSource    `json:"-"`
 	LoadWarnings               []string                   `json:"-"`
+	UntrustedSkippedKeys       []string                   `json:"-"`
+}
+
+// HasUntrustedSkippedKey reports whether an untrusted project config skipped a
+// top-level key (e.g. "worktree" or "scripts").
+func (c Config) HasUntrustedSkippedKey(key string) bool {
+	for _, k := range c.UntrustedSkippedKeys {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func Default() Config {

@@ -31,7 +31,13 @@ func (m *WorkspaceManager) muxNewWorkspace(ctx context.Context, req daemon.MuxNe
 	var ws *Workspace
 	var err error
 	if strings.TrimSpace(req.Worktree) != "" {
-		ws, _, err = m.CreateWorktreeWorkspace(ctx, req.Worktree, "", kind)
+		ws, _, err = m.CreateWorktreeWorkspaceWithOptions(ctx, WorktreeCreateOptions{
+			Name:        req.Worktree,
+			InitialKind: kind,
+			Activate:    true,
+			NoSetup:     req.NoSetup,
+			WaitSetup:   req.WaitSetup,
+		})
 		if err != nil {
 			return daemon.MuxNewWorkspaceResponse{}, invalidControl(err.Error())
 		}
@@ -80,13 +86,16 @@ func (m *WorkspaceManager) muxKillWorkspace(ctx context.Context, req daemon.MuxT
 	}
 	msg := ""
 	if req.RemoveWorktree && isWT {
-		if err := m.RemoveWorktree(ctx, wtRoot, nil); err != nil {
+		if err := m.RemoveWorktreeWithOptions(ctx, wtRoot, nil, WorktreeRemoveOptions{
+			NoTeardown: req.NoTeardown,
+			Force:      req.Force,
+		}); err != nil {
 			msg = err.Error()
 		} else {
 			msg = "worktree removed: " + wtRoot
 		}
 	}
-	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, Message: msg}, nil
+	return daemon.MuxOKResponse{OK: true, WorkspaceRef: WorkspaceRef(wsID), WorkspaceID: wsID, Message: msg}, nil
 }
 
 // --- Tabs (3-Tier Model Parity) ---
@@ -118,6 +127,9 @@ func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNew
 	paneInfo, meta := m.paneInfoLocked(ws, p)
 	tabIdx := len(ws.tabs)
 	tabInfo := daemon.MuxTabInfo{
+		Ref:          TabRef(ws.ID, tab.ID),
+		UID:          tab.UID,
+		WorkspaceRef: WorkspaceRef(ws.ID),
 		ID:           tab.ID,
 		WorkspaceID:  ws.ID,
 		Index:        tabIdx,

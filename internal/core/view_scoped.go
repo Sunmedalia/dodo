@@ -185,6 +185,12 @@ func (m *WorkspaceManager) JumpToPendingPermissionIn(mutateGlobal bool) (*Worksp
 							Title:     title,
 							CreatedAt: ext.UpdatedAt,
 						}
+					} else if blocked, src, _, summary, agName, permID := paneBlockStatus(p); blocked && src == "screen" {
+						perm = &PendingPermission{
+							ID:        permID,
+							AgentName: agName + " · screen",
+							Title:     summary,
+						}
 					}
 				}
 				if perm == nil {
