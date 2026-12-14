@@ -233,7 +233,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 		createBadge, createStyle = "Enable HTTP", "warning"
 		createDetail = "Enable LAN HTTP above"
 	} else if canCreate {
-		createBadge, createStyle = "Next " + a.navGlyph(), "success"
+		createBadge, createStyle = "Next "+a.navGlyph(), "success"
 		createDetail = "Save & add models"
 	}
 
@@ -941,12 +941,12 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 		if !strings.EqualFold(lbl, mc.ID) {
 			lbl = fmt.Sprintf("%s (%s)", lbl, mc.ID)
 		}
-		badge, bStyle := "Edit " + navGlyph, "muted"
+		badge, bStyle := "Edit "+navGlyph, "muted"
 		if mc.Disabled {
-			badge, bStyle = "disabled " + navGlyph, "warning"
+			badge, bStyle = "disabled "+navGlyph, "warning"
 		} else if isCur {
 			lbl = "* " + lbl
-			badge, bStyle = "Active " + navGlyph, "accent"
+			badge, bStyle = "Active "+navGlyph, "accent"
 		}
 		detail := fmt.Sprintf("ctx=%s · out=%s", formatOptionalTokens(mc.ContextWindow), formatOptionalTokens(mc.MaxOutputTokens))
 		items = append(items, configItem{
