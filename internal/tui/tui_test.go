@@ -527,7 +527,7 @@ func TestPaneHeaderSplitButtons(t *testing.T) {
 		t.Fatalf("missing %s button on pane %d", title, p.ID)
 	}
 
-	clickSplit(agent, "┃", "Split Right")
+	clickSplit(agent, "◫", "Split Right")
 	click(app.modal.itemRect.X, app.modal.itemRect.Y+1)
 	files := ws.ActivePane()
 	if app.modal != nil || files.Kind != core.PaneFiles || ws.Layout.Axis != core.SplitHorizontal {
@@ -535,12 +535,12 @@ func TestPaneHeaderSplitButtons(t *testing.T) {
 	}
 
 	for x := agent.Rect.X; x < agent.Rect.X+agent.Rect.W; x++ {
-		if cell, _, _ := scr.Get(x, agent.Rect.Y); cell == "━" {
+		if cell, _, _ := scr.Get(x, agent.Rect.Y); cell == "⊟" {
 			t.Fatal("split buttons should only appear on the focused pane")
 		}
 	}
 	click(agent.Rect.X+4, agent.Rect.Y+3) // focus the Agent pane
-	clickSplit(agent, "━", "Split Down")
+	clickSplit(agent, "⊟", "Split Down")
 	click(app.modal.itemRect.X, app.modal.itemRect.Y)
 	left := ws.Layout.Left
 	if app.modal != nil || left == nil || left.IsLeaf() || left.Axis != core.SplitVertical ||
@@ -1530,7 +1530,7 @@ func TestInboxEmptyDirectedReplyDoesNotBroadcast(t *testing.T) {
 	}
 }
 
-func TestPaneSplitButtonsUseFontSafeWebSSHGlyphs(t *testing.T) {
+func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 120, 32)
 	ws := app.mgr.ActiveWorkspace()
 	// Split once so the focused pane has both split and close controls.
@@ -1553,18 +1553,46 @@ func TestPaneSplitButtonsUseFontSafeWebSSHGlyphs(t *testing.T) {
 	}
 
 	uniBorder := readTopBorder()
-	if strings.ContainsAny(uniBorder, "◫⊟") {
-		t.Fatalf("pane header must not use fallback-prone ◫/⊟ glyphs: %q", uniBorder)
-	}
-	if !strings.Contains(uniBorder, "[┃]─[━]─[×]") {
-		t.Fatalf("expected clean Web-SSH-safe [┃]─[━]─[×] controls in pane border, got %q", uniBorder)
+	if !strings.Contains(uniBorder, " ◫  ⊟ ─ × ") {
+		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟ ─ × ", uniBorder)
 	}
 
-	// ASCII mode must degrade symmetrically without '-' blending into '---'.
+	t.Logf("unicode header: %q", uniBorder)
+
+	// Opening a split dropdown renders its button in the pressed (pill) state.
+	pressedChecked := false
+	for x := active.Rect.X; x < active.Rect.X+active.Rect.W; x++ {
+		if cell, _, _ := scr.Get(x, active.Rect.Y); cell == "◫" {
+			app.HandleEvent(tcell.NewEventMouse(x, active.Rect.Y, tcell.Button1, tcell.ModNone))
+			app.HandleEvent(tcell.NewEventMouse(x, active.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+			app.Draw()
+			if app.modal == nil || !app.modal.Dropdown {
+				t.Fatal("expected split dropdown to open")
+			}
+			_, st, _ := scr.Get(x, active.Rect.Y)
+			_, pad, _ := scr.Get(x-1, active.Rect.Y)
+			if st != app.styles.AccentPill || pad != app.styles.AccentPill {
+				t.Fatalf("expected open split button to render as AccentPill chip")
+			}
+			app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+			app.Draw()
+			if _, st, _ := scr.Get(x, active.Rect.Y); st == app.styles.AccentPill {
+				t.Fatal("expected split button to leave pressed state after dropdown closes")
+			}
+			pressedChecked = true
+			break
+		}
+	}
+	if !pressedChecked {
+		t.Fatalf("missing ◫ split button in pane header %q", uniBorder)
+	}
+
+	// ASCII mode must use "=" for split-down so it does not read as part of the "---" frame.
 	app.ascii = true
 	app.Draw()
 	asciiBorder := readTopBorder()
-	if !strings.Contains(asciiBorder, "[|]-[-]-[x]") {
-		t.Fatalf("expected clean ASCII [|]-[-]-[x] controls in pane border, got %q", asciiBorder)
+	if !strings.Contains(asciiBorder, " |  = - x ") {
+		t.Fatalf("expected ASCII %q controls in pane border, got %q", " |  = - x ", asciiBorder)
 	}
+	t.Logf("ascii header:   %q", asciiBorder)
 }

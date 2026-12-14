@@ -1486,14 +1486,18 @@ func (a *App) openSplitDropdown(axis core.SplitAxis, anchor core.Rect) {
 	a.openSplitPicker(axis, &anchor)
 }
 
+// splitPickerTitlePrefix starts every split picker title; the pane header
+// uses it to recognize an open split dropdown and render its pressed button.
+const splitPickerTitlePrefix = "Split "
+
 func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 	dirLbl := "Right"
 	if axis == core.SplitVertical {
 		dirLbl = "Down"
 	}
-	title := "Split " + dirLbl
+	title := splitPickerTitlePrefix + dirLbl
 	if anchor == nil {
-		title = "Split " + dirLbl + " — Choose Pane Type"
+		title = splitPickerTitlePrefix + dirLbl + " — Choose Pane Type"
 	}
 	items := a.paneTypePickerItems(func(kind core.PaneKind) {
 		wsID, tabID := a.viewScope()

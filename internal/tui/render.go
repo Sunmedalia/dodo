@@ -364,29 +364,58 @@ func (a *App) drawWorkbenchPaneFrame(r core.Rect, title, badge string, badgeSt t
 	return a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, paneID, AttentionNone)
 }
 
-func (a *App) drawPaneControlButton(x, y int, glyph string, bracketSt, glyphSt tcell.Style) {
-	a.put(x, y, 1, "[", bracketSt)
+// drawPaneControlButton draws a borderless " g " chip: the glyph floats on a
+// short gap in the frame line, padded by one space on each side so the
+// 3-cell click target stays comfortable. When active (its dropdown is open)
+// the whole chip is filled with the pill style for clear pressed feedback.
+func (a *App) drawPaneControlButton(x, y int, glyph string, padSt, glyphSt tcell.Style, active bool, activeSt tcell.Style) {
+	if active {
+		padSt, glyphSt = activeSt, activeSt
+	}
+	a.put(x, y, 1, " ", padSt)
 	a.put(x+1, y, 1, glyph, glyphSt)
-	a.put(x+2, y, 1, "]", bracketSt)
+	a.put(x+2, y, 1, " ", padSt)
+}
+
+// splitDropdownOpenAt reports whether the anchored split picker is currently
+// open for the button at btn, so the button can render in its pressed state.
+func (a *App) splitDropdownOpenAt(btn core.Rect) bool {
+	return a.modal != nil && a.modal.Dropdown && a.modal.Anchor != nil && *a.modal.Anchor == btn
+}
+
+// splitDropdownAnchoredIn reports whether an anchored split picker is open on
+// the header row of the pane frame r.
+func (a *App) splitDropdownAnchoredIn(r core.Rect) bool {
+	if a.modal == nil || !a.modal.Dropdown || a.modal.Anchor == nil || !strings.HasPrefix(a.modal.Title, splitPickerTitlePrefix) {
+		return false
+	}
+	an := *a.modal.Anchor
+	return an.Y == r.Y && an.X >= r.X && an.X < r.X+r.W
 }
 
 func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int, attn PaneAttention) core.Rect {
 	const (
-		controlW   = 3 // "[┃]" / "[━]" / "[×]"
-		controlGap = 1 // 1-cell border gap between adjacent buttons
+		controlW   = 3 // " ◫ " / " ⊟ " / " × " (3-cell click target)
+		controlGap = 1 // frame-line segment separating split group from close
 	)
+	// Header layout:  ─ ◫  ⊟ ─ × ╮
+	// Split actions sit together as one group; a short frame segment sets the
+	// destructive close action apart.
 	showClose := closable && r.W >= 14 && r.H >= 3
 	controlsW := 0
 	if showClose {
 		controlsW += controlW
 	}
+	// While this pane's split dropdown is open the modal steals focus; keep the
+	// header lit and the buttons visible so the pressed button stays on screen.
+	splitMenuHere := a.splitDropdownAnchoredIn(r)
 	// Split buttons only on the focused pane keep unfocused headers quiet.
-	showSplit := focused && r.W-controlsW >= 16 && r.H >= 3
+	showSplit := (focused || splitMenuHere) && r.W-controlsW >= 16 && r.H >= 3
 	if showSplit {
 		if controlsW > 0 {
 			controlsW += controlGap
 		}
-		controlsW += 2*controlW + controlGap
+		controlsW += 2 * controlW
 	}
 	if paneID > 0 && a.mgr != nil {
 		if custom := a.mgr.PaneCustomTitle(paneID); custom != "" {
@@ -398,7 +427,7 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 	}
 	dragSource := a.dragPane != nil && a.dragPane.dragging && a.dragPane.paneID == paneID
 	dragTarget := a.dragPane != nil && a.dragPane.dragging && a.dragPane.targetPaneID == paneID && a.dragPane.paneID != paneID
-	frameFocused := focused || dragTarget
+	frameFocused := focused || dragTarget || splitMenuHere
 	if dragSource {
 		if a.ascii {
 			title = "<> " + title
@@ -422,16 +451,14 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			paneID: paneID,
 		})
 	}
-	// Use universal Box Drawing heavy bars (U+2503 / U+2501) and Latin-1 × so
-	// Web SSH terminals (xterm.js) render crisp native vector glyphs without
-	// mismatched browser fallback fonts.
-	rightGlyph, downGlyph, closeGlyph := "┃", "━", "×"
+	rightGlyph, downGlyph, closeGlyph := "◫", "⊟", "×"
 	if a.ascii {
-		rightGlyph, downGlyph, closeGlyph = "|", "-", "x"
+		// "=" not "-": a "-" would read as part of the "---" frame line.
+		rightGlyph, downGlyph, closeGlyph = "|", "=", "x"
 	}
-	bracketSt := a.styles.Border
+	frameSt := a.styles.Border
 	if frameFocused {
-		bracketSt = a.styles.BorderFocus
+		frameSt = a.styles.BorderFocus
 	}
 
 	x := r.X + r.W - 1 - controlsW
@@ -445,18 +472,22 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 		} {
 			btnRect := core.Rect{X: x, Y: r.Y, W: controlW, H: 1}
 			axis := split.axis
-			a.drawPaneControlButton(x, r.Y, split.glyph, bracketSt, a.styles.Accent.Bold(true))
+			a.drawPaneControlButton(x, r.Y, split.glyph, frameSt, a.styles.Accent.Bold(true), a.splitDropdownOpenAt(btnRect), a.styles.AccentPill)
 			a.registerClick(btnRect, func() {
 				if a.focusPane(paneID) {
 					a.SyncFocusWithActivePane()
 					a.openSplitDropdown(axis, btnRect)
 				}
 			})
-			x += controlW + controlGap
+			x += controlW
+		}
+		if showClose {
+			a.put(x, r.Y, 1, a.glyphs().h, frameSt)
+			x += controlGap
 		}
 	}
 	if showClose {
-		a.drawPaneControlButton(x, r.Y, closeGlyph, bracketSt, a.styles.Muted.Bold(true))
+		a.drawPaneControlButton(x, r.Y, closeGlyph, frameSt, a.styles.Muted.Bold(true), false, tcell.Style{})
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
 			a.closePane(paneID)
 		})
@@ -465,7 +496,7 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 }
 
 // drawFloatingPaneFrame draws a floating popup header with only a popup close
-// control ([×] -> ClosePopup) and no BSP split buttons.
+// control (× -> ClosePopup) and no BSP split buttons.
 func (a *App) drawFloatingPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, wsID int) core.Rect {
 	const controlW = 3
 	showClose := r.W >= 14 && r.H >= 3
@@ -479,12 +510,12 @@ func (a *App) drawFloatingPaneFrame(r core.Rect, title, badge string, badgeSt tc
 		if a.ascii {
 			closeGlyph = "x"
 		}
-		bracketSt := a.styles.Border
+		frameSt := a.styles.Border
 		if focused {
-			bracketSt = a.styles.BorderFocus
+			frameSt = a.styles.BorderFocus
 		}
 		x := r.X + r.W - 1 - controlW
-		a.drawPaneControlButton(x, r.Y, closeGlyph, bracketSt, a.styles.Muted.Bold(true))
+		a.drawPaneControlButton(x, r.Y, closeGlyph, frameSt, a.styles.Muted.Bold(true), false, tcell.Style{})
 		targetWSID := wsID
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
 			a.mgr.ClosePopup(targetWSID)
