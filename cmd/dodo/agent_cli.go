@@ -123,9 +123,6 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		ws = absWS
 	}
 
-	if len(na.Providers) == 0 {
-		na.Providers = config.DefaultNativeAgentProviders()
-	}
 	if opts.Mode != "" {
 		na.DefaultMode = opts.Mode
 	}
@@ -137,7 +134,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	}
 	provID, provCfg, model := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
 	if provID == "" || model == "" {
-		return 1, errors.New("no LLM provider/model configured; configure nativeAgent in config.json or set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY")
+		return 1, errors.New("no LLM provider/model configured; configure nativeAgent.providers and nativeAgent.models in config.json or via Settings → Providers")
 	}
 	apiKey, _ := config.ResolveProviderAPIKey(provID, provCfg, cfg.AgentSecrets)
 	provider, err := newAgentCLIProvider(provID, config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets), apiKey, "")
@@ -148,12 +145,12 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	var subProv llm.Provider
 	subModel := strings.TrimSpace(na.SubagentModel)
 	if spID := strings.TrimSpace(na.SubagentProvider); spID != "" {
-		if spCfg, ok := na.Providers[spID]; ok && !spCfg.Disabled {
+		if spCfg, ok := na.EffectiveProviderConfig(spID); ok && !spCfg.Disabled {
 			spKey, _ := config.ResolveProviderAPIKey(spID, spCfg, cfg.AgentSecrets)
 			if sp, spErr := newAgentCLIProvider(spID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); spErr == nil {
 				subProv = sp
 				if subModel == "" {
-					subModel = spCfg.DefaultModel
+					subModel = na.DefaultModelForProvider(spID)
 				}
 			}
 		}
@@ -163,13 +160,13 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	var compProvCfg config.LLMProviderConfig
 	compModel := strings.TrimSpace(na.CompactionModel)
 	if cpID := strings.TrimSpace(na.CompactionProvider); cpID != "" {
-		if cpCfg, ok := na.Providers[cpID]; ok && !cpCfg.Disabled {
+		if cpCfg, ok := na.EffectiveProviderConfig(cpID); ok && !cpCfg.Disabled {
 			cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, cfg.AgentSecrets)
 			if cp, cpErr := newAgentCLIProvider(cpID, config.ExpandProviderConfigHeaders(cpCfg, cfg.AgentSecrets), cpKey, ""); cpErr == nil {
 				compProv = cp
 				compProvCfg = cpCfg
 				if compModel == "" {
-					compModel = cpCfg.DefaultModel
+					compModel = na.DefaultModelForProvider(cpID)
 				}
 			}
 		}
@@ -184,13 +181,13 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		if fbID == "" {
 			continue
 		}
-		fbCfg, ok := na.Providers[fbID]
+		fbCfg, ok := na.EffectiveProviderConfig(fbID)
 		if !ok || fbCfg.Disabled {
 			continue
 		}
 		fbModel := strings.TrimSpace(fb.Model)
 		if fbModel == "" {
-			fbModel = fbCfg.DefaultModel
+			fbModel = na.DefaultModelForProvider(fbID)
 		}
 		if fbModel == "" {
 			continue

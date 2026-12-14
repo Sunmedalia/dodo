@@ -105,6 +105,12 @@ func TestRunNativeAgentCLIWorkspaceMCPRequiresTrustOrOptIn(t *testing.T) {
 	baseCfg := config.Default()
 	baseCfg.FilePath = filepath.Join(cfgDir, "config.json")
 	baseCfg.NativeAgent = config.DefaultNativeAgentConfig()
+	baseCfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
+		"anthropic": {Preset: "anthropic", Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
+	}
+	baseCfg.NativeAgent.Models = []config.ModelConfig{
+		{ID: "claude-sonnet-4-6", Provider: "anthropic"},
+	}
 	baseCfg.AgentSecrets = map[string]string{"anthropic": "sk-test-cli"}
 
 	// 1. Default headless CLI call in an UNTRUSTED workspace (code mode -> ReadOnly()==false):
@@ -177,6 +183,12 @@ func TestNativeCLIStreamRetryRespectsOutputMode(t *testing.T) {
 	}
 	cfg := config.Default()
 	cfg.FilePath = filepath.Join(home, "config.json")
+	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
+		"anthropic": {Preset: "anthropic", Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
+	}
+	cfg.NativeAgent.Models = []config.ModelConfig{
+		{ID: "claude-sonnet-4-6", Provider: "anthropic"},
+	}
 	cfg.AgentSecrets = map[string]string{"anthropic": "sk-test-cli"}
 
 	for _, tc := range []struct {

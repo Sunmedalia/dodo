@@ -61,6 +61,12 @@ func TestRunNativeAgentCLITimeoutExitsIncomplete(t *testing.T) {
 	cfg := config.Default()
 	cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
 	cfg.NativeAgent = config.DefaultNativeAgentConfig()
+	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
+		"anthropic": {Preset: "anthropic", Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
+	}
+	cfg.NativeAgent.Models = []config.ModelConfig{
+		{ID: "claude-sonnet-4-6", Provider: "anthropic"},
+	}
 	cfg.AgentSecrets = map[string]string{"anthropic": "sk-test-cli"}
 
 	start := time.Now()

@@ -56,7 +56,7 @@
   },
   "nativeAgent": {
     "defaultProvider": "anthropic",
-    "defaultModel": "claude-sonnet-4-5",
+    "defaultModel": "claude-sonnet-4-6",
     "subagentProvider": "",
     "subagentModel": "",
     "defaultMode": "auto",
@@ -81,39 +81,36 @@
     "mcpServers": {},
     "providers": {
       "anthropic": {
+        "preset": "anthropic",
         "kind": "anthropic",
         "name": "Anthropic Claude",
         "baseURL": "https://api.anthropic.com",
-        "apiKeyEnv": "ANTHROPIC_API_KEY",
-        "defaultModel": "claude-sonnet-4-5"
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
       },
       "openai": {
+        "preset": "openai",
         "kind": "openai-responses",
         "name": "OpenAI",
         "baseURL": "https://api.openai.com/v1",
-        "apiKeyEnv": "OPENAI_API_KEY",
-        "defaultModel": "gpt-4.1"
-      },
-      "gemini": {
-        "kind": "gemini",
-        "name": "Google Gemini",
-        "baseURL": "https://generativelanguage.googleapis.com/v1beta",
-        "apiKeyEnv": "GEMINI_API_KEY",
-        "defaultModel": "gemini-2.5-pro"
-      },
-      "deepseek": {
-        "kind": "openai-chat",
-        "name": "DeepSeek",
-        "baseURL": "https://api.deepseek.com/v1",
-        "apiKeyEnv": "DEEPSEEK_API_KEY",
-        "defaultModel": "deepseek-reasoner"
-      },
-      "ollama": {
-        "kind": "openai-chat",
-        "name": "Ollama (Local)",
-        "baseURL": "http://127.0.0.1:11434/v1",
-        "defaultModel": "qwen2.5-coder:14b"
+        "apiKeyEnv": "OPENAI_API_KEY"
       }
-    }
+    },
+    "models": [
+      {
+        "id": "claude-sonnet-4-6",
+        "provider": "anthropic",
+        "name": "Claude Sonnet 4.6"
+      },
+      {
+        "id": "claude-opus-4-6",
+        "provider": "anthropic",
+        "name": "Claude Opus 4.6"
+      },
+      {
+        "id": "gpt-5.4",
+        "provider": "openai",
+        "name": "GPT-5.4"
+      }
+    ]
   }
 }

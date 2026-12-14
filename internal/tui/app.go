@@ -988,9 +988,6 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 		a.markConfigSelfWrite()
 		if !a.reloadAfterGlobalSave() {
 			candidate := config.CloneNativeAgentConfig(a.cfg.NativeAgent)
-			if candidate.Providers == nil {
-				candidate.Providers = config.DefaultNativeAgentProviders()
-			}
 			if err := mutate(&candidate); err == nil {
 				a.cfg.NativeAgent = candidate
 				a.updateManagerConfig()
@@ -1000,9 +997,6 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 		return nil
 	}
 	candidate := config.CloneNativeAgentConfig(a.cfg.NativeAgent)
-	if candidate.Providers == nil {
-		candidate.Providers = config.DefaultNativeAgentProviders()
-	}
 	if err := mutate(&candidate); err != nil {
 		return err
 	}

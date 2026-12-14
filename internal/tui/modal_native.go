@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"dodo/internal/agent/harness"
-	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/core"
 )
@@ -163,29 +162,20 @@ func (a *App) openThinkingDisplayModal() {
 	})
 }
 
-func (a *App) openCustomModelModal(ag *core.AgentController, pID string) {
-	a.openModal(&Modal{
-		Title:       "Custom Model ID (" + pID + ")",
-		Placeholder: "e.g. deepseek-reasoner, claude-opus-4-6, qwen3:32b…",
-		Hint:        "Enter adds model to provider, switches & saves to config",
-		OnSubmit: func(raw string) {
-			if err := a.commitCustomModel(ag, pID, raw); err != nil {
-				a.Toast("Save model failed: " + err.Error())
-				return
-			}
-			a.Toast(fmt.Sprintf("Model: %s / %s", pID, strings.TrimSpace(raw)))
-		},
-	})
+func (a *App) enabledProviderIDs() []string {
+	var out []string
+	for _, pid := range config.SortedProviderIDs(a.cfg.NativeAgent.Providers) {
+		if !a.cfg.NativeAgent.Providers[pid].Disabled {
+			out = append(out, pid)
+		}
+	}
+	return out
 }
 
-// openCustomModelProviderPicker lets the user choose which provider to add a
-// custom model ID to (or jump directly to creating a new custom provider),
-// avoiding locking custom model entry to the fallback provider (e.g. ollama).
-func (a *App) openCustomModelProviderPicker(v *configPaneView, ag *core.AgentController, preferredPID string) {
+// openAddModelProviderPicker lets the user select which configured provider to add
+// models to (or jump straight to adding a new provider from a preset).
+func (a *App) openAddModelProviderPicker(v *configPaneView, preferredPID string, onPick func(pID string)) {
 	providers := a.cfg.NativeAgent.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
-	}
 	items := make([]ModalItem, 0, len(providers)+1)
 	selected := 0
 	for _, pid := range config.SortedProviderIDs(providers) {
@@ -201,7 +191,7 @@ func (a *App) openCustomModelProviderPicker(v *configPaneView, ag *core.AgentCon
 		badge := pc.Kind
 		if keySrc != "" {
 			badge = keySrc
-		} else if pID == "ollama" {
+		} else if config.ProviderIsLocal(pc) {
 			badge = "local"
 		}
 		detail := pc.EffectiveName(pID)
@@ -213,54 +203,36 @@ func (a *App) openCustomModelProviderPicker(v *configPaneView, ag *core.AgentCon
 			Detail: detail,
 			Badge:  badge,
 			Action: func() {
-				if v != nil {
-					a.startConfigCustomModelEdit(v, ag, pID)
+				if onPick != nil {
+					onPick(pID)
+				} else if v != nil {
+					v.openAddModelPage(pID)
 				} else {
-					a.openCustomModelModal(ag, pID)
+					a.openAddModelConfigPane(pID)
 				}
 			},
 		})
 	}
 	items = append(items, ModalItem{
-		Label:  "+ Add Custom Provider…",
-		Detail: "Configure a new custom provider (BaseURL, protocol, API key, default model)",
+		Label:  "+ Add Provider…",
+		Detail: "Choose Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom",
 		Badge:  "New",
 		Action: func() {
 			if v != nil {
-				v.openNewProviderPage()
+				v.openProviderPresetsPage()
 			} else {
 				a.openNewProviderConfigPane()
 			}
 		},
 	})
 	a.openModal(&Modal{
-		Title:       "Select Provider for Custom Model",
+		Title:       "Select Provider",
 		Placeholder: "Filter providers…",
-		Hint:        "Choose provider to add a custom model ID, or add a new custom provider",
+		Hint:        "Choose a configured provider, or add a new provider from a preset",
 		Filterable:  true,
 		Selected:    selected,
 		mouseSelect: true,
 		Items:       items,
-	})
-}
-
-func (a *App) fetchAndOpenModelPicker(targetProvider string, anchor *core.Rect) {
-	pID := targetProvider
-	if pID == "" {
-		if ag := a.activeAgent(); ag != nil {
-			pID = ag.Snapshot().ProviderID
-		}
-	}
-	if pID == "" {
-		pID, _, _ = config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
-	}
-	var anchorCopy *core.Rect
-	if anchor != nil {
-		c := *anchor
-		anchorCopy = &c
-	}
-	a.fetchProviderModelsAsync(pID, func(pid string, remote []llm.RemoteModel) {
-		a.openModelPickerWithRemote(pid, remote, anchorCopy)
 	})
 }
 
@@ -603,26 +575,4 @@ func (a *App) openRewindModal(ag *core.AgentController) {
 		mouseSelect: true,
 		Items:       items,
 	})
-}
-
-func catalogModelsForProvider(pid, kind string) []string {
-	var out []string
-	for _, m := range llm.BuiltinCatalog() {
-		id := m.ID
-		match := false
-		switch {
-		case kind == "anthropic" || pid == "anthropic":
-			match = strings.HasPrefix(id, "claude-opus-4-6") || strings.HasPrefix(id, "claude-sonnet-4-6") || strings.HasPrefix(id, "claude-sonnet-4-5") || strings.HasPrefix(id, "claude-haiku-4-5")
-		case kind == "gemini" || pid == "gemini":
-			match = id == "gemini-3" || id == "gemini-2.5-pro" || id == "gemini-2.5-flash"
-		case pid == "deepseek":
-			match = id == "deepseek-reasoner" || id == "deepseek-chat"
-		case kind == "openai-responses" || pid == "openai":
-			match = id == "gpt-5.4" || id == "gpt-5" || id == "gpt-5-mini" || id == "gpt-4.1" || id == "o3" || id == "o4-mini"
-		}
-		if match {
-			out = append(out, id)
-		}
-	}
-	return out
 }

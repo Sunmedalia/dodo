@@ -94,9 +94,7 @@ func TestResumeSessionReplaysFullTranscriptAndRejectsMissingID(t *testing.T) {
 	t.Setenv("APPDATA", cfgHome)
 
 	root := t.TempDir()
-	cfg := config.Default()
-	cfg.NativeAgent.DefaultProvider = "anthropic"
-	cfg.NativeAgent.DefaultModel = "claude-sonnet-4-5"
+	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
 	ctrl := NewAgentController(root, cfg, workspace.NewLocalBackend(), nil, nil)
 	ctrl.SetProviderFactory(func(_ string, _ config.LLMProviderConfig, _, _ string) (llm.Provider, error) {
 		return noopCoreProvider{}, nil
@@ -177,9 +175,7 @@ func TestHotReloadAndModelSwitchRebuildCompactionAndFallbacks(t *testing.T) {
 	t.Setenv("APPDATA", cfgHome)
 
 	root := t.TempDir()
-	cfg := config.Default()
-	cfg.NativeAgent.DefaultProvider = "anthropic"
-	cfg.NativeAgent.DefaultModel = "claude-sonnet-4-5"
+	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
 
 	var createdMu sync.Mutex
 	created := map[string]int{}

@@ -757,6 +757,12 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 			focusThisPane()
 			a.openModelDropdown(rect)
 		})
+	} else if snap.IsNative {
+		putSep()
+		v.modelRect = putSeg("Select model"+caret, a.styles.Base.Foreground(a.palette.Warning), func(rect core.Rect) {
+			focusThisPane()
+			a.openModelDropdown(rect)
+		})
 	}
 	if footerH >= 2 && showMeters {
 		a.drawUsageMetersRowWithMeters(r.X+2, r.Y+r.H-1, maxFX, meters)
@@ -1810,7 +1816,7 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			}
 			return
 		case "/model":
-			a.openModelPickerWithRemote("", nil, anchorPtr(v.modelRect))
+			a.openModelPicker(anchorPtr(v.modelRect))
 			return
 		case "/apikey":
 			a.openAPIKeyModal()

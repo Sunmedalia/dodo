@@ -415,6 +415,11 @@ func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool
 				a.mode = m
 			}
 		}
+		if a.modelOverridden {
+			if pc, ok := na.EffectiveProviderConfig(a.providerID); !ok || pc.Disabled {
+				a.modelOverridden = false
+			}
+		}
 		if !a.modelOverridden {
 			pid, _, mod := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
 			a.providerID = pid
@@ -434,11 +439,7 @@ func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool
 	}
 	if a.turnActive {
 		a.pendingProviderRebuild = true
-		providers := na.Providers
-		if len(providers) == 0 {
-			providers = config.DefaultNativeAgentProviders()
-		}
-		provCfg := providers[a.providerID]
+		provCfg, _ := na.EffectiveProviderConfig(a.providerID)
 		a.mu.Unlock()
 		if native != nil {
 			native.sess.UpdateRuntimeConfig(na, provCfg)
@@ -481,26 +482,27 @@ func (a *AgentController) applyNativeConfigToRunner(
 		return res
 	}
 	na := cfg.NativeAgent
-	providers := na.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
-	}
 	targetProvID := curProvID
 	targetModel := curModel
 	effectiveOverridden := false
 	if modelOverridden && overrideProvID != "" && overrideModel != "" {
-		if pc, ok := providers[overrideProvID]; ok && !pc.Disabled {
+		if pc, ok := na.EffectiveProviderConfig(overrideProvID); ok && !pc.Disabled {
 			targetProvID = overrideProvID
 			targetModel = overrideModel
 			effectiveOverridden = true
 		}
 	}
-	targetPCfg := providers[targetProvID]
+	targetPCfg, targetOK := na.EffectiveProviderConfig(targetProvID)
 	if !effectiveOverridden {
 		if newPID, newPCfg, newModel := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets); newPID != "" && newModel != "" {
 			targetProvID = newPID
 			targetPCfg = newPCfg
 			targetModel = newModel
+		} else if !targetOK || targetPCfg.Disabled {
+			targetProvID = ""
+			targetModel = ""
+			res.providerID = ""
+			res.model = ""
 		}
 	}
 	if nr.localHost != nil {
@@ -527,21 +529,19 @@ func (a *AgentController) applyNativeConfigToRunner(
 	var subProv llm.Provider
 	subModel := strings.TrimSpace(na.SubagentModel)
 	if spID := strings.TrimSpace(na.SubagentProvider); spID != "" && factory != nil {
-		if spCfg, ok := providers[spID]; ok && !spCfg.Disabled {
+		if spCfg, ok := na.EffectiveProviderConfig(spID); ok && !spCfg.Disabled {
 			spKey, _ := config.ResolveProviderAPIKey(spID, spCfg, cfg.AgentSecrets)
 			if sp, err := factory(spID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); err == nil {
 				subProv = sp
 				if subModel == "" {
-					subModel = spCfg.DefaultModel
+					subModel = na.DefaultModelForProvider(spID)
 				}
 			}
 		}
 	}
 	nr.sess.SetSubagentProviderModel(subProv, subModel)
 	if factory != nil {
-		naWithDefaults := na
-		naWithDefaults.Providers = providers
-		compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(naWithDefaults, cfg.AgentSecrets, targetProvID, targetPCfg, activeProv, factory)
+		compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(na, cfg.AgentSecrets, targetProvID, targetPCfg, activeProv, factory)
 		nr.sess.SetCompactionProviderModel(compProv, compProvCfg, compModel)
 		nr.sess.SetFallbacks(fallbacks)
 	}
@@ -729,11 +729,7 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 	perms := make([]*PendingPermission, len(a.permissions))
 	copy(perms, a.permissions)
 	queued := append(append([]string(nil), a.steering...), a.followUps...)
-	providers := a.cfg.NativeAgent.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
-	}
-	provCfg := providers[a.providerID]
+	provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
 	ctxWin := a.contextWindow
 	if ctxWin <= 0 && a.isNative && a.model != "" {
 		ctxWin = llm.KnownContextWindow(a.model, provCfg, a.cfg.NativeAgent.ContextWindow)
@@ -840,11 +836,7 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 		a.mu.Unlock()
 		return fmt.Errorf("wait for the current turn before changing models")
 	}
-	providers := a.cfg.NativeAgent.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
-	}
-	pc, ok := providers[providerID]
+	pc, ok := a.cfg.NativeAgent.EffectiveProviderConfig(providerID)
 	if !ok || pc.Disabled || model == "" || a.providerFactory == nil {
 		a.mu.Unlock()
 		return fmt.Errorf("unavailable model or provider")
@@ -873,7 +865,6 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 	a.state, a.lastError = "ready", ""
 	a.appendSystemLocked("Model set to " + providerID + " / " + model)
 	naSnap := config.CloneNativeAgentConfig(a.cfg.NativeAgent)
-	naSnap.Providers = providers
 	secretsSnap := a.cfg.AgentSecrets
 	factorySnap := a.providerFactory
 	a.mu.Unlock()

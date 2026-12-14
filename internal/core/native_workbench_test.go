@@ -26,10 +26,8 @@ func (m *waitingModel) Stream(ctx context.Context, _ llm.StreamRequest, _ func(l
 }
 
 func TestWorkbenchQueueCancelAndMode(t *testing.T) {
-	cfg := config.Default()
+	cfg := testNativeConfig("openai", "gpt-5")
 	cfg.NativeAgent.DefaultMode = "ask"
-	cfg.NativeAgent.DefaultProvider = "openai"
-	cfg.NativeAgent.DefaultModel = "gpt-5"
 	a := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
 	defer a.Close()
 	m := &waitingModel{started: make(chan struct{})}

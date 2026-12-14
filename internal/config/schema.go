@@ -66,8 +66,9 @@ func BuildJSONSchema() map[string]any {
 	modelSchema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"id":                     map[string]any{"type": "string"},
-			"name":                   map[string]any{"type": "string"},
+			"id":                     map[string]any{"type": "string", "description": "Upstream model identifier sent to the provider API"},
+			"provider":               map[string]any{"type": "string", "description": "Configured provider ID in nativeAgent.providers"},
+			"name":                   map[string]any{"type": "string", "description": "Optional friendly display name"},
 			"contextWindow":          map[string]any{"type": "integer", "minimum": 0},
 			"maxOutputTokens":        map[string]any{"type": "integer", "minimum": 0},
 			"inputPricePerMTok":      map[string]any{"type": "number", "minimum": 0},
@@ -76,6 +77,7 @@ func BuildJSONSchema() map[string]any {
 			"cacheWritePricePerMTok": map[string]any{"type": "number", "minimum": 0},
 			"supportsThinking":       map[string]any{"type": "boolean"},
 			"supportsTools":          map[string]any{"type": "boolean"},
+			"disabled":               map[string]any{"type": "boolean"},
 		},
 		"required": []string{"id"},
 	}
@@ -83,14 +85,15 @@ func BuildJSONSchema() map[string]any {
 	providerSchema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
+			"preset":            map[string]any{"type": "string", "enum": []string{"anthropic", "openai", "gemini", "deepseek", "ollama", "custom"}, "description": "Template preset used to initialize this provider"},
 			"kind":              map[string]any{"type": "string", "enum": []string{"anthropic", "openai-chat", "openai-responses", "gemini"}},
 			"name":              map[string]any{"type": "string"},
 			"baseURL":           map[string]any{"type": "string", "format": "uri"},
 			"apiKeyEnv":         map[string]any{"type": "string", "description": "Environment variable holding the API key"},
-			"defaultModel":      map[string]any{"type": "string"},
+			"defaultModel":      map[string]any{"type": "string", "description": "Legacy compatibility field; prefer top-level nativeAgent.models"},
 			"contextWindow":     map[string]any{"type": "integer", "minimum": 0},
 			"maxOutputTokens":   map[string]any{"type": "integer", "minimum": 0},
-			"models":            map[string]any{"type": "array", "items": modelSchema},
+			"models":            map[string]any{"type": "array", "items": modelSchema, "description": "Legacy inline model list; prefer top-level nativeAgent.models"},
 			"headers":           map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Extra HTTP headers; supports ${env:VAR} and ${secret:KEY}"},
 			"useSSHNetwork":     map[string]any{"type": "boolean"},
 			"allowInsecureHTTP": map[string]any{"type": "boolean"},
@@ -293,7 +296,8 @@ func BuildJSONSchema() map[string]any {
 					"sensitiveFilePolicy":      propFromMeta("nativeAgent.sensitiveFilePolicy", nil),
 					"requireCommandPermission": propFromMeta("nativeAgent.requireCommandPermission", nil),
 					"permissionTimeoutSec":     propFromMeta("nativeAgent.permissionTimeoutSec", nil),
-					"providers":                map[string]any{"type": "object", "additionalProperties": providerSchema},
+					"providers":                map[string]any{"type": "object", "additionalProperties": providerSchema, "description": "Configured LLM API providers (connection & auth), keyed by unique provider ID"},
+					"models":                   map[string]any{"type": "array", "items": modelSchema, "description": "Configured concrete models referencing providers in nativeAgent.providers"},
 					"hooks":                    map[string]any{"type": "array", "items": hookSchema},
 					"mcpServers":               map[string]any{"type": "object", "additionalProperties": mcpServerSchema},
 					"skills": map[string]any{

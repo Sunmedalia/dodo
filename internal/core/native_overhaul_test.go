@@ -70,9 +70,7 @@ func TestNativeRewindSelectsLatestCheckpoint(t *testing.T) {
 	if err := os.WriteFile(path, []byte("v0\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Default()
-	cfg.NativeAgent.DefaultProvider = "openai"
-	cfg.NativeAgent.DefaultModel = "gpt-5"
+	cfg := testNativeConfig("openai", "gpt-5")
 	cfg.NativeAgent.DefaultMode = "bypass"
 	cfg.AgentSecrets = map[string]string{"openai": "sk-test"}
 
@@ -180,9 +178,7 @@ func TestRedactedThinkingCreatesCollapsedItem(t *testing.T) {
 }
 
 func TestHotReloadUpdatesInitializedSessionDefaultModelAndProvider(t *testing.T) {
-	cfg := config.Default()
-	cfg.NativeAgent.DefaultProvider = "openai"
-	cfg.NativeAgent.DefaultModel = "gpt-5"
+	cfg := testNativeConfig("openai", "gpt-5")
 	cfg.AgentSecrets = map[string]string{"openai": "sk-openai", "anthropic": "sk-anthropic"}
 
 	ac := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
@@ -264,6 +260,14 @@ func TestHotReloadUpdatesInitializedSessionDefaultModelAndProvider(t *testing.T)
 	if capturedAuth != "Bearer top-secret-token" {
 		t.Fatalf("expected expanded secret header 'Bearer top-secret-token', got %q", capturedAuth)
 	}
+
+	// 5. Deleting all providers clears active provider/model in AgentController snapshot.
+	cfgEmpty := cfg4
+	cfgEmpty.NativeAgent = config.DefaultNativeAgentConfig()
+	ac.UpdateConfig(cfgEmpty)
+	if snap := ac.Snapshot(); snap.ProviderID != "" || snap.Model != "" {
+		t.Fatalf("expected active provider/model cleared when all providers deleted, got %q / %q", snap.ProviderID, snap.Model)
+	}
 }
 
 type modelCaptureProvider struct {
@@ -288,9 +292,7 @@ func (p *modelCaptureProvider) Stream(_ context.Context, req llm.StreamRequest, 
 }
 
 func TestHotReloadDuringInitialSessionInitNotLost(t *testing.T) {
-	cfg := config.Default()
-	cfg.NativeAgent.DefaultProvider = "openai"
-	cfg.NativeAgent.DefaultModel = "gpt-5"
+	cfg := testNativeConfig("openai", "gpt-5")
 	cfg.AgentSecrets = map[string]string{"openai": "sk-openai", "anthropic": "sk-anthropic"}
 
 	ac := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
@@ -377,9 +379,7 @@ func (p *usageCacheProvider) Stream(_ context.Context, _ llm.StreamRequest, onEv
 }
 
 func TestAgentSnapshotExposesInitialContextWindowAndCacheTelemetry(t *testing.T) {
-	cfg := config.Default()
-	cfg.NativeAgent.DefaultProvider = "anthropic"
-	cfg.NativeAgent.DefaultModel = "claude-sonnet-4-6"
+	cfg := testNativeConfig("anthropic", "claude-sonnet-4-6")
 	cfg.AgentSecrets = map[string]string{"anthropic": "sk-ant"}
 
 	ac := NewAgentController(t.TempDir(), cfg, nil, nil, nil)

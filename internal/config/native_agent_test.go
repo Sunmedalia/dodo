@@ -72,8 +72,8 @@ func TestNativeAgentConfigDefaultsAndMerge(t *testing.T) {
 	if cfg.NativeAgent.Providers["vllm-local"].DefaultModel != "qwen3-coder" {
 		t.Fatalf("custom provider missing: %+v", cfg.NativeAgent.Providers["vllm-local"])
 	}
-	if cfg.NativeAgent.Providers["openai"].Kind != "openai-responses" {
-		t.Fatalf("default openai provider should be preserved: %+v", cfg.NativeAgent.Providers["openai"])
+	if _, hasOpenAI := cfg.NativeAgent.Providers["openai"]; hasOpenAI {
+		t.Fatalf("undeclared openai preset must NOT be auto-injected into providers: %+v", cfg.NativeAgent.Providers["openai"])
 	}
 	if got, src := ResolveProviderAPIKey("anthropic", cfg.NativeAgent.Providers["anthropic"], cfg.AgentSecrets); got != "sk-ant-test-123" || src != "secrets" {
 		t.Fatalf("ResolveProviderAPIKey = (%q, %q)", got, src)

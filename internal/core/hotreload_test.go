@@ -98,9 +98,7 @@ func TestWorkspaceManagerToolResolverWiringAndLiveMCPReconcile(t *testing.T) {
 		}, nil
 	})
 
-	cfg3 := config.Default()
-	cfg3.NativeAgent.DefaultProvider = "openai"
-	cfg3.NativeAgent.DefaultModel = "gpt-5.4"
+	cfg3 := testNativeConfig("openai", "gpt-5.4")
 	cfg3.AgentSecrets = map[string]string{"openai": "sk-test-hot-mcp"}
 	ws := mgr.ActiveWorkspace()
 	var ag *AgentController

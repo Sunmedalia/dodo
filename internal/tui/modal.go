@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
@@ -809,10 +808,13 @@ func (a *App) openCommandPalette() {
 		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
 		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
 		{Label: "Notification & Toast History…", Detail: "Review recent status, warning, and error toasts", Action: a.openToastHistoryModal},
-		{Label: "Configure Model / Provider", Detail: "Select dodo LLM provider & model (saved to config.json)", Action: func() {
+		{Label: "Switch Model", Detail: "Switch active configured LLM model (saved to config.json)", Badge: "/model", Action: func() {
 			a.openModelPickerModal()
 		}},
-		{Label: "Add Custom LLM Provider…", Detail: "Configure custom BaseURL, protocol (OpenAI/Anthropic/Gemini), API key & model", Action: a.openNewProviderConfigPane},
+		{Label: "Add LLM Provider…", Detail: "Choose Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom preset", Action: a.openNewProviderConfigPane},
+		{Label: "Add LLM Model…", Detail: "Bind a model to a configured provider (preset, live /models, or custom ID)", Action: func() {
+			a.openAddModelConfigPane("")
+		}},
 		{Label: "Set Reasoning Effort…", Detail: "Configure off / low / medium / high / max reasoning budget", Badge: "/effort", Action: a.openEffortPickerModal},
 		{Label: "Set Thinking Display…", Detail: "stream_collapse / expanded / collapsed / hidden", Badge: "/thinking", Action: a.openThinkingDisplayModal},
 		{Label: "Toggle Latest Thinking Block", Detail: "Expand or collapse the most recent thinking chain", Badge: a.shortcutBadge("agent.toggleThinking", "Ctrl+O"), Action: func() {
@@ -1595,57 +1597,72 @@ func (a *App) openNewWorkspaceModal() {
 }
 
 func (a *App) openModelPickerModal() {
-	a.openModelPickerWithRemote("", nil, nil)
+	a.openModelPicker(nil)
 }
 
 func (a *App) openModelDropdown(anchor core.Rect) {
-	a.openModelPickerWithRemote("", nil, &anchor)
+	a.openModelPicker(&anchor)
 }
 
-func (a *App) openModelPickerWithRemote(remotePID string, remote []llm.RemoteModel, anchor *core.Rect) {
+func (a *App) openModelPicker(anchor *core.Rect) {
 	ag := a.activeAgent()
-	if ag == nil {
-		return
-	}
-	choices, selected, activePID := a.buildModelChoices(ag, remotePID, remote)
-	items := make([]ModalItem, 0, len(choices)+2)
+	choices, selected, activePID := a.buildModelChoices(ag)
+	items := make([]ModalItem, 0, len(choices)+3)
 	for _, c := range choices {
 		items = append(items, c.toModalItem())
 	}
-	curPID := fallback(activePID, "anthropic")
 	var anchorCopy *core.Rect
 	if anchor != nil {
 		c := *anchor
 		anchorCopy = &c
 	}
+	enabledProviders := a.enabledProviderIDs()
+	if len(enabledProviders) > 0 {
+		targetPID := activePID
+		if targetPID == "" {
+			targetPID = enabledProviders[0]
+		}
+		items = append(items, ModalItem{
+			Label:  "+ Add Model…",
+			Detail: "Add from preset suggestions, live /models API, or custom ID",
+			Badge:  "Add",
+			Action: func() {
+				if len(enabledProviders) == 1 {
+					a.openAddModelConfigPane(enabledProviders[0])
+					return
+				}
+				a.openAddModelProviderPicker(nil, targetPID, func(pid string) {
+					a.openAddModelConfigPane(pid)
+				})
+			},
+		})
+	}
 	items = append(items,
 		ModalItem{
-			Label:  "+ Add Custom Provider…",
-			Detail: "Configure custom BaseURL, protocol, API key & default model",
+			Label:  "+ Add Provider…",
+			Detail: "Choose Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom",
 			Badge:  "New",
 			Action: a.openNewProviderConfigPane,
 		},
 		ModalItem{
-			Label:  "+ Enter custom model ID…",
-			Detail: "Choose any provider and enter a custom model ID",
-			Badge:  "Custom",
-			Action: func() { a.openCustomModelProviderPicker(nil, ag, curPID) },
-		},
-		ModalItem{
-			Label:  "↻ Fetch live models from " + curPID + " API…",
-			Detail: "Discover latest models dynamically via /models endpoint",
-			Badge:  "Live",
-			Action: func() { a.fetchAndOpenModelPicker(curPID, anchorCopy) },
+			Label:  "Manage Models & Providers…",
+			Detail: "Open Settings → Models",
+			Badge:  "Settings",
+			Action: a.openModelsConfigPane,
 		},
 	)
-	title := "Select LLM Provider & Model"
+	title := "Select Model"
 	if anchorCopy != nil {
 		title = "Model"
+	}
+	hint := "* Current model · Enter switches & saves to config.json"
+	if len(choices) == 0 {
+		hint = "No models configured yet · Add a Provider and Model to start"
 	}
 	a.openModal(&Modal{
 		Title:       title,
 		Placeholder: "Search models…",
-		Hint:        "* Current model · Enter selects & saves to config.json",
+		Hint:        hint,
 		Filterable:  true,
 		Dropdown:    anchorCopy != nil,
 		Anchor:      anchorCopy,
@@ -1657,7 +1674,7 @@ func (a *App) openModelPickerWithRemote(remotePID string, remote []llm.RemoteMod
 
 func (a *App) openAPIKeyModal() {
 	infos := a.collectAPIKeyChoices()
-	items := make([]ModalItem, 0, len(infos))
+	items := make([]ModalItem, 0, len(infos)+1)
 	for _, info := range infos {
 		pID := info.providerID
 		items = append(items, ModalItem{
@@ -1693,6 +1710,12 @@ func (a *App) openAPIKeyModal() {
 			},
 		})
 	}
+	items = append(items, ModalItem{
+		Label:  "+ Add Provider…",
+		Detail: "Configure Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom",
+		Badge:  "New",
+		Action: a.openNewProviderConfigPane,
+	})
 	a.openModal(&Modal{
 		Title:       "Configure Provider API Key",
 		Placeholder: "Select provider…",

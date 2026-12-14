@@ -29,12 +29,15 @@ const (
 	configPageTools
 	configPageTrustedFolders
 	configPageModel
+	configPageAddModel
+	configPageModelDetail
 	configPageMode
 	configPageEffort
 	configPageDisplay
 	configPageThinking
 	configPageAPIKeys
 	configPageEndpoints
+	configPageProviderPresets
 	configPageNewProvider
 	configPageProviderDetail
 	configPageProviderHeaders
@@ -59,6 +62,7 @@ const (
 type configPageFrame struct {
 	kind        configPageKind
 	providerID  string
+	modelID     string
 	agentID     string
 	mcpID       string
 	filter      string
@@ -81,36 +85,58 @@ type configInlineEdit struct {
 }
 
 type configItem struct {
-	id          string
-	category    string
-	label       string
-	detail      string
-	badge       string
-	badgeStyle  string // "" | "accent" | "success" | "warning" | "muted"
-	sourceTag   string // "" | "[project]" | "[env]" | "[cli]"
-	modified    bool
-	keywords    string
-	action      func()
-	onHighlight func()
-	reset       func() // single-key Reset to Default ('r')
+	id             string
+	category       string
+	label          string
+	detail         string
+	badge          string
+	badgeStyle     string // "" | "accent" | "success" | "warning" | "muted"
+	sourceTag      string // "" | "[project]" | "[env]" | "[cli]"
+	modified       bool
+	keywords       string
+	action         func()
+	editAction     func() // optional 'e' shortcut (e.g. edit model metadata)
+	deleteAction   func() // optional 'd' shortcut (e.g. delete model)
+	activateAction func() // optional 'a' shortcut (e.g. add & activate model)
+	onHighlight    func()
+	reset          func() // single-key Reset to Default ('r')
 }
 
 type newProviderDraft struct {
+	preset            string
 	id                string
 	name              string
 	kind              string
 	baseURL           string
-	defaultModel      string
 	apiKey            string
 	apiKeyEnv         string
 	allowInsecureHTTP bool
-	setAsActive       bool
 }
 
 func defaultNewProviderDraft() newProviderDraft {
 	return newProviderDraft{
-		kind:        "openai-chat",
-		setAsActive: true,
+		preset: "custom",
+		kind:   "openai-chat",
+	}
+}
+
+func newProviderDraftFromPreset(preset config.ProviderPreset, existing map[string]config.LLMProviderConfig) newProviderDraft {
+	kind := preset.Kind
+	if !config.ValidProviderKind(kind) {
+		kind = "openai-chat"
+	}
+	suggestedID := config.SuggestUniqueProviderID(preset.DefaultProviderID, existing)
+	displayName := preset.Label
+	if preset.ID == "custom" {
+		displayName = ""
+	}
+	return newProviderDraft{
+		preset:    preset.ID,
+		id:        suggestedID,
+		name:      displayName,
+		kind:      kind,
+		baseURL:   preset.BaseURL,
+		apiKeyEnv: preset.APIKeyEnv,
 	}
 }
 
@@ -122,6 +148,8 @@ type configPaneView struct {
 	globalSearch       bool
 	remotePID          string
 	remoteModels       []llm.RemoteModel
+	remoteLoading      bool
+	remoteSeq          uint64
 	sessions           []harness.SessionSummary
 	sessionsErr        string
 	sessionsDone       bool
@@ -223,10 +251,26 @@ func (v *configPaneView) pop() bool {
 	return true
 }
 
-func (v *configPaneView) openNewProviderPage() {
+func (v *configPaneView) openProviderPresetsPage() {
 	v.modifiedOnly = false
-	v.newProvider = defaultNewProviderDraft()
+	v.push(configPageFrame{kind: configPageProviderPresets})
+}
+
+func (v *configPaneView) openNewProviderFromPreset(preset config.ProviderPreset, existing map[string]config.LLMProviderConfig) {
+	v.modifiedOnly = false
+	v.newProvider = newProviderDraftFromPreset(preset, existing)
 	v.push(configPageFrame{kind: configPageNewProvider})
+}
+
+func (v *configPaneView) openAddModelPage(providerID string) {
+	v.modifiedOnly = false
+	if v.remotePID != providerID {
+		v.remoteSeq++
+		v.remoteLoading = false
+		v.remotePID = ""
+		v.remoteModels = nil
+	}
+	v.push(configPageFrame{kind: configPageAddModel, providerID: providerID})
 }
 
 func (a *App) configView(paneID int) *configPaneView {
@@ -240,7 +284,7 @@ func (a *App) configView(paneID int) *configPaneView {
 
 func (a *App) hasLoadingConfig() bool {
 	for _, cv := range a.configViews {
-		if cv != nil && (cv.sessionsLoading || cv.harnessesLoading || cv.skillsLoading) {
+		if cv != nil && (cv.sessionsLoading || cv.harnessesLoading || cv.skillsLoading || cv.remoteLoading) {
 			return true
 		}
 	}
@@ -290,7 +334,61 @@ func (a *App) openNewProviderConfigPane() {
 		v.stack = []configPageFrame{
 			{kind: configPageRoot},
 			{kind: configPageEndpoints},
-			{kind: configPageNewProvider},
+			{kind: configPageProviderPresets},
+		}
+	}
+	a.SyncFocusWithActivePane()
+}
+
+func (a *App) openModelsConfigPane() {
+	p := a.focusKind(core.PaneConfig)
+	a.initConfigPane(p)
+	if p != nil {
+		v := a.configView(p.ID)
+		v.edit = nil
+		v.globalSearch = false
+		v.modifiedOnly = false
+		v.stack = []configPageFrame{
+			{kind: configPageRoot},
+			{kind: configPageModel},
+		}
+	}
+	a.SyncFocusWithActivePane()
+}
+
+func (a *App) openAddModelConfigPane(providerID string) {
+	enabled := a.enabledProviderIDs()
+	if len(enabled) == 0 {
+		a.openNewProviderConfigPane()
+		a.Toast("Add a provider first before adding models")
+		return
+	}
+	target := strings.TrimSpace(providerID)
+	found := false
+	for _, id := range enabled {
+		if id == target {
+			found = true
+			break
+		}
+	}
+	if !found {
+		target = enabled[0]
+	}
+	p := a.focusKind(core.PaneConfig)
+	a.initConfigPane(p)
+	if p != nil {
+		v := a.configView(p.ID)
+		v.edit = nil
+		v.globalSearch = false
+		v.modifiedOnly = false
+		if v.remotePID != target {
+			v.remotePID = ""
+			v.remoteModels = nil
+		}
+		v.stack = []configPageFrame{
+			{kind: configPageRoot},
+			{kind: configPageModel},
+			{kind: configPageAddModel, providerID: target},
 		}
 	}
 	a.SyncFocusWithActivePane()
@@ -485,7 +583,14 @@ func (f configPageFrame) title() string {
 	case configPageTrustedFolders:
 		return "Trusted Folders"
 	case configPageModel:
-		return "Model & Provider"
+		return "Models"
+	case configPageAddModel:
+		if f.providerID != "" {
+			return "Add Model (" + f.providerID + ")"
+		}
+		return "Add Model"
+	case configPageModelDetail:
+		return fallback(f.modelID, "Model")
 	case configPageMode:
 		return "Default Mode"
 	case configPageEffort:
@@ -497,9 +602,11 @@ func (f configPageFrame) title() string {
 	case configPageAPIKeys:
 		return "API Keys & Secrets"
 	case configPageEndpoints:
-		return "Providers & Custom Endpoints"
+		return "Providers"
+	case configPageProviderPresets:
+		return "Add Provider · Preset"
 	case configPageNewProvider:
-		return "New Custom Provider"
+		return "New Provider"
 	case configPageProviderDetail:
 		return fallback(f.providerID, "Provider")
 	case configPageProviderHeaders:
@@ -589,69 +696,28 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		choices, _ := a.buildThinkingDisplayChoices(ag)
 		return choicesToConfigItems(choices, "Display")
 	case configPageModel:
-		choices, _, activePID := a.buildModelChoices(ag, v.remotePID, v.remoteModels)
-		targetPID := fallback(activePID, "anthropic")
-		navGlyph := a.navGlyph()
-		items := []configItem{
-			{
-				id:         "model.addProvider",
-				category:   "Model",
-				label:      "+ Add Custom Provider…",
-				detail:     "Add custom endpoint",
-				badge:      "Add " + navGlyph,
-				badgeStyle: "accent",
-				keywords:   "add new custom provider endpoint baseurl api openai anthropic gemini openrouter vllm proxy",
-				action:     func() { v.openNewProviderPage() },
-			},
-			{
-				id:         "model.manageProviders",
-				category:   "Model",
-				label:      "Manage Providers & Custom Endpoints…",
-				detail:     "Edit providers & URLs",
-				badge:      "Providers " + navGlyph,
-				badgeStyle: "muted",
-				keywords:   "manage providers endpoints custom baseurl headers api key",
-				action:     func() { v.push(configPageFrame{kind: configPageEndpoints}) },
-			},
-		}
-		items = append(items, choicesToConfigItems(choices, "Model")...)
-		items = append(items,
-			configItem{
-				id:         "model.custom",
-				category:   "Model",
-				label:      "+ Enter custom model ID…",
-				detail:     "Set custom model ID",
-				badge:      "Custom",
-				badgeStyle: "accent",
-				keywords:   "custom model id provider",
-				action:     func() { a.openCustomModelProviderPicker(v, ag, targetPID) },
-			},
-			configItem{
-				id:         "model.fetchLive",
-				category:   "Model",
-				label:      "↻ Fetch live models from " + targetPID + " API…",
-				detail:     "Query /models API",
-				badge:      "Live",
-				badgeStyle: "accent",
-				action:     func() { a.fetchConfigPaneModels(paneID, targetPID) },
-			},
-		)
-		return items
+		return a.buildModelsConfigItems(v, ag)
+	case configPageAddModel:
+		return a.buildAddModelConfigItems(v, paneID, cur.providerID, ag)
+	case configPageModelDetail:
+		return a.buildModelDetailConfigItems(v, cur.providerID, cur.modelID, ag)
 	case configPageAPIKeys:
 		items := a.buildAPIKeysConfigItems(v)
 		items = append(items, configItem{
 			id:         "apikey.addProvider",
 			category:   "Secrets",
-			label:      "+ Add Custom Provider…",
-			detail:     "Add custom endpoint",
+			label:      "+ Add Provider…",
+			detail:     "Choose Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom",
 			badge:      "Add " + a.navGlyph(),
 			badgeStyle: "accent",
-			keywords:   "add custom provider api key secret endpoint",
-			action:     func() { v.openNewProviderPage() },
+			keywords:   "add provider api key secret endpoint anthropic openai gemini deepseek ollama",
+			action:     func() { v.openProviderPresetsPage() },
 		})
 		return items
 	case configPageEndpoints:
 		return a.buildEndpointsConfigItems(v)
+	case configPageProviderPresets:
+		return a.buildProviderPresetsConfigItems(v)
 	case configPageNewProvider:
 		return a.buildNewProviderConfigItems(v, ag)
 	case configPageProviderDetail:
@@ -711,28 +777,20 @@ func choicesToConfigItems(choices []pickerChoice, category string) []configItem 
 	return items
 }
 
-func (a *App) startConfigCustomModelEdit(v *configPaneView, ag *core.AgentController, pID string) {
-	if v != nil {
-		v.current().filtering = false
-	}
-	v.startEdit(&configInlineEdit{
-		title:       "Custom Model ID (" + pID + ")",
-		placeholder: "e.g. deepseek-reasoner, claude-opus-4-6, qwen3:32b…",
-		onSubmit: func(raw string) bool {
-			if err := a.commitCustomModel(ag, pID, raw); err != nil {
-				v.setEditError(err.Error())
-				a.Toast("Save model failed: " + err.Error())
-				return false
-			}
-			a.Toast(fmt.Sprintf("Model: %s / %s", pID, strings.TrimSpace(raw)))
-			return true
-		},
-	})
-}
-
 func (a *App) fetchConfigPaneModels(paneID int, targetProvider string) {
-	a.fetchProviderModelsAsync(targetProvider, func(pid string, remote []llm.RemoteModel) {
-		v := a.configView(paneID)
+	v := a.configView(paneID)
+	v.remoteSeq++
+	seq := v.remoteSeq
+	v.remotePID = targetProvider
+	v.remoteLoading = true
+	a.fetchProviderModelsAsync(targetProvider, func(pid string, remote []llm.RemoteModel, err error) {
+		if v.remoteSeq != seq {
+			return
+		}
+		v.remoteLoading = false
+		if err != nil || len(remote) == 0 {
+			return
+		}
 		v.remotePID = pid
 		v.remoteModels = remote
 	})
@@ -889,7 +947,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		visible = filterConfigItems(pageItems, cur.filter, v.modifiedOnly, false)
 	}
 	availRowsNoSearch := max(1, bottomLimit-editH-y)
-	autoSearch := cur.kind == configPageModel && rawPageCount > availRowsNoSearch
+	autoSearch := (cur.kind == configPageModel || cur.kind == configPageAddModel) && rawPageCount > availRowsNoSearch
 
 	// Search / filter bar (supports global cross-category search from Root or Ctrl+F anywhere)
 	if (cur.filtering || cur.filter != "" || v.globalSearch || autoSearch) && y < bottomLimit-editH-1 {
@@ -909,11 +967,11 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		ph := "Filter settings… (/ to search)"
 		if v.globalSearch || cur.kind == configPageRoot {
 			ph = "Search all settings across categories… (/ or Ctrl+F)"
-		} else if cur.kind == configPageModel {
+		} else if cur.kind == configPageModel || cur.kind == configPageAddModel {
 			ph = "Search models… (/ to search)"
 		}
 		if cur.filtering {
-			if cur.kind == configPageModel {
+			if cur.kind == configPageModel || cur.kind == configPageAddModel {
 				ph = "Search models…"
 			} else if v.globalSearch || cur.kind == configPageRoot {
 				ph = "Global search…"
@@ -1115,6 +1173,12 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		hint = "Type to filter · Enter done · Esc clear"
 	} else if len(v.stack) == 1 && !v.globalSearch {
 		hint = "↑/↓ nav · Enter open · / global search · m modified · Esc close"
+	} else if cur.kind == configPageModel {
+		hint = "↑/↓ nav · Enter switch · e edit · d delete · / search · Esc back"
+	} else if cur.kind == configPageAddModel {
+		hint = "↑/↓ nav · Enter add/remove · a add & activate · f fetch /models · / filter · Esc done"
+	} else if cur.kind == configPageProviderPresets {
+		hint = "↑/↓ nav · Enter select provider preset · Esc back"
 	}
 	a.put(inner.X+1, hintY, max(0, inner.W-2), fitLabel(hint, max(0, inner.W-2)), a.styles.Surface.Foreground(a.palette.Muted))
 }
@@ -1339,6 +1403,22 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		if len(visible) > 0 && visible[cur.selected].action != nil {
 			visible[cur.selected].action()
 		}
+	case "e":
+		if len(visible) > 0 && visible[cur.selected].editAction != nil {
+			visible[cur.selected].editAction()
+		}
+	case "d":
+		if len(visible) > 0 && visible[cur.selected].deleteAction != nil {
+			visible[cur.selected].deleteAction()
+		}
+	case "a":
+		if len(visible) > 0 && visible[cur.selected].activateAction != nil {
+			visible[cur.selected].activateAction()
+		}
+	case "f":
+		if cur.kind == configPageAddModel && cur.providerID != "" {
+			a.fetchConfigPaneModels(p.ID, cur.providerID)
+		}
 	case "/":
 		cur.filtering = true
 	case "m":
@@ -1430,7 +1510,7 @@ func (a *App) configCacheKey(v *configPaneView) string {
 		}
 		agKey = snap.ProviderID + "/" + snap.Model + "/" + snap.Mode + "/" + snap.ReasoningEffort + "/" + snap.ThinkingDisplay + "/" + mcpSig.String()
 	}
-	return fmt.Sprintf("%d|%s|%s|%t|%d|%t|%d|%t|%t|%t|%t|%s|%d|%s|%s",
+	return fmt.Sprintf("%d|%s|%s|%t|%d|%t|%d|%t|%t|%t|%t|%s|%d|%t|%s|%s",
 		a.cfgRevision,
 		a.cfg.Theme.Name,
 		wsRoot,
@@ -1444,6 +1524,7 @@ func (a *App) configCacheKey(v *configPaneView) string {
 		v.hookProjectScope,
 		v.remotePID,
 		len(v.remoteModels),
+		v.remoteLoading,
 		agKey,
 		a.cfg.Theme.Background,
 	)

@@ -264,7 +264,11 @@ func configCmdEffective(args []string, env configCLIEnv) (int, error) {
 	fmt.Fprintf(env.Stdout, "Theme:   %s [%s]\n", cfg.Theme.Name, sourceLabel(cfg.Sources, "theme.name"))
 	fmt.Fprintf(env.Stdout, "Agent:   %s [%s]\n", fallbackStr(cfg.DefaultAgent, config.NativeAgentID), sourceLabel(cfg.Sources, "defaultAgent"))
 	pid, _, model := config.ResolveActiveNativeProvider(cfg.NativeAgent, cfg.AgentSecrets)
-	fmt.Fprintf(env.Stdout, "Model:   %s / %s [%s]\n", pid, model, sourceLabel(cfg.Sources, "nativeAgent.defaultModel"))
+	modelDisplay := "(not configured)"
+	if pid != "" && model != "" {
+		modelDisplay = pid + " / " + model
+	}
+	fmt.Fprintf(env.Stdout, "Model:   %s [%s]\n", modelDisplay, sourceLabel(cfg.Sources, "nativeAgent.defaultModel"))
 	fmt.Fprintf(env.Stdout, "Mode:    %s [%s]\n", cfg.NativeAgent.EffectiveMode(), sourceLabel(cfg.Sources, "nativeAgent.defaultMode"))
 	fmt.Fprintf(env.Stdout, "Backend: %s\n", fallbackStr(cfg.SecretBackend, "file"))
 	if len(cfg.LoadWarnings) > 0 {
@@ -339,7 +343,8 @@ func configCmdSecret(args []string, env configCLIEnv) (int, error) {
 	case "list":
 		providers := cfg.NativeAgent.Providers
 		if len(providers) == 0 {
-			providers = config.DefaultNativeAgentProviders()
+			fmt.Fprintln(env.Stdout, "  (no providers configured)")
+			return 0, nil
 		}
 		for _, pid := range config.SortedProviderIDs(providers) {
 			_, src := config.ResolveProviderAPIKey(pid, providers[pid], bundle.Providers)

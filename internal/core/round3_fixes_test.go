@@ -182,7 +182,7 @@ func TestListRewindPointsAndConversationRewindRebuildsTranscript(t *testing.T) {
 	dir := t.TempDir()
 	mgr := NewWorkspaceManager(ManagerOptions{
 		Root:        dir,
-		Config:      config.Default(),
+		Config:      testNativeConfig("ollama", "qwen2.5-coder:14b"),
 		SkipTermPTY: true,
 	})
 	defer mgr.Close()

@@ -16,6 +16,8 @@ import (
 // a Settings pane row (configItem) or a Modal/Dropdown row (ModalItem).
 type pickerChoice struct {
 	id         string
+	providerID string
+	modelID    string
 	label      string
 	detail     string
 	badge      string
@@ -254,13 +256,12 @@ func (a *App) buildThemeChoices() ([]pickerChoice, int) {
 	return choices, selected
 }
 
-// --- Model & Provider choices (shared by configPageModel & openModelPickerWithRemote) ---
+// --- Configured Model choices (shared by configPageModel & openModelPickerModal) ---
 
-func (a *App) buildModelChoices(ag *core.AgentController, remotePID string, remoteModels []llm.RemoteModel) (choices []pickerChoice, selected int, activePID string) {
+func (a *App) buildModelChoices(ag *core.AgentController) (choices []pickerChoice, selected int, activePID string) {
 	na := a.cfg.NativeAgent
-	providers := na.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
+	if len(na.Providers) == 0 {
+		return nil, 0, ""
 	}
 	var activeModel string
 	if ag != nil {
@@ -271,135 +272,135 @@ func (a *App) buildModelChoices(ag *core.AgentController, remotePID string, remo
 	if activePID == "" || activeModel == "" {
 		activePID, _, activeModel = config.ResolveActiveNativeProvider(na, a.cfg.AgentSecrets)
 	}
-	for _, pid := range config.SortedProviderIDs(providers) {
-		pc := providers[pid]
-		if pc.Disabled {
+	for _, mc := range na.EffectiveModels() {
+		if mc.Disabled {
 			continue
 		}
-		_, keySrc := config.ResolveProviderAPIKey(pid, pc, a.cfg.AgentSecrets)
+		pc, ok := na.EffectiveProviderConfig(mc.Provider)
+		if !ok || pc.Disabled {
+			continue
+		}
+		pID, mID := mc.Provider, mc.ID
+		_, keySrc := config.ResolveProviderAPIKey(pID, pc, a.cfg.AgentSecrets)
 		keyBadge, keyStyle := "no key", "muted"
 		if keySrc != "" {
 			keyBadge, keyStyle = keySrc, "success"
-		} else if pid == "ollama" {
+		} else if config.ProviderIsLocal(pc) {
 			keyBadge, keyStyle = "local", "accent"
 		}
 
-		seen := map[string]bool{}
-		var modelIDs []string
-		addModel := func(m string) {
-			m = strings.TrimSpace(m)
-			if m == "" || seen[m] {
-				return
-			}
-			seen[m] = true
-			modelIDs = append(modelIDs, m)
+		isCurrent := pID == activePID && strings.EqualFold(mID, activeModel)
+		if isCurrent {
+			selected = len(choices)
 		}
-		if pid == remotePID {
-			for _, rm := range remoteModels {
-				addModel(rm.ID)
-			}
+		display := mc.EffectiveName()
+		lbl := fmt.Sprintf("%s · %s", display, pID)
+		if strings.EqualFold(display, mID) {
+			lbl = fmt.Sprintf("%s / %s", pID, mID)
 		}
-		if pc.DefaultModel != "" {
-			addModel(pc.DefaultModel)
+		rowBadge, rowStyle := keyBadge, keyStyle
+		if isCurrent {
+			lbl = "* " + lbl
+			rowBadge, rowStyle = "Active", "accent"
 		}
-		for _, mc := range pc.Models {
-			addModel(mc.ID)
+		info := llm.ResolveModelInfo(mID, pc)
+		detail := pc.EffectiveName(pID)
+		if !strings.EqualFold(display, mID) {
+			detail = mID + " · " + detail
 		}
-		for _, cm := range catalogModelsForProvider(pid, pc.Kind) {
-			addModel(cm)
+		if info.ContextWindow > 0 {
+			detail = fmt.Sprintf("%s · %s", formatCompactTokens(info.ContextWindow), detail)
 		}
-
-		for _, mid := range modelIDs {
-			pID, mID := pid, mid
-			isCurrent := pID == activePID && mID == activeModel
-			if isCurrent {
-				selected = len(choices)
-			}
-			lbl := fmt.Sprintf("%s / %s", pID, mID)
-			rowBadge, rowStyle := keyBadge, keyStyle
-			if isCurrent {
-				lbl = "* " + lbl
-				rowBadge, rowStyle = "Active", "accent"
-			}
-			info := llm.ResolveModelInfo(mID, pc)
-			detail := pc.EffectiveName(pID)
-			if info.ContextWindow > 0 {
-				detail = fmt.Sprintf("%s · %s", formatCompactTokens(info.ContextWindow), detail)
-			}
-			choices = append(choices, pickerChoice{
-				id:         fmt.Sprintf("model.%s.%s", pID, mID),
-				label:      lbl,
-				detail:     detail,
-				badge:      rowBadge,
-				badgeStyle: rowStyle,
-				active:     isCurrent,
-				action: func() {
-					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-						c.DefaultProvider = pID
-						c.DefaultModel = mID
-						return nil
-					}); err != nil {
-						a.Toast("Save failed: " + err.Error())
+		choices = append(choices, pickerChoice{
+			id:         fmt.Sprintf("model.%s.%s", pID, mID),
+			providerID: pID,
+			modelID:    mID,
+			label:      lbl,
+			detail:     detail,
+			badge:      rowBadge,
+			badgeStyle: rowStyle,
+			active:     isCurrent,
+			action: func() {
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+					c.DefaultProvider = pID
+					c.DefaultModel = mID
+					return nil
+				}); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				if ag != nil {
+					if err := ag.SetNativeProviderModel(pID, mID); err != nil {
+						a.Toast(err.Error())
 						return
 					}
-					if ag != nil {
-						if err := ag.SetNativeProviderModel(pID, mID); err != nil {
-							a.Toast(err.Error())
-							return
-						}
-					}
-					a.Toast(fmt.Sprintf("Model: %s / %s", pID, mID))
-				},
-			})
-		}
+				}
+				a.Toast(fmt.Sprintf("Model: %s / %s", pID, mID))
+			},
+		})
 	}
 	return choices, selected, activePID
 }
 
-// commitCustomModel persists and activates a custom model ID for pID.
-func (a *App) commitCustomModel(ag *core.AgentController, pID, rawModel string) error {
-	mID := strings.TrimSpace(rawModel)
-	if mID == "" {
+// commitConfiguredModel adds (or updates) a model in top-level nativeAgent.models.
+// When activate is true (or no active default model is configured yet), it also
+// sets it as DefaultProvider/DefaultModel and hot-switches the active agent.
+func (a *App) commitConfiguredModel(ag *core.AgentController, mc config.ModelConfig, activate bool) error {
+	mc.Provider = strings.TrimSpace(mc.Provider)
+	mc.ID = strings.TrimSpace(mc.ID)
+	mc.Name = strings.TrimSpace(mc.Name)
+	if mc.Provider == "" {
+		return fmt.Errorf("provider is required")
+	}
+	if mc.ID == "" {
 		return fmt.Errorf("model ID cannot be empty")
 	}
-	effectivePC := a.cfg.NativeAgent.Providers[pID]
-	_, isBuiltin := config.DefaultNativeAgentProviders()[pID]
+	effectivePC, hasEffective := a.cfg.NativeAgent.Providers[mc.Provider]
+	var shouldActivate bool
 	if err := a.persistNativeConfig(func(na *config.NativeAgentConfig) error {
-		pc := resolveEditableProvider(na, pID, effectivePC, isBuiltin)
-		exists := false
-		for _, m := range pc.Models {
-			if strings.EqualFold(m.ID, mID) {
-				exists = true
-				break
+		if _, ok := na.Providers[mc.Provider]; !ok {
+			if !hasEffective {
+				return fmt.Errorf("provider %q not found", mc.Provider)
 			}
+			if na.Providers == nil {
+				na.Providers = map[string]config.LLMProviderConfig{}
+			}
+			na.Providers[mc.Provider] = cloneProviderConfig(effectivePC)
 		}
-		if !exists {
-			pc.Models = append(pc.Models, config.ModelConfig{ID: mID})
+		na.UpsertModel(mc)
+		shouldActivate = activate || strings.TrimSpace(na.DefaultProvider) == "" || strings.TrimSpace(na.DefaultModel) == ""
+		if shouldActivate {
+			na.DefaultProvider = mc.Provider
+			na.DefaultModel = mc.ID
 		}
-		na.Providers[pID] = pc
-		na.DefaultProvider = pID
-		na.DefaultModel = mID
 		return nil
 	}); err != nil {
 		return err
 	}
-	if ag != nil {
-		if err := ag.SetNativeProviderModel(pID, mID); err != nil {
+	if shouldActivate && ag != nil {
+		if err := ag.SetNativeProviderModel(mc.Provider, mc.ID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// commitCustomModel persists and activates a custom model ID for pID.
+func (a *App) commitCustomModel(ag *core.AgentController, pID, rawModel string) error {
+	return a.commitConfiguredModel(ag, config.ModelConfig{
+		ID:       strings.TrimSpace(rawModel),
+		Provider: strings.TrimSpace(pID),
+	}, true)
+}
+
 // fetchProviderModelsAsync queries a provider's live /models endpoint asynchronously.
-func (a *App) fetchProviderModelsAsync(targetProvider string, onLoaded func(pid string, models []llm.RemoteModel)) {
-	providers := a.cfg.NativeAgent.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
-	}
-	pc, ok := providers[targetProvider]
+func (a *App) fetchProviderModelsAsync(targetProvider string, onDone func(pid string, models []llm.RemoteModel, err error)) {
+	pc, ok := a.cfg.NativeAgent.EffectiveProviderConfig(targetProvider)
 	if !ok || pc.Disabled {
-		a.Toast("No active provider to query models")
+		a.Toast("No enabled provider " + targetProvider + " to query models")
+		if onDone != nil {
+			onDone(targetProvider, nil, fmt.Errorf("provider unavailable"))
+		}
 		return
 	}
 	pc = config.ExpandProviderConfigHeaders(pc, a.cfg.AgentSecrets)
@@ -415,15 +416,21 @@ func (a *App) fetchProviderModelsAsync(targetProvider string, onLoaded func(pid 
 		a.Post(func() {
 			if err != nil {
 				a.Toast("Fetch models failed: " + err.Error())
+				if onDone != nil {
+					onDone(targetProvider, nil, err)
+				}
 				return
 			}
 			if len(remote) == 0 {
 				a.Toast("Provider returned no models")
+				if onDone != nil {
+					onDone(targetProvider, nil, nil)
+				}
 				return
 			}
 			a.Toast(fmt.Sprintf("Loaded %d model(s) from %s", len(remote), targetProvider))
-			if onLoaded != nil {
-				onLoaded(targetProvider, remote)
+			if onDone != nil {
+				onDone(targetProvider, remote, nil)
 			}
 		})
 	})
@@ -441,9 +448,6 @@ type apiKeyChoiceInfo struct {
 
 func (a *App) collectAPIKeyChoices() []apiKeyChoiceInfo {
 	providers := a.cfg.NativeAgent.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
-	}
 	var out []apiKeyChoiceInfo
 	for _, pid := range config.SortedProviderIDs(providers) {
 		pc := providers[pid]
@@ -461,7 +465,7 @@ func (a *App) collectAPIKeyChoices() []apiKeyChoiceInfo {
 			} else if keySrc == "secrets" && a.cfg.SecretBackend == "keychain" {
 				badge = "keychain"
 			}
-		} else if pid == "ollama" {
+		} else if config.ProviderIsLocal(pc) {
 			badge, bStyle = "local", "accent"
 		}
 		if pc.APIKeyEnv != "" && !strings.HasPrefix(keySrc, "env:") {

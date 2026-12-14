@@ -62,9 +62,6 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 	navGlyph := a.navGlyph()
 	na := a.cfg.NativeAgent
 	providers := na.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
-	}
 
 	activePID, _, activeModel := config.ResolveActiveNativeProvider(na, a.cfg.AgentSecrets)
 	activeMode := na.EffectiveMode()
@@ -101,7 +98,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		if pc.Disabled {
 			continue
 		}
-		if _, src := config.ResolveProviderAPIKey(pid, pc, a.cfg.AgentSecrets); src != "" || pid == "ollama" {
+		if _, src := config.ResolveProviderAPIKey(pid, pc, a.cfg.AgentSecrets); src != "" || config.ProviderIsLocal(pc) {
 			configuredKeys++
 		}
 	}
@@ -113,6 +110,13 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 	} else if configuredKeys == 0 {
 		keyBadge = "none"
 		keyStyle = "warning"
+	}
+
+	provBadge := fmt.Sprintf("%d configured", len(providers))
+	provStyle := "accent"
+	if len(providers) == 0 {
+		provBadge = "0 configured"
+		provStyle = "warning"
 	}
 
 	mcpCount := len(na.MCPServers)
@@ -145,11 +149,11 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.model",
 			category:   "Model",
-			label:      "Model & Provider",
-			detail:     "Active model",
+			label:      "Models",
+			detail:     "Active & configured models",
 			badge:      modelBadge + " " + navGlyph,
 			badgeStyle: modelStyle,
-			keywords:   "model provider llm custom anthropic openai gemini deepseek ollama",
+			keywords:   "model models llm switch add claude gpt gemini deepseek ollama",
 			action:     func() { v.push(configPageFrame{kind: configPageModel}) },
 		},
 		{
@@ -195,11 +199,11 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.endpoints",
 			category:   "Providers",
-			label:      "Providers & Custom Endpoints",
-			detail:     "Endpoints & models",
-			badge:      fmt.Sprintf("%d providers %s", len(providers), navGlyph),
-			badgeStyle: "accent",
-			keywords:   "provider custom provider endpoint baseurl api openai anthropic gemini ollama openrouter vllm header timeout model",
+			label:      "Providers",
+			detail:     "API endpoints & credentials",
+			badge:      provBadge + " " + navGlyph,
+			badgeStyle: provStyle,
+			keywords:   "provider providers custom preset endpoint baseurl api openai anthropic gemini deepseek ollama openrouter vllm header timeout",
 			action:     func() { v.push(configPageFrame{kind: configPageEndpoints}) },
 		},
 		{
@@ -1614,7 +1618,11 @@ func (a *App) allSearchableSettings(v *configPaneView, paneID int) []configItem 
 	all = append(all, a.buildSafetyConfigItems(v)...)
 	all = append(all, a.buildThemeOverridesConfigItems(v)...)
 	all = append(all, a.buildAPIKeysConfigItems(v)...)
-	all = append(all, a.buildEndpointsConfigItems(v)...)
+	for _, it := range a.buildEndpointsConfigItems(v) {
+		if it.id != "provider.empty" {
+			all = append(all, it)
+		}
+	}
 	all = append(all, a.buildAgentsConfigItems(v)...)
 	all = append(all, a.buildMCPConfigItems(v)...)
 	all = append(all, a.buildSkillsConfigItems(v)...)
@@ -1631,9 +1639,10 @@ func (a *App) allSearchableSettings(v *configPaneView, paneID int) []configItem 
 	for _, c := range themeChoices {
 		all = append(all, c.toConfigItem("Theme"))
 	}
-	modelChoices, _, _ := a.buildModelChoices(ag, v.remotePID, v.remoteModels)
-	for _, c := range modelChoices {
-		all = append(all, c.toConfigItem("Model"))
+	for _, it := range a.buildModelsConfigItems(v, ag) {
+		if it.id != "model.empty" {
+			all = append(all, it)
+		}
 	}
 	return all
 }

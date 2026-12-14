@@ -284,9 +284,7 @@ func TestAgentControllerHotReconcilesMCPServersAndBoundSecrets(t *testing.T) {
 		}, nil
 	})
 
-	cfg := config.Default()
-	cfg.NativeAgent.DefaultProvider = "ollama"
-	cfg.NativeAgent.DefaultModel = "qwen2.5-coder:14b"
+	cfg := testNativeConfig("ollama", "qwen2.5-coder:14b")
 	cfg.NativeAgent.MCPServers = map[string]config.MCPServerConfig{}
 
 	mgr := NewWorkspaceManager(ManagerOptions{

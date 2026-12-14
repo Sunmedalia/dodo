@@ -311,57 +311,43 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 		return nil
 	}
 
-	// 1. Global search from Settings root for "custom provider" surfaces + Add Custom Provider…
+	// 0. Fresh config starts with 0 providers and 0 models (no hardcoded anthropic/openai/gemini/deepseek/ollama).
+	if len(app.cfg.NativeAgent.Providers) != 0 || len(app.cfg.NativeAgent.Models) != 0 {
+		t.Fatalf("expected fresh config to have 0 providers and 0 models, got providers=%+v models=%+v", app.cfg.NativeAgent.Providers, app.cfg.NativeAgent.Models)
+	}
+
+	// 1. Global search from Settings root for "provider" surfaces + Add Provider… without unconfigured preset clutter.
 	app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "/", tcell.ModNone), "/")
-	for _, ch := range "custom provider" {
+	for _, ch := range "add provider" {
 		app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
 	}
 	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
 	searchVis := app.visibleConfigItems(cv, cfgPane.ID)
 	addHit := findItem(searchVis, "provider.add")
 	if addHit == nil {
-		t.Fatalf("expected global search for 'custom provider' to find provider.add, got %+v", searchVis)
+		t.Fatalf("expected global search for 'add provider' to find provider.add, got %+v", searchVis)
 	}
 	if findItem(searchVis, "provider.ollama") != nil {
-		t.Fatalf("did not expect built-in ollama provider to clutter 'custom provider' search results: %+v", searchVis)
+		t.Fatalf("did not expect unconfigured ollama provider in search results: %+v", searchVis)
 	}
-	// Clear search before testing Model & Provider page.
 	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), "escape")
 
-	// 2. Model & Provider page places + Add Custom Provider… at index 0 (visible immediately without scrolling)
-	//    AND lets + Enter custom model ID… pick any provider (not locked to ollama).
+	// 2. Models page starts empty and exposes + Add Model… & Manage Providers… at the top.
 	cv.push(configPageFrame{kind: configPageModel})
 	modelItems := app.buildConfigItems(cv, cfgPane.ID)
-	if len(modelItems) < 2 || modelItems[0].id != "model.addProvider" || modelItems[1].id != "model.manageProviders" {
-		t.Fatalf("expected model.addProvider & model.manageProviders at top of Model & Provider page, got %+v", modelItems[:min(3, len(modelItems))])
+	if len(modelItems) < 2 || modelItems[0].id != "model.add" || modelItems[1].id != "model.manageProviders" {
+		t.Fatalf("expected model.add & model.manageProviders at top of Models page, got %+v", modelItems[:min(3, len(modelItems))])
 	}
-	customModelRow := findItem(modelItems, "model.custom")
-	if customModelRow == nil {
-		t.Fatalf("expected model.custom on Model & Provider page")
+	// Clicking + Add Model… with 0 providers routes into the Provider Preset selector.
+	findItem(modelItems, "model.add").action()
+	if cv.current().kind != configPageProviderPresets {
+		t.Fatalf("expected configPageProviderPresets when adding model with 0 providers, got %v", cv.current().kind)
 	}
-	customModelRow.action()
-	if app.modal == nil || !strings.Contains(app.modal.Title, "Select Provider") {
-		t.Fatalf("expected provider selector modal on + Enter custom model ID…, got %+v", app.modal)
-	}
-	foundOpenAI := false
-	foundAddProv := false
-	for _, it := range app.modal.Items {
-		if it.Label == "openai" {
-			foundOpenAI = true
+	presetItems := app.buildConfigItems(cv, cfgPane.ID)
+	for _, pid := range []string{"preset.anthropic", "preset.openai", "preset.gemini", "preset.deepseek", "preset.ollama", "preset.custom"} {
+		if findItem(presetItems, pid) == nil {
+			t.Fatalf("expected preset %q in preset selector, got %+v", pid, presetItems)
 		}
-		if strings.Contains(it.Label, "Add Custom Provider") {
-			foundAddProv = true
-		}
-	}
-	if !foundOpenAI || !foundAddProv {
-		t.Fatalf("expected provider selector modal to list openai and + Add Custom Provider…, got %+v", app.modal.Items)
-	}
-	app.closeModalOrBack()
-
-	// 3. Clicking + Add Custom Provider… opens the guided New Custom Provider page.
-	findItem(modelItems, "model.addProvider").action()
-	if cv.current().kind != configPageNewProvider {
-		t.Fatalf("expected configPageNewProvider, got %v", cv.current().kind)
 	}
 
 	typeIntoEdit := func(s string) {
@@ -372,109 +358,150 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 		app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
 	}
 
-	// Duplicate built-in provider ID ("ollama") is rejected inline.
+	// 3. Selecting Anthropic preset auto-fills Provider ID, Kind, BaseURL, APIKeyEnv & Display Name.
+	findItem(presetItems, "preset.anthropic").action()
+	if cv.current().kind != configPageNewProvider {
+		t.Fatalf("expected configPageNewProvider after selecting preset, got %v", cv.current().kind)
+	}
+	if cv.newProvider.preset != "anthropic" || cv.newProvider.id != "anthropic" || cv.newProvider.kind != "anthropic" || cv.newProvider.baseURL != "https://api.anthropic.com" || cv.newProvider.apiKeyEnv != "ANTHROPIC_API_KEY" {
+		t.Fatalf("unexpected auto-filled Anthropic draft: %+v", cv.newProvider)
+	}
+
+	// Fill API Key (Secret) and click Save Provider & Add Models…
 	newItems := app.buildConfigItems(cv, cfgPane.ID)
-	findItem(newItems, "newProvider.id").action()
-	typeIntoEdit("ollama")
-	if cv.edit == nil || cv.edit.errMsg == "" {
-		t.Fatalf("expected duplicate built-in provider ID 'ollama' to be rejected inline")
-	}
-	// Valid custom ID ("openrouter").
-	typeIntoEdit("openrouter")
-	if cv.edit != nil || cv.newProvider.id != "openrouter" {
-		t.Fatalf("expected provider ID 'openrouter' accepted, edit=%+v draft=%+v", cv.edit, cv.newProvider)
-	}
-
-	// Base URL
-	newItems = app.buildConfigItems(cv, cfgPane.ID)
-	findItem(newItems, "newProvider.baseURL").action()
-	typeIntoEdit("https://openrouter.ai/api/v1")
-	if cv.edit != nil || cv.newProvider.baseURL != "https://openrouter.ai/api/v1" {
-		t.Fatalf("expected baseURL saved in draft, edit=%+v draft=%+v", cv.edit, cv.newProvider)
-	}
-
-	// Default Model
-	newItems = app.buildConfigItems(cv, cfgPane.ID)
-	findItem(newItems, "newProvider.defaultModel").action()
-	typeIntoEdit("anthropic/claude-sonnet-4")
-	if cv.edit != nil || cv.newProvider.defaultModel != "anthropic/claude-sonnet-4" {
-		t.Fatalf("expected defaultModel saved in draft, edit=%+v draft=%+v", cv.edit, cv.newProvider)
-	}
-
-	// API Key (Secret)
-	newItems = app.buildConfigItems(cv, cfgPane.ID)
 	findItem(newItems, "newProvider.apiKey").action()
 	if cv.edit == nil || !cv.edit.secret {
 		t.Fatalf("expected masked secret inline edit for API key")
 	}
-	typeIntoEdit("sk-or-test-12345")
-	if cv.edit != nil || cv.newProvider.apiKey != "sk-or-test-12345" {
-		t.Fatalf("expected apiKey saved in draft")
-	}
-
-	// Submit Create Custom Provider -> saves config, saves secret, activates provider, opens detail page!
+	typeIntoEdit("sk-ant-test-12345")
 	newItems = app.buildConfigItems(cv, cfgPane.ID)
-	findItem(newItems, "newProvider.create").action()
+	findItem(newItems, "newProvider.createAndModels").action()
 
-	if cv.current().kind != configPageProviderDetail || cv.current().providerID != "openrouter" {
-		t.Fatalf("expected navigation to ProviderDetail(openrouter), got %+v (toast=%q)", cv.current(), app.toast)
+	// Transitions straight to Add Model page for "anthropic" with provider & secret saved!
+	if cv.current().kind != configPageAddModel || cv.current().providerID != "anthropic" {
+		t.Fatalf("expected navigation to AddModel(anthropic), got %+v (toast=%q)", cv.current(), app.toast)
 	}
-	pc, ok := app.cfg.NativeAgent.Providers["openrouter"]
-	if !ok {
-		t.Fatalf("expected openrouter in app.cfg.NativeAgent.Providers, got %+v", app.cfg.NativeAgent.Providers)
+	pc, ok := app.cfg.NativeAgent.Providers["anthropic"]
+	if !ok || pc.Kind != "anthropic" || pc.BaseURL != "https://api.anthropic.com" || pc.Preset != "anthropic" {
+		t.Fatalf("unexpected saved anthropic provider: exists=%v pc=%+v", ok, pc)
 	}
-	if pc.Kind != "openai-chat" || pc.BaseURL != "https://openrouter.ai/api/v1" || pc.DefaultModel != "anthropic/claude-sonnet-4" {
-		t.Fatalf("unexpected custom provider config: %+v", pc)
+	if app.cfg.AgentSecrets["anthropic"] != "sk-ant-test-12345" {
+		t.Fatalf("expected API key saved to AgentSecrets, got %q", app.cfg.AgentSecrets["anthropic"])
 	}
-	if app.cfg.NativeAgent.DefaultProvider != "openrouter" || app.cfg.NativeAgent.DefaultModel != "anthropic/claude-sonnet-4" {
-		t.Fatalf("expected openrouter activated as default, got %q / %q", app.cfg.NativeAgent.DefaultProvider, app.cfg.NativeAgent.DefaultModel)
+
+	// 4. Add multiple models to the same provider (suggested quick-add + custom ID).
+	addModItems := app.buildConfigItems(cv, cfgPane.ID)
+	findItem(addModItems, "addModel.item.claude-sonnet-4-6").action()
+	addModItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(addModItems, "addModel.item.claude-opus-4-6").action()
+	addModItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(addModItems, "addModel.custom").action()
+	typeIntoEdit("claude-custom-x")
+
+	if len(app.cfg.NativeAgent.Models) != 3 {
+		t.Fatalf("expected 3 models in top-level nativeAgent.models, got %+v", app.cfg.NativeAgent.Models)
 	}
-	if app.cfg.AgentSecrets["openrouter"] != "sk-or-test-12345" {
-		t.Fatalf("expected API key saved to AgentSecrets, got %q", app.cfg.AgentSecrets["openrouter"])
+	if app.cfg.NativeAgent.DefaultProvider != "anthropic" || app.cfg.NativeAgent.DefaultModel != "claude-sonnet-4-6" {
+		t.Fatalf("expected first added model auto-activated, got %q / %q", app.cfg.NativeAgent.DefaultProvider, app.cfg.NativeAgent.DefaultModel)
 	}
 	rawCfg, err := os.ReadFile(cfgPath)
-	if err != nil || !strings.Contains(string(rawCfg), `"openrouter"`) || !strings.Contains(string(rawCfg), `https://openrouter.ai/api/v1`) {
-		t.Fatalf("expected custom provider persisted on disk, err=%v raw:\n%s", err, string(rawCfg))
+	if err != nil || !strings.Contains(string(rawCfg), `"providers"`) || !strings.Contains(string(rawCfg), `"models"`) || !strings.Contains(string(rawCfg), `"claude-opus-4-6"`) {
+		t.Fatalf("expected separated providers & models persisted on disk, err=%v raw:\n%s", err, string(rawCfg))
 	}
 
-	// 4. Provider Detail page keeps item 0 as Base URL and exposes API Key (Secret) & Use as Active Provider.
+	// 5. Add a SECOND Anthropic provider instance (relay/proxy) from the same preset -> auto-suggests "anthropic-2".
+	cv.openProviderPresetsPage()
+	presetItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(presetItems, "preset.anthropic").action()
+	if cv.newProvider.id != "anthropic-2" {
+		t.Fatalf("expected second Anthropic provider to auto-suggest 'anthropic-2', got %q", cv.newProvider.id)
+	}
+	// Duplicate ID ("anthropic") is rejected inline.
+	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(newItems, "newProvider.id").action()
+	typeIntoEdit("anthropic")
+	if cv.edit == nil || cv.edit.errMsg == "" {
+		t.Fatalf("expected duplicate provider ID 'anthropic' rejected inline")
+	}
+	typeIntoEdit("anthropic-relay")
+	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(newItems, "newProvider.baseURL").action()
+	typeIntoEdit("https://relay.example.com")
+	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(newItems, "newProvider.create").action()
+	if cv.current().kind != configPageProviderDetail || cv.current().providerID != "anthropic-relay" {
+		t.Fatalf("expected ProviderDetail(anthropic-relay), got %+v", cv.current())
+	}
+	// Provider Detail keeps item 0 as Base URL and exposes API Key (Secret).
 	detailItems := app.buildConfigItems(cv, cfgPane.ID)
-	if len(detailItems) == 0 || detailItems[0].id != "provider.openrouter.baseURL" {
+	if len(detailItems) == 0 || detailItems[0].id != "provider.anthropic-relay.baseURL" {
 		t.Fatalf("expected item 0 to stay Base URL, got %+v", detailItems)
 	}
-	apiKeyItem := findItem(detailItems, "provider.openrouter.apiKey")
-	if apiKeyItem == nil || apiKeyItem.badge != "secrets" {
-		t.Fatalf("expected provider detail API Key item with badge 'secrets', got %+v", apiKeyItem)
+	// Bind the same model ID ("claude-sonnet-4-6") to the second provider instance too!
+	if err := app.commitConfiguredModel(nil, config.ModelConfig{ID: "claude-sonnet-4-6", Provider: "anthropic-relay"}, false); err != nil {
+		t.Fatalf("commitConfiguredModel on second provider failed: %v", err)
 	}
-	activeItem := findItem(detailItems, "provider.openrouter.setActive")
-	if activeItem == nil || activeItem.badge != "ON" {
-		t.Fatalf("expected provider detail Use as Active Provider badge 'ON', got %+v", activeItem)
-	}
-
-	// 5. Updating Default Model on the active provider's detail page also updates nativeAgent.DefaultModel.
-	findItem(detailItems, "provider.openrouter.defaultModel").action()
-	typeIntoEdit("openai/gpt-4.1")
-	if app.cfg.NativeAgent.DefaultModel != "openai/gpt-4.1" || app.cfg.NativeAgent.Providers["openrouter"].DefaultModel != "openai/gpt-4.1" {
-		t.Fatalf("expected DefaultModel synced to openai/gpt-4.1, got na=%q prov=%q", app.cfg.NativeAgent.DefaultModel, app.cfg.NativeAgent.Providers["openrouter"].DefaultModel)
+	if len(app.cfg.NativeAgent.EffectiveModels()) != 4 {
+		t.Fatalf("expected 4 total configured models across 2 providers, got %+v", app.cfg.NativeAgent.EffectiveModels())
 	}
 
-	// 6. Opening New Custom Provider while modifiedOnly=true clears modifiedOnly so the form is never hidden;
-	//    LAN plain http:// URL requires Allow Insecure HTTP (LAN) toggle ON.
+	// 6. Model Detail page edits display name, token limits, and moving an active model to another provider preserves it as active.
+	cv.push(configPageFrame{kind: configPageModelDetail, providerID: "anthropic-relay", modelID: "claude-sonnet-4-6"})
+	mdItems := app.buildConfigItems(cv, cfgPane.ID)
+	findItem(mdItems, "modelDetail.limits").action()
+	typeIntoEdit("180000 32000")
+	gotModel, found := app.cfg.NativeAgent.FindModel("anthropic-relay", "claude-sonnet-4-6")
+	if !found || gotModel.ContextWindow != 180000 || gotModel.MaxOutputTokens != 32000 {
+		t.Fatalf("expected updated model limits on anthropic-relay/claude-sonnet-4-6, got found=%v m=%+v", found, gotModel)
+	}
+	// Activate anthropic-relay / claude-sonnet-4-6, then move a unique model (claude-custom-x) while active from anthropic -> anthropic-relay.
+	cv.push(configPageFrame{kind: configPageModelDetail, providerID: "anthropic", modelID: "claude-custom-x"})
+	findItem(app.buildConfigItems(cv, cfgPane.ID), "modelDetail.setActive").action()
+	if app.cfg.NativeAgent.DefaultProvider != "anthropic" || app.cfg.NativeAgent.DefaultModel != "claude-custom-x" {
+		t.Fatalf("expected anthropic/claude-custom-x activated, got %q/%q", app.cfg.NativeAgent.DefaultProvider, app.cfg.NativeAgent.DefaultModel)
+	}
+	findItem(app.buildConfigItems(cv, cfgPane.ID), "modelDetail.provider").action()
+	if app.modal == nil {
+		t.Fatal("expected provider picker modal when moving model")
+	}
+	for i, it := range app.modal.Items {
+		if it.Label == "anthropic-relay" {
+			app.activateModalItem(i)
+			break
+		}
+	}
+	if app.cfg.NativeAgent.DefaultProvider != "anthropic-relay" || app.cfg.NativeAgent.DefaultModel != "claude-custom-x" {
+		t.Fatalf("expected moving active model to keep it active on anthropic-relay, got %q/%q", app.cfg.NativeAgent.DefaultProvider, app.cfg.NativeAgent.DefaultModel)
+	}
+	// Restore anthropic / claude-sonnet-4-6 as active before cascade-delete check below.
+	if err := app.persistNativeConfig(func(na *config.NativeAgentConfig) error {
+		na.DefaultProvider = "anthropic"
+		na.DefaultModel = "claude-sonnet-4-6"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 7. Opening New Provider while modifiedOnly=true clears modifiedOnly; LAN plain http:// requires Allow Insecure HTTP toggle ON.
 	cv.modifiedOnly = true
 	app.openNewProviderConfigPane()
 	if cv.modifiedOnly {
 		t.Fatalf("expected openNewProviderConfigPane to clear modifiedOnly")
 	}
+	if cv.current().kind != configPageProviderPresets {
+		t.Fatalf("expected openNewProviderConfigPane to open Preset selector, got %v", cv.current().kind)
+	}
+	findItem(app.buildConfigItems(cv, cfgPane.ID), "preset.custom").action()
 	lanItems := app.visibleConfigItems(cv, cfgPane.ID)
 	if len(lanItems) < 5 {
-		t.Fatalf("expected full New Custom Provider form visible, got %d items", len(lanItems))
+		t.Fatalf("expected full New Provider form visible, got %d items", len(lanItems))
 	}
 	findItem(lanItems, "newProvider.id").action()
 	typeIntoEdit("lan-vllm")
 	findItem(lanItems, "newProvider.baseURL").action()
 	typeIntoEdit("http://192.168.1.10:8000/v1")
 	lanItems = app.buildConfigItems(cv, cfgPane.ID)
-	createBtn := findItem(lanItems, "newProvider.create")
+	createBtn := findItem(lanItems, "newProvider.createAndModels")
 	if createBtn.badge != "Enable HTTP" {
 		t.Fatalf("expected warning badge 'Enable HTTP' before allowing insecure HTTP, got %q", createBtn.badge)
 	}
@@ -489,22 +516,25 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 		t.Fatalf("expected lan-vllm created with AllowInsecureHTTP=true, got exists=%v p=%+v", exists, p)
 	}
 
-	// 7. Deleting the active custom provider clears DefaultProvider and DefaultModel.
-	lanDetail := app.buildConfigItems(cv, cfgPane.ID)
-	findItem(lanDetail, "provider.lan-vllm.delete").action()
+	// 8. Deleting the active provider ("anthropic") cascades removal of its bound models, secret, and clears active default.
+	cv.push(configPageFrame{kind: configPageProviderDetail, providerID: "anthropic"})
+	antDetail := app.buildConfigItems(cv, cfgPane.ID)
+	findItem(antDetail, "provider.anthropic.delete").action()
 	if app.modal == nil {
 		t.Fatal("expected confirm delete modal")
 	}
-	// Confirm delete (first modal item).
 	app.activateModalItem(0)
-	if _, exists := app.cfg.NativeAgent.Providers["lan-vllm"]; exists {
-		t.Fatalf("expected lan-vllm deleted from providers")
+	if _, exists := app.cfg.NativeAgent.Providers["anthropic"]; exists {
+		t.Fatalf("expected anthropic deleted from providers")
+	}
+	if len(app.cfg.NativeAgent.ModelsForProvider("anthropic")) != 0 {
+		t.Fatalf("expected all models bound to anthropic cascade-removed")
 	}
 	if app.cfg.NativeAgent.DefaultProvider != "" || app.cfg.NativeAgent.DefaultModel != "" {
 		t.Fatalf("expected DefaultProvider/DefaultModel cleared after deleting active provider, got %q / %q", app.cfg.NativeAgent.DefaultProvider, app.cfg.NativeAgent.DefaultModel)
 	}
 
-	// 8. Editing a single field on a project-layer custom provider (not yet in global config.jsonc)
+	// 9. Editing a single field on a project-layer custom provider (not yet in global config.jsonc)
 	//    preserves its kind and baseURL instead of failing validation with missing kind.
 	app2, _, wsDir2 := newSettingsTestApp(t, `{}`)
 	if err := os.MkdirAll(filepath.Join(wsDir2, ".dodo"), 0o755); err != nil {
@@ -522,16 +552,16 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 	cv2 := app2.configView(p2.ID)
 	cv2.push(configPageFrame{kind: configPageProviderDetail, providerID: "proj-gw"})
 	projDetail := app2.buildConfigItems(cv2, p2.ID)
-	findItem(projDetail, "provider.proj-gw.defaultModel").action()
+	findItem(projDetail, "provider.proj-gw.name").action()
 	app2.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
-	for _, ch := range "gw-2" {
+	for _, ch := range "Project Gateway" {
 		app2.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
 	}
 	app2.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
 	if cv2.edit != nil {
 		t.Fatalf("expected editing project-defined custom provider to succeed, err=%q", cv2.edit.errMsg)
 	}
-	if got := app2.cfg.NativeAgent.Providers["proj-gw"]; got.Kind != "openai-chat" || got.BaseURL != "https://gw.example.com/v1" {
+	if got := app2.cfg.NativeAgent.Providers["proj-gw"]; got.Kind != "openai-chat" || got.BaseURL != "https://gw.example.com/v1" || got.Name != "Project Gateway" {
 		t.Fatalf("expected project custom provider kind/baseURL preserved, got %+v", got)
 	}
 }
@@ -580,8 +610,11 @@ func TestSettingsConciseDetailsAndBadgeSpacing(t *testing.T) {
 		cv.pop()
 	}
 
-	// New Custom Provider form descriptions should stay concise and leave >=2 spaces before badges.
-	cv.openNewProviderPage()
+	// Provider preset picker & New Provider form descriptions should stay concise and leave >=2 spaces before badges.
+	cv.openProviderPresetsPage()
+	checkConcise("providerPresets", nil)
+	pr, _ := config.LookupProviderPreset("custom")
+	cv.openNewProviderFromPreset(pr, app.cfg.NativeAgent.Providers)
 	checkConcise("newProvider", nil)
 
 	// Render into a narrow pane where a long label+detail truncates and verify 2-cell gap before badge.
@@ -597,7 +630,7 @@ func TestSettingsConciseDetailsAndBadgeSpacing(t *testing.T) {
 	// Verify truncated item rows leave >= 2 blank spaces before right-side badges.
 	checkedTruncatedRow := false
 	for _, line := range strings.Split(txt, "\n") {
-		if strings.Contains(line, "Enter edit") {
+		if strings.Contains(line, "↑/↓ nav") {
 			continue // bottom help footer has no right-side badge
 		}
 		if !strings.Contains(line, " · ") && !strings.Contains(line, " | ") {

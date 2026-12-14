@@ -70,20 +70,17 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	a.mu.RUnlock()
 
 	na := cfg.NativeAgent
-	if len(na.Providers) == 0 {
-		na.Providers = config.DefaultNativeAgentProviders()
-	}
 	if mode != "" {
 		na.DefaultMode = mode
 	}
 	provID, provCfg, model := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
 	if modelOverridden && overrideProvID != "" && overrideModel != "" {
-		if pc, ok := na.Providers[overrideProvID]; ok && !pc.Disabled {
+		if pc, ok := na.EffectiveProviderConfig(overrideProvID); ok && !pc.Disabled {
 			provID, provCfg, model = overrideProvID, pc, overrideModel
 		}
 	}
 	if provID == "" || model == "" {
-		return nativeRunnerInit{}, errors.New("no LLM provider/model configured — open Command Palette (Ctrl+K) → Configure Model / API Key, or set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY")
+		return nativeRunnerInit{}, errors.New("no LLM provider/model configured — open Settings → Providers (or Ctrl+K → Add LLM Provider) to add a provider and model")
 	}
 	apiKey, _ := config.ResolveProviderAPIKey(provID, provCfg, cfg.AgentSecrets)
 	if factory == nil {
@@ -99,12 +96,12 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	subModel := strings.TrimSpace(na.SubagentModel)
 	subProvID := strings.TrimSpace(na.SubagentProvider)
 	if subProvID != "" {
-		if spCfg, ok := na.Providers[subProvID]; ok && !spCfg.Disabled {
+		if spCfg, ok := na.EffectiveProviderConfig(subProvID); ok && !spCfg.Disabled {
 			spKey, _ := config.ResolveProviderAPIKey(subProvID, spCfg, cfg.AgentSecrets)
 			if sp, spErr := factory(subProvID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); spErr == nil {
 				subProv = sp
 				if subModel == "" {
-					subModel = spCfg.DefaultModel
+					subModel = na.DefaultModelForProvider(subProvID)
 				}
 			}
 		}
@@ -183,21 +180,16 @@ func resolveCompactionAndFallbacks(
 	primaryProv llm.Provider,
 	factory func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error),
 ) (llm.Provider, config.LLMProviderConfig, string, []harness.FallbackEntry) {
-	providers := na.Providers
-	if len(providers) == 0 {
-		providers = config.DefaultNativeAgentProviders()
-	}
-
 	var compProv llm.Provider
 	var compProvCfg config.LLMProviderConfig
 	compModel := strings.TrimSpace(na.CompactionModel)
 	if cpID := strings.TrimSpace(na.CompactionProvider); cpID != "" {
-		if cpCfg, ok := providers[cpID]; ok && !cpCfg.Disabled {
+		if cpCfg, ok := na.EffectiveProviderConfig(cpID); ok && !cpCfg.Disabled {
 			if cpID == primaryProvID && primaryProv != nil {
 				compProv = primaryProv
 				compProvCfg = cpCfg
 				if compModel == "" {
-					compModel = cpCfg.DefaultModel
+					compModel = na.DefaultModelForProvider(cpID)
 				}
 			} else if factory != nil {
 				cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, secrets)
@@ -205,7 +197,7 @@ func resolveCompactionAndFallbacks(
 					compProv = cp
 					compProvCfg = cpCfg
 					if compModel == "" {
-						compModel = cpCfg.DefaultModel
+						compModel = na.DefaultModelForProvider(cpID)
 					}
 				}
 			}
@@ -225,13 +217,13 @@ func resolveCompactionAndFallbacks(
 		if fbID == "" {
 			continue
 		}
-		fbCfg, ok := providers[fbID]
+		fbCfg, ok := na.EffectiveProviderConfig(fbID)
 		if !ok || fbCfg.Disabled {
 			continue
 		}
 		fbModel := strings.TrimSpace(fb.Model)
 		if fbModel == "" {
-			fbModel = fbCfg.DefaultModel
+			fbModel = na.DefaultModelForProvider(fbID)
 		}
 		if fbModel == "" {
 			continue
@@ -464,11 +456,8 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 			a.costUSD = ev.TotalUsage.EstimatedCostUSD()
 			a.lastPrompt = ev.LastPromptTokens
 			a.lastCacheRead = ev.LastCacheReadTokens
-			providers := a.cfg.NativeAgent.Providers
-			if len(providers) == 0 {
-				providers = config.DefaultNativeAgentProviders()
-			}
-			if ev.ContextWindowExplicit || llm.KnownContextWindow(a.model, providers[a.providerID], a.cfg.NativeAgent.ContextWindow) > 0 {
+			provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
+			if ev.ContextWindowExplicit || llm.KnownContextWindow(a.model, provCfg, a.cfg.NativeAgent.ContextWindow) > 0 {
 				a.contextWindow = ev.ContextWindow
 			} else {
 				a.contextWindow = 0

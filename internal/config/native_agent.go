@@ -47,9 +47,11 @@ func SelectsNativeAgent(agents map[string]AgentConfig, id string) bool {
 	return IsNativeAgentID(id)
 }
 
-// ModelConfig optionally describes context limits and pricing overrides for a model.
+// ModelConfig describes a configured concrete LLM model bound to a provider
+// (in nativeAgent.models) or a legacy inline override (in provider.models).
 type ModelConfig struct {
 	ID                     string  `json:"id"`
+	Provider               string  `json:"provider,omitempty"`
 	Name                   string  `json:"name,omitempty"`
 	ContextWindow          int     `json:"contextWindow,omitempty"`
 	MaxOutputTokens        int     `json:"maxOutputTokens,omitempty"`
@@ -59,20 +61,32 @@ type ModelConfig struct {
 	CacheWritePricePerMTok float64 `json:"cacheWritePricePerMTok,omitempty"`
 	SupportsThinking       *bool   `json:"supportsThinking,omitempty"`
 	SupportsTools          *bool   `json:"supportsTools,omitempty"`
+	Disabled               bool    `json:"disabled,omitempty"`
 }
 
-// LLMProviderConfig configures one LLM API provider for Dodo's Native Agent.
+// EffectiveName returns the display label for a configured model.
+func (m ModelConfig) EffectiveName() string {
+	if s := strings.TrimSpace(m.Name); s != "" {
+		return s
+	}
+	return strings.TrimSpace(m.ID)
+}
+
+// LLMProviderConfig configures one LLM API provider (connection & auth) for
+// Dodo's Native Agent. Concrete models are configured separately in
+// nativeAgent.models referencing this provider's key.
 // API keys are intentionally excluded from config.json; use APIKeyEnv or the
 // owner-only .agent-secrets.json sidecar file.
 type LLMProviderConfig struct {
-	Kind              string            `json:"kind,omitempty"` // "anthropic" | "openai-chat" | "openai-responses" | "gemini"
+	Preset            string            `json:"preset,omitempty"` // "anthropic" | "openai" | "gemini" | "deepseek" | "ollama" | "custom"
+	Kind              string            `json:"kind,omitempty"`   // "anthropic" | "openai-chat" | "openai-responses" | "gemini"
 	Name              string            `json:"name,omitempty"`
 	BaseURL           string            `json:"baseURL,omitempty"`
 	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
-	DefaultModel      string            `json:"defaultModel,omitempty"`
+	DefaultModel      string            `json:"defaultModel,omitempty"` // Legacy compatibility only; prefer top-level nativeAgent.models
 	ContextWindow     int               `json:"contextWindow,omitempty"`
 	MaxOutputTokens   int               `json:"maxOutputTokens,omitempty"`
-	Models            []ModelConfig     `json:"models,omitempty"`
+	Models            []ModelConfig     `json:"models,omitempty"` // Legacy compatibility only; prefer top-level nativeAgent.models
 	Headers           map[string]string `json:"headers,omitempty"`
 	UseSSHNetwork     bool              `json:"useSSHNetwork,omitempty"`
 	AllowInsecureHTTP bool              `json:"allowInsecureHTTP,omitempty"`
@@ -298,6 +312,7 @@ type NativeAgentConfig struct {
 	RequireCommandPermission *bool                        `json:"requireCommandPermission,omitempty"`
 	PermissionTimeoutSec     int                          `json:"permissionTimeoutSec,omitempty"`
 	Providers                map[string]LLMProviderConfig `json:"providers,omitempty"`
+	Models                   []ModelConfig                `json:"models,omitempty"`
 	Hooks                    []AgentHookConfig            `json:"hooks,omitempty"`
 	MCPServers               map[string]MCPServerConfig   `json:"mcpServers,omitempty"`
 	Skills                   NativeSkillsConfig           `json:"skills,omitempty"`
@@ -466,75 +481,244 @@ func (n NativeAgentConfig) EffectiveMCPDeferredLoading() string {
 	return "auto"
 }
 
-// DefaultNativeAgentProviders returns built-in presets for major LLM providers.
-func DefaultNativeAgentProviders() map[string]LLMProviderConfig {
-	return map[string]LLMProviderConfig{
-		"anthropic": {
-			Kind:         "anthropic",
-			Name:         "Anthropic Claude",
-			BaseURL:      "https://api.anthropic.com",
-			APIKeyEnv:    "ANTHROPIC_API_KEY",
-			DefaultModel: "claude-sonnet-4-5",
-		},
-		"openai": {
-			Kind:         "openai-responses",
-			Name:         "OpenAI",
-			BaseURL:      "https://api.openai.com/v1",
-			APIKeyEnv:    "OPENAI_API_KEY",
-			DefaultModel: "gpt-4.1",
-		},
-		"gemini": {
-			Kind:         "gemini",
-			Name:         "Google Gemini",
-			BaseURL:      "https://generativelanguage.googleapis.com/v1beta",
-			APIKeyEnv:    "GEMINI_API_KEY",
-			DefaultModel: "gemini-2.5-pro",
-		},
-		"deepseek": {
-			Kind:         "openai-chat",
-			Name:         "DeepSeek",
-			BaseURL:      "https://api.deepseek.com/v1",
-			APIKeyEnv:    "DEEPSEEK_API_KEY",
-			DefaultModel: "deepseek-chat",
-		},
-		"ollama": {
-			Kind:         "openai-chat",
-			Name:         "Ollama (Local)",
-			BaseURL:      "http://127.0.0.1:11434/v1",
-			DefaultModel: "qwen2.5-coder:14b",
-		},
-	}
-}
-
 // DefaultNativeAgentConfig returns default settings for Dodo's built-in Native Agent.
+// Providers and Models start empty; users explicitly add providers from presets
+// (Anthropic, OpenAI, Gemini, DeepSeek, Ollama, Custom) and bind models to them.
 func DefaultNativeAgentConfig() NativeAgentConfig {
 	return NativeAgentConfig{
 		DefaultMode:         "auto",
 		CompactionThreshold: 0.80,
 		SensitiveFilePolicy: "confirm",
-		Providers:           DefaultNativeAgentProviders(),
 	}
 }
 
-// SortedProviderIDs returns provider keys in stable UI order.
+// SortedProviderIDs returns configured provider keys in stable sorted order.
 func SortedProviderIDs(providers map[string]LLMProviderConfig) []string {
-	presetOrder := []string{"anthropic", "openai", "gemini", "deepseek", "ollama"}
-	seen := make(map[string]bool, len(providers))
+	if len(providers) == 0 {
+		return nil
+	}
 	out := make([]string, 0, len(providers))
-	for _, id := range presetOrder {
-		if _, ok := providers[id]; ok {
-			out = append(out, id)
-			seen[id] = true
-		}
-	}
-	var custom []string
 	for id := range providers {
-		if !seen[id] {
-			custom = append(custom, id)
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func cloneModelConfig(m ModelConfig) ModelConfig {
+	cp := m
+	if m.SupportsThinking != nil {
+		v := *m.SupportsThinking
+		cp.SupportsThinking = &v
+	}
+	if m.SupportsTools != nil {
+		v := *m.SupportsTools
+		cp.SupportsTools = &v
+	}
+	return cp
+}
+
+func modelKey(providerID, modelID string) string {
+	return strings.TrimSpace(providerID) + "\x00" + strings.ToLower(strings.TrimSpace(modelID))
+}
+
+// EffectiveModels returns all user-configured models: top-level nativeAgent.models
+// first, followed by any legacy models declared inside providers.<id>.models or
+// providers.<id>.defaultModel, deduplicated by (provider, modelID). Models whose
+// provider is missing from nativeAgent.providers are omitted.
+func (n NativeAgentConfig) EffectiveModels() []ModelConfig {
+	if len(n.Providers) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(n.Models))
+	out := make([]ModelConfig, 0, len(n.Models))
+	add := func(m ModelConfig) {
+		m.Provider = strings.TrimSpace(m.Provider)
+		m.ID = strings.TrimSpace(m.ID)
+		if m.Provider == "" || m.ID == "" {
+			return
+		}
+		if _, ok := n.Providers[m.Provider]; !ok {
+			return
+		}
+		k := modelKey(m.Provider, m.ID)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, cloneModelConfig(m))
+	}
+	for _, m := range n.Models {
+		add(m)
+	}
+	for _, pid := range SortedProviderIDs(n.Providers) {
+		p := n.Providers[pid]
+		for _, m := range p.Models {
+			m.Provider = pid
+			add(m)
+		}
+		if dm := strings.TrimSpace(p.DefaultModel); dm != "" {
+			add(ModelConfig{ID: dm, Provider: pid})
 		}
 	}
-	sort.Strings(custom)
-	return append(out, custom...)
+	return out
+}
+
+// ModelsForProvider returns all effective models bound to providerID.
+func (n NativeAgentConfig) ModelsForProvider(providerID string) []ModelConfig {
+	providerID = strings.TrimSpace(providerID)
+	if providerID == "" {
+		return nil
+	}
+	var out []ModelConfig
+	for _, m := range n.EffectiveModels() {
+		if m.Provider == providerID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// DefaultModelForProvider returns the first enabled configured model ID bound to
+// providerID (including legacy provider.models and provider.defaultModel via EffectiveModels).
+func (n NativeAgentConfig) DefaultModelForProvider(providerID string) string {
+	for _, m := range n.ModelsForProvider(providerID) {
+		if !m.Disabled && strings.TrimSpace(m.ID) != "" {
+			return strings.TrimSpace(m.ID)
+		}
+	}
+	return ""
+}
+
+// EffectiveProviderConfig returns a copy of providerID's configuration with its
+// effective bound models (including top-level nativeAgent.models overrides) attached
+// to Models so downstream llm.ResolveModelInfo / KnownContextWindow honor them.
+func (n NativeAgentConfig) EffectiveProviderConfig(providerID string) (LLMProviderConfig, bool) {
+	p, ok := n.Providers[providerID]
+	if !ok {
+		return LLMProviderConfig{}, false
+	}
+	cp := p
+	if len(p.Headers) > 0 {
+		cp.Headers = make(map[string]string, len(p.Headers))
+		for k, v := range p.Headers {
+			cp.Headers[k] = v
+		}
+	}
+	cp.Models = n.ModelsForProvider(providerID)
+	return cp, true
+}
+
+// FindModel looks up an effective model entry by (providerID, modelID).
+func (n NativeAgentConfig) FindModel(providerID, modelID string) (ModelConfig, bool) {
+	wantKey := modelKey(providerID, modelID)
+	for _, m := range n.EffectiveModels() {
+		if modelKey(m.Provider, m.ID) == wantKey {
+			return m, true
+		}
+	}
+	return ModelConfig{}, false
+}
+
+// UpsertModel inserts or updates a model entry in top-level nativeAgent.models.
+func (n *NativeAgentConfig) UpsertModel(m ModelConfig) {
+	m.Provider = strings.TrimSpace(m.Provider)
+	m.ID = strings.TrimSpace(m.ID)
+	m.Name = strings.TrimSpace(m.Name)
+	wantKey := modelKey(m.Provider, m.ID)
+	for i := range n.Models {
+		if modelKey(n.Models[i].Provider, n.Models[i].ID) == wantKey {
+			n.Models[i] = cloneModelConfig(m)
+			return
+		}
+	}
+	n.Models = append(n.Models, cloneModelConfig(m))
+}
+
+// RemoveModel deletes a model entry matching (providerID, modelID) from top-level
+// nativeAgent.models and any legacy provider.models / provider.defaultModel.
+func (n *NativeAgentConfig) RemoveModel(providerID, modelID string) bool {
+	providerID = strings.TrimSpace(providerID)
+	modelID = strings.TrimSpace(modelID)
+	wantKey := modelKey(providerID, modelID)
+	removed := false
+	if len(n.Models) > 0 {
+		kept := n.Models[:0]
+		for _, m := range n.Models {
+			if modelKey(m.Provider, m.ID) == wantKey {
+				removed = true
+				continue
+			}
+			kept = append(kept, m)
+		}
+		if len(kept) == 0 {
+			n.Models = nil
+		} else {
+			n.Models = kept
+		}
+	}
+	if p, ok := n.Providers[providerID]; ok {
+		changed := false
+		if len(p.Models) > 0 {
+			kept := p.Models[:0]
+			for _, m := range p.Models {
+				if strings.EqualFold(strings.TrimSpace(m.ID), modelID) {
+					removed = true
+					changed = true
+					continue
+				}
+				kept = append(kept, m)
+			}
+			if len(kept) == 0 {
+				p.Models = nil
+			} else {
+				p.Models = kept
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(p.DefaultModel), modelID) {
+			p.DefaultModel = ""
+			removed = true
+			changed = true
+		}
+		if changed {
+			n.Providers[providerID] = p
+		}
+	}
+	if strings.TrimSpace(n.DefaultProvider) == providerID && strings.EqualFold(strings.TrimSpace(n.DefaultModel), modelID) {
+		n.DefaultModel = n.DefaultModelForProvider(providerID)
+		if n.DefaultModel == "" {
+			n.DefaultProvider = ""
+		}
+	}
+	return removed
+}
+
+// RemoveProviderCascade removes providerID from nativeAgent.providers, deletes all
+// bound entries in nativeAgent.models, and clears defaultProvider/defaultModel if active.
+// Returns the number of bound models removed.
+func (n *NativeAgentConfig) RemoveProviderCascade(providerID string) int {
+	providerID = strings.TrimSpace(providerID)
+	removedModels := len(n.ModelsForProvider(providerID))
+	delete(n.Providers, providerID)
+	if len(n.Models) > 0 {
+		kept := n.Models[:0]
+		for _, m := range n.Models {
+			if strings.TrimSpace(m.Provider) == providerID {
+				continue
+			}
+			kept = append(kept, m)
+		}
+		if len(kept) == 0 {
+			n.Models = nil
+		} else {
+			n.Models = kept
+		}
+	}
+	if strings.TrimSpace(n.DefaultProvider) == providerID {
+		n.DefaultProvider = ""
+		n.DefaultModel = ""
+	}
+	return removedModels
 }
 
 // ResolveProviderAPIKey returns the API key for provider id from the configured
@@ -552,50 +736,89 @@ func ResolveProviderAPIKey(providerID string, p LLMProviderConfig, secrets map[s
 	return "", ""
 }
 
-// ResolveActiveNativeProvider picks the best configured provider ID and model.
-// Preference: explicit DefaultProvider -> first provider with a resolved API key ->
-// local ollama -> first enabled provider.
+// ResolveActiveNativeProvider picks the best user-configured provider ID and model.
+// It never synthesizes unconfigured preset providers.
+// Preference: explicit DefaultProvider -> provider matching DefaultModel ->
+// first enabled provider with API key/local endpoint that has an enabled model ->
+// first enabled provider with an enabled model.
 func ResolveActiveNativeProvider(na NativeAgentConfig, secrets map[string]string) (providerID string, p LLMProviderConfig, model string) {
-	providers := na.Providers
-	if len(providers) == 0 {
-		providers = DefaultNativeAgentProviders()
+	if len(na.Providers) == 0 {
+		return "", LLMProviderConfig{}, ""
 	}
-	pickModel := func(id string, cfg LLMProviderConfig) string {
-		if strings.TrimSpace(na.DefaultModel) != "" && (strings.TrimSpace(na.DefaultProvider) == "" || id == strings.TrimSpace(na.DefaultProvider)) {
-			return strings.TrimSpace(na.DefaultModel)
-		}
-		if strings.TrimSpace(cfg.DefaultModel) != "" {
-			return strings.TrimSpace(cfg.DefaultModel)
-		}
-		if len(cfg.Models) > 0 && strings.TrimSpace(cfg.Models[0].ID) != "" {
-			return strings.TrimSpace(cfg.Models[0].ID)
-		}
-		return ""
-	}
-	if id := strings.TrimSpace(na.DefaultProvider); id != "" {
-		if cfg, ok := providers[id]; ok && !cfg.Disabled {
-			return id, cfg, pickModel(id, cfg)
-		}
-	}
-	order := SortedProviderIDs(providers)
-	for _, id := range order {
-		cfg := providers[id]
-		if cfg.Disabled {
-			continue
-		}
+	order := SortedProviderIDs(na.Providers)
+	models := na.EffectiveModels()
+	isReady := func(id string, cfg LLMProviderConfig) bool {
 		if key, _ := ResolveProviderAPIKey(id, cfg, secrets); key != "" {
-			return id, cfg, pickModel(id, cfg)
+			return true
+		}
+		return ProviderIsLocal(cfg)
+	}
+	pickModelFor := func(id string) string {
+		if dm := strings.TrimSpace(na.DefaultModel); dm != "" && (strings.TrimSpace(na.DefaultProvider) == "" || id == strings.TrimSpace(na.DefaultProvider)) {
+			if m, found := na.FindModel(id, dm); !found || !m.Disabled {
+				return dm
+			}
+		}
+		return na.DefaultModelForProvider(id)
+	}
+
+	if dp := strings.TrimSpace(na.DefaultProvider); dp != "" {
+		if cfg, ok := na.EffectiveProviderConfig(dp); ok && !cfg.Disabled {
+			if m := pickModelFor(dp); m != "" {
+				return dp, cfg, m
+			}
 		}
 	}
-	if cfg, ok := providers["ollama"]; ok && !cfg.Disabled {
-		return "ollama", cfg, pickModel("ollama", cfg)
-	}
-	for _, id := range order {
-		cfg := providers[id]
-		if !cfg.Disabled {
-			return id, cfg, pickModel(id, cfg)
+
+	// If DefaultModel is specified without DefaultProvider, prefer an enabled provider
+	// that explicitly declares that model (prioritizing providers with credentials).
+	if dm := strings.TrimSpace(na.DefaultModel); dm != "" {
+		for _, readyOnly := range []bool{true, false} {
+			for _, m := range models {
+				if m.Disabled || !strings.EqualFold(m.ID, dm) {
+					continue
+				}
+				cfg, ok := na.EffectiveProviderConfig(m.Provider)
+				if !ok || cfg.Disabled {
+					continue
+				}
+				if readyOnly && !isReady(m.Provider, cfg) {
+					continue
+				}
+				return m.Provider, cfg, m.ID
+			}
+		}
+		for _, readyOnly := range []bool{true, false} {
+			for _, id := range order {
+				cfg, ok := na.EffectiveProviderConfig(id)
+				if !ok || cfg.Disabled {
+					continue
+				}
+				if readyOnly && !isReady(id, cfg) {
+					continue
+				}
+				return id, cfg, dm
+			}
 		}
 	}
+
+	// Otherwise pick the first enabled provider that has an enabled model,
+	// preferring providers with a resolved API key or local endpoint.
+	for _, readyOnly := range []bool{true, false} {
+		for _, id := range order {
+			cfg, ok := na.EffectiveProviderConfig(id)
+			if !ok || cfg.Disabled {
+				continue
+			}
+			if readyOnly && !isReady(id, cfg) {
+				continue
+			}
+			if m := na.DefaultModelForProvider(id); m != "" {
+				return id, cfg, m
+			}
+		}
+	}
+
 	return "", LLMProviderConfig{}, ""
 }
 
@@ -643,14 +866,32 @@ func isValidProviderKind(kind string) bool {
 	return false
 }
 
+func validateModelConfig(prefix string, mc ModelConfig) error {
+	if strings.TrimSpace(mc.ID) == "" {
+		return fmt.Errorf("%s: model id must not be empty", prefix)
+	}
+	if mc.ContextWindow != 0 && (mc.ContextWindow < 8192 || mc.ContextWindow > 2000000) {
+		return fmt.Errorf("%s.%s: contextWindow must be between 8192 and 2000000", prefix, mc.ID)
+	}
+	if mc.MaxOutputTokens != 0 && (mc.MaxOutputTokens < 256 || mc.MaxOutputTokens > 200000) {
+		return fmt.Errorf("%s.%s: maxOutputTokens must be between 256 and 200000", prefix, mc.ID)
+	}
+	if mc.InputPricePerMTok < 0 || mc.OutputPricePerMTok < 0 || mc.CacheReadPricePerMTok < 0 || mc.CacheWritePricePerMTok < 0 {
+		return fmt.Errorf("%s.%s: token prices must be non-negative", prefix, mc.ID)
+	}
+	return nil
+}
+
 func (c *Config) normalizeNativeAgent() error {
 	na := &c.NativeAgent
-	if na.Providers == nil {
-		na.Providers = DefaultNativeAgentProviders()
-	}
 	for id, p := range na.Providers {
 		if strings.TrimSpace(id) == "" {
 			return fmt.Errorf("nativeAgent.providers: empty provider key")
+		}
+		p = hydrateLegacyProviderFromPreset(id, p)
+		p.Preset = strings.ToLower(strings.TrimSpace(p.Preset))
+		if !ValidProviderPreset(p.Preset) {
+			return fmt.Errorf("nativeAgent.providers.%s: preset must be anthropic, openai, gemini, deepseek, ollama, or custom", id)
 		}
 		p.Kind = strings.ToLower(strings.TrimSpace(p.Kind))
 		if !p.Disabled && !isValidProviderKind(p.Kind) {
@@ -669,17 +910,8 @@ func (c *Config) normalizeNativeAgent() error {
 			return fmt.Errorf("nativeAgent.providers.%s: maxOutputTokens must be between 256 and 200000", id)
 		}
 		for _, mc := range p.Models {
-			if strings.TrimSpace(mc.ID) == "" {
-				return fmt.Errorf("nativeAgent.providers.%s.models: model id must not be empty", id)
-			}
-			if mc.ContextWindow != 0 && (mc.ContextWindow < 8192 || mc.ContextWindow > 2000000) {
-				return fmt.Errorf("nativeAgent.providers.%s.models.%s: contextWindow must be between 8192 and 2000000", id, mc.ID)
-			}
-			if mc.MaxOutputTokens != 0 && (mc.MaxOutputTokens < 256 || mc.MaxOutputTokens > 200000) {
-				return fmt.Errorf("nativeAgent.providers.%s.models.%s: maxOutputTokens must be between 256 and 200000", id, mc.ID)
-			}
-			if mc.InputPricePerMTok < 0 || mc.OutputPricePerMTok < 0 || mc.CacheReadPricePerMTok < 0 || mc.CacheWritePricePerMTok < 0 {
-				return fmt.Errorf("nativeAgent.providers.%s.models.%s: token prices must be non-negative", id, mc.ID)
+			if err := validateModelConfig(fmt.Sprintf("nativeAgent.providers.%s.models", id), mc); err != nil {
+				return err
 			}
 		}
 		if p.APIKeyEnv != "" && strings.ContainsAny(p.APIKeyEnv, "=\x00 \t\r\n") {
@@ -696,6 +928,27 @@ func (c *Config) normalizeNativeAgent() error {
 			return fmt.Errorf("nativeAgent.providers.%s.promptCacheTTL must be 5m, 1h, or auto", id)
 		}
 		na.Providers[id] = p
+	}
+	seenModels := make(map[string]bool, len(na.Models))
+	for i := range na.Models {
+		na.Models[i].ID = strings.TrimSpace(na.Models[i].ID)
+		na.Models[i].Provider = strings.TrimSpace(na.Models[i].Provider)
+		na.Models[i].Name = strings.TrimSpace(na.Models[i].Name)
+		mc := na.Models[i]
+		if err := validateModelConfig(fmt.Sprintf("nativeAgent.models[%d]", i), mc); err != nil {
+			return err
+		}
+		if mc.Provider == "" {
+			return fmt.Errorf("nativeAgent.models[%d] (%s): provider is required", i, mc.ID)
+		}
+		mk := modelKey(mc.Provider, mc.ID)
+		if seenModels[mk] {
+			return fmt.Errorf("nativeAgent.models: duplicate model %q for provider %q", mc.ID, mc.Provider)
+		}
+		seenModels[mk] = true
+		if _, ok := na.Providers[mc.Provider]; !ok {
+			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("nativeAgent.models[%d] (%s) references unknown provider %q", i, mc.ID, mc.Provider))
+		}
 	}
 	if normTTL, ok := NormalizePromptCacheTTL(na.PromptCacheTTL); ok {
 		na.PromptCacheTTL = normTTL
@@ -1056,6 +1309,14 @@ func CloneNativeAgentConfig(na NativeAgentConfig) NativeAgentConfig {
 			}
 			out.Providers[id] = cp
 		}
+	}
+	if len(na.Models) > 0 {
+		out.Models = make([]ModelConfig, len(na.Models))
+		for i, m := range na.Models {
+			out.Models[i] = cloneModelConfig(m)
+		}
+	} else {
+		out.Models = nil
 	}
 	if len(na.Hooks) > 0 {
 		out.Hooks = make([]AgentHookConfig, len(na.Hooks))
@@ -1473,9 +1734,8 @@ func UpdateAgentMCPSecrets(configPath string, mutate func(map[string]BoundMCPSec
 	return result, nil
 }
 
-// ValidateNativeAgent validates a NativeAgentConfig with the same provider
-// defaults and normalization rules used by Config.Load, so callers can reject
-// invalid edits before persisting to disk.
+// ValidateNativeAgent validates a NativeAgentConfig with the same normalization
+// rules used by Config.Load, so callers can reject invalid edits before persisting to disk.
 func ValidateNativeAgent(na NativeAgentConfig) error {
 	raw, err := json.Marshal(na)
 	if err != nil {
@@ -1484,21 +1744,6 @@ func ValidateNativeAgent(na NativeAgentConfig) error {
 	c := Default()
 	if err := json.Unmarshal(raw, &c.NativeAgent); err != nil {
 		return fmt.Errorf("parse nativeAgent config: %w", err)
-	}
-	var partial struct {
-		Providers map[string]json.RawMessage `json:"providers"`
-	}
-	if err := json.Unmarshal(raw, &partial); err == nil && len(partial.Providers) > 0 {
-		defaults := DefaultNativeAgentProviders()
-		merged := DefaultNativeAgentProviders()
-		for key, pRaw := range partial.Providers {
-			prov := defaults[key]
-			if err := json.Unmarshal(pRaw, &prov); err != nil {
-				return fmt.Errorf("nativeAgent.providers.%s: %w", key, err)
-			}
-			merged[key] = prov
-		}
-		c.NativeAgent.Providers = merged
 	}
 	return c.normalizeNativeAgent()
 }
@@ -1535,6 +1780,9 @@ func UpdateNativeAgentConfig(configPath string, mutate func(na *NativeAgentConfi
 		}
 		if len(na.Providers) == 0 {
 			na.Providers = nil
+		}
+		if len(na.Models) == 0 {
+			na.Models = nil
 		}
 		if err := ValidateNativeAgent(na); err != nil {
 			return err

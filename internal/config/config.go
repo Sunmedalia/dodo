@@ -350,32 +350,51 @@ func DoctorWithOptions(c Config, opts DoctorOptions) string {
 		out += fmt.Sprintf("  MCP / Hooks / Skills:  %d MCP server(s), %d hook(s), %d disabled skill(s)\n",
 			len(c.NativeAgent.MCPServers), len(c.NativeAgent.Hooks), len(c.NativeAgent.Skills.Disabled))
 	} else {
-		out += "  Active provider:       not configured (set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY or configure in TUI)\n"
+		out += "  Active provider:       not configured (open Settings → Providers to add a provider and model)\n"
 	}
 	providers := c.NativeAgent.Providers
-	if len(providers) == 0 {
-		providers = DefaultNativeAgentProviders()
-	}
 	out += "\nConfigured LLM Providers:\n"
-	for _, id := range SortedProviderIDs(providers) {
-		p := providers[id]
-		if p.Disabled {
-			out += fmt.Sprintf("  %-22s disabled\n", id)
-			continue
-		}
-		_, src := ResolveProviderAPIKey(id, p, c.AgentSecrets)
-		if src == "" {
-			if id == "ollama" {
-				src = "local"
-			} else {
-				src = "no key"
+	if len(providers) == 0 {
+		out += "  (none — open Settings → Providers to add Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom)\n"
+	} else {
+		for _, id := range SortedProviderIDs(providers) {
+			p := providers[id]
+			if p.Disabled {
+				out += fmt.Sprintf("  %-22s disabled\n", id)
+				continue
 			}
+			_, src := ResolveProviderAPIKey(id, p, c.AgentSecrets)
+			if src == "" {
+				if ProviderIsLocal(p) {
+					src = "local"
+				} else {
+					src = "no key"
+				}
+			}
+			marker := " "
+			if id == provID {
+				marker = "*"
+			}
+			boundCount := len(c.NativeAgent.ModelsForProvider(id))
+			out += fmt.Sprintf(" %s%-21s %-16s models=%-4d [%s]\n", marker, id, p.Kind, boundCount, src)
 		}
-		marker := " "
-		if id == provID {
-			marker = "*"
+	}
+	models := c.NativeAgent.EffectiveModels()
+	out += "\nConfigured Models:\n"
+	if len(models) == 0 {
+		out += "  (none — open Settings → Models to add a model)\n"
+	} else {
+		for _, m := range models {
+			marker := " "
+			if m.Provider == provID && m.ID == model {
+				marker = "*"
+			}
+			status := ""
+			if m.Disabled {
+				status = " [disabled]"
+			}
+			out += fmt.Sprintf(" %s%-21s %s%s\n", marker, m.Provider, m.ID, status)
 		}
-		out += fmt.Sprintf(" %s%-21s %-16s model=%-22s [%s]\n", marker, id, p.Kind, p.DefaultModel, src)
 	}
 	if len(c.LoadWarnings) > 0 {
 		out += "\nConfig Warnings:\n"

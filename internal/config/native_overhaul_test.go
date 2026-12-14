@@ -69,7 +69,10 @@ func TestUpdateNativeAgentConfigAndSaveThemeClearsStaleColorOverrides(t *testing
 func TestResolveDefaultModelWithoutDefaultProvider(t *testing.T) {
 	na := NativeAgentConfig{
 		DefaultModel: "custom-model-x",
-		Providers:    DefaultNativeAgentProviders(),
+		Providers: map[string]LLMProviderConfig{
+			"anthropic": {Preset: "anthropic", Kind: "anthropic", BaseURL: "https://api.anthropic.com"},
+			"openai":    {Preset: "openai", Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"},
+		},
 	}
 	pid, _, model := ResolveActiveNativeProvider(na, map[string]string{"openai": "sk-test"})
 	if pid != "openai" || model != "custom-model-x" {

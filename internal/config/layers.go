@@ -284,7 +284,7 @@ var (
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"autoCompact", "compactionThreshold", "enableRepoMap", "sandboxCommands",
 		"sensitiveFilePolicy", "requireCommandPermission", "permissionTimeoutSec",
-		"providers", "hooks", "mcpServers", "skills", "ui",
+		"providers", "models", "hooks", "mcpServers", "skills", "ui",
 	}
 	untrustedNativeSafeScalarKeys = []string{
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
@@ -297,7 +297,7 @@ var (
 	nativeSkillsCanonical = []string{"disabled", "extraDirs", "disableCompatDirs"}
 	nativeSkillsUntrusted = []string{"disabled", "disableCompatDirs"}
 	providerCanonicalKeys = []string{
-		"kind", "name", "baseURL", "apiKeyEnv", "defaultModel", "contextWindow",
+		"preset", "kind", "name", "baseURL", "apiKeyEnv", "defaultModel", "contextWindow",
 		"maxOutputTokens", "models", "headers", "useSSHNetwork", "allowInsecureHTTP",
 		"timeoutSec", "promptCacheTTL", "disabled",
 	}
@@ -527,6 +527,32 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 					return nil, err
 				}
 				cleanNA["providers"] = enc
+			}
+
+		case strings.EqualFold(k, "models"):
+			var projModels []ModelConfig
+			if err := json.Unmarshal(v, &projModels); err != nil {
+				return nil, fmt.Errorf("models: %w", err)
+			}
+			var cleanModels []ModelConfig
+			for _, m := range projModels {
+				pid := strings.TrimSpace(m.Provider)
+				if pid == "" {
+					*skipped = append(*skipped, "nativeAgent.models")
+					continue
+				}
+				if _, existsGlobal := c.NativeAgent.Providers[pid]; !existsGlobal {
+					*skipped = append(*skipped, "nativeAgent.models."+pid)
+					continue
+				}
+				cleanModels = append(cleanModels, m)
+			}
+			if len(cleanModels) > 0 {
+				enc, err := json.Marshal(cleanModels)
+				if err != nil {
+					return nil, err
+				}
+				cleanNA["models"] = enc
 			}
 
 		default:
@@ -923,6 +949,7 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		}
 		var naPartial struct {
 			Providers  map[string]json.RawMessage `json:"providers"`
+			Models     json.RawMessage            `json:"models"`
 			MCPServers map[string]json.RawMessage `json:"mcpServers"`
 			UI         json.RawMessage            `json:"ui"`
 			Skills     json.RawMessage            `json:"skills"`
@@ -930,27 +957,59 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		if err := json.Unmarshal(naRaw, &naPartial); err != nil {
 			return fmt.Errorf("nativeAgent: %w", err)
 		}
-		// Providers: per-key merge onto previous layer + built-in defaults.
-		baseProviders := prevNative.Providers
-		if len(baseProviders) == 0 {
-			baseProviders = DefaultNativeAgentProviders()
-		}
-		mergedProviders := make(map[string]LLMProviderConfig, len(baseProviders)+len(naPartial.Providers))
-		for k, v := range baseProviders {
+		// Providers: per-key merge onto previous layer only (no hardcoded default injection).
+		mergedProviders := make(map[string]LLMProviderConfig, len(prevNative.Providers)+len(naPartial.Providers))
+		for k, v := range prevNative.Providers {
 			mergedProviders[k] = cloneLLMProviderConfig(v)
 		}
-		defaultProviders := DefaultNativeAgentProviders()
 		for key, pRaw := range naPartial.Providers {
-			prov, existed := mergedProviders[key]
-			if !existed {
-				prov = defaultProviders[key]
-			}
+			prov := mergedProviders[key]
 			if err := json.Unmarshal(pRaw, &prov); err != nil {
 				return fmt.Errorf("nativeAgent.providers.%s: %w", key, err)
 			}
+			prov = hydrateLegacyProviderFromPreset(key, prov)
 			mergedProviders[key] = prov
 		}
-		mergedNA.Providers = mergedProviders
+		if len(mergedProviders) > 0 {
+			mergedNA.Providers = mergedProviders
+		} else {
+			mergedNA.Providers = nil
+		}
+
+		// Models: merge onto previous layer by (provider, modelID) so project layers
+		// can add or override specific models without wiping global configured models.
+		if len(naPartial.Models) > 0 {
+			var layerModels []ModelConfig
+			if err := json.Unmarshal(naPartial.Models, &layerModels); err != nil {
+				return fmt.Errorf("nativeAgent.models: %w", err)
+			}
+			if len(prevNative.Models) > 0 {
+				mergedModels := make([]ModelConfig, len(prevNative.Models))
+				idxByKey := make(map[string]int, len(prevNative.Models))
+				for i, m := range prevNative.Models {
+					mergedModels[i] = cloneModelConfig(m)
+					idxByKey[modelKey(m.Provider, m.ID)] = i
+				}
+				for _, m := range layerModels {
+					mk := modelKey(m.Provider, m.ID)
+					if idx, ok := idxByKey[mk]; ok {
+						mergedModels[idx] = cloneModelConfig(m)
+					} else {
+						idxByKey[mk] = len(mergedModels)
+						mergedModels = append(mergedModels, cloneModelConfig(m))
+					}
+				}
+				mergedNA.Models = mergedModels
+			} else {
+				mergedNA.Models = layerModels
+			}
+		} else if len(prevNative.Models) > 0 {
+			mergedModels := make([]ModelConfig, len(prevNative.Models))
+			for i, m := range prevNative.Models {
+				mergedModels[i] = cloneModelConfig(m)
+			}
+			mergedNA.Models = mergedModels
+		}
 
 		// MCPServers: project-level .dodo/config.json(c) mcpServers MUST stay
 		// workspace-scoped in c.ProjectMCPServers and NEVER merge into global

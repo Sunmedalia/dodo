@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -515,7 +516,10 @@ func TestConfigPaneHierarchicalNavigationEscBackAndBypassMode(t *testing.T) {
 		t.Fatalf("expected defaultMode bypass saved to config.json, err=%v content:\n%s", err, string(raw))
 	}
 
-	// Drill 3 levels deep: Root -> Endpoints -> openai -> Inline BaseURL edit.
+	// Drill 3 levels deep: Root -> Providers -> openai -> Inline BaseURL edit.
+	app.cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
+		"openai": {Preset: "openai", Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1"},
+	}
 	cv.pop()
 	cv.push(configPageFrame{kind: configPageEndpoints})
 	cv.push(configPageFrame{kind: configPageProviderDetail, providerID: "openai"})
@@ -550,18 +554,39 @@ func TestConfigPaneHierarchicalNavigationEscBackAndBypassMode(t *testing.T) {
 
 func TestModelDropdownSearchBoxWhenExceedingVisibleRows(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 120, 36)
+	app.cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
+		"openai":    {Preset: "openai", Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1"},
+		"anthropic": {Preset: "anthropic", Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
+		"gemini":    {Preset: "gemini", Kind: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta"},
+		"deepseek":  {Preset: "deepseek", Kind: "openai-chat", Name: "DeepSeek", BaseURL: "https://api.deepseek.com/v1"},
+	}
+	app.cfg.NativeAgent.Models = []config.ModelConfig{
+		{ID: "gpt-5.4", Provider: "openai"},
+		{ID: "gpt-5", Provider: "openai"},
+		{ID: "gpt-5-mini", Provider: "openai"},
+		{ID: "gpt-4.1", Provider: "openai"},
+		{ID: "o3", Provider: "openai"},
+		{ID: "o4-mini", Provider: "openai"},
+		{ID: "claude-opus-4-6", Provider: "anthropic"},
+		{ID: "claude-sonnet-4-6", Provider: "anthropic"},
+		{ID: "claude-haiku-4-5", Provider: "anthropic"},
+		{ID: "gemini-2.5-pro", Provider: "gemini"},
+		{ID: "gemini-2.5-flash", Provider: "gemini"},
+		{ID: "deepseek-chat", Provider: "deepseek"},
+		{ID: "deepseek-reasoner", Provider: "deepseek"},
+	}
 	app.Draw()
 	ws := app.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
 	v := app.agentView(p.ID)
 
-	// 1. Default provider catalog has >12 models, so opening the Model dropdown shows a Search box immediately.
+	// 1. Configured catalog with >12 items shows a Search box immediately in the Model dropdown.
 	app.openModelDropdown(v.modelRect)
 	if app.modal == nil || !app.modal.Dropdown || !app.modal.Filterable {
 		t.Fatalf("expected filterable Model dropdown, got %+v", app.modal)
 	}
 	if len(app.modal.Items) <= 12 {
-		t.Fatalf("expected >12 default model items, got %d", len(app.modal.Items))
+		t.Fatalf("expected >12 model items, got %d", len(app.modal.Items))
 	}
 	app.Draw()
 	txt := screenText(scr)
@@ -593,11 +618,13 @@ func TestModelDropdownSearchBoxWhenExceedingVisibleRows(t *testing.T) {
 	// 2. When models fit within visible rows (<= 12), no search box is rendered until typing.
 	app.cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
 		"custom": {
-			Name:         "Custom",
-			Kind:         "openai-chat",
-			DefaultModel: "mini-1",
-			Models:       []config.ModelConfig{{ID: "mini-1"}, {ID: "mini-2"}},
+			Name: "Custom",
+			Kind: "openai-chat",
 		},
+	}
+	app.cfg.NativeAgent.Models = []config.ModelConfig{
+		{ID: "mini-1", Provider: "custom"},
+		{ID: "mini-2", Provider: "custom"},
 	}
 	app.openModelDropdown(v.modelRect)
 	app.Draw()
@@ -614,6 +641,15 @@ func TestModelDropdownSearchBoxWhenExceedingVisibleRows(t *testing.T) {
 
 func TestConfigPaneModelSearchBoxOnOverflow(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 120, 16)
+	app.cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
+		"openai": {Preset: "openai", Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1"},
+	}
+	for i := 1; i <= 15; i++ {
+		app.cfg.NativeAgent.Models = append(app.cfg.NativeAgent.Models, config.ModelConfig{
+			ID:       fmt.Sprintf("model-%02d", i),
+			Provider: "openai",
+		})
+	}
 	app.openConfigPane()
 	ws := app.mgr.ActiveWorkspace()
 	cfgPane := ws.ActivePane()
