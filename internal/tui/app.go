@@ -413,6 +413,9 @@ func New(opts AppOptions) *App {
 			a.lastInboxNoticeID = latestID
 		}
 		opts.Manager.SetClipboardHandler(a.enqueueTerminalClipboard)
+		if !opts.Headless {
+			opts.Manager.SetLastPaneExitedHandler(a.RequestQuit)
+		}
 		if cfg.SidebarShowPanes {
 			a.expandAllSidebarNodes()
 		}
@@ -2675,14 +2678,14 @@ func (a *App) Draw() {
 	a.drawTopBar()
 	if sideW > 0 {
 		a.drawSidebar()
-		// Crisp draggable vertical divider between sidebar and canvas (uniform border weight)
-		g := a.glyphs()
-		divSt := a.styles.Border
-		if a.dragSidebar {
-			divSt = a.styles.BorderFocus
-		}
-		for y := bodyY; y < h-1; y++ {
-			a.put(sideW, y, 1, g.v, divSt)
+		// Keep a clean 1-cell breathing gutter between the sidebar rail and the
+		// framed canvas panes so there is no redundant double vertical line; light
+		// up the resize guide line only while actively dragging the gutter.
+		if a.dragSidebar && (a.activeClientID == 0 || a.dragClientID == a.activeClientID) {
+			g := a.glyphs()
+			for y := bodyY; y < h-1; y++ {
+				a.put(sideW, y, 1, g.v, a.styles.BorderFocus)
+			}
 		}
 	}
 	a.drawCanvas()

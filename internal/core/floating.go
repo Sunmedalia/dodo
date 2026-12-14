@@ -113,7 +113,7 @@ func (m *WorkspaceManager) OpenOrTogglePopup(opts PopupOptions) (*FloatingPane, 
 			title = "Popup Terminal"
 		}
 	}
-	closeOnExit := cmdStr != ""
+	closeOnExit := true
 	if opts.CloseOnExit != nil {
 		closeOnExit = *opts.CloseOnExit
 	}

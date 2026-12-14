@@ -61,11 +61,11 @@ type modeChoiceSpec struct {
 }
 
 var canonicalModes = []modeChoiceSpec{
-	{"auto", "auto", "Auto-approve edits; prompt for shell commands"},
-	{"plan", "plan", "Read-only exploration & structured plan before coding"},
-	{"ask", "ask", "Prompt for confirmation before every edit & command"},
-	{"review", "review", "Read-only code review & diagnostics"},
-	{"bypass", "bypass", "Auto-approve all edits & commands (YOLO — use with care)"},
+	{"auto", "auto", "Auto edits; confirm shell"},
+	{"plan", "plan", "Read-only planning"},
+	{"ask", "ask", "Confirm every action"},
+	{"review", "review", "Read-only code review"},
+	{"bypass", "bypass", "Auto-approve all (YOLO)"},
 }
 
 func (a *App) buildModeChoices(ag *core.AgentController, persistDefault bool) ([]pickerChoice, int) {
@@ -135,12 +135,12 @@ type effortChoiceSpec struct {
 }
 
 var canonicalEfforts = []effortChoiceSpec{
-	{"", "default", "Use provider / model built-in reasoning default"},
-	{"off", "off", "Disable extended thinking / reasoning tokens"},
-	{"low", "low", "Fast, light reasoning budget"},
-	{"medium", "medium", "Balanced reasoning depth and latency"},
-	{"high", "high", "Deep reasoning for complex debugging & refactors"},
-	{"max", "max", "Maximum reasoning budget supported by model"},
+	{"", "default", "Model default"},
+	{"off", "off", "Disable reasoning"},
+	{"low", "low", "Light reasoning"},
+	{"medium", "medium", "Balanced depth"},
+	{"high", "high", "Deep reasoning"},
+	{"max", "max", "Maximum budget"},
 }
 
 func (a *App) buildEffortChoices(ag *core.AgentController) ([]pickerChoice, int) {
@@ -186,10 +186,10 @@ type thinkingChoiceSpec struct {
 }
 
 var canonicalThinkingDisplays = []thinkingChoiceSpec{
-	{config.ThinkingDisplayStreamCollapse, "stream_collapse", "Stream live reasoning, auto-collapse when done (default)"},
-	{config.ThinkingDisplayExpanded, "expanded", "Keep all reasoning blocks expanded in transcript"},
-	{config.ThinkingDisplayCollapsed, "collapsed", "Keep reasoning blocks collapsed (Ctrl+O toggles latest)"},
-	{config.ThinkingDisplayHidden, "hidden", "Hide thinking blocks completely from transcript"},
+	{config.ThinkingDisplayStreamCollapse, "stream_collapse", "Stream live, collapse on done"},
+	{config.ThinkingDisplayExpanded, "expanded", "Always expanded"},
+	{config.ThinkingDisplayCollapsed, "collapsed", "Always collapsed (Ctrl+O)"},
+	{config.ThinkingDisplayHidden, "hidden", "Hidden"},
 }
 
 func (a *App) buildThinkingDisplayChoices(ag *core.AgentController) ([]pickerChoice, int) {
@@ -457,7 +457,7 @@ func (a *App) collectAPIKeyChoices() []apiKeyChoiceInfo {
 		if keySrc != "" {
 			badge, bStyle = keySrc, "success"
 			if strings.HasPrefix(keySrc, "env:") && stored {
-				detail += " · env overrides stored secret"
+				detail += " · env active"
 			} else if keySrc == "secrets" && a.cfg.SecretBackend == "keychain" {
 				badge = "keychain"
 			}

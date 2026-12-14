@@ -36,7 +36,7 @@ func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
 	}
 	tab := fp.Pane.ActiveTerminal()
 	if tab != nil {
-		if exited, exitCode, _ := tab.ExitStatus(); exited && fp.CloseOnExit && exitCode == 0 {
+		if exited, exitCode, exitErr := tab.ExitStatus(); exited && fp.CloseOnExit && exitCode == 0 && exitErr == nil {
 			a.mgr.ClosePopup(ws.ID)
 			return
 		}
@@ -123,7 +123,7 @@ func (a *App) openRunPopupPrompt() {
 		Hint:        "Enter launch · Esc cancel (closes automatically on exit 0)",
 		OnSubmit: func(val string) {
 			cmd := strings.TrimSpace(val)
-			closeOnExit := cmd != ""
+			closeOnExit := true
 			if _, err := a.mgr.OpenOrTogglePopup(core.PopupOptions{
 				WorkspaceID: wsID,
 				Cmd:         cmd,

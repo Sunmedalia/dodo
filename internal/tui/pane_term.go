@@ -89,7 +89,11 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			}
 		}
 	} else if tab != nil && tabExited {
-		badge = fmt.Sprintf("exit(%d)%sEsc close%sr restart", tabExitCode, a.dotSep(), a.dotSep())
+		if tabExitErr != nil && tabExitCode == 0 {
+			badge = fmt.Sprintf("error%sEsc close%sr restart", a.dotSep(), a.dotSep())
+		} else {
+			badge = fmt.Sprintf("exit(%d)%sEsc close%sr restart", tabExitCode, a.dotSep(), a.dotSep())
+		}
 		badgeSt = a.styles.Warning
 	} else if tab != nil && tab.Scroll > 0 {
 		badge = fmt.Sprintf("scroll +%d", tab.Scroll)
