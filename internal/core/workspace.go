@@ -524,6 +524,11 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	if st, err := backend.GitReadStatus(context.Background(), root); err == nil {
 		branch = st.Branch
 	}
+	if branch == "" {
+		if b, ok := gitservice.ReadHeadBranch(root); ok {
+			branch = b
+		}
+	}
 	ws, _ := m.newWorkspaceLocked("main", root, false, branch, "", PaneAgent)
 	m.workspaces = append(m.workspaces, ws)
 	m.activeWSID = ws.ID
@@ -540,15 +545,89 @@ func (m *WorkspaceManager) startTerminalInspector() {
 		defer close(m.termInspectDone)
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
+		ticks := 0
 		for {
 			select {
 			case <-m.termInspectStop:
 				return
 			case <-ticker.C:
 				m.RefreshTerminalStates()
+				ticks++
+				if ticks%2 == 0 {
+					m.RefreshWorkspaceBranches()
+				}
 			}
 		}
 	}()
+}
+
+// RefreshWorkspaceBranches checks each workspace's .git/HEAD without spawning
+// git subprocesses and syncs ws.Branch whenever a branch switch occurs outside
+// Dodo's own branch switcher (e.g. via an integrated/external terminal or agent).
+func (m *WorkspaceManager) RefreshWorkspaceBranches() bool {
+	if m == nil {
+		return false
+	}
+	type rootProbe struct {
+		root   string
+		branch string
+	}
+	m.mu.RLock()
+	seen := make(map[string]struct{}, len(m.workspaces))
+	probes := make([]rootProbe, 0, len(m.workspaces))
+	for _, ws := range m.workspaces {
+		if ws == nil || ws.Root == "" {
+			continue
+		}
+		root := filepath.Clean(ws.Root)
+		if m.switching[root] {
+			continue
+		}
+		if _, dup := seen[root]; dup {
+			continue
+		}
+		seen[root] = struct{}{}
+		probes = append(probes, rootProbe{root: root, branch: ws.Branch})
+	}
+	m.mu.RUnlock()
+
+	changed := false
+	for _, pr := range probes {
+		headBranch, detachedOID, ok := gitservice.ReadHeadRef(pr.root)
+		if !ok || headBranch == "" || headBranch == pr.branch {
+			continue
+		}
+		// When HEAD is detached, git rev-parse --short may return 8-12 hex chars
+		// while ReadHeadRef returns a 7-char prefix; treat matching hex prefixes
+		// of the same full OID as unchanged to avoid a 1 Hz refresh loop.
+		if detachedOID != "" && len(pr.branch) >= 7 && strings.HasPrefix(detachedOID, strings.ToLower(pr.branch)) {
+			continue
+		}
+		if !m.syncCheckoutBranchIfIdle(pr.root, headBranch) {
+			continue
+		}
+		changed = true
+
+		// Refresh reviews on this checkout asynchronously so ahead/behind counts
+		// and Diff baselines follow the new branch too.
+		m.mu.RLock()
+		var reviews []*ReviewController
+		for _, ws := range m.workspaces {
+			if ws != nil && filepath.Clean(ws.Root) == pr.root && ws.Review != nil {
+				reviews = append(reviews, ws.Review)
+			}
+		}
+		m.mu.RUnlock()
+		for _, rev := range reviews {
+			r := rev
+			m.spawnBG(func(ctx context.Context) {
+				subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				_ = r.RefreshFromGit(subCtx)
+			})
+		}
+	}
+	return changed
 }
 
 // RefreshTerminalStates inspects live terminal panes outside m.mu to detect
@@ -1668,6 +1747,22 @@ var ErrCheckoutUnconfirmed = errors.New("the resulting branch could not be confi
 // for the same root returns ErrSwitchInProgress. The returned function must be
 // called exactly once.
 func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Context, name string) error, error) {
+	runOp, err := m.BeginCheckoutOp(root)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, name string) error {
+		return runOp(ctx, name, func(ctx context.Context) error {
+			return m.backend.GitSwitchBranch(ctx, root, name)
+		})
+	}, nil
+}
+
+// BeginCheckoutOp freezes every workspace review sharing root before running an
+// operation that may move HEAD or rewrite the working tree (branch switch,
+// create+switch, PR checkout, merge, pull, commit, stash pop). The returned
+// function must be called exactly once.
+func (m *WorkspaceManager) BeginCheckoutOp(root string) (func(ctx context.Context, fallbackBranch string, op func(context.Context) error) error, error) {
 	root = filepath.Clean(root)
 	m.mu.Lock()
 	if m.switching[root] {
@@ -1688,17 +1783,23 @@ func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Cont
 	for _, ws := range targets {
 		ws.Review.BeginRebase()
 	}
-	return func(ctx context.Context, name string) error {
+	return func(ctx context.Context, fallbackBranch string, op func(context.Context) error) error {
+		released := false
 		defer func() {
+			if !released {
+				for _, ws := range targets {
+					_ = ws.Review.EndRebase(context.Background(), false)
+				}
+			}
 			m.mu.Lock()
 			delete(m.switching, root)
 			m.mu.Unlock()
 			m.emitChange()
 		}()
 		before, beforeErr := m.backend.GitReadStatus(ctx, root)
-		switchErr := m.backend.GitSwitchBranch(ctx, root, name)
+		opErr := op(ctx)
 		after, afterErr := m.backend.GitReadStatus(ctx, root)
-		if switchErr != nil {
+		if opErr != nil {
 			// git exits non-zero for failures after the worktree was updated
 			// too (post-checkout hooks), so only an unchanged, confirmed HEAD
 			// proves the old baselines are still valid.
@@ -1707,7 +1808,8 @@ func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Cont
 				for _, ws := range targets {
 					_ = ws.Review.EndRebase(ctx, false)
 				}
-				return switchErr
+				released = true
+				return opErr
 			}
 		}
 		if afterErr == nil && after.Branch != "" {
@@ -1716,10 +1818,10 @@ func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Cont
 				ws.Branch = after.Branch
 			}
 			m.mu.Unlock()
-		} else if switchErr == nil {
+		} else if opErr == nil && fallbackBranch != "" {
 			m.mu.Lock()
 			for _, ws := range targets {
-				ws.Branch = name
+				ws.Branch = fallbackBranch
 			}
 			m.mu.Unlock()
 		}
@@ -1730,9 +1832,10 @@ func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Cont
 				rebuildErr = err
 			}
 		}
+		released = true
 		var errs []error
-		if switchErr != nil {
-			errs = append(errs, fmt.Errorf("%w: %v", ErrSwitchIncomplete, switchErr))
+		if opErr != nil {
+			errs = append(errs, fmt.Errorf("%w: %v", ErrSwitchIncomplete, opErr))
 			if afterErr != nil {
 				errs = append(errs, fmt.Errorf("%w: %v", ErrCheckoutUnconfirmed, afterErr))
 			}
@@ -1765,6 +1868,32 @@ func (m *WorkspaceManager) syncCheckoutBranch(root, branch string) {
 	if changed {
 		m.emitChange()
 	}
+}
+
+// syncCheckoutBranchIfIdle updates ws.Branch only when no checkout op is
+// actively running for root, preventing TOCTOU races with BeginCheckoutOp.
+func (m *WorkspaceManager) syncCheckoutBranchIfIdle(root, branch string) bool {
+	if branch == "" {
+		return false
+	}
+	root = filepath.Clean(root)
+	changed := false
+	m.mu.Lock()
+	if m.switching[root] {
+		m.mu.Unlock()
+		return false
+	}
+	for _, ws := range m.workspaces {
+		if filepath.Clean(ws.Root) == root && ws.Branch != branch {
+			ws.Branch = branch
+			changed = true
+		}
+	}
+	m.mu.Unlock()
+	if changed {
+		m.emitChange()
+	}
+	return changed
 }
 
 // sameCheckout reports whether two status reads show the same HEAD commit and branch.

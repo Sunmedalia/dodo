@@ -224,3 +224,171 @@ func TestSlowRepoStatusPreservesPerFileUntrackedEntriesAndAvoidsFlapping(t *test
 		t.Fatal("expected consecutive fast full runs to recover slow repo state")
 	}
 }
+
+func TestCommitAmendDiscardFileAndLogLimit(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"config", "user.name", "Dodo"}, {"config", "user.email", "dodo@example.invalid"}, {"config", "commit.gpgsign", "false"}} {
+		if _, err := Run(ctx, dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stage(ctx, dir, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitWithOptions(ctx, dir, "first", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitWithOptions(ctx, dir, "first amended", true); err != nil {
+		t.Fatal(err)
+	}
+	revs, err := LogLimit(ctx, dir, "", 10)
+	if err != nil || len(revs) != 1 || revs[0].Subject != "first amended" || revs[0].Date == "" || !strings.Contains(revs[0].Refs, "main") {
+		t.Fatalf("unexpected revs: %+v err=%v", revs, err)
+	}
+
+	// Discard tracked modification
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("dirty\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := DiscardFile(ctx, dir, File{Path: "a.txt", Index: " ", Worktree: "M"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if string(got) != "v1\n" {
+		t.Fatalf("tracked file not restored: %q", string(got))
+	}
+
+	// Discard untracked file
+	if err := os.WriteFile(filepath.Join(dir, "temp.txt"), []byte("tmp\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := DiscardFile(ctx, dir, File{Path: "temp.txt", Index: "?", Worktree: "?"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "temp.txt")); !os.IsNotExist(err) {
+		t.Fatalf("untracked file not removed: %v", err)
+	}
+
+	// Reject path escape
+	if err := DiscardFile(ctx, dir, File{Path: "../escape.txt", Index: "?", Worktree: "?"}); err == nil {
+		t.Fatal("expected path escape error")
+	}
+
+	// Reject symlinked directory escape (Unix)
+	if runtime.GOOS != "windows" {
+		outside := t.TempDir()
+		secret := filepath.Join(outside, "secret.txt")
+		if err := os.WriteFile(secret, []byte("keep"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, "extlink")); err == nil {
+			if err := DiscardFile(ctx, dir, File{Path: "extlink/secret.txt", Index: "?", Worktree: "?"}); err == nil {
+				t.Fatal("expected symlink directory escape error")
+			}
+			if _, err := os.Stat(secret); err != nil {
+				t.Fatalf("external file was deleted through symlink: %v", err)
+			}
+		}
+	}
+
+	// Remote resolution: none -> error, custom -> custom, origin+custom -> origin
+	if _, err := defaultPushRemote(ctx, dir); err == nil {
+		t.Fatal("expected error when no remotes exist")
+	}
+	if _, err := Run(ctx, dir, "remote", "add", "upstream", "https://example.invalid/u.git"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := defaultPushRemote(ctx, dir); err != nil || r != "upstream" {
+		t.Fatalf("expected upstream fallback, got %q err=%v", r, err)
+	}
+	if _, err := Run(ctx, dir, "remote", "add", "origin", "https://example.invalid/o.git"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := defaultPushRemote(ctx, dir); err != nil || r != "origin" {
+		t.Fatalf("expected origin preference, got %q err=%v", r, err)
+	}
+}
+
+func TestReadHeadBranchRepoSubdirWorktreeAndDetached(t *testing.T) {
+	ctx := context.Background()
+	nonGit := t.TempDir()
+	if b, ok := ReadHeadBranch(nonGit); ok || b != "" {
+		t.Fatalf("expected non-git dir to return (\"\", false), got (%q, %v)", b, ok)
+	}
+
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"config", "user.name", "Dodo"},
+		{"config", "user.email", "dodo@example.invalid"},
+		{"config", "commit.gpgsign", "false"},
+	} {
+		if _, err := Run(ctx, dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hi\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stage(ctx, dir, "README.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Commit(ctx, dir, "init"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal repo root
+	if b, ok := ReadHeadBranch(dir); !ok || b != "main" {
+		t.Fatalf("root branch = (%q, %v), want (main, true)", b, ok)
+	}
+
+	// Subdirectory inside repo
+	sub := filepath.Join(dir, "nested", "dir")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := ReadHeadBranch(sub); !ok || b != "main" {
+		t.Fatalf("subdir branch = (%q, %v), want (main, true)", b, ok)
+	}
+
+	// Switch branch directly via git
+	if _, err := Run(ctx, dir, "checkout", "-q", "-b", "feat/slash-branch"); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := ReadHeadBranch(dir); !ok || b != "feat/slash-branch" {
+		t.Fatalf("switched branch = (%q, %v), want (feat/slash-branch, true)", b, ok)
+	}
+
+	// Linked worktree (.git is a gitdir file)
+	wtDir := filepath.Join(t.TempDir(), "wt1")
+	if _, err := Run(ctx, dir, "worktree", "add", "-q", "-b", "wt/branch", wtDir); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := ReadHeadBranch(wtDir); !ok || b != "wt/branch" {
+		t.Fatalf("worktree branch = (%q, %v), want (wt/branch, true)", b, ok)
+	}
+
+	// Detached HEAD returns 7-char short SHA + full OID via ReadHeadRef
+	if _, err := Run(ctx, dir, "checkout", "-q", "--detach", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	b, fullOID, ok := ReadHeadRef(dir)
+	if !ok || len(b) != 7 || !isHexString(b) || len(fullOID) < 40 || !strings.HasPrefix(fullOID, b) {
+		t.Fatalf("detached HEAD = (%q, %q, %v), want 7-char hex prefix of full OID", b, fullOID, ok)
+	}
+
+	// Reject flag-like stash refs and empty StashDrop ref
+	if err := StashPop(ctx, dir, "--index"); err == nil {
+		t.Fatal("expected StashPop to reject flag-like ref")
+	}
+	if err := StashDrop(ctx, dir, ""); err == nil {
+		t.Fatal("expected StashDrop to reject empty ref")
+	}
+	if err := StashDrop(ctx, dir, "-q"); err == nil {
+		t.Fatal("expected StashDrop to reject flag-like ref")
+	}
+}

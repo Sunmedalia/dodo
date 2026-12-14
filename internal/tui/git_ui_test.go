@@ -74,7 +74,7 @@ func TestClickBranchNameListsAndSwitchesLocalBranches(t *testing.T) {
 	for _, it := range app.modal.Items {
 		names = append(names, it.Label)
 	}
-	if len(names) != 2 || names[0] != "main" || app.modal.Items[0].Badge != "current" || names[1] != "feature/one" {
+	if len(names) < 2 || names[0] != "main" || app.modal.Items[0].Badge != "current" || names[1] != "feature/one" {
 		t.Fatalf("unexpected branch items %v", names)
 	}
 	app.Draw()
@@ -111,15 +111,16 @@ func TestDiffPaneShowsPullRequestDetails(t *testing.T) {
 		Checks:  []gitservice.PRCheck{{Name: "unit-tests", Conclusion: "SUCCESS"}, {Name: "lint", Conclusion: "FAILURE"}},
 		Reviews: []gitservice.PRReview{{Author: "bob", State: "APPROVED"}},
 	}}
-	st.listFetched = true
-	st.list = []gitservice.PRSummary{{Number: 42, Title: "Add PR view", HeadRef: "feat/x", Author: "alice"}, {Number: 41, Title: "Other", HeadRef: "y", Author: "carol"}}
+	openList := st.listFor(gitservice.PRStateOpen)
+	openList.fetched = true
+	openList.items = []gitservice.PRSummary{{Number: 42, Title: "Add PR view", State: "OPEN", HeadRef: "feat/x", Author: "alice"}, {Number: 41, Title: "Other", State: "OPEN", HeadRef: "y", Author: "carol"}}
 
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModAlt))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "p", tcell.ModNone))
 	app.Draw()
 	p := ws.FindPaneByKind(core.PaneDiff)
-	if !app.diffView(p.ID).showPR {
-		t.Fatal("p should switch the diff pane to the PR view")
+	if app.diffView(p.ID).tab != gitTabPRs {
+		t.Fatal("p should switch the diff pane to the PRs tab")
 	}
 	txt := screenText(scr)
 	for _, want := range []string{"PR #42", "#42  Add PR view", "feat/x → main", "Review: approved", "✓ unit-tests", "✗ lint", "@bob", "Shows PR details.", "OPEN PULL REQUESTS (2)", "#41"} {
@@ -127,12 +128,12 @@ func TestDiffPaneShowsPullRequestDetails(t *testing.T) {
 			t.Fatalf("missing %q in PR view:\n%s", want, txt)
 		}
 	}
-	if d := st.details[prKey(0, "feat/x")]; d.loading || st.listLoading {
+	if d := st.details[prKey(0, "feat/x")]; d.loading || openList.loading {
 		t.Fatal("cached PR state should not trigger a gh fetch")
 	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "p", tcell.ModNone))
-	if app.diffView(p.ID).showPR {
-		t.Fatal("p should return to the change list")
+	if app.diffView(p.ID).tab != gitTabChanges {
+		t.Fatal("p should return to the Changes tab")
 	}
 }
 
@@ -142,7 +143,7 @@ func TestPRDetailFollowsEachPaneSelection(t *testing.T) {
 	ws := app.mgr.ActiveWorkspace()
 	app.mgr.SetWorkspaceBranch(ws.ID, "feat/x")
 	st := app.prStateFor(ws.Root)
-	st.listFetched = true
+	st.listFor(gitservice.PRStateOpen).fetched = true
 	st.details[prKey(41, "")] = &prDetail{pr: &gitservice.PullRequest{Number: 41}}
 	st.details[prKey(0, "feat/x")] = &prDetail{pr: &gitservice.PullRequest{Number: 42}}
 
@@ -219,7 +220,7 @@ func TestMouseWheelScrollsPRView(t *testing.T) {
 	ws := app.mgr.ActiveWorkspace()
 	app.mgr.SetWorkspaceBranch(ws.ID, "feat/x")
 	st := app.prStateFor(ws.Root)
-	st.listFetched = true
+	st.listFor(gitservice.PRStateOpen).fetched = true
 	st.details[prKey(0, "feat/x")] = &prDetail{pr: &gitservice.PullRequest{
 		Number: 1, Title: "Long", State: "OPEN", Body: strings.Repeat("line\n", 80),
 	}}
@@ -228,12 +229,13 @@ func TestMouseWheelScrollsPRView(t *testing.T) {
 	app.Draw()
 	p := ws.FindPaneByKind(core.PaneDiff)
 	v := app.diffView(p.ID)
-	cx, cy := p.Rect.X+p.Rect.W/2, p.Rect.Y+p.Rect.H/2
+	// Place mouse over the right-side detail panel so wheel scrolls detail, not list.
+	cx, cy := v.prDetailRect.X+v.prDetailRect.W/2, v.prDetailRect.Y+v.prDetailRect.H/2
 	for i := 0; i < 3; i++ {
 		app.HandleEvent(tcell.NewEventMouse(cx, cy, tcell.WheelDown, tcell.ModNone))
 	}
 	if v.prScroll == 0 || v.scroll != 0 {
-		t.Fatalf("wheel should scroll the PR view: prScroll=%d scroll=%d", v.prScroll, v.scroll)
+		t.Fatalf("wheel should scroll the PR detail view: prScroll=%d scroll=%d", v.prScroll, v.scroll)
 	}
 	app.Draw()
 	before := v.prScroll

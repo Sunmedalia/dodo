@@ -208,6 +208,10 @@ func (a *App) closeModalOrBack() {
 }
 
 func (a *App) dismissAllModals() {
+	if a.formModal != nil && a.formModal.OnCancel != nil {
+		a.formModal.OnCancel()
+	}
+	a.formModal = nil
 	if a.modal != nil && a.modal.OnCancel != nil {
 		a.modal.OnCancel()
 	}
@@ -752,7 +756,16 @@ func (a *App) openCommandPalette() {
 			a.togglePane(core.PaneFiles)
 		}},
 		{Label: "Git: Local Branches…", Detail: "List local branches and switch this workspace's checkout", Badge: a.shortcutBadge("git.branches", ""), Action: a.openBranchModal},
-		{Label: "Git: Pull Request", Detail: "Show the current branch's PR, checks, reviews and open PRs (gh)", Badge: a.shortcutBadge("git.pr", ""), Action: a.openPRView},
+		{Label: "Git: History & Branches", Detail: "Browse commits, commit diffs, branches, and stashes", Badge: a.shortcutBadge("git.history", ""), Action: a.openHistoryView},
+		{Label: "Git: Pull Requests", Detail: "Browse Open/Merged/Closed PRs, PR diffs, reviews, and actions (gh)", Badge: a.shortcutBadge("git.pr", ""), Action: a.openPRView},
+		{Label: "Git: Issues", Detail: "Browse Open/Closed GitHub issues, comments, and send to Agent (gh)", Badge: a.shortcutBadge("git.issues", ""), Action: a.openIssuesView},
+		{Label: "Git: Commit Staged Changes…", Detail: "Commit staged changes (with optional amend)", Badge: a.shortcutBadge("git.commit", ""), Action: func() { a.openCommitModal(a.currentWorkspace()) }},
+		{Label: "Git: Fetch", Detail: "Fetch latest refs from remote (`git fetch --prune`)", Badge: a.shortcutBadge("git.fetch", ""), Action: func() { a.runGitSyncOp(a.currentWorkspace(), "fetch") }},
+		{Label: "Git: Pull", Detail: "Fast-forward pull from upstream (`git pull --ff-only`)", Badge: a.shortcutBadge("git.pull", ""), Action: func() { a.runGitSyncOp(a.currentWorkspace(), "pull") }},
+		{Label: "Git: Push", Detail: "Push current branch to remote", Badge: a.shortcutBadge("git.push", ""), Action: func() { a.runGitSyncOp(a.currentWorkspace(), "push") }},
+		{Label: "Git: Stash Changes…", Detail: "Save tracked local changes onto the stash stack", Badge: a.shortcutBadge("git.stash", ""), Action: func() { a.openStashPushModal(a.currentWorkspace()) }},
+		{Label: "Git: Create Pull Request…", Detail: "Open a new pull request from the current branch (gh)", Badge: a.shortcutBadge("git.pr_create", ""), Action: func() { a.openCreatePRModal(a.currentWorkspace()) }},
+		{Label: "Git: Create Issue…", Detail: "Open a new GitHub issue in this repository (gh)", Badge: a.shortcutBadge("git.issue_create", ""), Action: func() { a.openCreateIssueModal(a.currentWorkspace()) }},
 		{Label: "Hide Pane", Detail: "Hide the focused pane but keep it running", Badge: a.shortcutBadge("pane.hide", ""), Action: a.hideActivePane},
 		{Label: "Restore Hidden Pane…", Detail: "Bring back a hidden pane of this tab", Action: a.openHiddenPanesModal},
 		{Label: "Close Pane", Detail: "Destroy the focused pane (stops its shell / agent)", Badge: a.shortcutBadge("pane.close", ""), Action: a.closeActivePane},

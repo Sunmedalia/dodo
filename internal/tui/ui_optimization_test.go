@@ -75,11 +75,11 @@ func TestHasActiveSpinnerCoversPRModalDiffFilesConfigAndAttention(t *testing.T) 
 	// PR loading must keep spinner ticking even with 0 running agents.
 	ws := app.mgr.ActiveWorkspace()
 	st := app.prStateFor(ws.Root)
-	st.listLoading = true
+	st.listFor(gitservice.PRStateOpen).loading = true
 	if !app.hasActiveSpinner() {
 		t.Fatal("expected hasActiveSpinner()==true while PR is loading")
 	}
-	st.listLoading = false
+	st.listFor(gitservice.PRStateOpen).loading = false
 
 	// Async modal loading keeps spinner active.
 	app.openModal(&Modal{Title: "Sessions", Loading: true})
@@ -943,10 +943,11 @@ func TestPRRowCacheIsolatedPerDiffPane(t *testing.T) {
 	app.mgr.SetWorkspaceBranch(ws.ID, "feat/pr-cache")
 
 	st := app.prStateFor(ws.Root)
-	st.listFetched = true
-	st.list = []gitservice.PRSummary{
-		{Number: 10, Title: "First PR", HeadRef: "feat/pr-cache", Author: "alice"},
-		{Number: 20, Title: "Second PR", HeadRef: "feat/other", Author: "bob"},
+	openLC := st.listFor(gitservice.PRStateOpen)
+	openLC.fetched = true
+	openLC.items = []gitservice.PRSummary{
+		{Number: 10, Title: "First PR", State: "OPEN", HeadRef: "feat/pr-cache", Author: "alice"},
+		{Number: 20, Title: "Second PR", State: "OPEN", HeadRef: "feat/other", Author: "bob"},
 	}
 	st.details[prKey(0, "feat/pr-cache")] = &prDetail{seq: 1, pr: &gitservice.PullRequest{Number: 10, Title: "First PR", State: "OPEN"}}
 	st.details[prKey(10, "feat/pr-cache")] = &prDetail{seq: 2, pr: &gitservice.PullRequest{Number: 10, Title: "First PR", State: "OPEN"}}
@@ -959,8 +960,8 @@ func TestPRRowCacheIsolatedPerDiffPane(t *testing.T) {
 	}
 	v1 := app.diffView(p1.ID)
 	v2 := app.diffView(p2.ID)
-	v1.showPR = true
-	v2.showPR = true
+	v1.tab = gitTabPRs
+	v2.tab = gitTabPRs
 	app.Draw()
 
 	if !v1.prRowsCacheValid || !v2.prRowsCacheValid {

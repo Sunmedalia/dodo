@@ -194,7 +194,8 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 		prevScheme := a.terminalScheme
 		a.requestTerminalColorProbe()
 		a.refreshTerminalTheme()
-		if a.terminalColors != prevColors || a.terminalScheme != prevScheme || a.hasUnreadDoneAttention() {
+		branchChanged := a.mgr != nil && a.mgr.RefreshWorkspaceBranches()
+		if a.terminalColors != prevColors || a.terminalScheme != prevScheme || a.hasUnreadDoneAttention() || branchChanged {
 			dirty = true
 		}
 	}
@@ -279,6 +280,53 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 	}
 
 	// Tier 1: Modal overlay takes priority over underlying panes.
+	if fm := a.formModal; fm != nil {
+		if fm.FocusIdx >= 0 && fm.FocusIdx < len(fm.Fields) {
+			f := &fm.Fields[fm.FocusIdx]
+			switch f.Kind {
+			case FormFieldText:
+				if f.input.Insert(text) {
+					fm.errMsg = ""
+				}
+			case FormFieldMultiline:
+				if len(f.lines) == 0 {
+					f.lines = []string{""}
+				}
+				if f.row < 0 {
+					f.row = 0
+				}
+				if f.row >= len(f.lines) {
+					f.row = len(f.lines) - 1
+				}
+				cur := []rune(f.lines[f.row])
+				col := max(0, min(f.col, len(cur)))
+				left := string(cur[:col])
+				right := string(cur[col:])
+				pasted := strings.Split(text, "\n")
+				if len(pasted) == 1 {
+					f.lines[f.row] = left + pasted[0] + right
+					f.col = len([]rune(left)) + len([]rune(pasted[0]))
+				} else {
+					f.lines[f.row] = left + pasted[0]
+					tail := pasted[len(pasted)-1] + right
+					mid := append([]string{}, pasted[1:len(pasted)-1]...)
+					mid = append(mid, tail)
+					next := make([]string, 0, len(f.lines)+len(mid))
+					next = append(next, f.lines[:f.row+1]...)
+					next = append(next, mid...)
+					next = append(next, f.lines[f.row+1:]...)
+					f.lines = next
+					f.row += len(mid)
+					f.col = len([]rune(pasted[len(pasted)-1]))
+				}
+				fm.errMsg = ""
+			}
+		}
+		if overflowed {
+			a.Toast("Large paste truncated at input limit")
+		}
+		return
+	}
 	if m := a.modal; m != nil {
 		if m.Filterable || m.OnSubmit != nil {
 			m.textInput.SyncFrom(m.Input)
@@ -346,6 +394,29 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		}
 		if overflowed {
 			a.Toast("Large paste truncated at input limit")
+		}
+
+	case FocusDiff:
+		if p.Kind != core.PaneDiff {
+			return
+		}
+		v := a.diffView(p.ID)
+		singleLine := strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
+		switch {
+		case v.tab == gitTabChanges && v.filterActive:
+			if v.filterInput.Insert(singleLine) {
+				v.filterQuery = strings.TrimSpace(v.filterInput.Value())
+				v.fileIdx = 0
+				v.fileScroll = 0
+			}
+		case v.tab == gitTabHistory && v.histFilterOn:
+			if v.histFilterInput.Insert(singleLine) {
+				v.histFilterQuery = strings.TrimSpace(v.histFilterInput.Value())
+			}
+		case v.tab == gitTabPRs && v.prSearchOn:
+			v.prSearchInput.Insert(singleLine)
+		case v.tab == gitTabIssues && v.issueSearchOn:
+			v.issueSearchInput.Insert(singleLine)
 		}
 
 	case FocusFiles:
@@ -490,6 +561,12 @@ func (a *App) handleKey(e *tcell.EventKey) {
 	name := normalizeKey(e)
 
 	// --- Tier 1: Modal Overlay ---
+	if a.formModal != nil {
+		a.setClientPrefix("")
+		a.setClientLockedPending(nil)
+		a.handleFormModalKey(e, name)
+		return
+	}
 	if a.modal != nil {
 		a.setClientPrefix("")
 		a.setClientLockedPending(nil)
@@ -1165,6 +1242,9 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		}
 	}
 
+	if a.formModal != nil {
+		return a.handleFormModalMouse(e, pressed)
+	}
 	if m := a.modal; m != nil {
 		if btns&tcell.WheelUp != 0 {
 			if m.Selected > 0 {
@@ -1672,13 +1752,50 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 				return
 			}
 			dv := a.diffView(p.ID)
-			if dv.showPR {
-				dv.prScroll = max(0, dv.prScroll+delta)
-			} else if dv.fileRect.Contains(x, y) || (dv.diffRect.W == 0 && dv.focusFiles) {
-				dv.followFiles = false
-				dv.fileScroll = max(0, dv.fileScroll+delta)
-			} else {
-				dv.scroll = max(0, dv.scroll+delta)
+			switch dv.tab {
+			case gitTabPRs:
+				if dv.prListRect.Contains(x, y) {
+					dv.prListManualScroll = true
+					dv.prListScroll = max(0, dv.prListScroll+delta)
+				} else if dv.prShowDiff {
+					dv.prDiffScroll = max(0, dv.prDiffScroll+delta)
+				} else {
+					dv.prScroll = max(0, dv.prScroll+delta)
+				}
+			case gitTabIssues:
+				if dv.issueListRect.Contains(x, y) {
+					dv.issueListManualScroll = true
+					dv.issueListScroll = max(0, dv.issueListScroll+delta)
+				} else {
+					dv.issueScroll = max(0, dv.issueScroll+delta)
+				}
+			case gitTabHistory:
+				switch {
+				case dv.histDiffRect.Contains(x, y):
+					dv.histDiffScr = max(0, dv.histDiffScr+delta)
+				case dv.histFilesRect.Contains(x, y):
+					dv.histFileManualScr = true
+					dv.histFileScr = max(0, dv.histFileScr+delta)
+				default:
+					switch dv.histSub {
+					case historySubBranches:
+						dv.histBranchManualScr = true
+						dv.histBranchScr = max(0, dv.histBranchScr+delta)
+					case historySubStashes:
+						dv.histStashManualScr = true
+						dv.histStashScr = max(0, dv.histStashScr+delta)
+					default:
+						dv.histCommitManualScr = true
+						dv.histCommitScr = max(0, dv.histCommitScr+delta)
+					}
+				}
+			default:
+				if dv.fileRect.Contains(x, y) || (dv.diffRect.W == 0 && dv.focusFiles) {
+					dv.followFiles = false
+					dv.fileScroll = max(0, dv.fileScroll+delta)
+				} else {
+					dv.scroll = max(0, dv.scroll+delta)
+				}
 			}
 		case core.PaneFiles:
 			if delta == 0 {

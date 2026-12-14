@@ -1106,10 +1106,30 @@ func (a *App) drawBottomBar() {
 				brMark = "git:"
 				caret = " ^"
 			}
-			maxBrW := min(28, rx-x-minMiddle-2)
-			brFixedW := displayWidth(brMark) + displayWidth(caret)
+			syncSuffix := ""
+			if ws.Review != nil {
+				if gst := ws.Review.GitStatus(); gst.Ahead > 0 || gst.Behind > 0 {
+					if a.ascii {
+						if gst.Ahead > 0 {
+							syncSuffix += fmt.Sprintf(" +%d", gst.Ahead)
+						}
+						if gst.Behind > 0 {
+							syncSuffix += fmt.Sprintf(" -%d", gst.Behind)
+						}
+					} else {
+						if gst.Ahead > 0 {
+							syncSuffix += fmt.Sprintf(" ↑%d", gst.Ahead)
+						}
+						if gst.Behind > 0 {
+							syncSuffix += fmt.Sprintf(" ↓%d", gst.Behind)
+						}
+					}
+				}
+			}
+			maxBrW := min(34, rx-x-minMiddle-2)
+			brFixedW := displayWidth(brMark) + displayWidth(syncSuffix) + displayWidth(caret)
 			if maxBrW >= brFixedW+2 {
-				brLabel := " " + brMark + a.fit(branch, maxBrW-brFixedW) + caret + " "
+				brLabel := " " + brMark + a.fit(branch, maxBrW-brFixedW) + syncSuffix + caret + " "
 				bw := displayWidth(brLabel)
 				if rx-bw >= x+minMiddle {
 					rx -= bw
