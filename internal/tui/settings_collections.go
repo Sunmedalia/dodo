@@ -74,7 +74,7 @@ func (a *App) buildEndpointsConfigItems(v *configPaneView) []configItem {
 			id:         "provider.add",
 			category:   "Providers",
 			label:      "+ Add Custom Provider…",
-			detail:     "Create a custom LLM provider (ID, protocol, BaseURL, API key, default model)",
+			detail:     "Add custom endpoint",
 			badge:      "Add " + navGlyph,
 			badgeStyle: "accent",
 			keywords:   "add new custom provider endpoint baseurl api openai anthropic gemini openrouter vllm proxy llm",
@@ -141,10 +141,10 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 		idBadge, idStyle = strings.TrimSpace(d.id), "accent"
 	}
 	urlBadge, urlStyle := "required", "warning"
-	urlDetail := "API endpoint URL (e.g. https://openrouter.ai/api/v1, https://api.example.com/v1)"
+	urlDetail := "API endpoint URL"
 	if strings.TrimSpace(d.baseURL) != "" {
 		urlBadge, urlStyle = "Edit", "accent"
-		urlDetail = strings.TrimSpace(d.baseURL) + " · Enter to edit"
+		urlDetail = strings.TrimSpace(d.baseURL)
 	}
 	keyBadge, keyStyle := "(optional)", "muted"
 	if strings.TrimSpace(d.apiKey) != "" {
@@ -159,16 +159,13 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 		}
 	}
 	createBadge, createStyle := "Fill ID & URL", "warning"
-	createDetail := "Enter Provider ID and Base URL above, then press Enter to create"
+	createDetail := "Fill ID & URL first"
 	if canCreate && needsInsecureHTTP {
 		createBadge, createStyle = "Enable HTTP", "warning"
-		createDetail = "Enable 'Allow Insecure HTTP (LAN)' above to create a plain http:// LAN endpoint"
+		createDetail = "Enable LAN HTTP above"
 	} else if canCreate {
 		createBadge, createStyle = "Create", "success"
-		createDetail = fmt.Sprintf("Save %s (%s → %s)", strings.TrimSpace(d.id), d.kind, strings.TrimSpace(d.baseURL))
-		if strings.TrimSpace(d.defaultModel) != "" {
-			createDetail += " · model: " + strings.TrimSpace(d.defaultModel)
-		}
+		createDetail = fmt.Sprintf("Save %s (%s)", strings.TrimSpace(d.id), d.kind)
 	}
 
 	return []configItem{
@@ -176,7 +173,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			id:         "newProvider.id",
 			category:   "Providers",
 			label:      "Provider ID",
-			detail:     "Unique identifier (e.g. openrouter, siliconflow, vllm, my-api)",
+			detail:     "Unique ID",
 			badge:      idBadge,
 			badgeStyle: idStyle,
 			action: func() {
@@ -200,7 +197,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			id:         "newProvider.kind",
 			category:   "Providers",
 			label:      "Protocol Kind",
-			detail:     "Wire protocol: openai-chat ↔ openai-responses ↔ anthropic ↔ gemini",
+			detail:     "API format",
 			badge:      d.kind,
 			badgeStyle: "accent",
 			action: func() {
@@ -248,7 +245,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			id:         "newProvider.defaultModel",
 			category:   "Providers",
 			label:      "Default Model",
-			detail:     "Model ID to use (e.g. anthropic/claude-sonnet-4, gpt-4o, qwen3:32b)",
+			detail:     "Default model ID",
 			badge:      fallback(strings.TrimSpace(d.defaultModel), "(optional)"),
 			badgeStyle: "accent",
 			action: func() {
@@ -267,7 +264,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			id:         "newProvider.apiKey",
 			category:   "Providers",
 			label:      "API Key (Secret)",
-			detail:     "Saved securely to 0600 secrets store (leave empty for local/keyless endpoints)",
+			detail:     "Stored in secrets",
 			badge:      keyBadge,
 			badgeStyle: keyStyle,
 			action: func() {
@@ -287,7 +284,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			id:         "newProvider.apiKeyEnv",
 			category:   "Providers",
 			label:      "API Key Env Variable",
-			detail:     "Optional env var checked before stored secret (e.g. OPENROUTER_API_KEY)",
+			detail:     "Env var name",
 			badge:      fallback(strings.TrimSpace(d.apiKeyEnv), "(none)"),
 			badgeStyle: "muted",
 			action: func() {
@@ -311,7 +308,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			id:         "newProvider.name",
 			category:   "Providers",
 			label:      "Display Name",
-			detail:     "Optional friendly label shown in pickers (defaults to Provider ID)",
+			detail:     "Picker label",
 			badge:      fallback(strings.TrimSpace(d.name), fallback(strings.TrimSpace(d.id), "(auto)")),
 			badgeStyle: "muted",
 			action: func() {
@@ -330,7 +327,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			id:         "newProvider.allowInsecureHTTP",
 			category:   "Providers",
 			label:      "Allow Insecure HTTP (LAN)",
-			detail:     "Permit plain http:// for trusted private LAN endpoints (never remote internet)",
+			detail:     "Allow plain http:// on LAN",
 			badge:      boolBadge(d.allowInsecureHTTP),
 			badgeStyle: boolBadgeStyle(d.allowInsecureHTTP),
 			action: func() {
@@ -341,7 +338,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			id:         "newProvider.setAsActive",
 			category:   "Providers",
 			label:      "Set as Active Provider",
-			detail:     "Switch Dodo Agent to this provider & default model immediately on create",
+			detail:     "Activate on create",
 			badge:      boolBadge(d.setAsActive),
 			badgeStyle: boolBadgeStyle(d.setAsActive),
 			action: func() {
@@ -501,14 +498,14 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 	// Keep item 0 as "Base URL" for backward compatibility with navigation tests.
 	_, keySrc := config.ResolveProviderAPIKey(pID, pc, a.cfg.AgentSecrets)
 	keyBadge, keyStyle := "missing", "muted"
-	keyDetail := "Saved in 0600 secrets store · Enter to set or clear"
+	keyDetail := "Stored in secrets"
 	if keySrc != "" {
 		keyBadge, keyStyle = keySrc, "success"
 		if keySrc == "secrets" && a.cfg.SecretBackend == "keychain" {
 			keyBadge = "keychain"
 		}
 		if strings.HasPrefix(keySrc, "env:") && strings.TrimSpace(a.cfg.AgentSecrets[pID]) != "" {
-			keyDetail = "Env overrides stored secret · Enter to edit stored secret"
+			keyDetail = "Env overrides stored"
 		}
 	} else if pID == "ollama" {
 		keyBadge, keyStyle = "local", "accent"
@@ -527,7 +524,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".baseURL",
 			category:   "Providers",
 			label:      "Base URL",
-			detail:     fallback(pc.BaseURL, "(default)") + " · Enter to edit",
+			detail:     fallback(pc.BaseURL, "(default)"),
 			badge:      "Edit",
 			badgeStyle: "accent",
 			action: func() {
@@ -588,7 +585,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".setActive",
 			category:   "Providers",
 			label:      "Use as Active Provider",
-			detail:     "Switch Dodo Agent to " + pID + " (uses default model or first configured model)",
+			detail:     "Switch active provider",
 			badge:      boolBadge(isActiveProvider),
 			badgeStyle: boolBadgeStyle(isActiveProvider),
 			action: func() {
@@ -630,7 +627,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".name",
 			category:   "Providers",
 			label:      "Display Name",
-			detail:     "Friendly name shown in pickers",
+			detail:     "Picker label",
 			badge:      pc.EffectiveName(pID),
 			badgeStyle: "muted",
 			action: func() {
@@ -654,7 +651,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".allowInsecureHTTP",
 			category:   "Providers",
 			label:      "Allow Insecure HTTP (LAN)",
-			detail:     "Permit plain http:// for trusted private LAN endpoints (never remote internet)",
+			detail:     "Allow plain http:// on LAN",
 			badge:      boolBadge(pc.AllowInsecureHTTP),
 			badgeStyle: boolBadgeStyle(pc.AllowInsecureHTTP),
 			action: func() {
@@ -670,7 +667,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".enabled",
 			category:   "Providers",
 			label:      "Provider Enabled",
-			detail:     "Enable or disable this provider in model pickers & auto-selection",
+			detail:     "Show in model pickers",
 			badge:      boolBadge(!pc.Disabled),
 			badgeStyle: boolBadgeStyle(!pc.Disabled),
 			action: func() {
@@ -686,7 +683,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".kind",
 			category:   "Providers",
 			label:      "Protocol Kind",
-			detail:     "Wire protocol: anthropic ↔ openai-chat ↔ openai-responses ↔ gemini",
+			detail:     "API format",
 			badge:      fallback(pc.Kind, "openai-chat"),
 			badgeStyle: "accent",
 			action: func() {
@@ -709,7 +706,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".apiKeyEnv",
 			category:   "Providers",
 			label:      "API Key Env Variable",
-			detail:     "Environment variable name checked before stored secrets",
+			detail:     "Env var name",
 			badge:      fallback(pc.APIKeyEnv, "(none)"),
 			badgeStyle: "muted",
 			action: func() {
@@ -733,7 +730,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".defaultModel",
 			category:   "Providers",
 			label:      "Default Model",
-			detail:     "Default model ID when this provider is selected",
+			detail:     "Default model ID",
 			badge:      fallback(pc.DefaultModel, "(unset)"),
 			badgeStyle: "accent",
 			action: func() {
@@ -771,7 +768,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".timeoutSec",
 			category:   "Providers",
 			label:      "HTTP Timeout (sec)",
-			detail:     "0 = default 180s (10..600s)",
+			detail:     "0 = 180s default",
 			badge:      fmt.Sprintf("%ds", pc.EffectiveTimeoutSec()),
 			badgeStyle: "muted",
 			action: func() {
@@ -799,7 +796,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".contextWindow",
 			category:   "Providers",
 			label:      "Provider Context Window / Max Output",
-			detail:     fmt.Sprintf("Context=%s · MaxOut=%s (Enter sets '<ctx> <maxOut>', 0=default)", formatOptionalTokens(pc.ContextWindow), formatOptionalTokens(pc.MaxOutputTokens)),
+			detail:     fmt.Sprintf("Ctx %s · Out %s", formatOptionalTokens(pc.ContextWindow), formatOptionalTokens(pc.MaxOutputTokens)),
 			badge:      formatOptionalTokens(pc.ContextWindow),
 			badgeStyle: "muted",
 			action: func() {
@@ -844,7 +841,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".headers",
 			category:   "Providers",
 			label:      "Custom HTTP Headers",
-			detail:     "Supports ${env:VAR} and ${secret:KEY} expansion (e.g. Authorization, x-api-key)",
+			detail:     "Extra request headers",
 			badge:      fmt.Sprintf("%d header(s) %s", len(pc.Headers), navGlyph),
 			badgeStyle: "muted",
 			action:     func() { v.push(configPageFrame{kind: configPageProviderHeaders, providerID: pID}) },
@@ -853,7 +850,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".models",
 			category:   "Providers",
 			label:      "Configured Models",
-			detail:     "Add, edit context/output limits, or remove per-provider models",
+			detail:     "Manage provider models",
 			badge:      fmt.Sprintf("%d model(s) %s", len(pc.Models), navGlyph),
 			badgeStyle: "muted",
 			action:     func() { v.push(configPageFrame{kind: configPageProviderModels, providerID: pID}) },
@@ -862,7 +859,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".customModel",
 			category:   "Providers",
 			label:      "+ Set Custom Model ID…",
-			detail:     "Add & switch to any model ID for " + pID,
+			detail:     "Set model ID",
 			badge:      "Custom",
 			badgeStyle: "accent",
 			action:     func() { a.startConfigCustomModelEdit(v, ag, pID) },
@@ -871,7 +868,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".fetch",
 			category:   "Providers",
 			label:      "↻ Fetch Live Models…",
-			detail:     "Query " + pID + " /models endpoint and jump to Model picker",
+			detail:     "Query /models API",
 			badge:      "Live",
 			badgeStyle: "accent",
 			action: func() {
@@ -885,7 +882,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			id:         "provider." + pID + ".delete",
 			category:   "Providers",
 			label:      "× Delete Custom Provider…",
-			detail:     "Remove custom provider " + pID + " from config",
+			detail:     "Remove from config",
 			badge:      "Delete",
 			badgeStyle: "warning",
 			action: func() {
@@ -917,7 +914,7 @@ func (a *App) buildProviderHeadersConfigItems(v *configPaneView, pID string) []c
 		v,
 		"Providers",
 		pID+" HTTP Header",
-		"Format: Header-Name=Value (supports ${env:VAR} and ${secret:KEY})",
+		"Header=Value",
 		pc.Headers,
 		func(next map[string]string) error {
 			return a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
@@ -1034,7 +1031,7 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 		id:         "provider." + pID + ".model.add",
 		category:   "Providers",
 		label:      "+ Add Model Entry…",
-		detail:     "Format: <modelID> [contextWindow] [maxOutputTokens]",
+		detail:     "<modelID> [ctx] [maxOut]",
 		badge:      "Add",
 		badgeStyle: "accent",
 		action: func() {
@@ -1137,7 +1134,7 @@ func (a *App) buildAgentsConfigItems(v *configPaneView) []configItem {
 		id:         "agent.add",
 		category:   "ACP Agents",
 		label:      "+ Add Custom ACP Agent…",
-		detail:     "Format: <id> <command> [args…] (e.g. myagent my-acp-bin --stdio)",
+		detail:     "<id> <cmd> [args…]",
 		badge:      "Add",
 		badgeStyle: "accent",
 		action: func() {
@@ -1208,7 +1205,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".setDefault",
 			category:   "ACP Agents",
 			label:      "Set as Default Agent",
-			detail:     "Use " + aid + " for newly created Agent panes & workspaces",
+			detail:     "Default for new panes",
 			badge:      boolBadge(a.cfg.DefaultAgent == aid),
 			badgeStyle: boolBadgeStyle(a.cfg.DefaultAgent == aid),
 			action: func() {
@@ -1223,7 +1220,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".enabled",
 			category:   "ACP Agents",
 			label:      "Enabled",
-			detail:     "Enable or disable this external ACP agent",
+			detail:     "Enable ACP agent",
 			badge:      boolBadge(!ag.Disabled),
 			badgeStyle: boolBadgeStyle(!ag.Disabled),
 			action: func() {
@@ -1239,7 +1236,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".name",
 			category:   "ACP Agents",
 			label:      "Display Name",
-			detail:     "Friendly label shown in pickers and headers",
+			detail:     "Picker label",
 			badge:      ag.EffectiveName(aid),
 			badgeStyle: "muted",
 			action: func() {
@@ -1262,7 +1259,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".command",
 			category:   "ACP Agents",
 			label:      "Command",
-			detail:     fallback(ag.Command, "(unset)") + " · Enter to edit",
+			detail:     fallback(ag.Command, "(unset)"),
 			badge:      "Edit",
 			badgeStyle: "accent",
 			action: func() {
@@ -1319,7 +1316,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".env",
 			category:   "ACP Agents",
 			label:      "Environment Variables",
-			detail:     "Subprocess env vars (supports ${env:VAR} and ${secret:KEY})",
+			detail:     "Subprocess env vars",
 			badge:      fmt.Sprintf("%d var(s) %s", len(ag.Env), navGlyph),
 			badgeStyle: "muted",
 			action:     func() { v.push(configPageFrame{kind: configPageAgentEnv, agentID: aid}) },
@@ -1328,7 +1325,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".sensitiveFilePolicy",
 			category:   "ACP Agents",
 			label:      "Sensitive File Policy",
-			detail:     "Cycle confirm → block → allow for .env / secrets / SSH files",
+			detail:     "Policy for .env / keys",
 			badge:      sens,
 			badgeStyle: "accent",
 			action: func() {
@@ -1347,7 +1344,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".permissionTimeout",
 			category:   "ACP Agents",
 			label:      "Permission Timeout (sec)",
-			detail:     "0 = default 600s (30..3600s)",
+			detail:     "0 = 600s default",
 			badge:      fmt.Sprintf("%ds", ag.EffectivePermissionTimeoutSec()),
 			badgeStyle: "muted",
 			action: func() {
@@ -1375,7 +1372,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".initTimeout",
 			category:   "ACP Agents",
 			label:      "Init Handshake Timeout (sec)",
-			detail:     "0 = default 20s (5..120s)",
+			detail:     "0 = 20s default",
 			badge:      fmt.Sprintf("%ds", ag.EffectiveInitTimeoutSec()),
 			badgeStyle: "muted",
 			action: func() {
@@ -1403,7 +1400,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".enableFS",
 			category:   "ACP Agents",
 			label:      "Enable Filesystem Capability",
-			detail:     "Allow ACP agent to read/write files through Dodo host",
+			detail:     "Allow file access",
 			badge:      boolBadge(ag.FSEnabled()),
 			badgeStyle: boolBadgeStyle(ag.FSEnabled()),
 			action: func() {
@@ -1419,7 +1416,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".enableTerminal",
 			category:   "ACP Agents",
 			label:      "Enable Terminal Capability",
-			detail:     "Allow ACP agent to execute commands through Dodo host",
+			detail:     "Allow shell commands",
 			badge:      boolBadge(ag.TerminalEnabled()),
 			badgeStyle: boolBadgeStyle(ag.TerminalEnabled()),
 			action: func() {
@@ -1435,7 +1432,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".requireTermPerm",
 			category:   "ACP Agents",
 			label:      "Require Terminal Permission",
-			detail:     "Prompt before executing unprompted ACP terminal commands",
+			detail:     "Confirm shell commands",
 			badge:      boolBadge(ag.RequiresTerminalPermission()),
 			badgeStyle: boolBadgeStyle(ag.RequiresTerminalPermission()),
 			action: func() {
@@ -1451,7 +1448,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".inheritHooks",
 			category:   "ACP Agents",
 			label:      "Inherit Native Lifecycle Hooks",
-			detail:     "Also run nativeAgent.hooks around this ACP agent's host tool calls",
+			detail:     "Run global hooks too",
 			badge:      boolBadge(ag.InheritHooks),
 			badgeStyle: boolBadgeStyle(ag.InheritHooks),
 			action: func() {
@@ -1467,7 +1464,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".hooks",
 			category:   "ACP Agents",
 			label:      "Per-Agent Lifecycle Hooks",
-			detail:     "Manage hooks specific to " + aid,
+			detail:     "Agent hooks",
 			badge:      fmt.Sprintf("%d hook(s) %s", len(ag.Hooks), navGlyph),
 			badgeStyle: "muted",
 			action:     func() { v.push(configPageFrame{kind: configPageAgentHooks, agentID: aid}) },
@@ -1478,7 +1475,7 @@ func (a *App) buildAgentDetailConfigItems(v *configPaneView, aid string) []confi
 			id:         "agent." + aid + ".delete",
 			category:   "ACP Agents",
 			label:      "× Delete Custom ACP Agent…",
-			detail:     "Remove " + aid + " from config.agents",
+			detail:     "Remove from config",
 			badge:      "Delete",
 			badgeStyle: "warning",
 			action: func() {
@@ -1505,7 +1502,7 @@ func (a *App) buildAgentEnvConfigItems(v *configPaneView, aid string) []configIt
 		v,
 		"ACP Agents",
 		aid+" Env",
-		"Format: KEY=VALUE (supports ${env:VAR} and ${secret:KEY})",
+		"KEY=VALUE",
 		ag.Env,
 		func(next map[string]string) error {
 			return a.persistAgentsConfig(func(m map[string]config.AgentConfig) error {
@@ -1528,7 +1525,7 @@ func (a *App) buildAgentHooksConfigItems(v *configPaneView, aid string) []config
 			id:         fmt.Sprintf("agent.%s.hook.%d", aid, idx),
 			category:   "ACP Agents",
 			label:      fmt.Sprintf("%s (%s)", h.Event, fallback(h.MatchTool, "*")),
-			detail:     h.Command + " " + formatArgsJSON(h.Args) + " · Enter to toggle/delete",
+			detail:     h.Command + " " + formatArgsJSON(h.Args),
 			badge:      boolBadge(!h.Disabled),
 			badgeStyle: boolBadgeStyle(!h.Disabled),
 			action: func() {
@@ -1583,7 +1580,7 @@ func (a *App) buildAgentHooksConfigItems(v *configPaneView, aid string) []config
 		id:         "agent." + aid + ".hook.add",
 		category:   "ACP Agents",
 		label:      "+ Add Agent Hook…",
-		detail:     "Format: <PreToolUse|PostToolUse|PostEdit|Stop> <command> [args…]",
+		detail:     "<event> <cmd> [args…]",
 		badge:      "Add",
 		badgeStyle: "accent",
 		action: func() {
@@ -1741,7 +1738,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 			id:         "mcp.add.stdio",
 			category:   "MCP",
 			label:      "+ Add Stdio MCP Server…",
-			detail:     "Format: <name> <command> [args…] (e.g. fs npx -y @modelcontextprotocol/server-filesystem .)",
+			detail:     "<name> <cmd> [args…]",
 			badge:      "Add stdio",
 			badgeStyle: "accent",
 			action: func() {
@@ -1790,7 +1787,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 			id:         "mcp.add.http",
 			category:   "MCP",
 			label:      "+ Add HTTP MCP Server…",
-			detail:     "Format: <name> <https://url> (Streamable HTTP JSON-RPC)",
+			detail:     "<name> <https://url>",
 			badge:      "Add http",
 			badgeStyle: "accent",
 			action: func() {
@@ -2258,7 +2255,7 @@ func (a *App) buildMCPEnvConfigItems(v *configPaneView, mcpID string) []configIt
 		v,
 		"MCP",
 		"MCP "+mcpID+" Env",
-		"Format: KEY=VALUE (supports ${env:VAR} and ${secret:KEY})",
+		"KEY=VALUE",
 		srv.Env,
 		func(next map[string]string) error {
 			return a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
@@ -2280,7 +2277,7 @@ func (a *App) buildMCPHeadersConfigItems(v *configPaneView, mcpID string) []conf
 		v,
 		"MCP",
 		"MCP "+mcpID+" Header",
-		"Format: Header-Name=Value (supports ${env:VAR} and ${secret:KEY})",
+		"Header=Value",
 		srv.Headers,
 		func(next map[string]string) error {
 			return a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
@@ -2465,7 +2462,7 @@ func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
 			id:         "extraPaths." + p,
 			category:   "General",
 			label:      shortenHomePath(p),
-			detail:     "Enter removes this directory from extraPaths",
+			detail:     "Enter removes",
 			badge:      "Remove",
 			badgeStyle: "warning",
 			modified:   true,
@@ -2490,7 +2487,7 @@ func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
 		id:         "extraPaths.add",
 		category:   "General",
 		label:      "+ Add PATH Directory…",
-		detail:     "e.g. /opt/homebrew/bin, ~/.local/bin, ~/.cargo/bin",
+		detail:     "Add bin directory",
 		badge:      "Add",
 		badgeStyle: "accent",
 		action: func() {
@@ -2532,7 +2529,7 @@ func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
 			id:         "tools." + tid,
 			category:   "General",
 			label:      tid,
-			detail:     shortenHomePath(target) + " · Enter to remove",
+			detail:     shortenHomePath(target),
 			badge:      "Remove",
 			badgeStyle: "warning",
 			modified:   true,
@@ -2552,7 +2549,7 @@ func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
 		id:         "tools.add",
 		category:   "General",
 		label:      "+ Set Tool Override…",
-		detail:     "Format: <toolID> <path|command> (e.g. git /opt/homebrew/bin/git, acp:claude ~/bin/claude-acp)",
+		detail:     "<toolID> <path|cmd>",
 		badge:      "Add",
 		badgeStyle: "accent",
 		action: func() {
@@ -2588,9 +2585,9 @@ func (a *App) buildTrustedFoldersConfigItems(v *configPaneView) []configItem {
 	items := make([]configItem, 0, len(a.cfg.TrustedFolders)+1)
 	for _, tf := range a.cfg.TrustedFolders {
 		folder := tf
-		detail := "Enter removes from trustedFolders"
+		detail := "Trusted folder"
 		if wsRoot != "" && config.IsLocalFolderTrusted([]string{folder}, wsRoot) {
-			detail = "Grants trust to current workspace · Enter removes"
+			detail = "Matches workspace"
 		}
 		items = append(items, configItem{
 			id:         "trustedFolders." + folder,
@@ -2619,7 +2616,7 @@ func (a *App) buildTrustedFoldersConfigItems(v *configPaneView) []configItem {
 		id:         "trustedFolders.add",
 		category:   "General",
 		label:      "+ Add Trusted Folder…",
-		detail:     "Trust a directory (and its subdirectories) for project hooks, MCP, and tools",
+		detail:     "Trust project directory",
 		badge:      "Add",
 		badgeStyle: "accent",
 		action: func() {
@@ -2668,7 +2665,7 @@ func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
 			id:         "skills.disableCompatDirs",
 			category:   "Skills",
 			label:      "Disable Compat Directories",
-			detail:     "Skip .claude/skills & .agents/skills auto-discovery (only load .dodo/skills & extraDirs)",
+			detail:     "Skip .claude / .agents",
 			badge:      boolBadge(sk.DisableCompatDirs),
 			badgeStyle: boolBadgeStyle(sk.DisableCompatDirs),
 			modified:   sk.DisableCompatDirs,
@@ -2689,7 +2686,7 @@ func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
 			id:         "skills.extraDirs",
 			category:   "Skills",
 			label:      "Extra Skill Directories",
-			detail:     "Comma-separated directories scanned for SKILL.md files",
+			detail:     "Additional skill paths",
 			badge:      extraLabel,
 			badgeStyle: "muted",
 			modified:   len(sk.ExtraDirs) > 0,
@@ -2803,7 +2800,7 @@ func (a *App) buildStringMapItems(
 			id:         category + ".kv." + key,
 			category:   category,
 			label:      key,
-			detail:     shownVal + " · Enter edits (empty removes)",
+			detail:     shownVal,
 			badge:      "Edit",
 			badgeStyle: "muted",
 			modified:   true,

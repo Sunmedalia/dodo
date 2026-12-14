@@ -535,3 +535,85 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 		t.Fatalf("expected project custom provider kind/baseURL preserved, got %+v", got)
 	}
 }
+
+func TestSettingsConciseDetailsAndBadgeSpacing(t *testing.T) {
+	app, _, _ := newSettingsTestApp(t, `{}`)
+	app.openConfigPane()
+	ws := app.mgr.ActiveWorkspace()
+	cfgPane := ws.ActivePane()
+	cv := app.configView(cfgPane.ID)
+
+	checkConcise := func(pageName string, skipIDs map[string]bool) {
+		t.Helper()
+		for _, it := range app.buildConfigItems(cv, cfgPane.ID) {
+			if skipIDs[it.id] {
+				continue
+			}
+			if w := displayWidth(it.detail); w > 32 {
+				t.Fatalf("%s item %q detail too verbose (%d cols): %q", pageName, it.id, w, it.detail)
+			}
+		}
+	}
+
+	// Root settings descriptions should stay short and scannable (no verbose prose paragraphs).
+	checkConcise("root", map[string]bool{"action.reload": true})
+
+	// Key sub-pages (General, Display, Safety, Theme controls) should also stay concise.
+	for _, page := range []struct {
+		name string
+		kind configPageKind
+	}{
+		{"general", configPageGeneral},
+		{"display", configPageDisplay},
+		{"safety", configPageSafety},
+		{"theme", configPageTheme},
+	} {
+		cv.push(configPageFrame{kind: page.kind})
+		for _, it := range app.buildConfigItems(cv, cfgPane.ID) {
+			if strings.HasPrefix(it.id, "theme.preset.") || it.id == "trust.current" || it.id == "configFile" {
+				continue // dynamic paths / preset descriptions live outside static labels
+			}
+			if w := displayWidth(it.detail); w > 32 {
+				t.Fatalf("%s item %q detail too verbose (%d cols): %q", page.name, it.id, w, it.detail)
+			}
+		}
+		cv.pop()
+	}
+
+	// New Custom Provider form descriptions should stay concise and leave >=2 spaces before badges.
+	cv.openNewProviderPage()
+	checkConcise("newProvider", nil)
+
+	// Render into a narrow pane where a long label+detail truncates and verify 2-cell gap before badge.
+	scr, ok := app.screen.(tcell.Screen)
+	if !ok {
+		t.Fatalf("expected app.screen to implement tcell.Screen")
+	}
+	app.Draw()
+	scr.Clear()
+	narrow := core.Rect{X: 0, Y: 0, W: 44, H: 18}
+	app.drawConfigPane(ws, cfgPane, narrow, true)
+	txt := screenText(scr)
+	// Verify truncated item rows leave >= 2 blank spaces before right-side badges.
+	checkedTruncatedRow := false
+	for _, line := range strings.Split(txt, "\n") {
+		if strings.Contains(line, "Enter edit") {
+			continue // bottom help footer has no right-side badge
+		}
+		if !strings.Contains(line, " · ") && !strings.Contains(line, " | ") {
+			continue
+		}
+		idx := strings.Index(line, "…")
+		if idx < 0 {
+			continue
+		}
+		checkedTruncatedRow = true
+		rest := line[idx+len("…"):]
+		if !strings.HasPrefix(rest, "  ") {
+			t.Fatalf("expected >=2 spaces after ellipsis before badge, got line: %q", line)
+		}
+	}
+	if !checkedTruncatedRow {
+		t.Fatalf("expected at least one truncated item row in narrow settings pane:\n%s", txt)
+	}
+}

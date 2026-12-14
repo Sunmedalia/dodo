@@ -55,7 +55,7 @@ func (a *App) rootHooksSummaryItem(v *configPaneView, navGlyph string) configIte
 		id:         "page.hooks",
 		category:   "Hooks",
 		label:      "Agent Hooks (Harnesses)",
-		detail:     "External harnesses (Claude, Gemini, Codex, Cursor, OpenCode, Pi, AGY) & dodo lifecycle hooks",
+		detail:     "External CLI bridges",
 		badge:      badge + " " + navGlyph,
 		badgeStyle: bStyle,
 		keywords:   "hooks claude gemini codex cursor opencode pi agy harness lifecycle",
@@ -71,14 +71,14 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		a.refreshConfigHarnesses(v)
 	}
 	scope := "user"
-	scopeDetail := "Global user settings (~/.claude, ~/.gemini, ~/.codex, ~/.cursor, ~/.pi, ~/.config/opencode) · Enter toggles project"
+	scopeDetail := "User-wide (~/.claude, etc.)"
 	if v.hookProjectScope {
 		scope = "project"
 		wsRoot := "."
 		if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
 			wsRoot = shortenHomePath(ws.Root)
 		}
-		scopeDetail = fmt.Sprintf("Project-local settings (%s) · Enter toggles user", wsRoot)
+		scopeDetail = fmt.Sprintf("Project (%s)", wsRoot)
 	}
 
 	items := []configItem{
@@ -198,7 +198,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			id:         "hooks.repairAll",
 			category:   "Hooks",
 			label:      fmt.Sprintf("! Repair Outdated Hooks (%d)", repairCount),
-			detail:     fmt.Sprintf("Upgrade invalid matchers & resolve dodo binary path in %s scope", scope),
+			detail:     fmt.Sprintf("Fix outdated hooks (%s)", scope),
 			badge:      "Repair All",
 			badgeStyle: "warning",
 			action: func() {
@@ -231,7 +231,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			id:         "hooks.installAll",
 			category:   "Hooks",
 			label:      fmt.Sprintf("+ Install Hooks for All Detected (%d)", pendingInstall),
-			detail:     fmt.Sprintf("Install Dodo hooks for all detected harnesses in %s scope", scope),
+			detail:     fmt.Sprintf("Install all detected (%s)", scope),
 			badge:      "Install All",
 			badgeStyle: "accent",
 			action: func() {
@@ -263,7 +263,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			id:         "hooks.test",
 			category:   "Hooks",
 			label:      fmt.Sprintf("▶ Test Installed Hooks (%d)", hookedCount),
-			detail:     fmt.Sprintf("Verify config schema, dodo binary path, and daemon status in %s scope", scope),
+			detail:     fmt.Sprintf("Run hook diagnostics (%s)", scope),
 			badge:      "Test",
 			badgeStyle: "accent",
 			action: func() {
@@ -280,7 +280,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			id:         "hooks.uninstallAll",
 			category:   "Hooks",
 			label:      fmt.Sprintf("× Uninstall All Dodo Hooks (%d)", hookedCount),
-			detail:     fmt.Sprintf("Preview & confirm removing Dodo hooks from all hooked harnesses (%s scope)", scope),
+			detail:     fmt.Sprintf("Remove all hooks (%s)", scope),
 			badge:      "Uninstall All",
 			badgeStyle: "warning",
 			action: func() {
@@ -292,7 +292,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		id:         "hooks.rescan",
 		category:   "Hooks",
 		label:      "↻ Rescan Installed Harnesses",
-		detail:     "Re-probe PATH, extraPaths, and hook settings files on this machine",
+		detail:     "Re-detect CLI tools",
 		badge:      "Rescan",
 		badgeStyle: "muted",
 		action: func() {
@@ -354,7 +354,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		id:         "hooks.native.add",
 		category:   "Hooks",
 		label:      "+ Add Dodo Lifecycle Hook…",
-		detail:     "Create a PreToolUse / PostToolUse / PostEdit / Stop shell hook in config.json",
+		detail:     "Add shell hook",
 		badge:      "Add Hook",
 		badgeStyle: "accent",
 		action: func() {

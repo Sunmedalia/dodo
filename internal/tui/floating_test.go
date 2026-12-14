@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"dodo/internal/core"
@@ -106,4 +108,26 @@ func TestFloatingPopupConcurrentMutationsAndDrawRaceFree(t *testing.T) {
 		app.Draw()
 	}
 	<-done
+}
+
+func TestFloatingPopupSpawnErrorStaysVisibleWithErrorBadge(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 110, 32)
+	fp, err := app.mgr.OpenOrTogglePopup(core.PopupOptions{Title: "broken"})
+	if err != nil || fp == nil || fp.Pane == nil {
+		t.Fatalf("OpenOrTogglePopup failed: %v", err)
+	}
+	tab := fp.Pane.ActiveTerminal()
+	tab.SetExited(0, errors.New("shell not found"))
+
+	app.Draw()
+	if app.mgr.ActiveFloatingPane() == nil {
+		t.Fatal("expected popup with spawn error (exitCode=0, exitErr!=nil) to stay open instead of silently closing")
+	}
+	txt := screenText(scr)
+	if strings.Contains(txt, "exit(0)") {
+		t.Fatalf("expected error badge instead of exit(0) on spawn error:\n%s", txt)
+	}
+	if !strings.Contains(txt, "Terminal error: shell not found") {
+		t.Fatalf("expected spawn error message rendered in popup:\n%s", txt)
+	}
 }

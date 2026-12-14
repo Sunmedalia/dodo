@@ -884,18 +884,26 @@ func TestCloseLastWorkspaceAndPaneSkipConfirm(t *testing.T) {
 }
 
 func TestSidebarDragResizeClampedAndHide(t *testing.T) {
-	app, _, _, _ := newTestApp(t, 140, 40)
+	app, scr, _, _ := newTestApp(t, 140, 40)
 	app.Draw()
 	if app.sidebarRect.W != sidebarDefaultWidth || app.sidebarDivider.X != sidebarDefaultWidth {
 		t.Fatalf("expected initial sidebar width %d and divider at x=%d, got rect=%+v div=%+v",
 			sidebarDefaultWidth, sidebarDefaultWidth, app.sidebarRect, app.sidebarDivider)
 	}
+	// When idle, the divider column is a clean breathing gutter (no duplicate vertical bar).
+	if ch, _, _ := scr.Get(app.sidebarDivider.X, app.sidebarDivider.Y+2); ch != " " && ch != "" {
+		t.Fatalf("expected clean breathing gutter at idle sidebar divider, got %q", ch)
+	}
 
-	// Start dragging the sidebar vertical divider.
+	// Start dragging the sidebar vertical divider -> active resize guide lights up.
 	divX, divY := app.sidebarDivider.X, app.sidebarDivider.Y+2
 	app.HandleEvent(tcell.NewEventMouse(divX, divY, tcell.Button1, tcell.ModNone))
 	if !app.dragSidebar {
 		t.Fatal("expected mouse press on sidebar divider to start sidebar drag")
+	}
+	app.Draw()
+	if ch, st, _ := scr.Get(app.sidebarDivider.X, divY); ch != "│" || st != app.styles.BorderFocus {
+		t.Fatalf("expected active drag guide line │ in BorderFocus, got ch=%q st=%v", ch, st)
 	}
 
 	// Drag right to 34 -> resizes to 34.
@@ -1316,6 +1324,25 @@ func TestTerminalFaintBlendAndCursorStyle(t *testing.T) {
 	}
 	if got := vtCursorStyleToTcell(xvt.CursorBlock, false); got != tcell.CursorStyleSteadyBlock {
 		t.Fatalf("expected SteadyBlock, got %v", got)
+	}
+
+	// 5. Full CJK faint/dim ghost-text run preserves Dim across every wide glyph (including tail chars).
+	sess := terminal.NewPipeSession(io.Discard, 80, 10, nil)
+	defer sess.Close()
+	sess.Feed([]byte("> \x1b[2m推送到远程并删除分支按钮\x1b[22m"))
+	app.SetTheme("terminal-default", false)
+	for i, want := range []string{"推", "送", "到", "远", "程", "并", "删", "除", "分", "支", "按", "钮"} {
+		col := 2 + i*2
+		cell := sess.VT.CellAt(col, 0)
+		if cell == nil || cell.Content != want || cell.Width != 2 {
+			t.Fatalf("cell[%d] = %+v, want %q width 2", col, cell, want)
+		}
+		if cell.Style.Attrs&uv.AttrFaint == 0 {
+			t.Fatalf("cell[%d] (%q) lost AttrFaint in VT buffer", col, want)
+		}
+		if st := app.uvCellStyleForSession(cell.Style, sess); !st.HasDim() {
+			t.Fatalf("cell[%d] (%q) lost Dim style on terminal-default theme", col, want)
+		}
 	}
 }
 

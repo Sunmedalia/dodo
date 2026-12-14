@@ -597,7 +597,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				id:         "model.addProvider",
 				category:   "Model",
 				label:      "+ Add Custom Provider…",
-				detail:     "Configure a custom LLM provider (BaseURL, protocol, API key, model)",
+				detail:     "Add custom endpoint",
 				badge:      "Add " + navGlyph,
 				badgeStyle: "accent",
 				keywords:   "add new custom provider endpoint baseurl api openai anthropic gemini openrouter vllm proxy",
@@ -607,7 +607,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				id:         "model.manageProviders",
 				category:   "Model",
 				label:      "Manage Providers & Custom Endpoints…",
-				detail:     "Edit BaseURL, protocol, API keys, headers & custom providers",
+				detail:     "Edit providers & URLs",
 				badge:      "Providers " + navGlyph,
 				badgeStyle: "muted",
 				keywords:   "manage providers endpoints custom baseurl headers api key",
@@ -620,7 +620,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				id:         "model.custom",
 				category:   "Model",
 				label:      "+ Enter custom model ID…",
-				detail:     "Choose any provider and add/switch to a custom model ID",
+				detail:     "Set custom model ID",
 				badge:      "Custom",
 				badgeStyle: "accent",
 				keywords:   "custom model id provider",
@@ -630,7 +630,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				id:         "model.fetchLive",
 				category:   "Model",
 				label:      "↻ Fetch live models from " + targetPID + " API…",
-				detail:     "Discover latest models dynamically via /models endpoint",
+				detail:     "Query /models API",
 				badge:      "Live",
 				badgeStyle: "accent",
 				action:     func() { a.fetchConfigPaneModels(paneID, targetPID) },
@@ -643,7 +643,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 			id:         "apikey.addProvider",
 			category:   "Secrets",
 			label:      "+ Add Custom Provider…",
-			detail:     "Configure a custom LLM provider with its own BaseURL, protocol & API key",
+			detail:     "Add custom endpoint",
 			badge:      "Add " + a.navGlyph(),
 			badgeStyle: "accent",
 			keywords:   "add custom provider api key secret endpoint",
@@ -696,7 +696,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 			return []configItem{{label: "Failed to list sessions", detail: v.sessionsErr, badge: "Error", badgeStyle: "warning"}}
 		}
 		if len(v.sessions) == 0 {
-			return []configItem{{label: "No saved sessions in this workspace", detail: "Start a Dodo Agent conversation to save history automatically", badge: "Empty", badgeStyle: "muted"}}
+			return []configItem{{label: "No saved sessions in this workspace", detail: "Start a chat to save history", badge: "Empty", badgeStyle: "muted"}}
 		}
 		return choicesToConfigItems(a.buildSessionChoices(ag, v.sessions), "Sessions")
 	}
@@ -977,9 +977,9 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		}
 		a.put(inner.X+2, y, max(0, contentW-3), emptyMsg, a.styles.Muted)
 	} else {
-		sep := "  ·  "
+		sep := " · "
 		if a.ascii {
-			sep = "  |  "
+			sep = " | "
 		}
 		for row := 0; row < listH; row++ {
 			idx := cur.scroll + row
@@ -1037,6 +1037,9 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 				}
 			}
 			leftMax := max(0, contentW-badgeW-3)
+			if badgeW > 0 {
+				leftMax = max(0, contentW-badgeW-5)
+			}
 			mx := inner.X + 1
 			mkSt := rowSt.Foreground(a.palette.Accent)
 			if !isSel && it.modified {
