@@ -527,7 +527,7 @@ func TestPaneHeaderSplitButtons(t *testing.T) {
 		t.Fatalf("missing %s button on pane %d", title, p.ID)
 	}
 
-	clickSplit(agent, "◫", "Split Right")
+	clickSplit(agent, "┃", "Split Right")
 	click(app.modal.itemRect.X, app.modal.itemRect.Y+1)
 	files := ws.ActivePane()
 	if app.modal != nil || files.Kind != core.PaneFiles || ws.Layout.Axis != core.SplitHorizontal {
@@ -535,12 +535,12 @@ func TestPaneHeaderSplitButtons(t *testing.T) {
 	}
 
 	for x := agent.Rect.X; x < agent.Rect.X+agent.Rect.W; x++ {
-		if cell, _, _ := scr.Get(x, agent.Rect.Y); cell == "⊟" {
+		if cell, _, _ := scr.Get(x, agent.Rect.Y); cell == "━" {
 			t.Fatal("split buttons should only appear on the focused pane")
 		}
 	}
 	click(agent.Rect.X+4, agent.Rect.Y+3) // focus the Agent pane
-	clickSplit(agent, "⊟", "Split Down")
+	clickSplit(agent, "━", "Split Down")
 	click(app.modal.itemRect.X, app.modal.itemRect.Y)
 	left := ws.Layout.Left
 	if app.modal != nil || left == nil || left.IsLeaf() || left.Axis != core.SplitVertical ||
@@ -1500,5 +1500,44 @@ func TestInboxEmptyDirectedReplyDoesNotBroadcast(t *testing.T) {
 	}
 	if got := app.mgr.ListInbox(inbox.Filter{}); len(got) != 2 {
 		t.Fatalf("expected invalid /inbox @codex not to post any message, got %+v", got)
+	}
+}
+
+func TestPaneSplitButtonsUseFontSafeWebSSHGlyphs(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 120, 32)
+	ws := app.mgr.ActiveWorkspace()
+	// Split once so the focused pane has both split and close controls.
+	if _, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
+		t.Fatalf("SplitActive: %v", err)
+	}
+	app.Draw()
+	active := ws.ActivePane()
+	if active == nil {
+		t.Fatal("expected active pane")
+	}
+
+	readTopBorder := func() string {
+		var sb strings.Builder
+		for x := active.Rect.X; x < active.Rect.X+active.Rect.W; x++ {
+			cell, _, _ := scr.Get(x, active.Rect.Y)
+			sb.WriteString(cell)
+		}
+		return sb.String()
+	}
+
+	uniBorder := readTopBorder()
+	if strings.ContainsAny(uniBorder, "◫⊟") {
+		t.Fatalf("pane header must not use fallback-prone ◫/⊟ glyphs: %q", uniBorder)
+	}
+	if !strings.Contains(uniBorder, "[┃]─[━]─[×]") {
+		t.Fatalf("expected clean Web-SSH-safe [┃]─[━]─[×] controls in pane border, got %q", uniBorder)
+	}
+
+	// ASCII mode must degrade symmetrically without '-' blending into '---'.
+	app.ascii = true
+	app.Draw()
+	asciiBorder := readTopBorder()
+	if !strings.Contains(asciiBorder, "[|]-[-]-[x]") {
+		t.Fatalf("expected clean ASCII [|]-[-]-[x] controls in pane border, got %q", asciiBorder)
 	}
 }

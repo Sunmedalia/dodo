@@ -1185,3 +1185,42 @@ func TestUnprobedNewlyAttachedClientDoesNotFlashDark(t *testing.T) {
 		t.Fatalf("expected probed client 2 dark reply to switch to tokyo-night, got %q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
 	}
 }
+
+func TestThemePreviewModalPageDownAndCacheHit(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
+	t.Setenv("NO_COLOR", "")
+	app, _, _, _ := newTestApp(t, 120, 34)
+	app.openThemePickerModal()
+	if app.modal == nil {
+		t.Fatal("expected theme modal open")
+	}
+	if got := len(config.ThemePresets()); got < 43 {
+		t.Fatalf("expected >= 43 built-in themes, got %d", got)
+	}
+	initialPal := app.palette
+
+	// PageDown must advance selection AND live-preview immediately.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyPgDn, "", tcell.ModNone))
+	if app.modal.Selected == 0 {
+		t.Fatal("expected PageDown to advance selection")
+	}
+	pgdnPal := app.palette
+	if pgdnPal == initialPal {
+		t.Fatal("expected PageDown in theme modal to update live preview palette")
+	}
+
+	// PageUp back to 0 restores first preset via theme cache.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyPgUp, "", tcell.ModNone))
+	if app.modal.Selected != 0 || app.palette != initialPal {
+		t.Fatalf("expected PageUp back to index 0 to restore initial palette")
+	}
+	if len(app.themeCache) < 2 {
+		t.Fatalf("expected themeBuildCache to retain previewed themes, got %d entries", len(app.themeCache))
+	}
+
+	// Esc restores original config theme.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+	if app.modal != nil || app.themePreviewing {
+		t.Fatal("expected Esc to close modal and stop previewing")
+	}
+}

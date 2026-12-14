@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -325,20 +326,48 @@ func FilterToolEnv(env map[string]string) map[string]string {
 	return out
 }
 
+var frameWriteBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 4096)
+		return &b
+	},
+}
+
 // WriteFrame writes a single framed message (1-byte type + 4-byte length + payload).
 // Callers sharing a writer across goroutines must synchronize writes.
 func WriteFrame(w io.Writer, typ byte, payload []byte) error {
 	if len(payload) > maxFramePayload {
 		return fmt.Errorf("daemon frame too large: %d bytes", len(payload))
 	}
+	if len(payload) == 0 {
+		var hdr [5]byte
+		hdr[0] = typ
+		return writeAll(w, hdr[:])
+	}
+	// Coalesce header + payload into a single write syscall for typical TUI/RPC frames.
+	const maxCoalesce = 64 * 1024
+	if len(payload) <= maxCoalesce {
+		bp := frameWriteBufPool.Get().(*[]byte)
+		buf := *bp
+		need := 5 + len(payload)
+		if cap(buf) < need {
+			buf = make([]byte, need)
+		} else {
+			buf = buf[:need]
+		}
+		buf[0] = typ
+		binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
+		copy(buf[5:], payload)
+		err := writeAll(w, buf)
+		*bp = buf[:0]
+		frameWriteBufPool.Put(bp)
+		return err
+	}
 	var hdr [5]byte
 	hdr[0] = typ
 	binary.BigEndian.PutUint32(hdr[1:], uint32(len(payload)))
 	if err := writeAll(w, hdr[:]); err != nil {
 		return err
-	}
-	if len(payload) == 0 {
-		return nil
 	}
 	return writeAll(w, payload)
 }

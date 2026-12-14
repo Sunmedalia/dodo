@@ -463,6 +463,198 @@ func ThemePresets() []ThemePreset {
 				},
 			},
 		},
+		{
+			Label: "Catppuccin Macchiato", Description: "Dark · warm lavender pastel",
+			Theme: Theme{
+				Name: "catppuccin-macchiato", Background: "#24273a", Foreground: "#cad3f5", Accent: "#c6a0f6",
+				Success: "#a6da95", Warning: "#eed49f", Danger: "#ed8796", Info: "#8aadf4",
+				DiffAddBG: "#283931", DiffAddFG: "#b8e6a8", DiffDelBG: "#3e2632", DiffDelFG: "#f49eab",
+				ANSI: [16]string{
+					"#494d64", "#ed8796", "#a6da95", "#eed49f", "#8aadf4", "#f5bde6", "#8bd5ca", "#b8c0e0",
+					"#8087a2", "#f49eab", "#b8e6a8", "#f4e0b5", "#a1bff8", "#f8cef0", "#a3e0d6", "#cad3f5",
+				},
+			},
+		},
+		{
+			Label: "Catppuccin Frappé", Description: "Dark · muted twilight pastel",
+			Theme: Theme{
+				Name: "catppuccin-frappe", Background: "#303446", Foreground: "#c6d0f5", Accent: "#ca9ee6",
+				Success: "#a6d189", Warning: "#e5c890", Danger: "#e78284", Info: "#8caaee",
+				DiffAddBG: "#2f3f36", DiffAddFG: "#bce0a3", DiffDelBG: "#472c36", DiffDelFG: "#f29b9d",
+				ANSI: [16]string{
+					"#51576d", "#e78284", "#a6d189", "#e5c890", "#8caaee", "#f4b8e4", "#81c8be", "#b5bfe2",
+					"#838ba7", "#f29b9d", "#bce0a3", "#edd6a8", "#a4bdf5", "#f8cdf0", "#9ad6ce", "#c6d0f5",
+				},
+			},
+		},
+		{
+			Label: "Tokyo Night Storm", Description: "Dark · stormy slate & blue",
+			Theme: Theme{
+				Name: "tokyo-night-storm", Background: "#24283b", Foreground: "#c0caf5", Accent: "#7aa2f7",
+				Success: "#9ece6a", Warning: "#e0af68", Danger: "#f7768e", Info: "#7dcfff",
+				DiffAddBG: "#243734", DiffAddFG: "#b4e085", DiffDelBG: "#402636", DiffDelFG: "#ff94a8",
+				ANSI: [16]string{
+					"#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+					"#737aa2", "#ff8ea3", "#b4e085", "#edc280", "#95b7ff", "#cbb0ff", "#9ce0ff", "#c0caf5",
+				},
+			},
+		},
+		{
+			Label: "Tokyo Night Moon", Description: "Dark · midnight indigo & sky",
+			Theme: Theme{
+				Name: "tokyo-night-moon", Background: "#222436", Foreground: "#c8d3f5", Accent: "#82aaff",
+				Success: "#c3e88d", Warning: "#ffc777", Danger: "#ff757f", Info: "#86e1fc",
+				DiffAddBG: "#263830", DiffAddFG: "#d3f2a6", DiffDelBG: "#422431", DiffDelFG: "#ff949c",
+				ANSI: [16]string{
+					"#444a73", "#ff757f", "#c3e88d", "#ffc777", "#82aaff", "#c099ff", "#86e1fc", "#a9b8e8",
+					"#7a88cf", "#ff949c", "#d3f2a6", "#ffd699", "#9ec0ff", "#d1b3ff", "#a5ebff", "#c8d3f5",
+				},
+			},
+		},
+		{
+			Label: "Kanagawa Wave", Description: "Dark · sumi ink & autumn gold",
+			Theme: Theme{
+				Name: "kanagawa-wave", Background: "#1f1f28", Foreground: "#dcd7ba", Accent: "#7e9cd8",
+				Success: "#98bb6c", Warning: "#e6c384", Danger: "#e46876", Info: "#7fb4ca",
+				DiffAddBG: "#243326", DiffAddFG: "#b0d186", DiffDelBG: "#3d2229", DiffDelFG: "#f08a96",
+				ANSI: [16]string{
+					"#363646", "#c34043", "#76946a", "#c0a36e", "#7e9cd8", "#957fb8", "#6a9589", "#c8c093",
+					"#727169", "#e82424", "#98bb6c", "#e6c384", "#7fb4ca", "#a892cc", "#7aa89f", "#dcd7ba",
+				},
+			},
+		},
+		{
+			Label: "Kanagawa Dragon", Description: "Dark · charcoal ink & moss",
+			Theme: Theme{
+				Name: "kanagawa-dragon", Background: "#181616", Foreground: "#c5c9c5", Accent: "#8ba4b0",
+				Success: "#87a987", Warning: "#c4b28a", Danger: "#e46876", Info: "#8ea4a2",
+				DiffAddBG: "#202e23", DiffAddFG: "#a3c4a3", DiffDelBG: "#3a1e22", DiffDelFG: "#f08a96",
+				ANSI: [16]string{
+					"#282727", "#c4746e", "#8a9a7b", "#c4b28a", "#8ba4b0", "#a292a3", "#8ea4a2", "#c8c093",
+					"#737c73", "#e46876", "#87a987", "#e6c384", "#7fb4ca", "#b39eb5", "#9bb5b3", "#dcd7ba",
+				},
+			},
+		},
+		{
+			Label: "Rosé Pine Moon", Description: "Dark · dusk indigo & iris",
+			Theme: Theme{
+				Name: "rose-pine-moon", Background: "#232136", Foreground: "#e0def4", Accent: "#ea9a97",
+				Success: "#9ccfd8", Warning: "#f6c177", Danger: "#eb6f92", Info: "#c4a7e7",
+				DiffAddBG: "#22343c", DiffAddFG: "#b5e0e8", DiffDelBG: "#412333", DiffDelFG: "#f590ac",
+				ANSI: [16]string{
+					"#393552", "#eb6f92", "#9ccfd8", "#f6c177", "#6fb1c9", "#c4a7e7", "#ea9a97", "#e0def4",
+					"#817c9c", "#f590ac", "#b5e0e8", "#fad298", "#8bc6dc", "#d6c0f0", "#f2b5b2", "#f0eefc",
+				},
+			},
+		},
+		{
+			Label: "Everforest Dark", Description: "Dark · warm forest & sage",
+			Theme: Theme{
+				Name: "everforest-dark", Background: "#2d353b", Foreground: "#d3c6aa", Accent: "#a7c080",
+				Success: "#a7c080", Warning: "#dbbc7f", Danger: "#e67e80", Info: "#7fbbb3",
+				DiffAddBG: "#314233", DiffAddFG: "#bdd698", DiffDelBG: "#482c31", DiffDelFG: "#f0999b",
+				ANSI: [16]string{
+					"#475258", "#e67e80", "#a7c080", "#dbbc7f", "#7fbbb3", "#d699b6", "#83c092", "#d3c6aa",
+					"#859289", "#f0999b", "#bdd698", "#e8cd97", "#99cfc8", "#e3b0c9", "#9bd4a9", "#e6dec8",
+				},
+			},
+		},
+		{
+			Label: "Ayu Dark", Description: "Dark · deep obsidian & amber",
+			Theme: Theme{
+				Name: "ayu-dark", Background: "#0b0e14", Foreground: "#bfbdb6", Accent: "#e6b450",
+				Success: "#aad94c", Warning: "#ffb454", Danger: "#f07178", Info: "#59c2ff",
+				DiffAddBG: "#1a2a19", DiffAddFG: "#bfe86c", DiffDelBG: "#341920", DiffDelFG: "#f79298",
+				ANSI: [16]string{
+					"#1e232b", "#f07178", "#aad94c", "#ffb454", "#59c2ff", "#d2a6ff", "#95e6cb", "#bfbdb6",
+					"#6c7380", "#ff8f96", "#c0eb6a", "#ffc87a", "#7dd1ff", "#e0bfff", "#b3f0db", "#e6e4dc",
+				},
+			},
+		},
+		{
+			Label: "Ayu Mirage", Description: "Dark · slate twilight & gold",
+			Theme: Theme{
+				Name: "ayu-mirage", Background: "#1f2430", Foreground: "#cccac2", Accent: "#ffcc66",
+				Success: "#d5ff80", Warning: "#ffd173", Danger: "#f28779", Info: "#73d0ff",
+				DiffAddBG: "#283629", DiffAddFG: "#e0ff9e", DiffDelBG: "#3f2629", DiffDelFG: "#faa498",
+				ANSI: [16]string{
+					"#333b4d", "#f28779", "#bae67e", "#ffd173", "#73d0ff", "#dfbfff", "#95e6cb", "#cccac2",
+					"#707a8c", "#faa498", "#d5ff80", "#ffdf99", "#94dcff", "#ebd4ff", "#b3f0db", "#eceae2",
+				},
+			},
+		},
+		{
+			Label: "Vesper", Description: "Dark · minimal black & warm peach",
+			Theme: Theme{
+				Name: "vesper", Background: "#101010", Foreground: "#e6e6e6", Accent: "#ffc799",
+				Success: "#99ffe4", Warning: "#ffc799", Danger: "#ff8080", Info: "#a0c4ff",
+				DiffAddBG: "#162d27", DiffAddFG: "#b5ffeb", DiffDelBG: "#361a1a", DiffDelFG: "#ffa3a3",
+				ANSI: [16]string{
+					"#282828", "#ff8080", "#99ffe4", "#ffc799", "#8ab4f8", "#d4a8ff", "#7de2d1", "#d4d4d4",
+					"#7e7e7e", "#ffa3a3", "#b8ffed", "#ffd8b8", "#a8c7ff", "#e3c2ff", "#9eece0", "#ffffff",
+				},
+			},
+		},
+		{
+			Label: "Nightfox", Description: "Dark · deep navy & cobalt",
+			Theme: Theme{
+				Name: "nightfox", Background: "#192330", Foreground: "#cdcecf", Accent: "#719cd6",
+				Success: "#81b29a", Warning: "#dbc074", Danger: "#df6070", Info: "#63cdcf",
+				DiffAddBG: "#1e332e", DiffAddFG: "#9ecbb5", DiffDelBG: "#3c1f28", DiffDelFG: "#ee8290",
+				ANSI: [16]string{
+					"#393b44", "#df6070", "#81b29a", "#dbc074", "#719cd6", "#9d79d6", "#63cdcf", "#dfdfe0",
+					"#738091", "#ee8290", "#9ecbb5", "#e8d18e", "#8eb3e6", "#b698e6", "#83dce0", "#f0f0f2",
+				},
+			},
+		},
+		{
+			Label: "Carbonfox", Description: "Dark · IBM carbon & violet",
+			Theme: Theme{
+				Name: "carbonfox", Background: "#161616", Foreground: "#f2f4f8", Accent: "#be95ff",
+				Success: "#42be65", Warning: "#f1c21b", Danger: "#ee5396", Info: "#78a9ff",
+				DiffAddBG: "#173022", DiffAddFG: "#6fdc8c", DiffDelBG: "#3a1929", DiffDelFG: "#ff7eb6",
+				ANSI: [16]string{
+					"#282828", "#ee5396", "#42be65", "#f1c21b", "#78a9ff", "#be95ff", "#3ddbd9", "#dfdfe0",
+					"#767676", "#ff7eb6", "#6fdc8c", "#f7d45c", "#a6c8ff", "#d4bbff", "#78eceb", "#ffffff",
+				},
+			},
+		},
+		{
+			Label: "Flexoki Dark", Description: "Dark · inky paper & warm ochre",
+			Theme: Theme{
+				Name: "flexoki-dark", Background: "#100f0f", Foreground: "#cecdc3", Accent: "#da702c",
+				Success: "#879a39", Warning: "#d0a215", Danger: "#d14d41", Info: "#4385be",
+				DiffAddBG: "#202917", DiffAddFG: "#a7bc52", DiffDelBG: "#361a18", DiffDelFG: "#e87066",
+				ANSI: [16]string{
+					"#282726", "#d14d41", "#879a39", "#d0a215", "#4385be", "#ce5d97", "#3aa99f", "#cecdc3",
+					"#878580", "#e87066", "#a7bc52", "#e3ba3b", "#66a3d6", "#e084b3", "#5ec4bb", "#f2f0e5",
+				},
+			},
+		},
+		{
+			Label: "Synthwave '84", Description: "Dark · neon magenta & cyan",
+			Theme: Theme{
+				Name: "synthwave-84", Background: "#262335", Foreground: "#f0eff1", Accent: "#ff7edb",
+				Success: "#72f1b8", Warning: "#fede5d", Danger: "#fe4450", Info: "#36f9f6",
+				DiffAddBG: "#1e3a34", DiffAddFG: "#99f7cc", DiffDelBG: "#452030", DiffDelFG: "#ff7580",
+				ANSI: [16]string{
+					"#3d3854", "#fe4450", "#72f1b8", "#fede5d", "#36f9f6", "#ff7edb", "#36f9f6", "#e4e2ea",
+					"#848bbd", "#ff7580", "#99f7cc", "#ffea8a", "#72fbf9", "#ffa6e6", "#72fbf9", "#ffffff",
+				},
+			},
+		},
+		{
+			Label: "Oxocarbon Dark", Description: "Dark · IBM carbon & electric cyan",
+			Theme: Theme{
+				Name: "oxocarbon-dark", Background: "#161616", Foreground: "#f2f4f8", Accent: "#3ddbd9",
+				Success: "#42be65", Warning: "#f1c21b", Danger: "#ee5396", Info: "#78a9ff",
+				DiffAddBG: "#162e20", DiffAddFG: "#6fdc8c", DiffDelBG: "#3a1929", DiffDelFG: "#ff7eb6",
+				ANSI: [16]string{
+					"#262626", "#ee5396", "#42be65", "#f1c21b", "#78a9ff", "#be95ff", "#3ddbd9", "#dde1e6",
+					"#787878", "#ff7eb6", "#6fdc8c", "#f7d45c", "#a6c8ff", "#d4bbff", "#82cfff", "#ffffff",
+				},
+			},
+		},
 		// --- Light themes ---
 		{
 			Label: "dodo Paper", Description: "Light · warm linen & terracotta",
@@ -545,6 +737,78 @@ func ThemePresets() []ThemePreset {
 				ANSI: [16]string{
 					"#073642", "#bd2320", "#586600", "#8a6200", "#1764a3", "#a82464", "#126e68", "#536970",
 					"#5d737a", "#9e1c19", "#465200", "#735100", "#115187", "#8f1b53", "#0c5954", "#364b52",
+				},
+			},
+		},
+		{
+			Label: "Everforest Light", Description: "Light · soft parchment & pine",
+			Theme: Theme{
+				Name: "everforest-light", Background: "#fdf6e3", Foreground: "#4c565c", Accent: "#537a00",
+				Success: "#537a00", Warning: "#8f6500", Danger: "#b83034", Info: "#246c8a",
+				DiffAddBG: "#e4edd1", DiffAddFG: "#416100", DiffDelBG: "#f7dede", DiffDelFG: "#992428",
+				ANSI: [16]string{
+					"#4c565c", "#b83034", "#537a00", "#8f6500", "#246c8a", "#9c406f", "#277052", "#5d686e",
+					"#69757b", "#992428", "#416100", "#755200", "#1b5670", "#82315b", "#1d5940", "#3a4247",
+				},
+			},
+		},
+		{
+			Label: "Kanagawa Lotus", Description: "Light · washi paper & indigo",
+			Theme: Theme{
+				Name: "kanagawa-lotus", Background: "#f2ecbc", Foreground: "#434357", Accent: "#3d5594",
+				Success: "#4c6626", Warning: "#8a5a00", Danger: "#b5333d", Info: "#3b6b7a",
+				DiffAddBG: "#dfe8bf", DiffAddFG: "#3a501b", DiffDelBG: "#f2d6d2", DiffDelFG: "#94242d",
+				ANSI: [16]string{
+					"#434357", "#b5333d", "#4c6626", "#8a5a00", "#3d5594", "#78498a", "#3b6b7a", "#5c5c70",
+					"#68687d", "#94242d", "#3a501b", "#704800", "#2e4278", "#613870", "#2d5561", "#313142",
+				},
+			},
+		},
+		{
+			Label: "Ayu Light", Description: "Light · crisp alabaster & tangerine",
+			Theme: Theme{
+				Name: "ayu-light", Background: "#fafafa", Foreground: "#4c5560", Accent: "#b55200",
+				Success: "#4f7a00", Warning: "#966000", Danger: "#c42b33", Info: "#186ba8",
+				DiffAddBG: "#e3f2d5", DiffAddFG: "#3c5e00", DiffDelBG: "#fae0e0", DiffDelFG: "#a32027",
+				ANSI: [16]string{
+					"#3f4752", "#c42b33", "#4f7a00", "#966000", "#186ba8", "#7d44a8", "#207a64", "#5c6673",
+					"#6a7582", "#a32027", "#3c5e00", "#7a4e00", "#12568a", "#66348c", "#17614f", "#2e353d",
+				},
+			},
+		},
+		{
+			Label: "Flexoki Light", Description: "Light · warm book paper & ink",
+			Theme: Theme{
+				Name: "flexoki-light", Background: "#fffcf0", Foreground: "#100f0f", Accent: "#9e4915",
+				Success: "#4f5e0c", Warning: "#8a6700", Danger: "#af3029", Info: "#205ea6",
+				DiffAddBG: "#e7edd1", DiffAddFG: "#3e4a08", DiffDelBG: "#f9dfdc", DiffDelFG: "#8f241e",
+				ANSI: [16]string{
+					"#100f0f", "#af3029", "#4f5e0c", "#8a6700", "#205ea6", "#a02f6f", "#24736c", "#575653",
+					"#666561", "#8f241e", "#3e4a08", "#705300", "#184b87", "#822359", "#1a5c56", "#100f0f",
+				},
+			},
+		},
+		{
+			Label: "One Light", Description: "Light · clean porcelain & azure",
+			Theme: Theme{
+				Name: "one-light", Background: "#fafafa", Foreground: "#383a42", Accent: "#2b5fd9",
+				Success: "#34783a", Warning: "#946200", Danger: "#c9352b", Info: "#017090",
+				DiffAddBG: "#e0f2e2", DiffAddFG: "#265e2b", DiffDelBG: "#fae0de", DiffDelFG: "#a6281f",
+				ANSI: [16]string{
+					"#383a42", "#c9352b", "#34783a", "#946200", "#2b5fd9", "#8c2294", "#017090", "#5b5e6b",
+					"#696c77", "#a6281f", "#265e2b", "#784f00", "#214bb3", "#701878", "#015973", "#23252b",
+				},
+			},
+		},
+		{
+			Label: "Nord Light", Description: "Light · snow storm & frost",
+			Theme: Theme{
+				Name: "nord-light", Background: "#eceff4", Foreground: "#2e3440", Accent: "#3b6594",
+				Success: "#436e36", Warning: "#8c5c00", Danger: "#a83640", Info: "#29697d",
+				DiffAddBG: "#dcead9", DiffAddFG: "#34572a", DiffDelBG: "#f2dce0", DiffDelFG: "#8a2932",
+				ANSI: [16]string{
+					"#2e3440", "#a83640", "#436e36", "#8c5c00", "#3b6594", "#7e4d7a", "#29697d", "#4c566a",
+					"#586378", "#8a2932", "#34572a", "#734b00", "#2d5078", "#663c63", "#1f5363", "#242933",
 				},
 			},
 		},

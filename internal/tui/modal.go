@@ -672,10 +672,14 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 			m.notifyHighlight()
 		}
 	case "pageup":
-		m.Selected = max(0, m.Selected-8)
+		if m.Selected > 0 {
+			m.Selected = max(0, m.Selected-8)
+			m.notifyHighlight()
+		}
 	case "pagedown":
-		if len(m.Visible) > 0 {
+		if len(m.Visible) > 0 && m.Selected < len(m.Visible)-1 {
 			m.Selected = min(len(m.Visible)-1, m.Selected+8)
+			m.notifyHighlight()
 		}
 	case "enter":
 		if m.Confirm {
@@ -1726,7 +1730,7 @@ func (a *App) openThemePickerModal() {
 				return
 			}
 			if pr, ok := byKey[strings.ToLower(it.Value)]; ok {
-				a.previewThemePreset(pr)
+				a.previewThemePresetWithPresets(pr, presets)
 			}
 		},
 		OnCancel: func() {

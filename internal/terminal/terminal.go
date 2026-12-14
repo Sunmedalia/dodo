@@ -127,71 +127,79 @@ type Backend interface {
 // Session owns the PTY and emulator. The UI applies output through Feed or
 // DrainOutput, so rendering and emulator mutations stay serialized on the UI loop.
 type Session struct {
-	VT                      *vt.Emulator
-	file                    *os.File
-	cmd                     *exec.Cmd
-	local                   *localPTY
-	backend                 Backend
-	done                    chan struct{}
-	inputDone               chan struct{}
-	sendCh                  chan inputJob
-	sendStop                chan struct{}
-	sendDone                chan struct{}
-	reapDone                chan struct{}
-	once                    sync.Once
-	reapOnce                sync.Once
-	writeMu                 sync.Mutex
-	fdMu                    sync.RWMutex
-	fdClosed                bool
-	closeFGPGID             int
-	closeStart              time.Time
-	closeAlive              bool
-	closeReapSession        bool
-	exitSurvivors           map[int]int64
-	exitTTYDev              int64
-	outMu                   sync.Mutex
-	outCond                 *sync.Cond
-	outBuf                  []byte
-	outPending              bool
-	outClosed               bool
-	stateMu                 sync.RWMutex
-	vtLifeMu                sync.Mutex
-	vtClosed                bool
-	vtParserState           vtGroundTracker
-	Width, Height           int
-	scrollbackSize          int
-	FeedSeq                 uint64
-	feedSeqAtomic           atomic.Uint64
-	lastOutputUnixNano      atomic.Int64
-	lastInterruptUnixNano   atomic.Int64
-	progressUpdatedUnixNano atomic.Int64
-	MouseReporting          bool
-	BracketedPaste          bool
-	AltScreen               bool
-	AltScroll               bool
-	AppCursorKeys           bool
-	FocusReporting          bool
-	ColorSchemeReporting    bool
-	isLight                 bool
-	themePalette            [16]color.Color
-	hasThemePalette         bool
-	osc4Override            [256]bool
-	Title                   string
-	CWD                     string
-	osc7Seen                bool
-	targetOS                string
-	targetHost              string
-	mouseModes              map[ansi.Mode]bool
-	kittyStacks             [2]kittyStack
-	modifyOtherKeys         int
-	osc133                  osc133Tracker
-	osc99                   osc99Tracker
-	progress                ProgressInfo
-	onBell                  func()
-	onClipboard             func(string)
-	onCommandFinished       func(exitCode int, hasCode bool)
-	onProgress              func(ProgressInfo)
-	onNotification          func(Notification)
+	VT                           *vt.Emulator
+	file                         *os.File
+	cmd                          *exec.Cmd
+	local                        *localPTY
+	backend                      Backend
+	done                         chan struct{}
+	inputDone                    chan struct{}
+	sendCh                       chan inputJob
+	sendStop                     chan struct{}
+	sendDone                     chan struct{}
+	reapDone                     chan struct{}
+	once                         sync.Once
+	reapOnce                     sync.Once
+	writeMu                      sync.Mutex
+	fdMu                         sync.RWMutex
+	fdClosed                     bool
+	closeFGPGID                  int
+	closeStart                   time.Time
+	closeAlive                   bool
+	closeReapSession             bool
+	exitSurvivors                map[int]int64
+	exitTTYDev                   int64
+	outMu                        sync.Mutex
+	outCond                      *sync.Cond
+	outBuf                       []byte
+	outPending                   bool
+	outClosed                    bool
+	stateMu                      sync.RWMutex
+	vtLifeMu                     sync.Mutex
+	vtClosed                     bool
+	vtParserState                vtGroundTracker
+	Width, Height                int
+	scrollbackSize               int
+	FeedSeq                      uint64
+	feedSeqAtomic                atomic.Uint64
+	lastOutputUnixNano           atomic.Int64
+	lastInterruptUnixNano        atomic.Int64
+	lastInteractionUnixNano      atomic.Int64
+	lastSubmitUnixNano           atomic.Int64
+	lastAutonomousOutputUnixNano atomic.Int64
+	progressUpdatedUnixNano      atomic.Int64
+	visEscState                  uint8
+	autoWindowStartNS            int64
+	autoWindowLastNS             int64
+	autoWindowBytes              int
+	autoWindowChunks             int
+	MouseReporting               bool
+	BracketedPaste               bool
+	AltScreen                    bool
+	AltScroll                    bool
+	AppCursorKeys                bool
+	FocusReporting               bool
+	ColorSchemeReporting         bool
+	isLight                      bool
+	themePalette                 [16]color.Color
+	hasThemePalette              bool
+	osc4Override                 [256]bool
+	Title                        string
+	CWD                          string
+	osc7Seen                     bool
+	targetOS                     string
+	targetHost                   string
+	mouseModes                   map[ansi.Mode]bool
+	kittyStacks                  [2]kittyStack
+	modifyOtherKeys              int
+	osc133                       osc133Tracker
+	osc99                        osc99Tracker
+	progress                     ProgressInfo
+	onBell                       func()
+	onClipboard                  func(string)
+	onCommandFinished            func(exitCode int, hasCode bool)
+	onProgress                   func(ProgressInfo)
+	onNotification               func(Notification)
 }
 
 // Start launches a shell session using the legacy streaming output callback.
@@ -866,6 +874,11 @@ func (s *Session) enqueueJob(job inputJob) error {
 	case s.sendCh <- job:
 		if isInterruptInput(job.payload) {
 			s.lastInterruptUnixNano.Store(time.Now().UnixNano())
+			s.lastSubmitUnixNano.Store(0)
+			s.NoteInteraction()
+		}
+		if job.submit {
+			s.NoteSubmit()
 		}
 		return nil
 	default:
@@ -934,6 +947,9 @@ func (s *Session) SendInput(text string, opts InputOptions) error {
 		delay = defaultSubmitDelay
 	}
 
+	if !opts.Submit {
+		s.NoteInteraction()
+	}
 	return s.enqueueJob(inputJob{
 		payload:     payload,
 		submit:      opts.Submit,
@@ -1066,6 +1082,234 @@ func (s *Session) LastInterruptAt() time.Time {
 	return time.Unix(0, ns)
 }
 
+// LastInteractionAt returns the timestamp of the most recent non-submit UI
+// interaction (focus, blur, mouse, resize, paste, or non-Enter keystroke).
+func (s *Session) LastInteractionAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastInteractionUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// LastSubmitAt returns the timestamp of the most recent Enter/Submit action sent to the PTY.
+func (s *Session) LastSubmitAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastSubmitUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// LastAutonomousOutputAt returns the timestamp of the most recent visible PTY
+// output judged to be autonomous execution rather than an interactive UI echo
+// (focus/blur/mouse/resize/typing redraw).
+func (s *Session) LastAutonomousOutputAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastAutonomousOutputUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// NoteInteraction records a non-submit UI interaction (focus, blur, mouse,
+// resize, or prompt editing keystroke) so immediate TUI redraw echo is not
+// mistaken for autonomous agent execution.
+func (s *Session) NoteInteraction() {
+	if s == nil {
+		return
+	}
+	s.lastInteractionUnixNano.Store(time.Now().UnixNano())
+}
+
+// NoteSubmit records a submit action (Enter / programmatic Submit) on the PTY.
+func (s *Session) NoteSubmit() {
+	if s == nil {
+		return
+	}
+	s.lastSubmitUnixNano.Store(time.Now().UnixNano())
+}
+
+// ResetAutonomousOutput clears tracked autonomous execution state (e.g. after
+// returning to an idle shell prompt or completing an interrupt).
+func (s *Session) ResetAutonomousOutput() {
+	if s == nil {
+		return
+	}
+	s.vtLifeMu.Lock()
+	s.lastAutonomousOutputUnixNano.Store(0)
+	s.lastSubmitUnixNano.Store(0)
+	s.autoWindowStartNS = 0
+	s.autoWindowLastNS = 0
+	s.autoWindowBytes = 0
+	s.autoWindowChunks = 0
+	s.vtLifeMu.Unlock()
+}
+
+const (
+	visStateGround uint8 = iota
+	visStateESC
+	visStateCSI
+	visStateOSC
+	visStateOSCESC
+	visStateSTString // DCS / SOS / PM / APC terminated by ST (ESC \)
+	visStateSTESC
+	visStateCharset
+)
+
+// visibleOutputBytes counts non-whitespace printable glyphs in p while skipping
+// ANSI CSI, OSC, DCS/APC/PM/SOS, and 2-byte ESC control sequences across chunks.
+// UTF-8 continuation bytes (0x80..0xBF, including 0x9B in CJK characters like 国)
+// are never treated as 8-bit C1 controls.
+func countVisibleOutputBytes(state *uint8, p []byte) int {
+	st := visStateGround
+	if state != nil {
+		st = *state
+	}
+	vis := 0
+	for i := 0; i < len(p); i++ {
+		b := p[i]
+		switch st {
+		case visStateGround:
+			if b == 0x1b {
+				st = visStateESC
+				continue
+			}
+			// UTF-8-encoded C1 CSI (U+009B = 0xC2 0x9B)
+			if b == 0xC2 && i+1 < len(p) && p[i+1] == 0x9B {
+				i++
+				st = visStateCSI
+				continue
+			}
+			if b <= 0x20 || b == 0x7f {
+				continue
+			}
+			// Count printable ASCII (0x21..0x7E) and UTF-8 lead bytes (>= 0xC0),
+			// ignoring UTF-8 continuation bytes (0x80..0xBF).
+			if b < 0x80 || b >= 0xC0 {
+				vis++
+			}
+		case visStateESC:
+			switch b {
+			case '[':
+				st = visStateCSI
+			case ']':
+				st = visStateOSC
+			case 'P', 'X', '^', '_':
+				st = visStateSTString
+			case '(', ')', '*', '+', '-', '.', '/':
+				st = visStateCharset
+			default:
+				st = visStateGround
+			}
+		case visStateCSI:
+			if b >= 0x40 && b <= 0x7E {
+				st = visStateGround
+			}
+		case visStateOSC:
+			if b == 0x07 {
+				st = visStateGround
+			} else if b == 0x1b {
+				st = visStateOSCESC
+			}
+		case visStateOSCESC:
+			if b == '\\' {
+				st = visStateGround
+			} else if b != 0x1b {
+				st = visStateOSC
+			}
+		case visStateSTString:
+			if b == 0x1b {
+				st = visStateSTESC
+			}
+		case visStateSTESC:
+			if b == '\\' {
+				st = visStateGround
+			} else if b != 0x1b {
+				st = visStateSTString
+			}
+		case visStateCharset:
+			st = visStateGround
+		}
+	}
+	if state != nil {
+		*state = st
+	}
+	return vis
+}
+
+func (s *Session) recordAutonomousOutputLocked(p []byte, nowNS int64) {
+	vis := countVisibleOutputBytes(&s.visEscState, p)
+	if vis == 0 {
+		return
+	}
+	const (
+		interactionEchoWindowNS = int64(700 * time.Millisecond)
+		activeStreamWindowNS    = int64(1500 * time.Millisecond)
+		activeEchoGuardNS       = int64(250 * time.Millisecond)
+		recentSubmitWindowNS    = int64(30 * time.Second)
+		burstWindowNS           = int64(1500 * time.Millisecond)
+		burstMinChunkGapNS      = int64(100 * time.Millisecond)
+		burstByteThreshold      = 120
+	)
+	lastInt := s.lastInteractionUnixNano.Load()
+	lastSub := s.lastSubmitUnixNano.Load()
+	prevAuto := s.lastAutonomousOutputUnixNano.Load()
+
+	// Suppress echo/redraw bursts directly triggered by Focus, Blur, Mouse,
+	// Resize, Paste, Interrupt, or non-submit prompt typing.
+	if lastInt > 0 && nowNS >= lastInt && nowNS-lastInt < interactionEchoWindowNS && lastInt > lastSub {
+		wasStreaming := prevAuto > 0 && nowNS-prevAuto <= activeStreamWindowNS
+		if !wasStreaming {
+			return
+		}
+		if nowNS-lastInt < activeEchoGuardNS && vis < 256 {
+			return
+		}
+	}
+
+	// Visible output following an explicit submit (not invalidated by a later
+	// interrupt, and outside any short interaction echo guard above) reflects
+	// active agent/command execution.
+	if lastSub > 0 && nowNS >= lastSub && nowNS-lastSub < recentSubmitWindowNS {
+		s.lastAutonomousOutputUnixNano.Store(nowNS)
+		return
+	}
+
+	// Already actively streaming autonomous output -> extend immediately.
+	if prevAuto > 0 && nowNS >= prevAuto && nowNS-prevAuto <= activeStreamWindowNS {
+		s.lastAutonomousOutputUnixNano.Store(nowNS)
+		return
+	}
+
+	// Without a recent submit, require sustained or substantial visible output
+	// so periodic idle TUI clock/status ticks do not flip an idle pane to running.
+	if s.autoWindowStartNS == 0 || nowNS-s.autoWindowStartNS > burstWindowNS {
+		s.autoWindowStartNS = nowNS
+		s.autoWindowLastNS = nowNS
+		s.autoWindowBytes = vis
+		s.autoWindowChunks = 1
+	} else {
+		s.autoWindowBytes += vis
+		if nowNS-s.autoWindowLastNS >= burstMinChunkGapNS {
+			s.autoWindowChunks++
+			s.autoWindowLastNS = nowNS
+		}
+	}
+	if s.autoWindowBytes >= burstByteThreshold || s.autoWindowChunks >= 3 {
+		s.lastAutonomousOutputUnixNano.Store(nowNS)
+	}
+}
+
 // ProgressUpdatedAt returns when OSC 9;4 progress was last updated.
 func (s *Session) ProgressUpdatedAt() time.Time {
 	if s == nil {
@@ -1148,7 +1392,9 @@ func (s *Session) Feed(p []byte) {
 	}
 	s.vtParserState.advance(p)
 	_, _ = s.VT.Write(p)
-	s.lastOutputUnixNano.Store(time.Now().UnixNano())
+	nowNS := time.Now().UnixNano()
+	s.lastOutputUnixNano.Store(nowNS)
+	s.recordAutonomousOutputLocked(p, nowNS)
 	s.bumpFeedSeq()
 }
 
@@ -1161,6 +1407,12 @@ func (s *Session) Key(k uv.Key) {
 	if seq == "" {
 		return
 	}
+	isSubmit := (k.Code == uv.KeyEnter || k.Code == uv.KeyKpEnter) && (k.Mod&(uv.ModShift|uv.ModAlt) == 0)
+	if isSubmit {
+		s.NoteSubmit()
+	} else if !isInterruptInput([]byte(seq)) {
+		s.NoteInteraction()
+	}
 	_ = s.enqueueJob(inputJob{payload: []byte(seq)})
 }
 
@@ -1170,6 +1422,7 @@ func (s *Session) Paste(text string) {
 	if s == nil || text == "" {
 		return
 	}
+	s.NoteInteraction()
 	var payload []byte
 	if s.BracketedPasteEnabled() {
 		clean := stripBracketedPasteMarkers(text)
@@ -1230,12 +1483,14 @@ func (s *Session) Mouse(m uv.MouseEvent) {
 			return
 		}
 	}
+	s.NoteInteraction()
 	s.VT.SendMouse(m)
 }
 
 // Focus notifies the child terminal of focus gain if DEC ?1004 is active.
 func (s *Session) Focus() {
 	if s != nil && s.FocusReporting {
+		s.NoteInteraction()
 		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Focus)})
 	}
 }
@@ -1243,6 +1498,7 @@ func (s *Session) Focus() {
 // Blur notifies the child terminal of focus loss if DEC ?1004 is active.
 func (s *Session) Blur() {
 	if s != nil && s.FocusReporting {
+		s.NoteInteraction()
 		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Blur)})
 	}
 }
@@ -1288,6 +1544,7 @@ func (s *Session) SetDefaultColors(fg, bg color.Color) {
 	prevLight := s.isLight
 	s.isLight = isLight
 	if s.ColorSchemeReporting && prevLight != isLight {
+		s.NoteInteraction()
 		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
 	}
 }
@@ -1324,6 +1581,7 @@ func (s *Session) SetThemeColors(fg, bg color.Color, palette *[16]color.Color, i
 	prevLight := s.isLight
 	s.isLight = isLight
 	if s.ColorSchemeReporting && prevLight != isLight {
+		s.NoteInteraction()
 		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
 	}
 }
@@ -1410,6 +1668,7 @@ func (s *Session) Resize(w, h int) error {
 	}
 	s.Width = w
 	s.Height = h
+	s.NoteInteraction()
 	s.vtLifeMu.Lock()
 	if !s.vtClosed && s.VT != nil {
 		oldW, oldH := s.VT.Width(), s.VT.Height()

@@ -970,7 +970,7 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 
 func applyEnvLayer(c *Config) {
 	if themeName := strings.TrimSpace(os.Getenv("DODO_THEME")); themeName != "" {
-		if preset, ok := FindTheme(themeName); ok {
+		if preset, ok := FindThemeInConfig(c.FilePath, themeName); ok {
 			c.Theme = preset.Theme
 			c.Sources["theme.name"] = SourceEnv
 		} else {
@@ -993,7 +993,7 @@ func applyEnvLayer(c *Config) {
 
 func applyCLILayer(c *Config, cli *CLIOverrides) {
 	if t := strings.TrimSpace(cli.Theme); t != "" {
-		if preset, ok := FindTheme(t); ok {
+		if preset, ok := FindThemeInConfig(c.FilePath, t); ok {
 			c.Theme = preset.Theme
 			c.Sources["theme.name"] = SourceCLI
 		}
