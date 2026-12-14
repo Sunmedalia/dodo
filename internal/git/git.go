@@ -45,8 +45,8 @@ type Status struct {
 }
 
 type Revision struct {
-	Hash, Author, Age, Subject string
-	Files                      []CommitFile
+	Hash, Author, Age, Date, Refs, Subject string
+	Files                                  []CommitFile
 }
 
 // Equal matches reflect.DeepEqual, including nil versus empty file lists,
@@ -60,7 +60,7 @@ func (s Status) Equal(o Status) bool {
 
 // Equal matches reflect.DeepEqual for revisions.
 func (r Revision) Equal(o Revision) bool {
-	return r.Hash == o.Hash && r.Author == o.Author && r.Age == o.Age && r.Subject == o.Subject && sameSlice(r.Files, o.Files)
+	return r.Hash == o.Hash && r.Author == o.Author && r.Age == o.Age && r.Date == o.Date && r.Refs == o.Refs && r.Subject == o.Subject && sameSlice(r.Files, o.Files)
 }
 
 func sameSlice[T comparable](a, b []T) bool {
@@ -399,11 +399,20 @@ func Diff(ctx context.Context, root string, f File, staged bool) (string, error)
 // history first lists the followed commits, since --follow would otherwise
 // limit each file list to the followed path.
 func Log(ctx context.Context, root, path string) ([]Revision, error) {
-	args := []string{"log", "--format=%H%x00%an%x00%ar%x00%s", "-z", "--name-status", "--root", "--find-renames", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent"}
+	return LogLimit(ctx, root, path, 40)
+}
+
+// LogLimit returns up to limit commits (default 40) with refs, date, and changed files.
+func LogLimit(ctx context.Context, root, path string, limit int) ([]Revision, error) {
+	if limit <= 0 {
+		limit = 40
+	}
+	limArg := "-" + strconv.Itoa(limit)
+	args := []string{"log", "--format=%H%x00%an%x00%ar%x00%ci%x00%D%x00%s", "-z", "--name-status", "--root", "--find-renames", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent"}
 	if path == "" {
-		args = append(args, "-40", "--")
+		args = append(args, limArg, "--")
 	} else {
-		hashes, e := Run(ctx, root, "log", "-40", "--format=%H", "--follow", "--", path)
+		hashes, e := Run(ctx, root, "log", limArg, "--format=%H", "--follow", "--", path)
 		if e != nil {
 			return nil, e
 		}
@@ -424,11 +433,18 @@ func Log(ctx context.Context, root, path string) ([]Revision, error) {
 			i++
 			continue
 		}
-		if i+4 > len(parts) {
+		if i+6 > len(parts) {
 			return nil, errors.New("invalid git log output")
 		}
-		revision := Revision{Hash: strings.TrimLeft(parts[i], "\n"), Author: parts[i+1], Age: parts[i+2], Subject: parts[i+3]}
-		files, next, err := parseNameStatus(parts, i+4, revision.Hash)
+		revision := Revision{
+			Hash:    strings.TrimLeft(parts[i], "\n"),
+			Author:  parts[i+1],
+			Age:     parts[i+2],
+			Date:    parts[i+3],
+			Refs:    parts[i+4],
+			Subject: parts[i+5],
+		}
+		files, next, err := parseNameStatus(parts, i+6, revision.Hash)
 		if err != nil {
 			return nil, err
 		}
@@ -445,16 +461,71 @@ func Show(ctx context.Context, root, hash, path string) (string, error) {
 	return Run(ctx, root, args...)
 }
 func Commit(ctx context.Context, root, message string) error {
+	return CommitWithOptions(ctx, root, message, false)
+}
+func CommitWithOptions(ctx context.Context, root, message string, amend bool) error {
 	if strings.TrimSpace(message) == "" {
 		return errors.New("commit message is empty")
 	}
-	out, e := Run(ctx, root, "diff", "--cached", "--name-only", "-z")
-	if e != nil {
+	if !amend {
+		out, e := Run(ctx, root, "diff", "--cached", "--name-only", "-z")
+		if e != nil {
+			return e
+		}
+		if out == "" {
+			return errors.New("nothing staged to commit")
+		}
+		_, e = Run(ctx, root, "commit", "-m", message)
 		return e
 	}
-	if out == "" {
-		return errors.New("nothing staged to commit")
-	}
-	_, e = Run(ctx, root, "commit", "-m", message)
+	_, e := Run(ctx, root, "commit", "--amend", "-m", message)
 	return e
+}
+
+// DiscardFile discards unstaged working-tree changes for f. For untracked files
+// it removes the file after verifying the path stays inside root.
+func DiscardFile(ctx context.Context, root string, f File) error {
+	if f.Path == "" {
+		return errors.New("empty file path")
+	}
+	if f.Untracked() {
+		cleanRoot, err := filepath.Abs(root)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(cleanRoot, filepath.FromSlash(f.Path))
+		rel, err := filepath.Rel(cleanRoot, target)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return errors.New("path escapes repository root")
+		}
+		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	args := []string{"restore", "--worktree", "--", f.Path}
+	if f.OldPath != "" {
+		args = append(args, f.OldPath)
+	}
+	_, err := Run(ctx, root, args...)
+	return err
+}
+
+// Fetch runs `git fetch --prune`.
+func Fetch(ctx context.Context, root string) (string, error) {
+	return Run(ctx, root, "fetch", "--prune")
+}
+
+// Pull runs `git pull --ff-only` so unexpected merge conflicts do not silently
+// dirty the worktree.
+func Pull(ctx context.Context, root string) (string, error) {
+	return Run(ctx, root, "pull", "--ff-only")
+}
+
+// Push runs `git push` (setting upstream to origin HEAD when setUpstream is true).
+func Push(ctx context.Context, root string, setUpstream bool) (string, error) {
+	if setUpstream {
+		return Run(ctx, root, "push", "-u", "origin", "HEAD")
+	}
+	return Run(ctx, root, "push")
 }

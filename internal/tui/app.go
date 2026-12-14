@@ -216,13 +216,16 @@ type App struct {
 	filesViews      map[int]*filesPaneView
 	configViews     map[int]*configPaneView
 	inboxViews      map[int]*inboxPaneView
-	prStates        map[string]*prState // gh pull request cache keyed by workspace root
-	prSeq           uint64              // monotonic gh request id; rejects stale results
+	prStates        map[string]*prState         // gh pull request cache keyed by workspace root
+	issueStates     map[string]*issueState      // gh issue cache keyed by workspace root
+	historyStates   map[string]*gitHistoryState // git commit/branch/stash cache keyed by workspace root
+	prSeq           uint64                      // monotonic gh/git request id; rejects stale results
 	harnessDetectFn func(config.HarnessDetectOptions) []config.ExternalHarnessStatus
 
 	// Modal overlay (Tier 1 input) with hierarchical back stack
 	modal         *Modal
 	modalStack    []*Modal
+	formModal     *FormModal
 	inModalAction bool
 
 	// Per-frame geometry & mouse hitboxes
@@ -2647,6 +2650,8 @@ func (a *App) Draw() {
 
 	if a.modal != nil {
 		a.drawModal(w, h)
+	} else if a.formModal != nil {
+		a.drawFormModal(w, h)
 	}
 
 	a.screen.Show()
@@ -2656,7 +2661,7 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.prStates)+len(a.attention.lastState) == 0 {
+	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.prStates)+len(a.issueStates)+len(a.historyStates)+len(a.attention.lastState) == 0 {
 		return
 	}
 	live := a.mgr.LivePaneIDs()
@@ -2703,6 +2708,16 @@ func (a *App) pruneClosedPaneViews() {
 	for root := range a.prStates {
 		if _, ok := liveRoots[root]; !ok {
 			delete(a.prStates, root)
+		}
+	}
+	for root := range a.issueStates {
+		if _, ok := liveRoots[root]; !ok {
+			delete(a.issueStates, root)
+		}
+	}
+	for root := range a.historyStates {
+		if _, ok := liveRoots[root]; !ok {
+			delete(a.historyStates, root)
 		}
 	}
 	a.attention.prune(live)

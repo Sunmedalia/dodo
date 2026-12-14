@@ -49,6 +49,9 @@ type ReviewController struct {
 	// successful read rebuilds the session and records a new snap.
 	snap        checkout
 	mustConfirm bool
+	// lastStatus stores the most recent git status read so the Git workbench can
+	// display staged/unstaged badges and ahead/behind counts without extra git spawns.
+	lastStatus gitservice.Status
 }
 
 // checkout identifies the commit and branch a set of baselines was taken from.
@@ -203,7 +206,7 @@ func (r *ReviewController) RefreshFromGit(ctx context.Context) error {
 			}
 			continue
 		}
-		r.commitGitRefreshLocked(plan, rebuild, cur)
+		r.commitGitRefreshLocked(plan, rebuild, cur, status)
 		r.stateGen++
 		r.mu.Unlock()
 		r.reportCheckout(status)
@@ -320,7 +323,7 @@ func (r *ReviewController) prepareGitRefresh(ctx context.Context, status gitserv
 	return plan
 }
 
-func (r *ReviewController) commitGitRefreshLocked(plan gitRefreshPlan, rebuild bool, cur checkout) {
+func (r *ReviewController) commitGitRefreshLocked(plan gitRefreshPlan, rebuild bool, cur checkout, status gitservice.Status) {
 	if rebuild {
 		r.session = review.NewSession("ws", review.SourceNativeAgent, "dodo")
 	}
@@ -350,6 +353,36 @@ func (r *ReviewController) commitGitRefreshLocked(plan gitRefreshPlan, rebuild b
 	}
 	r.session.PruneClean()
 	r.snap, r.mustConfirm = cur, false
+	r.lastStatus = status
+}
+
+// GitStatus returns a snapshot of the most recently read git status for this workspace.
+func (r *ReviewController) GitStatus() gitservice.Status {
+	if r == nil {
+		return gitservice.Status{}
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	st := r.lastStatus
+	if len(st.Files) > 0 {
+		st.Files = append([]gitservice.File(nil), st.Files...)
+	}
+	return st
+}
+
+// GitFileStatus returns the git status entry for relPath from the last status read.
+func (r *ReviewController) GitFileStatus(relPath string) (gitservice.File, bool) {
+	if r == nil || relPath == "" {
+		return gitservice.File{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, gf := range r.lastStatus.Files {
+		if gf.Path == relPath {
+			return gf, true
+		}
+	}
+	return gitservice.File{}, false
 }
 
 func (r *ReviewController) reportCheckout(status gitservice.Status) {
@@ -464,7 +497,7 @@ func (r *ReviewController) rebuildFromGit(ctx context.Context) error {
 		r.mu.Unlock()
 		return ErrReviewReloading
 	}
-	r.commitGitRefreshLocked(plan, true, checkoutOf(status))
+	r.commitGitRefreshLocked(plan, true, checkoutOf(status), status)
 	r.stateGen++
 	r.mu.Unlock()
 	r.reportCheckout(status)
@@ -569,6 +602,12 @@ func (r *ReviewController) AcceptHunkByPath(absPath string, expectedRev uint64, 
 // and expectedRev (if non-zero).
 func (r *ReviewController) AcceptFileByPath(absPath string, expectedRev uint64) (bool, error) {
 	return r.acceptByPath(absPath, expectedRev, func(f *review.File) bool { return f.AcceptAll() })
+}
+
+// UndoAcceptByPath restores the previous baseline snapshot for absPath (if any
+// AcceptHunk/AcceptFile undo state exists on the reviewed file).
+func (r *ReviewController) UndoAcceptByPath(absPath string, expectedRev uint64) (bool, error) {
+	return r.acceptByPath(absPath, expectedRev, func(f *review.File) bool { return f.UndoAccept() })
 }
 
 func (r *ReviewController) acceptByIdx(fileIdx int, apply func(*review.File) bool) (bool, error) {

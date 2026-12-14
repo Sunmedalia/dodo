@@ -139,9 +139,52 @@ type Backend interface {
 	GitReadStatus(ctx context.Context, dir string) (gitservice.Status, error)
 	GitBranches(ctx context.Context, root string) ([]gitservice.Branch, error)
 	GitSwitchBranch(ctx context.Context, root, name string) error
+	GitCreateBranch(ctx context.Context, root, name, from string, switchTo, track bool) error
+	GitRenameBranch(ctx context.Context, root, oldName, newName string) error
+	GitDeleteBranch(ctx context.Context, root, name string) error
+	GitMergeBranch(ctx context.Context, root, ref string) error
+	GitAbortMerge(ctx context.Context, root string) error
+	GitMergeInProgress(ctx context.Context, root string) bool
+	GitStageFile(ctx context.Context, root string, f gitservice.File) error
+	GitUnstageFile(ctx context.Context, root string, f gitservice.File) error
+	GitStageAll(ctx context.Context, root string) error
+	GitUnstageAll(ctx context.Context, root string) error
+	GitFileHunks(ctx context.Context, root, path string, staged bool) ([]gitservice.Hunk, error)
+	GitStageHunk(ctx context.Context, root string, h gitservice.Hunk) error
+	GitUnstageHunk(ctx context.Context, root string, h gitservice.Hunk) error
+	GitDiscardHunk(ctx context.Context, root string, h gitservice.Hunk) error
+	GitDiscardFile(ctx context.Context, root string, f gitservice.File) error
+	GitCommit(ctx context.Context, root, message string, amend bool) error
+	GitFetch(ctx context.Context, root string) (string, error)
+	GitPull(ctx context.Context, root string) (string, error)
+	GitPush(ctx context.Context, root string, setUpstream bool) (string, error)
+	GitLog(ctx context.Context, root, path string, limit int) ([]gitservice.Revision, error)
+	GitCommitFiles(ctx context.Context, root, hash string) ([]gitservice.CommitFile, error)
+	GitCompareRevision(ctx context.Context, root, hash string, file gitservice.CommitFile) (gitservice.Comparison, error)
+	GitListStashes(ctx context.Context, root string) ([]gitservice.StashEntry, error)
+	GitStashPush(ctx context.Context, root, message string) error
+	GitStashPop(ctx context.Context, root, ref string) error
+	GitStashApply(ctx context.Context, root, ref string) error
+	GitStashDrop(ctx context.Context, root, ref string) error
 	GitViewPullRequest(ctx context.Context, root string, number int) (*gitservice.PullRequest, error)
 	GitListPullRequests(ctx context.Context, root string, limit int) ([]gitservice.PRSummary, error)
+	GitListPullRequestsWithOptions(ctx context.Context, root string, opts gitservice.PRListOptions) ([]gitservice.PRSummary, error)
+	GitPullRequestDiff(ctx context.Context, root string, number int) (string, error)
+	GitCreatePullRequest(ctx context.Context, root string, opts gitservice.CreatePROptions) (string, error)
+	GitCheckoutPullRequest(ctx context.Context, root string, number int) error
+	GitMergePullRequest(ctx context.Context, root string, number int, method gitservice.PRMergeMethod, deleteBranch bool) error
+	GitCommentPullRequest(ctx context.Context, root string, number int, body string) error
+	GitReviewPullRequest(ctx context.Context, root string, number int, action gitservice.PRReviewAction, body string) error
+	GitClosePullRequest(ctx context.Context, root string, number int) error
+	GitReopenPullRequest(ctx context.Context, root string, number int) error
 	GitOpenPullRequest(ctx context.Context, root string, number int) error
+	GitListIssues(ctx context.Context, root string, opts gitservice.IssueListOptions) ([]gitservice.IssueSummary, error)
+	GitViewIssue(ctx context.Context, root string, number int) (*gitservice.Issue, error)
+	GitCreateIssue(ctx context.Context, root string, opts gitservice.CreateIssueOptions) (string, error)
+	GitCommentIssue(ctx context.Context, root string, number int, body string) error
+	GitCloseIssue(ctx context.Context, root string, number int) error
+	GitReopenIssue(ctx context.Context, root string, number int) error
+	GitOpenIssue(ctx context.Context, root string, number int) error
 	GitReadBaseContent(ctx context.Context, root, relPath string) (string, bool, error)
 	GitReadReviewBase(ctx context.Context, root, relPath string, fromHEAD bool) (string, bool, error)
 	GitDiff(ctx context.Context, root string, f gitservice.File, staged bool) (string, error)

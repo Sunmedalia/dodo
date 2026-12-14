@@ -354,6 +354,114 @@ func (l *LocalBackend) GitSwitchBranch(ctx context.Context, root, name string) e
 	return gitservice.SwitchBranch(l.toolCtx(ctx), root, name)
 }
 
+func (l *LocalBackend) GitCreateBranch(ctx context.Context, root, name, from string, switchTo, track bool) error {
+	return gitservice.CreateBranch(l.toolCtx(ctx), root, name, from, switchTo, track)
+}
+
+func (l *LocalBackend) GitRenameBranch(ctx context.Context, root, oldName, newName string) error {
+	return gitservice.RenameBranch(l.toolCtx(ctx), root, oldName, newName)
+}
+
+func (l *LocalBackend) GitDeleteBranch(ctx context.Context, root, name string) error {
+	return gitservice.DeleteBranch(l.toolCtx(ctx), root, name)
+}
+
+func (l *LocalBackend) GitMergeBranch(ctx context.Context, root, ref string) error {
+	return gitservice.MergeBranch(l.toolCtx(ctx), root, ref)
+}
+
+func (l *LocalBackend) GitAbortMerge(ctx context.Context, root string) error {
+	return gitservice.AbortMerge(l.toolCtx(ctx), root)
+}
+
+func (l *LocalBackend) GitMergeInProgress(ctx context.Context, root string) bool {
+	return gitservice.MergeInProgress(l.toolCtx(ctx), root)
+}
+
+func (l *LocalBackend) GitStageFile(ctx context.Context, root string, f gitservice.File) error {
+	return gitservice.StageFile(l.toolCtx(ctx), root, f)
+}
+
+func (l *LocalBackend) GitUnstageFile(ctx context.Context, root string, f gitservice.File) error {
+	return gitservice.UnstageFile(l.toolCtx(ctx), root, f)
+}
+
+func (l *LocalBackend) GitStageAll(ctx context.Context, root string) error {
+	return gitservice.StageAll(l.toolCtx(ctx), root)
+}
+
+func (l *LocalBackend) GitUnstageAll(ctx context.Context, root string) error {
+	return gitservice.UnstageAll(l.toolCtx(ctx), root)
+}
+
+func (l *LocalBackend) GitFileHunks(ctx context.Context, root, path string, staged bool) ([]gitservice.Hunk, error) {
+	return gitservice.FileHunks(l.toolCtx(ctx), root, path, staged)
+}
+
+func (l *LocalBackend) GitStageHunk(ctx context.Context, root string, h gitservice.Hunk) error {
+	return gitservice.StageHunk(l.toolCtx(ctx), root, h)
+}
+
+func (l *LocalBackend) GitUnstageHunk(ctx context.Context, root string, h gitservice.Hunk) error {
+	return gitservice.UnstageHunk(l.toolCtx(ctx), root, h)
+}
+
+func (l *LocalBackend) GitDiscardHunk(ctx context.Context, root string, h gitservice.Hunk) error {
+	return gitservice.DiscardHunk(l.toolCtx(ctx), root, h)
+}
+
+func (l *LocalBackend) GitDiscardFile(ctx context.Context, root string, f gitservice.File) error {
+	return gitservice.DiscardFile(l.toolCtx(ctx), root, f)
+}
+
+func (l *LocalBackend) GitCommit(ctx context.Context, root, message string, amend bool) error {
+	return gitservice.CommitWithOptions(l.toolCtx(ctx), root, message, amend)
+}
+
+func (l *LocalBackend) GitFetch(ctx context.Context, root string) (string, error) {
+	return gitservice.Fetch(l.toolCtx(ctx), root)
+}
+
+func (l *LocalBackend) GitPull(ctx context.Context, root string) (string, error) {
+	return gitservice.Pull(l.toolCtx(ctx), root)
+}
+
+func (l *LocalBackend) GitPush(ctx context.Context, root string, setUpstream bool) (string, error) {
+	return gitservice.Push(l.toolCtx(ctx), root, setUpstream)
+}
+
+func (l *LocalBackend) GitLog(ctx context.Context, root, path string, limit int) ([]gitservice.Revision, error) {
+	return gitservice.LogLimit(l.toolCtx(ctx), root, path, limit)
+}
+
+func (l *LocalBackend) GitCommitFiles(ctx context.Context, root, hash string) ([]gitservice.CommitFile, error) {
+	return gitservice.CommitFiles(l.toolCtx(ctx), root, hash)
+}
+
+func (l *LocalBackend) GitCompareRevision(ctx context.Context, root, hash string, file gitservice.CommitFile) (gitservice.Comparison, error) {
+	return gitservice.CompareRevision(l.toolCtx(ctx), root, hash, file)
+}
+
+func (l *LocalBackend) GitListStashes(ctx context.Context, root string) ([]gitservice.StashEntry, error) {
+	return gitservice.ListStashes(l.toolCtx(ctx), root)
+}
+
+func (l *LocalBackend) GitStashPush(ctx context.Context, root, message string) error {
+	return gitservice.StashPush(l.toolCtx(ctx), root, message)
+}
+
+func (l *LocalBackend) GitStashPop(ctx context.Context, root, ref string) error {
+	return gitservice.StashPop(l.toolCtx(ctx), root, ref)
+}
+
+func (l *LocalBackend) GitStashApply(ctx context.Context, root, ref string) error {
+	return gitservice.StashApply(l.toolCtx(ctx), root, ref)
+}
+
+func (l *LocalBackend) GitStashDrop(ctx context.Context, root, ref string) error {
+	return gitservice.StashDrop(l.toolCtx(ctx), root, ref)
+}
+
 func (l *LocalBackend) GitViewPullRequest(ctx context.Context, root string, number int) (*gitservice.PullRequest, error) {
 	return gitservice.ViewPullRequest(l.toolCtx(ctx), root, number)
 }
@@ -362,8 +470,72 @@ func (l *LocalBackend) GitListPullRequests(ctx context.Context, root string, lim
 	return gitservice.ListPullRequests(l.toolCtx(ctx), root, limit)
 }
 
+func (l *LocalBackend) GitListPullRequestsWithOptions(ctx context.Context, root string, opts gitservice.PRListOptions) ([]gitservice.PRSummary, error) {
+	return gitservice.ListPullRequestsWithOptions(l.toolCtx(ctx), root, opts)
+}
+
+func (l *LocalBackend) GitPullRequestDiff(ctx context.Context, root string, number int) (string, error) {
+	return gitservice.PullRequestDiff(l.toolCtx(ctx), root, number)
+}
+
+func (l *LocalBackend) GitCreatePullRequest(ctx context.Context, root string, opts gitservice.CreatePROptions) (string, error) {
+	return gitservice.CreatePullRequest(l.toolCtx(ctx), root, opts)
+}
+
+func (l *LocalBackend) GitCheckoutPullRequest(ctx context.Context, root string, number int) error {
+	return gitservice.CheckoutPullRequest(l.toolCtx(ctx), root, number)
+}
+
+func (l *LocalBackend) GitMergePullRequest(ctx context.Context, root string, number int, method gitservice.PRMergeMethod, deleteBranch bool) error {
+	return gitservice.MergePullRequest(l.toolCtx(ctx), root, number, method, deleteBranch)
+}
+
+func (l *LocalBackend) GitCommentPullRequest(ctx context.Context, root string, number int, body string) error {
+	return gitservice.CommentPullRequest(l.toolCtx(ctx), root, number, body)
+}
+
+func (l *LocalBackend) GitReviewPullRequest(ctx context.Context, root string, number int, action gitservice.PRReviewAction, body string) error {
+	return gitservice.ReviewPullRequest(l.toolCtx(ctx), root, number, action, body)
+}
+
+func (l *LocalBackend) GitClosePullRequest(ctx context.Context, root string, number int) error {
+	return gitservice.ClosePullRequest(l.toolCtx(ctx), root, number)
+}
+
+func (l *LocalBackend) GitReopenPullRequest(ctx context.Context, root string, number int) error {
+	return gitservice.ReopenPullRequest(l.toolCtx(ctx), root, number)
+}
+
 func (l *LocalBackend) GitOpenPullRequest(ctx context.Context, root string, number int) error {
 	return gitservice.OpenPullRequestInBrowser(l.toolCtx(ctx), root, number)
+}
+
+func (l *LocalBackend) GitListIssues(ctx context.Context, root string, opts gitservice.IssueListOptions) ([]gitservice.IssueSummary, error) {
+	return gitservice.ListIssues(l.toolCtx(ctx), root, opts)
+}
+
+func (l *LocalBackend) GitViewIssue(ctx context.Context, root string, number int) (*gitservice.Issue, error) {
+	return gitservice.ViewIssue(l.toolCtx(ctx), root, number)
+}
+
+func (l *LocalBackend) GitCreateIssue(ctx context.Context, root string, opts gitservice.CreateIssueOptions) (string, error) {
+	return gitservice.CreateIssue(l.toolCtx(ctx), root, opts)
+}
+
+func (l *LocalBackend) GitCommentIssue(ctx context.Context, root string, number int, body string) error {
+	return gitservice.CommentIssue(l.toolCtx(ctx), root, number, body)
+}
+
+func (l *LocalBackend) GitCloseIssue(ctx context.Context, root string, number int) error {
+	return gitservice.CloseIssue(l.toolCtx(ctx), root, number)
+}
+
+func (l *LocalBackend) GitReopenIssue(ctx context.Context, root string, number int) error {
+	return gitservice.ReopenIssue(l.toolCtx(ctx), root, number)
+}
+
+func (l *LocalBackend) GitOpenIssue(ctx context.Context, root string, number int) error {
+	return gitservice.OpenIssueInBrowser(l.toolCtx(ctx), root, number)
 }
 
 func (l *LocalBackend) GitReadReviewBase(ctx context.Context, root, relPath string, fromHEAD bool) (string, bool, error) {

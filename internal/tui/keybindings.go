@@ -101,6 +101,15 @@ var knownKeyActions = map[string]bool{
 	"agent.toggle_thinking":      true,
 	"git.branches":               true,
 	"git.pr":                     true,
+	"git.issues":                 true,
+	"git.history":                true,
+	"git.commit":                 true,
+	"git.fetch":                  true,
+	"git.pull":                   true,
+	"git.push":                   true,
+	"git.stash":                  true,
+	"git.pr_create":              true,
+	"git.issue_create":           true,
 }
 
 // canonicalKeyAction normalizes both PR #18 camelCase command IDs ("pane.terminal",
@@ -673,6 +682,33 @@ func (a *App) executeKeyAction(action string) bool {
 		return true
 	case "git.pr":
 		a.openPRView()
+		return true
+	case "git.issues":
+		a.openIssuesView()
+		return true
+	case "git.history":
+		a.openHistoryView()
+		return true
+	case "git.commit":
+		a.openCommitModal(a.currentWorkspace())
+		return true
+	case "git.fetch":
+		a.runGitSyncOp(a.currentWorkspace(), "fetch")
+		return true
+	case "git.pull":
+		a.runGitSyncOp(a.currentWorkspace(), "pull")
+		return true
+	case "git.push":
+		a.runGitSyncOp(a.currentWorkspace(), "push")
+		return true
+	case "git.stash":
+		a.openStashPushModal(a.currentWorkspace())
+		return true
+	case "git.pr_create":
+		a.openCreatePRModal(a.currentWorkspace())
+		return true
+	case "git.issue_create":
+		a.openCreateIssueModal(a.currentWorkspace())
 		return true
 	case "workbench.quit":
 		if a.daemon != nil {

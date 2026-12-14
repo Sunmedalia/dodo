@@ -224,3 +224,57 @@ func TestSlowRepoStatusPreservesPerFileUntrackedEntriesAndAvoidsFlapping(t *test
 		t.Fatal("expected consecutive fast full runs to recover slow repo state")
 	}
 }
+
+func TestCommitAmendDiscardFileAndLogLimit(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"config", "user.name", "Dodo"}, {"config", "user.email", "dodo@example.invalid"}, {"config", "commit.gpgsign", "false"}} {
+		if _, err := Run(ctx, dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stage(ctx, dir, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitWithOptions(ctx, dir, "first", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitWithOptions(ctx, dir, "first amended", true); err != nil {
+		t.Fatal(err)
+	}
+	revs, err := LogLimit(ctx, dir, "", 10)
+	if err != nil || len(revs) != 1 || revs[0].Subject != "first amended" || revs[0].Date == "" || !strings.Contains(revs[0].Refs, "main") {
+		t.Fatalf("unexpected revs: %+v err=%v", revs, err)
+	}
+
+	// Discard tracked modification
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("dirty\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := DiscardFile(ctx, dir, File{Path: "a.txt", Index: " ", Worktree: "M"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if string(got) != "v1\n" {
+		t.Fatalf("tracked file not restored: %q", string(got))
+	}
+
+	// Discard untracked file
+	if err := os.WriteFile(filepath.Join(dir, "temp.txt"), []byte("tmp\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := DiscardFile(ctx, dir, File{Path: "temp.txt", Index: "?", Worktree: "?"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "temp.txt")); !os.IsNotExist(err) {
+		t.Fatalf("untracked file not removed: %v", err)
+	}
+
+	// Reject path escape
+	if err := DiscardFile(ctx, dir, File{Path: "../escape.txt", Index: "?", Worktree: "?"}); err == nil {
+		t.Fatal("expected path escape error")
+	}
+}

@@ -1639,6 +1639,22 @@ var ErrCheckoutUnconfirmed = errors.New("the resulting branch could not be confi
 // for the same root returns ErrSwitchInProgress. The returned function must be
 // called exactly once.
 func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Context, name string) error, error) {
+	runOp, err := m.BeginCheckoutOp(root)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, name string) error {
+		return runOp(ctx, name, func(ctx context.Context) error {
+			return m.backend.GitSwitchBranch(ctx, root, name)
+		})
+	}, nil
+}
+
+// BeginCheckoutOp freezes every workspace review sharing root before running an
+// operation that may move HEAD or rewrite the working tree (branch switch,
+// create+switch, PR checkout, merge, pull, commit, stash pop). The returned
+// function must be called exactly once.
+func (m *WorkspaceManager) BeginCheckoutOp(root string) (func(ctx context.Context, fallbackBranch string, op func(context.Context) error) error, error) {
 	root = filepath.Clean(root)
 	m.mu.Lock()
 	if m.switching[root] {
@@ -1659,7 +1675,7 @@ func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Cont
 	for _, ws := range targets {
 		ws.Review.BeginRebase()
 	}
-	return func(ctx context.Context, name string) error {
+	return func(ctx context.Context, fallbackBranch string, op func(context.Context) error) error {
 		defer func() {
 			m.mu.Lock()
 			delete(m.switching, root)
@@ -1667,9 +1683,9 @@ func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Cont
 			m.emitChange()
 		}()
 		before, beforeErr := m.backend.GitReadStatus(ctx, root)
-		switchErr := m.backend.GitSwitchBranch(ctx, root, name)
+		opErr := op(ctx)
 		after, afterErr := m.backend.GitReadStatus(ctx, root)
-		if switchErr != nil {
+		if opErr != nil {
 			// git exits non-zero for failures after the worktree was updated
 			// too (post-checkout hooks), so only an unchanged, confirmed HEAD
 			// proves the old baselines are still valid.
@@ -1678,7 +1694,7 @@ func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Cont
 				for _, ws := range targets {
 					_ = ws.Review.EndRebase(ctx, false)
 				}
-				return switchErr
+				return opErr
 			}
 		}
 		if afterErr == nil && after.Branch != "" {
@@ -1687,10 +1703,10 @@ func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Cont
 				ws.Branch = after.Branch
 			}
 			m.mu.Unlock()
-		} else if switchErr == nil {
+		} else if opErr == nil && fallbackBranch != "" {
 			m.mu.Lock()
 			for _, ws := range targets {
-				ws.Branch = name
+				ws.Branch = fallbackBranch
 			}
 			m.mu.Unlock()
 		}
@@ -1702,8 +1718,8 @@ func (m *WorkspaceManager) BeginBranchSwitch(root string) (func(ctx context.Cont
 			}
 		}
 		var errs []error
-		if switchErr != nil {
-			errs = append(errs, fmt.Errorf("%w: %v", ErrSwitchIncomplete, switchErr))
+		if opErr != nil {
+			errs = append(errs, fmt.Errorf("%w: %v", ErrSwitchIncomplete, opErr))
 			if afterErr != nil {
 				errs = append(errs, fmt.Errorf("%w: %v", ErrCheckoutUnconfirmed, afterErr))
 			}
