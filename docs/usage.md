@@ -302,7 +302,7 @@ dodo mux apply --new-workspace layout.json         # 一键重建多 Tab/分屏�
 dodo mux batch < ops.jsonl                         # 单连接批量执行多条控制 RPC
 ```
 
-目标（`-t`）写法：留空 / `active` / `.` 表示当前面板（在 dodo 终端与内置 Agent 子进程内默认注入 `$DODO_DAEMON_SOCK` / `$DODO_PANE_REF` / `$DODO_PANE_UID` / `$DODO_WORKSPACE_REF`）；**规范稳定句柄**为带作用域的 `w1:t1:p2`（以及 `w1:t1`、`w1`）或跨重启持久化的不透明 UID（`pn_<hex>`、`tb_<hex>`、`ws_<hex>`）；`last` / `next` / `prev` / `left` / `right` / `up` / `down` 表示相对/方向定位；`term` / `agent` / `diff` / `files` 会依次检索当前 Tab 可见面板、隐藏保活面板、其他 Tab 与其他 Workspace；`ws:pane` 支持跨工作区定位（如 `w1:term`、`fix-auth:t2:p3`）；还支持 `uid:`、`ref:`、`title:`、`cwd:`、`agent:`、`state:busy|idle|perm|hidden` 谓词选择器。旧语法（`%N`、`@N`、`1a`/`1:1a`、裸数字 ID）已进入逐步废弃阶段，可设置 `DODO_STRICT_TARGETS=1` 开启严格校验并获取规范迁移提示。
+目标（`-t`）写法：留空 / `active` / `.` 表示当前面板（在 dodo 终端与内置 Agent 子进程内默认注入 `$DODO_DAEMON_SOCK` / `$DODO_PANE_REF` / `$DODO_PANE_UID` / `$DODO_WORKSPACE_REF`）；**规范稳定句柄**为带作用域的 `w1:t1:p2`（以及 `w1:t1`、`w1`）或跨重启持久化的不透明 UID（`pn_<hex>`、`tb_<hex>`、`ws_<hex>`）；`last` / `next` / `prev` / `left` / `right` / `up` / `down` 表示相对/方向定位；`term` / `agent` / `diff` / `files` 会依次检索当前 Tab 可见面板、隐藏保活面板、其他 Tab 与其他 Workspace；`ws:pane` 支持跨工作区定位（如 `w1:term`、`fix-auth:t2:p3`）；还支持 `uid:`、`ref:`、`title:`、`cwd:`、`agent:`、`state:busy|idle|perm|hidden` 谓词选择器。
 
 ## 无头运行与 ACP 服务端
 

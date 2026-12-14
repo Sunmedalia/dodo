@@ -76,11 +76,11 @@ func isGenericShellTitle(title string) bool {
 	}
 }
 
-func defaultTerminalPaneTitle(tag string, paneID int) string {
-	if tag != "" {
-		return "Term " + tag
+func defaultTerminalPaneTitle(ref string, paneID int) string {
+	if ref != "" {
+		return "Term " + ref
 	}
-	return fmt.Sprintf("Term %%%d", paneID)
+	return fmt.Sprintf("Term p%d", paneID)
 }
 
 func (m *WorkspaceManager) paneTabMetaLocked(ws *Workspace, tab *WorkspaceTab) (tabID, tabIdx int, tabTitle string) {
@@ -97,15 +97,12 @@ func (m *WorkspaceManager) paneTabMetaLocked(ws *Workspace, tab *WorkspaceTab) (
 
 func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPaneInfo, *terminal.MetadataSnapshot) {
 	tabID, tabIdx, tabTitle := m.paneTabMetaLocked(ws, p.tab)
-	tag, fullTag := m.paneTagLocked(ws, p.tab, p.ID)
 	info := daemon.MuxPaneInfo{
 		Ref:            PaneRef(ws.ID, tabID, p.ID),
 		UID:            p.UID,
 		WorkspaceRef:   WorkspaceRef(ws.ID),
 		TabRef:         TabRef(ws.ID, tabID),
 		PaneID:         p.ID,
-		Tag:            tag,
-		FullTag:        fullTag,
 		WorkspaceID:    ws.ID,
 		WorkspaceTitle: ws.DisplayTitle(),
 		TabID:          tabID,
@@ -157,7 +154,7 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 					info.Title = t.Session.Title
 				}
 				if !t.CustomTitle && isGenericShellTitle(info.Title) {
-					info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
+					info.Title = defaultTerminalPaneTitle(info.Ref, p.ID)
 				}
 				if !t.Exited {
 					snap := t.Session.SnapshotMetadata(m.cfg.Shell)
@@ -178,10 +175,10 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 				idle := !exited && t.Session.IsShellIdle()
 				info.Idle = &idle
 			} else if !tabCustom && isGenericShellTitle(info.Title) {
-				info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
+				info.Title = defaultTerminalPaneTitle(info.Ref, p.ID)
 			}
 		} else {
-			info.Title = defaultTerminalPaneTitle(info.Tag, p.ID)
+			info.Title = defaultTerminalPaneTitle(info.Ref, p.ID)
 		}
 		if ext := p.ExternalAgentStatus(); ext != nil {
 			info.ExternalAgent = ext.Agent

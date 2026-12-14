@@ -21,7 +21,7 @@ Daemon resolution order: `--socket` → `$DODO_DAEMON_SOCK` (when `--daemon` and
 | `dodo mux ls` | Alias: `list`. `-w/--workspace <ws>`, `--kind <k>`, `--daemons`. JSON: `{daemonId, root, activeWorkspaceId, activePaneId, workspaces[], totalPanes, totalTerminals, totalAgents}`. |
 | `dodo mux list-panes` (`lsp`, `panes`) | Same filters as `ls`; flat pane table (`*` focused, `Z` zoomed, `H` hidden keep-alive). |
 | `dodo mux list-workspaces` (`lsw`, `windows`, `ws`) | Lists workspaces with branch, pane count, root. |
-| `dodo mux list-tabs` (`lst`, `tabs`) | `-w/--workspace <ws>`. Lists tabs (`@id`, index, title, paneCount, hiddenCount, activePaneId). |
+| `dodo mux list-tabs` (`lst`, `tabs`) | `-w/--workspace <ws>`. Lists tabs (`w<N>:t<M>` ref, `tb_<hex>` UID, index, title, paneCount, hiddenCount, activePaneRef). |
 | `dodo mux shell-init <zsh\|bash\|fish>` | Emits idempotent OSC 133 + OSC 7 shell integration script (default `zsh`). |
 
 ## Screen Perception, Input & Streaming
@@ -58,10 +58,10 @@ Supported pane kinds (`-k`/`--kind`, `toggle`, layout specs, `-t`):
 
 | Command | Key Flags |
 |---|---|
-| `dodo mux split` (`split-window`, `sp`) | `-t <target>`, `-h` (left/right, default) / `-v` (top/bottom) / `--axis`, `-k/--kind <kind>` (default `terminal`), `-c/--cwd <dir>`, `--title <name>`, `--ratio <0.15..0.85>`, `-b/--before`, `-d/--detach`, `[cmd...]`. Prints `%<paneId>`. |
+| `dodo mux split` (`split-window`, `sp`) | `-t <target>`, `-h` (left/right, default) / `-v` (top/bottom) / `--axis`, `-k/--kind <kind>` (default `terminal`), `-c/--cwd <dir>`, `--title <name>`, `--ratio <0.15..0.85>`, `-b/--before`, `-d/--detach`, `[cmd...]`. Prints canonical pane ref `w<N>:t<M>:p<K>`. |
 | `dodo mux new-workspace` (`new-window`, `neww`) | `[title]` / `-n/--title <name>`, `-w/--worktree <slug>`, `--agent <id>`, `--kind <k>` (default `agent`). |
-| `dodo mux new-tab` | `-w/--workspace <ws>`, `-k/--kind <k>` (default `agent`), `-n/--title <name>`, `-d/--detach`. Prints `@<tabId> (%<paneId>)`. |
-| `dodo mux switch-tab` (`select-tab`) | `-w <ws>`, `<@id\|index\|title\|next\|prev>`. |
+| `dodo mux new-tab` | `-w/--workspace <ws>`, `-k/--kind <k>` (default `agent`), `-n/--title <name>`, `-d/--detach`. Prints `w<N>:t<M> (w<N>:t<M>:p<K>)`. |
+| `dodo mux switch-tab` (`select-tab`) | `-w <ws>`, `<tN\|wN:tN\|tb_<hex>\|title\|next\|prev>`. |
 | `dodo mux rename-tab` | `-w <ws>`, `--tab <spec>`, `<title>`. |
 | `dodo mux kill-tab` | `-w <ws>`, `--tab <spec>` (or positional), `-f/--force`. |
 | `dodo mux hide` / `show` (`restore`) | `[target]` / `-t <target>`. Keep-alive hide / restore. |
@@ -117,14 +117,14 @@ Supported action names:
 
 ## Key JSON Response Fields & Error Codes
 
-- **`ls --json` pane (`MuxPaneInfo`)**: `paneId`, `workspaceId`, `workspaceTitle`, `tabId`, `tabIndex`, `tabTitle`, `kind`, `title`, `focused`, `zoomed`, `collapsed`, `width`, `height`, `cwd`, `branch`, `worktree`, `foreground`, `detectedAgent{id,name}`, `idle`, `altScreen`, `exited`, `exitCode`, `feedSeq`, `shellState`, `lastExitCode`, `agentId`, `agentState`, `agentTurnActive`, `pendingPermissions`, `externalAgent`, `externalAgentState`, `externalAgentMessage`.
+- **`ls --json` pane (`MuxPaneInfo`)**: `ref` (`w1:t1:p2`), `uid` (`pn_...`), `workspaceRef` (`w1`), `tabRef` (`w1:t1`), `paneId`, `workspaceId`, `workspaceTitle`, `tabId`, `tabIndex`, `tabTitle`, `kind`, `title`, `focused`, `zoomed`, `collapsed`, `width`, `height`, `cwd`, `branch`, `worktree`, `foreground`, `detectedAgent{id,name}`, `idle`, `altScreen`, `exited`, `exitCode`, `feedSeq`, `shellState`, `lastExitCode`, `agentId`, `agentState`, `agentTurnActive`, `pendingPermissions`, `externalAgent`, `externalAgentState`, `externalAgentMessage`, `blocked`, `blockSource`, `blockKind`, `blockSummary`.
 - **`capture --json` (`MuxCaptureResponse`)**:
-  - Common: `daemonId`, `workspaceId`, `workspaceTitle`, `tabId`, `paneId`, `kind`, `focused`, `width`, `height`, `cwd`, `title`, `idle`, `feedSeq`, `hash`, `changed`, `text`, `lines[]`.
+  - Common: `daemonId`, `workspaceRef`, `paneRef`, `paneUid`, `workspaceId`, `workspaceTitle`, `tabId`, `paneId`, `kind`, `focused`, `width`, `height`, `cwd`, `title`, `idle`, `feedSeq`, `hash`, `changed`, `text`, `lines[]`.
   - Terminal: `cursor{x,y,visible}`, `altScreen`, `bracketedPaste`, `foreground`, `detectedAgent{id,name}`, `exited`, `exitCode`, `scrollbackLen`, `shellState` (`prompt|input|running`), `cmdSeq`, `lastExitCode`.
   - Agent: `agentId`, `agentState`, `agentTurnActive`, `pendingPermissions`, `agent{agentId, agentName, providerId, model, mode, state, turnActive, lastAssistantText, toolCalls[], permissions[], inputTokens, outputTokens, costUsd, verification, lastError, queued[]}`.
 - **`send --wait-* --json` vs timeout**:
-  - Success (exit `0`): `MuxSendResponse` → `{paneId, workspaceId, kind, sentActions, wait: {matched, reason, matchedLine, elapsedMs}, capture}`.
-  - Timeout (exit `124`): flat `MuxWaitResponse` → `{paneId, workspaceId, matched: false, reason: "timeout", elapsedMs, capture}`.
+  - Success (exit `0`): `MuxSendResponse` → `{paneRef, paneUid, workspaceRef, paneId, workspaceId, kind, sentActions, wait: {matched, reason, matchedLine, elapsedMs}, capture}`.
+  - Timeout (exit `124`): flat `MuxWaitResponse` → `{paneRef, paneUid, workspaceRef, paneId, workspaceId, matched: false, reason: "timeout", elapsedMs, capture}`.
 - **Control error codes**: `timeout`, `not_found`, `invalid`, `unsupported`, `busy`.
 
 ## Headless One-Shot Agent & ACP Server (No Mux Daemon Required)

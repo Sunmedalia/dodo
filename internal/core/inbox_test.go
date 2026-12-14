@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,12 +27,13 @@ func TestHookAutoDeliversHighSignalEventsAndTargetedAdditionalContext(t *testing
 	defer mgr.Close()
 
 	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
 	evCh, unsub := mgr.events.Subscribe(0, 32)
 	defer unsub()
 
 	// 1. High-frequency PreToolUse must NOT auto-deliver to inbox.
 	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-		Target:  "%" + intToStr(termPane.ID),
+		Target:  termRef,
 		Agent:   "claude",
 		Event:   "PreToolUse",
 		Tool:    "Read",
@@ -53,7 +53,7 @@ func TestHookAutoDeliversHighSignalEventsAndTargetedAdditionalContext(t *testing
 
 	// 2. High-signal Stop hook DOES auto-deliver to inbox and increments UnreadInbox.
 	raw, err = mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-		Target:  "%" + intToStr(termPane.ID),
+		Target:  termRef,
 		Agent:   "claude",
 		Event:   "Stop",
 		Message: "Finished refactoring auth middleware",
@@ -102,7 +102,7 @@ func TestHookAutoDeliversHighSignalEventsAndTargetedAdditionalContext(t *testing
 
 	// 4. Claude triggers UserPromptSubmit -> receives AdditionalContext ONLY for its unread direct message, and auto-acks it.
 	raw, err = mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-		Target: "%" + intToStr(termPane.ID),
+		Target: termRef,
 		Agent:  "claude",
 		Event:  "UserPromptSubmit",
 	}))
@@ -120,7 +120,7 @@ func TestHookAutoDeliversHighSignalEventsAndTargetedAdditionalContext(t *testing
 
 	// Second UserPromptSubmit does not re-inject the already-acked message.
 	raw, err = mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-		Target: "%" + intToStr(termPane.ID),
+		Target: termRef,
 		Agent:  "claude",
 		Event:  "UserPromptSubmit",
 	}))
@@ -230,7 +230,7 @@ func TestMuxInboxSendExplicitWorkspaceAndNonInjectingAgentPreservesUnread(t *tes
 	// Send with explicit WorkspaceID=ws2.ID while Target points to ws1Pane -> must keep ws2.ID!
 	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxInbox, mustMarshal(t, daemon.MuxInboxRequest{
 		Action:      "send",
-		Target:      fmt.Sprintf("%%%d", ws1Pane.ID),
+		Target:      mgr.PaneRefByID(ws1Pane.ID),
 		WorkspaceID: ws2.ID,
 		From:        "claude",
 		To:          "codex",

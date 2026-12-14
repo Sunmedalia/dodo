@@ -60,13 +60,14 @@ func TestMuxHookUpdatesTelemetryStatsPermissionsAndEvents(t *testing.T) {
 	if termPane == nil {
 		t.Fatal("expected terminal pane created")
 	}
+	termRef := mgr.PaneRefByID(termPane.ID)
 
 	evCh, unsub := mgr.events.Subscribe(termPane.ID, 16)
 	defer unsub()
 
 	// 1. Report PreToolUse from Claude Code -> marks terminal pane running in stats & sidebar.
 	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-		Target:  "%" + intToStr(termPane.ID),
+		Target:  termRef,
 		Agent:   "claude",
 		Event:   "PreToolUse",
 		Tool:    "Bash",
@@ -91,7 +92,7 @@ func TestMuxHookUpdatesTelemetryStatsPermissionsAndEvents(t *testing.T) {
 
 	// 2. Report PermissionRequest -> increments pending permissions and makes JumpToPendingPermission find the terminal pane.
 	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-		Target:  "%" + intToStr(termPane.ID),
+		Target:  termRef,
 		Agent:   "claude",
 		Event:   "PermissionRequest",
 		Tool:    "Bash",
@@ -131,7 +132,7 @@ func TestMuxHookUpdatesTelemetryStatsPermissionsAndEvents(t *testing.T) {
 
 	// 3. Report SessionEnd -> clears external agent status.
 	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-		Target: "%" + intToStr(termPane.ID),
+		Target: termRef,
 		Agent:  "claude",
 		Event:  "SessionEnd",
 	})); err != nil {
@@ -183,9 +184,10 @@ func TestMuxHookEvaluatesConfiguredAgentPreToolHook(t *testing.T) {
 	})
 	defer mgr.Close()
 	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
 
 	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-		Target:  "%" + intToStr(termPane.ID),
+		Target:  termRef,
 		Agent:   "claude",
 		Event:   "PreToolUse",
 		Tool:    "Bash",
@@ -291,11 +293,12 @@ func TestMuxHookPostToolUseReadDoesNotTriggerPostEditWhileEditAndWriteDo(t *test
 	})
 	defer mgr.Close()
 	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
 
 	sendPost := func(tool string) daemon.MuxHookResponse {
 		t.Helper()
 		raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-			Target:   "%" + intToStr(termPane.ID),
+			Target:   termRef,
 			Agent:    "claude",
 			Event:    "PostToolUse",
 			Tool:     tool,

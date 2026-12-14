@@ -91,7 +91,7 @@ func (m *WorkspaceManager) HiddenPanes() []HiddenPane {
 // HidePane removes a pane from its tab layout while keeping it running.
 func (m *WorkspaceManager) HidePane(paneID int) error {
 	m.mu.Lock()
-	var err error = fmt.Errorf("pane %%%d not found", paneID)
+	var err error = fmt.Errorf("pane p%d not found", paneID)
 	for _, ws := range m.workspaces {
 		if p := ws.Panes[paneID]; p != nil {
 			err = m.hidePaneLocked(p)
@@ -116,7 +116,7 @@ func (m *WorkspaceManager) HideActivePane() error {
 	p := ws.Panes[ws.ActivePaneID]
 	if p == nil {
 		m.mu.Unlock()
-		return fmt.Errorf("pane %%%d not found", ws.ActivePaneID)
+		return fmt.Errorf("pane p%d not found", ws.ActivePaneID)
 	}
 	err := m.hidePaneLocked(p)
 	m.mu.Unlock()
@@ -164,7 +164,7 @@ func (m *WorkspaceManager) hidePaneLocked(p *Pane) error {
 	}
 	newRoot, ok := RemoveLeaf(tab.Layout, p.ID)
 	if !ok || newRoot == nil {
-		return fmt.Errorf("pane %%%d not found", p.ID)
+		return fmt.Errorf("pane p%d not found", p.ID)
 	}
 	tab.Layout = newRoot
 	tab.Hidden = append(tab.Hidden, h)

@@ -176,13 +176,21 @@ func (a *App) openJoinPaneModal() {
 	if src == nil {
 		return
 	}
+	srcRef := src.ScopeRef(ws.ID)
+	if srcRef == "" {
+		srcRef = fmt.Sprintf("p%d", src.ID)
+	}
 	var items []ModalItem
 	for _, p := range ws.Panes {
 		if p == nil || p.ID == src.ID {
 			continue
 		}
 		dstID := p.ID
-		label := fmt.Sprintf("Join %%%d into %%%d (%s)", src.ID, p.ID, p.Kind)
+		dstRef := p.ScopeRef(ws.ID)
+		if dstRef == "" {
+			dstRef = fmt.Sprintf("p%d", p.ID)
+		}
+		label := fmt.Sprintf("Join %s into %s (%s)", srcRef, dstRef, p.Kind)
 		items = append(items, ModalItem{
 			Label:  label,
 			Detail: "Split target horizontally and move active pane there",
@@ -192,7 +200,7 @@ func (a *App) openJoinPaneModal() {
 					return
 				}
 				a.SyncFocusWithActivePane()
-				a.Toast(fmt.Sprintf("Joined %%%d into %%%d", src.ID, dstID))
+				a.Toast(fmt.Sprintf("Joined %s into %s", srcRef, dstRef))
 			},
 		})
 	}
@@ -201,7 +209,7 @@ func (a *App) openJoinPaneModal() {
 		return
 	}
 	a.openModal(&Modal{
-		Title:       fmt.Sprintf("Join Pane %%%d Into…", src.ID),
+		Title:       fmt.Sprintf("Join Pane %s Into…", srcRef),
 		Placeholder: "Pick destination pane…",
 		Hint:        "Enter join · Esc cancel",
 		Filterable:  true,

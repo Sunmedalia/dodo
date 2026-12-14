@@ -13,7 +13,7 @@ For external CLI agent hook bridging (`dodo hook`) and shared multi-harness mess
 
 ## 1. Connect to a Daemon
 
-- **Inside a Dodo terminal or agent pane**: `$DODO_DAEMON_SOCK`, `$DODO_DAEMON_ID`, `$DODO_WORKSPACE_ID`, `$DODO_PANE_ID`, and `$DODO_INBOX_FILE` are auto-injected — `dodo mux` connects with zero flags.
+- **Inside a Dodo terminal or agent pane**: `$DODO_DAEMON_SOCK`, `$DODO_DAEMON_ID`, `$DODO_WORKSPACE_REF`, `$DODO_WORKSPACE_UID`, `$DODO_TAB_REF`, `$DODO_PANE_REF`, `$DODO_PANE_UID`, and `$DODO_INBOX_FILE` are auto-injected — `dodo mux` connects with zero flags.
 - **From an external harness** (Claude Code, Codex, Gemini CLI, Antigravity, scripts):
   1. Ensure a headless daemon is running (idempotent — reuses an existing daemon for that directory):
      ```sh
@@ -47,14 +47,14 @@ For external CLI agent hook bridging (`dodo hook`) and shared multi-harness mess
 
 | Format | Meaning |
 |---|---|
-| `""` / `active` / `.` | Active pane (or `$DODO_PANE_ID` when inside the same Dodo daemon) |
-| `%3` | Global pane ID (preferred in scripts — unambiguous) |
+| `""` / `active` / `.` | Active pane (or `$DODO_PANE_REF` / `$DODO_PANE_UID` when inside the same Dodo daemon) |
+| `w1:t2:p5` / `pn_<hex>` | Canonical scoped pane ref (also `w1:t2`, `w1`) or persistent opaque UID (`pn_…`, `tb_…`, `ws_…`) — preferred in scripts |
 | `last` / `next` / `prev` | Previously focused pane, or next/prev visible pane (`{last}`/`{next}`/`{prev}` also accepted) |
 | `left` / `right` / `up` / `down` | Directional neighbor in current tab |
 | `term` / `agent` / `diff` / `files` / `inbox` / `config` | First matching kind (active tab visible → hidden keep-alive → other tabs → other workspaces); aliases: `shell`/`sh`, `ai`/`chat`, `review`, `file`/`code`/`viewer`, `messages`/`mail`, `settings` |
-| `ws:pane` / `ws:tab.pane` | Scoped by workspace (ID, title, or branch) and optional tab (`@id`, 1-based index, or title), e.g. `fix-auth:term`, `1:2.%5` |
-| `title:X` / `cwd:X` / `agent:X` / `kind:X` | Predicate selectors (`agent:claude` matches both Agent panes and terminal-hosted CLI agents) |
-| `state:busy\|idle\|perm\|hidden\|exited` | State predicate selector (`running` aliases `busy`; `permission` aliases `perm`) |
+| `ws:pane` / `ws:t<N>:p<M>` | Scoped by workspace (`wN`, `ws_<hex>`, title, or branch) and optional tab (`tN`, `tb_<hex>`, or title), e.g. `fix-auth:term`, `w1:t2:p5`, `fix-auth:t2.term` |
+| `uid:X` / `ref:X` / `title:X` / `cwd:X` / `agent:X` / `kind:X` | Predicate selectors (`agent:claude` matches both Agent panes and terminal-hosted CLI agents) |
+| `state:busy\|idle\|perm\|hidden\|exited` | State predicate selector (`running` aliases `busy`; `permission`/`blocked` alias `perm`) |
 
 ## 4. Standard Workflows
 
@@ -124,7 +124,7 @@ dodo mux follow -t srv --no-snapshot --timeout 30s
 
 ## 5. Rules & Guardrails for Harnesses
 
-1. **Always pin `%<paneId>`** returned by `split` / `ls --json` for subsequent `send` / `wait` / `capture` / `kill-pane` calls so focus changes never hijack your target.
+1. **Always pin the scoped ref (`w1:t1:p2`) or opaque UID (`pn_...`)** returned by `split` / `ls --json` for subsequent `send` / `wait` / `capture` / `kill-pane` calls so focus changes never hijack your target.
 2. **Put `dodo mux exec` flags BEFORE `<cmd>`**: unlike other subcommands, `exec` stops parsing flags at the first positional argument so command flags (`ls -la`, `go test -v`) pass through verbatim.
 3. **Know `send` differences by pane kind and `--stdin` behavior**:
    - Terminal panes: use `--paste --enter` (or `--stdin --paste --enter`) for multi-line text/prompts so embedded newlines never prematurely submit; tmux key names (`Enter`, `C-c`, `Esc`, `Up`, `Tab`) work when neither `-l`/`--literal` nor `--paste` is set.

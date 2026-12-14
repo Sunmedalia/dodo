@@ -10,8 +10,7 @@ import (
 // PaneStatus summarizes one pane inside a workspace tab for sidebar and tab UI.
 type PaneStatus struct {
 	ID          int
-	Tag         string // alphanumeric tag within workspace, e.g. "1a", "1b", "2a"
-	FullTag     string // workspace-qualified tag, e.g. "1:1a"
+	Ref         string // canonical scoped pane ref, e.g. "w1:t1:p2"
 	Kind        PaneKind
 	Title       string // display label (custom title, agent name, or pane kind/title)
 	CustomTitle bool   // true when the user set an explicit custom title on this pane
@@ -24,144 +23,19 @@ type PaneStatus struct {
 	Running     bool
 }
 
-// paneLetter converts a 0-based pane index into a lowercase letter tag:
-// 0->"a", 1->"b", ..., 25->"z", 26->"aa", ...
-func paneLetter(idx int) string {
-	if idx < 0 {
-		return "a"
-	}
-	var rev []byte
-	for {
-		rev = append(rev, byte('a'+(idx%26)))
-		idx = idx/26 - 1
-		if idx < 0 {
-			break
-		}
-	}
-	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-		rev[i], rev[j] = rev[j], rev[i]
-	}
-	return string(rev)
-}
-
-// parsePaneLetter converts a lowercase letter tag ("a".."z", "aa"..) back to a 0-based index.
-func parsePaneLetter(s string) (int, bool) {
-	if s == "" || len(s) > 3 {
-		return 0, false
-	}
-	val := 0
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c = c - 'A' + 'a'
-		}
-		if c < 'a' || c > 'z' {
-			return 0, false
-		}
-		val = val*26 + int(c-'a') + 1
-	}
-	return val - 1, true
-}
-
-// parseTabPaneTag parses alphanumeric pane locators like "1a" (tab 1, pane a),
-// "2b" (tab 2, pane b), or bare "a"/"b" (active tab, pane a/b).
-func parseTabPaneTag(s string) (tabIndex int, paneIdx int, ok bool) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0, 0, false
-	}
-	i := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
-	}
-	if i == len(s) {
-		return 0, 0, false
-	}
-	if i > 0 {
-		num := 0
-		for j := 0; j < i; j++ {
-			num = num*10 + int(s[j]-'0')
-		}
-		if num <= 0 {
-			return 0, 0, false
-		}
-		tabIndex = num
-	}
-	if i == 0 && len(s) != 1 {
-		// Without a tab number prefix, only single-letter pane tags ("a".."z")
-		// are accepted so 2-3 letter kind/direction aliases like "ai"/"sh"/"up"
-		// never collide with pane tag resolution.
-		return 0, 0, false
-	}
-	pIdx, ok := parsePaneLetter(s[i:])
-	if !ok {
-		return 0, 0, false
-	}
-	return tabIndex, pIdx, true
-}
-
-func (m *WorkspaceManager) paneTagLocked(ws *Workspace, tab *WorkspaceTab, paneID int) (tag, fullTag string) {
-	if ws == nil || tab == nil || paneID <= 0 {
-		return "", ""
-	}
-	tabIdx := 1
-	for i, t := range ws.tabs {
-		if t == tab {
-			tabIdx = i + 1
-			break
-		}
-	}
-	paneIdx := -1
-	ordered := tab.Layout.LeafIDs()
-	seen := make(map[int]bool, len(ordered))
-	for i, pid := range ordered {
-		seen[pid] = true
-		if pid == paneID {
-			paneIdx = i
-			break
-		}
-	}
-	if paneIdx < 0 {
-		idx := len(ordered)
-		for _, hp := range tab.Hidden {
-			if hp == nil || seen[hp.PaneID] {
-				continue
-			}
-			if hp.PaneID == paneID {
-				paneIdx = idx
-				break
-			}
-			idx++
-		}
-	}
-	if paneIdx < 0 {
-		return "", ""
-	}
-	tag = fmt.Sprintf("%d%s", tabIdx, paneLetter(paneIdx))
-	fullTag = fmt.Sprintf("%d:%s", ws.ID, tag)
-	return tag, fullTag
-}
-
-// PaneTag returns the alphanumeric locator tag (e.g. "1a") and global
-// workspace-qualified tag (e.g. "1:1a") for paneID.
-func (m *WorkspaceManager) PaneTag(paneID int) (tag, fullTag string) {
+// PaneRefByID returns the canonical scoped pane ref (e.g. "w1:t1:p2") for paneID.
+func (m *WorkspaceManager) PaneRefByID(paneID int) string {
 	if m == nil || paneID <= 0 {
-		return "", ""
+		return ""
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, ws := range m.workspaces {
 		if p := ws.Panes[paneID]; p != nil && p.tab != nil {
-			return m.paneTagLocked(ws, p.tab, paneID)
+			return PaneRef(ws.ID, p.tab.ID, paneID)
 		}
 	}
-	return "", ""
-}
-
-// PaneTagShort returns the short alphanumeric tag (e.g. "1a") for paneID.
-func (m *WorkspaceManager) PaneTagShort(paneID int) string {
-	tag, _ := m.PaneTag(paneID)
-	return tag
+	return ""
 }
 
 type WorkspaceTabStatus struct {
@@ -385,7 +259,6 @@ func tabStatusLocked(ws *Workspace, tab *WorkspaceTab, index int) WorkspaceTabSt
 		Panes:       make([]PaneStatus, 0, len(paneIDs)),
 	}
 	seen := make(map[int]bool, len(visibleIDs))
-	panePos := 0
 	for _, pid := range visibleIDs {
 		seen[pid] = true
 		p := ws.Panes[pid]
@@ -393,9 +266,7 @@ func tabStatusLocked(ws *Workspace, tab *WorkspaceTab, index int) WorkspaceTabSt
 			continue
 		}
 		ps, rc, pc, errFlag := paneStatusLocked(p, pid == tab.ActivePaneID, false)
-		ps.Tag = fmt.Sprintf("%d%s", index+1, paneLetter(panePos))
-		ps.FullTag = fmt.Sprintf("%d:%s", ws.ID, ps.Tag)
-		panePos++
+		ps.Ref = PaneRef(ws.ID, tab.ID, pid)
 		ts.Panes = append(ts.Panes, ps)
 		ts.RunningCount += rc
 		ts.PermCount += pc
@@ -412,9 +283,7 @@ func tabStatusLocked(ws *Workspace, tab *WorkspaceTab, index int) WorkspaceTabSt
 			continue
 		}
 		ps, rc, pc, errFlag := paneStatusLocked(p, false, true)
-		ps.Tag = fmt.Sprintf("%d%s", index+1, paneLetter(panePos))
-		ps.FullTag = fmt.Sprintf("%d:%s", ws.ID, ps.Tag)
-		panePos++
+		ps.Ref = PaneRef(ws.ID, tab.ID, hp.PaneID)
 		ts.Panes = append(ts.Panes, ps)
 		ts.RunningCount += rc
 		ts.PermCount += pc

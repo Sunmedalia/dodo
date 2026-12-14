@@ -1,12 +1,14 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
 	"dodo/internal/config"
+	"dodo/internal/daemon"
 )
 
-func TestAlphanumericPaneTagsAndTargetResolution(t *testing.T) {
+func TestCanonicalScopedRefsAndLegacySyntaxRejection(t *testing.T) {
 	mgr := NewWorkspaceManager(ManagerOptions{
 		Root:        t.TempDir(),
 		Config:      config.Default(),
@@ -21,31 +23,88 @@ func TestAlphanumericPaneTagsAndTargetResolution(t *testing.T) {
 		t.Fatalf("SplitActive: %v", err)
 	}
 	p3 := mgr.NewWorkspaceTabWithKind(PaneFiles)
+	tab2 := p3.tab
 
-	if tag, full := mgr.PaneTag(p1.ID); tag != "1a" || full != "1:1a" {
-		t.Fatalf("p1 tag = (%q, %q), want (1a, 1:1a)", tag, full)
-	}
-	if tag, full := mgr.PaneTag(p2.ID); tag != "1b" || full != "1:1b" {
-		t.Fatalf("p2 tag = (%q, %q), want (1b, 1:1b)", tag, full)
-	}
-	if tag, full := mgr.PaneTag(p3.ID); tag != "2a" || full != "1:2a" {
-		t.Fatalf("p3 tag = (%q, %q), want (2a, 1:2a)", tag, full)
+	r1 := mgr.PaneRefByID(p1.ID)
+	r2 := mgr.PaneRefByID(p2.ID)
+	r3 := mgr.PaneRefByID(p3.ID)
+	if r1 != "w1:t1:p1" || r2 != "w1:t1:p2" || r3 != "w1:t2:p3" {
+		t.Fatalf("canonical refs = (%q, %q, %q), want (w1:t1:p1, w1:t1:p2, w1:t2:p3)", r1, r2, r3)
 	}
 
-	mgr.mu.RLock()
-	defer mgr.mu.RUnlock()
-	for target, wantID := range map[string]int{
-		"1a":     p1.ID,
-		"1b":     p2.ID,
-		"2a":     p3.ID,
-		"a":      p3.ID, // active tab is tab 2
-		"1:1b":   p2.ID,
-		"tag:1a": p1.ID,
-	} {
-		_, got, err := mgr.resolveTargetLocked(target)
-		if err != nil || got == nil || got.ID != wantID {
-			t.Fatalf("resolveTargetLocked(%q) = (pane=%v, err=%v), want paneID=%d", target, got, err, wantID)
+	func() {
+		mgr.mu.RLock()
+		defer mgr.mu.RUnlock()
+		for target, wantID := range map[string]int{
+			r1:                              p1.ID,
+			r2:                              p2.ID,
+			r3:                              p3.ID,
+			p1.UID:                          p1.ID,
+			p2.UID:                          p2.ID,
+			"w1:p2":                         p2.ID,
+			"w1:t2":                         p3.ID,
+			"ref:" + r1:                     p1.ID,
+			"uid:" + p2.UID:                 p2.ID,
+			ws.UID + ":term":                p2.ID,
+			ws.UID + ":t2:p3":               p3.ID,
+			ws.UID + ":" + tab2.UID + ":p3": p3.ID,
+			"w1:" + tab2.UID + ":p3":        p3.ID,
+			"w1:" + tab2.UID + ".files":     p3.ID,
+			tab2.UID + ":p3":                p3.ID,
+			tab2.UID + ".files":             p3.ID,
+		} {
+			_, got, err := mgr.resolveTargetLocked(target)
+			if err != nil || got == nil || got.ID != wantID {
+				t.Fatalf("resolveTargetLocked(%q) = (pane=%v, err=%v), want paneID=%d", target, got, err, wantID)
+			}
 		}
+
+		// uid: predicate requires a bare UID (no scoped suffix).
+		if _, _, err := mgr.resolveTargetLocked("uid:" + ws.UID + ":term"); err == nil {
+			t.Fatal("expected uid: with scoped suffix to fail")
+		}
+
+		// Explicit missing tab in ws:tab:pane fails fast with tab-not-found error.
+		if _, _, err := mgr.resolveTargetLocked(ws.DisplayTitle() + ":t99:p3"); err == nil || !strings.Contains(err.Error(), "tab") {
+			t.Fatalf("expected explicit missing tab error, got %v", err)
+		}
+
+		// Legacy target syntaxes (%N, @N, 1a/2b/a, tag:, bare numeric IDs) must be rejected.
+		for _, legacy := range []string{"%1", "%2", "@1", "@2", "@2.a", "1a", "1b", "2a", "a", "1:1b", "tag:1a", "1", "1:2", "w1:1", "w1:t1.1", "w1:t1:2", "w1:t1.a"} {
+			if _, got, err := mgr.resolveTargetLocked(legacy); err == nil {
+				t.Fatalf("expected legacy target %q to be rejected, resolved to pane %+v", legacy, got)
+			}
+		}
+	}()
+
+	// Cross-workspace canonical tab commands (w2:t1 and tb_<hex>) must work without -w.
+	ws2, _ := mgr.CreateSharedWorkspace("second", PaneTerminal)
+	ws2Tab1Ref := TabRef(ws2.ID, ws2.WorkspaceTab.ID)
+	ws2Tab1UID := ws2.WorkspaceTab.UID
+	ws2P2 := mgr.NewWorkspaceTabWithKind(PaneTerminal)
+	ws2Tab2Ref := TabRef(ws2.ID, ws2P2.tab.ID)
+	// Switch active workspace back to w1.
+	mgr.SwitchWorkspaceByID(ws.ID)
+
+	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: ws2Tab2Ref, Title: "Build"}); err != nil {
+		t.Fatalf("cross-workspace muxRenameTab(%s): %v", ws2Tab2Ref, err)
+	}
+	if _, err := mgr.muxSwitchTab(daemon.MuxSwitchTabRequest{Tab: ws2Tab1UID}); err != nil {
+		t.Fatalf("cross-workspace muxSwitchTab(%s): %v", ws2Tab1UID, err)
+	}
+	if mgr.ActiveWorkspace().ID != ws2.ID || mgr.ActiveWorkspace().WorkspaceTab.UID != ws2Tab1UID {
+		t.Fatalf("expected active tab %s (%s), got ws=%d tab=%s", ws2Tab1Ref, ws2Tab1UID, mgr.ActiveWorkspace().ID, mgr.ActiveWorkspace().WorkspaceTab.UID)
+	}
+	// Explicit mismatched -w w1 must still reject w2:t1.
+	if _, err := mgr.muxSwitchTab(daemon.MuxSwitchTabRequest{Workspace: "w1", Tab: ws2Tab1Ref}); err == nil {
+		t.Fatalf("expected mismatched workspace -w w1 with tab %s to fail", ws2Tab1Ref)
+	}
+	mgr.SwitchWorkspaceByID(ws.ID)
+	if _, err := mgr.muxKillTab(daemon.MuxKillTabRequest{Tab: ws2Tab2Ref, Force: true}); err != nil {
+		t.Fatalf("cross-workspace muxKillTab(%s): %v", ws2Tab2Ref, err)
+	}
+	if len(ws2.tabs) != 1 {
+		t.Fatalf("expected ws2 to have 1 tab remaining after cross-workspace kill-tab, got %d", len(ws2.tabs))
 	}
 }
 

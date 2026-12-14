@@ -160,7 +160,7 @@ func (InboxTool) Schema() json.RawMessage {
     },
     "to": {
       "type": "string",
-      "description": "Recipient harness name or pane tag (e.g. 'claude', 'codex', 'gemini', 'dodo', 'human', '1a', '%2', or '*' for broadcast)."
+      "description": "Recipient harness name or canonical pane ref/UID (e.g. 'claude', 'codex', 'gemini', 'dodo', 'human', 'w1:t1:p2', 'pn_7c1e4a09', or '*' for broadcast)."
     },
     "unread_only": {
       "type": "boolean",
@@ -268,7 +268,7 @@ func ExecuteInboxRequest(st *inbox.Store, agentName string, wsID int, wsTitle st
 }
 
 // ExecuteInboxRequestWithAliases executes an InboxRequest while also matching
-// messages addressed to any of the caller's pane/tag aliases (e.g. "1a", "1:1a", "%1").
+// messages addressed to any of the caller's canonical pane aliases (e.g. "w1:t1:p1", "pn_7c1e4a09").
 func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases []string, wsID int, wsTitle string, paneID int, req InboxRequest) (string, error) {
 	if st == nil {
 		return "", fmt.Errorf("shared inbox is unavailable")
@@ -336,16 +336,18 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 			if !m.IsBroadcast() {
 				route += " -> @" + m.To
 			}
-			paneTag := ""
-			if m.PaneTag != "" {
-				paneTag = " [" + m.PaneTag + "]"
+			paneLbl := ""
+			if m.PaneRef != "" {
+				paneLbl = " [" + m.PaneRef + "]"
+			} else if m.PaneTag != "" {
+				paneLbl = " [" + m.PaneTag + "]"
 			}
 			replyTag := ""
 			if rd := m.ReplyDisplayID(); rd != "" {
 				replyTag = " ->" + rd
 			}
 			fmt.Fprintf(&sb, "%s %s [%s] (%s) %s%s%s: %s\n",
-				mark, m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), m.Kind, route, paneTag, replyTag, m.Summary())
+				mark, m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), m.Kind, route, paneLbl, replyTag, m.Summary())
 			if m.Body != "" && m.Body != m.Title {
 				fmt.Fprintf(&sb, "    %s\n", strings.TrimSpace(m.Body))
 			}

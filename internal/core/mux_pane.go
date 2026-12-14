@@ -174,18 +174,10 @@ func (m *WorkspaceManager) muxLayout(req daemon.MuxLayoutRequest) (daemon.MuxOKR
 		preset = PresetEvenV
 	}
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
-	if ws == nil {
+	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
+	if err != nil {
 		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
-	}
-	tab := ws.WorkspaceTab
-	if strings.TrimSpace(req.Tab) != "" {
-		tab = m.findTabInWorkspaceLocked(ws, req.Tab)
-		if tab == nil {
-			m.mu.Unlock()
-			return daemon.MuxOKResponse{}, notFoundControl("tab " + req.Tab + " not found")
-		}
+		return daemon.MuxOKResponse{}, err
 	}
 	node, err := BuildPresetLayout(tab.Layout.LeafIDs(), preset)
 	if err != nil {
@@ -496,12 +488,18 @@ func (m *WorkspaceManager) muxBreakPane(req daemon.MuxBreakPaneRequest) (daemon.
 			for i, t := range w.tabs {
 				if t.ID == newTab.ID {
 					tabInfo = daemon.MuxTabInfo{
+						Ref:          TabRef(w.ID, t.ID),
+						UID:          t.UID,
+						WorkspaceRef: WorkspaceRef(w.ID),
 						ID:           t.ID,
+						WorkspaceID:  w.ID,
 						Index:        i + 1,
 						Title:        tabTitleLocked(w, t),
 						Active:       t == w.WorkspaceTab,
-						PaneCount:    len(t.allPaneIDs()),
 						ActivePaneID: t.ActivePaneID,
+						ZoomedPaneID: t.ZoomedPaneID,
+						PaneCount:    len(t.allPaneIDs()),
+						HiddenCount:  len(t.Hidden),
 					}
 					break
 				}

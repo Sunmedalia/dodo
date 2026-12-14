@@ -1576,7 +1576,6 @@ func (m *WorkspaceManager) paneMuxEnvForLocked(ws *Workspace, tab *WorkspaceTab,
 	}
 	env := []string{
 		fmt.Sprintf("DODO_WORKSPACE_ID=%d", wsID),
-		fmt.Sprintf("DODO_PANE_ID=%%%d", paneID),
 	}
 	if ref := WorkspaceRef(wsID); ref != "" {
 		env = append(env, "DODO_WORKSPACE_REF="+ref)
@@ -1870,7 +1869,11 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				tab.UnreadAlert.Store(true)
 				title := n.Title
 				if title == "" {
-					title = "Terminal %" + strconv.Itoa(paneID)
+					if ref := PaneRef(wsID, wsTabID, paneID); ref != "" {
+						title = "Terminal " + ref
+					} else {
+						title = "Terminal p" + strconv.Itoa(paneID)
+					}
 				}
 				m.enqueueTermEvent(func() {
 					m.publishEvent(daemon.MuxEvent{
@@ -2842,7 +2845,7 @@ func (m *WorkspaceManager) ClosePane(paneID int) error {
 		}
 	}
 	m.mu.Unlock()
-	return fmt.Errorf("pane %%%d not found", paneID)
+	return fmt.Errorf("pane p%d not found", paneID)
 }
 
 // CloseActiveTerminalTab closes the active tab inside a terminal pane; if it was the
@@ -3037,7 +3040,7 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 	p := ws.Panes[paneID]
 	if p == nil {
-		return fmt.Errorf("pane %%%d not found", paneID)
+		return fmt.Errorf("pane p%d not found", paneID)
 	}
 	tab := p.tab
 	if idx := tab.hiddenIndex(paneID); idx >= 0 {
@@ -3053,7 +3056,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 	}
 	newRoot, ok := RemoveLeaf(tab.Layout, paneID)
 	if !ok || newRoot == nil {
-		return fmt.Errorf("pane %%%d not found", paneID)
+		return fmt.Errorf("pane p%d not found", paneID)
 	}
 	delete(ws.Panes, paneID)
 	tab.Layout = newRoot

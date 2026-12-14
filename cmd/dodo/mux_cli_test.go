@@ -22,12 +22,12 @@ func TestExtractMuxGlobals(t *testing.T) {
 		t.Fatalf("unexpected rest: %v", rest)
 	}
 
-	// Inline -t%3 and --socket=...
-	opts2, rest2, err := extractMuxGlobals([]string{"--socket=/tmp/x.sock", "-t%3", "ls"})
+	// Inline -tw1:t1:p3 and --socket=...
+	opts2, rest2, err := extractMuxGlobals([]string{"--socket=/tmp/x.sock", "-tw1:t1:p3", "ls"})
 	if err != nil {
 		t.Fatalf("extractMuxGlobals 2 failed: %v", err)
 	}
-	if opts2.SocketPath != "/tmp/x.sock" || opts2.Target != "%3" || len(rest2) != 1 || rest2[0] != "ls" {
+	if opts2.SocketPath != "/tmp/x.sock" || opts2.Target != "w1:t1:p3" || len(rest2) != 1 || rest2[0] != "ls" {
 		t.Fatalf("unexpected globals2=%+v rest2=%v", opts2, rest2)
 	}
 }
@@ -112,7 +112,7 @@ func TestMuxHelpAndListFormatting(t *testing.T) {
 		t.Fatalf("formatMuxListOutput failed: %v", err)
 	}
 	s := tbl.String()
-	for _, want := range []string{"%1*", "%2", "Claude Code", "idle", "main", "/repo"} {
+	for _, want := range []string{"p1*", "p2", "Claude Code", "idle", "main", "/repo"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("expected %q in list output:\n%s", want, s)
 		}
@@ -195,16 +195,16 @@ func TestEffectivePaneTargetEnvFallback(t *testing.T) {
 	t.Setenv("DODO_PANE_REF", "")
 	t.Setenv("DODO_PANE_UID", "")
 	t.Setenv("DODO_PANE_ID", "%7")
-	if got := effectivePaneTarget("", resolvedDaemon{SameEnv: true}); got != "%7" {
-		t.Fatalf("expected %%7 from legacy env, got %q", got)
+	if got := effectivePaneTarget("", resolvedDaemon{SameEnv: true}); got != "" {
+		t.Fatalf("expected legacy DODO_PANE_ID to be ignored, got %q", got)
 	}
 	t.Setenv("DODO_PANE_UID", "pn_abcdef12")
 	if got := effectivePaneTarget("", resolvedDaemon{SameEnv: true}); got != "pn_abcdef12" {
-		t.Fatalf("expected DODO_PANE_UID to beat legacy DODO_PANE_ID, got %q", got)
+		t.Fatalf("expected DODO_PANE_UID fallback, got %q", got)
 	}
 	t.Setenv("DODO_PANE_REF", "w1:t2:p7")
 	if got := effectivePaneTarget("", resolvedDaemon{SameEnv: true}); got != "w1:t2:p7" {
-		t.Fatalf("expected DODO_PANE_REF to beat DODO_PANE_UID/DODO_PANE_ID, got %q", got)
+		t.Fatalf("expected DODO_PANE_REF to beat DODO_PANE_UID, got %q", got)
 	}
 	if got := effectivePaneTarget("term", resolvedDaemon{SameEnv: true}); got != "term" {
 		t.Fatalf("explicit target should override env, got %q", got)
@@ -354,11 +354,11 @@ func TestMuxExtSubcommandFlagsDoNotPanic(t *testing.T) {
 	cases := [][]string{
 		{"popup", "--help"},
 		{"popup", "--cwd", "/tmp", "--title", "git", "--help"},
-		{"-t", "%1", "popup", "--help"},
+		{"-t", "w1:t1:p1", "popup", "--help"},
 		{"balance", "--help"},
-		{"-t", "1", "balance", "--help"},
+		{"-t", "w1", "balance", "--help"},
 		{"break-pane", "--help"},
-		{"-t", "%2", "break-pane", "--help"},
+		{"-t", "w1:t1:p2", "break-pane", "--help"},
 		{"join-pane", "--help"},
 		{"sync-panes", "--help"},
 		{"save-session", "--help"},

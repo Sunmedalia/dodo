@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -94,7 +93,7 @@ func TestWorkspaceTabsKeepPaneOperationsInTheirLayouts(t *testing.T) {
 	if err != nil || ws.WorkspaceTab != second || first.ActivePaneID != agent.ID || first.ZoomedPaneID != 0 {
 		t.Fatalf("closing a hidden terminal should only change its own layout, got %v", err)
 	}
-	target := fmt.Sprintf("%%%d", agent.ID)
+	target := mgr.PaneRefByID(agent.ID)
 	if _, err := mgr.muxSplit(daemon.MuxSplitRequest{Target: target, Kind: "files"}); err != nil {
 		t.Fatal(err)
 	}

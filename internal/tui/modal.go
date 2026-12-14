@@ -779,7 +779,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: a.shortcutBadge("tab.next", ""), Action: func() { a.cycleWorkspaceTab(1) }},
 		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: a.shortcutBadge("tab.prev", ""), Action: func() { a.cycleWorkspaceTab(-1) }},
 		{Label: "Switch Tab…", Detail: "Choose a tab in this workspace", Action: a.openWorkspaceTabsModal},
-		{Label: "Jump to Pane (by Tag)…", Detail: "Locate & focus any pane using its alphanumeric tag (e.g. 1a, 1b, 2a)", Action: a.openJumpPaneModal},
+		{Label: "Jump to Pane…", Detail: "Locate & focus any pane by title or ref (e.g. w1:t1:p2)", Action: a.openJumpPaneModal},
 		{Label: "Rename Tab", Detail: "Name the current tab (empty restores auto name)", Action: a.openRenameTabModal},
 		{Label: "Rename Pane", Detail: "Name the focused pane (empty restores auto name)", Action: func() {
 			if p := a.currentPane(); p != nil {
@@ -1227,13 +1227,9 @@ func (a *App) openJumpPaneModal() {
 	for _, ws := range statuses {
 		for _, tab := range ws.Tabs {
 			for _, ps := range tab.Panes {
-				tag := ps.Tag
-				if tag == "" {
-					tag = fmt.Sprintf("%%%d", ps.ID)
-				}
-				fullTag := ps.FullTag
-				if fullTag == "" {
-					fullTag = fmt.Sprintf("%d:%s", ws.WorkspaceID, tag)
+				ref := ps.Ref
+				if ref == "" {
+					ref = core.PaneRef(ws.WorkspaceID, tab.ID, ps.ID)
 				}
 				name := ps.Title
 				if !ps.CustomTitle && ps.AgentName != "" {
@@ -1249,9 +1245,9 @@ func (a *App) openJumpPaneModal() {
 				}
 				wsID, tabID, paneID, hidden := ws.WorkspaceID, tab.ID, ps.ID, ps.Hidden
 				items = append(items, ModalItem{
-					Label:  fmt.Sprintf("[%s] %s", fullTag, name),
+					Label:  name,
 					Detail: detail,
-					Badge:  tag,
+					Badge:  ref,
 					Action: func() {
 						a.switchWorkspaceTab(wsID, tabID)
 						if hidden {
@@ -1271,7 +1267,7 @@ func (a *App) openJumpPaneModal() {
 	}
 	a.openModal(&Modal{
 		Title:       "Jump to Pane",
-		Placeholder: "Type pane tag (e.g. 1a, 2:1b) or name…",
+		Placeholder: "Type pane ref (e.g. w1:t1:p2) or name…",
 		Filterable:  true,
 		Items:       items,
 	})
@@ -1286,9 +1282,13 @@ func (a *App) openHiddenPanesModal() {
 	items := make([]ModalItem, 0, len(hidden))
 	for i := len(hidden) - 1; i >= 0; i-- {
 		h := hidden[i]
+		pRef := a.mgr.PaneRefByID(h.PaneID)
+		if pRef == "" {
+			pRef = fmt.Sprintf("p%d", h.PaneID)
+		}
 		items = append(items, ModalItem{
 			Label:  paneKindLabel(h.Kind),
-			Detail: fmt.Sprintf("pane %%%d · kept alive", h.PaneID),
+			Detail: fmt.Sprintf("%s · kept alive", pRef),
 			Action: func() {
 				a.restorePane(h.PaneID)
 				a.SyncFocusWithActivePane()

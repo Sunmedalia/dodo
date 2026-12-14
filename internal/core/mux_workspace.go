@@ -168,12 +168,7 @@ func (m *WorkspaceManager) muxListTabs(req daemon.MuxListTabsRequest) (daemon.Mu
 
 func (m *WorkspaceManager) muxSwitchTab(req daemon.MuxSwitchTabRequest) (daemon.MuxOKResponse, error) {
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
-	if ws == nil {
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
-	}
-	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, err
@@ -188,12 +183,7 @@ func (m *WorkspaceManager) muxSwitchTab(req daemon.MuxSwitchTabRequest) (daemon.
 
 func (m *WorkspaceManager) muxRenameTab(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error) {
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
-	if ws == nil {
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
-	}
-	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, err
@@ -207,12 +197,7 @@ func (m *WorkspaceManager) muxRenameTab(req daemon.MuxRenameRequest) (daemon.Mux
 
 func (m *WorkspaceManager) muxKillTab(req daemon.MuxKillTabRequest) (daemon.MuxOKResponse, error) {
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
-	if ws == nil {
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
-	}
-	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, err

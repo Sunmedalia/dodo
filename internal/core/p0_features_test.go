@@ -86,31 +86,31 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 	}
 	mgr.mu.RUnlock()
 
-	// Verify strict mode rejects deprecated legacy syntaxes with canonical migration hints.
-	t.Setenv("DODO_STRICT_TARGETS", "1")
-	mgr.mu.RLock()
-	for _, legacy := range []string{"%2", "@2", "1a", "1:1b", "tag:1a", "1"} {
-		_, _, rerr := mgr.resolveTargetLocked(legacy)
-		if rerr == nil || !strings.Contains(rerr.Error(), "deprecated under DODO_STRICT_TARGETS=1") {
-			t.Fatalf("expected strict-mode deprecation error for %q, got %v", legacy, rerr)
+	// Verify removed legacy syntaxes are always rejected cleanly.
+	func() {
+		mgr.mu.RLock()
+		defer mgr.mu.RUnlock()
+		for _, legacy := range []string{"%2", "@2", "1a", "1:1b", "tag:1a", "1"} {
+			_, _, rerr := mgr.resolveTargetLocked(legacy)
+			if rerr == nil {
+				t.Fatalf("expected legacy target %q to be rejected", legacy)
+			}
 		}
-	}
-	// Canonical targets and semantic selectors still succeed under strict mode.
-	for target, wantID := range map[string]int{
-		"w1:t1:p2": p2.ID,
-		p2.UID:     p2.ID,
-		"term":     p2.ID,
-		"active":   p3.ID,
-	} {
-		_, got, rerr := mgr.resolveTargetLocked(target)
-		if rerr != nil || got == nil || got.ID != wantID {
-			t.Fatalf("strict resolveTargetLocked(%q) = (%v, %v), want paneID=%d", target, got, rerr, wantID)
+		// Canonical targets and semantic selectors succeed.
+		for target, wantID := range map[string]int{
+			"w1:t1:p2": p2.ID,
+			p2.UID:     p2.ID,
+			"term":     p2.ID,
+			"active":   p3.ID,
+		} {
+			_, got, rerr := mgr.resolveTargetLocked(target)
+			if rerr != nil || got == nil || got.ID != wantID {
+				t.Fatalf("resolveTargetLocked(%q) = (%v, %v), want paneID=%d", target, got, rerr, wantID)
+			}
 		}
-	}
-	mgr.mu.RUnlock()
+	}()
 
 	// Verify snapshot round-trip preserves UIDs, scoped IDs, and monotonic counters.
-	t.Setenv("DODO_STRICT_TARGETS", "")
 	if err := mgr.ClosePane(p1.ID); err != nil {
 		t.Fatalf("ClosePane(p1): %v", err)
 	}
@@ -444,7 +444,7 @@ func TestCopyWorktreeFilesBreaksSymlinkCycles(t *testing.T) {
 	}
 }
 
-func TestStrictTargetsRejectsBareNumericWorkspaceFlag(t *testing.T) {
+func TestBareNumericWorkspaceFlagRejected(t *testing.T) {
 	root := t.TempDir()
 	mgr := NewWorkspaceManager(ManagerOptions{
 		Root:        root,
@@ -453,19 +453,18 @@ func TestStrictTargetsRejectsBareNumericWorkspaceFlag(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	t.Setenv("DODO_STRICT_TARGETS", "1")
-	if _, err := mgr.ListProjectScripts("1", false); err == nil || !strings.Contains(err.Error(), "w1") {
-		t.Fatalf("expected strict target error suggesting w1 for ListProjectScripts(\"1\"), got %v", err)
+	if _, err := mgr.ListProjectScripts("1", false); err == nil {
+		t.Fatal("expected bare numeric workspace \"1\" to be rejected for ListProjectScripts")
 	}
 	noPorts := false
 	if _, err := mgr.WorkspacePSOverview(context.Background(), daemon.MuxPSRequest{
 		Workspace:    "1",
 		IncludePorts: &noPorts,
 		NoCache:      true,
-	}); err == nil || !strings.Contains(err.Error(), "w1") {
-		t.Fatalf("expected strict target error suggesting w1 for WorkspacePSOverview(\"1\"), got %v", err)
+	}); err == nil {
+		t.Fatal("expected bare numeric workspace \"1\" to be rejected for WorkspacePSOverview")
 	}
 	if _, err := mgr.ListProjectScripts("w1", false); err != nil {
-		t.Fatalf("canonical w1 should succeed in strict mode, got %v", err)
+		t.Fatalf("canonical w1 should succeed, got %v", err)
 	}
 }

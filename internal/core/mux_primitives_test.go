@@ -74,7 +74,7 @@ func TestBreakJoinSwapSyncAndPopupPrimitivesAndRPC(t *testing.T) {
 
 	// Break p2 into its own tab via RPC
 	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxBreakPane, mustJSON(t, daemon.MuxBreakPaneRequest{
-		Target: "%2",
+		Target: mgr.PaneRefByID(p2.ID),
 		Title:  "broken-term",
 	}))
 	if err != nil {
@@ -87,11 +87,14 @@ func TestBreakJoinSwapSyncAndPopupPrimitivesAndRPC(t *testing.T) {
 	if !breakResp.OK || breakResp.Tab.Title != "broken-term" || len(ws.tabs) != 2 {
 		t.Fatalf("unexpected break response: %+v tabs=%d", breakResp, len(ws.tabs))
 	}
+	if breakResp.Tab.Ref != "w1:t2" || !ValidEntityUID(breakResp.Tab.UID, UIDPrefixTab) || breakResp.Tab.WorkspaceRef != "w1" || breakResp.Tab.WorkspaceID != ws.ID {
+		t.Fatalf("expected canonical tab ref/uid in break response, got %+v", breakResp.Tab)
+	}
 
 	// Join p2 back into p1's tab via RPC -> empty tab #2 must be cleaned up automatically
 	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxJoinPane, mustJSON(t, daemon.MuxJoinPaneRequest{
-		Source: "%2",
-		Target: "%1",
+		Source: mgr.PaneRefByID(p2.ID),
+		Target: mgr.PaneRefByID(p1.ID),
 		Axis:   "vertical",
 	})); err != nil {
 		t.Fatalf("mux.join_pane failed: %v", err)

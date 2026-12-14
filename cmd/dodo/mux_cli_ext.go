@@ -16,6 +16,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 )
@@ -173,11 +174,17 @@ func muxCmdEvents(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		ts := time.UnixMilli(ev.TimestampMs).Format("15:04:05.000")
 		var parts []string
-		if ev.WorkspaceID > 0 {
-			parts = append(parts, fmt.Sprintf("ws=%d", ev.WorkspaceID))
-		}
-		if ev.PaneID > 0 {
-			parts = append(parts, fmt.Sprintf("pane=%%%d", ev.PaneID))
+		if ev.PaneRef != "" {
+			parts = append(parts, "pane="+ev.PaneRef)
+		} else {
+			if ev.WorkspaceRef != "" {
+				parts = append(parts, "ws="+ev.WorkspaceRef)
+			} else if ev.WorkspaceID > 0 {
+				parts = append(parts, fmt.Sprintf("ws=w%d", ev.WorkspaceID))
+			}
+			if ev.PaneID > 0 {
+				parts = append(parts, fmt.Sprintf("pane=p%d", ev.PaneID))
+			}
 		}
 		if ev.ExitCode != nil {
 			parts = append(parts, fmt.Sprintf("exit=%d", *ev.ExitCode))
@@ -329,7 +336,7 @@ func muxCmdToggle(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "%s %%%d\n", resp.Message, resp.PaneID)
+	fmt.Fprintf(env.Stdout, "%s p%d\n", resp.Message, resp.PaneID)
 	return 0, nil
 }
 
@@ -375,11 +382,11 @@ func muxCmdNewTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	tabRef := resp.Tab.Ref
 	if tabRef == "" {
-		tabRef = fmt.Sprintf("@%d", resp.Tab.ID)
+		tabRef = fmt.Sprintf("t%d", resp.Tab.ID)
 	}
 	paneRef := resp.Pane.Ref
 	if paneRef == "" {
-		paneRef = fmt.Sprintf("%%%d", resp.Pane.PaneID)
+		paneRef = fmt.Sprintf("p%d", resp.Pane.PaneID)
 	}
 	fmt.Fprintf(env.Stdout, "%s (%s)\n", tabRef, paneRef)
 	return 0, nil
@@ -442,7 +449,7 @@ func muxCmdSwitchTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 		return 1, err
 	}
 	if len(posArgs) == 0 {
-		return 1, errors.New("switch-tab requires a tab spec (@id, index, title, next, or prev)")
+		return 1, errors.New("switch-tab requires a tab spec (t<N>, w<N>:t<N>, tb_<hex>, title, next, or prev)")
 	}
 	rd, err := resolveMuxDaemon(g)
 	if err != nil {
@@ -612,16 +619,19 @@ func looksLikeTabSpec(s string) bool {
 		return false
 	}
 	low := strings.ToLower(s)
-	if low == "active" || low == "next" || low == "prev" {
+	if low == "active" || low == "next" || low == "prev" || low == "previous" {
 		return true
 	}
-	if strings.HasPrefix(s, "@") {
-		if _, err := strconv.Atoi(strings.TrimPrefix(s, "@")); err == nil {
+	if core.ValidEntityUID(s, core.UIDPrefixTab) {
+		return true
+	}
+	if ref, ok := core.ParseScopedRef(s); ok && ref.Kind == core.ScopedRefTab {
+		return true
+	}
+	if len(low) >= 2 && low[0] == 't' {
+		if n, err := strconv.Atoi(low[1:]); err == nil && n > 0 {
 			return true
 		}
-	}
-	if n, err := strconv.Atoi(s); err == nil && n > 0 {
-		return true
 	}
 	return false
 }
@@ -631,38 +641,51 @@ func looksLikePaneTargetSpec(s string) bool {
 	if s == "" {
 		return false
 	}
-	if strings.HasPrefix(s, "%") {
-		if _, err := strconv.Atoi(strings.TrimPrefix(s, "%")); err == nil {
-			return true
-		}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "uid:") {
+		return core.ValidEntityUID(strings.TrimSpace(s[4:]), core.UIDPrefixPane)
+	}
+	if strings.HasPrefix(low, "ref:") {
+		ref, ok := core.ParseScopedRef(strings.TrimSpace(s[4:]))
+		return ok && ref.Kind == core.ScopedRefPane
+	}
+	if core.ValidEntityUID(s, core.UIDPrefixPane) {
+		return true
+	}
+	if ref, ok := core.ParseScopedRef(s); ok && ref.Kind == core.ScopedRefPane {
+		return true
 	}
 	if colon := strings.IndexByte(s, ':'); colon > 0 && colon < len(s)-1 {
-		rest := s[colon+1:]
-		if strings.HasPrefix(rest, "%") || looksLikePaneTagToken(rest) {
+		rest := strings.TrimSpace(s[colon+1:])
+		if core.ValidEntityUID(rest, core.UIDPrefixPane) {
 			return true
 		}
-	}
-	return looksLikePaneTagToken(s)
-}
-
-func looksLikePaneTagToken(s string) bool {
-	s = strings.ToLower(strings.TrimSpace(s))
-	if len(s) < 2 || len(s) > 4 {
-		return false
-	}
-	i := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
-	}
-	if i == 0 || i == len(s) {
-		return false
-	}
-	for j := i; j < len(s); j++ {
-		if s[j] < 'a' || s[j] > 'z' {
-			return false
+		if len(rest) >= 2 && (rest[0] == 'p' || rest[0] == 'P') {
+			if n, err := strconv.Atoi(rest[1:]); err == nil && n > 0 {
+				return true
+			}
+		}
+		if subColon := strings.IndexByte(rest, ':'); subColon > 0 && subColon < len(rest)-1 {
+			tPart := strings.TrimSpace(rest[:subColon])
+			pPart := strings.TrimSpace(rest[subColon+1:])
+			tOK := core.ValidEntityUID(tPart, core.UIDPrefixTab)
+			if !tOK && len(tPart) >= 2 && (tPart[0] == 't' || tPart[0] == 'T') {
+				if tn, err1 := strconv.Atoi(tPart[1:]); err1 == nil && tn > 0 {
+					tOK = true
+				}
+			}
+			pOK := core.ValidEntityUID(pPart, core.UIDPrefixPane)
+			if !pOK && len(pPart) >= 2 && (pPart[0] == 'p' || pPart[0] == 'P') {
+				if pn, err2 := strconv.Atoi(pPart[1:]); err2 == nil && pn > 0 {
+					pOK = true
+				}
+			}
+			if tOK && pOK {
+				return true
+			}
 		}
 	}
-	return true
+	return false
 }
 
 func muxCmdRespawnPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
@@ -719,7 +742,7 @@ func muxCmdSwapPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		dst = posArgs[0]
 	}
 	if strings.TrimSpace(dst) == "" {
-		return 1, errors.New("swap-pane requires a target pane (e.g. dodo mux swap-pane %2 or swap-pane %1 %2)")
+		return 1, errors.New("swap-pane requires a target pane (e.g. dodo mux swap-pane w1:t1:p2 or swap-pane w1:t1:p1 w1:t1:p2)")
 	}
 	rd, err := resolveMuxDaemon(g)
 	if err != nil {
@@ -770,7 +793,7 @@ func muxCmdPermissions(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tPANE\tAGENT\tTOOL\tTITLE\tDETAIL")
 	for _, p := range resp.Permissions {
-		fmt.Fprintf(tw, "%s\t%%%d\t%s\t%s\t%s\t%s\n", p.ID, p.PaneID, p.AgentName, p.ToolName, p.Title, p.Detail)
+		fmt.Fprintf(tw, "%s\tp%d\t%s\t%s\t%s\t%s\n", p.ID, p.PaneID, p.AgentName, p.ToolName, p.Title, p.Detail)
 	}
 	return 0, tw.Flush()
 }
@@ -834,7 +857,7 @@ func muxCmdApprove(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "%s %s on %%%d\n", resp.Decision, resp.PermissionID, resp.PaneID)
+	fmt.Fprintf(env.Stdout, "%s %s on p%d\n", resp.Decision, resp.PermissionID, resp.PaneID)
 	return 0, nil
 }
 
@@ -924,7 +947,7 @@ func muxCmdOpen(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "opened %s in %%%d\n", resp.Path, resp.PaneID)
+	fmt.Fprintf(env.Stdout, "opened %s in p%d\n", resp.Path, resp.PaneID)
 	return 0, nil
 }
 
@@ -1301,7 +1324,15 @@ func muxCmdBreakPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "broke pane %%%d into tab %d (%s)\n", resp.Pane.PaneID, resp.Tab.Index, resp.Tab.Title)
+	paneRef := resp.Pane.Ref
+	if paneRef == "" {
+		paneRef = fmt.Sprintf("p%d", resp.Pane.PaneID)
+	}
+	tabRef := resp.Tab.Ref
+	if tabRef == "" {
+		tabRef = fmt.Sprintf("t%d", resp.Tab.ID)
+	}
+	fmt.Fprintf(env.Stdout, "broke pane %s into tab %s (%s)\n", paneRef, tabRef, resp.Tab.Title)
 	return 0, nil
 }
 
@@ -1348,7 +1379,7 @@ func muxCmdJoinPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "joined pane %%%d\n", resp.PaneID)
+	fmt.Fprintf(env.Stdout, "joined pane p%d\n", resp.PaneID)
 	return 0, nil
 }
 

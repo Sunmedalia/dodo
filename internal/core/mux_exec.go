@@ -127,7 +127,7 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 	}
 	waitTarget := paneRef
 	if waitTarget == "" {
-		waitTarget = fmt.Sprintf("%%%d", paneID)
+		waitTarget = paneUID
 	}
 	if req.WaitMatch != "" || req.WaitIdle || req.WaitPermission || req.StableMs > 0 || req.WaitExit {
 		wres, err := m.muxWait(ctx, daemon.MuxWaitRequest{
@@ -204,7 +204,7 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 	targetPaneUID := initPane.UID
 	targetSpec := initPane.ScopeRef(initWSID)
 	if targetSpec == "" {
-		targetSpec = fmt.Sprintf("%%%d", targetPaneID)
+		targetSpec = targetPaneUID
 	}
 	m.mu.RUnlock()
 
@@ -722,7 +722,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 			created = true
 		} else {
 			m.mu.Unlock()
-			return daemon.MuxExecResponse{}, invalidControl(fmt.Sprintf("pane %%%d is %s, not a terminal pane", p.ID, p.Kind))
+			return daemon.MuxExecResponse{}, invalidControl(fmt.Sprintf("pane %s is %s, not a terminal pane", p.ScopeRef(ws.ID), p.Kind))
 		}
 	}
 	t := p.ActiveTerminal()
@@ -733,6 +733,10 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 	sess := t.Session
 	paneID := p.ID
 	wsID := ws.ID
+	targetSpec := p.ScopeRef(ws.ID)
+	if targetSpec == "" {
+		targetSpec = p.UID
+	}
 	m.mu.Unlock()
 
 	if created {
@@ -741,7 +745,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		initTimeout := min(time.Until(deadline), 3*time.Second)
 		if initTimeout > 0 {
 			_, _ = m.muxWait(ctx, daemon.MuxWaitRequest{
-				Target:    fmt.Sprintf("%%%d", paneID),
+				Target:    targetSpec,
 				Idle:      true,
 				TimeoutMs: int(initTimeout / time.Millisecond),
 			})
@@ -749,7 +753,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 	}
 
 	if !sess.IsShellIdle() {
-		return daemon.MuxExecResponse{}, busyControl(fmt.Sprintf("terminal pane %%%d is busy; wait for idle or target another pane", paneID))
+		return daemon.MuxExecResponse{}, busyControl(fmt.Sprintf("terminal pane %s is busy; wait for idle or target another pane", targetSpec))
 	}
 
 	tok := randomHexToken(6)
@@ -766,7 +770,6 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		return daemon.MuxExecResponse{}, invalidControl(err.Error())
 	}
 
-	targetSpec := fmt.Sprintf("%%%d", paneID)
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 

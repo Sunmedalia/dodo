@@ -197,9 +197,8 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 
 	targetSpec := PaneRef(wsID, tabID, paneID)
 	if targetSpec == "" {
-		targetSpec = "%" + intToStr(paneID)
+		targetSpec = paneUID
 	}
-	_ = paneUID
 	scrollback := req.ScrollbackLines
 	if scrollback <= 0 {
 		scrollback = 200

@@ -36,11 +36,12 @@ type Message struct {
 	WorkspaceID int              `json:"workspaceId,omitempty"`
 	Workspace   string           `json:"workspace,omitempty"`
 	PaneID      int              `json:"paneId,omitempty"`
-	PaneTag     string           `json:"paneTag,omitempty"`     // alphanumeric pane tag, e.g. "1a"
+	PaneRef     string           `json:"paneRef,omitempty"`     // canonical scoped pane ref, e.g. "w1:t1:p2"
+	PaneTag     string           `json:"paneTag,omitempty"`     // legacy persisted tag for older inbox entries
 	ReplyTo     uint64           `json:"replyTo,omitempty"`     // parent internal sequence ID when replying
 	ReplyToCode string           `json:"replyToCode,omitempty"` // parent message ID code when replying
 	From        string           `json:"from"`
-	To          string           `json:"to,omitempty"` // "" or "*" = broadcast; otherwise recipient name (e.g. "claude", "codex", "dodo", "human", "%3", "1a")
+	To          string           `json:"to,omitempty"` // "" or "*" = broadcast; otherwise recipient name (e.g. "claude", "codex", "dodo", "human", "w1:t1:p2", "pn_...")
 	Kind        string           `json:"kind"`         // "hook" | "message" | "permission" | "error" | "done"
 	Event       string           `json:"event,omitempty"`
 	Title       string           `json:"title,omitempty"`
@@ -1213,13 +1214,15 @@ func FormatDirectContext(agent string, msgs []Message) string {
 	fmt.Fprintf(&sb, "[Dodo Inbox — %d unread message(s) for @%s]\n", len(msgs), NormalizeRecipient(agent))
 	for _, m := range msgs {
 		ts := m.Timestamp.Local().Format("15:04:05")
-		paneTag := ""
-		if m.PaneTag != "" {
-			paneTag = " [" + m.PaneTag + "]"
+		paneLbl := ""
+		if m.PaneRef != "" {
+			paneLbl = " [" + m.PaneRef + "]"
+		} else if m.PaneTag != "" {
+			paneLbl = " [" + m.PaneTag + "]"
 		} else if m.PaneID > 0 {
-			paneTag = fmt.Sprintf(" %%%d", m.PaneID)
+			paneLbl = fmt.Sprintf(" [p%d]", m.PaneID)
 		}
-		fmt.Fprintf(&sb, "- %s [%s] from=%s%s kind=%s: %s", m.DisplayID(), ts, m.From, paneTag, m.Kind, m.Summary())
+		fmt.Fprintf(&sb, "- %s [%s] from=%s%s kind=%s: %s", m.DisplayID(), ts, m.From, paneLbl, m.Kind, m.Summary())
 		if m.Body != "" && m.Body != m.Title {
 			body := strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", " ")
 			if len(body) > 200 {

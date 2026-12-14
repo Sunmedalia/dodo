@@ -99,8 +99,6 @@ type MuxPaneInfo struct {
 	WorkspaceRef       string         `json:"workspaceRef,omitempty"` // canonical workspace handle, e.g. "w1"
 	TabRef             string         `json:"tabRef,omitempty"`       // canonical tab handle, e.g. "w1:t1"
 	PaneID             int            `json:"paneId"`
-	Tag                string         `json:"tag,omitempty"`     // deprecated positional pane tag within workspace, e.g. "1a"
-	FullTag            string         `json:"fullTag,omitempty"` // deprecated workspace-qualified positional tag, e.g. "1:1a"
 	WorkspaceID        int            `json:"workspaceId"`
 	WorkspaceTitle     string         `json:"workspaceTitle"`
 	TabID              int            `json:"tabId,omitempty"`

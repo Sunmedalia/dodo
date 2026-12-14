@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -139,7 +138,7 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 	paneA.SetDetectedAgent(idleAGY())
 	paneB.SetDetectedAgent(idleAGY())
 
-	// Case 1: Missing DODO_PANE_ID (Target == ""), Pane B starts conv-B.
+	// Case 1: Missing DODO_PANE_REF (Target == ""), Pane B starts conv-B.
 	mgr.FocusPane(paneB.ID)
 	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
 		Agent:     "agy",
@@ -194,8 +193,9 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 		t.Fatalf("expected paneA still untouched after conv-B Stop, got %+v", extA)
 	}
 
-	// Case 2: Shared backend daemon inherited stale DODO_PANE_ID=%paneA
+	// Case 2: Shared backend daemon inherited stale DODO_PANE_REF for paneA
 	// (TargetFromEnv=true) while Pane A holds conv-A (idle) and Pane B runs conv-B2.
+	paneARef := mgr.PaneRefByID(paneA.ID)
 	paneA.SetExternalAgent(&ExternalAgentStatus{
 		Agent:     "agy",
 		State:     "idle",
@@ -205,7 +205,7 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 	paneB.SetExternalAgent(nil)
 	mgr.FocusPane(paneB.ID)
 	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
-		Target:        fmt.Sprintf("%%%d", paneA.ID),
+		Target:        paneARef,
 		TargetFromEnv: true,
 		Agent:         "agy",
 		Event:         "PreInvocation",
@@ -222,7 +222,7 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 	}
 
 	// Case 3: Pane A is actively running conv-A and focused while shared daemon
-	// delivers conv-B3 with stale DODO_PANE_ID=%paneA -> must route to Pane B
+	// delivers conv-B3 with stale DODO_PANE_REF for paneA -> must route to Pane B
 	// without clobbering conv-A on Pane A.
 	paneA.SetExternalAgent(&ExternalAgentStatus{
 		Agent:     "agy",
@@ -233,7 +233,7 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 	paneB.SetExternalAgent(nil)
 	mgr.FocusPane(paneA.ID)
 	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
-		Target:        fmt.Sprintf("%%%d", paneA.ID),
+		Target:        paneARef,
 		TargetFromEnv: true,
 		Agent:         "agy",
 		Event:         "PreInvocation",

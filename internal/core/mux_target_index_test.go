@@ -7,14 +7,10 @@ import (
 	"dodo/internal/config"
 )
 
-// TestFindTabNumericTargetUsesIndexNotID guards the ambiguity between a tab's
-// global ID and its 1-based index. `list-tabs` prints both (`@id` and `index`)
-// and the docs say a bare number is the 1-based index, but tab IDs are
-// per-workspace counters that never get reused, so they drift away from the
-// index as tabs open and close. Resolving ID first silently retargeted
-// `switch-tab 3` / `kill-tab 3` onto a different tab than the one the user
-// picked from the INDEX column.
-func TestFindTabNumericTargetUsesIndexNotID(t *testing.T) {
+// TestFindTabCanonicalRefsRejectLegacyNumericAndAtSyntax verifies that tab
+// resolution uses canonical scoped refs (t<N>, w<N>:t<N>, tb_<hex>) and never
+// silently guesses on bare numeric indexes or legacy @N selectors.
+func TestFindTabCanonicalRefsRejectLegacyNumericAndAtSyntax(t *testing.T) {
 	mgr := NewWorkspaceManager(ManagerOptions{
 		Root:        t.TempDir(),
 		Config:      config.Default(),
@@ -30,8 +26,7 @@ func TestFindTabNumericTargetUsesIndexNotID(t *testing.T) {
 	}
 	firstID := ws.WorkspaceTab.ID
 
-	// Open three more tabs, then close the first one so the surviving tabs have
-	// IDs 2,3,4 while their indexes are 1,2,3 — ID 3 is index 2, index 3 is ID 4.
+	// Open three more tabs, then close the first one so surviving tabs have IDs 2,3,4.
 	for i := 0; i < 3; i++ {
 		mgr.NewWorkspaceTabWithKind(PaneTerminal)
 	}
@@ -44,43 +39,25 @@ func TestFindTabNumericTargetUsesIndexNotID(t *testing.T) {
 	if len(ws.tabs) != 3 {
 		t.Fatalf("expected 3 tabs after closing the first, got %d", len(ws.tabs))
 	}
-	ids := make([]int, len(ws.tabs))
-	for i, tab := range ws.tabs {
-		ids[i] = tab.ID
-	}
-	if ids[0] == 1 || ids[0] == ids[1] {
-		t.Fatalf("expected drifted, distinct tab IDs, got %v", ids)
-	}
 
-	// A bare number means the 1-based index.
-	for _, idx := range []int{1, 2, 3} {
-		got := mgr.findTabInWorkspaceLocked(ws, strconv.Itoa(idx))
-		if got == nil || got != ws.tabs[idx-1] {
-			t.Fatalf("bare %d should resolve to index %d (tab ID %d), got %+v",
-				idx, idx, ws.tabs[idx-1].ID, got)
-		}
-	}
-
-	// `@ID` stays the exact-ID form.
+	// Canonical t<ID>, w<WS>:t<ID>, and tb_<UID> resolve deterministically.
 	for _, tab := range ws.tabs {
-		got := mgr.findTabInWorkspaceLocked(ws, "@"+strconv.Itoa(tab.ID))
-		if got != tab {
-			t.Fatalf("@%d should resolve to the tab with that exact ID, got %+v", tab.ID, got)
+		for _, spec := range []string{"t" + strconv.Itoa(tab.ID), tab.ScopeRef(ws.ID), tab.UID} {
+			if got := mgr.findTabInWorkspaceLocked(ws, spec); got != tab {
+				t.Fatalf("canonical spec %q should resolve to tab %d, got %+v", spec, tab.ID, got)
+			}
+		}
+		// Legacy @ID and bare numeric selectors must be rejected.
+		for _, legacy := range []string{"@" + strconv.Itoa(tab.ID), strconv.Itoa(tab.ID)} {
+			if got := mgr.findTabInWorkspaceLocked(ws, legacy); got != nil {
+				t.Fatalf("legacy spec %q must not resolve, got %+v", legacy, got)
+			}
 		}
 	}
 
-	// An out-of-range number still falls back to the ID, so `switch-tab <id>`
-	// keeps working when the ID is larger than the tab count.
-	lastID := ws.tabs[len(ws.tabs)-1].ID
-	if lastID > len(ws.tabs) {
-		if got := mgr.findTabInWorkspaceLocked(ws, strconv.Itoa(lastID)); got != ws.tabs[len(ws.tabs)-1] {
-			t.Fatalf("out-of-range %d should fall back to tab ID %d, got %+v", lastID, lastID, got)
-		}
-	}
-
-	// Unknown numbers and titles resolve to nothing rather than guessing.
-	if got := mgr.findTabInWorkspaceLocked(ws, "99"); got != nil {
-		t.Fatalf("expected no tab for 99, got %+v", got)
+	// Unknown refs and titles resolve to nothing.
+	if got := mgr.findTabInWorkspaceLocked(ws, "t99"); got != nil {
+		t.Fatalf("expected no tab for t99, got %+v", got)
 	}
 	if got := mgr.findTabInWorkspaceLocked(ws, "no-such-title"); got != nil {
 		t.Fatalf("expected no tab for an unknown title, got %+v", got)

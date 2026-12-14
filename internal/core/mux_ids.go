@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 )
@@ -137,20 +136,4 @@ func ParseScopedRef(raw string) (ScopedRef, bool) {
 	default:
 		return ScopedRef{}, false
 	}
-}
-
-// IsStrictTargetMode reports whether deprecated legacy target syntaxes (%N, @N,
-// positional alphanumeric tags like 1a, and bare numeric IDs) should be rejected.
-func IsStrictTargetMode() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("DODO_STRICT_TARGETS")))
-	return v == "1" || v == "true" || v == "yes" || v == "on"
-}
-
-// legacyTargetError constructs a descriptive migration error when strict mode
-// rejects a deprecated legacy target selector.
-func legacyTargetError(raw, canonical string) error {
-	if canonical != "" {
-		return invalidControl(fmt.Sprintf("legacy target syntax %q is deprecated under DODO_STRICT_TARGETS=1; use %q instead", raw, canonical))
-	}
-	return invalidControl(fmt.Sprintf("legacy target syntax %q is deprecated under DODO_STRICT_TARGETS=1; use scoped ref (e.g. w1:t1:p1) or opaque uid (pn_...)", raw))
 }

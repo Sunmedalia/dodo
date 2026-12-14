@@ -421,9 +421,6 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 		if custom := a.mgr.PaneCustomTitle(paneID); custom != "" {
 			title = custom
 		}
-		if tag := a.mgr.PaneTagShort(paneID); tag != "" && !strings.HasPrefix(title, "["+tag+"]") {
-			title = "[" + tag + "] " + title
-		}
 	}
 	dragSource := a.dragPane != nil && a.dragPane.dragging && a.dragPane.paneID == paneID
 	dragTarget := a.dragPane != nil && a.dragPane.dragging && a.dragPane.targetPaneID == paneID && a.dragPane.paneID != paneID

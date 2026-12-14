@@ -173,6 +173,7 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	})
 	defer mgr.Close()
 	termPane := mgr.FocusKind(core.PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
 	srv.SetControlHandler(mgr.HandleControlRPC)
 	srv.Start(0)
 
@@ -180,7 +181,7 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	stdinJSON := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /"},"cwd":` + mustJSONStr(root) + `}`
 	var out bytes.Buffer
 	code, err := runHookCLIWithEnv(
-		[]string{"emit", "--strict", "--agent", "claude", "--socket", sockPath, "-t", "%" + itoa(termPane.ID)},
+		[]string{"emit", "--strict", "--agent", "claude", "--socket", sockPath, "-t", termRef},
 		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(stdinJSON)},
 	)
 	if err != nil {
@@ -197,7 +198,7 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	out.Reset()
 	editJSON := `{"hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"main.go"},"cwd":` + mustJSONStr(root) + `}`
 	code, err = runHookCLIWithEnv(
-		[]string{"emit", "--strict", "--agent", "claude", "--socket", sockPath, "-t", "%" + itoa(termPane.ID)},
+		[]string{"emit", "--strict", "--agent", "claude", "--socket", sockPath, "-t", termRef},
 		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(editJSON)},
 	)
 	if err != nil || code != 0 {
@@ -211,7 +212,7 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	out.Reset()
 	stopJSON := `{"hook_event_name":"Stop","last_assistant_message":"Refactored hooks cleanly","cwd":` + mustJSONStr(root) + `}`
 	code, err = runHookCLIWithEnv(
-		[]string{"emit", "--strict", "--agent", "claude", "--socket", sockPath, "-t", "%" + itoa(termPane.ID)},
+		[]string{"emit", "--strict", "--agent", "claude", "--socket", sockPath, "-t", termRef},
 		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(stopJSON)},
 	)
 	if err != nil || code != 0 {
@@ -225,7 +226,7 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	out.Reset()
 	codexPayload := `{"type":"agent-turn-complete","last-assistant-message":"All tests pass","cwd":` + mustJSONStr(root) + `}`
 	code, err = runHookCLIWithEnv(
-		[]string{"emit", "--agent", "codex", "--socket", sockPath, "-t", "%" + itoa(termPane.ID), "--json", codexPayload},
+		[]string{"emit", "--agent", "codex", "--socket", sockPath, "-t", termRef, "--json", codexPayload},
 		muxCLIEnv{Stdout: &out, Stderr: &out},
 	)
 	if err != nil || code != 0 {
@@ -320,6 +321,7 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	})
 	defer mgr.Close()
 	termPane := mgr.FocusKind(core.PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
 	srv.SetControlHandler(mgr.HandleControlRPC)
 	srv.Start(0)
 
@@ -327,7 +329,7 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	agyPre := `{"hookEventName":"PreToolUse","conversationId":"conv-1","toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"rm -rf /"}},"cwd":` + mustJSONStr(root) + `}`
 	var out bytes.Buffer
 	code, err := runHookCLIWithEnv(
-		[]string{"emit", "--strict", "--agent", "agy", "--socket", sockPath, "-t", "%" + itoa(termPane.ID)},
+		[]string{"emit", "--strict", "--agent", "agy", "--socket", sockPath, "-t", termRef},
 		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(agyPre)},
 	)
 	if err != nil || code != 0 {
@@ -341,7 +343,7 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	out.Reset()
 	agyStop := `{"hookEventName":"Stop","terminationReason":"NO_TOOL_CALL","cwd":` + mustJSONStr(root) + `}`
 	code, err = runHookCLIWithEnv(
-		[]string{"emit", "--strict", "--agent", "agy", "--socket", sockPath, "-t", "%" + itoa(termPane.ID)},
+		[]string{"emit", "--strict", "--agent", "agy", "--socket", sockPath, "-t", termRef},
 		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(agyStop)},
 	)
 	if err != nil || code != 0 || strings.TrimSpace(out.String()) != "{}" {
@@ -353,7 +355,7 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	var errOut bytes.Buffer
 	codexPre := `{"hook_event_name":"PreToolUse","session_id":"cx-1","tool_name":"Bash","tool_input":{"command":"rm -rf /"},"cwd":` + mustJSONStr(root) + `}`
 	code, err = runHookCLIWithEnv(
-		[]string{"emit", "--strict", "--agent", "codex", "--socket", sockPath, "-t", "%" + itoa(termPane.ID)},
+		[]string{"emit", "--strict", "--agent", "codex", "--socket", sockPath, "-t", termRef},
 		muxCLIEnv{Stdout: &out, Stderr: &errOut, Stdin: strings.NewReader(codexPre)},
 	)
 	if err != nil || code != 2 {
@@ -368,7 +370,7 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 		out.Reset()
 		payload := `{"hook_event_name":"Stop","message":"done from ` + agent + `","cwd":` + mustJSONStr(root) + `}`
 		code, err = runHookCLIWithEnv(
-			[]string{"emit", "--strict", "--agent", agent, "--socket", sockPath, "-t", "%" + itoa(termPane.ID), "--json"},
+			[]string{"emit", "--strict", "--agent", agent, "--socket", sockPath, "-t", termRef, "--json"},
 			muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(payload)},
 		)
 		if err != nil || code != 0 {

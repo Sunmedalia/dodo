@@ -61,7 +61,7 @@ func TestWorkbenchSnapshotRoundTripHiddenPanesCWDsAndWorktree(t *testing.T) {
 		_ = fp.Files.OpenFile(context.Background(), "README.md")
 	}
 	// Switch back to tab 1 so tab 1 is active.
-	if _, err := mgr.muxSwitchTab(daemon.MuxSwitchTabRequest{Tab: "1"}); err != nil {
+	if _, err := mgr.muxSwitchTab(daemon.MuxSwitchTabRequest{Tab: "t1"}); err != nil {
 		t.Fatalf("muxSwitchTab failed: %v", err)
 	}
 
