@@ -360,7 +360,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 			return
 		}
 		tab := p.ActiveTerminal()
-		if tab == nil || tab.IsExited() || tab.Session == nil {
+		if tab == nil || tab.IsExited() || text == "" {
 			return
 		}
 		if overflowed {
@@ -369,8 +369,11 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		}
 		tab.VTMu.Lock()
 		tab.Scroll = 0
-		tab.Session.Paste(strings.ReplaceAll(text, "\n", "\r"))
+		sent := tab.SendInputLocked(uv.Key{}, strings.ReplaceAll(text, "\n", "\r"))
 		tab.VTMu.Unlock()
+		if !sent {
+			a.Toast("Terminal unavailable or input buffer full — paste cancelled")
+		}
 
 	case FocusAgentInput, FocusAgentLog:
 		if p.Agent == nil {
@@ -906,7 +909,7 @@ func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell
 		return false
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.IsExited() || tab.Session == nil {
+	if tab == nil || tab.IsExited() || tab.ActiveSession() == nil {
 		return false
 	}
 	r := a.paneContentRect(p)
@@ -1297,7 +1300,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		fp := vs.Floating.Pane
 		if btns&tcell.WheelUp != 0 || btns&tcell.WheelDown != 0 {
 			if fp.Rect.Contains(x, y) {
-				if tab := fp.ActiveTerminal(); tab != nil && tab.Session != nil {
+				if tab := fp.ActiveTerminal(); tab != nil && tab.ActiveSession() != nil {
 					tab.VTMu.Lock()
 					sbLen := tab.Session.VT.ScrollbackLen()
 					if btns&tcell.WheelUp != 0 {
@@ -1320,7 +1323,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			}
 			if fp.Rect.Contains(x, y) && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
 				v := a.termView(fp.ID)
-				if tab := fp.ActiveTerminal(); tab != nil && tab.Session != nil && v.lastInnerRect.Contains(x, y) {
+				if tab := fp.ActiveTerminal(); tab != nil && tab.ActiveSession() != nil && v.lastInnerRect.Contains(x, y) {
 					col := x - v.lastInnerRect.X
 					row := y - v.lastInnerRect.Y
 					tab.VTMu.Lock()
@@ -1498,7 +1501,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	// 3.5 Ctrl/Meta+Click opens an OSC 8 hyperlink embedded at the clicked terminal cell.
 	if hitPane != nil && hitPane.Kind == core.PaneTerminal && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
 		v := a.termView(hitPane.ID)
-		if tab := hitPane.ActiveTerminal(); tab != nil && tab.Session != nil && v.lastInnerRect.Contains(x, y) {
+		if tab := hitPane.ActiveTerminal(); tab != nil && tab.ActiveSession() != nil && v.lastInnerRect.Contains(x, y) {
 			col := x - v.lastInnerRect.X
 			row := y - v.lastInnerRect.Y
 			tab.VTMu.Lock()

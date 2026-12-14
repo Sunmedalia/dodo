@@ -81,7 +81,7 @@ func (m *WorkspaceManager) openKindInTabLocked(ws *Workspace, tab *WorkspaceTab,
 	}
 	if p == nil {
 		target, axis, ratio := m.companionSlotLocked(tab)
-		p = m.newPaneLocked(ws, tab, kind)
+		p = m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{interactive: m.uiAttached.Load()})
 		tab.Layout.SplitLeafAt(target, axis, p.ID, ratio, false)
 	} else if kind == PaneDiff {
 		go func() {
@@ -394,7 +394,7 @@ func (m *WorkspaceManager) SplitActiveIn(wsID, tabID int, axis SplitAxis, kind P
 		m.mu.Unlock()
 		return nil, fmt.Errorf("no active pane")
 	}
-	p := m.splitPaneLocked(ws, target, axis, kind, 0.50)
+	p := m.splitPaneWithOptsLocked(ws, target, axis, kind, 0.50, false, terminalSpawnOpts{interactive: m.uiAttached.Load()})
 	m.mu.Unlock()
 	m.emitChange()
 	return p, nil
@@ -427,7 +427,7 @@ func (m *WorkspaceManager) AddTerminalTabIn(wsID, tabID int) *TerminalTab {
 		}
 		return p.ActiveTerminal()
 	}
-	tt := m.spawnTerminalTabLocked(ws, p, "")
+	tt := m.spawnTerminalTabWithOptsLocked(ws, p, terminalSpawnOpts{interactive: m.uiAttached.Load()})
 	tab.ActivePaneID = p.ID
 	m.mu.Unlock()
 	m.emitChange()
@@ -547,7 +547,7 @@ func (m *WorkspaceManager) NewWorkspaceTabIn(wsID int, kind PaneKind, activateGl
 	}
 	tab := &WorkspaceTab{ID: ws.nextTabID}
 	ws.nextTabID++
-	p := m.newPaneLocked(ws, tab, kind)
+	p := m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{interactive: m.uiAttached.Load()})
 	tab.Layout = &LayoutNode{PaneID: p.ID}
 	tab.ActivePaneID = p.ID
 	ws.tabs = append(ws.tabs, tab)
@@ -785,7 +785,7 @@ func (m *WorkspaceManager) FocusOrOpenTabWithKindIn(wsID, tabID int, kind PaneKi
 
 	newTab := &WorkspaceTab{ID: ws.nextTabID}
 	ws.nextTabID++
-	p := m.newPaneLocked(ws, newTab, kind)
+	p := m.newPaneWithOptsLocked(ws, newTab, kind, terminalSpawnOpts{interactive: m.uiAttached.Load()})
 	newTab.Layout = &LayoutNode{PaneID: p.ID}
 	newTab.ActivePaneID = p.ID
 	ws.tabs = append(ws.tabs, newTab)

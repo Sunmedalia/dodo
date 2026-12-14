@@ -143,7 +143,7 @@ func (a *App) enterTerminalCopyMode(startSearch, backward, startHints bool) {
 		return
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.Session == nil {
+	if tab == nil || tab.ActiveSession() == nil {
 		return
 	}
 	v := a.termView(p.ID)
@@ -796,7 +796,7 @@ func generateHintLabels(n int) []string {
 
 func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab *core.TerminalTab, v *termPaneView) {
 	v.hints = nil
-	if tab == nil || tab.Session == nil {
+	if tab == nil || tab.ActiveSession() == nil {
 		return
 	}
 	cwd := tab.Session.EffectiveCWD()

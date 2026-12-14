@@ -686,3 +686,10 @@ func (m *WorkspaceManager) DrainTerminalTab(wsID, wsTabID, paneID int, tab *Term
 	}
 	return drained, more
 }
+
+// DrainReadyTab publishes output without triggering a session snapshot or
+// daemon state update for every write.
+func (m *WorkspaceManager) DrainReadyTab(tab *TerminalTab) (bool, bool) {
+	n, more := m.DrainTerminalTab(tab.wsID, tab.wsTabID, tab.paneID, tab, TermDrainBudgetBytes)
+	return n > 0, more
+}

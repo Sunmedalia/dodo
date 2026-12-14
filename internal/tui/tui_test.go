@@ -23,7 +23,7 @@ import (
 	"github.com/gdamore/tcell/v3/vt"
 )
 
-func newTestApp(t *testing.T, w, h int) (*App, tcell.Screen, vt.MockTerm, string) {
+func newTestApp(t testing.TB, w, h int) (*App, tcell.Screen, vt.MockTerm, string) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n"), 0644); err != nil {
@@ -1953,5 +1953,27 @@ func TestPermissionDetailsButtonShowsFullScrollableCommandAndResolves(t *testing
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for permission resolution")
+	}
+}
+
+func BenchmarkWorkbenchFrame(b *testing.B) {
+	for _, mode := range []string{"idle", "picker", "terminal"} {
+		b.Run(mode, func(b *testing.B) {
+			a, _, _, _ := newTestApp(b, 140, 42)
+			b.ReportAllocs()
+			for b.Loop() {
+				switch mode {
+				case "picker":
+					if a.modal == nil {
+						a.openNewTabPickerModal()
+					} else {
+						a.modal = nil
+					}
+				case "terminal":
+					a.togglePaneVisibility(core.PaneTerminal)
+				}
+				a.Draw()
+			}
+		})
 	}
 }

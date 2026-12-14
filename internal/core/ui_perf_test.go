@@ -486,3 +486,29 @@ func TestReviewControllerRefreshFromGitRejectsStaleStatusAcrossRebase(t *testing
 		t.Fatal("timed out waiting for RefreshFromGit to return")
 	}
 }
+
+func TestPreviewReuseChecksContent(t *testing.T) {
+	root := t.TempDir()
+	backend := workspace.NewLocalBackend()
+	defer backend.Close()
+	f := NewFilesController(root, backend)
+	path := filepath.Join(root, "test.go")
+	read := func(text string) FilePreviewSnapshot {
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.OpenFile(t.Context(), path); err != nil {
+			t.Fatal(err)
+		}
+		return f.Snapshot()
+	}
+	a := read("package a")
+	b := read("package a")
+	if &a.Lines[0] != &b.Lines[0] {
+		t.Fatal("unchanged content rebuilt")
+	}
+	c := read("package b")
+	if c.Lines[0] != "package b" {
+		t.Fatal("stale preview")
+	}
+}

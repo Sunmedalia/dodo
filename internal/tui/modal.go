@@ -138,11 +138,12 @@ func (m *Modal) refilter() {
 			score   int
 			matches []int
 		}
-		scored := make([]scoredItem, 0, len(m.Items))
+		query := prepareFuzzyQuery(q)
+		scored := make([]scoredItem, 0, min(128, len(m.Items)))
 		for _, it := range m.Items {
 			// Prefer fuzzy match directly against Label so highlights align cleanly;
 			// fall back to combined Label + Detail + Badge for multi-field queries.
-			if res := fuzzyScore(q, it.Label, m.IsFilePath); res.matched {
+			if res := query.score(it.Label, m.IsFilePath); res.matched {
 				scored = append(scored, scoredItem{
 					item:    it,
 					score:   res.score + 20 + it.MRUBoost,
@@ -160,7 +161,10 @@ func (m *Modal) refilter() {
 			if it.Value != "" {
 				combined += " " + it.Value
 			}
-			if res := fuzzyScore(q, combined, m.IsFilePath); res.matched {
+			if len(combined) == len(it.Label) {
+				continue
+			}
+			if res := query.score(combined, m.IsFilePath); res.matched {
 				lblLen := len([]rune(it.Label))
 				var lblIdx []int
 				for _, idx := range res.indices {

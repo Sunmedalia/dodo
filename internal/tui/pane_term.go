@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"sort"
 	"strings"
+	"time"
 
 	"dodo/internal/core"
 	"dodo/internal/terminal"
@@ -225,7 +226,14 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	}()
 	tab.VTMu.Lock()
 	if tab.Session == nil {
+		started := tab.StartingAtLocked()
 		tab.VTMu.Unlock()
+		if !started.IsZero() {
+			if time.Since(started) >= 150*time.Millisecond {
+				a.put(inner.X+1, y+1, max(0, inner.W-2), "Starting terminal…", a.styles.Muted)
+			}
+			return
+		}
 		msg := "Terminal not running"
 		if tabExitErr != nil {
 			msg = "Terminal error: " + tabExitErr.Error()
@@ -626,7 +634,7 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 
 	// When the shell has exited, let the user close the pane or restart with a single key.
 	tab.VTMu.Lock()
-	exitedOrClosed := tab.Exited || tab.Session == nil
+	exitedOrClosed := tab.Exited || (tab.Session == nil && tab.StartingAtLocked().IsZero())
 	tab.VTMu.Unlock()
 	if exitedOrClosed {
 		switch name {
@@ -651,11 +659,11 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 
 	// Scrollback navigation in terminal (disabled while AltScreen is active).
 	tab.VTMu.Lock()
-	if tab.Exited || tab.Session == nil {
+	if tab.Exited || (tab.Session == nil && tab.StartingAtLocked().IsZero()) {
 		tab.VTMu.Unlock()
 		return
 	}
-	if !tab.Session.AltScreen {
+	if tab.Session != nil && !tab.Session.AltScreen {
 		switch name {
 		case "shift+pageup":
 			sbLen := tab.Session.VT.ScrollbackLen()
@@ -679,8 +687,11 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 		return
 	}
 	if !vs.SyncInput || vs.ZoomedPaneID != 0 {
-		tab.Session.Key(uk)
+		sent := tab.SendInputLocked(uk, "")
 		tab.VTMu.Unlock()
+		if !sent {
+			a.Toast("Terminal input buffer full — pending input cancelled")
+		}
 		return
 	}
 	tab.VTMu.Unlock()
@@ -691,9 +702,11 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 		}
 		if tt := tp.ActiveTerminal(); tt != nil {
 			tt.VTMu.Lock()
-			if !tt.Exited && tt.Session != nil {
+			if !tt.Exited && (tt.Session != nil || !tt.StartingAtLocked().IsZero()) {
 				tt.Scroll = 0
-				tt.Session.Key(uk)
+				if !tt.SendInputLocked(uk, "") {
+					a.Toast("Terminal input buffer full — pending input cancelled")
+				}
 			}
 			tt.VTMu.Unlock()
 		}

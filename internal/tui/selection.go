@@ -420,14 +420,16 @@ func (a *App) extractTerminalSelectionText(sx, sy, ex, ey int) (string, bool) {
 		return "", false
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.Session == nil || tab.Session.VT == nil {
+	if tab == nil {
 		return "", false
 	}
 	r := a.sel.clipRect
 
 	tab.VTMu.Lock()
 	defer tab.VTMu.Unlock()
-
+	if tab.Session == nil || tab.Session.VT == nil {
+		return "", false
+	}
 	sbLen := tab.Session.VT.ScrollbackLen()
 	scroll := tab.Scroll
 	if tab.Session.AltScreen {

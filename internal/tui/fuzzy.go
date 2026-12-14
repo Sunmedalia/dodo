@@ -19,8 +19,23 @@ type fuzzyResult struct {
 // Tokens separated by whitespace must each match as a subsequence; scores reward
 // consecutive runs, word/path/CamelCase boundaries, and basename hits when isPath.
 func fuzzyScore(query, target string, isPath bool) fuzzyResult {
-	query = strings.TrimSpace(query)
-	if query == "" {
+	return prepareFuzzyQuery(query).score(target, isPath)
+}
+
+type fuzzyToken struct{ raw, lower []rune }
+type fuzzyQuery []fuzzyToken
+
+func prepareFuzzyQuery(query string) fuzzyQuery {
+	fields := strings.Fields(query)
+	tokens := make(fuzzyQuery, len(fields))
+	for i, field := range fields {
+		tokens[i] = fuzzyToken{[]rune(field), []rune(strings.ToLower(field))}
+	}
+	return tokens
+}
+
+func (tokens fuzzyQuery) score(target string, isPath bool) fuzzyResult {
+	if len(tokens) == 0 {
 		return fuzzyResult{matched: true}
 	}
 	tRunes := []rune(target)
@@ -42,20 +57,18 @@ func fuzzyScore(query, target string, isPath bool) fuzzyResult {
 		}
 	}
 
-	tokens := strings.Fields(query)
 	totalScore := 0
 	var allIdx []int
 	seenIdx := map[int]bool{}
 
 	for _, tok := range tokens {
-		qRunes := []rune(tok)
-		qLower := make([]rune, len(qRunes))
-		for i, r := range qRunes {
-			qLower[i] = unicode.ToLower(r)
-		}
-		res := fuzzyMatchToken(qRunes, qLower, tRunes, tLower, baseStart, isPath)
+		res := fuzzyMatchToken(tok.raw, tok.lower, tRunes, tLower, baseStart, isPath)
 		if !res.matched {
 			return fuzzyResult{}
+		}
+		if len(tokens) == 1 {
+			res.score -= min(40, len(tRunes)/3)
+			return res
 		}
 		totalScore += res.score
 		for _, idx := range res.indices {
@@ -161,11 +174,11 @@ func fuzzyMatchTokenDP(qRunes, qLower, tRunes, tLower []rune, baseStart int, isP
 	bestPos := make([][]int, qn)
 	prevIdx := make([][]int, qn)
 
+	storage := make([]int, 4*qn*tn)
 	for i := 0; i < qn; i++ {
-		matchScore[i] = make([]int, tn)
-		bestUpTo[i] = make([]int, tn)
-		bestPos[i] = make([]int, tn)
-		prevIdx[i] = make([]int, tn)
+		row := storage[i*4*tn:]
+		matchScore[i], bestUpTo[i] = row[:tn], row[tn:2*tn]
+		bestPos[i], prevIdx[i] = row[2*tn:3*tn], row[3*tn:4*tn]
 		for j := 0; j < tn; j++ {
 			matchScore[i][j] = negInf
 			bestUpTo[i][j] = negInf
