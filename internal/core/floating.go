@@ -27,6 +27,7 @@ type PopupOptions struct {
 	HeightPct   int
 	CloseOnExit *bool
 	Toggle      bool
+	ExtraEnv    []string
 }
 
 func clampPopupPct(v, lo, hi, def int) int {
@@ -122,6 +123,7 @@ func (m *WorkspaceManager) OpenOrTogglePopup(opts PopupOptions) (*FloatingPane, 
 	m.nextPaneID++
 	p := &Pane{
 		ID:        id,
+		UID:       NewEntityUID(UIDPrefixPane),
 		Kind:      PaneTerminal,
 		NextTabID: 1,
 	}
@@ -130,6 +132,7 @@ func (m *WorkspaceManager) OpenOrTogglePopup(opts PopupOptions) (*FloatingPane, 
 		Title:     title,
 		Cmd:       cmdStr,
 		DirectCmd: cmdStr != "" && closeOnExit,
+		ExtraEnv:  opts.ExtraEnv,
 	})
 	fp := &FloatingPane{
 		Pane:        p,

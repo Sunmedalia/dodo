@@ -1820,6 +1820,17 @@ func (a *AgentController) ListSessions(limit int) ([]harness.SessionSummary, err
 	return harness.ListWorkspaceSessions("", root, limit)
 }
 
+// SearchSessions performs full-text search across saved Native Agent sessions
+// in this workspace (or across all workspaces when opts.AllWorkspaces is true).
+func (a *AgentController) SearchSessions(opts harness.SessionSearchOptions) ([]harness.SessionSearchHit, error) {
+	if !opts.AllWorkspaces && strings.TrimSpace(opts.WorkspaceKey) == "" {
+		a.mu.RLock()
+		opts.WorkspaceKey = a.root
+		a.mu.RUnlock()
+	}
+	return harness.SearchSessions(opts)
+}
+
 // ResumeSession switches this Agent controller (Native or external ACP) to a
 // previously saved session ID.
 func (a *AgentController) ResumeSession(sessionID string) error {

@@ -260,7 +260,7 @@ var (
 		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "trustedFolders",
 		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
 		"sessionRestore", "windowSizePolicy", "multiClientMode", "extraPaths", "tools", "theme",
-		"keybindings", "agents", "defaultAgent", "agentReview", "nativeAgent", "secretBackend",
+		"keybindings", "worktree", "scripts", "agents", "defaultAgent", "agentReview", "nativeAgent", "secretBackend",
 	}
 	untrustedTopAllowlist = []string{
 		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "terminalScrollback",
@@ -718,6 +718,7 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		rawMap = cleanTop
 		if len(skipped) > 0 {
 			sort.Strings(skipped)
+			c.UntrustedSkippedKeys = append(c.UntrustedSkippedKeys, skipped...)
 			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf(
 				"project config %s: skipped trust-gated setting(s) [%s] (trust workspace in Settings to enable)",
 				filepath.Base(path), strings.Join(skipped, ", "),
@@ -743,6 +744,8 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 	// Preserve existing maps before scalar unmarshal so project layer deep-merges instead of wiping.
 	prevTools := cloneStrMap(c.Tools)
 	prevKeybindings := cloneStrMap(c.Keybindings)
+	prevWorktree := c.Worktree.Clone()
+	prevScripts := cloneScriptsMap(c.Scripts)
 	prevAgents := cloneAgentsMap(c.Agents)
 	prevTheme := c.Theme
 	prevNative := CloneNativeAgentConfig(c.NativeAgent)
@@ -794,6 +797,31 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 			c.AgentReview = merged
 		} else {
 			c.AgentReview = prevReview
+		}
+		if _, raw, ok := findKey(rawMap, "worktree"); ok {
+			merged := prevWorktree.Clone()
+			if err := json.Unmarshal(raw, &merged); err != nil {
+				return fmt.Errorf("worktree: %w", err)
+			}
+			c.Worktree = merged
+		} else {
+			c.Worktree = prevWorktree
+		}
+		if _, raw, ok := findKey(rawMap, "scripts"); ok {
+			var projScripts map[string]ProjectScript
+			if err := json.Unmarshal(raw, &projScripts); err != nil {
+				return fmt.Errorf("scripts: %w", err)
+			}
+			merged := cloneScriptsMap(prevScripts)
+			if merged == nil {
+				merged = map[string]ProjectScript{}
+			}
+			for k, v := range projScripts {
+				merged[k] = v.Clone()
+			}
+			c.Scripts = merged
+		} else {
+			c.Scripts = prevScripts
 		}
 	}
 
@@ -1035,6 +1063,12 @@ func finalizeLoadedConfig(c *Config) error {
 		if err := ValidateMCPServerConfig(id, srv); err != nil {
 			return fmt.Errorf("project nativeAgent.mcpServers.%s: %w", id, err)
 		}
+	}
+	if err := ValidateWorktreeConfig(c.Worktree); err != nil {
+		return err
+	}
+	if err := ValidateProjectScripts(c.Scripts); err != nil {
+		return err
 	}
 	if !ValidActivityIconMode(c.ActivityIcons) {
 		return fmt.Errorf("activityIcons must be auto, nerd, unicode, or ascii")

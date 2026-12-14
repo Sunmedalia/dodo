@@ -147,6 +147,35 @@ func (s *Session) CaptureScreen(opts CaptureOptions) ScreenCapture {
 	return capOut
 }
 
+// CaptureBottomLines returns up to the last maxLines visible screen rows
+// (plain text, trimmed of trailing spaces) without scanning scrollback.
+// Callers must hold the terminal's VTMu lock.
+func (s *Session) CaptureBottomLines(maxLines int) []string {
+	if s == nil || s.VT == nil {
+		return nil
+	}
+	v := s.VT
+	w, h := v.Width(), v.Height()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	if maxLines <= 0 || maxLines > h {
+		maxLines = h
+	}
+	startRow := h - maxLines
+	if startRow < 0 {
+		startRow = 0
+	}
+	out := make([]string, 0, h-startRow)
+	for y := startRow; y < h; y++ {
+		line, _ := renderCaptureRowWithWrap(w, false, false, func(x int) *uv.Cell {
+			return v.CellAt(x, y)
+		})
+		out = append(out, line)
+	}
+	return out
+}
+
 // HashScreenText returns a short 16-hex-char SHA-256 fingerprint of text.
 func HashScreenText(text string) string {
 	sum := sha256.Sum256([]byte(text))

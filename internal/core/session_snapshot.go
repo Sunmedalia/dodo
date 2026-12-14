@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	WorkbenchSnapshotVersion = 2
+	WorkbenchSnapshotVersion = 3
 
 	defaultSessionDebounce = 5 * time.Second
 	defaultSessionPeriodic = 60 * time.Second
@@ -121,6 +121,8 @@ func (m *WorkspaceManager) DumpWorkbenchSnapshot(ui *WorkbenchUIState) daemon.Wo
 		Version:     WorkbenchSnapshotVersion,
 		SavedAt:     time.Now().UTC(),
 		ProjectRoot: m.root,
+		NextWSID:    m.nextWSID,
+		NextPaneID:  m.nextPaneID,
 		Workspaces:  make([]daemon.MuxLayoutSpec, 0, len(m.workspaces)),
 	}
 	if ui != nil {
@@ -138,12 +140,15 @@ func (m *WorkspaceManager) DumpWorkbenchSnapshot(ui *WorkbenchUIState) daemon.Wo
 
 func dumpWorkspaceSpecLocked(ws *Workspace) daemon.MuxLayoutSpec {
 	spec := daemon.MuxLayoutSpec{
-		Version:    WorkbenchSnapshotVersion,
-		Workspace:  ws.Title,
-		Root:       ws.Root,
-		IsWorktree: ws.IsWorktree,
-		BaseRef:    ws.BaseRef,
-		Tabs:       make([]daemon.MuxTabLayoutSpec, 0, len(ws.tabs)),
+		Version:     WorkbenchSnapshotVersion,
+		WorkspaceID: ws.ID,
+		UID:         ws.UID,
+		NextTabID:   ws.nextTabID,
+		Workspace:   ws.Title,
+		Root:        ws.Root,
+		IsWorktree:  ws.IsWorktree,
+		BaseRef:     ws.BaseRef,
+		Tabs:        make([]daemon.MuxTabLayoutSpec, 0, len(ws.tabs)),
 	}
 	if ws.IsWorktree {
 		spec.Worktree = ws.Branch
@@ -152,6 +157,8 @@ func dumpWorkspaceSpecLocked(ws *Workspace) daemon.MuxLayoutSpec {
 		paneToNode := map[int]int{}
 		nextNodeID := 1
 		ts := daemon.MuxTabLayoutSpec{
+			TabID:     tab.ID,
+			UID:       tab.UID,
 			Title:     tab.Title,
 			Active:    tab == ws.WorkspaceTab,
 			SyncInput: tab.SyncInput,
@@ -226,6 +233,8 @@ func dumpNodeWithIDsLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode, pane
 func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, focused bool) daemon.MuxLayoutNodeSpec {
 	leaf := daemon.MuxLayoutNodeSpec{
 		NodeID:  nodeID,
+		PaneID:  p.ID,
+		UID:     p.UID,
 		Kind:    string(p.Kind),
 		Focused: focused,
 	}
@@ -471,6 +480,24 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		}
 		branch := wsSpec.Worktree
 		ws := m.newEmptyWorkspaceLocked(title, wsRoot, isWT, branch, wsSpec.BaseRef)
+		if wsSpec.WorkspaceID > 0 {
+			usedWSID := false
+			for _, existing := range m.workspaces {
+				if existing.ID == wsSpec.WorkspaceID {
+					usedWSID = true
+					break
+				}
+			}
+			if !usedWSID {
+				ws.ID = wsSpec.WorkspaceID
+				if ws.ID >= m.nextWSID {
+					m.nextWSID = ws.ID + 1
+				}
+			}
+		}
+		if ValidEntityUID(wsSpec.UID, UIDPrefixWorkspace) {
+			ws.UID = wsSpec.UID
+		}
 
 		tabs := wsSpec.Tabs
 		if len(tabs) == 0 {
@@ -481,16 +508,29 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		}
 
 		var activeTab *WorkspaceTab
+		usedTabIDs := map[int]bool{}
 		for _, ts := range tabs {
 			if ts.Layout == nil {
 				continue
 			}
+			tabID := ws.nextTabID
+			if ts.TabID > 0 && !usedTabIDs[ts.TabID] {
+				tabID = ts.TabID
+			}
+			usedTabIDs[tabID] = true
+			if tabID >= ws.nextTabID {
+				ws.nextTabID = tabID + 1
+			}
+			tabUID := ts.UID
+			if !ValidEntityUID(tabUID, UIDPrefixTab) {
+				tabUID = NewEntityUID(UIDPrefixTab)
+			}
 			tab := &WorkspaceTab{
-				ID:        ws.nextTabID,
+				ID:        tabID,
+				UID:       tabUID,
 				Title:     strings.TrimSpace(ts.Title),
 				SyncInput: ts.SyncInput,
 			}
-			ws.nextTabID++
 
 			nodeToPane := map[int]int{}
 			focusedPaneID := 0
@@ -525,8 +565,10 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 				}
 				// Never execute leaf.Cmd on resurrection for safety.
 				p := m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{
-					Dir:   spawnDir,
-					Title: spawnTitle,
+					Dir:          spawnDir,
+					Title:        spawnTitle,
+					PresetPaneID: leaf.PaneID,
+					PresetUID:    leaf.UID,
 				})
 				res.Panes++
 				if leaf.NodeID > 0 {
@@ -666,17 +708,26 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		}
 
 		if len(ws.tabs) == 0 {
-			t := &WorkspaceTab{ID: 1}
+			t := &WorkspaceTab{ID: 1, UID: NewEntityUID(UIDPrefixTab)}
 			p := m.newPaneLocked(ws, t, PaneAgent)
 			t.Layout = &LayoutNode{PaneID: p.ID}
 			t.ActivePaneID = p.ID
 			ws.tabs = []*WorkspaceTab{t}
 			activeTab = t
 		}
+		if wsSpec.NextTabID > ws.nextTabID {
+			ws.nextTabID = wsSpec.NextTabID
+		}
 		ws.WorkspaceTab = activeTab
 		m.workspaces = append(m.workspaces, ws)
 		createdWS = append(createdWS, ws)
 		res.Workspaces++
+	}
+	if snap.NextWSID > m.nextWSID {
+		m.nextWSID = snap.NextWSID
+	}
+	if snap.NextPaneID > m.nextPaneID {
+		m.nextPaneID = snap.NextPaneID
 	}
 
 	// Safety net: ensure at least 1 main workspace exists even if every snapshot workspace vanished.

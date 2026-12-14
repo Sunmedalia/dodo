@@ -277,12 +277,16 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 				ps.Title = ps.AgentName
 			}
 			switch {
+			case ext != nil && ext.State == "permission":
+				ps.Tool = ext.Tool
+				ps.State = "permission"
+				permCount = 1
+			case det.IsScreenBlocked():
+				ps.State = "permission"
+				permCount = 1
 			case ext != nil:
 				ps.Tool = ext.Tool
 				switch ext.State {
-				case "permission":
-					ps.State = "permission"
-					permCount = 1
 				case "running":
 					ps.State = "running"
 					ps.Running = true

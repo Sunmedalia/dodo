@@ -159,6 +159,39 @@ func BuildJSONSchema() map[string]any {
 			"defaultAgent":               propFromMeta("defaultAgent", nil),
 			"secretBackend":              propFromMeta("secretBackend", nil),
 			"keybindings":                map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			"worktree": map[string]any{
+				"type":        "object",
+				"description": "Git worktree lifecycle automation (trusted project configs only)",
+				"properties": map[string]any{
+					"copyFiles":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Relative paths or globs copied from repository root into newly created worktrees (e.g. .env, .env.local)"},
+					"setup":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Shell commands executed inside a newly created worktree"},
+					"teardown":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Shell commands executed before removing a worktree"},
+					"setupTimeoutSec":    map[string]any{"type": "integer", "minimum": 0, "default": DefaultWorktreeSetupTimeoutSec},
+					"teardownTimeoutSec": map[string]any{"type": "integer", "minimum": 0, "default": DefaultWorktreeTeardownTimeoutSec},
+				},
+			},
+			"scripts": map[string]any{
+				"type":        "object",
+				"description": "Named project shortcut commands (trusted project configs only)",
+				"additionalProperties": map[string]any{
+					"oneOf": []any{
+						map[string]any{"type": "string"},
+						map[string]any{
+							"type":     "object",
+							"required": []string{"cmd"},
+							"properties": map[string]any{
+								"cmd":         map[string]any{"type": "string"},
+								"cwd":         map[string]any{"type": "string"},
+								"env":         map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+								"mode":        map[string]any{"type": "string", "enum": []string{ScriptModeOnce, ScriptModeService, ScriptModePopup}, "default": ScriptModeOnce},
+								"title":       map[string]any{"type": "string"},
+								"description": map[string]any{"type": "string"},
+								"autoFocus":   map[string]any{"type": "boolean"},
+							},
+						},
+					},
+				},
+			},
 			"theme": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

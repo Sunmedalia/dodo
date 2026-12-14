@@ -247,6 +247,12 @@ func (m *WorkspaceManager) handleAgentInboxTool(_ context.Context, wsID, paneID 
 		wsTitle = ws.DisplayTitle()
 		if paneID > 0 {
 			if p := ws.Panes[paneID]; p != nil {
+				if ref := p.ScopeRef(ws.ID); ref != "" {
+					aliases = append(aliases, ref)
+				}
+				if p.UID != "" {
+					aliases = append(aliases, p.UID)
+				}
 				tag, fullTag := m.paneTagLocked(ws, p.tab, p.ID)
 				if tag != "" {
 					aliases = append(aliases, tag)

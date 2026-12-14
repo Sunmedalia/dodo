@@ -9,6 +9,7 @@ import (
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/core"
+	"dodo/internal/daemon"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -772,6 +773,8 @@ func (a *App) openCommandPalette() {
 		{Label: "Quick Open File", Detail: "Fuzzy open a file into Read-Only preview", Badge: a.shortcutBadge("app.quickOpen", ""), Action: func() {
 			a.openQuickOpenModal()
 		}},
+		{Label: "Run Project Script…", Detail: "Run a configured (.dodo/config.jsonc) or discovered (package.json / Makefile) project script", Action: a.openProjectScriptsModal},
+		{Label: "Workspaces & Worktrees Overview…", Detail: "Cross-worktree dashboard: Git status, Agent/blocked state, Diffs & listening ports", Action: a.openWorktreeDashboardModal},
 		{Label: "New Tab (Choose Pane…)", Detail: "Open a new tab with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("tab.new", ""), Action: a.openNewTabPickerModal},
 		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: a.shortcutBadge("tab.next", ""), Action: func() { a.cycleWorkspaceTab(1) }},
 		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: a.shortcutBadge("tab.prev", ""), Action: func() { a.cycleWorkspaceTab(-1) }},
@@ -821,6 +824,7 @@ func (a *App) openCommandPalette() {
 			a.openAPIKeyModal()
 		}},
 		{Label: "Resume Saved Session…", Detail: "Continue a previous Native Agent conversation in this workspace", Badge: "/resume", Action: a.openSessionsModal},
+		{Label: "Search Agent Sessions (Full-Text)…", Detail: "Full-text search across saved Agent session transcripts & tool outputs", Action: a.openSessionSearchModal},
 		{Label: "Reload Config", Detail: "Reload config.json & secrets and hot-apply to live sessions", Badge: a.shortcutBadge("app.reloadConfig", ""), Action: func() {
 			a.reloadConfig(true)
 		}},
@@ -828,6 +832,7 @@ func (a *App) openCommandPalette() {
 			a.openThemePickerModal()
 		}},
 	}
+	items = append(items, a.paletteScriptItems()...)
 	items = append(items, a.paletteSettingItems()...)
 	items = append(items,
 		ModalItem{Label: "Jump to Pending Permission", Detail: "Focus the agent waiting for approval", Badge: a.shortcutBadge("agent.jumpPermission", ""), Action: func() {
@@ -1548,7 +1553,11 @@ func (a *App) openNewWorkspaceModal() {
 										} else {
 											a.SyncFocusWithActivePane()
 										}
-										a.Toast("Created worktree: " + ws.Branch)
+										toastMsg := "Created worktree: " + ws.Branch
+										if st := ws.SetupStatus(); st != nil && st.Message != "" {
+											toastMsg += " · " + st.Message
+										}
+										a.Toast(toastMsg)
 									}
 									if independent && a.mirror != nil && originClientID != 0 {
 										if c := a.mirror.find(originClientID); c != nil {
@@ -1752,4 +1761,115 @@ func (a *App) openThemePickerModal() {
 			}
 		},
 	})
+}
+
+func (a *App) paletteScriptItems() []ModalItem {
+	ws := a.currentWorkspace()
+	if ws == nil {
+		return nil
+	}
+	res, err := a.mgr.ListProjectScripts(ws.ScopeRef(), false)
+	if err != nil || len(res.Scripts) == 0 {
+		return nil
+	}
+	out := make([]ModalItem, 0, len(res.Scripts))
+	for _, sc := range res.Scripts {
+		sc := sc
+		detail := sc.Cmd
+		if sc.Description != "" && sc.Description != sc.Cmd {
+			detail = sc.Description + " · " + sc.Cmd
+		}
+		out = append(out, ModalItem{
+			Label:  "Script: " + sc.Name,
+			Detail: detail,
+			Badge:  sc.Mode,
+			Value:  "script:" + sc.Name,
+			Action: func() {
+				a.runProjectScriptInTUI(ws.ScopeRef(), sc, false)
+			},
+		})
+	}
+	return out
+}
+
+func (a *App) openProjectScriptsModal() {
+	ws := a.currentWorkspace()
+	if ws == nil {
+		a.Toast("No active workspace")
+		return
+	}
+	wsRef := ws.ScopeRef()
+	res, err := a.mgr.ListProjectScripts(wsRef, true)
+	if err != nil {
+		a.Toast("Scripts error: " + err.Error())
+		return
+	}
+	if len(res.Scripts) == 0 {
+		a.Toast("No project scripts found (define \"scripts\" in .dodo/config.jsonc or add package.json / Makefile)")
+		return
+	}
+	items := make([]ModalItem, 0, len(res.Scripts))
+	for _, sc := range res.Scripts {
+		sc := sc
+		detail := sc.Cmd
+		if sc.CWD != "" {
+			detail += " (cwd: " + sc.CWD + ")"
+		}
+		badge := sc.Source
+		if sc.Mode != "" {
+			badge = sc.Source + " · " + sc.Mode
+		}
+		if !sc.Trusted {
+			badge += " · untrusted"
+		}
+		items = append(items, ModalItem{
+			Label:  sc.Name,
+			Detail: detail,
+			Badge:  badge,
+			Value:  sc.Name,
+			Action: func() {
+				if !sc.Trusted {
+					a.openConfirmModal(
+						fmt.Sprintf("Run script %q?", sc.Name),
+						fmt.Sprintf("Workspace is not trusted. Run %q (%s)?", sc.Cmd, sc.Source),
+						"Run once",
+						func() { a.runProjectScriptInTUI(wsRef, sc, true) },
+					)
+					return
+				}
+				a.runProjectScriptInTUI(wsRef, sc, false)
+			},
+		})
+	}
+	a.openModal(&Modal{
+		Title:       "Project Scripts",
+		Placeholder: "Filter scripts…",
+		Hint:        "Enter runs in managed terminal / popup · config scripts override discovered scripts",
+		Filterable:  true,
+		mouseSelect: true,
+		Items:       items,
+	})
+}
+
+func (a *App) runProjectScriptInTUI(wsRef string, sc daemon.MuxScriptInfo, allowUntrusted bool) {
+	allowDisc := true
+	resp, err := a.mgr.RunProjectScript(context.Background(), daemon.MuxRunScriptRequest{
+		Workspace:         wsRef,
+		Name:              sc.Name,
+		InPane:            true,
+		AllowDiscovered:   &allowDisc,
+		AllowUntrustedRun: allowUntrusted,
+	})
+	if err != nil {
+		a.Toast("Script error: " + err.Error())
+		return
+	}
+	a.SyncFocusWithActivePane()
+	if resp.Popup {
+		a.Toast("Running script " + sc.Name + " in popup")
+	} else if resp.Reused && sc.Mode == config.ScriptModeService {
+		a.Toast("Focused service script " + sc.Name + " (" + resp.PaneRef + ")")
+	} else {
+		a.Toast("Running script " + sc.Name + " in " + resp.PaneRef)
+	}
 }

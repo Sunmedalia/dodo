@@ -373,7 +373,15 @@ func muxCmdNewTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "@%d (%%%d)\n", resp.Tab.ID, resp.Pane.PaneID)
+	tabRef := resp.Tab.Ref
+	if tabRef == "" {
+		tabRef = fmt.Sprintf("@%d", resp.Tab.ID)
+	}
+	paneRef := resp.Pane.Ref
+	if paneRef == "" {
+		paneRef = fmt.Sprintf("%%%d", resp.Pane.PaneID)
+	}
+	fmt.Fprintf(env.Stdout, "%s (%s)\n", tabRef, paneRef)
 	return 0, nil
 }
 
@@ -403,13 +411,21 @@ func muxCmdListTabs(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		return 0, writeJSON(env.Stdout, resp)
 	}
 	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "TAB\tINDEX\tTITLE\tPANES\tHIDDEN\tACTIVE_PANE")
+	fmt.Fprintln(tw, "TAB\tUID\tINDEX\tTITLE\tPANES\tHIDDEN\tACTIVE_PANE")
 	for _, tb := range resp.Tabs {
-		idStr := fmt.Sprintf("@%d", tb.ID)
+		idStr := tb.Ref
+		if idStr == "" {
+			idStr = fmt.Sprintf("w%d:t%d", tb.WorkspaceID, tb.ID)
+		}
 		if tb.Active {
 			idStr += "*"
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%d\t%%%d\n", idStr, tb.Index, tb.Title, tb.PaneCount, tb.HiddenCount, tb.ActivePaneID)
+		tbUID := tb.UID
+		if tbUID == "" {
+			tbUID = "-"
+		}
+		activePaneRef := fmt.Sprintf("w%d:t%d:p%d", tb.WorkspaceID, tb.ID, tb.ActivePaneID)
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%d\t%d\t%s\n", idStr, tbUID, tb.Index, tb.Title, tb.PaneCount, tb.HiddenCount, activePaneRef)
 	}
 	return 0, tw.Flush()
 }
@@ -1427,9 +1443,461 @@ func muxCmdPopup(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 0, writeJSON(env.Stdout, resp)
 	}
 	if !resp.Visible {
-		fmt.Fprintf(env.Stdout, "popup closed/hidden in workspace %d\n", resp.WorkspaceID)
+		fmt.Fprintf(env.Stdout, "popup closed/hidden in workspace w%d\n", resp.WorkspaceID)
 	} else if resp.Pane != nil {
-		fmt.Fprintf(env.Stdout, "popup %%%d open in workspace %d (%s)\n", resp.Pane.PaneID, resp.WorkspaceID, resp.Pane.Title)
+		ref := resp.Pane.Ref
+		if ref == "" {
+			ref = fmt.Sprintf("p%d", resp.Pane.PaneID)
+		}
+		fmt.Fprintf(env.Stdout, "popup %s open in workspace w%d (%s)\n", ref, resp.WorkspaceID, resp.Pane.Title)
 	}
 	return 0, nil
+}
+
+func muxCmdScripts(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux scripts", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var ws string
+	var noDiscover bool
+	fs.StringVar(&ws, "w", "", "target workspace (e.g. w1 or title)")
+	fs.StringVar(&ws, "workspace", "", "target workspace (e.g. w1 or title)")
+	fs.BoolVar(&noDiscover, "no-discover", false, "show only scripts explicitly declared in config")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
+		return 1, err
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	inc := !noDiscover
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var resp daemon.MuxScriptsResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxScripts, daemon.MuxScriptsRequest{
+		Workspace:         ws,
+		IncludeDiscovered: &inc,
+	}, &resp); err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	if len(resp.Scripts) == 0 {
+		fmt.Fprintf(env.Stdout, "No project scripts found in %s (%s).\n", resp.WorkspaceRef, resp.WorkspaceRoot)
+		return 0, nil
+	}
+	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tMODE\tSOURCE\tTRUSTED\tCOMMAND")
+	for _, sc := range resp.Scripts {
+		tr := "yes"
+		if !sc.Trusted {
+			tr = "no"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", sc.Name, sc.Mode, sc.Source, tr, sc.Cmd)
+	}
+	return 0, tw.Flush()
+}
+
+func muxCmdRunScript(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux run-script", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var ws, timeoutStr string
+	var restart, popup, inPane, wait, noDiscover, allowUntrusted bool
+	fs.StringVar(&ws, "w", "", "target workspace (e.g. w1 or title)")
+	fs.StringVar(&ws, "workspace", "", "target workspace (e.g. w1 or title)")
+	fs.BoolVar(&restart, "restart", false, "restart an already-running service script pane")
+	fs.BoolVar(&popup, "popup", false, "run script in a floating popup terminal")
+	fs.BoolVar(&inPane, "in-pane", false, "run inside a managed terminal pane (even with --wait)")
+	fs.BoolVar(&wait, "wait", false, "wait for script completion and print output/exit code")
+	fs.StringVar(&timeoutStr, "timeout", "", "timeout duration when --wait is set (e.g. 5m)")
+	fs.BoolVar(&noDiscover, "no-discover", false, "only resolve scripts explicitly declared in config")
+	fs.BoolVar(&allowUntrusted, "allow-untrusted", false, "allow running a discovered script in an untrusted workspace")
+	posArgs, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
+		return 1, err
+	}
+	if len(posArgs) == 0 {
+		return 1, errors.New("script name is required (use 'dodo mux scripts' to list available scripts)")
+	}
+	name := strings.TrimSpace(posArgs[0])
+	timeoutDur, err := parseFlexibleDuration(timeoutStr, 5*time.Minute)
+	if err != nil {
+		return 1, err
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	allowDisc := !noDiscover
+	rpcTimeout := 15 * time.Second
+	if wait {
+		rpcTimeout = timeoutDur + 10*time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+	defer cancel()
+	var resp daemon.MuxRunScriptResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxRunScript, daemon.MuxRunScriptRequest{
+		Workspace:         ws,
+		Name:              name,
+		Restart:           restart,
+		Popup:             popup,
+		InPane:            inPane,
+		Wait:              wait,
+		TimeoutMs:         int(timeoutDur.Milliseconds()),
+		AllowDiscovered:   &allowDisc,
+		AllowUntrustedRun: allowUntrusted,
+	}, &resp); err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		if err := writeJSON(env.Stdout, resp); err != nil {
+			return 1, err
+		}
+		if resp.ExitCode != nil && *resp.ExitCode != 0 {
+			return *resp.ExitCode, nil
+		}
+		return 0, nil
+	}
+	if wait {
+		if resp.Output != "" {
+			fmt.Fprint(env.Stdout, resp.Output)
+			if !strings.HasSuffix(resp.Output, "\n") {
+				fmt.Fprintln(env.Stdout)
+			}
+		}
+		if resp.ExitCode != nil && *resp.ExitCode != 0 {
+			return *resp.ExitCode, nil
+		}
+		return 0, nil
+	}
+	if resp.Popup {
+		fmt.Fprintf(env.Stdout, "script %s started in popup (%s)\n", resp.Script.Name, resp.WorkspaceRef)
+		return 0, nil
+	}
+	action := "started"
+	if resp.Reused {
+		action = "focused/reused"
+		if restart {
+			action = "restarted"
+		}
+	}
+	fmt.Fprintf(env.Stdout, "script %s %s in %s (%s)\n", resp.Script.Name, action, resp.PaneRef, resp.Script.Cmd)
+	return 0, nil
+}
+
+func muxCmdPrompt(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux prompt", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	bindTargetMuxFlag(fs, &g)
+	var wait, capture, joinWrapped bool
+	var timeoutStr, stallStr string
+	var scrollback, lastLines int
+	fs.BoolVar(&wait, "wait", false, "wait for turn completion, blocking approval (exit 10), stall (exit 11), error (exit 12), or timeout (exit 124)")
+	fs.StringVar(&timeoutStr, "timeout", "10m", "wait timeout when --wait is set (default 10m)")
+	fs.StringVar(&stallStr, "stall", "", "mark stalled (exit 11) if busy with no activity for duration (e.g. 120s)")
+	fs.BoolVar(&capture, "capture", false, "include captured reply/screen output")
+	fs.BoolVar(&joinWrapped, "J", false, "join soft-wrapped lines when capturing")
+	fs.IntVar(&scrollback, "S", 0, "scrollback lines to capture")
+	fs.IntVar(&lastLines, "n", 0, "last N lines to capture")
+	posArgs, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
+		return 1, err
+	}
+	promptText := strings.TrimSpace(strings.Join(posArgs, " "))
+	if promptText == "" {
+		return 1, errors.New("prompt text is required")
+	}
+	timeoutDur, err := parseFlexibleDuration(timeoutStr, 10*time.Minute)
+	if err != nil {
+		return 1, err
+	}
+	stallDur, err := parseFlexibleDuration(stallStr, 0)
+	if err != nil {
+		return 1, err
+	}
+	rd, err := resolveMuxDaemon(g)
+	if err != nil {
+		return 1, err
+	}
+	rpcTimeout := 15 * time.Second
+	if wait {
+		rpcTimeout = timeoutDur + 10*time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+	defer cancel()
+	var resp daemon.MuxPromptResponse
+	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPrompt, daemon.MuxPromptRequest{
+		Target:          effectivePaneTarget(g.Target, rd),
+		Prompt:          promptText,
+		Wait:            wait,
+		TimeoutMs:       int(timeoutDur / time.Millisecond),
+		StallMs:         int(stallDur / time.Millisecond),
+		Capture:         capture,
+		ScrollbackLines: scrollback,
+		LastLines:       lastLines,
+		JoinWrapped:     joinWrapped,
+	}, &resp); err != nil {
+		return 1, err
+	}
+	exitCode := muxExitCodeForState(resp.State)
+	if g.JSON {
+		return exitCode, writeJSON(env.Stdout, resp)
+	}
+	switch resp.State {
+	case "blocked":
+		src := "unknown"
+		summary := ""
+		if resp.BlockInfo != nil {
+			if resp.BlockInfo.Source != "" {
+				src = resp.BlockInfo.Source
+			}
+			summary = resp.BlockInfo.Summary
+		}
+		if summary != "" {
+			fmt.Fprintf(env.Stdout, "blocked (%s) on %s: %s\n", src, resp.PaneRef, summary)
+		} else {
+			fmt.Fprintf(env.Stdout, "blocked (%s) on %s\n", src, resp.PaneRef)
+		}
+	case "stalled":
+		silentMs := int64(0)
+		if resp.StallInfo != nil {
+			silentMs = resp.StallInfo.SilentMs
+		}
+		fmt.Fprintf(env.Stdout, "stalled on %s (no activity for %dms)\n", resp.PaneRef, silentMs)
+	case "error":
+		fmt.Fprintf(env.Stdout, "error on %s: %s\n", resp.PaneRef, resp.ErrorMessage)
+	case "timeout":
+		fmt.Fprintf(env.Stdout, "timeout on %s after %dms\n", resp.PaneRef, resp.ElapsedMs)
+	case "sent":
+		fmt.Fprintf(env.Stdout, "sent to %s\n", resp.PaneRef)
+	default:
+		if (capture || wait) && resp.Reply != "" {
+			fmt.Fprintln(env.Stdout, resp.Reply)
+		} else {
+			fmt.Fprintf(env.Stdout, "%s on %s (%dms)\n", resp.State, resp.PaneRef, resp.ElapsedMs)
+		}
+	}
+	return exitCode, nil
+}
+
+func muxCmdPorts(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux ports", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var ws string
+	var allDaemons bool
+	fs.StringVar(&ws, "w", "", "filter by workspace (e.g. w1 or title)")
+	fs.StringVar(&ws, "workspace", "", "filter by workspace (e.g. w1 or title)")
+	fs.BoolVar(&allDaemons, "all", false, "aggregate listening ports across all running daemons")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
+		return 1, err
+	}
+
+	var allPorts []daemon.MuxPortInfo
+	var singleResp daemon.MuxPortsResponse
+
+	if allDaemons {
+		list, err := daemon.List(g.ConfigPath)
+		if err != nil {
+			return 1, err
+		}
+		for _, info := range list {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			var resp daemon.MuxPortsResponse
+			err := daemon.Control(ctx, info.SocketPath, daemon.ActionMuxPorts, daemon.MuxPortsRequest{Workspace: ws}, &resp)
+			cancel()
+			if err != nil {
+				continue
+			}
+			allPorts = append(allPorts, resp.Ports...)
+		}
+		singleResp = daemon.MuxPortsResponse{Ports: allPorts}
+	} else {
+		rd, err := resolveMuxDaemon(g)
+		if err != nil {
+			return 1, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPorts, daemon.MuxPortsRequest{Workspace: ws}, &singleResp); err != nil {
+			return 1, err
+		}
+		allPorts = singleResp.Ports
+	}
+
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, singleResp)
+	}
+	if len(allPorts) == 0 {
+		fmt.Fprintln(env.Stdout, "No listening TCP ports detected in managed terminal panes.")
+		return 0, nil
+	}
+	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "PORT\tPROTO\tADDRESS\tPID\tPROCESS\tWS\tPANE\tURL")
+	for _, pt := range allPorts {
+		wsLbl := pt.WorkspaceRef
+		if pt.WorkspaceTitle != "" {
+			wsLbl += ":" + pt.WorkspaceTitle
+		}
+		url := pt.URL
+		if url == "" {
+			url = "-"
+		}
+		proc := pt.Process
+		if proc == "" {
+			proc = "-"
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", pt.Port, pt.Proto, pt.Address, pt.PID, proc, wsLbl, pt.PaneRef, url)
+	}
+	return 0, tw.Flush()
+}
+
+func muxCmdPS(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux ps", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var ws string
+	var allDaemons, noPorts, noCache bool
+	fs.StringVar(&ws, "w", "", "filter by workspace (e.g. w1 or title)")
+	fs.StringVar(&ws, "workspace", "", "filter by workspace (e.g. w1 or title)")
+	fs.BoolVar(&allDaemons, "all", false, "aggregate worktrees across all running daemons")
+	fs.BoolVar(&noPorts, "no-ports", false, "skip listening port scanning")
+	fs.BoolVar(&noCache, "no-cache", false, "bypass 2s overview cache")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
+		return 1, err
+	}
+
+	incPorts := !noPorts
+	var workspaces []daemon.MuxWorkspacePSInfo
+	var singleResp daemon.MuxPSResponse
+
+	if allDaemons {
+		list, err := daemon.List(g.ConfigPath)
+		if err != nil {
+			return 1, err
+		}
+		for _, info := range list {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			var resp daemon.MuxPSResponse
+			err := daemon.Control(ctx, info.SocketPath, daemon.ActionMuxPS, daemon.MuxPSRequest{
+				Workspace:    ws,
+				IncludePorts: &incPorts,
+				NoCache:      noCache,
+			}, &resp)
+			cancel()
+			if err != nil {
+				continue
+			}
+			workspaces = append(workspaces, resp.Workspaces...)
+		}
+		singleResp = daemon.MuxPSResponse{Workspaces: workspaces}
+	} else {
+		rd, err := resolveMuxDaemon(g)
+		if err != nil {
+			return 1, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPS, daemon.MuxPSRequest{
+			Workspace:    ws,
+			IncludePorts: &incPorts,
+			NoCache:      noCache,
+		}, &singleResp); err != nil {
+			return 1, err
+		}
+		workspaces = singleResp.Workspaces
+	}
+
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, singleResp)
+	}
+	if len(workspaces) == 0 {
+		fmt.Fprintln(env.Stdout, "No active workspaces.")
+		return 0, nil
+	}
+	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
+	if allDaemons {
+		fmt.Fprintln(tw, "DAEMON\tREF\tTITLE\tBRANCH\tGIT\tAGENT\tDIFF\tPORTS\tDETAIL")
+	} else {
+		fmt.Fprintln(tw, "REF\tTITLE\tBRANCH\tGIT\tAGENT\tDIFF\tPORTS\tDETAIL")
+	}
+	for _, w := range workspaces {
+		ref := w.Ref
+		if w.Active {
+			ref += "*"
+		}
+		branch := w.Branch
+		if branch == "" {
+			branch = "-"
+		}
+		var gitParts []string
+		if w.Dirty {
+			gitParts = append(gitParts, fmt.Sprintf("±%d", w.DirtyFiles))
+		} else {
+			gitParts = append(gitParts, "clean")
+		}
+		if w.Ahead > 0 {
+			gitParts = append(gitParts, fmt.Sprintf("↑%d", w.Ahead))
+		}
+		if w.Behind > 0 {
+			gitParts = append(gitParts, fmt.Sprintf("↓%d", w.Behind))
+		}
+		if w.MergeConflicts {
+			gitParts = append(gitParts, "!conflict")
+		}
+		gitCol := strings.Join(gitParts, " ")
+
+		agCol := w.AgentState
+		if w.AgentState == "blocked" && w.BlockSource != "" {
+			agCol = fmt.Sprintf("blocked(%s)", w.BlockSource)
+		} else if w.AgentState == "running" && w.RunningAgents > 0 {
+			agCol = fmt.Sprintf("running(%d)", w.RunningAgents)
+		}
+
+		diffCol := "-"
+		if w.PendingReviews > 0 {
+			diffCol = fmt.Sprintf("Δ%d", w.PendingReviews)
+		}
+
+		portCol := "-"
+		if len(w.Ports) > 0 {
+			ps := make([]string, 0, len(w.Ports))
+			for _, pt := range w.Ports {
+				ps = append(ps, fmt.Sprintf(":%d", pt.Port))
+			}
+			portCol = strings.Join(ps, ",")
+		}
+
+		detail := w.BlockSummary
+		if detail == "" && w.SetupState != "" && w.SetupState != "ok" {
+			detail = "setup:" + w.SetupState
+		}
+		if detail == "" {
+			detail = w.Root
+		}
+		if allDaemons {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", w.DaemonID, ref, w.Title, branch, gitCol, agCol, diffCol, portCol, detail)
+		} else {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ref, w.Title, branch, gitCol, agCol, diffCol, portCol, detail)
+		}
+	}
+	return 0, tw.Flush()
 }

@@ -84,6 +84,15 @@ func (b *muxEventBus) Subscribe(paneID, bufSize int) (<-chan daemon.MuxEvent, fu
 
 func (m *WorkspaceManager) publishEvent(ev daemon.MuxEvent) {
 	if m != nil && m.events != nil {
+		if ev.WorkspaceRef == "" && ev.WorkspaceID > 0 {
+			ev.WorkspaceRef = WorkspaceRef(ev.WorkspaceID)
+		}
+		if ev.TabRef == "" && ev.WorkspaceID > 0 && ev.TabID > 0 {
+			ev.TabRef = TabRef(ev.WorkspaceID, ev.TabID)
+		}
+		if ev.PaneRef == "" && ev.WorkspaceID > 0 && ev.TabID > 0 && ev.PaneID > 0 {
+			ev.PaneRef = PaneRef(ev.WorkspaceID, ev.TabID, ev.PaneID)
+		}
 		m.events.Publish(ev)
 	}
 }
@@ -172,6 +181,11 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 	}
 	paneID := p.ID
 	wsID := ws.ID
+	tabID := 0
+	if p.tab != nil {
+		tabID = p.tab.ID
+	}
+	paneUID := p.UID
 	m.mu.RUnlock()
 
 	evCh, unsub := m.events.Subscribe(paneID, 64)
@@ -181,7 +195,11 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 		return err
 	}
 
-	targetSpec := "%" + intToStr(paneID)
+	targetSpec := PaneRef(wsID, tabID, paneID)
+	if targetSpec == "" {
+		targetSpec = "%" + intToStr(paneID)
+	}
+	_ = paneUID
 	scrollback := req.ScrollbackLines
 	if scrollback <= 0 {
 		scrollback = 200

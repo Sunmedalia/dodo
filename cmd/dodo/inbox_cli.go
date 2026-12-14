@@ -365,7 +365,7 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 	req := daemon.MuxInboxRequest{
 		Action:        "list",
-		Target:        firstString(g.Target, os.Getenv("DODO_PANE_ID")),
+		Target:        firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_ID")),
 		WorkspaceID:   wsID,
 		AllWorkspaces: *allWS,
 		From:          *from,
@@ -543,7 +543,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 	req := daemon.MuxInboxRequest{
 		Action:      "send",
-		Target:      firstString(g.Target, os.Getenv("DODO_PANE_ID")),
+		Target:      firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_ID")),
 		WorkspaceID: wsID,
 		From:        sender,
 		To:          *to,
@@ -971,7 +971,7 @@ func inboxCmdClear(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	wsID := resolveWorkspaceIDFlag(*wsFlag, *wsShort)
 	req := daemon.MuxInboxRequest{
 		Action:        "clear",
-		Target:        firstString(g.Target, os.Getenv("DODO_PANE_ID")),
+		Target:        firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_ID")),
 		WorkspaceID:   wsID,
 		AllWorkspaces: *allWS,
 	}
