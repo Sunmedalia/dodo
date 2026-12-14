@@ -235,7 +235,9 @@ func ListPullRequestsWithOptions(ctx context.Context, dir string, opts PRListOpt
 }
 
 func runGHBounded(ctx context.Context, dir string, maxBytes int, args ...string) ([]byte, bool, error) {
-	cmd, err := ghCommand(ctx, dir, args...)
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd, err := ghCommand(subCtx, dir, args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -252,10 +254,15 @@ func runGHBounded(ctx context.Context, dir string, maxBytes int, args ...string)
 	truncated := len(data) > maxBytes
 	if truncated {
 		data = trimTruncatedDiffBytes(data[:maxBytes])
-		// Drain remaining stdout or let process exit cleanly without SIGPIPE blocking.
-		_, _ = io.Copy(io.Discard, stdout)
+		// Close pipe and cancel child instead of draining unbounded stdout (which
+		// can stall until the request timeout on massive diffs).
+		_ = stdout.Close()
+		cancel()
 	}
 	waitErr := cmd.Wait()
+	if truncated {
+		return data, true, nil
+	}
 	if readErr != nil {
 		return nil, false, readErr
 	}
@@ -264,9 +271,9 @@ func runGHBounded(ctx context.Context, dir string, maxBytes int, args ...string)
 		if msg == "" {
 			msg = waitErr.Error()
 		}
-		return nil, false, fmt.Errorf("gh: %s", msg)
+		return nil, false, fmt.Errorf("gh: %s (%w)", msg, waitErr)
 	}
-	return data, truncated, nil
+	return data, false, nil
 }
 
 // trimTruncatedDiffBytes trims a truncated byte buffer back to a valid UTF-8
@@ -285,14 +292,20 @@ func trimTruncatedDiffBytes(b []byte) []byte {
 // PullRequestDiff returns the raw unified diff of PR number (or current branch PR if 0),
 // bounded to MaxPRDiffBytes via streaming LimitReader.
 func PullRequestDiff(ctx context.Context, dir string, number int) (string, error) {
+	if number < 0 {
+		return "", fmt.Errorf("invalid pull request number %d", number)
+	}
 	args := []string{"pr", "diff"}
 	if number > 0 {
 		args = append(args, strconv.Itoa(number))
 	}
 	args = append(args, "--color=never")
-	out, _, err := runGHBounded(ctx, dir, MaxPRDiffBytes, args...)
+	out, truncated, err := runGHBounded(ctx, dir, MaxPRDiffBytes, args...)
 	if err != nil {
 		return "", err
+	}
+	if truncated {
+		return string(out) + "\n# [diff truncated at 4 MiB — open PR in browser for full diff]\n", nil
 	}
 	return string(out), nil
 }

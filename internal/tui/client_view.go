@@ -217,6 +217,7 @@ type clientView struct {
 	sidebarIdx       int
 	modal            *Modal
 	modalStack       []*Modal
+	formModal        *FormModal
 	toast            string
 	toastUntil       time.Time
 	topBarRect       core.Rect
@@ -488,6 +489,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedSideIdx := a.sidebarIdx
 	savedModal := a.modal
 	savedModalStack := a.modalStack
+	savedFormModal := a.formModal
 	savedToast := a.toast
 	savedToastUntil := a.toastUntil
 	savedTop := a.topBarRect
@@ -519,6 +521,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarIdx = cv.sidebarIdx
 	a.modal = cv.modal
 	a.modalStack = cv.modalStack
+	a.formModal = cv.formModal
 	a.toast = cv.toast
 	a.toastUntil = cv.toastUntil
 	a.topBarRect = cv.topBarRect
@@ -552,6 +555,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.sidebarIdx = a.sidebarIdx
 	cv.modal = a.modal
 	cv.modalStack = a.modalStack
+	cv.formModal = a.formModal
 	cv.toast = a.toast
 	cv.toastUntil = a.toastUntil
 	cv.topBarRect = a.topBarRect
@@ -584,6 +588,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarIdx = savedSideIdx
 	a.modal = savedModal
 	a.modalStack = savedModalStack
+	a.formModal = savedFormModal
 	a.toast = savedToast
 	a.toastUntil = savedToastUntil
 	a.topBarRect = savedTop

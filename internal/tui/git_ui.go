@@ -52,7 +52,7 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 			return
 		}
 		a.Post(func() {
-			if a.branchPickerSeq != seq || a.modal != nil {
+			if a.branchPickerSeq != seq || a.modal != nil || a.formModal != nil {
 				return
 			}
 			curWS := a.mgr.ActiveWorkspace()
@@ -133,7 +133,7 @@ func (a *App) showBranchPicker(wsID int, root string, branches []gitservice.Bran
 				Badge:  "workbench",
 				Action: func() {
 					a.openHistoryView()
-					if p := a.currentPane(); p != nil {
+					if p := a.currentPane(); p != nil && p.Kind == core.PaneDiff {
 						v := a.diffView(p.ID)
 						v.histSub = historySubBranches
 						a.ensureGitHistory(ws, v)
@@ -656,7 +656,7 @@ func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focus
 	if v.prSearchOn && rx-x > 6 {
 		pw := a.put(x, r.Y, rx-x, "/ ", a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		cx := v.prSearchInput.Render(a, x+pw, r.Y, max(1, rx-x-pw), a.styles.Raised, a.styles.Raised.Foreground(a.palette.Disabled), "search PRs (Enter)…", false)
-		if a.screen != nil {
+		if focused && a.screen != nil && a.modal == nil && a.formModal == nil {
 			a.screen.ShowCursor(cx, r.Y)
 		}
 	} else if v.prSearchQuery != "" && rx-x > 6 {
@@ -797,11 +797,13 @@ func (a *App) drawPRListPanel(ws *core.Workspace, r core.Rect, lc *prListCache, 
 	if v.prListIdx < 0 {
 		v.prListIdx = 0
 	}
-	if v.prListIdx < v.prListScroll {
-		v.prListScroll = v.prListIdx
-	}
-	if v.prListIdx >= v.prListScroll+visibleItems {
-		v.prListScroll = v.prListIdx - visibleItems + 1
+	if !v.prListManualScroll {
+		if v.prListIdx < v.prListScroll {
+			v.prListScroll = v.prListIdx
+		}
+		if v.prListIdx >= v.prListScroll+visibleItems {
+			v.prListScroll = v.prListIdx - visibleItems + 1
+		}
 	}
 	maxScr := max(0, len(lc.items)-visibleItems)
 	if v.prListScroll > maxScr {
@@ -1215,7 +1217,10 @@ func (a *App) drawPRDiffSubView(ws *core.Workspace, r core.Rect, pr *gitservice.
 	}
 
 	// Top strip lists PR changed files (compact 3-6 rows), bottom renders syntax-highlighted patch.
-	filesH := min(max(2, len(df.files)+1), max(3, r.H/3))
+	if r.H < 2 {
+		return
+	}
+	filesH := min(r.H, min(max(2, len(df.files)+1), max(3, r.H/3)))
 	filesR := core.Rect{X: r.X, Y: r.Y, W: r.W, H: filesH}
 	a.fill(filesR, a.styles.Surface)
 	a.put(r.X+1, r.Y, max(0, r.W-2), a.fit(fmt.Sprintf("PR #%d CHANGED FILES (%d)  [n/N switch file]", pr.Number, len(df.files)), max(0, r.W-2)), a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
@@ -1445,12 +1450,18 @@ func (a *App) sendPRToAgent(pr *gitservice.PullRequest) {
 		fmt.Fprintf(&sb, "URL: %s\n", pr.URL)
 	}
 	if body := strings.TrimSpace(pr.Body); body != "" {
-		if len(body) > 2000 {
-			body = body[:2000] + "\n...(truncated)"
-		}
+		body = truncateRunes(body, 2000, "\n...(truncated)")
 		fmt.Fprintf(&sb, "\nDescription:\n%s\n", body)
 	}
 	a.prefillAgentComposer(sb.String(), fmt.Sprintf("Loaded PR #%d into Agent composer", pr.Number))
+}
+
+func truncateRunes(s string, maxRunes int, suffix string) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + suffix
 }
 
 // openPRByNumberModal asks for a PR number, reaching PRs beyond the loaded list.
@@ -1641,6 +1652,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 		}
 	case "j", "down":
 		if v.prFocusList {
+			v.prListManualScroll = false
 			if v.prListIdx+1 < len(lc.items) {
 				v.prListIdx++
 				a.selectPR(ws, v, lc.items[v.prListIdx].Number)
@@ -1652,6 +1664,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 		}
 	case "k", "up":
 		if v.prFocusList {
+			v.prListManualScroll = false
 			if v.prListIdx > 0 {
 				v.prListIdx--
 				a.selectPR(ws, v, lc.items[v.prListIdx].Number)
@@ -1667,6 +1680,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 		} else if !v.prFocusList {
 			v.prScroll += 12
 		} else if len(lc.items) > 0 {
+			v.prListManualScroll = false
 			v.prListIdx = min(len(lc.items)-1, v.prListIdx+8)
 			a.selectPR(ws, v, lc.items[v.prListIdx].Number)
 		}

@@ -292,9 +292,16 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 				if len(f.lines) == 0 {
 					f.lines = []string{""}
 				}
+				if f.row < 0 {
+					f.row = 0
+				}
+				if f.row >= len(f.lines) {
+					f.row = len(f.lines) - 1
+				}
 				cur := []rune(f.lines[f.row])
-				left := string(cur[:min(f.col, len(cur))])
-				right := string(cur[min(f.col, len(cur)):])
+				col := max(0, min(f.col, len(cur)))
+				left := string(cur[:col])
+				right := string(cur[col:])
 				pasted := strings.Split(text, "\n")
 				if len(pasted) == 1 {
 					f.lines[f.row] = left + pasted[0] + right
@@ -387,6 +394,29 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		}
 		if overflowed {
 			a.Toast("Large paste truncated at input limit")
+		}
+
+	case FocusDiff:
+		if p.Kind != core.PaneDiff {
+			return
+		}
+		v := a.diffView(p.ID)
+		singleLine := strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
+		switch {
+		case v.tab == gitTabChanges && v.filterActive:
+			if v.filterInput.Insert(singleLine) {
+				v.filterQuery = strings.TrimSpace(v.filterInput.Value())
+				v.fileIdx = 0
+				v.fileScroll = 0
+			}
+		case v.tab == gitTabHistory && v.histFilterOn:
+			if v.histFilterInput.Insert(singleLine) {
+				v.histFilterQuery = strings.TrimSpace(v.histFilterInput.Value())
+			}
+		case v.tab == gitTabPRs && v.prSearchOn:
+			v.prSearchInput.Insert(singleLine)
+		case v.tab == gitTabIssues && v.issueSearchOn:
+			v.issueSearchInput.Insert(singleLine)
 		}
 
 	case FocusFiles:
@@ -1213,7 +1243,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	}
 
 	if a.formModal != nil {
-		return a.handleFormModalMouse(e)
+		return a.handleFormModalMouse(e, pressed)
 	}
 	if m := a.modal; m != nil {
 		if btns&tcell.WheelUp != 0 {
@@ -1725,6 +1755,7 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 			switch dv.tab {
 			case gitTabPRs:
 				if dv.prListRect.Contains(x, y) {
+					dv.prListManualScroll = true
 					dv.prListScroll = max(0, dv.prListScroll+delta)
 				} else if dv.prShowDiff {
 					dv.prDiffScroll = max(0, dv.prDiffScroll+delta)
@@ -1733,6 +1764,7 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 				}
 			case gitTabIssues:
 				if dv.issueListRect.Contains(x, y) {
+					dv.issueListManualScroll = true
 					dv.issueListScroll = max(0, dv.issueListScroll+delta)
 				} else {
 					dv.issueScroll = max(0, dv.issueScroll+delta)
@@ -1742,14 +1774,18 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 				case dv.histDiffRect.Contains(x, y):
 					dv.histDiffScr = max(0, dv.histDiffScr+delta)
 				case dv.histFilesRect.Contains(x, y):
+					dv.histFileManualScr = true
 					dv.histFileScr = max(0, dv.histFileScr+delta)
 				default:
 					switch dv.histSub {
 					case historySubBranches:
+						dv.histBranchManualScr = true
 						dv.histBranchScr = max(0, dv.histBranchScr+delta)
 					case historySubStashes:
+						dv.histStashManualScr = true
 						dv.histStashScr = max(0, dv.histStashScr+delta)
 					default:
+						dv.histCommitManualScr = true
 						dv.histCommitScr = max(0, dv.histCommitScr+delta)
 					}
 				}

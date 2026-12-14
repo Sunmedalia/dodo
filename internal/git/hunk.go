@@ -10,13 +10,14 @@ import (
 
 // Hunk is one unified-diff hunk for a single repository-relative path.
 type Hunk struct {
-	Path     string
-	OldStart int
-	OldCount int
-	NewStart int
-	NewCount int
-	Header   string
-	Lines    []string
+	Path        string
+	OldStart    int
+	OldCount    int
+	NewStart    int
+	NewCount    int
+	Header      string
+	FileHeaders []string // Original diff file headers (diff --git, mode, ---, +++)
+	Lines       []string
 }
 
 // StashEntry represents one entry in `git stash list`.
@@ -34,13 +35,35 @@ func ParseHunks(path, patch string) []Hunk {
 	}
 	var hunks []Hunk
 	var current *Hunk
+	var fileHeaders []string
 	flush := func() {
 		if current != nil && len(current.Lines) > 0 {
 			hunks = append(hunks, *current)
 		}
 		current = nil
 	}
+	isFileHeaderLine := func(line string) bool {
+		return strings.HasPrefix(line, "diff --git ") ||
+			strings.HasPrefix(line, "old mode ") ||
+			strings.HasPrefix(line, "new mode ") ||
+			strings.HasPrefix(line, "deleted file mode ") ||
+			strings.HasPrefix(line, "new file mode ") ||
+			strings.HasPrefix(line, "copy from ") ||
+			strings.HasPrefix(line, "copy to ") ||
+			strings.HasPrefix(line, "rename from ") ||
+			strings.HasPrefix(line, "rename to ") ||
+			strings.HasPrefix(line, "similarity index ") ||
+			strings.HasPrefix(line, "dissimilarity index ") ||
+			strings.HasPrefix(line, "index ") ||
+			strings.HasPrefix(line, "--- ") ||
+			strings.HasPrefix(line, "+++ ")
+	}
 	for _, line := range strings.Split(patch, "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			flush()
+			fileHeaders = []string{line}
+			continue
+		}
 		if m := hunkRangeRE.FindStringSubmatch(line); m != nil {
 			flush()
 			oldStart, _ := strconv.Atoi(m[1])
@@ -53,17 +76,25 @@ func ParseHunks(path, patch string) []Hunk {
 			if m[4] != "" {
 				newCount, _ = strconv.Atoi(m[4])
 			}
+			var hdrCopy []string
+			if len(fileHeaders) > 0 {
+				hdrCopy = append([]string(nil), fileHeaders...)
+			}
 			current = &Hunk{
-				Path:     path,
-				OldStart: oldStart,
-				OldCount: oldCount,
-				NewStart: newStart,
-				NewCount: newCount,
-				Header:   line,
+				Path:        path,
+				OldStart:    oldStart,
+				OldCount:    oldCount,
+				NewStart:    newStart,
+				NewCount:    newCount,
+				Header:      line,
+				FileHeaders: hdrCopy,
 			}
 			continue
 		}
 		if current == nil {
+			if isFileHeaderLine(line) {
+				fileHeaders = append(fileHeaders, line)
+			}
 			continue
 		}
 		if line == "" {
@@ -74,6 +105,9 @@ func ParseHunks(path, patch string) []Hunk {
 			current.Lines = append(current.Lines, line)
 		default:
 			flush()
+			if isFileHeaderLine(line) {
+				fileHeaders = append(fileHeaders, line)
+			}
 		}
 	}
 	flush()
@@ -83,15 +117,22 @@ func ParseHunks(path, patch string) []Hunk {
 // FormatHunkPatch wraps a single Hunk into a standalone git-apply patch.
 func FormatHunkPatch(h Hunk) string {
 	var b strings.Builder
-	b.WriteString("diff --git a/")
-	b.WriteString(h.Path)
-	b.WriteString(" b/")
-	b.WriteString(h.Path)
-	b.WriteString("\n--- a/")
-	b.WriteString(h.Path)
-	b.WriteString("\n+++ b/")
-	b.WriteString(h.Path)
-	b.WriteByte('\n')
+	if len(h.FileHeaders) > 0 {
+		for _, hl := range h.FileHeaders {
+			b.WriteString(hl)
+			b.WriteByte('\n')
+		}
+	} else {
+		b.WriteString("diff --git a/")
+		b.WriteString(h.Path)
+		b.WriteString(" b/")
+		b.WriteString(h.Path)
+		b.WriteString("\n--- a/")
+		b.WriteString(h.Path)
+		b.WriteString("\n+++ b/")
+		b.WriteString(h.Path)
+		b.WriteByte('\n')
+	}
 	b.WriteString(h.Header)
 	b.WriteByte('\n')
 	for _, l := range h.Lines {
@@ -102,7 +143,8 @@ func FormatHunkPatch(h Hunk) string {
 }
 
 func runWithInput(ctx context.Context, dir, stdin string, args ...string) error {
-	cmd := gitCommand(ctx, append([]string{"--literal-pathspecs", "-C", dir}, args...)...)
+	prefix := []string{"--literal-pathspecs", "-c", "core.fsmonitor=false", "-C", dir}
+	cmd := gitCommand(ctx, append(prefix, args...)...)
 	cmd.Stdin = strings.NewReader(stdin)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -171,28 +213,54 @@ func StashPush(ctx context.Context, root, message string) error {
 	return err
 }
 
+func validateStashRef(ref string, required bool) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		if required {
+			return "", fmt.Errorf("stash ref is required")
+		}
+		return "", nil
+	}
+	if strings.HasPrefix(ref, "-") {
+		return "", fmt.Errorf("invalid stash ref %q", ref)
+	}
+	return ref, nil
+}
+
 // StashPop applies and drops a stash entry (or the latest stash if ref == "").
 func StashPop(ctx context.Context, root, ref string) error {
+	ref, err := validateStashRef(ref, false)
+	if err != nil {
+		return err
+	}
 	args := []string{"stash", "pop"}
 	if ref != "" {
-		args = append(args, ref)
+		args = append(args, "--", ref)
 	}
-	_, err := Run(ctx, root, args...)
+	_, err = Run(ctx, root, args...)
 	return err
 }
 
 // StashApply applies a stash entry without dropping it.
 func StashApply(ctx context.Context, root, ref string) error {
+	ref, err := validateStashRef(ref, false)
+	if err != nil {
+		return err
+	}
 	args := []string{"stash", "apply"}
 	if ref != "" {
-		args = append(args, ref)
+		args = append(args, "--", ref)
 	}
-	_, err := Run(ctx, root, args...)
+	_, err = Run(ctx, root, args...)
 	return err
 }
 
 // StashDrop permanently deletes a stash entry.
 func StashDrop(ctx context.Context, root, ref string) error {
-	_, err := Run(ctx, root, "stash", "drop", ref)
+	ref, err := validateStashRef(ref, true)
+	if err != nil {
+		return err
+	}
+	_, err = Run(ctx, root, "stash", "drop", "--", ref)
 	return err
 }

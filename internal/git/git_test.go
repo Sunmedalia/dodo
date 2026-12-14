@@ -372,12 +372,23 @@ func TestReadHeadBranchRepoSubdirWorktreeAndDetached(t *testing.T) {
 		t.Fatalf("worktree branch = (%q, %v), want (wt/branch, true)", b, ok)
 	}
 
-	// Detached HEAD returns 7-char short SHA
+	// Detached HEAD returns 7-char short SHA + full OID via ReadHeadRef
 	if _, err := Run(ctx, dir, "checkout", "-q", "--detach", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
-	b, ok := ReadHeadBranch(dir)
-	if !ok || len(b) != 7 || !isHexString(b) {
-		t.Fatalf("detached HEAD = (%q, %v), want 7-char hex", b, ok)
+	b, fullOID, ok := ReadHeadRef(dir)
+	if !ok || len(b) != 7 || !isHexString(b) || len(fullOID) < 40 || !strings.HasPrefix(fullOID, b) {
+		t.Fatalf("detached HEAD = (%q, %q, %v), want 7-char hex prefix of full OID", b, fullOID, ok)
+	}
+
+	// Reject flag-like stash refs and empty StashDrop ref
+	if err := StashPop(ctx, dir, "--index"); err == nil {
+		t.Fatal("expected StashPop to reject flag-like ref")
+	}
+	if err := StashDrop(ctx, dir, ""); err == nil {
+		t.Fatal("expected StashDrop to reject empty ref")
+	}
+	if err := StashDrop(ctx, dir, "-q"); err == nil {
+		t.Fatal("expected StashDrop to reject flag-like ref")
 	}
 }

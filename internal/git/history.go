@@ -13,6 +13,10 @@ type CommitFile struct {
 // Use NUL delimiters so spaces, tabs and newlines in filenames stay intact.
 // Merge commits are compared with their first parent, just like the file view.
 func CommitFiles(ctx context.Context, root, hash string) ([]CommitFile, error) {
+	hash = strings.TrimSpace(hash)
+	if hash == "" || strings.HasPrefix(hash, "-") {
+		return nil, fmt.Errorf("invalid commit hash %q", hash)
+	}
 	out, err := Run(ctx, root, "show", "--format=", "--name-status", "-z", "--find-renames", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent", hash, "--")
 	if err != nil {
 		return nil, err
@@ -67,6 +71,10 @@ func isNameStatus(s string) bool {
 }
 
 func CompareRevision(ctx context.Context, root, hash string, file CommitFile) (Comparison, error) {
+	hash = strings.TrimSpace(hash)
+	if hash == "" || strings.HasPrefix(hash, "-") {
+		return Comparison{}, fmt.Errorf("invalid commit hash %q", hash)
+	}
 	c := Comparison{Root: root, Path: file.Path, NewLabel: hash[:min(7, len(hash))]}
 	parents, err := Run(ctx, root, "rev-list", "--parents", "-n", "1", hash, "--")
 	if err != nil {

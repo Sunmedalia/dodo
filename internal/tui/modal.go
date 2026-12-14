@@ -208,6 +208,10 @@ func (a *App) closeModalOrBack() {
 }
 
 func (a *App) dismissAllModals() {
+	if a.formModal != nil && a.formModal.OnCancel != nil {
+		a.formModal.OnCancel()
+	}
+	a.formModal = nil
 	if a.modal != nil && a.modal.OnCancel != nil {
 		a.modal.OnCancel()
 	}

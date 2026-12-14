@@ -404,4 +404,39 @@ func TestBottomBarBranchFollowsExternalGitSwitch(t *testing.T) {
 	if bottom := lines[len(lines)-1]; !strings.Contains(bottom, "⎇ feat/live-follow ▴") {
 		t.Fatalf("bottom bar did not follow switched branch: %s", bottom)
 	}
+
+	// Detached HEAD with longer abbreviated SHA (e.g. 10 chars from git rev-parse --short)
+	// must NOT oscillate or trigger repeated refreshes on RefreshWorkspaceBranches.
+	gitT(t, dir, "checkout", "-q", "--detach", "HEAD")
+	_, fullOID, ok := gitservice.ReadHeadRef(dir)
+	if !ok || len(fullOID) < 10 {
+		t.Fatalf("expected detached fullOID, got (%q, %v)", fullOID, ok)
+	}
+	app.mgr.SetWorkspaceBranch(ws.ID, fullOID[:10])
+	if changed := app.mgr.RefreshWorkspaceBranches(); changed {
+		t.Fatalf("expected RefreshWorkspaceBranches to treat 10-char prefix of detached OID as unchanged")
+	}
+}
+
+func TestPR29ReviewFixesFormModalDismissAndUTF8Truncate(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 36)
+	canceled := false
+	app.openFormModal(&FormModal{
+		Title:    "Test Form",
+		Fields:   []FormField{newTextField("a", "A", "", "", false)},
+		OnCancel: func() { canceled = true },
+	})
+	if app.formModal == nil {
+		t.Fatal("expected formModal open")
+	}
+	app.dismissAllModals()
+	if app.formModal != nil || !canceled {
+		t.Fatalf("expected dismissAllModals to clear and cancel formModal, modal=%v canceled=%v", app.formModal, canceled)
+	}
+
+	// UTF-8 safe truncation never splits multi-byte runes.
+	got := truncateRunes("你好世界测试", 3, "…")
+	if got != "你好世…" {
+		t.Fatalf("truncateRunes = %q, want 你好世…", got)
+	}
 }

@@ -523,11 +523,7 @@ func DiscardFile(ctx context.Context, root string, f File) error {
 		}
 		return nil
 	}
-	args := []string{"restore", "--worktree", "--", f.Path}
-	if f.OldPath != "" {
-		args = append(args, f.OldPath)
-	}
-	_, err := Run(ctx, root, args...)
+	_, err := Run(ctx, root, "restore", "--worktree", "--", f.Path)
 	return err
 }
 
@@ -575,12 +571,21 @@ func defaultPushRemote(ctx context.Context, root string) (string, error) {
 // pointing to `gitdir: ...`). Returns ("", false) when dir is not inside a git
 // checkout or HEAD cannot be parsed.
 func ReadHeadBranch(dir string) (string, bool) {
+	branch, _, ok := ReadHeadRef(dir)
+	return branch, ok
+}
+
+// ReadHeadRef reads .git/HEAD directly without spawning git. When HEAD is
+// detached at a commit OID, branch is the 7-char short SHA and detachedOID is
+// the full hex OID so callers can compare against longer abbreviated SHAs
+// produced by `git rev-parse --short` without oscillating.
+func ReadHeadRef(dir string) (branch string, detachedOID string, ok bool) {
 	if strings.TrimSpace(dir) == "" {
-		return "", false
+		return "", "", false
 	}
 	cur, err := filepath.Abs(dir)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	var gitDir string
 	for {
@@ -594,17 +599,17 @@ func ReadHeadBranch(dir string) (string, bool) {
 			// Linked worktree / submodule: .git is a text file `gitdir: <path>`.
 			raw, readErr := os.ReadFile(dotGit)
 			if readErr != nil {
-				return "", false
+				return "", "", false
 			}
 			firstLine, _, _ := strings.Cut(string(raw), "\n")
 			firstLine = strings.TrimSpace(firstLine)
 			gd, ok := strings.CutPrefix(firstLine, "gitdir:")
 			if !ok {
-				return "", false
+				return "", "", false
 			}
 			gd = strings.TrimSpace(gd)
 			if gd == "" {
-				return "", false
+				return "", "", false
 			}
 			if !filepath.IsAbs(gd) {
 				gd = filepath.Join(cur, gd)
@@ -614,34 +619,34 @@ func ReadHeadBranch(dir string) (string, bool) {
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return "", false
+			return "", "", false
 		}
 		cur = parent
 	}
 	rawHead, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	line, _, _ := strings.Cut(string(rawHead), "\n")
 	line = strings.TrimSpace(line)
 	if line == "" {
-		return "", false
+		return "", "", false
 	}
 	if ref, ok := strings.CutPrefix(line, "ref:"); ok {
 		ref = strings.TrimSpace(ref)
 		if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok && branch != "" {
-			return branch, true
+			return branch, "", true
 		}
 		if ref != "" {
-			return ref, true
+			return ref, "", true
 		}
-		return "", false
+		return "", "", false
 	}
 	// Detached HEAD commit hash (SHA-1 40 hex or SHA-256 64 hex).
 	if len(line) >= 7 && isHexString(line) {
-		return line[:7], true
+		return line[:7], strings.ToLower(line), true
 	}
-	return "", false
+	return "", "", false
 }
 
 func isHexString(s string) bool {
@@ -673,7 +678,10 @@ func Push(ctx context.Context, root string, setUpstream bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return runNonInteractive(ctx, root, "push", "-u", remote, "HEAD")
+		if strings.HasPrefix(remote, "-") {
+			return "", fmt.Errorf("invalid git remote name %q", remote)
+		}
+		return runNonInteractive(ctx, root, "push", "-u", "--", remote, "HEAD")
 	}
 	return runNonInteractive(ctx, root, "push")
 }

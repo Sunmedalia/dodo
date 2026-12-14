@@ -94,52 +94,58 @@ type diffPaneView struct {
 	splitRows    []splitDiffRow
 
 	// History tab state
-	histSub         gitHistorySubTab
-	histFocus       int // 0=left list (commits/branches/stashes), 1=commit files, 2=commit diff
-	histCommitIdx   int
-	histCommitScr   int
-	histFileIdx     int
-	histFileScr     int
-	histDiffScr     int
-	histBranchIdx   int
-	histBranchScr   int
-	histStashIdx    int
-	histStashScr    int
-	histFilterOn    bool
-	histFilterInput TextInput
-	histFilterQuery string
-	histListRect    core.Rect
-	histFilesRect   core.Rect
-	histDiffRect    core.Rect
+	histSub             gitHistorySubTab
+	histFocus           int // 0=left list (commits/branches/stashes), 1=commit files, 2=commit diff
+	histCommitIdx       int
+	histCommitScr       int
+	histCommitManualScr bool
+	histFileIdx         int
+	histFileScr         int
+	histFileManualScr   bool
+	histDiffScr         int
+	histBranchIdx       int
+	histBranchScr       int
+	histBranchManualScr bool
+	histStashIdx        int
+	histStashScr        int
+	histStashManualScr  bool
+	histFilterOn        bool
+	histFilterInput     TextInput
+	histFilterQuery     string
+	histListRect        core.Rect
+	histFilesRect       core.Rect
+	histDiffRect        core.Rect
 
 	// Pull Requests tab state
-	prState           gitservice.PRState // open | merged | closed | all
-	prSearchOn        bool
-	prSearchInput     TextInput
-	prSearchQuery     string
-	prFocusList       bool // true = left PR list focused, false = right PR detail focused
-	prListIdx         int
-	prListScroll      int
-	prScroll          int
-	prNumber          int // 0 = PR of the workspace's current branch
-	prAutoSelectFirst bool
-	prShowDiff        bool
-	prDiffFileIdx     int
-	prDiffScroll      int
-	prListRect        core.Rect
-	prDetailRect      core.Rect
-	prRowsCacheKey    prRowsCacheKey
-	prRowsCacheValid  bool
-	prCachedRows      []richDetailRow
+	prState            gitservice.PRState // open | merged | closed | all
+	prSearchOn         bool
+	prSearchInput      TextInput
+	prSearchQuery      string
+	prFocusList        bool // true = left PR list focused, false = right PR detail focused
+	prListIdx          int
+	prListScroll       int
+	prListManualScroll bool
+	prScroll           int
+	prNumber           int // 0 = PR of the workspace's current branch
+	prAutoSelectFirst  bool
+	prShowDiff         bool
+	prDiffFileIdx      int
+	prDiffScroll       int
+	prListRect         core.Rect
+	prDetailRect       core.Rect
+	prRowsCacheKey     prRowsCacheKey
+	prRowsCacheValid   bool
+	prCachedRows       []richDetailRow
 
 	// Issues tab state
-	issueState          gitservice.IssueState // open | closed | all
-	issueSearchOn       bool
-	issueSearchInput    TextInput
-	issueSearchQuery    string
-	issueFocusList      bool
-	issueListIdx        int
-	issueListScroll     int
+	issueState            gitservice.IssueState // open | closed | all
+	issueSearchOn         bool
+	issueSearchInput      TextInput
+	issueSearchQuery      string
+	issueFocusList        bool
+	issueListIdx          int
+	issueListScroll       int
+	issueListManualScroll bool
 	issueNumber         int
 	issueScroll         int
 	issueListRect       core.Rect
@@ -244,7 +250,7 @@ func (a *App) drawChangesTab(ws *core.Workspace, r core.Rect, allFiles []*review
 		return
 	}
 	// Action toolbar row: Filter + Staging/Commit/Sync pills.
-	a.drawChangesToolbar(ws, core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, allFiles, v)
+	a.drawChangesToolbar(ws, core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, allFiles, v, focused)
 	body := core.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: max(0, r.H-2)}
 	hintR := core.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}
 
@@ -314,7 +320,7 @@ func (a *App) drawChangesTab(ws *core.Workspace, r core.Rect, allFiles []*review
 	a.drawDiffContent(ws, diffR, curFile, len(files), v, focused && !v.focusFiles, false)
 }
 
-func (a *App) drawChangesToolbar(ws *core.Workspace, r core.Rect, allFiles []*review.File, v *diffPaneView) {
+func (a *App) drawChangesToolbar(ws *core.Workspace, r core.Rect, allFiles []*review.File, v *diffPaneView, focused bool) {
 	a.fill(r, a.styles.Raised)
 	if r.W < 8 {
 		return
@@ -403,7 +409,7 @@ func (a *App) drawChangesToolbar(ws *core.Workspace, r core.Rect, allFiles []*re
 		pfx := "/ "
 		pw := a.put(x, r.Y, leftAvail, pfx, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		cx := v.filterInput.Render(a, x+pw, r.Y, max(1, leftAvail-pw), a.styles.Raised, a.styles.Raised.Foreground(a.palette.Disabled), "filter changed files…", false)
-		if a.screen != nil {
+		if focused && a.screen != nil && a.modal == nil && a.formModal == nil {
 			a.screen.ShowCursor(cx, r.Y)
 		}
 		return
@@ -1173,6 +1179,10 @@ func (a *App) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *revie
 	if ws == nil || f == nil || v.mutating {
 		return
 	}
+	if ws.Review.Reloading() {
+		a.Toast("Review baseline is reloading after a branch switch")
+		return
+	}
 	gf, ok := ws.Review.GitFileStatus(f.RelPath)
 	if !ok {
 		gf = gitservice.File{Path: f.RelPath, Index: " ", Worktree: "M"}
@@ -1217,6 +1227,10 @@ func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage 
 	if ws == nil || v.mutating {
 		return
 	}
+	if ws.Review.Reloading() {
+		a.Toast("Review baseline is reloading after a branch switch")
+		return
+	}
 	root := ws.Root
 	backend := a.mgr.Backend()
 	rev := ws.Review
@@ -1254,6 +1268,10 @@ func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage 
 
 func (a *App) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *review.File, hunkIdx int) {
 	if ws == nil || f == nil || v.mutating {
+		return
+	}
+	if ws.Review.Reloading() {
+		a.Toast("Review baseline is reloading after a branch switch")
 		return
 	}
 	gf, ok := ws.Review.GitFileStatus(f.RelPath)
@@ -1323,7 +1341,7 @@ func matchGitHunkForLine(hunks []gitservice.Hunk, oneBasedLine int) (gitservice.
 	bestDist := 1 << 30
 	for i, h := range hunks {
 		lo := h.NewStart
-		hi := h.NewStart + max(1, h.NewCount)
+		hi := h.NewStart + max(1, h.NewCount) - 1
 		if oneBasedLine >= lo && oneBasedLine <= hi {
 			return h, true
 		}
@@ -1343,7 +1361,11 @@ func matchGitHunkForLine(hunks []gitservice.Hunk, oneBasedLine int) (gitservice.
 }
 
 func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.File) {
-	if ws == nil || f == nil {
+	if ws == nil || f == nil || v.mutating {
+		return
+	}
+	if ws.Review.Reloading() {
+		a.Toast("Review baseline is reloading after a branch switch")
 		return
 	}
 	gf, ok := ws.Review.GitFileStatus(f.RelPath)
@@ -1359,6 +1381,10 @@ func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.
 		detail = "Permanently delete untracked file " + f.RelPath
 	}
 	a.openConfirmModal("Discard File Changes?", detail, "Discard "+f.RelPath, func() {
+		if v.mutating || ws.Review.Reloading() {
+			a.Toast("Another Git operation is already running")
+			return
+		}
 		root := ws.Root
 		backend := a.mgr.Backend()
 		rev := ws.Review

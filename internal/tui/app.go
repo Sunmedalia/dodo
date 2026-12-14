@@ -228,6 +228,7 @@ type App struct {
 	modal         *Modal
 	modalStack    []*Modal
 	formModal     *FormModal
+	gitPushing    map[string]bool
 	inModalAction bool
 
 	// Per-frame geometry & mouse hitboxes
@@ -2909,7 +2910,7 @@ func (a *App) drawCanvas() {
 		}
 		a.paneRects[id] = r
 		p.Rect = r
-		focused := vs.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil
+		focused := vs.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil && a.formModal == nil
 		switch p.Kind {
 		case core.PaneAgent:
 			a.drawAgentPane(ws, p, r, focused)

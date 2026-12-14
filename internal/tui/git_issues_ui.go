@@ -269,7 +269,7 @@ func (a *App) drawIssuesView(ws *core.Workspace, r core.Rect, v *diffPaneView, f
 	if v.issueSearchOn && rx-x > 6 {
 		pw := a.put(x, r.Y, rx-x, "/ ", a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		cx := v.issueSearchInput.Render(a, x+pw, r.Y, max(1, rx-x-pw), a.styles.Raised, a.styles.Raised.Foreground(a.palette.Disabled), "search issues (Enter)…", false)
-		if a.screen != nil {
+		if focused && a.screen != nil && a.modal == nil && a.formModal == nil {
 			a.screen.ShowCursor(cx, r.Y)
 		}
 	} else if v.issueSearchQuery != "" && rx-x > 6 {
@@ -376,11 +376,13 @@ func (a *App) drawIssueListPanel(ws *core.Workspace, r core.Rect, lc *issueListC
 	if v.issueListIdx < 0 {
 		v.issueListIdx = 0
 	}
-	if v.issueListIdx < v.issueListScroll {
-		v.issueListScroll = v.issueListIdx
-	}
-	if v.issueListIdx >= v.issueListScroll+visibleItems {
-		v.issueListScroll = v.issueListIdx - visibleItems + 1
+	if !v.issueListManualScroll {
+		if v.issueListIdx < v.issueListScroll {
+			v.issueListScroll = v.issueListIdx
+		}
+		if v.issueListIdx >= v.issueListScroll+visibleItems {
+			v.issueListScroll = v.issueListIdx - visibleItems + 1
+		}
 	}
 	maxScr := max(0, len(lc.items)-visibleItems)
 	if v.issueListScroll > maxScr {
@@ -734,19 +736,14 @@ func (a *App) sendIssueToAgent(iss *gitservice.Issue) {
 		fmt.Fprintf(&sb, "URL: %s\n", iss.URL)
 	}
 	if body := strings.TrimSpace(iss.Body); body != "" {
-		if len(body) > 2500 {
-			body = body[:2500] + "\n...(truncated)"
-		}
+		body = truncateRunes(body, 2500, "\n...(truncated)")
 		fmt.Fprintf(&sb, "\nIssue Description:\n%s\n", body)
 	}
 	if n := len(iss.Comments); n > 0 {
 		start := max(0, n-3)
 		sb.WriteString("\nRecent Comments:\n")
 		for _, cm := range iss.Comments[start:] {
-			txt := strings.TrimSpace(cm.Body)
-			if len(txt) > 500 {
-				txt = txt[:500] + "..."
-			}
+			txt := truncateRunes(strings.TrimSpace(cm.Body), 500, "...")
 			fmt.Fprintf(&sb, "- @%s: %s\n", fallback(cm.Author, "user"), txt)
 		}
 	}
@@ -901,6 +898,7 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 		v.issueScroll = 0
 	case "j", "down":
 		if v.issueFocusList {
+			v.issueListManualScroll = false
 			if v.issueListIdx+1 < len(lc.items) {
 				v.issueListIdx++
 				a.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
@@ -910,6 +908,7 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 		}
 	case "k", "up":
 		if v.issueFocusList {
+			v.issueListManualScroll = false
 			if v.issueListIdx > 0 {
 				v.issueListIdx--
 				a.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
@@ -921,6 +920,7 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 		if !v.issueFocusList {
 			v.issueScroll += 12
 		} else if len(lc.items) > 0 {
+			v.issueListManualScroll = false
 			v.issueListIdx = min(len(lc.items)-1, v.issueListIdx+8)
 			a.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
 		}
@@ -928,6 +928,7 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 		if !v.issueFocusList {
 			v.issueScroll = max(0, v.issueScroll-12)
 		} else if len(lc.items) > 0 {
+			v.issueListManualScroll = false
 			v.issueListIdx = max(0, v.issueListIdx-8)
 			a.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
 		}

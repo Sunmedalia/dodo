@@ -593,11 +593,19 @@ func (m *WorkspaceManager) RefreshWorkspaceBranches() bool {
 
 	changed := false
 	for _, pr := range probes {
-		headBranch, ok := gitservice.ReadHeadBranch(pr.root)
+		headBranch, detachedOID, ok := gitservice.ReadHeadRef(pr.root)
 		if !ok || headBranch == "" || headBranch == pr.branch {
 			continue
 		}
-		m.syncCheckoutBranch(pr.root, headBranch)
+		// When HEAD is detached, git rev-parse --short may return 8-12 hex chars
+		// while ReadHeadRef returns a 7-char prefix; treat matching hex prefixes
+		// of the same full OID as unchanged to avoid a 1 Hz refresh loop.
+		if detachedOID != "" && len(pr.branch) >= 7 && strings.HasPrefix(detachedOID, strings.ToLower(pr.branch)) {
+			continue
+		}
+		if !m.syncCheckoutBranchIfIdle(pr.root, headBranch) {
+			continue
+		}
 		changed = true
 
 		// Refresh reviews on this checkout asynchronously so ahead/behind counts
@@ -1776,7 +1784,13 @@ func (m *WorkspaceManager) BeginCheckoutOp(root string) (func(ctx context.Contex
 		ws.Review.BeginRebase()
 	}
 	return func(ctx context.Context, fallbackBranch string, op func(context.Context) error) error {
+		released := false
 		defer func() {
+			if !released {
+				for _, ws := range targets {
+					_ = ws.Review.EndRebase(context.Background(), false)
+				}
+			}
 			m.mu.Lock()
 			delete(m.switching, root)
 			m.mu.Unlock()
@@ -1794,6 +1808,7 @@ func (m *WorkspaceManager) BeginCheckoutOp(root string) (func(ctx context.Contex
 				for _, ws := range targets {
 					_ = ws.Review.EndRebase(ctx, false)
 				}
+				released = true
 				return opErr
 			}
 		}
@@ -1817,6 +1832,7 @@ func (m *WorkspaceManager) BeginCheckoutOp(root string) (func(ctx context.Contex
 				rebuildErr = err
 			}
 		}
+		released = true
 		var errs []error
 		if opErr != nil {
 			errs = append(errs, fmt.Errorf("%w: %v", ErrSwitchIncomplete, opErr))
@@ -1852,6 +1868,32 @@ func (m *WorkspaceManager) syncCheckoutBranch(root, branch string) {
 	if changed {
 		m.emitChange()
 	}
+}
+
+// syncCheckoutBranchIfIdle updates ws.Branch only when no checkout op is
+// actively running for root, preventing TOCTOU races with BeginCheckoutOp.
+func (m *WorkspaceManager) syncCheckoutBranchIfIdle(root, branch string) bool {
+	if branch == "" {
+		return false
+	}
+	root = filepath.Clean(root)
+	changed := false
+	m.mu.Lock()
+	if m.switching[root] {
+		m.mu.Unlock()
+		return false
+	}
+	for _, ws := range m.workspaces {
+		if filepath.Clean(ws.Root) == root && ws.Branch != branch {
+			ws.Branch = branch
+			changed = true
+		}
+	}
+	m.mu.Unlock()
+	if changed {
+		m.emitChange()
+	}
+	return changed
 }
 
 // sameCheckout reports whether two status reads show the same HEAD commit and branch.

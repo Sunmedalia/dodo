@@ -78,9 +78,16 @@ func (a *App) historyStateFor(root string) *gitHistoryState {
 
 func (a *App) invalidateHistoryState(root string) {
 	if st := a.historyStates[root]; st != nil {
+		st.commitsSeq++
+		st.commitsLoading = false
 		st.commitsFetched = false
+		st.branchesSeq++
+		st.branchesLoading = false
 		st.branchesFetched = false
+		st.stashesSeq++
+		st.stashesLoading = false
 		st.stashesFetched = false
+		clear(st.comparisons)
 	}
 }
 
@@ -332,7 +339,7 @@ func (a *App) drawGitHistoryTab(ws *core.Workspace, r core.Rect, v *diffPaneView
 	if v.histFilterOn && rx-x > 6 {
 		pw := a.put(x, r.Y, rx-x, "/ ", a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		cx := v.histFilterInput.Render(a, x+pw, r.Y, max(1, rx-x-pw), a.styles.Raised, a.styles.Raised.Foreground(a.palette.Disabled), "filter…", false)
-		if a.screen != nil {
+		if focused && a.screen != nil && a.modal == nil && a.formModal == nil {
 			a.screen.ShowCursor(cx, r.Y)
 		}
 	} else if v.histFilterQuery != "" && rx-x > 6 {
@@ -423,11 +430,13 @@ func (a *App) drawHistoryCommits(ws *core.Workspace, r core.Rect, st *gitHistory
 	a.put(listR.X+1, listR.Y, max(0, listR.W-2), a.fit(fmt.Sprintf("COMMITS (%d)", len(commits)), max(0, listR.W-2)), hdrSt)
 
 	rowsH := max(0, listR.H-1)
-	if v.histCommitIdx < v.histCommitScr {
-		v.histCommitScr = v.histCommitIdx
-	}
-	if rowsH > 0 && v.histCommitIdx >= v.histCommitScr+rowsH {
-		v.histCommitScr = v.histCommitIdx - rowsH + 1
+	if !v.histCommitManualScr {
+		if v.histCommitIdx < v.histCommitScr {
+			v.histCommitScr = v.histCommitIdx
+		}
+		if rowsH > 0 && v.histCommitIdx >= v.histCommitScr+rowsH {
+			v.histCommitScr = v.histCommitIdx - rowsH + 1
+		}
 	}
 	maxScr := max(0, len(commits)-rowsH)
 	if v.histCommitScr > maxScr {
@@ -511,8 +520,9 @@ func (a *App) drawCommitDetail(ws *core.Workspace, r core.Rect, rv gitservice.Re
 	a.put(x, y, w, a.fit(a.cleanASCII(meta), w), a.styles.Base.Foreground(a.palette.Muted))
 	y++
 
-	// Changed files list (capped at ~30% of height so diff gets the majority)
-	filesH := min(max(2, len(rv.Files)+1), max(3, (r.H-2)/3))
+	// Changed files list (capped at ~30% of height and never exceeding remaining rows)
+	availH := max(1, r.Y+r.H-y)
+	filesH := min(availH, min(max(2, len(rv.Files)+1), max(3, (r.H-2)/3)))
 	filesR := core.Rect{X: r.X, Y: y, W: r.W, H: filesH}
 	v.histFilesRect = filesR
 	a.fill(filesR, a.styles.Surface)
@@ -533,11 +543,17 @@ func (a *App) drawCommitDetail(ws *core.Workspace, r core.Rect, rv gitservice.Re
 		v.histFileIdx = 0
 	}
 	listBodyH := max(1, filesH-1)
-	if v.histFileIdx < v.histFileScr {
-		v.histFileScr = v.histFileIdx
+	if !v.histFileManualScr {
+		if v.histFileIdx < v.histFileScr {
+			v.histFileScr = v.histFileIdx
+		}
+		if v.histFileIdx >= v.histFileScr+listBodyH {
+			v.histFileScr = v.histFileIdx - listBodyH + 1
+		}
 	}
-	if v.histFileIdx >= v.histFileScr+listBodyH {
-		v.histFileScr = v.histFileIdx - listBodyH + 1
+	maxFileScr := max(0, len(rv.Files)-listBodyH)
+	if v.histFileScr > maxFileScr {
+		v.histFileScr = maxFileScr
 	}
 	for row := 0; row < min(listBodyH, len(rv.Files)-v.histFileScr); row++ {
 		idx := v.histFileScr + row
@@ -821,11 +837,17 @@ func (a *App) drawHistoryBranches(ws *core.Workspace, r core.Rect, st *gitHistor
 		v.histBranchIdx = 0
 	}
 	rowsH := max(1, r.H)
-	if v.histBranchIdx < v.histBranchScr {
-		v.histBranchScr = v.histBranchIdx
+	if !v.histBranchManualScr {
+		if v.histBranchIdx < v.histBranchScr {
+			v.histBranchScr = v.histBranchIdx
+		}
+		if v.histBranchIdx >= v.histBranchScr+rowsH {
+			v.histBranchScr = v.histBranchIdx - rowsH + 1
+		}
 	}
-	if v.histBranchIdx >= v.histBranchScr+rowsH {
-		v.histBranchScr = v.histBranchIdx - rowsH + 1
+	maxBranchScr := max(0, len(branches)-rowsH)
+	if v.histBranchScr > maxBranchScr {
+		v.histBranchScr = maxBranchScr
 	}
 	rowW := max(1, r.W-1)
 	for row := 0; row < min(rowsH, len(branches)-v.histBranchScr); row++ {
@@ -858,9 +880,14 @@ func (a *App) drawHistoryBranches(ws *core.Workspace, r core.Rect, st *gitHistor
 		}
 		line := fmt.Sprintf("%s%-24s  %s  %s", prefix, b.Name, b.Hash, b.Subject)
 		if badge != "" && rowW > 30 {
-			bw := displayWidth(badge) + 2
-			a.put(r.X+1, y, max(0, rowW-bw-2), a.fit(line, max(0, rowW-bw-2)), rowSt)
-			a.put(r.X+rowW-bw, y, bw, "["+badge+"]", rowSt.Foreground(a.palette.Info))
+			badgeFit := a.fit(badge, max(4, rowW/3))
+			bw := displayWidth(badgeFit) + 2
+			if bw+10 < rowW {
+				a.put(r.X+1, y, max(0, rowW-bw-2), a.fit(line, max(0, rowW-bw-2)), rowSt)
+				a.put(r.X+rowW-bw, y, bw, "["+badgeFit+"]", rowSt.Foreground(a.palette.Info))
+			} else {
+				a.put(r.X+1, y, max(0, rowW-2), a.fit(line, max(0, rowW-2)), rowSt)
+			}
 		} else {
 			a.put(r.X+1, y, max(0, rowW-2), a.fit(line, max(0, rowW-2)), rowSt)
 		}
@@ -898,11 +925,17 @@ func (a *App) drawHistoryStashes(ws *core.Workspace, r core.Rect, st *gitHistory
 		v.histStashIdx = 0
 	}
 	rowsH := max(1, r.H)
-	if v.histStashIdx < v.histStashScr {
-		v.histStashScr = v.histStashIdx
+	if !v.histStashManualScr {
+		if v.histStashIdx < v.histStashScr {
+			v.histStashScr = v.histStashIdx
+		}
+		if v.histStashIdx >= v.histStashScr+rowsH {
+			v.histStashScr = v.histStashIdx - rowsH + 1
+		}
 	}
-	if v.histStashIdx >= v.histStashScr+rowsH {
-		v.histStashScr = v.histStashIdx - rowsH + 1
+	maxStashScr := max(0, len(st.stashes)-rowsH)
+	if v.histStashScr > maxStashScr {
+		v.histStashScr = maxStashScr
 	}
 	rowW := max(1, r.W-1)
 	for row := 0; row < min(rowsH, len(st.stashes)-v.histStashScr); row++ {
@@ -1048,13 +1081,16 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 		case "j", "down":
 			switch v.histFocus {
 			case 0:
+				v.histCommitManualScr = false
 				if v.histCommitIdx+1 < len(commits) {
 					v.histCommitIdx++
 					v.histFileIdx = 0
 					v.histFileScr = 0
+					v.histFileManualScr = false
 					v.histDiffScr = 0
 				}
 			case 1:
+				v.histFileManualScr = false
 				if v.histCommitIdx < len(commits) && v.histFileIdx+1 < len(commits[v.histCommitIdx].Files) {
 					v.histFileIdx++
 					v.histDiffScr = 0
@@ -1065,13 +1101,16 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 		case "k", "up":
 			switch v.histFocus {
 			case 0:
+				v.histCommitManualScr = false
 				if v.histCommitIdx > 0 {
 					v.histCommitIdx--
 					v.histFileIdx = 0
 					v.histFileScr = 0
+					v.histFileManualScr = false
 					v.histDiffScr = 0
 				}
 			case 1:
+				v.histFileManualScr = false
 				if v.histFileIdx > 0 {
 					v.histFileIdx--
 					v.histDiffScr = 0
@@ -1083,6 +1122,7 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 			if v.histFocus == 2 {
 				v.histDiffScr += 12
 			} else if v.histFocus == 0 && len(commits) > 0 {
+				v.histCommitManualScr = false
 				v.histCommitIdx = min(len(commits)-1, v.histCommitIdx+10)
 				v.histFileIdx = 0
 				v.histDiffScr = 0
@@ -1091,6 +1131,7 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 			if v.histFocus == 2 {
 				v.histDiffScr = max(0, v.histDiffScr-12)
 			} else if v.histFocus == 0 {
+				v.histCommitManualScr = false
 				v.histCommitIdx = max(0, v.histCommitIdx-10)
 				v.histFileIdx = 0
 				v.histDiffScr = 0
@@ -1109,10 +1150,12 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 		branches := filterBranches(st.branches, v.histFilterQuery)
 		switch name {
 		case "j", "down":
+			v.histBranchManualScr = false
 			if v.histBranchIdx+1 < len(branches) {
 				v.histBranchIdx++
 			}
 		case "k", "up":
+			v.histBranchManualScr = false
 			if v.histBranchIdx > 0 {
 				v.histBranchIdx--
 			}
@@ -1189,10 +1232,12 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 	case historySubStashes:
 		switch name {
 		case "j", "down":
+			v.histStashManualScr = false
 			if v.histStashIdx+1 < len(st.stashes) {
 				v.histStashIdx++
 			}
 		case "k", "up":
+			v.histStashManualScr = false
 			if v.histStashIdx > 0 {
 				v.histStashIdx--
 			}
@@ -1200,17 +1245,19 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 			a.openStashPushModal(ws)
 		case "p":
 			if v.histStashIdx >= 0 && v.histStashIdx < len(st.stashes) {
-				ref := st.stashes[v.histStashIdx].Ref
+				se := st.stashes[v.histStashIdx]
 				root := ws.Root
 				backend := a.mgr.Backend()
-				a.runCheckoutOpAsync(ws, "", "Popping "+ref, func(ctx context.Context) error {
-					return backend.GitStashPop(ctx, root, ref)
-				}, func(err error) {
-					if err != nil {
-						a.ToastError("Stash pop failed: " + err.Error())
-					} else {
-						a.ToastSuccess("Popped " + ref)
-					}
+				a.openConfirmModal("Pop Stash?", "Apply and drop "+se.Ref+" ("+se.Message+")", "Pop "+se.Ref, func() {
+					a.runCheckoutOpAsync(ws, "", "Popping "+se.Ref, func(ctx context.Context) error {
+						return backend.GitStashPop(ctx, root, se.Ref)
+					}, func(err error) {
+						if err != nil {
+							a.ToastError("Stash pop failed: " + err.Error())
+						} else {
+							a.ToastSuccess("Popped " + se.Ref)
+						}
+					})
 				})
 			}
 		case "a":

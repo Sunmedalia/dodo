@@ -377,12 +377,12 @@ func handleMultilineKey(f *FormField, e *tcell.EventKey, name string) bool {
 	return false
 }
 
-func (a *App) handleFormModalMouse(e *tcell.EventMouse) bool {
+func (a *App) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
 	fm := a.formModal
 	if fm == nil {
 		return false
 	}
-	if e.Buttons() != tcell.Button1 {
+	if !pressed {
 		return false
 	}
 	mx, my := e.Position()
@@ -420,9 +420,17 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	if fm == nil || screenW < 20 || screenH < 10 {
 		return
 	}
+	for i := range fm.Fields {
+		fm.Fields[i].rect = core.Rect{}
+	}
+	fm.submitRect = core.Rect{}
+	fm.cancelRect = core.Rect{}
 	w := min(78, max(40, screenW-10))
 	if w > screenW-2 {
-		w = max(20, screenW-2)
+		w = max(18, screenW-2)
+	}
+	if w > screenW {
+		w = screenW
 	}
 	// Calculate height from fixed fields first, then allocate rows to multiline fields
 	// so trailing controls (e.g. Draft / Amend toggles) are never clipped on small screens.
@@ -451,8 +459,8 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	}
 	bodyH := fixedH + multiCount*multiRows
 	h := min(screenH-2, max(10, bodyH+5))
-	x := max(1, (screenW-w)/2)
-	y := max(1, (screenH-h)/3)
+	x := max(0, (screenW-w)/2)
+	y := max(0, (screenH-h)/3)
 	r := core.Rect{X: x, Y: y, W: w, H: h}
 	fm.rect = r
 
@@ -591,16 +599,28 @@ func (a *App) drawFormModal(screenW, screenH int) {
 
 	// Footer row with clickable Submit / Cancel buttons and shortcut hint
 	btnY := r.Y + r.H - 2
+	maxBtnX := r.X + r.W - 2
 	subLbl := " " + fm.SubmitLabel + " (Ctrl+S) "
-	canLbl := " Cancel (Esc) "
+	if ix+displayWidth(subLbl) > maxBtnX {
+		subLbl = " " + fm.SubmitLabel + " "
+	}
+	subLbl = a.fit(subLbl, max(1, maxBtnX-ix))
 	sw := a.drawPill(ix, btnY, subLbl, a.styles.AccentPill)
 	fm.submitRect = core.Rect{X: ix, Y: btnY, W: sw, H: 1}
 	cxBtn := ix + sw + 2
-	cw := a.drawPill(cxBtn, btnY, canLbl, a.styles.Raised.Foreground(a.palette.Muted))
-	fm.cancelRect = core.Rect{X: cxBtn, Y: btnY, W: cw, H: 1}
-	if hintX := cxBtn + cw + 2; hintX < r.X+r.W-2 {
+	canLbl := " Cancel (Esc) "
+	if cxBtn+displayWidth(canLbl) > maxBtnX {
+		canLbl = " Cancel "
+	}
+	cw := 0
+	if cxBtn < maxBtnX {
+		canLbl = a.fit(canLbl, maxBtnX-cxBtn)
+		cw = a.drawPill(cxBtn, btnY, canLbl, a.styles.Raised.Foreground(a.palette.Muted))
+		fm.cancelRect = core.Rect{X: cxBtn, Y: btnY, W: cw, H: 1}
+	}
+	if hintX := cxBtn + cw + 2; hintX < maxBtnX {
 		hint := a.cleanASCII("Tab next · Shift+Tab prev · Ctrl+S submit")
-		a.put(hintX, btnY, r.X+r.W-2-hintX, a.fit(hint, r.X+r.W-2-hintX), a.styles.Surface.Foreground(a.palette.Disabled))
+		a.put(hintX, btnY, maxBtnX-hintX, a.fit(hint, maxBtnX-hintX), a.styles.Surface.Foreground(a.palette.Disabled))
 	}
 
 	if curX >= 0 && curY >= 0 && a.screen != nil {
@@ -735,28 +755,52 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 			}
 		})
 	case "push":
+		if ws.Review.Reloading() {
+			a.Toast("Branch switch in progress — wait before pushing")
+			return
+		}
+		if a.gitPushing != nil && a.gitPushing[root] {
+			a.Toast("A git push is already running for this checkout")
+			return
+		}
 		st := ws.Review.GitStatus()
 		setUpstream := st.Upstream == ""
-		a.Toast("Pushing to remote…")
-		a.spawnBG(func(bgCtx context.Context) {
-			ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
-			defer cancel()
-			_, err := backend.GitPush(ctx, root, setUpstream)
-			if err == nil {
-				_ = ws.Review.RefreshFromGit(ctx)
-			}
-			if bgCtx.Err() != nil {
+		target := fallback(st.Upstream, "remote (set upstream)")
+		detail := fmt.Sprintf("Run `git push` to %s for branch %s", target, fallback(a.mgr.WorkspaceBranch(ws), "HEAD"))
+		if setUpstream {
+			detail = fmt.Sprintf("Run `git push -u <remote> HEAD` for branch %s", fallback(a.mgr.WorkspaceBranch(ws), "HEAD"))
+		}
+		a.openConfirmModal("Push to Remote?", detail, "Push now", func() {
+			if a.gitPushing != nil && a.gitPushing[root] {
+				a.Toast("A git push is already running for this checkout")
 				return
 			}
-			a.Post(func() {
-				a.invalidateHistoryState(root)
-				if err != nil {
-					a.ToastError("Push failed: " + err.Error())
-				} else if setUpstream {
-					a.ToastSuccess("Pushed & set upstream tracking")
-				} else {
-					a.ToastSuccess("Pushed to " + fallback(st.Upstream, "remote"))
+			if a.gitPushing == nil {
+				a.gitPushing = map[string]bool{}
+			}
+			a.gitPushing[root] = true
+			a.Toast("Pushing to remote…")
+			a.spawnBG(func(bgCtx context.Context) {
+				ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
+				defer cancel()
+				_, err := backend.GitPush(ctx, root, setUpstream)
+				if err == nil {
+					_ = ws.Review.RefreshFromGit(ctx)
 				}
+				if bgCtx.Err() != nil {
+					return
+				}
+				a.Post(func() {
+					delete(a.gitPushing, root)
+					a.invalidateHistoryState(root)
+					if err != nil {
+						a.ToastError("Push failed: " + err.Error())
+					} else if setUpstream {
+						a.ToastSuccess("Pushed & set upstream tracking")
+					} else {
+						a.ToastSuccess("Pushed to " + fallback(st.Upstream, "remote"))
+					}
+				})
 			})
 		})
 	}
@@ -942,7 +986,7 @@ func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
 		SubmitLabel: "Merge PR",
 		Fields: []FormField{
 			newSelectField("method", "Merge Strategy", []string{"squash", "merge", "rebase"}, 0),
-			newToggleField("delete", "Delete remote branch after merge", false),
+			newToggleField("delete", "Delete branch after merge (remote & local if checked out)", false),
 		},
 		OnSubmit: func(vals map[string]string, bools map[string]bool) error {
 			method := gitservice.PRMergeMethod(vals["method"])
@@ -950,11 +994,24 @@ func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
 			num := pr.Number
 			root := ws.Root
 			backend := a.mgr.Backend()
+			if delBranch {
+				a.runCheckoutOpAsync(ws, "", fmt.Sprintf("Merging PR #%d (%s)", num, method), func(ctx context.Context) error {
+					return backend.GitMergePullRequest(ctx, root, num, method, true)
+				}, func(err error) {
+					if err != nil {
+						a.ToastError("Merge PR failed: " + err.Error())
+						return
+					}
+					a.invalidateAllPRState(root)
+					a.ToastSuccess(fmt.Sprintf("Merged PR #%d", num))
+				})
+				return nil
+			}
 			a.Toast(fmt.Sprintf("Merging PR #%d (%s)…", num, method))
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 				defer cancel()
-				err := backend.GitMergePullRequest(ctx, root, num, method, delBranch)
+				err := backend.GitMergePullRequest(ctx, root, num, method, false)
 				if bgCtx.Err() != nil {
 					return
 				}
@@ -964,6 +1021,7 @@ func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
 						return
 					}
 					a.invalidateAllPRState(root)
+					a.invalidateHistoryState(root)
 					a.ToastSuccess(fmt.Sprintf("Merged PR #%d", num))
 				})
 			})
@@ -1153,6 +1211,7 @@ func (a *App) prefillAgentComposer(text, toastMsg string) {
 		return
 	}
 	av := a.agentView(p.ID)
+	av.recordUndo(editKindOther)
 	av.input = []rune(text)
 	av.cursor = len(av.input)
 	av.desiredCol = -1
