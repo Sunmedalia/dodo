@@ -86,6 +86,8 @@ type Server struct {
 
 	stateMu                sync.RWMutex
 	state                  StateSnapshot
+	cachedRawRoot          string
+	cachedCanonRoot        string
 	lastAttachedAt         time.Time
 	shutdownHandler        func(force bool, timeout time.Duration) error
 	idleShutdownHandler    func(force, idleOnly bool, timeout time.Duration) error
@@ -217,7 +219,14 @@ func (s *Server) UpdateState(st StateSnapshot) {
 	wasAttached := s.state.Attached
 	prevClients := s.state.AttachedClients
 	if st.Root != "" {
-		st.Root = CanonicalPath(st.Root)
+		if st.Root == s.cachedRawRoot && s.cachedCanonRoot != "" {
+			st.Root = s.cachedCanonRoot
+		} else {
+			canon := CanonicalPath(st.Root)
+			s.cachedRawRoot = st.Root
+			s.cachedCanonRoot = canon
+			st.Root = canon
+		}
 	} else {
 		st.Root = s.state.Root
 	}

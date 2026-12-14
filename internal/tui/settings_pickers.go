@@ -224,7 +224,7 @@ func (a *App) buildThinkingDisplayChoices(ag *core.AgentController) ([]pickerCho
 // --- Theme choices (shared by configPageTheme & openThemePickerModal) ---
 
 func (a *App) buildThemeChoices() ([]pickerChoice, int) {
-	presets := config.ThemePresets()
+	presets := config.AllThemePresets(a.cfg.FilePath)
 	choices := make([]pickerChoice, 0, len(presets))
 	selected := 0
 	for i, pr := range presets {

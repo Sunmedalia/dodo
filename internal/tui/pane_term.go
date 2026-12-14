@@ -94,28 +94,6 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	} else if tab != nil && tab.Scroll > 0 {
 		badge = fmt.Sprintf("scroll +%d", tab.Scroll)
 		badgeSt = a.styles.Info
-	} else if tab != nil && tab.Session != nil && tab.Session.ProgressState().State != terminal.ProgressHidden {
-		prog := tab.Session.ProgressState()
-		switch prog.State {
-		case terminal.ProgressIndeterminate:
-			if det != nil && det.AgentName != "" {
-				badge = spinnerGlyph(a.animFrame, a.ascii) + " " + det.AgentName
-			} else if ext != nil && ext.Agent != "" {
-				badge = spinnerGlyph(a.animFrame, a.ascii) + " " + ext.Agent
-			} else {
-				badge = spinnerGlyph(a.animFrame, a.ascii) + " busy"
-			}
-			badgeSt = a.styles.Accent.Bold(true)
-		case terminal.ProgressError:
-			badge = fmt.Sprintf("err %d%%", prog.Percent)
-			badgeSt = a.styles.Danger.Bold(true)
-		case terminal.ProgressPaused:
-			badge = fmt.Sprintf("paused %d%%", prog.Percent)
-			badgeSt = a.styles.Warning
-		default:
-			badge = fmt.Sprintf("%d%%", prog.Percent)
-			badgeSt = a.styles.Accent.Bold(true)
-		}
 	} else if tab != nil && tab.UnreadAlert.Load() {
 		badge = "notify"
 		badgeSt = a.styles.WarningPill
@@ -139,6 +117,26 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		case "idle":
 			badge = ext.Agent + " idle"
 			badgeSt = a.styles.Muted
+		}
+	} else if tab != nil && tab.Session != nil && tab.Session.ProgressState().State != terminal.ProgressHidden {
+		prog := tab.Session.ProgressState()
+		switch prog.State {
+		case terminal.ProgressIndeterminate:
+			if det != nil && det.AgentName != "" {
+				badge = spinnerGlyph(a.animFrame, a.ascii) + " " + det.AgentName
+			} else {
+				badge = spinnerGlyph(a.animFrame, a.ascii) + " busy"
+			}
+			badgeSt = a.styles.Accent.Bold(true)
+		case terminal.ProgressError:
+			badge = fmt.Sprintf("err %d%%", prog.Percent)
+			badgeSt = a.styles.Danger.Bold(true)
+		case terminal.ProgressPaused:
+			badge = fmt.Sprintf("paused %d%%", prog.Percent)
+			badgeSt = a.styles.Warning
+		default:
+			badge = fmt.Sprintf("%d%%", prog.Percent)
+			badgeSt = a.styles.Accent.Bold(true)
 		}
 	} else if det != nil && det.CommandActive {
 		if det.AgentName != "" {

@@ -706,6 +706,7 @@ type MuxOKResponse struct {
 // Codex, Gemini CLI, OpenCode) forwarded via `dodo hook` / `dodo mux hook`.
 type MuxHookRequest struct {
 	Target        string         `json:"target,omitempty"`
+	TargetFromEnv bool           `json:"targetFromEnv,omitempty"`
 	Agent         string         `json:"agent,omitempty"`
 	Event         string         `json:"event"`
 	Tool          string         `json:"tool,omitempty"`

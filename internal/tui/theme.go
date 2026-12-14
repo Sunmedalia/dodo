@@ -3,6 +3,7 @@ package tui
 import (
 	"image/color"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -98,6 +99,23 @@ type themeBuildOptions struct {
 	NoColor    bool
 	LowColor   bool
 	ConfigPath string
+	Presets    []config.ThemePreset // optional pre-loaded presets to avoid per-keystroke disk scans
+}
+
+type builtThemeCacheEntry struct {
+	palette Palette
+	styles  Styles
+}
+
+func findThemeFromOpts(opts themeBuildOptions, name string) (config.ThemePreset, bool) {
+	if len(opts.Presets) > 0 {
+		for _, pr := range opts.Presets {
+			if strings.EqualFold(pr.Theme.Name, name) {
+				return pr, true
+			}
+		}
+	}
+	return config.FindThemeInConfig(opts.ConfigPath, name)
 }
 
 func isTerminalAdaptiveTheme(name string) bool {
@@ -121,7 +139,7 @@ func resolveEffectiveTheme(t config.Theme, opts themeBuildOptions) (config.Theme
 				target = t.EffectiveLight()
 			}
 		}
-		preset, ok := config.FindThemeInConfig(opts.ConfigPath, target)
+		preset, ok := findThemeFromOpts(opts, target)
 		if !ok {
 			if mode == "light" || target == "dodo-paper" {
 				preset, _ = config.FindTheme("dodo-paper")
@@ -147,7 +165,7 @@ func resolveEffectiveTheme(t config.Theme, opts themeBuildOptions) (config.Theme
 	resolved := t.Clone()
 	// Fill missing semantic/ANSI fields from matching preset when a partial config.Theme is constructed directly.
 	if resolved.Name != "" && !strings.EqualFold(resolved.Name, "terminal-default") && (resolved.Success == "" || resolved.ANSI[1] == "") {
-		if preset, ok := config.FindThemeInConfig(opts.ConfigPath, resolved.Name); ok {
+		if preset, ok := findThemeFromOpts(opts, resolved.Name); ok {
 			fillMissingFromPreset(&resolved, preset.Theme)
 		}
 	}
@@ -212,7 +230,7 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 	// Resolve opaque reference BG (needed for contrast math & PTY OSC 11 even when transparent).
 	var refBG tcell.Color
 	if transparent {
-		if preset, ok := config.FindThemeInConfig(opts.ConfigPath, resolvedName); ok && !preset.Theme.IsTransparent() {
+		if preset, ok := findThemeFromOpts(opts, resolvedName); ok && !preset.Theme.IsTransparent() {
 			refBG = parseHexColor(preset.Theme.Background, tcell.ColorDefault)
 		}
 		if !refBG.Valid() && opts.TermColors.Background.Valid() && opts.TermColors.Background.IsRGB() {
@@ -1211,19 +1229,95 @@ func (a *App) mergedThemeCandidate(preset config.ThemePreset) config.Theme {
 	return next
 }
 
+func themeCacheKey(t config.Theme, opts themeBuildOptions, cfgRev uint64) string {
+	var sb strings.Builder
+	sb.Grow(320)
+	sb.WriteString(strconv.FormatUint(cfgRev, 36))
+	sb.WriteByte('|')
+	sb.WriteString(opts.ConfigPath)
+	for _, s := range []string{
+		t.Name, t.Mode, t.Dark, t.Light,
+		t.Background, t.Foreground, t.Accent, t.Syntax,
+		t.Success, t.Warning, t.Danger, t.Info,
+		t.DiffAddBG, t.DiffAddFG, t.DiffDelBG, t.DiffDelFG,
+		t.Surface, t.Raised, t.ChromeBG, t.Muted, t.Disabled, t.Border, t.Selection,
+	} {
+		sb.WriteByte('|')
+		sb.WriteString(s)
+	}
+	for i := range 16 {
+		sb.WriteByte('|')
+		sb.WriteString(t.ANSI[i])
+	}
+	sb.WriteByte('|')
+	sb.WriteString(strconv.Itoa(int(opts.Scheme)))
+	sb.WriteByte('|')
+	if opts.NoColor {
+		sb.WriteByte('N')
+	}
+	if opts.LowColor {
+		sb.WriteByte('L')
+	}
+	if opts.TermColors.Background.Valid() {
+		sb.WriteString("|bg:")
+		sb.WriteString(strconv.FormatUint(uint64(opts.TermColors.Background), 16))
+	}
+	if opts.TermColors.Foreground.Valid() {
+		sb.WriteString("|fg:")
+		sb.WriteString(strconv.FormatUint(uint64(opts.TermColors.Foreground), 16))
+	}
+	if len(t.Overrides) > 0 {
+		keys := make([]string, 0, len(t.Overrides))
+		for k := range t.Overrides {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			sb.WriteByte('|')
+			sb.WriteString(k)
+			sb.WriteByte('=')
+			sb.WriteString(t.Overrides[k])
+		}
+	}
+	return sb.String()
+}
+
+func (a *App) buildThemeCached(t config.Theme, presets []config.ThemePreset) (Palette, Styles) {
+	opts := a.themeBuildOpts()
+	opts.Presets = presets
+	key := themeCacheKey(t, opts, a.cfgRevision)
+	if a.themeCache != nil {
+		if entry, ok := a.themeCache[key]; ok {
+			return entry.palette, entry.styles
+		}
+	}
+	pal, st := buildThemeWithOptions(t, opts)
+	if a.themeCache == nil {
+		a.themeCache = make(map[string]builtThemeCacheEntry, 32)
+	} else if len(a.themeCache) >= 64 {
+		clear(a.themeCache)
+	}
+	a.themeCache[key] = builtThemeCacheEntry{palette: pal, styles: st}
+	return pal, st
+}
+
 // previewThemePreset applies a live visual preview across the whole workbench
 // without persisting to disk, mutating a.cfg.Theme, or touching live PTYs.
 func (a *App) previewThemePreset(preset config.ThemePreset) {
+	a.previewThemePresetWithPresets(preset, nil)
+}
+
+func (a *App) previewThemePresetWithPresets(preset config.ThemePreset, presets []config.ThemePreset) {
 	a.themePreviewing = true
 	cand := a.mergedThemeCandidate(preset)
-	a.palette, a.styles = buildThemeWithOptions(cand, a.themeBuildOpts())
+	a.palette, a.styles = a.buildThemeCached(cand, presets)
 }
 
 // restoreThemePreview cancels any live theme preview and rebuilds from the live
 // persisted config (a.cfg.Theme) so concurrent reloads are never rolled back.
 func (a *App) restoreThemePreview() {
 	a.themePreviewing = false
-	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
+	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
 }
 
 func (a *App) persistThemeBackground(transparent bool) error {
@@ -1250,7 +1344,8 @@ func (a *App) persistThemeBackground(transparent bool) error {
 		}
 	}
 	a.themePreviewing = false
-	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
+	a.cfgRevision++
+	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
 	if a.mgr != nil {
 		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
@@ -1271,7 +1366,8 @@ func (a *App) persistThemeAutoPair(dark, light string) error {
 		a.cfg.Theme.Light = l
 	}
 	a.themePreviewing = false
-	a.palette, a.styles = buildThemeWithOptions(a.cfg.Theme, a.themeBuildOpts())
+	a.cfgRevision++
+	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
 	if a.mgr != nil {
 		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}

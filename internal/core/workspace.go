@@ -182,6 +182,16 @@ func (p *Pane) SetExternalAgent(st *ExternalAgentStatus) {
 	p.externalAgent.Store(st)
 }
 
+// CompareAndSetExternalAgent atomically replaces the pane's external CLI agent
+// status only if it still equals expected, preventing background polling from
+// clobbering concurrent hook updates.
+func (p *Pane) CompareAndSetExternalAgent(expected, next *ExternalAgentStatus) bool {
+	if p == nil {
+		return false
+	}
+	return p.externalAgent.CompareAndSwap(expected, next)
+}
+
 // DetectedAgentStatus returns a thread-safe snapshot of the pane's detected
 // foreground CLI agent / command state (or nil when idle at shell prompt).
 func (p *Pane) DetectedAgentStatus() *DetectedTerminalAgent {
@@ -618,15 +628,16 @@ func (m *WorkspaceManager) RefreshWorkspaceBranches() bool {
 // progress indicators after Ctrl+C interrupts or process exits.
 func (m *WorkspaceManager) RefreshTerminalStates() bool {
 	type termProbe struct {
-		pane          *Pane
-		session       *terminal.Session
-		meta          terminal.MetadataSnapshot
-		cmdRunning    bool
-		shellIdle     bool
-		lastOutputAt  time.Time
-		lastInterrupt time.Time
-		prog          terminal.ProgressInfo
-		progUpdatedAt time.Time
+		pane             *Pane
+		session          *terminal.Session
+		meta             terminal.MetadataSnapshot
+		cmdRunning       bool
+		shellIdle        bool
+		lastOutputAt     time.Time
+		lastAutoOutputAt time.Time
+		lastInterrupt    time.Time
+		prog             terminal.ProgressInfo
+		progUpdatedAt    time.Time
 	}
 
 	m.mu.RLock()
@@ -656,15 +667,16 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 				continue
 			}
 			probes = append(probes, termProbe{
-				pane:          p,
-				session:       sess,
-				meta:          meta,
-				cmdRunning:    sess.IsCommandRunning(),
-				shellIdle:     sess.IsShellIdle(),
-				lastOutputAt:  sess.LastOutputAt(),
-				lastInterrupt: sess.LastInterruptAt(),
-				prog:          sess.ProgressState(),
-				progUpdatedAt: sess.ProgressUpdatedAt(),
+				pane:             p,
+				session:          sess,
+				meta:             meta,
+				cmdRunning:       sess.IsCommandRunning(),
+				shellIdle:        sess.IsShellIdle(),
+				lastOutputAt:     sess.LastOutputAt(),
+				lastAutoOutputAt: sess.LastAutonomousOutputAt(),
+				lastInterrupt:    sess.LastInterruptAt(),
+				prog:             sess.ProgressState(),
+				progUpdatedAt:    sess.ProgressUpdatedAt(),
 			})
 		}
 	}
@@ -684,12 +696,16 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 				pr.session.ClearProgress()
 				changed = true
 			}
+			if !pr.lastAutoOutputAt.IsZero() {
+				pr.session.ResetAutonomousOutput()
+			}
 			if ext != nil && pr.shellIdle {
 				staleAfterExit := ext.State == "running" || ext.State == "permission" || ext.State == "idle"
 				interrupted := !pr.lastInterrupt.IsZero() && pr.lastInterrupt.After(ext.UpdatedAt)
 				if staleAfterExit && (interrupted || now.Sub(ext.UpdatedAt) >= 800*time.Millisecond) {
-					pr.pane.SetExternalAgent(nil)
-					changed = true
+					if pr.pane.CompareAndSetExternalAgent(ext, nil) {
+						changed = true
+					}
 				}
 			}
 			if prevDet != nil {
@@ -712,28 +728,41 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 					pr.prog = terminal.ProgressInfo{}
 					changed = true
 				}
+				if !pr.lastAutoOutputAt.IsZero() && !pr.lastAutoOutputAt.After(pr.lastInterrupt) {
+					pr.session.ResetAutonomousOutput()
+					pr.lastAutoOutputAt = time.Time{}
+				}
 				if ext != nil && ext.State == "running" && !ext.UpdatedAt.After(pr.lastInterrupt) {
 					nextExt := *ext
 					nextExt.State = "idle"
 					nextExt.Tool = ""
 					nextExt.UpdatedAt = now
-					pr.pane.SetExternalAgent(&nextExt)
-					ext = &nextExt
-					changed = true
+					if pr.pane.CompareAndSetExternalAgent(ext, &nextExt) {
+						ext = &nextExt
+						changed = true
+					} else {
+						ext = pr.pane.ExternalAgentStatus()
+					}
 				}
 			}
 		}
 
+		// Re-read external agent status atomically in case a concurrent muxHook
+		// updated this pane while we were inspecting the process table.
+		ext = pr.pane.ExternalAgentStatus()
+
 		// Determine whether the foreground process is actively busy/running vs
 		// an open interactive CLI agent sitting quietly at its own prompt.
+		// Use autonomous output tracking (which filters focus/blur/mouse/resize
+		// and non-submit typing echoes) instead of raw lastOutputAt.
 		progActive := pr.prog.State == terminal.ProgressIndeterminate || pr.prog.State == terminal.ProgressNormal
-		recentOutput := !pr.lastOutputAt.IsZero() && now.Sub(pr.lastOutputAt) < 2*time.Second
+		recentAutonomous := !pr.lastAutoOutputAt.IsZero() && now.Sub(pr.lastAutoOutputAt) < 2*time.Second
 		running := true
 		if insp.Agent != "" {
 			if ext != nil {
 				running = ext.State == "running"
 			} else {
-				running = progActive || recentOutput
+				running = progActive || recentAutonomous
 			}
 		}
 

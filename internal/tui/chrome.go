@@ -19,6 +19,30 @@ func (a *App) toggleSidebar() {
 	}
 }
 
+func (a *App) frameGlobalStats() core.GlobalStats {
+	if a.inDrawFrame && a.frameStatsValid {
+		return a.frameStats
+	}
+	stats := a.mgr.GlobalStats()
+	if a.inDrawFrame {
+		a.frameStats = stats
+		a.frameStatsValid = true
+	}
+	return stats
+}
+
+func (a *App) frameWorkspaceStatuses() []core.WorkspaceStatus {
+	if a.inDrawFrame && a.frameStatusesValid {
+		return a.frameStatuses
+	}
+	statuses := a.mgr.WorkspaceStatuses()
+	if a.inDrawFrame {
+		a.frameStatuses = statuses
+		a.frameStatusesValid = true
+	}
+	return statuses
+}
+
 // drawTopBar renders the single-row top tab bar: sidebar toggle on the left,
 // workspace tabs and compact "+" button as the primary content, and global
 // status pills anchored on the right.
@@ -26,7 +50,7 @@ func (a *App) drawTopBar() {
 	r := a.topBarRect
 	a.fill(r, a.styles.Chrome)
 	vs := a.currentView()
-	stats := a.mgr.GlobalStats()
+	stats := a.frameGlobalStats()
 
 	x := r.X + 1
 	muted := a.styles.Chrome.Foreground(a.palette.Muted)
@@ -375,7 +399,7 @@ type sidebarEntry struct {
 }
 
 func (a *App) sidebarEntries() []sidebarEntry {
-	statuses := a.mgr.WorkspaceStatuses()
+	statuses := a.frameWorkspaceStatuses()
 	var viewWSID, viewTabID, viewPaneID int
 	if a.viewOverride {
 		vs := a.currentView()
@@ -1028,7 +1052,7 @@ func (a *App) drawBottomBar() {
 
 	vs := a.currentView()
 	ws := vs.WS
-	stats := a.mgr.GlobalStats()
+	stats := a.frameGlobalStats()
 	muted := a.styles.Chrome.Foreground(a.palette.Muted)
 
 	// Left block: unified Menu button and active focus pill.
