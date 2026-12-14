@@ -114,6 +114,7 @@ func (a *App) showBranchPicker(wsID int, root string, branches []gitservice.Bran
 	}
 	// Append quick Git branch management actions at the bottom so existing index
 	// assumptions for local branches stay intact while exposing creation & workbench.
+	branchCount := len(items)
 	ws := a.currentWorkspace()
 	if ws != nil && ws.ID == wsID {
 		items = append(items,
@@ -138,10 +139,7 @@ func (a *App) showBranchPicker(wsID int, root string, branches []gitservice.Bran
 			},
 		)
 	}
-	title := fmt.Sprintf("Local Branches (%d)", len(items)-2)
-	if ws == nil || ws.ID != wsID {
-		title = fmt.Sprintf("Local Branches (%d)", len(items))
-	}
+	title := fmt.Sprintf("Local Branches (%d)", branchCount)
 	a.openModal(&Modal{
 		Title:       title,
 		Placeholder: "Filter branches…",
@@ -279,13 +277,21 @@ type prDetail struct {
 	err     error
 }
 
-// prDiffCache holds a parsed `gh pr diff` for one PR number.
+type prPatchRowsKey struct {
+	fileIdx int
+	palette Palette
+	ascii   bool
+}
+
+// prDiffCache holds a parsed `gh pr diff` for one PR number along with cached
+// syntax-highlighted rows per file so scrolling stays O(viewportH).
 type prDiffCache struct {
-	seq     uint64
-	loading bool
-	raw     string
-	files   []gitservice.ParsedPatchFile
-	err     error
+	seq      uint64
+	loading  bool
+	raw      string
+	files    []gitservice.ParsedPatchFile
+	err      error
+	rowCache map[prPatchRowsKey][]unifiedRow
 }
 
 // prListCache caches one `gh pr list --state <state>` bucket.
@@ -387,12 +393,22 @@ func (a *App) ensurePR(ws *core.Workspace, v *diffPaneView) {
 	st := a.prStateFor(ws.Root)
 	state := gitservice.NormalizePRState(v.prState)
 	v.prState = state
-	if key, d := a.prSelection(ws, v); d == nil {
-		a.fetchPRDetail(ws.Root, key, v.prNumber)
-	}
 	lc := st.listFor(state)
 	if (!lc.fetched && !lc.loading) || (lc.search != v.prSearchQuery && !lc.loading) {
 		a.fetchPRListState(ws.Root, state, lc.limit, v.prSearchQuery)
+	}
+	if v.prAutoSelectFirst && lc.fetched {
+		v.prAutoSelectFirst = false
+		if len(lc.items) > 0 {
+			v.prNumber = lc.items[0].Number
+			v.prScroll = 0
+			v.prDiffFileIdx = 0
+			v.prDiffScroll = 0
+			v.prRowsCacheValid = false
+		}
+	}
+	if key, d := a.prSelection(ws, v); d == nil {
+		a.fetchPRDetail(ws.Root, key, v.prNumber)
 	}
 }
 
@@ -696,6 +712,8 @@ func (a *App) switchPRStateFilter(ws *core.Workspace, v *diffPaneView, state git
 	v.prState = state
 	v.prListIdx = 0
 	v.prListScroll = 0
+	v.prShowDiff = false
+	v.prAutoSelectFirst = true
 	a.ensurePR(ws, v)
 }
 
@@ -1235,64 +1253,90 @@ func (a *App) drawPRDiffSubView(ws *core.Workspace, r core.Rect, pr *gitservice.
 	g := a.glyphs()
 	a.put(diffR.X, diffR.Y, diffR.W, strings.Repeat(g.h, diffR.W), a.styles.Border)
 	contentR := core.Rect{X: diffR.X, Y: diffR.Y + 1, W: diffR.W, H: diffR.H - 1}
-	a.drawParsedPatchFile(contentR, df.files[v.prDiffFileIdx], &v.prDiffScroll)
+	a.drawParsedPatchFile(contentR, df, v.prDiffFileIdx, &v.prDiffScroll)
 }
 
-func (a *App) drawParsedPatchFile(r core.Rect, pf gitservice.ParsedPatchFile, scroll *int) {
-	if r.H <= 0 || r.W < 6 {
+func (a *App) drawParsedPatchFile(r core.Rect, df *prDiffCache, fileIdx int, scroll *int) {
+	if r.H <= 0 || r.W < 6 || df == nil || fileIdx < 0 || fileIdx >= len(df.files) {
 		return
 	}
+	pf := df.files[fileIdx]
 	if pf.Binary {
 		a.put(r.X+2, r.Y, max(0, r.W-4), "Binary file diff.", a.styles.Base.Foreground(a.palette.Muted))
 		return
 	}
-	maxNum := 1
-	for _, h := range pf.Hunks {
-		for _, ln := range h.Lines {
-			if ln.OldNum > maxNum {
-				maxNum = ln.OldNum
-			}
-			if ln.NewNum > maxNum {
-				maxNum = ln.NewNum
+	cacheKey := prPatchRowsKey{fileIdx: fileIdx, palette: a.palette, ascii: a.ascii}
+	rows, ok := df.rowCache[cacheKey]
+	if !ok {
+		maxNum := 1
+		totalLines := 0
+		for _, h := range pf.Hunks {
+			totalLines += len(h.Lines)
+			for _, ln := range h.Lines {
+				if ln.OldNum > maxNum {
+					maxNum = ln.OldNum
+				}
+				if ln.NewNum > maxNum {
+					maxNum = ln.NewNum
+				}
 			}
 		}
-	}
-	numW := max(4, len(strconv.Itoa(maxNum)))
-	blank := strings.Repeat(" ", numW)
-	path := pf.DisplayPath()
+		numW := max(4, len(strconv.Itoa(maxNum)))
+		blank := strings.Repeat(" ", numW)
+		path := pf.DisplayPath()
 
-	var rows []unifiedRow
-	for hi, h := range pf.Hunks {
-		rows = append(rows, unifiedRow{isHdr: true, hunk: hi, hdrBase: h.Header})
-		for _, ln := range h.Lines {
-			var syn []syntax.Span
-			if hl := syntax.HighlightLines(path, ln.Text); len(hl) > 0 {
-				syn = hl[0]
-			}
-			switch ln.Kind {
-			case gitservice.PatchLineDel:
-				rows = append(rows, unifiedRow{
-					gutter:   fmt.Sprintf("%*d %s - ", numW, ln.OldNum, blank),
-					gutterSt: a.styles.DiffDel,
-					baseSt:   a.styles.DiffDel,
-					codeRuns: a.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.DiffDel, tcell.ColorDefault),
-				})
-			case gitservice.PatchLineAdd:
-				rows = append(rows, unifiedRow{
-					gutter:   fmt.Sprintf("%s %*d + ", blank, numW, ln.NewNum),
-					gutterSt: a.styles.DiffAdd,
-					baseSt:   a.styles.DiffAdd,
-					codeRuns: a.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.DiffAdd, tcell.ColorDefault),
-				})
-			default:
-				rows = append(rows, unifiedRow{
-					gutter:   fmt.Sprintf("%*d %*d   ", numW, ln.OldNum, numW, ln.NewNum),
-					gutterSt: a.styles.Base.Foreground(a.palette.Disabled),
-					baseSt:   a.styles.Base,
-					codeRuns: a.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.Base, tcell.ColorDefault),
-				})
+		// Batch-highlight all hunk lines of this file in a single lexer pass.
+		var sb strings.Builder
+		for _, h := range pf.Hunks {
+			for _, ln := range h.Lines {
+				sb.WriteString(ln.Text)
+				sb.WriteByte('\n')
 			}
 		}
+		synLines := syntax.HighlightLines(path, sb.String())
+
+		rows = make([]unifiedRow, 0, totalLines+len(pf.Hunks))
+		lineIdx := 0
+		for hi, h := range pf.Hunks {
+			rows = append(rows, unifiedRow{isHdr: true, hunk: hi, hdrBase: h.Header})
+			for _, ln := range h.Lines {
+				var syn []syntax.Span
+				if lineIdx < len(synLines) {
+					syn = synLines[lineIdx]
+				}
+				lineIdx++
+				switch ln.Kind {
+				case gitservice.PatchLineDel:
+					rows = append(rows, unifiedRow{
+						gutter:   fmt.Sprintf("%*d %s - ", numW, ln.OldNum, blank),
+						gutterSt: a.styles.DiffDel,
+						baseSt:   a.styles.DiffDel,
+						codeRuns: a.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.DiffDel, tcell.ColorDefault),
+					})
+				case gitservice.PatchLineAdd:
+					rows = append(rows, unifiedRow{
+						gutter:   fmt.Sprintf("%s %*d + ", blank, numW, ln.NewNum),
+						gutterSt: a.styles.DiffAdd,
+						baseSt:   a.styles.DiffAdd,
+						codeRuns: a.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.DiffAdd, tcell.ColorDefault),
+					})
+				default:
+					rows = append(rows, unifiedRow{
+						gutter:   fmt.Sprintf("%*d %*d   ", numW, ln.OldNum, numW, ln.NewNum),
+						gutterSt: a.styles.Base.Foreground(a.palette.Disabled),
+						baseSt:   a.styles.Base,
+						codeRuns: a.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.Base, tcell.ColorDefault),
+					})
+				}
+			}
+		}
+		if df.rowCache == nil {
+			df.rowCache = map[prPatchRowsKey][]unifiedRow{}
+		}
+		if len(df.rowCache) >= 32 {
+			df.rowCache = map[prPatchRowsKey][]unifiedRow{}
+		}
+		df.rowCache[cacheKey] = rows
 	}
 	maxScr := max(0, len(rows)-r.H)
 	if *scroll > maxScr {
@@ -1457,88 +1501,90 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 		return
 	}
 
-	switch e.Str() {
-	case "1":
-		a.setWorkbenchTab(ws, v, gitTabChanges)
-		return
-	case "2":
-		a.setWorkbenchTab(ws, v, gitTabHistory)
-		return
-	case "3":
-		return
-	case "4", "i":
-		a.setWorkbenchTab(ws, v, gitTabIssues)
-		return
-	case "[":
-		a.setWorkbenchTab(ws, v, gitTabHistory)
-		return
-	case "]":
-		a.setWorkbenchTab(ws, v, gitTabIssues)
-		return
-	case "#":
-		a.openPRByNumberModal(ws, v)
-		return
-	case "/":
-		v.prSearchOn = true
-		v.prSearchInput.SetValue(v.prSearchQuery)
-		return
-	case "f":
-		nextIdx := 0
-		for i, item := range prStateTabs {
-			if item.state == curState {
-				nextIdx = (i + 1) % len(prStateTabs)
-				break
+	if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+		switch e.Str() {
+		case "1":
+			a.setWorkbenchTab(ws, v, gitTabChanges)
+			return
+		case "2":
+			a.setWorkbenchTab(ws, v, gitTabHistory)
+			return
+		case "3":
+			return
+		case "4", "i":
+			a.setWorkbenchTab(ws, v, gitTabIssues)
+			return
+		case "[":
+			a.setWorkbenchTab(ws, v, gitTabHistory)
+			return
+		case "]":
+			a.setWorkbenchTab(ws, v, gitTabIssues)
+			return
+		case "#":
+			a.openPRByNumberModal(ws, v)
+			return
+		case "/":
+			v.prSearchOn = true
+			v.prSearchInput.SetValue(v.prSearchQuery)
+			return
+		case "f":
+			nextIdx := 0
+			for i, item := range prStateTabs {
+				if item.state == curState {
+					nextIdx = (i + 1) % len(prStateTabs)
+					break
+				}
 			}
-		}
-		a.switchPRStateFilter(ws, v, prStateTabs[nextIdx].state)
-		return
-	case "C":
-		a.openCreatePRModal(ws)
-		return
-	case "d":
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-			v.prShowDiff = !v.prShowDiff
-			v.prFocusList = false
-			if v.prShowDiff {
-				a.ensurePRDiff(ws.Root, d.pr.Number)
+			a.switchPRStateFilter(ws, v, prStateTabs[nextIdx].state)
+			return
+		case "C":
+			a.openCreatePRModal(ws)
+			return
+		case "d":
+			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+				v.prShowDiff = !v.prShowDiff
+				v.prFocusList = false
+				if v.prShowDiff {
+					a.ensurePRDiff(ws.Root, d.pr.Number)
+				}
 			}
+			return
+		case "x":
+			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+				a.checkoutPRAsync(ws, d.pr.Number)
+			}
+			return
+		case "M":
+			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+				a.openMergePRModal(ws, d.pr)
+			}
+			return
+		case "R":
+			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+				a.openReviewPRModal(ws, d.pr)
+			}
+			return
+		case "a":
+			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+				a.openCommentPRModal(ws, d.pr)
+			}
+			return
+		case "X":
+			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+				a.confirmTogglePRState(ws, d.pr)
+			}
+			return
+		case "A":
+			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+				a.sendPRToAgent(d.pr)
+			}
+			return
+		case "y":
+			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil && d.pr.URL != "" {
+				a.copyToClipboard(d.pr.URL, "PR URL")
+			}
+			return
 		}
-		return
-	case "x":
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-			a.checkoutPRAsync(ws, d.pr.Number)
-		}
-		return
-	case "M":
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-			a.openMergePRModal(ws, d.pr)
-		}
-		return
-	case "R":
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-			a.openReviewPRModal(ws, d.pr)
-		}
-		return
-	case "a":
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-			a.openCommentPRModal(ws, d.pr)
-		}
-		return
-	case "X":
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-			a.confirmTogglePRState(ws, d.pr)
-		}
-		return
-	case "A":
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-			a.sendPRToAgent(d.pr)
-		}
-		return
-	case "y":
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil && d.pr.URL != "" {
-			a.copyToClipboard(d.pr.URL, "PR URL")
-		}
-		return
 	}
 
 	switch name {

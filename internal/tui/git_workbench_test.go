@@ -67,15 +67,29 @@ func TestGitWorkbenchTabsPRStateFilterDiffAndSendToAgent(t *testing.T) {
 		}
 	}
 
-	// Cycle state filter with 'f' -> Merged PRs!
+	// Toggle PR Diff view with 'd' on PR #101 and confirm row cache populates.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone))
+	app.Draw()
+	if !v.prShowDiff {
+		t.Fatal("d should toggle PR diff sub-view")
+	}
+	diffTxt := screenText(scr)
+	if !strings.Contains(diffTxt, "PR #101 CHANGED FILES (1)") || !strings.Contains(diffTxt, "func workbench()") {
+		t.Fatalf("PR diff sub-view not rendered:\n%s", diffTxt)
+	}
+	if len(st.diffs[101].rowCache) != 1 {
+		t.Fatalf("expected PR diff rowCache populated, got %d entries", len(st.diffs[101].rowCache))
+	}
+
+	// Cycle state filter with 'f' -> Merged PRs auto-selects #88 and exits diff view!
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "f", tcell.ModNone))
 	app.Draw()
-	if v.prState != gitservice.PRStateMerged {
-		t.Fatalf("expected prState=merged, got %q", v.prState)
+	if v.prState != gitservice.PRStateMerged || v.prNumber != 88 || v.prShowDiff {
+		t.Fatalf("expected merged auto-select #88: state=%q num=%d showDiff=%v", v.prState, v.prNumber, v.prShowDiff)
 	}
 	txt = screenText(scr)
-	if !strings.Contains(txt, "MERGED PULL REQUESTS (1)") || !strings.Contains(txt, "Merged perf PR") {
-		t.Fatalf("Merged PR list not rendered:\n%s", txt)
+	if !strings.Contains(txt, "MERGED PULL REQUESTS (1)") || !strings.Contains(txt, "Merged perf PR") || !strings.Contains(txt, "Merged optimization.") {
+		t.Fatalf("Merged PR list/detail not rendered:\n%s", txt)
 	}
 
 	// Cycle again -> Closed PRs!
@@ -88,18 +102,8 @@ func TestGitWorkbenchTabsPRStateFilterDiffAndSendToAgent(t *testing.T) {
 		t.Fatalf("Closed PR list not rendered:\n%s", screenText(scr))
 	}
 
-	// Toggle PR Diff view with 'd' on PR #101.
-	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone))
-	app.Draw()
-	if !v.prShowDiff {
-		t.Fatal("d should toggle PR diff sub-view")
-	}
-	diffTxt := screenText(scr)
-	if !strings.Contains(diffTxt, "PR #101 CHANGED FILES (1)") || !strings.Contains(diffTxt, "func workbench()") {
-		t.Fatalf("PR diff sub-view not rendered:\n%s", diffTxt)
-	}
-
-	// Send PR to Agent ('A') prefills Agent composer and focuses Agent input.
+	// Return to current branch PR (#101) via 'c' and Send PR to Agent ('A').
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "A", tcell.ModNone))
 	if app.focus != FocusAgentInput {
 		t.Fatalf("expected FocusAgentInput after Send to Agent, got %v", app.focus)
@@ -272,6 +276,10 @@ func TestFormModalValidationNavigationAndSubmit(t *testing.T) {
 	if !strings.Contains(screenText(scr), "Test PR Form") || !strings.Contains(screenText(scr), "[x] Draft") {
 		t.Fatalf("FormModal not rendered properly:\n%s", screenText(scr))
 	}
+	// Mouse hover/release inside FormModal must not request a redraw.
+	if dirty := app.HandleEvent(tcell.NewEventMouse(10, 10, tcell.ButtonNone, tcell.ModNone)); dirty {
+		t.Fatal("mouse hover without button press should not mark dirty")
+	}
 
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "s", tcell.ModCtrl))
 	if app.formModal != nil {
@@ -327,6 +335,21 @@ func TestGitWorkbenchChangesStageUndoAcceptFilterAndASCII(t *testing.T) {
 	drainPosts(t, app)
 	if gf, ok := ws.Review.GitFileStatus("beta.go"); !ok || !gf.Staged() {
 		t.Fatalf("expected beta.go to be staged, got %+v ok=%v", gf, ok)
+	}
+
+	// Pressing 'x' on a staged-only file must warn instead of opening a no-op discard modal.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "x", tcell.ModNone))
+	if app.modal != nil {
+		t.Fatal("expected staged-only discard to toast instead of opening confirm modal")
+	}
+	if !strings.Contains(app.toast, "unstage") {
+		t.Fatalf("expected unstage hint toast, got %q", app.toast)
+	}
+
+	// Modifier chords like Alt+c must NOT trigger bare-rune Commit modal.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModAlt))
+	if app.formModal != nil {
+		t.Fatal("Alt+c should not trigger bare 'c' Commit modal")
 	}
 
 	// Clear filter with Esc, test ASCII mode rendering across PRs and Issues tabs.

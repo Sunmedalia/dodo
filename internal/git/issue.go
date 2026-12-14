@@ -96,11 +96,11 @@ func ListIssues(ctx context.Context, dir string, opts IssueListOptions) ([]Issue
 	if limit <= 0 {
 		limit = 30
 	}
-	args := []string{"issue", "list", "--state", string(state), "--limit", strconv.Itoa(limit)}
+	args := []string{"issue", "list", "--state=" + string(state), "--limit=" + strconv.Itoa(limit)}
 	if q := strings.TrimSpace(opts.Search); q != "" {
-		args = append(args, "--search", q)
+		args = append(args, "--search="+q)
 	}
-	args = append(args, "--json", issueListFields)
+	args = append(args, "--json="+issueListFields)
 	out, err := runGH(ctx, dir, args...)
 	if err != nil {
 		return nil, err
@@ -126,10 +126,10 @@ func CreateIssue(ctx context.Context, dir string, opts CreateIssueOptions) (stri
 	if title == "" {
 		return "", errors.New("issue title is empty")
 	}
-	args := []string{"issue", "create", "--title", title, "--body", opts.Body}
+	args := []string{"issue", "create", "--title=" + title, "--body=" + opts.Body}
 	for _, lbl := range opts.Labels {
 		if l := strings.TrimSpace(lbl); l != "" {
-			args = append(args, "--label", l)
+			args = append(args, "--label="+l)
 		}
 	}
 	out, err := runGH(ctx, dir, args...)
@@ -147,7 +147,7 @@ func CommentIssue(ctx context.Context, dir string, number int, body string) erro
 	if strings.TrimSpace(body) == "" {
 		return errors.New("comment body is empty")
 	}
-	_, err := runGH(ctx, dir, "issue", "comment", strconv.Itoa(number), "--body", body)
+	_, err := runGH(ctx, dir, "issue", "comment", strconv.Itoa(number), "--body="+body)
 	return err
 }
 

@@ -15,12 +15,26 @@ import (
 
 const historyPageSize = 50
 
+type commitDiffRowsKey struct {
+	split   bool
+	palette Palette
+	ascii   bool
+}
+
 type commitCompareCache struct {
 	seq     uint64
 	loading bool
 	comp    gitservice.Comparison
 	file    *review.File
 	err     error
+
+	synReady      bool
+	oldSynLines   [][]syntax.Span
+	newSynLines   [][]syntax.Span
+	rowsCached    bool
+	rowsKey       commitDiffRowsKey
+	cachedSplit   []splitDiffRow
+	cachedUnified []unifiedRow
 }
 
 type gitHistoryState struct {
@@ -594,63 +608,116 @@ func (a *App) drawCommitDetail(ws *core.Workspace, r core.Rect, rv gitservice.Re
 		a.put(contentR.X+2, contentR.Y, max(0, contentR.W-4), "(no textual diff in this file)", a.styles.Base.Foreground(a.palette.Muted))
 		return
 	}
-	a.drawReadOnlyReviewFileDiff(contentR, cc.file, &v.histDiffScr, v.sideBySide)
+	a.drawReadOnlyReviewFileDiff(contentR, cc, &v.histDiffScr, v.sideBySide)
 }
 
 // drawReadOnlyReviewFileDiff renders a syntax-highlighted unified or split diff
-// for a historical commit file without Accept/Reject controls.
-func (a *App) drawReadOnlyReviewFileDiff(r core.Rect, f *review.File, scroll *int, wantSplit bool) {
-	oldSyn := syntax.HighlightLines(f.RelPath, f.BaseText)
-	newSyn := syntax.HighlightLines(f.RelPath, f.CurrText)
-	synAt := func(lines [][]syntax.Span, n int) []syntax.Span {
-		if n <= 0 || n-1 >= len(lines) {
-			return nil
-		}
-		return lines[n-1]
-	}
+// for a historical commit file without Accept/Reject controls, caching syntax
+// spans and built rows per (split, palette, ascii) so redraws stay O(viewportH).
+func (a *App) drawReadOnlyReviewFileDiff(r core.Rect, cc *commitCompareCache, scroll *int, wantSplit bool) {
+	f := cc.file
 	split := wantSplit && r.W >= 44
-	numW := max(4, len(fmt.Sprintf("%d", diffMaxLineNum(f))))
-	blank := strings.Repeat(" ", numW)
+	key := commitDiffRowsKey{split: split, palette: a.palette, ascii: a.ascii}
+
+	if !cc.rowsCached || cc.rowsKey != key {
+		if !cc.synReady {
+			cc.oldSynLines = syntax.HighlightLines(f.RelPath, f.BaseText)
+			cc.newSynLines = syntax.HighlightLines(f.RelPath, f.CurrText)
+			cc.synReady = true
+		}
+		synAt := func(lines [][]syntax.Span, n int) []syntax.Span {
+			if n <= 0 || n-1 >= len(lines) {
+				return nil
+			}
+			return lines[n-1]
+		}
+		numW := max(4, len(fmt.Sprintf("%d", diffMaxLineNum(f))))
+		blank := strings.Repeat(" ", numW)
+		if split {
+			rows := make([]splitDiffRow, 0, len(f.Hunks)*8)
+			for hi, h := range f.Hunks {
+				rows = append(rows, splitDiffRow{
+					isHdr:   true,
+					hunk:    hi,
+					hdrBase: fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.BaseStartLine+1, h.BaseLineCount, h.CurrStartLine+1, h.CurrLineCount),
+				})
+				for _, dr := range h.Rows {
+					sr := splitDiffRow{
+						hunk:          hi,
+						leftSt:        a.styles.Base,
+						rightSt:       a.styles.Base,
+						leftGutterSt:  a.styles.Base.Foreground(a.palette.Disabled),
+						rightGutterSt: a.styles.Base.Foreground(a.palette.Disabled),
+					}
+					if dr.OldNum > 0 {
+						sr.leftGutter = fmt.Sprintf("%*d ", numW, dr.OldNum)
+						if dr.Removed {
+							sr.leftSt = a.styles.DiffDel
+							sr.leftGutterSt = a.styles.DiffDel
+							sr.leftRuns = a.buildDiffCodeRuns(dr.OldLine, synAt(cc.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
+						} else {
+							sr.leftRuns = a.buildDiffCodeRuns(dr.OldLine, synAt(cc.oldSynLines, dr.OldNum), nil, a.styles.Base, tcell.ColorDefault)
+						}
+					}
+					if dr.NewNum > 0 {
+						sr.rightGutter = fmt.Sprintf("%*d ", numW, dr.NewNum)
+						if dr.Added {
+							sr.rightSt = a.styles.DiffAdd
+							sr.rightGutterSt = a.styles.DiffAdd
+							sr.rightRuns = a.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
+						} else {
+							sr.rightRuns = a.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault)
+						}
+					}
+					rows = append(rows, sr)
+				}
+			}
+			cc.cachedSplit = rows
+			cc.cachedUnified = nil
+		} else {
+			rows := make([]unifiedRow, 0, len(f.Hunks)*8)
+			for hi, h := range f.Hunks {
+				rows = append(rows, unifiedRow{
+					isHdr:   true,
+					hunk:    hi,
+					hdrBase: fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.BaseStartLine+1, h.BaseLineCount, h.CurrStartLine+1, h.CurrLineCount),
+				})
+				for _, dr := range h.Rows {
+					if dr.Removed {
+						rows = append(rows, unifiedRow{
+							gutter:   fmt.Sprintf("%*d %s - ", numW, dr.OldNum, blank),
+							gutterSt: a.styles.DiffDel,
+							baseSt:   a.styles.DiffDel,
+							codeRuns: a.buildDiffCodeRuns(dr.OldLine, synAt(cc.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG),
+						})
+					}
+					if dr.Added {
+						rows = append(rows, unifiedRow{
+							gutter:   fmt.Sprintf("%s %*d + ", blank, numW, dr.NewNum),
+							gutterSt: a.styles.DiffAdd,
+							baseSt:   a.styles.DiffAdd,
+							codeRuns: a.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG),
+						})
+					}
+					if !dr.Removed && !dr.Added {
+						rows = append(rows, unifiedRow{
+							gutter:   fmt.Sprintf("%*d %*d   ", numW, dr.OldNum, numW, dr.NewNum),
+							gutterSt: a.styles.Base.Foreground(a.palette.Disabled),
+							baseSt:   a.styles.Base,
+							codeRuns: a.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault),
+						})
+					}
+				}
+			}
+			cc.cachedUnified = rows
+			cc.cachedSplit = nil
+		}
+		cc.rowsKey = key
+		cc.rowsCached = true
+	}
 
 	if split {
-		var rows []splitDiffRow
-		for hi, h := range f.Hunks {
-			rows = append(rows, splitDiffRow{
-				isHdr:   true,
-				hunk:    hi,
-				hdrBase: fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.BaseStartLine+1, h.BaseLineCount, h.CurrStartLine+1, h.CurrLineCount),
-			})
-			for _, dr := range h.Rows {
-				sr := splitDiffRow{
-					hunk:          hi,
-					leftSt:        a.styles.Base,
-					rightSt:       a.styles.Base,
-					leftGutterSt:  a.styles.Base.Foreground(a.palette.Disabled),
-					rightGutterSt: a.styles.Base.Foreground(a.palette.Disabled),
-				}
-				if dr.OldNum > 0 {
-					sr.leftGutter = fmt.Sprintf("%*d ", numW, dr.OldNum)
-					if dr.Removed {
-						sr.leftSt = a.styles.DiffDel
-						sr.leftGutterSt = a.styles.DiffDel
-						sr.leftRuns = a.buildDiffCodeRuns(dr.OldLine, synAt(oldSyn, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
-					} else {
-						sr.leftRuns = a.buildDiffCodeRuns(dr.OldLine, synAt(oldSyn, dr.OldNum), nil, a.styles.Base, tcell.ColorDefault)
-					}
-				}
-				if dr.NewNum > 0 {
-					sr.rightGutter = fmt.Sprintf("%*d ", numW, dr.NewNum)
-					if dr.Added {
-						sr.rightSt = a.styles.DiffAdd
-						sr.rightGutterSt = a.styles.DiffAdd
-						sr.rightRuns = a.buildDiffCodeRuns(dr.NewLine, synAt(newSyn, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
-					} else {
-						sr.rightRuns = a.buildDiffCodeRuns(dr.NewLine, synAt(newSyn, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault)
-					}
-				}
-				rows = append(rows, sr)
-			}
-		}
+		rows := cc.cachedSplit
 		maxScr := max(0, len(rows)-r.H)
 		if *scroll > maxScr {
 			*scroll = maxScr
@@ -690,40 +757,7 @@ func (a *App) drawReadOnlyReviewFileDiff(r core.Rect, f *review.File, scroll *in
 		return
 	}
 
-	var rows []unifiedRow
-	for hi, h := range f.Hunks {
-		rows = append(rows, unifiedRow{
-			isHdr:   true,
-			hunk:    hi,
-			hdrBase: fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.BaseStartLine+1, h.BaseLineCount, h.CurrStartLine+1, h.CurrLineCount),
-		})
-		for _, dr := range h.Rows {
-			if dr.Removed {
-				rows = append(rows, unifiedRow{
-					gutter:   fmt.Sprintf("%*d %s - ", numW, dr.OldNum, blank),
-					gutterSt: a.styles.DiffDel,
-					baseSt:   a.styles.DiffDel,
-					codeRuns: a.buildDiffCodeRuns(dr.OldLine, synAt(oldSyn, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG),
-				})
-			}
-			if dr.Added {
-				rows = append(rows, unifiedRow{
-					gutter:   fmt.Sprintf("%s %*d + ", blank, numW, dr.NewNum),
-					gutterSt: a.styles.DiffAdd,
-					baseSt:   a.styles.DiffAdd,
-					codeRuns: a.buildDiffCodeRuns(dr.NewLine, synAt(newSyn, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG),
-				})
-			}
-			if !dr.Removed && !dr.Added {
-				rows = append(rows, unifiedRow{
-					gutter:   fmt.Sprintf("%*d %*d   ", numW, dr.OldNum, numW, dr.NewNum),
-					gutterSt: a.styles.Base.Foreground(a.palette.Disabled),
-					baseSt:   a.styles.Base,
-					codeRuns: a.buildDiffCodeRuns(dr.NewLine, synAt(newSyn, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault),
-				})
-			}
-		}
-	}
+	rows := cc.cachedUnified
 	maxScr := max(0, len(rows)-r.H)
 	if *scroll > maxScr {
 		*scroll = maxScr
@@ -927,44 +961,50 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 		return
 	}
 
-	switch e.Str() {
-	case "1":
-		a.setWorkbenchTab(ws, v, gitTabChanges)
-		return
-	case "2":
-		a.setWorkbenchTab(ws, v, gitTabHistory)
-		return
-	case "3":
-		a.setWorkbenchTab(ws, v, gitTabPRs)
-		return
-	case "4", "i":
-		a.setWorkbenchTab(ws, v, gitTabIssues)
-		return
-	case "[":
-		a.setWorkbenchTab(ws, v, gitTabChanges)
-		return
-	case "]":
-		a.setWorkbenchTab(ws, v, gitTabPRs)
-		return
-	case "/":
-		v.histFilterOn = true
-		v.histFilterInput.SetValue(v.histFilterQuery)
-		return
-	case "h":
-		v.histSub = historySubCommits
-		v.histFocus = 0
-		a.ensureGitHistory(ws, v)
-		return
-	case "b":
-		v.histSub = historySubBranches
-		v.histFocus = 0
-		a.ensureGitHistory(ws, v)
-		return
-	case "z":
-		v.histSub = historySubStashes
-		v.histFocus = 0
-		a.ensureGitHistory(ws, v)
-		return
+	if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+		switch e.Str() {
+		case "1":
+			a.setWorkbenchTab(ws, v, gitTabChanges)
+			return
+		case "2":
+			a.setWorkbenchTab(ws, v, gitTabHistory)
+			return
+		case "3":
+			a.setWorkbenchTab(ws, v, gitTabPRs)
+			return
+		case "4", "i":
+			a.setWorkbenchTab(ws, v, gitTabIssues)
+			return
+		case "[":
+			a.setWorkbenchTab(ws, v, gitTabChanges)
+			return
+		case "]":
+			a.setWorkbenchTab(ws, v, gitTabPRs)
+			return
+		case "/":
+			v.histFilterOn = true
+			v.histFilterInput.SetValue(v.histFilterQuery)
+			return
+		case "h":
+			if v.histSub == historySubCommits && v.histFocus > 0 {
+				v.histFocus--
+				return
+			}
+			v.histSub = historySubCommits
+			v.histFocus = 0
+			a.ensureGitHistory(ws, v)
+			return
+		case "b":
+			v.histSub = historySubBranches
+			v.histFocus = 0
+			a.ensureGitHistory(ws, v)
+			return
+		case "z":
+			v.histSub = historySubStashes
+			v.histFocus = 0
+			a.ensureGitHistory(ws, v)
+			return
+		}
 	}
 
 	if name == "escape" {

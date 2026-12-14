@@ -383,7 +383,7 @@ func (a *App) handleFormModalMouse(e *tcell.EventMouse) bool {
 		return false
 	}
 	if e.Buttons() != tcell.Button1 {
-		return true
+		return false
 	}
 	mx, my := e.Position()
 	if !fm.rect.Contains(mx, my) {
@@ -424,28 +424,33 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	if w > screenW-2 {
 		w = max(20, screenW-2)
 	}
-	// Calculate height from fields.
-	bodyH := 0
+	// Calculate height from fixed fields first, then allocate rows to multiline fields
+	// so trailing controls (e.g. Draft / Amend toggles) are never clipped on small screens.
+	fixedH := 0
 	if fm.Subtitle != "" {
-		bodyH++
+		fixedH++
 	}
-	multiRows := 5
+	multiCount := 0
 	for _, f := range fm.Fields {
-		switch f.Kind {
-		case FormFieldMultiline:
-			bodyH += 1 + multiRows + 1
-		default:
-			bodyH += 2
+		if f.Kind == FormFieldMultiline {
+			multiCount++
+			fixedH += 2 // label + spacing row
+		} else {
+			fixedH += 2
 		}
 	}
 	if fm.errMsg != "" {
-		bodyH++
+		fixedH++
 	}
-	h := bodyH + 5 // borders + title + buttons/hint
-	if h > screenH-2 {
-		multiRows = max(2, multiRows-(h-(screenH-2)))
-		h = min(screenH-2, max(10, bodyH+5))
+	multiRows := 5
+	if multiCount > 0 {
+		availForMulti := screenH - 2 - (fixedH + 5)
+		if per := availForMulti / multiCount; per < multiRows {
+			multiRows = max(2, per)
+		}
 	}
+	bodyH := fixedH + multiCount*multiRows
+	h := min(screenH-2, max(10, bodyH+5))
 	x := max(1, (screenW-w)/2)
 	y := max(1, (screenH-h)/3)
 	r := core.Rect{X: x, Y: y, W: w, H: h}
@@ -624,6 +629,12 @@ func (a *App) runCheckoutOpAsync(ws *core.Workspace, fallbackBranch, label strin
 		ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 		defer cancel()
 		opErr := finish(ctx, fallbackBranch, op)
+		// If a checkout/merge/stash operation failed after mutating the worktree
+		// (e.g. merge conflicts while HEAD did not move), refresh the diff view
+		// so conflicted files appear immediately.
+		if opErr != nil && ws.Review != nil {
+			_ = ws.Review.RefreshFromGit(ctx)
+		}
 		if bgCtx.Err() != nil {
 			return
 		}

@@ -277,4 +277,38 @@ func TestCommitAmendDiscardFileAndLogLimit(t *testing.T) {
 	if err := DiscardFile(ctx, dir, File{Path: "../escape.txt", Index: "?", Worktree: "?"}); err == nil {
 		t.Fatal("expected path escape error")
 	}
+
+	// Reject symlinked directory escape (Unix)
+	if runtime.GOOS != "windows" {
+		outside := t.TempDir()
+		secret := filepath.Join(outside, "secret.txt")
+		if err := os.WriteFile(secret, []byte("keep"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, "extlink")); err == nil {
+			if err := DiscardFile(ctx, dir, File{Path: "extlink/secret.txt", Index: "?", Worktree: "?"}); err == nil {
+				t.Fatal("expected symlink directory escape error")
+			}
+			if _, err := os.Stat(secret); err != nil {
+				t.Fatalf("external file was deleted through symlink: %v", err)
+			}
+		}
+	}
+
+	// Remote resolution: none -> error, custom -> custom, origin+custom -> origin
+	if _, err := defaultPushRemote(ctx, dir); err == nil {
+		t.Fatal("expected error when no remotes exist")
+	}
+	if _, err := Run(ctx, dir, "remote", "add", "upstream", "https://example.invalid/u.git"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := defaultPushRemote(ctx, dir); err != nil || r != "upstream" {
+		t.Fatalf("expected upstream fallback, got %q err=%v", r, err)
+	}
+	if _, err := Run(ctx, dir, "remote", "add", "origin", "https://example.invalid/o.git"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := defaultPushRemote(ctx, dir); err != nil || r != "origin" {
+		t.Fatalf("expected origin preference, got %q err=%v", r, err)
+	}
 }

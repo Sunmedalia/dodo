@@ -80,6 +80,21 @@ func TestPRWriteValidation(t *testing.T) {
 	}
 }
 
+func TestTrimTruncatedDiffBytesUTF8AndLineBoundary(t *testing.T) {
+	// Cut right inside a 3-byte Chinese rune on the second line.
+	raw := "line1\n+中文测试\n"
+	cut := []byte(raw)[:len("line1\n+")+2]
+	got := string(trimTruncatedDiffBytes(cut))
+	if got != "line1\n" {
+		t.Fatalf("expected clean line boundary %q, got %q", "line1\n", got)
+	}
+	single := []byte("+中文")[:len("+")+2]
+	gotSingle := string(trimTruncatedDiffBytes(single))
+	if gotSingle != "+" {
+		t.Fatalf("expected valid UTF-8 prefix %q, got %q", "+", gotSingle)
+	}
+}
+
 func TestIsNoPR(t *testing.T) {
 	if !isNoPR(errors.New(`gh: no pull requests found for branch "x"`)) {
 		t.Fatal("expected no-PR match")

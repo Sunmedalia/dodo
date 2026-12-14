@@ -801,64 +801,66 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 		}
 	}
 
-	switch e.Str() {
-	case "1":
-		a.setWorkbenchTab(ws, v, gitTabChanges)
-		return
-	case "2":
-		a.setWorkbenchTab(ws, v, gitTabHistory)
-		return
-	case "3", "p":
-		a.setWorkbenchTab(ws, v, gitTabPRs)
-		return
-	case "4":
-		return
-	case "[":
-		a.setWorkbenchTab(ws, v, gitTabPRs)
-		return
-	case "]":
-		a.setWorkbenchTab(ws, v, gitTabChanges)
-		return
-	case "#":
-		a.openIssueByNumberModal(ws, v)
-		return
-	case "/":
-		v.issueSearchOn = true
-		v.issueSearchInput.SetValue(v.issueSearchQuery)
-		return
-	case "f":
-		nextIdx := 0
-		for i, item := range issueStateTabs {
-			if item.state == curState {
-				nextIdx = (i + 1) % len(issueStateTabs)
-				break
+	if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+		switch e.Str() {
+		case "1":
+			a.setWorkbenchTab(ws, v, gitTabChanges)
+			return
+		case "2":
+			a.setWorkbenchTab(ws, v, gitTabHistory)
+			return
+		case "3", "p":
+			a.setWorkbenchTab(ws, v, gitTabPRs)
+			return
+		case "4":
+			return
+		case "[":
+			a.setWorkbenchTab(ws, v, gitTabPRs)
+			return
+		case "]":
+			a.setWorkbenchTab(ws, v, gitTabChanges)
+			return
+		case "#":
+			a.openIssueByNumberModal(ws, v)
+			return
+		case "/":
+			v.issueSearchOn = true
+			v.issueSearchInput.SetValue(v.issueSearchQuery)
+			return
+		case "f":
+			nextIdx := 0
+			for i, item := range issueStateTabs {
+				if item.state == curState {
+					nextIdx = (i + 1) % len(issueStateTabs)
+					break
+				}
 			}
+			a.switchIssueStateFilter(ws, v, issueStateTabs[nextIdx].state)
+			return
+		case "C":
+			a.openCreateIssueModal(ws)
+			return
+		case "a":
+			if activeIssue != nil {
+				a.openCommentIssueModal(ws, activeIssue)
+			}
+			return
+		case "X":
+			if activeIssue != nil {
+				a.confirmToggleIssueState(ws, activeIssue)
+			}
+			return
+		case "A":
+			if activeIssue != nil {
+				a.sendIssueToAgent(activeIssue)
+			}
+			return
+		case "y":
+			if activeIssue != nil && activeIssue.URL != "" {
+				a.copyToClipboard(activeIssue.URL, "Issue URL")
+			}
+			return
 		}
-		a.switchIssueStateFilter(ws, v, issueStateTabs[nextIdx].state)
-		return
-	case "C":
-		a.openCreateIssueModal(ws)
-		return
-	case "a":
-		if activeIssue != nil {
-			a.openCommentIssueModal(ws, activeIssue)
-		}
-		return
-	case "X":
-		if activeIssue != nil {
-			a.confirmToggleIssueState(ws, activeIssue)
-		}
-		return
-	case "A":
-		if activeIssue != nil {
-			a.sendIssueToAgent(activeIssue)
-		}
-		return
-	case "y":
-		if activeIssue != nil && activeIssue.URL != "" {
-			a.copyToClipboard(activeIssue.URL, "Issue URL")
-		}
-		return
 	}
 
 	switch name {

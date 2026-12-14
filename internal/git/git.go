@@ -483,7 +483,8 @@ func CommitWithOptions(ctx context.Context, root, message string, amend bool) er
 }
 
 // DiscardFile discards unstaged working-tree changes for f. For untracked files
-// it removes the file after verifying the path stays inside root.
+// it removes the file after verifying both lexical and symlink-resolved parent
+// paths stay strictly inside root.
 func DiscardFile(ctx context.Context, root string, f File) error {
 	if f.Path == "" {
 		return errors.New("empty file path")
@@ -493,12 +494,31 @@ func DiscardFile(ctx context.Context, root string, f File) error {
 		if err != nil {
 			return err
 		}
+		realRoot, err := filepath.EvalSymlinks(cleanRoot)
+		if err != nil {
+			realRoot = cleanRoot
+		}
 		target := filepath.Join(cleanRoot, filepath.FromSlash(f.Path))
 		rel, err := filepath.Rel(cleanRoot, target)
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			return errors.New("path escapes repository root")
 		}
-		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+		// Resolve symlinks on the parent directory (not target itself, so a
+		// symlink leaf inside the repo removes the symlink without following it).
+		parentDir := filepath.Dir(target)
+		realParent, err := filepath.EvalSymlinks(parentDir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		parentRel, err := filepath.Rel(realRoot, realParent)
+		if err != nil || parentRel == ".." || strings.HasPrefix(parentRel, ".."+string(os.PathSeparator)) {
+			return errors.New("path escapes repository root via symlink")
+		}
+		safeTarget := filepath.Join(realParent, filepath.Base(target))
+		if err := os.Remove(safeTarget); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
@@ -511,21 +531,64 @@ func DiscardFile(ctx context.Context, root string, f File) error {
 	return err
 }
 
-// Fetch runs `git fetch --prune`.
+func runNonInteractive(ctx context.Context, dir string, args ...string) (string, error) {
+	prefix := []string{"--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-C", dir}
+	cmd := gitCommand(ctx, append(prefix, args...)...)
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	return string(out), nil
+}
+
+func defaultPushRemote(ctx context.Context, root string) (string, error) {
+	out, err := Run(ctx, root, "remote")
+	if err != nil {
+		return "", err
+	}
+	var first string
+	for _, line := range strings.Split(out, "\n") {
+		r := strings.TrimSpace(line)
+		if r == "" {
+			continue
+		}
+		if r == "origin" {
+			return "origin", nil
+		}
+		if first == "" {
+			first = r
+		}
+	}
+	if first == "" {
+		return "", errors.New("no git remote configured")
+	}
+	return first, nil
+}
+
+// Fetch runs `git fetch --prune` non-interactively.
 func Fetch(ctx context.Context, root string) (string, error) {
-	return Run(ctx, root, "fetch", "--prune")
+	return runNonInteractive(ctx, root, "fetch", "--prune")
 }
 
-// Pull runs `git pull --ff-only` so unexpected merge conflicts do not silently
-// dirty the worktree.
+// Pull runs `git pull --ff-only` non-interactively so unexpected merge conflicts
+// do not silently dirty the worktree or hang on credential prompts.
 func Pull(ctx context.Context, root string) (string, error) {
-	return Run(ctx, root, "pull", "--ff-only")
+	return runNonInteractive(ctx, root, "pull", "--ff-only")
 }
 
-// Push runs `git push` (setting upstream to origin HEAD when setUpstream is true).
+// Push runs `git push` non-interactively (setting upstream to origin or the first
+// configured remote when setUpstream is true).
 func Push(ctx context.Context, root string, setUpstream bool) (string, error) {
 	if setUpstream {
-		return Run(ctx, root, "push", "-u", "origin", "HEAD")
+		remote, err := defaultPushRemote(ctx, root)
+		if err != nil {
+			return "", err
+		}
+		return runNonInteractive(ctx, root, "push", "-u", remote, "HEAD")
 	}
-	return Run(ctx, root, "push")
+	return runNonInteractive(ctx, root, "push")
 }

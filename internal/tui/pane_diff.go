@@ -113,23 +113,24 @@ type diffPaneView struct {
 	histDiffRect    core.Rect
 
 	// Pull Requests tab state
-	prState          gitservice.PRState // open | merged | closed | all
-	prSearchOn       bool
-	prSearchInput    TextInput
-	prSearchQuery    string
-	prFocusList      bool // true = left PR list focused, false = right PR detail focused
-	prListIdx        int
-	prListScroll     int
-	prScroll         int
-	prNumber         int // 0 = PR of the workspace's current branch
-	prShowDiff       bool
-	prDiffFileIdx    int
-	prDiffScroll     int
-	prListRect       core.Rect
-	prDetailRect     core.Rect
-	prRowsCacheKey   prRowsCacheKey
-	prRowsCacheValid bool
-	prCachedRows     []richDetailRow
+	prState           gitservice.PRState // open | merged | closed | all
+	prSearchOn        bool
+	prSearchInput     TextInput
+	prSearchQuery     string
+	prFocusList       bool // true = left PR list focused, false = right PR detail focused
+	prListIdx         int
+	prListScroll      int
+	prScroll          int
+	prNumber          int // 0 = PR of the workspace's current branch
+	prAutoSelectFirst bool
+	prShowDiff        bool
+	prDiffFileIdx     int
+	prDiffScroll      int
+	prListRect        core.Rect
+	prDetailRect      core.Rect
+	prRowsCacheKey    prRowsCacheKey
+	prRowsCacheValid  bool
+	prCachedRows      []richDetailRow
 
 	// Issues tab state
 	issueState          gitservice.IssueState // open | closed | all
@@ -1346,6 +1347,10 @@ func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.
 		return
 	}
 	gf, ok := ws.Review.GitFileStatus(f.RelPath)
+	if ok && gf.Staged() && !gf.Changed() {
+		a.Toast("File has only staged changes; press s to unstage first")
+		return
+	}
 	if !ok {
 		gf = gitservice.File{Path: f.RelPath, Index: " ", Worktree: "M"}
 	}
@@ -1535,45 +1540,47 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 		return
 	}
 
-	// Global tab switchers inside Changes tab.
-	switch e.Str() {
-	case "1":
-		a.setWorkbenchTab(ws, v, gitTabChanges)
-		return
-	case "2":
-		a.setWorkbenchTab(ws, v, gitTabHistory)
-		return
-	case "3", "p":
-		a.setWorkbenchTab(ws, v, gitTabPRs)
-		return
-	case "4", "i":
-		a.setWorkbenchTab(ws, v, gitTabIssues)
-		return
-	case "[":
-		a.setWorkbenchTab(ws, v, gitWorkbenchTab((int(v.tab)+3)%4))
-		return
-	case "]":
-		a.setWorkbenchTab(ws, v, gitWorkbenchTab((int(v.tab)+1)%4))
-		return
-	case "/":
-		v.filterActive = true
-		v.filterInput.SetValue(v.filterQuery)
-		return
-	case "c":
-		a.openCommitModal(ws)
-		return
-	case "f":
-		a.runGitSyncOp(ws, "fetch")
-		return
-	case "P":
-		a.runGitSyncOp(ws, "push")
-		return
-	case "F":
-		a.runGitSyncOp(ws, "pull")
-		return
-	case "z":
-		a.openStashPushModal(ws)
-		return
+	// Global tab switchers & bare-rune actions inside Changes tab (never match Ctrl/Alt chords).
+	if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+		switch e.Str() {
+		case "1":
+			a.setWorkbenchTab(ws, v, gitTabChanges)
+			return
+		case "2":
+			a.setWorkbenchTab(ws, v, gitTabHistory)
+			return
+		case "3", "p":
+			a.setWorkbenchTab(ws, v, gitTabPRs)
+			return
+		case "4", "i":
+			a.setWorkbenchTab(ws, v, gitTabIssues)
+			return
+		case "[":
+			a.setWorkbenchTab(ws, v, gitWorkbenchTab((int(v.tab)+3)%4))
+			return
+		case "]":
+			a.setWorkbenchTab(ws, v, gitWorkbenchTab((int(v.tab)+1)%4))
+			return
+		case "/":
+			v.filterActive = true
+			v.filterInput.SetValue(v.filterQuery)
+			return
+		case "c":
+			a.openCommitModal(ws)
+			return
+		case "f":
+			a.runGitSyncOp(ws, "fetch")
+			return
+		case "P":
+			a.runGitSyncOp(ws, "push")
+			return
+		case "F":
+			a.runGitSyncOp(ws, "pull")
+			return
+		case "z":
+			a.openStashPushModal(ws)
+			return
+		}
 	}
 
 	if name == "g" && e.Str() == "g" {
@@ -1746,6 +1753,9 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 			}
 		}
 	default:
+		if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) != 0 {
+			return
+		}
 		switch e.Str() {
 		case "H":
 			if !v.focusFiles && !v.wrap {

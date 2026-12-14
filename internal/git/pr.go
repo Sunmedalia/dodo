@@ -1,14 +1,17 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"dodo/internal/toolpath"
 )
@@ -219,11 +222,11 @@ func ListPullRequestsWithOptions(ctx context.Context, dir string, opts PRListOpt
 	if limit <= 0 {
 		limit = 30
 	}
-	args := []string{"pr", "list", "--state", string(state), "--limit", strconv.Itoa(limit)}
+	args := []string{"pr", "list", "--state=" + string(state), "--limit=" + strconv.Itoa(limit)}
 	if q := strings.TrimSpace(opts.Search); q != "" {
-		args = append(args, "--search", q)
+		args = append(args, "--search="+q)
 	}
-	args = append(args, "--json", prListFields)
+	args = append(args, "--json="+prListFields)
 	out, err := runGH(ctx, dir, args...)
 	if err != nil {
 		return nil, err
@@ -231,19 +234,65 @@ func ListPullRequestsWithOptions(ctx context.Context, dir string, opts PRListOpt
 	return parsePRList(out)
 }
 
-// PullRequestDiff returns the raw unified diff of PR number (or current branch PR if 0).
+func runGHBounded(ctx context.Context, dir string, maxBytes int, args ...string) ([]byte, bool, error) {
+	cmd, err := ghCommand(ctx, dir, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, err
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, false, err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(stdout, int64(maxBytes)+1))
+	truncated := len(data) > maxBytes
+	if truncated {
+		data = trimTruncatedDiffBytes(data[:maxBytes])
+		// Drain remaining stdout or let process exit cleanly without SIGPIPE blocking.
+		_, _ = io.Copy(io.Discard, stdout)
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return nil, false, readErr
+	}
+	if waitErr != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		return nil, false, fmt.Errorf("gh: %s", msg)
+	}
+	return data, truncated, nil
+}
+
+// trimTruncatedDiffBytes trims a truncated byte buffer back to a valid UTF-8
+// boundary (and prefers ending at a complete line) so downstream parsers and
+// renderers never see half a rune or half a diff header.
+func trimTruncatedDiffBytes(b []byte) []byte {
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	if nl := bytes.LastIndexByte(b, '\n'); nl > 0 {
+		return b[:nl+1]
+	}
+	return b
+}
+
+// PullRequestDiff returns the raw unified diff of PR number (or current branch PR if 0),
+// bounded to MaxPRDiffBytes via streaming LimitReader.
 func PullRequestDiff(ctx context.Context, dir string, number int) (string, error) {
 	args := []string{"pr", "diff"}
 	if number > 0 {
 		args = append(args, strconv.Itoa(number))
 	}
 	args = append(args, "--color=never")
-	out, err := runGH(ctx, dir, args...)
+	out, _, err := runGHBounded(ctx, dir, MaxPRDiffBytes, args...)
 	if err != nil {
 		return "", err
-	}
-	if len(out) > MaxPRDiffBytes {
-		return string(out[:MaxPRDiffBytes]), nil
 	}
 	return string(out), nil
 }
@@ -254,9 +303,9 @@ func CreatePullRequest(ctx context.Context, dir string, opts CreatePROptions) (s
 	if title == "" {
 		return "", errors.New("pull request title is empty")
 	}
-	args := []string{"pr", "create", "--title", title, "--body", opts.Body}
+	args := []string{"pr", "create", "--title=" + title, "--body=" + opts.Body}
 	if base := strings.TrimSpace(opts.Base); base != "" {
-		args = append(args, "--base", base)
+		args = append(args, "--base="+base)
 	}
 	if opts.Draft {
 		args = append(args, "--draft")
@@ -309,7 +358,7 @@ func CommentPullRequest(ctx context.Context, dir string, number int, body string
 	if strings.TrimSpace(body) == "" {
 		return errors.New("comment body is empty")
 	}
-	_, err := runGH(ctx, dir, "pr", "comment", strconv.Itoa(number), "--body", body)
+	_, err := runGH(ctx, dir, "pr", "comment", strconv.Itoa(number), "--body="+body)
 	return err
 }
 
@@ -337,7 +386,7 @@ func ReviewPullRequest(ctx context.Context, dir string, number int, action PRRev
 	}
 	args := []string{"pr", "review", strconv.Itoa(number), flag}
 	if strings.TrimSpace(body) != "" {
-		args = append(args, "--body", body)
+		args = append(args, "--body="+body)
 	}
 	_, err := runGH(ctx, dir, args...)
 	return err
