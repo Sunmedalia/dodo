@@ -362,11 +362,10 @@ func (a *App) commitCustomModel(ag *core.AgentController, pID, rawModel string) 
 	if mID == "" {
 		return fmt.Errorf("model ID cannot be empty")
 	}
+	effectivePC := a.cfg.NativeAgent.Providers[pID]
+	_, isBuiltin := config.DefaultNativeAgentProviders()[pID]
 	if err := a.persistNativeConfig(func(na *config.NativeAgentConfig) error {
-		if na.Providers == nil {
-			na.Providers = config.DefaultNativeAgentProviders()
-		}
-		pc := na.Providers[pID]
+		pc := resolveEditableProvider(na, pID, effectivePC, isBuiltin)
 		exists := false
 		for _, m := range pc.Models {
 			if strings.EqualFold(m.ID, mID) {

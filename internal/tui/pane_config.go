@@ -35,6 +35,7 @@ const (
 	configPageThinking
 	configPageAPIKeys
 	configPageEndpoints
+	configPageNewProvider
 	configPageProviderDetail
 	configPageProviderHeaders
 	configPageProviderModels
@@ -94,9 +95,29 @@ type configItem struct {
 	reset       func() // single-key Reset to Default ('r')
 }
 
+type newProviderDraft struct {
+	id                string
+	name              string
+	kind              string
+	baseURL           string
+	defaultModel      string
+	apiKey            string
+	apiKeyEnv         string
+	allowInsecureHTTP bool
+	setAsActive       bool
+}
+
+func defaultNewProviderDraft() newProviderDraft {
+	return newProviderDraft{
+		kind:        "openai-chat",
+		setAsActive: true,
+	}
+}
+
 type configPaneView struct {
 	stack              []configPageFrame
 	edit               *configInlineEdit
+	newProvider        newProviderDraft
 	modifiedOnly       bool
 	globalSearch       bool
 	remotePID          string
@@ -198,6 +219,12 @@ func (v *configPaneView) pop() bool {
 	return true
 }
 
+func (v *configPaneView) openNewProviderPage() {
+	v.modifiedOnly = false
+	v.newProvider = defaultNewProviderDraft()
+	v.push(configPageFrame{kind: configPageNewProvider})
+}
+
 func (a *App) configView(paneID int) *configPaneView {
 	v, ok := a.configViews[paneID]
 	if !ok {
@@ -242,6 +269,24 @@ func (a *App) openHooksConfigPane() {
 		v.stack = []configPageFrame{
 			{kind: configPageRoot},
 			{kind: configPageHooks},
+		}
+	}
+	a.SyncFocusWithActivePane()
+}
+
+func (a *App) openNewProviderConfigPane() {
+	p := a.focusKind(core.PaneConfig)
+	a.initConfigPane(p)
+	if p != nil {
+		v := a.configView(p.ID)
+		v.edit = nil
+		v.globalSearch = false
+		v.modifiedOnly = false
+		v.newProvider = defaultNewProviderDraft()
+		v.stack = []configPageFrame{
+			{kind: configPageRoot},
+			{kind: configPageEndpoints},
+			{kind: configPageNewProvider},
 		}
 	}
 	a.SyncFocusWithActivePane()
@@ -440,7 +485,9 @@ func (f configPageFrame) title() string {
 	case configPageAPIKeys:
 		return "API Keys & Secrets"
 	case configPageEndpoints:
-		return "Endpoints & Providers"
+		return "Providers & Custom Endpoints"
+	case configPageNewProvider:
+		return "New Custom Provider"
 	case configPageProviderDetail:
 		return fallback(f.providerID, "Provider")
 	case configPageProviderHeaders:
@@ -531,9 +578,42 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		return choicesToConfigItems(choices, "Display")
 	case configPageModel:
 		choices, _, activePID := a.buildModelChoices(ag, v.remotePID, v.remoteModels)
-		items := choicesToConfigItems(choices, "Model")
 		targetPID := fallback(activePID, "anthropic")
+		navGlyph := a.navGlyph()
+		items := []configItem{
+			{
+				id:         "model.addProvider",
+				category:   "Model",
+				label:      "+ Add Custom Provider…",
+				detail:     "Configure a custom LLM provider (BaseURL, protocol, API key, model)",
+				badge:      "Add " + navGlyph,
+				badgeStyle: "accent",
+				keywords:   "add new custom provider endpoint baseurl api openai anthropic gemini openrouter vllm proxy",
+				action:     func() { v.openNewProviderPage() },
+			},
+			{
+				id:         "model.manageProviders",
+				category:   "Model",
+				label:      "Manage Providers & Custom Endpoints…",
+				detail:     "Edit BaseURL, protocol, API keys, headers & custom providers",
+				badge:      "Providers " + navGlyph,
+				badgeStyle: "muted",
+				keywords:   "manage providers endpoints custom baseurl headers api key",
+				action:     func() { v.push(configPageFrame{kind: configPageEndpoints}) },
+			},
+		}
+		items = append(items, choicesToConfigItems(choices, "Model")...)
 		items = append(items,
+			configItem{
+				id:         "model.custom",
+				category:   "Model",
+				label:      "+ Enter custom model ID…",
+				detail:     "Choose any provider and add/switch to a custom model ID",
+				badge:      "Custom",
+				badgeStyle: "accent",
+				keywords:   "custom model id provider",
+				action:     func() { a.openCustomModelProviderPicker(v, ag, targetPID) },
+			},
 			configItem{
 				id:         "model.fetchLive",
 				category:   "Model",
@@ -543,21 +623,25 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 				badgeStyle: "accent",
 				action:     func() { a.fetchConfigPaneModels(paneID, targetPID) },
 			},
-			configItem{
-				id:         "model.custom",
-				category:   "Model",
-				label:      "+ Enter custom model ID…",
-				detail:     "Add and switch to any model ID for " + targetPID,
-				badge:      "Custom",
-				badgeStyle: "accent",
-				action:     func() { a.startConfigCustomModelEdit(v, ag, targetPID) },
-			},
 		)
 		return items
 	case configPageAPIKeys:
-		return a.buildAPIKeysConfigItems(v)
+		items := a.buildAPIKeysConfigItems(v)
+		items = append(items, configItem{
+			id:         "apikey.addProvider",
+			category:   "Secrets",
+			label:      "+ Add Custom Provider…",
+			detail:     "Configure a custom LLM provider with its own BaseURL, protocol & API key",
+			badge:      "Add " + a.navGlyph(),
+			badgeStyle: "accent",
+			keywords:   "add custom provider api key secret endpoint",
+			action:     func() { v.openNewProviderPage() },
+		})
+		return items
 	case configPageEndpoints:
 		return a.buildEndpointsConfigItems(v)
+	case configPageNewProvider:
+		return a.buildNewProviderConfigItems(v, ag)
 	case configPageProviderDetail:
 		return a.buildProviderDetailConfigItems(v, paneID, cur.providerID, ag)
 	case configPageProviderHeaders:
@@ -616,6 +700,9 @@ func choicesToConfigItems(choices []pickerChoice, category string) []configItem 
 }
 
 func (a *App) startConfigCustomModelEdit(v *configPaneView, ag *core.AgentController, pID string) {
+	if v != nil {
+		v.current().filtering = false
+	}
 	v.startEdit(&configInlineEdit{
 		title:       "Custom Model ID (" + pID + ")",
 		placeholder: "e.g. deepseek-reasoner, claude-opus-4-6, qwen3:32b…",

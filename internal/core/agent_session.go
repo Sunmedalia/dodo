@@ -850,7 +850,7 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 		return fmt.Errorf("unavailable model or provider")
 	}
 	key, _ := config.ResolveProviderAPIKey(providerID, pc, a.cfg.AgentSecrets)
-	prov, err := a.providerFactory(providerID, pc, key, "")
+	prov, err := a.providerFactory(providerID, config.ExpandProviderConfigHeaders(pc, a.cfg.AgentSecrets), key, "")
 	if err != nil {
 		a.mu.Unlock()
 		return err

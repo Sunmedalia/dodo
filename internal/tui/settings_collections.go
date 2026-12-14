@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -17,16 +18,75 @@ import (
 
 // --- Providers / Endpoints / Headers / Models ---
 
+func validateCustomProviderID(raw string, existing map[string]config.LLMProviderConfig) (string, error) {
+	pID := strings.TrimSpace(raw)
+	if pID == "" {
+		return "", fmt.Errorf("Provider ID is required")
+	}
+	if strings.ContainsAny(pID, " \t\r\n\x00/\\{}$") {
+		return "", fmt.Errorf("Provider ID cannot contain spaces, slashes, or braces")
+	}
+	for k := range existing {
+		if strings.EqualFold(k, pID) {
+			return "", fmt.Errorf("provider %q already exists", k)
+		}
+	}
+	for k := range config.DefaultNativeAgentProviders() {
+		if strings.EqualFold(k, pID) {
+			return "", fmt.Errorf("provider %q already exists (built-in)", k)
+		}
+	}
+	return pID, nil
+}
+
+func validateDraftBaseURLSyntax(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("Base URL is required")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return nil, fmt.Errorf("must be a valid http(s):// URL without credentials or fragments")
+	}
+	if port := u.Port(); port != "" {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("invalid port %q", port)
+		}
+	}
+	return u, nil
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
 func (a *App) buildEndpointsConfigItems(v *configPaneView) []configItem {
 	navGlyph := a.navGlyph()
 	providers := a.cfg.NativeAgent.Providers
 	if len(providers) == 0 {
 		providers = config.DefaultNativeAgentProviders()
 	}
-	var items []configItem
+	defaults := config.DefaultNativeAgentProviders()
+	items := []configItem{
+		{
+			id:         "provider.add",
+			category:   "Providers",
+			label:      "+ Add Custom Provider…",
+			detail:     "Create a custom LLM provider (ID, protocol, BaseURL, API key, default model)",
+			badge:      "Add " + navGlyph,
+			badgeStyle: "accent",
+			keywords:   "add new custom provider endpoint baseurl api openai anthropic gemini openrouter vllm proxy llm",
+			action: func() {
+				v.openNewProviderPage()
+			},
+		},
+	}
 	for _, pid := range config.SortedProviderIDs(providers) {
 		pID := pid
 		pc := providers[pid]
+		_, isBuiltin := defaults[pID]
 		badge := pc.Kind
 		bStyle := "muted"
 		if pc.Disabled {
@@ -35,82 +95,385 @@ func (a *App) buildEndpointsConfigItems(v *configPaneView) []configItem {
 		} else if pc.AllowInsecureHTTP {
 			badge = pc.Kind + " · http"
 			bStyle = "warning"
+		} else if !isBuiltin {
+			badge = "custom · " + pc.Kind
+			bStyle = "accent"
 		}
 		detail := fallback(pc.BaseURL, "(default endpoint)")
+		if _, keySrc := config.ResolveProviderAPIKey(pID, pc, a.cfg.AgentSecrets); keySrc != "" {
+			detail += " · key: " + keySrc
+		}
 		if len(pc.Headers) > 0 {
 			detail += fmt.Sprintf(" · %d header(s)", len(pc.Headers))
 		}
+		kw := "provider endpoint baseurl model header api key " + pID + " " + pc.Kind + " " + pc.Name
+		if !isBuiltin {
+			kw += " custom"
+		}
 		items = append(items, configItem{
 			id:         "provider." + pID,
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      pID,
 			detail:     detail,
 			badge:      badge + " " + navGlyph,
 			badgeStyle: bStyle,
-			keywords:   "provider endpoint baseurl model header " + pID + " " + pc.Kind,
+			keywords:   kw,
 			action: func() {
 				v.push(configPageFrame{kind: configPageProviderDetail, providerID: pID})
 			},
 		})
 	}
-	items = append(items, configItem{
-		id:         "provider.add",
-		category:   "Endpoints",
-		label:      "+ Add Custom Provider…",
-		detail:     "Format: <id> <kind:openai-chat|openai-responses|anthropic|gemini> <baseURL> [defaultModel]",
-		badge:      "Add",
-		badgeStyle: "accent",
-		action: func() {
-			v.startEdit(&configInlineEdit{
-				title:       "Add Custom LLM Provider",
-				placeholder: "e.g. openrouter openai-chat https://openrouter.ai/api/v1 anthropic/claude-sonnet-4",
-				onSubmit: func(raw string) bool {
-					fields, err := splitCommandArgs(raw)
-					if err != nil {
-						v.setEditError(err.Error())
-						return false
-					}
-					if len(fields) < 3 {
-						v.setEditError("Format: <id> <kind> <baseURL> [defaultModel]")
-						return false
-					}
-					pID := strings.TrimSpace(fields[0])
-					kind := strings.ToLower(strings.TrimSpace(fields[1]))
-					baseURL := strings.TrimSpace(fields[2])
-					defModel := ""
-					if len(fields) >= 4 {
-						defModel = strings.TrimSpace(fields[3])
-					}
-					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-						if c.Providers == nil {
-							c.Providers = config.DefaultNativeAgentProviders()
-						}
-						if _, exists := c.Providers[pID]; exists {
-							return fmt.Errorf("provider %q already exists", pID)
-						}
-						pc := config.LLMProviderConfig{
-							Kind:         kind,
-							Name:         pID,
-							BaseURL:      baseURL,
-							DefaultModel: defModel,
-						}
-						if defModel != "" {
-							pc.Models = []config.ModelConfig{{ID: defModel}}
-						}
-						c.Providers[pID] = pc
-						return nil
-					}); err != nil {
-						v.setEditError(err.Error())
-						a.Toast("Add provider failed: " + err.Error())
-						return false
-					}
-					a.Toast("Added provider: " + pID)
-					return true
-				},
-			})
-		},
-	})
 	return items
+}
+
+func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentController) []configItem {
+	d := &v.newProvider
+	if d.kind == "" {
+		d.kind = "openai-chat"
+	}
+	providers := a.cfg.NativeAgent.Providers
+	if len(providers) == 0 {
+		providers = config.DefaultNativeAgentProviders()
+	}
+
+	idBadge, idStyle := "required", "warning"
+	if strings.TrimSpace(d.id) != "" {
+		idBadge, idStyle = strings.TrimSpace(d.id), "accent"
+	}
+	urlBadge, urlStyle := "required", "warning"
+	urlDetail := "API endpoint URL (e.g. https://openrouter.ai/api/v1, https://api.example.com/v1)"
+	if strings.TrimSpace(d.baseURL) != "" {
+		urlBadge, urlStyle = "Edit", "accent"
+		urlDetail = strings.TrimSpace(d.baseURL) + " · Enter to edit"
+	}
+	keyBadge, keyStyle := "(optional)", "muted"
+	if strings.TrimSpace(d.apiKey) != "" {
+		keyBadge, keyStyle = "set", "success"
+	}
+
+	canCreate := strings.TrimSpace(d.id) != "" && strings.TrimSpace(d.baseURL) != ""
+	needsInsecureHTTP := false
+	if strings.TrimSpace(d.baseURL) != "" && !d.allowInsecureHTTP {
+		if u, err := validateDraftBaseURLSyntax(d.baseURL); err == nil && u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+			needsInsecureHTTP = true
+		}
+	}
+	createBadge, createStyle := "Fill ID & URL", "warning"
+	createDetail := "Enter Provider ID and Base URL above, then press Enter to create"
+	if canCreate && needsInsecureHTTP {
+		createBadge, createStyle = "Enable HTTP", "warning"
+		createDetail = "Enable 'Allow Insecure HTTP (LAN)' above to create a plain http:// LAN endpoint"
+	} else if canCreate {
+		createBadge, createStyle = "Create", "success"
+		createDetail = fmt.Sprintf("Save %s (%s → %s)", strings.TrimSpace(d.id), d.kind, strings.TrimSpace(d.baseURL))
+		if strings.TrimSpace(d.defaultModel) != "" {
+			createDetail += " · model: " + strings.TrimSpace(d.defaultModel)
+		}
+	}
+
+	return []configItem{
+		{
+			id:         "newProvider.id",
+			category:   "Providers",
+			label:      "Provider ID",
+			detail:     "Unique identifier (e.g. openrouter, siliconflow, vllm, my-api)",
+			badge:      idBadge,
+			badgeStyle: idStyle,
+			action: func() {
+				v.startEdit(&configInlineEdit{
+					title:       "Custom Provider ID",
+					placeholder: "e.g. openrouter, siliconflow, vllm, my-proxy",
+					value:       d.id,
+					onSubmit: func(raw string) bool {
+						pID, err := validateCustomProviderID(raw, providers)
+						if err != nil {
+							v.setEditError(err.Error())
+							return false
+						}
+						d.id = pID
+						return true
+					},
+				})
+			},
+		},
+		{
+			id:         "newProvider.kind",
+			category:   "Providers",
+			label:      "Protocol Kind",
+			detail:     "Wire protocol: openai-chat ↔ openai-responses ↔ anthropic ↔ gemini",
+			badge:      d.kind,
+			badgeStyle: "accent",
+			action: func() {
+				kinds := []string{"openai-chat", "openai-responses", "anthropic", "gemini"}
+				next := kinds[0]
+				for i, k := range kinds {
+					if strings.EqualFold(d.kind, k) {
+						next = kinds[(i+1)%len(kinds)]
+						break
+					}
+				}
+				d.kind = next
+				a.Toast("Protocol kind: " + next)
+			},
+		},
+		{
+			id:         "newProvider.baseURL",
+			category:   "Providers",
+			label:      "Base URL",
+			detail:     urlDetail,
+			badge:      urlBadge,
+			badgeStyle: urlStyle,
+			action: func() {
+				v.startEdit(&configInlineEdit{
+					title:       "Custom Provider Base URL",
+					placeholder: "e.g. https://openrouter.ai/api/v1 or http://192.168.1.10:8000/v1",
+					value:       d.baseURL,
+					onSubmit: func(raw string) bool {
+						val := strings.TrimSpace(raw)
+						u, err := validateDraftBaseURLSyntax(val)
+						if err != nil {
+							v.setEditError(err.Error())
+							return false
+						}
+						d.baseURL = val
+						if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) && !d.allowInsecureHTTP {
+							a.Toast("Tip: enable 'Allow Insecure HTTP (LAN)' below for plain http:// LAN endpoints")
+						}
+						return true
+					},
+				})
+			},
+		},
+		{
+			id:         "newProvider.defaultModel",
+			category:   "Providers",
+			label:      "Default Model",
+			detail:     "Model ID to use (e.g. anthropic/claude-sonnet-4, gpt-4o, qwen3:32b)",
+			badge:      fallback(strings.TrimSpace(d.defaultModel), "(optional)"),
+			badgeStyle: "accent",
+			action: func() {
+				v.startEdit(&configInlineEdit{
+					title:       "Default Model ID",
+					placeholder: "e.g. anthropic/claude-sonnet-4, deepseek-chat, qwen3:32b",
+					value:       d.defaultModel,
+					onSubmit: func(raw string) bool {
+						d.defaultModel = strings.TrimSpace(raw)
+						return true
+					},
+				})
+			},
+		},
+		{
+			id:         "newProvider.apiKey",
+			category:   "Providers",
+			label:      "API Key (Secret)",
+			detail:     "Saved securely to 0600 secrets store (leave empty for local/keyless endpoints)",
+			badge:      keyBadge,
+			badgeStyle: keyStyle,
+			action: func() {
+				v.startEdit(&configInlineEdit{
+					title:       "Custom Provider API Key",
+					placeholder: "Paste API key (empty clears)…",
+					value:       d.apiKey,
+					secret:      true,
+					onSubmit: func(raw string) bool {
+						d.apiKey = strings.TrimSpace(raw)
+						return true
+					},
+				})
+			},
+		},
+		{
+			id:         "newProvider.apiKeyEnv",
+			category:   "Providers",
+			label:      "API Key Env Variable",
+			detail:     "Optional env var checked before stored secret (e.g. OPENROUTER_API_KEY)",
+			badge:      fallback(strings.TrimSpace(d.apiKeyEnv), "(none)"),
+			badgeStyle: "muted",
+			action: func() {
+				v.startEdit(&configInlineEdit{
+					title:       "API Key Env Variable",
+					placeholder: "e.g. OPENROUTER_API_KEY (optional)",
+					value:       d.apiKeyEnv,
+					onSubmit: func(raw string) bool {
+						val := strings.TrimSpace(raw)
+						if val != "" && strings.ContainsAny(val, "=\x00 \t\r\n") {
+							v.setEditError("Invalid env var name (no spaces or '=')")
+							return false
+						}
+						d.apiKeyEnv = val
+						return true
+					},
+				})
+			},
+		},
+		{
+			id:         "newProvider.name",
+			category:   "Providers",
+			label:      "Display Name",
+			detail:     "Optional friendly label shown in pickers (defaults to Provider ID)",
+			badge:      fallback(strings.TrimSpace(d.name), fallback(strings.TrimSpace(d.id), "(auto)")),
+			badgeStyle: "muted",
+			action: func() {
+				v.startEdit(&configInlineEdit{
+					title:       "Display Name",
+					placeholder: "e.g. OpenRouter, Local vLLM (optional)",
+					value:       d.name,
+					onSubmit: func(raw string) bool {
+						d.name = strings.TrimSpace(raw)
+						return true
+					},
+				})
+			},
+		},
+		{
+			id:         "newProvider.allowInsecureHTTP",
+			category:   "Providers",
+			label:      "Allow Insecure HTTP (LAN)",
+			detail:     "Permit plain http:// for trusted private LAN endpoints (never remote internet)",
+			badge:      boolBadge(d.allowInsecureHTTP),
+			badgeStyle: boolBadgeStyle(d.allowInsecureHTTP),
+			action: func() {
+				d.allowInsecureHTTP = !d.allowInsecureHTTP
+			},
+		},
+		{
+			id:         "newProvider.setAsActive",
+			category:   "Providers",
+			label:      "Set as Active Provider",
+			detail:     "Switch Dodo Agent to this provider & default model immediately on create",
+			badge:      boolBadge(d.setAsActive),
+			badgeStyle: boolBadgeStyle(d.setAsActive),
+			action: func() {
+				d.setAsActive = !d.setAsActive
+			},
+		},
+		{
+			id:         "newProvider.create",
+			category:   "Providers",
+			label:      "✓ Create Custom Provider",
+			detail:     createDetail,
+			badge:      createBadge,
+			badgeStyle: createStyle,
+			action: func() {
+				pID, err := validateCustomProviderID(d.id, a.cfg.NativeAgent.Providers)
+				if err != nil {
+					a.Toast(err.Error())
+					return
+				}
+				baseURL := strings.TrimSpace(d.baseURL)
+				if baseURL == "" {
+					a.Toast("Base URL is required")
+					return
+				}
+				if _, err := validateDraftBaseURLSyntax(baseURL); err != nil {
+					a.Toast("Base URL: " + err.Error())
+					return
+				}
+				kind := strings.ToLower(strings.TrimSpace(d.kind))
+				if !config.ValidProviderKind(kind) {
+					kind = "openai-chat"
+				}
+				defModel := strings.TrimSpace(d.defaultModel)
+				dispName := strings.TrimSpace(d.name)
+				if dispName == "" {
+					dispName = pID
+				}
+				apiKeyEnv := strings.TrimSpace(d.apiKeyEnv)
+				apiKey := strings.TrimSpace(d.apiKey)
+				allowHTTP := d.allowInsecureHTTP
+				activate := d.setAsActive
+
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+					if c.Providers == nil {
+						c.Providers = map[string]config.LLMProviderConfig{}
+					}
+					if _, err := validateCustomProviderID(pID, c.Providers); err != nil {
+						return err
+					}
+					pc := config.LLMProviderConfig{
+						Kind:              kind,
+						Name:              dispName,
+						BaseURL:           baseURL,
+						APIKeyEnv:         apiKeyEnv,
+						DefaultModel:      defModel,
+						AllowInsecureHTTP: allowHTTP,
+					}
+					if defModel != "" {
+						pc.Models = []config.ModelConfig{{ID: defModel}}
+					}
+					c.Providers[pID] = pc
+					if activate {
+						c.DefaultProvider = pID
+						c.DefaultModel = defModel
+					}
+					return nil
+				}); err != nil {
+					a.Toast("Create provider failed: " + err.Error())
+					return
+				}
+
+				secretErr := error(nil)
+				if apiKey != "" {
+					secretErr = a.persistAgentSecrets(func(secrets map[string]string) error {
+						secrets[pID] = apiKey
+						return nil
+					})
+				}
+
+				var activateErr error
+				if activate && ag != nil && defModel != "" {
+					activateErr = ag.SetNativeProviderModel(pID, defModel)
+				}
+
+				// Replace the New Custom Provider page with the created provider's detail page.
+				v.newProvider = defaultNewProviderDraft()
+				v.edit = nil
+				if len(v.stack) > 0 {
+					v.stack[len(v.stack)-1] = configPageFrame{kind: configPageProviderDetail, providerID: pID}
+				} else {
+					v.push(configPageFrame{kind: configPageProviderDetail, providerID: pID})
+				}
+
+				if secretErr != nil {
+					a.Toast(fmt.Sprintf("Created provider %s, but saving API key failed: %v", pID, secretErr))
+				} else if activateErr != nil {
+					a.Toast(fmt.Sprintf("Created provider %s (live switch skipped: %v)", pID, activateErr))
+				} else if activate && defModel != "" {
+					a.Toast(fmt.Sprintf("Created & activated provider: %s / %s", pID, defModel))
+				} else if activate && defModel == "" {
+					a.Toast("Created provider " + pID + " — set Default Model or Fetch Live Models to start using it")
+				} else {
+					a.Toast("Created custom provider: " + pID)
+				}
+			},
+		},
+	}
+}
+
+func cloneProviderConfig(pc config.LLMProviderConfig) config.LLMProviderConfig {
+	out := pc
+	if pc.Models != nil {
+		out.Models = append([]config.ModelConfig(nil), pc.Models...)
+	}
+	if pc.Headers != nil {
+		out.Headers = make(map[string]string, len(pc.Headers))
+		for k, v := range pc.Headers {
+			out.Headers[k] = v
+		}
+	}
+	return out
+}
+
+func resolveEditableProvider(c *config.NativeAgentConfig, pID string, fallbackCfg config.LLMProviderConfig, isBuiltin bool) config.LLMProviderConfig {
+	if c.Providers == nil {
+		c.Providers = map[string]config.LLMProviderConfig{}
+	}
+	cur, exists := c.Providers[pID]
+	if !exists && !isBuiltin {
+		cur = cloneProviderConfig(fallbackCfg)
+	}
+	return cur
 }
 
 func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID string, ag *core.AgentController) []configItem {
@@ -126,10 +489,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 	_, isBuiltin := config.DefaultNativeAgentProviders()[pID]
 	updateProv := func(mutate func(*config.LLMProviderConfig) error) error {
 		return a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-			if c.Providers == nil {
-				c.Providers = config.DefaultNativeAgentProviders()
-			}
-			cur := c.Providers[pID]
+			cur := resolveEditableProvider(c, pID, pc, isBuiltin)
 			if err := mutate(&cur); err != nil {
 				return err
 			}
@@ -139,10 +499,33 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 	}
 
 	// Keep item 0 as "Base URL" for backward compatibility with navigation tests.
+	_, keySrc := config.ResolveProviderAPIKey(pID, pc, a.cfg.AgentSecrets)
+	keyBadge, keyStyle := "missing", "muted"
+	keyDetail := "Saved in 0600 secrets store · Enter to set or clear"
+	if keySrc != "" {
+		keyBadge, keyStyle = keySrc, "success"
+		if keySrc == "secrets" && a.cfg.SecretBackend == "keychain" {
+			keyBadge = "keychain"
+		}
+		if strings.HasPrefix(keySrc, "env:") && strings.TrimSpace(a.cfg.AgentSecrets[pID]) != "" {
+			keyDetail = "Env overrides stored secret · Enter to edit stored secret"
+		}
+	} else if pID == "ollama" {
+		keyBadge, keyStyle = "local", "accent"
+	}
+
+	activePID, _, _ := config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
+	if ag != nil {
+		if sp := ag.Snapshot().ProviderID; sp != "" {
+			activePID = sp
+		}
+	}
+	isActiveProvider := activePID == pID && !pc.Disabled
+
 	items := []configItem{
 		{
 			id:         "provider." + pID + ".baseURL",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "Base URL",
 			detail:     fallback(pc.BaseURL, "(default)") + " · Enter to edit",
 			badge:      "Edit",
@@ -166,8 +549,110 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			},
 		},
 		{
+			id:         "provider." + pID + ".apiKey",
+			category:   "Providers",
+			label:      "API Key (Secret)",
+			detail:     keyDetail,
+			badge:      keyBadge,
+			badgeStyle: keyStyle,
+			action: func() {
+				v.startEdit(&configInlineEdit{
+					title:       "API Key for " + pID,
+					placeholder: "Paste API key (empty clears saved key)…",
+					secret:      true,
+					onSubmit: func(raw string) bool {
+						key := strings.TrimSpace(raw)
+						if err := a.persistAgentSecrets(func(secrets map[string]string) error {
+							if key == "" {
+								delete(secrets, pID)
+							} else {
+								secrets[pID] = key
+							}
+							return nil
+						}); err != nil {
+							v.setEditError(err.Error())
+							a.Toast("Save key failed: " + err.Error())
+							return false
+						}
+						if key == "" {
+							a.Toast("Cleared saved API key for " + pID)
+						} else {
+							a.Toast("Saved API key for " + pID + " (applied live)")
+						}
+						return true
+					},
+				})
+			},
+		},
+		{
+			id:         "provider." + pID + ".setActive",
+			category:   "Providers",
+			label:      "Use as Active Provider",
+			detail:     "Switch Dodo Agent to " + pID + " (uses default model or first configured model)",
+			badge:      boolBadge(isActiveProvider),
+			badgeStyle: boolBadgeStyle(isActiveProvider),
+			action: func() {
+				if pc.Disabled {
+					a.Toast("Enable provider " + pID + " first")
+					return
+				}
+				targetModel := strings.TrimSpace(pc.DefaultModel)
+				if targetModel == "" && len(pc.Models) > 0 {
+					targetModel = strings.TrimSpace(pc.Models[0].ID)
+				}
+				if targetModel == "" {
+					if cat := catalogModelsForProvider(pID, pc.Kind); len(cat) > 0 {
+						targetModel = cat[0]
+					}
+				}
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+					c.DefaultProvider = pID
+					c.DefaultModel = targetModel
+					return nil
+				}); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				if ag != nil && targetModel != "" {
+					if err := ag.SetNativeProviderModel(pID, targetModel); err != nil {
+						a.Toast(err.Error())
+						return
+					}
+				}
+				if targetModel != "" {
+					a.Toast(fmt.Sprintf("Active provider: %s / %s", pID, targetModel))
+				} else {
+					a.Toast("Active provider: " + pID + " (set a Default Model or Custom Model ID)")
+				}
+			},
+		},
+		{
+			id:         "provider." + pID + ".name",
+			category:   "Providers",
+			label:      "Display Name",
+			detail:     "Friendly name shown in pickers",
+			badge:      pc.EffectiveName(pID),
+			badgeStyle: "muted",
+			action: func() {
+				v.startEdit(&configInlineEdit{
+					title:       pID + " Display Name",
+					placeholder: "e.g. OpenRouter, Local vLLM",
+					value:       pc.Name,
+					onSubmit: func(raw string) bool {
+						val := strings.TrimSpace(raw)
+						if err := updateProv(func(p *config.LLMProviderConfig) error { p.Name = val; return nil }); err != nil {
+							v.setEditError(err.Error())
+							return false
+						}
+						a.Toast("Updated " + pID + " display name")
+						return true
+					},
+				})
+			},
+		},
+		{
 			id:         "provider." + pID + ".allowInsecureHTTP",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "Allow Insecure HTTP (LAN)",
 			detail:     "Permit plain http:// for trusted private LAN endpoints (never remote internet)",
 			badge:      boolBadge(pc.AllowInsecureHTTP),
@@ -183,7 +668,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".enabled",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "Provider Enabled",
 			detail:     "Enable or disable this provider in model pickers & auto-selection",
 			badge:      boolBadge(!pc.Disabled),
@@ -199,7 +684,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".kind",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "Protocol Kind",
 			detail:     "Wire protocol: anthropic ↔ openai-chat ↔ openai-responses ↔ gemini",
 			badge:      fallback(pc.Kind, "openai-chat"),
@@ -222,7 +707,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".apiKeyEnv",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "API Key Env Variable",
 			detail:     "Environment variable name checked before stored secrets",
 			badge:      fallback(pc.APIKeyEnv, "(none)"),
@@ -246,7 +731,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".defaultModel",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "Default Model",
 			detail:     "Default model ID when this provider is selected",
 			badge:      fallback(pc.DefaultModel, "(unset)"),
@@ -258,9 +743,23 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 					value:       pc.DefaultModel,
 					onSubmit: func(raw string) bool {
 						val := strings.TrimSpace(raw)
-						if err := updateProv(func(p *config.LLMProviderConfig) error { p.DefaultModel = val; return nil }); err != nil {
+						if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+							cur := resolveEditableProvider(c, pID, pc, isBuiltin)
+							cur.DefaultModel = val
+							c.Providers[pID] = cur
+							if c.DefaultProvider == pID {
+								c.DefaultModel = val
+							}
+							return nil
+						}); err != nil {
 							v.setEditError(err.Error())
 							return false
+						}
+						if isActiveProvider && ag != nil && val != "" {
+							if err := ag.SetNativeProviderModel(pID, val); err != nil {
+								a.Toast(fmt.Sprintf("Updated %s defaultModel (live switch skipped: %v)", pID, err))
+								return true
+							}
 						}
 						a.Toast("Updated " + pID + " defaultModel")
 						return true
@@ -270,7 +769,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".timeoutSec",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "HTTP Timeout (sec)",
 			detail:     "0 = default 180s (10..600s)",
 			badge:      fmt.Sprintf("%ds", pc.EffectiveTimeoutSec()),
@@ -298,7 +797,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".contextWindow",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "Provider Context Window / Max Output",
 			detail:     fmt.Sprintf("Context=%s · MaxOut=%s (Enter sets '<ctx> <maxOut>', 0=default)", formatOptionalTokens(pc.ContextWindow), formatOptionalTokens(pc.MaxOutputTokens)),
 			badge:      formatOptionalTokens(pc.ContextWindow),
@@ -343,7 +842,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".headers",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "Custom HTTP Headers",
 			detail:     "Supports ${env:VAR} and ${secret:KEY} expansion (e.g. Authorization, x-api-key)",
 			badge:      fmt.Sprintf("%d header(s) %s", len(pc.Headers), navGlyph),
@@ -352,7 +851,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".models",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "Configured Models",
 			detail:     "Add, edit context/output limits, or remove per-provider models",
 			badge:      fmt.Sprintf("%d model(s) %s", len(pc.Models), navGlyph),
@@ -361,7 +860,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".customModel",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "+ Set Custom Model ID…",
 			detail:     "Add & switch to any model ID for " + pID,
 			badge:      "Custom",
@@ -370,7 +869,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 		},
 		{
 			id:         "provider." + pID + ".fetch",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "↻ Fetch Live Models…",
 			detail:     "Query " + pID + " /models endpoint and jump to Model picker",
 			badge:      "Live",
@@ -384,7 +883,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 	if !isBuiltin {
 		items = append(items, configItem{
 			id:         "provider." + pID + ".delete",
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      "× Delete Custom Provider…",
 			detail:     "Remove custom provider " + pID + " from config",
 			badge:      "Delete",
@@ -393,6 +892,10 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 				a.openConfirmDetailsModal("Delete Custom Provider?", []string{"Provider: " + pID, "BaseURL:  " + pc.BaseURL}, "Yes, delete "+pID, func() {
 					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
 						delete(c.Providers, pID)
+						if c.DefaultProvider == pID {
+							c.DefaultProvider = ""
+							c.DefaultModel = ""
+						}
 						return nil
 					}); err != nil {
 						a.Toast("Delete provider failed: " + err.Error())
@@ -409,18 +912,16 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 
 func (a *App) buildProviderHeadersConfigItems(v *configPaneView, pID string) []configItem {
 	pc := a.cfg.NativeAgent.Providers[pID]
+	_, isBuiltin := config.DefaultNativeAgentProviders()[pID]
 	return a.buildStringMapItems(
 		v,
-		"Endpoints",
+		"Providers",
 		pID+" HTTP Header",
 		"Format: Header-Name=Value (supports ${env:VAR} and ${secret:KEY})",
 		pc.Headers,
 		func(next map[string]string) error {
 			return a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-				if c.Providers == nil {
-					c.Providers = config.DefaultNativeAgentProviders()
-				}
-				cur := c.Providers[pID]
+				cur := resolveEditableProvider(c, pID, pc, isBuiltin)
 				cur.Headers = next
 				c.Providers[pID] = cur
 				return nil
@@ -431,6 +932,7 @@ func (a *App) buildProviderHeadersConfigItems(v *configPaneView, pID string) []c
 
 func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []configItem {
 	pc := a.cfg.NativeAgent.Providers[pID]
+	_, isBuiltin := config.DefaultNativeAgentProviders()[pID]
 	items := make([]configItem, 0, len(pc.Models)+1)
 	for i, m := range pc.Models {
 		idx := i
@@ -438,7 +940,7 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 		detail := fmt.Sprintf("ctx=%s · out=%s · Enter to edit/remove", formatOptionalTokens(mc.ContextWindow), formatOptionalTokens(mc.MaxOutputTokens))
 		items = append(items, configItem{
 			id:         fmt.Sprintf("provider.%s.model.%d", pID, idx),
-			category:   "Endpoints",
+			category:   "Providers",
 			label:      mc.ID,
 			detail:     detail,
 			badge:      "Manage",
@@ -475,10 +977,7 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 											}
 										}
 										if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-											if c.Providers == nil {
-												c.Providers = map[string]config.LLMProviderConfig{}
-											}
-											cur := c.Providers[pID]
+											cur := resolveEditableProvider(c, pID, pc, isBuiltin)
 											if len(cur.Models) == 0 {
 												if def, ok := config.DefaultNativeAgentProviders()[pID]; ok {
 													cur.Models = append([]config.ModelConfig(nil), def.Models...)
@@ -506,10 +1005,7 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 							Badge:  "Delete",
 							Action: func() {
 								if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-									if c.Providers == nil {
-										c.Providers = map[string]config.LLMProviderConfig{}
-									}
-									cur := c.Providers[pID]
+									cur := resolveEditableProvider(c, pID, pc, isBuiltin)
 									if len(cur.Models) == 0 {
 										if def, ok := config.DefaultNativeAgentProviders()[pID]; ok {
 											cur.Models = append([]config.ModelConfig(nil), def.Models...)
@@ -536,7 +1032,7 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 	}
 	items = append(items, configItem{
 		id:         "provider." + pID + ".model.add",
-		category:   "Endpoints",
+		category:   "Providers",
 		label:      "+ Add Model Entry…",
 		detail:     "Format: <modelID> [contextWindow] [maxOutputTokens]",
 		badge:      "Add",
@@ -569,10 +1065,7 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 						mc.MaxOutputTokens = n
 					}
 					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-						if c.Providers == nil {
-							c.Providers = map[string]config.LLMProviderConfig{}
-						}
-						cur := c.Providers[pID]
+						cur := resolveEditableProvider(c, pID, pc, isBuiltin)
 						if len(cur.Models) == 0 {
 							if def, ok := config.DefaultNativeAgentProviders()[pID]; ok {
 								cur.Models = append([]config.ModelConfig(nil), def.Models...)

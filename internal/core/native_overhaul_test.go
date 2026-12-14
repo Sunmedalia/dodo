@@ -239,6 +239,31 @@ func TestHotReloadUpdatesInitializedSessionDefaultModelAndProvider(t *testing.T)
 	if snap := ac.Snapshot(); snap.ProviderID != "openai" || snap.Model != "o4-mini" {
 		t.Fatalf("expected manual override openai/o4-mini preserved across UpdateConfig, got %s / %s", snap.ProviderID, snap.Model)
 	}
+
+	// 4. SetNativeProviderModel must expand ${secret:...} headers for custom providers.
+	cfg4 := cfg3
+	cfg4.NativeAgent = config.CloneNativeAgentConfig(cfg3.NativeAgent)
+	cfg4.NativeAgent.Providers["custom-hdr"] = config.LLMProviderConfig{
+		Kind:         "openai-chat",
+		BaseURL:      "https://gw.example.com/v1",
+		DefaultModel: "m1",
+		Headers:      map[string]string{"Authorization": "Bearer ${secret:custom-hdr}"},
+	}
+	cfg4.AgentSecrets = map[string]string{"custom-hdr": "top-secret-token"}
+	ac.UpdateConfig(cfg4)
+	var capturedAuth string
+	ac.SetProviderFactory(func(id string, pCfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error) {
+		if id == "custom-hdr" {
+			capturedAuth = pCfg.Headers["Authorization"]
+		}
+		return &modelCaptureProvider{id: id, reply: "ok"}, nil
+	})
+	if err := ac.SetNativeProviderModel("custom-hdr", "m1"); err != nil {
+		t.Fatalf("SetNativeProviderModel(custom-hdr): %v", err)
+	}
+	if capturedAuth != "Bearer top-secret-token" {
+		t.Fatalf("expected expanded secret header 'Bearer top-secret-token', got %q", capturedAuth)
+	}
 }
 
 type modelCaptureProvider struct {

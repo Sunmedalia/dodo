@@ -294,3 +294,244 @@ func TestSettingsReviewFixesDefaultsThemeSingleOverrideAndNoGlobalLeak(t *testin
 		t.Fatalf("sliceDisplayColumns CJK mid-char = (%q, %d), want (\"文AB\", 2)", vis, actualStart)
 	}
 }
+
+func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
+	app, cfgPath, _ := newSettingsTestApp(t, `{}`)
+	app.openConfigPane()
+	ws := app.mgr.ActiveWorkspace()
+	cfgPane := ws.ActivePane()
+	cv := app.configView(cfgPane.ID)
+
+	findItem := func(items []configItem, id string) *configItem {
+		for i := range items {
+			if items[i].id == id {
+				return &items[i]
+			}
+		}
+		return nil
+	}
+
+	// 1. Global search from Settings root for "custom provider" surfaces + Add Custom Provider…
+	app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "/", tcell.ModNone), "/")
+	for _, ch := range "custom provider" {
+		app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
+	}
+	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	searchVis := app.visibleConfigItems(cv, cfgPane.ID)
+	addHit := findItem(searchVis, "provider.add")
+	if addHit == nil {
+		t.Fatalf("expected global search for 'custom provider' to find provider.add, got %+v", searchVis)
+	}
+	if findItem(searchVis, "provider.ollama") != nil {
+		t.Fatalf("did not expect built-in ollama provider to clutter 'custom provider' search results: %+v", searchVis)
+	}
+	// Clear search before testing Model & Provider page.
+	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), "escape")
+
+	// 2. Model & Provider page places + Add Custom Provider… at index 0 (visible immediately without scrolling)
+	//    AND lets + Enter custom model ID… pick any provider (not locked to ollama).
+	cv.push(configPageFrame{kind: configPageModel})
+	modelItems := app.buildConfigItems(cv, cfgPane.ID)
+	if len(modelItems) < 2 || modelItems[0].id != "model.addProvider" || modelItems[1].id != "model.manageProviders" {
+		t.Fatalf("expected model.addProvider & model.manageProviders at top of Model & Provider page, got %+v", modelItems[:min(3, len(modelItems))])
+	}
+	customModelRow := findItem(modelItems, "model.custom")
+	if customModelRow == nil {
+		t.Fatalf("expected model.custom on Model & Provider page")
+	}
+	customModelRow.action()
+	if app.modal == nil || !strings.Contains(app.modal.Title, "Select Provider") {
+		t.Fatalf("expected provider selector modal on + Enter custom model ID…, got %+v", app.modal)
+	}
+	foundOpenAI := false
+	foundAddProv := false
+	for _, it := range app.modal.Items {
+		if it.Label == "openai" {
+			foundOpenAI = true
+		}
+		if strings.Contains(it.Label, "Add Custom Provider") {
+			foundAddProv = true
+		}
+	}
+	if !foundOpenAI || !foundAddProv {
+		t.Fatalf("expected provider selector modal to list openai and + Add Custom Provider…, got %+v", app.modal.Items)
+	}
+	app.closeModalOrBack()
+
+	// 3. Clicking + Add Custom Provider… opens the guided New Custom Provider page.
+	findItem(modelItems, "model.addProvider").action()
+	if cv.current().kind != configPageNewProvider {
+		t.Fatalf("expected configPageNewProvider, got %v", cv.current().kind)
+	}
+
+	typeIntoEdit := func(s string) {
+		app.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
+		for _, ch := range s {
+			app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
+		}
+		app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	}
+
+	// Duplicate built-in provider ID ("ollama") is rejected inline.
+	newItems := app.buildConfigItems(cv, cfgPane.ID)
+	findItem(newItems, "newProvider.id").action()
+	typeIntoEdit("ollama")
+	if cv.edit == nil || cv.edit.errMsg == "" {
+		t.Fatalf("expected duplicate built-in provider ID 'ollama' to be rejected inline")
+	}
+	// Valid custom ID ("openrouter").
+	typeIntoEdit("openrouter")
+	if cv.edit != nil || cv.newProvider.id != "openrouter" {
+		t.Fatalf("expected provider ID 'openrouter' accepted, edit=%+v draft=%+v", cv.edit, cv.newProvider)
+	}
+
+	// Base URL
+	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(newItems, "newProvider.baseURL").action()
+	typeIntoEdit("https://openrouter.ai/api/v1")
+	if cv.edit != nil || cv.newProvider.baseURL != "https://openrouter.ai/api/v1" {
+		t.Fatalf("expected baseURL saved in draft, edit=%+v draft=%+v", cv.edit, cv.newProvider)
+	}
+
+	// Default Model
+	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(newItems, "newProvider.defaultModel").action()
+	typeIntoEdit("anthropic/claude-sonnet-4")
+	if cv.edit != nil || cv.newProvider.defaultModel != "anthropic/claude-sonnet-4" {
+		t.Fatalf("expected defaultModel saved in draft, edit=%+v draft=%+v", cv.edit, cv.newProvider)
+	}
+
+	// API Key (Secret)
+	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(newItems, "newProvider.apiKey").action()
+	if cv.edit == nil || !cv.edit.secret {
+		t.Fatalf("expected masked secret inline edit for API key")
+	}
+	typeIntoEdit("sk-or-test-12345")
+	if cv.edit != nil || cv.newProvider.apiKey != "sk-or-test-12345" {
+		t.Fatalf("expected apiKey saved in draft")
+	}
+
+	// Submit Create Custom Provider -> saves config, saves secret, activates provider, opens detail page!
+	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(newItems, "newProvider.create").action()
+
+	if cv.current().kind != configPageProviderDetail || cv.current().providerID != "openrouter" {
+		t.Fatalf("expected navigation to ProviderDetail(openrouter), got %+v (toast=%q)", cv.current(), app.toast)
+	}
+	pc, ok := app.cfg.NativeAgent.Providers["openrouter"]
+	if !ok {
+		t.Fatalf("expected openrouter in app.cfg.NativeAgent.Providers, got %+v", app.cfg.NativeAgent.Providers)
+	}
+	if pc.Kind != "openai-chat" || pc.BaseURL != "https://openrouter.ai/api/v1" || pc.DefaultModel != "anthropic/claude-sonnet-4" {
+		t.Fatalf("unexpected custom provider config: %+v", pc)
+	}
+	if app.cfg.NativeAgent.DefaultProvider != "openrouter" || app.cfg.NativeAgent.DefaultModel != "anthropic/claude-sonnet-4" {
+		t.Fatalf("expected openrouter activated as default, got %q / %q", app.cfg.NativeAgent.DefaultProvider, app.cfg.NativeAgent.DefaultModel)
+	}
+	if app.cfg.AgentSecrets["openrouter"] != "sk-or-test-12345" {
+		t.Fatalf("expected API key saved to AgentSecrets, got %q", app.cfg.AgentSecrets["openrouter"])
+	}
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil || !strings.Contains(string(rawCfg), `"openrouter"`) || !strings.Contains(string(rawCfg), `https://openrouter.ai/api/v1`) {
+		t.Fatalf("expected custom provider persisted on disk, err=%v raw:\n%s", err, string(rawCfg))
+	}
+
+	// 4. Provider Detail page keeps item 0 as Base URL and exposes API Key (Secret) & Use as Active Provider.
+	detailItems := app.buildConfigItems(cv, cfgPane.ID)
+	if len(detailItems) == 0 || detailItems[0].id != "provider.openrouter.baseURL" {
+		t.Fatalf("expected item 0 to stay Base URL, got %+v", detailItems)
+	}
+	apiKeyItem := findItem(detailItems, "provider.openrouter.apiKey")
+	if apiKeyItem == nil || apiKeyItem.badge != "secrets" {
+		t.Fatalf("expected provider detail API Key item with badge 'secrets', got %+v", apiKeyItem)
+	}
+	activeItem := findItem(detailItems, "provider.openrouter.setActive")
+	if activeItem == nil || activeItem.badge != "ON" {
+		t.Fatalf("expected provider detail Use as Active Provider badge 'ON', got %+v", activeItem)
+	}
+
+	// 5. Updating Default Model on the active provider's detail page also updates nativeAgent.DefaultModel.
+	findItem(detailItems, "provider.openrouter.defaultModel").action()
+	typeIntoEdit("openai/gpt-4.1")
+	if app.cfg.NativeAgent.DefaultModel != "openai/gpt-4.1" || app.cfg.NativeAgent.Providers["openrouter"].DefaultModel != "openai/gpt-4.1" {
+		t.Fatalf("expected DefaultModel synced to openai/gpt-4.1, got na=%q prov=%q", app.cfg.NativeAgent.DefaultModel, app.cfg.NativeAgent.Providers["openrouter"].DefaultModel)
+	}
+
+	// 6. Opening New Custom Provider while modifiedOnly=true clears modifiedOnly so the form is never hidden;
+	//    LAN plain http:// URL requires Allow Insecure HTTP (LAN) toggle ON.
+	cv.modifiedOnly = true
+	app.openNewProviderConfigPane()
+	if cv.modifiedOnly {
+		t.Fatalf("expected openNewProviderConfigPane to clear modifiedOnly")
+	}
+	lanItems := app.visibleConfigItems(cv, cfgPane.ID)
+	if len(lanItems) < 5 {
+		t.Fatalf("expected full New Custom Provider form visible, got %d items", len(lanItems))
+	}
+	findItem(lanItems, "newProvider.id").action()
+	typeIntoEdit("lan-vllm")
+	findItem(lanItems, "newProvider.baseURL").action()
+	typeIntoEdit("http://192.168.1.10:8000/v1")
+	lanItems = app.buildConfigItems(cv, cfgPane.ID)
+	createBtn := findItem(lanItems, "newProvider.create")
+	if createBtn.badge != "Enable HTTP" {
+		t.Fatalf("expected warning badge 'Enable HTTP' before allowing insecure HTTP, got %q", createBtn.badge)
+	}
+	createBtn.action()
+	if _, exists := app.cfg.NativeAgent.Providers["lan-vllm"]; exists {
+		t.Fatalf("expected http:// LAN provider rejected while allowInsecureHTTP is false")
+	}
+	findItem(lanItems, "newProvider.allowInsecureHTTP").action()
+	lanItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(lanItems, "newProvider.create").action()
+	if p, exists := app.cfg.NativeAgent.Providers["lan-vllm"]; !exists || !p.AllowInsecureHTTP {
+		t.Fatalf("expected lan-vllm created with AllowInsecureHTTP=true, got exists=%v p=%+v", exists, p)
+	}
+
+	// 7. Deleting the active custom provider clears DefaultProvider and DefaultModel.
+	lanDetail := app.buildConfigItems(cv, cfgPane.ID)
+	findItem(lanDetail, "provider.lan-vllm.delete").action()
+	if app.modal == nil {
+		t.Fatal("expected confirm delete modal")
+	}
+	// Confirm delete (first modal item).
+	app.activateModalItem(0)
+	if _, exists := app.cfg.NativeAgent.Providers["lan-vllm"]; exists {
+		t.Fatalf("expected lan-vllm deleted from providers")
+	}
+	if app.cfg.NativeAgent.DefaultProvider != "" || app.cfg.NativeAgent.DefaultModel != "" {
+		t.Fatalf("expected DefaultProvider/DefaultModel cleared after deleting active provider, got %q / %q", app.cfg.NativeAgent.DefaultProvider, app.cfg.NativeAgent.DefaultModel)
+	}
+
+	// 8. Editing a single field on a project-layer custom provider (not yet in global config.jsonc)
+	//    preserves its kind and baseURL instead of failing validation with missing kind.
+	app2, _, wsDir2 := newSettingsTestApp(t, `{}`)
+	if err := os.MkdirAll(filepath.Join(wsDir2, ".dodo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projCustom := `{"nativeAgent":{"providers":{"proj-gw":{"kind":"openai-chat","baseURL":"https://gw.example.com/v1","defaultModel":"gw-1"}}}}`
+	if err := os.WriteFile(filepath.Join(wsDir2, ".dodo", "config.jsonc"), []byte(projCustom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := app2.persistTrustedFolders([]string{wsDir2}); err != nil {
+		t.Fatal(err)
+	}
+	app2.openConfigPane()
+	p2 := app2.mgr.ActiveWorkspace().ActivePane()
+	cv2 := app2.configView(p2.ID)
+	cv2.push(configPageFrame{kind: configPageProviderDetail, providerID: "proj-gw"})
+	projDetail := app2.buildConfigItems(cv2, p2.ID)
+	findItem(projDetail, "provider.proj-gw.defaultModel").action()
+	app2.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
+	for _, ch := range "gw-2" {
+		app2.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
+	}
+	app2.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	if cv2.edit != nil {
+		t.Fatalf("expected editing project-defined custom provider to succeed, err=%q", cv2.edit.errMsg)
+	}
+	if got := app2.cfg.NativeAgent.Providers["proj-gw"]; got.Kind != "openai-chat" || got.BaseURL != "https://gw.example.com/v1" {
+		t.Fatalf("expected project custom provider kind/baseURL preserved, got %+v", got)
+	}
+}

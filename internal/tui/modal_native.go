@@ -177,6 +177,72 @@ func (a *App) openCustomModelModal(ag *core.AgentController, pID string) {
 	})
 }
 
+// openCustomModelProviderPicker lets the user choose which provider to add a
+// custom model ID to (or jump directly to creating a new custom provider),
+// avoiding locking custom model entry to the fallback provider (e.g. ollama).
+func (a *App) openCustomModelProviderPicker(v *configPaneView, ag *core.AgentController, preferredPID string) {
+	providers := a.cfg.NativeAgent.Providers
+	if len(providers) == 0 {
+		providers = config.DefaultNativeAgentProviders()
+	}
+	items := make([]ModalItem, 0, len(providers)+1)
+	selected := 0
+	for _, pid := range config.SortedProviderIDs(providers) {
+		pID := pid
+		pc := providers[pid]
+		if pc.Disabled {
+			continue
+		}
+		if pID == preferredPID {
+			selected = len(items)
+		}
+		_, keySrc := config.ResolveProviderAPIKey(pID, pc, a.cfg.AgentSecrets)
+		badge := pc.Kind
+		if keySrc != "" {
+			badge = keySrc
+		} else if pID == "ollama" {
+			badge = "local"
+		}
+		detail := pc.EffectiveName(pID)
+		if strings.TrimSpace(pc.BaseURL) != "" {
+			detail += a.dotSep() + pc.BaseURL
+		}
+		items = append(items, ModalItem{
+			Label:  pID,
+			Detail: detail,
+			Badge:  badge,
+			Action: func() {
+				if v != nil {
+					a.startConfigCustomModelEdit(v, ag, pID)
+				} else {
+					a.openCustomModelModal(ag, pID)
+				}
+			},
+		})
+	}
+	items = append(items, ModalItem{
+		Label:  "+ Add Custom Provider…",
+		Detail: "Configure a new custom provider (BaseURL, protocol, API key, default model)",
+		Badge:  "New",
+		Action: func() {
+			if v != nil {
+				v.openNewProviderPage()
+			} else {
+				a.openNewProviderConfigPane()
+			}
+		},
+	})
+	a.openModal(&Modal{
+		Title:       "Select Provider for Custom Model",
+		Placeholder: "Filter providers…",
+		Hint:        "Choose provider to add a custom model ID, or add a new custom provider",
+		Filterable:  true,
+		Selected:    selected,
+		mouseSelect: true,
+		Items:       items,
+	})
+}
+
 func (a *App) fetchAndOpenModelPicker(targetProvider string, anchor *core.Rect) {
 	pID := targetProvider
 	if pID == "" {

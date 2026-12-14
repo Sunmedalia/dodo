@@ -792,6 +792,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Configure Model / Provider", Detail: "Select dodo LLM provider & model (saved to config.json)", Action: func() {
 			a.openModelPickerModal()
 		}},
+		{Label: "Add Custom LLM Provider…", Detail: "Configure custom BaseURL, protocol (OpenAI/Anthropic/Gemini), API key & model", Action: a.openNewProviderConfigPane},
 		{Label: "Set Reasoning Effort…", Detail: "Configure off / low / medium / high / max reasoning budget", Badge: "/effort", Action: a.openEffortPickerModal},
 		{Label: "Set Thinking Display…", Detail: "stream_collapse / expanded / collapsed / hidden", Badge: "/thinking", Action: a.openThinkingDisplayModal},
 		{Label: "Toggle Latest Thinking Block", Detail: "Expand or collapse the most recent thinking chain", Badge: a.shortcutBadge("agent.toggleThinking", "Ctrl+O"), Action: func() {
@@ -1589,16 +1590,22 @@ func (a *App) openModelPickerWithRemote(remotePID string, remote []llm.RemoteMod
 	}
 	items = append(items,
 		ModalItem{
+			Label:  "+ Add Custom Provider…",
+			Detail: "Configure custom BaseURL, protocol, API key & default model",
+			Badge:  "New",
+			Action: a.openNewProviderConfigPane,
+		},
+		ModalItem{
+			Label:  "+ Enter custom model ID…",
+			Detail: "Choose any provider and enter a custom model ID",
+			Badge:  "Custom",
+			Action: func() { a.openCustomModelProviderPicker(nil, ag, curPID) },
+		},
+		ModalItem{
 			Label:  "↻ Fetch live models from " + curPID + " API…",
 			Detail: "Discover latest models dynamically via /models endpoint",
 			Badge:  "Live",
 			Action: func() { a.fetchAndOpenModelPicker(curPID, anchorCopy) },
-		},
-		ModalItem{
-			Label:  "+ Enter custom model ID…",
-			Detail: "Add and switch to any model ID for " + curPID,
-			Badge:  "Custom",
-			Action: func() { a.openCustomModelModal(ag, curPID) },
 		},
 	)
 	title := "Select LLM Provider & Model"
