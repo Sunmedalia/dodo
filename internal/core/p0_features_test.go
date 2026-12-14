@@ -416,3 +416,56 @@ func TestProjectScriptsListAndRun(t *testing.T) {
 		t.Fatalf("expected active floating popup for pop script, got %+v", popRes)
 	}
 }
+
+func TestCopyWorktreeFilesBreaksSymlinkCycles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+	repo := t.TempDir()
+	wt := t.TempDir()
+	sub := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "local.env"), []byte("KEY=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Intra-repo symlink cycle: sub/loop -> sub
+	if err := os.Symlink(sub, filepath.Join(sub, "loop")); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := CopyWorktreeFiles(repo, wt, []string{"sub"})
+	if err != nil {
+		t.Fatalf("CopyWorktreeFiles should handle symlink cycles cleanly, got: %v", err)
+	}
+	if len(res.Copied) != 1 || res.Copied[0] != "sub/local.env" {
+		t.Fatalf("expected only sub/local.env copied once, got %+v", res.Copied)
+	}
+}
+
+func TestStrictTargetsRejectsBareNumericWorkspaceFlag(t *testing.T) {
+	root := t.TempDir()
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        root,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	t.Setenv("DODO_STRICT_TARGETS", "1")
+	if _, err := mgr.ListProjectScripts("1", false); err == nil || !strings.Contains(err.Error(), "w1") {
+		t.Fatalf("expected strict target error suggesting w1 for ListProjectScripts(\"1\"), got %v", err)
+	}
+	noPorts := false
+	if _, err := mgr.WorkspacePSOverview(context.Background(), daemon.MuxPSRequest{
+		Workspace:    "1",
+		IncludePorts: &noPorts,
+		NoCache:      true,
+	}); err == nil || !strings.Contains(err.Error(), "w1") {
+		t.Fatalf("expected strict target error suggesting w1 for WorkspacePSOverview(\"1\"), got %v", err)
+	}
+	if _, err := mgr.ListProjectScripts("w1", false); err != nil {
+		t.Fatalf("canonical w1 should succeed in strict mode, got %v", err)
+	}
+}

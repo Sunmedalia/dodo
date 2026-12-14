@@ -43,13 +43,22 @@ func listeningPortsForPIDTreesOS(rootPIDs []int) map[int][]ListeningPort {
 	if len(pidOwners) == 0 {
 		return nil
 	}
+	return collectDarwinListeningPorts(pidOwners, commByPID, darwinListeningPortsForPID, lsofListeningPortsForPIDs)
+}
 
+func collectDarwinListeningPorts(
+	pidOwners map[int][]int,
+	commByPID map[int]string,
+	probe func(pid int, comm string) ([]ListeningPort, bool),
+	fallback func(failedPIDs []int) []ListeningPort,
+) map[int][]ListeningPort {
 	res := make(map[int][]ListeningPort)
-	syscallOK := false
+	var failedPIDs []int
 	for pid, roots := range pidOwners {
-		ports, ok := darwinListeningPortsForPID(pid, commByPID[pid])
-		if ok {
-			syscallOK = true
+		ports, ok := probe(pid, commByPID[pid])
+		if !ok {
+			failedPIDs = append(failedPIDs, pid)
+			continue
 		}
 		for _, lp := range ports {
 			for _, r := range roots {
@@ -57,27 +66,32 @@ func listeningPortsForPIDTreesOS(rootPIDs []int) map[int][]ListeningPort {
 			}
 		}
 	}
-	if syscallOK {
+	if len(failedPIDs) == 0 || fallback == nil {
 		return res
 	}
+	for _, lp := range fallback(failedPIDs) {
+		for _, r := range pidOwners[lp.PID] {
+			res[r] = append(res[r], lp)
+		}
+	}
+	return res
+}
 
-	// Fallback: targeted lsof only for the exact PIDs in dodo's terminal trees.
-	pidList := make([]string, 0, len(pidOwners))
-	for pid := range pidOwners {
+func lsofListeningPortsForPIDs(pids []int) []ListeningPort {
+	if len(pids) == 0 {
+		return nil
+	}
+	pidList := make([]string, 0, len(pids))
+	for _, pid := range pids {
 		pidList = append(pidList, strconv.Itoa(pid))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-a", "-p", strings.Join(pidList, ","), "-iTCP", "-sTCP:LISTEN", "-F", "pcn").Output()
 	if err != nil && len(out) == 0 {
-		return res
+		return nil
 	}
-	for _, lp := range parseLsofListeningOutput(string(out)) {
-		for _, r := range pidOwners[lp.PID] {
-			res[r] = append(res[r], lp)
-		}
-	}
-	return res
+	return parseLsofListeningOutput(string(out))
 }
 
 func readDarwinProcessTree() (map[int][]int, map[int]string) {

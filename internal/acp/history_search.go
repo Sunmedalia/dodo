@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // SessionSearchOptions configures full-text search across local ACP history records.
@@ -202,15 +203,41 @@ func SearchSessionRecords(opts SessionSearchOptions) ([]SessionSearchHit, error)
 	return hits, nil
 }
 
+func acpFlattenAndMapOffset(text string, rawIdx int) (string, int) {
+	if rawIdx < 0 {
+		rawIdx = 0
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	flatIdx := -1
+	inSpace := true
+	for i, r := range text {
+		if flatIdx < 0 && i >= rawIdx {
+			flatIdx = b.Len()
+		}
+		if unicode.IsSpace(r) {
+			if !inSpace {
+				b.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		b.WriteRune(r)
+	}
+	flat := strings.TrimRight(b.String(), " ")
+	if flatIdx < 0 || flatIdx > len(flat) {
+		flatIdx = len(flat)
+	}
+	return flat, flatIdx
+}
+
 func acpCenteredSnippet(text string, idx, maxLen int) string {
-	flat := strings.Join(strings.Fields(text), " ")
+	flat, flatIdx := acpFlattenAndMapOffset(text, idx)
 	if len(flat) <= maxLen {
 		return flat
 	}
-	if idx < 0 || idx >= len(flat) {
-		idx = 0
-	}
-	start := idx - maxLen/2
+	start := flatIdx - maxLen/2
 	if start < 0 {
 		start = 0
 	}

@@ -82,8 +82,9 @@ func (e *ControlError) Error() string {
 // --- Shared Mux Control DTOs ---
 
 type MuxAgentBadge struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Running bool   `json:"running,omitempty"`
 }
 
 type MuxCursorInfo struct {
@@ -323,6 +324,7 @@ type MuxWaitRequest struct {
 	JoinWrapped     bool   `json:"joinWrapped,omitempty"`
 	LastCommand     bool   `json:"lastCommand,omitempty"`
 	AfterSend       bool   `json:"afterSend,omitempty"`
+	WaitForCommand  bool   `json:"waitForCommand,omitempty"`
 	PreFeedSeq      uint64 `json:"preFeedSeq,omitempty"`
 	PreCmdSeq       uint64 `json:"preCmdSeq,omitempty"`
 }

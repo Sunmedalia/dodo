@@ -19,10 +19,10 @@ import (
 // discovered (package.json / Makefile) shortcut commands for a workspace.
 func (m *WorkspaceManager) ListProjectScripts(wsTarget string, includeDiscovered bool) (daemon.MuxScriptsResponse, error) {
 	m.mu.RLock()
-	ws := m.findWorkspaceByTargetLocked(wsTarget)
-	if ws == nil {
+	ws, err := m.resolveWorkspaceTargetLocked(wsTarget)
+	if err != nil {
 		m.mu.RUnlock()
-		return daemon.MuxScriptsResponse{}, notFoundControl("workspace not found")
+		return daemon.MuxScriptsResponse{}, err
 	}
 	wsID := ws.ID
 	wsRef := ws.ScopeRef()
@@ -310,8 +310,8 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 	m.mu.Unlock()
 
 	for _, ot := range oldTerms {
-		if ot != nil && ot.Session != nil {
-			ot.Session.Close()
+		if sess := ot.ActiveSession(); sess != nil {
+			sess.Close()
 		}
 	}
 	m.publishEvent(daemon.MuxEvent{
@@ -337,11 +337,13 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 
 	if req.Wait {
 		wres, werr := m.muxWait(ctx, daemon.MuxWaitRequest{
-			Target:    paneRef,
-			Idle:      true,
-			TimeoutMs: req.TimeoutMs,
-			Capture:   true,
-			AfterSend: true,
+			Target:         paneRef,
+			Idle:           true,
+			Exit:           true,
+			TimeoutMs:      req.TimeoutMs,
+			Capture:        true,
+			AfterSend:      true,
+			WaitForCommand: !reused || req.Restart,
 		})
 		if werr != nil {
 			return resp, werr

@@ -120,3 +120,17 @@ func TestDialBridgeCommandEndToEndControlFrame(t *testing.T) {
 		t.Fatalf("unexpected bridged welcome: %+v", welcome)
 	}
 }
+
+func TestValidateSSHSpecRejectsControlChars(t *testing.T) {
+	cases := []SSHRemoteSpec{
+		{Host: "devbox\x00.local"},
+		{Host: "devbox\x1b"},
+		{Host: "devbox", User: "alice\x07"},
+		{Host: "devbox", RemoteBin: "/usr/local/bin/dodo\nrm"},
+	}
+	for _, tc := range cases {
+		if err := validateSSHSpec(tc); err == nil {
+			t.Fatalf("expected control char rejection for %+v", tc)
+		}
+	}
+}

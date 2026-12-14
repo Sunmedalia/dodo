@@ -26,10 +26,11 @@ func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (daemon.MuxPortsR
 	m.mu.RLock()
 	var filterWS *Workspace
 	if strings.TrimSpace(wsTarget) != "" {
-		filterWS = m.findWorkspaceByTargetLocked(wsTarget)
-		if filterWS == nil {
+		var err error
+		filterWS, err = m.resolveWorkspaceTargetLocked(wsTarget)
+		if err != nil {
 			m.mu.RUnlock()
-			return daemon.MuxPortsResponse{}, notFoundControl("workspace " + wsTarget + " not found")
+			return daemon.MuxPortsResponse{}, err
 		}
 	}
 	var entries []panePIDEntry

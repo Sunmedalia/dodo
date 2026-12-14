@@ -443,34 +443,37 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	var shellState string
 	var lastExitCode *int
 	var agentCap *daemon.MuxAgentCapture
+	detStatus := p.DetectedAgentStatus()
 
 	captureInbox := false
 	switch p.Kind {
 	case PaneTerminal:
-		if t := p.ActiveTerminal(); t != nil && t.Session != nil {
+		if t := p.ActiveTerminal(); t != nil {
 			t.VTMu.Lock()
-			cap := t.Session.CaptureScreen(terminal.CaptureOptions{
-				ScrollbackLines: req.ScrollbackLines,
-				ANSI:            req.ANSI,
-				Raw:             req.Raw,
-				JoinWrapped:     req.JoinWrapped,
-				LastCommand:     req.LastCommand,
-			})
-			t.VTMu.Unlock()
-			text = cap.Text
-			cursor = &daemon.MuxCursorInfo{X: cap.CursorX, Y: cap.CursorY, Visible: cap.CursorVisible}
-			scrollbackLen = cap.ScrollbackLen
-			altScreen = cap.AltScreen
-			bracketedPaste = cap.BracketedPaste
-			feedSeq = cap.FeedSeq
-			shellState = cap.ShellState
-			cmdSeq = cap.CmdSeq
-			lastExitCode = cap.LastExitCode
-			info.Width = cap.Width
-			info.Height = cap.Height
-			if cap.CWD != "" {
-				info.CWD = cap.CWD
+			if t.Session != nil {
+				cap := t.Session.CaptureScreen(terminal.CaptureOptions{
+					ScrollbackLines: req.ScrollbackLines,
+					ANSI:            req.ANSI,
+					Raw:             req.Raw,
+					JoinWrapped:     req.JoinWrapped,
+					LastCommand:     req.LastCommand,
+				})
+				text = cap.Text
+				cursor = &daemon.MuxCursorInfo{X: cap.CursorX, Y: cap.CursorY, Visible: cap.CursorVisible}
+				scrollbackLen = cap.ScrollbackLen
+				altScreen = cap.AltScreen
+				bracketedPaste = cap.BracketedPaste
+				feedSeq = cap.FeedSeq
+				shellState = cap.ShellState
+				cmdSeq = cap.CmdSeq
+				lastExitCode = cap.LastExitCode
+				info.Width = cap.Width
+				info.Height = cap.Height
+				if cap.CWD != "" {
+					info.CWD = cap.CWD
+				}
 			}
+			t.VTMu.Unlock()
 		}
 	case PaneAgent:
 		if p.Agent != nil {
@@ -520,7 +523,15 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		insp := terminal.InspectSnapshot(*metaSnap)
 		fg = insp.Foreground
 		if insp.Agent != "" {
-			detAgent = &daemon.MuxAgentBadge{ID: insp.Agent, Name: insp.AgentName}
+			running := detStatus != nil && detStatus.Agent == insp.Agent && detStatus.Running
+			detAgent = &daemon.MuxAgentBadge{ID: insp.Agent, Name: insp.AgentName, Running: running}
+		}
+	}
+	if detAgent == nil && detStatus != nil && detStatus.Agent != "" {
+		detAgent = &daemon.MuxAgentBadge{
+			ID:      detStatus.Agent,
+			Name:    detStatus.AgentName,
+			Running: detStatus.Running,
 		}
 	}
 

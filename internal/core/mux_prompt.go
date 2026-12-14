@@ -45,9 +45,7 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 	agentCtrl := p.Agent
 	var termSess *terminal.Session
 	if kind == PaneTerminal {
-		if t := p.ActiveTerminal(); t != nil {
-			termSess = t.Session
-		}
+		termSess = p.ActiveTerminal().ActiveSession()
 	}
 	m.mu.RUnlock()
 

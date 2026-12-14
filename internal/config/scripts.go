@@ -129,7 +129,10 @@ type DiscoveredScript struct {
 	Description string
 }
 
-var makeTargetLineRe = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*:([^=]|$)`)
+var (
+	makeTargetLineRe          = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*:([^=]|$)`)
+	safeDiscoveredPkgScriptRe = regexp.MustCompile(`^[A-Za-z0-9@_./:-][A-Za-z0-9@_./:+-]*$`)
+)
 
 // DiscoverProjectScripts performs fast, read-only discovery of scripts from
 // package.json and Makefile in workspaceRoot.
@@ -156,7 +159,7 @@ func DiscoverProjectScripts(workspaceRoot string) []DiscoveredScript {
 			sort.Strings(names)
 			for _, name := range names {
 				rawCmd := strings.TrimSpace(pkg.Scripts[name])
-				if rawCmd == "" {
+				if rawCmd == "" || !safeDiscoveredPkgScriptRe.MatchString(name) {
 					continue
 				}
 				seen[name] = true

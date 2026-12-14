@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"dodo/internal/agent/llm"
 )
@@ -495,14 +496,39 @@ func firstLineTrunc(s string, maxChars int) string {
 	return s
 }
 
+func flattenAndMapOffset(text string, rawIdx int) (string, int) {
+	if rawIdx < 0 {
+		rawIdx = 0
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	flatIdx := -1
+	inSpace := true
+	for i, r := range text {
+		if flatIdx < 0 && i >= rawIdx {
+			flatIdx = b.Len()
+		}
+		if unicode.IsSpace(r) {
+			if !inSpace {
+				b.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		b.WriteRune(r)
+	}
+	flat := strings.TrimRight(b.String(), " ")
+	if flatIdx < 0 || flatIdx > len(flat) {
+		flatIdx = len(flat)
+	}
+	return flat, flatIdx
+}
+
 func buildCenteredSnippet(text string, idx, matchLen, maxLen int) string {
-	flat := strings.Join(strings.Fields(text), " ")
+	flat, flatIdx := flattenAndMapOffset(text, idx)
 	if len(flat) <= maxLen {
 		return flat
-	}
-	// Re-locate roughly if whitespace normalization shifted index.
-	if idx < 0 || idx >= len(flat) {
-		idx = 0
 	}
 	if matchLen <= 0 {
 		matchLen = 1
@@ -511,7 +537,7 @@ func buildCenteredSnippet(text string, idx, matchLen, maxLen int) string {
 	if half < 20 {
 		half = 20
 	}
-	start := idx - half
+	start := flatIdx - half
 	if start < 0 {
 		start = 0
 	}

@@ -54,10 +54,11 @@ func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.M
 	m.mu.RLock()
 	var filterWS *Workspace
 	if wsFilter != "" {
-		filterWS = m.findWorkspaceByTargetLocked(wsFilter)
-		if filterWS == nil {
+		var err error
+		filterWS, err = m.resolveWorkspaceTargetLocked(wsFilter)
+		if err != nil {
 			m.mu.RUnlock()
-			return daemon.MuxPSResponse{}, notFoundControl("workspace " + wsFilter + " not found")
+			return daemon.MuxPSResponse{}, err
 		}
 	}
 	daemonID := m.daemonID
@@ -138,8 +139,8 @@ func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.M
 					} else if det := p.DetectedAgentStatus(); det.IsScreenBlocked() {
 						item.PendingPermissions++
 					}
-					if t := p.ActiveTerminal(); t != nil && t.Session != nil {
-						if lastOut := t.Session.LastOutputAt(); !lastOut.IsZero() {
+					if sess := p.ActiveTerminal().ActiveSession(); sess != nil {
+						if lastOut := sess.LastOutputAt(); !lastOut.IsZero() {
 							if ms := lastOut.UnixMilli(); ms > item.LastActivityMs {
 								item.LastActivityMs = ms
 							}

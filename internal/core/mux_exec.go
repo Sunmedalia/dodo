@@ -37,9 +37,7 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 	agentCtrl := p.Agent
 	var termSess *terminal.Session
 	if kind == PaneTerminal {
-		if t := p.ActiveTerminal(); t != nil {
-			termSess = t.Session
-		}
+		termSess = p.ActiveTerminal().ActiveSession()
 	}
 	m.mu.RUnlock()
 
@@ -224,10 +222,13 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 	lastFeedAt := start
 	lastActivityAt := start
 	sawBusy := false
+	sawDetectedRunning := false
 	sawNewOutput := false
 
 	const afterSendGrace = 180 * time.Millisecond
 	const afterSendQuietGrace = 120 * time.Millisecond
+	const freshCommandStartupGrace = 1500 * time.Millisecond
+	const freshCommandQuietGrace = 500 * time.Millisecond
 
 	var lastCap daemon.MuxCaptureResponse
 	haveCap := false
@@ -303,6 +304,10 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		}
 		if cap.AgentTurnActive || cap.ExternalAgentState == "running" {
 			sawBusy = true
+		}
+		if cap.DetectedAgent != nil && cap.DetectedAgent.Running {
+			sawBusy = true
+			sawDetectedRunning = true
 		}
 
 		// On-demand heuristic screen approval check for active terminals so wait --blocked
@@ -402,11 +407,36 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 				errMsg = "external agent reported error"
 			}
 		}
-		if !matched && req.Idle && ((cap.Idle != nil && *cap.Idle) || (cap.Kind == string(PaneTerminal) && (cap.ExternalAgentState == "completed" || cap.ExternalAgentState == "idle"))) {
+		detectedAgentIdle := cap.Kind == string(PaneTerminal) && cap.ExternalAgentState == "" &&
+			cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" &&
+			!cap.DetectedAgent.Running && !cap.Blocked && cap.PendingPermissions == 0
+		if !matched && req.Idle && ((cap.Idle != nil && *cap.Idle) || (cap.Kind == string(PaneTerminal) && (cap.ExternalAgentState == "completed" || cap.ExternalAgentState == "idle")) || detectedAgentIdle) {
 			if !req.AfterSend {
 				matched = true
 				state = "completed"
 				reason = "idle"
+			} else if detectedAgentIdle && (cap.Idle == nil || !*cap.Idle) {
+				// Hookless external CLI agent running inside a terminal pane: wait for
+				// observed running -> idle transition or output settling after send.
+				if sawDetectedRunning || (sawNewOutput && time.Since(lastFeedAt) >= afterSendQuietGrace) {
+					matched = true
+					state = "completed"
+					reason = "idle"
+				}
+			} else if req.WaitForCommand {
+				// Freshly spawned interactive shell running an initial command:
+				// when OSC 133 shell integration is active, require an actual command
+				// completion (CmdSeq > PreCmdSeq) or observed busy -> idle transition
+				// instead of matching the initial startup prompt prematurely.
+				if cap.CmdSeq > req.PreCmdSeq || sawBusy {
+					matched = true
+					state = "completed"
+					reason = "idle"
+				} else if cap.ShellState == "" && ((sawNewOutput && time.Since(lastFeedAt) >= freshCommandQuietGrace) || (!sawNewOutput && time.Since(start) >= freshCommandStartupGrace)) {
+					matched = true
+					state = "completed"
+					reason = "idle"
+				}
 			} else {
 				// Anti-race gate after `send`/`prompt`:
 				// 1. OSC 133 command completion incremented CmdSeq -> deterministic!
@@ -442,7 +472,7 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 			}
 		}
 		if !matched && stallDur > 0 && !cap.Exited && !cap.Blocked && cap.PendingPermissions == 0 {
-			isBusy := cap.AgentTurnActive || cap.ExternalAgentState == "running" || (cap.Idle != nil && !*cap.Idle)
+			isBusy := cap.AgentTurnActive || cap.ExternalAgentState == "running" || (cap.DetectedAgent != nil && cap.DetectedAgent.Running) || (cap.Idle != nil && !*cap.Idle)
 			if isBusy && time.Since(lastActivityAt) >= stallDur {
 				matched = true
 				state = "stalled"

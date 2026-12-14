@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"dodo/internal/config"
@@ -97,36 +96,68 @@ func runDaemonBridgeCLI(args []string, stdin io.Reader, stdout io.Writer, stderr
 }
 
 // bridgeStdioToConn copies raw binary frames bidirectionally between stdin/stdout
-// and conn until either direction reaches EOF or fails.
+// and conn. When conn closes (or stdout fails), it returns immediately without
+// blocking on os.Stdin.Read. When stdin reaches EOF first (half-close), it
+// propagates CloseWrite to conn and drains the remaining daemon response.
 func bridgeStdioToConn(stdin io.Reader, stdout io.Writer, conn net.Conn) error {
 	type closeWriter interface {
 		CloseWrite() error
 	}
-	var wg sync.WaitGroup
-	errCh := make(chan error, 2)
+	inErrCh := make(chan error, 1)
+	outErrCh := make(chan error, 1)
 
-	wg.Add(2)
 	go func() {
-		defer wg.Done()
 		_, err := io.Copy(conn, stdin)
 		if cw, ok := conn.(closeWriter); ok {
 			_ = cw.CloseWrite()
 		}
-		errCh <- err
+		inErrCh <- err
 	}()
 	go func() {
-		defer wg.Done()
 		_, err := io.Copy(stdout, conn)
-		errCh <- err
+		outErrCh <- err
 	}()
 
-	firstErr := <-errCh
-	_ = conn.Close()
-	wg.Wait()
-	if firstErr != nil && !errors.Is(firstErr, net.ErrClosed) && !errors.Is(firstErr, io.EOF) {
-		return firstErr
+	isBenign := func(err error) bool {
+		return err == nil || errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF)
 	}
-	return nil
+
+	select {
+	case outErr := <-outErrCh:
+		_ = conn.Close()
+		if !isBenign(outErr) {
+			return outErr
+		}
+		return nil
+	case inErr := <-inErrCh:
+		if !isBenign(inErr) {
+			_ = conn.Close()
+			<-outErrCh
+			return inErr
+		}
+		if _, hasCloseWrite := conn.(closeWriter); hasCloseWrite {
+			outErr := <-outErrCh
+			_ = conn.Close()
+			if !isBenign(outErr) {
+				return outErr
+			}
+			return nil
+		}
+		// Transport without half-close support (e.g. Windows named pipe): allow a
+		// brief drain window for any in-flight response frame before closing conn.
+		select {
+		case outErr := <-outErrCh:
+			_ = conn.Close()
+			if !isBenign(outErr) {
+				return outErr
+			}
+			return nil
+		case <-time.After(2 * time.Second):
+			_ = conn.Close()
+			<-outErrCh
+			return nil
+		}
+	}
 }
 
 func runRemoteAttach(endpoint, host, remoteDir string) (int, error) {

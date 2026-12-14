@@ -168,8 +168,8 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 		wsPart := strings.TrimSpace(t[:colon])
 		panePart := strings.TrimSpace(t[colon+1:])
 		if strict {
-			if _, err := strconv.Atoi(wsPart); err == nil {
-				ws := m.findWorkspaceByTargetLocked(wsPart)
+			if id, err := strconv.Atoi(wsPart); err == nil {
+				ws := m.findWorkspaceByIDLocked(id)
 				canonical := ""
 				if ws != nil {
 					if _, p, perr := m.resolvePaneInWorkspaceLocked(ws, panePart); perr == nil && p != nil {
@@ -204,8 +204,8 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 	}
 
 	// 7. Workspace target (canonical wN/ws_uid, title, branch, or [DEPRECATED] bare numeric ID).
-	if _, numErr := strconv.Atoi(t); numErr == nil {
-		if ws := m.findWorkspaceByTargetLocked(t); ws != nil {
+	if id, numErr := strconv.Atoi(t); numErr == nil {
+		if ws := m.findWorkspaceByIDLocked(id); ws != nil {
 			if strict {
 				return nil, nil, legacyTargetError(t, ws.ScopeRef())
 			}
@@ -213,13 +213,11 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 				return ws, p, nil
 			}
 		}
-		if id, err := strconv.Atoi(t); err == nil {
-			if ws, p, err := m.findPaneByIDLocked(id); err == nil {
-				if strict {
-					return nil, nil, legacyTargetError(t, p.ScopeRef(ws.ID))
-				}
-				return ws, p, nil
+		if ws, p, err := m.findPaneByIDLocked(id); err == nil {
+			if strict {
+				return nil, nil, legacyTargetError(t, p.ScopeRef(ws.ID))
 			}
+			return ws, p, nil
 		}
 		if strict {
 			return nil, nil, legacyTargetError(t, "")
@@ -881,6 +879,36 @@ func (m *WorkspaceManager) findTabInWorkspaceStrictLocked(ws *Workspace, spec st
 	return nil, notFoundControl("tab " + s + " not found")
 }
 
+func (m *WorkspaceManager) findWorkspaceByIDLocked(id int) *Workspace {
+	for _, ws := range m.workspaces {
+		if ws.ID == id {
+			return ws
+		}
+	}
+	return nil
+}
+
+func (m *WorkspaceManager) resolveWorkspaceTargetLocked(target string) (*Workspace, error) {
+	t := strings.TrimSpace(target)
+	if IsStrictTargetMode() && t != "" {
+		if id, err := strconv.Atoi(t); err == nil {
+			canonical := ""
+			if ws := m.findWorkspaceByIDLocked(id); ws != nil {
+				canonical = ws.ScopeRef()
+			}
+			return nil, legacyTargetError(t, canonical)
+		}
+	}
+	ws := m.findWorkspaceByTargetLocked(t)
+	if ws == nil {
+		if t == "" {
+			return nil, notFoundControl("no active workspace")
+		}
+		return nil, notFoundControl("workspace " + t + " not found")
+	}
+	return ws, nil
+}
+
 func (m *WorkspaceManager) findWorkspaceByTargetLocked(target string) *Workspace {
 	t := strings.TrimSpace(target)
 	if t == "" || strings.EqualFold(t, "active") {
@@ -897,19 +925,15 @@ func (m *WorkspaceManager) findWorkspaceByTargetLocked(target string) *Workspace
 	}
 	// Canonical workspace ref (w<N>).
 	if id, ok := parsePrefixedPositiveInt(t, 'w'); ok {
-		for _, ws := range m.workspaces {
-			if ws.ID == id {
-				return ws
-			}
-		}
-		return nil
+		return m.findWorkspaceByIDLocked(id)
 	}
-	// [DEPRECATED LEGACY] Bare numeric workspace ID.
+	// [DEPRECATED LEGACY] Bare numeric workspace ID (disabled in DODO_STRICT_TARGETS=1).
 	if id, err := strconv.Atoi(t); err == nil {
-		for _, ws := range m.workspaces {
-			if ws.ID == id {
-				return ws
-			}
+		if IsStrictTargetMode() {
+			return nil
+		}
+		if ws := m.findWorkspaceByIDLocked(id); ws != nil {
+			return ws
 		}
 	}
 	low := strings.ToLower(t)

@@ -127,6 +127,15 @@ func ParseSSHRemote(raw string) (SSHRemoteSpec, error) {
 	return spec, nil
 }
 
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func validateSSHSpec(spec SSHRemoteSpec) error {
 	if strings.TrimSpace(spec.Host) == "" {
 		return errors.New("remote ssh host is required")
@@ -134,13 +143,16 @@ func validateSSHSpec(spec SSHRemoteSpec) error {
 	if strings.HasPrefix(spec.Host, "-") {
 		return fmt.Errorf("invalid ssh host %q (must not start with '-')", spec.Host)
 	}
-	if strings.ContainsAny(spec.Host, " \t\r\n") {
-		return fmt.Errorf("invalid ssh host %q (must not contain whitespace)", spec.Host)
+	if strings.ContainsAny(spec.Host, " \t\r\n") || hasControlChar(spec.Host) {
+		return fmt.Errorf("invalid ssh host %q (must not contain whitespace or control characters)", spec.Host)
 	}
 	if spec.User != "" {
-		if strings.HasPrefix(spec.User, "-") || strings.ContainsAny(spec.User, " \t\r\n") {
+		if strings.HasPrefix(spec.User, "-") || strings.ContainsAny(spec.User, " \t\r\n") || hasControlChar(spec.User) {
 			return fmt.Errorf("invalid ssh user %q", spec.User)
 		}
+	}
+	if spec.RemoteBin != "" && hasControlChar(spec.RemoteBin) {
+		return fmt.Errorf("invalid remote dodo binary %q", spec.RemoteBin)
 	}
 	if spec.Port < 0 || spec.Port > 65535 {
 		return fmt.Errorf("invalid ssh port %d", spec.Port)

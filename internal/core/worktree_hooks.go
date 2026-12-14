@@ -76,6 +76,11 @@ func isPathWithinRoot(root, candidate string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+const (
+	maxCopyWorktreeDepth = 32
+	maxCopyWorktreeFiles = 10000
+)
+
 // CopyWorktreeFiles copies configured relative paths or globs (such as .env,
 // .env.local, config/local.yaml) from repoRoot into wtRoot without overwriting
 // existing files and strictly blocking path traversal or symlink escapes.
@@ -97,6 +102,8 @@ func CopyWorktreeFiles(repoRoot, wtRoot string, patterns []string) (WorktreeCopy
 	}
 
 	seen := map[string]bool{}
+	activeDirs := map[string]bool{}
+	copiedCount := 0
 	for _, raw := range patterns {
 		pat := strings.TrimSpace(raw)
 		if pat == "" {
@@ -122,7 +129,7 @@ func CopyWorktreeFiles(repoRoot, wtRoot string, patterns []string) (WorktreeCopy
 			continue
 		}
 		for _, srcPath := range matches {
-			if err := copyEntrySafe(canonRepo, canonWT, srcPath, seen, &res); err != nil {
+			if err := copyEntrySafe(canonRepo, canonWT, srcPath, seen, activeDirs, 0, &copiedCount, &res); err != nil {
 				return res, err
 			}
 		}
@@ -130,7 +137,7 @@ func CopyWorktreeFiles(repoRoot, wtRoot string, patterns []string) (WorktreeCopy
 	return res, nil
 }
 
-func copyEntrySafe(canonRepo, canonWT, srcPath string, seen map[string]bool, res *WorktreeCopyResult) error {
+func copyEntrySafe(canonRepo, canonWT, srcPath string, seen, activeDirs map[string]bool, depth int, copiedCount *int, res *WorktreeCopyResult) error {
 	resolvedSrc, err := filepath.EvalSymlinks(srcPath)
 	if err != nil {
 		return fmt.Errorf("resolve source %s: %w", srcPath, err)
@@ -158,6 +165,12 @@ func copyEntrySafe(canonRepo, canonWT, srcPath string, seen map[string]bool, res
 		return err
 	}
 	if st.IsDir() {
+		if depth >= maxCopyWorktreeDepth || activeDirs[resolvedSrc] {
+			return nil
+		}
+		activeDirs[resolvedSrc] = true
+		defer delete(activeDirs, resolvedSrc)
+
 		entries, err := os.ReadDir(resolvedSrc)
 		if err != nil {
 			return err
@@ -167,7 +180,7 @@ func copyEntrySafe(canonRepo, canonWT, srcPath string, seen map[string]bool, res
 				continue
 			}
 			childSrc := filepath.Join(filepath.Clean(srcPath), ent.Name())
-			if err := copyEntrySafe(canonRepo, canonWT, childSrc, seen, res); err != nil {
+			if err := copyEntrySafe(canonRepo, canonWT, childSrc, seen, activeDirs, depth+1, copiedCount, res); err != nil {
 				return err
 			}
 		}
@@ -175,6 +188,9 @@ func copyEntrySafe(canonRepo, canonWT, srcPath string, seen map[string]bool, res
 	}
 	if !st.Mode().IsRegular() {
 		return nil
+	}
+	if *copiedCount >= maxCopyWorktreeFiles {
+		return fmt.Errorf("copyFiles exceeded maximum file limit (%d)", maxCopyWorktreeFiles)
 	}
 
 	dstPath := filepath.Join(canonWT, relFromRepo)
@@ -192,7 +208,11 @@ func copyEntrySafe(canonRepo, canonWT, srcPath string, seen map[string]bool, res
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return fmt.Errorf("create destination dir for %s: %w", relSlash, err)
 	}
-	if resolvedDstDir, err := filepath.EvalSymlinks(dstDir); err == nil && !isPathWithinRoot(canonWT, filepath.Clean(resolvedDstDir)) {
+	resolvedDstDir, err := filepath.EvalSymlinks(dstDir)
+	if err != nil {
+		return fmt.Errorf("resolve destination directory for %s: %w", relSlash, err)
+	}
+	if !isPathWithinRoot(canonWT, filepath.Clean(resolvedDstDir)) {
 		return fmt.Errorf("copyFiles destination directory %q escapes worktree root", relSlash)
 	}
 
@@ -223,6 +243,7 @@ func copyEntrySafe(canonRepo, canonWT, srcPath string, seen map[string]bool, res
 		_ = os.Remove(dstPath)
 		return fmt.Errorf("close %s: %w", relSlash, err)
 	}
+	*copiedCount++
 	res.Copied = append(res.Copied, relSlash)
 	return nil
 }

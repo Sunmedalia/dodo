@@ -169,3 +169,15 @@ func TestSearchSessionsFullTextFiltersAndSidecarCache(t *testing.T) {
 		t.Fatalf("expected 0 hits for future Since filter, got %+v err=%v", futureHits, err)
 	}
 }
+
+func TestBuildCenteredSnippetWithHeavyWhitespace(t *testing.T) {
+	prefix := strings.Repeat("        \n\n    alpha\n", 30)
+	target := "NEEDLE_TOKEN_42"
+	suffix := strings.Repeat("   beta\n", 30)
+	text := prefix + target + suffix
+	idx := strings.Index(text, target)
+	snippet := buildCenteredSnippet(text, idx, len(target), 120)
+	if !strings.Contains(snippet, target) {
+		t.Fatalf("expected snippet to contain %q, got %q", target, snippet)
+	}
+}

@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,5 +51,17 @@ func TestSearchSessionRecords(t *testing.T) {
 	})
 	if err != nil || len(allHits) != 1 || allHits[0].SessionID != "acp-1" {
 		t.Fatalf("expected regex all-workspace ACP hit, got %+v err=%v", allHits, err)
+	}
+}
+
+func TestACPCenteredSnippetWithHeavyWhitespace(t *testing.T) {
+	prefix := strings.Repeat("        \n\n    alpha\n", 30)
+	target := "ACP_NEEDLE_99"
+	suffix := strings.Repeat("   beta\n", 30)
+	text := prefix + target + suffix
+	idx := strings.Index(text, target)
+	snippet := acpCenteredSnippet(text, idx, 120)
+	if !strings.Contains(snippet, target) {
+		t.Fatalf("expected snippet to contain %q, got %q", target, snippet)
 	}
 }

@@ -46,6 +46,17 @@ type TerminalTab struct {
 	paneID  int
 }
 
+// ActiveSession returns a thread-safe snapshot of the tab's terminal session.
+func (t *TerminalTab) ActiveSession() *terminal.Session {
+	if t == nil {
+		return nil
+	}
+	t.VTMu.Lock()
+	sess := t.Session
+	t.VTMu.Unlock()
+	return sess
+}
+
 // IsExited reports whether the terminal tab's process has exited.
 func (t *TerminalTab) IsExited() bool {
 	if t == nil {

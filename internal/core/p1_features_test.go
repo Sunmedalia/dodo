@@ -271,3 +271,54 @@ func TestWorkspacePSOverviewAggregation(t *testing.T) {
 		t.Fatalf("cached WorkspacePSOverview failed: %+v err=%v", psCached, err)
 	}
 }
+
+func TestMuxWaitCompletesForHooklessDetectedAgentTransition(t *testing.T) {
+	root := t.TempDir()
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        root,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	termPane, err := mgr.SplitActive(SplitHorizontal, PaneTerminal)
+	if err != nil {
+		t.Fatalf("SplitActive: %v", err)
+	}
+	paneRef := termPane.ScopeRef(mgr.ActiveWorkspace().ID)
+
+	// Start as a hookless external CLI agent actively running (no ExternalAgentStatus).
+	termPane.SetDetectedAgent(&DetectedTerminalAgent{
+		Agent:         "claude",
+		AgentName:     "Claude Code",
+		CommandActive: true,
+		Running:       true,
+		UpdatedAt:     time.Now(),
+	})
+
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		termPane.SetDetectedAgent(&DetectedTerminalAgent{
+			Agent:         "claude",
+			AgentName:     "Claude Code",
+			CommandActive: true,
+			Running:       false,
+			UpdatedAt:     time.Now(),
+		})
+	}()
+
+	res, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:     paneRef,
+		Idle:       true,
+		Blocked:    true,
+		AfterSend:  true,
+		IntervalMs: 30,
+		TimeoutMs:  2000,
+	})
+	if err != nil {
+		t.Fatalf("muxWait failed: %v", err)
+	}
+	if !res.Matched || res.State != "completed" {
+		t.Fatalf("expected hookless detected agent running->idle to complete, got %+v", res)
+	}
+}
