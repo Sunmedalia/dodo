@@ -365,7 +365,7 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 	req := daemon.MuxInboxRequest{
 		Action:        "list",
-		Target:        firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_ID")),
+		Target:        firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID")),
 		WorkspaceID:   wsID,
 		AllWorkspaces: *allWS,
 		From:          *from,
@@ -466,18 +466,20 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if !m.IsBroadcast() {
 			route += " -> @" + m.To
 		}
-		paneTag := ""
-		if m.PaneTag != "" {
-			paneTag = " [" + m.PaneTag + "]"
+		paneLbl := ""
+		if m.PaneRef != "" {
+			paneLbl = " [" + m.PaneRef + "]"
+		} else if m.PaneTag != "" {
+			paneLbl = " [" + m.PaneTag + "]"
 		} else if m.PaneID > 0 {
-			paneTag = fmt.Sprintf(" %%%d", m.PaneID)
+			paneLbl = fmt.Sprintf(" [p%d]", m.PaneID)
 		}
 		replyTag := ""
 		if rd := m.ReplyDisplayID(); rd != "" {
 			replyTag = " ->" + rd
 		}
 		fmt.Fprintf(env.Stdout, "%s %-16s %s  [%-16s%s] (%s)%s  %s\n",
-			mark, m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), route, paneTag, m.Kind, replyTag, m.Summary())
+			mark, m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), route, paneLbl, m.Kind, replyTag, m.Summary())
 		if m.Body != "" && m.Body != m.Title {
 			fmt.Fprintf(env.Stdout, "        %s\n", strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n        "))
 		}
@@ -543,7 +545,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 	req := daemon.MuxInboxRequest{
 		Action:      "send",
-		Target:      firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_ID")),
+		Target:      firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID")),
 		WorkspaceID: wsID,
 		From:        sender,
 		To:          *to,
@@ -971,7 +973,7 @@ func inboxCmdClear(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	wsID := resolveWorkspaceIDFlag(*wsFlag, *wsShort)
 	req := daemon.MuxInboxRequest{
 		Action:        "clear",
-		Target:        firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_ID")),
+		Target:        firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID")),
 		WorkspaceID:   wsID,
 		AllWorkspaces: *allWS,
 	}
@@ -1061,7 +1063,25 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		var ev daemon.MuxEvent
 		if json.Unmarshal(raw, &ev) == nil {
 			ts := time.UnixMilli(ev.TimestampMs).Local().Format("15:04:05")
-			fmt.Fprintf(env.Stdout, "%s  [ws:%d %%%d] %s  %s\n", ts, ev.WorkspaceID, ev.PaneID, ev.Detail, ev.Text)
+			loc := ev.PaneRef
+			if loc == "" && ev.PaneID > 0 {
+				if ev.WorkspaceID > 0 {
+					loc = fmt.Sprintf("w%d:p%d", ev.WorkspaceID, ev.PaneID)
+				} else {
+					loc = fmt.Sprintf("p%d", ev.PaneID)
+				}
+			}
+			if loc == "" {
+				loc = ev.WorkspaceRef
+				if loc == "" && ev.WorkspaceID > 0 {
+					loc = fmt.Sprintf("w%d", ev.WorkspaceID)
+				}
+			}
+			if loc != "" {
+				fmt.Fprintf(env.Stdout, "%s  [%s] %s  %s\n", ts, loc, ev.Detail, ev.Text)
+			} else {
+				fmt.Fprintf(env.Stdout, "%s  %s  %s\n", ts, ev.Detail, ev.Text)
+			}
 		}
 		return nil
 	})

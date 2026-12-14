@@ -158,13 +158,13 @@ func TestInboxValidationTruncationNotFoundAckAndTagAliases(t *testing.T) {
 		t.Fatalf("expected ListWithMeta(Limit=2) truncated with total>=3, got len=%d total=%d truncated=%v", len(msgs), total, truncated)
 	}
 
-	// Req #1: DirectToAny & ToAny match pane tags like "1b" or "%3".
-	mTag, err := st.Post(Message{From: "dodo", To: "@1b", Title: "for pane 1b"})
+	// Req #1: DirectToAny & ToAny match canonical pane refs and UIDs like "w1:t1:p2" or "pn_7c1e4a09".
+	mTag, err := st.Post(Message{From: "dodo", To: "@w1:t1:p2", Title: "for pane w1:t1:p2"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	matched := st.List(Filter{DirectToAny: []string{"claude", "1b", "%3"}})
+	matched := st.List(Filter{DirectToAny: []string{"claude", "w1:t1:p2", "pn_7c1e4a09"}})
 	if len(matched) != 1 || matched[0].ID != mTag.ID {
-		t.Fatalf("expected DirectToAny to match @1b message, got %+v", matched)
+		t.Fatalf("expected DirectToAny to match @w1:t1:p2 message, got %+v", matched)
 	}
 }

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -311,7 +310,7 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 			if !req.TargetFromEnv || p.Kind != PaneTerminal {
 				return ws, p
 			}
-			// Env-derived DODO_PANE_ID can be inherited by a shared agent daemon
+			// Env-derived DODO_PANE_REF can be inherited by a shared agent daemon
 			// (e.g. agy language server started from Pane A while Pane B or
 			// another workspace runs a different conversation).
 			envExt := p.ExternalAgentStatus()
@@ -372,7 +371,7 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 			if ws != nil && p != nil {
 				// 3. Within ws, check if a sibling pane of the same agent is a
 				// strictly better match (e.g. shared daemon inherited Pane A's
-				// DODO_PANE_ID while Pane B is actively running or focused).
+				// DODO_PANE_REF while Pane B is actively running or focused).
 				var altBest hookTargetCandidate
 				activePane := ws.ActivePane()
 				isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse"
@@ -542,7 +541,6 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	paneID := p.ID
 	paneRef := PaneRef(wsID, tabID, paneID)
 	paneUID := p.UID
-	paneTag, paneFullTag := m.paneTagLocked(ws, p.tab, p.ID)
 	review := ws.Review
 	cfg := m.cfg
 
@@ -727,15 +725,6 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		}
 		if paneUID != "" {
 			aliases = append(aliases, paneUID)
-		}
-		if paneTag != "" {
-			aliases = append(aliases, paneTag)
-		}
-		if paneFullTag != "" && paneFullTag != paneTag {
-			aliases = append(aliases, paneFullTag)
-		}
-		if paneID > 0 {
-			aliases = append(aliases, fmt.Sprintf("%%%d", paneID))
 		}
 		directUnread := m.inbox.List(inbox.Filter{
 			WorkspaceID: wsID,

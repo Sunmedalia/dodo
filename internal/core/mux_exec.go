@@ -125,9 +125,9 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 		Kind:         string(kind),
 		SentActions:  sent,
 	}
-	waitTarget := paneRef
+	waitTarget := paneUID
 	if waitTarget == "" {
-		waitTarget = fmt.Sprintf("%%%d", paneID)
+		waitTarget = paneRef
 	}
 	if req.WaitMatch != "" || req.WaitIdle || req.WaitPermission || req.StableMs > 0 || req.WaitExit {
 		wres, err := m.muxWait(ctx, daemon.MuxWaitRequest{
@@ -202,9 +202,10 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 	initWSRef := initWS.ScopeRef()
 	targetPaneID := initPane.ID
 	targetPaneUID := initPane.UID
-	targetSpec := initPane.ScopeRef(initWSID)
+	targetPaneRef := initPane.ScopeRef(initWSID)
+	targetSpec := targetPaneUID
 	if targetSpec == "" {
-		targetSpec = fmt.Sprintf("%%%d", targetPaneID)
+		targetSpec = targetPaneRef
 	}
 	m.mu.RUnlock()
 
@@ -259,8 +260,12 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 				// when waiting for --exit, treat pane disappearance as an exit match.
 				var ce *daemon.ControlError
 				if req.Exit && errors.As(err, &ce) && ce.Code == daemon.CodeControlNotFound {
+					exitRef := targetPaneRef
+					if haveCap && lastCap.PaneRef != "" {
+						exitRef = lastCap.PaneRef
+					}
 					resp := daemon.MuxWaitResponse{
-						PaneRef:      targetSpec,
+						PaneRef:      exitRef,
 						PaneUID:      targetPaneUID,
 						WorkspaceRef: initWSRef,
 						PaneID:       targetPaneID,
@@ -722,7 +727,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 			created = true
 		} else {
 			m.mu.Unlock()
-			return daemon.MuxExecResponse{}, invalidControl(fmt.Sprintf("pane %%%d is %s, not a terminal pane", p.ID, p.Kind))
+			return daemon.MuxExecResponse{}, invalidControl(fmt.Sprintf("pane %s is %s, not a terminal pane", p.ScopeRef(ws.ID), p.Kind))
 		}
 	}
 	t := p.ActiveTerminal()
@@ -733,6 +738,11 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 	sess := t.Session
 	paneID := p.ID
 	wsID := ws.ID
+	paneRef := p.ScopeRef(ws.ID)
+	targetSpec := p.UID
+	if targetSpec == "" {
+		targetSpec = paneRef
+	}
 	m.mu.Unlock()
 
 	if created {
@@ -741,7 +751,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		initTimeout := min(time.Until(deadline), 3*time.Second)
 		if initTimeout > 0 {
 			_, _ = m.muxWait(ctx, daemon.MuxWaitRequest{
-				Target:    fmt.Sprintf("%%%d", paneID),
+				Target:    targetSpec,
 				Idle:      true,
 				TimeoutMs: int(initTimeout / time.Millisecond),
 			})
@@ -749,7 +759,11 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 	}
 
 	if !sess.IsShellIdle() {
-		return daemon.MuxExecResponse{}, busyControl(fmt.Sprintf("terminal pane %%%d is busy; wait for idle or target another pane", paneID))
+		paneLbl := paneRef
+		if paneLbl == "" {
+			paneLbl = fmt.Sprintf("p%d", paneID)
+		}
+		return daemon.MuxExecResponse{}, busyControl(fmt.Sprintf("terminal pane %s is busy; wait for idle or target another pane", paneLbl))
 	}
 
 	tok := randomHexToken(6)
@@ -766,7 +780,6 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		return daemon.MuxExecResponse{}, invalidControl(err.Error())
 	}
 
-	targetSpec := fmt.Sprintf("%%%d", paneID)
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -786,13 +799,19 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 				if haveCap {
 					out = extractOutputAfterMarker(lastCap.Lines, startMarker)
 				}
+				exitRef := paneRef
+				if haveCap && lastCap.PaneRef != "" {
+					exitRef = lastCap.PaneRef
+				}
 				return daemon.MuxExecResponse{
-					PaneID:      paneID,
-					WorkspaceID: wsID,
-					ExitCode:    0,
-					Output:      out,
-					ElapsedMs:   time.Since(start).Milliseconds(),
-					InPane:      true,
+					PaneRef:      exitRef,
+					WorkspaceRef: WorkspaceRef(wsID),
+					PaneID:       paneID,
+					WorkspaceID:  wsID,
+					ExitCode:     0,
+					Output:       out,
+					ElapsedMs:    time.Since(start).Milliseconds(),
+					InPane:       true,
 				}, nil
 			}
 			return daemon.MuxExecResponse{}, err

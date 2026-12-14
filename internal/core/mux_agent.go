@@ -136,7 +136,7 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 	}
 	if p.Kind != PaneAgent || p.Agent == nil {
 		m.mu.RUnlock()
-		return daemon.MuxAgentResponse{}, invalidControl(fmt.Sprintf("pane %%%d is not an agent pane", p.ID))
+		return daemon.MuxAgentResponse{}, invalidControl(fmt.Sprintf("pane p%d is not an agent pane", p.ID))
 	}
 	ag := p.Agent
 	wsID, paneID := ws.ID, p.ID

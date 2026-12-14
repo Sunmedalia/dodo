@@ -127,18 +127,19 @@ func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNew
 	paneInfo, meta := m.paneInfoLocked(ws, p)
 	tabIdx := len(ws.tabs)
 	tabInfo := daemon.MuxTabInfo{
-		Ref:          TabRef(ws.ID, tab.ID),
-		UID:          tab.UID,
-		WorkspaceRef: WorkspaceRef(ws.ID),
-		ID:           tab.ID,
-		WorkspaceID:  ws.ID,
-		Index:        tabIdx,
-		Title:        tabTitleLocked(ws, tab),
-		Active:       tab == ws.WorkspaceTab,
-		ActivePaneID: tab.ActivePaneID,
-		ZoomedPaneID: tab.ZoomedPaneID,
-		PaneCount:    len(tab.allPaneIDs()),
-		HiddenCount:  len(tab.Hidden),
+		Ref:           TabRef(ws.ID, tab.ID),
+		UID:           tab.UID,
+		WorkspaceRef:  WorkspaceRef(ws.ID),
+		ActivePaneRef: PaneRef(ws.ID, tab.ID, tab.ActivePaneID),
+		ID:            tab.ID,
+		WorkspaceID:   ws.ID,
+		Index:         tabIdx,
+		Title:         tabTitleLocked(ws, tab),
+		Active:        tab == ws.WorkspaceTab,
+		ActivePaneID:  tab.ActivePaneID,
+		ZoomedPaneID:  tab.ZoomedPaneID,
+		PaneCount:     len(tab.allPaneIDs()),
+		HiddenCount:   len(tab.Hidden),
 	}
 	m.mu.Unlock()
 
@@ -168,12 +169,7 @@ func (m *WorkspaceManager) muxListTabs(req daemon.MuxListTabsRequest) (daemon.Mu
 
 func (m *WorkspaceManager) muxSwitchTab(req daemon.MuxSwitchTabRequest) (daemon.MuxOKResponse, error) {
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
-	if ws == nil {
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
-	}
-	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, err
@@ -181,19 +177,27 @@ func (m *WorkspaceManager) muxSwitchTab(req daemon.MuxSwitchTabRequest) (daemon.
 	m.activeWSID = ws.ID
 	ws.WorkspaceTab = tab
 	wsID, tabID, paneID := ws.ID, tab.ID, tab.ActivePaneID
+	paneUID := ""
+	if ap := ws.Panes[paneID]; ap != nil {
+		paneUID = ap.UID
+	}
 	m.mu.Unlock()
 	m.emitChange()
-	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID, PaneID: paneID}, nil
+	return daemon.MuxOKResponse{
+		OK:           true,
+		WorkspaceRef: WorkspaceRef(wsID),
+		TabRef:       TabRef(wsID, tabID),
+		PaneRef:      PaneRef(wsID, tabID, paneID),
+		PaneUID:      paneUID,
+		WorkspaceID:  wsID,
+		TabID:        tabID,
+		PaneID:       paneID,
+	}, nil
 }
 
 func (m *WorkspaceManager) muxRenameTab(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error) {
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
-	if ws == nil {
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
-	}
-	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, err
@@ -202,17 +206,18 @@ func (m *WorkspaceManager) muxRenameTab(req daemon.MuxRenameRequest) (daemon.Mux
 	wsID, tabID := ws.ID, tab.ID
 	m.mu.Unlock()
 	m.emitChange()
-	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID}, nil
+	return daemon.MuxOKResponse{
+		OK:           true,
+		WorkspaceRef: WorkspaceRef(wsID),
+		TabRef:       TabRef(wsID, tabID),
+		WorkspaceID:  wsID,
+		TabID:        tabID,
+	}, nil
 }
 
 func (m *WorkspaceManager) muxKillTab(req daemon.MuxKillTabRequest) (daemon.MuxOKResponse, error) {
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
-	if ws == nil {
-		m.mu.Unlock()
-		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
-	}
-	tab, err := m.findTabInWorkspaceStrictLocked(ws, req.Tab)
+	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return daemon.MuxOKResponse{}, err
@@ -230,7 +235,13 @@ func (m *WorkspaceManager) muxKillTab(req daemon.MuxKillTabRequest) (daemon.MuxO
 	if err := m.CloseWorkspaceTab(wsID, tabID); err != nil {
 		return daemon.MuxOKResponse{}, invalidControl(err.Error())
 	}
-	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID}, nil
+	return daemon.MuxOKResponse{
+		OK:           true,
+		WorkspaceRef: WorkspaceRef(wsID),
+		TabRef:       TabRef(wsID, tabID),
+		WorkspaceID:  wsID,
+		TabID:        tabID,
+	}, nil
 }
 
 // --- Rename Workspace / Rename Pane / Respawn Pane / Swap Pane ---

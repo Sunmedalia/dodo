@@ -78,7 +78,7 @@ Emit Flags:
   --tool <name>              Optional tool name (Bash, Edit, Write, Read, etc.)
   --message <text>           Optional status message or notification detail
   --file <path>              Optional edited file path (triggers Diff Review refresh)
-  -t, --target <pane>        Target pane (defaults to $DODO_PANE_REF / $DODO_PANE_ID or active/CWD-matched terminal)
+  -t, --target <pane>        Target pane (defaults to $DODO_PANE_REF / $DODO_PANE_UID or active/CWD-matched terminal)
   --cwd <dir>                Working directory of the external agent
   --socket <path>            Explicit Dodo daemon Unix socket path
   --daemon <id>              Target Dodo daemon ID
@@ -135,7 +135,7 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	resolvedTarget := explicitTarget
 	targetFromEnv := false
 	if resolvedTarget == "" {
-		if envTarget := firstString(os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_ID")); envTarget != "" {
+		if envTarget := firstString(os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID")); envTarget != "" {
 			resolvedTarget = envTarget
 			targetFromEnv = true
 		}

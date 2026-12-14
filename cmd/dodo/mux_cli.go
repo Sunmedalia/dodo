@@ -190,7 +190,7 @@ func bindCommonMuxFlags(fs *flag.FlagSet, g *muxGlobalOpts) {
 }
 
 func bindTargetMuxFlag(fs *flag.FlagSet, g *muxGlobalOpts) {
-	fs.StringVar(&g.Target, "t", g.Target, "target pane or workspace (e.g. %2, term, agent, ws:term)")
+	fs.StringVar(&g.Target, "t", g.Target, "target pane or workspace (e.g. w1:t1:p2, pn_..., term, agent, w1:term)")
 	fs.StringVar(&g.Target, "target", g.Target, "target pane or workspace")
 }
 
@@ -451,7 +451,7 @@ Layout, Tabs, Hide-Keepalive & Workspace Control:
   split (sp)          Split a pane (-x/--horizontal|-v/--vertical, -k terminal|agent|files|diff, -c dir, --title, --ratio, -b, -d, [cmd])
   new-workspace       Create a workspace (-n title, -w/--worktree slug, --agent, --kind)
   new-tab             Create a tab in a workspace (-w, -k, --title, -d)
-  switch-tab          Switch active tab (-w, <id|index|title|next|prev>)
+  switch-tab          Switch active tab (-w, <tN|wN:tN|tb_<hex>|title|next|prev>)
   rename-tab          Rename a tab (-w, --tab, <title>)
   kill-tab            Close a tab (-w, --tab, -f/--force)
   hide / show         Hide (keep-alive) or restore a pane ([target] / -t <target>)
@@ -485,9 +485,8 @@ Target Formats (-t):
   last|next|prev      Previous focused pane or next/prev visible pane
   left|right|up|down  Neighbor pane in direction
   term|agent|diff|files  Matching pane kind (active tab -> hidden -> other tabs -> other workspaces)
-  ws:pane             Workspace (wN, title, or branch) + pane (pN, tN:pN, kind, or title)
+  ws:pane             Workspace (wN, ws_<hex>, title, or branch) + pane (pN, tN:pN, kind, or title)
   agent:X / title:X / cwd:X / state:busy|idle|perm|hidden / uid:X / ref:X  Predicate selectors
-  Legacy (deprecated; set DODO_STRICT_TARGETS=1 to reject): %N, @N, 1a/1:1a, bare numeric IDs
 
 Examples:
   dodo mux start .
@@ -665,9 +664,6 @@ func effectivePaneTarget(explicit string, rd resolvedDaemon) string {
 		if envUID := strings.TrimSpace(os.Getenv("DODO_PANE_UID")); envUID != "" {
 			return envUID
 		}
-		if envPane := strings.TrimSpace(os.Getenv("DODO_PANE_ID")); envPane != "" {
-			return envPane
-		}
 	}
 	return ""
 }
@@ -841,8 +837,8 @@ func muxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, view string) (int
 	bindCommonMuxFlags(fs, &g)
 	var wsFilter, kindFilter string
 	var listDaemonsOnly bool
-	fs.StringVar(&wsFilter, "w", "", "filter by workspace ID/title/branch")
-	fs.StringVar(&wsFilter, "workspace", "", "filter by workspace ID/title/branch")
+	fs.StringVar(&wsFilter, "w", "", "filter by workspace (e.g. w1, title, or branch)")
+	fs.StringVar(&wsFilter, "workspace", "", "filter by workspace (e.g. w1, title, or branch)")
 	fs.StringVar(&kindFilter, "kind", "", "filter by pane kind (terminal|agent|code|review)")
 	fs.BoolVar(&listDaemonsOnly, "daemons", false, "list running daemons instead of panes")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
@@ -956,7 +952,7 @@ func printPaneRow(tw *tabwriter.Writer, ws daemon.MuxWorkspaceInfo, p daemon.Mux
 		if p.WorkspaceID > 0 && p.TabID > 0 && p.PaneID > 0 {
 			idStr = fmt.Sprintf("w%d:t%d:p%d", p.WorkspaceID, p.TabID, p.PaneID)
 		} else {
-			idStr = fmt.Sprintf("%%%d", p.PaneID)
+			idStr = fmt.Sprintf("p%d", p.PaneID)
 		}
 	}
 	if p.Focused {
@@ -1474,7 +1470,7 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	paneRef := resp.Pane.Ref
 	if paneRef == "" {
-		paneRef = fmt.Sprintf("%%%d", resp.Pane.PaneID)
+		paneRef = fmt.Sprintf("p%d", resp.Pane.PaneID)
 	}
 	fmt.Fprintf(env.Stdout, "%s\n", paneRef)
 	return 0, nil
@@ -1622,7 +1618,11 @@ func muxCmdZoom(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 0, writeJSON(env.Stdout, resp)
 	}
 	if resp.Zoomed {
-		fmt.Fprintf(env.Stdout, "zoomed %%%d\n", resp.ZoomedPaneID)
+		if resp.WorkspaceID > 0 {
+			fmt.Fprintf(env.Stdout, "zoomed w%d:p%d\n", resp.WorkspaceID, resp.ZoomedPaneID)
+		} else {
+			fmt.Fprintf(env.Stdout, "zoomed p%d\n", resp.ZoomedPaneID)
+		}
 	} else {
 		fmt.Fprintln(env.Stdout, "unzoomed")
 	}

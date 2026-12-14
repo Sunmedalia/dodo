@@ -25,7 +25,7 @@ Dodo maintains a per-project shared mailbox so parallel AI harnesses (Dodo Nativ
 
 ## 2. Addressing & Automatic Context Injection
 
-- **Direct message (`--to codex` or `@codex`)**:
+- **Direct message (`--to codex`, `@codex`, or pane ref/UID `w1:t1:p2` / `pn_...`)**:
   - Recipient names are normalized (leading `@` stripped, lowercased).
   - Visible to that recipient, broadcasts/all views, and the human operator.
   - **Auto-injected at turn start** (up to 5 unread messages in the same workspace) into hooked `claude`, `gemini`, `codex`, `agy`, and `pi` sessions, and automatically marked read for that agent upon injection.

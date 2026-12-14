@@ -844,9 +844,6 @@ func (a *App) drawSidebar() {
 					paneLabel += a.dotSep() + e.pane.Tool
 				}
 			}
-			if e.pane.Tag != "" {
-				paneLabel = e.pane.Tag + " " + paneLabel
-			}
 			if e.pane.Hidden {
 				paneLabel += " (hidden)"
 			}

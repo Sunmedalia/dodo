@@ -43,6 +43,7 @@ Each line in `<UserConfigDir>/dodo/inbox/<sha256(abs(root))[:16]>.jsonl` (and en
   "workspaceId": 1,
   "workspace": "main",
   "paneId": 3,
+  "paneRef": "w1:t1:p3",
   "from": "claude",
   "to": "codex",
   "kind": "message",
@@ -72,7 +73,9 @@ Each line in `<UserConfigDir>/dodo/inbox/<sha256(abs(root))[:16]>.jsonl` (and en
   "type": "inbox.message",
   "timestampMs": 1797139800000,
   "workspaceId": 1,
+  "workspaceRef": "w1",
   "paneId": 3,
+  "paneRef": "w1:t1:p3",
   "detail": "claude->codex:message",
   "text": "Auth middleware ready for tests"
 }

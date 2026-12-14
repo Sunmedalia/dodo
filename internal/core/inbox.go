@@ -45,8 +45,8 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 		}
 		m.mu.RUnlock()
 	}
-	if msg.PaneTag == "" && msg.PaneID > 0 {
-		msg.PaneTag = m.PaneTagShort(msg.PaneID)
+	if msg.PaneRef == "" && msg.PaneID > 0 {
+		msg.PaneRef = m.PaneRefByID(msg.PaneID)
 	}
 	saved, err := m.inbox.Post(msg)
 	if err != nil {
@@ -63,6 +63,7 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 		Type:        "inbox.message",
 		WorkspaceID: saved.WorkspaceID,
 		PaneID:      saved.PaneID,
+		PaneRef:     saved.PaneRef,
 		Detail:      detail,
 		Text:        saved.Summary(),
 	})
@@ -253,15 +254,7 @@ func (m *WorkspaceManager) handleAgentInboxTool(_ context.Context, wsID, paneID 
 				if p.UID != "" {
 					aliases = append(aliases, p.UID)
 				}
-				tag, fullTag := m.paneTagLocked(ws, p.tab, p.ID)
-				if tag != "" {
-					aliases = append(aliases, tag)
-				}
-				if fullTag != "" && fullTag != tag {
-					aliases = append(aliases, fullTag)
-				}
 			}
-			aliases = append(aliases, fmt.Sprintf("%%%d", paneID))
 		}
 	}
 	m.mu.RUnlock()

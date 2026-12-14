@@ -167,6 +167,7 @@ func inboxMatchesQuery(m inbox.Message, lowQ string) bool {
 		strings.Contains(strings.ToLower(m.To), lowQ) ||
 		strings.Contains(strings.ToLower(m.Kind), lowQ) ||
 		strings.Contains(strings.ToLower(m.Event), lowQ) ||
+		strings.Contains(strings.ToLower(m.PaneRef), lowQ) ||
 		strings.Contains(strings.ToLower(m.PaneTag), lowQ) ||
 		strings.Contains(strings.ToLower(m.Workspace), lowQ) ||
 		strings.Contains(strings.ToLower(m.FilePath), lowQ) ||
@@ -246,6 +247,24 @@ func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
 	v.detailScroll = 0
 }
 
+func (a *App) inboxPaneLabel(msg inbox.Message) string {
+	if msg.PaneID > 0 && a.mgr != nil {
+		if ref := a.mgr.PaneRefByID(msg.PaneID); ref != "" {
+			return ref
+		}
+	}
+	if msg.PaneRef != "" {
+		return msg.PaneRef
+	}
+	if msg.PaneTag != "" {
+		return msg.PaneTag
+	}
+	if msg.PaneID > 0 {
+		return fmt.Sprintf("p%d", msg.PaneID)
+	}
+	return ""
+}
+
 func (a *App) jumpToInboxPane(msg inbox.Message) {
 	if a.mgr == nil {
 		return
@@ -265,10 +284,10 @@ func (a *App) jumpToInboxPane(msg inbox.Message) {
 			}
 		}
 		a.SyncFocusWithActivePane()
-		a.Toast(fmt.Sprintf("Focused %%%d [%s]", msg.PaneID, msg.From))
+		a.Toast(fmt.Sprintf("Focused %s [%s]", a.inboxPaneLabel(msg), msg.From))
 		return
 	}
-	a.Toast(fmt.Sprintf("Source pane %%%d is no longer open", msg.PaneID))
+	a.Toast(fmt.Sprintf("Source pane %s is no longer open", a.inboxPaneLabel(msg)))
 }
 
 func (a *App) startInboxCompose(v *inboxPaneView, replyTo string) {
@@ -683,7 +702,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 				a.put(cx, curY, rem, a.fit(m.Summary(), rem), sumSt)
 			}
 
-			// Line 2: preview snippet + metadata (reply-to / workspace / pane tag / event).
+			// Line 2: preview snippet + metadata (reply-to / workspace / pane ref / event).
 			if rowH > 1 {
 				var meta []string
 				if idShortened {
@@ -702,14 +721,8 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 				if m.Workspace != "" {
 					meta = append(meta, m.Workspace)
 				}
-				if m.PaneTag != "" {
-					meta = append(meta, "["+m.PaneTag+"]")
-				} else if m.PaneID > 0 {
-					if tag := a.mgr.PaneTagShort(m.PaneID); tag != "" {
-						meta = append(meta, "["+tag+"]")
-					} else {
-						meta = append(meta, fmt.Sprintf("%%%d", m.PaneID))
-					}
+				if pLbl := a.inboxPaneLabel(m); pLbl != "" {
+					meta = append(meta, "["+pLbl+"]")
 				}
 				if m.FilePath != "" {
 					meta = append(meta, m.FilePath)
@@ -879,14 +892,8 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	if msg.Workspace != "" {
 		details = append(details, "Workspace: "+msg.Workspace)
 	}
-	if msg.PaneTag != "" {
-		details = append(details, "Pane: ["+msg.PaneTag+"]")
-	} else if msg.PaneID > 0 {
-		if tag := a.mgr.PaneTagShort(msg.PaneID); tag != "" {
-			details = append(details, "Pane: ["+tag+"]")
-		} else {
-			details = append(details, fmt.Sprintf("Pane: %%%d", msg.PaneID))
-		}
+	if pLbl := a.inboxPaneLabel(msg); pLbl != "" {
+		details = append(details, "Pane: "+pLbl)
 	}
 	if msg.FilePath != "" {
 		details = append(details, "File: "+msg.FilePath)
@@ -998,12 +1005,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 			ax += w + 1
 		}
 		if msg.PaneID > 0 {
-			pLbl := fmt.Sprintf("%%%d", msg.PaneID)
-			if msg.PaneTag != "" {
-				pLbl = msg.PaneTag
-			} else if tag := a.mgr.PaneTagShort(msg.PaneID); tag != "" {
-				pLbl = tag
-			}
+			pLbl := a.inboxPaneLabel(msg)
 			drawBtn(" g Jump "+pLbl+" ", a.styles.AccentPill, func() {
 				a.jumpToInboxPane(msg)
 			})

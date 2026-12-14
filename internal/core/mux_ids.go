@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 )
@@ -87,12 +86,27 @@ type ScopedRef struct {
 	PaneID      int
 }
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parsePrefixedPositiveInt(s string, prefix byte) (int, bool) {
 	if len(s) < 2 {
 		return 0, false
 	}
 	c := s[0]
 	if c != prefix && c != prefix-('a'-'A') {
+		return 0, false
+	}
+	if !isAllDigits(s[1:]) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(s[1:])
@@ -137,20 +151,4 @@ func ParseScopedRef(raw string) (ScopedRef, bool) {
 	default:
 		return ScopedRef{}, false
 	}
-}
-
-// IsStrictTargetMode reports whether deprecated legacy target syntaxes (%N, @N,
-// positional alphanumeric tags like 1a, and bare numeric IDs) should be rejected.
-func IsStrictTargetMode() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("DODO_STRICT_TARGETS")))
-	return v == "1" || v == "true" || v == "yes" || v == "on"
-}
-
-// legacyTargetError constructs a descriptive migration error when strict mode
-// rejects a deprecated legacy target selector.
-func legacyTargetError(raw, canonical string) error {
-	if canonical != "" {
-		return invalidControl(fmt.Sprintf("legacy target syntax %q is deprecated under DODO_STRICT_TARGETS=1; use %q instead", raw, canonical))
-	}
-	return invalidControl(fmt.Sprintf("legacy target syntax %q is deprecated under DODO_STRICT_TARGETS=1; use scoped ref (e.g. w1:t1:p1) or opaque uid (pn_...)", raw))
 }

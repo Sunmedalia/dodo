@@ -32,7 +32,7 @@ type LocalHostEnv struct {
 	secretMu  sync.RWMutex
 	SecretEnv []string
 	// ExtraEnv holds key=value pairs appended/overridden on agent-run commands
-	// (e.g. DODO_DAEMON_SOCK / DODO_PANE_ID for mux self-orchestration).
+	// (e.g. DODO_DAEMON_SOCK / DODO_PANE_REF for mux self-orchestration).
 	ExtraEnv     []string
 	backend      workspace.Backend
 	PermissionFn func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)

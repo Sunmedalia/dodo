@@ -41,32 +41,34 @@ func TestBugFixesAmbiguousTabRenamePaneTitleAndMoveTab(t *testing.T) {
 		t.Fatalf("expected distinct default terminal tab titles Term 2 / Term 3, got %q / %q", tabsResp.Tabs[1].Title, tabsResp.Tabs[2].Title)
 	}
 
-	// BUG-8: default terminal pane TITLE is distinct ("Term 2a" / "Term 3a") rather than repeating "zsh".
+	// BUG-8: default terminal pane TITLE is distinct ("Term w1:t2:p2" / "Term w1:t3:p3") rather than repeating "zsh".
 	listResp := mgr.muxList(daemon.MuxListRequest{})
 	if len(listResp.Workspaces) == 0 || len(listResp.Workspaces[0].Panes) < 3 {
 		t.Fatalf("expected 3 panes in muxList, got %+v", listResp)
 	}
-	if listResp.Workspaces[0].Panes[1].Title != "Term 2a" || listResp.Workspaces[0].Panes[2].Title != "Term 3a" {
-		t.Fatalf("expected distinct default terminal pane titles Term 2a / Term 3a, got %q / %q",
-			listResp.Workspaces[0].Panes[1].Title, listResp.Workspaces[0].Panes[2].Title)
+	wantTitle1 := "Term " + t1.Pane.Ref
+	wantTitle2 := "Term " + t2.Pane.Ref
+	if listResp.Workspaces[0].Panes[1].Title != wantTitle1 || listResp.Workspaces[0].Panes[2].Title != wantTitle2 {
+		t.Fatalf("expected distinct default terminal pane titles %q / %q, got %q / %q",
+			wantTitle1, wantTitle2, listResp.Workspaces[0].Panes[1].Title, listResp.Workspaces[0].Panes[2].Title)
 	}
 
 	// Explicit duplicate custom titles still fail loudly as ambiguous.
-	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: "2", Title: "Dup"}); err != nil {
+	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: t1.Tab.Ref, Title: "Dup"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: "3", Title: "Dup"}); err != nil {
+	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: t2.Tab.Ref, Title: "Dup"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mgr.muxKillTab(daemon.MuxKillTabRequest{Tab: "Dup"}); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("expected ambiguous tab title error for kill-tab Dup, got %v", err)
 	}
-	// Specifying exact @id succeeds cleanly.
-	if _, err := mgr.muxKillTab(daemon.MuxKillTabRequest{Tab: fmt.Sprintf("@%d", t2.Tab.ID)}); err != nil {
-		t.Fatalf("expected kill-tab @%d to succeed, got %v", t2.Tab.ID, err)
+	// Specifying exact canonical tab ref succeeds cleanly.
+	if _, err := mgr.muxKillTab(daemon.MuxKillTabRequest{Tab: t2.Tab.Ref}); err != nil {
+		t.Fatalf("expected kill-tab %s to succeed, got %v", t2.Tab.Ref, err)
 	}
 	// Empty title resets tab back to auto title ("Term").
-	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: "2", Title: ""}); err != nil {
+	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: t1.Tab.Ref, Title: ""}); err != nil {
 		t.Fatal(err)
 	}
 	tabsAfterReset, _ := mgr.muxListTabs(daemon.MuxListTabsRequest{})
@@ -121,34 +123,34 @@ func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
 	ws := mgr.ActiveWorkspace()
 	agentPane := ws.ActivePane()
 	termPane := mgr.FocusKind(PaneTerminal)
-	termTag := mgr.PaneTagShort(termPane.ID)
-	agentTag := mgr.PaneTagShort(agentPane.ID)
+	termRef := mgr.PaneRefByID(termPane.ID)
+	agentRef := mgr.PaneRefByID(agentPane.ID)
 
-	// Send message addressed directly to the agent's pane tag (@1a).
+	// Send message addressed directly to the agent's canonical pane ref (@w1:t1:p1).
 	m1 := mgr.PostInbox(inbox.Message{
 		WorkspaceID: ws.ID,
 		From:        "claude",
-		To:          "@" + agentTag,
+		To:          "@" + agentRef,
 		Kind:        "message",
-		Title:       "ping agent tag",
-		Body:        "hello via pane tag",
+		Title:       "ping agent ref",
+		Body:        "hello via pane ref",
 	})
 
-	// Agent's built-in Inbox tool sees messages addressed to its pane tag!
+	// Agent's built-in Inbox tool sees messages addressed to its canonical pane ref!
 	listOut, err := mgr.handleAgentInboxTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
 		Action: "list",
 	})
-	if err != nil || !strings.Contains(listOut, "ping agent tag") {
-		t.Fatalf("expected agent Inbox tool to read message addressed to @%s, got out=%q err=%v", agentTag, listOut, err)
+	if err != nil || !strings.Contains(listOut, "ping agent ref") {
+		t.Fatalf("expected agent Inbox tool to read message addressed to @%s, got out=%q err=%v", agentRef, listOut, err)
 	}
 
-	// Agent replies using ReplyToRef (generated msg_ ID) and targets terminal pane tag (@1b).
+	// Agent replies using ReplyToRef (generated msg_ ID) and targets terminal pane ref (@w1:t1:p2).
 	if !strings.HasPrefix(m1.DisplayID(), "msg_") || len(m1.DisplayID()) != 16 {
 		t.Fatalf("expected generated msg_ id for m1, got %q", m1.DisplayID())
 	}
 	sendOut, err := mgr.handleAgentInboxTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
 		Action:     "send",
-		To:         "@" + termTag,
+		To:         "@" + termRef,
 		ReplyToRef: m1.DisplayID(),
 		Message:    "ack from dodo",
 	})
@@ -160,9 +162,9 @@ func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
 		t.Fatalf("expected %s reply posted, got out=%q err=%v", m2.DisplayID(), sendOut, err)
 	}
 
-	// External hook UserPromptSubmit on termPane receives direct unread message addressed to @1b!
+	// External hook UserPromptSubmit on termPane receives direct unread message addressed to @w1:t1:p2!
 	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
-		Target: fmt.Sprintf("%%%d", termPane.ID),
+		Target: termRef,
 		Agent:  "claude",
 		Event:  "UserPromptSubmit",
 	}))
@@ -172,7 +174,7 @@ func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
 	var hookResp daemon.MuxHookResponse
 	_ = json.Unmarshal(raw, &hookResp)
 	if !strings.Contains(hookResp.AdditionalContext, "ack from dodo") || !strings.Contains(hookResp.AdditionalContext, m2.DisplayID()) {
-		t.Fatalf("expected UserPromptSubmit to inject @%s message %s, got %q", termTag, m2.DisplayID(), hookResp.AdditionalContext)
+		t.Fatalf("expected UserPromptSubmit to inject @%s message %s, got %q", termRef, m2.DisplayID(), hookResp.AdditionalContext)
 	}
 }
 
@@ -254,13 +256,13 @@ func TestBug1WorkspaceTabAndTabPaneIndexTargeting(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	// Tab 1: pane p1 (%1), split to add p2 (%2).
+	// Tab 1: pane p1, split to add p2.
 	p1 := mgr.ActiveWorkspace().ActivePane()
 	p2, err := mgr.SplitActive(SplitHorizontal, PaneTerminal)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Tab 2 (@tab2ID): pane p3 (%3), split to add p4 (%4).
+	// Tab 2: pane p3, split to add p4.
 	p3 := mgr.NewWorkspaceTabWithKind(PaneTerminal)
 	tab2ID := p3.tab.ID
 	p4, err := mgr.SplitActive(SplitHorizontal, PaneFiles)
@@ -269,35 +271,34 @@ func TestBug1WorkspaceTabAndTabPaneIndexTargeting(t *testing.T) {
 	}
 	// Switch active pane in tab 2 back to p3 so tab 2 active pane is p3.
 	mgr.FocusPaneByID(p3.ID)
-	// Tab 3: pane p5 (%5).
+	// Tab 3: pane p5.
 	p5 := mgr.NewWorkspaceTabWithKind(PaneDiff)
 
 	mgr.mu.RLock()
 	defer mgr.mu.RUnlock()
 
 	cases := map[string]int{
-		"1:2":                          p3.ID, // ws1 tab 2 active pane (NOT pane %2!)
-		"1:3":                          p5.ID, // ws1 tab 3 active pane
-		fmt.Sprintf("1:@%d", tab2ID):   p3.ID,
-		fmt.Sprintf("@%d", tab2ID):     p3.ID,
-		fmt.Sprintf("1:2.%%%d", p3.ID): p3.ID,
-		"1:2.2":                        p4.ID, // 2nd pane of tab 2 (NOT pane %2!)
-		"1:1.2":                        p2.ID, // 2nd pane of tab 1
-		fmt.Sprintf("1:%%%d", p2.ID):   p2.ID,
-		"1a":                           p1.ID,
-		"1b":                           p2.ID,
-		"2a":                           p3.ID,
-		"2b":                           p4.ID,
+		fmt.Sprintf("w1:t%d", tab2ID):            p3.ID,
+		fmt.Sprintf("w1:t%d", p5.tab.ID):         p5.ID,
+		fmt.Sprintf("w1:t%d:p%d", tab2ID, p3.ID): p3.ID,
+		fmt.Sprintf("w1:t%d:p%d", tab2ID, p4.ID): p4.ID,
+		fmt.Sprintf("w1:t%d.files", tab2ID):      p4.ID,
+		fmt.Sprintf("w1:p%d", p2.ID):             p2.ID,
+		p1.UID:                                   p1.ID,
+		p4.UID:                                   p4.ID,
+		p3.tab.UID:                               p3.ID,
 	}
 	for spec, wantID := range cases {
 		_, got, err := mgr.resolveTargetLocked(spec)
 		if err != nil || got == nil || got.ID != wantID {
-			t.Fatalf("resolveTargetLocked(%q) = (pane=%v, err=%v), want %%%d", spec, got, err, wantID)
+			t.Fatalf("resolveTargetLocked(%q) = (pane=%v, err=%v), want p%d", spec, got, err, wantID)
 		}
 	}
-	// Out-of-range bare tab number must fail loudly rather than hitting a pane ID.
-	if _, got, err := mgr.resolveTargetLocked("1:99"); err == nil {
-		t.Fatalf("expected error for out-of-range tab 1:99, got pane=%v", got)
+	// Out-of-range tab ref and legacy bare/at/percent/tag targets must fail loudly.
+	for _, bad := range []string{"w1:t99", "1:2", "1:@2", "@2", "%2", "1a", "2b", "1:2.2"} {
+		if _, got, err := mgr.resolveTargetLocked(bad); err == nil {
+			t.Fatalf("expected error for invalid/legacy target %q, got pane=%v", bad, got)
+		}
 	}
 }
 
@@ -345,34 +346,34 @@ func TestPRReviewPass1CoreHardening(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	// 1. FullTag uses ws.ID (not slice index) even after closing an earlier workspace.
+	// 1. Canonical PaneRef uses ws.ID (not slice index) even after closing an earlier workspace.
 	ws2, _ := mgr.CreateSharedWorkspace("ws2", PaneTerminal)
 	ws3, _ := mgr.CreateSharedWorkspace("ws3", PaneTerminal)
 	if err := mgr.CloseWorkspace(ws2.ID); err != nil {
 		t.Fatalf("CloseWorkspace(ws2): %v", err)
 	}
 	p3 := ws3.ActivePane()
-	_, fullTag := mgr.PaneTag(p3.ID)
-	wantFull := fmt.Sprintf("%d:1a", ws3.ID)
-	if fullTag != wantFull {
-		t.Fatalf("expected FullTag=%q (using ws.ID), got %q", wantFull, fullTag)
+	ref3 := mgr.PaneRefByID(p3.ID)
+	wantRef := fmt.Sprintf("w%d:t%d:p%d", ws3.ID, p3.tab.ID, p3.ID)
+	if ref3 != wantRef {
+		t.Fatalf("expected PaneRef=%q (using ws.ID), got %q", wantRef, ref3)
 	}
 	mgr.mu.RLock()
-	_, resolved, rerr := mgr.resolveTargetLocked(fullTag)
+	_, resolved, rerr := mgr.resolveTargetLocked(ref3)
 	mgr.mu.RUnlock()
 	if rerr != nil || resolved == nil || resolved.ID != p3.ID {
-		t.Fatalf("resolveTargetLocked(%q) = (%v, %v), want pane %%%d", fullTag, resolved, rerr, p3.ID)
+		t.Fatalf("resolveTargetLocked(%q) = (%v, %v), want pane p%d", ref3, resolved, rerr, p3.ID)
 	}
 
-	// 2. Dotted custom pane titles (e.g. README.md) resolve via ws:README.md.
+	// 2. Dotted custom pane titles (e.g. README.md) resolve via wN:README.md.
 	if !mgr.RenamePane(p3.ID, "README.md") {
 		t.Fatal("RenamePane README.md failed")
 	}
 	mgr.mu.RLock()
-	_, dottedPane, derr := mgr.resolveTargetLocked(fmt.Sprintf("%d:README.md", ws3.ID))
+	_, dottedPane, derr := mgr.resolveTargetLocked(fmt.Sprintf("%s:README.md", ws3.ScopeRef()))
 	mgr.mu.RUnlock()
 	if derr != nil || dottedPane == nil || dottedPane.ID != p3.ID {
-		t.Fatalf("expected dotted pane title to resolve to %%%d, got (%v, %v)", p3.ID, dottedPane, derr)
+		t.Fatalf("expected dotted pane title to resolve to p%d, got (%v, %v)", p3.ID, dottedPane, derr)
 	}
 
 	// 3. Clearing terminal custom title restores non-empty shell fallback across sub-tabs.

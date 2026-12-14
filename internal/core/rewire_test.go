@@ -523,7 +523,7 @@ func TestMuxCaptureBoundedDrainAndPostUnlockNotifications(t *testing.T) {
 	// muxCapture MUST finish quickly even under continuous PTY flooding (bounded drain).
 	done := make(chan error, 1)
 	go func() {
-		_, err := mgr.muxCapture(daemon.MuxCaptureRequest{Target: fmt.Sprintf("%%%d", tp.ID)})
+		_, err := mgr.muxCapture(daemon.MuxCaptureRequest{Target: mgr.PaneRefByID(tp.ID)})
 		done <- err
 	}()
 	select {

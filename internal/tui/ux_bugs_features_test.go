@@ -283,9 +283,20 @@ func TestUniformBordersPaneTagsAndInboxStableIDSelection(t *testing.T) {
 	}
 	app.Draw()
 	txt := screenText(scr)
-	if !strings.Contains(txt, "[1a]") || !strings.Contains(txt, "[1b]") {
-		t.Fatalf("expected alphanumeric pane tags [1a] and [1b] in pane headers:\n%s", txt)
+	if strings.Contains(txt, "[1a]") || strings.Contains(txt, "[1b]") {
+		t.Fatalf("expected pane headers without positional [1a]/[1b] prefixes:\n%s", txt)
 	}
+	// Verify Jump to Pane modal filters by canonical pane ref (Badge).
+	app.openJumpPaneModal()
+	if app.modal == nil {
+		t.Fatal("expected Jump to Pane modal to open")
+	}
+	app.modal.Input = "w1:t1:p2"
+	app.modal.refilter()
+	if len(app.modal.Visible) != 1 || app.modal.Visible[0].Badge != "w1:t1:p2" {
+		t.Fatalf("expected Jump to Pane filter on w1:t1:p2 to match single pane, got %+v", app.modal.Visible)
+	}
+	app.dismissAllModals()
 	// Verify no thick heavy vertical border character '┃' is used on pane borders.
 	rects, _ := app.curView.Layout.Layout(app.canvasRect, 0)
 	for _, r := range rects {

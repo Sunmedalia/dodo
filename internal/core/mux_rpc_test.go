@@ -41,7 +41,7 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 	ag1.Agent.mu.RLock()
 	envJoined := strings.Join(ag1.Agent.muxEnv, ";")
 	ag1.Agent.mu.RUnlock()
-	for _, want := range []string{"DODO_DAEMON_ID=d-test", "DODO_DAEMON_SOCK=/tmp/d-test.sock", "DODO_WORKSPACE_ID=1", fmt.Sprintf("DODO_PANE_ID=%%%d", ag1.ID)} {
+	for _, want := range []string{"DODO_DAEMON_ID=d-test", "DODO_DAEMON_SOCK=/tmp/d-test.sock", "DODO_WORKSPACE_ID=1", "DODO_WORKSPACE_REF=w1", fmt.Sprintf("DODO_PANE_REF=%s", ag1.ScopeRef(ws1.ID)), fmt.Sprintf("DODO_PANE_UID=%s", ag1.UID)} {
 		if !strings.Contains(envJoined, want) {
 			t.Fatalf("expected %q in agent muxEnv %q", want, envJoined)
 		}
@@ -61,6 +61,7 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 		t.Fatalf("expected custom title/dir on split pane, got %+v", spRes.Pane)
 	}
 	termID := spRes.Pane.PaneID
+	termRef := spRes.Pane.Ref
 
 	// Invalid dir should fail cleanly.
 	if _, err := mgr.muxSplit(daemon.MuxSplitRequest{Kind: "terminal", Dir: "does-not-exist"}); err == nil {
@@ -68,17 +69,17 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 	}
 
 	// Hide terminal and verify `-t term` still resolves the hidden keep-alive pane!
-	if _, err := mgr.muxHide(daemon.MuxTargetRequest{Target: fmt.Sprintf("%%%d", termID)}); err != nil {
+	if _, err := mgr.muxHide(daemon.MuxTargetRequest{Target: termRef}); err != nil {
 		t.Fatalf("muxHide failed: %v", err)
 	}
 	mgr.mu.RLock()
 	_, resolvedHidden, err := mgr.resolveTargetLocked("term")
 	mgr.mu.RUnlock()
 	if err != nil || resolvedHidden == nil || resolvedHidden.ID != termID {
-		t.Fatalf("expected -t term to find hidden terminal %%%d, got %v err=%v", termID, resolvedHidden, err)
+		t.Fatalf("expected -t term to find hidden terminal p%d, got %v err=%v", termID, resolvedHidden, err)
 	}
 
-	// Test "active", "state:hidden", "title:runner", "cwd:submod", "main:runner", and "last".
+	// Test "active", "state:hidden", "title:runner", "cwd:submod", "main:runner", and "w1:t1.runner".
 	cases := []struct {
 		spec   string
 		wantID int
@@ -88,19 +89,19 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 		{"title:runner", termID},
 		{"cwd:submod", termID},
 		{"main:runner", termID},
-		{"1:1.runner", termID},
+		{"w1:t1.runner", termID},
 	}
 	for _, tc := range cases {
 		mgr.mu.RLock()
 		_, p, err := mgr.resolveTargetLocked(tc.spec)
 		mgr.mu.RUnlock()
 		if err != nil || p == nil || p.ID != tc.wantID {
-			t.Fatalf("resolveTargetLocked(%q) = %v, %v; want %%%d", tc.spec, p, err, tc.wantID)
+			t.Fatalf("resolveTargetLocked(%q) = %v, %v; want p%d", tc.spec, p, err, tc.wantID)
 		}
 	}
 
 	// Restore and focus term -> "last" should resolve back to ag1.
-	if _, err := mgr.muxShow(daemon.MuxTargetRequest{Target: fmt.Sprintf("%%%d", termID)}); err != nil {
+	if _, err := mgr.muxShow(daemon.MuxTargetRequest{Target: termRef}); err != nil {
 		t.Fatalf("muxShow failed: %v", err)
 	}
 	mgr.mu.RLock()
@@ -129,12 +130,13 @@ func TestMuxCaptureSinceHashAndDiffFullAndOpen(t *testing.T) {
 		t.Fatalf("unexpected openRes: %+v", openRes)
 	}
 
-	cap1, err := mgr.muxCapture(daemon.MuxCaptureRequest{Target: fmt.Sprintf("%%%d", openRes.PaneID)})
+	openRef := mgr.PaneRefByID(openRes.PaneID)
+	cap1, err := mgr.muxCapture(daemon.MuxCaptureRequest{Target: openRef})
 	if err != nil || !cap1.Changed || !strings.Contains(cap1.Text, "func Hi()") {
 		t.Fatalf("unexpected cap1: %+v err=%v", cap1, err)
 	}
 	// SinceHash unchanged must omit Text and Lines!
-	cap2, err := mgr.muxCapture(daemon.MuxCaptureRequest{Target: fmt.Sprintf("%%%d", openRes.PaneID), SinceHash: cap1.Hash})
+	cap2, err := mgr.muxCapture(daemon.MuxCaptureRequest{Target: openRef, SinceHash: cap1.Hash})
 	if err != nil || cap2.Changed || cap2.Text != "" || len(cap2.Lines) != 0 {
 		t.Fatalf("expected empty text/lines when hash unchanged, got changed=%v text=%q lines=%v", cap2.Changed, cap2.Text, cap2.Lines)
 	}
@@ -168,7 +170,7 @@ func TestMuxTabsHideSwapRenameAndBusyKillGuard(t *testing.T) {
 	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: "logs", Title: "server"}); err != nil {
 		t.Fatalf("muxRenameTab: %v", err)
 	}
-	if _, err := mgr.muxSwitchTab(daemon.MuxSwitchTabRequest{Tab: "1"}); err != nil {
+	if _, err := mgr.muxSwitchTab(daemon.MuxSwitchTabRequest{Tab: "t1"}); err != nil {
 		t.Fatalf("muxSwitchTab: %v", err)
 	}
 	if _, err := mgr.muxRenameWorkspace(daemon.MuxRenameRequest{Title: "backend"}); err != nil {
@@ -183,27 +185,28 @@ func TestMuxTabsHideSwapRenameAndBusyKillGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: fmt.Sprintf("%%%d", sp.Pane.PaneID), Title: "build"}); err != nil {
+	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: sp.Pane.Ref, Title: "build"}); err != nil {
 		t.Fatalf("muxRenamePane: %v", err)
 	}
-	if _, err := mgr.muxSwapPane(daemon.MuxSwapPaneRequest{Source: "agent", Target: fmt.Sprintf("%%%d", sp.Pane.PaneID)}); err != nil {
+	if _, err := mgr.muxSwapPane(daemon.MuxSwapPaneRequest{Source: "agent", Target: sp.Pane.Ref}); err != nil {
 		t.Fatalf("muxSwapPane: %v", err)
 	}
 
 	// Busy Agent pane kill guard: mark agent turn active -> kill-pane without force MUST fail with CodeControlBusy.
 	ws := mgr.ActiveWorkspace()
 	agPane := ws.FindPaneByKindAny(PaneAgent)
+	agRef := mgr.PaneRefByID(agPane.ID)
 	agPane.Agent.mu.Lock()
 	agPane.Agent.turnActive = true
 	agPane.Agent.mu.Unlock()
 
-	_, err = mgr.muxKillPane(daemon.MuxTargetRequest{Target: fmt.Sprintf("%%%d", agPane.ID)})
+	_, err = mgr.muxKillPane(daemon.MuxTargetRequest{Target: agRef})
 	var ce *daemon.ControlError
 	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlBusy {
 		t.Fatalf("expected CodeControlBusy when killing busy agent without force, got %v", err)
 	}
 	// With Force: true -> succeeds.
-	if _, err := mgr.muxKillPane(daemon.MuxTargetRequest{Target: fmt.Sprintf("%%%d", agPane.ID), Force: true}); err != nil {
+	if _, err := mgr.muxKillPane(daemon.MuxTargetRequest{Target: agRef, Force: true}); err != nil {
 		t.Fatalf("expected kill-pane --force to succeed, got %v", err)
 	}
 
@@ -343,7 +346,7 @@ func TestMuxRealPTYSendWaitIdleAntiRaceAndExecInPane(t *testing.T) {
 	if err != nil {
 		t.Fatalf("split terminal: %v", err)
 	}
-	target := fmt.Sprintf("%%%d", sp.Pane.PaneID)
+	target := sp.Pane.Ref
 
 	// Wait for initial shell prompt to settle.
 	if _, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
@@ -409,7 +412,7 @@ func TestMuxRealPTYSendWaitIdleAntiRaceAndExecInPane(t *testing.T) {
 
 	// 3. Stateless exec with invalid target MUST error (no silent fallback).
 	if _, err := mgr.muxExec(context.Background(), daemon.MuxExecRequest{
-		Target:  "%99999",
+		Target:  "w1:t1:p99999",
 		Command: "echo nope",
 	}); err == nil {
 		t.Fatal("expected error for invalid target in stateless mux exec")
@@ -522,8 +525,8 @@ func TestMuxReviewRegressions(t *testing.T) {
 	}
 	tab2 := ws.WorkspaceTab
 	if _, err := mgr.muxSwapPane(daemon.MuxSwapPaneRequest{
-		Source: fmt.Sprintf("%%%d", agPane.ID),
-		Target: fmt.Sprintf("%%%d", nt.Pane.PaneID),
+		Source: mgr.PaneRefByID(agPane.ID),
+		Target: nt.Pane.Ref,
 	}); err != nil {
 		t.Fatalf("cross-tab swap failed: %v", err)
 	}
@@ -609,7 +612,7 @@ func TestMuxRound2RealPTYExitHandling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t1 := fmt.Sprintf("%%%d", sp1.Pane.PaneID)
+	t1 := sp1.Pane.Ref
 	_, _ = mgr.muxWait(context.Background(), daemon.MuxWaitRequest{Target: t1, Idle: true, TimeoutMs: 5000})
 
 	sendExit, err := mgr.muxSend(context.Background(), daemon.MuxSendRequest{
@@ -628,7 +631,7 @@ func TestMuxRound2RealPTYExitHandling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t2 := fmt.Sprintf("%%%d", sp2.Pane.PaneID)
+	t2 := sp2.Pane.Ref
 	_, _ = mgr.muxWait(context.Background(), daemon.MuxWaitRequest{Target: t2, Idle: true, TimeoutMs: 5000})
 
 	exExit, err := mgr.muxExec(context.Background(), daemon.MuxExecRequest{

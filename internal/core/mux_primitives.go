@@ -147,7 +147,7 @@ func (m *WorkspaceManager) BreakPane(paneID int, tabTitle string) (*WorkspaceTab
 	srcTab := p.tab
 	if srcTab == nil {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("pane %%%d is not attached to a tab", paneID)
+		return nil, fmt.Errorf("pane p%d is not attached to a tab", paneID)
 	}
 	// If hidden, pull it out of srcTab.Hidden; otherwise remove from srcTab.Layout.
 	if hi := srcTab.hiddenIndex(p.ID); hi >= 0 {
@@ -161,7 +161,7 @@ func (m *WorkspaceManager) BreakPane(paneID int, tabTitle string) (*WorkspaceTab
 		nextLayout, removed := RemoveLeaf(srcTab.Layout, p.ID)
 		if !removed || nextLayout == nil {
 			m.mu.Unlock()
-			return nil, fmt.Errorf("pane %%%d not found in layout", paneID)
+			return nil, fmt.Errorf("pane p%d not found in layout", paneID)
 		}
 		srcTab.Layout = nextLayout
 		if srcTab.ActivePaneID == p.ID {
@@ -249,7 +249,7 @@ func (m *WorkspaceManager) JoinPane(srcPaneID, dstPaneID int, axis SplitAxis, ra
 			nextLayout, removed := RemoveLeaf(srcTab.Layout, pSrc.ID)
 			if !removed || nextLayout == nil {
 				m.mu.Unlock()
-				return fmt.Errorf("source pane %%%d not found in layout", srcPaneID)
+				return fmt.Errorf("source pane p%d not found in layout", srcPaneID)
 			}
 			srcTab.Layout = nextLayout
 			if srcTab.ActivePaneID == pSrc.ID {
@@ -268,7 +268,7 @@ func (m *WorkspaceManager) JoinPane(srcPaneID, dstPaneID int, axis SplitAxis, ra
 	}
 	if !dstTab.Layout.SplitLeafAt(pDst.ID, axis, pSrc.ID, clampRatio(ratio), before) {
 		m.mu.Unlock()
-		return fmt.Errorf("target pane %%%d not found in layout", dstPaneID)
+		return fmt.Errorf("target pane p%d not found in layout", dstPaneID)
 	}
 	pSrc.tab = dstTab
 	dstTab.ActivePaneID = pSrc.ID
