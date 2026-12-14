@@ -104,6 +104,9 @@ func (a *App) showBranchPicker(wsID int, root string, branches []gitservice.Bran
 		a.Toast("No local branches")
 		return
 	}
+	if current != "" && a.checkoutBranch(root, "") != current {
+		a.mgr.SetWorkspaceBranch(wsID, current)
+	}
 	// Keep the checked-out branch on top so the list opens on it.
 	for i, it := range items {
 		if it.Badge == "current" && i > 0 {

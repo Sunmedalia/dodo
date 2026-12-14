@@ -367,3 +367,41 @@ func TestGitWorkbenchChangesStageUndoAcceptFilterAndASCII(t *testing.T) {
 		app.Draw()
 	}
 }
+
+func TestBottomBarBranchFollowsExternalGitSwitch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	app, scr, _, dir := newTestApp(t, 140, 36)
+	gitT(t, dir, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, dir, "add", ".")
+	gitT(t, dir, "commit", "-qm", "init")
+
+	ws := app.mgr.ActiveWorkspace()
+	app.mgr.SetWorkspaceBranch(ws.ID, "main")
+	app.Draw()
+	lines := strings.Split(strings.TrimSuffix(screenText(scr), "\n"), "\n")
+	if bottom := lines[len(lines)-1]; !strings.Contains(bottom, "⎇ main ▴") {
+		t.Fatalf("expected initial bottom bar to show main, got: %s", bottom)
+	}
+
+	// Simulate an external or terminal `git checkout -b feat/live-follow`.
+	gitT(t, dir, "checkout", "-q", "-b", "feat/live-follow")
+
+	// Window focus gain triggers RefreshWorkspaceBranches and marks UI dirty.
+	dirty := app.HandleEvent(tcell.NewEventFocus(true))
+	if !dirty {
+		t.Fatal("expected EventFocus(true) after branch change to return dirty=true")
+	}
+	if got := app.mgr.WorkspaceBranch(ws); got != "feat/live-follow" {
+		t.Fatalf("workspace branch = %q, want feat/live-follow", got)
+	}
+	app.Draw()
+	lines = strings.Split(strings.TrimSuffix(screenText(scr), "\n"), "\n")
+	if bottom := lines[len(lines)-1]; !strings.Contains(bottom, "⎇ feat/live-follow ▴") {
+		t.Fatalf("bottom bar did not follow switched branch: %s", bottom)
+	}
+}

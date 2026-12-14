@@ -194,7 +194,8 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 		prevScheme := a.terminalScheme
 		a.requestTerminalColorProbe()
 		a.refreshTerminalTheme()
-		if a.terminalColors != prevColors || a.terminalScheme != prevScheme || a.hasUnreadDoneAttention() {
+		branchChanged := a.mgr != nil && a.mgr.RefreshWorkspaceBranches()
+		if a.terminalColors != prevColors || a.terminalScheme != prevScheme || a.hasUnreadDoneAttention() || branchChanged {
 			dirty = true
 		}
 	}

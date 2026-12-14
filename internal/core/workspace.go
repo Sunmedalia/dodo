@@ -514,6 +514,11 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	if st, err := backend.GitReadStatus(context.Background(), root); err == nil {
 		branch = st.Branch
 	}
+	if branch == "" {
+		if b, ok := gitservice.ReadHeadBranch(root); ok {
+			branch = b
+		}
+	}
 	ws, _ := m.newWorkspaceLocked("main", root, false, branch, "", PaneAgent)
 	m.workspaces = append(m.workspaces, ws)
 	m.activeWSID = ws.ID
@@ -530,15 +535,81 @@ func (m *WorkspaceManager) startTerminalInspector() {
 		defer close(m.termInspectDone)
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
+		ticks := 0
 		for {
 			select {
 			case <-m.termInspectStop:
 				return
 			case <-ticker.C:
 				m.RefreshTerminalStates()
+				ticks++
+				if ticks%2 == 0 {
+					m.RefreshWorkspaceBranches()
+				}
 			}
 		}
 	}()
+}
+
+// RefreshWorkspaceBranches checks each workspace's .git/HEAD without spawning
+// git subprocesses and syncs ws.Branch whenever a branch switch occurs outside
+// Dodo's own branch switcher (e.g. via an integrated/external terminal or agent).
+func (m *WorkspaceManager) RefreshWorkspaceBranches() bool {
+	if m == nil {
+		return false
+	}
+	type rootProbe struct {
+		root   string
+		branch string
+	}
+	m.mu.RLock()
+	seen := make(map[string]struct{}, len(m.workspaces))
+	probes := make([]rootProbe, 0, len(m.workspaces))
+	for _, ws := range m.workspaces {
+		if ws == nil || ws.Root == "" {
+			continue
+		}
+		root := filepath.Clean(ws.Root)
+		if m.switching[root] {
+			continue
+		}
+		if _, dup := seen[root]; dup {
+			continue
+		}
+		seen[root] = struct{}{}
+		probes = append(probes, rootProbe{root: root, branch: ws.Branch})
+	}
+	m.mu.RUnlock()
+
+	changed := false
+	for _, pr := range probes {
+		headBranch, ok := gitservice.ReadHeadBranch(pr.root)
+		if !ok || headBranch == "" || headBranch == pr.branch {
+			continue
+		}
+		m.syncCheckoutBranch(pr.root, headBranch)
+		changed = true
+
+		// Refresh reviews on this checkout asynchronously so ahead/behind counts
+		// and Diff baselines follow the new branch too.
+		m.mu.RLock()
+		var reviews []*ReviewController
+		for _, ws := range m.workspaces {
+			if ws != nil && filepath.Clean(ws.Root) == pr.root && ws.Review != nil {
+				reviews = append(reviews, ws.Review)
+			}
+		}
+		m.mu.RUnlock()
+		for _, rev := range reviews {
+			r := rev
+			m.spawnBG(func(ctx context.Context) {
+				subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				_ = r.RefreshFromGit(subCtx)
+			})
+		}
+	}
+	return changed
 }
 
 // RefreshTerminalStates inspects live terminal panes outside m.mu to detect

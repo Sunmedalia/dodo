@@ -312,3 +312,72 @@ func TestCommitAmendDiscardFileAndLogLimit(t *testing.T) {
 		t.Fatalf("expected origin preference, got %q err=%v", r, err)
 	}
 }
+
+func TestReadHeadBranchRepoSubdirWorktreeAndDetached(t *testing.T) {
+	ctx := context.Background()
+	nonGit := t.TempDir()
+	if b, ok := ReadHeadBranch(nonGit); ok || b != "" {
+		t.Fatalf("expected non-git dir to return (\"\", false), got (%q, %v)", b, ok)
+	}
+
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"config", "user.name", "Dodo"},
+		{"config", "user.email", "dodo@example.invalid"},
+		{"config", "commit.gpgsign", "false"},
+	} {
+		if _, err := Run(ctx, dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hi\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stage(ctx, dir, "README.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Commit(ctx, dir, "init"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal repo root
+	if b, ok := ReadHeadBranch(dir); !ok || b != "main" {
+		t.Fatalf("root branch = (%q, %v), want (main, true)", b, ok)
+	}
+
+	// Subdirectory inside repo
+	sub := filepath.Join(dir, "nested", "dir")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := ReadHeadBranch(sub); !ok || b != "main" {
+		t.Fatalf("subdir branch = (%q, %v), want (main, true)", b, ok)
+	}
+
+	// Switch branch directly via git
+	if _, err := Run(ctx, dir, "checkout", "-q", "-b", "feat/slash-branch"); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := ReadHeadBranch(dir); !ok || b != "feat/slash-branch" {
+		t.Fatalf("switched branch = (%q, %v), want (feat/slash-branch, true)", b, ok)
+	}
+
+	// Linked worktree (.git is a gitdir file)
+	wtDir := filepath.Join(t.TempDir(), "wt1")
+	if _, err := Run(ctx, dir, "worktree", "add", "-q", "-b", "wt/branch", wtDir); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := ReadHeadBranch(wtDir); !ok || b != "wt/branch" {
+		t.Fatalf("worktree branch = (%q, %v), want (wt/branch, true)", b, ok)
+	}
+
+	// Detached HEAD returns 7-char short SHA
+	if _, err := Run(ctx, dir, "checkout", "-q", "--detach", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	b, ok := ReadHeadBranch(dir)
+	if !ok || len(b) != 7 || !isHexString(b) {
+		t.Fatalf("detached HEAD = (%q, %v), want 7-char hex", b, ok)
+	}
+}

@@ -569,6 +569,91 @@ func defaultPushRemote(ctx context.Context, root string) (string, error) {
 	return first, nil
 }
 
+// ReadHeadBranch reads the current branch name (or 7-char detached HEAD SHA)
+// directly from .git/HEAD without spawning a git subprocess. It supports normal
+// repositories, subdirectories, and linked worktrees (where .git is a file
+// pointing to `gitdir: ...`). Returns ("", false) when dir is not inside a git
+// checkout or HEAD cannot be parsed.
+func ReadHeadBranch(dir string) (string, bool) {
+	if strings.TrimSpace(dir) == "" {
+		return "", false
+	}
+	cur, err := filepath.Abs(dir)
+	if err != nil {
+		return "", false
+	}
+	var gitDir string
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		info, statErr := os.Stat(dotGit)
+		if statErr == nil {
+			if info.IsDir() {
+				gitDir = dotGit
+				break
+			}
+			// Linked worktree / submodule: .git is a text file `gitdir: <path>`.
+			raw, readErr := os.ReadFile(dotGit)
+			if readErr != nil {
+				return "", false
+			}
+			firstLine, _, _ := strings.Cut(string(raw), "\n")
+			firstLine = strings.TrimSpace(firstLine)
+			gd, ok := strings.CutPrefix(firstLine, "gitdir:")
+			if !ok {
+				return "", false
+			}
+			gd = strings.TrimSpace(gd)
+			if gd == "" {
+				return "", false
+			}
+			if !filepath.IsAbs(gd) {
+				gd = filepath.Join(cur, gd)
+			}
+			gitDir = filepath.Clean(gd)
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
+	rawHead, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return "", false
+	}
+	line, _, _ := strings.Cut(string(rawHead), "\n")
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", false
+	}
+	if ref, ok := strings.CutPrefix(line, "ref:"); ok {
+		ref = strings.TrimSpace(ref)
+		if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok && branch != "" {
+			return branch, true
+		}
+		if ref != "" {
+			return ref, true
+		}
+		return "", false
+	}
+	// Detached HEAD commit hash (SHA-1 40 hex or SHA-256 64 hex).
+	if len(line) >= 7 && isHexString(line) {
+		return line[:7], true
+	}
+	return "", false
+}
+
+func isHexString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
 // Fetch runs `git fetch --prune` non-interactively.
 func Fetch(ctx context.Context, root string) (string, error) {
 	return runNonInteractive(ctx, root, "fetch", "--prune")
