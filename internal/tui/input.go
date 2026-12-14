@@ -909,7 +909,7 @@ func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell
 		return false
 	}
 	tab := p.ActiveTerminal()
-	if tab == nil || tab.IsExited() || tab.ActiveSession() == nil {
+	if tab == nil {
 		return false
 	}
 	r := a.paneContentRect(p)
@@ -919,7 +919,7 @@ func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell
 
 	tab.VTMu.Lock()
 	defer tab.VTMu.Unlock()
-	if !tab.Session.MouseReporting {
+	if tab.Exited || tab.Session == nil || !tab.Session.MouseReporting {
 		return false
 	}
 
@@ -1300,8 +1300,12 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		fp := vs.Floating.Pane
 		if btns&tcell.WheelUp != 0 || btns&tcell.WheelDown != 0 {
 			if fp.Rect.Contains(x, y) {
-				if tab := fp.ActiveTerminal(); tab != nil && tab.ActiveSession() != nil {
+				if tab := fp.ActiveTerminal(); tab != nil {
 					tab.VTMu.Lock()
+					if tab.Session == nil {
+						tab.VTMu.Unlock()
+						return false
+					}
 					sbLen := tab.Session.VT.ScrollbackLen()
 					if btns&tcell.WheelUp != 0 {
 						tab.Scroll = min(sbLen, tab.Scroll+3)
@@ -1323,10 +1327,14 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			}
 			if fp.Rect.Contains(x, y) && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
 				v := a.termView(fp.ID)
-				if tab := fp.ActiveTerminal(); tab != nil && tab.ActiveSession() != nil && v.lastInnerRect.Contains(x, y) {
+				if tab := fp.ActiveTerminal(); tab != nil && v.lastInnerRect.Contains(x, y) {
 					col := x - v.lastInnerRect.X
 					row := y - v.lastInnerRect.Y
 					tab.VTMu.Lock()
+					if tab.Session == nil {
+						tab.VTMu.Unlock()
+						return false
+					}
 					sbLen := tab.Session.VT.ScrollbackLen()
 					cell := termAbsCellAtLocked(tab.Session, sbLen, sbLen-tab.Scroll+row, col)
 					linkURL := ""
@@ -1501,10 +1509,14 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	// 3.5 Ctrl/Meta+Click opens an OSC 8 hyperlink embedded at the clicked terminal cell.
 	if hitPane != nil && hitPane.Kind == core.PaneTerminal && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
 		v := a.termView(hitPane.ID)
-		if tab := hitPane.ActiveTerminal(); tab != nil && tab.ActiveSession() != nil && v.lastInnerRect.Contains(x, y) {
+		if tab := hitPane.ActiveTerminal(); tab != nil && v.lastInnerRect.Contains(x, y) {
 			col := x - v.lastInnerRect.X
 			row := y - v.lastInnerRect.Y
 			tab.VTMu.Lock()
+			if tab.Session == nil {
+				tab.VTMu.Unlock()
+				return false
+			}
 			sbLen := tab.Session.VT.ScrollbackLen()
 			cell := termAbsCellAtLocked(tab.Session, sbLen, sbLen-tab.Scroll+row, col)
 			linkURL := ""
@@ -1732,11 +1744,15 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 			v.scrollBy(-delta) // wheel up -> increase scroll offset from bottom
 		case core.PaneTerminal:
 			t := p.ActiveTerminal()
-			if t == nil || t.Session == nil {
+			if t == nil {
 				return
 			}
 			r := a.paneContentRect(p)
 			t.VTMu.Lock()
+			if t.Session == nil {
+				t.VTMu.Unlock()
+				return
+			}
 			if t.Session.MouseReporting && !shiftHeld && r.Contains(x, y) {
 				t.Session.Mouse(uv.MouseWheelEvent{
 					X:      x - r.X,

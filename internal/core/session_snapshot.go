@@ -397,8 +397,8 @@ type RestoreOptions struct {
 	// AsyncAgents runs potentially slow session resumes and git branch probes in
 	// a background goroutine so daemon startup never blocks SignalReady().
 	AsyncAgents bool
-	// AsyncTerminals schedules visible shells first with up to four workers.
-	AsyncTerminals bool
+	// AsyncViews restores file previews in the background and schedules visible shells first with up to four shell workers.
+	AsyncViews bool
 }
 
 // RestoreWorkbenchSnapshot reconstructs workspaces, tabs, BSP splits, hidden
@@ -436,7 +436,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 	var fileTasks []fileOpenTask
 	var starts []terminalStart
 	var queue *[]terminalStart
-	if opts.AsyncTerminals {
+	if opts.AsyncViews {
 		queue = &starts
 	}
 	var toClose []*Pane
@@ -785,7 +785,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 	// Reserve generations before returning so a late restore cannot supersede
 	// a file the user opens immediately after attaching.
 	for _, fo := range fileTasks {
-		if opts.AsyncAgents {
+		if opts.AsyncViews {
 			gen := fo.fc.NextOpenGen()
 			m.spawnBG(func(ctx context.Context) {
 				_ = fo.fc.OpenFileWithGen(ctx, fo.path, gen)

@@ -516,7 +516,7 @@ func runDaemonServer(cfgPath string, headless, noSession, forceRestore bool, res
 				pauseAutoSave = true
 				startupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot (auto-save paused)"
 			default: // "auto"
-				if res, restErr := mgr.RestoreWorkbenchSnapshotWithOptions(context.Background(), snap, core.RestoreOptions{AsyncAgents: true, AsyncTerminals: true}); restErr == nil {
+				if res, restErr := mgr.RestoreWorkbenchSnapshotWithOptions(context.Background(), snap, core.RestoreOptions{AsyncAgents: true, AsyncViews: !headless}); restErr == nil {
 					restoreSideOpen = res.SidebarOpen
 					restoreSideW = res.SidebarWidth
 					startupToast = fmt.Sprintf("Restored session (%d workspace(s), %d tab(s), %d pane(s))", res.Workspaces, res.Tabs, res.Panes)

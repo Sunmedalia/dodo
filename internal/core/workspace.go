@@ -691,13 +691,12 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		termInspectDone: make(chan struct{}),
 	}
 	// Initialize workspace #1 on main repo root with a primary Agent pane.
-	branch := ""
-	if st, err := backend.GitReadStatus(context.Background(), root); err == nil {
-		branch = st.Branch
-	}
-	if branch == "" {
-		if b, ok := gitservice.ReadHeadBranch(root); ok {
-			branch = b
+	// The local workbench only needs the branch label here. A full status
+	// walks untracked files and can block first paint in a large checkout.
+	branch, _ := gitservice.ReadHeadBranch(root)
+	if opts.Backend != nil {
+		if st, err := backend.GitReadStatus(context.Background(), root); err == nil && st.Branch != "" {
+			branch = st.Branch
 		}
 	}
 	ws, _ := m.newWorkspaceLocked("main", root, false, branch, "", PaneAgent)
@@ -1886,6 +1885,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			disableSI = true
 		}
 		sessionReady := make(chan struct{})
+		discarded := false // published by closing sessionReady
 		opts := terminal.StartOptions{
 			Shell:                   shell,
 			Args:                    shellArgs,
@@ -2004,6 +2004,11 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				// Wait until tab.Session is populated so fast-exiting commands
 				// never skip the final FlushTerminalTab and lose output.
 				<-sessionReady
+				// A late start may have been discarded after close or restart.
+				// Do not report an exit for the replacement pane.
+				if discarded {
+					return
+				}
 				// Drain any final buffered output before marking the tab exited.
 				m.FlushTerminalTab(tab)
 				tab.SetExited(info.Code, info.Err)
@@ -2059,6 +2064,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				timer.Stop()
 				m.mu.Lock()
 				if !live() {
+					discarded = true
 					m.mu.Unlock()
 					close(sessionReady)
 					if sess != nil {

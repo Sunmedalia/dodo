@@ -2,14 +2,15 @@ package core
 
 import (
 	"context"
-	"dodo/internal/config"
-	"dodo/internal/terminal"
-	"dodo/internal/workspace"
 	"errors"
-	uv "github.com/charmbracelet/ultraviolet"
 	"strconv"
 	"testing"
 	"time"
+
+	"dodo/internal/config"
+	"dodo/internal/terminal"
+	"dodo/internal/workspace"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 type delayedShell struct {
@@ -57,7 +58,7 @@ func TestInteractiveTerminalStartup(t *testing.T) {
 			}
 			go func() {
 				if scenario == "restore" {
-					_, err := m.RestoreWorkbenchSnapshotWithOptions(context.Background(), snap, RestoreOptions{AsyncTerminals: true})
+					_, err := m.RestoreWorkbenchSnapshotWithOptions(context.Background(), snap, RestoreOptions{AsyncViews: true})
 					if err != nil {
 						t.Error(err)
 					}
@@ -143,5 +144,19 @@ func BenchmarkTerminalWake(b *testing.B) {
 				}
 			})
 		})
+	}
+}
+
+func TestStartupInputOverflowCancelsBatch(t *testing.T) {
+	tab := &TerminalTab{startingAt: time.Now()}
+	tab.VTMu.Lock()
+	defer tab.VTMu.Unlock()
+	for range 128 {
+		if !tab.SendInputLocked(uv.Key{Code: 'a'}, "") {
+			t.Fatal("early rejection")
+		}
+	}
+	if tab.SendInputLocked(uv.Key{Code: 'b'}, "") || tab.SendInputLocked(uv.Key{Code: uv.KeyEnter}, "") || len(tab.pendingInput) != 0 {
+		t.Fatal("overflow retained partial command")
 	}
 }

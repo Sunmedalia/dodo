@@ -27,11 +27,19 @@ const (
 	sidebarMaxWidth        = 44
 	sidebarHideThreshold   = 4
 	defaultMouseFlags      = tcell.MouseButtonEvents | tcell.MouseDragEvents
-	keyFrameMinInterval    = time.Second / 120
+	keyFrameMinInterval    = 4 * time.Millisecond
 	inputFrameMinInterval  = time.Second / 60
 	notifyFrameMinInterval = time.Second / 30
 	maxEventBatchDrain     = 64
 )
+
+// Avoid waiting a full background output frame for interactive shell echo.
+func terminalFrameInterval(lastInput time.Time) time.Duration {
+	if time.Since(lastInput) < 40*time.Millisecond {
+		return keyFrameMinInterval
+	}
+	return inputFrameMinInterval
+}
 
 func sidebarMaxForScreen(screenW int) int {
 	byCanvas := screenW - 24 // at least 24 cols for canvas
@@ -1755,6 +1763,7 @@ func (a *App) Run(ctx context.Context) error {
 	framePending := false
 	frameDeadline := time.Time{}
 	lastDraw := time.Time{}
+	var lastInput time.Time
 
 	animTimer := time.NewTimer(time.Hour)
 	stopTimerClean(animTimer)
@@ -1930,10 +1939,11 @@ func (a *App) Run(ctx context.Context) error {
 				a.screen.Sync()
 				drawNow()
 			} else if dirty {
+				lastInput = batchStart
 				scheduleDraw(keyFrameMinInterval)
 			}
 		case <-a.termNotifyCh:
-			scheduleDraw(inputFrameMinInterval)
+			scheduleDraw(terminalFrameInterval(lastInput))
 		case <-a.termDataCh:
 			drainTerminals()
 		case <-drainTimer.C:
@@ -2187,6 +2197,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	framePending := false
 	frameDeadline := time.Time{}
 	lastDraw := time.Time{}
+	var lastInput time.Time
 
 	animTimer := time.NewTimer(time.Hour)
 	stopTimerClean(animTimer)
@@ -2458,13 +2469,14 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			if immediate {
 				drawNow()
 			} else if dirty {
+				lastInput = batchStart
 				scheduleDraw(keyFrameMinInterval)
 			}
 		case <-a.termNotifyCh:
 			if a.screen == nil {
 				continue
 			}
-			scheduleDraw(inputFrameMinInterval)
+			scheduleDraw(terminalFrameInterval(lastInput))
 		case <-a.termDataCh:
 			drainTerminals()
 		case <-drainTimer.C:
