@@ -127,78 +127,79 @@ type Backend interface {
 // Session owns the PTY and emulator. The UI applies output through Feed or
 // DrainOutput, so rendering and emulator mutations stay serialized on the UI loop.
 type Session struct {
-	VT                      *vt.Emulator
-	file                    *os.File
-	cmd                     *exec.Cmd
-	local                   *localPTY
-	backend                 Backend
-	done                    chan struct{}
-	inputDone               chan struct{}
-	sendCh                  chan inputJob
-	sendStop                chan struct{}
-	sendDone                chan struct{}
-	reapDone                chan struct{}
-	once                    sync.Once
-	reapOnce                sync.Once
-	writeMu                 sync.Mutex
-	fdMu                    sync.RWMutex
-	fdClosed                bool
-	closeFGPGID             int
-	closeStart              time.Time
-	closeAlive              bool
-	closeReapSession        bool
-	exitSurvivors           map[int]int64
-	exitTTYDev              int64
-	outMu                   sync.Mutex
-	outCond                 *sync.Cond
-	outBuf                  []byte
-	outPending              bool
-	outClosed               bool
-	stateMu                 sync.RWMutex
-	vtLifeMu                sync.Mutex
-	vtClosed                bool
-	vtParserState           vtGroundTracker
-	Width, Height           int
-	scrollbackSize          int
-	FeedSeq                 uint64
-	feedSeqAtomic           atomic.Uint64
+	VT                           *vt.Emulator
+	file                         *os.File
+	cmd                          *exec.Cmd
+	local                        *localPTY
+	backend                      Backend
+	done                         chan struct{}
+	inputDone                    chan struct{}
+	sendCh                       chan inputJob
+	sendStop                     chan struct{}
+	sendDone                     chan struct{}
+	reapDone                     chan struct{}
+	once                         sync.Once
+	reapOnce                     sync.Once
+	writeMu                      sync.Mutex
+	fdMu                         sync.RWMutex
+	fdClosed                     bool
+	closeFGPGID                  int
+	closeStart                   time.Time
+	closeAlive                   bool
+	closeReapSession             bool
+	exitSurvivors                map[int]int64
+	exitTTYDev                   int64
+	outMu                        sync.Mutex
+	outCond                      *sync.Cond
+	outBuf                       []byte
+	outPending                   bool
+	outClosed                    bool
+	stateMu                      sync.RWMutex
+	vtLifeMu                     sync.Mutex
+	vtClosed                     bool
+	vtParserState                vtGroundTracker
+	Width, Height                int
+	scrollbackSize               int
+	FeedSeq                      uint64
+	feedSeqAtomic                atomic.Uint64
 	lastOutputUnixNano           atomic.Int64
 	lastInterruptUnixNano        atomic.Int64
 	lastInteractionUnixNano      atomic.Int64
 	lastSubmitUnixNano           atomic.Int64
 	lastAutonomousOutputUnixNano atomic.Int64
 	progressUpdatedUnixNano      atomic.Int64
+	visEscState                  uint8
 	autoWindowStartNS            int64
 	autoWindowLastNS             int64
 	autoWindowBytes              int
 	autoWindowChunks             int
-	MouseReporting          bool
-	BracketedPaste          bool
-	AltScreen               bool
-	AltScroll               bool
-	AppCursorKeys           bool
-	FocusReporting          bool
-	ColorSchemeReporting    bool
-	isLight                 bool
-	themePalette            [16]color.Color
-	hasThemePalette         bool
-	osc4Override            [256]bool
-	Title                   string
-	CWD                     string
-	osc7Seen                bool
-	targetOS                string
-	targetHost              string
-	mouseModes              map[ansi.Mode]bool
-	kittyStacks             [2]kittyStack
-	modifyOtherKeys         int
-	osc133                  osc133Tracker
-	osc99                   osc99Tracker
-	progress                ProgressInfo
-	onBell                  func()
-	onClipboard             func(string)
-	onCommandFinished       func(exitCode int, hasCode bool)
-	onProgress              func(ProgressInfo)
-	onNotification          func(Notification)
+	MouseReporting               bool
+	BracketedPaste               bool
+	AltScreen                    bool
+	AltScroll                    bool
+	AppCursorKeys                bool
+	FocusReporting               bool
+	ColorSchemeReporting         bool
+	isLight                      bool
+	themePalette                 [16]color.Color
+	hasThemePalette              bool
+	osc4Override                 [256]bool
+	Title                        string
+	CWD                          string
+	osc7Seen                     bool
+	targetOS                     string
+	targetHost                   string
+	mouseModes                   map[ansi.Mode]bool
+	kittyStacks                  [2]kittyStack
+	modifyOtherKeys              int
+	osc133                       osc133Tracker
+	osc99                        osc99Tracker
+	progress                     ProgressInfo
+	onBell                       func()
+	onClipboard                  func(string)
+	onCommandFinished            func(exitCode int, hasCode bool)
+	onProgress                   func(ProgressInfo)
+	onNotification               func(Notification)
 }
 
 // Start launches a shell session using the legacy streaming output callback.
@@ -873,6 +874,8 @@ func (s *Session) enqueueJob(job inputJob) error {
 	case s.sendCh <- job:
 		if isInterruptInput(job.payload) {
 			s.lastInterruptUnixNano.Store(time.Now().UnixNano())
+			s.lastSubmitUnixNano.Store(0)
+			s.NoteInteraction()
 		}
 		if job.submit {
 			s.NoteSubmit()
@@ -944,6 +947,9 @@ func (s *Session) SendInput(text string, opts InputOptions) error {
 		delay = defaultSubmitDelay
 	}
 
+	if !opts.Submit {
+		s.NoteInteraction()
+	}
 	return s.enqueueJob(inputJob{
 		payload:     payload,
 		submit:      opts.Submit,
@@ -1139,8 +1145,9 @@ func (s *Session) ResetAutonomousOutput() {
 	if s == nil {
 		return
 	}
-	s.lastAutonomousOutputUnixNano.Store(0)
 	s.vtLifeMu.Lock()
+	s.lastAutonomousOutputUnixNano.Store(0)
+	s.lastSubmitUnixNano.Store(0)
 	s.autoWindowStartNS = 0
 	s.autoWindowLastNS = 0
 	s.autoWindowBytes = 0
@@ -1148,71 +1155,100 @@ func (s *Session) ResetAutonomousOutput() {
 	s.vtLifeMu.Unlock()
 }
 
+const (
+	visStateGround uint8 = iota
+	visStateESC
+	visStateCSI
+	visStateOSC
+	visStateOSCESC
+	visStateSTString // DCS / SOS / PM / APC terminated by ST (ESC \)
+	visStateSTESC
+	visStateCharset
+)
+
 // visibleOutputBytes counts non-whitespace printable glyphs in p while skipping
-// ANSI CSI, OSC, DCS/APC/PM/SOS, and 2-byte ESC control sequences.
-func visibleOutputBytes(p []byte) int {
-	n := len(p)
+// ANSI CSI, OSC, DCS/APC/PM/SOS, and 2-byte ESC control sequences across chunks.
+// UTF-8 continuation bytes (0x80..0xBF, including 0x9B in CJK characters like 国)
+// are never treated as 8-bit C1 controls.
+func countVisibleOutputBytes(state *uint8, p []byte) int {
+	st := visStateGround
+	if state != nil {
+		st = *state
+	}
 	vis := 0
-	for i := 0; i < n; i++ {
+	for i := 0; i < len(p); i++ {
 		b := p[i]
-		if b == 0x1b { // ESC
-			if i+1 >= n {
-				break
+		switch st {
+		case visStateGround:
+			if b == 0x1b {
+				st = visStateESC
+				continue
 			}
-			next := p[i+1]
-			switch next {
-			case '[': // CSI: ESC [ ... final byte 0x40..0x7E
-				i += 2
-				for i < n && (p[i] < 0x40 || p[i] > 0x7E) {
-					i++
-				}
-			case ']': // OSC: ESC ] ... BEL or ST (ESC \)
-				i += 2
-				for i < n {
-					if p[i] == 0x07 {
-						break
-					}
-					if p[i] == 0x1b && i+1 < n && p[i+1] == '\\' {
-						i++
-						break
-					}
-					i++
-				}
-			case 'P', 'X', '^', '_': // DCS / SOS / PM / APC: ... ST (ESC \)
-				i += 2
-				for i < n {
-					if p[i] == 0x1b && i+1 < n && p[i+1] == '\\' {
-						i++
-						break
-					}
-					i++
-				}
-			case '(', ')', '*', '+', '-', '.', '/': // charset designation
-				i += 2
+			// UTF-8-encoded C1 CSI (U+009B = 0xC2 0x9B)
+			if b == 0xC2 && i+1 < len(p) && p[i+1] == 0x9B {
+				i++
+				st = visStateCSI
+				continue
+			}
+			if b <= 0x20 || b == 0x7f {
+				continue
+			}
+			// Count printable ASCII (0x21..0x7E) and UTF-8 lead bytes (>= 0xC0),
+			// ignoring UTF-8 continuation bytes (0x80..0xBF).
+			if b < 0x80 || b >= 0xC0 {
+				vis++
+			}
+		case visStateESC:
+			switch b {
+			case '[':
+				st = visStateCSI
+			case ']':
+				st = visStateOSC
+			case 'P', 'X', '^', '_':
+				st = visStateSTString
+			case '(', ')', '*', '+', '-', '.', '/':
+				st = visStateCharset
 			default:
-				i++
+				st = visStateGround
 			}
-			continue
-		}
-		if b == 0x9b { // 8-bit CSI
-			i++
-			for i < n && (p[i] < 0x40 || p[i] > 0x7E) {
-				i++
+		case visStateCSI:
+			if b >= 0x40 && b <= 0x7E {
+				st = visStateGround
 			}
-			continue
+		case visStateOSC:
+			if b == 0x07 {
+				st = visStateGround
+			} else if b == 0x1b {
+				st = visStateOSCESC
+			}
+		case visStateOSCESC:
+			if b == '\\' {
+				st = visStateGround
+			} else if b != 0x1b {
+				st = visStateOSC
+			}
+		case visStateSTString:
+			if b == 0x1b {
+				st = visStateSTESC
+			}
+		case visStateSTESC:
+			if b == '\\' {
+				st = visStateGround
+			} else if b != 0x1b {
+				st = visStateSTString
+			}
+		case visStateCharset:
+			st = visStateGround
 		}
-		if b <= 0x20 || b == 0x7f {
-			continue
-		}
-		if b < 0x80 || b >= 0xC0 {
-			vis++
-		}
+	}
+	if state != nil {
+		*state = st
 	}
 	return vis
 }
 
 func (s *Session) recordAutonomousOutputLocked(p []byte, nowNS int64) {
-	vis := visibleOutputBytes(p)
+	vis := countVisibleOutputBytes(&s.visEscState, p)
 	if vis == 0 {
 		return
 	}
@@ -1230,7 +1266,7 @@ func (s *Session) recordAutonomousOutputLocked(p []byte, nowNS int64) {
 	prevAuto := s.lastAutonomousOutputUnixNano.Load()
 
 	// Suppress echo/redraw bursts directly triggered by Focus, Blur, Mouse,
-	// Resize, Paste, or non-submit prompt typing.
+	// Resize, Paste, Interrupt, or non-submit prompt typing.
 	if lastInt > 0 && nowNS >= lastInt && nowNS-lastInt < interactionEchoWindowNS && lastInt > lastSub {
 		wasStreaming := prevAuto > 0 && nowNS-prevAuto <= activeStreamWindowNS
 		if !wasStreaming {
@@ -1241,9 +1277,10 @@ func (s *Session) recordAutonomousOutputLocked(p []byte, nowNS int64) {
 		}
 	}
 
-	// Visible output following an explicit submit (without a newer non-submit
-	// interaction) reflects active agent/command execution.
-	if lastSub > 0 && nowNS >= lastSub && nowNS-lastSub < recentSubmitWindowNS && lastSub >= lastInt {
+	// Visible output following an explicit submit (not invalidated by a later
+	// interrupt, and outside any short interaction echo guard above) reflects
+	// active agent/command execution.
+	if lastSub > 0 && nowNS >= lastSub && nowNS-lastSub < recentSubmitWindowNS {
 		s.lastAutonomousOutputUnixNano.Store(nowNS)
 		return
 	}
@@ -1452,21 +1489,17 @@ func (s *Session) Mouse(m uv.MouseEvent) {
 
 // Focus notifies the child terminal of focus gain if DEC ?1004 is active.
 func (s *Session) Focus() {
-	if s != nil {
+	if s != nil && s.FocusReporting {
 		s.NoteInteraction()
-		if s.FocusReporting {
-			_ = s.enqueueJob(inputJob{payload: []byte(ansi.Focus)})
-		}
+		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Focus)})
 	}
 }
 
 // Blur notifies the child terminal of focus loss if DEC ?1004 is active.
 func (s *Session) Blur() {
-	if s != nil {
+	if s != nil && s.FocusReporting {
 		s.NoteInteraction()
-		if s.FocusReporting {
-			_ = s.enqueueJob(inputJob{payload: []byte(ansi.Blur)})
-		}
+		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Blur)})
 	}
 }
 

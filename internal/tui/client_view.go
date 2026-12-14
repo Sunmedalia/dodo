@@ -639,10 +639,12 @@ func (a *App) drawIndependentClients() {
 func (a *App) toggleMultiClientMode() {
 	if a.cfg.MultiClientMode == "independent" {
 		a.cfg.MultiClientMode = "mirror"
+		a.bumpConfigRevision()
 		a.mgr.SetVisibleViews(nil)
 		a.Toast("Multi-client mode: mirror (synchronized view)")
 	} else {
 		a.cfg.MultiClientMode = "independent"
+		a.bumpConfigRevision()
 		if a.mirror != nil {
 			for _, c := range a.mirror.clients {
 				a.ensureClientView(c)

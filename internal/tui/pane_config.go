@@ -365,6 +365,8 @@ func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
 			v.skills = found
 			v.skillsDone = true
 			v.skillsLoading = false
+			v.modCountKey = ""
+			v.searchableKey = ""
 		})
 	})
 }
@@ -388,6 +390,8 @@ func (a *App) refreshConfigSkills(v *configPaneView) {
 	v.skills = cat.All()
 	v.skillsDone = true
 	v.skillsLoading = false
+	v.modCountKey = ""
+	v.searchableKey = ""
 }
 
 func (a *App) refreshConfigHarnessesAsync(v *configPaneView) {
@@ -419,6 +423,8 @@ func (a *App) refreshConfigHarnessesAsync(v *configPaneView) {
 			v.harnesses = detected
 			v.harnessesDone = true
 			v.harnessesLoading = false
+			v.modCountKey = ""
+			v.searchableKey = ""
 		})
 	})
 }
@@ -440,6 +446,8 @@ func (a *App) refreshConfigHarnesses(v *configPaneView) {
 	})
 	v.harnessesDone = true
 	v.harnessesLoading = false
+	v.modCountKey = ""
+	v.searchableKey = ""
 }
 
 func shortenHomePath(p string) string {
@@ -1410,13 +1418,23 @@ func (a *App) configCacheKey(v *configPaneView) string {
 	var agKey string
 	if ag := a.activeAgent(); ag != nil {
 		snap := ag.Snapshot()
-		agKey = snap.ProviderID + "/" + snap.Model + "/" + snap.Mode + "/" + snap.ReasoningEffort
+		var mcpSig strings.Builder
+		for _, st := range ag.MCPStatus() {
+			mcpSig.WriteString(st.ID)
+			mcpSig.WriteByte(':')
+			mcpSig.WriteString(string(st.State))
+			mcpSig.WriteByte(',')
+		}
+		agKey = snap.ProviderID + "/" + snap.Model + "/" + snap.Mode + "/" + snap.ReasoningEffort + "/" + snap.ThinkingDisplay + "/" + mcpSig.String()
 	}
-	return fmt.Sprintf("%d|%s|%s|%t|%t|%t|%t|%t|%s|%d|%s|%s",
+	return fmt.Sprintf("%d|%s|%s|%t|%d|%t|%d|%t|%t|%t|%t|%s|%d|%s|%s",
 		a.cfgRevision,
 		a.cfg.Theme.Name,
 		wsRoot,
+		a.ascii,
+		v.harnessesSeq,
 		v.harnessesDone,
+		v.skillsSeq,
 		v.skillsDone,
 		v.wsMCPDone,
 		v.secPermDone,

@@ -173,8 +173,8 @@ func BuildJSONSchema() map[string]any {
 						}
 						return p
 					}(),
-					"mode": map[string]any{"type": "string", "enum": []string{"", "auto", "dark", "light"}, "description": "Theme polarity mode"},
-					"dark": map[string]any{"type": "string", "description": "Dark theme preset used in auto/dark mode"},
+					"mode":  map[string]any{"type": "string", "enum": []string{"", "auto", "dark", "light"}, "description": "Theme polarity mode"},
+					"dark":  map[string]any{"type": "string", "description": "Dark theme preset used in auto/dark mode"},
 					"light": map[string]any{"type": "string", "description": "Light theme preset used in auto/light mode"},
 					"background": propFromMeta("theme.background", map[string]any{
 						"anyOf": []any{
@@ -202,9 +202,8 @@ func BuildJSONSchema() map[string]any {
 					"selection":  map[string]any{"type": "string", "pattern": hexPattern},
 					"ansi": map[string]any{
 						"type":     "array",
-						"minItems": 16,
 						"maxItems": 16,
-						"items":    map[string]any{"type": "string", "pattern": hexPattern},
+						"items":    map[string]any{"type": "string", "pattern": "^(#[0-9a-fA-F]{6})?$"},
 					},
 					"overrides": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 				},

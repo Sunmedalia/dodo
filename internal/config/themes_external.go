@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -33,6 +34,10 @@ func InvalidateExternalThemeCache() {
 	extThemeCacheMu.Lock()
 	clear(extThemeCache)
 	extThemeCacheMu.Unlock()
+	canonicalDirCache.Range(func(k, _ any) bool {
+		canonicalDirCache.Delete(k)
+		return true
+	})
 }
 
 // ThemeDirs returns the ordered directories scanned for external user themes
@@ -71,20 +76,27 @@ func ThemeDirs(configPath string) []string {
 	return out
 }
 
-var canonicalDirCache sync.Map // raw dir -> canonical path
+type canonicalDirEntry struct {
+	path string
+	at   time.Time
+}
+
+var canonicalDirCache sync.Map // abs dir -> canonicalDirEntry
 
 func canonicalDir(d string) string {
-	if cached, ok := canonicalDirCache.Load(d); ok {
-		return cached.(string)
-	}
 	abs, err := filepath.Abs(d)
 	if err != nil {
-		clean := filepath.Clean(d)
-		canonicalDirCache.Store(d, clean)
-		return clean
+		return filepath.Clean(d)
+	}
+	now := time.Now()
+	if cached, ok := canonicalDirCache.Load(abs); ok {
+		ent := cached.(canonicalDirEntry)
+		if now.Sub(ent.at) < 5*time.Second {
+			return ent.path
+		}
 	}
 	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		canonicalDirCache.Store(d, real)
+		canonicalDirCache.Store(abs, canonicalDirEntry{path: real, at: now})
 		return real
 	}
 	return abs
@@ -663,10 +675,9 @@ func unquoteGhosttyValue(v string) string {
 
 // ParseGhosttyTheme parses a Ghostty key=value theme file (as shipped in
 // Ghostty's themes directory: `palette = 0=#...`, `background = #...`,
-// `foreground = #...`, `selection-background = #...`, `selection-foreground = #...`,
-// `cursor-color = #...`, `cursor-text = #...`).
+// `foreground = #...`, `selection-background = #...`, `cursor-color = #...`).
 func ParseGhosttyTheme(defaultName string, data []byte) (ThemePreset, error) {
-	var bg, fg, selBG, selFG, cursorColor, cursorText string
+	var bg, fg, selBG, cursorColor string
 	var ansi16 [16]string
 	foundAny := false
 
@@ -680,11 +691,9 @@ func ParseGhosttyTheme(defaultName string, data []byte) (ThemePreset, error) {
 			continue
 		}
 		key := strings.ToLower(strings.TrimSpace(k))
-		// Strip trailing inline comments preceded by whitespace (preserving #RRGGBB).
-		v = stripGhosttyInlineComment(v)
-		val := unquoteGhosttyValue(v)
 		switch key {
 		case "background":
+			val := unquoteGhosttyValue(stripGhosttyValueComment(v))
 			if isTransparentKeyword(val) {
 				bg = "transparent"
 				foundAny = true
@@ -693,28 +702,23 @@ func ParseGhosttyTheme(defaultName string, data []byte) (ThemePreset, error) {
 				foundAny = true
 			}
 		case "foreground":
+			val := unquoteGhosttyValue(stripGhosttyValueComment(v))
 			if norm, ok := NormalizeHexColor(val); ok {
 				fg = norm
 				foundAny = true
 			}
 		case "selection-background":
+			val := unquoteGhosttyValue(stripGhosttyValueComment(v))
 			if norm, ok := NormalizeHexColor(val); ok {
 				selBG = norm
 			}
-		case "selection-foreground":
-			if norm, ok := NormalizeHexColor(val); ok {
-				selFG = norm
-			}
 		case "cursor-color":
+			val := unquoteGhosttyValue(stripGhosttyValueComment(v))
 			if norm, ok := NormalizeHexColor(val); ok {
 				cursorColor = norm
 			}
-		case "cursor-text":
-			if norm, ok := NormalizeHexColor(val); ok {
-				cursorText = norm
-			}
 		case "palette":
-			idxStr, colorStr, ok := strings.Cut(val, "=")
+			idxStr, colorStr, ok := strings.Cut(unquoteGhosttyValue(v), "=")
 			if !ok {
 				continue
 			}
@@ -722,7 +726,7 @@ func ParseGhosttyTheme(defaultName string, data []byte) (ThemePreset, error) {
 			if err != nil || idx < 0 || idx >= 16 {
 				continue
 			}
-			if norm, ok := NormalizeHexColor(unquoteGhosttyValue(colorStr)); ok {
+			if norm, ok := NormalizeHexColor(unquoteGhosttyValue(stripGhosttyValueComment(colorStr))); ok {
 				ansi16[idx] = norm
 				foundAny = true
 			}
@@ -732,8 +736,6 @@ func ParseGhosttyTheme(defaultName string, data []byte) (ThemePreset, error) {
 	if !foundAny || bg == "" || fg == "" {
 		return ThemePreset{}, fmt.Errorf("not a valid Ghostty theme (requires background and foreground)")
 	}
-	_ = selFG
-	_ = cursorText
 
 	accent := firstValidHex(ansi16[4], ansi16[5], cursorColor, fg)
 	toneLabel := "Dark"
@@ -760,7 +762,10 @@ func ParseGhosttyTheme(defaultName string, data []byte) (ThemePreset, error) {
 	}, nil
 }
 
-func stripGhosttyInlineComment(v string) string {
+// stripGhosttyValueComment trims trailing inline `# ...` comments from a single
+// Ghostty value (such as `#282a36 # background comment`), preserving a leading
+// `#RRGGBB` hex token and quoted values.
+func stripGhosttyValueComment(v string) string {
 	v = strings.TrimSpace(v)
 	inQuote := byte(0)
 	for i := 0; i < len(v); i++ {
@@ -775,13 +780,8 @@ func stripGhosttyInlineComment(v string) string {
 			inQuote = c
 			continue
 		}
-		// Only treat '#' as a comment start when preceded by whitespace and NOT
-		// immediately followed by a 3/6-digit hex color token.
 		if c == '#' && i > 0 && (v[i-1] == ' ' || v[i-1] == '\t') {
-			rest := strings.TrimSpace(v[i:])
-			if _, ok := NormalizeHexColor(rest); !ok {
-				return strings.TrimSpace(v[:i])
-			}
+			return strings.TrimSpace(v[:i])
 		}
 	}
 	return v

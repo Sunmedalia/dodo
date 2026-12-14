@@ -305,68 +305,116 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 	if target != "" {
 		if ws, p, err := m.resolveTargetLocked(target); err == nil && ws != nil && p != nil {
 			// Explicit -t/--target always wins unconditionally.
-			if !req.TargetFromEnv || sessID == "" || p.Kind != PaneTerminal {
+			if !req.TargetFromEnv || p.Kind != PaneTerminal {
 				return ws, p
 			}
 			// Env-derived DODO_PANE_ID can be inherited by a shared agent daemon
-			// (e.g. agy language server started from Pane A while Pane B runs a
-			// different conversation). If another live pane in this workspace
-			// already owns this SessionID, or envPane owns a *different* SessionID
-			// while another pane of the same agent is actively running/focused,
-			// route to the true owner instead of contaminating the idle pane.
+			// (e.g. agy language server started from Pane A while Pane B or
+			// another workspace runs a different conversation).
 			envExt := p.ExternalAgentStatus()
-			if envExt != nil && envExt.SessionID == sessID {
+			if sessID != "" && envExt != nil && envExt.SessionID == sessID {
 				return ws, p
 			}
-			var sessionOwner *Pane
-			var altBest hookTargetCandidate
-			activePane := ws.ActivePane()
-			for _, candPane := range ws.Panes {
-				if candPane == nil || candPane.ID == p.ID || candPane.Kind != PaneTerminal {
-					continue
-				}
-				sameSess, noConf, sameAg, aff, busy := paneMatchesHookAgent(candPane, agentName, sessID, cls, now)
-				if sameSess {
-					if sessionOwner == nil || candPane.ID < sessionOwner.ID {
-						sessionOwner = candPane
+
+			// 1. If SessionID is already owned by another live terminal pane in
+			// any workspace, route directly to that owner.
+			if sessID != "" {
+				var ownerWS *Workspace
+				var ownerPane *Pane
+				for _, candWS := range m.workspaces {
+					for _, candPane := range candWS.Panes {
+						if candPane == nil || candPane.ID == p.ID || candPane.Kind != PaneTerminal {
+							continue
+						}
+						if ext := candPane.ExternalAgentStatus(); ext != nil && ext.SessionID == sessID {
+							if ownerPane == nil || candPane.ID < ownerPane.ID {
+								ownerWS = candWS
+								ownerPane = candPane
+							}
+						}
 					}
-					continue
 				}
-				if envExt != nil && envExt.SessionID != "" && envExt.SessionID != sessID && sameAg && noConf {
-					cand := hookTargetCandidate{
-						sameSession:       false,
-						noSessionConflict: true,
-						sameAgent:         true,
-						stateAffinity:     aff,
-						busyTerm:          busy,
-						exact:             true,
-						isTerm:            true,
-						isActiveWS:        true,
-						isActivePane:      activePane != nil && candPane.ID == activePane.ID,
-						paneID:            candPane.ID,
-						ws:                ws,
-						pane:              candPane,
+				if ownerWS != nil && ownerPane != nil {
+					return ownerWS, ownerPane
+				}
+			}
+
+			// 2. If req.CWD clearly points into a different workspace (not ws),
+			// fall through to cross-workspace CWD resolution instead of pinning
+			// onto the stale env workspace.
+			if cleanCWD := canonicalHookPath(req.CWD); cleanCWD != "" {
+				wsRoot := canonicalHookPath(ws.Root)
+				inEnvWS, _, _ := matchHookPath(cleanCWD, wsRoot)
+				if !inEnvWS {
+					if t := p.ActiveTerminal(); t != nil {
+						if pcwd := t.Session.CWDString(); pcwd != "" {
+							inEnvWS, _, _ = matchHookPath(cleanCWD, canonicalHookPath(pcwd))
+						}
 					}
-					if cand.betterThan(altBest) {
-						altBest = cand
+				}
+				if !inEnvWS {
+					for _, otherWS := range m.workspaces {
+						if otherWS == nil || otherWS.ID == ws.ID {
+							continue
+						}
+						if ok, _, _ := matchHookPath(cleanCWD, canonicalHookPath(otherWS.Root)); ok {
+							ws, p = nil, nil
+							break
+						}
 					}
 				}
 			}
-			if sessionOwner != nil {
-				return ws, sessionOwner
-			}
-			if altBest.pane != nil {
-				// Only redirect away from envPane when envPane already holds a
-				// different SessionID and the alternate pane has stronger activity
-				// or focus signals (avoid stealing when restarting a new session in
-				// the same single pane).
-				_, _, _, envAff, _ := paneMatchesHookAgent(p, agentName, sessID, cls, now)
-				envIsActive := activePane != nil && p.ID == activePane.ID
-				if altBest.stateAffinity > envAff || (altBest.isActivePane && !envIsActive) {
-					return ws, altBest.pane
+
+			if ws != nil && p != nil {
+				// 3. Within ws, check if a sibling pane of the same agent is a
+				// strictly better match (e.g. shared daemon inherited Pane A's
+				// DODO_PANE_ID while Pane B is actively running or focused).
+				var altBest hookTargetCandidate
+				activePane := ws.ActivePane()
+				isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse"
+				envHasConflict := sessID != "" && envExt != nil && envExt.SessionID != "" && envExt.SessionID != sessID
+				envIsEmpty := envExt == nil
+				envIsIdleForSettle := isSettling && (envExt == nil || envExt.State != "running")
+
+				if envHasConflict || envIsEmpty || envIsIdleForSettle {
+					for _, candPane := range ws.Panes {
+						if candPane == nil || candPane.ID == p.ID || candPane.Kind != PaneTerminal {
+							continue
+						}
+						_, noConf, sameAg, aff, busy := paneMatchesHookAgent(candPane, agentName, sessID, cls, now)
+						if !sameAg || !noConf {
+							continue
+						}
+						cand := hookTargetCandidate{
+							sameSession:       false,
+							noSessionConflict: true,
+							sameAgent:         true,
+							stateAffinity:     aff,
+							busyTerm:          busy,
+							exact:             true,
+							isTerm:            true,
+							isActiveWS:        true,
+							isActivePane:      activePane != nil && candPane.ID == activePane.ID,
+							paneID:            candPane.ID,
+							ws:                ws,
+							pane:              candPane,
+						}
+						if cand.betterThan(altBest) {
+							altBest = cand
+						}
+					}
 				}
+				if altBest.pane != nil {
+					_, _, _, envAff, _ := paneMatchesHookAgent(p, agentName, sessID, cls, now)
+					envIsActive := activePane != nil && p.ID == activePane.ID
+					// Only redirect if sibling has strictly stronger activity,
+					// or equal activity AND is focused while envPane is not.
+					if altBest.stateAffinity > envAff || (altBest.stateAffinity == envAff && altBest.isActivePane && !envIsActive) {
+						return ws, altBest.pane
+					}
+				}
+				return ws, p
 			}
-			return ws, p
 		}
 	}
 

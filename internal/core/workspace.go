@@ -182,6 +182,16 @@ func (p *Pane) SetExternalAgent(st *ExternalAgentStatus) {
 	p.externalAgent.Store(st)
 }
 
+// CompareAndSetExternalAgent atomically replaces the pane's external CLI agent
+// status only if it still equals expected, preventing background polling from
+// clobbering concurrent hook updates.
+func (p *Pane) CompareAndSetExternalAgent(expected, next *ExternalAgentStatus) bool {
+	if p == nil {
+		return false
+	}
+	return p.externalAgent.CompareAndSwap(expected, next)
+}
+
 // DetectedAgentStatus returns a thread-safe snapshot of the pane's detected
 // foreground CLI agent / command state (or nil when idle at shell prompt).
 func (p *Pane) DetectedAgentStatus() *DetectedTerminalAgent {
@@ -554,7 +564,6 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 		shellIdle        bool
 		lastOutputAt     time.Time
 		lastAutoOutputAt time.Time
-		lastSubmitAt     time.Time
 		lastInterrupt    time.Time
 		prog             terminal.ProgressInfo
 		progUpdatedAt    time.Time
@@ -594,7 +603,6 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 				shellIdle:        sess.IsShellIdle(),
 				lastOutputAt:     sess.LastOutputAt(),
 				lastAutoOutputAt: sess.LastAutonomousOutputAt(),
-				lastSubmitAt:     sess.LastSubmitAt(),
 				lastInterrupt:    sess.LastInterruptAt(),
 				prog:             sess.ProgressState(),
 				progUpdatedAt:    sess.ProgressUpdatedAt(),
@@ -624,8 +632,9 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 				staleAfterExit := ext.State == "running" || ext.State == "permission" || ext.State == "idle"
 				interrupted := !pr.lastInterrupt.IsZero() && pr.lastInterrupt.After(ext.UpdatedAt)
 				if staleAfterExit && (interrupted || now.Sub(ext.UpdatedAt) >= 800*time.Millisecond) {
-					pr.pane.SetExternalAgent(nil)
-					changed = true
+					if pr.pane.CompareAndSetExternalAgent(ext, nil) {
+						changed = true
+					}
 				}
 			}
 			if prevDet != nil {
@@ -657,12 +666,19 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 					nextExt.State = "idle"
 					nextExt.Tool = ""
 					nextExt.UpdatedAt = now
-					pr.pane.SetExternalAgent(&nextExt)
-					ext = &nextExt
-					changed = true
+					if pr.pane.CompareAndSetExternalAgent(ext, &nextExt) {
+						ext = &nextExt
+						changed = true
+					} else {
+						ext = pr.pane.ExternalAgentStatus()
+					}
 				}
 			}
 		}
+
+		// Re-read external agent status atomically in case a concurrent muxHook
+		// updated this pane while we were inspecting the process table.
+		ext = pr.pane.ExternalAgentStatus()
 
 		// Determine whether the foreground process is actively busy/running vs
 		// an open interactive CLI agent sitting quietly at its own prompt.

@@ -1232,30 +1232,24 @@ func (a *App) mergedThemeCandidate(preset config.ThemePreset) config.Theme {
 
 func themeCacheKey(t config.Theme, opts themeBuildOptions, cfgRev uint64) string {
 	var sb strings.Builder
-	sb.Grow(160)
+	sb.Grow(320)
 	sb.WriteString(strconv.FormatUint(cfgRev, 36))
 	sb.WriteByte('|')
-	sb.WriteString(t.Name)
-	sb.WriteByte('|')
-	sb.WriteString(t.Mode)
-	sb.WriteByte('|')
-	sb.WriteString(t.Dark)
-	sb.WriteByte('|')
-	sb.WriteString(t.Light)
-	sb.WriteByte('|')
-	sb.WriteString(t.Background)
-	sb.WriteByte('|')
-	sb.WriteString(t.Foreground)
-	sb.WriteByte('|')
-	sb.WriteString(t.Accent)
-	sb.WriteByte('|')
-	sb.WriteString(t.Success)
-	sb.WriteByte('|')
-	sb.WriteString(t.Warning)
-	sb.WriteByte('|')
-	sb.WriteString(t.Danger)
-	sb.WriteByte('|')
-	sb.WriteString(t.Info)
+	sb.WriteString(opts.ConfigPath)
+	for _, s := range []string{
+		t.Name, t.Mode, t.Dark, t.Light,
+		t.Background, t.Foreground, t.Accent, t.Syntax,
+		t.Success, t.Warning, t.Danger, t.Info,
+		t.DiffAddBG, t.DiffAddFG, t.DiffDelBG, t.DiffDelFG,
+		t.Surface, t.Raised, t.ChromeBG, t.Muted, t.Disabled, t.Border, t.Selection,
+	} {
+		sb.WriteByte('|')
+		sb.WriteString(s)
+	}
+	for i := range 16 {
+		sb.WriteByte('|')
+		sb.WriteString(t.ANSI[i])
+	}
 	sb.WriteByte('|')
 	sb.WriteString(strconv.Itoa(int(opts.Scheme)))
 	sb.WriteByte('|')

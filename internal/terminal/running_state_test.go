@@ -103,4 +103,36 @@ func TestAutonomousOutputIgnoresInteractionRedrawsAndTracksSubmit(t *testing.T) 
 	if !s.LastAutonomousOutputAt().IsZero() {
 		t.Fatal("expected ResetAutonomousOutput to clear timestamp")
 	}
+
+	// UTF-8 CJK characters containing continuation byte 0x9B (国/回/因/图/四/▛)
+	// must NOT be mistaken for 8-bit CSI and swallowed.
+	var st uint8
+	if got := countVisibleOutputBytes(&st, []byte("中国回因图四▛")); got != 7 {
+		t.Fatalf("expected 7 visible CJK/block glyphs containing 0x9B, got %d", got)
+	}
+	// Escape sequences split across chunks must still be skipped cleanly.
+	st = 0
+	if got := countVisibleOutputBytes(&st, []byte("\x1b[38;2;255;")); got != 0 {
+		t.Fatalf("expected 0 visible bytes for partial CSI chunk 1, got %d", got)
+	}
+	if got := countVisibleOutputBytes(&st, []byte("128;0m")); got != 0 {
+		t.Fatalf("expected 0 visible bytes for partial CSI chunk 2, got %d", got)
+	}
+
+	// Ctrl+C must clear pending submit state and suppress immediate "Interrupted" redraw.
+	s.Key(uv.Key{Code: uv.KeyEnter})
+	s.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
+	s.Feed([]byte("Interrupted. Prompt>"))
+	if !s.LastAutonomousOutputAt().IsZero() {
+		t.Fatal("expected Ctrl+C interrupt redraw not to re-trigger autonomous output")
+	}
+
+	// Blur without FocusReporting must NOT cancel a recent Enter submit.
+	s.FocusReporting = false
+	s.Key(uv.Key{Code: uv.KeyEnter})
+	s.Blur()
+	s.Feed([]byte("中国回因图四"))
+	if s.LastAutonomousOutputAt().IsZero() {
+		t.Fatal("expected CJK output after Enter + non-reporting Blur to mark autonomous output")
+	}
 }

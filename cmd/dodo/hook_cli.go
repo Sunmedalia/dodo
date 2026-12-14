@@ -145,13 +145,13 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		Target:        resolvedTarget,
 		TargetFromEnv: targetFromEnv,
 		Agent:         strings.TrimSpace(*agentName),
-		Event:     strings.TrimSpace(*eventName),
-		Tool:      strings.TrimSpace(*toolName),
-		Message:   strings.TrimSpace(*message),
-		FilePath:  strings.TrimSpace(*filePath),
-		SessionID: strings.TrimSpace(*sessionID),
-		CWD:       strings.TrimSpace(*cwd),
-		FromHook:  os.Getenv("DODO_HOOK_ACTIVE") == "1",
+		Event:         strings.TrimSpace(*eventName),
+		Tool:          strings.TrimSpace(*toolName),
+		Message:       strings.TrimSpace(*message),
+		FilePath:      strings.TrimSpace(*filePath),
+		SessionID:     strings.TrimSpace(*sessionID),
+		CWD:           strings.TrimSpace(*cwd),
+		FromHook:      os.Getenv("DODO_HOOK_ACTIVE") == "1",
 	}
 	if *forceInbox {
 		v := true

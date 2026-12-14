@@ -197,15 +197,15 @@ func fastSingleWidthGlyph(s string) bool {
 	switch s {
 	case "─", "│", "┃", "━", "╭", "╮", "╰", "╯", "├", "└", "┼", "┬", "┴", "┤",
 		"·", "•", "×", "✕", "✓", "✗", "▸", "▾", "▴", "▶", "↻", "◆", "◇", "Δ",
-		"☰", "⇄", "⇅", "‹", "›", "▎", "…", "—", "–", "→", "←", "↔", "↑", "↓":
+		"⇄", "⇅", "‹", "›", "▎", "…", "—", "–", "→", "←", "↔", "↑", "↓":
 		return true
 	}
 	return false
 }
 
-func isASCIIString(s string) bool {
+func isPrintableASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
+		if s[i] < 0x20 || s[i] > 0x7e {
 			return false
 		}
 	}
@@ -225,7 +225,7 @@ func (a *App) put(x, y, maxW int, s string, st tcell.Style) int {
 	if a.screen == nil || maxW <= 0 || s == "" {
 		return 0
 	}
-	if isASCIIString(s) {
+	if isPrintableASCII(s) {
 		n := min(len(s), maxW)
 		for i := 0; i < n; i++ {
 			a.screen.Put(x+i, y, asciiCellStrings[s[i]], st)
@@ -541,14 +541,8 @@ func (a *App) drawInteractiveScrollbar(x, y, h, total, offset, visible int, onSc
 }
 
 func displayWidth(s string) int {
-	if isASCIIString(s) {
-		w := 0
-		for i := 0; i < len(s); i++ {
-			if s[i] >= 0x20 && s[i] != 0x7f {
-				w++
-			}
-		}
-		return w
+	if isPrintableASCII(s) {
+		return len(s)
 	}
 	return uniseg.StringWidth(s)
 }
@@ -561,15 +555,21 @@ func fitLabelASCII(s string, maxW int, ascii bool) string {
 	if maxW <= 0 {
 		return ""
 	}
-	if isASCIIString(s) {
+	if isPrintableASCII(s) {
 		if len(s) <= maxW {
 			return s
 		}
 		if ascii {
-			if maxW <= 3 {
-				return s[:maxW]
+			if maxW >= 3 {
+				if maxW == 3 {
+					return "..."
+				}
+				return s[:maxW-3] + "..."
 			}
-			return s[:maxW-3] + "..."
+			if maxW == 1 {
+				return "."
+			}
+			return s[:maxW-1] + "."
 		}
 		if maxW == 1 {
 			return "…"

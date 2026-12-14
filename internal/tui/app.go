@@ -234,37 +234,37 @@ type App struct {
 	frameStatsValid    bool
 	frameStats         core.GlobalStats
 	topBarRect         core.Rect
-	sidebarRect      core.Rect
-	sidebarDivider   core.Rect
-	canvasRect       core.Rect
-	bottomBarRect    core.Rect
-	dividers         []core.Divider
-	dragSidebar      bool
-	dragDivider      *core.LayoutNode
-	dragAxis         core.SplitAxis
-	dragBounds       core.Rect
-	dragClientID     uint64
-	dragScrollbar    *scrollbarDragState
-	dragTab          *tabDragState
-	dragPane         *paneDragState
-	ptyMousePaneID   int
-	ptyMouseClientID uint64
-	sel              textSelection
-	lastMouseBtns    tcell.ButtonMask
-	lastChromeAt     time.Time
-	lastChromeX      int
-	lastChromeY      int
-	lastPaneHeaderID int
-	clicks           []clickTarget
-	rightClicks      []clickTarget
-	doubleClicks     []clickTarget
-	scrollbars       []scrollbarTarget
-	tabHits          []tabDragHit
-	paneHeaders      []paneHeaderHit
-	popupClicks      []clickTarget
-	inPopupRender    bool
-	paneRects        map[int]core.Rect
-	paneContentRects map[int]core.Rect
+	sidebarRect        core.Rect
+	sidebarDivider     core.Rect
+	canvasRect         core.Rect
+	bottomBarRect      core.Rect
+	dividers           []core.Divider
+	dragSidebar        bool
+	dragDivider        *core.LayoutNode
+	dragAxis           core.SplitAxis
+	dragBounds         core.Rect
+	dragClientID       uint64
+	dragScrollbar      *scrollbarDragState
+	dragTab            *tabDragState
+	dragPane           *paneDragState
+	ptyMousePaneID     int
+	ptyMouseClientID   uint64
+	sel                textSelection
+	lastMouseBtns      tcell.ButtonMask
+	lastChromeAt       time.Time
+	lastChromeX        int
+	lastChromeY        int
+	lastPaneHeaderID   int
+	clicks             []clickTarget
+	rightClicks        []clickTarget
+	doubleClicks       []clickTarget
+	scrollbars         []scrollbarTarget
+	tabHits            []tabDragHit
+	paneHeaders        []paneHeaderHit
+	popupClicks        []clickTarget
+	inPopupRender      bool
+	paneRects          map[int]core.Rect
+	paneContentRects   map[int]core.Rect
 
 	// Transient toast notification, history & animation
 	toast             string
@@ -954,6 +954,24 @@ func (a *App) applyLoadedConfig(fresh config.Config, announce bool) []string {
 // persistNativeConfig atomically updates the global on-disk nativeAgent section
 // (running mutate once, validating, and preserving nested JSONC comments), then
 // reloads the effective layered config so Sources and project overrides stay accurate.
+func (a *App) bumpConfigRevision() {
+	a.cfgRevision++
+	for _, cv := range a.configViews {
+		if cv != nil {
+			cv.modCountKey = ""
+			cv.searchableKey = ""
+			cv.trustCacheKey = ""
+		}
+	}
+}
+
+func (a *App) updateManagerConfig() {
+	a.bumpConfigRevision()
+	if a.mgr != nil {
+		a.mgr.UpdateConfig(a.cfg)
+	}
+}
+
 func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) error) error {
 	if a.cfg.FilePath != "" {
 		if err := config.UpdateNativeAgentConfig(a.cfg.FilePath, mutate); err != nil {
@@ -967,7 +985,7 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 			}
 			if err := mutate(&candidate); err == nil {
 				a.cfg.NativeAgent = candidate
-				a.mgr.UpdateConfig(a.cfg)
+				a.updateManagerConfig()
 			}
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
@@ -984,7 +1002,7 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 		return err
 	}
 	a.cfg.NativeAgent = candidate
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1000,7 +1018,7 @@ func (a *App) persistActivityIcons(mode string) error {
 	}
 	a.cfg.ActivityIcons = mode
 	a.syncEffectiveASCII()
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1029,7 +1047,7 @@ func (a *App) persistMouseCapture(enabled bool) error {
 	}
 	a.cfg.MouseCapture = enabled
 	a.setMouseCapture(enabled)
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1041,7 +1059,7 @@ func (a *App) persistSidebarShowPanes(enabled bool) error {
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
 	a.cfg.SidebarShowPanes = enabled
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1096,7 +1114,7 @@ func (a *App) persistDesktopNotifications(mode string) error {
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
 	a.cfg.DesktopNotifications = mode
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1174,7 +1192,7 @@ func (a *App) persistTerminalScrollback(lines int) error {
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
 	a.cfg.TerminalScrollback = lines
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1187,7 +1205,7 @@ func (a *App) persistDefaultAgent(agentID string) error {
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
 	a.cfg.DefaultAgent = agentID
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1204,7 +1222,7 @@ func (a *App) persistShell(shell string) error {
 	} else {
 		a.cfg.Shell = shell
 	}
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1223,7 +1241,7 @@ func (a *App) mutateExtraPaths(mutate func(paths []string) ([]string, error)) er
 		if !a.reloadAfterGlobalSave() {
 			if next, err := mutate(append([]string(nil), a.cfg.ExtraPaths...)); err == nil {
 				a.cfg.ExtraPaths = next
-				a.mgr.UpdateConfig(a.cfg)
+				a.updateManagerConfig()
 			}
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
@@ -1244,7 +1262,7 @@ func (a *App) mutateExtraPaths(mutate func(paths []string) ([]string, error)) er
 		cleaned = append(cleaned, p)
 	}
 	a.cfg.ExtraPaths = cleaned
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1269,7 +1287,7 @@ func (a *App) mutateAgentReview(mutate func(r *config.AgentReviewConfig) error) 
 				for _, dv := range a.diffViews {
 					dv.sideBySide = split
 				}
-				a.mgr.UpdateConfig(a.cfg)
+				a.updateManagerConfig()
 			}
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
@@ -1284,7 +1302,7 @@ func (a *App) mutateAgentReview(mutate func(r *config.AgentReviewConfig) error) 
 	for _, dv := range a.diffViews {
 		dv.sideBySide = split
 	}
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1306,13 +1324,13 @@ func (a *App) persistTrustedFolders(folders []string) error {
 		a.markConfigSelfWrite()
 		if !a.reloadAfterGlobalSave() {
 			a.cfg.TrustedFolders = cleaned
-			a.mgr.UpdateConfig(a.cfg)
+			a.updateManagerConfig()
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
 		return nil
 	}
 	a.cfg.TrustedFolders = cleaned
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1323,7 +1341,7 @@ func (a *App) persistAgentsConfig(mutate func(agents map[string]config.AgentConf
 		}
 		a.markConfigSelfWrite()
 		if !a.reloadAfterGlobalSave() {
-			a.mgr.UpdateConfig(a.cfg)
+			a.updateManagerConfig()
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
 		return nil
@@ -1356,7 +1374,7 @@ func (a *App) persistAgentsConfig(mutate func(agents map[string]config.AgentConf
 		return err
 	}
 	a.cfg.Agents = candidate
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1379,7 +1397,7 @@ func (a *App) mutateTools(mutate func(tools map[string]string) error) error {
 		}
 		a.markConfigSelfWrite()
 		if !a.reloadAfterGlobalSave() {
-			a.mgr.UpdateConfig(a.cfg)
+			a.updateManagerConfig()
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
 		return nil
@@ -1404,7 +1422,7 @@ func (a *App) mutateTools(mutate func(tools map[string]string) error) error {
 		return err
 	}
 	a.cfg.Tools = cleaned
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1422,7 +1440,7 @@ func (a *App) persistShellArgs(args []string) error {
 		a.notifyConfigChanged(a.cfg.FilePath)
 	}
 	a.cfg.ShellArgs = cleaned
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 
@@ -1451,7 +1469,7 @@ func (a *App) persistAgentSecrets(mutate func(secrets map[string]string) error) 
 		a.cfg.LoadWarnings = append(a.cfg.LoadWarnings, openWarns...)
 		a.Toast("Warning: " + openWarns[0])
 	}
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	a.notifyConfigChanged(a.cfg.FilePath)
 	return nil
 }
@@ -1481,7 +1499,7 @@ func (a *App) persistAgentMCPSecrets(mutate func(mcpSecrets map[string]config.Bo
 		a.cfg.LoadWarnings = append(a.cfg.LoadWarnings, openWarns...)
 		a.Toast("Warning: " + openWarns[0])
 	}
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	a.notifyConfigChanged(a.cfg.FilePath)
 	return nil
 }
@@ -1501,13 +1519,13 @@ func (a *App) persistSecretBackend(backend string) error {
 				a.cfg.AgentMCPSecrets = bundle.MCPSecrets
 				a.cfg.LoadWarnings = append(a.cfg.LoadWarnings, append(openWarns, loadWarns...)...)
 			}
-			a.mgr.UpdateConfig(a.cfg)
+			a.updateManagerConfig()
 		}
 		a.notifyConfigChanged(a.cfg.FilePath)
 		return nil
 	}
 	a.cfg.SecretBackend = norm
-	a.mgr.UpdateConfig(a.cfg)
+	a.updateManagerConfig()
 	return nil
 }
 

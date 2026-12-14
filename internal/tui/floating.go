@@ -216,6 +216,7 @@ func (a *App) toggleWindowSizePolicy() {
 		next = "smallest"
 	}
 	a.cfg.WindowSizePolicy = next
+	a.bumpConfigRevision()
 	if a.mirror != nil {
 		a.mirror.setPolicy(next)
 	}

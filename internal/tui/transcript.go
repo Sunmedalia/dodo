@@ -366,6 +366,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					)
 				}
 				add(id, "", []renderedLine{newRunsLine(a.styles.Success, false, runs...)})
+				cacheMutated = true
 				if v.expanded[id] {
 					for _, child := range snap.Items[i:j] {
 						item(child)
@@ -382,6 +383,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		for k := range v.cache {
 			if _, ok := seenIDs[k]; !ok {
 				delete(v.cache, k)
+				cacheMutated = true
 			}
 		}
 	}
@@ -414,7 +416,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	v.lastStart = start
 	v.lastViewportH = r.H
 	// On-demand recolor any visible block whose cached palette lags behind a.palette.
-	for bi := range blocks {
+	for bi := 0; bi < len(blocks); bi++ {
 		b := &blocks[bi]
 		if len(b.rows) == 0 || b.itemID == "" || b.start >= start+r.H || b.start+len(b.rows) <= start {
 			continue
@@ -422,7 +424,18 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		if cb, ok := v.cache[b.itemID]; ok && cb.palette != a.palette {
 			updated := renderItem(cb.item, cb.streaming, cb, true)
 			v.cache[b.itemID] = updated
+			delta := len(updated.rows) - len(b.rows)
 			b.rows = updated.rows
+			if delta != 0 {
+				total += delta
+				v.lastTotal = total
+				for bj := bi + 1; bj < len(blocks); bj++ {
+					blocks[bj].start += delta
+				}
+				v.scrollLines = max(0, min(v.scrollLines, total-r.H))
+				start = max(0, total-r.H-v.scrollLines)
+				v.lastStart = start
+			}
 			cacheMutated = true
 		}
 	}

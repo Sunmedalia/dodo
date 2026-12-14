@@ -611,7 +611,7 @@ func ThemePresets() []ThemePreset {
 			Label: "Carbonfox", Description: "Dark · IBM carbon & violet",
 			Theme: Theme{
 				Name: "carbonfox", Background: "#161616", Foreground: "#f2f4f8", Accent: "#be95ff",
-				Success: "#42be65", Warning: "#3ddbd9", Danger: "#ee5396", Info: "#78a9ff",
+				Success: "#42be65", Warning: "#f1c21b", Danger: "#ee5396", Info: "#78a9ff",
 				DiffAddBG: "#173022", DiffAddFG: "#6fdc8c", DiffDelBG: "#3a1929", DiffDelFG: "#ff7eb6",
 				ANSI: [16]string{
 					"#282828", "#ee5396", "#42be65", "#f1c21b", "#78a9ff", "#be95ff", "#3ddbd9", "#dfdfe0",
