@@ -569,7 +569,7 @@ func (r *ReviewController) Summary() review.SessionSummary {
 	return r.session.Summary()
 }
 
-// Files returns a snapshot slice of tracked review files.
+// Files returns a race-safe snapshot slice of tracked review files.
 func (r *ReviewController) Files() []*review.File {
 	if r == nil {
 		return nil
@@ -577,7 +577,9 @@ func (r *ReviewController) Files() []*review.File {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]*review.File, len(r.session.Files))
-	copy(out, r.session.Files)
+	for i, f := range r.session.Files {
+		out[i] = f.Clone()
+	}
 	return out
 }
 

@@ -83,6 +83,22 @@ func NewFile(absPath, relPath, baseText string, baseExists bool, currText string
 	return f
 }
 
+// Clone returns a race-safe snapshot copy of f suitable for lock-free reading
+// by UI renderers while the controller mutates live session files under its lock.
+func (f *File) Clone() *File {
+	if f == nil {
+		return nil
+	}
+	cp := *f
+	if len(f.Hunks) > 0 {
+		cp.Hunks = append([]Hunk(nil), f.Hunks...)
+	}
+	if len(f.undoBase) > 0 {
+		cp.undoBase = append([]baseSnapshot(nil), f.undoBase...)
+	}
+	return &cp
+}
+
 // Recompute updates the current text snapshot and re-diffs hunks against BaseText.
 func (f *File) Recompute(currText string, currExists bool) {
 	if f == nil {
