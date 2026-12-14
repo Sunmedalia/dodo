@@ -1867,6 +1867,10 @@ func (a *App) Run(ctx context.Context) error {
 	a.loopRunning.Store(true)
 	defer a.loopRunning.Store(false)
 
+	// tcell can queue an initial resize for the dimensions already painted.
+	// Avoid a second full-screen write that can block the first keystroke.
+	initialW, initialH := a.screen.Size()
+	firstResize := true
 	drawNow()
 	for !a.quitFlag.Load() {
 		select {
@@ -1906,9 +1910,12 @@ func (a *App) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			sawResize := false
-			if _, isResize := ev.(*tcell.EventResize); isResize {
-				sawResize = true
+			_, sawResize := ev.(*tcell.EventResize)
+			if sawResize && firstResize {
+				firstResize = false
+				if w, h := a.screen.Size(); w == initialW && h == initialH {
+					continue
+				}
 			}
 			batchStart := time.Now()
 			dirty := !sawResize && a.HandleEvent(ev)
@@ -1936,6 +1943,7 @@ func (a *App) Run(ctx context.Context) error {
 				return nil
 			}
 			if sawResize {
+				firstResize = false
 				a.screen.Sync()
 				drawNow()
 			} else if dirty {

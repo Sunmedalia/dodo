@@ -1977,3 +1977,42 @@ func BenchmarkWorkbenchFrame(b *testing.B) {
 		})
 	}
 }
+
+type initialResizeScreen struct {
+	tcell.Screen
+	events chan tcell.Event
+	syncs  int
+}
+
+func (s *initialResizeScreen) EventQ() chan tcell.Event { return s.events }
+func (s *initialResizeScreen) Sync()                    { s.syncs++; s.Screen.Sync() }
+
+func TestInitialResizeDoesNotRepaintOrSwallowInput(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 100, 32)
+	s := &initialResizeScreen{Screen: scr, events: make(chan tcell.Event, 2)}
+	defer close(s.events)
+	a.screen, a.rawScreen = s, s
+	s.events <- tcell.NewEventResize(100, 32)
+	s.events <- tcell.NewEventKey(tcell.KeyRune, "t", tcell.ModAlt)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+				if p := a.mgr.ViewSnapshotFor(0, 0).ActivePane; p != nil && p.Kind == core.PaneTerminal {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	if err := a.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.syncs != 0 || ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("unexpected redraw or missed key: syncs=%d, ctx=%v", s.syncs, ctx.Err())
+	}
+}
