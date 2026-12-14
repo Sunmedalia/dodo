@@ -133,10 +133,16 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 	}
 
 	// 7. Pane title match (active workspace first, then all workspaces).
-	// Reject bare numeric strings loudly rather than letting them accidentally
-	// substring-match titles like "Term w1:t1:p2".
+	// Reject bare numeric strings and unscoped p<N>/t<N> refs loudly rather than
+	// letting them accidentally substring-match titles like "Term w1:t1:p2".
 	if isAllDigits(t) {
 		return nil, nil, invalidControl(fmt.Sprintf("bare numeric target %q is not supported; use w<N>, w<N>:t<M>:p<K>, or pn_<hex>", t))
+	}
+	if _, ok := parsePrefixedPositiveInt(t, 'p'); ok {
+		return nil, nil, invalidControl(fmt.Sprintf("unscoped pane ref %q requires a workspace scope (e.g. w1:%s or w1:t1:%s)", t, t, t))
+	}
+	if _, ok := parsePrefixedPositiveInt(t, 't'); ok {
+		return nil, nil, invalidControl(fmt.Sprintf("unscoped tab ref %q requires a workspace scope (e.g. w1:%s)", t, t))
 	}
 	if ws := m.activeWorkspaceLocked(); ws != nil {
 		if p := m.findPaneByTitleInWorkspaceLocked(ws, t); p != nil {
@@ -152,22 +158,9 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 	return nil, nil, notFoundControl("target " + t + " not found")
 }
 
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func (m *WorkspaceManager) resolveOpaqueUIDLocked(raw string) (*Workspace, *Pane, bool, error) {
 	s := strings.TrimSpace(raw)
-	switch {
-	case strings.HasPrefix(s, UIDPrefixPane):
+	if ValidEntityUID(s, UIDPrefixPane) {
 		for _, ws := range m.workspaces {
 			for _, p := range ws.Panes {
 				if p != nil && strings.EqualFold(p.UID, s) {
@@ -176,13 +169,14 @@ func (m *WorkspaceManager) resolveOpaqueUIDLocked(raw string) (*Workspace, *Pane
 			}
 		}
 		return nil, nil, true, notFoundControl("pane uid " + s + " not found")
-	case strings.HasPrefix(s, UIDPrefixTab):
-		tabUID := s
-		panePart := ""
-		if idx := strings.IndexAny(s, ":."); idx > 0 {
-			tabUID = strings.TrimSpace(s[:idx])
-			panePart = strings.TrimSpace(s[idx+1:])
-		}
+	}
+	tabUID := s
+	panePart := ""
+	if idx := strings.IndexAny(s, ":."); idx > 0 {
+		tabUID = strings.TrimSpace(s[:idx])
+		panePart = strings.TrimSpace(s[idx+1:])
+	}
+	if ValidEntityUID(tabUID, UIDPrefixTab) {
 		for _, ws := range m.workspaces {
 			for _, tab := range ws.tabs {
 				if tab != nil && strings.EqualFold(tab.UID, tabUID) {
@@ -196,7 +190,8 @@ func (m *WorkspaceManager) resolveOpaqueUIDLocked(raw string) (*Workspace, *Pane
 			}
 		}
 		return nil, nil, true, notFoundControl("tab uid " + tabUID + " not found")
-	case strings.HasPrefix(s, UIDPrefixWorkspace) && !strings.ContainsAny(s, ":."):
+	}
+	if ValidEntityUID(s, UIDPrefixWorkspace) {
 		for _, ws := range m.workspaces {
 			if strings.EqualFold(ws.UID, s) {
 				p := ws.ActivePane()
@@ -207,9 +202,8 @@ func (m *WorkspaceManager) resolveOpaqueUIDLocked(raw string) (*Workspace, *Pane
 			}
 		}
 		return nil, nil, true, notFoundControl("workspace uid " + s + " not found")
-	default:
-		return nil, nil, false, nil
 	}
+	return nil, nil, false, nil
 }
 
 func (m *WorkspaceManager) resolveScopedRefLocked(ref ScopedRef) (*Workspace, *Pane, error) {
@@ -380,7 +374,7 @@ func (m *WorkspaceManager) resolvePaneInTabLocked(ws *Workspace, tab *WorkspaceT
 		return ws, p, err
 	}
 	// Canonical opaque pane UID inside this tab.
-	if strings.HasPrefix(panePart, UIDPrefixPane) {
+	if ValidEntityUID(panePart, UIDPrefixPane) {
 		for _, id := range tab.allPaneIDs() {
 			if p := ws.Panes[id]; p != nil && strings.EqualFold(p.UID, panePart) {
 				return ws, p, nil
@@ -407,6 +401,12 @@ func (m *WorkspaceManager) resolvePaneInTabLocked(ws *Workspace, tab *WorkspaceT
 	if isAllDigits(panePart) {
 		return nil, nil, invalidControl(fmt.Sprintf("bare numeric pane target %q is not supported; use %s:p<N> or pn_<hex>", panePart, tab.ScopeRef(ws.ID)))
 	}
+	if colon := strings.IndexByte(panePart, ':'); colon > 0 {
+		head := strings.TrimSpace(panePart[:colon])
+		if isAllDigits(head) || isExplicitTabLocator(head) {
+			return nil, nil, invalidControl(fmt.Sprintf("invalid pane target %q inside tab %s; use %s:p<N> or pn_<hex>", panePart, tab.ScopeRef(ws.ID), tab.ScopeRef(ws.ID)))
+		}
+	}
 	// Title match within tab.
 	low := strings.ToLower(panePart)
 	for _, id := range tab.allPaneIDs() {
@@ -430,7 +430,7 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 	}
 
 	// Canonical opaque UID inside workspace.
-	if strings.HasPrefix(panePart, UIDPrefixPane) {
+	if ValidEntityUID(panePart, UIDPrefixPane) {
 		for _, p := range ws.Panes {
 			if p != nil && strings.EqualFold(p.UID, panePart) {
 				return ws, p, nil
@@ -438,7 +438,7 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 		}
 		return nil, nil, notFoundControl(fmt.Sprintf("pane %s not found in workspace %s", panePart, ws.ScopeRef()))
 	}
-	if strings.HasPrefix(panePart, UIDPrefixTab) && !strings.ContainsAny(panePart, ":.") {
+	if ValidEntityUID(panePart, UIDPrefixTab) {
 		for _, tab := range ws.tabs {
 			if tab != nil && strings.EqualFold(tab.UID, panePart) {
 				p, pErr := tabActivePaneLocked(ws, tab)
@@ -452,11 +452,14 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 	if colon := strings.IndexByte(panePart, ':'); colon > 0 {
 		tabPart := strings.TrimSpace(panePart[:colon])
 		rest := strings.TrimSpace(panePart[colon+1:])
+		if isAllDigits(tabPart) {
+			return nil, nil, invalidControl(fmt.Sprintf("bare numeric tab target %q is not supported; use %s:t<N>", tabPart, ws.ScopeRef()))
+		}
 		tb, err := m.findTabInWorkspaceStrictLocked(ws, tabPart)
 		if err == nil && tb != nil {
 			return m.resolvePaneInTabLocked(ws, tb, rest)
 		}
-		if isExplicitTabLocator(tabPart) {
+		if isExplicitTabLocator(tabPart) || (err != nil && strings.Contains(err.Error(), "ambiguous")) {
 			return nil, nil, err
 		}
 	}
@@ -484,6 +487,12 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 	if dot := strings.IndexByte(panePart, '.'); dot > 0 {
 		tabPart := strings.TrimSpace(panePart[:dot])
 		rest := strings.TrimSpace(panePart[dot+1:])
+		if isAllDigits(tabPart) {
+			if p := m.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
+				return ws, p, nil
+			}
+			return nil, nil, invalidControl(fmt.Sprintf("bare numeric tab target %q is not supported; use %s:t<N>", tabPart, ws.ScopeRef()))
+		}
 		tb, err := m.findTabInWorkspaceStrictLocked(ws, tabPart)
 		if err != nil {
 			if !isExplicitTabLocator(tabPart) && !strings.Contains(err.Error(), "ambiguous") {
@@ -551,7 +560,7 @@ func isExplicitTabLocator(spec string) bool {
 	if s == "" {
 		return false
 	}
-	if strings.HasPrefix(s, UIDPrefixTab) {
+	if ValidEntityUID(s, UIDPrefixTab) {
 		return true
 	}
 	if _, ok := parsePrefixedPositiveInt(s, 't'); ok {
@@ -584,7 +593,7 @@ func (m *WorkspaceManager) findTabInWorkspaceStrictLocked(ws *Workspace, spec st
 		return ws.WorkspaceTab, nil
 	}
 	// Canonical opaque tab UID (tb_<hex>).
-	if strings.HasPrefix(s, UIDPrefixTab) {
+	if ValidEntityUID(s, UIDPrefixTab) {
 		for _, tab := range ws.tabs {
 			if tab != nil && strings.EqualFold(tab.UID, s) {
 				return tab, nil
@@ -658,7 +667,7 @@ func (m *WorkspaceManager) resolveWorkspaceAndTabLocked(wsSpec, tabSpec string) 
 	wsTrim := strings.TrimSpace(wsSpec)
 	tabTrim := strings.TrimSpace(tabSpec)
 	if wsTrim == "" && tabTrim != "" {
-		if strings.HasPrefix(tabTrim, UIDPrefixTab) {
+		if ValidEntityUID(tabTrim, UIDPrefixTab) {
 			for _, ws := range m.workspaces {
 				for _, tab := range ws.tabs {
 					if tab != nil && strings.EqualFold(tab.UID, tabTrim) {
@@ -719,7 +728,7 @@ func (m *WorkspaceManager) findWorkspaceByTargetLocked(target string) *Workspace
 		return m.activeWorkspaceLocked()
 	}
 	// Canonical opaque workspace UID (ws_<hex>).
-	if strings.HasPrefix(t, UIDPrefixWorkspace) {
+	if ValidEntityUID(t, UIDPrefixWorkspace) {
 		for _, ws := range m.workspaces {
 			if strings.EqualFold(ws.UID, t) {
 				return ws
@@ -787,8 +796,8 @@ func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
 		return target
 	}
 	type termCand struct {
+		paneUID string
 		paneRef string
-		paneID  int
 		snap    terminal.MetadataSnapshot
 	}
 	var cands []termCand
@@ -816,7 +825,7 @@ func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
 				t.VTMu.Lock()
 				snap := t.Session.SnapshotMetadata(m.cfg.Shell)
 				t.VTMu.Unlock()
-				cands = append(cands, termCand{paneRef: PaneRef(ws.ID, tab.ID, p.ID), paneID: p.ID, snap: snap})
+				cands = append(cands, termCand{paneUID: p.UID, paneRef: PaneRef(ws.ID, tab.ID, p.ID), snap: snap})
 			}
 		}
 	}
@@ -826,6 +835,9 @@ func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
 	for _, c := range cands {
 		insp := terminal.InspectSnapshot(c.snap)
 		if insp.Agent != "" && (strings.EqualFold(insp.Agent, val) || strings.Contains(strings.ToLower(insp.AgentName), valLow)) {
+			if c.paneUID != "" {
+				return c.paneUID
+			}
 			if c.paneRef != "" {
 				return c.paneRef
 			}

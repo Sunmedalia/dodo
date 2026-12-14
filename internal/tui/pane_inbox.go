@@ -247,6 +247,24 @@ func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
 	v.detailScroll = 0
 }
 
+func (a *App) inboxPaneLabel(msg inbox.Message) string {
+	if msg.PaneID > 0 && a.mgr != nil {
+		if ref := a.mgr.PaneRefByID(msg.PaneID); ref != "" {
+			return ref
+		}
+	}
+	if msg.PaneRef != "" {
+		return msg.PaneRef
+	}
+	if msg.PaneTag != "" {
+		return msg.PaneTag
+	}
+	if msg.PaneID > 0 {
+		return fmt.Sprintf("p%d", msg.PaneID)
+	}
+	return ""
+}
+
 func (a *App) jumpToInboxPane(msg inbox.Message) {
 	if a.mgr == nil {
 		return
@@ -266,21 +284,10 @@ func (a *App) jumpToInboxPane(msg inbox.Message) {
 			}
 		}
 		a.SyncFocusWithActivePane()
-		pLbl := msg.PaneRef
-		if pLbl == "" {
-			pLbl = a.mgr.PaneRefByID(msg.PaneID)
-		}
-		if pLbl == "" {
-			pLbl = fmt.Sprintf("p%d", msg.PaneID)
-		}
-		a.Toast(fmt.Sprintf("Focused %s [%s]", pLbl, msg.From))
+		a.Toast(fmt.Sprintf("Focused %s [%s]", a.inboxPaneLabel(msg), msg.From))
 		return
 	}
-	pLbl := msg.PaneRef
-	if pLbl == "" {
-		pLbl = fmt.Sprintf("p%d", msg.PaneID)
-	}
-	a.Toast(fmt.Sprintf("Source pane %s is no longer open", pLbl))
+	a.Toast(fmt.Sprintf("Source pane %s is no longer open", a.inboxPaneLabel(msg)))
 }
 
 func (a *App) startInboxCompose(v *inboxPaneView, replyTo string) {
@@ -714,16 +721,8 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 				if m.Workspace != "" {
 					meta = append(meta, m.Workspace)
 				}
-				if m.PaneRef != "" {
-					meta = append(meta, "["+m.PaneRef+"]")
-				} else if m.PaneTag != "" {
-					meta = append(meta, "["+m.PaneTag+"]")
-				} else if m.PaneID > 0 {
-					if ref := a.mgr.PaneRefByID(m.PaneID); ref != "" {
-						meta = append(meta, "["+ref+"]")
-					} else {
-						meta = append(meta, fmt.Sprintf("[p%d]", m.PaneID))
-					}
+				if pLbl := a.inboxPaneLabel(m); pLbl != "" {
+					meta = append(meta, "["+pLbl+"]")
 				}
 				if m.FilePath != "" {
 					meta = append(meta, m.FilePath)
@@ -893,16 +892,8 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	if msg.Workspace != "" {
 		details = append(details, "Workspace: "+msg.Workspace)
 	}
-	if msg.PaneRef != "" {
-		details = append(details, "Pane: "+msg.PaneRef)
-	} else if msg.PaneTag != "" {
-		details = append(details, "Pane: ["+msg.PaneTag+"]")
-	} else if msg.PaneID > 0 {
-		if ref := a.mgr.PaneRefByID(msg.PaneID); ref != "" {
-			details = append(details, "Pane: "+ref)
-		} else {
-			details = append(details, fmt.Sprintf("Pane: p%d", msg.PaneID))
-		}
+	if pLbl := a.inboxPaneLabel(msg); pLbl != "" {
+		details = append(details, "Pane: "+pLbl)
 	}
 	if msg.FilePath != "" {
 		details = append(details, "File: "+msg.FilePath)
@@ -1014,14 +1005,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 			ax += w + 1
 		}
 		if msg.PaneID > 0 {
-			pLbl := fmt.Sprintf("p%d", msg.PaneID)
-			if msg.PaneRef != "" {
-				pLbl = msg.PaneRef
-			} else if ref := a.mgr.PaneRefByID(msg.PaneID); ref != "" {
-				pLbl = ref
-			} else if msg.PaneTag != "" {
-				pLbl = msg.PaneTag
-			}
+			pLbl := a.inboxPaneLabel(msg)
 			drawBtn(" g Jump "+pLbl+" ", a.styles.AccentPill, func() {
 				a.jumpToInboxPane(msg)
 			})

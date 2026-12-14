@@ -195,9 +195,9 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 		return err
 	}
 
-	targetSpec := PaneRef(wsID, tabID, paneID)
+	targetSpec := paneUID
 	if targetSpec == "" {
-		targetSpec = paneUID
+		targetSpec = PaneRef(wsID, tabID, paneID)
 	}
 	scrollback := req.ScrollbackLines
 	if scrollback <= 0 {
@@ -218,11 +218,14 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 
 	if req.IncludeSnapshot && prevCap.Text != "" {
 		raw, _ := json.Marshal(daemon.MuxEvent{
-			Type:        "pane.snapshot",
-			TimestampMs: time.Now().UnixMilli(),
-			WorkspaceID: wsID,
-			PaneID:      paneID,
-			Text:        prevCap.Text,
+			Type:         "pane.snapshot",
+			TimestampMs:  time.Now().UnixMilli(),
+			WorkspaceRef: prevCap.WorkspaceRef,
+			PaneRef:      prevCap.PaneRef,
+			PaneUID:      paneUID,
+			WorkspaceID:  wsID,
+			PaneID:       paneID,
+			Text:         prevCap.Text,
 		})
 		if err := emit(raw); err != nil {
 			return err
@@ -231,28 +234,38 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 	if prevCap.Exited {
 		ec := prevCap.ExitCode
 		raw, _ := json.Marshal(daemon.MuxEvent{
-			Type:        "pane.exited",
-			TimestampMs: time.Now().UnixMilli(),
-			WorkspaceID: wsID,
-			PaneID:      paneID,
-			ExitCode:    &ec,
+			Type:         "pane.exited",
+			TimestampMs:  time.Now().UnixMilli(),
+			WorkspaceRef: prevCap.WorkspaceRef,
+			PaneRef:      prevCap.PaneRef,
+			PaneUID:      paneUID,
+			WorkspaceID:  wsID,
+			PaneID:       paneID,
+			ExitCode:     &ec,
 		})
 		_ = emit(raw)
 		return nil
 	}
 
+	lastRef := prevCap.PaneRef
 	emitDelta := func() (done bool, err error) {
 		cur, capErr := m.muxCapture(capReq)
 		if capErr != nil {
 			// Pane was closed.
 			raw, _ := json.Marshal(daemon.MuxEvent{
-				Type:        "pane.closed",
-				TimestampMs: time.Now().UnixMilli(),
-				WorkspaceID: wsID,
-				PaneID:      paneID,
+				Type:         "pane.closed",
+				TimestampMs:  time.Now().UnixMilli(),
+				WorkspaceRef: WorkspaceRef(wsID),
+				PaneRef:      lastRef,
+				PaneUID:      paneUID,
+				WorkspaceID:  wsID,
+				PaneID:       paneID,
 			})
 			_ = emit(raw)
 			return true, nil
+		}
+		if cur.PaneRef != "" {
+			lastRef = cur.PaneRef
 		}
 		if cur.Hash != prevHash {
 			delta := diffAppendedLines(prevLines, cur.Lines)

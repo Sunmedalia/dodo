@@ -1,8 +1,11 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/daemon"
@@ -69,13 +72,39 @@ func TestCanonicalScopedRefsAndLegacySyntaxRejection(t *testing.T) {
 			t.Fatalf("expected explicit missing tab error, got %v", err)
 		}
 
-		// Legacy target syntaxes (%N, @N, 1a/2b/a, tag:, bare numeric IDs) must be rejected.
-		for _, legacy := range []string{"%1", "%2", "@1", "@2", "@2.a", "1a", "1b", "2a", "a", "1:1b", "tag:1a", "1", "1:2", "w1:1", "w1:t1.1", "w1:t1:2", "w1:t1.a"} {
+		// Legacy target syntaxes (%N, @N, 1a/2b/a, tag:, bare numeric IDs, unscoped pN/tN, signed +N) must be rejected.
+		for _, legacy := range []string{"%1", "%2", "@1", "@2", "@2.a", "1a", "1b", "2a", "a", "1:1b", "tag:1a", "1", "1:2", "w1:1", "w1:1:p2", "w1:t1.1", "w1:t1:2", "w1:t1:1:p2", "w1:t1.a", "p2", "t1", "w+1", "w1:t+1", "w1:p+2", "w1:t1:p+2"} {
 			if _, got, err := mgr.resolveTargetLocked(legacy); err == nil {
-				t.Fatalf("expected legacy target %q to be rejected, resolved to pane %+v", legacy, got)
+				t.Fatalf("expected legacy/invalid target %q to be rejected, resolved to pane %+v", legacy, got)
 			}
 		}
 	}()
+
+	// Non-hex titles starting with pn_/tb_/ws_ must resolve as titles/names rather than missing opaque UIDs.
+	if _, err := mgr.muxRenameTab(daemon.MuxRenameRequest{Tab: "w1:t2", Title: "tb_notes"}); err != nil {
+		t.Fatalf("rename tab to tb_notes: %v", err)
+	}
+	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: r2, Title: "pn_logs"}); err != nil {
+		t.Fatalf("rename pane to pn_logs: %v", err)
+	}
+	wsFix, wsFixPane := mgr.CreateSharedWorkspace("ws_fix", PaneTerminal)
+	func() {
+		mgr.mu.RLock()
+		defer mgr.mu.RUnlock()
+		if _, got, err := mgr.resolveTargetLocked("pn_logs"); err != nil || got == nil || got.ID != p2.ID {
+			t.Fatalf("expected pane titled pn_logs to resolve to p%d, got pane=%v err=%v", p2.ID, got, err)
+		}
+		if _, got, err := mgr.resolveTargetLocked("w1:tb_notes:p3"); err != nil || got == nil || got.ID != p3.ID {
+			t.Fatalf("expected tab titled tb_notes to resolve to p%d, got pane=%v err=%v", p3.ID, got, err)
+		}
+		if _, got, err := mgr.resolveTargetLocked("ws_fix"); err != nil || got == nil || got.ID != wsFixPane.ID {
+			t.Fatalf("expected workspace titled ws_fix to resolve to p%d, got pane=%v err=%v", wsFixPane.ID, got, err)
+		}
+		if gotWS := mgr.findWorkspaceByTargetLocked("ws_fix"); gotWS == nil || gotWS.ID != wsFix.ID {
+			t.Fatalf("expected workspace ws_fix lookup, got %v", gotWS)
+		}
+	}()
+	mgr.SwitchWorkspaceByID(ws.ID)
 
 	// Cross-workspace canonical tab commands (w2:t1 and tb_<hex>) must work without -w.
 	ws2, _ := mgr.CreateSharedWorkspace("second", PaneTerminal)
@@ -105,6 +134,52 @@ func TestCanonicalScopedRefsAndLegacySyntaxRejection(t *testing.T) {
 	}
 	if len(ws2.tabs) != 1 {
 		t.Fatalf("expected ws2 to have 1 tab remaining after cross-workspace kill-tab, got %d", len(ws2.tabs))
+	}
+}
+
+func TestMuxWaitSurvivesPaneTabMove(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	p2, err := mgr.SplitActive(SplitHorizontal, PaneTerminal)
+	if err != nil {
+		t.Fatalf("SplitActive: %v", err)
+	}
+	initRef := mgr.PaneRefByID(p2.ID)
+	if initRef != "w1:t1:p2" {
+		t.Fatalf("initial ref = %q, want w1:t1:p2", initRef)
+	}
+
+	doneBreak := make(chan error, 1)
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		_, berr := mgr.BreakPane(p2.ID, "moved")
+		doneBreak <- berr
+	}()
+
+	res, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:     initRef,
+		Exit:       true,
+		IntervalMs: 15,
+		TimeoutMs:  200,
+	})
+	if berr := <-doneBreak; berr != nil {
+		t.Fatalf("BreakPane failed: %v", berr)
+	}
+	var ce *daemon.ControlError
+	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlTimeout {
+		t.Fatalf("expected timeout control error after tab move (not false exit), got res=%+v err=%v", res, err)
+	}
+	if res.Matched || res.Reason != "timeout" {
+		t.Fatalf("expected muxWait --exit to survive tab move and time out, got matched=%v reason=%q state=%q", res.Matched, res.Reason, res.State)
+	}
+	movedRef := mgr.PaneRefByID(p2.ID)
+	if res.PaneRef != movedRef || res.PaneUID != p2.UID {
+		t.Fatalf("expected updated ref=%q uid=%q after tab move, got ref=%q uid=%q", movedRef, p2.UID, res.PaneRef, res.PaneUID)
 	}
 }
 

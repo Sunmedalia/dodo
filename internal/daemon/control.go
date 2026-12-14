@@ -137,18 +137,19 @@ type MuxPaneInfo struct {
 }
 
 type MuxTabInfo struct {
-	Ref          string `json:"ref,omitempty"`          // canonical scoped tab handle, e.g. "w1:t2"
-	UID          string `json:"uid,omitempty"`          // opaque persistent tab UID, e.g. "tb_3d7e10a4"
-	WorkspaceRef string `json:"workspaceRef,omitempty"` // canonical workspace handle, e.g. "w1"
-	ID           int    `json:"id"`
-	WorkspaceID  int    `json:"workspaceId"`
-	Index        int    `json:"index"`
-	Title        string `json:"title"`
-	Active       bool   `json:"active"`
-	ActivePaneID int    `json:"activePaneId"`
-	ZoomedPaneID int    `json:"zoomedPaneId,omitempty"`
-	PaneCount    int    `json:"paneCount"`
-	HiddenCount  int    `json:"hiddenCount,omitempty"`
+	Ref           string `json:"ref,omitempty"`           // canonical scoped tab handle, e.g. "w1:t2"
+	UID           string `json:"uid,omitempty"`           // opaque persistent tab UID, e.g. "tb_3d7e10a4"
+	WorkspaceRef  string `json:"workspaceRef,omitempty"`  // canonical workspace handle, e.g. "w1"
+	ActivePaneRef string `json:"activePaneRef,omitempty"` // canonical active pane handle, e.g. "w1:t2:p5"
+	ID            int    `json:"id"`
+	WorkspaceID   int    `json:"workspaceId"`
+	Index         int    `json:"index"`
+	Title         string `json:"title"`
+	Active        bool   `json:"active"`
+	ActivePaneID  int    `json:"activePaneId"`
+	ZoomedPaneID  int    `json:"zoomedPaneId,omitempty"`
+	PaneCount     int    `json:"paneCount"`
+	HiddenCount   int    `json:"hiddenCount,omitempty"`
 }
 
 type MuxWorkspaceInfo struct {
@@ -513,7 +514,7 @@ type MuxListTabsResponse struct {
 
 type MuxSwitchTabRequest struct {
 	Workspace string `json:"workspace,omitempty"`
-	Tab       string `json:"tab"` // tab ID, 1-based index, title, "next", "prev"
+	Tab       string `json:"tab"` // canonical tab ref (t<N>, w<N>:t<N>), UID (tb_<hex>), title, "next", or "prev"
 }
 
 type MuxRenameRequest struct {

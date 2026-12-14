@@ -176,7 +176,7 @@ func (a *App) openJoinPaneModal() {
 	if src == nil {
 		return
 	}
-	srcRef := src.ScopeRef(ws.ID)
+	srcRef := a.mgr.PaneRefByID(src.ID)
 	if srcRef == "" {
 		srcRef = fmt.Sprintf("p%d", src.ID)
 	}
@@ -186,7 +186,7 @@ func (a *App) openJoinPaneModal() {
 			continue
 		}
 		dstID := p.ID
-		dstRef := p.ScopeRef(ws.ID)
+		dstRef := a.mgr.PaneRefByID(p.ID)
 		if dstRef == "" {
 			dstRef = fmt.Sprintf("p%d", p.ID)
 		}

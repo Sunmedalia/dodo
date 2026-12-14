@@ -119,7 +119,7 @@ Supported action names:
 
 - **`ls --json` pane (`MuxPaneInfo`)**: `ref` (`w1:t1:p2`), `uid` (`pn_...`), `workspaceRef` (`w1`), `tabRef` (`w1:t1`), `paneId`, `workspaceId`, `workspaceTitle`, `tabId`, `tabIndex`, `tabTitle`, `kind`, `title`, `focused`, `zoomed`, `collapsed`, `width`, `height`, `cwd`, `branch`, `worktree`, `foreground`, `detectedAgent{id,name}`, `idle`, `altScreen`, `exited`, `exitCode`, `feedSeq`, `shellState`, `lastExitCode`, `agentId`, `agentState`, `agentTurnActive`, `pendingPermissions`, `externalAgent`, `externalAgentState`, `externalAgentMessage`, `blocked`, `blockSource`, `blockKind`, `blockSummary`.
 - **`capture --json` (`MuxCaptureResponse`)**:
-  - Common: `daemonId`, `workspaceRef`, `paneRef`, `paneUid`, `workspaceId`, `workspaceTitle`, `tabId`, `paneId`, `kind`, `focused`, `width`, `height`, `cwd`, `title`, `idle`, `feedSeq`, `hash`, `changed`, `text`, `lines[]`.
+  - Common: `daemonId`, `workspaceRef`, `tabRef`, `paneRef`, `paneUid`, `workspaceId`, `workspaceTitle`, `tabId`, `paneId`, `kind`, `focused`, `width`, `height`, `cwd`, `title`, `idle`, `feedSeq`, `hash`, `changed`, `text`, `lines[]`.
   - Terminal: `cursor{x,y,visible}`, `altScreen`, `bracketedPaste`, `foreground`, `detectedAgent{id,name}`, `exited`, `exitCode`, `scrollbackLen`, `shellState` (`prompt|input|running`), `cmdSeq`, `lastExitCode`.
   - Agent: `agentId`, `agentState`, `agentTurnActive`, `pendingPermissions`, `agent{agentId, agentName, providerId, model, mode, state, turnActive, lastAssistantText, toolCalls[], permissions[], inputTokens, outputTokens, costUsd, verification, lastError, queued[]}`.
 - **`send --wait-* --json` vs timeout**:

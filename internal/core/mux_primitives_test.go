@@ -87,17 +87,25 @@ func TestBreakJoinSwapSyncAndPopupPrimitivesAndRPC(t *testing.T) {
 	if !breakResp.OK || breakResp.Tab.Title != "broken-term" || len(ws.tabs) != 2 {
 		t.Fatalf("unexpected break response: %+v tabs=%d", breakResp, len(ws.tabs))
 	}
-	if breakResp.Tab.Ref != "w1:t2" || !ValidEntityUID(breakResp.Tab.UID, UIDPrefixTab) || breakResp.Tab.WorkspaceRef != "w1" || breakResp.Tab.WorkspaceID != ws.ID {
-		t.Fatalf("expected canonical tab ref/uid in break response, got %+v", breakResp.Tab)
+	if breakResp.Tab.Ref != "w1:t2" || !ValidEntityUID(breakResp.Tab.UID, UIDPrefixTab) || breakResp.Tab.WorkspaceRef != "w1" || breakResp.Tab.WorkspaceID != ws.ID || breakResp.Tab.ActivePaneRef != PaneRef(ws.ID, breakResp.Tab.ID, p2.ID) {
+		t.Fatalf("expected canonical tab ref/uid/activePaneRef in break response, got %+v", breakResp.Tab)
 	}
 
 	// Join p2 back into p1's tab via RPC -> empty tab #2 must be cleaned up automatically
-	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxJoinPane, mustJSON(t, daemon.MuxJoinPaneRequest{
+	joinRaw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxJoinPane, mustJSON(t, daemon.MuxJoinPaneRequest{
 		Source: mgr.PaneRefByID(p2.ID),
 		Target: mgr.PaneRefByID(p1.ID),
 		Axis:   "vertical",
-	})); err != nil {
+	}))
+	if err != nil {
 		t.Fatalf("mux.join_pane failed: %v", err)
+	}
+	var joinResp daemon.MuxOKResponse
+	if err := json.Unmarshal(joinRaw, &joinResp); err != nil {
+		t.Fatal(err)
+	}
+	if joinResp.PaneRef != mgr.PaneRefByID(p2.ID) || joinResp.WorkspaceRef != "w1" || joinResp.PaneUID != p2.UID {
+		t.Fatalf("expected canonical refs on join response, got %+v", joinResp)
 	}
 	if len(ws.tabs) != 1 || len(ws.Layout.LeafIDs()) != 2 {
 		t.Fatalf("expected 1 tab with 2 leaves after join, got tabs=%d leaves=%v", len(ws.tabs), ws.Layout.LeafIDs())

@@ -240,18 +240,19 @@ func (m *WorkspaceManager) wsTabsInfoLocked(ws *Workspace) []daemon.MuxTabInfo {
 	tabs := make([]daemon.MuxTabInfo, 0, len(ws.tabs))
 	for i, tab := range ws.tabs {
 		tabs = append(tabs, daemon.MuxTabInfo{
-			Ref:          TabRef(ws.ID, tab.ID),
-			UID:          tab.UID,
-			WorkspaceRef: WorkspaceRef(ws.ID),
-			ID:           tab.ID,
-			WorkspaceID:  ws.ID,
-			Index:        i + 1,
-			Title:        tabTitleLocked(ws, tab),
-			Active:       tab == ws.WorkspaceTab,
-			ActivePaneID: tab.ActivePaneID,
-			ZoomedPaneID: tab.ZoomedPaneID,
-			PaneCount:    len(tab.allPaneIDs()),
-			HiddenCount:  len(tab.Hidden),
+			Ref:           TabRef(ws.ID, tab.ID),
+			UID:           tab.UID,
+			WorkspaceRef:  WorkspaceRef(ws.ID),
+			ActivePaneRef: PaneRef(ws.ID, tab.ID, tab.ActivePaneID),
+			ID:            tab.ID,
+			WorkspaceID:   ws.ID,
+			Index:         i + 1,
+			Title:         tabTitleLocked(ws, tab),
+			Active:        tab == ws.WorkspaceTab,
+			ActivePaneID:  tab.ActivePaneID,
+			ZoomedPaneID:  tab.ZoomedPaneID,
+			PaneCount:     len(tab.allPaneIDs()),
+			HiddenCount:   len(tab.Hidden),
 		})
 	}
 	return tabs

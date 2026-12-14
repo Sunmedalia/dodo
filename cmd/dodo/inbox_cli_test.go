@@ -442,10 +442,10 @@ func TestRound3CLIBugFixes(t *testing.T) {
 	}
 
 	// BUG-3 & BUG-4 positional spec detection (canonical refs & UIDs only).
-	if !looksLikeTabSpec("t2") || !looksLikeTabSpec("w1:t2") || !looksLikeTabSpec("tb_1234abcd") || !looksLikeTabSpec("previous") || looksLikeTabSpec("1") || looksLikeTabSpec("@2") || looksLikeTabSpec("my-tab-name") {
+	if !looksLikeTabSpec("t2") || !looksLikeTabSpec("w1:t2") || !looksLikeTabSpec("tb_1234abcd") || !looksLikeTabSpec("previous") || looksLikeTabSpec("t+1") || looksLikeTabSpec("w+1:t1") || looksLikeTabSpec("1") || looksLikeTabSpec("@2") || looksLikeTabSpec("my-tab-name") {
 		t.Fatal("looksLikeTabSpec mismatch")
 	}
-	if !looksLikePaneTargetSpec("w1:t1:p2") || !looksLikePaneTargetSpec("pn_1234abcd") || !looksLikePaneTargetSpec("uid:pn_1234abcd") || !looksLikePaneTargetSpec("ref:w1:t1:p2") || !looksLikePaneTargetSpec("w1:p2") || !looksLikePaneTargetSpec("fix-auth:t2:p3") || !looksLikePaneTargetSpec("w1:tb_1234abcd:p2") || !looksLikePaneTargetSpec("ws_1234abcd:t2:p3") || !looksLikePaneTargetSpec("w1:t2:pn_1234abcd") || looksLikePaneTargetSpec("%2") || looksLikePaneTargetSpec("1b") || looksLikePaneTargetSpec("1:1b") || looksLikePaneTargetSpec("custom title") {
+	if !looksLikePaneTargetSpec("w1:t1:p2") || !looksLikePaneTargetSpec("pn_1234abcd") || !looksLikePaneTargetSpec("uid:pn_1234abcd") || !looksLikePaneTargetSpec("ref:w1:t1:p2") || !looksLikePaneTargetSpec("w1:p2") || !looksLikePaneTargetSpec("fix-auth:t2:p3") || !looksLikePaneTargetSpec("w1:tb_1234abcd:p2") || !looksLikePaneTargetSpec("ws_1234abcd:t2:p3") || !looksLikePaneTargetSpec("w1:t2:pn_1234abcd") || looksLikePaneTargetSpec("ref:w+1:t1:p2") || looksLikePaneTargetSpec("w1:p+2") || looksLikePaneTargetSpec("w1:t+1:p2") || looksLikePaneTargetSpec("%2") || looksLikePaneTargetSpec("1b") || looksLikePaneTargetSpec("1:1b") || looksLikePaneTargetSpec("custom title") {
 		t.Fatal("looksLikePaneTargetSpec mismatch")
 	}
 

@@ -837,8 +837,8 @@ func muxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, view string) (int
 	bindCommonMuxFlags(fs, &g)
 	var wsFilter, kindFilter string
 	var listDaemonsOnly bool
-	fs.StringVar(&wsFilter, "w", "", "filter by workspace ID/title/branch")
-	fs.StringVar(&wsFilter, "workspace", "", "filter by workspace ID/title/branch")
+	fs.StringVar(&wsFilter, "w", "", "filter by workspace (e.g. w1, title, or branch)")
+	fs.StringVar(&wsFilter, "workspace", "", "filter by workspace (e.g. w1, title, or branch)")
 	fs.StringVar(&kindFilter, "kind", "", "filter by pane kind (terminal|agent|code|review)")
 	fs.BoolVar(&listDaemonsOnly, "daemons", false, "list running daemons instead of panes")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
@@ -1618,7 +1618,11 @@ func muxCmdZoom(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 0, writeJSON(env.Stdout, resp)
 	}
 	if resp.Zoomed {
-		fmt.Fprintf(env.Stdout, "zoomed p%d\n", resp.ZoomedPaneID)
+		if resp.WorkspaceID > 0 {
+			fmt.Fprintf(env.Stdout, "zoomed w%d:p%d\n", resp.WorkspaceID, resp.ZoomedPaneID)
+		} else {
+			fmt.Fprintf(env.Stdout, "zoomed p%d\n", resp.ZoomedPaneID)
+		}
 	} else {
 		fmt.Fprintln(env.Stdout, "unzoomed")
 	}

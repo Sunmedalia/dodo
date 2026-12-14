@@ -86,12 +86,27 @@ type ScopedRef struct {
 	PaneID      int
 }
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parsePrefixedPositiveInt(s string, prefix byte) (int, bool) {
 	if len(s) < 2 {
 		return 0, false
 	}
 	c := s[0]
 	if c != prefix && c != prefix-('a'-'A') {
+		return 0, false
+	}
+	if !isAllDigits(s[1:]) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(s[1:])

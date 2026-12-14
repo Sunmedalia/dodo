@@ -336,7 +336,15 @@ func muxCmdToggle(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "%s p%d\n", resp.Message, resp.PaneID)
+	paneRef := resp.PaneRef
+	if paneRef == "" {
+		if resp.WorkspaceID > 0 {
+			paneRef = fmt.Sprintf("w%d:p%d", resp.WorkspaceID, resp.PaneID)
+		} else {
+			paneRef = fmt.Sprintf("p%d", resp.PaneID)
+		}
+	}
+	fmt.Fprintf(env.Stdout, "%s %s\n", resp.Message, paneRef)
 	return 0, nil
 }
 
@@ -431,7 +439,14 @@ func muxCmdListTabs(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		if tbUID == "" {
 			tbUID = "-"
 		}
-		activePaneRef := fmt.Sprintf("w%d:t%d:p%d", tb.WorkspaceID, tb.ID, tb.ActivePaneID)
+		activePaneRef := tb.ActivePaneRef
+		if activePaneRef == "" {
+			if tb.ActivePaneID > 0 {
+				activePaneRef = fmt.Sprintf("w%d:t%d:p%d", tb.WorkspaceID, tb.ID, tb.ActivePaneID)
+			} else {
+				activePaneRef = "-"
+			}
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%d\t%d\t%s\n", idStr, tbUID, tb.Index, tb.Title, tb.PaneCount, tb.HiddenCount, activePaneRef)
 	}
 	return 0, tw.Flush()
@@ -613,6 +628,22 @@ func muxCmdRenamePane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	return 0, nil
 }
 
+func isPositivePrefixedDigits(s string, prefix byte) bool {
+	if len(s) < 2 {
+		return false
+	}
+	if s[0] != prefix && s[0] != prefix-('a'-'A') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(s[1:])
+	return err == nil && n > 0
+}
+
 func looksLikeTabSpec(s string) bool {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -628,12 +659,7 @@ func looksLikeTabSpec(s string) bool {
 	if ref, ok := core.ParseScopedRef(s); ok && ref.Kind == core.ScopedRefTab {
 		return true
 	}
-	if len(low) >= 2 && low[0] == 't' {
-		if n, err := strconv.Atoi(low[1:]); err == nil && n > 0 {
-			return true
-		}
-	}
-	return false
+	return isPositivePrefixedDigits(s, 't')
 }
 
 func looksLikePaneTargetSpec(s string) bool {
@@ -656,30 +682,19 @@ func looksLikePaneTargetSpec(s string) bool {
 		return true
 	}
 	if colon := strings.IndexByte(s, ':'); colon > 0 && colon < len(s)-1 {
-		rest := strings.TrimSpace(s[colon+1:])
-		if core.ValidEntityUID(rest, core.UIDPrefixPane) {
-			return true
+		wsPart := strings.TrimSpace(s[:colon])
+		if wsPart == "" || strings.ContainsAny(wsPart, " \t") {
+			return false
 		}
-		if len(rest) >= 2 && (rest[0] == 'p' || rest[0] == 'P') {
-			if n, err := strconv.Atoi(rest[1:]); err == nil && n > 0 {
-				return true
-			}
+		rest := strings.TrimSpace(s[colon+1:])
+		if core.ValidEntityUID(rest, core.UIDPrefixPane) || isPositivePrefixedDigits(rest, 'p') {
+			return true
 		}
 		if subColon := strings.IndexByte(rest, ':'); subColon > 0 && subColon < len(rest)-1 {
 			tPart := strings.TrimSpace(rest[:subColon])
 			pPart := strings.TrimSpace(rest[subColon+1:])
-			tOK := core.ValidEntityUID(tPart, core.UIDPrefixTab)
-			if !tOK && len(tPart) >= 2 && (tPart[0] == 't' || tPart[0] == 'T') {
-				if tn, err1 := strconv.Atoi(tPart[1:]); err1 == nil && tn > 0 {
-					tOK = true
-				}
-			}
-			pOK := core.ValidEntityUID(pPart, core.UIDPrefixPane)
-			if !pOK && len(pPart) >= 2 && (pPart[0] == 'p' || pPart[0] == 'P') {
-				if pn, err2 := strconv.Atoi(pPart[1:]); err2 == nil && pn > 0 {
-					pOK = true
-				}
-			}
+			tOK := core.ValidEntityUID(tPart, core.UIDPrefixTab) || isPositivePrefixedDigits(tPart, 't')
+			pOK := core.ValidEntityUID(pPart, core.UIDPrefixPane) || isPositivePrefixedDigits(pPart, 'p')
 			if tOK && pOK {
 				return true
 			}
@@ -793,7 +808,11 @@ func muxCmdPermissions(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tPANE\tAGENT\tTOOL\tTITLE\tDETAIL")
 	for _, p := range resp.Permissions {
-		fmt.Fprintf(tw, "%s\tp%d\t%s\t%s\t%s\t%s\n", p.ID, p.PaneID, p.AgentName, p.ToolName, p.Title, p.Detail)
+		paneLbl := fmt.Sprintf("p%d", p.PaneID)
+		if p.WorkspaceID > 0 {
+			paneLbl = fmt.Sprintf("w%d:p%d", p.WorkspaceID, p.PaneID)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, paneLbl, p.AgentName, p.ToolName, p.Title, p.Detail)
 	}
 	return 0, tw.Flush()
 }
@@ -857,7 +876,11 @@ func muxCmdApprove(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "%s %s on p%d\n", resp.Decision, resp.PermissionID, resp.PaneID)
+	paneLbl := fmt.Sprintf("p%d", resp.PaneID)
+	if resp.WorkspaceID > 0 {
+		paneLbl = fmt.Sprintf("w%d:p%d", resp.WorkspaceID, resp.PaneID)
+	}
+	fmt.Fprintf(env.Stdout, "%s %s on %s\n", resp.Decision, resp.PermissionID, paneLbl)
 	return 0, nil
 }
 
@@ -947,7 +970,11 @@ func muxCmdOpen(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "opened %s in p%d\n", resp.Path, resp.PaneID)
+	paneLbl := fmt.Sprintf("p%d", resp.PaneID)
+	if resp.WorkspaceID > 0 {
+		paneLbl = fmt.Sprintf("w%d:p%d", resp.WorkspaceID, resp.PaneID)
+	}
+	fmt.Fprintf(env.Stdout, "opened %s in %s\n", resp.Path, paneLbl)
 	return 0, nil
 }
 
@@ -1029,8 +1056,12 @@ func muxCmdApplyLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "applied layout to workspace %d (%s, %d tab(s), %d pane(s))\n",
-		resp.Workspace.ID, resp.Workspace.Title, len(resp.Workspace.Tabs), len(resp.Workspace.Panes))
+	wsRef := resp.Workspace.Ref
+	if wsRef == "" {
+		wsRef = fmt.Sprintf("w%d", resp.Workspace.ID)
+	}
+	fmt.Fprintf(env.Stdout, "applied layout to workspace %s (%s, %d tab(s), %d pane(s))\n",
+		wsRef, resp.Workspace.Title, len(resp.Workspace.Tabs), len(resp.Workspace.Panes))
 	return 0, nil
 }
 
@@ -1289,7 +1320,11 @@ func muxCmdBalanceLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, er
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "balanced layout in workspace %d\n", resp.WorkspaceID)
+	wsRef := resp.WorkspaceRef
+	if wsRef == "" {
+		wsRef = fmt.Sprintf("w%d", resp.WorkspaceID)
+	}
+	fmt.Fprintf(env.Stdout, "balanced layout in workspace %s\n", wsRef)
 	return 0, nil
 }
 
@@ -1379,7 +1414,15 @@ func muxCmdJoinPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, resp)
 	}
-	fmt.Fprintf(env.Stdout, "joined pane p%d\n", resp.PaneID)
+	paneRef := resp.PaneRef
+	if paneRef == "" {
+		if resp.WorkspaceID > 0 {
+			paneRef = fmt.Sprintf("w%d:p%d", resp.WorkspaceID, resp.PaneID)
+		} else {
+			paneRef = fmt.Sprintf("p%d", resp.PaneID)
+		}
+	}
+	fmt.Fprintf(env.Stdout, "joined pane %s\n", paneRef)
 	return 0, nil
 }
 
@@ -1420,7 +1463,7 @@ func muxCmdSyncInput(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if resp.SyncInput {
 		state = "on"
 	}
-	fmt.Fprintf(env.Stdout, "synchronize-panes %s (workspace %d, tab %d)\n", state, resp.WorkspaceID, resp.TabID)
+	fmt.Fprintf(env.Stdout, "synchronize-panes %s (w%d:t%d)\n", state, resp.WorkspaceID, resp.TabID)
 	return 0, nil
 }
 

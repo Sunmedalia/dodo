@@ -1064,10 +1064,24 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if json.Unmarshal(raw, &ev) == nil {
 			ts := time.UnixMilli(ev.TimestampMs).Local().Format("15:04:05")
 			loc := ev.PaneRef
-			if loc == "" {
-				loc = fmt.Sprintf("w%d:p%d", ev.WorkspaceID, ev.PaneID)
+			if loc == "" && ev.PaneID > 0 {
+				if ev.WorkspaceID > 0 {
+					loc = fmt.Sprintf("w%d:p%d", ev.WorkspaceID, ev.PaneID)
+				} else {
+					loc = fmt.Sprintf("p%d", ev.PaneID)
+				}
 			}
-			fmt.Fprintf(env.Stdout, "%s  [%s] %s  %s\n", ts, loc, ev.Detail, ev.Text)
+			if loc == "" {
+				loc = ev.WorkspaceRef
+				if loc == "" && ev.WorkspaceID > 0 {
+					loc = fmt.Sprintf("w%d", ev.WorkspaceID)
+				}
+			}
+			if loc != "" {
+				fmt.Fprintf(env.Stdout, "%s  [%s] %s  %s\n", ts, loc, ev.Detail, ev.Text)
+			} else {
+				fmt.Fprintf(env.Stdout, "%s  %s  %s\n", ts, ev.Detail, ev.Text)
+			}
 		}
 		return nil
 	})

@@ -93,9 +93,22 @@ func (m *WorkspaceManager) muxFocus(req daemon.MuxTargetRequest) (daemon.MuxOKRe
 	if ws.WorkspaceTab != nil {
 		tabID = ws.WorkspaceTab.ID
 	}
+	paneUID := ""
+	if ap := ws.Panes[paneID]; ap != nil {
+		paneUID = ap.UID
+	}
 	m.mu.Unlock()
 	m.emitChange()
-	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID, PaneID: paneID}, nil
+	return daemon.MuxOKResponse{
+		OK:           true,
+		WorkspaceRef: WorkspaceRef(wsID),
+		TabRef:       TabRef(wsID, tabID),
+		PaneRef:      PaneRef(wsID, tabID, paneID),
+		PaneUID:      paneUID,
+		WorkspaceID:  wsID,
+		TabID:        tabID,
+		PaneID:       paneID,
+	}, nil
 }
 
 func (m *WorkspaceManager) muxZoom(req daemon.MuxZoomRequest) (daemon.MuxZoomResponse, error) {
@@ -157,12 +170,21 @@ func (m *WorkspaceManager) muxResize(req daemon.MuxResizeRequest) (daemon.MuxOKR
 		return daemon.MuxOKResponse{}, err
 	}
 	ok := ResizePane(p.tab.Layout, p.ID, dir, step)
-	wsID, paneID := ws.ID, p.ID
+	wsID, tabID, paneID, paneUID := ws.ID, p.tab.ID, p.ID, p.UID
 	m.mu.Unlock()
 	if ok {
 		m.emitChange()
 	}
-	return daemon.MuxOKResponse{OK: ok, WorkspaceID: wsID, PaneID: paneID}, nil
+	return daemon.MuxOKResponse{
+		OK:           ok,
+		WorkspaceRef: WorkspaceRef(wsID),
+		TabRef:       TabRef(wsID, tabID),
+		PaneRef:      PaneRef(wsID, tabID, paneID),
+		PaneUID:      paneUID,
+		WorkspaceID:  wsID,
+		TabID:        tabID,
+		PaneID:       paneID,
+	}, nil
 }
 
 func (m *WorkspaceManager) muxLayout(req daemon.MuxLayoutRequest) (daemon.MuxOKResponse, error) {
@@ -189,7 +211,13 @@ func (m *WorkspaceManager) muxLayout(req daemon.MuxLayoutRequest) (daemon.MuxOKR
 	wsID, tabID := ws.ID, tab.ID
 	m.mu.Unlock()
 	m.emitChange()
-	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID}, nil
+	return daemon.MuxOKResponse{
+		OK:           true,
+		WorkspaceRef: WorkspaceRef(wsID),
+		TabRef:       TabRef(wsID, tabID),
+		WorkspaceID:  wsID,
+		TabID:        tabID,
+	}, nil
 }
 
 // --- Kill Pane / Kill Workspace (with Busy Safety Guard) ---
@@ -265,9 +293,14 @@ func (m *WorkspaceManager) muxToggle(req daemon.MuxToggleRequest) (daemon.MuxOKR
 		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
 	}
 	var msg string
-	var paneID int
+	var paneID, tabID int
+	var paneUID string
 	if p := ws.FindPaneByKind(kind); p != nil && len(ws.Layout.LeafIDs()) > 1 {
 		paneID = p.ID
+		paneUID = p.UID
+		if p.tab != nil {
+			tabID = p.tab.ID
+		}
 		if err := m.hidePaneLocked(p); err != nil {
 			m.mu.Unlock()
 			return daemon.MuxOKResponse{}, invalidControl(err.Error())
@@ -276,12 +309,26 @@ func (m *WorkspaceManager) muxToggle(req daemon.MuxToggleRequest) (daemon.MuxOKR
 	} else {
 		p := m.openKindLocked(ws, kind)
 		paneID = p.ID
+		paneUID = p.UID
+		if p.tab != nil {
+			tabID = p.tab.ID
+		}
 		msg = "shown"
 	}
 	wsID := ws.ID
 	m.mu.Unlock()
 	m.emitChange()
-	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID, Message: msg}, nil
+	return daemon.MuxOKResponse{
+		OK:           true,
+		WorkspaceRef: WorkspaceRef(wsID),
+		TabRef:       TabRef(wsID, tabID),
+		PaneRef:      PaneRef(wsID, tabID, paneID),
+		PaneUID:      paneUID,
+		WorkspaceID:  wsID,
+		TabID:        tabID,
+		PaneID:       paneID,
+		Message:      msg,
+	}, nil
 }
 
 func (m *WorkspaceManager) muxRenamePane(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error) {
@@ -458,10 +505,18 @@ func (m *WorkspaceManager) muxBalanceLayout(req daemon.MuxTargetRequest) (daemon
 	}
 	ws.Layout.BalanceRatios()
 	ws.ZoomedPaneID = 0
-	wsID, paneID := ws.ID, ws.ActivePaneID
+	wsID, tabID, paneID := ws.ID, ws.WorkspaceTab.ID, ws.ActivePaneID
 	m.mu.Unlock()
 	m.emitChange()
-	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
+	return daemon.MuxOKResponse{
+		OK:           true,
+		WorkspaceRef: WorkspaceRef(wsID),
+		TabRef:       TabRef(wsID, tabID),
+		PaneRef:      PaneRef(wsID, tabID, paneID),
+		WorkspaceID:  wsID,
+		TabID:        tabID,
+		PaneID:       paneID,
+	}, nil
 }
 
 func (m *WorkspaceManager) muxBreakPane(req daemon.MuxBreakPaneRequest) (daemon.MuxBreakPaneResponse, error) {
@@ -488,18 +543,19 @@ func (m *WorkspaceManager) muxBreakPane(req daemon.MuxBreakPaneRequest) (daemon.
 			for i, t := range w.tabs {
 				if t.ID == newTab.ID {
 					tabInfo = daemon.MuxTabInfo{
-						Ref:          TabRef(w.ID, t.ID),
-						UID:          t.UID,
-						WorkspaceRef: WorkspaceRef(w.ID),
-						ID:           t.ID,
-						WorkspaceID:  w.ID,
-						Index:        i + 1,
-						Title:        tabTitleLocked(w, t),
-						Active:       t == w.WorkspaceTab,
-						ActivePaneID: t.ActivePaneID,
-						ZoomedPaneID: t.ZoomedPaneID,
-						PaneCount:    len(t.allPaneIDs()),
-						HiddenCount:  len(t.Hidden),
+						Ref:           TabRef(w.ID, t.ID),
+						UID:           t.UID,
+						WorkspaceRef:  WorkspaceRef(w.ID),
+						ActivePaneRef: PaneRef(w.ID, t.ID, t.ActivePaneID),
+						ID:            t.ID,
+						WorkspaceID:   w.ID,
+						Index:         i + 1,
+						Title:         tabTitleLocked(w, t),
+						Active:        t == w.WorkspaceTab,
+						ActivePaneID:  t.ActivePaneID,
+						ZoomedPaneID:  t.ZoomedPaneID,
+						PaneCount:     len(t.allPaneIDs()),
+						HiddenCount:   len(t.Hidden),
 					}
 					break
 				}
@@ -536,7 +592,7 @@ func (m *WorkspaceManager) muxJoinPane(req daemon.MuxJoinPaneRequest) (daemon.Mu
 		m.mu.RUnlock()
 		return daemon.MuxOKResponse{}, err
 	}
-	wsID, srcID, dstID := wsSrc.ID, pSrc.ID, pDst.ID
+	wsID, srcID, dstID, srcUID := wsSrc.ID, pSrc.ID, pDst.ID, pSrc.UID
 	m.mu.RUnlock()
 
 	axis := SplitHorizontal
@@ -547,7 +603,23 @@ func (m *WorkspaceManager) muxJoinPane(req daemon.MuxJoinPaneRequest) (daemon.Mu
 	if err := m.JoinPane(srcID, dstID, axis, req.Ratio, req.Before); err != nil {
 		return daemon.MuxOKResponse{}, invalidControl(err.Error())
 	}
-	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, PaneID: srcID}, nil
+	paneRef := m.PaneRefByID(srcID)
+	tabID := 0
+	m.mu.RLock()
+	if _, sp, err := m.findPaneByIDLocked(srcID); err == nil && sp != nil && sp.tab != nil {
+		tabID = sp.tab.ID
+	}
+	m.mu.RUnlock()
+	return daemon.MuxOKResponse{
+		OK:           true,
+		WorkspaceRef: WorkspaceRef(wsID),
+		TabRef:       TabRef(wsID, tabID),
+		PaneRef:      paneRef,
+		PaneUID:      srcUID,
+		WorkspaceID:  wsID,
+		TabID:        tabID,
+		PaneID:       srcID,
+	}, nil
 }
 
 func (m *WorkspaceManager) muxSyncInput(req daemon.MuxSyncInputRequest) (daemon.MuxSyncInputResponse, error) {
