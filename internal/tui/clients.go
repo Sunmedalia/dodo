@@ -701,7 +701,7 @@ func (m *mirrorScreen) Put(x, y int, str string, style tcell.Style) (string, int
 	cellStr := str
 	if len(str) == 0 {
 		cellStr = " "
-	} else if len(str) > 1 || str[0] >= 0x80 {
+	} else if !fastSingleWidthGlyph(str) {
 		g := uniseg.NewGraphemes(str)
 		if g.Next() {
 			cellStr = g.Str()

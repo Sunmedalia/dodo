@@ -162,9 +162,16 @@ type Session struct {
 	scrollbackSize          int
 	FeedSeq                 uint64
 	feedSeqAtomic           atomic.Uint64
-	lastOutputUnixNano      atomic.Int64
-	lastInterruptUnixNano   atomic.Int64
-	progressUpdatedUnixNano atomic.Int64
+	lastOutputUnixNano           atomic.Int64
+	lastInterruptUnixNano        atomic.Int64
+	lastInteractionUnixNano      atomic.Int64
+	lastSubmitUnixNano           atomic.Int64
+	lastAutonomousOutputUnixNano atomic.Int64
+	progressUpdatedUnixNano      atomic.Int64
+	autoWindowStartNS            int64
+	autoWindowLastNS             int64
+	autoWindowBytes              int
+	autoWindowChunks             int
 	MouseReporting          bool
 	BracketedPaste          bool
 	AltScreen               bool
@@ -867,6 +874,9 @@ func (s *Session) enqueueJob(job inputJob) error {
 		if isInterruptInput(job.payload) {
 			s.lastInterruptUnixNano.Store(time.Now().UnixNano())
 		}
+		if job.submit {
+			s.NoteSubmit()
+		}
 		return nil
 	default:
 		return errors.New("terminal input queue is full")
@@ -1066,6 +1076,203 @@ func (s *Session) LastInterruptAt() time.Time {
 	return time.Unix(0, ns)
 }
 
+// LastInteractionAt returns the timestamp of the most recent non-submit UI
+// interaction (focus, blur, mouse, resize, paste, or non-Enter keystroke).
+func (s *Session) LastInteractionAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastInteractionUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// LastSubmitAt returns the timestamp of the most recent Enter/Submit action sent to the PTY.
+func (s *Session) LastSubmitAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastSubmitUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// LastAutonomousOutputAt returns the timestamp of the most recent visible PTY
+// output judged to be autonomous execution rather than an interactive UI echo
+// (focus/blur/mouse/resize/typing redraw).
+func (s *Session) LastAutonomousOutputAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastAutonomousOutputUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// NoteInteraction records a non-submit UI interaction (focus, blur, mouse,
+// resize, or prompt editing keystroke) so immediate TUI redraw echo is not
+// mistaken for autonomous agent execution.
+func (s *Session) NoteInteraction() {
+	if s == nil {
+		return
+	}
+	s.lastInteractionUnixNano.Store(time.Now().UnixNano())
+}
+
+// NoteSubmit records a submit action (Enter / programmatic Submit) on the PTY.
+func (s *Session) NoteSubmit() {
+	if s == nil {
+		return
+	}
+	s.lastSubmitUnixNano.Store(time.Now().UnixNano())
+}
+
+// ResetAutonomousOutput clears tracked autonomous execution state (e.g. after
+// returning to an idle shell prompt or completing an interrupt).
+func (s *Session) ResetAutonomousOutput() {
+	if s == nil {
+		return
+	}
+	s.lastAutonomousOutputUnixNano.Store(0)
+	s.vtLifeMu.Lock()
+	s.autoWindowStartNS = 0
+	s.autoWindowLastNS = 0
+	s.autoWindowBytes = 0
+	s.autoWindowChunks = 0
+	s.vtLifeMu.Unlock()
+}
+
+// visibleOutputBytes counts non-whitespace printable glyphs in p while skipping
+// ANSI CSI, OSC, DCS/APC/PM/SOS, and 2-byte ESC control sequences.
+func visibleOutputBytes(p []byte) int {
+	n := len(p)
+	vis := 0
+	for i := 0; i < n; i++ {
+		b := p[i]
+		if b == 0x1b { // ESC
+			if i+1 >= n {
+				break
+			}
+			next := p[i+1]
+			switch next {
+			case '[': // CSI: ESC [ ... final byte 0x40..0x7E
+				i += 2
+				for i < n && (p[i] < 0x40 || p[i] > 0x7E) {
+					i++
+				}
+			case ']': // OSC: ESC ] ... BEL or ST (ESC \)
+				i += 2
+				for i < n {
+					if p[i] == 0x07 {
+						break
+					}
+					if p[i] == 0x1b && i+1 < n && p[i+1] == '\\' {
+						i++
+						break
+					}
+					i++
+				}
+			case 'P', 'X', '^', '_': // DCS / SOS / PM / APC: ... ST (ESC \)
+				i += 2
+				for i < n {
+					if p[i] == 0x1b && i+1 < n && p[i+1] == '\\' {
+						i++
+						break
+					}
+					i++
+				}
+			case '(', ')', '*', '+', '-', '.', '/': // charset designation
+				i += 2
+			default:
+				i++
+			}
+			continue
+		}
+		if b == 0x9b { // 8-bit CSI
+			i++
+			for i < n && (p[i] < 0x40 || p[i] > 0x7E) {
+				i++
+			}
+			continue
+		}
+		if b <= 0x20 || b == 0x7f {
+			continue
+		}
+		if b < 0x80 || b >= 0xC0 {
+			vis++
+		}
+	}
+	return vis
+}
+
+func (s *Session) recordAutonomousOutputLocked(p []byte, nowNS int64) {
+	vis := visibleOutputBytes(p)
+	if vis == 0 {
+		return
+	}
+	const (
+		interactionEchoWindowNS = int64(700 * time.Millisecond)
+		activeStreamWindowNS    = int64(1500 * time.Millisecond)
+		activeEchoGuardNS       = int64(250 * time.Millisecond)
+		recentSubmitWindowNS    = int64(30 * time.Second)
+		burstWindowNS           = int64(1500 * time.Millisecond)
+		burstMinChunkGapNS      = int64(100 * time.Millisecond)
+		burstByteThreshold      = 120
+	)
+	lastInt := s.lastInteractionUnixNano.Load()
+	lastSub := s.lastSubmitUnixNano.Load()
+	prevAuto := s.lastAutonomousOutputUnixNano.Load()
+
+	// Suppress echo/redraw bursts directly triggered by Focus, Blur, Mouse,
+	// Resize, Paste, or non-submit prompt typing.
+	if lastInt > 0 && nowNS >= lastInt && nowNS-lastInt < interactionEchoWindowNS && lastInt > lastSub {
+		wasStreaming := prevAuto > 0 && nowNS-prevAuto <= activeStreamWindowNS
+		if !wasStreaming {
+			return
+		}
+		if nowNS-lastInt < activeEchoGuardNS && vis < 256 {
+			return
+		}
+	}
+
+	// Visible output following an explicit submit (without a newer non-submit
+	// interaction) reflects active agent/command execution.
+	if lastSub > 0 && nowNS >= lastSub && nowNS-lastSub < recentSubmitWindowNS && lastSub >= lastInt {
+		s.lastAutonomousOutputUnixNano.Store(nowNS)
+		return
+	}
+
+	// Already actively streaming autonomous output -> extend immediately.
+	if prevAuto > 0 && nowNS >= prevAuto && nowNS-prevAuto <= activeStreamWindowNS {
+		s.lastAutonomousOutputUnixNano.Store(nowNS)
+		return
+	}
+
+	// Without a recent submit, require sustained or substantial visible output
+	// so periodic idle TUI clock/status ticks do not flip an idle pane to running.
+	if s.autoWindowStartNS == 0 || nowNS-s.autoWindowStartNS > burstWindowNS {
+		s.autoWindowStartNS = nowNS
+		s.autoWindowLastNS = nowNS
+		s.autoWindowBytes = vis
+		s.autoWindowChunks = 1
+	} else {
+		s.autoWindowBytes += vis
+		if nowNS-s.autoWindowLastNS >= burstMinChunkGapNS {
+			s.autoWindowChunks++
+			s.autoWindowLastNS = nowNS
+		}
+	}
+	if s.autoWindowBytes >= burstByteThreshold || s.autoWindowChunks >= 3 {
+		s.lastAutonomousOutputUnixNano.Store(nowNS)
+	}
+}
+
 // ProgressUpdatedAt returns when OSC 9;4 progress was last updated.
 func (s *Session) ProgressUpdatedAt() time.Time {
 	if s == nil {
@@ -1148,7 +1355,9 @@ func (s *Session) Feed(p []byte) {
 	}
 	s.vtParserState.advance(p)
 	_, _ = s.VT.Write(p)
-	s.lastOutputUnixNano.Store(time.Now().UnixNano())
+	nowNS := time.Now().UnixNano()
+	s.lastOutputUnixNano.Store(nowNS)
+	s.recordAutonomousOutputLocked(p, nowNS)
 	s.bumpFeedSeq()
 }
 
@@ -1161,6 +1370,12 @@ func (s *Session) Key(k uv.Key) {
 	if seq == "" {
 		return
 	}
+	isSubmit := (k.Code == uv.KeyEnter || k.Code == uv.KeyKpEnter) && (k.Mod&(uv.ModShift|uv.ModAlt) == 0)
+	if isSubmit {
+		s.NoteSubmit()
+	} else if !isInterruptInput([]byte(seq)) {
+		s.NoteInteraction()
+	}
 	_ = s.enqueueJob(inputJob{payload: []byte(seq)})
 }
 
@@ -1170,6 +1385,7 @@ func (s *Session) Paste(text string) {
 	if s == nil || text == "" {
 		return
 	}
+	s.NoteInteraction()
 	var payload []byte
 	if s.BracketedPasteEnabled() {
 		clean := stripBracketedPasteMarkers(text)
@@ -1230,20 +1446,27 @@ func (s *Session) Mouse(m uv.MouseEvent) {
 			return
 		}
 	}
+	s.NoteInteraction()
 	s.VT.SendMouse(m)
 }
 
 // Focus notifies the child terminal of focus gain if DEC ?1004 is active.
 func (s *Session) Focus() {
-	if s != nil && s.FocusReporting {
-		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Focus)})
+	if s != nil {
+		s.NoteInteraction()
+		if s.FocusReporting {
+			_ = s.enqueueJob(inputJob{payload: []byte(ansi.Focus)})
+		}
 	}
 }
 
 // Blur notifies the child terminal of focus loss if DEC ?1004 is active.
 func (s *Session) Blur() {
-	if s != nil && s.FocusReporting {
-		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Blur)})
+	if s != nil {
+		s.NoteInteraction()
+		if s.FocusReporting {
+			_ = s.enqueueJob(inputJob{payload: []byte(ansi.Blur)})
+		}
 	}
 }
 
@@ -1288,6 +1511,7 @@ func (s *Session) SetDefaultColors(fg, bg color.Color) {
 	prevLight := s.isLight
 	s.isLight = isLight
 	if s.ColorSchemeReporting && prevLight != isLight {
+		s.NoteInteraction()
 		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
 	}
 }
@@ -1324,6 +1548,7 @@ func (s *Session) SetThemeColors(fg, bg color.Color, palette *[16]color.Color, i
 	prevLight := s.isLight
 	s.isLight = isLight
 	if s.ColorSchemeReporting && prevLight != isLight {
+		s.NoteInteraction()
 		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
 	}
 }
@@ -1410,6 +1635,7 @@ func (s *Session) Resize(w, h int) error {
 	}
 	s.Width = w
 	s.Height = h
+	s.NoteInteraction()
 	s.vtLifeMu.Lock()
 	if !s.vtClosed && s.VT != nil {
 		oldW, oldH := s.VT.Width(), s.VT.Height()

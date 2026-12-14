@@ -17,16 +17,19 @@ import (
 type cachedBlock struct {
 	item          core.TranscriptItem
 	streaming     bool
+	palette       Palette
 	rows          []renderedLine
+	codeBlocks    []fencedCodeBlock
 	mdState       *streamingMarkdownState
 	lastAnimFrame int
 	lastDur       string
 }
 
 type transcriptBlock struct {
-	id    string
-	start int
-	rows  []renderedLine
+	id     string
+	itemID string
+	start  int
+	rows   []renderedLine
 }
 
 func (v *agentPaneView) toggle(ag *core.AgentController, id string) {
@@ -197,13 +200,21 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	w := max(3, r.W-3)
 	showTS := a.cfg.NativeAgent.UI.EffectiveShowTimestamps()
 	thinkMode := a.effectiveThinkingDisplay(snap)
-	if v.cache == nil || v.cacheWidth != w || v.cachePalette != a.palette || v.cacheASCII != a.ascii || v.cacheTimestamps != showTS || v.cacheThinking != thinkMode {
+	cacheMutated := false
+	if v.cache == nil || v.cacheWidth != w || v.cacheASCII != a.ascii || v.cacheTimestamps != showTS || v.cacheThinking != thinkMode {
 		v.cache = map[string]cachedBlock{}
 		v.cacheWidth = w
 		v.cachePalette = a.palette
 		v.cacheASCII = a.ascii
 		v.cacheTimestamps = showTS
 		v.cacheThinking = thinkMode
+		cacheMutated = true
+	} else if v.cachePalette != a.palette {
+		// Palette-only change (e.g. live theme preview): keep cached blocks so
+		// off-screen history does not synchronously re-parse/re-highlight on
+		// every arrow key; only visible blocks re-render on demand below.
+		v.cachePalette = a.palette
+		cacheMutated = true
 	}
 	if v.expanded == nil {
 		v.expanded = map[string]bool{}
@@ -212,6 +223,8 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	v.copyTargets = v.copyTargets[:0]
 	blocks := make([]transcriptBlock, 0, len(snap.Items))
 	total := 0
+	estStart := max(0, v.lastTotal-r.H-v.scrollLines)
+	estEnd := estStart + r.H
 
 	lastAssistantID := ""
 	if snap.TurnActive {
@@ -223,15 +236,47 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		}
 	}
 
-	add := func(id string, rows []renderedLine) {
+	add := func(id, itemID string, rows []renderedLine) {
 		if len(rows) == 0 {
 			return
 		}
 		if id != "" {
 			v.blocks = append(v.blocks, id)
 		}
-		blocks = append(blocks, transcriptBlock{id, total, rows})
+		blocks = append(blocks, transcriptBlock{id: id, itemID: itemID, start: total, rows: rows})
 		total += len(rows)
+	}
+	renderItem := func(it core.TranscriptItem, streaming bool, prev cachedBlock, hasPrev bool) cachedBlock {
+		if it.Kind == core.ItemAssistant {
+			mdState := prev.mdState
+			if !hasPrev || mdState == nil || prev.palette != a.palette {
+				mdState = &streamingMarkdownState{}
+			}
+			mdRows := a.renderMarkdownIncremental(it.Text, w, mdRenderOpts{
+				Streaming:        streaming,
+				ShowCodeLineNums: true,
+			}, mdState)
+			rows := make([]renderedLine, 0, len(mdRows)+1)
+			rows = append(rows, renderedLine{text: "", style: a.styles.Base})
+			rows = append(rows, mdRows...)
+			return cachedBlock{
+				item:       it,
+				streaming:  streaming,
+				palette:    a.palette,
+				rows:       rows,
+				codeBlocks: extractAllCodeBlocks(it.Text),
+				mdState:    mdState,
+			}
+		}
+		dur := formatItemDuration(it, a.ascii)
+		return cachedBlock{
+			item:          it,
+			streaming:     streaming,
+			palette:       a.palette,
+			rows:          a.transcriptRows(it, w, thinkMode, streaming),
+			lastAnimFrame: a.animFrame,
+			lastDur:       dur,
+		}
 	}
 	seenIDs := make(map[string]struct{}, len(snap.Items))
 	item := func(it core.TranscriptItem) {
@@ -246,8 +291,10 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		streaming := it.Kind == core.ItemAssistant && lastAssistantID != "" && it.ID == lastAssistantID
 		live := it.ToolStatus == "running" || (it.Kind == core.ItemThinking && !it.Finished)
 		b, ok := v.cache[it.ID]
+		deferRecolor := ok && b.item == it && b.streaming == streaming && b.palette != a.palette &&
+			(total+len(b.rows) < estStart-12 || total > estEnd+12)
 		switch {
-		case ok && b.item == it && b.streaming == streaming:
+		case ok && b.item == it && b.streaming == streaming && b.palette == a.palette:
 			// Exact match: if this is a live running tool or unfinished thinking block,
 			// only refresh header row 0 when spinner frame or elapsed duration changed,
 			// keeping bodyRows 100% frozen without reflowing JSON/diffs/text.
@@ -258,43 +305,22 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					b.lastAnimFrame = a.animFrame
 					b.lastDur = dur
 					v.cache[it.ID] = b
+					cacheMutated = true
 				}
 			}
-		case it.Kind == core.ItemAssistant:
-			mdState := b.mdState
-			if !ok || mdState == nil {
-				mdState = &streamingMarkdownState{}
-			}
-			mdRows := a.renderMarkdownIncremental(it.Text, w, mdRenderOpts{
-				Streaming:        streaming,
-				ShowCodeLineNums: true,
-			}, mdState)
-			rows := make([]renderedLine, 0, len(mdRows)+1)
-			rows = append(rows, renderedLine{text: "", style: a.styles.Base})
-			rows = append(rows, mdRows...)
-			b = cachedBlock{
-				item:      it,
-				streaming: streaming,
-				rows:      rows,
-				mdState:   mdState,
-			}
-			v.cache[it.ID] = b
+		case deferRecolor:
+			// Keep cached off-screen row count intact during theme switches;
+			// visible blocks are recolored immediately below if scrolled in.
 		default:
-			dur := formatItemDuration(it, a.ascii)
-			b = cachedBlock{
-				item:          it,
-				streaming:     streaming,
-				rows:          a.transcriptRows(it, w, thinkMode, streaming),
-				lastAnimFrame: a.animFrame,
-				lastDur:       dur,
-			}
+			b = renderItem(it, streaming, b, ok)
 			v.cache[it.ID] = b
+			cacheMutated = true
 		}
 		blockStart := total
 		if it.Kind == core.ItemAssistant {
 			msgID := "msg:" + it.ID
 			v.copyTargets = append(v.copyTargets, msgID)
-			blocks = append(blocks, transcriptBlock{id: msgID, start: blockStart, rows: b.rows})
+			blocks = append(blocks, transcriptBlock{id: msgID, itemID: it.ID, start: blockStart, rows: b.rows})
 			total += len(b.rows)
 			for rowIdx, row := range b.rows {
 				if row.codeBlockNum > 0 {
@@ -305,7 +331,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			}
 			return
 		}
-		add(id, b.rows)
+		add(id, it.ID, b.rows)
 	}
 	for i := 0; i < len(snap.Items); {
 		it := snap.Items[i]
@@ -339,7 +365,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 						styledRun{text: fmt.Sprintf("%dms total", ms), style: a.styles.Muted},
 					)
 				}
-				add(id, []renderedLine{newRunsLine(a.styles.Success, false, runs...)})
+				add(id, "", []renderedLine{newRunsLine(a.styles.Success, false, runs...)})
 				if v.expanded[id] {
 					for _, child := range snap.Items[i:j] {
 						item(child)
@@ -387,39 +413,48 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	v.transcriptRect = core.Rect{X: r.X, Y: r.Y, W: max(1, r.W-1), H: r.H}
 	v.lastStart = start
 	v.lastViewportH = r.H
-	if cap(v.transcriptLines) < total {
-		v.transcriptLines = make([]string, total)
-	} else {
-		v.transcriptLines = v.transcriptLines[:total]
+	// On-demand recolor any visible block whose cached palette lags behind a.palette.
+	for bi := range blocks {
+		b := &blocks[bi]
+		if len(b.rows) == 0 || b.itemID == "" || b.start >= start+r.H || b.start+len(b.rows) <= start {
+			continue
+		}
+		if cb, ok := v.cache[b.itemID]; ok && cb.palette != a.palette {
+			updated := renderItem(cb.item, cb.streaming, cb, true)
+			v.cache[b.itemID] = updated
+			b.rows = updated.rows
+			cacheMutated = true
+		}
 	}
-	for _, b := range blocks {
-		for i, line := range b.rows {
-			idx := b.start + i
-			if idx < 0 || idx >= total {
-				continue
-			}
-			txt := line.text
-			if txt == "" && len(line.runs) > 0 {
-				var sb strings.Builder
-				for _, rn := range line.runs {
-					sb.WriteString(rn.text)
+	if cacheMutated || len(v.transcriptLines) != total {
+		if cap(v.transcriptLines) < total {
+			v.transcriptLines = make([]string, total)
+		} else {
+			v.transcriptLines = v.transcriptLines[:total]
+		}
+		for _, b := range blocks {
+			for i, line := range b.rows {
+				idx := b.start + i
+				if idx < 0 || idx >= total {
+					continue
 				}
-				txt = sb.String()
+				txt := line.text
+				if txt == "" && len(line.runs) > 0 {
+					var sb strings.Builder
+					for _, rn := range line.runs {
+						sb.WriteString(rn.text)
+					}
+					txt = sb.String()
+				}
+				// Match the 1-cell left margin used by drawRenderedLine(r.X+1, ...).
+				v.transcriptLines[idx] = " " + txt
 			}
-			// Match the 1-cell left margin used by drawRenderedLine(r.X+1, ...).
-			v.transcriptLines[idx] = " " + txt
 		}
 	}
 	if v.blockRows == nil {
 		v.blockRows = map[string]int{}
 	} else {
 		clear(v.blockRows)
-	}
-	itemTextByID := make(map[string]string, len(snap.Items))
-	for _, it := range snap.Items {
-		if it.Kind == core.ItemAssistant {
-			itemTextByID[it.ID] = it.Text
-		}
 	}
 	v.visibleAssistantID = ""
 	v.visibleCodeID = ""
@@ -448,7 +483,9 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		var assistantCodeBlocks []fencedCodeBlock
 		if isAssistantBlock {
 			v.visibleAssistantID = assistantItemID
-			assistantCodeBlocks = extractAllCodeBlocks(itemTextByID[assistantItemID])
+			if cb, ok := v.cache[assistantItemID]; ok {
+				assistantCodeBlocks = cb.codeBlocks
+			}
 		}
 		for i := max(0, start-b.start); i < len(b.rows) && b.start+i < start+r.H; i++ {
 			line := b.rows[i]

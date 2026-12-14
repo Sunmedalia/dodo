@@ -131,9 +131,20 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 
+	explicitTarget := firstString(*targetShort, *target)
+	resolvedTarget := explicitTarget
+	targetFromEnv := false
+	if resolvedTarget == "" {
+		if envTarget := strings.TrimSpace(os.Getenv("DODO_PANE_ID")); envTarget != "" {
+			resolvedTarget = envTarget
+			targetFromEnv = true
+		}
+	}
+
 	req := daemon.MuxHookRequest{
-		Target:    firstString(*targetShort, *target, os.Getenv("DODO_PANE_ID")),
-		Agent:     strings.TrimSpace(*agentName),
+		Target:        resolvedTarget,
+		TargetFromEnv: targetFromEnv,
+		Agent:         strings.TrimSpace(*agentName),
 		Event:     strings.TrimSpace(*eventName),
 		Tool:      strings.TrimSpace(*toolName),
 		Message:   strings.TrimSpace(*message),

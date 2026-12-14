@@ -127,7 +127,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 	}
 
 	themeLabel := fallback(a.cfg.Theme.Name, "dodo")
-	if pr, ok := config.FindTheme(a.cfg.Theme.Name); ok {
+	if pr, ok := config.FindThemeInConfig(a.cfg.FilePath, a.cfg.Theme.Name); ok {
 		themeLabel = pr.Label
 	}
 
@@ -1316,7 +1316,7 @@ func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 			badgeStyle: bStyle,
 			onHighlight: func() {
 				v.themePreviewActive = true
-				a.previewThemePreset(preset)
+				a.previewThemePresetWithPresets(preset, presets)
 			},
 			action: func() {
 				v.themePreviewActive = false
@@ -1421,7 +1421,7 @@ func (a *App) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool)
 			badgeStyle: bStyle,
 			onHighlight: func() {
 				v.themePreviewActive = true
-				a.previewThemePreset(preset)
+				a.previewThemePresetWithPresets(preset, presets)
 			},
 			action: func() {
 				var err error
@@ -1450,8 +1450,20 @@ func (a *App) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool)
 func (a *App) buildThemeOverridesConfigItems(v *configPaneView) []configItem {
 	cur := a.cfg.Theme
 	preset := cur
-	if p, ok := config.FindThemeInConfig(a.cfg.FilePath, cur.Name); ok {
-		preset = p.Theme
+	foundPreset := false
+	if v != nil && len(v.themePresets) > 0 {
+		for _, p := range v.themePresets {
+			if strings.EqualFold(p.Theme.Name, cur.Name) {
+				preset = p.Theme
+				foundPreset = true
+				break
+			}
+		}
+	}
+	if !foundPreset {
+		if p, ok := config.FindThemeInConfig(a.cfg.FilePath, cur.Name); ok {
+			preset = p.Theme
+		}
 	}
 	editColor := func(field, label, current, presetVal string, hexOnly bool) configItem {
 		isMod := strings.TrimSpace(current) != "" && !strings.EqualFold(strings.TrimSpace(current), strings.TrimSpace(presetVal))
@@ -1627,7 +1639,7 @@ func (a *App) allSearchableSettings(v *configPaneView, paneID int) []configItem 
 }
 
 func (a *App) countModifiedSettings(v *configPaneView) int {
-	return len(filterConfigItems(a.allSearchableSettings(v, 0), "", true, true))
+	return a.cachedModifiedCount(v, 0)
 }
 
 // paletteSettingItems generates Command Palette quick actions directly from the

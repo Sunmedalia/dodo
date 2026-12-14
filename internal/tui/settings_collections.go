@@ -1640,7 +1640,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	var untrustedWSMCP []config.DiscoveredMCPServer
 	if wsRoot != "" && a.mgr != nil {
 		wsMCP := a.cachedWorkspaceMCP(v, wsRoot)
-		if config.IsLocalFolderTrusted(a.cfg.TrustedFolders, wsRoot) {
+		if trusted, _, _ := a.cachedWorkspaceTrustDetail(v, wsRoot); trusted {
 			activeWSMCP = wsMCP
 		} else {
 			untrustedWSMCP = wsMCP
@@ -2651,7 +2651,7 @@ func (a *App) buildTrustedFoldersConfigItems(v *configPaneView) []configItem {
 }
 
 func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
-	if !v.skillsDone {
+	if !v.skillsDone && !v.skillsLoading {
 		a.refreshConfigSkills(v)
 	}
 	sk := a.cfg.NativeAgent.Skills

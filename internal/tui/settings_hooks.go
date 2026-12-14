@@ -67,7 +67,7 @@ func (a *App) rootHooksSummaryItem(v *configPaneView, navGlyph string) configIte
 }
 
 func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
-	if !v.harnessesDone {
+	if !v.harnessesDone && !v.harnessesLoading {
 		a.refreshConfigHarnesses(v)
 	}
 	scope := "user"

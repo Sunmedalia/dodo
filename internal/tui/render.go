@@ -172,9 +172,65 @@ func (a *App) fill(r core.Rect, st tcell.Style) {
 	a.screen.FillArea(r.X, r.Y, r.W, r.H, ' ', st)
 }
 
+var asciiCellStrings = func() [128]string {
+	var tbl [128]string
+	for i := 0; i < 128; i++ {
+		if i < 32 || i == 127 {
+			tbl[i] = " "
+		} else {
+			tbl[i] = string(byte(i))
+		}
+	}
+	return tbl
+}()
+
+// fastSingleWidthGlyph returns true for single-cell ASCII and common box-drawing
+// / UI chrome runes so hot cell-drawing paths avoid redundant uniseg grapheme
+// iterator allocations.
+func fastSingleWidthGlyph(s string) bool {
+	if len(s) == 1 {
+		return s[0] < 0x80
+	}
+	if len(s) == 0 || len(s) > 3 {
+		return false
+	}
+	switch s {
+	case "─", "│", "┃", "━", "╭", "╮", "╰", "╯", "├", "└", "┼", "┬", "┴", "┤",
+		"·", "•", "×", "✕", "✓", "✗", "▸", "▾", "▴", "▶", "↻", "◆", "◇", "Δ",
+		"☰", "⇄", "⇅", "‹", "›", "▎", "…", "—", "–", "→", "←", "↔", "↑", "↓":
+		return true
+	}
+	return false
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) putRepeat(x, y, count int, glyph string, st tcell.Style) {
+	if a.screen == nil || count <= 0 || glyph == "" {
+		return
+	}
+	for i := 0; i < count; i++ {
+		a.screen.Put(x+i, y, glyph, st)
+	}
+}
+
 func (a *App) put(x, y, maxW int, s string, st tcell.Style) int {
 	if a.screen == nil || maxW <= 0 || s == "" {
 		return 0
+	}
+	if isASCIIString(s) {
+		n := min(len(s), maxW)
+		for i := 0; i < n; i++ {
+			a.screen.Put(x+i, y, asciiCellStrings[s[i]], st)
+		}
+		return n
 	}
 	g := uniseg.NewGraphemes(s)
 	pos := 0
@@ -264,9 +320,8 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 
 	// Top & bottom edges (uniform color & weight)
 	if r.W > 2 {
-		bar := strings.Repeat(g.h, r.W-2)
-		a.put(r.X+1, r.Y, r.W-2, bar, bSt)
-		a.put(r.X+1, r.Y+r.H-1, r.W-2, bar, bSt)
+		a.putRepeat(r.X+1, r.Y, r.W-2, g.h, bSt)
+		a.putRepeat(r.X+1, r.Y+r.H-1, r.W-2, g.h, bSt)
 	}
 	// Vertical edges (uniform color & weight)
 	for y := r.Y + 1; y < r.Y+r.H-1; y++ {
@@ -309,17 +364,29 @@ func (a *App) drawWorkbenchPaneFrame(r core.Rect, title, badge string, badgeSt t
 	return a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, closable, paneID, AttentionNone)
 }
 
+func (a *App) drawPaneControlButton(x, y int, glyph string, bracketSt, glyphSt tcell.Style) {
+	a.put(x, y, 1, "[", bracketSt)
+	a.put(x+1, y, 1, glyph, glyphSt)
+	a.put(x+2, y, 1, "]", bracketSt)
+}
+
 func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int, attn PaneAttention) core.Rect {
-	const controlW = 3
+	const (
+		controlW   = 3 // "[┃]" / "[━]" / "[×]"
+		controlGap = 1 // 1-cell border gap between adjacent buttons
+	)
 	showClose := closable && r.W >= 14 && r.H >= 3
 	controlsW := 0
 	if showClose {
 		controlsW += controlW
 	}
 	// Split buttons only on the focused pane keep unfocused headers quiet.
-	showSplit := focused && r.W-controlsW >= 14 && r.H >= 3
+	showSplit := focused && r.W-controlsW >= 16 && r.H >= 3
 	if showSplit {
-		controlsW += 2 * controlW
+		if controlsW > 0 {
+			controlsW += controlGap
+		}
+		controlsW += 2*controlW + controlGap
 	}
 	if paneID > 0 && a.mgr != nil {
 		if custom := a.mgr.PaneCustomTitle(paneID); custom != "" {
@@ -355,9 +422,16 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			paneID: paneID,
 		})
 	}
-	rightGlyph, downGlyph, closeGlyph := "◫", "⊟", "×"
+	// Use universal Box Drawing heavy bars (U+2503 / U+2501) and Latin-1 × so
+	// Web SSH terminals (xterm.js) render crisp native vector glyphs without
+	// mismatched browser fallback fonts.
+	rightGlyph, downGlyph, closeGlyph := "┃", "━", "×"
 	if a.ascii {
 		rightGlyph, downGlyph, closeGlyph = "|", "-", "x"
+	}
+	bracketSt := a.styles.Border
+	if frameFocused {
+		bracketSt = a.styles.BorderFocus
 	}
 
 	x := r.X + r.W - 1 - controlsW
@@ -371,18 +445,18 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 		} {
 			btnRect := core.Rect{X: x, Y: r.Y, W: controlW, H: 1}
 			axis := split.axis
-			a.put(x, r.Y, controlW, " "+split.glyph+" ", a.styles.Accent.Bold(true))
+			a.drawPaneControlButton(x, r.Y, split.glyph, bracketSt, a.styles.Accent.Bold(true))
 			a.registerClick(btnRect, func() {
 				if a.focusPane(paneID) {
 					a.SyncFocusWithActivePane()
 					a.openSplitDropdown(axis, btnRect)
 				}
 			})
-			x += controlW
+			x += controlW + controlGap
 		}
 	}
 	if showClose {
-		a.put(x, r.Y, controlW, " "+closeGlyph+" ", a.styles.Muted.Bold(true))
+		a.drawPaneControlButton(x, r.Y, closeGlyph, bracketSt, a.styles.Muted.Bold(true))
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
 			a.closePane(paneID)
 		})
@@ -391,7 +465,7 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 }
 
 // drawFloatingPaneFrame draws a floating popup header with only a popup close
-// control ([x] -> ClosePopup) and no BSP split buttons.
+// control ([×] -> ClosePopup) and no BSP split buttons.
 func (a *App) drawFloatingPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, wsID int) core.Rect {
 	const controlW = 3
 	showClose := r.W >= 14 && r.H >= 3
@@ -405,8 +479,12 @@ func (a *App) drawFloatingPaneFrame(r core.Rect, title, badge string, badgeSt tc
 		if a.ascii {
 			closeGlyph = "x"
 		}
+		bracketSt := a.styles.Border
+		if focused {
+			bracketSt = a.styles.BorderFocus
+		}
 		x := r.X + r.W - 1 - controlW
-		a.put(x, r.Y, controlW, " "+closeGlyph+" ", a.styles.Muted.Bold(true))
+		a.drawPaneControlButton(x, r.Y, closeGlyph, bracketSt, a.styles.Muted.Bold(true))
 		targetWSID := wsID
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
 			a.mgr.ClosePopup(targetWSID)
@@ -463,6 +541,15 @@ func (a *App) drawInteractiveScrollbar(x, y, h, total, offset, visible int, onSc
 }
 
 func displayWidth(s string) int {
+	if isASCIIString(s) {
+		w := 0
+		for i := 0; i < len(s); i++ {
+			if s[i] >= 0x20 && s[i] != 0x7f {
+				w++
+			}
+		}
+		return w
+	}
 	return uniseg.StringWidth(s)
 }
 
@@ -473,6 +560,21 @@ func fitLabel(s string, maxW int) string {
 func fitLabelASCII(s string, maxW int, ascii bool) string {
 	if maxW <= 0 {
 		return ""
+	}
+	if isASCIIString(s) {
+		if len(s) <= maxW {
+			return s
+		}
+		if ascii {
+			if maxW <= 3 {
+				return s[:maxW]
+			}
+			return s[:maxW-3] + "..."
+		}
+		if maxW == 1 {
+			return "…"
+		}
+		return s[:maxW-1] + "…"
 	}
 	if displayWidth(s) <= maxW {
 		return s
@@ -634,6 +736,7 @@ var asciiUIReplacer = strings.NewReplacer(
 	"‹", "<",
 	"›", ">",
 	"┃", "|",
+	"━", "-",
 	"▎", ">",
 	"│", "|",
 	"─", "-",

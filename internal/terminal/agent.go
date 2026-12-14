@@ -99,7 +99,7 @@ var knownAgents = []agentSpec{
 	{
 		id:       "agy",
 		name:     "Antigravity",
-		tokens:   []string{"agy", "antigravity"},
+		tokens:   []string{"agy", "antigravity", "antigravity-cli"},
 		packages: []string{"antigravity"},
 		titles:   []string{"antigravity"},
 	},

@@ -149,6 +149,10 @@ type configPaneView struct {
 	trustParent        string
 	themePreviewActive bool
 	themePresets       []config.ThemePreset
+	modifiedCount      int
+	modCountKey        string
+	searchableCache    []configItem
+	searchableKey      string
 	listRect           core.Rect
 	firstRow           int
 }
@@ -810,10 +814,18 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		hx += bw + 1
 	}
 
-	// Compute searchable items once when needed so Modified:N and global/modified
-	// lists stay consistent without rebuilding item lists multiple times per frame.
-	allSearchable := a.allSearchableSettings(v, p.ID)
-	modCount := len(filterConfigItems(allSearchable, "", true, true))
+	// Reuse cached Modified:N count and searchable items so routine navigation,
+	// theme live preview, and spinner ticks never rebuild all 14 categories or
+	// run disk stats on every frame.
+	useGlobal := v.globalSearch || (cur.kind == configPageRoot && strings.TrimSpace(cur.filter) != "") || (cur.kind == configPageRoot && v.modifiedOnly)
+	var allSearchable []configItem
+	var modCount int
+	if useGlobal {
+		allSearchable = a.cachedSearchableSettings(v, p.ID)
+		modCount = a.cachedModifiedCount(v, p.ID)
+	} else {
+		modCount = a.cachedModifiedCount(v, p.ID)
+	}
 	modLbl := fmt.Sprintf(" Modified:%d ", modCount)
 	modW := displayWidth(modLbl)
 	modSt := a.styles.Surface.Foreground(a.palette.Muted)
@@ -858,7 +870,6 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		}
 	}
 
-	useGlobal := v.globalSearch || (cur.kind == configPageRoot && strings.TrimSpace(cur.filter) != "") || (cur.kind == configPageRoot && v.modifiedOnly)
 	var visible []configItem
 	var rawPageCount int
 	if useGlobal {
@@ -1279,25 +1290,25 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 	case "up", "k":
 		if cur.selected > 0 {
 			cur.selected--
-			a.syncConfigHighlight(v, p.ID)
+			a.syncConfigHighlightWithVisible(v, visible)
 		}
 	case "down", "j", "ctrl+n":
 		if cur.selected+1 < len(visible) {
 			cur.selected++
-			a.syncConfigHighlight(v, p.ID)
+			a.syncConfigHighlightWithVisible(v, visible)
 		}
 	case "pageup", "pgup":
 		cur.selected = max(0, cur.selected-8)
-		a.syncConfigHighlight(v, p.ID)
+		a.syncConfigHighlightWithVisible(v, visible)
 	case "pagedown", "pgdn":
 		if len(visible) > 0 {
 			cur.selected = min(len(visible)-1, cur.selected+8)
-			a.syncConfigHighlight(v, p.ID)
+			a.syncConfigHighlightWithVisible(v, visible)
 		}
 	case "home":
 		cur.selected = 0
 		cur.scroll = 0
-		a.syncConfigHighlight(v, p.ID)
+		a.syncConfigHighlightWithVisible(v, visible)
 	case "g":
 		if ev.Str() == "G" {
 			if len(visible) > 0 {
@@ -1307,11 +1318,11 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			cur.selected = 0
 			cur.scroll = 0
 		}
-		a.syncConfigHighlight(v, p.ID)
+		a.syncConfigHighlightWithVisible(v, visible)
 	case "shift+g", "end":
 		if len(visible) > 0 {
 			cur.selected = len(visible) - 1
-			a.syncConfigHighlight(v, p.ID)
+			a.syncConfigHighlightWithVisible(v, visible)
 		}
 	case "enter", "right", "l", " ":
 		if len(visible) > 0 && visible[cur.selected].action != nil {
@@ -1394,6 +1405,57 @@ func (a *App) cancelConfigPaneThemePreview(paneID int) {
 	}
 }
 
+func (a *App) configCacheKey(v *configPaneView) string {
+	wsRoot := a.activeWorkspaceRoot()
+	var agKey string
+	if ag := a.activeAgent(); ag != nil {
+		snap := ag.Snapshot()
+		agKey = snap.ProviderID + "/" + snap.Model + "/" + snap.Mode + "/" + snap.ReasoningEffort
+	}
+	return fmt.Sprintf("%d|%s|%s|%t|%t|%t|%t|%t|%s|%d|%s|%s",
+		a.cfgRevision,
+		a.cfg.Theme.Name,
+		wsRoot,
+		v.harnessesDone,
+		v.skillsDone,
+		v.wsMCPDone,
+		v.secPermDone,
+		v.hookProjectScope,
+		v.remotePID,
+		len(v.remoteModels),
+		agKey,
+		a.cfg.Theme.Background,
+	)
+}
+
+func (a *App) cachedSearchableSettings(v *configPaneView, paneID int) []configItem {
+	if v == nil {
+		return a.allSearchableSettings(v, paneID)
+	}
+	key := a.configCacheKey(v)
+	if v.searchableKey == key && v.searchableCache != nil {
+		return v.searchableCache
+	}
+	items := a.allSearchableSettings(v, paneID)
+	v.searchableCache = items
+	v.searchableKey = key
+	v.modifiedCount = len(filterConfigItems(items, "", true, true))
+	v.modCountKey = key
+	return items
+}
+
+func (a *App) cachedModifiedCount(v *configPaneView, paneID int) int {
+	if v == nil {
+		return len(filterConfigItems(a.allSearchableSettings(v, paneID), "", true, true))
+	}
+	key := a.configCacheKey(v)
+	if v.modCountKey == key {
+		return v.modifiedCount
+	}
+	_ = a.cachedSearchableSettings(v, paneID)
+	return v.modifiedCount
+}
+
 func (a *App) syncConfigHighlight(v *configPaneView, paneID int) {
 	if v == nil {
 		return
@@ -1402,7 +1464,17 @@ func (a *App) syncConfigHighlight(v *configPaneView, paneID int) {
 	if !isThemeConfigPage(cur.kind) {
 		return
 	}
-	visible := a.visibleConfigItems(v, paneID)
+	a.syncConfigHighlightWithVisible(v, a.visibleConfigItems(v, paneID))
+}
+
+func (a *App) syncConfigHighlightWithVisible(v *configPaneView, visible []configItem) {
+	if v == nil {
+		return
+	}
+	cur := v.current()
+	if !isThemeConfigPage(cur.kind) {
+		return
+	}
 	if len(visible) == 0 {
 		if v.themePreviewActive {
 			v.themePreviewActive = false

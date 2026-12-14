@@ -151,15 +151,30 @@ func filterInboxMessages(newestFirst []inbox.Message, filterKind, search string)
 			}
 		}
 		if q != "" {
-			hay := strings.ToLower(fmt.Sprintf("%s %s #%d %s %s %s %s %s %s %s %s %s",
-				m.DisplayID(), m.ReplyDisplayID(), m.ID, m.PaneTag, m.From, m.To, m.Kind, m.Event, m.Title, m.Body, m.Workspace, m.FilePath))
-			if !strings.Contains(hay, q) {
+			if !inboxMatchesQuery(m, q) {
 				continue
 			}
 		}
 		out = append(out, m)
 	}
 	return out
+}
+
+func inboxMatchesQuery(m inbox.Message, lowQ string) bool {
+	if strings.Contains(strings.ToLower(m.Title), lowQ) ||
+		strings.Contains(strings.ToLower(m.Body), lowQ) ||
+		strings.Contains(strings.ToLower(m.From), lowQ) ||
+		strings.Contains(strings.ToLower(m.To), lowQ) ||
+		strings.Contains(strings.ToLower(m.Kind), lowQ) ||
+		strings.Contains(strings.ToLower(m.Event), lowQ) ||
+		strings.Contains(strings.ToLower(m.PaneTag), lowQ) ||
+		strings.Contains(strings.ToLower(m.Workspace), lowQ) ||
+		strings.Contains(strings.ToLower(m.FilePath), lowQ) ||
+		strings.Contains(strings.ToLower(m.DisplayID()), lowQ) ||
+		strings.Contains(strings.ToLower(m.ReplyDisplayID()), lowQ) {
+		return true
+	}
+	return strings.Contains(fmt.Sprintf("#%d", m.ID), lowQ)
 }
 
 func findInboxMessageByID(msgs []inbox.Message, id uint64) (inbox.Message, bool) {

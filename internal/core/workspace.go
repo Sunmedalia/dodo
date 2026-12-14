@@ -547,15 +547,17 @@ func (m *WorkspaceManager) startTerminalInspector() {
 // progress indicators after Ctrl+C interrupts or process exits.
 func (m *WorkspaceManager) RefreshTerminalStates() bool {
 	type termProbe struct {
-		pane          *Pane
-		session       *terminal.Session
-		meta          terminal.MetadataSnapshot
-		cmdRunning    bool
-		shellIdle     bool
-		lastOutputAt  time.Time
-		lastInterrupt time.Time
-		prog          terminal.ProgressInfo
-		progUpdatedAt time.Time
+		pane             *Pane
+		session          *terminal.Session
+		meta             terminal.MetadataSnapshot
+		cmdRunning       bool
+		shellIdle        bool
+		lastOutputAt     time.Time
+		lastAutoOutputAt time.Time
+		lastSubmitAt     time.Time
+		lastInterrupt    time.Time
+		prog             terminal.ProgressInfo
+		progUpdatedAt    time.Time
 	}
 
 	m.mu.RLock()
@@ -585,15 +587,17 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 				continue
 			}
 			probes = append(probes, termProbe{
-				pane:          p,
-				session:       sess,
-				meta:          meta,
-				cmdRunning:    sess.IsCommandRunning(),
-				shellIdle:     sess.IsShellIdle(),
-				lastOutputAt:  sess.LastOutputAt(),
-				lastInterrupt: sess.LastInterruptAt(),
-				prog:          sess.ProgressState(),
-				progUpdatedAt: sess.ProgressUpdatedAt(),
+				pane:             p,
+				session:          sess,
+				meta:             meta,
+				cmdRunning:       sess.IsCommandRunning(),
+				shellIdle:        sess.IsShellIdle(),
+				lastOutputAt:     sess.LastOutputAt(),
+				lastAutoOutputAt: sess.LastAutonomousOutputAt(),
+				lastSubmitAt:     sess.LastSubmitAt(),
+				lastInterrupt:    sess.LastInterruptAt(),
+				prog:             sess.ProgressState(),
+				progUpdatedAt:    sess.ProgressUpdatedAt(),
 			})
 		}
 	}
@@ -612,6 +616,9 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 			if pr.prog.State != terminal.ProgressHidden {
 				pr.session.ClearProgress()
 				changed = true
+			}
+			if !pr.lastAutoOutputAt.IsZero() {
+				pr.session.ResetAutonomousOutput()
 			}
 			if ext != nil && pr.shellIdle {
 				staleAfterExit := ext.State == "running" || ext.State == "permission" || ext.State == "idle"
@@ -641,6 +648,10 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 					pr.prog = terminal.ProgressInfo{}
 					changed = true
 				}
+				if !pr.lastAutoOutputAt.IsZero() && !pr.lastAutoOutputAt.After(pr.lastInterrupt) {
+					pr.session.ResetAutonomousOutput()
+					pr.lastAutoOutputAt = time.Time{}
+				}
 				if ext != nil && ext.State == "running" && !ext.UpdatedAt.After(pr.lastInterrupt) {
 					nextExt := *ext
 					nextExt.State = "idle"
@@ -655,14 +666,16 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 
 		// Determine whether the foreground process is actively busy/running vs
 		// an open interactive CLI agent sitting quietly at its own prompt.
+		// Use autonomous output tracking (which filters focus/blur/mouse/resize
+		// and non-submit typing echoes) instead of raw lastOutputAt.
 		progActive := pr.prog.State == terminal.ProgressIndeterminate || pr.prog.State == terminal.ProgressNormal
-		recentOutput := !pr.lastOutputAt.IsZero() && now.Sub(pr.lastOutputAt) < 2*time.Second
+		recentAutonomous := !pr.lastAutoOutputAt.IsZero() && now.Sub(pr.lastAutoOutputAt) < 2*time.Second
 		running := true
 		if insp.Agent != "" {
 			if ext != nil {
 				running = ext.State == "running"
 			} else {
-				running = progActive || recentOutput
+				running = progActive || recentAutonomous
 			}
 		}
 
