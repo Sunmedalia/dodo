@@ -326,7 +326,7 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		if allDone {
 			planH = 1
 		} else {
-			planH = min(4, len(snap.Plan)+1, inner.H-permH-composerH-4)
+			planH = min(6, len(snap.Plan)+1, inner.H-permH-composerH-4)
 		}
 	}
 	transcriptH := max(0, inner.H-composerH-permH-planH)
@@ -371,14 +371,28 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 }
 
 func (a *App) drawPlanStrip(r core.Rect, snap core.AgentSnapshot) {
+	if r.H <= 0 || r.W <= 0 || len(snap.Plan) == 0 {
+		return
+	}
 	a.fill(r, a.styles.Surface)
-	done, current := 0, 0
+	done, current, firstPending := 0, -1, -1
 	for i, pe := range snap.Plan {
-		if pe.Status == "completed" {
+		switch pe.Status {
+		case "completed":
 			done++
-		}
-		if pe.Status == "in_progress" {
+		case "in_progress":
 			current = i
+		default:
+			if firstPending < 0 {
+				firstPending = i
+			}
+		}
+	}
+	if current < 0 {
+		if firstPending >= 0 {
+			current = firstPending
+		} else {
+			current = 0
 		}
 	}
 	if done == len(snap.Plan) {
@@ -390,26 +404,52 @@ func (a *App) drawPlanStrip(r core.Rect, snap core.AgentSnapshot) {
 		return
 	}
 	a.put(r.X+1, r.Y, r.W-2, fmt.Sprintf("Progress   %d/%d", done, len(snap.Plan)), a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
+	if r.H <= 1 {
+		return
+	}
+	visible := r.H - 1
+	start := max(0, current-visible+1)
+	if maxStart := max(0, len(snap.Plan)-visible); start > maxStart {
+		start = maxStart
+	}
 	row := r.Y + 1
-	for _, pe := range snap.Plan[max(0, current-r.H+2):] {
+	for _, pe := range snap.Plan[start:] {
 		if row >= r.Y+r.H {
 			break
 		}
 		mark := "○"
-		st := a.styles.Surface.Foreground(a.palette.Muted)
+		if a.ascii {
+			mark = "-"
+		}
+		markSt := a.styles.Surface.Foreground(a.palette.Muted)
+		textSt := markSt
 		switch pe.Status {
 		case "completed":
 			mark = "✓"
-			st = a.styles.Surface.Foreground(a.palette.Success)
+			if a.ascii {
+				mark = "x"
+			}
+			markSt = a.styles.Surface.Foreground(a.palette.Success).Bold(true)
+			textSt = a.styles.Surface.Foreground(a.palette.Success)
 		case "in_progress":
-			mark = "▸"
-			st = a.styles.Surface.Foreground(a.palette.Accent).Bold(true)
+			if snap.TurnActive {
+				mark = spinnerGlyph(a.animFrame, a.ascii)
+			} else if a.ascii {
+				mark = ">"
+			} else {
+				mark = "▸"
+			}
+			markSt = a.styles.Surface.Foreground(a.palette.Accent).Bold(true)
+			textSt = markSt
 		}
-		if a.ascii {
-			mark = map[string]string{"✓": "x", "○": "-", "▸": ">"}[mark]
+		prefix := " " + mark + " "
+		pw := displayWidth(prefix)
+		if r.W > 1 {
+			a.put(r.X, row, min(r.W-1, pw), prefix, markSt)
+			if remW := r.W - 1 - pw; remW > 0 {
+				a.put(r.X+pw, row, remW, a.fit(pe.Content, remW), textSt)
+			}
 		}
-		line := fmt.Sprintf(" %s %s", mark, pe.Content)
-		a.put(r.X, row, r.W-1, a.fit(line, r.W-1), st)
 		row++
 	}
 }

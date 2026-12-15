@@ -90,12 +90,68 @@ type CheckEvidence struct {
 type verification struct {
 	remote                  bool
 	plan                    []acp.PlanEntry
+	planStaleRounds         int
 	edited, reminded        bool
 	version, repairs        int
 	result, command, reason string
 	files                   []string
 	checks                  []CheckEvidence
 	failures                map[string]string
+}
+
+func (v *verification) setPlan(entries []acp.PlanEntry) {
+	v.plan = append([]acp.PlanEntry(nil), entries...)
+	v.planStaleRounds = 0
+}
+
+func (v *verification) hasIncompletePlan() bool {
+	if len(v.plan) == 0 {
+		return false
+	}
+	for _, pe := range v.plan {
+		if pe.Status != "completed" {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *verification) planSyncReminder(mode string) string {
+	norm := strings.ToLower(strings.TrimSpace(mode))
+	if norm == "ask" || norm == "review" || !v.hasIncompletePlan() {
+		return ""
+	}
+	done := 0
+	var activeStep, nextPending string
+	for _, pe := range v.plan {
+		switch pe.Status {
+		case "completed":
+			done++
+		case "in_progress":
+			if activeStep == "" {
+				activeStep = safeUTF8Prefix(pe.Content, 80)
+			}
+		default:
+			if nextPending == "" {
+				nextPending = safeUTF8Prefix(pe.Content, 80)
+			}
+		}
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[Dodo plan] Active progress: %d/%d completed", done, len(v.plan))
+	if activeStep != "" {
+		fmt.Fprintf(&sb, "; in_progress: %q", activeStep)
+		if nextPending != "" {
+			fmt.Fprintf(&sb, "; next: %q", nextPending)
+		}
+		sb.WriteString(". If a step just finished, batch update_plan with your next tool call to mark completed steps and set the next step in_progress.")
+	} else {
+		if nextPending != "" {
+			fmt.Fprintf(&sb, "; no step is in_progress (next pending: %q)", nextPending)
+		}
+		sb.WriteString(". Batch update_plan with your next tool call to mark completed steps and set the active step in_progress.")
+	}
+	return sb.String()
 }
 
 func (v *verification) changed(diffs []tools.FileDiff) {

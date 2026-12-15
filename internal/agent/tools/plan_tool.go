@@ -17,7 +17,7 @@ func (UpdatePlanTool) Name() string   { return "update_plan" }
 func (UpdatePlanTool) Kind() string   { return "think" }
 func (UpdatePlanTool) ReadOnly() bool { return false }
 func (UpdatePlanTool) Description() string {
-	return "Update the structured task plan shown to the user. Keep exactly one step in_progress at a time and mark finished steps completed."
+	return "Maintain the live progress checklist shown to the user. Always pass the full ordered entries list (each call replaces the previous checklist). Call update_plan when starting multi-step work (first step in_progress, rest pending), again immediately at EVERY step transition (mark finished steps completed and the next step in_progress — batch update_plan with the next step's tool call so it adds no extra round-trip), and once more with all steps completed before your final reply. Never wait until the end to mark multiple steps completed at once."
 }
 func (UpdatePlanTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
@@ -25,11 +25,12 @@ func (UpdatePlanTool) Schema() json.RawMessage {
   "properties": {
     "entries": {
       "type": "array",
+      "description": "Full ordered list of plan steps. Each call replaces the entire checklist.",
       "items": {
         "type": "object",
         "properties": {
-          "content": {"type": "string"},
-          "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]},
+          "content": {"type": "string", "description": "Short imperative step description"},
+          "status": {"type": "string", "enum": ["pending", "in_progress", "completed"], "description": "Step state: mark completed immediately when done, keep one active step in_progress, rest pending"},
           "priority": {"type": "string", "enum": ["high", "medium", "low"]}
         },
         "required": ["content", "status"]
@@ -40,6 +41,17 @@ func (UpdatePlanTool) Schema() json.RawMessage {
 }`)
 }
 
+func normalizePlanStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "completed", "complete", "done", "finished":
+		return "completed"
+	case "in_progress", "in-progress", "in progress", "active", "running", "working":
+		return "in_progress"
+	default:
+		return "pending"
+	}
+}
+
 func (UpdatePlanTool) Execute(_ context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
 	var in struct {
 		Entries []acp.PlanEntry `json:"entries"`
@@ -48,16 +60,25 @@ func (UpdatePlanTool) Execute(_ context.Context, ec *ExecContext, raw json.RawMe
 		return ToolOutput{IsError: true, Text: "update_plan requires valid JSON with \"entries\" array."}
 	}
 	clean := make([]acp.PlanEntry, 0, len(in.Entries))
+	done := 0
+	var activeStep, nextPending string
 	for _, e := range in.Entries {
 		c := strings.TrimSpace(e.Content)
 		if c == "" {
 			continue
 		}
-		st := strings.ToLower(strings.TrimSpace(e.Status))
+		st := normalizePlanStatus(e.Status)
 		switch st {
-		case "pending", "in_progress", "completed":
-		default:
-			st = "pending"
+		case "completed":
+			done++
+		case "in_progress":
+			if activeStep == "" {
+				activeStep = c
+			}
+		case "pending":
+			if nextPending == "" {
+				nextPending = c
+			}
 		}
 		clean = append(clean, acp.PlanEntry{
 			Content:  c,
@@ -68,9 +89,30 @@ func (UpdatePlanTool) Execute(_ context.Context, ec *ExecContext, raw json.RawMe
 	if ec.OnPlanUpdate != nil {
 		ec.OnPlanUpdate(clean)
 	}
+	if len(clean) == 0 {
+		return ToolOutput{
+			Title: "Plan cleared",
+			Text:  "Plan cleared.",
+		}
+	}
+	if done == len(clean) {
+		return ToolOutput{
+			Title: fmt.Sprintf("Plan completed (%d/%d)", done, len(clean)),
+			Text:  fmt.Sprintf("Plan updated: %d/%d completed.", done, len(clean)),
+		}
+	}
+	var detail strings.Builder
+	fmt.Fprintf(&detail, "Plan updated: %d/%d completed", done, len(clean))
+	if activeStep != "" {
+		fmt.Fprintf(&detail, "; in_progress: %q", activeStep)
+	}
+	if nextPending != "" {
+		fmt.Fprintf(&detail, "; next: %q", nextPending)
+	}
+	detail.WriteString(". Call update_plan as soon as each step finishes (batched with the next step's tool call) to mark it completed and advance in_progress.")
 	return ToolOutput{
-		Title: fmt.Sprintf("Plan updated (%d steps)", len(clean)),
-		Text:  fmt.Sprintf("Plan updated with %d step(s).", len(clean)),
+		Title: fmt.Sprintf("Plan updated (%d/%d completed)", done, len(clean)),
+		Text:  detail.String(),
 	}
 }
 

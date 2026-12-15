@@ -44,6 +44,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 	durations := make([]time.Duration, len(calls))
 	skipped := make([]bool, len(calls))
 	bypass := strings.EqualFold(strings.TrimSpace(mode), "bypass")
+	planUpdated := false
 
 	runOne := func(i int, call llm.ContentPart) {
 		started := time.Now()
@@ -122,7 +123,8 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 				})
 			},
 			OnPlanUpdate: func(entries []acp.PlanEntry) {
-				checks.plan = append([]acp.PlanEntry{}, entries...)
+				planUpdated = true
+				checks.setPlan(entries)
 				s.emit(Event{Kind: EventPlanUpdate, TurnID: turnID, Plan: entries})
 			},
 			RecordWritten: s.cps().RecordWritten,
@@ -273,6 +275,17 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 			Text:       out.Text,
 			IsError:    out.IsError,
 		})
+	}
+	if !planUpdated && ctx.Err() == nil && !doomHalt && !s.hasSteering() && len(parts) > 0 && checks.hasIncompletePlan() {
+		checks.planStaleRounds++
+		if note := checks.planSyncReminder(mode); note != "" {
+			last := &parts[len(parts)-1]
+			if strings.TrimSpace(last.Text) != "" {
+				last.Text += "\n\n" + note
+			} else {
+				last.Text = note
+			}
+		}
 	}
 	return parts, doomHalt, doomNotice, edited
 }

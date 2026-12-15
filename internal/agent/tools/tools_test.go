@@ -330,3 +330,43 @@ func TestBashRejectedApprovalNeverReachesHost(t *testing.T) {
 		t.Fatalf("medium command should run in auto mode: out=%+v ran=%q", out, host.ran)
 	}
 }
+
+func TestUpdatePlanNormalizesStatusesAndEchoesProgress(t *testing.T) {
+	var got []acp.PlanEntry
+	ec := &ExecContext{
+		OnPlanUpdate: func(entries []acp.PlanEntry) {
+			got = append([]acp.PlanEntry(nil), entries...)
+		},
+	}
+
+	out := (UpdatePlanTool{}).Execute(context.Background(), ec, json.RawMessage(`{
+		"entries": [
+			{"content": "Inspect code", "status": "done"},
+			{"content": "Apply fix", "status": "in-progress"},
+			{"content": "Run tests", "status": "todo"}
+		]
+	}`))
+	if out.IsError {
+		t.Fatalf("unexpected error: %+v", out)
+	}
+	if len(got) != 3 || got[0].Status != "completed" || got[1].Status != "in_progress" || got[2].Status != "pending" {
+		t.Fatalf("unexpected normalized entries: %+v", got)
+	}
+	if out.Title != "Plan updated (1/3 completed)" {
+		t.Fatalf("unexpected title: %q", out.Title)
+	}
+	if !strings.Contains(out.Text, "1/3 completed") || !strings.Contains(out.Text, `"Apply fix"`) || !strings.Contains(out.Text, `"Run tests"`) {
+		t.Fatalf("expected progress echo in output text, got: %q", out.Text)
+	}
+
+	doneOut := (UpdatePlanTool{}).Execute(context.Background(), ec, json.RawMessage(`{
+		"entries": [
+			{"content": "Inspect code", "status": "completed"},
+			{"content": "Apply fix", "status": "finished"},
+			{"content": "Run tests", "status": "complete"}
+		]
+	}`))
+	if doneOut.Title != "Plan completed (3/3)" || doneOut.Text != "Plan updated: 3/3 completed." {
+		t.Fatalf("unexpected completed output: %+v", doneOut)
+	}
+}
