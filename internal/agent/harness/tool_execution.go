@@ -277,13 +277,27 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 		})
 	}
 	if !planUpdated && ctx.Err() == nil && !doomHalt && !s.hasSteering() && len(parts) > 0 && checks.hasIncompletePlan() {
-		checks.planStaleRounds++
-		if note := checks.planSyncReminder(mode); note != "" {
-			last := &parts[len(parts)-1]
-			if strings.TrimSpace(last.Text) != "" {
-				last.Text += "\n\n" + note
-			} else {
-				last.Text = note
+		targetIdx := -1
+		for i := len(parts) - 1; i >= 0; i-- {
+			if parts[i].IsError {
+				continue
+			}
+			if targetIdx < 0 {
+				targetIdx = i
+			}
+			if parts[i].ToolName != "spawn_subagent" {
+				targetIdx = i
+				break
+			}
+		}
+		if targetIdx >= 0 && checks.shouldRemindPlanSync(edited) {
+			if note := checks.planSyncReminder(mode); note != "" {
+				target := &parts[targetIdx]
+				if strings.TrimSpace(target.Text) != "" {
+					target.Text += "\n\n" + note
+				} else {
+					target.Text = note
+				}
 			}
 		}
 	}

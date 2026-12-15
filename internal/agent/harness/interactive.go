@@ -116,6 +116,14 @@ func (v *verification) hasIncompletePlan() bool {
 	return false
 }
 
+func (v *verification) shouldRemindPlanSync(stepEdited bool) bool {
+	if !v.hasIncompletePlan() {
+		return false
+	}
+	v.planStaleRounds++
+	return stepEdited || v.planStaleRounds%2 == 1
+}
+
 func (v *verification) planSyncReminder(mode string) string {
 	norm := strings.ToLower(strings.TrimSpace(mode))
 	if norm == "ask" || norm == "review" || !v.hasIncompletePlan() {
@@ -138,7 +146,7 @@ func (v *verification) planSyncReminder(mode string) string {
 		}
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "[Dodo plan] Active progress: %d/%d completed", done, len(v.plan))
+	fmt.Fprintf(&sb, "%s Active progress: %d/%d completed", planReminderPrefix, done, len(v.plan))
 	if activeStep != "" {
 		fmt.Fprintf(&sb, "; in_progress: %q", activeStep)
 		if nextPending != "" {

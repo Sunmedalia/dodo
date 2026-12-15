@@ -361,12 +361,26 @@ func TestUpdatePlanNormalizesStatusesAndEchoesProgress(t *testing.T) {
 
 	doneOut := (UpdatePlanTool{}).Execute(context.Background(), ec, json.RawMessage(`{
 		"entries": [
-			{"content": "Inspect code", "status": "completed"},
-			{"content": "Apply fix", "status": "finished"},
+			{"content": "Inspect\ncode", "status": "completed"},
+			{"content": "Apply\tfix", "status": "finished"},
 			{"content": "Run tests", "status": "complete"}
 		]
 	}`))
 	if doneOut.Title != "Plan completed (3/3)" || doneOut.Text != "Plan updated: 3/3 completed." {
 		t.Fatalf("unexpected completed output: %+v", doneOut)
+	}
+	if got[0].Content != "Inspect code" || got[1].Content != "Apply fix" {
+		t.Fatalf("expected embedded whitespace collapsed, got: %+v", got)
+	}
+
+	// Missing "entries" must error without clearing existing plan.
+	called := false
+	ec.OnPlanUpdate = func([]acp.PlanEntry) { called = true }
+	if errOut := (UpdatePlanTool{}).Execute(context.Background(), ec, json.RawMessage(`{}`)); !errOut.IsError || called {
+		t.Fatalf("expected error without calling OnPlanUpdate on missing entries, got out=%+v called=%v", errOut, called)
+	}
+	// Explicit empty array clears the plan.
+	if clearOut := (UpdatePlanTool{}).Execute(context.Background(), ec, json.RawMessage(`{"entries":[]}`)); clearOut.IsError || !called || clearOut.Title != "Plan cleared" {
+		t.Fatalf("expected explicit empty entries to clear plan, got out=%+v called=%v", clearOut, called)
 	}
 }

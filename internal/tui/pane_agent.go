@@ -400,10 +400,16 @@ func (a *App) drawPlanStrip(r core.Rect, snap core.AgentSnapshot) {
 		if a.ascii {
 			mark = "x"
 		}
-		a.put(r.X+1, r.Y, r.W-2, fmt.Sprintf("%s Progress  %d/%d completed", mark, done, len(snap.Plan)), a.styles.Surface.Foreground(a.palette.Success).Bold(true))
+		if r.W > 2 {
+			hdr := fmt.Sprintf("%s Progress  %d/%d completed", mark, done, len(snap.Plan))
+			a.put(r.X+1, r.Y, r.W-2, a.fit(hdr, r.W-2), a.styles.Surface.Foreground(a.palette.Success).Bold(true))
+		}
 		return
 	}
-	a.put(r.X+1, r.Y, r.W-2, fmt.Sprintf("Progress   %d/%d", done, len(snap.Plan)), a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
+	if r.W > 2 {
+		hdr := fmt.Sprintf("Progress   %d/%d", done, len(snap.Plan))
+		a.put(r.X+1, r.Y, r.W-2, a.fit(hdr, r.W-2), a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
+	}
 	if r.H <= 1 {
 		return
 	}
@@ -447,7 +453,8 @@ func (a *App) drawPlanStrip(r core.Rect, snap core.AgentSnapshot) {
 		if r.W > 1 {
 			a.put(r.X, row, min(r.W-1, pw), prefix, markSt)
 			if remW := r.W - 1 - pw; remW > 0 {
-				a.put(r.X+pw, row, remW, a.fit(pe.Content, remW), textSt)
+				content := strings.Join(strings.Fields(pe.Content), " ")
+				a.put(r.X+pw, row, remW, a.fit(content, remW), textSt)
 			}
 		}
 		row++

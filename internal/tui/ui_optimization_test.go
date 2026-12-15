@@ -1169,4 +1169,19 @@ func TestDrawPlanStripHighlightsCompletedAndActiveSteps(t *testing.T) {
 	if !strings.Contains(screenText(scr), "✓ Progress  2/2 completed") {
 		t.Fatalf("expected collapsed completed summary, got:\n%s", screenText(scr))
 	}
+
+	// 4. Narrow rect and multiline step content must render safely on one line without panicking.
+	scr.Clear()
+	snapWeird := core.AgentSnapshot{
+		TurnActive: false,
+		Plan: []acp.PlanEntry{
+			{Content: "First\nline", Status: "in_progress"},
+		},
+	}
+	app.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 2, H: 2}, snapWeird)
+	app.drawPlanStrip(core.Rect{X: 0, Y: 2, W: 30, H: 2}, snapWeird)
+	scr.Show()
+	if !strings.Contains(screenText(scr), "▸ First line") {
+		t.Fatalf("expected multiline plan content collapsed to single line, got:\n%s", screenText(scr))
+	}
 }

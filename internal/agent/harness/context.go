@@ -209,8 +209,21 @@ Core Operating Rules:
 	}
 }
 
+const planReminderPrefix = "[Dodo plan]"
+
+func stripPlanSyncReminder(text string) string {
+	if idx := strings.LastIndex(text, "\n\n"+planReminderPrefix); idx >= 0 {
+		return text[:idx]
+	}
+	if strings.HasPrefix(text, planReminderPrefix) {
+		return ""
+	}
+	return text
+}
+
 func prunedResult(p llm.ContentPart, prior []llm.Message) string {
-	preview := safeUTF8Prefix(p.Text, 240)
+	body := stripPlanSyncReminder(p.Text)
+	preview := safeUTF8Prefix(body, 240)
 	var hint string
 	switch p.ToolName {
 	case "Read", "Edit", "MultiEdit", "Write":
@@ -233,20 +246,20 @@ func prunedResult(p llm.ContentPart, prior []llm.Message) string {
 			}
 		}
 	case "Bash":
-		preview = safeUTF8Prefix(p.Text, 120) + "\n...\n" + safeUTF8Suffix(p.Text, 360)
+		preview = safeUTF8Prefix(body, 120) + "\n...\n" + safeUTF8Suffix(body, 360)
 	case "Grep", "Glob":
-		preview = safeUTF8Prefix(p.Text, 320) + "\n...\n" + safeUTF8Suffix(p.Text, 100)
+		preview = safeUTF8Prefix(body, 320) + "\n...\n" + safeUTF8Suffix(body, 100)
 	case "spawn_subagent":
 		var result SubagentResult
-		if json.Unmarshal([]byte(p.Text), &result) == nil {
+		if json.Unmarshal([]byte(body), &result) == nil {
 			preview = result.Status + " " + result.StopReason + "\n" + safeUTF8Prefix(result.Report, 360)
 		}
 	default:
 		if p.IsError {
-			preview += "\n" + safeUTF8Suffix(p.Text, 160)
+			preview += "\n" + safeUTF8Suffix(body, 160)
 		}
 	}
-	return fmt.Sprintf("%s\n... [pruned %s output: %d bytes total, sha256=%x %s]", preview, p.ToolName, len(p.Text), sha256.Sum256([]byte(p.Text)), hint)
+	return fmt.Sprintf("%s\n... [pruned %s output: %d bytes total, sha256=%x %s]", preview, p.ToolName, len(body), sha256.Sum256([]byte(body)), hint)
 }
 
 // MicroCompactUpTo applies pressure-gated non-destructive pruning on a copy of

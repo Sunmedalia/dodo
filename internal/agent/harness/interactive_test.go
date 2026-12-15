@@ -207,3 +207,87 @@ func TestPlanSyncReminderOnStaleToolBatch(t *testing.T) {
 		t.Fatalf("expected 3 incremental EventPlanUpdate events, got %d", planUpdates)
 	}
 }
+
+func TestPlanSyncReminderThrottlingErrorsAndPruning(t *testing.T) {
+	// 1. Pruned results must strip trailing [Dodo plan] so JSON & command tails stay intact.
+	subJSON := `{"status":"completed","stopReason":"end_turn","report":"found root cause in handler.go"}`
+	subPruned := prunedResult(llm.ContentPart{
+		Type:     "tool_result",
+		ToolName: "spawn_subagent",
+		Text:     subJSON + "\n\n" + planReminderPrefix + " Active progress: 0/2 completed.",
+	}, nil)
+	if !strings.Contains(subPruned, "completed end_turn\nfound root cause in handler.go") {
+		t.Fatalf("expected spawn_subagent JSON parsed cleanly despite plan reminder, got: %q", subPruned)
+	}
+	bashPruned := prunedResult(llm.ContentPart{
+		Type:     "tool_result",
+		ToolName: "Bash",
+		Text:     strings.Repeat("build line\n", 40) + "REAL_TEST_TAIL_MARKER\n\n" + planReminderPrefix + " Active progress: 0/2 completed.",
+	}, nil)
+	if !strings.Contains(bashPruned, "REAL_TEST_TAIL_MARKER") || strings.Contains(bashPruned, planReminderPrefix) {
+		t.Fatalf("expected Bash pruned tail to preserve real command tail, got: %q", bashPruned)
+	}
+
+	// 2. Failed-only batches do not nudge, and consecutive stale non-edit batches throttle every 2 rounds.
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("hello\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &funcProvider{fn: func(i int, req llm.StreamRequest) (string, []llm.ContentPart) {
+		switch i {
+		case 0:
+			return "", []llm.ContentPart{
+				toolCall("p1", "update_plan", `{"entries":[{"content":"Read","status":"in_progress"},{"content":"Edit","status":"pending"}]}`),
+			}
+		case 1:
+			// Failed-only tool batch: must NOT trigger reminder.
+			return "", []llm.ContentPart{
+				toolCall("bad", "Read", `{"file_path":"missing.txt"}`),
+			}
+		case 2:
+			last := req.Messages[len(req.Messages)-1].Parts[0].Text
+			if strings.Contains(last, planReminderPrefix) {
+				t.Fatalf("failed-only batch should not receive plan reminder: %q", last)
+			}
+			// Stale round 1 (success): SHOULD remind.
+			return "", []llm.ContentPart{
+				toolCall("r1", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 3:
+			last := req.Messages[len(req.Messages)-1].Parts[0].Text
+			if !strings.Contains(last, planReminderPrefix) {
+				t.Fatalf("stale round 1 should receive plan reminder: %q", last)
+			}
+			// Stale round 2 (read-only): throttled, should NOT spam reminder.
+			return "", []llm.ContentPart{
+				toolCall("r2", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 4:
+			last := req.Messages[len(req.Messages)-1].Parts[0].Text
+			if strings.Contains(last, planReminderPrefix) {
+				t.Fatalf("stale round 2 without edit should be throttled: %q", last)
+			}
+			return "done", nil
+		default:
+			t.Fatalf("unexpected llm call %d", i)
+			return "", nil
+		}
+	}}
+	s, err := NewSession(Options{
+		Interactive:   true,
+		Provider:      p,
+		ProviderID:    "mock",
+		Model:         "demo",
+		SessionDir:    t.TempDir(),
+		CheckpointDir: t.TempDir(),
+		Host:          agent.NewLocalHostEnv(root, false, true),
+		Config:        config.DefaultNativeAgentConfig(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Prompt(context.Background(), "work", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}

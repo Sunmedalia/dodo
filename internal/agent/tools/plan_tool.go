@@ -56,14 +56,14 @@ func (UpdatePlanTool) Execute(_ context.Context, ec *ExecContext, raw json.RawMe
 	var in struct {
 		Entries []acp.PlanEntry `json:"entries"`
 	}
-	if err := json.Unmarshal(raw, &in); err != nil {
+	if err := json.Unmarshal(raw, &in); err != nil || in.Entries == nil {
 		return ToolOutput{IsError: true, Text: "update_plan requires valid JSON with \"entries\" array."}
 	}
 	clean := make([]acp.PlanEntry, 0, len(in.Entries))
 	done := 0
 	var activeStep, nextPending string
 	for _, e := range in.Entries {
-		c := strings.TrimSpace(e.Content)
+		c := strings.Join(strings.Fields(e.Content), " ")
 		if c == "" {
 			continue
 		}
@@ -86,7 +86,7 @@ func (UpdatePlanTool) Execute(_ context.Context, ec *ExecContext, raw json.RawMe
 			Status:   st,
 		})
 	}
-	if ec.OnPlanUpdate != nil {
+	if ec != nil && ec.OnPlanUpdate != nil {
 		ec.OnPlanUpdate(clean)
 	}
 	if len(clean) == 0 {
