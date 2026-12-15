@@ -346,10 +346,14 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			}
 		}
 		v.cursorHidden = tab.Session.VT.CursorHidden()
+		// Track the VT cursor position even while hidden: TUI agents (Qwen
+		// Code, Claude Code, Gemini CLI, ...) hide the real cursor and draw
+		// their own caret, but the host terminal's IME still anchors its
+		// composition / candidate window at the (hidden) cursor cell.
+		pos := tab.Session.VT.CursorPosition()
+		v.cursorX = pos.X
+		v.cursorY = pos.Y
 		if !v.cursorHidden {
-			pos := tab.Session.VT.CursorPosition()
-			v.cursorX = pos.X
-			v.cursorY = pos.Y
 			vtStyle, blink := tab.Session.VT.CursorStyle()
 			v.cursorStyle = vtCursorStyleToTcell(vtStyle, blink)
 			curColor := a.defaultCursorColor()
@@ -440,10 +444,14 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		a.put(inner.X, barY, inner.W, fitLabel(barText, inner.W), barSt)
 	}
 
-	if focused && !v.isActive() && scrollZero && a.modal == nil && !v.cursorHidden {
+	if focused && !v.isActive() && scrollZero && a.modal == nil {
 		if v.cursorX >= 0 && v.cursorX < inner.W && v.cursorY >= 0 && v.cursorY < h {
-			a.screen.SetCursorStyle(v.cursorStyle, v.cursorColor)
-			a.screen.ShowCursor(inner.X+v.cursorX, y+v.cursorY)
+			if v.cursorHidden {
+				a.setIMEAnchor(inner.X+v.cursorX, y+v.cursorY)
+			} else {
+				a.screen.SetCursorStyle(v.cursorStyle, v.cursorColor)
+				a.screen.ShowCursor(inner.X+v.cursorX, y+v.cursorY)
+			}
 		}
 	}
 }

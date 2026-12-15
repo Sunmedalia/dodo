@@ -57,6 +57,8 @@ var knownKeyActions = map[string]bool{
 	"workbench.rename_workspace": true,
 	"workbench.jump_permission":  true,
 	"workbench.open_inbox":       true,
+	"workbench.fit_size":         true,
+	"workbench.detach_others":    true,
 	"workbench.workspace_1":      true,
 	"workbench.workspace_2":      true,
 	"workbench.workspace_3":      true,
@@ -276,6 +278,8 @@ func defaultKeySpecs() []defaultKeySpec {
 		{"ctrl+space>[", "terminal.copy_mode", scopeGlobal},
 		{"ctrl+space>/", "terminal.copy_search", scopeGlobal},
 		{"ctrl+space>u", "terminal.quick_hints", scopeGlobal},
+		{"ctrl+space>shift+f", "workbench.fit_size", scopeGlobal},
+		{"ctrl+space>shift+d", "workbench.detach_others", scopeGlobal},
 	}
 	for i := 1; i <= 9; i++ {
 		digit := fmt.Sprintf("%d", i)
@@ -719,6 +723,12 @@ func (a *App) executeKeyAction(action string) bool {
 		return true
 	case "workbench.command_palette":
 		a.openCommandPalette()
+		return true
+	case "workbench.fit_size":
+		a.fitSizeToThisTerminal()
+		return true
+	case "workbench.detach_others":
+		a.detachOtherTerminals()
 		return true
 	case "workbench.quick_open":
 		a.openQuickOpenModal()

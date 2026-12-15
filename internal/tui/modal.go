@@ -1075,6 +1075,12 @@ func (a *App) openCommandPalette() {
 		ModalItem{Label: "Popup: Run Command in Floating Window…", Detail: "Launch lazygit/htop/command in temporary popup", Action: func() {
 			a.openRunPopupPrompt()
 		}},
+		ModalItem{Label: "Multi-Client: Fit Size to This Terminal", Detail: "Pin the shared viewport to this terminal's size (run again to unpin)", Badge: a.shortcutBadge("workbench.fit_size", "Ctrl+Space Shift+F"), Action: func() {
+			a.fitSizeToThisTerminal()
+		}},
+		ModalItem{Label: "Multi-Client: Detach Other Terminals", Detail: "Disconnect every other attached terminal (stale clients included)", Badge: a.shortcutBadge("workbench.detach_others", "Ctrl+Space Shift+D"), Action: func() {
+			a.detachOtherTerminals()
+		}},
 		ModalItem{Label: "Multi-Client: Toggle Window Size Policy", Detail: fmt.Sprintf("Switch smallest / latest (current: %s)", a.cfg.WindowSizePolicy), Action: func() {
 			a.toggleWindowSizePolicy()
 		}},

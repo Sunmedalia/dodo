@@ -174,6 +174,7 @@ type App struct {
 	cfg                  config.Config
 	screen               renderSurface
 	rawScreen            tcell.Screen // non-nil only in standalone mode
+	imeAnchor            imeAnchor    // hidden-cursor IME anchor for the current frame
 	colorSource          terminalColorSource
 	daemon               *daemon.Server
 	headless             bool
@@ -320,6 +321,9 @@ type App struct {
 	preserveSnapshotOnExit atomic.Bool
 	loopRunning            atomic.Bool
 	detachReq              bool
+	detachOthersKeepID     uint64 // non-zero: detach every client except this one
+	attachPrompt           *Modal // mirror-mode "other terminals attached" prompt
+	attachPromptClientID   uint64 // client the attach prompt belongs to
 
 	bgMu     sync.Mutex
 	bgClosed bool
@@ -359,7 +363,7 @@ func New(opts AppOptions) *App {
 	a := &App{
 		mgr:                  opts.Manager,
 		cfg:                  cfg,
-		screen:               opts.Screen,
+		screen:               newStandaloneScreen(opts.Screen),
 		rawScreen:            opts.Screen,
 		daemon:               opts.Daemon,
 		headless:             opts.Headless,
@@ -1730,7 +1734,7 @@ func (a *App) Run(ctx context.Context) error {
 		scr.EnablePaste()
 		scr.EnableFocus()
 		a.rawScreen = scr
-		a.screen = scr
+		a.screen = newStandaloneScreen(scr)
 		defer scr.Fini()
 	}
 
@@ -2187,6 +2191,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		if n := a.mirror.count(); n > 1 {
 			vw, vh := a.mirror.Size()
 			a.Toast(fmt.Sprintf("Terminal attached (%d synced · %dx%d)", n, vw, vh))
+			a.promptAttachSizeConflict(c)
 		}
 	}
 
@@ -2381,6 +2386,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			return true, true
 		}
 		a.mirror.setLastActive(ce.clientID)
+		if !a.isIndependentMultiClient() {
+			a.dismissAttachPromptForOtherClient(ce.clientID, ce.ev)
+		}
 		a.activeClientID = ce.clientID
 		a.lastActiveClientID = ce.clientID
 		var evDirty bool
@@ -2395,6 +2403,23 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		a.activeClientID = 0
 		if a.quitFlag.Load() {
 			return false, false
+		}
+		if keepID := a.detachOthersKeepID; keepID != 0 {
+			a.detachOthersKeepID = 0
+			var others []uint64
+			for _, oc := range a.mirror.clients {
+				if oc.id != keepID {
+					others = append(others, oc.id)
+				}
+			}
+			for _, id := range others {
+				detachClient(id, daemon.DetachTakeover)
+			}
+			if n := len(others); n > 0 {
+				vw, vh := a.mirror.Size()
+				a.Toast(fmt.Sprintf("Detached %d other terminal(s) · %dx%d", n, vw, vh))
+			}
+			evDirty = true
 		}
 		if a.detachReq {
 			a.detachReq = false
@@ -2608,6 +2633,10 @@ func (a *App) Draw() {
 	a.screen.Fill(' ', a.styles.Base)
 	a.screen.HideCursor()
 	a.screen.SetCursorStyle(tcell.CursorStyleDefault, a.defaultCursorColor())
+	a.imeAnchor = imeAnchor{}
+	if s, ok := a.screen.(imeAnchorSurface); ok {
+		s.setIMEAnchor(imeAnchor{})
+	}
 
 	if w < 28 || h < 8 {
 		msg := "◆ dodo — enlarge terminal"
@@ -2682,6 +2711,9 @@ func (a *App) Draw() {
 		a.drawFormModal(w, h)
 	}
 
+	if s, ok := a.screen.(imeAnchorSurface); ok {
+		s.setIMEAnchor(a.imeAnchor)
+	}
 	a.screen.Show()
 	a.pruneClosedPaneViews()
 }

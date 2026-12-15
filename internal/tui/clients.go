@@ -69,6 +69,7 @@ type frameSnapshot struct {
 	cursorY       int
 	cursorStyle   tcell.CursorStyle
 	cursorColors  []tcell.Color
+	imeAnchor     imeAnchor
 }
 
 type clientCtrlKind uint8
@@ -286,8 +287,12 @@ func (c *attachedClient) renderLoop() {
 			if snap != nil {
 				previous = renderFrame(c.screen, snap, previous, needSync)
 			} else if needSync && c.screen != nil {
-				previous = nil
 				c.screen.Sync()
+				if previous != nil && !previous.cursorVisible {
+					w, h := c.screen.Size()
+					placeHiddenCursor(c.screen, previous.imeAnchor, min(w, previous.viewW), min(h, previous.viewH))
+				}
+				previous = nil
 			}
 
 			c.mailMu.Lock()
@@ -360,7 +365,7 @@ func renderFrame(scr tcell.Screen, snap, prev *frameSnapshot, forceSync bool) *f
 	// Non-destructive viewport overflow hint when a smaller terminal is watching
 	// under windowSizePolicy="latest".
 	if (cw < snap.viewW || ch < snap.viewH) && ch >= 1 {
-		hint := fmt.Sprintf(" viewport %dx%d < active %dx%d (press key to resize) ", cw, ch, snap.viewW, snap.viewH)
+		hint := fmt.Sprintf(" viewport %dx%d < active %dx%d (Ctrl+Space Shift+F: fit to this terminal) ", cw, ch, snap.viewW, snap.viewH)
 		scr.FillArea(0, ch-1, cw, 1, ' ', snap.mutedStyle)
 		putRawOnScreen(scr, 0, ch-1, cw, fitLabel(hint, cw), snap.mutedStyle)
 	}
@@ -376,6 +381,9 @@ func renderFrame(scr tcell.Screen, snap, prev *frameSnapshot, forceSync bool) *f
 		scr.Sync()
 	} else {
 		scr.Show()
+	}
+	if !snap.cursorVisible {
+		placeHiddenCursor(scr, snap.imeAnchor, drawW, drawH)
 	}
 	if exact {
 		return snap
@@ -436,6 +444,10 @@ type mirrorScreen struct {
 	viewH        int
 	policy       string // "smallest" (default) | "latest"
 	lastActiveID uint64
+	// pinnedID, when non-zero, overrides policy: the shared viewport follows
+	// that client's terminal size ("Fit Size to This Terminal"), so a stale
+	// smaller client left attached elsewhere cannot shrink everyone.
+	pinnedID uint64
 
 	marginStyle tcell.Style
 	borderStyle tcell.Style
@@ -451,7 +463,12 @@ type mirrorScreen struct {
 	cursorY       int
 	cursorStyle   tcell.CursorStyle
 	cursorColors  []tcell.Color
+	imeAnchor     imeAnchor
 }
+
+var _ imeAnchorSurface = (*mirrorScreen)(nil)
+
+func (m *mirrorScreen) setIMEAnchor(anchor imeAnchor) { m.imeAnchor = anchor }
 
 func newMirrorScreen() *mirrorScreen {
 	return &mirrorScreen{
@@ -468,6 +485,7 @@ func (m *mirrorScreen) setPolicy(policy string) bool {
 		return false
 	}
 	m.policy = policy
+	m.pinnedID = 0
 	return m.recomputeSize()
 }
 
@@ -480,6 +498,32 @@ func (m *mirrorScreen) setLastActive(id uint64) bool {
 		return m.recomputeSize()
 	}
 	return false
+}
+
+// pinSize makes the shared viewport follow client id's terminal size
+// regardless of policy (id == 0 clears the pin). It reports whether the
+// viewport size changed.
+func (m *mirrorScreen) pinSize(id uint64) bool {
+	if id != 0 && m.find(id) == nil {
+		return false
+	}
+	m.pinnedID = id
+	return m.recomputeSize()
+}
+
+func (m *mirrorScreen) effectivePolicyLabel() string {
+	if m.pinnedClient() != nil {
+		return "pinned"
+	}
+	return m.policy
+}
+
+// pinnedClient returns the client the viewport is pinned to, or nil.
+func (m *mirrorScreen) pinnedClient() *attachedClient {
+	if m.pinnedID == 0 {
+		return nil
+	}
+	return m.find(m.pinnedID)
 }
 
 func (m *mirrorScreen) setTheme(marginSt, borderSt, mutedSt tcell.Style, ascii bool) {
@@ -545,6 +589,9 @@ func (m *mirrorScreen) remove(id uint64) (*attachedClient, bool) {
 	for i, c := range m.clients {
 		if c.id == id {
 			m.clients = append(m.clients[:i], m.clients[i+1:]...)
+			if m.pinnedID == id {
+				m.pinnedID = 0
+			}
 			if m.lastActiveID == id {
 				if len(m.clients) > 0 {
 					m.lastActiveID = m.clients[len(m.clients)-1].id
@@ -563,6 +610,7 @@ func (m *mirrorScreen) takeAll() []*attachedClient {
 	m.clients = nil
 	m.viewW, m.viewH = 0, 0
 	m.lastActiveID = 0
+	m.pinnedID = 0
 	m.cells = nil
 	return all
 }
@@ -600,7 +648,9 @@ func (m *mirrorScreen) recomputeSize() bool {
 	}
 
 	var targetW, targetH int
-	if m.policy == "latest" {
+	if pinned := m.pinnedClient(); pinned != nil {
+		targetW, targetH = pinned.width, pinned.height
+	} else if m.policy == "latest" {
 		active := m.find(m.lastActiveID)
 		if active == nil {
 			active = m.clients[len(m.clients)-1]
@@ -652,7 +702,7 @@ func (m *mirrorScreen) Fill(ch rune, style tcell.Style) {
 			viewW:       m.viewW,
 			viewH:       m.viewH,
 			clientCount: n,
-			policyLabel: m.policy,
+			policyLabel: m.effectivePolicyLabel(),
 			marginStyle: m.marginStyle,
 			borderStyle: m.borderStyle,
 			mutedStyle:  m.mutedStyle,
@@ -821,7 +871,7 @@ func (m *mirrorScreen) buildSnapshot() *frameSnapshot {
 		viewW:         m.viewW,
 		viewH:         m.viewH,
 		clientCount:   len(m.clients),
-		policyLabel:   m.policy,
+		policyLabel:   m.effectivePolicyLabel(),
 		fillRune:      m.fillRune,
 		fillStyle:     m.fillStyle,
 		marginStyle:   m.marginStyle,
@@ -834,6 +884,7 @@ func (m *mirrorScreen) buildSnapshot() *frameSnapshot {
 		cursorY:       m.cursorY,
 		cursorStyle:   m.cursorStyle,
 		cursorColors:  colorsCopy,
+		imeAnchor:     m.imeAnchor,
 	}
 }
 
@@ -854,6 +905,9 @@ func (m *mirrorScreen) present(forceSync bool) {
 			c.screen.Sync()
 		} else {
 			c.screen.Show()
+		}
+		if !m.cursorVisible {
+			placeHiddenCursor(c.screen, m.imeAnchor, min(c.width, m.viewW), min(c.height, m.viewH))
 		}
 	}
 }
@@ -1026,6 +1080,11 @@ func (a *App) detachNoticeText(reason string, remaining int) string {
 			return fmt.Sprintf("Detached from %s (still running in background for %s). Reattach with 'dodo', inspect with 'dodo --list-daemons', stop with 'dodo --kill-daemon'.", label, root)
 		}
 		return fmt.Sprintf("Detached from %s (still running in background). Reattach with 'dodo', inspect with 'dodo --list-daemons', stop with 'dodo --kill-daemon'.", label)
+	case daemon.DetachTakeover:
+		if root != "" {
+			return fmt.Sprintf("Detached from %s (%s) by another terminal (Detach Other Terminals). Reattach with 'dodo'.", label, root)
+		}
+		return fmt.Sprintf("Detached from %s by another terminal (Detach Other Terminals). Reattach with 'dodo'.", label)
 	case daemon.DetachShutdown:
 		if id != "" && root != "" {
 			return fmt.Sprintf("Dodo daemon %s stopped (%s).", id, root)

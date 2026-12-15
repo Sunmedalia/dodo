@@ -31,9 +31,15 @@ type clientFrameSurface struct {
 	cursorY       int
 	cursorStyle   tcell.CursorStyle
 	cursorColors  []tcell.Color
+	imeAnchor     imeAnchor
 }
 
-var _ renderSurface = (*clientFrameSurface)(nil)
+var (
+	_ renderSurface    = (*clientFrameSurface)(nil)
+	_ imeAnchorSurface = (*clientFrameSurface)(nil)
+)
+
+func (s *clientFrameSurface) setIMEAnchor(anchor imeAnchor) { s.imeAnchor = anchor }
 
 func newClientFrameSurface(c *attachedClient) *clientFrameSurface {
 	return &clientFrameSurface{
@@ -193,6 +199,7 @@ func (s *clientFrameSurface) present(forceSync bool) {
 		cursorY:       s.cursorY,
 		cursorStyle:   s.cursorStyle,
 		cursorColors:  colorsCopy,
+		imeAnchor:     s.imeAnchor,
 	}
 	if s.client.asyncRender {
 		s.client.enqueueFrame(snap, forceSync)
@@ -299,6 +306,13 @@ func (a *App) computeGroupViewport(target *attachedClient) (viewW, viewH, groupC
 	}
 	if len(peers) <= 1 {
 		return max(1, target.width), max(1, target.height), 1
+	}
+	if pinned := a.mirror.pinnedClient(); pinned != nil {
+		for _, p := range peers {
+			if p == pinned {
+				return max(1, p.width), max(1, p.height), len(peers)
+			}
+		}
 	}
 	if a.cfg.WindowSizePolicy == "latest" {
 		for _, p := range peers {
@@ -475,6 +489,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	policy := a.cfg.WindowSizePolicy
 	if groupCount <= 1 {
 		policy = "independent"
+	} else if a.mirror.pinnedClient() != nil {
+		policy = "pinned"
 	}
 	cv.surface.configure(vw, vh, groupCount, policy, a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), c.ascii)
 

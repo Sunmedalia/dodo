@@ -230,3 +230,155 @@ func (a *App) toggleWindowSizePolicy() {
 	}
 	a.Toast("Multi-client windowSizePolicy: " + next)
 }
+
+// fitSizeToThisTerminal pins the shared viewport to the invoking terminal's
+// size so a stale (smaller) client still attached elsewhere no longer shrinks
+// the workbench. Invoking it again from the pinned terminal restores the
+// configured windowSizePolicy.
+func (a *App) fitSizeToThisTerminal() {
+	if a.mirror == nil {
+		a.Toast("Fit size: only available when attached to a daemon")
+		return
+	}
+	id := a.invokingClientID()
+	if a.mirror.find(id) == nil {
+		a.Toast("Fit size: no active terminal")
+		return
+	}
+	if a.mirror.pinnedID == id {
+		a.mirror.pinSize(0)
+		a.resyncAllClients()
+		vw, vh := a.mirror.Size()
+		a.Toast(fmt.Sprintf("Size unpinned · %dx%d (%s)", vw, vh, a.mirror.policy))
+		return
+	}
+	a.fitSizeToClient(id)
+}
+
+// fitSizeToClient pins the shared viewport to client id's terminal size.
+func (a *App) fitSizeToClient(id uint64) {
+	if a.mirror == nil || a.mirror.find(id) == nil {
+		a.Toast("Fit size: terminal is no longer attached")
+		return
+	}
+	a.mirror.pinSize(id)
+	a.resyncAllClients()
+	vw, vh := a.mirror.Size()
+	if n := a.mirror.count(); n > 1 {
+		a.Toast(fmt.Sprintf("Size fitted to this terminal · %dx%d (%d clients attached)", vw, vh, n))
+	} else {
+		a.Toast(fmt.Sprintf("Size fitted to this terminal · %dx%d", vw, vh))
+	}
+}
+
+func (a *App) resyncAllClients() {
+	for _, cl := range a.mirror.clients {
+		cl.enqueueSync()
+	}
+}
+
+func (a *App) invokingClientID() uint64 {
+	if a.activeClientID != 0 {
+		return a.activeClientID
+	}
+	return a.lastActiveClientID
+}
+
+// detachOtherTerminals requests that every attached client except the invoking
+// one be detached (tmux `attach -d` style). The event loop performs the detach.
+func (a *App) detachOtherTerminals() {
+	a.detachOtherTerminalsKeeping(a.invokingClientID())
+}
+
+// detachOtherTerminalsKeeping detaches every attached client except keepID.
+func (a *App) detachOtherTerminalsKeeping(keepID uint64) {
+	if a.mirror == nil {
+		a.Toast("Detach others: only available when attached to a daemon")
+		return
+	}
+	if a.mirror.find(keepID) == nil {
+		a.Toast("Detach others: terminal is no longer attached")
+		return
+	}
+	if a.mirror.count() <= 1 {
+		a.Toast("No other terminals attached")
+		return
+	}
+	a.detachOthersKeepID = keepID
+}
+
+// promptAttachSizeConflict asks a newly attached terminal what to do when other
+// (possibly stale) terminals are still attached and keep the shared viewport
+// smaller than this terminal.
+func (a *App) promptAttachSizeConflict(c *attachedClient) {
+	if a.mirror == nil || c == nil || a.mirror.count() <= 1 {
+		return
+	}
+	vw, vh := a.mirror.Size()
+	if a.isIndependentMultiClient() {
+		vw, vh, _ = a.computeGroupViewport(c)
+	}
+	if c.width <= vw && c.height <= vh {
+		return // this terminal already gets its full size
+	}
+	id := c.id
+	others := a.mirror.count() - 1
+	open := func() {
+		if a.modal != nil || a.formModal != nil {
+			// Don't clobber a dialog another terminal is using; fall back to a hint.
+			a.Toast(fmt.Sprintf("Shared size %dx%d < this terminal %dx%d · Ctrl+Space Shift+F to fit", vw, vh, c.width, c.height))
+			return
+		}
+		m := &Modal{
+			Title: "Other terminals are attached",
+			BodyLines: []string{
+				fmt.Sprintf("%d other terminal(s) are still attached to this dodo daemon,", others),
+				fmt.Sprintf("so the workbench is limited to %dx%d (this terminal is %dx%d).", vw, vh, c.width, c.height),
+				"Restore this terminal's full size?",
+			},
+			Hint: "Enter select · Esc keep shared size",
+			Items: []ModalItem{
+				{Label: "Fit size to this terminal", Detail: "Keep others attached; they show a viewport hint", Badge: a.shortcutBadge("workbench.fit_size", "Ctrl+Space Shift+F"), Action: func() {
+					a.fitSizeToClient(id)
+				}},
+				{Label: "Detach other terminals", Detail: "Disconnect the other (stale) terminals", Badge: a.shortcutBadge("workbench.detach_others", "Ctrl+Space Shift+D"), Action: func() {
+					a.detachOtherTerminalsKeeping(id)
+				}},
+				{Label: "Keep shared size", Detail: fmt.Sprintf("Stay at %dx%d", vw, vh), Action: func() {}},
+			},
+		}
+		a.openModal(m)
+		a.attachPrompt = m
+		a.attachPromptClientID = id
+	}
+	if a.isIndependentMultiClient() {
+		a.withClientView(c, open)
+		return
+	}
+	open()
+}
+
+// dismissAttachPromptForOtherClient closes the shared (mirror-mode) attach
+// prompt when a different terminal interacts, so the prompt meant for the newly
+// attached terminal never swallows another terminal's keys or clicks.
+func (a *App) dismissAttachPromptForOtherClient(clientID uint64, ev tcell.Event) {
+	if a.attachPrompt == nil {
+		return
+	}
+	if a.modal != a.attachPrompt {
+		a.attachPrompt = nil
+		a.attachPromptClientID = 0
+		return
+	}
+	if clientID == a.attachPromptClientID {
+		return
+	}
+	switch ev.(type) {
+	case *tcell.EventKey, *tcell.EventMouse, *tcell.EventPaste:
+	default:
+		return
+	}
+	a.modal = nil
+	a.attachPrompt = nil
+	a.attachPromptClientID = 0
+}
