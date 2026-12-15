@@ -2623,10 +2623,14 @@ export default function (pi) {
   // Notify in the UI only. Never submit terminal input, start a turn, or
   // acknowledge a message before before_agent_start delivers the context.
   let watcher;
+  let watcherLines;
   function stopWatching() {
+    watcherLines?.close();
+    watcherLines = undefined;
     watcher?.kill();
     watcher = undefined;
   }
+  process.once("exit", stopWatching);
   pi.on("session_start", async (_event, ctx) => {
     stopWatching();
     if (!process.env.DODO_PANE_UID && !process.env.DODO_PANE_REF) return;
@@ -2638,6 +2642,7 @@ export default function (pi) {
     watcher = child;
     child.on("error", () => {});
     const lines = createInterface({ input: child.stdout });
+    watcherLines = lines;
     lines.on("line", line => {
       try {
         const ev = JSON.parse(line);

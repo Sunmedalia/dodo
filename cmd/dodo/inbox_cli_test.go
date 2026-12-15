@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -669,5 +670,44 @@ func TestInboxScopedMarksAndInput(t *testing.T) {
 		if got := run(true, tc.args...); !strings.Contains(got, tc.want) {
 			t.Fatal(tc.args, got)
 		}
+	}
+
+	// List --reader pi-1 without --to must not mark pi-2's private message as unread (*).
+	listOut := run(true, "list", "--all", "--reader", "pi-1")
+	for _, line := range strings.Split(listOut, "\n") {
+		if strings.Contains(line, "private") && strings.HasPrefix(line, "*") {
+			t.Fatalf("pi-2 private message should not be starred for pi-1: %q", line)
+		}
+	}
+
+	// Explicit message IDs and --all-workspaces must work even when $DODO_WORKSPACE_ID=1 is set.
+	t.Setenv("DODO_WORKSPACE_ID", "1")
+	if got := run(true, "ack", "--reader", "pi-1", "2"); !strings.Contains(got, "Marked 1") {
+		t.Fatalf("explicit cross-workspace ack ID should not be blocked by DODO_WORKSPACE_ID=1: %s", got)
+	}
+	if got := run(true, "unack", "--reader", "pi-1", "--all-workspaces", "--all"); !strings.Contains(got, "Marked 1") {
+		t.Fatalf("--all-workspaces should override DODO_WORKSPACE_ID=1: %s", got)
+	}
+
+	// Oversized multi-byte UTF-8 body file must report byte limit, not UTF-8 error.
+	bigUTF8 := filepath.Join(t.TempDir(), "big.txt")
+	if err := os.WriteFile(bigUTF8, []byte(strings.Repeat("中", 2000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{"--inbox-file", file, "send", "--body-file", bigUTF8}, muxCLIEnv{Stdout: &errOut, Stderr: &errOut}); code == 0 || err == nil || !strings.Contains(err.Error(), "exceeds 4096 bytes") {
+		t.Fatalf("expected size limit error for oversized UTF-8 file, got code=%d err=%v", code, err)
+	}
+
+	// --file must reject bidi/control characters.
+	run(false, "send", "--file", "/tmp/bad\u202ename.txt", "x")
+
+	// watch --for-pane with only DODO_PANE_REF set must still match events whose InboxTo was normalized to pn_...
+	ev := daemon.MuxEvent{Type: "inbox.message", WorkspaceID: 1, InboxFrom: "dodo", InboxTo: "pn_abc123", InboxRef: "w1:t2:p5", InboxKind: "message", Text: "hi"}
+	if _, ok := matchWatchEvent(ev, 1, true, "", "w1:t2:p5", "pi", "pi", "", "", false); !ok {
+		t.Fatal("expected matchWatchEvent to match DODO_PANE_REF via InboxRef")
+	}
+	if _, ok := matchWatchEvent(ev, 1, true, "", "w1:t1:p1", "pi", "pi", "", "", false); ok {
+		t.Fatal("expected matchWatchEvent not to match sibling pane ref")
 	}
 }

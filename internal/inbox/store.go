@@ -208,8 +208,11 @@ func (m Message) IsDirectTo(recipient string) bool {
 // Use the same read key for all spellings of a pane destination.
 func (m Message) readerKey(reader string) string {
 	r := NormalizeRecipient(reader)
-	if IsPaneAddress(r) && m.IsDirectTo(r) && m.RecipientName != "" {
-		return NormalizeRecipient(m.RecipientName)
+	if IsPaneAddress(r) && m.IsDirectTo(r) {
+		if m.RecipientName != "" {
+			return NormalizeRecipient(m.RecipientName)
+		}
+		return NormalizeRecipient(m.To)
 	}
 	return r
 }
@@ -847,21 +850,58 @@ func (s *Store) Unack(reader string, ids []uint64) (int, error) {
 
 // DeleteAvailable skips bad or stale references only when explicitly requested.
 func (s *Store) DeleteAvailable(refs []string) (int, []string, error) {
-	var ids []uint64
+	if s == nil {
+		return 0, nil, errors.New("inbox store is nil")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	removed := 0
 	var skipped []string
-	for _, ref := range refs {
-		id, err := s.ResolveID(ref)
-		if err != nil {
-			skipped = append(skipped, ref)
-			continue
+	err := s.withFileLockLocked(func() error {
+		if s.path != "" {
+			if err := s.reloadLocked(); err != nil {
+				return err
+			}
 		}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return 0, skipped, errors.New("no valid inbox message IDs to delete")
-	}
-	n, err := s.Delete(ids)
-	return n, skipped, err
+		idSet := make(map[uint64]bool, len(refs))
+		for _, ref := range refs {
+			id, err := s.resolveIDLocked(ref)
+			if err != nil {
+				skipped = append(skipped, ref)
+				continue
+			}
+			idSet[id] = true
+		}
+		if len(idSet) == 0 {
+			return errors.New("no valid inbox message IDs to delete")
+		}
+		kept := make([]Message, 0, len(s.msgs))
+		for _, m := range s.msgs {
+			if idSet[m.ID] {
+				removed++
+				continue
+			}
+			kept = append(kept, cloneMessage(m))
+		}
+		if removed > 0 && s.path != "" {
+			if err := s.rewriteMsgsLocked(kept); err != nil {
+				removed = 0
+				return err
+			}
+			if s.nextID > 0 {
+				_ = s.writeSeqLocked(s.nextID)
+			}
+		}
+		if removed > 0 {
+			s.msgs = kept
+			if s.path != "" {
+				s.recordDiskStatLocked()
+			}
+		}
+		return nil
+	})
+	return removed, skipped, err
 }
 
 // Delete permanently removes specific messages by ID and persists the update.

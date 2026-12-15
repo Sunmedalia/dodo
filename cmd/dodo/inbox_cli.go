@@ -508,7 +508,7 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly bool)
 	for _, m := range resp.Messages {
 		m.Sanitize()
 		mark := " "
-		if !m.IsReadBy(checkReader) {
+		if (inbox.NormalizeRecipient(checkReader) == "human" || m.MatchesRecipient(checkReader)) && !m.IsReadBy(checkReader) {
 			mark = "*"
 		}
 		route := m.From
@@ -612,7 +612,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	body = strings.TrimSpace(body)
 	if *attach != "" {
-		if strings.ContainsAny(*attach, "\n\r\t\x1b") {
+		if inbox.HasUnsafeText(*attach) {
 			return 1, errors.New("invalid control character in file path")
 		}
 		info, e := os.Stat(*attach)
@@ -631,10 +631,10 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, kerr
 	}
 	*kind = validKind
-	sender := firstString(*from, os.Getenv("DODO_WORKER_ID"))
 	senderPane := firstString(os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_REF"))
-	if senderPane == "" && sender == "" {
-		sender = "cli"
+	sender := strings.TrimSpace(*from)
+	if sender == "" && senderPane == "" {
+		sender = firstString(os.Getenv("DODO_WORKER_ID"), "cli")
 	}
 	var replyTo uint64
 	var replyToRef string
@@ -646,12 +646,29 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		replyToRef = code
 		replyTo = num
 	}
-	wsID := resolveWorkspaceIDFlag(*wsFlag, *wsShort)
+	wsExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "w" || f.Name == "workspace" {
+			wsExplicit = true
+		}
+	})
+	var wsID int
+	if wsExplicit {
+		if *wsFlag < 0 || *wsShort < 0 {
+			return 1, errors.New("invalid workspace ID")
+		}
+		wsID = *wsFlag
+		if wsID == 0 {
+			wsID = *wsShort
+		}
+	} else if !inbox.IsPaneAddress(*to) {
+		wsID = resolveWorkspaceIDFlag(0, 0)
+	}
 
 	req := daemon.MuxInboxRequest{
 		Action:      "send",
 		SenderPane:  senderPane,
-		Target:      firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID")),
+		Target:      g.Target,
 		WorkspaceID: wsID,
 		From:        sender,
 		To:          *to,
@@ -679,7 +696,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			return 1, err
 		}
 		if sender == "" {
-			sender = firstString(senderPane, "cli")
+			sender = firstString(os.Getenv("DODO_WORKER_ID"), senderPane, "cli")
 		}
 		t := strings.TrimSpace(*title)
 		if t == "" {
@@ -733,8 +750,9 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 	bindCommonMuxFlags(fs, &g)
 
 	reader := fs.String("reader", "", "required harness, numbered instance or addressed recipient")
-	ws := fs.Int("workspace", 0, "workspace ID")
-	short := fs.Int("w", 0, "workspace ID")
+	ws := fs.Int("workspace", 0, "workspace ID (0 for all workspaces)")
+	short := fs.Int("w", 0, "workspace ID (0 for all workspaces)")
+	allWS := fs.Bool("all-workspaces", false, "apply across all workspaces (overrides $DODO_WORKSPACE_ID)")
 	upToRaw := fs.String("up-to", "", "change visible messages up to and including this message ID (e.g. msg_a7f3c91e4b2d or numeric)")
 	all := fs.Bool("all", false, "change all visible messages for reader")
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
@@ -747,9 +765,13 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 		return 0, nil
 	}
 	upToExplicit := false
+	wsExplicit := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "up-to" {
 			upToExplicit = true
+		}
+		if f.Name == "w" || f.Name == "workspace" {
+			wsExplicit = true
 		}
 	})
 	var upToID uint64
@@ -791,10 +813,28 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 	if *ws < 0 || *short < 0 {
 		return 1, errors.New("invalid workspace ID")
 	}
+	if *allWS && (*ws > 0 || *short > 0) {
+		return 1, errors.New("cannot combine --all-workspaces with -w/--workspace")
+	}
 	if (*all && (upToExplicit || len(pos) > 0)) || (upToExplicit && len(pos) > 0) {
 		return 1, errors.New("choose only one of IDs, --up-to or --all")
 	}
-	wsID := resolveWorkspaceIDFlag(*ws, *short)
+	var wsID int
+	switch {
+	case *allWS:
+		wsID = 0
+	case wsExplicit:
+		wsID = *ws
+		if wsID == 0 {
+			wsID = *short
+		}
+	case len(ids) > 0 || len(refs) > 0:
+		// Explicit message IDs already identify their target records; do not
+		// silently drop cross-workspace IDs via inherited $DODO_WORKSPACE_ID.
+		wsID = 0
+	default:
+		wsID = resolveWorkspaceIDFlag(0, 0)
+	}
 	req := daemon.MuxInboxRequest{
 		Action: action, AllMessages: *all, WorkspaceID: wsID,
 		Reader:      *reader,
@@ -1123,7 +1163,8 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	uid, ref, instance := "", "", ""
 	if *pane {
-		uid, ref = os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_REF")
+		uid = inbox.NormalizeRecipient(os.Getenv("DODO_PANE_UID"))
+		ref = inbox.NormalizeRecipient(os.Getenv("DODO_PANE_REF"))
 		if uid == "" && ref == "" {
 			return 1, errors.New("--for-pane requires Dodo pane environment")
 		}
@@ -1141,25 +1182,8 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if json.Unmarshal(raw, &ev) != nil || ev.Type != "inbox.message" {
 			return nil
 		}
-		if wsID > 0 && ev.WorkspaceID > 0 && ev.WorkspaceID != wsID {
-			return nil
-		}
-		msg := inbox.Message{From: ev.InboxFrom, To: ev.InboxTo, Kind: ev.InboxKind, RecipientName: ev.InboxRecipient, RecipientRef: ev.InboxRef, Title: ev.Text, Event: ev.Detail, PaneRef: ev.PaneRef}
-		if msg.Kind == "" {
-			if i := strings.LastIndex(ev.Detail, ":"); i >= 0 {
-				msg.Kind = ev.Detail[i+1:]
-				msg.From, msg.To, _ = strings.Cut(ev.Detail[:i], "->")
-			}
-		}
-		msg.Sanitize()
-		match := *to == "" || msg.MatchesRecipient(*to)
-		if *pane && !msg.IsBroadcast() {
-			match = msg.IsDirectTo(instance) || msg.IsDirectTo(*to)
-			if inbox.IsPaneAddress(msg.To) {
-				match = msg.To == uid || msg.To == ref
-			}
-		}
-		if !match || (*direct && msg.IsBroadcast()) || (*from != "" && inbox.NormalizeRecipient(msg.From) != inbox.NormalizeRecipient(*from)) || (*kind != "" && !strings.EqualFold(msg.Kind, *kind)) {
+		msg, ok := matchWatchEvent(ev, wsID, *pane, uid, ref, instance, *to, *from, *kind, *direct)
+		if !ok {
 			return nil
 		}
 		if g.JSON {
@@ -1205,4 +1229,31 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	return 0, nil
+}
+
+func matchWatchEvent(ev daemon.MuxEvent, wsID int, pane bool, uid, ref, instance, to, from, kind string, direct bool) (inbox.Message, bool) {
+	if wsID > 0 && ev.WorkspaceID > 0 && ev.WorkspaceID != wsID {
+		return inbox.Message{}, false
+	}
+	msg := inbox.Message{From: ev.InboxFrom, To: ev.InboxTo, Kind: ev.InboxKind, RecipientName: ev.InboxRecipient, RecipientRef: ev.InboxRef, Title: ev.Text, Event: ev.Detail, PaneRef: ev.PaneRef}
+	if msg.Kind == "" {
+		if i := strings.LastIndex(ev.Detail, ":"); i >= 0 {
+			msg.Kind = ev.Detail[i+1:]
+			msg.From, msg.To, _ = strings.Cut(ev.Detail[:i], "->")
+		}
+	}
+	msg.Sanitize()
+	match := to == "" || msg.MatchesRecipient(to)
+	if pane && !msg.IsBroadcast() {
+		match = (instance != "" && msg.IsDirectTo(instance)) || (to != "" && msg.IsDirectTo(to))
+		if inbox.IsPaneAddress(msg.To) {
+			toNorm := inbox.NormalizeRecipient(msg.To)
+			refNorm := inbox.NormalizeRecipient(msg.RecipientRef)
+			match = (uid != "" && toNorm == uid) || (ref != "" && (toNorm == ref || refNorm == ref))
+		}
+	}
+	if !match || (direct && msg.IsBroadcast()) || (from != "" && inbox.NormalizeRecipient(msg.From) != inbox.NormalizeRecipient(from)) || (kind != "" && !strings.EqualFold(msg.Kind, kind)) {
+		return inbox.Message{}, false
+	}
+	return msg, true
 }

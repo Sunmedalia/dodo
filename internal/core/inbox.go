@@ -34,20 +34,30 @@ func (m *WorkspaceManager) PostInbox(msg inbox.Message) inbox.Message {
 	return saved
 }
 
-// inboxPaneName is called with the workspace lock held. Named terminal
-// instances (pi-1, pi-2) have independent mailboxes.
-func inboxPaneName(p *Pane) string {
+// inboxPaneRecipientName returns a stable per-pane recipient identity for
+// pane-addressed messages. Unnamed terminal panes keep RecipientName empty so
+// generic harness readers (e.g. "pi") cannot read or ack a sibling pane's mail.
+func inboxPaneRecipientName(p *Pane) string {
 	if p.Kind == PaneAgent {
 		return "dodo"
 	}
 	if inbox.ValidIdentity(p.CustomTitle) {
 		return inbox.NormalizeRecipient(p.CustomTitle)
 	}
-	if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
-		return det.Agent
+	return ""
+}
+
+// inboxPaneName is called with the workspace lock held. Named terminal
+// instances (pi-1, pi-2) have independent mailboxes.
+func inboxPaneName(p *Pane) string {
+	if name := inboxPaneRecipientName(p); name != "" {
+		return name
 	}
-	if ext := p.ExternalAgentStatus(); ext != nil {
-		return ext.Agent
+	if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
+		return inbox.NormalizeRecipient(det.Agent)
+	}
+	if ext := p.ExternalAgentStatus(); ext != nil && ext.Agent != "" {
+		return inbox.NormalizeRecipient(ext.Agent)
 	}
 	return ""
 }
@@ -87,7 +97,7 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 		ws, p, err := m.resolveTargetLocked(inbox.NormalizeRecipient(msg.To))
 		if err == nil && p != nil {
 			msg.WorkspaceID, msg.Workspace = ws.ID, ws.DisplayTitle()
-			msg.RecipientRef, msg.RecipientName = p.ScopeRef(ws.ID), inboxPaneName(p)
+			msg.RecipientRef, msg.RecipientName = p.ScopeRef(ws.ID), inboxPaneRecipientName(p)
 			msg.To = p.UID
 			if msg.To == "" {
 				msg.To = msg.RecipientRef
@@ -499,10 +509,15 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		paneID := 0
 		m.mu.RLock()
 		if req.SenderPane != "" {
-			_, sender, e := m.resolveTargetLocked(req.SenderPane)
+			senderWS, sender, e := m.resolveTargetLocked(req.SenderPane)
 			if e != nil || sender == nil {
 				m.mu.RUnlock()
 				return daemon.MuxInboxResponse{}, invalidControl("invalid sender pane")
+			}
+			paneID = sender.ID
+			if wsID <= 0 && !inbox.IsPaneAddress(req.To) && req.Target == "" && senderWS != nil {
+				wsID = senderWS.ID
+				wsTitle = senderWS.DisplayTitle()
 			}
 			name := inboxPaneName(sender)
 			if name != "" {
@@ -521,9 +536,18 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 				m.mu.RUnlock()
 				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
 			}
+			wsID = ws.ID
+			wsTitle = ws.DisplayTitle()
 			req.To = p.ScopeRef(ws.ID)
-		}
-		if strings.TrimSpace(req.Target) != "" {
+		} else if inbox.IsPaneAddress(req.To) {
+			ws, p, e := m.resolveTargetLocked(inbox.NormalizeRecipient(req.To))
+			if e != nil || p == nil || (wsID > 0 && wsID != ws.ID) {
+				m.mu.RUnlock()
+				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
+			}
+			wsID = ws.ID
+			wsTitle = ws.DisplayTitle()
+		} else if req.SenderPane == "" && strings.TrimSpace(req.Target) != "" {
 			if ws, p, err := m.resolveTargetLocked(req.Target); err == nil && ws != nil {
 				if wsID <= 0 {
 					wsID = ws.ID

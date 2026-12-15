@@ -31,6 +31,14 @@ func (s *Store) knownReaderLocked(r string) bool {
 	return false
 }
 
+func isUnsafeRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+}
+
+func HasUnsafeText(s string) bool {
+	return strings.ContainsFunc(s, isUnsafeRune)
+}
+
 func cleanText(s string, multiline bool) string {
 	return strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' {
@@ -39,7 +47,7 @@ func cleanText(s string, multiline bool) string {
 			}
 			return ' '
 		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+		if isUnsafeRune(r) {
 			return -1
 		}
 		return r
@@ -56,14 +64,14 @@ func (m *Message) Sanitize() {
 
 // ValidateContent rejects oversized user input before the bounded hook store can clip it.
 func ValidateContent(title, body string) error {
-	if !utf8.ValidString(title) || !utf8.ValidString(body) {
-		return fmt.Errorf("inbox text must be valid UTF-8")
-	}
 	if len(title) > maxTitleBytes {
 		return fmt.Errorf("inbox title exceeds %d bytes", maxTitleBytes)
 	}
 	if len(body) > maxBodyBytes {
 		return fmt.Errorf("inbox body exceeds %d bytes; use --file to reference a file", maxBodyBytes)
+	}
+	if !utf8.ValidString(title) || !utf8.ValidString(body) {
+		return fmt.Errorf("inbox text must be valid UTF-8")
 	}
 	return nil
 }

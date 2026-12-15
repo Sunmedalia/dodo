@@ -335,3 +335,35 @@ func TestInboxLegacyControlsAndSequence(t *testing.T) {
 		t.Fatal("accepted duplicate ID")
 	}
 }
+
+func TestValidateContentChecksLengthBeforeUTF8AndUnnamedPaneReadKey(t *testing.T) {
+	// A >4096-byte UTF-8 body sliced at byte 4097 mid-rune must report size limit, not invalid UTF-8.
+	multi := strings.Repeat("中", 2000)
+	sliced := multi[:4097]
+	err := ValidateContent("", sliced)
+	if err == nil || !strings.Contains(err.Error(), "exceeds 4096 bytes") {
+		t.Fatalf("expected size limit error for sliced UTF-8 body, got %v", err)
+	}
+	if err := ValidateContent("", string([]byte{0xff, 0xfe})); err == nil || !strings.Contains(err.Error(), "valid UTF-8") {
+		t.Fatalf("expected UTF-8 error for invalid short body, got %v", err)
+	}
+
+	st, err := Open(filepath.Join(t.TempDir(), "mail.jsonl"), 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.Post(Message{From: "dodo", To: "pn_b2", RecipientRef: "w1:t2:p2", Body: "for unnamed pane"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.SetRead(ReadChange{Reader: "w1:t2:p2", IDs: []uint64{m.ID}}); err != nil || n != 1 {
+		t.Fatalf("ack by ref failed: n=%d err=%v", n, err)
+	}
+	if unread := st.UnreadCount("pn_b2", 0); unread != 0 {
+		t.Fatalf("expected pn_b2 unread=0 after w1:t2:p2 ack, got %d", unread)
+	}
+	n, skipped, err := st.DeleteAvailable([]string{m.Code, "missing", "999"})
+	if err != nil || n != 1 || len(skipped) != 2 {
+		t.Fatalf("DeleteAvailable got n=%d skipped=%v err=%v", n, skipped, err)
+	}
+}

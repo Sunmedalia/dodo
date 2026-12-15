@@ -200,7 +200,7 @@ func shellDirectCommandArgs(shell, cmd string) []string {
 }
 
 func staleAgentHook(ext *ExternalAgentStatus, insp terminal.Inspection, before time.Time) bool {
-	if insp.Agent == "" || insp.Foreground != insp.Agent || ext.UpdatedAt.After(before) {
+	if insp.Agent == "" || ext.UpdatedAt.After(before) {
 		return false
 	}
 	switch ext.State {
