@@ -897,3 +897,34 @@ func TestMuxWaitExternalAgentReadyFallsBackToDetectedIdleAgent(t *testing.T) {
 	}
 	termPane.ActiveTerminal().Session = nil
 }
+
+func TestMuxWaitAfterSendReplaysFastFirstTurnEvents(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
+
+	// Before turn 1, ExternalAgent is nil (PreExternalUpdatedMs == 0).
+	// Capture PreEventSeq before the turn starts; then both UserPromptSubmit and Stop
+	// fire BEFORE muxWait even subscribes (simulating a fast turn during paste-to-Enter).
+	preSeq := mgr.events.CurrentSeq()
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "claude", Event: "UserPromptSubmit"})
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "claude", Event: "Stop", Message: "fast first turn"})
+
+	wres, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:         termRef,
+		Idle:           true,
+		Blocked:        true,
+		Error:          true,
+		Exit:           true,
+		AfterSend:      true,
+		PreEventSeq:    preSeq,
+		HasPreEventSeq: true,
+		IntervalMs:     25,
+		TimeoutMs:      1000,
+	})
+	if err != nil || !wres.Matched || wres.State != "completed" {
+		t.Fatalf("expected muxWait to match replayed fast first turn immediately, got %+v err=%v", wres, err)
+	}
+}

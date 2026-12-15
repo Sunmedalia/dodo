@@ -58,7 +58,9 @@ dodo hook install claude --binary /abs/path/to/dodo
 # 3. Validate config schema, binary path, daemon reachability, and E2E delivery:
 dodo hook test claude
 ```
-`dodo hook install` is idempotent: re-running repairs broken binary paths, missing events, or outdated managed JS extensions (reload Pi or restart the session after updating `pi`). When installing project-local Pi hooks (`dodo hook install pi --project`), start Pi with `pi --approve` so Pi trusts and loads `.pi/extensions/dodo-hook.js` (or install user-scope with `dodo hook install pi`).
+`dodo hook install` is idempotent: re-running repairs broken binary paths, missing events, or outdated managed JS extensions (reload Pi or restart the session after updating `pi`). For project-local hooks:
+- **Pi** (`dodo hook install pi --project`): start Pi with `pi --approve` so Pi trusts and loads `.pi/extensions/dodo-hook.js` (or install user-scope with `dodo hook install pi`).
+- **Codex** (`dodo hook install codex --project`): Codex only loads `.codex/hooks.json` in trusted projects (or with `--dangerously-bypass-hook-trust`); trust the folder or install user-scope with `dodo hook install codex`.
 
 ### C. Uninstall Safely (Especially from Non-Interactive Harnesses)
 ```sh

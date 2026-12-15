@@ -435,4 +435,21 @@ func TestSupersedesCollapsesOldMessageAndInjectDoesNotMarkRead(t *testing.T) {
 	if !ok || !gotOld.IsSuperseded() || gotOld.SupersededBy != fixed.ID || gotOld.SupersededByCode != fixed.Code {
 		t.Fatalf("reloaded superseded message lost metadata: %+v", gotOld)
 	}
+
+	// Superseding an already-superseded message must fail and point to the latest replacement.
+	if _, err := reloaded.Post(Message{WorkspaceID: 1, PaneRef: "w1:t1:p4", From: "pi-1", To: "dodo", SupersedesCode: orig.Code, Body: "stale supersede"}); err == nil || !strings.Contains(err.Error(), fixed.Code) {
+		t.Fatalf("expected error pointing to %s when superseding already-superseded message, got %v", fixed.Code, err)
+	}
+
+	// Unack clears InjectedBy even when message was only injected (not acked yet).
+	if n, err := reloaded.MarkInjected("dodo", []uint64{fixed.ID}); err != nil || n != 1 {
+		t.Fatalf("MarkInjected fixed = (%d, %v)", n, err)
+	}
+	if n, err := reloaded.Unack("dodo", []uint64{fixed.ID}); err != nil || n != 1 {
+		t.Fatalf("Unack injected-only message = (%d, %v), want (1, nil)", n, err)
+	}
+	afterUnack, _ := reloaded.Get(fixed.ID)
+	if afterUnack.IsRecentlyInjectedFor("dodo", time.Now(), DefaultInjectCooldown) {
+		t.Fatalf("expected Unack to clear InjectedBy, got %+v", afterUnack.InjectedBy)
+	}
 }

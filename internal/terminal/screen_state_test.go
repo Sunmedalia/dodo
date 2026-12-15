@@ -90,6 +90,39 @@ func TestClassifyScreenStateApprovalDialogs(t *testing.T) {
 			t.Fatalf("expected blocked input for password prompt, got %+v", got)
 		}
 	})
+
+	t.Run("codex folder trust dialog", func(t *testing.T) {
+		lines := []string{
+			"Do you trust the contents of this directory?",
+			"› 1. Yes, continue",
+			"  2. No, quit",
+			"Press enter to continue",
+		}
+		got := ClassifyScreenState(lines, ScreenClassifyOptions{
+			Agent:         "codex",
+			QuietFor:      600 * time.Millisecond,
+			CommandActive: true,
+		})
+		if got.State != "blocked" || got.Kind != "permission" {
+			t.Fatalf("expected blocked permission for codex trust dialog, got %+v", got)
+		}
+	})
+
+	t.Run("agy project trust dialog", func(t *testing.T) {
+		lines := []string{
+			"Do you trust the contents of this project?",
+			"❯ Yes, I trust this folder",
+			"  No, exit",
+		}
+		got := ClassifyScreenState(lines, ScreenClassifyOptions{
+			Agent:         "agy",
+			QuietFor:      600 * time.Millisecond,
+			CommandActive: true,
+		})
+		if got.State != "blocked" || got.Kind != "permission" {
+			t.Fatalf("expected blocked permission for agy trust dialog, got %+v", got)
+		}
+	})
 }
 
 func TestClassifyScreenStateAntiFalsePositives(t *testing.T) {

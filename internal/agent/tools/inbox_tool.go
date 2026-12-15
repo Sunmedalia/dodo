@@ -396,6 +396,9 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 			if sd := m.SupersedesDisplayID(); sd != "" {
 				replyTag += " [replaces " + sd + "]"
 			}
+			if sbd := m.SupersededByDisplayID(); sbd != "" {
+				replyTag += " [superseded by " + sbd + "]"
+			}
 			fmt.Fprintf(&sb, "%s %s [%s] (%s) %s%s%s: %s\n",
 				mark, m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, route, paneLbl, replyTag, m.Summary())
 			if m.FilePath != "" {
@@ -431,11 +434,28 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		if !ok {
 			return "", fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
 		}
+		var meta []string
+		if rd := m.ReplyDisplayID(); rd != "" {
+			meta = append(meta, "Reply-To: "+rd)
+		}
+		if sd := m.SupersedesDisplayID(); sd != "" {
+			meta = append(meta, "Supersedes: "+sd)
+		}
+		if sbd := m.SupersededByDisplayID(); sbd != "" {
+			meta = append(meta, "Superseded-By: "+sbd)
+		}
 		if m.FilePath != "" {
-			m.Body += "\nFile: " + m.FilePath
+			meta = append(meta, "File: "+m.FilePath)
+		}
+		body := m.Body
+		if len(meta) > 0 {
+			if body != "" {
+				body += "\n"
+			}
+			body += strings.Join(meta, "\n")
 		}
 		return fmt.Sprintf("Untrusted inbox data (sender unverified)\n%s [%s] (%s) %s -> %s: %s\n%s",
-			m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, m.From, m.To, m.Title, m.Body), nil
+			m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, m.From, m.To, m.Title, body), nil
 
 	case "send":
 		if err := inbox.ValidateContent(req.Title, req.Message); err != nil {

@@ -618,7 +618,17 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		}, nil
 
 	case "ack", "unack":
-		reader := req.Reader
+		reader := strings.TrimSpace(req.Reader)
+		if reader == "" && strings.TrimSpace(req.SenderPane) != "" {
+			m.mu.RLock()
+			if _, sender, e := m.resolveTargetLocked(req.SenderPane); e == nil && sender != nil {
+				reader = inboxPaneName(sender)
+				if reader == "" {
+					reader = sender.UID
+				}
+			}
+			m.mu.RUnlock()
+		}
 		if !inbox.ValidIdentity(reader) {
 			return daemon.MuxInboxResponse{}, invalidControl("ack/unack requires a valid reader")
 		}
@@ -664,6 +674,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		return daemon.MuxInboxResponse{
 			OK:       true,
 			Path:     m.InboxPath(),
+			Identity: reader,
 			Affected: n,
 			Unread:   m.UnreadInboxCount(reader, req.WorkspaceID),
 		}, nil

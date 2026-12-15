@@ -158,6 +158,8 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 			AfterSend:            afterSend,
 			PreFeedSeq:           preFeedSeq,
 			PreCmdSeq:            preCmdSeq,
+			PreEventSeq:          preEventSeq,
+			HasPreEventSeq:       true,
 		})
 		if err != nil {
 			return res, err
@@ -270,7 +272,7 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 	}
 	m.mu.RUnlock()
 
-	evCh, unsub := m.events.Subscribe(targetPaneID, 64)
+	replayed, evCh, unsub := m.events.SubscribeWithReplay(targetPaneID, 64, req.PreEventSeq, req.AfterSend && req.HasPreEventSeq, false)
 	defer unsub()
 
 	start := time.Now()
@@ -289,6 +291,22 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 	sawExternalUpdate := false
 	sawExternalRunning := false
 	sawExternalTurnEnd := false
+
+	noteExtEvent := func(e daemon.MuxEvent) {
+		switch e.Type {
+		case "agent.turn_start":
+			sawExternalRunning = true
+			sawExternalUpdate = true
+		case "agent.turn_end":
+			sawExternalTurnEnd = true
+			sawExternalUpdate = true
+		case "external_agent.hook", "agent.permission", "agent.error":
+			sawExternalUpdate = true
+		}
+	}
+	for _, ev := range replayed {
+		noteExtEvent(ev)
+	}
 
 	const afterSendGrace = 180 * time.Millisecond
 	const afterSendQuietGrace = 120 * time.Millisecond
@@ -391,8 +409,9 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		}
 
 		// On-demand heuristic screen approval check for active terminals so wait --blocked
-		// doesn't have to lag behind the 500ms background terminal inspector.
-		if (req.Blocked || req.Permission) && !cap.Blocked && cap.Kind == string(PaneTerminal) && !cap.Exited &&
+		// doesn't have to lag behind the 500ms background terminal inspector, and
+		// --external-agent-ready never declares ready while stuck on a folder trust dialog.
+		if (req.Blocked || req.Permission || req.ExternalAgentReady) && !cap.Blocked && cap.Kind == string(PaneTerminal) && !cap.Exited &&
 			cap.Idle != nil && !*cap.Idle && time.Since(lastFeedAt) >= terminal.DefaultScreenBlockQuietDuration {
 			detAgentID := ""
 			if cap.DetectedAgent != nil {
@@ -671,18 +690,6 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		select {
 		case ev := <-evCh:
 			waitTimer.Stop()
-			noteExtEvent := func(e daemon.MuxEvent) {
-				switch e.Type {
-				case "agent.turn_start":
-					sawExternalRunning = true
-					sawExternalUpdate = true
-				case "agent.turn_end":
-					sawExternalTurnEnd = true
-					sawExternalUpdate = true
-				case "external_agent.hook", "agent.permission", "agent.error":
-					sawExternalUpdate = true
-				}
-			}
 			noteExtEvent(ev)
 			// Drain bursty events for this pane so we re-check once per burst.
 			for draining := true; draining; {

@@ -402,6 +402,28 @@ func TestHookInstallProjectPiPrintsApproveHint(t *testing.T) {
 	}
 }
 
+func TestMergeHookPayloadStopIgnoresUserPromptFields(t *testing.T) {
+	// AGY Stop payload often includes lastUserInput / prompt without an assistant reply:
+	// Stop must NOT broadcast the user's prompt as the done message body.
+	var req daemon.MuxHookRequest
+	mergeHookPayload(&req, []byte(`{"hook_event_name":"Stop","lastUserInput":"user original prompt","prompt":"user original prompt"}`))
+	if req.Message != "" {
+		t.Fatalf("expected Stop payload not to copy lastUserInput/prompt into Message, got %q", req.Message)
+	}
+	// When assistant reply IS present, Stop extracts it.
+	var req2 daemon.MuxHookRequest
+	mergeHookPayload(&req2, []byte(`{"hook_event_name":"Stop","lastUserInput":"user prompt","assistantMessage":"final assistant answer"}`))
+	if req2.Message != "final assistant answer" {
+		t.Fatalf("expected Stop payload to extract assistantMessage, got %q", req2.Message)
+	}
+	// Non-Stop turn-start hook still extracts prompt/lastUserInput normally.
+	var req3 daemon.MuxHookRequest
+	mergeHookPayload(&req3, []byte(`{"hook_event_name":"UserPromptSubmit","prompt":"run tests"}`))
+	if req3.Message != "run tests" {
+		t.Fatalf("expected UserPromptSubmit to extract prompt, got %q", req3.Message)
+	}
+}
+
 func mustJSONStr(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)

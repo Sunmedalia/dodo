@@ -696,7 +696,7 @@ func inspectExternalHookWithLookPath(agentID, path string, lookPathFn func(strin
 				insp.Installed = true
 				insp.Events = appendUniqueStr(insp.Events, ev)
 				if id == "codex" && ev == "SessionStart" {
-					if m, ok := item.(map[string]any); ok {
+					if m, ok := item.(map[string]any); ok && isStandaloneDodoHookEntry(m, id) {
 						if matcher, _ := m["matcher"].(string); strings.TrimSpace(matcher) == "" {
 							missingCodexSessionMatcher = true
 						}
@@ -784,6 +784,27 @@ func orderedHookEventKeys(hooksObj map[string]any, agent string) []string {
 	}
 	sort.Strings(extra)
 	return append(out, extra...)
+}
+
+func isStandaloneDodoHookEntry(m map[string]any, agent string) bool {
+	if sub, hasSub := m["hooks"].([]any); hasSub {
+		if len(sub) == 0 {
+			return false
+		}
+		for _, h := range sub {
+			hm, ok := h.(map[string]any)
+			if !ok {
+				return false
+			}
+			cmd, _ := hm["command"].(string)
+			if !isStandaloneDodoHookCmd(cmd, agent) {
+				return false
+			}
+		}
+		return true
+	}
+	cmd, _ := m["command"].(string)
+	return isStandaloneDodoHookCmd(cmd, agent)
 }
 
 func inspectHookEntryDodo(item any, agent string) (cmds []string, invalidClaudeMatcher bool) {
@@ -2735,10 +2756,52 @@ export default function (pi) {
     });
   });
 
+  function extractTextContent(val) {
+    if (!val) return "";
+    if (typeof val === "string") return val.trim();
+    if (Array.isArray(val)) {
+      const parts = [];
+      for (const item of val) {
+        if (typeof item === "string") parts.push(item);
+        else if (item && typeof item.text === "string" && (!item.type || item.type === "text")) parts.push(item.text);
+      }
+      return parts.join("\n").trim();
+    }
+    if (typeof val === "object") {
+      if (typeof val.text === "string") return val.text.trim();
+      if (val.content) return extractTextContent(val.content);
+    }
+    return "";
+  }
+
+  function extractLastAssistantReply(event, ctx) {
+    for (const cand of [event?.lastAssistantMessage, event?.assistantMessage, event?.message]) {
+      const text = extractTextContent(cand);
+      if (text) return text;
+    }
+    const lists = [];
+    if (Array.isArray(event?.messages)) lists.push(event.messages);
+    try {
+      const branch = ctx?.sessionManager?.getBranch?.();
+      if (Array.isArray(branch)) lists.push(branch);
+    } catch {}
+    for (const list of lists) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const entry = list[i];
+        const msg = entry?.message || entry;
+        if (msg?.role === "assistant") {
+          const text = extractTextContent(msg.content ?? msg.text);
+          if (text) return text;
+        }
+      }
+    }
+    return "";
+  }
+
   pi.on("agent_settled", async (event, ctx) => {
     emitHook({
       hook_event_name: "Stop",
-      message: event?.aborted ? "Turn aborted" : "",
+      message: event?.aborted ? "Turn aborted" : extractLastAssistantReply(event, ctx),
       cwd: ctx?.cwd || process.cwd(),
     });
   });

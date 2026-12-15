@@ -283,7 +283,7 @@ func paneMatchesHookAgent(p *Pane, agentName, sessionID string, cls ExternalHook
 	// actually running, and start/running hooks prefer a pane with recent submit
 	// or autonomous activity over a completely idle sibling pane. Never award
 	// affinity when the pane owns a different active SessionID.
-	isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse"
+	isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse" || cls.IsToolFailure
 	isExtRunning := ext != nil && ext.State == "running"
 	isDetRunning := det != nil && det.Running
 	if noSessionConflict {
@@ -379,7 +379,7 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 				// DODO_PANE_REF while Pane B is actively running or focused).
 				var altBest hookTargetCandidate
 				activePane := ws.ActivePane()
-				isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse"
+				isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse" || cls.IsToolFailure
 				envHasConflict := sessID != "" && envExt != nil && envExt.SessionID != "" && envExt.SessionID != sessID
 				envIsEmpty := envExt == nil
 				envIsIdleForSettle := isSettling && (envExt == nil || envExt.State != "running")
@@ -555,7 +555,12 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	if cls.IsToolFailure {
 		p.toolFailureStreak++
 		toolFailureStreak = p.toolFailureStreak
-	} else {
+	} else if cls.DodoEvent == "PostToolUse" || cls.DodoEvent == "PostEdit" ||
+		cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" ||
+		cls.InjectContext {
+		// Reset the consecutive tool-failure streak only on a successful tool
+		// completion, turn/session boundary, or fatal error — never on PreToolUse
+		// or intermediate model hooks that fire between consecutive tool retries.
 		p.toolFailureStreak = 0
 	}
 	review := ws.Review
@@ -607,13 +612,15 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	m.mu.Unlock()
 
 	// Publish granular hook event and canonical agent lifecycle events so
-	// `dodo mux events` and `dodo mux wait` react immediately.
+	// `dodo mux events` and `dodo mux wait` react immediately. Use the pane's
+	// resolved instance name (e.g. "pi-1") when set so multi-instance streams
+	// are unambiguous without cross-referencing paneRef.
 	m.publishEvent(daemon.MuxEvent{
 		Type:        "external_agent.hook",
 		WorkspaceID: wsID,
 		TabID:       tabID,
 		PaneID:      paneID,
-		Detail:      agentName + ":" + req.Event,
+		Detail:      inboxFrom + ":" + req.Event,
 		Text:        strings.TrimSpace(req.Message),
 	})
 	switch cls.State {
@@ -624,13 +631,13 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 				WorkspaceID: wsID,
 				TabID:       tabID,
 				PaneID:      paneID,
-				Detail:      agentName,
+				Detail:      inboxFrom,
 			})
 		}
 	case "permission":
 		detail := strings.TrimSpace(req.Message)
 		if detail == "" {
-			detail = agentName + " waiting for approval"
+			detail = inboxFrom + " waiting for approval"
 		}
 		m.publishEvent(daemon.MuxEvent{
 			Type:        "agent.permission",
@@ -645,7 +652,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			WorkspaceID: wsID,
 			TabID:       tabID,
 			PaneID:      paneID,
-			Detail:      agentName,
+			Detail:      inboxFrom,
 		})
 	case "error":
 		m.publishEvent(daemon.MuxEvent{

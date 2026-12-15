@@ -487,7 +487,17 @@ func mergeHookPayload(req *daemon.MuxHookRequest, raw []byte) {
 		req.FilePath = str("file_path", "filePath", "path")
 	}
 	if req.Message == "" {
-		req.Message = str("message", "last_assistant_message", "last-assistant-message", "error", "reason", "prompt", "lastUserInput", "title", "notification_type", "terminationReason")
+		normEv := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(req.Event), "-", "_"))
+		switch normEv {
+		case "stop", "subagentstop", "subagent_stop", "afteragent", "after_agent",
+			"agent_turn_complete", "turn_complete", "complete", "completed", "done":
+			// Never fall back to user input fields ("prompt" / "lastUserInput") on
+			// turn-completion hooks (e.g. AGY Stop), which would broadcast the user's
+			// prompt instead of the assistant's reply.
+			req.Message = str("last_assistant_message", "last-assistant-message", "assistant_message", "assistantMessage", "response", "final_response", "finalResponse", "message", "error", "reason", "title", "notification_type", "terminationReason")
+		default:
+			req.Message = str("message", "last_assistant_message", "last-assistant-message", "error", "reason", "prompt", "lastUserInput", "title", "notification_type", "terminationReason")
+		}
 	}
 	if tc, ok := m["toolCall"].(map[string]any); ok {
 		if req.Tool == "" {
@@ -610,6 +620,9 @@ func hookCmdInstall(args []string, env muxCLIEnv) (int, error) {
 	}
 	if agent == "pi" && (*project || strings.Contains(filepath.ToSlash(res.Path), "/.pi/extensions/")) {
 		fmt.Fprintln(env.Stdout, "  Note: Pi does not auto-load project-local extensions in untrusted projects; start Pi with `pi --approve` (or install user-scope with `dodo hook install pi`).")
+	}
+	if agent == "codex" && *project {
+		fmt.Fprintln(env.Stdout, "  Note: Codex only loads project-local `.codex/hooks.json` in trusted projects (or with `--dangerously-bypass-hook-trust`); if hooks do not fire, trust the folder or install user-scope with `dodo hook install codex`.")
 	}
 	if !resolved && env.Stderr != nil {
 		fmt.Fprintf(env.Stderr, "Warning: %q was not found on PATH; if hooks do not fire, reinstall with --binary /abs/path/to/dodo\n", bin)

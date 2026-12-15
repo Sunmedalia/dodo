@@ -540,13 +540,17 @@ func TestHookBroadcastInstanceIdentityToolFailureAggregationAndReinjectCooldown(
 		t.Fatalf("expected hook broadcast from=pi-1 paneRef=%s, got %+v", ref, msg)
 	}
 
-	// 2. Single and double PostToolUseFailure stay running mid-turn and do NOT spam inbox; 3rd consecutive failure posts aggregated alert.
+	// 2. Single and double PostToolUseFailure stay running mid-turn and do NOT spam inbox;
+	// 3rd consecutive failure posts aggregated alert EVEN when PreToolUse / model hooks fire in between.
 	for i := 1; i <= 2; i++ {
+		_, _ = m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "PreToolUse", Tool: "Bash"})
 		r, err := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "PostToolUseFailure", Tool: "Bash", Message: "bad flag"})
 		if err != nil || r.State != "running" || r.InboxID != 0 {
 			t.Fatalf("failure #%d should stay running and not post to inbox: resp=%+v err=%v", i, r, err)
 		}
+		_, _ = m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "BeforeModel"})
 	}
+	_, _ = m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "PreToolUse", Tool: "Bash"})
 	r3, err := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "PostToolUseFailure", Tool: "Bash", Message: "bad flag"})
 	if err != nil || r3.InboxID == 0 {
 		t.Fatalf("3rd consecutive failure should post aggregated inbox alert: resp=%+v err=%v", r3, err)
@@ -590,5 +594,15 @@ func TestHookBroadcastInstanceIdentityToolFailureAggregationAndReinjectCooldown(
 	afterAck, _ := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "UserPromptSubmit", AcceptContext: &accept})
 	if afterAck.AdditionalContext != "" {
 		t.Fatalf("expected no re-injection after explicit ack, got %q", afterAck.AdditionalContext)
+	}
+	// Unack clears both ReadBy and InjectedBy so message is immediately eligible for re-injection
+	// even when cooldown is long.
+	m.injectCooldown = time.Hour
+	if _, err := m.muxInbox(daemon.MuxInboxRequest{Action: "unack", Reader: "pi-1", IDs: []uint64{sent.Message.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	afterUnack, _ := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "UserPromptSubmit", AcceptContext: &accept})
+	if !strings.Contains(afterUnack.AdditionalContext, "please check crash recovery") {
+		t.Fatalf("expected immediate re-injection after unack, got %q", afterUnack.AdditionalContext)
 	}
 }

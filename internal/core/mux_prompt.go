@@ -53,6 +53,7 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 	}
 	m.mu.RUnlock()
 
+	preEventSeq := m.events.CurrentSeq()
 	var preFeedSeq, preCmdSeq uint64
 	switch kind {
 	case PaneAgent:
@@ -130,6 +131,8 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 		PreFeedSeq:           preFeedSeq,
 		PreCmdSeq:            preCmdSeq,
 		PreExternalUpdatedMs: preExtUpdatedMs,
+		PreEventSeq:          preEventSeq,
+		HasPreEventSeq:       true,
 	})
 	if werr != nil {
 		var ce *daemon.ControlError

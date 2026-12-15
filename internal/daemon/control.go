@@ -333,6 +333,8 @@ type MuxWaitRequest struct {
 	WaitForCommand       bool   `json:"waitForCommand,omitempty"`
 	PreFeedSeq           uint64 `json:"preFeedSeq,omitempty"`
 	PreCmdSeq            uint64 `json:"preCmdSeq,omitempty"`
+	PreEventSeq          uint64 `json:"preEventSeq,omitempty"`
+	HasPreEventSeq       bool   `json:"hasPreEventSeq,omitempty"`
 }
 
 type MuxWaitResponse struct {

@@ -40,6 +40,10 @@ func applyInspectTasks(workspaces []*daemon.MuxWorkspaceInfo, tasks []paneInspec
 			if !task.customTitle {
 				p.Title = insp.AgentName
 			}
+		} else if insp.ShellPID > 0 || insp.ForegroundPGID > 0 {
+			// Live OS process inspection succeeded and confirmed no agent is running;
+			// clear any stale cached DetectedAgent from the background inspector.
+			p.DetectedAgent = nil
 		}
 		p.State = computeUnifiedPaneState(*p)
 	}
@@ -578,20 +582,32 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 
 	var fg string
 	var detAgent *daemon.MuxAgentBadge
+	inspectedLive := false
 	if metaSnap != nil {
 		insp := terminal.InspectSnapshot(*metaSnap)
 		fg = insp.Foreground
+		if insp.ShellPID > 0 || insp.ForegroundPGID > 0 || insp.Agent != "" {
+			inspectedLive = true
+		}
 		if insp.Agent != "" {
 			running := detStatus != nil && detStatus.Agent == insp.Agent && detStatus.Running
 			detAgent = &daemon.MuxAgentBadge{ID: insp.Agent, Name: insp.AgentName, Running: running}
 		}
 	}
-	if detAgent == nil && detStatus != nil && detStatus.Agent != "" {
+	if !inspectedLive && detAgent == nil && detStatus != nil && detStatus.Agent != "" {
 		detAgent = &daemon.MuxAgentBadge{
 			ID:      detStatus.Agent,
 			Name:    detStatus.AgentName,
 			Running: detStatus.Running,
 		}
+		if fg == "" {
+			fg = detStatus.Foreground
+		}
+	}
+	if inspectedLive || detAgent != nil {
+		info.Foreground = fg
+		info.DetectedAgent = detAgent
+		info.State = computeUnifiedPaneState(info)
 	}
 
 	var lines []string

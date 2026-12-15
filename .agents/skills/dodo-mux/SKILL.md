@@ -35,7 +35,7 @@ For external CLI agent hook bridging (`dodo hook`), shared multi-harness messagi
 | Stateful shell command (keeps `cd`, `export`, venv) | `dodo mux exec --in-pane --create -t <pane> --json "<cmd>"` |
 | Background dev server / watcher / interactive TUI | `dodo mux split -v -k terminal --title srv --cmd "<cmd>" -d` → `wait -t srv --match "<ready-re>" --timeout 30s --capture` |
 | Start and wait for a hooked external CLI agent | `PANE=$(dodo mux split -x --title pi-1 --cmd "pi --approve" -d)` → `dodo mux wait -t "$PANE" --external-agent-ready --timeout 30s` |
-| Drive a peer CLI agent inside a terminal pane | `dodo mux send -t "$PANE" --paste --enter --delay 80ms "<prompt>" --wait-external-state turn-end --timeout 3m --capture` |
+| Drive a peer CLI agent inside a terminal pane | `dodo mux prompt -t "$PANE" --wait --timeout 3m "<prompt>"` (or `dodo mux send -t "$PANE" --paste --enter "<prompt>" --wait-external-state turn-end --timeout 3m --capture`) |
 | Drive a Dodo Agent pane | `dodo mux send -t agent "<prompt>" --wait-idle --wait-permission --timeout 5m --capture --json` |
 | Unblock an Agent waiting on permission | `dodo mux permissions --json` → `dodo mux approve --id <perm-id> --allow` (or `--always` / `--deny` / `--cancel`) |
 | Parallel isolated branch work | `dodo mux new-workspace --worktree <slug> --kind terminal --json` |
@@ -43,6 +43,7 @@ For external CLI agent hook bridging (`dodo hook`), shared multi-harness messagi
 | Bulk multi-step setup in 1 socket round-trip | `dodo mux batch --stop-on-error < ops.jsonl` or `dodo mux apply layout.json` |
 | One-shot headless Dodo agent (no daemon needed) | `dodo --agent-run "<prompt>" --agent-mode auto --agent-auto-approve --agent-json` |
 | Supervised worker runs, task DAGs, decision gates & workflows | Use `dodo worker` / `dodo run` / `dodo task` / `dodo gate` (`dodo-orchestration` skill) |
+| `dodo mux prompt` | Send a prompt to a built-in `agent` pane or external CLI agent terminal pane with optional `--wait` (waits cleanly for turn end, blocked/trust dialog, stall, or error; ignores stale completed & mid-turn tool failures) |
 | Bridge external CLI hooks or async peer handoffs | Use `dodo hook` (`dodo-hooks` skill) / `dodo inbox` (`dodo-inbox` skill) |
 
 ## 3. Target Addressing (`-t`)

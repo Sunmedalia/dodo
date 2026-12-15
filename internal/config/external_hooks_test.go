@@ -1077,3 +1077,28 @@ func TestHookUninstallAGYAndJSONPreservesUnrelatedEmptyUserBlocks(t *testing.T) 
 		t.Fatalf("expected unrelated empty event array preserved in claude settings:\n%s", string(cRaw))
 	}
 }
+
+func TestInspectCodexCombinedSessionStartNotStuckInNeedsRepair(t *testing.T) {
+	dir := t.TempDir()
+	codexPath := filepath.Join(dir, "hooks.json")
+	// User has a combined shell command in SessionStart (non-standalone Dodo hook) without matcher,
+	// plus standalone Dodo hooks for the other events.
+	initial := `{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "echo hi && dodo hook emit --agent codex"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "dodo hook emit --agent codex"}]}],
+    "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "dodo hook emit --agent codex"}]}],
+    "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "dodo hook emit --agent codex"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "dodo hook emit --agent codex"}]}]
+  }
+}`
+	if err := os.WriteFile(codexPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	insp := inspectExternalHookWithLookPath("codex", codexPath, func(string) (string, error) {
+		return "/usr/local/bin/dodo", nil
+	})
+	if insp.NeedsRepair {
+		t.Fatalf("combined non-standalone SessionStart hook should not be stuck in NeedsRepair: %+v", insp)
+	}
+}

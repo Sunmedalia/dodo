@@ -773,4 +773,20 @@ func TestInboxCLISupersedesBroadcastFilterAndBacktickWarning(t *testing.T) {
 	if code, err := run("get", origCode); err != nil || code != 0 || !strings.Contains(out.String(), "Superseded-By: "+supCode) {
 		t.Fatalf("expected get on superseded message to show Superseded-By, got %q", out.String())
 	}
+
+	// Inside a Dodo pane (DODO_PANE_UID / DODO_PANE_REF set), offline send preserves PaneRef
+	// and `ack` without explicit --reader auto-infers pane reader cleanly.
+	t.Setenv("DODO_PANE_UID", "pn_2e36d700")
+	t.Setenv("DODO_PANE_REF", "w1:t2:p6")
+	if code, err := run("send", "--json", "--to", "pn_2e36d700", "note from sandboxed pane"); err != nil || code != 0 {
+		t.Fatalf("pane send failed: %d %v %s", code, err, out.String())
+	}
+	var paneSendResp daemon.MuxInboxResponse
+	_ = json.Unmarshal(out.Bytes(), &paneSendResp)
+	if paneSendResp.Message == nil || paneSendResp.Message.PaneRef != "w1:t2:p6" {
+		t.Fatalf("expected offline send inside pane to preserve PaneRef=w1:t2:p6, got %+v", paneSendResp.Message)
+	}
+	if code, err := run("ack", paneSendResp.Message.DisplayID()); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 1") {
+		t.Fatalf("expected ack without --reader inside Dodo pane to auto-infer reader, got code=%d err=%v out=%q", code, err, out.String())
+	}
 }

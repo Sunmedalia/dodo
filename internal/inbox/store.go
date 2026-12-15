@@ -548,6 +548,10 @@ func (s *Store) Post(msg Message) (Message, error) {
 			msg.From = "unknown"
 		}
 		if supersededTarget != nil {
+			if supersededTarget.IsSuperseded() {
+				by := supersededTarget.SupersededByDisplayID()
+				return fmt.Errorf("message %s is already superseded by %s; supersede %s instead", supersededTarget.DisplayID(), by, by)
+			}
 			senderNorm := NormalizeRecipient(msg.From)
 			origNorm := NormalizeRecipient(supersededTarget.From)
 			samePane := msg.PaneRef != "" && supersededTarget.PaneRef != "" && strings.EqualFold(msg.PaneRef, supersededTarget.PaneRef)
@@ -789,8 +793,16 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 			if match && (change.WorkspaceID <= 0 || m.WorkspaceID == 0 || m.WorkspaceID == change.WorkspaceID) && (delivered || m.visibleTo(r, change.Aliases)) {
 				key := m.readerKey(r)
 				if change.Unread {
+					changed := false
 					if m.IsReadBy(r) {
 						delete(m.ReadBy, key)
+						changed = true
+					}
+					if _, ok := m.InjectedBy[key]; ok {
+						delete(m.InjectedBy, key)
+						changed = true
+					}
+					if changed {
 						marked++
 					}
 					candidate[i] = m

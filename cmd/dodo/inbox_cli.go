@@ -739,6 +739,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		saved, err := st.Post(inbox.Message{
 			WorkspaceID:    wsID,
+			PaneRef:        strings.TrimSpace(os.Getenv("DODO_PANE_REF")),
 			ReplyTo:        replyTo,
 			ReplyToCode:    replyToRef,
 			Supersedes:     supersedes,
@@ -841,7 +842,16 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 		return 1, fmt.Errorf("inbox %s requires IDs, --up-to or --all", action)
 	}
 
-	if !inbox.ValidIdentity(*reader) {
+	senderPane := firstString(os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_REF"))
+	effReader := strings.TrimSpace(*reader)
+	if effReader == "" {
+		if senderPane == "" {
+			effReader = strings.TrimSpace(os.Getenv("DODO_WORKER_ID"))
+		}
+		if effReader == "" && senderPane == "" {
+			return 1, errors.New("ack/unack requires an explicit valid --reader (or run inside a Dodo pane)")
+		}
+	} else if !inbox.ValidIdentity(effReader) {
 		return 1, errors.New("ack/unack requires an explicit valid --reader")
 	}
 	if *ws < 0 || *short < 0 {
@@ -871,7 +881,8 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 	}
 	req := daemon.MuxInboxRequest{
 		Action: action, AllMessages: *all, WorkspaceID: wsID,
-		Reader:      *reader,
+		SenderPane:  senderPane,
+		Reader:      effReader,
 		UpToID:      upToID,
 		UpToRef:     upToRef,
 		IDs:         ids,
@@ -884,9 +895,18 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 				return 1, err
 			}
 			resp = r
+			if resp.Identity != "" {
+				effReader = resp.Identity
+			}
 		}
 	}
 	if !resp.OK {
+		if effReader == "" {
+			effReader = firstString(os.Getenv("DODO_WORKER_ID"), senderPane)
+		}
+		if !inbox.ValidIdentity(effReader) {
+			return 1, errors.New("ack/unack requires an explicit valid --reader")
+		}
 		path := resolveOfflineInboxPath(g.ConfigPath, g.Dir, *fileOverride)
 		st, err := inbox.Open(path, inbox.DefaultMaxMessages)
 		if err != nil {
@@ -908,15 +928,16 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 			}
 			allIDs = append(allIDs, resolved...)
 		}
-		n, err := st.SetRead(inbox.ReadChange{Reader: *reader, IDs: allIDs, UpTo: effUpToID, WorkspaceID: wsID, Unread: unread, RequireKnown: true})
+		n, err := st.SetRead(inbox.ReadChange{Reader: effReader, IDs: allIDs, UpTo: effUpToID, WorkspaceID: wsID, Unread: unread, RequireKnown: true})
 		if err != nil {
 			return 1, err
 		}
 		resp = daemon.MuxInboxResponse{
 			OK:       true,
 			Path:     path,
+			Identity: effReader,
 			Affected: n,
-			Unread:   st.UnreadCount(*reader, wsID),
+			Unread:   st.UnreadCount(effReader, wsID),
 		}
 	}
 	if g.JSON {
@@ -925,10 +946,10 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 		return 0, enc.Encode(resp)
 	}
 	if unread {
-		fmt.Fprintf(env.Stdout, "Marked %d message(s) unread for %s (%d unread)\n", resp.Affected, *reader, resp.Unread)
+		fmt.Fprintf(env.Stdout, "Marked %d message(s) unread for %s (%d unread)\n", resp.Affected, effReader, resp.Unread)
 		return 0, nil
 	}
-	fmt.Fprintf(env.Stdout, "Marked %d message(s) read for %s (%d remaining unread)\n", resp.Affected, *reader, resp.Unread)
+	fmt.Fprintf(env.Stdout, "Marked %d message(s) read for %s (%d remaining unread)\n", resp.Affected, effReader, resp.Unread)
 	return 0, nil
 }
 
