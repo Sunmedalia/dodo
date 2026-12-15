@@ -249,51 +249,51 @@ type MuxAgentCapture struct {
 }
 
 type MuxCaptureResponse struct {
-	DaemonID           string           `json:"daemonId,omitempty"`
-	WorkspaceRef       string           `json:"workspaceRef,omitempty"`
-	TabRef             string           `json:"tabRef,omitempty"`
-	PaneRef            string           `json:"paneRef,omitempty"`
-	PaneUID            string           `json:"paneUid,omitempty"`
-	WorkspaceID        int              `json:"workspaceId"`
-	WorkspaceTitle     string           `json:"workspaceTitle"`
-	TabID              int              `json:"tabId,omitempty"`
-	PaneID             int              `json:"paneId"`
-	Kind               string           `json:"kind"`
-	Focused            bool             `json:"focused"`
-	Width              int              `json:"width"`
-	Height             int              `json:"height"`
-	Cursor             *MuxCursorInfo   `json:"cursor,omitempty"`
-	AltScreen          bool             `json:"altScreen,omitempty"`
-	BracketedPaste     bool             `json:"bracketedPaste,omitempty"`
-	CWD                string           `json:"cwd,omitempty"`
-	Title              string           `json:"title,omitempty"`
-	Foreground         string           `json:"foreground,omitempty"`
-	DetectedAgent      *MuxAgentBadge   `json:"detectedAgent,omitempty"`
-	Idle               *bool            `json:"idle,omitempty"`
-	Exited             bool             `json:"exited,omitempty"`
-	ExitCode           int              `json:"exitCode,omitempty"`
-	ScrollbackLen      int              `json:"scrollbackLen,omitempty"`
-	FeedSeq            uint64           `json:"feedSeq,omitempty"`
-	ShellState         string           `json:"shellState,omitempty"`
-	CmdSeq             uint64           `json:"cmdSeq,omitempty"`
-	LastExitCode       *int             `json:"lastExitCode,omitempty"`
-	AgentID            string           `json:"agentId,omitempty"`
-	AgentState         string           `json:"agentState,omitempty"`
-	AgentTurnActive    bool             `json:"agentTurnActive,omitempty"`
-	PendingPermissions int              `json:"pendingPermissions,omitempty"`
-	Blocked            bool             `json:"blocked,omitempty"`
-	BlockSource        string           `json:"blockSource,omitempty"`
-	BlockKind          string           `json:"blockKind,omitempty"`
-	BlockSummary       string           `json:"blockSummary,omitempty"`
+	DaemonID               string           `json:"daemonId,omitempty"`
+	WorkspaceRef           string           `json:"workspaceRef,omitempty"`
+	TabRef                 string           `json:"tabRef,omitempty"`
+	PaneRef                string           `json:"paneRef,omitempty"`
+	PaneUID                string           `json:"paneUid,omitempty"`
+	WorkspaceID            int              `json:"workspaceId"`
+	WorkspaceTitle         string           `json:"workspaceTitle"`
+	TabID                  int              `json:"tabId,omitempty"`
+	PaneID                 int              `json:"paneId"`
+	Kind                   string           `json:"kind"`
+	Focused                bool             `json:"focused"`
+	Width                  int              `json:"width"`
+	Height                 int              `json:"height"`
+	Cursor                 *MuxCursorInfo   `json:"cursor,omitempty"`
+	AltScreen              bool             `json:"altScreen,omitempty"`
+	BracketedPaste         bool             `json:"bracketedPaste,omitempty"`
+	CWD                    string           `json:"cwd,omitempty"`
+	Title                  string           `json:"title,omitempty"`
+	Foreground             string           `json:"foreground,omitempty"`
+	DetectedAgent          *MuxAgentBadge   `json:"detectedAgent,omitempty"`
+	Idle                   *bool            `json:"idle,omitempty"`
+	Exited                 bool             `json:"exited,omitempty"`
+	ExitCode               int              `json:"exitCode,omitempty"`
+	ScrollbackLen          int              `json:"scrollbackLen,omitempty"`
+	FeedSeq                uint64           `json:"feedSeq,omitempty"`
+	ShellState             string           `json:"shellState,omitempty"`
+	CmdSeq                 uint64           `json:"cmdSeq,omitempty"`
+	LastExitCode           *int             `json:"lastExitCode,omitempty"`
+	AgentID                string           `json:"agentId,omitempty"`
+	AgentState             string           `json:"agentState,omitempty"`
+	AgentTurnActive        bool             `json:"agentTurnActive,omitempty"`
+	PendingPermissions     int              `json:"pendingPermissions,omitempty"`
+	Blocked                bool             `json:"blocked,omitempty"`
+	BlockSource            string           `json:"blockSource,omitempty"`
+	BlockKind              string           `json:"blockKind,omitempty"`
+	BlockSummary           string           `json:"blockSummary,omitempty"`
 	ExternalAgent          string           `json:"externalAgent,omitempty"`
 	ExternalAgentState     string           `json:"externalAgentState,omitempty"`
 	ExternalAgentUpdatedMs int64            `json:"externalAgentUpdatedMs,omitempty"`
 	State                  string           `json:"state,omitempty"`
 	Agent                  *MuxAgentCapture `json:"agent,omitempty"`
-	Hash               string           `json:"hash"`
-	Changed            bool             `json:"changed"`
-	Text               string           `json:"text"`
-	Lines              []string         `json:"lines"`
+	Hash                   string           `json:"hash"`
+	Changed                bool             `json:"changed"`
+	Text                   string           `json:"text"`
+	Lines                  []string         `json:"lines"`
 }
 
 type MuxBlockInfo struct {
@@ -387,24 +387,24 @@ type MuxPromptResponse struct {
 }
 
 type MuxSendRequest struct {
-	Target          string   `json:"target,omitempty"`
-	Args            []string `json:"args,omitempty"`
-	Literal         bool     `json:"literal,omitempty"`
-	Paste           bool     `json:"paste,omitempty"`
-	Enter           bool     `json:"enter,omitempty"`
-	DelayMs         int      `json:"delayMs,omitempty"`
+	Target            string   `json:"target,omitempty"`
+	Args              []string `json:"args,omitempty"`
+	Literal           bool     `json:"literal,omitempty"`
+	Paste             bool     `json:"paste,omitempty"`
+	Enter             bool     `json:"enter,omitempty"`
+	DelayMs           int      `json:"delayMs,omitempty"`
 	WaitMatch         string   `json:"waitMatch,omitempty"`
 	WaitIdle          bool     `json:"waitIdle,omitempty"`
 	WaitPermission    bool     `json:"waitPermission,omitempty"`
 	WaitExternalState string   `json:"waitExternalState,omitempty"`
 	StableMs          int      `json:"stableMs,omitempty"`
-	WaitExit        bool     `json:"waitExit,omitempty"`
-	TimeoutMs       int      `json:"timeoutMs,omitempty"`
-	Capture         bool     `json:"capture,omitempty"`
-	ScrollbackLines int      `json:"scrollbackLines,omitempty"`
-	LastLines       int      `json:"lastLines,omitempty"`
-	JoinWrapped     bool     `json:"joinWrapped,omitempty"`
-	LastCommand     bool     `json:"lastCommand,omitempty"`
+	WaitExit          bool     `json:"waitExit,omitempty"`
+	TimeoutMs         int      `json:"timeoutMs,omitempty"`
+	Capture           bool     `json:"capture,omitempty"`
+	ScrollbackLines   int      `json:"scrollbackLines,omitempty"`
+	LastLines         int      `json:"lastLines,omitempty"`
+	JoinWrapped       bool     `json:"joinWrapped,omitempty"`
+	LastCommand       bool     `json:"lastCommand,omitempty"`
 }
 
 type MuxSendResponse struct {
@@ -871,37 +871,37 @@ type MuxHookResponse struct {
 
 // MuxInboxRequest operates on Dodo's shared multi-harness inbox.
 type MuxInboxRequest struct {
-	SkipInvalid   bool     `json:"skipInvalid,omitempty"`
-	AllMessages   bool     `json:"allMessages,omitempty"`
-	SenderPane    string   `json:"senderPane,omitempty"`
-	Action        string   `json:"action"` // "list" | "get" | "send" | "ack" | "unack" | "delete" | "clear" | "path"
-	Target        string   `json:"target,omitempty"`
-	WorkspaceID   int      `json:"workspaceId,omitempty"`
-	AllWorkspaces bool     `json:"allWorkspaces,omitempty"`
-	From          string   `json:"from,omitempty"`
-	To            string   `json:"to,omitempty"`
-	DirectOnly    bool     `json:"directOnly,omitempty"`
-	Kind          string   `json:"kind,omitempty"`
-	Event         string   `json:"event,omitempty"`
-	Title         string   `json:"title,omitempty"`
-	Body          string   `json:"body,omitempty"`
-	FilePath      string   `json:"filePath,omitempty"`
+	SkipInvalid       bool     `json:"skipInvalid,omitempty"`
+	AllMessages       bool     `json:"allMessages,omitempty"`
+	SenderPane        string   `json:"senderPane,omitempty"`
+	Action            string   `json:"action"` // "list" | "get" | "send" | "ack" | "unack" | "delete" | "clear" | "path"
+	Target            string   `json:"target,omitempty"`
+	WorkspaceID       int      `json:"workspaceId,omitempty"`
+	AllWorkspaces     bool     `json:"allWorkspaces,omitempty"`
+	From              string   `json:"from,omitempty"`
+	To                string   `json:"to,omitempty"`
+	DirectOnly        bool     `json:"directOnly,omitempty"`
+	Kind              string   `json:"kind,omitempty"`
+	Event             string   `json:"event,omitempty"`
+	Title             string   `json:"title,omitempty"`
+	Body              string   `json:"body,omitempty"`
+	FilePath          string   `json:"filePath,omitempty"`
 	ReplyTo           uint64   `json:"replyTo,omitempty"`
 	ReplyToRef        string   `json:"replyToRef,omitempty"`
 	Supersedes        uint64   `json:"supersedes,omitempty"`
 	SupersedesRef     string   `json:"supersedesRef,omitempty"`
 	IncludeSuperseded bool     `json:"includeSuperseded,omitempty"`
 	MessageID         uint64   `json:"messageId,omitempty"`
-	MessageRef    string   `json:"messageRef,omitempty"`
-	Reader        string   `json:"reader,omitempty"`
-	UnreadOnly    bool     `json:"unreadOnly,omitempty"`
-	SinceID       uint64   `json:"sinceId,omitempty"`
-	SinceRef      string   `json:"sinceRef,omitempty"`
-	UpToID        uint64   `json:"upToId,omitempty"`
-	UpToRef       string   `json:"upToRef,omitempty"`
-	IDs           []uint64 `json:"ids,omitempty"`
-	MessageRefs   []string `json:"messageRefs,omitempty"`
-	Limit         int      `json:"limit,omitempty"`
+	MessageRef        string   `json:"messageRef,omitempty"`
+	Reader            string   `json:"reader,omitempty"`
+	UnreadOnly        bool     `json:"unreadOnly,omitempty"`
+	SinceID           uint64   `json:"sinceId,omitempty"`
+	SinceRef          string   `json:"sinceRef,omitempty"`
+	UpToID            uint64   `json:"upToId,omitempty"`
+	UpToRef           string   `json:"upToRef,omitempty"`
+	IDs               []uint64 `json:"ids,omitempty"`
+	MessageRefs       []string `json:"messageRefs,omitempty"`
+	Limit             int      `json:"limit,omitempty"`
 }
 
 // MuxInboxResponse returns inbox items, mutation counts, or the backing JSONL path.

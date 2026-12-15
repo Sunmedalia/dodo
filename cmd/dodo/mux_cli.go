@@ -1091,12 +1091,12 @@ func muxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
 	var (
-		literal, paste, enter, readStdin                   bool
-		delayStr, waitMatch, waitExternalState, stableStr  string
-		waitIdle, waitPerm, waitExit, captureAfter         bool
-		joinWrapped, lastCmd                               bool
-		timeoutStr                                         string
-		scrollback, lastLines                              int
+		literal, paste, enter, readStdin                  bool
+		delayStr, waitMatch, waitExternalState, stableStr string
+		waitIdle, waitPerm, waitExit, captureAfter        bool
+		joinWrapped, lastCmd                              bool
+		timeoutStr                                        string
+		scrollback, lastLines                             int
 	)
 	fs.BoolVar(&literal, "l", false, "send text literally without key-name parsing")
 	fs.BoolVar(&literal, "literal", false, "send text literally without key-name parsing")
@@ -1167,24 +1167,24 @@ func muxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 	var resp daemon.MuxSendResponse
 	err = daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSend, daemon.MuxSendRequest{
-		Target:          effectivePaneTarget(g.Target, rd),
-		Args:            sendArgs,
-		Literal:         literal,
-		Paste:           paste,
-		Enter:           enter,
-		DelayMs:         int(delay / time.Millisecond),
+		Target:            effectivePaneTarget(g.Target, rd),
+		Args:              sendArgs,
+		Literal:           literal,
+		Paste:             paste,
+		Enter:             enter,
+		DelayMs:           int(delay / time.Millisecond),
 		WaitMatch:         waitMatch,
 		WaitIdle:          waitIdle,
 		WaitPermission:    waitPerm,
 		WaitExternalState: waitExternalState,
 		StableMs:          int(stableDur / time.Millisecond),
-		WaitExit:        waitExit,
-		TimeoutMs:       int(timeout / time.Millisecond),
-		Capture:         captureAfter,
-		ScrollbackLines: scrollback,
-		LastLines:       lastLines,
-		JoinWrapped:     joinWrapped,
-		LastCommand:     lastCmd,
+		WaitExit:          waitExit,
+		TimeoutMs:         int(timeout / time.Millisecond),
+		Capture:           captureAfter,
+		ScrollbackLines:   scrollback,
+		LastLines:         lastLines,
+		JoinWrapped:       joinWrapped,
+		LastCommand:       lastCmd,
 	}, &resp)
 	if err != nil {
 		return handleWaitControlError(err, g.JSON, captureAfter, env)

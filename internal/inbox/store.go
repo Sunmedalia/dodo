@@ -32,14 +32,14 @@ const (
 // Error, Notification) or an explicit inter-harness message (`dodo inbox send`
 // / native Inbox tool).
 type Message struct {
-	ID            uint64           `json:"id"`
-	Code          string           `json:"code,omitempty"` // canonical non-sequential message ID, e.g. "msg_a7f3c91e4b2d"
-	Timestamp     time.Time        `json:"timestamp"`
-	WorkspaceID   int              `json:"workspaceId,omitempty"`
-	Workspace     string           `json:"workspace,omitempty"`
-	PaneID        int              `json:"paneId,omitempty"`
-	PaneRef       string           `json:"paneRef,omitempty"`     // canonical scoped pane ref, e.g. "w1:t1:p2"
-	PaneTag       string           `json:"paneTag,omitempty"`     // legacy persisted tag for older inbox entries
+	ID               uint64           `json:"id"`
+	Code             string           `json:"code,omitempty"` // canonical non-sequential message ID, e.g. "msg_a7f3c91e4b2d"
+	Timestamp        time.Time        `json:"timestamp"`
+	WorkspaceID      int              `json:"workspaceId,omitempty"`
+	Workspace        string           `json:"workspace,omitempty"`
+	PaneID           int              `json:"paneId,omitempty"`
+	PaneRef          string           `json:"paneRef,omitempty"`          // canonical scoped pane ref, e.g. "w1:t1:p2"
+	PaneTag          string           `json:"paneTag,omitempty"`          // legacy persisted tag for older inbox entries
 	ReplyTo          uint64           `json:"replyTo,omitempty"`          // parent internal sequence ID when replying
 	ReplyToCode      string           `json:"replyToCode,omitempty"`      // parent message ID code when replying
 	Supersedes       uint64           `json:"supersedes,omitempty"`       // older internal sequence ID replaced by this message
@@ -47,17 +47,17 @@ type Message struct {
 	SupersededBy     uint64           `json:"supersededBy,omitempty"`     // newer internal sequence ID that replaced this message
 	SupersededByCode string           `json:"supersededByCode,omitempty"` // newer message ID code that replaced this message
 	From             string           `json:"from"`
-	To            string           `json:"to,omitempty"` // "" or "*" = broadcast; otherwise recipient name (e.g. "claude", "codex", "dodo", "human", "w1:t1:p2", "pn_...")
-	Kind          string           `json:"kind"`         // "hook" | "message" | "permission" | "error" | "done"
-	Event         string           `json:"event,omitempty"`
-	Title         string           `json:"title,omitempty"`
-	Body          string           `json:"body,omitempty"`
-	FilePath      string           `json:"filePath,omitempty"`
-	RecipientName string           `json:"recipientName,omitempty"`
-	RecipientRef  string           `json:"recipientRef,omitempty"`
-	InjectedBy    map[string]int64 `json:"injectedBy,omitempty"`
-	RepliedBy     map[string]int64 `json:"repliedBy,omitempty"`
-	ReadBy        map[string]int64 `json:"readBy,omitempty"` // reader -> unix ms
+	To               string           `json:"to,omitempty"` // "" or "*" = broadcast; otherwise recipient name (e.g. "claude", "codex", "dodo", "human", "w1:t1:p2", "pn_...")
+	Kind             string           `json:"kind"`         // "hook" | "message" | "permission" | "error" | "done"
+	Event            string           `json:"event,omitempty"`
+	Title            string           `json:"title,omitempty"`
+	Body             string           `json:"body,omitempty"`
+	FilePath         string           `json:"filePath,omitempty"`
+	RecipientName    string           `json:"recipientName,omitempty"`
+	RecipientRef     string           `json:"recipientRef,omitempty"`
+	InjectedBy       map[string]int64 `json:"injectedBy,omitempty"`
+	RepliedBy        map[string]int64 `json:"repliedBy,omitempty"`
+	ReadBy           map[string]int64 `json:"readBy,omitempty"` // reader -> unix ms
 }
 
 // GenerateMessageCode produces an independently generated, non-sequential
@@ -298,14 +298,14 @@ func (m Message) Summary() string {
 
 // Filter narrows inbox messages returned by Store.List.
 type Filter struct {
-	WorkspaceID int      // >0 filters to this workspace (0 = all workspaces)
-	SinceID     uint64   // only messages with ID > SinceID
-	To          string   // if set, matches broadcast + messages addressed to To
-	ToAny       []string // if non-empty, matches broadcast + messages addressed to any listed recipient alias
-	DirectTo    string   // if set, matches ONLY messages explicitly addressed to DirectTo (not broadcast)
-	DirectToAny []string // if non-empty, matches ONLY messages explicitly addressed to any listed recipient alias
-	From        string   // optional exact sender filter (case-insensitive)
-	Kind        string   // optional exact kind filter
+	WorkspaceID       int      // >0 filters to this workspace (0 = all workspaces)
+	SinceID           uint64   // only messages with ID > SinceID
+	To                string   // if set, matches broadcast + messages addressed to To
+	ToAny             []string // if non-empty, matches broadcast + messages addressed to any listed recipient alias
+	DirectTo          string   // if set, matches ONLY messages explicitly addressed to DirectTo (not broadcast)
+	DirectToAny       []string // if non-empty, matches ONLY messages explicitly addressed to any listed recipient alias
+	From              string   // optional exact sender filter (case-insensitive)
+	Kind              string   // optional exact kind filter
 	UnreadFor         string   // if set, excludes messages already acknowledged by this reader
 	IncludeSuperseded bool     // if false (default), hides messages that have been superseded by a newer message
 	Limit             int      // >0 caps result to the most recent N matching messages

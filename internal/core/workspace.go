@@ -601,13 +601,13 @@ type WorkspaceManager struct {
 	termEventStop     chan struct{}
 	termEventDone     chan struct{}
 
-	workspaces   []*Workspace
-	visibleViews []TabViewRef
-	switching    map[string]bool // checkout roots with a branch switch running
-	activeWSID   int
-	lastPaneID   int
-	nextWSID     int
-	nextPaneID   int
+	workspaces     []*Workspace
+	visibleViews   []TabViewRef
+	switching      map[string]bool // checkout roots with a branch switch running
+	activeWSID     int
+	lastPaneID     int
+	nextWSID       int
+	nextPaneID     int
 	events         *muxEventBus
 	inbox          *inbox.Store
 	injectCooldown time.Duration // defaults to inbox.DefaultInjectCooldown when <= 0
