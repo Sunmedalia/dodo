@@ -133,15 +133,14 @@ func TestBypassModeCrossWorkspaceBashRequiresApproval(t *testing.T) {
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(otherFile, filepath.Join(subDir, "rel_link.txt")); err != nil {
-		t.Fatal(err)
-	}
-	beforeReqs := len(seenReqs)
-	decision = "reject_once"
-	relLinkCmd, _ := json.Marshal(map[string]any{"command": "cat rel_link.txt", "cwd": "sub"})
-	relOut := (BashTool{}).Execute(context.Background(), bypassEC, relLinkCmd)
-	if !relOut.IsError || len(seenReqs) != beforeReqs+1 {
-		t.Fatalf("relative symlink in cwd=sub must trigger cross-workspace approval: out=%+v reqs=%d->%d", relOut, beforeReqs, len(seenReqs))
+	if err := os.Symlink(otherFile, filepath.Join(subDir, "rel_link.txt")); err == nil {
+		beforeReqs := len(seenReqs)
+		decision = "reject_once"
+		relLinkCmd, _ := json.Marshal(map[string]any{"command": "cat rel_link.txt", "cwd": "sub"})
+		relOut := (BashTool{}).Execute(context.Background(), bypassEC, relLinkCmd)
+		if !relOut.IsError || len(seenReqs) != beforeReqs+1 {
+			t.Fatalf("relative symlink in cwd=sub must trigger cross-workspace approval: out=%+v reqs=%d->%d", relOut, beforeReqs, len(seenReqs))
+		}
 	}
 }
 

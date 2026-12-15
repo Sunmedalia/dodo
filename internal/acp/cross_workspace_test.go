@@ -85,14 +85,16 @@ func TestDetectCrossWorkspaceCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Symlinks inside workspace pointing outside workspace (file, dir, nested, dangling).
+	// On Windows CI without SeCreateSymbolicLinkPrivilege, os.Symlink may fail;
+	// gate symlink-specific assertions on symlink creation succeeding.
 	escapeLink := filepath.Join(ws, "escape_link")
-	_ = os.Symlink(otherFile, escapeLink)
 	escapeDir := filepath.Join(ws, "escape_dir")
-	_ = os.Symlink(other, escapeDir)
 	subEscapeLink := filepath.Join(ws, "sub", "sub_escape")
-	_ = os.Symlink(otherFile, subEscapeLink)
 	danglingEscape := filepath.Join(ws, "dangling_escape")
-	_ = os.Symlink(filepath.Join(other, "not_created_yet.txt"), danglingEscape)
+	symlinksOK := os.Symlink(otherFile, escapeLink) == nil &&
+		os.Symlink(other, escapeDir) == nil &&
+		os.Symlink(otherFile, subEscapeLink) == nil &&
+		os.Symlink(filepath.Join(other, "not_created_yet.txt"), danglingEscape) == nil
 
 	wsReal, err := filepath.EvalSymlinks(ws)
 	if err != nil {
@@ -173,18 +175,27 @@ func TestDetectCrossWorkspaceCommand(t *testing.T) {
 		"TARGET=" + other + " ls",
 		"dd of=" + filepath.Join(other, "dump.bin"),
 		filepath.Join(other, "run.sh"),
-		"cat " + escapeLink,
-		// Relative symlinks (file, directory, non-existent child, dangling, cd, attached flag).
-		"cat escape_link",
-		"cat ./escape_link",
-		"cat sub/sub_escape",
-		"ls escape_dir",
-		"cat escape_dir/secret.txt",
-		"echo hi > escape_dir/new_file.txt",
-		"echo hi > " + filepath.Join(escapeDir, "new_file.txt"),
-		"echo hi > dangling_escape",
-		"cd escape_dir && pwd",
-		"git -Cescape_dir status",
+		// Explicit Windows drive, UNC, and backslash relative paths (verified on all OSes).
+		`cat C:\Users\alice\other\secret.txt`,
+		`echo hi > C:\Temp\out.txt`,
+		`cat \\server\share\secret.txt`,
+		`cat ..\other-repo\secret.txt`,
+	}
+	if symlinksOK {
+		outsideCases = append(outsideCases,
+			"cat "+escapeLink,
+			// Relative symlinks (file, directory, non-existent child, dangling, cd, attached flag).
+			"cat escape_link",
+			"cat ./escape_link",
+			"cat sub/sub_escape",
+			"ls escape_dir",
+			"cat escape_dir/secret.txt",
+			"echo hi > escape_dir/new_file.txt",
+			"echo hi > "+filepath.Join(escapeDir, "new_file.txt"),
+			"echo hi > dangling_escape",
+			"cd escape_dir && pwd",
+			"git -Cescape_dir status",
+		)
 	}
 	for _, cmd := range outsideCases {
 		if xws, _ := DetectCrossWorkspaceCommand(cmd, ws); !xws {
@@ -197,8 +208,10 @@ func TestDetectCrossWorkspaceCommand(t *testing.T) {
 	if xws, reason := DetectCrossWorkspaceCommandInDir("cat ../inside.txt", ws, subDir); xws {
 		t.Errorf("cat ../inside.txt from ws/sub stays inside workspace, falsely flagged: %s", reason)
 	}
-	if xws, _ := DetectCrossWorkspaceCommandInDir("cat sub_escape", ws, subDir); !xws {
-		t.Errorf("cat sub_escape from ws/sub must be flagged as cross-workspace symlink escape")
+	if symlinksOK {
+		if xws, _ := DetectCrossWorkspaceCommandInDir("cat sub_escape", ws, subDir); !xws {
+			t.Errorf("cat sub_escape from ws/sub must be flagged as cross-workspace symlink escape")
+		}
 	}
 	if xws, _ := DetectCrossWorkspaceCommandInDir("cat ../../other-repo/secret.txt", ws, subDir); !xws {
 		t.Errorf("cat ../../other-repo/secret.txt from ws/sub must be flagged as cross-workspace")

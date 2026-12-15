@@ -610,7 +610,7 @@ func tokenizeShellSegments(s string) []shellSegment {
 				quoted = true
 				i++
 				for i < n && s[i] != '"' {
-					if s[i] == '\\' && i+1 < n && (s[i+1] == '"' || s[i+1] == '\\' || s[i+1] == '$' || s[i+1] == '`') {
+					if s[i] == '\\' && i+1 < n && (s[i+1] == '"' || s[i+1] == '$' || s[i+1] == '`') {
 						i++
 					}
 					b.WriteByte(s[i])
@@ -622,11 +622,20 @@ func tokenizeShellSegments(s string) []shellSegment {
 				continue
 			}
 			if c == '\\' && i+1 < n {
-				sawNonSingle = true
-				i++
-				b.WriteByte(s[i])
-				i++
-				continue
+				next := s[i+1]
+				// Only unescape POSIX shell metacharacters, quotes, and whitespace;
+				// preserve backslashes in Windows drive, UNC, and relative paths
+				// (e.g. C:\Users\..., \\server\share, ..\other).
+				if next == ' ' || next == '\t' || next == '"' || next == '\'' ||
+					next == ';' || next == '&' || next == '|' || next == '<' || next == '>' ||
+					next == '(' || next == ')' || next == '$' || next == '`' || next == '#' ||
+					next == '!' || next == '*' || next == '?' {
+					sawNonSingle = true
+					i++
+					b.WriteByte(next)
+					i++
+					continue
+				}
 			}
 			sawNonSingle = true
 			b.WriteByte(c)
