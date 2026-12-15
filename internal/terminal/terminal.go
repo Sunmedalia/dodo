@@ -180,6 +180,10 @@ type Session struct {
 	AppCursorKeys                bool
 	FocusReporting               bool
 	ColorSchemeReporting         bool
+	cursorHidden                 bool
+	cursorStyleSet               bool
+	cursorStyle                  vt.CursorStyle
+	cursorBlink                  bool
 	isLight                      bool
 	themePalette                 [16]color.Color
 	hasThemePalette              bool
@@ -485,6 +489,8 @@ func (s *Session) registerHandlers() {
 			s.BracketedPaste = enabled
 		case ansi.ModeCursorKeys:
 			s.AppCursorKeys = enabled
+		case ansi.ModeTextCursorEnable:
+			s.cursorHidden = !enabled
 		case ansi.ModeFocusEvent:
 			s.FocusReporting = enabled
 		case ansi.ModeLightDark:
@@ -606,6 +612,45 @@ func (s *Session) registerHandlers() {
 		s.VT.SendText(fmt.Sprintf("\x1b[?2031;%d$y", status))
 		return true
 	})
+	// DECSCUSR (CSI Ps SP q): track explicit cursor shape independently of
+	// charmbracelet/x/vt's SaveCursor/RestoreCursor (DECSC/DECRC must not
+	// clobber cursor style) and preserve default (0 / unset) outer terminal shape.
+	s.VT.RegisterCsiHandler(ansi.Command(0, ' ', 'q'), func(params ansi.Params) bool {
+		n, _, _ := params.Param(0, 0)
+		s.stateMu.Lock()
+		switch n {
+		case 0:
+			s.cursorStyleSet = false
+			s.cursorStyle = vt.CursorBlock
+			s.cursorBlink = false
+		case 1:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorBlock
+			s.cursorBlink = true
+		case 2:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorBlock
+			s.cursorBlink = false
+		case 3:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorUnderline
+			s.cursorBlink = true
+		case 4:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorUnderline
+			s.cursorBlink = false
+		case 5:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorBar
+			s.cursorBlink = true
+		case 6:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorBar
+			s.cursorBlink = false
+		}
+		s.stateMu.Unlock()
+		return false
+	})
 	// Reset custom protocol & mode mirror state on RIS (ESC c), falling through to vt's fullReset.
 	s.VT.RegisterEscHandler('c', func() bool {
 		s.stateMu.Lock()
@@ -615,6 +660,10 @@ func (s *Session) registerHandlers() {
 		s.AppCursorKeys = false
 		s.FocusReporting = false
 		s.ColorSchemeReporting = false
+		s.cursorHidden = false
+		s.cursorStyleSet = false
+		s.cursorStyle = vt.CursorBlock
+		s.cursorBlink = false
 		s.osc4Override = [256]bool{}
 		if s.hasThemePalette {
 			for i := 0; i < 16; i++ {
@@ -1349,6 +1398,31 @@ func (s *Session) AltScreenActive() bool {
 	on := s.AltScreen
 	s.stateMu.RUnlock()
 	return on
+}
+
+// CursorHidden reports whether DECTCEM (?25l) currently hides the hardware cursor.
+// Tracked directly from DEC mode transitions so charmbracelet/x/vt's
+// SaveCursor/RestoreCursor (DECSC/DECRC) cannot clobber cursor visibility.
+func (s *Session) CursorHidden() bool {
+	if s == nil {
+		return false
+	}
+	s.stateMu.RLock()
+	hidden := s.cursorHidden
+	s.stateMu.RUnlock()
+	return hidden
+}
+
+// CursorStyleState returns the child's explicit DECSCUSR cursor shape/blink and
+// whether an explicit non-default style is active (false means outer terminal default).
+func (s *Session) CursorStyleState() (vt.CursorStyle, bool, bool) {
+	if s == nil {
+		return vt.CursorBlock, false, false
+	}
+	s.stateMu.RLock()
+	style, blink, explicit := s.cursorStyle, s.cursorBlink, s.cursorStyleSet
+	s.stateMu.RUnlock()
+	return style, blink, explicit
 }
 
 // KeyEncodingState returns the current key-encoding mode state for this session.

@@ -112,3 +112,29 @@ func TestParseKeySpecAndSendArgs(t *testing.T) {
 		t.Fatalf("unexpected literal ParseSendArgs: %+v", lit)
 	}
 }
+
+func TestUnicodeOSCTitlePreservesPrompt(t *testing.T) {
+	// Claude Code updates the window title while the cursor rests on the
+	// first letter of a faint prompt. The star contains an embedded 0x9c.
+	const title = "✳ Claude Code"
+	for _, end := range []string{"\a", "\x1b\\", "\x9c"} {
+		s := newTestVTOnlySession(60, 4)
+		s.Feed([]byte("❯ \x1b[2mTry how can I log an error?\x1b[0m\r\x1b[2C"))
+		opts := CaptureOptions{ANSI: true}
+		before := s.CaptureScreen(opts)
+		for _, b := range []byte("\x1b]0;" + title) {
+			s.Feed([]byte{b})
+			if s.vtParserState.inGround() {
+				t.Fatalf("reflow could inject cursor movement inside title after byte %#x", b)
+			}
+		}
+		s.Feed([]byte(end))
+		after := s.CaptureScreen(opts)
+		if !s.vtParserState.inGround() || after.Title != title {
+			t.Fatalf("terminator %q: title=%q, tracker=%+v", end, after.Title, s.vtParserState)
+		}
+		if after.Text != before.Text || after.CursorX != before.CursorX || after.CursorY != before.CursorY || !after.CursorVisible {
+			t.Fatalf("terminator %q changed prompt or cursor: %+v", end, after)
+		}
+	}
+}

@@ -16,7 +16,6 @@ const (
 	vtOSCEsc
 	vtDCS
 	vtDCSEsc
-	vtUTF8
 )
 
 // vtGroundTracker tracks whether the VT ANSI/UTF-8 byte stream is currently at
@@ -28,12 +27,32 @@ type vtGroundTracker struct {
 }
 
 func (t *vtGroundTracker) inGround() bool {
-	return t.state == vtGround
+	return t.state == vtGround && t.utf8Rem == 0
 }
 
 func (t *vtGroundTracker) advance(p []byte) {
 	for i := 0; i < len(p); i++ {
 		b := p[i]
+		// Match x/ansi's string parser across PTY reads. In particular,
+		// 0x9c inside a UTF-8 character (e.g. ✳ in a title) is not ST.
+		if t.utf8Rem > 0 {
+			if b&0xC0 == 0x80 {
+				t.utf8Rem--
+				continue
+			}
+			t.utf8Rem = 0
+		}
+		if b >= 0xC0 && (t.state == vtGround || t.state == vtOSC || t.state == vtDCS) {
+			switch {
+			case b < 0xE0:
+				t.utf8Rem = 1
+			case b < 0xF0:
+				t.utf8Rem = 2
+			case b < 0xF8:
+				t.utf8Rem = 3
+			}
+			continue
+		}
 		switch t.state {
 		case vtGround:
 			switch {
@@ -45,26 +64,6 @@ func (t *vtGroundTracker) advance(p []byte) {
 				t.state = vtOSC
 			case b == 0x90 || b == 0x98 || b == 0x9e || b == 0x9f:
 				t.state = vtDCS
-			case b >= 0xC0 && b <= 0xDF:
-				t.state = vtUTF8
-				t.utf8Rem = 1
-			case b >= 0xE0 && b <= 0xEF:
-				t.state = vtUTF8
-				t.utf8Rem = 2
-			case b >= 0xF0 && b <= 0xF7:
-				t.state = vtUTF8
-				t.utf8Rem = 3
-			}
-		case vtUTF8:
-			if b&0xC0 == 0x80 {
-				t.utf8Rem--
-				if t.utf8Rem <= 0 {
-					t.state = vtGround
-				}
-			} else {
-				t.state = vtGround
-				t.utf8Rem = 0
-				i-- // reprocess byte in ground state
 			}
 		case vtEsc:
 			switch {

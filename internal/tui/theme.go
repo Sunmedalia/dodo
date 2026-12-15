@@ -872,18 +872,6 @@ func parseHexColor(hex string, fallback tcell.Color) tcell.Color {
 	return tcell.NewRGBColor(int32((v>>16)&0xff), int32((v>>8)&0xff), int32(v&0xff))
 }
 
-func mixColor(a, b tcell.Color, pct int) tcell.Color {
-	if !a.Valid() || !b.Valid() {
-		return a
-	}
-	ar, ag, ab := a.RGB()
-	br, bg, bb := b.RGB()
-	r := (int(ar)*(100-pct) + int(br)*pct) / 100
-	g := (int(ag)*(100-pct) + int(bg)*pct) / 100
-	bl := (int(ab)*(100-pct) + int(bb)*pct) / 100
-	return tcell.NewRGBColor(int32(r), int32(g), int32(bl))
-}
-
 // syntaxStyle maps a lightweight syntax.TokenKind into a theme-harmonized style.
 func (p Palette) syntaxStyle(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
 	if p.NoColor {

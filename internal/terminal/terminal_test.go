@@ -10,6 +10,7 @@ import (
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/vt"
 )
 
 func TestPTYInteractiveResizeAndInterrupt(t *testing.T) {
@@ -478,4 +479,55 @@ func TestSessionThemePaletteOSC4AndChildDEC2031(t *testing.T) {
 	// Switch to dark theme -> child receives live CSI ?997;1n push.
 	s.SetThemeColors(color.RGBA{R: 0xed, G: 0xe8, B: 0xe1, A: 0xff}, color.RGBA{R: 0x12, G: 0x11, B: 0x10, A: 0xff}, nil, false)
 	readReply("\x1b[?997;1n")
+}
+
+func TestCursorVisibilityAndStyleSurviveDECRC(t *testing.T) {
+	s := NewPipeSession(io.Discard, 80, 24, nil)
+	defer s.Close()
+
+	if s.CursorHidden() {
+		t.Fatal("expected cursor visible initially")
+	}
+	if _, _, explicit := s.CursorStyleState(); explicit {
+		t.Fatal("expected no explicit DECSCUSR style initially")
+	}
+
+	// Save cursor while visible, then hide cursor via DECTCEM (?25l), then restore via ESC 8.
+	// charmbracelet/x/vt's Screen.RestoreCursor clobbers cur.Hidden back to false; Session must not.
+	s.Feed([]byte("\x1b7\x1b[?25l\x1b[5 q\x1b8"))
+	if !s.CursorHidden() {
+		t.Fatal("expected CursorHidden() to remain true after ESC 7 -> ?25l -> ESC 8")
+	}
+	if capOut := s.CaptureScreen(CaptureOptions{}); capOut.CursorVisible {
+		t.Fatal("expected CaptureScreen.CursorVisible=false while ?25l is active")
+	}
+	style, blink, explicit := s.CursorStyleState()
+	if !explicit || style != vt.CursorBar || !blink {
+		t.Fatalf("expected explicit blinking bar cursor to survive ESC 8, got style=%v blink=%v explicit=%v", style, blink, explicit)
+	}
+
+	// Enter alt screen (?1049h) while hidden and issue ESC 8 (whose saved cursor on alt screen is zero-valued).
+	s.Feed([]byte("\x1b[?1049h\x1b8"))
+	if !s.CursorHidden() {
+		t.Fatal("expected CursorHidden() to remain true after ?1049h -> ESC 8")
+	}
+
+	// DECSCUSR 0 resets cursor shape to default (not explicit block).
+	s.Feed([]byte("\x1b[0 q"))
+	if _, _, explicit := s.CursorStyleState(); explicit {
+		t.Fatal("expected DECSCUSR 0 to reset explicit cursor style")
+	}
+
+	// ?25h shows cursor again; RIS resets both visibility and style.
+	s.Feed([]byte("\x1b[?25h"))
+	if s.CursorHidden() {
+		t.Fatal("expected CursorHidden() false after ?25h")
+	}
+	s.Feed([]byte("\x1b[?25l\x1b[6 q\x1bc"))
+	if s.CursorHidden() {
+		t.Fatal("expected RIS to reset CursorHidden() to false")
+	}
+	if _, _, explicit := s.CursorStyleState(); explicit {
+		t.Fatal("expected RIS to reset explicit DECSCUSR style")
+	}
 }

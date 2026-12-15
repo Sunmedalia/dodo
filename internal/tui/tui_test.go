@@ -1314,16 +1314,26 @@ func TestTerminalFaintBlendAndCursorStyle(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 120, 36)
 	app.SetTheme("github-light", false)
 
-	// 1. Faint/dim text on a light theme must be visibly blended toward white BG rather than solid FG.
+	// 1. Faint/dim text on RGB themes preserves native SGR 2 Dim without mutating RGB fg.
 	normalSt := app.uvCellStyle(uv.Style{})
 	faintSt := app.uvCellStyle(uv.Style{Attrs: uv.AttrFaint})
-	nr, ng, nb := normalSt.GetForeground().RGB()
-	fr, fg, fb := faintSt.GetForeground().RGB()
-	if fr <= nr+40 || fg <= ng+40 || fb <= nb+40 {
-		t.Fatalf("expected AttrFaint on github-light to blend visibly lighter than solid fg: normal=(%d,%d,%d) faint=(%d,%d,%d)", nr, ng, nb, fr, fg, fb)
+	if !faintSt.HasDim() {
+		t.Fatalf("expected native Dim preserved on RGB theme github-light")
 	}
-	if faintSt.HasDim() {
-		t.Fatalf("expected explicit RGB blend instead of relying on SGR 2 Dim for RGB themes")
+	if faintSt.GetForeground() != normalSt.GetForeground() {
+		t.Fatalf("expected AttrFaint not to pre-blend RGB foreground (avoiding double-dim): normal=%v faint=%v", normalSt.GetForeground(), faintSt.GetForeground())
+	}
+	// Explicit RGB fg+bg + AttrFaint also preserves native Dim without stripping SGR 2.
+	explicitFaint := app.uvCellStyle(uv.Style{
+		Fg:    color.RGBA{R: 200, G: 200, B: 200, A: 255},
+		Bg:    color.RGBA{R: 24, G: 24, B: 24, A: 255},
+		Attrs: uv.AttrFaint,
+	})
+	if !explicitFaint.HasDim() {
+		t.Fatalf("expected native Dim preserved for explicit RGB fg+bg cell")
+	}
+	if explicitFaint.GetForeground() != tcell.NewRGBColor(200, 200, 200) {
+		t.Fatalf("expected explicit RGB fg unchanged under native Dim, got %v", explicitFaint.GetForeground())
 	}
 
 	// 2. Low-contrast reverse cell (e.g. near-white fg on white bg) falls back to high-contrast theme inversion.
@@ -1346,6 +1356,13 @@ func TestTerminalFaintBlendAndCursorStyle(t *testing.T) {
 	if defFaint := app.uvCellStyle(uv.Style{Attrs: uv.AttrFaint}); !defFaint.HasDim() {
 		t.Fatal("expected native Dim preserved on terminal-default theme")
 	}
+	if defExplicitFaint := app.uvCellStyle(uv.Style{
+		Fg:    color.RGBA{R: 200, G: 200, B: 200, A: 255},
+		Bg:    color.RGBA{R: 24, G: 24, B: 24, A: 255},
+		Attrs: uv.AttrFaint,
+	}); !defExplicitFaint.HasDim() {
+		t.Fatal("expected native Dim preserved on terminal-default theme with explicit RGB fg+bg")
+	}
 
 	// 4. VT cursor style translation.
 	if got := vtCursorStyleToTcell(xvt.CursorBar, false); got != tcell.CursorStyleSteadyBar {
@@ -1358,22 +1375,24 @@ func TestTerminalFaintBlendAndCursorStyle(t *testing.T) {
 		t.Fatalf("expected SteadyBlock, got %v", got)
 	}
 
-	// 5. Full CJK faint/dim ghost-text run preserves Dim across every wide glyph (including tail chars).
+	// 5. Full CJK faint/dim ghost-text run preserves Dim across every wide glyph on both RGB and terminal-default themes.
 	sess := terminal.NewPipeSession(io.Discard, 80, 10, nil)
 	defer sess.Close()
 	sess.Feed([]byte("> \x1b[2m推送到远程并删除分支按钮\x1b[22m"))
-	app.SetTheme("terminal-default", false)
-	for i, want := range []string{"推", "送", "到", "远", "程", "并", "删", "除", "分", "支", "按", "钮"} {
-		col := 2 + i*2
-		cell := sess.VT.CellAt(col, 0)
-		if cell == nil || cell.Content != want || cell.Width != 2 {
-			t.Fatalf("cell[%d] = %+v, want %q width 2", col, cell, want)
-		}
-		if cell.Style.Attrs&uv.AttrFaint == 0 {
-			t.Fatalf("cell[%d] (%q) lost AttrFaint in VT buffer", col, want)
-		}
-		if st := app.uvCellStyleForSession(cell.Style, sess); !st.HasDim() {
-			t.Fatalf("cell[%d] (%q) lost Dim style on terminal-default theme", col, want)
+	for _, themeName := range []string{"dodo", "github-light", "terminal-default"} {
+		app.SetTheme(themeName, false)
+		for i, want := range []string{"推", "送", "到", "远", "程", "并", "删", "除", "分", "支", "按", "钮"} {
+			col := 2 + i*2
+			cell := sess.VT.CellAt(col, 0)
+			if cell == nil || cell.Content != want || cell.Width != 2 {
+				t.Fatalf("theme=%s cell[%d] = %+v, want %q width 2", themeName, col, cell, want)
+			}
+			if cell.Style.Attrs&uv.AttrFaint == 0 {
+				t.Fatalf("theme=%s cell[%d] (%q) lost AttrFaint in VT buffer", themeName, col, want)
+			}
+			if st := app.uvCellStyleForSession(cell.Style, sess); !st.HasDim() {
+				t.Fatalf("theme=%s cell[%d] (%q) lost Dim style", themeName, col, want)
+			}
 		}
 	}
 }
@@ -2021,5 +2040,61 @@ func TestInitialResizeDoesNotRepaintOrSwallowInput(t *testing.T) {
 	}
 	if s.syncs != 0 || ctx.Err() == context.DeadlineExceeded {
 		t.Fatalf("unexpected redraw or missed key: syncs=%d, ctx=%v", s.syncs, ctx.Err())
+	}
+}
+
+func TestInputCursorOverPlaceholderAndSelection(t *testing.T) {
+	app, scr, mt, _ := newTestApp(t, 120, 36)
+	check := func(first string, want vt.CursorStyle) {
+		t.Helper()
+		app.Draw()
+		if got := mt.Backend().GetCursor(); got != want {
+			t.Fatalf("cursor on %q = %v, want %v", first, got, want)
+		}
+		pos := mt.Pos()
+		x, y := int(pos.X), int(pos.Y)
+		ch, st, _ := scr.Get(x, y)
+		_, next, _ := scr.Get(x+1, y)
+		if ch != first || st != next {
+			t.Fatalf("expected %q at cursor with same style as next letter, got %q (%v vs %v)", first, ch, st, next)
+		}
+		app.sel = textSelection{active: true, clipRect: core.Rect{W: 120, H: 36},
+			anchorX: x + 2, anchorY: y, focusX: x, focusY: y}
+		app.Draw()
+		if mt.Backend().GetCursor().IsVisible() {
+			t.Fatal("cursor obscures selected text")
+		}
+		_, selected, _ := scr.Get(x, y)
+		_, adjacent, _ := scr.Get(x+1, y)
+		if selected == st || selected != adjacent {
+			t.Fatal("selection did not highlight the first two letters uniformly")
+		}
+		app.clearSelection()
+		app.Draw()
+		if got := mt.Backend().GetCursor(); got != want {
+			t.Fatalf("cursor after selection = %v, want %v", got, want)
+		}
+	}
+	app.SetTheme("terminal-default", false)
+	check("A", vt.SteadyBlock)
+	app.SetTheme("github-light", false)
+	tp := app.mgr.FocusKind(core.PaneTerminal)
+	app.SyncFocusWithActivePane()
+	sess, err := terminal.StartBackendWithOptions(newNopTermBackend(), terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	tp.Terms = []*core.TerminalTab{{Session: sess}}
+	tp.ActiveTab = 0
+	sess.Feed([]byte("\x1b[2mTry this\x1b[0m\r\x1b[?25h"))
+	sess.Feed([]byte("\x1b]0;✳ Claude Code\x07"))
+	check("T", vt.SteadyBlock)
+	sess.Feed([]byte("\x1b[4 q"))
+	check("T", vt.SteadyUnderline)
+	sess.Feed([]byte("\x1b[?25l"))
+	app.Draw()
+	if mt.Backend().GetCursor().IsVisible() {
+		t.Fatal("child requested a hidden cursor")
 	}
 }
