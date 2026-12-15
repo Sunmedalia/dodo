@@ -11,18 +11,18 @@ import (
 type paneDropKind uint8
 
 const (
-	dropNone paneDropKind = iota
-	dropSwap              // center of another pane -> SwapPanes
-	dropSplitLeft         // left half of target pane -> SplitHorizontal, before=true
-	dropSplitRight        // right half of target pane -> SplitHorizontal, before=false
-	dropSplitTop          // top half of target pane -> SplitVertical, before=true
-	dropSplitBottom       // bottom half of target pane -> SplitVertical, before=false
-	dropRootLeft          // outer left edge of canvas -> root SplitHorizontal, before=true
-	dropRootRight         // outer right edge of canvas -> root SplitHorizontal, before=false
-	dropRootTop           // outer top edge of canvas -> root SplitVertical, before=true
-	dropRootBottom        // outer bottom edge of canvas -> root SplitVertical, before=false
-	dropNewTab            // top bar -> BreakPaneIn into a brand-new tab
-	dropIntoTab           // top bar inactive tab pill -> JoinPaneIn into that tab
+	dropNone        paneDropKind = iota
+	dropSwap                     // center of another pane -> SwapPanes
+	dropSplitLeft                // left half of target pane -> SplitHorizontal, before=true
+	dropSplitRight               // right half of target pane -> SplitHorizontal, before=false
+	dropSplitTop                 // top half of target pane -> SplitVertical, before=true
+	dropSplitBottom              // bottom half of target pane -> SplitVertical, before=false
+	dropRootLeft                 // outer left edge of canvas -> root SplitHorizontal, before=true
+	dropRootRight                // outer right edge of canvas -> root SplitHorizontal, before=false
+	dropRootTop                  // outer top edge of canvas -> root SplitVertical, before=true
+	dropRootBottom               // outer bottom edge of canvas -> root SplitVertical, before=false
+	dropNewTab                   // top bar -> BreakPaneIn into a brand-new tab
+	dropIntoTab                  // top bar inactive tab pill -> JoinPaneIn into that tab
 )
 
 type paneDropTarget struct {
