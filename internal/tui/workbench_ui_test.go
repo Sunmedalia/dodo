@@ -457,17 +457,17 @@ func TestFocusedTiledPaneRoundedCorners(t *testing.T) {
 		}
 	}
 
-	// Bottom-right focused: left and top borders exist -> ╭, ╮, ╰; no bottom-right border.
+	// Bottom-right focused: left and top borders exist -> ╭, ╮, ╰ in Border color; no bottom-right border.
 	a.focusPane(bottomRight.ID)
 	a.SyncFocusWithActivePane()
 	a.Draw()
 	checkCorners("bottomRight focused", bottomRight.Rect, "╭", "╮", "╰", " ")
 	checkCorners("topRight unfocused", topRight.Rect, "│", " ", "│", " ")
-	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
-		t.Fatalf("expected top-left corner style BorderFocus on Surface, got %v", st)
+	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y); st != a.styles.Border.Background(a.palette.Surface) {
+		t.Fatalf("expected top-left corner style Border on Surface, got %v", st)
 	}
-	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y+bottomRight.Rect.H-1); st != a.styles.BorderFocus {
-		t.Fatalf("expected bottom-left corner style BorderFocus, got %v", st)
+	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y+bottomRight.Rect.H-1); st != a.styles.Border {
+		t.Fatalf("expected bottom-left corner style Border, got %v", st)
 	}
 
 	// ASCII fallback renders '+' at the same active border corners.
@@ -476,18 +476,32 @@ func TestFocusedTiledPaneRoundedCorners(t *testing.T) {
 	checkCorners("bottomRight focused ASCII", bottomRight.Rect, "+", "+", "+", " ")
 	a.ascii = false
 
-	// Top-right focused: left and bottom borders exist -> ╭, ╰, ╯; no top-right border.
+	// Top-right focused: left border (x=r.X) and bottom divider (y=r.Y+r.H) -> ╭ at TL,
+	// and ╰ / ╯ directly on bottomRight's header divider row (no floating corners on r.Y+r.H-1).
 	a.focusPane(topRight.ID)
 	a.SyncFocusWithActivePane()
 	a.Draw()
-	checkCorners("topRight focused", topRight.Rect, "╭", " ", "╰", "╯")
-	checkCorners("bottomRight unfocused", bottomRight.Rect, "│", " ", "│", " ")
+	checkCorners("topRight focused own rect", topRight.Rect, "╭", " ", "│", " ")
+	if bl, st := cell(topRight.Rect.X, bottomRight.Rect.Y); bl != "╰" || st != a.styles.Border.Background(a.palette.Surface) {
+		t.Fatalf("expected connected bottom-left ╰ on divider row, got (%q, %v)", bl, st)
+	}
+	if br, st := cell(topRight.Rect.X+topRight.Rect.W-1, bottomRight.Rect.Y); br != "╯" || st != a.styles.Border.Background(a.palette.Surface) {
+		t.Fatalf("expected connected bottom-right ╯ on divider row, got (%q, %v)", br, st)
+	}
 
-	// Left pane focused (no sidebar): only right border exists -> │ at TL, ╮ at TR, ╯ at BR.
+	// Left pane focused (no sidebar): right divider sits at x=leftPane.X+leftPane.W (on the
+	// shared vertical line), so ╮ and ╯ connect directly onto that line with nothing detached at r.X+r.W-1.
 	a.focusPane(leftPane.ID)
 	a.SyncFocusWithActivePane()
 	a.Draw()
-	checkCorners("leftPane focused", leftPane.Rect, "│", "╮", " ", "╯")
+	checkCorners("leftPane focused own rect", leftPane.Rect, "│", " ", " ", " ")
+	midX := leftPane.Rect.X + leftPane.Rect.W
+	if tr, st := cell(midX, leftPane.Rect.Y); tr != "╮" || st != a.styles.Border.Background(a.palette.Surface) {
+		t.Fatalf("expected connected top-right ╮ on middle vertical line, got (%q, %v)", tr, st)
+	}
+	if br, st := cell(midX, leftPane.Rect.Y+leftPane.Rect.H-1); br != "╯" || st != a.styles.Border {
+		t.Fatalf("expected connected bottom-right ╯ on middle vertical line, got (%q, %v)", br, st)
+	}
 
 	// Zen mode (single borderless pane): keep │ focus marker and add no rounded corners.
 	a.zen = true
