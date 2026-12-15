@@ -350,7 +350,7 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 	if tab.Active {
 		st = a.styles.Selection.Bold(true)
 	}
-	if a.dragTab != nil && a.dragTab.dragging && a.dragTab.clientID == a.activeClientID && a.dragTab.wsID == workspaceID && a.dragTab.tabID == tab.ID {
+	if a.dragTab != nil && a.dragTab.dragging && a.dragVisibleForDraw(a.dragTab.clientID) && a.dragTab.wsID == workspaceID && a.dragTab.tabID == tab.ID {
 		st = a.styles.AccentPill.Bold(true)
 	}
 	bText, bSt := a.tabBadge(tab, st)

@@ -507,6 +507,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.surface.configure(vw, vh, groupCount, policy, a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), c.ascii)
 
 	// Save App global view fields.
+	savedActiveClientID := a.activeClientID
 	savedViewOverride := a.viewOverride
 	savedViewWSID := a.viewWSID
 	savedViewTabID := a.viewTabID
@@ -543,6 +544,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedPaneContentRects := a.paneContentRects
 
 	// Load client's independent read-only view selector (zero manager mutation).
+	a.activeClientID = c.id
 	a.viewOverride = true
 	a.viewWSID = cv.wsID
 	a.viewTabID = cv.tabByWS[cv.wsID]
@@ -615,6 +617,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.paneContentRects = a.paneContentRects
 
 	// Restore App fields.
+	a.activeClientID = savedActiveClientID
 	a.viewOverride = savedViewOverride
 	a.viewWSID = savedViewWSID
 	a.viewTabID = savedViewTabID

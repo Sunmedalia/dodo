@@ -427,8 +427,18 @@ func (a *App) executeTabDrop(vs core.ViewSnapshot, dt *tabDragState, drop paneDr
 	}
 }
 
+// dragVisibleForDraw reports whether a drag owned by dragClientID should be
+// rendered during the current Draw() pass. In independent multi-client mode,
+// withClientView sets a.activeClientID to the client being rendered so another
+// client's drag overlay never leaks across screens. In foreground mode and
+// daemon mirror mode, a.activeClientID is 0 during Draw() and the shared
+// viewport should render the active drag.
+func (a *App) dragVisibleForDraw(dragClientID uint64) bool {
+	return a.activeClientID == 0 || dragClientID == a.activeClientID
+}
+
 func (a *App) paneHeaderDropBadge(paneID int) (string, bool) {
-	if a.dragPane != nil && a.dragPane.dragging && a.dragPane.clientID == a.activeClientID {
+	if a.dragPane != nil && a.dragPane.dragging && a.dragVisibleForDraw(a.dragPane.clientID) {
 		if a.dragPane.drop.kind == dropNone {
 			// Legacy / test compatibility: targetPaneID set without explicit drop kind defaults to swap.
 			if a.dragPane.targetPaneID == paneID && a.dragPane.paneID != paneID {
@@ -443,7 +453,7 @@ func (a *App) paneHeaderDropBadge(paneID int) (string, bool) {
 			return dropHeaderBadge(a.dragPane.drop.kind, a.ascii), true
 		}
 	}
-	if a.dragTab != nil && a.dragTab.dragging && a.dragTab.clientID == a.activeClientID {
+	if a.dragTab != nil && a.dragTab.dragging && a.dragVisibleForDraw(a.dragTab.clientID) {
 		if a.dragTab.drop.paneID == paneID && a.dragTab.drop.kind.isLeafSplit() {
 			return dropHeaderBadge(a.dragTab.drop.kind, a.ascii), true
 		}
@@ -562,11 +572,11 @@ func (a *App) drawDragDropOverlay() {
 	isTabDrag := false
 
 	switch {
-	case a.dragPane != nil && a.dragPane.dragging && a.dragPane.clientID == a.activeClientID:
+	case a.dragPane != nil && a.dragPane.dragging && a.dragVisibleForDraw(a.dragPane.clientID):
 		drop = a.dragPane.drop
 		dragLabel = a.dragPane.label
 		curX, curY = a.dragPane.curX, a.dragPane.curY
-	case a.dragTab != nil && a.dragTab.dragging && a.dragTab.clientID == a.activeClientID:
+	case a.dragTab != nil && a.dragTab.dragging && a.dragVisibleForDraw(a.dragTab.clientID):
 		drop = a.dragTab.drop
 		dragLabel = a.dragTab.label
 		curX, curY = a.dragTab.curX, a.dragTab.curY

@@ -557,7 +557,7 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			title = custom
 		}
 	}
-	dragSource := a.dragPane != nil && a.dragPane.dragging && a.dragPane.clientID == a.activeClientID && a.dragPane.paneID == paneID
+	dragSource := a.dragPane != nil && a.dragPane.dragging && a.dragVisibleForDraw(a.dragPane.clientID) && a.dragPane.paneID == paneID
 	dropBadge, dragTarget := a.paneHeaderDropBadge(paneID)
 	frameFocused := focused || dragTarget || splitMenuHere
 	rawTitle := title

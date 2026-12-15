@@ -6,6 +6,7 @@ import (
 
 	"dodo/internal/core"
 	"github.com/gdamore/tcell/v3"
+	"github.com/gdamore/tcell/v3/vt"
 )
 
 func findPaneHeader(t *testing.T, a *App, paneID int) paneHeaderHit {
@@ -471,5 +472,111 @@ func TestPaneDragIntoClosedTabIsIgnored(t *testing.T) {
 	vs3 := app.mgr.ViewSnapshotFor(app.curView.WSID, tab3ID)
 	if len(vs3.LeafIDs) != 1 {
 		t.Fatalf("expected tab3 unaffected (1 leaf), got %v", vs3.LeafIDs)
+	}
+}
+
+func TestDaemonMirrorAndIndependentDragPreviewVisibility(t *testing.T) {
+	// 1. Daemon mirror mode: HandleEvent runs with activeClientID = 1, then resets
+	// activeClientID = 0 before Draw(). The shared viewport must still render the
+	// live drag-drop preview overlay.
+	app, scr, _, _ := newTestApp(t, 140, 40)
+	app.sidebarOpen = false
+	app.sidebarManual = true
+
+	tab1ID := app.curView.TabID
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	tab2ID := app.currentView().TabID
+	app.switchWorkspaceTab(app.curView.WSID, tab1ID)
+	app.Draw()
+
+	t2Hit := findTabHit(t, app, tab2ID)
+	dropX := app.canvasRect.X + app.canvasRect.W - 4
+	dropY := app.canvasRect.Y + app.canvasRect.H/2
+
+	app.activeClientID = 1
+	app.HandleEvent(tcell.NewEventMouse(t2Hit.rect.X+1, t2Hit.rect.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(dropX, dropY, tcell.Button1, tcell.ModNone))
+	app.activeClientID = 0
+
+	if app.dragTab == nil || !app.dragTab.dragging || app.dragTab.clientID != 1 {
+		t.Fatalf("expected active dragTab owned by client 1, got %+v", app.dragTab)
+	}
+	app.Draw()
+	pr := app.dragTab.drop.previewRect
+	if txt := screenRegionText(scr, pr.X, pr.Y, pr.W, pr.H); !strings.Contains(txt, "Split Right") {
+		t.Fatalf("expected daemon mirror Draw() (activeClientID=0) to render drop preview for client 1, got %q", txt)
+	}
+
+	// 2. Daemon independent multi-client mode: drawIndependentClients() must render
+	// client 1's drag preview on client 1's screen while isolating client 2's screen.
+	appInd, _, _, _ := newTestApp(t, 140, 40)
+	appInd.cfg.MultiClientMode = "independent"
+	appInd.sidebarOpen = false
+	appInd.sidebarManual = true
+
+	ws := appInd.currentView().WS
+	indTab1 := appInd.currentView().TabID
+	_ = appInd.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	indTab2 := appInd.currentView().TabID
+	appInd.switchWorkspaceTab(ws.ID, indTab1)
+
+	newMock := func(w, h int) tcell.Screen {
+		mt := vt.NewMockTerm(vt.MockOptSize{X: vt.Col(w), Y: vt.Row(h)})
+		s, err := tcell.NewTerminfoScreenFromTty(mt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Init(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Fini() })
+		return s
+	}
+	scrA := newMock(140, 40)
+	scrB := newMock(140, 40)
+	mirror := newMirrorScreen()
+	clientA := &attachedClient{id: 1, screen: scrA, width: 140, height: 40, focused: true}
+	clientB := &attachedClient{id: 2, screen: scrB, width: 140, height: 40, focused: true}
+	mirror.add(clientA)
+	mirror.add(clientB)
+	appInd.mirror = mirror
+	appInd.screen = mirror
+	appInd.setAttachedClientCount(2)
+
+	vA := appInd.ensureClientView(clientA)
+	vB := appInd.ensureClientView(clientB)
+	vA.wsID = ws.ID
+	vA.tabByWS[ws.ID] = indTab1
+	vB.wsID = ws.ID
+	vB.tabByWS[ws.ID] = indTab1
+	appInd.drawIndependentClients()
+
+	// Find tab2 hitbox from clientA's view and drag into right half as client 1.
+	var hitA tabDragHit
+	for _, h := range vA.tabHits {
+		if h.tabID == indTab2 {
+			hitA = h
+			break
+		}
+	}
+	if hitA.tabID != indTab2 {
+		t.Fatalf("tab2 hitbox not found in clientA view: %+v", vA.tabHits)
+	}
+	indDropX := vA.canvasRect.X + vA.canvasRect.W - 4
+	indDropY := vA.canvasRect.Y + vA.canvasRect.H/2
+	appInd.activeClientID = clientA.id
+	appInd.withClientView(clientA, func() {
+		appInd.HandleEvent(tcell.NewEventMouse(hitA.rect.X+1, hitA.rect.Y, tcell.Button1, tcell.ModNone))
+		appInd.HandleEvent(tcell.NewEventMouse(indDropX, indDropY, tcell.Button1, tcell.ModNone))
+	})
+	appInd.activeClientID = 0
+
+	appInd.drawIndependentClients()
+	indPR := appInd.dragTab.drop.previewRect
+	if txtA := screenRegionText(scrA, indPR.X, indPR.Y, indPR.W, indPR.H); !strings.Contains(txtA, "Split Right") {
+		t.Fatalf("expected client 1 screen to render its drag preview, got %q", txtA)
+	}
+	if txtB := screenRegionText(scrB, indPR.X, indPR.Y, indPR.W, indPR.H); strings.Contains(txtB, "Split Right") {
+		t.Fatalf("expected client 2 screen to isolate client 1 drag preview, got %q", txtB)
 	}
 }
