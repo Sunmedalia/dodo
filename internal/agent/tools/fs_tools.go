@@ -103,11 +103,54 @@ func (ReadTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 }
 
+// canAccessOutsideWorkspace reports whether the current execution context is in
+// bypass mode on a writable workspace, where cross-workspace operations are
+// allowed ONLY after explicit per-operation user approval.
+func canAccessOutsideWorkspace(ec *ExecContext) bool {
+	return ec != nil && ec.BypassPermissions && ec.Host != nil && !ec.Host.ReadOnly()
+}
+
+// confirmCrossWorkspaceAccess enforces mandatory user approval (allow_once /
+// reject_once only; never allow_always) before accessing any path outside the
+// workspace root.
+func confirmCrossWorkspaceAccess(ctx context.Context, ec *ExecContext, verb, kind, resolvedPath string) *ToolOutput {
+	rawIn, _ := json.Marshal(map[string]any{
+		"path":            resolvedPath,
+		"operation":       verb,
+		"cross_workspace": true,
+		"risk":            "high",
+		"reason":          "operation outside workspace root",
+	})
+	perm, err := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
+		ToolCall: acp.ToolCallSummary{
+			ToolCallID: "native-xws-" + strings.ToLower(verb) + "-" + sanitizeTag(resolvedPath),
+			Title:      fmt.Sprintf("Cross-workspace %s: %s", verb, resolvedPath),
+			Kind:       kind,
+			Locations:  []acp.ToolCallLocation{{Path: resolvedPath}},
+			RawInput:   rawIn,
+		},
+		Options: []acp.PermissionOption{
+			{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
+			{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce},
+		},
+	})
+	if err != nil || perm.Outcome.Outcome != acp.OutcomeSelected || strings.HasPrefix(perm.Outcome.OptionID, "reject") {
+		return &ToolOutput{
+			Metadata: map[string]any{"permissionDenied": true, "crossWorkspace": true},
+			IsError:  true,
+			Title:    verb + " rejected: " + resolvedPath,
+			Text:     fmt.Sprintf("Cross-workspace %s of %s was rejected by the user. Do not retry without user direction.", verb, resolvedPath),
+		}
+	}
+	return nil
+}
+
 // openForRead checks workspace access without granting read-before-write
 // credit. Only Read should mark the returned disk hash as seen.
 func openForRead(ctx context.Context, ec *ExecContext, path, verb string) (string, string, agent.DiskText, *ToolOutput) {
 	resolved, err := ec.Host.PathGuard().ResolveRead(ctx, ec.Host.WorkspaceRoot(), path)
 	rel := ""
+	outside := false
 	if err != nil {
 		if ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
 			if altResolved, altRel, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, path, false); ok {
@@ -117,8 +160,22 @@ func openForRead(ctx context.Context, ec *ExecContext, path, verb string) (strin
 			}
 		}
 	}
+	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+		extResolved, isOut, extErr := ec.Host.PathGuard().ResolveReadExternal(ctx, ec.Host.WorkspaceRoot(), path)
+		if extErr == nil {
+			resolved = extResolved
+			outside = isOut
+			err = nil
+		}
+	}
 	if err != nil {
 		return "", "", agent.DiskText{}, &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
+	}
+	if outside {
+		if denied := confirmCrossWorkspaceAccess(ctx, ec, verb, "read", resolved); denied != nil {
+			return "", "", agent.DiskText{}, denied
+		}
+		rel = resolved
 	}
 	if rel == "" {
 		rel = relDisplay(displayRoot(ctx, ec), resolved, ec.Host.IsRemote())
@@ -247,7 +304,7 @@ func (MultiEditTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawM
 }
 
 func applyEdits(ctx context.Context, ec *ExecContext, verb, path string, edits []replacement) ToolOutput {
-	resolved, rel, dt, errOut := openForWrite(ctx, ec, path, verb)
+	resolved, rel, dt, outside, errOut := openForWrite(ctx, ec, path, verb)
 	if errOut != nil {
 		return *errOut
 	}
@@ -299,7 +356,7 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path string, edits [
 	if err := ctx.Err(); err != nil {
 		return fail(err.Error())
 	}
-	out, ok := commitWrite(ctx, ec, resolved, rel, updated, dt, verb)
+	out, ok := commitWrite(ctx, ec, resolved, rel, updated, dt, verb, outside)
 	if !ok {
 		return out
 	}
@@ -356,7 +413,7 @@ func (WriteTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessa
 		return ToolOutput{IsError: true, Text: `Write requires "file_path" and "content".`}
 	}
 	content := strings.ReplaceAll(*in.Content, "\r\n", "\n")
-	resolved, rel, dt, errOut := openForWrite(ctx, ec, in.FilePath, "Write")
+	resolved, rel, dt, outside, errOut := openForWrite(ctx, ec, in.FilePath, "Write")
 	if errOut != nil {
 		return *errOut
 	}
@@ -368,7 +425,7 @@ func (WriteTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessa
 			return ToolOutput{Title: "Write " + rel + " (no change)", Text: fmt.Sprintf("%s already has this content.", rel)}
 		}
 	}
-	out, ok := commitWrite(ctx, ec, resolved, rel, content, dt, "Write")
+	out, ok := commitWrite(ctx, ec, resolved, rel, content, dt, "Write", outside)
 	if !ok {
 		return out
 	}
@@ -388,11 +445,14 @@ func (WriteTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessa
 
 // openForWrite resolves a write target and loads its current disk state.
 // A binary/oversized existing file is reported as an error.
-func openForWrite(ctx context.Context, ec *ExecContext, path, verb string) (string, string, agent.DiskText, *ToolOutput) {
+func openForWrite(ctx context.Context, ec *ExecContext, path, verb string) (string, string, agent.DiskText, bool, *ToolOutput) {
 	if ec != nil {
 		mode := strings.ToLower(strings.TrimSpace(ec.Mode))
 		if mode == "plan" || mode == "ask" || mode == "review" {
-			return "", "", agent.DiskText{}, &ToolOutput{
+			if mode == "review" {
+				mode = "ask"
+			}
+			return "", "", agent.DiskText{}, false, &ToolOutput{
 				Metadata: map[string]any{"permissionDenied": true},
 				IsError:  true,
 				Title:    verb + " denied",
@@ -400,28 +460,51 @@ func openForWrite(ctx context.Context, ec *ExecContext, path, verb string) (stri
 			}
 		}
 	}
+	outside := false
 	resolved, err := ec.Host.PathGuard().ResolveWrite(ctx, ec.Host.WorkspaceRoot(), path)
-	if err != nil {
-		return "", "", agent.DiskText{}, &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
+	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+		extResolved, isOut, extErr := ec.Host.PathGuard().ResolveWriteExternal(ctx, ec.Host.WorkspaceRoot(), path)
+		if extErr == nil {
+			resolved = extResolved
+			outside = isOut
+			err = nil
+		} else {
+			err = extErr
+		}
 	}
-	rel := relDisplay(displayRoot(ctx, ec), resolved, ec.Host.IsRemote())
+	if err != nil {
+		return "", "", agent.DiskText{}, false, &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
+	}
+	if outside {
+		if denied := confirmCrossWorkspaceAccess(ctx, ec, verb, "edit", resolved); denied != nil {
+			return "", "", agent.DiskText{}, true, denied
+		}
+	}
+	rel := resolved
+	if !outside {
+		rel = relDisplay(displayRoot(ctx, ec), resolved, ec.Host.IsRemote())
+	}
 	dt, err := agent.ReadDiskText(ec.Host, resolved)
 	if err != nil {
-		return "", "", agent.DiskText{}, &ToolOutput{IsError: true, Title: verb + " " + rel, Text: fmt.Sprintf("%s %s failed: %v", verb, rel, err)}
+		return "", "", agent.DiskText{}, outside, &ToolOutput{IsError: true, Title: verb + " " + rel, Text: fmt.Sprintf("%s %s failed: %v", verb, rel, err)}
 	}
-	return resolved, rel, dt, nil
+	return resolved, rel, dt, outside, nil
 }
 
 // commitWrite checkpoints and CAS-writes content (expecting the disk state in
 // prev), updates the read tracker, and returns a ToolOutput carrying the diff.
 // out.Text holds only an optional checkpoint warning for the caller to embed.
-func commitWrite(ctx context.Context, ec *ExecContext, resolved, rel, content string, prev agent.DiskText, verb string) (ToolOutput, bool) {
-	warn := recordCheckpoint(ec, resolved, rel, prev)
+func commitWrite(ctx context.Context, ec *ExecContext, resolved, rel, content string, prev agent.DiskText, verb string, outside bool) (ToolOutput, bool) {
+	var warn string
+	if !outside {
+		warn = recordCheckpoint(ec, resolved, rel, prev)
+	}
 	outcome, err := ec.Host.WriteWorkspaceText(ctx, resolved, content, ec.AgentName, agent.WriteCondition{
-		RequireOldState:  true,
-		ExpectedOldExist: prev.Exists,
-		ExpectedOldHash:  prev.Hash,
-		HasExpectedHash:  prev.Exists,
+		RequireOldState:       true,
+		ExpectedOldExist:      prev.Exists,
+		ExpectedOldHash:       prev.Hash,
+		HasExpectedHash:       prev.Exists,
+		AllowOutsideWorkspace: outside,
 	})
 	if err != nil {
 		if errors.Is(err, agent.ErrWriteConflict) {
@@ -429,7 +512,7 @@ func commitWrite(ctx context.Context, ec *ExecContext, resolved, rel, content st
 		}
 		return ToolOutput{IsError: true, Title: verb + " " + rel, Text: fmt.Sprintf("%s %s failed: %v", verb, rel, err)}, false
 	}
-	if ec.RecordWritten != nil {
+	if !outside && ec.RecordWritten != nil {
 		if err := ec.RecordWritten(resolved, prev, outcome.NewHash); err != nil {
 			warn += fmt.Sprintf(" Checkpoint unavailable for %s: %v", rel, err)
 		}

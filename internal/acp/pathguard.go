@@ -54,18 +54,56 @@ func (g PathGuard) ResolveDir(ctx context.Context, requested string) (string, er
 	return g.resolve(ctx, g.Root, requested, false)
 }
 
+// ResolveReadExternal canonicalizes requested for read access, allowing targets
+// outside Root and reporting whether the canonical target lies outside Root.
+// Callers must enforce explicit user approval whenever outside is true.
+func (g PathGuard) ResolveReadExternal(ctx context.Context, baseCWD, requested string) (resolved string, outside bool, err error) {
+	return g.resolveExternal(ctx, baseCWD, requested, false)
+}
+
+// ResolveWriteExternal canonicalizes requested for write access, allowing targets
+// outside Root while still blocking writes into protected .git internal metadata.
+// Callers must enforce explicit user approval whenever outside is true.
+func (g PathGuard) ResolveWriteExternal(ctx context.Context, baseCWD, requested string) (resolved string, outside bool, err error) {
+	return g.resolveExternal(ctx, baseCWD, requested, true)
+}
+
+// ResolveDirExternal canonicalizes a directory path, allowing targets outside Root
+// and reporting whether the canonical directory lies outside Root.
+func (g PathGuard) ResolveDirExternal(ctx context.Context, requested string) (resolved string, outside bool, err error) {
+	if strings.TrimSpace(requested) == "" {
+		rootCanon, err := g.canonical(ctx, g.Root)
+		if err != nil || rootCanon == "" {
+			return "", false, ErrPathOutsideWorkspace
+		}
+		return rootCanon, false, nil
+	}
+	return g.resolveExternal(ctx, g.Root, requested, false)
+}
+
 func (g PathGuard) resolve(ctx context.Context, baseCWD, requested string, forWrite bool) (string, error) {
+	resolved, outside, err := g.resolveExternal(ctx, baseCWD, requested, forWrite)
+	if err != nil {
+		return "", err
+	}
+	if outside {
+		return "", fmt.Errorf("%w: %s", ErrPathOutsideWorkspace, strings.TrimSpace(requested))
+	}
+	return resolved, nil
+}
+
+func (g PathGuard) resolveExternal(ctx context.Context, baseCWD, requested string, forWrite bool) (string, bool, error) {
 	if strings.TrimSpace(g.Root) == "" {
-		return "", ErrPathOutsideWorkspace
+		return "", false, ErrPathOutsideWorkspace
 	}
 	requested = strings.TrimSpace(requested)
 	if requested == "" || strings.ContainsRune(requested, 0) {
-		return "", fmt.Errorf("invalid path")
+		return "", false, fmt.Errorf("invalid path")
 	}
 
 	rootCanon, err := g.canonical(ctx, g.Root)
 	if err != nil || rootCanon == "" {
-		return "", ErrPathOutsideWorkspace
+		return "", false, ErrPathOutsideWorkspace
 	}
 
 	base := baseCWD
@@ -89,17 +127,27 @@ func (g PathGuard) resolve(ctx context.Context, baseCWD, requested string, forWr
 	}
 
 	targetCanon, err := g.canonical(ctx, candidate)
-	if err != nil || !g.isWithin(rootCanon, targetCanon) {
-		return "", fmt.Errorf("%w: %s", ErrPathOutsideWorkspace, requested)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: %s", ErrPathOutsideWorkspace, requested)
 	}
+	outside := !g.isWithin(rootCanon, targetCanon)
 
 	if forWrite {
-		rel := g.relative(rootCanon, targetCanon)
-		if isProtectedGitInternalPath(rel) {
-			return "", fmt.Errorf("%w: %s", ErrProtectedPath, rel)
+		var checkPath string
+		if outside {
+			if g.IsRemote {
+				checkPath = targetCanon
+			} else {
+				checkPath = filepath.ToSlash(targetCanon)
+			}
+		} else {
+			checkPath = g.relative(rootCanon, targetCanon)
+		}
+		if isProtectedGitInternalPath(checkPath) {
+			return "", outside, fmt.Errorf("%w: %s", ErrProtectedPath, checkPath)
 		}
 	}
-	return targetCanon, nil
+	return targetCanon, outside, nil
 }
 
 func (g PathGuard) evalSymlinks(ctx context.Context, p string) (string, error) {

@@ -87,7 +87,7 @@ func run() (int, error) {
 
 	// Built-in dodo agent headless CLI flags.
 	agentRun := flag.String("agent-run", "", "run the built-in dodo agent headlessly on a single prompt ("+agentRunExitCodeHelp+")")
-	agentMode := flag.String("agent-mode", "", "override dodo mode for --agent-run (auto|plan|ask|review)")
+	agentMode := flag.String("agent-mode", "", "override dodo mode for --agent-run (auto|plan|ask|bypass)")
 	agentProvider := flag.String("agent-provider", "", "override dodo LLM provider ID for --agent-run")
 	agentModel := flag.String("agent-model", "", "override dodo model ID for --agent-run")
 	agentAutoApprove := flag.Bool("agent-auto-approve", false, "auto-approve tool permissions in --agent-run mode")

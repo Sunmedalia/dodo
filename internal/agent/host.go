@@ -16,10 +16,11 @@ var ErrWriteConflict = errors.New("file changed on disk since read")
 
 // WriteCondition is an optional compare-and-swap guard for WriteWorkspaceText.
 type WriteCondition struct {
-	RequireOldState  bool     // fail with ErrWriteConflict if disk existence or bytes changed since read
-	ExpectedOldExist bool     // whether target existed on disk at read time
-	ExpectedOldHash  [32]byte // expected SHA-256 of existing disk bytes when HasExpectedHash is true
-	HasExpectedHash  bool
+	RequireOldState       bool     // fail with ErrWriteConflict if disk existence or bytes changed since read
+	ExpectedOldExist      bool     // whether target existed on disk at read time
+	ExpectedOldHash       [32]byte // expected SHA-256 of existing disk bytes when HasExpectedHash is true
+	HasExpectedHash       bool
+	AllowOutsideWorkspace bool // set only after explicit user approval in bypass mode
 }
 
 // WriteOutcome reports the before/after state of an agent-initiated file write.
@@ -35,12 +36,14 @@ type WriteOutcome struct {
 
 // CommandRequest describes a workspace-scoped shell/command execution.
 type CommandRequest struct {
-	Command   string
-	CWD       string
-	Timeout   time.Duration
-	Sandbox   bool
-	OutputCap int
-	SpillDir  string // optional: stream full raw output here when output exceeds OutputCap
+	Command                string
+	CWD                    string
+	Timeout                time.Duration
+	Sandbox                bool
+	SandboxExtraWriteRoots []string // optional explicitly approved external write targets when Sandbox is true
+	AllowOutsideWorkspace  bool     // set only after explicit user approval in bypass mode
+	OutputCap              int
+	SpillDir               string // optional: stream full raw output here when output exceeds OutputCap
 }
 
 // CommandResult captures bounded execution results from RunHostCommand.

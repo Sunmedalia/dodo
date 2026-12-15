@@ -11,10 +11,11 @@ import (
 	"strings"
 )
 
-// buildCommand constructs either a regular shell command or, when sandbox is
-// requested and macOS Seatbelt (/usr/bin/sandbox-exec) is available, a
-// workspace-scoped sandboxed command restricting writes to root and scratch.
-func buildSandboxedShellCommand(ctx context.Context, root, cwd, command string, sandbox bool) *exec.Cmd {
+// buildSandboxedShellCommand constructs either a regular shell command or, when
+// sandbox is requested and macOS Seatbelt (/usr/bin/sandbox-exec) is available,
+// a sandboxed command restricting writes to root, temp, and any explicitly
+// approved extraWriteRoots while preserving .git and credential protections.
+func buildSandboxedShellCommand(ctx context.Context, root, cwd, command string, sandbox bool, extraWriteRoots []string) *exec.Cmd {
 	if !sandbox {
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		cmd.Dir = cwd
@@ -25,6 +26,13 @@ func buildSandboxedShellCommand(ctx context.Context, root, cwd, command string, 
 		cmd.Dir = cwd
 		return cmd
 	}
+	profile := buildDarwinSandboxProfile(root, extraWriteRoots)
+	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", command)
+	cmd.Dir = cwd
+	return cmd
+}
+
+func buildDarwinSandboxProfile(root string, extraWriteRoots []string) string {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		absRoot = root
@@ -36,23 +44,108 @@ func buildSandboxedShellCommand(ctx context.Context, root, cwd, command string, 
 	if real, err := filepath.EvalSymlinks(tmpDir); err == nil {
 		tmpDir = real
 	}
+	homeDir, _ := os.UserHomeDir()
+	if homeDir != "" {
+		if real, err := filepath.EvalSymlinks(homeDir); err == nil {
+			homeDir = real
+		}
+		homeDir = filepath.Clean(homeDir)
+	}
 	esc := func(p string) string {
 		p = strings.ReplaceAll(p, `\`, `\\`)
 		return strings.ReplaceAll(p, `"`, `\"`)
 	}
-	profile := fmt.Sprintf(`(version 1)
+
+	cfgDir, _ := os.UserConfigDir()
+	if cfgDir != "" {
+		if real, err := filepath.EvalSymlinks(cfgDir); err == nil {
+			cfgDir = real
+		}
+		cfgDir = filepath.Clean(cfgDir)
+	}
+	isProtectedExtraPath := func(target string) bool {
+		slash := filepath.ToSlash(target)
+		for _, seg := range strings.Split(slash, "/") {
+			if strings.EqualFold(seg, ".git") {
+				return true
+			}
+		}
+		within := func(base, cand string) bool {
+			return cand == base || strings.HasPrefix(cand, base+string(filepath.Separator))
+		}
+		if homeDir != "" {
+			for _, rel := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".npmrc", ".pypirc"} {
+				if within(filepath.Join(homeDir, rel), target) {
+					return true
+				}
+			}
+		}
+		if cfgDir != "" && within(filepath.Join(cfgDir, "Dodo"), target) {
+			return true
+		}
+		return false
+	}
+
+	var allowExtras strings.Builder
+	var denyExtraGit strings.Builder
+	seenAllow := map[string]bool{
+		filepath.Clean(absRoot): true,
+		filepath.Clean(tmpDir):  true,
+	}
+	for _, raw := range extraWriteRoots {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		p = filepath.Clean(p)
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != "" {
+			p = filepath.Clean(real)
+		}
+		if p == "/" || p == "." || (homeDir != "" && p == homeDir) || isProtectedExtraPath(p) {
+			continue
+		}
+		info, statErr := os.Stat(p)
+		if statErr == nil && info.IsDir() {
+			if !seenAllow[p] {
+				seenAllow[p] = true
+				fmt.Fprintf(&allowExtras, "  (subpath \"%s\")\n", esc(p))
+				fmt.Fprintf(&denyExtraGit, "(deny file-write* (subpath \"%s/.git\"))\n", esc(p))
+			}
+			continue
+		}
+		// Target is a file (existing or not yet created): allow its immediate
+		// parent directory only when it is not "/", $HOME, or a protected dir;
+		// otherwise restrict to the exact literal file path.
+		parent := filepath.Dir(p)
+		if realParent, err := filepath.EvalSymlinks(parent); err == nil && realParent != "" {
+			parent = filepath.Clean(realParent)
+		}
+		if parent != "/" && parent != "." && (homeDir == "" || parent != homeDir) && !isProtectedExtraPath(parent) {
+			if !seenAllow[parent] {
+				seenAllow[parent] = true
+				fmt.Fprintf(&allowExtras, "  (subpath \"%s\")\n", esc(parent))
+				fmt.Fprintf(&denyExtraGit, "(deny file-write* (subpath \"%s/.git\"))\n", esc(parent))
+			}
+		} else if !seenAllow["lit:"+p] {
+			seenAllow["lit:"+p] = true
+			fmt.Fprintf(&allowExtras, "  (literal \"%s\")\n", esc(p))
+		}
+	}
+
+	return fmt.Sprintf(`(version 1)
 (allow default)
 (deny file-write*)
 (allow file-write*
   (subpath "%s")
   (subpath "%s")
-  (literal "/dev/null")
+%s  (literal "/dev/null")
   (literal "/dev/tty"))
 (deny file-write* (subpath "%s/.git"))
-%s`, esc(absRoot), esc(tmpDir), esc(absRoot), credentialReadDenies(esc))
-	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", command)
-	cmd.Dir = cwd
-	return cmd
+%s(deny file-write* (regex #"(^|/)\.git(/|$)"))
+%s`, esc(absRoot), esc(tmpDir), allowExtras.String(), esc(absRoot), denyExtraGit.String(), credentialReadDenies(esc))
 }
 
 // credentialReadDenies blocks sandboxed commands from reading common credential
@@ -74,7 +167,6 @@ func credentialReadDenies(esc func(string) string) string {
 		if real, err := filepath.EvalSymlinks(cfgDir); err == nil {
 			cfgDir = real
 		}
-		fmt.Fprintf(&b, "(deny file-read* (subpath \"%s\"))\n", esc(filepath.Join(cfgDir, "Dodo")))
 		fmt.Fprintf(&b, "(deny file-read* (subpath \"%s\"))\n", esc(filepath.Join(cfgDir, "Dodo")))
 	}
 	return b.String()

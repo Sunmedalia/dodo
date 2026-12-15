@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -103,7 +104,15 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 	if err := acp.ValidateTextPayload(content, acp.MaxWriteFileBytes); err != nil {
 		return WriteOutcome{}, err
 	}
-	resolved, err := h.PathGuard().ResolveWrite(ctx, h.Root, absPath)
+	var (
+		resolved string
+		err      error
+	)
+	if cond.AllowOutsideWorkspace {
+		resolved, _, err = h.PathGuard().ResolveWriteExternal(ctx, h.Root, absPath)
+	} else {
+		resolved, err = h.PathGuard().ResolveWrite(ctx, h.Root, absPath)
+	}
 	if err != nil {
 		return WriteOutcome{}, err
 	}
@@ -158,7 +167,9 @@ func (h *LocalHostEnv) RequestPermission(ctx context.Context, req acp.RequestPer
 	if h.PermissionFn != nil {
 		return h.PermissionFn(ctx, req)
 	}
-	if h.AutoApprove {
+	// Cross-workspace operations must ALWAYS undergo explicit review; never
+	// silently auto-approve them without an interactive PermissionFn.
+	if h.AutoApprove && !isCrossWorkspacePermission(req) {
 		for _, opt := range req.Options {
 			if opt.Kind == acp.PermissionAllowOnce || opt.Kind == acp.PermissionAllowAlways {
 				return acp.SelectedPermissionResult(opt.OptionID), nil
@@ -173,6 +184,21 @@ func (h *LocalHostEnv) RequestPermission(ctx context.Context, req acp.RequestPer
 	return acp.CancelledPermissionResult(), nil
 }
 
+func isCrossWorkspacePermission(req acp.RequestPermissionParams) bool {
+	if strings.HasPrefix(req.ToolCall.ToolCallID, "native-xws-") {
+		return true
+	}
+	if len(req.ToolCall.RawInput) > 0 {
+		var meta struct {
+			CrossWorkspace bool `json:"cross_workspace"`
+		}
+		if json.Unmarshal(req.ToolCall.RawInput, &meta) == nil && meta.CrossWorkspace {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *LocalHostEnv) RunHostCommand(ctx context.Context, req CommandRequest, onOutput func([]byte)) (CommandResult, error) {
 	if strings.TrimSpace(req.Command) == "" {
 		return CommandResult{}, errors.New("command is required")
@@ -180,7 +206,15 @@ func (h *LocalHostEnv) RunHostCommand(ctx context.Context, req CommandRequest, o
 	if h.ReadOnlyMode {
 		return CommandResult{}, errors.New("workspace is read-only")
 	}
-	cwd, err := h.PathGuard().ResolveDir(ctx, req.CWD)
+	var (
+		cwd string
+		err error
+	)
+	if req.AllowOutsideWorkspace {
+		cwd, _, err = h.PathGuard().ResolveDirExternal(ctx, req.CWD)
+	} else {
+		cwd, err = h.PathGuard().ResolveDir(ctx, req.CWD)
+	}
 	if err != nil {
 		return CommandResult{}, err
 	}

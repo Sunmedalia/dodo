@@ -767,7 +767,7 @@ func (s *Session) ProviderID() string {
 func (s *Session) SetMode(mode string) error {
 	m, ok := config.NormalizeAgentMode(mode)
 	if !ok || m == "" {
-		return fmt.Errorf("unknown mode %q (expected auto, plan, bypass, ask, or review)", mode)
+		return fmt.Errorf("unknown mode %q (expected auto, plan, ask, or bypass)", mode)
 	}
 	if s.host.ReadOnly() && config.IsWritableMode(m) {
 		return fmt.Errorf("cannot enter %s mode in a read-only workspace", m)
@@ -1018,7 +1018,7 @@ func AvailableModes(current string) *acp.SessionModeState {
 			{ID: "auto", Name: "Auto", Description: "Read, edit files, and run approved commands"},
 			{ID: "plan", Name: "Plan", Description: "Read-only research & structured implementation plan"},
 			{ID: "ask", Name: "Ask", Description: "Strictly read-only Q&A using path-guarded read, search, Outline & Git tools"},
-			{ID: "bypass", Name: "Bypass", Description: "Auto-approve all workspace commands & edits (skips prompts)"},
+			{ID: "bypass", Name: "Bypass", Description: "Auto-approve workspace commands & edits; cross-workspace operations require approval"},
 		},
 	}
 }
@@ -1028,9 +1028,8 @@ func AvailableCommands() []acp.AvailableCommand {
 	return []acp.AvailableCommand{
 		{Name: "auto", Description: "Switch to Auto editing mode"},
 		{Name: "plan", Description: "Switch to read-only Plan mode"},
-		{Name: "bypass", Description: "Switch to Bypass mode (skip confirmation prompts in workspace)"},
+		{Name: "bypass", Description: "Switch to Bypass mode (auto in workspace; cross-workspace requires approval)"},
 		{Name: "ask", Description: "Switch to read-only Ask mode"},
-		{Name: "review", Description: "Switch to read-only Review mode"},
 		{Name: "effort", Description: "Set reasoning effort: /effort [off|low|medium|high|max]"},
 		{Name: "compact", Description: "Compact conversation context: /compact [focus]"},
 		{Name: "context", Description: "Show or set context window size: /context [e.g. 200k, 1m]"},
@@ -1908,7 +1907,7 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 	arg := strings.TrimSpace(strings.TrimPrefix(raw, rawCmd))
 
 	switch cmd {
-	case "/auto", "/code", "/plan", "/bypass", "/ask", "/review":
+	case "/auto", "/code", "/plan", "/bypass", "/ask":
 		mode := strings.TrimPrefix(cmd, "/")
 		if err := s.SetMode(mode); err != nil {
 			s.emit(Event{Kind: EventSystemNotice, Text: err.Error(), IsError: true})

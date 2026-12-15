@@ -430,7 +430,7 @@ func TestCycleModeIncludesBypass(t *testing.T) {
 	ac := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
 	defer ac.Close()
 
-	wantOrder := []string{"plan", "ask", "review", "bypass", "auto"}
+	wantOrder := []string{"plan", "ask", "bypass", "auto"}
 	for _, want := range wantOrder {
 		got, err := ac.CycleMode()
 		if err != nil {

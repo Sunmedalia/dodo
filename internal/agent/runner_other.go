@@ -11,7 +11,7 @@ import (
 )
 
 func runPlatformCommand(ctx context.Context, root, cwd string, req CommandRequest, env []string, onOutput func([]byte)) (CommandResult, error) {
-	cmd := buildSandboxedShellCommand(ctx, root, cwd, req.Command, req.Sandbox)
+	cmd := buildSandboxedShellCommand(ctx, root, cwd, req.Command, req.Sandbox, req.SandboxExtraWriteRoots)
 	cmd.Env = env
 	configureCommandProcGroup(cmd)
 	// Don't let lingering grandchildren holding stdout/stderr block Wait forever.

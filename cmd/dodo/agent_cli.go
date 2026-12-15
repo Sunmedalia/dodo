@@ -204,7 +204,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 
 	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
 	defer backend.Close()
-	host := agent.NewLocalHostEnvWithBackend(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove || na.EffectiveMode() == "bypass", backend)
+	host := agent.NewLocalHostEnvWithBackend(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove, backend)
 	host.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	enc := json.NewEncoder(os.Stdout)
 	var outMu sync.Mutex // harness already serializes events; keep output writes atomic regardless

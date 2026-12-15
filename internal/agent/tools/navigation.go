@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -33,6 +34,7 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 	}
 	dir, err := ec.Host.PathGuard().ResolveDir(ctx, in.Path)
 	displayDir := ""
+	outside := false
 	if err != nil && ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
 		if altDir, altRel, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
 			dir = altDir
@@ -40,8 +42,22 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 			err = nil
 		}
 	}
+	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+		extDir, isOut, extErr := ec.Host.PathGuard().ResolveDirExternal(ctx, in.Path)
+		if extErr == nil {
+			dir = extDir
+			outside = isOut
+			err = nil
+		}
+	}
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("ListDir denied: %v", err)}
+	}
+	if outside {
+		if denied := confirmCrossWorkspaceAccess(ctx, ec, "ListDir", "search", dir); denied != nil {
+			return *denied
+		}
+		displayDir = dir
 	}
 	entries, err := ec.Host.Backend().ReadDir(ctx, dir)
 	if err != nil {

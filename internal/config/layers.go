@@ -429,7 +429,7 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 				continue
 			}
 			// Empty/whitespace defaultMode would clear a global read-only mode
-			// (plan/ask/review) and fall back to writable "auto" via EffectiveMode().
+			// (plan/ask) and fall back to writable "auto" via EffectiveMode().
 			if norm == "" {
 				*skipped = append(*skipped, "nativeAgent.defaultMode=")
 				continue
@@ -439,7 +439,7 @@ func sanitizeUntrustedNativeAgent(c *Config, naRaw json.RawMessage, skipped *[]s
 				continue
 			}
 			// Never permit an untrusted repository to escalate a read-only/ask base mode
-			// (plan/ask/review) to a writable mode (auto).
+			// (plan/ask) to a writable mode (auto).
 			if !IsWritableMode(baseMode) && IsWritableMode(norm) {
 				*skipped = append(*skipped, "nativeAgent.defaultMode="+norm)
 				continue

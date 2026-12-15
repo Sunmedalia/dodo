@@ -1,15 +1,22 @@
 package tools
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
 	"dodo/internal/acp"
+	"dodo/internal/agent"
 	"dodo/internal/search"
 )
 
@@ -43,8 +50,22 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 	root := displayRoot(ctx, ec)
 	dir, err := ec.Host.PathGuard().ResolveDir(ctx, in.Path)
+	outside := false
+	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+		extDir, isOut, extErr := ec.Host.PathGuard().ResolveDirExternal(ctx, in.Path)
+		if extErr == nil {
+			dir = extDir
+			outside = isOut
+			err = nil
+		}
+	}
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("Glob denied: %v", err)}
+	}
+	if outside {
+		if denied := confirmCrossWorkspaceAccess(ctx, ec, "Glob", "search", dir); denied != nil {
+			return *denied
+		}
 	}
 	files, err := ec.Host.Backend().ListFiles(ctx, dir)
 	if err != nil {
@@ -135,25 +156,61 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	disp := displayRoot(ctx, ec)
 	isRemote := ec.Host.IsRemote()
 
-	// path may name a directory (search root) or a single file (filter hits).
+	// path may name a directory (search root) or a single file (searched directly
+	// without scanning sibling files in its parent directory).
 	searchRoot, onlyFile := root, ""
 	if strings.TrimSpace(in.Path) != "" {
 		target, err := ec.Host.PathGuard().ResolveRead(ctx, root, in.Path)
+		outside := false
+		if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+			extTarget, isOut, extErr := ec.Host.PathGuard().ResolveReadExternal(ctx, root, in.Path)
+			if extErr == nil {
+				target = extTarget
+				outside = isOut
+				err = nil
+			}
+		}
 		if err != nil {
 			return ToolOutput{IsError: true, Text: fmt.Sprintf("Grep denied: %v", err)}
 		}
+		if outside {
+			if denied := confirmCrossWorkspaceAccess(ctx, ec, "Grep", "search", target); denied != nil {
+				return *denied
+			}
+		}
 		if info, serr := ec.Host.Backend().Stat(ctx, target); serr == nil && !info.IsDir {
 			onlyFile = target
-			searchRoot = path.Dir(filepath.ToSlash(target))
-			if !ec.Host.IsRemote() {
-				searchRoot = filepath.Dir(target)
-			}
 		} else {
 			searchRoot = target
 		}
 	}
 	opts := search.Options{Regex: true, Case: !in.IgnoreCase, Include: expandBraces(in.Glob)}
-	hits, _, err := ec.Host.Backend().Search(ctx, searchRoot, in.Pattern, opts, nil)
+	var (
+		hits []search.Hit
+		err  error
+	)
+	if onlyFile != "" {
+		rel := relDisplay(root, onlyFile, isRemote)
+		if rel == onlyFile {
+			rel = relDisplay(disp, onlyFile, isRemote)
+		}
+		if ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
+			return ToolOutput{Title: "Grep " + in.Pattern, Text: "No matches found." + withheldNote(1)}
+		}
+		if !matchesAnyGlob(opts.Include, rel, onlyFile) {
+			return ToolOutput{Title: "Grep " + in.Pattern, Text: "No matches found."}
+		}
+		maxHits := 1
+		switch in.OutputMode {
+		case "content":
+			maxHits = limit
+		case "count":
+			maxHits = search.Limit
+		}
+		hits, err = grepSingleFile(ctx, ec.Host, onlyFile, in.Pattern, opts, maxHits)
+	} else {
+		hits, _, err = ec.Host.Backend().Search(ctx, searchRoot, in.Pattern, opts, nil)
+	}
 	if err != nil {
 		return ToolOutput{IsError: true, Title: "Grep " + in.Pattern, Text: fmt.Sprintf("Grep failed: %v", err)}
 	}
@@ -225,6 +282,108 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		Text:      body,
 		SpillPath: spill,
 	}
+}
+
+func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern string, opts search.Options, maxHits int) ([]search.Hit, error) {
+	re, err := search.CompilePattern(pattern, opts)
+	if err != nil {
+		return nil, err
+	}
+	if maxHits <= 0 {
+		maxHits = search.Limit
+	}
+	if !host.IsRemote() {
+		f, err := os.Open(target)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		defer f.Close()
+		var sniff [8192]byte
+		n, rerr := f.Read(sniff[:])
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return nil, rerr
+		}
+		if bytes.IndexByte(sniff[:n], 0) >= 0 {
+			return nil, nil
+		}
+		var r io.Reader = bytes.NewReader(sniff[:n])
+		if !errors.Is(rerr, io.EOF) {
+			r = io.MultiReader(r, f)
+		}
+		return grepReader(ctx, r, target, re, maxHits)
+	}
+	_, data, exists, _, err := host.Backend().FileStore().OpenData(target)
+	if err != nil || !exists {
+		return nil, err
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return nil, nil
+	}
+	return grepReader(ctx, bytes.NewReader(data), target, re, maxHits)
+}
+
+func grepReader(ctx context.Context, r io.Reader, target string, re *regexp.Regexp, maxHits int) ([]search.Hit, error) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var hits []search.Hit
+	for lineIdx := 0; ; lineIdx++ {
+		if lineIdx&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		rawLine, err := br.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if rawLine == "" && errors.Is(err, io.EOF) {
+			break
+		}
+		line := strings.TrimSuffix(rawLine, "\n")
+		line = strings.TrimSuffix(line, "\r")
+		if lineIdx == 0 {
+			line = strings.TrimPrefix(line, "\xef\xbb\xbf")
+		}
+		if re.MatchString(line) {
+			stored := line
+			if len(stored) > maxLineChars {
+				stored = validUTF8Prefix(stored, maxLineChars) + "…"
+			}
+			hits = append(hits, search.Hit{
+				Path: target,
+				Line: lineIdx,
+				Text: stored,
+			})
+			if len(hits) >= maxHits {
+				break
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+	}
+	return hits, nil
+}
+
+func matchesAnyGlob(include, rel, abs string) bool {
+	include = strings.TrimSpace(include)
+	if include == "" {
+		return true
+	}
+	slashRel := filepath.ToSlash(rel)
+	base := path.Base(filepath.ToSlash(abs))
+	for _, raw := range strings.Split(include, ",") {
+		pat := strings.TrimSpace(raw)
+		if pat == "" {
+			continue
+		}
+		if globMatch(pat, slashRel) || globMatch(pat, base) {
+			return true
+		}
+	}
+	return false
 }
 
 func withheldNote(n int) string {

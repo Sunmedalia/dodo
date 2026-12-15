@@ -895,8 +895,7 @@ func (a *AgentController) CycleMode() (string, error) {
 	next := map[string]string{
 		"auto":   "plan",
 		"plan":   "ask",
-		"ask":    "review",
-		"review": "bypass",
+		"ask":    "bypass",
 		"bypass": "auto",
 	}[cur]
 	if next == "" {
