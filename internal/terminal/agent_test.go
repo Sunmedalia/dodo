@@ -480,3 +480,19 @@ func TestDirectAgentAsPTYLeader(t *testing.T) {
 		}
 	}
 }
+
+func TestPiForegroundIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		title string
+		procs []ProcessInfo
+	}{
+		{"π - antigravity - repo", []ProcessInfo{{PID: 2, Args: []string{"node"}}}},
+		{"pi - Antigravity", nil},
+		{"Antigravity", []ProcessInfo{{PID: 3, Args: []string{"agy"}}, {PID: 2, Args: []string{"pi"}}}},
+	} {
+		_, id, name := DetectAgent(1, 2, tc.procs, tc.title, "zsh")
+		if id != "pi" || name != "Pi Agent" {
+			t.Errorf("title %q: got %q (%s)", tc.title, id, name)
+		}
+	}
+}

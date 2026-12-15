@@ -27,7 +27,8 @@ func (a *App) openAgentSwitcher(filter string) {
 				if (filter == "done" && !a.attention.unreadDone[p.ID]) || (filter == "running" && !p.Running) {
 					continue
 				}
-				state, priority := agentStateLabel(p.State)
+				displayState := agentDisplayState(p)
+				state, priority := agentStateLabel(displayState)
 				label := agentPaneLabel(p)
 				parts := []string{ws.Title}
 				if len(ws.Tabs) > 1 || !strings.EqualFold(tab.Title, label) {
@@ -43,7 +44,7 @@ func (a *App) openAgentSwitcher(filter string) {
 					parts = append(parts, "hidden")
 				}
 				items = append(items, ModalItem{
-					Label: label, AgentState: p.State, Detail: strings.Join(parts, a.dotSep()), Badge: state,
+					Label: label, AgentState: displayState, Detail: strings.Join(parts, a.dotSep()), Badge: state,
 					Value:    fmt.Sprintf("%s %s %s", p.AgentName, ws.Branch, p.Ref),
 					MRUBoost: priority,
 					Action:   func() { a.focusAgentPane(p.ID) },
@@ -66,9 +67,25 @@ func isAgentPane(p core.PaneStatus) bool {
 	return p.Kind == core.PaneAgent || (p.Kind == core.PaneTerminal && p.AgentName != "")
 }
 
+func agentDisplayState(p core.PaneStatus) string {
+	if p.State != "" {
+		return p.State
+	}
+	if p.Activity != "" {
+		return p.Activity
+	}
+	return "detected"
+}
+
 func agentStateLabel(status string) (string, int) {
-	state, priority := "Unknown", 0
+	state, priority := "Detected", 0
 	switch status {
+	case "active":
+		state = "Active"
+	case "open":
+		state = "Open"
+	case "blocked":
+		state, priority = "Blocked", 5
 	case "permission":
 		state, priority = "Approval", 5
 	case "error":

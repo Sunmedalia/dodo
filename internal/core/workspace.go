@@ -199,6 +199,18 @@ func shellDirectCommandArgs(shell, cmd string) []string {
 	}
 }
 
+func staleAgentHook(ext *ExternalAgentStatus, insp terminal.Inspection, before time.Time) bool {
+	if insp.Agent == "" || insp.Foreground != insp.Agent || ext.UpdatedAt.After(before) {
+		return false
+	}
+	switch ext.State {
+	case "completed", "idle", "error":
+		id, err := config.NormalizeHookAgentID(ext.Agent)
+		return err == nil && id != insp.Agent
+	}
+	return false
+}
+
 // DetectedTerminalAgent holds the latest background-inspected foreground
 // process and AI CLI agent metadata for a PaneTerminal.
 type DetectedTerminalAgent struct {
@@ -928,6 +940,13 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 
 		// Foreground child process is running: inspect process group / OSC title.
 		insp := terminal.InspectSnapshot(pr.meta)
+
+		// A completed hook can outlive its CLI when the same pane is reused.
+		// Keep live approvals and concurrent updates intact.
+		if ext != nil && staleAgentHook(ext, insp, nowSnap) && pr.pane.CompareAndSetExternalAgent(ext, nil) {
+			ext = nil
+			changed = true
+		}
 
 		// Handle Ctrl+C / Esc interrupt while an interactive CLI agent (like Claude)
 		// stays open at its prompt without emitting a Stop hook or OSC 9;4;0.

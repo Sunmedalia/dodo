@@ -15,6 +15,7 @@ type PaneStatus struct {
 	AgentID     string // canonical agent id if an agent is open/detected
 	AgentName   string // human display name of agent if open/detected
 	State       string // "", "running", "idle", "permission", "error", "done"
+	Activity    string // display-only PTY hint when no hook state is available
 	Tool        string // optional active tool name from external hook
 	Active      bool
 	Hidden      bool
@@ -144,6 +145,16 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 		}
 		if ps.AgentName != "" && (ps.Title == "Term" || ps.Title == "") {
 			ps.Title = ps.AgentName
+		}
+		if ext == nil && det != nil && det.Agent != "" && det.CommandActive {
+			switch {
+			case det.IsScreenBlocked():
+				ps.Activity = "blocked"
+			case det.Running:
+				ps.Activity = "active"
+			default:
+				ps.Activity = "open"
+			}
 		}
 		// Terminal pane running/permission/error/done state is driven strictly by
 		// explicit agent hooks; plain terminal commands and PTY heuristics are ignored.

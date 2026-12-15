@@ -1589,8 +1589,8 @@ func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 	}
 
 	uniBorder := readTopBorder()
-	if !strings.Contains(uniBorder, " ◫  ⊟  ⤢   × ") {
-		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟  ⤢   × ", uniBorder)
+	if !strings.Contains(uniBorder, " ◫  ⊟  □   ✕ ") {
+		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟  □   ✕ ", uniBorder)
 	}
 
 	t.Logf("unicode header: %q", uniBorder)
@@ -1662,13 +1662,13 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 		t.Fatalf("glyph %q not found in pane header %q", glyph, readBorder(p))
 	}
 
-	// 1. Even on a single-pane tab, both fullscreen (⤢) and close (×) buttons are rendered.
-	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  ⤢   × ") {
+	// 1. Even on a single-pane tab, both fullscreen (□) and close (✕) buttons are rendered.
+	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  □   ✕ ") {
 		t.Fatalf("expected fullscreen and close controls on single-pane header, got %q", b)
 	}
 
-	// 2. Clicking ⤢ expands the pane to full screen (0,0,120,32) and hides top bar, bottom bar, and sidebar.
-	clickGlyph(only, "⤢")
+	// 2. Clicking □ expands the pane to full screen (0,0,120,32) and hides top bar, bottom bar, and sidebar.
+	clickGlyph(only, "□")
 	if app.topBarRect != (core.Rect{}) || app.bottomBarRect != (core.Rect{}) || app.sidebarRect != (core.Rect{}) {
 		t.Fatalf("expected top/bottom bars and sidebar hidden in fullscreen, got top=%+v bot=%+v side=%+v",
 			app.topBarRect, app.bottomBarRect, app.sidebarRect)
@@ -1676,27 +1676,27 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	if want := (core.Rect{X: 0, Y: 0, W: 120, H: 32}); only.Rect != want {
 		t.Fatalf("expected fullscreen pane rect %+v, got %+v", want, only.Rect)
 	}
-	// The ⤢ button itself lights up in AccentPill while fullscreen.
+	// The □ button itself lights up in AccentPill while fullscreen.
 	zoomPillLit := false
 	for x := only.Rect.X; x < only.Rect.X+only.Rect.W; x++ {
-		if cell, st, _ := scr.Get(x, only.Rect.Y); cell == "⤢" && st == app.styles.AccentPill {
+		if cell, st, _ := scr.Get(x, only.Rect.Y); cell == "□" && st == app.styles.AccentPill {
 			zoomPillLit = true
 			break
 		}
 	}
 	if !zoomPillLit {
-		t.Fatalf("expected active AccentPill highlight on ⤢ while fullscreen")
+		t.Fatalf("expected active AccentPill highlight on □ while fullscreen")
 	}
 
-	// 3. Clicking ⤢ again restores top bar, bottom bar, sidebar, and normal canvas.
-	clickGlyph(only, "⤢")
+	// 3. Clicking □ again restores top bar, bottom bar, sidebar, and normal canvas.
+	clickGlyph(only, "□")
 	if app.topBarRect.H != 1 || app.bottomBarRect.H != 1 || app.sidebarRect.W == 0 {
 		t.Fatalf("expected chrome restored after exiting fullscreen, got top=%+v bot=%+v side=%+v",
 			app.topBarRect, app.bottomBarRect, app.sidebarRect)
 	}
 
 	// 3b. Pressing Ctrl+B (toggleSidebar) while in fullscreen exits fullscreen and opens sidebar.
-	clickGlyph(only, "⤢")
+	clickGlyph(only, "□")
 	app.toggleSidebar()
 	app.Draw()
 	if app.topBarRect.H != 1 || app.sidebarRect.W == 0 {
@@ -1704,7 +1704,7 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 			app.topBarRect, app.sidebarRect)
 	}
 
-	// 4. Open a second tab with a single busy Terminal pane -> clicking × asks to confirm
+	// 4. Open a second tab with a single busy Terminal pane -> clicking ✕ asks to confirm
 	//    WITHOUT offering an invalid "Hide (keep running)" option, and confirming closes tab 2.
 	termTabPane := app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
 	termTabPane.SetExternalAgent(&core.ExternalAgentStatus{
@@ -1714,10 +1714,10 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	})
 	app.SyncFocusWithActivePane()
 	app.Draw()
-	if b := readBorder(termTabPane); !strings.Contains(b, " × ") {
-		t.Fatalf("expected × close button on sole pane in tab 2, got %q", b)
+	if b := readBorder(termTabPane); !strings.Contains(b, " ✕ ") {
+		t.Fatalf("expected ✕ close button on sole pane in tab 2, got %q", b)
 	}
-	clickGlyph(termTabPane, "×")
+	clickGlyph(termTabPane, "✕")
 	if app.modal == nil || app.modal.Title != "Close Pane?" {
 		t.Fatalf("expected Close Pane? confirm modal for busy sole pane, got %+v", app.modal)
 	}
@@ -1730,7 +1730,7 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	app.Draw()
 	if _, tabs := app.mgr.WorkspaceTabs(); len(tabs) != 1 {
-		t.Fatalf("expected confirming × on sole pane in tab 2 to close tab 2, remaining tabs=%d", len(tabs))
+		t.Fatalf("expected confirming ✕ on sole pane in tab 2 to close tab 2, remaining tabs=%d", len(tabs))
 	}
 }
 

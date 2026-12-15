@@ -41,7 +41,7 @@ func (a *App) layoutPaneToolbar(r core.Rect, id int, badge string, active, closa
 		bar.width++
 	}
 	bar.restore = a.zen || a.curView.ZoomedPaneID == id
-	bar.labels = [3]string{"◫", "⊟", "⤢"}
+	bar.labels = [3]string{"◫", "⊟", "□"}
 	if a.ascii {
 		bar.labels = [3]string{"|", "=", "Z"}
 	}
@@ -93,7 +93,7 @@ func (a *App) drawPaneToolbar(r core.Rect, id int, bar paneToolbar) {
 	}
 	if bar.close {
 		x = r.X + r.W - 1 - paneButtonWidth
-		label := "×"
+		label := "✕"
 		if a.ascii {
 			label = "x"
 		}

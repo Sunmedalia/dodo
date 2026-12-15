@@ -263,3 +263,21 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 		t.Fatalf("expected paneB to receive conv-B3, got %+v", extB)
 	}
 }
+
+func TestStaleAgentHookAfterPaneReuse(t *testing.T) {
+	now := time.Now()
+	insp := terminal.Inspection{Agent: "pi", Foreground: "pi"}
+	ext := &ExternalAgentStatus{Agent: "agy", State: "completed", UpdatedAt: now.Add(-time.Second)}
+	if !staleAgentHook(ext, insp, now) {
+		t.Fatal("previous Antigravity completion would mask Pi")
+	}
+	for _, hook := range []ExternalAgentStatus{
+		{Agent: "pi-coding-agent", State: "completed"},
+		{Agent: "agy", State: "permission"},
+		{Agent: "agy", State: "idle", UpdatedAt: now.Add(time.Second)},
+	} {
+		if staleAgentHook(&hook, insp, now) {
+			t.Errorf("incorrectly discarded %+v", hook)
+		}
+	}
+}

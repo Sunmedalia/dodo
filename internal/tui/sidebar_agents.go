@@ -53,15 +53,12 @@ func (a *App) drawAgentRow(r core.Rect, e sidebarEntry, idx int, focused bool) {
 		}
 		a.put(r.X, r.Y, 1, mark, st.Foreground(a.palette.Accent))
 	}
-	glyph, badge := a.paneStatusBadge(e.pane.State, st)
-	if glyph == "" {
-		glyph = "?"
-		badge = st.Foreground(a.palette.Muted)
-	}
+	displayState := agentDisplayState(e.pane)
+	glyph, badge := a.paneStatusBadge(displayState, st)
 	a.put(r.X+1, r.Y, 2, glyph, badge)
 	x, w := r.X+4, r.W-5
 	label := agentPaneLabel(e.pane)
-	status, _ := agentStateLabel(e.pane.State)
+	status, _ := agentStateLabel(displayState)
 	if e.pane.State == "running" && e.pane.Tool != "" {
 		status = e.pane.Tool
 	}
