@@ -1,12 +1,17 @@
 package tools
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -195,7 +200,14 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		if !matchesAnyGlob(opts.Include, rel, onlyFile) {
 			return ToolOutput{Title: "Grep " + in.Pattern, Text: "No matches found."}
 		}
-		hits, err = grepSingleFile(ec.Host, onlyFile, in.Pattern, opts)
+		maxHits := 1
+		switch in.OutputMode {
+		case "content":
+			maxHits = limit
+		case "count":
+			maxHits = search.Limit
+		}
+		hits, err = grepSingleFile(ctx, ec.Host, onlyFile, in.Pattern, opts, maxHits)
 	} else {
 		hits, _, err = ec.Host.Backend().Search(ctx, searchRoot, in.Pattern, opts, nil)
 	}
@@ -272,28 +284,84 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 }
 
-func grepSingleFile(host agent.HostEnv, target, pattern string, opts search.Options) ([]search.Hit, error) {
+func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern string, opts search.Options, maxHits int) ([]search.Hit, error) {
 	re, err := search.CompilePattern(pattern, opts)
 	if err != nil {
 		return nil, err
 	}
-	dt, err := agent.ReadDiskText(host, target)
-	if err != nil || !dt.Exists {
+	if maxHits <= 0 {
+		maxHits = search.Limit
+	}
+	if !host.IsRemote() {
+		f, err := os.Open(target)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		defer f.Close()
+		var sniff [8192]byte
+		n, rerr := f.Read(sniff[:])
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return nil, rerr
+		}
+		if bytes.IndexByte(sniff[:n], 0) >= 0 {
+			return nil, nil
+		}
+		var r io.Reader = bytes.NewReader(sniff[:n])
+		if !errors.Is(rerr, io.EOF) {
+			r = io.MultiReader(r, f)
+		}
+		return grepReader(ctx, r, target, re, maxHits)
+	}
+	_, data, exists, _, err := host.Backend().FileStore().OpenData(target)
+	if err != nil || !exists {
 		return nil, err
 	}
-	text := strings.TrimSuffix(dt.Text, "\n")
-	if text == "" && dt.Text == "" {
+	if bytes.IndexByte(data, 0) >= 0 {
 		return nil, nil
 	}
-	lines := strings.Split(text, "\n")
+	return grepReader(ctx, bytes.NewReader(data), target, re, maxHits)
+}
+
+func grepReader(ctx context.Context, r io.Reader, target string, re *regexp.Regexp, maxHits int) ([]search.Hit, error) {
+	br := bufio.NewReaderSize(r, 64*1024)
 	var hits []search.Hit
-	for i, line := range lines {
+	for lineIdx := 0; ; lineIdx++ {
+		if lineIdx&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		rawLine, err := br.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if rawLine == "" && errors.Is(err, io.EOF) {
+			break
+		}
+		line := strings.TrimSuffix(rawLine, "\n")
+		line = strings.TrimSuffix(line, "\r")
+		if lineIdx == 0 {
+			line = strings.TrimPrefix(line, "\xef\xbb\xbf")
+		}
 		if re.MatchString(line) {
+			stored := line
+			if len(stored) > maxLineChars {
+				stored = validUTF8Prefix(stored, maxLineChars) + "…"
+			}
 			hits = append(hits, search.Hit{
 				Path: target,
-				Line: i,
-				Text: line,
+				Line: lineIdx,
+				Text: stored,
 			})
+			if len(hits) >= maxHits {
+				break
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
 		}
 	}
 	return hits, nil

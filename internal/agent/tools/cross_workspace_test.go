@@ -291,3 +291,70 @@ func TestGrepSingleFileDoesNotScanSiblingFiles(t *testing.T) {
 		t.Fatalf("single-file Grep leaked sibling file results:\n%s", out.Text)
 	}
 }
+
+func TestGrepSingleFileStreamsLargeFilesOver4MiB(t *testing.T) {
+	ws := t.TempDir()
+	largePath := filepath.Join(ws, "huge.log")
+	// Build a ~4.6 MiB file (exceeds acp.MaxReadFileBytes = 4 MiB) with matches near the end.
+	paddingLine := strings.Repeat("a", 1023) + "\n"
+	f, err := os.Create(largePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4600; i++ {
+		if _, err := f.WriteString(paddingLine); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 5; i++ {
+		if _, err := f.WriteString("LARGE_FILE_NEEDLE_MATCH\n"); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	host := agent.NewLocalHostEnv(ws, false, false)
+	ec := &ExecContext{Host: host, Mode: "auto"}
+
+	// 1. content mode with head_limit=2 bounds matches and succeeds past 4 MiB.
+	rawContent, _ := json.Marshal(map[string]any{
+		"pattern":     "LARGE_FILE_NEEDLE_MATCH",
+		"path":        "huge.log",
+		"output_mode": "content",
+		"head_limit":  2,
+	})
+	out := (GrepTool{}).Execute(context.Background(), ec, rawContent)
+	if out.IsError {
+		t.Fatalf("single-file Grep on >4MiB file failed: %+v", out)
+	}
+	if !strings.Contains(out.Text, "huge.log:4601:LARGE_FILE_NEEDLE_MATCH") ||
+		!strings.Contains(out.Text, "huge.log:4602:LARGE_FILE_NEEDLE_MATCH") ||
+		strings.Contains(out.Text, "huge.log:4603:") {
+		t.Fatalf("unexpected bounded content output:\n%s", out.Text)
+	}
+
+	// 2. count mode reports all 5 matches.
+	rawCount, _ := json.Marshal(map[string]any{
+		"pattern":     "LARGE_FILE_NEEDLE_MATCH",
+		"path":        "huge.log",
+		"output_mode": "count",
+	})
+	countOut := (GrepTool{}).Execute(context.Background(), ec, rawCount)
+	if countOut.IsError || !strings.Contains(countOut.Text, "huge.log:5") {
+		t.Fatalf("single-file Grep count on >4MiB file failed: %+v", countOut)
+	}
+
+	// 3. files_with_matches mode succeeds cleanly.
+	rawFiles, _ := json.Marshal(map[string]any{
+		"pattern": "LARGE_FILE_NEEDLE_MATCH",
+		"path":    "huge.log",
+	})
+	filesOut := (GrepTool{}).Execute(context.Background(), ec, rawFiles)
+	if filesOut.IsError || strings.TrimSpace(filesOut.Text) != "huge.log" {
+		t.Fatalf("single-file Grep files_with_matches on >4MiB file failed: %+v", filesOut)
+	}
+}

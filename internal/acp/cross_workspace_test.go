@@ -207,3 +207,64 @@ func TestDetectCrossWorkspaceCommand(t *testing.T) {
 		t.Errorf("pwd with execCWD outside workspace must be flagged as cross-workspace")
 	}
 }
+
+func TestExtractCrossWorkspacePathsUsesActualExecDir(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	otherSub := filepath.Join(base, "other", "sub")
+	otherSibling := filepath.Join(base, "other", "sibling")
+	wrongSibling := filepath.Join(base, "sibling")
+	for _, d := range []string{ws, otherSub, otherSibling} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canon := func(p string) string {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Clean(real)
+		}
+		return filepath.Clean(p)
+	}
+	wantSub := canon(otherSub)
+	wantSibling := canon(otherSibling)
+	wantSiblingOut := filepath.Join(wantSibling, "out.txt")
+	wantNestedOut := filepath.Join(wantSibling, "nested", "out.txt")
+	forbiddenWrongOut := filepath.Join(canon(base), "sibling", "out.txt")
+	_ = wrongSibling
+
+	contains := func(list []string, target string) bool {
+		for _, item := range list {
+			if item == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Relative redirect from external execCWD must resolve against external execCWD, not ws.
+	got1 := ExtractCrossWorkspacePaths("echo hi > ../sibling/out.txt", ws, otherSub)
+	if !contains(got1, wantSub) || !contains(got1, wantSiblingOut) {
+		t.Fatalf("expected %q and %q in %v", wantSub, wantSiblingOut, got1)
+	}
+	if contains(got1, forbiddenWrongOut) {
+		t.Fatalf("relative path wrongly resolved against workspace root: %v", got1)
+	}
+
+	// 2. Chained cd + relative redirect from external execCWD must track the new external dir.
+	got2 := ExtractCrossWorkspacePaths("cd ../sibling && echo hi > nested/out.txt", ws, otherSub)
+	if !contains(got2, wantSub) || !contains(got2, wantSibling) || !contains(got2, wantNestedOut) {
+		t.Fatalf("expected %q, %q, and %q in %v", wantSub, wantSibling, wantNestedOut, got2)
+	}
+	if contains(got2, forbiddenWrongOut) {
+		t.Fatalf("chained cd wrongly resolved against workspace root: %v", got2)
+	}
+
+	// 3. Starting inside ws, cd outside then relative redirect must track the external dir.
+	got3 := ExtractCrossWorkspacePaths("cd ../other/sub && echo hi > ../sibling/out.txt", ws, ws)
+	if !contains(got3, wantSub) || !contains(got3, wantSiblingOut) {
+		t.Fatalf("expected %q and %q in %v", wantSub, wantSiblingOut, got3)
+	}
+	if contains(got3, forbiddenWrongOut) {
+		t.Fatalf("post-cd relative redirect wrongly resolved against workspace root: %v", got3)
+	}
+}
