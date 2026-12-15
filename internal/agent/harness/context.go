@@ -212,10 +212,10 @@ Core Operating Rules:
 const planReminderPrefix = "[Dodo plan]"
 
 func stripPlanSyncReminder(text string) string {
-	if idx := strings.LastIndex(text, "\n\n"+planReminderPrefix); idx >= 0 {
+	if idx := strings.LastIndex(text, "\n\n"+planReminderPrefix); idx >= 0 && !strings.Contains(text[idx+2:], "\n") {
 		return text[:idx]
 	}
-	if strings.HasPrefix(text, planReminderPrefix) {
+	if strings.HasPrefix(text, planReminderPrefix) && !strings.Contains(text, "\n") {
 		return ""
 	}
 	return text

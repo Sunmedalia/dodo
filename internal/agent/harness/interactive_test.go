@@ -227,6 +227,10 @@ func TestPlanSyncReminderThrottlingErrorsAndPruning(t *testing.T) {
 	if !strings.Contains(bashPruned, "REAL_TEST_TAIL_MARKER") || strings.Contains(bashPruned, planReminderPrefix) {
 		t.Fatalf("expected Bash pruned tail to preserve real command tail, got: %q", bashPruned)
 	}
+	midFile := "header\n\n" + planReminderPrefix + " literal text inside file\nTRAILING_FILE_CONTENT"
+	if got := stripPlanSyncReminder(midFile); got != midFile {
+		t.Fatalf("stripPlanSyncReminder must not strip mid-file occurrences, got: %q", got)
+	}
 
 	// 2. Failed-only batches do not nudge, and consecutive stale non-edit batches throttle every 2 rounds.
 	root := t.TempDir()
