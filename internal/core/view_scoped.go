@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"dodo/internal/daemon"
@@ -70,7 +71,7 @@ func findPaneByKindInTab(ws *Workspace, tab *WorkspaceTab, kind PaneKind) *Pane 
 	return nil
 }
 
-func (m *WorkspaceManager) openKindInTabLocked(ws *Workspace, tab *WorkspaceTab, kind PaneKind) *Pane {
+func (m *WorkspaceManager) openKindInTabLocked(ws *Workspace, tab *WorkspaceTab, kind PaneKind, compact ...bool) *Pane {
 	tab.ZoomedPaneID = 0
 	p := findPaneByKindInTab(ws, tab, kind)
 	if p == nil {
@@ -81,6 +82,9 @@ func (m *WorkspaceManager) openKindInTabLocked(ws *Workspace, tab *WorkspaceTab,
 	}
 	if p == nil {
 		target, axis, ratio := m.companionSlotLocked(tab)
+		if len(compact) > 0 && compact[0] && tab.Layout.IsLeaf() {
+			axis = SplitVertical
+		}
 		p = m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{interactive: m.uiAttached.Load()})
 		tab.Layout.SplitLeafAt(target, axis, p.ID, ratio, false)
 	} else if kind == PaneDiff {
@@ -240,7 +244,7 @@ func (m *WorkspaceManager) HiddenPanesFor(wsID, tabID int) []HiddenPane {
 }
 
 // TogglePaneIn toggles kind within (wsID, tabID) without mutating global active context.
-func (m *WorkspaceManager) TogglePaneIn(wsID, tabID int, kind PaneKind) *Pane {
+func (m *WorkspaceManager) TogglePaneIn(wsID, tabID int, kind PaneKind, compact ...bool) *Pane {
 	m.mu.Lock()
 	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
@@ -254,14 +258,14 @@ func (m *WorkspaceManager) TogglePaneIn(wsID, tabID int, kind PaneKind) *Pane {
 		m.emitChange()
 		return active
 	}
-	p := m.openKindInTabLocked(ws, tab, kind)
+	p := m.openKindInTabLocked(ws, tab, kind, compact...)
 	m.mu.Unlock()
 	m.emitChange()
 	return p
 }
 
 // TogglePaneVisibilityIn toggles kind visibility within (wsID, tabID).
-func (m *WorkspaceManager) TogglePaneVisibilityIn(wsID, tabID int, kind PaneKind) *Pane {
+func (m *WorkspaceManager) TogglePaneVisibilityIn(wsID, tabID int, kind PaneKind, compact ...bool) *Pane {
 	m.mu.Lock()
 	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
@@ -275,21 +279,21 @@ func (m *WorkspaceManager) TogglePaneVisibilityIn(wsID, tabID int, kind PaneKind
 		m.emitChange()
 		return active
 	}
-	p := m.openKindInTabLocked(ws, tab, kind)
+	p := m.openKindInTabLocked(ws, tab, kind, compact...)
 	m.mu.Unlock()
 	m.emitChange()
 	return p
 }
 
 // FocusKindIn ensures a pane of kind is visible and focused in (wsID, tabID).
-func (m *WorkspaceManager) FocusKindIn(wsID, tabID int, kind PaneKind) *Pane {
+func (m *WorkspaceManager) FocusKindIn(wsID, tabID int, kind PaneKind, compact ...bool) *Pane {
 	m.mu.Lock()
 	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return nil
 	}
-	p := m.openKindInTabLocked(ws, tab, kind)
+	p := m.openKindInTabLocked(ws, tab, kind, compact...)
 	m.mu.Unlock()
 	m.emitChange()
 	return p
@@ -336,20 +340,16 @@ func (m *WorkspaceManager) ToggleZoomIn(wsID, tabID int) bool {
 }
 
 // NavigateIn moves pane focus spatially within (wsID, tabID).
-func (m *WorkspaceManager) NavigateIn(wsID, tabID int, dir NavDir) bool {
+func (m *WorkspaceManager) NavigateIn(wsID, tabID int, dir NavDir, canvas Rect) bool {
 	m.mu.Lock()
 	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil || tab.ZoomedPaneID != 0 {
 		m.mu.Unlock()
 		return false
 	}
-	ids := tab.Layout.LeafIDs()
-	rects := make(map[int]Rect, len(ids))
-	for _, id := range ids {
-		if p := ws.Panes[id]; p != nil && p.Rect.W > 0 && p.Rect.H > 0 {
-			rects[id] = p.Rect
-		}
-	}
+	// A narrow viewport or Zen may render only one leaf. Navigate the full
+	// split tree using this client's geometry, not the last rendered pane rects.
+	rects, _ := tab.Layout.Layout(canvas, 0)
 	nextID, ok := NavigateRects(rects, tab.ActivePaneID, dir)
 	if ok {
 		if ws.ID == m.activeWSID && tab == ws.WorkspaceTab && tab.ActivePaneID != 0 && tab.ActivePaneID != nextID {
@@ -536,6 +536,19 @@ func (m *WorkspaceManager) RenameWorkspaceTabIn(wsID, tabID int, title string) {
 // false (independent multi-client mode), ws.WorkspaceTab is left unchanged so
 // other clients viewing wsID are not disrupted.
 func (m *WorkspaceManager) NewWorkspaceTabIn(wsID int, kind PaneKind, activateGlobal bool) (*Pane, int) {
+	return m.newTabIn(wsID, kind, activateGlobal, terminalSpawnOpts{})
+}
+
+// NewProgramTabIn starts a resolved executable directly, without injecting
+// keystrokes into a shell or interpreting the path as shell source.
+func (m *WorkspaceManager) NewProgramTabIn(wsID int, path, title string, activateGlobal bool) (*Pane, int) {
+	if !filepath.IsAbs(path) {
+		return nil, 0
+	}
+	return m.newTabIn(wsID, PaneTerminal, activateGlobal, terminalSpawnOpts{program: path, Title: title})
+}
+
+func (m *WorkspaceManager) newTabIn(wsID int, kind PaneKind, activateGlobal bool, opts terminalSpawnOpts) (*Pane, int) {
 	if kind == "" {
 		kind = PaneAgent
 	}
@@ -547,7 +560,8 @@ func (m *WorkspaceManager) NewWorkspaceTabIn(wsID int, kind PaneKind, activateGl
 	}
 	tab := &WorkspaceTab{ID: ws.nextTabID}
 	ws.nextTabID++
-	p := m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{interactive: m.uiAttached.Load()})
+	opts.interactive = m.uiAttached.Load()
+	p := m.newPaneWithOptsLocked(ws, tab, kind, opts)
 	tab.Layout = &LayoutNode{PaneID: p.ID}
 	tab.ActivePaneID = p.ID
 	ws.tabs = append(ws.tabs, tab)

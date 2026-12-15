@@ -29,45 +29,61 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 
 ## 界面布局
 
-```
-◧ Files Diff Term │ Cmd + Tab  ◆ dodo · main  ⎇ main        ZOOM ⠋ 1 active Δ2 ⚠ 1 perm   ← 顶栏
- 1 dodo ×  2 Term   + Tab                                                              ← Tab 栏（≥2 个 Tab 时才出现）
-┌ WORKSPACES ─┐╭─ ◆ dodo · claude-sonnet-4-5 [auto] ──────── ◫ ⊟ × ╮╭─ ▸ Terminal ─ × ╮
-│ 1 main    ● ││                                                    ││                 │
-│ 2 fix-auth⠋ ││                 Agent 对话流                       ││                 │
-│   ⎇ fix-auth││                                                    │╰─────────────────╯
-│             ││ › 输入框                                           │╭─ ◇ Files ─── × ╮
-│ + New Work… │╰────────────────────────────────────────────────────╯╰─────────────────╯
- Agent  Enter Send · Alt+Enter Newline · Tab Mode · / Cmd · @ File       Tab 1/2  ^K Commands   ← 底栏
-```
+![工作台示例](images/workbench-v2.svg)
 
-**顶栏**（左 → 右）
+这组[改版前](images/workbench-before.svg)和[改版后](images/workbench-v2.svg)的预览使用相同的模拟终端、示例对话与命令输出。
 
-- `◧`：显示 / 隐藏左侧 Workspace 列表（同 `Ctrl+B`）。
-- `Files` `Diff` `Term`：副面板开关。**高亮**表示正在显示；带 `•` 表示**已隐藏但仍在运行**；普通样式表示未打开。点击即在“显示 / 隐藏”之间切换。窄屏时缩写为 `F` `D` `T`。
-- `Cmd`：打开命令面板（同 `Ctrl+K`）。
-- `+ Tab`：只有一个 Tab 时出现在这里；有多个 Tab 时移到 Tab 栏。
-- `⎇ 分支名 ▾`：点击列出当前仓库的全部本地分支（当前分支置顶，标注 `current` / `worktree` / 上游）。可输入过滤；选中其他分支并确认后执行 `git switch`，被其他 worktree 占用的分支不可切换。切换会同步更新所有共用该目录的 Workspace，并按新 HEAD 重建它们的 Diff 审阅基线；重建完成前 Accept / Reject 暂不可用；同一目录同时只能进行一次切换。若 `git switch` 报错（例如 `post-checkout` hook 失败）但 HEAD 实际已改变或无法确认，仍会按实际 checkout 更新 Workspace 并重建（或清空）审阅基线，并单独提示该错误。基线无法安全读取的改动文件（读取失败、二进制或过大）不会进入审阅列表，以免 Reject 误删或覆盖内容，而是在 Diff 面板顶部列出，按 `g` 重试。侧栏 Worktree Workspace 下的分支行同样可点击。命令面板中为 `Git: Local Branches…`。
-- 右侧状态：`ZOOM`（当前面板已放大，点击还原）、运行中的 Agent 数、`Δn` 待审阅文件数（点击打开 Diff）、`⚠ n perm` 待审批的权限请求（点击跳转）。
+### 开始工作
 
-**Tab 栏**：只有一个 Tab 时不显示，把这一行留给内容区。Tab 名称默认取第一个面板（Agent 名称或 `Term` / `Diff` / `Files`），可在命令面板中重命名。活动 Tab 带 `×` 关闭按钮；放不下的 Tab 收进 `Tabs` 选择器。
+空白 Agent 面板显示 **Start a session**。使用 `↑/↓` 选择，按 `Enter` 确认，也可以直接点击。有输入历史时，直接按 `↑` 调回上一条输入，按 `↓` 开始选择启动项。输入文字会回到内置 Agent 输入框。选择 **dodo Agent** 后，如果尚未配置模型，会打开模型选择器。
 
-**侧栏（WORKSPACES）**：每行是一个 Workspace，右侧徽标表示最重要的状态，优先级为：`⚠n` 待审批 > 转圈的运行中 > `✕` 出错 > `Δn` 待审阅 > `●` 空闲。有多个 Tab 时显示 `2▤` 之类的计数；Worktree Workspace 下方显示分支名。终端宽度小于 88 列时侧栏自动隐藏，`Ctrl+B` 可强制显示。
+- dodo 在工作台运行的机器上异步查找 Claude Code、Codex 和 Gemini CLI。选择已发现的程序会在新的 PTY 标签页中直接启动它。需要用别名、脚本或特殊参数时，请选择 **Terminal**。
+- **New workspace** 新建工作区，**Resume a conversation** 选择内置 Agent 的历史对话。**Recent** 列出当前视图最近访问且仍打开的其他工作区，最多三个。
+- `Ctrl+K` → **Agent: Session Details** 查看内置 Agent 的上下文占用、缓存命中、Token、费用和推理强度。输入框下方常驻显示 CTX（上下文占用率）和 CACHE（缓存命中率），暂无数据时显示 `-`。窄面板中两项移至下一行。没有定价时不显示费用。
+- `Ctrl+K` → **Switch Theme** 切换主题。新版默认深色为 `dodo`，原版暖色为 `dodo-classic`。
 
-**面板标题栏**：显示面板名称与状态徽标。只有**聚焦的面板**显示拆分按钮 `◫`（向右分屏）和 `⊟`（向下分屏）；`×` 关闭按钮在可关闭的面板上始终显示。
+### 切换工作
 
-**底栏**：左侧是当前焦点，中间只列出**当前面板**的局部按键，右侧固定显示 `Tab i/N` 和 `^K Commands`。提示消息、`Ctrl+Space` 前缀提示也显示在这里。
+点击侧栏顶部的 **Spaces** 或 **Agents** 切换视图。侧栏获得焦点时也可按 `Tab`。Spaces 显示工作区树，Agents 按工作区顺序列出所有内置 Agent 和已识别的 CLI。点击名称或下方的工作区即可跳转。切换视图会保留工作区的展开状态。
+
+![Agents 侧栏预览](images/sidebar-agents.svg)
+
+点击 Agents 底部的 **Find agent** 或按 `Ctrl+K` 搜索 **Jump to Agent**。搜索列表优先显示待审批和出错的任务，可按名称、工作区、分支或状态搜索。按 `Enter` 聚焦目标，隐藏面板会自动恢复。只识别到进程、没有明确状态的 CLI 显示为 `Unknown`。
+
+![跨工作区切换 Agent 的模拟终端示例](images/agent-switcher.svg)
+
+点击底栏的 **active** 或 **done** 数字可以只看运行中或未读完成的任务。只有一个匹配项时直接跳转。列表显示打开时的状态，跳转不会向目标发送按键或处理审批。
+
+**顶栏**显示当前工作区的 Tab。点击 `+` 新建，双击活动 Tab 重命名。右侧显示审批、完成提醒、Inbox 和连接信息。
+
+**侧栏**显示工作区、分支和状态。工作区徽标优先提示待审批、错误、运行、未读完成及待审阅。进入侧栏后按 `j/k` 移动，选中工作区时显示关闭按钮，`Enter` 跳转，`Space` 展开或收起，`p` 切换面板列表，`Esc` 返回正文。
+
+**面板右上角**的 `◫` 向右分屏，`⊟` 向下分屏，`⤢` 放大面板。放大或进入专注模式后，点击高亮的 `⤢` 返回。空间不足时，点 `…`（ASCII 模式下为 `+`）打开布局菜单。关闭按钮 `×` 与布局按钮之间留有空隙。
+
+![宽面板、放大、分屏和窄面板的按钮预览](images/pane-toolbar.svg)
+
+**底栏**左侧是菜单和焦点，中间显示待审阅数量、Agent 状态或临时消息，右侧显示分支。点击改动数进入 Diff。按 `Alt+P` 跳转到待审批请求。
+
+**底栏分支选择器**　点击列出当前仓库的全部本地分支（当前分支置顶，标注 `current` / `worktree` / 上游）。可输入过滤；选中其他分支并确认后执行 `git switch`，被其他 worktree 占用的分支不可切换。切换会同步更新所有共用该目录的 Workspace，并按新 HEAD 重建它们的 Diff 审阅基线；重建完成前 Accept / Reject 暂不可用；同一目录同时只能进行一次切换。若 `git switch` 报错（例如 `post-checkout` hook 失败）但 HEAD 实际已改变或无法确认，仍会按实际 checkout 更新 Workspace 并重建（或清空）审阅基线，并单独提示该错误。基线无法安全读取的改动文件（读取失败、二进制或过大）不会进入审阅列表，以免 Reject 误删或覆盖内容，而是在 Diff 面板顶部列出，按 `g` 重试。侧栏 Worktree Workspace 下的分支行同样可点击。命令面板中为 `Git: Local Branches…`。
+
+### 窗口尺寸与专注模式
+
+低于 90 列时侧栏自动收起，可按 `Ctrl+B` 手动打开。90–119 列默认侧栏宽 20 列，更宽窗口默认 24 列。宽度不足 120 列且高度至少 18 行时，打开首个副面板优先上下排列。手动分屏仍按指定方向操作。窄窗口内分屏过小时临时只显示当前面板，放宽后恢复原比例。
+
+在命令面板执行 **Toggle Zen Mode** 隐藏上下栏和侧栏，仅显示当前面板。再次执行即可恢复。独立客户端模式下，专注模式只影响当前客户端。
+
+Diff 正文不足 76 列时自动使用统一视图。宽度达到 40 列即可按 `v` 手动选择分栏。审阅单个 Hunk 成功后，视图跟随剩余改动。
 
 ## 面板的打开、隐藏与关闭
 
 | 操作 | 方式 | 效果 |
 |---|---|---|
 | 打开 / 聚焦 | `Alt+T` / `Alt+D` / `Alt+F`，`Alt+A`（Agent） | 未打开则新建并聚焦；已显示则聚焦；已隐藏则原位恢复 |
-| 隐藏 | 在已聚焦的面板上再按一次 `Alt+T/D/F`；或点击顶栏高亮按钮；或命令面板 **Hide Pane** | 面板离开布局，但**终端进程、Agent 会话、滚动与选中状态全部保留** |
-| 恢复 | 再按一次对应快捷键；点击带 `•` 的顶栏按钮；或命令面板 **Restore Hidden Pane…** | 回到隐藏前的位置和比例；如果原来的相邻面板已关闭，则放到默认的副面板位置 |
+| 隐藏 | 在已聚焦的面板上再按一次 `Alt+T/D/F`；或使用底栏菜单；或命令面板 **Hide Pane** | 面板离开布局，但**终端进程、Agent 会话、滚动与选中状态全部保留** |
+| 恢复 | 再按一次对应快捷键；使用底栏菜单；或命令面板 **Restore Hidden Pane…** | 回到隐藏前的位置和比例；如果原来的相邻面板已关闭，则放到默认的副面板位置 |
 | 关闭 | `Alt+W`，或面板标题栏 `×` | 销毁面板，终止其中的 shell 或 Agent 会话。面板中有运行中的 shell 或 Agent 时会先确认，确认框里也可以改选“隐藏” |
 | 自由分屏 | `Alt+V`（向右）/ `Alt+S`（向下），或标题栏 `◫` / `⊟` | 弹出选择框，选择新面板类型 |
-| 放大 | `Alt+Z` | 当前面板占满内容区，顶栏显示 `ZOOM` |
+| 放大 | `Alt+Z` | 当前面板占满窗口，再按一次还原 |
 
 一个 Tab 至少保留一个可见面板，最后一个面板不能隐藏或关闭。
 
@@ -234,7 +250,7 @@ Diff 审阅基线绑定到当时的 checkout（HEAD 与分支）。如果在终�
 
 ### 审阅 Agent 的改动
 
-Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，顶栏和侧栏显示 `Δn`。按 `Alt+D` 逐个 Hunk 接受或拒绝。
+Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，底栏和侧栏显示 `Δn`。按 `Alt+D` 逐个 Hunk 接受或拒绝。
 
 ## Workspace 与 Git Worktree
 
@@ -328,7 +344,7 @@ dodo --agent-run "fix the failing test" \
 
 | 字段 | 说明 |
 |---|---|
-| `theme.name` | 主题，也可以用 `/theme` 或命令面板 **Switch Theme** 切换并保存。内置 `dodo`、`dodo-paper`、`auto`（通过 OSC 10/11 与 `COLORFGBG` 自动探测宿主终端明暗与配色）、`terminal-default`，以及 Tokyo Night、Dracula、Nord、Gruvbox、Catppuccin、One Dark、Monokai、Rosé Pine、Solarized、GitHub、Evergarden 等深色 / 浅色主题 |
+| `theme.name` | 主题，也可以用 `/theme` 或命令面板 **Switch Theme** 切换并保存。内置 `dodo`、`dodo-classic`、`dodo-paper`、`auto`（通过 OSC 10/11 与 `COLORFGBG` 自动探测宿主终端明暗与配色）、`terminal-default`，以及 Tokyo Night、Dracula、Nord、Gruvbox、Catppuccin、One Dark、Monokai、Rosé Pine、Solarized、GitHub、Evergarden 等深色 / 浅色主题 |
 | `mouseCapture` | 是否捕获鼠标（默认 `true`）。关闭后可以用终端原生的方式选择文字，但点击和拖动不再生效 |
 | `activityIcons` | `auto`（默认，按终端能力选择）/ `nerd` / `unicode` / `ascii`；终端字体缺少符号时用 `ascii` |
 | `shell` / `shellArgs` | 终端面板使用的 shell |

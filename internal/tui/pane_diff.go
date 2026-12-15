@@ -49,9 +49,10 @@ type diffRowsCacheKey struct {
 	removed    int
 	width      int
 	sideBySide bool
-	wrap       bool
-	palette    Palette
-	ascii      bool
+
+	wrap    bool
+	palette Palette
+	ascii   bool
 }
 
 type diffPaneView struct {
@@ -68,6 +69,7 @@ type diffPaneView struct {
 	maxHorizScroll int
 	wrap           bool
 	sideBySide     bool
+	manualSplit    bool
 	focusFiles     bool // true = left file list focused, false = right diff content focused
 	filterActive   bool
 	filterInput    TextInput
@@ -551,10 +553,10 @@ func (a *App) drawDiffFileList(ws *core.Workspace, r core.Rect, files []*review.
 		remW := r.X + contentW - px
 		if remW >= sw+6 {
 			avail := max(2, remW-sw-2)
-			a.put(px, y, avail, a.fit(f.RelPath, avail), st)
+			a.put(px, y, avail, a.fitFilePath(f.RelPath, avail), st)
 			a.put(r.X+contentW-sw-1, y, sw, stat, st.Foreground(a.palette.Info))
 		} else if remW > 1 {
-			a.put(px, y, remW-1, a.fit(f.RelPath, remW-1), st)
+			a.put(px, y, remW-1, a.fitFilePath(f.RelPath, remW-1), st)
 		}
 
 		capturedIdx := idx
@@ -577,7 +579,7 @@ func (a *App) drawDiffContent(ws *core.Workspace, r core.Rect, f *review.File, f
 		return
 	}
 	bodyR := core.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H - 1}
-	effectiveSplit := v.sideBySide && bodyR.W >= 40
+	effectiveSplit := v.splitAt(bodyR.W)
 
 	// Header line with clickable [← Files] pill, file path, stage toggle, and effective view mode
 	hdrR := core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}
@@ -621,7 +623,8 @@ func (a *App) drawDiffContent(ws *core.Workspace, r core.Rect, f *review.File, f
 		rx -= mw
 		a.drawPill(rx, r.Y, modePill, a.styles.Surface.Foreground(a.palette.Info))
 		a.registerClick(core.Rect{X: rx, Y: r.Y, W: mw, H: 1}, func() {
-			v.sideBySide = !v.sideBySide
+			v.sideBySide = !v.splitAt(v.diffRect.W)
+			v.manualSplit = true
 			v.rowsValid = false
 		})
 		rx--
@@ -635,7 +638,10 @@ func (a *App) drawDiffContent(ws *core.Workspace, r core.Rect, f *review.File, f
 	}
 	hdr := fmt.Sprintf("%s (%d hunks%s%s)", f.RelPath, len(f.Hunks), extraMode, "")
 	if avail := rx - x; avail > 2 {
-		a.put(x, r.Y, avail, a.fit(hdr, avail), a.styles.Raised.Bold(true))
+		if displayWidth(hdr) > avail {
+			hdr = a.fitFilePath(f.RelPath, avail)
+		}
+		a.put(x, r.Y, avail, hdr, a.styles.Raised.Bold(true))
 	}
 
 	if bodyR.H <= 0 {
@@ -1424,6 +1430,7 @@ func (a *App) runReviewMutationAsync(ws *core.Workspace, v *diffPaneView, target
 	}
 	absPath := target.AbsPath
 	fileRev := target.Rev
+	startFile, startFilter := v.fileIdx, v.filterQuery
 	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
@@ -1461,6 +1468,20 @@ func (a *App) runReviewMutationAsync(ws *core.Workspace, v *diffPaneView, target
 					a.Toast("Reject failed: " + err.Error())
 				}
 				return
+			}
+			if ok && (action == "a" || action == "r") && v.fileIdx == startFile && v.filterQuery == startFilter && v.hunkIdx == hunkIdx {
+				// A resolved hunk disappears. Its successor takes the same index.
+				files := filterReviewFiles(rev.Files(), startFilter)
+				if startFile < len(files) && startFile >= 0 && files[startFile].AbsPath == absPath && hunkIdx >= len(files[startFile].Hunks) {
+					if startFile+1 < len(files) {
+						v.fileIdx++
+					}
+					v.hunkIdx = 0
+				} else if startFile >= len(files) || startFile < 0 || files[startFile].AbsPath != absPath {
+					v.hunkIdx = 0
+				}
+				v.followHunk = true
+				v.horizScroll = 0
 			}
 			switch action {
 			case "a":
@@ -1685,7 +1706,8 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 			a.Toast("Diff: Soft wrap off")
 		}
 	case "v":
-		v.sideBySide = !v.sideBySide
+		v.sideBySide = !v.splitAt(v.diffRect.W)
+		v.manualSplit = true
 		v.rowsValid = false
 	case "j", "down":
 		if v.focusFiles {
@@ -1829,4 +1851,8 @@ func (a *App) prevDiffHunk(v *diffPaneView, files []*review.File) {
 		v.horizScroll = 0
 		v.followHunk = true
 	}
+}
+
+func (v *diffPaneView) splitAt(width int) bool {
+	return v.sideBySide && (width >= 76 || v.manualSplit && width >= 40)
 }

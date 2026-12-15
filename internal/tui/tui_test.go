@@ -79,13 +79,13 @@ func screenText(scr tcell.Screen) string {
 func TestInitialRenderWideAndNarrow(t *testing.T) {
 	app, scr, mt, _ := newTestApp(t, 140, 40)
 	txt := screenText(scr)
-	if !strings.Contains(txt, "dodo") || !strings.Contains(txt, "WORKSPACES") {
-		t.Fatalf("expected brand and WORKSPACES rail on wide screen:\n%s", txt)
+	if !strings.Contains(txt, "dodo") || !strings.Contains(txt, "Spaces") || !strings.Contains(txt, "Agents") {
+		t.Fatalf("expected brand and Spaces rail on wide screen:\n%s", txt)
 	}
 	lines := strings.Split(strings.TrimSuffix(txt, "\n"), "\n")
 	header := lines[0]
 	footer := lines[len(lines)-1]
-	if controls := strings.Join(strings.Fields(header), " "); !strings.HasPrefix(controls, "◧ 1 dodo +") {
+	if controls := strings.Join(strings.Fields(header), " "); !strings.HasPrefix(controls, "◧ dodo 1 dodo +") {
 		t.Fatalf("expected top bar to focus on tabs and compact + button: %s", header)
 	}
 	if strings.Contains(header, "Menu") || strings.Contains(header, "◆ dodo") {
@@ -108,8 +108,8 @@ func TestInitialRenderWideAndNarrow(t *testing.T) {
 	scr.Sync()
 	app.Draw()
 	narrow := screenText(scr)
-	if strings.Contains(narrow, "WORKSPACES") {
-		t.Fatalf("expected WORKSPACES rail auto-hidden on narrow screen")
+	if strings.Contains(narrow, "Spaces") {
+		t.Fatalf("expected Spaces rail auto-hidden on narrow screen")
 	}
 }
 
@@ -692,6 +692,10 @@ func TestAllPanesCoexistAndNarrowFilesBackNavigation(t *testing.T) {
 		t.Fatalf("expected Backspace in code viewer to return to file tree")
 	}
 
+	// Below the width of the file viewer itself, the active pane fills
+	// the canvas and exposes its back button instead of a separate tree.
+	mt.SetSize(vt.Coord{X: 42, Y: 22})
+	scr.Sync()
 	// Click [← Files] pill in narrow code viewer -> returns to file tree
 	fv.focusTree = false
 	app.Draw()
@@ -893,8 +897,8 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 			sidebarDefaultWidth, sidebarDefaultWidth, app.sidebarRect, app.canvasRect, app.sidebarDivider)
 	}
 	// The pane's own left border is at canvasRect.X; no separate vertical workspace line exists to its left.
-	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "╭" {
-		t.Fatalf("expected pane top-left corner ╭ at x=%d, got %q", app.canvasRect.X, ch)
+	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" {
+		t.Fatalf("expected pane focus marker │ at x=%d, got %q", app.canvasRect.X, ch)
 	}
 	if ch, _, _ := scr.Get(app.canvasRect.X-1, app.canvasRect.Y+2); ch != " " && ch != "" {
 		t.Fatalf("expected no separate workspace divider line left of pane border, got %q", ch)
@@ -911,8 +915,8 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 		t.Fatal("expected mouse press on leftmost pane border to start sidebar drag")
 	}
 	app.Draw()
-	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "╭" {
-		t.Fatalf("expected pane corner ╭ preserved while dragging, got %q", ch)
+	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" {
+		t.Fatalf("expected focus marker │ preserved while dragging, got %q", ch)
 	}
 	if ch, _, _ := scr.Get(app.canvasRect.X, divY); ch != "│" {
 		t.Fatalf("expected pane left border │ at drag column, got %q", ch)
@@ -1134,7 +1138,7 @@ func TestExternalAgentHookBadgeAndJumpToPermission(t *testing.T) {
 	})
 	app.Draw()
 	txt := screenText(scr)
-	if !strings.Contains(txt, "claude · Bash") || !strings.Contains(txt, "1 active") {
+	if !strings.Contains(txt, "claude") || !strings.Contains(txt, "Bash") || !strings.Contains(txt, "1 active") {
 		t.Fatalf("expected external agent running badge on terminal & top bar:\n%s", txt)
 	}
 
@@ -1149,7 +1153,7 @@ func TestExternalAgentHookBadgeAndJumpToPermission(t *testing.T) {
 	app.SyncFocusWithActivePane()
 	app.Draw()
 	txt = screenText(scr)
-	if !strings.Contains(txt, "⚠ claude perm") || !strings.Contains(txt, "⚠ 1 perm") {
+	if !strings.Contains(txt, "⚠ Approval") || !strings.Contains(txt, "⚠ 1 perm") {
 		t.Fatalf("expected external agent permission badge on terminal & top bar:\n%s", txt)
 	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "p", tcell.ModAlt))
@@ -1585,8 +1589,8 @@ func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 	}
 
 	uniBorder := readTopBorder()
-	if !strings.Contains(uniBorder, " ◫  ⊟  ⤢ ─ × ") {
-		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟  ⤢ ─ × ", uniBorder)
+	if !strings.Contains(uniBorder, " ◫  ⊟  ⤢   × ") {
+		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟  ⤢   × ", uniBorder)
 	}
 
 	t.Logf("unicode header: %q", uniBorder)
@@ -1623,8 +1627,8 @@ func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 	app.ascii = true
 	app.Draw()
 	asciiBorder := readTopBorder()
-	if !strings.Contains(asciiBorder, " |  =  Z - x ") {
-		t.Fatalf("expected ASCII %q controls in pane border, got %q", " |  =  Z - x ", asciiBorder)
+	if !strings.Contains(asciiBorder, " |  =  Z   x ") {
+		t.Fatalf("expected ASCII %q controls in pane border, got %q", " |  =  Z   x ", asciiBorder)
 	}
 	t.Logf("ascii header:   %q", asciiBorder)
 }
@@ -1659,7 +1663,7 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	}
 
 	// 1. Even on a single-pane tab, both fullscreen (⤢) and close (×) buttons are rendered.
-	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  ⤢ ─ × ") {
+	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  ⤢   × ") {
 		t.Fatalf("expected fullscreen and close controls on single-pane header, got %q", b)
 	}
 
@@ -1767,9 +1771,9 @@ func TestTopBarAgentDoneNoticeAndHookOnlyTerminalStatus(t *testing.T) {
 		UpdatedAt: t1,
 	})
 	app.Draw()
-	topRow = screenRegionText(scr, 0, 0, 140, 1)
+	topRow = screenRegionText(scr, 0, app.bottomBarRect.Y, 140, 1)
 	if !strings.Contains(topRow, "1 active") {
-		t.Fatalf("expected top-right '1 active' pill for hooked running agent, got %q", topRow)
+		t.Fatalf("expected footer '1 active' pill for hooked running agent, got %q", topRow)
 	}
 
 	termPane.SetExternalAgent(&core.ExternalAgentStatus{

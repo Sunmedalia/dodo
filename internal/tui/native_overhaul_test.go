@@ -267,102 +267,28 @@ func TestComposerContextAndCacheUsageMeters(t *testing.T) {
 	p := ws.ActivePane()
 	v := app.agentView(p.ID)
 
-	// 3. Fresh 1M-context session renders empty 0% CTX and CACHE bars right away.
+	// Fresh sessions show placeholders without displacing the model.
+	snap := core.AgentSnapshot{IsNative: true, Mode: "auto", Model: "gemini-2.5-pro", ContextWindow: 200000}
+	for _, w := range []int{40, 54, 90} {
+		scr.Clear()
+		footer := agentFooterHeight(w, 20)
+		app.drawAgentComposer(core.Rect{Y: 20, W: w, H: 2 + footer}, p.ID, p.Agent, snap, v, true, 0, footer)
+		txt := screenText(scr)
+		if !strings.Contains(txt, "CTX -") || !strings.Contains(txt, "CACHE -") || strings.Contains(txt, "0/0") || !strings.Contains(txt, snap.Model) || !strings.Contains(txt, "auto") {
+			t.Fatal(txt)
+		}
+	}
+	snap.LastPrompt = 84000
+	snap.LastCacheRead = 78000
 	scr.Clear()
-	app.drawAgentComposer(core.Rect{X: 0, Y: 20, W: 90, H: 4}, p.ID, p.Agent, core.AgentSnapshot{
-		IsNative:      true,
-		Mode:          "auto",
-		Model:         "gemini-2.5-pro",
-		ContextWindow: 1_000_000,
-	}, v, true, 0, 2)
-	txt := screenText(scr)
-	if !strings.Contains(txt, "CTX ░░░░░░░░░░ 0% 0/1M") {
-		t.Fatalf("expected startup 0%% CTX meter, got:\n%s", txt)
+	app.drawAgentComposer(core.Rect{Y: 20, W: 54, H: 3}, p.ID, p.Agent, snap, v, true, 0, 1)
+	if !strings.Contains(screenText(scr), "42%") {
+		t.Fatal(screenText(scr))
 	}
-	if !strings.Contains(txt, "CACHE ░░░░░░░░░░ 0% 0/0") {
-		t.Fatalf("expected startup 0%% CACHE meter, got:\n%s", txt)
-	}
-
-	// 4. Active session renders filled CTX and CACHE bars with exact token fractions.
-	scr.Clear()
-	app.drawAgentComposer(core.Rect{X: 0, Y: 20, W: 90, H: 4}, p.ID, p.Agent, core.AgentSnapshot{
-		IsNative:      true,
-		Mode:          "auto",
-		Model:         "claude-sonnet-4-6",
-		ContextWindow: 200_000,
-		LastPrompt:    84_000,
-		LastCacheRead: 78_000,
-		InputTokens:   120_000,
-		OutputTokens:  5_000,
-	}, v, true, 0, 2)
-	txt = screenText(scr)
-	if !strings.Contains(txt, "CTX ████░░░░░░ 42% 84k/200k") {
-		t.Fatalf("expected 42%% CTX bar, got:\n%s", txt)
-	}
-	if !strings.Contains(txt, "CACHE █████████░ 93% 78k/84k") {
-		t.Fatalf("expected 93%% CACHE bar, got:\n%s", txt)
-	}
-	if !strings.Contains(txt, "125k tok") {
-		t.Fatalf("expected compact total tokens in meta row, got:\n%s", txt)
-	}
-
-	// 5. Narrow pane shrinks bars to 6 cells so both CTX and CACHE remain intact.
-	scr.Clear()
-	app.drawAgentComposer(core.Rect{X: 0, Y: 20, W: 54, H: 4}, p.ID, p.Agent, core.AgentSnapshot{
-		IsNative:      true,
-		Mode:          "auto",
-		ContextWindow: 200_000,
-		LastPrompt:    84_000,
-		LastCacheRead: 78_000,
-	}, v, true, 0, 2)
-	txt = screenText(scr)
-	if !strings.Contains(txt, "CTX ███░░░ 42% 84k/200k") || !strings.Contains(txt, "CACHE █████░ 93% 78k/84k") {
-		t.Fatalf("expected adaptive 6-cell bars on narrow pane, got:\n%s", txt)
-	}
-
-	// 6. ASCII mode uses # / - bar glyphs and | separator.
-	app.ascii = true
-	scr.Clear()
-	app.drawAgentComposer(core.Rect{X: 0, Y: 20, W: 90, H: 4}, p.ID, p.Agent, core.AgentSnapshot{
-		IsNative:      true,
-		Mode:          "auto",
-		ContextWindow: 200_000,
-		LastPrompt:    100_000,
-		LastCacheRead: 50_000,
-	}, v, true, 0, 2)
-	txt = screenText(scr)
-	if !strings.Contains(txt, "CTX #####----- 50% 100k/200k  |  CACHE #####----- 50% 50k/100k") {
-		t.Fatalf("expected ASCII bars and separator, got:\n%s", txt)
-	}
-
-	// 7. Single-line vs 2-line responsive wrapping: inline with effort when wide, 2 lines only when narrow.
-	app.ascii = false
-	wideApp, wideScr, _, _ := newTestApp(t, 160, 30)
-	widePane := wideApp.mgr.ActiveWorkspace().ActivePane()
-	wideView := wideApp.agentView(widePane.ID)
-	snap := core.AgentSnapshot{
-		IsNative:        true,
-		Mode:            "auto",
-		ReasoningEffort: "high",
-		Model:           "claude-sonnet-4-6",
-		ContextWindow:   200_000,
-		LastPrompt:      84_000,
-		LastCacheRead:   78_000,
-		InputTokens:     120_000,
-		OutputTokens:    5_000,
-	}
-	if h := wideApp.composerFooterHeight(150, 20, snap); h != 1 {
-		t.Fatalf("expected single-line footer (1) on wide pane, got %d", h)
-	}
-	if h := wideApp.composerFooterHeight(80, 20, snap); h != 2 {
-		t.Fatalf("expected two-line footer (2) on narrow pane, got %d", h)
-	}
-	wideScr.Clear()
-	wideApp.drawAgentComposer(core.Rect{X: 0, Y: 20, W: 150, H: 3}, widePane.ID, widePane.Agent, snap, wideView, true, 0, 1)
-	lines := strings.Split(screenText(wideScr), "\n")
-	footerLine := lines[22] // r.Y + r.H - 1
-	if !strings.Contains(footerLine, "effort:high") || !strings.Contains(footerLine, "CTX ████░░░░░░ 42% 84k/200k") || !strings.Contains(footerLine, "CACHE █████████░ 93% 78k/84k") {
-		t.Fatalf("expected effort, CTX, and CACHE on the same single footer line, got:\n%s", footerLine)
+	app.openUsage(snap)
+	txt := strings.Join(app.modal.BodyLines, " ")
+	if !strings.Contains(txt, "93%  78k/84k") || !strings.Contains(txt, "42%  84k/200k") {
+		t.Fatal(txt)
 	}
 }
 

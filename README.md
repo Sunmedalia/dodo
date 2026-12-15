@@ -15,8 +15,10 @@
 ---
 
 <p align="center">
-  <img src="docs/images/workbench.png" alt="dodo 工作台" width="860" />
+  <img src="docs/images/workbench-v2.svg" alt="dodo 工作台" width="860" />
 </p>
+
+上图为 136 × 32 模拟终端渲染的示例会话。[查看改版前的同一场景](docs/images/workbench-before.svg)
 
 **dodo** 把多个 AI Agent、真实终端、代码改动审阅与 Git Worktree 收进同一个终端界面。它以 **纯 Go、零 CGO、单二进制** 交付，在 macOS、Linux、Windows 上开箱即用。
 
@@ -38,6 +40,10 @@ make build
 ```
 
 也可以使用 `go install ./cmd/dodo` 安装到 Go bin 目录。建议使用支持 UTF-8、鼠标与真彩色的终端。
+
+首次打开空白 Agent 面板，用 `↑/↓` 选择已安装的 Claude Code、Codex、Gemini CLI 或 Terminal，按 `Enter` 在新 Tab 中启动。也可以直接输入，使用内置 Agent。外部 CLI 使用各自的登录和配置。
+
+按 `Ctrl+K` 搜索 **Toggle Zen Mode** 进入专注模式，再次执行即可恢复。原版暖色主题可以在 **Switch Theme** 中选择 `dodo-classic`。
 
 ## 核心能力
 

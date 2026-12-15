@@ -170,6 +170,8 @@ type sidebarTabKey struct {
 
 // App is the clean presentation & input-routing shell for dodo.
 type App struct {
+	launchChecked        bool
+	launchTools          []launchTool
 	mgr                  *core.WorkspaceManager
 	cfg                  config.Config
 	screen               renderSurface
@@ -209,6 +211,11 @@ type App struct {
 	sidebarManual      bool
 	sidebarWidth       int // 0 = auto default; >0 = user-resized width within [min, max]
 	sidebarIdx         int
+	zen                bool
+	recentViews        [4]int
+	launcher           launcherState
+	sidebarAgents      bool
+	sidebarAnchor      sidebarSelection
 	sidebarExpanded    map[int]bool           // workspaces explicitly expanded in sidebar
 	sidebarTabExpanded map[sidebarTabKey]bool // multi-tab workspace tabs explicitly expanded to show panes
 	prefix             string                 // armed chord prefix (e.g. "ctrl+space")
@@ -1163,7 +1170,7 @@ func (a *App) hasActiveSpinner() bool {
 	if a.mgr != nil && a.mgr.GlobalStats().RunningAgents > 0 {
 		return true
 	}
-	if a.hasLoadingPR() || a.hasRefreshingDiff() || a.hasLoadingFiles() || a.hasLoadingConfig() || a.hasPulsingAttention() {
+	if a.hasLoadingPR() || a.hasRefreshingDiff() || a.hasLoadingFiles() || a.hasLoadingConfig() {
 		return true
 	}
 	if a.modal != nil && a.modal.Loading {
@@ -2594,6 +2601,11 @@ func (a *App) Draw() {
 	a.syncInboxNotice()
 	a.curView = core.ViewSnapshot{}
 	a.curView = a.currentView()
+	a.rememberView(a.curView.WSID)
+	if a.launcher.paneID != a.curView.ActivePaneID {
+		a.launcher = launcherState{}
+	}
+	a.launcher.visible = false
 	a.reconcileFocus()
 	a.syncPaneAttention()
 	a.syncTerminalFocus()
@@ -2619,7 +2631,7 @@ func (a *App) Draw() {
 		return
 	}
 
-	if fullscreen := a.curView.ZoomedPaneID > 0 && a.curView.Layout != nil && a.curView.Layout.FindLeaf(a.curView.ZoomedPaneID) != nil; fullscreen {
+	if fullscreen := a.curView.ZoomedPaneID > 0 && a.curView.Layout != nil && a.curView.Layout.FindLeaf(a.curView.ZoomedPaneID) != nil; fullscreen || a.zen {
 		a.topBarRect = core.Rect{}
 		a.bottomBarRect = core.Rect{}
 		a.sidebarRect = core.Rect{}
@@ -2640,12 +2652,15 @@ func (a *App) Draw() {
 
 		sideW := 0
 		a.sidebarDivider = core.Rect{}
-		if a.sidebarOpen && (w >= 88 || a.sidebarManual) {
+		if a.sidebarOpen && (w >= 90 || a.sidebarManual) {
 			maxW := sidebarMaxForScreen(w)
 			minW := min(sidebarMinWidth, maxW)
 			want := a.sidebarWidth
 			if want <= 0 {
-				want = min(sidebarDefaultWidth, max(8, w/4))
+				want = sidebarDefaultWidth
+				if w < 120 {
+					want = 20
+				}
 			}
 			sideW = max(minW, min(maxW, want))
 		}
@@ -2757,6 +2772,10 @@ func (a *App) syncSidebarIndex() {
 	if a.focus == FocusSidebar {
 		return
 	}
+	a.selectCurrentSidebarEntry()
+}
+
+func (a *App) selectCurrentSidebarEntry() {
 	entries := a.sidebarEntries()
 	fallbackTab := -1
 	fallbackWS := -1
@@ -2845,7 +2864,30 @@ func (a *App) drawCanvas() {
 	if ws == nil || vs.Layout == nil {
 		return
 	}
-	rects, divs := vs.Layout.Layout(a.canvasRect, vs.ZoomedPaneID)
+	zoom := vs.ZoomedPaneID
+	if a.zen {
+		zoom = vs.ActivePaneID
+	}
+	rects, divs := vs.Layout.Layout(a.canvasRect, zoom)
+	// Temporarily isolate the active pane when the split tree no longer fits.
+	// Never rewrite the saved tree or the shared zoom flag.
+	if zoom == 0 && a.canvasRect.W < 90 && len(vs.LeafIDs) > 1 {
+		for _, rect := range rects {
+			if rect.W < 32 || rect.H < 7 || len(rects) < len(vs.LeafIDs) {
+				rects, divs = vs.Layout.Layout(a.canvasRect, vs.ActivePaneID)
+				break
+			}
+		}
+	}
+	// Only the leading edge of the next pane is a divider. The last
+	// row of the previous pane now belongs to its content.
+	for i := range divs {
+		d := &divs[i]
+		if d.Axis == core.SplitVertical {
+			d.Rect.Y++
+			d.Rect.H--
+		}
+	}
 	a.dividers = divs
 
 	// Refresh mouse hitboxes for visible panes without clobbering sibling tabs'

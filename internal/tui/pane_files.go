@@ -503,7 +503,7 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 					pathLbl += fmt.Sprintf("%s+%d", a.dotSep(), v.horizScroll)
 				}
 			}
-			a.put(bx, y, avail, a.fit(pathLbl, avail), a.styles.Raised.Foreground(a.palette.Muted))
+			a.put(bx, y, avail, a.fitFilePath(pathLbl, avail), a.styles.Raised.Foreground(a.palette.Muted))
 		}
 		y++
 		h--
@@ -1281,4 +1281,27 @@ func (a *App) sendRefToAgent(ws *core.Workspace, ref string) {
 	av.insertText(ref + " ")
 	a.focus = FocusAgentInput
 	a.Toast("Inserted " + ref + " into Agent")
+}
+
+// Show the basename before spending columns on its parents.
+func (a *App) fitFilePath(path string, width int) string {
+	if displayWidth(path) <= width {
+		return path
+	}
+	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) < 2 {
+		return a.fit(path, width)
+	}
+	tail := parts[len(parts)-1]
+	for i := len(parts) - 2; i > 0; i-- {
+		next := parts[i] + "/" + tail
+		if displayWidth(a.ellipsis()+"/"+next) > width {
+			break
+		}
+		tail = next
+	}
+	if displayWidth(a.ellipsis()+"/"+tail) <= width {
+		return a.ellipsis() + "/" + tail
+	}
+	return a.fit(tail, width)
 }

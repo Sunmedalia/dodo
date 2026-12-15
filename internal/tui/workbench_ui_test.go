@@ -1,0 +1,401 @@
+package tui
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"dodo/internal/core"
+	"github.com/gdamore/tcell/v3"
+	"github.com/gdamore/tcell/v3/vt"
+)
+
+func TestWorkbenchResponsiveRoundTrip(t *testing.T) {
+	a, scr, mt, _ := newTestApp(t, 180, 50)
+	a.togglePane(core.PaneTerminal)
+	a.Draw()
+	ws := a.mgr.ActiveWorkspace()
+	origin, ratio := a.canvasRect, ws.Layout.Ratio
+	pane := ws.ActivePane()
+	if ws.Layout.Axis != core.SplitHorizontal {
+		t.Fatal("wide companion must open to the right")
+	}
+	for _, size := range []vt.Coord{{X: 80, Y: 24}, {X: 110, Y: 32}, {X: 140, Y: 42}, {X: 220, Y: 60}, {X: 180, Y: 50}} {
+		mt.SetSize(size)
+		scr.Sync()
+		a.Draw()
+		if (a.sidebarRect.W == 0) != (size.X < 90) {
+			t.Fatalf("sidebar at %v: %+v", size, a.sidebarRect)
+		}
+		if a.canvasRect.W+a.sidebarRect.W != int(size.X) || a.canvasRect.H != int(size.Y)-2 {
+			t.Fatalf("bad canvas at %v: %+v", size, a.canvasRect)
+		}
+		if ws.ActivePane() != pane || ws.Layout.Ratio != ratio {
+			t.Fatalf("lost focus or ratio at %v", size)
+		}
+		for _, r := range a.paneRects {
+			if r.H > 0 && tiledBody(r).Y+tiledBody(r).H != r.Y+r.H {
+				t.Fatalf("last row lost: %+v", r)
+			}
+		}
+	}
+	if a.canvasRect != origin {
+		t.Fatal("original layout not restored")
+	}
+	a.openCommandPalette()
+	for _, it := range a.modal.Items {
+		if it.Label == "Toggle Zen Mode" {
+			a.dismissAllModals()
+			it.Action()
+			a.Draw()
+			if len(a.paneRects) != 1 || a.sidebarRect.W != 0 || a.topBarRect.H != 0 || ws.ZoomedPaneID != 0 {
+				t.Fatal("zen changed saved layout or left chrome")
+			}
+			it.Action()
+			a.Draw()
+			if len(a.paneRects) != 2 || a.canvasRect != origin {
+				t.Fatal("zen did not restore split")
+			}
+			return
+		}
+	}
+	t.Fatal("missing zen action")
+}
+
+func TestCompactCompanionAndAgentNavigation(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 110, 32)
+	a.togglePane(core.PaneTerminal)
+	ws := a.mgr.ActiveWorkspace()
+	if ws.Layout.Axis != core.SplitVertical {
+		t.Fatal("compact companion should open below")
+	}
+	term := ws.ActivePane()
+	term.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "permission"})
+	a.focusKind(core.PaneAgent)
+	a.SyncFocusWithActivePane()
+	a.Draw()
+	clickText(t, a, scr, a.sidebarRect.Y, "Agents")
+	a.Draw()
+	if !a.sidebarAgents || a.modal != nil || len(a.sidebarEntries()) != 2 {
+		t.Fatal(screenText(scr))
+	}
+	a.focus = FocusSidebar
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	a.Draw()
+	if a.sidebarAgents || len(a.sidebarEntries()) != 1 {
+		t.Fatal("Spaces should only show the collapsed workspace")
+	}
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	a.Draw()
+	a.sidebarIdx = 0
+	for _, e := range a.sidebarEntries() {
+		if e.paneID == term.ID {
+			a.handleSidebarKey(nil, "enter")
+			if ws.ActivePane() != term {
+				t.Fatal("selected agent did not focus terminal")
+			}
+			return
+		}
+		a.handleSidebarKey(nil, "j")
+	}
+	t.Fatal("missing CLI agent")
+}
+
+func TestWelcomeSelectionSurvivesLateDiscovery(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 110, 32)
+	if !strings.Contains(screenText(scr), "Start a session") {
+		t.Fatal("missing welcome")
+	}
+	key := func(k tcell.Key) { a.HandleEvent(tcell.NewEventKey(k, "", tcell.ModNone)); a.Draw() }
+	key(tcell.KeyDown)
+	key(tcell.KeyDown)
+	a.launchTools = []launchTool{{id: "codex", label: "Codex", path: "relative-path-must-not-run"}}
+	key(tcell.KeyEnter)
+	if a.mgr.ActiveWorkspace().ActivePane().Kind != core.PaneTerminal {
+		t.Fatal("late discovery changed selected action")
+	}
+	if got := a.fitFilePath("internal/很长的目录/preview.go", 13); !strings.HasSuffix(got, "preview.go") || displayWidth(got) > 13 {
+		t.Fatalf("path label %q", got)
+	}
+}
+
+func TestAgentSwitcherPrioritySearchAndFocus(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 110, 32)
+	first := a.mgr.ActiveWorkspace()
+	running := a.mgr.FocusKind(core.PaneTerminal)
+	running.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running", Tool: "Edit"})
+	_, blocked := a.mgr.CreateSharedWorkspace("backend", core.PaneTerminal)
+	blocked.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "permission"})
+	a.switchWorkspaceByID(first.ID)
+	a.Draw()
+	a.openAgentSwitcher("")
+	a.Draw()
+	if a.modal == nil || len(a.modal.Visible) != 3 || a.modal.Visible[0].Badge != "Approval" || a.modal.Visible[1].Badge != "Working" {
+		t.Fatalf("expected approval first, then working agent:\n%s", screenText(scr))
+	}
+	a.modal.Input = "backend"
+	a.modal.refilter()
+	if len(a.modal.Visible) != 1 {
+		t.Fatalf("expected one workspace match: %+v", a.modal.Visible)
+	}
+	a.activateModalItem(0)
+	if a.mgr.ActiveWorkspace().ActivePane() != blocked {
+		t.Fatal("jump did not activate blocked agent")
+	}
+	a.openAgentSwitcher("running")
+	if a.mgr.ActiveWorkspace().ActivePane() != running {
+		t.Fatal("single working agent must open directly")
+	}
+}
+
+func TestAgentSwitcherOmitsShellAndRestoresHidden(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 140, 36)
+	term := a.mgr.FocusKind(core.PaneTerminal)
+	a.openAgentSwitcher("")
+	if len(a.modal.Items) != 1 {
+		t.Fatal("shell listed as agent")
+	}
+	a.dismissAllModals()
+	term.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "codex", AgentName: "Codex", CommandActive: true})
+	a.hideActivePane()
+	a.Draw()
+	a.openAgentSwitcher("")
+	for _, item := range a.modal.Visible {
+		if item.Label == "Codex" {
+			if item.Badge != "Unknown" || !strings.Contains(item.Detail, "hidden") {
+				t.Fatalf("missing status or hidden hint: %+v", item)
+			}
+			item.Action()
+			if a.mgr.ActiveWorkspace().ActivePane() != term {
+				t.Fatal("hidden terminal not restored")
+			}
+			return
+		}
+	}
+	t.Fatal("missing detected agent")
+}
+
+func TestPaneToolbarNarrowMenuAndRestore(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 42, 24)
+	if _, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
+		t.Fatal(err)
+	}
+	// A compact single-pane viewport with a long live status uses the menu.
+	term := a.mgr.ActiveWorkspace().ActivePane()
+	term.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running", Tool: "Checking dependencies"})
+	a.Draw()
+	r := term.Rect
+	click := func(x int) {
+		a.HandleEvent(tcell.NewEventMouse(x, r.Y, tcell.Button1, tcell.ModNone))
+		a.HandleEvent(tcell.NewEventMouse(x, r.Y, tcell.ButtonNone, tcell.ModNone))
+		a.Draw()
+	}
+	mx := r.X + r.W - 7
+	if ch, _, _ := scr.Get(mx, r.Y); ch != "…" {
+		t.Fatal(screenText(scr))
+	}
+	click(mx + 2)
+	if a.modal != nil || a.mgr.ActiveWorkspace().ActivePane() != term {
+		t.Fatal("gap triggered a control")
+	}
+	click(mx)
+	if a.modal == nil || a.modal.Title != paneLayoutMenuTitle || len(a.modal.Visible) != 3 {
+		t.Fatal(screenText(scr))
+	}
+	term.SetExternalAgent(nil)
+	a.Draw()
+	if glyph, st, _ := scr.Get(mx, r.Y); glyph != "…" || st != a.styles.AccentPill {
+		t.Fatal("open control moved with badge")
+	}
+	a.activateModalItem(layoutDown)
+	a.Draw()
+	if a.modal == nil || a.modal.Title != "Split Down" || !a.modal.Anchor.Contains(mx, r.Y) {
+		t.Fatal("lost split menu anchor")
+	}
+	a.closeModalOrBack()
+	a.activateModalItem(layoutZoom)
+	a.Draw()
+	if a.mgr.ActiveWorkspace().ZoomedPaneID != term.ID {
+		t.Fatal("menu zoom failed")
+	}
+	a.toggleZoom()
+	a.zen = true
+	a.Draw()
+	r = term.Rect
+	click(r.X + r.W - 7)
+	if a.zen || a.mgr.ActiveWorkspace().ZoomedPaneID != 0 {
+		t.Fatal("restore should exit Zen without engaging fullscreen")
+	}
+}
+
+func TestPaneToolbarIconPaddingIsClickable(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	p := a.mgr.ActiveWorkspace().ActivePane()
+	r := p.Rect
+	for x := r.X + r.W - 30; x < r.X+r.W; x++ {
+		if ch, _, _ := scr.Get(x, r.Y); ch == "◫" {
+			x++ // Right padding of the icon.
+			a.HandleEvent(tcell.NewEventMouse(x, r.Y, tcell.Button1, tcell.ModNone))
+			a.HandleEvent(tcell.NewEventMouse(x, r.Y, tcell.ButtonNone, tcell.ModNone))
+			a.Draw()
+			if a.modal == nil || a.modal.Title != "Split Right" || a.modal.Anchor.W != paneButtonWidth {
+				t.Fatal("padding is outside the split button")
+			}
+			return
+		}
+	}
+	t.Fatal("missing split icon")
+}
+
+func TestStackedPaneDivider(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 110, 32)
+	a.togglePane(core.PaneTerminal)
+	for _, ascii := range []bool{false, true} {
+		a.ascii = ascii
+		a.Draw()
+		d := a.dividers[0]
+		row := strings.Split(screenText(scr), "\n")[d.Rect.Y]
+		line := strings.Repeat(a.glyphs().h, 5)
+		i := strings.Index(row, line)
+		if i < 0 {
+			t.Fatalf("missing divider on %q", row)
+		}
+		x := displayWidth(row[:i]) + 2
+		a.HandleEvent(tcell.NewEventMouse(x, d.Rect.Y, tcell.Button1, tcell.ModNone))
+		if a.dragDivider != d.Node {
+			t.Fatal("line did not start resize")
+		}
+		a.HandleEvent(tcell.NewEventMouse(x, d.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+	}
+}
+
+func TestAgentUsageAlwaysVisible(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 120, 40)
+	p := a.mgr.ActiveWorkspace().ActivePane()
+	snap := core.AgentSnapshot{LastPrompt: 84000, ContextWindow: 200000, LastCacheRead: 78000, Model: "gemini-2.5-pro", Mode: "auto", IsNative: true}
+	for _, width := range []int{100, 60, 54, 32} {
+		scr.Clear()
+		a.clicks = nil
+		footer := agentFooterHeight(width, 20)
+		a.drawAgentComposer(core.Rect{Y: 12, W: width, H: 2 + footer}, p.ID, p.Agent, snap, a.agentView(p.ID), true, 0, footer)
+		text := screenText(scr)
+		y := 13 + footer
+		row := strings.Split(text, "\n")[y]
+		if !strings.Contains(row, "CTX 42%") || !strings.Contains(row, "CACHE 93%") || !strings.Contains(text, "auto") {
+			t.Fatalf("width %d: %s", width, text)
+		}
+		for _, hit := range a.clicks {
+			if hit.rect.Contains(width-18, y) || hit.rect.Contains(width-5, y) {
+				t.Fatal("usage has a click target")
+			}
+		}
+	}
+}
+
+func TestSidebarAgentCrossWorkspace(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	first := a.mgr.ActiveWorkspace()
+	other, p := a.mgr.CreateSharedWorkspace("backend", core.PaneTerminal)
+	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "permission"})
+	a.switchWorkspaceByID(first.ID)
+	a.Draw()
+	clickText(t, a, scr, a.sidebarRect.Y, "Agents")
+	a.Draw()
+	if a.mgr.ActiveWorkspace() != first || a.modal != nil {
+		t.Fatal("switching views changed workspace")
+	}
+	clickText(t, a, scr, a.sidebarRect.Y+5, "backend")
+	a.Draw()
+	if a.mgr.ActiveWorkspace() != other || other.ActivePane() != p || !a.sidebarAgents {
+		t.Fatal(screenText(scr))
+	}
+	clickText(t, a, scr, a.sidebarRect.Y, "Spaces")
+	a.Draw()
+	if a.sidebarAgents || a.sidebarIdx != 1 {
+		t.Fatal("missing current workspace after return")
+	}
+}
+
+func TestNarrowViewportPaneNavigation(t *testing.T) {
+	a, scr, mt, _ := newTestApp(t, 160, 40)
+	first := a.currentPane()
+	a.togglePane(core.PaneTerminal)
+	second := a.currentPane()
+	mt.SetSize(vt.Coord{X: 55, Y: 24})
+	scr.Sync()
+	a.Draw()
+	if len(a.paneRects) != 1 || a.currentPane() != second {
+		t.Fatal("expected isolated terminal")
+	}
+	a.executeKeyAction("pane.nav_left")
+	a.Draw()
+	if a.currentPane() != first || len(a.paneRects) != 1 {
+		t.Fatal("cannot navigate back to the agent in a narrow split")
+	}
+	a.executeKeyAction("pane.nav_right")
+	if a.currentPane() != second {
+		t.Fatal("cannot return to the terminal")
+	}
+}
+
+func TestWelcomeWithInputHistory(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 110, 32)
+	v := a.agentView(a.currentPane().ID)
+	v.history = []string{"previous prompt"}
+	a.Draw()
+	if !strings.Contains(screenText(scr), "Start a session") {
+		t.Fatal("history hid the launcher")
+	}
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone))
+	if string(v.input) != "previous prompt" {
+		t.Fatal("launcher intercepted history recall")
+	}
+}
+
+func TestWelcomeSelectionScopedToClient(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 120, 32)
+	a.cfg.MultiClientMode = "independent"
+	a.mirror = newMirrorScreen()
+	first := &attachedClient{id: 1, screen: scr}
+	second := &attachedClient{id: 2, screen: scr}
+	a.mirror.add(first)
+	a.mirror.add(second)
+	a.withClientView(first, func() {
+		a.Draw()
+		a.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+		if a.launcher.choice == "" {
+			t.Fatal("missing first selection")
+		}
+	})
+	a.withClientView(second, func() {
+		a.Draw()
+		if a.launcher.choice != "" {
+			t.Fatal("second client inherited selection")
+		}
+	})
+	a.withClientView(first, func() {
+		if a.launcher.choice == "" {
+			t.Fatal("second client reset selection")
+		}
+	})
+}
+
+func TestReviewBadgeMatchesCurrentWorkspace(t *testing.T) {
+	a, scr, _, dir := newTestApp(t, 140, 40)
+	first := a.currentWorkspace()
+	first.Review.RecordAgentWrite(filepath.Join(dir, "main.go"), "package main\n", true, "package main\n// edited\n", "dodo")
+	a.mgr.CreateSharedWorkspace("empty", core.PaneAgent)
+	a.toast = ""
+	a.Draw()
+	bottom := func() string { return strings.Split(screenText(scr), "\n")[a.bottomBarRect.Y] }
+	if strings.Contains(bottom(), "Δ1") {
+		t.Fatal("empty workspace shows another workspace's change")
+	}
+	a.switchWorkspaceByID(first.ID)
+	a.toast = ""
+	a.Draw()
+	clickText(t, a, scr, a.bottomBarRect.Y, "Δ1")
+	if a.currentPane().Kind != core.PaneDiff || a.currentWorkspace() != first {
+		t.Fatal("change badge opened the wrong diff")
+	}
+}

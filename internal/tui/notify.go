@@ -646,15 +646,6 @@ func (a *App) hasUnreadDoneAttention() bool {
 	return len(a.attention.unreadDone) > 0
 }
 
-func (a *App) hasPulsingAttention() bool {
-	for _, attn := range a.attention.current {
-		if attn == AttentionPermission {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *App) tabHasUnreadDone(tab core.WorkspaceTabStatus) bool {
 	for _, pid := range tab.PaneIDs {
 		if a.attention.unreadDone[pid] {

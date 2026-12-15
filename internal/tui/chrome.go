@@ -9,6 +9,7 @@ import (
 )
 
 func (a *App) toggleSidebar() {
+	a.zen = false
 	vs := a.currentView()
 	if vs.ZoomedPaneID > 0 && vs.Layout != nil && vs.Layout.FindLeaf(vs.ZoomedPaneID) != nil {
 		wsID, tabID := a.viewScope()
@@ -71,6 +72,10 @@ func (a *App) drawTopBar() {
 	sw := a.drawPill(x, r.Y, sidebarLabel, muted)
 	a.registerClick(core.Rect{X: x, Y: r.Y, W: sw, H: 1}, a.toggleSidebar)
 	x += sw + 1
+	if side := a.sidebarRect.W; side > x+4 {
+		a.put(x, r.Y, 4, "dodo", a.styles.Chrome.Bold(true))
+		x = side
+	}
 
 	rx := r.X + r.W - 1
 	statusMinX := x + min(24, max(12, (r.W-x)/2))
@@ -112,20 +117,6 @@ func (a *App) drawTopBar() {
 			mark = "M"
 		}
 		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome.Foreground(a.palette.Accent).Bold(true), a.openInboxPane)
-	}
-	if stats.PendingReviews > 0 {
-		mark := "Δ"
-		if a.ascii {
-			mark = "D"
-		}
-		pill(fmt.Sprintf(" %s%d ", mark, stats.PendingReviews), a.styles.Chrome.Foreground(a.palette.Info), func() {
-			a.focusKind(core.PaneDiff)
-			a.SyncFocusWithActivePane()
-		})
-	}
-	if stats.RunningAgents > 0 {
-		pill(fmt.Sprintf(" %s %d active ", spinnerGlyph(a.animFrame, a.ascii), stats.RunningAgents),
-			a.styles.Chrome.Foreground(a.palette.Accent).Bold(true), nil)
 	}
 	if n := a.attachedClientCount(); n > 1 {
 		label := fmt.Sprintf(" ⧉ %d clients ", n)
@@ -265,7 +256,7 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	end := r.X + r.W - newW
 	if end <= x {
 		if r.W >= newW {
-			w := a.drawPill(x, r.Y, newLabel, a.styles.AccentPill)
+			w := a.drawPill(x, r.Y, newLabel, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 			plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
 			a.registerClick(plusRect, func() { a.openNewTabDropdown(plusRect) })
 		}
@@ -346,7 +337,7 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 		x += w + 1
 	}
 	if x+newW <= r.X+r.W {
-		w := a.drawPill(x, r.Y, newLabel, a.styles.AccentPill)
+		w := a.drawPill(x, r.Y, newLabel, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 		plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
 		a.registerClick(plusRect, func() { a.openNewTabDropdown(plusRect) })
 	}
@@ -401,6 +392,8 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 	return w
 }
 
+type sidebarSelection struct{ idx, ws, tab, pane int }
+
 type sidebarEntry struct {
 	isTab         bool
 	isLastTab     bool
@@ -444,13 +437,17 @@ func (a *App) sidebarEntries() []sidebarEntry {
 			}
 			st.Tabs = tabsCopy
 		}
-		entries = append(entries, sidebarEntry{
-			wsSlot: i + 1,
-			wsID:   st.WorkspaceID,
-			ws:     st,
-		})
-		// Strict hierarchical expand/collapse: when a workspace is collapsed,
-		// show ZERO child tab or pane rows beneath it.
+		if a.sidebarAgents {
+			for _, tab := range st.Tabs {
+				for _, p := range tab.Panes {
+					if isAgentPane(p) {
+						entries = append(entries, sidebarEntry{isPane: true, wsSlot: i + 1, wsID: st.WorkspaceID, tabID: tab.ID, paneID: p.ID, ws: st, tab: tab, pane: p})
+					}
+				}
+			}
+			continue
+		}
+		entries = append(entries, sidebarEntry{wsSlot: i + 1, wsID: st.WorkspaceID, ws: st})
 		if !a.sidebarExpanded[st.WorkspaceID] {
 			continue
 		}
@@ -504,42 +501,6 @@ func (a *App) sidebarEntries() []sidebarEntry {
 	return entries
 }
 
-// workspaceTerminalAgents collects open/detected CLI agents inside terminal
-// panes of a workspace so they remain visible in the sidebar even when the
-// full pane tree option is off.
-type sidebarAgentSummary struct {
-	tabID  int
-	paneID int
-	name   string
-	state  string
-	tool   string
-	hidden bool
-}
-
-func workspaceTerminalAgents(st core.WorkspaceStatus) []sidebarAgentSummary {
-	var out []sidebarAgentSummary
-	for _, tab := range st.Tabs {
-		for _, p := range tab.Panes {
-			if p.Kind != core.PaneTerminal || p.AgentName == "" {
-				continue
-			}
-			lbl := p.AgentName
-			if p.CustomTitle && strings.TrimSpace(p.Title) != "" {
-				lbl = p.Title
-			}
-			out = append(out, sidebarAgentSummary{
-				tabID:  tab.ID,
-				paneID: p.ID,
-				name:   lbl,
-				state:  p.State,
-				tool:   p.Tool,
-				hidden: p.Hidden,
-			})
-		}
-	}
-	return out
-}
-
 func (a *App) paneStatusBadge(state string, rowSt tcell.Style) (string, tcell.Style) {
 	pick := func(uni, ascii string) string {
 		if a.ascii {
@@ -551,13 +512,13 @@ func (a *App) paneStatusBadge(state string, rowSt tcell.Style) (string, tcell.St
 	case "permission":
 		return pick("⚠", "!"), rowSt.Foreground(a.palette.Warning).Bold(true)
 	case "running":
-		return spinnerGlyph(a.animFrame, a.ascii), rowSt.Foreground(a.palette.Accent).Bold(true)
+		return pick("●", "*"), rowSt.Foreground(a.palette.Info).Bold(true)
 	case "error":
 		return pick("✕", "x"), rowSt.Foreground(a.palette.Danger)
 	case "done":
 		return pick("✓", "ok"), rowSt.Foreground(a.palette.Success).Bold(true)
 	case "idle":
-		return pick("●", "."), rowSt.Foreground(a.palette.Success)
+		return pick("○", "."), rowSt.Foreground(a.palette.Muted)
 	default:
 		return "", rowSt
 	}
@@ -572,31 +533,40 @@ func (a *App) drawSidebar() {
 	}
 
 	focused := a.focus == FocusSidebar && a.modal == nil
-	hdrSt := a.styles.Surface.Foreground(a.palette.Muted).Bold(true)
-	if focused {
-		hdrSt = a.styles.Surface.Foreground(a.palette.Accent).Bold(true)
-	}
-	hdrW := max(0, r.W-2)
-	a.put(r.X+1, r.Y, hdrW, a.fit("WORKSPACES", hdrW), hdrSt)
-
+	a.drawSidebarTabs(r)
 	entries := a.sidebarEntries()
+	if prev := a.sidebarAnchor; focused && prev.ws != 0 && prev.idx == a.sidebarIdx {
+		for i, e := range entries {
+			if e.wsID == prev.ws && e.tabID == prev.tab && e.paneID == prev.pane {
+				a.sidebarIdx = i
+				break
+			}
+		}
+	}
 	if a.sidebarIdx >= len(entries) {
 		a.sidebarIdx = max(0, len(entries)-1)
 	}
 
+	if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+		e := entries[a.sidebarIdx]
+		a.sidebarAnchor = sidebarSelection{a.sidebarIdx, e.wsID, e.tabID, e.paneID}
+	}
 	y := r.Y + 2
 	maxY := r.Y + r.H - 2
 	availRows := max(1, maxY-y)
 
 	// Estimate row heights so the selected entry stays scrolled into view.
+	if a.sidebarAgents && len(entries) == 0 {
+		a.put(r.X+2, y, r.W-3, a.fit("No agents", r.W-3), a.styles.Surface.Foreground(a.palette.Muted))
+	}
 	entryRows := func(e sidebarEntry) int {
+		if a.sidebarAgents {
+			return 2
+		}
 		if !e.isTab && !e.isPane {
 			rows := 1
-			if e.ws.IsWorktree && e.ws.Branch != "" {
+			if e.ws.Branch != "" && e.ws.Branch != e.ws.Title {
 				rows++
-			}
-			if !a.sidebarExpanded[e.wsID] {
-				rows += len(workspaceTerminalAgents(e.ws))
 			}
 			return rows
 		}
@@ -620,11 +590,33 @@ func (a *App) drawSidebar() {
 			break
 		}
 		e := entries[idx]
+		if a.sidebarAgents {
+			if y+2 > maxY && idx != a.sidebarIdx {
+				break
+			}
+			a.drawAgentRow(core.Rect{X: r.X, Y: y, W: r.W, H: min(2, maxY-y)}, e, idx, focused)
+			y += 2
+			continue
+		}
 		rowR := core.Rect{X: r.X, Y: y, W: r.W, H: 1}
 		if !e.isTab && !e.isPane {
 			st := e.ws
 			rowSt := a.styles.Surface.Foreground(a.palette.Muted)
+			hasCurrentChild := false
 			if st.Active {
+				for _, child := range entries[idx+1:] {
+					if child.wsID != e.wsID {
+						break
+					}
+					if child.tab.Active && (child.isTab || child.pane.Active) {
+						hasCurrentChild = true
+						break
+					}
+				}
+			}
+			if hasCurrentChild {
+				rowSt = a.styles.Surface.Foreground(a.palette.FG).Bold(true)
+			} else if st.Active {
 				rowSt = a.styles.Raised.Foreground(a.palette.FG).Bold(true)
 				a.fill(rowR, rowSt)
 				if !a.sidebarExpanded[st.WorkspaceID] {
@@ -662,16 +654,13 @@ func (a *App) drawSidebar() {
 			rightUsed := 0
 			wsID := e.wsID
 			entryIdx := idx
-			if r.W >= 14 {
+			if r.W >= 14 && focused && idx == a.sidebarIdx {
 				closeGlyph := "×"
 				if a.ascii {
 					closeGlyph = "x"
 				}
 				closeX := r.X + r.W - 2
-				closeSt := rowSt.Foreground(a.palette.Disabled)
-				if st.Active || (focused && idx == a.sidebarIdx) {
-					closeSt = rowSt.Foreground(a.palette.Muted)
-				}
+				closeSt := rowSt.Foreground(a.palette.Muted)
 				a.put(closeX, y, 1, closeGlyph, closeSt)
 				a.registerClick(core.Rect{X: closeX, Y: y, W: 2, H: 1}, func() {
 					a.closeWorkspace(wsID)
@@ -715,10 +704,10 @@ func (a *App) drawSidebar() {
 			})
 			y++
 
-			if st.IsWorktree && st.Branch != "" && y < maxY {
+			if st.Branch != "" && st.Branch != st.Title && y < maxY {
 				sub := "⎇ " + strings.TrimPrefix(st.Branch, "dodo/")
 				if a.ascii {
-					sub = "wt:" + strings.TrimPrefix(st.Branch, "dodo/")
+					sub = "git:" + strings.TrimPrefix(st.Branch, "dodo/")
 				}
 				a.put(r.X+4, y, max(0, r.W-5), a.fit(sub, max(0, r.W-5)), a.styles.Surface.Foreground(a.palette.Disabled))
 				branchRowRect := core.Rect{X: r.X, Y: y, W: r.W, H: 1}
@@ -729,38 +718,7 @@ func (a *App) drawSidebar() {
 				})
 				y++
 			}
-			// Show detected terminal CLI agents (Claude, Codex, AGY, OpenCode, Pi, OMP, Grok, etc.)
-			// with their live running state right beneath a collapsed workspace.
-			if !a.sidebarExpanded[st.WorkspaceID] {
-				for _, ag := range workspaceTerminalAgents(st) {
-					if y >= maxY {
-						break
-					}
-					agRowSt := a.styles.Surface.Foreground(a.palette.FG)
-					agBadge, agBadgeSt := a.paneStatusBadge(ag.state, agRowSt)
-					agLabel := ag.name
-					if ag.tool != "" && ag.state == "running" {
-						agLabel += a.dotSep() + ag.tool
-					}
-					bx := r.X + 4
-					if agBadge != "" {
-						bw := a.put(bx, y, max(0, r.W-5), agBadge+" ", agBadgeSt)
-						bx += bw
-					}
-					a.put(bx, y, max(0, r.X+r.W-1-bx), a.fit(agLabel, max(0, r.X+r.W-1-bx)), agRowSt)
-					agTabID, agPaneID, agHidden := ag.tabID, ag.paneID, ag.hidden
-					a.registerClick(core.Rect{X: r.X, Y: y, W: r.W, H: 1}, func() {
-						a.switchWorkspaceTab(wsID, agTabID)
-						if agHidden {
-							a.restorePane(agPaneID)
-						} else {
-							a.focusPane(agPaneID)
-						}
-						a.SyncFocusWithActivePane()
-					})
-					y++
-				}
-			}
+
 			continue
 		}
 
@@ -836,7 +794,7 @@ func (a *App) drawSidebar() {
 			wsID, tabID, paneID, hidden := e.wsID, e.tabID, e.paneID, e.pane.Hidden
 			entryIdx := idx
 			closeW := 0
-			if r.W >= 16 && a.mgr.CanClosePane(paneID) {
+			if a.sidebarExpanded[e.wsID] && r.W >= 16 && a.mgr.CanClosePane(paneID) {
 				closeGlyph := "×"
 				if a.ascii {
 					closeGlyph = "x"
@@ -1004,6 +962,11 @@ func (a *App) drawSidebar() {
 	btnR := core.Rect{X: r.X + 1, Y: btnY, W: max(0, r.W-2), H: 1}
 	a.fill(btnR, a.styles.Raised)
 	lbl := "+ Workspace"
+	action := a.openNewWorkspaceModal
+	if a.sidebarAgents {
+		lbl = "Find agent"
+		action = func() { a.openAgentSwitcher("") }
+	}
 	lblPad := 1
 	lblMaxW := max(0, btnR.W-2)
 	if lblMaxW < displayWidth(lbl) && btnR.W > lblMaxW {
@@ -1014,7 +977,7 @@ func (a *App) drawSidebar() {
 		}
 	}
 	a.put(btnR.X+lblPad, btnY, lblMaxW, a.fit(lbl, lblMaxW), a.styles.Raised.Foreground(a.palette.Accent))
-	a.registerClick(btnR, a.openNewWorkspaceModal)
+	a.registerClick(btnR, action)
 }
 
 func (a *App) tabBadge(tab core.WorkspaceTabStatus, rowSt tcell.Style) (string, tcell.Style) {
@@ -1027,10 +990,10 @@ func (a *App) tabBadge(tab core.WorkspaceTabStatus, rowSt tcell.Style) (string, 
 	switch {
 	case tab.PermCount > 0:
 		return fmt.Sprintf("%s%d", pick("⚠", "!"), tab.PermCount), rowSt.Foreground(a.palette.Warning).Bold(true)
-	case tab.RunningCount > 0:
-		return spinnerGlyph(a.animFrame, a.ascii), rowSt.Foreground(a.palette.Accent).Bold(true)
 	case tab.HasError:
 		return pick("✕", "x"), rowSt.Foreground(a.palette.Danger)
+	case tab.RunningCount > 0:
+		return fmt.Sprintf("%s%d", pick("●", "*"), tab.RunningCount), rowSt.Foreground(a.palette.Info).Bold(true)
 	case a.tabHasUnreadDone(tab):
 		return pick("✓", "ok"), rowSt.Foreground(a.palette.Success).Bold(true)
 	default:
@@ -1049,16 +1012,16 @@ func (a *App) workspaceBadge(st core.WorkspaceStatus, rowSt tcell.Style) (string
 	switch {
 	case st.PermCount > 0:
 		return fmt.Sprintf("%s%d", pick("⚠", "!"), st.PermCount), rowSt.Foreground(a.palette.Warning).Bold(true)
-	case st.RunningCount > 0:
-		return spinnerGlyph(a.animFrame, a.ascii), rowSt.Foreground(a.palette.Accent).Bold(true)
 	case st.HasError:
 		return pick("✕", "x"), rowSt.Foreground(a.palette.Danger)
+	case st.RunningCount > 0:
+		return fmt.Sprintf("%s%d", pick("●", "*"), st.RunningCount), rowSt.Foreground(a.palette.Info).Bold(true)
 	case a.workspaceHasUnreadDone(st):
 		return pick("✓", "ok"), rowSt.Foreground(a.palette.Success).Bold(true)
 	case st.ReviewFiles > 0:
 		return fmt.Sprintf("%s%d", pick("Δ", "D"), st.ReviewFiles), rowSt.Foreground(a.palette.Info)
 	default:
-		return pick("●", "."), rowSt.Foreground(a.palette.Success)
+		return "", rowSt
 	}
 }
 
@@ -1074,6 +1037,14 @@ func (a *App) drawBottomBar() {
 	vs := a.currentView()
 	ws := vs.WS
 	stats := a.frameGlobalStats()
+	// Both Diff controls open the current client's workspace.
+	pendingReviews := 0
+	for _, status := range a.frameWorkspaceStatuses() {
+		if status.WorkspaceID == vs.WSID {
+			pendingReviews = status.ReviewFiles
+			break
+		}
+	}
 	muted := a.styles.Chrome.Foreground(a.palette.Muted)
 
 	// Left block: unified Menu button and active focus pill.
@@ -1091,11 +1062,11 @@ func (a *App) drawBottomBar() {
 	mw := a.drawPill(x, r.Y, menuLabel, muted)
 	menuRect := core.Rect{X: x, Y: r.Y, W: mw, H: 1}
 	a.registerClick(menuRect, func() {
-		a.openTopActionsDropdown(menuRect, ws, stats.PendingReviews, stats.UnreadInbox)
+		a.openTopActionsDropdown(menuRect, ws, pendingReviews, stats.UnreadInbox)
 	})
 	x += mw
 
-	fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.AccentPill)
+	fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 	x += fw + 1
 	if vs.SyncInput {
 		sw := a.drawPill(x, r.Y, " SYNC ", a.styles.WarningPill)
@@ -1206,5 +1177,41 @@ func (a *App) drawBottomBar() {
 		if w > 0 {
 			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { a.openConfigPane() })
 		}
+	}
+
+	if a.configWatchErr != "" {
+		return
+	}
+	summary := func(label string, st tcell.Style, fn func()) {
+		width := displayWidth(label)
+		if width > avail {
+			return
+		}
+		a.put(x, r.Y, width, label, st)
+		if fn != nil {
+			a.registerClick(core.Rect{X: x, Y: r.Y, W: width, H: 1}, fn)
+		}
+		x += width + 2
+		avail -= width + 2
+	}
+	if pendingReviews > 0 {
+		mark := "Δ"
+		if a.ascii {
+			mark = "D"
+		}
+		label := fmt.Sprintf("%s%d change", mark, pendingReviews)
+		if pendingReviews > 1 {
+			label += "s"
+		}
+		summary(label, a.styles.Chrome.Foreground(a.palette.Info), func() { a.focusKind(core.PaneDiff); a.SyncFocusWithActivePane() })
+	}
+	if stats.PendingPermissions > 0 {
+		summary(fmt.Sprintf("%d blocked", stats.PendingPermissions), a.styles.Chrome.Foreground(a.palette.Warning), a.jumpToPermission)
+	}
+	if n := len(a.attention.unreadDone); n > 0 {
+		summary(fmt.Sprintf("%d done", n), a.styles.Chrome.Foreground(a.palette.Success), func() { a.openAgentSwitcher("done") })
+	}
+	if stats.RunningAgents > 0 {
+		summary(fmt.Sprintf("%d active", stats.RunningAgents), a.styles.Chrome.Foreground(a.palette.Info), func() { a.openAgentSwitcher("running") })
 	}
 }

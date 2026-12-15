@@ -13,13 +13,14 @@ import (
 )
 
 type ModalItem struct {
-	Label    string
-	Detail   string
-	Badge    string
-	Value    string
-	Active   bool
-	MRUBoost int
-	Action   func()
+	Label      string
+	AgentState string // optional semantic color for agent status badges
+	Detail     string
+	Badge      string
+	Value      string
+	Active     bool
+	MRUBoost   int
+	Action     func()
 }
 
 // Modal is the single unified overlay widget powering Command Palette, Quick Open,
@@ -492,6 +493,9 @@ func (a *App) drawModal(screenW, screenH int) {
 					if it.Active || strings.EqualFold(it.Badge, "active") {
 						badgeSt = st.Foreground(a.palette.Success).Bold(true)
 					}
+					if it.AgentState != "" {
+						_, badgeSt = a.paneStatusBadge(it.AgentState, st)
+					}
 					if a.palette.NoColor {
 						badgeSt = st.Bold(true)
 					}
@@ -941,6 +945,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: a.shortcutBadge("tab.next", ""), Action: func() { a.cycleWorkspaceTab(1) }},
 		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: a.shortcutBadge("tab.prev", ""), Action: func() { a.cycleWorkspaceTab(-1) }},
 		{Label: "Switch Tab…", Detail: "Choose a tab in this workspace", Action: a.openWorkspaceTabsModal},
+		{Label: "Jump to Agent…", Detail: "Find a running, blocked, or completed agent across workspaces", Action: func() { a.openAgentSwitcher("") }},
 		{Label: "Jump to Pane…", Detail: "Locate & focus any pane by title or ref (e.g. w1:t1:p2)", Action: a.openJumpPaneModal},
 		{Label: "Rename Tab", Detail: "Name the current tab (empty restores auto name)", Action: a.openRenameTabModal},
 		{Label: "Rename Pane", Detail: "Name the focused pane (empty restores auto name)", Action: func() {
@@ -1009,11 +1014,13 @@ func (a *App) openCommandPalette() {
 		ModalItem{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("pane.splitDown", ""), Action: func() {
 			a.openSplitPickerModal(core.SplitVertical)
 		}},
+		ModalItem{Label: "Toggle Zen Mode", Detail: "Show only the focused pane in this client", Action: func() { a.zen = !a.zen; a.SyncFocusWithActivePane() }},
 		ModalItem{Label: "Toggle Pane Fullscreen", Detail: "Fullscreen (zoom) or restore active pane", Badge: a.shortcutBadge("view.toggleZoom", ""), Action: a.toggleZoom},
 		ModalItem{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: a.shortcutBadge("view.toggleSidebar", ""), Action: a.toggleSidebar},
 	)
 	if ag := a.activeAgent(); ag != nil {
 		items = append(items,
+			ModalItem{Label: "Agent: Session Details", Detail: "Context, cache, tokens, cost and reasoning effort", Action: func() { a.openUsage(ag.Snapshot()) }},
 			ModalItem{Label: "Agent: Clear Conversation", Detail: "Reset current Agent session", Action: func() {
 				if err := ag.Clear(); err != nil {
 					a.Toast(err.Error())

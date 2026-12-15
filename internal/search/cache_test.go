@@ -260,3 +260,38 @@ func BenchmarkRunWarmCache(b *testing.B) {
 		}
 	}
 }
+
+// A refresh must not join an obsolete scan, even if that scan finishes last.
+func TestTreeInvalidationDuringScan(t *testing.T) {
+	root := t.TempDir()
+	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+	defer cache.Close()
+	cache.attachWatcherForTest(root, newFakeDirWatcher(42))
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = cache.GetOrBuildTree(context.Background(), root, true, func(context.Context, string) ([]string, error) {
+			close(started)
+			<-release
+			return []string{"old"}, nil
+		})
+	}()
+	<-started
+	cache.InvalidatePrefix(root)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	fresh := func(context.Context, string) ([]string, error) { return []string{"new"}, nil }
+	files, err := cache.GetOrBuildTree(ctx, root, true, fresh)
+	close(release)
+	<-done
+	if err != nil || len(files) != 1 || files[0] != "new" {
+		t.Fatalf("refresh reused stale scan: %v %v", files, err)
+	}
+	files, err = cache.GetOrBuildTree(context.Background(), root, true, func(context.Context, string) ([]string, error) {
+		t.Fatal("fresh cache entry was dropped")
+		return nil, nil
+	})
+	if err != nil || len(files) != 1 || files[0] != "new" {
+		t.Fatalf("late scan overwrote new index: %v %v", files, err)
+	}
+}
