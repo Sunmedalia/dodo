@@ -97,11 +97,11 @@ func TestHasActiveSpinnerCoversPRModalDiffFilesConfigAndAttention(t *testing.T) 
 	}
 	dv.refreshing = false
 
-	// Pulsing permission attention keeps spinner active.
+	// Static approval badges must not schedule idle redraws.
 	app.attention.ensureInit()
 	app.attention.current[dp.ID] = AttentionPermission
-	if !app.hasActiveSpinner() {
-		t.Fatal("expected hasActiveSpinner()==true while a pane has AttentionPermission")
+	if app.hasActiveSpinner() {
+		t.Fatal("approval alone should not wake the animation timer")
 	}
 	delete(app.attention.current, dp.ID)
 	if app.hasActiveSpinner() {
@@ -638,9 +638,6 @@ func TestPaneAttentionRingsAndClearOnFocus(t *testing.T) {
 	app.Draw()
 	if got := app.paneAttentionFor(paneB.ID); got != AttentionPermission {
 		t.Fatalf("expected AttentionPermission for paneB, got %v", got)
-	}
-	if !app.hasPulsingAttention() {
-		t.Fatal("expected hasPulsingAttention()==true for permission pane")
 	}
 	_, leftSt, _ := scr.Get(paneB.Rect.X, paneB.Rect.Y+1)
 	if leftSt.GetForeground() != app.palette.Border {

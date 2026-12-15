@@ -270,65 +270,94 @@ func (a *App) drawPaneFrame(r core.Rect, title, badge string, badgeSt tcell.Styl
 }
 
 func (a *App) drawPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, controlsW int, attn PaneAttention) core.Rect {
-	inner, _ := a.drawPaneFrameDetailed(r, title, badge, badgeSt, focused, controlsW, attn, false)
+	inner, _ := a.drawPaneFrameDetailed(r, title, badge, badgeSt, focused, controlsW, attn, false, false)
 	return inner
 }
 
-func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, controlsW int, attn PaneAttention, dragHighlight bool) (core.Rect, core.Rect) {
+func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, controlsW int, attn PaneAttention, dragHighlight, tiled bool) (core.Rect, core.Rect) {
 	if r.W < 4 || r.H < 3 {
 		return r, core.Rect{}
 	}
 	g := a.glyphs()
 	bSt := a.styles.Border
-	if focused || dragHighlight {
+	if (focused || dragHighlight) && tiled {
 		bSt = a.styles.BorderFocus
 	}
 
-	// Keep pane borders uniform in thickness and theme color across all 4 edges;
-	// surface permission / error / done attention cleanly via the header badge.
+	// Attention is persistent and never flashes.
 	switch attn {
 	case AttentionPermission:
 		if badge == "" {
 			badge = a.warnGlyph() + " approval"
 		}
-		if (a.animFrame/5)%2 == 1 {
-			badgeSt = a.styles.AccentPill
-		} else {
-			badgeSt = a.styles.WarningPill
-		}
+		badgeSt = a.styles.Warning.Bold(true)
 	case AttentionError:
 		if badge == "" {
 			badge = a.crossGlyph() + " error"
 		}
 		if !focused {
-			badgeSt = a.styles.DangerPill
+			badgeSt = a.styles.Danger.Bold(true)
 		}
 	case AttentionDone:
 		if !focused {
 			if badge == "" {
 				badge = a.checkGlyph() + " done"
 			}
-			badgeSt = a.styles.SuccessPill
+			badgeSt = a.styles.Success.Bold(true)
 		}
 	}
 
-	// Corners (uniform color & weight)
-	a.put(r.X, r.Y, 1, g.tl, bSt)
-	a.put(r.X+r.W-1, r.Y, 1, g.tr, bSt)
-	a.put(r.X, r.Y+r.H-1, 1, g.bl, bSt)
-	a.put(r.X+r.W-1, r.Y+r.H-1, 1, g.br, bSt)
+	stacked := tiled && r.Y > a.canvasRect.Y && !a.inPopupRender
+	if tiled {
+		if a.zen && a.frameGlobalStats().PendingPermissions > 0 && attn != AttentionPermission {
+			badge = "! Approval pending"
+			badgeSt = a.styles.Warning.Bold(true)
+		}
+		a.fill(core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, a.styles.Surface)
+		if focused || dragHighlight {
+			a.put(r.X, r.Y, 1, g.v, bSt)
+		}
+		if r.X > a.canvasRect.X || a.sidebarRect.W > 0 {
+			if !focused && !dragHighlight {
+				a.put(r.X, r.Y, 1, g.v, a.styles.Border)
+			}
+			for y := r.Y + 1; y < r.Y+r.H; y++ {
+				a.put(r.X, y, 1, g.v, a.styles.Border)
+			}
+		}
+		if stacked {
+			// The lower header doubles as the resize handle. Draw behind its
+			// labels so the upper pane keeps its last row of content.
+			line := a.styles.Muted.Background(a.palette.Surface)
+			if a.dragDivider != nil {
+				for _, d := range a.dividers {
+					if d.Node == a.dragDivider && d.Axis == core.SplitVertical && d.Rect.Contains(r.X, r.Y) {
+						line = a.styles.BorderFocus.Background(a.palette.Surface)
+						break
+					}
+				}
+			}
+			a.putRepeat(r.X+1, r.Y, r.W-1-controlsW, g.h, line)
+		}
+	} else {
+		// Floating panels retain an enclosing frame.
+		a.put(r.X, r.Y, 1, g.tl, bSt)
+		a.put(r.X+r.W-1, r.Y, 1, g.tr, bSt)
+		a.put(r.X, r.Y+r.H-1, 1, g.bl, bSt)
+		a.put(r.X+r.W-1, r.Y+r.H-1, 1, g.br, bSt)
 
-	// Top & bottom edges (uniform color & weight)
-	if r.W > 2 {
-		a.putRepeat(r.X+1, r.Y, r.W-2, g.h, bSt)
-		a.putRepeat(r.X+1, r.Y+r.H-1, r.W-2, g.h, bSt)
-	}
-	// Vertical edges (uniform color & weight)
-	for y := r.Y + 1; y < r.Y+r.H-1; y++ {
-		a.put(r.X, y, 1, g.v, bSt)
-		a.put(r.X+r.W-1, y, 1, g.v, bSt)
-	}
+		// Top & bottom edges (uniform color & weight)
+		if r.W > 2 {
+			a.putRepeat(r.X+1, r.Y, r.W-2, g.h, bSt)
+			a.putRepeat(r.X+1, r.Y+r.H-1, r.W-2, g.h, bSt)
+		}
+		// Vertical edges (uniform color & weight)
+		for y := r.Y + 1; y < r.Y+r.H-1; y++ {
+			a.put(r.X, y, 1, g.v, bSt)
+			a.put(r.X+r.W-1, y, 1, g.v, bSt)
+		}
 
+	}
 	// Embedded header title & status badge
 	var titleRect core.Rect
 	titleX := r.X + 2
@@ -336,6 +365,9 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 	cleanTitle := a.cleanASCII(title)
 	cleanBadge := a.cleanASCII(badge)
 	if avail := headerEnd - titleX - 2; avail > 0 && cleanTitle != "" {
+		if tiled && cleanBadge != "" && !badgeSt.HasReverse() && badgeSt.GetBackground() == a.palette.BG {
+			badgeSt = badgeSt.Background(a.palette.Surface)
+		}
 		if cleanBadge != "" {
 			badgeW := displayWidth(cleanBadge) + 2
 			if badgeW+5 <= avail {
@@ -349,13 +381,32 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 		} else if focused || attn == AttentionPermission || attn == AttentionError {
 			tSt = a.styles.Base.Bold(true)
 		}
-		rendered := " " + a.fit(cleanTitle, avail) + " "
+		if !tiled && focused {
+			tSt = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
+		}
+		if tiled && !dragHighlight {
+			tSt = a.styles.Surface.Foreground(a.palette.Muted)
+			if focused {
+				tSt = a.styles.Surface.Foreground(a.palette.Accent).Bold(true)
+			}
+		}
+		if stacked && avail >= 12 {
+			avail -= 4 // Keep part of the resize handle visible beside long titles.
+		}
+		label := a.fit(cleanTitle, avail)
+		if tiled && strings.HasPrefix(cleanTitle, "◇ ") && displayWidth(cleanTitle) > avail && avail > 3 {
+			label = "◇ " + a.fitFilePath(strings.TrimPrefix(cleanTitle, "◇ "), avail-2)
+		}
+		rendered := " " + label + " "
 		tw := a.put(titleX, r.Y, avail+2, rendered, tSt)
 		if tw > 0 {
 			titleRect = core.Rect{X: titleX, Y: r.Y, W: tw, H: 1}
 		}
 	}
 
+	if tiled {
+		return tiledBody(r), titleRect
+	}
 	return core.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, titleRect
 }
 
@@ -373,6 +424,9 @@ func (a *App) drawPaneControlButton(x, y int, glyph string, padSt, glyphSt tcell
 		padSt, glyphSt = activeSt, activeSt
 	}
 	a.put(x, y, 1, " ", padSt)
+	if !active {
+		glyphSt = glyphSt.Background(padSt.GetBackground())
+	}
 	a.put(x+1, y, 1, glyph, glyphSt)
 	a.put(x+2, y, 1, " ", padSt)
 }
@@ -386,7 +440,7 @@ func (a *App) splitDropdownOpenAt(btn core.Rect) bool {
 // splitDropdownAnchoredIn reports whether an anchored split picker is open on
 // the header row of the pane frame r.
 func (a *App) splitDropdownAnchoredIn(r core.Rect) bool {
-	if a.modal == nil || !a.modal.Dropdown || a.modal.Anchor == nil || !strings.HasPrefix(a.modal.Title, splitPickerTitlePrefix) {
+	if a.modal == nil || !a.modal.Dropdown || a.modal.Anchor == nil || (!strings.HasPrefix(a.modal.Title, splitPickerTitlePrefix) && a.modal.Title != paneLayoutMenuTitle) {
 		return false
 	}
 	an := *a.modal.Anchor
@@ -394,37 +448,7 @@ func (a *App) splitDropdownAnchoredIn(r core.Rect) bool {
 }
 
 func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int, attn PaneAttention) core.Rect {
-	const (
-		controlW   = 3 // " ◫ " / " ⊟ " / " ⤢ " / " × " (3-cell click target)
-		controlGap = 1 // frame-line segment separating layout actions from close
-	)
-	// Header layout:  ─ ◫  ⊟  ⤢ ─ × ╮
-	// Split & fullscreen actions sit together as one group; a short frame
-	// segment sets the destructive close action apart.
-	showClose := closable && r.W >= 14 && r.H >= 3
-	controlsW := 0
-	if showClose {
-		controlsW += controlW
-	}
-	// Fullscreen toggle is available on any workbench pane with room.
-	showZoom := paneID > 0 && r.W-controlsW >= 14 && r.H >= 3
-	if showZoom {
-		if controlsW > 0 {
-			controlsW += controlGap
-		}
-		controlsW += controlW
-	}
-	// While this pane's split dropdown is open the modal steals focus; keep the
-	// header lit and the buttons visible so the pressed button stays on screen.
 	splitMenuHere := a.splitDropdownAnchoredIn(r)
-	// Split buttons only on the focused pane keep unfocused headers quiet.
-	showSplit := (focused || splitMenuHere) && r.W-controlsW >= 16 && r.H >= 3
-	if showSplit {
-		if !showZoom && controlsW > 0 {
-			controlsW += controlGap
-		}
-		controlsW += 2 * controlW
-	}
 	if paneID > 0 && a.mgr != nil {
 		if custom := a.mgr.PaneCustomTitle(paneID); custom != "" {
 			title = custom
@@ -447,7 +471,8 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 		}
 		badgeSt = a.styles.AccentPill
 	}
-	inner, titleRect := a.drawPaneFrameDetailed(r, title, badge, badgeSt, frameFocused, controlsW, attn, dragSource)
+	toolbar := a.layoutPaneToolbar(r, paneID, badge, focused || splitMenuHere, closable)
+	inner, titleRect := a.drawPaneFrameDetailed(r, title, badge, badgeSt, frameFocused, toolbar.width, attn, dragSource, true)
 	if paneID > 0 && titleRect.W > 0 {
 		a.paneHeaders = append(a.paneHeaders, paneHeaderHit{
 			rect:   titleRect,
@@ -456,62 +481,7 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			paneID: paneID,
 		})
 	}
-	rightGlyph, downGlyph, zoomGlyph, closeGlyph := "◫", "⊟", "⤢", "×"
-	if a.ascii {
-		// "=" not "-": a "-" would read as part of the "---" frame line.
-		rightGlyph, downGlyph, zoomGlyph, closeGlyph = "|", "=", "Z", "x"
-	}
-	frameSt := a.styles.Border
-	if frameFocused {
-		frameSt = a.styles.BorderFocus
-	}
-
-	x := r.X + r.W - 1 - controlsW
-	if showSplit {
-		for _, split := range []struct {
-			glyph string
-			axis  core.SplitAxis
-		}{
-			{rightGlyph, core.SplitHorizontal},
-			{downGlyph, core.SplitVertical},
-		} {
-			btnRect := core.Rect{X: x, Y: r.Y, W: controlW, H: 1}
-			axis := split.axis
-			a.drawPaneControlButton(x, r.Y, split.glyph, frameSt, a.styles.Accent.Bold(true), a.splitDropdownOpenAt(btnRect), a.styles.AccentPill)
-			a.registerClick(btnRect, func() {
-				if a.focusPane(paneID) {
-					a.SyncFocusWithActivePane()
-					a.openSplitDropdown(axis, btnRect)
-				}
-			})
-			x += controlW
-		}
-	}
-	if showZoom {
-		isZoomed := a.curView.ZoomedPaneID == paneID
-		zoomGlyphSt := a.styles.Muted.Bold(true)
-		if frameFocused {
-			zoomGlyphSt = a.styles.Accent.Bold(true)
-		}
-		a.drawPaneControlButton(x, r.Y, zoomGlyph, frameSt, zoomGlyphSt, isZoomed, a.styles.AccentPill)
-		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
-			if a.focusPane(paneID) {
-				a.SyncFocusWithActivePane()
-				a.toggleZoom()
-			}
-		})
-		x += controlW
-	}
-	if (showSplit || showZoom) && showClose {
-		a.put(x, r.Y, 1, a.glyphs().h, frameSt)
-		x += controlGap
-	}
-	if showClose {
-		a.drawPaneControlButton(x, r.Y, closeGlyph, frameSt, a.styles.Muted.Bold(true), false, tcell.Style{})
-		a.registerClick(core.Rect{X: x, Y: r.Y, W: controlW, H: 1}, func() {
-			a.closePane(paneID)
-		})
-	}
+	a.drawPaneToolbar(r, paneID, toolbar)
 	return inner
 }
 
@@ -1390,4 +1360,8 @@ func spinnerGlyph(frame int, ascii bool) string {
 	}
 	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 	return frames[frame%len(frames)]
+}
+
+func tiledBody(r core.Rect) core.Rect {
+	return core.Rect{X: r.X + 1, Y: r.Y + 1, W: max(0, r.W-2), H: max(0, r.H-1)}
 }

@@ -742,6 +742,8 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 	switch name {
 	case "escape":
 		a.SyncFocusWithActivePane()
+	case "tab":
+		a.setSidebarAgents(!a.sidebarAgents)
 	case "space":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
@@ -759,7 +761,9 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 			}
 		}
 	case "p":
-		a.toggleSidebarShowPanes()
+		if !a.sidebarAgents {
+			a.toggleSidebarShowPanes()
+		}
 	case "l", "right":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
@@ -781,6 +785,10 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		}
 		a.SyncFocusWithActivePane()
 	case "h", "left":
+		if a.sidebarAgents {
+			a.setSidebarAgents(false)
+			return
+		}
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
 			k := sidebarTabKey{wsID: e.wsID, tabID: e.tabID}
@@ -820,6 +828,8 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
 			switch {
+			case a.sidebarAgents:
+				a.focusAgentPane(e.paneID)
 			case e.isPane:
 				a.switchWorkspaceTab(e.wsID, e.tabID)
 				if e.pane.Hidden {

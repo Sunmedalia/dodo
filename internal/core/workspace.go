@@ -169,6 +169,7 @@ type terminalStart struct {
 }
 
 type terminalSpawnOpts struct {
+	program      string
 	interactive  bool
 	restoreQueue *[]terminalStart
 	Dir          string
@@ -1836,6 +1837,9 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 	if shell == "" {
 		shell = terminal.DefaultShell()
 	}
+	if spawnOpts.program != "" {
+		shell = spawnOpts.program
+	}
 	title := strings.TrimSpace(spawnOpts.Title)
 	customTitle := title != ""
 	if title == "" {
@@ -1879,6 +1883,10 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		}
 		shellArgs := m.cfg.ShellArgs
 		disableSI := !m.cfg.ShellIntegrationEnabled()
+		if spawnOpts.program != "" {
+			shellArgs = nil
+			disableSI = true
+		}
 		directCmd := spawnOpts.DirectCmd && strings.TrimSpace(spawnOpts.Cmd) != ""
 		if directCmd {
 			shellArgs = shellDirectCommandArgs(shell, strings.TrimSpace(spawnOpts.Cmd))

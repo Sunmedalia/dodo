@@ -194,7 +194,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		v.selected = ""
 		v.blocks = nil
 		v.scrollLines = 0
-		a.drawAgentWelcome(r, snap)
+		a.drawAgentWelcome(r, snap, v, v.paneID)
 		return
 	}
 	w := max(3, r.W-3)

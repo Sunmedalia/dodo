@@ -105,22 +105,23 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	} else if ext != nil {
 		switch ext.State {
 		case "permission":
-			badge = fmt.Sprintf("%s %s perm", a.warnGlyph(), ext.Agent)
-			badgeSt = a.styles.WarningPill
+			badge = a.warnGlyph() + " Approval"
+			badgeSt = a.styles.Warning.Bold(true)
 		case "running":
-			badge = fmt.Sprintf("%s %s", spinnerGlyph(a.animFrame, a.ascii), ext.Agent)
+			label := "Working"
 			if ext.Tool != "" {
-				badge += a.dotSep() + ext.Tool
+				label = ext.Tool
 			}
-			badgeSt = a.styles.Accent.Bold(true)
+			badge = spinnerGlyph(a.animFrame, a.ascii) + " " + label
+			badgeSt = a.styles.Info
 		case "error":
-			badge = fmt.Sprintf("%s %s err", a.crossGlyph(), ext.Agent)
+			badge = a.crossGlyph() + " Error"
 			badgeSt = a.styles.Danger.Bold(true)
 		case "completed":
-			badge = fmt.Sprintf("%s %s done", a.checkGlyph(), ext.Agent)
+			badge = a.checkGlyph() + " Done"
 			badgeSt = a.styles.Success
 		case "idle":
-			badge = ext.Agent + " idle"
+			badge = "Idle"
 			badgeSt = a.styles.Muted
 		}
 	}

@@ -215,6 +215,10 @@ type clientView struct {
 	sidebarManual    bool
 	sidebarWidth     int
 	sidebarIdx       int
+	zen              bool
+	recentViews      [4]int
+	sidebarAgents    bool
+	sidebarAnchor    sidebarSelection
 	modal            *Modal
 	modalStack       []*Modal
 	formModal        *FormModal
@@ -390,7 +394,7 @@ func (a *App) restorePane(paneID int) bool {
 
 func (a *App) focusKind(kind core.PaneKind) *core.Pane {
 	wsID, tabID := a.viewScope()
-	return a.mgr.FocusKindIn(wsID, tabID, kind)
+	return a.mgr.FocusKindIn(wsID, tabID, kind, a.compactCompanion())
 }
 
 func (a *App) paneState(kind core.PaneKind) core.PaneVisibility {
@@ -489,7 +493,9 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedSideOpen := a.sidebarOpen
 	savedSideManual := a.sidebarManual
 	savedSideW := a.sidebarWidth
-	savedSideIdx := a.sidebarIdx
+	savedSideIdx, savedAgents := a.sidebarIdx, a.sidebarAgents
+	savedRecent := a.recentViews
+	savedZen, savedAnchor := a.zen, a.sidebarAnchor
 	savedModal := a.modal
 	savedModalStack := a.modalStack
 	savedFormModal := a.formModal
@@ -521,7 +527,9 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarOpen = cv.sidebarOpen
 	a.sidebarManual = cv.sidebarManual
 	a.sidebarWidth = cv.sidebarWidth
-	a.sidebarIdx = cv.sidebarIdx
+	a.sidebarIdx, a.sidebarAgents = cv.sidebarIdx, cv.sidebarAgents
+	a.recentViews = cv.recentViews
+	a.zen, a.sidebarAnchor = cv.zen, cv.sidebarAnchor
 	a.modal = cv.modal
 	a.modalStack = cv.modalStack
 	a.formModal = cv.formModal
@@ -555,7 +563,9 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.sidebarOpen = a.sidebarOpen
 	cv.sidebarManual = a.sidebarManual
 	cv.sidebarWidth = a.sidebarWidth
-	cv.sidebarIdx = a.sidebarIdx
+	cv.sidebarIdx, cv.sidebarAgents = a.sidebarIdx, a.sidebarAgents
+	cv.recentViews = a.recentViews
+	cv.zen, cv.sidebarAnchor = a.zen, a.sidebarAnchor
 	cv.modal = a.modal
 	cv.modalStack = a.modalStack
 	cv.formModal = a.formModal
@@ -588,7 +598,9 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarOpen = savedSideOpen
 	a.sidebarManual = savedSideManual
 	a.sidebarWidth = savedSideW
-	a.sidebarIdx = savedSideIdx
+	a.sidebarIdx, a.sidebarAgents = savedSideIdx, savedAgents
+	a.recentViews = savedRecent
+	a.zen, a.sidebarAnchor = savedZen, savedAnchor
 	a.modal = savedModal
 	a.modalStack = savedModalStack
 	a.formModal = savedFormModal

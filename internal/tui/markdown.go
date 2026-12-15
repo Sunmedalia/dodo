@@ -729,22 +729,21 @@ func (a *App) renderPrefixedInlineLine(prefix, contPrefix []styledRun, body stri
 
 func (a *App) renderFencedCodeBlock(lang string, codeLines []string, w int, streamingUnclosed bool, showLineNums bool) []renderedLine {
 	var rows []renderedLine
-	tl, bl, h, rail := "╭", "╰", "─", "│ "
-	if a.ascii {
-		tl, bl, h, rail = "+", "+", "-", "| "
+	// A subtle code surface replaces nested frames. Retain a rail when
+	// the terminal cannot distinguish foreground and background colors.
+	rail := "  "
+	if a.palette.NoColor {
+		rail = "| "
 	}
-
-	borderSt := a.styles.CodeBorder
 	codeSt := a.styles.CodeBlock
 	railW := displayWidth(rail)
 
-	// Top header frame with language pill and optional streaming indicator.
 	headerLang := strings.TrimSpace(lang)
 	if i := strings.IndexAny(headerLang, " \t{"); i >= 0 {
 		headerLang = headerLang[:i]
 	}
-	topRuns := []styledRun{{text: tl + h, style: borderSt}}
-	usedW := displayWidth(tl + h)
+	topRuns := []styledRun{{text: " ", style: codeSt}}
+	usedW := 1
 	if headerLang != "" {
 		lbl := " " + fitLabel(headerLang, max(4, w-16)) + " "
 		topRuns = append(topRuns, styledRun{text: lbl, style: codeSt.Foreground(a.palette.Accent).Bold(true)})
@@ -759,7 +758,7 @@ func (a *App) renderFencedCodeBlock(lang string, codeLines []string, w int, stre
 	}
 	streamW := displayWidth(streamLbl)
 	fillW := max(1, w-usedW-streamW)
-	topRuns = append(topRuns, styledRun{text: strings.Repeat(h, fillW), style: borderSt})
+	topRuns = append(topRuns, styledRun{text: strings.Repeat(" ", fillW), style: codeSt})
 	if streamLbl != "" && usedW+streamW < w {
 		topRuns = append(topRuns, styledRun{text: streamLbl, style: codeSt.Foreground(a.palette.Accent).Italic(true)})
 	}
@@ -842,7 +841,7 @@ func (a *App) renderFencedCodeBlock(lang string, codeLines []string, w int, stre
 		wrapped := wrapStyledRunsPreserveSpace(lineRuns, codeAvailW, codeAvailW)
 		for wIdx, wl := range wrapped {
 			var full []styledRun
-			full = append(full, styledRun{text: rail, style: borderSt})
+			full = append(full, styledRun{text: rail, style: codeSt.Foreground(a.palette.Muted)})
 			if useNums {
 				if wIdx == 0 {
 					full = append(full, styledRun{text: fmt.Sprintf("%*d  ", numDigits, idx+1), style: numSt})
@@ -855,10 +854,6 @@ func (a *App) renderFencedCodeBlock(lang string, codeLines []string, w int, stre
 		}
 	}
 
-	// Bottom border frame.
-	rows = append(rows, newRunsLine(codeSt, true,
-		styledRun{text: bl + strings.Repeat(h, max(1, w-1)), style: borderSt},
-	))
 	return rows
 }
 

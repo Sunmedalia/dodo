@@ -86,12 +86,7 @@ func (a *App) paneContentRect(p *core.Pane) core.Rect {
 			}
 		}
 	}
-	return core.Rect{
-		X: pr.X + 1,
-		Y: pr.Y + 1,
-		W: pr.W - 2,
-		H: pr.H - 2,
-	}
+	return tiledBody(pr)
 }
 
 func clampToRect(x, y int, r core.Rect) (int, int) {

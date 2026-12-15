@@ -320,11 +320,12 @@ func ThemePresets() []ThemePreset {
 	return []ThemePreset{
 		// --- Dark themes ---
 		{
-			Label: "dodo", Description: "Dark · obsidian & terracotta",
+			Label: "dodo", Description: "Dark · graphite & amber",
 			Theme: Theme{
-				Name: "dodo", Background: "#121110", Foreground: "#EDE8E1", Accent: "#E87A48",
-				Success: "#78C27A", Warning: "#E6B455", Danger: "#E87880", Info: "#73B8F1",
-				DiffAddBG: "#1C2D20", DiffAddFG: "#8EDB93", DiffDelBG: "#331D20", DiffDelFG: "#F0888F",
+				Name: "dodo", Background: "#17191C", Foreground: "#D8DCE2", Accent: "#E9A36A",
+				Surface: "#1D2024", Raised: "#292D33", ChromeBG: "#1D2024", Selection: "#333B45", Muted: "#9299A5", Border: "#34383F",
+				Success: "#83C99A", Warning: "#E8B866", Danger: "#E78284", Info: "#82B1E8",
+				DiffAddBG: "#1C3029", DiffAddFG: "#8EDB93", DiffDelBG: "#362328", DiffDelFG: "#F0888F",
 				ANSI: [16]string{
 					"#1C1A18", "#E06C75", "#78C27A", "#E6B455", "#73B8F1", "#D48BC4", "#66C2B5", "#D6CFC5",
 					"#877F76", "#F0888F", "#8EDB93", "#F2C879", "#93CCF7", "#E5A8D8", "#85D6CA", "#EDE8E1",
@@ -824,6 +825,18 @@ func ThemePresets() []ThemePreset {
 			Label: "Terminal Default", Description: "No background · terminal foreground and ANSI palette",
 			Theme: Theme{
 				Name: "terminal-default", Background: "#121110", Foreground: "#EDE8E1", Accent: "#E87A48",
+			},
+		},
+		{
+			Label: "dodo-classic", Description: "Dark · obsidian & terracotta",
+			Theme: Theme{
+				Name: "dodo-classic", Background: "#121110", Foreground: "#EDE8E1", Accent: "#E87A48",
+				Success: "#78C27A", Warning: "#E6B455", Danger: "#E87880", Info: "#73B8F1",
+				DiffAddBG: "#1C2D20", DiffAddFG: "#8EDB93", DiffDelBG: "#331D20", DiffDelFG: "#F0888F",
+				ANSI: [16]string{
+					"#1C1A18", "#E06C75", "#78C27A", "#E6B455", "#73B8F1", "#D48BC4", "#66C2B5", "#D6CFC5",
+					"#877F76", "#F0888F", "#8EDB93", "#F2C879", "#93CCF7", "#E5A8D8", "#85D6CA", "#EDE8E1",
+				},
 			},
 		},
 	}

@@ -98,9 +98,9 @@ func TestMarkdownCodeBlockWrapPreservesHighlightDiffAndStreaming(t *testing.T) {
 	// 1. Long Go line wrapped across narrow width must keep syntax highlighting on continuation lines.
 	md := "```go\nfunc veryLongFunctionName(firstArg string, secondArg int) error { return nil }\n```"
 	rows := app.renderMarkdown(md, 34, mdRenderOpts{ShowCodeLineNums: true})
-	// Find code body rows (between top and bottom border).
+	// Code rows follow the language header, without a bottom border.
 	if len(rows) < 4 {
-		t.Fatalf("expected framed wrapped code block (>=4 rows), got %d", len(rows))
+		t.Fatalf("expected wrapped code block (>=4 rows), got %d", len(rows))
 	}
 	// Check that the continuation row containing "return" still has a keyword-colored run.
 	foundReturnKeyword := false
@@ -145,12 +145,12 @@ func TestMarkdownCodeBlockWrapPreservesHighlightDiffAndStreaming(t *testing.T) {
 	// 4. Regression: wrapping a code line must preserve all spaces (no dropped indentation/runs).
 	spaceSrc := "12345678  abc"
 	spaceRows := app.renderMarkdown("```text\n"+spaceSrc+"\n```", 10, mdRenderOpts{ShowCodeLineNums: false})
-	if len(spaceRows) < 4 {
-		t.Fatalf("expected top border + >=2 wrapped code rows + bottom border, got %d: %+v", len(spaceRows), spaceRows)
+	if len(spaceRows) < 3 {
+		t.Fatalf("expected header + >=2 wrapped code rows, got %d: %+v", len(spaceRows), spaceRows)
 	}
 	var rebuilt strings.Builder
-	for _, row := range spaceRows[1 : len(spaceRows)-1] {
-		rebuilt.WriteString(strings.TrimPrefix(row.text, "│ "))
+	for _, row := range spaceRows[1:] {
+		rebuilt.WriteString(strings.TrimPrefix(row.text, "  "))
 	}
 	if rebuilt.String() != spaceSrc {
 		t.Fatalf("code block wrap dropped whitespace: got %q, want %q (rows=%+v)", rebuilt.String(), spaceSrc, spaceRows)
@@ -162,10 +162,10 @@ func TestMarkdownCodeBlockWrapPreservesHighlightDiffAndStreaming(t *testing.T) {
 		multiCode = append(multiCode, "\tval := \"a   b   c   d   e   f   g   h   i   j\"")
 	}
 	tabRows := app.renderMarkdown("```go\n"+strings.Join(multiCode, "\n")+"\n```", 48, mdRenderOpts{ShowCodeLineNums: true})
-	bodyRows := tabRows[1 : len(tabRows)-1]
+	bodyRows := tabRows[1:]
 	var gotLines []string
 	for _, row := range bodyRows {
-		afterRail := strings.TrimPrefix(row.text, "│ ")
+		afterRail := strings.TrimPrefix(row.text, "  ")
 		// Line number gutter is 3 chars wide ("1  " or "   ") for 6 lines.
 		if len(afterRail) < 3 {
 			t.Fatalf("unexpected short code row: %q", row.text)
@@ -579,11 +579,11 @@ func TestMarkdownSelfReviewEdgeCases(t *testing.T) {
 	// 4. Ultra-narrow code block respects width=4 without clipping characters.
 	narrowCode := app.renderMarkdown("```text\nabcd\n```", 4, mdRenderOpts{})
 	var rebuilt strings.Builder
-	for _, row := range narrowCode[1 : len(narrowCode)-1] {
+	for _, row := range narrowCode[1:] {
 		if displayWidth(row.text) > 4 {
 			t.Fatalf("ultra-narrow code row exceeded width 4: %q", row.text)
 		}
-		rebuilt.WriteString(strings.TrimPrefix(row.text, "│ "))
+		rebuilt.WriteString(strings.TrimPrefix(row.text, "  "))
 	}
 	if rebuilt.String() != "abcd" {
 		t.Fatalf("ultra-narrow code wrap lost chars: got %q", rebuilt.String())
