@@ -36,13 +36,14 @@ type WriteOutcome struct {
 
 // CommandRequest describes a workspace-scoped shell/command execution.
 type CommandRequest struct {
-	Command               string
-	CWD                   string
-	Timeout               time.Duration
-	Sandbox               bool
-	AllowOutsideWorkspace bool // set only after explicit user approval in bypass mode
-	OutputCap             int
-	SpillDir              string // optional: stream full raw output here when output exceeds OutputCap
+	Command                string
+	CWD                    string
+	Timeout                time.Duration
+	Sandbox                bool
+	SandboxExtraWriteRoots []string // optional explicitly approved external write targets when Sandbox is true
+	AllowOutsideWorkspace  bool     // set only after explicit user approval in bypass mode
+	OutputCap              int
+	SpillDir               string // optional: stream full raw output here when output exceeds OutputCap
 }
 
 // CommandResult captures bounded execution results from RunHostCommand.

@@ -298,7 +298,7 @@ type NativeAgentConfig struct {
 	FallbackModels           []FallbackTarget             `json:"fallbackModels,omitempty"`
 	PromptCacheTTL           string                       `json:"promptCacheTTL,omitempty"`     // "" | "5m" | "1h" | "auto"
 	MCPDeferredLoading       string                       `json:"mcpDeferredLoading,omitempty"` // "" | "auto" | "always" | "never"
-	DefaultMode              string                       `json:"defaultMode,omitempty"`        // "auto" | "plan" | "bypass" | "ask" (legacy "code" -> "auto")
+	DefaultMode              string                       `json:"defaultMode,omitempty"`        // "auto" | "plan" | "bypass" | "ask" (legacy "code" -> "auto", "review" -> "ask")
 	ReasoningEffort          string                       `json:"reasoningEffort,omitempty"`
 	ContextWindow            int                          `json:"contextWindow,omitempty"`
 	MaxOutputTokens          int                          `json:"maxOutputTokens,omitempty"`
@@ -320,7 +320,8 @@ type NativeAgentConfig struct {
 }
 
 // NormalizeAgentMode canonicalizes Native Agent mode names, aliasing legacy
-// "code" to "auto". Empty input returns ("", true).
+// "code" to "auto" and legacy "review" to "ask" (preserving read-only safety
+// for upgraded configs and resumed sessions). Empty input returns ("", true).
 func NormalizeAgentMode(mode string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "":
@@ -331,7 +332,7 @@ func NormalizeAgentMode(mode string) (string, bool) {
 		return "plan", true
 	case "bypass":
 		return "bypass", true
-	case "ask":
+	case "ask", "review":
 		return "ask", true
 	default:
 		return "", false

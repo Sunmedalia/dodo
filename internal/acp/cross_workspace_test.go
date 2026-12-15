@@ -84,9 +84,15 @@ func TestDetectCrossWorkspaceCommand(t *testing.T) {
 	if err := os.WriteFile(wsFile, []byte("ok"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Symlink inside workspace pointing outside workspace.
+	// Symlinks inside workspace pointing outside workspace (file, dir, nested, dangling).
 	escapeLink := filepath.Join(ws, "escape_link")
 	_ = os.Symlink(otherFile, escapeLink)
+	escapeDir := filepath.Join(ws, "escape_dir")
+	_ = os.Symlink(other, escapeDir)
+	subEscapeLink := filepath.Join(ws, "sub", "sub_escape")
+	_ = os.Symlink(otherFile, subEscapeLink)
+	danglingEscape := filepath.Join(ws, "dangling_escape")
+	_ = os.Symlink(filepath.Join(other, "not_created_yet.txt"), danglingEscape)
 
 	wsReal, err := filepath.EvalSymlinks(ws)
 	if err != nil {
@@ -168,10 +174,36 @@ func TestDetectCrossWorkspaceCommand(t *testing.T) {
 		"dd of=" + filepath.Join(other, "dump.bin"),
 		filepath.Join(other, "run.sh"),
 		"cat " + escapeLink,
+		// Relative symlinks (file, directory, non-existent child, dangling, cd, attached flag).
+		"cat escape_link",
+		"cat ./escape_link",
+		"cat sub/sub_escape",
+		"ls escape_dir",
+		"cat escape_dir/secret.txt",
+		"echo hi > escape_dir/new_file.txt",
+		"echo hi > " + filepath.Join(escapeDir, "new_file.txt"),
+		"echo hi > dangling_escape",
+		"cd escape_dir && pwd",
+		"git -Cescape_dir status",
 	}
 	for _, cmd := range outsideCases {
 		if xws, _ := DetectCrossWorkspaceCommand(cmd, ws); !xws {
 			t.Errorf("command %q was NOT flagged as cross-workspace", cmd)
 		}
+	}
+
+	// DetectCrossWorkspaceCommandInDir resolves relative paths and symlinks against execCWD.
+	subDir := filepath.Join(ws, "sub")
+	if xws, reason := DetectCrossWorkspaceCommandInDir("cat ../inside.txt", ws, subDir); xws {
+		t.Errorf("cat ../inside.txt from ws/sub stays inside workspace, falsely flagged: %s", reason)
+	}
+	if xws, _ := DetectCrossWorkspaceCommandInDir("cat sub_escape", ws, subDir); !xws {
+		t.Errorf("cat sub_escape from ws/sub must be flagged as cross-workspace symlink escape")
+	}
+	if xws, _ := DetectCrossWorkspaceCommandInDir("cat ../../other-repo/secret.txt", ws, subDir); !xws {
+		t.Errorf("cat ../../other-repo/secret.txt from ws/sub must be flagged as cross-workspace")
+	}
+	if xws, _ := DetectCrossWorkspaceCommandInDir("pwd", ws, other); !xws {
+		t.Errorf("pwd with execCWD outside workspace must be flagged as cross-workspace")
 	}
 }

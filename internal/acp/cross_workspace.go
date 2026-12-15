@@ -2,6 +2,7 @@ package acp
 
 import (
 	"fmt"
+	"os"
 	stdpath "path"
 	"path/filepath"
 	"strings"
@@ -10,31 +11,153 @@ import (
 const maxCrossWorkspaceDepth = 4
 
 // DetectCrossWorkspaceCommand conservatively reports whether a shell command
-// references, navigates to, executes from, or redirects to any path outside
-// workspaceRoot (or uses opaque shell execution whose target paths cannot be
-// statically verified).
+// executed from workspaceRoot references, navigates to, executes from, or
+// redirects to any path outside workspaceRoot (or uses opaque shell execution
+// whose target paths cannot be statically verified).
 //
 // Even in bypass mode, any command returning true here MUST undergo explicit
 // user command approval before execution.
 func DetectCrossWorkspaceCommand(command, workspaceRoot string) (bool, string) {
+	return DetectCrossWorkspaceCommandInDir(command, workspaceRoot, workspaceRoot)
+}
+
+// DetectCrossWorkspaceCommandInDir behaves like DetectCrossWorkspaceCommand
+// while resolving relative paths and symlinks against execCWD (the actual
+// working directory the command will run in).
+func DetectCrossWorkspaceCommandInDir(command, workspaceRoot, execCWD string) (bool, string) {
 	trimmed := strings.TrimSpace(command)
 	if trimmed == "" {
 		return false, ""
 	}
 	roots := collectWorkspaceRoots(workspaceRoot)
-	return detectCrossWorkspace(trimmed, "", roots, 0)
+	primaryRoot := primaryWorkspaceRoot(workspaceRoot)
+	startCWD, outsideCWD := resolveStartCWD(execCWD, primaryRoot, roots)
+	if outsideCWD {
+		return true, "working directory outside workspace: " + strings.TrimSpace(execCWD)
+	}
+	return detectCrossWorkspace(trimmed, startCWD, primaryRoot, roots, 0, nil)
 }
 
-// IsPathOutsideWorkspace performs a fast lexical/symlink check reporting whether
-// requested appears to reference a path outside workspaceRoot.
+// ExtractCrossWorkspacePaths returns canonicalized external paths explicitly
+// referenced by command (and execCWD if outside workspaceRoot), used to scope
+// OS sandbox write allowances strictly to approved cross-workspace targets.
+func ExtractCrossWorkspacePaths(command, workspaceRoot, execCWD string) []string {
+	roots := collectWorkspaceRoots(workspaceRoot)
+	primaryRoot := primaryWorkspaceRoot(workspaceRoot)
+	var raw []string
+	startCWD := ""
+	if strings.TrimSpace(execCWD) != "" {
+		rel, outside := resolveStartCWD(execCWD, primaryRoot, roots)
+		if outside {
+			if abs := canonicalBestEffort(execCWD); abs != "" {
+				raw = append(raw, abs)
+			}
+		} else {
+			startCWD = rel
+		}
+	}
+	trimmed := strings.TrimSpace(command)
+	if trimmed != "" {
+		detectCrossWorkspace(trimmed, startCWD, primaryRoot, roots, 0, &raw)
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+// IsPathOutsideWorkspace performs a lexical and symlink check reporting whether
+// requested resolves to a path outside workspaceRoot.
 func IsPathOutsideWorkspace(requested, workspaceRoot string) bool {
 	req := strings.TrimSpace(requested)
 	if req == "" {
 		return false
 	}
 	roots := collectWorkspaceRoots(workspaceRoot)
-	outside, _ := checkCrossWorkspaceToken(req, false, "", roots, false)
+	primaryRoot := primaryWorkspaceRoot(workspaceRoot)
+	outside, _, _ := checkCrossWorkspaceToken(req, false, "", primaryRoot, roots, false)
 	return outside
+}
+
+func primaryWorkspaceRoot(workspaceRoot string) string {
+	ws := strings.TrimSpace(workspaceRoot)
+	if ws == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(ws); err == nil {
+		ws = abs
+	}
+	return filepath.Clean(ws)
+}
+
+func resolveStartCWD(execCWD, primaryRoot string, roots []string) (rel string, outside bool) {
+	cwd := strings.TrimSpace(execCWD)
+	if cwd == "" || primaryRoot == "" {
+		return "", false
+	}
+	if isAbsolutePathToken(cwd) {
+		if !isWithinAnyWorkspaceRoot(cwd, roots) {
+			return "", true
+		}
+		if real, err := filepath.EvalSymlinks(cwd); err == nil && real != "" {
+			if !matchesAnyRoot(cleanCrossPath(real), roots) {
+				return "", true
+			}
+			return relToAnyRoot(real, roots), false
+		}
+		return relToAnyRoot(cwd, roots), false
+	}
+	nextRel, out, _, _ := resolveVirtualCD(cwd, false, "", primaryRoot, roots)
+	if out {
+		return "", true
+	}
+	return nextRel, false
+}
+
+func canonicalBestEffort(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				p = home
+			} else {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(p); err == nil && real != "" {
+		return filepath.Clean(real)
+	}
+	cur := p
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil && real != "" {
+			for i := len(tail) - 1; i >= 0; i-- {
+				real = filepath.Join(real, tail[i])
+			}
+			return filepath.Clean(real)
+		}
+	}
 }
 
 func collectWorkspaceRoots(workspaceRoot string) []string {
@@ -81,26 +204,60 @@ func isWithinAnyWorkspaceRoot(candidate string, roots []string) bool {
 		return false
 	}
 	cand := cleanCrossPath(candidate)
-	candidates := []string{cand}
-	// If candidate exists on local disk, also check its symlink-resolved target so
-	// symlinks inside the workspace pointing outside cannot bypass detection, and
-	// macOS /var vs /private/var aliases resolve cleanly.
-	if real, err := filepath.EvalSymlinks(candidate); err == nil && real != "" {
-		rc := cleanCrossPath(real)
+	// Canonicalize through any existing symlinked ancestor (and dangling leaf
+	// symlinks) so both existing and not-yet-created targets under a symlink
+	// pointing outside the workspace cannot bypass detection, while macOS
+	// /var vs /private/var aliases resolve cleanly.
+	if resolved := canonicalBestEffortWithDangling(candidate); resolved != "" {
+		rc := cleanCrossPath(resolved)
 		if rc != cand {
-			// If symlink resolves outside all roots, immediately reject.
-			if !matchesAnyRoot(rc, roots) {
-				return false
+			return matchesAnyRoot(rc, roots)
+		}
+	}
+	return matchesAnyRoot(cand, roots)
+}
+
+func canonicalBestEffortWithDangling(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(p); err == nil && real != "" {
+		return filepath.Clean(real)
+	}
+	cur := p
+	var tail []string
+	for {
+		if info, lerr := os.Lstat(cur); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			if linkTarget, rerr := os.Readlink(cur); rerr == nil && linkTarget != "" {
+				resolvedLink := linkTarget
+				if !filepath.IsAbs(resolvedLink) {
+					resolvedLink = filepath.Join(filepath.Dir(cur), resolvedLink)
+				}
+				full := canonicalBestEffort(resolvedLink)
+				for i := len(tail) - 1; i >= 0; i-- {
+					full = filepath.Join(full, tail[i])
+				}
+				return filepath.Clean(full)
 			}
-			candidates = append(candidates, rc)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil && real != "" {
+			for i := len(tail) - 1; i >= 0; i-- {
+				real = filepath.Join(real, tail[i])
+			}
+			return filepath.Clean(real)
 		}
 	}
-	for _, c := range candidates {
-		if matchesAnyRoot(c, roots) {
-			return true
-		}
-	}
-	return false
 }
 
 func matchesAnyRoot(cand string, roots []string) bool {
@@ -134,28 +291,35 @@ func normalizeShellPreserveCase(command string) string {
 	return s
 }
 
-func detectCrossWorkspace(command, startCWD string, roots []string, depth int) (bool, string) {
+func detectCrossWorkspace(command, startCWD, primaryRoot string, roots []string, depth int, collect *[]string) (bool, string) {
 	if depth > maxCrossWorkspaceDepth {
 		return true, "deeply nested shell command"
 	}
 	norm := normalizeShellPreserveCase(command)
 	collapsedLower := collapseShellWhitespace(strings.ToLower(norm))
+	recordPath := func(p string) {
+		if collect != nil && strings.TrimSpace(p) != "" {
+			*collect = append(*collect, p)
+		}
+	}
 
 	// 1. Opaque shell execution whose target paths cannot be verified statically.
-	if reason := remoteSubstitutionExecReason(collapsedLower); reason != "" {
-		return true, reason
-	}
-	if hasRemoteScriptFetch(collapsedLower) && pipesIntoShell(collapsedLower) {
-		return true, "piped remote script execution"
-	}
-	if reason := opaqueCrossWorkspaceReason(collapsedLower); reason != "" {
-		return true, reason
+	if collect == nil {
+		if reason := remoteSubstitutionExecReason(collapsedLower); reason != "" {
+			return true, reason
+		}
+		if hasRemoteScriptFetch(collapsedLower) && pipesIntoShell(collapsedLower) {
+			return true, "piped remote script execution"
+		}
+		if reason := opaqueCrossWorkspaceReason(collapsedLower); reason != "" {
+			return true, reason
+		}
 	}
 
 	// 2. Recursively inspect command substitutions $(...) / `...` and process
 	// substitutions <(...) / >(...) outside single quotes.
 	for _, sub := range extractShellSubstitutions(norm) {
-		if ok, reason := detectCrossWorkspace(sub, startCWD, roots, depth+1); ok {
+		if ok, reason := detectCrossWorkspace(sub, startCWD, primaryRoot, roots, depth+1, collect); ok && collect == nil {
 			return true, "command substitution: " + reason
 		}
 	}
@@ -172,8 +336,11 @@ func detectCrossWorkspace(command, startCWD string, roots []string, depth int) (
 			if redir.target == "" {
 				continue
 			}
-			if ok, reason := checkCrossWorkspaceToken(redir.target, redir.singleQuoted, cwdRel, roots, false); ok {
-				return true, fmt.Sprintf("redirection outside workspace (%s): %s", reason, redir.target)
+			if ok, reason, extPath := checkCrossWorkspaceToken(redir.target, redir.singleQuoted, cwdRel, primaryRoot, roots, false); ok {
+				recordPath(extPath)
+				if collect == nil {
+					return true, fmt.Sprintf("redirection outside workspace (%s): %s", reason, redir.target)
+				}
 			}
 		}
 		if len(seg.tokens) == 0 {
@@ -185,8 +352,11 @@ func detectCrossWorkspace(command, startCWD string, roots []string, depth int) (
 		for idx < len(seg.tokens) && isShellEnvAssign(seg.tokens[idx].text) {
 			k, v, _ := strings.Cut(seg.tokens[idx].text, "=")
 			if !isBenignToolchainEnvVar(k) {
-				if ok, reason := checkCrossWorkspaceToken(v, seg.tokens[idx].singleQuoted, cwdRel, roots, false); ok {
-					return true, fmt.Sprintf("env %s references path outside workspace (%s)", k, reason)
+				if ok, reason, extPath := checkCrossWorkspaceToken(v, seg.tokens[idx].singleQuoted, cwdRel, primaryRoot, roots, false); ok {
+					recordPath(extPath)
+					if collect == nil {
+						return true, fmt.Sprintf("env %s references path outside workspace (%s)", k, reason)
+					}
 				}
 			}
 			idx++
@@ -199,7 +369,11 @@ func detectCrossWorkspace(command, startCWD string, roots []string, depth int) (
 		for idx < len(seg.tokens) {
 			binName := normalizeRiskBinName(strings.ToLower(seg.tokens[idx].text))
 			if binName == "sudo" || binName == "doas" || binName == "su" {
-				return true, "privilege escalation operates outside workspace"
+				if collect == nil {
+					return true, "privilege escalation operates outside workspace"
+				}
+				idx++
+				continue
 			}
 			if !isTransparentWrapper(binName) {
 				break
@@ -215,22 +389,31 @@ func detectCrossWorkspace(command, startCWD string, roots []string, depth int) (
 				if binName == "env" && isShellEnvAssign(tok.text) {
 					k, v, _ := strings.Cut(tok.text, "=")
 					if !isBenignToolchainEnvVar(k) {
-						if ok, reason := checkCrossWorkspaceToken(v, tok.singleQuoted, cwdRel, roots, false); ok {
-							return true, fmt.Sprintf("env %s references path outside workspace (%s)", k, reason)
+						if ok, reason, extPath := checkCrossWorkspaceToken(v, tok.singleQuoted, cwdRel, primaryRoot, roots, false); ok {
+							recordPath(extPath)
+							if collect == nil {
+								return true, fmt.Sprintf("env %s references path outside workspace (%s)", k, reason)
+							}
 						}
 					}
 					idx++
 					continue
 				}
 				if strings.HasPrefix(tok.text, "-") {
-					if ok, reason := checkFlagToken(tok.text, tok.singleQuoted, cwdRel, roots); ok {
-						return true, reason
+					if ok, reason, extPath := checkFlagToken(tok.text, tok.singleQuoted, cwdRel, primaryRoot, roots); ok {
+						recordPath(extPath)
+						if collect == nil {
+							return true, reason
+						}
 					}
 					idx++
 					if wrapperFlagTakesValue(binName, tok.text) && idx < len(seg.tokens) {
 						valTok := seg.tokens[idx]
-						if ok, reason := checkCrossWorkspaceToken(valTok.text, valTok.singleQuoted, cwdRel, roots, false); ok {
-							return true, reason
+						if ok, reason, extPath := checkCrossWorkspaceToken(valTok.text, valTok.singleQuoted, cwdRel, primaryRoot, roots, false); ok {
+							recordPath(extPath)
+							if collect == nil {
+								return true, reason
+							}
 						}
 						idx++
 					}
@@ -255,22 +438,35 @@ func detectCrossWorkspace(command, startCWD string, roots []string, depth int) (
 
 		// Command executable itself pointing outside workspace (allow standard system
 		// binaries in command position only, e.g. /usr/bin/env, /opt/homebrew/bin/go).
-		if ok, reason := checkCrossWorkspaceToken(cmdTok.text, cmdTok.singleQuoted, cwdRel, roots, true); ok {
-			return true, fmt.Sprintf("command outside workspace (%s): %s", reason, cmdTok.text)
+		if ok, reason, extPath := checkCrossWorkspaceToken(cmdTok.text, cmdTok.singleQuoted, cwdRel, primaryRoot, roots, true); ok {
+			recordPath(extPath)
+			if collect == nil {
+				return true, fmt.Sprintf("command outside workspace (%s): %s", reason, cmdTok.text)
+			}
 		}
 
 		// Directory-changing builtins: cd / pushd.
 		if binLower == "cd" || binLower == "pushd" {
 			target, hasTarget := firstCDTarget(args)
 			if !hasTarget {
-				return true, binLower + " without arguments navigates to home directory"
+				if collect == nil {
+					return true, binLower + " without arguments navigates to home directory"
+				}
+				continue
 			}
 			if target.text == "-" {
-				return true, binLower + " - navigates to previous directory (may be outside workspace)"
+				if collect == nil {
+					return true, binLower + " - navigates to previous directory (may be outside workspace)"
+				}
+				continue
 			}
-			nextCWD, outside, reason := resolveVirtualCD(target.text, target.singleQuoted, cwdRel, roots)
+			nextCWD, outside, reason, extPath := resolveVirtualCD(target.text, target.singleQuoted, cwdRel, primaryRoot, roots)
 			if outside {
-				return true, fmt.Sprintf("%s outside workspace (%s): %s", binLower, reason, target.text)
+				recordPath(extPath)
+				if collect == nil {
+					return true, fmt.Sprintf("%s outside workspace (%s): %s", binLower, reason, target.text)
+				}
+				continue
 			}
 			cwdRel = nextCWD
 			continue
@@ -278,7 +474,7 @@ func detectCrossWorkspace(command, startCWD string, roots []string, depth int) (
 
 		// Nested shell (`bash -c "..."`, `sh -lc '...'`, `eval "..."`): recursively inspect.
 		if innerCmd, ok := extractNestedShellCommand(binLower, canonBin, args); ok {
-			if xws, reason := detectCrossWorkspace(innerCmd, cwdRel, roots, depth+1); xws {
+			if xws, reason := detectCrossWorkspace(innerCmd, cwdRel, primaryRoot, roots, depth+1, collect); xws && collect == nil {
 				return true, "nested shell: " + reason
 			}
 		}
@@ -290,7 +486,7 @@ func detectCrossWorkspace(command, startCWD string, roots []string, depth int) (
 			lowerArgStrs[i] = strings.ToLower(a.text)
 		}
 		if hasInlineProgram(binLower, lowerArgStrs) {
-			if xws, reason := inspectInlineInterpreterArgs(args, cwdRel, roots); xws {
+			if xws, reason := inspectInlineInterpreterArgs(args, cwdRel, primaryRoot, roots, collect); xws && collect == nil {
 				return true, "inline interpreter: " + reason
 			}
 		}
@@ -305,13 +501,19 @@ func detectCrossWorkspace(command, startCWD string, roots []string, depth int) (
 				continue
 			}
 			if strings.HasPrefix(tok.text, "-") && tok.text != "-" {
-				if ok, reason := checkFlagToken(tok.text, tok.singleQuoted, cwdRel, roots); ok {
-					return true, reason
+				if ok, reason, extPath := checkFlagToken(tok.text, tok.singleQuoted, cwdRel, primaryRoot, roots); ok {
+					recordPath(extPath)
+					if collect == nil {
+						return true, reason
+					}
 				}
 				continue
 			}
-			if ok, reason := checkCrossWorkspaceToken(tok.text, tok.singleQuoted, cwdRel, roots, false); ok {
-				return true, fmt.Sprintf("path outside workspace (%s): %s", reason, tok.text)
+			if ok, reason, extPath := checkCrossWorkspaceToken(tok.text, tok.singleQuoted, cwdRel, primaryRoot, roots, false); ok {
+				recordPath(extPath)
+				if collect == nil {
+					return true, fmt.Sprintf("path outside workspace (%s): %s", reason, tok.text)
+				}
 			}
 		}
 	}
@@ -736,27 +938,43 @@ func firstCDTarget(args []shellToken) (shellToken, bool) {
 	return shellToken{}, false
 }
 
-func resolveVirtualCD(target string, singleQuoted bool, cwdRel string, roots []string) (nextRel string, outside bool, reason string) {
+func resolveVirtualCD(target string, singleQuoted bool, cwdRel, primaryRoot string, roots []string) (nextRel string, outside bool, reason string, extPath string) {
 	if target == "" {
-		return "", true, "empty cd target"
+		return "", true, "empty cd target", ""
 	}
 	if ok, r := checkHomeOrEnvEscape(target, singleQuoted); ok {
-		return "", true, r
+		return "", true, r, canonicalBestEffort(target)
 	}
 	if isAbsolutePathToken(target) {
 		if isWithinAnyWorkspaceRoot(target, roots) {
-			return relToAnyRoot(target, roots), false, ""
+			return relToAnyRoot(target, roots), false, "", ""
 		}
-		return "", true, "absolute path outside workspace"
+		return "", true, "absolute path outside workspace", canonicalBestEffort(target)
 	}
 	if hasParentEscape(target, cwdRel) {
-		return "", true, "parent directory traversal"
+		ext := ""
+		if primaryRoot != "" {
+			ext = canonicalBestEffort(filepath.Join(primaryRoot, filepath.FromSlash(cwdRel), filepath.FromSlash(target)))
+		}
+		return "", true, "parent directory traversal", ext
+	}
+	if realOut, escaped := checkRelativeLocalSymlinkEscape(target, cwdRel, primaryRoot, roots); escaped {
+		return "", true, "symlink escapes workspace", realOut
 	}
 	joined := stdpath.Clean(stdpath.Join(cwdRel, strings.ReplaceAll(target, `\`, "/")))
 	if joined == "." {
 		joined = ""
 	}
-	return joined, false, ""
+	if primaryRoot != "" && joined != "" {
+		cand := filepath.Join(primaryRoot, filepath.FromSlash(joined))
+		if real, err := filepath.EvalSymlinks(cand); err == nil && real != "" {
+			if !matchesAnyRoot(cleanCrossPath(real), roots) {
+				return "", true, "symlink escapes workspace", filepath.Clean(real)
+			}
+			joined = relToAnyRoot(real, roots)
+		}
+	}
+	return joined, false, "", ""
 }
 
 func relToAnyRoot(target string, roots []string) string {
@@ -812,36 +1030,46 @@ func extractNestedShellCommand(binLower, canonBin string, args []shellToken) (st
 	return "", false
 }
 
-func inspectInlineInterpreterArgs(args []shellToken, cwdRel string, roots []string) (bool, string) {
+func inspectInlineInterpreterArgs(args []shellToken, cwdRel, primaryRoot string, roots []string, collect *[]string) (bool, string) {
 	for _, a := range args {
 		text := a.text
 		lower := strings.ToLower(text)
 		// Dynamic home/chdir helpers in Python/Node/Ruby/Perl/etc.
-		for _, marker := range []struct{ needle, reason string }{
-			{"expanduser", "home directory expansion"},
-			{"path.home(", "home directory access"},
-			{".homedir(", "home directory access"},
-			{"process.env.home", "home directory env access"},
-			{"environ['home'", "home directory env access"},
-			{`environ["home"`, "home directory env access"},
-			{"os.chdir(", "directory change in inline script"},
-			{"process.chdir(", "directory change in inline script"},
-		} {
-			if strings.Contains(lower, marker.needle) {
-				return true, marker.reason
+		if collect == nil {
+			for _, marker := range []struct{ needle, reason string }{
+				{"expanduser", "home directory expansion"},
+				{"path.home(", "home directory access"},
+				{".homedir(", "home directory access"},
+				{"process.env.home", "home directory env access"},
+				{"environ['home'", "home directory env access"},
+				{`environ["home"`, "home directory env access"},
+				{"os.chdir(", "directory change in inline script"},
+				{"process.chdir(", "directory change in inline script"},
+			} {
+				if strings.Contains(lower, marker.needle) {
+					return true, marker.reason
+				}
 			}
 		}
 		// Scan quoted substrings and whitespace-separated fragments for external paths.
 		for _, q := range quotedStrings(text) {
-			if ok, reason := checkCrossWorkspaceToken(q, false, cwdRel, roots, false); ok {
-				return true, fmt.Sprintf("%s (%s)", reason, q)
+			if ok, reason, extPath := checkCrossWorkspaceToken(q, false, cwdRel, primaryRoot, roots, false); ok {
+				if collect != nil && extPath != "" {
+					*collect = append(*collect, extPath)
+				} else if collect == nil {
+					return true, fmt.Sprintf("%s (%s)", reason, q)
+				}
 			}
 		}
 		for _, field := range strings.FieldsFunc(text, func(r rune) bool {
 			return r == ' ' || r == '\t' || r == '\n' || r == ';' || r == ',' || r == '(' || r == ')' || r == '\'' || r == '"'
 		}) {
-			if ok, reason := checkCrossWorkspaceToken(field, false, cwdRel, roots, false); ok {
-				return true, fmt.Sprintf("%s (%s)", reason, field)
+			if ok, reason, extPath := checkCrossWorkspaceToken(field, false, cwdRel, primaryRoot, roots, false); ok {
+				if collect != nil && extPath != "" {
+					*collect = append(*collect, extPath)
+				} else if collect == nil {
+					return true, fmt.Sprintf("%s (%s)", reason, field)
+				}
 			}
 		}
 	}
@@ -967,83 +1195,168 @@ func grepFlagTakesNonPathValue(flag string) bool {
 	return false
 }
 
-func checkFlagToken(tok string, singleQuoted bool, cwdRel string, roots []string) (bool, string) {
+func checkFlagToken(tok string, singleQuoted bool, cwdRel, primaryRoot string, roots []string) (bool, string, string) {
 	// --flag=value or -o=value
 	if eq := strings.IndexByte(tok, '='); eq > 0 && eq+1 < len(tok) {
 		val := tok[eq+1:]
-		if ok, reason := checkCrossWorkspaceToken(val, singleQuoted, cwdRel, roots, false); ok {
-			return true, fmt.Sprintf("flag %s references path outside workspace (%s)", tok[:eq], reason)
+		if ok, reason, extPath := checkCrossWorkspaceToken(val, singleQuoted, cwdRel, primaryRoot, roots, false); ok {
+			return true, fmt.Sprintf("flag %s references path outside workspace (%s)", tok[:eq], reason), extPath
 		}
-		return false, ""
+		return false, "", ""
 	}
-	// Attached short path flags like -C/other/repo, -I/other/inc, -f../file, -o/tmp/out.
+	// Attached short path flags like -C/other/repo, -I/other/inc, -f../file, -o/tmp/out, or -Cescape_link.
 	if len(tok) > 2 && tok[0] == '-' && tok[1] != '-' {
 		rest := tok[2:]
 		if isAbsolutePathToken(rest) || strings.HasPrefix(rest, "~") || strings.HasPrefix(rest, "..") || strings.HasPrefix(rest, "$HOME") || strings.HasPrefix(rest, "${HOME}") {
-			if ok, reason := checkCrossWorkspaceToken(rest, singleQuoted, cwdRel, roots, false); ok {
-				return true, fmt.Sprintf("flag %s references path outside workspace (%s)", tok[:2], reason)
+			if ok, reason, extPath := checkCrossWorkspaceToken(rest, singleQuoted, cwdRel, primaryRoot, roots, false); ok {
+				return true, fmt.Sprintf("flag %s references path outside workspace (%s)", tok[:2], reason), extPath
 			}
+		} else if extPath, escaped := checkRelativeLocalSymlinkEscape(rest, cwdRel, primaryRoot, roots); escaped {
+			return true, fmt.Sprintf("flag %s references symlink outside workspace", tok[:2]), extPath
 		}
 	}
-	return false, ""
+	return false, "", ""
 }
 
-func checkCrossWorkspaceToken(tok string, singleQuoted bool, cwdRel string, roots []string, isCmdPos bool) (bool, string) {
+func checkCrossWorkspaceToken(tok string, singleQuoted bool, cwdRel, primaryRoot string, roots []string, isCmdPos bool) (bool, string, string) {
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
-		return false, ""
+		return false, "", ""
 	}
 	// Harmless devices like /dev/null, /dev/stdout, /dev/stderr, /dev/tty, /dev/fd/N.
 	lower := strings.ToLower(tok)
 	if isHarmlessSink(lower) || lower == "/dev/stdin" {
-		return false, ""
+		return false, "", ""
 	}
 	// Network URLs are not local filesystem paths; file:// URLs ARE local paths.
 	if strings.HasPrefix(lower, "file://") {
 		localPath := strings.TrimPrefix(tok[len("file://"):], "localhost")
 		if localPath != "" && !isWithinAnyWorkspaceRoot(localPath, roots) {
-			return true, "file URL outside workspace"
+			return true, "file URL outside workspace", canonicalBestEffort(localPath)
 		}
-		return false, ""
+		return false, "", ""
 	}
 	for _, scheme := range []string{"http://", "https://", "ftp://", "ssh://", "ws://", "wss://", "git://"} {
 		if strings.HasPrefix(lower, scheme) {
-			return false, ""
+			return false, "", ""
 		}
 	}
 	// Handle key=value arguments like dd of=/tmp/x or make DIR=../other.
 	if !isCmdPos && isShellEnvAssign(tok) {
 		k, v, _ := strings.Cut(tok, "=")
 		if !isBenignToolchainEnvVar(k) {
-			return checkCrossWorkspaceToken(v, singleQuoted, cwdRel, roots, false)
+			return checkCrossWorkspaceToken(v, singleQuoted, cwdRel, primaryRoot, roots, false)
 		}
-		return false, ""
+		return false, "", ""
 	}
 
 	// Home / user-profile directory references.
 	if ok, reason := checkHomeOrEnvEscape(tok, singleQuoted); ok {
-		return true, reason
+		return true, reason, canonicalBestEffort(tok)
 	}
 
 	// Relative parent directory traversal (e.g. "..", "../foo", "a/../../b").
 	// Note: git revision ranges like "HEAD~1..HEAD" or "main...HEAD" have no
 	// path separator around ".." and are NOT parent traversal.
 	if hasParentEscape(tok, cwdRel) {
-		return true, "parent directory traversal"
+		ext := ""
+		if primaryRoot != "" {
+			ext = canonicalBestEffort(filepath.Join(primaryRoot, filepath.FromSlash(cwdRel), filepath.FromSlash(tok)))
+		}
+		return true, "parent directory traversal", ext
 	}
 
 	// Absolute Unix or Windows/UNC paths.
 	if isAbsolutePathToken(tok) {
 		if isCmdPos && isStandardSystemBinaryPath(tok) {
-			return false, ""
+			return false, "", ""
 		}
 		if isWithinAnyWorkspaceRoot(tok, roots) {
-			return false, ""
+			return false, "", ""
 		}
-		return true, "absolute path outside workspace"
+		return true, "absolute path outside workspace", canonicalBestEffort(tok)
 	}
 
-	return false, ""
+	// Relative path inside workspace whose target (or existing ancestor / dangling
+	// symlink) resolves via symlink outside workspaceRoot. In command position,
+	// only path-qualified invocations (e.g. ./run.sh, sub/run.sh) resolve locally;
+	// bare command names resolve via $PATH.
+	if !isCmdPos || strings.ContainsAny(tok, `/\`) {
+		if extPath, escaped := checkRelativeLocalSymlinkEscape(tok, cwdRel, primaryRoot, roots); escaped {
+			return true, "symlink escapes workspace", extPath
+		}
+	}
+
+	return false, "", ""
+}
+
+// checkRelativeLocalSymlinkEscape checks whether a relative path token resolved
+// from primaryRoot/cwdRel escapes workspaceRoot through an existing symlink, an
+// intermediate symlinked directory (for not-yet-created files), or a dangling symlink.
+func checkRelativeLocalSymlinkEscape(tok, cwdRel, primaryRoot string, roots []string) (string, bool) {
+	if primaryRoot == "" || len(roots) == 0 || tok == "" || tok == "." {
+		return "", false
+	}
+	if strings.ContainsRune(tok, 0) {
+		return "", false
+	}
+	baseDir := primaryRoot
+	if cwdRel != "" {
+		baseDir = filepath.Join(primaryRoot, filepath.FromSlash(cwdRel))
+	}
+	candidate := filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(tok)))
+	if !matchesAnyRoot(cleanCrossPath(candidate), roots) {
+		return canonicalBestEffort(candidate), true
+	}
+
+	// Fast path: target exists (or resolves through existing symlinks).
+	if real, err := filepath.EvalSymlinks(candidate); err == nil && real != "" {
+		if !matchesAnyRoot(cleanCrossPath(real), roots) {
+			return filepath.Clean(real), true
+		}
+		return "", false
+	}
+
+	// Target does not exist or is a dangling symlink. Walk up from candidate
+	// toward primaryRoot to check dangling symlinks and symlinked parent dirs.
+	cur := candidate
+	var tail []string
+	for cur != "" && cur != primaryRoot {
+		if info, lerr := os.Lstat(cur); lerr == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				if linkTarget, rerr := os.Readlink(cur); rerr == nil && linkTarget != "" {
+					resolvedLink := linkTarget
+					if !filepath.IsAbs(resolvedLink) {
+						resolvedLink = filepath.Join(filepath.Dir(cur), resolvedLink)
+					}
+					full := canonicalBestEffort(resolvedLink)
+					for i := len(tail) - 1; i >= 0; i-- {
+						full = filepath.Join(full, tail[i])
+					}
+					if !matchesAnyRoot(cleanCrossPath(full), roots) {
+						return filepath.Clean(full), true
+					}
+				}
+			}
+			if real, serr := filepath.EvalSymlinks(cur); serr == nil && real != "" {
+				full := filepath.Clean(real)
+				for i := len(tail) - 1; i >= 0; i-- {
+					full = filepath.Join(full, tail[i])
+				}
+				if !matchesAnyRoot(cleanCrossPath(full), roots) {
+					return full, true
+				}
+				return "", false
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+	return "", false
 }
 
 func checkHomeOrEnvEscape(tok string, singleQuoted bool) (bool, string) {

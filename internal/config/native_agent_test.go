@@ -373,11 +373,20 @@ func TestNativeAgentModesContextWindowAndAutoCompactConfig(t *testing.T) {
 	if !IsWritableMode("auto") || !IsWritableMode("bypass") || !IsWritableMode("code") {
 		t.Fatalf("expected auto, bypass, and legacy code to be writable")
 	}
-	if IsWritableMode("plan") || IsWritableMode("ask") {
-		t.Fatalf("expected plan/ask to be non-writable")
+	if IsWritableMode("plan") || IsWritableMode("ask") || IsWritableMode("review") {
+		t.Fatalf("expected plan/ask/legacy review to be non-writable")
 	}
-	if _, ok := NormalizeAgentMode("review"); ok {
-		t.Fatalf("review mode must no longer be accepted")
+	if norm, ok := NormalizeAgentMode("review"); !ok || norm != "ask" {
+		t.Fatalf("legacy review mode should migrate to ask, got (%q, %v)", norm, ok)
+	}
+	legacyReviewPath := filepath.Join(dir, "legacy_review.json")
+	_ = os.WriteFile(legacyReviewPath, []byte(`{"nativeAgent":{"defaultMode":"review"}}`), 0o600)
+	legacyCfg, err := Load(legacyReviewPath)
+	if err != nil {
+		t.Fatalf("config with legacy defaultMode=review should load cleanly, got %v", err)
+	}
+	if legacyCfg.NativeAgent.EffectiveMode() != "ask" {
+		t.Fatalf("legacy defaultMode=review should migrate to ask, got %q", legacyCfg.NativeAgent.EffectiveMode())
 	}
 
 	// Invalid context window rejected.

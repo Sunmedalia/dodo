@@ -99,7 +99,8 @@ func TestBypassModeCrossWorkspaceBashRequiresApproval(t *testing.T) {
 		t.Fatalf("headless AutoApprove without PermissionFn must reject cross-workspace commands: %+v", hlOut)
 	}
 
-	// 7. Verify CommandRequest Sandbox/AllowOutsideWorkspace flags for inside vs approved cross-workspace runs.
+	// 7. Verify CommandRequest preserves Sandbox=true (never turns off sandbox!)
+	// and scopes SandboxExtraWriteRoots only to explicitly approved bypass targets.
 	var captured []agent.CommandRequest
 	capHost := &captureCmdHost{LocalHostEnv: host, captured: &captured}
 	sbEC := &ExecContext{Host: capHost, Mode: "bypass", BypassPermissions: true, SandboxCommands: true}
@@ -109,14 +110,38 @@ func TestBypassModeCrossWorkspaceBashRequiresApproval(t *testing.T) {
 	if out := (BashTool{}).Execute(context.Background(), sbEC, cwdPayload); out.IsError {
 		t.Fatalf("approved cross-workspace command failed: %+v", out)
 	}
-	if len(captured) != 2 {
-		t.Fatalf("expected 2 captured command requests, got %d", len(captured))
+	// Auto mode with SandboxCommands=true must also keep Sandbox=true and no extra write roots.
+	autoSbEC := &ExecContext{Host: capHost, Mode: "auto", BypassPermissions: false, SandboxCommands: true}
+	if out := (BashTool{}).Execute(context.Background(), autoSbEC, cmdOutside); out.IsError {
+		t.Fatalf("approved auto cross-workspace command failed: %+v", out)
 	}
-	if !captured[0].Sandbox || captured[0].AllowOutsideWorkspace {
-		t.Fatalf("inside workspace request should keep Sandbox=true, AllowOutsideWorkspace=false: %+v", captured[0])
+	if len(captured) != 3 {
+		t.Fatalf("expected 3 captured command requests, got %d", len(captured))
 	}
-	if captured[1].Sandbox || !captured[1].AllowOutsideWorkspace {
-		t.Fatalf("approved cross-workspace request should set Sandbox=false, AllowOutsideWorkspace=true: %+v", captured[1])
+	if !captured[0].Sandbox || captured[0].AllowOutsideWorkspace || len(captured[0].SandboxExtraWriteRoots) != 0 {
+		t.Fatalf("inside workspace request mismatch: %+v", captured[0])
+	}
+	if !captured[1].Sandbox || !captured[1].AllowOutsideWorkspace || len(captured[1].SandboxExtraWriteRoots) == 0 {
+		t.Fatalf("approved bypass cross-workspace request must keep Sandbox=true and scope SandboxExtraWriteRoots: %+v", captured[1])
+	}
+	if !captured[2].Sandbox || captured[2].AllowOutsideWorkspace || len(captured[2].SandboxExtraWriteRoots) != 0 {
+		t.Fatalf("auto mode cross-workspace request must keep Sandbox=true with no extra write roots: %+v", captured[2])
+	}
+
+	// 8. Relative symlink inside a workspace subdir with explicit cwd MUST trigger approval in bypass mode.
+	subDir := filepath.Join(ws, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherFile, filepath.Join(subDir, "rel_link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	beforeReqs := len(seenReqs)
+	decision = "reject_once"
+	relLinkCmd, _ := json.Marshal(map[string]any{"command": "cat rel_link.txt", "cwd": "sub"})
+	relOut := (BashTool{}).Execute(context.Background(), bypassEC, relLinkCmd)
+	if !relOut.IsError || len(seenReqs) != beforeReqs+1 {
+		t.Fatalf("relative symlink in cwd=sub must trigger cross-workspace approval: out=%+v reqs=%d->%d", relOut, beforeReqs, len(seenReqs))
 	}
 }
 
@@ -219,5 +244,50 @@ func TestBypassModeCrossWorkspaceFileToolsRequireApproval(t *testing.T) {
 	roEC := &ExecContext{Host: agent.NewLocalHostEnv(ws, true, false), Mode: "bypass", BypassPermissions: true}
 	if out := (ReadTool{}).Execute(context.Background(), roEC, readArgs); !out.IsError {
 		t.Fatalf("read-only workspace must block cross-workspace Read even in bypass mode: %+v", out)
+	}
+}
+
+func TestGrepSingleFileDoesNotScanSiblingFiles(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	other := filepath.Join(base, "other")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Sibling file with 2500 matches (> global search.Limit=2000) sorted ahead of target.
+	noisy := filepath.Join(other, "aaa_noisy.txt")
+	if err := os.WriteFile(noisy, []byte(strings.Repeat("NEEDLE_TOKEN\n", 2500)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(other, "zzz_target.txt")
+	if err := os.WriteFile(target, []byte("header\nNEEDLE_TOKEN on line 2\nfooter\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	host := agent.NewLocalHostEnv(ws, false, false)
+	prompts := 0
+	host.PermissionFn = func(_ context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+		prompts++
+		return acp.SelectedPermissionResult("allow_once"), nil
+	}
+	ec := &ExecContext{Host: host, Mode: "bypass", BypassPermissions: true}
+
+	raw, _ := json.Marshal(map[string]any{
+		"pattern":     "NEEDLE_TOKEN",
+		"path":        target,
+		"output_mode": "content",
+	})
+	out := (GrepTool{}).Execute(context.Background(), ec, raw)
+	if out.IsError || prompts != 1 {
+		t.Fatalf("single-file cross-workspace Grep failed: out=%+v prompts=%d", out, prompts)
+	}
+	if !strings.Contains(out.Text, "NEEDLE_TOKEN on line 2") {
+		t.Fatalf("single-file Grep missed target match (sibling noise starvation?):\n%s", out.Text)
+	}
+	if strings.Contains(out.Text, "aaa_noisy.txt") {
+		t.Fatalf("single-file Grep leaked sibling file results:\n%s", out.Text)
 	}
 }

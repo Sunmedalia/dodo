@@ -448,7 +448,10 @@ func (WriteTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessa
 func openForWrite(ctx context.Context, ec *ExecContext, path, verb string) (string, string, agent.DiskText, bool, *ToolOutput) {
 	if ec != nil {
 		mode := strings.ToLower(strings.TrimSpace(ec.Mode))
-		if mode == "plan" || mode == "ask" {
+		if mode == "plan" || mode == "ask" || mode == "review" {
+			if mode == "review" {
+				mode = "ask"
+			}
 			return "", "", agent.DiskText{}, false, &ToolOutput{
 				Metadata: map[string]any{"permissionDenied": true},
 				IsError:  true,

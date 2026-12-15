@@ -78,9 +78,47 @@ func TestReviewModeRemovedAndBypassCrossWorkspaceAudited(t *testing.T) {
 	cfg.DefaultMode = "bypass"
 	sess := newTestSession(t, host, prov, cfg, nil)
 
-	// Setting review mode must fail cleanly.
-	if err := sess.SetMode("review"); err == nil {
-		t.Fatal("SetMode(\"review\") must return an error now that review mode is removed")
+	// Legacy "review" mode normalizes to strictly read-only "ask" (never writable).
+	if err := sess.SetMode("review"); err != nil {
+		t.Fatalf("SetMode(\"review\") legacy migration failed: %v", err)
+	}
+	if sess.Mode() != "ask" {
+		t.Fatalf("expected legacy review mode to normalize to ask, got %q", sess.Mode())
+	}
+	if err := sess.SetMode("bypass"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resuming a historical session JSONL whose last turn used "review" must
+	// restore to read-only "ask" (never escalating to writable "auto").
+	histDir := t.TempDir()
+	store, err := OpenSessionStore(histDir, ws, "legacy-review-sess")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Append(SessionNode{
+		Kind:    NodeMessage,
+		Mode:    "review",
+		Message: &llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "old review turn"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := NewSession(Options{
+		Host:          host,
+		SessionDir:    histDir,
+		CheckpointDir: t.TempDir(),
+		SessionID:     "legacy-review-sess",
+		ProviderID:    "mock",
+		Provider:      prov,
+		Model:         "claude-sonnet-4-5",
+		Config:        config.DefaultNativeAgentConfig(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.Close()
+	if resumed.Mode() != "ask" {
+		t.Fatalf("resumed legacy review session escalated to %q, want read-only \"ask\"", resumed.Mode())
 	}
 
 	// System prompt in bypass mode must describe audited cross-workspace operations.

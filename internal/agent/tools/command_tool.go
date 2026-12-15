@@ -55,9 +55,12 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	if ec.Host.ReadOnly() {
 		return ToolOutput{IsError: true, Title: "Run: " + in.Command, Text: "Bash is unavailable: the workspace is read-only (untrusted). Ask the user to trust the folder first."}
 	}
-	// Read-only modes (ask, plan) strictly forbid shell execution so PathGuard
-	// and SensitiveFilePolicy cannot be bypassed via shell arguments or side effects.
-	if m := strings.ToLower(strings.TrimSpace(ec.Mode)); m == "ask" || m == "plan" {
+	// Read-only modes (ask, plan; legacy review -> ask) strictly forbid shell execution
+	// so PathGuard and SensitiveFilePolicy cannot be bypassed via shell arguments or side effects.
+	if m := strings.ToLower(strings.TrimSpace(ec.Mode)); m == "ask" || m == "plan" || m == "review" {
+		if m == "review" {
+			m = "ask"
+		}
 		return ToolOutput{
 			IsError: true,
 			Title:   "Blocked in " + m + " mode: " + in.Command,
@@ -87,7 +90,7 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 
 	risk, reason := ClassifyCommandRisk(in.Command)
-	cmdOutside, xwsReason := acp.DetectCrossWorkspaceCommand(in.Command, ec.Host.WorkspaceRoot())
+	cmdOutside, xwsReason := acp.DetectCrossWorkspaceCommandInDir(in.Command, ec.Host.WorkspaceRoot(), cwd)
 	isCrossWorkspace := cwdOutside || cmdOutside
 	if cwdOutside {
 		if xwsReason == "" {
@@ -206,14 +209,19 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		ec.OnStreamTail(tail)
 	}
 
+	var extraSandboxWriteRoots []string
+	if isCrossWorkspace && ec.BypassPermissions {
+		extraSandboxWriteRoots = acp.ExtractCrossWorkspacePaths(in.Command, ec.Host.WorkspaceRoot(), cwd)
+	}
 	res, err := ec.Host.RunHostCommand(ctx, agent.CommandRequest{
-		Command:               in.Command,
-		CWD:                   cwd,
-		Timeout:               timeout,
-		Sandbox:               ec.SandboxCommands && !isCrossWorkspace,
-		AllowOutsideWorkspace: isCrossWorkspace && ec.BypassPermissions,
-		OutputCap:             512 * 1024,
-		SpillDir:              ec.ScratchDir,
+		Command:                in.Command,
+		CWD:                    cwd,
+		Timeout:                timeout,
+		Sandbox:                ec.SandboxCommands,
+		SandboxExtraWriteRoots: extraSandboxWriteRoots,
+		AllowOutsideWorkspace:  isCrossWorkspace && ec.BypassPermissions,
+		OutputCap:              512 * 1024,
+		SpillDir:               ec.ScratchDir,
 	}, func(chunk []byte) {
 		if ec.OnStreamTail == nil || len(chunk) == 0 {
 			return
