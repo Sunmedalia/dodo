@@ -275,7 +275,6 @@ type WorkspaceCache struct {
 
 	treeMu       sync.RWMutex
 	trees        map[treeKey]*treeRecord
-	inFlightMu   sync.Mutex
 	inFlightTree map[treeKey]*treeInFlight
 
 	watchMu          sync.RWMutex
@@ -342,6 +341,7 @@ func (c *WorkspaceCache) Close() {
 	}
 	c.treeMu.Lock()
 	clear(c.trees)
+	clear(c.inFlightTree)
 	c.treeMu.Unlock()
 	for _, sh := range c.shards {
 		sh.mu.Lock()
@@ -608,9 +608,9 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 
 	// Singleflight deduplication across concurrent list_files / search_files / repo_map calls,
 	// even when a huge repository exceeds watch limits and skips persistent tree caching.
-	c.inFlightMu.Lock()
+	c.treeMu.Lock()
 	if inflight, ok := c.inFlightTree[tk]; ok {
-		c.inFlightMu.Unlock()
+		c.treeMu.Unlock()
 		select {
 		case <-inflight.done:
 			if inflight.err != nil {
@@ -626,7 +626,7 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 	}
 	inflight := &treeInFlight{done: make(chan struct{})}
 	c.inFlightTree[tk] = inflight
-	c.inFlightMu.Unlock()
+	c.treeMu.Unlock()
 
 	c.treeMisses.Add(1)
 	var startEpoch uint64
@@ -643,18 +643,20 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 			builtAt:      time.Now(),
 		}
 		inflight.rec = stored
-		if watched && len(files) <= maxCachedTreeEntries && w.Active() && w.TreeEpoch() == startEpoch {
-			c.treeMu.Lock()
-			c.trees[tk] = stored
-			c.treeMu.Unlock()
-		}
 	}
 	inflight.err = err
-	close(inflight.done)
 
-	c.inFlightMu.Lock()
-	delete(c.inFlightTree, tk)
-	c.inFlightMu.Unlock()
+	// Invalidation detaches an old scan. Its original waiters can still read
+	// the result, but it must not publish over or remove a newer scan.
+	c.treeMu.Lock()
+	if c.inFlightTree[tk] == inflight {
+		if err == nil && watched && len(files) <= maxCachedTreeEntries && w.Active() && w.TreeEpoch() == startEpoch {
+			c.trees[tk] = inflight.rec
+		}
+		delete(c.inFlightTree, tk)
+	}
+	c.treeMu.Unlock()
+	close(inflight.done)
 
 	return files, err
 }
@@ -867,6 +869,7 @@ func (c *WorkspaceCache) InvalidateAll() {
 
 	c.treeMu.Lock()
 	clear(c.trees)
+	clear(c.inFlightTree)
 	c.treeMu.Unlock()
 	for _, sh := range c.shards {
 		sh.mu.Lock()
@@ -876,9 +879,12 @@ func (c *WorkspaceCache) InvalidateAll() {
 }
 
 func (c *WorkspaceCache) invalidateTreesCovering(key string) {
+	covers := func(root string) bool {
+		return key == root || strings.HasPrefix(key, cacheKeyWithSep(root)) || strings.HasPrefix(root, cacheKeyWithSep(key))
+	}
 	c.watchMu.RLock()
 	for _, wr := range c.watchers {
-		if wr.watcher != nil && (key == wr.keyClean || strings.HasPrefix(key, wr.keySlash) || strings.HasPrefix(wr.keyClean, cacheKeyWithSep(key))) {
+		if wr.watcher != nil && covers(wr.keyClean) {
 			wr.watcher.BumpTreeEpoch()
 		}
 	}
@@ -886,8 +892,13 @@ func (c *WorkspaceCache) invalidateTreesCovering(key string) {
 
 	c.treeMu.Lock()
 	for tk := range c.trees {
-		if key == tk.rootKey || strings.HasPrefix(key, cacheKeyWithSep(tk.rootKey)) || strings.HasPrefix(tk.rootKey, cacheKeyWithSep(key)) {
+		if covers(tk.rootKey) {
 			delete(c.trees, tk)
+		}
+	}
+	for tk := range c.inFlightTree {
+		if covers(tk.rootKey) {
+			delete(c.inFlightTree, tk)
 		}
 	}
 	c.treeMu.Unlock()
