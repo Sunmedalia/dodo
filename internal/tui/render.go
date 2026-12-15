@@ -331,7 +331,7 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 		if hasTop {
 			// The lower header doubles as the resize handle. Draw behind its
 			// labels so the upper pane keeps its last row of content.
-			line := a.styles.Muted.Background(a.palette.Surface)
+			line := a.styles.Border.Background(a.palette.Surface)
 			if a.isDraggingHorizontalBorder(r.X, r.Y) {
 				line = a.styles.BorderFocus.Background(a.palette.Surface)
 			}

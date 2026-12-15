@@ -261,9 +261,16 @@ func TestStackedPaneDivider(t *testing.T) {
 			t.Fatalf("missing divider on %q", row)
 		}
 		x := displayWidth(row[:i]) + 2
+		if _, st, _ := scr.Get(x, d.Rect.Y); st != a.styles.Border.Background(a.palette.Surface) {
+			t.Fatalf("expected idle stacked divider style Border on Surface, got %v", st)
+		}
 		a.HandleEvent(tcell.NewEventMouse(x, d.Rect.Y, tcell.Button1, tcell.ModNone))
 		if a.dragDivider != d.Node {
 			t.Fatal("line did not start resize")
+		}
+		a.Draw()
+		if _, st, _ := scr.Get(x, d.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
+			t.Fatalf("expected dragged stacked divider style BorderFocus on Surface, got %v", st)
 		}
 		a.HandleEvent(tcell.NewEventMouse(x, d.Rect.Y, tcell.ButtonNone, tcell.ModNone))
 	}
