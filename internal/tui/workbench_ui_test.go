@@ -421,3 +421,149 @@ func TestSidebarDetectedAgentActivity(t *testing.T) {
 		}
 	}
 }
+
+func TestFocusedTiledPaneRoundedCorners(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	// Hide sidebar so the left pane sits flush against the left screen edge.
+	a.sidebarOpen = false
+	a.sidebarManual = true
+
+	leftPane := a.currentPane()
+	topRight, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bottomRight, err := a.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cell := func(x, y int) (string, tcell.Style) {
+		ch, st, _ := scr.Get(x, y)
+		if ch == "" {
+			ch = " "
+		}
+		return ch, st
+	}
+	checkCorners := func(name string, r core.Rect, wantTL, wantTR, wantBL, wantBR string) {
+		t.Helper()
+		tl, _ := cell(r.X, r.Y)
+		tr, _ := cell(r.X+r.W-1, r.Y)
+		bl, _ := cell(r.X, r.Y+r.H-1)
+		br, _ := cell(r.X+r.W-1, r.Y+r.H-1)
+		if tl != wantTL || tr != wantTR || bl != wantBL || br != wantBR {
+			t.Fatalf("%s corners = (%q, %q, %q, %q), want (%q, %q, %q, %q)",
+				name, tl, tr, bl, br, wantTL, wantTR, wantBL, wantBR)
+		}
+	}
+
+	// Bottom-right focused: left and top borders exist -> ╭, ╮, ╰; no bottom-right border.
+	a.focusPane(bottomRight.ID)
+	a.SyncFocusWithActivePane()
+	a.Draw()
+	checkCorners("bottomRight focused", bottomRight.Rect, "╭", "╮", "╰", " ")
+	checkCorners("topRight unfocused", topRight.Rect, "│", " ", "│", " ")
+	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
+		t.Fatalf("expected top-left corner style BorderFocus on Surface, got %v", st)
+	}
+	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y+bottomRight.Rect.H-1); st != a.styles.BorderFocus {
+		t.Fatalf("expected bottom-left corner style BorderFocus, got %v", st)
+	}
+
+	// ASCII fallback renders '+' at the same active border corners.
+	a.ascii = true
+	a.Draw()
+	checkCorners("bottomRight focused ASCII", bottomRight.Rect, "+", "+", "+", " ")
+	a.ascii = false
+
+	// Top-right focused: left and bottom borders exist -> ╭, ╰, ╯; no top-right border.
+	a.focusPane(topRight.ID)
+	a.SyncFocusWithActivePane()
+	a.Draw()
+	checkCorners("topRight focused", topRight.Rect, "╭", " ", "╰", "╯")
+	checkCorners("bottomRight unfocused", bottomRight.Rect, "│", " ", "│", " ")
+
+	// Left pane focused (no sidebar): only right border exists -> │ at TL, ╮ at TR, ╯ at BR.
+	a.focusPane(leftPane.ID)
+	a.SyncFocusWithActivePane()
+	a.Draw()
+	checkCorners("leftPane focused", leftPane.Rect, "│", "╮", " ", "╯")
+
+	// Zen mode (single borderless pane): keep │ focus marker and add no rounded corners.
+	a.zen = true
+	a.Draw()
+	checkCorners("zen single pane", leftPane.Rect, "│", " ", " ", " ")
+}
+
+func TestVerticalAndSidebarDividerDragHighlight(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	topRight, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bottomRight, err := a.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Draw()
+
+	// Find the vertical split divider (SplitHorizontal).
+	var vDiv *core.Divider
+	for i := range a.dividers {
+		if a.dividers[i].Axis == core.SplitHorizontal {
+			vDiv = &a.dividers[i]
+			break
+		}
+	}
+	if vDiv == nil {
+		t.Fatal("missing SplitHorizontal divider")
+	}
+	borderX := topRight.Rect.X
+	topMidY := topRight.Rect.Y + 2
+	botMidY := bottomRight.Rect.Y + 2
+
+	// Before drag: vertical border uses normal Border style.
+	if _, st, _ := scr.Get(borderX, topMidY); st != a.styles.Border {
+		t.Fatalf("expected idle vertical border style %v, got %v", a.styles.Border, st)
+	}
+
+	// Press on vertical divider: both stacked right panes highlight their shared vertical border.
+	a.HandleEvent(tcell.NewEventMouse(borderX, topMidY, tcell.Button1, tcell.ModNone))
+	if a.dragDivider != vDiv.Node {
+		t.Fatal("vertical border press did not start divider drag")
+	}
+	a.Draw()
+	if _, st, _ := scr.Get(borderX, topRight.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
+		t.Fatalf("expected top-right header border highlighted during vertical drag, got %v", st)
+	}
+	if _, st, _ := scr.Get(borderX, topMidY); st != a.styles.BorderFocus {
+		t.Fatalf("expected top-right vertical border highlighted during drag, got %v", st)
+	}
+	if _, st, _ := scr.Get(borderX, botMidY); st != a.styles.BorderFocus {
+		t.Fatalf("expected bottom-right vertical border highlighted during drag, got %v", st)
+	}
+
+	// Release restores normal Border style.
+	a.HandleEvent(tcell.NewEventMouse(borderX, topMidY, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if _, st, _ := scr.Get(borderX, topMidY); st != a.styles.Border {
+		t.Fatalf("expected vertical border style restored after release, got %v", st)
+	}
+
+	// Sidebar vertical border also highlights while dragged and restores on release.
+	sideX := a.canvasRect.X
+	sideY := a.canvasRect.Y + 2
+	a.HandleEvent(tcell.NewEventMouse(sideX, sideY, tcell.Button1, tcell.ModNone))
+	if !a.dragSidebar {
+		t.Fatal("sidebar border press did not start sidebar drag")
+	}
+	a.Draw()
+	if _, st, _ := scr.Get(sideX, sideY); st != a.styles.BorderFocus {
+		t.Fatalf("expected sidebar vertical border highlighted during drag, got %v", st)
+	}
+	a.HandleEvent(tcell.NewEventMouse(sideX, sideY, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if _, st, _ := scr.Get(sideX, sideY); st != a.styles.Border {
+		t.Fatalf("expected sidebar vertical border restored after release, got %v", st)
+	}
+}

@@ -897,8 +897,11 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 			sidebarDefaultWidth, sidebarDefaultWidth, app.sidebarRect, app.canvasRect, app.sidebarDivider)
 	}
 	// The pane's own left border is at canvasRect.X; no separate vertical workspace line exists to its left.
-	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" {
-		t.Fatalf("expected pane focus marker │ at x=%d, got %q", app.canvasRect.X, ch)
+	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "╭" {
+		t.Fatalf("expected pane focus corner ╭ at x=%d, got %q", app.canvasRect.X, ch)
+	}
+	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y+app.canvasRect.H-1); ch != "╰" {
+		t.Fatalf("expected pane focus corner ╰ at x=%d, got %q", app.canvasRect.X, ch)
 	}
 	if ch, _, _ := scr.Get(app.canvasRect.X-1, app.canvasRect.Y+2); ch != " " && ch != "" {
 		t.Fatalf("expected no separate workspace divider line left of pane border, got %q", ch)
@@ -915,8 +918,8 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 		t.Fatal("expected mouse press on leftmost pane border to start sidebar drag")
 	}
 	app.Draw()
-	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" {
-		t.Fatalf("expected focus marker │ preserved while dragging, got %q", ch)
+	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "╭" {
+		t.Fatalf("expected focus corner ╭ preserved while dragging, got %q", ch)
 	}
 	if ch, _, _ := scr.Get(app.canvasRect.X, divY); ch != "│" {
 		t.Fatalf("expected pane left border │ at drag column, got %q", ch)

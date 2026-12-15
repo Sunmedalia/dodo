@@ -314,18 +314,41 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 			badgeSt = a.styles.Warning.Bold(true)
 		}
 		a.fill(core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, a.styles.Surface)
-		if focused || dragHighlight {
-			a.put(r.X, r.Y, 1, g.v, bSt)
-		}
-		if r.X > a.canvasRect.X || a.sidebarRect.W > 0 {
-			if !focused && !dragHighlight {
-				a.put(r.X, r.Y, 1, g.v, a.styles.Border)
+		hasLeft := r.X > a.canvasRect.X || a.sidebarRect.W > 0
+		hasTop := stacked
+		hasRight := !a.inPopupRender && r.X+r.W < a.canvasRect.X+a.canvasRect.W
+		hasBottom := !a.inPopupRender && r.Y+r.H < a.canvasRect.Y+a.canvasRect.H
+		activeFrame := focused || dragHighlight
+		if hasLeft {
+			draggingLeft := a.dragSidebar && a.sidebarRect.W > 0 && r.X == a.canvasRect.X
+			if !draggingLeft && a.dragDivider != nil {
+				for _, d := range a.dividers {
+					if d.Node == a.dragDivider && d.Axis == core.SplitHorizontal && d.Rect.X+d.Rect.W-1 == r.X && r.Y >= d.Rect.Y && r.Y < d.Rect.Y+d.Rect.H {
+						draggingLeft = true
+						break
+					}
+				}
 			}
-			for y := r.Y + 1; y < r.Y+r.H; y++ {
-				a.put(r.X, y, 1, g.v, a.styles.Border)
+			leftSt := a.styles.Border
+			if draggingLeft {
+				leftSt = a.styles.BorderFocus
+			}
+			if !activeFrame {
+				topLeftSt := leftSt
+				if draggingLeft {
+					topLeftSt = leftSt.Background(a.palette.Surface)
+				}
+				a.put(r.X, r.Y, 1, g.v, topLeftSt)
+			}
+			endY := r.Y + r.H
+			if activeFrame {
+				endY-- // Bottom-left cell gets the rounded focus corner below.
+			}
+			for y := r.Y + 1; y < endY; y++ {
+				a.put(r.X, y, 1, g.v, leftSt)
 			}
 		}
-		if stacked {
+		if hasTop {
 			// The lower header doubles as the resize handle. Draw behind its
 			// labels so the upper pane keeps its last row of content.
 			line := a.styles.Muted.Background(a.palette.Surface)
@@ -338,6 +361,23 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 				}
 			}
 			a.putRepeat(r.X+1, r.Y, r.W-1-controlsW, g.h, line)
+		}
+		if activeFrame {
+			topCornerSt := bSt.Background(a.palette.Surface)
+			if hasLeft || hasTop {
+				a.put(r.X, r.Y, 1, g.tl, topCornerSt)
+			} else {
+				a.put(r.X, r.Y, 1, g.v, topCornerSt)
+			}
+			if hasTop || hasRight {
+				a.put(r.X+r.W-1, r.Y, 1, g.tr, topCornerSt)
+			}
+			if hasLeft || hasBottom {
+				a.put(r.X, r.Y+r.H-1, 1, g.bl, bSt)
+			}
+			if hasRight || hasBottom {
+				a.put(r.X+r.W-1, r.Y+r.H-1, 1, g.br, bSt)
+			}
 		}
 	} else {
 		// Floating panels retain an enclosing frame.

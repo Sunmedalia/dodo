@@ -763,7 +763,15 @@ func (m *mirrorScreen) Put(x, y int, str string, style tcell.Style) (string, int
 }
 
 func (m *mirrorScreen) Get(x, y int) (string, tcell.Style, int) {
-	if len(m.clients) == 0 || x < 0 || y < 0 || x >= m.viewW || y >= m.viewH {
+	if x < 0 || y < 0 || x >= m.viewW || y >= m.viewH {
+		return " ", tcell.StyleDefault, 1
+	}
+	idx := y*m.viewW + x
+	if idx >= 0 && idx < len(m.cells) {
+		c := m.cells[idx]
+		return c.str, c.style, int(c.width)
+	}
+	if len(m.clients) == 0 || m.clients[0].asyncRender {
 		return " ", tcell.StyleDefault, 1
 	}
 	return m.clients[0].screen.Get(x, y)
