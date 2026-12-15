@@ -289,10 +289,18 @@ func InspectPTY(ptyFd uintptr, shellPID int, shell, title string) Inspection {
 func DetectAgent(shellPID, fgPGID int, procs []ProcessInfo, title, shell string) (foreground, agentID, agentName string) {
 	shellIdle := shellPID > 0 && fgPGID > 0 && fgPGID == shellPID
 
-	// A directly launched CLI can itself be the foreground group leader.
-	// In that case only the leader's executable/argv is authoritative.
+	// Process enumeration order varies by OS. Prefer the foreground leader
+	// over helpers (including other agents) spawned in the same group.
 	for _, proc := range procs {
-		if shellIdle && proc.PID != shellPID {
+		if proc.PID == fgPGID && fgPGID > 0 {
+			if spec, ok := matchAgentProcess(proc); ok {
+				return spec.id, spec.id, spec.name
+			}
+			break
+		}
+	}
+	for _, proc := range procs {
+		if shellIdle || (fgPGID > 0 && proc.PID == fgPGID) {
 			continue
 		}
 		if spec, ok := matchAgentProcess(proc); ok {
@@ -615,7 +623,12 @@ func matchAgentToken(token string) (agentSpec, bool) {
 }
 
 func matchAgentTitle(title string) (agentSpec, bool) {
-	lower := strings.ToLower(title)
+	lower := strings.ToLower(strings.TrimSpace(title))
+	// Pi can include a provider or session name after its CLI title.
+	prefix, _, _ := strings.Cut(lower, " - ")
+	if prefix == "π" || prefix == "pi" || prefix == "pi agent" {
+		return matchAgentToken("pi")
+	}
 	for _, spec := range knownAgents {
 		for _, phrase := range spec.titles {
 			if containsWordPhrase(lower, phrase) {

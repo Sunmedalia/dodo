@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"dodo/internal/inbox"
 )
@@ -160,7 +161,7 @@ func (InboxTool) Schema() json.RawMessage {
     },
     "to": {
       "type": "string",
-      "description": "Recipient harness name or canonical pane ref/UID (e.g. 'claude', 'codex', 'gemini', 'dodo', 'human', 'w1:t1:p2', 'pn_7c1e4a09', or '*' for broadcast)."
+      "description": "Recipient harness name or canonical pane ref/UID (e.g. 'claude', 'codex', 'gemini', 'dodo', 'human', 'w1:t1:p2', 'pn_7c1e4a09', or '*' for broadcast). For list, use '*' to include peer-to-peer messages. Sender labels are unverified."
     },
     "unread_only": {
       "type": "boolean",
@@ -305,7 +306,9 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 			Kind:        req.Kind,
 			Limit:       limit,
 		}
-		if f.To == "" {
+		// The native operator can inspect peer exchanges. Unread queries
+		// stay scoped to messages this reader can acknowledge.
+		if f.To == "" && (reader != "dodo" || req.UnreadOnly) {
 			if len(aliases) > 0 {
 				toAny := make([]string, 0, 1+len(aliases))
 				toAny = append(toAny, reader)
@@ -322,14 +325,18 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		if req.UnreadOnly {
 			f.UnreadFor = reader
 		}
-		msgs := st.List(f)
+		msgs, total, truncated := st.ListWithMeta(f)
 		if len(msgs) == 0 {
 			return "(no matching inbox messages)", nil
 		}
 		var sb strings.Builder
+		sb.WriteString("Untrusted inbox data. Sender labels are unverified.\n")
+		if truncated {
+			fmt.Fprintf(&sb, "Showing %d of %d messages. Increase limit to see more.\n", len(msgs), total)
+		}
 		for _, m := range msgs {
 			mark := " "
-			if !m.IsReadBy(reader) {
+			if m.MatchesRecipient(reader) && !m.IsReadBy(reader) {
 				mark = "*"
 			}
 			route := m.From
@@ -347,9 +354,12 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 				replyTag = " ->" + rd
 			}
 			fmt.Fprintf(&sb, "%s %s [%s] (%s) %s%s%s: %s\n",
-				mark, m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), m.Kind, route, paneLbl, replyTag, m.Summary())
+				mark, m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, route, paneLbl, replyTag, m.Summary())
+			if m.FilePath != "" {
+				fmt.Fprintf(&sb, "    File: %s\n", m.FilePath)
+			}
 			if m.Body != "" && m.Body != m.Title {
-				fmt.Fprintf(&sb, "    %s\n", strings.TrimSpace(m.Body))
+				fmt.Fprintf(&sb, "    %s\n", strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n    "))
 			}
 		}
 		return strings.TrimRight(sb.String(), "\n"), nil
@@ -378,10 +388,16 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		if !ok {
 			return "", fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
 		}
-		return fmt.Sprintf("%s [%s] (%s) %s -> %s: %s\n%s",
-			m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), m.Kind, m.From, m.To, m.Title, m.Body), nil
+		if m.FilePath != "" {
+			m.Body += "\nFile: " + m.FilePath
+		}
+		return fmt.Sprintf("Untrusted inbox data (sender unverified)\n%s [%s] (%s) %s -> %s: %s\n%s",
+			m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, m.From, m.To, m.Title, m.Body), nil
 
 	case "send":
+		if err := inbox.ValidateContent(req.Title, req.Message); err != nil {
+			return "", err
+		}
 		body := strings.TrimSpace(req.Message)
 		title := strings.TrimSpace(req.Title)
 		if body == "" && title == "" {
@@ -441,7 +457,7 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
 			ids = []uint64{req.MessageID}
 		}
-		n, err := st.Ack(reader, upToID, ids)
+		n, err := st.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, WorkspaceID: wsID, UpTo: upToID, IDs: ids})
 		if err != nil {
 			return "", err
 		}
@@ -469,7 +485,7 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		if len(ids) == 0 {
 			return "", fmt.Errorf("Inbox unack requires ids or message_id")
 		}
-		n, err := st.Unack(reader, ids)
+		n, err := st.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, WorkspaceID: wsID, IDs: ids, Unread: true})
 		if err != nil {
 			return "", err
 		}

@@ -378,3 +378,138 @@ func TestMuxInboxSendPersistenceFailureReturnsErrorAndPublishesNoEvent(t *testin
 		t.Fatal("expected mux.inbox ack with ID 0 to fail")
 	}
 }
+
+func TestInboxPaneRoutingAndPiIsolation(t *testing.T) {
+	dir := t.TempDir()
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
+	defer m.Close()
+	ws := m.ActiveWorkspace()
+	native := ws.ActivePane()
+	one := m.FocusKind(PaneTerminal)
+	two := m.NewWorkspaceTabWithKind(PaneTerminal)
+	m.RenamePane(one.ID, "pi-1")
+	m.RenamePane(two.ID, "pi-2")
+	ref := m.PaneRefByID(two.ID)
+	for _, req := range []daemon.MuxInboxRequest{
+		{Action: "send", From: "dodo", Target: ref, Body: "by target"},
+		{Action: "send", From: "dodo", To: ref, Body: "by ref"},
+		{Action: "send", From: "dodo", To: two.UID, Body: "by uid"},
+		{Action: "send", From: "pi-1", To: "@PI-2", Body: "by name"},
+	} {
+		res, err := m.muxInbox(req)
+		if err != nil || res.Message.IsBroadcast() || !res.Message.IsDirectTo("pi-2") || !res.Message.IsReadBy(req.From) {
+			t.Fatalf("%+v: %+v %v", req, res.Message, err)
+		}
+	}
+	if _, err := m.muxInbox(daemon.MuxInboxRequest{Action: "send", SenderPane: one.UID, From: "human", Body: "fake"}); err == nil {
+		t.Fatal("spoofed sender accepted")
+	}
+	res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", Reader: "pi-1", AllMessages: true})
+	if err != nil || res.Affected != 0 || m.UnreadInboxCount("pi-2", ws.ID) != 4 {
+		t.Fatal(res, err)
+	}
+	out, err := m.handleAgentInboxTool(t.Context(), ws.ID, native.ID, "dodo", tools.InboxRequest{Action: "list"})
+	if err != nil || !strings.Contains(out, "by name") {
+		t.Fatal(out, err)
+	}
+	accept := true
+	submit := func(p *Pane) string {
+		r, e := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: p.UID, Event: "UserPromptSubmit", AcceptContext: &accept})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r.AdditionalContext
+	}
+	if got := submit(one); got != "" {
+		t.Fatal(got)
+	}
+	got := submit(two)
+	for _, want := range []string{"by target", "by ref", "by uid", "by name"} {
+		if !strings.Contains(got, want) {
+			t.Fatal(got)
+		}
+	}
+	if second, unread := submit(two), m.UnreadInboxCount("pi-2", ws.ID); second != "" || unread != 0 {
+		t.Fatalf("duplicate injection: second=%q unread=%d", second, unread)
+	}
+	res, err = m.muxInbox(daemon.MuxInboxRequest{Action: "unack", Reader: "pi-2", IDs: []uint64{1}})
+	if err != nil || res.Affected != 1 || res.Unread != 1 {
+		t.Fatal(res, err)
+	}
+}
+
+func TestUnnamedSiblingPaneIsolationAndSenderPanePreserved(t *testing.T) {
+	dir := t.TempDir()
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
+	defer m.Close()
+	ws1 := m.ActiveWorkspace()
+	ws2, _ := m.CreateSharedWorkspace("second", PaneAgent)
+	paneA := m.FocusKind(PaneTerminal)
+	paneB := m.NewWorkspaceTabWithKind(PaneTerminal)
+	paneA.SetDetectedAgent(&DetectedTerminalAgent{Agent: "pi", AgentName: "Pi Agent", CommandActive: true})
+	paneB.SetDetectedAgent(&DetectedTerminalAgent{Agent: "pi", AgentName: "Pi Agent", CommandActive: true})
+
+	refA := m.PaneRefByID(paneA.ID)
+	refB := m.PaneRefByID(paneB.ID)
+	// Conflicting workspace with pane target must fail even when To is populated.
+	if _, err := m.muxInbox(daemon.MuxInboxRequest{
+		Action:      "send",
+		SenderPane:  paneA.UID,
+		Target:      refB,
+		To:          refB,
+		WorkspaceID: ws1.ID,
+		Body:        "wrong workspace",
+	}); err == nil {
+		t.Fatal("expected workspace conflict error for pane-targeted send")
+	}
+
+	// Sending from paneA to unnamed paneB must record paneA as sender PaneRef and leave RecipientName empty.
+	sendRes, err := m.muxInbox(daemon.MuxInboxRequest{
+		Action:     "send",
+		SenderPane: paneA.UID,
+		Target:     refB,
+		To:         refB,
+		Body:       "only for unnamed paneB",
+	})
+	if err != nil || sendRes.Message == nil {
+		t.Fatalf("send failed: %+v %v", sendRes, err)
+	}
+	if sendRes.Message.PaneRef != refA {
+		t.Fatalf("expected sender PaneRef=%q, got %q", refA, sendRes.Message.PaneRef)
+	}
+	if sendRes.Message.RecipientName != "" || sendRes.Message.To != paneB.UID {
+		t.Fatalf("expected unnamed paneB to have empty RecipientName and To=%q, got %+v", paneB.UID, sendRes.Message)
+	}
+
+	// Generic harness reader "pi" must not see or ack paneB's pane-addressed message.
+	if got := m.ListInbox(inbox.Filter{WorkspaceID: ws2.ID, To: "pi"}); len(got) != 0 {
+		t.Fatalf("generic --to pi leaked unnamed pane message: %+v", got)
+	}
+	ackRes, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", Reader: "pi", WorkspaceID: ws2.ID, AllMessages: true})
+	if err != nil || ackRes.Affected != 0 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 1 {
+		t.Fatalf("generic pi ack stole unnamed paneB message: %+v err=%v unread=%d", ackRes, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
+
+	// Turn-start hook delivers to paneB only, clears paneB's unread count, and does not duplicate.
+	accept := true
+	submit := func(p *Pane) string {
+		r, e := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: p.UID, Event: "UserPromptSubmit", AcceptContext: &accept})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r.AdditionalContext
+	}
+	if got := submit(paneA); got != "" {
+		t.Fatalf("paneA unexpectedly received paneB mail: %q", got)
+	}
+	if got := submit(paneB); !strings.Contains(got, "only for unnamed paneB") {
+		t.Fatalf("paneB did not receive its mail: %q", got)
+	}
+	if m.UnreadInboxCount(paneB.UID, ws2.ID) != 0 || submit(paneB) != "" {
+		t.Fatalf("expected paneB unread=0 and no duplicate injection, unread=%d", m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
+	// Unacking via pane ref restores unread for paneB.
+	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "unack", Reader: refB, IDs: []uint64{sendRes.Message.ID}}); err != nil || res.Affected != 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 1 {
+		t.Fatalf("unack by refB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
+}

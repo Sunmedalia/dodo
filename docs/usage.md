@@ -48,7 +48,7 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 
 ![Agents 侧栏预览](images/sidebar-agents.svg)
 
-点击 Agents 底部的 **Find agent** 或按 `Ctrl+K` 搜索 **Jump to Agent**。搜索列表优先显示待审批和出错的任务，可按名称、工作区、分支或状态搜索。按 `Enter` 聚焦目标，隐藏面板会自动恢复。只识别到进程、没有明确状态的 CLI 显示为 `Unknown`。
+点击 Agents 底部的 **Find agent** 或按 `Ctrl+K` 搜索 **Jump to Agent**。搜索列表优先显示待审批和出错的任务，可按名称、工作区、分支或状态搜索。按 `Enter` 聚焦目标，隐藏面板会自动恢复。没有 hook 状态时，`Open` 表示 CLI 已打开，`Active` 表示近期有输出或进度，`Blocked` 表示检测到确认提示。这些提示不计入运行任务数。
 
 ![跨工作区切换 Agent 的模拟终端示例](images/agent-switcher.svg)
 
@@ -58,7 +58,7 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 
 **侧栏**显示工作区、分支和状态。工作区徽标优先提示待审批、错误、运行、未读完成及待审阅。进入侧栏后按 `j/k` 移动，选中工作区时显示关闭按钮，`Enter` 跳转，`Space` 展开或收起，`p` 切换面板列表，`Esc` 返回正文。
 
-**面板右上角**的 `◫` 向右分屏，`⊟` 向下分屏，`⤢` 放大面板。放大或进入专注模式后，点击高亮的 `⤢` 返回。空间不足时，点 `…`（ASCII 模式下为 `+`）打开布局菜单。关闭按钮 `×` 与布局按钮之间留有空隙。
+**面板右上角**的 `◫` 向右分屏，`⊟` 向下分屏，`□` 放大面板。放大或进入专注模式后，点击高亮的 `□` 返回。空间不足时，点 `…`（ASCII 模式下为 `+`）打开布局菜单。关闭按钮 `✕` 与布局按钮之间留有空隙。
 
 ![宽面板、放大、分屏和窄面板的按钮预览](images/pane-toolbar.svg)
 
@@ -134,6 +134,26 @@ Diff 正文不足 76 列时自动使用统一视图。宽度达到 40 列即可�
 **权限审批**：Agent 请求执行命令或写文件时，输入框上方出现审批卡片（多行展示详情，多条待审时显示 `1/N`）。输入框为空时按 `a` 允许一次、`A` 本会话总是允许、`r` 拒绝、`Esc` 取消。
 
 **对话滚动模式**：`[` / `]` 在工具分组与思考记录之间选择，`Space` 折叠 / 展开选中项（也可直接点击记录标题原地切换不跳屏），`t` 一键展开 / 折叠全部思考链，`j/k` 逐行，`Ctrl+D` / `Ctrl+U` 翻页，`g` 到顶、`G` 到底，`Esc` / `i` / `Enter` 回到输入框。
+
+### Inbox 协作
+
+每个项目共用一个 JSONL 文件。`-w 2` 选择工作区 2 的记录，`inbox path -w 2` 返回同一项目文件。内置 Dodo 的 Inbox 工具默认列出工作区内的对话，包括其他 Agent 之间的消息。`unread_only` 默认只查自己的收件箱。发送者名称仅供识别，不能作为授权依据。
+
+```sh
+dodo inbox send --to pi-2 --body-file handoff.md
+dodo inbox send -t w1:t2:p5 "请检查测试结果"
+dodo inbox unread --to pi-2 -w 1
+dodo inbox count --to pi-2 --json
+dodo inbox watch --to pi-2 --direct --kind message --json
+dodo inbox ack --reader pi-2 -w 1 --all
+dodo inbox unack --reader pi-2 -w 1 --all
+```
+
+`-t` 接受面板引用或 UID，在线投递时绑定目标面板。离线写入无法查询面板名称，优先用 `--to pi-2`。省略收件人会广播。`-` 和 `--stdin` 都从标准输入读取正文，`--file` 只附上已存在文件的路径。标题限 160 字节，正文限 4096 字节，超出会拒绝发送。
+
+`list` 默认显示最近 30 条，`--unread` 默认返回所有匹配的未读记录。用 `--since <消息 ID>` 增量查询。行首星号表示未读，时间使用 UTC。`ack` 和 `unack` 需要明确指定 `--reader` 和消息 ID、`--up-to` 或 `--all`。普通读者只更改自己的直达消息和广播，`human` 可以标记全部可见消息。批量删除默认整批校验，`delete --skip-invalid` 会列出跳过的 ID。
+
+运行 `dodo hook install pi` 后重新加载 Pi 扩展或重启 Pi。将不同面板命名为 `pi-1`、`pi-2` 可区分实例。扩展在 Dodo 面板内实时提示新消息，下一轮开始时读取最多五条未读直达消息。广播只提示。收到通知不会自动执行指令。
 
 ### Terminal
 

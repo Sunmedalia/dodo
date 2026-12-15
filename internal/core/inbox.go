@@ -34,6 +34,34 @@ func (m *WorkspaceManager) PostInbox(msg inbox.Message) inbox.Message {
 	return saved
 }
 
+// inboxPaneRecipientName returns a stable per-pane recipient identity for
+// pane-addressed messages. Unnamed terminal panes keep RecipientName empty so
+// generic harness readers (e.g. "pi") cannot read or ack a sibling pane's mail.
+func inboxPaneRecipientName(p *Pane) string {
+	if p.Kind == PaneAgent {
+		return "dodo"
+	}
+	if inbox.ValidIdentity(p.CustomTitle) {
+		return inbox.NormalizeRecipient(p.CustomTitle)
+	}
+	return ""
+}
+
+// inboxPaneName is called with the workspace lock held. Named terminal
+// instances (pi-1, pi-2) have independent mailboxes.
+func inboxPaneName(p *Pane) string {
+	if name := inboxPaneRecipientName(p); name != "" {
+		return name
+	}
+	if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
+		return inbox.NormalizeRecipient(det.Agent)
+	}
+	if ext := p.ExternalAgentStatus(); ext != nil && ext.Agent != "" {
+		return inbox.NormalizeRecipient(ext.Agent)
+	}
+	return ""
+}
+
 func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error) {
 	if m == nil || m.inbox == nil {
 		return msg, fmt.Errorf("shared inbox is unavailable")
@@ -64,6 +92,25 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 			notice = func(id string) error { return e.NotifyMessage(runID, target, id, msg.Kind) }
 		}
 	}
+	if inbox.IsPaneAddress(msg.To) {
+		m.mu.RLock()
+		ws, p, err := m.resolveTargetLocked(inbox.NormalizeRecipient(msg.To))
+		if err == nil && p != nil {
+			msg.WorkspaceID, msg.Workspace = ws.ID, ws.DisplayTitle()
+			msg.RecipientRef, msg.RecipientName = p.ScopeRef(ws.ID), inboxPaneRecipientName(p)
+			msg.To = p.UID
+			if msg.To == "" {
+				msg.To = msg.RecipientRef
+			}
+		}
+		m.mu.RUnlock()
+		if err != nil {
+			return msg, err
+		}
+		if p == nil {
+			return msg, fmt.Errorf("unknown inbox pane")
+		}
+	}
 	if msg.Workspace == "" && msg.WorkspaceID > 0 {
 		m.mu.RLock()
 		if ws := m.workspaceByIDLocked(msg.WorkspaceID); ws != nil {
@@ -91,7 +138,8 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 		detail += ":" + saved.Kind
 	}
 	m.publishEvent(daemon.MuxEvent{
-		Type:        "inbox.message",
+		Type:      "inbox.message",
+		InboxFrom: saved.From, InboxTo: saved.To, InboxKind: saved.Kind, InboxRecipient: saved.RecipientName, InboxRef: saved.RecipientRef, InboxID: saved.DisplayID(),
 		WorkspaceID: saved.WorkspaceID,
 		PaneID:      saved.PaneID,
 		PaneRef:     saved.PaneRef,
@@ -237,6 +285,9 @@ func (m *WorkspaceManager) handleAgentInboxTool(_ context.Context, wsID, paneID 
 		return "", fmt.Errorf("shared inbox is unavailable")
 	}
 	if req.Action == "send" {
+		if err := inbox.ValidateContent(req.Title, req.Message); err != nil {
+			return "", err
+		}
 		body := strings.TrimSpace(req.Message)
 		title := strings.TrimSpace(req.Title)
 		if body == "" && title == "" {
@@ -332,7 +383,18 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 	if action == "" {
 		action = "list"
 	}
+	if action == "scoped-ack" || action == "scoped-unack" {
+		action = strings.TrimPrefix(action, "scoped-")
+	}
 	switch action {
+	case "identity":
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		_, p, err := m.resolveTargetLocked(req.Target)
+		if err != nil || p == nil {
+			return daemon.MuxInboxResponse{}, invalidControl("unknown inbox pane")
+		}
+		return daemon.MuxInboxResponse{OK: true, Identity: inboxPaneName(p)}, nil
 	case "path":
 		return daemon.MuxInboxResponse{
 			OK:   true,
@@ -405,31 +467,32 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		} else if req.To != "" {
 			f.To = req.To
 		}
+		if reader == "" && req.To != "" && req.To != "*" {
+			reader = req.To
+		}
+		if reader == "" {
+			reader = "human"
+		}
 		if req.UnreadOnly {
-			if reader == "" {
-				if req.To != "" && req.To != "*" {
-					reader = req.To
-				} else {
-					reader = "human"
-				}
-			}
 			f.UnreadFor = reader
+			if req.To == "" && inbox.NormalizeRecipient(reader) != "human" {
+				f.To = reader
+			}
 		}
 		msgs, total, truncated := m.ListInboxWithMeta(f)
-		unreadReader := reader
-		if unreadReader == "" {
-			unreadReader = "human"
-		}
 		return daemon.MuxInboxResponse{
 			OK:        true,
 			Path:      m.InboxPath(),
 			Messages:  msgs,
 			Total:     total,
 			Truncated: truncated,
-			Unread:    m.UnreadInboxCount(unreadReader, wsID),
+			Unread:    m.UnreadInboxCount(reader, wsID),
 		}, nil
 
 	case "send":
+		if err := inbox.ValidateContent(req.Title, req.Body); err != nil {
+			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
+		}
 		body := strings.TrimSpace(req.Body)
 		title := strings.TrimSpace(req.Title)
 		if body == "" && title == "" {
@@ -445,7 +508,46 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		wsTitle := ""
 		paneID := 0
 		m.mu.RLock()
-		if strings.TrimSpace(req.Target) != "" {
+		if req.SenderPane != "" {
+			senderWS, sender, e := m.resolveTargetLocked(req.SenderPane)
+			if e != nil || sender == nil {
+				m.mu.RUnlock()
+				return daemon.MuxInboxResponse{}, invalidControl("invalid sender pane")
+			}
+			paneID = sender.ID
+			if wsID <= 0 && !inbox.IsPaneAddress(req.To) && req.Target == "" && senderWS != nil {
+				wsID = senderWS.ID
+				wsTitle = senderWS.DisplayTitle()
+			}
+			name := inboxPaneName(sender)
+			if name != "" {
+				if req.From != "" && inbox.NormalizeRecipient(req.From) != name {
+					m.mu.RUnlock()
+					return daemon.MuxInboxResponse{}, invalidControl("sender does not match pane identity")
+				}
+				req.From = name
+			} else if req.From == "" {
+				req.From = sender.UID
+			}
+		}
+		if req.To == "" && req.Target != "" {
+			ws, p, e := m.resolveTargetLocked(req.Target)
+			if e != nil || p == nil || (wsID > 0 && wsID != ws.ID) {
+				m.mu.RUnlock()
+				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
+			}
+			wsID = ws.ID
+			wsTitle = ws.DisplayTitle()
+			req.To = p.ScopeRef(ws.ID)
+		} else if inbox.IsPaneAddress(req.To) {
+			ws, p, e := m.resolveTargetLocked(inbox.NormalizeRecipient(req.To))
+			if e != nil || p == nil || (wsID > 0 && wsID != ws.ID) {
+				m.mu.RUnlock()
+				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
+			}
+			wsID = ws.ID
+			wsTitle = ws.DisplayTitle()
+		} else if req.SenderPane == "" && strings.TrimSpace(req.Target) != "" {
 			if ws, p, err := m.resolveTargetLocked(req.Target); err == nil && ws != nil {
 				if wsID <= 0 {
 					wsID = ws.ID
@@ -510,10 +612,10 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			Affected: 1,
 		}, nil
 
-	case "ack":
-		reader := strings.TrimSpace(req.Reader)
-		if reader == "" {
-			reader = "human"
+	case "ack", "unack":
+		reader := req.Reader
+		if !inbox.ValidIdentity(reader) {
+			return daemon.MuxInboxResponse{}, invalidControl("ack/unack requires a valid reader")
 		}
 		ids := append([]uint64(nil), req.IDs...)
 		if len(req.MessageRefs) > 0 {
@@ -541,52 +643,18 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
 			ids = []uint64{req.MessageID}
 		}
-		n, err := m.ackInboxErr(reader, upToID, ids)
-		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
+		if req.WorkspaceID < 0 || (req.AllMessages && (len(ids) > 0 || upToID > 0)) || (len(ids) > 0 && upToID > 0) {
+			return daemon.MuxInboxResponse{}, invalidControl("invalid inbox read scope")
 		}
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     m.InboxPath(),
-			Affected: n,
-			Unread:   m.UnreadInboxCount(reader, req.WorkspaceID),
-		}, nil
-
-	case "unack":
-		reader := strings.TrimSpace(req.Reader)
-		if reader == "" {
-			reader = "human"
+		if len(ids) == 0 && upToID == 0 && !req.AllMessages {
+			return daemon.MuxInboxResponse{}, invalidControl("specify IDs, --up-to or --all")
 		}
-		if m.inbox == nil {
-			return daemon.MuxInboxResponse{}, fmt.Errorf("shared inbox is unavailable")
-		}
-		ids := append([]uint64(nil), req.IDs...)
-		if len(req.MessageRefs) > 0 {
-			resolved, rerr := m.ResolveInboxIDs(req.MessageRefs)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			ids = append(ids, resolved...)
-		}
-		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
-			rid, rerr := m.ResolveInboxID(req.MessageRef)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			ids = []uint64{rid}
-		}
-		if len(ids) == 0 && req.MessageID > 0 {
-			ids = []uint64{req.MessageID}
-		}
-		if len(ids) == 0 {
-			return daemon.MuxInboxResponse{}, invalidControl("inbox unack requires at least one message id")
-		}
-		n, err := m.inbox.Unack(reader, ids)
-		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
-		}
+		n, err := m.inbox.SetRead(inbox.ReadChange{Reader: reader, UpTo: upToID, IDs: ids, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: true})
 		if n > 0 {
 			m.emitChange()
+		}
+		if err != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
 		}
 		return daemon.MuxInboxResponse{
 			OK:       true,
@@ -596,6 +664,16 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		}, nil
 
 	case "delete":
+		if req.SkipInvalid {
+			n, skipped, err := m.inbox.DeleteAvailable(req.MessageRefs)
+			if err != nil {
+				return daemon.MuxInboxResponse{}, inboxControlErr(err)
+			}
+			if n > 0 {
+				m.emitChange()
+			}
+			return daemon.MuxInboxResponse{OK: true, Path: m.InboxPath(), Affected: n, Skipped: skipped}, nil
+		}
 		ids := append([]uint64(nil), req.IDs...)
 		if len(req.MessageRefs) > 0 {
 			resolved, rerr := m.ResolveInboxIDs(req.MessageRefs)

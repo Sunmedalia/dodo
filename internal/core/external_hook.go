@@ -541,6 +541,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	paneID := p.ID
 	paneRef := PaneRef(wsID, tabID, paneID)
 	paneUID := p.UID
+	instance := inbox.NormalizeRecipient(p.CustomTitle)
 	review := ws.Review
 	cfg := m.cfg
 
@@ -719,26 +720,53 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		acceptCtx = *req.AcceptContext
 	}
 	if cls.InjectContext && acceptCtx && resp.Decision == "" && m.inbox != nil && agentName != "" && agentName != "external" {
+		reader := agentName
 		aliases := []string{agentName}
+		if inbox.ValidIdentity(instance) && strings.HasPrefix(instance, agentName+"-") {
+			reader = instance
+			aliases = append(aliases, instance)
+		}
 		if paneRef != "" {
 			aliases = append(aliases, paneRef)
 		}
 		if paneUID != "" {
 			aliases = append(aliases, paneUID)
 		}
-		directUnread := m.inbox.List(inbox.Filter{
+		paneAddr := paneUID
+		if paneAddr == "" {
+			paneAddr = paneRef
+		}
+		candidates := m.inbox.List(inbox.Filter{
 			WorkspaceID: wsID,
 			DirectToAny: aliases,
-			UnreadFor:   agentName,
-			Limit:       5,
+			UnreadFor:   reader,
 		})
-		if len(directUnread) > 0 {
-			resp.AdditionalContext = inbox.FormatDirectContext(agentName, directUnread)
-			ids := make([]uint64, len(directUnread))
-			for i, msg := range directUnread {
-				ids[i] = msg.ID
+		directUnread := make([]inbox.Message, 0, min(len(candidates), 5))
+		for _, msg := range candidates {
+			if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" && msg.IsReadBy(paneAddr) {
+				continue
 			}
-			_, _ = m.inbox.MarkInjected(agentName, ids)
+			directUnread = append(directUnread, msg)
+		}
+		if len(directUnread) > 5 {
+			directUnread = directUnread[len(directUnread)-5:]
+		}
+		if len(directUnread) > 0 {
+			resp.AdditionalContext = inbox.FormatDirectContext(reader, directUnread)
+			var readerIDs, paneIDs []uint64
+			for _, msg := range directUnread {
+				if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" {
+					paneIDs = append(paneIDs, msg.ID)
+				} else {
+					readerIDs = append(readerIDs, msg.ID)
+				}
+			}
+			if len(readerIDs) > 0 {
+				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, IDs: readerIDs, Injected: true, WorkspaceID: wsID})
+			}
+			if len(paneIDs) > 0 {
+				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: paneAddr, Aliases: aliases, IDs: paneIDs, Injected: true, WorkspaceID: wsID})
+			}
 		}
 	}
 

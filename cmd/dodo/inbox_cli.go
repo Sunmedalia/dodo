@@ -26,7 +26,7 @@ func runInboxCLI(args []string) (int, error) {
 func runInboxCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	globals, args = peelInboxGlobals(globals, args)
 	if len(args) == 0 {
-		return inboxCmdList(globals, nil, env)
+		return inboxCmdList(globals, nil, env, false)
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
 	subArgs := args[1:]
@@ -44,16 +44,20 @@ func runInboxCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 	case "help", "-h", "--help":
 		printInboxHelp(env.Stdout)
 		return 0, nil
+	case "unread":
+		return inboxCmdList(globals, append(subArgs, "--unread"), env, false)
+	case "count", "status":
+		return inboxCmdList(globals, subArgs, env, true)
 	case "list", "ls", "read":
-		return inboxCmdList(globals, subArgs, env)
+		return inboxCmdList(globals, subArgs, env, false)
 	case "get", "show":
 		return inboxCmdGet(globals, subArgs, env)
 	case "send", "post", "push":
 		return inboxCmdSend(globals, subArgs, env)
 	case "ack", "mark-read":
-		return inboxCmdAck(globals, subArgs, env)
+		return inboxCmdMark(globals, subArgs, env, false)
 	case "unack", "mark-unread":
-		return inboxCmdUnack(globals, subArgs, env)
+		return inboxCmdMark(globals, subArgs, env, true)
 	case "delete", "del", "rm":
 		return inboxCmdDelete(globals, subArgs, env)
 	case "watch", "tail", "follow":
@@ -64,7 +68,7 @@ func runInboxCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return inboxCmdPath(globals, subArgs, env)
 	default:
 		if strings.HasPrefix(sub, "-") {
-			return inboxCmdList(globals, args, env)
+			return inboxCmdList(globals, args, env, false)
 		}
 		return 1, fmt.Errorf("unknown inbox subcommand %q (run 'dodo inbox help')", sub)
 	}
@@ -168,7 +172,7 @@ func peelInboxGlobals(g muxGlobalOpts, args []string) (muxGlobalOpts, []string) 
 func isInboxSubcommandWord(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "help",
-		"list", "ls", "read",
+		"list", "ls", "read", "count", "unread", "status",
 		"get", "show",
 		"send", "post", "push",
 		"ack", "mark-read",
@@ -192,7 +196,7 @@ func isInboxSubcommand(s string) bool {
 func inboxFlagTakesValue(flagTok string) bool {
 	switch strings.TrimLeft(flagTok, "-") {
 	case "inbox-file", "from", "to", "kind", "reader", "since", "limit",
-		"workspace", "w", "title", "file", "reply-to", "up-to", "timeout",
+		"workspace", "w", "title", "body-file", "file", "reply-to", "up-to", "timeout",
 		"config", "daemon", "socket", "dir", "t", "target":
 		return true
 	}
@@ -232,10 +236,21 @@ Commands:
   list (ls, read)    List messages in the shared inbox (online via daemon, or offline JSONL fallback)
   get (show)         Fetch a single message by ID (e.g. msg_a7f3c91e4b2d or legacy 1)
   send (post)        Post a message to the shared inbox (broadcast "*" or direct "@claude", "@codex", etc.)
-  ack                Mark messages as read for a reader (--reader human|claude|codex|dodo, accepts msg_... or 1)
-  unack              Mark specific message ID(s) unread for a reader
-  delete (rm)        Delete specific message(s) by ID (e.g. msg_a7f3c91e4b2d)
-  watch              Stream incoming inbox.message events live from the Dodo daemon
+  unread             List unread messages (same filters as list)
+  count, status      Count unread messages matching list filters
+  ack, unack         Require --reader NAME and IDs, --up-to ID or --all. Use -w ID for workspace.
+  delete (rm)        Delete IDs atomically, or use --skip-invalid for partial success
+  watch              Stream live events [--to NAME] [--direct] [--from NAME] [--kind KIND] [-w ID]
+
+Filters and input:
+  list [--all | -w ID] [--to NAME] [--direct] [--reader NAME] [--unread]
+       [--from NAME] [--kind KIND] [--since ID] [--limit N] [--json]
+  * marks unread. Blank means read. Dates are UTC. Default limit 30 (unread: all).
+  send [--from NAME] [--to NAME | -t PANE] [--title TITLE] [--file PATH]
+       [TEXT | - | --stdin | --body-file PATH] (title 160 bytes, body 4096 bytes)
+  Sender labels are not authenticated. Use --reader human only for the operator.
+  One JSONL file per project. -w scopes records within it.
+
   clear              Clear inbox messages (current workspace or --all)
   path               Print the persistent JSONL inbox file path ($DODO_INBOX_FILE)
 
@@ -286,9 +301,17 @@ func callMuxInbox(g muxGlobalOpts, req daemon.MuxInboxRequest) (daemon.MuxInboxR
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// Old daemons silently ignore workspace and recipient limits on bulk
+	// mutations. Use distinct actions so unsupported requests fail closed.
+	if req.Action == "ack" || req.Action == "unack" {
+		req.Action = "scoped-" + req.Action
+	}
 	var resp daemon.MuxInboxResponse
 	if err := daemon.Control(ctx, d.SocketPath, daemon.ActionMuxInbox, req, &resp); err != nil {
 		var ce *daemon.ControlError
+		if strings.HasPrefix(req.Action, "scoped-") && strings.Contains(err.Error(), "unknown inbox action") {
+			return daemon.MuxInboxResponse{}, true, errors.New("restart this project's Dodo daemon to enable recipient-scoped ack/unack")
+		}
 		if errors.As(err, &ce) || explicitDaemon {
 			return daemon.MuxInboxResponse{}, true, err
 		}
@@ -315,7 +338,7 @@ func parseInboxFlags(fs *flag.FlagSet, args []string, out io.Writer) ([]string, 
 	return pos, false, err
 }
 
-func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly bool) (int, error) {
 	fs := flag.NewFlagSet("inbox list", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	bindCommonMuxFlags(fs, &g)
@@ -339,6 +362,18 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	} else if helped {
 		return 0, nil
 	}
+	if countOnly {
+		*unread = true
+	}
+	if *direct && *to == "" {
+		return 1, errors.New("--direct requires --to")
+	}
+	if *reader == "" && *to != "" && *to != "*" {
+		*reader = *to
+	}
+	if *unread && *reader != "" && inbox.NormalizeRecipient(*reader) != "human" && *to == "" {
+		*to = *reader
+	}
 	var sinceID uint64
 	var sinceRef string
 	if raw := strings.TrimSpace(*sinceRaw); raw != "" && raw != "0" {
@@ -357,6 +392,9 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	})
 	if *limit < 0 || (limitExplicit && *limit <= 0) {
 		return 1, fmt.Errorf("invalid --limit %d: must be >= 1", *limit)
+	}
+	if *unread && !limitExplicit {
+		*limit = 0
 	}
 	wsID := resolveWorkspaceIDFlag(*wsFlag, *wsShort)
 	if *allWS {
@@ -440,6 +478,13 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 
+	if countOnly {
+		if g.JSON {
+			return 0, json.NewEncoder(env.Stdout).Encode(map[string]any{"unread": resp.Total})
+		}
+		fmt.Fprintln(env.Stdout, resp.Total)
+		return 0, nil
+	}
 	if g.JSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
@@ -457,9 +502,13 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			checkReader = "human"
 		}
 	}
+	if resp.Truncated && resp.Total > len(resp.Messages) {
+		fmt.Fprintf(env.Stdout, "(showing %d of %d messages; use --limit to see more)\n", len(resp.Messages), resp.Total)
+	}
 	for _, m := range resp.Messages {
+		m.Sanitize()
 		mark := " "
-		if !m.IsReadBy(checkReader) {
+		if (inbox.NormalizeRecipient(checkReader) == "human" || m.MatchesRecipient(checkReader)) && !m.IsReadBy(checkReader) {
 			mark = "*"
 		}
 		route := m.From
@@ -479,13 +528,13 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			replyTag = " ->" + rd
 		}
 		fmt.Fprintf(env.Stdout, "%s %-16s %s  [%-16s%s] (%s)%s  %s\n",
-			mark, m.DisplayID(), m.Timestamp.Local().Format("15:04:05"), route, paneLbl, m.Kind, replyTag, m.Summary())
+			mark, m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), route, paneLbl, m.Kind, replyTag, m.Summary())
+		if m.FilePath != "" {
+			fmt.Fprintf(env.Stdout, "        File: %s\n", m.FilePath)
+		}
 		if m.Body != "" && m.Body != m.Title {
 			fmt.Fprintf(env.Stdout, "        %s\n", strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n        "))
 		}
-	}
-	if resp.Truncated && resp.Total > len(resp.Messages) {
-		fmt.Fprintf(env.Stdout, "(showing %d of %d messages; use --limit to see more)\n", len(resp.Messages), resp.Total)
 	}
 	return 0, nil
 }
@@ -497,7 +546,9 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindTargetMuxFlag(fs, &g)
 
 	from := fs.String("from", "", "sender harness/agent name (e.g. claude, codex, dodo, human)")
-	to := fs.String("to", "*", "recipient (* for broadcast, or agent name like claude/codex)")
+	stdin := fs.Bool("stdin", false, "read message from stdin")
+	bodyFile := fs.String("body-file", "", "read message from a UTF-8 text file")
+	to := fs.String("to", "", "recipient (* for broadcast, or agent name like claude/codex)")
 	kind := fs.String("kind", "message", "message kind (message|hook|permission|error|done|alert)")
 	title := fs.String("title", "", "optional concise headline")
 	attach := fs.String("file", "", "optional related file path")
@@ -513,10 +564,63 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if helped {
 		return 0, nil
 	}
-	body := strings.TrimSpace(strings.Join(pos, " "))
-	if body == "" && env.Stdin != nil && !isTerminalReader(env.Stdin) {
-		if b, readErr := io.ReadAll(io.LimitReader(env.Stdin, 64*1024)); readErr == nil {
-			body = strings.TrimSpace(string(b))
+	if g.Target != "" && *to != "" {
+		return 1, errors.New("use either -t or --to")
+	}
+	if g.Target != "" && !inbox.IsPaneAddress(g.Target) {
+		return 1, errors.New("inbox -t requires a pane ref or UID")
+	}
+	if g.Target != "" {
+		*to = g.Target
+	}
+	if *to == "" {
+		*to = "*"
+	}
+	if !inbox.ValidIdentity(*to) && *to != "*" {
+		return 1, fmt.Errorf("invalid recipient %q", *to)
+	}
+	if *from != "" && !inbox.ValidIdentity(*from) {
+		return 1, fmt.Errorf("invalid sender %q", *from)
+	}
+	if (*stdin && *bodyFile != "") || ((*stdin || *bodyFile != "") && len(pos) > 0) {
+		return 1, errors.New("choose one of text, -, --stdin or --body-file")
+	}
+	body := strings.Join(pos, " ")
+	var input io.Reader
+	if *bodyFile != "" {
+		f, e := os.Open(*bodyFile)
+		if e != nil {
+			return 1, e
+		}
+		defer f.Close()
+		input = f
+	} else if *stdin || (len(pos) == 1 && body == "-") || (len(pos) == 0 && env.Stdin != nil && !isTerminalReader(env.Stdin)) {
+		if env.Stdin == nil {
+			return 1, errors.New("stdin unavailable")
+		}
+		input = env.Stdin
+	}
+	if input != nil {
+		b, e := io.ReadAll(io.LimitReader(input, 4097))
+		if e != nil {
+			return 1, e
+		}
+		body = string(b)
+	}
+	if err := inbox.ValidateContent(*title, body); err != nil {
+		return 1, err
+	}
+	body = strings.TrimSpace(body)
+	if *attach != "" {
+		if inbox.HasUnsafeText(*attach) {
+			return 1, errors.New("invalid control character in file path")
+		}
+		info, e := os.Stat(*attach)
+		if e != nil {
+			return 1, e
+		}
+		if !info.Mode().IsRegular() {
+			return 1, errors.New("--file requires a regular file")
 		}
 	}
 	if body == "" && strings.TrimSpace(*title) == "" {
@@ -527,9 +631,10 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, kerr
 	}
 	*kind = validKind
+	senderPane := firstString(os.Getenv("DODO_PANE_UID"), os.Getenv("DODO_PANE_REF"))
 	sender := strings.TrimSpace(*from)
-	if sender == "" {
-		sender = "cli"
+	if sender == "" && senderPane == "" {
+		sender = firstString(os.Getenv("DODO_WORKER_ID"), "cli")
 	}
 	var replyTo uint64
 	var replyToRef string
@@ -541,11 +646,29 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		replyToRef = code
 		replyTo = num
 	}
-	wsID := resolveWorkspaceIDFlag(*wsFlag, *wsShort)
+	wsExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "w" || f.Name == "workspace" {
+			wsExplicit = true
+		}
+	})
+	var wsID int
+	if wsExplicit {
+		if *wsFlag < 0 || *wsShort < 0 {
+			return 1, errors.New("invalid workspace ID")
+		}
+		wsID = *wsFlag
+		if wsID == 0 {
+			wsID = *wsShort
+		}
+	} else if !inbox.IsPaneAddress(*to) {
+		wsID = resolveWorkspaceIDFlag(0, 0)
+	}
 
 	req := daemon.MuxInboxRequest{
 		Action:      "send",
-		Target:      firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID")),
+		SenderPane:  senderPane,
+		Target:      g.Target,
 		WorkspaceID: wsID,
 		From:        sender,
 		To:          *to,
@@ -571,6 +694,9 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		st, err := inbox.Open(path, inbox.DefaultMaxMessages)
 		if err != nil {
 			return 1, err
+		}
+		if sender == "" {
+			sender = firstString(os.Getenv("DODO_WORKER_ID"), senderPane, "cli")
 		}
 		t := strings.TrimSpace(*title)
 		if t == "" {
@@ -607,20 +733,28 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 0, enc.Encode(resp)
 	}
 	if resp.Message != nil {
+		resp.Message.Sanitize()
 		fmt.Fprintf(env.Stdout, "Posted inbox %s (%s -> %s): %s\n",
 			resp.Message.DisplayID(), resp.Message.From, resp.Message.To, resp.Message.Summary())
 	}
 	return 0, nil
 }
 
-func inboxCmdAck(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
-	fs := flag.NewFlagSet("inbox ack", flag.ContinueOnError)
+func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (int, error) {
+	action := "ack"
+	if unread {
+		action = "unack"
+	}
+	fs := flag.NewFlagSet("inbox "+action, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	bindCommonMuxFlags(fs, &g)
 
-	reader := fs.String("reader", "human", "reader identity (human|claude|codex|gemini|dodo)")
-	upToRaw := fs.String("up-to", "", "mark all messages up to and including this message ID as read (e.g. msg_a7f3c91e4b2d or numeric)")
-	all := fs.Bool("all", false, "mark all messages as read for reader")
+	reader := fs.String("reader", "", "required harness, numbered instance or addressed recipient")
+	ws := fs.Int("workspace", 0, "workspace ID (0 for all workspaces)")
+	short := fs.Int("w", 0, "workspace ID (0 for all workspaces)")
+	allWS := fs.Bool("all-workspaces", false, "apply across all workspaces (overrides $DODO_WORKSPACE_ID)")
+	upToRaw := fs.String("up-to", "", "change visible messages up to and including this message ID (e.g. msg_a7f3c91e4b2d or numeric)")
+	all := fs.Bool("all", false, "change all visible messages for reader")
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
 
 	pos, helped, err := parseInboxFlags(fs, args, env.Stdout)
@@ -631,9 +765,13 @@ func inboxCmdAck(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 0, nil
 	}
 	upToExplicit := false
+	wsExplicit := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "up-to" {
 			upToExplicit = true
+		}
+		if f.Name == "w" || f.Name == "workspace" {
+			wsExplicit = true
 		}
 	})
 	var upToID uint64
@@ -666,11 +804,39 @@ func inboxCmdAck(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 	if !*all && upToID == 0 && upToRef == "" && len(ids) == 0 && len(refs) == 0 {
-		*all = true
+		return 1, fmt.Errorf("inbox %s requires IDs, --up-to or --all", action)
 	}
 
+	if !inbox.ValidIdentity(*reader) {
+		return 1, errors.New("ack/unack requires an explicit valid --reader")
+	}
+	if *ws < 0 || *short < 0 {
+		return 1, errors.New("invalid workspace ID")
+	}
+	if *allWS && (*ws > 0 || *short > 0) {
+		return 1, errors.New("cannot combine --all-workspaces with -w/--workspace")
+	}
+	if (*all && (upToExplicit || len(pos) > 0)) || (upToExplicit && len(pos) > 0) {
+		return 1, errors.New("choose only one of IDs, --up-to or --all")
+	}
+	var wsID int
+	switch {
+	case *allWS:
+		wsID = 0
+	case wsExplicit:
+		wsID = *ws
+		if wsID == 0 {
+			wsID = *short
+		}
+	case len(ids) > 0 || len(refs) > 0:
+		// Explicit message IDs already identify their target records; do not
+		// silently drop cross-workspace IDs via inherited $DODO_WORKSPACE_ID.
+		wsID = 0
+	default:
+		wsID = resolveWorkspaceIDFlag(0, 0)
+	}
 	req := daemon.MuxInboxRequest{
-		Action:      "ack",
+		Action: action, AllMessages: *all, WorkspaceID: wsID,
 		Reader:      *reader,
 		UpToID:      upToID,
 		UpToRef:     upToRef,
@@ -708,7 +874,7 @@ func inboxCmdAck(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			}
 			allIDs = append(allIDs, resolved...)
 		}
-		n, err := st.Ack(*reader, effUpToID, allIDs)
+		n, err := st.SetRead(inbox.ReadChange{Reader: *reader, IDs: allIDs, UpTo: effUpToID, WorkspaceID: wsID, Unread: unread, RequireKnown: true})
 		if err != nil {
 			return 1, err
 		}
@@ -716,13 +882,17 @@ func inboxCmdAck(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			OK:       true,
 			Path:     path,
 			Affected: n,
-			Unread:   st.UnreadCount(*reader, 0),
+			Unread:   st.UnreadCount(*reader, wsID),
 		}
 	}
 	if g.JSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
 		return 0, enc.Encode(resp)
+	}
+	if unread {
+		fmt.Fprintf(env.Stdout, "Marked %d message(s) unread for %s (%d unread)\n", resp.Affected, *reader, resp.Unread)
+		return 0, nil
 	}
 	fmt.Fprintf(env.Stdout, "Marked %d message(s) read for %s (%d remaining unread)\n", resp.Affected, *reader, resp.Unread)
 	return 0, nil
@@ -788,9 +958,13 @@ func inboxCmdGet(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if m == nil {
 		return 1, fmt.Errorf("inbox message %s not found", pos[0])
 	}
-	fmt.Fprintf(env.Stdout, "%s  %s  [%s -> %s] (%s)\n", m.DisplayID(), m.Timestamp.Local().Format("2006-01-02 15:04:05"), m.From, m.To, m.Kind)
+	m.Sanitize()
+	fmt.Fprintf(env.Stdout, "%s  %s  [%s -> %s] (%s)\n", m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.From, m.To, m.Kind)
 	if rd := m.ReplyDisplayID(); rd != "" {
 		fmt.Fprintf(env.Stdout, "Reply-To: %s\n", rd)
+	}
+	if m.FilePath != "" {
+		fmt.Fprintf(env.Stdout, "File: %s\n", m.FilePath)
 	}
 	if m.Title != "" {
 		fmt.Fprintf(env.Stdout, "Title: %s\n", m.Title)
@@ -801,77 +975,9 @@ func inboxCmdGet(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	return 0, nil
 }
 
-func inboxCmdUnack(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
-	fs := flag.NewFlagSet("inbox unack", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	bindCommonMuxFlags(fs, &g)
-	reader := fs.String("reader", "human", "reader identity (human|claude|codex|gemini|dodo)")
-	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
-
-	pos, helped, err := parseInboxFlags(fs, args, env.Stdout)
-	if err != nil {
-		return 1, err
-	}
-	if helped {
-		return 0, nil
-	}
-	if len(pos) == 0 {
-		return 1, errors.New("usage: dodo inbox unack [--reader <name>] <message-id...>")
-	}
-	var ids []uint64
-	var refs []string
-	for _, p := range pos {
-		code, n, parseErr := inbox.ParseMessageRef(p)
-		if parseErr != nil {
-			return 1, parseErr
-		}
-		if code != "" {
-			refs = append(refs, code)
-		} else {
-			ids = append(ids, n)
-		}
-	}
-	req := daemon.MuxInboxRequest{Action: "unack", Reader: *reader, IDs: ids, MessageRefs: refs}
-	var resp daemon.MuxInboxResponse
-	if *fileOverride == "" {
-		if r, handled, err := callMuxInbox(g, req); handled {
-			if err != nil {
-				return 1, err
-			}
-			resp = r
-		}
-	}
-	if !resp.OK {
-		path := resolveOfflineInboxPath(g.ConfigPath, g.Dir, *fileOverride)
-		st, err := inbox.Open(path, inbox.DefaultMaxMessages)
-		if err != nil {
-			return 1, err
-		}
-		allIDs := append([]uint64(nil), ids...)
-		if len(refs) > 0 {
-			resolved, rerr := st.ResolveIDs(refs)
-			if rerr != nil {
-				return 1, rerr
-			}
-			allIDs = append(allIDs, resolved...)
-		}
-		n, err := st.Unack(*reader, allIDs)
-		if err != nil {
-			return 1, err
-		}
-		resp = daemon.MuxInboxResponse{OK: true, Path: path, Affected: n, Unread: st.UnreadCount(*reader, 0)}
-	}
-	if g.JSON {
-		enc := json.NewEncoder(env.Stdout)
-		enc.SetIndent("", "  ")
-		return 0, enc.Encode(resp)
-	}
-	fmt.Fprintf(env.Stdout, "Marked %d message(s) unread for %s (%d unread)\n", resp.Affected, *reader, resp.Unread)
-	return 0, nil
-}
-
 func inboxCmdDelete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("inbox delete", flag.ContinueOnError)
+	skip := fs.Bool("skip-invalid", false, "skip invalid or missing message IDs")
 	fs.SetOutput(io.Discard)
 	bindCommonMuxFlags(fs, &g)
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
@@ -886,20 +992,7 @@ func inboxCmdDelete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo inbox delete <message-id...> (e.g. msg_a7f3c91e4b2d)")
 	}
-	var ids []uint64
-	var refs []string
-	for _, p := range pos {
-		code, n, parseErr := inbox.ParseMessageRef(p)
-		if parseErr != nil {
-			return 1, parseErr
-		}
-		if code != "" {
-			refs = append(refs, code)
-		} else {
-			ids = append(ids, n)
-		}
-	}
-	req := daemon.MuxInboxRequest{Action: "delete", IDs: ids, MessageRefs: refs}
+	req := daemon.MuxInboxRequest{Action: "delete", MessageRefs: pos, SkipInvalid: *skip}
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
 		if r, handled, err := callMuxInbox(g, req); handled {
@@ -915,24 +1008,29 @@ func inboxCmdDelete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		if err != nil {
 			return 1, err
 		}
-		allIDs := append([]uint64(nil), ids...)
-		if len(refs) > 0 {
-			resolved, rerr := st.ResolveIDs(refs)
-			if rerr != nil {
-				return 1, rerr
+		var n int
+		var skipped []string
+		if *skip {
+			n, skipped, err = st.DeleteAvailable(pos)
+		} else {
+			ids, e := st.ResolveIDs(pos)
+			if e != nil {
+				return 1, e
 			}
-			allIDs = append(allIDs, resolved...)
+			n, err = st.Delete(ids)
 		}
-		n, err := st.Delete(allIDs)
 		if err != nil {
 			return 1, err
 		}
-		resp = daemon.MuxInboxResponse{OK: true, Path: path, Affected: n}
+		resp = daemon.MuxInboxResponse{OK: true, Path: path, Affected: n, Skipped: skipped}
 	}
 	if g.JSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
 		return 0, enc.Encode(resp)
+	}
+	if len(resp.Skipped) > 0 {
+		fmt.Fprintf(env.Stdout, "Skipped %q\n", resp.Skipped)
 	}
 	fmt.Fprintf(env.Stdout, "Deleted %d inbox message(s)\n", resp.Affected)
 	return 0, nil
@@ -1016,6 +1114,8 @@ func inboxCmdClear(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 func inboxCmdPath(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("inbox path", flag.ContinueOnError)
+	fs.Int("w", 0, "all workspaces share the project inbox file")
+	fs.Int("workspace", 0, "all workspaces share the project inbox file")
 	fs.SetOutput(io.Discard)
 	bindCommonMuxFlags(fs, &g)
 	if _, helped, err := parseInboxFlags(fs, args, env.Stdout); err != nil {
@@ -1039,6 +1139,13 @@ func inboxCmdPath(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("inbox watch", flag.ContinueOnError)
+	pane := fs.Bool("for-pane", false, "also match this Dodo pane and its named instance")
+	to := fs.String("to", "", "recipient including broadcasts")
+	from := fs.String("from", "", "sender")
+	kind := fs.String("kind", "", "message kind")
+	direct := fs.Bool("direct", false, "direct messages only")
+	ws := fs.Int("workspace", 0, "workspace ID")
+	short := fs.Int("w", 0, "workspace ID")
 	fs.SetOutput(io.Discard)
 	bindCommonMuxFlags(fs, &g)
 	if _, helped, err := parseInboxFlags(fs, args, env.Stdout); err != nil {
@@ -1046,9 +1153,24 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	} else if helped {
 		return 0, nil
 	}
+	if *direct && *to == "" {
+		return 1, errors.New("--direct requires --to")
+	}
+	wsID := resolveWorkspaceIDFlag(*ws, *short)
 	d, err := resolveMuxDaemon(g)
 	if err != nil {
 		return 1, err
+	}
+	uid, ref, instance := "", "", ""
+	if *pane {
+		uid = inbox.NormalizeRecipient(os.Getenv("DODO_PANE_UID"))
+		ref = inbox.NormalizeRecipient(os.Getenv("DODO_PANE_REF"))
+		if uid == "" && ref == "" {
+			return 1, errors.New("--for-pane requires Dodo pane environment")
+		}
+		if r, _, e := callMuxInbox(g, daemon.MuxInboxRequest{Action: "identity", Target: firstString(uid, ref)}); e == nil {
+			instance = r.Identity
+		}
 	}
 	ctx := context.Background()
 	subReq := daemon.MuxSubscribeRequest{
@@ -1056,32 +1178,50 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		Types: []string{"inbox.message"},
 	}
 	err = daemon.Subscribe(ctx, d.SocketPath, subReq, func(raw json.RawMessage) error {
+		var ev daemon.MuxEvent
+		if json.Unmarshal(raw, &ev) != nil || ev.Type != "inbox.message" {
+			return nil
+		}
+		msg, ok := matchWatchEvent(ev, wsID, *pane, uid, ref, instance, *to, *from, *kind, *direct)
+		if !ok {
+			return nil
+		}
 		if g.JSON {
 			fmt.Fprintln(env.Stdout, string(raw))
 			return nil
 		}
-		var ev daemon.MuxEvent
-		if json.Unmarshal(raw, &ev) == nil {
-			ts := time.UnixMilli(ev.TimestampMs).Local().Format("15:04:05")
-			loc := ev.PaneRef
-			if loc == "" && ev.PaneID > 0 {
-				if ev.WorkspaceID > 0 {
-					loc = fmt.Sprintf("w%d:p%d", ev.WorkspaceID, ev.PaneID)
-				} else {
-					loc = fmt.Sprintf("p%d", ev.PaneID)
-				}
+		ev.PaneRef, ev.Detail, ev.Text = msg.PaneRef, msg.Event, msg.Title
+		if f, ok := env.Stdout.(*os.File); ok && isTerminalReader(f) && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" {
+			color := "36"
+			switch msg.Kind {
+			case "permission", "blocked", "alert":
+				color = "33"
+			case "error", "worker_failed":
+				color = "31"
+			case "done", "worker_done":
+				color = "32"
 			}
-			if loc == "" {
-				loc = ev.WorkspaceRef
-				if loc == "" && ev.WorkspaceID > 0 {
-					loc = fmt.Sprintf("w%d", ev.WorkspaceID)
-				}
-			}
-			if loc != "" {
-				fmt.Fprintf(env.Stdout, "%s  [%s] %s  %s\n", ts, loc, ev.Detail, ev.Text)
+			ev.Detail = "\x1b[" + color + "m" + ev.Detail + "\x1b[0m"
+		}
+		ts := time.UnixMilli(ev.TimestampMs).UTC().Format(time.RFC3339)
+		loc := ev.PaneRef
+		if loc == "" && ev.PaneID > 0 {
+			if ev.WorkspaceID > 0 {
+				loc = fmt.Sprintf("w%d:p%d", ev.WorkspaceID, ev.PaneID)
 			} else {
-				fmt.Fprintf(env.Stdout, "%s  %s  %s\n", ts, ev.Detail, ev.Text)
+				loc = fmt.Sprintf("p%d", ev.PaneID)
 			}
+		}
+		if loc == "" {
+			loc = ev.WorkspaceRef
+			if loc == "" && ev.WorkspaceID > 0 {
+				loc = fmt.Sprintf("w%d", ev.WorkspaceID)
+			}
+		}
+		if loc != "" {
+			fmt.Fprintf(env.Stdout, "%s  [%s] %s  %s\n", ts, loc, ev.Detail, ev.Text)
+		} else {
+			fmt.Fprintf(env.Stdout, "%s  %s  %s\n", ts, ev.Detail, ev.Text)
 		}
 		return nil
 	})
@@ -1089,4 +1229,31 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	return 0, nil
+}
+
+func matchWatchEvent(ev daemon.MuxEvent, wsID int, pane bool, uid, ref, instance, to, from, kind string, direct bool) (inbox.Message, bool) {
+	if wsID > 0 && ev.WorkspaceID > 0 && ev.WorkspaceID != wsID {
+		return inbox.Message{}, false
+	}
+	msg := inbox.Message{From: ev.InboxFrom, To: ev.InboxTo, Kind: ev.InboxKind, RecipientName: ev.InboxRecipient, RecipientRef: ev.InboxRef, Title: ev.Text, Event: ev.Detail, PaneRef: ev.PaneRef}
+	if msg.Kind == "" {
+		if i := strings.LastIndex(ev.Detail, ":"); i >= 0 {
+			msg.Kind = ev.Detail[i+1:]
+			msg.From, msg.To, _ = strings.Cut(ev.Detail[:i], "->")
+		}
+	}
+	msg.Sanitize()
+	match := to == "" || msg.MatchesRecipient(to)
+	if pane && !msg.IsBroadcast() {
+		match = (instance != "" && msg.IsDirectTo(instance)) || (to != "" && msg.IsDirectTo(to))
+		if inbox.IsPaneAddress(msg.To) {
+			toNorm := inbox.NormalizeRecipient(msg.To)
+			refNorm := inbox.NormalizeRecipient(msg.RecipientRef)
+			match = (uid != "" && toNorm == uid) || (ref != "" && (toNorm == ref || refNorm == ref))
+		}
+	}
+	if !match || (direct && msg.IsBroadcast()) || (from != "" && inbox.NormalizeRecipient(msg.From) != inbox.NormalizeRecipient(from)) || (kind != "" && !strings.EqualFold(msg.Kind, kind)) {
+		return inbox.Message{}, false
+	}
+	return msg, true
 }

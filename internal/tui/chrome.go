@@ -509,7 +509,11 @@ func (a *App) paneStatusBadge(state string, rowSt tcell.Style) (string, tcell.St
 		return uni
 	}
 	switch state {
-	case "permission":
+	case "open", "detected":
+		return pick("◇", "-"), rowSt.Foreground(a.palette.Muted)
+	case "active":
+		return pick("◆", "+"), rowSt.Foreground(a.palette.Info)
+	case "permission", "blocked":
 		return pick("⚠", "!"), rowSt.Foreground(a.palette.Warning).Bold(true)
 	case "running":
 		return pick("●", "*"), rowSt.Foreground(a.palette.Info).Bold(true)

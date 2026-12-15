@@ -162,7 +162,7 @@ func TestAgentSwitcherOmitsShellAndRestoresHidden(t *testing.T) {
 	a.openAgentSwitcher("")
 	for _, item := range a.modal.Visible {
 		if item.Label == "Codex" {
-			if item.Badge != "Unknown" || !strings.Contains(item.Detail, "hidden") {
+			if item.Badge != "Open" || !strings.Contains(item.Detail, "hidden") {
 				t.Fatalf("missing status or hidden hint: %+v", item)
 			}
 			item.Action()
@@ -397,5 +397,27 @@ func TestReviewBadgeMatchesCurrentWorkspace(t *testing.T) {
 	clickText(t, a, scr, a.bottomBarRect.Y, "Δ1")
 	if a.currentPane().Kind != core.PaneDiff || a.currentWorkspace() != first {
 		t.Fatal("change badge opened the wrong diff")
+	}
+}
+
+func TestSidebarDetectedAgentActivity(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	term := a.mgr.FocusKind(core.PaneTerminal)
+	a.setSidebarAgents(true)
+	for _, tc := range []struct {
+		running      bool
+		glyph, label string
+	}{{false, "◇", "Open"}, {true, "◆", "Active"}} {
+		term.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "pi", AgentName: "Pi Agent", CommandActive: true, Running: tc.running})
+		a.Draw()
+		found := false
+		for _, line := range strings.Split(screenText(scr), "\n") {
+			if strings.Contains(line, tc.glyph+"  Pi Agent") && strings.Contains(line, tc.label) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing Pi status %s:\n%s", tc.label, screenText(scr))
+		}
 	}
 }

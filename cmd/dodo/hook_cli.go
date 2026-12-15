@@ -563,6 +563,12 @@ func hookCmdInstall(args []string, env muxCLIEnv) (int, error) {
 	dryRun := fs.Bool("dry-run", false, "print resulting file without writing")
 
 	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(env.Stdout, "Usage: dodo hook install <claude|gemini|codex|cursor|agy|pi|opencode> [options]")
+		fs.SetOutput(env.Stdout)
+		fs.PrintDefaults()
+		return 0, nil
+	}
 	if err != nil {
 		return 1, err
 	}
@@ -750,7 +756,7 @@ func hookCmdStatus(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			case st.Hooked:
 				state = "hooked"
 			case st.Detected:
-				state = "detected"
+				state = "not installed"
 			}
 			fmt.Fprintf(env.Stdout, "  %-10s %-14s (%s)\n", st.ID, state, st.SettingsPath)
 			for _, issue := range st.HookIssues {

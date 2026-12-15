@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -206,7 +207,7 @@ func TestInboxCLIAckZeroRejectedAndAckAllStillWorks(t *testing.T) {
 	// `dodo inbox ack --all` still marks all messages read.
 	out.Reset()
 	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
-		"ack", "--inbox-file", inboxFile, "--all",
+		"ack", "--inbox-file", inboxFile, "--reader", "human", "--all",
 	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 2 message(s)") {
 		t.Fatalf("expected ack --all to mark 2 messages, got code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -410,13 +411,13 @@ func TestRound3CLIBugFixes(t *testing.T) {
 	}
 	out.Reset()
 	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
-		"ack", "--inbox-file", inboxFile, "--all",
+		"ack", "--inbox-file", inboxFile, "--reader", "human", "--all",
 	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
 		t.Fatalf("first ack --all failed: code=%d err=%v", code, err)
 	}
 	out.Reset()
 	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
-		"ack", "--inbox-file", inboxFile, "--all",
+		"ack", "--inbox-file", inboxFile, "--reader", "human", "--all",
 	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
 		t.Fatalf("second ack --all failed: code=%d err=%v", code, err)
 	}
@@ -623,5 +624,90 @@ func TestInboxCLIGeneratedMessageIDsEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(out.Bytes(), &afterTypo)
 	if len(afterTypo.Messages) < 2 {
 		t.Fatalf("expected messages preserved after rejected typo command, got %d", len(afterTypo.Messages))
+	}
+}
+
+func TestInboxScopedMarksAndInput(t *testing.T) {
+	for _, k := range []string{"DODO_PANE_UID", "DODO_PANE_REF", "DODO_WORKSPACE_ID", "DODO_WORKER_ID"} {
+		t.Setenv(k, "")
+	}
+	file := filepath.Join(t.TempDir(), "inbox.jsonl")
+	run := func(ok bool, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, append([]string{"--inbox-file", file}, args...), muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("hello\nworld")})
+		if (err == nil && code == 0) != ok {
+			t.Fatalf("%q: %v %s", args, err, out.String())
+		}
+		return out.String()
+	}
+	run(true, "send", "-w", "1", "--to", "pi-1", "--title", "ANSI\x1b[31mRED", "-")
+	run(true, "send", "-w", "2", "--to", "pi-1", "--stdin")
+	run(true, "send", "-w", "1", "--to", "pi-2", "private")
+	run(true, "send", "-w", "1", "shared")
+	run(false, "ack", "--reader", "pi-1")
+	run(false, "ack", "--all")
+	run(false, "ack", "--reader", "not-a-harness", "--all")
+	run(false, "ack", "--reader", "../../etc/passwd", "--all")
+	run(false, "send", "--from", "bad\nfake", "message")
+	run(false, "send", strings.Repeat("a", 4097))
+	run(false, "send", "--title", strings.Repeat("a", 161))
+	run(false, "send", "--file", file+".missing", "x")
+	if got := run(true, "unread", "--reader", "pi-1", "-w", "1"); strings.Contains(got, "private") || strings.Contains(got, "\x1b") || !strings.Contains(got, "world") {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"count", "--to", "pi-1", "-w", "1"}, "2\n"},
+		{[]string{"ack", "--reader", "pi-1", "-w", "1", "--all"}, "Marked 2"},
+		{[]string{"count", "--to", "pi-1"}, "1\n"},
+		{[]string{"unack", "--reader", "pi-1", "1"}, "Marked 1"},
+		{[]string{"unack", "--reader", "pi-1", "--all"}, "Marked 1"},
+		{[]string{"delete", "--skip-invalid", "1", "bad", "999"}, "Deleted 1"},
+	} {
+		if got := run(true, tc.args...); !strings.Contains(got, tc.want) {
+			t.Fatal(tc.args, got)
+		}
+	}
+
+	// List --reader pi-1 without --to must not mark pi-2's private message as unread (*).
+	listOut := run(true, "list", "--all", "--reader", "pi-1")
+	for _, line := range strings.Split(listOut, "\n") {
+		if strings.Contains(line, "private") && strings.HasPrefix(line, "*") {
+			t.Fatalf("pi-2 private message should not be starred for pi-1: %q", line)
+		}
+	}
+
+	// Explicit message IDs and --all-workspaces must work even when $DODO_WORKSPACE_ID=1 is set.
+	t.Setenv("DODO_WORKSPACE_ID", "1")
+	if got := run(true, "ack", "--reader", "pi-1", "2"); !strings.Contains(got, "Marked 1") {
+		t.Fatalf("explicit cross-workspace ack ID should not be blocked by DODO_WORKSPACE_ID=1: %s", got)
+	}
+	if got := run(true, "unack", "--reader", "pi-1", "--all-workspaces", "--all"); !strings.Contains(got, "Marked 1") {
+		t.Fatalf("--all-workspaces should override DODO_WORKSPACE_ID=1: %s", got)
+	}
+
+	// Oversized multi-byte UTF-8 body file must report byte limit, not UTF-8 error.
+	bigUTF8 := filepath.Join(t.TempDir(), "big.txt")
+	if err := os.WriteFile(bigUTF8, []byte(strings.Repeat("中", 2000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{"--inbox-file", file, "send", "--body-file", bigUTF8}, muxCLIEnv{Stdout: &errOut, Stderr: &errOut}); code == 0 || err == nil || !strings.Contains(err.Error(), "exceeds 4096 bytes") {
+		t.Fatalf("expected size limit error for oversized UTF-8 file, got code=%d err=%v", code, err)
+	}
+
+	// --file must reject bidi/control characters.
+	run(false, "send", "--file", "/tmp/bad\u202ename.txt", "x")
+
+	// watch --for-pane with only DODO_PANE_REF set must still match events whose InboxTo was normalized to pn_...
+	ev := daemon.MuxEvent{Type: "inbox.message", WorkspaceID: 1, InboxFrom: "dodo", InboxTo: "pn_abc123", InboxRef: "w1:t2:p5", InboxKind: "message", Text: "hi"}
+	if _, ok := matchWatchEvent(ev, 1, true, "", "w1:t2:p5", "pi", "pi", "", "", false); !ok {
+		t.Fatal("expected matchWatchEvent to match DODO_PANE_REF via InboxRef")
+	}
+	if _, ok := matchWatchEvent(ev, 1, true, "", "w1:t1:p1", "pi", "pi", "", "", false); ok {
+		t.Fatal("expected matchWatchEvent not to match sibling pane ref")
 	}
 }
