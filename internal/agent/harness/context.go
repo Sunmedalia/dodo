@@ -161,7 +161,7 @@ Core Operating Rules:
    - Prefer MultiEdit for several exact replacements in one previously Read file. Edits run in order and save once if all match.
    - If Edit reports the file changed or old_string was not found, Read the file again before retrying.
 3. After editing, verify with Bash (build/tests/linters) when possible.
-4. Use update_plan for multi-step work, keeping one step in_progress at a time.
+4. For multi-step work, use update_plan to keep the user's progress checklist live: call it when starting (first step in_progress, rest pending), call it again immediately at every step transition (mark finished steps completed and the next step in_progress — batch update_plan alongside the next step's tool call so it adds no extra round-trip), and mark all steps completed before your final reply. Never wait until the end to mark completed steps all at once.
 5. When a listed Skill applies to the task, call load_skill(name=...) first and follow its instructions; when external MCP tools/resources are needed, call mcp_tool_search first to discover and activate matching MCP tools on demand.
 6. Delegate broad read-only codebase exploration or review to spawn_subagent when helpful so your main context stays focused.
 7. Respect security boundaries: never attempt to escape the workspace root or modify .git internals.`)
@@ -209,8 +209,21 @@ Core Operating Rules:
 	}
 }
 
+const planReminderPrefix = "[Dodo plan]"
+
+func stripPlanSyncReminder(text string) string {
+	if idx := strings.LastIndex(text, "\n\n"+planReminderPrefix); idx >= 0 && !strings.Contains(text[idx+2:], "\n") {
+		return text[:idx]
+	}
+	if strings.HasPrefix(text, planReminderPrefix) && !strings.Contains(text, "\n") {
+		return ""
+	}
+	return text
+}
+
 func prunedResult(p llm.ContentPart, prior []llm.Message) string {
-	preview := safeUTF8Prefix(p.Text, 240)
+	body := stripPlanSyncReminder(p.Text)
+	preview := safeUTF8Prefix(body, 240)
 	var hint string
 	switch p.ToolName {
 	case "Read", "Edit", "MultiEdit", "Write":
@@ -233,20 +246,20 @@ func prunedResult(p llm.ContentPart, prior []llm.Message) string {
 			}
 		}
 	case "Bash":
-		preview = safeUTF8Prefix(p.Text, 120) + "\n...\n" + safeUTF8Suffix(p.Text, 360)
+		preview = safeUTF8Prefix(body, 120) + "\n...\n" + safeUTF8Suffix(body, 360)
 	case "Grep", "Glob":
-		preview = safeUTF8Prefix(p.Text, 320) + "\n...\n" + safeUTF8Suffix(p.Text, 100)
+		preview = safeUTF8Prefix(body, 320) + "\n...\n" + safeUTF8Suffix(body, 100)
 	case "spawn_subagent":
 		var result SubagentResult
-		if json.Unmarshal([]byte(p.Text), &result) == nil {
+		if json.Unmarshal([]byte(body), &result) == nil {
 			preview = result.Status + " " + result.StopReason + "\n" + safeUTF8Prefix(result.Report, 360)
 		}
 	default:
 		if p.IsError {
-			preview += "\n" + safeUTF8Suffix(p.Text, 160)
+			preview += "\n" + safeUTF8Suffix(body, 160)
 		}
 	}
-	return fmt.Sprintf("%s\n... [pruned %s output: %d bytes total, sha256=%x %s]", preview, p.ToolName, len(p.Text), sha256.Sum256([]byte(p.Text)), hint)
+	return fmt.Sprintf("%s\n... [pruned %s output: %d bytes total, sha256=%x %s]", preview, p.ToolName, len(body), sha256.Sum256([]byte(body)), hint)
 }
 
 // MicroCompactUpTo applies pressure-gated non-destructive pruning on a copy of

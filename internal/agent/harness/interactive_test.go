@@ -111,3 +111,187 @@ func TestQueuedReferencesResolvedAtDelivery(t *testing.T) {
 		t.Fatal(order)
 	}
 }
+
+func TestPlanSyncReminderOnStaleToolBatch(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("hello\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var events []Event
+	p := &funcProvider{fn: func(i int, req llm.StreamRequest) (string, []llm.ContentPart) {
+		switch i {
+		case 0:
+			return "", []llm.ContentPart{
+				toolCall("p1", "update_plan", `{"entries":[{"content":"Inspect files","status":"in_progress"},{"content":"Edit code","status":"pending"},{"content":"Verify","status":"pending"}]}`),
+			}
+		case 1:
+			// Immediately after update_plan, no duplicate [Dodo plan] reminder should be appended.
+			lastTool := req.Messages[len(req.Messages)-1]
+			if strings.Contains(lastTool.Parts[len(lastTool.Parts)-1].Text, "[Dodo plan]") {
+				t.Fatalf("unexpected reminder right after update_plan: %q", lastTool.Parts[len(lastTool.Parts)-1].Text)
+			}
+			// Run a regular tool without updating the plan.
+			return "", []llm.ContentPart{
+				toolCall("r1", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 2:
+			// After a non-plan tool batch with an incomplete plan, tool_result must remind the model.
+			lastTool := req.Messages[len(req.Messages)-1]
+			got := lastTool.Parts[len(lastTool.Parts)-1].Text
+			if !strings.Contains(got, "[Dodo plan] Active progress: 0/3 completed") ||
+				!strings.Contains(got, `"Inspect files"`) || !strings.Contains(got, `"Edit code"`) {
+				t.Fatalf("expected [Dodo plan] reminder in tool_result, got: %q", got)
+			}
+			// Model responds by batching update_plan (step 1 completed, step 2 in_progress) with Read.
+			return "", []llm.ContentPart{
+				toolCall("p2", "update_plan", `{"entries":[{"content":"Inspect files","status":"completed"},{"content":"Edit code","status":"in_progress"},{"content":"Verify","status":"pending"}]}`),
+				toolCall("r2", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 3:
+			// Batch included update_plan, so no reminder should be appended to r2.
+			lastTool := req.Messages[len(req.Messages)-1]
+			if strings.Contains(lastTool.Parts[len(lastTool.Parts)-1].Text, "[Dodo plan]") {
+				t.Fatalf("unexpected reminder when batch updated plan: %q", lastTool.Parts[len(lastTool.Parts)-1].Text)
+			}
+			// Complete all steps.
+			return "", []llm.ContentPart{
+				toolCall("p3", "update_plan", `{"entries":[{"content":"Inspect files","status":"completed"},{"content":"Edit code","status":"completed"},{"content":"Verify","status":"completed"}]}`),
+			}
+		case 4:
+			// Once all steps are completed, further tool calls must NOT get a reminder.
+			return "", []llm.ContentPart{
+				toolCall("r3", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 5:
+			lastTool := req.Messages[len(req.Messages)-1]
+			if strings.Contains(lastTool.Parts[len(lastTool.Parts)-1].Text, "[Dodo plan]") {
+				t.Fatalf("unexpected reminder after all plan steps completed: %q", lastTool.Parts[len(lastTool.Parts)-1].Text)
+			}
+			return "all done", nil
+		default:
+			t.Fatalf("unexpected llm call %d", i)
+			return "", nil
+		}
+	}}
+	s, err := NewSession(Options{
+		Interactive:   true,
+		Provider:      p,
+		ProviderID:    "mock",
+		Model:         "demo",
+		SessionDir:    t.TempDir(),
+		CheckpointDir: t.TempDir(),
+		Host:          agent.NewLocalHostEnv(root, false, true),
+		Config:        config.DefaultNativeAgentConfig(),
+		OnEvent:       func(e Event) { events = append(events, e) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if _, err := s.Prompt(context.Background(), "work", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var planUpdates int
+	for _, ev := range events {
+		if ev.Kind == EventPlanUpdate {
+			planUpdates++
+		}
+		// Reminder must only go to the model's tool_result, never pollute EventToolDone in the UI.
+		if ev.Kind == EventToolDone && strings.Contains(ev.Text, "[Dodo plan]") {
+			t.Fatalf("plan reminder leaked into EventToolDone UI text: %q", ev.Text)
+		}
+	}
+	if planUpdates != 3 {
+		t.Fatalf("expected 3 incremental EventPlanUpdate events, got %d", planUpdates)
+	}
+}
+
+func TestPlanSyncReminderThrottlingErrorsAndPruning(t *testing.T) {
+	// 1. Pruned results must strip trailing [Dodo plan] so JSON & command tails stay intact.
+	subJSON := `{"status":"completed","stopReason":"end_turn","report":"found root cause in handler.go"}`
+	subPruned := prunedResult(llm.ContentPart{
+		Type:     "tool_result",
+		ToolName: "spawn_subagent",
+		Text:     subJSON + "\n\n" + planReminderPrefix + " Active progress: 0/2 completed.",
+	}, nil)
+	if !strings.Contains(subPruned, "completed end_turn\nfound root cause in handler.go") {
+		t.Fatalf("expected spawn_subagent JSON parsed cleanly despite plan reminder, got: %q", subPruned)
+	}
+	bashPruned := prunedResult(llm.ContentPart{
+		Type:     "tool_result",
+		ToolName: "Bash",
+		Text:     strings.Repeat("build line\n", 40) + "REAL_TEST_TAIL_MARKER\n\n" + planReminderPrefix + " Active progress: 0/2 completed.",
+	}, nil)
+	if !strings.Contains(bashPruned, "REAL_TEST_TAIL_MARKER") || strings.Contains(bashPruned, planReminderPrefix) {
+		t.Fatalf("expected Bash pruned tail to preserve real command tail, got: %q", bashPruned)
+	}
+	midFile := "header\n\n" + planReminderPrefix + " literal text inside file\nTRAILING_FILE_CONTENT"
+	if got := stripPlanSyncReminder(midFile); got != midFile {
+		t.Fatalf("stripPlanSyncReminder must not strip mid-file occurrences, got: %q", got)
+	}
+
+	// 2. Failed-only batches do not nudge, and consecutive stale non-edit batches throttle every 2 rounds.
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("hello\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &funcProvider{fn: func(i int, req llm.StreamRequest) (string, []llm.ContentPart) {
+		switch i {
+		case 0:
+			return "", []llm.ContentPart{
+				toolCall("p1", "update_plan", `{"entries":[{"content":"Read","status":"in_progress"},{"content":"Edit","status":"pending"}]}`),
+			}
+		case 1:
+			// Failed-only tool batch: must NOT trigger reminder.
+			return "", []llm.ContentPart{
+				toolCall("bad", "Read", `{"file_path":"missing.txt"}`),
+			}
+		case 2:
+			last := req.Messages[len(req.Messages)-1].Parts[0].Text
+			if strings.Contains(last, planReminderPrefix) {
+				t.Fatalf("failed-only batch should not receive plan reminder: %q", last)
+			}
+			// Stale round 1 (success): SHOULD remind.
+			return "", []llm.ContentPart{
+				toolCall("r1", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 3:
+			last := req.Messages[len(req.Messages)-1].Parts[0].Text
+			if !strings.Contains(last, planReminderPrefix) {
+				t.Fatalf("stale round 1 should receive plan reminder: %q", last)
+			}
+			// Stale round 2 (read-only): throttled, should NOT spam reminder.
+			return "", []llm.ContentPart{
+				toolCall("r2", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 4:
+			last := req.Messages[len(req.Messages)-1].Parts[0].Text
+			if strings.Contains(last, planReminderPrefix) {
+				t.Fatalf("stale round 2 without edit should be throttled: %q", last)
+			}
+			return "done", nil
+		default:
+			t.Fatalf("unexpected llm call %d", i)
+			return "", nil
+		}
+	}}
+	s, err := NewSession(Options{
+		Interactive:   true,
+		Provider:      p,
+		ProviderID:    "mock",
+		Model:         "demo",
+		SessionDir:    t.TempDir(),
+		CheckpointDir: t.TempDir(),
+		Host:          agent.NewLocalHostEnv(root, false, true),
+		Config:        config.DefaultNativeAgentConfig(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Prompt(context.Background(), "work", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}

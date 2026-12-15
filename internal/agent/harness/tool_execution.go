@@ -44,6 +44,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 	durations := make([]time.Duration, len(calls))
 	skipped := make([]bool, len(calls))
 	bypass := strings.EqualFold(strings.TrimSpace(mode), "bypass")
+	planUpdated := false
 
 	runOne := func(i int, call llm.ContentPart) {
 		started := time.Now()
@@ -122,7 +123,8 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 				})
 			},
 			OnPlanUpdate: func(entries []acp.PlanEntry) {
-				checks.plan = append([]acp.PlanEntry{}, entries...)
+				planUpdated = true
+				checks.setPlan(entries)
 				s.emit(Event{Kind: EventPlanUpdate, TurnID: turnID, Plan: entries})
 			},
 			RecordWritten: s.cps().RecordWritten,
@@ -273,6 +275,31 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 			Text:       out.Text,
 			IsError:    out.IsError,
 		})
+	}
+	if !planUpdated && ctx.Err() == nil && !doomHalt && !s.hasSteering() && len(parts) > 0 && checks.hasIncompletePlan() {
+		targetIdx := -1
+		for i := len(parts) - 1; i >= 0; i-- {
+			if parts[i].IsError {
+				continue
+			}
+			if targetIdx < 0 {
+				targetIdx = i
+			}
+			if parts[i].ToolName != "spawn_subagent" {
+				targetIdx = i
+				break
+			}
+		}
+		if targetIdx >= 0 && checks.shouldRemindPlanSync(edited) {
+			if note := checks.planSyncReminder(mode); note != "" {
+				target := &parts[targetIdx]
+				if strings.TrimSpace(target.Text) != "" {
+					target.Text += "\n\n" + note
+				} else {
+					target.Text = note
+				}
+			}
+		}
 	}
 	return parts, doomHalt, doomNotice, edited
 }

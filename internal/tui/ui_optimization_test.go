@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"dodo/internal/acp"
 	"dodo/internal/clipboard"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -1095,5 +1096,92 @@ func TestSingleLineInputWideCharUnderCursorNotSplitByOverflowMarker(t *testing.T
 	narrowCh, _, _ := scr.Get(cx, 4)
 	if narrowCh != "中" {
 		t.Fatalf("expected wide char '中' intact at cursor column %d when width=5, got %q", cx, narrowCh)
+	}
+}
+
+func TestDrawPlanStripHighlightsCompletedAndActiveSteps(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 60, 14)
+
+	// 1. Mid-turn progress: completed step 1 lit up in Success, active step 2 animated in Accent, pending steps in Muted.
+	scr.Clear()
+	app.animFrame = 0
+	snap := core.AgentSnapshot{
+		TurnActive: true,
+		Plan: []acp.PlanEntry{
+			{Content: "Inspect codebase", Status: "completed"},
+			{Content: "Implement fix", Status: "in_progress"},
+			{Content: "Run tests", Status: "pending"},
+			{Content: "Summarize", Status: "pending"},
+		},
+	}
+	app.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 50, H: 5}, snap)
+	scr.Show()
+
+	got := screenText(scr)
+	if !strings.Contains(got, "Progress   1/4") {
+		t.Fatalf("expected Progress 1/4 header, got:\n%s", got)
+	}
+	if !strings.Contains(got, "✓ Inspect codebase") {
+		t.Fatalf("expected completed step lit up with ✓, got:\n%s", got)
+	}
+	if !strings.Contains(got, spinnerGlyph(0, app.ascii)+" Implement fix") {
+		t.Fatalf("expected active step rendered with live spinner, got:\n%s", got)
+	}
+	if !strings.Contains(got, "○ Run tests") {
+		t.Fatalf("expected pending step rendered with ○, got:\n%s", got)
+	}
+	// Verify completed checkmark cell uses Success foreground color.
+	ch, st, _ := scr.Get(1, 1)
+	if ch != "✓" || st.GetForeground() != app.palette.Success {
+		t.Fatalf("expected completed checkmark in Success color, got ch=%q fg=%v want=%v", ch, st.GetForeground(), app.palette.Success)
+	}
+
+	// 2. Fallback when no step is in_progress: window must scroll to keep upcoming pending step visible.
+	scr.Clear()
+	snapNoActive := core.AgentSnapshot{
+		TurnActive: false,
+		Plan: []acp.PlanEntry{
+			{Content: "Step 1", Status: "completed"},
+			{Content: "Step 2", Status: "completed"},
+			{Content: "Step 3", Status: "completed"},
+			{Content: "Step 4", Status: "pending"},
+			{Content: "Step 5", Status: "pending"},
+		},
+	}
+	app.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 50, H: 4}, snapNoActive)
+	scr.Show()
+	gotNoActive := screenText(scr)
+	if !strings.Contains(gotNoActive, "○ Step 4") {
+		t.Fatalf("expected upcoming pending Step 4 scrolled into view when no step is in_progress:\n%s", gotNoActive)
+	}
+
+	// 3. All completed collapses cleanly to single summary line.
+	scr.Clear()
+	snapDone := core.AgentSnapshot{
+		TurnActive: false,
+		Plan: []acp.PlanEntry{
+			{Content: "Step 1", Status: "completed"},
+			{Content: "Step 2", Status: "completed"},
+		},
+	}
+	app.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 50, H: 1}, snapDone)
+	scr.Show()
+	if !strings.Contains(screenText(scr), "✓ Progress  2/2 completed") {
+		t.Fatalf("expected collapsed completed summary, got:\n%s", screenText(scr))
+	}
+
+	// 4. Narrow rect and multiline step content must render safely on one line without panicking.
+	scr.Clear()
+	snapWeird := core.AgentSnapshot{
+		TurnActive: false,
+		Plan: []acp.PlanEntry{
+			{Content: "First\nline", Status: "in_progress"},
+		},
+	}
+	app.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 2, H: 2}, snapWeird)
+	app.drawPlanStrip(core.Rect{X: 0, Y: 2, W: 30, H: 2}, snapWeird)
+	scr.Show()
+	if !strings.Contains(screenText(scr), "▸ First line") {
+		t.Fatalf("expected multiline plan content collapsed to single line, got:\n%s", screenText(scr))
 	}
 }
