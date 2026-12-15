@@ -421,3 +421,258 @@ func TestSidebarDetectedAgentActivity(t *testing.T) {
 		}
 	}
 }
+
+func TestFocusedTiledPaneRoundedCorners(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	// Hide sidebar so the left pane sits flush against the left screen edge.
+	a.sidebarOpen = false
+	a.sidebarManual = true
+
+	leftPane := a.currentPane()
+	topRight, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bottomRight, err := a.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cell := func(x, y int) (string, tcell.Style) {
+		ch, st, _ := scr.Get(x, y)
+		if ch == "" {
+			ch = " "
+		}
+		return ch, st
+	}
+	checkCorners := func(name string, r core.Rect, wantTL, wantTR, wantBL, wantBR string) {
+		t.Helper()
+		tl, _ := cell(r.X, r.Y)
+		tr, _ := cell(r.X+r.W-1, r.Y)
+		bl, _ := cell(r.X, r.Y+r.H-1)
+		br, _ := cell(r.X+r.W-1, r.Y+r.H-1)
+		if tl != wantTL || tr != wantTR || bl != wantBL || br != wantBR {
+			t.Fatalf("%s corners = (%q, %q, %q, %q), want (%q, %q, %q, %q)",
+				name, tl, tr, bl, br, wantTL, wantTR, wantBL, wantBR)
+		}
+	}
+
+	// Bottom-right focused: left and top borders exist -> ╭, ╮, ╰ in Border color; no bottom-right border.
+	a.focusPane(bottomRight.ID)
+	a.SyncFocusWithActivePane()
+	a.Draw()
+	checkCorners("bottomRight focused", bottomRight.Rect, "╭", "╮", "╰", " ")
+	checkCorners("topRight unfocused", topRight.Rect, "│", " ", "│", " ")
+	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y); st != a.styles.Border.Background(a.palette.Surface) {
+		t.Fatalf("expected top-left corner style Border on Surface, got %v", st)
+	}
+	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y+bottomRight.Rect.H-1); st != a.styles.Border {
+		t.Fatalf("expected bottom-left corner style Border, got %v", st)
+	}
+
+	// ASCII fallback renders '+' at the same active border corners.
+	a.ascii = true
+	a.Draw()
+	checkCorners("bottomRight focused ASCII", bottomRight.Rect, "+", "+", "+", " ")
+	a.ascii = false
+
+	// Top-right focused: left border (x=r.X) and bottom divider (y=r.Y+r.H) -> ╭ at TL,
+	// and ╰ / ╯ directly on bottomRight's header divider row (no floating corners on r.Y+r.H-1).
+	a.focusPane(topRight.ID)
+	a.SyncFocusWithActivePane()
+	a.Draw()
+	checkCorners("topRight focused own rect", topRight.Rect, "╭", " ", "│", " ")
+	if bl, st := cell(topRight.Rect.X, bottomRight.Rect.Y); bl != "╰" || st != a.styles.Border.Background(a.palette.Surface) {
+		t.Fatalf("expected connected bottom-left ╰ on divider row, got (%q, %v)", bl, st)
+	}
+	if br, st := cell(topRight.Rect.X+topRight.Rect.W-1, bottomRight.Rect.Y); br != "╯" || st != a.styles.Border.Background(a.palette.Surface) {
+		t.Fatalf("expected connected bottom-right ╯ on divider row, got (%q, %v)", br, st)
+	}
+
+	// Left pane focused (no sidebar): right divider sits at x=leftPane.X+leftPane.W (on the
+	// shared vertical line), so ╮ and ╯ connect directly onto that line with nothing detached at r.X+r.W-1.
+	a.focusPane(leftPane.ID)
+	a.SyncFocusWithActivePane()
+	a.Draw()
+	checkCorners("leftPane focused own rect", leftPane.Rect, "│", " ", " ", " ")
+	midX := leftPane.Rect.X + leftPane.Rect.W
+	if tr, st := cell(midX, leftPane.Rect.Y); tr != "╮" || st != a.styles.Border.Background(a.palette.Surface) {
+		t.Fatalf("expected connected top-right ╮ on middle vertical line, got (%q, %v)", tr, st)
+	}
+	if br, st := cell(midX, leftPane.Rect.Y+leftPane.Rect.H-1); br != "╯" || st != a.styles.Border {
+		t.Fatalf("expected connected bottom-right ╯ on middle vertical line, got (%q, %v)", br, st)
+	}
+
+	// Zen mode (single borderless pane): keep │ focus marker and add no rounded corners.
+	a.zen = true
+	a.Draw()
+	checkCorners("zen single pane", leftPane.Rect, "│", " ", " ", " ")
+}
+
+func TestVerticalAndSidebarDividerDragHighlight(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	topRight, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bottomRight, err := a.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Draw()
+
+	// Find the vertical split divider (SplitHorizontal).
+	var vDiv *core.Divider
+	for i := range a.dividers {
+		if a.dividers[i].Axis == core.SplitHorizontal {
+			vDiv = &a.dividers[i]
+			break
+		}
+	}
+	if vDiv == nil {
+		t.Fatal("missing SplitHorizontal divider")
+	}
+	borderX := topRight.Rect.X
+	topMidY := topRight.Rect.Y + 2
+	botMidY := bottomRight.Rect.Y + 2
+
+	// Before drag: vertical border uses normal Border style.
+	if _, st, _ := scr.Get(borderX, topMidY); st != a.styles.Border {
+		t.Fatalf("expected idle vertical border style %v, got %v", a.styles.Border, st)
+	}
+
+	// Press on vertical divider: both stacked right panes highlight their shared vertical border.
+	a.HandleEvent(tcell.NewEventMouse(borderX, topMidY, tcell.Button1, tcell.ModNone))
+	if a.dragDivider != vDiv.Node {
+		t.Fatal("vertical border press did not start divider drag")
+	}
+	a.Draw()
+	if _, st, _ := scr.Get(borderX, topRight.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
+		t.Fatalf("expected top-right header border highlighted during vertical drag, got %v", st)
+	}
+	if _, st, _ := scr.Get(borderX, topMidY); st != a.styles.BorderFocus {
+		t.Fatalf("expected top-right vertical border highlighted during drag, got %v", st)
+	}
+	if _, st, _ := scr.Get(borderX, botMidY); st != a.styles.BorderFocus {
+		t.Fatalf("expected bottom-right vertical border highlighted during drag, got %v", st)
+	}
+
+	// Release restores normal Border style.
+	a.HandleEvent(tcell.NewEventMouse(borderX, topMidY, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if _, st, _ := scr.Get(borderX, topMidY); st != a.styles.Border {
+		t.Fatalf("expected vertical border style restored after release, got %v", st)
+	}
+
+	// Sidebar vertical border also highlights while dragged and restores on release.
+	sideX := a.canvasRect.X
+	sideY := a.canvasRect.Y + 2
+	a.HandleEvent(tcell.NewEventMouse(sideX, sideY, tcell.Button1, tcell.ModNone))
+	if !a.dragSidebar {
+		t.Fatal("sidebar border press did not start sidebar drag")
+	}
+	a.Draw()
+	if _, st, _ := scr.Get(sideX, sideY); st != a.styles.BorderFocus {
+		t.Fatalf("expected sidebar vertical border highlighted during drag, got %v", st)
+	}
+	a.HandleEvent(tcell.NewEventMouse(sideX, sideY, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if _, st, _ := scr.Get(sideX, sideY); st != a.styles.Border {
+		t.Fatalf("expected sidebar vertical border restored after release, got %v", st)
+	}
+}
+
+func TestFocusedPaneCornersTJunctionAndDragSwap(t *testing.T) {
+	// 1. Top split (T1 | T2) above a full-width bottom pane B:
+	//    - Long title on B crossing the T-junction column must not be overwritten.
+	//    - Short title on B allows connected ╯, and dragging T1|T2 highlights that corner.
+	a, scr, _, _ := newTestApp(t, 120, 36)
+	a.sidebarOpen = false
+	a.sidebarManual = true
+
+	topLeft := a.currentPane()
+	bottomWide, err := a.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.focusPane(topLeft.ID)
+	a.SyncFocusWithActivePane()
+	topRight, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make topLeft narrow (ratio 0.2) so bottomWide's long custom title crosses midX.
+	ws := a.currentWorkspace()
+	if parent := ws.Layout.ParentOf(topLeft.ID); parent != nil {
+		parent.Ratio = 0.2
+	}
+	longTitle := "bottom-pane-title-long-enough-to-cross-t-junction"
+	a.mgr.RenamePane(bottomWide.ID, longTitle)
+	a.focusPane(topLeft.ID)
+	a.SyncFocusWithActivePane()
+	a.Draw()
+
+	midX := topLeft.Rect.X + topLeft.Rect.W
+	if ch, _, _ := scr.Get(midX, bottomWide.Rect.Y); ch == "╯" {
+		t.Fatalf("bottom T-junction corner overwrote bottom pane title at (%d,%d)", midX, bottomWide.Rect.Y)
+	}
+
+	// With a short title on B, the T-junction cell is border space -> ╯ connects and
+	// highlights in BorderFocus when dragging the vertical T1|T2 divider.
+	a.mgr.RenamePane(bottomWide.ID, "bot")
+	a.Draw()
+	if ch, _, _ := scr.Get(midX, bottomWide.Rect.Y); ch != "╯" {
+		t.Fatalf("expected connected ╯ on unobstructed T-junction at (%d,%d), got %q", midX, bottomWide.Rect.Y, ch)
+	}
+	a.HandleEvent(tcell.NewEventMouse(midX, topRight.Rect.Y+2, tcell.Button1, tcell.ModNone))
+	a.Draw()
+	if _, st, _ := scr.Get(midX, bottomWide.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
+		t.Fatalf("expected bottom T-junction corner highlighted during vertical drag, got %v", st)
+	}
+	a.HandleEvent(tcell.NewEventMouse(midX, topRight.Rect.Y+2, tcell.ButtonNone, tcell.ModNone))
+
+	// 2. Left split (TL / BL) next to full-height right pane R:
+	//    Dragging TL/BL horizontal divider highlights BL's right T-junction corner ╮.
+	a2, scr2, _, _ := newTestApp(t, 120, 36)
+	a2.sidebarOpen = false
+	a2.sidebarManual = true
+	leftTop := a2.currentPane()
+	if _, err := a2.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
+		t.Fatal(err)
+	}
+	a2.focusPane(leftTop.ID)
+	a2.SyncFocusWithActivePane()
+	leftBot, err := a2.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2.focusPane(leftBot.ID)
+	a2.SyncFocusWithActivePane()
+	a2.Draw()
+	hDivX := leftBot.Rect.X + leftBot.Rect.W - 20
+	a2.HandleEvent(tcell.NewEventMouse(hDivX, leftBot.Rect.Y, tcell.Button1, tcell.ModNone))
+	a2.Draw()
+	rightT := leftBot.Rect.X + leftBot.Rect.W
+	if ch, st, _ := scr2.Get(rightT, leftBot.Rect.Y); ch != "╮" || st != a2.styles.BorderFocus {
+		t.Fatalf("expected right T-junction ╮ highlighted in BorderFocus during horizontal drag, got (%q, %v)", ch, st)
+	}
+	a2.HandleEvent(tcell.NewEventMouse(hDivX, leftBot.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+
+	// 3. Pane drag-swap always places rounded corners on dragTarget regardless of leaf order.
+	a2.focusPane(leftBot.ID)
+	a2.SyncFocusWithActivePane()
+	a2.dragPane = &paneDragState{
+		wsID:         a2.curView.WSID,
+		tabID:        a2.curView.TabID,
+		paneID:       leftBot.ID, // drawn AFTER leftTop in LeafIDs
+		dragging:     true,
+		targetPaneID: leftTop.ID, // drawn BEFORE leftBot in LeafIDs
+	}
+	a2.Draw()
+	if ch, _, _ := scr2.Get(leftTop.Rect.X+leftTop.Rect.W, leftTop.Rect.Y); ch != "╮" {
+		t.Fatalf("expected dragTarget (leftTop) to own rounded corner ╮, got %q", ch)
+	}
+	if ch, _, _ := scr2.Get(leftBot.Rect.X+leftBot.Rect.W, leftBot.Rect.Y+leftBot.Rect.H-1); ch != "│" {
+		t.Fatalf("expected dragSource (leftBot) not to steal corners from dragTarget, got %q", ch)
+	}
+}

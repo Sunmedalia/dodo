@@ -263,6 +263,9 @@ func (a *App) tickDragAutoScroll() bool {
 	if v == nil || len(v.transcriptLines) <= v.lastViewportH {
 		return false
 	}
+	if v.transcriptRect.W > 0 && v.transcriptRect.H > 0 {
+		a.sel.clipRect = v.transcriptRect
+	}
 	r := a.sel.clipRect
 	prevScroll := v.scrollLines
 	prevLine := a.sel.focusLine
@@ -285,6 +288,11 @@ func (a *App) updateDragSelection(x, y int) {
 	}
 	a.sel.dragLastX = x
 	a.sel.dragLastY = y
+	if a.sel.logical {
+		if v := a.agentViews[a.sel.paneID]; v != nil && v.transcriptRect.W > 0 && v.transcriptRect.H > 0 {
+			a.sel.clipRect = v.transcriptRect
+		}
+	}
 	cx, cy := clampToRect(x, y, a.sel.clipRect)
 	if !a.sel.dragging && cx == a.sel.anchorX && cy == a.sel.anchorY && y >= a.sel.clipRect.Y && y < a.sel.clipRect.Y+a.sel.clipRect.H {
 		return
@@ -554,6 +562,10 @@ func (a *App) drawSelectionOverlay() {
 		if v == nil || len(v.transcriptLines) == 0 {
 			return
 		}
+		if v.transcriptRect.W > 0 && v.transcriptRect.H > 0 {
+			r = v.transcriptRect
+			a.sel.clipRect = r
+		}
 		sLine, sCol, eLine, eCol := a.sel.orderedLogical()
 		visStart := v.lastStart
 		visEnd := v.lastStart + r.H - 1
@@ -598,7 +610,11 @@ func (a *App) drawSelectionOverlay() {
 			if str == "" {
 				str = " "
 			}
-			a.screen.Put(x, y, str, st.Background(a.palette.Selection).Foreground(a.palette.FG))
+			selSt := st.Background(a.palette.Selection).Foreground(a.palette.FG)
+			if a.styles.Selection.HasReverse() {
+				selSt = st.Reverse(true)
+			}
+			a.screen.Put(x, y, str, selSt)
 			x += w
 		}
 	}

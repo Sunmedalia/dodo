@@ -283,6 +283,7 @@ type App struct {
 	paneHeaders        []paneHeaderHit
 	popupClicks        []clickTarget
 	inPopupRender      bool
+	activeTiledFrame   core.Rect
 	paneRects          map[int]core.Rect
 	paneContentRects   map[int]core.Rect
 
@@ -2917,6 +2918,7 @@ func (a *App) drawCanvas() {
 			}
 		}
 	}
+	a.activeTiledFrame = core.Rect{}
 	for _, id := range vs.LeafIDs {
 		p := ws.Panes[id]
 		if p == nil {
@@ -2950,5 +2952,9 @@ func (a *App) drawCanvas() {
 		case core.PaneInbox:
 			a.drawInboxPane(ws, p, r, focused)
 		}
+	}
+	if a.activeTiledFrame.W > 0 {
+		a.drawFocusedPaneCorners(a.activeTiledFrame)
+		a.activeTiledFrame = core.Rect{}
 	}
 }

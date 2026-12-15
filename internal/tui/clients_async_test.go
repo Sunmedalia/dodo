@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"strings"
@@ -271,6 +272,97 @@ func TestReadyTabsFairOrder(t *testing.T) {
 	}
 	if _, ok := q.pop(); ok {
 		t.Fatal("duplicate wakeup")
+	}
+}
+
+func TestMirrorScreenAsyncDragSelectionNoGhosting(t *testing.T) {
+	app, backingScr, _, _ := newTestApp(t, 120, 32)
+	// Attach an asyncRender client whose backing screen intentionally lags
+	// behind m.cells (mirroring daemon renderLoop timing).
+	client := &attachedClient{
+		id:          1,
+		screen:      backingScr,
+		width:       120,
+		height:      32,
+		asyncRender: true,
+	}
+	m := newMirrorScreen()
+	m.add(client)
+	app.mirror = m
+	app.screen = m
+
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.agentView(p.ID)
+	var sb strings.Builder
+	for i := 1; i <= 50; i++ {
+		fmt.Fprintf(&sb, "Row-%02d alpha beta 中文内容\n", i)
+	}
+	p.Agent.AppendSystem(sb.String())
+
+	// Scroll to top and render Frame 0 onto the lagging backing screen.
+	app.Draw()
+	v.scrollLines = max(0, len(v.transcriptLines)-v.lastViewportH)
+	app.Draw()
+	if snap := m.buildSnapshot(); snap != nil {
+		renderSnapshotToScreen(backingScr, snap, true)
+	}
+
+	readMirrorRow := func(y int) string {
+		var row strings.Builder
+		for x := v.transcriptRect.X; x < v.transcriptRect.X+v.transcriptRect.W; {
+			ch, _, w := m.Get(x, y)
+			if w <= 0 {
+				w = 1
+			}
+			if ch == "" {
+				ch = " "
+			}
+			row.WriteString(ch)
+			x += w
+		}
+		return strings.TrimSpace(row.String())
+	}
+
+	// Find the visible screen row containing "Row-03".
+	startY := -1
+	for y := v.transcriptRect.Y; y < v.transcriptRect.Y+v.transcriptRect.H; y++ {
+		if strings.Contains(readMirrorRow(y), "Row-03") {
+			startY = y
+			break
+		}
+	}
+	if startY < 0 {
+		t.Fatal("could not locate Row-03 in initial viewport")
+	}
+
+	// Start dragging at Row-03 and drag past the bottom edge twice without
+	// syncing backingScr (leaving backingScr permanently on Frame 0).
+	belowY := v.transcriptRect.Y + v.transcriptRect.H + 1
+	app.HandleEvent(tcell.NewEventMouse(v.transcriptRect.X+2, startY, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(v.transcriptRect.X+16, belowY, tcell.Button1, tcell.ModNone))
+	app.Draw()
+	app.tickDragAutoScroll()
+	app.Draw()
+
+	// After scrolling downward, startY must hold a LATER row than Row-03 (no
+	// stale Row-03 ghost stamped back from the lagging backing screen), and
+	// Row-03 must appear at most once in the viewport.
+	if got := readMirrorRow(startY); strings.Contains(got, "Row-03") {
+		t.Fatalf("stale ghost line remained at y=%d after scroll: %q", startY, got)
+	}
+	row03Count := 0
+	for y := v.transcriptRect.Y; y < v.transcriptRect.Y+v.transcriptRect.H; y++ {
+		if strings.Contains(readMirrorRow(y), "Row-03") {
+			row03Count++
+		}
+	}
+	if row03Count > 1 {
+		t.Fatalf("expected at most 1 Row-03 in viewport, got %d ghost copies", row03Count)
+	}
+	_, selSt, _ := m.Get(v.transcriptRect.X+4, startY)
+	if selSt.GetBackground() != app.palette.Selection && !selSt.HasReverse() {
+		t.Fatalf("expected selected row at y=%d to have Selection highlight, got %v", startY, selSt)
 	}
 }
 

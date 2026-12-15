@@ -314,30 +314,36 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 			badgeSt = a.styles.Warning.Bold(true)
 		}
 		a.fill(core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, a.styles.Surface)
-		if focused || dragHighlight {
-			a.put(r.X, r.Y, 1, g.v, bSt)
-		}
-		if r.X > a.canvasRect.X || a.sidebarRect.W > 0 {
-			if !focused && !dragHighlight {
-				a.put(r.X, r.Y, 1, g.v, a.styles.Border)
+		hasLeft := r.X > a.canvasRect.X || a.sidebarRect.W > 0
+		hasTop := stacked
+		activeFrame := focused || dragHighlight
+		if hasLeft {
+			draggingLeft := a.isDraggingVerticalBorder(r.X, r.Y)
+			leftSt := a.styles.Border
+			if draggingLeft {
+				leftSt = a.styles.BorderFocus
 			}
+			a.put(r.X, r.Y, 1, g.v, leftSt.Background(a.palette.Surface))
 			for y := r.Y + 1; y < r.Y+r.H; y++ {
-				a.put(r.X, y, 1, g.v, a.styles.Border)
+				a.put(r.X, y, 1, g.v, leftSt)
 			}
 		}
-		if stacked {
+		if hasTop {
 			// The lower header doubles as the resize handle. Draw behind its
 			// labels so the upper pane keeps its last row of content.
 			line := a.styles.Muted.Background(a.palette.Surface)
-			if a.dragDivider != nil {
-				for _, d := range a.dividers {
-					if d.Node == a.dragDivider && d.Axis == core.SplitVertical && d.Rect.Contains(r.X, r.Y) {
-						line = a.styles.BorderFocus.Background(a.palette.Surface)
-						break
-					}
-				}
+			if a.isDraggingHorizontalBorder(r.X, r.Y) {
+				line = a.styles.BorderFocus.Background(a.palette.Surface)
 			}
 			a.putRepeat(r.X+1, r.Y, r.W-1-controlsW, g.h, line)
+		}
+		if activeFrame {
+			if !hasLeft && !hasTop {
+				a.put(r.X, r.Y, 1, g.v, bSt.Background(a.palette.Surface))
+			}
+			if !a.inPopupRender && (!dragHighlight || a.activeTiledFrame.W == 0) {
+				a.activeTiledFrame = r
+			}
 		}
 	} else {
 		// Floating panels retain an enclosing frame.
@@ -408,6 +414,103 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 		return tiledBody(r), titleRect
 	}
 	return core.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, titleRect
+}
+
+func (a *App) isDraggingVerticalBorder(x, y int) bool {
+	if a.dragSidebar && a.sidebarRect.W > 0 && x == a.canvasRect.X {
+		return true
+	}
+	if a.dragDivider != nil {
+		for _, d := range a.dividers {
+			if d.Node == a.dragDivider && d.Axis == core.SplitHorizontal && d.Rect.X+d.Rect.W-1 == x && y >= d.Rect.Y && y < d.Rect.Y+d.Rect.H {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *App) isDraggingHorizontalBorder(x, y int) bool {
+	if a.dragDivider != nil {
+		for _, d := range a.dividers {
+			if d.Node == a.dragDivider && d.Axis == core.SplitVertical && d.Rect.Contains(x, y) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// drawFocusedPaneCorners places subtle rounded corners directly on the existing
+// border/divider lines around the focused tiled pane so every corner connects
+// seamlessly to its adjacent line in matching Border color (switching to
+// BorderFocus only when that border is actively being dragged).
+func (a *App) drawFocusedPaneCorners(r core.Rect) {
+	if a.screen == nil || r.W < 4 || r.H < 3 || a.inPopupRender {
+		return
+	}
+	g := a.glyphs()
+	hasLeft := r.X > a.canvasRect.X || a.sidebarRect.W > 0
+	hasTop := r.Y > a.canvasRect.Y
+	hasRight := r.X+r.W < a.canvasRect.X+a.canvasRect.W
+	hasBottom := r.Y+r.H < a.canvasRect.Y+a.canvasRect.H
+
+	lx := r.X
+	rx := r.X + r.W - 1
+	if hasRight {
+		rx = r.X + r.W
+	}
+	ty := r.Y
+	by := r.Y + r.H - 1
+	if hasBottom {
+		by = r.Y + r.H
+	}
+
+	isBorderCell := func(ch string) bool {
+		switch ch {
+		case "", " ", g.h, g.v, g.tl, g.tr, g.bl, g.br:
+			return true
+		}
+		return false
+	}
+	hitsHeaderOrControl := func(x, y int) bool {
+		for _, h := range a.paneHeaders {
+			if h.rect.Contains(x, y) {
+				return true
+			}
+		}
+		for _, c := range a.clicks {
+			if c.rect.Contains(x, y) {
+				return true
+			}
+		}
+		return false
+	}
+
+	putCorner := func(x, y int, glyph string, vEdge, hEdge bool) {
+		ch, existingSt, _ := a.screen.Get(x, y)
+		if !isBorderCell(ch) || hitsHeaderOrControl(x, y) {
+			return
+		}
+		st := a.styles.Border
+		if (vEdge && a.isDraggingVerticalBorder(x, r.Y)) || (hEdge && a.isDraggingHorizontalBorder(r.X, y)) {
+			st = a.styles.BorderFocus
+		}
+		a.put(x, y, 1, glyph, st.Background(existingSt.GetBackground()))
+	}
+
+	if hasLeft || hasTop {
+		putCorner(lx, ty, g.tl, hasLeft, hasTop)
+	}
+	if hasTop || hasRight {
+		putCorner(rx, ty, g.tr, hasRight, hasTop)
+	}
+	if hasLeft || hasBottom {
+		putCorner(lx, by, g.bl, hasLeft, hasBottom)
+	}
+	if hasRight || hasBottom {
+		putCorner(rx, by, g.br, hasRight, hasBottom)
+	}
 }
 
 // drawWorkbenchPaneFrame adds the split and close controls to a pane header.
