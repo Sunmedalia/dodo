@@ -30,6 +30,7 @@ type Palette struct {
 	Border             tcell.Color
 	BorderFocus        tcell.Color
 	Selection          tcell.Color
+	DropZoneBG         tcell.Color
 	Success            tcell.Color
 	Warning            tcell.Color
 	Danger             tcell.Color
@@ -481,6 +482,11 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 	if !hasExplicitOnWarning {
 		p.OnWarning = bestOnColor(p.Warning)
 	}
+	dropTint := 0.22
+	if isLight {
+		dropTint = 0.16
+	}
+	p.DropZoneBG = mixOKLab(refBG, p.Accent, dropTint)
 
 	// Transparent canvas mode: clear window/panel backgrounds to ColorDefault while
 	// preserving all theme foreground, syntax, accent, semantic, selection, and ANSI 16 colors.
@@ -508,6 +514,7 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 		applyNoColorFallback(&p, &st)
 	} else if opts.LowColor {
 		// On 8/16-color terminals, Reverse video guarantees legible selection and pills.
+		p.DropZoneBG = tcell.ColorDefault
 		st.Selection = tcell.StyleDefault.Reverse(true)
 		st.AccentPill = tcell.StyleDefault.Foreground(p.Accent).Reverse(true).Bold(true)
 		st.SuccessPill = tcell.StyleDefault.Foreground(p.Success).Reverse(true).Bold(true)
@@ -547,6 +554,7 @@ func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette,
 	p.Border = tcell.ColorGray
 	p.BorderFocus = accent
 	p.Selection = tcell.ColorDefault
+	p.DropZoneBG = tcell.ColorDefault
 	p.Success = tcell.ColorGreen
 	p.Warning = tcell.ColorYellow
 	p.Danger = tcell.ColorRed
@@ -633,6 +641,7 @@ func applyNoColorFallback(p *Palette, st *Styles) {
 	p.Border = tcell.ColorDefault
 	p.BorderFocus = tcell.ColorDefault
 	p.Selection = tcell.ColorDefault
+	p.DropZoneBG = tcell.ColorDefault
 	p.Success = tcell.ColorDefault
 	p.Warning = tcell.ColorDefault
 	p.Danger = tcell.ColorDefault
