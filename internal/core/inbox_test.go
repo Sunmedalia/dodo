@@ -378,3 +378,62 @@ func TestMuxInboxSendPersistenceFailureReturnsErrorAndPublishesNoEvent(t *testin
 		t.Fatal("expected mux.inbox ack with ID 0 to fail")
 	}
 }
+
+func TestInboxPaneRoutingAndPiIsolation(t *testing.T) {
+	dir := t.TempDir()
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
+	defer m.Close()
+	ws := m.ActiveWorkspace()
+	native := ws.ActivePane()
+	one := m.FocusKind(PaneTerminal)
+	two := m.NewWorkspaceTabWithKind(PaneTerminal)
+	m.RenamePane(one.ID, "pi-1")
+	m.RenamePane(two.ID, "pi-2")
+	ref := m.PaneRefByID(two.ID)
+	for _, req := range []daemon.MuxInboxRequest{
+		{Action: "send", From: "dodo", Target: ref, Body: "by target"},
+		{Action: "send", From: "dodo", To: ref, Body: "by ref"},
+		{Action: "send", From: "dodo", To: two.UID, Body: "by uid"},
+		{Action: "send", From: "pi-1", To: "@PI-2", Body: "by name"},
+	} {
+		res, err := m.muxInbox(req)
+		if err != nil || res.Message.IsBroadcast() || !res.Message.IsDirectTo("pi-2") || !res.Message.IsReadBy(req.From) {
+			t.Fatalf("%+v: %+v %v", req, res.Message, err)
+		}
+	}
+	if _, err := m.muxInbox(daemon.MuxInboxRequest{Action: "send", SenderPane: one.UID, From: "human", Body: "fake"}); err == nil {
+		t.Fatal("spoofed sender accepted")
+	}
+	res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", Reader: "pi-1", AllMessages: true})
+	if err != nil || res.Affected != 0 || m.UnreadInboxCount("pi-2", ws.ID) != 4 {
+		t.Fatal(res, err)
+	}
+	out, err := m.handleAgentInboxTool(t.Context(), ws.ID, native.ID, "dodo", tools.InboxRequest{Action: "list"})
+	if err != nil || !strings.Contains(out, "by name") {
+		t.Fatal(out, err)
+	}
+	accept := true
+	submit := func(p *Pane) string {
+		r, e := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: p.UID, Event: "UserPromptSubmit", AcceptContext: &accept})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r.AdditionalContext
+	}
+	if got := submit(one); got != "" {
+		t.Fatal(got)
+	}
+	got := submit(two)
+	for _, want := range []string{"by target", "by ref", "by uid", "by name"} {
+		if !strings.Contains(got, want) {
+			t.Fatal(got)
+		}
+	}
+	if submit(two) != "" || m.UnreadInboxCount("pi-2", ws.ID) != 0 {
+		t.Fatal("duplicate injection")
+	}
+	res, err = m.muxInbox(daemon.MuxInboxRequest{Action: "unack", Reader: "pi-2", IDs: []uint64{1}})
+	if err != nil || res.Affected != 1 || res.Unread != 1 {
+		t.Fatal(res, err)
+	}
+}

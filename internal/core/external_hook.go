@@ -541,6 +541,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	paneID := p.ID
 	paneRef := PaneRef(wsID, tabID, paneID)
 	paneUID := p.UID
+	instance := inbox.NormalizeRecipient(p.CustomTitle)
 	review := ws.Review
 	cfg := m.cfg
 
@@ -719,7 +720,12 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		acceptCtx = *req.AcceptContext
 	}
 	if cls.InjectContext && acceptCtx && resp.Decision == "" && m.inbox != nil && agentName != "" && agentName != "external" {
+		reader := agentName
 		aliases := []string{agentName}
+		if inbox.ValidIdentity(instance) && strings.HasPrefix(instance, agentName+"-") {
+			reader = instance
+			aliases = append(aliases, instance)
+		}
 		if paneRef != "" {
 			aliases = append(aliases, paneRef)
 		}
@@ -729,16 +735,16 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		directUnread := m.inbox.List(inbox.Filter{
 			WorkspaceID: wsID,
 			DirectToAny: aliases,
-			UnreadFor:   agentName,
+			UnreadFor:   reader,
 			Limit:       5,
 		})
 		if len(directUnread) > 0 {
-			resp.AdditionalContext = inbox.FormatDirectContext(agentName, directUnread)
+			resp.AdditionalContext = inbox.FormatDirectContext(reader, directUnread)
 			ids := make([]uint64, len(directUnread))
 			for i, msg := range directUnread {
 				ids[i] = msg.ID
 			}
-			_, _ = m.inbox.MarkInjected(agentName, ids)
+			_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, IDs: ids, Injected: true, WorkspaceID: wsID})
 		}
 	}
 

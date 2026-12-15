@@ -206,7 +206,7 @@ func TestInboxCLIAckZeroRejectedAndAckAllStillWorks(t *testing.T) {
 	// `dodo inbox ack --all` still marks all messages read.
 	out.Reset()
 	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, []string{
-		"ack", "--inbox-file", inboxFile, "--all",
+		"ack", "--inbox-file", inboxFile, "--reader", "human", "--all",
 	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 2 message(s)") {
 		t.Fatalf("expected ack --all to mark 2 messages, got code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -410,13 +410,13 @@ func TestRound3CLIBugFixes(t *testing.T) {
 	}
 	out.Reset()
 	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
-		"ack", "--inbox-file", inboxFile, "--all",
+		"ack", "--inbox-file", inboxFile, "--reader", "human", "--all",
 	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
 		t.Fatalf("first ack --all failed: code=%d err=%v", code, err)
 	}
 	out.Reset()
 	if code, err := runInboxCLIWithGlobals(muxGlobalOpts{JSON: true}, []string{
-		"ack", "--inbox-file", inboxFile, "--all",
+		"ack", "--inbox-file", inboxFile, "--reader", "human", "--all",
 	}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
 		t.Fatalf("second ack --all failed: code=%d err=%v", code, err)
 	}
@@ -623,5 +623,51 @@ func TestInboxCLIGeneratedMessageIDsEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(out.Bytes(), &afterTypo)
 	if len(afterTypo.Messages) < 2 {
 		t.Fatalf("expected messages preserved after rejected typo command, got %d", len(afterTypo.Messages))
+	}
+}
+
+func TestInboxScopedMarksAndInput(t *testing.T) {
+	for _, k := range []string{"DODO_PANE_UID", "DODO_PANE_REF", "DODO_WORKSPACE_ID", "DODO_WORKER_ID"} {
+		t.Setenv(k, "")
+	}
+	file := filepath.Join(t.TempDir(), "inbox.jsonl")
+	run := func(ok bool, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		code, err := runInboxCLIWithGlobals(muxGlobalOpts{}, append([]string{"--inbox-file", file}, args...), muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("hello\nworld")})
+		if (err == nil && code == 0) != ok {
+			t.Fatalf("%q: %v %s", args, err, out.String())
+		}
+		return out.String()
+	}
+	run(true, "send", "-w", "1", "--to", "pi-1", "--title", "ANSI\x1b[31mRED", "-")
+	run(true, "send", "-w", "2", "--to", "pi-1", "--stdin")
+	run(true, "send", "-w", "1", "--to", "pi-2", "private")
+	run(true, "send", "-w", "1", "shared")
+	run(false, "ack", "--reader", "pi-1")
+	run(false, "ack", "--all")
+	run(false, "ack", "--reader", "not-a-harness", "--all")
+	run(false, "ack", "--reader", "../../etc/passwd", "--all")
+	run(false, "send", "--from", "bad\nfake", "message")
+	run(false, "send", strings.Repeat("a", 4097))
+	run(false, "send", "--title", strings.Repeat("a", 161))
+	run(false, "send", "--file", file+".missing", "x")
+	if got := run(true, "unread", "--reader", "pi-1", "-w", "1"); strings.Contains(got, "private") || strings.Contains(got, "\x1b") || !strings.Contains(got, "world") {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"count", "--to", "pi-1", "-w", "1"}, "2\n"},
+		{[]string{"ack", "--reader", "pi-1", "-w", "1", "--all"}, "Marked 2"},
+		{[]string{"count", "--to", "pi-1"}, "1\n"},
+		{[]string{"unack", "--reader", "pi-1", "1"}, "Marked 1"},
+		{[]string{"unack", "--reader", "pi-1", "--all"}, "Marked 1"},
+		{[]string{"delete", "--skip-invalid", "1", "bad", "999"}, "Deleted 1"},
+	} {
+		if got := run(true, tc.args...); !strings.Contains(got, tc.want) {
+			t.Fatal(tc.args, got)
+		}
 	}
 }

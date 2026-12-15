@@ -306,3 +306,32 @@ func TestSameAgentPaneDeliveryAndReply(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestInboxLegacyControlsAndSequence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mail.jsonl")
+	legacy := `{"id":9999,"from":"fake\nheader","title":"bad\u001b[2J","body":"body\u009b2J","to":"pi-2"}` + "\n"
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := st.Get(9999)
+	if strings.ContainsAny(old.From+old.Title+old.Body, "\n\x1b\u009b") {
+		t.Fatal(old)
+	}
+	msg, err := st.Post(Message{From: "pi-1", To: "pi-2", Title: "next"})
+	if err != nil || msg.ID != 10000 {
+		t.Fatal(msg, err)
+	}
+	if n, e := st.Ack("pi-1", 0, []uint64{9999}); e != nil || n != 0 {
+		t.Fatal(n, e)
+	}
+	if err := os.WriteFile(path, []byte(legacy+legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := Open(path, 20); e == nil {
+		t.Fatal("accepted duplicate ID")
+	}
+}

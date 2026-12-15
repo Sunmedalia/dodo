@@ -785,19 +785,25 @@ type MuxSubscribeRequest struct {
 }
 
 type MuxEvent struct {
-	Seq          uint64 `json:"seq"`
-	Type         string `json:"type"`
-	TimestampMs  int64  `json:"timestampMs"`
-	WorkspaceRef string `json:"workspaceRef,omitempty"`
-	TabRef       string `json:"tabRef,omitempty"`
-	PaneRef      string `json:"paneRef,omitempty"`
-	PaneUID      string `json:"paneUid,omitempty"`
-	WorkspaceID  int    `json:"workspaceId,omitempty"`
-	TabID        int    `json:"tabId,omitempty"`
-	PaneID       int    `json:"paneId,omitempty"`
-	ExitCode     *int   `json:"exitCode,omitempty"`
-	Detail       string `json:"detail,omitempty"`
-	Text         string `json:"text,omitempty"`
+	InboxFrom      string `json:"inboxFrom,omitempty"`
+	InboxTo        string `json:"inboxTo,omitempty"`
+	InboxKind      string `json:"inboxKind,omitempty"`
+	InboxRecipient string `json:"inboxRecipient,omitempty"`
+	InboxRef       string `json:"inboxRef,omitempty"`
+	InboxID        string `json:"inboxId,omitempty"`
+	Seq            uint64 `json:"seq"`
+	Type           string `json:"type"`
+	TimestampMs    int64  `json:"timestampMs"`
+	WorkspaceRef   string `json:"workspaceRef,omitempty"`
+	TabRef         string `json:"tabRef,omitempty"`
+	PaneRef        string `json:"paneRef,omitempty"`
+	PaneUID        string `json:"paneUid,omitempty"`
+	WorkspaceID    int    `json:"workspaceId,omitempty"`
+	TabID          int    `json:"tabId,omitempty"`
+	PaneID         int    `json:"paneId,omitempty"`
+	ExitCode       *int   `json:"exitCode,omitempty"`
+	Detail         string `json:"detail,omitempty"`
+	Text           string `json:"text,omitempty"`
 }
 
 type MuxOKResponse struct {
@@ -848,6 +854,9 @@ type MuxHookResponse struct {
 
 // MuxInboxRequest operates on Dodo's shared multi-harness inbox.
 type MuxInboxRequest struct {
+	SkipInvalid   bool     `json:"skipInvalid,omitempty"`
+	AllMessages   bool     `json:"allMessages,omitempty"`
+	SenderPane    string   `json:"senderPane,omitempty"`
 	Action        string   `json:"action"` // "list" | "get" | "send" | "ack" | "unack" | "delete" | "clear" | "path"
 	Target        string   `json:"target,omitempty"`
 	WorkspaceID   int      `json:"workspaceId,omitempty"`
@@ -877,6 +886,8 @@ type MuxInboxRequest struct {
 
 // MuxInboxResponse returns inbox items, mutation counts, or the backing JSONL path.
 type MuxInboxResponse struct {
+	Skipped   []string        `json:"skipped,omitempty"`
+	Identity  string          `json:"identity,omitempty"`
 	OK        bool            `json:"ok"`
 	Path      string          `json:"path,omitempty"`
 	Message   *inbox.Message  `json:"message,omitempty"`
