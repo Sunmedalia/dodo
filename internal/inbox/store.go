@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	DefaultMaxMessages = 300
-	maxBodyBytes       = 4096
-	maxTitleBytes      = 160
+	DefaultMaxMessages    = 300
+	DefaultInjectCooldown = 5 * time.Minute
+	maxBodyBytes          = 4096
+	maxTitleBytes         = 160
 )
 
 // Message represents one entry in Dodo's shared multi-harness inbox.
@@ -39,9 +40,13 @@ type Message struct {
 	PaneID        int              `json:"paneId,omitempty"`
 	PaneRef       string           `json:"paneRef,omitempty"`     // canonical scoped pane ref, e.g. "w1:t1:p2"
 	PaneTag       string           `json:"paneTag,omitempty"`     // legacy persisted tag for older inbox entries
-	ReplyTo       uint64           `json:"replyTo,omitempty"`     // parent internal sequence ID when replying
-	ReplyToCode   string           `json:"replyToCode,omitempty"` // parent message ID code when replying
-	From          string           `json:"from"`
+	ReplyTo          uint64           `json:"replyTo,omitempty"`          // parent internal sequence ID when replying
+	ReplyToCode      string           `json:"replyToCode,omitempty"`      // parent message ID code when replying
+	Supersedes       uint64           `json:"supersedes,omitempty"`       // older internal sequence ID replaced by this message
+	SupersedesCode   string           `json:"supersedesCode,omitempty"`   // older message ID code replaced by this message
+	SupersededBy     uint64           `json:"supersededBy,omitempty"`     // newer internal sequence ID that replaced this message
+	SupersededByCode string           `json:"supersededByCode,omitempty"` // newer message ID code that replaced this message
+	From             string           `json:"from"`
 	To            string           `json:"to,omitempty"` // "" or "*" = broadcast; otherwise recipient name (e.g. "claude", "codex", "dodo", "human", "w1:t1:p2", "pn_...")
 	Kind          string           `json:"kind"`         // "hook" | "message" | "permission" | "error" | "done"
 	Event         string           `json:"event,omitempty"`
@@ -93,6 +98,27 @@ func (m Message) ReplyDisplayID() string {
 		return s
 	}
 	return FormatMessageID(m.ReplyTo)
+}
+
+// SupersedesDisplayID returns the canonical display ID of the older message replaced by m.
+func (m Message) SupersedesDisplayID() string {
+	if s := strings.TrimSpace(m.SupersedesCode); s != "" {
+		return s
+	}
+	return FormatMessageID(m.Supersedes)
+}
+
+// SupersededByDisplayID returns the canonical display ID of the newer message that replaced m.
+func (m Message) SupersededByDisplayID() string {
+	if s := strings.TrimSpace(m.SupersededByCode); s != "" {
+		return s
+	}
+	return FormatMessageID(m.SupersededBy)
+}
+
+// IsSuperseded reports whether this message has been replaced by a newer message.
+func (m Message) IsSuperseded() bool {
+	return m.SupersededBy > 0 || strings.TrimSpace(m.SupersededByCode) != ""
 }
 
 // ParseMessageRef validates a message reference and classifies it as either a
@@ -227,6 +253,32 @@ func (m Message) IsReadBy(reader string) bool {
 	return ok
 }
 
+// IsRepliedBy reports whether reader has posted a reply to msg.
+func (m Message) IsRepliedBy(reader string) bool {
+	r := m.readerKey(reader)
+	if r == "" || len(m.RepliedBy) == 0 {
+		return false
+	}
+	_, ok := m.RepliedBy[r]
+	return ok
+}
+
+// IsRecentlyInjectedFor reports whether msg was injected for reader within cooldown.
+func (m Message) IsRecentlyInjectedFor(reader string, now time.Time, cooldown time.Duration) bool {
+	if cooldown <= 0 || len(m.InjectedBy) == 0 {
+		return false
+	}
+	r := m.readerKey(reader)
+	if r == "" {
+		return false
+	}
+	ts, ok := m.InjectedBy[r]
+	if !ok || ts <= 0 {
+		return false
+	}
+	return now.Sub(time.UnixMilli(ts)) < cooldown
+}
+
 // Summary returns a single concise display line for toasts and list rows.
 func (m Message) Summary() string {
 	if s := strings.TrimSpace(m.Title); s != "" {
@@ -254,8 +306,9 @@ type Filter struct {
 	DirectToAny []string // if non-empty, matches ONLY messages explicitly addressed to any listed recipient alias
 	From        string   // optional exact sender filter (case-insensitive)
 	Kind        string   // optional exact kind filter
-	UnreadFor   string   // if set, excludes messages already acknowledged by this reader
-	Limit       int      // >0 caps result to the most recent N matching messages
+	UnreadFor         string   // if set, excludes messages already acknowledged by this reader
+	IncludeSuperseded bool     // if false (default), hides messages that have been superseded by a newer message
+	Limit             int      // >0 caps result to the most recent N matching messages
 }
 
 // Store is a thread-safe, bounded, JSONL-backed multi-reader inbox.
@@ -451,6 +504,35 @@ func (s *Store) Post(msg Message) (Message, error) {
 				return fmt.Errorf("inbox message %s not found", FormatMessageID(msg.ReplyTo))
 			}
 		}
+		var supersededTarget *Message
+		if strings.TrimSpace(msg.SupersedesCode) != "" {
+			sid, serr := s.resolveIDLocked(msg.SupersedesCode)
+			if serr != nil {
+				return serr
+			}
+			msg.Supersedes = sid
+			msg.SupersedesCode = ""
+			for i := range s.msgs {
+				if s.msgs[i].ID == sid {
+					msg.SupersedesCode = s.msgs[i].DisplayID()
+					cp := s.msgs[i]
+					supersededTarget = &cp
+					break
+				}
+			}
+		} else if msg.Supersedes > 0 {
+			for i := range s.msgs {
+				if s.msgs[i].ID == msg.Supersedes {
+					msg.SupersedesCode = s.msgs[i].DisplayID()
+					cp := s.msgs[i]
+					supersededTarget = &cp
+					break
+				}
+			}
+			if supersededTarget == nil {
+				return fmt.Errorf("inbox message %s not found", FormatMessageID(msg.Supersedes))
+			}
+		}
 		if msg.Timestamp.IsZero() {
 			msg.Timestamp = time.Now().UTC()
 		}
@@ -464,6 +546,14 @@ func (s *Store) Post(msg Message) (Message, error) {
 		msg.From = strings.TrimSpace(msg.From)
 		if msg.From == "" {
 			msg.From = "unknown"
+		}
+		if supersededTarget != nil {
+			senderNorm := NormalizeRecipient(msg.From)
+			origNorm := NormalizeRecipient(supersededTarget.From)
+			samePane := msg.PaneRef != "" && supersededTarget.PaneRef != "" && strings.EqualFold(msg.PaneRef, supersededTarget.PaneRef)
+			if senderNorm != "human" && senderNorm != origNorm && !samePane {
+				return fmt.Errorf("cannot supersede message %s sent by %s", supersededTarget.DisplayID(), supersededTarget.From)
+			}
 		}
 		msg.To = NormalizeRecipient(msg.To)
 		if msg.To == "" || msg.To == "all" {
@@ -498,6 +588,18 @@ func (s *Store) Post(msg Message) (Message, error) {
 					}
 					parent.RepliedBy[NormalizeRecipient(msg.From)] = msg.Timestamp.UnixMilli()
 					candidate[i] = parent
+					rewrite = true
+					break
+				}
+			}
+		}
+		if msg.Supersedes > 0 {
+			for i, old := range candidate {
+				if old.ID == msg.Supersedes {
+					old = cloneMessage(old)
+					old.SupersededBy = msg.ID
+					old.SupersededByCode = msg.Code
+					candidate[i] = old
 					rewrite = true
 					break
 				}
@@ -555,6 +657,9 @@ func (s *Store) ListWithMeta(f Filter) (msgs []Message, total int, truncated boo
 
 	out := make([]Message, 0, len(s.msgs))
 	for _, m := range s.msgs {
+		if !f.IncludeSuperseded && m.IsSuperseded() {
+			continue
+		}
 		if f.WorkspaceID > 0 && m.WorkspaceID > 0 && m.WorkspaceID != f.WorkspaceID {
 			continue
 		}
@@ -691,16 +796,19 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 					candidate[i] = m
 					continue
 				}
+				if injected {
+					if m.InjectedBy == nil {
+						m.InjectedBy = map[string]int64{}
+					}
+					m.InjectedBy[key] = now
+					marked++
+					candidate[i] = m
+					continue
+				}
 				if m.ReadBy == nil {
 					m.ReadBy = map[string]int64{}
 				}
 				if _, already := m.ReadBy[key]; !already {
-					if injected {
-						if m.InjectedBy == nil {
-							m.InjectedBy = map[string]int64{}
-						}
-						m.InjectedBy[key] = now
-					}
 					m.ReadBy[key] = now
 					marked++
 				}
@@ -985,6 +1093,9 @@ func (s *Store) UnreadCount(reader string, workspaceID int) int {
 
 	count := 0
 	for _, m := range s.msgs {
+		if m.IsSuperseded() {
+			continue
+		}
 		if workspaceID > 0 && m.WorkspaceID > 0 && m.WorkspaceID != workspaceID {
 			continue
 		}
@@ -1114,6 +1225,16 @@ func (s *Store) loadLocked() error {
 		if loaded[i].ReplyTo > 0 && strings.TrimSpace(loaded[i].ReplyToCode) == "" {
 			if c := codeByID[loaded[i].ReplyTo]; c != "" {
 				loaded[i].ReplyToCode = c
+			}
+		}
+		if loaded[i].Supersedes > 0 && strings.TrimSpace(loaded[i].SupersedesCode) == "" {
+			if c := codeByID[loaded[i].Supersedes]; c != "" {
+				loaded[i].SupersedesCode = c
+			}
+		}
+		if loaded[i].SupersededBy > 0 && strings.TrimSpace(loaded[i].SupersededByCode) == "" {
+			if c := codeByID[loaded[i].SupersededBy]; c != "" {
+				loaded[i].SupersededByCode = c
 			}
 		}
 	}
@@ -1330,6 +1451,6 @@ func FormatDirectContext(agent string, msgs []Message) string {
 		}
 		sb.WriteByte('\n')
 	}
-	sb.WriteString("Use `dodo inbox list` / `dodo inbox get <id>` / `dodo inbox ack` / `dodo inbox send` to interact with the shared inbox.")
+	sb.WriteString("Use `dodo inbox list` / `dodo inbox get <id>` / `dodo inbox ack --reader " + NormalizeRecipient(agent) + " <id>` / `dodo inbox send` (unacked messages may re-inject after 5m).")
 	return sb.String()
 }

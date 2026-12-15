@@ -26,7 +26,7 @@ func runInboxCLI(args []string) (int, error) {
 func runInboxCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	globals, args = peelInboxGlobals(globals, args)
 	if len(args) == 0 {
-		return inboxCmdList(globals, nil, env, false)
+		return inboxCmdList(globals, nil, env, false, false)
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
 	subArgs := args[1:]
@@ -45,11 +45,11 @@ func runInboxCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		printInboxHelp(env.Stdout)
 		return 0, nil
 	case "unread":
-		return inboxCmdList(globals, append(subArgs, "--unread"), env, false)
+		return inboxCmdList(globals, append(subArgs, "--unread"), env, false, true)
 	case "count", "status":
-		return inboxCmdList(globals, subArgs, env, true)
+		return inboxCmdList(globals, subArgs, env, true, true)
 	case "list", "ls", "read":
-		return inboxCmdList(globals, subArgs, env, false)
+		return inboxCmdList(globals, subArgs, env, false, false)
 	case "get", "show":
 		return inboxCmdGet(globals, subArgs, env)
 	case "send", "post", "push":
@@ -68,7 +68,7 @@ func runInboxCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return inboxCmdPath(globals, subArgs, env)
 	default:
 		if strings.HasPrefix(sub, "-") {
-			return inboxCmdList(globals, args, env, false)
+			return inboxCmdList(globals, args, env, false, false)
 		}
 		return 1, fmt.Errorf("unknown inbox subcommand %q (run 'dodo inbox help')", sub)
 	}
@@ -196,7 +196,7 @@ func isInboxSubcommand(s string) bool {
 func inboxFlagTakesValue(flagTok string) bool {
 	switch strings.TrimLeft(flagTok, "-") {
 	case "inbox-file", "from", "to", "kind", "reader", "since", "limit",
-		"workspace", "w", "title", "body-file", "file", "reply-to", "up-to", "timeout",
+		"workspace", "w", "title", "body-file", "file", "reply-to", "supersedes", "up-to", "timeout",
 		"config", "daemon", "socket", "dir", "t", "target":
 		return true
 	}
@@ -236,17 +236,17 @@ Commands:
   list (ls, read)    List messages in the shared inbox (online via daemon, or offline JSONL fallback)
   get (show)         Fetch a single message by ID (e.g. msg_a7f3c91e4b2d or legacy 1)
   send (post)        Post a message to the shared inbox (broadcast "*" or direct "@claude", "@codex", etc.)
-  unread             List unread messages (same filters as list)
-  count, status      Count unread messages matching list filters
+  unread             List unread messages (excludes broadcasts for named recipients unless --include-broadcasts)
+  count, status      Count unread messages (excludes broadcasts for named recipients unless --include-broadcasts)
   ack, unack         Require --reader NAME and IDs, --up-to ID or --all. Use -w ID for workspace.
   delete (rm)        Delete IDs atomically, or use --skip-invalid for partial success
   watch              Stream live events [--to NAME] [--direct] [--from NAME] [--kind KIND] [-w ID]
 
 Filters and input:
-  list [--all | -w ID] [--to NAME] [--direct] [--reader NAME] [--unread]
-       [--from NAME] [--kind KIND] [--since ID] [--limit N] [--json]
+  list [--all | -w ID] [--to NAME] [--direct | --include-broadcasts] [--include-superseded]
+       [--reader NAME] [--unread] [--from NAME] [--kind KIND] [--since ID] [--limit N] [--json]
   * marks unread. Blank means read. Dates are UTC. Default limit 30 (unread: all).
-  send [--from NAME] [--to NAME | -t PANE] [--title TITLE] [--file PATH]
+  send [--from NAME] [--to NAME | -t PANE] [--title TITLE] [--file PATH] [--reply-to ID] [--supersedes ID]
        [TEXT | - | --stdin | --body-file PATH] (title 160 bytes, body 4096 bytes)
   Sender labels are not authenticated. Use --reader human only for the operator.
   One JSONL file per project. -w scopes records within it.
@@ -338,15 +338,17 @@ func parseInboxFlags(fs *flag.FlagSet, args []string, out io.Writer) ([]string, 
 	return pos, false, err
 }
 
-func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly bool) (int, error) {
+func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly, defaultDirectForAgent bool) (int, error) {
 	fs := flag.NewFlagSet("inbox list", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
 
 	unread := fs.Bool("unread", false, "only show unread messages")
-	to := fs.String("to", "", "filter messages addressed to recipient (plus broadcasts)")
+	to := fs.String("to", "", "filter messages addressed to recipient (plus broadcasts unless --direct or unread/count)")
 	direct := fs.Bool("direct", false, "with --to, only match direct messages (exclude broadcasts)")
+	includeBroadcasts := fs.Bool("include-broadcasts", false, "include broadcast (*) messages in unread/count for a specific recipient")
+	includeSuperseded := fs.Bool("include-superseded", false, "include older messages replaced via --supersedes")
 	from := fs.String("from", "", "filter by sender")
 	kind := fs.String("kind", "", "filter by kind (hook|message|permission|error|done|alert)")
 	reader := fs.String("reader", "", "reader identity for unread status (default: --to or human)")
@@ -365,6 +367,9 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly bool)
 	if countOnly {
 		*unread = true
 	}
+	if *direct && *includeBroadcasts {
+		return 1, errors.New("cannot combine --direct with --include-broadcasts")
+	}
 	if *direct && *to == "" {
 		return 1, errors.New("--direct requires --to")
 	}
@@ -373,6 +378,9 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly bool)
 	}
 	if *unread && *reader != "" && inbox.NormalizeRecipient(*reader) != "human" && *to == "" {
 		*to = *reader
+	}
+	if defaultDirectForAgent && !*includeBroadcasts && !*direct && *to != "" && *to != "*" && inbox.NormalizeRecipient(*to) != "human" {
+		*direct = true
 	}
 	var sinceID uint64
 	var sinceRef string
@@ -402,19 +410,20 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly bool)
 	}
 
 	req := daemon.MuxInboxRequest{
-		Action:        "list",
-		Target:        firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID")),
-		WorkspaceID:   wsID,
-		AllWorkspaces: *allWS,
-		From:          *from,
-		To:            *to,
-		DirectOnly:    *direct,
-		Kind:          *kind,
-		Reader:        *reader,
-		UnreadOnly:    *unread,
-		SinceID:       sinceID,
-		SinceRef:      sinceRef,
-		Limit:         *limit,
+		Action:            "list",
+		Target:            firstString(g.Target, os.Getenv("DODO_PANE_REF"), os.Getenv("DODO_PANE_UID")),
+		WorkspaceID:       wsID,
+		AllWorkspaces:     *allWS,
+		From:              *from,
+		To:                *to,
+		DirectOnly:        *direct,
+		IncludeSuperseded: *includeSuperseded,
+		Kind:              *kind,
+		Reader:            *reader,
+		UnreadOnly:        *unread,
+		SinceID:           sinceID,
+		SinceRef:          sinceRef,
+		Limit:             *limit,
 	}
 
 	var resp daemon.MuxInboxResponse
@@ -442,11 +451,12 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly bool)
 			effSinceID = rid
 		}
 		f := inbox.Filter{
-			WorkspaceID: wsID,
-			SinceID:     effSinceID,
-			From:        *from,
-			Kind:        *kind,
-			Limit:       *limit,
+			WorkspaceID:       wsID,
+			SinceID:           effSinceID,
+			From:              *from,
+			Kind:              *kind,
+			IncludeSuperseded: *includeSuperseded,
+			Limit:             *limit,
 		}
 		if *direct && *to != "" {
 			f.DirectTo = *to
@@ -527,6 +537,12 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly bool)
 		if rd := m.ReplyDisplayID(); rd != "" {
 			replyTag = " ->" + rd
 		}
+		if sd := m.SupersedesDisplayID(); sd != "" {
+			replyTag += " [replaces " + sd + "]"
+		}
+		if sbd := m.SupersededByDisplayID(); sbd != "" {
+			replyTag += " [superseded by " + sbd + "]"
+		}
 		fmt.Fprintf(env.Stdout, "%s %-16s %s  [%-16s%s] (%s)%s  %s\n",
 			mark, m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), route, paneLbl, m.Kind, replyTag, m.Summary())
 		if m.FilePath != "" {
@@ -553,6 +569,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	title := fs.String("title", "", "optional concise headline")
 	attach := fs.String("file", "", "optional related file path")
 	replyToRaw := fs.String("reply-to", "", "optional parent message ID to reply to (e.g. msg_a7f3c91e4b2d)")
+	supersedesRaw := fs.String("supersedes", "", "optional older message ID replaced by this message (collapses old message in list/unread)")
 	wsFlag := fs.Int("workspace", 0, "workspace ID (defaults to $DODO_WORKSPACE_ID or active workspace)")
 	wsShort := fs.Int("w", 0, "workspace ID")
 	fileOverride := fs.String("inbox-file", "", "override JSONL inbox file path (offline mode)")
@@ -611,6 +628,9 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	body = strings.TrimSpace(body)
+	if input == nil && env.Stderr != nil && strings.Count(body, "`")%2 == 1 {
+		fmt.Fprintln(env.Stderr, "Warning: unmatched backtick in message body; prefer `--stdin <<'EOF'` or `--body-file` to avoid shell quoting/expansion issues.")
+	}
 	if *attach != "" {
 		if inbox.HasUnsafeText(*attach) {
 			return 1, errors.New("invalid control character in file path")
@@ -646,6 +666,16 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		replyToRef = code
 		replyTo = num
 	}
+	var supersedes uint64
+	var supersedesRef string
+	if strings.TrimSpace(*supersedesRaw) != "" {
+		code, num, serr := inbox.ParseMessageRef(*supersedesRaw)
+		if serr != nil {
+			return 1, serr
+		}
+		supersedesRef = code
+		supersedes = num
+	}
 	wsExplicit := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "w" || f.Name == "workspace" {
@@ -666,18 +696,20 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 
 	req := daemon.MuxInboxRequest{
-		Action:      "send",
-		SenderPane:  senderPane,
-		Target:      g.Target,
-		WorkspaceID: wsID,
-		From:        sender,
-		To:          *to,
-		Kind:        *kind,
-		Title:       *title,
-		Body:        body,
-		FilePath:    *attach,
-		ReplyTo:     replyTo,
-		ReplyToRef:  replyToRef,
+		Action:        "send",
+		SenderPane:    senderPane,
+		Target:        g.Target,
+		WorkspaceID:   wsID,
+		From:          sender,
+		To:            *to,
+		Kind:          *kind,
+		Title:         *title,
+		Body:          body,
+		FilePath:      *attach,
+		ReplyTo:       replyTo,
+		ReplyToRef:    replyToRef,
+		Supersedes:    supersedes,
+		SupersedesRef: supersedesRef,
 	}
 
 	var resp daemon.MuxInboxResponse
@@ -706,15 +738,17 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			}
 		}
 		saved, err := st.Post(inbox.Message{
-			WorkspaceID: wsID,
-			ReplyTo:     replyTo,
-			ReplyToCode: replyToRef,
-			From:        sender,
-			To:          *to,
-			Kind:        *kind,
-			Title:       t,
-			Body:        body,
-			FilePath:    *attach,
+			WorkspaceID:    wsID,
+			ReplyTo:        replyTo,
+			ReplyToCode:    replyToRef,
+			Supersedes:     supersedes,
+			SupersedesCode: supersedesRef,
+			From:           sender,
+			To:             *to,
+			Kind:           *kind,
+			Title:          t,
+			Body:           body,
+			FilePath:       *attach,
 		})
 		if err != nil {
 			return 1, err
@@ -962,6 +996,12 @@ func inboxCmdGet(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fmt.Fprintf(env.Stdout, "%s  %s  [%s -> %s] (%s)\n", m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.From, m.To, m.Kind)
 	if rd := m.ReplyDisplayID(); rd != "" {
 		fmt.Fprintf(env.Stdout, "Reply-To: %s\n", rd)
+	}
+	if sd := m.SupersedesDisplayID(); sd != "" {
+		fmt.Fprintf(env.Stdout, "Supersedes: %s\n", sd)
+	}
+	if sbd := m.SupersededByDisplayID(); sbd != "" {
+		fmt.Fprintf(env.Stdout, "Superseded-By: %s\n", sbd)
 	}
 	if m.FilePath != "" {
 		fmt.Fprintf(env.Stdout, "File: %s\n", m.FilePath)

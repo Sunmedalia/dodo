@@ -308,15 +308,17 @@ func (m *WorkspaceManager) handleAgentInboxTool(_ context.Context, wsID, paneID 
 			return "", kerr
 		}
 		saved, err := m.postInboxErr(inbox.Message{
-			WorkspaceID: wsID,
-			PaneID:      paneID,
-			ReplyTo:     req.ReplyTo,
-			ReplyToCode: strings.TrimSpace(req.ReplyToRef),
-			From:        from,
-			To:          req.To,
-			Kind:        kind,
-			Title:       title,
-			Body:        body,
+			WorkspaceID:    wsID,
+			PaneID:         paneID,
+			ReplyTo:        req.ReplyTo,
+			ReplyToCode:    strings.TrimSpace(req.ReplyToRef),
+			Supersedes:     req.Supersedes,
+			SupersedesCode: strings.TrimSpace(req.SupersedesRef),
+			From:           from,
+			To:             req.To,
+			Kind:           kind,
+			Title:          title,
+			Body:           body,
 		})
 		if err != nil {
 			return "", err
@@ -456,11 +458,12 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		}
 		reader := strings.TrimSpace(req.Reader)
 		f := inbox.Filter{
-			WorkspaceID: wsID,
-			SinceID:     sinceID,
-			From:        req.From,
-			Kind:        req.Kind,
-			Limit:       req.Limit,
+			WorkspaceID:       wsID,
+			SinceID:           sinceID,
+			From:              req.From,
+			Kind:              req.Kind,
+			IncludeSuperseded: req.IncludeSuperseded,
+			Limit:             req.Limit,
 		}
 		if req.DirectOnly && req.To != "" {
 			f.DirectTo = req.To
@@ -589,18 +592,20 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			return daemon.MuxInboxResponse{}, invalidControl(kerr.Error())
 		}
 		saved, err := m.postInboxErr(inbox.Message{
-			WorkspaceID: wsID,
-			Workspace:   wsTitle,
-			PaneID:      paneID,
-			ReplyTo:     req.ReplyTo,
-			ReplyToCode: strings.TrimSpace(req.ReplyToRef),
-			From:        from,
-			To:          req.To,
-			Kind:        kind,
-			Event:       req.Event,
-			Title:       title,
-			Body:        body,
-			FilePath:    req.FilePath,
+			WorkspaceID:    wsID,
+			Workspace:      wsTitle,
+			PaneID:         paneID,
+			ReplyTo:        req.ReplyTo,
+			ReplyToCode:    strings.TrimSpace(req.ReplyToRef),
+			Supersedes:     req.Supersedes,
+			SupersedesCode: strings.TrimSpace(req.SupersedesRef),
+			From:           from,
+			To:             req.To,
+			Kind:           kind,
+			Event:          req.Event,
+			Title:          title,
+			Body:           body,
+			FilePath:       req.FilePath,
 		})
 		if err != nil {
 			return daemon.MuxInboxResponse{}, inboxControlErr(err)

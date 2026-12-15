@@ -44,8 +44,12 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 	paneUID := p.UID
 	agentCtrl := p.Agent
 	var termSess *terminal.Session
+	var preExtUpdatedMs int64
 	if kind == PaneTerminal {
 		termSess = p.ActiveTerminal().ActiveSession()
+		if ext := p.ExternalAgentStatus(); ext != nil && !ext.UpdatedAt.IsZero() {
+			preExtUpdatedMs = ext.UpdatedAt.UnixMilli()
+		}
 	}
 	m.mu.RUnlock()
 
@@ -66,8 +70,12 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 		preFeedSeq = termSess.CurrentFeedSeq()
 		preCmdSeq = termSess.OSC133State().CmdSeq
 		termSess.Paste(prompt)
+		submitDelay := 180 * time.Millisecond
+		if len(prompt) > 120 || strings.ContainsAny(prompt, "\r\n") {
+			submitDelay = 300 * time.Millisecond
+		}
 		select {
-		case <-time.After(60 * time.Millisecond):
+		case <-time.After(submitDelay):
 		case <-ctx.Done():
 			return daemon.MuxPromptResponse{}, ctx.Err()
 		}
@@ -107,20 +115,21 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 		timeoutMs = defaultPromptTimeoutMs
 	}
 	wres, werr := m.muxWait(ctx, daemon.MuxWaitRequest{
-		Target:          paneRef,
-		Idle:            true,
-		Blocked:         true,
-		Error:           true,
-		Exit:            true,
-		StallMs:         req.StallMs,
-		TimeoutMs:       timeoutMs,
-		Capture:         true,
-		ScrollbackLines: req.ScrollbackLines,
-		LastLines:       req.LastLines,
-		JoinWrapped:     req.JoinWrapped,
-		AfterSend:       true,
-		PreFeedSeq:      preFeedSeq,
-		PreCmdSeq:       preCmdSeq,
+		Target:               paneRef,
+		Idle:                 true,
+		Blocked:              true,
+		Error:                true,
+		Exit:                 true,
+		StallMs:              req.StallMs,
+		TimeoutMs:            timeoutMs,
+		Capture:              true,
+		ScrollbackLines:      req.ScrollbackLines,
+		LastLines:            req.LastLines,
+		JoinWrapped:          req.JoinWrapped,
+		AfterSend:            true,
+		PreFeedSeq:           preFeedSeq,
+		PreCmdSeq:            preCmdSeq,
+		PreExternalUpdatedMs: preExtUpdatedMs,
 	})
 	if werr != nil {
 		var ce *daemon.ControlError

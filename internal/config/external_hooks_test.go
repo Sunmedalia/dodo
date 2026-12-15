@@ -890,9 +890,38 @@ func TestCodexHooksJSONInstallInspectAndUninstall(t *testing.T) {
 	if !strings.Contains(string(raw), `"matcher": ".*"`) || !strings.Contains(string(raw), "my-codex-guard") {
 		t.Fatalf("unexpected codex hooks.json:\n%s", string(raw))
 	}
+	// Verify Codex SessionStart explicitly carries matcher ".*" so startup/resume triggers fire.
+	var codexDoc map[string]any
+	if err := json.Unmarshal(raw, &codexDoc); err != nil {
+		t.Fatalf("unmarshal codex hooks.json: %v", err)
+	}
+	hooksMap, _ := codexDoc["hooks"].(map[string]any)
+	ssList, _ := hooksMap["SessionStart"].([]any)
+	if len(ssList) == 0 {
+		t.Fatalf("expected Codex SessionStart entry in hooks.json:\n%s", string(raw))
+	}
+	ssEntry, _ := ssList[0].(map[string]any)
+	if ssEntry["matcher"] != ".*" {
+		t.Fatalf("expected Codex SessionStart matcher \".*\", got %#v", ssEntry["matcher"])
+	}
 	insp := InspectExternalHook("codex", projPath)
 	if !insp.Installed || insp.NeedsRepair || len(insp.Events) != len(codexHookEvents) {
 		t.Fatalf("expected healthy codex hooks.json inspection, got %+v", insp)
+	}
+	// Legacy Codex SessionStart missing matcher is flagged for repair and repaired automatically.
+	delete(ssEntry, "matcher")
+	legacyBytes, _ := json.MarshalIndent(codexDoc, "", "  ")
+	if err := os.WriteFile(projPath, legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if badInsp := InspectExternalHook("codex", projPath); !badInsp.NeedsRepair {
+		t.Fatalf("expected legacy Codex SessionStart without matcher to need repair, got %+v", badInsp)
+	}
+	if rep, err := InstallExternalHook("codex", projPath, fakeDodo, false); err != nil || rep.Updated != 1 {
+		t.Fatalf("expected Codex SessionStart repair Updated=1, got %+v err=%v", rep, err)
+	}
+	if fixedInsp := InspectExternalHook("codex", projPath); fixedInsp.NeedsRepair {
+		t.Fatalf("expected repaired Codex SessionStart to be healthy, got %+v", fixedInsp)
 	}
 	plan, err := PlanUninstallExternalHook("codex", projPath)
 	if err != nil || !plan.DryRun || plan.Removed != len(codexHookEvents) || !plan.PreservedUser {

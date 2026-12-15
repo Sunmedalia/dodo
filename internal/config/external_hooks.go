@@ -214,6 +214,7 @@ var externalHarnessSpecs = []externalHarnessSpec{
 }
 
 var claudeHookEvents = []string{
+	"SessionStart",
 	"UserPromptSubmit",
 	"PreToolUse",
 	"PostToolUse",
@@ -683,6 +684,7 @@ func inspectExternalHookWithLookPath(agentID, path string, lookPathFn func(strin
 
 	eventOrder := orderedHookEventKeys(hooksObj, id)
 	hasInvalidClaudeMatcher := false
+	missingCodexSessionMatcher := false
 	for _, ev := range eventOrder {
 		list, ok := hooksObj[ev].([]any)
 		if !ok {
@@ -693,6 +695,13 @@ func inspectExternalHookWithLookPath(agentID, path string, lookPathFn func(strin
 			if len(cmds) > 0 {
 				insp.Installed = true
 				insp.Events = appendUniqueStr(insp.Events, ev)
+				if id == "codex" && ev == "SessionStart" {
+					if m, ok := item.(map[string]any); ok {
+						if matcher, _ := m["matcher"].(string); strings.TrimSpace(matcher) == "" {
+							missingCodexSessionMatcher = true
+						}
+					}
+				}
 				for _, c := range cmds {
 					insp.Commands = appendUniqueStr(insp.Commands, c)
 					if isStandaloneDodoHookCmd(c, id) {
@@ -714,6 +723,10 @@ func inspectExternalHookWithLookPath(agentID, path string, lookPathFn func(strin
 	}
 	if hasInvalidClaudeMatcher {
 		insp.Issues = appendUniqueStr(insp.Issues, `invalid Claude matcher "*" (breaks regex matching; repair removes matcher)`)
+		insp.NeedsRepair = true
+	}
+	if missingCodexSessionMatcher {
+		insp.Issues = appendUniqueStr(insp.Issues, `Codex SessionStart hook missing matcher ".*" (repair adds matcher so startup/resume triggers fire)`)
 		insp.NeedsRepair = true
 	}
 	expected := expectedHookEvents(id)
@@ -967,7 +980,7 @@ func buildStandardJSONHooksMap(agent, binary string, events []string) map[string
 		// invalid; omitting matcher matches all tools cleanly.
 		if agent == "gemini" && (ev == "BeforeTool" || ev == "AfterTool") {
 			entry["matcher"] = "*"
-		} else if agent == "codex" && (ev == "PreToolUse" || ev == "PostToolUse") {
+		} else if agent == "codex" && (ev == "SessionStart" || ev == "PreToolUse" || ev == "PostToolUse") {
 			entry["matcher"] = ".*"
 		}
 		hooks[ev] = []any{entry}
@@ -1042,7 +1055,7 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 				existing = list
 			}
 			if hookListHasDodo(existing, agent) {
-				if upgraded, changed := upgradeStandardDodoHookList(existing, agent, bin); changed {
+				if upgraded, changed := upgradeStandardDodoHookListForEvent(existing, agent, ev, bin); changed {
 					hooksObj[ev] = upgraded
 					updated++
 					updatedEvents = append(updatedEvents, ev)
@@ -1059,7 +1072,7 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 			}
 			if agent == "gemini" && (ev == "BeforeTool" || ev == "AfterTool") {
 				entry["matcher"] = "*"
-			} else if agent == "codex" && (ev == "PreToolUse" || ev == "PostToolUse") {
+			} else if agent == "codex" && (ev == "SessionStart" || ev == "PreToolUse" || ev == "PostToolUse") {
 				entry["matcher"] = ".*"
 			}
 			hooksObj[ev] = append(existing, entry)
@@ -1097,6 +1110,10 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 // preserving any user-added CLI flags (such as --no-inbox or --strict) as well
 // as user-defined hooks and combined shell commands.
 func upgradeStandardDodoHookList(list []any, agent, wantBinary string) ([]any, bool) {
+	return upgradeStandardDodoHookListForEvent(list, agent, "", wantBinary)
+}
+
+func upgradeStandardDodoHookListForEvent(list []any, agent, eventName, wantBinary string) ([]any, bool) {
 	changed := false
 	out := make([]any, len(list))
 	for i, item := range list {
@@ -1135,13 +1152,22 @@ func upgradeStandardDodoHookList(list []any, agent, wantBinary string) ([]any, b
 					removeBadMatcher = true
 				}
 			}
-			if subChanged || removeBadMatcher {
+			addCodexSessionMatcher := false
+			if agent == "codex" && eventName == "SessionStart" && allStandaloneDodo {
+				if matcher, _ := m["matcher"].(string); strings.TrimSpace(matcher) == "" {
+					addCodexSessionMatcher = true
+				}
+			}
+			if subChanged || removeBadMatcher || addCodexSessionMatcher {
 				cpM := cloneMap(m)
 				if subChanged {
 					cpM["hooks"] = newSub
 				}
 				if removeBadMatcher {
 					delete(cpM, "matcher")
+				}
+				if addCodexSessionMatcher {
+					cpM["matcher"] = ".*"
 				}
 				out[i] = cpM
 				changed = true

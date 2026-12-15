@@ -326,11 +326,19 @@ func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *
 				case "state":
 					switch valLow {
 					case "busy", "running":
-						if (!info.Exited && info.Idle != nil && !*info.Idle) || info.AgentTurnActive {
+						if !info.Exited && (info.State == "busy" || info.State == "running" || info.AgentTurnActive) {
 							return ws, p, true, nil
 						}
 					case "idle":
-						if info.Idle != nil && *info.Idle && !info.Exited {
+						if !info.Exited && (info.State == "idle" || info.State == "completed" || (info.ExternalAgent == "" && info.Idle != nil && *info.Idle)) {
+							return ws, p, true, nil
+						}
+					case "completed":
+						if !info.Exited && info.State == "completed" {
+							return ws, p, true, nil
+						}
+					case "error":
+						if !info.Exited && info.State == "error" {
 							return ws, p, true, nil
 						}
 					case "perm", "permission", "blocked":
@@ -765,7 +773,21 @@ func paneBusyForMuxLocked(p *Pane) (bool, string) {
 		}
 	}
 	if p.Kind == PaneTerminal {
+		ext := p.ExternalAgentStatus()
+		if ext != nil {
+			switch ext.State {
+			case "running":
+				return true, fmt.Sprintf("terminal pane p%d has an active %s turn (use -f/--force to close)", p.ID, ext.Agent)
+			case "permission":
+				return true, fmt.Sprintf("terminal pane p%d has %s waiting for permission (use -f/--force to close)", p.ID, ext.Agent)
+			}
+		}
+		extIdle := ext != nil && (ext.State == "idle" || ext.State == "completed")
+		activeTab := p.ActiveTerminal()
 		for _, t := range p.Terms {
+			if extIdle && t == activeTab {
+				continue
+			}
 			if t.Session != nil && !t.IsExited() && !t.Session.IsShellIdle() {
 				return true, fmt.Sprintf("terminal pane p%d has a running foreground command (use -f/--force to close)", p.ID)
 			}

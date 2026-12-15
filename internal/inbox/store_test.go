@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestStorePostListMultiReaderAckAndPersistence(t *testing.T) {
@@ -365,5 +366,73 @@ func TestValidateContentChecksLengthBeforeUTF8AndUnnamedPaneReadKey(t *testing.T
 	n, skipped, err := st.DeleteAvailable([]string{m.Code, "missing", "999"})
 	if err != nil || n != 1 || len(skipped) != 2 {
 		t.Fatalf("DeleteAvailable got n=%d skipped=%v err=%v", n, skipped, err)
+	}
+}
+
+func TestSupersedesCollapsesOldMessageAndInjectDoesNotMarkRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "supersedes.jsonl")
+	st, err := Open(path, DefaultMaxMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig, err := st.Post(Message{WorkspaceID: 1, PaneRef: "w1:t1:p4", From: "pi-1", To: "dodo", Body: "draft with broken backticks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// MarkInjected sets InjectedBy without marking ReadBy.
+	if n, err := st.MarkInjected("dodo", []uint64{orig.ID}); err != nil || n != 1 {
+		t.Fatalf("MarkInjected = (%d, %v), want (1, nil)", n, err)
+	}
+	gotOrig, ok := st.Get(orig.ID)
+	if !ok {
+		t.Fatal("orig missing")
+	}
+	if gotOrig.InjectedBy["dodo"] == 0 {
+		t.Fatalf("expected InjectedBy[dodo] set, got %+v", gotOrig)
+	}
+	if gotOrig.IsReadBy("dodo") {
+		t.Fatalf("MarkInjected must not mark ReadBy[dodo], got %+v", gotOrig.ReadBy)
+	}
+	if !gotOrig.IsRecentlyInjectedFor("dodo", time.Now(), DefaultInjectCooldown) {
+		t.Fatal("expected IsRecentlyInjectedFor=true within cooldown")
+	}
+	if gotOrig.IsRecentlyInjectedFor("dodo", time.Now().Add(DefaultInjectCooldown+time.Second), DefaultInjectCooldown) {
+		t.Fatal("expected IsRecentlyInjectedFor=false after cooldown")
+	}
+
+	// Another sender cannot supersede pi-1's message.
+	if _, err := st.Post(Message{WorkspaceID: 1, From: "pi-2", To: "dodo", SupersedesCode: orig.Code, Body: "hijack"}); err == nil {
+		t.Fatal("expected different sender supersede to fail")
+	}
+
+	// Same sender supersedes orig -> old message collapsed from default list & unread count.
+	fixed, err := st.Post(Message{WorkspaceID: 1, PaneRef: "w1:t1:p4", From: "pi-1", To: "dodo", SupersedesCode: orig.Code, Body: "fixed message"})
+	if err != nil {
+		t.Fatalf("supersede post failed: %v", err)
+	}
+	if fixed.Supersedes != orig.ID || fixed.SupersedesDisplayID() != orig.Code {
+		t.Fatalf("expected Supersedes=%d/%s, got %+v", orig.ID, orig.Code, fixed)
+	}
+	visible := st.List(Filter{WorkspaceID: 1, To: "dodo"})
+	if len(visible) != 1 || visible[0].ID != fixed.ID {
+		t.Fatalf("expected only replacement visible by default, got %+v", visible)
+	}
+	if unread := st.UnreadCount("dodo", 1); unread != 1 {
+		t.Fatalf("expected unread=1 (superseded old excluded), got %d", unread)
+	}
+	all := st.List(Filter{WorkspaceID: 1, To: "dodo", IncludeSuperseded: true})
+	if len(all) != 2 || !all[0].IsSuperseded() || all[0].SupersededByDisplayID() != fixed.Code {
+		t.Fatalf("expected IncludeSuperseded to return both messages with link, got %+v", all)
+	}
+
+	// Verify persistence across reopen.
+	reloaded, err := Open(path, DefaultMaxMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotOld, ok := reloaded.Get(orig.ID)
+	if !ok || !gotOld.IsSuperseded() || gotOld.SupersededBy != fixed.ID || gotOld.SupersededByCode != fixed.Code {
+		t.Fatalf("reloaded superseded message lost metadata: %+v", gotOld)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/config"
 	"dodo/internal/daemon"
+	"dodo/internal/terminal"
 )
 
 func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
@@ -643,4 +644,256 @@ func TestMuxRound2RealPTYExitHandling(t *testing.T) {
 	if err != nil || exExit.ExitCode != 3 {
 		t.Fatalf("expected --in-pane shell exit 3 to return immediately with exitCode=3, got %+v err=%v", exExit, err)
 	}
+}
+
+func TestMuxEventsReplayCursorLimitAndOutputIsolation(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
+
+	// Record cursor via muxList before work begins.
+	cursor := mgr.muxList(daemon.MuxListRequest{}).EventSeq
+	if cursor == 0 {
+		t.Fatal("expected non-zero EventSeq in muxList")
+	}
+
+	// Publish a lifecycle event followed by 350 noisy pane.output events:
+	// output bursts must NOT evict lifecycle events from replay history.
+	mgr.publishEvent(daemon.MuxEvent{Type: "agent.turn_start", PaneID: termPane.ID, Detail: "pi"})
+	for i := 0; i < 350; i++ {
+		mgr.publishEvent(daemon.MuxEvent{Type: "pane.output", PaneID: termPane.ID})
+	}
+	mgr.publishEvent(daemon.MuxEvent{Type: "agent.turn_end", PaneID: termPane.ID, Detail: "pi"})
+
+	// Replay with --since-seq cursor, filtered to agent.turn_end, --no-follow.
+	reqRaw, _ := json.Marshal(daemon.MuxSubscribeRequest{
+		Kind:     "events",
+		Target:   termRef,
+		Types:    []string{"agent.turn_end"},
+		Replay:   true,
+		SinceSeq: cursor,
+		NoFollow: true,
+	})
+	var got []daemon.MuxEvent
+	err := mgr.HandleSubscribeRPC(context.Background(), reqRaw, func(raw json.RawMessage) error {
+		if len(raw) == 0 {
+			return nil
+		}
+		var ev daemon.MuxEvent
+		if json.Unmarshal(raw, &ev) == nil {
+			got = append(got, ev)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("replay HandleSubscribeRPC failed: %v", err)
+	}
+	if len(got) != 1 || got[0].Type != "agent.turn_end" || got[0].Seq <= cursor {
+		t.Fatalf("expected 1 replayed agent.turn_end with seq > %d, got %+v", cursor, got)
+	}
+
+	// Limit=1 stops cleanly after 1st matching event even without NoFollow.
+	limitRaw, _ := json.Marshal(daemon.MuxSubscribeRequest{
+		Kind:     "events",
+		Target:   termRef,
+		Types:    []string{"agent.turn_start", "agent.turn_end"},
+		Replay:   true,
+		SinceSeq: cursor,
+		Limit:    1,
+	})
+	var limited []daemon.MuxEvent
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := mgr.HandleSubscribeRPC(ctx, limitRaw, func(raw json.RawMessage) error {
+		if len(raw) == 0 {
+			return nil
+		}
+		var ev daemon.MuxEvent
+		if json.Unmarshal(raw, &ev) == nil {
+			limited = append(limited, ev)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("limit HandleSubscribeRPC failed: %v", err)
+	}
+	if len(limited) != 1 || limited[0].Type != "agent.turn_start" {
+		t.Fatalf("expected Limit=1 to stop after agent.turn_start, got %+v", limited)
+	}
+}
+
+func TestMuxWaitExternalStateReadyUnifiedStateAndKillPaneGuard(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
+
+	// 1. Invalid --external-state fails loudly.
+	if _, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:        termRef,
+		ExternalState: "bogus_state",
+		TimeoutMs:     500,
+	}); err == nil {
+		t.Fatal("expected invalid ExternalState to error")
+	}
+
+	// 2. --external-agent-ready waits until SessionStart hook sets externalAgent="pi" idle.
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{
+			Target: termRef,
+			Agent:  "pi",
+			Event:  "SessionStart",
+		})
+	}()
+	readyResp, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:             termRef,
+		ExternalAgentReady: true,
+		TimeoutMs:          2000,
+	})
+	if err != nil || !readyResp.Matched || readyResp.Reason != "external_agent_ready" || readyResp.ExternalAgent != "pi" || readyResp.ExternalAgentState != "idle" {
+		t.Fatalf("unexpected external-agent-ready wait response: %+v err=%v", readyResp, err)
+	}
+
+	// 3. --external-state turn-end returns immediately when already idle/completed.
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "pi", Event: "Stop"})
+	immResp, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:        termRef,
+		ExternalState: "turn-end",
+		TimeoutMs:     1000,
+	})
+	if err != nil || !immResp.Matched || immResp.Reason != "external_state" || immResp.ExternalAgentState != "completed" {
+		t.Fatalf("expected immediate match on completed external agent, got %+v err=%v", immResp, err)
+	}
+
+	// 4. Unified State in muxList and state: target selectors reflect externalAgentState.
+	listResp := mgr.muxList(daemon.MuxListRequest{})
+	found := false
+	for _, p := range listResp.Workspaces[0].Panes {
+		if p.PaneID == termPane.ID {
+			found = true
+			if p.State != "completed" {
+				t.Fatalf("expected unified state=completed in muxList, got %+v", p)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("terminal pane not found in muxList")
+	}
+	mgr.mu.RLock()
+	_, resolvedIdle, err := mgr.resolveTargetLocked("state:idle")
+	mgr.mu.RUnlock()
+	if err != nil || resolvedIdle == nil {
+		t.Fatalf("expected state:idle to match completed external agent pane, err=%v", err)
+	}
+
+	// 5. Busy guard: running external agent blocks kill-pane without --force; idle/completed allows kill-pane!
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "pi", Event: "PreToolUse", Tool: "Bash"})
+	if _, err := mgr.muxKillPane(daemon.MuxTargetRequest{Target: termRef}); err == nil {
+		t.Fatal("expected kill-pane without force to refuse while external agent is running")
+	}
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "pi", Event: "Stop"})
+	if _, err := mgr.muxKillPane(daemon.MuxTargetRequest{Target: termRef}); err != nil {
+		t.Fatalf("expected kill-pane without force to succeed when external agent is completed, got %v", err)
+	}
+}
+
+func TestMuxPromptWaitSurvivesToolFailureAndIgnoresStaleCompleted(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
+
+	// Simulate end of round 1: pane is already in ExternalAgentState="completed".
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "claude", Event: "Stop", Message: "round 1"})
+	preExtMs := termPane.ExternalAgentStatus().UpdatedAt.UnixMilli()
+
+	// Round 2 wait starts BEFORE UserPromptSubmit arrives (>250ms delay, longer than old 120ms/180ms shell grace).
+	// Mid-turn PostToolUseFailure must NOT abort the wait with state=error; only Stop completes it.
+	go func() {
+		time.Sleep(260 * time.Millisecond)
+		_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "claude", Event: "UserPromptSubmit"})
+		time.Sleep(60 * time.Millisecond)
+		_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "claude", Event: "PostToolUseFailure", Tool: "Bash", Message: "missing --reader"})
+		time.Sleep(80 * time.Millisecond)
+		_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "claude", Event: "Stop", Message: "round 2 done"})
+	}()
+
+	start := time.Now()
+	wres, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:               termRef,
+		Idle:                 true,
+		Blocked:              true,
+		Error:                true,
+		Exit:                 true,
+		AfterSend:            true,
+		PreExternalUpdatedMs: preExtMs,
+		IntervalMs:           25,
+		TimeoutMs:            3000,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("muxWait failed: %v", err)
+	}
+	if !wres.Matched || wres.State != "completed" {
+		t.Fatalf("expected wait to ignore stale completed and mid-turn PostToolUseFailure until Stop, got %+v", wres)
+	}
+	if elapsed < 350*time.Millisecond {
+		t.Fatalf("wait returned prematurely in %v (stale completed or mid-turn tool failure leaked): %+v", elapsed, wres)
+	}
+}
+
+func TestMuxWaitExternalAgentReadyFallsBackToDetectedIdleAgent(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+
+	// Codex running interactively at its prompt before first hook fires:
+	// DetectedAgent is idle and muxList unified State is "idle".
+	termPane.SetDetectedAgent(&DetectedTerminalAgent{
+		Agent:         "codex",
+		AgentName:     "Codex",
+		Foreground:    "codex",
+		CommandActive: true,
+		Running:       false,
+		UpdatedAt:     time.Now(),
+	})
+
+	listResp := mgr.muxList(daemon.MuxListRequest{})
+	found := false
+	for _, p := range listResp.Workspaces[0].Panes {
+		if p.PaneID == termPane.ID {
+			found = true
+			if p.State != "idle" || p.DetectedAgent == nil || p.DetectedAgent.ID != "codex" {
+				t.Fatalf("expected unified state=idle and detectedAgent=codex before first hook, got %+v", p)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("terminal pane missing from muxList")
+	}
+
+	// Simulate an interactive TUI with BracketedPaste enabled -> --external-agent-ready matches after quiet settle.
+	sess, err := terminal.StartBackendWithOptions(newStubTermBackend(), terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatalf("StartBackendWithOptions: %v", err)
+	}
+	defer sess.Close()
+	sess.Feed([]byte("\x1b[?2004h")) // enable bracketed paste mode like Claude/Codex TUI
+	termPane.ActiveTerminal().Session = sess
+	termRef := mgr.PaneRefByID(termPane.ID)
+	readyResp, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:             termRef,
+		ExternalAgentReady: true,
+		IntervalMs:         50,
+		TimeoutMs:          2000,
+	})
+	if err != nil || !readyResp.Matched || readyResp.Reason != "external_agent_ready" || readyResp.ExternalAgent != "codex" {
+		t.Fatalf("expected --external-agent-ready fallback to match detected codex, got %+v err=%v", readyResp, err)
+	}
+	termPane.ActiveTerminal().Session = nil
 }

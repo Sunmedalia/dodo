@@ -293,6 +293,9 @@ type Pane struct {
 	// Accessed concurrently by daemon RPC/PTY callbacks and the TUI render loop.
 	externalAgent atomic.Pointer[ExternalAgentStatus]
 
+	// Consecutive tool failure count for the current turn (guarded by WorkspaceManager.mu).
+	toolFailureStreak int
+
 	// Live foreground process / CLI agent detection from background PTY inspection.
 	detectedAgent atomic.Pointer[DetectedTerminalAgent]
 
@@ -605,8 +608,9 @@ type WorkspaceManager struct {
 	lastPaneID   int
 	nextWSID     int
 	nextPaneID   int
-	events       *muxEventBus
-	inbox        *inbox.Store
+	events         *muxEventBus
+	inbox          *inbox.Store
+	injectCooldown time.Duration // defaults to inbox.DefaultInjectCooldown when <= 0
 
 	// Tracked lifecycle context for background workspace tasks (e.g. initial
 	// tree index scan) so Close() cancels and waits before closing backend.

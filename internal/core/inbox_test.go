@@ -429,8 +429,11 @@ func TestInboxPaneRoutingAndPiIsolation(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	if second, unread := submit(two), m.UnreadInboxCount("pi-2", ws.ID); second != "" || unread != 0 {
-		t.Fatalf("duplicate injection: second=%q unread=%d", second, unread)
+	if second, unread := submit(two), m.UnreadInboxCount("pi-2", ws.ID); second != "" || unread != 4 {
+		t.Fatalf("expected no duplicate immediate injection while staying unread until ack: second=%q unread=%d", second, unread)
+	}
+	if res, err = m.muxInbox(daemon.MuxInboxRequest{Action: "ack", Reader: "pi-2", AllMessages: true}); err != nil || res.Affected != 4 || res.Unread != 0 {
+		t.Fatalf("explicit ack failed: %+v %v", res, err)
 	}
 	res, err = m.muxInbox(daemon.MuxInboxRequest{Action: "unack", Reader: "pi-2", IDs: []uint64{1}})
 	if err != nil || res.Affected != 1 || res.Unread != 1 {
@@ -505,11 +508,87 @@ func TestUnnamedSiblingPaneIsolationAndSenderPanePreserved(t *testing.T) {
 	if got := submit(paneB); !strings.Contains(got, "only for unnamed paneB") {
 		t.Fatalf("paneB did not receive its mail: %q", got)
 	}
-	if m.UnreadInboxCount(paneB.UID, ws2.ID) != 0 || submit(paneB) != "" {
-		t.Fatalf("expected paneB unread=0 and no duplicate injection, unread=%d", m.UnreadInboxCount(paneB.UID, ws2.ID))
+	if m.UnreadInboxCount(paneB.UID, ws2.ID) != 1 || submit(paneB) != "" {
+		t.Fatalf("expected paneB unread=1 until explicit ack and no duplicate immediate injection, unread=%d", m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
+	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", Reader: refB, IDs: []uint64{sendRes.Message.ID}}); err != nil || res.Affected != 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 0 {
+		t.Fatalf("ack by refB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
 	}
 	// Unacking via pane ref restores unread for paneB.
 	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "unack", Reader: refB, IDs: []uint64{sendRes.Message.ID}}); err != nil || res.Affected != 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 1 {
 		t.Fatalf("unack by refB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
+}
+
+func TestHookBroadcastInstanceIdentityToolFailureAggregationAndReinjectCooldown(t *testing.T) {
+	dir := t.TempDir()
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
+	defer m.Close()
+	m.injectCooldown = 25 * time.Millisecond
+
+	p := m.FocusKind(PaneTerminal)
+	m.RenamePane(p.ID, "pi-1")
+	ref := m.PaneRefByID(p.ID)
+
+	// 1. Stop hook broadcast uses custom instance name "pi-1" instead of generic "pi".
+	stopRes, err := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "Stop", Message: "round 1 done"})
+	if err != nil || stopRes.InboxID == 0 {
+		t.Fatalf("Stop hook failed: %+v %v", stopRes, err)
+	}
+	msg, ok := m.GetInbox(stopRes.InboxID)
+	if !ok || msg.From != "pi-1" || msg.Kind != "done" || msg.PaneRef != ref {
+		t.Fatalf("expected hook broadcast from=pi-1 paneRef=%s, got %+v", ref, msg)
+	}
+
+	// 2. Single and double PostToolUseFailure stay running mid-turn and do NOT spam inbox; 3rd consecutive failure posts aggregated alert.
+	for i := 1; i <= 2; i++ {
+		r, err := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "PostToolUseFailure", Tool: "Bash", Message: "bad flag"})
+		if err != nil || r.State != "running" || r.InboxID != 0 {
+			t.Fatalf("failure #%d should stay running and not post to inbox: resp=%+v err=%v", i, r, err)
+		}
+	}
+	r3, err := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "PostToolUseFailure", Tool: "Bash", Message: "bad flag"})
+	if err != nil || r3.InboxID == 0 {
+		t.Fatalf("3rd consecutive failure should post aggregated inbox alert: resp=%+v err=%v", r3, err)
+	}
+	errMsg, ok := m.GetInbox(r3.InboxID)
+	if !ok || errMsg.From != "pi-1" || errMsg.Kind != "error" || !strings.Contains(errMsg.Title, "Repeated tool failures (3x") {
+		t.Fatalf("unexpected aggregated failure inbox message: %+v", errMsg)
+	}
+
+	// Successful PostToolUse resets streak so next single failure stays quiet.
+	_, _ = m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "PostToolUse", Tool: "Bash"})
+	rAfter, err := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "PostToolUseFailure", Tool: "Bash", Message: "one-off"})
+	if err != nil || rAfter.InboxID != 0 {
+		t.Fatalf("expected reset streak after PostToolUse success, got resp=%+v err=%v", rAfter, err)
+	}
+
+	// 3. Turn-start injection re-injects after cooldown expires if unacked, and stops once acked.
+	sent, err := m.muxInbox(daemon.MuxInboxRequest{Action: "send", From: "dodo", To: "pi-1", Body: "please check crash recovery"})
+	if err != nil || sent.Message == nil {
+		t.Fatalf("send failed: %+v %v", sent, err)
+	}
+	accept := true
+	first, _ := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "UserPromptSubmit", AcceptContext: &accept})
+	if !strings.Contains(first.AdditionalContext, "please check crash recovery") {
+		t.Fatalf("expected initial injection, got %q", first.AdditionalContext)
+	}
+	immediate, _ := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "UserPromptSubmit", AcceptContext: &accept})
+	if immediate.AdditionalContext != "" {
+		t.Fatalf("expected cooldown to prevent immediate duplicate injection, got %q", immediate.AdditionalContext)
+	}
+	time.Sleep(35 * time.Millisecond)
+	reinjected, _ := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "UserPromptSubmit", AcceptContext: &accept})
+	if !strings.Contains(reinjected.AdditionalContext, "please check crash recovery") {
+		t.Fatalf("expected unacked message to re-inject after cooldown, got %q", reinjected.AdditionalContext)
+	}
+	// After explicit ack, never re-injects even after cooldown.
+	if _, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", Reader: "pi-1", IDs: []uint64{sent.Message.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(35 * time.Millisecond)
+	afterAck, _ := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "UserPromptSubmit", AcceptContext: &accept})
+	if afterAck.AdditionalContext != "" {
+		t.Fatalf("expected no re-injection after explicit ack, got %q", afterAck.AdditionalContext)
 	}
 }

@@ -608,6 +608,9 @@ func hookCmdInstall(args []string, env muxCLIEnv) (int, error) {
 		fmt.Fprintf(env.Stdout, "Configured Dodo hooks for %s in %s: %s\n", res.Agent, res.Path, strings.Join(parts, "; "))
 		fmt.Fprintf(env.Stdout, "  Binary: %s\n", res.Binary)
 	}
+	if agent == "pi" && (*project || strings.Contains(filepath.ToSlash(res.Path), "/.pi/extensions/")) {
+		fmt.Fprintln(env.Stdout, "  Note: Pi does not auto-load project-local extensions in untrusted projects; start Pi with `pi --approve` (or install user-scope with `dodo hook install pi`).")
+	}
 	if !resolved && env.Stderr != nil {
 		fmt.Fprintf(env.Stderr, "Warning: %q was not found on PATH; if hooks do not fire, reinstall with --binary /abs/path/to/dodo\n", bin)
 	}

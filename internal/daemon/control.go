@@ -130,6 +130,7 @@ type MuxPaneInfo struct {
 	ExternalAgent      string         `json:"externalAgent,omitempty"`
 	ExternalAgentState string         `json:"externalAgentState,omitempty"`
 	ExternalAgentMsg   string         `json:"externalAgentMessage,omitempty"`
+	State              string         `json:"state,omitempty"` // unified pane state: "idle" | "busy" | "running" | "completed" | "blocked" | "error" | "exited"
 	Blocked            bool           `json:"blocked,omitempty"`
 	BlockSource        string         `json:"blockSource,omitempty"` // "native" | "hook" | "screen"
 	BlockKind          string         `json:"blockKind,omitempty"`   // "permission" | "confirm" | "question" | "input"
@@ -181,6 +182,7 @@ type MuxListResponse struct {
 	Root           string             `json:"root"`
 	ActiveWSID     int                `json:"activeWorkspaceId"`
 	ActivePaneID   int                `json:"activePaneId"`
+	EventSeq       uint64             `json:"eventSeq,omitempty"`
 	Workspaces     []MuxWorkspaceInfo `json:"workspaces"`
 	TotalPanes     int                `json:"totalPanes"`
 	TotalTerminals int                `json:"totalTerminals"`
@@ -283,9 +285,11 @@ type MuxCaptureResponse struct {
 	BlockSource        string           `json:"blockSource,omitempty"`
 	BlockKind          string           `json:"blockKind,omitempty"`
 	BlockSummary       string           `json:"blockSummary,omitempty"`
-	ExternalAgent      string           `json:"externalAgent,omitempty"`
-	ExternalAgentState string           `json:"externalAgentState,omitempty"`
-	Agent              *MuxAgentCapture `json:"agent,omitempty"`
+	ExternalAgent          string           `json:"externalAgent,omitempty"`
+	ExternalAgentState     string           `json:"externalAgentState,omitempty"`
+	ExternalAgentUpdatedMs int64            `json:"externalAgentUpdatedMs,omitempty"`
+	State                  string           `json:"state,omitempty"`
+	Agent                  *MuxAgentCapture `json:"agent,omitempty"`
 	Hash               string           `json:"hash"`
 	Changed            bool             `json:"changed"`
 	Text               string           `json:"text"`
@@ -306,43 +310,48 @@ type MuxStallInfo struct {
 }
 
 type MuxWaitRequest struct {
-	Target          string `json:"target,omitempty"`
-	Match           string `json:"match,omitempty"`
-	Idle            bool   `json:"idle,omitempty"`
-	Permission      bool   `json:"permission,omitempty"`
-	Blocked         bool   `json:"blocked,omitempty"`
-	StallMs         int    `json:"stallMs,omitempty"`
-	Error           bool   `json:"error,omitempty"`
-	StableMs        int    `json:"stableMs,omitempty"`
-	Exit            bool   `json:"exit,omitempty"`
-	IntervalMs      int    `json:"intervalMs,omitempty"`
-	TimeoutMs       int    `json:"timeoutMs,omitempty"`
-	Capture         bool   `json:"capture,omitempty"`
-	ScrollbackLines int    `json:"scrollbackLines,omitempty"`
-	LastLines       int    `json:"lastLines,omitempty"`
-	JoinWrapped     bool   `json:"joinWrapped,omitempty"`
-	LastCommand     bool   `json:"lastCommand,omitempty"`
-	AfterSend       bool   `json:"afterSend,omitempty"`
-	WaitForCommand  bool   `json:"waitForCommand,omitempty"`
-	PreFeedSeq      uint64 `json:"preFeedSeq,omitempty"`
-	PreCmdSeq       uint64 `json:"preCmdSeq,omitempty"`
+	Target               string `json:"target,omitempty"`
+	Match                string `json:"match,omitempty"`
+	Idle                 bool   `json:"idle,omitempty"`
+	Permission           bool   `json:"permission,omitempty"`
+	Blocked              bool   `json:"blocked,omitempty"`
+	StallMs              int    `json:"stallMs,omitempty"`
+	Error                bool   `json:"error,omitempty"`
+	StableMs             int    `json:"stableMs,omitempty"`
+	Exit                 bool   `json:"exit,omitempty"`
+	ExternalState        string `json:"externalState,omitempty"`      // comma/pipe-separated: idle|completed|turn-end|ready|running|permission|error
+	ExternalAgentReady   bool   `json:"externalAgentReady,omitempty"` // wait for hooked external agent in idle/completed state
+	PreExternalUpdatedMs int64  `json:"preExternalUpdatedMs,omitempty"`
+	IntervalMs           int    `json:"intervalMs,omitempty"`
+	TimeoutMs            int    `json:"timeoutMs,omitempty"`
+	Capture              bool   `json:"capture,omitempty"`
+	ScrollbackLines      int    `json:"scrollbackLines,omitempty"`
+	LastLines            int    `json:"lastLines,omitempty"`
+	JoinWrapped          bool   `json:"joinWrapped,omitempty"`
+	LastCommand          bool   `json:"lastCommand,omitempty"`
+	AfterSend            bool   `json:"afterSend,omitempty"`
+	WaitForCommand       bool   `json:"waitForCommand,omitempty"`
+	PreFeedSeq           uint64 `json:"preFeedSeq,omitempty"`
+	PreCmdSeq            uint64 `json:"preCmdSeq,omitempty"`
 }
 
 type MuxWaitResponse struct {
-	PaneRef      string              `json:"paneRef,omitempty"`
-	PaneUID      string              `json:"paneUid,omitempty"`
-	WorkspaceRef string              `json:"workspaceRef,omitempty"`
-	PaneID       int                 `json:"paneId"`
-	WorkspaceID  int                 `json:"workspaceId"`
-	Matched      bool                `json:"matched"`
-	State        string              `json:"state,omitempty"` // "completed" | "blocked" | "stalled" | "error" | "exited" | "matched" | "timeout"
-	Reason       string              `json:"reason"`          // "match" | "idle" | "stable" | "exit" | "permission" | "blocked" | "stalled" | "error" | "timeout"
-	MatchedLine  string              `json:"matchedLine,omitempty"`
-	ErrorMessage string              `json:"errorMessage,omitempty"`
-	BlockInfo    *MuxBlockInfo       `json:"blockInfo,omitempty"`
-	StallInfo    *MuxStallInfo       `json:"stallInfo,omitempty"`
-	ElapsedMs    int64               `json:"elapsedMs"`
-	Capture      *MuxCaptureResponse `json:"capture,omitempty"`
+	PaneRef            string              `json:"paneRef,omitempty"`
+	PaneUID            string              `json:"paneUid,omitempty"`
+	WorkspaceRef       string              `json:"workspaceRef,omitempty"`
+	PaneID             int                 `json:"paneId"`
+	WorkspaceID        int                 `json:"workspaceId"`
+	Matched            bool                `json:"matched"`
+	State              string              `json:"state,omitempty"` // "completed" | "idle" | "running" | "blocked" | "stalled" | "error" | "exited" | "matched" | "timeout"
+	Reason             string              `json:"reason"`          // "match" | "idle" | "stable" | "exit" | "permission" | "blocked" | "stalled" | "error" | "external_state" | "external_agent_ready" | "timeout"
+	ExternalAgent      string              `json:"externalAgent,omitempty"`
+	ExternalAgentState string              `json:"externalAgentState,omitempty"`
+	MatchedLine        string              `json:"matchedLine,omitempty"`
+	ErrorMessage       string              `json:"errorMessage,omitempty"`
+	BlockInfo          *MuxBlockInfo       `json:"blockInfo,omitempty"`
+	StallInfo          *MuxStallInfo       `json:"stallInfo,omitempty"`
+	ElapsedMs          int64               `json:"elapsedMs"`
+	Capture            *MuxCaptureResponse `json:"capture,omitempty"`
 }
 
 type MuxPromptRequest struct {
@@ -382,10 +391,11 @@ type MuxSendRequest struct {
 	Paste           bool     `json:"paste,omitempty"`
 	Enter           bool     `json:"enter,omitempty"`
 	DelayMs         int      `json:"delayMs,omitempty"`
-	WaitMatch       string   `json:"waitMatch,omitempty"`
-	WaitIdle        bool     `json:"waitIdle,omitempty"`
-	WaitPermission  bool     `json:"waitPermission,omitempty"`
-	StableMs        int      `json:"stableMs,omitempty"`
+	WaitMatch         string   `json:"waitMatch,omitempty"`
+	WaitIdle          bool     `json:"waitIdle,omitempty"`
+	WaitPermission    bool     `json:"waitPermission,omitempty"`
+	WaitExternalState string   `json:"waitExternalState,omitempty"`
+	StableMs          int      `json:"stableMs,omitempty"`
 	WaitExit        bool     `json:"waitExit,omitempty"`
 	TimeoutMs       int      `json:"timeoutMs,omitempty"`
 	Capture         bool     `json:"capture,omitempty"`
@@ -403,6 +413,7 @@ type MuxSendResponse struct {
 	WorkspaceID  int                 `json:"workspaceId"`
 	Kind         string              `json:"kind"`
 	SentActions  int                 `json:"sentActions"`
+	EventSeq     uint64              `json:"eventSeq,omitempty"`
 	Wait         *MuxWaitResponse    `json:"wait,omitempty"`
 	Capture      *MuxCaptureResponse `json:"capture,omitempty"`
 }
@@ -779,6 +790,10 @@ type MuxSubscribeRequest struct {
 	Kind            string   `json:"kind"` // "events" | "follow"
 	Target          string   `json:"target,omitempty"`
 	Types           []string `json:"types,omitempty"`
+	Replay          bool     `json:"replay,omitempty"`
+	SinceSeq        uint64   `json:"sinceSeq,omitempty"`
+	NoFollow        bool     `json:"noFollow,omitempty"`
+	Limit           int      `json:"limit,omitempty"`
 	ANSI            bool     `json:"ansi,omitempty"`
 	ScrollbackLines int      `json:"scrollbackLines,omitempty"`
 	IncludeSnapshot bool     `json:"includeSnapshot,omitempty"`
@@ -869,9 +884,12 @@ type MuxInboxRequest struct {
 	Title         string   `json:"title,omitempty"`
 	Body          string   `json:"body,omitempty"`
 	FilePath      string   `json:"filePath,omitempty"`
-	ReplyTo       uint64   `json:"replyTo,omitempty"`
-	ReplyToRef    string   `json:"replyToRef,omitempty"`
-	MessageID     uint64   `json:"messageId,omitempty"`
+	ReplyTo           uint64   `json:"replyTo,omitempty"`
+	ReplyToRef        string   `json:"replyToRef,omitempty"`
+	Supersedes        uint64   `json:"supersedes,omitempty"`
+	SupersedesRef     string   `json:"supersedesRef,omitempty"`
+	IncludeSuperseded bool     `json:"includeSuperseded,omitempty"`
+	MessageID         uint64   `json:"messageId,omitempty"`
 	MessageRef    string   `json:"messageRef,omitempty"`
 	Reader        string   `json:"reader,omitempty"`
 	UnreadOnly    bool     `json:"unreadOnly,omitempty"`
@@ -1185,6 +1203,12 @@ func Subscribe(ctx context.Context, sockPath string, req MuxSubscribeRequest, on
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
+			}
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				if _, hasDeadline := ctx.Deadline(); hasDeadline {
+					return context.DeadlineExceeded
+				}
 			}
 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 				return nil

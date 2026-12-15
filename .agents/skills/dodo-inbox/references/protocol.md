@@ -6,11 +6,11 @@ Common daemon flags accepted by all subcommands: `--daemon <id>`, `--socket <pat
 
 | Command | Aliases | Flags & Defaults |
 |---|---|---|
-| `dodo inbox list` | `ls`, `read`, *(default when no subcommand)* | `--unread`, `--to <recipient>`, `--direct` (with `--to`, excludes `*` broadcasts), `--from <sender>`, `--kind <kind>`, `--reader <id>` (defaults to `--to`, else `human`), `--since <id>`, `--limit <N>` (default `30`; unlimited when `--unread` unless `--limit` is explicit), `-w`/`--workspace <id>` (defaults to `$DODO_WORKSPACE_ID` or target workspace; all workspaces when unset outside Dodo), `--all` (all workspaces), `-t`/`--target <pane>`, `--inbox-file <path>` (forces offline mode). Outputs UTC RFC3339 timestamps; `*` marks unread only for messages visible to `reader`. |
-| `dodo inbox unread` | — | Shorthand for `list --unread` (same filters; default unlimited). |
-| `dodo inbox count` | `status` | Same filters as `list --unread`; prints total unread match count before `--limit` (`--json`: `{"unread": N}`). |
-| `dodo inbox get <id>` | `show` | Fetches a single message by `msg_...` code, unambiguous prefix (≥4 hex chars), or legacy numeric ID. Accepts `--inbox-file <path>`. |
-| `dodo inbox send` | `post`, `push` | `--from <agent>` (inferred from pane online, otherwise `$DODO_WORKER_ID` or `cli`), `--to <recipient\|*>` (default `*`), `-t`/`--target <pane-ref\|pn_...>` (mutually exclusive with `--to`; binds destination pane while preserving sender `paneRef`), `--kind <kind>` (default `message`), `--title <headline>` (≤160 B), `--file <path>` (existing regular file, no control/bidi chars), `--reply-to <id>`, `-w`/`--workspace <id>` (conflicts with mismatched `-t`/pane `--to`), `--stdin`, `--body-file <path>`, `--inbox-file <path>`, `<message...>` or `-` (body ≤4096 B, valid UTF-8). |
+| `dodo inbox list` | `ls`, `read`, *(default when no subcommand)* | `--unread`, `--to <recipient>`, `--direct` (with `--to`, excludes `*` broadcasts), `--include-broadcasts`, `--include-superseded` (shows messages replaced via `--supersedes`), `--from <sender>`, `--kind <kind>`, `--reader <id>` (defaults to `--to`, else `human`), `--since <id>`, `--limit <N>` (default `30`; unlimited when `--unread` unless `--limit` is explicit), `-w`/`--workspace <id>` (defaults to `$DODO_WORKSPACE_ID` or target workspace; all workspaces when unset outside Dodo), `--all` (all workspaces), `-t`/`--target <pane>`, `--inbox-file <path>` (forces offline mode). Outputs UTC RFC3339 timestamps; `*` marks unread only for messages visible to `reader`. |
+| `dodo inbox unread` | — | Lists unread messages (default unlimited). Excludes `*` broadcasts by default when targeting a named non-human recipient; pass `--include-broadcasts` to include broadcasts. |
+| `dodo inbox count` | `status` | Counts unread messages matching list filters before `--limit` (`--json`: `{"unread": N}`). Excludes `*` broadcasts by default for named non-human recipients unless `--include-broadcasts` is set. |
+| `dodo inbox get <id>` | `show` | Fetches a single message by `msg_...` code, unambiguous prefix (≥4 hex chars), or legacy numeric ID (including superseded messages, showing `Supersedes:` / `Superseded-By:`). Accepts `--inbox-file <path>`. |
+| `dodo inbox send` | `post`, `push` | `--from <agent>` (inferred from pane online, otherwise `$DODO_WORKER_ID` or `cli`), `--to <recipient\|*>` (default `*`), `-t`/`--target <pane-ref\|pn_...>` (mutually exclusive with `--to`; binds destination pane while preserving sender `paneRef`), `--kind <kind>` (default `message`), `--title <headline>` (≤160 B), `--file <path>` (existing regular file, no control/bidi chars), `--reply-to <id>`, `--supersedes <id>` (replaces an earlier message from the same sender/pane and collapses the old message from list/unread/count), `-w`/`--workspace <id>` (conflicts with mismatched `-t`/pane `--to`), `--stdin`, `--body-file <path>`, `--inbox-file <path>`, `<message...>` or `-` (body ≤4096 B, valid UTF-8). Prefer `--stdin <<'EOF'` or `--body-file` whenever body contains backticks or code. |
 | `dodo inbox ack`, `unack` | `mark-read`, `mark-unread` | Require `--reader <id>` and exactly one of `<id...>`, `--up-to <id>`, or `--all`. Optional `-w`/`--workspace <id>` (`0` = all workspaces), `--all-workspaces` (overrides `$DODO_WORKSPACE_ID`), `--inbox-file <path>`. Explicit IDs ignore inherited `$DODO_WORKSPACE_ID` unless `-w` is set. Online calls send `scoped-ack`/`scoped-unack` so old daemons fail closed. |
 | `dodo inbox delete <id...>` | `del`, `rm` | Deletes IDs atomically by default; `--skip-invalid` atomically deletes available IDs and reports `skipped[]`. Accepts `--inbox-file <path>`. |
 | `dodo inbox watch` | `tail`, `follow` | Live daemon required. Filters: `--to <recipient>`, `--direct` (requires `--to`), `--from <sender>`, `--kind <kind>`, `-w`/`--workspace <id>`, `--for-pane` (requires `$DODO_PANE_UID` or `$DODO_PANE_REF`; matches this pane and its named instance). Streams NDJSON with `--json`. For bounded waits with `--timeout`, use `dodo mux events --types inbox.message --timeout <dur> --json`. |
@@ -26,10 +26,13 @@ Available directly inside Dodo's built-in Native Agent. In read-only modes (`pla
   "action": "list | get | send | ack | unack | delete",
   "to": "claude | codex | gemini | dodo | human | w1:t1:p2 | pn_7c1e4a09 | *",
   "unread_only": false,
+  "include_broadcasts": false,
+  "include_superseded": false,
   "all_workspaces": false,
   "since_id": "msg_a7f3c91e4b2d",
   "message_id": "msg_a7f3c91e4b2d",
   "reply_to": "msg_a7f3c91e4b2d",
+  "supersedes": "msg_a7f3c91e4b2d",
   "limit": 20,
   "kind": "message | hook | permission | error | done | alert",
   "title": "Optional short headline (<= 160 bytes)",
@@ -86,7 +89,7 @@ Each line in `<UserConfigDir>/dodo/inbox/<sha256(abs(root))[:16]>.jsonl` (and en
 
 ### `mux.inbox` in `dodo mux batch`
 - **Actions**: `list`, `get`, `send`, `ack` / `scoped-ack`, `unack` / `scoped-unack`, `delete`, `clear`, `path`, `identity`.
-- **Request (`MuxInboxRequest`)**: `{action, target, senderPane, workspaceId, allWorkspaces, allMessages, skipInvalid, from, to, directOnly, kind, event, title, body, filePath, reader, unreadOnly, sinceId, sinceRef, upToId, upToRef, messageId, messageRef, messageRefs[], replyTo, replyToRef, ids[], limit}`.
+- **Request (`MuxInboxRequest`)**: `{action, target, senderPane, workspaceId, allWorkspaces, allMessages, skipInvalid, from, to, directOnly, includeSuperseded, kind, event, title, body, filePath, reader, unreadOnly, sinceId, sinceRef, upToId, upToRef, messageId, messageRef, messageRefs[], replyTo, replyToRef, supersedes, supersedesRef, ids[], limit}`.
 - **Response (`MuxInboxResponse`)**: `{ok, path, identity, message, messages[], total, truncated, unread, affected, skipped[]}`.
 
 ### Live `inbox.message` Event (`dodo inbox watch --json` / `dodo mux events --types inbox.message --json`)

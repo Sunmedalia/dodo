@@ -36,24 +36,29 @@ Dodo maintains a per-project shared mailbox so parallel AI harnesses (Dodo Nativ
   - If the target pane is named (e.g. `pi-2`) or a native Dodo `agent` pane, `recipientName` unifies pane addresses with that name. If the target is an **unnamed** terminal pane, `recipientName` stays empty so generic harness readers (like `--reader pi`) cannot read or acknowledge a sibling pane's mail.
   - Offline writes cannot query live pane names; prefer `--to pi-2` offline.
 - **Turn-start injection & Pi live notifications**:
-  - Hooked `claude`, `gemini`, `codex`, `agy`, and `pi` sessions receive up to **5 unread direct messages** (in the same workspace) at turn start and automatically mark them injected/read for that recipient.
+  - Hooked `claude`, `gemini`, `codex`, `agy`, and `pi` sessions receive up to **5 unread direct messages** (in the same workspace) at turn start and record `injectedBy` **without** marking `readBy`. Messages remain unread until explicitly acknowledged (`dodo inbox ack`) or replied to, and automatically re-inject after 5 minutes if left unacked/unreplied (e.g. after a crashed turn).
   - With `dodo hook install pi` installed, Pi's `session_start` extension also runs `dodo inbox watch --json --to pi --for-pane` to show UI-only notifications without submitting terminal input, starting a turn, or prematurely acknowledging messages.
 - **Broadcast (`--to "*"` or omitted)**:
   - Visible to everyone in the workspace and surfaced in Dodo's TUI Inbox tab & toast notifications.
-  - **Not** auto-injected into external agent prompts (keeps prompts noise-free).
+  - **Not** auto-injected into external agent prompts and **excluded by default** from `dodo inbox unread` / `dodo inbox count` when targeting a named recipient (pass `--include-broadcasts` to include them).
+  - Hook broadcasts (`done`, `permission`, `error`) align `from` with the pane's custom instance name (e.g. `pi-1`) when set.
 
 ## 3. Standard Workflows
 
 ### A. Check Unread Count & Read Messages
 ```sh
-# Fast unread count before limit capping (defaults --reader to --to, else human):
+# Fast unread count (excludes * broadcasts for named recipients by default; add --include-broadcasts to include them):
 dodo inbox count --to pi-2 -w 1 --json
+dodo inbox count --to pi-2 -w 1 --include-broadcasts --json
 
-# List all matching unread messages (unlimited unless --limit is passed):
+# List all matching unread messages (direct-only by default for named recipients; unlimited unless --limit is passed):
 dodo inbox unread --to pi-2 -w 1 --json
 
-# Direct @codex messages only (exclude broadcasts):
+# Direct @codex messages only (exclude broadcasts on `list`):
 dodo inbox list --to codex --direct --unread --json
+
+# Include superseded older drafts in list output:
+dodo inbox list --to dodo --include-superseded --json
 
 # Incremental polling since last seen ID across all workspaces:
 dodo inbox list --since msg_a7f3c91e4b2d --reader codex --all --json
@@ -80,7 +85,13 @@ dodo inbox send -t w1:t2:p5 "Please review the test output"
 # Reply to an existing message thread:
 dodo inbox send --to pi-1 --reply-to msg_a7f3c91e4b2d "Tests pass now."
 
+# Replace/correct an earlier message (collapses the older message from list/unread/count while preserving audit history via `get`):
+dodo inbox send --to dodo --supersedes msg_a7f3c91e4b2d --stdin <<'EOF'
+Corrected review notes with `backticks` and `$vars` preserved verbatim.
+EOF
+
 # Read body from file or stdin (`-`, `--stdin`, or piped stdin; max 4096 bytes):
+# ALWAYS prefer `--stdin <<'EOF'` or `--body-file` when messages contain backticks, quotes, `$vars`, or code snippets!
 dodo inbox send --to pi-2 --body-file handoff.md
 cat handoff.md | dodo inbox send --to dodo --stdin --title "Design notes"
 
@@ -132,6 +143,6 @@ dodo inbox clear --all --json            # Clear all workspaces
 4. **Do not combine `-t` and `--to` on `send`**: use `-t <pane-ref|pn_...>` (or `--to pn_...`) online for pane-specific delivery, and `--to <name>` offline.
 5. **Use `dodo mux events --types inbox.message --timeout <dur> --json` for bounded waits**: `dodo inbox watch` has no `--timeout` flag and runs until killed.
 6. **Pass `--workspace <id>` or `--all` when running `dodo inbox clear` offline** without `$DODO_WORKSPACE_ID` set.
-7. **Keep messages concise and clean**: the store retains the latest 300 messages, and `send` rejects non-UTF-8 text, titles above 160 bytes, bodies above 4096 bytes, and `--file` paths that are not existing regular files or contain control/bidi characters. Put large diffs or logs in workspace files and link them with `--file <path>`.
+7. **Keep messages concise and avoid shell-quoting corruption**: the store retains the latest 300 messages, and `send` rejects non-UTF-8 text, titles above 160 bytes, bodies above 4096 bytes, and `--file` paths that are not existing regular files or contain control/bidi characters. **Always prefer `--stdin <<'EOF'` or `--body-file <path>`** for multi-line messages or bodies containing backticks / `$` / code snippets so the shell never strips or expands them; if you need to correct a sent message, pass `--supersedes <old-msg-id>` so the older version is collapsed from list and unread views. Put large diffs or logs in workspace files and link them with `--file <path>`.
 
 For the full CLI flag matrix, native `Inbox` tool schema, `inbox.Message` JSONL schema, and `mux.inbox` batch RPC format, read [references/protocol.md](references/protocol.md).

@@ -431,15 +431,17 @@ Screen Perception, Streaming & Automation:
   send (send-keys)    Send smart keys or bracketed-paste text to a pane
                         -t <target>  -l/--literal  --paste  --enter  --delay <dur>
                         --stdin  --wait-match <re>  --wait-idle  --wait-permission
-                        --stable <dur>  --wait-exit  --timeout <dur>  --capture
-                        -J/--join-wrapped  --last-cmd
-  wait                Event-driven wait for match, shell/agent idle, permission, stability, or exit
-                        -t <target>  --match <re>  --idle  --permission  --stable <dur>
-                        --exit  --interval <dur>  --timeout <dur>  --capture   (exit 124 on timeout)
+                        --wait-external-state <st>  --stable <dur>  --wait-exit
+                        --timeout <dur>  --capture  -J/--join-wrapped  --last-cmd
+  wait                Event-driven wait for match, shell/agent idle, external agent state, permission, stability, or exit
+                        -t <target>  --match <re>  --idle  --permission  --blocked
+                        --external-state <idle|completed|turn-end|ready|running|permission|error>
+                        --external-agent-ready  --stable <dur>  --exit  --interval <dur>
+                        --timeout <dur>  --capture   (exit 124 on timeout)
   exec (run)          Run a command and return clean output + exact exit code
                         -t <target>  --timeout <dur>  --in-pane/--pty  --create  <command...>
-  events              Stream live workbench events (NDJSON with --json; -t, --types)
-  follow (watch)      Stream live output deltas from a pane (-t, -e/--ansi, --no-snapshot)
+  events              Stream or replay workbench events (NDJSON with --json; -t, --types, --since-seq, --replay, --no-follow, --limit, --timeout; exit 124 on timeout)
+  follow (watch)      Stream live output deltas from a pane (-t, -e/--ansi, --no-snapshot, --timeout; exit 124 on timeout)
 
 AI Agent & Workbench Control:
   permissions (perms) List pending Agent permission requests (-t <target>, --json)
@@ -448,7 +450,7 @@ AI Agent & Workbench Control:
   open <path[:line]>  Open a file in the Files preview pane (-t <target>)
 
 Layout, Tabs, Hide-Keepalive & Workspace Control:
-  split (sp)          Split a pane (-x/--horizontal|-v/--vertical, -k terminal|agent|files|diff, -c dir, --title, --ratio, -b, -d, [cmd])
+  split (sp)          Split a pane (-x/--horizontal|-v/--vertical, -k terminal|agent|files|diff, -c dir, --title, --cmd, --ratio, -b, -d, [cmd])
   new-workspace       Create a workspace (-n title, -w/--worktree slug, --kind)
   new-tab             Create a tab in a workspace (-w, -k, --title, -d)
   switch-tab          Switch active tab (-w, <tN|wN:tN|tb_<hex>|title|next|prev>)
@@ -985,6 +987,14 @@ func printPaneRow(tw *tabwriter.Writer, ws daemon.MuxWorkspaceInfo, p daemon.Mux
 			} else {
 				state = "blocked"
 			}
+		} else if p.ExternalAgent != "" && p.ExternalAgentState != "" {
+			state = p.ExternalAgentState
+		} else if p.DetectedAgent != nil && p.DetectedAgent.ID != "" {
+			if p.DetectedAgent.Running {
+				state = "running"
+			} else {
+				state = "idle"
+			}
 		} else if p.Idle != nil && *p.Idle {
 			state = "idle"
 		} else {
@@ -995,6 +1005,8 @@ func printPaneRow(tw *tabwriter.Writer, ws daemon.MuxWorkspaceInfo, p daemon.Mux
 		}
 		if p.DetectedAgent != nil {
 			proc = p.DetectedAgent.Name
+		} else if p.ExternalAgent != "" {
+			proc = p.ExternalAgent
 		} else if p.Foreground != "" {
 			proc = p.Foreground
 		}
@@ -1079,12 +1091,12 @@ func muxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
 	var (
-		literal, paste, enter, readStdin           bool
-		delayStr, waitMatch, stableStr             string
-		waitIdle, waitPerm, waitExit, captureAfter bool
-		joinWrapped, lastCmd                       bool
-		timeoutStr                                 string
-		scrollback, lastLines                      int
+		literal, paste, enter, readStdin                   bool
+		delayStr, waitMatch, waitExternalState, stableStr  string
+		waitIdle, waitPerm, waitExit, captureAfter         bool
+		joinWrapped, lastCmd                               bool
+		timeoutStr                                         string
+		scrollback, lastLines                              int
 	)
 	fs.BoolVar(&literal, "l", false, "send text literally without key-name parsing")
 	fs.BoolVar(&literal, "literal", false, "send text literally without key-name parsing")
@@ -1096,6 +1108,7 @@ func muxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.StringVar(&waitMatch, "wait-match", "", "wait for screen text matching regex after send")
 	fs.BoolVar(&waitIdle, "wait-idle", false, "wait for shell/agent idle after send")
 	fs.BoolVar(&waitPerm, "wait-permission", false, "wake immediately if agent requests permission")
+	fs.StringVar(&waitExternalState, "wait-external-state", "", "wait for hooked external agent state after send (idle|completed|turn-end|ready|running|permission|error)")
 	fs.StringVar(&stableStr, "stable", "", "wait for screen hash to stay unchanged for duration (e.g. 500ms)")
 	fs.BoolVar(&waitExit, "wait-exit", false, "wait for terminal process to exit after send")
 	fs.StringVar(&timeoutStr, "timeout", "30s", "timeout when waiting (e.g. 30s)")
@@ -1160,10 +1173,11 @@ func muxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		Paste:           paste,
 		Enter:           enter,
 		DelayMs:         int(delay / time.Millisecond),
-		WaitMatch:       waitMatch,
-		WaitIdle:        waitIdle,
-		WaitPermission:  waitPerm,
-		StableMs:        int(stableDur / time.Millisecond),
+		WaitMatch:         waitMatch,
+		WaitIdle:          waitIdle,
+		WaitPermission:    waitPerm,
+		WaitExternalState: waitExternalState,
+		StableMs:          int(stableDur / time.Millisecond),
 		WaitExit:        waitExit,
 		TimeoutMs:       int(timeout / time.Millisecond),
 		Capture:         captureAfter,
@@ -1210,10 +1224,10 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
 	var (
-		matchRe, stableStr, stallStr, intervalStr, timeoutStr string
-		idle, perm, blocked, waitErr, exitCond, captureAfter  bool
-		joinWrapped, lastCmd                                  bool
-		scrollback, lastLines                                 int
+		matchRe, stableStr, stallStr, extState, intervalStr, timeoutStr string
+		idle, perm, blocked, waitErr, exitCond, extReady, captureAfter  bool
+		joinWrapped, lastCmd                                            bool
+		scrollback, lastLines                                           int
 	)
 	fs.StringVar(&matchRe, "m", "", "wait until screen text matches regex")
 	fs.StringVar(&matchRe, "match", "", "wait until screen text matches regex")
@@ -1222,6 +1236,8 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.BoolVar(&blocked, "blocked", false, "wait until agent/terminal is blocked on approval (native, hook, or screen)")
 	fs.StringVar(&stallStr, "stall", "", "return stalled (exit 11) if busy with no output/activity for duration (e.g. 120s)")
 	fs.BoolVar(&waitErr, "error", false, "wait until agent reports an error or process exits non-zero")
+	fs.StringVar(&extState, "external-state", "", "wait until hooked external agent reaches state (idle|completed|turn-end|ready|running|permission|error; immediate if already matched)")
+	fs.BoolVar(&extReady, "external-agent-ready", false, "wait until hooked external agent is attached and ready (idle or completed)")
 	fs.StringVar(&stableStr, "stable", "", "wait until screen hash is stable for duration (e.g. 500ms)")
 	fs.BoolVar(&exitCond, "exit", false, "wait until terminal process exits")
 	fs.StringVar(&intervalStr, "interval", "100ms", "fallback check interval (default 100ms; event-driven)")
@@ -1256,8 +1272,8 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if matchRe == "" && !idle && !perm && !blocked && !waitErr && stableDur <= 0 && stallDur <= 0 && !exitCond {
-		return 1, errors.New("wait requires at least one of --match, --idle, --permission, --blocked, --stall, --error, --stable, or --exit")
+	if matchRe == "" && !idle && !perm && !blocked && !waitErr && strings.TrimSpace(extState) == "" && !extReady && stableDur <= 0 && stallDur <= 0 && !exitCond {
+		return 1, errors.New("wait requires at least one of --match, --idle, --permission, --blocked, --stall, --error, --external-state, --external-agent-ready, --stable, or --exit")
 	}
 
 	rd, err := resolveMuxDaemon(g)
@@ -1269,22 +1285,24 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 	var resp daemon.MuxWaitResponse
 	err = daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxWait, daemon.MuxWaitRequest{
-		Target:          effectivePaneTarget(g.Target, rd),
-		Match:           matchRe,
-		Idle:            idle,
-		Permission:      perm,
-		Blocked:         blocked,
-		StallMs:         int(stallDur / time.Millisecond),
-		Error:           waitErr,
-		StableMs:        int(stableDur / time.Millisecond),
-		Exit:            exitCond,
-		IntervalMs:      int(interval / time.Millisecond),
-		TimeoutMs:       int(timeout / time.Millisecond),
-		Capture:         captureAfter,
-		ScrollbackLines: scrollback,
-		LastLines:       lastLines,
-		JoinWrapped:     joinWrapped,
-		LastCommand:     lastCmd,
+		Target:             effectivePaneTarget(g.Target, rd),
+		Match:              matchRe,
+		Idle:               idle,
+		Permission:         perm,
+		Blocked:            blocked,
+		StallMs:            int(stallDur / time.Millisecond),
+		Error:              waitErr,
+		ExternalState:      strings.TrimSpace(extState),
+		ExternalAgentReady: extReady,
+		StableMs:           int(stableDur / time.Millisecond),
+		Exit:               exitCond,
+		IntervalMs:         int(interval / time.Millisecond),
+		TimeoutMs:          int(timeout / time.Millisecond),
+		Capture:            captureAfter,
+		ScrollbackLines:    scrollback,
+		LastLines:          lastLines,
+		JoinWrapped:        joinWrapped,
+		LastCommand:        lastCmd,
 	}, &resp)
 	if err != nil {
 		return handleWaitControlError(err, g.JSON, captureAfter, env)
@@ -1409,7 +1427,7 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
 	var horiz, vert, detach, before bool
-	var axis, kind, cwd, title string
+	var axis, kind, cwd, title, cmdFlag string
 	var ratio float64
 	fs.BoolVar(&horiz, "x", false, "split horizontally (left/right)")
 	fs.BoolVar(&horiz, "horizontal", false, "split horizontally (left/right)")
@@ -1421,6 +1439,7 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.StringVar(&cwd, "c", "", "working directory for new terminal pane")
 	fs.StringVar(&cwd, "cwd", "", "working directory for new terminal pane")
 	fs.StringVar(&title, "title", "", "custom pane title")
+	fs.StringVar(&cmdFlag, "cmd", "", "initial command to run in the new terminal pane")
 	fs.Float64Var(&ratio, "ratio", 0.50, "split ratio (0.15..0.85)")
 	fs.BoolVar(&before, "b", false, "place new pane before (left/top of) target pane")
 	fs.BoolVar(&before, "before", false, "place new pane before (left/top of) target pane")
@@ -1442,7 +1461,14 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			axis = "horizontal"
 		}
 	}
-	cmd := strings.TrimSpace(strings.Join(posArgs, " "))
+	posCmd := strings.TrimSpace(strings.Join(posArgs, " "))
+	if strings.TrimSpace(cmdFlag) != "" && posCmd != "" {
+		return 1, errors.New("split accepts either --cmd or positional command args, not both")
+	}
+	cmd := strings.TrimSpace(cmdFlag)
+	if cmd == "" {
+		cmd = posCmd
+	}
 	focus := !detach
 
 	rd, err := resolveMuxDaemon(g)
