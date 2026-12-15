@@ -683,3 +683,101 @@ func TestFocusedPaneCornersTJunctionAndDragSwap(t *testing.T) {
 		t.Fatalf("expected dragSource (leftBot) not to steal corners from dragTarget, got %q", ch)
 	}
 }
+
+func TestFocusedSidebarRoundedCorners(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	if a.sidebarRect.W == 0 {
+		t.Fatal("expected sidebar open at width 140")
+	}
+
+	// Split vertically so two stacked panes share the sidebar divider line.
+	bottomPane, err := a.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Draw()
+
+	borderX := a.canvasRect.X
+	topY := a.sidebarRect.Y
+	botY := a.sidebarRect.Y + a.sidebarRect.H - 1
+	cell := func(x, y int) (string, tcell.Style) {
+		ch, st, _ := scr.Get(x, y)
+		if ch == "" {
+			ch = " "
+		}
+		return ch, st
+	}
+
+	// While bottomPane is focused, corners curve right toward the pane (╭ / ╰).
+	if ch, _ := cell(borderX, bottomPane.Rect.Y); ch != "╭" {
+		t.Fatalf("expected pane-facing top-left ╭ while pane focused, got %q", ch)
+	}
+	if ch, _ := cell(borderX, botY); ch != "╰" {
+		t.Fatalf("expected pane-facing bottom-left ╰ while pane focused, got %q", ch)
+	}
+
+	// Focus sidebar: corners on the shared divider curve left toward the sidebar (╮ / ╯).
+	a.focus = FocusSidebar
+	a.Draw()
+	if tr, st := cell(borderX, topY); tr != "╮" || st != a.styles.Border.Background(a.palette.Surface) {
+		t.Fatalf("expected sidebar-facing top-right ╮ on Surface, got (%q, %v)", tr, st)
+	}
+	if br, st := cell(borderX, botY); br != "╯" || st != a.styles.Border {
+		t.Fatalf("expected sidebar-facing bottom-right ╯ in Border, got (%q, %v)", br, st)
+	}
+	if mid, _ := cell(borderX, bottomPane.Rect.Y); mid != "│" {
+		t.Fatalf("expected stacked divider junction to remain │ when sidebar focused, got %q", mid)
+	}
+	if tl, _ := cell(a.sidebarRect.X, topY); tl == "╭" || tl == "╮" {
+		t.Fatalf("expected no corner on screen-edge sidebar left column, got %q", tl)
+	}
+	if bl, _ := cell(a.sidebarRect.X, botY); bl == "╰" || bl == "╯" {
+		t.Fatalf("expected no corner on screen-edge sidebar bottom-left, got %q", bl)
+	}
+
+	// ASCII fallback uses '+' at the sidebar-facing corners.
+	a.ascii = true
+	a.Draw()
+	if tr, _ := cell(borderX, topY); tr != "+" {
+		t.Fatalf("expected ASCII '+' at sidebar top-right, got %q", tr)
+	}
+	if br, _ := cell(borderX, botY); br != "+" {
+		t.Fatalf("expected ASCII '+' at sidebar bottom-right, got %q", br)
+	}
+	a.ascii = false
+
+	// Dragging the sidebar border highlights both sidebar-facing corners in BorderFocus.
+	a.HandleEvent(tcell.NewEventMouse(borderX, topY+2, tcell.Button1, tcell.ModNone))
+	if !a.dragSidebar {
+		t.Fatal("expected sidebar drag to start")
+	}
+	a.Draw()
+	if tr, st := cell(borderX, topY); tr != "╮" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
+		t.Fatalf("expected dragged sidebar top-right ╮ in BorderFocus on Surface, got (%q, %v)", tr, st)
+	}
+	if br, st := cell(borderX, botY); br != "╯" || st != a.styles.BorderFocus {
+		t.Fatalf("expected dragged sidebar bottom-right ╯ in BorderFocus, got (%q, %v)", br, st)
+	}
+	a.HandleEvent(tcell.NewEventMouse(borderX, topY+2, tcell.ButtonNone, tcell.ModNone))
+
+	// Opening a modal or formModal suppresses sidebar focus corners.
+	a.modal = &Modal{Title: "Test"}
+	a.Draw()
+	if ch, _ := cell(borderX, topY); ch != "│" {
+		t.Fatalf("expected │ at top divider while modal is open, got %q", ch)
+	}
+	if ch, _ := cell(borderX, botY); ch != "│" {
+		t.Fatalf("expected │ at bottom divider while modal is open, got %q", ch)
+	}
+	a.modal = nil
+
+	a.formModal = &FormModal{Title: "Test Form"}
+	a.Draw()
+	if ch, _ := cell(borderX, topY); ch != "│" {
+		t.Fatalf("expected │ at top divider while formModal is open, got %q", ch)
+	}
+	if ch, _ := cell(borderX, botY); ch != "│" {
+		t.Fatalf("expected │ at bottom divider while formModal is open, got %q", ch)
+	}
+	a.formModal = nil
+}

@@ -536,7 +536,7 @@ func (a *App) drawSidebar() {
 		return
 	}
 
-	focused := a.focus == FocusSidebar && a.modal == nil
+	focused := a.focus == FocusSidebar && a.modal == nil && a.formModal == nil
 	a.drawSidebarTabs(r)
 	entries := a.sidebarEntries()
 	if prev := a.sidebarAnchor; focused && prev.ws != 0 && prev.idx == a.sidebarIdx {

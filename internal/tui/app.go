@@ -2956,5 +2956,7 @@ func (a *App) drawCanvas() {
 	if a.activeTiledFrame.W > 0 {
 		a.drawFocusedPaneCorners(a.activeTiledFrame)
 		a.activeTiledFrame = core.Rect{}
+	} else if a.sidebarRect.W > 0 && a.focus == FocusSidebar && a.modal == nil && a.formModal == nil {
+		a.drawFocusedPaneCorners(a.sidebarRect)
 	}
 }

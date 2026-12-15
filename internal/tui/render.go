@@ -442,15 +442,15 @@ func (a *App) isDraggingHorizontalBorder(x, y int) bool {
 }
 
 // drawFocusedPaneCorners places subtle rounded corners directly on the existing
-// border/divider lines around the focused tiled pane so every corner connects
-// seamlessly to its adjacent line in matching Border color (switching to
-// BorderFocus only when that border is actively being dragged).
+// border/divider lines around the focused tiled pane or sidebar so every corner
+// connects seamlessly to its adjacent line in matching Border color (switching
+// to BorderFocus only when that border is actively being dragged).
 func (a *App) drawFocusedPaneCorners(r core.Rect) {
 	if a.screen == nil || r.W < 4 || r.H < 3 || a.inPopupRender {
 		return
 	}
 	g := a.glyphs()
-	hasLeft := r.X > a.canvasRect.X || a.sidebarRect.W > 0
+	hasLeft := r.X > a.canvasRect.X || (a.sidebarRect.W > 0 && r.X == a.canvasRect.X)
 	hasTop := r.Y > a.canvasRect.Y
 	hasRight := r.X+r.W < a.canvasRect.X+a.canvasRect.W
 	hasBottom := r.Y+r.H < a.canvasRect.Y+a.canvasRect.H
