@@ -1190,7 +1190,11 @@ func (s *Store) writeSeqLocked(id uint64) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, p)
+	if err := renameAtomic(tmpName, p); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 func (s *Store) appendFileLocked(msg Message) error {
@@ -1254,7 +1258,11 @@ func (s *Store) rewriteMsgsLocked(msgs []Message) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, s.path)
+	if err := renameAtomic(tmpName, s.path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 func cloneMessage(m Message) Message {

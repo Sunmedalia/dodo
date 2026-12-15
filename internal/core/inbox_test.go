@@ -429,8 +429,8 @@ func TestInboxPaneRoutingAndPiIsolation(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	if submit(two) != "" || m.UnreadInboxCount("pi-2", ws.ID) != 0 {
-		t.Fatal("duplicate injection")
+	if second, unread := submit(two), m.UnreadInboxCount("pi-2", ws.ID); second != "" || unread != 0 {
+		t.Fatalf("duplicate injection: second=%q unread=%d", second, unread)
 	}
 	res, err = m.muxInbox(daemon.MuxInboxRequest{Action: "unack", Reader: "pi-2", IDs: []uint64{1}})
 	if err != nil || res.Affected != 1 || res.Unread != 1 {
