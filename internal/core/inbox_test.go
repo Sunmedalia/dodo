@@ -518,6 +518,10 @@ func TestUnnamedSiblingPaneIsolationAndSenderPanePreserved(t *testing.T) {
 	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "unack", Reader: refB, IDs: []uint64{sendRes.Message.ID}}); err != nil || res.Affected != 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 1 {
 		t.Fatalf("unack by refB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
 	}
+	// Auto-inferred ack from unnamed paneB (even when running detected "pi") acks its pane-addressed message under paneB.UID.
+	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", SenderPane: paneB.UID, IDs: []uint64{sendRes.Message.ID}}); err != nil || res.Affected != 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 0 {
+		t.Fatalf("inferred ack from unnamed paneB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
 }
 
 func TestHookBroadcastInstanceIdentityToolFailureAggregationAndReinjectCooldown(t *testing.T) {

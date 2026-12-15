@@ -851,7 +851,8 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 		if effReader == "" && senderPane == "" {
 			return 1, errors.New("ack/unack requires an explicit valid --reader (or run inside a Dodo pane)")
 		}
-	} else if !inbox.ValidIdentity(effReader) {
+	}
+	if effReader != "" && !inbox.ValidIdentity(effReader) {
 		return 1, errors.New("ack/unack requires an explicit valid --reader")
 	}
 	if *ws < 0 || *short < 0 {

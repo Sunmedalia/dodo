@@ -619,12 +619,25 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 
 	case "ack", "unack":
 		reader := strings.TrimSpace(req.Reader)
+		inferredFromPane := false
+		unnamedPane := false
+		var senderPaneUID, senderPaneRef string
 		if reader == "" && strings.TrimSpace(req.SenderPane) != "" {
 			m.mu.RLock()
-			if _, sender, e := m.resolveTargetLocked(req.SenderPane); e == nil && sender != nil {
-				reader = inboxPaneName(sender)
-				if reader == "" {
-					reader = sender.UID
+			if senderWS, sender, e := m.resolveTargetLocked(req.SenderPane); e == nil && sender != nil {
+				inferredFromPane = true
+				senderPaneUID = sender.UID
+				if senderWS != nil {
+					senderPaneRef = sender.ScopeRef(senderWS.ID)
+				}
+				if named := inboxPaneRecipientName(sender); named != "" {
+					reader = named
+				} else {
+					unnamedPane = true
+					reader = inboxPaneName(sender)
+					if reader == "" {
+						reader = senderPaneUID
+					}
 				}
 			}
 			m.mu.RUnlock()
@@ -664,7 +677,38 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if len(ids) == 0 && upToID == 0 && !req.AllMessages {
 			return daemon.MuxInboxResponse{}, invalidControl("specify IDs, --up-to or --all")
 		}
-		n, err := m.inbox.SetRead(inbox.ReadChange{Reader: reader, UpTo: upToID, IDs: ids, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: true})
+		requireKnown := !inferredFromPane
+		var n int
+		var err error
+		if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) && len(ids) > 0 {
+			// For unnamed panes running a detected/hooked harness (e.g. "claude"),
+			// pane-addressed messages keep RecipientName="" and track read state
+			// under the pane UID, while harness/broadcast messages track under reader.
+			var paneIDs, otherIDs []uint64
+			for _, id := range ids {
+				if msg, ok := m.GetInbox(id); ok && msg.RecipientName == "" && inbox.IsPaneAddress(msg.To) &&
+					(msg.IsDirectTo(senderPaneUID) || (senderPaneRef != "" && msg.IsDirectTo(senderPaneRef))) {
+					paneIDs = append(paneIDs, id)
+				} else {
+					otherIDs = append(otherIDs, id)
+				}
+			}
+			if len(paneIDs) > 0 {
+				var pn int
+				pn, err = m.inbox.SetRead(inbox.ReadChange{Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+				n += pn
+				if len(otherIDs) == 0 {
+					reader = senderPaneUID
+				}
+			}
+			if err == nil && len(otherIDs) > 0 {
+				var on int
+				on, err = m.inbox.SetRead(inbox.ReadChange{Reader: reader, IDs: otherIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+				n += on
+			}
+		} else {
+			n, err = m.inbox.SetRead(inbox.ReadChange{Reader: reader, UpTo: upToID, IDs: ids, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: requireKnown})
+		}
 		if n > 0 {
 			m.emitChange()
 		}
