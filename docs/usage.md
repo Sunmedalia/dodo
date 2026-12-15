@@ -278,6 +278,10 @@ dodo --kill-all-daemons     # 停止所有守护进程
 
 在界面中，命令面板的 **Shutdown Daemon** 会停止守护进程、断开全部附着终端并关闭其中的所有面板。
 
+## 多 Agent 任务编排
+
+[编排指南](orchestration.md)包含 Worker 派遣、DAG、任务回报、决策、集成及定时工作流。
+
 ## `dodo mux` 自动化
 
 `dodo mux`（别名 `dodo mx`）是类 tmux 的 AI 工作台命令行控制面，支持无头编排、事件驱动等待、OSC 133 Shell Integration、流式订阅与 Agent 远程审批。完整参数见 `dodo mux help`。

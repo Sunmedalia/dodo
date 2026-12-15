@@ -66,6 +66,10 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	factory := a.providerFactory
 	muxEnv := append([]string(nil), a.muxEnv...)
 	inboxHandler := a.inboxHandler
+	registry := tools.DefaultRegistry()
+	for _, tool := range a.orchestrationTools {
+		registry.Register(tool)
+	}
 	mcpTransport := a.mcpHTTPTransport
 	a.mu.RUnlock()
 
@@ -121,6 +125,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	wsMCPTrusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
 	sess, err := harness.NewSession(harness.Options{
 		Interactive:         true,
+		Registry:            registry,
 		AgentName:           config.NativeAgentID,
 		WorkspaceKey:        root,
 		SessionID:           sessionID,

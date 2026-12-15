@@ -191,6 +191,7 @@ type AgentController struct {
 	providerFactory           func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error)
 	muxEnv                    []string
 	onMuxEvent                func(eventType, detail string)
+	orchestrationTools        []tools.Tool
 	inboxHandler              func(ctx context.Context, req tools.InboxRequest) (string, error)
 	mcpHTTPTransport          http.RoundTripper
 	mcpStatuses               []tools.MCPServerStatus

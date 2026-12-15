@@ -280,3 +280,29 @@ func TestStoreMonotonicIDAfterClearAllAndWorkspaceClearReopen(t *testing.T) {
 		t.Fatalf("expected List(SinceID=%d) to return D, got %+v", mB.ID, sinceB)
 	}
 }
+
+func TestSameAgentPaneDeliveryAndReply(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "messages.jsonl")
+	st, err := Open(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := st.Post(Message{From: "codex", To: "pn_01234567", Kind: "question", Body: "ready?"})
+	if err != nil || q.IsReadBy("codex") {
+		t.Fatal(err, q)
+	}
+	if _, err = st.MarkInjected("codex", []uint64{q.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.Post(Message{From: "codex", ReplyTo: q.ID, Kind: "reply", Body: "yes"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := st.Get(q.ID)
+	if !ok || got.InjectedBy["codex"] == 0 || got.RepliedBy["codex"] == 0 {
+		t.Fatal(got)
+	}
+}

@@ -1999,6 +1999,7 @@ func (a *App) InstallDaemonHandlers() {
 	if a.daemon == nil || a.mgr == nil {
 		return
 	}
+	a.mgr.ResumeOrchestration()
 	a.daemon.SetControlHandler(a.mgr.HandleControlRPC)
 	a.daemon.SetSubscribeHandler(a.mgr.HandleSubscribeRPC)
 	a.daemon.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {

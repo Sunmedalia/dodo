@@ -7,11 +7,23 @@ import (
 	"fmt"
 
 	"dodo/internal/daemon"
+	"dodo/internal/orchestration"
 )
 
 // HandleControlRPC implements daemon.Server.SetControlHandler for all `dodo mux` actions.
 func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
 	switch action {
+	case orchestration.Action:
+		var req orchestration.Request
+		if err := json.Unmarshal(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.Orchestrate(ctx, req)
+		if err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		return marshalControl(res)
+
 	case daemon.ActionMuxList:
 		var req daemon.MuxListRequest
 		_ = decodeOptionalJSON(payload, &req)
