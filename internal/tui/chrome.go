@@ -1037,6 +1037,14 @@ func (a *App) drawBottomBar() {
 	vs := a.currentView()
 	ws := vs.WS
 	stats := a.frameGlobalStats()
+	// Both Diff controls open the current client's workspace.
+	pendingReviews := 0
+	for _, status := range a.frameWorkspaceStatuses() {
+		if status.WorkspaceID == vs.WSID {
+			pendingReviews = status.ReviewFiles
+			break
+		}
+	}
 	muted := a.styles.Chrome.Foreground(a.palette.Muted)
 
 	// Left block: unified Menu button and active focus pill.
@@ -1054,7 +1062,7 @@ func (a *App) drawBottomBar() {
 	mw := a.drawPill(x, r.Y, menuLabel, muted)
 	menuRect := core.Rect{X: x, Y: r.Y, W: mw, H: 1}
 	a.registerClick(menuRect, func() {
-		a.openTopActionsDropdown(menuRect, ws, stats.PendingReviews, stats.UnreadInbox)
+		a.openTopActionsDropdown(menuRect, ws, pendingReviews, stats.UnreadInbox)
 	})
 	x += mw
 
@@ -1186,12 +1194,16 @@ func (a *App) drawBottomBar() {
 		x += width + 2
 		avail -= width + 2
 	}
-	if stats.PendingReviews > 0 {
+	if pendingReviews > 0 {
 		mark := "Δ"
 		if a.ascii {
 			mark = "D"
 		}
-		summary(fmt.Sprintf("%s%d changes", mark, stats.PendingReviews), a.styles.Chrome.Foreground(a.palette.Info), func() { a.focusKind(core.PaneDiff); a.SyncFocusWithActivePane() })
+		label := fmt.Sprintf("%s%d change", mark, pendingReviews)
+		if pendingReviews > 1 {
+			label += "s"
+		}
+		summary(label, a.styles.Chrome.Foreground(a.palette.Info), func() { a.focusKind(core.PaneDiff); a.SyncFocusWithActivePane() })
 	}
 	if stats.PendingPermissions > 0 {
 		summary(fmt.Sprintf("%d blocked", stats.PendingPermissions), a.styles.Chrome.Foreground(a.palette.Warning), a.jumpToPermission)

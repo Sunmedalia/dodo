@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -377,4 +378,24 @@ func TestWelcomeSelectionScopedToClient(t *testing.T) {
 			t.Fatal("second client reset selection")
 		}
 	})
+}
+
+func TestReviewBadgeMatchesCurrentWorkspace(t *testing.T) {
+	a, scr, _, dir := newTestApp(t, 140, 40)
+	first := a.currentWorkspace()
+	first.Review.RecordAgentWrite(filepath.Join(dir, "main.go"), "package main\n", true, "package main\n// edited\n", "dodo")
+	a.mgr.CreateSharedWorkspace("empty", core.PaneAgent)
+	a.toast = ""
+	a.Draw()
+	bottom := func() string { return strings.Split(screenText(scr), "\n")[a.bottomBarRect.Y] }
+	if strings.Contains(bottom(), "Δ1") {
+		t.Fatal("empty workspace shows another workspace's change")
+	}
+	a.switchWorkspaceByID(first.ID)
+	a.toast = ""
+	a.Draw()
+	clickText(t, a, scr, a.bottomBarRect.Y, "Δ1")
+	if a.currentPane().Kind != core.PaneDiff || a.currentWorkspace() != first {
+		t.Fatal("change badge opened the wrong diff")
+	}
 }
