@@ -341,7 +341,7 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 			if !hasLeft && !hasTop {
 				a.put(r.X, r.Y, 1, g.v, bSt.Background(a.palette.Surface))
 			}
-			if !a.inPopupRender {
+			if !a.inPopupRender && (!dragHighlight || a.activeTiledFrame.W == 0) {
 				a.activeTiledFrame = r
 			}
 		}
@@ -466,12 +466,36 @@ func (a *App) drawFocusedPaneCorners(r core.Rect) {
 		by = r.Y + r.H
 	}
 
+	isBorderCell := func(ch string) bool {
+		switch ch {
+		case "", " ", g.h, g.v, g.tl, g.tr, g.bl, g.br:
+			return true
+		}
+		return false
+	}
+	hitsHeaderOrControl := func(x, y int) bool {
+		for _, h := range a.paneHeaders {
+			if h.rect.Contains(x, y) {
+				return true
+			}
+		}
+		for _, c := range a.clicks {
+			if c.rect.Contains(x, y) {
+				return true
+			}
+		}
+		return false
+	}
+
 	putCorner := func(x, y int, glyph string, vEdge, hEdge bool) {
+		ch, existingSt, _ := a.screen.Get(x, y)
+		if !isBorderCell(ch) || hitsHeaderOrControl(x, y) {
+			return
+		}
 		st := a.styles.Border
-		if (vEdge && a.isDraggingVerticalBorder(x, y)) || (hEdge && a.isDraggingHorizontalBorder(x, y)) {
+		if (vEdge && a.isDraggingVerticalBorder(x, r.Y)) || (hEdge && a.isDraggingHorizontalBorder(r.X, y)) {
 			st = a.styles.BorderFocus
 		}
-		_, existingSt, _ := a.screen.Get(x, y)
 		a.put(x, y, 1, glyph, st.Background(existingSt.GetBackground()))
 	}
 

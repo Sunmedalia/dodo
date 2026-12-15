@@ -581,3 +581,98 @@ func TestVerticalAndSidebarDividerDragHighlight(t *testing.T) {
 		t.Fatalf("expected sidebar vertical border restored after release, got %v", st)
 	}
 }
+
+func TestFocusedPaneCornersTJunctionAndDragSwap(t *testing.T) {
+	// 1. Top split (T1 | T2) above a full-width bottom pane B:
+	//    - Long title on B crossing the T-junction column must not be overwritten.
+	//    - Short title on B allows connected ╯, and dragging T1|T2 highlights that corner.
+	a, scr, _, _ := newTestApp(t, 120, 36)
+	a.sidebarOpen = false
+	a.sidebarManual = true
+
+	topLeft := a.currentPane()
+	bottomWide, err := a.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.focusPane(topLeft.ID)
+	a.SyncFocusWithActivePane()
+	topRight, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make topLeft narrow (ratio 0.2) so bottomWide's long custom title crosses midX.
+	ws := a.currentWorkspace()
+	if parent := ws.Layout.ParentOf(topLeft.ID); parent != nil {
+		parent.Ratio = 0.2
+	}
+	longTitle := "bottom-pane-title-long-enough-to-cross-t-junction"
+	a.mgr.RenamePane(bottomWide.ID, longTitle)
+	a.focusPane(topLeft.ID)
+	a.SyncFocusWithActivePane()
+	a.Draw()
+
+	midX := topLeft.Rect.X + topLeft.Rect.W
+	if ch, _, _ := scr.Get(midX, bottomWide.Rect.Y); ch == "╯" {
+		t.Fatalf("bottom T-junction corner overwrote bottom pane title at (%d,%d)", midX, bottomWide.Rect.Y)
+	}
+
+	// With a short title on B, the T-junction cell is border space -> ╯ connects and
+	// highlights in BorderFocus when dragging the vertical T1|T2 divider.
+	a.mgr.RenamePane(bottomWide.ID, "bot")
+	a.Draw()
+	if ch, _, _ := scr.Get(midX, bottomWide.Rect.Y); ch != "╯" {
+		t.Fatalf("expected connected ╯ on unobstructed T-junction at (%d,%d), got %q", midX, bottomWide.Rect.Y, ch)
+	}
+	a.HandleEvent(tcell.NewEventMouse(midX, topRight.Rect.Y+2, tcell.Button1, tcell.ModNone))
+	a.Draw()
+	if _, st, _ := scr.Get(midX, bottomWide.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
+		t.Fatalf("expected bottom T-junction corner highlighted during vertical drag, got %v", st)
+	}
+	a.HandleEvent(tcell.NewEventMouse(midX, topRight.Rect.Y+2, tcell.ButtonNone, tcell.ModNone))
+
+	// 2. Left split (TL / BL) next to full-height right pane R:
+	//    Dragging TL/BL horizontal divider highlights BL's right T-junction corner ╮.
+	a2, scr2, _, _ := newTestApp(t, 120, 36)
+	a2.sidebarOpen = false
+	a2.sidebarManual = true
+	leftTop := a2.currentPane()
+	if _, err := a2.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
+		t.Fatal(err)
+	}
+	a2.focusPane(leftTop.ID)
+	a2.SyncFocusWithActivePane()
+	leftBot, err := a2.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2.focusPane(leftBot.ID)
+	a2.SyncFocusWithActivePane()
+	a2.Draw()
+	hDivX := leftBot.Rect.X + leftBot.Rect.W - 20
+	a2.HandleEvent(tcell.NewEventMouse(hDivX, leftBot.Rect.Y, tcell.Button1, tcell.ModNone))
+	a2.Draw()
+	rightT := leftBot.Rect.X + leftBot.Rect.W
+	if ch, st, _ := scr2.Get(rightT, leftBot.Rect.Y); ch != "╮" || st != a2.styles.BorderFocus {
+		t.Fatalf("expected right T-junction ╮ highlighted in BorderFocus during horizontal drag, got (%q, %v)", ch, st)
+	}
+	a2.HandleEvent(tcell.NewEventMouse(hDivX, leftBot.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+
+	// 3. Pane drag-swap always places rounded corners on dragTarget regardless of leaf order.
+	a2.focusPane(leftBot.ID)
+	a2.SyncFocusWithActivePane()
+	a2.dragPane = &paneDragState{
+		wsID:         a2.curView.WSID,
+		tabID:        a2.curView.TabID,
+		paneID:       leftBot.ID, // drawn AFTER leftTop in LeafIDs
+		dragging:     true,
+		targetPaneID: leftTop.ID, // drawn BEFORE leftBot in LeafIDs
+	}
+	a2.Draw()
+	if ch, _, _ := scr2.Get(leftTop.Rect.X+leftTop.Rect.W, leftTop.Rect.Y); ch != "╮" {
+		t.Fatalf("expected dragTarget (leftTop) to own rounded corner ╮, got %q", ch)
+	}
+	if ch, _, _ := scr2.Get(leftBot.Rect.X+leftBot.Rect.W, leftBot.Rect.Y+leftBot.Rect.H-1); ch != "│" {
+		t.Fatalf("expected dragSource (leftBot) not to steal corners from dragTarget, got %q", ch)
+	}
+}
