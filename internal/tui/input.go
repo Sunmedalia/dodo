@@ -181,7 +181,7 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 			dirty = true
 		}
 		if a.dragTab != nil && a.dragTab.clientID == owner {
-			a.dragTab = nil
+			a.cancelTabDrag()
 			dirty = true
 		}
 		if a.dragPane != nil && a.dragPane.clientID == owner {
@@ -568,7 +568,7 @@ func (a *App) handleKey(e *tcell.EventKey) {
 			return
 		}
 		if a.dragTab != nil && a.dragTab.clientID == a.activeClientID {
-			a.dragTab = nil
+			a.cancelTabDrag()
 			return
 		}
 	}
@@ -1181,7 +1181,9 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				}
 			}
 			if targetIdx >= 0 {
-				a.mgr.MoveWorkspaceTab(a.dragTab.wsID, a.dragTab.tabID, targetIdx)
+				if a.mgr.MoveWorkspaceTab(a.dragTab.wsID, a.dragTab.tabID, targetIdx) {
+					a.dragTab.reordered = true
+				}
 			}
 			return true
 		}
@@ -1658,14 +1660,15 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			th := a.tabHits[i]
 			if th.rect.Contains(x, y) {
 				a.dragTab = &tabDragState{
-					wsID:     th.wsID,
-					tabID:    th.tabID,
-					label:    th.label,
-					startX:   x,
-					startY:   y,
-					curX:     x,
-					curY:     y,
-					clientID: a.activeClientID,
+					wsID:      th.wsID,
+					tabID:     th.tabID,
+					label:     th.label,
+					origIndex: th.index,
+					startX:    x,
+					startY:    y,
+					curX:      x,
+					curY:      y,
+					clientID:  a.activeClientID,
 				}
 				return true
 			}

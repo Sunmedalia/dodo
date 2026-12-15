@@ -101,6 +101,20 @@ func (n *LayoutNode) IsLeaf() bool {
 	return n != nil && n.Left == nil && n.Right == nil
 }
 
+// Clone returns a deep copy of the layout tree for non-destructive simulation.
+func (n *LayoutNode) Clone() *LayoutNode {
+	if n == nil {
+		return nil
+	}
+	return &LayoutNode{
+		PaneID: n.PaneID,
+		Axis:   n.Axis,
+		Ratio:  n.Ratio,
+		Left:   n.Left.Clone(),
+		Right:  n.Right.Clone(),
+	}
+}
+
 func (n *LayoutNode) LeafIDs() []int {
 	if n == nil {
 		return nil

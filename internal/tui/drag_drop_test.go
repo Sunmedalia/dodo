@@ -331,3 +331,145 @@ func TestDragDropEscCancelsAndMultiClientIsolation(t *testing.T) {
 		t.Fatalf("expected client 99 drag preview not rendered on client 1 screen, got %q", txt)
 	}
 }
+
+func TestPaneDragPreviewMatchesPostDropRect(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	app.sidebarOpen = false
+	app.sidebarManual = true
+
+	pA := app.currentPane()
+	pB, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Draw()
+
+	// 1. Side-by-side [A | B]: dragging A onto B's bottom must preview full-width bottom half,
+	// matching the actual post-drop rectangle of A cell-for-cell.
+	hdrA := findPaneHeader(t, app, pA.ID)
+	rB := app.paneRect(pB)
+	tx, ty := rB.X+rB.W/2, rB.Y+rB.H-2
+	app.HandleEvent(tcell.NewEventMouse(hdrA.rect.X+1, hdrA.rect.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(tx, ty, tcell.Button1, tcell.ModNone))
+	if app.dragPane == nil || app.dragPane.drop.kind != dropSplitBottom {
+		t.Fatalf("expected dropSplitBottom, got %+v", app.dragPane)
+	}
+	preview := app.dragPane.drop.previewRect
+	app.HandleEvent(tcell.NewEventMouse(tx, ty, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+
+	actual := app.paneRect(pA)
+	if preview != actual {
+		t.Fatalf("2-pane preview mismatch: preview=%+v actual=%+v", preview, actual)
+	}
+
+	// 2. 3-pane [B / (A | C)] or [A | (B / C)]: dragging C onto its sibling B's right
+	// must account for B expanding when C detaches, matching post-drop rect exactly.
+	app2, _, _, _ := newTestApp(t, 140, 40)
+	app2.sidebarOpen = false
+	app2.sidebarManual = true
+	p1 := app2.currentPane()
+	p2, err := app2.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p3, err := app2.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = p1
+	app2.Draw()
+
+	hdr3 := findPaneHeader(t, app2, p3.ID)
+	r2 := app2.paneRect(p2)
+	tx2, ty2 := r2.X+r2.W-5, r2.Y+r2.H/2
+	app2.HandleEvent(tcell.NewEventMouse(hdr3.rect.X+1, hdr3.rect.Y, tcell.Button1, tcell.ModNone))
+	app2.HandleEvent(tcell.NewEventMouse(tx2, ty2, tcell.Button1, tcell.ModNone))
+	if app2.dragPane == nil || app2.dragPane.drop.kind != dropSplitRight {
+		t.Fatalf("expected dropSplitRight for 3-pane sibling move, got %+v", app2.dragPane)
+	}
+	preview3 := app2.dragPane.drop.previewRect
+	app2.HandleEvent(tcell.NewEventMouse(tx2, ty2, tcell.ButtonNone, tcell.ModNone))
+	app2.Draw()
+
+	actual3 := app2.paneRect(p3)
+	if preview3 != actual3 {
+		t.Fatalf("3-pane preview mismatch: preview=%+v actual=%+v", preview3, actual3)
+	}
+}
+
+func TestTabDragEscRestoresOriginalOrder(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	_, origTabs := app.mgr.WorkspaceTabs()
+	if len(origTabs) != 2 {
+		t.Fatalf("expected 2 tabs, got %d", len(origTabs))
+	}
+	firstID, secondID := origTabs[0].ID, origTabs[1].ID
+	app.Draw()
+
+	t0 := findTabHit(t, app, firstID).rect
+	t1 := findTabHit(t, app, secondID).rect
+	// Drag tab 0 past tab 1 so live reorder swaps them to [second, first].
+	app.HandleEvent(tcell.NewEventMouse(t0.X+1, t0.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(t1.X+1, t1.Y, tcell.Button1, tcell.ModNone))
+	_, midTabs := app.mgr.WorkspaceTabs()
+	if midTabs[0].ID != secondID || midTabs[1].ID != firstID {
+		t.Fatalf("expected live reorder to [%d %d], got [%d %d]", secondID, firstID, midTabs[0].ID, midTabs[1].ID)
+	}
+
+	// Press Esc to cancel drag -> tab order must roll back to [first, second].
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+	if app.dragTab != nil {
+		t.Fatal("expected dragTab cleared on Escape")
+	}
+	_, afterTabs := app.mgr.WorkspaceTabs()
+	if len(afterTabs) != 2 || afterTabs[0].ID != firstID || afterTabs[1].ID != secondID {
+		t.Fatalf("expected tab order restored to [%d %d] after Escape, got [%d %d]", firstID, secondID, afterTabs[0].ID, afterTabs[1].ID)
+	}
+}
+
+func TestPaneDragIntoClosedTabIsIgnored(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 140, 40)
+	app.sidebarOpen = false
+	app.sidebarManual = true
+
+	tab1ID := app.curView.TabID
+	pA := app.currentPane()
+	pB, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	tab2ID := app.currentView().TabID
+	_ = app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	tab3ID := app.currentView().TabID
+
+	app.switchWorkspaceTab(app.curView.WSID, tab1ID)
+	app.Draw()
+
+	hdrB := findPaneHeader(t, app, pB.ID)
+	t2Hit := findTabHit(t, app, tab2ID)
+	app.HandleEvent(tcell.NewEventMouse(hdrB.rect.X+1, hdrB.rect.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(t2Hit.rect.X+1, t2Hit.rect.Y, tcell.Button1, tcell.ModNone))
+	if app.dragPane == nil || app.dragPane.drop.kind != dropIntoTab || app.dragPane.drop.tabID != tab2ID {
+		t.Fatalf("expected dropIntoTab targeting tab %d, got %+v", tab2ID, app.dragPane)
+	}
+
+	// Simulate another client closing tab2 while current client's hitboxes have not refreshed yet.
+	if err := app.mgr.CloseWorkspaceTab(app.curView.WSID, tab2ID); err != nil {
+		t.Fatalf("CloseWorkspaceTab(%d): %v", tab2ID, err)
+	}
+	// Release on stale tab2 hitbox -> must safely no-op and not move pB into tab3 or fallback tab.
+	app.HandleEvent(tcell.NewEventMouse(t2Hit.rect.X+1, t2Hit.rect.Y, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+
+	vs1 := app.mgr.ViewSnapshotFor(app.curView.WSID, tab1ID)
+	if len(vs1.LeafIDs) != 2 || vs1.LeafIDs[0] != pA.ID || vs1.LeafIDs[1] != pB.ID {
+		t.Fatalf("expected pB to remain in tab1 [%d %d] after target tab closed, got %v", pA.ID, pB.ID, vs1.LeafIDs)
+	}
+	vs3 := app.mgr.ViewSnapshotFor(app.curView.WSID, tab3ID)
+	if len(vs3.LeafIDs) != 1 {
+		t.Fatalf("expected tab3 unaffected (1 leaf), got %v", vs3.LeafIDs)
+	}
+}

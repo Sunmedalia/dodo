@@ -117,16 +117,18 @@ type tabDragHit struct {
 }
 
 type tabDragState struct {
-	wsID     int
-	tabID    int
-	label    string
-	startX   int
-	startY   int
-	curX     int
-	curY     int
-	dragging bool
-	drop     paneDropTarget
-	clientID uint64
+	wsID      int
+	tabID     int
+	label     string
+	origIndex int
+	reordered bool
+	startX    int
+	startY    int
+	curX      int
+	curY      int
+	dragging  bool
+	drop      paneDropTarget
+	clientID  uint64
 }
 
 type paneHeaderHit struct {

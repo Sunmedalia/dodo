@@ -127,6 +127,57 @@ func rootPreviewRect(canvas core.Rect, kind paneDropKind) core.Rect {
 	}
 }
 
+// simulateDropPreviewRect clones the current BSP layout, applies the exact
+// detach + split/wrap/swap mutation, and lays it out in canvas so the drop
+// preview matches the post-drop pane rectangle cell-for-cell.
+func simulateDropPreviewRect(layout *core.LayoutNode, canvas core.Rect, srcPaneID, targetPaneID int, kind paneDropKind) (core.Rect, bool) {
+	if layout == nil || canvas.W <= 0 || canvas.H <= 0 {
+		return core.Rect{}, false
+	}
+	sim := layout.Clone()
+	if kind == dropSwap {
+		if srcPaneID <= 0 || targetPaneID <= 0 || srcPaneID == targetPaneID {
+			return core.Rect{}, false
+		}
+		leafA := sim.FindLeaf(srcPaneID)
+		leafB := sim.FindLeaf(targetPaneID)
+		if leafA == nil || leafB == nil {
+			return core.Rect{}, false
+		}
+		leafA.PaneID, leafB.PaneID = leafB.PaneID, leafA.PaneID
+		rects, _ := sim.Layout(canvas, 0)
+		r, ok := rects[srcPaneID]
+		return r, ok
+	}
+
+	axis, before, ratio, isRoot, ok := dropSplitParams(kind)
+	if !ok {
+		return core.Rect{}, false
+	}
+	movedID := srcPaneID
+	if movedID > 0 {
+		next, removed := core.RemoveLeaf(sim, srcPaneID)
+		if !removed || next == nil {
+			return core.Rect{}, false
+		}
+		sim = next
+	} else {
+		// Sentinel ID for external tab drag (real pane IDs are always > 0).
+		movedID = -1
+	}
+
+	if isRoot {
+		sim = core.WrapRootWithNode(sim, axis, &core.LayoutNode{PaneID: movedID}, ratio, before)
+	} else {
+		if targetPaneID <= 0 || !sim.SplitLeafAt(targetPaneID, axis, movedID, ratio, before) {
+			return core.Rect{}, false
+		}
+	}
+	rects, _ := sim.Layout(canvas, 0)
+	r, ok := rects[movedID]
+	return r, ok
+}
+
 // classifyPaneDropZone partitions a pane rectangle into an optional center swap
 // zone (inner 44% × 44%) and four normalized edge quadrants for directional
 // splitting.
@@ -216,9 +267,13 @@ func (a *App) computeCanvasDropTarget(vs core.ViewSnapshot, srcPaneID, x, y int,
 		tryRoot(hoveredRect.W < c.W, y-c.Y, marginY, dropRootTop)
 		tryRoot(hoveredRect.W < c.W, c.Y+c.H-1-y, marginY, dropRootBottom)
 		if bestKind != dropNone {
+			preview, ok := simulateDropPreviewRect(vs.Layout, c, srcPaneID, 0, bestKind)
+			if !ok {
+				preview = rootPreviewRect(c, bestKind)
+			}
 			return paneDropTarget{
 				kind:        bestKind,
-				previewRect: rootPreviewRect(c, bestKind),
+				previewRect: preview,
 			}
 		}
 	}
@@ -231,6 +286,9 @@ func (a *App) computeCanvasDropTarget(vs core.ViewSnapshot, srcPaneID, x, y int,
 	kind, preview := classifyPaneDropZone(hoveredRect, x, y, allowSwap)
 	if kind == dropNone {
 		return paneDropTarget{}
+	}
+	if simRect, ok := simulateDropPreviewRect(vs.Layout, a.canvasRect, srcPaneID, hoveredID, kind); ok {
+		preview = simRect
 	}
 	return paneDropTarget{
 		kind:        kind,
@@ -324,6 +382,9 @@ func (a *App) executePaneDrop(vs core.ViewSnapshot, dp *paneDragState, drop pane
 	case dropIntoTab:
 		if drop.tabID > 0 && drop.tabID != dp.tabID {
 			dstVS := a.mgr.ViewSnapshotFor(dp.wsID, drop.tabID)
+			if dstVS.WS == nil || dstVS.WSID != dp.wsID || dstVS.TabID != drop.tabID {
+				return
+			}
 			dstPaneID := dstVS.ActivePaneID
 			if dstPaneID == 0 && len(dstVS.LeafIDs) > 0 {
 				dstPaneID = dstVS.LeafIDs[0]
@@ -334,6 +395,16 @@ func (a *App) executePaneDrop(vs core.ViewSnapshot, dp *paneDragState, drop pane
 				}
 			}
 		}
+	}
+}
+
+// cancelTabDrag clears active tab drag state and rolls back any live tab
+// reorder performed during the cancelled drag.
+func (a *App) cancelTabDrag() {
+	dt := a.dragTab
+	a.dragTab = nil
+	if dt != nil && dt.reordered && a.mgr != nil {
+		a.mgr.MoveWorkspaceTab(dt.wsID, dt.tabID, dt.origIndex)
 	}
 }
 
