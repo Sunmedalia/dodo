@@ -66,7 +66,7 @@ func (s *Session) CaptureScreen(opts CaptureOptions) ScreenCapture {
 		Height:         h,
 		CursorX:        pos.X,
 		CursorY:        pos.Y,
-		CursorVisible:  !v.CursorHidden(),
+		CursorVisible:  !s.CursorHidden(),
 		AltScreen:      s.AltScreen,
 		BracketedPaste: s.BracketedPaste,
 		CWD:            s.CWD,

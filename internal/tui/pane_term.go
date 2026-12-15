@@ -346,13 +346,16 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				v.cells[rowOff+col] = termCell{ch: ch, st: st}
 			}
 		}
-		v.cursorHidden = tab.Session.VT.CursorHidden()
+		v.cursorHidden = tab.Session.CursorHidden()
 		if !v.cursorHidden {
 			pos := tab.Session.VT.CursorPosition()
 			v.cursorX = pos.X
 			v.cursorY = pos.Y
-			vtStyle, blink := tab.Session.VT.CursorStyle()
-			v.cursorStyle = vtCursorStyleToTcell(vtStyle, blink)
+			if vtStyle, blink, explicit := tab.Session.CursorStyleState(); explicit {
+				v.cursorStyle = vtCursorStyleToTcell(vtStyle, blink)
+			} else {
+				v.cursorStyle = inputCursorStyle
+			}
 			curColor := a.defaultCursorColor()
 			refBG := a.palette.BG
 			if !refBG.IsRGB() && a.palette.ReferenceBG.IsRGB() {
@@ -443,8 +446,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 
 	if focused && !v.isActive() && scrollZero && a.modal == nil && !v.cursorHidden {
 		if v.cursorX >= 0 && v.cursorX < inner.W && v.cursorY >= 0 && v.cursorY < h {
-			a.screen.SetCursorStyle(v.cursorStyle, v.cursorColor)
-			a.screen.ShowCursor(inner.X+v.cursorX, y+v.cursorY)
+			a.showInputCursor(inner.X+v.cursorX, y+v.cursorY, v.cursorStyle, v.cursorColor)
 		}
 	}
 }
@@ -490,12 +492,10 @@ func (a *App) uvCellStyle(us uv.Style) tcell.Style {
 func (a *App) uvCellStyleForSession(us uv.Style, sess *terminal.Session) tcell.Style {
 	fg := a.palette.FG
 	bg := a.palette.BG
-	explicitFg := false
 	if !a.palette.NoColor {
 		if us.Fg != nil {
 			if c := a.uvColorToTcellForSession(us.Fg, sess); c.Valid() {
 				fg = c
-				explicitFg = true
 			}
 		}
 		if us.Bg != nil {
@@ -511,16 +511,6 @@ func (a *App) uvCellStyleForSession(us uv.Style, sess *terminal.Session) tcell.S
 	resolvedRGB := fg.IsRGB() && bg.IsRGB() && !a.palette.NoColor
 	reverseHandled := false
 
-	if faint && resolvedRGB && !reverse {
-		// Explicitly blend faint/dim foreground toward the cell background so
-		// ghost-text autocomplete (e.g. Claude Code prompt suggestions) stays
-		// visibly muted across all outer terminals regardless of SGR 2 / contrast settings.
-		pct := 50
-		if explicitFg {
-			pct = 36
-		}
-		fg = mixColor(fg, bg, pct)
-	}
 	if reverse && !a.palette.NoColor {
 		refBG := bg
 		if !refBG.IsRGB() && a.palette.ReferenceBG.IsRGB() {
@@ -533,9 +523,6 @@ func (a *App) uvCellStyleForSession(us uv.Style, sess *terminal.Session) tcell.S
 				fg, bg = a.palette.BG, a.palette.FG
 			} else {
 				fg, bg = bg, fg
-			}
-			if faint {
-				bg = mixColor(bg, fg, 22)
 			}
 			reverseHandled = true
 		} else if a.palette.TransparentBG && fg.IsRGB() && refBG.IsRGB() && colorLuminanceDiff(fg, refBG) < 40 {
@@ -559,7 +546,10 @@ func (a *App) uvCellStyleForSession(us uv.Style, sess *terminal.Session) tcell.S
 	if reverse && !reverseHandled {
 		st = st.Reverse(true)
 	}
-	if faint && !resolvedRGB {
+	if faint {
+		// Always pass native SGR 2 (Dim) through to the outer terminal without
+		// mutating RGB colors, matching outer-terminal faint/opacity rendering
+		// and avoiding double-dimming.
 		st = st.Dim(true)
 	}
 	if us.Attrs&uv.AttrBlink != 0 || us.Attrs&uv.AttrRapidBlink != 0 {

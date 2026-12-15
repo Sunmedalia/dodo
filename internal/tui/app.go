@@ -2591,6 +2591,23 @@ func (a *App) defaultCursorColor() tcell.Color {
 	return a.palette.FG
 }
 
+// Child applications can override the default input cursor with DECSCUSR.
+const inputCursorStyle = tcell.CursorStyleSteadyBlock
+
+func (a *App) showInputCursor(x, y int, style tcell.CursorStyle, color tcell.Color) {
+	// The outer terminal paints its cursor after SGR selection highlighting.
+	// Logical selections are confined to the transcript, outside the input.
+	if a.sel.active && !a.sel.logical && a.sel.clipRect.Contains(x, y) {
+		sx, sy, ex, ey := a.sel.ordered()
+		if (y > sy || y == sy && x >= sx) && (y < ey || y == ey && x <= ex) {
+			a.screen.HideCursor()
+			return
+		}
+	}
+	a.screen.SetCursorStyle(style, color)
+	a.screen.ShowCursor(x, y)
+}
+
 // Draw renders the entire frame cleanly from top to bottom.
 func (a *App) Draw() {
 	a.moreTermOutput = false

@@ -871,7 +871,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 		}
 		a.put(r.X+3, r.Y+1, inputW, a.fit(ph, inputW), a.styles.Surface.Foreground(a.palette.Muted))
 		if focused && a.screen != nil && a.modal == nil {
-			a.screen.ShowCursor(r.X+3, r.Y+1)
+			a.showInputCursor(r.X+3, r.Y+1, inputCursorStyle, a.defaultCursorColor())
 		}
 	} else {
 		maxScroll := max(0, len(wrapped)-inputAreaH)
@@ -895,7 +895,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 		}
 		if focused && a.screen != nil && a.modal == nil && curLineIdx >= startRow && curLineIdx < startRow+inputAreaH {
 			curRow := curLineIdx - startRow
-			a.screen.ShowCursor(r.X+3+min(inputW, curCol), r.Y+1+curRow)
+			a.showInputCursor(r.X+3+min(inputW, curCol), r.Y+1+curRow, inputCursorStyle, a.defaultCursorColor())
 		}
 	}
 
