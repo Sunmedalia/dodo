@@ -37,9 +37,19 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version > 1 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version > 2 {
 		db.Close()
 		return nil, fmt.Errorf("unsupported orchestration database version %d (%v)", version, err)
+	}
+	migration := ""
+	if version < 2 {
+		migration = `ALTER TABLE notices ADD COLUMN batch TEXT NOT NULL DEFAULT '';
+ CREATE INDEX notices_batch ON notices(batch);
+ CREATE TABLE run_refs(kind TEXT,ref TEXT,run TEXT,PRIMARY KEY(kind,ref,run)) WITHOUT ROWID;
+ INSERT OR IGNORE INTO run_refs
+ SELECT j.key,j.value,r.id FROM runs r,json_tree(CAST(r.body AS TEXT)) j
+ WHERE j.key IN ('taskId','dispatchId','workerId','gateId','paneUid');
+ `
 	}
 	_, err = db.Exec(`PRAGMA busy_timeout=5000;
  BEGIN IMMEDIATE;
@@ -50,7 +60,7 @@ func Open(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, interval_ns INTEGER,due INTEGER,spec BLOB);
  CREATE TABLE IF NOT EXISTS notices(seq INTEGER PRIMARY KEY,run TEXT,pane TEXT,body TEXT,due INTEGER,state TEXT);
  CREATE INDEX IF NOT EXISTS notices_state ON notices(state,seq);
- PRAGMA user_version=1; COMMIT;`)
+ ` + migration + `PRAGMA user_version=2; COMMIT;`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -59,12 +69,8 @@ func Open(path string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
-func load(tx *sql.Tx, active bool) ([]*Run, error) {
-	query := "SELECT body FROM runs"
-	if active {
-		query += " WHERE json_extract(CAST(body AS TEXT), '$.status') IN ('running','blocked')"
-	}
-	rows, err := tx.Query(query + " ORDER BY rowid DESC")
+func load(tx *sql.Tx, where string, args ...any) ([]*Run, error) {
+	rows, err := tx.Query("SELECT body FROM runs "+where+" ORDER BY rowid DESC", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +98,12 @@ func save(tx *sql.Tx, r *Run, kind, detail string) error {
 	if _, err = tx.Exec("INSERT INTO runs VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body", r.ID, b); err != nil {
 		return err
 	}
+	// Task, dispatch and gate identities are append-only, including retries.
+	if _, err = tx.Exec(`INSERT OR IGNORE INTO run_refs
+ SELECT key,value,? FROM json_tree(CAST(? AS TEXT))
+ WHERE key IN ('taskId','dispatchId','workerId','gateId','paneUid')`, r.ID, b); err != nil {
+		return err
+	}
 	_, err = tx.Exec("INSERT INTO events(run,kind,detail,stamp) VALUES(?,?,?,?)", r.ID, kind, detail, time.Now().UnixMilli())
 	return err
 }
@@ -112,7 +124,7 @@ func (s *Store) Recover() error {
 		return err
 	}
 	defer tx.Rollback()
-	runs, err := load(tx, false)
+	runs, err := load(tx, activeRuns)
 	if err != nil {
 		return err
 	}
@@ -139,6 +151,10 @@ func (s *Store) Recover() error {
 }
 
 func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
+	if q.Op == "run.ack" {
+		return Response{}, s.ackNotice(ctx, q.Caller, q.ID)
+	}
+	original := q
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out Response
@@ -147,9 +163,9 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 		return out, err
 	}
 	defer tx.Rollback()
-	data, _ := json.Marshal(q)
-	hash := sha256.Sum256(data)
 	if q.RequestID != "" {
+		data, _ := json.Marshal(q)
+		hash := sha256.Sum256(data)
 		var old, reply []byte
 		err = tx.QueryRow("SELECT hash,response FROM requests WHERE id=?", q.RequestID).Scan(&old, &reply)
 		if err == nil {
@@ -164,23 +180,9 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 		}
 	}
 	if q.Op == "run.events" {
-		rows, e := tx.Query("SELECT seq,run,kind,detail,stamp FROM events WHERE seq>? AND (?='' OR run=?) ORDER BY seq LIMIT 500", q.Since, q.ID, q.ID)
-		if e != nil {
-			return out, e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var ev Event
-			var ms int64
-			if e = rows.Scan(&ev.Seq, &ev.Run, &ev.Type, &ev.Detail, &ms); e != nil {
-				return out, e
-			}
-			ev.Time = time.UnixMilli(ms)
-			out.Events = append(out.Events, ev)
-		}
-		return out, rows.Err()
+		return readEvents(tx, q)
 	}
-	runs, err := load(tx, q.Op == "run.active")
+	runs, err := requestRuns(tx, q)
 	if err != nil {
 		return out, err
 	}
@@ -196,15 +198,6 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 		return out, errors.New("run ID required")
 	}
 	for _, a := range runs {
-		if q.Caller != "" && (q.Op == "worker.start" || q.Op == "task.create" || q.Op == "workflow.run" || q.Op == "task.retry") {
-			for _, task := range a.Tasks {
-				for _, attempt := range task.Attempts {
-					if attempt.Pane == q.Caller {
-						return out, errors.New("worker delegation disabled")
-					}
-				}
-			}
-		}
 		if runID != "" && a.ID != runID {
 			continue
 		}
@@ -297,16 +290,14 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 		if t == nil || !(t.Status == "failed" || t.Status == "cancelled" || t.Status == "unknown") {
 			return out, errors.New("retry requires failed, cancelled or verified unknown task")
 		}
+		if t.openGate() != nil {
+			return out, errors.New("resolve gate before retry")
+		}
 		if q.Agent != "" {
 			if !validAgent(q.Agent) {
 				return out, errors.New("unsupported agent")
 			}
 			t.Agent = q.Agent
-		}
-		for _, g := range t.Gates {
-			if g.Resolution == "" {
-				g.Resolution = "superseded"
-			}
 		}
 		t.Status, t.Reason = "pending", ""
 	case "worker.done", "worker.stop", "task.ask", "gate.resolve":
@@ -325,40 +316,7 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 		if (q.Op == "worker.done" || q.Op == "task.ask") && (q.Caller == "" || q.Caller != d.Pane) {
 			return out, errors.New("report from wrong worker pane")
 		}
-		switch q.Op {
-		case "worker.done", "worker.stop":
-			if q.Op == "worker.stop" {
-				q.Status = "cancelled"
-			} else if q.Status != "succeeded" && q.Status != "failed" {
-				return out, errors.New("expected succeeded or failed")
-			}
-			if d.Status == "blocked" && t.Reason != "permission" && q.Status == "succeeded" {
-				return out, errors.New("resolve gate first")
-			}
-			err = finish(tx, r, t, d, Result{q.Status, q.Summary, q.Evidence, q.Artifacts})
-		case "task.ask":
-			if q.Question == "" || d.Status == "blocked" {
-				return out, errors.New("question required or already blocked")
-			}
-			gate = &Gate{ID: ID("gate"), Question: q.Question, Options: q.Options}
-			t.Gates = append(t.Gates, gate)
-			t.Status, d.Status, t.Reason = "blocked", "blocked", gate.ID
-			err = notify(tx, r, r.Coordinator, gate.ID+" "+q.Question, 0)
-		case "gate.resolve":
-			if q.Choice == "" || gate.Resolution != "" || t.Reason != gate.ID {
-				return out, errors.New("invalid gate or choice")
-			}
-			if len(gate.Options) > 0 {
-				var i int
-				if _, e := fmt.Sscan(q.Choice, &i); e != nil || i < 1 || i > len(gate.Options) {
-					return out, errors.New("choice must be a 1-based option number")
-				}
-				q.Choice = gate.Options[i-1]
-			}
-			gate.Resolution = q.Choice
-			t.Status, d.Status, t.Reason = "running", "running", ""
-			err = notify(tx, r, d.Pane, gate.ID+" resolved: "+q.Choice, 0)
-		}
+		gate, err = applyDispatch(tx, r, t, d, gate, q)
 		if err != nil {
 			return out, err
 		}
@@ -384,13 +342,27 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 	if err = save(tx, r, q.Op, out.TaskID+" "+out.DispatchID); err != nil {
 		return out, err
 	}
-	if q.RequestID != "" {
-		b, _ := json.Marshal(out)
-		if _, err = tx.Exec("INSERT INTO requests VALUES(?,?,?)", q.RequestID, hash[:], b); err != nil {
-			return out, err
-		}
+	if err = saveReceipt(tx, original, out); err != nil {
+		return out, err
 	}
 	return out, tx.Commit()
+}
+
+func saveReceipt(tx *sql.Tx, q Request, out Response) error {
+	if q.RequestID == "" {
+		return nil
+	}
+	data, err := json.Marshal(q)
+	if err != nil {
+		return err
+	}
+	hash := sha256.Sum256(data)
+	b, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO requests VALUES(?,?,?)", q.RequestID, hash[:], b)
+	return err
 }
 
 func finish(tx *sql.Tx, r *Run, t *Task, d *Dispatch, res Result) error {
@@ -466,4 +438,110 @@ func (s *Store) RecordIntegration(id, root, reason string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func readEvents(tx *sql.Tx, q Request) (out Response, err error) {
+	rows, e := tx.Query("SELECT seq,run,kind,detail,stamp FROM events WHERE seq>? AND (?='' OR run=?) ORDER BY seq LIMIT 500", q.Since, q.ID, q.ID)
+	if e != nil {
+		return out, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ev Event
+		var ms int64
+		if e = rows.Scan(&ev.Seq, &ev.Run, &ev.Type, &ev.Detail, &ms); e != nil {
+			return out, e
+		}
+		ev.Time = time.UnixMilli(ms)
+		out.Events = append(out.Events, ev)
+	}
+	return out, rows.Err()
+}
+
+func applyDispatch(tx *sql.Tx, r *Run, t *Task, d *Dispatch, gate *Gate, q Request) (*Gate, error) {
+	var err error
+	switch q.Op {
+	case "worker.done", "worker.stop":
+		if q.Op == "worker.stop" {
+			q.Status = "cancelled"
+		} else if q.Status != "succeeded" && q.Status != "failed" {
+			return nil, errors.New("expected succeeded or failed")
+		}
+		if t.openGate() != nil && q.Status == "succeeded" {
+			return nil, errors.New("resolve gate first")
+		}
+		err = finish(tx, r, t, d, Result{q.Status, q.Summary, q.Evidence, q.Artifacts})
+	case "task.ask":
+		if q.Question == "" || d.Status == "blocked" || t.openGate() != nil {
+			return nil, errors.New("question required or already blocked")
+		}
+		gate = &Gate{ID: ID("gate"), Question: q.Question, Options: q.Options}
+		t.Gates = append(t.Gates, gate)
+		t.Status, d.Status, t.Reason = "blocked", "blocked", gate.ID
+		err = notify(tx, r, r.Coordinator, gate.ID+" "+q.Question, 0)
+	case "gate.resolve":
+		if q.Choice == "" || t.openGate() != gate {
+			return nil, errors.New("invalid gate or choice")
+		}
+		if len(gate.Options) > 0 {
+			var i int
+			if _, e := fmt.Sscan(q.Choice, &i); e != nil || i < 1 || i > len(gate.Options) {
+				return nil, errors.New("choice must be a 1-based option number")
+			}
+			q.Choice = gate.Options[i-1]
+		}
+		gate.Resolution = q.Choice
+		if d.Status == "unknown" {
+			err = notify(tx, r, r.Coordinator, gate.ID+" resolved; verify worker before retry", 0)
+		} else {
+			t.Status, d.Status, t.Reason = "running", "running", ""
+			err = notify(tx, r, d.Pane, gate.ID+" resolved: "+q.Choice, 0)
+		}
+	}
+
+	return gate, err
+}
+
+const activeRuns = "WHERE json_extract(CAST(body AS TEXT), '$.status') IN ('running','blocked')"
+
+func referencedRuns(tx *sql.Tx, kind, id string) ([]*Run, error) {
+	return load(tx, "WHERE id IN (SELECT run FROM run_refs WHERE kind=? AND ref=?)", kind, id)
+}
+
+// Restrict decoding to the requested run or matching IDs. Task aliases may
+// occur in several runs, so preserve ambiguity checks in the caller.
+func requestRuns(tx *sql.Tx, q Request) ([]*Run, error) {
+	switch q.Op {
+	case "worker.start", "task.create", "workflow.run", "task.retry":
+		if q.Caller != "" {
+			var worker bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM run_refs WHERE kind='paneUid' AND ref=?)", q.Caller).Scan(&worker); err != nil {
+				return nil, err
+			}
+			if worker {
+				return nil, errors.New("worker delegation disabled")
+			}
+		}
+	}
+	if q.Op == "run.show" {
+		return load(tx, "WHERE id=?", q.ID)
+	}
+	if q.Run != "" {
+		return load(tx, "WHERE id=?", q.Run)
+	}
+	switch q.Op {
+	case "run.active":
+		return load(tx, activeRuns)
+	case "task.show", "task.retry":
+		return referencedRuns(tx, "taskId", q.ID)
+	case "worker.stop":
+		return referencedRuns(tx, "workerId", q.ID)
+	case "gate.resolve":
+		return referencedRuns(tx, "gateId", q.ID)
+	case "worker.done", "task.ask":
+		return referencedRuns(tx, "dispatchId", q.Dispatch)
+	case "run.list", "task.list", "worker.list", "gate.list":
+		return load(tx, "")
+	}
+	return nil, nil
 }

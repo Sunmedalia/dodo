@@ -571,7 +571,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 				}
 				// Never execute leaf.Cmd on resurrection for safety.
 				p := m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{
-					restoreQueue: queue,
+					startQueue:   queue,
 					Dir:          spawnDir,
 					Title:        spawnTitle,
 					PresetPaneID: leaf.PaneID,
@@ -608,9 +608,9 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 							tTitle = tspec.Title
 						}
 						m.spawnTerminalTabWithOptsLocked(ws, p, terminalSpawnOpts{
-							restoreQueue: queue,
-							Dir:          tdir,
-							Title:        tTitle,
+							startQueue: queue,
+							Dir:        tdir,
+							Title:      tTitle,
 						})
 					}
 					if activeTermIdx >= 0 && activeTermIdx < len(p.Terms) {

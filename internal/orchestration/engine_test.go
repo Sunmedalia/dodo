@@ -219,3 +219,157 @@ func TestScheduleSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRecoverUnresolvedGate(t *testing.T) {
+	s := testStore(t)
+	start := do(t, s, Request{Op: "worker.start", Spec: "test"})
+	f := fakeRuntime{make(chan Request, 1), make(chan string, 1)}
+	e := New(s, f)
+	e.launch(t.Context(), do(t, s, Request{Op: "run.show", ID: start.RunID}).Runs[0], start.Tasks[0])
+	report := <-f.started
+	ask := report
+	ask.Op = "task.ask"
+	ask.Question = "Use new API?"
+	gate := do(t, s, ask).Gates[0]
+	if err := s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Do(t.Context(), report); err == nil {
+		t.Error("completed without decision")
+	}
+	if _, err := s.Do(t.Context(), Request{Op: "task.retry", ID: start.TaskID}); err == nil {
+		t.Error("retried without decision")
+	}
+	resolved := do(t, s, Request{Op: "gate.resolve", ID: gate.ID, Choice: "yes"})
+	if resolved.Tasks[0].Status != "unknown" {
+		t.Fatal("answer incorrectly confirmed worker liveness")
+	}
+	do(t, s, report)
+}
+
+func TestScheduleSkipOverlappingRuns(t *testing.T) {
+	s := testStore(t)
+	e := New(s, nil)
+	w := &Workflow{Name: "sample", Tasks: map[string]Step{"a": {Prompt: "test"}}}
+	out, err := s.Schedules(t.Context(), Request{Op: "workflow.schedule", Every: time.Hour, Workflow: w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tick := func(n int) {
+		if err := e.TickSchedules(t.Context(), out.Schedules[0].Next.Add(time.Duration(n)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick(0)
+	tick(1)
+	workers := do(t, s, Request{Op: "worker.list"}).Workers
+	if len(workers) != 1 {
+		t.Fatal("overlap", len(workers))
+	}
+	do(t, s, Request{Op: "worker.stop", ID: workers[0].Worker})
+	tick(2)
+	if len(do(t, s, Request{Op: "worker.list"}).Workers) != 2 {
+		t.Fatal("next tick skipped")
+	}
+}
+
+func TestReceiptWriteFailureDoesNotRelaunch(t *testing.T) {
+	s := testStore(t)
+	start := do(t, s, Request{Op: "worker.start", Spec: "once", Retries: 2})
+	_, err := s.db.Exec(`CREATE TRIGGER reject_receipt BEFORE INSERT ON events
+ WHEN NEW.kind='worker.started' BEGIN SELECT RAISE(FAIL,'missing receipt'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := fakeRuntime{make(chan Request, 8), make(chan string, 8)}
+	e := New(s, f)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); e.Serve(ctx) }()
+	defer func() { cancel(); <-done }()
+	report := receive(t, f.started)
+	until := time.Now().Add(3 * time.Second)
+	for {
+		task := do(t, s, Request{Op: "task.show", ID: start.TaskID}).Tasks[0]
+		if task.Status == "unknown" {
+			if task.Current().Pane != report.Caller || len(task.Attempts) != 1 || len(f.started) != 0 {
+				t.Fatal("repeated dispatch", task)
+			}
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("unconfirmed dispatch was not reconciled", task.Status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	do(t, s, report)
+}
+
+func TestNoticeRequiresRecipientAck(t *testing.T) {
+	s := testStore(t)
+	f := fakeRuntime{make(chan Request, 1), make(chan string, 8)}
+	e := New(s, f)
+	if err := e.NotifyMessage("r", "target", "m", "question"); err != nil {
+		t.Fatal(err)
+	}
+	e.deliver(t.Context())
+	msg := receive(t, f.wake)
+	var token string
+	if err := s.db.QueryRow("SELECT batch FROM notices WHERE state='inflight'").Scan(&token); err != nil || token == "" || !strings.Contains(msg, token) {
+		t.Fatal(err, token, msg)
+	}
+	ack := Request{Op: "run.ack", Caller: "wrong", ID: token}
+	if _, err := e.Do(t.Context(), ack); err == nil {
+		t.Fatal("accepted wrong pane")
+	}
+	e.deliver(t.Context())
+	if len(f.wake) > 0 {
+		t.Fatal("duplicate during lease")
+	}
+	if _, err := s.db.Exec("UPDATE notices SET due=0"); err != nil {
+		t.Fatal(err)
+	}
+	e.deliver(t.Context())
+	if got := receive(t, f.wake); got != msg {
+		t.Fatal(got)
+	}
+	ack.Caller = "target"
+	do(t, s, ack)
+	do(t, s, ack)
+	if _, err := s.db.Exec("UPDATE notices SET due=0"); err != nil {
+		t.Fatal(err)
+	}
+	e.deliver(t.Context())
+	if len(f.wake) > 0 {
+		t.Fatal("redelivered confirmed input")
+	}
+}
+
+func TestV1LookupMigration(t *testing.T) {
+	s := testStore(t)
+	start := do(t, s, Request{Op: "worker.start", Spec: "original"})
+	f := fakeRuntime{make(chan Request, 1), make(chan string, 1)}
+	New(s, f).launch(t.Context(), do(t, s, Request{Op: "run.show", ID: start.RunID}).Runs[0], start.Tasks[0])
+	report := <-f.started
+	if _, err := s.db.Exec(`DROP TABLE run_refs; DROP INDEX notices_batch; ALTER TABLE notices DROP COLUMN batch; PRAGMA user_version=1;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := Open(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	if target, err := migrated.Resolve(t.Context(), "worker:"+start.WorkerID); err != nil || target != report.Caller {
+		t.Fatal(target, err)
+	}
+	if _, err := migrated.Do(t.Context(), Request{Op: "worker.start", Caller: report.Caller, Spec: "nested"}); err == nil {
+		t.Fatal("unrestricted nested launch")
+	}
+	do(t, migrated, report)
+	if do(t, migrated, Request{Op: "task.show", ID: start.TaskID}).Tasks[0].Status != "succeeded" {
+		t.Fatal("lost task")
+	}
+}

@@ -14,7 +14,7 @@ import (
 	o "dodo/internal/orchestration"
 )
 
-const orchestrationHelp = `dodo run create|list|show|events|diff|artifacts|integrate|verify [id]
+const orchestrationHelp = `dodo run create|list|show|events|ack|diff|artifacts|integrate|verify [id]
 dodo task create|list|show|wait|retry|ask [id]
 dodo worker start|list|done|stop [id]
 dodo gate list|resolve [id]

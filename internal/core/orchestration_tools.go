@@ -36,6 +36,7 @@ func (m *WorkspaceManager) workerTools(uid string, env []string) []tools.Tool {
 	} else {
 		add("WorkerReport", "worker.done", "Report this worker's final status succeeded or failed with summary.", false)
 	}
+	add("NoticeAck", "run.ack", "Acknowledge a received notification batch using its notice id.", false)
 	add("WorkerList", "worker.list", "List worker attempts, optionally in run.", true)
 	add("TaskStatus", "task.show", "Read a task by id and optional run.", true)
 	add("TaskWait", "task.wait", "Wait up to 30s for a task by id. Returns latest status on timeout.", true)
@@ -65,7 +66,7 @@ func (t workerTool) Execute(ctx context.Context, ec *tools.ExecContext, b json.R
 		if ec == nil || ec.Host == nil || ec.Host.ReadOnly() || !config.IsWritableMode(ec.Mode) {
 			return fail("writable mode required")
 		}
-		if t.op != "worker.done" && !ec.BypassPermissions {
+		if t.op != "worker.done" && t.op != "run.ack" && !ec.BypassPermissions {
 			perm, err := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{ToolCall: acp.ToolCallSummary{ToolCallID: o.ID("worker"), Title: t.name + " " + string(b), Kind: "execute"}, Options: []acp.PermissionOption{{OptionID: "allow_once", Name: "Allow", Kind: acp.PermissionAllowOnce}, {OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce}}})
 			if err != nil || perm.Outcome.Outcome != acp.OutcomeSelected || perm.Outcome.OptionID != "allow_once" {
 				return fail("worker action denied")

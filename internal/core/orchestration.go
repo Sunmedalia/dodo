@@ -120,6 +120,7 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 	prompt := r.Prompt(t)
 	env := []string{"DODO_RUN_ID=" + r.ID, "DODO_TASK_ID=" + t.ID, "DODO_DISPATCH_ID=" + d.ID, "DODO_WORKER_ID=" + d.Worker, "DODO_COORDINATOR_ID=" + r.Coordinator}
 	opts := terminalSpawnOpts{Title: t.Title, ExtraEnv: env, PresetUID: loc.Pane}
+	var starts []terminalStart
 	kind := PaneAgent
 	if t.Agent != "dodo" {
 		resolver := m.backend.ToolResolver()
@@ -134,6 +135,7 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 			return loc, fmt.Errorf("%s executable missing", t.Agent)
 		}
 		kind = PaneTerminal
+		opts.startQueue = &starts
 		opts.program = resolved.Path
 		opts.programArgs = []string{prompt}
 		if t.Agent == "gemini" {
@@ -207,13 +209,23 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 		loc.Delivery = "submitted"
 		loc.Session = p.Agent.SessionID()
 	} else {
-		m.mu.RLock()
-		sess := p.ActiveTerminal().ActiveSession()
-		m.mu.RUnlock()
-		if sess == nil {
-			return loc, errors.New("agent PTY did not start")
+		// Run the deferred start on this dispatch goroutine in both UI modes.
+		if len(starts) != 1 {
+			return loc, errors.New("expected one worker PTY start")
 		}
-		m.orch.sessions.Store(loc.Pane, sess)
+		start := starts[0]
+		start.run(ctx)
+		start.tab.VTMu.Lock()
+		sess, startErr := start.tab.Session, start.tab.ExitErr
+		start.tab.VTMu.Unlock()
+		if sess == nil {
+			if startErr != nil {
+				return loc, fmt.Errorf("agent PTY: %w", startErr)
+			}
+			loc.Delivery = "unknown"
+			return loc, errors.New("worker pane closed during startup")
+		}
+		m.orch.sessions.Store(loc.Pane, managedSession{pty: sess, agent: t.Agent})
 		loc.Delivery = "argv"
 	}
 	return loc, nil
@@ -240,14 +252,49 @@ func (w workerRuntime) target(uid string) (*AgentController, *terminal.Session, 
 	return nil, tab.ActiveSession(), p.ExternalAgentStatus()
 }
 
+// Bind the first hook session to the exact PTY launched for a worker.
+// A replacement CLI in the same pane must not receive the old worker's mail.
+type managedSession struct {
+	pty         *terminal.Session
+	agent, hook string
+}
+
+func (w workerRuntime) matchesWorker(uid string, s *terminal.Session, st *ExternalAgentStatus, required bool) bool {
+	sessions := &w.m.orch.sessions
+	for {
+		v, ok := sessions.Load(uid)
+		if !ok {
+			return !required
+		}
+		expected := v.(managedSession)
+		if s == nil || s != expected.pty {
+			return false
+		}
+		if st == nil {
+			return true
+		}
+		if st.Agent != expected.agent {
+			return false
+		}
+		if expected.hook != "" {
+			return st.SessionID == expected.hook
+		}
+		if st.SessionID == "" {
+			return true
+		}
+		expected.hook = st.SessionID
+		if sessions.CompareAndSwap(uid, v, expected) {
+			return true
+		}
+	}
+}
+
 func (w workerRuntime) Inspect(l o.Location) (bool, bool, string) {
 	a, s, st := w.target(l.Pane)
 	if a != nil {
 		return true, len(a.summary().Permissions) > 0, a.SessionID()
 	}
-	expected, ok := w.m.orch.sessions.Load(l.Pane)
-	if !ok || s == nil || s != expected {
-		w.m.orch.sessions.Delete(l.Pane)
+	if !w.matchesWorker(l.Pane, s, st, true) {
 		return false, false, ""
 	}
 	if st == nil {
@@ -257,10 +304,11 @@ func (w workerRuntime) Inspect(l o.Location) (bool, bool, string) {
 }
 
 func (w workerRuntime) Stop(l o.Location) {
-	a, s, _ := w.target(l.Pane)
+	a, s, st := w.target(l.Pane)
 	if a != nil {
 		a.Cancel()
-	} else if expected, ok := w.m.orch.sessions.LoadAndDelete(l.Pane); ok && s != nil && s == expected {
+	} else if w.matchesWorker(l.Pane, s, st, true) {
+		w.m.orch.sessions.Delete(l.Pane)
 		s.Close()
 	}
 }
@@ -276,7 +324,32 @@ func (w workerRuntime) Wake(ctx context.Context, uid, msg string) bool {
 	if s == nil || st == nil || (st.State != "completed" && st.State != "idle") || time.Since(st.UpdatedAt) < time.Second || s.LastInteractionAt().After(s.LastSubmitAt()) || s.LastSubmitAt().After(st.UpdatedAt) || !s.BracketedPasteEnabled() {
 		return false
 	}
-	if ctx.Err() != nil || s.Inspect("").Agent != st.Agent {
+	if ctx.Err() != nil || st.Agent == "" || !w.matchesWorker(uid, s, st, false) {
+		return false
+	}
+	// Capture mutable VT state under the same lock as terminal rendering.
+	m := w.m
+	m.mu.RLock()
+	_, p, err := m.resolveTargetLocked(uid)
+	if err != nil || p.ActiveTerminal() == nil {
+		m.mu.RUnlock()
+		return false
+	}
+	tab := p.ActiveTerminal()
+	tab.VTMu.Lock()
+	if tab.Session != s || tab.Exited {
+		tab.VTMu.Unlock()
+		m.mu.RUnlock()
+		return false
+	}
+	meta := s.SnapshotMetadata("")
+	tab.VTMu.Unlock()
+	m.mu.RUnlock()
+	if terminal.InspectSnapshot(meta).Agent != st.Agent {
+		return false
+	}
+	_, current, latest := w.target(uid)
+	if current != s || latest != st || s.LastInteractionAt().After(s.LastSubmitAt()) || s.LastSubmitAt().After(st.UpdatedAt) || !s.BracketedPasteEnabled() {
 		return false
 	}
 	return s.SendInput(msg, terminal.InputOptions{Sanitize: true, Submit: true}) == nil

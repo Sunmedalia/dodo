@@ -47,7 +47,11 @@ dodo inbox send --to task:api --kind status "前端已更新"
 
 逻辑地址支持 run、task、dispatch、worker。多个 Run 共用同名任务时使用唯一 worker ID。消息注入、已读和回复分别记录。question、reply、blocked、dispatch、handoff、worker_done、worker_failed 会请求唤醒，status 静默送信。
 
-从 Dodo 管理的 Agent Pane 创建 Run 可绑定协调者。原生 Agent 忙时使用后续消息队列。外部 Agent 需要配置 `dodo hook`，且前台程序、空闲状态和输入安全检查通过后才会收到主动投递。普通 shell、无 Hook 或未确认空闲时，使用显式查询。通知可能在进程崩溃与确认之间重投，依据任务 ID 核对结果。
+从 Dodo 管理的 Agent Pane 创建 Run 可绑定协调者。原生 Agent 忙时使用后续消息队列。外部 Agent 需要配置 `dodo hook`，且前台程序、空闲状态和输入安全检查通过后才会收到主动投递。普通 shell、无 Hook 或未确认空闲时，使用显式查询。
+
+收到通知后，在接收方 Pane 执行 `dodo run ack <noticeId>`，原生 Agent 可以调用 `NoticeAck`。同一批通知可以重复确认。把文本送进 PTY 只表示已排队，5 分钟内未确认会使用原通知 ID 重投。确认只代表收到通知，任务完成仍需独立回报。重复通知应先核对 Run 状态，避免重复执行。
+
+未解决的决策在进程丢失或守护进程重启后仍有效。必须先回答，再提交成功或重试。回答决策不会将 `unknown` 自动恢复为运行中。重派任务会带上已有的决策答案。
 
 ## 审阅与集成
 
@@ -58,7 +62,7 @@ dodo run integrate "$RUN"
 dodo run verify "$RUN"
 ```
 
-集成要求所有任务成功，使用相同基线的独立 Worktree。读取当前工作目录，包括未忽略的新文件。路径重叠时暂停并记录冲突。成功后改动保留在单独的集成 Worktree，不自动提交、合并或删除原分支。verify 只执行 `git diff --check HEAD`，请在集成目录运行项目测试。
+集成要求所有任务成功，使用相同基线的独立 Worktree。读取当前工作目录，包括未忽略的新文件。路径重叠时暂停并记录冲突。成功后改动保留在单独的集成 Worktree，不自动提交、合并或删除原分支。`verify` 使用临时 Git 索引检查工作目录相对 HEAD 的空白错误，包含未忽略的新文件，并保留原有暂存状态。项目测试仍需在集成目录另行运行。
 
 ## 工作流、定时与远程
 
@@ -71,6 +75,6 @@ dodo workflow unschedule <scheduleId>
 dodo worker start --remote user@host --dir /srv/project --agent codex --task "检查测试" --json
 ```
 
-[示例](../.dodo/workflows/review.yaml) 使用角色模板和任务依赖。运行及定时工作流要求项目在 Settings 中受信任。定时器使用注册时的 YAML 快照，最短一分钟，守护进程运行时每 15 秒检查，离线错过的多轮合并为一次。远程命令使用现有 SSH 连接，在目标主机的 Daemon 上创建和查询 Run。
+[示例](../.dodo/workflows/review.yaml) 使用角色模板和任务依赖。运行及定时工作流要求项目在 Settings 中受信任。定时器使用注册时的 YAML 快照，最短一分钟，守护进程运行时每 15 秒检查，离线错过的多轮合并为一次。同一计划的上次运行仍在执行或阻塞时会跳过本轮，下一周期重新检查。远程命令使用现有 SSH 连接，在目标主机的 Daemon 上创建和查询 Run。
 
 GitHub Actions 在受信任的作业中显式调用 `dodo workflow trigger <file>`。它读取 `GITHUB_EVENT_NAME` 和 `GITHUB_EVENT_PATH`，支持新建 Issue、新建 PR 和失败的 workflow_run，仅传递编号。使用受信任版本的工作流和隔离执行环境，不把外部 PR 中的配置当作可信指令。没有自动安装 webhook 或启用计划任务。

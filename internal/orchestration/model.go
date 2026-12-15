@@ -115,6 +115,17 @@ type Response struct {
 	Output     string      `json:"output,omitempty"`
 }
 
+// A decision survives worker loss and daemon restart. Neither the
+// dispatch status nor its diagnostic reason owns the gate lifecycle.
+func (t *Task) openGate() *Gate {
+	for _, g := range t.Gates {
+		if g.Resolution == "" {
+			return g
+		}
+	}
+	return nil
+}
+
 func (t *Task) Current() *Dispatch {
 	if len(t.Attempts) == 0 {
 		return nil
@@ -223,6 +234,11 @@ func (r *Run) Prompt(t *Task) string {
 	d := t.Current()
 	var b strings.Builder
 	fmt.Fprintf(&b, "Dodo supervised worker %s, task %s, dispatch %s. Do not delegate. Use the DODO_CLI environment variable as the executable path for dodo commands. Before ending, call WorkerReport if available, otherwise execute dodo worker done --status succeeded --summary \"what changed\" (use --status failed on failure). For a decision execute dodo task ask --question \"your question\" then stop.\n", d.Worker, t.ID, d.ID)
+	for _, g := range t.Gates {
+		if g.Resolution != "" && g.Resolution != "closed" && g.Resolution != "superseded" {
+			fmt.Fprintf(&b, "Decision %q: %q\n", g.Question, g.Resolution)
+		}
+	}
 	for _, id := range t.Depends {
 		dep := r.task(id).Current()
 		fmt.Fprintf(&b, "Upstream %s (%s): %s; artifacts: %q\n", id, dep.Root, dep.Result.Summary, dep.Result.Artifacts)

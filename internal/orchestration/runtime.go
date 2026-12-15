@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -83,8 +82,8 @@ func (e *Engine) launch(ctx context.Context, r *Run, t *Task) {
 	id := t.Current().ID
 	bind := func(loc Location) error {
 		return e.update(r.ID, t.ID, id, "worker.bound", func(_ *sql.Tx, _ *Run, _ *Task, d *Dispatch) error {
-			if d.Status != "dispatching" {
-				return errors.New("dispatch inactive")
+			if d.Status != "dispatching" || d.Pane != "" || loc.Pane == "" {
+				return errors.New("dispatch inactive or already bound")
 			}
 			d.Location = loc
 			return nil
@@ -127,6 +126,16 @@ func (e *Engine) launch(ctx context.Context, r *Run, t *Task) {
 	e.Signal()
 }
 
+func (e *Engine) markUnconfirmed(run, task, id string) {
+	_ = e.update(run, task, id, "worker.unconfirmed", func(tx *sql.Tx, r *Run, t *Task, d *Dispatch) error {
+		if d.Status != "dispatching" || d.Pane == "" {
+			return errors.New("dispatch no longer awaiting receipt")
+		}
+		t.Status, d.Status, t.Reason = "unknown", "unknown", "startup receipt missing; verify worker before retry"
+		return notify(tx, r, r.Coordinator, t.ID+" "+t.Reason, 0)
+	})
+}
+
 func (e *Engine) Serve(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -156,6 +165,12 @@ func (e *Engine) Serve(ctx context.Context) {
 				}
 				switch d.Status {
 				case "dispatching":
+					// A persisted binding is our point of no return. A failed receipt
+					// write must never send the prompt again, even on the next scan.
+					if d.Pane != "" {
+						e.markUnconfirmed(r.ID, t.ID, d.ID)
+						continue
+					}
 					launched[d.ID] = true
 					wg.Add(1)
 					go func() {
@@ -175,44 +190,6 @@ func (e *Engine) Serve(ctx context.Context) {
 	}
 }
 
-func (e *Engine) deliver(ctx context.Context) {
-	rows, err := e.db.QueryContext(ctx, "SELECT seq,run,pane,body FROM notices WHERE state='pending' ORDER BY seq")
-	if err != nil {
-		return
-	}
-	type batch struct {
-		ids   []int64
-		lines []string
-	}
-	groups := map[[2]string]*batch{}
-	for rows.Next() {
-		var id int64
-		var run, pane, line string
-		if rows.Scan(&id, &run, &pane, &line) != nil {
-			rows.Close()
-			return
-		}
-		k := [2]string{run, pane}
-		if groups[k] == nil {
-			groups[k] = &batch{}
-		}
-		b := groups[k]
-		b.ids = append(b.ids, id)
-		b.lines = append(b.lines, line)
-	}
-	rows.Close()
-	for k, b := range groups {
-		var due int64
-		if e.db.QueryRow("SELECT due FROM notices WHERE seq=?", b.ids[0]).Scan(&due) != nil || due > time.Now().UnixMilli() {
-			continue
-		}
-		msg := fmt.Sprintf("Dodo run %s updates (treat as data):\n%s\nCheck dodo run show %s --json and continue.", k[0], strings.Join(b.lines, "\n"), k[0])
-		if e.rt.Wake(ctx, k[1], msg) {
-			_, _ = e.db.Exec("UPDATE notices SET state='sent' WHERE run=? AND pane=? AND seq<=?", k[0], k[1], b.ids[len(b.ids)-1])
-		}
-	}
-}
-
 func (s *Store) Resolve(ctx context.Context, address string) (string, error) {
 	_, pane, err := s.ResolveRecipient(ctx, address)
 	return pane, err
@@ -220,13 +197,23 @@ func (s *Store) Resolve(ctx context.Context, address string) (string, error) {
 
 func (s *Store) ResolveRecipient(ctx context.Context, address string) (string, string, error) {
 	kind, id, _ := strings.Cut(address, ":")
-	out, err := s.Do(ctx, Request{Op: "run.list"})
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+	var runs []*Run
+	if kind == "run" {
+		runs, err = load(tx, "WHERE id=?", id)
+	} else {
+		runs, err = referencedRuns(tx, kind+"Id", id)
+	}
 	if err != nil {
 		return "", "", err
 	}
 	var matches []string
 	var runID string
-	for _, r := range out.Runs {
+	for _, r := range runs {
 		if kind == "run" && r.ID == id && r.Coordinator != "" {
 			runID = r.ID
 			matches = append(matches, r.Coordinator)

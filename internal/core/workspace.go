@@ -172,7 +172,7 @@ type terminalSpawnOpts struct {
 	program      string
 	programArgs  []string
 	interactive  bool
-	restoreQueue *[]terminalStart
+	startQueue   *[]terminalStart
 	Dir          string
 	Title        string
 	Cmd          string
@@ -2057,12 +2057,12 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				}
 			},
 		}
-		if spawnOpts.interactive || spawnOpts.restoreQueue != nil {
+		if spawnOpts.interactive || spawnOpts.startQueue != nil {
 			tab.startingAt = time.Now()
 			p.Terms = append(p.Terms, tab)
 			p.ActiveTab = len(p.Terms) - 1
-			// Publish the layout immediately. Only plain UI shells and snapshot
-			// restoration use this path, never synchronous mux command launches.
+			// Publish the layout immediately. Queued starts run after releasing
+			// m.mu so restoration and worker dispatch can wait for the actual PTY.
 			live := func() bool {
 				return !m.closed.Load() && m.workspaceIndexLocked(ws) >= 0 && ws.Panes[p.ID] == p && slices.Contains(p.Terms, tab)
 			}
@@ -2105,7 +2105,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				m.mu.Unlock()
 				m.emitChange()
 			}
-			if q := spawnOpts.restoreQueue; q != nil {
+			if q := spawnOpts.startQueue; q != nil {
 				*q = append(*q, terminalStart{ws, p, tab, start})
 			} else {
 				m.spawnBG(start)

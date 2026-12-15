@@ -68,14 +68,60 @@ func (e *Engine) TickSchedules(ctx context.Context, now time.Time) error {
 		if now.Before(a.Next) {
 			break
 		}
-		key := fmt.Sprintf("%s/%d", a.ID, a.Next.UnixMilli())
-		if _, err = e.Execute(ctx, Request{Op: "workflow.run", RequestID: key, Workflow: a.Workflow}); err != nil {
+		started, err := e.tickSchedule(ctx, a, now)
+		if err != nil {
 			return err
 		}
-		// Coalesce missed ticks after the daemon has been offline.
-		if _, err = e.db.ExecContext(ctx, "UPDATE schedules SET due=? WHERE id=? AND due=?", now.Add(a.Every).UnixMilli(), a.ID, a.Next.UnixMilli()); err != nil {
-			return err
+		if started {
+			e.Signal()
 		}
 	}
 	return nil
+}
+
+// Claim the tick, check earlier runs and persist the next dispatch in one
+// transaction. Concurrent ticks and unschedules cannot create an extra run.
+func (s *Store) tickSchedule(ctx context.Context, a Schedule, now time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE schedules SET due=? WHERE id=? AND due=?", now.Add(a.Every).UnixMilli(), a.ID, a.Next.UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	// Older versions also use scheduleID/due as the request key.
+	var busy bool
+	key := fmt.Sprintf("%s/%d", a.ID, a.Next.UnixMilli())
+	err = tx.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM requests q JOIN runs r ON r.id=json_extract(CAST(q.response AS TEXT),'$.runId')
+ WHERE q.id>=? AND q.id<? AND (q.id=? OR
+ json_extract(CAST(r.body AS TEXT),'$.status') IN ('pending','running','blocked'))
+ )`, a.ID+"/", a.ID+"0", key).Scan(&busy)
+	if err != nil {
+		return false, err
+	}
+	if busy {
+		return false, tx.Commit()
+	}
+	req := Request{Op: "workflow.run", RequestID: key, Workflow: a.Workflow}
+	r := &Run{ID: ID("run"), Limit: 3}
+	if err = a.Workflow.apply(r); err != nil {
+		return false, err
+	}
+	r.schedule(key)
+	if err = save(tx, r, req.Op, key); err != nil {
+		return false, err
+	}
+	if err = saveReceipt(tx, req, Response{RunID: r.ID}); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }

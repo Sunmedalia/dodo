@@ -24,27 +24,37 @@ func workerGit(ctx context.Context, root, index string, input []byte, args ...st
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w %s", args[0], err, strings.TrimSpace(stderr.String()))
+		detail := stderr.String()
+		if len(out) > 0 && args[0] == "diff" {
+			detail += string(out)
+		}
+		return nil, fmt.Errorf("git %s: %w %s", args[0], err, strings.TrimSpace(detail))
 	}
 	return out, nil
 }
 
-// Build the patch from the live tree, including untracked non-ignored files.
-// A private index leaves the worker's staged changes intact.
+// Snapshot the live tree including non-ignored new files without changing
+// the user's staging area. The caller owns the temporary index directory.
+func snapshotIndex(ctx context.Context, root, base, dir string) (string, error) {
+	idx := filepath.Join(dir, "index")
+	if _, err := workerGit(ctx, root, idx, nil, "read-tree", base); err != nil {
+		return "", err
+	}
+	_, err := workerGit(ctx, root, idx, nil, "add", "-A", "--", ".")
+	return idx, err
+}
+
 func workerPatch(ctx context.Context, d *o.Dispatch) ([]byte, []string, error) {
 	tmp, err := os.MkdirTemp("", "dodo-index-")
 	if err != nil {
 		return nil, nil, err
 	}
 	defer os.RemoveAll(tmp)
-	idx := filepath.Join(tmp, "index")
+	idx, err := snapshotIndex(ctx, d.Root, d.Base, tmp)
+	if err != nil {
+		return nil, nil, err
+	}
 	git := func(args ...string) ([]byte, error) { return workerGit(ctx, d.Root, idx, nil, args...) }
-	if _, err = git("read-tree", d.Base); err != nil {
-		return nil, nil, err
-	}
-	if _, err = git("add", "-A", "--", "."); err != nil {
-		return nil, nil, err
-	}
 	names, err := git("diff", "--cached", "--name-only", "-z", d.Base, "--")
 	if err != nil {
 		return nil, nil, err
@@ -69,10 +79,22 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 		if r.Integration == "" {
 			return out, errors.New("no integration workspace")
 		}
-		if _, err := workerGit(ctx, r.Integration, "", nil, "diff", "--check", "HEAD"); err != nil {
+		if r.Conflict != "" {
+			return out, errors.New(r.Conflict)
+		}
+		tmp, err := os.MkdirTemp("", "dodo-verify-")
+		if err != nil {
 			return out, err
 		}
-		out.Output = "git diff --check HEAD passed in " + r.Integration
+		defer os.RemoveAll(tmp)
+		idx, err := snapshotIndex(ctx, r.Integration, "HEAD", tmp)
+		if err != nil {
+			return out, err
+		}
+		if _, err := workerGit(ctx, r.Integration, idx, nil, "diff", "--cached", "--check", "HEAD"); err != nil {
+			return out, err
+		}
+		out.Output = "git diff --cached --check HEAD passed in " + r.Integration
 		return out, nil
 	}
 	var base string

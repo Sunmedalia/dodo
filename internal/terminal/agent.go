@@ -289,11 +289,14 @@ func InspectPTY(ptyFd uintptr, shellPID int, shell, title string) Inspection {
 func DetectAgent(shellPID, fgPGID int, procs []ProcessInfo, title, shell string) (foreground, agentID, agentName string) {
 	shellIdle := shellPID > 0 && fgPGID > 0 && fgPGID == shellPID
 
-	if !shellIdle {
-		for _, proc := range procs {
-			if spec, ok := matchAgentProcess(proc); ok {
-				return spec.id, spec.id, spec.name
-			}
+	// A directly launched CLI can itself be the foreground group leader.
+	// In that case only the leader's executable/argv is authoritative.
+	for _, proc := range procs {
+		if shellIdle && proc.PID != shellPID {
+			continue
+		}
+		if spec, ok := matchAgentProcess(proc); ok {
+			return spec.id, spec.id, spec.name
 		}
 	}
 

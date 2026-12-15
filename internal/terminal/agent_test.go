@@ -471,3 +471,12 @@ func TestPTYProcessDetectionWithoutOSCTitle(t *testing.T) {
 		t.Fatalf("expected pure process detection for codex without OSC title, got %+v", insp)
 	}
 }
+
+func TestDirectAgentAsPTYLeader(t *testing.T) {
+	for _, tc := range []struct{ cmd, want string }{{"codex", "codex"}, {"claude", "claude"}, {"zsh", ""}} {
+		_, got, _ := DetectAgent(42, 42, []ProcessInfo{{PID: 42, PGID: 42, Args: []string{tc.cmd}}, {PID: 43, PGID: 42, Args: []string{"codex"}}}, "Claude Code", "")
+		if got != tc.want {
+			t.Errorf("leader %s: got %q", tc.cmd, got)
+		}
+	}
+}
