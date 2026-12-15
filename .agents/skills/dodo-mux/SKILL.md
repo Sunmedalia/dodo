@@ -9,7 +9,7 @@ user-invocable: true
 
 Use `dodo mux` to control a running Dodo workbench daemon from any agent harness or script. Always pass `--json` when parsing results programmatically.
 
-For external CLI agent hook bridging (`dodo hook`) and shared multi-harness messaging (`dodo inbox`), also see companion skills `dodo-hooks` and `dodo-inbox`.
+For external CLI agent hook bridging (`dodo hook`), shared multi-harness messaging (`dodo inbox`), and supervised worker runs/DAGs (`dodo run` / `dodo worker`), also see companion skills `dodo-hooks`, `dodo-inbox`, and `dodo-orchestration`.
 
 ## 1. Connect to a Daemon
 
@@ -41,6 +41,7 @@ For external CLI agent hook bridging (`dodo hook`) and shared multi-harness mess
 | Watch without polling | `dodo mux wait` (exit `124` on timeout), `dodo mux events --json`, or `dodo mux follow -t <pane>` |
 | Bulk multi-step setup in 1 socket round-trip | `dodo mux batch --stop-on-error < ops.jsonl` or `dodo mux apply layout.json` |
 | One-shot headless Dodo agent (no daemon needed) | `dodo --agent-run "<prompt>" --agent-mode auto --agent-auto-approve --agent-json` |
+| Supervised worker runs, task DAGs, decision gates & workflows | Use `dodo worker` / `dodo run` / `dodo task` / `dodo gate` (`dodo-orchestration` skill) |
 | Bridge external CLI hooks or async peer handoffs | Use `dodo hook` (`dodo-hooks` skill) / `dodo inbox` (`dodo-inbox` skill) |
 
 ## 3. Target Addressing (`-t`)

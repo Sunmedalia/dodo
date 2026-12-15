@@ -17,6 +17,10 @@ Daemon resolution order: `--socket` → `$DODO_DAEMON_SOCK` (when `--daemon` and
 |---|---|
 | `dodo mux start [dir]` | Aliases: `new-session`, `new`. Idempotent headless daemon startup. JSON: `{daemonId, root, socketPath, reused}`. |
 | `dodo mux stop [dir]` | Alias: `kill-daemon`. `-f/--force`, `--idle` (refuse if attached/busy). Stops target daemon. |
+| `dodo mux restart [dir]` | Alias: `upgrade-restart`. Cleanly restarts the target daemon. |
+| `dodo mux ps` | Aliases: `overview`, `status`. Concise process/pane overview across workspaces. |
+| `dodo mux ports` | Lists listening ports discovered across panes/workspaces. |
+| `dodo mux search-sessions` | Alias: `search`. Searches saved/historical sessions. |
 | `dodo mux attach [dir]` | Alias: `a`. Interactive TTY only — never run from non-interactive harnesses. |
 | `dodo mux ls` | Alias: `list`. `-w/--workspace <ws>`, `--kind <k>`, `--daemons`. JSON: `{daemonId, root, activeWorkspaceId, activePaneId, workspaces[], totalPanes, totalTerminals, totalAgents}`. |
 | `dodo mux list-panes` (`lsp`, `panes`) | Same filters as `ls`; flat pane table (`*` focused, `Z` zoomed, `H` hidden keep-alive). |
@@ -48,8 +52,10 @@ When neither `--literal` nor `--paste` is set:
 | `dodo mux approve` (`perm`) | `-t <target>`, `--id <perm-id>` (or positional; defaults to oldest pending), exactly one of `--allow`, `--always`, `--deny`/`--reject`, `--cancel`. |
 | `dodo mux agent <op> [value]` | `-t <target>` (defaults to `agent`). Ops: `cancel`, `mode <auto\|plan\|ask\|review\|bypass>`, `model <provider/model>` (`--provider`), `switch <agent-id>`, `queue [--follow] <prompt>`, `clear`, `compact [focus]`, `rewind [checkpoint-id]`. |
 | `dodo mux open <path[:line]>` | `-t <target>`. Opens file in workspace Files read-only preview pane. |
+| `dodo mux scripts` / `run-script` | Aliases: `list-scripts`, `script`. Lists or launches project scripts (`config`, `package.json`, `Makefile`). |
+| `dodo mux popup` / `prompt` | Alias: `display-popup`. Opens a floating popup command or interactive prompt in the workbench. |
 | `dodo mux hook <cmd>` | Alias for `dodo hook <emit\|config\|install\|uninstall\|status\|test>` — see `dodo-hooks` skill. |
-| `dodo mux inbox <cmd>` | Alias for `dodo inbox <list\|send\|ack\|watch\|clear\|path>` — see `dodo-inbox` skill. |
+| `dodo mux inbox <cmd>` | Alias for `dodo inbox <list\|unread\|count\|get\|send\|ack\|unack\|delete\|watch\|clear\|path>` — see `dodo-inbox` skill. |
 
 ## Layout, Tabs, Hide-Keepalive & Workspaces
 
@@ -70,6 +76,10 @@ Supported pane kinds (`-k`/`--kind`, `toggle`, layout specs, `-t`):
 | `dodo mux zoom` | `[target]` / `-t <target>`, `--on` / `--off` (default: toggle). |
 | `dodo mux resize` (`resize-pane`, `resizep`) | `-t <target>`, `-L\|-R\|-U\|-D` or `--direction`, `--step 0.05`, `-Z` (zoom toggle). |
 | `dodo mux layout` (`select-layout`) | `-w <ws>`, `--tab <spec>`, `main-left\|columns\|rows\|grid` (tmux aliases `main-vertical`, `even-horizontal`, `even-vertical`, `tiled` accepted). |
+| `dodo mux balance` (`balance-layout`) | Equalizes split pane ratios in the target tab. |
+| `dodo mux break-pane` / `join-pane` | Aliases: `breakp`, `joinp`. Breaks a pane into its own tab or joins a pane into another tab/split. |
+| `dodo mux sync-panes` (`sync-input`, `synchronize-panes`) | Toggles synchronized keyboard input across panes in a tab. |
+| `dodo mux save-session` / `restore-session` | Saves or restores workbench session snapshots. |
 | `dodo mux swap-pane` (`swapp`) | `[-s/--source src] <dst>` or `<src> <dst>`. |
 | `dodo mux rename-workspace` (`rename-window`) | `-w <ws>`, `<title>`. |
 | `dodo mux rename-pane` | `-t <target>`, `<title>` (terminal panes). |
@@ -113,7 +123,7 @@ Accepts JSONL (lines starting with `#` or `//` ignored) or a JSON array of `{act
 {"action":"mux.send","payload":{"target":"tests","args":["go test ./...","Enter"],"waitIdle":true,"capture":true}}
 ```
 Supported action names:
-`mux.list`, `mux.capture`, `mux.send`, `mux.wait`, `mux.exec`, `mux.split`, `mux.new_workspace`, `mux.focus`, `mux.zoom`, `mux.resize`, `mux.layout`, `mux.kill_pane`, `mux.kill_workspace`, `mux.hide`, `mux.show`, `mux.toggle`, `mux.new_tab`, `mux.list_tabs`, `mux.switch_tab`, `mux.rename_tab`, `mux.kill_tab`, `mux.rename_workspace`, `mux.rename_pane`, `mux.respawn_pane`, `mux.swap_pane`, `mux.permissions`, `mux.approve`, `mux.agent`, `mux.open`, `mux.hook`, `mux.inbox`, `mux.dump_layout`, `mux.apply_layout`.
+`mux.list`, `mux.capture`, `mux.send`, `mux.wait`, `mux.exec`, `mux.split`, `mux.new_workspace`, `mux.focus`, `mux.zoom`, `mux.resize`, `mux.layout`, `mux.balance_layout`, `mux.break_pane`, `mux.join_pane`, `mux.sync_input`, `mux.kill_pane`, `mux.kill_workspace`, `mux.hide`, `mux.show`, `mux.toggle`, `mux.new_tab`, `mux.list_tabs`, `mux.switch_tab`, `mux.rename_tab`, `mux.kill_tab`, `mux.rename_workspace`, `mux.rename_pane`, `mux.respawn_pane`, `mux.swap_pane`, `mux.permissions`, `mux.approve`, `mux.agent`, `mux.open`, `mux.popup`, `mux.scripts`, `mux.run_script`, `mux.prompt`, `mux.ports`, `mux.ps`, `mux.hook`, `mux.inbox`, `mux.dump_layout`, `mux.apply_layout`, `mux.save_session`, `mux.restore_session`.
 
 ## Key JSON Response Fields & Error Codes
 

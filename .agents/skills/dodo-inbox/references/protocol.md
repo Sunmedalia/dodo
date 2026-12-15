@@ -6,34 +6,41 @@ Common daemon flags accepted by all subcommands: `--daemon <id>`, `--socket <pat
 
 | Command | Aliases | Flags & Defaults |
 |---|---|---|
-| `dodo inbox list` | `ls`, `read`, *(default when no subcommand)* | `--unread`, `--to <recipient>`, `--direct` (with `--to`, excludes `*` broadcasts), `--from <sender>`, `--kind <hook\|message\|permission\|error\|done>`, `--reader <id>` (defaults to `--to` or `human`), `--since <id>`, `--limit <N>` (default `30`, unlimited for unread), `-w`/`--workspace <id>` (defaults to `$DODO_WORKSPACE_ID` or target workspace; all workspaces when unset outside Dodo), `--all` (all workspaces), `-t`/`--target <pane>`, `--inbox-file <path>` (forces offline mode). |
-| `dodo inbox send` | `post`, `push` | `--from <agent>` (inferred from pane or worker, otherwise `cli`), `--to <recipient\|*>` (default `*`), `--kind <message\|hook\|permission\|error\|done>` (default `message`), `--title <headline>`, `--file <path>`, `-w`/`--workspace <id>` (online falls back to active workspace), `-t`/`--target <pane>`, `--inbox-file <path>`, `<message...>` (or `-`, `--stdin`, `--body-file PATH`. Body limit 4096 bytes, title limit 160 bytes. Use `-t` instead of `--to` to target a pane). |
-| `dodo inbox ack`, `unack` | `mark-read`, `mark-unread` | Require `--reader <id>` and one of IDs, `--up-to <id>`, `--all`. Optional `-w <id>` and `--inbox-file <path>`. |
-| `dodo inbox unread`, `count` | `status` for count | Same filters as list. Count returns the number of unread matches before limiting. |
-| `dodo inbox delete` | `rm` | IDs. Optional `--skip-invalid` reports skipped references. |
-| `dodo inbox watch` | `tail`, `follow` | Live daemon required. Filters include `--to`, `--from`, `--direct`, `--kind`, `-w` and `--for-pane`. Subscribes to `inbox.message` events until interrupted (`--json` emits NDJSON). For bounded waits with `--timeout`, use `dodo mux events --types inbox.message --timeout <dur> --json`. |
+| `dodo inbox list` | `ls`, `read`, *(default when no subcommand)* | `--unread`, `--to <recipient>`, `--direct` (with `--to`, excludes `*` broadcasts), `--from <sender>`, `--kind <kind>`, `--reader <id>` (defaults to `--to`, else `human`), `--since <id>`, `--limit <N>` (default `30`; unlimited when `--unread` unless `--limit` is explicit), `-w`/`--workspace <id>` (defaults to `$DODO_WORKSPACE_ID` or target workspace; all workspaces when unset outside Dodo), `--all` (all workspaces), `-t`/`--target <pane>`, `--inbox-file <path>` (forces offline mode). Outputs UTC RFC3339 timestamps; `*` marks unread only for messages visible to `reader`. |
+| `dodo inbox unread` | — | Shorthand for `list --unread` (same filters; default unlimited). |
+| `dodo inbox count` | `status` | Same filters as `list --unread`; prints total unread match count before `--limit` (`--json`: `{"unread": N}`). |
+| `dodo inbox get <id>` | `show` | Fetches a single message by `msg_...` code, unambiguous prefix (≥4 hex chars), or legacy numeric ID. Accepts `--inbox-file <path>`. |
+| `dodo inbox send` | `post`, `push` | `--from <agent>` (inferred from pane online, otherwise `$DODO_WORKER_ID` or `cli`), `--to <recipient\|*>` (default `*`), `-t`/`--target <pane-ref\|pn_...>` (mutually exclusive with `--to`; binds destination pane while preserving sender `paneRef`), `--kind <kind>` (default `message`), `--title <headline>` (≤160 B), `--file <path>` (existing regular file, no control/bidi chars), `--reply-to <id>`, `-w`/`--workspace <id>` (conflicts with mismatched `-t`/pane `--to`), `--stdin`, `--body-file <path>`, `--inbox-file <path>`, `<message...>` or `-` (body ≤4096 B, valid UTF-8). |
+| `dodo inbox ack`, `unack` | `mark-read`, `mark-unread` | Require `--reader <id>` and exactly one of `<id...>`, `--up-to <id>`, or `--all`. Optional `-w`/`--workspace <id>` (`0` = all workspaces), `--all-workspaces` (overrides `$DODO_WORKSPACE_ID`), `--inbox-file <path>`. Explicit IDs ignore inherited `$DODO_WORKSPACE_ID` unless `-w` is set. Online calls send `scoped-ack`/`scoped-unack` so old daemons fail closed. |
+| `dodo inbox delete <id...>` | `del`, `rm` | Deletes IDs atomically by default; `--skip-invalid` atomically deletes available IDs and reports `skipped[]`. Accepts `--inbox-file <path>`. |
+| `dodo inbox watch` | `tail`, `follow` | Live daemon required. Filters: `--to <recipient>`, `--direct` (requires `--to`), `--from <sender>`, `--kind <kind>`, `-w`/`--workspace <id>`, `--for-pane` (requires `$DODO_PANE_UID` or `$DODO_PANE_REF`; matches this pane and its named instance). Streams NDJSON with `--json`. For bounded waits with `--timeout`, use `dodo mux events --types inbox.message --timeout <dur> --json`. |
 | `dodo inbox clear` | — | `-w`/`--workspace <id>`, `--all`, `-t`/`--target <pane>`, `--inbox-file <path>`. Offline mode without `$DODO_WORKSPACE_ID` requires `--workspace <id>` or `--all`. |
-| `dodo inbox path` | — | Accepts `-w`. Prints the shared project JSONL path (`--json`: `{"ok": true, "path": "..."}`). Does **not** accept `--inbox-file`; if the daemon (including an explicit `--socket`/`--daemon`) is unreachable, it silently falls back to the computed local path (`$DODO_INBOX_FILE` or `<UserConfigDir>/dodo/inbox/<hash>.jsonl`) and exits `0` — do not treat its success as proof of daemon reachability. |
+| `dodo inbox path` | — | Accepts `-w`/`--workspace` (all workspaces share one project JSONL file). Prints the JSONL path (`--json`: `{"ok": true, "path": "..."}`). Does **not** accept `--inbox-file`; silently falls back to local path if daemon is unreachable and exits `0`. |
 
 ## Native Dodo Agent `Inbox` Tool Schema
 
-Available directly inside Dodo's built-in Native Agent (marked read-only so it remains available in `plan`/`ask`/`review` modes without workspace write permissions). Uses the live `WorkspaceManager` handler when running inside a workbench, or falls back to `$DODO_INBOX_FILE` / workspace default JSONL when running standalone (`--agent-run`).
+Available directly inside Dodo's built-in Native Agent. In read-only modes (`plan`, `ask`, `review`, or read-only host), only `list` and `get` are permitted (`send`, `ack`, `unack`, `delete` return `permissionDenied`). Uses the live `WorkspaceManager` handler inside a workbench, or falls back to `$DODO_INBOX_FILE` / workspace default JSONL when running standalone (`--agent-run`).
 
 ```json
 {
-  "action": "list | send | ack",
-  "to": "claude | codex | gemini | human | *",
-  "unread_only": true,
-  "since_id": 0,
+  "action": "list | get | send | ack | unack | delete",
+  "to": "claude | codex | gemini | dodo | human | w1:t1:p2 | pn_7c1e4a09 | *",
+  "unread_only": false,
+  "all_workspaces": false,
+  "since_id": "msg_a7f3c91e4b2d",
+  "message_id": "msg_a7f3c91e4b2d",
+  "reply_to": "msg_a7f3c91e4b2d",
   "limit": 20,
-  "title": "Optional short headline (for send)",
-  "message": "Message body (for send)",
-  "ids": [12, 13],
-  "up_to_id": 0
+  "kind": "message | hook | permission | error | done | alert",
+  "title": "Optional short headline (<= 160 bytes)",
+  "message": "Message body (<= 4096 bytes)",
+  "ids": ["msg_a7f3c91e4b2d"],
+  "up_to_id": "msg_a7f3c91e4b2d"
 }
 ```
-- For `action: "list"`, omitted `to` defaults to the calling agent's normalized name (matching broadcasts + direct messages).
-- For `action: "ack"`, `up_to_id: 0` with empty `ids` marks all messages read for the calling agent.
+- **Default `list` scope for native `dodo`**: omitting `to` lists all workspace conversations (including peer-to-peer messages); set `unread_only: true` to restrict to messages unread and acknowledgeable by `dodo`. For non-`dodo` callers, omitting `to` scopes to the caller's own aliases + broadcasts.
+- **Untrusted framing**: `list` and `get` responses include an explicit untrusted-data header reminding the model that sender labels are unverified.
+- **Scoped read mutations**: `ack` and `unack` call `SetRead` scoped to the calling agent's aliases and workspace (`up_to_id` omitted/`"0"` with empty `ids` acks all visible messages in the workspace; `unack` requires `ids` or `message_id`).
 
 ## Message Schema (`inbox.Message`)
 
@@ -41,32 +48,46 @@ Each line in `<UserConfigDir>/dodo/inbox/<sha256(abs(root))[:16]>.jsonl` (and en
 ```json
 {
   "id": 14,
-  "timestamp": "2026-12-13T13:30:00Z",
+  "code": "msg_a7f3c91e4b2d",
+  "timestamp": "2026-12-15T13:30:00Z",
   "workspaceId": 1,
   "workspace": "main",
   "paneId": 3,
   "paneRef": "w1:t1:p3",
-  "from": "claude",
-  "to": "codex",
+  "replyTo": 11,
+  "replyToCode": "msg_9c10fe4a2b81",
+  "from": "pi-1",
+  "to": "pn_7c1e4a09",
+  "recipientName": "pi-2",
+  "recipientRef": "w1:t2:p5",
   "kind": "message",
   "event": "",
   "title": "Auth middleware ready for tests",
   "body": "Refactored token validation; please add unit tests for expired JWTs.",
   "filePath": "internal/auth/middleware.go",
+  "injectedBy": {
+    "pi-2": 1797139850000
+  },
+  "repliedBy": {
+    "pi-2": 1797139870000
+  },
   "readBy": {
-    "codex": 1797139860000
+    "pi-1": 1797139800000,
+    "pi-2": 1797139850000
   }
 }
 ```
-- **Kinds**: `message`, `hook`, `permission`, `error`, `done`.
-- **Auto-read for sender**: posting a message automatically records `from` in `readBy` so senders do not see their own posts as unread.
-- **Limits & persistence**: bounded to latest 300 messages (`DefaultMaxMessages`); title capped at 160 bytes, body at 4 KiB; monotonic IDs tracked in sibling `.seq` file; protected by cross-process file locks and atomic temp-file renames (`0600`).
+- **Allowed `kind` values**: `message`, `hook`, `permission`, `error`, `done`, `alert`, plus orchestration kinds (`status`, `question`, `reply`, `dispatch`, `handoff`, `blocked`, `merge_ready`, `worker_done`, `worker_failed`).
+- **Auto-read for sender**: posting records `from` in `readBy` unless the message is pane-addressed to an unnamed pane or to the sender's own name (preventing same-harness sibling suppression).
+- **Sanitization & integrity**: C0/C1 control characters, line/paragraph separators, and Unicode bidi overrides/isolates are stripped on write and read (`\n` and `\t` allowed in `body`); `Open` rejects `id == 0` or duplicate sequence IDs.
+- **Limits & persistence**: bounded to latest 300 messages (`DefaultMaxMessages`); user `send` rejects titles > 160 bytes or bodies > 4096 bytes; monotonic IDs tracked in sibling `.seq` file; protected by cross-process file locks and atomic temp-file renames (`0600`, with transient-error retry backoff on Windows).
 
 ## Batch RPC & Live Events
 
 ### `mux.inbox` in `dodo mux batch`
-- **Request (`MuxInboxRequest`)**: `{action: "list"|"send"|"ack"|"clear"|"path", target, workspaceId, allWorkspaces, from, to, directOnly, kind, event, title, body, filePath, reader, unreadOnly, sinceId, upToId, ids[], limit}`.
-- **Response (`MuxInboxResponse`)**: `{ok, path, message, messages[], unread, affected}`.
+- **Actions**: `list`, `get`, `send`, `ack` / `scoped-ack`, `unack` / `scoped-unack`, `delete`, `clear`, `path`, `identity`.
+- **Request (`MuxInboxRequest`)**: `{action, target, senderPane, workspaceId, allWorkspaces, allMessages, skipInvalid, from, to, directOnly, kind, event, title, body, filePath, reader, unreadOnly, sinceId, sinceRef, upToId, upToRef, messageId, messageRef, messageRefs[], replyTo, replyToRef, ids[], limit}`.
+- **Response (`MuxInboxResponse`)**: `{ok, path, identity, message, messages[], total, truncated, unread, affected, skipped[]}`.
 
 ### Live `inbox.message` Event (`dodo inbox watch --json` / `dodo mux events --types inbox.message --json`)
 ```json
@@ -78,7 +99,13 @@ Each line in `<UserConfigDir>/dodo/inbox/<sha256(abs(root))[:16]>.jsonl` (and en
   "workspaceRef": "w1",
   "paneId": 3,
   "paneRef": "w1:t1:p3",
-  "detail": "claude->codex:message",
+  "inboxId": "msg_a7f3c91e4b2d",
+  "inboxFrom": "pi-1",
+  "inboxTo": "pn_7c1e4a09",
+  "inboxRecipient": "pi-2",
+  "inboxRef": "w1:t2:p5",
+  "inboxKind": "message",
+  "detail": "pi-1->pn_7c1e4a09:message",
   "text": "Auth middleware ready for tests"
 }
 ```
