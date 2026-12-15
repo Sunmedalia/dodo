@@ -785,15 +785,49 @@ func paneBusyForMuxLocked(p *Pane) (bool, string) {
 		extIdle := ext != nil && (ext.State == "idle" || ext.State == "completed")
 		activeTab := p.ActiveTerminal()
 		for _, t := range p.Terms {
-			if extIdle && t == activeTab {
-				continue
-			}
 			if t.Session != nil && !t.IsExited() && !t.Session.IsShellIdle() {
+				if extIdle && t == activeTab && activeTerminalMatchesExternalAgent(p, t, ext.Agent) {
+					continue
+				}
 				return true, fmt.Sprintf("terminal pane p%d has a running foreground command (use -f/--force to close)", p.ID)
 			}
 		}
 	}
 	return false, ""
+}
+
+// activeTerminalMatchesExternalAgent verifies that a busy terminal's foreground
+// process is still the hooked external agent (and not a subsequent shell command
+// like `make` started after the agent exited with stale `completed` state).
+func activeTerminalMatchesExternalAgent(p *Pane, t *TerminalTab, extAgent string) bool {
+	if p == nil || t == nil || t.Session == nil || strings.TrimSpace(extAgent) == "" {
+		return false
+	}
+	det := p.DetectedAgentStatus()
+	t.VTMu.Lock()
+	snap := t.Session.SnapshotMetadata("")
+	t.VTMu.Unlock()
+
+	insp := terminal.InspectSnapshot(snap)
+	if insp.Agent != "" {
+		if det != nil && strings.EqualFold(det.Agent, insp.Agent) && det.Running {
+			return false
+		}
+		return strings.EqualFold(insp.Agent, extAgent) || strings.EqualFold(extAgent, "external")
+	}
+	if insp.ShellPID > 0 || insp.ForegroundPGID > 0 {
+		// Live OS process inspection succeeded and confirmed no agent is in the foreground.
+		return false
+	}
+	// No live OS PID (e.g. stub PTY backend in tests): require cached DetectedAgent
+	// to match the external agent and not be actively running.
+	if det != nil && det.Agent != "" {
+		if det.Running {
+			return false
+		}
+		return strings.EqualFold(det.Agent, extAgent) || strings.EqualFold(extAgent, "external")
+	}
+	return false
 }
 
 // --- Capture ---

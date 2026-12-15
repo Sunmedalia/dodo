@@ -928,3 +928,168 @@ func TestMuxWaitAfterSendReplaysFastFirstTurnEvents(t *testing.T) {
 		t.Fatalf("expected muxWait to match replayed fast first turn immediately, got %+v err=%v", wres, err)
 	}
 }
+
+func TestKillPaneRefusesStaleCompletedWhenForegroundIsOtherCommand(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
+	sess, err := terminal.StartBackendWithOptions(newStubTermBackend(), terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	termPane.ActiveTerminal().Session = sess
+
+	// Agent finished with "completed", then exited and user started `make` (shellIdle=false, DetectedAgent=nil/make).
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "pi", Event: "Stop"})
+	termPane.SetDetectedAgent(&DetectedTerminalAgent{
+		Agent:         "",
+		Foreground:    "make",
+		CommandActive: true,
+		UpdatedAt:     time.Now(),
+	})
+	if _, err := mgr.muxKillPane(daemon.MuxTargetRequest{Target: termRef}); err == nil {
+		t.Fatal("expected kill-pane without --force to refuse when foreground is make despite stale completed externalAgent")
+	}
+
+	// Once foreground is confirmed to still be idle `pi`, kill-pane without --force succeeds.
+	termPane.SetDetectedAgent(&DetectedTerminalAgent{
+		Agent:         "pi",
+		AgentName:     "Pi",
+		Foreground:    "pi",
+		CommandActive: true,
+		Running:       false,
+		UpdatedAt:     time.Now(),
+	})
+	if _, err := mgr.muxKillPane(daemon.MuxTargetRequest{Target: termRef}); err != nil {
+		t.Fatalf("expected kill-pane without --force to succeed when foreground is confirmed idle pi, got %v", err)
+	}
+}
+
+func TestSessionStartDoesNotSatisfyAfterSendTurnEnd(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
+
+	preSeq := mgr.events.CurrentSeq()
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "codex", Event: "SessionStart"})
+
+	// Verify SessionStart published agent.ready and NOT agent.turn_end.
+	replayed, _, unsub := mgr.events.SubscribeWithReplay(termPane.ID, 16, preSeq, true, false)
+	unsub()
+	sawReady := false
+	for _, ev := range replayed {
+		if ev.Type == "agent.turn_end" {
+			t.Fatalf("SessionStart must not publish agent.turn_end: %+v", replayed)
+		}
+		if ev.Type == "agent.ready" {
+			sawReady = true
+		}
+	}
+	if !sawReady {
+		t.Fatalf("expected SessionStart to publish agent.ready, got %+v", replayed)
+	}
+
+	// AfterSend wait must NOT return completed when only SessionStart fired (no UserPromptSubmit/Stop).
+	wres, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:         termRef,
+		Idle:           true,
+		AfterSend:      true,
+		PreEventSeq:    preSeq,
+		HasPreEventSeq: true,
+		IntervalMs:     25,
+		TimeoutMs:      250,
+	})
+	if err == nil || wres.Matched {
+		t.Fatalf("expected AfterSend wait to time out when only SessionStart fired, got %+v err=%v", wres, err)
+	}
+}
+
+func TestExternalAgentReadyDoesNotMatchWhenTrustDialogBlocksScreen(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
+	sess, err := terminal.StartBackendWithOptions(newStubTermBackend(), terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	sess.Feed([]byte("Do you trust the contents of this directory?\r\n› 1. Yes, continue\r\n  2. No, quit\r\nPress enter to continue\r\n"))
+	termPane.ActiveTerminal().Session = sess
+
+	// Even if hook already reported SessionStart (idle), the visible trust dialog must block ready.
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "codex", Event: "SessionStart"})
+
+	wres, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:             termRef,
+		ExternalAgentReady: true,
+		IntervalMs:         25,
+		TimeoutMs:          250,
+	})
+	if err == nil || wres.Matched {
+		t.Fatalf("expected --external-agent-ready NOT to match while trust dialog is blocking, got %+v err=%v", wres, err)
+	}
+
+	// With Blocked: true alongside ExternalAgentReady, it reports blocked immediately.
+	blockedRes, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:             termRef,
+		ExternalAgentReady: true,
+		Blocked:            true,
+		IntervalMs:         25,
+		TimeoutMs:          500,
+	})
+	if err != nil || !blockedRes.Matched || blockedRes.State != "blocked" {
+		t.Fatalf("expected blocked state on trust dialog, got %+v err=%v", blockedRes, err)
+	}
+	termPane.ActiveTerminal().Session = nil
+}
+
+func TestMuxSendValidatesWaitFlagsBeforeSendingInput(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
+	backend := newStubTermBackend()
+	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	termPane.ActiveTerminal().Session = sess
+
+	if _, err := mgr.muxSend(context.Background(), daemon.MuxSendRequest{
+		Target:            termRef,
+		Args:              []string{"dangerous-cmd"},
+		Enter:             true,
+		WaitExternalState: "not-a-valid-state",
+	}); err == nil {
+		t.Fatal("expected invalid WaitExternalState to fail")
+	}
+	select {
+	case wrote := <-backend.wrote:
+		t.Fatalf("muxSend must not write bytes before validating WaitExternalState, wrote %q", string(wrote))
+	default:
+	}
+
+	if _, err := mgr.muxSend(context.Background(), daemon.MuxSendRequest{
+		Target:    termRef,
+		Args:      []string{"dangerous-cmd"},
+		Enter:     true,
+		WaitMatch: "[",
+	}); err == nil {
+		t.Fatal("expected invalid WaitMatch regex to fail")
+	}
+	select {
+	case wrote := <-backend.wrote:
+		t.Fatalf("muxSend must not write bytes before validating WaitMatch, wrote %q", string(wrote))
+	default:
+	}
+	termPane.ActiveTerminal().Session = nil
+}

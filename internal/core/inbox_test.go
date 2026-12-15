@@ -522,6 +522,19 @@ func TestUnnamedSiblingPaneIsolationAndSenderPanePreserved(t *testing.T) {
 	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", SenderPane: paneB.UID, IDs: []uint64{sendRes.Message.ID}}); err != nil || res.Affected != 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 0 {
 		t.Fatalf("inferred ack from unnamed paneB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
 	}
+	// Bulk unack --all and ack --all / --up-to from unnamed paneB must also cover pane-addressed messages.
+	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "unack", SenderPane: paneB.UID, WorkspaceID: ws2.ID, AllMessages: true}); err != nil || res.Affected < 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 1 {
+		t.Fatalf("inferred bulk unack --all from unnamed paneB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
+	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", SenderPane: paneB.UID, WorkspaceID: ws2.ID, AllMessages: true}); err != nil || res.Affected < 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 0 || res.Unread != 0 {
+		t.Fatalf("inferred bulk ack --all from unnamed paneB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
+	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "unack", SenderPane: paneB.UID, WorkspaceID: ws2.ID, UpToID: sendRes.Message.ID}); err != nil || res.Affected < 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 1 {
+		t.Fatalf("inferred bulk unack --up-to from unnamed paneB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
+	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", SenderPane: paneB.UID, WorkspaceID: ws2.ID, UpToID: sendRes.Message.ID}); err != nil || res.Affected < 1 || m.UnreadInboxCount(paneB.UID, ws2.ID) != 0 {
+		t.Fatalf("inferred bulk ack --up-to from unnamed paneB failed: %+v err=%v unread=%d", res, err, m.UnreadInboxCount(paneB.UID, ws2.ID))
+	}
 }
 
 func TestHookBroadcastInstanceIdentityToolFailureAggregationAndReinjectCooldown(t *testing.T) {

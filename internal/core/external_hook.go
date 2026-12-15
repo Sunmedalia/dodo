@@ -646,9 +646,25 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			PaneID:      paneID,
 			Detail:      detail,
 		})
-	case "completed", "idle", "clear":
+	case "completed":
 		m.publishEvent(daemon.MuxEvent{
 			Type:        "agent.turn_end",
+			WorkspaceID: wsID,
+			TabID:       tabID,
+			PaneID:      paneID,
+			Detail:      inboxFrom,
+		})
+	case "idle":
+		m.publishEvent(daemon.MuxEvent{
+			Type:        "agent.ready",
+			WorkspaceID: wsID,
+			TabID:       tabID,
+			PaneID:      paneID,
+			Detail:      inboxFrom,
+		})
+	case "clear":
+		m.publishEvent(daemon.MuxEvent{
+			Type:        "agent.session_end",
 			WorkspaceID: wsID,
 			TabID:       tabID,
 			PaneID:      paneID,

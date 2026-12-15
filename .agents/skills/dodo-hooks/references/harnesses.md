@@ -42,7 +42,7 @@ When a JSON object is passed via stdin (non-TTY) or as a positional argument, mi
 
 | Raw Event Patterns (case-insensitive, `-` normalized to `_`) | State | Dodo Policy Event | Side Effects |
 |---|---|---|---|
-| `clear`, `reset`, `session_end`, `sessionend` | `clear` | — | Clears pane external-agent badge; publishes `agent.turn_end` |
+| `clear`, `reset`, `session_end`, `sessionend` | `clear` | — | Clears pane external-agent badge; publishes `agent.session_end` |
 | `pretooluse`, `pre_tool_use`, `pre_tool`, `beforetool`, `before_tool` | `running` | `PreToolUse` | Publishes `agent.turn_start` |
 | `postedit`, `post_edit` | `running` | `PostEdit` | Triggers Diff Review refresh |
 | `posttooluse`, `post_tool_use`, `post_tool`, `aftertool`, `after_tool` | `running` | `PostToolUse` (+ `PostEdit` if edit tool) | Diff refresh on edit tools (`edit`, `write`, `multiedit`, `notebookedit`, `write_file`, `replace`, `patch`, `apply_patch`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`); if `payload.error` non-empty, stays `running` mid-turn and counts toward 3x consecutive tool failure aggregation |
@@ -53,7 +53,7 @@ When a JSON object is passed via stdin (non-TTY) or as a positional argument, mi
 | `stop`, `subagentstop`, `afteragent`, `agent_turn_complete`, `turn_complete`, `complete`, `completed`, `done` | `completed` | `Stop` | Diff refresh; posts `done` to Inbox; publishes `agent.turn_end` |
 | `userpromptsubmit`, `beforeagent` | `running` | — | Injects up to 5 unread direct inbox messages matching the harness, named pane (`<agent>-*`), or pane ref/UID (framed as untrusted data) and marks `injectedBy` only (stays unread until explicit `ack`; eligible for re-injection after 5m if unacked and unreplied) |
 | `preinvocation` | `running` | — | Injects unread direct inbox messages only when `invocationNum == 0` |
-| `idle`, `ready`, `waiting_input`, `sessionstart`, `session_start` | `idle` | — | Publishes `agent.turn_end` |
+| `idle`, `ready`, `waiting_input`, `sessionstart`, `session_start` | `idle` | — | Publishes `agent.ready` (does not emit `agent.turn_end`) |
 
 In addition, any non-`PreToolUse` event carrying a non-empty `--file` / `filePath` whose tool is not read-only (`read`, `read_file`, `view_file`, `glob`, `list_dir`, `find_by_name`, `grep`, `search`, `grep_search`, `outline`) also triggers Diff Review refresh.
 
