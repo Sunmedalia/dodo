@@ -49,8 +49,6 @@ var builtinSlashCmds = []slashCmd{
 
 type agentPaneView struct {
 	paneID                int
-	welcomeVisible        bool
-	welcomeChoice         string
 	cache                 map[string]cachedBlock
 	cacheWidth            int
 	cachePalette          Palette
@@ -231,7 +229,6 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 	v := a.agentView(p.ID)
 	v.paneID = p.ID
-	v.welcomeVisible = false
 	snap := v.agentSnapshot(p.Agent)
 	if snap.Draft != "" {
 		if d := p.Agent.TakeDraft(); d != "" {
@@ -1101,7 +1098,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	}
 	v := a.agentView(p.ID)
 	snap := p.Agent.Snapshot()
-	if len(snap.Items) == 0 && len(snap.Permissions) == 0 && !snap.TurnActive && len(v.input) == 0 && len(v.attachments) == 0 && len(v.history) == 0 && a.welcomeKey(v, snap, name) {
+	if len(snap.Items) == 0 && len(snap.Permissions) == 0 && !snap.TurnActive && len(v.input) == 0 && len(v.attachments) == 0 && a.welcomeKey(v, snap, name) {
 		return
 	}
 

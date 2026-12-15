@@ -217,6 +217,7 @@ type clientView struct {
 	sidebarIdx       int
 	zen              bool
 	recentViews      [4]int
+	launcher         launcherState
 	sidebarAgents    bool
 	sidebarAnchor    sidebarSelection
 	modal            *Modal
@@ -494,7 +495,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedSideManual := a.sidebarManual
 	savedSideW := a.sidebarWidth
 	savedSideIdx, savedAgents := a.sidebarIdx, a.sidebarAgents
-	savedRecent := a.recentViews
+	savedRecent, savedLauncher := a.recentViews, a.launcher
 	savedZen, savedAnchor := a.zen, a.sidebarAnchor
 	savedModal := a.modal
 	savedModalStack := a.modalStack
@@ -528,7 +529,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarManual = cv.sidebarManual
 	a.sidebarWidth = cv.sidebarWidth
 	a.sidebarIdx, a.sidebarAgents = cv.sidebarIdx, cv.sidebarAgents
-	a.recentViews = cv.recentViews
+	a.recentViews, a.launcher = cv.recentViews, cv.launcher
 	a.zen, a.sidebarAnchor = cv.zen, cv.sidebarAnchor
 	a.modal = cv.modal
 	a.modalStack = cv.modalStack
@@ -564,7 +565,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.sidebarManual = a.sidebarManual
 	cv.sidebarWidth = a.sidebarWidth
 	cv.sidebarIdx, cv.sidebarAgents = a.sidebarIdx, a.sidebarAgents
-	cv.recentViews = a.recentViews
+	cv.recentViews, cv.launcher = a.recentViews, a.launcher
 	cv.zen, cv.sidebarAnchor = a.zen, a.sidebarAnchor
 	cv.modal = a.modal
 	cv.modalStack = a.modalStack
@@ -599,7 +600,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarManual = savedSideManual
 	a.sidebarWidth = savedSideW
 	a.sidebarIdx, a.sidebarAgents = savedSideIdx, savedAgents
-	a.recentViews = savedRecent
+	a.recentViews, a.launcher = savedRecent, savedLauncher
 	a.zen, a.sidebarAnchor = savedZen, savedAnchor
 	a.modal = savedModal
 	a.modalStack = savedModalStack

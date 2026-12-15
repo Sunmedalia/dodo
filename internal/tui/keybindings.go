@@ -790,7 +790,7 @@ func (a *App) executeKeyAction(action string) bool {
 		return true
 	case "pane.nav_left":
 		wsID, tabID := a.viewScope()
-		if !a.mgr.NavigateIn(wsID, tabID, core.DirLeft) && a.sidebarRect.W > 0 {
+		if !a.mgr.NavigateIn(wsID, tabID, core.DirLeft, a.canvasRect) && a.sidebarRect.W > 0 {
 			a.focus = FocusSidebar
 		} else {
 			a.SyncFocusWithActivePane()
@@ -800,19 +800,19 @@ func (a *App) executeKeyAction(action string) bool {
 		wsID, tabID := a.viewScope()
 		if a.focus == FocusSidebar {
 			a.SyncFocusWithActivePane()
-		} else if a.mgr.NavigateIn(wsID, tabID, core.DirRight) {
+		} else if a.mgr.NavigateIn(wsID, tabID, core.DirRight, a.canvasRect) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "pane.nav_up":
 		wsID, tabID := a.viewScope()
-		if a.mgr.NavigateIn(wsID, tabID, core.DirUp) {
+		if a.mgr.NavigateIn(wsID, tabID, core.DirUp, a.canvasRect) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "pane.nav_down":
 		wsID, tabID := a.viewScope()
-		if a.mgr.NavigateIn(wsID, tabID, core.DirDown) {
+		if a.mgr.NavigateIn(wsID, tabID, core.DirDown, a.canvasRect) {
 			a.SyncFocusWithActivePane()
 		}
 		return true

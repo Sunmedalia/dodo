@@ -314,3 +314,67 @@ func TestSidebarAgentCrossWorkspace(t *testing.T) {
 		t.Fatal("missing current workspace after return")
 	}
 }
+
+func TestNarrowViewportPaneNavigation(t *testing.T) {
+	a, scr, mt, _ := newTestApp(t, 160, 40)
+	first := a.currentPane()
+	a.togglePane(core.PaneTerminal)
+	second := a.currentPane()
+	mt.SetSize(vt.Coord{X: 55, Y: 24})
+	scr.Sync()
+	a.Draw()
+	if len(a.paneRects) != 1 || a.currentPane() != second {
+		t.Fatal("expected isolated terminal")
+	}
+	a.executeKeyAction("pane.nav_left")
+	a.Draw()
+	if a.currentPane() != first || len(a.paneRects) != 1 {
+		t.Fatal("cannot navigate back to the agent in a narrow split")
+	}
+	a.executeKeyAction("pane.nav_right")
+	if a.currentPane() != second {
+		t.Fatal("cannot return to the terminal")
+	}
+}
+
+func TestWelcomeWithInputHistory(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 110, 32)
+	v := a.agentView(a.currentPane().ID)
+	v.history = []string{"previous prompt"}
+	a.Draw()
+	if !strings.Contains(screenText(scr), "Start a session") {
+		t.Fatal("history hid the launcher")
+	}
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone))
+	if string(v.input) != "previous prompt" {
+		t.Fatal("launcher intercepted history recall")
+	}
+}
+
+func TestWelcomeSelectionScopedToClient(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 120, 32)
+	a.cfg.MultiClientMode = "independent"
+	a.mirror = newMirrorScreen()
+	first := &attachedClient{id: 1, screen: scr}
+	second := &attachedClient{id: 2, screen: scr}
+	a.mirror.add(first)
+	a.mirror.add(second)
+	a.withClientView(first, func() {
+		a.Draw()
+		a.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+		if a.launcher.choice == "" {
+			t.Fatal("missing first selection")
+		}
+	})
+	a.withClientView(second, func() {
+		a.Draw()
+		if a.launcher.choice != "" {
+			t.Fatal("second client inherited selection")
+		}
+	})
+	a.withClientView(first, func() {
+		if a.launcher.choice == "" {
+			t.Fatal("second client reset selection")
+		}
+	})
+}

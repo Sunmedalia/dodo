@@ -9,6 +9,13 @@ import (
 	"dodo/internal/toolpath"
 )
 
+// Launcher navigation belongs to a client, even when two clients share a pane.
+type launcherState struct {
+	paneID  int
+	visible bool
+	choice  string
+}
+
 type launchTool struct {
 	id, label, path string
 	workspaceID     int
@@ -106,17 +113,20 @@ func (a *App) activateLaunch(tool launchTool, snap core.AgentSnapshot) {
 }
 
 func (a *App) welcomeKey(v *agentPaneView, snap core.AgentSnapshot, name string) bool {
-	if !v.welcomeVisible || v.histSearchActive || a.focus != FocusAgentInput {
+	if !a.launcher.visible || a.launcher.paneID != v.paneID || v.histSearchActive || a.focus != FocusAgentInput {
+		return false
+	}
+	if name == "up" && a.launcher.choice == "" && len(v.history) > 0 {
 		return false
 	}
 	if name != "up" && name != "down" && name != "enter" {
-		v.welcomeChoice = ""
+		a.launcher.choice = ""
 		return false
 	}
 	rows := a.launchChoices()
 	idx := -1
 	for i, row := range rows {
-		if row.id == v.welcomeChoice {
+		if row.id == a.launcher.choice {
 			idx = i
 		}
 	}
@@ -124,7 +134,7 @@ func (a *App) welcomeKey(v *agentPaneView, snap core.AgentSnapshot, name string)
 		if idx < 0 {
 			return false
 		}
-		v.welcomeChoice = ""
+		a.launcher.choice = ""
 		a.activateLaunch(rows[idx], snap)
 		return true
 	}
@@ -136,7 +146,7 @@ func (a *App) welcomeKey(v *agentPaneView, snap core.AgentSnapshot, name string)
 	} else {
 		idx = (idx + 1) % len(rows)
 	}
-	v.welcomeChoice = rows[idx].id
+	a.launcher.choice = rows[idx].id
 	return true
 }
 
@@ -144,8 +154,11 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot, v *agentPan
 	if a.modal != nil || r.W < 12 || r.H < 2 {
 		return
 	}
-	if snap.TurnActive || len(snap.Permissions) > 0 || len(v.input) > 0 || len(v.history) > 0 || len(v.attachments) > 0 || v.histSearchActive {
-		v.welcomeChoice = ""
+	active := vsPaneID == a.curView.ActivePaneID
+	if snap.TurnActive || len(snap.Permissions) > 0 || len(v.input) > 0 || len(v.attachments) > 0 || v.histSearchActive {
+		if active {
+			a.launcher.choice = ""
+		}
 		return
 	}
 	a.discoverLaunchTools()
@@ -161,20 +174,26 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot, v *agentPan
 	}
 	y += 2
 	n := min(len(rows), max(0, r.Y+r.H-y-1))
-	first := 0
-	for i, row := range rows {
-		if row.id == v.welcomeChoice {
-			first = max(0, i-n+1)
-		}
-	}
 	if n == 0 {
 		return
 	}
-	v.welcomeVisible = true
+	choice := ""
+	if active {
+		a.launcher.paneID = vsPaneID
+		a.launcher.visible = true
+		choice = a.launcher.choice
+	}
+	first := 0
+	for i, row := range rows {
+		if row.id == choice {
+			first = max(0, i-n+1)
+		}
+	}
+
 	for _, row := range rows[first : first+n] {
 		line := core.Rect{X: x, Y: y, W: w, H: 1}
 		st := a.styles.Base
-		if row.id == v.welcomeChoice {
+		if row.id == choice {
 			st = a.styles.Selection.Bold(true)
 			a.fill(line, st)
 			a.put(x, y, 1, ">", st.Foreground(a.palette.Accent))
@@ -201,7 +220,7 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot, v *agentPan
 		if free := w - displayWidth(row.label) - 5; free >= 6 && hint != "" {
 			hint = a.fit(hint, free)
 			hintStyle := st.Foreground(a.palette.Muted)
-			if row.id == v.welcomeChoice {
+			if row.id == choice {
 				hintStyle = st.Foreground(a.palette.Accent)
 			}
 			a.put(x+w-displayWidth(hint)-1, y, displayWidth(hint), hint, hintStyle)
@@ -211,7 +230,7 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot, v *agentPan
 				return
 			}
 			a.SyncFocusWithActivePane()
-			v.welcomeChoice = ""
+			a.launcher.choice = ""
 			a.activateLaunch(row, snap)
 		})
 		y++

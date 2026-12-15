@@ -35,7 +35,7 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 
 ### 开始工作
 
-空白 Agent 面板显示 **Start a session**。使用 `↑/↓` 选择，按 `Enter` 确认，也可以直接点击。输入文字会回到内置 Agent 输入框。选择 **dodo Agent** 后，如果尚未配置模型，会打开模型选择器。
+空白 Agent 面板显示 **Start a session**。使用 `↑/↓` 选择，按 `Enter` 确认，也可以直接点击。有输入历史时，直接按 `↑` 调回上一条输入，按 `↓` 开始选择启动项。输入文字会回到内置 Agent 输入框。选择 **dodo Agent** 后，如果尚未配置模型，会打开模型选择器。
 
 - dodo 在工作台运行的机器上异步查找 Claude Code、Codex 和 Gemini CLI。选择已发现的程序会在新的 PTY 标签页中直接启动它。需要用别名、脚本或特殊参数时，请选择 **Terminal**。
 - **New workspace** 新建工作区，**Resume a conversation** 选择内置 Agent 的历史对话。**Recent** 列出当前视图最近访问且仍打开的其他工作区，最多三个。

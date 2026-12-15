@@ -340,20 +340,16 @@ func (m *WorkspaceManager) ToggleZoomIn(wsID, tabID int) bool {
 }
 
 // NavigateIn moves pane focus spatially within (wsID, tabID).
-func (m *WorkspaceManager) NavigateIn(wsID, tabID int, dir NavDir) bool {
+func (m *WorkspaceManager) NavigateIn(wsID, tabID int, dir NavDir, canvas Rect) bool {
 	m.mu.Lock()
 	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil || tab.ZoomedPaneID != 0 {
 		m.mu.Unlock()
 		return false
 	}
-	ids := tab.Layout.LeafIDs()
-	rects := make(map[int]Rect, len(ids))
-	for _, id := range ids {
-		if p := ws.Panes[id]; p != nil && p.Rect.W > 0 && p.Rect.H > 0 {
-			rects[id] = p.Rect
-		}
-	}
+	// A narrow viewport or Zen may render only one leaf. Navigate the full
+	// split tree using this client's geometry, not the last rendered pane rects.
+	rects, _ := tab.Layout.Layout(canvas, 0)
 	nextID, ok := NavigateRects(rects, tab.ActivePaneID, dir)
 	if ok {
 		if ws.ID == m.activeWSID && tab == ws.WorkspaceTab && tab.ActivePaneID != 0 && tab.ActivePaneID != nextID {

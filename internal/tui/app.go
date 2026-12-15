@@ -213,6 +213,7 @@ type App struct {
 	sidebarIdx         int
 	zen                bool
 	recentViews        [4]int
+	launcher           launcherState
 	sidebarAgents      bool
 	sidebarAnchor      sidebarSelection
 	sidebarExpanded    map[int]bool           // workspaces explicitly expanded in sidebar
@@ -2601,6 +2602,10 @@ func (a *App) Draw() {
 	a.curView = core.ViewSnapshot{}
 	a.curView = a.currentView()
 	a.rememberView(a.curView.WSID)
+	if a.launcher.paneID != a.curView.ActivePaneID {
+		a.launcher = launcherState{}
+	}
+	a.launcher.visible = false
 	a.reconcileFocus()
 	a.syncPaneAttention()
 	a.syncTerminalFocus()
