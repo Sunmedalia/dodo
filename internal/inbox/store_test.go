@@ -106,7 +106,7 @@ func TestStorePostListMultiReaderAckAndPersistence(t *testing.T) {
 
 	// FormatDirectContext renders concise structured summary.
 	ctxText := FormatDirectContext("codex", []Message{m2})
-	if !strings.Contains(ctxText, "for @codex") || !strings.Contains(ctxText, "Please review auth.go") {
+	if !strings.Contains(ctxText, "for @codex") || !strings.Contains(ctxText, "Please review auth.go") || !strings.Contains(ctxText, "`dodo inbox ack <id>`") || strings.Contains(ctxText, "dodo inbox ack --reader") {
 		t.Fatalf("unexpected FormatDirectContext:\n%s", ctxText)
 	}
 }

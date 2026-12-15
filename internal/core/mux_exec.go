@@ -534,9 +534,12 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 				errMsg = "external agent reported error"
 			}
 		}
+		extStale := cap.Kind == string(PaneTerminal) && cap.ExternalAgent != "" &&
+			(len(wantExtStates) > 0 || req.Idle) &&
+			m.paneExternalAgentStale(targetPaneID, cap.ExternalAgent)
 		blockedForReady := (cap.Blocked || cap.PendingPermissions > 0) && cap.ExternalAgentState != "permission" &&
 			(req.ExternalAgentReady || cap.ExternalAgentState == "idle" || cap.ExternalAgentState == "completed")
-		if !matched && len(wantExtStates) > 0 && cap.ExternalAgent != "" && wantExtStates[cap.ExternalAgentState] && !blockedForReady {
+		if !matched && len(wantExtStates) > 0 && cap.ExternalAgent != "" && !extStale && wantExtStates[cap.ExternalAgentState] && !blockedForReady {
 			extTransitionOK := !req.AfterSend
 			if req.AfterSend {
 				if cap.ExternalAgentState == "completed" || cap.ExternalAgentState == "idle" {
@@ -567,7 +570,7 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		// has not emitted SessionStart yet: detect the interactive TUI process
 		// settled quietly at its prompt (BracketedPaste or AltScreen active).
 		if !matched && req.ExternalAgentReady && cap.Kind == string(PaneTerminal) && !cap.Exited &&
-			cap.ExternalAgent == "" && cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" &&
+			(cap.ExternalAgent == "" || extStale) && cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" &&
 			!cap.DetectedAgent.Running && !cap.Blocked && cap.PendingPermissions == 0 &&
 			(cap.BracketedPaste || cap.AltScreen) && time.Since(lastFeedAt) >= externalReadyDetectedQuietGrace {
 			matched = true
@@ -576,10 +579,10 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 			cap.ExternalAgent = cap.DetectedAgent.ID
 			cap.ExternalAgentState = "idle"
 		}
-		hookedExternalIdle := cap.Kind == string(PaneTerminal) && cap.ExternalAgent != "" &&
+		hookedExternalIdle := cap.Kind == string(PaneTerminal) && cap.ExternalAgent != "" && !extStale &&
 			(cap.ExternalAgentState == "completed" || cap.ExternalAgentState == "idle") &&
 			!cap.Blocked && cap.PendingPermissions == 0
-		detectedAgentIdle := cap.Kind == string(PaneTerminal) && cap.ExternalAgentState == "" &&
+		detectedAgentIdle := cap.Kind == string(PaneTerminal) && (cap.ExternalAgentState == "" || extStale) &&
 			cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" &&
 			!cap.DetectedAgent.Running && !cap.Blocked && cap.PendingPermissions == 0
 		if !matched && req.Idle && ((cap.Idle != nil && *cap.Idle) || hookedExternalIdle || detectedAgentIdle) {
@@ -770,6 +773,61 @@ func (m *WorkspaceManager) paneCurrentSeq(paneID int) uint64 {
 		return termTab.Session.CurrentFeedSeq()
 	}
 	return agentSeq
+}
+
+// paneExternalAgentStale reports whether a terminal pane's cached
+// ExternalAgentStatus is contradicted by its live terminal state (exited,
+// back at an idle shell prompt, or running a different foreground command
+// such as `make` or another CLI agent).
+func (m *WorkspaceManager) paneExternalAgentStale(paneID int, extAgent string) bool {
+	if strings.TrimSpace(extAgent) == "" {
+		return false
+	}
+	m.mu.RLock()
+	var p *Pane
+	for _, ws := range m.workspaces {
+		if cand := ws.Panes[paneID]; cand != nil {
+			p = cand
+			break
+		}
+	}
+	if p == nil || p.Kind != PaneTerminal {
+		m.mu.RUnlock()
+		return false
+	}
+	t := p.ActiveTerminal()
+	if t == nil || t.Session == nil {
+		m.mu.RUnlock()
+		return false
+	}
+	if t.IsExited() || t.Session.IsShellIdle() {
+		m.mu.RUnlock()
+		return true
+	}
+	det := p.DetectedAgentStatus()
+	t.VTMu.Lock()
+	snap := t.Session.SnapshotMetadata("")
+	t.VTMu.Unlock()
+	m.mu.RUnlock()
+
+	insp := terminal.InspectSnapshot(snap)
+	if insp.Agent != "" {
+		return !(strings.EqualFold(insp.Agent, extAgent) || strings.EqualFold(extAgent, "external"))
+	}
+	if insp.ShellPID > 0 || insp.ForegroundPGID > 0 {
+		// Live OS inspection confirmed no agent is in the foreground (e.g. `make`).
+		return true
+	}
+	// Stub PTY without live PID: check cached DetectedAgent when present.
+	if det != nil {
+		if det.Agent != "" {
+			return !(strings.EqualFold(det.Agent, extAgent) || strings.EqualFold(extAgent, "external"))
+		}
+		if det.Foreground != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // --- Exec (Stateless Fast Default + Optional --in-pane Real PTY Shell Execution) ---

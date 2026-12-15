@@ -1093,3 +1093,69 @@ func TestMuxSendValidatesWaitFlagsBeforeSendingInput(t *testing.T) {
 	}
 	termPane.ActiveTerminal().Session = nil
 }
+
+func TestExternalAgentReadyIgnoresStaleCompletedWhenForegroundIsMakeOrIdleShell(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(PaneTerminal)
+	termRef := mgr.PaneRefByID(termPane.ID)
+	sess, err := terminal.StartBackendWithOptions(newStubTermBackend(), terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	termPane.ActiveTerminal().Session = sess
+
+	// 1. Codex finishes turn (completed), then user exits Codex and runs `make`.
+	_, _ = mgr.muxHook(context.Background(), daemon.MuxHookRequest{Target: termRef, Agent: "codex", Event: "Stop"})
+	termPane.SetDetectedAgent(&DetectedTerminalAgent{
+		Agent:         "",
+		Foreground:    "make",
+		CommandActive: true,
+		UpdatedAt:     time.Now(),
+	})
+	wres, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:             termRef,
+		ExternalAgentReady: true,
+		IntervalMs:         25,
+		TimeoutMs:          200,
+	})
+	if err == nil || wres.Matched {
+		t.Fatalf("expected --external-agent-ready NOT to match stale completed codex while foreground is make, got %+v err=%v", wres, err)
+	}
+
+	// 2. If user exits Codex to an idle shell prompt (OSC 133 Prompt), --external-agent-ready also must NOT match.
+	termPane.SetDetectedAgent(nil)
+	sess.Feed([]byte("\x1b]133;A\x07$ "))
+	wres2, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:             termRef,
+		ExternalAgentReady: true,
+		IntervalMs:         25,
+		TimeoutMs:          200,
+	})
+	if err == nil || wres2.Matched {
+		t.Fatalf("expected --external-agent-ready NOT to match stale completed codex on idle shell, got %+v err=%v", wres2, err)
+	}
+
+	// 3. Once Codex is confirmed running in the foreground (OSC 133 C + DetectedAgent=codex), --external-agent-ready matches immediately.
+	sess.Feed([]byte("\x1b]133;C\x07"))
+	termPane.SetDetectedAgent(&DetectedTerminalAgent{
+		Agent:         "codex",
+		AgentName:     "Codex",
+		Foreground:    "codex",
+		CommandActive: true,
+		Running:       false,
+		UpdatedAt:     time.Now(),
+	})
+	readyRes, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
+		Target:             termRef,
+		ExternalAgentReady: true,
+		IntervalMs:         25,
+		TimeoutMs:          500,
+	})
+	if err != nil || !readyRes.Matched || readyRes.ExternalAgent != "codex" {
+		t.Fatalf("expected --external-agent-ready to match confirmed foreground codex, got %+v err=%v", readyRes, err)
+	}
+	termPane.ActiveTerminal().Session = nil
+}

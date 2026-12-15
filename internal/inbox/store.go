@@ -1463,6 +1463,6 @@ func FormatDirectContext(agent string, msgs []Message) string {
 		}
 		sb.WriteByte('\n')
 	}
-	sb.WriteString("Use `dodo inbox list` / `dodo inbox get <id>` / `dodo inbox ack --reader " + NormalizeRecipient(agent) + " <id>` / `dodo inbox send` (unacked messages may re-inject after 5m).")
+	sb.WriteString("Use `dodo inbox list` / `dodo inbox get <id>` / `dodo inbox ack <id>` / `dodo inbox send` (unacked messages may re-inject after 5m).")
 	return sb.String()
 }
