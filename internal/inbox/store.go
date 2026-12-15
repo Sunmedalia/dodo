@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,6 +48,8 @@ type Message struct {
 	Title       string           `json:"title,omitempty"`
 	Body        string           `json:"body,omitempty"`
 	FilePath    string           `json:"filePath,omitempty"`
+	InjectedBy  map[string]int64 `json:"injectedBy,omitempty"`
+	RepliedBy   map[string]int64 `json:"repliedBy,omitempty"`
 	ReadBy      map[string]int64 `json:"readBy,omitempty"` // reader -> unix ms
 }
 
@@ -166,10 +169,10 @@ func ValidateKind(kind string) (string, error) {
 		return "message", nil
 	}
 	switch k {
-	case "message", "hook", "permission", "error", "done", "alert":
+	case "message", "hook", "permission", "error", "done", "alert", "status", "question", "reply", "dispatch", "handoff", "blocked", "merge_ready", "worker_done", "worker_failed":
 		return k, nil
 	default:
-		return "", fmt.Errorf("invalid inbox kind %q (expected message|hook|permission|error|done|alert)", kind)
+		return "", fmt.Errorf("invalid inbox kind %q", kind)
 	}
 }
 
@@ -454,20 +457,35 @@ func (s *Store) Post(msg Message) (Message, error) {
 		if msg.ReadBy == nil {
 			msg.ReadBy = map[string]int64{}
 		}
-		// Mark the sender as having already read their own message.
-		if sender := NormalizeRecipient(msg.From); sender != "" {
+		// Two panes can run the same agent. A sender-name ack on a
+		// pane-addressed message could hide it from the intended recipient.
+		if sender := NormalizeRecipient(msg.From); sender != "" && !strings.HasPrefix(msg.To, "pn_") {
 			msg.ReadBy[sender] = msg.Timestamp.UnixMilli()
 		}
 
 		candidate := append(append([]Message(nil), s.msgs...), cloneMessage(msg))
-		trimmed := false
+		rewrite := false
+		if msg.ReplyTo > 0 {
+			for i, parent := range candidate {
+				if parent.ID == msg.ReplyTo {
+					parent = cloneMessage(parent)
+					if parent.RepliedBy == nil {
+						parent.RepliedBy = map[string]int64{}
+					}
+					parent.RepliedBy[NormalizeRecipient(msg.From)] = msg.Timestamp.UnixMilli()
+					candidate[i] = parent
+					rewrite = true
+					break
+				}
+			}
+		}
 		if len(candidate) > s.maxMsgs {
 			candidate = append([]Message(nil), candidate[len(candidate)-s.maxMsgs:]...)
-			trimmed = true
+			rewrite = true
 		}
 
 		if s.path != "" {
-			if trimmed {
+			if rewrite {
 				if err := s.rewriteMsgsLocked(candidate); err != nil {
 					return err
 				}
@@ -572,6 +590,17 @@ func (s *Store) ListWithMeta(f Filter) (msgs []Message, total int, truncated boo
 // those message IDs are marked (and every ID must be > 0); otherwise all
 // messages with ID <= upToID (or all messages if upToID == 0) are marked.
 func (s *Store) Ack(reader string, upToID uint64, ids []uint64) (int, error) {
+	return s.ack(reader, upToID, ids, false)
+}
+
+// MarkInjected records inclusion in a turn-start hook separately from replies.
+func (s *Store) MarkInjected(reader string, ids []uint64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	return s.ack(reader, 0, ids, true)
+}
+func (s *Store) ack(reader string, upToID uint64, ids []uint64, injected bool) (int, error) {
 	if s == nil {
 		return 0, nil
 	}
@@ -617,6 +646,12 @@ func (s *Store) Ack(reader string, upToID uint64, ids []uint64) (int, error) {
 					m.ReadBy = map[string]int64{}
 				}
 				if _, already := m.ReadBy[r]; !already {
+					if injected {
+						if m.InjectedBy == nil {
+							m.InjectedBy = map[string]int64{}
+						}
+						m.InjectedBy[r] = now
+					}
 					m.ReadBy[r] = now
 					marked++
 				}
@@ -1175,6 +1210,8 @@ func (s *Store) rewriteMsgsLocked(msgs []Message) error {
 }
 
 func cloneMessage(m Message) Message {
+	m.InjectedBy = maps.Clone(m.InjectedBy)
+	m.RepliedBy = maps.Clone(m.RepliedBy)
 	if len(m.ReadBy) > 0 {
 		cp := make(map[string]int64, len(m.ReadBy))
 		for k, v := range m.ReadBy {

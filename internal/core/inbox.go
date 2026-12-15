@@ -38,6 +38,32 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 	if m == nil || m.inbox == nil {
 		return msg, fmt.Errorf("shared inbox is unavailable")
 	}
+	var notice func(string) error
+	if kind, _, ok := strings.Cut(msg.To, ":"); ok && (kind == "task" || kind == "dispatch" || kind == "worker" || kind == "run") {
+		e, err := m.engine()
+		if err != nil {
+			return msg, err
+		}
+		runID, target, err := e.ResolveRecipient(context.Background(), msg.To)
+		if err != nil {
+			return msg, err
+		}
+		m.mu.RLock()
+		ws, _, err := m.resolveTargetLocked(target)
+		if err == nil {
+			msg.WorkspaceID = ws.ID
+			msg.Workspace = ws.DisplayTitle()
+		}
+		m.mu.RUnlock()
+		if err != nil {
+			return msg, err
+		}
+		msg.To = target
+		switch msg.Kind {
+		case "question", "reply", "blocked", "dispatch", "handoff", "worker_done", "worker_failed":
+			notice = func(id string) error { return e.NotifyMessage(runID, target, id, msg.Kind) }
+		}
+	}
 	if msg.Workspace == "" && msg.WorkspaceID > 0 {
 		m.mu.RLock()
 		if ws := m.workspaceByIDLocked(msg.WorkspaceID); ws != nil {
@@ -51,6 +77,11 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 	saved, err := m.inbox.Post(msg)
 	if err != nil {
 		return inbox.Message{}, err
+	}
+	if notice != nil {
+		if err := notice(saved.DisplayID()); err != nil {
+			return saved, fmt.Errorf("stored %s but scheduling notification failed: %w", saved.DisplayID(), err)
+		}
 	}
 	detail := saved.From
 	if saved.To != "" && saved.To != "*" {

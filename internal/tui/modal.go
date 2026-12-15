@@ -1014,6 +1014,7 @@ func (a *App) openCommandPalette() {
 		ModalItem{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("pane.splitDown", ""), Action: func() {
 			a.openSplitPickerModal(core.SplitVertical)
 		}},
+		ModalItem{Label: "Tasks", Detail: "Inspect runs, workers and decisions", Action: a.openTasks},
 		ModalItem{Label: "Toggle Zen Mode", Detail: "Show only the focused pane in this client", Action: func() { a.zen = !a.zen; a.SyncFocusWithActivePane() }},
 		ModalItem{Label: "Toggle Pane Fullscreen", Detail: "Fullscreen (zoom) or restore active pane", Badge: a.shortcutBadge("view.toggleZoom", ""), Action: a.toggleZoom},
 		ModalItem{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: a.shortcutBadge("view.toggleSidebar", ""), Action: a.toggleSidebar},

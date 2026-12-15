@@ -738,7 +738,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			for i, msg := range directUnread {
 				ids[i] = msg.ID
 			}
-			_, _ = m.inbox.Ack(agentName, 0, ids)
+			_, _ = m.inbox.MarkInjected(agentName, ids)
 		}
 	}
 

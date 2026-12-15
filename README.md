@@ -119,6 +119,10 @@ dodo --doctor                          # 检查工具链与内置 dodo Agent
 dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 ```
 
+## 多 Agent 编排
+
+运行 `dodo mux start .`，再用 `dodo worker start --agent codex --task "检查最近一次提交" --json` 派遣独立 Worker。按 Ctrl+K 搜索 Tasks 查看进度、处理决策或跳转到终端。参见[编排指南](docs/orchestration.md)和[并行审阅示例](.dodo/workflows/review.yaml)。
+
 ## `dodo mux`
 
 `dodo mux`（别名 `dodo mx`）是工作台的命令行接口，适合脚本、CI 与 Agent 之间的协作。

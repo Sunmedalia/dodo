@@ -170,6 +170,7 @@ type terminalStart struct {
 
 type terminalSpawnOpts struct {
 	program      string
+	programArgs  []string
 	interactive  bool
 	restoreQueue *[]terminalStart
 	Dir          string
@@ -551,6 +552,7 @@ type ManagerOptions struct {
 // WorkspaceManager is the single source of truth for all workspaces, panes,
 // agents, terminals, diff reviews, and file previews.
 type WorkspaceManager struct {
+	orch            orchestrationState
 	mu              sync.RWMutex
 	root            string
 	cfg             config.Config
@@ -1662,6 +1664,9 @@ func (m *WorkspaceManager) paneMuxEnvForLocked(ws *Workspace, tab *WorkspaceTab,
 		env = append(env, "DODO_DAEMON_ID="+m.daemonID)
 	}
 	if m.daemonSock != "" {
+		if exe, err := os.Executable(); err == nil {
+			env = append(env, "DODO_CLI="+exe)
+		}
 		env = append(env, "DODO_DAEMON_SOCK="+m.daemonSock)
 	}
 	if m.inbox != nil && m.inbox.Path() != "" {
@@ -1735,6 +1740,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		tabID := tab.ID
 		paneID := id
 		paneUID := p.UID
+		p.Agent.orchestrationTools = m.workerTools(paneUID, termOpts.ExtraEnv)
 		p.Agent.SetInboxHandler(func(ctx context.Context, req tools.InboxRequest) (string, error) {
 			agName := config.NativeAgentID
 			if snap := p.Agent.summary(); snap.AgentID != "" {
@@ -1742,7 +1748,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 			}
 			return m.handleAgentInboxTool(ctx, wsID, paneID, agName, req)
 		})
-		p.Agent.SetMuxHooks(m.paneMuxEnvForLocked(ws, tab, p), func(evType, detail string) {
+		p.Agent.SetMuxHooks(append(m.paneMuxEnvForLocked(ws, tab, p), termOpts.ExtraEnv...), func(evType, detail string) {
 			m.publishEvent(daemon.MuxEvent{
 				Type:        evType,
 				WorkspaceID: wsID,
@@ -1884,7 +1890,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		shellArgs := m.cfg.ShellArgs
 		disableSI := !m.cfg.ShellIntegrationEnabled()
 		if spawnOpts.program != "" {
-			shellArgs = nil
+			shellArgs = spawnOpts.programArgs
 			disableSI = true
 		}
 		directCmd := spawnOpts.DirectCmd && strings.TrimSpace(spawnOpts.Cmd) != ""
