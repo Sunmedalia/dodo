@@ -181,7 +181,7 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 			dirty = true
 		}
 		if a.dragTab != nil && a.dragTab.clientID == owner {
-			a.dragTab = nil
+			a.cancelTabDrag()
 			dirty = true
 		}
 		if a.dragPane != nil && a.dragPane.clientID == owner {
@@ -562,6 +562,16 @@ func (a *App) handleKey(e *tcell.EventKey) {
 		a.clearSelection()
 	}
 	name := normalizeKey(e)
+	if name == "escape" {
+		if a.dragPane != nil && a.dragPane.clientID == a.activeClientID {
+			a.dragPane = nil
+			return
+		}
+		if a.dragTab != nil && a.dragTab.clientID == a.activeClientID {
+			a.cancelTabDrag()
+			return
+		}
+	}
 
 	// --- Tier 1: Modal Overlay ---
 	if a.formModal != nil {
@@ -1085,25 +1095,58 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		return changed
 	}
 
-	// Active top-bar tab drag-to-reorder
+	// Active top-bar tab drag: horizontal reorder along top bar, or drag down into canvas to split.
 	if a.dragTab != nil {
 		if btns&tcell.Button1 == 0 {
-			wasDragging := a.dragTab.dragging
+			dt := a.dragTab
 			a.dragTab = nil
-			return wasDragging
+			if !dt.dragging {
+				a.switchWorkspaceTab(dt.wsID, dt.tabID)
+				return true
+			}
+			vsNow := a.currentView()
+			drop := dt.drop
+			if y >= a.canvasRect.Y {
+				if vsNow.WS != nil && vsNow.WSID == dt.wsID && vsNow.TabID != dt.tabID && vsNow.ZoomedPaneID == 0 {
+					drop = a.computeCanvasDropTarget(vsNow, 0, x, y, false)
+				} else {
+					drop = paneDropTarget{}
+				}
+			} else if y < a.canvasRect.Y {
+				drop = paneDropTarget{}
+			}
+			if drop.kind != dropNone {
+				a.executeTabDrop(vsNow, dt, drop)
+			}
+			return true
 		}
 		dxStart := x - a.dragTab.startX
 		if dxStart < 0 {
 			dxStart = -dxStart
 		}
-		if !a.dragTab.dragging && dxStart >= 2 {
+		dyStart := y - a.dragTab.startY
+		if dyStart < 0 {
+			dyStart = -dyStart
+		}
+		if !a.dragTab.dragging && dxStart+dyStart >= 2 {
 			a.dragTab.dragging = true
 			a.lastChromeAt = time.Time{}
 			a.lastPaneHeaderID = 0
 		}
 		stepDX := x - a.dragTab.curX
 		a.dragTab.curX = x
+		a.dragTab.curY = y
 		if a.dragTab.dragging {
+			if y >= a.canvasRect.Y {
+				vsNow := a.currentView()
+				if vsNow.WS != nil && vsNow.WSID == a.dragTab.wsID && vsNow.TabID != a.dragTab.tabID && vsNow.ZoomedPaneID == 0 {
+					a.dragTab.drop = a.computeCanvasDropTarget(vsNow, 0, x, y, false)
+				} else {
+					a.dragTab.drop = paneDropTarget{}
+				}
+				return true
+			}
+			a.dragTab.drop = paneDropTarget{}
 			curIdx := -1
 			targetIdx := -1
 			var firstHit, lastHit *tabDragHit
@@ -1138,41 +1181,25 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				}
 			}
 			if targetIdx >= 0 {
-				a.mgr.MoveWorkspaceTab(a.dragTab.wsID, a.dragTab.tabID, targetIdx)
+				if a.mgr.MoveWorkspaceTab(a.dragTab.wsID, a.dragTab.tabID, targetIdx) {
+					a.dragTab.reordered = true
+				}
 			}
 			return true
 		}
 		return false
 	}
 
-	// Active pane title drag-to-swap
+	// Active pane title drag: swap (center), split (L/R/T/B edges & 3+ pane root edges),
+	// or break/join on top bar.
 	if a.dragPane != nil {
 		if btns&tcell.Button1 == 0 {
-			srcID := a.dragPane.paneID
-			srcWS := a.dragPane.wsID
-			srcTab := a.dragPane.tabID
-			wasDragging := a.dragPane.dragging
+			dp := a.dragPane
 			a.dragPane = nil
-			if wasDragging {
-				dstID := 0
-				srcInView := false
+			if dp.dragging {
 				vsNow := a.currentView()
-				if vsNow.WS != nil && vsNow.WSID == srcWS && vsNow.TabID == srcTab && vsNow.ZoomedPaneID == 0 {
-					for _, id := range vsNow.LeafIDs {
-						if id == srcID {
-							srcInView = true
-						}
-						if p := vsNow.WS.Panes[id]; p != nil && a.paneRect(p).Contains(x, y) {
-							dstID = id
-						}
-					}
-				}
-				if srcInView && dstID != 0 && dstID != srcID {
-					if err := a.mgr.SwapPanes(srcID, dstID); err == nil {
-						a.focusPane(srcID)
-						a.SyncFocusWithActivePane()
-					}
-				}
+				drop := a.computePaneDropTarget(vsNow, dp, x, y)
+				a.executePaneDrop(vsNow, dp, drop)
 			}
 			return true
 		}
@@ -1189,6 +1216,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			a.lastChromeAt = time.Time{}
 			a.lastPaneHeaderID = 0
 		}
+		moved := x != a.dragPane.curX || y != a.dragPane.curY
 		a.dragPane.curX = x
 		a.dragPane.curY = y
 		if a.dragPane.dragging {
@@ -1197,16 +1225,11 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				a.dragPane = nil
 				return true
 			}
-			prevTarget := a.dragPane.targetPaneID
-			targetID := 0
-			for _, id := range vsNow.LeafIDs {
-				if p := vsNow.WS.Panes[id]; p != nil && a.paneRect(p).Contains(x, y) {
-					targetID = id
-					break
-				}
-			}
-			a.dragPane.targetPaneID = targetID
-			return targetID != prevTarget || dx+dy >= 2
+			prevDrop := a.dragPane.drop
+			drop := a.computePaneDropTarget(vsNow, a.dragPane, x, y)
+			a.dragPane.drop = drop
+			a.dragPane.targetPaneID = drop.paneID
+			return drop != prevDrop || moved || dx+dy >= 2
 		}
 		return false
 	}
@@ -1580,11 +1603,12 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		a.lastPaneHeaderID = ph.paneID
 		a.focusPane(ph.paneID)
 		a.SyncFocusWithActivePane()
-		if len(vs.LeafIDs) > 1 && vs.ZoomedPaneID == 0 {
+		if vs.ZoomedPaneID == 0 && (len(vs.LeafIDs) > 1 || a.currentWorkspaceTabCount() > 1) {
 			a.dragPane = &paneDragState{
 				wsID:         ph.wsID,
 				tabID:        ph.tabID,
 				paneID:       ph.paneID,
+				label:        ph.label,
 				startX:       x,
 				startY:       y,
 				curX:         x,
@@ -1629,22 +1653,27 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		a.lastChromeAt = now
 		a.lastChromeX = x
 		a.lastChromeY = y
-		matchedClick()
-		// If the press landed on a top-bar tab title pill, arm drag-to-reorder.
+		// If the press landed on a top-bar tab title pill, arm drag (horizontal
+		// reorder or drag-down-to-split) and defer tab switch until release so
+		// the current canvas stays visible for tab-to-canvas splitting.
 		for i := len(a.tabHits) - 1; i >= 0; i-- {
 			th := a.tabHits[i]
 			if th.rect.Contains(x, y) {
 				a.dragTab = &tabDragState{
-					wsID:     th.wsID,
-					tabID:    th.tabID,
-					startX:   x,
-					startY:   y,
-					curX:     x,
-					clientID: a.activeClientID,
+					wsID:      th.wsID,
+					tabID:     th.tabID,
+					label:     th.label,
+					origIndex: th.index,
+					startX:    x,
+					startY:    y,
+					curX:      x,
+					curY:      y,
+					clientID:  a.activeClientID,
 				}
-				break
+				return true
 			}
 		}
+		matchedClick()
 		return true
 	}
 

@@ -101,6 +101,20 @@ func (n *LayoutNode) IsLeaf() bool {
 	return n != nil && n.Left == nil && n.Right == nil
 }
 
+// Clone returns a deep copy of the layout tree for non-destructive simulation.
+func (n *LayoutNode) Clone() *LayoutNode {
+	if n == nil {
+		return nil
+	}
+	return &LayoutNode{
+		PaneID: n.PaneID,
+		Axis:   n.Axis,
+		Ratio:  n.Ratio,
+		Left:   n.Left.Clone(),
+		Right:  n.Right.Clone(),
+	}
+}
+
 func (n *LayoutNode) LeafIDs() []int {
 	if n == nil {
 		return nil
@@ -154,6 +168,40 @@ func (n *LayoutNode) SplitLeafAt(targetPaneID int, axis SplitAxis, newPaneID int
 	return leaf.wrap(axis, newPaneID, ratio, newFirst)
 }
 
+// SplitLeafWithNode replaces the leaf matching targetPaneID with a split node
+// containing the original leaf and sibling (a single leaf or an entire subtree).
+// When siblingFirst is true, sibling is placed on the Left/Top side.
+func (n *LayoutNode) SplitLeafWithNode(targetPaneID int, axis SplitAxis, sibling *LayoutNode, ratio float64, siblingFirst bool) bool {
+	if sibling == nil {
+		return false
+	}
+	leaf := n.FindLeaf(targetPaneID)
+	if leaf == nil {
+		return false
+	}
+	return leaf.wrapNode(axis, sibling, ratio, siblingFirst)
+}
+
+// WrapRootWithNode wraps root in a new split node paired with sibling.
+func WrapRootWithNode(root *LayoutNode, axis SplitAxis, sibling *LayoutNode, ratio float64, siblingFirst bool) *LayoutNode {
+	if sibling == nil {
+		return root
+	}
+	if root == nil {
+		return sibling
+	}
+	left, right := root, sibling
+	if siblingFirst {
+		left, right = sibling, root
+	}
+	return &LayoutNode{
+		Axis:  axis,
+		Ratio: clampRatio(ratio),
+		Left:  left,
+		Right: right,
+	}
+}
+
 // WrapSubtree finds the smallest subtree whose leaves are exactly leafIDs and
 // replaces it in place with a split of {subtree, newPaneID}. It returns false
 // when no subtree with that exact leaf set exists anymore.
@@ -196,14 +244,21 @@ func (n *LayoutNode) findSubtree(want map[int]bool, size int) *LayoutNode {
 
 // wrap turns n into a split node whose children are (a copy of) the old n and a new leaf.
 func (n *LayoutNode) wrap(axis SplitAxis, newPaneID int, ratio float64, newFirst bool) bool {
+	return n.wrapNode(axis, &LayoutNode{PaneID: newPaneID}, ratio, newFirst)
+}
+
+// wrapNode turns n into a split node whose children are (a copy of) the old n and sibling.
+func (n *LayoutNode) wrapNode(axis SplitAxis, sibling *LayoutNode, ratio float64, siblingFirst bool) bool {
+	if n == nil || sibling == nil {
+		return false
+	}
 	old := &LayoutNode{PaneID: n.PaneID, Axis: n.Axis, Ratio: n.Ratio, Left: n.Left, Right: n.Right}
-	fresh := &LayoutNode{PaneID: newPaneID}
 	n.PaneID = 0
 	n.Axis = axis
 	n.Ratio = clampRatio(ratio)
-	n.Left, n.Right = old, fresh
-	if newFirst {
-		n.Left, n.Right = fresh, old
+	n.Left, n.Right = old, sibling
+	if siblingFirst {
+		n.Left, n.Right = sibling, old
 	}
 	return true
 }

@@ -557,9 +557,10 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			title = custom
 		}
 	}
-	dragSource := a.dragPane != nil && a.dragPane.dragging && a.dragPane.paneID == paneID
-	dragTarget := a.dragPane != nil && a.dragPane.dragging && a.dragPane.targetPaneID == paneID && a.dragPane.paneID != paneID
+	dragSource := a.dragPane != nil && a.dragPane.dragging && a.dragPane.clientID == a.activeClientID && a.dragPane.paneID == paneID
+	dropBadge, dragTarget := a.paneHeaderDropBadge(paneID)
 	frameFocused := focused || dragTarget || splitMenuHere
+	rawTitle := title
 	if dragSource {
 		if a.ascii {
 			title = "<> " + title
@@ -567,10 +568,8 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			title = "⇅ " + title
 		}
 	} else if dragTarget {
-		if a.ascii {
-			badge = "<> swap"
-		} else {
-			badge = "⇄ swap"
+		if dropBadge != "" {
+			badge = dropBadge
 		}
 		badgeSt = a.styles.AccentPill
 	}
@@ -582,6 +581,7 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 			wsID:   a.curView.WSID,
 			tabID:  a.curView.TabID,
 			paneID: paneID,
+			label:  a.cleanASCII(rawTitle),
 		})
 	}
 	a.drawPaneToolbar(r, paneID, toolbar)

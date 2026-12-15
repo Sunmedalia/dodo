@@ -108,20 +108,27 @@ type scrollbarDragState struct {
 }
 
 type tabDragHit struct {
-	rect  core.Rect
-	wsID  int
-	tabID int
-	index int // 0-based tab index
+	rect   core.Rect
+	wsID   int
+	tabID  int
+	index  int // 0-based tab index
+	label  string
+	active bool
 }
 
 type tabDragState struct {
-	wsID     int
-	tabID    int
-	startX   int
-	startY   int
-	curX     int
-	dragging bool
-	clientID uint64
+	wsID      int
+	tabID     int
+	label     string
+	origIndex int
+	reordered bool
+	startX    int
+	startY    int
+	curX      int
+	curY      int
+	dragging  bool
+	drop      paneDropTarget
+	clientID  uint64
 }
 
 type paneHeaderHit struct {
@@ -129,17 +136,20 @@ type paneHeaderHit struct {
 	wsID   int
 	tabID  int
 	paneID int
+	label  string
 }
 
 type paneDragState struct {
 	wsID         int
 	tabID        int
 	paneID       int
+	label        string
 	startX       int
 	startY       int
 	curX         int
 	curY         int
 	targetPaneID int
+	drop         paneDropTarget
 	dragging     bool
 	clientID     uint64
 }
@@ -254,6 +264,7 @@ type App struct {
 	frameStatsValid    bool
 	frameStats         core.GlobalStats
 	topBarRect         core.Rect
+	tabStripEndX       int
 	sidebarRect        core.Rect
 	sidebarDivider     core.Rect
 	canvasRect         core.Rect
@@ -2685,6 +2696,7 @@ func (a *App) Draw() {
 		}
 		a.drawCanvas()
 		a.drawSelectionOverlay()
+		a.drawDragDropOverlay()
 		a.drawBottomBar()
 		a.syncSavedUIState()
 	}

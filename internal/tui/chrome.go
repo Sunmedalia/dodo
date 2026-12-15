@@ -255,6 +255,7 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	x := r.X
 	end := r.X + r.W - newW
 	if end <= x {
+		a.tabStripEndX = x
 		if r.W >= newW {
 			w := a.drawPill(x, r.Y, newLabel, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 			plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
@@ -336,6 +337,7 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 		a.registerClick(moreRect, func() { a.openWorkspaceTabsDropdown(moreRect) })
 		x += w + 1
 	}
+	a.tabStripEndX = x
 	if x+newW <= r.X+r.W {
 		w := a.drawPill(x, r.Y, newLabel, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 		plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
@@ -348,7 +350,7 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 	if tab.Active {
 		st = a.styles.Selection.Bold(true)
 	}
-	if a.dragTab != nil && a.dragTab.dragging && a.dragTab.wsID == workspaceID && a.dragTab.tabID == tab.ID {
+	if a.dragTab != nil && a.dragTab.dragging && a.dragTab.clientID == a.activeClientID && a.dragTab.wsID == workspaceID && a.dragTab.tabID == tab.ID {
 		st = a.styles.AccentPill.Bold(true)
 	}
 	bText, bSt := a.tabBadge(tab, st)
@@ -361,10 +363,12 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 	tabID := tab.ID
 	tabActive := tab.Active
 	a.tabHits = append(a.tabHits, tabDragHit{
-		rect:  tabRect,
-		wsID:  workspaceID,
-		tabID: tabID,
-		index: max(0, tab.Index-1),
+		rect:   tabRect,
+		wsID:   workspaceID,
+		tabID:  tabID,
+		index:  max(0, tab.Index-1),
+		label:  tab.Label(),
+		active: tabActive,
 	})
 	a.registerClick(tabRect, func() {
 		a.switchWorkspaceTab(workspaceID, tabID)

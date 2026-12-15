@@ -614,6 +614,7 @@ func (m *WorkspaceManager) BreakPaneIn(paneID int, tabTitle string, activateGlob
 
 	newTab := &WorkspaceTab{
 		ID:           ws.nextTabID,
+		UID:          NewEntityUID(UIDPrefixTab),
 		Title:        strings.TrimSpace(tabTitle),
 		Layout:       &LayoutNode{PaneID: p.ID},
 		ActivePaneID: p.ID,
@@ -731,6 +732,211 @@ func (m *WorkspaceManager) JoinPaneIn(srcPaneID, dstPaneID int, axis SplitAxis, 
 
 	m.emitChange()
 	return dstTabID, nil
+}
+
+// MovePaneToRootSplitIn moves srcPaneID (from the same tab or another tab in
+// the same workspace) to wrap the root layout of (dstWSID, dstTabID) along axis.
+func (m *WorkspaceManager) MovePaneToRootSplitIn(srcPaneID, dstWSID, dstTabID int, axis SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error) {
+	m.mu.Lock()
+	wsSrc, pSrc, err := m.findPaneByIDLocked(srcPaneID)
+	if err != nil {
+		m.mu.Unlock()
+		return 0, err
+	}
+	wsDst, dstTab := m.resolveWorkspaceTabLocked(dstWSID, dstTabID)
+	if wsDst == nil || dstTab == nil || dstTab.Layout == nil {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("destination tab not found")
+	}
+	if dstTabID > 0 && dstTab.ID != dstTabID {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("destination tab t%d not found", dstTabID)
+	}
+	if wsSrc.ID != wsDst.ID {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("cannot move pane across different workspaces")
+	}
+	srcTab := pSrc.tab
+	if srcTab == nil {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("pane is not attached to a tab")
+	}
+	if srcTab == dstTab && srcTab.hiddenIndex(pSrc.ID) < 0 && len(srcTab.Layout.LeafIDs()) < 2 {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("cannot root-split the sole visible pane of a tab")
+	}
+
+	emptySrcTab := false
+	if hi := srcTab.hiddenIndex(pSrc.ID); hi >= 0 {
+		srcTab.Hidden = append(srcTab.Hidden[:hi], srcTab.Hidden[hi+1:]...)
+	} else {
+		leaves := srcTab.Layout.LeafIDs()
+		if len(leaves) <= 1 {
+			if len(srcTab.Hidden) > 0 {
+				promoted := srcTab.Hidden[0]
+				srcTab.Hidden = srcTab.Hidden[1:]
+				srcTab.Layout = &LayoutNode{PaneID: promoted.PaneID}
+				srcTab.ActivePaneID = promoted.PaneID
+				srcTab.ZoomedPaneID = 0
+			} else {
+				emptySrcTab = true
+			}
+		} else {
+			nextLayout, removed := RemoveLeaf(srcTab.Layout, pSrc.ID)
+			if !removed || nextLayout == nil {
+				m.mu.Unlock()
+				return 0, fmt.Errorf("source pane p%d not found in layout", srcPaneID)
+			}
+			srcTab.Layout = nextLayout
+			if srcTab.ActivePaneID == pSrc.ID {
+				if rem := srcTab.Layout.LeafIDs(); len(rem) > 0 {
+					srcTab.ActivePaneID = rem[0]
+				}
+			}
+			if srcTab.ZoomedPaneID == pSrc.ID {
+				srcTab.ZoomedPaneID = 0
+			}
+		}
+	}
+
+	if ratio <= 0 {
+		ratio = 0.50
+	}
+	dstTab.Layout = WrapRootWithNode(dstTab.Layout, axis, &LayoutNode{PaneID: pSrc.ID}, ratio, before)
+	pSrc.tab = dstTab
+	dstTab.ActivePaneID = pSrc.ID
+	dstTab.ZoomedPaneID = 0
+
+	if emptySrcTab && srcTab != dstTab {
+		for i, t := range wsSrc.tabs {
+			if t == srcTab {
+				wsSrc.tabs = append(wsSrc.tabs[:i], wsSrc.tabs[i+1:]...)
+				break
+			}
+		}
+		if wsSrc.WorkspaceTab == srcTab {
+			wsSrc.WorkspaceTab = dstTab
+		}
+	}
+	if activateGlobal {
+		wsDst.WorkspaceTab = dstTab
+		m.activeWSID = wsDst.ID
+	}
+	resTabID := dstTab.ID
+	m.mu.Unlock()
+
+	m.emitChange()
+	return resTabID, nil
+}
+
+// MergeTabIntoPaneIn merges all panes and layout structure of srcTabID into
+// dstTabID within wsID, splitting dstPaneID (or wrapping dstTab's root when
+// dstPaneID == 0), then removes srcTabID from the workspace.
+func (m *WorkspaceManager) MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneID int, axis SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error) {
+	if srcTabID <= 0 || dstTabID <= 0 {
+		return 0, fmt.Errorf("source and destination tabs are required")
+	}
+	if srcTabID == dstTabID {
+		return 0, fmt.Errorf("cannot merge a tab into itself")
+	}
+	m.mu.Lock()
+	var ws *Workspace
+	for _, cand := range m.workspaces {
+		if cand.ID == wsID {
+			ws = cand
+			break
+		}
+	}
+	if ws == nil {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("workspace %d not found", wsID)
+	}
+	var srcTab, dstTab *WorkspaceTab
+	for _, t := range ws.tabs {
+		if t.ID == srcTabID {
+			srcTab = t
+		}
+		if t.ID == dstTabID {
+			dstTab = t
+		}
+	}
+	if srcTab == nil || dstTab == nil {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("source or destination tab not found")
+	}
+	if srcTab.Layout == nil || dstTab.Layout == nil {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("cannot merge empty tab layout")
+	}
+	srcLeaves := srcTab.Layout.LeafIDs()
+	if len(srcLeaves) == 0 {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("source tab has no visible panes")
+	}
+
+	if dstPaneID > 0 {
+		pDst := ws.Panes[dstPaneID]
+		if pDst == nil || pDst.tab != dstTab {
+			m.mu.Unlock()
+			return 0, fmt.Errorf("target pane p%d not found in destination tab", dstPaneID)
+		}
+		m.ensureVisibleLocked(pDst)
+		if dstTab.Layout.FindLeaf(dstPaneID) == nil {
+			m.mu.Unlock()
+			return 0, fmt.Errorf("target pane p%d not found in layout", dstPaneID)
+		}
+	}
+
+	if ratio <= 0 {
+		ratio = 0.50
+	}
+	if dstPaneID > 0 {
+		if !dstTab.Layout.SplitLeafWithNode(dstPaneID, axis, srcTab.Layout, clampRatio(ratio), before) {
+			m.mu.Unlock()
+			return 0, fmt.Errorf("target pane p%d not found in layout", dstPaneID)
+		}
+	} else {
+		dstTab.Layout = WrapRootWithNode(dstTab.Layout, axis, srcTab.Layout, clampRatio(ratio), before)
+	}
+
+	for _, id := range srcLeaves {
+		if p := ws.Panes[id]; p != nil {
+			p.tab = dstTab
+		}
+	}
+	for _, h := range srcTab.Hidden {
+		if p := ws.Panes[h.PaneID]; p != nil {
+			p.tab = dstTab
+		}
+		if dstTab.hiddenIndex(h.PaneID) < 0 {
+			dstTab.Hidden = append(dstTab.Hidden, h)
+		}
+	}
+
+	focusID := srcLeaves[0]
+	if srcTab.ActivePaneID > 0 && dstTab.Layout.FindLeaf(srcTab.ActivePaneID) != nil {
+		focusID = srcTab.ActivePaneID
+	}
+	dstTab.ActivePaneID = focusID
+	dstTab.ZoomedPaneID = 0
+
+	for i, t := range ws.tabs {
+		if t == srcTab {
+			ws.tabs = append(ws.tabs[:i], ws.tabs[i+1:]...)
+			break
+		}
+	}
+	if ws.WorkspaceTab == srcTab || activateGlobal {
+		ws.WorkspaceTab = dstTab
+	}
+	if activateGlobal {
+		m.activeWSID = ws.ID
+	}
+	resTabID := dstTab.ID
+	m.mu.Unlock()
+
+	m.emitChange()
+	return resTabID, nil
 }
 
 // FocusOrOpenTabWithKindIn focuses an existing pane of kind in wsID (starting

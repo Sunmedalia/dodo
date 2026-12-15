@@ -226,6 +226,7 @@ type clientView struct {
 	toast            string
 	toastUntil       time.Time
 	topBarRect       core.Rect
+	tabStripEndX     int
 	sidebarRect      core.Rect
 	sidebarDivider   core.Rect
 	canvasRect       core.Rect
@@ -435,6 +436,28 @@ func (a *App) joinPane(srcID, dstID int, axis core.SplitAxis, ratio float64, bef
 	return nil
 }
 
+func (a *App) movePaneToRootSplit(srcID, dstWSID, dstTabID int, axis core.SplitAxis, ratio float64, before bool) error {
+	resTabID, err := a.mgr.MovePaneToRootSplitIn(srcID, dstWSID, dstTabID, axis, ratio, before, !a.viewOverride)
+	if err != nil {
+		return err
+	}
+	if a.viewOverride && resTabID > 0 {
+		a.viewTabID = resTabID
+	}
+	return nil
+}
+
+func (a *App) mergeTabIntoPane(wsID, srcTabID, dstTabID, dstPaneID int, axis core.SplitAxis, ratio float64, before bool) error {
+	resTabID, err := a.mgr.MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneID, axis, ratio, before, !a.viewOverride)
+	if err != nil {
+		return err
+	}
+	if a.viewOverride && resTabID > 0 {
+		a.viewTabID = resTabID
+	}
+	return nil
+}
+
 func (a *App) switchWorkspaceByID(wsID int) {
 	if a.viewOverride {
 		vs := a.mgr.ViewSnapshotFor(wsID, 0)
@@ -503,6 +526,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedToast := a.toast
 	savedToastUntil := a.toastUntil
 	savedTop := a.topBarRect
+	savedTabStripEndX := a.tabStripEndX
 	savedSideRect := a.sidebarRect
 	savedSideDiv := a.sidebarDivider
 	savedCanvas := a.canvasRect
@@ -537,6 +561,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.toast = cv.toast
 	a.toastUntil = cv.toastUntil
 	a.topBarRect = cv.topBarRect
+	a.tabStripEndX = cv.tabStripEndX
 	a.sidebarRect = cv.sidebarRect
 	a.sidebarDivider = cv.sidebarDivider
 	a.canvasRect = cv.canvasRect
@@ -573,6 +598,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.toast = a.toast
 	cv.toastUntil = a.toastUntil
 	cv.topBarRect = a.topBarRect
+	cv.tabStripEndX = a.tabStripEndX
 	cv.sidebarRect = a.sidebarRect
 	cv.sidebarDivider = a.sidebarDivider
 	cv.canvasRect = a.canvasRect
@@ -608,6 +634,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.toast = savedToast
 	a.toastUntil = savedToastUntil
 	a.topBarRect = savedTop
+	a.tabStripEndX = savedTabStripEndX
 	a.sidebarRect = savedSideRect
 	a.sidebarDivider = savedSideDiv
 	a.canvasRect = savedCanvas
