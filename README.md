@@ -4,11 +4,12 @@
 
 多 Agent 并行 · 真实 PTY 终端 · 多文件 Diff 审阅 · Git Worktree 隔离
 
+[![Release](https://img.shields.io/github/v/release/Sunmedalia/dodo?color=2563EB)](https://github.com/Sunmedalia/dodo/releases/latest)
 [![Go](https://img.shields.io/badge/Go-1.26.2%2B-E87A48?logo=go&logoColor=white)](go.mod)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-64748B)](#快速开始)
 [![CGO](https://img.shields.io/badge/CGO-free-2E8B57)](#快速开始)
 
-[快速开始](#快速开始) · [核心能力](#核心能力) · [快捷键](#快捷键速查) · [Agent](#原生-agent) · [`dodo mux`](#dodo-mux) · [配置](#配置) · [使用指南](docs/usage.md)
+[快速开始](#快速开始) · [核心能力](#核心能力) · [快捷键](#快捷键速查) · [Agent](#原生-agent) · [多 Agent 编排](#多-agent-编排) · [Agent Skills](#agent-skills) · [`dodo mux`](#dodo-mux) · [配置](#配置) · [使用指南](docs/usage.md)
 
 </div>
 
@@ -31,6 +32,38 @@
 
 ## 快速开始
 
+### 一键安装（macOS / Linux）
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh
+```
+
+安装脚本会自动完成以下步骤：
+1. 检测系统与架构（`darwin`/`linux`、`amd64`/`arm64`），从 [GitHub Releases](https://github.com/Sunmedalia/dodo/releases/latest) 下载对应压缩包并校验 `SHA256SUMS`。
+2. 将 `dodo` 安装到 `~/.local/bin/dodo`，并自动向当前 Shell 配置（`zsh` / `bash` / `fish` / `sh`）幂等写入 `PATH` 环境变量。
+3. 自动安装内置 Agent Skills（`dodo-mux`、`dodo-hooks`、`dodo-inbox`、`dodo-orchestration`）到 `~/.agents/skills`；若本机已安装 Claude Code（存在 `~/.claude` 或 `claude` 命令），同时安装到 `~/.claude/skills`。
+
+常用可选参数与环境变量：
+
+```sh
+# 指定版本或安装目录
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.1 --bin-dir "$HOME/bin"
+
+# 跳过 Skills 安装或不修改 Shell PATH 配置
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --skip-skills --no-modify-path
+
+# 自定义 Skills 目标目录（可多次传 --skills-dir）
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --skills-dir "$HOME/.agents/skills" --skills-dir "$HOME/.claude/skills"
+```
+
+安装完成后重新打开终端（或 `source` 脚本提示的配置文件），运行 `dodo .` 即可在当前目录启动工作台。
+
+### Windows 预编译包
+
+从 [GitHub Releases](https://github.com/Sunmedalia/dodo/releases/latest) 下载 `dodo_<version>_windows_amd64.zip`，解压后将 `dodo.exe` 所在目录加入系统 `PATH`。
+
+### 从源码构建
+
 需要 **Go 1.26.2+**：
 
 ```sh
@@ -49,11 +82,12 @@ make build
 
 | 能力 | 说明 |
 |---|---|
-| **三层工作台** | **Workspace → Tab → Pane**：左侧 Workspace 列表（`Ctrl+B` 折叠），每个 Workspace 内多个 Tab，Tab 内 Agent 主区搭配副面板；底层保留完整 BSP 分屏 |
+| **三层工作台与拖拽分屏** | **Workspace → Tab → Pane**：左侧支持 **Spaces / Agents** 双视图侧栏（`Ctrl+B` 折叠）与跨工作区 **Jump to Agent**；支持鼠标拖拽面板与 Tab 实时预览停靠/分屏，底层保留完整 BSP 布局 |
 | **隐藏保活** | 再按一次面板快捷键只是**隐藏**：终端进程、滚动与选中状态全部保留，再按原位恢复；只有 `Alt+W` 或面板 `×` 才真正关闭 |
 | **统一快捷键** | Modal → 全局 `Alt+…` → 面板局部键三层路由，所有面板零冲突；`Ctrl+Space` 作为 tmux 风格前缀兜底 |
-| **内置 `dodo` Agent** | 纯 Go Agent Harness，支持 Anthropic / OpenAI / Gemini / DeepSeek / Ollama，内联权限审批、`@file` 与 `/cmd` 补全、检查点回滚 |
-| **外部 CLI Agent 桥接** | 在 PTY 终端中运行 Claude Code、Codex、Gemini CLI 等，通过 `dodo hook` 实时同步状态、权限提醒与 Inbox 协作 |
+| **内置 `dodo` Agent** | 纯 Go Agent Harness，支持 Anthropic / OpenAI / Gemini / DeepSeek / Ollama，内联权限审批、`@file` 与 `/cmd` 补全、检查点回滚、多轮工具调用实时进度与 `CTX`/`CACHE` 状态栏 |
+| **外部 CLI 桥接与 Inbox** | 在 PTY 终端中运行 Claude Code、Codex、Gemini CLI、Cursor、AGY、Pi、OpenCode 等，通过 `dodo hook` 与 `dodo inbox` 实时同步状态、隔离投递、权限提醒与跨 Harness 协作 |
+| **多 Agent 任务编排** | `dodo run` / `task` / `worker` / `gate` / `workflow` 支持持久化 Run、任务 DAG 依赖、决策门、Worktree 集成以及定时/CI 触发工作流 |
 | **多文件 Diff 审阅** | 逐 Hunk（`a`/`r`）或逐文件（`A`/`R`）接受或拒绝改动，支持 Unified 与 Side-by-Side（`v`） |
 | **只读代码预览** | 轻量语法高亮，`v` 选行后按 `Enter` 或 `@` 即可把 `@path:L1-L2` 插入 Agent 输入框 |
 | **Git Worktree 隔离** | `Alt+N` 一键创建共享目录或独立 Worktree 的 Workspace，分支、终端与 Diff 基线完全隔离 |
@@ -121,7 +155,18 @@ dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 
 ## 多 Agent 编排
 
-运行 `dodo mux start .`，再用 `dodo worker start --agent codex --task "检查最近一次提交" --json` 派遣独立 Worker。按 Ctrl+K 搜索 Tasks 查看进度、处理决策或跳转到终端。参见[编排指南](docs/orchestration.md)和[并行审阅示例](.dodo/workflows/review.yaml)。
+运行 `dodo mux start .`，再用 `dodo worker start --agent codex --task "检查最近一次提交" --json` 派遣独立 Worker。按 `Ctrl+K` 搜索 **Tasks** 查看进度、处理决策或跳转到终端。参见[编排指南](docs/orchestration.md)和[并行审阅示例](.dodo/workflows/review.yaml)。
+
+## Agent Skills
+
+仓库内置 4 个协作 Skill（位于 [`.agents/skills/`](.agents/skills/)），使用一键脚本安装后会自动同步到 `~/.agents/skills`（并在检测到 Claude Code 时同步到 `~/.claude/skills`），可供内置 `dodo` Agent 以及 Claude Code、Codex、Gemini CLI、AGY、Pi、OpenCode 直接调用：
+
+| Skill | 用途 |
+|---|---|
+| [`dodo-mux`](.agents/skills/dodo-mux/SKILL.md) | 通过 `dodo mux` 控制守护进程、PTY 分屏、Worktree、事件流与交互式 CLI |
+| [`dodo-hooks`](.agents/skills/dodo-hooks/SKILL.md) | 通过 `dodo hook` 安装、校验与管理外部 Agent 生命周期 Hook |
+| [`dodo-inbox`](.agents/skills/dodo-inbox/SKILL.md) | 通过 `dodo inbox` 在多 Agent / 多 Pane 间异步收发消息与交接任务 |
+| [`dodo-orchestration`](.agents/skills/dodo-orchestration/SKILL.md) | 通过 `dodo run` / `task` / `worker` / `gate` / `workflow` 编排与回报任务 |
 
 ## `dodo mux`
 
