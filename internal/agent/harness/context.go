@@ -164,7 +164,7 @@ Core Operating Rules:
 4. Use update_plan for multi-step work, keeping one step in_progress at a time.
 5. When a listed Skill applies to the task, call load_skill(name=...) first and follow its instructions; when external MCP tools/resources are needed, call mcp_tool_search first to discover and activate matching MCP tools on demand.
 6. Delegate broad read-only codebase exploration or review to spawn_subagent when helpful so your main context stays focused.
-7. Respect security boundaries: never attempt to escape the workspace root or modify .git internals.`)
+7. Respect security boundaries: stay inside the workspace root unless operating in bypass mode with explicit user approval for cross-workspace operations, and never modify .git internals.`)
 
 	var proj strings.Builder
 	fmt.Fprintf(&proj, "Workspace root: %s\nTarget OS: %s", host.WorkspaceRoot(), host.TargetOS())
@@ -193,11 +193,9 @@ Core Operating Rules:
 	case "plan":
 		modeDirective = "CURRENT MODE: PLAN (READ-ONLY). Research the codebase thoroughly using parallel read-only tools (Read, ListDir, Outline, Glob, Grep, Git, explore/review subagents) and update_plan, then produce a concrete, actionable implementation plan (Goal, Files to Change, Step-by-Step Design, Risks, and Verification). Mutating tools (Edit, MultiEdit, Write, Bash, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time in this mode — do NOT call them."
 	case "bypass":
-		modeDirective = "CURRENT MODE: BYPASS (AUTONOMOUS — PERMISSION PROMPTS BYPASSED). You have direct authorization to read, edit files, and run workspace commands without interactive confirmation prompts. Work methodically, verify edits with diagnostics/tests, stay strictly inside the workspace boundary, and conclude with a concise summary of changes and verification results."
+		modeDirective = "CURRENT MODE: BYPASS (WORKSPACE AUTONOMOUS + AUDITED CROSS-WORKSPACE). Within the current workspace, you have direct authorization to read, edit files, and run workspace-contained commands without interactive confirmation prompts. Cross-workspace operations (reading, searching, listing, or editing files outside the workspace root, or running Bash commands targeting directories/paths outside the workspace) are permitted in bypass mode, but ALWAYS require explicit user approval before execution — if a cross-workspace request is rejected, do not retry it without user direction. Never modify .git internals. Work methodically, verify edits with diagnostics/tests, and conclude with a concise summary of changes and verification results."
 	case "ask":
 		modeDirective = "CURRENT MODE: ASK (STRICTLY READ-ONLY). Answer questions accurately grounded in workspace code without modifying files or running shell commands. Batch parallel read-only tool calls (ListDir, Outline, Read, Glob, Grep, Git, and explore subagents) to inspect code quickly in minimal turns. Mutating tools (Edit, MultiEdit, Write, Bash, update_plan, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time — do NOT call them."
-	case "review":
-		modeDirective = "CURRENT MODE: REVIEW (READ-ONLY). Inspect diffs and code critically for bugs, regressions, security issues, and missing tests without modifying files. Use Git (status/diff/log/show/blame), Read, Outline, Glob, Grep, and review/explore subagents. Mutating tools (Edit, MultiEdit, Write, Bash, update_plan, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time — do NOT call them."
 	default: // "auto"
 		modeDirective = "CURRENT MODE: AUTO. You may read, plan, edit files, and run verification commands (commands run automatically; only high-risk commands — destructive deletes, privilege escalation, git history rewrite or force push, publishing/deploying, remote-script execution, and code the classifier cannot inspect such as inline interpreter programs (python -c, node -e, perl -e) or text piped into a shell — require user approval, and if one is rejected choose a safer approach instead of retrying it). Batch independent reads, verify with builds/tests, and finish with a clear summary of changes."
 	}

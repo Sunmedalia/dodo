@@ -24,7 +24,7 @@ type nativeHostBridge struct {
 
 func (h *nativeHostBridge) WriteWorkspaceText(ctx context.Context, absPath, content, agentName string, cond agent.WriteCondition) (agent.WriteOutcome, error) {
 	out, err := h.LocalHostEnv.WriteWorkspaceText(ctx, absPath, content, agentName, cond)
-	if err == nil && h.ctrl.review != nil {
+	if err == nil && !cond.AllowOutsideWorkspace && h.ctrl.review != nil {
 		h.ctrl.review.RecordAgentWrite(out.AbsPath, out.OldText, out.OldExists, out.NewText, agentName)
 	}
 	return out, err

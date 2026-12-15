@@ -91,7 +91,7 @@ func TestModeSwitchPreservesToolPrefixAndBlocksWrites(t *testing.T) {
 	if _, err := sess.Prompt(context.Background(), "hello in auto", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := sess.SetMode("review"); err != nil {
+	if err := sess.SetMode("ask"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sess.Prompt(context.Background(), "review changes", nil, nil); err != nil {
@@ -102,10 +102,10 @@ func TestModeSwitchPreservesToolPrefixAndBlocksWrites(t *testing.T) {
 		t.Fatalf("expected 3 requests, got %d", len(prov.reqs))
 	}
 	if !reflect.DeepEqual(prov.reqs[0].Tools, prov.reqs[1].Tools) {
-		t.Fatalf("req.Tools changed across auto->review mode switch (cache bust!): len %d vs %d", len(prov.reqs[0].Tools), len(prov.reqs[1].Tools))
+		t.Fatalf("req.Tools changed across auto->ask mode switch (cache bust!): len %d vs %d", len(prov.reqs[0].Tools), len(prov.reqs[1].Tools))
 	}
 	if _, err := os.Stat(filepath.Join(ws, "hack.txt")); !os.IsNotExist(err) {
-		t.Fatalf("Write tool must not modify disk in review mode")
+		t.Fatalf("Write tool must not modify disk in ask mode")
 	}
 }
 
@@ -333,7 +333,7 @@ func TestSkillAllowedReadRootsExcludesWorkspaceSymlinks(t *testing.T) {
 	readIn, _ := json.Marshal(map[string]any{"file_path": secretFile})
 	readOut := (tools.ReadTool{}).Execute(context.Background(), &tools.ExecContext{
 		Host:             host,
-		Mode:             "review",
+		Mode:             "ask",
 		AllowedReadRoots: roots,
 	}, readIn)
 	if !readOut.IsError || strings.Contains(readOut.Text, "TOP_SECRET_DATA") {

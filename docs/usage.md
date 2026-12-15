@@ -122,7 +122,7 @@ Diff 正文不足 76 列时自动使用统一视图。宽度达到 40 列即可�
 | `Enter` | 发送；dodo 执行中时作为引导（Steer）调整当前任务 |
 | `Ctrl+G` | dodo 执行中时将消息排入队列，在当前任务结束后继续执行 |
 | `Alt+Enter` / `Shift+Enter` / `Ctrl+J` | 换行 |
-| `Tab` | 切换模式：`auto` → `plan` → `ask` → `review` |
+| `Tab` | 切换模式：`auto` → `plan` → `ask` → `bypass` |
 | `/` | 弹出 slash 命令补全；`@` 弹出文件补全（支持 `@path:L10-L30` 与带空格路径 `@"my file.go":L12`）。补全弹窗中 `↑/↓` 选择，`Tab` / `Enter` 确认，`Esc` 关闭 |
 | `↑` / `↓` | 多行输入时在行间移动光标；位于首/末行时浏览输入历史 |
 | `Ctrl+O` | 一键展开 / 折叠最近一条思考链（无思考块时回退到最近工具项） |
@@ -243,9 +243,9 @@ Diff 审阅基线绑定到当时的 checkout（HEAD 与分支）。如果在终�
 | `auto` | 默认。读取、修改文件，普通命令（构建、测试、安装依赖、一般文件操作等）直接执行；只有高危命令需要审批（见下文） |
 | `plan` | 只读调研，输出结构化的实施计划 |
 | `ask` | 严格只读的问答，不改文件也不执行命令 |
-| `review` | 代码审阅 |
+| `bypass` | 工作区内自动放行读写与命令；支持跨工作区文件读写与命令执行，但所有跨工作区操作必须经过人工审核确认（仅允许单次放行） |
 
-输入框中按 `Tab` 循环切换，也可以用 `/mode <name>` 直接设置。配置中还可以把 `nativeAgent.defaultMode` 设为 `bypass`（跳过审批），请谨慎使用。
+输入框中按 `Tab` 循环切换，也可以用 `/mode <name>` 或 `/bypass` 直接设置。配置中也可以通过 `nativeAgent.defaultMode` 指定默认模式。
 
 **auto 模式下需要审批的高危命令**：`sudo` / `su` 等提权；`rm -rf`、删除或覆盖工作区外（根目录、`~`、`/etc`、`/usr` 等系统目录、`..`）的路径；`git push --force`（普通 `git push` 直接执行）、`git reset --hard`、`git rebase`、`git commit --amend`、`git clean -f`、丢弃工作区改动等；`npm/cargo/twine publish`、`gh release/repo delete/pr merge`；`docker system prune/rm -f/push`、`kubectl delete/apply`、`helm`、`terraform apply/destroy`、云资源删除；`DROP TABLE` 等破坏性 SQL；关机重启、`killall`、停用系统服务；`curl … | sh` 或 `bash <(curl …)` 等远程脚本执行；重定向写入工作区外的路径（`/dev/null` 除外）。无法静态判定实际执行内容的写法也按高危处理：命令名来自变量或命令替换（`$CMD …`）、把程序文本管道或重定向给裸解释器（`base64 -d | sh`、`python3 <<EOF`）、命令行内联的解释器代码（`python3 -c`、`node -e`、`perl -pe`、`ruby -e`、`php -r` 等，包括经 `uv run` / `npx` 等转发，以及 `python3.13`、`pythonw`、`py -3.13`、`ruby3.3`、`php8.3` 等带版本号或替代实现的解释器）、会执行命令的 awk（`system()`、管道到命令）与 sed（`e` 命令 / `s///e`）；运行工作区内的脚本或模块（如 `python3 scripts/x.py`、`python3 -m pytest`）不受影响。`bash -c "…"` / `eval "…"` 会解析内层命令后再判定，多行命令会按语句逐条检查，`\` 续行按 shell 规则拼接后再判定。高危命令只能“允许一次”，不提供“总是允许”。如需恢复“普通命令也要审批”的严格策略，设置 `nativeAgent.requireCommandPermission: true`。
 

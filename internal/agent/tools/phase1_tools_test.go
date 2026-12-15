@@ -38,18 +38,18 @@ func TestStableSpecsAndModeReadOnlyGuards(t *testing.T) {
 	if !hasEdit || !hasGit || !hasSearch {
 		t.Fatalf("StableSpecs missing expected tools: edit=%v git=%v mcp_tool_search=%v", hasEdit, hasGit, hasSearch)
 	}
-	// update_plan is allowed in plan mode, but blocked in ask/review.
+	// update_plan is allowed in plan mode, but blocked in ask.
 	up, _ := reg.Get("update_plan")
-	if !AllowedInMode(up, "plan", true) || AllowedInMode(up, "ask", true) || AllowedInMode(up, "review", true) {
+	if !AllowedInMode(up, "plan", true) || AllowedInMode(up, "ask", true) {
 		t.Fatalf("update_plan mode policy mismatch")
 	}
-	// Inbox action=send must be blocked in review mode, while list stays allowed.
+	// Inbox action=send must be blocked in ask mode, while list stays allowed.
 	root := t.TempDir()
 	host := agent.NewLocalHostEnv(root, false, false)
-	ec := &ExecContext{Host: host, Mode: "review"}
+	ec := &ExecContext{Host: host, Mode: "ask"}
 	sendOut := (InboxTool{}).Execute(context.Background(), ec, json.RawMessage(`{"action":"send","to":"human","message":"hi"}`))
 	if !sendOut.IsError || sendOut.Metadata["permissionDenied"] != true {
-		t.Fatalf("expected Inbox send denied in review mode, got: %+v", sendOut)
+		t.Fatalf("expected Inbox send denied in ask mode, got: %+v", sendOut)
 	}
 }
 
@@ -236,12 +236,12 @@ func TestGitReadOnlyToolActionsAndSecurity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	host := agent.NewLocalHostEnv(repo, true, false) // read-only host (like review mode)
-	ec := &ExecContext{Host: host, Mode: "review", SensitiveFilePolicy: "block"}
+	host := agent.NewLocalHostEnv(repo, true, false) // read-only host (like ask mode)
+	ec := &ExecContext{Host: host, Mode: "ask", SensitiveFilePolicy: "block"}
 	gt := GitTool{}
 
-	if !AllowedInMode(gt, "review", false) || !AllowedInMode(gt, "ask", false) || !AllowedInMode(gt, "plan", false) {
-		t.Fatal("Git tool must be allowed in review/ask/plan modes")
+	if !AllowedInMode(gt, "ask", false) || !AllowedInMode(gt, "plan", false) {
+		t.Fatal("Git tool must be allowed in ask/plan modes")
 	}
 
 	stOut := gt.Execute(context.Background(), ec, json.RawMessage(`{"action":"status"}`))
@@ -337,7 +337,7 @@ func TestGitSensitiveFilePolicyBypassDefenses(t *testing.T) {
 	mustWrite("dir with space/.env", "SPACE_SECRET=UNSTAGED_SPACE_LEAK\n")
 
 	host := agent.NewLocalHostEnv(repo, true, false)
-	ec := &ExecContext{Host: host, Mode: "review", SensitiveFilePolicy: "block"}
+	ec := &ExecContext{Host: host, Mode: "ask", SensitiveFilePolicy: "block"}
 	gt := GitTool{}
 
 	// 1. Blob syntax via `:` must be rejected in show and diff.

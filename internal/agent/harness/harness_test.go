@@ -414,7 +414,7 @@ func TestSubagentVerifyRejectedOutsideCodeModeOrReadOnly(t *testing.T) {
 	root := t.TempDir()
 	prov := &scriptedProvider{id: "mock"}
 	sess := newTestSession(t, agent.NewLocalHostEnv(root, false, true), prov, config.DefaultNativeAgentConfig(), nil)
-	for _, mode := range []string{"ask", "plan", "review"} {
+	for _, mode := range []string{"ask", "plan"} {
 		if _, err := sess.runSubagent(context.Background(), mode, tools.SubagentRequest{Role: "verify", Prompt: "run tests"}); err == nil {
 			t.Fatalf("verify subagent must be rejected in %s mode", mode)
 		}

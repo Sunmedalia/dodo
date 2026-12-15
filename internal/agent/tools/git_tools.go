@@ -13,14 +13,14 @@ import (
 )
 
 // GitTool provides strictly read-only Git repository inspection across all modes
-// (including review, plan, and ask where Bash is disabled).
+// (including plan and ask where Bash is disabled).
 type GitTool struct{}
 
 func (GitTool) Name() string   { return "Git" }
 func (GitTool) Kind() string   { return "read" }
 func (GitTool) ReadOnly() bool { return true }
 func (GitTool) Description() string {
-	return "Read-only Git repository inspection (status, diff, log, show, blame, branches). Safe to use in review, plan, and ask modes without Bash."
+	return "Read-only Git repository inspection (status, diff, log, show, blame, branches). Safe to use in plan and ask modes without Bash."
 }
 
 func (GitTool) Schema() json.RawMessage {

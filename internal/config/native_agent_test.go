@@ -373,8 +373,11 @@ func TestNativeAgentModesContextWindowAndAutoCompactConfig(t *testing.T) {
 	if !IsWritableMode("auto") || !IsWritableMode("bypass") || !IsWritableMode("code") {
 		t.Fatalf("expected auto, bypass, and legacy code to be writable")
 	}
-	if IsWritableMode("plan") || IsWritableMode("ask") || IsWritableMode("review") {
-		t.Fatalf("expected plan/ask/review to be non-writable")
+	if IsWritableMode("plan") || IsWritableMode("ask") {
+		t.Fatalf("expected plan/ask to be non-writable")
+	}
+	if _, ok := NormalizeAgentMode("review"); ok {
+		t.Fatalf("review mode must no longer be accepted")
 	}
 
 	// Invalid context window rejected.

@@ -180,7 +180,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 		if calls[idx].ToolName == "spawn_subagent" && cfgSnap.MaxCostUSDPerTurn > 0 {
 			return false
 		}
-		return isParallelSafeToolCall(s.registry, calls[idx], errMsg)
+		return isParallelSafeToolCall(s.registry, calls[idx], errMsg, s.host.WorkspaceRoot(), bypass)
 	}, func(idx int) {
 		if ctx.Err() != nil {
 			outputs[idx] = tools.ToolOutput{IsError: true, Text: "cancelled"}
@@ -281,7 +281,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 // with adjacent read-only calls in the same LLM turn. In addition to tools
 // declaring ReadOnly()==true, low-risk read-only Bash invocations (which
 // never mutate files or trigger interactive permission prompts) are eligible.
-func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr string) bool {
+func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, workspaceRoot string, bypass bool) bool {
 	if argErr != "" {
 		return true
 	}
@@ -300,15 +300,42 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr st
 		return json.Unmarshal(call.Input, &req) == nil && (req.Role == "" || req.Role == "explore" || req.Role == "review")
 	}
 	if t.ReadOnly() {
+		// In bypass mode, cross-workspace reads/searches trigger interactive approval
+		// prompts; keep those serial so approval dialogs don't race.
+		if bypass {
+			var pathIn struct {
+				FilePath string `json:"file_path"`
+				Path     string `json:"path"`
+			}
+			if json.Unmarshal(call.Input, &pathIn) == nil {
+				p := strings.TrimSpace(pathIn.FilePath)
+				if p == "" {
+					p = strings.TrimSpace(pathIn.Path)
+				}
+				if p != "" && acp.IsPathOutsideWorkspace(p, workspaceRoot) {
+					return false
+				}
+			}
+		}
 		return true
 	}
 	if call.ToolName == "Bash" {
 		var in struct {
 			Command string `json:"command"`
+			CWD     string `json:"cwd"`
 		}
 		if json.Unmarshal(call.Input, &in) == nil && strings.TrimSpace(in.Command) != "" {
+			if strings.TrimSpace(in.CWD) != "" {
+				return false
+			}
 			risk, _ := tools.ClassifyCommandRisk(in.Command)
-			return risk == tools.RiskLow
+			if risk != tools.RiskLow {
+				return false
+			}
+			if outside, _ := acp.DetectCrossWorkspaceCommand(in.Command, workspaceRoot); outside {
+				return false
+			}
+			return true
 		}
 	}
 	return false

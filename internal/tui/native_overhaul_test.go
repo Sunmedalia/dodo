@@ -434,8 +434,8 @@ func TestConfigPaneHierarchicalNavigationEscBackAndBypassMode(t *testing.T) {
 	if len(cv.stack) != 2 || cv.current().kind != configPageMode {
 		t.Fatalf("expected stack depth 2 on Mode page, got %+v", cv.stack)
 	}
-	// Navigate to "bypass" (5th item, index 4) and press Enter.
-	cv.current().selected = 4
+	// Navigate to "bypass" (4th item, index 3) and press Enter.
+	cv.current().selected = 3
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil || !strings.Contains(string(raw), `"defaultMode": "bypass"`) {

@@ -54,7 +54,7 @@ type SubagentRequest struct {
 // ExecContext provides host services and harness callbacks to a tool execution.
 type ExecContext struct {
 	Host                     agent.HostEnv
-	Mode                     string // "auto" | "plan" | "bypass" | "ask" | "review" (legacy "code" -> "auto")
+	Mode                     string // "auto" | "plan" | "bypass" | "ask" (legacy "code" -> "auto")
 	AgentName                string
 	ScratchDir               string
 	AllowedReadRoots         []string     // read-only roots outside workspace (e.g. bundled skill scripts/references)
@@ -249,7 +249,7 @@ func (r *Registry) Names() []string {
 }
 
 // StableSpecs returns the mode-invariant tool schema list for the primary
-// harness loop so switching between auto/plan/ask/review/bypass never mutates
+// harness loop so switching between auto/plan/ask/bypass never mutates
 // the leading req.Tools array and never invalidates the provider KV prompt cache.
 // Deferred tools (e.g. asynchronously connected MCP tools) are omitted until
 // explicitly promoted via ActivateDeferred, at which point they are appended in
@@ -300,7 +300,7 @@ func (r *Registry) StableSpecs(allowSubagent bool) []llm.ToolSpec {
 }
 
 // SpecsForMode returns tool schemas allowed in mode ("auto", "plan", "bypass",
-// "ask", "review"; legacy "code" maps to "auto"). Built-in tools retain their
+// "ask"; legacy "code" maps to "auto"). Built-in tools retain their
 // canonical order while dynamically registered MCP tools are sorted alphabetically
 // so concurrent MCP connects/reconnects never churn the prompt cache prefix.
 func (r *Registry) SpecsForMode(mode string, allowSubagent bool) []llm.ToolSpec {
@@ -341,7 +341,7 @@ func AllowedInMode(t Tool, mode string, allowSubagent bool) bool {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "plan":
 		return t.ReadOnly() || t.Name() == "update_plan"
-	case "ask", "review":
+	case "ask":
 		return t.ReadOnly()
 	default: // "auto", "bypass", legacy "code"
 		return true

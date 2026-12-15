@@ -112,7 +112,7 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		mode = "ask"
 		rolePrompt = "You are an isolated EXPLORE subagent. Inspect the codebase thoroughly using read-only tools and return a concise, factual report citing exact file paths, line numbers, and symbol names."
 	case "review":
-		mode = "review"
+		mode = "ask"
 		rolePrompt = "You are an isolated CODE REVIEW subagent. Audit recent changes and relevant files critically for bugs, race conditions, edge cases, and missing tests. Report concrete actionable findings with file:line citations."
 	case "verify":
 		mode = "auto"
@@ -321,7 +321,7 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		}
 		outputs := make([]tools.ToolOutput, len(pendingCalls))
 		runParallelSafeBatches(ctx, len(pendingCalls), func(ci int) bool {
-			return isParallelSafeToolCall(subReg, pendingCalls[ci], argErrs[ci])
+			return isParallelSafeToolCall(subReg, pendingCalls[ci], argErrs[ci], s.host.WorkspaceRoot(), bypass)
 		}, func(ci int) {
 			call := pendingCalls[ci]
 			t, ok := subReg.Get(call.ToolName)

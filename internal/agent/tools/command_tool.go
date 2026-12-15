@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -36,15 +37,16 @@ func (BashTool) Name() string   { return "Bash" }
 func (BashTool) Kind() string   { return "execute" }
 func (BashTool) ReadOnly() bool { return false }
 func (BashTool) Description() string {
-	return "Run a shell command in the workspace root (use `cd dir && ...` for other directories). Long output is head/tail truncated with the full text saved to a file you can Read."
+	return "Run a shell command in the workspace root (or an optional cwd; paths outside the workspace require bypass mode and explicit user approval). Long output is head/tail truncated with the full text saved to a file you can Read."
 }
 func (BashTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"Timeout in ms (default 120000, max 600000)"}},"required":["command"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Optional working directory (default workspace root; outside-workspace cwd requires bypass mode and user approval)"},"timeout":{"type":"integer","description":"Timeout in ms (default 120000, max 600000)"}},"required":["command"]}`)
 }
 
 func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
 	var in struct {
 		Command   string `json:"command"`
+		CWD       string `json:"cwd"`
 		TimeoutMs int    `json:"timeout"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil || strings.TrimSpace(in.Command) == "" {
@@ -53,36 +55,81 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	if ec.Host.ReadOnly() {
 		return ToolOutput{IsError: true, Title: "Run: " + in.Command, Text: "Bash is unavailable: the workspace is read-only (untrusted). Ask the user to trust the folder first."}
 	}
-	cwd := ec.Host.WorkspaceRoot()
-	risk, reason := ClassifyCommandRisk(in.Command)
-	// Read-only modes (ask, plan, review) strictly forbid shell execution so PathGuard
+	// Read-only modes (ask, plan) strictly forbid shell execution so PathGuard
 	// and SensitiveFilePolicy cannot be bypassed via shell arguments or side effects.
-	if m := strings.ToLower(strings.TrimSpace(ec.Mode)); m == "ask" || m == "plan" || m == "review" {
+	if m := strings.ToLower(strings.TrimSpace(ec.Mode)); m == "ask" || m == "plan" {
 		return ToolOutput{
 			IsError: true,
 			Title:   "Blocked in " + m + " mode: " + in.Command,
 			Text:    fmt.Sprintf("Bash is disabled in %s mode (strictly read-only). Use ListDir, Outline, Read, Glob, Grep or spawn_subagent, or switch to Auto mode (/auto).", m),
 		}
 	}
-	// Bypass mode skips interactive confirmation prompts (workspace read-only and
-	// PathGuard boundaries above still apply). In auto mode, low- and medium-risk
-	// commands (reads, builds, tests, ordinary workspace edits) run directly; only
-	// high-risk commands (destructive, privilege escalation, history rewrite,
-	// publishing, remote-script execution) prompt. Setting
+	cwd := ec.Host.WorkspaceRoot()
+	cwdOutside := false
+	if strings.TrimSpace(in.CWD) != "" {
+		resolvedCWD, err := ec.Host.PathGuard().ResolveDir(ctx, in.CWD)
+		if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+			extCWD, isOut, extErr := ec.Host.PathGuard().ResolveDirExternal(ctx, in.CWD)
+			if extErr == nil {
+				resolvedCWD = extCWD
+				cwdOutside = isOut
+				err = nil
+			}
+		}
+		if err != nil {
+			return ToolOutput{
+				IsError: true,
+				Title:   "Bash cwd denied: " + in.CWD,
+				Text:    fmt.Sprintf("Bash cwd denied: %v", err),
+			}
+		}
+		cwd = resolvedCWD
+	}
+
+	risk, reason := ClassifyCommandRisk(in.Command)
+	cmdOutside, xwsReason := acp.DetectCrossWorkspaceCommand(in.Command, ec.Host.WorkspaceRoot())
+	isCrossWorkspace := cwdOutside || cmdOutside
+	if cwdOutside {
+		if xwsReason == "" {
+			xwsReason = "working directory outside workspace: " + cwd
+		} else {
+			xwsReason = fmt.Sprintf("working directory outside workspace (%s); %s", cwd, xwsReason)
+		}
+	}
+
+	// Bypass mode skips interactive confirmation prompts ONLY for commands
+	// contained inside the workspace. Any cross-workspace command MUST ALWAYS
+	// undergo explicit user command approval (even in bypass mode).
+	// In auto mode, low- and medium-risk workspace commands run directly;
+	// high-risk commands and cross-workspace commands always prompt. Setting
 	// nativeAgent.requireCommandPermission=true also gates medium-risk commands.
-	needsPrompt := !ec.BypassPermissions && (risk == RiskHigh || (ec.RequireCommandPermission && risk != RiskLow))
+	needsPrompt := isCrossWorkspace || (!ec.BypassPermissions && (risk == RiskHigh || (ec.RequireCommandPermission && risk != RiskLow)))
 	if needsPrompt {
-		rawIn, _ := json.Marshal(map[string]any{
+		promptRisk := risk.String()
+		promptReason := reason
+		rawPayload := map[string]any{
 			"command": in.Command,
 			"cwd":     cwd,
-			"risk":    risk.String(),
-			"reason":  reason,
-		})
+			"risk":    promptRisk,
+			"reason":  promptReason,
+		}
+		if isCrossWorkspace {
+			rawPayload["cross_workspace"] = true
+			rawPayload["cross_workspace_reason"] = xwsReason
+			rawPayload["risk"] = RiskHigh.String()
+			if promptReason == "" {
+				rawPayload["reason"] = "cross-workspace: " + xwsReason
+			} else {
+				rawPayload["reason"] = promptReason + "; cross-workspace: " + xwsReason
+			}
+		}
+		rawIn, _ := json.Marshal(rawPayload)
 		opts := []acp.PermissionOption{
 			{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
 		}
-		// High-risk commands never allow persistent allow_always to avoid blind destructive execution.
-		if risk != RiskHigh {
+		// High-risk and cross-workspace commands never allow persistent allow_always
+		// to ensure every cross-workspace or destructive command is explicitly reviewed.
+		if risk != RiskHigh && !isCrossWorkspace {
 			opts = append(opts, acp.PermissionOption{
 				OptionID: "allow_always",
 				Name:     "Allow always (this exact command)",
@@ -94,10 +141,19 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			Name:     "Reject",
 			Kind:     acp.PermissionRejectOnce,
 		})
+		toolCallID := "native-cmd-" + sanitizeTag(in.Command)
 		title := fmt.Sprintf("Run [%s]: %s", strings.ToUpper(risk.String()), in.Command)
+		if isCrossWorkspace {
+			toolCallID = "native-xws-cmd-" + sanitizeTag(in.Command)
+			if cwdOutside {
+				title = fmt.Sprintf("Cross-workspace Run [%s] (cwd=%s): %s", strings.ToUpper(risk.String()), cwd, in.Command)
+			} else {
+				title = fmt.Sprintf("Cross-workspace Run [%s]: %s", strings.ToUpper(risk.String()), in.Command)
+			}
+		}
 		perm, perr := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
 			ToolCall: acp.ToolCallSummary{
-				ToolCallID: "native-cmd-" + sanitizeTag(in.Command),
+				ToolCallID: toolCallID,
 				Title:      title,
 				Kind:       "execute",
 				RawInput:   rawIn,
@@ -105,9 +161,13 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			Options: opts,
 		})
 		if perr != nil || perm.Outcome.Outcome != acp.OutcomeSelected || strings.HasPrefix(perm.Outcome.OptionID, "reject") {
+			meta := map[string]any{"rejectedCommand": in.Command}
+			if isCrossWorkspace {
+				meta["crossWorkspace"] = true
+			}
 			return ToolOutput{
 				IsError:  true,
-				Metadata: map[string]any{"rejectedCommand": in.Command},
+				Metadata: meta,
 				Title:    "Command rejected: " + in.Command,
 				Text:     "Command execution was rejected by the user. Do not retry the same command without modifying your approach or asking the user.",
 			}
@@ -147,12 +207,13 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 
 	res, err := ec.Host.RunHostCommand(ctx, agent.CommandRequest{
-		Command:   in.Command,
-		CWD:       cwd,
-		Timeout:   timeout,
-		Sandbox:   ec.SandboxCommands,
-		OutputCap: 512 * 1024,
-		SpillDir:  ec.ScratchDir,
+		Command:               in.Command,
+		CWD:                   cwd,
+		Timeout:               timeout,
+		Sandbox:               ec.SandboxCommands && !isCrossWorkspace,
+		AllowOutsideWorkspace: isCrossWorkspace && ec.BypassPermissions,
+		OutputCap:             512 * 1024,
+		SpillDir:              ec.ScratchDir,
 	}, func(chunk []byte) {
 		if ec.OnStreamTail == nil || len(chunk) == 0 {
 			return

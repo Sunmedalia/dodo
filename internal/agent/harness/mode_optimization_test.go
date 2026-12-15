@@ -1,0 +1,106 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"dodo/internal/acp"
+	"dodo/internal/agent"
+	"dodo/internal/agent/llm"
+	"dodo/internal/config"
+)
+
+func TestReviewModeRemovedAndBypassCrossWorkspaceAudited(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	other := filepath.Join(base, "other")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	otherFile := filepath.Join(other, "ext.txt")
+	if err := os.WriteFile(otherFile, []byte("external-content\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// AvailableModes and AvailableCommands must exclude "review".
+	modes := AvailableModes("auto")
+	if len(modes.AvailableModes) != 4 {
+		t.Fatalf("expected 4 modes (auto, plan, ask, bypass), got %+v", modes.AvailableModes)
+	}
+	for _, m := range modes.AvailableModes {
+		if m.ID == "review" {
+			t.Fatalf("review mode must not appear in AvailableModes: %+v", modes.AvailableModes)
+		}
+	}
+	for _, cmd := range AvailableCommands() {
+		if cmd.Name == "review" {
+			t.Fatalf("/review slash command must not appear in AvailableCommands")
+		}
+	}
+
+	host := agent.NewLocalHostEnv(ws, false, false)
+	var permTitles []string
+	host.PermissionFn = func(_ context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+		permTitles = append(permTitles, req.ToolCall.Title)
+		return acp.SelectedPermissionResult("allow_once"), nil
+	}
+
+	readInput, _ := json.Marshal(map[string]any{"file_path": otherFile})
+	writeInput, _ := json.Marshal(map[string]any{"file_path": filepath.Join(other, "written.txt"), "content": "ok\n"})
+	bashInput, _ := json.Marshal(map[string]any{"command": "cat " + otherFile})
+
+	prov := &scriptedProvider{
+		id: "mock",
+		steps: []scriptedStep{
+			{
+				toolCalls: []llm.ContentPart{
+					{Type: "tool_use", ToolCallID: "c1", ToolName: "Read", Input: readInput},
+					{Type: "tool_use", ToolCallID: "c2", ToolName: "Write", Input: writeInput},
+					{Type: "tool_use", ToolCallID: "c3", ToolName: "Bash", Input: bashInput},
+				},
+				stopReason: "tool_use",
+			},
+			{
+				text:       "all cross-workspace operations approved and completed",
+				stopReason: "end_turn",
+			},
+		},
+	}
+
+	cfg := config.DefaultNativeAgentConfig()
+	cfg.DefaultMode = "bypass"
+	sess := newTestSession(t, host, prov, cfg, nil)
+
+	// Setting review mode must fail cleanly.
+	if err := sess.SetMode("review"); err == nil {
+		t.Fatal("SetMode(\"review\") must return an error now that review mode is removed")
+	}
+
+	// System prompt in bypass mode must describe audited cross-workspace operations.
+	secs := BuildSystemSections("bypass", host, ProjectMemory{}, "")
+	if len(secs) < 3 || !strings.Contains(secs[2].Text, "Cross-workspace") {
+		t.Fatalf("expected bypass mode directive to mention cross-workspace approval, got: %+v", secs)
+	}
+
+	stop, err := sess.Prompt(context.Background(), "inspect and update external workspace", nil, nil)
+	if err != nil || stop != "end_turn" {
+		t.Fatalf("Prompt = (%q, %v)", stop, err)
+	}
+	if len(permTitles) != 3 {
+		t.Fatalf("expected 3 approval prompts (Read, Write, Bash), got %d: %v", len(permTitles), permTitles)
+	}
+	if b, err := os.ReadFile(filepath.Join(other, "written.txt")); err != nil || string(b) != "ok\n" {
+		t.Fatalf("cross-workspace write failed: err=%v content=%q", err, string(b))
+	}
+	// Workspace checkpoints must NOT include cross-workspace writes so /rewind stays workspace-safe.
+	if cps := sess.Checkpoints(); len(cps) != 0 {
+		t.Fatalf("expected 0 workspace checkpoints for cross-workspace-only writes, got %+v", cps)
+	}
+}

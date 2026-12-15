@@ -17,7 +17,7 @@ func TestNavigationRegistry(t *testing.T) {
 		if !ok || !json.Valid(tool.Schema()) || !AllowedInMode(tool, "auto", false) {
 			t.Fatalf("invalid tool %s", name)
 		}
-		for _, mode := range []string{"ask", "plan", "review"} {
+		for _, mode := range []string{"ask", "plan"} {
 			if AllowedInMode(tool, mode, false) != (name != "MultiEdit") {
 				t.Errorf("%s in %s", name, mode)
 			}

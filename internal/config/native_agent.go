@@ -298,7 +298,7 @@ type NativeAgentConfig struct {
 	FallbackModels           []FallbackTarget             `json:"fallbackModels,omitempty"`
 	PromptCacheTTL           string                       `json:"promptCacheTTL,omitempty"`     // "" | "5m" | "1h" | "auto"
 	MCPDeferredLoading       string                       `json:"mcpDeferredLoading,omitempty"` // "" | "auto" | "always" | "never"
-	DefaultMode              string                       `json:"defaultMode,omitempty"`        // "auto" | "plan" | "bypass" | "ask" | "review" (legacy "code" -> "auto")
+	DefaultMode              string                       `json:"defaultMode,omitempty"`        // "auto" | "plan" | "bypass" | "ask" (legacy "code" -> "auto")
 	ReasoningEffort          string                       `json:"reasoningEffort,omitempty"`
 	ContextWindow            int                          `json:"contextWindow,omitempty"`
 	MaxOutputTokens          int                          `json:"maxOutputTokens,omitempty"`
@@ -333,8 +333,6 @@ func NormalizeAgentMode(mode string) (string, bool) {
 		return "bypass", true
 	case "ask":
 		return "ask", true
-	case "review":
-		return "review", true
 	default:
 		return "", false
 	}
@@ -963,7 +961,7 @@ func (c *Config) normalizeNativeAgent() error {
 	if normMode, ok := NormalizeAgentMode(na.DefaultMode); ok {
 		na.DefaultMode = normMode
 	} else {
-		return fmt.Errorf("nativeAgent.defaultMode must be auto, plan, bypass, ask, or review")
+		return fmt.Errorf("nativeAgent.defaultMode must be auto, plan, ask, or bypass")
 	}
 	if na.ContextWindow != 0 && (na.ContextWindow < 8192 || na.ContextWindow > 2000000) {
 		return fmt.Errorf("nativeAgent.contextWindow must be between 8192 and 2000000")

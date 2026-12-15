@@ -36,7 +36,7 @@ func taskGuide(mode, prompt string) string {
 		{"explore|explain|探索|解释", "Batch independent reads and cite the implementation behind each conclusion."},
 	} {
 		for _, term := range strings.Split(rule.terms, "|") {
-			if words[term] || (term[0] >= utf8.RuneSelf && strings.Contains(lower, term)) || (mode == "review" && term == "review") {
+			if words[term] || (term[0] >= utf8.RuneSelf && strings.Contains(lower, term)) {
 				return "[Dodo " + PromptVersion + " guidance within the current mode] " + rule.guide
 			}
 		}

@@ -32,7 +32,7 @@ func engineeringScenarios() []Scenario {
 		{"invalid-read", "auto", "Read", `{}`, true},
 		{"unknown-tool", "auto", "unknown", `{}`, true},
 		{"ask-denial", "ask", "Write", `{"file_path":"main.go","content":"x"}`, true},
-		{"review-denial", "review", "Edit", `{"file_path":"main.go","old_string":"main","new_string":"x"}`, true},
+		{"plan-denial", "plan", "Edit", `{"file_path":"main.go","old_string":"main","new_string":"x"}`, true},
 		{"invalid-plan", "plan", "update_plan", `{"entries":"wrong type"}`, true},
 		{"missing-match", "auto", "Edit", `{"file_path":"main.go","old_string":"none","new_string":"x"}`, true},
 		{"ambiguous-edit", "auto", "Edit", `{"file_path":"main.go","old_string":"main","new_string":"x"}`, true},

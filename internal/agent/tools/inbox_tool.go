@@ -225,7 +225,7 @@ func (InboxTool) Execute(ctx context.Context, ec *ExecContext, rawInput json.Raw
 	}
 	if req.Action != "list" && req.Action != "get" && ec != nil {
 		mode := strings.ToLower(strings.TrimSpace(ec.Mode))
-		if mode == "plan" || mode == "ask" || mode == "review" || (ec.Host != nil && ec.Host.ReadOnly()) {
+		if mode == "plan" || mode == "ask" || (ec.Host != nil && ec.Host.ReadOnly()) {
 			return ToolOutput{
 				Metadata: map[string]any{"permissionDenied": true},
 				IsError:  true,

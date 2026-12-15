@@ -27,8 +27,8 @@ type slashCmd struct {
 }
 
 var builtinSlashCmds = []slashCmd{
-	{"/mode", "Select or set mode: auto | plan | ask | review | bypass"},
-	{"/bypass", "Switch to Bypass mode (skip confirmation prompts in workspace)"},
+	{"/mode", "Select or set mode: auto | plan | ask | bypass"},
+	{"/bypass", "Switch to Bypass mode (auto in workspace; cross-workspace requires approval)"},
 	{"/effort", "Set reasoning effort (off / low / medium / high / max)"},
 	{"/thinking", "Set thinking display (stream_collapse / expanded / collapsed / hidden)"},
 	{"/settings", "Open Settings pane (general, model, safety, hooks, MCP, skills & theme)"},
