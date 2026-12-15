@@ -660,7 +660,8 @@ func TestInboxScopedMarksAndInput(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"count", "--to", "pi-1", "-w", "1"}, "2\n"},
+		{[]string{"count", "--to", "pi-1", "-w", "1"}, "1\n"},
+		{[]string{"count", "--to", "pi-1", "-w", "1", "--include-broadcasts"}, "2\n"},
 		{[]string{"ack", "--reader", "pi-1", "-w", "1", "--all"}, "Marked 2"},
 		{[]string{"count", "--to", "pi-1"}, "1\n"},
 		{[]string{"unack", "--reader", "pi-1", "1"}, "Marked 1"},
@@ -709,5 +710,83 @@ func TestInboxScopedMarksAndInput(t *testing.T) {
 	}
 	if _, ok := matchWatchEvent(ev, 1, true, "", "w1:t1:p1", "pi", "pi", "", "", false); ok {
 		t.Fatal("expected matchWatchEvent not to match sibling pane ref")
+	}
+}
+
+func TestInboxCLISupersedesBroadcastFilterAndBacktickWarning(t *testing.T) {
+	t.Setenv("DODO_WORKSPACE_ID", "")
+	file := filepath.Join(t.TempDir(), "inbox-opt.jsonl")
+	var out, errb bytes.Buffer
+	run := func(args ...string) (int, error) {
+		out.Reset()
+		errb.Reset()
+		return runInboxCLIWithGlobals(muxGlobalOpts{}, append([]string{"--inbox-file", file}, args...), muxCLIEnv{Stdout: &out, Stderr: &errb})
+	}
+
+	// Broadcast + direct message to dodo.
+	if code, err := run("send", "--from", "pi-1", "--to", "*", "--kind", "done", "Turn completed"); err != nil || code != 0 {
+		t.Fatalf("broadcast failed: %d %v", code, err)
+	}
+	if code, err := run("send", "--json", "--from", "pi-1", "--to", "dodo", "Draft with unmatched `backtick"); err != nil || code != 0 {
+		t.Fatalf("direct send failed: %d %v", code, err)
+	}
+	if !strings.Contains(errb.String(), "unmatched backtick") {
+		t.Fatalf("expected unmatched backtick warning on stderr, got %q", errb.String())
+	}
+	var firstResp daemon.MuxInboxResponse
+	if err := json.Unmarshal(out.Bytes(), &firstResp); err != nil || firstResp.Message == nil {
+		t.Fatalf("decode send failed: %v %s", err, out.String())
+	}
+	origCode := firstResp.Message.DisplayID()
+
+	// count/unread exclude broadcasts by default for named recipient "dodo".
+	if code, err := run("count", "--to", "dodo"); err != nil || code != 0 || strings.TrimSpace(out.String()) != "1" {
+		t.Fatalf("expected count --to dodo = 1, got code=%d err=%v out=%q", code, err, out.String())
+	}
+	if code, err := run("count", "--to", "dodo", "--include-broadcasts"); err != nil || code != 0 || strings.TrimSpace(out.String()) != "2" {
+		t.Fatalf("expected count --to dodo --include-broadcasts = 2, got code=%d err=%v out=%q", code, err, out.String())
+	}
+	if code, err := run("unread", "--to", "dodo"); err != nil || code != 0 || strings.Contains(out.String(), "Turn completed") || !strings.Contains(out.String(), origCode) {
+		t.Fatalf("expected unread --to dodo to exclude broadcast, got code=%d err=%v out=%q", code, err, out.String())
+	}
+	if code, err := run("list", "--to", "dodo", "--direct", "--include-broadcasts"); err == nil || code == 0 {
+		t.Fatal("expected --direct + --include-broadcasts to error")
+	}
+
+	// Supersede origCode with corrected message.
+	if code, err := run("send", "--json", "--from", "pi-1", "--to", "dodo", "--supersedes", origCode, "Corrected body"); err != nil || code != 0 {
+		t.Fatalf("supersede send failed: %d %v", code, err)
+	}
+	var supResp daemon.MuxInboxResponse
+	_ = json.Unmarshal(out.Bytes(), &supResp)
+	supCode := supResp.Message.DisplayID()
+
+	if code, err := run("unread", "--to", "dodo"); err != nil || code != 0 || strings.Contains(out.String(), "Draft with unmatched") || !strings.Contains(out.String(), "Corrected body") || !strings.Contains(out.String(), "[replaces "+origCode+"]") {
+		t.Fatalf("expected unread to collapse superseded message and show replaces tag, got %q", out.String())
+	}
+	if code, err := run("count", "--to", "dodo"); err != nil || code != 0 || strings.TrimSpace(out.String()) != "1" {
+		t.Fatalf("expected count=1 after supersede, got %q", out.String())
+	}
+	if code, err := run("list", "--to", "dodo", "--include-superseded"); err != nil || code != 0 || !strings.Contains(out.String(), origCode) || !strings.Contains(out.String(), "[superseded by "+supCode+"]") {
+		t.Fatalf("expected --include-superseded to show old message, got %q", out.String())
+	}
+	if code, err := run("get", origCode); err != nil || code != 0 || !strings.Contains(out.String(), "Superseded-By: "+supCode) {
+		t.Fatalf("expected get on superseded message to show Superseded-By, got %q", out.String())
+	}
+
+	// Inside a Dodo pane (DODO_PANE_UID / DODO_PANE_REF set), offline send preserves PaneRef
+	// and `ack` without explicit --reader auto-infers pane reader cleanly.
+	t.Setenv("DODO_PANE_UID", "pn_2e36d700")
+	t.Setenv("DODO_PANE_REF", "w1:t2:p6")
+	if code, err := run("send", "--json", "--to", "pn_2e36d700", "note from sandboxed pane"); err != nil || code != 0 {
+		t.Fatalf("pane send failed: %d %v %s", code, err, out.String())
+	}
+	var paneSendResp daemon.MuxInboxResponse
+	_ = json.Unmarshal(out.Bytes(), &paneSendResp)
+	if paneSendResp.Message == nil || paneSendResp.Message.PaneRef != "w1:t2:p6" {
+		t.Fatalf("expected offline send inside pane to preserve PaneRef=w1:t2:p6, got %+v", paneSendResp.Message)
+	}
+	if code, err := run("ack", paneSendResp.Message.DisplayID()); err != nil || code != 0 || !strings.Contains(out.String(), "Marked 1") {
+		t.Fatalf("expected ack without --reader inside Dodo pane to auto-infer reader, got code=%d err=%v out=%q", code, err, out.String())
 	}
 }

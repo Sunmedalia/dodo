@@ -34,7 +34,8 @@ func TestClassifyExternalHookEvent(t *testing.T) {
 		{"agent-turn-complete", "", "Done", nil, "completed", "Stop", true},
 		{"BeforeTool", "shell", "", nil, "running", "PreToolUse", false},
 		{"AfterAgent", "", "", nil, "completed", "Stop", true},
-		{"PostToolUseFailure", "Bash", "exit 1", nil, "error", "", false},
+		{"PostToolUseFailure", "Bash", "exit 1", nil, "running", "", false},
+		{"error", "", "fatal crash", nil, "error", "", false},
 		{"SessionEnd", "", "", nil, "clear", "", false},
 	}
 	for _, tc := range cases {

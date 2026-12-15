@@ -214,6 +214,7 @@ var externalHarnessSpecs = []externalHarnessSpec{
 }
 
 var claudeHookEvents = []string{
+	"SessionStart",
 	"UserPromptSubmit",
 	"PreToolUse",
 	"PostToolUse",
@@ -683,6 +684,7 @@ func inspectExternalHookWithLookPath(agentID, path string, lookPathFn func(strin
 
 	eventOrder := orderedHookEventKeys(hooksObj, id)
 	hasInvalidClaudeMatcher := false
+	missingCodexSessionMatcher := false
 	for _, ev := range eventOrder {
 		list, ok := hooksObj[ev].([]any)
 		if !ok {
@@ -693,6 +695,13 @@ func inspectExternalHookWithLookPath(agentID, path string, lookPathFn func(strin
 			if len(cmds) > 0 {
 				insp.Installed = true
 				insp.Events = appendUniqueStr(insp.Events, ev)
+				if id == "codex" && ev == "SessionStart" {
+					if m, ok := item.(map[string]any); ok && isStandaloneDodoHookEntry(m, id) {
+						if matcher, _ := m["matcher"].(string); strings.TrimSpace(matcher) == "" {
+							missingCodexSessionMatcher = true
+						}
+					}
+				}
 				for _, c := range cmds {
 					insp.Commands = appendUniqueStr(insp.Commands, c)
 					if isStandaloneDodoHookCmd(c, id) {
@@ -714,6 +723,10 @@ func inspectExternalHookWithLookPath(agentID, path string, lookPathFn func(strin
 	}
 	if hasInvalidClaudeMatcher {
 		insp.Issues = appendUniqueStr(insp.Issues, `invalid Claude matcher "*" (breaks regex matching; repair removes matcher)`)
+		insp.NeedsRepair = true
+	}
+	if missingCodexSessionMatcher {
+		insp.Issues = appendUniqueStr(insp.Issues, `Codex SessionStart hook missing matcher ".*" (repair adds matcher so startup/resume triggers fire)`)
 		insp.NeedsRepair = true
 	}
 	expected := expectedHookEvents(id)
@@ -771,6 +784,27 @@ func orderedHookEventKeys(hooksObj map[string]any, agent string) []string {
 	}
 	sort.Strings(extra)
 	return append(out, extra...)
+}
+
+func isStandaloneDodoHookEntry(m map[string]any, agent string) bool {
+	if sub, hasSub := m["hooks"].([]any); hasSub {
+		if len(sub) == 0 {
+			return false
+		}
+		for _, h := range sub {
+			hm, ok := h.(map[string]any)
+			if !ok {
+				return false
+			}
+			cmd, _ := hm["command"].(string)
+			if !isStandaloneDodoHookCmd(cmd, agent) {
+				return false
+			}
+		}
+		return true
+	}
+	cmd, _ := m["command"].(string)
+	return isStandaloneDodoHookCmd(cmd, agent)
 }
 
 func inspectHookEntryDodo(item any, agent string) (cmds []string, invalidClaudeMatcher bool) {
@@ -967,7 +1001,7 @@ func buildStandardJSONHooksMap(agent, binary string, events []string) map[string
 		// invalid; omitting matcher matches all tools cleanly.
 		if agent == "gemini" && (ev == "BeforeTool" || ev == "AfterTool") {
 			entry["matcher"] = "*"
-		} else if agent == "codex" && (ev == "PreToolUse" || ev == "PostToolUse") {
+		} else if agent == "codex" && (ev == "SessionStart" || ev == "PreToolUse" || ev == "PostToolUse") {
 			entry["matcher"] = ".*"
 		}
 		hooks[ev] = []any{entry}
@@ -1042,7 +1076,7 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 				existing = list
 			}
 			if hookListHasDodo(existing, agent) {
-				if upgraded, changed := upgradeStandardDodoHookList(existing, agent, bin); changed {
+				if upgraded, changed := upgradeStandardDodoHookListForEvent(existing, agent, ev, bin); changed {
 					hooksObj[ev] = upgraded
 					updated++
 					updatedEvents = append(updatedEvents, ev)
@@ -1059,7 +1093,7 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 			}
 			if agent == "gemini" && (ev == "BeforeTool" || ev == "AfterTool") {
 				entry["matcher"] = "*"
-			} else if agent == "codex" && (ev == "PreToolUse" || ev == "PostToolUse") {
+			} else if agent == "codex" && (ev == "SessionStart" || ev == "PreToolUse" || ev == "PostToolUse") {
 				entry["matcher"] = ".*"
 			}
 			hooksObj[ev] = append(existing, entry)
@@ -1097,6 +1131,10 @@ func installStandardJSONHookFile(path, agent, binary string, events []string, dr
 // preserving any user-added CLI flags (such as --no-inbox or --strict) as well
 // as user-defined hooks and combined shell commands.
 func upgradeStandardDodoHookList(list []any, agent, wantBinary string) ([]any, bool) {
+	return upgradeStandardDodoHookListForEvent(list, agent, "", wantBinary)
+}
+
+func upgradeStandardDodoHookListForEvent(list []any, agent, eventName, wantBinary string) ([]any, bool) {
 	changed := false
 	out := make([]any, len(list))
 	for i, item := range list {
@@ -1135,13 +1173,22 @@ func upgradeStandardDodoHookList(list []any, agent, wantBinary string) ([]any, b
 					removeBadMatcher = true
 				}
 			}
-			if subChanged || removeBadMatcher {
+			addCodexSessionMatcher := false
+			if agent == "codex" && eventName == "SessionStart" && allStandaloneDodo {
+				if matcher, _ := m["matcher"].(string); strings.TrimSpace(matcher) == "" {
+					addCodexSessionMatcher = true
+				}
+			}
+			if subChanged || removeBadMatcher || addCodexSessionMatcher {
 				cpM := cloneMap(m)
 				if subChanged {
 					cpM["hooks"] = newSub
 				}
 				if removeBadMatcher {
 					delete(cpM, "matcher")
+				}
+				if addCodexSessionMatcher {
+					cpM["matcher"] = ".*"
 				}
 				out[i] = cpM
 				changed = true
@@ -2709,10 +2756,52 @@ export default function (pi) {
     });
   });
 
+  function extractTextContent(val) {
+    if (!val) return "";
+    if (typeof val === "string") return val.trim();
+    if (Array.isArray(val)) {
+      const parts = [];
+      for (const item of val) {
+        if (typeof item === "string") parts.push(item);
+        else if (item && typeof item.text === "string" && (!item.type || item.type === "text")) parts.push(item.text);
+      }
+      return parts.join("\n").trim();
+    }
+    if (typeof val === "object") {
+      if (typeof val.text === "string") return val.text.trim();
+      if (val.content) return extractTextContent(val.content);
+    }
+    return "";
+  }
+
+  function extractLastAssistantReply(event, ctx) {
+    for (const cand of [event?.lastAssistantMessage, event?.assistantMessage, event?.message]) {
+      const text = extractTextContent(cand);
+      if (text) return text;
+    }
+    const lists = [];
+    if (Array.isArray(event?.messages)) lists.push(event.messages);
+    try {
+      const branch = ctx?.sessionManager?.getBranch?.();
+      if (Array.isArray(branch)) lists.push(branch);
+    } catch {}
+    for (const list of lists) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const entry = list[i];
+        const msg = entry?.message || entry;
+        if (msg?.role === "assistant") {
+          const text = extractTextContent(msg.content ?? msg.text);
+          if (text) return text;
+        }
+      }
+    }
+    return "";
+  }
+
   pi.on("agent_settled", async (event, ctx) => {
     emitHook({
       hook_event_name: "Stop",
-      message: event?.aborted ? "Turn aborted" : "",
+      message: event?.aborted ? "Turn aborted" : extractLastAssistantReply(event, ctx),
       cwd: ctx?.cwd || process.cwd(),
     });
   });

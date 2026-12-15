@@ -136,4 +136,28 @@ func TestInboxToolSchemaAndGeneratedIDCursors(t *testing.T) {
 	if zeroUpTo.IsError {
 		t.Fatalf("expected up_to_id \"0\" to succeed, got %+v", zeroUpTo)
 	}
+
+	// Unread list excludes broadcasts by default for agent readers; include_broadcasts=true opts in.
+	_ = tool.Execute(context.Background(), sender, json.RawMessage(`{"action":"send","to":"*","kind":"done","message":"turn broadcast"}`))
+	_ = tool.Execute(context.Background(), sender, json.RawMessage(`{"action":"send","to":"claude","message":"direct task"}`))
+	directUnread := tool.Execute(context.Background(), reader, json.RawMessage(`{"action":"list","unread_only":true}`))
+	if directUnread.IsError || !strings.Contains(directUnread.Text, "direct task") || strings.Contains(directUnread.Text, "turn broadcast") {
+		t.Fatalf("expected unread_only to exclude broadcast by default, got: %s", directUnread.Text)
+	}
+	withBcast := tool.Execute(context.Background(), reader, json.RawMessage(`{"action":"list","unread_only":true,"include_broadcasts":true}`))
+	if withBcast.IsError || !strings.Contains(withBcast.Text, "turn broadcast") || !strings.Contains(withBcast.Text, "direct task") {
+		t.Fatalf("expected include_broadcasts=true to include broadcast, got: %s", withBcast.Text)
+	}
+
+	// Supersedes replaces previous message in list by default.
+	origOut := tool.Execute(context.Background(), sender, json.RawMessage(`{"action":"send","to":"claude","message":"old typo"}`))
+	origCode := extractCode(origOut.Text)
+	supOut := tool.Execute(context.Background(), sender, json.RawMessage(`{"action":"send","to":"claude","supersedes":"`+origCode+`","message":"corrected body"}`))
+	if supOut.IsError {
+		t.Fatalf("supersedes send failed: %+v", supOut)
+	}
+	listed := tool.Execute(context.Background(), reader, json.RawMessage(`{"action":"list","unread_only":true}`))
+	if strings.Contains(listed.Text, "old typo") || !strings.Contains(listed.Text, "corrected body") {
+		t.Fatalf("expected superseded message collapsed from list, got: %s", listed.Text)
+	}
 }

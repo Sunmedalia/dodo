@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"flag"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -371,5 +372,58 @@ func TestMuxExtSubcommandFlagsDoNotPanic(t *testing.T) {
 		if err != nil && !strings.Contains(err.Error(), "help requested") {
 			t.Fatalf("argv %v returned unexpected error: %v (stderr=%s)", argv, err, errBuf.String())
 		}
+	}
+}
+
+func TestMuxSplitCmdFlagAndLsExternalAgentStateAndEventsTimeout(t *testing.T) {
+	// 1. split rejects mixing --cmd and positional command args.
+	var out, errBuf bytes.Buffer
+	code, err := muxCmdSplit(muxGlobalOpts{}, []string{"--cmd", "pi --approve", "extra"}, muxCLIEnv{Stdout: &out, Stderr: &errBuf})
+	if err == nil || code == 0 || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("expected mixed --cmd and positional args to error, got code=%d err=%v", code, err)
+	}
+
+	// 2. printPaneRow displays externalAgentState (e.g. completed/idle) instead of misleading "busy".
+	out.Reset()
+	shellIdleFalse := false
+	err = formatMuxListOutput(&out, daemon.MuxListResponse{
+		DaemonID:   "d1",
+		Root:       "/repo",
+		TotalPanes: 1,
+		Workspaces: []daemon.MuxWorkspaceInfo{{
+			ID:    1,
+			Ref:   "w1",
+			Title: "main",
+			Panes: []daemon.MuxPaneInfo{{
+				Ref:                "w1:t1:p3",
+				PaneID:             3,
+				WorkspaceID:        1,
+				TabID:              1,
+				Kind:               "terminal",
+				Title:              "pi-1",
+				Width:              80,
+				Height:             24,
+				Foreground:         "pi",
+				Idle:               &shellIdleFalse,
+				ExternalAgent:      "pi",
+				ExternalAgentState: "completed",
+				State:              "completed",
+				CWD:                "/repo",
+			}},
+		}},
+	}, "panes")
+	if err != nil {
+		t.Fatalf("formatMuxListOutput failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "completed") || strings.Contains(out.String(), "\tbusy\t") || strings.Contains(out.String(), " busy ") {
+		t.Fatalf("expected mux ls table to show completed instead of busy:\n%s", out.String())
+	}
+
+	// 3. mux wait accepts --external-state and --external-agent-ready in flag parsing (errors only on daemon resolution when none running).
+	out.Reset()
+	errBuf.Reset()
+	code, err = muxCmdWait(muxGlobalOpts{SocketPath: filepath.Join(t.TempDir(), "missing.sock")}, []string{"--external-state", "turn-end", "--timeout", "1s"}, muxCLIEnv{Stdout: &out, Stderr: &errBuf})
+	if code == 0 || err == nil || strings.Contains(err.Error(), "wait requires at least one") {
+		t.Fatalf("expected --external-state to pass wait condition validation, got code=%d err=%v", code, err)
 	}
 }

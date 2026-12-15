@@ -130,11 +130,27 @@ func muxCmdEvents(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
 	var typesCSV, timeoutStr string
+	var sinceSeq uint64
+	var replay, noFollow bool
+	var limit int
 	fs.StringVar(&typesCSV, "types", "", "comma-separated event types filter (e.g. pane.exited,agent.permission)")
-	fs.StringVar(&timeoutStr, "timeout", "", "optional stream duration before exiting (e.g. 30s)")
+	fs.StringVar(&timeoutStr, "timeout", "", "optional stream duration before exiting with code 124 (e.g. 30s)")
+	fs.Uint64Var(&sinceSeq, "since-seq", 0, "replay buffered daemon events with seq > N before streaming live events (0 replays all buffered events)")
+	fs.BoolVar(&replay, "replay", false, "replay buffered daemon events from the start of the ring buffer")
+	fs.BoolVar(&noFollow, "no-follow", false, "print matching buffered events and exit immediately without waiting for new events")
+	fs.IntVar(&limit, "limit", 0, "stop cleanly after emitting N matching events")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
+	if limit < 0 {
+		return 1, fmt.Errorf("invalid --limit %d: must be >= 0", limit)
+	}
+	sinceSeqExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "since-seq" {
+			sinceSeqExplicit = true
+		}
+	})
 	var types []string
 	for _, t := range strings.Split(typesCSV, ",") {
 		if t = strings.TrimSpace(t); t != "" {
@@ -145,8 +161,9 @@ func muxCmdEvents(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	ctx := sigCtx
 	if strings.TrimSpace(timeoutStr) != "" {
 		dur, err := parseFlexibleDuration(timeoutStr, 0)
 		if err != nil {
@@ -154,14 +171,18 @@ func muxCmdEvents(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		if dur > 0 {
 			var tCancel context.CancelFunc
-			ctx, tCancel = context.WithTimeout(ctx, dur)
+			ctx, tCancel = context.WithTimeout(sigCtx, dur)
 			defer tCancel()
 		}
 	}
 	err = daemon.Subscribe(ctx, rd.SocketPath, daemon.MuxSubscribeRequest{
-		Kind:   "events",
-		Target: strings.TrimSpace(g.Target),
-		Types:  types,
+		Kind:     "events",
+		Target:   strings.TrimSpace(g.Target),
+		Types:    types,
+		Replay:   replay || sinceSeqExplicit,
+		SinceSeq: sinceSeq,
+		NoFollow: noFollow,
+		Limit:    limit,
 	}, func(raw json.RawMessage) error {
 		if g.JSON {
 			_, werr := fmt.Fprintf(env.Stdout, "%s\n", string(raw))
@@ -174,6 +195,9 @@ func muxCmdEvents(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		ts := time.UnixMilli(ev.TimestampMs).Format("15:04:05.000")
 		var parts []string
+		if ev.Seq > 0 {
+			parts = append(parts, fmt.Sprintf("#%d", ev.Seq))
+		}
 		if ev.PaneRef != "" {
 			parts = append(parts, "pane="+ev.PaneRef)
 		} else {
@@ -196,7 +220,13 @@ func muxCmdEvents(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return werr
 	})
 	if err != nil {
+		if (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) && sigCtx.Err() == nil {
+			return muxExitTimeout, nil
+		}
 		return 1, err
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && sigCtx.Err() == nil {
+		return muxExitTimeout, nil
 	}
 	return 0, nil
 }
@@ -227,8 +257,9 @@ func muxCmdFollow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	ctx := sigCtx
 	if strings.TrimSpace(timeoutStr) != "" {
 		dur, err := parseFlexibleDuration(timeoutStr, 0)
 		if err != nil {
@@ -236,7 +267,7 @@ func muxCmdFollow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		if dur > 0 {
 			var tCancel context.CancelFunc
-			ctx, tCancel = context.WithTimeout(ctx, dur)
+			ctx, tCancel = context.WithTimeout(sigCtx, dur)
 			defer tCancel()
 		}
 	}
@@ -262,7 +293,13 @@ func muxCmdFollow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return nil
 	})
 	if err != nil {
+		if (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) && sigCtx.Err() == nil {
+			return muxExitTimeout, nil
+		}
 		return 1, err
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && sigCtx.Err() == nil {
+		return muxExitTimeout, nil
 	}
 	return 0, nil
 }

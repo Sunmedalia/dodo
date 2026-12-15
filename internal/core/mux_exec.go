@@ -21,6 +21,17 @@ import (
 // --- Send ---
 
 func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendRequest) (daemon.MuxSendResponse, error) {
+	// Validate wait parameters upfront so invalid flags never send partial input.
+	if req.WaitMatch != "" {
+		if _, err := regexp.Compile(req.WaitMatch); err != nil {
+			return daemon.MuxSendResponse{}, invalidControl("invalid match regex: " + err.Error())
+		}
+	}
+	if req.WaitExternalState != "" {
+		if _, err := parseExternalStateSpec(req.WaitExternalState); err != nil {
+			return daemon.MuxSendResponse{}, invalidControl(err.Error())
+		}
+	}
 	req.Target = m.preResolveAgentPredicate(req.Target)
 	m.mu.RLock()
 	ws, p, err := m.resolveTargetLocked(req.Target)
@@ -36,11 +47,16 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 	wsRef := ws.ScopeRef()
 	agentCtrl := p.Agent
 	var termSess *terminal.Session
+	var preExtUpdatedMs int64
 	if kind == PaneTerminal {
 		termSess = p.ActiveTerminal().ActiveSession()
+		if ext := p.ExternalAgentStatus(); ext != nil && !ext.UpdatedAt.IsZero() {
+			preExtUpdatedMs = ext.UpdatedAt.UnixMilli()
+		}
 	}
 	m.mu.RUnlock()
 
+	preEventSeq := m.events.CurrentSeq()
 	var preFeedSeq, preCmdSeq uint64
 	wasIdle := false
 	submits := false
@@ -75,7 +91,10 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 				submits = true
 				submitDelay := delay
 				if submitDelay <= 0 {
-					submitDelay = 60 * time.Millisecond
+					submitDelay = 150 * time.Millisecond
+					if len(payload) > 120 || strings.ContainsAny(payload, "\r\n") {
+						submitDelay = 250 * time.Millisecond
+					}
 				}
 				select {
 				case <-time.After(submitDelay):
@@ -124,28 +143,34 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 		WorkspaceID:  wsID,
 		Kind:         string(kind),
 		SentActions:  sent,
+		EventSeq:     preEventSeq,
 	}
 	waitTarget := paneUID
 	if waitTarget == "" {
 		waitTarget = paneRef
 	}
-	if req.WaitMatch != "" || req.WaitIdle || req.WaitPermission || req.StableMs > 0 || req.WaitExit {
+	if req.WaitMatch != "" || req.WaitIdle || req.WaitPermission || req.WaitExternalState != "" || req.StableMs > 0 || req.WaitExit {
+		afterSend := kind == PaneTerminal && submits && (wasIdle || req.WaitExternalState != "")
 		wres, err := m.muxWait(ctx, daemon.MuxWaitRequest{
-			Target:          waitTarget,
-			Match:           req.WaitMatch,
-			Idle:            req.WaitIdle,
-			Permission:      req.WaitPermission,
-			StableMs:        req.StableMs,
-			Exit:            req.WaitExit,
-			TimeoutMs:       req.TimeoutMs,
-			Capture:         req.Capture,
-			ScrollbackLines: req.ScrollbackLines,
-			LastLines:       req.LastLines,
-			JoinWrapped:     req.JoinWrapped,
-			LastCommand:     req.LastCommand,
-			AfterSend:       kind == PaneTerminal && submits && wasIdle,
-			PreFeedSeq:      preFeedSeq,
-			PreCmdSeq:       preCmdSeq,
+			Target:               waitTarget,
+			Match:                req.WaitMatch,
+			Idle:                 req.WaitIdle,
+			Permission:           req.WaitPermission,
+			ExternalState:        req.WaitExternalState,
+			PreExternalUpdatedMs: preExtUpdatedMs,
+			StableMs:             req.StableMs,
+			Exit:                 req.WaitExit,
+			TimeoutMs:            req.TimeoutMs,
+			Capture:              req.Capture,
+			ScrollbackLines:      req.ScrollbackLines,
+			LastLines:            req.LastLines,
+			JoinWrapped:          req.JoinWrapped,
+			LastCommand:          req.LastCommand,
+			AfterSend:            afterSend,
+			PreFeedSeq:           preFeedSeq,
+			PreCmdSeq:            preCmdSeq,
+			PreEventSeq:          preEventSeq,
+			HasPreEventSeq:       true,
 		})
 		if err != nil {
 			return res, err
@@ -171,6 +196,44 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 
 // --- Event-Driven Wait ---
 
+func parseExternalStateSpec(spec string) (map[string]bool, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil, nil
+	}
+	want := make(map[string]bool)
+	parts := strings.FieldsFunc(spec, func(r rune) bool {
+		return r == ',' || r == '|'
+	})
+	for _, raw := range parts {
+		tok := strings.ToLower(strings.TrimSpace(raw))
+		if tok == "" {
+			continue
+		}
+		switch tok {
+		case "idle":
+			want["idle"] = true
+		case "completed":
+			want["completed"] = true
+		case "turn-end", "turn_end", "done", "ready":
+			want["idle"] = true
+			want["completed"] = true
+		case "running":
+			want["running"] = true
+		case "permission", "blocked":
+			want["permission"] = true
+		case "error":
+			want["error"] = true
+		default:
+			return nil, fmt.Errorf("invalid external state %q (expected idle, completed, turn-end, ready, running, permission, or error)", raw)
+		}
+	}
+	if len(want) == 0 {
+		return nil, fmt.Errorf("invalid external state %q", spec)
+	}
+	return want, nil
+}
+
 func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitRequest) (daemon.MuxWaitResponse, error) {
 	var re *regexp.Regexp
 	if req.Match != "" {
@@ -179,6 +242,17 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		if err != nil {
 			return daemon.MuxWaitResponse{}, invalidControl("invalid match regex: " + err.Error())
 		}
+	}
+	wantExtStates, err := parseExternalStateSpec(req.ExternalState)
+	if err != nil {
+		return daemon.MuxWaitResponse{}, invalidControl(err.Error())
+	}
+	if req.ExternalAgentReady {
+		if wantExtStates == nil {
+			wantExtStates = make(map[string]bool, 2)
+		}
+		wantExtStates["idle"] = true
+		wantExtStates["completed"] = true
 	}
 	fallbackInterval := time.Duration(req.IntervalMs) * time.Millisecond
 	if fallbackInterval <= 0 {
@@ -207,9 +281,15 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 	if targetSpec == "" {
 		targetSpec = targetPaneRef
 	}
+	var initLastOutputAt time.Time
+	if initPane.Kind == PaneTerminal {
+		if t := initPane.ActiveTerminal(); t != nil && t.Session != nil {
+			initLastOutputAt = t.Session.LastOutputAt()
+		}
+	}
 	m.mu.RUnlock()
 
-	evCh, unsub := m.events.Subscribe(targetPaneID, 64)
+	replayed, evCh, unsub := m.events.SubscribeWithReplay(targetPaneID, 64, req.PreEventSeq, req.AfterSend && req.HasPreEventSeq, false)
 	defer unsub()
 
 	start := time.Now()
@@ -221,13 +301,37 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 	hasSeq := false
 	stableSince := start
 	lastFeedAt := start
+	if !initLastOutputAt.IsZero() && initLastOutputAt.Before(start) {
+		lastFeedAt = initLastOutputAt
+	}
 	lastActivityAt := start
 	sawBusy := false
 	sawDetectedRunning := false
 	sawNewOutput := false
+	sawExternalUpdate := false
+	sawExternalRunning := false
+	sawExternalTurnEnd := false
+
+	noteExtEvent := func(e daemon.MuxEvent) {
+		switch e.Type {
+		case "agent.turn_start":
+			sawExternalRunning = true
+			sawExternalUpdate = true
+		case "agent.turn_end":
+			sawExternalTurnEnd = true
+			sawExternalUpdate = true
+		case "external_agent.hook", "agent.permission", "agent.error":
+			sawExternalUpdate = true
+		}
+	}
+	for _, ev := range replayed {
+		noteExtEvent(ev)
+	}
 
 	const afterSendGrace = 180 * time.Millisecond
 	const afterSendQuietGrace = 120 * time.Millisecond
+	const detectedAgentQuietGrace = 3 * time.Second
+	const externalReadyDetectedQuietGrace = 600 * time.Millisecond
 	const freshCommandStartupGrace = 1500 * time.Millisecond
 	const freshCommandQuietGrace = 500 * time.Millisecond
 
@@ -239,7 +343,7 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 
 	for {
 		// Fast-skip CaptureScreen when only matching text and FeedSeq has not advanced.
-		needCapture := !haveCap || req.Idle || req.Exit || req.Permission || req.Blocked || req.Error || stableDur > 0 || stallDur > 0
+		needCapture := !haveCap || req.Idle || req.Exit || req.Permission || req.Blocked || req.Error || len(wantExtStates) > 0 || stableDur > 0 || stallDur > 0
 		if !needCapture {
 			curSeq := m.paneCurrentSeq(targetPaneID)
 			if curSeq == 0 || !hasSeq || curSeq != lastSeq {
@@ -310,33 +414,51 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		if cap.AgentTurnActive || cap.ExternalAgentState == "running" {
 			sawBusy = true
 		}
+		if cap.ExternalAgentState == "running" {
+			sawExternalRunning = true
+		}
+		if req.PreExternalUpdatedMs > 0 && cap.ExternalAgentUpdatedMs > req.PreExternalUpdatedMs {
+			sawExternalUpdate = true
+			if cap.ExternalAgentState == "completed" {
+				sawExternalTurnEnd = true
+			}
+		}
 		if cap.DetectedAgent != nil && cap.DetectedAgent.Running {
 			sawBusy = true
 			sawDetectedRunning = true
 		}
 
 		// On-demand heuristic screen approval check for active terminals so wait --blocked
-		// doesn't have to lag behind the 500ms background terminal inspector.
-		if (req.Blocked || req.Permission) && !cap.Blocked && cap.Kind == string(PaneTerminal) && !cap.Exited &&
-			cap.Idle != nil && !*cap.Idle && time.Since(lastFeedAt) >= terminal.DefaultScreenBlockQuietDuration {
-			detAgentID := ""
-			if cap.DetectedAgent != nil {
-				detAgentID = cap.DetectedAgent.ID
-			}
-			sc := terminal.ClassifyScreenState(cap.Lines, terminal.ScreenClassifyOptions{
-				Agent:         detAgentID,
-				QuietFor:      time.Since(lastFeedAt),
-				CommandActive: true,
-			})
-			if sc.State == "blocked" {
-				cap.Blocked = true
-				cap.BlockSource = sc.Source
-				cap.BlockKind = sc.Kind
-				cap.BlockSummary = sc.PromptLine
-				if cap.PendingPermissions == 0 {
-					cap.PendingPermissions = 1
+		// doesn't have to lag behind the 500ms background terminal inspector, and
+		// --external-agent-ready / --external-state never declare ready while stuck on a
+		// folder trust dialog or permission prompt.
+		wantNonPermExt := len(wantExtStates) > 0 && (wantExtStates["idle"] || wantExtStates["completed"])
+		if (req.Blocked || req.Permission || req.ExternalAgentReady || wantNonPermExt) && !cap.Blocked && cap.Kind == string(PaneTerminal) && !cap.Exited &&
+			cap.Idle != nil && !*cap.Idle {
+			extSettled := cap.ExternalAgent != "" && (cap.ExternalAgentState == "idle" || cap.ExternalAgentState == "completed")
+			if extSettled || time.Since(lastFeedAt) >= terminal.DefaultScreenBlockQuietDuration {
+				detAgentID := ""
+				if cap.DetectedAgent != nil {
+					detAgentID = cap.DetectedAgent.ID
+				} else if cap.ExternalAgent != "" {
+					detAgentID = cap.ExternalAgent
 				}
-				lastCap = cap
+				sc := terminal.ClassifyScreenState(cap.Lines, terminal.ScreenClassifyOptions{
+					Agent:         detAgentID,
+					QuietFor:      time.Since(lastFeedAt),
+					BypassQuiet:   extSettled,
+					CommandActive: true,
+				})
+				if sc.State == "blocked" {
+					cap.Blocked = true
+					cap.BlockSource = sc.Source
+					cap.BlockKind = sc.Kind
+					cap.BlockSummary = sc.PromptLine
+					if cap.PendingPermissions == 0 {
+						cap.PendingPermissions = 1
+					}
+					lastCap = cap
+				}
 			}
 		}
 
@@ -412,18 +534,77 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 				errMsg = "external agent reported error"
 			}
 		}
-		detectedAgentIdle := cap.Kind == string(PaneTerminal) && cap.ExternalAgentState == "" &&
+		extStale := cap.Kind == string(PaneTerminal) && cap.ExternalAgent != "" &&
+			(len(wantExtStates) > 0 || req.Idle) &&
+			m.paneExternalAgentStale(targetPaneID, cap.ExternalAgent)
+		blockedForReady := (cap.Blocked || cap.PendingPermissions > 0) && cap.ExternalAgentState != "permission" &&
+			(req.ExternalAgentReady || cap.ExternalAgentState == "idle" || cap.ExternalAgentState == "completed")
+		if !matched && len(wantExtStates) > 0 && cap.ExternalAgent != "" && !extStale && wantExtStates[cap.ExternalAgentState] && !blockedForReady {
+			extTransitionOK := !req.AfterSend
+			if req.AfterSend {
+				if cap.ExternalAgentState == "completed" || cap.ExternalAgentState == "idle" {
+					extTransitionOK = sawExternalRunning || sawExternalTurnEnd
+				} else {
+					extTransitionOK = sawExternalUpdate || sawExternalRunning
+				}
+			}
+			if extTransitionOK {
+				matched = true
+				if req.ExternalAgentReady && strings.TrimSpace(req.ExternalState) == "" {
+					reason = "external_agent_ready"
+				} else {
+					reason = "external_state"
+				}
+				switch cap.ExternalAgentState {
+				case "error":
+					state = "error"
+					errMsg = "external agent reported error"
+				case "permission":
+					state = "blocked"
+				default:
+					state = cap.ExternalAgentState
+				}
+			}
+		}
+		// Fallback for --external-agent-ready when a CLI agent (e.g. Codex/Claude)
+		// has not emitted SessionStart yet: detect the interactive TUI process
+		// settled quietly at its prompt (BracketedPaste or AltScreen active).
+		if !matched && req.ExternalAgentReady && cap.Kind == string(PaneTerminal) && !cap.Exited &&
+			(cap.ExternalAgent == "" || extStale) && cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" &&
+			!cap.DetectedAgent.Running && !cap.Blocked && cap.PendingPermissions == 0 &&
+			(cap.BracketedPaste || cap.AltScreen) && time.Since(lastFeedAt) >= externalReadyDetectedQuietGrace {
+			matched = true
+			reason = "external_agent_ready"
+			state = "idle"
+			cap.ExternalAgent = cap.DetectedAgent.ID
+			cap.ExternalAgentState = "idle"
+		}
+		hookedExternalIdle := cap.Kind == string(PaneTerminal) && cap.ExternalAgent != "" && !extStale &&
+			(cap.ExternalAgentState == "completed" || cap.ExternalAgentState == "idle") &&
+			!cap.Blocked && cap.PendingPermissions == 0
+		detectedAgentIdle := cap.Kind == string(PaneTerminal) && (cap.ExternalAgentState == "" || extStale) &&
 			cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" &&
 			!cap.DetectedAgent.Running && !cap.Blocked && cap.PendingPermissions == 0
-		if !matched && req.Idle && ((cap.Idle != nil && *cap.Idle) || (cap.Kind == string(PaneTerminal) && (cap.ExternalAgentState == "completed" || cap.ExternalAgentState == "idle")) || detectedAgentIdle) {
+		if !matched && req.Idle && ((cap.Idle != nil && *cap.Idle) || hookedExternalIdle || detectedAgentIdle) {
 			if !req.AfterSend {
 				matched = true
 				state = "completed"
 				reason = "idle"
+			} else if hookedExternalIdle && (cap.Idle == nil || !*cap.Idle) {
+				// Hooked external CLI agent running inside a terminal pane: never let
+				// short shell grace timers match a stale completed/idle state from the
+				// previous turn; wait for an actual running->completed transition or
+				// a fresh post-send turn_end update.
+				if sawExternalRunning || sawExternalTurnEnd {
+					matched = true
+					state = "completed"
+					reason = "idle"
+				}
 			} else if detectedAgentIdle && (cap.Idle == nil || !*cap.Idle) {
-				// Hookless external CLI agent running inside a terminal pane: wait for
-				// observed running -> idle transition or output settling after send.
-				if sawDetectedRunning || (sawNewOutput && time.Since(lastFeedAt) >= afterSendQuietGrace) {
+				// Hookless (or pre-first-hook) external CLI agent running inside a terminal
+				// pane: require an observed running->idle transition or a full quiet settle
+				// window so composer paste echo cannot trigger a premature 120ms completion.
+				if sawDetectedRunning || sawExternalRunning || sawExternalTurnEnd || (sawNewOutput && time.Since(lastFeedAt) >= detectedAgentQuietGrace) {
 					matched = true
 					state = "completed"
 					reason = "idle"
@@ -491,19 +672,21 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		}
 		if matched {
 			resp := daemon.MuxWaitResponse{
-				PaneRef:      cap.PaneRef,
-				PaneUID:      cap.PaneUID,
-				WorkspaceRef: cap.WorkspaceRef,
-				PaneID:       cap.PaneID,
-				WorkspaceID:  cap.WorkspaceID,
-				Matched:      true,
-				State:        state,
-				Reason:       reason,
-				MatchedLine:  matchedLine,
-				ErrorMessage: errMsg,
-				BlockInfo:    blockInfo,
-				StallInfo:    stallInfo,
-				ElapsedMs:    time.Since(start).Milliseconds(),
+				PaneRef:            cap.PaneRef,
+				PaneUID:            cap.PaneUID,
+				WorkspaceRef:       cap.WorkspaceRef,
+				PaneID:             cap.PaneID,
+				WorkspaceID:        cap.WorkspaceID,
+				Matched:            true,
+				State:              state,
+				Reason:             reason,
+				ExternalAgent:      cap.ExternalAgent,
+				ExternalAgentState: cap.ExternalAgentState,
+				MatchedLine:        matchedLine,
+				ErrorMessage:       errMsg,
+				BlockInfo:          blockInfo,
+				StallInfo:          stallInfo,
+				ElapsedMs:          time.Since(start).Milliseconds(),
 			}
 			if req.Capture {
 				resp.Capture = &cap
@@ -514,15 +697,17 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			resp := daemon.MuxWaitResponse{
-				PaneRef:      cap.PaneRef,
-				PaneUID:      cap.PaneUID,
-				WorkspaceRef: cap.WorkspaceRef,
-				PaneID:       cap.PaneID,
-				WorkspaceID:  cap.WorkspaceID,
-				Matched:      false,
-				State:        "timeout",
-				Reason:       "timeout",
-				ElapsedMs:    time.Since(start).Milliseconds(),
+				PaneRef:            cap.PaneRef,
+				PaneUID:            cap.PaneUID,
+				WorkspaceRef:       cap.WorkspaceRef,
+				PaneID:             cap.PaneID,
+				WorkspaceID:        cap.WorkspaceID,
+				Matched:            false,
+				State:              "timeout",
+				Reason:             "timeout",
+				ExternalAgent:      cap.ExternalAgent,
+				ExternalAgentState: cap.ExternalAgentState,
+				ElapsedMs:          time.Since(start).Milliseconds(),
 			}
 			if req.Capture {
 				resp.Capture = &cap
@@ -537,12 +722,14 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 
 		waitTimer := time.NewTimer(remaining)
 		select {
-		case <-evCh:
+		case ev := <-evCh:
 			waitTimer.Stop()
+			noteExtEvent(ev)
 			// Drain bursty events for this pane so we re-check once per burst.
 			for draining := true; draining; {
 				select {
-				case <-evCh:
+				case next := <-evCh:
+					noteExtEvent(next)
 				default:
 					draining = false
 				}
@@ -586,6 +773,61 @@ func (m *WorkspaceManager) paneCurrentSeq(paneID int) uint64 {
 		return termTab.Session.CurrentFeedSeq()
 	}
 	return agentSeq
+}
+
+// paneExternalAgentStale reports whether a terminal pane's cached
+// ExternalAgentStatus is contradicted by its live terminal state (exited,
+// back at an idle shell prompt, or running a different foreground command
+// such as `make` or another CLI agent).
+func (m *WorkspaceManager) paneExternalAgentStale(paneID int, extAgent string) bool {
+	if strings.TrimSpace(extAgent) == "" {
+		return false
+	}
+	m.mu.RLock()
+	var p *Pane
+	for _, ws := range m.workspaces {
+		if cand := ws.Panes[paneID]; cand != nil {
+			p = cand
+			break
+		}
+	}
+	if p == nil || p.Kind != PaneTerminal {
+		m.mu.RUnlock()
+		return false
+	}
+	t := p.ActiveTerminal()
+	if t == nil || t.Session == nil {
+		m.mu.RUnlock()
+		return false
+	}
+	if t.IsExited() || t.Session.IsShellIdle() {
+		m.mu.RUnlock()
+		return true
+	}
+	det := p.DetectedAgentStatus()
+	t.VTMu.Lock()
+	snap := t.Session.SnapshotMetadata("")
+	t.VTMu.Unlock()
+	m.mu.RUnlock()
+
+	insp := terminal.InspectSnapshot(snap)
+	if insp.Agent != "" {
+		return !(strings.EqualFold(insp.Agent, extAgent) || strings.EqualFold(extAgent, "external"))
+	}
+	if insp.ShellPID > 0 || insp.ForegroundPGID > 0 {
+		// Live OS inspection confirmed no agent is in the foreground (e.g. `make`).
+		return true
+	}
+	// Stub PTY without live PID: check cached DetectedAgent when present.
+	if det != nil {
+		if det.Agent != "" {
+			return !(strings.EqualFold(det.Agent, extAgent) || strings.EqualFold(extAgent, "external"))
+		}
+		if det.Foreground != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // --- Exec (Stateless Fast Default + Optional --in-pane Real PTY Shell Execution) ---

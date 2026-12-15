@@ -22,7 +22,7 @@ Daemon resolution order: `--socket` → `$DODO_DAEMON_SOCK` (when `--daemon` and
 | `dodo mux ports` | Lists listening ports discovered across panes/workspaces. |
 | `dodo mux search-sessions` | Alias: `search`. Searches saved/historical sessions. |
 | `dodo mux attach [dir]` | Alias: `a`. Interactive TTY only — never run from non-interactive harnesses. |
-| `dodo mux ls` | Alias: `list`. `-w/--workspace <ws>`, `--kind <k>`, `--daemons`. JSON: `{daemonId, root, activeWorkspaceId, activePaneId, workspaces[], totalPanes, totalTerminals, totalAgents}`. |
+| `dodo mux ls` | Alias: `list`. `-w/--workspace <ws>`, `--kind <k>`, `--daemons`. JSON: `{daemonId, root, activeWorkspaceId, activePaneId, eventSeq, workspaces[], totalPanes, totalTerminals, totalAgents}`. Each pane includes unified `state` (`idle\|completed\|running\|blocked\|error\|busy\|exited`) in addition to shell `idle` and `externalAgent*`. |
 | `dodo mux list-panes` (`lsp`, `panes`) | Same filters as `ls`; flat pane table (`*` focused, `Z` zoomed, `H` hidden keep-alive). |
 | `dodo mux list-workspaces` (`lsw`, `windows`, `ws`) | Lists workspaces with branch, pane count, root. |
 | `dodo mux list-tabs` (`lst`, `tabs`) | `-w/--workspace <ws>`. Lists tabs (`w<N>:t<M>` ref, `tb_<hex>` UID, index, title, paneCount, hiddenCount, activePaneRef). |
@@ -33,11 +33,12 @@ Daemon resolution order: `--socket` → `$DODO_DAEMON_SOCK` (when `--daemon` and
 | Command | Key Flags & Notes |
 |---|---|
 | `dodo mux capture` (`capture-pane`, `cap`) | `-t <target>`, `-S/--scrollback <N>` (negative `-200` accepted), `-n/--last <N>`, `-e/--ansi`, `--raw`, `-J/--join-wrapped`, `--last-cmd`, `--full` (unified diff for diff pane), `--since-hash <hash>`, `--since-seq <n>`, `--json`. Works on `terminal`, `agent`, `diff`, `files`, and `inbox` panes (`config` returns only a static title stub). |
-| `dodo mux send` (`send-keys`) | `-t <target>`, `-l/--literal`, `--paste`, `--enter`/`-E`, `--delay <dur>` (default `60ms` before Enter with `--paste`), `--stdin` (sets `--literal` unless `--paste` is set; pair with `--enter`, not positional `Enter`), `--wait-match <re>`, `--wait-idle`, `--wait-permission`, `--stable <dur>`, `--wait-exit`, `--timeout <dur>` (default `30s`), `--capture`, `-J`, `--last-cmd`, `-S <N>`, `-n <N>`. On `agent` panes, positional args are joined as a prompt (omit `Enter`). |
-| `dodo mux wait` | `-t <target>`, `-m/--match <re>`, `--idle`, `--permission`, `--stable <dur>`, `--exit`, `--interval <dur>` (default `100ms`, event-driven), `--timeout <dur>` (default `30s`), `--capture`, `-J`, `--last-cmd`, `-S <N>`, `-n <N>`. Exit code `124` on timeout (emits flat `MuxWaitResponse` with `reason: "timeout"` when `--json` is set). |
+| `dodo mux send` (`send-keys`) | `-t <target>`, `-l/--literal`, `--paste`, `--enter`/`-E`, `--delay <dur>` (adaptive `150ms`–`250ms` before Enter with `--paste`), `--stdin` (sets `--literal` unless `--paste` is set; pair with `--enter`, not positional `Enter`), `--wait-match <re>`, `--wait-idle`, `--wait-permission`, `--wait-external-state <st>`, `--stable <dur>`, `--wait-exit`, `--timeout <dur>` (default `30s`), `--capture`, `-J`, `--last-cmd`, `-S <N>`, `-n <N>`. JSON includes pre-send `eventSeq` for cursor replay. On `agent` panes, positional args are joined as a prompt (omit `Enter`). |
+| `dodo mux prompt` | `-t <target>` (defaults to `agent`), `--wait`, `--timeout <dur>` (default `10m`), `--stall <dur>`, `--capture`, `--stdin`, `-S <N>`, `-n <N>`, `-J`, `--json`, `<prompt...>`. First-class prompt primitive for both built-in `agent` panes and external CLI agent terminal panes (adaptive paste-to-Enter submit, ignores stale prior `completed` and mid-turn `PostToolUseFailure`, detects blocked/trust dialogs). Exit codes: `0` completed, `10` blocked, `11` stalled, `12` error, `124` timeout. |
+| `dodo mux wait` | `-t <target>`, `-m/--match <re>`, `--idle`, `--permission`, `--blocked`, `--error`, `--stall <dur>`, `--external-state <idle\|completed\|turn-end\|ready\|running\|permission\|error>` (comma/`\|`-separated; returns immediately if already matched), `--external-agent-ready`, `--stable <dur>`, `--exit`, `--interval <dur>` (default `100ms`, event-driven), `--timeout <dur>` (default `30s`), `--capture`, `-J`, `--last-cmd`, `-S <N>`, `-n <N>`. Exit code `124` on timeout (emits flat `MuxWaitResponse` with `reason: "timeout"` when `--json` is set). |
 | `dodo mux exec` (`run`) | **Put all flags before `<cmd...>`**: `-t <target>`, `--timeout <dur>` (default `60s`), `--in-pane`/`--pty`, `--create`, `--json`. Returns the command's exact exit code (`124` on timeout). Stateless default inherits workspace/pane CWD and Dodo env vars; `--in-pane` runs in a real PTY shell preserving `cd`/`export`/venv. |
-| `dodo mux events` | `-t <target>`, `--types <csv>`, `--timeout <dur>`, `--json` (NDJSON stream). Live-only (no replay of past events — subscribe before triggering work, or re-check `ls --json` after subscribing). Event types: `pane.output`, `pane.exited`, `pane.cmd_done`, `pane.bell`, `pane.created`, `pane.closed`, `pane.focused`, `agent.turn_start`, `agent.turn_end`, `agent.permission`, `agent.permission_resolved`, `agent.error`, `external_agent.hook`, `inbox.message`, `workspace.created`, `workspace.closed`. |
-| `dodo mux follow` (`watch`, `tail`) | `[target]` / `-t <target>`, `-e/--ansi`, `-S <N>` (default `200`), `--no-snapshot`, `--timeout <dur>`, `--json`. Streams `pane.snapshot` (unless `--no-snapshot`), incremental `pane.output` deltas, and terminal `pane.exited` / `pane.closed`. |
+| `dodo mux events` | `-t <target>`, `--types <csv>`, `--since-seq <N>` (replay buffered events with `seq > N` then follow; `0` replays all buffered events), `--replay`, `--no-follow` (dump matching buffered events and exit), `--limit <N>` (stop cleanly after N matching events), `--timeout <dur>` (exits `124` on timeout), `--json` (NDJSON stream). Daemon keeps a ring buffer (2048 lifecycle/hook/inbox events isolated from 256 `pane.output` events). Event types: `pane.output`, `pane.exited`, `pane.cmd_done`, `pane.bell`, `pane.created`, `pane.closed`, `pane.focused`, `agent.ready`, `agent.turn_start`, `agent.turn_end`, `agent.session_end`, `agent.permission`, `agent.permission_resolved`, `agent.error`, `external_agent.hook`, `inbox.message`, `workspace.created`, `workspace.closed`. |
+| `dodo mux follow` (`watch`, `tail`) | `[target]` / `-t <target>`, `-e/--ansi`, `-S <N>` (default `200`), `--no-snapshot`, `--timeout <dur>` (exits `124` on timeout), `--json`. Streams `pane.snapshot` (unless `--no-snapshot`), incremental `pane.output` deltas, and terminal `pane.exited` / `pane.closed`. |
 
 ### Supported Key Names for `dodo mux send` (Terminal Panes)
 When neither `--literal` nor `--paste` is set:
@@ -53,7 +54,7 @@ When neither `--literal` nor `--paste` is set:
 | `dodo mux agent <op> [value]` | `-t <target>` (defaults to `agent`). Ops: `cancel`, `mode <auto\|plan\|ask\|review\|bypass>`, `model <provider/model>` (`--provider`), `switch <agent-id>`, `queue [--follow] <prompt>`, `clear`, `compact [focus]`, `rewind [checkpoint-id]`. |
 | `dodo mux open <path[:line]>` | `-t <target>`. Opens file in workspace Files read-only preview pane. |
 | `dodo mux scripts` / `run-script` | Aliases: `list-scripts`, `script`. Lists or launches project scripts (`config`, `package.json`, `Makefile`). |
-| `dodo mux popup` / `prompt` | Alias: `display-popup`. Opens a floating popup command or interactive prompt in the workbench. |
+| `dodo mux popup` | Alias: `display-popup`. Opens a floating popup command in the workbench. |
 | `dodo mux hook <cmd>` | Alias for `dodo hook <emit\|config\|install\|uninstall\|status\|test>` — see `dodo-hooks` skill. |
 | `dodo mux inbox <cmd>` | Alias for `dodo inbox <list\|unread\|count\|get\|send\|ack\|unack\|delete\|watch\|clear\|path>` — see `dodo-inbox` skill. |
 
@@ -64,7 +65,7 @@ Supported pane kinds (`-k`/`--kind`, `toggle`, layout specs, `-t`):
 
 | Command | Key Flags |
 |---|---|
-| `dodo mux split` (`split-window`, `sp`) | `-t <target>`, `-h` (left/right, default) / `-v` (top/bottom) / `--axis`, `-k/--kind <kind>` (default `terminal`), `-c/--cwd <dir>`, `--title <name>`, `--ratio <0.15..0.85>`, `-b/--before`, `-d/--detach`, `[cmd...]`. Prints canonical pane ref `w<N>:t<M>:p<K>`. |
+| `dodo mux split` (`split-window`, `sp`) | `-t <target>`, `-x`/`--horizontal` (left/right, default) / `-v`/`--vertical` (top/bottom) / `--axis`, `-k/--kind <kind>` (default `terminal`), `-c/--cwd <dir>`, `--title <name>`, `--cmd <command>`, `--ratio <0.15..0.85>`, `-b/--before`, `-d/--detach`, `[cmd...]`. Prints canonical pane ref `w<N>:t<M>:p<K>`. |
 | `dodo mux new-workspace` (`new-window`, `neww`) | `[title]` / `-n/--title <name>`, `-w/--worktree <slug>`, `--agent <id>`, `--kind <k>` (default `agent`). |
 | `dodo mux new-tab` | `-w/--workspace <ws>`, `-k/--kind <k>` (default `agent`), `-n/--title <name>`, `-d/--detach`. Prints `w<N>:t<M> (w<N>:t<M>:p<K>)`. |
 | `dodo mux switch-tab` (`select-tab`) | `-w <ws>`, `<tN\|wN:tN\|tb_<hex>\|title\|next\|prev>`. |
@@ -84,7 +85,7 @@ Supported pane kinds (`-k`/`--kind`, `toggle`, layout specs, `-t`):
 | `dodo mux rename-workspace` (`rename-window`) | `-w <ws>`, `<title>`. |
 | `dodo mux rename-pane` | `-t <target>`, `<title>` (terminal panes). |
 | `dodo mux respawn-pane` (`respawnp`) | `[target]` / `-t <target>`, `-f/--force` (terminal panes). |
-| `dodo mux kill-pane` (`killp`) | `[target]` / `-t <target>`, `-f/--force` (required if busy). |
+| `dodo mux kill-pane` (`killp`) | `[target]` / `-t <target>`, `-f/--force` (required if busy; hooked external agents in `idle`/`completed` state are not considered busy). |
 | `dodo mux kill-workspace` (`kill-window`, `killw`) | `[target]` / `-t <target>`, `-f/--force`, `--remove-worktree`. |
 
 ## Declarative Layouts & Batch RPC

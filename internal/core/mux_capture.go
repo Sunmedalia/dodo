@@ -14,6 +14,7 @@ type paneInspectTask struct {
 	wsIdx       int
 	paneIdx     int
 	customTitle bool
+	detStatus   *DetectedTerminalAgent
 	snap        terminal.MetadataSnapshot
 }
 
@@ -30,14 +31,21 @@ func applyInspectTasks(workspaces []*daemon.MuxWorkspaceInfo, tasks []paneInspec
 		p := &ws.Panes[task.paneIdx]
 		p.Foreground = insp.Foreground
 		if insp.Agent != "" {
+			running := task.detStatus != nil && task.detStatus.Agent == insp.Agent && task.detStatus.Running
 			p.DetectedAgent = &daemon.MuxAgentBadge{
-				ID:   insp.Agent,
-				Name: insp.AgentName,
+				ID:      insp.Agent,
+				Name:    insp.AgentName,
+				Running: running,
 			}
 			if !task.customTitle {
 				p.Title = insp.AgentName
 			}
+		} else if insp.ShellPID > 0 || insp.ForegroundPGID > 0 {
+			// Live OS process inspection succeeded and confirmed no agent is running;
+			// clear any stale cached DetectedAgent from the background inspector.
+			p.DetectedAgent = nil
 		}
+		p.State = computeUnifiedPaneState(*p)
 	}
 }
 
@@ -180,6 +188,16 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 		} else {
 			info.Title = defaultTerminalPaneTitle(info.Ref, p.ID)
 		}
+		if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
+			info.DetectedAgent = &daemon.MuxAgentBadge{
+				ID:      det.Agent,
+				Name:    det.AgentName,
+				Running: det.Running,
+			}
+			if info.Foreground == "" && det.Foreground != "" {
+				info.Foreground = det.Foreground
+			}
+		}
 		if ext := p.ExternalAgentStatus(); ext != nil {
 			info.ExternalAgent = ext.Agent
 			info.ExternalAgentState = ext.State
@@ -233,7 +251,46 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 	if ct := strings.TrimSpace(p.CustomTitle); ct != "" {
 		info.Title = ct
 	}
+	info.State = computeUnifiedPaneState(info)
 	return info, metaSnap
+}
+
+func computeUnifiedPaneState(info daemon.MuxPaneInfo) string {
+	switch info.Kind {
+	case string(PaneTerminal):
+		if info.Exited {
+			return "exited"
+		}
+		if info.Blocked || info.ExternalAgentState == "permission" {
+			return "blocked"
+		}
+		if info.ExternalAgent != "" && info.ExternalAgentState != "" {
+			return info.ExternalAgentState
+		}
+		if info.DetectedAgent != nil && info.DetectedAgent.ID != "" {
+			if info.DetectedAgent.Running {
+				return "running"
+			}
+			return "idle"
+		}
+		if info.Idle != nil && *info.Idle {
+			return "idle"
+		}
+		return "busy"
+	case string(PaneAgent):
+		if info.AgentTurnActive {
+			return "running"
+		}
+		if info.Blocked || info.PendingPermissions > 0 {
+			return "blocked"
+		}
+		if info.AgentState != "" {
+			return info.AgentState
+		}
+		return "idle"
+	default:
+		return ""
+	}
 }
 
 func (m *WorkspaceManager) wsTabsInfoLocked(ws *Workspace) []daemon.MuxTabInfo {
@@ -277,6 +334,7 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 						wsIdx:       0,
 						paneIdx:     len(panes) - 1,
 						customTitle: custom,
+						detStatus:   p.DetectedAgentStatus(),
 						snap:        *meta,
 					})
 				}
@@ -321,6 +379,7 @@ func (m *WorkspaceManager) muxList(req daemon.MuxListRequest) daemon.MuxListResp
 		DaemonID:   m.daemonID,
 		Root:       m.root,
 		ActiveWSID: m.activeWSID,
+		EventSeq:   m.events.CurrentSeq(),
 	}
 	if aws := m.activeWorkspaceLocked(); aws != nil {
 		res.ActivePaneID = aws.ActivePaneID
@@ -392,44 +451,50 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		return daemon.MuxCaptureResponse{}, err
 	}
 	info, metaSnap := m.paneInfoLocked(ws, p)
+	var extUpdatedMs int64
+	if ext := p.ExternalAgentStatus(); ext != nil && !ext.UpdatedAt.IsZero() {
+		extUpdatedMs = ext.UpdatedAt.UnixMilli()
+	}
 
 	// Fast unchanged path via SinceSeq before doing any screen/transcript rendering.
 	if req.SinceSeq > 0 && info.FeedSeq > 0 && info.FeedSeq == req.SinceSeq {
 		m.mu.RUnlock()
 		return daemon.MuxCaptureResponse{
-			DaemonID:           m.daemonID,
-			WorkspaceRef:       info.WorkspaceRef,
-			TabRef:             info.TabRef,
-			PaneRef:            info.Ref,
-			PaneUID:            info.UID,
-			WorkspaceID:        info.WorkspaceID,
-			WorkspaceTitle:     info.WorkspaceTitle,
-			TabID:              info.TabID,
-			PaneID:             info.PaneID,
-			Kind:               info.Kind,
-			Focused:            info.Focused,
-			Width:              info.Width,
-			Height:             info.Height,
-			AltScreen:          info.AltScreen,
-			CWD:                info.CWD,
-			Title:              info.Title,
-			Idle:               info.Idle,
-			Exited:             info.Exited,
-			ExitCode:           info.ExitCode,
-			FeedSeq:            info.FeedSeq,
-			ShellState:         info.ShellState,
-			LastExitCode:       info.LastExitCode,
-			AgentID:            info.AgentID,
-			AgentState:         info.AgentState,
-			AgentTurnActive:    info.AgentTurnActive,
-			PendingPermissions: info.PendingPermissions,
-			Blocked:            info.Blocked,
-			BlockSource:        info.BlockSource,
-			BlockKind:          info.BlockKind,
-			BlockSummary:       info.BlockSummary,
-			ExternalAgent:      info.ExternalAgent,
-			ExternalAgentState: info.ExternalAgentState,
-			Changed:            false,
+			DaemonID:               m.daemonID,
+			WorkspaceRef:           info.WorkspaceRef,
+			TabRef:                 info.TabRef,
+			PaneRef:                info.Ref,
+			PaneUID:                info.UID,
+			WorkspaceID:            info.WorkspaceID,
+			WorkspaceTitle:         info.WorkspaceTitle,
+			TabID:                  info.TabID,
+			PaneID:                 info.PaneID,
+			Kind:                   info.Kind,
+			Focused:                info.Focused,
+			Width:                  info.Width,
+			Height:                 info.Height,
+			AltScreen:              info.AltScreen,
+			CWD:                    info.CWD,
+			Title:                  info.Title,
+			Idle:                   info.Idle,
+			Exited:                 info.Exited,
+			ExitCode:               info.ExitCode,
+			FeedSeq:                info.FeedSeq,
+			ShellState:             info.ShellState,
+			LastExitCode:           info.LastExitCode,
+			AgentID:                info.AgentID,
+			AgentState:             info.AgentState,
+			AgentTurnActive:        info.AgentTurnActive,
+			PendingPermissions:     info.PendingPermissions,
+			Blocked:                info.Blocked,
+			BlockSource:            info.BlockSource,
+			BlockKind:              info.BlockKind,
+			BlockSummary:           info.BlockSummary,
+			ExternalAgent:          info.ExternalAgent,
+			ExternalAgentState:     info.ExternalAgentState,
+			ExternalAgentUpdatedMs: extUpdatedMs,
+			State:                  info.State,
+			Changed:                false,
 		}, nil
 	}
 
@@ -517,20 +582,32 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 
 	var fg string
 	var detAgent *daemon.MuxAgentBadge
+	inspectedLive := false
 	if metaSnap != nil {
 		insp := terminal.InspectSnapshot(*metaSnap)
 		fg = insp.Foreground
+		if insp.ShellPID > 0 || insp.ForegroundPGID > 0 || insp.Agent != "" {
+			inspectedLive = true
+		}
 		if insp.Agent != "" {
 			running := detStatus != nil && detStatus.Agent == insp.Agent && detStatus.Running
 			detAgent = &daemon.MuxAgentBadge{ID: insp.Agent, Name: insp.AgentName, Running: running}
 		}
 	}
-	if detAgent == nil && detStatus != nil && detStatus.Agent != "" {
+	if !inspectedLive && detAgent == nil && detStatus != nil && detStatus.Agent != "" {
 		detAgent = &daemon.MuxAgentBadge{
 			ID:      detStatus.Agent,
 			Name:    detStatus.AgentName,
 			Running: detStatus.Running,
 		}
+		if fg == "" {
+			fg = detStatus.Foreground
+		}
+	}
+	if inspectedLive || detAgent != nil {
+		info.Foreground = fg
+		info.DetectedAgent = detAgent
+		info.State = computeUnifiedPaneState(info)
 	}
 
 	var lines []string
@@ -550,49 +627,51 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		lines = nil
 	}
 	return daemon.MuxCaptureResponse{
-		DaemonID:           m.daemonID,
-		WorkspaceRef:       info.WorkspaceRef,
-		TabRef:             info.TabRef,
-		PaneRef:            info.Ref,
-		PaneUID:            info.UID,
-		WorkspaceID:        info.WorkspaceID,
-		WorkspaceTitle:     info.WorkspaceTitle,
-		TabID:              info.TabID,
-		PaneID:             info.PaneID,
-		Kind:               info.Kind,
-		Focused:            info.Focused,
-		Width:              info.Width,
-		Height:             info.Height,
-		Cursor:             cursor,
-		AltScreen:          altScreen,
-		BracketedPaste:     bracketedPaste,
-		CWD:                info.CWD,
-		Title:              info.Title,
-		Foreground:         fg,
-		DetectedAgent:      detAgent,
-		Idle:               info.Idle,
-		Exited:             info.Exited,
-		ExitCode:           info.ExitCode,
-		ScrollbackLen:      scrollbackLen,
-		FeedSeq:            feedSeq,
-		ShellState:         shellState,
-		CmdSeq:             cmdSeq,
-		LastExitCode:       lastExitCode,
-		AgentID:            info.AgentID,
-		AgentState:         info.AgentState,
-		AgentTurnActive:    info.AgentTurnActive,
-		PendingPermissions: info.PendingPermissions,
-		Blocked:            info.Blocked,
-		BlockSource:        info.BlockSource,
-		BlockKind:          info.BlockKind,
-		BlockSummary:       info.BlockSummary,
-		ExternalAgent:      info.ExternalAgent,
-		ExternalAgentState: info.ExternalAgentState,
-		Agent:              agentCap,
-		Hash:               hash,
-		Changed:            changed,
-		Text:               text,
-		Lines:              lines,
+		DaemonID:               m.daemonID,
+		WorkspaceRef:           info.WorkspaceRef,
+		TabRef:                 info.TabRef,
+		PaneRef:                info.Ref,
+		PaneUID:                info.UID,
+		WorkspaceID:            info.WorkspaceID,
+		WorkspaceTitle:         info.WorkspaceTitle,
+		TabID:                  info.TabID,
+		PaneID:                 info.PaneID,
+		Kind:                   info.Kind,
+		Focused:                info.Focused,
+		Width:                  info.Width,
+		Height:                 info.Height,
+		Cursor:                 cursor,
+		AltScreen:              altScreen,
+		BracketedPaste:         bracketedPaste,
+		CWD:                    info.CWD,
+		Title:                  info.Title,
+		Foreground:             fg,
+		DetectedAgent:          detAgent,
+		Idle:                   info.Idle,
+		Exited:                 info.Exited,
+		ExitCode:               info.ExitCode,
+		ScrollbackLen:          scrollbackLen,
+		FeedSeq:                feedSeq,
+		ShellState:             shellState,
+		CmdSeq:                 cmdSeq,
+		LastExitCode:           lastExitCode,
+		AgentID:                info.AgentID,
+		AgentState:             info.AgentState,
+		AgentTurnActive:        info.AgentTurnActive,
+		PendingPermissions:     info.PendingPermissions,
+		Blocked:                info.Blocked,
+		BlockSource:            info.BlockSource,
+		BlockKind:              info.BlockKind,
+		BlockSummary:           info.BlockSummary,
+		ExternalAgent:          info.ExternalAgent,
+		ExternalAgentState:     info.ExternalAgentState,
+		ExternalAgentUpdatedMs: extUpdatedMs,
+		State:                  info.State,
+		Agent:                  agentCap,
+		Hash:                   hash,
+		Changed:                changed,
+		Text:                   text,
+		Lines:                  lines,
 	}, nil
 }
 

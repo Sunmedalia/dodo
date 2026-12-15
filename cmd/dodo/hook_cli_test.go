@@ -380,6 +380,48 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 			t.Fatalf("expected terminal pane updated for %s, got %+v", agent, ext)
 		}
 	}
+
+	// 4. `dodo mux events --timeout` exits with unified timeout code 124 (matching `mux wait`).
+	srv.SetSubscribeHandler(mgr.HandleSubscribeRPC)
+	out.Reset()
+	code, err = muxCmdEvents(muxGlobalOpts{SocketPath: sockPath, JSON: true}, []string{"--types", "agent.permission", "--timeout", "80ms"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != muxExitTimeout {
+		t.Fatalf("expected mux events --timeout to exit %d, got code=%d err=%v out=%q", muxExitTimeout, code, err, out.String())
+	}
+}
+
+func TestHookInstallProjectPiPrintsApproveHint(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), ".pi", "extensions", "dodo-hook.js")
+	var out, errBuf bytes.Buffer
+	code, err := runHookCLIWithEnv([]string{"install", "pi", "--config-file", cfgPath, "--binary", "/usr/local/bin/dodo"}, muxCLIEnv{Stdout: &out, Stderr: &errBuf})
+	if err != nil || code != 0 {
+		t.Fatalf("hook install pi failed: code=%d err=%v out=%q err=%q", code, err, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "pi --approve") {
+		t.Fatalf("expected project-local pi install to print `pi --approve` hint, got:\n%s", out.String())
+	}
+}
+
+func TestMergeHookPayloadStopIgnoresUserPromptFields(t *testing.T) {
+	// AGY Stop payload often includes lastUserInput / prompt without an assistant reply:
+	// Stop must NOT broadcast the user's prompt as the done message body.
+	var req daemon.MuxHookRequest
+	mergeHookPayload(&req, []byte(`{"hook_event_name":"Stop","lastUserInput":"user original prompt","prompt":"user original prompt"}`))
+	if req.Message != "" {
+		t.Fatalf("expected Stop payload not to copy lastUserInput/prompt into Message, got %q", req.Message)
+	}
+	// When assistant reply IS present, Stop extracts it.
+	var req2 daemon.MuxHookRequest
+	mergeHookPayload(&req2, []byte(`{"hook_event_name":"Stop","lastUserInput":"user prompt","assistantMessage":"final assistant answer"}`))
+	if req2.Message != "final assistant answer" {
+		t.Fatalf("expected Stop payload to extract assistantMessage, got %q", req2.Message)
+	}
+	// Non-Stop turn-start hook still extracts prompt/lastUserInput normally.
+	var req3 daemon.MuxHookRequest
+	mergeHookPayload(&req3, []byte(`{"hook_event_name":"UserPromptSubmit","prompt":"run tests"}`))
+	if req3.Message != "run tests" {
+		t.Fatalf("expected UserPromptSubmit to extract prompt, got %q", req3.Message)
+	}
 }
 
 func mustJSONStr(s string) string {

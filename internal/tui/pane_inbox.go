@@ -172,7 +172,9 @@ func inboxMatchesQuery(m inbox.Message, lowQ string) bool {
 		strings.Contains(strings.ToLower(m.Workspace), lowQ) ||
 		strings.Contains(strings.ToLower(m.FilePath), lowQ) ||
 		strings.Contains(strings.ToLower(m.DisplayID()), lowQ) ||
-		strings.Contains(strings.ToLower(m.ReplyDisplayID()), lowQ) {
+		strings.Contains(strings.ToLower(m.ReplyDisplayID()), lowQ) ||
+		strings.Contains(strings.ToLower(m.SupersedesDisplayID()), lowQ) ||
+		strings.Contains(strings.ToLower(m.SupersededByDisplayID()), lowQ) {
 		return true
 	}
 	return strings.Contains(fmt.Sprintf("#%d", m.ID), lowQ)
@@ -713,6 +715,9 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 						replyArrow = "-> "
 					}
 					meta = append(meta, replyArrow+rd)
+				}
+				if sd := m.SupersedesDisplayID(); sd != "" {
+					meta = append(meta, "replaces "+sd)
 				}
 				if m.Event != "" {
 					meta = append(meta, m.Event)

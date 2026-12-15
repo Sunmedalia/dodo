@@ -13,24 +13,28 @@ import (
 
 // InboxRequest describes one operation invoked by the built-in Inbox tool.
 type InboxRequest struct {
-	Action        string   `json:"action"` // "list" | "get" | "send" | "ack" | "unack" | "delete"
-	To            string   `json:"to,omitempty"`
-	UnreadOnly    bool     `json:"unread_only,omitempty"`
-	AllWorkspaces bool     `json:"all_workspaces,omitempty"`
-	SinceID       uint64   `json:"since_id,omitempty"`
-	SinceRef      string   `json:"since_ref,omitempty"`
-	MessageID     uint64   `json:"message_id,omitempty"`
-	MessageRef    string   `json:"message_ref,omitempty"`
-	ReplyTo       uint64   `json:"reply_to,omitempty"`
-	ReplyToRef    string   `json:"reply_to_ref,omitempty"`
-	Limit         int      `json:"limit,omitempty"`
-	Kind          string   `json:"kind,omitempty"`
-	Title         string   `json:"title,omitempty"`
-	Message       string   `json:"message,omitempty"`
-	IDs           []uint64 `json:"ids,omitempty"`
-	IDRefs        []string `json:"id_refs,omitempty"`
-	UpToID        uint64   `json:"up_to_id,omitempty"`
-	UpToRef       string   `json:"up_to_ref,omitempty"`
+	Action            string   `json:"action"` // "list" | "get" | "send" | "ack" | "unack" | "delete"
+	To                string   `json:"to,omitempty"`
+	UnreadOnly        bool     `json:"unread_only,omitempty"`
+	IncludeBroadcasts bool     `json:"include_broadcasts,omitempty"`
+	IncludeSuperseded bool     `json:"include_superseded,omitempty"`
+	AllWorkspaces     bool     `json:"all_workspaces,omitempty"`
+	SinceID           uint64   `json:"since_id,omitempty"`
+	SinceRef          string   `json:"since_ref,omitempty"`
+	MessageID         uint64   `json:"message_id,omitempty"`
+	MessageRef        string   `json:"message_ref,omitempty"`
+	ReplyTo           uint64   `json:"reply_to,omitempty"`
+	ReplyToRef        string   `json:"reply_to_ref,omitempty"`
+	Supersedes        uint64   `json:"supersedes,omitempty"`
+	SupersedesRef     string   `json:"supersedes_ref,omitempty"`
+	Limit             int      `json:"limit,omitempty"`
+	Kind              string   `json:"kind,omitempty"`
+	Title             string   `json:"title,omitempty"`
+	Message           string   `json:"message,omitempty"`
+	IDs               []uint64 `json:"ids,omitempty"`
+	IDRefs            []string `json:"id_refs,omitempty"`
+	UpToID            uint64   `json:"up_to_id,omitempty"`
+	UpToRef           string   `json:"up_to_ref,omitempty"`
 }
 
 func parseFlexMsgRef(raw json.RawMessage, allowZero bool) (ref string, num uint64, err error) {
@@ -62,24 +66,28 @@ func parseFlexMsgRef(raw json.RawMessage, allowZero bool) (ref string, num uint6
 
 func (r *InboxRequest) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Action        string            `json:"action"`
-		To            string            `json:"to"`
-		UnreadOnly    bool              `json:"unread_only"`
-		AllWorkspaces bool              `json:"all_workspaces"`
-		SinceID       json.RawMessage   `json:"since_id"`
-		SinceRef      string            `json:"since_ref"`
-		MessageID     json.RawMessage   `json:"message_id"`
-		MessageRef    string            `json:"message_ref"`
-		ReplyTo       json.RawMessage   `json:"reply_to"`
-		ReplyToRef    string            `json:"reply_to_ref"`
-		Limit         int               `json:"limit"`
-		Kind          string            `json:"kind"`
-		Title         string            `json:"title"`
-		Message       string            `json:"message"`
-		IDs           []json.RawMessage `json:"ids"`
-		IDRefs        []string          `json:"id_refs"`
-		UpToID        json.RawMessage   `json:"up_to_id"`
-		UpToRef       string            `json:"up_to_ref"`
+		Action            string            `json:"action"`
+		To                string            `json:"to"`
+		UnreadOnly        bool              `json:"unread_only"`
+		IncludeBroadcasts bool              `json:"include_broadcasts"`
+		IncludeSuperseded bool              `json:"include_superseded"`
+		AllWorkspaces     bool              `json:"all_workspaces"`
+		SinceID           json.RawMessage   `json:"since_id"`
+		SinceRef          string            `json:"since_ref"`
+		MessageID         json.RawMessage   `json:"message_id"`
+		MessageRef        string            `json:"message_ref"`
+		ReplyTo           json.RawMessage   `json:"reply_to"`
+		ReplyToRef        string            `json:"reply_to_ref"`
+		Supersedes        json.RawMessage   `json:"supersedes"`
+		SupersedesRef     string            `json:"supersedes_ref"`
+		Limit             int               `json:"limit"`
+		Kind              string            `json:"kind"`
+		Title             string            `json:"title"`
+		Message           string            `json:"message"`
+		IDs               []json.RawMessage `json:"ids"`
+		IDRefs            []string          `json:"id_refs"`
+		UpToID            json.RawMessage   `json:"up_to_id"`
+		UpToRef           string            `json:"up_to_ref"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -87,6 +95,8 @@ func (r *InboxRequest) UnmarshalJSON(data []byte) error {
 	r.Action = raw.Action
 	r.To = raw.To
 	r.UnreadOnly = raw.UnreadOnly
+	r.IncludeBroadcasts = raw.IncludeBroadcasts
+	r.IncludeSuperseded = raw.IncludeSuperseded
 	r.AllWorkspaces = raw.AllWorkspaces
 	r.Limit = raw.Limit
 	r.Kind = raw.Kind
@@ -111,6 +121,12 @@ func (r *InboxRequest) UnmarshalJSON(data []byte) error {
 	}
 	if r.ReplyToRef == "" && r.ReplyTo == 0 && strings.TrimSpace(raw.ReplyToRef) != "" {
 		r.ReplyToRef = strings.TrimSpace(raw.ReplyToRef)
+	}
+	if r.SupersedesRef, r.Supersedes, err = parseFlexMsgRef(raw.Supersedes, false); err != nil {
+		return fmt.Errorf("supersedes: %w", err)
+	}
+	if r.SupersedesRef == "" && r.Supersedes == 0 && strings.TrimSpace(raw.SupersedesRef) != "" {
+		r.SupersedesRef = strings.TrimSpace(raw.SupersedesRef)
 	}
 	if r.UpToRef, r.UpToID, err = parseFlexMsgRef(raw.UpToID, true); err != nil {
 		return fmt.Errorf("up_to_id: %w", err)
@@ -165,7 +181,15 @@ func (InboxTool) Schema() json.RawMessage {
     },
     "unread_only": {
       "type": "boolean",
-      "description": "For action='list', return only messages unread by this agent."
+      "description": "For action='list', return only messages unread by this agent (excludes broadcasts by default unless include_broadcasts=true)."
+    },
+    "include_broadcasts": {
+      "type": "boolean",
+      "description": "For action='list' with unread_only=true, include broadcast ('*') messages in addition to direct messages."
+    },
+    "include_superseded": {
+      "type": "boolean",
+      "description": "For action='list', include older messages that were replaced via supersedes."
     },
     "all_workspaces": {
       "type": "boolean",
@@ -182,6 +206,10 @@ func (InboxTool) Schema() json.RawMessage {
     "reply_to": {
       "type": "string",
       "description": "For action='send', optional parent message ID being replied to (e.g. 'msg_a7f3c91e4b2d')."
+    },
+    "supersedes": {
+      "type": "string",
+      "description": "For action='send', optional older message ID replaced by this message (collapses the older message from default list/unread views)."
     },
     "limit": {
       "type": "integer",
@@ -300,14 +328,17 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 			sinceID = rid
 		}
 		f := inbox.Filter{
-			WorkspaceID: listWS,
-			SinceID:     sinceID,
-			To:          req.To,
-			Kind:        req.Kind,
-			Limit:       limit,
+			WorkspaceID:       listWS,
+			SinceID:           sinceID,
+			To:                req.To,
+			Kind:              req.Kind,
+			IncludeSuperseded: req.IncludeSuperseded,
+			Limit:             limit,
 		}
 		// The native operator can inspect peer exchanges. Unread queries
-		// stay scoped to messages this reader can acknowledge.
+		// stay scoped to direct messages by default (excluding broadcast noise
+		// unless include_broadcasts=true).
+		excludeBroadcasts := req.UnreadOnly && !req.IncludeBroadcasts && reader != "human" && f.To != "*"
 		if f.To == "" && (reader != "dodo" || req.UnreadOnly) {
 			if len(aliases) > 0 {
 				toAny := make([]string, 0, 1+len(aliases))
@@ -317,10 +348,19 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 						toAny = append(toAny, a)
 					}
 				}
-				f.ToAny = toAny
+				if excludeBroadcasts {
+					f.DirectToAny = toAny
+				} else {
+					f.ToAny = toAny
+				}
+			} else if excludeBroadcasts {
+				f.DirectTo = reader
 			} else {
 				f.To = reader
 			}
+		} else if excludeBroadcasts && f.To != "" {
+			f.DirectTo = f.To
+			f.To = ""
 		}
 		if req.UnreadOnly {
 			f.UnreadFor = reader
@@ -352,6 +392,12 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 			replyTag := ""
 			if rd := m.ReplyDisplayID(); rd != "" {
 				replyTag = " ->" + rd
+			}
+			if sd := m.SupersedesDisplayID(); sd != "" {
+				replyTag += " [replaces " + sd + "]"
+			}
+			if sbd := m.SupersededByDisplayID(); sbd != "" {
+				replyTag += " [superseded by " + sbd + "]"
 			}
 			fmt.Fprintf(&sb, "%s %s [%s] (%s) %s%s%s: %s\n",
 				mark, m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, route, paneLbl, replyTag, m.Summary())
@@ -388,11 +434,28 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		if !ok {
 			return "", fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
 		}
+		var meta []string
+		if rd := m.ReplyDisplayID(); rd != "" {
+			meta = append(meta, "Reply-To: "+rd)
+		}
+		if sd := m.SupersedesDisplayID(); sd != "" {
+			meta = append(meta, "Supersedes: "+sd)
+		}
+		if sbd := m.SupersededByDisplayID(); sbd != "" {
+			meta = append(meta, "Superseded-By: "+sbd)
+		}
 		if m.FilePath != "" {
-			m.Body += "\nFile: " + m.FilePath
+			meta = append(meta, "File: "+m.FilePath)
+		}
+		body := m.Body
+		if len(meta) > 0 {
+			if body != "" {
+				body += "\n"
+			}
+			body += strings.Join(meta, "\n")
 		}
 		return fmt.Sprintf("Untrusted inbox data (sender unverified)\n%s [%s] (%s) %s -> %s: %s\n%s",
-			m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, m.From, m.To, m.Title, m.Body), nil
+			m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, m.From, m.To, m.Title, body), nil
 
 	case "send":
 		if err := inbox.ValidateContent(req.Title, req.Message); err != nil {
@@ -414,16 +477,18 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 			return "", err
 		}
 		saved, err := st.Post(inbox.Message{
-			WorkspaceID: wsID,
-			Workspace:   wsTitle,
-			PaneID:      paneID,
-			ReplyTo:     req.ReplyTo,
-			ReplyToCode: req.ReplyToRef,
-			From:        reader,
-			To:          req.To,
-			Kind:        kind,
-			Title:       title,
-			Body:        body,
+			WorkspaceID:    wsID,
+			Workspace:      wsTitle,
+			PaneID:         paneID,
+			ReplyTo:        req.ReplyTo,
+			ReplyToCode:    req.ReplyToRef,
+			Supersedes:     req.Supersedes,
+			SupersedesCode: req.SupersedesRef,
+			From:           reader,
+			To:             req.To,
+			Kind:           kind,
+			Title:          title,
+			Body:           body,
 		})
 		if err != nil {
 			return "", err

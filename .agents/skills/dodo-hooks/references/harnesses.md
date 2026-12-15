@@ -4,7 +4,7 @@
 
 | Command | Aliases | Flags |
 |---|---|---|
-| `dodo hook status` | — | `--project` |
+| `dodo hook status` | — | `--project`, `--json` |
 | `dodo hook config <agent>` | `snippet`, `print` | `--binary <cmd>`. Agents: `claude\|gemini\|codex\|cursor\|agy\|pi\|opencode\|generic`. |
 | `dodo hook install <agent>` | — | `--project`, `--config-file <path>`, `--binary <cmd>`, `--dry-run`. |
 | `dodo hook uninstall <agent>` | `remove` | `--project`, `--config-file <path>`, `--dry-run`, `-y`/`--yes`. |
@@ -17,9 +17,9 @@ All subcommands also work under `dodo mux hook <cmd>`.
 
 | Agent | Installed Events | Wire Protocol (`deny` / `ask` / `additionalContext` / `feedback`) |
 |---|---|---|
-| `claude` | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd` | `deny`/`ask`: exit `0` + `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny\|ask","permissionDecisionReason":"..."}}`. Context: exit `0` + `hookSpecificOutput` (`UserPromptSubmit`, `additionalContext`). Feedback on `PostToolUse`/`PostEdit`: `hookSpecificOutput` (`PostToolUse`, `additionalContext`). |
+| `claude` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd` | `deny`/`ask`: exit `0` + `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny\|ask","permissionDecisionReason":"..."}}`. Context: exit `0` + `hookSpecificOutput` (`UserPromptSubmit`, `additionalContext`). Feedback on `PostToolUse`/`PostEdit`: `hookSpecificOutput` (`PostToolUse`, `additionalContext`). |
 | `gemini` | `BeforeAgent`, `BeforeTool` (`matcher: "*"`), `AfterTool` (`matcher: "*"`), `AfterAgent`, `SessionEnd` | `deny`: exit `2` + `{"decision":"deny","reason":"..."}`. Context: exit `0` + `{"hookSpecificOutput":{"hookEventName":"BeforeAgent","additionalContext":"..."}}`. |
-| `codex` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` (`matcher: ".*"`), `PostToolUse` (`matcher: ".*"`), `Stop` (default `hooks.json`; legacy `config.toml` also supported via `--config-file`) | `deny`: exit `2` + stderr reason + stdout `{"decision":"block","reason":"..."}`. Context: exit `0` + `hookSpecificOutput` (`UserPromptSubmit`, `additionalContext`). |
+| `codex` | `SessionStart` (`matcher: ".*"`), `UserPromptSubmit`, `PreToolUse` (`matcher: ".*"`), `PostToolUse` (`matcher: ".*"`), `Stop` (default `hooks.json`; legacy `config.toml` also supported via `--config-file`) | `deny`: exit `2` + stderr reason + stdout `{"decision":"block","reason":"..."}`. Context: exit `0` + `hookSpecificOutput` (`UserPromptSubmit`, `additionalContext`). |
 | `cursor` | `beforeShellExecution` (`PreToolUse`/`Bash`), `afterFileEdit` (`PostEdit`/`Edit`), `stop` (`Stop`) | `deny`: exit `2` + `{"decision":"deny","reason":"..."}`. |
 | `agy` | `SessionStart`, `PreInvocation`, `PreToolUse` (`matcher: "*"`), `PostToolUse` (`matcher: "*"`), `Stop` (nested under `"dodo"` key in `hooks.json`) | Always prints valid JSON (`{}` fallback). `deny`/`ask`: exit `0` + `{"decision":"deny\|ask","reason":"..."}`. Context (on `PreInvocation` when `invocationNum == 0`): exit `0` + `{"injectSteps":[{"systemMessage":{"systemMessage":"..."}}]}`. |
 | `pi` | Managed JS extension: `session_start`, `before_agent_start`, `tool_call`, `tool_execution_end`, `ui_prompt_start`, `agent_settled`, `session_shutdown` | Calls `dodo hook emit --agent pi --json` (`spawnSync` 5s timeout, fail-open on timeout/error). On `session_start` inside a Dodo pane (`DODO_PANE_UID` or `DODO_PANE_REF`), emits `SessionStart` and (when `ctx.hasUI`) spawns `dodo inbox watch --json --to pi --for-pane` to call `ctx.ui.notify(...)` without submitting terminal input, starting a turn, or acking; cleaned up on `session_shutdown` and `process.once("exit")`. Only `deny` is enforced (`{block: true, reason}`; `ask` is ignored). `additionalContext` on `before_agent_start` returns `{message: {customType: "dodo-inbox", content, display: true}}`. |
@@ -42,17 +42,18 @@ When a JSON object is passed via stdin (non-TTY) or as a positional argument, mi
 
 | Raw Event Patterns (case-insensitive, `-` normalized to `_`) | State | Dodo Policy Event | Side Effects |
 |---|---|---|---|
-| `clear`, `reset`, `session_end`, `sessionend` | `clear` | — | Clears pane external-agent badge; publishes `agent.turn_end` |
+| `clear`, `reset`, `session_end`, `sessionend` | `clear` | — | Clears pane external-agent badge; publishes `agent.session_end` |
 | `pretooluse`, `pre_tool_use`, `pre_tool`, `beforetool`, `before_tool` | `running` | `PreToolUse` | Publishes `agent.turn_start` |
 | `postedit`, `post_edit` | `running` | `PostEdit` | Triggers Diff Review refresh |
-| `posttooluse`, `post_tool_use`, `post_tool`, `aftertool`, `after_tool` | `running` (`error` if `payload.error` non-empty) | `PostToolUse` (+ `PostEdit` if edit tool) | Diff refresh on edit tools (`edit`, `write`, `multiedit`, `notebookedit`, `write_file`, `replace`, `patch`, `apply_patch`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`) |
-| `posttoolusefailure`, `tool_error`, `error`, `failed`, `failure` | `error` | — | Posts `error` to Inbox; publishes `agent.error` |
+| `posttooluse`, `post_tool_use`, `post_tool`, `aftertool`, `after_tool` | `running` | `PostToolUse` (+ `PostEdit` if edit tool) | Diff refresh on edit tools (`edit`, `write`, `multiedit`, `notebookedit`, `write_file`, `replace`, `patch`, `apply_patch`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`); if `payload.error` non-empty, stays `running` mid-turn and counts toward 3x consecutive tool failure aggregation |
+| `posttoolusefailure`, `tool_error` | `running` | — | Mid-turn tool failure: keeps pane `running` (does not terminate `mux prompt --wait` / `mux wait --error`), emits `external_agent.hook`, and posts one aggregated `error` alert to Inbox every 3 consecutive failures (override with `--inbox`) |
+| `error`, `failed`, `failure` | `error` | — | Posts `error` to Inbox (using pane instance name as `from` when set); publishes `agent.error` |
 | `permissionrequest`, `permission`, `ask`, `waiting_permission`, `approval` | `permission` | — | Sets `pendingPermissions: 1`; posts `permission` to Inbox; publishes `agent.permission` |
 | `notification`, `notify` | Derived from `notification_type`/`type`/`message` (`permission` / `idle` / `error` / `completed`) | — | Posts to Inbox (`permission` / `hook` / `error`) |
 | `stop`, `subagentstop`, `afteragent`, `agent_turn_complete`, `turn_complete`, `complete`, `completed`, `done` | `completed` | `Stop` | Diff refresh; posts `done` to Inbox; publishes `agent.turn_end` |
-| `userpromptsubmit`, `beforeagent` | `running` | — | Injects up to 5 unread direct inbox messages matching the harness, named pane (`<agent>-*`), or pane ref/UID (framed as untrusted data) and marks them injected/read |
+| `userpromptsubmit`, `beforeagent` | `running` | — | Injects up to 5 unread direct inbox messages matching the harness, named pane (`<agent>-*`), or pane ref/UID (framed as untrusted data) and marks `injectedBy` only (stays unread until explicit `ack`; eligible for re-injection after 5m if unacked and unreplied) |
 | `preinvocation` | `running` | — | Injects unread direct inbox messages only when `invocationNum == 0` |
-| `idle`, `ready`, `waiting_input`, `sessionstart`, `session_start` | `idle` | — | Publishes `agent.turn_end` |
+| `idle`, `ready`, `waiting_input`, `sessionstart`, `session_start` | `idle` | — | Publishes `agent.ready` (does not emit `agent.turn_end`) |
 
 In addition, any non-`PreToolUse` event carrying a non-empty `--file` / `filePath` whose tool is not read-only (`read`, `read_file`, `view_file`, `glob`, `list_dir`, `find_by_name`, `grep`, `search`, `grep_search`, `outline`) also triggers Diff Review refresh.
 

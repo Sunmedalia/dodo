@@ -11,10 +11,10 @@ Use `dodo hook` to bridge external AI CLI harnesses running inside (or alongside
 
 ## 1. What Dodo Hooks Enable
 
-1. **Live workbench telemetry**: updates pane status badges (`running`, `permission`, `completed`, `idle`, `error`) in the TUI, `dodo mux ls --json` (`externalAgent*` fields), `dodo mux events` (`external_agent.hook` + canonical `agent.turn_start` / `agent.permission` / `agent.turn_end` / `agent.error`), and `dodo mux wait --permission`.
+1. **Live workbench telemetry**: updates pane status badges (`running`, `permission`, `completed`, `idle`, `error`) in the TUI, `dodo mux ls --json` (`state` and `externalAgent*` fields), `dodo mux events` (`external_agent.hook` + canonical `agent.turn_start` / `agent.permission` / `agent.turn_end` / `agent.error`, replayable with `--since-seq`), and `dodo mux wait` (`--external-state`, `--external-agent-ready`, `--permission`).
 2. **Automatic Diff Review refresh**: triggers Git diff refresh on file edits (`PostEdit`, edit `PostToolUse`, `Stop`, or non-readonly `--file`).
 3. **Unified policy gating**: evaluates Dodo's `agents.<id>.hooks` (and `nativeAgent.hooks` when `agents.<id>.inheritHooks: true`) with `DODO_HOOK_ACTIVE=1` recursion protection. `deny` is enforced natively on all 7 auto-hookable harnesses, whereas native `ask` confirmation is currently serialized only for `claude` and `agy` (on `codex`, `gemini`, `cursor`, `pi`, and `opencode`, `ask` falls through without prompting).
-4. **Shared Inbox alerts, Pi live notifications & turn-start context injection**: posts high-signal events (`permission`, `done`, `error`, `notification`) to Dodo's shared inbox, automatically injects up to 5 unread direct messages (matching `@<agent>`, named pane `<agent>-*`, or pane ref/UID) at turn start for `claude`, `gemini`, `codex`, `agy`, and `pi` (marking them injected/read on delivery), and surfaces UI-only live inbox notifications in Pi panes without starting a turn.
+4. **Shared Inbox alerts, Pi live notifications & turn-start context injection**: posts high-signal events (`permission`, `done`, top-level `error`, `notification`, and repeated 3x consecutive `PostToolUseFailure` streaks) to Dodo's shared inbox with the pane's custom instance name (`pi-1`, etc.) as `from`, automatically injects up to 5 unread direct messages (matching `@<agent>`, named pane `<agent>-*`, or pane ref/UID) at turn start for `claude`, `gemini`, `codex`, `agy`, and `pi` (recording `injectedBy` while keeping messages unread until explicitly acknowledged with `dodo inbox ack`, with 5-minute re-injection cooldown if unacked/unreplied), and surfaces UI-only live inbox notifications in Pi panes without starting a turn.
 
 ## 2. Supported Harnesses
 
@@ -39,8 +39,9 @@ Other CLI agents (`goose`, `aider`, `qwen`, `kimi`, `cline`, `amp`, `kiro`, `cop
 ```sh
 dodo hook status              # Check user-scope hooks + daemon reachability
 dodo hook status --project    # Check project-local hooks in current repo
+dodo hook status --project --json
 ```
-Statuses: `hooked`, `needs repair` (prints exact fix command, including older Pi extensions missing `--for-pane` live notifications), `not installed`, `not found`. Note: `status`, `install`, `uninstall`, and `test` emit human-readable output (only `emit` accepts `--json`).
+Statuses: `hooked`, `needs repair` (prints exact fix command, including older Pi extensions missing `--for-pane` live notifications), `not installed`, `not found`. Both `status` and `emit` accept `--json` (`install`, `uninstall`, and `test` emit human-readable output).
 
 ### B. Preview, Install (or Repair), and Verify End-to-End
 ```sh
@@ -57,7 +58,9 @@ dodo hook install claude --binary /abs/path/to/dodo
 # 3. Validate config schema, binary path, daemon reachability, and E2E delivery:
 dodo hook test claude
 ```
-`dodo hook install` is idempotent: re-running repairs broken binary paths, missing events, or outdated managed JS extensions (reload Pi or restart the session after updating `pi`).
+`dodo hook install` is idempotent: re-running repairs broken binary paths, missing events, or outdated managed JS extensions (reload Pi or restart the session after updating `pi`). For project-local hooks:
+- **Pi** (`dodo hook install pi --project`): start Pi with `pi --approve` so Pi trusts and loads `.pi/extensions/dodo-hook.js` (or install user-scope with `dodo hook install pi`).
+- **Codex** (`dodo hook install codex --project`): Codex only loads `.codex/hooks.json` in trusted projects (or with `--dangerously-bypass-hook-trust`); trust the folder or install user-scope with `dodo hook install codex`.
 
 ### C. Uninstall Safely (Especially from Non-Interactive Harnesses)
 ```sh

@@ -40,9 +40,9 @@ var (
 	// Anchored interactive [y/n] / (Y/n) / (Y)es/(N)o prompts at end of a line.
 	ynPromptSuffixRe = regexp.MustCompile(`(?i)(\[\s*[yn]\s*/\s*[yn](?:\s*/\s*[a-z]+)*\s*\]|\(\s*[yn]\s*/\s*[yn](?:\s*/\s*[a-z]+)*\s*\)|\(\s*y\s*\)es\s*/\s*\(\s*n\s*\)o|\byes\s*/\s*no\b\s*[:?]?)\s*$`)
 	// Numbered menu choices such as "1. Yes", "2. Yes, allow all", "3. No".
-	numberedChoiceRe = regexp.MustCompile(`(?i)^(?:[❯›▸▶>*•\-]\s*)?[1-4][.)]\s+(yes\b|no\b|allow\b|approve\b|always\b|deny\b|reject\b|cancel\b|skip\b|accept\b|decline\b|don'?t\b|never\b|run\b|proceed\b|continue\b)`)
+	numberedChoiceRe = regexp.MustCompile(`(?i)^(?:[❯›▸▶>*•\-]\s*)?[1-4][.)]\s+(yes\b|no\b|allow\b|approve\b|always\b|deny\b|reject\b|cancel\b|skip\b|accept\b|decline\b|don'?t\b|never\b|run\b|proceed\b|continue\b|trust\b|quit\b|exit\b)`)
 	// Cursor-highlighted menu item without number, e.g. "❯ Allow once", "▸ Yes".
-	cursorChoiceRe = regexp.MustCompile(`(?i)^[❯›▸▶●◉]\s*(yes\b|no\b|allow\b|approve\b|always\b|deny\b|reject\b|cancel\b|accept\b|decline\b|proceed\b|continue\b|run\b|confirm\b)`)
+	cursorChoiceRe = regexp.MustCompile(`(?i)^[❯›▸▶●◉]\s*(yes\b|no\b|allow\b|approve\b|always\b|deny\b|reject\b|cancel\b|accept\b|decline\b|proceed\b|continue\b|run\b|confirm\b|trust\b|quit\b|exit\b)`)
 	// Log timestamp or code-like line prefixes that indicate non-interactive output.
 	logPrefixRe  = regexp.MustCompile(`^\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}|^(INFO|WARN|WARNING|ERROR|DEBUG|TRACE)\b`)
 	codePrefixRe = regexp.MustCompile(`^(//|/\*|\*|#include|import |package |func |def |class |const |let |var |return |if |for |while |type |struct |fmt\.|console\.|print\(|echo )`)
@@ -152,10 +152,10 @@ func ClassifyScreenState(lines []string, opts ScreenClassifyOptions) ScreenAgent
 		}
 		if numberedChoiceRe.MatchString(sl.clean) || cursorChoiceRe.MatchString(sl.clean) {
 			choiceCount++
-			if containsAny(sl.low, "yes", "allow", "approve", "accept", "always", "proceed", "continue") {
+			if containsAny(sl.low, "yes", "allow", "approve", "accept", "always", "proceed", "continue", "trust") {
 				hasAllowWord = true
 			}
-			if containsAny(sl.low, "no", "deny", "reject", "cancel", "decline", "never", "skip", "don't") {
+			if containsAny(sl.low, "no", "deny", "reject", "cancel", "decline", "never", "skip", "don't", "quit", "exit") {
 				hasDenyWord = true
 			}
 		}
@@ -318,6 +318,12 @@ func isApprovalHeaderLine(low string) bool {
 		"allow for this session",
 		"don't ask again",
 		"grant permission",
+		"do you trust",
+		"trust this folder",
+		"trust this directory",
+		"trust this project",
+		"trust this workspace",
+		"trust the contents",
 	}
 	for _, cue := range cues {
 		if strings.Contains(low, cue) {

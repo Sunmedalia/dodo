@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,7 @@ type ExternalHookClassification struct {
 	State         string // "running" | "permission" | "completed" | "idle" | "error" | "clear"
 	DodoEvent     string // optional "PreToolUse" | "PostToolUse" | "PostEdit" | "Stop"
 	IsEdit        bool   // true ONLY for explicit PostEdit or PostToolUse of an edit/write tool
+	IsToolFailure bool   // true for per-tool failures (PostToolUseFailure / tool_error / PostToolUse error)
 	RefreshDiff   bool
 	PostInbox     bool
 	InboxKind     string // "permission" | "done" | "error" | "hook"
@@ -64,7 +66,7 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 	case "posttooluse", "post_tool_use", "post_tool", "aftertool", "after_tool":
 		if payload != nil {
 			if errStr, ok := payload["error"].(string); ok && strings.TrimSpace(errStr) != "" {
-				return ExternalHookClassification{State: "error", PostInbox: true, InboxKind: "error"}
+				return ExternalHookClassification{State: "running", IsToolFailure: true, InboxKind: "error"}
 			}
 		}
 		c := ExternalHookClassification{State: "running", DodoEvent: "PostToolUse"}
@@ -74,7 +76,10 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 		}
 		return c
 
-	case "posttoolusefailure", "post_tool_use_failure", "tool_error", "error", "failed", "failure":
+	case "posttoolusefailure", "post_tool_use_failure", "tool_error":
+		return ExternalHookClassification{State: "running", IsToolFailure: true, InboxKind: "error"}
+
+	case "error", "failed", "failure":
 		return ExternalHookClassification{State: "error", PostInbox: true, InboxKind: "error"}
 
 	case "permissionrequest", "permission_request", "permission", "ask", "waiting_permission", "approval":
@@ -278,7 +283,7 @@ func paneMatchesHookAgent(p *Pane, agentName, sessionID string, cls ExternalHook
 	// actually running, and start/running hooks prefer a pane with recent submit
 	// or autonomous activity over a completely idle sibling pane. Never award
 	// affinity when the pane owns a different active SessionID.
-	isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse"
+	isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse" || cls.IsToolFailure
 	isExtRunning := ext != nil && ext.State == "running"
 	isDetRunning := det != nil && det.Running
 	if noSessionConflict {
@@ -374,7 +379,7 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 				// DODO_PANE_REF while Pane B is actively running or focused).
 				var altBest hookTargetCandidate
 				activePane := ws.ActivePane()
-				isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse"
+				isSettling := cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" || cls.State == "permission" || cls.DodoEvent == "PostToolUse" || cls.IsToolFailure
 				envHasConflict := sessID != "" && envExt != nil && envExt.SessionID != "" && envExt.SessionID != sessID
 				envIsEmpty := envExt == nil
 				envIsIdleForSettle := isSettling && (envExt == nil || envExt.State != "running")
@@ -542,6 +547,22 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	paneRef := PaneRef(wsID, tabID, paneID)
 	paneUID := p.UID
 	instance := inbox.NormalizeRecipient(p.CustomTitle)
+	inboxFrom := agentName
+	if inbox.ValidIdentity(instance) {
+		inboxFrom = instance
+	}
+	toolFailureStreak := 0
+	if cls.IsToolFailure {
+		p.toolFailureStreak++
+		toolFailureStreak = p.toolFailureStreak
+	} else if cls.DodoEvent == "PostToolUse" || cls.DodoEvent == "PostEdit" ||
+		cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" ||
+		cls.InjectContext {
+		// Reset the consecutive tool-failure streak only on a successful tool
+		// completion, turn/session boundary, or fatal error — never on PreToolUse
+		// or intermediate model hooks that fire between consecutive tool retries.
+		p.toolFailureStreak = 0
+	}
 	review := ws.Review
 	cfg := m.cfg
 
@@ -549,7 +570,13 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		p.SetExternalAgent(nil)
 	} else {
 		msg := strings.TrimSpace(req.Message)
-		if msg == "" && strings.TrimSpace(req.Tool) != "" {
+		if cls.IsToolFailure && strings.TrimSpace(req.Tool) != "" {
+			if msg != "" {
+				msg = strings.TrimSpace(req.Tool) + " failed: " + msg
+			} else {
+				msg = strings.TrimSpace(req.Tool) + " failed"
+			}
+		} else if msg == "" && strings.TrimSpace(req.Tool) != "" {
 			msg = strings.TrimSpace(req.Tool)
 			if req.FilePath != "" {
 				msg += " " + filepath.Base(req.FilePath)
@@ -585,28 +612,32 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	m.mu.Unlock()
 
 	// Publish granular hook event and canonical agent lifecycle events so
-	// `dodo mux events` and `dodo mux wait` react immediately.
+	// `dodo mux events` and `dodo mux wait` react immediately. Use the pane's
+	// resolved instance name (e.g. "pi-1") when set so multi-instance streams
+	// are unambiguous without cross-referencing paneRef.
 	m.publishEvent(daemon.MuxEvent{
 		Type:        "external_agent.hook",
 		WorkspaceID: wsID,
 		TabID:       tabID,
 		PaneID:      paneID,
-		Detail:      agentName + ":" + req.Event,
+		Detail:      inboxFrom + ":" + req.Event,
 		Text:        strings.TrimSpace(req.Message),
 	})
 	switch cls.State {
 	case "running":
-		m.publishEvent(daemon.MuxEvent{
-			Type:        "agent.turn_start",
-			WorkspaceID: wsID,
-			TabID:       tabID,
-			PaneID:      paneID,
-			Detail:      agentName,
-		})
+		if !cls.IsToolFailure {
+			m.publishEvent(daemon.MuxEvent{
+				Type:        "agent.turn_start",
+				WorkspaceID: wsID,
+				TabID:       tabID,
+				PaneID:      paneID,
+				Detail:      inboxFrom,
+			})
+		}
 	case "permission":
 		detail := strings.TrimSpace(req.Message)
 		if detail == "" {
-			detail = agentName + " waiting for approval"
+			detail = inboxFrom + " waiting for approval"
 		}
 		m.publishEvent(daemon.MuxEvent{
 			Type:        "agent.permission",
@@ -615,13 +646,29 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			PaneID:      paneID,
 			Detail:      detail,
 		})
-	case "completed", "idle", "clear":
+	case "completed":
 		m.publishEvent(daemon.MuxEvent{
 			Type:        "agent.turn_end",
 			WorkspaceID: wsID,
 			TabID:       tabID,
 			PaneID:      paneID,
-			Detail:      agentName,
+			Detail:      inboxFrom,
+		})
+	case "idle":
+		m.publishEvent(daemon.MuxEvent{
+			Type:        "agent.ready",
+			WorkspaceID: wsID,
+			TabID:       tabID,
+			PaneID:      paneID,
+			Detail:      inboxFrom,
+		})
+	case "clear":
+		m.publishEvent(daemon.MuxEvent{
+			Type:        "agent.session_end",
+			WorkspaceID: wsID,
+			TabID:       tabID,
+			PaneID:      paneID,
+			Detail:      inboxFrom,
 		})
 	case "error":
 		m.publishEvent(daemon.MuxEvent{
@@ -649,7 +696,15 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	}
 
 	// Deliver high-signal hook events (or explicit --inbox requests) into the shared inbox.
+	// Single per-tool failures (PostToolUseFailure) stay out of the inbox to avoid noise,
+	// escalating only when consecutive failures repeat on the same pane.
+	const repeatedToolFailureThreshold = 3
 	deliverInbox := cls.PostInbox
+	aggregatedToolFailure := false
+	if cls.IsToolFailure && toolFailureStreak >= repeatedToolFailureThreshold && toolFailureStreak%repeatedToolFailureThreshold == 0 {
+		deliverInbox = true
+		aggregatedToolFailure = true
+	}
 	if req.DeliverInbox != nil {
 		deliverInbox = *req.DeliverInbox
 	}
@@ -658,12 +713,23 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		if kind == "" {
 			kind = "hook"
 		}
-		title := buildHookInboxTitle(agentName, kind, req.Event, req.Tool, req.Message, req.FilePath)
+		title := buildHookInboxTitle(inboxFrom, kind, req.Event, req.Tool, req.Message, req.FilePath)
+		if aggregatedToolFailure {
+			latest := strings.TrimSpace(req.Tool)
+			if latest == "" {
+				latest = strings.TrimSpace(req.Message)
+			}
+			if latest != "" {
+				title = fmt.Sprintf("Repeated tool failures (%dx, latest: %s)", toolFailureStreak, latest)
+			} else {
+				title = fmt.Sprintf("Repeated tool failures (%dx)", toolFailureStreak)
+			}
+		}
 		saved := m.PostInbox(inbox.Message{
 			WorkspaceID: wsID,
 			Workspace:   wsTitle,
 			PaneID:      paneID,
-			From:        agentName,
+			From:        inboxFrom,
 			To:          "*",
 			Kind:        kind,
 			Event:       req.Event,
@@ -741,9 +807,18 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			DirectToAny: aliases,
 			UnreadFor:   reader,
 		})
+		cooldown := m.injectCooldown
+		if cooldown <= 0 {
+			cooldown = inbox.DefaultInjectCooldown
+		}
+		nowInject := time.Now()
 		directUnread := make([]inbox.Message, 0, min(len(candidates), 5))
 		for _, msg := range candidates {
-			if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" && msg.IsReadBy(paneAddr) {
+			effectiveReader := reader
+			if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" {
+				effectiveReader = paneAddr
+			}
+			if msg.IsReadBy(effectiveReader) || msg.IsRepliedBy(effectiveReader) || msg.IsRecentlyInjectedFor(effectiveReader, nowInject, cooldown) {
 				continue
 			}
 			directUnread = append(directUnread, msg)
