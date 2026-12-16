@@ -66,14 +66,14 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 	// Tiered TTL: keep static prefix (tools + system) at extended 1h TTL when
 	// enabled, while rolling message-tail breakpoints use 5m TTL (1.25x vs 2.0x
 	// write cost). Anthropic supports non-increasing TTLs along tools->system->messages.
-	prefixTTL := resolveAnthropicCacheTTL(req.CacheTTL, cfg.PromptCacheTTL)
+	cacheTTL := resolveAnthropicCacheTTL(req.CacheTTL, cfg.PromptCacheTTL)
 	msgTTL := "5m"
-	if sys := encodeAnthropicSystemWithTTL(req.SystemSections, prefixTTL); len(sys) > 0 {
+	if sys := encodeAnthropicSystemWithTTL(req.SystemSections, cacheTTL); len(sys) > 0 {
 		payload["system"] = sys
 	}
 	payload["messages"] = encodeAnthropicMessagesWithTTL(req.Messages, msgTTL)
 	if len(req.Tools) > 0 {
-		payload["tools"] = encodeAnthropicToolsWithTTL(req.Tools, prefixTTL)
+		payload["tools"] = encodeAnthropicToolsWithTTL(req.Tools, cacheTTL)
 	}
 	effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
 	if effort != "" && effort != "off" && modelInfo.SupportsThinking {
@@ -109,7 +109,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		httpReq.Header.Set("Accept", "text/event-stream")
 		httpReq.Header.Set("x-api-key", p.apiKey)
 		httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
-		if prefixTTL == "1h" {
+		if cacheTTL == "1h" {
 			mergeHeaderCSV(httpReq.Header, "anthropic-beta", anthropicExtendedCacheBeta)
 		}
 		return httpReq, nil
@@ -218,7 +218,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 					if cw <= 0 {
 						cw = u.CacheCreation.Ephemeral5mInputTokens + u.CacheCreation.Ephemeral1hInputTokens
 					}
-				} else if cw > 0 && prefixTTL == "1h" && u.CacheReadInputTokens == 0 {
+				} else if cw > 0 && cacheTTL == "1h" && u.CacheReadInputTokens == 0 {
 					usage.CacheWrite1hTokens += cw
 				} else if cw > 0 {
 					usage.CacheWrite5mTokens += cw
