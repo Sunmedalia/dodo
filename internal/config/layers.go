@@ -947,6 +947,7 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 	// NativeAgent deep merge (preserves global providers/mcpServers/fields when project overrides a subset).
 	if _, naRaw, ok := findKey(rawMap, "nativeAgent"); ok && len(naRaw) > 0 {
 		mergedNA := CloneNativeAgentConfig(prevNative)
+		mergedNA.Models = nil
 		if err := json.Unmarshal(naRaw, &mergedNA); err != nil {
 			return fmt.Errorf("nativeAgent: %w", err)
 		}
@@ -976,6 +977,9 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 			}
 			seen := map[string]bool{}
 			for _, m := range prov.Models {
+				if err := validateModelConfig(fmt.Sprintf("nativeAgent.providers.%s.models", key), m); err != nil {
+					return err
+				}
 				k := modelKey(key, m.ID)
 				if seen[k] {
 					return fmt.Errorf("nativeAgent.providers.%s: duplicate model %q", key, m.ID)
@@ -996,8 +1000,20 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		}
 
 		// Fold legacy model declarations before applying the next layer.
-		if err := c.validateLegacyModels(&mergedNA); err != nil {
+		if err := validateLegacyModels(&mergedNA); err != nil {
 			return err
+		}
+		// Earlier layers can refer to a provider first defined in this layer.
+		if len(prevNative.Models) > 0 {
+			overridden := map[string]bool{}
+			for _, m := range mergedNA.Models {
+				overridden[modelKey(m.Provider, m.ID)] = true
+			}
+			for _, m := range prevNative.Models {
+				if !overridden[modelKey(m.Provider, m.ID)] {
+					mergedNA.Models = append(mergedNA.Models, cloneModelConfig(m))
+				}
+			}
 		}
 		mergedNA.migrateModels()
 

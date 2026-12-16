@@ -243,7 +243,7 @@ Diff 审阅基线绑定到当时的 checkout（HEAD 与分支）。如果在终�
 2. 保存后手动输入模型 ID，或按 `f` 拉取列表，用 `/` 搜索、Enter 勾选多个模型，再选择 **Save Selected**。第一项自动成为默认模型。接口不支持列举模型时仍可手填。
 3. 用 `/model` 切换模型，`/apikey` 更新密钥。回到 Provider 详情可编辑或禁用模型、设置超时和自定义请求头。
 
-每个 Provider 的 `models` 数组只需填写模型的 `id`，示例见 [config.example.json](../config.example.json)。旧版顶层模型与 Provider 内的同名模型同时存在时，优先保留顶层定义。读取旧文件不会写盘，下次保存内置 Agent 配置时会转换为嵌套格式。
+每个 Provider 的 `models` 数组只需填写模型的 `id`，示例见 [config.example.json](../config.example.json)。旧版顶层模型与 Provider 内的同名模型同时存在时，优先保留顶层定义。读取旧文件不会写盘，下次保存内置 Agent 配置时会转换为嵌套格式。找不到对应 Provider 的旧模型会暂时保留在顶层，不参与模型选择。
 
 ### 模式
 

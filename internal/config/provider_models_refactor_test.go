@@ -321,3 +321,46 @@ func TestNestedModelsRequireEndpoint(t *testing.T) {
 		t.Fatalf("missing URL: %v", err)
 	}
 }
+
+func TestLegacyModelSurvivesMissingProvider(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"nativeAgent":{"models":[{"id":"waiting","provider":"relay","contextWindow":65536}]}}`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateNativeAgentConfig(path, func(n *NativeAgentConfig) error { n.DefaultMode = "plan"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.NativeAgent.EffectiveModels()) != 0 || len(cfg.NativeAgent.Models) != 1 {
+		t.Fatal("unresolved model must be preserved but inactive")
+	}
+	if err := UpdateNativeAgentConfig(path, func(n *NativeAgentConfig) error {
+		n.Providers["relay"] = LLMProviderConfig{Kind: "openai-chat", BaseURL: "https://example.com/v1"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := cfg.NativeAgent.FindModel("relay", "waiting")
+	if !ok || m.ContextWindow != 65536 || len(cfg.NativeAgent.Models) != 0 {
+		t.Fatalf("migration after provider restored: %+v", m)
+	}
+}
+
+func TestNestedModelRejectsEmptyIDBeforeMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"nativeAgent":{"providers":{"relay":{"kind":"openai-chat","baseURL":"https://example.com/v1","models":[{"id":"  "}]}}}}`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "model id must not be empty") {
+		t.Fatalf("expected model ID error, got %v", err)
+	}
+}

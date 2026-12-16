@@ -79,7 +79,7 @@ func decodeLegacyEndpoint(id string, p LLMProviderConfig, raw json.RawMessage, l
 	return p
 }
 
-func (c *Config) validateLegacyModels(na *NativeAgentConfig) error {
+func validateLegacyModels(na *NativeAgentConfig) error {
 	seenModels := make(map[string]bool, len(na.Models))
 	for i := range na.Models {
 		na.Models[i].ID = strings.TrimSpace(na.Models[i].ID)
@@ -97,9 +97,6 @@ func (c *Config) validateLegacyModels(na *NativeAgentConfig) error {
 			return fmt.Errorf("nativeAgent.models: duplicate model %q for provider %q", mc.ID, mc.Provider)
 		}
 		seenModels[mk] = true
-		if _, ok := na.Providers[mc.Provider]; !ok {
-			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("nativeAgent.models[%d] (%s) references unknown provider %q", i, mc.ID, mc.Provider))
-		}
 	}
 	return nil
 }

@@ -611,7 +611,15 @@ func (n *NativeAgentConfig) migrateModels() {
 		p.DefaultModel = ""
 		n.Providers[id] = p
 	}
-	n.Models = nil
+	// Unresolved legacy references have no safe destination yet. Keep them
+	// inactive and intact until the provider is restored or supplied by a later layer.
+	var unresolved []ModelConfig
+	for _, m := range n.Models {
+		if _, ok := n.Providers[strings.TrimSpace(m.Provider)]; !ok {
+			unresolved = append(unresolved, m)
+		}
+	}
+	n.Models = unresolved
 }
 
 func (n *NativeAgentConfig) repairSelection() {
@@ -849,10 +857,13 @@ func (c *Config) normalizeNativeAgent() error {
 		}
 		na.Providers[id] = p
 	}
-	if err := c.validateLegacyModels(na); err != nil {
+	if err := validateLegacyModels(na); err != nil {
 		return err
 	}
 	na.migrateModels()
+	for _, mc := range na.Models {
+		c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("model %q references unknown provider %q", mc.ID, mc.Provider))
+	}
 	if normTTL, ok := NormalizePromptCacheTTL(na.PromptCacheTTL); ok {
 		na.PromptCacheTTL = normTTL
 	} else {
