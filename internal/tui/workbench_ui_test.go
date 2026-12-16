@@ -175,12 +175,12 @@ func TestAgentSwitcherOmitsShellAndRestoresHidden(t *testing.T) {
 	t.Fatal("missing detected agent")
 }
 
-func TestPaneToolbarNarrowMenuAndRestore(t *testing.T) {
+func TestPaneToolbarNarrowZoomAndRestore(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 42, 24)
 	if _, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
 		t.Fatal(err)
 	}
-	// A compact single-pane viewport with a long live status uses the menu.
+	// A compact single-pane viewport with a long live status retains a direct zoom button.
 	term := a.mgr.ActiveWorkspace().ActivePane()
 	term.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running", Tool: "Checking dependencies"})
 	a.Draw()
@@ -191,37 +191,32 @@ func TestPaneToolbarNarrowMenuAndRestore(t *testing.T) {
 		a.Draw()
 	}
 	mx := r.X + r.W - 7
-	if ch, _, _ := scr.Get(mx, r.Y); ch != "…" {
+	if ch, _, _ := scr.Get(mx, r.Y); ch != "□" {
 		t.Fatal(screenText(scr))
 	}
 	click(mx + 2)
-	if a.modal != nil || a.mgr.ActiveWorkspace().ActivePane() != term {
+	if a.modal != nil || a.mgr.ActiveWorkspace().ZoomedPaneID != 0 {
 		t.Fatal("gap triggered a control")
 	}
 	click(mx)
-	if a.modal == nil || a.modal.Title != paneLayoutMenuTitle || len(a.modal.Visible) != 3 {
+	if a.modal != nil || a.mgr.ActiveWorkspace().ZoomedPaneID != term.ID {
+		t.Fatal("direct zoom failed")
+	}
+	r = term.Rect
+	if glyph, st, _ := scr.Get(r.X+r.W-7, r.Y); glyph != "❐" || st != a.styles.AccentPill {
 		t.Fatal(screenText(scr))
 	}
-	term.SetExternalAgent(nil)
-	a.Draw()
-	if glyph, st, _ := scr.Get(mx, r.Y); glyph != "…" || st != a.styles.AccentPill {
-		t.Fatal("open control moved with badge")
+	click(r.X + r.W - 7)
+	if a.mgr.ActiveWorkspace().ZoomedPaneID != 0 {
+		t.Fatal("direct restore failed")
 	}
-	a.activateModalItem(layoutDown)
-	a.Draw()
-	if a.modal == nil || a.modal.Title != "Split Down" || !a.modal.Anchor.Contains(mx, r.Y) {
-		t.Fatal("lost split menu anchor")
-	}
-	a.closeModalOrBack()
-	a.activateModalItem(layoutZoom)
-	a.Draw()
-	if a.mgr.ActiveWorkspace().ZoomedPaneID != term.ID {
-		t.Fatal("menu zoom failed")
-	}
-	a.toggleZoom()
 	a.zen = true
+	a.ascii = true
 	a.Draw()
 	r = term.Rect
+	if glyph, _, _ := scr.Get(r.X+r.W-7, r.Y); glyph != "R" {
+		t.Fatal(screenText(scr))
+	}
 	click(r.X + r.W - 7)
 	if a.zen || a.mgr.ActiveWorkspace().ZoomedPaneID != 0 {
 		t.Fatal("restore should exit Zen without engaging fullscreen")
@@ -261,15 +256,15 @@ func TestStackedPaneDivider(t *testing.T) {
 			t.Fatalf("missing divider on %q", row)
 		}
 		x := displayWidth(row[:i]) + 2
-		if _, st, _ := scr.Get(x, d.Rect.Y); st != a.styles.Border.Background(a.palette.Surface) {
-			t.Fatalf("expected idle stacked divider style Border on Surface, got %v", st)
+		if _, st, _ := scr.Get(x, d.Rect.Y); st != a.styles.BorderFocus.Background(a.paneFrameStyle(true, true).header.GetBackground()) {
+			t.Fatalf("expected focused stacked divider style, got %v", st)
 		}
 		a.HandleEvent(tcell.NewEventMouse(x, d.Rect.Y, tcell.Button1, tcell.ModNone))
 		if a.dragDivider != d.Node {
 			t.Fatal("line did not start resize")
 		}
 		a.Draw()
-		if _, st, _ := scr.Get(x, d.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
+		if _, st, _ := scr.Get(x, d.Rect.Y); st != a.resizeBorder().Background(a.paneFrameStyle(true, true).header.GetBackground()) {
 			t.Fatalf("expected dragged stacked divider style BorderFocus on Surface, got %v", st)
 		}
 		a.HandleEvent(tcell.NewEventMouse(x, d.Rect.Y, tcell.ButtonNone, tcell.ModNone))
@@ -464,16 +459,16 @@ func TestFocusedTiledPaneRoundedCorners(t *testing.T) {
 		}
 	}
 
-	// Bottom-right focused: left and top borders exist -> ╭, ╮, ╰ in Border color; no bottom-right border.
+	// Bottom-right focused: left and top borders exist -> ╭, ╮, ╰ in BorderFocus color; no bottom-right border.
 	a.focusPane(bottomRight.ID)
 	a.SyncFocusWithActivePane()
 	a.Draw()
 	checkCorners("bottomRight focused", bottomRight.Rect, "╭", "╮", "╰", " ")
 	checkCorners("topRight unfocused", topRight.Rect, "│", " ", "│", " ")
-	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y); st != a.styles.Border.Background(a.palette.Surface) {
+	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y); st != a.styles.BorderFocus.Background(a.paneFrameStyle(true, true).header.GetBackground()) {
 		t.Fatalf("expected top-left corner style Border on Surface, got %v", st)
 	}
-	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y+bottomRight.Rect.H-1); st != a.styles.Border {
+	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y+bottomRight.Rect.H-1); st != a.styles.BorderFocus {
 		t.Fatalf("expected bottom-left corner style Border, got %v", st)
 	}
 
@@ -489,10 +484,10 @@ func TestFocusedTiledPaneRoundedCorners(t *testing.T) {
 	a.SyncFocusWithActivePane()
 	a.Draw()
 	checkCorners("topRight focused own rect", topRight.Rect, "╭", " ", "│", " ")
-	if bl, st := cell(topRight.Rect.X, bottomRight.Rect.Y); bl != "╰" || st != a.styles.Border.Background(a.palette.Surface) {
+	if bl, st := cell(topRight.Rect.X, bottomRight.Rect.Y); bl != "╰" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
 		t.Fatalf("expected connected bottom-left ╰ on divider row, got (%q, %v)", bl, st)
 	}
-	if br, st := cell(topRight.Rect.X+topRight.Rect.W-1, bottomRight.Rect.Y); br != "╯" || st != a.styles.Border.Background(a.palette.Surface) {
+	if br, st := cell(topRight.Rect.X+topRight.Rect.W-1, bottomRight.Rect.Y); br != "╯" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
 		t.Fatalf("expected connected bottom-right ╯ on divider row, got (%q, %v)", br, st)
 	}
 
@@ -501,19 +496,19 @@ func TestFocusedTiledPaneRoundedCorners(t *testing.T) {
 	a.focusPane(leftPane.ID)
 	a.SyncFocusWithActivePane()
 	a.Draw()
-	checkCorners("leftPane focused own rect", leftPane.Rect, "│", " ", " ", " ")
+	checkCorners("leftPane focused own rect", leftPane.Rect, " ", " ", " ", " ")
 	midX := leftPane.Rect.X + leftPane.Rect.W
-	if tr, st := cell(midX, leftPane.Rect.Y); tr != "╮" || st != a.styles.Border.Background(a.palette.Surface) {
+	if tr, st := cell(midX, leftPane.Rect.Y); tr != "╮" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
 		t.Fatalf("expected connected top-right ╮ on middle vertical line, got (%q, %v)", tr, st)
 	}
-	if br, st := cell(midX, leftPane.Rect.Y+leftPane.Rect.H-1); br != "╯" || st != a.styles.Border {
+	if br, st := cell(midX, leftPane.Rect.Y+leftPane.Rect.H-1); br != "╯" || st != a.styles.BorderFocus {
 		t.Fatalf("expected connected bottom-right ╯ on middle vertical line, got (%q, %v)", br, st)
 	}
 
-	// Zen mode (single borderless pane): keep │ focus marker and add no rounded corners.
+	// Zen mode (single borderless pane): leave the outer edges clear.
 	a.zen = true
 	a.Draw()
-	checkCorners("zen single pane", leftPane.Rect, "│", " ", " ", " ")
+	checkCorners("zen single pane", leftPane.Rect, " ", " ", " ", " ")
 }
 
 func TestVerticalAndSidebarDividerDragHighlight(t *testing.T) {
@@ -554,13 +549,13 @@ func TestVerticalAndSidebarDividerDragHighlight(t *testing.T) {
 		t.Fatal("vertical border press did not start divider drag")
 	}
 	a.Draw()
-	if _, st, _ := scr.Get(borderX, topRight.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
+	if _, st, _ := scr.Get(borderX, topRight.Rect.Y); st != a.resizeBorder().Background(a.palette.Surface) {
 		t.Fatalf("expected top-right header border highlighted during vertical drag, got %v", st)
 	}
-	if _, st, _ := scr.Get(borderX, topMidY); st != a.styles.BorderFocus {
+	if _, st, _ := scr.Get(borderX, topMidY); st != a.resizeBorder() {
 		t.Fatalf("expected top-right vertical border highlighted during drag, got %v", st)
 	}
-	if _, st, _ := scr.Get(borderX, botMidY); st != a.styles.BorderFocus {
+	if _, st, _ := scr.Get(borderX, botMidY); st != a.resizeBorder() {
 		t.Fatalf("expected bottom-right vertical border highlighted during drag, got %v", st)
 	}
 
@@ -579,11 +574,19 @@ func TestVerticalAndSidebarDividerDragHighlight(t *testing.T) {
 		t.Fatal("sidebar border press did not start sidebar drag")
 	}
 	a.Draw()
-	if _, st, _ := scr.Get(sideX, sideY); st != a.styles.BorderFocus {
+	assertNoResizeCorners(t, scr, a.canvasRect)
+	if _, st, _ := scr.Get(sideX, sideY); st != a.resizeBorder() {
 		t.Fatalf("expected sidebar vertical border highlighted during drag, got %v", st)
 	}
+	sideX += 5
+	a.HandleEvent(tcell.NewEventMouse(sideX, sideY, tcell.Button1, tcell.ModNone))
+	a.Draw()
+	assertNoResizeCorners(t, scr, a.canvasRect)
 	a.HandleEvent(tcell.NewEventMouse(sideX, sideY, tcell.ButtonNone, tcell.ModNone))
 	a.Draw()
+	if ch, _, _ := scr.Get(bottomRight.Rect.X, bottomRight.Rect.Y); ch != "╭" {
+		t.Fatalf("expected focus corner after sidebar release, got %q", ch)
+	}
 	if _, st, _ := scr.Get(sideX, sideY); st != a.styles.Border {
 		t.Fatalf("expected sidebar vertical border restored after release, got %v", st)
 	}
@@ -633,13 +636,13 @@ func TestFocusedPaneCornersTJunctionAndDragSwap(t *testing.T) {
 	}
 	a.HandleEvent(tcell.NewEventMouse(midX, topRight.Rect.Y+2, tcell.Button1, tcell.ModNone))
 	a.Draw()
-	if _, st, _ := scr.Get(midX, bottomWide.Rect.Y); st != a.styles.BorderFocus.Background(a.palette.Surface) {
+	if _, st, _ := scr.Get(midX, bottomWide.Rect.Y); st != a.resizeBorder().Background(a.palette.Surface) {
 		t.Fatalf("expected bottom T-junction corner highlighted during vertical drag, got %v", st)
 	}
 	a.HandleEvent(tcell.NewEventMouse(midX, topRight.Rect.Y+2, tcell.ButtonNone, tcell.ModNone))
 
 	// 2. Left split (TL / BL) next to full-height right pane R:
-	//    Dragging TL/BL horizontal divider highlights BL's right T-junction corner ╮.
+	//    Dragging TL/BL horizontal divider connects to the right divider with ┤.
 	a2, scr2, _, _ := newTestApp(t, 120, 36)
 	a2.sidebarOpen = false
 	a2.sidebarManual = true
@@ -660,8 +663,8 @@ func TestFocusedPaneCornersTJunctionAndDragSwap(t *testing.T) {
 	a2.HandleEvent(tcell.NewEventMouse(hDivX, leftBot.Rect.Y, tcell.Button1, tcell.ModNone))
 	a2.Draw()
 	rightT := leftBot.Rect.X + leftBot.Rect.W
-	if ch, st, _ := scr2.Get(rightT, leftBot.Rect.Y); ch != "╮" || st != a2.styles.BorderFocus {
-		t.Fatalf("expected right T-junction ╮ highlighted in BorderFocus during horizontal drag, got (%q, %v)", ch, st)
+	if ch, st, _ := scr2.Get(rightT, leftBot.Rect.Y); ch != "┤" || st != a2.resizeBorder() {
+		t.Fatalf("expected right T-junction ┤ highlighted in BorderFocus during horizontal drag, got (%q, %v)", ch, st)
 	}
 	a2.HandleEvent(tcell.NewEventMouse(hDivX, leftBot.Rect.Y, tcell.ButtonNone, tcell.ModNone))
 
@@ -716,13 +719,17 @@ func TestFocusedSidebarRoundedCorners(t *testing.T) {
 		t.Fatalf("expected pane-facing bottom-left ╰ while pane focused, got %q", ch)
 	}
 
-	// Focus sidebar: corners on the shared divider curve left toward the sidebar (╮ / ╯).
-	a.focus = FocusSidebar
+	// A workspace click must keep focus in the sidebar after switching.
+	a.HandleEvent(tcell.NewEventMouse(3, topY+2, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(3, topY+2, tcell.ButtonNone, tcell.ModNone))
 	a.Draw()
-	if tr, st := cell(borderX, topY); tr != "╮" || st != a.styles.Border.Background(a.palette.Surface) {
+	if a.focus != FocusSidebar {
+		t.Fatal("workspace click did not focus sidebar")
+	}
+	if tr, st := cell(borderX, topY); tr != "╮" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
 		t.Fatalf("expected sidebar-facing top-right ╮ on Surface, got (%q, %v)", tr, st)
 	}
-	if br, st := cell(borderX, botY); br != "╯" || st != a.styles.Border {
+	if br, st := cell(borderX, botY); br != "╯" || st != a.styles.BorderFocus {
 		t.Fatalf("expected sidebar-facing bottom-right ╯ in Border, got (%q, %v)", br, st)
 	}
 	if mid, _ := cell(borderX, bottomPane.Rect.Y); mid != "│" {
@@ -746,17 +753,17 @@ func TestFocusedSidebarRoundedCorners(t *testing.T) {
 	}
 	a.ascii = false
 
-	// Dragging the sidebar border highlights both sidebar-facing corners in BorderFocus.
+	// Dragging replaces both rounded ends with a straight resize guide.
 	a.HandleEvent(tcell.NewEventMouse(borderX, topY+2, tcell.Button1, tcell.ModNone))
 	if !a.dragSidebar {
 		t.Fatal("expected sidebar drag to start")
 	}
 	a.Draw()
-	if tr, st := cell(borderX, topY); tr != "╮" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
-		t.Fatalf("expected dragged sidebar top-right ╮ in BorderFocus on Surface, got (%q, %v)", tr, st)
+	if tr, st := cell(borderX, topY); tr != "│" || st != a.resizeBorder().Background(a.palette.Surface) {
+		t.Fatalf("expected dragged sidebar top │ in BorderFocus on Surface, got (%q, %v)", tr, st)
 	}
-	if br, st := cell(borderX, botY); br != "╯" || st != a.styles.BorderFocus {
-		t.Fatalf("expected dragged sidebar bottom-right ╯ in BorderFocus, got (%q, %v)", br, st)
+	if br, st := cell(borderX, botY); br != "│" || st != a.resizeBorder() {
+		t.Fatalf("expected dragged sidebar bottom │ in BorderFocus, got (%q, %v)", br, st)
 	}
 	a.HandleEvent(tcell.NewEventMouse(borderX, topY+2, tcell.ButtonNone, tcell.ModNone))
 
@@ -780,4 +787,196 @@ func TestFocusedSidebarRoundedCorners(t *testing.T) {
 		t.Fatalf("expected │ at bottom divider while formModal is open, got %q", ch)
 	}
 	a.formModal = nil
+}
+
+func assertNoResizeCorners(t *testing.T, scr tcell.Screen, r core.Rect) {
+	t.Helper()
+	for y := r.Y; y < r.Y+r.H; y++ {
+		for x := r.X; x < r.X+r.W; x++ {
+			ch, _, _ := scr.Get(x, y)
+			switch ch {
+			case "╭", "╮", "╰", "╯":
+				t.Fatalf("unexpected corner %q during resize at (%d,%d)", ch, x, y)
+			}
+		}
+	}
+}
+
+func TestMovingDividerKeepsJunctionConnected(t *testing.T) {
+	for _, vertical := range []bool{true, false} {
+		name := "horizontal"
+		first, second := core.SplitVertical, core.SplitHorizontal
+		if vertical {
+			name = "vertical"
+			first, second = second, first
+		}
+		t.Run(name, func(t *testing.T) {
+			a, scr, _, _ := newTestApp(t, 160, 44)
+			a.sidebarOpen = false
+			a.sidebarManual = true
+			if _, err := a.mgr.SplitActive(first, core.PaneTerminal); err != nil {
+				t.Fatal(err)
+			}
+			p, err := a.mgr.SplitActive(second, core.PaneTerminal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Draw()
+			x, y := p.Rect.X, p.Rect.Y
+			dx, dy := 1, 0
+			want := "─┬─"
+			if vertical {
+				dx, dy = 0, 1
+				want = "│├│"
+			}
+			mouse := func(b tcell.ButtonMask) {
+				a.HandleEvent(tcell.NewEventMouse(x-16*dx, y+3*dy, b, tcell.ModNone))
+				a.Draw()
+			}
+			mouse(tcell.Button1)
+			assertNoResizeCorners(t, scr, a.canvasRect)
+			x += 6 * dy
+			y += 3 * dx
+			mouse(tcell.Button1)
+			assertNoResizeCorners(t, scr, a.canvasRect)
+			if p.Rect.X != x || p.Rect.Y != y {
+				t.Fatalf("divider did not follow pointer %d,%d: %+v", x, y, p.Rect)
+			}
+			var got string
+			for i := -1; i <= 1; i++ {
+				ch, _, _ := scr.Get(x+i*dx, y+i*dy)
+				got += ch
+			}
+			if got != want {
+				t.Fatalf("drag: got %q, want %q", got, want)
+			}
+			mouse(tcell.ButtonNone)
+			if ch, _, _ := scr.Get(x, y); ch != "╭" {
+				t.Fatalf("release: got %q", ch)
+			}
+		})
+	}
+}
+
+func TestSidebarPointerFocusAndCollapsedEdge(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	left := a.currentPane()
+	right, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Draw()
+	click := func(x, y int) {
+		for _, button := range []tcell.ButtonMask{tcell.Button1, tcell.ButtonNone} {
+			a.HandleEvent(tcell.NewEventMouse(x, y, button, tcell.ModNone))
+		}
+		a.Draw()
+	}
+	x, y := a.canvasRect.X, a.canvasRect.Y
+	check := func(x, y int, want string) {
+		t.Helper()
+		ch, _, _ := scr.Get(x, y)
+		if ch == "" {
+			ch = " "
+		}
+		if ch != want {
+			t.Fatalf("cell %d,%d got %q want %q", x, y, ch, want)
+		}
+	}
+	for _, row := range []int{y + 15, y} {
+		click(4, row)
+		check(x, y, "╮")
+		check(x, y+a.canvasRect.H-1, "╯")
+		click(x+4, y+3)
+		check(x, y, "╭")
+		check(x, y+a.canvasRect.H-1, "╰")
+	}
+	click(4, y+15)
+	a.toggleSidebar()
+	a.Draw()
+	click(right.Rect.X+4, y+3)
+	click(left.Rect.X+4, y+3)
+	check(left.Rect.X, y, " ")
+	check(right.Rect.X, y, "╮")
+}
+
+func TestVerticalDividerFrames(t *testing.T) {
+	a, scr, mt, _ := newTestApp(t, 140, 40)
+	left := a.currentPane()
+	right, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Draw()
+	for _, p := range []*core.Pane{right, left} {
+		a.focusPane(p.ID)
+		a.SyncFocusWithActivePane()
+		a.Draw()
+		start := right.Rect.X
+		for _, x := range []int{start, start + 1, start + 2, start + 13, start - 17, start - 5, start + 2, start} {
+			a.HandleEvent(tcell.NewEventMouse(x, 10, tcell.Button1, tcell.ModNone))
+			a.Draw()
+			assertNoResizeCorners(t, scr, a.canvasRect)
+			for y := a.canvasRect.Y; y < a.canvasRect.Y+a.canvasRect.H; y++ {
+				const want = "│"
+				ch, _, _ := scr.Get(x, y)
+				rendered := mt.GetCell(vt.Coord{X: vt.Col(x), Y: vt.Row(y)}).C
+				if ch != want || rendered != want {
+					t.Fatalf("at %d,%d got screen %q terminal %q expected %q", x, y, ch, rendered, want)
+				}
+			}
+		}
+		a.HandleEvent(tcell.NewEventMouse(start, 10, tcell.ButtonNone, tcell.ModNone))
+		a.Draw()
+		top, bottom := "╭", "╰"
+		if p == left {
+			top, bottom = "╮", "╯"
+		}
+		r := a.canvasRect
+		first, _, _ := scr.Get(start, r.Y)
+		last, _, _ := scr.Get(start, r.Y+r.H-1)
+		if first != top || last != bottom {
+			t.Fatalf("after release got %q %q, want %q %q", first, last, top, bottom)
+		}
+	}
+}
+
+func TestHorizontalDividerFrames(t *testing.T) {
+	a, _, mt, _ := newTestApp(t, 140, 40)
+	bottom, err := a.mgr.SplitActive(core.SplitVertical, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mgr.RenamePane(bottom.ID, "中文面板")
+	a.Draw()
+	r := bottom.Rect
+	x := r.X + r.W/2
+	header := func(y int) string {
+		var b strings.Builder
+		for col := r.X; col < r.X+r.W; {
+			cell := mt.GetCell(vt.Coord{X: vt.Col(col), Y: vt.Row(y)})
+			b.WriteString(cell.C)
+			col += max(1, cell.W)
+		}
+		return b.String()
+	}
+	before := header(r.Y)
+	if !strings.Contains(before, "中文面板") || !strings.Contains(before, "×") {
+		t.Fatalf("missing title or controls: %q", before)
+	}
+	for _, y := range []int{r.Y, r.Y + 1, r.Y + 4, r.Y - 3} {
+		a.HandleEvent(tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
+		a.Draw()
+		for col := r.X; col < r.X+r.W; col++ {
+			rendered := mt.GetCell(vt.Coord{X: vt.Col(col), Y: vt.Row(y)}).C
+			if rendered != "─" {
+				t.Fatalf("horizontal guide broken at %d,%d: %q", col, y, rendered)
+			}
+		}
+	}
+	a.HandleEvent(tcell.NewEventMouse(x, r.Y-3, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if after := header(r.Y - 3); after != before {
+		t.Fatalf("header after release %q, want %q", after, before)
+	}
 }

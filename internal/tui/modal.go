@@ -75,6 +75,7 @@ type Modal struct {
 	bodyWrapped     []string
 	bodyViewH       int
 	visibleMatches  [][]int
+	defaultCount    int // Optional initial subset; filtering still searches all items.
 	textInput       TextInput
 	lastHiliteInit  bool
 	lastHiliteEmpty bool
@@ -135,6 +136,9 @@ func (m *Modal) refilter() {
 			m.Visible = out
 		} else {
 			m.Visible = m.Items
+		}
+		if m.defaultCount > 0 && len(m.Visible) > m.defaultCount {
+			m.Visible = m.Visible[:m.defaultCount]
 		}
 		m.visibleMatches = nil
 	} else {
@@ -1808,53 +1812,33 @@ func (a *App) openAPIKeyModal() {
 }
 
 func (a *App) openThemePickerModal() {
-	presets := config.AllThemePresets(a.cfg.FilePath)
+	active := a.activeThemeName()
+	presets, count := themeCatalog(config.AllThemePresets(a.cfg.FilePath), active)
 	committed := false
-	activeName := a.activeThemeName()
 	selected := 0
-
 	byKey := make(map[string]config.ThemePreset, len(presets))
 	items := make([]ModalItem, 0, len(presets))
-	for _, pr := range presets {
-		preset := pr
-		name := preset.Theme.Name
-		byKey[strings.ToLower(name)] = preset
-
-		isActive := strings.EqualFold(name, activeName)
-		lbl := preset.Label
-		badge := preset.Tone()
-		if preset.Custom {
-			badge = "custom · " + badge
+	for i, p := range presets {
+		name := p.Theme.Name
+		byKey[strings.ToLower(name)] = p
+		c := a.themeChoice(p, active)
+		if c.active {
+			selected = i
 		}
-		detail := preset.Description
-		if strings.EqualFold(name, "auto") {
-			detail = fmt.Sprintf("Auto · dark: %s / light: %s", a.cfg.Theme.EffectiveDark(), a.cfg.Theme.EffectiveLight())
-		}
-		if isActive {
-			selected = len(items)
-			lbl = "* " + lbl
-			badge = "active"
-		}
-		items = append(items, ModalItem{
-			Label:  lbl,
-			Detail: detail,
-			Badge:  badge,
-			Value:  name,
-			Active: isActive,
-			Action: func() {
-				committed = true
-				a.SetTheme(name, true)
-			},
-		})
+		item := c.toModalItem()
+		item.Active, item.Value = c.active, name
+		item.Action = func() { committed = true; c.action() }
+		items = append(items, item)
 	}
 	a.openModal(&Modal{
-		Title:       "Switch Theme",
-		Placeholder: "Filter themes…",
-		Hint:        "↑/↓ live preview · * active · Enter save · Esc restore",
-		Filterable:  true,
-		mouseSelect: true,
-		Selected:    selected,
-		Items:       items,
+		Title:        "Switch Theme",
+		Placeholder:  "Search all themes…",
+		defaultCount: count,
+		Hint:         "↑/↓ live preview · * active · Enter save · Esc restore",
+		Filterable:   true,
+		mouseSelect:  true,
+		Selected:     selected,
+		Items:        items,
 		OnHighlight: func(it ModalItem, idx int) {
 			if idx < 0 || it.Value == "" {
 				a.restoreThemePreview()

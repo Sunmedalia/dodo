@@ -906,10 +906,16 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if ch, _, _ := scr.Get(app.canvasRect.X-1, app.canvasRect.Y+2); ch != " " && ch != "" {
 		t.Fatalf("expected no separate workspace divider line left of pane border, got %q", ch)
 	}
-	btnRow := screenRegionText(scr, app.sidebarRect.X, app.sidebarRect.Y+app.sidebarRect.H-1, app.sidebarRect.W, 1)
-	if !strings.Contains(btnRow, "+ Workspace") || strings.Contains(btnRow, "New") {
-		t.Fatalf("expected sidebar button to show '+ Workspace' without 'New', got %q", btnRow)
+	checkSpaceButton := func() {
+		t.Helper()
+		r := app.sidebarRect
+		row := screenRegionText(scr, r.X, r.Y+r.H-1, r.W, 1)
+		const label = "+ Space"
+		if strings.TrimSpace(row) != label || strings.Index(row, label) != (r.W-len(label))/2 {
+			t.Fatalf("expected centered %q at sidebar width %d, got %q", label, r.W, row)
+		}
 	}
+	checkSpaceButton()
 
 	// Start dragging the pane's left border -> resizes sidebar directly without drawing a second vertical line.
 	divX, divY := app.canvasRect.X, app.canvasRect.Y+2
@@ -918,8 +924,8 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 		t.Fatal("expected mouse press on leftmost pane border to start sidebar drag")
 	}
 	app.Draw()
-	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "╭" {
-		t.Fatalf("expected focus corner ╭ preserved while dragging, got %q", ch)
+	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" {
+		t.Fatalf("expected straight sidebar guide while dragging, got %q", ch)
 	}
 	if ch, _, _ := scr.Get(app.canvasRect.X, divY); ch != "│" {
 		t.Fatalf("expected pane left border │ at drag column, got %q", ch)
@@ -940,6 +946,7 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if ch, _, _ := scr.Get(33, divY); ch != " " && ch != "" {
 		t.Fatalf("expected no extra workspace line at x=33 during drag, got %q", ch)
 	}
+	checkSpaceButton()
 
 	// Drag far right (x=120) -> clamped at sidebarMaxForScreen(140) == sidebarMaxWidth (44).
 	app.HandleEvent(tcell.NewEventMouse(120, divY, tcell.Button1, tcell.ModNone))
@@ -948,6 +955,7 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if app.sidebarRect.W != wantMax || app.canvasRect.X != wantMax {
 		t.Fatalf("expected sidebar clamped to max %d, got side=%d canvasX=%d", wantMax, app.sidebarRect.W, app.canvasRect.X)
 	}
+	checkSpaceButton()
 
 	// Drag left to x=6 (above hide threshold 4, below min 14) -> clamped at sidebarMinWidth (14).
 	app.HandleEvent(tcell.NewEventMouse(6, divY, tcell.Button1, tcell.ModNone))
@@ -955,10 +963,7 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if app.sidebarRect.W != sidebarMinWidth || app.canvasRect.X != sidebarMinWidth {
 		t.Fatalf("expected sidebar clamped to min %d, got side=%d canvasX=%d", sidebarMinWidth, app.sidebarRect.W, app.canvasRect.X)
 	}
-	minBtnRow := screenRegionText(scr, 0, app.sidebarRect.Y+app.sidebarRect.H-1, app.sidebarRect.W, 1)
-	if !strings.Contains(minBtnRow, "+ Workspace") {
-		t.Fatalf("expected '+ Workspace' to fit without ellipsis at sidebarMinWidth=%d, got %q", sidebarMinWidth, minBtnRow)
-	}
+	checkSpaceButton()
 
 	// Drag left past hide threshold (x=3) -> collapses sidebar and leaves FocusSidebar.
 	app.focus = FocusSidebar
@@ -981,6 +986,12 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if !app.sidebarOpen || app.sidebarRect.W < sidebarMinWidth || app.sidebarRect.W > wantMax {
 		t.Fatalf("expected re-opened sidebar width in [%d, %d], got open=%v w=%d",
 			sidebarMinWidth, wantMax, app.sidebarOpen, app.sidebarRect.W)
+	}
+	checkSpaceButton()
+	r := app.sidebarRect
+	app.HandleEvent(tcell.NewEventMouse(r.X+r.W/2, r.Y+r.H-1, tcell.Button1, tcell.ModNone))
+	if app.modal == nil || app.modal.Title != "New Workspace" {
+		t.Fatal("clicking the centered + Space button should open New Workspace")
 	}
 }
 
@@ -1196,6 +1207,12 @@ func TestInboxToastTopBadgeModalAndJumpToPane(t *testing.T) {
 	topRow := strings.Split(txt, "\n")[0]
 	if !strings.Contains(topRow, "✉ 1") {
 		t.Fatalf("expected unread inbox badge ✉ 1 in top bar: %s", topRow)
+	}
+
+	for x := 0; x < 140; x++ {
+		if ch, st, _ := scr.Get(x, 0); ch == "✉" && st != app.styles.Chrome {
+			t.Fatalf("expected inbox to use standard top bar colors, got %v", st)
+		}
 	}
 
 	// 2. Open Menu -> click Inbox button -> opens Inbox as a dedicated workspace tab.
@@ -1611,8 +1628,8 @@ func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 	}
 
 	uniBorder := readTopBorder()
-	if !strings.Contains(uniBorder, " ◫  ⊟  □   ✕ ") {
-		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟  □   ✕ ", uniBorder)
+	if !strings.Contains(uniBorder, " ◫  ⊟  □   × ") {
+		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟  □   × ", uniBorder)
 	}
 
 	t.Logf("unicode header: %q", uniBorder)
@@ -1684,8 +1701,8 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 		t.Fatalf("glyph %q not found in pane header %q", glyph, readBorder(p))
 	}
 
-	// 1. Even on a single-pane tab, both fullscreen (□) and close (✕) buttons are rendered.
-	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  □   ✕ ") {
+	// 1. Even on a single-pane tab, both fullscreen (□) and close (×) buttons are rendered.
+	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  □   × ") {
 		t.Fatalf("expected fullscreen and close controls on single-pane header, got %q", b)
 	}
 
@@ -1698,20 +1715,20 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	if want := (core.Rect{X: 0, Y: 0, W: 120, H: 32}); only.Rect != want {
 		t.Fatalf("expected fullscreen pane rect %+v, got %+v", want, only.Rect)
 	}
-	// The □ button itself lights up in AccentPill while fullscreen.
+	// The ❐ button itself lights up in AccentPill while fullscreen.
 	zoomPillLit := false
 	for x := only.Rect.X; x < only.Rect.X+only.Rect.W; x++ {
-		if cell, st, _ := scr.Get(x, only.Rect.Y); cell == "□" && st == app.styles.AccentPill {
+		if cell, st, _ := scr.Get(x, only.Rect.Y); cell == "❐" && st == app.styles.AccentPill {
 			zoomPillLit = true
 			break
 		}
 	}
 	if !zoomPillLit {
-		t.Fatalf("expected active AccentPill highlight on □ while fullscreen")
+		t.Fatalf("expected active AccentPill highlight on ❐ while fullscreen")
 	}
 
-	// 3. Clicking □ again restores top bar, bottom bar, sidebar, and normal canvas.
-	clickGlyph(only, "□")
+	// 3. Clicking ❐ restores top bar, bottom bar, sidebar, and normal canvas.
+	clickGlyph(only, "❐")
 	if app.topBarRect.H != 1 || app.bottomBarRect.H != 1 || app.sidebarRect.W == 0 {
 		t.Fatalf("expected chrome restored after exiting fullscreen, got top=%+v bot=%+v side=%+v",
 			app.topBarRect, app.bottomBarRect, app.sidebarRect)
@@ -1726,7 +1743,7 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 			app.topBarRect, app.sidebarRect)
 	}
 
-	// 4. Open a second tab with a single busy Terminal pane -> clicking ✕ asks to confirm
+	// 4. Open a second tab with a single busy Terminal pane -> clicking × asks to confirm
 	//    WITHOUT offering an invalid "Hide (keep running)" option, and confirming closes tab 2.
 	termTabPane := app.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
 	termTabPane.SetExternalAgent(&core.ExternalAgentStatus{
@@ -1736,10 +1753,10 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	})
 	app.SyncFocusWithActivePane()
 	app.Draw()
-	if b := readBorder(termTabPane); !strings.Contains(b, " ✕ ") {
-		t.Fatalf("expected ✕ close button on sole pane in tab 2, got %q", b)
+	if b := readBorder(termTabPane); !strings.Contains(b, " × ") {
+		t.Fatalf("expected × close button on sole pane in tab 2, got %q", b)
 	}
-	clickGlyph(termTabPane, "✕")
+	clickGlyph(termTabPane, "×")
 	if app.modal == nil || app.modal.Title != "Close Pane?" {
 		t.Fatalf("expected Close Pane? confirm modal for busy sole pane, got %+v", app.modal)
 	}
@@ -1752,7 +1769,7 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	app.Draw()
 	if _, tabs := app.mgr.WorkspaceTabs(); len(tabs) != 1 {
-		t.Fatalf("expected confirming ✕ on sole pane in tab 2 to close tab 2, remaining tabs=%d", len(tabs))
+		t.Fatalf("expected confirming × on sole pane in tab 2 to close tab 2, remaining tabs=%d", len(tabs))
 	}
 }
 

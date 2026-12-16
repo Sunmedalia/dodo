@@ -518,12 +518,12 @@ func TestSettingsThemePageOnHighlightLivePreviewEscRestoreAndConfirm(t *testing.
 		t.Fatalf("expected configPageTheme pre-selected at index 0 (dodo), got kind=%v sel=%d", v.current().kind, v.current().selected)
 	}
 
-	// Move down -> live previews Tokyo Night without modifying config.json.
+	// Move down -> live previews Dodo Light without modifying config.json.
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
-	tnPreset, _ := config.FindTheme("tokyo-night")
-	tnBG := parseHexColor(tnPreset.Theme.Background, tcell.ColorDefault)
-	if app.palette.BG != tnBG {
-		t.Fatalf("expected j in Settings Theme to live-preview Tokyo Night (%v), got %v", tnBG, app.palette.BG)
+	lightPreset, _ := config.FindTheme("dodo-paper")
+	lightBG := parseHexColor(lightPreset.Theme.Background, tcell.ColorDefault)
+	if app.palette.BG != lightBG {
+		t.Fatalf("expected j in Settings Theme to live-preview Dodo Light (%v), got %v", lightBG, app.palette.BG)
 	}
 	if app.cfg.Theme.Name != "dodo" {
 		t.Fatalf("preview must not mutate cfg.Theme, got %q", app.cfg.Theme.Name)
@@ -538,25 +538,25 @@ func TestSettingsThemePageOnHighlightLivePreviewEscRestoreAndConfirm(t *testing.
 		t.Fatalf("expected Esc to restore original dodo BG=%v, got %v", origBG, app.palette.BG)
 	}
 
-	// Re-enter Theme page, move to Tokyo Night, Enter to confirm, move to Dracula, Esc -> restores Tokyo Night!
+	// Re-enter Theme page, move to Dodo Light, Enter to confirm, move to Dodo Dark, Esc -> restores Dodo Light!
 	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	if app.cfg.Theme.Name != "tokyo-night" {
-		t.Fatalf("expected Enter to save tokyo-night, got %q", app.cfg.Theme.Name)
+	if app.cfg.Theme.Name != "dodo-paper" {
+		t.Fatalf("expected Enter to save dodo-paper, got %q", app.cfg.Theme.Name)
 	}
-	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
-	dracPreset, _ := config.FindTheme("dracula")
-	if app.palette.BG != parseHexColor(dracPreset.Theme.Background, tcell.ColorDefault) {
-		t.Fatal("expected second j to live-preview Dracula")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "k", tcell.ModNone))
+	darkPreset, _ := config.FindTheme("dodo")
+	if app.palette.BG != parseHexColor(darkPreset.Theme.Background, tcell.ColorDefault) {
+		t.Fatal("expected k to live-preview Dodo Dark")
 	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
-	if app.palette.BG != tnBG {
-		t.Fatalf("expected Esc after confirming tokyo-night to restore tokyo-night (%v), got %v", tnBG, app.palette.BG)
+	if app.palette.BG != lightBG {
+		t.Fatalf("expected Esc after confirming dodo-paper to restore dodo-paper (%v), got %v", lightBG, app.palette.BG)
 	}
 	data, _ := os.ReadFile(cfgPath)
-	if !strings.Contains(string(data), `"tokyo-night"`) {
-		t.Fatalf("expected tokyo-night persisted in config.json:\n%s", string(data))
+	if !strings.Contains(string(data), `"dodo-paper"`) {
+		t.Fatalf("expected dodo-paper persisted in config.json:\n%s", string(data))
 	}
 }
 
@@ -982,7 +982,7 @@ func TestSettingsThemePreviewWorksAfterReloadAndHideRestore(t *testing.T) {
 	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
 	app.Draw()
 
-	// Preview Tokyo Night, then reloadConfig clears preview while staying on Theme page.
+	// Preview Dodo Light, then reloadConfig clears preview while staying on Theme page.
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
 	app.Draw()
 	if !app.themePreviewing || app.palette.BG == dodoBG {
@@ -995,13 +995,13 @@ func TestSettingsThemePreviewWorksAfterReloadAndHideRestore(t *testing.T) {
 	}
 
 	// Moving cursor again MUST re-arm v.themePreviewActive so Draw() keeps preview alive.
-	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
-	dracPreset, _ := config.FindTheme("dracula")
-	dracBG := parseHexColor(dracPreset.Theme.Background, tcell.ColorDefault)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "k", tcell.ModNone))
+	darkPreset, _ := config.FindTheme("dodo")
+	darkBG := parseHexColor(darkPreset.Theme.Background, tcell.ColorDefault)
 	app.Draw()
-	if !app.themePreviewing || !v.themePreviewActive || app.palette.BG != dracBG {
+	if !app.themePreviewing || !v.themePreviewActive || app.palette.BG != darkBG {
 		t.Fatalf("expected preview after reloadConfig to survive Draw(): previewing=%v vActive=%v bg=%v want=%v",
-			app.themePreviewing, v.themePreviewActive, app.palette.BG, dracBG)
+			app.themePreviewing, v.themePreviewActive, app.palette.BG, darkBG)
 	}
 
 	// Hide Settings -> preview clears; restore Settings -> moving cursor re-arms preview and survives Draw().
@@ -1012,13 +1012,13 @@ func TestSettingsThemePreviewWorksAfterReloadAndHideRestore(t *testing.T) {
 	}
 	app.togglePane(core.PaneConfig)
 	app.Draw()
-	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "k", tcell.ModNone))
-	tnPreset, _ := config.FindTheme("tokyo-night")
-	tnBG := parseHexColor(tnPreset.Theme.Background, tcell.ColorDefault)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
+	lightPreset, _ := config.FindTheme("dodo-paper")
+	lightBG := parseHexColor(lightPreset.Theme.Background, tcell.ColorDefault)
 	app.Draw()
-	if !app.themePreviewing || !v.themePreviewActive || app.palette.BG != tnBG {
+	if !app.themePreviewing || !v.themePreviewActive || app.palette.BG != lightBG {
 		t.Fatalf("expected preview after hide/restore to survive Draw(): previewing=%v vActive=%v bg=%v want=%v",
-			app.themePreviewing, v.themePreviewActive, app.palette.BG, tnBG)
+			app.themePreviewing, v.themePreviewActive, app.palette.BG, lightBG)
 	}
 }
 
@@ -1222,5 +1222,45 @@ func TestThemePreviewModalPageDownAndCacheHit(t *testing.T) {
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
 	if app.modal != nil || app.themePreviewing {
 		t.Fatal("expected Esc to close modal and stop previewing")
+	}
+}
+
+func TestThemeShortlistAndCatalogSearch(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 120, 36)
+	a.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+	a.SetTheme("dodo", false)
+	a.openThemePickerModal()
+	m := a.modal
+	if len(m.Visible) != 4 {
+		t.Fatalf("default theme count %d", len(m.Visible))
+	}
+	for i, name := range []string{"dodo", "dodo-paper", "auto", "terminal-default"} {
+		if m.Visible[i].Value != name {
+			t.Fatalf("theme %d: %s", i, m.Visible[i].Value)
+		}
+	}
+	m.Input = "nord"
+	m.refilter()
+	if len(m.Visible) == 0 || m.Visible[0].Value != "nord" {
+		t.Fatal("search missed Nord")
+	}
+	a.dismissAllModals()
+	v := newConfigPaneView()
+	a.enterThemeConfigPage(v, configPageTheme, "dodo")
+	v.current().filter = "nord"
+	found := a.visibleConfigItems(v, a.currentPane().ID)
+	if len(found) == 0 || found[0].id != "theme.preset.nord" {
+		t.Fatal("settings search missed Nord")
+	}
+	v.current().filter = ""
+	for _, it := range a.visibleConfigItems(v, a.currentPane().ID) {
+		if it.id == "theme.preset.nord" {
+			t.Fatal("clearing search should restore shortlist")
+		}
+	}
+	presets := append(config.ThemePresets(), config.ThemePreset{Custom: true, Theme: config.Theme{Name: "ocean"}})
+	all, n := themeCatalog(presets, "dracula")
+	if len(all) != len(presets) || n != 6 || all[0].Theme.Name != "dracula" || all[n-1].Theme.Name != "ocean" {
+		t.Fatal("expected current and custom themes alongside defaults")
 	}
 }

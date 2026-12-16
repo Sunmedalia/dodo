@@ -73,6 +73,11 @@ func TestAgentComposerMouseWheelAndScrollbarScroll(t *testing.T) {
 	p := ws.ActivePane()
 	v := app.agentView(p.ID)
 
+	app.Draw()
+	if v.inputAreaRect.H != 2 {
+		t.Fatalf("empty composer height %d", v.inputAreaRect.H)
+	}
+	transcript := v.transcriptRect
 	var lines []string
 	for i := 1; i <= 14; i++ {
 		lines = append(lines, fmt.Sprintf("composer-line-%02d", i))
@@ -81,6 +86,9 @@ func TestAgentComposerMouseWheelAndScrollbarScroll(t *testing.T) {
 	v.cursor = len(v.input)
 	app.Draw()
 
+	if v.inputAreaRect.H != 2 || v.transcriptRect != transcript {
+		t.Fatalf("long input resized composer or transcript: %+v %+v", v.inputAreaRect, v.transcriptRect)
+	}
 	if v.inputScroll == 0 {
 		t.Fatalf("expected composer scrolled to bottom for 14 lines, got inputScroll=%d", v.inputScroll)
 	}

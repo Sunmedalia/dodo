@@ -1229,39 +1229,28 @@ func (a *App) buildActivityIconsConfigItems() []configItem {
 
 func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 	navGlyph := a.navGlyph()
-	presets := a.configThemePresets(v)
 	activeName := a.activeThemeName()
-	items := make([]configItem, 0, len(presets)+4)
-	for _, pr := range presets {
+	presets, visible := a.configThemePresets(v, activeName)
+	items := make([]configItem, 0, len(visible)+4)
+	for _, pr := range visible {
 		preset := pr
 		name := preset.Theme.Name
-		lbl := preset.Label
-		badge, bStyle := preset.Tone(), "muted"
-		if preset.Custom {
-			badge, bStyle = "custom · "+preset.Tone(), "accent"
-		}
-		detail := preset.Description
-		if strings.EqualFold(name, "auto") {
-			detail = fmt.Sprintf("Auto · dark: %s / light: %s", a.cfg.Theme.EffectiveDark(), a.cfg.Theme.EffectiveLight())
-		}
-		if strings.EqualFold(name, activeName) {
-			lbl = "* " + lbl
-			badge, bStyle = "active", "success"
-		}
+		c := a.themeChoice(preset, activeName)
 		items = append(items, configItem{
 			id:         "theme.preset." + name,
 			category:   "Theme",
-			label:      lbl,
-			detail:     detail,
-			badge:      badge,
-			badgeStyle: bStyle,
+			label:      c.label,
+			detail:     c.detail,
+			badge:      c.badge,
+			badgeStyle: c.badgeStyle,
 			onHighlight: func() {
 				v.themePreviewActive = true
 				a.previewThemePresetWithPresets(preset, presets)
 			},
 			action: func() {
 				v.themePreviewActive = false
-				a.SetTheme(name, true)
+				c.action()
+				v.themePresets = nil
 			},
 		})
 	}
@@ -1336,30 +1325,22 @@ func (a *App) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool)
 	if isLightSlot {
 		currentTarget = a.cfg.Theme.EffectiveLight()
 	}
-	presets := a.configThemePresets(v)
-	items := make([]configItem, 0, len(presets))
-	for _, pr := range presets {
+	presets, visible := a.configThemePresets(v, currentTarget)
+	items := make([]configItem, 0, len(visible)+4)
+	for _, pr := range visible {
 		preset := pr
 		if strings.EqualFold(preset.Theme.Name, "auto") {
 			continue
 		}
 		name := preset.Theme.Name
-		lbl := preset.Label
-		badge, bStyle := preset.Tone(), "muted"
-		if preset.Custom {
-			badge, bStyle = "custom · "+preset.Tone(), "accent"
-		}
-		if strings.EqualFold(name, currentTarget) {
-			lbl = "* " + lbl
-			badge, bStyle = "active", "success"
-		}
+		c := a.themeChoice(preset, currentTarget)
 		items = append(items, configItem{
 			id:         "theme.autoPair." + name,
 			category:   "Theme",
-			label:      lbl,
-			detail:     preset.Description,
-			badge:      badge,
-			badgeStyle: bStyle,
+			label:      c.label,
+			detail:     c.detail,
+			badge:      c.badge,
+			badgeStyle: c.badgeStyle,
 			onHighlight: func() {
 				v.themePreviewActive = true
 				a.previewThemePresetWithPresets(preset, presets)

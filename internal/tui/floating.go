@@ -47,7 +47,7 @@ func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
 	// Fill elevated backing behind the floating overlay so underlying canvas cells don't bleed through.
 	a.fill(rect, a.styles.Base)
 	a.inPopupRender = true
-	a.drawTerminalPane(ws, fp.Pane, rect, a.modal == nil)
+	a.drawTerminalPane(ws, fp.Pane, rect, a.modal == nil && a.formModal == nil)
 	a.inPopupRender = false
 
 	// Draw compact floating hint label in top-left/right overlay cue.

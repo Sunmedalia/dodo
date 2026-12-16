@@ -272,21 +272,20 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 				}
 			}
 		}
-		badge = spinnerGlyph(a.animFrame, a.ascii) + " " + phase
-		badgeSt = a.styles.Accent.Bold(true)
+		badge, badgeSt = a.statusChip("running", phase)
 	case snap.State == "paused" || snap.State == "cancelled":
 		badge = snap.State
 		badgeSt = a.styles.Warning
 	case snap.State == "completed":
-		badge = "done"
-		badgeSt = a.styles.Success
+		badge, badgeSt = a.statusChip("done", "Done")
 		if snap.Verification == "failed" || snap.Verification == "unverified" {
 			badge = snap.Verification
 			badgeSt = a.styles.Warning
 		}
 	case snap.State == "error":
-		badge = "error"
-		badgeSt = a.styles.Danger.Bold(true)
+		badge, badgeSt = a.statusChip("error", "Error")
+	case snap.State == "idle":
+		badge, badgeSt = a.statusChip("idle", "Idle")
 	}
 
 	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
@@ -312,7 +311,9 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 	inputW := max(1, inner.W-4)
 	inputLines, curLineIdx, curCol := v.wrapComposerCached(inputW)
-	inputH := min(6, max(1, len(inputLines)), max(1, inner.H-permH-extra-footerH-2))
+	// Keep the transcript stable as the prompt wraps. Only shrink when the
+	// footer and permission card leave less than two editable rows.
+	inputH := min(2, max(1, inner.H-permH-extra-footerH-1))
 	composerH := inputH + 1 + footerH + extra
 	planH := 0
 	if len(snap.Plan) > 0 && inner.H-permH-composerH >= 6 {

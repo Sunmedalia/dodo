@@ -116,7 +116,7 @@ func (a *App) drawTopBar() {
 		if a.ascii {
 			mark = "M"
 		}
-		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome.Foreground(a.palette.Accent).Bold(true), a.openInboxPane)
+		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome, a.openInboxPane)
 	}
 	if n := a.attachedClientCount(); n > 1 {
 		label := fmt.Sprintf(" ⧉ %d clients ", n)
@@ -348,7 +348,7 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatus, labelMax int, closable bool) int {
 	st := a.styles.Chrome.Foreground(a.palette.Muted)
 	if tab.Active {
-		st = a.styles.Selection.Bold(true)
+		st = a.styles.ActiveTab
 	}
 	if a.dragTab != nil && a.dragTab.dragging && a.dragVisibleForDraw(a.dragTab.clientID) && a.dragTab.wsID == workspaceID && a.dragTab.tabID == tab.ID {
 		st = a.styles.AccentPill.Bold(true)
@@ -532,6 +532,19 @@ func (a *App) paneStatusBadge(state string, rowSt tcell.Style) (string, tcell.St
 	}
 }
 
+// statusChip keeps native and hooked agent headers on the same icon and
+// color scheme, without changing the text of mode or permission prompts.
+func (a *App) statusChip(state, label string) (string, tcell.Style) {
+	icon, st := a.paneStatusBadge(state, a.styles.Base)
+	if state == "running" {
+		icon = spinnerGlyph(a.animFrame, a.ascii)
+	}
+	if icon == "" {
+		return label, st
+	}
+	return icon + " " + label, st.Bold(state != "idle")
+}
+
 // drawSidebar renders the left workspace, tab, and optional pane/agent tree.
 func (a *App) drawSidebar() {
 	r := a.sidebarRect
@@ -540,7 +553,7 @@ func (a *App) drawSidebar() {
 		return
 	}
 
-	focused := a.focus == FocusSidebar && a.modal == nil && a.formModal == nil
+	focused := a.focus == FocusSidebar && a.modal == nil && a.formModal == nil && !a.hasVisibleFloatingPopup()
 	a.drawSidebarTabs(r)
 	entries := a.sidebarEntries()
 	if prev := a.sidebarAnchor; focused && prev.ws != 0 && prev.idx == a.sidebarIdx {
@@ -969,22 +982,15 @@ func (a *App) drawSidebar() {
 	btnY := r.Y + r.H - 1
 	btnR := core.Rect{X: r.X + 1, Y: btnY, W: max(0, r.W-2), H: 1}
 	a.fill(btnR, a.styles.Raised)
-	lbl := "+ Workspace"
+	lbl := "+ Space"
 	action := a.openNewWorkspaceModal
 	if a.sidebarAgents {
 		lbl = "Find agent"
 		action = func() { a.openAgentSwitcher("") }
 	}
-	lblPad := 1
-	lblMaxW := max(0, btnR.W-2)
-	if lblMaxW < displayWidth(lbl) && btnR.W > lblMaxW {
-		lblMaxW = max(0, btnR.W-1)
-		if lblMaxW < displayWidth(lbl) {
-			lblPad = 0
-			lblMaxW = btnR.W
-		}
-	}
-	a.put(btnR.X+lblPad, btnY, lblMaxW, a.fit(lbl, lblMaxW), a.styles.Raised.Foreground(a.palette.Accent))
+	lbl = a.fit(lbl, btnR.W)
+	labelW := displayWidth(lbl)
+	a.put(btnR.X+(btnR.W-labelW)/2, btnY, labelW, lbl, a.styles.Raised.Foreground(a.palette.Accent))
 	a.registerClick(btnR, action)
 }
 
