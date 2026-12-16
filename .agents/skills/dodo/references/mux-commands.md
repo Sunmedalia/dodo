@@ -55,8 +55,8 @@ When neither `--literal` nor `--paste` is set:
 | `dodo mux open <path[:line]>` | `-t <target>`. Opens file in workspace Files read-only preview pane. |
 | `dodo mux scripts` / `run-script` | Aliases: `list-scripts`, `script`. Lists or launches project scripts (`config`, `package.json`, `Makefile`). |
 | `dodo mux popup` | Alias: `display-popup`. Opens a floating popup command in the workbench. |
-| `dodo mux hook <cmd>` | Alias for `dodo hook <emit\|config\|install\|uninstall\|status\|test>` — see `dodo-hooks` skill. |
-| `dodo mux inbox <cmd>` | Alias for `dodo inbox <list\|unread\|count\|get\|send\|ack\|unack\|delete\|watch\|clear\|path>` — see `dodo-inbox` skill. |
+| `dodo mux hook <cmd>` | Alias for `dodo hook <emit\|config\|install\|uninstall\|status\|test>` — see [hooks.md](hooks.md). |
+| `dodo mux inbox <cmd>` | Alias for `dodo inbox <list\|unread\|count\|get\|send\|ack\|unack\|delete\|watch\|clear\|path>` — see [inbox.md](inbox.md). |
 
 ## Layout, Tabs, Hide-Keepalive & Workspaces
 
