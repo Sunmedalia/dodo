@@ -16,6 +16,7 @@ type paneInspectTask struct {
 	customTitle bool
 	detStatus   *DetectedTerminalAgent
 	snap        terminal.MetadataSnapshot
+	shellIdle   bool
 }
 
 func applyInspectTasks(workspaces []*daemon.MuxWorkspaceInfo, tasks []paneInspectTask) {
@@ -29,6 +30,9 @@ func applyInspectTasks(workspaces []*daemon.MuxWorkspaceInfo, tasks []paneInspec
 		}
 		insp := terminal.InspectSnapshot(task.snap)
 		p := &ws.Panes[task.paneIdx]
+		// Apply the same staleness rule as `mux wait --external-agent-ready`
+		// so `ls` never reports a leftover hook state the waiter would ignore.
+		applyExternalAgentStaleness(p, task.shellIdle, insp, task.detStatus)
 		p.Foreground = insp.Foreground
 		if insp.Agent != "" {
 			running := task.detStatus != nil && task.detStatus.Agent == insp.Agent && task.detStatus.Running
@@ -261,10 +265,10 @@ func computeUnifiedPaneState(info daemon.MuxPaneInfo) string {
 		if info.Exited {
 			return "exited"
 		}
-		if info.Blocked || info.ExternalAgentState == "permission" {
+		if info.Blocked || (info.ExternalAgentState == "permission" && !info.ExternalAgentStale) {
 			return "blocked"
 		}
-		if info.ExternalAgent != "" && info.ExternalAgentState != "" {
+		if info.ExternalAgent != "" && info.ExternalAgentState != "" && !info.ExternalAgentStale {
 			return info.ExternalAgentState
 		}
 		if info.DetectedAgent != nil && info.DetectedAgent.ID != "" {
@@ -336,6 +340,7 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 						customTitle: custom,
 						detStatus:   p.DetectedAgentStatus(),
 						snap:        *meta,
+						shellIdle:   paneShellIdle(p),
 					})
 				}
 			}
@@ -507,6 +512,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	var lastExitCode *int
 	var agentCap *daemon.MuxAgentCapture
 	detStatus := p.DetectedAgentStatus()
+	shellIdle := paneShellIdle(p)
 
 	captureInbox := false
 	switch p.Kind {
@@ -585,6 +591,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	inspectedLive := false
 	if metaSnap != nil {
 		insp := terminal.InspectSnapshot(*metaSnap)
+		applyExternalAgentStaleness(&info, shellIdle, insp, detStatus)
 		fg = insp.Foreground
 		if insp.ShellPID > 0 || insp.ForegroundPGID > 0 || insp.Agent != "" {
 			inspectedLive = true
@@ -604,7 +611,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 			fg = detStatus.Foreground
 		}
 	}
-	if inspectedLive || detAgent != nil {
+	if inspectedLive || detAgent != nil || info.ExternalAgentStale {
 		info.Foreground = fg
 		info.DetectedAgent = detAgent
 		info.State = computeUnifiedPaneState(info)
@@ -760,4 +767,38 @@ func renderDiffCapture(files []*review.File, full bool) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// paneShellIdle reports whether a terminal pane's shell is back at its prompt
+// (or exited). Called with the workspace lock held.
+func paneShellIdle(p *Pane) bool {
+	t := p.ActiveTerminal()
+	if t == nil || t.Session == nil {
+		return false
+	}
+	return t.IsExited() || t.Session.IsShellIdle()
+}
+
+// applyExternalAgentStaleness marks cached hook state stale when contradicted
+// by live terminal state, clearing hook-sourced permission blocks so unified
+// State does not stay stuck in "blocked".
+func applyExternalAgentStaleness(p *daemon.MuxPaneInfo, shellIdle bool, insp terminal.Inspection, detStatus *DetectedTerminalAgent) {
+	if p == nil || p.ExternalAgent == "" {
+		return
+	}
+	if !shellIdle && !externalAgentStaleFromInspection(p.ExternalAgent, insp, detStatus) {
+		return
+	}
+	p.ExternalAgentStale = true
+	if p.BlockSource == "hook" {
+		p.Blocked = false
+		p.BlockSource = ""
+		p.BlockKind = ""
+		p.BlockSummary = ""
+		p.PendingPermissions = 0
+	}
+	if (p.ExternalAgentState == "running" || p.ExternalAgentState == "permission") && !p.Blocked {
+		idle := !p.Exited && shellIdle
+		p.Idle = &idle
+	}
 }

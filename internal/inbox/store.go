@@ -23,8 +23,11 @@ import (
 const (
 	DefaultMaxMessages    = 300
 	DefaultInjectCooldown = 5 * time.Minute
-	maxBodyBytes          = 4096
-	maxTitleBytes         = 160
+	// DefaultMaxInjections caps how many times one unacked message is injected
+	// into the same reader's turn-start context before Dodo stops re-delivering.
+	DefaultMaxInjections = 3
+	maxBodyBytes         = 4096
+	maxTitleBytes        = 160
 )
 
 // Message represents one entry in Dodo's shared multi-harness inbox.
@@ -56,6 +59,9 @@ type Message struct {
 	RecipientName    string           `json:"recipientName,omitempty"`
 	RecipientRef     string           `json:"recipientRef,omitempty"`
 	InjectedBy       map[string]int64 `json:"injectedBy,omitempty"`
+	InjectCount      map[string]int   `json:"injectCount,omitempty"` // reader -> number of turn-start injections
+	Expired          bool             `json:"expired,omitempty"`     // recipient pane is gone; never counted as unread
+	ExpiredReason    string           `json:"expiredReason,omitempty"`
 	RepliedBy        map[string]int64 `json:"repliedBy,omitempty"`
 	ReadBy           map[string]int64 `json:"readBy,omitempty"` // reader -> unix ms
 }
@@ -279,6 +285,62 @@ func (m Message) IsRecentlyInjectedFor(reader string, now time.Time, cooldown ti
 	return now.Sub(time.UnixMilli(ts)) < cooldown
 }
 
+// InjectionsFor reports how many times msg was injected into reader's context.
+func (m Message) InjectionsFor(reader string) int {
+	if len(m.InjectCount) == 0 {
+		return 0
+	}
+	return m.InjectCount[m.readerKey(reader)]
+}
+
+// MaxInjections reports the highest per-reader injection count. The re-delivery
+// cap applies per reader, so this never exceeds DefaultMaxInjections.
+func (m Message) MaxInjections() int {
+	n := 0
+	for _, c := range m.InjectCount {
+		n = max(n, c)
+	}
+	return n
+}
+
+// TotalInjections reports how many turn-start injections msg received overall.
+func (m Message) TotalInjections() int {
+	n := 0
+	for _, c := range m.InjectCount {
+		n += c
+	}
+	return n
+}
+
+// IsLowPriority reports whether msg is an automatically generated lifecycle
+// notice (hook/permission/done or hook-sourced error). Retention evicts these
+// before agent-to-agent messages so status noise cannot push real mail out.
+func (m Message) IsLowPriority() bool {
+	switch m.Kind {
+	case "hook", "permission", "done":
+		return true
+	case "error", "alert":
+		return strings.TrimSpace(m.Event) != ""
+	}
+	return false
+}
+
+// matchesPaneAlias reports whether msg is pane-addressed to one of aliases
+// (pane UID or scoped ref).
+func (m Message) matchesPaneAlias(aliases []string) string {
+	if !IsPaneAddress(m.To) {
+		return ""
+	}
+	to, ref := NormalizeRecipient(m.To), NormalizeRecipient(m.RecipientRef)
+	for _, a := range aliases {
+		a = NormalizeRecipient(a)
+		if a != "" && (a == to || (ref != "" && a == ref)) {
+			return a
+		}
+	}
+	return ""
+}
+
 // Summary returns a single concise display line for toasts and list rows.
 func (m Message) Summary() string {
 	if s := strings.TrimSpace(m.Title); s != "" {
@@ -306,7 +368,8 @@ type Filter struct {
 	DirectToAny       []string // if non-empty, matches ONLY messages explicitly addressed to any listed recipient alias
 	From              string   // optional exact sender filter (case-insensitive)
 	Kind              string   // optional exact kind filter
-	UnreadFor         string   // if set, excludes messages already acknowledged by this reader
+	UnreadFor         string   // if set, excludes messages already acknowledged by this reader (and expired messages)
+	PaneAliases       []string // pane UID/ref of the querying pane: its pane-addressed mail also matches To/DirectTo and is read-tracked under the pane key
 	IncludeSuperseded bool     // if false (default), hides messages that have been superseded by a newer message
 	Limit             int      // >0 caps result to the most recent N matching messages
 }
@@ -610,7 +673,7 @@ func (s *Store) Post(msg Message) (Message, error) {
 			}
 		}
 		if len(candidate) > s.maxMsgs {
-			candidate = append([]Message(nil), candidate[len(candidate)-s.maxMsgs:]...)
+			candidate = trimRetention(candidate, s.maxMsgs)
 			rewrite = true
 		}
 
@@ -670,7 +733,8 @@ func (s *Store) ListWithMeta(f Filter) (msgs []Message, total int, truncated boo
 		if f.SinceID > 0 && m.ID <= f.SinceID {
 			continue
 		}
-		if f.DirectTo != "" && !m.IsDirectTo(f.DirectTo) {
+		paneHit := m.matchesPaneAlias(f.PaneAliases)
+		if f.DirectTo != "" && !m.IsDirectTo(f.DirectTo) && paneHit == "" {
 			continue
 		}
 		if len(f.DirectToAny) > 0 {
@@ -685,7 +749,7 @@ func (s *Store) ListWithMeta(f Filter) (msgs []Message, total int, truncated boo
 				continue
 			}
 		}
-		if f.To != "" && !m.MatchesRecipient(f.To) {
+		if f.To != "" && !m.MatchesRecipient(f.To) && paneHit == "" {
 			continue
 		}
 		if len(f.ToAny) > 0 {
@@ -706,8 +770,17 @@ func (s *Store) ListWithMeta(f Filter) (msgs []Message, total int, truncated boo
 		if kindWant != "" && m.Kind != kindWant {
 			continue
 		}
-		if unreadFor != "" && m.IsReadBy(unreadFor) {
-			continue
+		if unreadFor != "" {
+			if m.Expired {
+				continue
+			}
+			r := unreadFor
+			if paneHit != "" && m.RecipientName == "" {
+				r = paneHit
+			}
+			if m.IsReadBy(r) {
+				continue
+			}
 		}
 		out = append(out, cloneMessage(m))
 	}
@@ -741,6 +814,9 @@ type ReadChange struct {
 	UpTo                           uint64
 	IDs                            []uint64
 	Unread, Injected, RequireKnown bool
+	// Changed, when non-nil, receives the IDs whose state this call actually
+	// changed (only on success), so callers can emit precise events.
+	Changed *[]uint64
 }
 
 func (s *Store) SetRead(change ReadChange) (int, error) {
@@ -765,6 +841,7 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 	defer s.mu.Unlock()
 
 	marked := 0
+	var changedIDs []uint64
 	err := s.withFileLockLocked(func() error {
 		if s.path != "" {
 			if err := s.reloadLocked(); err != nil {
@@ -802,8 +879,13 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 						delete(m.InjectedBy, key)
 						changed = true
 					}
+					if _, ok := m.InjectCount[key]; ok {
+						delete(m.InjectCount, key)
+						changed = true
+					}
 					if changed {
 						marked++
+						changedIDs = append(changedIDs, m.ID)
 					}
 					candidate[i] = m
 					continue
@@ -813,7 +895,12 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 						m.InjectedBy = map[string]int64{}
 					}
 					m.InjectedBy[key] = now
+					if m.InjectCount == nil {
+						m.InjectCount = map[string]int{}
+					}
+					m.InjectCount[key]++
 					marked++
+					changedIDs = append(changedIDs, m.ID)
 					candidate[i] = m
 					continue
 				}
@@ -823,6 +910,7 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 				if _, already := m.ReadBy[key]; !already {
 					m.ReadBy[key] = now
 					marked++
+					changedIDs = append(changedIDs, m.ID)
 				}
 			}
 			candidate[i] = m
@@ -853,6 +941,9 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 		}
 		return nil
 	})
+	if err == nil && change.Changed != nil && marked > 0 {
+		*change.Changed = append(*change.Changed, changedIDs...)
+	}
 	return marked, err
 }
 
@@ -1105,7 +1196,7 @@ func (s *Store) UnreadCount(reader string, workspaceID int) int {
 
 	count := 0
 	for _, m := range s.msgs {
-		if m.IsSuperseded() {
+		if m.IsSuperseded() || m.Expired {
 			continue
 		}
 		if workspaceID > 0 && m.WorkspaceID > 0 && m.WorkspaceID != workspaceID {
@@ -1251,7 +1342,7 @@ func (s *Store) loadLocked() error {
 		}
 	}
 	if len(loaded) > s.maxMsgs {
-		loaded = loaded[len(loaded)-s.maxMsgs:]
+		loaded = trimRetention(loaded, s.maxMsgs)
 	}
 	s.msgs = loaded
 	if maxID > s.nextID {
@@ -1398,7 +1489,88 @@ func (s *Store) rewriteMsgsLocked(msgs []Message) error {
 	return nil
 }
 
+// trimRetention keeps at most max messages, evicting the oldest low-priority
+// lifecycle notices first and only then the oldest remaining messages.
+func trimRetention(msgs []Message, max int) []Message {
+	excess := len(msgs) - max
+	if excess <= 0 {
+		return msgs
+	}
+	// Never evict the newest entry: it is the message being posted, and its
+	// ID is returned to the caller.
+	last := len(msgs) - 1
+	drop := make(map[int]bool, excess)
+	for i := 0; i < last && len(drop) < excess; i++ {
+		if msgs[i].IsLowPriority() {
+			drop[i] = true
+		}
+	}
+	for i := 0; i < last && len(drop) < excess; i++ {
+		drop[i] = true
+	}
+	out := make([]Message, 0, max)
+	for i, m := range msgs {
+		if !drop[i] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ExpireRecipient marks messages whose pane destination (To) is one of
+// aliases as expired (their recipient pane is gone) so they stop counting as
+// unread anywhere. Only To is compared: RecipientRef is a display ref that can
+// be reused by another pane and must not expire mail to a live pane UID.
+// It returns the number of newly expired messages.
+func (s *Store) ExpireRecipient(aliases []string, reason string) (int, error) {
+	if s == nil || len(aliases) == 0 {
+		return 0, nil
+	}
+	dead := make(map[string]bool, len(aliases))
+	for _, a := range aliases {
+		if a = NormalizeRecipient(a); a != "" {
+			dead[a] = true
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	err := s.withFileLockLocked(func() error {
+		if s.path != "" {
+			if err := s.reloadLocked(); err != nil {
+				return err
+			}
+		}
+		candidate := make([]Message, len(s.msgs))
+		for i, orig := range s.msgs {
+			m := cloneMessage(orig)
+			if !m.Expired && IsPaneAddress(m.To) && dead[NormalizeRecipient(m.To)] {
+				m.Expired = true
+				m.ExpiredReason = strings.TrimSpace(reason)
+				n++
+			}
+			candidate[i] = m
+		}
+		if n == 0 {
+			return nil
+		}
+		if s.path != "" {
+			if err := s.rewriteMsgsLocked(candidate); err != nil {
+				n = 0
+				return err
+			}
+		}
+		s.msgs = candidate
+		if s.path != "" {
+			s.recordDiskStatLocked()
+		}
+		return nil
+	})
+	return n, err
+}
+
 func cloneMessage(m Message) Message {
+	m.InjectCount = maps.Clone(m.InjectCount)
 	m.InjectedBy = maps.Clone(m.InjectedBy)
 	m.RepliedBy = maps.Clone(m.RepliedBy)
 	if len(m.ReadBy) > 0 {
@@ -1433,6 +1605,13 @@ func truncateUTF8(s string, maxBytes int) string {
 // FormatDirectContext formats unread messages addressed to a harness as a
 // concise, clearly delimited context block safe to inject via hook output.
 func FormatDirectContext(agent string, msgs []Message) string {
+	return FormatDirectContextCounts(agent, msgs, nil)
+}
+
+// FormatDirectContextCounts is FormatDirectContext with explicit per-message
+// injection counts for the actual reader key (pane-addressed mail is tracked
+// under the pane, not the harness name). Missing entries fall back to agent.
+func FormatDirectContextCounts(agent string, msgs []Message, counts map[uint64]int) string {
 	if len(msgs) == 0 {
 		return ""
 	}
@@ -1450,7 +1629,15 @@ func FormatDirectContext(agent string, msgs []Message) string {
 		} else if m.PaneID > 0 {
 			paneLbl = fmt.Sprintf(" [p%d]", m.PaneID)
 		}
-		fmt.Fprintf(&sb, "- %s [%s] from=%s%s kind=%s: %s", m.DisplayID(), ts, m.From, paneLbl, m.Kind, m.Summary())
+		fmt.Fprintf(&sb, "- %s [%s] from=%s%s kind=%s", m.DisplayID(), ts, m.From, paneLbl, m.Kind)
+		n, ok := counts[m.ID]
+		if !ok {
+			n = m.InjectionsFor(agent)
+		}
+		if n > 0 {
+			fmt.Fprintf(&sb, " (redelivery %d/%d)", n+1, DefaultMaxInjections)
+		}
+		fmt.Fprintf(&sb, ": %s", m.Summary())
 		if m.FilePath != "" {
 			fmt.Fprintf(&sb, " [file: %s]", m.FilePath)
 		}
@@ -1463,6 +1650,6 @@ func FormatDirectContext(agent string, msgs []Message) string {
 		}
 		sb.WriteByte('\n')
 	}
-	sb.WriteString("Use `dodo inbox list` / `dodo inbox get <id>` / `dodo inbox ack <id>` / `dodo inbox send` (unacked messages may re-inject after 5m).")
+	fmt.Fprintf(&sb, "Use `dodo inbox list` / `dodo inbox get <id>` / `dodo inbox ack <id>` / `dodo inbox send` (unacked messages re-inject after 5m, at most %d times).", DefaultMaxInjections)
 	return sb.String()
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -563,6 +564,7 @@ func muxCmdKillTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("mux kill-tab", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
+	bindTargetMuxFlag(fs, &g)
 	var ws, tab string
 	var force bool
 	fs.StringVar(&ws, "w", "", "target workspace")
@@ -574,6 +576,15 @@ func muxCmdKillTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	if tab != "" && g.Target != "" && tab != g.Target {
+		return 1, errors.New("use either -t/--target or --tab")
+	}
+	if tab == "" {
+		// -t accepts a tab ref (w1:t2 / t2) or tab UID directly; any other
+		// target (pane ref, pane UID, term, agent, w1:term, ...) is resolved
+		// by the daemon to the tab containing that pane.
+		tab = paneRefToTabRef(g.Target)
+	}
 	if tab == "" && len(posArgs) > 0 {
 		tab = posArgs[0]
 	}
@@ -583,6 +594,13 @@ func muxCmdKillTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
+	if g.Target != "" && tab == strings.TrimSpace(g.Target) && !isTabTarget(tab) {
+		resolved, err := resolvePaneTabRef(ctx, rd.SocketPath, ws, tab)
+		if err != nil {
+			return 1, err
+		}
+		tab = resolved
+	}
 	var resp daemon.MuxOKResponse
 	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxKillTab, daemon.MuxKillTabRequest{
 		Workspace: ws,
@@ -2011,4 +2029,43 @@ func muxCmdPS(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 	return 0, tw.Flush()
+}
+
+var paneRefTabPrefix = regexp.MustCompile(`^(w[0-9]+:t[0-9]+):p[0-9]+$`)
+
+// paneRefToTabRef maps a scoped pane ref (w1:t2:p3) to its tab ref (w1:t2);
+// any other target is returned unchanged.
+func paneRefToTabRef(target string) string {
+	t := strings.TrimSpace(target)
+	if m := paneRefTabPrefix.FindStringSubmatch(strings.ToLower(t)); m != nil {
+		return m[1]
+	}
+	return t
+}
+
+var tabTargetRef = regexp.MustCompile(`^(w[0-9]+:)?t[0-9]+$`)
+
+// isTabTarget reports whether target already names a tab (scoped/unscoped tab
+// ref or tab UID) rather than a pane target that must be resolved.
+func isTabTarget(target string) bool {
+	t := strings.ToLower(strings.TrimSpace(target))
+	return strings.HasPrefix(t, "tb_") || tabTargetRef.MatchString(t)
+}
+
+// resolvePaneTabRef asks the daemon to resolve any pane target (pane ref,
+// pane UID, term, agent, w1:term, ...) with the same rules as other mux
+// subcommands, and returns the ref of the tab containing it.
+func resolvePaneTabRef(ctx context.Context, sock, wsFilter, target string) (string, error) {
+	t := strings.TrimSpace(target)
+	if wsFilter != "" && !strings.Contains(t, ":") && !strings.HasPrefix(strings.ToLower(t), "pn_") {
+		t = wsFilter + ":" + t
+	}
+	var cap daemon.MuxCaptureResponse
+	if err := daemon.Control(ctx, sock, daemon.ActionMuxCapture, daemon.MuxCaptureRequest{Target: t, LastLines: 1}, &cap); err != nil {
+		return "", fmt.Errorf("resolve -t %s: %w", target, err)
+	}
+	if cap.TabRef == "" {
+		return "", fmt.Errorf("resolve -t %s: daemon returned no tab", target)
+	}
+	return cap.TabRef, nil
 }

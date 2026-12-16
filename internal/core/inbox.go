@@ -104,6 +104,9 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 			}
 		}
 		m.mu.RUnlock()
+		if err == nil && p != nil {
+			m.noteInboxPanes(msg.To, msg.RecipientRef)
+		}
 		if err != nil {
 			return msg, err
 		}
@@ -176,11 +179,13 @@ func (m *WorkspaceManager) ackInboxErr(reader string, upToID uint64, ids []uint6
 	if m == nil || m.inbox == nil {
 		return 0, fmt.Errorf("shared inbox is unavailable")
 	}
-	n, err := m.inbox.Ack(reader, upToID, ids)
+	var changed []uint64
+	n, err := m.inbox.SetRead(inbox.ReadChange{Reader: reader, UpTo: upToID, IDs: ids, Changed: &changed})
 	if err != nil {
 		return 0, err
 	}
 	if n > 0 {
+		m.publishAckEvents(reader, changed)
 		m.emitChange()
 	}
 	return n, nil
@@ -457,6 +462,30 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			}
 		}
 		reader := strings.TrimSpace(req.Reader)
+		if reader == "" && req.To != "" && req.To != "*" {
+			reader = req.To
+		}
+		// Inside a pane, the pane's own mailbox (pane-addressed mail with no
+		// recipient name, e.g. unnamed terminal panes) is part of the reader's
+		// identity. Without this, `--to claude` from an unnamed pane running
+		// claude never sees mail addressed to that pane.
+		var paneAliases []string
+		if t := strings.TrimSpace(req.Target); t != "" && reader != "" {
+			m.mu.RLock()
+			if ws, p, err := m.resolveTargetLocked(t); err == nil && ws != nil && p != nil {
+				rn := inbox.NormalizeRecipient(reader)
+				ref := inbox.NormalizeRecipient(p.ScopeRef(ws.ID))
+				uid := inbox.NormalizeRecipient(p.UID)
+				if rn == inboxPaneName(p) || (uid != "" && rn == uid) || (ref != "" && rn == ref) {
+					for _, a := range []string{uid, ref} {
+						if a != "" {
+							paneAliases = append(paneAliases, a)
+						}
+					}
+				}
+			}
+			m.mu.RUnlock()
+		}
 		f := inbox.Filter{
 			WorkspaceID:       wsID,
 			SinceID:           sinceID,
@@ -464,23 +493,21 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			Kind:              req.Kind,
 			IncludeSuperseded: req.IncludeSuperseded,
 			Limit:             req.Limit,
+			PaneAliases:       paneAliases,
 		}
 		if req.DirectOnly && req.To != "" {
 			f.DirectTo = req.To
 		} else if req.To != "" {
 			f.To = req.To
 		}
-		if reader == "" && req.To != "" && req.To != "*" {
-			reader = req.To
-		}
 		if reader == "" {
 			reader = "human"
 		}
 		if req.UnreadOnly {
 			f.UnreadFor = reader
-			if req.To == "" && inbox.NormalizeRecipient(reader) != "human" {
-				f.To = reader
-			}
+		}
+		if f.To == "" && f.DirectTo == "" && inbox.NormalizeRecipient(reader) != "human" && (req.UnreadOnly || len(paneAliases) > 0) {
+			f.To = reader
 		}
 		msgs, total, truncated := m.ListInboxWithMeta(f)
 		return daemon.MuxInboxResponse{
@@ -489,7 +516,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			Messages:  msgs,
 			Total:     total,
 			Truncated: truncated,
-			Unread:    m.UnreadInboxCount(reader, wsID),
+			Unread:    m.unreadForFilter(f, reader),
 		}, nil
 
 	case "send":
@@ -615,6 +642,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			Path:     m.InboxPath(),
 			Message:  &saved,
 			Affected: 1,
+			Warning:  m.inboxDeliveryWarning(saved),
 		}, nil
 
 	case "ack", "unack":
@@ -622,21 +650,37 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		inferredFromPane := false
 		unnamedPane := false
 		var senderPaneUID, senderPaneRef string
-		if reader == "" && strings.TrimSpace(req.SenderPane) != "" {
+		if strings.TrimSpace(req.SenderPane) != "" {
 			m.mu.RLock()
 			if senderWS, sender, e := m.resolveTargetLocked(req.SenderPane); e == nil && sender != nil {
-				inferredFromPane = true
-				senderPaneUID = sender.UID
+				uid := sender.UID
+				ref := ""
 				if senderWS != nil {
-					senderPaneRef = sender.ScopeRef(senderWS.ID)
+					ref = sender.ScopeRef(senderWS.ID)
 				}
-				if named := inboxPaneRecipientName(sender); named != "" {
-					reader = named
-				} else {
-					unnamedPane = true
-					reader = inboxPaneName(sender)
-					if reader == "" {
-						reader = senderPaneUID
+				named := inboxPaneRecipientName(sender)
+				if reader == "" {
+					inferredFromPane = true
+					senderPaneUID = uid
+					senderPaneRef = ref
+					if named != "" {
+						reader = named
+					} else {
+						unnamedPane = true
+						reader = inboxPaneName(sender)
+						if reader == "" {
+							reader = senderPaneUID
+						}
+					}
+				} else if named == "" {
+					// Inside an unnamed pane running a harness (e.g. "claude"),
+					// passing `--reader claude` explicitly must also ack the
+					// pane-addressed mail that B6 exposed to `--to claude`.
+					rn := inbox.NormalizeRecipient(reader)
+					if rn != "" && (rn == inboxPaneName(sender) || (ref != "" && rn == inbox.NormalizeRecipient(ref))) {
+						unnamedPane = true
+						senderPaneUID = uid
+						senderPaneRef = ref
 					}
 				}
 			}
@@ -678,6 +722,9 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			return daemon.MuxInboxResponse{}, invalidControl("specify IDs, --up-to or --all")
 		}
 		requireKnown := !inferredFromPane
+		// IDs whose read state actually changed, split by the key they are
+		// tracked under, so inbox.acked never reports mail that was not acked.
+		var paneChanged, readerChanged []uint64
 		var n int
 		var err error
 		if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
@@ -696,7 +743,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 				}
 				if len(paneIDs) > 0 {
 					var pn int
-					pn, err = m.inbox.SetRead(inbox.ReadChange{Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+					pn, err = m.inbox.SetRead(inbox.ReadChange{Changed: &paneChanged, Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
 					n += pn
 					if len(otherIDs) == 0 {
 						reader = senderPaneUID
@@ -704,7 +751,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 				}
 				if err == nil && len(otherIDs) > 0 {
 					var on int
-					on, err = m.inbox.SetRead(inbox.ReadChange{Reader: reader, IDs: otherIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+					on, err = m.inbox.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, IDs: otherIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
 					n += on
 				}
 			} else {
@@ -724,23 +771,27 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 				}
 				if len(paneIDs) > 0 {
 					var pn int
-					pn, err = m.inbox.SetRead(inbox.ReadChange{Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+					pn, err = m.inbox.SetRead(inbox.ReadChange{Changed: &paneChanged, Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
 					n += pn
 				}
 				if err == nil {
 					var on int
-					on, err = m.inbox.SetRead(inbox.ReadChange{Reader: reader, UpTo: upToID, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+					on, err = m.inbox.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, UpTo: upToID, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
 					n += on
 				}
 			}
 		} else {
-			n, err = m.inbox.SetRead(inbox.ReadChange{Reader: reader, UpTo: upToID, IDs: ids, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: requireKnown})
+			n, err = m.inbox.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, UpTo: upToID, IDs: ids, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: requireKnown})
 		}
 		if n > 0 {
 			m.emitChange()
 		}
 		if err != nil {
 			return daemon.MuxInboxResponse{}, inboxControlErr(err)
+		}
+		if action == "ack" {
+			m.publishAckEvents(senderPaneUID, paneChanged)
+			m.publishAckEvents(reader, readerChanged)
 		}
 		unreadRem := m.UnreadInboxCount(reader, req.WorkspaceID)
 		if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
@@ -851,4 +902,252 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 	default:
 		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("unknown inbox action %q (expected list|get|send|ack|unack|delete|clear|path)", req.Action))
 	}
+}
+
+// unreadForFilter counts unread messages for reader using the exact recipient,
+// direct, sender, kind, workspace and cursor scope of f (ignoring Limit), so the
+// `unread` field of a list response always agrees with `inbox count`.
+func (m *WorkspaceManager) unreadForFilter(f inbox.Filter, reader string) int {
+	if m == nil || m.inbox == nil {
+		return 0
+	}
+	f.Limit = 0
+	f.UnreadFor = reader
+	f.IncludeSuperseded = false // superseded mail is never unread (matches count)
+	// A named reader only has unread mail it can see (its own + broadcasts),
+	// even when the listing itself is not recipient-scoped.
+	if f.To == "" && f.DirectTo == "" && inbox.NormalizeRecipient(reader) != "human" {
+		f.To = reader
+	}
+	_, total, _ := m.inbox.ListWithMeta(f)
+	return total
+}
+
+// noteInboxPanes records pane addresses (UID / scoped ref) that belong to this
+// process, so a later close can expire their mail. Addresses never seen here
+// (panes of another Dodo process sharing the JSONL) are never expired.
+func (m *WorkspaceManager) noteInboxPanes(addrs ...string) {
+	if m == nil {
+		return
+	}
+	m.inboxPanesMu.Lock()
+	defer m.inboxPanesMu.Unlock()
+	if m.inboxOwnedPanes == nil {
+		m.inboxOwnedPanes = map[string]bool{}
+	}
+	for _, a := range addrs {
+		if a = inbox.NormalizeRecipient(a); a != "" && inbox.IsPaneAddress(a) {
+			m.inboxOwnedPanes[a] = true
+		}
+	}
+}
+
+// livePaneAddrsLocked returns UIDs and scoped refs of all panes. Caller holds m.mu.
+func (m *WorkspaceManager) livePaneAddrsLocked() map[string]bool {
+	live := map[string]bool{}
+	for _, ws := range m.workspaces {
+		for _, p := range ws.Panes {
+			if p == nil {
+				continue
+			}
+			if uid := inbox.NormalizeRecipient(p.UID); uid != "" {
+				live[uid] = true
+			}
+			if ref := inbox.NormalizeRecipient(p.ScopeRef(ws.ID)); ref != "" {
+				live[ref] = true
+			}
+		}
+	}
+	return live
+}
+
+// sweepDeadPaneInbox expires mail addressed to panes this process owned and
+// that no longer exist, so it stops showing up as unread forever. It runs only
+// after close events (never on read paths). Ownership is learned when this
+// process addresses, hooks or observes a pane, so mail to panes of another
+// Dodo process sharing the same JSONL is never expired here, and nothing is
+// expired at startup before any pane has been observed.
+func (m *WorkspaceManager) sweepDeadPaneInbox() int {
+	if m == nil || m.inbox == nil {
+		return 0
+	}
+	m.mu.RLock()
+	live := m.livePaneAddrsLocked()
+	m.mu.RUnlock()
+	m.inboxPanesMu.Lock()
+	var dead []string
+	for addr := range m.inboxOwnedPanes {
+		if !live[addr] {
+			dead = append(dead, addr)
+			delete(m.inboxOwnedPanes, addr)
+		}
+	}
+	m.inboxPanesMu.Unlock()
+	if len(dead) == 0 {
+		return 0
+	}
+	n, err := m.inbox.ExpireRecipient(dead, "recipient pane closed")
+	if err != nil {
+		return 0
+	}
+	if n > 0 {
+		m.emitChange()
+	}
+	return n
+}
+
+// agentSupportsInboxInjection reports whether agentName's Dodo hook/extension
+// consumes `additionalContext` at turn start (including Pi's managed JS
+// extension, which invokes `dodo hook emit --agent pi --json`).
+func agentSupportsInboxInjection(agentName string) bool {
+	if supportsHookContextInjection(agentName) {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(agentName), "pi")
+}
+
+// inboxDeliveryWarning explains when a stored message is unlikely to reach its
+// recipient automatically: Dodo only injects mail at turn start through agent
+// hooks, so a recipient without hooks must poll `dodo inbox unread` itself.
+func (m *WorkspaceManager) inboxDeliveryWarning(msg inbox.Message) string {
+	if m == nil || msg.IsBroadcast() {
+		return ""
+	}
+	to := inbox.NormalizeRecipient(msg.To)
+	if to == "human" || to == "cli" || to == "external" {
+		return ""
+	}
+	type candidate struct {
+		paneID   int
+		kind     PaneKind
+		extAgent string
+	}
+	checkCandidate := func(c candidate) (bool, string) {
+		if c.kind == PaneAgent {
+			return true, ""
+		}
+		if c.extAgent == "" {
+			return false, "no agent hook has reported from this pane"
+		}
+		if m.paneExternalAgentStale(c.paneID, c.extAgent) {
+			return false, fmt.Sprintf("agent %q hook state is stale (no longer running in this pane)", c.extAgent)
+		}
+		if !agentSupportsInboxInjection(c.extAgent) {
+			return false, fmt.Sprintf("agent %q does not support hook context injection", c.extAgent)
+		}
+		return true, ""
+	}
+	const poll = "; the recipient must run `dodo inbox unread` to see it"
+	if inbox.IsPaneAddress(to) {
+		m.mu.RLock()
+		_, p, err := m.resolveTargetLocked(to)
+		if err != nil || p == nil {
+			m.mu.RUnlock()
+			return "recipient pane not found; message will not be delivered"
+		}
+		c := candidate{paneID: p.ID, kind: p.Kind}
+		if ext := p.ExternalAgentStatus(); ext != nil {
+			c.extAgent = strings.TrimSpace(ext.Agent)
+		}
+		m.mu.RUnlock()
+		if ok, why := checkCandidate(c); !ok {
+			return "stored but not auto-deliverable: " + why + poll
+		}
+		return ""
+	}
+	if strings.Contains(to, ":") {
+		return ""
+	}
+	var cands []candidate
+	m.mu.RLock()
+	for _, ws := range m.workspaces {
+		for _, p := range ws.Panes {
+			if p == nil || !paneAnswersTo(p, to) {
+				continue
+			}
+			c := candidate{paneID: p.ID, kind: p.Kind}
+			if ext := p.ExternalAgentStatus(); ext != nil {
+				c.extAgent = strings.TrimSpace(ext.Agent)
+			}
+			cands = append(cands, c)
+		}
+	}
+	m.mu.RUnlock()
+	if len(cands) == 0 {
+		return fmt.Sprintf("no live pane identifies as @%s%s", to, poll)
+	}
+	why := ""
+	for _, c := range cands {
+		ok, reason := checkCandidate(c)
+		if ok {
+			return ""
+		}
+		why = reason
+	}
+	return "stored but not auto-deliverable: " + why + poll
+}
+
+// publishAckEvents emits one inbox.acked event per message whose read state
+// recipient actually changed. Large bulk acks are aggregated per sender and
+// workspace (still carrying From/To/WorkspaceID so filtered watchers match).
+func (m *WorkspaceManager) publishAckEvents(recipient string, ids []uint64) {
+	const maxPerAck = 50
+	if recipient == "" || len(ids) == 0 {
+		return
+	}
+	type key struct {
+		from string
+		ws   int
+	}
+	overflow := map[key]int{}
+	var order []key
+	for i, id := range ids {
+		msg, ok := m.GetInbox(id)
+		if !ok {
+			continue
+		}
+		if i >= maxPerAck {
+			k := key{msg.From, msg.WorkspaceID}
+			if overflow[k] == 0 {
+				order = append(order, k)
+			}
+			overflow[k]++
+			continue
+		}
+		m.publishEvent(daemon.MuxEvent{
+			Type:      "inbox.acked",
+			InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: recipient, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
+			WorkspaceID: msg.WorkspaceID,
+			Detail:      recipient,
+			Text:        msg.Summary(),
+		})
+	}
+	for _, k := range order {
+		m.publishEvent(daemon.MuxEvent{
+			Type:           "inbox.acked",
+			InboxFrom:      k.from,
+			InboxTo:        recipient,
+			InboxKind:      "ack",
+			InboxRecipient: recipient,
+			WorkspaceID:    k.ws,
+			Detail:         recipient,
+			Text:           fmt.Sprintf("%d more message(s) acknowledged", overflow[k]),
+		})
+	}
+}
+
+// paneAnswersTo reports whether pane p receives turn-start injection for
+// direct mail addressed to name: its instance name (pi-1), or the harness it
+// runs (pi), matching the aliases used by hook injection.
+func paneAnswersTo(p *Pane, name string) bool {
+	if inboxPaneName(p) == name {
+		return true
+	}
+	if ext := p.ExternalAgentStatus(); ext != nil && inbox.NormalizeRecipient(ext.Agent) == name {
+		return true
+	}
+	if det := p.DetectedAgentStatus(); det != nil && inbox.NormalizeRecipient(det.Agent) == name {
+		return true
+	}
+	return false
 }

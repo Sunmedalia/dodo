@@ -56,7 +56,7 @@ func cleanText(s string, multiline bool) string {
 
 // Sanitize also protects clients reading old JSONL files and older daemons.
 func (m *Message) Sanitize() {
-	for _, p := range []*string{&m.Code, &m.ReplyToCode, &m.From, &m.To, &m.Title, &m.Event, &m.Kind, &m.PaneRef, &m.PaneTag, &m.Workspace, &m.FilePath, &m.RecipientName, &m.RecipientRef} {
+	for _, p := range []*string{&m.Code, &m.ReplyToCode, &m.From, &m.To, &m.Title, &m.Event, &m.Kind, &m.PaneRef, &m.PaneTag, &m.Workspace, &m.FilePath, &m.RecipientName, &m.RecipientRef, &m.ExpiredReason} {
 		*p = cleanText(*p, false)
 	}
 	m.Body = cleanText(m.Body, true)

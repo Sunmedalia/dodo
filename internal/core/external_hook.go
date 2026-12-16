@@ -546,6 +546,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	paneID := p.ID
 	paneRef := PaneRef(wsID, tabID, paneID)
 	paneUID := p.UID
+	m.noteInboxPanes(paneUID, paneRef)
 	instance := inbox.NormalizeRecipient(p.CustomTitle)
 	inboxFrom := agentName
 	if inbox.ValidIdentity(instance) {
@@ -730,12 +731,15 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			Workspace:   wsTitle,
 			PaneID:      paneID,
 			From:        inboxFrom,
-			To:          "*",
-			Kind:        kind,
-			Event:       req.Event,
-			Title:       title,
-			Body:        strings.TrimSpace(req.Message),
-			FilePath:    req.FilePath,
+			// Lifecycle notices (permission/done/error) carry raw tool input such
+			// as command lines; address them to the operator instead of
+			// broadcasting them into every agent's mailbox.
+			To:       "human",
+			Kind:     kind,
+			Event:    req.Event,
+			Title:    title,
+			Body:     strings.TrimSpace(req.Message),
+			FilePath: req.FilePath,
 		})
 		resp.InboxID = saved.ID
 	}
@@ -812,13 +816,23 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			cooldown = inbox.DefaultInjectCooldown
 		}
 		nowInject := time.Now()
+		// injectReaderFor is the key read/inject state is tracked under:
+		// unnamed pane mail lives under the pane address, the rest under reader.
+		injectReaderFor := func(msg inbox.Message) string {
+			if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" {
+				return paneAddr
+			}
+			return reader
+		}
 		directUnread := make([]inbox.Message, 0, min(len(candidates), 5))
 		for _, msg := range candidates {
-			effectiveReader := reader
-			if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" {
-				effectiveReader = paneAddr
-			}
+			effectiveReader := injectReaderFor(msg)
 			if msg.IsReadBy(effectiveReader) || msg.IsRepliedBy(effectiveReader) || msg.IsRecentlyInjectedFor(effectiveReader, nowInject, cooldown) {
+				continue
+			}
+			if msg.InjectionsFor(effectiveReader) >= inbox.DefaultMaxInjections {
+				// Re-delivery budget exhausted: stop re-injecting an unacked
+				// message forever; it stays visible via `dodo inbox unread`.
 				continue
 			}
 			directUnread = append(directUnread, msg)
@@ -827,7 +841,11 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			directUnread = directUnread[len(directUnread)-5:]
 		}
 		if len(directUnread) > 0 {
-			resp.AdditionalContext = inbox.FormatDirectContext(reader, directUnread)
+			counts := make(map[uint64]int, len(directUnread))
+			for _, msg := range directUnread {
+				counts[msg.ID] = msg.InjectionsFor(injectReaderFor(msg))
+			}
+			resp.AdditionalContext = inbox.FormatDirectContextCounts(reader, directUnread, counts)
 			var readerIDs, paneIDs []uint64
 			for _, msg := range directUnread {
 				if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" {
@@ -836,11 +854,31 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 					readerIDs = append(readerIDs, msg.ID)
 				}
 			}
+			var injectedIDs []uint64
 			if len(readerIDs) > 0 {
-				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, IDs: readerIDs, Injected: true, WorkspaceID: wsID})
+				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, IDs: readerIDs, Injected: true, WorkspaceID: wsID, Changed: &injectedIDs})
 			}
 			if len(paneIDs) > 0 {
-				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: paneAddr, Aliases: aliases, IDs: paneIDs, Injected: true, WorkspaceID: wsID})
+				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: paneAddr, Aliases: aliases, IDs: paneIDs, Injected: true, WorkspaceID: wsID, Changed: &injectedIDs})
+			}
+			recorded := make(map[uint64]bool, len(injectedIDs))
+			for _, id := range injectedIDs {
+				recorded[id] = true
+			}
+			for _, msg := range directUnread {
+				if !recorded[msg.ID] {
+					continue // injection state not persisted: do not report delivery
+				}
+				who := injectReaderFor(msg)
+				m.publishEvent(daemon.MuxEvent{
+					Type:      "inbox.delivered",
+					InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: who, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
+					WorkspaceID: wsID,
+					PaneID:      paneID,
+					PaneRef:     paneRef,
+					Detail:      fmt.Sprintf("%s delivery %d/%d", who, counts[msg.ID]+1, inbox.DefaultMaxInjections),
+					Text:        msg.Summary(),
+				})
 			}
 		}
 	}

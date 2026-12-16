@@ -206,6 +206,15 @@ func (m *WorkspaceManager) publishEvent(ev daemon.MuxEvent) {
 			ev.PaneRef = PaneRef(ev.WorkspaceID, ev.TabID, ev.PaneID)
 		}
 		m.events.Publish(ev)
+		if ev.Type == "pane.created" && m.inbox != nil {
+			// Panes created by this process are owned by it (every new
+			// workspace/tab creates its panes through pane.created).
+			m.noteInboxPanes(ev.PaneUID, ev.PaneRef)
+		}
+		if strings.HasSuffix(ev.Type, ".closed") && m.inbox != nil {
+			// Callers often hold m.mu; sweep asynchronously once it is released.
+			go m.sweepDeadPaneInbox()
+		}
 	}
 }
 
