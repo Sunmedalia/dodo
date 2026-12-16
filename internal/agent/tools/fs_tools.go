@@ -104,16 +104,16 @@ func (ReadTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 }
 
 // canAccessOutsideWorkspace reports whether the current execution context is in
-// bypass mode on a writable workspace, where cross-workspace operations are
-// allowed ONLY after explicit per-operation user approval.
+// bypass mode on a writable workspace, where external paths can be resolved.
 func canAccessOutsideWorkspace(ec *ExecContext) bool {
 	return ec != nil && ec.BypassPermissions && ec.Host != nil && !ec.Host.ReadOnly()
 }
 
-// confirmCrossWorkspaceAccess enforces mandatory user approval (allow_once /
-// reject_once only; never allow_always) before accessing any path outside the
-// workspace root.
+// Only resolved local temporary paths are exempt from one-time review.
 func confirmCrossWorkspaceAccess(ctx context.Context, ec *ExecContext, verb, kind, resolvedPath string) *ToolOutput {
+	if canAccessOutsideWorkspace(ec) && !ec.Host.IsRemote() && acp.IsLocalTempPath(resolvedPath) {
+		return nil
+	}
 	rawIn, _ := json.Marshal(map[string]any{
 		"path":            resolvedPath,
 		"operation":       verb,

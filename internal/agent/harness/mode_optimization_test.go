@@ -15,7 +15,19 @@ import (
 )
 
 func TestReviewModeRemovedAndBypassCrossWorkspaceAudited(t *testing.T) {
-	base := t.TempDir()
+	// Approval fixtures must live outside the system temporary directory.
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	base, err := os.MkdirTemp(cache, "dodo-review-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
 	ws := filepath.Join(base, "ws")
 	other := filepath.Join(base, "other")
 	if err := os.MkdirAll(ws, 0o755); err != nil {

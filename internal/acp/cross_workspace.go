@@ -15,8 +15,7 @@ const maxCrossWorkspaceDepth = 4
 // redirects to any path outside workspaceRoot (or uses opaque shell execution
 // whose target paths cannot be statically verified).
 //
-// Even in bypass mode, any command returning true here MUST undergo explicit
-// user command approval before execution.
+// Local bypass callers may separately check for temporary-directory access.
 func DetectCrossWorkspaceCommand(command, workspaceRoot string) (bool, string) {
 	return DetectCrossWorkspaceCommandInDir(command, workspaceRoot, workspaceRoot)
 }
@@ -25,11 +24,45 @@ func DetectCrossWorkspaceCommand(command, workspaceRoot string) (bool, string) {
 // while resolving relative paths and symlinks against execCWD (the actual
 // working directory the command will run in).
 func DetectCrossWorkspaceCommandInDir(command, workspaceRoot, execCWD string) (bool, string) {
+	return detectCommandInRoots(command, workspaceRoot, execCWD, collectWorkspaceRoots(workspaceRoot))
+}
+
+// Temporary roots are local to this process. Never treat a filesystem root as
+// temporary, even if the environment sets TMPDIR to it.
+func localTempRoots() []string {
+	var roots []string
+	dirs := []string{os.TempDir()}
+	if os.PathSeparator == '/' {
+		dirs = append(dirs, "/tmp")
+	}
+	for _, dir := range dirs {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(dir)
+		if err == nil && filepath.Dir(real) != real {
+			roots = append(roots, cleanCrossPath(real))
+		}
+	}
+	return roots
+}
+
+func IsLocalTempPath(path string) bool {
+	return filepath.IsAbs(path) && isWithinAnyWorkspaceRoot(path, localTempRoots())
+}
+
+// DetectOutsideWorkspaceAndTemp checks the entire command, including its cwd,
+// so a temporary argument cannot mask another external target.
+func DetectOutsideWorkspaceAndTemp(command, workspaceRoot, execCWD string) (bool, string) {
+	roots := append(collectWorkspaceRoots(workspaceRoot), localTempRoots()...)
+	return detectCommandInRoots(command, workspaceRoot, execCWD, roots)
+}
+
+func detectCommandInRoots(command, workspaceRoot, execCWD string, roots []string) (bool, string) {
 	trimmed := strings.TrimSpace(command)
 	if trimmed == "" {
 		return false, ""
 	}
-	roots := collectWorkspaceRoots(workspaceRoot)
 	primaryRoot := primaryWorkspaceRoot(workspaceRoot)
 	startDir, outsideCWD := resolveStartDir(execCWD, primaryRoot, roots)
 	if outsideCWD {
