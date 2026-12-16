@@ -846,16 +846,16 @@ type MuxHookRequest struct {
 	TargetFromEnv     bool           `json:"targetFromEnv,omitempty"`
 	RequireAgentMatch bool           `json:"requireAgentMatch,omitempty"`
 	Agent             string         `json:"agent,omitempty"`
-	Event         string         `json:"event"`
-	Tool          string         `json:"tool,omitempty"`
-	Message       string         `json:"message,omitempty"`
-	FilePath      string         `json:"filePath,omitempty"`
-	SessionID     string         `json:"sessionId,omitempty"`
-	CWD           string         `json:"cwd,omitempty"`
-	DeliverInbox  *bool          `json:"deliverInbox,omitempty"`
-	AcceptContext *bool          `json:"acceptContext,omitempty"`
-	FromHook      bool           `json:"fromHook,omitempty"`
-	Payload       map[string]any `json:"payload,omitempty"`
+	Event             string         `json:"event"`
+	Tool              string         `json:"tool,omitempty"`
+	Message           string         `json:"message,omitempty"`
+	FilePath          string         `json:"filePath,omitempty"`
+	SessionID         string         `json:"sessionId,omitempty"`
+	CWD               string         `json:"cwd,omitempty"`
+	DeliverInbox      *bool          `json:"deliverInbox,omitempty"`
+	AcceptContext     *bool          `json:"acceptContext,omitempty"`
+	FromHook          bool           `json:"fromHook,omitempty"`
+	Payload           map[string]any `json:"payload,omitempty"`
 }
 
 // MuxHookResponse acknowledges an external agent hook event and optionally
