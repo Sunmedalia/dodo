@@ -2641,6 +2641,9 @@ import { createInterface } from "node:readline";
 const DODO_BIN = %s;
 
 function emitHook(payload, { wantJSON = false, timeoutMs = 5000 } = {}) {
+  if (!process.env.DODO_PANE_UID && !process.env.DODO_PANE_REF && !process.env.DODO_DAEMON_SOCK) {
+    return null;
+  }
   try {
     const args = ["hook", "emit", "--agent", "pi"];
     if (wantJSON) args.push("--json");
@@ -2825,6 +2828,9 @@ import { spawnSync } from "node:child_process";
 const DODO_BIN = %s;
 
 function emitHook(payload, { wantJSON = false, timeoutMs = 5000 } = {}) {
+  if (!process.env.DODO_PANE_UID && !process.env.DODO_PANE_REF && !process.env.DODO_DAEMON_SOCK) {
+    return null;
+  }
   try {
     const args = ["hook", "emit", "--agent", "opencode"];
     if (wantJSON) args.push("--json");

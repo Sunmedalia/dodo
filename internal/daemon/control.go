@@ -842,9 +842,10 @@ type MuxOKResponse struct {
 // MuxHookRequest carries an external CLI agent lifecycle event (e.g. Claude Code,
 // Codex, Gemini CLI, OpenCode) forwarded via `dodo hook` / `dodo mux hook`.
 type MuxHookRequest struct {
-	Target        string         `json:"target,omitempty"`
-	TargetFromEnv bool           `json:"targetFromEnv,omitempty"`
-	Agent         string         `json:"agent,omitempty"`
+	Target            string         `json:"target,omitempty"`
+	TargetFromEnv     bool           `json:"targetFromEnv,omitempty"`
+	RequireAgentMatch bool           `json:"requireAgentMatch,omitempty"`
+	Agent             string         `json:"agent,omitempty"`
 	Event         string         `json:"event"`
 	Tool          string         `json:"tool,omitempty"`
 	Message       string         `json:"message,omitempty"`
