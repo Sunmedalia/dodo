@@ -376,7 +376,7 @@ dodo --agent-run "fix the failing test" \
 
 | 字段 | 说明 |
 |---|---|
-| `theme.name` | 选择 Dodo Dark（`dodo`）、Dodo Mint（`dodo-mint`）、Dodo Iris（`dodo-iris`）、Dodo Frost（`dodo-frost`）、Tokyo Night（`tokyo-night`）、Catppuccin Mocha（`catppuccin-mocha`）、GitHub Light（`github-light`）或自定义主题。Auto（`auto`）跟随终端明暗，默认配对 Dodo Dark 和 GitHub Light。Terminal Default（`terminal-default`）沿用终端配色。旧主题仍可通过配置名使用，保留已设置的 `theme.dark` 和 `theme.light`。 |
+| `theme.name` | 选择 Dodo Dark（`dodo`）、Dodo Mint（`dodo-mint`）、Dodo Iris（`dodo-iris`）、Dodo Frost（`dodo-frost`）、Tokyo Night（`tokyo-night`）、Catppuccin Mocha（`catppuccin-mocha`）、GitHub Light（`github-light`）或自定义主题。Auto（`auto`）跟随终端明暗，默认配对 Dodo Dark 和 GitHub Light。Terminal Default（`terminal-default`）沿用终端配色。旧主题仍可通过配置名使用，当前选用的旧主题会出现在对应的选择列表中。切换主题时保留已设置的 `theme.dark` 和 `theme.light`。 |
 | `mouseCapture` | 是否捕获鼠标（默认 `true`）。关闭后可以用终端原生的方式选择文字，但点击和拖动不再生效 |
 | `activityIcons` | `auto`（默认，按终端能力选择）/ `nerd` / `unicode` / `ascii`；终端字体缺少符号时用 `ascii` |
 | `shell` / `shellArgs` | 终端面板使用的 shell |

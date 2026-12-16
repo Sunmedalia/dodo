@@ -1350,10 +1350,10 @@ func isThemeConfigPage(k configPageKind) bool {
 }
 
 // Keep the full catalog for legacy Auto targets, even when filtering the picker.
-func (a *App) configThemePresets(v *configPaneView) (all, visible []config.ThemePreset) {
+func (a *App) configThemePresets(v *configPaneView, active string) (all, visible []config.ThemePreset) {
 	if v.themePresets == nil {
 		v.themePresets = config.AllThemePresets(a.cfg.FilePath)
-		v.themeChoices = selectableThemes(v.themePresets)
+		v.themeChoices = selectableThemes(v.themePresets, active)
 	}
 	return v.themePresets, v.themeChoices
 }
@@ -1362,7 +1362,7 @@ func (a *App) enterThemeConfigPage(v *configPaneView, kind configPageKind, selec
 	v.themePreviewActive = true
 	v.themePresets = nil
 	v.push(configPageFrame{kind: kind})
-	_, visible := a.configThemePresets(v)
+	_, visible := a.configThemePresets(v, selectedName)
 	idx := 0
 	for _, pr := range visible {
 		if kind != configPageTheme && strings.EqualFold(pr.Theme.Name, "auto") {

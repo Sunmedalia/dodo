@@ -1810,7 +1810,7 @@ func (a *App) openAPIKeyModal() {
 func (a *App) openThemePickerModal() {
 	active := a.activeThemeName()
 	presets := config.AllThemePresets(a.cfg.FilePath)
-	choices := selectableThemes(presets)
+	choices := selectableThemes(presets, active)
 	committed := false
 	selected := 0
 	byKey := make(map[string]config.ThemePreset, len(choices))

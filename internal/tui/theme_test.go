@@ -1257,7 +1257,7 @@ func TestSelectableThemesAndLegacyConfig(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	a, _, _, _ := newTestApp(t, 120, 36)
 	a.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
-	a.SetTheme("nightfox", true)
+	a.SetTheme("dodo", true)
 	a.openThemePickerModal()
 	m := a.modal
 	want := []string{"dodo", "dodo-mint", "dodo-iris", "dodo-frost", "tokyo-night", "catppuccin-mocha", "github-light", "auto", "terminal-default"}
@@ -1268,6 +1268,13 @@ func TestSelectableThemesAndLegacyConfig(t *testing.T) {
 		if m.Visible[i].Value != name {
 			t.Fatalf("theme %d: %s", i, m.Visible[i].Value)
 		}
+	}
+	a.dismissAllModals()
+	a.SetTheme("nightfox", true)
+	a.openThemePickerModal()
+	m = a.modal
+	if len(m.Visible) != len(want)+1 || m.Visible[m.Selected].Value != "nightfox" || !m.Visible[m.Selected].Active {
+		t.Fatal("expected only the active legacy theme alongside the shortlist")
 	}
 	m.Input = "nord"
 	m.refilter()
@@ -1289,8 +1296,43 @@ func TestSelectableThemesAndLegacyConfig(t *testing.T) {
 		}
 	}
 	presets := append(config.ThemePresets(), config.ThemePreset{Custom: true, Theme: config.Theme{Name: "ocean"}})
-	choices := selectableThemes(presets)
+	choices := selectableThemes(presets, "ocean")
 	if len(choices) != len(want)+1 || choices[len(featuredThemes)].Theme.Name != "ocean" {
 		t.Fatal("missing custom theme")
+	}
+}
+
+func TestSettingsLegacyThemeSelection(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	a, path, _ := newSettingsTestApp(t, `{"theme":{"name":"nightfox","dark":"nord","light":"dodo-paper"}}`)
+	a.openConfigPane()
+	id := a.currentPane().ID
+	v := a.configView(id)
+	a.enterThemeConfigPage(v, configPageTheme, a.activeThemeName())
+	check := func(want string) {
+		t.Helper()
+		items := a.visibleConfigItems(v, id)
+		if got := items[v.current().selected]; got.id != want || got.badge != "active" {
+			t.Fatalf("selected %s (%s), want %s", got.id, got.badge, want)
+		}
+	}
+	check("theme.preset.nightfox")
+	for _, tc := range []struct {
+		kind configPageKind
+		name string
+	}{{configPageThemeAutoLight, "dodo-paper"}, {configPageThemeAutoDark, "nord"}} {
+		a.enterThemeConfigPage(v, tc.kind, tc.name)
+		check("theme.autoPair." + tc.name)
+		a.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	}
+	cfg, err := config.Load(path)
+	if err != nil || cfg.Theme.Name != "nightfox" || cfg.Theme.Light != "dodo-paper" || cfg.Theme.Dark != "nord" {
+		t.Fatalf("legacy choices changed: %+v, %v", cfg.Theme, err)
+	}
+	a.SetTheme("dodo", false)
+	for _, p := range selectableThemes(config.ThemePresets(), a.activeThemeName()) {
+		if p.Theme.Name == "nightfox" {
+			t.Fatal("inactive legacy theme still visible")
+		}
 	}
 }

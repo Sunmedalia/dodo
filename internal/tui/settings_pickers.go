@@ -225,8 +225,8 @@ func (a *App) buildThinkingDisplayChoices(ag *core.AgentController) ([]pickerCho
 
 var featuredThemes = []string{"dodo", "dodo-mint", "dodo-iris", "dodo-frost", "tokyo-night", "catppuccin-mocha", "github-light"}
 
-// Keep legacy presets available to the config loader and Auto resolver only.
-func selectableThemes(presets []config.ThemePreset) []config.ThemePreset {
+// Include a legacy preset only while it is selected in this picker.
+func selectableThemes(presets []config.ThemePreset, active string) []config.ThemePreset {
 	out := make([]config.ThemePreset, 0, len(featuredThemes)+2)
 	add := func(name string) {
 		for _, p := range presets {
@@ -240,7 +240,7 @@ func selectableThemes(presets []config.ThemePreset) []config.ThemePreset {
 		add(name)
 	}
 	for _, p := range presets {
-		if p.Custom && !slices.Contains(featuredThemes, p.Theme.Name) && !isTerminalAdaptiveTheme(p.Theme.Name) {
+		if (p.Custom || strings.EqualFold(p.Theme.Name, active)) && !slices.Contains(featuredThemes, p.Theme.Name) && !isTerminalAdaptiveTheme(p.Theme.Name) {
 			out = append(out, p)
 		}
 	}
@@ -289,7 +289,7 @@ func (a *App) themeChoice(p config.ThemePreset, active string) pickerChoice {
 
 func (a *App) buildThemeChoices() ([]pickerChoice, int) {
 	active := a.activeThemeName()
-	presets := selectableThemes(config.AllThemePresets(a.cfg.FilePath))
+	presets := selectableThemes(config.AllThemePresets(a.cfg.FilePath), active)
 	choices := make([]pickerChoice, 0, len(presets))
 	selected := 0
 	for i, p := range presets {

@@ -1229,7 +1229,7 @@ func (a *App) buildActivityIconsConfigItems() []configItem {
 func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 	navGlyph := a.navGlyph()
 	activeName := a.activeThemeName()
-	presets, visible := a.configThemePresets(v)
+	presets, visible := a.configThemePresets(v, activeName)
 	items := make([]configItem, 0, len(visible)+4)
 	for _, pr := range visible {
 		preset := pr
@@ -1327,7 +1327,7 @@ func (a *App) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool)
 	if isLightSlot {
 		currentTarget = a.cfg.Theme.EffectiveLight()
 	}
-	presets, visible := a.configThemePresets(v)
+	presets, visible := a.configThemePresets(v, currentTarget)
 	items := make([]configItem, 0, len(visible)+4)
 	for _, pr := range visible {
 		preset := pr
