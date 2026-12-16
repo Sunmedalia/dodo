@@ -104,6 +104,9 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 			}
 		}
 		m.mu.RUnlock()
+		if err == nil && p != nil {
+			m.noteInboxPanes(msg.To, msg.RecipientRef)
+		}
 		if err != nil {
 			return msg, err
 		}
@@ -701,14 +704,9 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			return daemon.MuxInboxResponse{}, invalidControl("specify IDs, --up-to or --all")
 		}
 		requireKnown := !inferredFromPane
-		// Only explicit IDs that were not already read produce per-message
-		// inbox.acked events (re-acking must not re-notify the sender).
-		var newlyAcked []uint64
-		for _, id := range ids {
-			if msg, ok := m.GetInbox(id); ok && !msg.IsReadBy(reader) && !(senderPaneUID != "" && msg.IsReadBy(senderPaneUID)) {
-				newlyAcked = append(newlyAcked, id)
-			}
-		}
+		// IDs whose read state actually changed, split by the key they are
+		// tracked under, so inbox.acked never reports mail that was not acked.
+		var paneChanged, readerChanged []uint64
 		var n int
 		var err error
 		if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
@@ -727,7 +725,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 				}
 				if len(paneIDs) > 0 {
 					var pn int
-					pn, err = m.inbox.SetRead(inbox.ReadChange{Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+					pn, err = m.inbox.SetRead(inbox.ReadChange{Changed: &paneChanged, Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
 					n += pn
 					if len(otherIDs) == 0 {
 						reader = senderPaneUID
@@ -735,7 +733,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 				}
 				if err == nil && len(otherIDs) > 0 {
 					var on int
-					on, err = m.inbox.SetRead(inbox.ReadChange{Reader: reader, IDs: otherIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+					on, err = m.inbox.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, IDs: otherIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
 					n += on
 				}
 			} else {
@@ -755,17 +753,17 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 				}
 				if len(paneIDs) > 0 {
 					var pn int
-					pn, err = m.inbox.SetRead(inbox.ReadChange{Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+					pn, err = m.inbox.SetRead(inbox.ReadChange{Changed: &paneChanged, Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
 					n += pn
 				}
 				if err == nil {
 					var on int
-					on, err = m.inbox.SetRead(inbox.ReadChange{Reader: reader, UpTo: upToID, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+					on, err = m.inbox.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, UpTo: upToID, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
 					n += on
 				}
 			}
 		} else {
-			n, err = m.inbox.SetRead(inbox.ReadChange{Reader: reader, UpTo: upToID, IDs: ids, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: requireKnown})
+			n, err = m.inbox.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, UpTo: upToID, IDs: ids, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: requireKnown})
 		}
 		if n > 0 {
 			m.emitChange()
@@ -773,8 +771,9 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if err != nil {
 			return daemon.MuxInboxResponse{}, inboxControlErr(err)
 		}
-		if n > 0 && action == "ack" {
-			m.publishAckEvents(reader, newlyAcked, n, len(ids) == 0)
+		if action == "ack" {
+			m.publishAckEvents(senderPaneUID, paneChanged)
+			m.publishAckEvents(reader, readerChanged)
 		}
 		unreadRem := m.UnreadInboxCount(reader, req.WorkspaceID)
 		if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
@@ -896,6 +895,7 @@ func (m *WorkspaceManager) unreadForFilter(f inbox.Filter, reader string) int {
 	}
 	f.Limit = 0
 	f.UnreadFor = reader
+	f.IncludeSuperseded = false // superseded mail is never unread (matches count)
 	// A named reader only has unread mail it can see (its own + broadcasts),
 	// even when the listing itself is not recipient-scoped.
 	if f.To == "" && f.DirectTo == "" && inbox.NormalizeRecipient(reader) != "human" {
@@ -905,16 +905,28 @@ func (m *WorkspaceManager) unreadForFilter(f inbox.Filter, reader string) int {
 	return total
 }
 
-// sweepDeadPaneInbox expires pane-addressed messages whose recipient pane no
-// longer exists, so they stop showing up as unread forever. It only runs after
-// a pane/tab/workspace close event (never on read paths), so it cannot fire
-// while the daemon is still restoring panes at startup.
-func (m *WorkspaceManager) sweepDeadPaneInbox() int {
-	if m == nil || m.inbox == nil {
-		return 0
+// noteInboxPanes records pane addresses (UID / scoped ref) that belong to this
+// process, so a later close can expire their mail. Addresses never seen here
+// (panes of another Dodo process sharing the JSONL) are never expired.
+func (m *WorkspaceManager) noteInboxPanes(addrs ...string) {
+	if m == nil {
+		return
 	}
+	m.inboxPanesMu.Lock()
+	defer m.inboxPanesMu.Unlock()
+	if m.inboxOwnedPanes == nil {
+		m.inboxOwnedPanes = map[string]bool{}
+	}
+	for _, a := range addrs {
+		if a = inbox.NormalizeRecipient(a); a != "" && inbox.IsPaneAddress(a) {
+			m.inboxOwnedPanes[a] = true
+		}
+	}
+}
+
+// livePaneAddrsLocked returns UIDs and scoped refs of all panes. Caller holds m.mu.
+func (m *WorkspaceManager) livePaneAddrsLocked() map[string]bool {
 	live := map[string]bool{}
-	m.mu.RLock()
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			if p == nil {
@@ -928,24 +940,31 @@ func (m *WorkspaceManager) sweepDeadPaneInbox() int {
 			}
 		}
 	}
-	m.mu.RUnlock()
-	if len(live) == 0 {
-		// No panes at all (startup/shutdown): never treat everything as dead.
+	return live
+}
+
+// sweepDeadPaneInbox expires mail addressed to panes this process owned and
+// that no longer exist, so it stops showing up as unread forever. It runs only
+// after close events (never on read paths). Ownership is learned when this
+// process addresses, hooks or observes a pane, so mail to panes of another
+// Dodo process sharing the same JSONL is never expired here, and nothing is
+// expired at startup before any pane has been observed.
+func (m *WorkspaceManager) sweepDeadPaneInbox() int {
+	if m == nil || m.inbox == nil {
 		return 0
 	}
+	m.mu.RLock()
+	live := m.livePaneAddrsLocked()
+	m.mu.RUnlock()
+	m.inboxPanesMu.Lock()
 	var dead []string
-	seen := map[string]bool{}
-	for _, msg := range m.inbox.List(inbox.Filter{IncludeSuperseded: true}) {
-		if msg.Expired || !inbox.IsPaneAddress(msg.To) {
-			continue
+	for addr := range m.inboxOwnedPanes {
+		if !live[addr] {
+			dead = append(dead, addr)
+			delete(m.inboxOwnedPanes, addr)
 		}
-		to := inbox.NormalizeRecipient(msg.To)
-		if live[to] || seen[to] {
-			continue
-		}
-		seen[to] = true
-		dead = append(dead, to)
 	}
+	m.inboxPanesMu.Unlock()
 	if len(dead) == 0 {
 		return 0
 	}
@@ -1003,7 +1022,7 @@ func (m *WorkspaceManager) inboxDeliveryWarning(msg inbox.Message) string {
 	why := ""
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
-			if p == nil || inboxPaneName(p) != to {
+			if p == nil || !paneAnswersTo(p, to) {
 				continue
 			}
 			found = true
@@ -1020,34 +1039,67 @@ func (m *WorkspaceManager) inboxDeliveryWarning(msg inbox.Message) string {
 	return "stored but not auto-deliverable: " + why + poll
 }
 
-// publishAckEvents emits inbox.acked so senders can observe acknowledgement.
-func (m *WorkspaceManager) publishAckEvents(reader string, ids []uint64, n int, bulk bool) {
+// publishAckEvents emits one inbox.acked event per message whose read state
+// recipient actually changed. Large bulk acks are aggregated per sender and
+// workspace (still carrying From/To/WorkspaceID so filtered watchers match).
+func (m *WorkspaceManager) publishAckEvents(recipient string, ids []uint64) {
 	const maxPerAck = 50
-	if bulk {
-		m.publishEvent(daemon.MuxEvent{
-			Type:           "inbox.acked",
-			InboxTo:        reader,
-			InboxKind:      "ack",
-			InboxRecipient: reader,
-			Detail:         reader,
-			Text:           fmt.Sprintf("%d message(s) acknowledged", n),
-		})
+	if recipient == "" || len(ids) == 0 {
 		return
 	}
+	type key struct {
+		from string
+		ws   int
+	}
+	overflow := map[key]int{}
+	var order []key
 	for i, id := range ids {
-		if i >= maxPerAck {
-			break
-		}
 		msg, ok := m.GetInbox(id)
 		if !ok {
 			continue
 		}
+		if i >= maxPerAck {
+			k := key{msg.From, msg.WorkspaceID}
+			if overflow[k] == 0 {
+				order = append(order, k)
+			}
+			overflow[k]++
+			continue
+		}
 		m.publishEvent(daemon.MuxEvent{
 			Type:      "inbox.acked",
-			InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: reader, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
+			InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: recipient, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
 			WorkspaceID: msg.WorkspaceID,
-			Detail:      reader,
+			Detail:      recipient,
 			Text:        msg.Summary(),
 		})
 	}
+	for _, k := range order {
+		m.publishEvent(daemon.MuxEvent{
+			Type:           "inbox.acked",
+			InboxFrom:      k.from,
+			InboxTo:        recipient,
+			InboxKind:      "ack",
+			InboxRecipient: recipient,
+			WorkspaceID:    k.ws,
+			Detail:         recipient,
+			Text:           fmt.Sprintf("%d more message(s) acknowledged", overflow[k]),
+		})
+	}
+}
+
+// paneAnswersTo reports whether pane p receives turn-start injection for
+// direct mail addressed to name: its instance name (pi-1), or the harness it
+// runs (pi), matching the aliases used by hook injection.
+func paneAnswersTo(p *Pane, name string) bool {
+	if inboxPaneName(p) == name {
+		return true
+	}
+	if ext := p.ExternalAgentStatus(); ext != nil && inbox.NormalizeRecipient(ext.Agent) == name {
+		return true
+	}
+	if det := p.DetectedAgentStatus(); det != nil && inbox.NormalizeRecipient(det.Agent) == name {
+		return true
+	}
+	return false
 }

@@ -814,6 +814,9 @@ type ReadChange struct {
 	UpTo                           uint64
 	IDs                            []uint64
 	Unread, Injected, RequireKnown bool
+	// Changed, when non-nil, receives the IDs whose state this call actually
+	// changed (only on success), so callers can emit precise events.
+	Changed *[]uint64
 }
 
 func (s *Store) SetRead(change ReadChange) (int, error) {
@@ -838,6 +841,7 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 	defer s.mu.Unlock()
 
 	marked := 0
+	var changedIDs []uint64
 	err := s.withFileLockLocked(func() error {
 		if s.path != "" {
 			if err := s.reloadLocked(); err != nil {
@@ -881,6 +885,7 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 					}
 					if changed {
 						marked++
+						changedIDs = append(changedIDs, m.ID)
 					}
 					candidate[i] = m
 					continue
@@ -895,6 +900,7 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 					}
 					m.InjectCount[key]++
 					marked++
+					changedIDs = append(changedIDs, m.ID)
 					candidate[i] = m
 					continue
 				}
@@ -904,6 +910,7 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 				if _, already := m.ReadBy[key]; !already {
 					m.ReadBy[key] = now
 					marked++
+					changedIDs = append(changedIDs, m.ID)
 				}
 			}
 			candidate[i] = m
@@ -934,6 +941,9 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 		}
 		return nil
 	})
+	if err == nil && change.Changed != nil && marked > 0 {
+		*change.Changed = append(*change.Changed, changedIDs...)
+	}
 	return marked, err
 }
 

@@ -546,6 +546,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	paneID := p.ID
 	paneRef := PaneRef(wsID, tabID, paneID)
 	paneUID := p.UID
+	m.noteInboxPanes(paneUID, paneRef)
 	instance := inbox.NormalizeRecipient(p.CustomTitle)
 	inboxFrom := agentName
 	if inbox.ValidIdentity(instance) {
@@ -853,20 +854,29 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 					readerIDs = append(readerIDs, msg.ID)
 				}
 			}
+			var injectedIDs []uint64
 			if len(readerIDs) > 0 {
-				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, IDs: readerIDs, Injected: true, WorkspaceID: wsID})
+				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, IDs: readerIDs, Injected: true, WorkspaceID: wsID, Changed: &injectedIDs})
 			}
 			if len(paneIDs) > 0 {
-				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: paneAddr, Aliases: aliases, IDs: paneIDs, Injected: true, WorkspaceID: wsID})
+				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: paneAddr, Aliases: aliases, IDs: paneIDs, Injected: true, WorkspaceID: wsID, Changed: &injectedIDs})
+			}
+			recorded := make(map[uint64]bool, len(injectedIDs))
+			for _, id := range injectedIDs {
+				recorded[id] = true
 			}
 			for _, msg := range directUnread {
+				if !recorded[msg.ID] {
+					continue // injection state not persisted: do not report delivery
+				}
+				who := injectReaderFor(msg)
 				m.publishEvent(daemon.MuxEvent{
 					Type:      "inbox.delivered",
-					InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: reader, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
+					InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: who, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
 					WorkspaceID: wsID,
 					PaneID:      paneID,
 					PaneRef:     paneRef,
-					Detail:      fmt.Sprintf("%s delivery %d/%d", reader, counts[msg.ID]+1, inbox.DefaultMaxInjections),
+					Detail:      fmt.Sprintf("%s delivery %d/%d", who, counts[msg.ID]+1, inbox.DefaultMaxInjections),
 					Text:        msg.Summary(),
 				})
 			}

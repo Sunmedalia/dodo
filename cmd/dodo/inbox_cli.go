@@ -480,7 +480,7 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly, defa
 		// `unread` uses exactly the same scope as the listing (minus --limit),
 		// so it always agrees with `inbox count`.
 		uf := f
-		uf.Limit, uf.UnreadFor = 0, rdr
+		uf.Limit, uf.UnreadFor, uf.IncludeSuperseded = 0, rdr, false
 		if uf.To == "" && uf.DirectTo == "" && inbox.NormalizeRecipient(rdr) != "human" {
 			uf.To = rdr
 		}
@@ -1450,7 +1450,8 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if errors.Is(err, errStopWatch) {
 		return 0, nil
 	}
-	if err != nil && ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// Real --timeout expiry (Subscribe returns nil or DeadlineExceeded).
 		if matchedAny {
 			return 0, nil
 		}
@@ -1459,8 +1460,10 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if *timeout > 0 && !matchedAny {
-		return 124, nil
+	if *timeout > 0 || *once {
+		// The daemon closed the stream (restart/shutdown) before the timeout
+		// or the first match: that is an error, not a timeout.
+		return 1, errors.New("inbox watch: daemon closed the event stream")
 	}
 	return 0, nil
 }
@@ -1503,11 +1506,23 @@ func matchLifecycleEvent(ev daemon.MuxEvent, wsID int, pane bool, uid, ref, inst
 	msg := inbox.Message{Code: ev.InboxID, From: ev.InboxFrom, To: ev.InboxTo, Kind: ev.InboxKind, RecipientName: ev.InboxRecipient, RecipientRef: ev.InboxRef, Title: ev.Text}
 	msg.Sanitize()
 	who := inbox.NormalizeRecipient(msg.RecipientName)
-	if to != "" && who != inbox.NormalizeRecipient(to) {
+	// Pane-keyed state (unnamed panes) is reported under the pane UID; also
+	// accept the pane's scoped ref.
+	isWho := func(name string) bool {
+		name = inbox.NormalizeRecipient(name)
+		if name == "" {
+			return false
+		}
+		if name == who {
+			return true
+		}
+		return inbox.IsPaneAddress(who) && (name == inbox.NormalizeRecipient(msg.To) || name == inbox.NormalizeRecipient(msg.RecipientRef))
+	}
+	if to != "" && !isWho(to) {
 		return inbox.Message{}, false
 	}
 	if pane {
-		mine := (instance != "" && who == instance) || (uid != "" && who == uid) || (ref != "" && who == ref)
+		mine := isWho(instance) || isWho(uid) || isWho(ref)
 		if !mine {
 			return inbox.Message{}, false
 		}

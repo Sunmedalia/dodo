@@ -171,11 +171,12 @@ func TestMatchLifecycleEventByReader(t *testing.T) {
 	}
 }
 
-// Review nit: kill-tab -t detects pane UIDs and unscoped pane refs.
-func TestLooksLikePaneTarget(t *testing.T) {
-	for in, want := range map[string]bool{"pn_abc": true, "t2:p3": true, "p3": true, "w1:t2": false, "tb_x": false, "logs": false} {
-		if got := looksLikePaneTarget(in); got != want {
-			t.Fatalf("looksLikePaneTarget(%q)=%v want %v", in, got, want)
+// kill-tab -t: only tab refs / tab UIDs are used as-is; everything else is
+// resolved by the daemon.
+func TestIsTabTarget(t *testing.T) {
+	for in, want := range map[string]bool{"w1:t2": true, "t2": true, "tb_x": true, "pn_abc": false, "t2:p3": false, "p3": false, "w1:term": false, "term": false, "agent": false} {
+		if got := isTabTarget(in); got != want {
+			t.Fatalf("isTabTarget(%q)=%v want %v", in, got, want)
 		}
 	}
 }

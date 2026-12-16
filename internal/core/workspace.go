@@ -611,6 +611,9 @@ type WorkspaceManager struct {
 	events         *muxEventBus
 	inbox          *inbox.Store
 	injectCooldown time.Duration // defaults to inbox.DefaultInjectCooldown when <= 0
+	// inboxOwnedPanes: pane addresses this process owned (see noteInboxPanes).
+	inboxPanesMu    sync.Mutex
+	inboxOwnedPanes map[string]bool
 
 	// Tracked lifecycle context for background workspace tasks (e.g. initial
 	// tree index scan) so Close() cancels and waits before closing backend.
@@ -1850,6 +1853,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		WorkspaceID: ws.ID,
 		TabID:       tab.ID,
 		PaneID:      id,
+		PaneUID:     p.UID,
 		Detail:      string(kind),
 	})
 	return p
