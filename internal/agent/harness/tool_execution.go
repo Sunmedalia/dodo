@@ -104,6 +104,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 			ScratchDir:               s.scratchDir,
 			AllowedReadRoots:         s.skillAllowedReadRoots(ctx),
 			Reads:                    s.reads,
+			BgProcs:                  s.bgProcs,
 			SensitiveFilePolicy:      sensPolicy,
 			RequireCommandPermission: reqPerm,
 			BypassPermissions:        bypass,
@@ -274,6 +275,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 			ToolName:   call.ToolName,
 			Text:       out.Text,
 			IsError:    out.IsError,
+			Images:     out.Images,
 		})
 	}
 	if !planUpdated && ctx.Err() == nil && !doomHalt && !s.hasSteering() && len(parts) > 0 && checks.hasIncompletePlan() {

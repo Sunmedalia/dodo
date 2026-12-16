@@ -50,6 +50,7 @@ var builtinSlashCmds = []slashCmd{
 type agentPaneView struct {
 	paneID                int
 	cache                 map[string]cachedBlock
+	groupCache            map[string]cachedExplorationGroup
 	cacheWidth            int
 	cachePalette          Palette
 	cacheASCII            bool
@@ -1169,22 +1170,22 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		return
 	}
 	v := a.agentView(p.ID)
-	snap := p.Agent.Snapshot()
-	if len(snap.Items) == 0 && len(snap.Permissions) == 0 && !snap.TurnActive && len(v.input) == 0 && len(v.attachments) == 0 && a.welcomeKey(v, snap, name) {
+	ks := p.Agent.KeyState()
+	if !ks.HasItems && len(ks.Permissions) == 0 && !ks.TurnActive && len(v.input) == 0 && len(v.attachments) == 0 && a.welcomeKey(v, ks.Model, name) {
 		return
 	}
 
 	// Always-available modifier shortcuts for pending permissions (bypass grace window & work with draft text).
-	if len(snap.Permissions) > 0 {
+	if len(ks.Permissions) > 0 {
 		switch name {
 		case "alt+y":
-			a.resolvePermissionWithToast(p.Agent, snap.Permissions[0].ID, "allow_once")
+			a.resolvePermissionWithToast(p.Agent, ks.Permissions[0].ID, "allow_once")
 			return
 		case "alt+shift+y":
-			a.resolvePermissionWithToast(p.Agent, snap.Permissions[0].ID, "allow_always")
+			a.resolvePermissionWithToast(p.Agent, ks.Permissions[0].ID, "allow_always")
 			return
 		case "alt+r":
-			a.resolvePermissionWithToast(p.Agent, snap.Permissions[0].ID, "reject")
+			a.resolvePermissionWithToast(p.Agent, ks.Permissions[0].ID, "reject")
 			return
 		}
 	}
@@ -1198,7 +1199,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	if a.focus == FocusAgentLog {
 		switch name {
 		case "escape":
-			if snap.TurnActive {
+			if ks.TurnActive {
 				v.lastEscAt = time.Time{}
 				p.Agent.Cancel()
 				a.Toast("Cancelled agent turn")
@@ -1248,9 +1249,9 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		case "{", "}":
 			v.selectCopyTarget(name)
 		case "y":
-			a.yankAgentSelection(snap, v, e.Str() == "Y")
+			a.yankAgentSelection(p.Agent.Snapshot(), v, e.Str() == "Y")
 		case "shift+y":
-			a.yankAgentSelection(snap, v, true)
+			a.yankAgentSelection(p.Agent.Snapshot(), v, true)
 		case "ctrl+o":
 			if !p.Agent.ToggleLatestThinking() {
 				a.Toast("No thinking or tool blocks to toggle")
@@ -1334,8 +1335,8 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	}
 
 	// Inline permission single-key approval when composer is empty (with 400ms anti-mispress guard).
-	if len(snap.Permissions) > 0 && len(v.input) == 0 && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-		perm := snap.Permissions[0]
+	if len(ks.Permissions) > 0 && len(v.input) == 0 && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+		perm := ks.Permissions[0]
 		inGrace := !perm.CreatedAt.IsZero() && time.Since(perm.CreatedAt) < permGraceWindow
 		switch e.Str() {
 		case "a":
@@ -1376,7 +1377,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 
 	switch name {
 	case "escape":
-		if snap.TurnActive {
+		if ks.TurnActive {
 			v.lastEscAt = time.Time{}
 			p.Agent.Cancel()
 			a.Toast("Cancelled agent turn")
@@ -1411,7 +1412,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		v.inputScrollManual = false
 		a.pasteClipboardToComposer(ws, p, v)
 	case "ctrl+c":
-		if snap.TurnActive {
+		if ks.TurnActive {
 			p.Agent.Cancel()
 			a.Toast("Cancelled agent turn")
 		} else if len(v.input) > 0 || len(v.attachments) > 0 || len(v.pastedChunks) > 0 {
@@ -1447,7 +1448,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		v.desiredCol = -1
 		v.acMode = ""
 	case "ctrl+g":
-		if snap.TurnActive && snap.IsNative {
+		if ks.TurnActive && ks.IsNative {
 			a.submitAgentInput(ws, p, v, true)
 		}
 	case "enter":

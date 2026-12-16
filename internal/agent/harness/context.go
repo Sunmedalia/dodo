@@ -280,11 +280,22 @@ func MicroCompactUpTo(messages []llm.Message, cutoff int) ([]llm.Message, int) {
 		}
 		var newParts []llm.ContentPart
 		for j, p := range m.Parts {
-			if p.Type == "tool_result" && len(p.Text) > microCompactMinBytes {
+			if p.Type == "tool_result" && (len(p.Text) > microCompactMinBytes || len(p.Images) > 0) {
 				if newParts == nil {
 					newParts = append([]llm.ContentPart(nil), m.Parts...)
 				}
-				newParts[j].Text = prunedResult(p, messages[:i])
+				if len(p.Text) > microCompactMinBytes {
+					newParts[j].Text = prunedResult(p, messages[:i])
+				}
+				if len(p.Images) > 0 {
+					imgCount := len(p.Images)
+					newParts[j].Images = nil
+					if strings.TrimSpace(newParts[j].Text) != "" {
+						newParts[j].Text += fmt.Sprintf("\n[pruned %d attached image(s)]", imgCount)
+					} else {
+						newParts[j].Text = fmt.Sprintf("[pruned %d attached image(s)]", imgCount)
+					}
+				}
 				compactedCount++
 			}
 		}
@@ -401,7 +412,11 @@ func BuildCompactionTranscript(msgs []llm.Message, maxBytes int) string {
 				if len(txt) > 900 {
 					txt = safeUTF8Prefix(txt, 500) + "\n…\n" + safeUTF8Suffix(txt, 300)
 				}
-				fmt.Fprintf(&transcript, "<- result %s (err=%v): %s\n", p.ToolName, p.IsError, txt)
+				if len(p.Images) > 0 {
+					fmt.Fprintf(&transcript, "<- result %s (err=%v, images=%d): %s\n", p.ToolName, p.IsError, len(p.Images), txt)
+				} else {
+					fmt.Fprintf(&transcript, "<- result %s (err=%v): %s\n", p.ToolName, p.IsError, txt)
+				}
 			}
 		}
 		transcript.WriteByte('\n')

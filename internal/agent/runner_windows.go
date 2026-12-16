@@ -674,6 +674,10 @@ func runPlatformCommand(ctx context.Context, _, cwd string, req CommandRequest, 
 	}
 
 	outStr, truncated, totalBytes, omittedBytes, spillPath, spillTrunc := capture.Finish()
+	sandboxWarn := ""
+	if req.Sandbox {
+		sandboxWarn = "Command sandboxing is not supported on Windows; command ran unsandboxed."
+	}
 
 	return CommandResult{
 		Output:         outStr,
@@ -684,6 +688,7 @@ func runPlatformCommand(ctx context.Context, _, cwd string, req CommandRequest, 
 		OmittedBytes:   omittedBytes,
 		SpillPath:      spillPath,
 		SpillTruncated: spillTrunc,
+		SandboxWarning: sandboxWarn,
 		Duration:       elapsed,
 	}, nil
 }

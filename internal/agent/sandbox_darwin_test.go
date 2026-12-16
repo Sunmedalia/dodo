@@ -64,4 +64,35 @@ func TestBuildDarwinSandboxProfilePreservesProtectionsWithExtraRoots(t *testing.
 	if strings.Contains(profile, `(subpath "/")`) {
 		t.Fatalf("sandbox profile must never allow file-write* on /:\n%s", profile)
 	}
+	if !strings.Contains(profile, `(subpath "/private/tmp")`) {
+		t.Fatalf("sandbox profile must allow /private/tmp writes:\n%s", profile)
+	}
+}
+
+func TestDarwinSandboxCacheEnvRedirectsCaches(t *testing.T) {
+	env := sandboxCacheEnv()
+	wantKeys := map[string]bool{
+		"GOCACHE":          false,
+		"GOTMPDIR":         false,
+		"npm_config_cache": false,
+		"PIP_CACHE_DIR":    false,
+		"XDG_CACHE_HOME":   false,
+	}
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || v == "" {
+			continue
+		}
+		if _, wanted := wantKeys[k]; wanted {
+			wantKeys[k] = true
+			if !strings.Contains(v, "dodo-sandbox-cache") {
+				t.Fatalf("expected %s to point into dodo-sandbox-cache, got %q", k, v)
+			}
+		}
+	}
+	for k, seen := range wantKeys {
+		if !seen {
+			t.Fatalf("sandboxCacheEnv missing %s", k)
+		}
+	}
 }

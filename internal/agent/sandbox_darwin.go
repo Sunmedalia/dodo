@@ -13,23 +13,25 @@ import (
 
 // buildSandboxedShellCommand constructs either a regular shell command or, when
 // sandbox is requested and macOS Seatbelt (/usr/bin/sandbox-exec) is available,
-// a sandboxed command restricting writes to root, temp, and any explicitly
-// approved extraWriteRoots while preserving .git and credential protections.
-func buildSandboxedShellCommand(ctx context.Context, root, cwd, command string, sandbox bool, extraWriteRoots []string) *exec.Cmd {
+// a sandboxed command restricting writes to root, temp, /private/tmp, and any
+// explicitly approved extraWriteRoots while preserving .git and credential
+// protections. It also returns cache environment overrides and any degradation warning.
+func buildSandboxedShellCommand(ctx context.Context, root, cwd, command string, sandbox bool, extraWriteRoots []string) (*exec.Cmd, []string, string) {
+	shell := resolveUnixShell()
 	if !sandbox {
-		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+		cmd := exec.CommandContext(ctx, shell, "-c", command)
 		cmd.Dir = cwd
-		return cmd
+		return cmd, nil, ""
 	}
 	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
-		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+		cmd := exec.CommandContext(ctx, shell, "-c", command)
 		cmd.Dir = cwd
-		return cmd
+		return cmd, nil, "macOS /usr/bin/sandbox-exec is unavailable; command ran unsandboxed."
 	}
 	profile := buildDarwinSandboxProfile(root, extraWriteRoots)
-	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", command)
+	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", profile, shell, "-c", command)
 	cmd.Dir = cwd
-	return cmd
+	return cmd, sandboxCacheEnv(), ""
 }
 
 func buildDarwinSandboxProfile(root string, extraWriteRoots []string) string {
@@ -91,6 +93,16 @@ func buildDarwinSandboxProfile(root string, extraWriteRoots []string) string {
 	seenAllow := map[string]bool{
 		filepath.Clean(absRoot): true,
 		filepath.Clean(tmpDir):  true,
+	}
+	// macOS os.TempDir() points at /var/folders/...; many build tools and scripts
+	// also write to /tmp (symlink -> /private/tmp). Allow /private/tmp explicitly.
+	privateTmp := "/private/tmp"
+	if real, err := filepath.EvalSymlinks(privateTmp); err == nil && real != "" {
+		privateTmp = filepath.Clean(real)
+	}
+	if !seenAllow[privateTmp] {
+		seenAllow[privateTmp] = true
+		fmt.Fprintf(&allowExtras, "  (subpath \"%s\")\n", esc(privateTmp))
 	}
 	for _, raw := range extraWriteRoots {
 		p := strings.TrimSpace(raw)

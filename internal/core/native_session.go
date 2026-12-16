@@ -15,6 +15,7 @@ import (
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
+	"dodo/internal/review"
 )
 
 type nativeHostBridge struct {
@@ -282,6 +283,7 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 	a.mu.Lock()
 	ui := a.cfg.NativeAgent.UI
 	id := fmt.Sprintf("%d/%s/%s", a.sessionSeq, ev.TurnID, ev.ToolCallID)
+	streamOnly := false
 	switch ev.Kind {
 	case harness.EventUserMessageInjected:
 		if ev.SystemKind == "follow_up" && len(a.followUps) > 0 {
@@ -413,8 +415,10 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		}
 
 	case harness.EventTextDelta:
+		streamOnly = true
 		a.appendDeltaLocked(ItemAssistant, ev.Text, ev.MessageID)
 	case harness.EventThinkingDelta:
+		streamOnly = true
 		a.appendDeltaLocked(ItemThinking, ev.Text, ev.MessageID)
 		if n := len(a.items); n > 0 && a.items[n-1].Kind == ItemThinking {
 			if !a.items[n-1].Manual {
@@ -430,6 +434,7 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		}
 		a.upsertToolCallLocked(id, ev.ToolName, title, "running", "", 0).StepID = ev.MessageID
 	case harness.EventToolUpdate:
+		streamOnly = true
 		it := a.upsertToolCallLocked(id, ev.ToolName, ev.Title, "running", boundedDetail(ev.TermTail), ev.DurationMs)
 		if ui.EffectiveShowToolArgs() {
 			it.Args = boundedDetail(string(ev.RawInput))
@@ -443,16 +448,29 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 			st = "failed"
 		}
 		title := ev.Title
-		if len(ev.Diffs) > 0 && !strings.Contains(title, "(+") {
-			d := ev.Diffs[0]
-			title += fmt.Sprintf("  +%d −%d", d.Added, d.Removed)
+		detail := boundedDetail(ev.Text)
+		diffLines := 0
+		if len(ev.Diffs) > 0 && st != "failed" {
+			if !strings.Contains(title, "(+") && !strings.Contains(title, "  +") {
+				totalAdd, totalRem := 0, 0
+				for _, d := range ev.Diffs {
+					totalAdd += d.Added
+					totalRem += d.Removed
+				}
+				title += fmt.Sprintf("  +%d −%d", totalAdd, totalRem)
+			}
+			if preview, nLines := formatToolDiffPreview(a.root, ev.Diffs, 80); preview != "" {
+				detail = boundedDetail(preview)
+				diffLines = nLines
+			}
 		}
-		it := a.upsertToolCallLocked(id, ev.ToolName, title, st, boundedDetail(ev.Text), ev.DurationMs)
+		it := a.upsertToolCallLocked(id, ev.ToolName, title, st, detail, ev.DurationMs)
 		if ui.EffectiveShowToolArgs() {
 			it.Args = boundedDetail(string(ev.RawInput))
 		}
 		if !it.Manual {
-			it.Collapsed = st != "failed"
+			// Auto-expand compact diffs (<= 16 lines) and failed tools; collapse larger outputs.
+			it.Collapsed = st != "failed" && !(diffLines > 0 && diffLines <= 16)
 		}
 	case harness.EventUsageUpdate:
 		if ev.TotalUsage != nil {
@@ -483,7 +501,11 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		}
 	}
 	a.mu.Unlock()
-	a.emitNotify()
+	if streamOnly {
+		a.emitStreamNotify()
+	} else {
+		a.emitNotify()
+	}
 }
 
 func (r *nativeRunner) Send(ctx context.Context, prompt string, focusPaths []string) error {
@@ -549,4 +571,92 @@ func (r *nativeRunner) Compact(ctx context.Context, focus string) (string, error
 
 func (r *nativeRunner) Close() {
 	r.sess.Close()
+}
+
+// formatToolDiffPreview renders a compact, bounded unified diff from structured
+// tool FileDiffs using review.ComputeDiff so the TUI transcript displays colored
+// +/- inline previews.
+func formatToolDiffPreview(root string, diffs []tools.FileDiff, maxLines int) (string, int) {
+	if len(diffs) == 0 {
+		return "", 0
+	}
+	if maxLines <= 0 {
+		maxLines = 80
+	}
+	lines := make([]string, 0, min(maxLines, 32))
+	truncated := 0
+	appendLine := func(s string) bool {
+		if len(lines) >= maxLines {
+			truncated++
+			return false
+		}
+		lines = append(lines, s)
+		return true
+	}
+	for _, d := range diffs {
+		res := review.ComputeDiff(d.OldText, d.NewText, 2)
+		if len(res.Hunks) == 0 {
+			continue
+		}
+		label := filepath.ToSlash(d.Path)
+		if root != "" {
+			if rel, err := filepath.Rel(root, d.Path); err == nil && rel != "" && !strings.HasPrefix(rel, "..") {
+				label = filepath.ToSlash(rel)
+			}
+		}
+		if len(diffs) > 1 {
+			oldHdr := "--- a/" + label
+			if !d.OldExists {
+				oldHdr = "--- /dev/null"
+			}
+			appendLine(oldHdr)
+			appendLine("+++ b/" + label)
+		}
+		for _, h := range res.Hunks {
+			oldCount := max(0, h.DisplayOldHi-h.DisplayOldLo)
+			oldStart := h.DisplayOldLo + 1
+			if oldCount == 0 {
+				oldStart = 0
+			}
+			newCount := max(0, h.DisplayNewHi-h.DisplayNewLo)
+			newStart := h.DisplayNewLo + 1
+			if newCount == 0 {
+				newStart = 0
+			}
+			appendLine(fmt.Sprintf("@@ -%d,%d +%d,%d @@", oldStart, oldCount, newStart, newCount))
+
+			var remBuf, addBuf []string
+			flushChanges := func() {
+				for _, r := range remBuf {
+					appendLine("-" + r)
+				}
+				for _, a := range addBuf {
+					appendLine("+" + a)
+				}
+				remBuf = remBuf[:0]
+				addBuf = addBuf[:0]
+			}
+			for _, row := range h.Rows {
+				if row.Removed || row.Added {
+					if row.Removed {
+						remBuf = append(remBuf, row.OldLine)
+					}
+					if row.Added {
+						addBuf = append(addBuf, row.NewLine)
+					}
+					continue
+				}
+				flushChanges()
+				appendLine(" " + row.NewLine)
+			}
+			flushChanges()
+		}
+	}
+	if len(lines) == 0 {
+		return "", 0
+	}
+	if truncated > 0 {
+		lines = append(lines, fmt.Sprintf("... (+%d more diff lines)", truncated))
+	}
+	return strings.Join(lines, "\n"), len(lines)
 }

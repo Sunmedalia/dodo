@@ -478,6 +478,7 @@ func encodeOpenAIChatMessagesForProvider(sections []SystemSection, msgs []Messag
 			}
 			out = append(out, entry)
 		case RoleTool:
+			var attached []ContentPart
 			for _, p := range m.Parts {
 				if p.Type != "tool_result" {
 					continue
@@ -486,6 +487,34 @@ func encodeOpenAIChatMessagesForProvider(sections []SystemSection, msgs []Messag
 					"role":         "tool",
 					"tool_call_id": p.ToolCallID,
 					"content":      p.Text,
+				})
+				for _, img := range p.Images {
+					if img.Data != "" {
+						attached = append(attached, img)
+					}
+				}
+			}
+			if len(attached) > 0 {
+				content := make([]map[string]any, 0, 1+len(attached))
+				content = append(content, map[string]any{
+					"type": "text",
+					"text": "[Image attachment(s) returned by the preceding tool call]",
+				})
+				for _, img := range attached {
+					mime := img.MimeType
+					if mime == "" {
+						mime = "image/png"
+					}
+					content = append(content, map[string]any{
+						"type": "image_url",
+						"image_url": map[string]any{
+							"url": "data:" + mime + ";base64," + img.Data,
+						},
+					})
+				}
+				out = append(out, map[string]any{
+					"role":    "user",
+					"content": content,
 				})
 			}
 		}

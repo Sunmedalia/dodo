@@ -1,10 +1,18 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,14 +21,16 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
+	"dodo/internal/agent/llm"
 )
 
 const (
-	defaultReadLimit = 2000
-	maxLineChars     = 2000
-	readMaxBytes     = 64 * 1024
-	editContextLines = 3
-	editSnippetMax   = 30
+	defaultReadLimit  = 2000
+	maxLineChars      = 2000
+	readMaxBytes      = 64 * 1024
+	maxReadImageBytes = 5 * 1024 * 1024
+	editContextLines  = 3
+	editSnippetMax    = 30
 )
 
 // ReadTracker remembers the on-disk hash of every file the model has Read (or
@@ -67,7 +77,7 @@ func (ReadTool) Name() string   { return "Read" }
 func (ReadTool) Kind() string   { return "read" }
 func (ReadTool) ReadOnly() bool { return true }
 func (ReadTool) Description() string {
-	return "Read a text file. Output lines are prefixed with their 1-based line number and a tab. Use offset/limit to page through large files."
+	return "Read a text file or workspace image (PNG, JPEG, WebP, GIF). Text output lines are prefixed with their 1-based line number and a tab. Use offset/limit to page through large text files."
 }
 func (ReadTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"file_path":{"type":"string","description":"Absolute or workspace-relative path"},"offset":{"type":"integer","description":"1-based line to start from"},"limit":{"type":"integer","description":"Max lines (default 2000)"}},"required":["file_path"]}`)
@@ -90,9 +100,19 @@ func (ReadTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		body, _ := formatLines(strings.ToValidUTF8(string(data), "�"), in.Offset, in.Limit)
 		return ToolOutput{Title: "Read " + filepath.Base(spill), Text: body}
 	}
-	resolved, rel, dt, errOut := openForRead(ctx, ec, in.FilePath, "Read")
+	resolved, rel, errOut := resolveForRead(ctx, ec, in.FilePath, "Read")
 	if errOut != nil {
 		return *errOut
+	}
+	if isSupportedImageExt(resolved) {
+		return readImageFile(ec, resolved, rel)
+	}
+	dt, err := agent.ReadDiskText(ec.Host, resolved)
+	if err == nil && !dt.Exists {
+		err = os.ErrNotExist
+	}
+	if err != nil {
+		return ToolOutput{IsError: true, Title: "Read " + rel, Text: fmt.Sprintf("Read %s failed: %v", rel, err)}
 	}
 	ec.Reads.set(resolved, dt.Hash)
 	body, start := formatLines(dt.Text, in.Offset, in.Limit)
@@ -101,6 +121,109 @@ func (ReadTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		Text:      body,
 		Locations: []acp.ToolCallLocation{{Path: resolved, Line: &start}},
 	}
+}
+
+func isSupportedImageExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return true
+	default:
+		return false
+	}
+}
+
+func readImageFile(ec *ExecContext, resolved, rel string) ToolOutput {
+	raw, err := agent.ReadDiskBytes(ec.Host, resolved, maxReadImageBytes)
+	if err == nil && !raw.Exists {
+		err = os.ErrNotExist
+	}
+	if err != nil {
+		if errors.Is(err, acp.ErrFileTooLarge) {
+			return ToolOutput{
+				IsError: true,
+				Title:   "Read " + rel,
+				Text:    fmt.Sprintf("Read %s failed: image exceeds %d MiB limit.", rel, maxReadImageBytes/(1024*1024)),
+			}
+		}
+		return ToolOutput{IsError: true, Title: "Read " + rel, Text: fmt.Sprintf("Read %s failed: %v", rel, err)}
+	}
+	mime, ok := detectSupportedImageMIME(raw.Data)
+	if !ok {
+		return ToolOutput{
+			IsError: true,
+			Title:   "Read " + rel,
+			Text:    fmt.Sprintf("Read %s failed: file does not match a valid PNG, JPEG, WebP, or GIF image signature.", rel),
+		}
+	}
+	w, h, hasDims := decodeImageDimensions(raw.Data, mime)
+	summary := fmt.Sprintf("Image %s (%s, %d bytes)", rel, mime, len(raw.Data))
+	if hasDims {
+		summary = fmt.Sprintf("Image %s (%s, %dx%d, %d bytes)", rel, mime, w, h, len(raw.Data))
+	}
+	return ToolOutput{
+		Title: "Read " + rel,
+		Text:  summary,
+		Images: []llm.ContentPart{{
+			Type:     "image",
+			MimeType: mime,
+			Data:     base64.StdEncoding.EncodeToString(raw.Data),
+		}},
+		Locations: []acp.ToolCallLocation{{Path: resolved}},
+	}
+}
+
+func detectSupportedImageMIME(data []byte) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	mime := http.DetectContentType(data)
+	switch mime {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return mime, true
+	default:
+		return "", false
+	}
+}
+
+func decodeImageDimensions(data []byte, mime string) (int, int, bool) {
+	if mime == "image/webp" {
+		return parseWebPDimensions(data)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0, false
+	}
+	return cfg.Width, cfg.Height, true
+}
+
+func parseWebPDimensions(data []byte) (int, int, bool) {
+	// RIFF....WEBP<chunk-4><size-4><payload...>
+	if len(data) < 30 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+		return 0, 0, false
+	}
+	chunk := string(data[12:16])
+	switch chunk {
+	case "VP8X":
+		w := 1 + (int(data[24]) | int(data[25])<<8 | int(data[26])<<16)
+		h := 1 + (int(data[27]) | int(data[28])<<8 | int(data[29])<<16)
+		return w, h, w > 0 && h > 0
+	case "VP8 ":
+		if data[23] != 0x9d || data[24] != 0x01 || data[25] != 0x2a {
+			return 0, 0, false
+		}
+		w := int(binary.LittleEndian.Uint16(data[26:28]) & 0x3fff)
+		h := int(binary.LittleEndian.Uint16(data[28:30]) & 0x3fff)
+		return w, h, w > 0 && h > 0
+	case "VP8L":
+		if data[20] != 0x2f {
+			return 0, 0, false
+		}
+		bits := binary.LittleEndian.Uint32(data[21:25])
+		w := int(bits&0x3fff) + 1
+		h := int((bits>>14)&0x3fff) + 1
+		return w, h, w > 0 && h > 0
+	}
+	return 0, 0, false
 }
 
 // canAccessOutsideWorkspace reports whether the current execution context is in
@@ -145,9 +268,9 @@ func confirmCrossWorkspaceAccess(ctx context.Context, ec *ExecContext, verb, kin
 	return nil
 }
 
-// openForRead checks workspace access without granting read-before-write
-// credit. Only Read should mark the returned disk hash as seen.
-func openForRead(ctx context.Context, ec *ExecContext, path, verb string) (string, string, agent.DiskText, *ToolOutput) {
+// resolveForRead resolves path access and applies sensitive-file checks without
+// reading file contents yet.
+func resolveForRead(ctx context.Context, ec *ExecContext, path, verb string) (string, string, *ToolOutput) {
 	resolved, err := ec.Host.PathGuard().ResolveRead(ctx, ec.Host.WorkspaceRoot(), path)
 	rel := ""
 	outside := false
@@ -169,11 +292,11 @@ func openForRead(ctx context.Context, ec *ExecContext, path, verb string) (strin
 		}
 	}
 	if err != nil {
-		return "", "", agent.DiskText{}, &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
+		return "", "", &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
 	}
 	if outside {
 		if denied := confirmCrossWorkspaceAccess(ctx, ec, verb, "read", resolved); denied != nil {
-			return "", "", agent.DiskText{}, denied
+			return "", "", denied
 		}
 		rel = resolved
 	}
@@ -181,7 +304,17 @@ func openForRead(ctx context.Context, ec *ExecContext, path, verb string) (strin
 		rel = relDisplay(displayRoot(ctx, ec), resolved, ec.Host.IsRemote())
 	}
 	if denied := checkSensitiveRead(ctx, ec, resolved, rel); denied != nil {
-		return "", "", agent.DiskText{}, denied
+		return "", "", denied
+	}
+	return resolved, rel, nil
+}
+
+// openForRead checks workspace access without granting read-before-write
+// credit. Only Read should mark the returned disk hash as seen.
+func openForRead(ctx context.Context, ec *ExecContext, path, verb string) (string, string, agent.DiskText, *ToolOutput) {
+	resolved, rel, errOut := resolveForRead(ctx, ec, path, verb)
+	if errOut != nil {
+		return "", "", agent.DiskText{}, errOut
 	}
 	dt, err := agent.ReadDiskText(ec.Host, resolved)
 	if err == nil && !dt.Exists {
@@ -316,7 +449,11 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path string, edits [
 		return fail(msg)
 	}
 	updated := dt.Text
-	var total, startLn, endLn int
+	var (
+		total  int
+		ranges []editLineRange
+		notes  []string
+	)
 	for i, e := range edits {
 		if err := ctx.Err(); err != nil {
 			return fail(err.Error())
@@ -329,23 +466,62 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path string, edits [
 		if oldS == newS {
 			return fail(fmt.Sprintf("Edit %d: old_string and new_string are identical.", i+1))
 		}
-		count := strings.Count(updated, oldS)
-		switch {
-		case count == 0:
-			return fail(fmt.Sprintf("Edit %d: old_string not found in %s. Read the file and copy the exact text.", i+1, rel))
-		case count > 1 && !e.ReplaceAll:
-			return fail(fmt.Sprintf("Edit %d: old_string matches %d times in %s (lines %s). Add surrounding context to make it unique, or set replace_all=true.", i+1, count, rel, matchLines(updated, oldS, 8)))
+		m := resolveEditMatch(updated, oldS, newS, e.ReplaceAll)
+		if !m.matched {
+			if m.ambiguousCount > 1 {
+				return fail(fmt.Sprintf("Edit %d: old_string matches %d times in %s (lines %s). Add surrounding context to make it unique, or set replace_all=true.", i+1, m.ambiguousCount, rel, m.ambiguousLines))
+			}
+			msg := fmt.Sprintf("Edit %d: old_string not found in %s. Read the file and copy the exact text.", i+1, rel)
+			if diag := findClosestMatchDiagnostic(updated, oldS); diag != "" {
+				msg += "\n\n" + diag
+			}
+			return fail(msg)
 		}
-		// Check expansion before allocating a potentially huge replace_all result.
-		if growth := len(newS) - len(oldS); growth > 0 && count > (acp.MaxWriteFileBytes-len(updated))/growth {
-			return fail(fmt.Sprintf("Edit %d would exceed the file size limit.", i+1))
+		if m.exact {
+			// Check expansion before allocating a potentially huge replace_all result.
+			if growth := len(m.newActual) - len(m.oldActual); growth > 0 && m.count > (acp.MaxWriteFileBytes-len(updated))/growth {
+				return fail(fmt.Sprintf("Edit %d would exceed the file size limit.", i+1))
+			}
+			if m.count == 1 {
+				pos := strings.Index(updated, m.oldActual)
+				ranges = recordEditRange(ranges, updated, pos, m.oldActual, m.newActual)
+				updated = updated[:pos] + m.newActual + updated[pos+len(m.oldActual):]
+			} else {
+				var sb strings.Builder
+				sb.Grow(max(0, len(updated)+m.count*(len(m.newActual)-len(m.oldActual))))
+				oldNL := strings.Count(m.oldActual, "\n")
+				newNL := strings.Count(m.newActual, "\n")
+				searchFrom := 0
+				curLine := 1
+				for k := 0; k < m.count; k++ {
+					relIdx := strings.Index(updated[searchFrom:], m.oldActual)
+					if relIdx < 0 {
+						break
+					}
+					absIdx := searchFrom + relIdx
+					seg := updated[searchFrom:absIdx]
+					curLine += strings.Count(seg, "\n")
+					sb.WriteString(seg)
+					ranges = recordEditRangeAt(ranges, curLine, oldNL, newNL, k < 8)
+					sb.WriteString(m.newActual)
+					curLine += newNL
+					searchFrom = absIdx + len(m.oldActual)
+				}
+				sb.WriteString(updated[searchFrom:])
+				updated = sb.String()
+			}
+		} else {
+			oldSpan := updated[m.startByte:m.endByte]
+			if growth := len(m.newActual) - len(oldSpan); growth > 0 && len(updated)+growth > acp.MaxWriteFileBytes {
+				return fail(fmt.Sprintf("Edit %d would exceed the file size limit.", i+1))
+			}
+			ranges = recordEditRange(ranges, updated, m.startByte, oldSpan, m.newActual)
+			updated = updated[:m.startByte] + m.newActual + updated[m.endByte:]
 		}
-		if len(edits) == 1 {
-			startLn = strings.Count(updated[:strings.Index(updated, oldS)], "\n") + 1
-			endLn = startLn + strings.Count(newS, "\n")
+		if m.note != "" {
+			notes = append(notes, fmt.Sprintf("Edit %d: %s", i+1, m.note))
 		}
-		updated = strings.Replace(updated, oldS, newS, count)
-		total += count
+		total += m.count
 	}
 	if updated == dt.Text {
 		return ToolOutput{Title: verb + " " + rel + " (no change)", Text: "Edits cancel out. No changes written."}
@@ -361,8 +537,11 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path string, edits [
 		return out
 	}
 	out.Text = fmt.Sprintf("Edited %s (%d replacement(s), +%d -%d).%s", rel, total, out.Diffs[0].Added, out.Diffs[0].Removed, out.Text)
-	if len(edits) == 1 {
-		out.Text += "\n\n" + snippet(updated, startLn-editContextLines, endLn+editContextLines)
+	if len(notes) > 0 {
+		out.Text += "\nNote: " + strings.Join(notes, "; ") + "."
+	}
+	if sn := formatEditedSnippets(updated, ranges); sn != "" {
+		out.Text += "\n\n" + sn
 	}
 	return out
 }
@@ -378,16 +557,6 @@ func matchLines(text, needle string, max int) string {
 		off += i + len(needle)
 	}
 	return strings.Join(locs, ", ")
-}
-
-func snippet(text string, from, to int) string {
-	from = max(from, 1)
-	to = min(to, from+editSnippetMax-1)
-	if text == "" {
-		return "(empty file)"
-	}
-	body := renderLines(text, from, to-from+1, false)
-	return strings.TrimRight(body, "\n")
 }
 
 // --- Write ---

@@ -18,6 +18,7 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/search"
+	"dodo/internal/workspace"
 )
 
 const (
@@ -34,7 +35,7 @@ func (GlobTool) Name() string   { return "Glob" }
 func (GlobTool) Kind() string   { return "search" }
 func (GlobTool) ReadOnly() bool { return true }
 func (GlobTool) Description() string {
-	return "Find files by glob pattern (e.g. **/*.go, src/**/*_test.ts). A pattern without \"/\" matches file names at any depth. Respects ignore rules."
+	return "Find files by glob pattern (e.g. **/*.go, src/**/*.{ts,tsx}). Supports {a,b} brace expansion. A pattern without \"/\" matches file names at any depth. Respects ignore rules."
 }
 func (GlobTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Directory to search (default workspace root)"}},"required":["pattern"]}`)
@@ -51,6 +52,12 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	root := displayRoot(ctx, ec)
 	dir, err := ec.Host.PathGuard().ResolveDir(ctx, in.Path)
 	outside := false
+	if err != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 && strings.TrimSpace(in.Path) != "" {
+		if altDir, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
+			dir = altDir
+			err = nil
+		}
+	}
 	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
 		extDir, isOut, extErr := ec.Host.PathGuard().ResolveDirExternal(ctx, in.Path)
 		if extErr == nil {
@@ -71,11 +78,15 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("Glob failed: %v", err)}
 	}
-	pattern := strings.TrimPrefix(strings.TrimSpace(in.Pattern), "./")
+	patterns := expandBracesList(strings.TrimPrefix(strings.TrimSpace(in.Pattern), "./"))
 	var matched []string
 	for _, f := range files {
-		if globMatch(pattern, relDisplay(dir, f, ec.Host.IsRemote())) {
-			matched = append(matched, relDisplay(root, f, ec.Host.IsRemote()))
+		rel := relDisplay(dir, f, ec.Host.IsRemote())
+		for _, pat := range patterns {
+			if globMatch(pat, rel) {
+				matched = append(matched, relDisplay(root, f, ec.Host.IsRemote()))
+				break
+			}
 		}
 	}
 	sort.Strings(matched)
@@ -162,6 +173,15 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	if strings.TrimSpace(in.Path) != "" {
 		target, err := ec.Host.PathGuard().ResolveRead(ctx, root, in.Path)
 		outside := false
+		if err != nil && !isRemote && len(ec.AllowedReadRoots) > 0 {
+			if altTarget, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, false); ok {
+				target = altTarget
+				err = nil
+			} else if altDir, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
+				target = altDir
+				err = nil
+			}
+		}
 		if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
 			extTarget, isOut, extErr := ec.Host.PathGuard().ResolveReadExternal(ctx, root, in.Path)
 			if extErr == nil {
@@ -315,7 +335,10 @@ func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern str
 		}
 		return grepReader(ctx, r, target, re, maxHits)
 	}
-	_, data, exists, _, err := host.Backend().FileStore().OpenData(target)
+	_, data, exists, _, err := workspace.OpenDataBounded(host.Backend().FileStore(), target, acp.MaxReadFileBytes)
+	if errors.Is(err, workspace.ErrFileTooLarge) {
+		return nil, acp.ErrFileTooLarge
+	}
 	if err != nil || !exists {
 		return nil, err
 	}
@@ -393,18 +416,98 @@ func withheldNote(n int) string {
 	return fmt.Sprintf("\n(matches in %d sensitive file(s) withheld by policy)", n)
 }
 
-// expandBraces turns "*.{ts,tsx}" into the comma-separated include list
-// ("*.ts,*.tsx") understood by search.Options.Include. One brace group only.
+const maxBraceExpansions = 64
+
+// expandBraces turns patterns like "{src,pkg}/*.{ts,tsx}" into the
+// comma-separated include list understood by search.Options.Include.
 func expandBraces(glob string) string {
 	glob = strings.TrimSpace(glob)
-	open := strings.IndexByte(glob, '{')
-	end := strings.IndexByte(glob, '}')
-	if open < 0 || end < open {
-		return glob
+	if glob == "" {
+		return ""
 	}
-	var out []string
-	for _, alt := range strings.Split(glob[open+1:end], ",") {
-		out = append(out, glob[:open]+alt+glob[end+1:])
+	return strings.Join(expandBracesList(glob), ",")
+}
+
+// expandBracesList recursively expands one or more {a,b} brace groups (including
+// nested groups), bounded by maxBraceExpansions to avoid combinatorial blowup.
+func expandBracesList(pattern string) []string {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return nil
 	}
-	return strings.Join(out, ",")
+	open, closeIdx, alts, ok := findExpandableBrace(pattern)
+	if !ok {
+		return []string{pattern}
+	}
+	prefix := pattern[:open]
+	suffix := pattern[closeIdx+1:]
+	out := make([]string, 0, len(alts))
+	seen := make(map[string]struct{}, len(alts))
+	for _, alt := range alts {
+		if len(out) >= maxBraceExpansions {
+			break
+		}
+		expanded := expandBracesList(prefix + alt + suffix)
+		for _, item := range expanded {
+			if _, dup := seen[item]; dup {
+				continue
+			}
+			seen[item] = struct{}{}
+			out = append(out, item)
+			if len(out) >= maxBraceExpansions {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// findExpandableBrace finds the first balanced `{a,b,...}` containing at least
+// one top-level comma (handling nested braces cleanly).
+func findExpandableBrace(s string) (open, closeIdx int, alts []string, ok bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] != '{' {
+			continue
+		}
+		depth := 0
+		var parts []string
+		segStart := i + 1
+		foundClose := -1
+		for j := i; j < len(s); j++ {
+			if s[j] == '\\' && j+1 < len(s) {
+				j++
+				continue
+			}
+			switch s[j] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					parts = append(parts, s[segStart:j])
+					foundClose = j
+				}
+			case ',':
+				if depth == 1 {
+					parts = append(parts, s[segStart:j])
+					segStart = j + 1
+				}
+			}
+			if foundClose >= 0 {
+				break
+			}
+		}
+		if foundClose < 0 {
+			return -1, -1, nil, false
+		}
+		if len(parts) >= 2 {
+			return i, foundClose, parts, true
+		}
+		i = foundClose
+	}
+	return -1, -1, nil, false
 }
