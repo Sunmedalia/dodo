@@ -2447,16 +2447,16 @@ func (m *WorkspaceManager) GlobalStats() GlobalStats {
 				}
 				g.PendingPermissions += len(as.Permissions)
 			}
-			if ext := p.ExternalAgentStatus(); ext != nil {
-				g.ActiveAgents++
-				switch ext.State {
-				case "running":
-					g.RunningAgents++
-				case "permission":
-					g.PendingPermissions++
-				}
-			}
 			if p.Kind == PaneTerminal {
+				if ext := p.ExternalAgentStatus(); ext != nil {
+					g.ActiveAgents++
+					switch ext.State {
+					case "running":
+						g.RunningAgents++
+					case "permission":
+						g.PendingPermissions++
+					}
+				}
 				g.Terminals += len(p.Terms)
 			}
 		}

@@ -424,6 +424,37 @@ func TestMergeHookPayloadStopIgnoresUserPromptFields(t *testing.T) {
 	}
 }
 
+func TestHookCLIEmitIgnoresExternalToolWithoutDodoEnv(t *testing.T) {
+	for _, k := range []string{"DODO_PANE_REF", "DODO_PANE_UID", "DODO_DAEMON_SOCK", "DODO_DAEMON_ID", "DODO_WORKSPACE_ID", "DODO_WORKSPACE_REF"} {
+		t.Setenv(k, "")
+	}
+	// Non-shared-daemon agents (claude, codex, gemini, pi, opencode) invoked outside
+	// Dodo without any DODO_* env vars or explicit targeting flags must be a silent no-op.
+	for _, agent := range []string{"claude", "codex", "gemini", "pi", "opencode"} {
+		var out bytes.Buffer
+		code, err := runHookCLIWithEnv(
+			[]string{"emit", "--agent", agent},
+			muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash"}`)},
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("agent %s outside Dodo: expected silent no-op (code=0, err=nil), got code=%d err=%v", agent, code, err)
+		}
+		if strings.TrimSpace(out.String()) != "" {
+			t.Fatalf("agent %s outside Dodo: expected empty stdout, got %q", agent, out.String())
+		}
+	}
+
+	// With --strict, invoking outside Dodo without targeting flags returns an explicit error.
+	var strictOut bytes.Buffer
+	code, err := runHookCLIWithEnv(
+		[]string{"emit", "--strict", "--agent", "claude"},
+		muxCLIEnv{Stdout: &strictOut, Stderr: &strictOut, Stdin: strings.NewReader(`{"hook_event_name":"PreToolUse"}`)},
+	)
+	if err == nil || code == 0 {
+		t.Fatalf("expected --strict outside Dodo to fail, got code=%d err=%v", code, err)
+	}
+}
+
 func mustJSONStr(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
