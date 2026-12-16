@@ -286,3 +286,143 @@ func TestStaleAgentHookAfterPaneReuse(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalToolHooksDoNotFalseReportInDodo(t *testing.T) {
+	dir := t.TempDir()
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        dir,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	termPane := mgr.NewWorkspaceTabWithKind(PaneTerminal)
+	if termPane == nil {
+		t.Fatal("expected terminal pane")
+	}
+	sess := terminal.NewPipeSession(io.Discard, 80, 24, nil)
+	defer sess.Close()
+	if tab := termPane.ActiveTerminal(); tab != nil {
+		tab.Session = sess
+	}
+	paneRef := mgr.PaneRefByID(termPane.ID)
+
+	// 1. RequireAgentMatch=true (untargeted shared-daemon hook from an external tool):
+	//    must NOT attach to an idle shell pane.
+	sess.Feed([]byte("\x1b]133;A\x07$ "))
+	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
+		Agent:             "agy",
+		Event:             "PreInvocation",
+		SessionID:         "ext-conv-1",
+		CWD:               dir,
+		RequireAgentMatch: true,
+	}); err == nil {
+		t.Fatal("expected RequireAgentMatch hook to be rejected when pane is an idle shell")
+	}
+	if ext := termPane.ExternalAgentStatus(); ext != nil {
+		t.Fatalf("expected idle shell pane untouched, got %+v", ext)
+	}
+
+	// 2. RequireAgentMatch=true must NOT attach to a pane running a different agent (claude).
+	sess.Feed([]byte("\x1b]133;C\x07"))
+	termPane.SetDetectedAgent(&DetectedTerminalAgent{
+		Agent:         "claude",
+		AgentName:     "Claude Code",
+		Foreground:    "claude",
+		Running:       false,
+		CommandActive: true,
+		UpdatedAt:     time.Now(),
+	})
+	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
+		Agent:             "agy",
+		Event:             "PreToolUse",
+		Tool:              "run_command",
+		SessionID:         "ext-conv-2",
+		CWD:               dir,
+		RequireAgentMatch: true,
+	}); err == nil {
+		t.Fatal("expected RequireAgentMatch agy hook to be rejected when pane runs claude")
+	}
+	if ext := termPane.ExternalAgentStatus(); ext != nil {
+		t.Fatalf("expected claude pane not misidentified as agy, got %+v", ext)
+	}
+
+	// 3. Stale TargetFromEnv=true (shared agy daemon inherited DODO_PANE_REF from termPane):
+	//    must NOT contaminate termPane when termPane is now running a different agent (claude).
+	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
+		Target:        paneRef,
+		TargetFromEnv: true,
+		Agent:         "agy",
+		Event:         "PreInvocation",
+		SessionID:     "ext-conv-3",
+		CWD:           dir,
+	}); err == nil {
+		t.Fatal("expected stale TargetFromEnv agy hook rejected when pane runs claude")
+	}
+	if ext := termPane.ExternalAgentStatus(); ext != nil {
+		t.Fatalf("expected claude pane untouched by stale env agy hook, got %+v", ext)
+	}
+
+	// 4. Stale TargetFromEnv=true must NOT contaminate termPane when termPane is an idle shell.
+	termPane.SetDetectedAgent(nil)
+	sess.Feed([]byte("\x1b]133;D;0\x07\x1b]133;A\x07$ "))
+	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
+		Target:        paneRef,
+		TargetFromEnv: true,
+		Agent:         "agy",
+		Event:         "PreToolUse",
+		Tool:          "read_file",
+		SessionID:     "ext-conv-4",
+		CWD:           dir,
+	}); err == nil {
+		t.Fatal("expected stale TargetFromEnv agy hook rejected when pane is an idle shell")
+	}
+	if ext := termPane.ExternalAgentStatus(); ext != nil {
+		t.Fatalf("expected idle shell pane untouched by stale env agy hook, got %+v", ext)
+	}
+
+	// 5. Stale TargetFromEnv=true must NOT clobber an active agy conversation with a foreign SessionID.
+	sess.Feed([]byte("\x1b]133;C\x07"))
+	termPane.SetDetectedAgent(&DetectedTerminalAgent{
+		Agent:         "agy",
+		AgentName:     "Antigravity",
+		Foreground:    "agy",
+		Running:       true,
+		CommandActive: true,
+		UpdatedAt:     time.Now(),
+	})
+	termPane.SetExternalAgent(&ExternalAgentStatus{
+		Agent:     "agy",
+		State:     "running",
+		SessionID: "dodo-conv-1",
+		UpdatedAt: time.Now(),
+	})
+	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
+		Target:        paneRef,
+		TargetFromEnv: true,
+		Agent:         "agy",
+		Event:         "PreInvocation",
+		SessionID:     "external-ide-conv",
+		CWD:           dir,
+	}); err == nil {
+		t.Fatal("expected foreign SessionID rejected while pane actively runs dodo-conv-1")
+	}
+	if ext := termPane.ExternalAgentStatus(); ext == nil || ext.SessionID != "dodo-conv-1" || ext.State != "running" {
+		t.Fatalf("expected dodo-conv-1 preserved, got %+v", ext)
+	}
+
+	// 6. When termPane actually runs agy and matches RequireAgentMatch=true, hooks still route cleanly.
+	termPane.SetExternalAgent(nil)
+	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
+		Agent:             "agy",
+		Event:             "PreInvocation",
+		SessionID:         "dodo-conv-2",
+		CWD:               dir,
+		RequireAgentMatch: true,
+	}); err != nil {
+		t.Fatalf("expected RequireAgentMatch agy hook to match live agy pane: %v", err)
+	}
+	if ext := termPane.ExternalAgentStatus(); ext == nil || ext.Agent != "agy" || ext.State != "running" || ext.SessionID != "dodo-conv-2" {
+		t.Fatalf("expected live agy pane updated, got %+v", ext)
+	}
+}

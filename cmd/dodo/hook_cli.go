@@ -194,8 +194,34 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if *strict {
 			return 1, errors.New("hook event is required (via --event or JSON payload)")
 		}
+		if strings.EqualFold(req.Agent, "agy") && !*jsonOut {
+			fmt.Fprintln(env.Stdout, "{}")
+		}
 		return 0, nil
 	}
+
+	hasExplicitTarget := explicitTarget != "" ||
+		strings.TrimSpace(*sockPath) != "" ||
+		strings.TrimSpace(*daemonID) != "" ||
+		strings.TrimSpace(*dirFlag) != ""
+	hasDodoEnv := targetFromEnv ||
+		strings.TrimSpace(os.Getenv("DODO_DAEMON_SOCK")) != "" ||
+		strings.TrimSpace(os.Getenv("DODO_DAEMON_ID")) != "" ||
+		strings.TrimSpace(os.Getenv("DODO_WORKSPACE_ID")) != "" ||
+		strings.TrimSpace(os.Getenv("DODO_WORKSPACE_REF")) != ""
+	if !hasExplicitTarget && !hasDodoEnv {
+		if !isSharedDaemonHookAgent(req.Agent) {
+			if *strict {
+				return 1, errors.New("hook emit ignored: not running inside a Dodo pane (pass --target/--socket/--daemon/--dir or run inside Dodo)")
+			}
+			return 0, nil
+		}
+		// Shared-daemon harnesses (e.g. AGY) may run inside a Dodo pane without
+		// inheriting DODO_* env vars if their backend started outside Dodo; require
+		// the daemon to match a live pane actually running this agent.
+		req.RequireAgentMatch = true
+	}
+
 	// Explicitly advertise whether this CLI invocation will actually output
 	// `additionalContext` to the caller so the daemon never prematurely
 	// acknowledges unread direct messages for non-injecting clients.
@@ -220,6 +246,9 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if *strict {
 			return 1, err
 		}
+		if strings.EqualFold(req.Agent, "agy") && !*jsonOut {
+			fmt.Fprintln(env.Stdout, "{}")
+		}
 		return 0, nil
 	}
 
@@ -229,6 +258,9 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err := daemon.Control(ctx, d.SocketPath, daemon.ActionMuxHook, req, &resp); err != nil {
 		if *strict {
 			return 1, err
+		}
+		if strings.EqualFold(req.Agent, "agy") && !*jsonOut {
+			fmt.Fprintln(env.Stdout, "{}")
 		}
 		return 0, nil
 	}
@@ -427,6 +459,15 @@ func resolveHookDaemon(opts muxGlobalOpts, cwd string) (resolvedDaemon, error) {
 func hookCLISupportsAdditionalContext(agent string) bool {
 	switch strings.ToLower(strings.TrimSpace(agent)) {
 	case "claude", "gemini", "codex", "agy":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSharedDaemonHookAgent(agent string) bool {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "agy", "antigravity":
 		return true
 	default:
 		return false
