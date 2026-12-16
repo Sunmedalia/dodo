@@ -64,15 +64,19 @@ func TestReview2_IncludeSupersededUnread(t *testing.T) {
 
 // fakeDaemon accepts one connection per call to serve and runs handler.
 func fakeDaemon(t *testing.T, handler func(net.Conn, daemon.HelloRequest)) string {
-	sock := filepath.Join(t.TempDir(), "d.sock")
-	if len(sock) > 100 {
-		sock = filepath.Join("/tmp", "r2-"+strconv.FormatInt(time.Now().UnixNano(), 36)+".sock")
+	id := "r2-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	sock := daemon.DaemonEndpoint(t.TempDir(), "", id)
+	if !strings.HasPrefix(sock, `\\.\pipe\`) && len(sock) > 100 {
+		sock = daemon.DaemonEndpoint("/tmp", "", id)
 	}
-	ln, err := net.Listen("unix", sock)
+	ln, err := daemon.ListenDaemon(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() {
+		_ = ln.Close()
+		daemon.RemoveEndpoint(sock)
+	})
 	go func() {
 		for {
 			c, err := ln.Accept()
