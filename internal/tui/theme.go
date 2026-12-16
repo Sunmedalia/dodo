@@ -55,6 +55,8 @@ type Palette struct {
 }
 
 type Styles struct {
+	PaneTitle   tcell.Style
+	ActiveTab   tcell.Style
 	Base        tcell.Style
 	Surface     tcell.Style
 	Raised      tcell.Style
@@ -516,6 +518,7 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 		// On 8/16-color terminals, Reverse video guarantees legible selection and pills.
 		p.DropZoneBG = tcell.ColorDefault
 		st.Selection = tcell.StyleDefault.Reverse(true)
+		st.ActiveTab = st.Selection.Bold(true)
 		st.AccentPill = tcell.StyleDefault.Foreground(p.Accent).Reverse(true).Bold(true)
 		st.SuccessPill = tcell.StyleDefault.Foreground(p.Success).Reverse(true).Bold(true)
 		st.WarningPill = tcell.StyleDefault.Foreground(p.Warning).Reverse(true).Bold(true)
@@ -585,6 +588,7 @@ func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette,
 	}
 	// Reverse video selection & pills guarantee readability on both dark and light outer terminals.
 	st.Selection = tcell.StyleDefault.Reverse(true)
+	st.ActiveTab = st.Selection.Bold(true)
 	st.AccentPill = tcell.StyleDefault.Foreground(p.Accent).Reverse(true).Bold(true)
 	st.SuccessPill = tcell.StyleDefault.Foreground(p.Success).Reverse(true).Bold(true)
 	st.WarningPill = tcell.StyleDefault.Foreground(p.Warning).Reverse(true).Bold(true)
@@ -592,8 +596,16 @@ func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette,
 }
 
 func buildStyles(p Palette) Styles {
+	// Limit the tint to the padded title, keeping empty header cells stable
+	// when switching focus. Resolve contrast once per theme.
+	titleBG := p.Surface
+	if !p.TransparentBG && !p.UseTerminalPalette {
+		titleBG = mixOKLab(titleBG, p.Accent, 0.08)
+	}
 	base := tcell.StyleDefault.Background(p.BG).Foreground(p.FG)
 	return Styles{
+		PaneTitle:   tcell.StyleDefault.Background(titleBG).Foreground(ensureContrastOKLab(p.Accent, titleBG, 4.5)).Bold(true),
+		ActiveTab:   tcell.StyleDefault.Background(p.Selection).Foreground(ensureContrastOKLab(p.Accent, p.Selection, 4.5)).Bold(true),
 		Base:        base,
 		Surface:     tcell.StyleDefault.Background(p.Surface).Foreground(p.FG),
 		Raised:      tcell.StyleDefault.Background(p.Raised).Foreground(p.FG),
@@ -661,6 +673,8 @@ func applyNoColorFallback(p *Palette, st *Styles) {
 
 	base := tcell.StyleDefault
 	*st = Styles{
+		PaneTitle:   base.Bold(true),
+		ActiveTab:   base.Reverse(true).Bold(true),
 		Base:        base,
 		Surface:     base,
 		Raised:      base,

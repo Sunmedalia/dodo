@@ -16,6 +16,7 @@ import (
 const filesAsyncTimeout = 10 * time.Second
 
 type filesPaneView struct {
+	tree           viewTree
 	focusTree      bool
 	treeIdx        int
 	treeScroll     int
@@ -349,35 +350,12 @@ func (a *App) drawFilesTree(r core.Rect, paneID int, fc *core.FilesController, v
 	if hasSB {
 		contentW--
 	}
-	fileDot := "· "
-	if a.ascii {
-		fileDot = "- "
-	}
-
-	for row := 0; row < min(listH, len(entries)-v.treeScroll); row++ {
+	rows := entries[v.treeScroll:min(len(entries), v.treeScroll+listH)]
+	area := core.Rect{X: r.X, Y: y, W: contentW, H: len(rows)}
+	a.drawTreeRows(&v.tree, area, rows, v.treeIdx-v.treeScroll, v.filter != "")
+	for row, ent := range rows {
 		idx := v.treeScroll + row
-		ent := entries[idx]
 		rowR := core.Rect{X: r.X, Y: y + row, W: contentW, H: 1}
-		st := a.styles.Surface.Foreground(a.palette.FG)
-		if ent.Dir {
-			st = a.styles.Surface.Foreground(a.palette.Info)
-		}
-		if idx == v.treeIdx {
-			st = a.styles.Selection.Bold(true)
-			a.fill(rowR, st)
-		}
-		indent := strings.Repeat("  ", ent.Depth)
-		icon := fileDot
-		if ent.Dir {
-			if ent.Expanded {
-				icon = a.caretDown() + " "
-			} else {
-				icon = a.caretRight() + " "
-			}
-		}
-		label := indent + icon + ent.Name
-		a.put(r.X+1, y+row, max(0, contentW-2), a.fit(label, max(0, contentW-2)), st)
-
 		captured := ent
 		capturedIdx := idx
 		a.registerClick(rowR, func() {

@@ -23,18 +23,51 @@ func fuzzyScore(query, target string, isPath bool) fuzzyResult {
 }
 
 type fuzzyToken struct{ raw, lower []rune }
-type fuzzyQuery []fuzzyToken
 
-func prepareFuzzyQuery(query string) fuzzyQuery {
+// A query is local to a single filtering pass. Reuse DP workspace across
+// candidates, keeping the returned highlight indices independent.
+type fuzzyQuery struct {
+	tokens  []fuzzyToken
+	storage []int
+	rows    [][]int
+}
+
+func prepareFuzzyQuery(query string) *fuzzyQuery {
 	fields := strings.Fields(query)
-	tokens := make(fuzzyQuery, len(fields))
+	tokens := make([]fuzzyToken, len(fields))
 	for i, field := range fields {
 		tokens[i] = fuzzyToken{[]rune(field), []rune(strings.ToLower(field))}
 	}
-	return tokens
+	return &fuzzyQuery{tokens: tokens}
 }
 
-func (tokens fuzzyQuery) score(target string, isPath bool) fuzzyResult {
+// Reject a missing subsequence before allocating rune buffers or computing
+// scores for earlier tokens. Query tokens never contain whitespace.
+func (q *fuzzyQuery) possible(fields ...string) bool {
+	for _, tok := range q.tokens {
+		pos := 0
+		for _, field := range fields {
+			for _, r := range field {
+				if unicode.ToLower(r) == tok.lower[pos] {
+					pos++
+					if pos == len(tok.lower) {
+						break
+					}
+				}
+			}
+			if pos == len(tok.lower) {
+				break
+			}
+		}
+		if pos < len(tok.lower) {
+			return false
+		}
+	}
+	return true
+}
+
+func (q *fuzzyQuery) score(target string, isPath bool) fuzzyResult {
+	tokens := q.tokens
 	if len(tokens) == 0 {
 		return fuzzyResult{matched: true}
 	}
@@ -62,7 +95,7 @@ func (tokens fuzzyQuery) score(target string, isPath bool) fuzzyResult {
 	seenIdx := map[int]bool{}
 
 	for _, tok := range tokens {
-		res := fuzzyMatchToken(tok.raw, tok.lower, tRunes, tLower, baseStart, isPath)
+		res := q.fuzzyMatchToken(tok.raw, tok.lower, tRunes, tLower, baseStart, isPath)
 		if !res.matched {
 			return fuzzyResult{}
 		}
@@ -104,7 +137,7 @@ func isFuzzyBoundary(tRunes []rune, i int) bool {
 	return false
 }
 
-func fuzzyMatchToken(qRunes, qLower, tRunes, tLower []rune, baseStart int, isPath bool) fuzzyResult {
+func (q *fuzzyQuery) fuzzyMatchToken(qRunes, qLower, tRunes, tLower []rune, baseStart int, isPath bool) fuzzyResult {
 	qn, tn := len(qLower), len(tLower)
 	if qn == 0 {
 		return fuzzyResult{matched: true}
@@ -128,7 +161,7 @@ func fuzzyMatchToken(qRunes, qLower, tRunes, tLower []rune, baseStart int, isPat
 	// hits (e.g. matching "tui" in "internal/tui/input.go" at the basename/segment) win.
 	const maxDP = 256
 	if qn*tn <= maxDP*32 && tn <= maxDP {
-		return fuzzyMatchTokenDP(qRunes, qLower, tRunes, tLower, baseStart, isPath)
+		return q.fuzzyMatchTokenDP(qRunes, qLower, tRunes, tLower, baseStart, isPath)
 	}
 
 	// Greedy fallback for unusually long strings.
@@ -163,20 +196,22 @@ func fuzzyMatchToken(qRunes, qLower, tRunes, tLower []rune, baseStart int, isPat
 	return fuzzyResult{matched: true, score: score, indices: indices}
 }
 
-func fuzzyMatchTokenDP(qRunes, qLower, tRunes, tLower []rune, baseStart int, isPath bool) fuzzyResult {
+func (q *fuzzyQuery) fuzzyMatchTokenDP(qRunes, qLower, tRunes, tLower []rune, baseStart int, isPath bool) fuzzyResult {
 	qn, tn := len(qLower), len(tLower)
 	const negInf = -1 << 28
 
 	// matchScore[i][j]: best score matching q[0..i] ending at t[j].
 	// bestUpTo[i][j]: best score matching q[0..i] ending at some k <= j.
-	matchScore := make([][]int, qn)
-	bestUpTo := make([][]int, qn)
-	bestPos := make([][]int, qn)
-	prevIdx := make([][]int, qn)
-
-	storage := make([]int, 4*qn*tn)
+	if cap(q.rows) < 4*qn {
+		q.rows = make([][]int, 4*qn)
+	}
+	matchScore, bestUpTo := q.rows[:qn], q.rows[qn:2*qn]
+	bestPos, prevIdx := q.rows[2*qn:3*qn], q.rows[3*qn:4*qn]
+	if len(q.storage) < 4*qn*tn {
+		q.storage = make([]int, 4*qn*tn)
+	}
 	for i := 0; i < qn; i++ {
-		row := storage[i*4*tn:]
+		row := q.storage[i*4*tn:]
 		matchScore[i], bestUpTo[i] = row[:tn], row[tn:2*tn]
 		bestPos[i], prevIdx[i] = row[2*tn:3*tn], row[3*tn:4*tn]
 		for j := 0; j < tn; j++ {

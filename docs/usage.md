@@ -56,9 +56,9 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 
 **顶栏**显示当前工作区的 Tab。点击 `+` 新建，双击活动 Tab 重命名。右侧显示审批、完成提醒、Inbox 和连接信息。
 
-**侧栏**显示工作区、分支和状态。工作区徽标优先提示待审批、错误、运行、未读完成及待审阅。进入侧栏后按 `j/k` 移动，选中工作区时显示关闭按钮，`Enter` 跳转，`Space` 展开或收起，`p` 切换面板列表，`Esc` 返回正文。
+**侧栏**显示工作区、分支和状态。单击侧栏可将键盘焦点移到侧栏，共用分隔线的圆角会朝左。单击面板可将焦点切回面板。工作区徽标优先提示待审批、错误、运行、未读完成及待审阅。进入侧栏后按 `j/k` 移动，选中工作区时显示关闭按钮，`Enter` 跳转，`Space` 展开或收起，`p` 切换面板列表，`Esc` 返回正文。
 
-**面板右上角**的 `◫` 向右分屏，`⊟` 向下分屏，`□` 放大面板。放大或进入专注模式后，点击高亮的 `□` 返回。空间不足时，点 `…`（ASCII 模式下为 `+`）打开布局菜单。关闭按钮 `✕` 与布局按钮之间留有空隙。
+**面板右上角**的 `◫` 向右分屏，`⊟` 向下分屏，`□` 放大面板。放大或进入专注模式后，点击高亮的 `❐`（ASCII 模式下为 `R`）返回。面板变窄时先隐藏两个分屏按钮，再隐藏放大按钮。仍可用 `Alt+V`、`Alt+S` 分屏。关闭按钮 `×` 与布局按钮之间留有空隙。当前面板的标题和相邻分隔线使用主题高亮色，拖动侧栏或分屏的分隔线时，所有平铺面板和侧栏都隐藏圆角，松手后恢复当前焦点的圆角。上下调整分屏高度时，直线会暂时覆盖下方面板的标题栏。
 
 ![宽面板、放大、分屏和窄面板的按钮预览](images/pane-toolbar.svg)
 
@@ -116,6 +116,8 @@ Diff 正文不足 76 列时自动使用统一视图。宽度达到 40 列即可�
 ### Agent
 
 **输入框**（默认焦点）
+
+内置 Agent 的文字输入区固定为两行。长文本随光标滚动，也可以用滚轮或右侧滚动条浏览。面板高度不足时会收缩为一行。
 
 | 键 | 功能 |
 |---|---|
@@ -274,7 +276,7 @@ Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，底栏和
 
 ## Workspace 与 Git Worktree
 
-`Alt+N`（或 `/worktree`、侧栏底部 `+ Workspace`）提供两种 Workspace：
+`Alt+N`（或 `/worktree`、侧栏底部 `+ Space`）提供两种 Workspace：
 
 - **Git Worktree Workspace**（推荐）：在 `<仓库>/.worktrees/<名称>` 下创建独立工作树和 `dodo/<名称>` 分支。终端工作目录、Files 预览与 Diff 基线都限定在这个工作树内，多个 Agent 可以并行修改而互不干扰。在受信任的仓库中，可通过 `.dodo/config.jsonc` 配置 `worktree.copyFiles`（如 `[".env", ".env.local"]`，自动防路径穿越与 symlink 逃逸）、`worktree.setup`（创建后自动初始化，支持 `DODO_REPO_ROOT`/`DODO_WORKTREE_ROOT`/`DODO_WORKTREE_BRANCH`/`DODO_WORKSPACE_REF` 环境变量）与 `worktree.teardown`（删除前清理）。
 - **Shared Workspace**：与主仓库共享同一目录，适合不需要隔离的辅助工作。
@@ -368,7 +370,7 @@ dodo --agent-run "fix the failing test" \
 
 | 字段 | 说明 |
 |---|---|
-| `theme.name` | 主题，也可以用 `/theme` 或命令面板 **Switch Theme** 切换并保存。内置 `dodo`、`dodo-classic`、`dodo-paper`、`auto`（通过 OSC 10/11 与 `COLORFGBG` 自动探测宿主终端明暗与配色）、`terminal-default`，以及 Tokyo Night、Dracula、Nord、Gruvbox、Catppuccin、One Dark、Monokai、Rosé Pine、Solarized、GitHub、Evergarden 等深色 / 浅色主题 |
+| `theme.name` | 用 `/theme` 或设置页切换。默认显示 Dodo Dark（`dodo`）、Dodo Light（`dodo-paper`）、Auto（`auto`，随终端明暗切换）和 Terminal Default（`terminal-default`，沿用终端配色）。当前使用的其他主题及自定义主题也会显示。输入名字即可搜索全部主题，例如 `nord` 或 `tokyo-night`。原配置无需迁移。 |
 | `mouseCapture` | 是否捕获鼠标（默认 `true`）。关闭后可以用终端原生的方式选择文字，但点击和拖动不再生效 |
 | `activityIcons` | `auto`（默认，按终端能力选择）/ `nerd` / `unicode` / `ascii`；终端字体缺少符号时用 `ascii` |
 | `shell` / `shellArgs` | 终端面板使用的 shell |

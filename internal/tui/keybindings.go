@@ -791,7 +791,7 @@ func (a *App) executeKeyAction(action string) bool {
 	case "pane.nav_left":
 		wsID, tabID := a.viewScope()
 		if !a.mgr.NavigateIn(wsID, tabID, core.DirLeft, a.canvasRect) && a.sidebarRect.W > 0 {
-			a.focus = FocusSidebar
+			a.focusSidebar()
 		} else {
 			a.SyncFocusWithActivePane()
 		}

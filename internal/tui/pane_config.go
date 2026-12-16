@@ -135,6 +135,7 @@ func newProviderDraftFromPreset(preset config.ProviderPreset, existing map[strin
 }
 
 type configPaneView struct {
+	table              viewSettings
 	stack              []configPageFrame
 	edit               *configInlineEdit
 	newProvider        newProviderDraft
@@ -171,6 +172,7 @@ type configPaneView struct {
 	trustParent        string
 	themePreviewActive bool
 	themePresets       []config.ThemePreset
+	themeCount         int
 	modifiedCount      int
 	modCountKey        string
 	searchableCache    []configItem
@@ -921,7 +923,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		visible = filterConfigItems(pageItems, cur.filter, v.modifiedOnly, false)
 	}
 	availRowsNoSearch := max(1, bottomLimit-editH-y)
-	autoSearch := (cur.kind == configPageModel || cur.kind == configPageAddModel) && rawPageCount > availRowsNoSearch
+	autoSearch := isThemeConfigPage(cur.kind) || ((cur.kind == configPageModel || cur.kind == configPageAddModel) && rawPageCount > availRowsNoSearch)
 
 	// Search / filter bar (supports global cross-category search from Root or Ctrl+F anywhere)
 	if (cur.filtering || cur.filter != "" || v.globalSearch || autoSearch) && y < bottomLimit-editH-1 {
@@ -939,6 +941,9 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		textX := fR.X + 1 + pw
 		textAvail := max(0, fR.X+fR.W-1-textX)
 		ph := "Filter settings… (/ to search)"
+		if isThemeConfigPage(cur.kind) {
+			ph = "Search all themes… (/ to search)"
+		}
 		if v.globalSearch || cur.kind == configPageRoot {
 			ph = "Search all settings across categories… (/ or Ctrl+F)"
 		} else if cur.kind == configPageModel || cur.kind == configPageAddModel {
@@ -1009,86 +1014,11 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		}
 		a.put(inner.X+2, y, max(0, contentW-3), emptyMsg, a.styles.Muted)
 	} else {
-		sep := " · "
-		if a.ascii {
-			sep = " | "
-		}
-		for row := 0; row < listH; row++ {
+		rows := visible[cur.scroll:min(len(visible), cur.scroll+listH)]
+		a.drawSettingsTable(v, rows, cur.selected-cur.scroll)
+		for row, it := range rows {
 			idx := cur.scroll + row
-			if idx >= len(visible) {
-				break
-			}
-			it := visible[idx]
 			rowY := y + row
-			isSel := idx == cur.selected
-			rowSt := a.styles.Base
-			if isSel {
-				rowSt = a.styles.Selection
-				a.fill(core.Rect{X: inner.X, Y: rowY, W: contentW, H: 1}, rowSt)
-			}
-
-			rightText := it.badge
-			if it.sourceTag != "" {
-				if rightText != "" {
-					rightText = it.sourceTag + " " + rightText
-				} else {
-					rightText = it.sourceTag
-				}
-			}
-
-			badgeW := 0
-			if rightText != "" {
-				badgeW = displayWidth(rightText) + 2
-				bx := inner.X + contentW - badgeW
-				if bx > inner.X+6 {
-					bst := rowSt.Foreground(a.palette.Muted)
-					switch it.badgeStyle {
-					case "accent":
-						bst = rowSt.Foreground(a.palette.Accent).Bold(true)
-					case "success":
-						bst = rowSt.Foreground(a.palette.Success).Bold(true)
-					case "warning":
-						bst = rowSt.Foreground(a.palette.Warning).Bold(true)
-					}
-					a.put(bx, rowY, badgeW-1, rightText, bst)
-				} else {
-					badgeW = 0
-				}
-			}
-
-			marker := "  "
-			if isSel {
-				marker = "▸ "
-				if a.ascii {
-					marker = "> "
-				}
-			} else if it.modified {
-				marker = "• "
-				if a.ascii {
-					marker = "* "
-				}
-			}
-			leftMax := max(0, contentW-badgeW-3)
-			if badgeW > 0 {
-				leftMax = max(0, contentW-badgeW-5)
-			}
-			mx := inner.X + 1
-			mkSt := rowSt.Foreground(a.palette.Accent)
-			if !isSel && it.modified {
-				mkSt = rowSt.Foreground(a.palette.Info)
-			}
-			a.put(mx, rowY, 2, marker, mkSt)
-			lx := mx + 2
-
-			lblW := min(leftMax, displayWidth(it.label))
-			a.put(lx, rowY, lblW, fitLabel(it.label, lblW), rowSt.Bold(isSel))
-
-			rem := leftMax - lblW
-			if it.detail != "" && rem > displayWidth(sep)+4 {
-				dx := lx + lblW
-				a.put(dx, rowY, rem, sep+fitLabel(it.detail, rem-displayWidth(sep)), rowSt.Foreground(a.palette.Muted))
-			}
-
 			clickIdx := idx
 			clickAction := it.action
 			a.registerClick(core.Rect{X: inner.X, Y: rowY, W: contentW, H: 1}, func() {
@@ -1415,33 +1345,35 @@ func isThemeConfigPage(k configPageKind) bool {
 	return k == configPageTheme || k == configPageThemeAutoDark || k == configPageThemeAutoLight
 }
 
-func (a *App) configThemePresets(v *configPaneView) []config.ThemePreset {
-	if v != nil && len(v.themePresets) > 0 {
-		return v.themePresets
+// Resolve preview colors against the complete catalog, including hidden
+// auto-pair targets. Only the unfiltered picker is shortened.
+func (a *App) configThemePresets(v *configPaneView, active string) (all, visible []config.ThemePreset) {
+	if len(v.themePresets) == 0 {
+		v.themePresets, v.themeCount = themeCatalog(config.AllThemePresets(a.cfg.FilePath), active)
 	}
-	presets := config.AllThemePresets(a.cfg.FilePath)
-	if v != nil {
-		v.themePresets = presets
+	all = v.themePresets
+	if strings.TrimSpace(v.current().filter) != "" {
+		return all, all
 	}
-	return presets
+	return all, all[:v.themeCount]
 }
 
 func (a *App) enterThemeConfigPage(v *configPaneView, kind configPageKind, selectedName string) {
 	v.themePreviewActive = true
-	v.themePresets = config.AllThemePresets(a.cfg.FilePath)
-	sel := 0
+	v.themePresets = nil
+	v.push(configPageFrame{kind: kind})
+	_, visible := a.configThemePresets(v, selectedName)
 	idx := 0
-	for _, pr := range v.themePresets {
-		if (kind == configPageThemeAutoDark || kind == configPageThemeAutoLight) && strings.EqualFold(pr.Theme.Name, "auto") {
+	for _, pr := range visible {
+		if kind != configPageTheme && strings.EqualFold(pr.Theme.Name, "auto") {
 			continue
 		}
 		if strings.EqualFold(pr.Theme.Name, selectedName) {
-			sel = idx
+			v.current().selected = idx
 			break
 		}
 		idx++
 	}
-	v.push(configPageFrame{kind: kind, selected: sel})
 }
 
 func (a *App) popConfigPage(v *configPaneView) bool {
@@ -1452,11 +1384,13 @@ func (a *App) popConfigPage(v *configPaneView) bool {
 	if !v.pop() {
 		return false
 	}
+	if wasTheme {
+		v.themePresets = nil
+	}
 	if wasTheme && v.themePreviewActive {
 		a.restoreThemePreview()
 		if !isThemeConfigPage(v.current().kind) {
 			v.themePreviewActive = false
-			v.themePresets = nil
 		}
 	}
 	return true

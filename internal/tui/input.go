@@ -1053,7 +1053,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		}
 		prevRatio := a.dragDivider.Ratio
 		if a.dragAxis == core.SplitHorizontal && a.dragBounds.W > 2 {
-			ratio := float64(x-a.dragBounds.X) / float64(a.dragBounds.W-1)
+			ratio := float64(x-a.dragBounds.X) / float64(a.dragBounds.W)
 			if ratio < 0.15 {
 				ratio = 0.15
 			}
@@ -1062,7 +1062,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			}
 			a.dragDivider.Ratio = ratio
 		} else if a.dragAxis == core.SplitVertical && a.dragBounds.H > 2 {
-			ratio := float64(y-a.dragBounds.Y) / float64(a.dragBounds.H-1)
+			ratio := float64(y-a.dragBounds.Y) / float64(a.dragBounds.H)
 			if ratio < 0.15 {
 				ratio = 0.15
 			}
@@ -1673,7 +1673,13 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				return true
 			}
 		}
+		sidebarClick := a.sidebarRect.Contains(x, y)
 		matchedClick()
+		// Workspace and tab switches sync focus to their active pane.
+		// Keep keyboard navigation in the sidebar after a mouse selection.
+		if sidebarClick && a.sidebarOpen && a.modal == nil && a.formModal == nil {
+			a.focusSidebar()
+		}
 		return true
 	}
 
@@ -1695,11 +1701,16 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		}
 		return true
 	}
-	if matchedClick != nil {
-		matchedClick()
+	if a.sidebarRect.Contains(x, y) {
+		a.focusSidebar()
 		return true
 	}
 	return hadSel
+}
+
+func (a *App) focusSidebar() {
+	a.focus = FocusSidebar
+	a.syncTerminalFocus()
 }
 
 func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMask) {

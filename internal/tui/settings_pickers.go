@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -222,35 +223,76 @@ func (a *App) buildThinkingDisplayChoices(ag *core.AgentController) ([]pickerCho
 	return choices, selected
 }
 
-// --- Theme choices (shared by configPageTheme & openThemePickerModal) ---
+// Keep the default picker small without invalidating any saved theme.
+// Put an active community theme first, so it remains visible without a query.
+func themeCatalog(presets []config.ThemePreset, active string) ([]config.ThemePreset, int) {
+	primary := []string{"dodo", "dodo-paper", "auto", "terminal-default"}
+	out := make([]config.ThemePreset, 0, len(presets))
+	featured := func(p config.ThemePreset) bool { return slices.Contains(primary, p.Theme.Name) }
+	for _, p := range presets {
+		if !featured(p) && strings.EqualFold(active, p.Theme.Name) {
+			out = append(out, p)
+		}
+	}
+	for _, name := range primary {
+		for _, p := range presets {
+			if p.Theme.Name == name {
+				out = append(out, p)
+				break
+			}
+		}
+	}
+	for _, p := range presets {
+		if p.Custom && !featured(p) && !strings.EqualFold(p.Theme.Name, active) {
+			out = append(out, p)
+		}
+	}
+	count := len(out)
+	for _, p := range presets {
+		if !p.Custom && !featured(p) && !strings.EqualFold(p.Theme.Name, active) {
+			out = append(out, p)
+		}
+	}
+	return out, count
+}
+
+func (a *App) themeChoice(p config.ThemePreset, active string) pickerChoice {
+	name := p.Theme.Name
+	c := pickerChoice{id: "theme." + name, label: p.Label, detail: p.Description, badge: p.Tone(), badgeStyle: "muted", action: func() { a.SetTheme(name, true) }}
+	if !p.Custom {
+		switch name {
+		case "dodo":
+			c.label, c.detail = "Dodo Dark", "Graphite and amber"
+		case "dodo-paper":
+			c.label, c.detail = "Dodo Light", "Warm paper and terracotta"
+		case "auto":
+			c.label, c.detail = "Auto", fmt.Sprintf("Dark: %s / Light: %s", a.cfg.Theme.EffectiveDark(), a.cfg.Theme.EffectiveLight())
+		case "terminal-default":
+			c.label, c.detail = "Terminal Default", "Use terminal colors"
+		}
+	}
+	if p.Custom {
+		c.badge, c.badgeStyle = "custom · "+c.badge, "accent"
+	}
+	if strings.EqualFold(name, active) {
+		c.active = true
+		c.label = "* " + c.label
+		c.badge, c.badgeStyle = "active", "success"
+	}
+	return c
+}
 
 func (a *App) buildThemeChoices() ([]pickerChoice, int) {
-	presets := config.AllThemePresets(a.cfg.FilePath)
+	active := a.activeThemeName()
+	presets, _ := themeCatalog(config.AllThemePresets(a.cfg.FilePath), active)
 	choices := make([]pickerChoice, 0, len(presets))
 	selected := 0
-	for i, pr := range presets {
-		preset := pr
-		active := strings.EqualFold(a.cfg.Theme.Name, preset.Theme.Name)
-		if active {
+	for i, p := range presets {
+		c := a.themeChoice(p, active)
+		if c.active {
 			selected = i
 		}
-		lbl := preset.Label
-		badge := preset.Tone()
-		bStyle := "muted"
-		if active {
-			lbl = "* " + lbl
-			badge = "Active"
-			bStyle = "accent"
-		}
-		choices = append(choices, pickerChoice{
-			id:         "theme." + preset.Theme.Name,
-			label:      lbl,
-			detail:     preset.Description,
-			badge:      badge,
-			badgeStyle: bStyle,
-			active:     active,
-			action:     func() { a.SetTheme(preset.Theme.Name, true) },
-		})
+		choices = append(choices, c)
 	}
 	return choices, selected
 }

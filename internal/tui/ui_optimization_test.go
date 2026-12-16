@@ -628,7 +628,7 @@ func TestPaneAttentionRingsAndClearOnFocus(t *testing.T) {
 	app.SyncFocusWithActivePane()
 	app.Draw()
 
-	// 1. Permission attention on unfocused pane B -> AttentionPermission + pulsing badge, uniform border.
+	// 1. Permission attention on unfocused pane B -> AttentionPermission + status badge, unchanged shared border.
 	paneB.SetExternalAgent(&core.ExternalAgentStatus{
 		Agent:   "claude",
 		State:   "permission",
@@ -641,8 +641,8 @@ func TestPaneAttentionRingsAndClearOnFocus(t *testing.T) {
 		t.Fatalf("expected AttentionPermission for paneB, got %v", got)
 	}
 	_, leftSt, _ := scr.Get(paneB.Rect.X, paneB.Rect.Y+1)
-	if leftSt.GetForeground() != app.palette.Border {
-		t.Fatalf("expected uniform unfocused Border color on paneB, got fg=%v want=%v", leftSt.GetForeground(), app.palette.Border)
+	if leftSt.GetForeground() != app.palette.BorderFocus {
+		t.Fatalf("expected shared focus border color on paneB, got fg=%v want=%v", leftSt.GetForeground(), app.palette.BorderFocus)
 	}
 
 	// 2. Error attention on unfocused pane B -> AttentionError, uniform border.
@@ -656,8 +656,8 @@ func TestPaneAttentionRingsAndClearOnFocus(t *testing.T) {
 		t.Fatalf("expected AttentionError for paneB, got %v", got)
 	}
 	_, errLeftSt, _ := scr.Get(paneB.Rect.X, paneB.Rect.Y+1)
-	if errLeftSt.GetForeground() != app.palette.Border {
-		t.Fatalf("expected uniform unfocused Border color on error pane, got fg=%v want=%v", errLeftSt.GetForeground(), app.palette.Border)
+	if errLeftSt.GetForeground() != app.palette.BorderFocus {
+		t.Fatalf("expected shared focus border color on error pane, got fg=%v want=%v", errLeftSt.GetForeground(), app.palette.BorderFocus)
 	}
 
 	// 3. Running -> Completed transition while unfocused -> AttentionDone + tab/workspace badge, cleared on focus.
@@ -669,8 +669,8 @@ func TestPaneAttentionRingsAndClearOnFocus(t *testing.T) {
 		t.Fatalf("expected AttentionDone after background completion, got %v", got)
 	}
 	_, doneLeftSt, _ := scr.Get(paneB.Rect.X, paneB.Rect.Y+1)
-	if doneLeftSt.GetForeground() != app.palette.Border {
-		t.Fatalf("expected uniform unfocused Border color on unread-done pane, got fg=%v want=%v", doneLeftSt.GetForeground(), app.palette.Border)
+	if doneLeftSt.GetForeground() != app.palette.BorderFocus {
+		t.Fatalf("expected shared focus border color on unread-done pane, got fg=%v want=%v", doneLeftSt.GetForeground(), app.palette.BorderFocus)
 	}
 	statuses := app.mgr.WorkspaceStatuses()
 	if len(statuses) == 0 || !app.workspaceHasUnreadDone(statuses[0]) {

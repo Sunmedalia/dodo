@@ -13,6 +13,8 @@ import (
 )
 
 type ModalItem struct {
+	task       *taskRow
+	warning    bool
 	Label      string
 	AgentState string // optional semantic color for agent status badges
 	Detail     string
@@ -26,6 +28,8 @@ type ModalItem struct {
 // Modal is the single unified overlay widget powering Command Palette, Quick Open,
 // New Workspace/Worktree, Agent/Model/Theme pickers, and API Key setup.
 type Modal struct {
+	taskTable   *viewTable
+	list        viewList
 	Title       string
 	Placeholder string
 	Hint        string
@@ -71,6 +75,7 @@ type Modal struct {
 	bodyWrapped     []string
 	bodyViewH       int
 	visibleMatches  [][]int
+	defaultCount    int // Optional initial subset; filtering still searches all items.
 	textInput       TextInput
 	lastHiliteInit  bool
 	lastHiliteEmpty bool
@@ -132,6 +137,9 @@ func (m *Modal) refilter() {
 		} else {
 			m.Visible = m.Items
 		}
+		if m.defaultCount > 0 && len(m.Visible) > m.defaultCount {
+			m.Visible = m.Visible[:m.defaultCount]
+		}
 		m.visibleMatches = nil
 	} else {
 		type scoredItem struct {
@@ -142,6 +150,9 @@ func (m *Modal) refilter() {
 		query := prepareFuzzyQuery(q)
 		scored := make([]scoredItem, 0, min(128, len(m.Items)))
 		for _, it := range m.Items {
+			if !query.possible(it.Label, it.Detail, it.Badge, it.Value) {
+				continue
+			}
 			// Prefer fuzzy match directly against Label so highlights align cleanly;
 			// fall back to combined Label + Detail + Badge for multi-field queries.
 			if res := query.score(it.Label, m.IsFilePath); res.matched {
@@ -472,56 +483,10 @@ func (a *App) drawModal(screenW, screenH int) {
 			}
 			m.itemRect = core.Rect{X: inner.X + 1, Y: listY, W: itemW, H: rows}
 			m.firstItem = start
-			sep := a.wideDotSep()
-			for row := 0; row < rows; row++ {
-				idx := start + row
-				it := m.Visible[idx]
-				rowR := core.Rect{X: m.itemRect.X, Y: listY + row, W: m.itemRect.W, H: 1}
-				st := a.styles.Raised
-				if it.Active && idx != m.Selected {
-					st = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
-				}
-				if idx == m.Selected {
-					st = a.styles.Selection.Bold(true)
-					a.fill(rowR, st)
-				}
-				bw := 0
-				badge := a.cleanASCII(it.Badge)
-				if badge != "" {
-					bw = displayWidth(badge) + 2
-					badgeSt := st.Foreground(a.palette.Accent)
-					if it.Active || strings.EqualFold(it.Badge, "active") {
-						badgeSt = st.Foreground(a.palette.Success).Bold(true)
-					}
-					if it.AgentState != "" {
-						_, badgeSt = a.paneStatusBadge(it.AgentState, st)
-					}
-					if a.palette.NoColor {
-						badgeSt = st.Bold(true)
-					}
-					a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+badge+" ", badgeSt)
-				}
-				avail := max(4, rowR.W-bw-2)
-				lbl := a.cleanASCII(it.Label)
-				det := a.cleanASCII(it.Detail)
-				var hi []int
-				if idx < len(m.visibleMatches) {
-					hi = m.visibleMatches[idx]
-				}
-				hiSt := st.Foreground(a.palette.Accent).Bold(true)
-				if det != "" {
-					lw := a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
-					rem := avail - lw
-					if rem > 5 {
-						detailSt := st.Foreground(a.palette.Muted)
-						if idx == m.Selected {
-							detailSt = st
-						}
-						a.put(rowR.X+1+lw, rowR.Y, rem, a.fit(sep+det, rem), detailSt)
-					}
-				} else {
-					a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
-				}
+			if m.taskTable != nil {
+				a.drawTaskTable(m)
+			} else {
+				a.drawModalList(m)
 			}
 			if hasSB {
 				a.drawScrollbar(inner.X+inner.W-1, listY, listH, len(m.Visible), start, listH)
@@ -682,57 +647,7 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 	}
 	m.itemRect = core.Rect{X: inner.X, Y: listY, W: contentW, H: rows}
 	m.firstItem = start
-	sep := "  ·  "
-	if a.ascii {
-		sep = "  |  "
-	}
-	for row := 0; row < rows; row++ {
-		idx := start + row
-		it := m.Visible[idx]
-		rowR := core.Rect{X: m.itemRect.X, Y: listY + row, W: m.itemRect.W, H: 1}
-		st := a.styles.Raised
-		if idx == m.Selected {
-			st = a.styles.Selection.Bold(true)
-			a.fill(rowR, st)
-		}
-		bw := 0
-		badge := a.cleanASCII(it.Badge)
-		if badge != "" {
-			bw = displayWidth(badge) + 2
-			badgeSt := st.Foreground(a.palette.Accent)
-			if strings.EqualFold(it.Badge, "bypass") || strings.EqualFold(it.Badge, "danger") {
-				badgeSt = st.Foreground(a.palette.Warning).Bold(true)
-			}
-			if a.palette.NoColor {
-				badgeSt = st.Bold(true)
-			}
-			a.put(rowR.X+rowR.W-bw, rowR.Y, bw, " "+badge+" ", badgeSt)
-		}
-		avail := max(4, rowR.W-bw-2)
-		lbl := a.cleanASCII(it.Label)
-		det := a.cleanASCII(it.Detail)
-		lw := displayWidth(lbl)
-		var hi []int
-		if idx < len(m.visibleMatches) {
-			hi = m.visibleMatches[idx]
-		}
-		hiSt := st.Foreground(a.palette.Accent).Bold(true)
-		if det != "" && lw+displayWidth(sep)+4 < avail {
-			drawnW := a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
-			detailX := rowR.X + 1 + drawnW
-			detailAvail := avail - drawnW
-			detailSt := st.Foreground(a.palette.Muted)
-			if a.palette.NoColor {
-				detailSt = st.Dim(true)
-			}
-			if idx == m.Selected {
-				detailSt = st
-			}
-			a.put(detailX, rowR.Y, detailAvail, a.fit(sep+det, detailAvail), detailSt)
-		} else {
-			a.putHighlighted(rowR.X+1, rowR.Y, avail, lbl, hi, st, hiSt)
-		}
-	}
+	a.drawModalList(m)
 	if hasSB {
 		a.drawScrollbar(inner.X+inner.W-1, listY, listH, visibleCount, start, listH)
 	}
@@ -935,7 +850,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Git: Create Issue…", Detail: "Open a new GitHub issue in this repository (gh)", Badge: a.shortcutBadge("git.issue_create", ""), Action: func() { a.openCreateIssueModal(a.currentWorkspace()) }},
 		{Label: "Hide Pane", Detail: "Hide the focused pane but keep it running", Badge: a.shortcutBadge("pane.hide", ""), Action: a.hideActivePane},
 		{Label: "Restore Hidden Pane…", Detail: "Bring back a hidden pane of this tab", Action: a.openHiddenPanesModal},
-		{Label: "Close Pane", Detail: "Destroy the focused pane (stops its shell / agent)", Badge: a.shortcutBadge("pane.close", ""), Action: a.closeActivePane},
+		{Label: "Close Pane", warning: true, Detail: "Destroy the focused pane (stops its shell / agent)", Badge: a.shortcutBadge("pane.close", ""), Action: a.closeActivePane},
 		{Label: "Quick Open File", Detail: "Fuzzy open a file into Read-Only preview", Badge: a.shortcutBadge("app.quickOpen", ""), Action: func() {
 			a.openQuickOpenModal()
 		}},
@@ -953,7 +868,7 @@ func (a *App) openCommandPalette() {
 				a.openRenamePaneModal(p.ID)
 			}
 		}},
-		{Label: "Close Tab", Detail: "Close the current tab and all of its panes", Badge: a.shortcutBadge("tab.close", ""), Action: a.closeActiveTab},
+		{Label: "Close Tab", warning: true, Detail: "Close the current tab and all of its panes", Badge: a.shortcutBadge("tab.close", ""), Action: a.closeActiveTab},
 		{Label: "New Workspace", Detail: "Start an isolated workspace in a shared root or Git worktree", Badge: a.shortcutBadge("workspace.new", ""), Action: func() {
 			a.openNewWorkspaceModal()
 		}},
@@ -962,7 +877,7 @@ func (a *App) openCommandPalette() {
 				a.openRenameWorkspaceModal(ws.ID)
 			}
 		}},
-		{Label: "Close Workspace", Detail: "Close the current workspace and all of its tabs", Action: func() {
+		{Label: "Close Workspace", warning: true, Detail: "Close the current workspace and all of its tabs", Action: func() {
 			if ws := a.currentWorkspace(); ws != nil {
 				a.closeWorkspace(ws.ID)
 			}
@@ -1301,7 +1216,7 @@ func (a *App) openTabContextMenu(anchor core.Rect, wsID, tabID int) {
 	}
 	if a.mgr.CanCloseWorkspaceTab(wsID, tabID) {
 		items = append(items, ModalItem{
-			Label:  "Close Tab",
+			Label: "Close Tab", warning: true,
 			Detail: "Close this tab (prompts only if running)",
 			Action: func() { a.closeWorkspaceTab(wsID, tabID) },
 		})
@@ -1332,7 +1247,7 @@ func (a *App) openWorkspaceContextMenu(anchor core.Rect, wsID int) {
 			},
 		},
 		{
-			Label:  "Close Workspace",
+			Label: "Close Workspace", warning: true,
 			Detail: "Close this workspace and its tabs",
 			Action: func() { a.closeWorkspace(wsID) },
 		},
@@ -1377,7 +1292,7 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 	})
 	if a.mgr.CanClosePane(paneID) {
 		items = append(items, ModalItem{
-			Label:  "Close Pane",
+			Label: "Close Pane", warning: true,
 			Detail: "Close this pane (prompts only if running)",
 			Action: func() { a.closePane(paneID) },
 		})
@@ -1897,53 +1812,33 @@ func (a *App) openAPIKeyModal() {
 }
 
 func (a *App) openThemePickerModal() {
-	presets := config.AllThemePresets(a.cfg.FilePath)
+	active := a.activeThemeName()
+	presets, count := themeCatalog(config.AllThemePresets(a.cfg.FilePath), active)
 	committed := false
-	activeName := a.activeThemeName()
 	selected := 0
-
 	byKey := make(map[string]config.ThemePreset, len(presets))
 	items := make([]ModalItem, 0, len(presets))
-	for _, pr := range presets {
-		preset := pr
-		name := preset.Theme.Name
-		byKey[strings.ToLower(name)] = preset
-
-		isActive := strings.EqualFold(name, activeName)
-		lbl := preset.Label
-		badge := preset.Tone()
-		if preset.Custom {
-			badge = "custom · " + badge
+	for i, p := range presets {
+		name := p.Theme.Name
+		byKey[strings.ToLower(name)] = p
+		c := a.themeChoice(p, active)
+		if c.active {
+			selected = i
 		}
-		detail := preset.Description
-		if strings.EqualFold(name, "auto") {
-			detail = fmt.Sprintf("Auto · dark: %s / light: %s", a.cfg.Theme.EffectiveDark(), a.cfg.Theme.EffectiveLight())
-		}
-		if isActive {
-			selected = len(items)
-			lbl = "* " + lbl
-			badge = "active"
-		}
-		items = append(items, ModalItem{
-			Label:  lbl,
-			Detail: detail,
-			Badge:  badge,
-			Value:  name,
-			Active: isActive,
-			Action: func() {
-				committed = true
-				a.SetTheme(name, true)
-			},
-		})
+		item := c.toModalItem()
+		item.Active, item.Value = c.active, name
+		item.Action = func() { committed = true; c.action() }
+		items = append(items, item)
 	}
 	a.openModal(&Modal{
-		Title:       "Switch Theme",
-		Placeholder: "Filter themes…",
-		Hint:        "↑/↓ live preview · * active · Enter save · Esc restore",
-		Filterable:  true,
-		mouseSelect: true,
-		Selected:    selected,
-		Items:       items,
+		Title:        "Switch Theme",
+		Placeholder:  "Search all themes…",
+		defaultCount: count,
+		Hint:         "↑/↓ live preview · * active · Enter save · Esc restore",
+		Filterable:   true,
+		mouseSelect:  true,
+		Selected:     selected,
+		Items:        items,
 		OnHighlight: func(it ModalItem, idx int) {
 			if idx < 0 || it.Value == "" {
 				a.restoreThemePreview()

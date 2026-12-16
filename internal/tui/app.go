@@ -2982,10 +2982,14 @@ func (a *App) drawCanvas() {
 			a.drawInboxPane(ws, p, r, focused)
 		}
 	}
-	if a.activeTiledFrame.W > 0 {
-		a.drawFocusedPaneCorners(a.activeTiledFrame)
-		a.activeTiledFrame = core.Rect{}
-	} else if a.sidebarRect.W > 0 && a.focus == FocusSidebar && a.modal == nil && a.formModal == nil {
-		a.drawFocusedPaneCorners(a.sidebarRect)
+	// A resize guide replaces all focus corners, including those away from
+	// the moving seam. Restore the outline on the first frame after release.
+	if (a.dragSidebar || a.dragDivider != nil) && a.dragVisibleForDraw(a.dragClientID) {
+		a.drawResizeGuide()
+	} else if a.activeTiledFrame.W > 0 {
+		a.drawFocusOutline(a.activeTiledFrame)
+	} else if a.sidebarRect.W > 0 && a.focus == FocusSidebar && a.modal == nil && a.formModal == nil && !a.hasVisibleFloatingPopup() {
+		a.drawFocusOutline(a.sidebarRect)
 	}
+	a.activeTiledFrame = core.Rect{}
 }
