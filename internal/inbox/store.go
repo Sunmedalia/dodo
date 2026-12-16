@@ -1342,7 +1342,7 @@ func (s *Store) loadLocked() error {
 		}
 	}
 	if len(loaded) > s.maxMsgs {
-		loaded = loaded[len(loaded)-s.maxMsgs:]
+		loaded = trimRetention(loaded, s.maxMsgs)
 	}
 	s.msgs = loaded
 	if maxID > s.nextID {

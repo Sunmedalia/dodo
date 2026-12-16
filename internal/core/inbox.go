@@ -179,11 +179,13 @@ func (m *WorkspaceManager) ackInboxErr(reader string, upToID uint64, ids []uint6
 	if m == nil || m.inbox == nil {
 		return 0, fmt.Errorf("shared inbox is unavailable")
 	}
-	n, err := m.inbox.Ack(reader, upToID, ids)
+	var changed []uint64
+	n, err := m.inbox.SetRead(inbox.ReadChange{Reader: reader, UpTo: upToID, IDs: ids, Changed: &changed})
 	if err != nil {
 		return 0, err
 	}
 	if n > 0 {
+		m.publishAckEvents(reader, changed)
 		m.emitChange()
 	}
 	return n, nil
@@ -648,21 +650,37 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		inferredFromPane := false
 		unnamedPane := false
 		var senderPaneUID, senderPaneRef string
-		if reader == "" && strings.TrimSpace(req.SenderPane) != "" {
+		if strings.TrimSpace(req.SenderPane) != "" {
 			m.mu.RLock()
 			if senderWS, sender, e := m.resolveTargetLocked(req.SenderPane); e == nil && sender != nil {
-				inferredFromPane = true
-				senderPaneUID = sender.UID
+				uid := sender.UID
+				ref := ""
 				if senderWS != nil {
-					senderPaneRef = sender.ScopeRef(senderWS.ID)
+					ref = sender.ScopeRef(senderWS.ID)
 				}
-				if named := inboxPaneRecipientName(sender); named != "" {
-					reader = named
-				} else {
-					unnamedPane = true
-					reader = inboxPaneName(sender)
-					if reader == "" {
-						reader = senderPaneUID
+				named := inboxPaneRecipientName(sender)
+				if reader == "" {
+					inferredFromPane = true
+					senderPaneUID = uid
+					senderPaneRef = ref
+					if named != "" {
+						reader = named
+					} else {
+						unnamedPane = true
+						reader = inboxPaneName(sender)
+						if reader == "" {
+							reader = senderPaneUID
+						}
+					}
+				} else if named == "" {
+					// Inside an unnamed pane running a harness (e.g. "claude"),
+					// passing `--reader claude` explicitly must also ack the
+					// pane-addressed mail that B6 exposed to `--to claude`.
+					rn := inbox.NormalizeRecipient(reader)
+					if rn != "" && (rn == inboxPaneName(sender) || (ref != "" && rn == inbox.NormalizeRecipient(ref))) {
+						unnamedPane = true
+						senderPaneUID = uid
+						senderPaneRef = ref
 					}
 				}
 			}
@@ -978,6 +996,16 @@ func (m *WorkspaceManager) sweepDeadPaneInbox() int {
 	return n
 }
 
+// agentSupportsInboxInjection reports whether agentName's Dodo hook/extension
+// consumes `additionalContext` at turn start (including Pi's managed JS
+// extension, which invokes `dodo hook emit --agent pi --json`).
+func agentSupportsInboxInjection(agentName string) bool {
+	if supportsHookContextInjection(agentName) {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(agentName), "pi")
+}
+
 // inboxDeliveryWarning explains when a stored message is unlikely to reach its
 // recipient automatically: Dodo only injects mail at turn start through agent
 // hooks, so a recipient without hooks must poll `dodo inbox unread` itself.
@@ -989,28 +1017,40 @@ func (m *WorkspaceManager) inboxDeliveryWarning(msg inbox.Message) string {
 	if to == "human" || to == "cli" || to == "external" {
 		return ""
 	}
-	hooked := func(p *Pane) (bool, string) {
-		if p.Kind == PaneAgent {
+	type candidate struct {
+		paneID   int
+		kind     PaneKind
+		extAgent string
+	}
+	checkCandidate := func(c candidate) (bool, string) {
+		if c.kind == PaneAgent {
 			return true, ""
 		}
-		ext := p.ExternalAgentStatus()
-		if ext == nil || strings.TrimSpace(ext.Agent) == "" {
+		if c.extAgent == "" {
 			return false, "no agent hook has reported from this pane"
 		}
-		if !supportsHookContextInjection(ext.Agent) {
-			return false, fmt.Sprintf("agent %q does not support hook context injection", ext.Agent)
+		if m.paneExternalAgentStale(c.paneID, c.extAgent) {
+			return false, fmt.Sprintf("agent %q hook state is stale (no longer running in this pane)", c.extAgent)
+		}
+		if !agentSupportsInboxInjection(c.extAgent) {
+			return false, fmt.Sprintf("agent %q does not support hook context injection", c.extAgent)
 		}
 		return true, ""
 	}
 	const poll = "; the recipient must run `dodo inbox unread` to see it"
-	m.mu.RLock()
-	defer m.mu.RUnlock()
 	if inbox.IsPaneAddress(to) {
+		m.mu.RLock()
 		_, p, err := m.resolveTargetLocked(to)
 		if err != nil || p == nil {
+			m.mu.RUnlock()
 			return "recipient pane not found; message will not be delivered"
 		}
-		if ok, why := hooked(p); !ok {
+		c := candidate{paneID: p.ID, kind: p.Kind}
+		if ext := p.ExternalAgentStatus(); ext != nil {
+			c.extAgent = strings.TrimSpace(ext.Agent)
+		}
+		m.mu.RUnlock()
+		if ok, why := checkCandidate(c); !ok {
 			return "stored but not auto-deliverable: " + why + poll
 		}
 		return ""
@@ -1018,23 +1058,31 @@ func (m *WorkspaceManager) inboxDeliveryWarning(msg inbox.Message) string {
 	if strings.Contains(to, ":") {
 		return ""
 	}
-	found := false
-	why := ""
+	var cands []candidate
+	m.mu.RLock()
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
 			if p == nil || !paneAnswersTo(p, to) {
 				continue
 			}
-			found = true
-			ok, reason := hooked(p)
-			if ok {
-				return ""
+			c := candidate{paneID: p.ID, kind: p.Kind}
+			if ext := p.ExternalAgentStatus(); ext != nil {
+				c.extAgent = strings.TrimSpace(ext.Agent)
 			}
-			why = reason
+			cands = append(cands, c)
 		}
 	}
-	if !found {
+	m.mu.RUnlock()
+	if len(cands) == 0 {
 		return fmt.Sprintf("no live pane identifies as @%s%s", to, poll)
+	}
+	why := ""
+	for _, c := range cands {
+		ok, reason := checkCandidate(c)
+		if ok {
+			return ""
+		}
+		why = reason
 	}
 	return "stored but not auto-deliverable: " + why + poll
 }

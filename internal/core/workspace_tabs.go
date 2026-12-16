@@ -3,6 +3,8 @@ package core
 import (
 	"fmt"
 	"strings"
+
+	"dodo/internal/daemon"
 )
 
 // PaneStatus summarizes one pane inside a workspace tab for sidebar and tab UI.
@@ -643,6 +645,14 @@ func (m *WorkspaceManager) CloseWorkspaceTab(workspaceID, tabID int) error {
 	}
 	m.mu.Unlock()
 	for _, p := range panes {
+		if p != nil {
+			m.publishEvent(daemon.MuxEvent{
+				Type:        "pane.closed",
+				WorkspaceID: workspaceID,
+				TabID:       tabID,
+				PaneID:      p.ID,
+			})
+		}
 		go closePaneResources(p)
 	}
 	m.emitChange()

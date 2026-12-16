@@ -32,13 +32,7 @@ func applyInspectTasks(workspaces []*daemon.MuxWorkspaceInfo, tasks []paneInspec
 		p := &ws.Panes[task.paneIdx]
 		// Apply the same staleness rule as `mux wait --external-agent-ready`
 		// so `ls` never reports a leftover hook state the waiter would ignore.
-		if p.ExternalAgent != "" && (task.shellIdle || externalAgentStaleFromInspection(p.ExternalAgent, insp, task.detStatus)) {
-			p.ExternalAgentStale = true
-			if p.ExternalAgentState == "running" && !p.Blocked {
-				idle := task.shellIdle
-				p.Idle = &idle
-			}
-		}
+		applyExternalAgentStaleness(p, task.shellIdle, insp, task.detStatus)
 		p.Foreground = insp.Foreground
 		if insp.Agent != "" {
 			running := task.detStatus != nil && task.detStatus.Agent == insp.Agent && task.detStatus.Running
@@ -518,6 +512,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	var lastExitCode *int
 	var agentCap *daemon.MuxAgentCapture
 	detStatus := p.DetectedAgentStatus()
+	shellIdle := paneShellIdle(p)
 
 	captureInbox := false
 	switch p.Kind {
@@ -596,6 +591,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	inspectedLive := false
 	if metaSnap != nil {
 		insp := terminal.InspectSnapshot(*metaSnap)
+		applyExternalAgentStaleness(&info, shellIdle, insp, detStatus)
 		fg = insp.Foreground
 		if insp.ShellPID > 0 || insp.ForegroundPGID > 0 || insp.Agent != "" {
 			inspectedLive = true
@@ -615,7 +611,7 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 			fg = detStatus.Foreground
 		}
 	}
-	if inspectedLive || detAgent != nil {
+	if inspectedLive || detAgent != nil || info.ExternalAgentStale {
 		info.Foreground = fg
 		info.DetectedAgent = detAgent
 		info.State = computeUnifiedPaneState(info)
@@ -781,4 +777,28 @@ func paneShellIdle(p *Pane) bool {
 		return false
 	}
 	return t.IsExited() || t.Session.IsShellIdle()
+}
+
+// applyExternalAgentStaleness marks cached hook state stale when contradicted
+// by live terminal state, clearing hook-sourced permission blocks so unified
+// State does not stay stuck in "blocked".
+func applyExternalAgentStaleness(p *daemon.MuxPaneInfo, shellIdle bool, insp terminal.Inspection, detStatus *DetectedTerminalAgent) {
+	if p == nil || p.ExternalAgent == "" {
+		return
+	}
+	if !shellIdle && !externalAgentStaleFromInspection(p.ExternalAgent, insp, detStatus) {
+		return
+	}
+	p.ExternalAgentStale = true
+	if p.BlockSource == "hook" {
+		p.Blocked = false
+		p.BlockSource = ""
+		p.BlockKind = ""
+		p.BlockSummary = ""
+		p.PendingPermissions = 0
+	}
+	if (p.ExternalAgentState == "running" || p.ExternalAgentState == "permission") && !p.Blocked {
+		idle := !p.Exited && shellIdle
+		p.Idle = &idle
+	}
 }

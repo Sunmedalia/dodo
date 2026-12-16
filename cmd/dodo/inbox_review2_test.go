@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"dodo/internal/daemon"
+	"dodo/internal/inbox"
 )
 
 // R3 (CLI side): ack events now carry the sender, so --from filters match.
@@ -143,5 +144,35 @@ func TestReview2_KillTabTermTarget(t *testing.T) {
 	}
 	if a, b := <-calls, <-calls; a != "capture:w1:term" || b != "kill:w1:t3" {
 		t.Fatalf("want capture:w1:term then kill:w1:t3, got %q, %q", a, b)
+	}
+}
+
+// Review3 #4b: text `inbox list --to claude` inside a pane marks unread pane-addressed mail with `*`.
+func TestReview3_ListTextMarksUnreadPaneMail(t *testing.T) {
+	t.Setenv("DODO_PANE_UID", "pn_self1")
+	sock := fakeDaemon(t, func(c net.Conn, h daemon.HelloRequest) {
+		res, _ := json.Marshal(daemon.MuxInboxResponse{
+			OK:    true,
+			Total: 1,
+			Messages: []inbox.Message{{
+				ID:           1,
+				Code:         "msg_1111aaaa",
+				Timestamp:    time.Now().UTC(),
+				From:         "codex",
+				To:           "pn_self1",
+				RecipientRef: "w1:t1:p2",
+				Kind:         "message",
+				Title:        "pane mail",
+			}},
+		})
+		_ = daemon.WriteJSONFrame(c, daemon.FrameWelcome, daemon.WelcomeResponse{OK: true, ProtocolVersion: daemon.ProtocolVersion, ControlResult: res})
+	})
+	var out bytes.Buffer
+	code, err := runInboxCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"list", "--to", "claude"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("list: code=%d err=%v", code, err)
+	}
+	if !strings.HasPrefix(out.String(), "* ") {
+		t.Fatalf("want unread `*` marker for pane-addressed mail, got:\n%s", out.String())
 	}
 }

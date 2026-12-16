@@ -2,12 +2,14 @@ package core
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
+	"dodo/internal/terminal"
 )
 
 func review2Mgr(t *testing.T) *WorkspaceManager {
@@ -145,5 +147,135 @@ func TestReview2_DeliveredRecipientForUnnamedPane(t *testing.T) {
 		if ev.InboxRecipient != inbox.NormalizeRecipient(p.UID) && ev.InboxRecipient != ref {
 			t.Errorf("regression: delivered recipient=%q, not the pane key", ev.InboxRecipient)
 		}
+	}
+}
+
+// Review3 #1: Pi extension injects context via --json; sending to pi-1/pi must not warn.
+func TestReview3_PiHookNoSpuriousWarning(t *testing.T) {
+	m := review2Mgr(t)
+	p := m.FocusKind(PaneTerminal)
+	m.RenamePane(p.ID, "pi-1")
+	ref := m.PaneRefByID(p.ID)
+	if _, err := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "SessionStart"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []string{"pi-1", "pi", ref} {
+		r, err := m.muxInbox(daemon.MuxInboxRequest{Action: "send", From: "human", To: to, Body: "hi pi"})
+		if err != nil {
+			t.Fatalf("send to %s: %v", to, err)
+		}
+		if r.Warning != "" {
+			t.Errorf("send to %s warned %q, want empty", to, r.Warning)
+		}
+	}
+	// Stale external agent (shell exited / different foreground) must still warn.
+	p.SetDetectedAgent(&DetectedTerminalAgent{Foreground: "make"})
+	r, err := m.muxInbox(daemon.MuxInboxRequest{Action: "send", From: "human", To: "pi-1", Body: "after exit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Warning, "stale") {
+		t.Errorf("want stale-hook warning when foreground is make, got %q", r.Warning)
+	}
+}
+
+// Review3 #2: CloseWorkspaceTab (kill-tab) emits pane.closed and expires mail to closed tab panes.
+func TestReview3_CloseWorkspaceTabExpiresPaneMail(t *testing.T) {
+	m := review2Mgr(t)
+	m.FocusKind(PaneTerminal)
+	ws := m.ActiveWorkspace()
+	m.NewWorkspaceTab()
+	tab := ws.WorkspaceTab
+	p := ws.ActivePane()
+	if tab == nil || p == nil {
+		t.Fatal("NewWorkspaceTab created no tab/pane")
+	}
+	ref := m.PaneRefByID(p.ID)
+	sent, err := m.muxInbox(daemon.MuxInboxRequest{Action: "send", From: "human", To: ref, Body: "tab mail"})
+	if err != nil || sent.Message == nil {
+		t.Fatalf("send: %v", err)
+	}
+	if err := m.CloseWorkspaceTab(ws.ID, tab.ID); err != nil {
+		t.Fatalf("CloseWorkspaceTab: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got, ok := m.GetInbox(sent.Message.ID); ok && got.Expired {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("mail to pane in killed tab was not expired")
+}
+
+// Review3 #3: stale permission hook must clear hook-sourced Blocked so State is not stuck in "blocked".
+func TestReview3_StalePermissionHookClearsBlockedState(t *testing.T) {
+	busy := false
+	info := daemon.MuxPaneInfo{
+		Kind:               string(PaneTerminal),
+		ExternalAgent:      "claude",
+		ExternalAgentState: "permission",
+		Blocked:            true,
+		BlockSource:        "hook",
+		BlockKind:          "permission",
+		BlockSummary:       "claude waiting for approval",
+		PendingPermissions: 1,
+		Idle:               &busy,
+	}
+	applyExternalAgentStaleness(&info, true, terminal.Inspection{}, nil)
+	info.State = computeUnifiedPaneState(info)
+	if !info.ExternalAgentStale {
+		t.Fatal("want ExternalAgentStale=true")
+	}
+	if info.Blocked || info.PendingPermissions != 0 {
+		t.Fatalf("want hook block cleared, got blocked=%v pending=%d", info.Blocked, info.PendingPermissions)
+	}
+	if info.State != "idle" {
+		t.Fatalf("want state=idle after stale permission clears, got %q", info.State)
+	}
+}
+
+// Review3 #4: explicit --reader <harness> inside an unnamed pane acks pane-addressed mail shown by B6.
+func TestReview3_AckWithExplicitReaderInUnnamedPane(t *testing.T) {
+	m := review2Mgr(t)
+	p := m.FocusKind(PaneTerminal)
+	ref := m.PaneRefByID(p.ID)
+	if _, err := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "claude", Target: ref, Event: "SessionStart"}); err != nil {
+		t.Fatal(err)
+	}
+	sent, err := m.muxInbox(daemon.MuxInboxRequest{Action: "send", From: "codex", To: ref, Body: "for unnamed pane"})
+	if err != nil || sent.Message == nil {
+		t.Fatalf("send: %v", err)
+	}
+	listed, err := m.muxInbox(daemon.MuxInboxRequest{Action: "list", Target: ref, To: "claude", DirectOnly: true, UnreadOnly: true})
+	if err != nil || listed.Total != 1 {
+		t.Fatalf("precondition B6 list failed: %+v %v", listed, err)
+	}
+	acked, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", SenderPane: p.UID, Reader: "claude", IDs: []uint64{sent.Message.ID}})
+	if err != nil || acked.Affected != 1 {
+		t.Fatalf("ack --reader claude inside unnamed pane failed: %+v %v", acked, err)
+	}
+	after, err := m.muxInbox(daemon.MuxInboxRequest{Action: "list", Target: ref, To: "claude", DirectOnly: true, UnreadOnly: true})
+	if err != nil || after.Total != 0 {
+		t.Fatalf("pane mail still unread after ack: %+v %v", after, err)
+	}
+}
+
+// Review3 #6: programmatic AckInbox (used by TUI) also emits inbox.acked.
+func TestReview3_AckInboxEmitsAckedEvent(t *testing.T) {
+	m := review2Mgr(t)
+	m.FocusKind(PaneTerminal)
+	sent, err := m.muxInbox(daemon.MuxInboxRequest{Action: "send", From: "claude", To: "human", Body: "for operator"})
+	if err != nil || sent.Message == nil {
+		t.Fatal(err)
+	}
+	ch, cancel := m.events.Subscribe(0, 64)
+	defer cancel()
+	if n := m.AckInbox("human", 0, []uint64{sent.Message.ID}); n != 1 {
+		t.Fatalf("AckInbox affected=%d want 1", n)
+	}
+	evs := review2Drain(ch, "inbox.acked")
+	if len(evs) != 1 || evs[0].InboxID != sent.Message.DisplayID() {
+		t.Fatalf("want 1 inbox.acked event for %s, got %+v", sent.Message.DisplayID(), evs)
 	}
 }

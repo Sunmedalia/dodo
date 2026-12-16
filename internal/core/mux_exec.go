@@ -795,16 +795,16 @@ func (m *WorkspaceManager) paneExternalAgentStale(paneID int, extAgent string) b
 		m.mu.RUnlock()
 		return false
 	}
+	det := p.DetectedAgentStatus()
 	t := p.ActiveTerminal()
 	if t == nil || t.Session == nil {
 		m.mu.RUnlock()
-		return false
+		return externalAgentStaleFromInspection(extAgent, terminal.Inspection{}, det)
 	}
 	if t.IsExited() || t.Session.IsShellIdle() {
 		m.mu.RUnlock()
 		return true
 	}
-	det := p.DetectedAgentStatus()
 	t.VTMu.Lock()
 	snap := t.Session.SnapshotMetadata("")
 	t.VTMu.Unlock()

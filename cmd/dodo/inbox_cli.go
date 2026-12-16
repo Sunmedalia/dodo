@@ -522,10 +522,28 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly, defa
 	if resp.Truncated && resp.Total > len(resp.Messages) {
 		fmt.Fprintf(env.Stdout, "(showing %d of %d messages; use --limit to see more)\n", len(resp.Messages), resp.Total)
 	}
+	paneAliases := []string{
+		inbox.NormalizeRecipient(g.Target),
+		inbox.NormalizeRecipient(os.Getenv("DODO_PANE_UID")),
+		inbox.NormalizeRecipient(os.Getenv("DODO_PANE_REF")),
+	}
+	matchesSelfPane := func(m inbox.Message) bool {
+		if !inbox.IsPaneAddress(m.To) || m.RecipientName != "" {
+			return false
+		}
+		for _, a := range paneAliases {
+			if a != "" && m.IsDirectTo(a) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, m := range resp.Messages {
 		m.Sanitize()
 		mark := " "
 		if (inbox.NormalizeRecipient(checkReader) == "human" || m.MatchesRecipient(checkReader)) && !m.IsReadBy(checkReader) {
+			mark = "*"
+		} else if matchesSelfPane(m) && !m.IsReadBy(m.To) {
 			mark = "*"
 		}
 		route := m.From
@@ -1403,7 +1421,11 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		if ev.Type != "inbox.message" {
 			label := strings.TrimPrefix(ev.Type, "inbox.")
-			fmt.Fprintf(env.Stdout, "%s  %s %s by %s  %s\n", time.UnixMilli(ev.TimestampMs).UTC().Format(time.RFC3339), label, msg.Code, msg.RecipientName, msg.Title)
+			if msg.Code != "" {
+				fmt.Fprintf(env.Stdout, "%s  %s %s by %s  %s\n", time.UnixMilli(ev.TimestampMs).UTC().Format(time.RFC3339), label, msg.Code, msg.RecipientName, msg.Title)
+			} else {
+				fmt.Fprintf(env.Stdout, "%s  %s by %s  %s\n", time.UnixMilli(ev.TimestampMs).UTC().Format(time.RFC3339), label, msg.RecipientName, msg.Title)
+			}
 			if *once {
 				return errStopWatch
 			}
@@ -1450,7 +1472,7 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if errors.Is(err, errStopWatch) {
 		return 0, nil
 	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		// Real --timeout expiry (Subscribe returns nil or DeadlineExceeded).
 		if matchedAny {
 			return 0, nil
