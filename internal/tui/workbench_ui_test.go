@@ -190,23 +190,20 @@ func TestPaneToolbarNarrowZoomAndRestore(t *testing.T) {
 		a.HandleEvent(tcell.NewEventMouse(x, r.Y, tcell.ButtonNone, tcell.ModNone))
 		a.Draw()
 	}
-	mx := r.X + r.W - 7
+	mx := r.X + r.W - 2*paneButtonWidth
 	if ch, _, _ := scr.Get(mx, r.Y); ch != "□" {
 		t.Fatal(screenText(scr))
 	}
-	click(mx + 2)
-	if a.modal != nil || a.mgr.ActiveWorkspace().ZoomedPaneID != 0 {
-		t.Fatal("gap triggered a control")
-	}
-	click(mx)
+	// The right padding next to Close belongs to Zoom.
+	click(mx + 1)
 	if a.modal != nil || a.mgr.ActiveWorkspace().ZoomedPaneID != term.ID {
 		t.Fatal("direct zoom failed")
 	}
 	r = term.Rect
-	if glyph, st, _ := scr.Get(r.X+r.W-7, r.Y); glyph != "❐" || st != a.styles.AccentPill {
+	if glyph, st, _ := scr.Get(r.X+r.W-2*paneButtonWidth, r.Y); glyph != "❐" || st != a.styles.AccentPill {
 		t.Fatal(screenText(scr))
 	}
-	click(r.X + r.W - 7)
+	click(r.X + r.W - 2*paneButtonWidth)
 	if a.mgr.ActiveWorkspace().ZoomedPaneID != 0 {
 		t.Fatal("direct restore failed")
 	}
@@ -214,10 +211,10 @@ func TestPaneToolbarNarrowZoomAndRestore(t *testing.T) {
 	a.ascii = true
 	a.Draw()
 	r = term.Rect
-	if glyph, _, _ := scr.Get(r.X+r.W-7, r.Y); glyph != "R" {
+	if glyph, _, _ := scr.Get(r.X+r.W-2*paneButtonWidth, r.Y); glyph != "R" {
 		t.Fatal(screenText(scr))
 	}
-	click(r.X + r.W - 7)
+	click(r.X + r.W - 2*paneButtonWidth)
 	if a.zen || a.mgr.ActiveWorkspace().ZoomedPaneID != 0 {
 		t.Fatal("restore should exit Zen without engaging fullscreen")
 	}

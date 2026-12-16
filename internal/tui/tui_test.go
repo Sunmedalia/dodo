@@ -1708,8 +1708,8 @@ func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 	}
 
 	uniBorder := readTopBorder()
-	if !strings.Contains(uniBorder, " ◫  ⊟  □   × ") {
-		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟  □   × ", uniBorder)
+	if !strings.Contains(uniBorder, " ◫  ⊟  □  × ") {
+		t.Fatalf("expected grouped %q controls in pane border, got %q", " ◫  ⊟  □  × ", uniBorder)
 	}
 
 	t.Logf("unicode header: %q", uniBorder)
@@ -1746,8 +1746,8 @@ func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 	app.ascii = true
 	app.Draw()
 	asciiBorder := readTopBorder()
-	if !strings.Contains(asciiBorder, " |  =  Z   x ") {
-		t.Fatalf("expected ASCII %q controls in pane border, got %q", " |  =  Z   x ", asciiBorder)
+	if !strings.Contains(asciiBorder, " |  =  Z  x ") {
+		t.Fatalf("expected ASCII %q controls in pane border, got %q", " |  =  Z  x ", asciiBorder)
 	}
 	t.Logf("ascii header:   %q", asciiBorder)
 }
@@ -1782,7 +1782,7 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	}
 
 	// 1. Even on a single-pane tab, both fullscreen (□) and close (×) buttons are rendered.
-	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  □   × ") {
+	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  □  × ") {
 		t.Fatalf("expected fullscreen and close controls on single-pane header, got %q", b)
 	}
 

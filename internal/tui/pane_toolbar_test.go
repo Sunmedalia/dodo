@@ -14,17 +14,17 @@ func TestPaneToolbarResponsiveTargets(t *testing.T) {
 	id := a.currentPane().ID
 	for _, ascii := range []bool{false, true} {
 		a.ascii = ascii
-		for _, w := range []int{8, 14, 16, 17, 25, 26, 40, 60, 80, 120, 160} {
+		for _, w := range []int{8, 14, 15, 16, 17, 24, 25, 26, 40, 60, 80, 120, 160} {
 			r := core.Rect{X: 2, Y: 3, W: w, H: 15}
 			a.clicks = nil
 			s.Clear()
 			bar := a.layoutPaneToolbar(r, id, "", true, true)
 			a.drawPaneToolbar(r, id, bar)
 			want := 1
-			if w >= 17 {
+			if w >= 16 {
 				want++
 			}
-			if w >= 26 {
+			if w >= 25 {
 				want += 2
 			}
 			if len(a.clicks) != want {
@@ -38,12 +38,12 @@ func TestPaneToolbarResponsiveTargets(t *testing.T) {
 				if c.rect.W != 3 || c.rect.X < r.X || c.rect.X+3 > r.X+w-1 {
 					t.Fatal(c.rect)
 				}
-				if i > 0 && c.rect.X < a.clicks[i-1].rect.X+3 {
-					t.Fatal("overlapping buttons")
+				if i > 0 && c.rect.X != a.clicks[i-1].rect.X+paneButtonWidth {
+					t.Fatalf("width %d: uneven button spacing: %q", w, line)
 				}
 			}
 			last := a.clicks[want-1].rect
-			if last.X != r.X+w-4 || want > 1 && last.X-a.clicks[want-2].rect.X != 4 {
+			if last.X != r.X+w-4 {
 				t.Fatalf("close target misplaced: %q", line)
 			}
 			if got := a.layoutPaneToolbar(r, id, "", false, true); got.width != 3 || got.zoom || got.split {
@@ -57,7 +57,7 @@ func TestPaneToolbarSplitAnchorSurvivesBadgeGrowth(t *testing.T) {
 	a, s, _, _ := newTestApp(t, 120, 32)
 	p := a.currentPane()
 	r := p.Rect
-	x := r.X + r.W - 13
+	x := r.X + r.W - 4*paneButtonWidth
 	a.HandleEvent(tcell.NewEventMouse(x, r.Y, tcell.Button1, tcell.ModNone))
 	a.HandleEvent(tcell.NewEventMouse(x, r.Y, tcell.ButtonNone, tcell.ModNone))
 	if a.modal == nil || a.modal.Anchor == nil || !a.modal.Anchor.Contains(x, r.Y) {

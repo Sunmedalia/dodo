@@ -55,17 +55,14 @@ func (a *App) layoutPaneToolbar(r core.Rect, id int, badge string, active, closa
 	if !bar.active {
 		return bar
 	}
-	gap := 0
-	if bar.close {
-		gap = 1
-	}
-	available := r.W - bar.width - gap
+	// Each button already includes one cell of padding on both sides.
+	available := r.W - bar.width
 	if available < 13 {
 		return bar
 	}
 	bar.zoom = true
 	bar.restore = a.zen || a.curView.ZoomedPaneID == id
-	bar.width += gap + paneButtonWidth
+	bar.width += paneButtonWidth
 	if available >= 13+3*paneButtonWidth {
 		status := 0
 		if badge != "" {
@@ -113,9 +110,9 @@ func (a *App) drawPaneToolbar(r core.Rect, id int, bar buttonGroup) {
 				a.toggleZoom()
 			}
 		})
+		x += paneButtonWidth
 	}
 	if bar.close {
-		x = r.X + r.W - 1 - paneButtonWidth
 		a.drawIconButton(x, r.Y, a.closeButton(bar.active, a.styles.Surface), func(core.Rect) { a.closePane(id) })
 	}
 }
