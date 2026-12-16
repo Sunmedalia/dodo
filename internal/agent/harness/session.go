@@ -339,6 +339,35 @@ func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
 	return node, nil
 }
 
+// IsOmittedImagePlaceholder reports whether text is the session-log placeholder
+// written by sanitizeMessageForDisk when omitting raw base64 image payloads.
+func IsOmittedImagePlaceholder(text string) bool {
+	t := strings.TrimSpace(text)
+	return strings.HasPrefix(t, "[Attached image (") && strings.HasSuffix(t, ") omitted from session log]")
+}
+
+// ExtractUserPromptText returns the actual user prompt text from a RoleUser
+// message's parts, skipping trailing omitted-image placeholders written by
+// sanitizeMessageForDisk so titles, previews, rewind points, and replayed
+// transcripts recover the real prompt even for older persisted JSONL logs.
+func ExtractUserPromptText(parts []llm.ContentPart) string {
+	fallback := ""
+	for i := len(parts) - 1; i >= 0; i-- {
+		p := parts[i]
+		if p.Type != "text" || strings.TrimSpace(p.Text) == "" {
+			continue
+		}
+		if IsOmittedImagePlaceholder(p.Text) {
+			if fallback == "" {
+				fallback = p.Text
+			}
+			continue
+		}
+		return p.Text
+	}
+	return fallback
+}
+
 func sanitizeMessageForDisk(msg llm.Message) (llm.Message, bool) {
 	hasImage := false
 	for _, p := range msg.Parts {
@@ -757,19 +786,15 @@ func summarizeSessionNodes(sid, leafID string, nodes []SessionNode) SessionSumma
 			sum.MessageCount++
 			if n.Message.Role == llm.RoleUser {
 				sum.TurnCount++
-				for i := len(n.Message.Parts) - 1; i >= 0; i-- {
-					p := n.Message.Parts[i]
-					if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
-						line, _, _ := strings.Cut(strings.TrimSpace(p.Text), "\n")
-						if len(line) > 72 {
-							line = safeUTF8Prefix(line, 72) + "…"
-						}
-						if firstUserTitle == "" {
-							firstUserTitle = line
-						}
-						sum.PreviewSnippet = line
-						break
+				if prompt := strings.TrimSpace(ExtractUserPromptText(n.Message.Parts)); prompt != "" {
+					line, _, _ := strings.Cut(prompt, "\n")
+					if len(line) > 72 {
+						line = safeUTF8Prefix(line, 72) + "…"
 					}
+					if firstUserTitle == "" {
+						firstUserTitle = line
+					}
+					sum.PreviewSnippet = line
 				}
 			} else if n.Message.Role == llm.RoleAssistant {
 				for _, p := range n.Message.Parts {
@@ -844,14 +869,9 @@ func PreviewFromStore(st *SessionStore, maxEntries int) (SessionSummary, []Sessi
 			}
 			switch n.Message.Role {
 			case llm.RoleUser:
-				// Last text part is the actual user prompt (earlier parts may be injected context).
-				prompt := ""
-				for i := len(n.Message.Parts) - 1; i >= 0; i-- {
-					if n.Message.Parts[i].Type == "text" && strings.TrimSpace(n.Message.Parts[i].Text) != "" {
-						prompt = n.Message.Parts[i].Text
-						break
-					}
-				}
+				// Last non-placeholder text part is the actual user prompt
+				// (earlier parts may be injected context; image placeholders may trail in older logs).
+				prompt := ExtractUserPromptText(n.Message.Parts)
 				if prompt != "" {
 					entries = append(entries, SessionPreviewEntry{
 						Role:      "user",

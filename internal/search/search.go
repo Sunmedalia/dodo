@@ -21,11 +21,12 @@ const Limit = 2000
 
 // Options configures workspace search and replace matching.
 type Options struct {
-	Regex   bool   `json:"regex"`
-	Case    bool   `json:"case"`
-	Word    bool   `json:"word"`
-	Include string `json:"include,omitempty"`
-	Exclude string `json:"exclude,omitempty"`
+	Regex      bool   `json:"regex"`
+	Case       bool   `json:"case"`
+	IgnoreCase bool   `json:"ignoreCase,omitempty"`
+	Word       bool   `json:"word"`
+	Include    string `json:"include,omitempty"`
+	Exclude    string `json:"exclude,omitempty"`
 }
 
 // Hit represents one workspace search match.
@@ -76,9 +77,12 @@ func Run(ctx context.Context, root, query string, options Options, onBatch func(
 	defer cancel()
 
 	args := []string{"--no-config", "--json"}
-	if options.Case {
+	switch {
+	case options.Case:
 		args = append(args, "--case-sensitive")
-	} else {
+	case options.IgnoreCase:
+		args = append(args, "--ignore-case")
+	default:
 		args = append(args, "--smart-case")
 	}
 	if !options.Regex {

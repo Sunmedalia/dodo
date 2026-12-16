@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"dodo/internal/config"
@@ -134,11 +136,14 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		args    strings.Builder
 	}
 	toolMap := map[int]*pendingTool{}
+	callPrefix := newSyntheticCallPrefix("call")
 	var usage Usage
 	stopReason := "end_turn"
 	sawTerminal := false // [DONE] or a finish_reason
 	var thinkSplit thinkTagSplitter
 	var thinkBuf strings.Builder
+	sawStructuredReasoning := false
+	useThinkTags := modelInfo.SupportsThinking
 
 	flushThinking := func() {
 		if thinkBuf.Len() == 0 {
@@ -169,17 +174,28 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		if delta == "" {
 			return
 		}
-		think, text, closedThink := thinkSplit.PushWithClose(delta)
-		if think != "" {
-			emitThinking(think)
-		}
-		if closedThink {
-			flushThinking()
-		}
-		if text != "" {
+		if !useThinkTags || sawStructuredReasoning {
 			flushThinking()
 			if onEvent != nil {
-				onEvent(StreamEvent{Kind: EventTextDelta, Text: text})
+				onEvent(StreamEvent{Kind: EventTextDelta, Text: delta})
+			}
+			return
+		}
+		for _, seg := range thinkSplit.PushSegments(delta) {
+			if seg.isThink {
+				if seg.text != "" {
+					emitThinking(seg.text)
+				}
+				if seg.closedThink {
+					flushThinking()
+				}
+				continue
+			}
+			if seg.text != "" {
+				flushThinking()
+				if onEvent != nil {
+					onEvent(StreamEvent{Kind: EventTextDelta, Text: seg.text})
+				}
 			}
 		}
 	}
@@ -221,15 +237,21 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 				} `json:"completion_tokens_details"`
 			} `json:"usage"`
 			Error *struct {
-				Code    string `json:"code"`
+				Code    any    `json:"code"`
+				Type    string `json:"type"`
 				Message string `json:"message"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return nil
 		}
-		if chunk.Error != nil && chunk.Error.Message != "" {
-			return classifyProviderError(p.id, 0, chunk.Error.Code, chunk.Error.Message, 0, p.secrets()...)
+		if chunk.Error != nil && (chunk.Error.Message != "" || chunk.Error.Code != nil || chunk.Error.Type != "") {
+			code, status := extractOpenAIErrorCodeStatus(chunk.Error.Code, chunk.Error.Type)
+			msg := chunk.Error.Message
+			if msg == "" {
+				msg = code
+			}
+			return classifyProviderError(p.id, status, code, msg, 0, p.secrets()...)
 		}
 		if chunk.Usage != nil {
 			cached := 0
@@ -245,8 +267,10 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		}
 		for _, ch := range chunk.Choices {
 			if rc := ch.Delta.ReasoningContent; rc != "" {
+				sawStructuredReasoning = true
 				emitThinking(rc)
 			} else if r := ch.Delta.Reasoning; r != "" {
+				sawStructuredReasoning = true
 				emitThinking(r)
 			}
 			if ch.Delta.Content != "" {
@@ -259,7 +283,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 					pt = &pendingTool{index: tc.Index}
 					toolMap[tc.Index] = pt
 				}
-				if tc.ID != "" {
+				if tc.ID != "" && !pt.started {
 					pt.id = tc.ID
 				}
 				if tc.Function.Name != "" {
@@ -267,7 +291,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 				}
 				if !pt.started && pt.name != "" {
 					if pt.id == "" {
-						pt.id = "call_" + pt.name
+						pt.id = fmt.Sprintf("%s_%d", callPrefix, tc.Index)
 					}
 					pt.started = true
 					if onEvent != nil {
@@ -297,6 +321,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		}
 		return nil
 	})
+	usage.EstimatedCostNano = EstimateCostNano(usage, modelInfo)
 	if err != nil {
 		return usage, stopReason, err
 	}
@@ -330,7 +355,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 			}
 			if !pt.started {
 				if pt.id == "" {
-					pt.id = "call_" + pt.name
+					pt.id = fmt.Sprintf("%s_%d", callPrefix, pt.index)
 				}
 				onEvent(StreamEvent{Kind: EventToolCallStart, ToolCallID: pt.id, ToolName: pt.name})
 			}
@@ -341,7 +366,6 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		}
 	}
 
-	usage.EstimatedCostNano = EstimateCostNano(usage, modelInfo)
 	if onEvent != nil {
 		uCopy := usage
 		onEvent(StreamEvent{Kind: EventUsage, Usage: &uCopy})
@@ -512,6 +536,35 @@ func encodeOpenAIChatTools(tools []ToolSpec) []map[string]any {
 	return out
 }
 
+func extractOpenAIErrorCodeStatus(rawCode any, errType string) (code string, status int) {
+	switch v := rawCode.(type) {
+	case string:
+		code = strings.TrimSpace(v)
+		if n, err := strconv.Atoi(code); err == nil && n >= 400 && n <= 599 {
+			status = n
+		}
+	case float64:
+		n := int(v)
+		if n > 0 {
+			code = strconv.Itoa(n)
+			if n >= 400 && n <= 599 {
+				status = n
+			}
+		}
+	case int:
+		if v > 0 {
+			code = strconv.Itoa(v)
+			if v >= 400 && v <= 599 {
+				status = v
+			}
+		}
+	}
+	if code == "" {
+		code = strings.TrimSpace(errType)
+	}
+	return code, status
+}
+
 func parseOpenAIError(provider string, status int, raw []byte, hdr http.Header, secrets ...string) *APIError {
 	var env struct {
 		Error struct {
@@ -524,10 +577,10 @@ func parseOpenAIError(provider string, status int, raw []byte, hdr http.Header, 
 	code := ""
 	if json.Unmarshal(raw, &env) == nil && env.Error.Message != "" {
 		msg = env.Error.Message
-		if s, ok := env.Error.Code.(string); ok && s != "" {
-			code = s
-		} else {
-			code = env.Error.Type
+		var parsedStatus int
+		code, parsedStatus = extractOpenAIErrorCodeStatus(env.Error.Code, env.Error.Type)
+		if status == 0 && parsedStatus > 0 {
+			status = parsedStatus
 		}
 	}
 	return classifyProviderError(provider, status, code, msg, parseRetryAfter(hdr), secrets...)
@@ -549,6 +602,15 @@ func isOpenAIReasoningModel(model string) bool {
 	return false
 }
 
+// isOpenAIGPT51Plus reports GPT-5.1+ models that accept reasoning.effort = "none".
+func isOpenAIGPT51Plus(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	return strings.HasPrefix(m, "gpt-5.")
+}
+
 func normalizeOpenAIStopReason(r string) string {
 	switch r {
 	case "tool_calls", "function_call":
@@ -568,72 +630,103 @@ type thinkTagSplitter struct {
 	pending string
 }
 
+type thinkSegment struct {
+	isThink     bool
+	text        string
+	closedThink bool
+}
+
 func (s *thinkTagSplitter) Push(chunk string) (think, text string) {
 	think, text, _ = s.PushWithClose(chunk)
 	return think, text
 }
 
 func (s *thinkTagSplitter) PushWithClose(chunk string) (think, text string, closedThink bool) {
+	var tBuf, oBuf strings.Builder
+	for _, seg := range s.PushSegments(chunk) {
+		if seg.isThink {
+			tBuf.WriteString(seg.text)
+			if seg.closedThink {
+				closedThink = true
+			}
+		} else {
+			oBuf.WriteString(seg.text)
+		}
+	}
+	return tBuf.String(), oBuf.String(), closedThink
+}
+
+func (s *thinkTagSplitter) PushSegments(chunk string) []thinkSegment {
 	buf := s.pending + chunk
 	s.pending = ""
-	var tBuf, oBuf strings.Builder
+	var out []thinkSegment
+	appendSeg := func(isThink bool, txt string, closed bool) {
+		if txt == "" && !closed {
+			return
+		}
+		if n := len(out); n > 0 && out[n-1].isThink == isThink && !out[n-1].closedThink {
+			out[n-1].text += txt
+			out[n-1].closedThink = closed
+			return
+		}
+		out = append(out, thinkSegment{isThink: isThink, text: txt, closedThink: closed})
+	}
 	for len(buf) > 0 {
 		if !s.inThink {
 			if s.inFence {
 				if idx := strings.Index(buf, "```"); idx >= 0 {
-					oBuf.WriteString(buf[:idx+3])
+					appendSeg(false, buf[:idx+3], false)
 					buf = buf[idx+3:]
 					s.inFence = false
 					continue
 				}
 				if cut := partialSuffixPrefix(buf, "```"); cut > 0 {
-					oBuf.WriteString(buf[:len(buf)-cut])
+					appendSeg(false, buf[:len(buf)-cut], false)
 					s.pending = buf[len(buf)-cut:]
 					break
 				}
-				oBuf.WriteString(buf)
+				appendSeg(false, buf, false)
 				break
 			}
 			fenceIdx := strings.Index(buf, "```")
 			thinkIdx := strings.Index(buf, "<think>")
 			if fenceIdx >= 0 && (thinkIdx < 0 || fenceIdx < thinkIdx) {
-				oBuf.WriteString(buf[:fenceIdx+3])
+				appendSeg(false, buf[:fenceIdx+3], false)
 				buf = buf[fenceIdx+3:]
 				s.inFence = true
 				continue
 			}
 			if thinkIdx >= 0 {
-				oBuf.WriteString(buf[:thinkIdx])
+				appendSeg(false, buf[:thinkIdx], false)
 				buf = buf[thinkIdx+len("<think>"):]
 				s.inThink = true
 				continue
 			}
 			cut := max(partialSuffixPrefix(buf, "<think>"), partialSuffixPrefix(buf, "```"))
 			if cut > 0 {
-				oBuf.WriteString(buf[:len(buf)-cut])
+				appendSeg(false, buf[:len(buf)-cut], false)
 				s.pending = buf[len(buf)-cut:]
 				break
 			}
-			oBuf.WriteString(buf)
+			appendSeg(false, buf, false)
 			break
 		}
 		idx := strings.Index(buf, "</think>")
 		if idx >= 0 {
-			tBuf.WriteString(buf[:idx])
+			appendSeg(true, buf[:idx], true)
 			buf = buf[idx+len("</think>"):]
 			s.inThink = false
-			closedThink = true
 			continue
 		}
 		if cut := partialSuffixPrefix(buf, "</think>"); cut > 0 {
-			tBuf.WriteString(buf[:len(buf)-cut])
+			appendSeg(true, buf[:len(buf)-cut], false)
 			s.pending = buf[len(buf)-cut:]
 			break
 		}
-		tBuf.WriteString(buf)
+		appendSeg(true, buf, false)
 		break
 	}
-	return tBuf.String(), oBuf.String(), closedThink
+	return out
 }
 
 func (s *thinkTagSplitter) Flush() (think, text string) {

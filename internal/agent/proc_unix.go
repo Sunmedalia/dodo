@@ -4,6 +4,7 @@ package agent
 
 import (
 	"io"
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -31,6 +32,16 @@ func killCommandProcGroup(cmd *exec.Cmd) {
 		return
 	}
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+}
+
+func processSignalName(ps *os.ProcessState) string {
+	if ps == nil {
+		return ""
+	}
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return ws.Signal().String()
+	}
+	return ""
 }
 
 // ConfigureBackgroundCmd places background helper processes (MCP servers,

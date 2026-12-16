@@ -351,9 +351,32 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 
 	// 3. Parse into shell segments preserving quote metadata and track actual exec dir.
 	segments := tokenizeShellSegments(norm)
+	hasXargs := false
+	for _, s := range segments {
+		for _, tok := range s.tokens {
+			if normalizeRiskBinName(strings.ToLower(tok.text)) == "xargs" {
+				hasXargs = true
+				break
+			}
+		}
+		if hasXargs {
+			break
+		}
+	}
 	currentDir := startDir
+	var dirStack []string
 	for _, seg := range segments {
-		if seg.resetCWD {
+		if seg.parenOpen {
+			dirStack = append(dirStack, currentDir)
+		}
+		if seg.parenClose {
+			if len(dirStack) > 0 {
+				currentDir = dirStack[len(dirStack)-1]
+				dirStack = dirStack[:len(dirStack)-1]
+			} else {
+				currentDir = startDir
+			}
+		} else if seg.resetCWD {
 			currentDir = startDir
 		}
 		// Check redirection targets first (always explicit path arguments).
@@ -361,10 +384,12 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 			if redir.target == "" {
 				continue
 			}
-			if ok, reason, extPath := checkCrossWorkspaceToken(redir.target, redir.singleQuoted, currentDir, roots, false, true); ok {
-				recordPath(extPath)
-				if collect == nil {
-					return true, fmt.Sprintf("redirection outside workspace (%s): %s", reason, redir.target)
+			for _, cand := range expandCrossTokenCandidates(redir.target, redir.hasUnquotedBrace) {
+				if ok, reason, extPath := checkCrossWorkspaceTokenQuoted(cand, redir.singleQuoted, redir.startsQuoted, currentDir, roots, false, true); ok {
+					recordPath(extPath)
+					if collect == nil {
+						return true, fmt.Sprintf("redirection outside workspace (%s): %s", reason, redir.target)
+					}
 				}
 			}
 		}
@@ -376,11 +401,13 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 		idx := 0
 		for idx < len(seg.tokens) && isShellEnvAssign(seg.tokens[idx].text) {
 			k, v, _ := strings.Cut(seg.tokens[idx].text, "=")
-			if !isBenignToolchainEnvVar(k) {
-				if ok, reason, extPath := checkCrossWorkspaceToken(v, seg.tokens[idx].singleQuoted, currentDir, roots, false, false); ok {
-					recordPath(extPath)
-					if collect == nil {
-						return true, fmt.Sprintf("env %s references path outside workspace (%s)", k, reason)
+			if !isBenignEnvAssign(k, v) {
+				for _, cand := range expandCrossTokenCandidates(v, seg.tokens[idx].hasUnquotedBrace) {
+					if ok, reason, extPath := checkCrossWorkspaceTokenQuoted(cand, seg.tokens[idx].singleQuoted, seg.tokens[idx].startsQuoted, currentDir, roots, false, false); ok {
+						recordPath(extPath)
+						if collect == nil {
+							return true, fmt.Sprintf("env %s references path outside workspace (%s)", k, reason)
+						}
 					}
 				}
 			}
@@ -413,11 +440,13 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 				}
 				if binName == "env" && isShellEnvAssign(tok.text) {
 					k, v, _ := strings.Cut(tok.text, "=")
-					if !isBenignToolchainEnvVar(k) {
-						if ok, reason, extPath := checkCrossWorkspaceToken(v, tok.singleQuoted, currentDir, roots, false, false); ok {
-							recordPath(extPath)
-							if collect == nil {
-								return true, fmt.Sprintf("env %s references path outside workspace (%s)", k, reason)
+					if !isBenignEnvAssign(k, v) {
+						for _, cand := range expandCrossTokenCandidates(v, tok.hasUnquotedBrace) {
+							if ok, reason, extPath := checkCrossWorkspaceTokenQuoted(cand, tok.singleQuoted, tok.startsQuoted, currentDir, roots, false, false); ok {
+								recordPath(extPath)
+								if collect == nil {
+									return true, fmt.Sprintf("env %s references path outside workspace (%s)", k, reason)
+								}
 							}
 						}
 					}
@@ -434,10 +463,12 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 					idx++
 					if wrapperFlagTakesValue(binName, tok.text) && idx < len(seg.tokens) {
 						valTok := seg.tokens[idx]
-						if ok, reason, extPath := checkCrossWorkspaceToken(valTok.text, valTok.singleQuoted, currentDir, roots, false, false); ok {
-							recordPath(extPath)
-							if collect == nil {
-								return true, reason
+						for _, cand := range expandCrossTokenCandidates(valTok.text, valTok.hasUnquotedBrace) {
+							if ok, reason, extPath := checkCrossWorkspaceTokenQuoted(cand, valTok.singleQuoted, valTok.startsQuoted, currentDir, roots, false, false); ok {
+								recordPath(extPath)
+								if collect == nil {
+									return true, reason
+								}
 							}
 						}
 						idx++
@@ -463,10 +494,12 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 
 		// Command executable itself pointing outside workspace (allow standard system
 		// binaries in command position only, e.g. /usr/bin/env, /opt/homebrew/bin/go).
-		if ok, reason, extPath := checkCrossWorkspaceToken(cmdTok.text, cmdTok.singleQuoted, currentDir, roots, true, false); ok {
-			recordPath(extPath)
-			if collect == nil {
-				return true, fmt.Sprintf("command outside workspace (%s): %s", reason, cmdTok.text)
+		for _, cand := range expandCrossTokenCandidates(cmdTok.text, cmdTok.hasUnquotedBrace) {
+			if ok, reason, extPath := checkCrossWorkspaceTokenQuoted(cand, cmdTok.singleQuoted, cmdTok.startsQuoted, currentDir, roots, true, false); ok {
+				recordPath(extPath)
+				if collect == nil {
+					return true, fmt.Sprintf("command outside workspace (%s): %s", reason, cmdTok.text)
+				}
 			}
 		}
 
@@ -488,7 +521,7 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 				}
 				continue
 			}
-			nextDir, outside, reason, extPath := resolveVirtualCD(target.text, target.singleQuoted, currentDir, roots)
+			nextDir, outside, reason, extPath := resolveVirtualCD(target.text, target.singleQuoted, target.startsQuoted, currentDir, roots)
 			if outside {
 				recordPath(extPath)
 				if collect == nil {
@@ -523,12 +556,18 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 		}
 
 		// Determine which argument indices are regex/filter/script literals (not file paths)
-		// for common search/text tools (grep, rg, sed, awk, jq) to avoid false positives
-		// on patterns like `rg '/api/v1' internal/`.
-		skipArgIdx := nonPathPatternArgIndices(binLower, args)
+		// for common search/text tools (grep, rg, sed, awk, jq, cut, tr, go test -run, gh api)
+		// to avoid false positives on patterns like `rg '/api/v1' internal/`.
+		skipArgIdx := nonPathPatternArgIndices(binLower, args, hasXargs)
 
 		for i, tok := range args {
 			if skipArgIdx[i] {
+				// Even when a sed/awk script is skipped as a regex/filter literal,
+				// still inspect embedded file I/O targets (`sed 'r /etc/passwd'`,
+				// `sed 's/a/b/w /tmp/x'`, `awk 'BEGIN{getline x < "/etc/passwd"}'`).
+				if xws, reason := inspectSedAwkFileIO(binLower, tok.text, currentDir, roots, collect); xws && collect == nil {
+					return true, reason
+				}
 				continue
 			}
 			if strings.HasPrefix(tok.text, "-") && tok.text != "-" {
@@ -540,10 +579,12 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 				}
 				continue
 			}
-			if ok, reason, extPath := checkCrossWorkspaceToken(tok.text, tok.singleQuoted, currentDir, roots, false, false); ok {
-				recordPath(extPath)
-				if collect == nil {
-					return true, fmt.Sprintf("path outside workspace (%s): %s", reason, tok.text)
+			for _, cand := range expandCrossTokenCandidates(tok.text, tok.hasUnquotedBrace) {
+				if ok, reason, extPath := checkCrossWorkspaceTokenQuoted(cand, tok.singleQuoted, tok.startsQuoted, currentDir, roots, false, false); ok {
+					recordPath(extPath)
+					if collect == nil {
+						return true, fmt.Sprintf("path outside workspace (%s): %s", reason, tok.text)
+					}
 				}
 			}
 		}
@@ -556,61 +597,54 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 // piped/redirected bare interpreters (base64 -d | sh, python3 <<EOF), and
 // awk/sed shell execution (awk 'system(...)', sed 'e').
 func opaqueCrossWorkspaceReason(collapsed string) string {
-	for _, seg := range splitShellSegments(blankSingleQuoted(collapsed)) {
-		if bin, _ := segmentCommand(seg); strings.HasPrefix(bin, "$") {
-			return "command name from variable or substitution"
-		}
-	}
-	if reason := awkSedExecReason(collapsed); reason != "" {
-		return reason
-	}
-	splitStatements := func(r rune) bool { return r == '\n' || r == ';' || r == '&' }
-	for idx, stage := range strings.Split(collapsed, "|") {
-		for li, stmt := range strings.FieldsFunc(stage, splitStatements) {
-			if !isBareInterpreter(strings.Fields(stmt)) {
-				continue
-			}
-			if idx > 0 && li == 0 {
-				return "program piped into interpreter"
-			}
-			if strings.Contains(stmt, "<") {
-				return "program redirected into interpreter"
-			}
-		}
-	}
-	return ""
+	return opaqueCommandReason(collapsed, false)
 }
 
 type shellToken struct {
-	text         string
-	singleQuoted bool
-	quoted       bool
+	text             string
+	singleQuoted     bool
+	quoted           bool
+	startsQuoted     bool
+	hasUnquotedBrace bool
 }
 
 type shellRedirect struct {
-	target       string
-	singleQuoted bool
+	target           string
+	singleQuoted     bool
+	startsQuoted     bool
+	hasUnquotedBrace bool
+	isOutput         bool
 }
 
 type shellSegment struct {
-	tokens    []shellToken
-	redirects []shellRedirect
-	resetCWD  bool // true when segment follows a pipeline boundary (subshell)
+	tokens           []shellToken
+	redirects        []shellRedirect
+	resetCWD         bool // true when segment follows a pipeline boundary (subshell)
+	afterPipe        bool // true when segment immediately follows a single '|'
+	hasInputRedirect bool // true when segment uses '<', '<<', '<<<', '<<-', or '<&'
+	parenOpen        bool // true when a subshell '(' opened immediately before this segment
+	parenClose       bool // true when a subshell ')' closed immediately before this segment
 }
 
 func tokenizeShellSegments(s string) []shellSegment {
 	var segments []shellSegment
 	var cur shellSegment
-	flushSeg := func(nextReset bool) {
-		if len(cur.tokens) > 0 || len(cur.redirects) > 0 {
+	flushSeg := func(nextReset, nextAfterPipe, nextParenOpen, nextParenClose bool) {
+		if len(cur.tokens) > 0 || len(cur.redirects) > 0 || cur.parenOpen || cur.parenClose || cur.hasInputRedirect {
 			segments = append(segments, cur)
 		}
-		cur = shellSegment{resetCWD: nextReset}
+		cur = shellSegment{
+			resetCWD:   nextReset,
+			afterPipe:  nextAfterPipe,
+			parenOpen:  nextParenOpen,
+			parenClose: nextParenClose,
+		}
 	}
 
 	n := len(s)
 	i := 0
 	expectRedirectTarget := false
+	expectRedirectOutput := false
 	skipHeredocDelim := false
 
 	readWord := func() (shellToken, bool) {
@@ -619,10 +653,15 @@ func tokenizeShellSegments(s string) []shellSegment {
 		sawSingle := false
 		sawNonSingle := false
 		quoted := false
+		startsQuoted := false
+		hasUnquotedBrace := false
 		for i < n {
 			c := s[i]
-			if c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' || c == '&' || c == '<' || c == '>' {
+			if c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' || c == '&' || c == '<' || c == '>' || c == '(' || c == ')' {
 				break
+			}
+			if !hasContent && (c == '\'' || c == '"') {
+				startsQuoted = true
 			}
 			hasContent = true
 			if c == '\'' {
@@ -662,7 +701,7 @@ func tokenizeShellSegments(s string) []shellSegment {
 				if next == ' ' || next == '\t' || next == '"' || next == '\'' ||
 					next == ';' || next == '&' || next == '|' || next == '<' || next == '>' ||
 					next == '(' || next == ')' || next == '$' || next == '`' || next == '#' ||
-					next == '!' || next == '*' || next == '?' {
+					next == '!' || next == '*' || next == '?' || next == '{' || next == '}' {
 					sawNonSingle = true
 					i++
 					b.WriteByte(next)
@@ -670,14 +709,19 @@ func tokenizeShellSegments(s string) []shellSegment {
 					continue
 				}
 			}
+			if c == '{' {
+				hasUnquotedBrace = true
+			}
 			sawNonSingle = true
 			b.WriteByte(c)
 			i++
 		}
 		return shellToken{
-			text:         b.String(),
-			singleQuoted: sawSingle && !sawNonSingle,
-			quoted:       quoted,
+			text:             b.String(),
+			singleQuoted:     sawSingle && !sawNonSingle,
+			quoted:           quoted,
+			startsQuoted:     startsQuoted,
+			hasUnquotedBrace: hasUnquotedBrace,
 		}, hasContent
 	}
 
@@ -693,10 +737,24 @@ func tokenizeShellSegments(s string) []shellSegment {
 			}
 			continue
 		}
+		if c == '(' {
+			expectRedirectTarget = false
+			skipHeredocDelim = false
+			flushSeg(false, false, true, false)
+			i++
+			continue
+		}
+		if c == ')' {
+			expectRedirectTarget = false
+			skipHeredocDelim = false
+			flushSeg(false, false, false, true)
+			i++
+			continue
+		}
 		if c == '\n' || c == ';' {
 			expectRedirectTarget = false
 			skipHeredocDelim = false
-			flushSeg(false)
+			flushSeg(false, false, false, false)
 			i++
 			continue
 		}
@@ -704,10 +762,10 @@ func tokenizeShellSegments(s string) []shellSegment {
 			expectRedirectTarget = false
 			skipHeredocDelim = false
 			if i+1 < n && s[i+1] == '|' {
-				flushSeg(false)
+				flushSeg(false, false, false, false)
 				i += 2
 			} else {
-				flushSeg(true)
+				flushSeg(true, true, false, false)
 				i++
 			}
 			continue
@@ -720,15 +778,16 @@ func tokenizeShellSegments(s string) []shellSegment {
 					i++
 				}
 				expectRedirectTarget = true
+				expectRedirectOutput = true
 				continue
 			}
 			expectRedirectTarget = false
 			skipHeredocDelim = false
 			if i+1 < n && s[i+1] == '&' {
-				flushSeg(false)
+				flushSeg(false, false, false, false)
 				i += 2
 			} else {
-				flushSeg(true)
+				flushSeg(true, false, false, false)
 				i++
 			}
 			continue
@@ -736,12 +795,16 @@ func tokenizeShellSegments(s string) []shellSegment {
 		// Numeric fd prefix before redirection (e.g. 2>, 1>>, 2>&1).
 		if c >= '0' && c <= '9' && i+1 < n && (s[i+1] == '>' || s[i+1] == '<') {
 			// Only if preceded by whitespace or segment start.
-			if i == 0 || s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == ';' || s[i-1] == '\n' || s[i-1] == '|' || s[i-1] == '&' {
+			if i == 0 || s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == ';' || s[i-1] == '\n' || s[i-1] == '|' || s[i-1] == '&' || s[i-1] == '(' || s[i-1] == ')' {
 				i++
 				c = s[i]
 			}
 		}
 		if c == '>' || c == '<' {
+			isOut := c == '>'
+			if c == '<' {
+				cur.hasInputRedirect = true
+			}
 			// Process substitution <(...) or >(...) is not a file redirection.
 			if i+1 < n && s[i+1] == '(' {
 				i += 2
@@ -774,15 +837,25 @@ func tokenizeShellSegments(s string) []shellSegment {
 				}
 				tok, ok := readWord()
 				if ok && !isFDTarget(tok.text) {
-					cur.redirects = append(cur.redirects, shellRedirect{target: tok.text, singleQuoted: tok.singleQuoted})
+					cur.redirects = append(cur.redirects, shellRedirect{
+						target:           tok.text,
+						singleQuoted:     tok.singleQuoted,
+						startsQuoted:     tok.startsQuoted,
+						hasUnquotedBrace: tok.hasUnquotedBrace,
+						isOutput:         isOut,
+					})
 				}
 				continue
 			}
 			i++
 			if i < n && (s[i] == '>' || s[i] == '|' || (c == '<' && s[i] == '>')) {
+				if c == '<' && s[i] == '>' {
+					isOut = true
+				}
 				i++
 			}
 			expectRedirectTarget = true
+			expectRedirectOutput = isOut
 			continue
 		}
 
@@ -797,12 +870,18 @@ func tokenizeShellSegments(s string) []shellSegment {
 		}
 		if expectRedirectTarget {
 			expectRedirectTarget = false
-			cur.redirects = append(cur.redirects, shellRedirect{target: tok.text, singleQuoted: tok.singleQuoted})
+			cur.redirects = append(cur.redirects, shellRedirect{
+				target:           tok.text,
+				singleQuoted:     tok.singleQuoted,
+				startsQuoted:     tok.startsQuoted,
+				hasUnquotedBrace: tok.hasUnquotedBrace,
+				isOutput:         expectRedirectOutput,
+			})
 			continue
 		}
 		cur.tokens = append(cur.tokens, tok)
 	}
-	flushSeg(false)
+	flushSeg(false, false, false, false)
 	return segments
 }
 
@@ -919,6 +998,17 @@ func isBenignToolchainEnvVar(name string) bool {
 	return false
 }
 
+func isBenignEnvAssign(name, val string) bool {
+	if isBenignToolchainEnvVar(name) {
+		return true
+	}
+	switch strings.ToUpper(name) {
+	case "CC", "CXX", "AR", "LD", "AS", "NM", "RANLIB", "STRIP", "PYTHON", "NODE", "RUSTC", "CARGO", "GO":
+		return isStandardSystemBinaryPath(val)
+	}
+	return false
+}
+
 func isTransparentWrapper(bin string) bool {
 	switch bin {
 	case "env", "command", "exec", "time", "nice", "nohup", "timeout", "stdbuf", "builtin", "caffeinate", "ionice":
@@ -978,11 +1068,11 @@ func firstCDTarget(args []shellToken) (shellToken, bool) {
 	return shellToken{}, false
 }
 
-func resolveVirtualCD(target string, singleQuoted bool, currentDir string, roots []string) (nextDir string, outside bool, reason string, extPath string) {
+func resolveVirtualCD(target string, singleQuoted, startsQuoted bool, currentDir string, roots []string) (nextDir string, outside bool, reason string, extPath string) {
 	if target == "" {
 		return "", true, "empty cd target", ""
 	}
-	if ok, r := checkHomeOrEnvEscape(target, singleQuoted); ok {
+	if ok, r := checkHomeOrEnvEscapeQuoted(target, singleQuoted, startsQuoted); ok {
 		resolved := canonicalBestEffort(target)
 		return resolved, true, r, resolved
 	}
@@ -1110,9 +1200,100 @@ func inspectInlineInterpreterArgs(args []shellToken, currentDir string, roots []
 	return false, ""
 }
 
-func nonPathPatternArgIndices(bin string, args []shellToken) map[int]bool {
+func nonPathPatternArgIndices(bin string, args []shellToken, hasXargs bool) map[int]bool {
 	skip := map[int]bool{}
 	switch bin {
+	case "tr":
+		// tr operates strictly on stdin/stdout; all positional args are character sets.
+		for i := range args {
+			skip[i] = true
+		}
+		return skip
+	case "echo", "printf":
+		// echo/printf print literal text and do not read/write file arguments;
+		// keep checking when piped to xargs (e.g. `echo /etc/passwd | xargs cat`).
+		if !hasXargs {
+			for i := range args {
+				skip[i] = true
+			}
+			return skip
+		}
+	case "cut", "paste":
+		for i := 0; i < len(args); i++ {
+			t := args[i].text
+			if t == "--" {
+				break
+			}
+			if (t == "-d" || t == "--delimiter" || t == "--delimiters") && i+1 < len(args) {
+				skip[i+1] = true
+				i++
+				continue
+			}
+			if strings.HasPrefix(t, "-d") && len(t) > 2 || strings.HasPrefix(t, "--delimiter=") || strings.HasPrefix(t, "--delimiters=") {
+				skip[i] = true
+			}
+		}
+	case "sort", "join":
+		for i := 0; i < len(args); i++ {
+			t := args[i].text
+			if t == "--" {
+				break
+			}
+			if (t == "-t" || t == "--field-separator") && i+1 < len(args) {
+				skip[i+1] = true
+				i++
+				continue
+			}
+			if strings.HasPrefix(t, "-t") && len(t) > 2 || strings.HasPrefix(t, "--field-separator=") {
+				skip[i] = true
+			}
+		}
+	case "go":
+		if len(args) > 0 && args[0].text == "test" {
+			for i := 1; i < len(args); i++ {
+				t := args[i].text
+				if t == "--" {
+					break
+				}
+				switch t {
+				case "-run", "-bench", "-skip", "-fuzz", "--run", "--bench", "--skip", "--fuzz":
+					if i+1 < len(args) {
+						skip[i+1] = true
+						i++
+					}
+				default:
+					for _, pre := range []string{"-run=", "-bench=", "-skip=", "-fuzz=", "--run=", "--bench=", "--skip=", "--fuzz="} {
+						if strings.HasPrefix(t, pre) {
+							skip[i] = true
+							break
+						}
+					}
+				}
+			}
+		}
+	case "gh":
+		if len(args) > 0 && args[0].text == "api" {
+			// Skip the REST/GraphQL endpoint positional argument (e.g. `/repos/o/r`)
+			// while still inspecting file flags like `--input /etc/passwd` or `-F x=@/etc/passwd`.
+			for i := 1; i < len(args); i++ {
+				t := args[i].text
+				if t == "--" {
+					if i+1 < len(args) {
+						skip[i+1] = true
+					}
+					break
+				}
+				if strings.HasPrefix(t, "-") {
+					switch t {
+					case "-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-f", "--raw-field", "-F", "--field", "--input", "--hostname", "--cache", "-p", "--preview":
+						i++ // skip flag value when searching for the endpoint positional
+					}
+					continue
+				}
+				skip[i] = true
+				break
+			}
+		}
 	case "grep", "egrep", "fgrep", "rg", "ripgrep", "ag", "ack":
 		hasExplicitPattern := false
 		for i := 0; i < len(args); i++ {
@@ -1204,6 +1385,10 @@ func nonPathPatternArgIndices(bin string, args []shellToken) map[int]bool {
 				i++ // keep file checked!
 				continue
 			}
+			if strings.HasPrefix(t, "-F") && len(t) > 2 {
+				skip[i] = true
+				continue
+			}
 			if (t == "-F" || t == "-v" || t == "--arg" || t == "--argjson") && i+1 < len(args) {
 				skip[i+1] = true
 				i++
@@ -1219,6 +1404,320 @@ func nonPathPatternArgIndices(bin string, args []shellToken) map[int]bool {
 		}
 	}
 	return skip
+}
+
+// inspectSedAwkFileIO inspects sed r/w/R/W/s///w targets and awk < / > file
+// redirections inside skipped script arguments so file reads/writes outside
+// the workspace cannot bypass cross-workspace detection.
+func inspectSedAwkFileIO(bin, script, currentDir string, roots []string, collect *[]string) (bool, string) {
+	switch bin {
+	case "sed", "gsed":
+		for _, target := range extractSedFileIOTargets(script) {
+			if ok, reason, extPath := checkCrossWorkspaceToken(target, false, currentDir, roots, false, true); ok {
+				if collect != nil && extPath != "" {
+					*collect = append(*collect, extPath)
+				} else if collect == nil {
+					return true, fmt.Sprintf("sed file I/O outside workspace (%s): %s", reason, target)
+				}
+			}
+		}
+	case "awk", "gawk", "mawk", "nawk":
+		for _, target := range extractAwkFileIOTargets(script) {
+			if ok, reason, extPath := checkCrossWorkspaceToken(target, false, currentDir, roots, false, true); ok {
+				if collect != nil && extPath != "" {
+					*collect = append(*collect, extPath)
+				} else if collect == nil {
+					return true, fmt.Sprintf("awk file I/O outside workspace (%s): %s", reason, target)
+				}
+			}
+		}
+	}
+	return false, ""
+}
+
+func extractSedFileIOTargets(script string) []string {
+	var out []string
+	for _, stmt := range strings.FieldsFunc(script, func(r rune) bool { return r == ';' || r == '\n' }) {
+		s := strings.TrimSpace(stripSedAddress(strings.TrimSpace(stmt)))
+		if s == "" {
+			continue
+		}
+		// r/R/w/W <file>
+		if (s[0] == 'r' || s[0] == 'R' || s[0] == 'w' || s[0] == 'W') && len(s) > 1 && (s[1] == ' ' || s[1] == '\t') {
+			if target := strings.TrimSpace(s[2:]); target != "" {
+				out = append(out, target)
+			}
+			continue
+		}
+		// s/pat/rep/flags with w <file>
+		if flags, ok := sedSubstituteFlags(s); ok {
+			for idx := 0; idx < len(flags); idx++ {
+				if flags[idx] == 'w' {
+					if target := strings.TrimSpace(flags[idx+1:]); target != "" {
+						out = append(out, target)
+					}
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+func extractAwkFileIOTargets(script string) []string {
+	var out []string
+	n := len(script)
+	for i := 0; i < n; i++ {
+		if script[i] != '<' && script[i] != '>' {
+			continue
+		}
+		j := i + 1
+		if j < n && script[j] == '>' {
+			j++
+		}
+		for j < n && (script[j] == ' ' || script[j] == '\t') {
+			j++
+		}
+		if j < n && script[j] == '"' {
+			start := j + 1
+			k := start
+			for k < n && script[k] != '"' {
+				if script[k] == '\\' && k+1 < n {
+					k += 2
+					continue
+				}
+				k++
+			}
+			if k < n && k > start {
+				out = append(out, script[start:k])
+				i = k
+			}
+		}
+	}
+	return out
+}
+
+// expandCrossTokenCandidates expands unquoted shell brace lists such as
+// `{/etc/passwd,}` or `/etc/{passwd,shadow}` (capped to 32 candidates) so
+// brace expansion cannot mask external or sensitive paths.
+func expandCrossTokenCandidates(tok string, hasUnquotedBrace bool) []string {
+	if !hasUnquotedBrace || !strings.Contains(tok, "{") || !strings.Contains(tok, "}") {
+		return []string{tok}
+	}
+	expanded := expandBracesBounded(tok, 32)
+	if len(expanded) == 0 {
+		return []string{tok}
+	}
+	return expanded
+}
+
+func expandBracesBounded(s string, limit int) []string {
+	open := -1
+	closeIdx := -1
+	depth := 0
+	hasComma := false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			if depth == 0 {
+				open = i
+				hasComma = false
+			}
+			depth++
+		case ',':
+			if depth == 1 {
+				hasComma = true
+			}
+		case '}':
+			if depth > 0 {
+				depth--
+				if depth == 0 && open >= 0 {
+					if hasComma {
+						closeIdx = i
+						break
+					}
+					open = -1
+				}
+			}
+		}
+		if closeIdx >= 0 {
+			break
+		}
+	}
+	if open < 0 || closeIdx < 0 {
+		return []string{s}
+	}
+	prefix := s[:open]
+	body := s[open+1 : closeIdx]
+	suffix := s[closeIdx+1:]
+	var parts []string
+	partStart := 0
+	depth = 0
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, body[partStart:i])
+				partStart = i + 1
+			}
+		}
+	}
+	parts = append(parts, body[partStart:])
+
+	var out []string
+	for _, p := range parts {
+		sub := expandBracesBounded(prefix+p+suffix, limit-len(out))
+		for _, cand := range sub {
+			out = append(out, cand)
+			if len(out) >= limit {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// DetectSensitiveFileCommand returns the first sensitive file path (per
+// IsSensitiveReadPath) referenced by a shell command's arguments, redirections,
+// nested shells, or substitutions. Non-path pattern arguments (e.g. `rg '.env' src/`)
+// are skipped to avoid false positives on code searches.
+func DetectSensitiveFileCommand(command string) (string, bool) {
+	return detectSensitiveCommandDepth(command, 0)
+}
+
+func detectSensitiveCommandDepth(command string, depth int) (string, bool) {
+	if depth > maxCrossWorkspaceDepth {
+		return "", false
+	}
+	norm := normalizeShellPreserveCase(strings.TrimSpace(command))
+	if norm == "" {
+		return "", false
+	}
+	for _, sub := range extractShellSubstitutions(norm) {
+		if p, ok := detectSensitiveCommandDepth(sub, depth+1); ok {
+			return p, true
+		}
+	}
+	segments := tokenizeShellSegments(norm)
+	hasXargs := false
+	for _, s := range segments {
+		for _, tok := range s.tokens {
+			if normalizeRiskBinName(strings.ToLower(tok.text)) == "xargs" {
+				hasXargs = true
+				break
+			}
+		}
+		if hasXargs {
+			break
+		}
+	}
+	checkCand := func(tok string, hasBrace bool) (string, bool) {
+		for _, cand := range expandCrossTokenCandidates(tok, hasBrace) {
+			c := strings.TrimSpace(cand)
+			if c == "" {
+				continue
+			}
+			if IsSensitiveReadPath(c) {
+				return c, true
+			}
+			// Handle key=value args like `dd if=.env` or `-f=.env` or `@.env` (curl -d @.env).
+			if strings.HasPrefix(c, "@") && IsSensitiveReadPath(c[1:]) {
+				return c[1:], true
+			}
+			if eq := strings.IndexByte(c, '='); eq > 0 && eq+1 < len(c) {
+				val := strings.TrimPrefix(c[eq+1:], "@")
+				if IsSensitiveReadPath(val) {
+					return val, true
+				}
+			}
+		}
+		return "", false
+	}
+	for _, seg := range segments {
+		for _, redir := range seg.redirects {
+			if p, ok := checkCand(redir.target, redir.hasUnquotedBrace); ok {
+				return p, true
+			}
+		}
+		if len(seg.tokens) == 0 {
+			continue
+		}
+		idx := 0
+		for idx < len(seg.tokens) && isShellEnvAssign(seg.tokens[idx].text) {
+			idx++
+		}
+		for idx < len(seg.tokens) {
+			binName := normalizeRiskBinName(strings.ToLower(seg.tokens[idx].text))
+			if !isTransparentWrapper(binName) && binName != "sudo" && binName != "doas" {
+				break
+			}
+			idx++
+			for idx < len(seg.tokens) {
+				tok := seg.tokens[idx]
+				if tok.text == "--" {
+					idx++
+					break
+				}
+				if binName == "env" && isShellEnvAssign(tok.text) {
+					idx++
+					continue
+				}
+				if strings.HasPrefix(tok.text, "-") {
+					idx++
+					if wrapperFlagTakesValue(binName, tok.text) && idx < len(seg.tokens) {
+						idx++
+					}
+					continue
+				}
+				if binName == "timeout" && isDurationLike(tok.text) {
+					idx++
+					continue
+				}
+				break
+			}
+		}
+		if idx >= len(seg.tokens) {
+			continue
+		}
+		cmdTok := seg.tokens[idx]
+		args := seg.tokens[idx+1:]
+		binLower := normalizeRiskBinName(strings.ToLower(cmdTok.text))
+		canonBin := canonicalInterpreter(binLower)
+		if innerCmd, ok := extractNestedShellCommand(binLower, canonBin, args); ok {
+			if p, found := detectSensitiveCommandDepth(innerCmd, depth+1); found {
+				return p, true
+			}
+		}
+		skipArgIdx := nonPathPatternArgIndices(binLower, args, hasXargs)
+		for i, tok := range args {
+			if skipArgIdx[i] {
+				if binLower == "sed" || binLower == "gsed" {
+					for _, t := range extractSedFileIOTargets(tok.text) {
+						if IsSensitiveReadPath(t) {
+							return t, true
+						}
+					}
+				} else if binLower == "awk" || binLower == "gawk" || binLower == "mawk" || binLower == "nawk" {
+					for _, t := range extractAwkFileIOTargets(tok.text) {
+						if IsSensitiveReadPath(t) {
+							return t, true
+						}
+					}
+				}
+				continue
+			}
+			if p, ok := checkCand(tok.text, tok.hasUnquotedBrace); ok {
+				return p, true
+			}
+		}
+	}
+	return "", false
 }
 
 func grepFlagTakesNonPathValue(flag string) bool {
@@ -1253,6 +1752,10 @@ func checkFlagToken(tok string, singleQuoted bool, currentDir string, roots []st
 }
 
 func checkCrossWorkspaceToken(tok string, singleQuoted bool, currentDir string, roots []string, isCmdPos, isExplicitPath bool) (bool, string, string) {
+	return checkCrossWorkspaceTokenQuoted(tok, singleQuoted, singleQuoted, currentDir, roots, isCmdPos, isExplicitPath)
+}
+
+func checkCrossWorkspaceTokenQuoted(tok string, singleQuoted, startsQuoted bool, currentDir string, roots []string, isCmdPos, isExplicitPath bool) (bool, string, string) {
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
 		return false, "", ""
@@ -1278,14 +1781,25 @@ func checkCrossWorkspaceToken(tok string, singleQuoted bool, currentDir string, 
 	// Handle key=value arguments like dd of=/tmp/x or make DIR=../other.
 	if !isCmdPos && isShellEnvAssign(tok) {
 		k, v, _ := strings.Cut(tok, "=")
-		if !isBenignToolchainEnvVar(k) {
-			return checkCrossWorkspaceToken(v, singleQuoted, currentDir, roots, false, isExplicitPath)
+		if !isBenignEnvAssign(k, v) {
+			return checkCrossWorkspaceTokenQuoted(v, singleQuoted, startsQuoted, currentDir, roots, false, isExplicitPath)
 		}
 		return false, "", ""
 	}
+	// Handle curl/CLI file-read prefixes like `-d @/etc/passwd` or `-F file=@~/.ssh/id_rsa`.
+	if !isCmdPos && strings.HasPrefix(tok, "@") && len(tok) > 1 {
+		rest := tok[1:]
+		if isAbsolutePathToken(rest) || strings.HasPrefix(rest, "~") || containsDotDotSegment(rest) ||
+			strings.HasPrefix(strings.ToLower(rest), "$home") || strings.HasPrefix(strings.ToLower(rest), "${home}") {
+			return checkCrossWorkspaceTokenQuoted(rest, singleQuoted, false, currentDir, roots, false, true)
+		}
+		if extPath, escaped := checkRelativeLocalEscape(rest, currentDir, roots, true); escaped {
+			return true, "symlink escapes workspace", extPath
+		}
+	}
 
 	// Home / user-profile directory references.
-	if ok, reason := checkHomeOrEnvEscape(tok, singleQuoted); ok {
+	if ok, reason := checkHomeOrEnvEscapeQuoted(tok, singleQuoted, startsQuoted); ok {
 		return true, reason, canonicalBestEffort(tok)
 	}
 
@@ -1429,10 +1943,16 @@ func containsDotDotSegment(tok string) bool {
 }
 
 func checkHomeOrEnvEscape(tok string, singleQuoted bool) (bool, string) {
+	return checkHomeOrEnvEscapeQuoted(tok, singleQuoted, singleQuoted)
+}
+
+func checkHomeOrEnvEscapeQuoted(tok string, singleQuoted, startsQuoted bool) (bool, string) {
 	if tok == "" {
 		return false, ""
 	}
-	if !singleQuoted {
+	// POSIX shell only performs tilde expansion when the leading '~' is unquoted;
+	// double-quoted "~" or "~/foo" is a literal string.
+	if !singleQuoted && !startsQuoted {
 		if tok == "~" || strings.HasPrefix(tok, "~/") || strings.HasPrefix(tok, `~\`) {
 			return true, "home directory reference"
 		}
@@ -1440,6 +1960,8 @@ func checkHomeOrEnvEscape(tok string, singleQuoted bool) (bool, string) {
 		if tok[0] == '~' && len(tok) > 1 && isIdentChar(tok[1]) {
 			return true, "home directory reference"
 		}
+	}
+	if !singleQuoted {
 		lower := strings.ToLower(tok)
 		if strings.Contains(lower, "$home") || strings.Contains(lower, "${home}") ||
 			strings.Contains(lower, "$userprofile") || strings.Contains(lower, "${userprofile}") ||

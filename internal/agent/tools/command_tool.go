@@ -89,7 +89,7 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		cwd = resolvedCWD
 	}
 
-	risk, reason := ClassifyCommandRisk(in.Command)
+	risk, reason := acp.ClassifyCommandRiskInWorkspace(in.Command, ec.Host.WorkspaceRoot())
 	cmdOutside, xwsReason := acp.DetectCrossWorkspaceCommandInDir(in.Command, ec.Host.WorkspaceRoot(), cwd)
 	isCrossWorkspace := cwdOutside || cmdOutside
 	if cwdOutside {
@@ -100,15 +100,32 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		}
 	}
 
+	// Enforce SensitiveFilePolicy on Bash commands so `cat .env` / `head .env`
+	// cannot silently bypass Read/Grep sensitive-file controls as RiskLow.
+	sensitiveFile := ""
+	if !ec.BypassPermissions && ec.SensitiveFilePolicy != "allow" {
+		if sensPath, hasSens := acp.DetectSensitiveFileCommand(in.Command); hasSens {
+			if ec.SensitiveFilePolicy == "block" {
+				return ToolOutput{
+					IsError: true,
+					Title:   "Bash blocked (sensitive file): " + sensPath,
+					Text:    fmt.Sprintf("Command references sensitive file %s, which is blocked by sensitiveFilePolicy=block.", sensPath),
+				}
+			}
+			sensitiveFile = sensPath
+		}
+	}
+
 	// Keep external cwd and sandbox handling independent from prompt policy.
 	reviewExternal := isCrossWorkspace
 	if isCrossWorkspace && canAccessOutsideWorkspace(ec) && !ec.Host.IsRemote() {
 		reviewExternal, xwsReason = acp.DetectOutsideWorkspaceAndTemp(in.Command, ec.Host.WorkspaceRoot(), cwd)
 	}
 	// In auto mode, low- and medium-risk workspace commands run directly;
-	// high-risk commands and cross-workspace commands always prompt. Setting
-	// nativeAgent.requireCommandPermission=true also gates medium-risk commands.
-	needsPrompt := reviewExternal || (!ec.BypassPermissions && (risk == RiskHigh || (ec.RequireCommandPermission && risk != RiskLow)))
+	// high-risk commands, sensitive-file commands, and cross-workspace commands
+	// always prompt. Setting nativeAgent.requireCommandPermission=true also gates
+	// medium-risk commands.
+	needsPrompt := reviewExternal || sensitiveFile != "" || (!ec.BypassPermissions && (risk == RiskHigh || (ec.RequireCommandPermission && risk != RiskLow)))
 	if needsPrompt {
 		promptRisk := risk.String()
 		promptReason := reason
@@ -117,6 +134,15 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			"cwd":     cwd,
 			"risk":    promptRisk,
 			"reason":  promptReason,
+		}
+		if sensitiveFile != "" {
+			rawPayload["sensitive_file"] = sensitiveFile
+			if promptReason == "" {
+				promptReason = "references sensitive file: " + sensitiveFile
+			} else {
+				promptReason = promptReason + "; references sensitive file: " + sensitiveFile
+			}
+			rawPayload["reason"] = promptReason
 		}
 		if isCrossWorkspace {
 			rawPayload["cross_workspace"] = true
@@ -132,9 +158,9 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		opts := []acp.PermissionOption{
 			{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
 		}
-		// High-risk and cross-workspace commands never allow persistent allow_always
-		// to ensure every cross-workspace or destructive command is explicitly reviewed.
-		if risk != RiskHigh && !isCrossWorkspace {
+		// High-risk, sensitive-file, and cross-workspace commands never allow
+		// persistent allow_always so each execution is explicitly reviewed.
+		if risk != RiskHigh && !isCrossWorkspace && sensitiveFile == "" {
 			opts = append(opts, acp.PermissionOption{
 				OptionID: "allow_always",
 				Name:     "Allow always (this exact command)",
@@ -155,6 +181,9 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			} else {
 				title = fmt.Sprintf("Cross-workspace Run [%s]: %s", strings.ToUpper(risk.String()), in.Command)
 			}
+		} else if sensitiveFile != "" {
+			toolCallID = "native-sensitive-cmd-" + sanitizeTag(in.Command)
+			title = fmt.Sprintf("Run sensitive file command (%s): %s", sensitiveFile, in.Command)
 		}
 		perm, perr := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
 			ToolCall: acp.ToolCallSummary{
@@ -243,10 +272,14 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	emitTailLocked(true)
 	tailMu.Unlock()
 	if err != nil {
+		errText := fmt.Sprintf("Command failed to start: %v", err)
+		if cleanOut := strings.TrimSpace(ansi.Strip(res.Output)); cleanOut != "" {
+			errText += "\n\nOutput:\n" + cleanOut
+		}
 		return ToolOutput{
 			IsError: true,
 			Title:   "Run: " + in.Command,
-			Text:    fmt.Sprintf("Command failed to start: %v", err),
+			Text:    errText,
 		}
 	}
 
@@ -254,6 +287,9 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	shaped, spill := ShapeOutputWithSpill(cleanOut, res.SpillPath, ec.ScratchDir, "cmd", 16*1024)
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Command: %s\nExit code: %d (elapsed: %s", in.Command, res.ExitCode, res.Duration.Round(time.Millisecond))
+	if res.Signal != "" {
+		fmt.Fprintf(&sb, ", terminated by signal: %s", res.Signal)
+	}
 	if res.TimedOut {
 		sb.WriteString(", TIMED OUT")
 	}
@@ -280,6 +316,9 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		"timedOut":        res.TimedOut,
 		"truncated":       res.Truncated,
 	}
+	if res.Signal != "" {
+		meta["signal"] = res.Signal
+	}
 	if res.SpillTruncated {
 		meta["spillTruncated"] = true
 	}
@@ -289,10 +328,14 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	if res.OmittedBytes > 0 {
 		meta["omittedBytes"] = res.OmittedBytes
 	}
+	title := fmt.Sprintf("Run: %s (exit %d)", in.Command, res.ExitCode)
+	if res.Signal != "" {
+		title = fmt.Sprintf("Run: %s (signal %s)", in.Command, res.Signal)
+	}
 	return ToolOutput{
 		Metadata:  meta,
-		IsError:   res.ExitCode != 0 || res.TimedOut,
-		Title:     fmt.Sprintf("Run: %s (exit %d)", in.Command, res.ExitCode),
+		IsError:   res.ExitCode != 0 || res.TimedOut || res.Signal != "",
+		Title:     title,
 		Text:      sb.String(),
 		TermTail:  lastNLines(cleanOut, 8),
 		SpillPath: spill,

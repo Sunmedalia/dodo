@@ -50,6 +50,7 @@ type CommandRequest struct {
 type CommandResult struct {
 	Output         string
 	ExitCode       int
+	Signal         string
 	TimedOut       bool
 	Truncated      bool
 	TotalBytes     int64

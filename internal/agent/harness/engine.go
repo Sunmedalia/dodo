@@ -1186,12 +1186,15 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 			userParts = append(userParts, llm.ContentPart{Type: "text", Text: cb})
 		}
 	}
-	userParts = append(userParts, llm.ContentPart{Type: "text", Text: userPrompt})
+	// Place attached images BEFORE the user's prompt text so userPrompt remains
+	// the final text part even after disk sanitization replaces images with
+	// "[Attached image (...) omitted from session log]" placeholders.
 	for _, img := range images {
 		if img.Type == "image" && img.Data != "" {
 			userParts = append(userParts, img)
 		}
 	}
+	userParts = append(userParts, llm.ContentPart{Type: "text", Text: userPrompt})
 	userMsg := llm.Message{Role: llm.RoleUser, Parts: userParts}
 	if _, err := store.Append(SessionNode{
 		Kind:     NodeMessage,
@@ -1478,6 +1481,7 @@ turnLoop:
 		msgID := fmt.Sprintf("%s-step-%d", turnID, llmCalls)
 		var (
 			textBuf         strings.Builder
+			textSig         string
 			orderedParts    []llm.ContentPart // complete blocks in exact stream order
 			pendingCalls    []llm.ContentPart
 			argErrs         []string // aligned with pendingCalls; non-empty => malformed args
@@ -1486,8 +1490,9 @@ turnLoop:
 		)
 		flushTextPart := func() {
 			if textBuf.Len() > 0 {
-				orderedParts = append(orderedParts, llm.ContentPart{Type: "text", Text: textBuf.String()})
+				orderedParts = append(orderedParts, llm.ContentPart{Type: "text", Text: textBuf.String(), Signature: textSig})
 				textBuf.Reset()
+				textSig = ""
 			}
 		}
 		closeThinking := func(redacted bool) {
@@ -1517,6 +1522,21 @@ turnLoop:
 			len(history) >= 4 && estimated >= threshold*4/5 && estimated < threshold {
 			background = s.prepareSummary(ctx, stepProvider, stepModel, stepModelInfo, store, history)
 		}
+		if stepModelInfo.ContextWindow > 0 && (stepModelInfo.ContextWindow >= 65536 || len(req.Messages) > 1) {
+			actualEst := calibration.estimate(req, estimated)
+			if actualEst+req.MaxOutputTokens > stepModelInfo.ContextWindow {
+				room := stepModelInfo.ContextWindow - actualEst
+				if room > 1536 {
+					room -= 256
+				}
+				floor := min(1024, req.MaxOutputTokens)
+				if room > floor {
+					req.MaxOutputTokens = room
+				} else {
+					req.MaxOutputTokens = floor
+				}
+			}
+		}
 		s.recordModelRequest(estimated, nextAttempt)
 		nextAttempt = modelInitial
 		usage, stepStop, err := stepProvider.Stream(ctx, req, func(ev llm.StreamEvent) {
@@ -1528,12 +1548,17 @@ turnLoop:
 					s.emit(Event{Kind: EventThinkingStart, TurnID: turnID, MessageID: msgID})
 				}
 			case llm.EventTextDelta:
-				if ev.Text != "" && s.streamOutput != StreamResettable {
-					outputPublished = true
+				if ev.Signature != "" {
+					textSig = ev.Signature
 				}
-				closeThinking(false)
-				textBuf.WriteString(ev.Text)
-				s.emit(Event{Kind: EventTextDelta, TurnID: turnID, MessageID: msgID, Text: ev.Text})
+				if ev.Text != "" {
+					if s.streamOutput != StreamResettable {
+						outputPublished = true
+					}
+					closeThinking(false)
+					textBuf.WriteString(ev.Text)
+					s.emit(Event{Kind: EventTextDelta, TurnID: turnID, MessageID: msgID, Text: ev.Text})
+				}
 			case llm.EventThinkingDelta:
 				// Deltas are for live display only; persistence uses EventThinkingBlockDone.
 				if ev.Text != "" {
@@ -1658,6 +1683,9 @@ turnLoop:
 				if nextFB != nil {
 					activeFallback = nextFB
 					streamRetries = 0
+					s.mu.Lock()
+					s.calibration = promptCalibration{}
+					s.mu.Unlock()
 					s.emit(Event{Kind: EventStepReset, TurnID: turnID, MessageID: msgID})
 					s.emit(Event{Kind: EventSystemNotice, TurnID: turnID, Text: fmt.Sprintf(
 						"Provider %s/%s unavailable (%v); failing over to %s/%s…",

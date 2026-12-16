@@ -389,7 +389,7 @@ func TestAgentSnapshotExposesInitialContextWindowAndCacheTelemetry(t *testing.T)
 	ac := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
 	defer ac.Close()
 
-	// Before any turn, Snapshot must already expose the model's known context window so TUI can show 0% 0/200k.
+	// Before any turn, Snapshot must already expose the model's known context window so TUI can show 0% 0/1M.
 	initial := ac.Snapshot()
 	if initial.ContextWindow <= 0 || initial.LastPrompt != 0 || initial.LastCacheRead != 0 {
 		t.Fatalf("expected initial known ContextWindow>0 and zero usage, got win=%d lastPrompt=%d lastCache=%d",
@@ -424,8 +424,8 @@ func TestAgentSnapshotExposesInitialContextWindowAndCacheTelemetry(t *testing.T)
 	if after.CacheReadTokens != 78_000 {
 		t.Fatalf("expected CacheReadTokens=78000, got %d", after.CacheReadTokens)
 	}
-	if after.ContextWindow != 200_000 {
-		t.Fatalf("expected ContextWindow=200000, got %d", after.ContextWindow)
+	if after.ContextWindow != 1_000_000 {
+		t.Fatalf("expected ContextWindow=1000000, got %d", after.ContextWindow)
 	}
 }
 

@@ -70,16 +70,31 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 		payload["prompt_cache_key"] = req.SessionAffinity
 	}
 	effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
-	if effort != "" && effort != "off" && modelInfo.SupportsThinking {
-		if effort == "max" {
-			effort = "high"
+	reasoningModel := isOpenAIReasoningModel(req.Model)
+	if modelInfo.SupportsThinking {
+		switch effort {
+		case "off", "none":
+			if isOpenAIGPT51Plus(req.Model) {
+				payload["reasoning"] = map[string]any{"effort": "none"}
+			}
+		case "":
+			if reasoningModel {
+				// Reasoning models think by default even without an explicit effort;
+				// request encrypted_content so stateless (store:false) tool loops keep state.
+				payload["include"] = []string{"reasoning.encrypted_content"}
+			}
+		default:
+			if effort == "max" {
+				effort = "high"
+			}
+			payload["reasoning"] = map[string]any{
+				"effort":  effort,
+				"summary": "auto",
+			}
+			payload["include"] = []string{"reasoning.encrypted_content"}
 		}
-		payload["reasoning"] = map[string]any{
-			"effort":  effort,
-			"summary": "auto",
-		}
-		payload["include"] = []string{"reasoning.encrypted_content"}
-	} else if req.Temperature != nil && !isOpenAIReasoningModel(req.Model) {
+	}
+	if req.Temperature != nil && !reasoningModel {
 		payload["temperature"] = *req.Temperature
 	}
 
@@ -166,8 +181,12 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				if callID == "" {
 					callID = added.Item.ID
 				}
+				itemKey := added.Item.ID
+				if itemKey == "" {
+					itemKey = callID
+				}
 				it := &fnItem{callID: callID, name: added.Item.Name}
-				byItemID[added.Item.ID] = it
+				byItemID[itemKey] = it
 				itemOrder = append(itemOrder, it)
 				if onEvent != nil {
 					onEvent(StreamEvent{
@@ -227,45 +246,55 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 					} `json:"summary"`
 				} `json:"item"`
 			}
-			if json.Unmarshal([]byte(data), &d) == nil && d.Item.Type == "reasoning" {
-				var sumParts []string
-				for _, s := range d.Item.Summary {
-					if strings.TrimSpace(s.Text) != "" {
-						sumParts = append(sumParts, s.Text)
+			if json.Unmarshal([]byte(data), &d) == nil {
+				switch d.Item.Type {
+				case "reasoning":
+					var sumParts []string
+					for _, s := range d.Item.Summary {
+						if strings.TrimSpace(s.Text) != "" {
+							sumParts = append(sumParts, s.Text)
+						}
 					}
-				}
-				blk := ContentPart{
-					Type:             "thinking",
-					Text:             strings.Join(sumParts, "\n"),
-					ItemID:           d.Item.ID,
-					EncryptedContent: d.Item.EncryptedContent,
-				}
-				if onEvent != nil && (blk.Text != "" || blk.EncryptedContent != "") {
-					onEvent(StreamEvent{Kind: EventThinkingBlockDone, Block: &blk})
-				}
-			} else if json.Unmarshal([]byte(data), &d) == nil && d.Item.Type == "function_call" {
-				it := byItemID[d.Item.ID]
-				if it == nil {
-					callID := d.Item.CallID
-					if callID == "" {
-						callID = d.Item.ID
+					blk := ContentPart{
+						Type:             "thinking",
+						Text:             strings.Join(sumParts, "\n"),
+						ItemID:           d.Item.ID,
+						EncryptedContent: d.Item.EncryptedContent,
 					}
-					it = &fnItem{callID: callID, name: d.Item.Name}
-					byItemID[d.Item.ID] = it
-					itemOrder = append(itemOrder, it)
-					hasToolCalls = true
-					if onEvent != nil {
-						onEvent(StreamEvent{Kind: EventToolCallStart, ToolCallID: it.callID, ToolName: it.name})
+					if onEvent != nil && (blk.Text != "" || blk.EncryptedContent != "") {
+						onEvent(StreamEvent{Kind: EventThinkingBlockDone, Block: &blk})
 					}
-				}
-				if !it.emitted {
-					it.emitted = true
-					rawArgs := strings.TrimSpace(d.Item.Arguments)
-					if rawArgs == "" {
-						rawArgs = it.args.String()
+				case "function_call":
+					itemKey := d.Item.ID
+					if itemKey == "" {
+						itemKey = d.Item.CallID
 					}
-					if onEvent != nil {
-						onEvent(toolCallDoneEvent(it.callID, it.name, rawArgs, ""))
+					it := byItemID[itemKey]
+					if it == nil && d.Item.CallID != "" {
+						it = byItemID[d.Item.CallID]
+					}
+					if it == nil {
+						callID := d.Item.CallID
+						if callID == "" {
+							callID = d.Item.ID
+						}
+						it = &fnItem{callID: callID, name: d.Item.Name}
+						byItemID[itemKey] = it
+						itemOrder = append(itemOrder, it)
+						hasToolCalls = true
+						if onEvent != nil {
+							onEvent(StreamEvent{Kind: EventToolCallStart, ToolCallID: it.callID, ToolName: it.name})
+						}
+					}
+					if !it.emitted {
+						it.emitted = true
+						rawArgs := strings.TrimSpace(d.Item.Arguments)
+						if rawArgs == "" {
+							rawArgs = it.args.String()
+						}
+						if onEvent != nil {
+							onEvent(toolCallDoneEvent(it.callID, it.name, rawArgs, ""))
+						}
 					}
 				}
 			}
@@ -308,28 +337,41 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 			}
 		case "response.failed", "error":
 			var fe struct {
+				Code     any    `json:"code"`
+				Message  string `json:"message"`
 				Response *struct {
 					Error *struct {
-						Code    string `json:"code"`
+						Code    any    `json:"code"`
 						Message string `json:"message"`
 					} `json:"error"`
 				} `json:"response"`
 				Error *struct {
-					Code    string `json:"code"`
+					Code    any    `json:"code"`
 					Message string `json:"message"`
 				} `json:"error"`
 			}
 			if json.Unmarshal([]byte(data), &fe) == nil {
 				if fe.Response != nil && fe.Response.Error != nil {
-					return classifyProviderError(p.id, 0, fe.Response.Error.Code, fe.Response.Error.Message, 0, p.secrets()...)
+					code, status := extractOpenAIErrorCodeStatus(fe.Response.Error.Code, "")
+					return classifyProviderError(p.id, status, code, fe.Response.Error.Message, 0, p.secrets()...)
 				}
 				if fe.Error != nil {
-					return classifyProviderError(p.id, 0, fe.Error.Code, fe.Error.Message, 0, p.secrets()...)
+					code, status := extractOpenAIErrorCodeStatus(fe.Error.Code, "")
+					return classifyProviderError(p.id, status, code, fe.Error.Message, 0, p.secrets()...)
+				}
+				if fe.Message != "" || fe.Code != nil {
+					code, status := extractOpenAIErrorCodeStatus(fe.Code, "")
+					msg := fe.Message
+					if msg == "" {
+						msg = code
+					}
+					return classifyProviderError(p.id, status, code, msg, 0, p.secrets()...)
 				}
 			}
 		}
 		return nil
 	})
+	usage.EstimatedCostNano = EstimateCostNano(usage, modelInfo)
 	if err != nil {
 		return usage, stopReason, err
 	}
@@ -346,7 +388,6 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 	if hasToolCalls && stopReason == "end_turn" {
 		stopReason = "tool_use"
 	}
-	usage.EstimatedCostNano = EstimateCostNano(usage, modelInfo)
 	if onEvent != nil {
 		uCopy := usage
 		onEvent(StreamEvent{Kind: EventUsage, Usage: &uCopy})

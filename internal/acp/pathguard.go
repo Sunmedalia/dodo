@@ -143,7 +143,7 @@ func (g PathGuard) resolveExternal(ctx context.Context, baseCWD, requested strin
 		} else {
 			checkPath = g.relative(rootCanon, targetCanon)
 		}
-		if isProtectedGitInternalPath(checkPath) {
+		if isProtectedWritePath(checkPath, outside) {
 			return "", outside, fmt.Errorf("%w: %s", ErrProtectedPath, checkPath)
 		}
 	}
@@ -252,11 +252,52 @@ func (g PathGuard) relative(root, target string) string {
 
 func isProtectedGitInternalPath(slashRel string) bool {
 	slashRel = strings.TrimPrefix(slashRel, "./")
-	if strings.EqualFold(slashRel, ".git") {
+	for _, seg := range strings.Split(slashRel, "/") {
+		// Strip trailing dots and spaces to defeat Windows NTFS path normalization
+		// tricks such as `.git.` or `.git `.
+		norm := strings.TrimRight(seg, ". ")
+		if strings.EqualFold(norm, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+// isProtectedWritePath blocks agent writes to .git internals and workspace
+// Dodo/MCP configuration manifests whose contents can launch arbitrary commands
+// or weaken security policies on reload.
+func isProtectedWritePath(slashRel string, outside bool) bool {
+	if isProtectedGitInternalPath(slashRel) {
 		return true
 	}
-	for _, seg := range strings.Split(slashRel, "/") {
-		if strings.EqualFold(seg, ".git") {
+	cleaned := strings.TrimPrefix(strings.ReplaceAll(slashRel, "\\", "/"), "./")
+	segs := strings.Split(cleaned, "/")
+	normSegs := make([]string, 0, len(segs))
+	for _, s := range segs {
+		if s == "" || s == "." {
+			continue
+		}
+		normSegs = append(normSegs, strings.ToLower(strings.TrimRight(s, ". ")))
+	}
+	if len(normSegs) == 0 {
+		return false
+	}
+	if !outside {
+		joined := strings.Join(normSegs, "/")
+		switch joined {
+		case ".mcp.json", ".dodo/mcp.json", ".dodo/config.json", ".dodo/config.jsonc":
+			return true
+		}
+		return false
+	}
+	// External writes: still guard .mcp.json and .dodo/{mcp,config}.json(c) tails.
+	last := normSegs[len(normSegs)-1]
+	if last == ".mcp.json" {
+		return true
+	}
+	if len(normSegs) >= 2 && normSegs[len(normSegs)-2] == ".dodo" {
+		switch last {
+		case "mcp.json", "config.json", "config.jsonc":
 			return true
 		}
 	}
@@ -266,7 +307,11 @@ func isProtectedGitInternalPath(slashRel string) bool {
 // IsSensitiveReadPath flags common secret/credential filenames so the UI host
 // can surface extra awareness or require explicit confirmation before exposing them.
 func IsSensitiveReadPath(slashRel string) bool {
-	base := strings.ToLower(stdpath.Base(strings.ReplaceAll(slashRel, "\\", "/")))
+	slash := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(slashRel), "\\", "/"))
+	if slash == "" {
+		return false
+	}
+	base := stdpath.Base(slash)
 	if base == ".env" || (strings.HasPrefix(base, ".env.") && base != ".env.example" && base != ".env.sample" && base != ".env.template") {
 		return true
 	}
@@ -276,11 +321,28 @@ func IsSensitiveReadPath(slashRel string) bool {
 		}
 	}
 	switch base {
-	case ".npmrc", ".netrc", ".pypirc", "credentials.json", ".htpasswd":
+	case ".npmrc", ".netrc", ".pypirc", "credentials.json", ".htpasswd",
+		".git-credentials", ".pgpass", ".my.cnf", ".dockercfg", ".vault-token",
+		"terraform.tfstate", "terraform.tfstate.backup", "kubeconfig",
+		"secrets.yaml", "secrets.yml", "secrets.json", "master.key", "credentials.yml.enc":
 		return true
 	}
-	for _, suffix := range []string{".pem", ".key", ".p12", ".pfx", ".jks"} {
+	for _, suffix := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".ppk", ".kdbx", ".keystore", ".tfvars", ".tfvars.json"} {
 		if strings.HasSuffix(base, suffix) {
+			return true
+		}
+	}
+	if strings.HasSuffix(base, ".json") && (strings.Contains(base, "service-account") || strings.Contains(base, "service_account")) {
+		return true
+	}
+	// Well-known directory-qualified credential files.
+	for _, tail := range []string{
+		".aws/credentials",
+		".kube/config",
+		".docker/config.json",
+		".config/gh/hosts.yml",
+	} {
+		if slash == tail || strings.HasSuffix(slash, "/"+tail) {
 			return true
 		}
 	}

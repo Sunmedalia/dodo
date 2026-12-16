@@ -182,6 +182,7 @@ type AgentController struct {
 	costUSD                   float64
 	verification              string
 	closed                    bool
+	switching                 bool
 	modeOverridden            bool
 	modelOverridden           bool
 	pendingProviderRebuild    bool
@@ -580,7 +581,11 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 		}
 		targetVer := a.cfgVersion
 		if targetVer == appliedVer {
+			prev := a.runner
 			a.runner = nr
+			if prev != nil && prev != nr {
+				a.mcpStatuses = nil
+			}
 			a.sessionSeq++
 			a.providerID = curProvID
 			a.model = curModel
@@ -596,6 +601,9 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 				mcpTask = a.prepareNativeMCPReconcileLocked(nr, a.cfg)
 			}
 			a.mu.Unlock()
+			if prev != nil && prev != nr {
+				prev.Close()
+			}
 			a.launchNativeMCPReconcile(mcpTask)
 			return true
 		}
@@ -788,7 +796,7 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 		a.mu.Unlock()
 		return fmt.Errorf("agent controller is closed")
 	}
-	if a.turnActive {
+	if a.turnActive || a.switching {
 		a.mu.Unlock()
 		return fmt.Errorf("wait for the current turn before switching agents")
 	}
@@ -845,7 +853,7 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 		a.mu.Unlock()
 		return fmt.Errorf("agent controller is closed")
 	}
-	if a.turnActive {
+	if a.turnActive || a.switching {
 		a.mu.Unlock()
 		return fmt.Errorf("wait for the current turn before changing models")
 	}
@@ -945,7 +953,7 @@ func (a *AgentController) Clear() error {
 		a.mu.Unlock()
 		return fmt.Errorf("agent controller is closed")
 	}
-	if a.turnActive {
+	if a.turnActive || a.switching {
 		a.mu.Unlock()
 		return fmt.Errorf("cancel the active turn before clearing")
 	}
@@ -1049,6 +1057,10 @@ func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string
 	if a.turnActive {
 		a.mu.Unlock()
 		return fmt.Errorf("agent is currently busy; press Ctrl+C to cancel first")
+	}
+	if a.switching {
+		a.mu.Unlock()
+		return fmt.Errorf("session switch is in progress; please wait")
 	}
 	if a.isNative && a.runner != nil && (a.providerID == "" || a.model == "") {
 		a.mu.Unlock()
@@ -1237,14 +1249,7 @@ func (a *AgentController) ListRewindPoints() []RewindPoint {
 		if node.Kind != harness.NodeMessage || node.Message == nil || node.Message.Role != llm.RoleUser {
 			continue
 		}
-		prompt := ""
-		for j := len(node.Message.Parts) - 1; j >= 0; j-- {
-			p := node.Message.Parts[j]
-			if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
-				prompt = strings.TrimSpace(p.Text)
-				break
-			}
-		}
+		prompt := strings.TrimSpace(harness.ExtractUserPromptText(node.Message.Parts))
 		if prompt == "" {
 			continue
 		}
@@ -1313,7 +1318,7 @@ func (a *AgentController) Rewind(ctx context.Context) (string, error) {
 // RewindTo rolls back the workspace and conversation to checkpointID (or latest if empty).
 func (a *AgentController) RewindTo(ctx context.Context, checkpointID string) (string, error) {
 	a.mu.Lock()
-	if a.turnActive {
+	if a.turnActive || a.switching {
 		a.mu.Unlock()
 		return "", fmt.Errorf("wait for the active turn before rewinding")
 	}
@@ -1360,7 +1365,7 @@ func (a *AgentController) RewindTo(ctx context.Context, checkpointID string) (st
 // modified files when restoreFiles is true and a checkpoint covers the turn.
 func (a *AgentController) RewindToPoint(ctx context.Context, pt RewindPoint, restoreFiles bool) (string, error) {
 	a.mu.Lock()
-	if a.turnActive {
+	if a.turnActive || a.switching {
 		a.mu.Unlock()
 		return "", fmt.Errorf("wait for the active turn before rewinding")
 	}
@@ -1455,7 +1460,7 @@ func (a *AgentController) Compact(ctx context.Context) (string, error) {
 // CompactWithFocus summarizes conversation history with optional focus instructions.
 func (a *AgentController) CompactWithFocus(ctx context.Context, focus string) (string, error) {
 	a.mu.Lock()
-	if a.turnActive {
+	if a.turnActive || a.switching {
 		a.mu.Unlock()
 		return "", fmt.Errorf("wait for the active turn before compacting")
 	}
@@ -1855,7 +1860,9 @@ func (a *AgentController) SearchSessions(opts harness.SessionSearchOptions) ([]h
 }
 
 // ResumeSession switches this Agent controller (Native or external ACP) to a
-// previously saved session ID.
+// previously saved session ID. The previous active runner is kept intact until
+// the target session initializes cleanly, and concurrent lifecycle operations
+// are gated while the switch is in flight.
 func (a *AgentController) ResumeSession(sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -1870,8 +1877,22 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.mu.Unlock()
 		return fmt.Errorf("wait for the active turn before switching sessions")
 	}
+	if a.switching {
+		a.mu.Unlock()
+		return fmt.Errorf("session switch already in progress")
+	}
+	a.switching = true
 	root := a.root
 	a.mu.Unlock()
+
+	clearedSwitching := false
+	defer func() {
+		if !clearedSwitching {
+			a.mu.Lock()
+			a.switching = false
+			a.mu.Unlock()
+		}
+	}()
 
 	exists, err := harness.SessionExists("", root, sessionID)
 	if err != nil {
@@ -1881,23 +1902,8 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		return fmt.Errorf("session %q not found", sessionID)
 	}
 
-	a.mu.Lock()
-	if a.closed {
-		a.mu.Unlock()
-		return fmt.Errorf("agent controller is closed")
-	}
-	if a.turnActive {
-		a.mu.Unlock()
-		return fmt.Errorf("wait for the active turn before switching sessions")
-	}
-	old := a.runner
-	a.runner = nil
-	a.mcpStatuses = nil
-	a.mu.Unlock()
-	if old != nil {
-		old.Close()
-	}
-
+	// Initialize the replacement runner BEFORE touching or closing the current
+	// runner so a failed resume leaves the previous session completely intact.
 	init, err := a.initNativeRunnerWithSession(sessionID)
 	if err != nil {
 		return err
@@ -1905,6 +1911,8 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	lineage := init.runner.sess.Store().ActiveLineageNodes()
 
 	installed := a.installNativeRunner(context.Background(), init, func(nr *nativeRunner) {
+		a.switching = false
+		clearedSwitching = true
 		a.isNative = true
 		a.agentID, a.agentName = config.NativeAgentID, config.NativeAgentID
 		a.mode = nr.sess.Mode()
@@ -1937,12 +1945,8 @@ func (a *AgentController) replayLineageLocked(lineage []harness.SessionNode) {
 	replayMsg := func(msg llm.Message, ts time.Time) {
 		switch msg.Role {
 		case llm.RoleUser:
-			for i := len(msg.Parts) - 1; i >= 0; i-- {
-				p := msg.Parts[i]
-				if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
-					a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: p.Text, CreatedAt: ts})
-					break
-				}
+			if text := harness.ExtractUserPromptText(msg.Parts); strings.TrimSpace(text) != "" {
+				a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: text, CreatedAt: ts})
 			}
 		case llm.RoleAssistant:
 			for _, p := range msg.Parts {

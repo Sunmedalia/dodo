@@ -19,7 +19,18 @@ func effectiveBudgets(mi llm.ModelInfo) (inputBudget int, maxOutput int) {
 	}
 	if mi.MaxOutputTokens > 0 {
 		maxOutput = mi.MaxOutputTokens
-		if capOut := max(256, win/2); maxOutput > capOut {
+		var capOut int
+		if win < 65536 {
+			capOut = max(256, win/2)
+		} else {
+			// Reasoning models often advertise very high MaxOutputTokens (64k–128k)
+			// relative to a 128k–200k context window. Reserving the full ceiling on
+			// every turn would halve usable input headroom and trigger premature
+			// compaction, so cap the default reservation to a balanced share
+			// (32k for 128k–256k windows, scaling up to 64k on 512k–1M+ windows).
+			capOut = min(max(32768, win/8), min(win/4, 65536))
+		}
+		if maxOutput > capOut {
 			maxOutput = capOut
 		}
 	} else {
