@@ -337,7 +337,7 @@ func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern str
 	}
 	_, data, exists, _, err := workspace.OpenDataBounded(host.Backend().FileStore(), target, acp.MaxReadFileBytes)
 	if errors.Is(err, workspace.ErrFileTooLarge) {
-		return nil, acp.ErrFileTooLarge
+		err = acp.ErrFileTooLarge
 	}
 	if err != nil || !exists {
 		return nil, err
