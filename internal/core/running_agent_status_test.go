@@ -8,6 +8,7 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/daemon"
+	"dodo/internal/inbox"
 	"dodo/internal/terminal"
 )
 
@@ -154,6 +155,7 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 
 	// Case 1: Missing DODO_PANE_REF (Target == ""), Pane B starts conv-B.
 	mgr.FocusPane(paneB.ID)
+	sessB.NoteSubmit()
 	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
 		Agent:     "agy",
 		Event:     "PreInvocation",
@@ -218,6 +220,7 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 	})
 	paneB.SetExternalAgent(nil)
 	mgr.FocusPane(paneB.ID)
+	sessB.NoteSubmit()
 	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
 		Target:        paneARef,
 		TargetFromEnv: true,
@@ -245,6 +248,7 @@ func TestAGYHooksDoNotContaminateIdleSiblingPane(t *testing.T) {
 		UpdatedAt: time.Now(),
 	})
 	paneB.SetExternalAgent(nil)
+	sessB.NoteSubmit()
 	mgr.FocusPane(paneA.ID)
 	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
 		Target:        paneARef,
@@ -475,5 +479,63 @@ func TestUntargetedHookNeverMarksNativeAgentPaneActive(t *testing.T) {
 	}
 	if g := mgr.GlobalStats(); g.RunningAgents != 0 {
 		t.Fatalf("expected GlobalStats().RunningAgents == 0 (no false '1 active'), got %+v", g)
+	}
+}
+
+func TestSharedDaemonHookSessionBinding(t *testing.T) {
+	for _, mode := range []string{"inherited", "sibling", "cwd", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), SkipTermPTY: true})
+			defer m.Close()
+			p := m.NewWorkspaceTabWithKind(PaneTerminal)
+			s := terminal.NewPipeSession(io.Discard, 80, 24, nil)
+			defer s.Close()
+			p.ActiveTerminal().Session = s
+			s.Feed([]byte("\x1b]133;C\x07"))
+			p.SetDetectedAgent(&DetectedTerminalAgent{Agent: "agy", CommandActive: true, UpdatedAt: time.Now()})
+			yes := true
+			req := daemon.MuxHookRequest{Agent: "agy", Event: "PreInvocation", SessionID: "ide", CWD: dir, AcceptContext: &yes}
+			switch mode {
+			case "inherited":
+				req.Target, req.TargetFromEnv = m.PaneRefByID(p.ID), true
+			case "sibling":
+				other, err := m.SplitActive(SplitHorizontal, PaneTerminal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				other.SetDetectedAgent(&DetectedTerminalAgent{Agent: "claude", CommandActive: true})
+				req.Target, req.TargetFromEnv = m.PaneRefByID(other.ID), true
+			case "cwd":
+				req.RequireAgentMatch = true
+			}
+			m.PostInbox(inbox.Message{WorkspaceID: m.ActiveWorkspace().ID, From: "claude", To: "agy", Title: "private task"})
+			r, err := m.muxHook(context.Background(), req)
+			if (err == nil && mode != "legacy") || p.ExternalAgentStatus() != nil || r.AdditionalContext != "" {
+				t.Fatalf("idle pane accepted external hook: %+v, status=%+v", r, p.ExternalAgentStatus())
+			}
+			s.NoteSubmit()
+			if mode == "inherited" {
+				detected := p.DetectedAgentStatus()
+				p.SetDetectedAgent(nil)
+				if _, err = m.muxHook(context.Background(), req); err == nil {
+					t.Fatal("unrelated terminal activity accepted as AGY")
+				}
+				p.SetDetectedAgent(detected)
+			}
+			p.SetExternalAgent(&ExternalAgentStatus{Agent: "agy", SessionID: "old", State: "completed", UpdatedAt: time.Now()})
+			req.SessionID = "new"
+			r, err = m.muxHook(context.Background(), req)
+			if err != nil || r.PaneID != p.ID || r.AdditionalContext == "" {
+				t.Fatalf("new session failed to receive pending context: %+v, %v", r, err)
+			}
+			if ext := p.ExternalAgentStatus(); ext == nil || ext.SessionID != "new" || ext.State != "running" {
+				t.Fatalf("new session not bound: %+v", ext)
+			}
+			req.SessionID = "foreign"
+			if _, err = m.muxHook(context.Background(), req); (err == nil && mode != "legacy") || p.ExternalAgentStatus().SessionID != "new" {
+				t.Fatal("foreign session displaced running session")
+			}
+		})
 	}
 }

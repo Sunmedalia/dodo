@@ -316,7 +316,7 @@ func paneMatchesHookAgent(p *Pane, agentName, sessionID string, cls ExternalHook
 		}
 		if sessID != "" && ext.SessionID != "" {
 			if ext.SessionID == sessID {
-				sameSession = true
+				sameSession = sameAgent
 			} else {
 				noSessionConflict = false
 			}
@@ -363,6 +363,15 @@ func paneMatchesHookAgent(p *Pane, agentName, sessionID string, cls ExternalHook
 	return sameSession, noSessionConflict, sameAgent, stateAffinity, busyTerm
 }
 
+// A shared backend can inherit another client's environment. Only a bound
+// session or recent local activity can establish a route for its hooks.
+func canBindSharedHook(p *Pane, now time.Time) bool {
+	if ext := p.ExternalAgentStatus(); ext != nil && ext.SessionID != "" && (ext.State == "running" || ext.State == "permission") {
+		return false
+	}
+	return paneHasRecentTerminalActivity(p, now)
+}
+
 func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, agentName string, cls ExternalHookClassification) (*Workspace, *Pane) {
 	now := time.Now()
 	target := strings.TrimSpace(req.Target)
@@ -371,7 +380,14 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 	if target != "" {
 		if ws, p, err := m.resolveTargetLocked(target); err == nil && ws != nil && p != nil {
 			// Explicit -t/--target always wins unconditionally.
-			if !req.TargetFromEnv || p.Kind != PaneTerminal {
+			if !req.TargetFromEnv {
+				return ws, p
+			}
+			shared := isSharedDaemonHookAgent(agentName)
+			if p.Kind != PaneTerminal {
+				if shared {
+					return nil, nil
+				}
 				return ws, p
 			}
 			// Env-derived DODO_PANE_REF can be inherited by a shared agent daemon
@@ -379,11 +395,12 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 			// another workspace or an external tool runs a different conversation).
 			envExt := p.ExternalAgentStatus()
 			envIncompatible := paneIncompatibleWithHookAgent(p, agentName)
+			ownsSession := sessID != "" && envExt != nil && envExt.SessionID == sessID && sameNormalizedHookAgent(envExt.Agent, agentName)
 			if cls.State == "clear" && envExt != nil && sameNormalizedHookAgent(envExt.Agent, agentName) &&
 				(sessID == "" || envExt.SessionID == "" || envExt.SessionID == sessID) {
 				return ws, p
 			}
-			if sessID != "" && envExt != nil && envExt.SessionID == sessID && !envIncompatible {
+			if ownsSession && !envIncompatible {
 				return ws, p
 			}
 
@@ -400,7 +417,7 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 						if cls.State != "clear" && paneIncompatibleWithHookAgent(candPane, agentName) {
 							continue
 						}
-						if ext := candPane.ExternalAgentStatus(); ext != nil && ext.SessionID == sessID {
+						if ext := candPane.ExternalAgentStatus(); ext != nil && ext.SessionID == sessID && sameNormalizedHookAgent(ext.Agent, agentName) {
 							if ownerPane == nil || candPane.ID < ownerPane.ID {
 								ownerWS = candWS
 								ownerPane = candPane
@@ -460,12 +477,12 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 							continue
 						}
 						_, noConf, sameAg, aff, busy := paneMatchesHookAgent(candPane, agentName, sessID, cls, now)
-						if !sameAg || !noConf {
+						if !sameAg || (shared && !canBindSharedHook(candPane, now)) || (!shared && !noConf) {
 							continue
 						}
 						cand := hookTargetCandidate{
 							sameSession:       false,
-							noSessionConflict: true,
+							noSessionConflict: noConf,
 							sameAgent:         true,
 							stateAffinity:     aff,
 							busyTerm:          busy,
@@ -497,16 +514,15 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 				if envIncompatible {
 					return nil, nil
 				}
-				// Never clobber an active session (or an idle shared-daemon pane with
-				// no recent terminal activity) with a foreign SessionID from an external tool.
-				if envHasConflict {
-					if envExt.State == "running" {
+				// An inherited pane reference may belong to a different client of
+				// the shared daemon. A matching session already returned above.
+				if envHasConflict && envExt.State == "running" {
+					return nil, nil
+				}
+				if shared {
+					_, _, sameAgent, _, _ := paneMatchesHookAgent(p, agentName, sessID, cls, now)
+					if !sameAgent || !canBindSharedHook(p, now) {
 						return nil, nil
-					}
-					if isSharedDaemonHookAgent(agentName) {
-						if t := p.ActiveTerminal(); t != nil && t.Session != nil && !paneHasRecentTerminalActivity(p, now) {
-							return nil, nil
-						}
 					}
 				}
 				return ws, p
@@ -514,7 +530,8 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 		}
 	}
 
-	requireAgentMatch := req.RequireAgentMatch || req.TargetFromEnv
+	shared := isSharedDaemonHookAgent(agentName)
+	requireAgentMatch := req.RequireAgentMatch || req.TargetFromEnv || shared
 	if cleanCWD := canonicalHookPath(req.CWD); cleanCWD != "" {
 		var best hookTargetCandidate
 		for _, ws := range m.workspaces {
@@ -566,21 +583,15 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 						if !sameSess && !sameAg {
 							continue
 						}
-						if !noConf {
-							ext := p.ExternalAgentStatus()
-							if ext != nil && ext.State == "running" {
+						if shared {
+							if !sameSess && !canBindSharedHook(p, now) {
+								continue
+							}
+						} else if !noConf {
+							if ext := p.ExternalAgentStatus(); ext != nil && ext.State == "running" {
 								continue
 							}
 							if !paneHasRecentTerminalActivity(p, now) {
-								continue
-							}
-						}
-						// When an untargeted shared-daemon hook (e.g. AGY from an external IDE)
-						// arrives without matching an already-bound SessionID, require recent
-						// terminal activity in the Dodo pane before binding it so an idle Dodo
-						// AGY pane is not hijacked by a separate external conversation.
-						if !sameSess && isSharedDaemonHookAgent(agentName) {
-							if t := p.ActiveTerminal(); t != nil && t.Session != nil && !paneHasRecentTerminalActivity(p, now) {
 								continue
 							}
 						}
@@ -655,6 +666,10 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	ws, p := m.resolveHookTargetLocked(req, agentName, cls)
 	if ws == nil || p == nil {
 		m.mu.Unlock()
+		// Older clients expect a successful no-op for untargeted hooks.
+		if req.Target == "" && !req.RequireAgentMatch && !req.TargetFromEnv && isSharedDaemonHookAgent(agentName) {
+			return daemon.MuxHookResponse{OK: true}, nil
+		}
 		return daemon.MuxHookResponse{}, notFoundControl("no matching workspace or pane for hook")
 	}
 	wsID := ws.ID
@@ -683,19 +698,13 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	now := time.Now()
 	updatePaneTelemetry := false
 	if p.Kind == PaneTerminal {
-		if strings.TrimSpace(req.Target) != "" {
+		// The resolver already validated strict CWD matches, including
+		// transitions from a completed session after a fresh submit.
+		if strings.TrimSpace(req.Target) != "" || req.RequireAgentMatch || req.TargetFromEnv || isSharedDaemonHookAgent(agentName) {
 			updatePaneTelemetry = true
 		} else if !paneIncompatibleWithHookAgent(p, agentName) {
 			sameSess, noConf, sameAg, _, _ := paneMatchesHookAgent(p, agentName, strings.TrimSpace(req.SessionID), cls, now)
-			if sameSess || (sameAg && noConf) {
-				if isSharedDaemonHookAgent(agentName) && !sameSess {
-					if t := p.ActiveTerminal(); t == nil || t.Session == nil || paneHasRecentTerminalActivity(p, now) || !req.RequireAgentMatch {
-						updatePaneTelemetry = true
-					}
-				} else {
-					updatePaneTelemetry = true
-				}
-			}
+			updatePaneTelemetry = sameSess || (sameAg && noConf)
 		}
 	}
 
