@@ -72,16 +72,12 @@ func (a *App) drawTopBar() {
 	sw := a.drawPill(x, r.Y, sidebarLabel, muted)
 	a.registerClick(core.Rect{X: x, Y: r.Y, W: sw, H: 1}, a.toggleSidebar)
 	x += sw + 1
-	if side := a.sidebarRect.W; side > 0 {
-		if side > x+4 {
+	if a.sidebarRect.W > 0 {
+		if a.canvasRect.X > x+4 {
 			a.put(x, r.Y, 4, "dodo", a.styles.Chrome.Bold(true))
 		}
-		divSt := a.styles.Border
-		if a.dragSidebar {
-			divSt = a.resizeBorder()
-		}
-		a.put(side, r.Y, 1, a.glyphs().v, divSt.Background(a.styles.Chrome.GetBackground()))
-		x = side + 1
+		// The first tab's padding sits directly above the pane's left border.
+		x = a.canvasRect.X
 	}
 
 	rx := r.X + r.W - 1
@@ -363,6 +359,21 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 	bText, bSt := a.tabBadge(tab, st)
 	label := " " + a.fit(tab.Label(), labelMax) + " "
 	w := a.drawPill(x, y, label, st)
+	// The divider runs through the center of its cell. Paint only the
+	// right half of the leading padding without shifting the text or hitbox.
+	if tab.Active && a.sidebarRect.W > 0 && x == a.canvasRect.X {
+		edge := a.styles.Chrome
+		glyph := " "
+		if !a.ascii {
+			fill := st.GetBackground()
+			if st.HasReverse() {
+				fill = st.GetForeground()
+			}
+			edge = edge.Foreground(fill)
+			glyph = "▐"
+		}
+		a.put(x, y, 1, glyph, edge)
+	}
 	if bText != "" {
 		w += a.drawPill(x+w, y, bText+" ", bSt)
 	}

@@ -85,7 +85,7 @@ func TestInitialRenderWideAndNarrow(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(txt, "\n"), "\n")
 	header := lines[0]
 	footer := lines[len(lines)-1]
-	if controls := strings.Join(strings.Fields(header), " "); !strings.HasPrefix(controls, "◧ dodo │ 1 dodo +") {
+	if controls := strings.Join(strings.Fields(header), " "); !strings.HasPrefix(controls, "◧ dodo ▐1 dodo +") {
 		t.Fatalf("expected top bar to focus on tabs and compact + button: %s", header)
 	}
 	if strings.Contains(header, "Menu") || strings.Contains(header, "◆ dodo") {
@@ -896,16 +896,19 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 		t.Fatalf("expected initial sidebar width %d flush against canvas at x=%d with drag handle on pane left border, got side=%+v canvas=%+v div=%+v",
 			sidebarDefaultWidth, sidebarDefaultWidth, app.sidebarRect, app.canvasRect, app.sidebarDivider)
 	}
-	// Single pane: top bar extends │ at canvasRect.X, tab strip starts immediately at
-	// canvasRect.X+1, and single-pane header title aligns directly beneath it.
-	if ch, st, _ := scr.Get(app.canvasRect.X, app.topBarRect.Y); ch != "│" || st != app.styles.Border.Background(app.styles.Chrome.GetBackground()) {
-		t.Fatalf("expected top bar sidebar divider │ at x=%d, got (%q, %v)", app.canvasRect.X, ch, st)
+	checkTabAlignment := func() {
+		t.Helper()
+		x := app.canvasRect.X
+		if len(app.tabHits) == 0 || app.tabHits[0].rect.X != x {
+			t.Fatalf("expected first tab to start at pane border x=%d, got %+v", x, app.tabHits)
+		}
+		if ch, _, _ := scr.Get(x, app.topBarRect.Y); ch != "▐" {
+			t.Fatalf("expected half-cell tab edge above pane border at x=%d, got %q", x, ch)
+		}
 	}
-	if len(app.tabHits) == 0 || app.tabHits[0].rect.X != app.canvasRect.X+1 {
-		t.Fatalf("expected first top bar tab immediately right of divider at x=%d, got tabHits=%+v", app.canvasRect.X+1, app.tabHits)
-	}
+	checkTabAlignment()
 	if len(app.paneHeaders) == 0 || app.paneHeaders[0].rect.X != app.canvasRect.X+1 {
-		t.Fatalf("expected single-pane header title aligned with top bar tab at x=%d, got paneHeaders=%+v", app.canvasRect.X+1, app.paneHeaders)
+		t.Fatalf("expected single-pane header title aligned with tab text at x=%d, got paneHeaders=%+v", app.canvasRect.X+1, app.paneHeaders)
 	}
 	// Single pane: left border sits at canvasRect.X in plain Border style without highlight or top line.
 	if ch, st, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" || st != app.styles.Border.Background(app.styles.Surface.GetBackground()) {
@@ -920,8 +923,9 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if ch, _, _ := scr.Get(app.canvasRect.X-1, app.canvasRect.Y+2); ch != " " && ch != "" {
 		t.Fatalf("expected no separate workspace divider line left of pane border, got %q", ch)
 	}
-	checkSpaceButton := func() {
+	checkSidebarLayout := func() {
 		t.Helper()
+		checkTabAlignment()
 		r := app.sidebarRect
 		row := screenRegionText(scr, r.X, r.Y+r.H-1, r.W, 1)
 		const label = "+ Space"
@@ -929,7 +933,7 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 			t.Fatalf("expected centered %q at sidebar width %d, got %q", label, r.W, row)
 		}
 	}
-	checkSpaceButton()
+	checkSidebarLayout()
 
 	// Start dragging the pane's left border -> resizes sidebar directly without drawing a second vertical line.
 	divX, divY := app.canvasRect.X, app.canvasRect.Y+2
@@ -960,7 +964,7 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if ch, _, _ := scr.Get(33, divY); ch != " " && ch != "" {
 		t.Fatalf("expected no extra workspace line at x=33 during drag, got %q", ch)
 	}
-	checkSpaceButton()
+	checkSidebarLayout()
 
 	// Drag far right (x=120) -> clamped at sidebarMaxForScreen(140) == sidebarMaxWidth (44).
 	app.HandleEvent(tcell.NewEventMouse(120, divY, tcell.Button1, tcell.ModNone))
@@ -969,7 +973,7 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if app.sidebarRect.W != wantMax || app.canvasRect.X != wantMax {
 		t.Fatalf("expected sidebar clamped to max %d, got side=%d canvasX=%d", wantMax, app.sidebarRect.W, app.canvasRect.X)
 	}
-	checkSpaceButton()
+	checkSidebarLayout()
 
 	// Drag left to x=6 (above hide threshold 4, below min 14) -> clamped at sidebarMinWidth (14).
 	app.HandleEvent(tcell.NewEventMouse(6, divY, tcell.Button1, tcell.ModNone))
@@ -977,7 +981,7 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if app.sidebarRect.W != sidebarMinWidth || app.canvasRect.X != sidebarMinWidth {
 		t.Fatalf("expected sidebar clamped to min %d, got side=%d canvasX=%d", sidebarMinWidth, app.sidebarRect.W, app.canvasRect.X)
 	}
-	checkSpaceButton()
+	checkSidebarLayout()
 
 	// Drag left past hide threshold (x=3) -> collapses sidebar and leaves FocusSidebar.
 	app.focus = FocusSidebar
@@ -1001,11 +1005,66 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 		t.Fatalf("expected re-opened sidebar width in [%d, %d], got open=%v w=%d",
 			sidebarMinWidth, wantMax, app.sidebarOpen, app.sidebarRect.W)
 	}
-	checkSpaceButton()
+	checkSidebarLayout()
 	r := app.sidebarRect
 	app.HandleEvent(tcell.NewEventMouse(r.X+r.W/2, r.Y+r.H-1, tcell.Button1, tcell.ModNone))
 	if app.modal == nil || app.modal.Title != "New Workspace" {
 		t.Fatal("clicking the centered + Space button should open New Workspace")
+	}
+}
+
+func TestTabEdgeUsesVisibleTabFill(t *testing.T) {
+	for _, mode := range []string{"color", "mono", "ascii"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("NO_COLOR", "")
+			if mode == "mono" {
+				t.Setenv("NO_COLOR", "1")
+			}
+			app, scr, _, _ := newTestApp(t, 140, 40)
+			app.ascii = mode == "ascii"
+			app.Draw()
+			x, y := app.sidebarDivider.X, app.topBarRect.Y
+			ch, edge, _ := scr.Get(x, y)
+			label, tab, _ := scr.Get(x+1, y)
+			if label != "1" || tab != app.styles.ActiveTab {
+				t.Fatalf("tab text moved: %q, %v", label, tab)
+			}
+			if mode == "ascii" {
+				if ch != " " || edge != app.styles.Chrome {
+					t.Fatalf("ASCII edge overhang: %q, %v", ch, edge)
+				}
+				return
+			}
+			fill := tab.GetBackground()
+			if tab.HasReverse() {
+				fill = tab.GetForeground()
+			}
+			if ch != "▐" || edge.GetForeground() != fill || edge.GetBackground() != app.styles.Chrome.GetBackground() || edge.HasReverse() {
+				t.Fatalf("wrong tab edge: %q, %v, tab %v", ch, edge, tab)
+			}
+		})
+	}
+}
+
+func TestFirstTabEdgeAboveSplitPaneDivider(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 140, 40)
+	if _, err := app.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
+		t.Fatal(err)
+	}
+	app.newWorkspaceTab()
+	app.Draw()
+	x, y := app.sidebarDivider.X, app.topBarRect.Y
+	app.HandleEvent(tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(x, y, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+	if app.dragSidebar || len(app.tabHits) != 2 || !app.tabHits[0].active {
+		t.Fatalf("clicking the first tab's left padding should switch to the split tab, got %+v", app.tabHits)
+	}
+	if ch, _, _ := scr.Get(x, y); ch != "▐" {
+		t.Fatalf("expected half-cell edge above the split pane, got %q", ch)
+	}
+	if ch, _, _ := scr.Get(x, app.canvasRect.Y); ch != "│" {
+		t.Fatalf("expected the sidebar divider to start at the pane header, got %q", ch)
 	}
 }
 
