@@ -815,12 +815,17 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			cooldown = inbox.DefaultInjectCooldown
 		}
 		nowInject := time.Now()
+		// injectReaderFor is the key read/inject state is tracked under:
+		// unnamed pane mail lives under the pane address, the rest under reader.
+		injectReaderFor := func(msg inbox.Message) string {
+			if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" {
+				return paneAddr
+			}
+			return reader
+		}
 		directUnread := make([]inbox.Message, 0, min(len(candidates), 5))
 		for _, msg := range candidates {
-			effectiveReader := reader
-			if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" {
-				effectiveReader = paneAddr
-			}
+			effectiveReader := injectReaderFor(msg)
 			if msg.IsReadBy(effectiveReader) || msg.IsRepliedBy(effectiveReader) || msg.IsRecentlyInjectedFor(effectiveReader, nowInject, cooldown) {
 				continue
 			}
@@ -835,7 +840,11 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			directUnread = directUnread[len(directUnread)-5:]
 		}
 		if len(directUnread) > 0 {
-			resp.AdditionalContext = inbox.FormatDirectContext(reader, directUnread)
+			counts := make(map[uint64]int, len(directUnread))
+			for _, msg := range directUnread {
+				counts[msg.ID] = msg.InjectionsFor(injectReaderFor(msg))
+			}
+			resp.AdditionalContext = inbox.FormatDirectContextCounts(reader, directUnread, counts)
 			var readerIDs, paneIDs []uint64
 			for _, msg := range directUnread {
 				if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" {
@@ -857,7 +866,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 					WorkspaceID: wsID,
 					PaneID:      paneID,
 					PaneRef:     paneRef,
-					Detail:      fmt.Sprintf("%s delivery %d/%d", reader, msg.TotalInjections()+1, inbox.DefaultMaxInjections),
+					Detail:      fmt.Sprintf("%s delivery %d/%d", reader, counts[msg.ID]+1, inbox.DefaultMaxInjections),
 					Text:        msg.Summary(),
 				})
 			}

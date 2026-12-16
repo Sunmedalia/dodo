@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -108,5 +109,56 @@ func TestInjectCountTrackedAndReset(t *testing.T) {
 	got, _ = st.Get(m.ID)
 	if got.InjectionsFor("codex") != 0 {
 		t.Fatalf("unack must reset inject budget: %+v", got.InjectCount)
+	}
+}
+
+// Review #1: expiring a dead ref must not expire mail whose To is a live UID
+// that merely recorded the same RecipientRef.
+func TestExpireRecipientMatchesToOnly(t *testing.T) {
+	st, err := Open("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, _ := st.Post(Message{From: "a", To: "pn_live", RecipientRef: "w1:t1:p2", Title: "x"})
+	if _, err := st.Post(Message{From: "a", To: "w1:t1:p2", Title: "y"}); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := st.ExpireRecipient([]string{"w1:t1:p2"}, "gone"); n != 1 {
+		t.Fatalf("want 1 expired, got %d", n)
+	}
+	if got, _ := st.Get(live.ID); got.Expired {
+		t.Fatal("mail to live UID was expired via RecipientRef")
+	}
+}
+
+// Review #2: the message being posted is never the one evicted.
+func TestRetentionKeepsNewLowPriorityMessage(t *testing.T) {
+	st, err := Open("", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := st.Post(Message{From: "a", To: "b", Title: "agent"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, err := st.Post(Message{From: "a", To: "human", Kind: "permission", Event: "PermissionRequest", Title: "perm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Get(saved.ID); !ok {
+		t.Fatal("newly posted notice was evicted by its own Post")
+	}
+}
+
+// Review #6: displayed injection counts are per reader and never exceed the cap.
+func TestMaxInjectionsPerReader(t *testing.T) {
+	m := Message{InjectCount: map[string]int{"claude-1": 2, "claude-2": 3}}
+	if m.MaxInjections() != 3 {
+		t.Fatalf("want 3, got %d", m.MaxInjections())
+	}
+	out := FormatDirectContextCounts("claude-1", []Message{{ID: 7, From: "x", Title: "t", InjectCount: m.InjectCount}}, map[uint64]int{7: 2})
+	if !strings.Contains(out, "redelivery 3/3") {
+		t.Fatalf("want per-reader redelivery 3/3, got %q", out)
 	}
 }

@@ -293,6 +293,16 @@ func (m Message) InjectionsFor(reader string) int {
 	return m.InjectCount[m.readerKey(reader)]
 }
 
+// MaxInjections reports the highest per-reader injection count. The re-delivery
+// cap applies per reader, so this never exceeds DefaultMaxInjections.
+func (m Message) MaxInjections() int {
+	n := 0
+	for _, c := range m.InjectCount {
+		n = max(n, c)
+	}
+	return n
+}
+
 // TotalInjections reports how many turn-start injections msg received overall.
 func (m Message) TotalInjections() int {
 	n := 0
@@ -1476,13 +1486,16 @@ func trimRetention(msgs []Message, max int) []Message {
 	if excess <= 0 {
 		return msgs
 	}
+	// Never evict the newest entry: it is the message being posted, and its
+	// ID is returned to the caller.
+	last := len(msgs) - 1
 	drop := make(map[int]bool, excess)
-	for i := 0; i < len(msgs) && len(drop) < excess; i++ {
+	for i := 0; i < last && len(drop) < excess; i++ {
 		if msgs[i].IsLowPriority() {
 			drop[i] = true
 		}
 	}
-	for i := 0; i < len(msgs) && len(drop) < excess; i++ {
+	for i := 0; i < last && len(drop) < excess; i++ {
 		drop[i] = true
 	}
 	out := make([]Message, 0, max)
@@ -1494,12 +1507,20 @@ func trimRetention(msgs []Message, max int) []Message {
 	return out
 }
 
-// ExpireRecipient marks pane-addressed messages to any of aliases as expired
-// (their recipient pane is gone) so they stop counting as unread anywhere.
+// ExpireRecipient marks messages whose pane destination (To) is one of
+// aliases as expired (their recipient pane is gone) so they stop counting as
+// unread anywhere. Only To is compared: RecipientRef is a display ref that can
+// be reused by another pane and must not expire mail to a live pane UID.
 // It returns the number of newly expired messages.
 func (s *Store) ExpireRecipient(aliases []string, reason string) (int, error) {
 	if s == nil || len(aliases) == 0 {
 		return 0, nil
+	}
+	dead := make(map[string]bool, len(aliases))
+	for _, a := range aliases {
+		if a = NormalizeRecipient(a); a != "" {
+			dead[a] = true
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1513,7 +1534,7 @@ func (s *Store) ExpireRecipient(aliases []string, reason string) (int, error) {
 		candidate := make([]Message, len(s.msgs))
 		for i, orig := range s.msgs {
 			m := cloneMessage(orig)
-			if !m.Expired && m.matchesPaneAlias(aliases) != "" {
+			if !m.Expired && IsPaneAddress(m.To) && dead[NormalizeRecipient(m.To)] {
 				m.Expired = true
 				m.ExpiredReason = strings.TrimSpace(reason)
 				n++
@@ -1574,6 +1595,13 @@ func truncateUTF8(s string, maxBytes int) string {
 // FormatDirectContext formats unread messages addressed to a harness as a
 // concise, clearly delimited context block safe to inject via hook output.
 func FormatDirectContext(agent string, msgs []Message) string {
+	return FormatDirectContextCounts(agent, msgs, nil)
+}
+
+// FormatDirectContextCounts is FormatDirectContext with explicit per-message
+// injection counts for the actual reader key (pane-addressed mail is tracked
+// under the pane, not the harness name). Missing entries fall back to agent.
+func FormatDirectContextCounts(agent string, msgs []Message, counts map[uint64]int) string {
 	if len(msgs) == 0 {
 		return ""
 	}
@@ -1592,7 +1620,11 @@ func FormatDirectContext(agent string, msgs []Message) string {
 			paneLbl = fmt.Sprintf(" [p%d]", m.PaneID)
 		}
 		fmt.Fprintf(&sb, "- %s [%s] from=%s%s kind=%s", m.DisplayID(), ts, m.From, paneLbl, m.Kind)
-		if n := m.TotalInjections(); n > 0 {
+		n, ok := counts[m.ID]
+		if !ok {
+			n = m.InjectionsFor(agent)
+		}
+		if n > 0 {
 			fmt.Fprintf(&sb, " (redelivery %d/%d)", n+1, DefaultMaxInjections)
 		}
 		fmt.Fprintf(&sb, ": %s", m.Summary())

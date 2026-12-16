@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"dodo/internal/daemon"
 )
 
 func runInboxTest(t *testing.T, json bool, args ...string) (int, string, string, error) {
@@ -149,6 +151,31 @@ func TestKillTabTargetMapping(t *testing.T) {
 	for in, want := range map[string]string{"w1:t2:p3": "w1:t2", "w1:t2": "w1:t2", "tb_abc": "tb_abc", "": ""} {
 		if got := paneRefToTabRef(in); got != want {
 			t.Fatalf("paneRefToTabRef(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+// Review #5 + sanitize nit: lifecycle events match by reader, never as broadcast.
+func TestMatchLifecycleEventByReader(t *testing.T) {
+	bulk := daemon.MuxEvent{Type: "inbox.acked", InboxTo: "pi", InboxKind: "ack", InboxRecipient: "pi", Text: "3 message(s) acknowledged"}
+	if _, ok := matchLifecycleEvent(bulk, 0, false, "", "", "", "codex", "", ""); ok {
+		t.Fatal("pi's bulk ack must not match --to codex")
+	}
+	if _, ok := matchLifecycleEvent(bulk, 0, false, "", "", "", "pi", "", ""); !ok {
+		t.Fatal("pi's bulk ack must match --to pi")
+	}
+	ref := daemon.MuxEvent{Type: "inbox.acked", InboxRecipient: "w1:t2:p3", Detail: "w1:t2:p3", Text: "evil\x1b]0;x\x07title"}
+	msg, ok := matchLifecycleEvent(ref, 0, false, "", "", "", "w1:t2:p3", "", "")
+	if !ok || strings.ContainsRune(msg.Title, 0x1b) {
+		t.Fatalf("pane reader match/sanitize failed: ok=%v title=%q", ok, msg.Title)
+	}
+}
+
+// Review nit: kill-tab -t detects pane UIDs and unscoped pane refs.
+func TestLooksLikePaneTarget(t *testing.T) {
+	for in, want := range map[string]bool{"pn_abc": true, "t2:p3": true, "p3": true, "w1:t2": false, "tb_x": false, "logs": false} {
+		if got := looksLikePaneTarget(in); got != want {
+			t.Fatalf("looksLikePaneTarget(%q)=%v want %v", in, got, want)
 		}
 	}
 }

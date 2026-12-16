@@ -550,7 +550,7 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly, defa
 		if sbd := m.SupersededByDisplayID(); sbd != "" {
 			replyTag += " [superseded by " + sbd + "]"
 		}
-		if n := m.TotalInjections(); n > 0 {
+		if n := m.MaxInjections(); n > 0 {
 			replyTag += fmt.Sprintf(" [injected %d/%d]", n, inbox.DefaultMaxInjections)
 		}
 		if m.Expired {
@@ -1383,7 +1383,13 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if json.Unmarshal(raw, &ev) != nil || !wanted[ev.Type] {
 			return nil
 		}
-		msg, ok := matchWatchEvent(ev, wsID, *pane, uid, ref, instance, *to, *from, *kind, *direct)
+		var msg inbox.Message
+		var ok bool
+		if ev.Type == "inbox.message" {
+			msg, ok = matchWatchEvent(ev, wsID, *pane, uid, ref, instance, *to, *from, *kind, *direct)
+		} else {
+			msg, ok = matchLifecycleEvent(ev, wsID, *pane, uid, ref, instance, *to, *from, *kind)
+		}
 		if !ok {
 			return nil
 		}
@@ -1397,7 +1403,7 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		if ev.Type != "inbox.message" {
 			label := strings.TrimPrefix(ev.Type, "inbox.")
-			fmt.Fprintf(env.Stdout, "%s  %s %s by %s  %s\n", time.UnixMilli(ev.TimestampMs).UTC().Format(time.RFC3339), label, ev.InboxID, firstString(ev.InboxRecipient, ev.Detail), ev.Text)
+			fmt.Fprintf(env.Stdout, "%s  %s %s by %s  %s\n", time.UnixMilli(ev.TimestampMs).UTC().Format(time.RFC3339), label, msg.Code, msg.RecipientName, msg.Title)
 			if *once {
 				return errStopWatch
 			}
@@ -1485,6 +1491,34 @@ func parseInboxWatchEvents(spec string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// matchLifecycleEvent filters inbox.delivered / inbox.acked events. For these,
+// --to (and --for-pane) select the reader that received or acknowledged mail;
+// they are never treated as broadcasts. Returned fields are sanitized.
+func matchLifecycleEvent(ev daemon.MuxEvent, wsID int, pane bool, uid, ref, instance, to, from, kind string) (inbox.Message, bool) {
+	if wsID > 0 && ev.WorkspaceID > 0 && ev.WorkspaceID != wsID {
+		return inbox.Message{}, false
+	}
+	msg := inbox.Message{Code: ev.InboxID, From: ev.InboxFrom, To: ev.InboxTo, Kind: ev.InboxKind, RecipientName: ev.InboxRecipient, RecipientRef: ev.InboxRef, Title: ev.Text}
+	msg.Sanitize()
+	who := inbox.NormalizeRecipient(msg.RecipientName)
+	if to != "" && who != inbox.NormalizeRecipient(to) {
+		return inbox.Message{}, false
+	}
+	if pane {
+		mine := (instance != "" && who == instance) || (uid != "" && who == uid) || (ref != "" && who == ref)
+		if !mine {
+			return inbox.Message{}, false
+		}
+	}
+	if from != "" && inbox.NormalizeRecipient(msg.From) != inbox.NormalizeRecipient(from) {
+		return inbox.Message{}, false
+	}
+	if kind != "" && !strings.EqualFold(msg.Kind, kind) {
+		return inbox.Message{}, false
+	}
+	return msg, true
 }
 
 func matchWatchEvent(ev daemon.MuxEvent, wsID int, pane bool, uid, ref, instance, to, from, kind string, direct bool) (inbox.Message, bool) {

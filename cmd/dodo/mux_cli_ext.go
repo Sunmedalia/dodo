@@ -593,6 +593,15 @@ func muxCmdKillTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
+	if g.Target != "" && tab == strings.TrimSpace(g.Target) && looksLikePaneTarget(tab) {
+		// Pane UID (pn_...) or unscoped pane ref (t2:p3 / p3): ask the daemon
+		// which tab holds that pane.
+		resolved, err := resolvePaneTabRef(ctx, rd.SocketPath, ws, tab)
+		if err != nil {
+			return 1, err
+		}
+		tab = resolved
+	}
 	var resp daemon.MuxOKResponse
 	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxKillTab, daemon.MuxKillTabRequest{
 		Workspace: ws,
@@ -2033,4 +2042,41 @@ func paneRefToTabRef(target string) string {
 		return m[1]
 	}
 	return t
+}
+
+var unscopedPaneRef = regexp.MustCompile(`^(t[0-9]+:)?p[0-9]+$`)
+
+// looksLikePaneTarget reports whether target names a pane (UID or unscoped
+// ref) rather than a tab, so kill-tab must look up the containing tab.
+func looksLikePaneTarget(target string) bool {
+	t := strings.ToLower(strings.TrimSpace(target))
+	return strings.HasPrefix(t, "pn_") || unscopedPaneRef.MatchString(t)
+}
+
+// resolvePaneTabRef maps a pane UID or (unscoped) pane ref to its tab ref.
+func resolvePaneTabRef(ctx context.Context, sock, wsFilter, target string) (string, error) {
+	var resp daemon.MuxListResponse
+	if err := daemon.Control(ctx, sock, daemon.ActionMuxList, daemon.MuxListRequest{Workspace: wsFilter}, &resp); err != nil {
+		return "", err
+	}
+	want := strings.ToLower(strings.TrimSpace(target))
+	var matches []string
+	for _, w := range resp.Workspaces {
+		for _, p := range w.Panes {
+			ref := strings.ToLower(p.Ref)
+			if strings.EqualFold(p.UID, want) || ref == want || strings.HasSuffix(ref, ":"+want) {
+				if p.TabRef != "" {
+					matches = append(matches, p.TabRef)
+				}
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("pane %s not found", target)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("pane %s is ambiguous (%d matches); use a scoped ref like w1:t2:p3 or -w", target, len(matches))
+	}
 }

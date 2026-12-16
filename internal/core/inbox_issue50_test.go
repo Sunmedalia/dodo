@@ -8,6 +8,7 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/daemon"
+	"dodo/internal/inbox"
 )
 
 // B4 + B11: hook notices go to the operator, not every agent; unacked direct
@@ -99,5 +100,51 @@ func TestIssue50ClosedPaneMailExpires(t *testing.T) {
 	m.sweepDeadPaneInbox()
 	if after := m.UnreadInboxCount("human", 0); after != before-1 {
 		t.Fatalf("want unread %d after close, got %d", before-1, after)
+	}
+}
+
+// Review #3 (unread scoping) + #4 (sweep not on read path) + ack event nit.
+func TestIssue50ReviewFollowups(t *testing.T) {
+	dir := t.TempDir()
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
+	defer m.Close()
+	m.FocusKind(PaneTerminal)
+
+	for _, to := range []string{"codex", "gemini", "*"} {
+		if _, err := m.muxInbox(daemon.MuxInboxRequest{Action: "send", From: "claude", To: to, Body: "hi " + to}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "list", Reader: "codex"})
+	if err != nil || res.Unread != 2 {
+		t.Fatalf("--reader codex unread should count only codex+broadcast (2), got %+v %v", res, err)
+	}
+
+	// A message to a pane UID that no longer exists stays untouched by list;
+	// only a close event sweeps.
+	if _, err := m.inbox.Post(inbox.Message{From: "claude", To: "pn_gone", Title: "ghost"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.muxInbox(daemon.MuxInboxRequest{Action: "list"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range m.ListInbox(inbox.Filter{IncludeSuperseded: true}) {
+		if msg.Expired {
+			t.Fatal("list must not run the dead-pane sweep")
+		}
+	}
+
+	// Re-acking an already-read ID publishes no per-message acked event.
+	sent, _ := m.muxInbox(daemon.MuxInboxRequest{Action: "send", From: "claude", To: "codex", Body: "ack me"})
+	if _, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", Reader: "codex", IDs: []uint64{sent.Message.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := m.muxInbox(daemon.MuxInboxRequest{Action: "send", From: "claude", To: "codex", Body: "second"})
+	seq := m.events.CurrentSeq()
+	if _, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", Reader: "codex", IDs: []uint64{sent.Message.ID, other.Message.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.events.CurrentSeq() - seq; got != 1 {
+		t.Fatalf("want exactly 1 acked event (only the newly acked ID), got %d", got)
 	}
 }

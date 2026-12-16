@@ -504,7 +504,6 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if f.To == "" && f.DirectTo == "" && inbox.NormalizeRecipient(reader) != "human" && (req.UnreadOnly || len(paneAliases) > 0) {
 			f.To = reader
 		}
-		m.sweepDeadPaneInbox()
 		msgs, total, truncated := m.ListInboxWithMeta(f)
 		return daemon.MuxInboxResponse{
 			OK:        true,
@@ -702,6 +701,14 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			return daemon.MuxInboxResponse{}, invalidControl("specify IDs, --up-to or --all")
 		}
 		requireKnown := !inferredFromPane
+		// Only explicit IDs that were not already read produce per-message
+		// inbox.acked events (re-acking must not re-notify the sender).
+		var newlyAcked []uint64
+		for _, id := range ids {
+			if msg, ok := m.GetInbox(id); ok && !msg.IsReadBy(reader) && !(senderPaneUID != "" && msg.IsReadBy(senderPaneUID)) {
+				newlyAcked = append(newlyAcked, id)
+			}
+		}
 		var n int
 		var err error
 		if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
@@ -767,7 +774,7 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 			return daemon.MuxInboxResponse{}, inboxControlErr(err)
 		}
 		if n > 0 && action == "ack" {
-			m.publishAckEvents(reader, ids, n)
+			m.publishAckEvents(reader, newlyAcked, n, len(ids) == 0)
 		}
 		unreadRem := m.UnreadInboxCount(reader, req.WorkspaceID)
 		if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
@@ -889,12 +896,19 @@ func (m *WorkspaceManager) unreadForFilter(f inbox.Filter, reader string) int {
 	}
 	f.Limit = 0
 	f.UnreadFor = reader
+	// A named reader only has unread mail it can see (its own + broadcasts),
+	// even when the listing itself is not recipient-scoped.
+	if f.To == "" && f.DirectTo == "" && inbox.NormalizeRecipient(reader) != "human" {
+		f.To = reader
+	}
 	_, total, _ := m.inbox.ListWithMeta(f)
 	return total
 }
 
 // sweepDeadPaneInbox expires pane-addressed messages whose recipient pane no
-// longer exists, so they stop showing up as unread forever.
+// longer exists, so they stop showing up as unread forever. It only runs after
+// a pane/tab/workspace close event (never on read paths), so it cannot fire
+// while the daemon is still restoring panes at startup.
 func (m *WorkspaceManager) sweepDeadPaneInbox() int {
 	if m == nil || m.inbox == nil {
 		return 0
@@ -915,6 +929,10 @@ func (m *WorkspaceManager) sweepDeadPaneInbox() int {
 		}
 	}
 	m.mu.RUnlock()
+	if len(live) == 0 {
+		// No panes at all (startup/shutdown): never treat everything as dead.
+		return 0
+	}
 	var dead []string
 	seen := map[string]bool{}
 	for _, msg := range m.inbox.List(inbox.Filter{IncludeSuperseded: true}) {
@@ -1003,11 +1021,13 @@ func (m *WorkspaceManager) inboxDeliveryWarning(msg inbox.Message) string {
 }
 
 // publishAckEvents emits inbox.acked so senders can observe acknowledgement.
-func (m *WorkspaceManager) publishAckEvents(reader string, ids []uint64, n int) {
+func (m *WorkspaceManager) publishAckEvents(reader string, ids []uint64, n int, bulk bool) {
 	const maxPerAck = 50
-	if len(ids) == 0 {
+	if bulk {
 		m.publishEvent(daemon.MuxEvent{
 			Type:           "inbox.acked",
+			InboxTo:        reader,
+			InboxKind:      "ack",
 			InboxRecipient: reader,
 			Detail:         reader,
 			Text:           fmt.Sprintf("%d message(s) acknowledged", n),
