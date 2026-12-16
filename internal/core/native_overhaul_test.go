@@ -465,7 +465,11 @@ func TestNativeStepResetRemovesOnlyTheFailedAttempt(t *testing.T) {
 }
 
 func TestAgentContextEstimateWithoutReportedUsage(t *testing.T) {
-	cfg := testNativeConfig("anthropic", "claude-sonnet-4-6")
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "APPDATA"} {
+		t.Setenv(key, home)
+	}
+	cfg := testNativeConfig("anthropic", "custom-unknown-window")
 	cfg.AgentSecrets = map[string]string{"anthropic": "sk-ant"}
 	ac := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
 	defer ac.Close()
@@ -482,5 +486,12 @@ func TestAgentContextEstimateWithoutReportedUsage(t *testing.T) {
 	snap := ac.Snapshot()
 	if !snap.PromptEstimated || snap.LastPrompt <= 0 || snap.InputTokens != 0 || snap.CostUSD != 0 {
 		t.Fatalf("estimate=%t last=%d input=%d cost=%f", snap.PromptEstimated, snap.LastPrompt, snap.InputTokens, snap.CostUSD)
+	}
+	if err := ac.ResumeSession(ac.SessionID()); err != nil {
+		t.Fatal(err)
+	}
+	resumed := ac.Snapshot()
+	if !resumed.PromptEstimated || resumed.LastPrompt != snap.LastPrompt || resumed.ContextWindow != 0 || resumed.InputTokens != 0 {
+		t.Fatalf("resumed estimate=%t last=%d (want %d) window=%d input=%d", resumed.PromptEstimated, resumed.LastPrompt, snap.LastPrompt, resumed.ContextWindow, resumed.InputTokens)
 	}
 }

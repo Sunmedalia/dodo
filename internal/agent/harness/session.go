@@ -51,6 +51,9 @@ type SessionNode struct {
 	CutoffNodeID  string          `json:"cutoffNodeId,omitempty"`
 	CutoffOffset  int             `json:"cutoffOffset,omitempty"`
 	Usage         *llm.Usage      `json:"usage,omitempty"`
+
+	// Display-only estimate. Never add this value to billable Usage.
+	EstimatedPromptTokens int `json:"estimatedPromptTokens,omitempty"`
 }
 
 // SessionSummary summarizes a saved session on disk for History browsing.

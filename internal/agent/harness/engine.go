@@ -349,16 +349,26 @@ func (s *Session) restoreFromStore() {
 	}
 	var lastMode string
 	for _, n := range lineage {
-		if n.Usage != nil {
-			if p := n.Usage.TotalPromptTokens(); p > 0 {
-				s.lastPromptTokens = p
-				s.lastCacheReadTokens = n.Usage.CacheReadTokens
-			}
+		switch {
+		case n.Kind == NodeCompaction:
+			s.lastPromptTokens, s.lastCacheReadTokens, s.promptEstimated = 0, 0, true
+		case n.Usage != nil && n.Usage.TotalPromptTokens() > 0:
+			s.lastPromptTokens = n.Usage.TotalPromptTokens()
+			s.lastCacheReadTokens = n.Usage.CacheReadTokens
+			s.promptEstimated = false
+		case n.EstimatedPromptTokens > 0:
+			s.lastPromptTokens, s.lastCacheReadTokens, s.promptEstimated = n.EstimatedPromptTokens, 0, true
 		}
 		if n.Mode != "" {
 			if norm, ok := config.NormalizeAgentMode(n.Mode); ok && norm != "" {
 				lastMode = norm
 			}
+		}
+	}
+	// A compaction with no subsequent reply replaces the previous prompt.
+	if s.promptEstimated && s.lastPromptTokens == 0 {
+		for _, msg := range s.store.ActiveMessages() {
+			s.lastPromptTokens += estimateSingleMessageTokens(msg)
 		}
 	}
 	if lastMode != "" && lastMode != "bypass" && !config.IsWritableMode(lastMode) && s.mode == "auto" {
@@ -982,6 +992,17 @@ func (s *Session) Telemetry() (total llm.Usage, lastPrompt int, ctxWindow int) {
 	return s.totalUsage, s.lastPromptTokens, s.modelInfo.ContextWindow
 }
 
+// PromptTelemetry reports only known capacity, never the fallback budget
+// used internally for compaction of uncatalogued models.
+func (s *Session) PromptTelemetry() (prompt, cached, window int, estimated bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hasKnownContextWindowLocked() {
+		window = s.modelInfo.ContextWindow
+	}
+	return s.lastPromptTokens, s.lastCacheReadTokens, window, s.promptEstimated
+}
+
 // LastCacheReadTokens returns the cache-read tokens of the most recent main-session prompt.
 func (s *Session) LastCacheReadTokens() int {
 	s.mu.Lock()
@@ -1550,9 +1571,9 @@ turnLoop:
 		if err != nil || len(orderedParts) == 0 && textBuf.Len() == 0 {
 			s.persistAdditionalUsage("attempt", usage)
 		}
+		estimatedPrompt := 0
 		if usage != (llm.Usage{}) || err == nil && (len(orderedParts) > 0 || textBuf.Len() > 0) {
 			promptTokens := 0
-			useEstimate := false
 			if err == nil {
 				promptTokens = usage.TotalPromptTokens()
 				if promptTokens > 0 {
@@ -1562,10 +1583,10 @@ turnLoop:
 				} else {
 					// Display an estimate without adding it to billed token totals.
 					promptTokens = estimated
-					useEstimate = true
+					estimatedPrompt = estimated
 				}
 			}
-			s.recordUsageForModel(usage, promptTokens, useEstimate, stepModel, stepProviderCfg, stepModelInfo)
+			s.recordUsageForModel(usage, promptTokens, estimatedPrompt > 0, stepModel, stepProviderCfg, stepModelInfo)
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
@@ -1670,12 +1691,13 @@ turnLoop:
 			aMsg := llm.Message{Role: llm.RoleAssistant, Parts: aParts}
 			uCopy := usage
 			if _, err := store.Append(SessionNode{
-				Kind:     NodeMessage,
-				Mode:     mode,
-				Provider: stepProviderID,
-				Model:    stepModel,
-				Message:  &aMsg,
-				Usage:    &uCopy,
+				Kind:                  NodeMessage,
+				Mode:                  mode,
+				Provider:              stepProviderID,
+				Model:                 stepModel,
+				Message:               &aMsg,
+				Usage:                 &uCopy,
+				EstimatedPromptTokens: estimatedPrompt,
 			}); err != nil {
 				// Never execute tool calls whose tool_use was not persisted: history would be corrupt.
 				return "error", fmt.Errorf("persist assistant message: %w", err)

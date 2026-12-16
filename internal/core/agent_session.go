@@ -1916,15 +1916,13 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.lastError = ""
 		a.replayLineageLocked(lineage)
 		a.appendSystemLocked("Resumed session " + sessionID)
-		tot, lastP, win := nr.sess.Telemetry()
+		tot, _, _ := nr.sess.Telemetry()
 		a.inputTokens = tot.TotalPromptTokens()
 		a.cacheReadTokens = tot.CacheReadTokens
 		a.cacheWriteTokens = tot.CacheWriteTokens
 		a.outputTokens = tot.OutputTokens
 		a.costUSD = tot.EstimatedCostUSD()
-		a.lastPrompt = lastP
-		a.lastCacheRead = nr.sess.LastCacheReadTokens()
-		a.contextWindow = win
+		a.lastPrompt, a.lastCacheRead, a.contextWindow, a.promptEstimated = nr.sess.PromptTelemetry()
 	})
 	if !installed {
 		return fmt.Errorf("agent controller is closed")
