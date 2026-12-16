@@ -37,10 +37,10 @@ func (BashTool) Name() string   { return "Bash" }
 func (BashTool) Kind() string   { return "execute" }
 func (BashTool) ReadOnly() bool { return false }
 func (BashTool) Description() string {
-	return "Run a shell command in the workspace root (or an optional cwd; paths outside the workspace require bypass mode and explicit user approval). Long output is head/tail truncated with the full text saved to a file you can Read."
+	return "Run a shell command in the workspace root (or an optional cwd; external cwd requires bypass mode and approval except for local temporary directories in bypass mode). Long output is head/tail truncated with the full text saved to a file you can Read."
 }
 func (BashTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Optional working directory (default workspace root; outside-workspace cwd requires bypass mode and user approval)"},"timeout":{"type":"integer","description":"Timeout in ms (default 120000, max 600000)"}},"required":["command"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Optional working directory (default workspace root; external cwd requires bypass mode, with approval outside local temporary directories)"},"timeout":{"type":"integer","description":"Timeout in ms (default 120000, max 600000)"}},"required":["command"]}`)
 }
 
 func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
@@ -100,13 +100,15 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		}
 	}
 
-	// Bypass mode skips interactive confirmation prompts ONLY for commands
-	// contained inside the workspace. Any cross-workspace command MUST ALWAYS
-	// undergo explicit user command approval (even in bypass mode).
+	// Keep external cwd and sandbox handling independent from prompt policy.
+	reviewExternal := isCrossWorkspace
+	if isCrossWorkspace && canAccessOutsideWorkspace(ec) && !ec.Host.IsRemote() {
+		reviewExternal, xwsReason = acp.DetectOutsideWorkspaceAndTemp(in.Command, ec.Host.WorkspaceRoot(), cwd)
+	}
 	// In auto mode, low- and medium-risk workspace commands run directly;
 	// high-risk commands and cross-workspace commands always prompt. Setting
 	// nativeAgent.requireCommandPermission=true also gates medium-risk commands.
-	needsPrompt := isCrossWorkspace || (!ec.BypassPermissions && (risk == RiskHigh || (ec.RequireCommandPermission && risk != RiskLow)))
+	needsPrompt := reviewExternal || (!ec.BypassPermissions && (risk == RiskHigh || (ec.RequireCommandPermission && risk != RiskLow)))
 	if needsPrompt {
 		promptRisk := risk.String()
 		promptReason := reason

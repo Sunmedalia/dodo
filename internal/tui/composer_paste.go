@@ -378,7 +378,7 @@ func (a *App) handleAgentPasteHover(x, y int) bool {
 // any `[Pasted text #N ...]` tokens and registering hover/click hitboxes.
 func (a *App) drawComposerLineWithPasteTokens(x, y, maxW int, line string, v *agentPaneView) {
 	if len(v.pastedChunks) == 0 {
-		a.put(x, y, maxW, line, a.styles.Surface)
+		a.put(x, y, maxW, line, a.styles.Raised)
 		return
 	}
 	type segMatch struct {
@@ -404,7 +404,7 @@ func (a *App) drawComposerLineWithPasteTokens(x, y, maxW int, line string, v *ag
 		}
 	}
 	if len(matches) == 0 {
-		a.put(x, y, maxW, line, a.styles.Surface)
+		a.put(x, y, maxW, line, a.styles.Raised)
 		return
 	}
 	// Simple sort by startByte (at most a handful of tokens per line).
@@ -413,7 +413,7 @@ func (a *App) drawComposerLineWithPasteTokens(x, y, maxW int, line string, v *ag
 			matches[j], matches[j-1] = matches[j-1], matches[j]
 		}
 	}
-	tokenSt := a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
+	tokenSt := a.styles.Surface.Foreground(a.palette.Accent).Bold(true)
 	posByte := 0
 	col := 0
 	for _, m := range matches {
@@ -422,7 +422,7 @@ func (a *App) drawComposerLineWithPasteTokens(x, y, maxW int, line string, v *ag
 		}
 		if m.startByte > posByte {
 			plain := line[posByte:m.startByte]
-			col += a.put(x+col, y, maxW-col, plain, a.styles.Surface)
+			col += a.put(x+col, y, maxW-col, plain, a.styles.Raised)
 		}
 		if col >= maxW {
 			break
@@ -453,7 +453,7 @@ func (a *App) drawComposerLineWithPasteTokens(x, y, maxW int, line string, v *ag
 		posByte = m.endByte
 	}
 	if posByte < len(line) && col < maxW {
-		a.put(x+col, y, maxW-col, line[posByte:], a.styles.Surface)
+		a.put(x+col, y, maxW-col, line[posByte:], a.styles.Raised)
 	}
 }
 

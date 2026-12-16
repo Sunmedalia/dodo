@@ -589,3 +589,69 @@ func TestMarkdownSelfReviewEdgeCases(t *testing.T) {
 		t.Fatalf("ultra-narrow code wrap lost chars: got %q", rebuilt.String())
 	}
 }
+
+func TestFindPathSpans(t *testing.T) {
+	cases := map[string][]string{
+		"see internal/tui/markdown.go:12.":   {"internal/tui/markdown.go:12"},
+		"edit ./a.sh and ~/x/y then main.go": {"./a.sh", "~/x/y", "main.go"},
+		"visit https://example.com/a/b.go":   nil,
+		"and/or TCP/IP v1.2 e.g. foo":        nil,
+		"修改 /tmp/out.log（完成）":                {"/tmp/out.log"},
+	}
+	for in, want := range cases {
+		var got []string
+		for _, sp := range findPathSpans(in) {
+			got = append(got, in[sp[0]:sp[1]])
+		}
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestAgentOutputColors(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	app, _, _, _ := newTestApp(t, 100, 30)
+	for _, theme := range []string{"github-dark", "github-light"} {
+		app.SetTheme(theme, false)
+		p := app.palette
+		if p.NoColor || p.Accent == p.FG {
+			t.Fatal("expected a color theme")
+		}
+		md := "# 标题\n\n- **关键字** 和 `file.go` [链接](https://example.com)\n- **这是一个比较长的关键短语用于测试高亮** 见 internal/tui/markdown.go:42 和 and/or\n\n```go\nreturn \"ok\", 123\n```\n\n```diff\n+new text\n-old text\n```"
+		rows := app.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: md}, 90, "", false)
+		want := map[string]tcell.Color{
+			"关键字": p.Accent, "这是一个比较长的关键短语用于测试高亮": p.Accent,
+			"file.go": p.InlineCodeFG, "internal/tui/markdown.go:42": p.InlineCodeFG,
+			"return": p.Accent, "+": p.Success, "-": p.Danger,
+		}
+		seen := map[string]bool{}
+		for _, row := range rows {
+			for _, run := range row.runs {
+				text := strings.TrimSpace(run.text)
+				if text == "" {
+					continue
+				}
+				fg := run.style.GetForeground()
+				if color, ok := want[text]; ok {
+					seen[text] = true
+					if fg != color {
+						t.Errorf("%s: %q got %v, want %v", theme, text, fg, color)
+					}
+				} else if fg != p.FG && fg != p.Muted && fg != p.Border && fg != p.Disabled {
+					t.Errorf("%s: unexpected color on %q: %v", theme, text, fg)
+				}
+			}
+		}
+		if len(seen) != len(want) {
+			t.Errorf("%s: missing accent markers, saw %v", theme, seen)
+		}
+		header := app.renderToolItemHeaderLine(core.TranscriptItem{Title: "Read main.go", ToolStatus: "failed"}, 90, "")
+		if len(header.runs) < 3 || header.runs[0].style.GetForeground() != p.Danger || header.runs[1].style.GetForeground() != p.FG {
+			t.Fatalf("expected only the failure marker in red: %+v", header.runs)
+		}
+		if header.runs[2].text != "main.go" || header.runs[2].style.GetForeground() != p.InlineCodeFG {
+			t.Fatalf("expected the tool target highlighted: %+v", header.runs)
+		}
+	}
+}

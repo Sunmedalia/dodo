@@ -12,8 +12,26 @@ import (
 	"dodo/internal/agent"
 )
 
+func reviewFixtureDir(t *testing.T) string {
+	t.Helper()
+	// Approval fixtures must live outside the system temporary directory.
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	base, err := os.MkdirTemp(cache, "dodo-review-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	return base
+}
+
 func TestBypassModeCrossWorkspaceBashRequiresApproval(t *testing.T) {
-	base := t.TempDir()
+	base := reviewFixtureDir(t)
 	ws := filepath.Join(base, "ws")
 	other := filepath.Join(base, "other")
 	if err := os.MkdirAll(ws, 0o755); err != nil {
@@ -155,7 +173,7 @@ func (h *captureCmdHost) RunHostCommand(_ context.Context, req agent.CommandRequ
 }
 
 func TestBypassModeCrossWorkspaceFileToolsRequireApproval(t *testing.T) {
-	base := t.TempDir()
+	base := reviewFixtureDir(t)
 	ws := filepath.Join(base, "ws")
 	other := filepath.Join(base, "other")
 	if err := os.MkdirAll(ws, 0o755); err != nil {
@@ -280,7 +298,7 @@ func TestGrepSingleFileDoesNotScanSiblingFiles(t *testing.T) {
 		"output_mode": "content",
 	})
 	out := (GrepTool{}).Execute(context.Background(), ec, raw)
-	if out.IsError || prompts != 1 {
+	if out.IsError || prompts != 0 {
 		t.Fatalf("single-file cross-workspace Grep failed: out=%+v prompts=%d", out, prompts)
 	}
 	if !strings.Contains(out.Text, "NEEDLE_TOKEN on line 2") {
@@ -355,5 +373,53 @@ func TestGrepSingleFileStreamsLargeFilesOver4MiB(t *testing.T) {
 	filesOut := (GrepTool{}).Execute(context.Background(), ec, rawFiles)
 	if filesOut.IsError || strings.TrimSpace(filesOut.Text) != "huge.log" {
 		t.Fatalf("single-file Grep files_with_matches on >4MiB file failed: %+v", filesOut)
+	}
+}
+
+func TestBypassLocalTemporaryAccess(t *testing.T) {
+	host := agent.NewLocalHostEnv(reviewFixtureDir(t), false, false)
+	prompts := 0
+	host.PermissionFn = func(context.Context, acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+		prompts++
+		return acp.SelectedPermissionResult("reject_once"), nil
+	}
+	ec := &ExecContext{Host: host, Mode: "bypass", BypassPermissions: true, Reads: NewReadTracker()}
+	ctx := context.Background()
+	tmp := t.TempDir()
+	file := filepath.Join(tmp, "sample.txt")
+	args, _ := json.Marshal(map[string]string{"file_path": file, "content": "hello"})
+	if out := (WriteTool{}).Execute(ctx, ec, args); out.IsError || prompts != 0 {
+		t.Fatalf("temporary write: %+v prompts=%d", out, prompts)
+	}
+	read, _ := json.Marshal(map[string]string{"file_path": file})
+	if out := (ReadTool{}).Execute(ctx, ec, read); out.IsError || prompts != 0 || !strings.Contains(out.Text, "hello") {
+		t.Fatalf("temporary read: %+v prompts=%d", out, prompts)
+	}
+	if os.PathSeparator != '/' {
+		return
+	}
+	run := func(cmd, cwd string) ToolOutput {
+		raw, _ := json.Marshal(map[string]string{"command": cmd, "cwd": cwd})
+		return (BashTool{}).Execute(ctx, ec, raw)
+	}
+	for _, tc := range [][2]string{{"cd /tmp && pwd", ""}, {"cat sample.txt", tmp}, {"cat '" + file + "'", ""}} {
+		if out := run(tc[0], tc[1]); out.IsError || prompts != 0 {
+			t.Fatalf("%v: %+v prompts=%d", tc, out, prompts)
+		}
+	}
+	external := reviewFixtureDir(t)
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(external, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"ls /tmp '" + external + "'", "ls '" + link + "'", "ls /tmp-other"} {
+		before := prompts
+		if out := run(cmd, tmp); !out.IsError || prompts != before+1 {
+			t.Fatalf("expected approval for %q: %+v prompts=%d", cmd, out, prompts)
+		}
+	}
+	ec.Mode, ec.BypassPermissions = "auto", false
+	if out := run("ls /tmp", ""); !out.IsError || prompts != 4 {
+		t.Fatalf("auto mode must still review /tmp: %+v prompts=%d", out, prompts)
 	}
 }

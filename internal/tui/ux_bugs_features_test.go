@@ -68,29 +68,56 @@ func TestAgentTranscriptDragAutoScrollAndScrollbarDrag(t *testing.T) {
 }
 
 func TestAgentComposerMouseWheelAndScrollbarScroll(t *testing.T) {
-	app, _, _, _ := newTestApp(t, 120, 32)
+	app, scr, _, _ := newTestApp(t, 120, 32)
 	ws := app.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
 	v := app.agentView(p.ID)
 
 	app.Draw()
-	if v.inputAreaRect.H != 2 {
+	if v.inputAreaRect.H != 3 {
 		t.Fatalf("empty composer height %d", v.inputAreaRect.H)
 	}
-	transcript := v.transcriptRect
+	inputBottom := v.inputAreaRect.Y + v.inputAreaRect.H
+	for _, tc := range []struct {
+		text   string
+		height int
+	}{
+		{"one\ntwo", 4},
+		{strings.Repeat("x", v.composerWidth+1), 4},
+		{"one\ntwo\nthree", 5},
+		{strings.Repeat("line\n", 9) + "ten", 12},
+		{"one", 3},
+	} {
+		v.input = []rune(tc.text)
+		v.cursor = len(v.input)
+		app.Draw()
+		if v.inputAreaRect.H != tc.height {
+			t.Fatalf("composer height for %q = %d, want %d", tc.text, v.inputAreaRect.H, tc.height)
+		}
+	}
 	var lines []string
-	for i := 1; i <= 14; i++ {
+	for i := 1; i <= 20; i++ {
 		lines = append(lines, fmt.Sprintf("composer-line-%02d", i))
 	}
 	v.input = []rune(strings.Join(lines, "\n"))
 	v.cursor = len(v.input)
 	app.Draw()
 
-	if v.inputAreaRect.H != 2 || v.transcriptRect != transcript {
-		t.Fatalf("long input resized composer or transcript: %+v %+v", v.inputAreaRect, v.transcriptRect)
+	if v.inputAreaRect.H != 17 || v.inputAreaRect.Y+v.inputAreaRect.H != inputBottom {
+		t.Fatalf("unexpected composer bounds: %+v, want height 17 and bottom %d", v.inputAreaRect, inputBottom)
 	}
-	if v.inputScroll == 0 {
-		t.Fatalf("expected composer scrolled to bottom for 14 lines, got inputScroll=%d", v.inputScroll)
+	rows := strings.Split(screenText(scr), "\n")
+	y := v.inputAreaRect.Y + 1
+	for i, line := range lines[len(lines)-15:] {
+		if !strings.Contains(rows[y+i], line) {
+			t.Fatalf("missing %q in %q", line, rows[y+i])
+		}
+	}
+	if strings.Contains(rows[y-1]+rows[y+15], "composer-line-") {
+		t.Fatal("composer text spilled into padding")
+	}
+	if v.inputScroll != len(lines)-15 {
+		t.Fatalf("expected composer scrolled to bottom for 20 lines, got inputScroll=%d", v.inputScroll)
 	}
 	origTranscriptScroll := v.scrollLines
 	origInputScroll := v.inputScroll

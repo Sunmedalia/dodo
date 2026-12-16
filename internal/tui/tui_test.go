@@ -1436,14 +1436,19 @@ func TestAgentComposerUniformInputBackground(t *testing.T) {
 	if ap == nil {
 		t.Fatal("expected active agent pane")
 	}
-	// Every inner cell on the composer input row (left padding, prompt glyph,
-	// placeholder text, and trailing empty space) must share the exact same
-	// Surface background so there is no white-vs-gray seam/shadow.
-	for x := ap.Rect.X + 1; x < ap.Rect.X+ap.Rect.W-1; x++ {
-		_, st, _ := scr.Get(x, inputY)
-		if bg := st.GetBackground(); bg != app.palette.Surface {
-			t.Fatalf("composer input cell (%d,%d) has bg=%v, want uniform Surface=%v", x, inputY, bg, app.palette.Surface)
+	// The prompt, placeholder and both padding rows share a single tint.
+	for y := inputY - 1; y <= inputY+1; y++ {
+		for x := ap.Rect.X + 1; x < ap.Rect.X+ap.Rect.W-1; x++ {
+			_, st, _ := scr.Get(x, y)
+			if bg := st.GetBackground(); bg != app.palette.Raised {
+				t.Fatalf("composer cell (%d,%d) has bg=%v, want %v", x, y, bg, app.palette.Raised)
+			}
 		}
+	}
+	app.styles.Raised = app.styles.Raised.Background(app.styles.Base.GetBackground())
+	app.Draw()
+	if !strings.Contains(strings.Split(screenText(scr), "\n")[inputY-1], strings.Repeat(app.glyphs().h, 4)) {
+		t.Fatal("transparent composer missing divider")
 	}
 }
 

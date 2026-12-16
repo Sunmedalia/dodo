@@ -286,8 +286,14 @@ func TestAgentUsageAlwaysVisible(t *testing.T) {
 		if !strings.Contains(row, "CTX 42%") || !strings.Contains(row, "CACHE 93%") || !strings.Contains(text, "auto") {
 			t.Fatalf("width %d: %s", width, text)
 		}
+		effort := a.agentView(p.ID).effortRect
+		ctxX := displayWidth(strings.SplitN(row, "CTX", 2)[0])
+		cacheX := displayWidth(strings.SplitN(row, "CACHE", 2)[0])
+		if gap := ctxX - effort.X - effort.W; effort.W == 0 || effort.Y != y || gap < 1 || gap > 2 {
+			t.Fatalf("width %d: expected CTX next to effort, got %q", width, row)
+		}
 		for _, hit := range a.clicks {
-			if hit.rect.Contains(width-18, y) || hit.rect.Contains(width-5, y) {
+			if hit.rect.Contains(ctxX, y) || hit.rect.Contains(cacheX, y) {
 				t.Fatal("usage has a click target")
 			}
 		}
@@ -978,5 +984,20 @@ func TestHorizontalDividerFrames(t *testing.T) {
 	a.Draw()
 	if after := header(r.Y - 3); after != before {
 		t.Fatalf("header after release %q, want %q", after, before)
+	}
+}
+
+func TestAgentUsageNarrowSplit(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 120, 40)
+	p := a.mgr.ActiveWorkspace().ActivePane()
+	v := a.agentView(p.ID)
+	snap := core.AgentSnapshot{LastPrompt: 200000, ContextWindow: 200000, LastCacheRead: 200000, Model: "very-long-custom-model-id", Mode: "bypass", ReasoningEffort: "medium", IsNative: true}
+	for _, footer := range []int{1, 2} {
+		scr.Clear()
+		a.drawAgentComposer(core.Rect{Y: 12, W: 31, H: 2 + footer}, p.ID, p.Agent, snap, v, true, 0, footer)
+		row := strings.Split(screenText(scr), "\n")[13+footer]
+		if strings.Count(row, "100%") != 2 || footer == 2 && v.effortRect.W == 0 {
+			t.Fatalf("footer=%d: missing metrics or effort in %q", footer, row)
+		}
 	}
 }

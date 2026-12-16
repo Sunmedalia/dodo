@@ -87,6 +87,7 @@ type Event struct {
 	Usage                 *llm.Usage
 	TotalUsage            *llm.Usage
 	LastPromptTokens      int
+	PromptEstimated       bool
 	LastCacheReadTokens   int
 	ContextWindow         int
 	ContextWindowExplicit bool
@@ -214,6 +215,7 @@ type Session struct {
 
 	totalUsage            llm.Usage
 	lastPromptTokens      int
+	promptEstimated       bool
 	lastCacheReadTokens   int
 	explicitContextWindow bool
 	turnSeq               atomic.Uint64
@@ -347,16 +349,26 @@ func (s *Session) restoreFromStore() {
 	}
 	var lastMode string
 	for _, n := range lineage {
-		if n.Usage != nil {
-			if p := n.Usage.TotalPromptTokens(); p > 0 {
-				s.lastPromptTokens = p
-				s.lastCacheReadTokens = n.Usage.CacheReadTokens
-			}
+		switch {
+		case n.Kind == NodeCompaction:
+			s.lastPromptTokens, s.lastCacheReadTokens, s.promptEstimated = 0, 0, true
+		case n.Usage != nil && n.Usage.TotalPromptTokens() > 0:
+			s.lastPromptTokens = n.Usage.TotalPromptTokens()
+			s.lastCacheReadTokens = n.Usage.CacheReadTokens
+			s.promptEstimated = false
+		case n.EstimatedPromptTokens > 0:
+			s.lastPromptTokens, s.lastCacheReadTokens, s.promptEstimated = n.EstimatedPromptTokens, 0, true
 		}
 		if n.Mode != "" {
 			if norm, ok := config.NormalizeAgentMode(n.Mode); ok && norm != "" {
 				lastMode = norm
 			}
+		}
+	}
+	// A compaction with no subsequent reply replaces the previous prompt.
+	if s.promptEstimated && s.lastPromptTokens == 0 {
+		for _, msg := range s.store.ActiveMessages() {
+			s.lastPromptTokens += estimateSingleMessageTokens(msg)
 		}
 	}
 	if lastMode != "" && lastMode != "bypass" && !config.IsWritableMode(lastMode) && s.mode == "auto" {
@@ -792,12 +804,14 @@ func (s *Session) SetProviderModel(providerID string, cfg config.LLMProviderConf
 	tot := s.totalUsage
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
+	estimatedPrompt := s.promptEstimated
 	s.mu.Unlock()
 	tCopy := tot
 	s.emit(Event{
 		Kind:                  EventUsageUpdate,
 		TotalUsage:            &tCopy,
 		LastPromptTokens:      lastP,
+		PromptEstimated:       estimatedPrompt,
 		LastCacheReadTokens:   lastCache,
 		ContextWindow:         win,
 		ContextWindowExplicit: explicitWin,
@@ -871,6 +885,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	tot := s.totalUsage
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
+	estimatedPrompt := s.promptEstimated
 	s.mu.Unlock()
 	if mcpMgr != nil {
 		mcpMgr.SetDeferredLoading(mcpDeferred)
@@ -883,6 +898,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 		Kind:                  EventUsageUpdate,
 		TotalUsage:            &tCopy,
 		LastPromptTokens:      lastP,
+		PromptEstimated:       estimatedPrompt,
 		LastCacheReadTokens:   lastCache,
 		ContextWindow:         win,
 		ContextWindowExplicit: explicitWin,
@@ -938,12 +954,14 @@ func (s *Session) SetContextWindow(contextWindow, maxOutput int) {
 	tot := s.totalUsage
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
+	estimatedPrompt := s.promptEstimated
 	s.mu.Unlock()
 	tCopy := tot
 	s.emit(Event{
 		Kind:                  EventUsageUpdate,
 		TotalUsage:            &tCopy,
 		LastPromptTokens:      lastP,
+		PromptEstimated:       estimatedPrompt,
 		LastCacheReadTokens:   lastCache,
 		ContextWindow:         win,
 		ContextWindowExplicit: explicitWin,
@@ -972,6 +990,17 @@ func (s *Session) Telemetry() (total llm.Usage, lastPrompt int, ctxWindow int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.totalUsage, s.lastPromptTokens, s.modelInfo.ContextWindow
+}
+
+// PromptTelemetry reports only known capacity, never the fallback budget
+// used internally for compaction of uncatalogued models.
+func (s *Session) PromptTelemetry() (prompt, cached, window int, estimated bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hasKnownContextWindowLocked() {
+		window = s.modelInfo.ContextWindow
+	}
+	return s.lastPromptTokens, s.lastCacheReadTokens, window, s.promptEstimated
 }
 
 // LastCacheReadTokens returns the cache-read tokens of the most recent main-session prompt.
@@ -1542,7 +1571,8 @@ turnLoop:
 		if err != nil || len(orderedParts) == 0 && textBuf.Len() == 0 {
 			s.persistAdditionalUsage("attempt", usage)
 		}
-		if usage != (llm.Usage{}) {
+		estimatedPrompt := 0
+		if usage != (llm.Usage{}) || err == nil && (len(orderedParts) > 0 || textBuf.Len() > 0) {
 			promptTokens := 0
 			if err == nil {
 				promptTokens = usage.TotalPromptTokens()
@@ -1550,9 +1580,13 @@ turnLoop:
 					s.mu.Lock()
 					s.calibration = newPromptCalibration(req, estimated, promptTokens)
 					s.mu.Unlock()
+				} else {
+					// Display an estimate without adding it to billed token totals.
+					promptTokens = estimated
+					estimatedPrompt = estimated
 				}
 			}
-			s.recordUsageForModel(usage, promptTokens, stepModel, stepProviderCfg, stepModelInfo)
+			s.recordUsageForModel(usage, promptTokens, estimatedPrompt > 0, stepModel, stepProviderCfg, stepModelInfo)
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
@@ -1657,12 +1691,13 @@ turnLoop:
 			aMsg := llm.Message{Role: llm.RoleAssistant, Parts: aParts}
 			uCopy := usage
 			if _, err := store.Append(SessionNode{
-				Kind:     NodeMessage,
-				Mode:     mode,
-				Provider: stepProviderID,
-				Model:    stepModel,
-				Message:  &aMsg,
-				Usage:    &uCopy,
+				Kind:                  NodeMessage,
+				Mode:                  mode,
+				Provider:              stepProviderID,
+				Model:                 stepModel,
+				Message:               &aMsg,
+				Usage:                 &uCopy,
+				EstimatedPromptTokens: estimatedPrompt,
 			}); err != nil {
 				// Never execute tool calls whose tool_use was not persisted: history would be corrupt.
 				return "error", fmt.Errorf("persist assistant message: %w", err)
@@ -2269,19 +2304,21 @@ func (s *Session) recordUsage(delta llm.Usage, promptTokens int) {
 	s.mu.Lock()
 	m, pCfg, mInfo := s.model, s.providerCfg, s.modelInfo
 	s.mu.Unlock()
-	s.recordUsageForModel(delta, promptTokens, m, pCfg, mInfo)
+	s.recordUsageForModel(delta, promptTokens, false, m, pCfg, mInfo)
 }
 
-func (s *Session) recordUsageForModel(delta llm.Usage, promptTokens int, activeModel string, activeProvCfg config.LLMProviderConfig, activeInfo llm.ModelInfo) {
+func (s *Session) recordUsageForModel(delta llm.Usage, promptTokens int, useEstimate bool, activeModel string, activeProvCfg config.LLMProviderConfig, activeInfo llm.ModelInfo) {
 	s.mu.Lock()
 	s.totalUsage.Add(delta)
 	if promptTokens > 0 {
 		s.lastPromptTokens = promptTokens
+		s.promptEstimated = useEstimate
 		s.lastCacheReadTokens = delta.CacheReadTokens
 	}
 	tot := s.totalUsage
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
+	estimatedPrompt := s.promptEstimated
 	win := activeInfo.ContextWindow
 	if win <= 0 {
 		win = s.modelInfo.ContextWindow
@@ -2296,6 +2333,7 @@ func (s *Session) recordUsageForModel(delta llm.Usage, promptTokens int, activeM
 		Usage:                 &dCopy,
 		TotalUsage:            &tCopy,
 		LastPromptTokens:      lastP,
+		PromptEstimated:       estimatedPrompt,
 		LastCacheReadTokens:   lastCache,
 		ContextWindow:         win,
 		ContextWindowExplicit: explicitWin,

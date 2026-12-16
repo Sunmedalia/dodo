@@ -275,7 +275,7 @@ func TestComposerContextAndCacheUsageMeters(t *testing.T) {
 		footer := agentFooterHeight(w, 20)
 		app.drawAgentComposer(core.Rect{Y: 20, W: w, H: 2 + footer}, p.ID, p.Agent, snap, v, true, 0, footer)
 		txt := screenText(scr)
-		if !strings.Contains(txt, "CTX -") || !strings.Contains(txt, "CACHE -") || strings.Contains(txt, "0/0") || !strings.Contains(txt, snap.Model) || !strings.Contains(txt, "auto") {
+		if !strings.Contains(txt, "CTX 0%") || !strings.Contains(txt, "CACHE -") || strings.Contains(txt, "0/0") || !strings.Contains(txt, snap.Model) || !strings.Contains(txt, "auto") {
 			t.Fatal(txt)
 		}
 	}
@@ -285,6 +285,15 @@ func TestComposerContextAndCacheUsageMeters(t *testing.T) {
 	app.drawAgentComposer(core.Rect{Y: 20, W: 54, H: 3}, p.ID, p.Agent, snap, v, true, 0, 1)
 	if !strings.Contains(screenText(scr), "42%") {
 		t.Fatal(screenText(scr))
+	}
+	unknown := snap
+	unknown.ContextWindow = 0
+	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "84k" || cache != "93%" {
+		t.Fatalf("unknown window: %s %s", ctx, cache)
+	}
+	unknown.PromptEstimated = true
+	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "~84k" || cache != "-" {
+		t.Fatalf("estimated usage: %s %s", ctx, cache)
 	}
 	app.openUsage(snap)
 	txt := strings.Join(app.modal.BodyLines, " ")

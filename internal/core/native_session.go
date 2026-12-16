@@ -461,6 +461,7 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 			a.cacheWriteTokens = ev.TotalUsage.CacheWriteTokens
 			a.costUSD = ev.TotalUsage.EstimatedCostUSD()
 			a.lastPrompt = ev.LastPromptTokens
+			a.promptEstimated = ev.PromptEstimated
 			a.lastCacheRead = ev.LastCacheReadTokens
 			provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
 			if ev.ContextWindowExplicit || llm.KnownContextWindow(a.model, provCfg, a.cfg.NativeAgent.ContextWindow) > 0 {
