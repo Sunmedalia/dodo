@@ -45,6 +45,19 @@ func main() {
 	}
 }
 
+func checkInteractiveLaunch() error {
+	if strings.TrimSpace(os.Getenv("DODO_PANE_REF")) != "" || strings.TrimSpace(os.Getenv("DODO_PANE_UID")) != "" {
+		return errors.New("cannot start a nested Dodo UI inside a Dodo pane. Use dodo mux split or open Dodo in an external terminal")
+	}
+	return nil
+}
+
+func repairStartupHooks(root string) {
+	if err := config.RepairExternalHookBinaries(root); err != nil {
+		fmt.Fprintln(os.Stderr, "dodo: hook repair failed:", err)
+	}
+}
+
 func run() (int, error) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -171,6 +184,11 @@ func run() (int, error) {
 	}
 
 	posArg := flag.Arg(0)
+	if strings.TrimSpace(*remoteFlag) != "" || (!*doctor && strings.TrimSpace(*agentRun) == "") {
+		if err := checkInteractiveLaunch(); err != nil {
+			return 1, err
+		}
+	}
 	if strings.TrimSpace(*remoteFlag) != "" {
 		spec, err := daemon.ParseSSHRemote(*remoteFlag)
 		if err != nil {
@@ -273,6 +291,7 @@ func runStandalone(cfg config.Config, target, resumeID string) error {
 	if err != nil {
 		return err
 	}
+	repairStartupHooks(root)
 	inputTTY := terminal.NewInputTty(tty, os.Getenv("TERM"))
 	colorTTY := terminal.NewColorTty(inputTTY)
 	screen, err := tcell.NewTerminfoScreenFromTty(colorTTY)
@@ -378,6 +397,7 @@ func runWithDaemon(cfgPath, targetArg string, noSession bool, resumeID string) (
 		return 1, err
 	}
 
+	repairStartupHooks(targetDir)
 	var notice daemon.DetachPayload
 	var attachErr error
 	var upgradeHint string
@@ -474,6 +494,9 @@ func runDaemonServer(cfgPath string, headless, noSession, forceRestore bool, res
 		return err
 	}
 
+	if headless {
+		repairStartupHooks(root)
+	}
 	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:       root,

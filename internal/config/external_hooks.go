@@ -444,12 +444,8 @@ func DetectExternalHarnesses(opts HarnessDetectOptions) []ExternalHarnessStatus 
 	return append(hookable, others...)
 }
 
-// ResolveDodoBinary determines the best command/path to embed in external
-// agent hook configurations. When explicit is empty, it prefers the absolute
-// path of the currently running dodo binary (ignoring transient `go run` /
-// `go test` executables), then falls back to `dodo` on PATH, and finally bare
-// "dodo". The second return value reports whether the returned binary was
-// verified to exist on disk or in PATH.
+// ResolveDodoBinary keeps PATH-based installs portable across upgrades.
+// Fall back to the running executable for installations outside PATH.
 func ResolveDodoBinary(explicit string) (string, bool) {
 	return resolveDodoBinaryWith(explicit, os.Executable, exec.LookPath)
 }
@@ -458,21 +454,18 @@ func resolveDodoBinaryWith(explicit string, execPathFn func() (string, error), l
 	if bin := strings.TrimSpace(explicit); bin != "" {
 		return bin, isBinaryResolvable(bin, lookPathFn)
 	}
+	if lookPathFn != nil {
+		if p, err := lookPathFn("dodo"); err == nil && strings.TrimSpace(p) != "" {
+			return "dodo", true
+		}
+	}
 	if execPathFn != nil {
 		if exe, err := execPathFn(); err == nil && strings.TrimSpace(exe) != "" {
-			if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
-				exe = resolved
-			}
 			if !isTransientGoBinary(exe) {
 				if info, err := os.Stat(exe); err == nil && !info.IsDir() {
 					return exe, true
 				}
 			}
-		}
-	}
-	if lookPathFn != nil {
-		if p, err := lookPathFn("dodo"); err == nil && strings.TrimSpace(p) != "" {
-			return p, true
 		}
 	}
 	return "dodo", false
@@ -500,8 +493,8 @@ func isBinaryResolvable(bin string, lookPathFn func(string) (string, error)) boo
 		return false
 	}
 	if strings.ContainsRune(b, '/') || (filepath.Separator != '/' && strings.ContainsRune(b, filepath.Separator)) {
-		info, err := os.Stat(b)
-		return err == nil && !info.IsDir()
+		_, err := exec.LookPath(b)
+		return err == nil
 	}
 	if lookPathFn == nil {
 		lookPathFn = exec.LookPath
@@ -3089,6 +3082,9 @@ func unmarshalHookJSONObject(path string, data []byte) (map[string]any, error) {
 	var raw any
 	if err := dec.Decode(&raw); err != nil {
 		return nil, FormatJSONError(path, data, err)
+	}
+	if len(bytes.TrimSpace(clean[dec.InputOffset():])) != 0 {
+		return nil, fmt.Errorf("unexpected trailing data in %s", path)
 	}
 	if raw == nil {
 		return map[string]any{}, nil

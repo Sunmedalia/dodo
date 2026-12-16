@@ -155,6 +155,8 @@ dodo inbox unack --reader pi-2 -w 1 --all
 
 `list` 默认显示最近 30 条，`--unread` 默认返回所有匹配的未读记录。用 `--since <消息 ID>` 增量查询。行首星号表示未读，时间使用 UTC。`ack` 和 `unack` 需要明确指定 `--reader` 和消息 ID、`--up-to` 或 `--all`。普通读者只更改自己的直达消息和广播，`human` 可以标记全部可见消息。批量删除默认整批校验，`delete --skip-invalid` 会列出跳过的 ID。
 
+安装 hook 时，若 PATH 中有 `dodo`，配置会直接使用命令名。否则使用当前可执行文件的路径。可用 `--binary` 指定路径。启动本地工作台或无头守护进程时，dodo 会检查用户和目标项目中已安装的 hook，自动替换失效的绝对路径，保留仍可执行的路径。已运行的 Agent 可能需要重启才能重新加载配置。若面板状态仍未更新，可运行 `dodo hook status` 或 `dodo hook status --project`，再用 `dodo hook test <agent>` 验证事件投递。
+
 运行 `dodo hook install pi` 后重新加载 Pi 扩展或重启 Pi。将不同面板命名为 `pi-1`、`pi-2` 可区分实例。扩展在 Dodo 面板内实时提示新消息，下一轮开始时读取最多五条未读直达消息。广播只提示。收到通知不会自动执行指令。
 
 ### Terminal
@@ -305,6 +307,8 @@ dodo --kill-all-daemons     # 停止所有守护进程
 [编排指南](orchestration.md)包含 Worker 派遣、DAG、任务回报、决策、集成及定时工作流。
 
 ## `dodo mux` 自动化
+
+在 dodo 面板内无法嵌套启动交互界面，包括 `dodo --no-daemon`、`dodo --remote` 和 `dodo mux attach`。要新开面板可用 `dodo mux split`，要另开工作台请从外部终端启动。面板内仍可使用非交互命令。
 
 `dodo mux`（别名 `dodo mx`）是类 tmux 的 AI 工作台命令行控制面，支持无头编排、事件驱动等待、OSC 133 Shell Integration、流式订阅与 Agent 远程审批。完整参数见 `dodo mux help`。
 

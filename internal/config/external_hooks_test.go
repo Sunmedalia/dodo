@@ -561,7 +561,7 @@ func TestUninstallPreservesCombinedCommandsAndRemovesStandalone(t *testing.T) {
 
 func TestClaudeHookOmitsInvalidStarMatcherAndRepairsLegacyConfig(t *testing.T) {
 	dir := t.TempDir()
-	fakeDodo := filepath.Join(dir, "my tools", "dodo")
+	fakeDodo := filepath.Join(dir, "my tools", "dodo.exe")
 	if err := os.MkdirAll(filepath.Dir(fakeDodo), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -711,19 +711,15 @@ func TestResolveDodoBinaryAndExtractShellCommandBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Prefers real os.Executable() over PATH.
-	wantRealBin := realBin
-	if evaled, err := filepath.EvalSymlinks(realBin); err == nil {
-		wantRealBin = evaled
-	}
-	bin, ok := resolveDodoBinaryWith("", func() (string, error) { return realBin, nil }, func(string) (string, error) { return "/usr/bin/dodo", nil })
-	if !ok || bin != wantRealBin {
-		t.Fatalf("expected real executable %q, got %q ok=%v", wantRealBin, bin, ok)
+	// Outside PATH, retain the executable path without expanding symlinks.
+	bin, ok := resolveDodoBinaryWith("", func() (string, error) { return realBin, nil }, func(string) (string, error) { return "", exec.ErrNotFound })
+	if !ok || bin != realBin {
+		t.Fatalf("expected executable %q, got %q ok=%v", realBin, bin, ok)
 	}
 
 	// 2. Ignores transient go-build / *.test binary and falls back to PATH.
 	bin, ok = resolveDodoBinaryWith("", func() (string, error) { return "/var/folders/xx/go-build123/b001/config.test", nil }, func(string) (string, error) { return "/opt/homebrew/bin/dodo", nil })
-	if !ok || bin != "/opt/homebrew/bin/dodo" {
+	if !ok || bin != "dodo" {
 		t.Fatalf("expected PATH fallback, got %q ok=%v", bin, ok)
 	}
 
@@ -746,11 +742,11 @@ func TestResolveDodoBinaryAndExtractShellCommandBinary(t *testing.T) {
 
 func TestInstallInspectRepairUninstallPiOpenCodeAndAGY(t *testing.T) {
 	dir := t.TempDir()
-	fakeDodo := filepath.Join(dir, "dodo")
+	fakeDodo := filepath.Join(dir, "dodo.exe")
 	if err := os.WriteFile(fakeDodo, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeDodo2 := filepath.Join(dir, "dodo-v2")
+	fakeDodo2 := filepath.Join(dir, "dodo-v2.exe")
 	if err := os.WriteFile(fakeDodo2, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -860,7 +856,7 @@ func TestInstallInspectRepairUninstallPiOpenCodeAndAGY(t *testing.T) {
 
 func TestCodexHooksJSONInstallInspectAndUninstall(t *testing.T) {
 	dir := t.TempDir()
-	fakeDodo := filepath.Join(dir, "dodo")
+	fakeDodo := filepath.Join(dir, "dodo.exe")
 	if err := os.WriteFile(fakeDodo, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
