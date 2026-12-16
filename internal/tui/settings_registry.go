@@ -139,9 +139,9 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.general",
 			category:   "General",
-			label:      "General & Workbench",
+			label:      configPageGeneral.title(),
 			detail:     "Shell, layout & mouse",
-			badge:      "General " + navGlyph,
+			badge:      navGlyph,
 			badgeStyle: "accent",
 			keywords:   "general workbench shell icons mouse scrollback trust tools path diff sidebar panes",
 			action:     func() { v.push(configPageFrame{kind: configPageGeneral}) },
@@ -149,7 +149,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.model",
 			category:   "Model",
-			label:      "Models",
+			label:      configPageModel.title(),
 			detail:     "Active & configured models",
 			badge:      modelBadge + " " + navGlyph,
 			badgeStyle: modelStyle,
@@ -159,17 +159,17 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.mode",
 			category:   "Model",
-			label:      "Default Mode",
+			label:      configPageMode.title(),
 			detail:     "Approval policy",
 			badge:      activeMode + " " + navGlyph,
 			badgeStyle: "accent",
-			keywords:   "mode auto plan ask review bypass yolo",
+			keywords:   "default mode auto plan ask review bypass yolo",
 			action:     func() { v.push(configPageFrame{kind: configPageMode}) },
 		},
 		{
 			id:         "page.effort",
 			category:   "Model",
-			label:      "Reasoning Effort",
+			label:      configPageEffort.title(),
 			detail:     "Thinking depth",
 			badge:      activeEffort + " " + navGlyph,
 			badgeStyle: "accent",
@@ -179,7 +179,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.display",
 			category:   "Display",
-			label:      "Display & Transcript",
+			label:      configPageDisplay.title(),
 			detail:     "Thinking & tool output",
 			badge:      na.UI.EffectiveThinkingDisplay() + " " + navGlyph,
 			badgeStyle: "muted",
@@ -189,17 +189,17 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.apikeys",
 			category:   "Secrets",
-			label:      "API Keys & Secrets",
+			label:      configPageAPIKeys.title(),
 			detail:     fmt.Sprintf("Credentials (%s)", fallback(a.cfg.SecretBackend, "file")),
 			badge:      keyBadge + " " + navGlyph,
 			badgeStyle: keyStyle,
-			keywords:   "api key secret credentials keychain token",
+			keywords:   "api keys secrets credentials keychain token",
 			action:     func() { v.push(configPageFrame{kind: configPageAPIKeys}) },
 		},
 		{
 			id:         "page.endpoints",
 			category:   "Providers",
-			label:      "Providers",
+			label:      configPageEndpoints.title(),
 			detail:     "API endpoints & credentials",
 			badge:      provBadge + " " + navGlyph,
 			badgeStyle: provStyle,
@@ -209,18 +209,18 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.safety",
 			category:   "Safety",
-			label:      "Safety & Budgets",
+			label:      configPageSafety.title(),
 			detail:     "Limits & sandbox",
-			badge:      "Safety " + navGlyph,
+			badge:      navGlyph,
 			badgeStyle: "muted",
-			keywords:   "safety budget compact sandbox permission sensitive steps cost context subagent",
+			keywords:   "safety budgets compact sandbox permission sensitive steps cost context subagent",
 			action:     func() { v.push(configPageFrame{kind: configPageSafety}) },
 		},
 		a.rootHooksSummaryItem(v, navGlyph),
 		{
 			id:         "page.mcp",
 			category:   "MCP",
-			label:      "MCP Servers",
+			label:      configPageMCP.title(),
 			detail:     "Tool servers",
 			badge:      mcpBadge + " " + navGlyph,
 			badgeStyle: mcpStyle,
@@ -230,7 +230,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.skills",
 			category:   "Skills",
-			label:      "Skills",
+			label:      configPageSkills.title(),
 			detail:     "SKILL.md modules",
 			badge:      skillsBadge + " " + navGlyph,
 			badgeStyle: "muted",
@@ -243,7 +243,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.theme",
 			category:   "Theme",
-			label:      "Theme",
+			label:      configPageTheme.title(),
 			detail:     "Colors & palettes",
 			badge:      themeLabel + " " + navGlyph,
 			badgeStyle: "accent",
@@ -253,11 +253,11 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.sessions",
 			category:   "Sessions",
-			label:      "Saved Sessions",
+			label:      configPageSessions.title(),
 			detail:     "Resume conversation",
 			badge:      "Resume " + navGlyph,
 			badgeStyle: "muted",
-			keywords:   "sessions resume history",
+			keywords:   "saved sessions resume history",
 			action: func() {
 				a.refreshConfigSessionsAsync(v, ag)
 				v.push(configPageFrame{kind: configPageSessions})
@@ -266,9 +266,8 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "action.reload",
 			category:   "General",
-			label:      "↻ Reload Config from Disk",
+			label:      "Reload",
 			detail:     shortenHomePath(fallback(a.cfg.FilePath, config.ResolveGlobalConfigPath(""))),
-			badge:      "Reload",
 			badgeStyle: "muted",
 			keywords:   "reload config disk refresh",
 			action: func() {
@@ -340,13 +339,13 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 		{
 			id:         "activityIcons",
 			category:   "General",
-			label:      "Activity Icons",
+			label:      configPageActivityIcons.title(),
 			detail:     "Icon glyph set",
 			badge:      iconMode + " " + navGlyph,
 			badgeStyle: "accent",
 			sourceTag:  a.settingSourceTag("activityIcons"),
 			modified:   iconMode != def.ActivityIcons,
-			keywords:   "icons nerd unicode ascii",
+			keywords:   "activity icons nerd unicode ascii",
 			action:     func() { v.push(configPageFrame{kind: configPageActivityIcons}) },
 			reset:      a.makeResetAction("activityIcons", "Activity Icons", func() error { return a.persistActivityIcons(def.ActivityIcons) }),
 		},
@@ -521,7 +520,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 		{
 			id:         "extraPaths",
 			category:   "General",
-			label:      "Extra PATH Directories",
+			label:      configPageExtraPaths.title(),
 			detail:     "Extra CLI search dirs",
 			badge:      extraSummary + " " + navGlyph,
 			badgeStyle: "muted",
@@ -534,13 +533,13 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 		{
 			id:         "tools",
 			category:   "General",
-			label:      "Tool Path Overrides",
+			label:      configPageTools.title(),
 			detail:     "Custom tool binaries",
 			badge:      toolsSummary + " " + navGlyph,
 			badgeStyle: "muted",
 			sourceTag:  a.settingSourceTag("tools"),
 			modified:   len(a.cfg.Tools) > 0,
-			keywords:   "tools git rg gh binary path override",
+			keywords:   "tools git rg gh binary path overrides",
 			action:     func() { v.push(configPageFrame{kind: configPageTools}) },
 			reset:      a.makeResetAction("tools", "Tool Path Overrides", func() error { return a.persistTools(nil) }),
 		},
@@ -645,7 +644,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 		{
 			id:         "trustedFolders",
 			category:   "General",
-			label:      "Trusted Folders List",
+			label:      configPageTrustedFolders.title(),
 			detail:     "Trusted project dirs",
 			badge:      fmt.Sprintf("%d folder(s) %s", len(a.cfg.TrustedFolders), navGlyph),
 			badgeStyle: "muted",
@@ -676,7 +675,7 @@ func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
 		{
 			id:         "nativeAgent.ui.thinkingDisplay",
 			category:   "Display",
-			label:      "Thinking Display",
+			label:      configPageThinking.title(),
 			detail:     "Reasoning block style",
 			badge:      thinkMode + " " + navGlyph,
 			badgeStyle: "accent",
@@ -1230,7 +1229,7 @@ func (a *App) buildActivityIconsConfigItems() []configItem {
 func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 	navGlyph := a.navGlyph()
 	activeName := a.activeThemeName()
-	presets, visible := a.configThemePresets(v, activeName)
+	presets, visible := a.configThemePresets(v)
 	items := make([]configItem, 0, len(visible)+4)
 	for _, pr := range visible {
 		preset := pr
@@ -1282,7 +1281,8 @@ func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 		configItem{
 			id:          "theme.autoDark",
 			category:    "Theme",
-			label:       "Auto Mode · Dark Theme",
+			label:       configPageThemeAutoDark.title(),
+			keywords:    "auto mode dark theme",
 			detail:      "Auto dark preset",
 			badge:       a.cfg.Theme.EffectiveDark() + " " + navGlyph,
 			badgeStyle:  "accent",
@@ -1294,7 +1294,8 @@ func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 		configItem{
 			id:          "theme.autoLight",
 			category:    "Theme",
-			label:       "Auto Mode · Light Theme",
+			label:       configPageThemeAutoLight.title(),
+			keywords:    "auto mode light theme",
 			detail:      "Auto light preset",
 			badge:       a.cfg.Theme.EffectiveLight() + " " + navGlyph,
 			badgeStyle:  "accent",
@@ -1306,7 +1307,8 @@ func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 		configItem{
 			id:          "theme.overrides",
 			category:    "Theme",
-			label:       "Custom Color Overrides…",
+			label:       configPageThemeOverrides.title(),
+			keywords:    "custom color overrides",
 			detail:      "Hex & syntax overrides",
 			badge:       "Customize " + navGlyph,
 			badgeStyle:  "muted",
@@ -1325,7 +1327,7 @@ func (a *App) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool)
 	if isLightSlot {
 		currentTarget = a.cfg.Theme.EffectiveLight()
 	}
-	presets, visible := a.configThemePresets(v, currentTarget)
+	presets, visible := a.configThemePresets(v)
 	items := make([]configItem, 0, len(visible)+4)
 	for _, pr := range visible {
 		preset := pr

@@ -223,37 +223,30 @@ func (a *App) buildThinkingDisplayChoices(ag *core.AgentController) ([]pickerCho
 	return choices, selected
 }
 
-// Keep the default picker small without invalidating any saved theme.
-// Put an active community theme first, so it remains visible without a query.
-func themeCatalog(presets []config.ThemePreset, active string) ([]config.ThemePreset, int) {
-	primary := []string{"dodo", "dodo-paper", "auto", "terminal-default"}
-	out := make([]config.ThemePreset, 0, len(presets))
-	featured := func(p config.ThemePreset) bool { return slices.Contains(primary, p.Theme.Name) }
-	for _, p := range presets {
-		if !featured(p) && strings.EqualFold(active, p.Theme.Name) {
-			out = append(out, p)
-		}
-	}
-	for _, name := range primary {
+var featuredThemes = []string{"dodo", "dodo-mint", "dodo-iris", "dodo-frost", "tokyo-night", "catppuccin-mocha", "github-light"}
+
+// Keep legacy presets available to the config loader and Auto resolver only.
+func selectableThemes(presets []config.ThemePreset) []config.ThemePreset {
+	out := make([]config.ThemePreset, 0, len(featuredThemes)+2)
+	add := func(name string) {
 		for _, p := range presets {
 			if p.Theme.Name == name {
 				out = append(out, p)
-				break
+				return
 			}
 		}
 	}
+	for _, name := range featuredThemes {
+		add(name)
+	}
 	for _, p := range presets {
-		if p.Custom && !featured(p) && !strings.EqualFold(p.Theme.Name, active) {
+		if p.Custom && !slices.Contains(featuredThemes, p.Theme.Name) && !isTerminalAdaptiveTheme(p.Theme.Name) {
 			out = append(out, p)
 		}
 	}
-	count := len(out)
-	for _, p := range presets {
-		if !p.Custom && !featured(p) && !strings.EqualFold(p.Theme.Name, active) {
-			out = append(out, p)
-		}
-	}
-	return out, count
+	add("auto")
+	add("terminal-default")
+	return out
 }
 
 func (a *App) themeChoice(p config.ThemePreset, active string) pickerChoice {
@@ -262,12 +255,24 @@ func (a *App) themeChoice(p config.ThemePreset, active string) pickerChoice {
 	if !p.Custom {
 		switch name {
 		case "dodo":
-			c.label, c.detail = "Dodo Dark", "Graphite and amber"
-		case "dodo-paper":
-			c.label, c.detail = "Dodo Light", "Warm paper and terracotta"
+			c.label, c.detail = "Dodo Dark", "Slate and sky blue"
+		case "dodo-mint":
+			c.detail = "Pine and mint"
+		case "dodo-iris":
+			c.detail = "Charcoal and lilac"
+		case "dodo-frost":
+			c.detail = "Deep navy and ice"
+		case "tokyo-night":
+			c.detail = "Blue and violet"
+		case "catppuccin-mocha":
+			c.detail = "Soft pastels"
+		case "github-light":
+			c.detail = "White and blue"
 		case "auto":
+			c.badge = "mode"
 			c.label, c.detail = "Auto", fmt.Sprintf("Dark: %s / Light: %s", a.cfg.Theme.EffectiveDark(), a.cfg.Theme.EffectiveLight())
 		case "terminal-default":
+			c.badge = "mode"
 			c.label, c.detail = "Terminal Default", "Use terminal colors"
 		}
 	}
@@ -284,7 +289,7 @@ func (a *App) themeChoice(p config.ThemePreset, active string) pickerChoice {
 
 func (a *App) buildThemeChoices() ([]pickerChoice, int) {
 	active := a.activeThemeName()
-	presets, _ := themeCatalog(config.AllThemePresets(a.cfg.FilePath), active)
+	presets := selectableThemes(config.AllThemePresets(a.cfg.FilePath))
 	choices := make([]pickerChoice, 0, len(presets))
 	selected := 0
 	for i, p := range presets {

@@ -429,7 +429,7 @@ func TestConfigPaneHierarchicalNavigationEscBackAndBypassMode(t *testing.T) {
 	cv := app.configView(cfgPane.ID)
 	app.Draw()
 
-	// Drill into Default Mode -> select "plan" -> Esc back to Settings root.
+	// Drill into Mode -> select "plan" -> Esc back to Settings root.
 	cv.push(configPageFrame{kind: configPageMode})
 	if len(cv.stack) != 2 || cv.current().kind != configPageMode {
 		t.Fatalf("expected stack depth 2 on Mode page, got %+v", cv.stack)
@@ -633,7 +633,7 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 		return config.DetectExternalHarnesses(opts)
 	}
 
-	// 1. Open Config via /hooks slash command directly onto Agent Hooks page.
+	// 1. Open Config via /hooks slash command directly onto Hooks page.
 	ws := app.mgr.ActiveWorkspace()
 	ap := ws.ActivePane()
 	av := app.agentView(ap.ID)
@@ -652,7 +652,7 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 	}
 	txt := screenText(scr)
 	if !strings.Contains(txt, "Claude Code") || !strings.Contains(txt, "Codex CLI") || !strings.Contains(txt, "OpenCode") || !strings.Contains(txt, "Goose (CLI)") {
-		t.Fatalf("expected detected harnesses listed on Agent Hooks page:\n%s", txt)
+		t.Fatalf("expected detected harnesses listed on Hooks page:\n%s", txt)
 	}
 
 	// 2. Toggle Hook Scope (index 0) from user -> project.
@@ -727,8 +727,8 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 	if cv.current().kind != configPageRoot {
 		t.Fatalf("expected Esc to return to Settings root, got %v", cv.current().kind)
 	}
-	if !strings.Contains(screenText(scr), "Agent Hooks (Harnesses)") {
-		t.Fatalf("expected Agent Hooks entry on Settings root:\n%s", screenText(scr))
+	if !strings.Contains(screenText(scr), "Hooks") {
+		t.Fatalf("expected Hooks entry on Settings root:\n%s", screenText(scr))
 	}
 }
 
@@ -867,7 +867,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	if cfgPane == nil || cfgPane.Kind != core.PaneConfig || app.focus != FocusConfig {
 		t.Fatalf("expected /settings to focus Settings pane, got pane=%+v focus=%v", cfgPane, app.focus)
 	}
-	if txt := screenText(scr); !strings.Contains(txt, "⚙ Settings") || !strings.Contains(txt, "General & Workbench") || !strings.Contains(txt, "MCP Servers") || !strings.Contains(txt, "Skills") {
+	if txt := screenText(scr); !strings.Contains(txt, "⚙ Settings") || !strings.Contains(txt, "General") || !strings.Contains(txt, "MCP") || !strings.Contains(txt, "Skills") {
 		t.Fatalf("expected unified Settings sections rendered:\n%s", txt)
 	}
 	cv := app.configView(cfgPane.ID)
@@ -893,7 +893,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 		app.Draw()
 	}
 
-	// 1. General & Workbench: toggle Mouse Capture, Diff view mode, Trust workspace, and edit Scrollback.
+	// 1. General: toggle Mouse Capture, Diff view mode, Trust workspace, and edit Scrollback.
 	cv.push(configPageFrame{kind: configPageGeneral})
 	cv.current().selected = findItem("Mouse Capture")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
@@ -918,7 +918,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	}
 	cv.pop()
 
-	// 2. Safety & Budgets: edit Compaction Threshold & Subagent Model Override.
+	// 2. Safety: edit Compaction Threshold & Subagent Model Override.
 	cv.push(configPageFrame{kind: configPageSafety})
 	cv.current().selected = findItem("Compaction Threshold")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
@@ -938,7 +938,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	cv.push(configPageFrame{kind: configPageGeneral})
 	for _, it := range app.buildConfigItems(cv, cfgPane.ID) {
 		if it.id == "defaultAgent" || strings.Contains(it.label, "Default Agent") {
-			t.Fatalf("expected removed Default Agent setting to be absent from General & Workbench, got %+v", it)
+			t.Fatalf("expected removed Default Agent setting to be absent from General, got %+v", it)
 		}
 	}
 	cv.pop()
@@ -948,7 +948,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 		}
 	}
 
-	// 4. Lifecycle Hooks inside Agent Hooks: add a PostEdit hook, toggle OFF, then delete with confirmation.
+	// 4. Lifecycle Hooks inside Hooks: add a PostEdit hook, toggle OFF, then delete with confirmation.
 	cv.push(configPageFrame{kind: configPageHooks})
 	cv.current().selected = findItem("Add Dodo Lifecycle Hook")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
@@ -993,7 +993,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	}
 	cv.pop()
 
-	// 5. MCP Servers: add stdio server, toggle disabled, and delete with confirmation.
+	// 5. MCP: add stdio server, toggle disabled, and delete with confirmation.
 	cv.push(configPageFrame{kind: configPageMCP})
 	cv.current().selected = findItem("Add Stdio MCP Server")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
@@ -1086,10 +1086,10 @@ func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testin
 		return -1
 	}
 
-	// 1. General & Workbench hides unwired Diff Review toggles while keeping Default View.
+	// 1. General hides unwired Diff Review toggles while keeping Default View.
 	cv.push(configPageFrame{kind: configPageGeneral})
 	if findItem("Diff Review: Default View") < 0 {
-		t.Fatal("expected Diff Review: Default View in General & Workbench")
+		t.Fatal("expected Diff Review: Default View in General")
 	}
 	if findItem("Auto-Save on Reject") >= 0 || findItem("Auto-Attach Context") >= 0 {
 		t.Fatal("did not expect unwired Diff Review toggles in Settings")

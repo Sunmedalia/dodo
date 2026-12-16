@@ -335,7 +335,7 @@ def main():
 
             # Theme selection applies live and preserves the active config.
             for theme, label in [("catppuccin-mocha", "Catppuccin Mocha"),
-                                 ("gruvbox-light", "Gruvbox Light"),
+                                 ("tokyo-night", "Tokyo Night"),
                                  ("github-light", "GitHub Light"), ("auto", "Auto"),
                                  ("terminal-default", "Terminal Default"), ("dodo", "Dodo")]:
                 clear_output()
@@ -343,17 +343,17 @@ def main():
                 wait_for(lambda: "Settings" in screen.text and "Theme…" in screen.text, "theme Settings entry")
                 clear_output()
                 os.write(master, b"\r")
-                wait_for(lambda: has_text(b"Gruvbox"), "theme picker lists presets")
+                wait_for(lambda: has_text(b"Tokyo Night"), "theme picker lists presets")
                 paste(label)
                 os.write(master, b"\r")
                 wait_for(lambda: json.loads(config.read_text()).get("theme", {}).get("name") == theme,
                          f"persist {theme} theme")
                 if theme == "auto":
-                    wait_for(lambda: has_text(b"48;2;248;248;248"), "Auto uses queried light terminal background")
+                    wait_for(lambda: has_text(b"48;2;255;255;255"), "Auto selects GitHub Light")
                     host_colors[b"10"], host_colors[b"11"] = b"rgb:eeee/eeee/eeee", b"rgb:1212/1212/1212"
                     clear_output()
                     os.write(master, b"\x1b[I")  # Host focus requests an updated palette.
-                    wait_for(lambda: has_text(b"48;2;18;18;18"), "Auto follows terminal palette changes")
+                    wait_for(lambda: has_text(b"48;2;30;31;36"), "Auto switches to Dodo Dark")
             if json.loads(config.read_text())["shell"] != "/bin/sh":
                 raise AssertionError("theme selection overwrote shell configuration")
 
@@ -372,7 +372,7 @@ def main():
             wait_for(lambda: "Settings" in screen.text and "Theme…" in screen.text, "theme preview Settings entry")
             clear_output()
             os.write(master, b"\r")
-            wait_for(lambda: has_text(b"Gruvbox"), "theme preview picker opens")
+            wait_for(lambda: has_text(b"Tokyo Night"), "theme preview picker opens")
             paste("Terminal Default")
             wait_for(lambda: find_row("ANSI terminal palette") is not None
                      and find_row("DIFF & STATUS") is not None
@@ -400,7 +400,7 @@ def main():
                         f"Terminal Default preview text/whitespace at ({y_code},{x}) inherited bg {screen.bgs.get((y_code, x))}")
 
             # At 100x16 height the preview renders a scrollbar; its track & thumb must
-            # also use the host terminal background instead of Dodo's #161e2b.
+            # also use the host terminal background instead of Dodo's #1e1f24.
             clear_output()
             fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 100, 0, 0))
             wait_for(lambda: (row := find_row("ANSI terminal palette")) is not None
@@ -438,7 +438,7 @@ def main():
             paste("Auto")
             wait_for(lambda: (row := find_row("SYNTAX · GITHUB")) is not None
                      and "SYNTAX · GITHUB-DARK" not in screen.text
-                     and screen.bgs.get((row[0], row[1])) == ("rgb", 248, 248, 248),
+                     and screen.bgs.get((row[0], row[1])) == ("rgb", 255, 255, 255),
                      "Auto preview queries and syncs to updated light host palette")
 
             # Change host palette from light -> dark while Auto preview stays open.
@@ -446,7 +446,7 @@ def main():
             clear_output()
             os.write(master, b"\x1b[I")  # Focus triggers terminal color query/refresh.
             wait_for(lambda: (row := find_row("SYNTAX · GITHUB-DARK")) is not None
-                     and screen.bgs.get((row[0], row[1])) == ("rgb", 18, 18, 18),
+                     and screen.bgs.get((row[0], row[1])) == ("rgb", 30, 31, 36),
                      "Auto preview refreshes live when host terminal switches light to dark")
 
             # Esc closes preview without changing active Dodo theme or saved config,
@@ -458,7 +458,7 @@ def main():
             after_esc = json.loads(config.read_text())
             if after_esc.get("theme", {}).get("name") != "dodo" or after_esc.get("shell") != "/bin/sh":
                 raise AssertionError(f"Auto preview cancel altered saved config: {after_esc!r}")
-            if ("rgb", 22, 30, 43) not in screen.bgs.values() or ("rgb", 18, 18, 18) in screen.bgs.values():
+            if ("rgb", 30, 31, 36) not in screen.bgs.values() or ("rgb", 18, 18, 18) in screen.bgs.values():
                 raise AssertionError("Auto preview cancel did not keep active Dodo theme background")
 
             # Settings live icon preview supports Auto, Nerd Font, Expressive, and Classic and persists each selection.

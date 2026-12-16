@@ -75,7 +75,6 @@ type Modal struct {
 	bodyWrapped     []string
 	bodyViewH       int
 	visibleMatches  [][]int
-	defaultCount    int // Optional initial subset; filtering still searches all items.
 	textInput       TextInput
 	lastHiliteInit  bool
 	lastHiliteEmpty bool
@@ -136,9 +135,6 @@ func (m *Modal) refilter() {
 			m.Visible = out
 		} else {
 			m.Visible = m.Items
-		}
-		if m.defaultCount > 0 && len(m.Visible) > m.defaultCount {
-			m.Visible = m.Visible[:m.defaultCount]
 		}
 		m.visibleMatches = nil
 	} else {
@@ -887,7 +883,7 @@ func (a *App) openCommandPalette() {
 			a.SyncFocusWithActivePane()
 		}},
 		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.openConfigPane},
-		{Label: "Settings: Agent Hooks (Harnesses)…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
+		{Label: "Settings: Hooks…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
 		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
 		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
 		{Label: "Notification & Toast History…", Detail: "Review recent status, warning, and error toasts", Action: a.openToastHistoryModal},
@@ -913,7 +909,7 @@ func (a *App) openCommandPalette() {
 		{Label: "Reload Config", Detail: "Reload config.json & secrets and hot-apply to live sessions", Badge: a.shortcutBadge("app.reloadConfig", ""), Action: func() {
 			a.reloadConfig(true)
 		}},
-		{Label: "Switch Theme", Detail: "Live preview · auto, dodo, dodo-paper, external & 18+ presets", Badge: a.activeThemeBadge(), Action: func() {
+		{Label: "Switch Theme", Detail: "Preview colors · Auto · Terminal Default", Badge: a.activeThemeBadge(), Action: func() {
 			a.openThemePickerModal()
 		}},
 	}
@@ -1813,12 +1809,13 @@ func (a *App) openAPIKeyModal() {
 
 func (a *App) openThemePickerModal() {
 	active := a.activeThemeName()
-	presets, count := themeCatalog(config.AllThemePresets(a.cfg.FilePath), active)
+	presets := config.AllThemePresets(a.cfg.FilePath)
+	choices := selectableThemes(presets)
 	committed := false
 	selected := 0
-	byKey := make(map[string]config.ThemePreset, len(presets))
-	items := make([]ModalItem, 0, len(presets))
-	for i, p := range presets {
+	byKey := make(map[string]config.ThemePreset, len(choices))
+	items := make([]ModalItem, 0, len(choices))
+	for i, p := range choices {
 		name := p.Theme.Name
 		byKey[strings.ToLower(name)] = p
 		c := a.themeChoice(p, active)
@@ -1831,14 +1828,13 @@ func (a *App) openThemePickerModal() {
 		items = append(items, item)
 	}
 	a.openModal(&Modal{
-		Title:        "Switch Theme",
-		Placeholder:  "Search all themes…",
-		defaultCount: count,
-		Hint:         "↑/↓ live preview · * active · Enter save · Esc restore",
-		Filterable:   true,
-		mouseSelect:  true,
-		Selected:     selected,
-		Items:        items,
+		Title:       "Switch Theme",
+		Placeholder: "Search themes and modes…",
+		Hint:        "↑/↓ live preview · * active · Enter save · Esc restore",
+		Filterable:  true,
+		mouseSelect: true,
+		Selected:    selected,
+		Items:       items,
 		OnHighlight: func(it ModalItem, idx int) {
 			if idx < 0 || it.Value == "" {
 				a.restoreThemePreview()

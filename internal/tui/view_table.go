@@ -167,7 +167,7 @@ func (v *viewTable) render(w, h int) {
 	}
 }
 
-type settingText struct{ label, detail, badge, source string }
+type settingText struct{ id, label, detail, badge, source string }
 
 type viewSettings struct {
 	viewTable
@@ -180,7 +180,7 @@ func (v *viewSettings) layout(a *App, rows []configItem, width int) {
 	if v.width == width && v.ascii == a.ascii && len(rows) == len(v.source) {
 		same := true
 		for i, it := range rows {
-			if v.source[i] != (settingText{it.label, it.detail, it.badge, it.sourceTag}) {
+			if v.source[i] != (settingText{it.id, it.label, it.detail, it.badge, it.sourceTag}) {
 				same = false
 				break
 			}
@@ -210,7 +210,7 @@ func (v *viewSettings) layout(a *App, rows []configItem, width int) {
 	}
 	t.begin(cols)
 	for _, it := range rows {
-		v.source = append(v.source, settingText{it.label, it.detail, it.badge, it.sourceTag})
+		v.source = append(v.source, settingText{it.id, it.label, it.detail, it.badge, it.sourceTag})
 		st := tcell.StyleDefault
 		t.add("  ", st, cview.AlignLeft, 0)
 		name := a.cleanASCII(it.label)
@@ -218,7 +218,9 @@ func (v *viewSettings) layout(a *App, rows []configItem, width int) {
 			t.add(a.fit(name, label), st, cview.AlignLeft, 1)
 			t.add(a.fit(a.cleanASCII(it.detail), detail), st, cview.AlignLeft, 1)
 		} else {
-			if it.detail != "" && label-displayWidth(name) >= 7 {
+			// Keep the root navigation compact when there is no detail column.
+			rootItem := strings.HasPrefix(it.id, "page.") || it.id == "action.reload"
+			if !rootItem && it.detail != "" && label-displayWidth(name) >= 7 {
 				name += a.dotSep() + a.cleanASCII(it.detail)
 			}
 			t.add(a.fit(name, label), st, cview.AlignLeft, 1)
