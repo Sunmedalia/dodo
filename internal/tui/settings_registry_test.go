@@ -650,3 +650,17 @@ func TestSettingsConciseDetailsAndBadgeSpacing(t *testing.T) {
 		t.Fatalf("expected at least one truncated item row in narrow settings pane:\n%s", txt)
 	}
 }
+
+func TestSettingsShortTitles(t *testing.T) {
+	a, _, _ := newSettingsTestApp(t, "{}")
+	items := a.buildRootConfigItems(newConfigPaneView(), a.activeAgent())
+	want := strings.Fields("General Models Mode Effort Display Keys Providers Safety Hooks MCP Skills Theme Sessions Reload")
+	if len(items) != len(want) {
+		t.Fatalf("got %d settings entries, want %d", len(items), len(want))
+	}
+	for i, it := range items {
+		if it.label != want[i] {
+			t.Errorf("%s: got %q, want %q", it.id, it.label, want[i])
+		}
+	}
+}

@@ -102,7 +102,7 @@ make build
 | **只读代码预览** | 轻量语法高亮，`v` 选行后按 `Enter` 或 `@` 即可把 `@path:L1-L2` 插入 Agent 输入框 |
 | **Git Worktree 隔离** | `Alt+N` 一键创建共享目录或独立 Worktree 的 Workspace，分支、终端与 Diff 基线完全隔离 |
 | **守护进程与 `dodo mux`** | macOS / Linux 默认由后台守护进程保活；`dodo mux` 可控制分屏、发送按键、捕获输出、等待条件并执行命令 |
-| **主题** | 内置暗色 `dodo` 与浅色 `dodo-paper`，另有 18+ 社区主题（`Ctrl+K` → Switch Theme） |
+| **主题** | 按 `Ctrl+K` → **Switch Theme** 预览 [Dodo Dark、Mint、Iris、Frost](docs/images/themes.png)、Tokyo Night、Catppuccin Mocha 和 GitHub Light，也可选择 Auto、Terminal Default 或自定义主题 |
 
 ## 快捷键速查
 

@@ -98,7 +98,7 @@ func (t Theme) EffectiveLight() string {
 	if l := strings.TrimSpace(t.Light); l != "" {
 		return l
 	}
-	return "dodo-paper"
+	return "github-light"
 }
 
 // Clone returns a deep copy of Theme (including its Overrides map).

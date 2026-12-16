@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,26 @@ func TestAllBuiltInThemesWCAGCompliance(t *testing.T) {
 					t.Errorf("%s: contrast %.2f < %.1f (fg=#%02x%02x%02x bg=#%02x%02x%02x)",
 						label, cr, minCR, fr, fg2, fb, br, bg2, bb)
 				}
+			}
+
+			if slices.Contains([]string{"dodo", "dodo-mint", "dodo-iris", "dodo-frost"}, preset.Theme.Name) {
+				check("Dodo body", p.FG, p.BG, 15)
+				check("Dodo focus", p.Accent, p.BG, 8)
+				check("Dodo hints", p.Muted, p.Raised, 8.4)
+				check("Dodo line numbers", p.Disabled, p.Raised, 6)
+				check("Dodo terminal gray", p.ANSI[8], p.BG, 9)
+			}
+			if slices.Contains(featuredThemes, preset.Theme.Name) {
+				for _, bg := range []tcell.Color{p.BG, p.Surface, p.Raised, p.ChromeBG, p.CodeBG, p.TableHeaderBG} {
+					check("body", p.FG, bg, 7)
+					check("secondary", p.Muted, bg, 5.5)
+					check("line numbers", p.Disabled, bg, 4.5)
+				}
+				check("selected", p.FG, p.Selection, 7)
+				for _, c := range p.ANSI[1:] {
+					check("ANSI text", c, p.BG, 4.5)
+				}
+				check("ANSI gray", p.ANSI[8], p.BG, 5.5)
 			}
 
 			// Primary text across all surfaces & selection: WCAG AA 4.5:1
@@ -309,7 +330,7 @@ func TestAutoThemeWithDEC2031AndOSC11LiveSwitch(t *testing.T) {
 func TestAutoThemeOSC11FallbackAndNoColorEnv(t *testing.T) {
 	t.Setenv("COLORFGBG", "")
 	t.Setenv("NO_COLOR", "")
-	// 1. OSC 11 light background reply switches default "auto" to "dodo-paper" when DEC 2031 is unavailable.
+	// 1. OSC 11 light background reply switches default "auto" to "github-light" when DEC 2031 is unavailable.
 	ftty := newFakePipeTty()
 	defer ftty.Close()
 	ctty := terminal.NewColorTty(ftty)
@@ -349,8 +370,8 @@ func TestAutoThemeOSC11FallbackAndNoColorEnv(t *testing.T) {
 		t.Fatal("expected OSC 11 reply to signal app.notifyCh")
 	}
 	app.Draw()
-	if app.palette.ResolvedName != "dodo-paper" || !app.palette.IsLight {
-		t.Fatalf("expected OSC 11 light reply to switch auto theme to dodo-paper, got resolved=%q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
+	if app.palette.ResolvedName != "github-light" || !app.palette.IsLight {
+		t.Fatalf("expected OSC 11 light reply to switch auto theme to github-light, got resolved=%q isLight=%v", app.palette.ResolvedName, app.palette.IsLight)
 	}
 
 	// 2. NO_COLOR=1 environment enables Reverse(true) visual fallbacks end-to-end on App.
@@ -379,12 +400,19 @@ func TestEmbeddedPTYANSI16PaletteResolution(t *testing.T) {
 	tab.Exited = false
 	tab.VTMu.Unlock()
 
-	// Feed ANSI Bright White (97), ANSI Yellow (33), and IndexedColor(15) (38;5;15).
-	sess.Feed([]byte("\x1b[97mW\x1b[33mY\x1b[38;5;15mI\x1b[0m"))
+	// Check ANSI text and a mixed-width status line in the embedded terminal.
+	sess.Feed([]byte("\x1b[97mW\x1b[33mY\x1b[38;5;15mI\x1b[90m完成 OK\x1b[0m"))
 
-	// 1. Under dodo-paper and github-light, bright white & yellow must use synced theme RGB with >= 4.5:1 contrast.
-	for _, themeName := range []string{"dodo-paper", "github-light"} {
+	for _, themeName := range append(slices.Clone(featuredThemes), "dodo-paper") {
 		app.SetTheme(themeName, false)
+		gray := sess.VT.CellAt(3, 0)
+		if gray == nil || gray.Content != "完" || gray.Width != 2 {
+			t.Fatalf("%s: missing CJK status text", themeName)
+		}
+		st := app.uvCellStyleForSession(gray.Style, sess)
+		if st.GetForeground() != app.palette.ANSI[8] || st.HasDim() {
+			t.Fatalf("%s: ANSI gray changed in terminal", themeName)
+		}
 		cellW := sess.VT.CellAt(0, 0)
 		cellY := sess.VT.CellAt(1, 0)
 		cellI := sess.VT.CellAt(2, 0)
@@ -431,7 +459,7 @@ func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T)
 	app, _, _, _ := newTestApp(t, 120, 36)
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	app.cfg.FilePath = cfgPath
-	app.SetTheme("dracula", true)
+	app.SetTheme("catppuccin-mocha", true)
 	origBG := app.palette.BG
 
 	// 1. Command Palette shows current theme badge on "Switch Theme".
@@ -440,8 +468,8 @@ func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T)
 	for _, it := range app.modal.Items {
 		if it.Label == "Switch Theme" {
 			foundSwitch = true
-			if it.Badge != "dracula" {
-				t.Fatalf("expected Switch Theme badge 'dracula', got %q", it.Badge)
+			if it.Badge != "catppuccin-mocha" {
+				t.Fatalf("expected Switch Theme badge 'catppuccin-mocha', got %q", it.Badge)
 			}
 		}
 	}
@@ -456,7 +484,7 @@ func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T)
 		t.Fatal("expected theme modal open")
 	}
 	selItem := app.modal.Visible[app.modal.Selected]
-	if !selItem.Active || !strings.HasPrefix(selItem.Label, "* ") || selItem.Badge != "active" || selItem.Value != "dracula" {
+	if !selItem.Active || !strings.HasPrefix(selItem.Label, "* ") || selItem.Badge != "active" || selItem.Value != "catppuccin-mocha" {
 		t.Fatalf("expected active theme pre-selected & marked, got %+v", selItem)
 	}
 
@@ -465,11 +493,11 @@ func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T)
 	if app.palette.BG == origBG {
 		t.Fatal("expected Down key in /theme modal to live-preview next theme")
 	}
-	if app.cfg.Theme.Name != "dracula" {
+	if app.cfg.Theme.Name != "catppuccin-mocha" {
 		t.Fatalf("live preview must not mutate saved cfg.Theme, got %q", app.cfg.Theme.Name)
 	}
 
-	// Press Esc -> restores dracula immediately.
+	// Press Esc -> restores catppuccin-mocha immediately.
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
 	if app.modal != nil {
 		t.Fatal("expected Esc to close /theme modal")
@@ -478,23 +506,23 @@ func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T)
 		t.Fatalf("expected Esc to restore original theme BG=%v, got %v", origBG, app.palette.BG)
 	}
 
-	// 3. Reopen, filter for "nord" (previews Nord live), press Enter -> persists Nord to config.json.
+	// 3. Reopen, filter for "tokyo-night" (previews Tokyo Night live), press Enter -> persists Tokyo Night to config.json.
 	app.openThemePickerModal()
-	for _, ch := range "nord" {
+	for _, ch := range "tokyo-night" {
 		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone))
 	}
-	nordPreset, _ := config.FindTheme("nord")
-	nordBG := parseHexColor(nordPreset.Theme.Background, tcell.ColorDefault)
-	if app.palette.BG != nordBG {
-		t.Fatalf("expected typing 'nord' to live-preview Nord BG=%v, got %v", nordBG, app.palette.BG)
+	tokyoPreset, _ := config.FindTheme("tokyo-night")
+	tokyoBG := parseHexColor(tokyoPreset.Theme.Background, tcell.ColorDefault)
+	if app.palette.BG != tokyoBG {
+		t.Fatalf("expected typing 'tokyo-night' to live-preview Tokyo Night BG=%v, got %v", tokyoBG, app.palette.BG)
 	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	if app.cfg.Theme.Name != "nord" || app.palette.BG != nordBG {
-		t.Fatalf("expected Enter to commit nord theme, got name=%q bg=%v", app.cfg.Theme.Name, app.palette.BG)
+	if app.cfg.Theme.Name != "tokyo-night" || app.palette.BG != tokyoBG {
+		t.Fatalf("expected Enter to commit tokyo-night theme, got name=%q bg=%v", app.cfg.Theme.Name, app.palette.BG)
 	}
 	reloaded, err := config.Load(cfgPath)
-	if err != nil || reloaded.Theme.Name != "nord" {
-		t.Fatalf("expected nord persisted to config.json, got %+v err=%v", reloaded.Theme, err)
+	if err != nil || reloaded.Theme.Name != "tokyo-night" {
+		t.Fatalf("expected tokyo-night persisted to config.json, got %+v err=%v", reloaded.Theme, err)
 	}
 }
 
@@ -518,12 +546,12 @@ func TestSettingsThemePageOnHighlightLivePreviewEscRestoreAndConfirm(t *testing.
 		t.Fatalf("expected configPageTheme pre-selected at index 0 (dodo), got kind=%v sel=%d", v.current().kind, v.current().selected)
 	}
 
-	// Move down -> live previews Dodo Light without modifying config.json.
+	// Move down -> live previews Dodo Mint without modifying config.json.
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
-	lightPreset, _ := config.FindTheme("dodo-paper")
-	lightBG := parseHexColor(lightPreset.Theme.Background, tcell.ColorDefault)
-	if app.palette.BG != lightBG {
-		t.Fatalf("expected j in Settings Theme to live-preview Dodo Light (%v), got %v", lightBG, app.palette.BG)
+	mintPreset, _ := config.FindTheme("dodo-mint")
+	mintBG := parseHexColor(mintPreset.Theme.Background, tcell.ColorDefault)
+	if app.palette.BG != mintBG {
+		t.Fatalf("expected j in Settings Theme to live-preview Dodo Mint (%v), got %v", mintBG, app.palette.BG)
 	}
 	if app.cfg.Theme.Name != "dodo" {
 		t.Fatalf("preview must not mutate cfg.Theme, got %q", app.cfg.Theme.Name)
@@ -538,12 +566,12 @@ func TestSettingsThemePageOnHighlightLivePreviewEscRestoreAndConfirm(t *testing.
 		t.Fatalf("expected Esc to restore original dodo BG=%v, got %v", origBG, app.palette.BG)
 	}
 
-	// Re-enter Theme page, move to Dodo Light, Enter to confirm, move to Dodo Dark, Esc -> restores Dodo Light!
+	// Re-enter Theme page, move to Dodo Mint, Enter to confirm, move to Dodo Dark, Esc -> restores Dodo Mint!
 	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	if app.cfg.Theme.Name != "dodo-paper" {
-		t.Fatalf("expected Enter to save dodo-paper, got %q", app.cfg.Theme.Name)
+	if app.cfg.Theme.Name != "dodo-mint" {
+		t.Fatalf("expected Enter to save dodo-mint, got %q", app.cfg.Theme.Name)
 	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "k", tcell.ModNone))
 	darkPreset, _ := config.FindTheme("dodo")
@@ -551,12 +579,12 @@ func TestSettingsThemePageOnHighlightLivePreviewEscRestoreAndConfirm(t *testing.
 		t.Fatal("expected k to live-preview Dodo Dark")
 	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
-	if app.palette.BG != lightBG {
-		t.Fatalf("expected Esc after confirming dodo-paper to restore dodo-paper (%v), got %v", lightBG, app.palette.BG)
+	if app.palette.BG != mintBG {
+		t.Fatalf("expected Esc after confirming dodo-mint to restore dodo-mint (%v), got %v", mintBG, app.palette.BG)
 	}
 	data, _ := os.ReadFile(cfgPath)
-	if !strings.Contains(string(data), `"dodo-paper"`) {
-		t.Fatalf("expected dodo-paper persisted in config.json:\n%s", string(data))
+	if !strings.Contains(string(data), `"dodo-mint"`) {
+		t.Fatalf("expected dodo-mint persisted in config.json:\n%s", string(data))
 	}
 }
 
@@ -982,7 +1010,7 @@ func TestSettingsThemePreviewWorksAfterReloadAndHideRestore(t *testing.T) {
 	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
 	app.Draw()
 
-	// Preview Dodo Light, then reloadConfig clears preview while staying on Theme page.
+	// Preview Dodo Mint, then reloadConfig clears preview while staying on Theme page.
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
 	app.Draw()
 	if !app.themePreviewing || app.palette.BG == dodoBG {
@@ -1013,12 +1041,12 @@ func TestSettingsThemePreviewWorksAfterReloadAndHideRestore(t *testing.T) {
 	app.togglePane(core.PaneConfig)
 	app.Draw()
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
-	lightPreset, _ := config.FindTheme("dodo-paper")
-	lightBG := parseHexColor(lightPreset.Theme.Background, tcell.ColorDefault)
+	mintPreset, _ := config.FindTheme("dodo-mint")
+	mintBG := parseHexColor(mintPreset.Theme.Background, tcell.ColorDefault)
 	app.Draw()
-	if !app.themePreviewing || !v.themePreviewActive || app.palette.BG != lightBG {
+	if !app.themePreviewing || !v.themePreviewActive || app.palette.BG != mintBG {
 		t.Fatalf("expected preview after hide/restore to survive Draw(): previewing=%v vActive=%v bg=%v want=%v",
-			app.themePreviewing, v.themePreviewActive, app.palette.BG, lightBG)
+			app.themePreviewing, v.themePreviewActive, app.palette.BG, mintBG)
 	}
 }
 
@@ -1225,42 +1253,86 @@ func TestThemePreviewModalPageDownAndCacheHit(t *testing.T) {
 	}
 }
 
-func TestThemeShortlistAndCatalogSearch(t *testing.T) {
+func TestSelectableThemesAndLegacyConfig(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
 	a, _, _, _ := newTestApp(t, 120, 36)
 	a.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
-	a.SetTheme("dodo", false)
+	a.SetTheme("dodo", true)
 	a.openThemePickerModal()
 	m := a.modal
-	if len(m.Visible) != 4 {
+	want := []string{"dodo", "dodo-mint", "dodo-iris", "dodo-frost", "tokyo-night", "catppuccin-mocha", "github-light", "auto", "terminal-default"}
+	if len(m.Visible) != len(want) {
 		t.Fatalf("default theme count %d", len(m.Visible))
 	}
-	for i, name := range []string{"dodo", "dodo-paper", "auto", "terminal-default"} {
+	for i, name := range want {
 		if m.Visible[i].Value != name {
 			t.Fatalf("theme %d: %s", i, m.Visible[i].Value)
 		}
 	}
+	a.dismissAllModals()
+	a.SetTheme("nightfox", true)
+	a.openThemePickerModal()
+	m = a.modal
+	if len(m.Visible) != len(want)+1 || m.Visible[m.Selected].Value != "nightfox" || !m.Visible[m.Selected].Active {
+		t.Fatal("expected only the active legacy theme alongside the shortlist")
+	}
 	m.Input = "nord"
 	m.refilter()
-	if len(m.Visible) == 0 || m.Visible[0].Value != "nord" {
-		t.Fatal("search missed Nord")
+	for _, it := range m.Visible {
+		if it.Value == "nord" {
+			t.Fatal("legacy theme leaked into search")
+		}
 	}
 	a.dismissAllModals()
-	v := newConfigPaneView()
-	a.enterThemeConfigPage(v, configPageTheme, "dodo")
-	v.current().filter = "nord"
-	found := a.visibleConfigItems(v, a.currentPane().ID)
-	if len(found) == 0 || found[0].id != "theme.preset.nord" {
-		t.Fatal("settings search missed Nord")
+	if a.cfg.Theme.Name != "nightfox" || a.palette.ResolvedName != "nightfox" {
+		t.Fatal("lost legacy theme")
 	}
-	v.current().filter = ""
-	for _, it := range a.visibleConfigItems(v, a.currentPane().ID) {
-		if it.id == "theme.preset.nord" {
-			t.Fatal("clearing search should restore shortlist")
+	v := newConfigPaneView()
+	a.enterThemeConfigPage(v, configPageTheme, "nightfox")
+	v.current().filter = "nord"
+	for _, item := range a.visibleConfigItems(v, a.currentPane().ID) {
+		if item.id == "theme.preset.nord" {
+			t.Fatal("legacy theme leaked into settings")
 		}
 	}
 	presets := append(config.ThemePresets(), config.ThemePreset{Custom: true, Theme: config.Theme{Name: "ocean"}})
-	all, n := themeCatalog(presets, "dracula")
-	if len(all) != len(presets) || n != 6 || all[0].Theme.Name != "dracula" || all[n-1].Theme.Name != "ocean" {
-		t.Fatal("expected current and custom themes alongside defaults")
+	choices := selectableThemes(presets, "ocean")
+	if len(choices) != len(want)+1 || choices[len(featuredThemes)].Theme.Name != "ocean" {
+		t.Fatal("missing custom theme")
+	}
+}
+
+func TestSettingsLegacyThemeSelection(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	a, path, _ := newSettingsTestApp(t, `{"theme":{"name":"nightfox","dark":"nord","light":"dodo-paper"}}`)
+	a.openConfigPane()
+	id := a.currentPane().ID
+	v := a.configView(id)
+	a.enterThemeConfigPage(v, configPageTheme, a.activeThemeName())
+	check := func(want string) {
+		t.Helper()
+		items := a.visibleConfigItems(v, id)
+		if got := items[v.current().selected]; got.id != want || got.badge != "active" {
+			t.Fatalf("selected %s (%s), want %s", got.id, got.badge, want)
+		}
+	}
+	check("theme.preset.nightfox")
+	for _, tc := range []struct {
+		kind configPageKind
+		name string
+	}{{configPageThemeAutoLight, "dodo-paper"}, {configPageThemeAutoDark, "nord"}} {
+		a.enterThemeConfigPage(v, tc.kind, tc.name)
+		check("theme.autoPair." + tc.name)
+		a.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	}
+	cfg, err := config.Load(path)
+	if err != nil || cfg.Theme.Name != "nightfox" || cfg.Theme.Light != "dodo-paper" || cfg.Theme.Dark != "nord" {
+		t.Fatalf("legacy choices changed: %+v, %v", cfg.Theme, err)
+	}
+	a.SetTheme("dodo", false)
+	for _, p := range selectableThemes(config.ThemePresets(), a.activeThemeName()) {
+		if p.Theme.Name == "nightfox" {
+			t.Fatal("inactive legacy theme still visible")
+		}
 	}
 }

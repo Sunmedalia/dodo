@@ -172,7 +172,7 @@ type configPaneView struct {
 	trustParent        string
 	themePreviewActive bool
 	themePresets       []config.ThemePreset
-	themeCount         int
+	themeChoices       []config.ThemePreset
 	modifiedCount      int
 	modCountKey        string
 	searchableCache    []configItem
@@ -562,18 +562,22 @@ func shortenHomePath(p string) string {
 	return p
 }
 
+func (kind configPageKind) title() string {
+	return configPageFrame{kind: kind}.title()
+}
+
 func (f configPageFrame) title() string {
 	switch f.kind {
 	case configPageRoot:
 		return "Settings"
 	case configPageGeneral:
-		return "General & Workbench"
+		return "General"
 	case configPageActivityIcons:
-		return "Activity Icons"
+		return "Icons"
 	case configPageExtraPaths:
-		return "Extra PATH Directories"
+		return "PATH"
 	case configPageTools:
-		return "Tool Path Overrides"
+		return "Tools"
 	case configPageTrustedFolders:
 		return "Trusted Folders"
 	case configPageModel:
@@ -586,19 +590,19 @@ func (f configPageFrame) title() string {
 	case configPageModelDetail:
 		return fallback(f.modelID, "Model")
 	case configPageMode:
-		return "Default Mode"
+		return "Mode"
 	case configPageEffort:
-		return "Reasoning Effort"
+		return "Effort"
 	case configPageDisplay:
-		return "Display & Transcript"
+		return "Display"
 	case configPageThinking:
-		return "Thinking Display"
+		return "Thinking"
 	case configPageAPIKeys:
-		return "API Keys & Secrets"
+		return "Keys"
 	case configPageEndpoints:
 		return "Providers"
 	case configPageProviderPresets:
-		return "Add Provider · Preset"
+		return "Presets"
 	case configPageNewProvider:
 		return "New Provider"
 	case configPageProviderDetail:
@@ -608,11 +612,11 @@ func (f configPageFrame) title() string {
 	case configPageProviderModels:
 		return fallback(f.providerID, "Provider") + " Models"
 	case configPageSafety:
-		return "Safety & Budgets"
+		return "Safety"
 	case configPageHooks:
-		return "Agent Hooks"
+		return "Hooks"
 	case configPageMCP:
-		return "MCP Servers"
+		return "MCP"
 	case configPageMCPEnv:
 		return fallback(f.mcpID, "MCP") + " Env"
 	case configPageMCPHeaders:
@@ -622,13 +626,13 @@ func (f configPageFrame) title() string {
 	case configPageTheme:
 		return "Theme"
 	case configPageThemeOverrides:
-		return "Theme Color Overrides"
+		return "Colors"
 	case configPageThemeAutoDark:
-		return "Auto Dark Theme"
+		return "Auto Dark"
 	case configPageThemeAutoLight:
-		return "Auto Light Theme"
+		return "Auto Light"
 	case configPageSessions:
-		return "Saved Sessions"
+		return "Sessions"
 	default:
 		return "Settings"
 	}
@@ -1345,17 +1349,13 @@ func isThemeConfigPage(k configPageKind) bool {
 	return k == configPageTheme || k == configPageThemeAutoDark || k == configPageThemeAutoLight
 }
 
-// Resolve preview colors against the complete catalog, including hidden
-// auto-pair targets. Only the unfiltered picker is shortened.
+// Keep the full catalog for legacy Auto targets, even when filtering the picker.
 func (a *App) configThemePresets(v *configPaneView, active string) (all, visible []config.ThemePreset) {
-	if len(v.themePresets) == 0 {
-		v.themePresets, v.themeCount = themeCatalog(config.AllThemePresets(a.cfg.FilePath), active)
+	if v.themePresets == nil {
+		v.themePresets = config.AllThemePresets(a.cfg.FilePath)
+		v.themeChoices = selectableThemes(v.themePresets, active)
 	}
-	all = v.themePresets
-	if strings.TrimSpace(v.current().filter) != "" {
-		return all, all
-	}
-	return all, all[:v.themeCount]
+	return v.themePresets, v.themeChoices
 }
 
 func (a *App) enterThemeConfigPage(v *configPaneView, kind configPageKind, selectedName string) {

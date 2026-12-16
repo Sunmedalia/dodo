@@ -636,12 +636,12 @@ func (a *App) renderLiveItemHeader(it core.TranscriptItem, w int, dur string) re
 }
 
 func (a *App) renderThinkingHeaderLine(it core.TranscriptItem, w int, dur string) renderedLine {
-	headerSt := a.styles.Muted.Italic(true)
+	headerSt := a.styles.Muted
 	var header string
 	if !it.Finished {
 		spin := spinnerGlyph(a.animFrame, a.ascii)
 		header = a.arrow(it.Collapsed) + " " + spin + " Thinking" + dur
-		headerSt = a.styles.Accent.Italic(true)
+		headerSt = a.styles.Accent
 	} else {
 		header = a.arrow(it.Collapsed) + " Thinking" + dur
 		if it.Collapsed {
@@ -754,7 +754,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 				))
 				bodyLines = bodyLines[hiddenCount:]
 			}
-			bodySt := a.styles.Muted.Italic(true)
+			bodySt := a.styles.Muted
 			for _, bl := range bodyLines {
 				rows = append(rows, newRunsLine(bodySt, false,
 					styledRun{text: bar, style: a.styles.QuoteBar},
@@ -851,7 +851,7 @@ func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
 		for idx, raw := range rawLines {
 			if omitted > 0 && idx == toolDetailHeadLines {
 				entries = append(entries, toolBodyEntry{
-					runs: []styledRun{{text: fitLabel(raw, bodyW), style: a.styles.Accent.Italic(true)}},
+					runs: []styledRun{{text: fitLabel(raw, bodyW), style: a.styles.Accent}},
 					base: a.styles.Muted,
 				})
 				continue

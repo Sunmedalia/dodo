@@ -86,7 +86,7 @@ func TestTasksTableWidths(t *testing.T) {
 func TestSettingsTableStyles(t *testing.T) {
 	a, s, _, _ := newTestApp(t, 120, 36)
 	v := &configPaneView{listRect: core.Rect{X: 2, Y: 3, W: 96, H: 2}}
-	rows := []configItem{{label: "Theme", detail: "Color scheme", sourceTag: "[project]", badge: "Dark"}, {label: "Mode", modified: true, badge: "[red]"}}
+	rows := []configItem{{id: "page.theme", label: "Theme", detail: "Color scheme", sourceTag: "[project]", badge: "Dark"}, {label: "Mode", modified: true, badge: "[red]"}}
 	a.ascii = true
 	a.drawSettingsTable(v, rows, 0)
 	lines := strings.Split(screenText(s), "\n")
@@ -94,11 +94,11 @@ func TestSettingsTableStyles(t *testing.T) {
 		t.Fatal(lines[3:5])
 	}
 	applyNoColorFallback(&a.palette, &a.styles)
-	v.listRect.W = 22
+	v.listRect.W = 38
 	s.Fill(' ', tcell.StyleDefault)
 	a.drawSettingsTable(v, rows, 1)
 	lines = strings.Split(screenText(s), "\n")
-	if !strings.Contains(lines[4], "> Mode") || !strings.Contains(lines[3], "Dark") || strings.Contains(lines[3], "Color scheme") {
+	if !strings.Contains(lines[4], "> Mode") || !strings.Contains(lines[3], "Dark") || strings.Contains(lines[3], "Color") {
 		t.Fatal(lines[3:5])
 	}
 }

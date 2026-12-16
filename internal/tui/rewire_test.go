@@ -119,8 +119,8 @@ func TestColorTtyAutoThemeAdaptsLightAndDarkAndFocusReprobes(t *testing.T) {
 	if src.requestCount() < 1 {
 		t.Fatal("expected EventFocus(true) to re-probe OSC 10/11 via RequestColors")
 	}
-	if !app.palette.IsLight || app.palette.ResolvedName != "dodo-paper" {
-		t.Fatalf("expected light adapted palette (dodo-paper), got light=%v resolved=%q", app.palette.IsLight, app.palette.ResolvedName)
+	if !app.palette.IsLight || app.palette.ResolvedName != "github-light" {
+		t.Fatalf("expected light adapted palette (github-light), got light=%v resolved=%q", app.palette.IsLight, app.palette.ResolvedName)
 	}
 }
 

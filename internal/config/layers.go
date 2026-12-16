@@ -892,7 +892,7 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 			if mode == "light" {
 				target = strings.TrimSpace(choice.Light)
 				if target == "" {
-					target = "dodo-paper"
+					target = "github-light"
 				}
 			}
 			if preset, found := findThemeInPresets(allPresets, target); found {

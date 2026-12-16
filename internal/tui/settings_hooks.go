@@ -54,11 +54,11 @@ func (a *App) rootHooksSummaryItem(v *configPaneView, navGlyph string) configIte
 	return configItem{
 		id:         "page.hooks",
 		category:   "Hooks",
-		label:      "Agent Hooks (Harnesses)",
+		label:      configPageHooks.title(),
 		detail:     "External CLI bridges",
 		badge:      badge + " " + navGlyph,
 		badgeStyle: bStyle,
-		keywords:   "hooks claude gemini codex cursor opencode pi agy harness lifecycle",
+		keywords:   "agent hooks claude gemini codex cursor opencode pi agy harnesses lifecycle",
 		action: func() {
 			a.refreshConfigHarnesses(v)
 			v.push(configPageFrame{kind: configPageHooks})

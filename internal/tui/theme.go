@@ -3,6 +3,7 @@ package tui
 import (
 	"image/color"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,8 +145,8 @@ func resolveEffectiveTheme(t config.Theme, opts themeBuildOptions) (config.Theme
 		}
 		preset, ok := findThemeFromOpts(opts, target)
 		if !ok {
-			if mode == "light" || target == "dodo-paper" {
-				preset, _ = config.FindTheme("dodo-paper")
+			if mode == "light" || (isAuto && target == t.EffectiveLight()) {
+				preset, _ = config.FindTheme("github-light")
 			} else {
 				preset, _ = config.FindTheme("dodo")
 			}
@@ -252,7 +253,7 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 	}
 
 	fg := parseHexColor(resolved.Foreground, tcell.NewRGBColor(0xED, 0xE8, 0xE1))
-	accent := parseHexColor(resolved.Accent, tcell.NewRGBColor(0xE8, 0x7A, 0x48))
+	accent := parseHexColor(resolved.Accent, tcell.NewRGBColor(0x8D, 0xBE, 0xFF))
 
 	// Apply top-level background/foreground/accent overrides early so derived surfaces adapt to them.
 	if ov, ok := resolved.Overrides["background"]; ok {
@@ -335,15 +336,18 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 		}
 	}
 
-	uiBGs := []tcell.Color{refBG, p.Surface, p.Raised, p.ChromeBG}
-	codeBGs := []tcell.Color{refBG, p.Surface, p.CodeBG}
+	textBGs := []tcell.Color{refBG, p.Surface, p.Raised, p.ChromeBG, p.CodeBG, p.TableHeaderBG}
+	mutedMin, disabledMin := 4.5, 3.0
+	if slices.Contains(featuredThemes, resolvedName) {
+		mutedMin, disabledMin = 5.5, 4.5
+	}
 
-	// Text hierarchy: Muted >= 4.5:1 (WCAG AA normal text), Disabled >= 3.0:1 (line numbers / UI labels).
+	// Line numbers and placeholders also appear on raised controls.
 	mutedRaw := parseOr(resolved.Muted, mixOKLab(fg, refBG, 0.30))
-	p.Muted = ensureContrastAgainstAll(mutedRaw, uiBGs, 4.5)
+	p.Muted = ensureContrastAgainstAll(mutedRaw, textBGs, mutedMin)
 
 	disabledRaw := parseOr(resolved.Disabled, mixOKLab(fg, refBG, 0.48))
-	p.Disabled = ensureContrastAgainstAll(disabledRaw, codeBGs, 3.0)
+	p.Disabled = ensureContrastAgainstAll(disabledRaw, textBGs, disabledMin)
 
 	// Focus border >= 3.0:1 (WCAG 2.1 Non-Text Contrast) and Accent >= 4.5:1 against main surfaces.
 	p.Accent = ensureContrastAgainstAll(p.Accent, []tcell.Color{refBG, p.Surface, p.ChromeBG}, 4.5)
@@ -613,7 +617,7 @@ func buildStyles(p Palette) Styles {
 		Muted:       base.Foreground(p.Muted),
 		Accent:      base.Foreground(p.Accent),
 		AccentPill:  tcell.StyleDefault.Background(p.Accent).Foreground(p.OnAccent).Bold(true),
-		Selection:   tcell.StyleDefault.Background(p.Selection).Foreground(p.FG),
+		Selection:   tcell.StyleDefault.Background(p.Selection).Foreground(p.FG).Bold(true),
 		Border:      base.Foreground(p.Border),
 		BorderFocus: base.Foreground(p.BorderFocus),
 		Success:     base.Foreground(p.Success),
@@ -901,7 +905,7 @@ func (p Palette) syntaxStyle(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
 		base := tcell.StyleDefault
 		switch tok {
 		case syntax.TokenComment:
-			return base.Dim(true).Italic(true)
+			return base.Italic(true)
 		case syntax.TokenKeyword:
 			return base.Bold(true)
 		case syntax.TokenDecorator:
@@ -915,7 +919,7 @@ func (p Palette) syntaxStyle(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
 	base := tcell.StyleDefault.Background(bg).Foreground(p.FG)
 	switch tok {
 	case syntax.TokenComment:
-		return base.Foreground(p.Muted).Italic(true)
+		return base.Foreground(p.Muted)
 	case syntax.TokenKeyword:
 		return base.Foreground(p.Accent).Bold(true)
 	case syntax.TokenString:

@@ -1,32 +1,71 @@
 package config
 
-// ThemePresets returns the full built-in catalog for config lookup, search
+// ThemePresets returns the full built-in catalog for config lookup
 // and auto pairs. UI shortlists do not change the set of valid theme names.
 func ThemePresets() []ThemePreset {
 	return []ThemePreset{
 		// --- Dark themes ---
 		{
-			Label: "dodo", Description: "Dark · graphite & amber",
+			Label: "dodo", Description: "Dark · slate & sky blue",
 			Theme: Theme{
-				Name: "dodo", Background: "#17191C", Foreground: "#D8DCE2", Accent: "#E9A36A",
-				Surface: "#1D2024", Raised: "#292D33", ChromeBG: "#1D2024", Selection: "#333B45", Muted: "#9299A5", Border: "#34383F",
-				Success: "#83C99A", Warning: "#E8B866", Danger: "#E78284", Info: "#82B1E8",
-				DiffAddBG: "#1C3029", DiffAddFG: "#8EDB93", DiffDelBG: "#362328", DiffDelFG: "#F0888F",
+				Name: "dodo", Background: "#1E1F24", Foreground: "#F6F8FF", Accent: "#8DBEFF",
+				Surface: "#23252C", Raised: "#2B2E37", ChromeBG: "#23252C", Selection: "#35445D", Muted: "#C5CDDF", Disabled: "#A9B3C7", Border: "#424653",
+				Success: "#94DBB3", Warning: "#F2E09C", Danger: "#FF96A8", Info: "#86D9E2",
+				DiffAddBG: "#20332F", DiffAddFG: "#A3E5BA", DiffDelBG: "#38262F", DiffDelFG: "#FFA0B0",
 				ANSI: [16]string{
-					"#1C1A18", "#E06C75", "#78C27A", "#E6B455", "#73B8F1", "#D48BC4", "#66C2B5", "#D6CFC5",
-					"#877F76", "#F0888F", "#8EDB93", "#F2C879", "#93CCF7", "#E5A8D8", "#85D6CA", "#EDE8E1",
+					"#191A20", "#EE8094", "#84CDA0", "#E3D38B", "#83B4F5", "#C4A1F2", "#76CACD", "#E1E6F2",
+					"#B8C2D7", "#FF96A8", "#A3E5BA", "#F2E09C", "#9BC9FF", "#D5B9FF", "#94E4E9", "#FDFEFF",
+				},
+			},
+		},
+		{
+			Label: "Dodo Mint", Description: "Dark · pine & mint",
+			Theme: Theme{
+				Name: "dodo-mint", Background: "#182320", Foreground: "#F3FFF9", Accent: "#75E3BA",
+				Surface: "#1D2A26", Raised: "#253630", ChromeBG: "#1D2A26", Selection: "#2D4C40", Muted: "#C6DAD1", Disabled: "#A6C1B6", Border: "#40584F",
+				Success: "#AEE698", Warning: "#F1E29C", Danger: "#FF99A9", Info: "#91CCFF",
+				DiffAddBG: "#203B2B", DiffAddFG: "#B2F1AC", DiffDelBG: "#39282D", DiffDelFG: "#FFAAB4",
+				ANSI: [16]string{
+					"#131D1B", "#EF8594", "#9CD887", "#E4D58D", "#85BEF3", "#CCAAF6", "#69D7B6", "#E1F1E9",
+					"#B4CDC2", "#FF99A9", "#B2F1AC", "#F1E29C", "#A0D3FF", "#DFC0FF", "#90EDD1", "#FAFFFC",
+				},
+			},
+		},
+		{
+			Label: "Dodo Iris", Description: "Dark · charcoal & lilac",
+			Theme: Theme{
+				Name: "dodo-iris", Background: "#221F2B", Foreground: "#FBF8FF", Accent: "#CCADFF",
+				Surface: "#292536", Raised: "#322D41", ChromeBG: "#292536", Selection: "#493B60", Muted: "#D7CEEA", Disabled: "#BAAFD0", Border: "#514961",
+				Success: "#91DFB3", Warning: "#F2DF9E", Danger: "#FF97B1", Info: "#91CEFA",
+				DiffAddBG: "#203633", DiffAddFG: "#9CE6C8", DiffDelBG: "#402637", DiffDelFG: "#FFABC2",
+				ANSI: [16]string{
+					"#1A1723", "#F085A0", "#85D5A6", "#E9D28E", "#8FB9FF", "#C39BF2", "#7AD8DA", "#EDE6F8",
+					"#C9BEE0", "#FF97B1", "#9CE6C8", "#F2DF9E", "#A6CFFF", "#DCBFFF", "#97E8EB", "#FEFCFF",
+				},
+			},
+		},
+		{
+			Label: "Dodo Frost", Description: "Dark · deep navy & ice",
+			Theme: Theme{
+				Name: "dodo-frost", Background: "#14212D", Foreground: "#F2FCFF", Accent: "#73DDF4",
+				Surface: "#192937", Raised: "#213444", ChromeBG: "#192937", Selection: "#284960", Muted: "#C3D7E9", Disabled: "#A5BDD0", Border: "#39546A",
+				Success: "#96E0AE", Warning: "#F2E19B", Danger: "#FF96A2", Info: "#A6B8FF",
+				DiffAddBG: "#193631", DiffAddFG: "#A2EDBF", DiffDelBG: "#392834", DiffDelFG: "#FFABB6",
+				ANSI: [16]string{
+					"#101C27", "#F08493", "#86D5A8", "#E2D38E", "#8AAEFF", "#C2A7F8", "#65CDE6", "#DFEFFC",
+					"#B0CADF", "#FF96A2", "#A2EDBF", "#F2E19B", "#A9C4FF", "#DAC1FF", "#94E9FA", "#FAFFFF",
 				},
 			},
 		},
 		{
 			Label: "Tokyo Night", Description: "Dark · blue & violet",
 			Theme: Theme{
-				Name: "tokyo-night", Background: "#1a1b26", Foreground: "#c0caf5", Accent: "#7aa2f7",
+				Name: "tokyo-night", Background: "#1a1b26", Foreground: "#D5DDF8", Accent: "#7aa2f7",
 				Success: "#9ece6a", Warning: "#e0af68", Danger: "#f7768e", Info: "#7dcfff",
 				DiffAddBG: "#20303b", DiffAddFG: "#9ece6a", DiffDelBG: "#37222c", DiffDelFG: "#f7768e",
 				ANSI: [16]string{
 					"#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
-					"#6b74a1", "#ff899d", "#9fe044", "#faba4a", "#8db0ff", "#c7a9ff", "#a4daff", "#c0caf5",
+					"#969FC6", "#ff899d", "#9fe044", "#faba4a", "#8db0ff", "#c7a9ff", "#a4daff", "#c0caf5",
 				},
 			},
 		},
@@ -69,12 +108,12 @@ func ThemePresets() []ThemePreset {
 		{
 			Label: "Catppuccin Mocha", Description: "Dark · soothing pastel",
 			Theme: Theme{
-				Name: "catppuccin-mocha", Background: "#1e1e2e", Foreground: "#cdd6f4", Accent: "#cba6f7",
+				Name: "catppuccin-mocha", Background: "#1e1e2e", Foreground: "#DEE3FA", Accent: "#cba6f7",
 				Success: "#a6e3a1", Warning: "#f9e2af", Danger: "#f38ba8", Info: "#89b4fa",
 				DiffAddBG: "#24372d", DiffAddFG: "#a6e3a1", DiffDelBG: "#3e2431", DiffDelFG: "#f38ba8",
 				ANSI: [16]string{
 					"#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
-					"#7f849c", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#cdd6f4",
+					"#A3AAC5", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#cdd6f4",
 				},
 			},
 		},
@@ -363,7 +402,7 @@ func ThemePresets() []ThemePreset {
 				DiffAddBG: "#dafbe1", DiffAddFG: "#116329", DiffDelBG: "#ffebe9", DiffDelFG: "#a40e26",
 				ANSI: [16]string{
 					"#24292f", "#cf222e", "#1a7f37", "#9a6700", "#0969da", "#8250df", "#1b7c83", "#57606a",
-					"#656d76", "#a40e26", "#116329", "#7d4e00", "#0550ae", "#6639ba", "#156369", "#32383f",
+					"#5F6771", "#a40e26", "#116329", "#7d4e00", "#0550ae", "#6639ba", "#156369", "#32383f",
 				},
 			},
 		},
@@ -503,7 +542,7 @@ func ThemePresets() []ThemePreset {
 		{
 			Label: "Auto", Description: "Follow terminal appearance · auto dark / light",
 			Theme: Theme{
-				Name: "auto", Mode: "auto", Dark: "dodo", Light: "dodo-paper",
+				Name: "auto", Mode: "auto", Dark: "dodo", Light: "github-light",
 				Background: "#121110", Foreground: "#EDE8E1", Accent: "#E87A48",
 			},
 		},

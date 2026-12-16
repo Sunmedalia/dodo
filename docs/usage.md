@@ -40,7 +40,9 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 - dodo 在工作台运行的机器上异步查找 Claude Code、Codex 和 Gemini CLI。选择已发现的程序会在新的 PTY 标签页中直接启动它。需要用别名、脚本或特殊参数时，请选择 **Terminal**。
 - **New workspace** 新建工作区，**Resume a conversation** 选择内置 Agent 的历史对话。**Recent** 列出当前视图最近访问且仍打开的其他工作区，最多三个。
 - `Ctrl+K` → **Agent: Session Details** 查看内置 Agent 的上下文占用、缓存命中、Token、费用和推理强度。输入框下方常驻显示 CTX（上下文占用率）和 CACHE（缓存命中率），暂无数据时显示 `-`。窄面板中两项移至下一行。没有定价时不显示费用。
-- `Ctrl+K` → **Switch Theme** 切换主题。新版默认深色为 `dodo`，原版暖色为 `dodo-classic`。
+- `Ctrl+K` → **Switch Theme** 切换主题。用 ↑ / ↓ 实时预览，Enter 保存，Esc 恢复。默认使用 Dodo Dark，冷灰实色背景配浅蓝色焦点边框。如果灰字看不清，在设置页的 Theme 中关闭 **Transparent Background**。切换主题会保留已有的透明设置。字体、字号和抗锯齿由外层终端控制。
+
+![Dodo Dark、Mint、Iris 和 Frost 的菜单与终端配色](images/themes.png)
 
 ### 切换工作
 
@@ -374,13 +376,13 @@ dodo --agent-run "fix the failing test" \
 
 | 字段 | 说明 |
 |---|---|
-| `theme.name` | 用 `/theme` 或设置页切换。默认显示 Dodo Dark（`dodo`）、Dodo Light（`dodo-paper`）、Auto（`auto`，随终端明暗切换）和 Terminal Default（`terminal-default`，沿用终端配色）。当前使用的其他主题及自定义主题也会显示。输入名字即可搜索全部主题，例如 `nord` 或 `tokyo-night`。原配置无需迁移。 |
+| `theme.name` | 选择 Dodo Dark（`dodo`）、Dodo Mint（`dodo-mint`）、Dodo Iris（`dodo-iris`）、Dodo Frost（`dodo-frost`）、Tokyo Night（`tokyo-night`）、Catppuccin Mocha（`catppuccin-mocha`）、GitHub Light（`github-light`）或自定义主题。Auto（`auto`）跟随终端明暗，默认配对 Dodo Dark 和 GitHub Light。Terminal Default（`terminal-default`）沿用终端配色。旧主题仍可通过配置名使用，当前选用的旧主题会出现在对应的选择列表中。切换主题时保留已设置的 `theme.dark` 和 `theme.light`。 |
 | `mouseCapture` | 是否捕获鼠标（默认 `true`）。关闭后可以用终端原生的方式选择文字，但点击和拖动不再生效 |
 | `activityIcons` | `auto`（默认，按终端能力选择）/ `nerd` / `unicode` / `ascii`；终端字体缺少符号时用 `ascii` |
 | `shell` / `shellArgs` | 终端面板使用的 shell |
 | `terminalScrollback` | 终端回滚行数（默认 10000，修改或热重载后会即时作用于运行中的终端） |
 | `extraPaths` | 查找外部工具（`git`、`rg`、`gh` 及内置 Agent 命令）时额外搜索的目录，支持在 Settings 中热修改 |
-| `tools` | 按工具 ID 显式覆盖可执行文件路径（如 `git`、`rg`、`gh`），支持在 Settings → General & Workbench → Tool Path Overrides 中管理 |
+| `tools` | 按工具 ID 显式覆盖可执行文件路径（如 `git`、`rg`、`gh`），支持在 Settings → General → Tools 中管理 |
 | `keybindings` | 全局快捷键自定义映射（`"<按键>": "<命令ID>"`，设为空字符串 `""` 可解绑默认快捷键，例如 `{"alt+t": "", "ctrl+alt+t": "pane.terminal", "f9": "app.settings"}`）。修改后会实时反映在命令面板的快捷键徽标中 |
 | `worktree` | Git Worktree 生命周期（仅受信任项目生效）：`copyFiles`（如 `[".env", ".env.local"]`）、`setup`（创建后脚本）、`teardown`（删除前脚本）、`setupTimeoutSec` / `teardownTimeoutSec` |
 | `scripts` | 项目快捷命令（仅受信任项目生效）：支持字符串简写（`"test": "go test ./..."`）或对象（`cmd`/`cwd`/`env`/`mode`: `once`/`service`/`popup`/`title`）；支持在 `Ctrl+K` 命令面板与 `dodo mux scripts` / `run-script` 中一键执行，并自动只读发现 `package.json` / `Makefile` 目标 |
@@ -393,7 +395,7 @@ dodo --agent-run "fix the failing test" \
 | `nativeAgent.backgroundCompaction` | 默认关闭。开启自动压缩且未设置单轮费用上限时，在接近阈值时提前生成摘要。未使用的摘要也可能计费 |
 | `nativeAgent.sensitiveFilePolicy` | 访问 `.env*`、`*.pem`、`*.key` 等敏感文件时的策略 |
 | `nativeAgent.requireCommandPermission` | `false`（默认）时 auto 模式只对高危命令弹审批；`true` 时构建、测试等普通命令也需审批 |
-| `nativeAgent.mcpServers` | MCP 服务器（`stdio` 或 `http`）。在 Settings → MCP Servers 中增删改、切换信任工作区或配置绑定凭据（`0600` `.agent-secrets.json` 中的 `mcpSecrets`）会自动热重载运行中的会话，无需重启 |
+| `nativeAgent.mcpServers` | MCP 服务器（`stdio` 或 `http`）。在 Settings → MCP 中增删改、切换信任工作区或配置绑定凭据（`0600` `.agent-secrets.json` 中的 `mcpSecrets`）会自动热重载运行中的会话，无需重启 |
 | `nativeAgent.hooks` | 在 `PreToolUse` / `PostToolUse` / `PostEdit` / `Stop` 事件上运行的命令 |
 | `nativeAgent.skills` | Skills 开关与额外目录。默认会读取项目内的 `.dodo/skills`、`.claude/skills`、`.agents/skills`，以及 `~/.claude/skills`、`~/.agents/skills` |
 | `nativeAgent.ui.thinkingDisplay` | thinking 的显示方式：`stream_collapse`（默认）/ `collapsed` / `expanded` |

@@ -14,11 +14,11 @@ func TestThemePresetsInvariantsAndTones(t *testing.T) {
 	if len(presets) < 18 {
 		t.Fatalf("expected expanded theme preset list, got %d", len(presets))
 	}
-	if presets[0].Theme.Name != "dodo" || presets[0].Theme.Background != "#17191C" || presets[0].Theme.Accent != "#E9A36A" {
-		t.Fatalf("default theme preset must be dodo Warm Editorial Craft, got %+v", presets[0].Theme)
+	if presets[0].Theme.Name != "dodo" || presets[0].Theme.Background != "#1E1F24" || presets[0].Theme.Accent != "#8DBEFF" {
+		t.Fatalf("default theme preset must be Dodo Dark, got %+v", presets[0].Theme)
 	}
 	if _, ok := FindTheme("dodo-paper"); !ok {
-		t.Fatalf("missing companion light theme preset dodo-paper")
+		t.Fatalf("missing legacy theme preset dodo-paper")
 	}
 	seenName := map[string]bool{}
 	seenLabel := map[string]bool{}
