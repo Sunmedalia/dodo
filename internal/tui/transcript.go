@@ -253,6 +253,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				mdState = &streamingMarkdownState{}
 			}
 			mdRows := a.renderMarkdownIncremental(it.Text, w, mdRenderOpts{
+				AgentOutput:      true,
 				Streaming:        streaming,
 				ShowCodeLineNums: true,
 			}, mdState)
@@ -340,8 +341,8 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			if explores >= 2 {
 				id := "group:" + it.ID
 				runs := []styledRun{
-					{text: a.arrow(!v.expanded[id]) + " ", style: a.styles.Success},
-					{text: "Explored", style: a.styles.Success.Bold(true)},
+					{text: a.arrow(!v.expanded[id]) + " ", style: a.styles.Muted},
+					{text: "Explored", style: a.styles.Base.Bold(true)},
 				}
 				timesMark := "×"
 				if a.ascii {
@@ -365,7 +366,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 						styledRun{text: fmt.Sprintf("%dms total", ms), style: a.styles.Muted},
 					)
 				}
-				add(id, "", []renderedLine{newRunsLine(a.styles.Success, false, runs...)})
+				add(id, "", []renderedLine{newRunsLine(a.styles.Base, false, runs...)})
 				cacheMutated = true
 				if v.expanded[id] {
 					for _, child := range snap.Items[i:j] {
@@ -545,7 +546,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					copyLbl := " Copy "
 					cw := displayWidth(copyLbl)
 					cx := r.X + 1 + w - cw
-					a.drawPill(cx, y, copyLbl, a.styles.Raised.Foreground(a.palette.Accent))
+					a.drawPill(cx, y, copyLbl, a.styles.Raised.Foreground(a.palette.Muted))
 					codeText := cb.code
 					codeLang := cb.lang
 					a.registerClick(core.Rect{X: cx, Y: y, W: cw, H: 1}, func() {
@@ -567,10 +568,10 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			arrow = "v"
 		}
 		pillLbl := fmt.Sprintf(" %s %d below%sG ", arrow, v.scrollLines, a.dotSep())
-		pillSt := a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
+		pillSt := a.styles.Raised.Foreground(a.palette.Muted).Bold(true)
 		if snap.TurnActive {
 			pillLbl = fmt.Sprintf(" %s Streaming%sG ", arrow, a.dotSep())
-			pillSt = a.styles.AccentPill
+			pillSt = a.styles.Raised.Bold(true)
 		}
 		pw := displayWidth(pillLbl)
 		if pw < r.W-2 {
@@ -641,7 +642,7 @@ func (a *App) renderThinkingHeaderLine(it core.TranscriptItem, w int, dur string
 	if !it.Finished {
 		spin := spinnerGlyph(a.animFrame, a.ascii)
 		header = a.arrow(it.Collapsed) + " " + spin + " Thinking" + dur
-		headerSt = a.styles.Accent
+		headerSt = a.styles.Muted.Bold(true)
 	} else {
 		header = a.arrow(it.Collapsed) + " Thinking" + dur
 		if it.Collapsed {
@@ -707,7 +708,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 		firstPrefW := displayWidth(rail + tsStr)
 		contPad := strings.Repeat(" ", displayWidth(tsStr))
 		wrapped := wrapWordText(it.Text, max(1, w-firstPrefW))
-		railSt := a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
+		railSt := a.styles.Raised.Foreground(a.palette.Muted).Bold(true)
 		tsSt := a.styles.Raised.Foreground(a.palette.Muted)
 		bodySt := a.styles.Raised.Bold(true)
 		for idx, line := range wrapped {
@@ -729,6 +730,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 	case core.ItemAssistant:
 		add("", a.styles.Base)
 		rows = append(rows, a.renderMarkdown(it.Text, w, mdRenderOpts{
+			AgentOutput:      true,
 			Streaming:        streaming,
 			ShowCodeLineNums: true,
 		})...)
@@ -749,7 +751,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 					ellipsis = "..."
 				}
 				rows = append(rows, newRunsLine(a.styles.Muted, false,
-					styledRun{text: bar, style: a.styles.QuoteBar},
+					styledRun{text: bar, style: a.styles.Muted},
 					styledRun{text: fmt.Sprintf("%s +%d earlier lines", ellipsis, hiddenCount), style: a.styles.Muted},
 				))
 				bodyLines = bodyLines[hiddenCount:]
@@ -757,7 +759,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 			bodySt := a.styles.Muted
 			for _, bl := range bodyLines {
 				rows = append(rows, newRunsLine(bodySt, false,
-					styledRun{text: bar, style: a.styles.QuoteBar},
+					styledRun{text: bar, style: a.styles.Muted},
 					styledRun{text: bl, style: bodySt},
 				))
 			}
@@ -772,9 +774,13 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 		if a.ascii {
 			pfx = "* "
 		}
-		wrap(it.Text, pfx, a.styles.Info)
+		wrap(it.Text, pfx, a.styles.Muted)
 	case core.ItemError:
-		wrap(it.Text, "! ", a.styles.Danger.Bold(true))
+		for _, line := range wrapWordText(it.Text, max(1, w-2)) {
+			rows = append(rows, newRunsLine(a.styles.Base, false,
+				styledRun{text: "! ", style: a.styles.Danger.Bold(true)},
+				styledRun{text: line, style: a.styles.Base}))
+		}
 	}
 	return rows
 }
@@ -796,7 +802,7 @@ func (a *App) renderToolHeaderLine(prefix, title, dur string, w int, st tcell.St
 
 	runs := []styledRun{
 		{text: prefix, style: st},
-		{text: fitted, style: st},
+		{text: fitted, style: a.styles.Base},
 	}
 	if addedStat != "" {
 		runs = append(runs,
@@ -807,13 +813,27 @@ func (a *App) renderToolHeaderLine(prefix, title, dur string, w int, st tcell.St
 	if dur != "" {
 		runs = append(runs, styledRun{text: dur, style: a.styles.Muted})
 	}
-	return newRunsLine(st, false, runs...)
+	return newRunsLine(a.styles.Base, false, runs...)
+}
+
+// Only the change marker needs color, even when the line wraps.
+func (a *App) agentDiffRuns(line string, base tcell.Style) []styledRun {
+	if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
+		return []styledRun{{text: line, style: base}}
+	}
+	marker := a.styles.Success
+	if line[0] == '-' {
+		marker = a.styles.Danger
+	}
+	return []styledRun{
+		{text: line[:1], style: marker.Background(base.GetBackground()).Bold(true)},
+		{text: line[1:], style: base},
+	}
 }
 
 type toolBodyEntry struct {
 	runs []styledRun
 	base tcell.Style
-	fill bool
 }
 
 func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
@@ -851,25 +871,20 @@ func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
 		for idx, raw := range rawLines {
 			if omitted > 0 && idx == toolDetailHeadLines {
 				entries = append(entries, toolBodyEntry{
-					runs: []styledRun{{text: fitLabel(raw, bodyW), style: a.styles.Accent}},
+					runs: []styledRun{{text: fitLabel(raw, bodyW), style: a.styles.Muted}},
 					base: a.styles.Muted,
 				})
 				continue
 			}
 			lineSt := a.styles.Muted
-			fill := false
+			change := false
 			if isDiffBlock {
 				switch {
-				case strings.HasPrefix(raw, "+++") || strings.HasPrefix(raw, "---"):
+				case strings.HasPrefix(raw, "+++"), strings.HasPrefix(raw, "---"), strings.HasPrefix(raw, "@@"):
 					lineSt = a.styles.Muted.Bold(true)
-				case strings.HasPrefix(raw, "@@"):
-					lineSt = a.styles.Accent.Bold(true)
-				case strings.HasPrefix(raw, "+"):
-					lineSt = a.styles.DiffAdd
-					fill = true
-				case strings.HasPrefix(raw, "-"):
-					lineSt = a.styles.DiffDel
-					fill = true
+				case strings.HasPrefix(raw, "+"), strings.HasPrefix(raw, "-"):
+					lineSt = a.styles.Base
+					change = true
 				}
 			}
 			var wrapped []string
@@ -878,11 +893,14 @@ func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
 			} else {
 				wrapped = wrapWordText(raw, bodyW)
 			}
-			for _, wl := range wrapped {
+			for i, wl := range wrapped {
+				runs := []styledRun{{text: wl, style: lineSt}}
+				if change && i == 0 {
+					runs = a.agentDiffRuns(wl, lineSt)
+				}
 				entries = append(entries, toolBodyEntry{
-					runs: []styledRun{{text: wl, style: lineSt}},
+					runs: runs,
 					base: lineSt,
-					fill: fill,
 				})
 			}
 		}
@@ -898,13 +916,10 @@ func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
 			rail = railEnd
 		}
 		railSt := a.styles.Border
-		if ent.fill {
-			railSt = ent.base.Foreground(a.palette.Border)
-		}
 		full := make([]styledRun, 0, 1+len(ent.runs))
 		full = append(full, styledRun{text: rail, style: railSt})
 		full = append(full, ent.runs...)
-		rows = append(rows, newRunsLine(ent.base, ent.fill, full...))
+		rows = append(rows, newRunsLine(ent.base, false, full...))
 	}
 	return rows
 }
@@ -945,7 +960,7 @@ func (a *App) formatToolArgs(raw string, bodyW int) []toolBodyEntry {
 				if idx == 0 {
 					out = append(out, toolBodyEntry{
 						runs: []styledRun{
-							{text: keyPart, style: a.styles.Info},
+							{text: keyPart, style: a.styles.Base},
 							{text: vl, style: a.styles.Muted},
 						},
 						base: a.styles.Muted,

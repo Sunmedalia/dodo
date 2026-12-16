@@ -12,6 +12,7 @@ import (
 )
 
 type mdRenderOpts struct {
+	AgentOutput      bool
 	Streaming        bool
 	AllowFrontmatter bool
 	ShowCodeLineNums bool
@@ -133,6 +134,37 @@ func (a *App) renderMarkdown(md string, w int, opts mdRenderOpts) []renderedLine
 }
 
 func (a *App) renderMarkdownIncremental(md string, w int, opts mdRenderOpts, state *streamingMarkdownState) []renderedLine {
+	return a.markdownRenderer(opts.AgentOutput).render(md, w, opts, state)
+}
+
+// Keep transcript colors local to the renderer. File previews use the full
+// theme, even while a response is streaming in another pane.
+type markdownRenderer struct {
+	*App
+	palette     Palette
+	styles      Styles
+	agentOutput bool
+}
+
+func (a *App) markdownRenderer(agentOutput bool) *markdownRenderer {
+	m := &markdownRenderer{App: a, palette: a.palette, styles: a.styles, agentOutput: agentOutput}
+	if agentOutput && !a.palette.NoColor {
+		p, st := &m.palette, &m.styles
+		p.Accent, p.Info = p.Muted, p.FG
+		p.Success, p.Warning = p.FG, p.FG
+		st.Accent, st.Info, st.Success = st.Base, st.Base, st.Muted
+		st.QuoteBar = st.Muted
+		st.InlineCode = st.CodeBlock
+		st.DiffAdd, st.DiffDel = st.CodeBlock, st.CodeBlock
+	}
+	return m
+}
+
+func (a *App) parseInlineMarkdownRuns(line string, base tcell.Style) []styledRun {
+	return a.markdownRenderer(false).parseInlineMarkdownRuns(line, base)
+}
+
+func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *streamingMarkdownState) []renderedLine {
 	if w < 1 {
 		w = 1
 	}
@@ -335,7 +367,7 @@ func (a *App) renderMarkdownIncremental(md string, w int, opts mdRenderOpts, sta
 	return rows
 }
 
-func (a *App) tryRenderFrontmatter(lines []string, w int) ([]renderedLine, int) {
+func (a *markdownRenderer) tryRenderFrontmatter(lines []string, w int) ([]renderedLine, int) {
 	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
 		return nil, 0
 	}
@@ -546,7 +578,7 @@ func parseSetextUnderline(raw string) (int, bool) {
 	return 2, true
 }
 
-func (a *App) renderHeading(level int, body string, w int) []renderedLine {
+func (a *markdownRenderer) renderHeading(level int, body string, w int) []renderedLine {
 	var baseSt tcell.Style
 	var prefix []styledRun
 	contW := 0
@@ -601,7 +633,7 @@ func parseBlockquoteLine(raw string) (depth int, body string, ok bool) {
 	return depth, s, true
 }
 
-func (a *App) renderBlockquoteLine(depth int, body string, w int) []renderedLine {
+func (a *markdownRenderer) renderBlockquoteLine(depth int, body string, w int) []renderedLine {
 	bar := "│ "
 	if a.ascii {
 		bar = "| "
@@ -634,7 +666,7 @@ func (a *App) renderBlockquoteLine(depth int, body string, w int) []renderedLine
 	return a.renderPrefixedInlineLine(prefix, prefix, body, a.styles.Muted.Italic(true), w)
 }
 
-func (a *App) parseListItem(raw string) (prefix []styledRun, contW int, body string, textBase tcell.Style, ok bool) {
+func (a *markdownRenderer) parseListItem(raw string) (prefix []styledRun, contW int, body string, textBase tcell.Style, ok bool) {
 	expanded := expandTabs(raw, 2)
 	trimmed := strings.TrimLeft(expanded, " ")
 	indentCols := len(expanded) - len(trimmed)
@@ -705,7 +737,7 @@ func (a *App) parseListItem(raw string) (prefix []styledRun, contW int, body str
 	return nil, 0, "", a.styles.Base, false
 }
 
-func (a *App) renderPrefixedInlineLine(prefix, contPrefix []styledRun, body string, baseSt tcell.Style, w int) []renderedLine {
+func (a *markdownRenderer) renderPrefixedInlineLine(prefix, contPrefix []styledRun, body string, baseSt tcell.Style, w int) []renderedLine {
 	prefW := runsDisplayWidth(prefix)
 	contW := runsDisplayWidth(contPrefix)
 	firstAvail := max(1, w-prefW)
@@ -727,7 +759,7 @@ func (a *App) renderPrefixedInlineLine(prefix, contPrefix []styledRun, body stri
 	return rows
 }
 
-func (a *App) renderFencedCodeBlock(lang string, codeLines []string, w int, streamingUnclosed bool, showLineNums bool) []renderedLine {
+func (a *markdownRenderer) renderFencedCodeBlock(lang string, codeLines []string, w int, streamingUnclosed bool, showLineNums bool) []renderedLine {
 	var rows []renderedLine
 	// A subtle code surface replaces nested frames. Retain a rail when
 	// the terminal cannot distinguish foreground and background colors.
@@ -810,6 +842,9 @@ func (a *App) renderFencedCodeBlock(lang string, codeLines []string, w int, stre
 				lineBaseSt = a.styles.DiffDel
 			}
 			lineRuns = []styledRun{{text: line, style: lineBaseSt}}
+			if a.agentOutput && lineBaseSt == codeSt {
+				lineRuns = a.agentDiffRuns(line, codeSt)
+			}
 		} else {
 			for spanIdx < len(allSpans) && allSpans[spanIdx].End <= lineStart {
 				spanIdx++
@@ -823,9 +858,13 @@ func (a *App) renderFencedCodeBlock(lang string, codeLines []string, w int, stre
 					lineRuns = append(lineRuns, styledRun{text: line[pos-lineStart : s-lineStart], style: codeSt})
 				}
 				if e > s {
+					style := a.palette.syntaxStyle(sp.Token, a.palette.CodeBG)
+					if a.agentOutput && sp.Token == syntax.TokenKeyword {
+						style = a.App.palette.syntaxStyle(sp.Token, a.palette.CodeBG)
+					}
 					lineRuns = append(lineRuns, styledRun{
 						text:  line[s-lineStart : e-lineStart],
-						style: a.palette.syntaxStyle(sp.Token, a.palette.CodeBG),
+						style: style,
 					})
 					pos = e
 				}
@@ -1067,7 +1106,7 @@ func alignCellRuns(runs []styledRun, colW int, align tableAlign, baseSt tcell.St
 	return mergeStyledRuns(out)
 }
 
-func (a *App) renderMarkdownTable(tbl parsedTable, w int) []renderedLine {
+func (a *markdownRenderer) renderMarkdownTable(tbl parsedTable, w int) []renderedLine {
 	cols := len(tbl.headers)
 	if cols == 0 {
 		return nil
@@ -1202,7 +1241,7 @@ func (a *App) renderMarkdownTable(tbl parsedTable, w int) []renderedLine {
 // parseInlineMarkdownRuns parses inline Markdown syntax into composable styled
 // runs, supporting code spans (1+ backticks), bold, italic, bold+italic,
 // strikethrough, links, autolinks, images, and backslash escapes.
-func (a *App) parseInlineMarkdownRuns(line string, base tcell.Style) []styledRun {
+func (a *markdownRenderer) parseInlineMarkdownRuns(line string, base tcell.Style) []styledRun {
 	if line == "" {
 		return nil
 	}
@@ -1341,6 +1380,10 @@ func (a *App) parseInlineMarkdownRuns(line string, base tcell.Style) []styledRun
 						childSt = childSt.Bold(true)
 					case 1:
 						childSt = childSt.Italic(true)
+					}
+					// Reserve the accent for short, explicitly emphasized terms.
+					if a.agentOutput && dLen >= 2 && !base.HasBold() && displayWidth(line[i+dLen:end]) <= 20 {
+						childSt = childSt.Foreground(a.App.palette.Accent)
 					}
 					runs = append(runs, a.parseInlineMarkdownRuns(line[i+dLen:end], childSt)...)
 					i = end + dLen

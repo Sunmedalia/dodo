@@ -589,3 +589,43 @@ func TestMarkdownSelfReviewEdgeCases(t *testing.T) {
 		t.Fatalf("ultra-narrow code wrap lost chars: got %q", rebuilt.String())
 	}
 }
+
+func TestAgentOutputColors(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	app, _, _, _ := newTestApp(t, 100, 30)
+	for _, theme := range []string{"github-dark", "github-light"} {
+		app.SetTheme(theme, false)
+		p := app.palette
+		if p.NoColor || p.Accent == p.FG {
+			t.Fatal("expected a color theme")
+		}
+		md := "# 标题\n\n- **关键字** 和 `file.go` [链接](https://example.com)\n\n```go\nreturn \"ok\", 123\n```\n\n```diff\n+new text\n-old text\n```"
+		rows := app.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: md}, 90, "", false)
+		want := map[string]tcell.Color{"关键字": p.Accent, "return": p.Accent, "+": p.Success, "-": p.Danger}
+		seen := map[string]bool{}
+		for _, row := range rows {
+			for _, run := range row.runs {
+				text := strings.TrimSpace(run.text)
+				if text == "" {
+					continue
+				}
+				fg := run.style.GetForeground()
+				if color, ok := want[text]; ok {
+					seen[text] = true
+					if fg != color {
+						t.Errorf("%s: %q got %v, want %v", theme, text, fg, color)
+					}
+				} else if fg != p.FG && fg != p.Muted && fg != p.Border && fg != p.Disabled {
+					t.Errorf("%s: unexpected color on %q: %v", theme, text, fg)
+				}
+			}
+		}
+		if len(seen) != len(want) {
+			t.Errorf("%s: missing accent markers, saw %v", theme, seen)
+		}
+		header := app.renderToolItemHeaderLine(core.TranscriptItem{Title: "Read main.go", ToolStatus: "failed"}, 90, "")
+		if len(header.runs) < 2 || header.runs[0].style.GetForeground() != p.Danger || header.runs[1].style.GetForeground() != p.FG {
+			t.Fatalf("expected only the failure marker in red: %+v", header.runs)
+		}
+	}
+}
