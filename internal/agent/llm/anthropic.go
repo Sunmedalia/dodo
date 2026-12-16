@@ -531,10 +531,37 @@ func encodeAnthropicMessagesWithTTL(msgs []Message, cacheTTL string) []map[strin
 					"input": json.RawMessage(in),
 				}
 			case "tool_result":
+				var content any = p.Text
+				if len(p.Images) > 0 {
+					cblocks := make([]map[string]any, 0, 1+len(p.Images))
+					if p.Text != "" {
+						cblocks = append(cblocks, map[string]any{"type": "text", "text": p.Text})
+					}
+					for _, img := range p.Images {
+						if img.Data == "" {
+							continue
+						}
+						mime := img.MimeType
+						if mime == "" {
+							mime = "image/png"
+						}
+						cblocks = append(cblocks, map[string]any{
+							"type": "image",
+							"source": map[string]any{
+								"type":       "base64",
+								"media_type": mime,
+								"data":       img.Data,
+							},
+						})
+					}
+					if len(cblocks) > 0 {
+						content = cblocks
+					}
+				}
 				blk = map[string]any{
 					"type":        "tool_result",
 					"tool_use_id": p.ToolCallID,
-					"content":     p.Text,
+					"content":     content,
 				}
 				if p.IsError {
 					blk["is_error"] = true

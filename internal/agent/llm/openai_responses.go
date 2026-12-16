@@ -464,6 +464,7 @@ func encodeOpenAIResponsesInput(msgs []Message) []map[string]any {
 			}
 			flushText()
 		case RoleTool:
+			var attached []ContentPart
 			for _, p := range m.Parts {
 				if p.Type != "tool_result" {
 					continue
@@ -472,6 +473,33 @@ func encodeOpenAIResponsesInput(msgs []Message) []map[string]any {
 					"type":    "function_call_output",
 					"call_id": p.ToolCallID,
 					"output":  p.Text,
+				})
+				for _, img := range p.Images {
+					if img.Data != "" {
+						attached = append(attached, img)
+					}
+				}
+			}
+			if len(attached) > 0 {
+				content := make([]map[string]any, 0, 1+len(attached))
+				content = append(content, map[string]any{
+					"type": "input_text",
+					"text": "[Image attachment(s) returned by the preceding tool call]",
+				})
+				for _, img := range attached {
+					mime := img.MimeType
+					if mime == "" {
+						mime = "image/png"
+					}
+					content = append(content, map[string]any{
+						"type":      "input_image",
+						"image_url": "data:" + mime + ";base64," + img.Data,
+					})
+				}
+				items = append(items, map[string]any{
+					"type":    "message",
+					"role":    "user",
+					"content": content,
 				})
 			}
 		}

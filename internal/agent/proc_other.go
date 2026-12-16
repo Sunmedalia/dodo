@@ -16,6 +16,12 @@ func configureCommandProcGroup(cmd *exec.Cmd) {
 	}
 }
 
+func terminateCommandProcGroup(cmd *exec.Cmd) {
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+}
+
 func killCommandProcGroup(_ *exec.Cmd) {}
 
 // ConfigureBackgroundCmd is a no-op on platforms without console window flags.

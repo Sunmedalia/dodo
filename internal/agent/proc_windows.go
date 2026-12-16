@@ -16,6 +16,12 @@ func configureCommandProcGroup(cmd *exec.Cmd) {
 	ConfigureBackgroundCmd(cmd)
 }
 
+func terminateCommandProcGroup(cmd *exec.Cmd) {
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+}
+
 func killCommandProcGroup(_ *exec.Cmd) {}
 
 // ConfigureBackgroundCmd marks cmd so Windows does not pop up a console window

@@ -341,6 +341,21 @@ func encodeGeminiContents(msgs []Message) []map[string]any {
 					fr["id"] = p.ToolCallID
 				}
 				parts = append(parts, map[string]any{"functionResponse": fr})
+				for _, img := range p.Images {
+					if img.Data == "" {
+						continue
+					}
+					mime := img.MimeType
+					if mime == "" {
+						mime = "image/png"
+					}
+					parts = append(parts, map[string]any{
+						"inlineData": map[string]any{
+							"mimeType": mime,
+							"data":     img.Data,
+						},
+					})
+				}
 			}
 		}
 		appendTurn(role, parts)

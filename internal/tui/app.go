@@ -2432,6 +2432,16 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		watchCh = cfgWatcher.Events()
 	}
 
+	lastStructuralRev := a.mgr.StructuralRevision()
+	daemonSyncPending := false
+	flushDaemonState := func() {
+		if !daemonSyncPending {
+			return
+		}
+		daemonSyncPending = false
+		a.updateDaemonState(a.mirror.count())
+	}
+
 	for !a.quitFlag.Load() {
 		select {
 		case <-ctx.Done():
@@ -2512,16 +2522,20 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			drainArmed = false
 			drainTerminals()
 		case <-a.notifyCh:
-			a.syncSavedUIState()
-			if a.sessionSaver != nil {
-				a.sessionSaver.MarkDirty()
+			if a.handleDaemonNotify(&lastStructuralRev) {
+				daemonSyncPending = true
+				if a.screen == nil {
+					flushDaemonState()
+				}
 			}
-			a.updateDaemonState(a.mirror.count())
 			scheduleDraw(notifyFrameMinInterval)
+			if daemonSyncPending && !framePending {
+				flushDaemonState()
+			}
 		case <-frameTimer.C:
 			framePending = false
 			frameDeadline = time.Time{}
-			a.updateDaemonState(a.mirror.count())
+			flushDaemonState()
 			drawNow()
 		case <-toastTimer.C:
 			toastArmed = false
@@ -2549,6 +2563,24 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (a *App) handleDaemonNotify(lastStructuralRev *uint64) bool {
+	if a.mgr == nil {
+		return false
+	}
+	cur := a.mgr.StructuralRevision()
+	if lastStructuralRev != nil && cur == *lastStructuralRev {
+		return false
+	}
+	if lastStructuralRev != nil {
+		*lastStructuralRev = cur
+	}
+	a.syncSavedUIState()
+	if a.sessionSaver != nil {
+		a.sessionSaver.MarkDirty()
+	}
+	return true
 }
 
 func (a *App) updateDaemonState(attachedClients int) {

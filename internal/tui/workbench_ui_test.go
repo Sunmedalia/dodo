@@ -1028,7 +1028,13 @@ func TestHorizontalDividerFrames(t *testing.T) {
 		var b strings.Builder
 		for col := r.X; col < r.X+r.W; {
 			cell := mt.GetCell(vt.Coord{X: vt.Col(col), Y: vt.Row(y)})
-			b.WriteString(cell.C)
+			// Unpainted default cells and explicitly cleared cells both occupy a space.
+			// Wide characters already advance past their continuation cells below.
+			if cell.C == "" {
+				b.WriteByte(' ')
+			} else {
+				b.WriteString(cell.C)
+			}
 			col += max(1, cell.W)
 		}
 		return b.String()

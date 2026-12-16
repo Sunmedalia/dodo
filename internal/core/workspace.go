@@ -635,6 +635,7 @@ type WorkspaceManager struct {
 	termInspectStop chan struct{}
 	termInspectDone chan struct{}
 	closed          atomic.Bool
+	structuralRev   atomic.Uint64
 	psCache         psCacheState
 
 	customTermTheme  bool
@@ -1077,8 +1078,28 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 	return changed
 }
 
+// StructuralRevision increments on structural workbench/agent state changes
+// (tabs, workspaces, turns, permissions, tool completion), but NOT on high-
+// frequency streaming token deltas.
+func (m *WorkspaceManager) StructuralRevision() uint64 {
+	if m == nil {
+		return 0
+	}
+	return m.structuralRev.Load()
+}
+
 func (m *WorkspaceManager) emitChange() {
+	m.structuralRev.Add(1)
 	m.nudgeBackgroundDrainIfStarted()
+	if m.onChange != nil {
+		m.onChange()
+	}
+}
+
+// emitStreamPaint requests a lightweight UI redraw for streaming agent deltas
+// without bumping StructuralRevision (avoiding per-token session autosave or
+// daemon GlobalStats churn).
+func (m *WorkspaceManager) emitStreamPaint() {
 	if m.onChange != nil {
 		m.onChange()
 	}
@@ -1762,6 +1783,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 	switch kind {
 	case PaneAgent:
 		p.Agent = NewAgentController(ws.Root, m.cfg, m.backend, ws.Review, m.emitChange)
+		p.Agent.SetStreamNotify(m.emitStreamPaint)
 		wsID := ws.ID
 		tabID := tab.ID
 		paneID := id

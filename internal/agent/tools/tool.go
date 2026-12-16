@@ -39,6 +39,7 @@ type ToolOutput struct {
 	Title     string
 	Locations []acp.ToolCallLocation
 	Diffs     []FileDiff
+	Images    []llm.ContentPart
 	TermTail  string
 	SpillPath string
 	Metadata  map[string]any
@@ -57,8 +58,9 @@ type ExecContext struct {
 	Mode                     string // "auto" | "plan" | "bypass" | "ask" (legacy "code" -> "auto")
 	AgentName                string
 	ScratchDir               string
-	AllowedReadRoots         []string     // read-only roots outside workspace (e.g. bundled skill scripts/references)
-	Reads                    *ReadTracker // nil disables read-before-write checks
+	AllowedReadRoots         []string                        // read-only roots outside workspace (e.g. bundled skill scripts/references)
+	Reads                    *ReadTracker                    // nil disables read-before-write checks
+	BgProcs                  *agent.BackgroundProcessManager // session-scoped background process manager (optional)
 	SensitiveFilePolicy      string
 	RequireCommandPermission bool
 	BypassPermissions        bool
@@ -361,6 +363,7 @@ func DefaultRegistry() *Registry {
 		GrepTool{},
 		GitTool{},
 		BashTool{},
+		BashProcessTool{},
 		UpdatePlanTool{},
 		SpawnSubagentTool{},
 		LoadSkillTool{},

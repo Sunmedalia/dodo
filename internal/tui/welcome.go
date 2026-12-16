@@ -80,14 +80,14 @@ func (a *App) launchChoices() []launchTool {
 	return rows
 }
 
-func (a *App) activateLaunch(tool launchTool, snap core.AgentSnapshot) {
+func (a *App) activateLaunch(tool launchTool, model string) {
 	if tool.workspaceID > 0 {
 		a.switchWorkspaceByID(tool.workspaceID)
 		return
 	}
 	switch tool.id {
 	case "native":
-		if snap.Model == "" {
+		if model == "" {
 			a.openModelPickerModal()
 		} else {
 			a.SyncFocusWithActivePane()
@@ -112,7 +112,7 @@ func (a *App) activateLaunch(tool launchTool, snap core.AgentSnapshot) {
 	}
 }
 
-func (a *App) welcomeKey(v *agentPaneView, snap core.AgentSnapshot, name string) bool {
+func (a *App) welcomeKey(v *agentPaneView, model string, name string) bool {
 	if !a.launcher.visible || a.launcher.paneID != v.paneID || v.histSearchActive || a.focus != FocusAgentInput {
 		return false
 	}
@@ -135,7 +135,7 @@ func (a *App) welcomeKey(v *agentPaneView, snap core.AgentSnapshot, name string)
 			return false
 		}
 		a.launcher.choice = ""
-		a.activateLaunch(rows[idx], snap)
+		a.activateLaunch(rows[idx], model)
 		return true
 	}
 	if name == "up" {
@@ -231,7 +231,7 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot, v *agentPan
 			}
 			a.SyncFocusWithActivePane()
 			a.launcher.choice = ""
-			a.activateLaunch(row, snap)
+			a.activateLaunch(row, snap.Model)
 		})
 		y++
 	}

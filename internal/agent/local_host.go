@@ -225,16 +225,22 @@ func (h *LocalHostEnv) RunHostCommand(ctx context.Context, req CommandRequest, o
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	env := h.buildCommandEnv()
+	return runPlatformCommand(runCtx, h.Root, cwd, req, env, onOutput)
+}
+
+func (h *LocalHostEnv) buildCommandEnv() []string {
 	env := SanitizedCommandEnv(h.secretEnvSnapshot()...)
 	if h.backend != nil {
 		if r := h.backend.ToolResolver(); r != nil {
 			env = toolpath.ApplyEnv(env, r.ChildEnvPATH(), r.ClientEnv(), nil)
 		}
 	}
+	env = mergeEnvPairs(env, nonInteractiveEnvDefaults)
 	if len(h.ExtraEnv) > 0 {
 		env = mergeEnvPairs(env, h.ExtraEnv)
 	}
-	return runPlatformCommand(runCtx, h.Root, cwd, req, env, onOutput)
+	return env
 }
 
 func envKeyNorm(k string) string {

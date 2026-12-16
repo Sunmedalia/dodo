@@ -56,6 +56,7 @@ type CommandResult struct {
 	OmittedBytes   int64
 	SpillPath      string
 	SpillTruncated bool
+	SandboxWarning string
 	Duration       time.Duration
 }
 
@@ -67,22 +68,39 @@ type DiskText struct {
 	Exists bool
 }
 
+// DiskBytes holds raw bytes read from the workspace backend along with its SHA-256 hash.
+type DiskBytes struct {
+	Data   []byte
+	Hash   [32]byte
+	Exists bool
+}
+
+// ReadDiskBytes reads raw bytes from absPath (already PathGuard-resolved) enforcing
+// maxBytes before slurping oversized files into memory.
+func ReadDiskBytes(host HostEnv, absPath string, maxBytes int64) (DiskBytes, error) {
+	_, data, exists, st, err := workspace.OpenDataBounded(host.Backend().FileStore(), absPath, maxBytes)
+	if errors.Is(err, workspace.ErrFileTooLarge) {
+		return DiskBytes{}, acp.ErrFileTooLarge
+	}
+	if err != nil || !exists {
+		return DiskBytes{}, err
+	}
+	return DiskBytes{Data: data, Hash: st.Hash, Exists: true}, nil
+}
+
 // ReadDiskText reads absPath (already PathGuard-resolved) from host.Backend().
 // A missing file returns Exists=false with a nil error; binary or oversized
 // files return acp.ErrInvalidTextContent / acp.ErrFileTooLarge.
 func ReadDiskText(host HostEnv, absPath string) (DiskText, error) {
-	_, data, exists, st, err := host.Backend().FileStore().OpenData(absPath)
-	if err != nil || !exists {
+	raw, err := ReadDiskBytes(host, absPath, acp.MaxReadFileBytes)
+	if err != nil || !raw.Exists {
 		return DiskText{}, err
 	}
-	if len(data) > acp.MaxReadFileBytes {
-		return DiskText{}, acp.ErrFileTooLarge
-	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+	if bytes.IndexByte(raw.Data, 0) >= 0 || !utf8.Valid(raw.Data) {
 		return DiskText{}, acp.ErrInvalidTextContent
 	}
-	text, _, _ := workspace.DecodeText(data)
-	return DiskText{Text: text, Hash: st.Hash, Exists: true}, nil
+	text, _, _ := workspace.DecodeText(raw.Data)
+	return DiskText{Text: text, Hash: raw.Hash, Exists: true}, nil
 }
 
 // HostEnv decouples internal/agent from internal/ui so the exact same harness

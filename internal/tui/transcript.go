@@ -14,22 +14,99 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+type streamingThinkingState struct {
+	width            int
+	frozenByteOffset int
+	frozenPrefix     string
+	frozenLines      []string
+}
+
+type cachedExplorationGroup struct {
+	explores  int
+	reads     int
+	ms        int64
+	expanded  bool
+	palette   Palette
+	ascii     bool
+	row       renderedLine
+	plainLine string
+}
+
 type cachedBlock struct {
 	item          core.TranscriptItem
 	streaming     bool
 	palette       Palette
 	rows          []renderedLine
+	plainLines    []string
 	codeBlocks    []fencedCodeBlock
 	mdState       *streamingMarkdownState
+	thinkState    *streamingThinkingState
 	lastAnimFrame int
 	lastDur       string
 }
 
 type transcriptBlock struct {
-	id     string
-	itemID string
-	start  int
-	rows   []renderedLine
+	id         string
+	itemID     string
+	start      int
+	rows       []renderedLine
+	plainLines []string
+}
+
+func renderedLinePlainText(line renderedLine) string {
+	txt := line.text
+	if txt == "" && len(line.runs) > 0 {
+		var sb strings.Builder
+		for _, rn := range line.runs {
+			sb.WriteString(rn.text)
+		}
+		txt = sb.String()
+	}
+	// Match the 1-cell left margin used by drawRenderedLine(r.X+1, ...).
+	return " " + txt
+}
+
+func buildPlainLines(rows []renderedLine) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = renderedLinePlainText(row)
+	}
+	return out
+}
+
+func wrapThinkingIncremental(text string, bodyW int, state *streamingThinkingState) []string {
+	norm := strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+	if norm == "" {
+		if state != nil {
+			*state = streamingThinkingState{width: bodyW}
+		}
+		return nil
+	}
+	if state == nil {
+		return wrapWordText(norm, bodyW)
+	}
+	if state.width != bodyW || state.frozenByteOffset > len(norm) || !strings.HasPrefix(norm, state.frozenPrefix) {
+		*state = streamingThinkingState{width: bodyW}
+	}
+	tail := norm[state.frozenByteOffset:]
+	if nl := strings.LastIndexByte(tail, '\n'); nl >= 0 {
+		chunk := tail[:nl]
+		state.frozenLines = append(state.frozenLines, wrapWordText(chunk, bodyW)...)
+		state.frozenByteOffset += nl + 1
+		state.frozenPrefix = norm[:state.frozenByteOffset]
+		tail = norm[state.frozenByteOffset:]
+	}
+	var tailLines []string
+	if tail != "" {
+		tailLines = wrapWordText(tail, bodyW)
+	}
+	out := make([]string, len(state.frozenLines)+len(tailLines))
+	copy(out, state.frozenLines)
+	copy(out[len(state.frozenLines):], tailLines)
+	return out
 }
 
 func (v *agentPaneView) toggle(ag *core.AgentController, id string) {
@@ -186,6 +263,7 @@ func thinkingSummary(text string) string {
 func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agentPaneView, ag *core.AgentController) {
 	if len(snap.Items) == 0 {
 		v.cache = nil
+		v.groupCache = nil
 		v.expanded = nil
 		v.lastTotal = 0
 		v.lastStart = 0
@@ -200,21 +278,33 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	w := max(3, r.W-3)
 	showTS := a.cfg.NativeAgent.UI.EffectiveShowTimestamps()
 	thinkMode := a.effectiveThinkingDisplay(snap)
-	cacheMutated := false
+	dirtyStart := -1
+	markDirty := func(lineIdx int) {
+		if lineIdx < 0 {
+			lineIdx = 0
+		}
+		if dirtyStart < 0 || lineIdx < dirtyStart {
+			dirtyStart = lineIdx
+		}
+	}
 	if v.cache == nil || v.cacheWidth != w || v.cacheASCII != a.ascii || v.cacheTimestamps != showTS || v.cacheThinking != thinkMode {
 		v.cache = map[string]cachedBlock{}
+		v.groupCache = map[string]cachedExplorationGroup{}
 		v.cacheWidth = w
 		v.cachePalette = a.palette
 		v.cacheASCII = a.ascii
 		v.cacheTimestamps = showTS
 		v.cacheThinking = thinkMode
-		cacheMutated = true
+		markDirty(0)
 	} else if v.cachePalette != a.palette {
 		// Palette-only change (e.g. live theme preview): keep cached blocks so
 		// off-screen history does not synchronously re-parse/re-highlight on
 		// every arrow key; only visible blocks re-render on demand below.
 		v.cachePalette = a.palette
-		cacheMutated = true
+		markDirty(0)
+	}
+	if v.groupCache == nil {
+		v.groupCache = map[string]cachedExplorationGroup{}
 	}
 	if v.expanded == nil {
 		v.expanded = map[string]bool{}
@@ -236,21 +326,26 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		}
 	}
 
-	add := func(id, itemID string, rows []renderedLine) {
+	add := func(id, itemID string, rows []renderedLine, plainLines []string) {
 		if len(rows) == 0 {
 			return
 		}
 		if id != "" {
 			v.blocks = append(v.blocks, id)
 		}
-		blocks = append(blocks, transcriptBlock{id: id, itemID: itemID, start: total, rows: rows})
+		blocks = append(blocks, transcriptBlock{id: id, itemID: itemID, start: total, rows: rows, plainLines: plainLines})
 		total += len(rows)
 	}
 	renderItem := func(it core.TranscriptItem, streaming bool, prev cachedBlock, hasPrev bool) cachedBlock {
 		if it.Kind == core.ItemAssistant {
-			mdState := prev.mdState
-			if !hasPrev || mdState == nil || prev.palette != a.palette {
-				mdState = &streamingMarkdownState{}
+			var mdState *streamingMarkdownState
+			if streaming {
+				mdState = prev.mdState
+				if !hasPrev || mdState == nil || prev.palette != a.palette {
+					mdState = &streamingMarkdownState{}
+				}
+			} else if hasPrev && prev.mdState != nil && prev.palette == a.palette {
+				mdState = prev.mdState
 			}
 			mdRows := a.renderMarkdownIncremental(it.Text, w, mdRenderOpts{
 				AgentOutput:      true,
@@ -260,26 +355,66 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			rows := make([]renderedLine, 0, len(mdRows)+1)
 			rows = append(rows, renderedLine{text: "", style: a.styles.Base})
 			rows = append(rows, mdRows...)
+			// Skip full-text fenced code block scanning during streaming (Copy pills
+			// are hidden until the assistant finishes) and drop mdState once finalized
+			// so long sessions don't retain multiple copies of rendered buffers.
+			var codeBlocks []fencedCodeBlock
+			var keptMDState *streamingMarkdownState
+			if streaming {
+				keptMDState = mdState
+			} else {
+				codeBlocks = extractAllCodeBlocks(it.Text)
+			}
 			return cachedBlock{
 				item:       it,
 				streaming:  streaming,
 				palette:    a.palette,
 				rows:       rows,
-				codeBlocks: extractAllCodeBlocks(it.Text),
-				mdState:    mdState,
+				plainLines: buildPlainLines(rows),
+				codeBlocks: codeBlocks,
+				mdState:    keptMDState,
 			}
 		}
 		dur := formatItemDuration(it, a.ascii)
+		if it.Kind == core.ItemThinking {
+			var thinkState *streamingThinkingState
+			if !it.Finished {
+				thinkState = prev.thinkState
+				if !hasPrev || thinkState == nil || prev.palette != a.palette {
+					thinkState = &streamingThinkingState{}
+				}
+			} else if hasPrev && prev.thinkState != nil && prev.palette == a.palette {
+				thinkState = prev.thinkState
+			}
+			rows := a.renderThinkingRows(it, w, thinkMode, dur, thinkState)
+			var keptThinkState *streamingThinkingState
+			if !it.Finished {
+				keptThinkState = thinkState
+			}
+			return cachedBlock{
+				item:          it,
+				streaming:     streaming,
+				palette:       a.palette,
+				rows:          rows,
+				plainLines:    buildPlainLines(rows),
+				thinkState:    keptThinkState,
+				lastAnimFrame: a.animFrame,
+				lastDur:       dur,
+			}
+		}
+		rows := a.transcriptRows(it, w, thinkMode, streaming)
 		return cachedBlock{
 			item:          it,
 			streaming:     streaming,
 			palette:       a.palette,
-			rows:          a.transcriptRows(it, w, thinkMode, streaming),
+			rows:          rows,
+			plainLines:    buildPlainLines(rows),
 			lastAnimFrame: a.animFrame,
 			lastDur:       dur,
 		}
 	}
 	seenIDs := make(map[string]struct{}, len(snap.Items))
+	seenGroups := make(map[string]struct{})
 	item := func(it core.TranscriptItem) {
 		seenIDs[it.ID] = struct{}{}
 		if it.Kind == core.ItemThinking && thinkMode == config.ThinkingDisplayHidden {
@@ -303,10 +438,15 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				dur := formatItemDuration(it, a.ascii)
 				if b.lastAnimFrame != a.animFrame || b.lastDur != dur {
 					b.rows[0] = a.renderLiveItemHeader(it, w, dur)
+					if len(b.plainLines) == len(b.rows) {
+						b.plainLines[0] = renderedLinePlainText(b.rows[0])
+					} else {
+						b.plainLines = buildPlainLines(b.rows)
+					}
 					b.lastAnimFrame = a.animFrame
 					b.lastDur = dur
 					v.cache[it.ID] = b
-					cacheMutated = true
+					markDirty(total)
 				}
 			}
 		case deferRecolor:
@@ -315,13 +455,13 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		default:
 			b = renderItem(it, streaming, b, ok)
 			v.cache[it.ID] = b
-			cacheMutated = true
+			markDirty(total)
 		}
 		blockStart := total
 		if it.Kind == core.ItemAssistant {
 			msgID := "msg:" + it.ID
 			v.copyTargets = append(v.copyTargets, msgID)
-			blocks = append(blocks, transcriptBlock{id: msgID, itemID: it.ID, start: blockStart, rows: b.rows})
+			blocks = append(blocks, transcriptBlock{id: msgID, itemID: it.ID, start: blockStart, rows: b.rows, plainLines: b.plainLines})
 			total += len(b.rows)
 			for rowIdx, row := range b.rows {
 				if row.codeBlockNum > 0 {
@@ -332,7 +472,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			}
 			return
 		}
-		add(id, it.ID, b.rows)
+		add(id, it.ID, b.rows, b.plainLines)
 	}
 	for i := 0; i < len(snap.Items); {
 		it := snap.Items[i]
@@ -340,35 +480,52 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			j, explores, reads, ms := explorationGroupRange(snap.Items, i, thinkMode)
 			if explores >= 2 {
 				id := "group:" + it.ID
-				runs := []styledRun{
-					{text: a.arrow(!v.expanded[id]) + " ", style: a.styles.Muted},
-					{text: "Explored", style: a.styles.Base.Bold(true)},
+				seenGroups[id] = struct{}{}
+				expanded := v.expanded[id]
+				cg, ok := v.groupCache[id]
+				if !ok || cg.explores != explores || cg.reads != reads || cg.ms != ms || cg.expanded != expanded || cg.palette != a.palette || cg.ascii != a.ascii {
+					runs := []styledRun{
+						{text: a.arrow(!expanded) + " ", style: a.styles.Muted},
+						{text: "Explored", style: a.styles.Base.Bold(true)},
+					}
+					timesMark := "×"
+					if a.ascii {
+						timesMark = "x"
+					}
+					if reads > 0 {
+						runs = append(runs,
+							styledRun{text: a.wideDotSep(), style: a.styles.Muted},
+							styledRun{text: fmt.Sprintf("Read %s %d", timesMark, reads), style: a.styles.Base},
+						)
+					}
+					if searches := explores - reads; searches > 0 {
+						runs = append(runs,
+							styledRun{text: a.wideDotSep(), style: a.styles.Muted},
+							styledRun{text: fmt.Sprintf("Search %s %d", timesMark, searches), style: a.styles.Base},
+						)
+					}
+					if ms > 0 {
+						runs = append(runs,
+							styledRun{text: a.wideDotSep(), style: a.styles.Muted},
+							styledRun{text: fmt.Sprintf("%dms total", ms), style: a.styles.Muted},
+						)
+					}
+					row := newRunsLine(a.styles.Base, false, runs...)
+					cg = cachedExplorationGroup{
+						explores:  explores,
+						reads:     reads,
+						ms:        ms,
+						expanded:  expanded,
+						palette:   a.palette,
+						ascii:     a.ascii,
+						row:       row,
+						plainLine: renderedLinePlainText(row),
+					}
+					v.groupCache[id] = cg
+					markDirty(total)
 				}
-				timesMark := "×"
-				if a.ascii {
-					timesMark = "x"
-				}
-				if reads > 0 {
-					runs = append(runs,
-						styledRun{text: a.wideDotSep(), style: a.styles.Muted},
-						styledRun{text: fmt.Sprintf("Read %s %d", timesMark, reads), style: a.styles.Base},
-					)
-				}
-				if searches := explores - reads; searches > 0 {
-					runs = append(runs,
-						styledRun{text: a.wideDotSep(), style: a.styles.Muted},
-						styledRun{text: fmt.Sprintf("Search %s %d", timesMark, searches), style: a.styles.Base},
-					)
-				}
-				if ms > 0 {
-					runs = append(runs,
-						styledRun{text: a.wideDotSep(), style: a.styles.Muted},
-						styledRun{text: fmt.Sprintf("%dms total", ms), style: a.styles.Muted},
-					)
-				}
-				add(id, "", []renderedLine{newRunsLine(a.styles.Base, false, runs...)})
-				cacheMutated = true
-				if v.expanded[id] {
+				add(id, "", []renderedLine{cg.row}, []string{cg.plainLine})
+				if expanded {
 					for _, child := range snap.Items[i:j] {
 						item(child)
 					}
@@ -384,7 +541,15 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		for k := range v.cache {
 			if _, ok := seenIDs[k]; !ok {
 				delete(v.cache, k)
-				cacheMutated = true
+				markDirty(0)
+			}
+		}
+	}
+	if len(v.groupCache) > len(seenGroups) {
+		for k := range v.groupCache {
+			if _, ok := seenGroups[k]; !ok {
+				delete(v.groupCache, k)
+				markDirty(0)
 			}
 		}
 	}
@@ -427,6 +592,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			v.cache[b.itemID] = updated
 			delta := len(updated.rows) - len(b.rows)
 			b.rows = updated.rows
+			b.plainLines = updated.plainLines
 			if delta != 0 {
 				total += delta
 				v.lastTotal = total
@@ -437,31 +603,34 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				start = max(0, total-r.H-v.scrollLines)
 				v.lastStart = start
 			}
-			cacheMutated = true
+			markDirty(b.start)
 		}
 	}
-	if cacheMutated || len(v.transcriptLines) != total {
+	if len(v.transcriptLines) != total && dirtyStart < 0 {
+		dirtyStart = 0
+	}
+	if dirtyStart >= 0 {
 		if cap(v.transcriptLines) < total {
-			v.transcriptLines = make([]string, total)
+			next := make([]string, total)
+			copy(next, v.transcriptLines[:min(len(v.transcriptLines), dirtyStart)])
+			v.transcriptLines = next
 		} else {
 			v.transcriptLines = v.transcriptLines[:total]
 		}
 		for _, b := range blocks {
+			if len(b.rows) == 0 || b.start+len(b.rows) <= dirtyStart {
+				continue
+			}
+			if len(b.plainLines) == len(b.rows) {
+				copy(v.transcriptLines[b.start:min(total, b.start+len(b.rows))], b.plainLines)
+				continue
+			}
 			for i, line := range b.rows {
 				idx := b.start + i
 				if idx < 0 || idx >= total {
 					continue
 				}
-				txt := line.text
-				if txt == "" && len(line.runs) > 0 {
-					var sb strings.Builder
-					for _, rn := range line.runs {
-						sb.WriteString(rn.text)
-					}
-					txt = sb.String()
-				}
-				// Match the 1-cell left margin used by drawRenderedLine(r.X+1, ...).
-				v.transcriptLines[idx] = " " + txt
+				v.transcriptLines[idx] = renderedLinePlainText(line)
 			}
 		}
 	}
@@ -604,7 +773,7 @@ func (a *App) arrow(collapsed bool) string {
 	return "▾"
 }
 
-var toolDiffStatRe = regexp.MustCompile(`^(.*?)\s+(\+\d+)\s+([−-]\d+)\s*$`)
+var toolDiffStatRe = regexp.MustCompile(`^(.*?)\s+\(?(\+\d+)\s+([−-]\d+)\)?\s*$`)
 
 func formatItemDuration(it core.TranscriptItem, ascii bool) string {
 	ms := it.DurationMs
@@ -735,35 +904,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 			ShowCodeLineNums: true,
 		})...)
 	case core.ItemThinking:
-		bar := "│ "
-		if a.ascii {
-			bar = "| "
-		}
-		rows = append(rows, a.renderThinkingHeaderLine(it, w, dur))
-		if !it.Collapsed && strings.TrimSpace(it.Text) != "" {
-			bodyLines := wrapWordText(strings.TrimSpace(it.Text), max(1, w-displayWidth(bar)))
-			// During live streaming in stream_collapse mode (unless manually expanded),
-			// keep a compact 6-line tail window so long chains don't flood the viewport.
-			if !it.Finished && !it.Manual && thinkMode == config.ThinkingDisplayStreamCollapse && len(bodyLines) > thinkingStreamPreviewLines {
-				hiddenCount := len(bodyLines) - thinkingStreamPreviewLines
-				ellipsis := "…"
-				if a.ascii {
-					ellipsis = "..."
-				}
-				rows = append(rows, newRunsLine(a.styles.Muted, false,
-					styledRun{text: bar, style: a.styles.Muted},
-					styledRun{text: fmt.Sprintf("%s +%d earlier lines", ellipsis, hiddenCount), style: a.styles.Muted},
-				))
-				bodyLines = bodyLines[hiddenCount:]
-			}
-			bodySt := a.styles.Muted
-			for _, bl := range bodyLines {
-				rows = append(rows, newRunsLine(bodySt, false,
-					styledRun{text: bar, style: a.styles.Muted},
-					styledRun{text: bl, style: bodySt},
-				))
-			}
-		}
+		rows = append(rows, a.renderThinkingRows(it, w, thinkMode, dur, nil)...)
 	case core.ItemToolCall:
 		rows = append(rows, a.renderToolItemHeaderLine(it, w, dur))
 		if !it.Collapsed {
@@ -780,6 +921,39 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 			rows = append(rows, newRunsLine(a.styles.Base, false,
 				styledRun{text: "! ", style: a.styles.Danger.Bold(true)},
 				styledRun{text: line, style: a.styles.Base}))
+		}
+	}
+	return rows
+}
+
+func (a *App) renderThinkingRows(it core.TranscriptItem, w int, thinkMode, dur string, state *streamingThinkingState) []renderedLine {
+	bar := "│ "
+	if a.ascii {
+		bar = "| "
+	}
+	rows := []renderedLine{a.renderThinkingHeaderLine(it, w, dur)}
+	if !it.Collapsed && strings.TrimSpace(it.Text) != "" {
+		bodyLines := wrapThinkingIncremental(it.Text, max(1, w-displayWidth(bar)), state)
+		// During live streaming in stream_collapse mode (unless manually expanded),
+		// keep a compact 6-line tail window so long chains don't flood the viewport.
+		if !it.Finished && !it.Manual && thinkMode == config.ThinkingDisplayStreamCollapse && len(bodyLines) > thinkingStreamPreviewLines {
+			hiddenCount := len(bodyLines) - thinkingStreamPreviewLines
+			ellipsis := "…"
+			if a.ascii {
+				ellipsis = "..."
+			}
+			rows = append(rows, newRunsLine(a.styles.Muted, false,
+				styledRun{text: bar, style: a.styles.Muted},
+				styledRun{text: fmt.Sprintf("%s +%d earlier lines", ellipsis, hiddenCount), style: a.styles.Muted},
+			))
+			bodyLines = bodyLines[hiddenCount:]
+		}
+		bodySt := a.styles.Muted
+		for _, bl := range bodyLines {
+			rows = append(rows, newRunsLine(bodySt, false,
+				styledRun{text: bar, style: a.styles.Muted},
+				styledRun{text: bl, style: bodySt},
+			))
 		}
 	}
 	return rows

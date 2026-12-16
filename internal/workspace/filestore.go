@@ -16,6 +16,9 @@ import (
 // ErrConflict indicates a file changed on disk between open/read and save.
 var ErrConflict = errors.New("file changed on disk; reload or explicitly overwrite")
 
+// ErrFileTooLarge indicates a file exceeds the requested bounded read limit.
+var ErrFileTooLarge = errors.New("file exceeds size limit")
+
 // DecodeText strips an optional UTF-8 BOM and normalizes CRLF to LF.
 func DecodeText(data []byte) (decoded string, bom, crlf bool) {
 	bom = bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf})
@@ -126,12 +129,38 @@ type FileStore interface {
 	SaveData(path string, content []byte, expectedHash [32]byte, existed bool, force bool) (DiskState, error)
 }
 
+// BoundedFileStore is an optional extension implemented by FileStore backends
+// that can enforce a byte cap before reading the full file into memory.
+type BoundedFileStore interface {
+	OpenDataBounded(path string, maxBytes int64) (resolvedPath string, data []byte, exists bool, state DiskState, err error)
+}
+
+// OpenDataBounded reads up to maxBytes from fs without slurping oversized files
+// into memory when fs implements BoundedFileStore. maxBytes <= 0 means unbounded.
+func OpenDataBounded(fs FileStore, path string, maxBytes int64) (string, []byte, bool, DiskState, error) {
+	if bfs, ok := fs.(BoundedFileStore); ok {
+		return bfs.OpenDataBounded(path, maxBytes)
+	}
+	resolved, data, exists, st, err := fs.OpenData(path)
+	if err != nil || !exists {
+		return resolved, data, exists, st, err
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		return "", nil, false, DiskState{}, ErrFileTooLarge
+	}
+	return resolved, data, exists, st, nil
+}
+
 // LocalFileStore reads and atomically writes files on the local OS filesystem.
 type LocalFileStore struct{}
 
 var diskBuffers = sync.Pool{New: func() any { p := make([]byte, 32*1024); return &p }}
 
-func (LocalFileStore) OpenData(path string) (string, []byte, bool, DiskState, error) {
+func (s LocalFileStore) OpenData(path string) (string, []byte, bool, DiskState, error) {
+	return s.OpenDataBounded(path, 0)
+}
+
+func (LocalFileStore) OpenDataBounded(path string, maxBytes int64) (string, []byte, bool, DiskState, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return "", nil, false, DiskState{}, err
@@ -139,20 +168,37 @@ func (LocalFileStore) OpenData(path string) (string, []byte, bool, DiskState, er
 	if resolved, e := filepath.EvalSymlinks(path); e == nil {
 		path = resolved
 	}
-	var before os.FileInfo
-	if st, e := os.Stat(path); e == nil && !st.Mode().IsRegular() {
-		return "", nil, false, DiskState{}, fmt.Errorf("%s is not a regular file", filepath.Base(path))
-	} else if e != nil && !os.IsNotExist(e) {
-		return "", nil, false, DiskState{}, e
-	} else {
-		before = st
-	}
-	data, err := os.ReadFile(path)
+	before, err := os.Stat(path)
 	if os.IsNotExist(err) {
 		return path, nil, false, DiskState{}, nil
 	}
 	if err != nil {
 		return "", nil, false, DiskState{}, err
+	}
+	if !before.Mode().IsRegular() {
+		return "", nil, false, DiskState{}, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	if maxBytes > 0 && before.Size() > maxBytes {
+		return "", nil, false, DiskState{}, ErrFileTooLarge
+	}
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return path, nil, false, DiskState{}, nil
+	}
+	if err != nil {
+		return "", nil, false, DiskState{}, err
+	}
+	defer f.Close()
+	var reader io.Reader = f
+	if maxBytes > 0 {
+		reader = io.LimitReader(f, maxBytes+1)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return "", nil, false, DiskState{}, err
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		return "", nil, false, DiskState{}, ErrFileTooLarge
 	}
 	st, err := os.Stat(path)
 	if err != nil {

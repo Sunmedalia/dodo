@@ -92,6 +92,20 @@ func TestWordWrapLatinAndCJK(t *testing.T) {
 	}
 }
 
+// Only remove the gutter. Indentation and spaces at wrap boundaries belong to the source.
+func codeRowBody(t *testing.T, app *App, text string) string {
+	t.Helper()
+	rail := "  "
+	if app.palette.NoColor {
+		rail = "| "
+	}
+	body, ok := strings.CutPrefix(text, rail)
+	if !ok {
+		t.Fatalf("expected code rail %q in %q", rail, text)
+	}
+	return body
+}
+
 func TestMarkdownCodeBlockWrapPreservesHighlightDiffAndStreaming(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 100, 30)
 
@@ -150,7 +164,7 @@ func TestMarkdownCodeBlockWrapPreservesHighlightDiffAndStreaming(t *testing.T) {
 	}
 	var rebuilt strings.Builder
 	for _, row := range spaceRows[1:] {
-		rebuilt.WriteString(strings.TrimPrefix(row.text, "  "))
+		rebuilt.WriteString(codeRowBody(t, app, row.text))
 	}
 	if rebuilt.String() != spaceSrc {
 		t.Fatalf("code block wrap dropped whitespace: got %q, want %q (rows=%+v)", rebuilt.String(), spaceSrc, spaceRows)
@@ -165,7 +179,7 @@ func TestMarkdownCodeBlockWrapPreservesHighlightDiffAndStreaming(t *testing.T) {
 	bodyRows := tabRows[1:]
 	var gotLines []string
 	for _, row := range bodyRows {
-		afterRail := strings.TrimPrefix(row.text, "  ")
+		afterRail := codeRowBody(t, app, row.text)
 		// Line number gutter is 3 chars wide ("1  " or "   ") for 6 lines.
 		if len(afterRail) < 3 {
 			t.Fatalf("unexpected short code row: %q", row.text)
@@ -583,7 +597,7 @@ func TestMarkdownSelfReviewEdgeCases(t *testing.T) {
 		if displayWidth(row.text) > 4 {
 			t.Fatalf("ultra-narrow code row exceeded width 4: %q", row.text)
 		}
-		rebuilt.WriteString(strings.TrimPrefix(row.text, "  "))
+		rebuilt.WriteString(codeRowBody(t, app, row.text))
 	}
 	if rebuilt.String() != "abcd" {
 		t.Fatalf("ultra-narrow code wrap lost chars: got %q", rebuilt.String())

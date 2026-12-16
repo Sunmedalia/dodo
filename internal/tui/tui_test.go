@@ -1342,6 +1342,8 @@ func TestInboxToastTopBadgeModalAndJumpToPane(t *testing.T) {
 }
 
 func TestTerminalFaintBlendAndCursorStyle(t *testing.T) {
+	// The explicit RGB and contrast assertions require color rendering.
+	t.Setenv("NO_COLOR", "")
 	app, _, _, _ := newTestApp(t, 120, 36)
 	app.SetTheme("github-light", false)
 
@@ -1847,9 +1849,12 @@ func TestTopBarAgentDoneNoticeAndHookOnlyTerminalStatus(t *testing.T) {
 	}
 
 	// Clicking the top-right completion pill jumps straight to termPane and clears the unread badge.
+	// The active workspace tab can show a checkmark in the same style under NO_COLOR.
+	const doneText = "✓ claude done"
 	pillX := -1
 	for x := 0; x < 140; x++ {
-		if ch, st, _ := scr.Get(x, 0); ch == "✓" && st == app.styles.SuccessPill {
+		if ch, st, _ := scr.Get(x, 0); ch == "✓" && st == app.styles.SuccessPill &&
+			strings.HasPrefix(screenRegionText(scr, x, 0, displayWidth(doneText), 1), doneText) {
 			pillX = x
 			break
 		}

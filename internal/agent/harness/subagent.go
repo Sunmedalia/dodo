@@ -369,6 +369,7 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 				ToolName:   call.ToolName,
 				Text:       out.Text,
 				IsError:    out.IsError,
+				Images:     out.Images,
 			})
 		}
 		messages = append(messages, llm.Message{Role: llm.RoleTool, Parts: resultParts})
@@ -423,6 +424,7 @@ var subagentDeniedTools = map[string]bool{
 	"Edit":              true,
 	"MultiEdit":         true,
 	"Write":             true,
+	"BashProcess":       true,
 	"Inbox":             true,
 	"spawn_subagent":    true,
 	"update_plan":       true,

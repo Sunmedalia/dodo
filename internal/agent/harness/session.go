@@ -342,7 +342,7 @@ func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
 func sanitizeMessageForDisk(msg llm.Message) (llm.Message, bool) {
 	hasImage := false
 	for _, p := range msg.Parts {
-		if p.Type == "image" && p.Data != "" {
+		if len(p.Images) > 0 || (p.Type == "image" && p.Data != "") {
 			hasImage = true
 			break
 		}
@@ -362,6 +362,11 @@ func sanitizeMessageForDisk(msg llm.Message) (llm.Message, bool) {
 				Text: fmt.Sprintf("[Attached image (%s) omitted from session log]", mime),
 			}
 			continue
+		}
+		// Keep the tool result and its textual summary, never the image payload.
+		if len(p.Images) > 0 {
+			p.Text += fmt.Sprintf("\n[%d attached image(s) omitted from session log]", len(p.Images))
+			p.Images = nil
 		}
 		parts[i] = p
 	}

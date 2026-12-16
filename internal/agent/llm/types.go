@@ -108,6 +108,9 @@ type ContentPart struct {
 	Input            json.RawMessage `json:"input,omitempty"`
 	IsError          bool            `json:"isError,omitempty"`
 	CachePoint       bool            `json:"cachePoint,omitempty"`
+	// Images carries optional multimodal image attachments returned by a
+	// "tool_result" part (e.g. Read on a workspace PNG/JPEG/WebP/GIF).
+	Images []ContentPart `json:"images,omitempty"`
 }
 
 // Message is one normalized turn message in the conversation history.
@@ -549,12 +552,16 @@ func EstimatePartTokens(p ContentPart) int {
 		}
 		return EstimatedImageTokens + EstimateTokens(p.Text)
 	}
-	return EstimateTokens(p.Text) +
+	total := EstimateTokens(p.Text) +
 		EstimateTokens(string(p.Input)) +
 		EstimateTokens(p.ToolName) +
 		EstimateTokens(p.Data) +
 		EstimateTokens(p.Signature) +
 		EstimateTokens(p.EncryptedContent) + 6
+	for _, img := range p.Images {
+		total += EstimatePartTokens(img)
+	}
+	return total
 }
 
 // EstimateMessagesTokens estimates total prompt tokens for system + messages + tools.

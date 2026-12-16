@@ -11,8 +11,12 @@ import (
 )
 
 func runPlatformCommand(ctx context.Context, root, cwd string, req CommandRequest, env []string, onOutput func([]byte)) (CommandResult, error) {
-	cmd := buildSandboxedShellCommand(ctx, root, cwd, req.Command, req.Sandbox, req.SandboxExtraWriteRoots)
+	cmd, sandboxEnv, sandboxWarn := buildSandboxedShellCommand(ctx, root, cwd, req.Command, req.Sandbox, req.SandboxExtraWriteRoots)
+	if len(sandboxEnv) > 0 {
+		env = mergeEnvPairs(env, sandboxEnv)
+	}
 	cmd.Env = env
+	cmd.Stdin = nil
 	configureCommandProcGroup(cmd)
 	// Don't let lingering grandchildren holding stdout/stderr block Wait forever.
 	cmd.WaitDelay = time.Second
@@ -77,6 +81,7 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 			OmittedBytes:   omittedBytes,
 			SpillPath:      spillPath,
 			SpillTruncated: spillTrunc,
+			SandboxWarning: sandboxWarn,
 			Duration:       elapsed,
 		}, fmt.Errorf("run command: %w", runErr)
 	}
@@ -89,6 +94,7 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 		OmittedBytes:   omittedBytes,
 		SpillPath:      spillPath,
 		SpillTruncated: spillTrunc,
+		SandboxWarning: sandboxWarn,
 		Duration:       elapsed,
 	}, nil
 }

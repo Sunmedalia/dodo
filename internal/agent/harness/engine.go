@@ -170,6 +170,7 @@ type Session struct {
 	checkpointDir       string
 	scratchDir          string
 	reads               *tools.ReadTracker // files Read this session (Edit/Write precondition)
+	bgProcs             *agent.BackgroundProcessManager
 	ownsScratch         bool
 	configDir           string
 	homeDir             string
@@ -289,6 +290,7 @@ func NewSession(opts Options) (*Session, error) {
 		checkpointDir:       opts.CheckpointDir,
 		scratchDir:          scratch,
 		reads:               tools.NewReadTracker(),
+		bgProcs:             agent.NewBackgroundProcessManager(opts.Host, scratch),
 		ownsScratch:         ownsScratch,
 		configDir:           opts.ConfigDir,
 		homeDir:             opts.HomeDir,
@@ -724,6 +726,9 @@ func (s *Session) Close() {
 		cancel()
 	}
 	s.Cancel()
+	if s.bgProcs != nil {
+		s.bgProcs.CloseAll()
+	}
 	if s.mcpMgr != nil {
 		s.mcpMgr.CloseAll()
 	}
@@ -1732,7 +1737,7 @@ turnLoop:
 				checks.finish(s, turnID)
 				background.stop()
 				background = nil
-				checks = verification{}
+				checks = verification{remote: s.host.IsRemote()}
 				if err := injectQueued(kind, msgs); err != nil {
 					if ctx.Err() != nil {
 						stopReason = acp.StopReasonCancelled

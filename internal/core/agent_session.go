@@ -145,12 +145,13 @@ type imageSender interface {
 // AgentController provides the conversation & tool-execution state machine
 // backed by Dodo's built-in agent (dodo).
 type AgentController struct {
-	mu      sync.RWMutex
-	root    string
-	cfg     config.Config
-	backend workspace.Backend
-	review  *ReviewController
-	notify  func()
+	mu           sync.RWMutex
+	root         string
+	cfg          config.Config
+	backend      workspace.Backend
+	review       *ReviewController
+	notify       func()
+	streamNotify func()
 
 	agentID         string
 	agentName       string
@@ -276,8 +277,31 @@ func (a *AgentController) emitMuxEvent(eventType, detail string) {
 	}
 }
 
+// SetStreamNotify registers a lightweight repaint callback used for high-frequency
+// streaming deltas (text/thinking/tool-tail) so callers can avoid triggering
+// structural session saves or daemon stats recomputation on every token.
+func (a *AgentController) SetStreamNotify(fn func()) {
+	a.mu.Lock()
+	a.streamNotify = fn
+	a.mu.Unlock()
+}
+
 func (a *AgentController) emitNotify() {
 	a.rev.Add(1)
+	if a.notify != nil {
+		a.notify()
+	}
+}
+
+func (a *AgentController) emitStreamNotify() {
+	a.rev.Add(1)
+	a.mu.RLock()
+	fn := a.streamNotify
+	a.mu.RUnlock()
+	if fn != nil {
+		fn()
+		return
+	}
 	if a.notify != nil {
 		a.notify()
 	}
@@ -728,6 +752,36 @@ func (a *AgentController) AttentionSummary() AgentAttentionSummary {
 		sum.FirstPermissionTitle = a.permissions[0].Title
 	}
 	return sum
+}
+
+// AgentKeyState is a minimal, zero-item-copy state projection for hot keyboard
+// dispatch (avoiding cloning Items, Plan, Queued, or computing pricing metadata
+// on every keystroke).
+type AgentKeyState struct {
+	HasItems    bool
+	TurnActive  bool
+	IsNative    bool
+	Model       string
+	Permissions []*PendingPermission
+}
+
+// KeyState returns only the fields required by key dispatch without copying
+// transcript items, plan entries, or queues.
+func (a *AgentController) KeyState() AgentKeyState {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	var perms []*PendingPermission
+	if len(a.permissions) > 0 {
+		perms = make([]*PendingPermission, len(a.permissions))
+		copy(perms, a.permissions)
+	}
+	return AgentKeyState{
+		HasItems:    len(a.items) > 0,
+		TurnActive:  a.turnActive,
+		IsNative:    a.isNative,
+		Model:       a.model,
+		Permissions: perms,
+	}
 }
 
 func (a *AgentController) Snapshot() AgentSnapshot {
