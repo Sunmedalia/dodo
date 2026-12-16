@@ -908,6 +908,11 @@ func (m *MCPManager) syncResourceToolLocked() {
 		}
 	}
 	if hasResources {
+		// The resource adapter is shared by all servers. A refresh after
+		// prefix lock must not demote an adapter already visible to the model.
+		if _, ok := m.registry.Get("mcp_read_resource"); ok {
+			return
+		}
 		if m.shouldDeferToolsLocked("", 0) {
 			m.registry.RegisterDeferred(MCPReadResourceTool{})
 		} else {

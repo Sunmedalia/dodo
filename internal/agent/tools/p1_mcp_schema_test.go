@@ -251,3 +251,25 @@ func TestInboxSchemaSlimmedAndOutputShaped(t *testing.T) {
 	}
 	_ = bytes.TrimSpace(schema)
 }
+
+func TestMCPAutoReconcilePreservesEagerResourceTool(t *testing.T) {
+	var hits atomic.Int32
+	reg := DefaultRegistry()
+	mgr := NewMCPManager(reg, nil, nil)
+	mgr.SetDeferredLoadingMode("auto")
+	mgr.httpTransport = handlerRoundTripper{handler: newFullMockMCPHandler(t, "Bearer ok", &hits)}
+	defer mgr.CloseAll()
+	entry := config.DiscoveredMCPServer{ID: "docs", Source: "global", Config: config.MCPServerConfig{Transport: "http", URL: "https://mock-docs.local/rpc", Headers: map[string]string{"Authorization": "${secret:tok}"}}}
+	secrets := config.SetBoundMCPSecret(nil, entry, "tok", "Bearer ok")
+	reconcile := func() { mgr.Reconcile(context.Background(), []config.DiscoveredMCPServer{entry}, secrets) }
+	reconcile()
+	if _, ok := reg.Get("mcp_read_resource"); !ok || reg.IsDeferred("mcp_read_resource") {
+		t.Fatal("expected eager resource tool")
+	}
+	before := reg.StableSpecs(true)
+	mgr.LockToolPrefix()
+	reconcile()
+	if reg.IsDeferred("mcp_read_resource") || len(reg.StableSpecs(true)) != len(before) {
+		t.Fatal("unchanged reconcile hid an existing resource tool")
+	}
+}
