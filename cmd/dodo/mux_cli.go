@@ -784,6 +784,9 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	if out.Reused {
+		repairStartupHooks(targetDir)
+	}
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, out)
 	}
@@ -806,6 +809,9 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		return 1, err
 	}
+	if err := checkInteractiveLaunch(); err != nil {
+		return 1, err
+	}
 	if len(posArgs) > 0 && g.Dir == "" {
 		g.Dir = posArgs[0]
 	}
@@ -820,6 +826,9 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	targetDir := rd.Root
 	if targetDir == "" {
 		targetDir, _, _ = daemon.ResolveTarget(g.Dir)
+	}
+	if g.Remote == "" {
+		repairStartupHooks(targetDir)
 	}
 	notice, attachErr := daemon.AttachWithOptions(rd.SocketPath, targetDir, "", devTty, daemon.AttachOptions{
 		WorkspaceMode: "ade",

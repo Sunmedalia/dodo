@@ -711,19 +711,15 @@ func TestResolveDodoBinaryAndExtractShellCommandBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Prefers real os.Executable() over PATH.
-	wantRealBin := realBin
-	if evaled, err := filepath.EvalSymlinks(realBin); err == nil {
-		wantRealBin = evaled
-	}
-	bin, ok := resolveDodoBinaryWith("", func() (string, error) { return realBin, nil }, func(string) (string, error) { return "/usr/bin/dodo", nil })
-	if !ok || bin != wantRealBin {
-		t.Fatalf("expected real executable %q, got %q ok=%v", wantRealBin, bin, ok)
+	// Outside PATH, retain the executable path without expanding symlinks.
+	bin, ok := resolveDodoBinaryWith("", func() (string, error) { return realBin, nil }, func(string) (string, error) { return "", exec.ErrNotFound })
+	if !ok || bin != realBin {
+		t.Fatalf("expected executable %q, got %q ok=%v", realBin, bin, ok)
 	}
 
 	// 2. Ignores transient go-build / *.test binary and falls back to PATH.
 	bin, ok = resolveDodoBinaryWith("", func() (string, error) { return "/var/folders/xx/go-build123/b001/config.test", nil }, func(string) (string, error) { return "/opt/homebrew/bin/dodo", nil })
-	if !ok || bin != "/opt/homebrew/bin/dodo" {
+	if !ok || bin != "dodo" {
 		t.Fatalf("expected PATH fallback, got %q ok=%v", bin, ok)
 	}
 
