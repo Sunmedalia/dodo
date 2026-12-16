@@ -102,6 +102,17 @@ type SessionStore struct {
 	leafID             string
 	microCompactNodeID string
 	microCompactOffset int
+	corruptLines       int
+}
+
+// CorruptLineCount returns the number of malformed JSONL lines skipped when loading the session.
+func (s *SessionStore) CorruptLineCount() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.corruptLines
 }
 
 // ErrInvalidSessionID is returned when a session ID could escape its storage
@@ -311,7 +322,8 @@ func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
 	if node.Timestamp.IsZero() {
 		node.Timestamp = time.Now().UTC()
 	}
-	if err := appendSessionRecord(s.path, node, false); err != nil {
+	durable := node.Kind == NodeCompaction || node.Kind == NodeCheckpoint
+	if err := appendSessionRecord(s.path, node, durable); err != nil {
 		return node, err
 	}
 	s.byID[node.ID] = len(s.nodes)
@@ -687,7 +699,7 @@ func RenameSession(baseDir, workspaceKey, sessionID, title string) error {
 		return errors.New("session title cannot be empty")
 	}
 	if len(title) > 120 {
-		title = title[:120]
+		title = safeUTF8Prefix(title, 120)
 	}
 	exists, err := SessionExists(baseDir, workspaceKey, sessionID)
 	if err != nil {
@@ -721,6 +733,7 @@ func DeleteSession(baseDir, workspaceKey, sessionID, checkpointDir string) error
 	if err := os.Remove(sessPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	_, _ = gcWorkspaceCheckpointBlobs(checkpointDir, workspaceKey, defaultBlobGCGrace)
 	return nil
 }
 
@@ -1004,25 +1017,30 @@ func (s *SessionStore) load() error {
 	reader := bufio.NewReader(f)
 	for {
 		line, err := reader.ReadBytes('\n')
-		var n SessionNode
-		if json.Unmarshal(line, &n) == nil && n.ID != "" {
-			if n.Kind == NodeMeta && n.MetaKind == "leaf" {
-				if _, ok := s.byID[n.LeafID]; ok || n.LeafID == "" {
-					s.leafID = n.LeafID
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed != "" {
+			var n SessionNode
+			if json.Unmarshal([]byte(trimmed), &n) == nil && n.ID != "" {
+				if n.Kind == NodeMeta && n.MetaKind == "leaf" {
+					if _, ok := s.byID[n.LeafID]; ok || n.LeafID == "" {
+						s.leafID = n.LeafID
+					}
+				} else if n.Kind == NodeMeta && n.MetaKind == "micro_compact" {
+					s.microCompactNodeID = n.CutoffNodeID
+					s.microCompactOffset = n.CutoffOffset
+				} else {
+					s.byID[n.ID] = len(s.nodes)
+					s.nodes = append(s.nodes, n)
+					if n.Kind == NodeCompaction {
+						s.microCompactNodeID = ""
+						s.microCompactOffset = 0
+					}
+					if n.Kind != NodeMeta || !strings.HasPrefix(n.MetaKind, "usage:") {
+						s.leafID = n.ID
+					}
 				}
-			} else if n.Kind == NodeMeta && n.MetaKind == "micro_compact" {
-				s.microCompactNodeID = n.CutoffNodeID
-				s.microCompactOffset = n.CutoffOffset
 			} else {
-				s.byID[n.ID] = len(s.nodes)
-				s.nodes = append(s.nodes, n)
-				if n.Kind == NodeCompaction {
-					s.microCompactNodeID = ""
-					s.microCompactOffset = 0
-				}
-				if n.Kind != NodeMeta || !strings.HasPrefix(n.MetaKind, "usage:") {
-					s.leafID = n.ID
-				}
+				s.corruptLines++
 			}
 		}
 		if errors.Is(err, io.EOF) {

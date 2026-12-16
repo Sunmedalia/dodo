@@ -17,7 +17,7 @@ func (UpdatePlanTool) Name() string   { return "update_plan" }
 func (UpdatePlanTool) Kind() string   { return "think" }
 func (UpdatePlanTool) ReadOnly() bool { return false }
 func (UpdatePlanTool) Description() string {
-	return "Maintain the live progress checklist shown to the user. Always pass the full ordered entries list (each call replaces the previous checklist). Call update_plan when starting multi-step work (first step in_progress, rest pending), again immediately at EVERY step transition (mark finished steps completed and the next step in_progress — batch update_plan with the next step's tool call so it adds no extra round-trip), and once more with all steps completed before your final reply. Never wait until the end to mark multiple steps completed at once."
+	return "Replace the user's live progress checklist with the full ordered entries list. Call at start, at each step transition (batched with the next tool call), and when all steps complete."
 }
 func (UpdatePlanTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
@@ -109,7 +109,7 @@ func (UpdatePlanTool) Execute(_ context.Context, ec *ExecContext, raw json.RawMe
 	if nextPending != "" {
 		fmt.Fprintf(&detail, "; next: %q", nextPending)
 	}
-	detail.WriteString(". Call update_plan as soon as each step finishes (batched with the next step's tool call) to mark it completed and advance in_progress.")
+	detail.WriteByte('.')
 	return ToolOutput{
 		Title: fmt.Sprintf("Plan updated (%d/%d completed)", done, len(clean)),
 		Text:  detail.String(),

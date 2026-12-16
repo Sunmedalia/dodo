@@ -315,7 +315,7 @@ func failureDiagnostic(errText string) string {
 	joined := strings.Join(body, "\n")
 	if len(joined) > maxFailureBodyBytes {
 		// Failures are usually reported at the end of the output.
-		joined = joined[len(joined)-maxFailureBodyBytes:]
+		joined = safeUTF8Suffix(joined, maxFailureBodyBytes)
 	}
 	return exit + "\n" + joined
 }

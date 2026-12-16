@@ -40,8 +40,11 @@ type Checkpoint struct {
 	BeforeNodeID string                  `json:"beforeNodeId,omitempty"`
 	CreatedAt    time.Time               `json:"createdAt"`
 	Rewinding    bool                    `json:"rewinding,omitempty"`
+	InProgress   bool                    `json:"inProgress,omitempty"`
 	Files        map[string]FileBaseline `json:"files"`
 }
+
+const defaultBlobGCGrace = time.Hour
 
 // CheckpointStore manages content-addressed file blobs (shared per workspace)
 // and turn checkpoints scoped to a single session (one index file per session),
@@ -150,7 +153,9 @@ func (c *CheckpointStore) RecordBeforeWrite(absPath string, dt agent.DiskText) e
 	return nil
 }
 
-// RecordWritten uses the preimage of the successful conditional write.
+// RecordWritten uses the preimage of the successful conditional write and
+// incrementally persists the in-progress turn checkpoint so mid-turn crashes
+// (SIGKILL/OOM) remain recoverable via /rewind on session reload.
 func (c *CheckpointStore) RecordWritten(path string, prev agent.DiskText, hash [32]byte) error {
 	if err := c.RecordBeforeWrite(path, prev); err != nil {
 		return err
@@ -166,7 +171,8 @@ func (c *CheckpointStore) RecordWritten(path string, prev agent.DiskText, hash [
 	}
 	fb.AfterHash = hex.EncodeToString(hash[:])
 	c.active.Files[path] = fb
-	return nil
+	c.active.InProgress = true
+	return c.saveIndexWithActiveLocked()
 }
 
 func (c *CheckpointStore) PendingRewind() string {
@@ -183,21 +189,31 @@ func (c *CheckpointStore) PendingRewind() string {
 // CommitTurn finalizes the active checkpoint if any file was modified.
 func (c *CheckpointStore) CommitTurn() (*Checkpoint, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	active := c.active
 	c.active = nil
 	if active == nil || len(active.Files) == 0 {
+		c.mu.Unlock()
 		return nil, nil
 	}
+	active.InProgress = false
 	c.checkpoints = append(c.checkpoints, *active)
 	// Keep at most 64 checkpoints in the rolling index.
+	trimmed := false
 	if len(c.checkpoints) > 64 {
 		c.checkpoints = c.checkpoints[len(c.checkpoints)-64:]
+		trimmed = true
 	}
-	if err := c.saveIndexLocked(); err != nil {
-		return active, err
-	}
+	err := c.saveIndexLocked()
 	cp := *active
+	c.mu.Unlock()
+	if err != nil {
+		return &cp, err
+	}
+	if trimmed {
+		go func() {
+			_, _ = c.GCBlobs(defaultBlobGCGrace)
+		}()
+	}
 	return &cp, nil
 }
 
@@ -433,6 +449,10 @@ func (c *CheckpointStore) writeBlob(data []byte) (string, error) {
 		_ = tmp.Close()
 		return "", err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
@@ -471,16 +491,44 @@ func (c *CheckpointStore) loadIndex() error {
 	}
 	kept := list[:0]
 	for _, cp := range list {
-		if cp.SessionID == c.sessionID {
-			kept = append(kept, cp)
+		if cp.SessionID != c.sessionID {
+			continue
 		}
+		if cp.InProgress {
+			if len(cp.Files) == 0 {
+				continue
+			}
+			// A prior process crashed mid-turn after writing file(s); promote
+			// the captured baselines into a finalized recoverable checkpoint.
+			cp.InProgress = false
+		}
+		kept = append(kept, cp)
 	}
 	c.checkpoints = kept
 	return nil
 }
 
 func (c *CheckpointStore) saveIndexLocked() error {
-	data, err := json.MarshalIndent(c.checkpoints, "", "  ")
+	return c.writeIndexSliceLocked(c.checkpoints)
+}
+
+func (c *CheckpointStore) saveIndexWithActiveLocked() error {
+	if c.active == nil || len(c.active.Files) == 0 {
+		return c.writeIndexSliceLocked(c.checkpoints)
+	}
+	snapshot := make([]Checkpoint, 0, len(c.checkpoints)+1)
+	snapshot = append(snapshot, c.checkpoints...)
+	activeCopy := *c.active
+	activeCopy.Files = make(map[string]FileBaseline, len(c.active.Files))
+	for k, v := range c.active.Files {
+		activeCopy.Files[k] = v
+	}
+	snapshot = append(snapshot, activeCopy)
+	return c.writeIndexSliceLocked(snapshot)
+}
+
+func (c *CheckpointStore) writeIndexSliceLocked(list []Checkpoint) error {
+	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -494,8 +542,90 @@ func (c *CheckpointStore) saveIndexLocked() error {
 		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), c.indexPath)
+}
+
+// GCBlobs removes unreferenced content-addressed blobs under this workspace's
+// checkpoint directory whose modification time is older than grace.
+func (c *CheckpointStore) GCBlobs(grace time.Duration) (int, error) {
+	return gcCheckpointBlobsInRoot(c.rootDir, grace)
+}
+
+func gcWorkspaceCheckpointBlobs(baseDir, workspaceKey string, grace time.Duration) (int, error) {
+	rootDir := filepath.Join(defaultCheckpointBaseDir(baseDir), hashShort(workspaceKey))
+	return gcCheckpointBlobsInRoot(rootDir, grace)
+}
+
+func gcCheckpointBlobsInRoot(rootDir string, grace time.Duration) (int, error) {
+	blobsDir := filepath.Join(rootDir, "blobs")
+	sessDir := filepath.Join(rootDir, "sessions")
+	blobEntries, err := os.ReadDir(blobsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if len(blobEntries) == 0 {
+		return 0, nil
+	}
+
+	referenced := make(map[string]bool)
+	sessEntries, err := os.ReadDir(sessDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	for _, e := range sessEntries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		raw, rerr := os.ReadFile(filepath.Join(sessDir, e.Name()))
+		if errors.Is(rerr, os.ErrNotExist) {
+			continue
+		}
+		if rerr != nil {
+			// Fail safe: abort GC rather than risk deleting blobs referenced by an unreadable index.
+			return 0, rerr
+		}
+		var list []Checkpoint
+		if uerr := json.Unmarshal(raw, &list); uerr != nil {
+			return 0, uerr
+		}
+		for _, cp := range list {
+			for _, fb := range cp.Files {
+				if fb.BlobHash != "" {
+					referenced[fb.BlobHash] = true
+				}
+			}
+		}
+	}
+
+	now := time.Now()
+	removed := 0
+	for _, e := range blobEntries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if referenced[e.Name()] {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		if grace > 0 && now.Sub(info.ModTime()) < grace {
+			continue
+		}
+		if rerr := os.Remove(filepath.Join(blobsDir, e.Name())); rerr == nil {
+			removed++
+		}
+	}
+	return removed, nil
 }

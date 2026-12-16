@@ -181,6 +181,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 			return classifyProviderError(p.id, 0, chunk.Error.Status, chunk.Error.Message, 0, p.secrets()...)
 		}
 		if chunk.UsageMetadata != nil {
+			touchStreamProgress(resp.Body)
 			cached := chunk.UsageMetadata.CachedContentTokenCount
 			usage.CacheReadTokens = cached
 			usage.InputTokens = max(0, chunk.UsageMetadata.PromptTokenCount-cached)
@@ -191,6 +192,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 		for _, cand := range chunk.Candidates {
 			for _, part := range cand.Content.Parts {
 				if part.FunctionCall != nil {
+					touchStreamProgress(resp.Body)
 					flushThinking()
 					hasToolCalls = true
 					callSeq++
@@ -209,6 +211,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 				}
 				if part.Thought {
 					if part.Text != "" {
+						touchStreamProgress(resp.Body)
 						if thinkBuf.Len() == 0 && onEvent != nil {
 							onEvent(StreamEvent{Kind: EventThinkingStart})
 						}
@@ -220,6 +223,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 					continue
 				}
 				if part.Text != "" {
+					touchStreamProgress(resp.Body)
 					flushThinking()
 					if onEvent != nil {
 						onEvent(StreamEvent{Kind: EventTextDelta, Text: part.Text})
@@ -227,6 +231,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 				}
 			}
 			if cand.FinishReason != "" {
+				touchStreamProgress(resp.Body)
 				sawFinish = true
 			}
 			switch cand.FinishReason {

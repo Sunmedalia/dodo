@@ -25,6 +25,9 @@ var (
 	// timeout) before the provider's terminal event. It is retryable: the
 	// partial assistant output must be discarded and the request re-sent.
 	ErrStreamTruncated = errors.New("llm: response stream truncated before completion")
+	// ErrStreamLineTooLarge marks a single SSE line or event exceeding the
+	// bounded parser limit. It is deterministic and NOT retryable.
+	ErrStreamLineTooLarge = errors.New("llm: response stream event exceeded size limit")
 )
 
 // newTruncatedError builds a retryable APIError wrapping ErrStreamTruncated.

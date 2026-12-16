@@ -16,7 +16,7 @@ func (MCPToolSearchTool) Name() string   { return "mcp_tool_search" }
 func (MCPToolSearchTool) Kind() string   { return "search" }
 func (MCPToolSearchTool) ReadOnly() bool { return true }
 func (MCPToolSearchTool) Description() string {
-	return "Search and activate external MCP tools on demand. Call this with a short query (or empty query to list connected servers/tools) to inspect MCP tool schemas and make matching tools callable."
+	return "Browse or activate external MCP tools and inspect MCP resource URIs on demand. Omit query to browse connected servers, tool summaries, and resource URIs without activating schemas; pass keywords (or activate=true) to activate matching tool schemas."
 }
 func (MCPToolSearchTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
@@ -24,7 +24,7 @@ func (MCPToolSearchTool) Schema() json.RawMessage {
   "properties": {
     "query": {
       "type": "string",
-      "description": "Keywords matching the MCP tool name, capability, or server (omit or leave empty to list available MCP servers and top tools)."
+      "description": "Keywords matching the MCP tool name, capability, or server. Leave empty to browse available servers, tool summaries, and resource URIs without activating schemas."
     },
     "server": {
       "type": "string",
@@ -32,7 +32,11 @@ func (MCPToolSearchTool) Schema() json.RawMessage {
     },
     "limit": {
       "type": "integer",
-      "description": "Maximum tools to return and activate (default 8, max 20)."
+      "description": "Maximum tools to return (default 8, max 20)."
+    },
+    "activate": {
+      "type": "boolean",
+      "description": "Whether to activate matching tool schemas into the active toolset (default: true when query is non-empty, false when query is empty)."
     }
   }
 }`)
@@ -40,16 +44,17 @@ func (MCPToolSearchTool) Schema() json.RawMessage {
 
 func (MCPToolSearchTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
 	var in struct {
-		Query  string `json:"query"`
-		Server string `json:"server"`
-		Limit  int    `json:"limit"`
+		Query    string `json:"query"`
+		Server   string `json:"server"`
+		Limit    int    `json:"limit"`
+		Activate *bool  `json:"activate"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return ToolOutput{IsError: true, Title: "mcp_tool_search", Text: "invalid mcp_tool_search arguments: " + err.Error()}
 		}
 	}
-	if ec == nil || ec.SearchMCPTools == nil {
+	if ec == nil || (ec.SearchMCPToolsWithOptions == nil && ec.SearchMCPTools == nil) {
 		return ToolOutput{Title: "mcp_tool_search", Text: "No MCP servers are configured for this session."}
 	}
 	limit := in.Limit
@@ -59,7 +64,15 @@ func (MCPToolSearchTool) Execute(ctx context.Context, ec *ExecContext, raw json.
 	if limit > 20 {
 		limit = 20
 	}
-	res, err := ec.SearchMCPTools(ctx, strings.TrimSpace(in.Query), strings.TrimSpace(in.Server), limit)
+	var (
+		res string
+		err error
+	)
+	if ec.SearchMCPToolsWithOptions != nil {
+		res, err = ec.SearchMCPToolsWithOptions(ctx, strings.TrimSpace(in.Query), strings.TrimSpace(in.Server), limit, in.Activate)
+	} else {
+		res, err = ec.SearchMCPTools(ctx, strings.TrimSpace(in.Query), strings.TrimSpace(in.Server), limit)
+	}
 	if err != nil {
 		return ToolOutput{IsError: true, Title: "mcp_tool_search", Text: fmt.Sprintf("MCP tool search failed: %v", err)}
 	}

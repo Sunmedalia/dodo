@@ -30,13 +30,14 @@ func (p *OpenAIResponsesProvider) Capabilities() ProviderCapabilities {
 		SupportsPromptCache: true,
 		SupportsThinking:    true,
 		SupportsTools:       true,
-		SupportsAffinity:    isOfficialOpenAIEndpoint(p.baseURL),
+		SupportsAffinity:    supportsOpenAIPromptCache(p.baseURL),
 	}
 }
 
 func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
+	cfg := p.cfgSnapshot()
 	req = ApplyCachePolicy("openai-responses", req)
-	modelInfo := ResolveModelInfo(req.Model, p.cfgSnapshot())
+	modelInfo := ResolveModelInfo(req.Model, cfg)
 
 	maxOut := req.MaxOutputTokens
 	if maxOut <= 0 {
@@ -66,8 +67,15 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 	if len(req.Tools) > 0 {
 		payload["tools"] = encodeOpenAIResponsesTools(req.Tools)
 	}
-	if req.SessionAffinity != "" && isOfficialOpenAIEndpoint(p.baseURL) {
-		payload["prompt_cache_key"] = req.SessionAffinity
+	if supportsOpenAIPromptCache(p.baseURL) {
+		if req.SessionAffinity != "" {
+			payload["prompt_cache_key"] = req.SessionAffinity
+		}
+		if isOpenAI24hCacheModel(req.Model) {
+			if ret := resolveOpenAICacheRetention(req.CacheTTL, cfg.PromptCacheTTL); ret != "" {
+				payload["prompt_cache_retention"] = ret
+			}
+		}
 	}
 	effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
 	if effort != "" && effort != "off" && modelInfo.SupportsThinking {
@@ -138,6 +146,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 		}
 		switch header.Type {
 		case "response.output_text.delta":
+			touchStreamProgress(resp.Body)
 			var d struct {
 				Delta string `json:"delta"`
 			}
@@ -145,6 +154,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				onEvent(StreamEvent{Kind: EventTextDelta, Text: d.Delta})
 			}
 		case "response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta":
+			touchStreamProgress(resp.Body)
 			var d struct {
 				Delta string `json:"delta"`
 			}
@@ -152,6 +162,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				onEvent(StreamEvent{Kind: EventThinkingDelta, Text: d.Delta})
 			}
 		case "response.output_item.added":
+			touchStreamProgress(resp.Body)
 			var added struct {
 				Item struct {
 					ID     string `json:"id"`
@@ -178,6 +189,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				}
 			}
 		case "response.function_call_arguments.delta":
+			touchStreamProgress(resp.Body)
 			var d struct {
 				ItemID string `json:"item_id"`
 				Delta  string `json:"delta"`
@@ -196,6 +208,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				}
 			}
 		case "response.function_call_arguments.done":
+			touchStreamProgress(resp.Body)
 			var d struct {
 				ItemID    string `json:"item_id"`
 				Arguments string `json:"arguments"`
@@ -213,6 +226,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				}
 			}
 		case "response.output_item.done":
+			touchStreamProgress(resp.Body)
 			var d struct {
 				Item struct {
 					ID               string `json:"id"`
@@ -270,6 +284,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				}
 			}
 		case "response.completed", "response.incomplete":
+			touchStreamProgress(resp.Body)
 			sawTerminal = true
 			var comp struct {
 				Response struct {

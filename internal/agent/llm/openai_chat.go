@@ -32,7 +32,7 @@ func (p *OpenAIChatProvider) Capabilities() ProviderCapabilities {
 		SupportsPromptCache: true,
 		SupportsThinking:    true,
 		SupportsTools:       true,
-		SupportsAffinity:    isOfficialOpenAIEndpoint(p.baseURL),
+		SupportsAffinity:    supportsOpenAIPromptCache(p.baseURL),
 	}
 }
 
@@ -45,9 +45,67 @@ func isOfficialOpenAIEndpoint(baseURL string) bool {
 	return host == "api.openai.com" || strings.HasSuffix(host, ".openai.com")
 }
 
+func supportsOpenAIPromptCache(baseURL string) bool {
+	if isOfficialOpenAIEndpoint(baseURL) {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return strings.HasSuffix(host, ".openai.azure.com") || strings.HasSuffix(host, ".cognitiveservices.azure.com")
+}
+
+func isOpenAI24hCacheModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	for _, prefix := range []string{"gpt-4.1", "gpt-5.1", "gpt-5.2", "gpt-5.3", "gpt-5.4"} {
+		if strings.HasPrefix(m, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveOpenAICacheRetention(reqTTL, cfgTTL string) string {
+	ttl := strings.ToLower(strings.TrimSpace(reqTTL))
+	if ttl == "" {
+		ttl = strings.ToLower(strings.TrimSpace(cfgTTL))
+	}
+	if ttl == "24h" || ttl == "1h" {
+		return "24h"
+	}
+	return ""
+}
+
+func preserveReasoningHistory(lowerBase, lowerModel string) bool {
+	shortModel := lowerModel
+	if i := strings.LastIndex(shortModel, "/"); i >= 0 {
+		shortModel = shortModel[i+1:]
+	}
+	switch {
+	case strings.Contains(lowerBase, "deepseek") || strings.HasPrefix(shortModel, "deepseek"):
+		return true
+	case strings.Contains(lowerBase, "moonshot") || strings.HasPrefix(shortModel, "kimi"):
+		return true
+	case strings.Contains(lowerBase, "bigmodel") || strings.Contains(lowerBase, "zhipu") || strings.HasPrefix(shortModel, "glm-"):
+		return true
+	case strings.Contains(lowerBase, "dashscope") || strings.HasPrefix(shortModel, "qwen3") || strings.HasPrefix(shortModel, "qwq"):
+		return true
+	case strings.Contains(lowerBase, "minimax") || strings.HasPrefix(shortModel, "minimax"):
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
+	cfg := p.cfgSnapshot()
 	req = ApplyCachePolicy("openai-chat", req)
-	modelInfo := ResolveModelInfo(req.Model, p.cfgSnapshot())
+	modelInfo := ResolveModelInfo(req.Model, cfg)
 
 	maxOut := req.MaxOutputTokens
 	if maxOut <= 0 {
@@ -58,12 +116,17 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 	}
 
 	lowerModel := strings.ToLower(strings.TrimSpace(req.Model))
+	shortModel := lowerModel
+	if i := strings.LastIndex(shortModel, "/"); i >= 0 {
+		shortModel = shortModel[i+1:]
+	}
 	lowerBase := strings.ToLower(strings.TrimSpace(p.baseURL))
-	isDeepSeek := strings.Contains(lowerBase, "deepseek") || strings.HasPrefix(lowerModel, "deepseek")
+	isDeepSeek := strings.Contains(lowerBase, "deepseek") || (strings.HasPrefix(shortModel, "deepseek") && !strings.Contains(lowerBase, "openrouter"))
+	keepReasoning := preserveReasoningHistory(lowerBase, lowerModel)
 
 	payload := map[string]any{
 		"model":          req.Model,
-		"messages":       encodeOpenAIChatMessagesForProvider(req.SystemSections, req.Messages, isDeepSeek),
+		"messages":       encodeOpenAIChatMessagesForProvider(req.SystemSections, req.Messages, keepReasoning),
 		"stream":         true,
 		"stream_options": map[string]any{"include_usage": true},
 	}
@@ -80,8 +143,15 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 	if len(req.Tools) > 0 {
 		payload["tools"] = encodeOpenAIChatTools(req.Tools)
 	}
-	if req.SessionAffinity != "" && isOfficialOpenAIEndpoint(p.baseURL) {
-		payload["prompt_cache_key"] = req.SessionAffinity
+	if supportsOpenAIPromptCache(p.baseURL) {
+		if req.SessionAffinity != "" {
+			payload["prompt_cache_key"] = req.SessionAffinity
+		}
+		if isOpenAI24hCacheModel(req.Model) {
+			if ret := resolveOpenAICacheRetention(req.CacheTTL, cfg.PromptCacheTTL); ret != "" {
+				payload["prompt_cache_retention"] = ret
+			}
+		}
 	}
 	if effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort)); effort != "" && effort != "off" && modelInfo.SupportsThinking {
 		switch {
@@ -187,6 +257,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 	err = scanSSE(ctx, resp.Body, func(ev sseEvent) error {
 		data := strings.TrimSpace(ev.Data)
 		if data == "[DONE]" {
+			touchStreamProgress(resp.Body)
 			sawTerminal = true
 			return nil
 		}
@@ -232,6 +303,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 			return classifyProviderError(p.id, 0, chunk.Error.Code, chunk.Error.Message, 0, p.secrets()...)
 		}
 		if chunk.Usage != nil {
+			touchStreamProgress(resp.Body)
 			cached := 0
 			if chunk.Usage.PromptTokensDetails != nil {
 				cached = chunk.Usage.PromptTokensDetails.CachedTokens
@@ -245,14 +317,18 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		}
 		for _, ch := range chunk.Choices {
 			if rc := ch.Delta.ReasoningContent; rc != "" {
+				touchStreamProgress(resp.Body)
 				emitThinking(rc)
 			} else if r := ch.Delta.Reasoning; r != "" {
+				touchStreamProgress(resp.Body)
 				emitThinking(r)
 			}
 			if ch.Delta.Content != "" {
+				touchStreamProgress(resp.Body)
 				emitText(ch.Delta.Content)
 			}
 			for _, tc := range ch.Delta.ToolCalls {
+				touchStreamProgress(resp.Body)
 				flushThinking()
 				pt := toolMap[tc.Index]
 				if pt == nil {
@@ -291,6 +367,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 				}
 			}
 			if ch.FinishReason != "" {
+				touchStreamProgress(resp.Body)
 				sawTerminal = true
 				stopReason = normalizeOpenAIStopReason(ch.FinishReason)
 			}

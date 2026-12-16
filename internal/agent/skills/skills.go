@@ -447,7 +447,7 @@ func LoadBody(ctx context.Context, backend workspace.Backend, s Skill) (LoadedSk
 	}
 	truncated := len(raw) > maxSkillBodyBytes
 	if truncated {
-		raw = raw[:maxSkillBodyBytes]
+		raw = safeUTF8Prefix(raw, maxSkillBodyBytes)
 	}
 	_, body := ParseSkillMarkdown(raw)
 	body = strings.TrimSpace(body)
@@ -769,11 +769,22 @@ func firstSummaryLine(body string) string {
 			continue
 		}
 		if len(t) > 160 {
-			return t[:160] + "…"
+			return safeUTF8Prefix(t, 160) + "…"
 		}
 		return t
 	}
 	return ""
+}
+
+func safeUTF8Prefix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut]
 }
 
 // NormalizeSlug turns a skill folder or frontmatter name into a safe lowercase slug.

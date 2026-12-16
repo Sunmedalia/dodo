@@ -87,7 +87,7 @@ type LLMProviderConfig struct {
 	UseSSHNetwork     bool              `json:"useSSHNetwork,omitempty"`
 	AllowInsecureHTTP bool              `json:"allowInsecureHTTP,omitempty"`
 	TimeoutSec        int               `json:"timeoutSec,omitempty"`
-	PromptCacheTTL    string            `json:"promptCacheTTL,omitempty"` // "" | "5m" | "1h" | "auto"
+	PromptCacheTTL    string            `json:"promptCacheTTL,omitempty"` // "" | "5m" | "1h" | "24h" | "auto"
 	Disabled          bool              `json:"disabled,omitempty"`
 }
 
@@ -292,7 +292,7 @@ type NativeAgentConfig struct {
 	CompactionProvider       string                       `json:"compactionProvider,omitempty"`
 	CompactionModel          string                       `json:"compactionModel,omitempty"`
 	FallbackModels           []FallbackTarget             `json:"fallbackModels,omitempty"`
-	PromptCacheTTL           string                       `json:"promptCacheTTL,omitempty"`     // "" | "5m" | "1h" | "auto"
+	PromptCacheTTL           string                       `json:"promptCacheTTL,omitempty"`     // "" | "5m" | "1h" | "24h" | "auto"
 	MCPDeferredLoading       string                       `json:"mcpDeferredLoading,omitempty"` // "" | "auto" | "always" | "never"
 	DefaultMode              string                       `json:"defaultMode,omitempty"`        // "auto" | "plan" | "bypass" | "ask" (legacy "code" -> "auto", "review" -> "ask")
 	ReasoningEffort          string                       `json:"reasoningEffort,omitempty"`
@@ -428,22 +428,25 @@ func NormalizePromptCacheTTL(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
 		return "", true
-	case "5m", "1h", "auto":
+	case "5m", "1h", "24h", "auto":
 		return strings.ToLower(strings.TrimSpace(raw)), true
 	default:
 		return "", false
 	}
 }
 
-// EffectivePromptCacheTTL resolves the concrete Anthropic cache TTL ("5m" or "1h")
+// EffectivePromptCacheTTL resolves the concrete cache TTL ("5m", "1h", or "24h")
 // honoring provider-level overrides first, then global nativeAgent.promptCacheTTL.
 // "auto" selects "1h" when PermissionTimeoutSec exceeds the 5-minute TTL (300s).
+// Providers adapt extended TTLs to their wire format (Anthropic: 1h, OpenAI: 24h).
 func (n NativeAgentConfig) EffectivePromptCacheTTL(providerCfg LLMProviderConfig) string {
 	raw := strings.ToLower(strings.TrimSpace(providerCfg.PromptCacheTTL))
 	if raw == "" {
 		raw = strings.ToLower(strings.TrimSpace(n.PromptCacheTTL))
 	}
 	switch raw {
+	case "24h":
+		return "24h"
 	case "1h":
 		return "1h"
 	case "auto":

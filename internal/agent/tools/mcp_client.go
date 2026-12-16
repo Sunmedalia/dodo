@@ -22,7 +22,10 @@ import (
 	"dodo/internal/toolpath"
 )
 
-const maxMCPStderrBytes = 32 * 1024
+const (
+	maxMCPStderrBytes = 32 * 1024
+	maxMCPLineBytes   = 8 * 1024 * 1024 // 8 MiB max stdio JSON-RPC line (matches HTTP limit)
+)
 
 // MCPServerInfo identifies a connected MCP server from its initialize result.
 type MCPServerInfo struct {
@@ -103,9 +106,12 @@ type MCPClient struct {
 	capabilities    MCPServerCapabilities
 
 	// stdio: one long-lived reader goroutine routes responses by JSON-RPC id.
-	pendingMu sync.Mutex
-	pending   map[int64]chan json.RawMessage
-	readErr   error
+	pendingMu       sync.Mutex
+	pending         map[int64]chan json.RawMessage
+	readErr         error
+	onDisconnectMu  sync.Mutex
+	onDisconnect    func(error)
+	disconnectFired atomic.Bool
 
 	// stdio bounded stderr ring buffer for UI diagnostics.
 	stderrMu  sync.Mutex
@@ -599,7 +605,12 @@ func (c *MCPClient) GetPrompt(ctx context.Context, name string, args map[string]
 func (c *MCPClient) CallTool(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
 	var parsedArgs any = map[string]any{}
 	if len(bytes.TrimSpace(args)) > 0 {
-		_ = json.Unmarshal(args, &parsedArgs)
+		if err := json.Unmarshal(args, &parsedArgs); err != nil {
+			return "", true, fmt.Errorf("invalid tool arguments JSON: %w", err)
+		}
+		if parsedArgs == nil {
+			parsedArgs = map[string]any{}
+		}
 	}
 	raw, err := c.callWithTimeout(ctx, "tools/call", map[string]any{
 		"name":      name,
@@ -610,10 +621,16 @@ func (c *MCPClient) CallTool(ctx context.Context, name string, args json.RawMess
 	}
 	var res struct {
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Resource *struct {
+				URI      string `json:"uri"`
+				MimeType string `json:"mimeType"`
+				Text     string `json:"text"`
+			} `json:"resource"`
 		} `json:"content"`
-		IsError bool `json:"isError"`
+		StructuredContent json.RawMessage `json:"structuredContent"`
+		IsError           bool            `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return string(raw), false, nil
@@ -622,8 +639,25 @@ func (c *MCPClient) CallTool(ctx context.Context, name string, args json.RawMess
 	for _, item := range res.Content {
 		if item.Text != "" {
 			parts = append(parts, item.Text)
+		} else if item.Type == "resource" && item.Resource != nil && item.Resource.Text != "" {
+			if item.Resource.URI != "" {
+				parts = append(parts, fmt.Sprintf("[Resource %s]\n%s", item.Resource.URI, item.Resource.Text))
+			} else {
+				parts = append(parts, item.Resource.Text)
+			}
 		} else if item.Type != "" && item.Type != "text" {
 			parts = append(parts, fmt.Sprintf("[%s content omitted]", item.Type))
+		}
+	}
+	if sc := bytes.TrimSpace(res.StructuredContent); len(sc) > 0 && !bytes.Equal(sc, []byte("null")) {
+		scStr := string(sc)
+		if len(parts) == 0 {
+			parts = append(parts, scStr)
+		} else {
+			joined := strings.Join(parts, "\n")
+			if !strings.Contains(joined, scStr) {
+				parts = append(parts, "[structuredContent]\n"+scStr)
+			}
 		}
 	}
 	return strings.Join(parts, "\n"), res.IsError, nil
@@ -672,26 +706,92 @@ func (c *MCPClient) callWithTimeout(ctx context.Context, method string, params a
 	return c.call(ctx, method, params)
 }
 
+// SetOnDisconnect registers a callback invoked once when an unexpected stdio
+// disconnect (server crash / EOF / line overflow) terminates readLoop.
+func (c *MCPClient) SetOnDisconnect(fn func(error)) {
+	if c == nil {
+		return
+	}
+	c.onDisconnectMu.Lock()
+	c.onDisconnect = fn
+	c.onDisconnectMu.Unlock()
+
+	c.pendingMu.Lock()
+	alreadyErr := c.readErr
+	c.pendingMu.Unlock()
+	if alreadyErr != nil && !c.closed.Load() {
+		c.fireDisconnect(alreadyErr)
+	}
+}
+
+func (c *MCPClient) fireDisconnect(err error) {
+	if c.closed.Load() || !c.disconnectFired.CompareAndSwap(false, true) {
+		return
+	}
+	c.onDisconnectMu.Lock()
+	fn := c.onDisconnect
+	c.onDisconnectMu.Unlock()
+	if fn != nil {
+		go fn(err)
+	}
+}
+
+func readBoundedMCPLine(br *bufio.Reader, limit int) ([]byte, error) {
+	var buf bytes.Buffer
+	for {
+		frag, isPrefix, err := br.ReadLine()
+		if len(frag) > 0 {
+			if buf.Len()+len(frag) > limit {
+				return nil, fmt.Errorf("mcp stdio line exceeds %d byte limit", limit)
+			}
+			buf.Write(frag)
+		}
+		if err != nil {
+			return buf.Bytes(), err
+		}
+		if !isPrefix {
+			return buf.Bytes(), nil
+		}
+	}
+}
+
 // readLoop is the only reader of the stdio pipe; it delivers each response to
-// the waiter registered for its id and drops notifications / stale responses
-// (e.g. replies to requests whose caller already timed out).
+// the waiter registered for its id, answers server-initiated JSON-RPC requests
+// (such as ping), and notifies onDisconnect if the server exits unexpectedly.
 func (c *MCPClient) readLoop() {
 	for {
-		line, err := c.stdout.ReadBytes('\n')
+		line, err := readBoundedMCPLine(c.stdout, maxMCPLineBytes)
 		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
 			var env struct {
 				ID     *json.RawMessage `json:"id"`
 				Method string           `json:"method"`
 			}
-			if json.Unmarshal(trimmed, &env) == nil && env.ID != nil && env.Method == "" {
-				var id int64
-				if json.Unmarshal(*env.ID, &id) == nil {
-					c.pendingMu.Lock()
-					ch := c.pending[id]
-					delete(c.pending, id)
-					c.pendingMu.Unlock()
-					if ch != nil {
-						ch <- append(json.RawMessage(nil), trimmed...)
+			if json.Unmarshal(trimmed, &env) == nil && env.ID != nil {
+				if env.Method == "" {
+					var id int64
+					if json.Unmarshal(*env.ID, &id) == nil {
+						c.pendingMu.Lock()
+						ch := c.pending[id]
+						delete(c.pending, id)
+						c.pendingMu.Unlock()
+						if ch != nil {
+							ch <- append(json.RawMessage(nil), trimmed...)
+						}
+					}
+				} else {
+					// Answer server-initiated JSON-RPC requests so compliant MCP servers do not block.
+					var reply map[string]any
+					if env.Method == "ping" {
+						reply = map[string]any{"jsonrpc": "2.0", "id": *env.ID, "result": map[string]any{}}
+					} else {
+						reply = map[string]any{
+							"jsonrpc": "2.0",
+							"id":      *env.ID,
+							"error":   map[string]any{"code": -32601, "message": fmt.Sprintf("method %q not supported by client", env.Method)},
+						}
+					}
+					if rawReply, merr := json.Marshal(reply); merr == nil {
+						_ = c.writeLine(rawReply)
 					}
 				}
 			}
@@ -704,6 +804,7 @@ func (c *MCPClient) readLoop() {
 				delete(c.pending, id)
 			}
 			c.pendingMu.Unlock()
+			c.fireDisconnect(err)
 			return
 		}
 	}
@@ -936,8 +1037,9 @@ func unwrapJSONRPCResult(raw []byte) (json.RawMessage, error) {
 
 // MCPToolAdapter wraps one remote MCP tool as a standard Dodo Harness Tool.
 type MCPToolAdapter struct {
-	Client *MCPClient
-	Desc   MCPToolDescriptor
+	Client    *MCPClient
+	Desc      MCPToolDescriptor
+	Reconnect func(ctx context.Context, serverID string) (*MCPClient, error)
 }
 
 func (a MCPToolAdapter) Name() string {
@@ -1019,6 +1121,19 @@ func (a MCPToolAdapter) Execute(ctx context.Context, ec *ExecContext, raw json.R
 		}
 	}
 	text, isErr, err := a.Client.CallTool(ctx, a.Desc.Name, raw)
+	if err != nil && a.Reconnect != nil && strings.Contains(strings.ToLower(err.Error()), "connection closed") {
+		if fresh, rerr := a.Reconnect(ctx, a.Desc.ServerID); rerr == nil && fresh != nil {
+			if a.Desc.ReadOnlyHint {
+				text, isErr, err = fresh.CallTool(ctx, a.Desc.Name, raw)
+			} else {
+				return ToolOutput{
+					IsError: true,
+					Title:   a.Name() + " (reconnected)",
+					Text:    fmt.Sprintf("MCP server %q disconnected and has been reconnected. Retry the call if it is safe to re-run.", a.Desc.ServerID),
+				}
+			}
+		}
+	}
 	if err != nil {
 		return ToolOutput{IsError: true, Title: a.Name(), Text: fmt.Sprintf("MCP call failed: %v", err)}
 	}

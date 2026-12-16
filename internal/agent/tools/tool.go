@@ -65,15 +65,16 @@ type ExecContext struct {
 	SandboxCommands          bool
 	AllowSubagent            bool
 
-	OnStreamTail      func(tail string)
-	OnPlanUpdate      func(entries []acp.PlanEntry)
-	RecordWritten     func(string, agent.DiskText, [32]byte) error
-	RecordBeforeWrite func(absPath string, prev agent.DiskText) error
-	SpawnSubagent     func(ctx context.Context, req SubagentRequest) (string, error)
-	LoadSkill         func(ctx context.Context, name string) (string, error)
-	ReadMCPResource   func(ctx context.Context, serverID, uri string) (string, string, error)
-	SearchMCPTools    func(ctx context.Context, query, server string, limit int) (string, error)
-	InboxHandler      func(ctx context.Context, req InboxRequest) (string, error)
+	OnStreamTail              func(tail string)
+	OnPlanUpdate              func(entries []acp.PlanEntry)
+	RecordWritten             func(string, agent.DiskText, [32]byte) error
+	RecordBeforeWrite         func(absPath string, prev agent.DiskText) error
+	SpawnSubagent             func(ctx context.Context, req SubagentRequest) (string, error)
+	LoadSkill                 func(ctx context.Context, name string) (string, error)
+	ReadMCPResource           func(ctx context.Context, serverID, uri string) (string, string, error)
+	SearchMCPTools            func(ctx context.Context, query, server string, limit int) (string, error)
+	SearchMCPToolsWithOptions func(ctx context.Context, query, server string, limit int, activate *bool) (string, error)
+	InboxHandler              func(ctx context.Context, req InboxRequest) (string, error)
 }
 
 // Tool defines one callable ACI primitive in the Native Agent harness.
@@ -185,6 +186,26 @@ func (r *Registry) ActivateDeferred(name string) bool {
 	return true
 }
 
+// DeferIfPresent hides an already-registered built-in tool from StableSpecs
+// until ActivateDeferred(name) is called (no-op if already explicitly activated).
+func (r *Registry) DeferIfPresent(name string) {
+	if name == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.byID[name]; !ok {
+		return
+	}
+	if r.activated[name] {
+		return
+	}
+	if r.deferred == nil {
+		r.deferred = make(map[string]bool)
+	}
+	r.deferred[name] = true
+}
+
 // IsDeferred reports whether name is registered but currently hidden from StableSpecs.
 func (r *Registry) IsDeferred(name string) bool {
 	r.mu.RLock()
@@ -203,9 +224,16 @@ func (r *Registry) Unregister(name string) {
 	}
 	delete(r.byID, name)
 	delete(r.deferred, name)
+	delete(r.activated, name)
 	for i, n := range r.order {
 		if n == name {
 			r.order = append(r.order[:i], r.order[i+1:]...)
+			break
+		}
+	}
+	for i, n := range r.activeOrder {
+		if n == name {
+			r.activeOrder = append(r.activeOrder[:i], r.activeOrder[i+1:]...)
 			break
 		}
 	}
@@ -219,18 +247,30 @@ func (r *Registry) UnregisterWhere(pred func(Tool) bool) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	removed := 0
+	removedNames := map[string]bool{}
 	kept := r.order[:0]
 	for _, name := range r.order {
 		t := r.byID[name]
 		if t != nil && pred(t) {
 			delete(r.byID, name)
 			delete(r.deferred, name)
+			delete(r.activated, name)
+			removedNames[name] = true
 			removed++
 			continue
 		}
 		kept = append(kept, name)
 	}
 	r.order = kept
+	if len(removedNames) > 0 && len(r.activeOrder) > 0 {
+		keptActive := r.activeOrder[:0]
+		for _, name := range r.activeOrder {
+			if !removedNames[name] {
+				keptActive = append(keptActive, name)
+			}
+		}
+		r.activeOrder = keptActive
+	}
 	return removed
 }
 
@@ -309,6 +349,9 @@ func (r *Registry) SpecsForMode(mode string, allowSubagent bool) []llm.ToolSpec 
 	builtins := make([]llm.ToolSpec, 0, len(r.order))
 	var mcpSpecs []llm.ToolSpec
 	for _, name := range r.order {
+		if r.deferred[name] {
+			continue
+		}
 		t := r.byID[name]
 		if !AllowedInMode(t, mode, allowSubagent) {
 			continue
