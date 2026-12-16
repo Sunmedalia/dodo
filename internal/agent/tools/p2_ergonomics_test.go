@@ -324,3 +324,25 @@ func TestBashErgonomicsAndBackgroundProcessTools(t *testing.T) {
 		t.Fatalf("expected stopped process running=false, got metadata=%+v", stopOut.Metadata)
 	}
 }
+
+func TestEditFallbackPreservesTabularDataAndDeletion(t *testing.T) {
+	for _, old := range []string{"12\tready", "123456\tready", "     2\tready"} {
+		for _, all := range []bool{false, true} {
+			if m := resolveEditMatch("3\tready\n", old, "12\tdone", all); m.matched {
+				t.Errorf("unexpected rewrite of different row with %q: %+v", old, m)
+			}
+		}
+	}
+	if m := resolveEditMatch("one  \ntwo\n", "one\n", "", false); !m.matched || m.newActual != "" || m.endByte != 6 {
+		t.Errorf("deletion left a blank line: %+v", m)
+	}
+	if m := resolveEditMatch("one  \ntwo\n", "one\n", "prefix ", false); !m.matched || m.newActual != "prefix " {
+		t.Errorf("replacement gained an unwanted newline: %+v", m)
+	}
+}
+
+func TestEditReindentRejectsOversizedExpansion(t *testing.T) {
+	if _, ok := reindentReplacement(strings.Repeat("x\n", 2048), "", strings.Repeat(" ", 4096)); ok {
+		t.Fatal("reindented replacement exceeds file limit")
+	}
+}

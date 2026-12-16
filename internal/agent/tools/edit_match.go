@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"dodo/internal/acp"
 )
 
 type editMatchResult struct {
@@ -74,46 +76,40 @@ func resolveEditMatch(text, oldS, newS string, replaceAll bool) editMatchResult 
 		}
 	}
 
-	// Strategy 2: detect and strip pasted Read line-number prefixes ("   123\t").
-	workOld, workNew := oldS, newS
-	strippedPrefix := false
-	if stripped, ok := stripReadLineNumberPrefixes(oldS); ok && stripped != "" {
-		candNew := newS
-		if sn, okNew := stripReadLineNumberPrefixes(newS); okNew {
-			candNew = sn
-		}
-		if stripped != candNew {
-			if count := strings.Count(text, stripped); count > 0 {
-				if count == 1 || replaceAll {
-					return editMatchResult{
-						matched:   true,
-						exact:     true,
-						oldActual: stripped,
-						newActual: candNew,
-						count:     count,
-						note:      "stripped pasted Read line-number prefixes",
-					}
-				}
-				return editMatchResult{
-					ambiguousCount: count,
-					ambiguousLines: matchLines(text, stripped, 8),
-				}
-			}
-			workOld, workNew = stripped, candNew
-			strippedPrefix = true
-		}
-	}
-
-	// Fuzzy line-based fallbacks are strictly disabled for replace_all to avoid
-	// unintended broad mutations.
+	// Never broaden replace_all to a substring recovered from numbered lines.
 	if replaceAll {
 		return editMatchResult{}
 	}
 
-	trailingNL := strings.HasSuffix(workOld, "\n")
-	trimmedOld := workOld
+	// A numeric TSV column is not evidence of a Read prefix. Only strip
+	// prefixes when the supplied rows match Read output at those line numbers.
+	if stripped, ok := stripReadLineNumberPrefixes(oldS); ok && stripped != "" {
+		first, _, _ := strings.Cut(oldS, "\t")
+		line, err := strconv.Atoi(strings.TrimSpace(first))
+		pos := strings.Index(text, stripped)
+		if err == nil && pos >= 0 && (pos == 0 || text[pos-1] == '\n') &&
+			strings.Count(text[:pos], "\n")+1 == line && strings.Count(text, stripped) == 1 {
+			rows := strings.Count(strings.TrimSuffix(oldS, "\n"), "\n") + 1
+			rendered := renderLines(text, line, rows, false)
+			if strings.TrimSuffix(rendered, "\n") == strings.TrimSuffix(oldS, "\n") {
+				if sn, ok := stripReadLineNumberPrefixes(newS); ok {
+					newFirst, _, _ := strings.Cut(newS, "\t")
+					if newFirst == first {
+						newS = sn
+					}
+				}
+				return editMatchResult{
+					matched: true, exact: true, oldActual: stripped, newActual: newS, count: 1,
+					note: "stripped pasted Read line-number prefixes",
+				}
+			}
+		}
+	}
+
+	trailingNL := strings.HasSuffix(oldS, "\n")
+	trimmedOld := oldS
 	if trailingNL {
-		trimmedOld = strings.TrimSuffix(workOld, "\n")
+		trimmedOld = strings.TrimSuffix(oldS, "\n")
 	}
 	oldLines := strings.Split(trimmedOld, "\n")
 	fileLines := splitLineSpans(text)
@@ -129,16 +125,6 @@ func resolveEditMatch(text, oldS, newS string, replaceAll bool) editMatchResult 
 		}
 		return segStart, segEnd
 	}
-	adjustNew := func(candNew string, segEnd int) string {
-		if trailingNL && !strings.HasSuffix(candNew, "\n") && segEnd <= len(text) && segEnd > 0 && text[segEnd-1] == '\n' {
-			return candNew + "\n"
-		}
-		if !trailingNL && strings.HasSuffix(candNew, "\n") && (segEnd == len(text) || text[segEnd] == '\n') {
-			return candNew
-		}
-		return candNew
-	}
-
 	// Strategy 3: unique match ignoring trailing horizontal whitespace.
 	var wsMatches []int
 	for w := 0; w <= len(fileLines)-len(oldLines); w++ {
@@ -158,18 +144,14 @@ func resolveEditMatch(text, oldS, newS string, replaceAll bool) editMatchResult 
 	}
 	if len(wsMatches) == 1 {
 		segStart, segEnd := buildSpan(wsMatches[0])
-		note := "matched ignoring trailing whitespace"
-		if strippedPrefix {
-			note = "stripped pasted Read line-number prefixes and matched ignoring trailing whitespace"
-		}
 		return editMatchResult{
 			matched:   true,
 			exact:     false,
-			newActual: adjustNew(workNew, segEnd),
+			newActual: newS,
 			startByte: segStart,
 			endByte:   segEnd,
 			count:     1,
-			note:      note,
+			note:      "matched ignoring trailing whitespace",
 		}
 	}
 	if len(wsMatches) > 1 {
@@ -196,8 +178,18 @@ func resolveEditMatch(text, oldS, newS string, replaceAll bool) editMatchResult 
 		win        int
 		fileIndent string
 	}
+	// A uniform indentation change preserves the first non-blank line's body.
+	// Reject unrelated windows before constructing and scanning their full contents.
+	anchor := 0
+	for oldRel[anchor] == "" {
+		anchor++
+	}
+	anchorText := strings.TrimLeft(oldRel[anchor], " \t")
+	windowBodies := make([]string, len(oldLines))
 	for w := 0; w <= len(fileLines)-len(oldLines); w++ {
-		windowBodies := make([]string, len(oldLines))
+		if strings.Trim(fileLines[w+anchor].body, " \t") != anchorText {
+			continue
+		}
 		for k := range oldLines {
 			windowBodies[k] = fileLines[w+k].body
 		}
@@ -236,21 +228,17 @@ func resolveEditMatch(text, oldS, newS string, replaceAll bool) editMatchResult 
 	}
 	if len(indentMatches) == 1 {
 		m := indentMatches[0]
-		reindented, ok := reindentReplacement(workNew, oldIndent, m.fileIndent)
+		reindented, ok := reindentReplacement(newS, oldIndent, m.fileIndent)
 		if ok {
 			segStart, segEnd := buildSpan(m.win)
-			note := "matched with uniform indentation adjustment"
-			if strippedPrefix {
-				note = "stripped pasted Read line-number prefixes and matched with uniform indentation adjustment"
-			}
 			return editMatchResult{
 				matched:   true,
 				exact:     false,
-				newActual: adjustNew(reindented, segEnd),
+				newActual: reindented,
 				startByte: segStart,
 				endByte:   segEnd,
 				count:     1,
-				note:      note,
+				note:      "matched with uniform indentation adjustment",
 			}
 		}
 	}
@@ -316,6 +304,10 @@ func cutReadLinePrefix(line string) (string, bool) {
 	if i == digitStart || i >= len(line) || line[i] != '\t' {
 		return "", false
 	}
+	// Read right-aligns a positive decimal number in a six-character field.
+	if i != max(6, i-digitStart) || line[digitStart] == '0' {
+		return "", false
+	}
 	return line[i+1:], true
 }
 
@@ -356,31 +348,36 @@ func commonLeadingIndent(lines []string) (string, bool) {
 // fileIndent. Returns false if any non-empty line in newS is outdented below
 // oldIndent so we never corrupt indentation.
 func reindentReplacement(newS, oldIndent, fileIndent string) (string, bool) {
+	if len(newS) > acp.MaxWriteFileBytes {
+		return "", false
+	}
 	if oldIndent == fileIndent {
 		return newS, true
 	}
-	trailingNL := strings.HasSuffix(newS, "\n")
-	body := newS
-	if trailingNL {
-		body = strings.TrimSuffix(newS, "\n")
-	}
-	lines := strings.Split(body, "\n")
-	out := make([]string, len(lines))
-	for i, l := range lines {
-		if strings.TrimSpace(l) == "" {
-			out[i] = l
+	// Account for expansion before allocating any indented copies.
+	size := len(newS)
+	for line := range strings.SplitSeq(newS, "\n") {
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if oldIndent != "" && !strings.HasPrefix(l, oldIndent) {
+		if !strings.HasPrefix(line, oldIndent) {
 			return "", false
 		}
-		out[i] = fileIndent + strings.TrimPrefix(l, oldIndent)
+		size += len(fileIndent) - len(oldIndent)
+		if size > acp.MaxWriteFileBytes {
+			return "", false
+		}
 	}
-	res := strings.Join(out, "\n")
-	if trailingNL {
-		res += "\n"
+	var out strings.Builder
+	out.Grow(size)
+	for line := range strings.SplitAfterSeq(newS, "\n") {
+		if strings.TrimSpace(line) != "" {
+			out.WriteString(fileIndent)
+			line = strings.TrimPrefix(line, oldIndent)
+		}
+		out.WriteString(line)
 	}
-	return res, true
+	return out.String(), true
 }
 
 func formatWindowLines(wins []int) string {
