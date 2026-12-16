@@ -97,6 +97,8 @@ func TestClickBlockTitleDoesNotJumpViewport(t *testing.T) {
 }
 
 func TestMarkdownInlineCodePreservesHeadingStyleAndCodeAliases(t *testing.T) {
+	// In monochrome the bold heading and inline code share a style and can coalesce.
+	t.Setenv("NO_COLOR", "")
 	app, _, _, _ := newTestApp(t, 100, 30)
 	rows := app.renderSimpleMarkdown("## Title with `code`\n```python\n# comment\ndef foo():\n    return 1\n```", 80)
 	if len(rows) < 4 {
