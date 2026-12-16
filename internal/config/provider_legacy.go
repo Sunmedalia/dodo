@@ -33,7 +33,7 @@ func decodeLegacyEndpoint(id string, p LLMProviderConfig, raw json.RawMessage, l
 	if err := json.Unmarshal(raw, &old); err != nil {
 		return p
 	}
-	legacy := old.Preset != "" || p.DefaultModel != "" || (p.Kind == "" && p.Models == nil)
+	legacy := old.Preset != "" || p.DefaultModel != "" || strings.TrimSpace(p.Kind) == ""
 	for _, m := range legacyModels {
 		if strings.TrimSpace(m.Provider) == id {
 			legacy = true
@@ -99,4 +99,22 @@ func validateLegacyModels(na *NativeAgentConfig) error {
 		seenModels[mk] = true
 	}
 	return nil
+}
+
+// Older files could select a model solely through the global default pair.
+// Only infer membership on file input, never after an edit or a CLI override.
+func (n *NativeAgentConfig) importLegacyDefault() {
+	id, model := strings.TrimSpace(n.DefaultProvider), strings.TrimSpace(n.DefaultModel)
+	p, ok := n.Providers[id]
+	if !ok || model == "" {
+		return
+	}
+	if p.DefaultModel == "" && (p.Models != nil || len(n.ModelsForProvider(id)) > 0) {
+		return
+	}
+	if _, found := n.FindModel(id, model); found {
+		return
+	}
+	p.Models = append(p.Models, ModelConfig{ID: model})
+	n.Providers[id] = p
 }

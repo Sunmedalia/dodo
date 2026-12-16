@@ -599,11 +599,6 @@ func (n NativeAgentConfig) FindModel(providerID, modelID string) (ModelConfig, b
 func (n *NativeAgentConfig) migrateModels() {
 	for id, p := range n.Providers {
 		models := n.ModelsForProvider(id)
-		if p.DefaultModel != "" && n.DefaultProvider == id && strings.TrimSpace(n.DefaultModel) != "" {
-			if _, ok := n.FindModel(id, n.DefaultModel); !ok {
-				models = append(models, ModelConfig{ID: strings.TrimSpace(n.DefaultModel)})
-			}
-		}
 		for i := range models {
 			models[i].Provider = ""
 		}
@@ -623,7 +618,24 @@ func (n *NativeAgentConfig) migrateModels() {
 }
 
 func (n *NativeAgentConfig) repairSelection() {
-	n.DefaultProvider, _, n.DefaultModel = ResolveActiveNativeProvider(*n, nil)
+	previous := n.DefaultProvider
+	pid, p, model := ResolveActiveNativeProvider(*n, nil)
+	n.DefaultProvider, n.DefaultModel = pid, model
+	if pid == "" || pid == previous || ProviderIsLocal(p) {
+		return
+	}
+	if key, _ := ResolveProviderAPIKey(pid, p, nil); key != "" {
+		return
+	}
+
+	// With multiple remote alternatives, defer the choice until the secret
+	// store is available instead of persisting the alphabetically first ID.
+	for id, other := range n.Providers {
+		if id != pid && !other.Disabled && n.DefaultModelForProvider(id) != "" {
+			n.DefaultProvider, n.DefaultModel = "", ""
+			return
+		}
+	}
 }
 
 func (n *NativeAgentConfig) UpsertModel(m ModelConfig) {
@@ -1698,6 +1710,7 @@ func UpdateNativeAgentConfig(configPath string, mutate func(na *NativeAgentConfi
 		for id, p := range na.Providers {
 			na.Providers[id] = decodeLegacyEndpoint(id, p, legacy.Providers[id], na.Models)
 		}
+		na.importLegacyDefault()
 		if err := ValidateNativeAgent(na); err != nil {
 			return err
 		}

@@ -364,3 +364,97 @@ func TestNestedModelRejectsEmptyIDBeforeMigration(t *testing.T) {
 		t.Fatalf("expected model ID error, got %v", err)
 	}
 }
+
+func TestLegacyProviderSelectionAfterSave(t *testing.T) {
+	for _, tc := range []struct{ name, raw, provider string }{
+		{"default pair", `{"defaultProvider":"old","defaultModel":"m","providers":{"old":{"kind":"openai-chat","baseURL":"https://example.com/v1"}}}`, "old"},
+		{"implicit protocol", `{"providers":{"openai":{"models":[{"id":"m"}]}}}`, "openai"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(`{"nativeAgent":`+tc.raw+`}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, save := range []bool{false, true} {
+				if save {
+					if err := UpdateNativeAgentConfig(path, func(n *NativeAgentConfig) error { n.DefaultMode = "plan"; return nil }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cfg, err := Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, p, m := ResolveActiveNativeProvider(cfg.NativeAgent, nil)
+				if id != tc.provider || m != "m" || len(p.Models) != 1 || p.Kind == "" || p.BaseURL == "" {
+					t.Fatalf("after save=%v: %s/%s %+v", save, id, m, p)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectModelOrderAndPrecedence(t *testing.T) {
+	for _, tc := range []struct{ name, global, project, first string }{
+		{"append nested", `{"providers":{"a":{"kind":"openai-chat","baseURL":"https://example.com/v1","models":[{"id":"first"}]}}}`, `{"providers":{"a":{"models":[{"id":"second"}]}}}`, "first"},
+		{"append legacy", `{"providers":{"a":{"kind":"openai-chat","baseURL":"https://example.com/v1","models":[{"id":"first"}]}}}`, `{"models":[{"provider":"a","id":"second"}]}`, "first"},
+		{"disable inherited", `{"models":[{"provider":"a","id":"m"}]}`, `{"providers":{"a":{"kind":"openai-chat","baseURL":"https://example.com/v1","models":[{"id":"M","disabled":true}]}}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			path := filepath.Join(d, "config.json")
+			w := filepath.Join(d, "repo")
+			if err := os.MkdirAll(filepath.Join(w, ".dodo"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			global := `{"trustedFolders":["` + filepath.ToSlash(w) + `"],"nativeAgent":` + tc.global + `}`
+			if err := os.WriteFile(path, []byte(global), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(w, ".dodo", "config.json"), []byte(`{"nativeAgent":`+tc.project+`}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadWithOptions(LoadOptions{GlobalPath: path, WorkspaceRoot: w, SkipEnvLayer: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, m := ResolveActiveNativeProvider(cfg.NativeAgent, nil)
+			models := cfg.NativeAgent.ModelsForProvider("a")
+			if m != tc.first {
+				t.Fatalf("selected %q, want %q: %+v", m, tc.first, models)
+			}
+			if tc.first == "" {
+				if len(models) != 1 || !models[0].Disabled {
+					t.Fatalf("lost project override: %+v", models)
+				}
+			} else if len(models) != 2 || models[1].ID != "second" {
+				t.Fatalf("lost appended model: %+v", models)
+			}
+		})
+	}
+}
+
+func TestSelectionRepairUsesSavedCredentials(t *testing.T) {
+	for _, op := range []string{"delete provider", "disable provider", "delete model", "disable model"} {
+		t.Run(op, func(t *testing.T) {
+			n := NativeAgentConfig{Providers: map[string]LLMProviderConfig{"a": {}, "b": {}, "c": {}}}
+			for _, id := range []string{"a", "b", "c"} {
+				n.UpsertModel(ModelConfig{ID: id, Provider: id})
+			}
+			switch op {
+			case "delete provider":
+				n.RemoveProviderCascade("a")
+			case "disable provider":
+				n.SetProviderDisabled("a", true)
+			case "delete model":
+				n.RemoveModel("a", "a")
+			case "disable model":
+				n.UpsertModel(ModelConfig{Provider: "a", ID: "a", Disabled: true})
+			}
+			p, _, m := ResolveActiveNativeProvider(n, map[string]string{"c": "test"})
+			if p != "c" || m != "c" {
+				t.Fatalf("got %s/%s, want provider c with saved credentials", p, m)
+			}
+		})
+	}
+}

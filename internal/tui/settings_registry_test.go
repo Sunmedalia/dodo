@@ -633,3 +633,34 @@ func TestSettingsShortTitles(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderDeletionPersistsCredentialedFallback(t *testing.T) {
+	app, path, _ := newSettingsTestApp(t, `{"secretBackend":"file","nativeAgent":{
+ "defaultProvider":"a","defaultModel":"one","providers":{
+ "a":{"kind":"openai-chat","baseURL":"https://a.example.com","models":[{"id":"one"}]},
+ "b":{"kind":"openai-chat","baseURL":"https://b.example.com","models":[{"id":"two"}]},
+ "c":{"kind":"openai-chat","baseURL":"https://c.example.com","models":[{"id":"three"}]}
+ }}}`)
+	if err := app.persistAgentSecrets(func(s map[string]string) error { s["c"] = "test-secret"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cv := newConfigPaneView()
+	cv.push(configPageFrame{kind: configPageProviderDetail, providerID: "a"})
+	for _, it := range app.buildProviderDetailConfigItems(cv, "a") {
+		if it.id == "provider.a.delete" {
+			it.action()
+			break
+		}
+	}
+	if app.modal == nil {
+		t.Fatal("missing confirmation")
+	}
+	app.activateModalItem(0)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.NativeAgent.DefaultProvider != "c" || cfg.NativeAgent.DefaultModel != "three" {
+		t.Fatalf("saved fallback %s/%s", cfg.NativeAgent.DefaultProvider, cfg.NativeAgent.DefaultModel)
+	}
+}

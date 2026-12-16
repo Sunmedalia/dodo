@@ -401,6 +401,19 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView) []configItem {
 	})
 }
 
+// The settings view has access to saved credentials. Resolve ambiguous
+// replacements here before writing the new default pair to disk.
+func (a *App) persistModelAvailabilityChange(change func(*config.NativeAgentConfig)) error {
+	return a.persistNativeConfig(func(n *config.NativeAgentConfig) error {
+		previous := n.DefaultProvider
+		change(n)
+		if previous != "" && n.DefaultProvider == "" {
+			n.DefaultProvider, _, n.DefaultModel = config.ResolveActiveNativeProvider(*n, a.cfg.AgentSecrets)
+		}
+		return nil
+	})
+}
+
 func (a *App) buildProviderDetailConfigItems(v *configPaneView, pID string) []configItem {
 	navGlyph := a.navGlyph()
 	pc, ok := a.cfg.NativeAgent.Providers[pID]
@@ -677,11 +690,10 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, pID string) []co
 			badgeStyle: boolBadgeStyle(!pc.Disabled),
 			action: func() {
 				next := !pc.Disabled
-				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+				if err := a.persistModelAvailabilityChange(func(c *config.NativeAgentConfig) {
 					cur := resolveEditableProvider(c, pID, pc)
 					c.Providers[pID] = cur
 					c.SetProviderDisabled(pID, next)
-					return nil
 				}); err != nil {
 					a.Toast("Save failed: " + err.Error())
 					return
@@ -706,9 +718,8 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, pID string) []co
 				}
 				a.openConfirmDetailsModal("Delete Provider?", details, "Yes, delete "+pID, func() {
 					var removedModels int
-					if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+					if err := a.persistModelAvailabilityChange(func(c *config.NativeAgentConfig) {
 						removedModels = c.RemoveProviderCascade(pID)
-						return nil
 					}); err != nil {
 						a.Toast("Delete provider failed: " + err.Error())
 						return
@@ -816,9 +827,8 @@ func (a *App) confirmDeleteModel(pID, mID string, onDeleted func()) {
 		"Model:    " + mID,
 		"Provider: " + pID,
 	}, "Yes, remove "+mID, func() {
-		if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
+		if err := a.persistModelAvailabilityChange(func(c *config.NativeAgentConfig) {
 			c.RemoveModel(pID, mID)
-			return nil
 		}); err != nil {
 			a.Toast("Remove model failed: " + err.Error())
 			return
@@ -1101,14 +1111,13 @@ func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag
 			badgeStyle: boolBadgeStyle(!mc.Disabled),
 			action: func() {
 				next := !mc.Disabled
-				if err := a.persistNativeConfig(func(na *config.NativeAgentConfig) error {
+				if err := a.persistModelAvailabilityChange(func(na *config.NativeAgentConfig) {
 					cur, found := na.FindModel(pID, mID)
 					if !found {
 						cur = mc
 					}
 					cur.Disabled = next
 					na.UpsertModel(cur)
-					return nil
 				}); err != nil {
 					a.Toast("Save failed: " + err.Error())
 					return

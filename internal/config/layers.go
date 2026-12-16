@@ -963,12 +963,11 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		// Providers: per-key merge onto previous layer only (no hardcoded default injection).
 		mergedProviders := make(map[string]LLMProviderConfig, len(prevNative.Providers)+len(naPartial.Providers))
 		for k, v := range prevNative.Providers {
+			v.Models = nil
 			mergedProviders[k] = cloneLLMProviderConfig(v)
 		}
 		for key, pRaw := range naPartial.Providers {
 			prov := mergedProviders[key]
-			previous := prov.Models
-			prov.Models = nil
 			if err := json.Unmarshal(pRaw, &prov); err != nil {
 				return fmt.Errorf("nativeAgent.providers.%s: %w", key, err)
 			}
@@ -986,11 +985,6 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 				}
 				seen[k] = true
 			}
-			for _, m := range previous {
-				if !seen[modelKey(key, m.ID)] {
-					prov.Models = append(prov.Models, m)
-				}
-			}
 			mergedProviders[key] = prov
 		}
 		if len(mergedProviders) > 0 {
@@ -1003,19 +997,34 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		if err := validateLegacyModels(&mergedNA); err != nil {
 			return err
 		}
-		// Earlier layers can refer to a provider first defined in this layer.
-		if len(prevNative.Models) > 0 {
-			overridden := map[string]bool{}
-			for _, m := range mergedNA.Models {
-				overridden[modelKey(m.Provider, m.ID)] = true
-			}
-			for _, m := range prevNative.Models {
-				if !overridden[modelKey(m.Provider, m.ID)] {
-					mergedNA.Models = append(mergedNA.Models, cloneModelConfig(m))
-				}
-			}
+		if !isProject {
+			mergedNA.importLegacyDefault()
 		}
 		mergedNA.migrateModels()
+
+		// Merge only after migrating each layer independently. A project override
+		// replaces its existing slot; new IDs follow inherited models.
+		inherited := make(map[string][]ModelConfig, len(prevNative.Providers))
+		for id, p := range prevNative.Providers {
+			inherited[id] = p.Models
+		}
+		// A previously unresolved reference may now have a project provider.
+		var unresolved []ModelConfig
+		for _, m := range prevNative.Models {
+			id := m.Provider
+			if _, bound := mergedNA.Providers[id]; !bound {
+				unresolved = append(unresolved, m)
+				continue
+			}
+			m.Provider = ""
+			inherited[id] = append(inherited[id], m)
+		}
+		for id, models := range inherited {
+			p := mergedNA.Providers[id]
+			p.Models = mergeLayerModels(models, p.Models)
+			mergedNA.Providers[id] = p
+		}
+		mergedNA.Models = mergeLayerModels(unresolved, mergedNA.Models)
 
 		// MCPServers: project-level .dodo/config.json(c) mcpServers MUST stay
 		// workspace-scoped in c.ProjectMCPServers and NEVER merge into global
@@ -1249,6 +1258,26 @@ func cloneAgentsMap(m map[string]AgentConfig) map[string]AgentConfig {
 			cp.Hooks = append([]AgentHookConfig(nil), v.Hooks...)
 		}
 		out[k] = cp
+	}
+	return out
+}
+
+func mergeLayerModels(inherited, project []ModelConfig) []ModelConfig {
+	if len(inherited) == 0 {
+		return project
+	}
+	out := make([]ModelConfig, 0, len(inherited)+len(project))
+	indexes := make(map[string]int, len(inherited))
+	for _, m := range inherited {
+		indexes[modelKey(m.Provider, m.ID)] = len(out)
+		out = append(out, cloneModelConfig(m))
+	}
+	for _, m := range project {
+		if i, ok := indexes[modelKey(m.Provider, m.ID)]; ok {
+			out[i] = m
+		} else {
+			out = append(out, m)
+		}
 	}
 	return out
 }
