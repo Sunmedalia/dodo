@@ -202,27 +202,6 @@ func (m *BackgroundProcessManager) Start(ctx context.Context, req CommandRequest
 		return BackgroundProcessInfo{}, err
 	}
 
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return BackgroundProcessInfo{}, errors.New("session is closed")
-	}
-	active := 0
-	for _, e := range m.entries {
-		e.mu.Lock()
-		if e.running {
-			active++
-		}
-		e.mu.Unlock()
-	}
-	if active >= maxActiveBgProcs {
-		m.mu.Unlock()
-		return BackgroundProcessInfo{}, fmt.Errorf("too many active background processes (%d/%d); stop an existing one with BashProcess first", active, maxActiveBgProcs)
-	}
-	m.seq++
-	id := fmt.Sprintf("bg-%d", m.seq)
-	m.mu.Unlock()
-
 	var env []string
 	if lh, ok := m.host.(*LocalHostEnv); ok {
 		env = lh.buildCommandEnv()
@@ -244,6 +223,30 @@ func (m *BackgroundProcessManager) Start(ctx context.Context, req CommandRequest
 	cmd.Env = env
 	cmd.Stdin = nil
 	ConfigureBackgroundCmd(cmd)
+
+	// CloseAll must see either no launch or a registered process with a waiter.
+	// Keep the capacity check, launch and registration in one critical section.
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		cancel()
+		return BackgroundProcessInfo{}, errors.New("session is closed")
+	}
+	active := 0
+	for _, e := range m.entries {
+		e.mu.Lock()
+		if e.running {
+			active++
+		}
+		e.mu.Unlock()
+	}
+	if active >= maxActiveBgProcs {
+		m.mu.Unlock()
+		cancel()
+		return BackgroundProcessInfo{}, fmt.Errorf("too many active background processes (%d/%d); stop an existing one with BashProcess first", active, maxActiveBgProcs)
+	}
+	m.seq++
+	id := fmt.Sprintf("bg-%d", m.seq)
 
 	entry := &bgProcessEntry{
 		id:             id,
@@ -274,6 +277,7 @@ func (m *BackgroundProcessManager) Start(ctx context.Context, req CommandRequest
 	cmd.Stdout = entry
 	cmd.Stderr = entry
 	if err := cmd.Start(); err != nil {
+		m.mu.Unlock()
 		cancel()
 		if entry.logFile != nil {
 			_ = entry.logFile.Close()
@@ -283,19 +287,9 @@ func (m *BackgroundProcessManager) Start(ctx context.Context, req CommandRequest
 	entry.pid = cmd.Process.Pid
 	entry.jobCloser = AttachProcessJob(cmd)
 
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		entry.stop()
-		if entry.logFile != nil {
-			_ = entry.logFile.Close()
-		}
-		return BackgroundProcessInfo{}, errors.New("session is closed")
-	}
 	m.entries[id] = entry
 	m.order = append(m.order, id)
 	m.pruneHistoryLocked()
-	m.mu.Unlock()
 
 	go func() {
 		waitErr := cmd.Wait()
@@ -326,6 +320,8 @@ func (m *BackgroundProcessManager) Start(ctx context.Context, req CommandRequest
 		cancel()
 		close(entry.done)
 	}()
+
+	m.mu.Unlock()
 
 	// Probe briefly so instant startup failures surface immediately.
 	select {

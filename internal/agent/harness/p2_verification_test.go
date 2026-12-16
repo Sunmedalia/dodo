@@ -149,3 +149,27 @@ func TestMicroCompactPrunesToolResultImages(t *testing.T) {
 		t.Fatal("MicroCompactUpTo mutated original message slice")
 	}
 }
+
+func TestToolImagesOmittedFromSessionAndCompactionTail(t *testing.T) {
+	store, err := OpenSessionStore(t.TempDir(), "ws", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const payload = "QUJDREVGRw=="
+	msg := llm.Message{Role: llm.RoleTool, Parts: []llm.ContentPart{{Type: "tool_result", ToolCallID: "c1", Text: "Image sample.png", Images: []llm.ContentPart{{Type: "image", Data: payload}}}}}
+	for _, node := range []SessionNode{{Kind: NodeMessage, Message: &msg}, {Kind: NodeCompaction, PreservedTail: []llm.Message{msg}}} {
+		if _, err := store.Append(node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), payload) || strings.Count(string(data), "Image sample.png") != 2 {
+		t.Errorf("unexpected session contents: %s", data)
+	}
+	if len(msg.Parts[0].Images) != 1 || msg.Parts[0].Images[0].Data != payload {
+		t.Error("live tool image was modified")
+	}
+}
