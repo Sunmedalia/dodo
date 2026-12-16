@@ -72,17 +72,25 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		payload["tools"] = encodeAnthropicToolsWithTTL(req.Tools, cacheTTL)
 	}
 	effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
-	if effort != "" && effort != "off" && modelInfo.SupportsThinking {
+	thinkingEnabled := false
+	if effort != "" && effort != "off" && effort != "none" && modelInfo.SupportsThinking && anthropicHistorySupportsThinking(req.Messages) {
 		if isAnthropicAdaptiveModel(req.Model) {
+			effOut := effort
+			if effOut == "max" && !isAnthropicMaxEffortModel(req.Model) {
+				effOut = "high"
+			}
 			payload["thinking"] = map[string]any{"type": "adaptive"}
-			payload["output_config"] = map[string]any{"effort": effort}
+			payload["output_config"] = map[string]any{"effort": effOut}
+			thinkingEnabled = true
 		} else if budget := anthropicThinkingBudget(effort, maxOut, modelInfo.SupportsThinking); budget > 0 {
 			payload["thinking"] = map[string]any{
 				"type":          "enabled",
 				"budget_tokens": budget,
 			}
+			thinkingEnabled = true
 		}
-	} else if req.Temperature != nil {
+	}
+	if !thinkingEnabled && req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
 	}
 
@@ -103,7 +111,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Accept", "text/event-stream")
-		httpReq.Header.Set("x-api-key", p.apiKey)
+		if p.apiKey != "" {
+			httpReq.Header.Set("x-api-key", p.apiKey)
+		}
 		httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
 		if cacheTTL == "1h" {
 			mergeHeaderCSV(httpReq.Header, "anthropic-beta", anthropicExtendedCacheBeta)
@@ -130,13 +140,14 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 	defer resp.Body.Close()
 
 	type activeBlock struct {
-		kind      string
-		id        string
-		name      string
-		args      strings.Builder
-		thinking  strings.Builder
-		signature string
-		data      string
+		kind         string
+		id           string
+		name         string
+		args         strings.Builder
+		initialInput string
+		thinking     strings.Builder
+		signature    string
+		data         string
 	}
 	blocks := map[int]*activeBlock{}
 	var usage Usage
@@ -150,7 +161,11 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		}
 		switch ab.kind {
 		case "tool_use":
-			onEvent(toolCallDoneEvent(ab.id, ab.name, ab.args.String(), ""))
+			rawArgs := ab.args.String()
+			if strings.TrimSpace(rawArgs) == "" && ab.initialInput != "" {
+				rawArgs = ab.initialInput
+			}
+			onEvent(toolCallDoneEvent(ab.id, ab.name, rawArgs, ""))
 		case "thinking":
 			if ab.thinking.Len() > 0 || ab.signature != "" {
 				onEvent(StreamEvent{Kind: EventThinkingBlockDone, Block: &ContentPart{Type: "thinking", Text: ab.thinking.String(), Signature: ab.signature}})
@@ -223,6 +238,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 					Type      string          `json:"type"`
 					ID        string          `json:"id"`
 					Name      string          `json:"name"`
+					Text      string          `json:"text"`
 					Input     json.RawMessage `json:"input"`
 					Data      string          `json:"data"`
 					Thinking  string          `json:"thinking"`
@@ -237,8 +253,16 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 					data:      cbs.ContentBlock.Data,
 					signature: cbs.ContentBlock.Signature,
 				}
+				if ab.kind == "tool_use" {
+					if rawIn := strings.TrimSpace(string(cbs.ContentBlock.Input)); rawIn != "" && rawIn != "{}" && rawIn != "null" {
+						ab.initialInput = rawIn
+					}
+				}
 				ab.thinking.WriteString(cbs.ContentBlock.Thinking)
 				blocks[cbs.Index] = ab
+				if ab.kind == "text" && cbs.ContentBlock.Text != "" && onEvent != nil {
+					onEvent(StreamEvent{Kind: EventTextDelta, Text: cbs.ContentBlock.Text})
+				}
 				if ab.kind == "thinking" && onEvent != nil {
 					onEvent(StreamEvent{Kind: EventThinkingStart})
 					if cbs.ContentBlock.Thinking != "" {
@@ -325,20 +349,39 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 					StopReason string `json:"stop_reason"`
 				} `json:"delta"`
 				Usage struct {
-					OutputTokens int `json:"output_tokens"`
+					InputTokens              int `json:"input_tokens"`
+					OutputTokens             int `json:"output_tokens"`
+					CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+					CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 				} `json:"usage"`
 			}
 			if json.Unmarshal([]byte(ev.Data), &md) == nil {
 				if md.Delta.StopReason != "" {
 					stopReason = normalizeAnthropicStopReason(md.Delta.StopReason)
 				}
+				if md.Usage.InputTokens > usage.InputTokens {
+					usage.InputTokens = md.Usage.InputTokens
+				}
 				if md.Usage.OutputTokens > usage.OutputTokens {
 					usage.OutputTokens = md.Usage.OutputTokens
+				}
+				if md.Usage.CacheReadInputTokens > usage.CacheReadTokens {
+					usage.CacheReadTokens = md.Usage.CacheReadInputTokens
+				}
+				if md.Usage.CacheCreationInputTokens > usage.CacheWriteTokens {
+					delta := md.Usage.CacheCreationInputTokens - usage.CacheWriteTokens
+					usage.CacheWriteTokens = md.Usage.CacheCreationInputTokens
+					if cacheTTL == "1h" {
+						usage.CacheWrite1hTokens += delta
+					} else {
+						usage.CacheWrite5mTokens += delta
+					}
 				}
 			}
 		}
 		return nil
 	})
+	usage.EstimatedCostNano = EstimateCostNano(usage, modelInfo)
 	if err != nil {
 		return usage, stopReason, err
 	}
@@ -349,7 +392,6 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		}
 		return usage, stopReason, newTruncatedError(p.id, detail)
 	}
-	usage.EstimatedCostNano = EstimateCostNano(usage, modelInfo)
 	if onEvent != nil {
 		uCopy := usage
 		onEvent(StreamEvent{Kind: EventUsage, Usage: &uCopy})
@@ -568,7 +610,7 @@ func encodeAnthropicMessagesWithTTL(msgs []Message, cacheTTL string) []map[strin
 				}
 			}
 			if blk != nil {
-				if p.CachePoint && p.Type != "thinking" && p.Type != "redacted_thinking" {
+				if p.CachePoint && isAnthropicCacheablePart(p) {
 					blk["cache_control"] = anthropicCacheControl(cacheTTL)
 				}
 				blocks = append(blocks, blk)
@@ -585,6 +627,93 @@ func isAnthropicAdaptiveModel(model string) bool {
 		lower = lower[i+1:]
 	}
 	return strings.HasPrefix(lower, "claude-opus-4-6") || strings.HasPrefix(lower, "claude-sonnet-4-6")
+}
+
+func isAnthropicMaxEffortModel(model string) bool {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(lower, "/"); i >= 0 {
+		lower = lower[i+1:]
+	}
+	return strings.HasPrefix(lower, "claude-opus-4-6")
+}
+
+// anthropicHistorySupportsThinking returns false when continuing an active tool-use
+// loop whose assistant turn(s) lack a valid Anthropic thinking / redacted_thinking
+// leading block (e.g. after cross-provider failover from OpenAI/Gemini or after
+// enabling thinking mid-loop). Anthropic rejects such requests with HTTP 400.
+func anthropicHistorySupportsThinking(msgs []Message) bool {
+	sawToolTail := false
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		switch m.Role {
+		case RoleTool:
+			sawToolTail = true
+		case RoleUser:
+			// A pure user message with no tool results after it starts a brand-new
+			// turn; Anthropic permits enabling thinking on new turns regardless of
+			// prior turns' thinking blocks.
+			if !sawToolTail {
+				return true
+			}
+		case RoleAssistant:
+			if !sawToolTail {
+				return true
+			}
+			hasToolUse := false
+			firstBlockIsThinking := false
+			sawFirstBlock := false
+			for _, p := range m.Parts {
+				switch p.Type {
+				case "thinking":
+					if p.Signature == "" {
+						continue
+					}
+					if !sawFirstBlock {
+						sawFirstBlock = true
+						firstBlockIsThinking = true
+					}
+				case "redacted_thinking":
+					if p.Data == "" {
+						continue
+					}
+					if !sawFirstBlock {
+						sawFirstBlock = true
+						firstBlockIsThinking = true
+					}
+				case "text":
+					if p.Text == "" {
+						continue
+					}
+					if !sawFirstBlock {
+						sawFirstBlock = true
+					}
+				case "image":
+					if p.Data == "" {
+						continue
+					}
+					if !sawFirstBlock {
+						sawFirstBlock = true
+					}
+				case "tool_use":
+					hasToolUse = true
+					if !sawFirstBlock {
+						sawFirstBlock = true
+					}
+				}
+			}
+			if hasToolUse && !firstBlockIsThinking {
+				return false
+			}
+			// Continue scanning backwards only while still inside the current tool loop.
+			sawToolTail = false
+			if i > 0 && msgs[i-1].Role == RoleTool {
+				sawToolTail = true
+			} else {
+				return true
+			}
+		}
+	}
+	return true
 }
 
 func anthropicThinkingBudget(effort string, maxOut int, supported bool) int {

@@ -105,10 +105,12 @@ func ApplyCachePolicy(kind string, req StreamRequest) StreamRequest {
 func isAnthropicCacheablePart(p ContentPart) bool {
 	switch p.Type {
 	case "text":
-		return p.Text != ""
+		return strings.TrimSpace(p.Text) != ""
 	case "image":
 		return p.Data != ""
-	case "tool_result", "tool_use":
+	case "tool_result":
+		return strings.TrimSpace(p.Text) != ""
+	case "tool_use":
 		return true
 	default:
 		return false

@@ -44,35 +44,44 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 	runErr := cmd.Run()
 	elapsed := time.Since(start)
 	killCommandProcGroup(cmd)
-	shellExited := errors.Is(runErr, exec.ErrWaitDelay)
+
+	// Treat ErrWaitDelay as normal shell completion only when the command
+	// context did not time out / cancel. Preserve both non-zero exit codes
+	// and negative signal exit codes (code != 0, not code > 0).
+	shellExited := errors.Is(runErr, exec.ErrWaitDelay) && ctx.Err() == nil
 	if shellExited {
-		// The shell exited but background children kept the output pipes open;
-		// they were killed above. Report the shell's own exit status.
 		runErr = nil
 		if cmd.ProcessState != nil {
-			if code := cmd.ProcessState.ExitCode(); code > 0 {
+			if code := cmd.ProcessState.ExitCode(); code != 0 {
 				runErr = &exec.ExitError{ProcessState: cmd.ProcessState}
 			}
 		}
 	}
 
 	exitCode := 0
+	ran := cmd.ProcessState != nil
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
+			ran = true
 			exitCode = exitErr.ExitCode()
 		} else {
 			exitCode = -1
 		}
 	}
-	// When the shell itself exited and only lingering children were reaped,
-	// that's a normal completion even if the deadline passed meanwhile.
 	timedOut := !shellExited && errors.Is(ctx.Err(), context.DeadlineExceeded)
 	if timedOut {
 		exitCode = -1
 	}
+	sigName := ""
+	if !timedOut && ctx.Err() == nil && cmd.ProcessState != nil {
+		sigName = processSignalName(cmd.ProcessState)
+	}
 	out, trunc, totalBytes, omittedBytes, spillPath, spillTrunc := capture.Finish()
-	if runErr != nil && !timedOut && exitCode == -1 {
+	// Return an error only when the command genuinely failed to start. If the
+	// process ran and died via signal (e.g. SIGSEGV/SIGABRT/SIGKILL) or cancel,
+	// return CommandResult so captured output and spill paths are preserved.
+	if runErr != nil && !timedOut && !ran {
 		return CommandResult{
 			Output:         out,
 			ExitCode:       exitCode,
@@ -88,6 +97,7 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 	return CommandResult{
 		Output:         out,
 		ExitCode:       exitCode,
+		Signal:         sigName,
 		TimedOut:       timedOut,
 		Truncated:      trunc,
 		TotalBytes:     totalBytes,

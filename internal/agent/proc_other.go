@@ -4,6 +4,7 @@ package agent
 
 import (
 	"io"
+	"os"
 	"os/exec"
 )
 
@@ -23,6 +24,8 @@ func terminateCommandProcGroup(cmd *exec.Cmd) {
 }
 
 func killCommandProcGroup(_ *exec.Cmd) {}
+
+func processSignalName(_ *os.ProcessState) string { return "" }
 
 // ConfigureBackgroundCmd is a no-op on platforms without console window flags.
 func ConfigureBackgroundCmd(_ *exec.Cmd) {}

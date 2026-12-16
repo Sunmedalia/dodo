@@ -204,10 +204,11 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			searchRoot = target
 		}
 	}
-	opts := search.Options{Regex: true, Case: !in.IgnoreCase, Include: expandBraces(in.Glob)}
+	opts := search.Options{Regex: true, Case: !in.IgnoreCase, IgnoreCase: in.IgnoreCase, Include: expandBraces(in.Glob)}
 	var (
-		hits []search.Hit
-		err  error
+		hits      []search.Hit
+		truncated bool
+		err       error
 	)
 	if onlyFile != "" {
 		rel := relDisplay(root, onlyFile, isRemote)
@@ -227,9 +228,14 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		case "count":
 			maxHits = search.Limit
 		}
-		hits, err = grepSingleFile(ctx, ec.Host, onlyFile, in.Pattern, opts, maxHits)
+		hits, truncated, err = grepSingleFile(ctx, ec.Host, onlyFile, in.Pattern, opts, maxHits)
+		// In single-file files_with_matches mode, maxHits=1 stops as soon as the
+		// file is confirmed to match — the file list is complete, not truncated.
+		if in.OutputMode != "count" {
+			truncated = false
+		}
 	} else {
-		hits, _, err = ec.Host.Backend().Search(ctx, searchRoot, in.Pattern, opts, nil)
+		hits, truncated, err = ec.Host.Backend().Search(ctx, searchRoot, in.Pattern, opts, nil)
 	}
 	if err != nil {
 		return ToolOutput{IsError: true, Title: "Grep " + in.Pattern, Text: fmt.Sprintf("Grep failed: %v", err)}
@@ -268,10 +274,15 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	switch in.OutputMode {
 	case "content":
 		for _, rel := range order {
+			seenLines := make(map[int]bool, len(byFile[rel]))
 			for _, h := range byFile[rel] {
 				if n >= limit {
 					break
 				}
+				if seenLines[h.Line] {
+					continue
+				}
+				seenLines[h.Line] = true
 				line := strings.TrimRight(h.Text, "\r\n")
 				if len(line) > maxLineChars {
 					line = validUTF8Prefix(line, maxLineChars) + "…"
@@ -294,6 +305,8 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 	if n >= limit {
 		fmt.Fprintf(&sb, "(results capped at head_limit=%d)\n", limit)
+	} else if truncated {
+		fmt.Fprintf(&sb, "(search truncated at %d total matches; narrow pattern, path, or glob to see all results)\n", search.Limit)
 	}
 	sb.WriteString(withheldNote(withheld))
 	body, spill := ShapeOutput(strings.TrimRight(sb.String(), "\n"), ec.ScratchDir, "grep", grepMaxBytes)
@@ -304,10 +317,10 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 }
 
-func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern string, opts search.Options, maxHits int) ([]search.Hit, error) {
+func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern string, opts search.Options, maxHits int) ([]search.Hit, bool, error) {
 	re, err := search.CompilePattern(pattern, opts)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if maxHits <= 0 {
 		maxHits = search.Limit
@@ -316,18 +329,18 @@ func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern str
 		f, err := os.Open(target)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return nil, nil
+				return nil, false, nil
 			}
-			return nil, err
+			return nil, false, err
 		}
 		defer f.Close()
 		var sniff [8192]byte
 		n, rerr := f.Read(sniff[:])
 		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			return nil, rerr
+			return nil, false, rerr
 		}
 		if bytes.IndexByte(sniff[:n], 0) >= 0 {
-			return nil, nil
+			return nil, false, nil
 		}
 		var r io.Reader = bytes.NewReader(sniff[:n])
 		if !errors.Is(rerr, io.EOF) {
@@ -340,26 +353,27 @@ func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern str
 		err = acp.ErrFileTooLarge
 	}
 	if err != nil || !exists {
-		return nil, err
+		return nil, false, err
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	return grepReader(ctx, bytes.NewReader(data), target, re, maxHits)
 }
 
-func grepReader(ctx context.Context, r io.Reader, target string, re *regexp.Regexp, maxHits int) ([]search.Hit, error) {
+func grepReader(ctx context.Context, r io.Reader, target string, re *regexp.Regexp, maxHits int) ([]search.Hit, bool, error) {
 	br := bufio.NewReaderSize(r, 64*1024)
 	var hits []search.Hit
+	truncated := false
 	for lineIdx := 0; ; lineIdx++ {
 		if lineIdx&255 == 0 {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		rawLine, err := br.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
+			return nil, false, err
 		}
 		if rawLine == "" && errors.Is(err, io.EOF) {
 			break
@@ -370,6 +384,10 @@ func grepReader(ctx context.Context, r io.Reader, target string, re *regexp.Rege
 			line = strings.TrimPrefix(line, "\xef\xbb\xbf")
 		}
 		if re.MatchString(line) {
+			if len(hits) >= maxHits {
+				truncated = true
+				break
+			}
 			stored := line
 			if len(stored) > maxLineChars {
 				stored = validUTF8Prefix(stored, maxLineChars) + "…"
@@ -379,15 +397,12 @@ func grepReader(ctx context.Context, r io.Reader, target string, re *regexp.Rege
 				Line: lineIdx,
 				Text: stored,
 			})
-			if len(hits) >= maxHits {
-				break
-			}
 		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
 	}
-	return hits, nil
+	return hits, truncated, nil
 }
 
 func matchesAnyGlob(include, rel, abs string) bool {

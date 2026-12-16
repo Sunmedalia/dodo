@@ -32,6 +32,19 @@ func (r CommandRisk) String() string {
 // It is a best-effort deny-list used to pick the approval UX (e.g. High never
 // offers or honors allow_always); it is NOT a sandbox.
 func ClassifyCommandRisk(command string) (CommandRisk, string) {
+	return ClassifyCommandRiskInWorkspace(command, "")
+}
+
+// ClassifyCommandRiskInWorkspace behaves like ClassifyCommandRisk while
+// allowing absolute redirections / tee targets that resolve inside workspaceRoot.
+func ClassifyCommandRiskInWorkspace(command, workspaceRoot string) (CommandRisk, string) {
+	return classifyCommandRiskDepth(command, collectWorkspaceRoots(workspaceRoot), 0)
+}
+
+func classifyCommandRiskDepth(command string, roots []string, depth int) (CommandRisk, string) {
+	if depth > maxCrossWorkspaceDepth {
+		return RiskHigh, "deeply nested shell command"
+	}
 	trimmed := strings.TrimSpace(command)
 	if trimmed == "" {
 		return RiskHigh, "empty command"
@@ -39,61 +52,42 @@ func ClassifyCommandRisk(command string) (CommandRisk, string) {
 	lower := strings.ToLower(trimmed)
 	collapsed := collapseShellWhitespace(lower)
 
-	highPatterns := []struct {
-		needle string
-		reason string
-	}{
-		{"sudo ", "privilege escalation"},
-		{"doas ", "privilege escalation"},
-		{"mkfs", "filesystem format"},
-		{"dd if=", "raw disk write"},
-		{"dd of=", "raw disk write"},
-		{"git reset --hard", "hard git reset"},
-		{"git clean -f", "force clean untracked files"},
-		{"git clean -d", "force clean untracked files"},
-		{"git checkout -- .", "discard working tree changes"},
-		{"git restore .", "discard working tree changes"},
-		{"git branch -d", "branch deletion"},
-		{"git filter-branch", "history rewrite"},
-		{"chmod -r 777", "broad permission change"},
-		{"chown -r", "recursive ownership change"},
-		{":(){", "fork bomb"},
-		{"shred ", "secure file deletion"},
-		{"truncate -s", "file truncation"},
+	if strings.Contains(blankAllQuoted(collapsed), ":(){") {
+		return RiskHigh, "fork bomb"
 	}
-	for _, hp := range highPatterns {
-		if strings.Contains(collapsed, hp.needle) {
-			return RiskHigh, hp.reason
-		}
+	segs := collectParsedSegments(collapsed)
+	origSegs := segs
+	if len(roots) > 0 {
+		origSegs = collectParsedSegments(normalizeShellPreserveCase(trimmed))
 	}
-	if hasFindExec(collapsed) {
+	if hasFindExecSegments(segs) {
 		return RiskHigh, "find with exec/delete"
 	}
-	if hasRecursiveForceRemove(collapsed) {
+	if hasRecursiveForceRemoveSegments(segs) {
 		return RiskHigh, "recursive force delete"
 	}
-	if hasWindowsRecursiveDelete(collapsed) {
+	if hasWindowsRecursiveDeleteSegments(segs) {
 		return RiskHigh, "windows recursive delete"
 	}
-	if reason := windowsHighRiskReason(collapsed); reason != "" {
+	if reason := windowsHighRiskReasonSegments(segs); reason != "" {
 		return RiskHigh, reason
 	}
-	if reason := unixHighRiskReason(collapsed); reason != "" {
+	if reason := unixHighRiskReasonSegments(collapsed, segs, origSegs, roots, depth); reason != "" {
 		return RiskHigh, reason
 	}
-	if reason := remoteSubstitutionExecReason(collapsed); reason != "" {
+	if reason := remoteSubstitutionExecReasonSegments(collapsed, segs); reason != "" {
 		return RiskHigh, reason
 	}
-	if reason := opaqueExecutionReason(collapsed); reason != "" {
+	if reason := opaqueCommandReasonSegments(segs, origSegs, roots, true); reason != "" {
 		return RiskHigh, reason
 	}
-	if hasForcePush(collapsed) {
+	if hasForcePushSegments(segs) {
 		return RiskHigh, "force push"
 	}
-	if hasRemoteScriptFetch(collapsed) && pipesIntoShell(collapsed) {
+	if hasRemoteScriptFetchSegments(segs) && pipesIntoShellSegments(segs) {
 		return RiskHigh, "piped remote script execution"
 	}
-	if hasRedirectOutsideWorkspace(collapsed) {
+	if hasRedirectOutsideWorkspaceSegments(origSegs, roots) {
 		return RiskHigh, "redirection outside workspace"
 	}
 
@@ -108,7 +102,7 @@ func ClassifyCommandRisk(command string) (CommandRisk, string) {
 				allLow = false
 				break
 			}
-			r, _ := ClassifyCommandRisk(seg)
+			r, _ := classifyCommandRiskDepth(seg, roots, depth+1)
 			if r != RiskLow {
 				allLow = false
 				break
@@ -161,9 +155,9 @@ func ClassifyCommandRisk(command string) (CommandRisk, string) {
 		}
 		return RiskLow, "read-only search"
 	case "git":
-		if len(fields) >= 2 {
-			sub := strings.ToLower(fields[1])
-			switch sub {
+		sub, gargs, safeGlobal := gitReadOnlySubcommand(fields[1:])
+		if safeGlobal && sub != "" {
+			switch strings.ToLower(sub) {
 			case "status", "diff", "log", "show", "rev-parse", "blame", "ls-files", "ls-tree", "describe", "shortlog", "rev-list", "cat-file", "grep", "--version":
 				if strings.Contains(lower, "--output") || strings.Contains(lower, "--ext-diff") {
 					return RiskMedium, "git writes output or runs external diff"
@@ -172,7 +166,7 @@ func ClassifyCommandRisk(command string) (CommandRisk, string) {
 			case "branch":
 				// Read-only only when listing/showing branches (no positional branch creation or delete/move/copy flags).
 				readOnly := true
-				for _, f := range fields[2:] {
+				for _, f := range gargs {
 					if !strings.HasPrefix(f, "-") {
 						readOnly = false
 						break
@@ -187,15 +181,15 @@ func ClassifyCommandRisk(command string) (CommandRisk, string) {
 					return RiskLow, "read-only git branch query"
 				}
 			case "tag":
-				if len(fields) == 2 || (len(fields) == 3 && (fields[2] == "-l" || fields[2] == "--list")) {
+				if len(gargs) == 0 || (len(gargs) == 1 && (gargs[0] == "-l" || gargs[0] == "--list")) {
 					return RiskLow, "read-only git tag list"
 				}
 			case "remote":
-				if len(fields) == 2 || (len(fields) == 3 && (fields[2] == "-v" || fields[2] == "--verbose")) {
+				if len(gargs) == 0 || (len(gargs) == 1 && (gargs[0] == "-v" || gargs[0] == "--verbose")) {
 					return RiskLow, "read-only git remote list"
 				}
 			case "config":
-				if len(fields) >= 3 && (fields[2] == "--get" || fields[2] == "--get-all" || fields[2] == "--list" || fields[2] == "-l") {
+				if len(gargs) >= 1 && (gargs[0] == "--get" || gargs[0] == "--get-all" || gargs[0] == "--list" || gargs[0] == "-l") {
 					return RiskLow, "read-only git config query"
 				}
 			}
@@ -226,42 +220,88 @@ func ClassifyCommandRisk(command string) (CommandRisk, string) {
 	return RiskMedium, "workspace command"
 }
 
+// collectParsedSegments returns quote-aware shell segments for collapsed plus
+// any command/process substitutions ($(...), `...`, <(...), >(...)) nested
+// outside single quotes.
+func collectParsedSegments(collapsed string) []shellSegment {
+	return collectParsedSegmentsDepth(collapsed, 0)
+}
+
+func collectParsedSegmentsDepth(s string, depth int) []shellSegment {
+	if depth > maxCrossWorkspaceDepth {
+		return nil
+	}
+	out := tokenizeShellSegments(s)
+	for _, sub := range extractShellSubstitutions(s) {
+		out = append(out, collectParsedSegmentsDepth(sub, depth+1)...)
+	}
+	return out
+}
+
+// blankAllQuoted blanks characters inside '...' and "..." spans so raw syntax
+// markers (such as fork bomb `:(){`) do not match inside quoted literals.
+func blankAllQuoted(s string) string {
+	b := []byte(s)
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c == '\\' && !inSingle && i+1 < len(b) {
+			if inDouble {
+				b[i] = ' '
+				b[i+1] = ' '
+			}
+			i++
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			b[i] = ' '
+		}
+	}
+	return string(b)
+}
+
 // hasRecursiveForceRemove detects rm with both recursive and force flags in any
 // spelling: -rf, -fr, -Rf, -r -f, --recursive --force, etc.
-func hasRecursiveForceRemove(collapsed string) bool {
-	for _, seg := range splitShellSegments(collapsed) {
-		fields := strings.Fields(seg)
-		for i, f := range fields {
-			base := normalizeRiskBinName(f)
-			if base != "rm" {
-				continue
-			}
-			recursive, force := false, false
-			for _, arg := range fields[i+1:] {
-				switch {
-				case arg == "--recursive":
+func hasRecursiveForceRemoveSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
+		if bin != "rm" {
+			continue
+		}
+		recursive, force := false, false
+		for _, arg := range args {
+			switch {
+			case arg == "--recursive":
+				recursive = true
+			case arg == "--force":
+				force = true
+			case strings.HasPrefix(arg, "--"):
+			case strings.HasPrefix(arg, "-"):
+				if strings.ContainsAny(arg, "r") {
 					recursive = true
-				case arg == "--force":
+				}
+				if strings.Contains(arg, "f") {
 					force = true
-				case strings.HasPrefix(arg, "--"):
-				case strings.HasPrefix(arg, "-"):
-					if strings.ContainsAny(arg, "r") {
-						recursive = true
-					}
-					if strings.Contains(arg, "f") {
-						force = true
-					}
 				}
 			}
-			if recursive && force {
-				return true
-			}
-			// rm -r alone on broad targets is still dangerous.
-			if recursive {
-				for _, arg := range fields[i+1:] {
-					if arg == "/" || arg == "~" || arg == "*" || arg == "." || arg == ".." || strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, "~") {
-						return true
-					}
+		}
+		if recursive && force {
+			return true
+		}
+		// rm -r alone on broad targets is still dangerous.
+		if recursive {
+			for _, arg := range args {
+				if arg == "/" || arg == "~" || arg == "*" || arg == "." || arg == ".." || strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, "~") {
+					return true
 				}
 			}
 		}
@@ -269,30 +309,21 @@ func hasRecursiveForceRemove(collapsed string) bool {
 	return false
 }
 
-func hasForcePush(collapsed string) bool {
-	for _, seg := range splitShellSegments(collapsed) {
-		fields := strings.Fields(seg)
-		for i := 0; i+1 < len(fields); i++ {
-			if normalizeRiskBinName(fields[i]) != "git" {
-				continue
-			}
-			// Skip global options like -c k=v / -C dir.
-			j := i + 1
-			for j < len(fields) && strings.HasPrefix(fields[j], "-") {
-				if fields[j] == "-c" || fields[j] == "-C" {
-					j++
-				}
-				j++
-			}
-			if j >= len(fields) || fields[j] != "push" {
-				continue
-			}
-			for _, arg := range fields[j+1:] {
-				if arg == "-f" || strings.HasPrefix(arg, "--force") || arg == "--mirror" || arg == "--delete" || arg == "-d" ||
-					(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "f")) ||
-					strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, ":") {
-					return true
-				}
+func hasForcePushSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
+		if bin != "git" {
+			continue
+		}
+		gsub, gargs := gitSubcommand(args)
+		if gsub != "push" {
+			continue
+		}
+		for _, arg := range gargs {
+			if arg == "-f" || strings.HasPrefix(arg, "--force") || arg == "--mirror" || arg == "--delete" || arg == "-d" ||
+				(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "f")) ||
+				strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, ":") {
+				return true
 			}
 		}
 	}
@@ -300,16 +331,15 @@ func hasForcePush(collapsed string) bool {
 }
 
 func pipesIntoShell(collapsed string) bool {
-	segs := strings.Split(collapsed, "|")
-	for _, seg := range segs[1:] {
-		fields := strings.Fields(seg)
-		if len(fields) == 0 {
+	return pipesIntoShellSegments(collectParsedSegments(collapsed))
+}
+
+func pipesIntoShellSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		if !seg.afterPipe {
 			continue
 		}
-		bin := normalizeRiskBinName(fields[0])
-		if bin == "sudo" && len(fields) > 1 {
-			bin = normalizeRiskBinName(fields[1])
-		}
+		bin, _, _, _ := segmentCommandTokens(seg.tokens, true)
 		if fam := canonicalInterpreter(bin); shellInterpreters[fam] || scriptInterpreters[fam] {
 			return true
 		}
@@ -317,25 +347,16 @@ func pipesIntoShell(collapsed string) bool {
 	return false
 }
 
-func splitShellSegments(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool {
-		return r == ';' || r == '&' || r == '|' || r == '\n' || r == '(' || r == ')' || r == '`'
-	})
-}
-
-func hasFindExec(collapsed string) bool {
-	for _, seg := range splitShellSegments(collapsed) {
-		fields := strings.Fields(seg)
-		for i, f := range fields {
-			base := normalizeRiskBinName(f)
-			if base != "find" {
-				continue
-			}
-			for _, arg := range fields[i+1:] {
-				switch arg {
-				case "-exec", "-execdir", "-ok", "-okdir", "-delete":
-					return true
-				}
+func hasFindExecSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
+		if bin != "find" {
+			continue
+		}
+		for _, arg := range args {
+			switch arg {
+			case "-exec", "-execdir", "-ok", "-okdir", "-delete":
+				return true
 			}
 		}
 	}
@@ -343,20 +364,29 @@ func hasFindExec(collapsed string) bool {
 }
 
 func normalizeRiskBinName(tok string) string {
-	b := strings.ToLower(strings.Trim(tok, `"'`))
-	if idx := strings.LastIndexAny(b, `/\`); idx >= 0 {
+	b := strings.ToLower(strings.NewReplacer(`"`, "", `'`, "").Replace(strings.TrimSpace(tok)))
+	if isWindowsDrivePath(b) || strings.HasPrefix(b, `\\`) {
+		if idx := strings.LastIndexAny(b, `/\`); idx >= 0 {
+			b = b[idx+1:]
+		}
+		return strings.TrimSuffix(b, ".exe")
+	}
+	if idx := strings.LastIndexByte(b, '/'); idx >= 0 {
 		b = b[idx+1:]
 	}
+	// Strip POSIX backslash escapes inside bare command names (e.g. \rm, r\m, s\h).
+	b = strings.ReplaceAll(b, `\`, "")
 	return strings.TrimSuffix(b, ".exe")
 }
 
 func hasRemoteScriptFetch(collapsed string) bool {
-	for _, seg := range splitShellSegments(collapsed) {
-		fields := strings.Fields(seg)
-		if len(fields) == 0 {
-			continue
-		}
-		switch normalizeRiskBinName(fields[0]) {
+	return hasRemoteScriptFetchSegments(collectParsedSegments(collapsed))
+}
+
+func hasRemoteScriptFetchSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		bin, _, _, _ := segmentCommandTokens(seg.tokens, true)
+		switch bin {
 		case "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod":
 			return true
 		}
@@ -376,23 +406,19 @@ func hasWindowsSlashFlag(arg string, flag byte) bool {
 	return false
 }
 
-func hasWindowsRecursiveDelete(collapsed string) bool {
-	for _, seg := range splitShellSegments(collapsed) {
-		fields := strings.Fields(seg)
-		if len(fields) == 0 {
-			continue
-		}
-		bin := normalizeRiskBinName(fields[0])
+func hasWindowsRecursiveDeleteSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
 		switch bin {
 		case "rmdir", "rd", "del", "erase":
-			for _, arg := range fields[1:] {
+			for _, arg := range args {
 				if hasWindowsSlashFlag(arg, 's') {
 					return true
 				}
 			}
 		case "remove-item", "ri":
 			recursive, force, broad := false, false, false
-			for _, arg := range fields[1:] {
+			for _, arg := range args {
 				switch {
 				case arg == "-recurse" || arg == "-r":
 					recursive = true
@@ -412,13 +438,9 @@ func hasWindowsRecursiveDelete(collapsed string) bool {
 	return false
 }
 
-func windowsHighRiskReason(collapsed string) string {
-	for _, seg := range splitShellSegments(collapsed) {
-		fields := strings.Fields(seg)
-		if len(fields) == 0 {
-			continue
-		}
-		bin := normalizeRiskBinName(fields[0])
+func windowsHighRiskReasonSegments(segs []shellSegment) string {
+	for _, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
 		switch bin {
 		case "format":
 			return "filesystem format"
@@ -429,17 +451,17 @@ func windowsHighRiskReason(collapsed string) string {
 		case "runas":
 			return "privilege escalation"
 		case "reg":
-			if len(fields) >= 2 && fields[1] == "delete" {
+			if len(args) >= 1 && args[0] == "delete" {
 				return "windows registry deletion"
 			}
 		case "start-process":
-			for i := 1; i+1 < len(fields); i++ {
-				if fields[i] == "-verb" && fields[i+1] == "runas" {
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "-verb" && args[i+1] == "runas" {
 					return "privilege escalation"
 				}
 			}
 		case "powershell", "pwsh":
-			for _, arg := range fields[1:] {
+			for _, arg := range args {
 				if arg == "-enc" || arg == "-encodedcommand" || arg == "-e" || arg == "-ec" {
 					return "encoded powershell execution"
 				}
@@ -449,29 +471,29 @@ func windowsHighRiskReason(collapsed string) string {
 	return ""
 }
 
-// hasRedirectOutsideWorkspace reports output redirection (>, >>, &>, 2>) whose
-// target is an absolute, home-relative, or drive-letter path. Harmless sinks
-// such as /dev/null, /dev/stdout, /dev/stderr and /dev/fd/N are allowed.
-func hasRedirectOutsideWorkspace(collapsed string) bool {
-	for i := 0; i < len(collapsed); i++ {
-		if collapsed[i] != '>' {
-			continue
-		}
-		j := i + 1
-		for j < len(collapsed) && (collapsed[j] == '>' || collapsed[j] == '|' || collapsed[j] == ' ' || collapsed[j] == '\t') {
-			j++
-		}
-		k := j
-		for k < len(collapsed) && !strings.ContainsRune(" \t;&|()<>`\n", rune(collapsed[k])) {
-			k++
-		}
-		target := strings.Trim(collapsed[j:k], `"'`)
-		if target == "" {
-			continue
-		}
-		i = k - 1
-		if isOutsideWorkspacePath(target) && !isHarmlessSink(target) {
-			return true
+// hasRedirectOutsideWorkspaceSegments reports output redirection (>, >>, &>, 2>)
+// parsed quote-aware whose target is an absolute, home-relative, or drive-letter
+// path outside workspace roots. Harmless sinks (/dev/null, /dev/stdout, /dev/stderr,
+// /dev/fd/N) and paths inside roots are allowed.
+func hasRedirectOutsideWorkspaceSegments(segs []shellSegment, roots []string) bool {
+	for _, seg := range segs {
+		for _, redir := range seg.redirects {
+			if !redir.isOutput || redir.target == "" {
+				continue
+			}
+			for _, cand := range expandCrossTokenCandidates(redir.target, redir.hasUnquotedBrace) {
+				target := strings.ToLower(strings.TrimSpace(cand))
+				if target == "" || isHarmlessSink(target) {
+					continue
+				}
+				if !isOutsideWorkspacePath(target) {
+					continue
+				}
+				if len(roots) > 0 && isWithinAnyWorkspaceRoot(cand, roots) {
+					continue
+				}
+				return true
+			}
 		}
 	}
 	return false
@@ -528,33 +550,57 @@ func isSensitiveMutationTarget(p string) bool {
 	return false
 }
 
-// segmentCommand returns the effective program name and its arguments for one
-// shell segment, skipping leading VAR=value assignments and transparent
-// wrappers such as env, command, nohup, time, nice, exec and xargs.
-func segmentCommand(seg string) (string, []string) {
-	fields := strings.Fields(seg)
+// segmentCommandTokens extracts the effective program name and arguments from a
+// tokenized shell segment, skipping leading VAR=value assignments and
+// transparent wrappers (env, command, nohup, time, nice, exec, xargs, stdbuf,
+// timeout, etc.). When unwrapPrivilege is true, sudo/doas are also unwrapped.
+func segmentCommandTokens(tokens []shellToken, unwrapPrivilege bool) (string, shellToken, []string, []shellToken) {
 	i := 0
-	for i < len(fields) {
-		f := fields[i]
-		if !strings.HasPrefix(f, "-") && strings.Contains(f, "=") && !strings.ContainsAny(f[:strings.Index(f, "=")], `/\"'`) {
+	for i < len(tokens) {
+		f := tokens[i].text
+		if !tokens[i].startsQuoted && isShellEnvAssign(f) {
 			i++
 			continue
 		}
-		switch normalizeRiskBinName(f) {
-		case "env", "command", "builtin", "nohup", "time", "nice", "exec", "xargs", "stdbuf", "timeout":
-			i++
-			for i < len(fields) && strings.HasPrefix(fields[i], "-") {
-				i++
+		wbin := normalizeRiskBinName(f)
+		isWrapper := isTransparentWrapper(wbin) || wbin == "xargs" || (unwrapPrivilege && (wbin == "sudo" || wbin == "doas"))
+		if !isWrapper {
+			args := make([]string, len(tokens)-(i+1))
+			for k, t := range tokens[i+1:] {
+				args[k] = t.text
 			}
-			// Skip numeric operands such as `timeout 30s` or `nice -n 10`.
-			for i < len(fields) && fields[i] != "" && fields[i][0] >= '0' && fields[i][0] <= '9' {
-				i++
-			}
-			continue
+			return wbin, tokens[i], args, tokens[i+1:]
 		}
-		return normalizeRiskBinName(f), fields[i+1:]
+		i++
+		for i < len(tokens) {
+			tok := tokens[i].text
+			if tok == "--" {
+				i++
+				break
+			}
+			if (wbin == "env" || wbin == "sudo") && !tokens[i].startsQuoted && isShellEnvAssign(tok) {
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "-") {
+				i++
+				if wrapperFlagTakesValue(wbin, tok) || (wbin == "sudo" && (tok == "-u" || tok == "-g" || tok == "-p" || tok == "-c")) ||
+					(wbin == "xargs" && (tok == "-n" || tok == "-p" || tok == "-i" || tok == "-l" || tok == "-d")) {
+					if i < len(tokens) {
+						i++
+					}
+				}
+				continue
+			}
+			if (wbin == "timeout" && isDurationLike(tok)) ||
+				((wbin == "nice" || wbin == "timeout") && tok != "" && tok[0] >= '0' && tok[0] <= '9') {
+				i++
+				continue
+			}
+			break
+		}
 	}
-	return "", nil
+	return "", shellToken{}, nil, nil
 }
 
 func positionalArgs(args []string) []string {
@@ -610,12 +656,13 @@ func firstPositional(args []string) string {
 	return ""
 }
 
-// gitSubcommand skips git global options (-C dir, -c k=v, --git-dir=...) and
-// returns the subcommand with its arguments.
+// gitSubcommand skips git global options (-C dir, -c k=v, --git-dir=...,
+// --no-pager, etc.) and returns the subcommand with its arguments.
 func gitSubcommand(args []string) (string, []string) {
 	j := 0
 	for j < len(args) && strings.HasPrefix(args[j], "-") {
-		if args[j] == "-c" || args[j] == "-C" || args[j] == "--git-dir" || args[j] == "--work-tree" || args[j] == "--namespace" {
+		fl := strings.ToLower(args[j])
+		if fl == "-c" || fl == "--git-dir" || fl == "--work-tree" || fl == "--namespace" || fl == "--config-env" {
 			j++
 		}
 		j++
@@ -626,18 +673,62 @@ func gitSubcommand(args []string) (string, []string) {
 	return args[j], args[j+1:]
 }
 
-// unixHighRiskReason flags POSIX/macOS commands whose blast radius extends
-// beyond the workspace or that publish/destroy remote state: power control,
-// mass process kills, service mutation, permission changes outside the
-// workspace, deletes/moves of system or home paths, git history rewrite (plain
-// git push is allowed; force push is handled by hasForcePush),
-// package publishing, container/cluster/infrastructure teardown, and
-// destructive SQL. collapsed must already be lowercased.
-func unixHighRiskReason(collapsed string) string {
-	segs := splitShellSegments(collapsed)
+// gitReadOnlySubcommand skips safe read-only git global flags (--no-pager, -P,
+// -C <dir>, --literal-pathspecs, --no-optional-locks) and returns the subcommand.
+// Flags that can inject arbitrary hooks/pagers/diff drivers (such as -c key=val)
+// return safeGlobal=false so they stay at least RiskMedium.
+func gitReadOnlySubcommand(args []string) (sub string, rest []string, safeGlobal bool) {
+	j := 0
+	for j < len(args) && strings.HasPrefix(args[j], "-") {
+		f := args[j]
+		switch {
+		case f == "--version":
+			return f, args[j+1:], true
+		case f == "-C":
+			j += 2
+		case strings.HasPrefix(f, "-C") && len(f) > 2:
+			j++
+		case f == "--no-pager", f == "-P", f == "--paginate", f == "-p",
+			f == "--literal-pathspecs", f == "--no-optional-locks", f == "--no-replace-objects":
+			j++
+		default:
+			// Reject -c key=val, --git-dir, --work-tree, --exec-path, etc. from RiskLow.
+			return "", nil, false
+		}
+	}
+	if j >= len(args) {
+		return "", nil, false
+	}
+	return args[j], args[j+1:], true
+}
+
+func hasShortOrLongFlag(args []string, short byte, longFlags ...string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		for _, lf := range longFlags {
+			if a == lf || strings.HasPrefix(a, lf+"=") {
+				return true
+			}
+		}
+		if len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.IndexByte(a[1:], short) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// unixHighRiskReasonSegments flags POSIX/macOS commands whose blast radius extends
+// beyond the workspace or that publish/destroy remote state: privilege escalation,
+// raw disk/filesystem ops, power control, mass process kills, service mutation,
+// permission changes outside the workspace, deletes/moves of system or home paths,
+// git history rewrite/discard, package publishing, container/cluster/infrastructure
+// teardown, and destructive SQL. collapsed must already be lowercased.
+func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment, roots []string, depth int) string {
 	dbClient := false
 	for _, seg := range segs {
-		bin, _ := segmentCommand(seg)
+		bin, _, _, _ := segmentCommandTokens(seg.tokens, true)
 		switch bin {
 		case "psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "clickhouse-client", "cockroach", "mongo", "mongosh", "redis-cli":
 			dbClient = true
@@ -650,12 +741,41 @@ func unixHighRiskReason(collapsed string) string {
 			}
 		}
 	}
-	for _, seg := range segs {
-		bin, args := segmentCommand(seg)
+	for idx, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, false)
+		var origArgs []string
+		if idx < len(origSegs) {
+			_, _, origArgs, _ = segmentCommandTokens(origSegs[idx].tokens, false)
+		}
+		if len(origArgs) != len(args) {
+			origArgs = args
+		}
+		if bin == "" {
+			continue
+		}
+		if bin == "sudo" || bin == "doas" {
+			return "privilege escalation"
+		}
 		pos := positionalArgs(args)
 		sub := firstPositional(args)
-		if reason := nestedShellHighRiskReason(bin, args); reason != "" {
+		if reason := nestedShellHighRiskReason(bin, args, roots, depth); reason != "" {
 			return reason
+		}
+		switch {
+		case bin == "mkfs" || strings.HasPrefix(bin, "mkfs."):
+			return "filesystem format"
+		case bin == "dd":
+			for _, a := range args {
+				if strings.HasPrefix(a, "if=") || strings.HasPrefix(a, "of=") {
+					return "raw disk write"
+				}
+			}
+		case bin == "shred":
+			return "secure file deletion"
+		case bin == "truncate":
+			if hasShortOrLongFlag(args, 's', "--size") {
+				return "file truncation"
+			}
 		}
 		switch bin {
 		case "shutdown", "reboot", "halt", "poweroff":
@@ -690,6 +810,16 @@ func unixHighRiskReason(collapsed string) string {
 		case "su", "pkexec":
 			return "privilege escalation"
 		case "chmod", "chown", "chgrp", "chflags", "xattr":
+			if bin == "chmod" && hasShortOrLongFlag(args, 'r', "--recursive") {
+				for _, p := range pos {
+					if p == "777" || p == "0777" || p == "a+rwx" {
+						return "broad permission change"
+					}
+				}
+			}
+			if bin == "chown" && hasShortOrLongFlag(args, 'r', "--recursive") {
+				return "recursive ownership change"
+			}
 			for _, p := range pos {
 				if isSensitiveMutationTarget(p) {
 					return "permission change outside workspace"
@@ -716,14 +846,26 @@ func unixHighRiskReason(collapsed string) string {
 				}
 			}
 		case "tee":
-			for _, p := range pos {
-				if isOutsideWorkspacePath(p) && !isHarmlessSink(p) {
+			for _, p := range positionalArgs(origArgs) {
+				if isOutsideWorkspacePath(strings.ToLower(p)) && !isHarmlessSink(strings.ToLower(p)) && (len(roots) == 0 || !isWithinAnyWorkspaceRoot(p, roots)) {
 					return "write outside workspace"
 				}
 			}
 		case "git":
 			gsub, gargs := gitSubcommand(args)
 			switch gsub {
+			case "reset":
+				if hasAnyArg(gargs, "--hard") {
+					return "hard git reset"
+				}
+			case "clean":
+				if hasShortOrLongFlag(gargs, 'f', "--force") || hasShortOrLongFlag(gargs, 'd') {
+					return "force clean untracked files"
+				}
+			case "branch":
+				if hasShortOrLongFlag(gargs, 'd', "--delete") {
+					return "branch deletion"
+				}
 			case "rebase":
 				return "git history rewrite"
 			case "commit":
@@ -743,24 +885,34 @@ func unixHighRiskReason(collapsed string) string {
 					return "git reflog rewrite"
 				}
 			case "gc", "prune":
-				if hasAnyArg(gargs, "--prune") && (strings.Contains(seg, "--prune=now") || strings.Contains(seg, "--prune=all")) || gsub == "prune" {
+				if gsub == "prune" || hasAnyArg(gargs, "--prune=now", "--prune=all") {
 					return "git object pruning"
 				}
 			case "checkout":
 				if hasAnyArg(gargs, "-f", "--force") || (len(gargs) == 1 && gargs[0] == ".") {
 					return "discard working tree changes"
 				}
+				afterDash := false
+				for _, a := range gargs {
+					if a == "--" {
+						afterDash = true
+						continue
+					}
+					if afterDash && (a == "." || a == ":/" || a == "*") {
+						return "discard working tree changes"
+					}
+				}
 			case "switch":
 				if hasAnyArg(gargs, "-f", "--force", "--discard-changes") {
 					return "discard working tree changes"
 				}
 			case "restore":
-				for _, p := range positionalArgs(gargs) {
-					if p == "." || p == ":/" || p == "*" {
+				for _, a := range gargs {
+					if a == "." || a == ":/" || a == "*" {
 						return "discard working tree changes"
 					}
 				}
-			case "filter-repo", "replace":
+			case "filter-branch", "filter-repo", "replace":
 				return "git history rewrite"
 			case "worktree":
 				if s := firstPositional(gargs); s == "remove" && hasAnyArg(gargs, "-f", "--force") {
@@ -792,8 +944,19 @@ func unixHighRiskReason(collapsed string) string {
 					return "github remote mutation"
 				}
 			}
-			if sub == "api" && hasAnyArg(args, "-x", "--method") && !strings.Contains(seg, "-x get") && !strings.Contains(seg, "--method get") && !strings.Contains(seg, "--method=get") {
-				return "github api mutation"
+			if sub == "api" && hasAnyArg(args, "-x", "--method") {
+				isGet := false
+				for i := 0; i < len(args); i++ {
+					if (args[i] == "-x" || args[i] == "--method") && i+1 < len(args) && args[i+1] == "get" {
+						isGet = true
+					}
+					if args[i] == "--method=get" {
+						isGet = true
+					}
+				}
+				if !isGet {
+					return "github api mutation"
+				}
 			}
 		case "docker", "podman", "nerdctl":
 			if len(pos) >= 1 {
@@ -869,7 +1032,11 @@ func unixHighRiskReason(collapsed string) string {
 // command substitution, e.g. `bash <(curl ...)`, `sh -c "$(curl ...)"`,
 // `eval "$(wget -qO- ...)"` or `source <(curl ...)`.
 func remoteSubstitutionExecReason(collapsed string) string {
-	if !hasRemoteScriptFetch(collapsed) {
+	return remoteSubstitutionExecReasonSegments(collapsed, collectParsedSegments(collapsed))
+}
+
+func remoteSubstitutionExecReasonSegments(collapsed string, segs []shellSegment) string {
+	if !hasRemoteScriptFetchSegments(segs) {
 		return ""
 	}
 	substituted := false
@@ -883,8 +1050,8 @@ func remoteSubstitutionExecReason(collapsed string) string {
 	if !substituted {
 		return ""
 	}
-	for _, seg := range splitShellSegments(collapsed) {
-		bin, _ := segmentCommand(seg)
+	for _, seg := range segs {
+		bin, _, _, _ := segmentCommandTokens(seg.tokens, true)
 		if fam := canonicalInterpreter(bin); fam == "eval" || fam == "source" || fam == "." || shellInterpreters[fam] || scriptInterpreters[fam] {
 			return "remote script execution via substitution"
 		}
@@ -925,62 +1092,52 @@ var scriptInterpreters = map[string]bool{
 // nestedShellHighRiskReason re-classifies the command string handed to a nested
 // shell (`bash -c "..."`, `sh -lc '...'`, `eval "..."`) so quoting cannot hide a
 // high-risk command from the segment rules.
-func nestedShellHighRiskReason(bin string, args []string) string {
-	var inner []string
+func nestedShellHighRiskReason(bin string, args []string, roots []string, depth int) string {
+	var text string
 	switch {
 	case bin == "eval":
-		inner = args
+		text = strings.Join(args, " ")
 	case shellInterpreters[canonicalInterpreter(bin)]:
 		for i, a := range args {
 			if a == "--" {
 				break
 			}
 			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c") {
-				inner = args[i+1:]
+				if i+1 < len(args) {
+					text = args[i+1]
+				}
 				break
 			}
 		}
 	}
-	if len(inner) == 0 {
-		return ""
-	}
-	text := strings.NewReplacer(`"`, " ", "'", " ").Replace(strings.Join(inner, " "))
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	if r, why := ClassifyCommandRisk(text); r == RiskHigh {
+	if r, why := classifyCommandRiskDepth(text, roots, depth+1); r == RiskHigh {
 		return "nested shell: " + why
 	}
 	return ""
 }
 
-// isBareInterpreter reports whether fields invoke a shell or script interpreter
-// without a script file, i.e. the program text comes from stdin, a heredoc or a
-// here-string (`sh`, `bash -s -- x`, `python3 - <<eof`, `node < /dev/stdin`).
-func isBareInterpreter(fields []string) bool {
-	if len(fields) == 0 {
+// isBareInterpreterTokens reports whether tokens invoke a shell or script
+// interpreter without a script file, i.e. the program text comes from stdin,
+// a heredoc, or a here-string (`sh`, `FOO=1 sh`, `env -i sh`, `time sh`,
+// `bash -s -- x`, `python3 - <<eof`, `node < /dev/stdin`).
+func isBareInterpreterTokens(tokens []shellToken) bool {
+	bin, _, args, _ := segmentCommandTokens(tokens, true)
+	if bin == "" {
 		return false
 	}
-	i := 0
-	if b := normalizeRiskBinName(fields[0]); b == "sudo" || b == "env" || b == "command" || b == "exec" {
-		i = 1
-	}
-	if i >= len(fields) {
+	fam := canonicalInterpreter(bin)
+	if !shellInterpreters[fam] && !scriptInterpreters[fam] {
 		return false
 	}
-	bin := canonicalInterpreter(normalizeRiskBinName(fields[i]))
-	if !shellInterpreters[bin] && !scriptInterpreters[bin] {
-		return false
-	}
-	args := fields[i+1:]
 	for j := 0; j < len(args); j++ {
 		a := args[j]
 		switch {
 		case a == "--" || a == "-" || a == "-s":
 			return true
-		case a == "<" || a == "<<" || a == "<<<" || a == "<<-":
-			j++ // the redirect operand is not a script argument
-		case strings.HasPrefix(a, "<"), strings.HasPrefix(a, "-"):
+		case strings.HasPrefix(a, "-"):
 		default:
 			return false // a script path, or the code operand of -c / -e
 		}
@@ -988,41 +1145,42 @@ func isBareInterpreter(fields []string) bool {
 	return true
 }
 
-// opaqueExecutionReason flags shell syntax whose executed program cannot be
-// determined statically and therefore must not run without approval: a command
-// name taken from a variable or command substitution (`$CMD args`,
-// `$(which x) ...`), and program text piped or redirected into a bare shell or
-// interpreter (`base64 -d | sh`, `python3 <<eof ... eof`, `bash < /dev/stdin`).
-func opaqueExecutionReason(collapsed string) string {
-	// Single-quoted text is literal to the shell (`sed '1d;$d'`), so it cannot
-	// produce a variable command name; blank it before looking for one.
-	for _, seg := range splitShellSegments(blankSingleQuoted(collapsed)) {
-		if bin, _ := segmentCommand(seg); strings.HasPrefix(bin, "$") {
+func opaqueCommandReason(collapsed string, includeInline bool) string {
+	segs := collectParsedSegments(collapsed)
+	return opaqueCommandReasonSegments(segs, segs, nil, includeInline)
+}
+
+// opaqueCommandReasonSegments flags shell syntax whose executed program cannot
+// be determined statically: a command name taken from a variable or command
+// substitution (`$CMD args`, `$(which x) ...`), inline interpreter code (when
+// includeInline is true), awk/sed shell execution or external file I/O, and
+// program text piped or redirected into a bare shell or interpreter.
+func opaqueCommandReasonSegments(segs, origSegs []shellSegment, roots []string, includeInline bool) string {
+	for idx, seg := range segs {
+		bin, cmdTok, args, _ := segmentCommandTokens(seg.tokens, false)
+		origArgs := args
+		if idx < len(origSegs) {
+			if _, _, oa, _ := segmentCommandTokens(origSegs[idx].tokens, false); len(oa) == len(args) {
+				origArgs = oa
+			}
+		}
+		if bin != "" && !cmdTok.singleQuoted && strings.HasPrefix(bin, "$") {
 			return "command name from variable or substitution"
 		}
-	}
-	for _, seg := range splitShellSegments(collapsed) {
-		bin, args := segmentCommand(seg)
-		if hasInlineProgram(bin, args) {
-			return "inline interpreter code"
-		}
-	}
-	if reason := awkSedExecReason(collapsed); reason != "" {
-		return reason
-	}
-	splitStatements := func(r rune) bool { return r == '\n' || r == ';' || r == '&' }
-	for idx, stage := range strings.Split(collapsed, "|") {
-		for li, stmt := range strings.FieldsFunc(stage, splitStatements) {
-			if !isBareInterpreter(strings.Fields(stmt)) {
-				continue
+		if includeInline {
+			uBin, _, uArgs, _ := segmentCommandTokens(seg.tokens, true)
+			if hasInlineProgram(uBin, uArgs) {
+				return "inline interpreter code"
 			}
-			// The first statement of every stage after a '|' reads the previous stage's output.
-			if idx > 0 && li == 0 {
+		}
+		if reason := awkSedExecReasonSegment(bin, args, origArgs, roots); reason != "" {
+			return reason
+		}
+		if (seg.afterPipe || seg.hasInputRedirect) && isBareInterpreterTokens(seg.tokens) {
+			if seg.afterPipe {
 				return "program piped into interpreter"
 			}
-			if strings.Contains(stmt, "<") {
-				return "program redirected into interpreter"
-			}
+			return "program redirected into interpreter"
 		}
 	}
 	return ""
@@ -1171,37 +1329,95 @@ func canonicalInterpreter(bin string) string {
 	return bin
 }
 
-// awkSedExecReason flags awk programs that spawn commands (system(), piping to
-// or from a command) and GNU sed's `e` command / `s///e` flag, which execute
-// shell commands from otherwise ordinary text-processing calls.
-func awkSedExecReason(collapsed string) string {
-	for _, seg := range splitShellSegments(collapsed) {
-		bin, args := segmentCommand(seg)
-		switch bin {
-		case "awk", "gawk", "mawk", "nawk", "busybox":
-			if bin == "busybox" && firstPositional(args) != "awk" {
-				continue
+var (
+	awkSystemRE  = regexp.MustCompile(`\bsystem\s*\(`)
+	awkPipeCmdRE = regexp.MustCompile(`\|\s*["']|["']\s*\||\|\s*getline\b`)
+)
+
+// awkSedExecReasonSegment inspects ONLY a single awk or sed segment's own
+// arguments (never outer pipeline stages) for shell command execution
+// (system(), command pipes, GNU sed `e`/`s///e`) or outside-workspace file I/O.
+func awkSedExecReasonSegment(bin string, args, origArgs []string, roots []string) string {
+	switch bin {
+	case "awk", "gawk", "mawk", "nawk", "busybox":
+		checkArgs := args
+		checkOrig := origArgs
+		if bin == "busybox" {
+			if firstPositional(args) != "awk" {
+				return ""
 			}
-			if strings.Contains(collapsed, "system(") || strings.Contains(collapsed, "|&") ||
-				strings.Contains(collapsed, `| "`) || strings.Contains(collapsed, `|"`) || strings.Contains(collapsed, "| getline") || strings.Contains(collapsed, `" |`) {
+			for i, a := range args {
+				if a == "awk" {
+					checkArgs = args[i+1:]
+					if i+1 <= len(origArgs) {
+						checkOrig = origArgs[i+1:]
+					}
+					break
+				}
+			}
+		}
+		for i, a := range checkArgs {
+			if awkSystemRE.MatchString(a) || strings.Contains(a, "|&") || awkPipeCmdRE.MatchString(a) {
 				return "awk executes shell commands"
 			}
-		case "sed", "gsed":
-			// Scripts may contain spaces or ';' (which splitShellSegments and
-			// strings.Fields cut apart), so check every unquoted arg as well as
-			// every quoted string in the whole command, command by command.
-			candidates := append([]string{}, args...)
-			candidates = append(candidates, quotedStrings(collapsed)...)
-			for _, c := range candidates {
-				for _, cmd := range strings.FieldsFunc(strings.Trim(c, `"'`), func(r rune) bool { return r == ';' || r == '\n' }) {
-					if sedScriptExecutes(strings.TrimSpace(cmd)) {
-						return "sed executes shell commands"
-					}
+			oa := a
+			if i < len(checkOrig) {
+				oa = checkOrig[i]
+			}
+			for _, target := range extractAwkFileIOTargets(oa) {
+				t := strings.ToLower(strings.TrimSpace(target))
+				if t != "" && isOutsideWorkspacePath(t) && !isHarmlessSink(t) && (len(roots) == 0 || !isWithinAnyWorkspaceRoot(target, roots)) {
+					return "awk file I/O outside workspace"
+				}
+			}
+		}
+	case "sed", "gsed":
+		for i, a := range args {
+			for _, cmd := range strings.FieldsFunc(a, func(r rune) bool { return r == ';' || r == '\n' }) {
+				if sedScriptExecutes(strings.TrimSpace(cmd)) {
+					return "sed executes shell commands"
+				}
+			}
+			oa := a
+			if i < len(origArgs) {
+				oa = origArgs[i]
+			}
+			for _, target := range extractSedFileIOTargets(oa) {
+				t := strings.ToLower(strings.TrimSpace(target))
+				if t != "" && isOutsideWorkspacePath(t) && !isHarmlessSink(t) && (len(roots) == 0 || !isWithinAnyWorkspaceRoot(target, roots)) {
+					return "sed file I/O outside workspace"
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// sedSubstituteFlags returns the trailing flags of a sed `s<d>pat<d>rep<d>flags`
+// expression, respecting backslash-escaped delimiters so `/` inside a `w /path`
+// target is never mistaken for another delimiter.
+func sedSubstituteFlags(script string) (string, bool) {
+	if len(script) < 4 || script[0] != 's' {
+		return "", false
+	}
+	delim := script[1]
+	if delim == '\\' || delim == '\n' || delim == ' ' {
+		return "", false
+	}
+	found := 0
+	for i := 2; i < len(script); i++ {
+		if script[i] == '\\' && i+1 < len(script) {
+			i++
+			continue
+		}
+		if script[i] == delim {
+			found++
+			if found == 2 {
+				return script[i+1:], true
+			}
+		}
+	}
+	return "", false
 }
 
 // sedScriptExecutes detects the GNU sed `e` command and the `e` flag of `s`.
@@ -1213,18 +1429,10 @@ func sedScriptExecutes(script string) bool {
 	if script == "e" || strings.HasPrefix(script, "e ") {
 		return true
 	}
-	if len(script) < 4 || script[0] != 's' {
+	flags, ok := sedSubstituteFlags(script)
+	if !ok {
 		return false
 	}
-	delim := script[1]
-	if delim == '\\' || delim == '\n' || delim == ' ' {
-		return false
-	}
-	parts := strings.Split(script[2:], string(delim))
-	if len(parts) < 3 {
-		return false
-	}
-	flags := parts[len(parts)-1]
 	for _, r := range flags {
 		switch {
 		case r == 'e':
@@ -1285,23 +1493,6 @@ func stripSedAddress(script string) string {
 	return strings.TrimLeft(script, "! ")
 }
 
-// blankSingleQuoted replaces the contents of '...' spans with spaces (keeping
-// the quotes) so shell metacharacters inside them are not treated as syntax.
-func blankSingleQuoted(s string) string {
-	b := []byte(s)
-	in := false
-	for i := range b {
-		if b[i] == '\'' {
-			in = !in
-			continue
-		}
-		if in {
-			b[i] = ' '
-		}
-	}
-	return string(b)
-}
-
 var inlineRunners = map[string]bool{
 	"uv": true, "uvx": true, "poetry": true, "pipenv": true, "pdm": true, "rye": true, "hatch": true, "conda": true,
 	"mamba": true, "micromamba": true, "pixi": true, "mise": true, "asdf": true, "npx": true, "bunx": true, "pnpx": true,
@@ -1351,6 +1542,16 @@ func pythonHasInlineProgram(args []string) bool {
 			case ch == 'c':
 				return true
 			case ch == 'm':
+				// Flag stdlib modules that execute arbitrary inline code strings
+				// (`python3 -m timeit "import os; ..."`, `python3 -m code`, etc.).
+				mod := bundle[j+1:]
+				if mod == "" && i+1 < len(args) {
+					mod = args[i+1]
+				}
+				switch strings.ToLower(strings.TrimSpace(mod)) {
+				case "timeit", "code", "pdb", "idlelib":
+					return true
+				}
 				return false // -m module: everything after belongs to the module
 			case ch == 'w': // -W arg
 				if j+1 == len(bundle) && i+1 < len(args) {

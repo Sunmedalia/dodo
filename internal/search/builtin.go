@@ -209,7 +209,7 @@ func patternString(query string, options Options) string {
 	if !options.Regex {
 		pattern = regexp.QuoteMeta(pattern)
 	}
-	if !options.Case && strings.IndexFunc(query, unicode.IsUpper) < 0 {
+	if !options.Case && (options.IgnoreCase || strings.IndexFunc(query, unicode.IsUpper) < 0) {
 		pattern = "(?i)" + pattern
 	}
 	return pattern
@@ -569,7 +569,7 @@ func newPrefilter(query string, options Options, pattern *regexp.Regexp) prefilt
 	if options.Regex {
 		return newRegexPrefilter(query, options)
 	}
-	if options.Case || strings.IndexFunc(query, unicode.IsUpper) >= 0 {
+	if options.Case || (!options.IgnoreCase && strings.IndexFunc(query, unicode.IsUpper) >= 0) {
 		return pattern.Match
 	}
 	needle := []byte(query)
