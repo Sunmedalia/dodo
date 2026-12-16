@@ -561,7 +561,7 @@ func TestUninstallPreservesCombinedCommandsAndRemovesStandalone(t *testing.T) {
 
 func TestClaudeHookOmitsInvalidStarMatcherAndRepairsLegacyConfig(t *testing.T) {
 	dir := t.TempDir()
-	fakeDodo := filepath.Join(dir, "my tools", "dodo")
+	fakeDodo := filepath.Join(dir, "my tools", "dodo.exe")
 	if err := os.MkdirAll(filepath.Dir(fakeDodo), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -742,11 +742,11 @@ func TestResolveDodoBinaryAndExtractShellCommandBinary(t *testing.T) {
 
 func TestInstallInspectRepairUninstallPiOpenCodeAndAGY(t *testing.T) {
 	dir := t.TempDir()
-	fakeDodo := filepath.Join(dir, "dodo")
+	fakeDodo := filepath.Join(dir, "dodo.exe")
 	if err := os.WriteFile(fakeDodo, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeDodo2 := filepath.Join(dir, "dodo-v2")
+	fakeDodo2 := filepath.Join(dir, "dodo-v2.exe")
 	if err := os.WriteFile(fakeDodo2, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -856,7 +856,7 @@ func TestInstallInspectRepairUninstallPiOpenCodeAndAGY(t *testing.T) {
 
 func TestCodexHooksJSONInstallInspectAndUninstall(t *testing.T) {
 	dir := t.TempDir()
-	fakeDodo := filepath.Join(dir, "dodo")
+	fakeDodo := filepath.Join(dir, "dodo.exe")
 	if err := os.WriteFile(fakeDodo, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}

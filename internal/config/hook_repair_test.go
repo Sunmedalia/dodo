@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -91,5 +92,16 @@ func TestRepairHookOnlyReplacesBrokenStandaloneCommands(t *testing.T) {
 		if got[i].(map[string]any)["command"] != want {
 			t.Errorf("command %d = %v, want %q", i, got[i], want)
 		}
+	}
+}
+
+func TestRepairPreservesHookCommentsAndUnrelatedCommands(t *testing.T) {
+	old := DodoHookCommand(filepath.Join(t.TempDir(), "missing"), "claude")
+	quoted, _ := json.Marshal(old)
+	data := `{"hooks":{"Stop":[/* keep */{"hooks":[{"command":` + string(quoted) + `,},null,]},]}, "other":{"command":` + string(quoted) + `}}`
+	got, err := repairHookData("settings.json", "claude", "dodo", []byte(data))
+	want := strings.Replace(data, string(quoted), `"dodo hook emit --agent claude"`, 1)
+	if err != nil || string(got) != want {
+		t.Fatalf("repair = %s, %v; want %s", got, err, want)
 	}
 }

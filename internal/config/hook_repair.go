@@ -122,29 +122,69 @@ func repairHookData(path, agent, bin string, data []byte) ([]byte, error) {
 	if agent == "agy" {
 		key = "dodo"
 	}
-	events, _ := root[key].(map[string]any)
-	changed := false
-	repair := func(item any) {
-		entry, _ := item.(map[string]any)
-		cmd, _ := entry["command"].(string)
-		if stale(cmd) {
-			entry["command"] = replaceShellCommandBinary(cmd, bin)
-			changed = true
-		}
-	}
-	for _, event := range events {
-		list, _ := event.([]any)
-		for _, item := range list {
-			repair(item)
-			entry, _ := item.(map[string]any)
-			children, _ := entry["hooks"].([]any)
-			for _, child := range children {
-				repair(child)
-			}
-		}
-	}
-	if !changed {
+	if _, ok := root[key].(map[string]any); !ok {
 		return nil, nil
 	}
-	return marshalHookRootPreservingJSONC(data, root, key)
+	// StripJSONC preserves offsets. Splice only the command strings into
+	// the original bytes so startup never rewrites comments or other keys.
+	src := StripJSONC(data)
+	_, _, events, err := locateJSONCObject(src, []string{key})
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	last := 0
+	var repairList func(jsoncMember, bool) error
+	repairList = func(list jsoncMember, nested bool) error {
+		if list.valKind != '[' {
+			return nil
+		}
+		for i := skipJSONCTrivia(src, list.valStart+1); i < list.valEnd-1; {
+			end, kind, err := scanJSONCValue(src, i)
+			if err != nil {
+				return err
+			}
+			if kind == '{' {
+				_, fields, err := parseJSONCObject(src, i)
+				if err != nil {
+					return err
+				}
+				for _, field := range fields {
+					if field.key == "hooks" && !nested {
+						if err := repairList(field, true); err != nil {
+							return err
+						}
+					}
+					if field.key != "command" || field.valKind != '"' {
+						continue
+					}
+					var cmd string
+					if err := json.Unmarshal(src[field.valStart:field.valEnd], &cmd); err != nil {
+						return err
+					}
+					if stale(cmd) {
+						value, _ := json.Marshal(replaceShellCommandBinary(cmd, bin))
+						out.Write(data[last:field.valStart])
+						out.Write(value)
+						last = field.valEnd
+					}
+				}
+			}
+			i = skipJSONCTrivia(src, end)
+			if src[i] == ',' {
+				i = skipJSONCTrivia(src, i+1)
+			}
+		}
+		return nil
+	}
+	for _, event := range events {
+		if err := repairList(event, false); err != nil {
+			return nil, err
+		}
+	}
+	if last == 0 {
+		return nil, nil
+	}
+	out.Write(data[last:])
+	return out.Bytes(), nil
 }
