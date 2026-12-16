@@ -256,6 +256,9 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 					aParts = append(aParts, *b)
 				}
 			case llm.EventToolCallDone:
+				if duplicateToolCall(pendingCalls, ev.ToolCallID) {
+					return
+				}
 				flush()
 				call := toolUsePart(ev)
 				aParts = append(aParts, call)

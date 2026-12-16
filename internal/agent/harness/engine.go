@@ -1584,6 +1584,9 @@ turnLoop:
 					s.emitToolStart(turnID, msgID, ev.ToolCallID, ev.ToolName)
 				}
 			case llm.EventToolCallDone:
+				if duplicateToolCall(pendingCalls, ev.ToolCallID) {
+					return
+				}
 				flushTextPart()
 				tu := toolUsePart(ev)
 				orderedParts = append(orderedParts, tu)
@@ -1881,6 +1884,18 @@ func thinkingBlockPart(ev llm.StreamEvent) *llm.ContentPart {
 		return nil
 	}
 	return &b
+}
+
+// Deduplicate only within one model step. Independent calls may have identical arguments.
+func duplicateToolCall(calls []llm.ContentPart, id string) bool {
+	if id != "" {
+		for _, call := range calls {
+			if call.ToolCallID == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // toolUsePart converts EventToolCallDone into a tool_use part, preserving the

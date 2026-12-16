@@ -316,8 +316,10 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		"timedOut":        res.TimedOut,
 		"truncated":       res.Truncated,
 	}
+	title := fmt.Sprintf("Run: %s (exit %d)", in.Command, res.ExitCode)
 	if res.Signal != "" {
 		meta["signal"] = res.Signal
+		title = fmt.Sprintf("Run: %s (signal %s)", in.Command, res.Signal)
 	}
 	if res.SpillTruncated {
 		meta["spillTruncated"] = true
@@ -327,10 +329,6 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 	if res.OmittedBytes > 0 {
 		meta["omittedBytes"] = res.OmittedBytes
-	}
-	title := fmt.Sprintf("Run: %s (exit %d)", in.Command, res.ExitCode)
-	if res.Signal != "" {
-		title = fmt.Sprintf("Run: %s (signal %s)", in.Command, res.Signal)
 	}
 	return ToolOutput{
 		Metadata:  meta,

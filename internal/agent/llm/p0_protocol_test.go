@@ -398,3 +398,31 @@ func TestP0GeminiProtocolFixes(t *testing.T) {
 		t.Fatalf("expected functionResponse.name recovered from callID, got %+v", fr)
 	}
 }
+
+func TestResponsesDeduplicatesCallWithMissingFinalItemID(t *testing.T) {
+	p, err := NewOpenAIResponsesProvider("openai", config.LLMProviderConfig{Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"}, "sk-test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installMockHandler(p.baseHTTPClient, sseHandler(`data: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc1","call_id":"c1","name":"Write"}}
+
+data: {"type":"response.function_call_arguments.done","item_id":"fc1","arguments":"{}"}
+
+data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"Write","arguments":"{}"}}
+
+data: {"type":"response.completed","response":{"status":"completed"}}
+
+`, nil))
+	n := 0
+	_, _, err = p.Stream(context.Background(), StreamRequest{Model: "gpt-5.4", Messages: userMsg("hi")}, func(e StreamEvent) {
+		if e.Kind == EventToolCallDone {
+			n++
+			if e.ToolCallID != "c1" {
+				t.Errorf("unexpected call ID %s", e.ToolCallID)
+			}
+		}
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("done=%d err=%v", n, err)
+	}
+}

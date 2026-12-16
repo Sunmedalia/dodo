@@ -266,11 +266,12 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 			}
 		}
 		for _, ch := range chunk.Choices {
-			if rc := ch.Delta.ReasoningContent; rc != "" {
+			if ch.Delta.ReasoningContent != "" || ch.Delta.Reasoning != "" {
 				sawStructuredReasoning = true
+			}
+			if rc := ch.Delta.ReasoningContent; rc != "" {
 				emitThinking(rc)
 			} else if r := ch.Delta.Reasoning; r != "" {
-				sawStructuredReasoning = true
 				emitThinking(r)
 			}
 			if ch.Delta.Content != "" {

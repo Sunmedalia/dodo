@@ -134,11 +134,40 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 		emitted bool
 	}
 	byItemID := map[string]*fnItem{}
+	byCallID := map[string]*fnItem{}
 	var itemOrder []*fnItem
 	var usage Usage
 	stopReason := "end_turn"
 	hasToolCalls := false
 	sawTerminal := false
+
+	// Compatible gateways may omit item.id on the final event. Keep both
+	// identifiers bound to one emission state throughout the stream.
+	trackCall := func(id, callID, name string) *fnItem {
+		it := byItemID[id]
+		if it == nil {
+			it = byCallID[callID]
+		}
+		if it == nil {
+			key := callID
+			if key == "" {
+				key = id
+			}
+			it = &fnItem{callID: key, name: name}
+			itemOrder = append(itemOrder, it)
+			hasToolCalls = true
+			if onEvent != nil {
+				onEvent(StreamEvent{Kind: EventToolCallStart, ToolCallID: key, ToolName: name})
+			}
+		}
+		if id != "" {
+			byItemID[id] = it
+		}
+		if callID != "" {
+			byCallID[callID] = it
+		}
+		return it
+	}
 
 	err = scanSSE(ctx, resp.Body, func(ev sseEvent) error {
 		data := strings.TrimSpace(ev.Data)
@@ -176,25 +205,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				} `json:"item"`
 			}
 			if json.Unmarshal([]byte(data), &added) == nil && added.Item.Type == "function_call" {
-				hasToolCalls = true
-				callID := added.Item.CallID
-				if callID == "" {
-					callID = added.Item.ID
-				}
-				itemKey := added.Item.ID
-				if itemKey == "" {
-					itemKey = callID
-				}
-				it := &fnItem{callID: callID, name: added.Item.Name}
-				byItemID[itemKey] = it
-				itemOrder = append(itemOrder, it)
-				if onEvent != nil {
-					onEvent(StreamEvent{
-						Kind:       EventToolCallStart,
-						ToolCallID: it.callID,
-						ToolName:   it.name,
-					})
-				}
+				trackCall(added.Item.ID, added.Item.CallID, added.Item.Name)
 			}
 		case "response.function_call_arguments.delta":
 			var d struct {
@@ -265,27 +276,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 						onEvent(StreamEvent{Kind: EventThinkingBlockDone, Block: &blk})
 					}
 				case "function_call":
-					itemKey := d.Item.ID
-					if itemKey == "" {
-						itemKey = d.Item.CallID
-					}
-					it := byItemID[itemKey]
-					if it == nil && d.Item.CallID != "" {
-						it = byItemID[d.Item.CallID]
-					}
-					if it == nil {
-						callID := d.Item.CallID
-						if callID == "" {
-							callID = d.Item.ID
-						}
-						it = &fnItem{callID: callID, name: d.Item.Name}
-						byItemID[itemKey] = it
-						itemOrder = append(itemOrder, it)
-						hasToolCalls = true
-						if onEvent != nil {
-							onEvent(StreamEvent{Kind: EventToolCallStart, ToolCallID: it.callID, ToolName: it.name})
-						}
-					}
+					it := trackCall(d.Item.ID, d.Item.CallID, d.Item.Name)
 					if !it.emitted {
 						it.emitted = true
 						rawArgs := strings.TrimSpace(d.Item.Arguments)
