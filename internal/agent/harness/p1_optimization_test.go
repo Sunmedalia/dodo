@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"dodo/internal/agent"
@@ -458,5 +459,44 @@ func TestSessionCorruptLineWarningAndUTF8Truncation(t *testing.T) {
 	bigCJK := strings.Repeat("错误信息输出测试内容\n", 1000)
 	if diag := failureDiagnostic(bigCJK); !utf8.ValidString(diag) {
 		t.Fatalf("failureDiagnostic produced invalid UTF-8")
+	}
+}
+
+func TestCheckpointGCProtectsReusedBlobBeforeWrite(t *testing.T) {
+	base := t.TempDir()
+	collector, err := NewCheckpointStore(base, "ws", "collector")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewCheckpointStore(base, "ws", "writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := agent.DiskText{Exists: true, Text: "old", Hash: sha256.Sum256([]byte("old"))}
+	hash, err := collector.writeBlob([]byte(prev.Text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(collector.blobsDir, hash), past, past); err != nil {
+		t.Fatal(err)
+	}
+	writer.BeginTurn("t", "label", "")
+	if err := writer.RecordBeforeWrite("file", prev); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := collector.GCBlobs(time.Hour); err != nil || removed != 0 {
+		t.Fatalf("removed=%d err=%v", removed, err)
+	}
+	if err := writer.RecordWritten("file", prev, sha256.Sum256([]byte("new"))); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := writer.CommitTurn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := writer.readBlob(cp.Files["file"].BlobHash)
+	if err != nil || string(data) != prev.Text {
+		t.Fatalf("baseline=%q err=%v", data, err)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"dodo/internal/agent"
+	"dodo/internal/filelock"
 )
 
 // FileBaseline captures a file's state right before a turn modifies it.
@@ -119,60 +120,56 @@ func (c *CheckpointStore) BeginTurn(turnID, label, beforeNodeID string) {
 
 // RecordBeforeWrite captures absPath's pre-turn content once per turn.
 func (c *CheckpointStore) RecordBeforeWrite(absPath string, dt agent.DiskText) error {
-	c.mu.Lock()
-	active := c.active
-	if active == nil {
-		c.mu.Unlock()
-		return nil
-	}
-	if _, already := active.Files[absPath]; already {
-		c.mu.Unlock()
-		return nil
-	}
-	c.mu.Unlock()
-
-	fb := FileBaseline{AbsPath: absPath, Existed: dt.Exists}
-	if dt.Exists {
-		fb.BeforeHash = hex.EncodeToString(dt.Hash[:])
-	}
-	if dt.Exists {
-		hash, werr := c.writeBlob([]byte(dt.Text))
-		if werr != nil {
-			return werr
-		}
-		fb.BlobHash = hash
-	}
-
-	c.mu.Lock()
-	if c.active == active {
-		if _, already := c.active.Files[absPath]; !already {
-			c.active.Files[absPath] = fb
-		}
-	}
-	c.mu.Unlock()
-	return nil
+	return c.recordBaseline(absPath, dt, nil)
 }
 
-// RecordWritten uses the preimage of the successful conditional write and
-// incrementally persists the in-progress turn checkpoint so mid-turn crashes
-// (SIGKILL/OOM) remain recoverable via /rewind on session reload.
+// RecordWritten records the successful write and its preimage in one index update.
 func (c *CheckpointStore) RecordWritten(path string, prev agent.DiskText, hash [32]byte) error {
-	if err := c.RecordBeforeWrite(path, prev); err != nil {
-		return err
-	}
+	return c.recordBaseline(path, prev, &hash)
+}
+
+// Serialize publication with GC across sessions and processes. A reused blob
+// can be older than the grace period, so publish even a pre-write reference
+// before releasing the workspace lock.
+func (c *CheckpointStore) recordBaseline(path string, prev agent.DiskText, after *[32]byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.active == nil {
 		return nil
 	}
-	fb := c.active.Files[path]
-	if fb.AfterHash != "" && (!prev.Exists || fb.AfterHash != hex.EncodeToString(prev.Hash[:])) {
-		fb.ExternalChange = true
+	fb, exists := c.active.Files[path]
+	if exists && after == nil {
+		return nil
 	}
-	fb.AfterHash = hex.EncodeToString(hash[:])
+	unlock, err := filelock.Acquire(c.blobsDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !exists {
+		fb = FileBaseline{AbsPath: path, Existed: prev.Exists}
+		if prev.Exists {
+			fb.BeforeHash = hex.EncodeToString(prev.Hash[:])
+			fb.BlobHash, err = c.writeBlob([]byte(prev.Text))
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if after != nil {
+		if fb.AfterHash != "" && (!prev.Exists || fb.AfterHash != hex.EncodeToString(prev.Hash[:])) {
+			fb.ExternalChange = true
+		}
+		fb.AfterHash = hex.EncodeToString(after[:])
+	}
 	c.active.Files[path] = fb
 	c.active.InProgress = true
-	return c.saveIndexWithActiveLocked()
+	err = c.saveIndexWithActiveLocked()
+	if err != nil && after == nil {
+		// A failed pre-write must not make a retry skip publication.
+		delete(c.active.Files, path)
+	}
+	return err
 }
 
 func (c *CheckpointStore) PendingRewind() string {
@@ -566,6 +563,14 @@ func gcWorkspaceCheckpointBlobs(baseDir, workspaceKey string, grace time.Duratio
 func gcCheckpointBlobsInRoot(rootDir string, grace time.Duration) (int, error) {
 	blobsDir := filepath.Join(rootDir, "blobs")
 	sessDir := filepath.Join(rootDir, "sessions")
+	if _, err := os.Stat(blobsDir); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	unlock, err := filelock.Acquire(blobsDir)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	blobEntries, err := os.ReadDir(blobsDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
