@@ -74,7 +74,7 @@ func (a *App) drawTopBar() {
 	x += sw + 1
 	if side := a.sidebarRect.W; side > x+4 {
 		a.put(x, r.Y, 4, "dodo", a.styles.Chrome.Bold(true))
-		x = side
+		x = side + 2
 	}
 
 	rx := r.X + r.W - 1
@@ -693,7 +693,11 @@ func (a *App) drawSidebar() {
 				rightUsed += bw + 1
 			}
 			if tabPillW > 0 && r.W > rightUsed+tabPillW+7 {
-				tx := r.X + r.W - 1 - rightUsed - tabPillW
+				pad := 1
+				if rightUsed == 0 {
+					pad = 2
+				}
+				tx := r.X + r.W - pad - rightUsed - tabPillW
 				a.put(tx, y, tabPillW, tabPill, rowSt.Foreground(a.palette.Muted))
 				a.registerClick(core.Rect{X: tx, Y: y, W: tabPillW, H: 1}, func() {
 					if a.sidebarExpanded == nil {
@@ -701,7 +705,7 @@ func (a *App) drawSidebar() {
 					}
 					a.sidebarExpanded[wsID] = !a.sidebarExpanded[wsID]
 				})
-				rightUsed += tabPillW + 1
+				rightUsed += tabPillW + pad
 			}
 
 			label := fmt.Sprintf("%d %s", e.wsSlot, st.Title)

@@ -309,6 +309,11 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 	}
 	g := a.glyphs()
 	frame := a.paneFrameStyle(focused, tiled)
+	multiPane := a.tiledPaneCount > 1
+	highlightTiledBorder := focused && multiPane
+	if tiled && !highlightTiledBorder {
+		frame.border = a.styles.Border
+	}
 	bSt := frame.border
 
 	// Attention is persistent and never flashes.
@@ -342,7 +347,7 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 		}
 		a.fill(core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, frame.header)
 		hasLeft := r.X > a.canvasRect.X || a.sidebarRect.W > 0
-		hasTop := stacked
+		hasTop := !a.zen && !a.inPopupRender && multiPane
 		if hasLeft {
 			leftSt := frame.border
 			a.put(r.X, r.Y, 1, g.v, leftSt.Background(frame.header.GetBackground()))
@@ -360,7 +365,7 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 			line := frame.border.Background(frame.header.GetBackground())
 			a.putRepeat(r.X+1, r.Y, r.W-1-controlsW, g.h, line)
 		}
-		if focused && !a.inPopupRender {
+		if highlightTiledBorder && !a.inPopupRender {
 			a.activeTiledFrame = r
 		}
 	} else {
@@ -528,8 +533,8 @@ func (a *App) drawFocusOutline(r core.Rect) {
 		return
 	}
 	g := a.glyphs()
-	hasLeft := r.X > a.canvasRect.X || (a.sidebarRect.W > 0 && r.X == a.canvasRect.X)
-	hasTop := r.Y > a.canvasRect.Y
+	isSidebar := r == a.sidebarRect && a.sidebarRect.W > 0
+	hasTop := (!isSidebar && !a.zen) || r.Y > a.canvasRect.Y
 	hasRight := r.X+r.W < a.canvasRect.X+a.canvasRect.W
 	hasBottom := r.Y+r.H < a.canvasRect.Y+a.canvasRect.H
 
@@ -555,7 +560,7 @@ func (a *App) drawFocusOutline(r core.Rect) {
 	}
 	// Left and top edges were already painted with this pane's frame.
 	if hasRight {
-		for y := ty + 1; y < by; y++ {
+		for y := ty; y <= by; y++ {
 			edge(rx, y, g.v)
 		}
 	}
@@ -595,16 +600,12 @@ func (a *App) drawFocusOutline(r core.Rect) {
 		a.put(x, y, 1, glyph, st.Background(existingSt.GetBackground()))
 	}
 
-	if hasLeft || hasTop {
+	if hasTop {
 		putCorner(lx, ty, g.tl)
-	}
-	if hasTop || hasRight {
 		putCorner(rx, ty, g.tr)
 	}
-	if hasLeft || hasBottom {
+	if hasBottom {
 		putCorner(lx, by, g.bl)
-	}
-	if hasRight || hasBottom {
 		putCorner(rx, by, g.br)
 	}
 }

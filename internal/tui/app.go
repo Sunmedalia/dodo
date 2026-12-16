@@ -295,6 +295,7 @@ type App struct {
 	popupClicks        []clickTarget
 	inPopupRender      bool
 	activeTiledFrame   core.Rect
+	tiledPaneCount     int
 	paneRects          map[int]core.Rect
 	paneContentRects   map[int]core.Rect
 
@@ -2947,6 +2948,7 @@ func (a *App) drawCanvas() {
 			}
 		}
 	}
+	a.tiledPaneCount = len(rects)
 	a.activeTiledFrame = core.Rect{}
 	for _, id := range vs.LeafIDs {
 		p := ws.Panes[id]
@@ -2988,7 +2990,7 @@ func (a *App) drawCanvas() {
 		a.drawResizeGuide()
 	} else if a.activeTiledFrame.W > 0 {
 		a.drawFocusOutline(a.activeTiledFrame)
-	} else if a.sidebarRect.W > 0 && a.focus == FocusSidebar && a.modal == nil && a.formModal == nil && !a.hasVisibleFloatingPopup() {
+	} else if a.tiledPaneCount > 1 && a.sidebarRect.W > 0 && a.focus == FocusSidebar && a.modal == nil && a.formModal == nil && !a.hasVisibleFloatingPopup() {
 		a.drawFocusOutline(a.sidebarRect)
 	}
 	a.activeTiledFrame = core.Rect{}

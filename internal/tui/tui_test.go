@@ -896,12 +896,15 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 		t.Fatalf("expected initial sidebar width %d flush against canvas at x=%d with drag handle on pane left border, got side=%+v canvas=%+v div=%+v",
 			sidebarDefaultWidth, sidebarDefaultWidth, app.sidebarRect, app.canvasRect, app.sidebarDivider)
 	}
-	// The pane's own left border is at canvasRect.X; no separate vertical workspace line exists to its left.
-	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "╭" {
-		t.Fatalf("expected pane focus corner ╭ at x=%d, got %q", app.canvasRect.X, ch)
+	// Single pane: left border sits at canvasRect.X in plain Border style without highlight or top line.
+	if ch, st, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" || st != app.styles.Border.Background(app.styles.Surface.GetBackground()) {
+		t.Fatalf("expected unhighlighted single-pane border │ at x=%d, got (%q, %v)", app.canvasRect.X, ch, st)
 	}
-	if ch, _, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y+app.canvasRect.H-1); ch != "╰" {
-		t.Fatalf("expected pane focus corner ╰ at x=%d, got %q", app.canvasRect.X, ch)
+	if ch, st, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y+app.canvasRect.H-1); ch != "│" || st != app.styles.Border {
+		t.Fatalf("expected unhighlighted single-pane bottom border │ at x=%d, got (%q, %v)", app.canvasRect.X, ch, st)
+	}
+	if ch, _, _ := scr.Get(app.canvasRect.X+1, app.canvasRect.Y); ch == "─" {
+		t.Fatalf("expected no top line on single pane, got %q", ch)
 	}
 	if ch, _, _ := scr.Get(app.canvasRect.X-1, app.canvasRect.Y+2); ch != " " && ch != "" {
 		t.Fatalf("expected no separate workspace divider line left of pane border, got %q", ch)

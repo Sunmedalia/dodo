@@ -465,31 +465,32 @@ func TestFocusedTiledPaneRoundedCorners(t *testing.T) {
 		}
 	}
 
-	// Bottom-right focused: left and top borders exist -> ╭, ╮, ╰ in BorderFocus color; no bottom-right border.
+	// Bottom-right focused: top horizontal divider gets ╭ and ╮ in BorderFocus;
+	// bottom-left has no horizontal divider so it stays a straight │ in BorderFocus.
 	a.focusPane(bottomRight.ID)
 	a.SyncFocusWithActivePane()
 	a.Draw()
-	checkCorners("bottomRight focused", bottomRight.Rect, "╭", "╮", "╰", " ")
+	checkCorners("bottomRight focused", bottomRight.Rect, "╭", "╮", "│", " ")
 	checkCorners("topRight unfocused", topRight.Rect, "│", " ", "│", " ")
 	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y); st != a.styles.BorderFocus.Background(a.paneFrameStyle(true, true).header.GetBackground()) {
-		t.Fatalf("expected top-left corner style Border on Surface, got %v", st)
+		t.Fatalf("expected top-left corner style BorderFocus on Surface, got %v", st)
 	}
 	if _, st := cell(bottomRight.Rect.X, bottomRight.Rect.Y+bottomRight.Rect.H-1); st != a.styles.BorderFocus {
-		t.Fatalf("expected bottom-left corner style Border, got %v", st)
+		t.Fatalf("expected bottom-left vertical border style BorderFocus, got %v", st)
 	}
 
-	// ASCII fallback renders '+' at the same active border corners.
+	// ASCII fallback renders '+' at the horizontal divider corners and '|' on straight vertical edge.
 	a.ascii = true
 	a.Draw()
-	checkCorners("bottomRight focused ASCII", bottomRight.Rect, "+", "+", "+", " ")
+	checkCorners("bottomRight focused ASCII", bottomRight.Rect, "+", "+", "|", " ")
 	a.ascii = false
 
-	// Top-right focused: left border (x=r.X) and bottom divider (y=r.Y+r.H) -> ╭ at TL,
-	// and ╰ / ╯ directly on bottomRight's header divider row (no floating corners on r.Y+r.H-1).
+	// Top-right focused: both top header line and bottom horizontal divider (y=r.Y+r.H)
+	// get rounded corners (╭ / ╮ on top, ╰ / ╯ on bottom divider).
 	a.focusPane(topRight.ID)
 	a.SyncFocusWithActivePane()
 	a.Draw()
-	checkCorners("topRight focused own rect", topRight.Rect, "╭", " ", "│", " ")
+	checkCorners("topRight focused own rect", topRight.Rect, "╭", "╮", "│", " ")
 	if bl, st := cell(topRight.Rect.X, bottomRight.Rect.Y); bl != "╰" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
 		t.Fatalf("expected connected bottom-left ╰ on divider row, got (%q, %v)", bl, st)
 	}
@@ -497,24 +498,83 @@ func TestFocusedTiledPaneRoundedCorners(t *testing.T) {
 		t.Fatalf("expected connected bottom-right ╯ on divider row, got (%q, %v)", br, st)
 	}
 
-	// Left pane focused (no sidebar): right divider sits at x=leftPane.X+leftPane.W (on the
-	// shared vertical line), so ╮ and ╯ connect directly onto that line with nothing detached at r.X+r.W-1.
+	// Left pane focused (no sidebar): top header line gets ╭ at TL and ╮ on the shared
+	// right vertical line (midX); bottom has no horizontal divider so midX stays straight │.
 	a.focusPane(leftPane.ID)
 	a.SyncFocusWithActivePane()
 	a.Draw()
-	checkCorners("leftPane focused own rect", leftPane.Rect, " ", " ", " ", " ")
+	checkCorners("leftPane focused own rect", leftPane.Rect, "╭", " ", " ", " ")
 	midX := leftPane.Rect.X + leftPane.Rect.W
 	if tr, st := cell(midX, leftPane.Rect.Y); tr != "╮" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
 		t.Fatalf("expected connected top-right ╮ on middle vertical line, got (%q, %v)", tr, st)
 	}
-	if br, st := cell(midX, leftPane.Rect.Y+leftPane.Rect.H-1); br != "╯" || st != a.styles.BorderFocus {
-		t.Fatalf("expected connected bottom-right ╯ on middle vertical line, got (%q, %v)", br, st)
+	if br, st := cell(midX, leftPane.Rect.Y+leftPane.Rect.H-1); br != "│" || st != a.styles.BorderFocus {
+		t.Fatalf("expected straight highlighted bottom │ on middle vertical line, got (%q, %v)", br, st)
 	}
 
 	// Zen mode (single borderless pane): leave the outer edges clear.
 	a.zen = true
 	a.Draw()
 	checkCorners("zen single pane", leftPane.Rect, " ", " ", " ", " ")
+}
+
+func TestSinglePaneNoTopLineOrSidebarHighlight(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 40)
+	a.Draw()
+
+	borderX := a.canvasRect.X
+	topY := a.canvasRect.Y
+	midY := a.canvasRect.Y + 3
+	botY := a.canvasRect.Y + a.canvasRect.H - 1
+	checkSinglePane := func(label string) {
+		t.Helper()
+		if ch, st, _ := scr.Get(borderX, topY); ch != "│" || st != a.styles.Border.Background(a.styles.Surface.GetBackground()) {
+			t.Fatalf("%s: expected unhighlighted top border │, got (%q, %v)", label, ch, st)
+		}
+		if ch, st, _ := scr.Get(borderX, midY); ch != "│" || st != a.styles.Border {
+			t.Fatalf("%s: expected unhighlighted mid border │, got (%q, %v)", label, ch, st)
+		}
+		if ch, st, _ := scr.Get(borderX, botY); ch != "│" || st != a.styles.Border {
+			t.Fatalf("%s: expected unhighlighted bottom border │, got (%q, %v)", label, ch, st)
+		}
+		if ch, _, _ := scr.Get(borderX+1, topY); ch == "─" {
+			t.Fatalf("%s: expected no top line ─ on single pane header, got %q", label, ch)
+		}
+		if ch, _, _ := scr.Get(borderX+30, topY); ch == "─" {
+			t.Fatalf("%s: expected no top line ─ across single pane header, got %q", label, ch)
+		}
+	}
+
+	// 1 pane: no top line and no highlight on the sidebar border.
+	checkSinglePane("single pane")
+
+	// Clicking the sidebar while only 1 pane exists also keeps the border unhighlighted.
+	a.HandleEvent(tcell.NewEventMouse(3, topY+2, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(3, topY+2, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if a.focus != FocusSidebar {
+		t.Fatal("expected sidebar click to focus sidebar")
+	}
+	checkSinglePane("single pane sidebar focused")
+
+	// 2 panes: top line appears and focused pane border is highlighted with top corners.
+	right, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.SyncFocusWithActivePane()
+	a.Draw()
+	if ch, st, _ := scr.Get(right.Rect.X, right.Rect.Y); ch != "╭" || st != a.styles.BorderFocus.Background(a.styles.Surface.GetBackground()) {
+		t.Fatalf("two panes: expected highlighted ╭ on focused pane, got (%q, %v)", ch, st)
+	}
+	if ch, st, _ := scr.Get(right.Rect.X+1, right.Rect.Y); ch != "─" || st != a.styles.BorderFocus.Background(a.styles.Surface.GetBackground()) {
+		t.Fatalf("two panes: expected highlighted top line ─ on focused pane, got (%q, %v)", ch, st)
+	}
+
+	// Closing back to 1 pane suppresses both the top line and sidebar border highlight again.
+	a.mgr.ClosePane(right.ID)
+	a.Draw()
+	checkSinglePane("back to single pane")
 }
 
 func TestVerticalAndSidebarDividerDragHighlight(t *testing.T) {
@@ -685,8 +745,8 @@ func TestFocusedPaneCornersTJunctionAndDragSwap(t *testing.T) {
 		targetPaneID: leftTop.ID, // drawn BEFORE leftBot in LeafIDs
 	}
 	a2.Draw()
-	if ch, _, _ := scr2.Get(leftTop.Rect.X+leftTop.Rect.W, leftTop.Rect.Y); ch != "╮" {
-		t.Fatalf("expected dragTarget (leftTop) to own rounded corner ╮, got %q", ch)
+	if ch, _, _ := scr2.Get(leftTop.Rect.X+leftTop.Rect.W, leftBot.Rect.Y); ch != "╯" {
+		t.Fatalf("expected dragTarget (leftTop) to own bottom-right rounded corner ╯ on horizontal divider, got %q", ch)
 	}
 	if ch, _, _ := scr2.Get(leftBot.Rect.X+leftBot.Rect.W, leftBot.Rect.Y+leftBot.Rect.H-1); ch != "│" {
 		t.Fatalf("expected dragSource (leftBot) not to steal corners from dragTarget, got %q", ch)
@@ -717,12 +777,13 @@ func TestFocusedSidebarRoundedCorners(t *testing.T) {
 		return ch, st
 	}
 
-	// While bottomPane is focused, corners curve right toward the pane (╭ / ╰).
+	// While bottomPane is focused, only its top horizontal divider gets a rounded corner ╭;
+	// bottom-left has no horizontal divider so it stays straight │.
 	if ch, _ := cell(borderX, bottomPane.Rect.Y); ch != "╭" {
 		t.Fatalf("expected pane-facing top-left ╭ while pane focused, got %q", ch)
 	}
-	if ch, _ := cell(borderX, botY); ch != "╰" {
-		t.Fatalf("expected pane-facing bottom-left ╰ while pane focused, got %q", ch)
+	if ch, st := cell(borderX, botY); ch != "│" || st != a.styles.BorderFocus {
+		t.Fatalf("expected straight highlighted bottom-left │ while pane focused, got (%q, %v)", ch, st)
 	}
 
 	// A workspace click must keep focus in the sidebar after switching.
@@ -732,11 +793,11 @@ func TestFocusedSidebarRoundedCorners(t *testing.T) {
 	if a.focus != FocusSidebar {
 		t.Fatal("workspace click did not focus sidebar")
 	}
-	if tr, st := cell(borderX, topY); tr != "╮" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
-		t.Fatalf("expected sidebar-facing top-right ╮ on Surface, got (%q, %v)", tr, st)
+	if tr, st := cell(borderX, topY); tr != "│" || st != a.styles.BorderFocus.Background(a.palette.Surface) {
+		t.Fatalf("expected highlighted sidebar top │ on Surface, got (%q, %v)", tr, st)
 	}
-	if br, st := cell(borderX, botY); br != "╯" || st != a.styles.BorderFocus {
-		t.Fatalf("expected sidebar-facing bottom-right ╯ in Border, got (%q, %v)", br, st)
+	if br, st := cell(borderX, botY); br != "│" || st != a.styles.BorderFocus {
+		t.Fatalf("expected highlighted sidebar bottom │ in BorderFocus, got (%q, %v)", br, st)
 	}
 	if mid, _ := cell(borderX, bottomPane.Rect.Y); mid != "│" {
 		t.Fatalf("expected stacked divider junction to remain │ when sidebar focused, got %q", mid)
@@ -748,14 +809,14 @@ func TestFocusedSidebarRoundedCorners(t *testing.T) {
 		t.Fatalf("expected no corner on screen-edge sidebar bottom-left, got %q", bl)
 	}
 
-	// ASCII fallback uses '+' at the sidebar-facing corners.
+	// ASCII fallback uses '|' on the straight sidebar vertical border.
 	a.ascii = true
 	a.Draw()
-	if tr, _ := cell(borderX, topY); tr != "+" {
-		t.Fatalf("expected ASCII '+' at sidebar top-right, got %q", tr)
+	if tr, _ := cell(borderX, topY); tr != "|" {
+		t.Fatalf("expected ASCII '|' at sidebar top-right, got %q", tr)
 	}
-	if br, _ := cell(borderX, botY); br != "+" {
-		t.Fatalf("expected ASCII '+' at sidebar bottom-right, got %q", br)
+	if br, _ := cell(borderX, botY); br != "|" {
+		t.Fatalf("expected ASCII '|' at sidebar bottom-right, got %q", br)
 	}
 	a.ascii = false
 
@@ -891,18 +952,24 @@ func TestSidebarPointerFocusAndCollapsedEdge(t *testing.T) {
 	}
 	for _, row := range []int{y + 15, y} {
 		click(4, row)
-		check(x, y, "╮")
-		check(x, y+a.canvasRect.H-1, "╯")
+		if a.focus != FocusSidebar {
+			t.Fatalf("expected sidebar focus after clicking row %d", row)
+		}
+		check(x, y, "│")
+		check(x, y+a.canvasRect.H-1, "│")
 		click(x+4, y+3)
+		if a.focus == FocusSidebar {
+			t.Fatalf("expected pane focus after clicking canvas")
+		}
 		check(x, y, "╭")
-		check(x, y+a.canvasRect.H-1, "╰")
+		check(x, y+a.canvasRect.H-1, "│")
 	}
 	click(4, y+15)
 	a.toggleSidebar()
 	a.Draw()
 	click(right.Rect.X+4, y+3)
 	click(left.Rect.X+4, y+3)
-	check(left.Rect.X, y, " ")
+	check(left.Rect.X, y, "╭")
 	check(right.Rect.X, y, "╮")
 }
 
@@ -934,15 +1001,15 @@ func TestVerticalDividerFrames(t *testing.T) {
 		}
 		a.HandleEvent(tcell.NewEventMouse(start, 10, tcell.ButtonNone, tcell.ModNone))
 		a.Draw()
-		top, bottom := "╭", "╰"
+		wantTop := "╭"
 		if p == left {
-			top, bottom = "╮", "╯"
+			wantTop = "╮"
 		}
 		r := a.canvasRect
-		first, _, _ := scr.Get(start, r.Y)
-		last, _, _ := scr.Get(start, r.Y+r.H-1)
-		if first != top || last != bottom {
-			t.Fatalf("after release got %q %q, want %q %q", first, last, top, bottom)
+		first, firstSt, _ := scr.Get(start, r.Y)
+		last, lastSt, _ := scr.Get(start, r.Y+r.H-1)
+		if first != wantTop || last != "│" || firstSt.GetForeground() != a.palette.BorderFocus || lastSt.GetForeground() != a.palette.BorderFocus {
+			t.Fatalf("after release got (%q, %v) (%q, %v), want %q and straight highlighted │", first, firstSt, last, lastSt, wantTop)
 		}
 	}
 }
