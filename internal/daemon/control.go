@@ -130,11 +130,15 @@ type MuxPaneInfo struct {
 	ExternalAgent      string         `json:"externalAgent,omitempty"`
 	ExternalAgentState string         `json:"externalAgentState,omitempty"`
 	ExternalAgentMsg   string         `json:"externalAgentMessage,omitempty"`
-	State              string         `json:"state,omitempty"` // unified pane state: "idle" | "busy" | "running" | "completed" | "blocked" | "error" | "exited"
-	Blocked            bool           `json:"blocked,omitempty"`
-	BlockSource        string         `json:"blockSource,omitempty"` // "native" | "hook" | "screen"
-	BlockKind          string         `json:"blockKind,omitempty"`   // "permission" | "confirm" | "question" | "input"
-	BlockSummary       string         `json:"blockSummary,omitempty"`
+	// ExternalAgentStale is true when the cached hook state is contradicted by
+	// the live terminal (shell prompt, exited, or another foreground program);
+	// the unified State then ignores ExternalAgentState, matching `mux wait`.
+	ExternalAgentStale bool   `json:"externalAgentStale,omitempty"`
+	State              string `json:"state,omitempty"` // unified pane state: "idle" | "busy" | "running" | "completed" | "blocked" | "error" | "exited"
+	Blocked            bool   `json:"blocked,omitempty"`
+	BlockSource        string `json:"blockSource,omitempty"` // "native" | "hook" | "screen"
+	BlockKind          string `json:"blockKind,omitempty"`   // "permission" | "confirm" | "question" | "input"
+	BlockSummary       string `json:"blockSummary,omitempty"`
 }
 
 type MuxTabInfo struct {
@@ -916,6 +920,9 @@ type MuxInboxResponse struct {
 	Truncated bool            `json:"truncated,omitempty"`
 	Unread    int             `json:"unread,omitempty"`
 	Affected  int             `json:"affected"`
+	// Warning flags a send that was stored but will likely not be delivered
+	// automatically (e.g. the recipient pane has no Dodo hook reporting).
+	Warning string `json:"warning,omitempty"`
 }
 
 // --- Project Scripts ---

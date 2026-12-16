@@ -730,12 +730,15 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			Workspace:   wsTitle,
 			PaneID:      paneID,
 			From:        inboxFrom,
-			To:          "*",
-			Kind:        kind,
-			Event:       req.Event,
-			Title:       title,
-			Body:        strings.TrimSpace(req.Message),
-			FilePath:    req.FilePath,
+			// Lifecycle notices (permission/done/error) carry raw tool input such
+			// as command lines; address them to the operator instead of
+			// broadcasting them into every agent's mailbox.
+			To:       "human",
+			Kind:     kind,
+			Event:    req.Event,
+			Title:    title,
+			Body:     strings.TrimSpace(req.Message),
+			FilePath: req.FilePath,
 		})
 		resp.InboxID = saved.ID
 	}
@@ -821,6 +824,11 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			if msg.IsReadBy(effectiveReader) || msg.IsRepliedBy(effectiveReader) || msg.IsRecentlyInjectedFor(effectiveReader, nowInject, cooldown) {
 				continue
 			}
+			if msg.InjectionsFor(effectiveReader) >= inbox.DefaultMaxInjections {
+				// Re-delivery budget exhausted: stop re-injecting an unacked
+				// message forever; it stays visible via `dodo inbox unread`.
+				continue
+			}
 			directUnread = append(directUnread, msg)
 		}
 		if len(directUnread) > 5 {
@@ -841,6 +849,17 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			}
 			if len(paneIDs) > 0 {
 				_, _ = m.inbox.SetRead(inbox.ReadChange{Reader: paneAddr, Aliases: aliases, IDs: paneIDs, Injected: true, WorkspaceID: wsID})
+			}
+			for _, msg := range directUnread {
+				m.publishEvent(daemon.MuxEvent{
+					Type:      "inbox.delivered",
+					InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: reader, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
+					WorkspaceID: wsID,
+					PaneID:      paneID,
+					PaneRef:     paneRef,
+					Detail:      fmt.Sprintf("%s delivery %d/%d", reader, msg.TotalInjections()+1, inbox.DefaultMaxInjections),
+					Text:        msg.Summary(),
+				})
 			}
 		}
 	}

@@ -810,7 +810,12 @@ func (m *WorkspaceManager) paneExternalAgentStale(paneID int, extAgent string) b
 	t.VTMu.Unlock()
 	m.mu.RUnlock()
 
-	insp := terminal.InspectSnapshot(snap)
+	return externalAgentStaleFromInspection(extAgent, terminal.InspectSnapshot(snap), det)
+}
+
+// externalAgentStaleFromInspection is the lock-free core of
+// paneExternalAgentStale, shared with `mux ls` so both report the same state.
+func externalAgentStaleFromInspection(extAgent string, insp terminal.Inspection, det *DetectedTerminalAgent) bool {
 	if insp.Agent != "" {
 		return !(strings.EqualFold(insp.Agent, extAgent) || strings.EqualFold(extAgent, "external"))
 	}

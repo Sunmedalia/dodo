@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -563,6 +564,7 @@ func muxCmdKillTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("mux kill-tab", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
+	bindTargetMuxFlag(fs, &g)
 	var ws, tab string
 	var force bool
 	fs.StringVar(&ws, "w", "", "target workspace")
@@ -573,6 +575,14 @@ func muxCmdKillTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
+	}
+	if tab != "" && g.Target != "" && tab != g.Target {
+		return 1, errors.New("use either -t/--target or --tab")
+	}
+	if tab == "" {
+		// -t accepts a tab ref (w1:t2), tab UID, or a pane ref (w1:t2:p3) whose
+		// tab is closed, consistent with -t on other mux subcommands.
+		tab = paneRefToTabRef(g.Target)
 	}
 	if tab == "" && len(posArgs) > 0 {
 		tab = posArgs[0]
@@ -2011,4 +2021,16 @@ func muxCmdPS(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 	return 0, tw.Flush()
+}
+
+var paneRefTabPrefix = regexp.MustCompile(`^(w[0-9]+:t[0-9]+):p[0-9]+$`)
+
+// paneRefToTabRef maps a scoped pane ref (w1:t2:p3) to its tab ref (w1:t2);
+// any other target is returned unchanged.
+func paneRefToTabRef(target string) string {
+	t := strings.TrimSpace(target)
+	if m := paneRefTabPrefix.FindStringSubmatch(strings.ToLower(t)); m != nil {
+		return m[1]
+	}
+	return t
 }

@@ -206,6 +206,10 @@ func (m *WorkspaceManager) publishEvent(ev daemon.MuxEvent) {
 			ev.PaneRef = PaneRef(ev.WorkspaceID, ev.TabID, ev.PaneID)
 		}
 		m.events.Publish(ev)
+		if strings.HasSuffix(ev.Type, ".closed") && m.inbox != nil {
+			// Callers often hold m.mu; sweep asynchronously once it is released.
+			go m.sweepDeadPaneInbox()
+		}
 	}
 }
 

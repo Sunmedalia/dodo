@@ -149,17 +149,21 @@ dodo inbox send -t w1:t2:p5 "请检查测试结果"
 dodo inbox unread --to pi-2 -w 1
 dodo inbox count --to pi-2 --json
 dodo inbox watch --to pi-2 --direct --kind message --json
+dodo inbox watch --events delivered,acked --once --timeout 2m   # 超时退出码 124
+dodo inbox send --to pi-2 --wait-reply --timeout 10m "请确认迁移方案"  # request/reply
 dodo inbox ack --reader pi-2 -w 1 --all
 dodo inbox unack --reader pi-2 -w 1 --all
 ```
 
 `-t` 接受面板引用或 UID，在线投递时绑定目标面板。离线写入无法查询面板名称，优先用 `--to pi-2`。省略收件人会广播。`-` 和 `--stdin` 都从标准输入读取正文，`--file` 只附上已存在文件的路径。标题限 160 字节，正文限 4096 字节，超出会拒绝发送。
 
-`list` 默认显示最近 30 条，`--unread` 默认返回所有匹配的未读记录。用 `--since <消息 ID>` 增量查询。行首星号表示未读，时间使用 UTC。`ack` 和 `unack` 需要明确指定 `--reader` 和消息 ID、`--up-to` 或 `--all`。普通读者只更改自己的直达消息和广播，`human` 可以标记全部可见消息。批量删除默认整批校验，`delete --skip-invalid` 会列出跳过的 ID。
+`list` 与 `unread` 默认都显示最近 30 条，`total` 给出完整匹配数，超出时 `truncated` 为 true。`--json` 输出始终包含 `messages`（为空时是 `[]`）、`total`、`unread`、`truncated`，其中 `unread` 与列表使用同一组过滤条件，与 `count` 一致。用 `--since <消息 ID>` 增量查询。行首星号表示未读，时间使用 UTC。`ack` 和 `unack` 需要明确指定 `--reader` 和消息 ID、`--up-to` 或 `--all`。普通读者只更改自己的直达消息和广播，`human` 可以标记全部可见消息。批量删除默认整批校验，`delete --skip-invalid` 会列出跳过的 ID。
 
 安装 hook 时，若 PATH 中有 `dodo`，配置会直接使用命令名。否则使用当前可执行文件的路径。可用 `--binary` 指定路径。启动本地工作台或无头守护进程时，dodo 会检查用户和目标项目中已安装的 hook，自动替换失效的绝对路径，保留仍可执行的路径。已运行的 Agent 可能需要重启才能重新加载配置。若面板状态仍未更新，可运行 `dodo hook status` 或 `dodo hook status --project`，再用 `dodo hook test <agent>` 验证事件投递。
 
-运行 `dodo hook install pi` 后重新加载 Pi 扩展或重启 Pi。将不同面板命名为 `pi-1`、`pi-2` 可区分实例。扩展在 Dodo 面板内实时提示新消息，下一轮开始时读取最多五条未读直达消息。广播只提示。收到通知不会自动执行指令。
+运行 `dodo hook install pi` 后重新加载 Pi 扩展或重启 Pi。将不同面板命名为 `pi-1`、`pi-2` 可区分实例。扩展在 Dodo 面板内实时提示新消息，下一轮开始时读取最多五条未读直达消息。广播只提示。收到通知不会自动执行指令。未 ack 的直达消息每 5 分钟最多重新注入一次，同一读者累计最多 3 次，`list` 中以 `[injected n/3]` 显示。注入时产生 `inbox.delivered` 事件，ack 时产生 `inbox.acked` 事件。
+
+权限请求、回合结束、错误等 hook 生命周期通知只投递给 `human`，不再广播给其他 Agent；存储达到上限时优先淘汰这类通知。收件面板关闭后，发给它的消息标记为 `expired`，不再计入未读。在面板内以自身名字查询（如 `--to claude`）时，也会包含发往该面板地址的消息。若收件方没有 hook 上报，`send` 仍会保存消息，但会给出警告（JSON 中的 `warning` 字段），对方需要自行运行 `dodo inbox unread`。
 
 ### Terminal
 
@@ -343,7 +347,7 @@ dodo mux scripts                                         # 列出项目快捷命
 dodo mux run-script test --wait                          # 执行项目快捷命令（支持 --restart / --popup / --in-pane / --wait）
 dodo mux open main.go:42                           # 在 Files 只读预览面板打开指定文件
 dodo mux hide -t srv && dodo mux show -t srv       # 隐藏保活 / 恢复面板（或 toggle terminal|diff|files|agent）
-dodo mux new-tab -k terminal --title logs          # 三层模型 Tab 管理（list-tabs/switch-tab/rename-tab/kill-tab）
+dodo mux new-tab -k terminal --title logs          # 三层模型 Tab 管理（list-tabs/switch-tab/rename-tab/kill-tab；kill-tab 支持 `-t w1:t2` 或面板引用）
 dodo mux swap-pane w1:t1:p1 w1:t1:p2               # 交换面板位置；另有 respawn-pane / rename-pane / rename-workspace
 dodo mux kill-pane w1:t1:p4                        # 关闭面板（忙碌的 Agent/终端需传 -f/--force）
 dodo mux dump-layout > layout.json                 # 导出声明式布局模板

@@ -455,7 +455,7 @@ Layout, Tabs, Hide-Keepalive & Workspace Control:
   new-tab             Create a tab in a workspace (-w, -k, --title, -d)
   switch-tab          Switch active tab (-w, <tN|wN:tN|tb_<hex>|title|next|prev>)
   rename-tab          Rename a tab (-w, --tab, <title>)
-  kill-tab            Close a tab (-w, --tab, -f/--force)
+  kill-tab            Close a tab (-t/--tab TAB|PANE, -w, -f/--force)
   hide / show         Hide (keep-alive) or restore a pane ([target] / -t <target>)
   toggle <kind>       Toggle keep-alive companion pane (terminal|diff|files|agent)
   focus (select-pane) Focus a pane or workspace ([target] / -t <target>)
