@@ -114,18 +114,12 @@ func TestLivePromptComparison(t *testing.T) {
 		t.Skip("set DODO_LIVE_EVAL=1 to enable paid requests")
 	}
 	id, model, key := os.Getenv("DODO_EVAL_PROVIDER"), os.Getenv("DODO_EVAL_MODEL"), os.Getenv("DODO_EVAL_API_KEY")
-	preset, ok := config.LookupProviderPreset(id)
-	if !ok || preset.ID == "custom" {
-		t.Fatal("provide a built-in provider preset, priced model and API key")
-	}
-	cfg := config.LLMProviderConfig{
-		Preset:  preset.ID,
-		Kind:    preset.Kind,
-		Name:    preset.Label,
-		BaseURL: preset.BaseURL,
+	cfg := config.LLMProviderConfig{Kind: os.Getenv("DODO_EVAL_KIND"), BaseURL: os.Getenv("DODO_EVAL_BASE_URL")}
+	if id == "" || !config.ValidProviderKind(cfg.Kind) || cfg.BaseURL == "" {
+		t.Fatal("provide provider ID, protocol and base URL")
 	}
 	if model == "" || key == "" || !llm.ResolveModelInfo(model, cfg).HasPricing() {
-		t.Fatal("provide a built-in provider, priced model and API key")
+		t.Fatal("provide a priced model and API key")
 	}
 	provider, err := llm.NewProvider(id, cfg, key, "")
 	if err != nil {

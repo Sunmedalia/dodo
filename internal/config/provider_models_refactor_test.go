@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,20 +21,10 @@ func TestDefaultConfigStartsWithNoHardcodedProvidersOrModels(t *testing.T) {
 		t.Fatalf("expected empty active resolution on empty config, got (%q, %q)", pid, model)
 	}
 
-	// Verify all 5 vendor presets + custom exist in the template catalog.
-	presets := BuiltinProviderPresets()
-	wantIDs := []string{"anthropic", "openai", "gemini", "deepseek", "ollama", "custom"}
-	if len(presets) != len(wantIDs) {
-		t.Fatalf("BuiltinProviderPresets len = %d, want %d", len(presets), len(wantIDs))
-	}
-	for i, id := range wantIDs {
-		if presets[i].ID != id {
-			t.Fatalf("preset[%d].ID = %q, want %q", i, presets[i].ID, id)
-		}
-	}
 }
 
 func TestMultipleProviderInstancesAndSeparatedModels(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "")
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
 	raw := `{
@@ -83,9 +74,6 @@ func TestMultipleProviderInstancesAndSeparatedModels(t *testing.T) {
 	if cfg.NativeAgent.Providers["anthropic-relay"].APIKeyEnv != "" {
 		t.Fatalf("expected empty apiKeyEnv on anthropic-relay, got %q", cfg.NativeAgent.Providers["anthropic-relay"].APIKeyEnv)
 	}
-	if got := SuggestUniqueProviderID("anthropic", cfg.NativeAgent.Providers); got != "anthropic-2" {
-		t.Fatalf("SuggestUniqueProviderID(anthropic) = %q, want anthropic-2", got)
-	}
 	if len(cfg.NativeAgent.EffectiveModels()) != 4 {
 		t.Fatalf("EffectiveModels len = %d, want 4", len(cfg.NativeAgent.EffectiveModels()))
 	}
@@ -101,7 +89,7 @@ func TestMultipleProviderInstancesAndSeparatedModels(t *testing.T) {
 		t.Fatalf("expected hydrated EffectiveProviderConfig.Models for anthropic-relay, got %+v", pcfg.Models)
 	}
 
-	// Cascade delete removes provider, its 2 bound models, and clears active default.
+	// Cascade delete removes provider, its 2 bound models, and selects a replacement.
 	na := CloneNativeAgentConfig(cfg.NativeAgent)
 	removed := na.RemoveProviderCascade("anthropic-relay")
 	if removed != 2 {
@@ -110,8 +98,8 @@ func TestMultipleProviderInstancesAndSeparatedModels(t *testing.T) {
 	if _, exists := na.Providers["anthropic-relay"]; exists {
 		t.Fatal("anthropic-relay should be deleted")
 	}
-	if na.DefaultProvider != "" || na.DefaultModel != "" {
-		t.Fatalf("expected default cleared after deleting active provider, got (%q, %q)", na.DefaultProvider, na.DefaultModel)
+	if na.DefaultProvider != "ollama-local" || na.DefaultModel != "qwen3:32b" {
+		t.Fatalf("unexpected replacement: %s/%s", na.DefaultProvider, na.DefaultModel)
 	}
 	if len(na.EffectiveModels()) != 2 {
 		t.Fatalf("expected 2 remaining models after cascade delete, got %+v", na.EffectiveModels())
@@ -185,8 +173,8 @@ func TestResolveSkipsDisabledDefaultModelAndEmptyDefaultProvider(t *testing.T) {
 		DefaultProvider: "anthropic",
 		DefaultModel:    "claude-sonnet-4-6",
 		Providers: map[string]LLMProviderConfig{
-			"anthropic": {Preset: "anthropic", Kind: "anthropic", BaseURL: "https://api.anthropic.com"},
-			"openai":    {Preset: "openai", Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"},
+			"anthropic": {Kind: "anthropic", BaseURL: "https://api.anthropic.com"},
+			"openai":    {Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"},
 		},
 		Models: []ModelConfig{
 			{ID: "claude-sonnet-4-6", Provider: "anthropic", Disabled: true},
@@ -212,7 +200,7 @@ func TestResolveSkipsDisabledDefaultModelAndEmptyDefaultProvider(t *testing.T) {
 	// Disabling a legacy provider.defaultModel via top-level nativeAgent.models must NOT return it.
 	legacyDisabled := NativeAgentConfig{
 		Providers: map[string]LLMProviderConfig{
-			"anthropic": {Preset: "anthropic", Kind: "anthropic", BaseURL: "https://api.anthropic.com", DefaultModel: "claude-sonnet-4-5"},
+			"anthropic": {Kind: "anthropic", BaseURL: "https://api.anthropic.com", DefaultModel: "claude-sonnet-4-5"},
 		},
 		Models: []ModelConfig{
 			{ID: "claude-sonnet-4-5", Provider: "anthropic", Disabled: true},
@@ -256,5 +244,217 @@ func TestUntrustedProjectModelsSanitization(t *testing.T) {
 	models := cfg.NativeAgent.EffectiveModels()
 	if len(models) != 1 || models[0].Provider != "anthropic" || models[0].ID != "claude-sonnet-4-6" {
 		t.Fatalf("expected only global-provider model retained in untrusted project, got %+v", models)
+	}
+}
+
+func TestProviderMigrationOnSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"nativeAgent":{"providers":{"relay":{"preset":"custom","kind":"openai-chat","baseURL":"https://example.com/v1","defaultModel":"old","models":[{"id":"same","name":"inline"}]}},"models":[{"provider":"relay","id":"same","name":"top","supportsTools":false}]}}`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != raw {
+		t.Fatal("load rewrote config")
+	}
+	models := cfg.NativeAgent.Providers["relay"].Models
+	if len(models) != 2 || models[0].Name != "top" || models[0].SupportsTools == nil || *models[0].SupportsTools {
+		t.Fatalf("unexpected migration: %+v", models)
+	}
+	if err := UpdateNativeAgentConfig(path, func(n *NativeAgentConfig) error {
+		if !n.RemoveModel("relay", "old") {
+			t.Fatal("legacy model unavailable")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct{ NativeAgent map[string]json.RawMessage }
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.NativeAgent["models"] != nil || strings.Contains(string(data), `"preset"`) || strings.Contains(string(data), `"provider"`) || strings.Contains(string(data), `"old"`) {
+		t.Fatalf("legacy fields persisted: %s", data)
+	}
+	after, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := after.NativeAgent.EffectiveModels(); len(got) != 1 || got[0].Name != "top" {
+		t.Fatalf("reload: %+v", got)
+	}
+}
+
+func TestProviderSelectionLifecycle(t *testing.T) {
+	n := NativeAgentConfig{Providers: map[string]LLMProviderConfig{"a": {}, "b": {}}}
+	n.UpsertModel(ModelConfig{Provider: "b", ID: "first"})
+	n.UpsertModel(ModelConfig{Provider: "a", ID: "first"})
+	n.UpsertModel(ModelConfig{Provider: "b", ID: "second"})
+	check := func(pid, model string) {
+		t.Helper()
+		if n.DefaultProvider != pid || n.DefaultModel != model {
+			t.Fatalf("want %s/%s, got %s/%s", pid, model, n.DefaultProvider, n.DefaultModel)
+		}
+	}
+	check("b", "first")
+	n.UpsertModel(ModelConfig{Provider: "b", ID: "first", Disabled: true})
+	check("b", "second")
+	n.SetProviderDisabled("b", true)
+	check("a", "first")
+	n.RemoveModel("a", "first")
+	check("", "")
+}
+
+func TestNestedModelsRequireEndpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"nativeAgent":{"providers":{"openai":{"kind":"openai-chat","models":[{"id":"m"}]}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "baseURL") {
+		t.Fatalf("missing URL: %v", err)
+	}
+}
+
+func TestLegacyModelSurvivesMissingProvider(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"nativeAgent":{"models":[{"id":"waiting","provider":"relay","contextWindow":65536}]}}`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateNativeAgentConfig(path, func(n *NativeAgentConfig) error { n.DefaultMode = "plan"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.NativeAgent.EffectiveModels()) != 0 || len(cfg.NativeAgent.Models) != 1 {
+		t.Fatal("unresolved model must be preserved but inactive")
+	}
+	if err := UpdateNativeAgentConfig(path, func(n *NativeAgentConfig) error {
+		n.Providers["relay"] = LLMProviderConfig{Kind: "openai-chat", BaseURL: "https://example.com/v1"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := cfg.NativeAgent.FindModel("relay", "waiting")
+	if !ok || m.ContextWindow != 65536 || len(cfg.NativeAgent.Models) != 0 {
+		t.Fatalf("migration after provider restored: %+v", m)
+	}
+}
+
+func TestNestedModelRejectsEmptyIDBeforeMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"nativeAgent":{"providers":{"relay":{"kind":"openai-chat","baseURL":"https://example.com/v1","models":[{"id":"  "}]}}}}`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "model id must not be empty") {
+		t.Fatalf("expected model ID error, got %v", err)
+	}
+}
+
+func TestLegacyProviderSelectionAfterSave(t *testing.T) {
+	for _, tc := range []struct{ name, raw, provider string }{
+		{"default pair", `{"defaultProvider":"old","defaultModel":"m","providers":{"old":{"kind":"openai-chat","baseURL":"https://example.com/v1"}}}`, "old"},
+		{"implicit protocol", `{"providers":{"openai":{"models":[{"id":"m"}]}}}`, "openai"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(`{"nativeAgent":`+tc.raw+`}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, save := range []bool{false, true} {
+				if save {
+					if err := UpdateNativeAgentConfig(path, func(n *NativeAgentConfig) error { n.DefaultMode = "plan"; return nil }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cfg, err := Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, p, m := ResolveActiveNativeProvider(cfg.NativeAgent, nil)
+				if id != tc.provider || m != "m" || len(p.Models) != 1 || p.Kind == "" || p.BaseURL == "" {
+					t.Fatalf("after save=%v: %s/%s %+v", save, id, m, p)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectModelOrderAndPrecedence(t *testing.T) {
+	for _, tc := range []struct{ name, global, project, first string }{
+		{"append nested", `{"providers":{"a":{"kind":"openai-chat","baseURL":"https://example.com/v1","models":[{"id":"first"}]}}}`, `{"providers":{"a":{"models":[{"id":"second"}]}}}`, "first"},
+		{"append legacy", `{"providers":{"a":{"kind":"openai-chat","baseURL":"https://example.com/v1","models":[{"id":"first"}]}}}`, `{"models":[{"provider":"a","id":"second"}]}`, "first"},
+		{"disable inherited", `{"models":[{"provider":"a","id":"m"}]}`, `{"providers":{"a":{"kind":"openai-chat","baseURL":"https://example.com/v1","models":[{"id":"M","disabled":true}]}}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			path := filepath.Join(d, "config.json")
+			w := filepath.Join(d, "repo")
+			if err := os.MkdirAll(filepath.Join(w, ".dodo"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			global := `{"trustedFolders":["` + filepath.ToSlash(w) + `"],"nativeAgent":` + tc.global + `}`
+			if err := os.WriteFile(path, []byte(global), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(w, ".dodo", "config.json"), []byte(`{"nativeAgent":`+tc.project+`}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadWithOptions(LoadOptions{GlobalPath: path, WorkspaceRoot: w, SkipEnvLayer: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, m := ResolveActiveNativeProvider(cfg.NativeAgent, nil)
+			models := cfg.NativeAgent.ModelsForProvider("a")
+			if m != tc.first {
+				t.Fatalf("selected %q, want %q: %+v", m, tc.first, models)
+			}
+			if tc.first == "" {
+				if len(models) != 1 || !models[0].Disabled {
+					t.Fatalf("lost project override: %+v", models)
+				}
+			} else if len(models) != 2 || models[1].ID != "second" {
+				t.Fatalf("lost appended model: %+v", models)
+			}
+		})
+	}
+}
+
+func TestSelectionRepairUsesSavedCredentials(t *testing.T) {
+	for _, op := range []string{"delete provider", "disable provider", "delete model", "disable model"} {
+		t.Run(op, func(t *testing.T) {
+			n := NativeAgentConfig{Providers: map[string]LLMProviderConfig{"a": {}, "b": {}, "c": {}}}
+			for _, id := range []string{"a", "b", "c"} {
+				n.UpsertModel(ModelConfig{ID: id, Provider: id})
+			}
+			switch op {
+			case "delete provider":
+				n.RemoveProviderCascade("a")
+			case "disable provider":
+				n.SetProviderDisabled("a", true)
+			case "delete model":
+				n.RemoveModel("a", "a")
+			case "disable model":
+				n.UpsertModel(ModelConfig{Provider: "a", ID: "a", Disabled: true})
+			}
+			p, _, m := ResolveActiveNativeProvider(n, map[string]string{"c": "test"})
+			if p != "c" || m != "c" {
+				t.Fatalf("got %s/%s, want provider c with saved credentials", p, m)
+			}
+		})
 	}
 }

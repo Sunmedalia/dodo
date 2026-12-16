@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	defaultAnthropicBaseURL    = "https://api.anthropic.com"
 	anthropicAPIVersion        = "2023-06-01"
 	anthropicExtendedCacheBeta = "extended-cache-ttl-2025-04-11"
 )
@@ -23,7 +22,7 @@ type AnthropicProvider struct {
 }
 
 func NewAnthropicProvider(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (*AnthropicProvider, error) {
-	base, err := newBaseHTTPClient(id, cfg, apiKey, proxyURL, defaultAnthropicBaseURL)
+	base, err := newBaseHTTPClient(id, cfg, apiKey, proxyURL)
 	if err != nil {
 		return nil, err
 	}

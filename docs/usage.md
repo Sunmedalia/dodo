@@ -35,7 +35,7 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 
 ### 开始工作
 
-空白 Agent 面板显示 **Start a session**。使用 `↑/↓` 选择，按 `Enter` 确认，也可以直接点击。有输入历史时，直接按 `↑` 调回上一条输入，按 `↓` 开始选择启动项。输入文字会回到内置 Agent 输入框。选择 **dodo Agent** 后，如果尚未配置模型，会打开模型选择器。
+空白 Agent 面板显示 **Start a session**。使用 `↑/↓` 选择，按 `Enter` 确认，也可以直接点击。有输入历史时，直接按 `↑` 调回上一条输入，按 `↓` 开始选择启动项。输入文字会回到内置 Agent 输入框。选择 **dodo Agent** 后，如果还没有 Provider，会直接打开新增表单。
 
 - dodo 在工作台运行的机器上异步查找 Claude Code、Codex 和 Gemini CLI。选择已发现的程序会在新的 PTY 标签页中直接启动它。需要用别名、脚本或特殊参数时，请选择 **Terminal**。
 - **New workspace** 新建工作区，**Resume a conversation** 选择内置 Agent 的历史对话。**Recent** 列出当前视图最近访问且仍打开的其他工作区，最多三个。
@@ -239,8 +239,11 @@ Diff 审阅基线绑定到当时的 checkout（HEAD 与分支）。如果在终�
 
 ### 模型与 API Key
 
-- **dodo** 是内置的纯 Go Agent，支持 Anthropic、OpenAI、Gemini、DeepSeek，以及 Ollama 等 OpenAI 兼容服务。
-- `/model` 选择 Provider 与模型；`/apikey` 保存 API Key；外部 CLI Agent（Claude Code、Codex、Gemini CLI 等）可在 Terminal 面板中直接运行并通过 `dodo hook` 桥接状态。
+1. 打开 **Settings → Providers → Add Provider**，填写唯一名称、API 协议、Base URL 和密钥。协议默认选用 `openai-chat`，也支持 `openai-responses`、`anthropic` 和 `gemini`。可在 Advanced 中指定密钥环境变量。
+2. 保存后手动输入模型 ID，或按 `f` 拉取列表，用 `/` 搜索、Enter 勾选多个模型，再选择 **Save Selected**。第一项自动成为默认模型。接口不支持列举模型时仍可手填。
+3. 用 `/model` 切换模型，`/apikey` 更新密钥。回到 Provider 详情可编辑或禁用模型、设置超时和自定义请求头。
+
+每个 Provider 的 `models` 数组只需填写模型的 `id`，示例见 [config.example.json](../config.example.json)。旧版顶层模型与 Provider 内的同名模型同时存在时，优先保留顶层定义。读取旧文件不会写盘，下次保存内置 Agent 配置时会转换为嵌套格式。找不到对应 Provider 的旧模型会暂时保留在顶层，不参与模型选择。
 
 ### 模式
 
@@ -389,7 +392,7 @@ dodo --agent-run "fix the failing test" \
 | `agentReview.defaultViewMode` | Diff 审阅默认视图模式（`unified` / `split`） |
 | `agents.<id>` | 外部终端 CLI Agent（如 `claude`、`codex`、`gemini`）在 `dodo hook` 下的钩子策略：`hooks`、`inheritHooks`、`disabled` |
 | `nativeAgent.defaultProvider` / `defaultModel` / `defaultMode` | dodo 默认的 Provider、模型与模式 |
-| `nativeAgent.providers.<id>` | Provider 定义：`kind`（`anthropic` / `openai-chat` / `openai-responses` / `gemini`）、`baseURL`、`apiKeyEnv`、`defaultModel`、`models`、`headers` |
+| `nativeAgent.providers.<id>` | Provider 定义：`kind`（`anthropic` / `openai-chat` / `openai-responses` / `gemini`）、`baseURL`、`apiKeyEnv`、`models`、`headers` |
 | `nativeAgent.maxStepsPerTurn` / `maxCostUSDPerTurn` | 每轮步数与费用上限，`0` 表示不限 |
 | `nativeAgent.autoCompact` / `compactionThreshold` | 上下文达到阈值时自动压缩 |
 | `nativeAgent.backgroundCompaction` | 默认关闭。开启自动压缩且未设置单轮费用上限时，在接近阈值时提前生成摘要。未使用的摘要也可能计费 |

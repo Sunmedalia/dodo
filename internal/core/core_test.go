@@ -330,15 +330,15 @@ func TestReviewControllerAcceptAndRejectHunk(t *testing.T) {
 func testNativeConfig(defaultProvider, defaultModel string) config.Config {
 	cfg := config.Default()
 	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"anthropic": {Preset: "anthropic", Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com", APIKeyEnv: "ANTHROPIC_API_KEY"},
-		"openai":    {Preset: "openai", Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
-		"gemini":    {Preset: "gemini", Kind: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta", APIKeyEnv: "GEMINI_API_KEY"},
-		"ollama":    {Preset: "ollama", Kind: "openai-chat", Name: "Ollama", BaseURL: "http://127.0.0.1:11434/v1"},
+		"anthropic": {Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com", APIKeyEnv: "ANTHROPIC_API_KEY"},
+		"openai":    {Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
+		"gemini":    {Kind: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta", APIKeyEnv: "GEMINI_API_KEY"},
+		"ollama":    {Kind: "openai-chat", Name: "Ollama", BaseURL: "http://127.0.0.1:11434/v1"},
 	}
 	cfg.NativeAgent.DefaultProvider = defaultProvider
 	cfg.NativeAgent.DefaultModel = defaultModel
 	if defaultProvider != "" && defaultModel != "" {
-		cfg.NativeAgent.Models = []config.ModelConfig{{ID: defaultModel, Provider: defaultProvider}}
+		cfg.NativeAgent.UpsertModel(config.ModelConfig{ID: defaultModel, Provider: defaultProvider})
 	}
 	return cfg
 }

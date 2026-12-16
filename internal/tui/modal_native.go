@@ -173,8 +173,8 @@ func (a *App) enabledProviderIDs() []string {
 }
 
 // openAddModelProviderPicker lets the user select which configured provider to add
-// models to (or jump straight to adding a new provider from a preset).
-func (a *App) openAddModelProviderPicker(v *configPaneView, preferredPID string, onPick func(pID string)) {
+// models to (or jump straight to adding a new provider).
+func (a *App) openAddModelProviderPicker(preferredPID string) {
 	providers := a.cfg.NativeAgent.Providers
 	items := make([]ModalItem, 0, len(providers)+1)
 	selected := 0
@@ -203,32 +203,22 @@ func (a *App) openAddModelProviderPicker(v *configPaneView, preferredPID string,
 			Detail: detail,
 			Badge:  badge,
 			Action: func() {
-				if onPick != nil {
-					onPick(pID)
-				} else if v != nil {
-					v.openAddModelPage(pID)
-				} else {
-					a.openAddModelConfigPane(pID)
-				}
+				a.openAddModelConfigPane(pID)
 			},
 		})
 	}
 	items = append(items, ModalItem{
 		Label:  "+ Add Provider…",
-		Detail: "Choose Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom",
+		Detail: "Set protocol, endpoint and credentials",
 		Badge:  "New",
 		Action: func() {
-			if v != nil {
-				v.openProviderPresetsPage()
-			} else {
-				a.openNewProviderConfigPane()
-			}
+			a.openNewProviderConfigPane()
 		},
 	})
 	a.openModal(&Modal{
 		Title:       "Select Provider",
 		Placeholder: "Filter providers…",
-		Hint:        "Choose a configured provider, or add a new provider from a preset",
+		Hint:        "Choose a configured provider, or add a new provider",
 		Filterable:  true,
 		Selected:    selected,
 		mouseSelect: true,

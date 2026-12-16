@@ -31,8 +31,8 @@
     "defaultViewMode": "unified"
   },
   "nativeAgent": {
-    "defaultProvider": "anthropic",
-    "defaultModel": "claude-sonnet-4-6",
+    "defaultProvider": "my-api",
+    "defaultModel": "model-a",
     "subagentProvider": "",
     "subagentModel": "",
     "defaultMode": "auto",
@@ -56,37 +56,19 @@
     },
     "mcpServers": {},
     "providers": {
-      "anthropic": {
-        "preset": "anthropic",
-        "kind": "anthropic",
-        "name": "Anthropic Claude",
-        "baseURL": "https://api.anthropic.com",
-        "apiKeyEnv": "ANTHROPIC_API_KEY"
-      },
-      "openai": {
-        "preset": "openai",
-        "kind": "openai-responses",
-        "name": "OpenAI",
-        "baseURL": "https://api.openai.com/v1",
-        "apiKeyEnv": "OPENAI_API_KEY"
+      "my-api": {
+        "kind": "openai-chat",
+        "baseURL": "https://example.com/v1",
+        "apiKeyEnv": "MY_API_KEY",
+        "models": [
+          {
+            "id": "model-a"
+          },
+          {
+            "id": "model-b"
+          }
+        ]
       }
-    },
-    "models": [
-      {
-        "id": "claude-sonnet-4-6",
-        "provider": "anthropic",
-        "name": "Claude Sonnet 4.6"
-      },
-      {
-        "id": "claude-opus-4-6",
-        "provider": "anthropic",
-        "name": "Claude Opus 4.6"
-      },
-      {
-        "id": "gpt-5.4",
-        "provider": "openai",
-        "name": "GPT-5.4"
-      }
-    ]
+    }
   }
 }

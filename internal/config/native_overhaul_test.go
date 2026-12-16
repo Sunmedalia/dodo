@@ -70,10 +70,15 @@ func TestResolveDefaultModelWithoutDefaultProvider(t *testing.T) {
 	na := NativeAgentConfig{
 		DefaultModel: "custom-model-x",
 		Providers: map[string]LLMProviderConfig{
-			"anthropic": {Preset: "anthropic", Kind: "anthropic", BaseURL: "https://api.anthropic.com"},
-			"openai":    {Preset: "openai", Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"},
+			"anthropic": {Kind: "anthropic", BaseURL: "https://api.anthropic.com"},
+			"openai":    {Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"},
 		},
 	}
+	if pid, _, _ := ResolveActiveNativeProvider(na, nil); pid != "" {
+		t.Fatal("unconfigured model selected")
+	}
+	na.UpsertModel(ModelConfig{Provider: "openai", ID: "custom-model-x"})
+	na.DefaultProvider = ""
 	pid, _, model := ResolveActiveNativeProvider(na, map[string]string{"openai": "sk-test"})
 	if pid != "openai" || model != "custom-model-x" {
 		t.Fatalf("expected openai / custom-model-x, got %s / %s", pid, model)

@@ -67,11 +67,9 @@ func (b *baseHTTPClient) UpdateConfig(cfg config.LLMProviderConfig) {
 	b.cfgMu.Unlock()
 }
 
-func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string, defaultBaseURL string) (*baseHTTPClient, error) {
+func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (*baseHTTPClient, error) {
 	base := strings.TrimSpace(cfg.BaseURL)
-	if base == "" {
-		base = defaultBaseURL
-	}
+
 	base = strings.TrimRight(base, "/")
 	u, err := url.Parse(base)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {

@@ -167,7 +167,7 @@ func CheckAgentSecretsPermissions(configPath string) (string, bool) {
 	}
 	perm := info.Mode().Perm()
 	if perm&0o077 != 0 {
-		return fmt.Sprintf("%s has insecure permissions %04o (expected 0600); run `chmod 600 %s` or fix in Settings → API Keys",
+		return fmt.Sprintf("%s has insecure permissions %04o (expected 0600); run `chmod 600 %s` or fix in Settings → Providers",
 			filepath.Base(target), perm, target), true
 	}
 	return "", false

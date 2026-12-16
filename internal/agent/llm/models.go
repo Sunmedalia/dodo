@@ -28,19 +28,10 @@ type RemoteModel struct {
 // as streaming inference.
 func FetchModels(ctx context.Context, providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) ([]RemoteModel, error) {
 	kind := strings.ToLower(strings.TrimSpace(cfg.Kind))
-	var defaultBase string
-	switch kind {
-	case "anthropic":
-		defaultBase = defaultAnthropicBaseURL
-	case "openai-chat", "openai-responses":
-		defaultBase = defaultOpenAIBaseURL
-	case "gemini":
-		defaultBase = defaultGeminiBaseURL
-	default:
+	if !config.ValidProviderKind(kind) {
 		return nil, fmt.Errorf("unsupported provider kind %q", cfg.Kind)
 	}
-
-	base, err := newBaseHTTPClient(providerID, cfg, apiKey, proxyURL, defaultBase)
+	base, err := newBaseHTTPClient(providerID, cfg, apiKey, proxyURL)
 	if err != nil {
 		return nil, err
 	}

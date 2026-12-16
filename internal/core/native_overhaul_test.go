@@ -204,6 +204,7 @@ func TestHotReloadUpdatesInitializedSessionDefaultModelAndProvider(t *testing.T)
 	// 1. Update defaultModel on an already-initialized session without manual override.
 	cfg2 := cfg
 	cfg2.NativeAgent = config.CloneNativeAgentConfig(cfg.NativeAgent)
+	cfg2.NativeAgent.UpsertModel(config.ModelConfig{Provider: "openai", ID: "gpt-5-mini"})
 	cfg2.NativeAgent.DefaultModel = "gpt-5-mini"
 	ac.UpdateConfig(cfg2)
 	if snap := ac.Snapshot(); snap.ProviderID != "openai" || snap.Model != "gpt-5-mini" {
@@ -217,6 +218,8 @@ func TestHotReloadUpdatesInitializedSessionDefaultModelAndProvider(t *testing.T)
 	// 2. Switch defaultProvider + defaultModel and hot reload.
 	cfg3 := cfg2
 	cfg3.NativeAgent = config.CloneNativeAgentConfig(cfg2.NativeAgent)
+	cfg3.NativeAgent.UpsertModel(config.ModelConfig{Provider: "anthropic", ID: "claude-sonnet-4-6"})
+	cfg3.NativeAgent.UpsertModel(config.ModelConfig{Provider: "openai", ID: "o4-mini"})
 	cfg3.NativeAgent.DefaultProvider = "anthropic"
 	cfg3.NativeAgent.DefaultModel = "claude-sonnet-4-6"
 	ac.UpdateConfig(cfg3)
@@ -333,6 +336,7 @@ func TestHotReloadDuringInitialSessionInitNotLost(t *testing.T) {
 	// Update defaultModel while initial session init is still blocked before runner installation.
 	cfg2 := cfg
 	cfg2.NativeAgent = config.CloneNativeAgentConfig(cfg.NativeAgent)
+	cfg2.NativeAgent.UpsertModel(config.ModelConfig{Provider: "openai", ID: "gpt-5-mini"})
 	cfg2.NativeAgent.DefaultModel = "gpt-5-mini"
 	ac.UpdateConfig(cfg2)
 

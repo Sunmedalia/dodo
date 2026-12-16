@@ -302,7 +302,7 @@ func (a *App) buildThemeChoices() ([]pickerChoice, int) {
 	return choices, selected
 }
 
-// --- Configured Model choices (shared by configPageModel & openModelPickerModal) ---
+// --- Configured Model choices (shared by settings search & model picker) ---
 
 func (a *App) buildModelChoices(ag *core.AgentController) (choices []pickerChoice, selected int, activePID string) {
 	na := a.cfg.NativeAgent
@@ -367,31 +367,45 @@ func (a *App) buildModelChoices(ag *core.AgentController) (choices []pickerChoic
 			badgeStyle: rowStyle,
 			active:     isCurrent,
 			action: func() {
-				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
-					c.DefaultProvider = pID
-					c.DefaultModel = mID
-					return nil
-				}); err != nil {
-					a.Toast("Save failed: " + err.Error())
-					return
-				}
-				if ag != nil {
-					if err := ag.SetNativeProviderModel(pID, mID); err != nil {
-						a.Toast(err.Error())
-						return
-					}
-				}
-				a.Toast(fmt.Sprintf("Model: %s / %s", pID, mID))
+				a.selectConfiguredModel(ag, pID, mID)
 			},
 		})
 	}
 	return choices, selected, activePID
 }
 
-// commitConfiguredModel adds (or updates) a model in top-level nativeAgent.models.
-// When activate is true (or no active default model is configured yet), it also
-// sets it as DefaultProvider/DefaultModel and hot-switches the active agent.
-func (a *App) commitConfiguredModel(ag *core.AgentController, mc config.ModelConfig, activate bool) error {
+func (a *App) selectConfiguredModel(ag *core.AgentController, pid, id string) {
+	p, ok := a.cfg.NativeAgent.Providers[pid]
+	if !ok || p.Disabled {
+		a.Toast("Enable provider " + pid + " first")
+		return
+	}
+	if m, ok := a.cfg.NativeAgent.FindModel(pid, id); !ok || m.Disabled {
+		a.Toast("Enable model " + id + " first")
+		return
+	}
+	if err := a.persistNativeConfig(func(n *config.NativeAgentConfig) error {
+		n.DefaultProvider, n.DefaultModel = pid, id
+		return nil
+	}); err != nil {
+		a.Toast("Save failed: " + err.Error())
+		return
+	}
+	if ag != nil {
+		if err := ag.SetNativeProviderModel(pid, id); err != nil {
+			a.Toast(err.Error())
+			return
+		}
+	}
+	a.Toast(fmt.Sprintf("Active model: %s / %s", pid, id))
+}
+
+// Save one or more models from the same connection in a single config update.
+func (a *App) commitConfiguredModels(ag *core.AgentController, models ...config.ModelConfig) error {
+	if len(models) == 0 {
+		return nil
+	}
+	mc := models[0]
 	mc.Provider = strings.TrimSpace(mc.Provider)
 	mc.ID = strings.TrimSpace(mc.ID)
 	mc.Name = strings.TrimSpace(mc.Name)
@@ -413,8 +427,17 @@ func (a *App) commitConfiguredModel(ag *core.AgentController, mc config.ModelCon
 			}
 			na.Providers[mc.Provider] = cloneProviderConfig(effectivePC)
 		}
-		na.UpsertModel(mc)
-		shouldActivate = activate || strings.TrimSpace(na.DefaultProvider) == "" || strings.TrimSpace(na.DefaultModel) == ""
+		shouldActivate = len(na.EffectiveModels()) == 0
+		for _, model := range models {
+			if strings.TrimSpace(model.Provider) != mc.Provider || strings.TrimSpace(model.ID) == "" {
+				return fmt.Errorf("invalid model for %s", mc.Provider)
+			}
+			if old, ok := na.FindModel(mc.Provider, model.ID); ok {
+				model = old
+				model.Disabled = false
+			}
+			na.UpsertModel(model)
+		}
 		if shouldActivate {
 			na.DefaultProvider = mc.Provider
 			na.DefaultModel = mc.ID
@@ -429,14 +452,6 @@ func (a *App) commitConfiguredModel(ag *core.AgentController, mc config.ModelCon
 		}
 	}
 	return nil
-}
-
-// commitCustomModel persists and activates a custom model ID for pID.
-func (a *App) commitCustomModel(ag *core.AgentController, pID, rawModel string) error {
-	return a.commitConfiguredModel(ag, config.ModelConfig{
-		ID:       strings.TrimSpace(rawModel),
-		Provider: strings.TrimSpace(pID),
-	}, true)
 }
 
 // fetchProviderModelsAsync queries a provider's live /models endpoint asynchronously.
@@ -482,7 +497,7 @@ func (a *App) fetchProviderModelsAsync(targetProvider string, onDone func(pid st
 	})
 }
 
-// --- API Key choices (shared by configPageAPIKeys & openAPIKeyModal) ---
+// --- API Key choices (shared by settings search & API key modal) ---
 
 type apiKeyChoiceInfo struct {
 	providerID string

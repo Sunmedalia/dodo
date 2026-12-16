@@ -69,7 +69,7 @@ func TestNativeAgentConfigDefaultsAndMerge(t *testing.T) {
 	if cfg.NativeAgent.Providers["anthropic"].Kind != "anthropic" || cfg.NativeAgent.Providers["anthropic"].BaseURL != "https://api.anthropic.com" {
 		t.Fatalf("anthropic provider did not merge defaults: %+v", cfg.NativeAgent.Providers["anthropic"])
 	}
-	if cfg.NativeAgent.Providers["vllm-local"].DefaultModel != "qwen3-coder" {
+	if cfg.NativeAgent.DefaultModelForProvider("vllm-local") != "qwen3-coder" {
 		t.Fatalf("custom provider missing: %+v", cfg.NativeAgent.Providers["vllm-local"])
 	}
 	if _, hasOpenAI := cfg.NativeAgent.Providers["openai"]; hasOpenAI {

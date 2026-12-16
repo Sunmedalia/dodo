@@ -92,26 +92,6 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		modelStyle = "accent"
 	}
 
-	configuredKeys := 0
-	for _, pid := range config.SortedProviderIDs(providers) {
-		pc := providers[pid]
-		if pc.Disabled {
-			continue
-		}
-		if _, src := config.ResolveProviderAPIKey(pid, pc, a.cfg.AgentSecrets); src != "" || config.ProviderIsLocal(pc) {
-			configuredKeys++
-		}
-	}
-	keyBadge := fmt.Sprintf("%d ready", configuredKeys)
-	keyStyle := "success"
-	if _, insecure := a.cachedSecretsPermissions(v); insecure {
-		keyBadge = "! perms"
-		keyStyle = "warning"
-	} else if configuredKeys == 0 {
-		keyBadge = "none"
-		keyStyle = "warning"
-	}
-
 	provBadge := fmt.Sprintf("%d configured", len(providers))
 	provStyle := "accent"
 	if len(providers) == 0 {
@@ -119,6 +99,10 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		provStyle = "warning"
 	}
 
+	if _, insecure := a.cachedSecretsPermissions(v); insecure {
+		provBadge = "! perms"
+		provStyle = "warning"
+	}
 	mcpCount := len(na.MCPServers)
 	mcpBadge := fmt.Sprintf("%d server(s)", mcpCount)
 	mcpStyle := "muted"
@@ -149,12 +133,12 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		{
 			id:         "page.model",
 			category:   "Model",
-			label:      configPageModel.title(),
-			detail:     "Active & configured models",
+			label:      "Model",
+			detail:     "Switch active model",
 			badge:      modelBadge + " " + navGlyph,
 			badgeStyle: modelStyle,
-			keywords:   "model models llm switch add claude gpt gemini deepseek ollama",
-			action:     func() { v.push(configPageFrame{kind: configPageModel}) },
+			keywords:   "model models llm switch add",
+			action:     func() { a.openModelPickerModal() },
 		},
 		{
 			id:         "page.mode",
@@ -187,23 +171,13 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			action:     func() { v.push(configPageFrame{kind: configPageDisplay}) },
 		},
 		{
-			id:         "page.apikeys",
-			category:   "Secrets",
-			label:      configPageAPIKeys.title(),
-			detail:     fmt.Sprintf("Credentials (%s)", fallback(a.cfg.SecretBackend, "file")),
-			badge:      keyBadge + " " + navGlyph,
-			badgeStyle: keyStyle,
-			keywords:   "api keys secrets credentials keychain token",
-			action:     func() { v.push(configPageFrame{kind: configPageAPIKeys}) },
-		},
-		{
 			id:         "page.endpoints",
 			category:   "Providers",
 			label:      configPageEndpoints.title(),
-			detail:     "API endpoints & credentials",
+			detail:     "Connections, keys & models",
 			badge:      provBadge + " " + navGlyph,
 			badgeStyle: provStyle,
-			keywords:   "provider providers custom preset endpoint baseurl api openai anthropic gemini deepseek ollama openrouter vllm header timeout",
+			keywords:   "provider providers models endpoint baseurl api key credentials header timeout",
 			action:     func() { v.push(configPageFrame{kind: configPageEndpoints}) },
 		},
 		{
@@ -1462,7 +1436,7 @@ func (a *App) buildThemeOverridesConfigItems(v *configPaneView) []configItem {
 	}
 }
 
-func (a *App) buildAPIKeysConfigItems(v *configPaneView) []configItem {
+func (a *App) secretPermissionItems(v *configPaneView) []configItem {
 	var items []configItem
 	if warn, insecure := a.cachedSecretsPermissions(v); insecure {
 		items = append(items, configItem{
@@ -1485,6 +1459,11 @@ func (a *App) buildAPIKeysConfigItems(v *configPaneView) []configItem {
 			},
 		})
 	}
+	return items
+}
+
+func (a *App) buildAPIKeysConfigItems(v *configPaneView) []configItem {
+	var items []configItem
 	for _, info := range a.collectAPIKeyChoices() {
 		pID := info.providerID
 		items = append(items, configItem{
@@ -1558,11 +1537,8 @@ func (a *App) allSearchableSettings(v *configPaneView, paneID int) []configItem 
 	for _, c := range themeChoices {
 		all = append(all, c.toConfigItem("Theme"))
 	}
-	for _, it := range a.buildModelsConfigItems(v, ag) {
-		if it.id != "model.empty" {
-			all = append(all, it)
-		}
-	}
+	choices, _, _ := a.buildModelChoices(ag)
+	all = append(all, choicesToConfigItems(choices, "Model")...)
 	return all
 }
 

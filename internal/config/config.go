@@ -355,7 +355,7 @@ func DoctorWithOptions(c Config, opts DoctorOptions) string {
 	providers := c.NativeAgent.Providers
 	out += "\nConfigured LLM Providers:\n"
 	if len(providers) == 0 {
-		out += "  (none — open Settings → Providers to add Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom)\n"
+		out += "  (none — open Settings → Providers to add a connection)\n"
 	} else {
 		for _, id := range SortedProviderIDs(providers) {
 			p := providers[id]
@@ -382,7 +382,7 @@ func DoctorWithOptions(c Config, opts DoctorOptions) string {
 	models := c.NativeAgent.EffectiveModels()
 	out += "\nConfigured Models:\n"
 	if len(models) == 0 {
-		out += "  (none — open Settings → Models to add a model)\n"
+		out += "  (none — open Settings → Providers to add a model)\n"
 	} else {
 		for _, m := range models {
 			marker := " "
