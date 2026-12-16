@@ -622,7 +622,7 @@ func TestAgentOutputColors(t *testing.T) {
 		rows := app.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: md}, 90, "", false)
 		want := map[string]tcell.Color{
 			"关键字": p.Accent, "这是一个比较长的关键短语用于测试高亮": p.Accent,
-			"file.go": p.InlineCodeFG, "internal/tui/markdown.go:42": p.InlineCodeFG,
+			"file.go": p.Accent, "internal/tui/markdown.go:42": p.InlineCodeFG,
 			"return": p.Accent, "+": p.Success, "-": p.Danger,
 		}
 		seen := map[string]bool{}
@@ -637,6 +637,12 @@ func TestAgentOutputColors(t *testing.T) {
 					seen[text] = true
 					if fg != color {
 						t.Errorf("%s: %q got %v, want %v", theme, text, fg, color)
+					}
+					if text == "file.go" {
+						if !run.style.HasBold() || run.style.GetBackground() != p.BG {
+							t.Errorf("%s: inline code %q got bold=%v bg=%v, want bold=true bg=%v",
+								theme, text, run.style.HasBold(), run.style.GetBackground(), p.BG)
+						}
 					}
 				} else if fg != p.FG && fg != p.Muted && fg != p.Border && fg != p.Disabled {
 					t.Errorf("%s: unexpected color on %q: %v", theme, text, fg)

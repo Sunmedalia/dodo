@@ -156,6 +156,7 @@ func (a *App) markdownRenderer(agentOutput bool) *markdownRenderer {
 		st.Accent, st.Info, st.Success = st.Base, st.Base, st.Muted
 		st.QuoteBar = st.Muted
 		st.DiffAdd, st.DiffDel = st.CodeBlock, st.CodeBlock
+		st.InlineCode = st.Base.Foreground(a.palette.Accent).Bold(true)
 	}
 	return m
 }
@@ -1283,7 +1284,9 @@ func (a *markdownRenderer) parseInlineMarkdownRuns(line string, base tcell.Style
 				}
 				flushPlain()
 				codeSt := a.styles.InlineCode
-				if base.HasBold() {
+				if a.agentOutput && !a.App.palette.NoColor {
+					codeSt = base.Foreground(a.App.palette.Accent).Bold(true).Italic(false)
+				} else if base.HasBold() {
 					codeSt = codeSt.Bold(true)
 				}
 				runs = append(runs, styledRun{text: content, style: codeSt})
