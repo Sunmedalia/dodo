@@ -141,13 +141,22 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 	hasToolCalls := false
 	sawTerminal := false
 
+	// Some gateways put the call ID in item_id or send call_id alone.
+	// Prefer a true item ID when the namespaces overlap.
+	lookupCall := func(id, callID string) *fnItem {
+		if it := byItemID[id]; it != nil {
+			return it
+		}
+		if callID != "" {
+			return byCallID[callID]
+		}
+		return byCallID[id]
+	}
+
 	// Compatible gateways may omit item.id on the final event. Keep both
 	// identifiers bound to one emission state throughout the stream.
 	trackCall := func(id, callID, name string) *fnItem {
-		it := byItemID[id]
-		if it == nil {
-			it = byCallID[callID]
-		}
+		it := lookupCall(id, callID)
 		if it == nil {
 			key := callID
 			if key == "" {
@@ -209,11 +218,12 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 			}
 		case "response.function_call_arguments.delta":
 			var d struct {
+				CallID string `json:"call_id"`
 				ItemID string `json:"item_id"`
 				Delta  string `json:"delta"`
 			}
 			if json.Unmarshal([]byte(data), &d) == nil {
-				if it := byItemID[d.ItemID]; it != nil {
+				if it := lookupCall(d.ItemID, d.CallID); it != nil && !it.emitted {
 					it.args.WriteString(d.Delta)
 					if onEvent != nil && d.Delta != "" {
 						onEvent(StreamEvent{
@@ -227,11 +237,12 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 			}
 		case "response.function_call_arguments.done":
 			var d struct {
+				CallID    string `json:"call_id"`
 				ItemID    string `json:"item_id"`
 				Arguments string `json:"arguments"`
 			}
 			if json.Unmarshal([]byte(data), &d) == nil {
-				if it := byItemID[d.ItemID]; it != nil && !it.emitted {
+				if it := lookupCall(d.ItemID, d.CallID); it != nil && !it.emitted {
 					it.emitted = true
 					rawArgs := strings.TrimSpace(d.Arguments)
 					if rawArgs == "" {

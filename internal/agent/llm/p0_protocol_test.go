@@ -426,3 +426,32 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 		t.Fatalf("done=%d err=%v", n, err)
 	}
 }
+
+func TestResponsesArgumentsAddressedByCallID(t *testing.T) {
+	p, err := NewOpenAIResponsesProvider("openai", config.LLMProviderConfig{Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"}, "sk-test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installMockHandler(p.baseHTTPClient, sseHandler(`data: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc1","call_id":"c1","name":"Read"}}
+
+data: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc2","call_id":"c2","name":"Read"}}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"c1","delta":"{\"path\":\"a\"}"}
+
+data: {"type":"response.function_call_arguments.done","call_id":"c2","arguments":"{\"path\":\"b\"}"}
+
+data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"Read"}}
+
+data: {"type":"response.completed","response":{"status":"completed"}}
+
+`, nil))
+	got := map[string]string{}
+	_, _, err = p.Stream(context.Background(), StreamRequest{Model: "gpt-5.4", Messages: userMsg("hi")}, func(e StreamEvent) {
+		if e.Kind == EventToolCallDone {
+			got[e.ToolCallID] = string(e.Args)
+		}
+	})
+	if err != nil || got["c1"] != `{"path":"a"}` || got["c2"] != `{"path":"b"}` {
+		t.Fatalf("calls=%v err=%v", got, err)
+	}
+}
