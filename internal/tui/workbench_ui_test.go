@@ -986,3 +986,18 @@ func TestHorizontalDividerFrames(t *testing.T) {
 		t.Fatalf("header after release %q, want %q", after, before)
 	}
 }
+
+func TestAgentUsageNarrowSplit(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 120, 40)
+	p := a.mgr.ActiveWorkspace().ActivePane()
+	v := a.agentView(p.ID)
+	snap := core.AgentSnapshot{LastPrompt: 200000, ContextWindow: 200000, LastCacheRead: 200000, Model: "very-long-custom-model-id", Mode: "bypass", ReasoningEffort: "medium", IsNative: true}
+	for _, footer := range []int{1, 2} {
+		scr.Clear()
+		a.drawAgentComposer(core.Rect{Y: 12, W: 31, H: 2 + footer}, p.ID, p.Agent, snap, v, true, 0, footer)
+		row := strings.Split(screenText(scr), "\n")[13+footer]
+		if strings.Count(row, "100%") != 2 || footer == 2 && v.effortRect.W == 0 {
+			t.Fatalf("footer=%d: missing metrics or effort in %q", footer, row)
+		}
+	}
+}

@@ -940,7 +940,23 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 	effort += caret
 	ctx, cache, ctxStyle := a.agentUsageValues(snap)
 	usageWidth := len("CTX ") + max(4, len(ctx)) + len("  CACHE 100%")
-	if footerH == 1 && right-left >= usageWidth+8 {
+	// Choose the metric format before fitting the model. Otherwise a long
+	// model can consume an entire single-row footer in a short split.
+	required := displayWidth(snap.Mode+caret) + 2
+	if footerH > 1 {
+		required = 0
+		if snap.IsNative {
+			required = displayWidth(effort) + 1
+		}
+	}
+	if right-left < required+usageWidth {
+		usageWidth = len("CTX ") + len(ctx) + len("  CACHE ") + len(cache)
+	}
+	compactUsage := right-left < required+usageWidth
+	if compactUsage {
+		usageWidth = len(ctx) + len(cache) + len("C K")
+	}
+	if footerH == 1 && right-left >= usageWidth+required {
 		maxFX -= usageWidth + 2
 		if snap.IsNative && maxFX-left >= displayWidth(effort+a.dotSep()+snap.Mode+caret)+4 {
 			maxFX -= displayWidth(effort + a.dotSep())
@@ -985,9 +1001,6 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 	if footerH > 1 {
 		metaY++
 		fx = left
-		if right-left < displayWidth(effort)+1+usageWidth {
-			usageWidth = len("CTX ") + len(ctx) + len("  CACHE ") + len(cache)
-		}
 	}
 	if snap.IsNative {
 		sep := a.dotSep()
@@ -1002,7 +1015,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 	if fx > left {
 		fx += min(2, max(1, right-fx-usageWidth))
 	}
-	if right-fx >= usageWidth {
+	if !compactUsage && right-fx >= usageWidth {
 		putSeg("CTX ", a.styles.Muted, nil)
 		putSeg(ctx, ctxStyle, nil)
 		putSeg("  CACHE ", a.styles.Muted, nil)
