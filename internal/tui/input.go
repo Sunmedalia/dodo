@@ -1780,7 +1780,7 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 			}
 			if v.inputAreaRect.Contains(x, y) {
 				lines, _, _ := v.wrapComposerCached(max(1, v.composerWidth))
-				maxScroll := max(0, len(lines)-v.inputAreaRect.H)
+				maxScroll := max(0, len(lines)-v.visibleInputRows())
 				if maxScroll > 0 {
 					step := 1
 					if delta < 0 {

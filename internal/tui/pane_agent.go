@@ -311,10 +311,14 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 	inputW := max(1, inner.W-4)
 	inputLines, curLineIdx, curCol := v.wrapComposerCached(inputW)
-	// Keep the transcript stable as the prompt wraps. Only shrink when the
-	// footer and permission card leave less than two editable rows.
-	inputH := min(2, max(1, inner.H-permH-extra-footerH-1))
-	composerH := inputH + 1 + footerH + extra
+	// Grow with wrapped lines, keeping padding and room for the transcript.
+	const maxInputRows = 15
+	available := inner.H - permH - extra - footerH
+	inputH := 1
+	if available >= 3 {
+		inputH = 2 + min(maxInputRows, len(inputLines), max(1, available-4))
+	}
+	composerH := inputH + footerH + extra
 	planH := 0
 	if len(snap.Plan) > 0 && inner.H-permH-composerH >= 6 {
 		allDone := true
@@ -349,7 +353,7 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		y += permH
 	}
 
-	// 4. Multi-line Composer at bottom
+	// 4. Composer at bottom
 	compRect := core.Rect{X: inner.X, Y: y, W: inner.W, H: composerH}
 	a.drawAgentComposerPrepared(compRect, p.ID, p.Agent, snap, v, focused && a.focus == FocusAgentInput, extra, footerH, mentionList, inputLines, curLineIdx, curCol)
 
@@ -771,6 +775,10 @@ func anchorPtr(r core.Rect) *core.Rect {
 	return &c
 }
 
+func (v *agentPaneView) visibleInputRows() int {
+	return max(1, v.inputAreaRect.H-2)
+}
+
 func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentController, snap core.AgentSnapshot, v *agentPaneView, focused bool, extra, footerH int) {
 	inputW := max(1, r.W-4)
 	mentionList := v.mentionsCached()
@@ -787,21 +795,17 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 	v.modeRect = core.Rect{}
 	v.effortRect = core.Rect{}
 	v.modelRect = core.Rect{}
-	g := a.glyphs()
-	divSt := a.styles.Border
-	a.put(r.X, r.Y, r.W, strings.Repeat(g.h, r.W), divSt)
-
 	if extra > 0 {
 		x := r.X + 1
 		if snap.Pending > 0 {
-			x += a.drawPill(x, r.Y+1, a.fit(fmt.Sprintf(" %d queued ", snap.Pending), r.W-2), a.styles.AccentPill) + 1
+			x += a.drawPill(x, r.Y, a.fit(fmt.Sprintf(" %d queued ", snap.Pending), r.W-2), a.styles.AccentPill) + 1
 		}
 		if len(snap.Queued) > 0 && x < r.X+r.W-8 {
 			width := max(1, r.X+r.W-x-2)
 			if len(mentionList) > 0 {
 				width /= 2
 			}
-			x += a.put(x, r.Y+1, width, a.fit(strings.Join(snap.Queued, "   /   "), width), a.styles.Muted) + 1
+			x += a.put(x, r.Y, width, a.fit(strings.Join(snap.Queued, "   /   "), width), a.styles.Muted) + 1
 		}
 		closeMark := "×"
 		if a.ascii {
@@ -812,9 +816,9 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 				break
 			}
 			label := a.fit(" @"+m+" "+closeMark+" ", r.X+r.W-x-1)
-			w := a.drawPill(x, r.Y+1, label, a.styles.Selection)
+			w := a.drawPill(x, r.Y, label, a.styles.Selection)
 			ref := m
-			a.registerClick(core.Rect{X: x, Y: r.Y + 1, W: w, H: 1}, func() { v.removeMention(ref) })
+			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { v.removeMention(ref) })
 			x += w + 1
 		}
 		for i, att := range v.attachments {
@@ -832,28 +836,33 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 				}
 			}
 			label := a.fit(" "+icon+att.Label+" "+closeMark+" ", r.X+r.W-x-1)
-			w := a.drawPill(x, r.Y+1, label, a.styles.Raised.Foreground(a.palette.Accent))
+			w := a.drawPill(x, r.Y, label, a.styles.Raised.Foreground(a.palette.Accent))
 			idx := i
-			a.registerClick(core.Rect{X: x, Y: r.Y + 1, W: w, H: 1}, func() { v.removeAttachment(idx) })
+			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { v.removeAttachment(idx) })
 			x += w + 1
 		}
 		r.Y++
 		r.H--
 	}
-	inputAreaH := max(1, r.H-1-footerH)
-	v.inputAreaRect = core.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: inputAreaH}
-	a.fill(v.inputAreaRect, a.styles.Surface)
+	v.inputAreaRect = core.Rect{X: r.X, Y: r.Y, W: r.W, H: max(1, r.H-footerH)}
+	a.fill(v.inputAreaRect, a.styles.Raised)
+	// Transparent themes need a visible boundary in place of the tint.
+	if v.inputAreaRect.H >= 3 && a.styles.Raised.GetBackground() == a.styles.Base.GetBackground() {
+		a.put(r.X, r.Y, r.W, strings.Repeat(a.glyphs().h, r.W), a.styles.Border)
+	}
+	visible := v.visibleInputRows()
+	inputY := r.Y + (v.inputAreaRect.H-visible)/2
 	inputW := max(1, r.W-4)
 	v.composerWidth = inputW
 	promptGlyph := "› "
 	if a.ascii {
 		promptGlyph = "> "
 	}
-	a.put(r.X+1, r.Y+1, 2, promptGlyph, a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
+	a.put(r.X+1, inputY, 2, promptGlyph, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 
 	// Register composer focus click BEFORE per-token paste hitboxes so
 	// clicking `[Pasted text #N ...]` wins reverse hitbox lookup.
-	a.registerClick(core.Rect{X: r.X, Y: r.Y + 1, W: max(1, r.W-1), H: inputAreaH}, func() {
+	a.registerClick(core.Rect{X: r.X, Y: r.Y, W: max(1, r.W-1), H: v.inputAreaRect.H}, func() {
 		a.focus = FocusAgentInput
 	})
 	if len(v.input) == 0 {
@@ -870,37 +879,31 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 				ph = "a / Alt+Y Allow    r / Alt+R Reject    Esc Cancel"
 			}
 		}
-		a.put(r.X+3, r.Y+1, inputW, a.fit(ph, inputW), a.styles.Surface.Foreground(a.palette.Muted))
+		a.put(r.X+3, inputY, inputW, a.fit(ph, inputW), a.styles.Raised.Foreground(a.palette.Muted))
 		if focused && a.screen != nil && a.modal == nil {
-			a.showInputCursor(r.X+3, r.Y+1, inputCursorStyle, a.defaultCursorColor())
+			a.showInputCursor(r.X+3, inputY, inputCursorStyle, a.defaultCursorColor())
 		}
 	} else {
-		maxScroll := max(0, len(wrapped)-inputAreaH)
+		maxScroll := max(0, len(wrapped)-visible)
 		if !v.inputScrollManual {
-			if curLineIdx < v.inputScroll {
-				v.inputScroll = curLineIdx
-			} else if curLineIdx >= v.inputScroll+inputAreaH {
-				v.inputScroll = curLineIdx - inputAreaH + 1
-			}
+			v.inputScroll = max(curLineIdx-visible+1, min(v.inputScroll, curLineIdx))
 		}
 		v.inputScroll = max(0, min(maxScroll, v.inputScroll))
-		startRow := v.inputScroll
-		for i := 0; i < min(inputAreaH, len(wrapped)-startRow); i++ {
-			a.drawComposerLineWithPasteTokens(r.X+3, r.Y+1+i, inputW, wrapped[startRow+i], v)
+		for i, line := range wrapped[v.inputScroll:min(len(wrapped), v.inputScroll+visible)] {
+			a.drawComposerLineWithPasteTokens(r.X+3, inputY+i, inputW, line, v)
 		}
-		if len(wrapped) > inputAreaH {
-			a.drawInteractiveScrollbar(r.X+r.W-1, r.Y+1, inputAreaH, len(wrapped), startRow, inputAreaH, func(topOffset int) {
+		if maxScroll > 0 {
+			a.drawInteractiveScrollbar(r.X+r.W-1, r.Y, v.inputAreaRect.H, len(wrapped), v.inputScroll, visible, func(topOffset int) {
 				v.inputScroll = max(0, min(maxScroll, topOffset))
 				v.inputScrollManual = true
 			})
 		}
-		if focused && a.screen != nil && a.modal == nil && curLineIdx >= startRow && curLineIdx < startRow+inputAreaH {
-			curRow := curLineIdx - startRow
-			a.showInputCursor(r.X+3+min(inputW, curCol), r.Y+1+curRow, inputCursorStyle, a.defaultCursorColor())
+		if focused && a.screen != nil && a.modal == nil && curLineIdx >= v.inputScroll && curLineIdx < v.inputScroll+visible {
+			a.showInputCursor(r.X+3+min(inputW, curCol), inputY+curLineIdx-v.inputScroll, inputCursorStyle, a.defaultCursorColor())
 		}
 	}
 
-	// Keep the controls and read-only usage values in separate columns or rows.
+	// Keep effort and usage together, wrapping the group on narrow panes.
 	metaY := r.Y + r.H - footerH
 	fx := r.X + 2
 	maxFX := r.X + r.W - 2
@@ -929,9 +932,19 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 		fx += dw
 		return segRect
 	}
-	usageX := a.drawAgentUsage(fx, maxFX, r.Y+r.H-1, snap)
-	if footerH == 1 {
-		maxFX = usageX - 1
+	left, right := fx, maxFX
+	effort := snap.ReasoningEffort
+	if effort == "" {
+		effort = "Effort"
+	}
+	effort += caret
+	ctx, cache, ctxStyle := a.agentUsageValues(snap)
+	usageWidth := len("CTX ") + max(4, len(ctx)) + len("  CACHE 100%")
+	if footerH == 1 && right-left >= usageWidth+8 {
+		maxFX -= usageWidth + 2
+		if snap.IsNative && maxFX-left >= displayWidth(effort+a.dotSep()+snap.Mode+caret)+4 {
+			maxFX -= displayWidth(effort + a.dotSep())
+		}
 	}
 	putSep := func() { putSeg(a.dotSep(), a.styles.Muted, nil) }
 	if snap.Model != "" || snap.IsNative {
@@ -968,13 +981,36 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 			a.openModeDropdown(target, &rect)
 		})
 	}
-	if snap.IsNative && maxFX-fx >= 12 {
-		label := snap.ReasoningEffort
-		if label == "" {
-			label = "Effort"
+	maxFX = right
+	if footerH > 1 {
+		metaY++
+		fx = left
+		if right-left < displayWidth(effort)+1+usageWidth {
+			usageWidth = len("CTX ") + len(ctx) + len("  CACHE ") + len(cache)
 		}
-		putSep()
-		v.effortRect = putSeg(label+caret, a.styles.Muted, func(rect core.Rect) { focusThisPane(); a.openEffortDropdown(rect) })
+	}
+	if snap.IsNative {
+		sep := a.dotSep()
+		if fx == left {
+			sep = ""
+		}
+		if right-fx >= displayWidth(sep+effort)+1+usageWidth {
+			putSeg(sep, a.styles.Muted, nil)
+			v.effortRect = putSeg(effort, a.styles.Muted, func(rect core.Rect) { focusThisPane(); a.openEffortDropdown(rect) })
+		}
+	}
+	if fx > left {
+		fx += min(2, max(1, right-fx-usageWidth))
+	}
+	if right-fx >= usageWidth {
+		putSeg("CTX ", a.styles.Muted, nil)
+		putSeg(ctx, ctxStyle, nil)
+		putSeg("  CACHE ", a.styles.Muted, nil)
+		putSeg(cache, a.styles.Base, nil)
+	} else if right-fx >= len(ctx)+len(cache)+3 {
+		putSeg("C", a.styles.Muted, nil)
+		putSeg(ctx, ctxStyle, nil)
+		putSeg(" K"+cache, a.styles.Muted, nil)
 	}
 }
 
@@ -987,45 +1023,27 @@ func agentFooterHeight(width, height int) int {
 	return 1
 }
 
-// drawAgentUsage returns the left edge of the read-only footer metrics.
-func (a *App) drawAgentUsage(left, right, y int, snap core.AgentSnapshot) int {
-	meters := a.buildUsageMeters(snap)
-	// Reserve the width of 100% so controls stay put as usage changes.
-	width, gap := len("CTX 100%  CACHE 100%"), 2
-	compact := right-left < width
-	if compact {
-		width, gap = len("C100% K100%"), 1
-	}
-	if right-left < width {
-		return right
-	}
-	start := right - width
-	x := start
-	for i, m := range meters {
-		label := m.label + " "
-		if compact {
-			label = [2]string{"C", "K"}[i]
+// Display the prompt size directly when the model has no known window.
+func (a *App) agentUsageValues(snap core.AgentSnapshot) (ctx, cache string, style tcell.Style) {
+	style = a.styles.Base
+	ctx = formatCompactTokens(snap.LastPrompt)
+	if snap.ContextWindow > 0 {
+		pct, _ := usageGaugePercentAndFill(snap.LastPrompt, snap.ContextWindow, 0)
+		ctx = fmt.Sprintf("%d%%", pct)
+		if pct >= 90 {
+			style = a.styles.Danger
+		} else if pct >= 75 {
+			style = a.styles.Warning
 		}
-		x += a.put(x, y, len(label), label, a.styles.Muted)
-		value := "-"
-		st := a.styles.Base
-		if snap.LastPrompt > 0 && m.total > 0 {
-			pct, _ := usageGaugePercentAndFill(m.used, m.total, 0)
-			value = fmt.Sprintf("%d%%", pct)
-			if m.label == "CTX" {
-				if pct >= 90 {
-					st = a.styles.Danger
-				} else if pct >= 75 {
-					st = a.styles.Warning
-				}
-			}
-		} else {
-			st = a.styles.Muted
-		}
-		a.put(x, y, 4, value, st)
-		x += 4 + gap
 	}
-	return start
+	cache = "-"
+	if snap.PromptEstimated {
+		ctx = "~" + ctx
+	} else if snap.LastPrompt > 0 {
+		pct, _ := usageGaugePercentAndFill(snap.LastCacheRead, snap.LastPrompt, 0)
+		cache = fmt.Sprintf("%d%%", pct)
+	}
+	return ctx, cache, style
 }
 
 func (a *App) openUsage(snap core.AgentSnapshot) {
@@ -1034,12 +1052,14 @@ func (a *App) openUsage(snap core.AgentSnapshot) {
 		effort = "default"
 	}
 	var lines []string
-	for _, m := range a.buildUsageMeters(snap) {
-		if m.total <= 0 {
-			continue
-		}
-		pct, _ := usageGaugePercentAndFill(m.used, m.total, 0)
-		lines = append(lines, fmt.Sprintf("%-8s %d%%  %s/%s", m.label, pct, formatCompactTokens(m.used), formatCompactTokens(m.total)))
+	ctx, cache, _ := a.agentUsageValues(snap)
+	if snap.ContextWindow > 0 {
+		lines = append(lines, fmt.Sprintf("CTX      %s  %s/%s", ctx, formatCompactTokens(snap.LastPrompt), formatCompactTokens(snap.ContextWindow)))
+	} else {
+		lines = append(lines, "CTX      "+ctx+" tokens")
+	}
+	if cache != "-" {
+		lines = append(lines, fmt.Sprintf("CACHE    %s  %s/%s", cache, formatCompactTokens(snap.LastCacheRead), formatCompactTokens(snap.LastPrompt)))
 	}
 	lines = append(lines, fmt.Sprintf("Tokens   %d in, %d out", snap.InputTokens, snap.OutputTokens))
 	if snap.HasPricing {
@@ -1048,11 +1068,6 @@ func (a *App) openUsage(snap core.AgentSnapshot) {
 	change := ModalItem{Label: "Change effort", Action: func() { a.openEffortPicker(nil) }}
 	lines = append(lines, "Effort   "+effort)
 	a.openModal(&Modal{Title: "Session details", ScrollableBody: true, BodyLines: lines, Items: []ModalItem{change}, Hint: "Enter Change effort   Esc Close", mouseSelect: true})
-}
-
-type usageMeter struct {
-	label       string
-	used, total int
 }
 
 func formatCompactTokens(n int) string {
@@ -1093,10 +1108,6 @@ func usageGaugePercentAndFill(used, total, barW int) (pct, filled int) {
 		filled = barW
 	}
 	return pct, filled
-}
-
-func (a *App) buildUsageMeters(snap core.AgentSnapshot) []usageMeter {
-	return []usageMeter{{"CTX", snap.LastPrompt, snap.ContextWindow}, {"CACHE", snap.LastCacheRead, snap.LastPrompt}}
 }
 
 func (a *App) drawAgentAutocomplete(compRect core.Rect, v *agentPaneView) {

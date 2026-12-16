@@ -463,3 +463,24 @@ func TestNativeStepResetRemovesOnlyTheFailedAttempt(t *testing.T) {
 		t.Fatalf("unexpected transcript: %+v", items)
 	}
 }
+
+func TestAgentContextEstimateWithoutReportedUsage(t *testing.T) {
+	cfg := testNativeConfig("anthropic", "claude-sonnet-4-6")
+	cfg.AgentSecrets = map[string]string{"anthropic": "sk-ant"}
+	ac := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
+	defer ac.Close()
+	ac.SetProviderFactory(func(_ string, _ config.LLMProviderConfig, _, _ string) (llm.Provider, error) {
+		return &usageCacheProvider{}, nil
+	})
+	if err := ac.Send("hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && ac.Snapshot().TurnActive {
+		time.Sleep(10 * time.Millisecond)
+	}
+	snap := ac.Snapshot()
+	if !snap.PromptEstimated || snap.LastPrompt <= 0 || snap.InputTokens != 0 || snap.CostUSD != 0 {
+		t.Fatalf("estimate=%t last=%d input=%d cost=%f", snap.PromptEstimated, snap.LastPrompt, snap.InputTokens, snap.CostUSD)
+	}
+}

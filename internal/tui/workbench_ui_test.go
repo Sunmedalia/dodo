@@ -286,8 +286,14 @@ func TestAgentUsageAlwaysVisible(t *testing.T) {
 		if !strings.Contains(row, "CTX 42%") || !strings.Contains(row, "CACHE 93%") || !strings.Contains(text, "auto") {
 			t.Fatalf("width %d: %s", width, text)
 		}
+		effort := a.agentView(p.ID).effortRect
+		ctxX := displayWidth(strings.SplitN(row, "CTX", 2)[0])
+		cacheX := displayWidth(strings.SplitN(row, "CACHE", 2)[0])
+		if gap := ctxX - effort.X - effort.W; effort.W == 0 || effort.Y != y || gap < 1 || gap > 2 {
+			t.Fatalf("width %d: expected CTX next to effort, got %q", width, row)
+		}
 		for _, hit := range a.clicks {
-			if hit.rect.Contains(width-18, y) || hit.rect.Contains(width-5, y) {
+			if hit.rect.Contains(ctxX, y) || hit.rect.Contains(cacheX, y) {
 				t.Fatal("usage has a click target")
 			}
 		}

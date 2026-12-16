@@ -95,6 +95,7 @@ type AgentSnapshot struct {
 	Pending                   int
 	Draft                     string
 	LastPrompt, ContextWindow int
+	PromptEstimated           bool
 	LastCacheRead             int
 	CacheReadTokens           int
 	CacheWriteTokens          int
@@ -174,6 +175,7 @@ type AgentController struct {
 	sessionSeq                int
 	draft                     string
 	lastPrompt, contextWindow int
+	promptEstimated           bool
 	lastCacheRead             int
 	cacheReadTokens           int
 	cacheWriteTokens          int
@@ -749,6 +751,7 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 		Queued:           queued,
 		Draft:            a.draft,
 		LastPrompt:       a.lastPrompt,
+		PromptEstimated:  a.promptEstimated,
 		ContextWindow:    ctxWin,
 		LastCacheRead:    a.lastCacheRead,
 		CacheReadTokens:  a.cacheReadTokens,
@@ -828,6 +831,7 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 }
 
 func (a *AgentController) resetUsageLocked() {
+	a.promptEstimated = false
 	a.inputTokens, a.outputTokens, a.lastPrompt, a.lastCacheRead, a.cacheReadTokens, a.cacheWriteTokens, a.contextWindow, a.costUSD = 0, 0, 0, 0, 0, 0, 0, 0
 	a.verification = ""
 	a.plan = nil

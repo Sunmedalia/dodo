@@ -349,6 +349,7 @@ func (s *Session) compactPreparedWithTarget(ctx context.Context, focus string, a
 	s.requestMetrics.CompactionTokensAfter += afterEst
 	s.repoMapCache = ""
 	s.lastPromptTokens = afterEst
+	s.promptEstimated = true
 	s.lastCacheReadTokens = 0
 	tot := s.totalUsage
 	win := s.modelInfo.ContextWindow
@@ -360,6 +361,7 @@ func (s *Session) compactPreparedWithTarget(ctx context.Context, focus string, a
 		Kind:                  EventUsageUpdate,
 		TotalUsage:            &tCopy,
 		LastPromptTokens:      afterEst,
+		PromptEstimated:       true,
 		LastCacheReadTokens:   0,
 		ContextWindow:         win,
 		ContextWindowExplicit: explicitWin,
