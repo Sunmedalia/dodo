@@ -268,6 +268,9 @@ func paneHasRecentTerminalActivity(p *Pane, now time.Time) bool {
 	if subAt := t.Session.LastSubmitAt(); !subAt.IsZero() && now.Sub(subAt) < 15*time.Second {
 		return true
 	}
+	if prog := t.Session.ProgressState(); prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal {
+		return true
+	}
 	return false
 }
 
@@ -572,6 +575,15 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 								continue
 							}
 						}
+						// When an untargeted shared-daemon hook (e.g. AGY from an external IDE)
+						// arrives without matching an already-bound SessionID, require recent
+						// terminal activity in the Dodo pane before binding it so an idle Dodo
+						// AGY pane is not hijacked by a separate external conversation.
+						if !sameSess && isSharedDaemonHookAgent(agentName) {
+							if t := p.ActiveTerminal(); t != nil && t.Session != nil && !paneHasRecentTerminalActivity(p, now) {
+								continue
+							}
+						}
 					}
 					cand := hookTargetCandidate{
 						sameSession:       sameSess,
@@ -605,11 +617,13 @@ func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, ag
 	if ws == nil {
 		return nil, nil
 	}
-	if p := ws.ActivePane(); p != nil && p.Kind == PaneTerminal {
+	if p := ws.ActivePane(); p != nil && p.Kind == PaneTerminal && !paneIncompatibleWithHookAgent(p, agentName) {
 		return ws, p
 	}
-	if p := ws.FindPaneByKindAny(PaneTerminal); p != nil {
-		return ws, p
+	for _, p := range ws.Panes {
+		if p != nil && p.Kind == PaneTerminal && !paneIncompatibleWithHookAgent(p, agentName) {
+			return ws, p
+		}
 	}
 	return ws, ws.ActivePane()
 }
@@ -659,62 +673,88 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	if inbox.ValidIdentity(instance) {
 		inboxFrom = instance
 	}
-	toolFailureStreak := 0
-	if cls.IsToolFailure {
-		p.toolFailureStreak++
-		toolFailureStreak = p.toolFailureStreak
-	} else if cls.DodoEvent == "PostToolUse" || cls.DodoEvent == "PostEdit" ||
-		cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" ||
-		cls.InjectContext {
-		// Reset the consecutive tool-failure streak only on a successful tool
-		// completion, turn/session boundary, or fatal error — never on PreToolUse
-		// or intermediate model hooks that fire between consecutive tool retries.
-		p.toolFailureStreak = 0
-	}
 	review := ws.Review
 	cfg := m.cfg
 
-	if cls.State == "clear" {
-		p.SetExternalAgent(nil)
-	} else {
-		msg := strings.TrimSpace(req.Message)
-		if cls.IsToolFailure && strings.TrimSpace(req.Tool) != "" {
-			if msg != "" {
-				msg = strings.TrimSpace(req.Tool) + " failed: " + msg
-			} else {
-				msg = strings.TrimSpace(req.Tool) + " failed"
-			}
-		} else if msg == "" && strings.TrimSpace(req.Tool) != "" {
-			msg = strings.TrimSpace(req.Tool)
-			if req.FilePath != "" {
-				msg += " " + filepath.Base(req.FilePath)
-			}
-		}
-		if len(msg) > 120 {
-			msg = strings.ToValidUTF8(msg[:120], "") + "…"
-		}
-		sessionID := strings.TrimSpace(req.SessionID)
-		if sessionID == "" {
-			if prev := p.ExternalAgentStatus(); prev != nil && strings.EqualFold(prev.Agent, agentName) {
-				sessionID = prev.SessionID
+	// Only attach external-agent telemetry to a live terminal pane that either was
+	// explicitly/env targeted or is actually running this agent. This prevents
+	// untargeted hooks (including from older dodo binaries on PATH) from marking a
+	// native PaneAgent, idle shell, or different agent pane as "active".
+	now := time.Now()
+	updatePaneTelemetry := false
+	if p.Kind == PaneTerminal {
+		if strings.TrimSpace(req.Target) != "" {
+			updatePaneTelemetry = true
+		} else if !paneIncompatibleWithHookAgent(p, agentName) {
+			sameSess, noConf, sameAg, _, _ := paneMatchesHookAgent(p, agentName, strings.TrimSpace(req.SessionID), cls, now)
+			if sameSess || (sameAg && noConf) {
+				if isSharedDaemonHookAgent(agentName) && !sameSess {
+					if t := p.ActiveTerminal(); t == nil || t.Session == nil || paneHasRecentTerminalActivity(p, now) || !req.RequireAgentMatch {
+						updatePaneTelemetry = true
+					}
+				} else {
+					updatePaneTelemetry = true
+				}
 			}
 		}
-		p.SetExternalAgent(&ExternalAgentStatus{
-			Agent:     agentName,
-			State:     cls.State,
-			Tool:      strings.TrimSpace(req.Tool),
-			Message:   msg,
-			SessionID: sessionID,
-			UpdatedAt: time.Now(),
-		})
 	}
-	if cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" {
-		if t := p.ActiveTerminal(); t != nil && t.Session != nil {
-			prog := t.Session.ProgressState()
-			if prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal {
-				t.Session.ClearProgress()
+
+	toolFailureStreak := 0
+	if updatePaneTelemetry {
+		if cls.IsToolFailure {
+			p.toolFailureStreak++
+			toolFailureStreak = p.toolFailureStreak
+		} else if cls.DodoEvent == "PostToolUse" || cls.DodoEvent == "PostEdit" ||
+			cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" ||
+			cls.InjectContext {
+			// Reset the consecutive tool-failure streak only on a successful tool
+			// completion, turn/session boundary, or fatal error — never on PreToolUse
+			// or intermediate model hooks that fire between consecutive tool retries.
+			p.toolFailureStreak = 0
+		}
+
+		if cls.State == "clear" {
+			p.SetExternalAgent(nil)
+		} else {
+			msg := strings.TrimSpace(req.Message)
+			if cls.IsToolFailure && strings.TrimSpace(req.Tool) != "" {
+				if msg != "" {
+					msg = strings.TrimSpace(req.Tool) + " failed: " + msg
+				} else {
+					msg = strings.TrimSpace(req.Tool) + " failed"
+				}
+			} else if msg == "" && strings.TrimSpace(req.Tool) != "" {
+				msg = strings.TrimSpace(req.Tool)
+				if req.FilePath != "" {
+					msg += " " + filepath.Base(req.FilePath)
+				}
 			}
-			t.Session.ResetAutonomousOutput()
+			if len(msg) > 120 {
+				msg = strings.ToValidUTF8(msg[:120], "") + "…"
+			}
+			sessionID := strings.TrimSpace(req.SessionID)
+			if sessionID == "" {
+				if prev := p.ExternalAgentStatus(); prev != nil && sameNormalizedHookAgent(prev.Agent, agentName) {
+					sessionID = prev.SessionID
+				}
+			}
+			p.SetExternalAgent(&ExternalAgentStatus{
+				Agent:     agentName,
+				State:     cls.State,
+				Tool:      strings.TrimSpace(req.Tool),
+				Message:   msg,
+				SessionID: sessionID,
+				UpdatedAt: now,
+			})
+		}
+		if cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" {
+			if t := p.ActiveTerminal(); t != nil && t.Session != nil {
+				prog := t.Session.ProgressState()
+				if prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal {
+					t.Session.ClearProgress()
+				}
+				t.Session.ResetAutonomousOutput()
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -723,69 +763,71 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	// `dodo mux events` and `dodo mux wait` react immediately. Use the pane's
 	// resolved instance name (e.g. "pi-1") when set so multi-instance streams
 	// are unambiguous without cross-referencing paneRef.
-	m.publishEvent(daemon.MuxEvent{
-		Type:        "external_agent.hook",
-		WorkspaceID: wsID,
-		TabID:       tabID,
-		PaneID:      paneID,
-		Detail:      inboxFrom + ":" + req.Event,
-		Text:        strings.TrimSpace(req.Message),
-	})
-	switch cls.State {
-	case "running":
-		if !cls.IsToolFailure {
+	if updatePaneTelemetry {
+		m.publishEvent(daemon.MuxEvent{
+			Type:        "external_agent.hook",
+			WorkspaceID: wsID,
+			TabID:       tabID,
+			PaneID:      paneID,
+			Detail:      inboxFrom + ":" + req.Event,
+			Text:        strings.TrimSpace(req.Message),
+		})
+		switch cls.State {
+		case "running":
+			if !cls.IsToolFailure {
+				m.publishEvent(daemon.MuxEvent{
+					Type:        "agent.turn_start",
+					WorkspaceID: wsID,
+					TabID:       tabID,
+					PaneID:      paneID,
+					Detail:      inboxFrom,
+				})
+			}
+		case "permission":
+			detail := strings.TrimSpace(req.Message)
+			if detail == "" {
+				detail = inboxFrom + " waiting for approval"
+			}
 			m.publishEvent(daemon.MuxEvent{
-				Type:        "agent.turn_start",
+				Type:        "agent.permission",
+				WorkspaceID: wsID,
+				TabID:       tabID,
+				PaneID:      paneID,
+				Detail:      detail,
+			})
+		case "completed":
+			m.publishEvent(daemon.MuxEvent{
+				Type:        "agent.turn_end",
 				WorkspaceID: wsID,
 				TabID:       tabID,
 				PaneID:      paneID,
 				Detail:      inboxFrom,
 			})
+		case "idle":
+			m.publishEvent(daemon.MuxEvent{
+				Type:        "agent.ready",
+				WorkspaceID: wsID,
+				TabID:       tabID,
+				PaneID:      paneID,
+				Detail:      inboxFrom,
+			})
+		case "clear":
+			m.publishEvent(daemon.MuxEvent{
+				Type:        "agent.session_end",
+				WorkspaceID: wsID,
+				TabID:       tabID,
+				PaneID:      paneID,
+				Detail:      inboxFrom,
+			})
+		case "error":
+			m.publishEvent(daemon.MuxEvent{
+				Type:        "agent.error",
+				WorkspaceID: wsID,
+				TabID:       tabID,
+				PaneID:      paneID,
+				Detail:      strings.TrimSpace(req.Message),
+			})
 		}
-	case "permission":
-		detail := strings.TrimSpace(req.Message)
-		if detail == "" {
-			detail = inboxFrom + " waiting for approval"
-		}
-		m.publishEvent(daemon.MuxEvent{
-			Type:        "agent.permission",
-			WorkspaceID: wsID,
-			TabID:       tabID,
-			PaneID:      paneID,
-			Detail:      detail,
-		})
-	case "completed":
-		m.publishEvent(daemon.MuxEvent{
-			Type:        "agent.turn_end",
-			WorkspaceID: wsID,
-			TabID:       tabID,
-			PaneID:      paneID,
-			Detail:      inboxFrom,
-		})
-	case "idle":
-		m.publishEvent(daemon.MuxEvent{
-			Type:        "agent.ready",
-			WorkspaceID: wsID,
-			TabID:       tabID,
-			PaneID:      paneID,
-			Detail:      inboxFrom,
-		})
-	case "clear":
-		m.publishEvent(daemon.MuxEvent{
-			Type:        "agent.session_end",
-			WorkspaceID: wsID,
-			TabID:       tabID,
-			PaneID:      paneID,
-			Detail:      inboxFrom,
-		})
-	case "error":
-		m.publishEvent(daemon.MuxEvent{
-			Type:        "agent.error",
-			WorkspaceID: wsID,
-			TabID:       tabID,
-			PaneID:      paneID,
-			Detail:      strings.TrimSpace(req.Message),
-		})
 	}
 
 	if cls.RefreshDiff && review != nil {
@@ -807,9 +849,9 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	// Single per-tool failures (PostToolUseFailure) stay out of the inbox to avoid noise,
 	// escalating only when consecutive failures repeat on the same pane.
 	const repeatedToolFailureThreshold = 3
-	deliverInbox := cls.PostInbox
+	deliverInbox := updatePaneTelemetry && cls.PostInbox
 	aggregatedToolFailure := false
-	if cls.IsToolFailure && toolFailureStreak >= repeatedToolFailureThreshold && toolFailureStreak%repeatedToolFailureThreshold == 0 {
+	if updatePaneTelemetry && cls.IsToolFailure && toolFailureStreak >= repeatedToolFailureThreshold && toolFailureStreak%repeatedToolFailureThreshold == 0 {
 		deliverInbox = true
 		aggregatedToolFailure = true
 	}
