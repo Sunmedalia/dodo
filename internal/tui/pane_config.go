@@ -135,6 +135,7 @@ func newProviderDraftFromPreset(preset config.ProviderPreset, existing map[strin
 }
 
 type configPaneView struct {
+	table              viewSettings
 	stack              []configPageFrame
 	edit               *configInlineEdit
 	newProvider        newProviderDraft
@@ -1009,86 +1010,11 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		}
 		a.put(inner.X+2, y, max(0, contentW-3), emptyMsg, a.styles.Muted)
 	} else {
-		sep := " · "
-		if a.ascii {
-			sep = " | "
-		}
-		for row := 0; row < listH; row++ {
+		rows := visible[cur.scroll:min(len(visible), cur.scroll+listH)]
+		a.drawSettingsTable(v, rows, cur.selected-cur.scroll)
+		for row, it := range rows {
 			idx := cur.scroll + row
-			if idx >= len(visible) {
-				break
-			}
-			it := visible[idx]
 			rowY := y + row
-			isSel := idx == cur.selected
-			rowSt := a.styles.Base
-			if isSel {
-				rowSt = a.styles.Selection
-				a.fill(core.Rect{X: inner.X, Y: rowY, W: contentW, H: 1}, rowSt)
-			}
-
-			rightText := it.badge
-			if it.sourceTag != "" {
-				if rightText != "" {
-					rightText = it.sourceTag + " " + rightText
-				} else {
-					rightText = it.sourceTag
-				}
-			}
-
-			badgeW := 0
-			if rightText != "" {
-				badgeW = displayWidth(rightText) + 2
-				bx := inner.X + contentW - badgeW
-				if bx > inner.X+6 {
-					bst := rowSt.Foreground(a.palette.Muted)
-					switch it.badgeStyle {
-					case "accent":
-						bst = rowSt.Foreground(a.palette.Accent).Bold(true)
-					case "success":
-						bst = rowSt.Foreground(a.palette.Success).Bold(true)
-					case "warning":
-						bst = rowSt.Foreground(a.palette.Warning).Bold(true)
-					}
-					a.put(bx, rowY, badgeW-1, rightText, bst)
-				} else {
-					badgeW = 0
-				}
-			}
-
-			marker := "  "
-			if isSel {
-				marker = "▸ "
-				if a.ascii {
-					marker = "> "
-				}
-			} else if it.modified {
-				marker = "• "
-				if a.ascii {
-					marker = "* "
-				}
-			}
-			leftMax := max(0, contentW-badgeW-3)
-			if badgeW > 0 {
-				leftMax = max(0, contentW-badgeW-5)
-			}
-			mx := inner.X + 1
-			mkSt := rowSt.Foreground(a.palette.Accent)
-			if !isSel && it.modified {
-				mkSt = rowSt.Foreground(a.palette.Info)
-			}
-			a.put(mx, rowY, 2, marker, mkSt)
-			lx := mx + 2
-
-			lblW := min(leftMax, displayWidth(it.label))
-			a.put(lx, rowY, lblW, fitLabel(it.label, lblW), rowSt.Bold(isSel))
-
-			rem := leftMax - lblW
-			if it.detail != "" && rem > displayWidth(sep)+4 {
-				dx := lx + lblW
-				a.put(dx, rowY, rem, sep+fitLabel(it.detail, rem-displayWidth(sep)), rowSt.Foreground(a.palette.Muted))
-			}
-
 			clickIdx := idx
 			clickAction := it.action
 			a.registerClick(core.Rect{X: inner.X, Y: rowY, W: contentW, H: 1}, func() {

@@ -9,8 +9,16 @@ import (
 	o "dodo/internal/orchestration"
 )
 
+func newTasksModal() *Modal {
+	return &Modal{
+		taskTable: &viewTable{}, mouseSelect: true, Loading: true,
+		Title: "Tasks", Filterable: true, Wide: true, Placeholder: "Filter tasks",
+		Hint: "Enter actions · Esc back · refreshes every second",
+	}
+}
+
 func (a *App) openTasks() {
-	m := &Modal{Title: "Tasks", Filterable: true, Wide: true, Placeholder: "Filter tasks", Hint: "Enter actions · Esc back · refreshes every second"}
+	m := newTasksModal()
 	a.openModal(m)
 	live := make(chan bool, 1)
 	a.spawnBG(func(ctx context.Context) {
@@ -21,32 +29,7 @@ func (a *App) openTasks() {
 					live <- false
 					return
 				}
-				m.Items = nil
-				if err != nil {
-					m.BodyLines = []string{err.Error()}
-					live <- false
-					return
-				}
-				for _, r := range res.Runs {
-					m.Items = append(m.Items, ModalItem{Label: r.Title + "  " + r.ID, Badge: r.Status, Detail: "Activity", Action: func() { a.taskActivity(r.ID) }})
-					for _, t := range r.Tasks {
-						detail := t.Agent + " " + t.Reason
-						if d := t.Current(); d != nil {
-							end := time.Now()
-							if d.Finished != nil {
-								end = *d.Finished
-							}
-							detail += "  " + end.Sub(d.Started).Round(time.Second).String()
-						}
-						m.Items = append(m.Items, ModalItem{Label: "    " + t.Title, Value: t.ID, Badge: t.Status, Detail: detail, Action: func() { a.taskActions(r, t) }})
-					}
-				}
-				if len(m.Items) == 0 {
-					m.BodyLines = []string{"Start with dodo worker start --agent codex --task <prompt>"}
-				} else {
-					m.BodyLines = nil
-				}
-				m.refilter()
+				a.updateTasks(m, res.Runs, err, time.Now())
 				live <- true
 			})
 			select {
@@ -64,6 +47,50 @@ func (a *App) openTasks() {
 			}
 		}
 	})
+}
+
+type taskRow struct {
+	runID, agent, reason, elapsed string
+}
+
+func (a *App) updateTasks(m *Modal, runs []*o.Run, err error, now time.Time) {
+	var previous ModalItem
+	if m.Selected >= 0 && m.Selected < len(m.Visible) {
+		previous = m.Visible[m.Selected]
+	}
+	m.Loading = false
+	m.Items = nil
+	m.BodyLines = nil
+	if err != nil {
+		m.BodyLines = []string{err.Error()}
+	} else {
+		for _, r := range runs {
+			m.Items = append(m.Items, ModalItem{task: &taskRow{runID: r.ID}, Label: r.Title + "  " + r.ID, Badge: r.Status, Detail: "Activity", Action: func() { a.taskActivity(r.ID) }})
+			for _, t := range r.Tasks {
+				row := &taskRow{runID: r.ID, agent: t.Agent, reason: t.Reason}
+				if d := t.Current(); d != nil {
+					end := now
+					if d.Finished != nil {
+						end = *d.Finished
+					}
+					row.elapsed = max(0, end.Sub(d.Started)).Round(time.Second).String()
+				}
+				m.Items = append(m.Items, ModalItem{task: row, Label: "    " + t.Title, Value: t.ID, Badge: t.Status, Detail: t.Agent + " " + t.Reason + "  " + row.elapsed, Action: func() { a.taskActions(r, t) }})
+			}
+		}
+		if len(m.Items) == 0 {
+			m.BodyLines = []string{"Start with dodo worker start --agent codex --task <prompt>"}
+		}
+	}
+	m.refilter()
+	if previous.task != nil {
+		for i, item := range m.Visible {
+			if item.task.runID == previous.task.runID && item.Value == previous.Value {
+				m.Selected = i
+				break
+			}
+		}
+	}
 }
 
 func (a *App) taskActivity(run string) {

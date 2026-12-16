@@ -715,7 +715,7 @@ func fitLabelASCII(s string, maxW int, ascii bool) string {
 		}
 	}
 	if maxW <= ellW {
-		return ell[:min(len(ell), maxW)]
+		return ell
 	}
 	var b strings.Builder
 	w := 0
