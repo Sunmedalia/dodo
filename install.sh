@@ -217,7 +217,6 @@ while [ $# -gt 0 ]; do
 			else
 				CLI_SKILLS_DIRS="$2"
 			fi
-			SKIP_SKILLS=0
 			SKILLS_EXPLICIT=1
 			shift 2
 			;;
@@ -228,7 +227,6 @@ while [ $# -gt 0 ]; do
 			else
 				CLI_SKILLS_DIRS="$val"
 			fi
-			SKIP_SKILLS=0
 			SKILLS_EXPLICIT=1
 			shift
 			;;
@@ -535,13 +533,11 @@ prompt_yes_no() {
 		printf '%b?%b %s %s: ' "$C_CYAN" "$C_RESET" "$question" "$suffix"
 		if [ "$PROMPT_INPUT" = "/dev/tty" ]; then
 			if ! IFS= read -r ans </dev/tty; then
-				printf '\n'
-				ans=""
+				die "interactive input ended before an answer was received"
 			fi
 		else
 			if ! IFS= read -r ans; then
-				printf '\n'
-				ans=""
+				die "interactive input ended before an answer was received"
 			fi
 		fi
 		ans=$(printf '%s' "$ans" | tr '[:upper:]' '[:lower:]' | tr -d ' \t\r')
@@ -595,7 +591,7 @@ prompt_install_options() {
 
 	if [ "$ask_skills" = "1" ]; then
 		skills_hint=$(describe_skills_targets)
-		if prompt_yes_no "Install Dodo Agent Skill (dodo) to ${skills_hint}?" "y"; then
+		if prompt_yes_no "Install Dodo Agent Skills from ${TAG} to ${skills_hint}?" "y"; then
 			SKIP_SKILLS=0
 		else
 			SKIP_SKILLS=1
@@ -707,6 +703,15 @@ configure_path() {
 	fi
 }
 
+# Keep local edits recoverable outside the active skill names.
+backup_skill() {
+	if [ -z "$backup_dir" ]; then
+		backup_dir=$(mktemp -d "${target_dir}/.dodo-backup.XXXXXX")
+		info "Backing up existing skills to ${backup_dir}"
+	fi
+	mv "$1" "$backup_dir/"
+}
+
 install_skills() {
 	if [ "$SKIP_SKILLS" = "1" ]; then
 		info "Skipping Agent Skill installation"
@@ -754,19 +759,28 @@ install_skills() {
 		remaining="${remaining#*:}"
 		[ -n "$target_dir" ] || continue
 		mkdir -p "$target_dir"
+		backup_dir=""
 		for skill_dir in "${skills_src}"/*; do
 			[ -d "$skill_dir" ] || continue
 			[ -f "${skill_dir}/SKILL.md" ] || continue
 			skill_name=$(basename "$skill_dir")
 			dest_skill="${target_dir}/${skill_name}"
-			rm -rf "$dest_skill"
-			cp -R "$skill_dir" "$dest_skill"
+			if [ -d "$dest_skill" ] && [ ! -L "$dest_skill" ] && diff -qr "$skill_dir" "$dest_skill" >/dev/null 2>&1; then
+				continue
+			fi
+			stage=$(mktemp -d "${target_dir}/.dodo-install.XXXXXX")
+			cp -R "$skill_dir" "$stage/"
+			if [ -e "$dest_skill" ] || [ -L "$dest_skill" ]; then
+				backup_skill "$dest_skill"
+			fi
+			mv "$stage/$skill_name" "$dest_skill"
+			rmdir "$stage"
 		done
 		# Clean up legacy split skills when installing the consolidated dodo skill.
 		if [ -f "${skills_src}/dodo/SKILL.md" ]; then
 			for legacy_skill in dodo-hooks dodo-inbox dodo-mux dodo-orchestration; do
-				if [ ! -e "${skills_src}/${legacy_skill}" ] && [ -d "${target_dir}/${legacy_skill}" ]; then
-					rm -rf "${target_dir}/${legacy_skill}"
+				if [ ! -e "${skills_src}/${legacy_skill}" ] && [ -f "${target_dir}/${legacy_skill}/SKILL.md" ]; then
+					backup_skill "${target_dir}/${legacy_skill}"
 				fi
 			done
 		fi
@@ -787,6 +801,8 @@ case "$TAG" in
 esac
 VER="${TAG#v}"
 
+# Parse the entire install block before a prompt can read from stdin (curl | sh).
+{
 prompt_install_options
 
 ARCHIVE="dodo_${VER}_${OS}_${ARCH}.tar.gz"
@@ -830,3 +846,4 @@ fi
 printf 'Get started:\n'
 printf '  dodo .                         # launch workbench in current directory\n'
 printf '  dodo hook install <agent>      # bridge Claude / Codex / Gemini / AGY / Pi / OpenCode\n'
+}

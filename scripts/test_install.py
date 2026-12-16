@@ -215,11 +215,62 @@ class InstallScriptTests(unittest.TestCase):
                         self.assertFalse((base / legacy).exists(), f"legacy {legacy} not cleaned up")
                 self.assertEqual((unrelated / "SKILL.md").read_text(encoding="utf-8"), "keep me\n")
 
+                backups = list(unrelated.parent.glob(".dodo-backup.*"))
+                self.assertEqual(len(backups), 1)
+                for legacy in LEGACY_SKILLS:
+                    self.assertEqual((backups[0] / legacy / "SKILL.md").read_text(), "old\n")
+
                 # Re-running must be idempotent and not duplicate PATH export.
                 res2 = self._run_install(home, srv.base_url, args=("--version", "0.1.1"))
                 self.assertEqual(res2.returncode, 0, msg=res2.stdout + res2.stderr)
                 zshrc2 = (home / ".zshrc").read_text(encoding="utf-8")
                 self.assertEqual(zshrc2.count('export PATH="$HOME/.local/bin:$PATH"'), 1)
+
+                self.assertEqual(list(unrelated.parent.glob(".dodo-backup.*")), backups)
+
+    def test_split_release_preserves_unified_and_backs_up_local_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            target = home / ".agents" / "skills"
+            for name in ("dodo", "dodo-mux"):
+                (target / name).mkdir(parents=True)
+                (target / name / "SKILL.md").write_text("local edits")
+            source = io.BytesIO()
+            with tarfile.open(fileobj=source, mode="w:gz") as archive:
+                for name in LEGACY_SKILLS:
+                    entry = tarfile.TarInfo(f"dodo-0.1.1/.agents/skills/{name}/SKILL.md")
+                    entry.size = len(name)
+                    archive.addfile(entry, io.BytesIO(name.encode()))
+            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
+                srv.source_bytes = source.getvalue()
+                res = self._run_install(home, srv.base_url, args=("-y",))
+                self.assertEqual(res.returncode, 0, res.stderr)
+            for name in LEGACY_SKILLS:
+                self.assertEqual((target / name / "SKILL.md").read_text(), name)
+            self.assertEqual((target / "dodo" / "SKILL.md").read_text(), "local edits")
+            backup, = target.glob(".dodo-backup.*/dodo-mux/SKILL.md")
+            self.assertEqual(backup.read_text(), "local edits")
+
+    def test_skip_skills_survives_directory_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            target = home / "custom"
+            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
+                for args in (("--skip-skills", "--skills-dir", str(target)),
+                             ("--no-skills", f"--skills-dir={target}")):
+                    res = self._run_install(home, srv.base_url, args=args)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertFalse(target.exists())
+                self.assertFalse(any("/archive/" in path for path in srv.requested_paths))
+
+    def test_interactive_eof_aborts_before_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
+                res = self._run_install(Path(tmp), srv.base_url, args=("-i", "--version", "0.1.1"),
+                                        stdin_text="n\n")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("interactive input ended", res.stderr)
+                self.assertEqual(srv.requested_paths, [])
 
     def test_checksum_mismatch_aborts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -273,7 +324,7 @@ class InstallScriptTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
                 self.assertTrue((home / ".local" / "bin" / "dodo").is_file())
                 self.assertIn("Modify shell profile", res.stdout)
-                self.assertIn("Install Dodo Agent Skill (dodo)", res.stdout)
+                self.assertIn("Install Dodo Agent Skills from v0.1.1", res.stdout)
                 self.assertFalse((home / ".zshrc").exists())
                 self.assertFalse((home / ".agents" / "skills").exists())
                 self.assertNotIn("/Sunmedalia/dodo/archive/refs/tags/v0.1.1.tar.gz", srv.requested_paths)
@@ -313,7 +364,7 @@ class InstallScriptTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
                 self.assertNotIn("Modify shell profile", res.stdout)
-                self.assertIn("Install Dodo Agent Skill (dodo)", res.stdout)
+                self.assertIn("Install Dodo Agent Skills from v0.1.1", res.stdout)
                 self.assertFalse((home / ".zshrc").exists())
                 self.assertTrue((home / ".agents" / "skills" / "dodo" / "SKILL.md").is_file())
 
@@ -326,7 +377,7 @@ class InstallScriptTests(unittest.TestCase):
                 )
                 self.assertEqual(res_yes.returncode, 0, msg=res_yes.stdout + res_yes.stderr)
                 self.assertNotIn("Modify shell profile", res_yes.stdout)
-                self.assertNotIn("Install Dodo Agent Skill (dodo)", res_yes.stdout)
+                self.assertNotIn("Install Dodo Agent Skills from v0.1.1", res_yes.stdout)
                 self.assertTrue((home / ".zshrc").is_file())
 
     def test_env_var_toggles_and_cli_override(self):
