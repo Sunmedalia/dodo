@@ -85,7 +85,7 @@ func TestInitialRenderWideAndNarrow(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(txt, "\n"), "\n")
 	header := lines[0]
 	footer := lines[len(lines)-1]
-	if controls := strings.Join(strings.Fields(header), " "); !strings.HasPrefix(controls, "◧ dodo 1 dodo +") {
+	if controls := strings.Join(strings.Fields(header), " "); !strings.HasPrefix(controls, "◧ dodo │ 1 dodo +") {
 		t.Fatalf("expected top bar to focus on tabs and compact + button: %s", header)
 	}
 	if strings.Contains(header, "Menu") || strings.Contains(header, "◆ dodo") {
@@ -895,6 +895,17 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 	if app.sidebarRect.W != sidebarDefaultWidth || app.canvasRect.X != sidebarDefaultWidth || app.sidebarDivider.X != app.canvasRect.X {
 		t.Fatalf("expected initial sidebar width %d flush against canvas at x=%d with drag handle on pane left border, got side=%+v canvas=%+v div=%+v",
 			sidebarDefaultWidth, sidebarDefaultWidth, app.sidebarRect, app.canvasRect, app.sidebarDivider)
+	}
+	// Single pane: top bar extends │ at canvasRect.X, tab strip starts immediately at
+	// canvasRect.X+1, and single-pane header title aligns directly beneath it.
+	if ch, st, _ := scr.Get(app.canvasRect.X, app.topBarRect.Y); ch != "│" || st != app.styles.Border.Background(app.styles.Chrome.GetBackground()) {
+		t.Fatalf("expected top bar sidebar divider │ at x=%d, got (%q, %v)", app.canvasRect.X, ch, st)
+	}
+	if len(app.tabHits) == 0 || app.tabHits[0].rect.X != app.canvasRect.X+1 {
+		t.Fatalf("expected first top bar tab immediately right of divider at x=%d, got tabHits=%+v", app.canvasRect.X+1, app.tabHits)
+	}
+	if len(app.paneHeaders) == 0 || app.paneHeaders[0].rect.X != app.canvasRect.X+1 {
+		t.Fatalf("expected single-pane header title aligned with top bar tab at x=%d, got paneHeaders=%+v", app.canvasRect.X+1, app.paneHeaders)
 	}
 	// Single pane: left border sits at canvasRect.X in plain Border style without highlight or top line.
 	if ch, st, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" || st != app.styles.Border.Background(app.styles.Surface.GetBackground()) {

@@ -340,6 +340,7 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 	}
 
 	stacked := tiled && r.Y > a.canvasRect.Y && !a.inPopupRender
+	hasTop := false
 	if tiled {
 		if a.zen && a.frameGlobalStats().PendingPermissions > 0 && attn != AttentionPermission {
 			badge = "! Approval pending"
@@ -347,7 +348,7 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 		}
 		a.fill(core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, frame.header)
 		hasLeft := r.X > a.canvasRect.X || a.sidebarRect.W > 0
-		hasTop := !a.zen && !a.inPopupRender && multiPane
+		hasTop = !a.zen && !a.inPopupRender && multiPane
 		if hasLeft {
 			leftSt := frame.border
 			a.put(r.X, r.Y, 1, g.v, leftSt.Background(frame.header.GetBackground()))
@@ -390,6 +391,9 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 	// Embedded header title & status badge
 	var titleRect core.Rect
 	titleX := r.X + 2
+	if tiled && !hasTop {
+		titleX = r.X + 1
+	}
 	headerEnd := r.X + r.W - 1 - controlsW
 	cleanTitle := a.cleanASCII(title)
 	cleanBadge := a.cleanASCII(badge)
