@@ -375,7 +375,7 @@ func TestFetchModelsAllProvidersAndOverrides(t *testing.T) {
 	oaBase, err := newBaseHTTPClient("openrouter", config.LLMProviderConfig{
 		Kind:    "openai-chat",
 		BaseURL: "https://openrouter.ai/api/v1/chat/completions",
-	}, "sk-or-secret", "", defaultOpenAIBaseURL)
+	}, "sk-or-secret", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestFetchModelsAllProvidersAndOverrides(t *testing.T) {
 	}
 
 	// 2. Anthropic /v1/models.
-	antBase, err := newBaseHTTPClient("anthropic", config.LLMProviderConfig{Kind: "anthropic", BaseURL: "https://api.anthropic.com"}, "sk-ant", "", defaultAnthropicBaseURL)
+	antBase, err := newBaseHTTPClient("anthropic", config.LLMProviderConfig{Kind: "anthropic", BaseURL: "https://api.anthropic.com"}, "sk-ant", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,7 @@ func TestFetchModelsAllProvidersAndOverrides(t *testing.T) {
 	}
 
 	// 3. Gemini /models with generateContent filtering and token limits.
-	gemBase, err := newBaseHTTPClient("gemini", config.LLMProviderConfig{Kind: "gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta"}, "AIza-test", "", defaultGeminiBaseURL)
+	gemBase, err := newBaseHTTPClient("gemini", config.LLMProviderConfig{Kind: "gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta"}, "AIza-test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,5 +452,17 @@ func TestFetchModelsAllProvidersAndOverrides(t *testing.T) {
 	cjk := "优化缓存命中率与上下文窗口配置以及自动压缩模式"
 	if got := EstimateTokens(cjk); got < len([]rune(cjk)) {
 		t.Fatalf("expected CJK token estimate >= rune count (%d), got %d", len([]rune(cjk)), got)
+	}
+}
+
+func TestMissingEndpointNeverUsesOfficialService(t *testing.T) {
+	for _, kind := range []string{"openai-chat", "openai-responses", "anthropic", "gemini"} {
+		cfg := config.LLMProviderConfig{Kind: kind}
+		if _, err := NewProvider("relay", cfg, "", ""); err == nil {
+			t.Errorf("%s accepted missing URL", kind)
+		}
+		if _, err := FetchModels(t.Context(), "relay", cfg, "", ""); err == nil || !strings.Contains(err.Error(), "baseURL") {
+			t.Errorf("%s model discovery: %v", kind, err)
+		}
 	}
 }

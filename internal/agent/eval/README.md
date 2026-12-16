@@ -11,7 +11,7 @@ go test ./internal/agent/harness -run '^$' -bench BenchmarkActiveSessionProjecti
 
 ## 可选的付费对照
 
-将内置提供商 ID、带定价的模型和密钥分别放入环境变量 `DODO_EVAL_PROVIDER`、`DODO_EVAL_MODEL` 和 `DODO_EVAL_API_KEY`。不要将密钥写入仓库。
+用 `DODO_EVAL_KIND` 和 `DODO_EVAL_BASE_URL` 指定协议和地址。将提供商 ID、带定价的模型和密钥分别放入环境变量 `DODO_EVAL_PROVIDER`、`DODO_EVAL_MODEL` 和 `DODO_EVAL_API_KEY`。不要将密钥写入仓库。
 
 ```sh
 DODO_LIVE_EVAL=1 go test -count=1 -v ./internal/agent/eval -run '^TestLivePromptComparison$'

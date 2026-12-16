@@ -199,6 +199,7 @@ func TestInvalidBaseURLAndDisablingLANHTTPRejectedWithoutCorruptingConfig(t *tes
 	// 2. Valid LAN HTTP with allowInsecureHTTP=true saves cleanly and loads cleanly.
 	if err := app.persistNativeConfig(func(na *config.NativeAgentConfig) error {
 		p := na.Providers["ollama"]
+		p.Kind = "openai-chat"
 		p.BaseURL = "http://192.168.1.50:11434/v1"
 		p.AllowInsecureHTTP = true
 		na.Providers["ollama"] = p
@@ -345,7 +346,8 @@ func TestAnchoredDropdownsForModeEffortModelSplitAndBranch(t *testing.T) {
 		t.Fatal("expected Esc to close Effort dropdown")
 	}
 
-	// 3. Clicking Model opens a filterable anchored dropdown.
+	// 3. Configured providers open a filterable anchored dropdown.
+	app.cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{"relay": {Kind: "openai-chat", BaseURL: "https://example.com/v1", Models: []config.ModelConfig{{ID: "test"}}}}
 	app.Draw()
 	if v.modelRect.W == 0 {
 		t.Fatal("expected modelRect to be recorded on Draw")
@@ -444,7 +446,7 @@ func TestConfigPaneHierarchicalNavigationEscBackAndBypassMode(t *testing.T) {
 
 	// Drill 3 levels deep: Root -> Providers -> openai -> Inline BaseURL edit.
 	app.cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"openai": {Preset: "openai", Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1"},
+		"openai": {Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1"},
 	}
 	cv.pop()
 	cv.push(configPageFrame{kind: configPageEndpoints})
@@ -481,10 +483,10 @@ func TestConfigPaneHierarchicalNavigationEscBackAndBypassMode(t *testing.T) {
 func TestModelDropdownSearchBoxWhenExceedingVisibleRows(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 120, 36)
 	app.cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"openai":    {Preset: "openai", Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1"},
-		"anthropic": {Preset: "anthropic", Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
-		"gemini":    {Preset: "gemini", Kind: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta"},
-		"deepseek":  {Preset: "deepseek", Kind: "openai-chat", Name: "DeepSeek", BaseURL: "https://api.deepseek.com/v1"},
+		"openai":    {Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1"},
+		"anthropic": {Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
+		"gemini":    {Kind: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta"},
+		"deepseek":  {Kind: "openai-chat", Name: "DeepSeek", BaseURL: "https://api.deepseek.com/v1"},
 	}
 	app.cfg.NativeAgent.Models = []config.ModelConfig{
 		{ID: "gpt-5.4", Provider: "openai"},
@@ -568,7 +570,7 @@ func TestModelDropdownSearchBoxWhenExceedingVisibleRows(t *testing.T) {
 func TestConfigPaneModelSearchBoxOnOverflow(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 120, 16)
 	app.cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"openai": {Preset: "openai", Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1"},
+		"openai": {Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1"},
 	}
 	for i := 1; i <= 15; i++ {
 		app.cfg.NativeAgent.Models = append(app.cfg.NativeAgent.Models, config.ModelConfig{
@@ -580,7 +582,7 @@ func TestConfigPaneModelSearchBoxOnOverflow(t *testing.T) {
 	ws := app.mgr.ActiveWorkspace()
 	cfgPane := ws.ActivePane()
 	cv := app.configView(cfgPane.ID)
-	cv.push(configPageFrame{kind: configPageModel})
+	cv.push(configPageFrame{kind: configPageProviderDetail, providerID: "openai"})
 	app.Draw()
 
 	txt := screenText(scr)

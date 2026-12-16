@@ -15,14 +15,12 @@ import (
 	"dodo/internal/config"
 )
 
-const defaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
-
 type GeminiProvider struct {
 	*baseHTTPClient
 }
 
 func NewGeminiProvider(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (*GeminiProvider, error) {
-	base, err := newBaseHTTPClient(id, cfg, apiKey, proxyURL, defaultGeminiBaseURL)
+	base, err := newBaseHTTPClient(id, cfg, apiKey, proxyURL)
 	if err != nil {
 		return nil, err
 	}

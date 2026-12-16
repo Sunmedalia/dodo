@@ -413,15 +413,18 @@ func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool
 		a.emitNotify()
 		return
 	}
+	if a.modelOverridden {
+		pc, ok := na.Providers[a.providerID]
+		_, wasConfigured := prevCfg.NativeAgent.FindModel(a.providerID, a.model)
+		m, configured := na.FindModel(a.providerID, a.model)
+		if !ok || pc.Disabled || m.Disabled || (wasConfigured && !configured) {
+			a.modelOverridden = false
+		}
+	}
 	if a.runner == nil {
 		if !a.modeOverridden {
 			if m := na.EffectiveMode(); m != "" {
 				a.mode = m
-			}
-		}
-		if a.modelOverridden {
-			if pc, ok := na.EffectiveProviderConfig(a.providerID); !ok || pc.Disabled {
-				a.modelOverridden = false
 			}
 		}
 		if !a.modelOverridden {
@@ -496,13 +499,13 @@ func (a *AgentController) applyNativeConfigToRunner(
 			effectiveOverridden = true
 		}
 	}
-	targetPCfg, targetOK := na.EffectiveProviderConfig(targetProvID)
+	targetPCfg, _ := na.EffectiveProviderConfig(targetProvID)
 	if !effectiveOverridden {
 		if newPID, newPCfg, newModel := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets); newPID != "" && newModel != "" {
 			targetProvID = newPID
 			targetPCfg = newPCfg
 			targetModel = newModel
-		} else if !targetOK || targetPCfg.Disabled {
+		} else {
 			targetProvID = ""
 			targetModel = ""
 			res.providerID = ""
@@ -1042,6 +1045,10 @@ func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string
 	if a.turnActive {
 		a.mu.Unlock()
 		return fmt.Errorf("agent is currently busy; press Ctrl+C to cancel first")
+	}
+	if a.isNative && a.runner != nil && (a.providerID == "" || a.model == "") {
+		a.mu.Unlock()
+		return fmt.Errorf("no model configured, open Settings → Providers")
 	}
 	a.appendItemLocked(TranscriptItem{
 		Kind:      ItemUser,

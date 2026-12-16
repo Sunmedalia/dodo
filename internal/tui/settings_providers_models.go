@@ -6,12 +6,11 @@ import (
 	"strconv"
 	"strings"
 
-	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/core"
 )
 
-// --- Providers & Models Management (Preset -> Provider -> Models) ---
+// --- Providers & Models Management (Provider -> Models) ---
 
 func validateProviderID(raw string, existing map[string]config.LLMProviderConfig) (string, error) {
 	pID := strings.TrimSpace(raw)
@@ -85,30 +84,16 @@ func (a *App) buildEndpointsConfigItems(v *configPaneView) []configItem {
 			id:         "provider.add",
 			category:   "Providers",
 			label:      "+ Add Provider…",
-			detail:     "Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom",
+			detail:     "Set protocol, endpoint and credentials",
 			badge:      "Add " + navGlyph,
 			badgeStyle: "accent",
-			keywords:   "add new custom provider preset endpoint baseurl api openai anthropic gemini deepseek ollama openrouter vllm proxy llm",
+			keywords:   "add new custom provider endpoint baseurl api proxy llm",
 			action: func() {
-				v.openProviderPresetsPage()
+				v.openNewProviderPage()
 			},
 		},
 	}
-	if len(providers) == 0 {
-		items = append(items, configItem{
-			id:         "provider.empty",
-			category:   "Providers",
-			label:      "No providers configured yet",
-			detail:     "Press Enter to pick a provider preset (Anthropic, OpenAI, Gemini, DeepSeek, Ollama, Custom)",
-			badge:      "Start " + navGlyph,
-			badgeStyle: "warning",
-			keywords:   "empty setup start provider",
-			action: func() {
-				v.openProviderPresetsPage()
-			},
-		})
-		return items
-	}
+	items = append(items, a.secretPermissionItems(v)...)
 	for _, pid := range config.SortedProviderIDs(providers) {
 		pID := pid
 		pc := providers[pid]
@@ -125,7 +110,7 @@ func (a *App) buildEndpointsConfigItems(v *configPaneView) []configItem {
 		if name := strings.TrimSpace(pc.Name); name != "" && !strings.EqualFold(name, pID) {
 			label = fmt.Sprintf("%s (%s)", name, pID)
 		}
-		detail := fallback(pc.BaseURL, "(default endpoint)")
+		detail := fallback(pc.BaseURL, "(missing endpoint)")
 		if _, keySrc := config.ResolveProviderAPIKey(pID, pc, a.cfg.AgentSecrets); keySrc != "" {
 			detail += " · key: " + keySrc
 		} else if config.ProviderIsLocal(pc) {
@@ -138,7 +123,7 @@ func (a *App) buildEndpointsConfigItems(v *configPaneView) []configItem {
 		if len(pc.Headers) > 0 {
 			detail += fmt.Sprintf(" · %d header(s)", len(pc.Headers))
 		}
-		kw := "provider endpoint baseurl header api key " + pID + " " + pc.Kind + " " + pc.Name + " " + pc.Preset
+		kw := "provider endpoint baseurl header api key " + pID + " " + pc.Kind + " " + pc.Name
 		items = append(items, configItem{
 			id:         "provider." + pID,
 			category:   "Providers",
@@ -155,52 +140,29 @@ func (a *App) buildEndpointsConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) buildProviderPresetsConfigItems(v *configPaneView) []configItem {
-	navGlyph := a.navGlyph()
-	presets := config.BuiltinProviderPresets()
-	items := make([]configItem, 0, len(presets))
-	for _, pr := range presets {
-		preset := pr
-		badge := "Preset " + navGlyph
-		bStyle := "accent"
-		if preset.LocalNoKey {
-			badge = "Local " + navGlyph
-			bStyle = "success"
-		} else if preset.ID == "custom" {
-			badge = "Custom " + navGlyph
-			bStyle = "muted"
+func nextProviderKind(current string) string {
+	kinds := []string{"openai-chat", "openai-responses", "anthropic", "gemini"}
+	for i, k := range kinds {
+		if strings.EqualFold(current, k) {
+			return kinds[(i+1)%len(kinds)]
 		}
-		items = append(items, configItem{
-			id:         "preset." + preset.ID,
-			category:   "Providers",
-			label:      preset.Label,
-			detail:     preset.Description,
-			badge:      badge,
-			badgeStyle: bStyle,
-			keywords:   "preset provider template " + preset.ID + " " + preset.Label + " " + preset.Kind + " " + preset.BaseURL,
-			action: func() {
-				v.openNewProviderFromPreset(preset, a.cfg.NativeAgent.Providers)
-			},
-		})
 	}
-	return items
+	return kinds[0]
 }
 
-func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentController) []configItem {
+func advancedProviderItem(v *configPaneView) configItem {
+	badge := "Show"
+	if v.current().advanced {
+		badge = "Hide"
+	}
+	return configItem{id: "provider.advanced", category: "Providers", label: "Advanced", badge: badge, action: func() { v.current().advanced = !v.current().advanced }}
+}
+
+func (a *App) buildNewProviderConfigItems(v *configPaneView) []configItem {
 	d := &v.newProvider
 	if d.kind == "" {
 		d.kind = "openai-chat"
 	}
-	if d.preset == "" {
-		d.preset = "custom"
-	}
-	presetLabel := d.preset
-	isLocalPreset := d.preset == "ollama"
-	if pr, ok := config.LookupProviderPreset(d.preset); ok {
-		presetLabel = pr.Label
-		isLocalPreset = pr.LocalNoKey
-	}
-
 	idBadge, idStyle := "required", "warning"
 	if strings.TrimSpace(d.id) != "" {
 		idBadge, idStyle = strings.TrimSpace(d.id), "accent"
@@ -213,9 +175,6 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 	}
 	keyBadge, keyStyle := "(optional)", "muted"
 	keyDetail := "Stored in secrets"
-	if isLocalPreset {
-		keyBadge = "local"
-	}
 	if strings.TrimSpace(d.apiKey) != "" {
 		keyBadge, keyStyle = "set", "success"
 	}
@@ -227,17 +186,17 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			needsInsecureHTTP = true
 		}
 	}
-	createBadge, createStyle := "Fill ID & URL", "warning"
-	createDetail := "Fill ID & URL first"
+	createBadge, createStyle := "Fill Name & URL", "warning"
+	createDetail := "Fill Name & URL first"
 	if canCreate && needsInsecureHTTP {
 		createBadge, createStyle = "Enable HTTP", "warning"
-		createDetail = "Enable LAN HTTP above"
+		createDetail = "Enable HTTP in Advanced"
 	} else if canCreate {
 		createBadge, createStyle = "Next "+a.navGlyph(), "success"
 		createDetail = "Save & add models"
 	}
 
-	saveProvider := func(openAddModels bool) {
+	saveProvider := func() {
 		pID, err := validateProviderID(d.id, a.cfg.NativeAgent.Providers)
 		if err != nil {
 			a.Toast(err.Error())
@@ -261,14 +220,6 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 		if !config.ValidProviderKind(kind) {
 			kind = "openai-chat"
 		}
-		preset := strings.ToLower(strings.TrimSpace(d.preset))
-		if !config.ValidProviderPreset(preset) {
-			preset = "custom"
-		}
-		dispName := strings.TrimSpace(d.name)
-		if dispName == "" {
-			dispName = pID
-		}
 		apiKeyEnv := strings.TrimSpace(d.apiKeyEnv)
 		apiKey := strings.TrimSpace(d.apiKey)
 		allowHTTP := d.allowInsecureHTTP
@@ -281,9 +232,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 				return err
 			}
 			c.Providers[pID] = config.LLMProviderConfig{
-				Preset:            preset,
 				Kind:              kind,
-				Name:              dispName,
 				BaseURL:           baseURL,
 				APIKeyEnv:         apiKeyEnv,
 				AllowInsecureHTTP: allowHTTP,
@@ -304,71 +253,28 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 
 		v.newProvider = defaultNewProviderDraft()
 		v.edit = nil
-		// Replace the New Provider (and optional Preset selector) stack frames cleanly.
-		for len(v.stack) > 1 && (v.stack[len(v.stack)-1].kind == configPageNewProvider || v.stack[len(v.stack)-1].kind == configPageProviderPresets) {
-			v.stack = v.stack[:len(v.stack)-1]
-		}
-		if openAddModels {
-			v.openAddModelPage(pID)
-		} else {
-			v.push(configPageFrame{kind: configPageProviderDetail, providerID: pID})
-		}
-
+		v.pop()
+		v.push(configPageFrame{kind: configPageProviderDetail, providerID: pID})
 		if secretErr != nil {
 			a.Toast(fmt.Sprintf("Saved provider %s, but saving API key failed: %v", pID, secretErr))
-		} else if openAddModels {
-			a.Toast("Saved provider " + pID + " — now add models")
 		} else {
-			a.Toast("Saved provider: " + pID)
+			v.openAddModelPage(pID)
+			a.Toast("Saved provider " + pID + " — now add models")
 		}
 	}
 
-	_ = ag
-	return []configItem{
-		{
-			id:         "newProvider.preset",
-			category:   "Providers",
-			label:      "Provider Preset",
-			detail:     "Auto-fill template",
-			badge:      presetLabel,
-			badgeStyle: "accent",
-			action: func() {
-				presets := config.BuiltinProviderPresets()
-				modalItems := make([]ModalItem, 0, len(presets))
-				for _, pr := range presets {
-					preset := pr
-					modalItems = append(modalItems, ModalItem{
-						Label:  preset.Label,
-						Detail: preset.Description,
-						Badge:  preset.Kind,
-						Action: func() {
-							savedKey := d.apiKey
-							*d = newProviderDraftFromPreset(preset, a.cfg.NativeAgent.Providers)
-							d.apiKey = savedKey
-							a.Toast("Applied preset: " + preset.Label)
-						},
-					})
-				}
-				a.openModal(&Modal{
-					Title:       "Switch Provider Preset",
-					Placeholder: "Choose preset…",
-					Hint:        "Re-fills ID, Base URL, protocol & env var while preserving typed API key",
-					Items:       modalItems,
-					mouseSelect: true,
-				})
-			},
-		},
+	items := []configItem{
 		{
 			id:         "newProvider.id",
 			category:   "Providers",
-			label:      "Provider ID",
+			label:      "Name",
 			detail:     "Unique provider ID",
 			badge:      idBadge,
 			badgeStyle: idStyle,
 			action: func() {
 				v.startEdit(&configInlineEdit{
-					title:       "Provider ID",
-					placeholder: "e.g. anthropic, openai-relay, openrouter, local-ollama",
+					title:       "Name",
+					placeholder: "e.g. my-api",
 					value:       d.id,
 					onSubmit: func(raw string) bool {
 						pID, err := validateProviderID(raw, a.cfg.NativeAgent.Providers)
@@ -383,40 +289,14 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			},
 		},
 		{
-			id:         "newProvider.name",
-			category:   "Providers",
-			label:      "Display Name",
-			detail:     "Label shown in pickers",
-			badge:      fallback(strings.TrimSpace(d.name), fallback(strings.TrimSpace(d.id), "(auto)")),
-			badgeStyle: "muted",
-			action: func() {
-				v.startEdit(&configInlineEdit{
-					title:       "Display Name",
-					placeholder: "e.g. Anthropic Official, Company Relay, Local Ollama",
-					value:       d.name,
-					onSubmit: func(raw string) bool {
-						d.name = strings.TrimSpace(raw)
-						return true
-					},
-				})
-			},
-		},
-		{
 			id:         "newProvider.kind",
 			category:   "Providers",
-			label:      "Protocol Kind",
+			label:      "API Protocol",
 			detail:     "API wire format",
 			badge:      d.kind,
 			badgeStyle: "accent",
 			action: func() {
-				kinds := []string{"anthropic", "openai-responses", "openai-chat", "gemini"}
-				next := kinds[0]
-				for i, k := range kinds {
-					if strings.EqualFold(d.kind, k) {
-						next = kinds[(i+1)%len(kinds)]
-						break
-					}
-				}
+				next := nextProviderKind(d.kind)
 				d.kind = next
 				a.Toast("Protocol kind: " + next)
 			},
@@ -431,7 +311,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 			action: func() {
 				v.startEdit(&configInlineEdit{
 					title:       "Provider Base URL",
-					placeholder: "e.g. https://api.anthropic.com or https://openrouter.ai/api/v1",
+					placeholder: "https://example.com/v1",
 					value:       d.baseURL,
 					onSubmit: func(raw string) bool {
 						val := strings.TrimSpace(raw)
@@ -469,63 +349,59 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView, ag *core.AgentContr
 				})
 			},
 		},
-		{
-			id:         "newProvider.apiKeyEnv",
-			category:   "Providers",
-			label:      "API Key Env Variable",
-			detail:     "Env var name (optional)",
-			badge:      fallback(strings.TrimSpace(d.apiKeyEnv), "(none)"),
-			badgeStyle: "muted",
-			action: func() {
-				v.startEdit(&configInlineEdit{
-					title:       "API Key Env Variable",
-					placeholder: "e.g. ANTHROPIC_API_KEY (empty = stored secret only)",
-					value:       d.apiKeyEnv,
-					onSubmit: func(raw string) bool {
-						val := strings.TrimSpace(raw)
-						if val != "" && strings.ContainsAny(val, "=\x00 \t\r\n") {
-							v.setEditError("Invalid env var name (no spaces or '=')")
-							return false
-						}
-						d.apiKeyEnv = val
-						return true
-					},
-				})
-			},
-		},
-		{
-			id:         "newProvider.allowInsecureHTTP",
-			category:   "Providers",
-			label:      "Allow Insecure HTTP (LAN)",
-			detail:     "Allow plain http:// on LAN",
-			badge:      boolBadge(d.allowInsecureHTTP),
-			badgeStyle: boolBadgeStyle(d.allowInsecureHTTP),
-			action: func() {
-				d.allowInsecureHTTP = !d.allowInsecureHTTP
-			},
-		},
-		{
-			id:         "newProvider.createAndModels",
-			category:   "Providers",
-			label:      "✓ Save Provider & Add Models…",
-			detail:     createDetail,
-			badge:      createBadge,
-			badgeStyle: createStyle,
-			action:     func() { saveProvider(true) },
-		},
-		{
-			id:         "newProvider.create",
-			category:   "Providers",
-			label:      "✓ Save Provider Only",
-			detail:     "Save without adding models",
-			badge:      "Save",
-			badgeStyle: "muted",
-			action:     func() { saveProvider(false) },
-		},
+		advancedProviderItem(v),
 	}
+	if v.current().advanced {
+		items = append(items, []configItem{
+			{
+				id:         "newProvider.apiKeyEnv",
+				category:   "Providers",
+				label:      "API Key Env Variable",
+				detail:     "Env var name (optional)",
+				badge:      fallback(strings.TrimSpace(d.apiKeyEnv), "(none)"),
+				badgeStyle: "muted",
+				action: func() {
+					v.startEdit(&configInlineEdit{
+						title:       "API Key Env Variable",
+						placeholder: "e.g. MY_API_KEY (empty = stored secret only)",
+						value:       d.apiKeyEnv,
+						onSubmit: func(raw string) bool {
+							val := strings.TrimSpace(raw)
+							if val != "" && strings.ContainsAny(val, "=\x00 \t\r\n") {
+								v.setEditError("Invalid env var name (no spaces or '=')")
+								return false
+							}
+							d.apiKeyEnv = val
+							return true
+						},
+					})
+				},
+			},
+			{
+				id:         "newProvider.allowInsecureHTTP",
+				category:   "Providers",
+				label:      "Allow Insecure HTTP (LAN)",
+				detail:     "Allow plain http:// on LAN",
+				badge:      boolBadge(d.allowInsecureHTTP),
+				badgeStyle: boolBadgeStyle(d.allowInsecureHTTP),
+				action: func() {
+					d.allowInsecureHTTP = !d.allowInsecureHTTP
+				},
+			},
+		}...)
+	}
+	return append(items, configItem{
+		id:         "newProvider.createAndModels",
+		category:   "Providers",
+		label:      "✓ Save Provider & Add Models…",
+		detail:     createDetail,
+		badge:      createBadge,
+		badgeStyle: createStyle,
+		action:     saveProvider,
+	})
 }
 
-func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID string, ag *core.AgentController) []configItem {
+func (a *App) buildProviderDetailConfigItems(v *configPaneView, pID string) []configItem {
 	navGlyph := a.navGlyph()
 	pc, ok := a.cfg.NativeAgent.Providers[pID]
 	if !ok {
@@ -558,16 +434,14 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 	}
 
 	boundModels := a.cfg.NativeAgent.ModelsForProvider(pID)
-	_ = paneID
-	_ = ag
 
 	// Keep item 0 as "Base URL" for navigation consistency.
-	return []configItem{
+	items := []configItem{
 		{
 			id:         "provider." + pID + ".baseURL",
 			category:   "Providers",
 			label:      "Base URL",
-			detail:     fallback(pc.BaseURL, "(default)"),
+			detail:     fallback(pc.BaseURL, "(missing)"),
 			badge:      "Edit",
 			badgeStyle: "accent",
 			action: func() {
@@ -625,45 +499,14 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 			},
 		},
 		{
-			id:         "provider." + pID + ".name",
-			category:   "Providers",
-			label:      "Display Name",
-			detail:     "Picker label",
-			badge:      pc.EffectiveName(pID),
-			badgeStyle: "muted",
-			action: func() {
-				v.startEdit(&configInlineEdit{
-					title:       pID + " Display Name",
-					placeholder: "e.g. Anthropic Relay, OpenRouter",
-					value:       pc.Name,
-					onSubmit: func(raw string) bool {
-						val := strings.TrimSpace(raw)
-						if err := updateProv(func(p *config.LLMProviderConfig) error { p.Name = val; return nil }); err != nil {
-							v.setEditError(err.Error())
-							return false
-						}
-						a.Toast("Updated " + pID + " display name")
-						return true
-					},
-				})
-			},
-		},
-		{
 			id:         "provider." + pID + ".kind",
 			category:   "Providers",
-			label:      "Protocol Kind",
+			label:      "API Protocol",
 			detail:     "API wire format",
 			badge:      fallback(pc.Kind, "openai-chat"),
 			badgeStyle: "accent",
 			action: func() {
-				kinds := []string{"anthropic", "openai-responses", "openai-chat", "gemini"}
-				next := kinds[0]
-				for i, k := range kinds {
-					if strings.EqualFold(pc.Kind, k) {
-						next = kinds[(i+1)%len(kinds)]
-						break
-					}
-				}
+				next := nextProviderKind(pc.Kind)
 				if err := updateProv(func(p *config.LLMProviderConfig) error { p.Kind = next; return nil }); err != nil {
 					a.Toast("Save failed: " + err.Error())
 					return
@@ -671,30 +514,160 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 				a.Toast(fmt.Sprintf("%s protocol: %s", pID, next))
 			},
 		},
-		{
-			id:         "provider." + pID + ".apiKeyEnv",
-			category:   "Providers",
-			label:      "API Key Env Variable",
-			detail:     "Env var name (empty = stored secret only)",
-			badge:      fallback(pc.APIKeyEnv, "(none)"),
-			badgeStyle: "muted",
-			action: func() {
-				v.startEdit(&configInlineEdit{
-					title:       pID + " API Key Env Var",
-					placeholder: "e.g. OPENAI_API_KEY (empty clears)",
-					value:       pc.APIKeyEnv,
-					onSubmit: func(raw string) bool {
-						val := strings.TrimSpace(raw)
-						if err := updateProv(func(p *config.LLMProviderConfig) error { p.APIKeyEnv = val; return nil }); err != nil {
-							v.setEditError(err.Error())
-							return false
-						}
-						a.Toast("Updated " + pID + " apiKeyEnv")
-						return true
-					},
-				})
+		advancedProviderItem(v),
+	}
+	if v.current().advanced {
+		items = append(items, []configItem{
+			{
+				id:         "provider." + pID + ".name",
+				category:   "Providers",
+				label:      "Display Name",
+				detail:     "Picker label",
+				badge:      pc.EffectiveName(pID),
+				badgeStyle: "muted",
+				action: func() {
+					v.startEdit(&configInlineEdit{
+						title:       pID + " Display Name",
+						placeholder: "e.g. Work Relay",
+						value:       pc.Name,
+						onSubmit: func(raw string) bool {
+							val := strings.TrimSpace(raw)
+							if err := updateProv(func(p *config.LLMProviderConfig) error { p.Name = val; return nil }); err != nil {
+								v.setEditError(err.Error())
+								return false
+							}
+							a.Toast("Updated " + pID + " display name")
+							return true
+						},
+					})
+				},
 			},
-		},
+			{
+				id:         "provider." + pID + ".apiKeyEnv",
+				category:   "Providers",
+				label:      "API Key Env Variable",
+				detail:     "Env var name (empty = stored secret only)",
+				badge:      fallback(pc.APIKeyEnv, "(none)"),
+				badgeStyle: "muted",
+				action: func() {
+					v.startEdit(&configInlineEdit{
+						title:       pID + " API Key Env Var",
+						placeholder: "e.g. MY_API_KEY (empty clears)",
+						value:       pc.APIKeyEnv,
+						onSubmit: func(raw string) bool {
+							val := strings.TrimSpace(raw)
+							if err := updateProv(func(p *config.LLMProviderConfig) error { p.APIKeyEnv = val; return nil }); err != nil {
+								v.setEditError(err.Error())
+								return false
+							}
+							a.Toast("Updated " + pID + " apiKeyEnv")
+							return true
+						},
+					})
+				},
+			},
+			{
+				id:         "provider." + pID + ".allowInsecureHTTP",
+				category:   "Providers",
+				label:      "Allow Insecure HTTP (LAN)",
+				detail:     "Allow plain http:// on LAN",
+				badge:      boolBadge(pc.AllowInsecureHTTP),
+				badgeStyle: boolBadgeStyle(pc.AllowInsecureHTTP),
+				action: func() {
+					next := !pc.AllowInsecureHTTP
+					if err := updateProv(func(p *config.LLMProviderConfig) error { p.AllowInsecureHTTP = next; return nil }); err != nil {
+						a.Toast("Save failed: " + err.Error())
+						return
+					}
+					a.Toast(fmt.Sprintf("%s AllowInsecureHTTP: %s", pID, boolBadge(next)))
+				},
+			},
+			{
+				id:         "provider." + pID + ".timeoutSec",
+				category:   "Providers",
+				label:      "HTTP Timeout (sec)",
+				detail:     "0 = 180s default",
+				badge:      fmt.Sprintf("%ds", pc.EffectiveTimeoutSec()),
+				badgeStyle: "muted",
+				action: func() {
+					v.startEdit(&configInlineEdit{
+						title:       pID + " Timeout (sec)",
+						placeholder: "0 = default 180s (10..600)",
+						value:       strconv.Itoa(pc.TimeoutSec),
+						onSubmit: func(raw string) bool {
+							n, err := strconv.Atoi(strings.TrimSpace(raw))
+							if err != nil || n < 0 || n > 600 {
+								v.setEditError("Enter seconds between 0 and 600")
+								return false
+							}
+							if err := updateProv(func(p *config.LLMProviderConfig) error { p.TimeoutSec = n; return nil }); err != nil {
+								v.setEditError(err.Error())
+								return false
+							}
+							a.Toast(fmt.Sprintf("%s timeout: %ds", pID, n))
+							return true
+						},
+					})
+				},
+			},
+			{
+				id:         "provider." + pID + ".contextWindow",
+				category:   "Providers",
+				label:      "Default Context Window / Max Output",
+				detail:     fmt.Sprintf("Ctx %s · Out %s (fallback for models)", formatOptionalTokens(pc.ContextWindow), formatOptionalTokens(pc.MaxOutputTokens)),
+				badge:      formatOptionalTokens(pc.ContextWindow),
+				badgeStyle: "muted",
+				action: func() {
+					v.startEdit(&configInlineEdit{
+						title:       pID + " Context & Max Output",
+						placeholder: "e.g. 200000 16384 (or 0 0 to clear)",
+						value:       fmt.Sprintf("%d %d", pc.ContextWindow, pc.MaxOutputTokens),
+						onSubmit: func(raw string) bool {
+							fields := strings.Fields(raw)
+							if len(fields) < 1 || len(fields) > 2 {
+								v.setEditError("Format: <contextWindow> [maxOutputTokens]")
+								return false
+							}
+							cw, err := strconv.Atoi(fields[0])
+							if err != nil || cw < 0 {
+								v.setEditError("Invalid contextWindow integer")
+								return false
+							}
+							mo := pc.MaxOutputTokens
+							if len(fields) == 2 {
+								mo, err = strconv.Atoi(fields[1])
+								if err != nil || mo < 0 {
+									v.setEditError("Invalid maxOutputTokens integer")
+									return false
+								}
+							}
+							if err := updateProv(func(p *config.LLMProviderConfig) error {
+								p.ContextWindow = cw
+								p.MaxOutputTokens = mo
+								return nil
+							}); err != nil {
+								v.setEditError(err.Error())
+								return false
+							}
+							a.Toast("Updated " + pID + " token limits")
+							return true
+						},
+					})
+				},
+			},
+			{
+				id:         "provider." + pID + ".headers",
+				category:   "Providers",
+				label:      "Custom HTTP Headers",
+				detail:     "Extra request headers",
+				badge:      fmt.Sprintf("%d header(s) %s", len(pc.Headers), navGlyph),
+				badgeStyle: "muted",
+				action:     func() { v.push(configPageFrame{kind: configPageProviderHeaders, providerID: pID}) },
+			},
+		}...)
+	}
+	items = append(items, a.buildProviderModelsConfigItems(v, pID)...)
+	return append(items, []configItem{
 		{
 			id:         "provider." + pID + ".enabled",
 			category:   "Providers",
@@ -706,12 +679,8 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 				next := !pc.Disabled
 				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error {
 					cur := resolveEditableProvider(c, pID, pc)
-					cur.Disabled = next
 					c.Providers[pID] = cur
-					if next && strings.TrimSpace(c.DefaultProvider) == pID {
-						c.DefaultProvider = ""
-						c.DefaultModel = ""
-					}
+					c.SetProviderDisabled(pID, next)
 					return nil
 				}); err != nil {
 					a.Toast("Save failed: " + err.Error())
@@ -719,122 +688,6 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 				}
 				a.Toast(fmt.Sprintf("Provider %s: %s", pID, boolBadge(!next)))
 			},
-		},
-		{
-			id:         "provider." + pID + ".allowInsecureHTTP",
-			category:   "Providers",
-			label:      "Allow Insecure HTTP (LAN)",
-			detail:     "Allow plain http:// on LAN",
-			badge:      boolBadge(pc.AllowInsecureHTTP),
-			badgeStyle: boolBadgeStyle(pc.AllowInsecureHTTP),
-			action: func() {
-				next := !pc.AllowInsecureHTTP
-				if err := updateProv(func(p *config.LLMProviderConfig) error { p.AllowInsecureHTTP = next; return nil }); err != nil {
-					a.Toast("Save failed: " + err.Error())
-					return
-				}
-				a.Toast(fmt.Sprintf("%s AllowInsecureHTTP: %s", pID, boolBadge(next)))
-			},
-		},
-		{
-			id:         "provider." + pID + ".timeoutSec",
-			category:   "Providers",
-			label:      "HTTP Timeout (sec)",
-			detail:     "0 = 180s default",
-			badge:      fmt.Sprintf("%ds", pc.EffectiveTimeoutSec()),
-			badgeStyle: "muted",
-			action: func() {
-				v.startEdit(&configInlineEdit{
-					title:       pID + " Timeout (sec)",
-					placeholder: "0 = default 180s (10..600)",
-					value:       strconv.Itoa(pc.TimeoutSec),
-					onSubmit: func(raw string) bool {
-						n, err := strconv.Atoi(strings.TrimSpace(raw))
-						if err != nil || n < 0 || n > 600 {
-							v.setEditError("Enter seconds between 0 and 600")
-							return false
-						}
-						if err := updateProv(func(p *config.LLMProviderConfig) error { p.TimeoutSec = n; return nil }); err != nil {
-							v.setEditError(err.Error())
-							return false
-						}
-						a.Toast(fmt.Sprintf("%s timeout: %ds", pID, n))
-						return true
-					},
-				})
-			},
-		},
-		{
-			id:         "provider." + pID + ".contextWindow",
-			category:   "Providers",
-			label:      "Default Context Window / Max Output",
-			detail:     fmt.Sprintf("Ctx %s · Out %s (fallback for models)", formatOptionalTokens(pc.ContextWindow), formatOptionalTokens(pc.MaxOutputTokens)),
-			badge:      formatOptionalTokens(pc.ContextWindow),
-			badgeStyle: "muted",
-			action: func() {
-				v.startEdit(&configInlineEdit{
-					title:       pID + " Context & Max Output",
-					placeholder: "e.g. 200000 16384 (or 0 0 to clear)",
-					value:       fmt.Sprintf("%d %d", pc.ContextWindow, pc.MaxOutputTokens),
-					onSubmit: func(raw string) bool {
-						fields := strings.Fields(raw)
-						if len(fields) < 1 || len(fields) > 2 {
-							v.setEditError("Format: <contextWindow> [maxOutputTokens]")
-							return false
-						}
-						cw, err := strconv.Atoi(fields[0])
-						if err != nil || cw < 0 {
-							v.setEditError("Invalid contextWindow integer")
-							return false
-						}
-						mo := pc.MaxOutputTokens
-						if len(fields) == 2 {
-							mo, err = strconv.Atoi(fields[1])
-							if err != nil || mo < 0 {
-								v.setEditError("Invalid maxOutputTokens integer")
-								return false
-							}
-						}
-						if err := updateProv(func(p *config.LLMProviderConfig) error {
-							p.ContextWindow = cw
-							p.MaxOutputTokens = mo
-							return nil
-						}); err != nil {
-							v.setEditError(err.Error())
-							return false
-						}
-						a.Toast("Updated " + pID + " token limits")
-						return true
-					},
-				})
-			},
-		},
-		{
-			id:         "provider." + pID + ".headers",
-			category:   "Providers",
-			label:      "Custom HTTP Headers",
-			detail:     "Extra request headers",
-			badge:      fmt.Sprintf("%d header(s) %s", len(pc.Headers), navGlyph),
-			badgeStyle: "muted",
-			action:     func() { v.push(configPageFrame{kind: configPageProviderHeaders, providerID: pID}) },
-		},
-		{
-			id:         "provider." + pID + ".models",
-			category:   "Providers",
-			label:      "Bound Models",
-			detail:     "View or edit models bound to this provider",
-			badge:      fmt.Sprintf("%d model(s) %s", len(boundModels), navGlyph),
-			badgeStyle: "accent",
-			action:     func() { v.push(configPageFrame{kind: configPageProviderModels, providerID: pID}) },
-		},
-		{
-			id:         "provider." + pID + ".addModel",
-			category:   "Providers",
-			label:      "+ Add Models to " + pID + "…",
-			detail:     "Pick preset models, fetch /models API, or enter custom ID",
-			badge:      "Add " + navGlyph,
-			badgeStyle: "accent",
-			action:     func() { v.openAddModelPage(pID) },
 		},
 		{
 			id:         "provider." + pID + ".delete",
@@ -875,7 +728,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, paneID int, pID 
 				})
 			},
 		},
-	}
+	}...)
 }
 
 func (a *App) buildProviderHeadersConfigItems(v *configPaneView, pID string) []configItem {
@@ -915,24 +768,15 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 		{
 			id:         "provider." + pID + ".model.add",
 			category:   "Models",
-			label:      "+ Add Models to " + pID + "…",
-			detail:     "Preset suggestions, live /models fetch, or custom ID",
+			label:      "+ Add Model…",
+			detail:     "Fetch /models or enter an ID",
 			badge:      "Add " + navGlyph,
 			badgeStyle: "accent",
 			action:     func() { v.openAddModelPage(pID) },
 		},
 	}
-	if len(models) == 0 {
-		items = append(items, configItem{
-			id:         "provider." + pID + ".model.empty",
-			category:   "Models",
-			label:      "No models bound to " + pID + " yet",
-			detail:     "Press Enter to add models to this provider",
-			badge:      "Add " + navGlyph,
-			badgeStyle: "warning",
-			action:     func() { v.openAddModelPage(pID) },
-		})
-		return items
+	if a.cfg.NativeAgent.Providers[pID].Disabled {
+		items = nil
 	}
 	for _, m := range models {
 		mc := m
@@ -986,128 +830,11 @@ func (a *App) confirmDeleteModel(pID, mID string, onDeleted func()) {
 	})
 }
 
-func (a *App) buildModelsConfigItems(v *configPaneView, ag *core.AgentController) []configItem {
-	navGlyph := a.navGlyph()
-	enabledProviders := a.enabledProviderIDs()
-	choices, _, activePID := a.buildModelChoices(ag)
-
-	openAddModel := func() {
-		if len(enabledProviders) == 0 {
-			a.Toast("Add a provider first before adding models")
-			v.openProviderPresetsPage()
-			return
-		}
-		if len(enabledProviders) == 1 {
-			v.openAddModelPage(enabledProviders[0])
-			return
-		}
-		target := activePID
-		if target == "" {
-			target = enabledProviders[0]
-		}
-		a.openAddModelProviderPicker(v, target, func(pid string) {
-			v.openAddModelPage(pid)
-		})
-	}
-
-	provBadge := fmt.Sprintf("%d configured %s", len(a.cfg.NativeAgent.Providers), navGlyph)
-	provStyle := "muted"
-	if len(a.cfg.NativeAgent.Providers) == 0 {
-		provBadge = "0 configured " + navGlyph
-		provStyle = "warning"
-	}
-
-	items := []configItem{
-		{
-			id:         "model.add",
-			category:   "Model",
-			label:      "+ Add Model…",
-			detail:     "Pick preset models, fetch /models API, or enter custom ID",
-			badge:      "Add " + navGlyph,
-			badgeStyle: "accent",
-			keywords:   "add new model custom fetch live preset",
-			action:     openAddModel,
-		},
-		{
-			id:         "model.manageProviders",
-			category:   "Model",
-			label:      "Manage Providers…",
-			detail:     "Add or edit API providers & credentials",
-			badge:      provBadge,
-			badgeStyle: provStyle,
-			keywords:   "manage providers endpoints baseurl headers api key anthropic openai gemini deepseek ollama",
-			action:     func() { v.push(configPageFrame{kind: configPageEndpoints}) },
-		},
-	}
-	if len(choices) == 0 {
-		if len(enabledProviders) == 0 {
-			items = append(items, configItem{
-				id:         "model.empty",
-				category:   "Model",
-				label:      "No providers or models configured yet",
-				detail:     "Press Enter to add a Provider (Anthropic, OpenAI, Gemini, DeepSeek, Ollama, Custom)",
-				badge:      "Add Provider " + navGlyph,
-				badgeStyle: "warning",
-				action:     func() { v.openProviderPresetsPage() },
-			})
-		} else {
-			items = append(items, configItem{
-				id:         "model.empty",
-				category:   "Model",
-				label:      "No models configured yet",
-				detail:     "Press Enter to add a model to a configured provider",
-				badge:      "Add Model " + navGlyph,
-				badgeStyle: "warning",
-				action:     openAddModel,
-			})
-		}
-		return items
-	}
-	for _, c := range choices {
-		ch := c
-		it := ch.toConfigItem("Model")
-		it.keywords = "model switch " + ch.providerID + " " + ch.modelID
-		it.editAction = func() {
-			v.push(configPageFrame{kind: configPageModelDetail, providerID: ch.providerID, modelID: ch.modelID})
-		}
-		it.deleteAction = func() {
-			a.confirmDeleteModel(ch.providerID, ch.modelID, nil)
-		}
-		items = append(items, it)
-	}
-	return items
-}
-
 func (a *App) buildAddModelConfigItems(v *configPaneView, paneID int, pID string, ag *core.AgentController) []configItem {
-	navGlyph := a.navGlyph()
-	enabledProviders := a.enabledProviderIDs()
-	if len(enabledProviders) == 0 {
-		return []configItem{{
-			id:         "addModel.noProviders",
-			category:   "Model",
-			label:      "+ Add Provider First…",
-			detail:     "No enabled providers found — choose Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom",
-			badge:      "Add " + navGlyph,
-			badgeStyle: "warning",
-			action:     func() { v.openProviderPresetsPage() },
-		}}
-	}
 	pc, ok := a.cfg.NativeAgent.Providers[pID]
 	if !ok || pc.Disabled {
-		pID = enabledProviders[0]
-		pc = a.cfg.NativeAgent.Providers[pID]
-		v.current().providerID = pID
+		return []configItem{{label: "Provider unavailable", action: func() { v.pop() }}}
 	}
-
-	provDetail := fallback(pc.BaseURL, "(default)")
-	if len(enabledProviders) > 1 {
-		provDetail += " · Enter to switch provider"
-	}
-	provBadge := fmt.Sprintf("%s (%s)", pc.EffectiveName(pID), pID)
-	if strings.EqualFold(pc.EffectiveName(pID), pID) {
-		provBadge = pID
-	}
-
 	fetchLabel := "↻ Fetch Live Models from " + pID + " (/models API)…"
 	fetchBadge := "Fetch"
 	if v.remoteLoading && v.remotePID == pID {
@@ -1116,25 +843,6 @@ func (a *App) buildAddModelConfigItems(v *configPaneView, paneID int, pID string
 	}
 
 	items := []configItem{
-		{
-			id:         "addModel.provider",
-			category:   "Model",
-			label:      "Target Provider",
-			detail:     provDetail,
-			badge:      provBadge,
-			badgeStyle: "accent",
-			action: func() {
-				a.openAddModelProviderPicker(v, pID, func(nextPID string) {
-					v.current().providerID = nextPID
-					if v.remotePID != nextPID {
-						v.remoteSeq++
-						v.remoteLoading = false
-						v.remotePID = ""
-						v.remoteModels = nil
-					}
-				})
-			},
-		},
 		{
 			id:         "addModel.fetch",
 			category:   "Model",
@@ -1158,17 +866,21 @@ func (a *App) buildAddModelConfigItems(v *configPaneView, paneID int, pID string
 			action: func() {
 				v.startEdit(&configInlineEdit{
 					title:       "Add Custom Model ID (" + pID + ")",
-					placeholder: "e.g. claude-sonnet-4-6, gpt-5.4, deepseek-reasoner, qwen3:32b",
+					placeholder: "e.g. model-a",
 					onSubmit: func(raw string) bool {
 						mID := strings.TrimSpace(raw)
 						if mID == "" {
 							v.setEditError("Model ID is required")
 							return false
 						}
-						if err := a.commitConfiguredModel(ag, config.ModelConfig{
+						if _, exists := a.cfg.NativeAgent.FindModel(pID, mID); exists {
+							v.setEditError("Model already configured")
+							return false
+						}
+						if err := a.commitConfiguredModels(ag, config.ModelConfig{
 							ID:       mID,
 							Provider: pID,
-						}, false); err != nil {
+						}); err != nil {
 							v.setEditError(err.Error())
 							a.Toast("Add model failed: " + err.Error())
 							return false
@@ -1181,133 +893,58 @@ func (a *App) buildAddModelConfigItems(v *configPaneView, paneID int, pID string
 		},
 	}
 
-	type candidate struct {
-		id              string
-		displayName     string
-		contextWindow   int
-		maxOutputTokens int
-		source          string
+	if v.remotePID != pID {
+		return items
 	}
+	frame := v.current()
+	if frame.selectedModels == nil {
+		frame.selectedModels = map[string]bool{}
+	}
+	selected := frame.selectedModels
 	seen := map[string]bool{}
-	var candidates []candidate
-	if v.remotePID == pID {
-		for _, rm := range v.remoteModels {
-			key := strings.ToLower(strings.TrimSpace(rm.ID))
-			if key == "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			candidates = append(candidates, candidate{
-				id:              rm.ID,
-				displayName:     rm.DisplayName,
-				contextWindow:   rm.ContextWindow,
-				maxOutputTokens: rm.MaxOutputTokens,
-				source:          "remote /models",
-			})
-		}
+	for _, m := range a.cfg.NativeAgent.ModelsForProvider(pID) {
+		seen[strings.ToLower(m.ID)] = true
 	}
-	for _, sm := range config.SuggestedModelsForProvider(pc) {
-		key := strings.ToLower(strings.TrimSpace(sm))
-		if key == "" || seen[key] {
+	var batch []config.ModelConfig
+	for _, rm := range v.remoteModels {
+		id := strings.TrimSpace(rm.ID)
+		key := strings.ToLower(id)
+		if id == "" || seen[key] {
 			continue
 		}
 		seen[key] = true
-		candidates = append(candidates, candidate{
-			id:     sm,
-			source: "preset",
-		})
-	}
-	// Also surface already-configured models on this provider that weren't in suggestions/remote.
-	for _, cm := range a.cfg.NativeAgent.ModelsForProvider(pID) {
-		key := strings.ToLower(strings.TrimSpace(cm.ID))
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		candidates = append(candidates, candidate{
-			id:              cm.ID,
-			displayName:     cm.Name,
-			contextWindow:   cm.ContextWindow,
-			maxOutputTokens: cm.MaxOutputTokens,
-			source:          "configured",
-		})
-	}
 
-	for _, cand := range candidates {
-		c := cand
-		existing, added := a.cfg.NativeAgent.FindModel(pID, c.id)
-		isDisabled := added && existing.Disabled
-		badge, bStyle := "+ Add", "accent"
-		if isDisabled {
-			badge, bStyle = "Disabled", "warning"
-		} else if added {
-			badge, bStyle = "Added ✓", "success"
-		}
-		info := llm.ResolveModelInfo(c.id, pc)
-		ctxWin := c.contextWindow
-		if ctxWin <= 0 {
-			ctxWin = info.ContextWindow
-		}
-		detail := c.source
-		if c.displayName != "" && !strings.EqualFold(c.displayName, c.id) {
-			detail = c.displayName + " · " + detail
-		}
-		if ctxWin > 0 {
-			detail = fmt.Sprintf("%s · %s", formatCompactTokens(ctxWin), detail)
-		}
-		mcToAdd := config.ModelConfig{
-			ID:              c.id,
-			Provider:        pID,
-			Name:            c.displayName,
-			ContextWindow:   c.contextWindow,
-			MaxOutputTokens: c.maxOutputTokens,
-		}
-		if isDisabled {
-			mcToAdd = existing
-			mcToAdd.Disabled = false
+		badge := "[ ]"
+		if selected[id] {
+			badge = "[x]"
+			batch = append(batch, config.ModelConfig{Provider: pID, ID: id, Name: rm.DisplayName, ContextWindow: rm.ContextWindow, MaxOutputTokens: rm.MaxOutputTokens})
 		}
 		items = append(items, configItem{
-			id:         "addModel.item." + c.id,
+			id:         "addModel.item." + id,
 			category:   "Model",
-			label:      c.id,
-			detail:     detail,
+			label:      id,
+			detail:     rm.DisplayName,
 			badge:      badge,
-			badgeStyle: bStyle,
-			keywords:   "model add " + c.id + " " + c.displayName + " " + c.source,
-			action: func() {
-				if isDisabled {
-					if err := a.commitConfiguredModel(ag, mcToAdd, false); err != nil {
-						a.Toast("Enable model failed: " + err.Error())
-						return
-					}
-					a.Toast(fmt.Sprintf("Enabled model: %s / %s", pID, c.id))
-					return
-				}
-				if added {
-					if err := a.persistNativeConfig(func(na *config.NativeAgentConfig) error {
-						na.RemoveModel(pID, c.id)
-						return nil
-					}); err != nil {
-						a.Toast("Remove model failed: " + err.Error())
-						return
-					}
-					a.Toast("Removed model: " + c.id)
-					return
-				}
-				if err := a.commitConfiguredModel(ag, mcToAdd, false); err != nil {
-					a.Toast("Add model failed: " + err.Error())
-					return
-				}
-				a.Toast(fmt.Sprintf("Added model: %s / %s", pID, c.id))
-			},
-			activateAction: func() {
-				if err := a.commitConfiguredModel(ag, mcToAdd, true); err != nil {
-					a.Toast("Activate model failed: " + err.Error())
-					return
-				}
-				a.Toast(fmt.Sprintf("Active model: %s / %s", pID, c.id))
-			},
+			badgeStyle: "accent",
+			action:     func() { selected[id] = !selected[id] },
 		})
+	}
+	if len(items) > 2 {
+		save := configItem{
+			id: "addModel.save", category: "Model",
+			label: "Save Selected", badge: fmt.Sprint(len(batch)), badgeStyle: "success",
+			action: func() {
+				if len(batch) == 0 {
+					a.Toast("Select models first")
+					return
+				}
+				if err := a.commitConfiguredModels(ag, batch...); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				v.pop()
+			}}
+		items = append([]configItem{save}, items...)
 	}
 	return items
 }
@@ -1348,12 +985,6 @@ func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag
 		thinkingStyle = boolBadgeStyle(*mc.SupportsThinking)
 	}
 
-	enabledProviders := a.enabledProviderIDs()
-	provDetail := "Provider owning this model"
-	if len(enabledProviders) > 1 {
-		provDetail = "Enter to move model to another configured provider"
-	}
-
 	return []configItem{
 		{
 			id:         "modelDetail.setActive",
@@ -1363,29 +994,7 @@ func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag
 			badge:      boolBadge(isActive),
 			badgeStyle: boolBadgeStyle(isActive),
 			action: func() {
-				if mc.Disabled {
-					a.Toast("Enable model " + mID + " first")
-					return
-				}
-				if pc, ok := a.cfg.NativeAgent.Providers[pID]; !ok || pc.Disabled {
-					a.Toast("Enable provider " + pID + " first")
-					return
-				}
-				if err := a.persistNativeConfig(func(na *config.NativeAgentConfig) error {
-					na.DefaultProvider = pID
-					na.DefaultModel = mID
-					return nil
-				}); err != nil {
-					a.Toast("Save failed: " + err.Error())
-					return
-				}
-				if ag != nil {
-					if err := ag.SetNativeProviderModel(pID, mID); err != nil {
-						a.Toast(err.Error())
-						return
-					}
-				}
-				a.Toast(fmt.Sprintf("Active model: %s / %s", pID, mID))
+				a.selectConfiguredModel(ag, pID, mID)
 			},
 		},
 		{
@@ -1398,7 +1007,7 @@ func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag
 			action: func() {
 				v.startEdit(&configInlineEdit{
 					title:       mID + " Display Name",
-					placeholder: "e.g. Claude Sonnet 4.6 (empty uses model ID)",
+					placeholder: "e.g. Model A (empty uses model ID)",
 					value:       mc.Name,
 					onSubmit: func(raw string) bool {
 						val := strings.TrimSpace(raw)
@@ -1409,49 +1018,6 @@ func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag
 						a.Toast("Updated display name")
 						return true
 					},
-				})
-			},
-		},
-		{
-			id:         "modelDetail.provider",
-			category:   "Model",
-			label:      "Provider",
-			detail:     provDetail,
-			badge:      pID,
-			badgeStyle: "accent",
-			action: func() {
-				if len(enabledProviders) <= 1 {
-					a.Toast("Only one enabled provider configured")
-					return
-				}
-				a.openAddModelProviderPicker(v, pID, func(nextPID string) {
-					if nextPID == pID {
-						return
-					}
-					var movedActive bool
-					if err := a.persistNativeConfig(func(na *config.NativeAgentConfig) error {
-						cur, found := na.FindModel(pID, mID)
-						if !found {
-							cur = mc
-						}
-						movedActive = strings.TrimSpace(na.DefaultProvider) == pID && strings.EqualFold(strings.TrimSpace(na.DefaultModel), mID)
-						na.RemoveModel(pID, mID)
-						cur.Provider = nextPID
-						na.UpsertModel(cur)
-						if movedActive {
-							na.DefaultProvider = nextPID
-							na.DefaultModel = mID
-						}
-						return nil
-					}); err != nil {
-						a.Toast("Move model failed: " + err.Error())
-						return
-					}
-					if (movedActive || isActive) && ag != nil && !mc.Disabled {
-						_ = ag.SetNativeProviderModel(nextPID, mID)
-					}
-					v.current().providerID = nextPID
-					a.Toast(fmt.Sprintf("Moved %s to provider %s", mID, nextPID))
 				})
 			},
 		},
@@ -1542,12 +1108,6 @@ func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag
 					}
 					cur.Disabled = next
 					na.UpsertModel(cur)
-					if next && strings.TrimSpace(na.DefaultProvider) == pID && strings.EqualFold(strings.TrimSpace(na.DefaultModel), mID) {
-						na.DefaultModel = na.DefaultModelForProvider(pID)
-						if na.DefaultModel == "" {
-							na.DefaultProvider = ""
-						}
-					}
 					return nil
 				}); err != nil {
 					a.Toast("Save failed: " + err.Error())

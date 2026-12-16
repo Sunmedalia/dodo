@@ -890,8 +890,8 @@ func (a *App) openCommandPalette() {
 		{Label: "Switch Model", Detail: "Switch active configured LLM model (saved to config.json)", Badge: "/model", Action: func() {
 			a.openModelPickerModal()
 		}},
-		{Label: "Add LLM Provider…", Detail: "Choose Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom preset", Action: a.openNewProviderConfigPane},
-		{Label: "Add LLM Model…", Detail: "Bind a model to a configured provider (preset, live /models, or custom ID)", Action: func() {
+		{Label: "Add LLM Provider…", Detail: "Set protocol, endpoint and credentials", Action: a.openNewProviderConfigPane},
+		{Label: "Add LLM Model…", Detail: "Bind a model to a configured provider (live /models, or custom ID)", Action: func() {
 			a.openAddModelConfigPane("")
 		}},
 		{Label: "Set Reasoning Effort…", Detail: "Configure off / low / medium / high / max reasoning budget", Badge: "/effort", Action: a.openEffortPickerModal},
@@ -1687,6 +1687,10 @@ func (a *App) openModelDropdown(anchor core.Rect) {
 }
 
 func (a *App) openModelPicker(anchor *core.Rect) {
+	if len(a.cfg.NativeAgent.Providers) == 0 {
+		a.openNewProviderConfigPane()
+		return
+	}
 	ag := a.activeAgent()
 	choices, selected, activePID := a.buildModelChoices(ag)
 	items := make([]ModalItem, 0, len(choices)+3)
@@ -1706,29 +1710,27 @@ func (a *App) openModelPicker(anchor *core.Rect) {
 		}
 		items = append(items, ModalItem{
 			Label:  "+ Add Model…",
-			Detail: "Add from preset suggestions, live /models API, or custom ID",
+			Detail: "Fetch /models or enter an ID",
 			Badge:  "Add",
 			Action: func() {
 				if len(enabledProviders) == 1 {
 					a.openAddModelConfigPane(enabledProviders[0])
 					return
 				}
-				a.openAddModelProviderPicker(nil, targetPID, func(pid string) {
-					a.openAddModelConfigPane(pid)
-				})
+				a.openAddModelProviderPicker(targetPID)
 			},
 		})
 	}
 	items = append(items,
 		ModalItem{
 			Label:  "+ Add Provider…",
-			Detail: "Choose Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom",
+			Detail: "Set protocol, endpoint and credentials",
 			Badge:  "New",
 			Action: a.openNewProviderConfigPane,
 		},
 		ModalItem{
 			Label:  "Manage Models & Providers…",
-			Detail: "Open Settings → Models",
+			Detail: "Open Settings → Providers",
 			Badge:  "Settings",
 			Action: a.openModelsConfigPane,
 		},
@@ -1794,7 +1796,7 @@ func (a *App) openAPIKeyModal() {
 	}
 	items = append(items, ModalItem{
 		Label:  "+ Add Provider…",
-		Detail: "Configure Anthropic, OpenAI, Gemini, DeepSeek, Ollama, or Custom",
+		Detail: "Set protocol, endpoint and credentials",
 		Badge:  "New",
 		Action: a.openNewProviderConfigPane,
 	})

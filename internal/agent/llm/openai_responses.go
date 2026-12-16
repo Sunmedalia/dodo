@@ -15,7 +15,7 @@ type OpenAIResponsesProvider struct {
 }
 
 func NewOpenAIResponsesProvider(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (*OpenAIResponsesProvider, error) {
-	base, err := newBaseHTTPClient(id, cfg, apiKey, proxyURL, defaultOpenAIBaseURL)
+	base, err := newBaseHTTPClient(id, cfg, apiKey, proxyURL)
 	if err != nil {
 		return nil, err
 	}

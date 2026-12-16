@@ -133,8 +133,14 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		na.DefaultModel = opts.Model
 	}
 	provID, provCfg, model := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
+	if opts.ProviderID != "" && opts.ProviderID != provID {
+		return 1, fmt.Errorf("provider %q has no enabled model", opts.ProviderID)
+	}
+	if opts.Model != "" && !strings.EqualFold(opts.Model, model) {
+		return 1, fmt.Errorf("model %q is not configured or is disabled for provider %q", opts.Model, provID)
+	}
 	if provID == "" || model == "" {
-		return 1, errors.New("no LLM provider/model configured; configure nativeAgent.providers and nativeAgent.models in config.json or via Settings → Providers")
+		return 1, errors.New("no LLM provider/model configured; configure nativeAgent.providers.<id>.models in config.json or via Settings → Providers")
 	}
 	apiKey, _ := config.ResolveProviderAPIKey(provID, provCfg, cfg.AgentSecrets)
 	provider, err := newAgentCLIProvider(provID, config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets), apiKey, "")

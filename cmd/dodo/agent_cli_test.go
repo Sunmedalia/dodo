@@ -106,7 +106,7 @@ func TestRunNativeAgentCLIWorkspaceMCPRequiresTrustOrOptIn(t *testing.T) {
 	baseCfg.FilePath = filepath.Join(cfgDir, "config.json")
 	baseCfg.NativeAgent = config.DefaultNativeAgentConfig()
 	baseCfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"anthropic": {Preset: "anthropic", Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
+		"anthropic": {Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
 	}
 	baseCfg.NativeAgent.Models = []config.ModelConfig{
 		{ID: "claude-sonnet-4-6", Provider: "anthropic"},
@@ -184,7 +184,7 @@ func TestNativeCLIStreamRetryRespectsOutputMode(t *testing.T) {
 	cfg := config.Default()
 	cfg.FilePath = filepath.Join(home, "config.json")
 	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"anthropic": {Preset: "anthropic", Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
+		"anthropic": {Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
 	}
 	cfg.NativeAgent.Models = []config.ModelConfig{
 		{ID: "claude-sonnet-4-6", Provider: "anthropic"},

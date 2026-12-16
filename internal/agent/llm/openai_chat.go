@@ -12,14 +12,12 @@ import (
 	"dodo/internal/config"
 )
 
-const defaultOpenAIBaseURL = "https://api.openai.com/v1"
-
 type OpenAIChatProvider struct {
 	*baseHTTPClient
 }
 
 func NewOpenAIChatProvider(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (*OpenAIChatProvider, error) {
-	base, err := newBaseHTTPClient(id, cfg, apiKey, proxyURL, defaultOpenAIBaseURL)
+	base, err := newBaseHTTPClient(id, cfg, apiKey, proxyURL)
 	if err != nil {
 		return nil, err
 	}

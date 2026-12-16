@@ -62,7 +62,7 @@ func TestRunNativeAgentCLITimeoutExitsIncomplete(t *testing.T) {
 	cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
 	cfg.NativeAgent = config.DefaultNativeAgentConfig()
 	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"anthropic": {Preset: "anthropic", Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
+		"anthropic": {Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
 	}
 	cfg.NativeAgent.Models = []config.ModelConfig{
 		{ID: "claude-sonnet-4-6", Provider: "anthropic"},
