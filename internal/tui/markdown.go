@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -154,7 +155,6 @@ func (a *App) markdownRenderer(agentOutput bool) *markdownRenderer {
 		p.Success, p.Warning = p.FG, p.FG
 		st.Accent, st.Info, st.Success = st.Base, st.Base, st.Muted
 		st.QuoteBar = st.Muted
-		st.InlineCode = st.CodeBlock
 		st.DiffAdd, st.DiffDel = st.CodeBlock, st.CodeBlock
 	}
 	return m
@@ -1246,14 +1246,14 @@ func (a *markdownRenderer) parseInlineMarkdownRuns(line string, base tcell.Style
 		return nil
 	}
 	if !strings.ContainsAny(line, "`*_~[!<\\") {
-		return []styledRun{{text: line, style: base}}
+		return a.plainRuns(line, base)
 	}
 
 	var runs []styledRun
 	var plain strings.Builder
 	flushPlain := func() {
 		if plain.Len() > 0 {
-			runs = append(runs, styledRun{text: plain.String(), style: base})
+			runs = append(runs, a.plainRuns(plain.String(), base)...)
 			plain.Reset()
 		}
 	}
@@ -1381,8 +1381,8 @@ func (a *markdownRenderer) parseInlineMarkdownRuns(line string, base tcell.Style
 					case 1:
 						childSt = childSt.Italic(true)
 					}
-					// Reserve the accent for short, explicitly emphasized terms.
-					if a.agentOutput && dLen >= 2 && !base.HasBold() && displayWidth(line[i+dLen:end]) <= 20 {
+					// Bold terms are the keywords of agent prose.
+					if a.agentOutput && dLen >= 2 && !base.HasBold() {
 						childSt = childSt.Foreground(a.App.palette.Accent)
 					}
 					runs = append(runs, a.parseInlineMarkdownRuns(line[i+dLen:end], childSt)...)
@@ -1582,4 +1582,107 @@ func extractLastCodeBlock(md string) (lang, code string, ok bool) {
 	}
 	last := blocks[len(blocks)-1]
 	return last.lang, last.code, true
+}
+
+// plainRuns highlights bare file paths in agent prose so they stand out like
+// inline code spans. Other text keeps the base style.
+func (a *markdownRenderer) plainRuns(text string, base tcell.Style) []styledRun {
+	if !a.agentOutput || a.App.palette.NoColor {
+		return []styledRun{{text: text, style: base}}
+	}
+	spans := findPathSpans(text)
+	if len(spans) == 0 {
+		return []styledRun{{text: text, style: base}}
+	}
+	pathSt := base.Foreground(a.App.palette.InlineCodeFG)
+	var runs []styledRun
+	pos := 0
+	for _, sp := range spans {
+		if sp[0] > pos {
+			runs = append(runs, styledRun{text: text[pos:sp[0]], style: base})
+		}
+		runs = append(runs, styledRun{text: text[sp[0]:sp[1]], style: pathSt})
+		pos = sp[1]
+	}
+	if pos < len(text) {
+		runs = append(runs, styledRun{text: text[pos:], style: base})
+	}
+	return runs
+}
+
+var pathCandidateRe = regexp.MustCompile(`(?:~|\.{1,2})?/?(?:[A-Za-z0-9_@.+-]+/)*[A-Za-z0-9_@.+-]+/?(?::\d+(?::\d+)?)?`)
+
+var knownPathExts = map[string]bool{
+	"go": true, "mod": true, "sum": true, "py": true, "js": true, "mjs": true, "cjs": true,
+	"ts": true, "tsx": true, "jsx": true, "rs": true, "java": true, "kt": true, "c": true,
+	"h": true, "cc": true, "cpp": true, "hpp": true, "cs": true, "rb": true, "php": true,
+	"swift": true, "md": true, "json": true, "yaml": true, "yml": true, "toml": true,
+	"ini": true, "sh": true, "zsh": true, "bash": true, "txt": true, "html": true,
+	"css": true, "scss": true, "sql": true, "lock": true, "xml": true, "proto": true,
+	"vue": true, "svelte": true, "lua": true, "env": true, "log": true, "conf": true,
+}
+
+// findPathSpans returns byte ranges of path-like tokens: anything with a
+// directory separator, or a file name with a well-known extension.
+func findPathSpans(text string) [][2]int {
+	if !strings.ContainsAny(text, "/.") {
+		return nil
+	}
+	var out [][2]int
+	for _, m := range pathCandidateRe.FindAllStringIndex(text, -1) {
+		s, e := m[0], m[1]
+		if s > 0 {
+			prev := text[s-1]
+			// Skip tokens glued to other words or URLs (scheme://host).
+			if prev == ':' || prev == '/' || prev == '\\' || isASCIIWordByte(prev) {
+				continue
+			}
+		}
+		tok := text[s:e]
+		// Sentence punctuation is not part of the path.
+		for len(tok) > 0 && strings.ContainsRune(".,-+", rune(tok[len(tok)-1])) {
+			tok = tok[:len(tok)-1]
+		}
+		if e < len(text) && (text[e] == ':' && strings.HasPrefix(text[e:], "://")) {
+			continue
+		}
+		if isPathLike(tok) {
+			out = append(out, [2]int{s, s + len(tok)})
+		}
+	}
+	return out
+}
+
+func isPathLike(tok string) bool {
+	core := tok
+	if i := strings.IndexByte(core, ':'); i >= 0 {
+		core = core[:i]
+	}
+	if len(core) < 2 {
+		return false
+	}
+	if strings.HasPrefix(core, "/") || strings.HasPrefix(core, "./") || strings.HasPrefix(core, "../") || strings.HasPrefix(core, "~/") {
+		return len(strings.Trim(core, "/.~")) > 0
+	}
+	base := strings.TrimSuffix(core, "/")
+	if i := strings.LastIndexByte(base, '/'); i >= 0 {
+		dirs := base[:i]
+		if strings.Count(base, "/") >= 2 || strings.HasSuffix(core, "/") {
+			return dirs != ""
+		}
+		base = base[i+1:]
+		// A single slash (and/or, TCP/IP) needs a file extension to count.
+		if dirs == "" {
+			return false
+		}
+	}
+	dot := strings.LastIndexByte(base, '.')
+	if dot <= 0 || dot == len(base)-1 {
+		return false
+	}
+	return knownPathExts[strings.ToLower(base[dot+1:])]
+}
+
+func isASCIIWordByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }

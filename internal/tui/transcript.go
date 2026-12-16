@@ -800,9 +800,15 @@ func (a *App) renderToolHeaderLine(prefix, title, dur string, w int, st tcell.St
 	avail := max(1, w-displayWidth(prefix)-displayWidth(statText)-displayWidth(dur))
 	fitted := fitLabelASCII(baseTitle, avail, a.ascii)
 
-	runs := []styledRun{
-		{text: prefix, style: st},
-		{text: fitted, style: a.styles.Base},
+	runs := []styledRun{{text: prefix, style: st}}
+	// Keep the tool name neutral and highlight its target (path, pattern).
+	if verb, target, ok := strings.Cut(fitted, " "); ok && target != "" && !a.palette.NoColor {
+		runs = append(runs,
+			styledRun{text: verb + " ", style: a.styles.Base},
+			styledRun{text: target, style: a.styles.Base.Foreground(a.palette.InlineCodeFG)},
+		)
+	} else {
+		runs = append(runs, styledRun{text: fitted, style: a.styles.Base})
 	}
 	if addedStat != "" {
 		runs = append(runs,
