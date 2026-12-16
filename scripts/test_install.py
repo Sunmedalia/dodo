@@ -194,7 +194,7 @@ class InstallScriptTests(unittest.TestCase):
                 legacy_dir.mkdir(parents=True)
                 (legacy_dir / "SKILL.md").write_text("old\n", encoding="utf-8")
 
-            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
+            with _MockGitHubServer("0.1.2", self.go_os, self.go_arch) as srv:
                 res = self._run_install(home, srv.base_url)
                 self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
@@ -202,7 +202,7 @@ class InstallScriptTests(unittest.TestCase):
                 self.assertTrue(bin_path.is_file())
                 self.assertTrue(os.access(bin_path, os.X_OK))
                 ver = subprocess.check_output([str(bin_path), "--version"], text=True).strip()
-                self.assertEqual(ver, "dodo 0.1.1 (release)")
+                self.assertEqual(ver, "dodo 0.1.2 (release)")
 
                 zshrc = (home / ".zshrc").read_text(encoding="utf-8")
                 self.assertIn('export PATH="$HOME/.local/bin:$PATH"', zshrc)
@@ -221,7 +221,7 @@ class InstallScriptTests(unittest.TestCase):
                     self.assertEqual((backups[0] / legacy / "SKILL.md").read_text(), "old\n")
 
                 # Re-running must be idempotent and not duplicate PATH export.
-                res2 = self._run_install(home, srv.base_url, args=("--version", "0.1.1"))
+                res2 = self._run_install(home, srv.base_url, args=("--version", "0.1.2"))
                 self.assertEqual(res2.returncode, 0, msg=res2.stdout + res2.stderr)
                 zshrc2 = (home / ".zshrc").read_text(encoding="utf-8")
                 self.assertEqual(zshrc2.count('export PATH="$HOME/.local/bin:$PATH"'), 1)
@@ -255,7 +255,7 @@ class InstallScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             target = home / "custom"
-            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
+            with _MockGitHubServer("0.1.2", self.go_os, self.go_arch) as srv:
                 for args in (("--skip-skills", "--skills-dir", str(target)),
                              ("--no-skills", f"--skills-dir={target}")):
                     res = self._run_install(home, srv.base_url, args=args)
@@ -265,8 +265,8 @@ class InstallScriptTests(unittest.TestCase):
 
     def test_interactive_eof_aborts_before_download(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
-                res = self._run_install(Path(tmp), srv.base_url, args=("-i", "--version", "0.1.1"),
+            with _MockGitHubServer("0.1.2", self.go_os, self.go_arch) as srv:
+                res = self._run_install(Path(tmp), srv.base_url, args=("-i", "--version", "0.1.2"),
                                         stdin_text="n\n")
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn("interactive input ended", res.stderr)
@@ -275,7 +275,7 @@ class InstallScriptTests(unittest.TestCase):
     def test_checksum_mismatch_aborts(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch, corrupt_checksum=True) as srv:
+            with _MockGitHubServer("0.1.2", self.go_os, self.go_arch, corrupt_checksum=True) as srv:
                 res = self._run_install(home, srv.base_url)
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn("SHA-256 mismatch", res.stderr)
@@ -285,7 +285,7 @@ class InstallScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             custom_bin = home / "custom-bin"
-            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
+            with _MockGitHubServer("0.1.2", self.go_os, self.go_arch) as srv:
                 res = self._run_install(
                     home,
                     srv.base_url,
@@ -295,7 +295,7 @@ class InstallScriptTests(unittest.TestCase):
                 self.assertTrue((custom_bin / "dodo").is_file())
                 self.assertFalse((home / ".zshrc").exists())
                 self.assertFalse((home / ".agents" / "skills").exists())
-                self.assertNotIn("/Sunmedalia/dodo/archive/refs/tags/v0.1.1.tar.gz", srv.requested_paths)
+                self.assertNotIn("/Sunmedalia/dodo/archive/refs/tags/v0.1.2.tar.gz", srv.requested_paths)
 
                 # Fish shell PATH configuration + custom skills dir with space
                 skills_space = home / "my skills"
@@ -314,7 +314,7 @@ class InstallScriptTests(unittest.TestCase):
     def test_interactive_prompts_decline_both(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
+            with _MockGitHubServer("0.1.2", self.go_os, self.go_arch) as srv:
                 res = self._run_install(
                     home,
                     srv.base_url,
@@ -324,10 +324,10 @@ class InstallScriptTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
                 self.assertTrue((home / ".local" / "bin" / "dodo").is_file())
                 self.assertIn("Modify shell profile", res.stdout)
-                self.assertIn("Install Dodo Agent Skills from v0.1.1", res.stdout)
+                self.assertIn("Install Dodo Agent Skills from v0.1.2", res.stdout)
                 self.assertFalse((home / ".zshrc").exists())
                 self.assertFalse((home / ".agents" / "skills").exists())
-                self.assertNotIn("/Sunmedalia/dodo/archive/refs/tags/v0.1.1.tar.gz", srv.requested_paths)
+                self.assertNotIn("/Sunmedalia/dodo/archive/refs/tags/v0.1.2.tar.gz", srv.requested_paths)
 
     def test_help_and_unset_home_handling(self):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "NO_COLOR": "1"}
@@ -354,7 +354,7 @@ class InstallScriptTests(unittest.TestCase):
     def test_interactive_prompts_partial_explicit_and_yes(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
+            with _MockGitHubServer("0.1.2", self.go_os, self.go_arch) as srv:
                 # Explicit --no-modify-path skips PATH prompt and only asks about skills.
                 res = self._run_install(
                     home,
@@ -364,7 +364,7 @@ class InstallScriptTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
                 self.assertNotIn("Modify shell profile", res.stdout)
-                self.assertIn("Install Dodo Agent Skills from v0.1.1", res.stdout)
+                self.assertIn("Install Dodo Agent Skills from v0.1.2", res.stdout)
                 self.assertFalse((home / ".zshrc").exists())
                 self.assertTrue((home / ".agents" / "skills" / "dodo" / "SKILL.md").is_file())
 
@@ -377,13 +377,13 @@ class InstallScriptTests(unittest.TestCase):
                 )
                 self.assertEqual(res_yes.returncode, 0, msg=res_yes.stdout + res_yes.stderr)
                 self.assertNotIn("Modify shell profile", res_yes.stdout)
-                self.assertNotIn("Install Dodo Agent Skills from v0.1.1", res_yes.stdout)
+                self.assertNotIn("Install Dodo Agent Skills from v0.1.2", res_yes.stdout)
                 self.assertTrue((home / ".zshrc").is_file())
 
     def test_env_var_toggles_and_cli_override(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            with _MockGitHubServer("0.1.1", self.go_os, self.go_arch) as srv:
+            with _MockGitHubServer("0.1.2", self.go_os, self.go_arch) as srv:
                 res = self._run_install(
                     home,
                     srv.base_url,

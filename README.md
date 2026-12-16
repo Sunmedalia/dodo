@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | s
 - **配置 PATH**。若安装目录已在 `PATH` 中，脚本会跳过询问和写入。否则可选择更新当前 Shell（`zsh` / `bash` / `fish` / `sh`）的配置文件。
 - **安装 Agent Skills**。脚本从**所选版本**的源码包中安装到 `~/.agents/skills`。检测到 `~/.claude` 目录或 `claude` 命令时，也会安装到 `~/.claude/skills`。选择跳过后不会下载源码包。
 
-v0.1.1 提供四个独立 Skill。安装包含[统一入口](#agent-skills)的版本时，脚本会将旧的 `dodo-mux`、`dodo-hooks`、`dodo-inbox` 和 `dodo-orchestration` Skill 移到目标目录下的 `.dodo-backup.*` 备份目录。同名 Skill 内容有变化时也会先备份再替换。
+从 v0.1.1 升级到 v0.1.2 并安装[统一 Skill](#agent-skills) 时，脚本会将旧的 `dodo-mux`、`dodo-hooks`、`dodo-inbox` 和 `dodo-orchestration` Skill 移到目标目录下的 `.dodo-backup.*` 备份目录。同名 Skill 内容有变化时也会先备份再替换。
 
 常用可选参数与环境变量：
 
@@ -54,7 +54,7 @@ v0.1.1 提供四个独立 Skill。安装包含[统一入口](#agent-skills)的�
 curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- -y
 
 # 指定版本或安装目录
-curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.1 --bin-dir "$HOME/bin"
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.2 --bin-dir "$HOME/bin"
 
 # 跳过 Skill 安装并保留 Shell 配置（亦可用 --install-skills / --modify-path 显式开启）
 curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --skip-skills --no-modify-path
@@ -149,7 +149,7 @@ make build
 - **思考链与推理强度**：`/effort [off|low|medium|high|max]` 设置推理强度；`/thinking [stream_collapse|expanded|collapsed|hidden]` 设置展示方式；`Ctrl+O` 一键展开或折叠最近的思考块。
 - **引用文件**：输入 `@main.go:L10-L30` 或 `@"my file.go":L12`。每条消息最多 8 个引用、每个最多 300 行、正文总预算 32 KiB，并受路径与敏感文件策略约束。
 - **模式**：`Tab` 循环切换 `auto` / `plan` / `ask` / `bypass`。`auto` 模式只对高危命令弹出审批，其余低风险命令直接执行；`bypass` 模式在工作区内自动放行读写与命令，同时支持经人工单次审核确认的跨工作区文件读写与命令执行。
-- **模型与配置**：`/model` 切换模型并保留会话（支持动态拉取列表或输入自定义模型 ID）；`/config` 打开设置中心，偏好变更会热同步到运行中的会话。
+- **模型与配置**。输入 `/config` 打开设置，选择 **Providers → Add Provider**，填写名称、API 协议、Base URL 和密钥。保存后可手动输入模型 ID，或按 `f` 获取远程列表，勾选后选择 **Save Selected**。使用 `/model` 切换模型并保留会话。
 - **验证提醒**：编辑文件后若未检测到后续的测试、构建或静态检查，工作台会提醒模型一次。
 
 ## 常用命令
@@ -169,7 +169,7 @@ dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 
 ## Agent Skills
 
-当前分支将四个协作 Skill 合并为一个 [`dodo` Skill](.agents/skills/dodo/)。Agent 先读取 `SKILL.md`，再按任务打开 `references/` 中的文档。安装内容取决于[所选发布版本](#快速开始)。
+从 v0.1.2 起，Dodo 将四个协作 Skill 合并为一个 [`dodo` Skill](.agents/skills/dodo/)。Agent 先读取 `SKILL.md`，再按任务打开 `references/` 中的文档。安装内容取决于[所选发布版本](#快速开始)。
 
 | 模块文档 | 用途 |
 |---|---|
@@ -226,7 +226,7 @@ dodo mux attach                                    # 重新附着到交互式 TU
 
 - 完整示例见 [`config.example.json`](config.example.json)。
 - API 密钥保存在配置文件旁、权限为 `0600` 的 `config.json.agent-secrets.json` 中，也可在应用内通过 `/apikey` 设置。
-- 旧版本配置中多余的字段会在加载时静默兼容。
+- v0.1.2 将模型保存在 `nativeAgent.providers.<id>.models` 下。旧配置可直接读取，下次保存内置 Agent 设置时会自动迁移。详见[模型与 API Key](docs/usage.md#模型与-api-key)。
 
 ## 开发
 
