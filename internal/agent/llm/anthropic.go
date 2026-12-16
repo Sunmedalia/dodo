@@ -63,11 +63,15 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		"stream":     true,
 	}
 
+	// Tiered TTL: keep static prefix (tools + system) at extended 1h TTL when
+	// enabled, while rolling message-tail breakpoints use 5m TTL (1.25x vs 2.0x
+	// write cost). Anthropic supports non-increasing TTLs along tools->system->messages.
 	cacheTTL := resolveAnthropicCacheTTL(req.CacheTTL, cfg.PromptCacheTTL)
+	msgTTL := "5m"
 	if sys := encodeAnthropicSystemWithTTL(req.SystemSections, cacheTTL); len(sys) > 0 {
 		payload["system"] = sys
 	}
-	payload["messages"] = encodeAnthropicMessagesWithTTL(req.Messages, cacheTTL)
+	payload["messages"] = encodeAnthropicMessagesWithTTL(req.Messages, msgTTL)
 	if len(req.Tools) > 0 {
 		payload["tools"] = encodeAnthropicToolsWithTTL(req.Tools, cacheTTL)
 	}
@@ -193,11 +197,16 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 			return nil
 		}
 		switch base.Type {
+		case "ping":
+			// Keepalive ping carries no model progress; do not reset semantic idle timeout.
+			return nil
 		case "error":
+			touchStreamProgress(resp.Body)
 			if base.Error != nil {
 				return classifyProviderError(p.id, 0, base.Error.Type, base.Error.Message, 0, p.secrets()...)
 			}
 		case "message_start":
+			touchStreamProgress(resp.Body)
 			var ms struct {
 				Message struct {
 					Usage struct {
@@ -224,7 +233,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 					if cw <= 0 {
 						cw = u.CacheCreation.Ephemeral5mInputTokens + u.CacheCreation.Ephemeral1hInputTokens
 					}
-				} else if cw > 0 && cacheTTL == "1h" {
+				} else if cw > 0 && cacheTTL == "1h" && u.CacheReadInputTokens == 0 {
 					usage.CacheWrite1hTokens += cw
 				} else if cw > 0 {
 					usage.CacheWrite5mTokens += cw
@@ -232,6 +241,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 				usage.CacheWriteTokens += cw
 			}
 		case "content_block_start":
+			touchStreamProgress(resp.Body)
 			var cbs struct {
 				Index        int `json:"index"`
 				ContentBlock struct {
@@ -278,6 +288,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 				}
 			}
 		case "content_block_delta":
+			touchStreamProgress(resp.Body)
 			var cbd struct {
 				Index int `json:"index"`
 				Delta struct {
@@ -326,11 +337,13 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 				}
 			}
 		case "content_block_stop":
+			touchStreamProgress(resp.Body)
 			if ab := blocks[base.Index]; ab != nil {
 				finishBlock(ab)
 				delete(blocks, base.Index)
 			}
 		case "message_stop":
+			touchStreamProgress(resp.Body)
 			sawMessageStop = true
 			// Flush blocks the server never closed (in index order) rather
 			// than silently dropping a tool_use.
@@ -344,6 +357,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 				delete(blocks, i)
 			}
 		case "message_delta":
+			touchStreamProgress(resp.Body)
 			var md struct {
 				Delta struct {
 					StopReason string `json:"stop_reason"`
@@ -405,7 +419,7 @@ func resolveAnthropicCacheTTL(reqTTL, cfgTTL string) string {
 	if ttl == "" {
 		ttl = strings.ToLower(strings.TrimSpace(cfgTTL))
 	}
-	if ttl == "1h" {
+	if ttl == "1h" || ttl == "24h" {
 		return "1h"
 	}
 	return "5m"

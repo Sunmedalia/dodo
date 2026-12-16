@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -81,37 +82,70 @@ type managedMCPServer struct {
 	status               MCPServerStatus
 }
 
+const mcpAutoEagerThreshold = 6
+
 // MCPManager manages the lifecycle, dynamic tool registration, resources, and prompts
 // of all configured global and trusted-workspace MCP servers for one session.
 type MCPManager struct {
-	mu              sync.Mutex
-	notifyMu        sync.Mutex // serializes onChange notifications so newer snapshots are never overtaken
-	genSeq          uint64
-	appliedRev      uint64
-	closed          bool
-	deferredLoading bool
-	registry        *Registry
-	secretEnvNames  []string
-	toolResolver    *toolpath.Resolver
-	httpTransport   http.RoundTripper
-	onChange        func([]MCPServerStatus)
-	servers         map[string]*managedMCPServer
+	mu             sync.Mutex
+	notifyMu       sync.Mutex // serializes onChange notifications so newer snapshots are never overtaken
+	genSeq         uint64
+	appliedRev     uint64
+	closed         bool
+	deferredMode   string // ""/"never" | "auto" | "always"
+	prefixLocked   bool   // true once the first LLM turn starts; "auto" defers later arrivals for KV stability
+	registry       *Registry
+	secretEnvNames []string
+	toolResolver   *toolpath.Resolver
+	httpTransport  http.RoundTripper
+	onChange       func([]MCPServerStatus)
+	servers        map[string]*managedMCPServer
 }
 
-// SetDeferredLoading controls whether dynamically discovered MCP tools and
-// mcp_read_resource are registered as deferred (discovered & activated via
-// mcp_tool_search) instead of eagerly injected into StableSpecs.
-// Switching from deferred (true) to eager (false) immediately promotes any
-// already-connected deferred MCP tools into StableSpecs.
-func (m *MCPManager) SetDeferredLoading(enabled bool) {
+// LockToolPrefix signals that the primary prompt tool prefix is active so
+// "auto" deferred loading keeps late-arriving MCP tools deferred instead of
+// mutating req.Tools mid-session and invalidating provider KV caches.
+func (m *MCPManager) LockToolPrefix() {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
-	m.deferredLoading = enabled
+	m.prefixLocked = true
+	m.mu.Unlock()
+}
+
+// SetDeferredLoading controls whether dynamically discovered MCP tools and
+// mcp_read_resource are registered as deferred ("always") vs eager ("never").
+// Switching from deferred to eager immediately promotes any already-connected
+// deferred MCP tools into StableSpecs.
+func (m *MCPManager) SetDeferredLoading(enabled bool) {
+	if enabled {
+		m.SetDeferredLoadingMode("always")
+	} else {
+		m.SetDeferredLoadingMode("never")
+	}
+}
+
+// SetDeferredLoadingMode configures MCP deferred loading policy:
+//   - "never":  always register MCP tools eagerly into StableSpecs
+//   - "always": always register MCP tools deferred until mcp_tool_search activates them
+//   - "auto":   register small toolsets (<= 6 total tools) eagerly before Turn 1
+//     and defer larger toolsets or async arrivals after LockToolPrefix()
+func (m *MCPManager) SetDeferredLoadingMode(mode string) {
+	if m == nil {
+		return
+	}
+	norm := strings.ToLower(strings.TrimSpace(mode))
+	switch norm {
+	case "auto", "always", "never":
+	default:
+		norm = "never"
+	}
+	m.mu.Lock()
+	m.deferredMode = norm
 	reg := m.registry
 	var candidates []string
-	if !enabled && reg != nil {
+	if norm == "never" && reg != nil {
 		seen := make(map[string]struct{})
 		addCandidate := func(name string) {
 			if _, dup := seen[name]; dup {
@@ -144,6 +178,29 @@ func (m *MCPManager) SetDeferredLoading(enabled bool) {
 	sort.Strings(toPromote)
 	for _, name := range toPromote {
 		reg.ActivateDeferred(name)
+	}
+}
+
+func (m *MCPManager) shouldDeferToolsLocked(serverID string, incomingCount int) bool {
+	switch m.deferredMode {
+	case "always":
+		return true
+	case "auto":
+		if m.prefixLocked {
+			return true
+		}
+		total := incomingCount
+		for id, srv := range m.servers {
+			if id == serverID {
+				continue
+			}
+			if srv.client != nil && srv.status.State == MCPStateConnected {
+				total += len(srv.status.Tools)
+			}
+		}
+		return total > mcpAutoEagerThreshold
+	default: // "" or "never"
+		return false
 	}
 }
 
@@ -451,8 +508,10 @@ func (m *MCPManager) ReconcileWithRevision(ctx context.Context, rev uint64, targ
 			notes = append(notes, fmt.Sprintf("MCP %s: saved credentials belong to a different source or target and were withheld; re-bind in Agent Config → MCP", entry.ID))
 		}
 
-		// Keep healthy unchanged connections intact.
-		if existing != nil && existing.fingerprint == fp && existing.client != nil && existing.status.State == MCPStateConnected {
+		// Keep healthy or in-flight unchanged connections intact (avoid killing an
+		// active handshake when a concurrent Reconcile arrives with identical config).
+		if existing != nil && existing.fingerprint == fp &&
+			((existing.client != nil && existing.status.State == MCPStateConnected) || existing.status.State == MCPStateConnecting) {
 			existing.entry = entry
 			existing.secretRebindRequired = rebindRequired
 			existing.status.Source = entry.Source
@@ -737,6 +796,9 @@ func (m *MCPManager) connectServer(ctx context.Context, id string, expectedGen u
 		go old.Close()
 	}
 	cur.client = client
+	client.SetOnDisconnect(func(derr error) {
+		m.handleClientDisconnect(id, expectedGen, client, derr)
+	})
 	cur.status = MCPServerStatus{
 		ID:                   id,
 		Source:               entry.Source,
@@ -754,10 +816,17 @@ func (m *MCPManager) connectServer(ctx context.Context, id string, expectedGen u
 		ConnectedAt:          time.Now(),
 	}
 	m.unregisterServerToolsLocked(id)
+	deferTools := m.shouldDeferToolsLocked(id, len(toolDescs))
 	if m.registry != nil {
 		for _, d := range toolDescs {
-			adapter := MCPToolAdapter{Client: client, Desc: d}
-			if m.deferredLoading {
+			adapter := MCPToolAdapter{
+				Client: client,
+				Desc:   d,
+				Reconnect: func(rctx context.Context, serverID string) (*MCPClient, error) {
+					return m.reconnectClient(rctx, serverID)
+				},
+			}
+			if deferTools {
 				m.registry.RegisterDeferred(adapter)
 			} else {
 				m.registry.Register(adapter)
@@ -791,6 +860,42 @@ func (m *MCPManager) unregisterServerToolsLocked(serverID string) {
 	})
 }
 
+func (m *MCPManager) handleClientDisconnect(id string, expectedGen uint64, client *MCPClient, derr error) {
+	m.mu.Lock()
+	cur := m.servers[id]
+	if m.closed || cur == nil || cur.attemptGen != expectedGen || cur.client != client {
+		m.mu.Unlock()
+		return
+	}
+	cur.client = nil
+	cur.status.State = MCPStateError
+	if derr != nil {
+		cur.status.LastError = fmt.Sprintf("disconnected unexpectedly: %v", derr)
+	} else {
+		cur.status.LastError = "disconnected unexpectedly"
+	}
+	if tail := client.RecentStderr(); tail != "" {
+		cur.status.StderrTail = tail
+	}
+	m.unregisterServerToolsLocked(id)
+	m.syncResourceToolLocked()
+	m.mu.Unlock()
+	_ = client.Close()
+	m.notifyChanged()
+}
+
+func (m *MCPManager) reconnectClient(ctx context.Context, serverID string) (*MCPClient, error) {
+	if _, err := m.ReconnectOne(ctx, serverID); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if srv := m.servers[serverID]; srv != nil && srv.client != nil && srv.status.State == MCPStateConnected {
+		return srv.client, nil
+	}
+	return nil, ErrMCPNotConnected
+}
+
 func (m *MCPManager) syncResourceToolLocked() {
 	if m.registry == nil {
 		return
@@ -803,7 +908,12 @@ func (m *MCPManager) syncResourceToolLocked() {
 		}
 	}
 	if hasResources {
-		if m.deferredLoading {
+		// The resource adapter is shared by all servers. A refresh after
+		// prefix lock must not demote an adapter already visible to the model.
+		if _, ok := m.registry.Get("mcp_read_resource"); ok {
+			return
+		}
+		if m.shouldDeferToolsLocked("", 0) {
 			m.registry.RegisterDeferred(MCPReadResourceTool{})
 		} else {
 			m.registry.Register(MCPReadResourceTool{})
@@ -813,9 +923,17 @@ func (m *MCPManager) syncResourceToolLocked() {
 	}
 }
 
-// SearchAndActivateTools queries all managed MCP servers, activates matching
-// deferred tools in the Registry, and returns a concise schema report.
+// SearchAndActivateTools queries managed MCP servers; non-empty queries search
+// and activate matching tools while empty queries browse connected servers,
+// tool summaries, and resource URIs without activating schemas.
 func (m *MCPManager) SearchAndActivateTools(query, serverFilter string, limit int) string {
+	return m.SearchTools(query, serverFilter, limit, nil)
+}
+
+// SearchTools queries managed MCP servers with explicit browse vs activate control.
+// When activate is nil, non-empty queries activate matching tools and empty queries
+// browse without mutating the active req.Tools prefix.
+func (m *MCPManager) SearchTools(query, serverFilter string, limit int, activate *bool) string {
 	if m == nil {
 		return "No MCP servers are configured."
 	}
@@ -830,7 +948,14 @@ func (m *MCPManager) SearchAndActivateTools(query, serverFilter string, limit in
 		return "No MCP servers are configured for this session."
 	}
 
+	query = strings.TrimSpace(query)
+	shouldActivate := query != ""
+	if activate != nil {
+		shouldActivate = *activate
+	}
+
 	var statusParts []string
+	var visibleResources []MCPResourceDescriptor
 	hasResources := false
 	for _, st := range snaps {
 		if serverFilter != "" && !strings.EqualFold(st.ID, serverFilter) {
@@ -840,6 +965,7 @@ func (m *MCPManager) SearchAndActivateTools(query, serverFilter string, limit in
 			statusParts = append(statusParts, fmt.Sprintf("%s (connected: %d tools, %d resources)", st.ID, len(st.Tools), len(st.Resources)))
 			if st.Capabilities.Resources || len(st.Resources) > 0 {
 				hasResources = true
+				visibleResources = append(visibleResources, st.Resources...)
 			}
 		} else {
 			statusParts = append(statusParts, fmt.Sprintf("%s (%s)", st.ID, st.State))
@@ -867,14 +993,14 @@ func (m *MCPManager) SearchAndActivateTools(query, serverFilter string, limit in
 		}
 		hayName := strings.ToLower(name + " " + server)
 		hayDesc := strings.ToLower(desc)
-		haySchema := strings.ToLower(string(schema))
+		haySchema := extractSchemaSearchTerms(schema)
 		score := 0
 		for _, tok := range tokens {
 			if strings.Contains(hayName, tok) {
 				score += 10
 			} else if strings.Contains(hayDesc, tok) {
 				score += 5
-			} else if strings.Contains(haySchema, tok) {
+			} else if haySchema != "" && strings.Contains(haySchema, tok) {
 				score += 2
 			}
 		}
@@ -905,7 +1031,22 @@ func (m *MCPManager) SearchAndActivateTools(query, serverFilter string, limit in
 	}
 	if hasResources {
 		resTool := MCPReadResourceTool{}
-		if sc := scoreText(resTool.Name(), "mcp resource", resTool.Description(), resTool.Schema()); sc > 0 {
+		resHay := resTool.Description()
+		includeResourceURIsInScore := len(matches) == 0 || strings.Contains(query, "://")
+		if !includeResourceURIsInScore {
+			for _, tok := range tokens {
+				if tok == "resource" || tok == "resources" || tok == "uri" {
+					includeResourceURIsInScore = true
+					break
+				}
+			}
+		}
+		if includeResourceURIsInScore {
+			for _, r := range visibleResources {
+				resHay += " " + r.URI + " " + r.Name + " " + r.Description
+			}
+		}
+		if sc := scoreText(resTool.Name(), "mcp resource", resHay, resTool.Schema()); sc > 0 {
 			matches = append(matches, matchItem{
 				toolName:   resTool.Name(),
 				serverID:   "mcp",
@@ -927,9 +1068,9 @@ func (m *MCPManager) SearchAndActivateTools(query, serverFilter string, limit in
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "MCP Servers: %s\n", strings.Join(statusParts, "; "))
-	if len(matches) == 0 {
+	if len(matches) == 0 && (shouldActivate || len(visibleResources) == 0) {
 		if query != "" {
-			fmt.Fprintf(&sb, "No connected MCP tools matched %q. Call mcp_tool_search with an empty query to list available tools.", query)
+			fmt.Fprintf(&sb, "No connected MCP tools matched %q. Call mcp_tool_search with an empty query to browse available tools and resources.", query)
 		} else {
 			sb.WriteString("No connected MCP tools are currently available.")
 		}
@@ -939,8 +1080,35 @@ func (m *MCPManager) SearchAndActivateTools(query, serverFilter string, limit in
 	if len(matches) > limit {
 		matches = matches[:limit]
 	}
+
+	// Browse-only mode: concise index + resource URIs without activating schemas
+	// (keeps req.Tools lean and preserves provider KV prompt caches).
+	if !shouldActivate {
+		if len(matches) > 0 {
+			fmt.Fprintf(&sb, "Available MCP tools (%d of %d shown; call mcp_tool_search(query=...) to activate):\n", len(matches), totalMatches)
+			for _, it := range matches {
+				modeTag := "mutating"
+				if it.readOnly {
+					modeTag = "read-only"
+				}
+				desc := singleLineMCPDesc(it.desc, 120)
+				if desc != "" {
+					fmt.Fprintf(&sb, "- %s [%s] — %s\n", it.toolName, modeTag, desc)
+				} else {
+					fmt.Fprintf(&sb, "- %s [%s]\n", it.toolName, modeTag)
+				}
+			}
+		}
+		appendMCPResourceListing(&sb, visibleResources, nil)
+		return strings.TrimRight(sb.String(), "\n")
+	}
+
 	fmt.Fprintf(&sb, "Activated %d of %d matching MCP tool(s):\n", len(matches), totalMatches)
+	matchedResourceTool := false
 	for _, it := range matches {
+		if it.isResource {
+			matchedResourceTool = true
+		}
 		if m.registry != nil {
 			m.registry.ActivateDeferred(it.toolName)
 		}
@@ -959,7 +1127,92 @@ func (m *MCPManager) SearchAndActivateTools(query, serverFilter string, limit in
 			fmt.Fprintf(&sb, "\n  Schema: %s", strings.TrimSpace(string(it.schema)))
 		}
 	}
-	return sb.String()
+	if matchedResourceTool && len(visibleResources) > 0 {
+		sb.WriteByte('\n')
+		appendMCPResourceListing(&sb, visibleResources, tokens)
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func appendMCPResourceListing(sb *strings.Builder, resources []MCPResourceDescriptor, filterTokens []string) {
+	if len(resources) == 0 {
+		return
+	}
+	var shown []MCPResourceDescriptor
+	if len(filterTokens) > 0 {
+		for _, r := range resources {
+			hay := strings.ToLower(r.ServerID + " " + r.URI + " " + r.Name + " " + r.Description)
+			for _, tok := range filterTokens {
+				if tok == "resource" || tok == "resources" || tok == "uri" || strings.Contains(hay, tok) {
+					shown = append(shown, r)
+					break
+				}
+			}
+		}
+	}
+	if len(shown) == 0 {
+		shown = resources
+	}
+	const maxResourcesShown = 25
+	total := len(shown)
+	if len(shown) > maxResourcesShown {
+		shown = shown[:maxResourcesShown]
+	}
+	fmt.Fprintf(sb, "\nAvailable MCP Resources (%d of %d; use mcp_read_resource with server and uri):\n", len(shown), total)
+	for _, r := range shown {
+		fmt.Fprintf(sb, "- server=%s uri=%s", r.ServerID, r.URI)
+		if r.Name != "" {
+			fmt.Fprintf(sb, " (%s", r.Name)
+			if r.MimeType != "" {
+				fmt.Fprintf(sb, ", %s", r.MimeType)
+			}
+			sb.WriteByte(')')
+		} else if r.MimeType != "" {
+			fmt.Fprintf(sb, " (%s)", r.MimeType)
+		}
+		if desc := singleLineMCPDesc(r.Description, 100); desc != "" {
+			fmt.Fprintf(sb, " — %s", desc)
+		}
+		sb.WriteByte('\n')
+	}
+}
+
+func singleLineMCPDesc(s string, maxBytes int) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	line = strings.Join(strings.Fields(line), " ")
+	if maxBytes > 0 && len(line) > maxBytes {
+		return validUTF8Prefix(line, maxBytes) + "…"
+	}
+	return line
+}
+
+// extractSchemaSearchTerms collects only parameter property names and property
+// descriptions from a JSON Schema so search queries never falsely match JSON
+// Schema meta-keywords like "type", "string", "object", "properties", "required".
+func extractSchemaSearchTerms(schema json.RawMessage) string {
+	if len(bytes.TrimSpace(schema)) == 0 {
+		return ""
+	}
+	var doc struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+			Title       string `json:"title"`
+		} `json:"properties"`
+	}
+	if json.Unmarshal(schema, &doc) != nil || len(doc.Properties) == 0 {
+		return ""
+	}
+	var parts []string
+	for k, prop := range doc.Properties {
+		parts = append(parts, k)
+		if prop.Title != "" {
+			parts = append(parts, prop.Title)
+		}
+		if prop.Description != "" {
+			parts = append(parts, prop.Description)
+		}
+	}
+	return strings.ToLower(strings.Join(parts, " "))
 }
 
 // Snapshot returns a sorted copy of every managed MCP server status.

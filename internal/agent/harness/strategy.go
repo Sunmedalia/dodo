@@ -57,10 +57,37 @@ const maxCachedSymbolFiles = 2048
 
 // symbolLRUCache retains parsed file declarations/identifiers across turns
 // without wiping entries that fell outside a single turn's candidate window.
+// scanCursor rotates through uncached files across turns so repositories with
+// >256 files are progressively indexed instead of permanently missing files
+// past alphabetical index 256.
 type symbolLRUCache struct {
-	mu      sync.Mutex
-	clock   uint64
-	entries map[string]symbolFile
+	mu         sync.Mutex
+	clock      uint64
+	scanCursor int
+	entries    map[string]symbolFile
+}
+
+func (c *symbolLRUCache) has(rel string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return false
+	}
+	_, ok := c.entries[rel]
+	return ok
+}
+
+func (c *symbolLRUCache) takeScanCursor(total, advance int) int {
+	if total <= 0 {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	start := c.scanCursor % total
+	if advance > 0 {
+		c.scanCursor = (start + advance) % total
+	}
+	return start
 }
 
 func (c *symbolLRUCache) get(rel string) (symbolFile, bool) {
@@ -125,17 +152,77 @@ func (c *symbolLRUCache) putBatch(updates map[string]symbolFile, liveFiles map[s
 
 var identifier = regexp.MustCompile(`[[:alpha:]_][[:alnum:]_]{2,}`)
 
+// relatedStopWords filters high-frequency English prose words and generic
+// programming keywords so relatedFiles does not award false-positive symbol
+// matches or create noisy cross-file reference edges.
+var relatedStopWords = map[string]bool{
+	"the": true, "and": true, "for": true, "with": true, "this": true, "that": true,
+	"from": true, "have": true, "been": true, "will": true, "into": true, "only": true,
+	"just": true, "make": true, "more": true, "some": true, "what": true, "when": true,
+	"where": true, "which": true, "there": true, "their": true, "about": true, "would": true,
+	"could": true, "should": true, "please": true, "help": true, "check": true, "look": true,
+	"show": true, "tell": true, "need": true, "want": true, "change": true, "update": true,
+	"new": true, "get": true, "set": true, "err": true, "ctx": true, "len": true, "nil": true,
+	"var": true, "func": true, "return": true, "string": true, "int": true, "bool": true,
+	"error": true, "true": true, "false": true, "run": true, "add": true, "fix": true,
+	"use": true, "all": true, "not": true, "can": true, "are": true, "was": true, "but": true,
+	"you": true, "your": true, "code": true, "file": true, "files": true, "test": true,
+	"tests": true, "type": true, "struct": true, "interface": true, "package": true,
+	"import": true, "const": true, "case": true, "switch": true, "break": true,
+	"continue": true, "defer": true, "range": true, "select": true, "chan": true,
+	"map": true, "byte": true, "bytes": true, "any": true, "void": true, "null": true,
+	"none": true, "self": true, "class": true, "def": true, "let": true, "export": true,
+	"default": true, "async": true, "await": true, "try": true, "catch": true, "else": true,
+	"then": true, "also": true, "explain": true, "review": true, "debug": true,
+	"refactor": true, "implement": true, "explore": true, "bug": true, "issue": true,
+	"commit": true, "push": true, "yes": true, "okay": true, "sure": true, "thanks": true,
+}
+
+func extractRelatedTerms(prompt string) map[string]int {
+	terms := map[string]int{}
+	for _, raw := range identifier.FindAllString(prompt, 120) {
+		lower := strings.ToLower(raw)
+		if relatedStopWords[lower] {
+			continue
+		}
+		weight := 1
+		// CamelCase, snake_case, or longer domain tokens are strong code locators.
+		hasUpperAfterFirst := false
+		for i := 1; i < len(raw); i++ {
+			if raw[i] >= 'A' && raw[i] <= 'Z' {
+				hasUpperAfterFirst = true
+				break
+			}
+		}
+		if hasUpperAfterFirst || strings.Contains(raw, "_") || len(raw) >= 7 {
+			weight = 2
+		}
+		if weight > terms[lower] {
+			terms[lower] = weight
+		}
+	}
+	return terms
+}
+
+func shouldRunRelatedFiles(prompt string, focus []string) bool {
+	return len(focus) > 0 || len(extractRelatedTerms(prompt)) > 0
+}
+
 // relatedFiles ranks a bounded local working set. The session's static
 // repository map remains stable across turns for prefix caching.
 func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []string) string {
+	return s.relatedFilesWithFiles(ctx, prompt, focus, nil)
+}
+
+func (s *Session) relatedFilesWithFiles(ctx context.Context, prompt string, focus []string, files []string) string {
 	if s.host.IsRemote() {
 		return ""
 	}
 	root := s.host.WorkspaceRoot()
 	ws := s.host.Backend()
-	terms := map[string]bool{}
-	for _, word := range identifier.FindAllString(prompt, 80) {
-		terms[strings.ToLower(word)] = true
+	terms := extractRelatedTerms(prompt)
+	if len(terms) == 0 && len(focus) == 0 {
+		return ""
 	}
 	paths := map[string]bool{}
 	for _, f := range focus {
@@ -155,9 +242,12 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 	if len(terms) == 0 && len(paths) == 0 {
 		return ""
 	}
-	files, err := ws.ListFiles(ctx, root)
-	if err != nil {
-		return ""
+	var err error
+	if files == nil {
+		files, err = ws.ListFiles(ctx, root)
+		if err != nil {
+			return ""
+		}
 	}
 	type candidate struct {
 		rel, abs string
@@ -182,12 +272,22 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 			}
 		}
 		base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
-		if terms[strings.ToLower(base)] {
-			score += 35
+		if w := terms[strings.ToLower(base)]; w > 0 {
+			score += 35 * w
+		}
+		// Match path directory segments so files in subdirectories matching a
+		// domain term are prioritized before scanning.
+		if dir := filepath.ToSlash(filepath.Dir(rel)); dir != "." {
+			for _, seg := range strings.Split(dir, "/") {
+				if w := terms[strings.ToLower(seg)]; w > 0 {
+					score += 18 * w
+					break
+				}
+			}
 		}
 		for _, name := range s.symbols.namesFor(rel) {
-			if terms[strings.ToLower(name)] {
-				score += 20
+			if w := terms[strings.ToLower(name)]; w > 0 {
+				score += 20 * w
 				break
 			}
 		}
@@ -200,7 +300,42 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 		return candidates[i].rel < candidates[j].rel
 	}
 	sort.Slice(candidates, rank)
-	candidates = candidates[:min(256, len(candidates))]
+	const maxScanPerTurn = 256
+	if len(candidates) > maxScanPerTurn {
+		// Keep all pre-scored hits first, then rotate through uncached zero-score
+		// files using scanCursor so repos with >256 files get full symbol coverage
+		// across turns rather than repeatedly scanning alphabetical [0..255].
+		scoredEnd := 0
+		for scoredEnd < len(candidates) && candidates[scoredEnd].score > 0 {
+			scoredEnd++
+		}
+		if scoredEnd >= maxScanPerTurn {
+			candidates = candidates[:maxScanPerTurn]
+		} else {
+			selected := make([]candidate, 0, maxScanPerTurn)
+			selected = append(selected, candidates[:scoredEnd]...)
+			zeros := candidates[scoredEnd:]
+			rem := maxScanPerTurn - len(selected)
+			start := s.symbols.takeScanCursor(len(zeros), rem)
+			var uncached, cached []candidate
+			for off := 0; off < len(zeros); off++ {
+				c := zeros[(start+off)%len(zeros)]
+				if !s.symbols.has(c.rel) {
+					uncached = append(uncached, c)
+					if len(uncached) >= rem {
+						break
+					}
+				} else if len(cached) < rem {
+					cached = append(cached, c)
+				}
+			}
+			selected = append(selected, uncached...)
+			if need := maxScanPerTurn - len(selected); need > 0 && len(cached) > 0 {
+				selected = append(selected, cached[:min(need, len(cached))]...)
+			}
+			candidates = selected
+		}
+	}
 
 	type scanResult struct {
 		ok    bool
@@ -266,8 +401,8 @@ func (s *Session) relatedFiles(ctx context.Context, prompt string, focus []strin
 		entry := scanned[i].entry
 		updates[c.rel] = entry
 		for _, name := range entry.names {
-			if terms[strings.ToLower(name)] {
-				candidates[i].score += 60
+			if w := terms[strings.ToLower(name)]; w > 0 {
+				candidates[i].score += 60 * w
 				break
 			}
 		}
@@ -341,7 +476,11 @@ func parseSymbolFile(path string, data []byte, sum [32]byte) symbolFile {
 		addName(name)
 	}
 	for _, word := range identifier.FindAllString(string(data), 1500) {
-		entry.refs[strings.ToLower(word)] = true
+		lower := strings.ToLower(word)
+		if relatedStopWords[lower] {
+			continue
+		}
+		entry.refs[lower] = true
 	}
 	for _, name := range entry.names {
 		delete(entry.refs, strings.ToLower(name))

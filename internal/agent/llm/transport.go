@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,14 +23,15 @@ import (
 )
 
 const (
-	maxSSELineBytes  = 4 * 1024 * 1024 // 4 MiB per SSE data line
-	maxErrorBodySize = 64 * 1024
-	maxHTTPRetries   = 3
+	maxSSELineBytes          = 4 * 1024 * 1024 // 4 MiB per SSE data line / event
+	maxErrorBodySize         = 64 * 1024
+	maxHTTPRetries           = 3
+	defaultStreamIdleTimeout = 90 * time.Second
 )
 
-// streamIdleTimeout aborts a response body that delivers no bytes for this
+// streamIdleTimeout aborts a response body that delivers no progress for this
 // long (stalled proxy / half-open TCP). Variable for tests.
-var streamIdleTimeout = 90 * time.Second
+var streamIdleTimeout = defaultStreamIdleTimeout
 
 type baseHTTPClient struct {
 	id              string
@@ -63,8 +66,26 @@ func (b *baseHTTPClient) UpdateConfig(cfg config.LLMProviderConfig) {
 	b.cfg.ContextWindow = cfg.ContextWindow
 	b.cfg.MaxOutputTokens = cfg.MaxOutputTokens
 	b.cfg.PromptCacheTTL = cfg.PromptCacheTTL
+	if cfg.TimeoutSec > 0 {
+		b.cfg.TimeoutSec = cfg.TimeoutSec
+	}
 	b.cfg.Models = append([]config.ModelConfig(nil), cfg.Models...)
 	b.cfgMu.Unlock()
+}
+
+func (b *baseHTTPClient) effectiveStreamIdleTimeout() time.Duration {
+	base := streamIdleTimeout
+	if base <= 0 {
+		return 0
+	}
+	// Preserve smaller test overrides directly so stall tests run quickly.
+	if base < defaultStreamIdleTimeout {
+		return base
+	}
+	if cfgTimeout := time.Duration(b.cfgSnapshot().EffectiveTimeoutSec()) * time.Second; cfgTimeout > base {
+		return cfgTimeout
+	}
+	return base
 }
 
 func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (*baseHTTPClient, error) {
@@ -194,7 +215,7 @@ func (b *baseHTTPClient) doWithRetry(ctx context.Context, buildReq func() (*http
 				return nil, ctx.Err()
 			}
 			lastErr = fmt.Errorf("%s request failed: %s", b.id, redactSecrets(err.Error(), b.secrets()...))
-			if attempt < maxHTTPRetries {
+			if attempt < maxHTTPRetries && isRetryableTransportError(err) {
 				if !sleepContext(ctx, retryDelay(attempt, 0)) {
 					return nil, ctx.Err()
 				}
@@ -203,7 +224,7 @@ func (b *baseHTTPClient) doWithRetry(ctx context.Context, buildReq func() (*http
 			return nil, lastErr
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			resp.Body = newIdleTimeoutBody(resp.Body, b.id, streamIdleTimeout)
+			resp.Body = newIdleTimeoutBody(resp.Body, b.id, b.effectiveStreamIdleTimeout())
 			return resp, nil
 		}
 		rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodySize))
@@ -224,14 +245,57 @@ func (b *baseHTTPClient) doWithRetry(ctx context.Context, buildReq func() (*http
 	return nil, lastErr
 }
 
-// idleTimeoutBody closes the underlying body when no bytes arrive for idle,
+// isRetryableTransportError rejects permanent client/TLS/DNS failures and
+// full ResponseHeaderTimeout expirations (already waited up to TimeoutSec) so
+// we fail fast instead of amplifying 180s waits by 4x.
+func isRetryableTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var (
+		unknownAuth x509.UnknownAuthorityError
+		hostErr     x509.HostnameError
+		certErr     x509.CertificateInvalidError
+		sysRootsErr x509.SystemRootsError
+		dnsErr      *net.DNSError
+	)
+	if errors.As(err, &unknownAuth) || errors.As(err, &hostErr) || errors.As(err, &certErr) || errors.As(err, &sysRootsErr) {
+		return false
+	}
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound && !dnsErr.Temporary() {
+		return false
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "timeout awaiting response headers") {
+		return false
+	}
+	return true
+}
+
+// streamProgressWatcher is optionally implemented by response bodies whose
+// idle timeout can be driven by semantic SSE progress instead of raw bytes
+// (preventing keepalive pings from extending stalled streams indefinitely).
+type streamProgressWatcher interface {
+	EnableSemanticTimeout()
+	Touch()
+}
+
+func touchStreamProgress(r io.Reader) {
+	if w, ok := r.(streamProgressWatcher); ok {
+		w.Touch()
+	}
+}
+
+// idleTimeoutBody closes the underlying body when no progress arrives for idle,
 // turning a silent stall into a clear, retryable ErrStreamTruncated error.
 type idleTimeoutBody struct {
 	rc       io.ReadCloser
 	provider string
 	idle     time.Duration
+	mu       sync.Mutex
 	timer    *time.Timer
+	semantic atomic.Bool
 	fired    atomic.Bool
+	closed   atomic.Bool
 }
 
 func newIdleTimeoutBody(rc io.ReadCloser, provider string, idle time.Duration) io.ReadCloser {
@@ -240,25 +304,52 @@ func newIdleTimeoutBody(rc io.ReadCloser, provider string, idle time.Duration) i
 	}
 	b := &idleTimeoutBody{rc: rc, provider: provider, idle: idle}
 	b.timer = time.AfterFunc(idle, func() {
+		if b.closed.Load() {
+			return
+		}
 		b.fired.Store(true)
 		_ = rc.Close()
 	})
 	return b
 }
 
+func (b *idleTimeoutBody) EnableSemanticTimeout() {
+	b.semantic.Store(true)
+}
+
+func (b *idleTimeoutBody) Touch() {
+	if b.closed.Load() || b.fired.Load() {
+		return
+	}
+	b.mu.Lock()
+	if !b.closed.Load() && b.timer != nil {
+		b.timer.Reset(b.idle)
+	}
+	b.mu.Unlock()
+}
+
 func (b *idleTimeoutBody) Read(p []byte) (int, error) {
 	n, err := b.rc.Read(p)
 	if b.fired.Load() {
+		// Preserve valid trailing bytes that raced with timer expiry at clean EOF.
+		if n > 0 && (err == nil || errors.Is(err, io.EOF)) {
+			return n, err
+		}
 		return n, newTruncatedError(b.provider, fmt.Sprintf("no data received for %s; stream aborted", b.idle))
 	}
-	if n > 0 {
-		b.timer.Reset(b.idle)
+	if n > 0 && !b.semantic.Load() {
+		b.Touch()
 	}
 	return n, err
 }
 
 func (b *idleTimeoutBody) Close() error {
-	b.timer.Stop()
+	b.closed.Store(true)
+	b.mu.Lock()
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+	b.mu.Unlock()
 	return b.rc.Close()
 }
 
@@ -267,17 +358,18 @@ func retryDelay(attempt int, retryAfter time.Duration) time.Duration {
 		if retryAfter > 60*time.Second {
 			return 60 * time.Second
 		}
-		// Add up to 10% positive jitter to avoid synchronized retry storms.
+		// Add up to 10% uncorrelated positive jitter to avoid synchronized retry storms.
 		jitterMax := max(int64(1), int64(retryAfter/10))
-		jitter := time.Duration(time.Now().UnixNano() % jitterMax)
+		jitter := time.Duration(rand.Int64N(jitterMax))
 		return min(60*time.Second, retryAfter+jitter)
 	}
 	base := time.Duration(1<<uint(attempt)) * 500 * time.Millisecond
 	if base > 8*time.Second {
 		base = 8 * time.Second
 	}
-	// Add lightweight deterministic/time-based jitter in [75%, 100%] to spread bursts.
-	jitter := time.Duration(time.Now().UnixNano() % int64(max(1, int(base/4))))
+	// Uncorrelated jitter in [75%, 100%] spreads concurrent subagent/retry bursts.
+	jitterSpan := max(int64(1), int64(base/4))
+	jitter := time.Duration(rand.Int64N(jitterSpan))
 	return base - jitter
 }
 
@@ -306,23 +398,46 @@ func parseRetryAfter(hdr http.Header) time.Duration {
 			}
 		}
 	}
-	for _, key := range []string{"x-ratelimit-reset-requests", "x-ratelimit-reset"} {
+	// Inspect both request and token rate-limit reset headers (including RFC3339
+	// timestamps used by Anthropic) and take the longest required wait so TPM
+	// limits are not masked by short RPM reset intervals.
+	var maxWait time.Duration
+	for _, key := range []string{
+		"x-ratelimit-reset-requests",
+		"x-ratelimit-reset-tokens",
+		"x-ratelimit-reset",
+		"anthropic-ratelimit-requests-reset",
+		"anthropic-ratelimit-tokens-reset",
+	} {
 		v := strings.TrimSpace(hdr.Get(key))
 		if v == "" {
 			continue
 		}
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		if d := parseResetWait(v); d > maxWait {
+			maxWait = d
+		}
+	}
+	return maxWait
+}
+
+func parseResetWait(v string) time.Duration {
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+		if d := time.Until(t); d > 0 {
 			return d
 		}
-		if secs, err := strconv.ParseFloat(v, 64); err == nil && secs > 0 {
-			if secs > 1_000_000_000 { // Unix timestamp
-				if d := time.Until(time.Unix(int64(secs), 0)); d > 0 {
-					return d
-				}
-			} else {
-				return time.Duration(secs * float64(time.Second))
+		return 0
+	}
+	if secs, err := strconv.ParseFloat(v, 64); err == nil && secs > 0 {
+		if secs > 1_000_000_000 { // Unix timestamp
+			if d := time.Until(time.Unix(int64(secs), 0)); d > 0 {
+				return d
 			}
+			return 0
 		}
+		return time.Duration(secs * float64(time.Second))
 	}
 	return 0
 }
@@ -349,10 +464,14 @@ type sseEvent struct {
 // scanSSE parses a Server-Sent Events stream with an explicit line-size limit
 // (up to maxSSELineBytes) and delivers each complete event to handle.
 func scanSSE(ctx context.Context, r io.Reader, handle func(sseEvent) error) error {
+	if w, ok := r.(streamProgressWatcher); ok {
+		w.EnableSemanticTimeout()
+	}
 	br := bufio.NewReaderSize(r, 64*1024)
 	var (
 		eventName string
 		dataLines []string
+		dataBytes int
 	)
 	flush := func() error {
 		if len(dataLines) == 0 && eventName == "" {
@@ -364,6 +483,7 @@ func scanSSE(ctx context.Context, r io.Reader, handle func(sseEvent) error) erro
 		}
 		eventName = ""
 		dataLines = dataLines[:0]
+		dataBytes = 0
 		if ev.Data == "" && ev.Event == "" {
 			return nil
 		}
@@ -380,7 +500,7 @@ func scanSSE(ctx context.Context, r io.Reader, handle func(sseEvent) error) erro
 				return ctx.Err()
 			}
 			var apiErr *APIError
-			if errors.As(err, &apiErr) || errors.Is(err, ErrStreamTruncated) {
+			if errors.As(err, &apiErr) || errors.Is(err, ErrStreamTruncated) || errors.Is(err, ErrStreamLineTooLarge) {
 				return err
 			}
 			// Wrap mid-stream network resets / unexpected EOF as retryable ErrStreamTruncated.
@@ -397,7 +517,7 @@ func scanSSE(ctx context.Context, r io.Reader, handle func(sseEvent) error) erro
 			continue
 		}
 		if strings.HasPrefix(trimmed, ":") {
-			// SSE comment / keepalive
+			// SSE comment / keepalive — intentionally does NOT reset semantic idle timeout.
 		} else if strings.HasPrefix(trimmed, "event:") {
 			eventName = strings.TrimSpace(trimmed[len("event:"):])
 		} else if strings.HasPrefix(trimmed, "data:") {
@@ -405,6 +525,14 @@ func scanSSE(ctx context.Context, r io.Reader, handle func(sseEvent) error) erro
 			if strings.HasPrefix(payload, " ") {
 				payload = payload[1:]
 			}
+			nextBytes := dataBytes + len(payload)
+			if len(dataLines) > 0 {
+				nextBytes++
+			}
+			if nextBytes > maxSSELineBytes {
+				return fmt.Errorf("%w: sse event data exceeds %d byte limit", ErrStreamLineTooLarge, maxSSELineBytes)
+			}
+			dataBytes = nextBytes
 			dataLines = append(dataLines, payload)
 		}
 		if errors.Is(err, io.EOF) {
@@ -419,7 +547,7 @@ func readBoundedLine(br *bufio.Reader, limit int) (string, error) {
 		frag, isPrefix, err := br.ReadLine()
 		if len(frag) > 0 {
 			if buf.Len()+len(frag) > limit {
-				return "", fmt.Errorf("sse line exceeds %d byte limit", limit)
+				return "", fmt.Errorf("%w: sse line exceeds %d byte limit", ErrStreamLineTooLarge, limit)
 			}
 			buf.Write(frag)
 		}

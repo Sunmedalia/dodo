@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"dodo/internal/config"
 )
@@ -177,5 +178,26 @@ func TestDisableCompatDirsAndCreateTemplate(t *testing.T) {
 	})
 	if sk, ok := cat2.Find("my-new-skill"); !ok || sk.Description != "Run integration checks" {
 		t.Fatalf("rediscovered created skill failed: %+v (ok=%v)", sk, ok)
+	}
+}
+
+func TestSkillUTF8SafeTruncation(t *testing.T) {
+	cjkLine := strings.Repeat("中文技能描述截断测试", 25)
+	if sum := firstSummaryLine(cjkLine); !utf8.ValidString(sum) || !strings.HasSuffix(sum, "…") {
+		t.Fatalf("firstSummaryLine invalid UTF-8: %q", sum)
+	}
+	ws := t.TempDir()
+	bigBody := "---\nname: cjk-big\ndescription: test\n---\n" + strings.Repeat("中文技能正文内容测试数据", 3000)
+	writeTestSkill(t, filepath.Join(ws, ".dodo", "skills"), "cjk-big", bigBody)
+	loaded, err := LoadBody(context.Background(), nil, Skill{
+		ID:       "cjk-big",
+		DirPath:  filepath.Join(ws, ".dodo", "skills", "cjk-big"),
+		FilePath: filepath.Join(ws, ".dodo", "skills", "cjk-big", "SKILL.md"),
+	})
+	if err != nil {
+		t.Fatalf("LoadBody: %v", err)
+	}
+	if !loaded.Truncated || !utf8.ValidString(loaded.Body) {
+		t.Fatalf("LoadBody produced invalid UTF-8 or missed truncation: truncated=%v valid=%v", loaded.Truncated, utf8.ValidString(loaded.Body))
 	}
 }

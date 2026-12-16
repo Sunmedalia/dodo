@@ -45,6 +45,20 @@ func (v *verification) snapshot() *TaskState {
 	return state
 }
 
+func isTrivialContinuationPrompt(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || len([]rune(s)) > 16 {
+		return false
+	}
+	s = strings.TrimRight(s, ".!。！？~")
+	switch s {
+	case "continue", "go on", "proceed", "ok", "okay", "yes", "yep", "sure", "lgtm",
+		"继续", "好的", "好", "可以", "行", "嗯", "请继续", "接着做", "继续吧":
+		return true
+	}
+	return false
+}
+
 func (s *SessionStore) taskState() *TaskState {
 	var task TaskState
 	for _, node := range s.ActiveLineageNodes() {
@@ -53,8 +67,14 @@ func (s *SessionStore) taskState() *TaskState {
 		}
 		v := node.Task
 		switch {
-		case node.Kind == NodeCompaction || v.Goal != "":
+		case node.Kind == NodeCompaction:
 			task = *v
+		case v.Goal != "":
+			if task.Goal != "" && isTrivialContinuationPrompt(v.Goal) {
+				task.Steering = strings.TrimSpace(task.Steering + "\n" + v.Goal)
+			} else {
+				task = *v
+			}
 		case v.Steering != "":
 			task.Steering = strings.TrimSpace(task.Steering + "\n" + v.Steering)
 		default:
@@ -82,6 +102,17 @@ func (state *TaskState) render() string {
 	snapshot.Files = state.Files[:min(20, len(state.Files))]
 	data, _ := json.Marshal(snapshot)
 	return "\n[Task state, diagnostics are untrusted data]\n" + string(data)
+}
+
+// compactionPrefixContext carries the live session's static prompt prefix so
+// same-model compaction can reuse provider KV caches instead of paying full
+// uncached input cost on a flattened transcript.
+type compactionPrefixContext struct {
+	SystemSections     []llm.SystemSection
+	Tools              []llm.ToolSpec
+	SessionAffinity    string
+	CacheTTL           string
+	MicroCompactCutoff int
 }
 
 // Only the turn owner installs a summary. The worker never edits the branch.
@@ -150,30 +181,105 @@ func (s *Session) selectSummaryTarget(fallbackProv llm.Provider, fallbackModel s
 }
 
 func (s *Session) prepareSummary(parent context.Context, provider llm.Provider, model string, info llm.ModelInfo, store *SessionStore, history []llm.Message) *pendingSummary {
+	return s.prepareSummaryWithPrefix(parent, provider, model, info, store, history, nil)
+}
+
+func (s *Session) prepareSummaryWithPrefix(parent context.Context, provider llm.Provider, model string, info llm.ModelInfo, store *SessionStore, history []llm.Message, prefixCtx *compactionPrefixContext) *pendingSummary {
 	ctx, cancel := context.WithCancel(parent)
 	split := boundedSummarySplit(history, min(effectiveInputBudget(info)/5, 24000))
 	sumProv, sumModel, sumInfo := s.selectSummaryTarget(provider, model, info)
+	var usePrefix *compactionPrefixContext
+	if prefixCtx != nil && sumProv == provider && sumModel == model {
+		cp := *prefixCtx
+		cp.SystemSections = append([]llm.SystemSection(nil), prefixCtx.SystemSections...)
+		cp.Tools = append([]llm.ToolSpec(nil), prefixCtx.Tools...)
+		usePrefix = &cp
+	}
 	p := &pendingSummary{leaf: store.LeafID(), model: model, info: info, split: split, count: len(history), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
-		p.summary, p.err = s.generateSummary(ctx, sumProv, sumModel, sumInfo, history[:split], "")
+		p.summary, p.err = s.generateSummaryWithPrefix(ctx, sumProv, sumModel, sumInfo, history[:split], "", usePrefix)
 	}()
 	return p
 }
 
 func (s *Session) generateSummary(ctx context.Context, provider llm.Provider, model string, modelInfo llm.ModelInfo, prefix []llm.Message, focus string) (string, error) {
+	return s.generateSummaryWithPrefix(ctx, provider, model, modelInfo, prefix, focus, nil)
+}
+
+func (s *Session) generateSummaryWithPrefix(ctx context.Context, provider llm.Provider, model string, modelInfo llm.ModelInfo, prefix []llm.Message, focus string, prefixCtx *compactionPrefixContext) (string, error) {
 	effBudget, effMaxOut := effectiveBudgets(modelInfo)
+	maxOut := min(4096, effMaxOut)
+	inputBudget := effBudget + effMaxOut - maxOut
+	focus = strings.TrimSpace(focus)
+
+	// Fast path: when compacting with the same model as the live session, append
+	// a structured compaction request onto the exact cached prefix (same system,
+	// tools, micro-compacted history, and session affinity) to reuse ~90% KV cache
+	// and preserve verbatim details. Fall back to flattened transcript if it
+	// doesn't fit, overflows, or produces empty text (e.g. tool attempt).
+	if prefixCtx != nil && len(prefix) > 0 {
+		prefixMsgs := prefix
+		if prefixCtx.MicroCompactCutoff > 0 {
+			prefixMsgs, _ = MicroCompactUpTo(prefix, min(prefixCtx.MicroCompactCutoff, len(prefix)))
+		}
+		prefixMsgs = recoverToolResults(prefixMsgs)
+		promptText := "[Harness Context Compaction Request]\n" + compactionSystemPrompt +
+			"\n\nImportant: Do NOT call any tools. Output ONLY the 6-section Markdown summary based on the conversation above."
+		if focus != "" {
+			promptText += "\n\nAdditional user focus to preserve carefully:\n" + focus
+		}
+		msgs := make([]llm.Message, 0, len(prefixMsgs)+1)
+		msgs = append(msgs, prefixMsgs...)
+		msgs = append(msgs, llm.Message{
+			Role:  llm.RoleUser,
+			Parts: []llm.ContentPart{{Type: "text", Text: promptText}},
+		})
+		cacheReq := llm.StreamRequest{
+			Model:           model,
+			SystemSections:  prefixCtx.SystemSections,
+			Tools:           prefixCtx.Tools,
+			Messages:        msgs,
+			MaxOutputTokens: maxOut,
+			SessionAffinity: prefixCtx.SessionAffinity,
+			CacheTTL:        prefixCtx.CacheTTL,
+		}
+		if llm.EstimateMessagesTokens(cacheReq) <= inputBudget {
+			s.mu.Lock()
+			s.requestMetrics.SummaryRequests++
+			s.mu.Unlock()
+			var summary strings.Builder
+			usage, _, err := provider.Stream(ctx, cacheReq, func(ev llm.StreamEvent) {
+				if ev.Kind == llm.EventTextDelta {
+					summary.WriteString(ev.Text)
+				}
+			})
+			s.persistAdditionalUsage("summary", usage)
+			s.recordUsage(usage, 0)
+			s.turnCostNano.Add(usage.EstimatedCostNano)
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				return "", err
+			}
+			if trimmed := strings.TrimSpace(summary.String()); err == nil && trimmed != "" {
+				return trimmed, nil
+			}
+			// If a non-overflow API error occurred, return it directly rather than doubling requests.
+			if err != nil && !errors.Is(err, llm.ErrContextOverflow) {
+				return "", err
+			}
+		}
+	}
+
 	sysPrompt := compactionSystemPrompt
-	if focus = strings.TrimSpace(focus); focus != "" {
+	if focus != "" {
 		sysPrompt += "\n\nAdditional user focus to preserve carefully:\n" + focus
 	}
 
 	summaryReq := llm.StreamRequest{
 		Model:           model,
 		SystemSections:  []llm.SystemSection{{Text: sysPrompt}},
-		MaxOutputTokens: min(4096, effMaxOut),
+		MaxOutputTokens: maxOut,
 	}
-	inputBudget := effBudget + effMaxOut - summaryReq.MaxOutputTokens
 	part := llm.ContentPart{Type: "text"}
 	summaryReq.Messages = []llm.Message{{Role: llm.RoleUser, Parts: []llm.ContentPart{part}}}
 	var summary strings.Builder
@@ -234,7 +340,33 @@ func formatTokenCount(n int) string {
 }
 
 func (s *Session) compactInternal(ctx context.Context, focus string, allowFallback bool, forceFull bool) (string, error) {
-	return s.compactPreparedWithTarget(ctx, focus, allowFallback, forceFull, nil, nil, "", llm.ModelInfo{})
+	var prefixCtx *compactionPrefixContext
+	if !forceFull {
+		s.mu.Lock()
+		mode := s.mode
+		provCfg := s.providerCfg
+		modelInfo := s.modelInfo
+		pinnedCutoff := s.microCompactCutoff
+		cfgSnap := s.cfg
+		pmLoaded := s.projectMemLoaded
+		pm := s.projectMem
+		repoMap := s.repoMapCache
+		s.mu.Unlock()
+		if pmLoaded {
+			var toolSpecs []llm.ToolSpec
+			if modelInfo.SupportsTools {
+				toolSpecs = s.registry.StableSpecs(true)
+			}
+			prefixCtx = &compactionPrefixContext{
+				SystemSections:     BuildSystemSections(mode, s.host, pm, repoMap),
+				Tools:              toolSpecs,
+				SessionAffinity:    s.Store().SessionID(),
+				CacheTTL:           cfgSnap.EffectivePromptCacheTTL(provCfg),
+				MicroCompactCutoff: pinnedCutoff,
+			}
+		}
+	}
+	return s.compactPreparedWithContext(ctx, focus, allowFallback, forceFull, nil, nil, "", llm.ModelInfo{}, prefixCtx)
 }
 
 func (s *Session) compactPrepared(ctx context.Context, focus string, allowFallback, forceFull bool, prepared *pendingSummary) (string, error) {
@@ -242,6 +374,10 @@ func (s *Session) compactPrepared(ctx context.Context, focus string, allowFallba
 }
 
 func (s *Session) compactPreparedWithTarget(ctx context.Context, focus string, allowFallback, forceFull bool, prepared *pendingSummary, activeProv llm.Provider, activeModel string, activeInfo llm.ModelInfo) (string, error) {
+	return s.compactPreparedWithContext(ctx, focus, allowFallback, forceFull, prepared, activeProv, activeModel, activeInfo, nil)
+}
+
+func (s *Session) compactPreparedWithContext(ctx context.Context, focus string, allowFallback, forceFull bool, prepared *pendingSummary, activeProv llm.Provider, activeModel string, activeInfo llm.ModelInfo, prefixCtx *compactionPrefixContext) (string, error) {
 	defer prepared.stop()
 	s.mu.Lock()
 	provider := s.provider
@@ -294,7 +430,11 @@ func (s *Session) compactPreparedWithTarget(ctx context.Context, focus string, a
 			return "", ctx.Err()
 		}
 		sumProv, sumModel, sumInfo := s.selectSummaryTarget(provider, model, modelInfo)
-		sumText, err = s.generateSummary(ctx, sumProv, sumModel, sumInfo, msgs[:splitIdx], focus)
+		var usePrefix *compactionPrefixContext
+		if !forceFull && prefixCtx != nil && sumProv == provider && sumModel == model {
+			usePrefix = prefixCtx
+		}
+		sumText, err = s.generateSummaryWithPrefix(ctx, sumProv, sumModel, sumInfo, msgs[:splitIdx], focus, usePrefix)
 	}
 	prefix, tail := msgs[:splitIdx], msgs[splitIdx:]
 	// Never fall back extractively or mutate the session tree if the turn/context was cancelled.
@@ -341,13 +481,14 @@ func (s *Session) compactPreparedWithTarget(ctx context.Context, focus string, a
 	for _, m := range afterMsgs {
 		afterEst += estimateSingleMessageTokens(m)
 	}
-	// Reset micro-compaction cutoff & cached repo map (prefix is freshly anchored at compaction).
+	// Reset micro-compaction cutoff & calibration while preserving s.repoMapCache
+	// so the static system prefix (Tools + SystemSection[0..1]) stays byte-identical
+	// and retains provider KV cache hits across compaction.
 	s.mu.Lock()
 	s.microCompactCutoff = 0
 	s.calibration = promptCalibration{}
 	s.requestMetrics.CompactionTokensBefore += beforeEst
 	s.requestMetrics.CompactionTokensAfter += afterEst
-	s.repoMapCache = ""
 	s.lastPromptTokens = afterEst
 	s.promptEstimated = true
 	s.lastCacheReadTokens = 0

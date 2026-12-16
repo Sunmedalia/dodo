@@ -154,6 +154,12 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 				}
 				return s.mcpMgr.SearchAndActivateTools(query, server, limit), nil
 			},
+			SearchMCPToolsWithOptions: func(_ context.Context, query, server string, limit int, activate *bool) (string, error) {
+				if s.mcpMgr == nil {
+					return "No MCP servers are configured for this session.", nil
+				}
+				return s.mcpMgr.SearchTools(query, server, limit, activate), nil
+			},
 			InboxHandler: s.inboxHandler,
 		}
 

@@ -329,10 +329,42 @@ func NewSession(opts Options) (*Session, error) {
 	s.mcpMgr = tools.NewMCPManager(reg, agent.ProviderSecretEnvNames(opts.Config), func(statuses []tools.MCPServerStatus) {
 		s.emit(Event{Kind: EventMCPStatusChanged, MCPServers: statuses})
 	})
-	s.mcpMgr.SetDeferredLoading(opts.Config.EffectiveMCPDeferredLoading() != "never")
+	s.mcpMgr.SetDeferredLoadingMode(opts.Config.EffectiveMCPDeferredLoading())
 	s.mcpMgr.SetToolResolver(hostResolver)
+	s.configureOptionalBuiltins(opts)
 	s.restoreFromStore()
 	return s, nil
+}
+
+// configureOptionalBuiltins hides optional built-in tools (load_skill,
+// mcp_tool_search, and standalone Inbox) from req.Tools when unused in this
+// session to avoid upfront schema bloat. They remain callable and are
+// automatically promoted via ActivateDeferred if skills or MCP servers appear.
+func (s *Session) configureOptionalBuiltins(opts Options) {
+	if s.registry == nil {
+		return
+	}
+	s.registry.DeferIfPresent("load_skill")
+	s.registry.DeferIfPresent("mcp_tool_search")
+	if len(opts.Config.MCPServers) > 0 || (opts.WorkspaceMCPTrusted && hasWorkspaceMCPConfigFile(opts.Host)) {
+		s.registry.ActivateDeferred("mcp_tool_search")
+	}
+	if opts.InboxHandler == nil && strings.TrimSpace(os.Getenv("DODO_INBOX_FILE")) == "" {
+		s.registry.DeferIfPresent("Inbox")
+	}
+}
+
+func hasWorkspaceMCPConfigFile(host agent.HostEnv) bool {
+	if host == nil || host.IsRemote() || host.Backend() == nil {
+		return false
+	}
+	root := host.WorkspaceRoot()
+	for _, rel := range []string{".mcp.json", ".dodo/mcp.json", ".dodo/config.jsonc", ".dodo/config.json"} {
+		if _, err := host.Backend().Stat(context.Background(), joinHostPath(root, rel, false)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // restoreFromStore replays persisted usage and last mode when resuming an existing session.
@@ -378,6 +410,14 @@ func (s *Session) restoreFromStore() {
 	}
 	if cutoffID, cutoffOff := s.store.MicroCompactCutoffAnchor(); cutoffID != "" {
 		s.microCompactCutoff = s.store.ResolveMicroCompactCutoffIndex(cutoffID, cutoffOff)
+	}
+	if n := s.store.CorruptLineCount(); n > 0 {
+		s.emit(Event{
+			Kind:       EventSystemNotice,
+			SystemKind: "error",
+			IsError:    true,
+			Text:       fmt.Sprintf("Session log skipped %d corrupted line(s) during reload; earlier history may be incomplete.", n),
+		})
 	}
 }
 
@@ -476,6 +516,9 @@ func (s *Session) ConnectMCPServersWithRevision(ctx context.Context, rev uint64)
 		return nil, false
 	}
 	merged := config.MergeMCPServers(globalMCP, wsMCP)
+	if len(merged) > 0 && s.registry != nil {
+		s.registry.ActivateDeferred("mcp_tool_search")
+	}
 	return s.mcpMgr.ReconcileWithRevision(runCtx, rev, merged, secrets)
 }
 
@@ -554,6 +597,9 @@ func (s *Session) reconcileMCPServersWithRevision(ctx context.Context, rev uint6
 		return s.mcpMgr.ReconcileWithRevision(runCtx, rev, nil, nil)
 	}
 	merged := config.MergeMCPServers(clonedMCP, wsMCP)
+	if len(merged) > 0 && s.registry != nil {
+		s.registry.ActivateDeferred("mcp_tool_search")
+	}
 	return s.mcpMgr.ReconcileWithRevision(runCtx, rev, merged, clonedSecrets)
 }
 
@@ -714,6 +760,9 @@ func (s *Session) ensureSkillsCatalog(ctx context.Context) *skills.Catalog {
 	s.mu.Lock()
 	s.skillsCatalog = cat
 	s.mu.Unlock()
+	if s.registry != nil && cat != nil && len(cat.ModelVisible()) > 0 {
+		s.registry.ActivateDeferred("load_skill")
+	}
 	return cat
 }
 
@@ -860,7 +909,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.PromptCacheTTL = cloned.PromptCacheTTL
 	s.cfg.MCPDeferredLoading = cloned.MCPDeferredLoading
 	mcpMgr := s.mcpMgr
-	mcpDeferred := cloned.EffectiveMCPDeferredLoading() != "never"
+	mcpDeferredMode := cloned.EffectiveMCPDeferredLoading()
 	s.cfg.CompactionProvider = cloned.CompactionProvider
 	s.cfg.CompactionModel = cloned.CompactionModel
 	s.cfg.FallbackModels = cloned.FallbackModels
@@ -893,7 +942,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	estimatedPrompt := s.promptEstimated
 	s.mu.Unlock()
 	if mcpMgr != nil {
-		mcpMgr.SetDeferredLoading(mcpDeferred)
+		mcpMgr.SetDeferredLoadingMode(mcpDeferredMode)
 	}
 	if effortChanged {
 		s.emit(Event{Kind: EventEffortChanged, Effort: normEffort})
@@ -1174,16 +1223,76 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 			return acp.StopReasonCancelled, nil
 		}
 	}
+
+	// Parallelize turn-startup context discovery (project memory/skills +
+	// single shared ListFiles -> concurrent RepoMap & RelatedFiles) so cold
+	// turns avoid redundant directory walks and sequential I/O.
+	cfgSnap := s.runtimeConfigSnapshot()
+	enableRepoMap := cfgSnap.EffectiveEnableRepoMap()
+	needRelated := s.promptVersion != "v1" && !strings.HasPrefix(trimmed, "/") && enableRepoMap && !s.host.IsRemote() && shouldRunRelatedFiles(userPrompt, focusPaths)
+	needRepoMapBuild := enableRepoMap && s.cachedRepoMap() == ""
+
+	var (
+		pm          ProjectMemory
+		sharedFiles []string
+		relatedText string
+		repoMap     string
+	)
+	if enableRepoMap && !needRepoMapBuild {
+		repoMap = s.cachedRepoMap()
+	}
+
+	var prepWG sync.WaitGroup
+	prepWG.Add(1)
+	go func() {
+		defer prepWG.Done()
+		pm = s.ensureProjectMemory(ctx)
+	}()
+	if needRelated || needRepoMapBuild {
+		prepWG.Add(1)
+		go func() {
+			defer prepWG.Done()
+			if ws := s.host.Backend(); ws != nil {
+				if listed, lerr := ws.ListFiles(ctx, s.host.WorkspaceRoot()); lerr == nil {
+					sharedFiles = listed
+				}
+			}
+		}()
+	}
+	prepWG.Wait()
+	if ctx.Err() != nil {
+		return acp.StopReasonCancelled, nil
+	}
+	if needRelated || needRepoMapBuild {
+		var scanWG sync.WaitGroup
+		if needRelated {
+			scanWG.Add(1)
+			go func() {
+				defer scanWG.Done()
+				relatedText = s.relatedFilesWithFiles(ctx, userPrompt, focusPaths, sharedFiles)
+			}()
+		}
+		if needRepoMapBuild {
+			scanWG.Add(1)
+			go func() {
+				defer scanWG.Done()
+				repoMap = s.ensureRepoMapWithFiles(ctx, sharedFiles)
+			}()
+		}
+		scanWG.Wait()
+	}
+	if ctx.Err() != nil {
+		return acp.StopReasonCancelled, nil
+	}
+
 	// Assemble user message (context blocks + prompt text).
 	var userParts []llm.ContentPart
 	if s.promptVersion != "v1" && !strings.HasPrefix(trimmed, "/") {
 		if guide := taskGuide(mode, userPrompt); guide != "" {
 			userParts = append(userParts, llm.ContentPart{Type: "text", Text: guide})
 		}
-		if s.runtimeConfigSnapshot().EffectiveEnableRepoMap() {
-			if matches := s.relatedFiles(ctx, userPrompt, focusPaths); matches != "" {
-				userParts = append(userParts, llm.ContentPart{Type: "text", Text: matches})
-			}
+		if relatedText != "" {
+			userParts = append(userParts, llm.ContentPart{Type: "text", Text: relatedText})
 		}
 	}
 	for _, cb := range extraContext {
@@ -1212,25 +1321,17 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 		return "error", fmt.Errorf("persist user message: %w", err)
 	}
 
-	// Lazily load project memory and session-pinned Tree-sitter Repo Map.
-	// References live in user messages to keep the system prefix cacheable.
-	pm := s.ensureProjectMemory(ctx)
-	cfgSnap := s.runtimeConfigSnapshot()
-	repoMap := ""
-	if cfgSnap.EffectiveEnableRepoMap() {
-		repoMap = s.ensureRepoMap(ctx)
-	}
-
 	doom := &DoomLoopDetector{}
 	var (
-		overflowRetries   int
-		streamRetries     int
-		emptyRetries      int
-		stage2Compactions int
-		compactionNudged  bool
-		llmCalls          int
-		nextAttempt       modelRetry
-		lastCompactedLeaf string
+		overflowRetries        int
+		streamRetries          int
+		emptyRetries           int
+		stage2Compactions      int
+		compactionNudged       bool
+		omitRepoMapForOverflow bool
+		llmCalls               int
+		nextAttempt            modelRetry
+		lastCompactedLeaf      string
 	)
 	stopReason = acp.StopReasonEndTurn
 
@@ -1350,11 +1451,14 @@ turnLoop:
 			}
 		}
 
-		if cfgSnap.EffectiveEnableRepoMap() && repoMap == "" {
+		if cfgSnap.EffectiveEnableRepoMap() && repoMap == "" && !omitRepoMapForOverflow {
 			repoMap = s.ensureRepoMap(ctx)
 		}
 
 		sysSections := BuildSystemSections(mode, s.host, pm, repoMap)
+		if s.mcpMgr != nil {
+			s.mcpMgr.LockToolPrefix()
+		}
 		var toolSpecs []llm.ToolSpec
 		if stepModelInfo.SupportsTools {
 			toolSpecs = s.registry.StableSpecs(true)
@@ -1409,7 +1513,14 @@ turnLoop:
 				// if the user adds more input while that summary is streaming.
 				if !prunedEnough && !summaryTried && store.LeafID() != lastCompactedLeaf {
 					summaryTried = true
-					_, err := s.compactPreparedWithTarget(ctx, "", true, false, background, stepProvider, stepModel, stepModelInfo)
+					prefixCtx := &compactionPrefixContext{
+						SystemSections:     req.SystemSections,
+						Tools:              req.Tools,
+						SessionAffinity:    req.SessionAffinity,
+						CacheTTL:           req.CacheTTL,
+						MicroCompactCutoff: pinnedCutoff,
+					}
+					_, err := s.compactPreparedWithContext(ctx, "", true, false, background, stepProvider, stepModel, stepModelInfo, prefixCtx)
 					background = nil
 					if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 						stopReason = acp.StopReasonCancelled
@@ -1421,10 +1532,7 @@ turnLoop:
 						calibration = promptCalibration{}
 						doom.NoteContextChanged()
 						pinnedCutoff = 0
-						if cfgSnap.EffectiveEnableRepoMap() {
-							repoMap = s.ensureRepoMap(ctx)
-							req.SystemSections = BuildSystemSections(mode, s.host, pm, repoMap)
-						}
+						// Keep SystemSections / repoMap pinned so static prefix KV cache survives compaction.
 						history = store.ActiveMessages()
 						req.Messages = history
 						estimated = llm.EstimateMessagesTokens(req)
@@ -1525,7 +1633,14 @@ turnLoop:
 		outputPublished := false
 		if background == nil && cfgSnap.BackgroundCompaction && autoCompactOn && cfgSnap.MaxCostUSDPerTurn == 0 &&
 			len(history) >= 4 && estimated >= threshold*4/5 && estimated < threshold {
-			background = s.prepareSummary(ctx, stepProvider, stepModel, stepModelInfo, store, history)
+			prefixCtx := &compactionPrefixContext{
+				SystemSections:     req.SystemSections,
+				Tools:              req.Tools,
+				SessionAffinity:    req.SessionAffinity,
+				CacheTTL:           req.CacheTTL,
+				MicroCompactCutoff: pinnedCutoff,
+			}
+			background = s.prepareSummaryWithPrefix(ctx, stepProvider, stepModel, stepModelInfo, store, history, prefixCtx)
 		}
 		if stepModelInfo.ContextWindow > 0 && (stepModelInfo.ContextWindow >= 65536 || len(req.Messages) > 1) {
 			actualEst := calibration.estimate(req, estimated)
@@ -1640,11 +1755,12 @@ turnLoop:
 				background.stop()
 				background = nil
 				leaf := store.LeafID()
-				if _, cerr := s.compactPreparedWithTarget(ctx, "", true, forceFull, nil, stepProvider, stepModel, stepModelInfo); cerr == nil && leaf != store.LeafID() {
+				if _, cerr := s.compactPreparedWithContext(ctx, "", true, forceFull, nil, stepProvider, stepModel, stepModelInfo, nil); cerr == nil && leaf != store.LeafID() {
 					stage2Compactions++
 					lastCompactedLeaf = store.LeafID()
 					doom.NoteContextChanged()
 					repoMap = ""
+					omitRepoMapForOverflow = true
 					nextAttempt = modelOverflowRetry
 					step--
 					continue
@@ -2315,7 +2431,18 @@ func parseContextTokenArg(raw string) (int, error) {
 	return tokens, nil
 }
 
+func (s *Session) cachedRepoMap() string {
+	s.mu.Lock()
+	rm := s.repoMapCache
+	s.mu.Unlock()
+	return rm
+}
+
 func (s *Session) ensureRepoMap(ctx context.Context) string {
+	return s.ensureRepoMapWithFiles(ctx, nil)
+}
+
+func (s *Session) ensureRepoMapWithFiles(ctx context.Context, files []string) string {
 	s.mu.Lock()
 	if s.repoMapCache != "" {
 		rm := s.repoMapCache
@@ -2323,7 +2450,7 @@ func (s *Session) ensureRepoMap(ctx context.Context) string {
 		return rm
 	}
 	s.mu.Unlock()
-	rm, err := BuildRepoMap(ctx, s.host, nil, 2200)
+	rm, err := BuildRepoMapWithFiles(ctx, s.host, nil, files, 2200)
 	if err != nil {
 		return ""
 	}
@@ -2416,7 +2543,7 @@ func mapStopReason(r string) string {
 func summarizeLabel(s string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
 	if len(line) > 64 {
-		return line[:64] + "…"
+		return safeUTF8Prefix(line, 64) + "…"
 	}
 	return line
 }

@@ -131,7 +131,7 @@ func extractSkillSummary(md string) string {
 			continue
 		}
 		if len(t) > 140 {
-			return t[:140] + "…"
+			return safeUTF8Prefix(t, 140) + "…"
 		}
 		return t
 	}
@@ -402,10 +402,7 @@ func BuildCompactionTranscript(msgs []llm.Message, maxBytes int) string {
 				}
 				fmt.Fprintf(&transcript, "[Attached image (%s)]\n", mime)
 			case "tool_use":
-				args := string(p.Input)
-				if len(args) > 400 {
-					args = safeUTF8Prefix(args, 400) + "…"
-				}
+				args := summarizeToolInput(p.Input, 400)
 				fmt.Fprintf(&transcript, "-> call %s(%s)\n", p.ToolName, args)
 			case "tool_result":
 				txt := p.Text
@@ -480,22 +477,14 @@ func BuildExtractiveFallbackSummary(msgs []llm.Message, focus string) string {
 				if p.Type == "tool_use" {
 					entry := p.ToolName
 					if len(p.Input) > 0 {
-						arg := safeUTF8Prefix(string(p.Input), 140)
-						entry += "(" + arg + ")"
-						// Extract rough "file_path":"..." or "path":"..." hits.
-						for _, key := range []string{`"file_path":"`, `"path":"`} {
-							if idx := strings.Index(arg, key); idx >= 0 {
-								rest := arg[idx+len(key):]
-								if end := strings.IndexByte(rest, '"'); end > 0 {
-									fp := rest[:end]
-									if !seenFile[fp] && len(filesMentioned) < 20 {
-										seenFile[fp] = true
-										filesMentioned = append(filesMentioned, fp)
-									}
-									break
-								}
-							}
+						// Parse full JSON before truncating so tools whose large payload fields
+						// (e.g. Write "content" or MultiEdit "edits") precede "file_path" never
+						// lose their file path in extractive summaries.
+						if fp := extractToolFilePath(p.Input); fp != "" && !seenFile[fp] && len(filesMentioned) < 20 {
+							seenFile[fp] = true
+							filesMentioned = append(filesMentioned, fp)
 						}
+						entry += "(" + summarizeToolInput(p.Input, 140) + ")"
 					}
 					recentTools = append(recentTools, entry)
 				}
@@ -558,6 +547,54 @@ func BuildExtractiveFallbackSummary(msgs []llm.Message, focus string) string {
 		sb.WriteString("- Continue from preserved recent messages.\n")
 	}
 	return sb.String()
+}
+
+func extractToolFilePath(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil {
+		return ""
+	}
+	for _, k := range []string{"file_path", "path"} {
+		if v, ok := obj[k].(string); ok {
+			if v = strings.TrimSpace(v); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+// summarizeToolInput preserves high-signal locator keys (file_path, path, command,
+// pattern, query, action, name) ahead of bulky payload fields before truncating.
+func summarizeToolInput(raw json.RawMessage, maxBytes int) string {
+	s := strings.TrimSpace(string(raw))
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) == nil && len(obj) > 0 {
+		var head []string
+		for _, k := range []string{"file_path", "path", "command", "pattern", "query", "action", "name", "server"} {
+			if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
+				head = append(head, fmt.Sprintf("%s=%q", k, safeUTF8Prefix(strings.TrimSpace(v), 120)))
+			}
+		}
+		if len(head) > 0 {
+			prefix := strings.Join(head, ", ")
+			if len(prefix) >= maxBytes {
+				return safeUTF8Prefix(prefix, maxBytes) + "…"
+			}
+			rem := maxBytes - len(prefix) - 4
+			if rem >= 24 {
+				return prefix + " | " + safeUTF8Prefix(s, rem) + "…"
+			}
+			return prefix + " …"
+		}
+	}
+	return safeUTF8Prefix(s, maxBytes) + "…"
 }
 
 func safeUTF8Prefix(s string, maxBytes int) string {

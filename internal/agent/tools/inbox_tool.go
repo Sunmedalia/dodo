@@ -167,79 +167,7 @@ func (InboxTool) Description() string {
 }
 
 func (InboxTool) Schema() json.RawMessage {
-	return json.RawMessage(`{
-  "type": "object",
-  "properties": {
-    "action": {
-      "type": "string",
-      "enum": ["list", "get", "send", "ack", "unack", "delete"],
-      "description": "Operation to perform: list messages, get a single message by ID, send a message, ack (mark read), unack (mark unread), or delete."
-    },
-    "to": {
-      "type": "string",
-      "description": "Recipient harness name or canonical pane ref/UID (e.g. 'claude', 'codex', 'gemini', 'dodo', 'human', 'w1:t1:p2', 'pn_7c1e4a09', or '*' for broadcast). For list, use '*' to include peer-to-peer messages. Sender labels are unverified."
-    },
-    "unread_only": {
-      "type": "boolean",
-      "description": "For action='list', return only messages unread by this agent (excludes broadcasts by default unless include_broadcasts=true)."
-    },
-    "include_broadcasts": {
-      "type": "boolean",
-      "description": "For action='list' with unread_only=true, include broadcast ('*') messages in addition to direct messages."
-    },
-    "include_superseded": {
-      "type": "boolean",
-      "description": "For action='list', include older messages that were replaced via supersedes."
-    },
-    "all_workspaces": {
-      "type": "boolean",
-      "description": "For action='list', include messages across all workspaces."
-    },
-    "since_id": {
-      "type": "string",
-      "description": "For action='list', return only messages posted after this message ID (e.g. 'msg_a7f3c91e4b2d' or legacy integer)."
-    },
-    "message_id": {
-      "type": "string",
-      "description": "For action='get'/'ack'/'unack'/'delete', target message ID (e.g. 'msg_a7f3c91e4b2d' or legacy integer)."
-    },
-    "reply_to": {
-      "type": "string",
-      "description": "For action='send', optional parent message ID being replied to (e.g. 'msg_a7f3c91e4b2d')."
-    },
-    "supersedes": {
-      "type": "string",
-      "description": "For action='send', optional older message ID replaced by this message (collapses the older message from default list/unread views)."
-    },
-    "limit": {
-      "type": "integer",
-      "description": "For action='list', maximum number of recent messages to return (default 20)."
-    },
-    "kind": {
-      "type": "string",
-      "enum": ["message", "hook", "permission", "error", "done", "alert"],
-      "description": "For action='send', optional message kind (default 'message')."
-    },
-    "title": {
-      "type": "string",
-      "description": "For action='send', optional short headline."
-    },
-    "message": {
-      "type": "string",
-      "description": "For action='send', message body to deliver to the shared inbox."
-    },
-    "ids": {
-      "type": "array",
-      "items": { "type": "string" },
-      "description": "For action='ack'/'unack'/'delete', specific message IDs (e.g. ['msg_a7f3c91e4b2d'])."
-    },
-    "up_to_id": {
-      "type": "string",
-      "description": "For action='ack', mark all messages up to and including this message ID as read (e.g. 'msg_a7f3c91e4b2d', omit or '0' for all)."
-    }
-  },
-  "required": ["action"]
-}`)
+	return json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","get","send","ack","unack","delete"],"description":"Inbox operation"},"to":{"type":"string","description":"Recipient harness/pane ref or '*' broadcast (list: '*' includes peer messages)"},"unread_only":{"type":"boolean","description":"list: only unread messages"},"include_broadcasts":{"type":"boolean","description":"list: include '*' with unread_only"},"include_superseded":{"type":"boolean","description":"list: include superseded messages"},"all_workspaces":{"type":"boolean","description":"list: all workspaces"},"since_id":{"type":"string","description":"list: messages after this ID"},"message_id":{"type":"string","description":"get/ack/unack/delete: message ID"},"reply_to":{"type":"string","description":"send: parent message ID"},"supersedes":{"type":"string","description":"send: replaced message ID"},"limit":{"type":"integer","description":"list: max results (default 20)"},"kind":{"type":"string","enum":["message","hook","permission","error","done","alert"],"description":"send: message kind"},"title":{"type":"string","description":"send: short headline"},"message":{"type":"string","description":"send: body text"},"ids":{"type":"array","items":{"type":"string"},"description":"ack/unack/delete: message IDs"},"up_to_id":{"type":"string","description":"ack: mark read up to ID ('0' for all)"}},"required":["action"]}`)
 }
 
 func (InboxTool) Execute(ctx context.Context, ec *ExecContext, rawInput json.RawMessage) ToolOutput {
@@ -270,7 +198,8 @@ func (InboxTool) Execute(ctx context.Context, ec *ExecContext, rawInput json.Raw
 		if err != nil {
 			return ToolOutput{Text: err.Error(), IsError: true, Title: "Inbox " + req.Action}
 		}
-		return ToolOutput{Text: out, Title: "Inbox " + req.Action}
+		shaped, spill := ShapeOutput(out, ec.ScratchDir, "inbox-"+req.Action, 16*1024)
+		return ToolOutput{Text: shaped, SpillPath: spill, Title: "Inbox " + req.Action}
 	}
 
 	// Standalone fallback: read/write $DODO_INBOX_FILE or default workspace JSONL inbox.
@@ -283,14 +212,19 @@ func (InboxTool) Execute(ctx context.Context, ec *ExecContext, rawInput json.Raw
 		return ToolOutput{Text: "open inbox failed: " + err.Error(), IsError: true}
 	}
 	agentName := "dodo"
-	if ec != nil && strings.TrimSpace(ec.AgentName) != "" {
-		agentName = ec.AgentName
+	scratchDir := ""
+	if ec != nil {
+		if strings.TrimSpace(ec.AgentName) != "" {
+			agentName = ec.AgentName
+		}
+		scratchDir = ec.ScratchDir
 	}
 	out, err := ExecuteInboxRequest(st, agentName, 0, "", 0, req)
 	if err != nil {
 		return ToolOutput{Text: err.Error(), IsError: true, Title: "Inbox " + req.Action}
 	}
-	return ToolOutput{Text: out, Title: "Inbox " + req.Action}
+	shaped, spill := ShapeOutput(out, scratchDir, "inbox-"+req.Action, 16*1024)
+	return ToolOutput{Text: shaped, SpillPath: spill, Title: "Inbox " + req.Action}
 }
 
 // ExecuteInboxRequest executes an InboxRequest against st and returns a concise

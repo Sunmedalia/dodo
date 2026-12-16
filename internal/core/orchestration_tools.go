@@ -50,7 +50,24 @@ func (t workerTool) ReadOnly() bool      { return t.read }
 func (t workerTool) Description() string { return t.desc }
 
 func (t workerTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"},"run":{"type":"string"},"agent":{"type":"string","enum":["claude","codex","dodo","gemini"]},"spec":{"type":"string"},"depends":{"type":"array","items":{"type":"string"}},"worktree":{"type":"string"},"status":{"type":"string"},"summary":{"type":"string"},"requestId":{"type":"string"}},"additionalProperties":false}`)
+	switch t.name {
+	case "WorkerStart":
+		return json.RawMessage(`{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex","dodo","gemini"]},"spec":{"type":"string","description":"Task instructions"},"run":{"type":"string","description":"Optional run ID"},"worktree":{"type":"string","description":"new|new-child|current|existing:<ws>"},"requestId":{"type":"string","description":"Idempotency key"}},"required":["agent","spec"],"additionalProperties":false}`)
+	case "WorkerStop":
+		return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Worker ID"}},"required":["id"],"additionalProperties":false}`)
+	case "TaskCreate":
+		return json.RawMessage(`{"type":"object","properties":{"run":{"type":"string"},"id":{"type":"string","description":"Task ID"},"agent":{"type":"string","enum":["claude","codex","dodo","gemini"]},"spec":{"type":"string"},"depends":{"type":"array","items":{"type":"string"}},"worktree":{"type":"string"},"requestId":{"type":"string"}},"required":["run","id","agent","spec"],"additionalProperties":false}`)
+	case "WorkerReport":
+		return json.RawMessage(`{"type":"object","properties":{"status":{"type":"string","enum":["succeeded","failed"]},"summary":{"type":"string"}},"required":["status","summary"],"additionalProperties":false}`)
+	case "NoticeAck":
+		return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Notice ID"}},"required":["id"],"additionalProperties":false}`)
+	case "WorkerList":
+		return json.RawMessage(`{"type":"object","properties":{"run":{"type":"string","description":"Optional run ID"}},"additionalProperties":false}`)
+	case "TaskStatus", "TaskWait":
+		return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Task ID"},"run":{"type":"string","description":"Optional run ID"}},"required":["id"],"additionalProperties":false}`)
+	default:
+		return json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
+	}
 }
 
 func (t workerTool) Execute(ctx context.Context, ec *tools.ExecContext, b json.RawMessage) tools.ToolOutput {
