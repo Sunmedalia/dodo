@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | s
 - **配置 PATH**。若安装目录已在 `PATH` 中，脚本会跳过询问和写入。否则可选择更新当前 Shell（`zsh` / `bash` / `fish` / `sh`）的配置文件。
 - **安装 Agent Skills**。脚本从**所选版本**的源码包中安装到 `~/.agents/skills`。检测到 `~/.claude` 目录或 `claude` 命令时，也会安装到 `~/.claude/skills`。选择跳过后不会下载源码包。
 
-从 v0.1.1 升级到 v0.1.2 并安装[统一 Skill](#agent-skills) 时，脚本会将旧的 `dodo-mux`、`dodo-hooks`、`dodo-inbox` 和 `dodo-orchestration` Skill 移到目标目录下的 `.dodo-backup.*` 备份目录。同名 Skill 内容有变化时也会先备份再替换。
+从 v0.1.1 升级到 v0.1.2 或更高版本并安装[统一 Skill](#agent-skills) 时，脚本会将旧的 `dodo-mux`、`dodo-hooks`、`dodo-inbox` 和 `dodo-orchestration` Skill 移到目标目录下的 `.dodo-backup.*` 备份目录。同名 Skill 内容有变化时也会先备份再替换。
 
 常用可选参数与环境变量：
 
@@ -54,7 +54,7 @@ curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | s
 curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- -y
 
 # 指定版本或安装目录
-curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.2 --bin-dir "$HOME/bin"
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.3 --bin-dir "$HOME/bin"
 
 # 跳过 Skill 安装并保留 Shell 配置（亦可用 --install-skills / --modify-path 显式开启）
 curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --skip-skills --no-modify-path
@@ -226,7 +226,7 @@ dodo mux attach                                    # 重新附着到交互式 TU
 
 - 完整示例见 [`config.example.json`](config.example.json)。
 - API 密钥保存在配置文件旁、权限为 `0600` 的 `config.json.agent-secrets.json` 中，也可在应用内通过 `/apikey` 设置。
-- v0.1.2 将模型保存在 `nativeAgent.providers.<id>.models` 下。旧配置可直接读取，下次保存内置 Agent 设置时会自动迁移。详见[模型与 API Key](docs/usage.md#模型与-api-key)。
+- 从 v0.1.2 起，模型保存在 `nativeAgent.providers.<id>.models` 下。旧配置可直接读取，下次保存内置 Agent 设置时会自动迁移。详见[模型与 API Key](docs/usage.md#模型与-api-key)。
 
 ## 开发
 
