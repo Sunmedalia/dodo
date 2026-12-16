@@ -1,15 +1,8 @@
----
-name: dodo-orchestration
-description: Coordinate supervised workers through Dodo runs, task dependencies, decision gates, workflows, and explicit completion reports. Use for `dodo worker`, `dodo task`, `dodo run`, `dodo gate`, or `dodo workflow` requests and inside Dodo managed worker sessions (`$DODO_DISPATCH_ID`).
-tags: [orchestration, workers, dag, runs, gates, workflows, multi-agent, dodo]
-user-invocable: true
----
-
 # Dodo Orchestration (`dodo run` / `task` / `worker` / `gate` / `workflow`)
 
 When available, use the executable from `$DODO_CLI` for every `dodo` command below. All orchestration commands require a running project daemon (`dodo mux start . --json`) and accept common daemon flags (`--daemon`, `--socket`, `--dir`, `--config`, `--json`).
 
-For raw pane control see `dodo-mux`, for external harness hooks see `dodo-hooks`, and for async mailbox handoffs see `dodo-inbox`.
+For raw pane control see [mux.md](mux.md), for external harness hooks see [hooks.md](hooks.md), and for async mailbox handoffs see [inbox.md](inbox.md).
 
 ## 1. Inside a Managed Worker (`$DODO_DISPATCH_ID` Is Set)
 

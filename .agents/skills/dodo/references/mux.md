@@ -1,15 +1,8 @@
----
-name: dodo-mux
-description: Control and orchestrate Dodo terminal & AI-agent workspaces via `dodo mux` (alias `dodo mx`). Use when an external or inner agent harness needs to start or inspect a Dodo daemon, run commands in persistent PTYs, split panes/tabs, manage Git worktree workspaces, drive interactive TUIs or peer CLI agents (Claude Code, Codex, Gemini CLI), supervise Dodo Agent panes, approve permissions, stream live events, apply declarative layouts, or run headless `dodo --agent-run`.
-tags: [terminal, multiplexer, tmux, worktree, agent-orchestration, dodo]
-user-invocable: true
----
-
 # Dodo Mux (`dodo mux` / `dodo mx`)
 
 Use `dodo mux` to control a running Dodo workbench daemon from any agent harness or script. Always pass `--json` when parsing results programmatically.
 
-For external CLI agent hook bridging (`dodo hook`), shared multi-harness messaging (`dodo inbox`), and supervised worker runs/DAGs (`dodo run` / `dodo worker`), also see companion skills `dodo-hooks`, `dodo-inbox`, and `dodo-orchestration`.
+For companion subsystems, see [hooks.md](hooks.md) (`dodo hook`), [inbox.md](inbox.md) (`dodo inbox`), and [orchestration.md](orchestration.md) (`dodo run` / `dodo worker`).
 
 ## 1. Connect to a Daemon
 
@@ -42,9 +35,9 @@ For external CLI agent hook bridging (`dodo hook`), shared multi-harness messagi
 | Watch or replay events without polling | `dodo mux wait` (exit `124` on timeout), `dodo mux events --since-seq <N> --json` (exit `124` on `--timeout`), or `dodo mux follow -t <pane>` |
 | Bulk multi-step setup in 1 socket round-trip | `dodo mux batch --stop-on-error < ops.jsonl` or `dodo mux apply layout.json` |
 | One-shot headless Dodo agent (no daemon needed) | `dodo --agent-run "<prompt>" --agent-mode auto --agent-auto-approve --agent-json` |
-| Supervised worker runs, task DAGs, decision gates & workflows | Use `dodo worker` / `dodo run` / `dodo task` / `dodo gate` (`dodo-orchestration` skill) |
+| Supervised worker runs, task DAGs, decision gates & workflows | Use `dodo worker` / `dodo run` / `dodo task` / `dodo gate` (see [orchestration.md](orchestration.md)) |
 | `dodo mux prompt` | Send a prompt to a built-in `agent` pane or external CLI agent terminal pane with optional `--wait` (waits cleanly for turn end, blocked/trust dialog, stall, or error; ignores stale completed & mid-turn tool failures) |
-| Bridge external CLI hooks or async peer handoffs | Use `dodo hook` (`dodo-hooks` skill) / `dodo inbox` (`dodo-inbox` skill) |
+| Bridge external CLI hooks or async peer handoffs | Use `dodo hook` ([hooks.md](hooks.md)) / `dodo inbox` ([inbox.md](inbox.md)) |
 
 ## 3. Target Addressing (`-t`)
 
@@ -82,7 +75,7 @@ Inspect the exit code and JSON shape:
 - **Exit `124` (timeout)**: stdout emits flat `MuxWaitResponse` (`{.matched: false, .reason: "timeout", .capture: {...}}`, **not** nested under `.wait`); inspect `.capture` or interrupt with `dodo mux agent -t agent cancel`.
 
 ### C. Supervise Hooked External CLI Agents in Terminal Panes
-When Claude Code, Codex, Gemini CLI, AGY, Pi, or OpenCode runs inside a terminal pane with Dodo hooks installed (`dodo-hooks`):
+When Claude Code, Codex, Gemini CLI, AGY, Pi, or OpenCode runs inside a terminal pane with Dodo hooks installed (see [hooks.md](hooks.md)):
 - `dodo mux ls --json` exposes `state` (unified state: `idle|completed|running|blocked|error|busy|exited`), `externalAgent`, `externalAgentState` (`running|permission|completed|idle|error`), `externalAgentMessage`, and top-level `eventSeq` (current daemon event cursor). Note: `idle` on a terminal pane reflects shell PTY idle (which stays `false` while an interactive CLI holds the foreground), so inspect `state` or `externalAgentState` instead.
 - **Launch + deterministic ready wait** (no `sleep` guessing):
   ```sh
@@ -147,4 +140,4 @@ dodo mux follow -t srv --no-snapshot --timeout 30s
 5. **Always bound waits with `--timeout`** and handle exit code `124` explicitly (`wait`, `exec`, `events`, and `follow` all exit `124` on timeout; `wait --json` emits flat `MuxWaitResponse`).
 6. **Prefer `exec` over `send`** for non-interactive commands unless you need persistent shell state (`exec --in-pane`) or an interactive PTY (`send` + `wait`).
 
-For the full list of subcommands, flags, tmux key specs, batch JSONL format, JSON schemas, and headless `--agent-run` options, read [references/commands.md](references/commands.md).
+For the full list of subcommands, flags, tmux key specs, batch JSONL format, JSON schemas, and headless `--agent-run` options, read [mux-commands.md](mux-commands.md).

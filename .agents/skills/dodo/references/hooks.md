@@ -1,10 +1,3 @@
----
-name: dodo-hooks
-description: Configure, install, verify, uninstall, and emit Dodo external-agent lifecycle hooks via `dodo hook` (alias `dodo mux hook`). Use when bridging external AI CLI harnesses (Claude Code, Gemini CLI, Codex CLI, Cursor, Antigravity/AGY, Pi, OpenCode, or custom CLI agents) into a Dodo workbench for live pane badges, automatic Diff Review refresh, policy gating, hook alerts, and turn-start inbox context injection.
-tags: [hooks, claude-code, codex, gemini-cli, opencode, pi, agy, cursor, agent-bridge, dodo]
-user-invocable: true
----
-
 # Dodo Hooks (`dodo hook` / `dodo mux hook`)
 
 Use `dodo hook` to bridge external AI CLI harnesses running inside (or alongside) Dodo into the Dodo workbench daemon.
@@ -98,4 +91,4 @@ echo '{"hook_event_name":"Stop","cwd":"/path/to/repo","message":"done"}' \
    - Inside `HookRunner`, a non-zero exit, command timeout (`timeoutSec`), or unrecognized decision on `PreToolUse` fails closed to `deny`. End-to-end, however, `dodo hook emit` enforces a 20s RPC deadline (and `pi`/`opencode` managed JS adapters enforce a 5s `spawnSync` timeout); in default non-strict mode, exceeding the CLI/adapter deadline exits silently without blocking the host, so keep total serial `PreToolUse` hook runtime well under 20s (and under 5s for `pi`/`opencode`).
    - Only configure `ask` decisions for `claude` or `agy`; use `deny` when blocking must take effect across all harnesses.
 
-For exact per-harness event lists, wire protocols, stdin payload field mappings, event classification rules, tool-name normalization, and `config.json` hook schemas, read [references/harnesses.md](references/harnesses.md).
+For exact per-harness event lists, wire protocols, stdin payload field mappings, event classification rules, tool-name normalization, and `config.json` hook schemas, read [hooks-protocol.md](hooks-protocol.md).

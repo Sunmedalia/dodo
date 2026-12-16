@@ -39,20 +39,26 @@ curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | s
 ```
 
 安装脚本会自动完成以下步骤：
-1. 检测系统与架构（`darwin`/`linux`、`amd64`/`arm64`），从 [GitHub Releases](https://github.com/Sunmedalia/dodo/releases/latest) 下载对应压缩包并校验 `SHA256SUMS`。
-2. 将 `dodo` 安装到 `~/.local/bin/dodo`，并自动向当前 Shell 配置（`zsh` / `bash` / `fish` / `sh`）幂等写入 `PATH` 环境变量。
-3. 自动安装内置 Agent Skills（`dodo-mux`、`dodo-hooks`、`dodo-inbox`、`dodo-orchestration`）到 `~/.agents/skills`；若本机已安装 Claude Code（存在 `~/.claude` 或 `claude` 命令），同时安装到 `~/.claude/skills`。
+1. 检测系统与架构（`darwin`/`linux`、`amd64`/`arm64`），并在交互式终端中**先询问可选项**：是否将安装目录写入 Shell `PATH` 环境变量、是否安装内置 `dodo` Agent Skill（默认均为 `Y`；非交互/CI 环境或传入 `-y`/`--yes` 时直接采用默认值）。
+2. 从 [GitHub Releases](https://github.com/Sunmedalia/dodo/releases/latest) 下载对应压缩包并校验 `SHA256SUMS`，安装到 `~/.local/bin/dodo`；若选择配置环境变量，会向当前 Shell 配置（`zsh` / `bash` / `fish` / `sh`）幂等写入 `PATH`。
+3. 若选择安装 Skill，自动安装统一入口 Skill（`dodo`，内置按需读取的 `references/` 模块文档）到 `~/.agents/skills`；若本机已安装 Claude Code（存在 `~/.claude` 或 `claude` 命令），同时安装到 `~/.claude/skills`（并自动清理旧版拆分的 `dodo-*` 目录）。
 
 常用可选参数与环境变量：
 
 ```sh
+# 非交互静默安装（直接采用默认选项：配置 PATH + 安装 dodo Skill）
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- -y
+
 # 指定版本或安装目录
 curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.1 --bin-dir "$HOME/bin"
 
-# 跳过 Skills 安装或不修改 Shell PATH 配置
+# 跳过 Skill 安装或不修改 Shell PATH 环境变量（亦可用 --install-skills / --modify-path 显式开启）
 curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --skip-skills --no-modify-path
 
-# 自定义 Skills 目标目录（可多次传 --skills-dir）
+# 通过环境变量控制（DODO_MODIFY_PATH=0/1、DODO_INSTALL_SKILLS=0/1、DODO_YES=1）
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | DODO_MODIFY_PATH=0 DODO_INSTALL_SKILLS=1 sh
+
+# 自定义 Skill 目标目录（可多次传 --skills-dir）
 curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --skills-dir "$HOME/.agents/skills" --skills-dir "$HOME/.claude/skills"
 ```
 
@@ -159,14 +165,15 @@ dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 
 ## Agent Skills
 
-仓库内置 4 个协作 Skill（位于 [`.agents/skills/`](.agents/skills/)），使用一键脚本安装后会自动同步到 `~/.agents/skills`（并在检测到 Claude Code 时同步到 `~/.claude/skills`），可供内置 `dodo` Agent 以及 Claude Code、Codex、Gemini CLI、AGY、Pi、OpenCode 直接调用：
+仓库内置统一的 [`dodo`](.agents/skills/dodo/SKILL.md) Skill（位于 [`.agents/skills/dodo/`](.agents/skills/dodo/)），采用渐进式披露设计：主入口 `SKILL.md` 仅提供精简路由与核心速查，Agent 按任务按需读取 `references/` 下的对应模块文档，减少系统提示词与上下文开销。使用一键脚本安装时可按需同步到 `~/.agents/skills`（并在检测到 Claude Code 时同步到 `~/.claude/skills`），可供内置 `dodo` Agent 以及 Claude Code、Codex、Gemini CLI、AGY、Pi、OpenCode 直接调用：
 
-| Skill | 用途 |
+| 模块文档 | 用途 |
 |---|---|
-| [`dodo-mux`](.agents/skills/dodo-mux/SKILL.md) | 通过 `dodo mux` 控制守护进程、PTY 分屏、Worktree、事件流与交互式 CLI |
-| [`dodo-hooks`](.agents/skills/dodo-hooks/SKILL.md) | 通过 `dodo hook` 安装、校验与管理外部 Agent 生命周期 Hook |
-| [`dodo-inbox`](.agents/skills/dodo-inbox/SKILL.md) | 通过 `dodo inbox` 在多 Agent / 多 Pane 间异步收发消息与交接任务 |
-| [`dodo-orchestration`](.agents/skills/dodo-orchestration/SKILL.md) | 通过 `dodo run` / `task` / `worker` / `gate` / `workflow` 编排与回报任务 |
+| [`SKILL.md`](.agents/skills/dodo/SKILL.md) | 统一总入口、模块路由表、核心约定与受管 Worker 速查 |
+| [`references/mux.md`](.agents/skills/dodo/references/mux.md) / [`mux-commands.md`](.agents/skills/dodo/references/mux-commands.md) | 通过 `dodo mux` 控制守护进程、PTY 分屏、Worktree、事件流、交互式 CLI 与无头 `--agent-run` |
+| [`references/hooks.md`](.agents/skills/dodo/references/hooks.md) / [`hooks-protocol.md`](.agents/skills/dodo/references/hooks-protocol.md) | 通过 `dodo hook` 安装、校验与管理外部 Agent 生命周期 Hook 与协议细节 |
+| [`references/inbox.md`](.agents/skills/dodo/references/inbox.md) / [`inbox-protocol.md`](.agents/skills/dodo/references/inbox-protocol.md) | 通过 `dodo inbox` 与原生 `Inbox` 工具在多 Agent / 多 Pane 间异步收发消息与交接任务 |
+| [`references/orchestration.md`](.agents/skills/dodo/references/orchestration.md) | 通过 `dodo run` / `task` / `worker` / `gate` / `workflow` 编排与回报任务 |
 
 ## `dodo mux`
 

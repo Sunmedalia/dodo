@@ -1,10 +1,3 @@
----
-name: dodo-inbox
-description: Exchange asynchronous messages, handoffs, and hook alerts across AI harnesses using Dodo's shared multi-harness inbox via `dodo inbox` (alias `dodo mux inbox`) or the built-in Dodo Agent `Inbox` tool. Use when coordinating parallel agents (Dodo, Claude Code, Codex, Gemini CLI, Antigravity/AGY, Pi, OpenCode, human), checking unread hook/permission alerts, posting direct `@agent` or pane-targeted handoffs, acknowledging/unacking processed messages, or watching live `inbox.message` events.
-tags: [inbox, messaging, multi-agent, handoff, collaboration, dodo]
-user-invocable: true
----
-
 # Dodo Shared Inbox (`dodo inbox` / `Inbox` Tool)
 
 Dodo maintains a per-project shared mailbox so parallel AI harnesses (Dodo Native Agent, Claude Code, Codex, Gemini CLI, AGY, Pi, OpenCode) and the human operator can exchange handoffs and observe hook alerts asynchronously.
@@ -15,9 +8,9 @@ Dodo maintains a per-project shared mailbox so parallel AI harnesses (Dodo Nativ
 |---|---|
 | Inside Dodo Native Agent | Built-in `Inbox` tool (`action: "list" \| "get" \| "send" \| "ack" \| "unack" \| "delete"`) — read-only modes (`plan`/`ask`/`review`) allow `list` and `get` only |
 | External CLI harness or shell script | `dodo inbox <list\|unread\|count\|get\|send\|ack\|unack\|delete\|watch\|clear\|path>` (or `dodo mux inbox ...`) — always pass `--json` when parsing |
-| Need immediate interactive PTY input or synchronous turn wait | Use `dodo mux send` (`dodo-mux` skill) instead of Inbox |
-| Need supervised worker runs, task DAGs, or decision gates | Use `dodo run` / `dodo worker` (`dodo-orchestration` skill) |
-| Need automatic turn-start delivery to hooked peers | Install hooks (`dodo-hooks` skill) + post direct `--to <agent>` or `-t <pane>` messages |
+| Need immediate interactive PTY input or synchronous turn wait | Use `dodo mux send` (see [mux.md](mux.md)) instead of Inbox |
+| Need supervised worker runs, task DAGs, or decision gates | Use `dodo run` / `dodo worker` (see [orchestration.md](orchestration.md)) |
+| Need automatic turn-start delivery to hooked peers | Install hooks (see [hooks.md](hooks.md)) + post direct `--to <agent>` or `-t <pane>` messages |
 
 ### Online Daemon vs Offline JSONL Fallback
 - When a Dodo daemon is reachable, `dodo inbox` routes over `mux.inbox` RPC (resolving pane identities/targets, publishing live `inbox.message` events, and updating the TUI Inbox tab & unread badge immediately).
@@ -145,4 +138,4 @@ dodo inbox clear --all --json            # Clear all workspaces
 6. **Pass `--workspace <id>` or `--all` when running `dodo inbox clear` offline** without `$DODO_WORKSPACE_ID` set.
 7. **Keep messages concise and avoid shell-quoting corruption**: the store retains the latest 300 messages, and `send` rejects non-UTF-8 text, titles above 160 bytes, bodies above 4096 bytes, and `--file` paths that are not existing regular files or contain control/bidi characters. **Always prefer `--stdin <<'EOF'` or `--body-file <path>`** for multi-line messages or bodies containing backticks / `$` / code snippets so the shell never strips or expands them; if you need to correct a sent message, pass `--supersedes <old-msg-id>` so the older version is collapsed from list and unread views. Put large diffs or logs in workspace files and link them with `--file <path>`.
 
-For the full CLI flag matrix, native `Inbox` tool schema, `inbox.Message` JSONL schema, and `mux.inbox` batch RPC format, read [references/protocol.md](references/protocol.md).
+For the full CLI flag matrix, native `Inbox` tool schema, `inbox.Message` JSONL schema, and `mux.inbox` batch RPC format, read [inbox-protocol.md](inbox-protocol.md).
