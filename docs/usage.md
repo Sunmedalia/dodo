@@ -39,7 +39,7 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 
 - dodo 在工作台运行的机器上异步查找 Claude Code、Codex 和 Gemini CLI。选择已发现的程序会在新的 PTY 标签页中直接启动它。需要用别名、脚本或特殊参数时，请选择 **Terminal**。
 - **New workspace** 新建工作区，**Resume a conversation** 选择内置 Agent 的历史对话。**Recent** 列出当前视图最近访问且仍打开的其他工作区，最多三个。
-- `Ctrl+K` → **Agent: Session Details** 查看内置 Agent 的上下文占用、缓存命中、Token、费用和推理强度。输入框下方常驻显示 CTX（上下文占用率）和 CACHE（缓存命中率），暂无数据时显示 `-`。窄面板中两项移至下一行。没有定价时不显示费用。
+- `Ctrl+K` → **Agent: Session Details** 查看内置 Agent 的上下文占用、缓存命中、Token、费用和推理强度。输入框下方的 CTX 显示上下文已用百分比，CACHE 显示缓存命中率。模型窗口未知时，内置 Agent 按当前默认窗口计算。使用默认窗口或估算输入量时，CTX 带有 `~` 标记，例如 `~42%`。没有可用数据时显示 `-`。窄面板中两项移至下一行。没有定价时不显示费用。
 - `Ctrl+K` → **Switch Theme** 切换主题。用 ↑ / ↓ 实时预览，Enter 保存，Esc 恢复。默认使用 Dodo Dark，冷灰实色背景配浅蓝色焦点边框。如果灰字看不清，在设置页的 Theme 中关闭 **Transparent Background**。切换主题会保留已有的透明设置。字体、字号和抗锯齿由外层终端控制。
 
 ![Dodo Dark、Mint、Iris 和 Frost 的菜单与终端配色](images/themes.png)

@@ -290,11 +290,27 @@ func TestComposerContextAndCacheUsageMeters(t *testing.T) {
 	}
 	unknown := snap
 	unknown.ContextWindow = 0
-	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "84k" || cache != "93%" {
+	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "-" || cache != "93%" {
 		t.Fatalf("unknown window: %s %s", ctx, cache)
 	}
+	unknown.FallbackWindow = 200000
+	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "~42%" || cache != "93%" {
+		t.Fatalf("fallback window: %s %s", ctx, cache)
+	}
+	for _, w := range []int{40, 90} {
+		scr.Clear()
+		footer := agentFooterHeight(w, 20)
+		app.drawAgentComposer(core.Rect{Y: 20, W: w, H: 2 + footer}, p.ID, p.Agent, unknown, v, true, 0, footer)
+		if text := screenText(scr); !strings.Contains(text, "CTX ~42%") || !strings.Contains(text, "CACHE 93%") {
+			t.Fatal(text)
+		}
+	}
+	app.openUsage(unknown)
+	if txt := strings.Join(app.modal.BodyLines, " "); !strings.Contains(txt, "~42%  84k/200k (default window)") {
+		t.Fatal(txt)
+	}
 	unknown.PromptEstimated = true
-	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "~84k" || cache != "-" {
+	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "~42%" || cache != "-" {
 		t.Fatalf("estimated usage: %s %s", ctx, cache)
 	}
 	app.openUsage(snap)
