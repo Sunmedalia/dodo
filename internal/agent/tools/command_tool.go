@@ -128,9 +128,14 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		ec.OnStreamTail(tail)
 	}
 
-	var extraSandboxWriteRoots []string
-	if ec.SandboxCommands && ec.BypassPermissions {
-		extraSandboxWriteRoots = acp.ExtractCrossWorkspacePaths(in.Command, ec.Host.WorkspaceRoot(), cwd)
+	// Bypass skips approval, but neither command arguments nor an external
+	// working directory grant additional sandbox write access.
+	req := agent.CommandRequest{
+		Command:               in.Command,
+		CWD:                   cwd,
+		Sandbox:               ec.SandboxCommands,
+		AllowOutsideWorkspace: cwdOutside,
+		SpillDir:              ec.ScratchDir,
 	}
 	if in.Background {
 		if ec.BgProcs == nil {
@@ -140,14 +145,7 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 				Text:    "Background process execution is unavailable in this session.",
 			}
 		}
-		info, err := ec.BgProcs.Start(ctx, agent.CommandRequest{
-			Command:                in.Command,
-			CWD:                    cwd,
-			Sandbox:                ec.SandboxCommands,
-			SandboxExtraWriteRoots: extraSandboxWriteRoots,
-			AllowOutsideWorkspace:  cwdOutside,
-			SpillDir:               ec.ScratchDir,
-		})
+		info, err := ec.BgProcs.Start(ctx, req)
 		if err != nil {
 			return ToolOutput{
 				IsError: true,
@@ -157,16 +155,9 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		}
 		return formatBgProcessOutput("Started background process", info)
 	}
-	res, err := ec.Host.RunHostCommand(ctx, agent.CommandRequest{
-		Command:                in.Command,
-		CWD:                    cwd,
-		Timeout:                timeout,
-		Sandbox:                ec.SandboxCommands,
-		SandboxExtraWriteRoots: extraSandboxWriteRoots,
-		AllowOutsideWorkspace:  cwdOutside,
-		OutputCap:              512 * 1024,
-		SpillDir:               ec.ScratchDir,
-	}, func(chunk []byte) {
+	req.Timeout = timeout
+	req.OutputCap = 512 * 1024
+	res, err := ec.Host.RunHostCommand(ctx, req, func(chunk []byte) {
 		if ec.OnStreamTail == nil || len(chunk) == 0 {
 			return
 		}
@@ -260,7 +251,11 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 }
 
 func reviewBashCommand(ctx context.Context, ec *ExecContext, command, cwd string) *ToolOutput {
-	risk, reason := acp.ClassifyCommandRiskInWorkspace(command, ec.Host.WorkspaceRoot())
+	localCWD := cwd
+	if ec.Host.IsRemote() {
+		localCWD = ""
+	}
+	risk, reason := acp.ClassifyCommandRiskInDir(command, ec.Host.WorkspaceRoot(), localCWD)
 	isCrossWorkspace, xwsReason := acp.DetectCrossWorkspaceCommandInDir(command, ec.Host.WorkspaceRoot(), cwd)
 
 	// Enforce SensitiveFilePolicy on Bash commands so `cat .env` / `head .env`

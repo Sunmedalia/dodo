@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
@@ -79,8 +80,12 @@ func TestBypassModeCrossWorkspaceBashSkipsApproval(t *testing.T) {
 	bypassEC.BgProcs = agent.NewBackgroundProcessManager(host, t.TempDir())
 	defer bypassEC.BgProcs.CloseAll()
 	bg, _ := json.Marshal(map[string]any{"command": "echo ok > .env", "cwd": other, "background": true})
-	if out := (BashTool{}).Execute(context.Background(), bypassEC, bg); out.IsError || len(seenReqs) != 0 {
-		t.Fatalf("unexpected background review: %+v requests=%d", out, len(seenReqs))
+	bgOut := (BashTool{}).Execute(context.Background(), bypassEC, bg)
+	if bgOut.IsError || len(seenReqs) != 0 {
+		t.Fatalf("unexpected background review: %+v requests=%d", bgOut, len(seenReqs))
+	}
+	if info := waitForBackgroundExit(t, bypassEC.BgProcs, bgOut); info.ExitCode != 0 {
+		t.Fatalf("background write failed: %+v", info)
 	}
 	if data, err := os.ReadFile(filepath.Join(other, ".env")); err != nil || strings.TrimSpace(string(data)) != "ok" {
 		t.Fatalf("background write: %q %v", data, err)
@@ -123,33 +128,30 @@ func TestBypassModeCrossWorkspaceBashSkipsApproval(t *testing.T) {
 		t.Fatalf("headless AutoApprove without PermissionFn must reject cross-workspace commands: %+v", hlOut)
 	}
 
-	// 7. Verify CommandRequest preserves Sandbox=true (never turns off sandbox!)
-	// and scopes SandboxExtraWriteRoots only to external bypass targets.
+	// Neither external arguments nor an external cwd may widen the sandbox.
 	var captured []agent.CommandRequest
 	capHost := &captureCmdHost{LocalHostEnv: host, captured: &captured}
 	sbEC := &ExecContext{Host: capHost, Mode: "bypass", BypassPermissions: true, SandboxCommands: true}
-	if out := (BashTool{}).Execute(context.Background(), sbEC, json.RawMessage(`{"command":"pwd"}`)); out.IsError {
-		t.Fatalf("inside command failed: %+v", out)
-	}
-	if out := (BashTool{}).Execute(context.Background(), sbEC, cwdPayload); out.IsError {
-		t.Fatalf("approved cross-workspace command failed: %+v", out)
-	}
-	// Auto mode with SandboxCommands=true must also keep Sandbox=true and no extra write roots.
-	autoSbEC := &ExecContext{Host: capHost, Mode: "auto", BypassPermissions: false, SandboxCommands: true}
-	if out := (BashTool{}).Execute(context.Background(), autoSbEC, cmdOutside); out.IsError {
-		t.Fatalf("approved auto cross-workspace command failed: %+v", out)
-	}
-	if len(captured) != 3 {
-		t.Fatalf("expected 3 captured command requests, got %d", len(captured))
-	}
-	if !captured[0].Sandbox || captured[0].AllowOutsideWorkspace || len(captured[0].SandboxExtraWriteRoots) != 0 {
-		t.Fatalf("inside workspace request mismatch: %+v", captured[0])
-	}
-	if !captured[1].Sandbox || !captured[1].AllowOutsideWorkspace || len(captured[1].SandboxExtraWriteRoots) == 0 {
-		t.Fatalf("approved bypass cross-workspace request must keep Sandbox=true and scope SandboxExtraWriteRoots: %+v", captured[1])
-	}
-	if !captured[2].Sandbox || captured[2].AllowOutsideWorkspace || len(captured[2].SandboxExtraWriteRoots) != 0 {
-		t.Fatalf("auto mode cross-workspace request must keep Sandbox=true with no extra write roots: %+v", captured[2])
+	autoSbEC := &ExecContext{Host: capHost, Mode: "auto", SandboxCommands: true}
+	for _, tc := range []struct {
+		ec         *ExecContext
+		payload    json.RawMessage
+		outsideCWD bool
+	}{
+		{sbEC, json.RawMessage(`{"command":"pwd"}`), false},
+		{sbEC, cwdPayload, true},
+		{sbEC, cmdOutside, false},
+		{autoSbEC, cmdOutside, false},
+	} {
+		before := len(captured)
+		out := (BashTool{}).Execute(context.Background(), tc.ec, tc.payload)
+		if out.IsError || len(captured) != before+1 {
+			t.Fatalf("sandboxed %s %s failed: %+v", tc.ec.Mode, tc.payload, out)
+		}
+		req := captured[before]
+		if !req.Sandbox || req.AllowOutsideWorkspace != tc.outsideCWD || len(req.SandboxExtraWriteRoots) != 0 {
+			t.Fatalf("unexpected sandbox permissions for %s %s: %+v", tc.ec.Mode, tc.payload, req)
+		}
 	}
 
 	// 8. Relative symlink inside a workspace subdir with explicit cwd MUST trigger approval in auto mode.
@@ -165,6 +167,27 @@ func TestBypassModeCrossWorkspaceBashSkipsApproval(t *testing.T) {
 		if !relOut.IsError || len(seenReqs) != beforeReqs+1 {
 			t.Fatalf("relative symlink in cwd=sub must trigger cross-workspace approval: out=%+v reqs=%d->%d", relOut, beforeReqs, len(seenReqs))
 		}
+	}
+}
+
+func waitForBackgroundExit(t *testing.T, mgr *agent.BackgroundProcessManager, out ToolOutput) agent.BackgroundProcessInfo {
+	t.Helper()
+	id, ok := out.Metadata["processId"].(string)
+	if !ok {
+		t.Fatalf("background command did not start: %+v", out)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		info, err := mgr.Status(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.Running {
+			return info
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("background command timed out: %+v", info)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

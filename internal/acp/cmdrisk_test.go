@@ -1,6 +1,10 @@
 package acp
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestClassifyCommandRiskHighVariants(t *testing.T) {
 	high := []string{
@@ -141,6 +145,44 @@ func TestClassifyCommandRiskAutoModeHighTier(t *testing.T) {
 		if r, why := ClassifyCommandRisk(c); r == RiskHigh {
 			t.Errorf("%q: unexpected high (%s)", c, why)
 		}
+	}
+}
+
+func TestGitDiscardRisk(t *testing.T) {
+	ws := t.TempDir()
+	dir := filepath.Join(ws, "sub")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"main.go", "Makefile"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("local edits"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cmd := range []string{
+		"git checkout main.go", "git checkout -q Makefile", "git checkout HEAD main.go",
+		"git checkout '*.go'", "git checkout --pathspec-from-file=paths",
+		"git -C sub checkout Makefile", "cd sub && git checkout Makefile",
+		"git restore --staged --work .", "git restore --staged --source=HEAD~1 .",
+		"git restore -S -s HEAD .", "git restore -SW main.go", "git restore -s HEAD main.go",
+		"git restore --staged --no-staged main.go", "git restore -- -S",
+	} {
+		if risk, reason := ClassifyCommandRiskInDir(cmd, ws, dir); risk != RiskHigh {
+			t.Errorf("%q: expected high, got %s (%s)", cmd, risk, reason)
+		}
+	}
+	for _, cmd := range []string{
+		"git checkout main", "git checkout feature/topic", "git checkout -b topic HEAD",
+		"git checkout -", "git switch main", "git restore -S main.go",
+		"git restore --staged -- --worktree", "git restore -q -S .",
+		"git restore --staged -- --source=HEAD", "sh -c 'git restore -S main.go'",
+	} {
+		if risk, reason := ClassifyCommandRiskInDir(cmd, ws, dir); risk == RiskHigh {
+			t.Errorf("%q: unexpected high (%s)", cmd, reason)
+		}
+	}
+	if risk, _ := ClassifyCommandRisk("git restore -S main.go"); risk == RiskHigh {
+		t.Error("short staged flag lost its case without a workspace")
 	}
 }
 
