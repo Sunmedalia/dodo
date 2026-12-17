@@ -335,23 +335,6 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, w
 		return json.Unmarshal(call.Input, &req) == nil && (req.Role == "" || req.Role == "explore" || req.Role == "review")
 	}
 	if t.ReadOnly() {
-		// In bypass mode, cross-workspace reads/searches trigger interactive approval
-		// prompts; keep those serial so approval dialogs don't race.
-		if bypass {
-			var pathIn struct {
-				FilePath string `json:"file_path"`
-				Path     string `json:"path"`
-			}
-			if json.Unmarshal(call.Input, &pathIn) == nil {
-				p := strings.TrimSpace(pathIn.FilePath)
-				if p == "" {
-					p = strings.TrimSpace(pathIn.Path)
-				}
-				if p != "" && acp.IsPathOutsideWorkspace(p, workspaceRoot) {
-					return false
-				}
-			}
-		}
 		return true
 	}
 	if call.ToolName == "Bash" {
@@ -367,8 +350,13 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, w
 			if risk != tools.RiskLow {
 				return false
 			}
-			if outside, _ := acp.DetectCrossWorkspaceCommand(in.Command, workspaceRoot); outside {
-				return false
+			if !bypass {
+				if _, sensitive := acp.DetectSensitiveFileCommand(in.Command); sensitive {
+					return false
+				}
+				if outside, _ := acp.DetectCrossWorkspaceCommand(in.Command, workspaceRoot); outside {
+					return false
+				}
 			}
 			return true
 		}

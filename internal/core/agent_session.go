@@ -95,6 +95,7 @@ type AgentSnapshot struct {
 	Pending                   int
 	Draft                     string
 	LastPrompt, ContextWindow int
+	FallbackWindow            int // Native budget used only when the actual window is unknown.
 	PromptEstimated           bool
 	LastCacheRead             int
 	CacheReadTokens           int
@@ -804,10 +805,19 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 	queued := append(append([]string(nil), a.steering...), a.followUps...)
 	provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
 	ctxWin := a.contextWindow
-	if ctxWin <= 0 && a.isNative && a.model != "" {
-		ctxWin = llm.KnownContextWindow(a.model, provCfg, a.cfg.NativeAgent.ContextWindow)
+	var fallbackWindow int
+	var hasPricing bool
+	if a.isNative {
+		na := a.cfg.NativeAgent
+		info := llm.ResolveModelInfoWithOverrides(a.model, provCfg, na.ContextWindow, na.MaxOutputTokens)
+		hasPricing = info.HasPricing()
+		if ctxWin <= 0 && a.model != "" {
+			ctxWin = llm.KnownContextWindow(a.model, provCfg, na.ContextWindow)
+			if ctxWin <= 0 {
+				fallbackWindow = info.ContextWindow
+			}
+		}
 	}
-	hasPricing := a.isNative && llm.ResolveModelInfoWithOverrides(a.model, provCfg, a.cfg.NativeAgent.ContextWindow, a.cfg.NativeAgent.MaxOutputTokens).HasPricing()
 	return AgentSnapshot{
 		Pending:          len(queued),
 		Queued:           queued,
@@ -815,6 +825,7 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 		LastPrompt:       a.lastPrompt,
 		PromptEstimated:  a.promptEstimated,
 		ContextWindow:    ctxWin,
+		FallbackWindow:   fallbackWindow,
 		LastCacheRead:    a.lastCacheRead,
 		CacheReadTokens:  a.cacheReadTokens,
 		CacheWriteTokens: a.cacheWriteTokens,

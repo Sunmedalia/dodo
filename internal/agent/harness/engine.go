@@ -1098,10 +1098,10 @@ func AvailableModes(current string) *acp.SessionModeState {
 	return &acp.SessionModeState{
 		CurrentModeID: current,
 		AvailableModes: []acp.SessionMode{
-			{ID: "auto", Name: "Auto", Description: "Read, edit files, and run approved commands"},
+			{ID: "auto", Name: "Auto", Description: "Run routine commands automatically and review risky actions"},
 			{ID: "plan", Name: "Plan", Description: "Read-only research & structured implementation plan"},
 			{ID: "ask", Name: "Ask", Description: "Strictly read-only Q&A using path-guarded read, search, Outline & Git tools"},
-			{ID: "bypass", Name: "Bypass", Description: "Auto-approve workspace commands & edits; cross-workspace operations require approval"},
+			{ID: "bypass", Name: "Bypass", Description: "Run commands and edit files anywhere without approval"},
 		},
 	}
 }
@@ -1111,7 +1111,7 @@ func AvailableCommands() []acp.AvailableCommand {
 	return []acp.AvailableCommand{
 		{Name: "auto", Description: "Switch to Auto editing mode"},
 		{Name: "plan", Description: "Switch to read-only Plan mode"},
-		{Name: "bypass", Description: "Switch to Bypass mode (auto in workspace; cross-workspace requires approval)"},
+		{Name: "bypass", Description: "Bypass approvals for commands and files, including external paths"},
 		{Name: "ask", Description: "Switch to read-only Ask mode"},
 		{Name: "effort", Description: "Set reasoning effort: /effort [off|low|medium|high|max]"},
 		{Name: "compact", Description: "Compact conversation context: /compact [focus]"},

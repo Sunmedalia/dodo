@@ -464,6 +464,21 @@ func TestNativeStepResetRemovesOnlyTheFailedAttempt(t *testing.T) {
 	}
 }
 
+func TestAgentSnapshotUsesLocalModelBudgetOnlyAsFallback(t *testing.T) {
+	cfg := testNativeConfig("ollama", "custom-unknown-window")
+	ac := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
+	defer ac.Close()
+	if snap := ac.Snapshot(); snap.ContextWindow != 0 || snap.FallbackWindow != 128000 {
+		t.Fatalf("expected local fallback, got window=%d fallback=%d", snap.ContextWindow, snap.FallbackWindow)
+	}
+	cfg.NativeAgent.ContextWindow = 64000
+	overridden := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
+	defer overridden.Close()
+	if snap := overridden.Snapshot(); snap.ContextWindow != 64000 || snap.FallbackWindow != 0 {
+		t.Fatalf("expected configured window, got window=%d fallback=%d", snap.ContextWindow, snap.FallbackWindow)
+	}
+}
+
 func TestAgentContextEstimateWithoutReportedUsage(t *testing.T) {
 	home := t.TempDir()
 	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "APPDATA"} {
@@ -491,6 +506,9 @@ func TestAgentContextEstimateWithoutReportedUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	resumed := ac.Snapshot()
+	if snap.FallbackWindow != 200000 || resumed.FallbackWindow != snap.FallbackWindow {
+		t.Fatalf("fallback budget before/after resume: %d/%d", snap.FallbackWindow, resumed.FallbackWindow)
+	}
 	if !resumed.PromptEstimated || resumed.LastPrompt != snap.LastPrompt || resumed.ContextWindow != 0 || resumed.InputTokens != 0 {
 		t.Fatalf("resumed estimate=%t last=%d (want %d) window=%d input=%d", resumed.PromptEstimated, resumed.LastPrompt, snap.LastPrompt, resumed.ContextWindow, resumed.InputTokens)
 	}

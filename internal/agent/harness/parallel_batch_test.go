@@ -97,10 +97,13 @@ func TestHarnessParallelizesLowRiskRunCommandsAndSerializesMutating(t *testing.T
 	if !isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"git.exe log -n 5"}`)}, "", root, false) {
 		t.Fatal("low-risk git.exe log must be parallel-safe")
 	}
-	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"ls /etc"}`)}, "", root, true) {
+	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"ls /etc"}`)}, "", root, false) {
 		t.Fatal("cross-workspace low-risk command must not be marked parallel-safe")
 	}
-	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Read", Input: json.RawMessage(`{"file_path":"/etc/hosts"}`)}, "", root, true) {
-		t.Fatal("cross-workspace Read in bypass mode must not be marked parallel-safe")
+	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"cat .env"}`)}, "", root, false) {
+		t.Fatal("sensitive commands may prompt and must stay serial in auto mode")
+	}
+	if !isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Read", Input: json.RawMessage(`{"file_path":"/etc/hosts"}`)}, "", root, true) {
+		t.Fatal("cross-workspace Read in bypass mode must be marked parallel-safe")
 	}
 }

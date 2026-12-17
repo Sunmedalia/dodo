@@ -1,8 +1,12 @@
 package acp
 
 import (
+	"context"
 	"regexp"
 	"strings"
+	"time"
+
+	"dodo/internal/git"
 )
 
 // CommandRisk classifies shell command blast radius for deterministic approval policy.
@@ -38,10 +42,16 @@ func ClassifyCommandRisk(command string) (CommandRisk, string) {
 // ClassifyCommandRiskInWorkspace behaves like ClassifyCommandRisk while
 // allowing absolute redirections / tee targets that resolve inside workspaceRoot.
 func ClassifyCommandRiskInWorkspace(command, workspaceRoot string) (CommandRisk, string) {
-	return classifyCommandRiskDepth(command, collectWorkspaceRoots(workspaceRoot), 0)
+	return ClassifyCommandRiskInDir(command, workspaceRoot, workspaceRoot)
 }
 
-func classifyCommandRiskDepth(command string, roots []string, depth int) (CommandRisk, string) {
+// ClassifyCommandRiskInDir resolves ambiguous checkout targets against the
+// execution directory. Pass an empty cwd when the filesystem is not local.
+func ClassifyCommandRiskInDir(command, workspaceRoot, cwd string) (CommandRisk, string) {
+	return classifyCommandRiskDepth(command, collectWorkspaceRoots(workspaceRoot), cwd, 0)
+}
+
+func classifyCommandRiskDepth(command string, roots []string, cwd string, depth int) (CommandRisk, string) {
 	if depth > maxCrossWorkspaceDepth {
 		return RiskHigh, "deeply nested shell command"
 	}
@@ -57,7 +67,7 @@ func classifyCommandRiskDepth(command string, roots []string, depth int) (Comman
 	}
 	segs := collectParsedSegments(collapsed)
 	origSegs := segs
-	if len(roots) > 0 {
+	if len(roots) > 0 || trimmed != lower {
 		origSegs = collectParsedSegments(normalizeShellPreserveCase(trimmed))
 	}
 	if hasFindExecSegments(segs) {
@@ -72,7 +82,7 @@ func classifyCommandRiskDepth(command string, roots []string, depth int) (Comman
 	if reason := windowsHighRiskReasonSegments(segs); reason != "" {
 		return RiskHigh, reason
 	}
-	if reason := unixHighRiskReasonSegments(collapsed, segs, origSegs, roots, depth); reason != "" {
+	if reason := unixHighRiskReasonSegments(collapsed, origSegs, roots, cwd, depth); reason != "" {
 		return RiskHigh, reason
 	}
 	if reason := remoteSubstitutionExecReasonSegments(collapsed, segs); reason != "" {
@@ -80,9 +90,6 @@ func classifyCommandRiskDepth(command string, roots []string, depth int) (Comman
 	}
 	if reason := opaqueCommandReasonSegments(segs, origSegs, roots, true); reason != "" {
 		return RiskHigh, reason
-	}
-	if hasForcePushSegments(segs) {
-		return RiskHigh, "force push"
 	}
 	if hasRemoteScriptFetchSegments(segs) && pipesIntoShellSegments(segs) {
 		return RiskHigh, "piped remote script execution"
@@ -102,7 +109,7 @@ func classifyCommandRiskDepth(command string, roots []string, depth int) (Comman
 				allLow = false
 				break
 			}
-			r, _ := classifyCommandRiskDepth(seg, roots, depth+1)
+			r, _ := classifyCommandRiskDepth(seg, roots, cwd, depth+1)
 			if r != RiskLow {
 				allLow = false
 				break
@@ -309,22 +316,14 @@ func hasRecursiveForceRemoveSegments(segs []shellSegment) bool {
 	return false
 }
 
-func hasForcePushSegments(segs []shellSegment) bool {
-	for _, seg := range segs {
-		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
-		if bin != "git" {
-			continue
-		}
-		gsub, gargs := gitSubcommand(args)
-		if gsub != "push" {
-			continue
-		}
-		for _, arg := range gargs {
-			if arg == "-f" || strings.HasPrefix(arg, "--force") || arg == "--mirror" || arg == "--delete" || arg == "-d" ||
-				(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "f")) ||
-				strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, ":") {
-				return true
-			}
+func gitPushMayDeleteRefs(args []string) bool {
+	for _, arg := range args {
+		// Git accepts unambiguous long-option prefixes, including --pru.
+		prune := strings.HasPrefix(arg, "--pru") && strings.HasPrefix("--prune", arg)
+		if arg == "-f" || strings.HasPrefix(arg, "--force") || prune || arg == "--mirror" || arg == "--delete" || arg == "-d" ||
+			(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "f")) ||
+			strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, ":") {
+			return true
 		}
 	}
 	return false
@@ -719,13 +718,78 @@ func hasShortOrLongFlag(args []string, short byte, longFlags ...string) bool {
 	return false
 }
 
+// git restore -S unstages, while -s selects a source. Only exempt simple
+// unstaging: Git also accepts abbreviated options such as --work.
+func gitRestoreOnlyUnstages(args []string) bool {
+	staged := false
+	for _, arg := range args {
+		switch arg {
+		case "--":
+			return staged
+		case "--staged":
+			staged = true
+		case "--quiet":
+		default:
+			if !strings.HasPrefix(arg, "-") {
+				continue
+			}
+			// Short flags may be bundled (-Sq or -qS). Any other flag,
+			// including -s and -W, makes this more than simple unstaging.
+			if strings.Trim(arg[1:], "Sq") != "" {
+				return false
+			}
+			staged = staged || strings.Contains(arg, "S")
+		}
+	}
+	return staged
+}
+
+// Without "--", checkout can still replace paths from the index or a
+// tree-ish. A single name can be either a branch or an existing file.
+func gitCheckoutMayDiscard(args []string, cwd string) bool {
+	var target string
+	branchOnly := false
+	for i, arg := range args {
+		switch arg {
+		case "--":
+			return i+1 < len(args)
+		case "-b", "--orphan", "--detach", "-d", "--track", "-t":
+			branchOnly = true
+		case "-q", "--quiet", "--no-guess", "--guess":
+		case "-":
+			// Previous branch.
+		default:
+			if strings.HasPrefix(arg, "-") {
+				// Includes --force, --pathspec-from-file and bundled flags.
+				return true
+			}
+			if target != "" && !branchOnly {
+				return true
+			}
+			target = arg
+		}
+	}
+	if branchOnly || target == "" {
+		return false
+	}
+	// Missing files can still be tracked. Only skip review for a verified
+	// local branch, and never treat shell expansions as literal ref names.
+	if cwd == "" || strings.ContainsAny(target, "*?[:$`{}~") {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := git.Run(ctx, cwd, "show-ref", "--verify", "--quiet", "refs/heads/"+target)
+	return err != nil
+}
+
 // unixHighRiskReasonSegments flags POSIX/macOS commands whose blast radius extends
 // beyond the workspace or that publish/destroy remote state: privilege escalation,
 // raw disk/filesystem ops, power control, mass process kills, service mutation,
 // permission changes outside the workspace, deletes/moves of system or home paths,
 // git history rewrite/discard, package publishing, container/cluster/infrastructure
 // teardown, and destructive SQL. collapsed must already be lowercased.
-func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment, roots []string, depth int) string {
+func unixHighRiskReasonSegments(collapsed string, segs []shellSegment, roots []string, cwd string, depth int) string {
 	dbClient := false
 	for _, seg := range segs {
 		bin, _, _, _ := segmentCommandTokens(seg.tokens, true)
@@ -742,13 +806,12 @@ func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment,
 		}
 	}
 	for idx, seg := range segs {
-		bin, _, args, _ := segmentCommandTokens(seg.tokens, false)
-		var origArgs []string
-		if idx < len(origSegs) {
-			_, _, origArgs, _ = segmentCommandTokens(origSegs[idx].tokens, false)
-		}
-		if len(origArgs) != len(args) {
-			origArgs = args
+		// Unwrap before folding case: env -C consumes a directory, and git
+		// restore distinguishes -S from -s.
+		bin, _, origArgs, _ := segmentCommandTokens(seg.tokens, false)
+		args := make([]string, len(origArgs))
+		for i, arg := range origArgs {
+			args[i] = strings.ToLower(arg)
 		}
 		if bin == "" {
 			continue
@@ -758,7 +821,7 @@ func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment,
 		}
 		pos := positionalArgs(args)
 		sub := firstPositional(args)
-		if reason := nestedShellHighRiskReason(bin, args, roots, depth); reason != "" {
+		if reason := nestedShellHighRiskReason(bin, origArgs, roots, depth); reason != "" {
 			return reason
 		}
 		switch {
@@ -853,7 +916,12 @@ func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment,
 			}
 		case "git":
 			gsub, gargs := gitSubcommand(args)
+			_, originalGitArgs := gitSubcommand(origArgs)
 			switch gsub {
+			case "push":
+				if gitPushMayDeleteRefs(gargs) {
+					return "force push or remote ref deletion"
+				}
 			case "reset":
 				if hasAnyArg(gargs, "--hard") {
 					return "hard git reset"
@@ -889,28 +957,30 @@ func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment,
 					return "git object pruning"
 				}
 			case "checkout":
-				if hasAnyArg(gargs, "-f", "--force") || (len(gargs) == 1 && gargs[0] == ".") {
-					return "discard working tree changes"
+				// A preceding shell segment or git -C/--work-tree can change
+				// where a bare filename resolves. Review ambiguous cases.
+				dir := cwd
+				if idx != 0 || len(seg.tokens) != len(args)+1 {
+					dir = ""
 				}
-				afterDash := false
-				for _, a := range gargs {
-					if a == "--" {
-						afterDash = true
-						continue
+				for _, opt := range origArgs {
+					if !strings.HasPrefix(opt, "-") {
+						break
 					}
-					if afterDash && (a == "." || a == ":/" || a == "*") {
-						return "discard working tree changes"
+					if opt != "--no-pager" && opt != "-P" && opt != "--no-optional-locks" {
+						dir = ""
 					}
+				}
+				if gitCheckoutMayDiscard(originalGitArgs, dir) {
+					return "discard working tree changes"
 				}
 			case "switch":
 				if hasAnyArg(gargs, "-f", "--force", "--discard-changes") {
 					return "discard working tree changes"
 				}
 			case "restore":
-				for _, a := range gargs {
-					if a == "." || a == ":/" || a == "*" {
-						return "discard working tree changes"
-					}
+				if !gitRestoreOnlyUnstages(originalGitArgs) {
+					return "restore working tree or replace staged changes"
 				}
 			case "filter-branch", "filter-repo", "replace":
 				return "git history rewrite"
@@ -1113,7 +1183,7 @@ func nestedShellHighRiskReason(bin string, args []string, roots []string, depth 
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	if r, why := classifyCommandRiskDepth(text, roots, depth+1); r == RiskHigh {
+	if r, why := classifyCommandRiskDepth(text, roots, "", depth+1); r == RiskHigh {
 		return "nested shell: " + why
 	}
 	return ""

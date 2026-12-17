@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -382,5 +383,110 @@ func TestUpdatePlanNormalizesStatusesAndEchoesProgress(t *testing.T) {
 	// Explicit empty array clears the plan.
 	if clearOut := (UpdatePlanTool{}).Execute(context.Background(), ec, json.RawMessage(`{"entries":[]}`)); clearOut.IsError || !called || clearOut.Title != "Plan cleared" {
 		t.Fatalf("expected explicit empty entries to clear plan, got out=%+v called=%v", clearOut, called)
+	}
+}
+
+func TestAutoSensitiveCommandRequiresOneTimeReview(t *testing.T) {
+	host := agent.NewLocalHostEnv(t.TempDir(), false, false)
+	prompts := 0
+	host.PermissionFn = func(_ context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+		prompts++
+		var payload struct{ Risk, Reason string }
+		if err := json.Unmarshal(req.ToolCall.RawInput, &payload); err != nil || payload.Risk != "high" || !strings.Contains(payload.Reason, ".env") {
+			t.Fatalf("missing sensitive-file risk or reason: %s", req.ToolCall.RawInput)
+		}
+		for _, option := range req.Options {
+			if option.Kind == acp.PermissionAllowAlways {
+				t.Fatal("sensitive command offered persistent approval")
+			}
+		}
+		return acp.SelectedPermissionResult("reject_once"), nil
+	}
+	ec := &ExecContext{Host: host, Mode: "auto", SensitiveFilePolicy: "confirm"}
+	out := (BashTool{}).Execute(context.Background(), ec, json.RawMessage(`{"command":"cat .env"}`))
+	if !out.IsError || prompts != 1 || !strings.Contains(out.Title, "rejected") {
+		t.Fatalf("expected one rejected prompt: %+v prompts=%d", out, prompts)
+	}
+}
+
+func TestAutoGitReviewInRealWorktree(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = ws
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	run("init", "-b", "main")
+	if err := os.Mkdir(filepath.Join(ws, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"main.go", "other.go", "sub/file", "deleted"}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(ws, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range names {
+		write(name, "base")
+	}
+	run("add", ".")
+	run("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-m", "base")
+	run("branch", "feature/topic")
+	host := agent.NewLocalHostEnv(ws, false, false)
+	prompts := 0
+	host.PermissionFn = func(_ context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+		prompts++
+		for _, opt := range req.Options {
+			if opt.Kind == acp.PermissionAllowAlways {
+				t.Fatal("unexpected persistent approval")
+			}
+		}
+		return acp.SelectedPermissionResult("reject_once"), nil
+	}
+	ec := &ExecContext{Host: host, Mode: "auto"}
+	execute := func(command string) ToolOutput {
+		raw, _ := json.Marshal(map[string]string{"command": command})
+		return (BashTool{}).Execute(context.Background(), ec, raw)
+	}
+	write("main.go", "staged edit")
+	run("add", "main.go")
+	for _, cmd := range []string{"git checkout feature/topic", "git --no-pager checkout main", "git restore -Sq main.go"} {
+		if out := execute(cmd); out.IsError || prompts != 0 {
+			t.Fatalf("%s: unexpected approval or failure: %+v", cmd, out)
+		}
+	}
+	run("diff", "--cached", "--quiet")
+	if content, err := os.ReadFile(filepath.Join(ws, "main.go")); err != nil || string(content) != "staged edit" {
+		t.Fatalf("unstaging changed the worktree: %q %v", content, err)
+	}
+	for _, name := range names[:3] {
+		write(name, "local edits")
+	}
+	if err := os.Remove(filepath.Join(ws, "deleted")); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{
+		"git checkout {main,other}.go", "env -C sub git checkout file", "env -C sub git restore file",
+		"git checkout deleted", "git --no-pager checkout deleted", "git push --dry-run --prun origin",
+	} {
+		before := prompts
+		if out := execute(cmd); !out.IsError || prompts != before+1 {
+			t.Fatalf("%s: expected single approval and rejection: %+v", cmd, out)
+		}
+	}
+	for _, name := range names[:3] {
+		if data, err := os.ReadFile(filepath.Join(ws, name)); err != nil || string(data) != "local edits" {
+			t.Fatalf("%s changed after rejection: %q %v", name, data, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(ws, "deleted")); !os.IsNotExist(err) {
+		t.Fatalf("deleted file restored after rejection: %v", err)
 	}
 }

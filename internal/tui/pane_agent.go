@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,7 +29,7 @@ type slashCmd struct {
 
 var builtinSlashCmds = []slashCmd{
 	{"/mode", "Select or set mode: auto | plan | ask | bypass"},
-	{"/bypass", "Switch to Bypass mode (auto in workspace; cross-workspace requires approval)"},
+	{"/bypass", "Bypass approvals for commands and files, including external paths"},
 	{"/effort", "Set reasoning effort (off / low / medium / high / max)"},
 	{"/thinking", "Set thinking display (stream_collapse / expanded / collapsed / hidden)"},
 	{"/settings", "Open Settings pane (general, model, safety, hooks, MCP, skills & theme)"},
@@ -1037,13 +1038,17 @@ func agentFooterHeight(width, height int) int {
 	return 1
 }
 
-// Display the prompt size directly when the model has no known window.
+// The footer always shows utilization. A fallback budget or estimated prompt
+// makes CTX approximate, but only an estimated prompt affects CACHE.
 func (a *App) agentUsageValues(snap core.AgentSnapshot) (ctx, cache string, style tcell.Style) {
 	style = a.styles.Base
-	ctx = formatCompactTokens(snap.LastPrompt)
-	if snap.ContextWindow > 0 {
-		pct, _ := usageGaugePercentAndFill(snap.LastPrompt, snap.ContextWindow, 0)
+	ctx = "-"
+	if window := cmp.Or(snap.ContextWindow, snap.FallbackWindow); window > 0 {
+		pct, _ := usageGaugePercentAndFill(snap.LastPrompt, window, 0)
 		ctx = fmt.Sprintf("%d%%", pct)
+		if snap.LastPrompt > 0 && (snap.PromptEstimated || snap.ContextWindow == 0) {
+			ctx = "~" + ctx
+		}
 		if pct >= 90 {
 			style = a.styles.Danger
 		} else if pct >= 75 {
@@ -1051,9 +1056,7 @@ func (a *App) agentUsageValues(snap core.AgentSnapshot) (ctx, cache string, styl
 		}
 	}
 	cache = "-"
-	if snap.PromptEstimated {
-		ctx = "~" + ctx
-	} else if snap.LastPrompt > 0 {
+	if !snap.PromptEstimated && snap.LastPrompt > 0 {
 		pct, _ := usageGaugePercentAndFill(snap.LastCacheRead, snap.LastPrompt, 0)
 		cache = fmt.Sprintf("%d%%", pct)
 	}
@@ -1069,8 +1072,10 @@ func (a *App) openUsage(snap core.AgentSnapshot) {
 	ctx, cache, _ := a.agentUsageValues(snap)
 	if snap.ContextWindow > 0 {
 		lines = append(lines, fmt.Sprintf("CTX      %s  %s/%s", ctx, formatCompactTokens(snap.LastPrompt), formatCompactTokens(snap.ContextWindow)))
+	} else if snap.FallbackWindow > 0 {
+		lines = append(lines, fmt.Sprintf("CTX      %s  %s/%s (default window)", ctx, formatCompactTokens(snap.LastPrompt), formatCompactTokens(snap.FallbackWindow)))
 	} else {
-		lines = append(lines, "CTX      "+ctx+" tokens")
+		lines = append(lines, "CTX      -  "+formatCompactTokens(snap.LastPrompt)+" tokens (unknown window)")
 	}
 	if cache != "-" {
 		lines = append(lines, fmt.Sprintf("CACHE    %s  %s/%s", cache, formatCompactTokens(snap.LastCacheRead), formatCompactTokens(snap.LastPrompt)))

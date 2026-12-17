@@ -37,10 +37,10 @@ func (BashTool) Name() string   { return "Bash" }
 func (BashTool) Kind() string   { return "execute" }
 func (BashTool) ReadOnly() bool { return false }
 func (BashTool) Description() string {
-	return "Run a shell command in the workspace root (or an optional cwd; external cwd requires bypass mode and approval except for local temporary directories in bypass mode). Long output is head/tail truncated with the full text saved to a file you can Read. Set background=true to start a long-running process (dev server, watcher) managed via BashProcess."
+	return "Run a shell command in the workspace root (or an optional cwd; external cwd requires bypass mode). Long output is head/tail truncated with the full text saved to a file you can Read. Set background=true to start a long-running process (dev server, watcher) managed via BashProcess."
 }
 func (BashTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Optional working directory (default workspace root; external cwd requires bypass mode, with approval outside local temporary directories)"},"timeout":{"type":"integer","description":"Timeout in ms (default 120000, max 600000)"},"background":{"type":"boolean","description":"Run in background (for dev servers/watchers) and return process_id/log_path immediately; inspect or stop with BashProcess"}},"required":["command"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Optional working directory (default workspace root; external cwd requires bypass mode)"},"timeout":{"type":"integer","description":"Timeout in ms (default 120000, max 600000)"},"background":{"type":"boolean","description":"Run in background (for dev servers/watchers) and return process_id/log_path immediately; inspect or stop with BashProcess"}},"required":["command"]}`)
 }
 
 func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
@@ -90,122 +90,9 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		cwd = resolvedCWD
 	}
 
-	risk, reason := acp.ClassifyCommandRiskInWorkspace(in.Command, ec.Host.WorkspaceRoot())
-	cmdOutside, xwsReason := acp.DetectCrossWorkspaceCommandInDir(in.Command, ec.Host.WorkspaceRoot(), cwd)
-	isCrossWorkspace := cwdOutside || cmdOutside
-	if cwdOutside {
-		if xwsReason == "" {
-			xwsReason = "working directory outside workspace: " + cwd
-		} else {
-			xwsReason = fmt.Sprintf("working directory outside workspace (%s); %s", cwd, xwsReason)
-		}
-	}
-
-	// Enforce SensitiveFilePolicy on Bash commands so `cat .env` / `head .env`
-	// cannot silently bypass Read/Grep sensitive-file controls as RiskLow.
-	sensitiveFile := ""
-	if !ec.BypassPermissions && ec.SensitiveFilePolicy != "allow" {
-		if sensPath, hasSens := acp.DetectSensitiveFileCommand(in.Command); hasSens {
-			if ec.SensitiveFilePolicy == "block" {
-				return ToolOutput{
-					IsError: true,
-					Title:   "Bash blocked (sensitive file): " + sensPath,
-					Text:    fmt.Sprintf("Command references sensitive file %s, which is blocked by sensitiveFilePolicy=block.", sensPath),
-				}
-			}
-			sensitiveFile = sensPath
-		}
-	}
-
-	// Keep external cwd and sandbox handling independent from prompt policy.
-	reviewExternal := isCrossWorkspace
-	if isCrossWorkspace && canAccessOutsideWorkspace(ec) && !ec.Host.IsRemote() {
-		reviewExternal, xwsReason = acp.DetectOutsideWorkspaceAndTemp(in.Command, ec.Host.WorkspaceRoot(), cwd)
-	}
-	// In auto mode, low- and medium-risk workspace commands run directly;
-	// high-risk commands, sensitive-file commands, and cross-workspace commands
-	// always prompt. Setting nativeAgent.requireCommandPermission=true also gates
-	// medium-risk commands.
-	needsPrompt := reviewExternal || sensitiveFile != "" || (!ec.BypassPermissions && (risk == RiskHigh || (ec.RequireCommandPermission && risk != RiskLow)))
-	if needsPrompt {
-		promptRisk := risk.String()
-		promptReason := reason
-		rawPayload := map[string]any{
-			"command": in.Command,
-			"cwd":     cwd,
-			"risk":    promptRisk,
-			"reason":  promptReason,
-		}
-		if sensitiveFile != "" {
-			rawPayload["sensitive_file"] = sensitiveFile
-			if promptReason == "" {
-				promptReason = "references sensitive file: " + sensitiveFile
-			} else {
-				promptReason = promptReason + "; references sensitive file: " + sensitiveFile
-			}
-			rawPayload["reason"] = promptReason
-		}
-		if isCrossWorkspace {
-			rawPayload["cross_workspace"] = true
-			rawPayload["cross_workspace_reason"] = xwsReason
-			rawPayload["risk"] = RiskHigh.String()
-			if promptReason == "" {
-				rawPayload["reason"] = "cross-workspace: " + xwsReason
-			} else {
-				rawPayload["reason"] = promptReason + "; cross-workspace: " + xwsReason
-			}
-		}
-		rawIn, _ := json.Marshal(rawPayload)
-		opts := []acp.PermissionOption{
-			{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
-		}
-		// High-risk, sensitive-file, and cross-workspace commands never allow
-		// persistent allow_always so each execution is explicitly reviewed.
-		if risk != RiskHigh && !isCrossWorkspace && sensitiveFile == "" {
-			opts = append(opts, acp.PermissionOption{
-				OptionID: "allow_always",
-				Name:     "Allow always (this exact command)",
-				Kind:     acp.PermissionAllowAlways,
-			})
-		}
-		opts = append(opts, acp.PermissionOption{
-			OptionID: "reject_once",
-			Name:     "Reject",
-			Kind:     acp.PermissionRejectOnce,
-		})
-		toolCallID := "native-cmd-" + sanitizeTag(in.Command)
-		title := fmt.Sprintf("Run [%s]: %s", strings.ToUpper(risk.String()), in.Command)
-		if isCrossWorkspace {
-			toolCallID = "native-xws-cmd-" + sanitizeTag(in.Command)
-			if cwdOutside {
-				title = fmt.Sprintf("Cross-workspace Run [%s] (cwd=%s): %s", strings.ToUpper(risk.String()), cwd, in.Command)
-			} else {
-				title = fmt.Sprintf("Cross-workspace Run [%s]: %s", strings.ToUpper(risk.String()), in.Command)
-			}
-		} else if sensitiveFile != "" {
-			toolCallID = "native-sensitive-cmd-" + sanitizeTag(in.Command)
-			title = fmt.Sprintf("Run sensitive file command (%s): %s", sensitiveFile, in.Command)
-		}
-		perm, perr := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
-			ToolCall: acp.ToolCallSummary{
-				ToolCallID: toolCallID,
-				Title:      title,
-				Kind:       "execute",
-				RawInput:   rawIn,
-			},
-			Options: opts,
-		})
-		if perr != nil || perm.Outcome.Outcome != acp.OutcomeSelected || strings.HasPrefix(perm.Outcome.OptionID, "reject") {
-			meta := map[string]any{"rejectedCommand": in.Command}
-			if isCrossWorkspace {
-				meta["crossWorkspace"] = true
-			}
-			return ToolOutput{
-				IsError:  true,
-				Metadata: meta,
-				Title:    "Command rejected: " + in.Command,
-				Text:     "Command execution was rejected by the user. Do not retry the same command without modifying your approach or asking the user.",
-			}
+	if !ec.BypassPermissions {
+		if denied := reviewBashCommand(ctx, ec, in.Command, cwd); denied != nil {
+			return *denied
 		}
 	}
 
@@ -241,9 +128,14 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		ec.OnStreamTail(tail)
 	}
 
-	var extraSandboxWriteRoots []string
-	if isCrossWorkspace && ec.BypassPermissions {
-		extraSandboxWriteRoots = acp.ExtractCrossWorkspacePaths(in.Command, ec.Host.WorkspaceRoot(), cwd)
+	// Bypass skips approval, but neither command arguments nor an external
+	// working directory grant additional sandbox write access.
+	req := agent.CommandRequest{
+		Command:               in.Command,
+		CWD:                   cwd,
+		Sandbox:               ec.SandboxCommands,
+		AllowOutsideWorkspace: cwdOutside,
+		SpillDir:              ec.ScratchDir,
 	}
 	if in.Background {
 		if ec.BgProcs == nil {
@@ -253,14 +145,7 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 				Text:    "Background process execution is unavailable in this session.",
 			}
 		}
-		info, err := ec.BgProcs.Start(ctx, agent.CommandRequest{
-			Command:                in.Command,
-			CWD:                    cwd,
-			Sandbox:                ec.SandboxCommands,
-			SandboxExtraWriteRoots: extraSandboxWriteRoots,
-			AllowOutsideWorkspace:  isCrossWorkspace && ec.BypassPermissions,
-			SpillDir:               ec.ScratchDir,
-		})
+		info, err := ec.BgProcs.Start(ctx, req)
 		if err != nil {
 			return ToolOutput{
 				IsError: true,
@@ -270,16 +155,9 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		}
 		return formatBgProcessOutput("Started background process", info)
 	}
-	res, err := ec.Host.RunHostCommand(ctx, agent.CommandRequest{
-		Command:                in.Command,
-		CWD:                    cwd,
-		Timeout:                timeout,
-		Sandbox:                ec.SandboxCommands,
-		SandboxExtraWriteRoots: extraSandboxWriteRoots,
-		AllowOutsideWorkspace:  isCrossWorkspace && ec.BypassPermissions,
-		OutputCap:              512 * 1024,
-		SpillDir:               ec.ScratchDir,
-	}, func(chunk []byte) {
+	req.Timeout = timeout
+	req.OutputCap = 512 * 1024
+	res, err := ec.Host.RunHostCommand(ctx, req, func(chunk []byte) {
 		if ec.OnStreamTail == nil || len(chunk) == 0 {
 			return
 		}
@@ -370,6 +248,103 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		TermTail:  lastNLines(cleanOut, 8),
 		SpillPath: spill,
 	}
+}
+
+func reviewBashCommand(ctx context.Context, ec *ExecContext, command, cwd string) *ToolOutput {
+	localCWD := cwd
+	if ec.Host.IsRemote() {
+		localCWD = ""
+	}
+	risk, reason := acp.ClassifyCommandRiskInDir(command, ec.Host.WorkspaceRoot(), localCWD)
+	isCrossWorkspace, xwsReason := acp.DetectCrossWorkspaceCommandInDir(command, ec.Host.WorkspaceRoot(), cwd)
+
+	// Enforce SensitiveFilePolicy on Bash commands so `cat .env` / `head .env`
+	// cannot silently bypass Read/Grep sensitive-file controls as RiskLow.
+	sensitiveFile := ""
+	if ec.SensitiveFilePolicy != "allow" {
+		if sensPath, hasSens := acp.DetectSensitiveFileCommand(command); hasSens {
+			if ec.SensitiveFilePolicy == "block" {
+				return &ToolOutput{
+					IsError: true,
+					Title:   "Bash blocked (sensitive file): " + sensPath,
+					Text:    fmt.Sprintf("Command references sensitive file %s, which is blocked by sensitiveFilePolicy=block.", sensPath),
+				}
+			}
+			sensitiveFile = sensPath
+		}
+	}
+
+	if isCrossWorkspace || sensitiveFile != "" {
+		risk = RiskHigh
+	}
+	if risk != RiskHigh && (!ec.RequireCommandPermission || risk == RiskLow) {
+		return nil
+	}
+
+	rawPayload := map[string]any{"command": command, "cwd": cwd, "risk": risk.String()}
+	var reasons []string
+	if reason != "" {
+		reasons = append(reasons, reason)
+	}
+	if sensitiveFile != "" {
+		rawPayload["sensitive_file"] = sensitiveFile
+		reasons = append(reasons, "references sensitive file: "+sensitiveFile)
+	}
+	if isCrossWorkspace {
+		rawPayload["cross_workspace"] = true
+		rawPayload["cross_workspace_reason"] = xwsReason
+		reasons = append(reasons, "cross-workspace: "+xwsReason)
+	}
+	rawPayload["reason"] = strings.Join(reasons, "; ")
+	rawIn, _ := json.Marshal(rawPayload)
+	opts := []acp.PermissionOption{
+		{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
+	}
+	// High-risk, sensitive-file, and cross-workspace commands never allow
+	// persistent allow_always so each execution is explicitly reviewed.
+	if risk != RiskHigh {
+		opts = append(opts, acp.PermissionOption{
+			OptionID: "allow_always",
+			Name:     "Allow always (this exact command)",
+			Kind:     acp.PermissionAllowAlways,
+		})
+	}
+	opts = append(opts, acp.PermissionOption{
+		OptionID: "reject_once",
+		Name:     "Reject",
+		Kind:     acp.PermissionRejectOnce,
+	})
+	toolCallID := "native-cmd-" + sanitizeTag(command)
+	title := fmt.Sprintf("Run [%s]: %s", strings.ToUpper(risk.String()), command)
+	if isCrossWorkspace {
+		toolCallID = "native-xws-cmd-" + sanitizeTag(command)
+		title = fmt.Sprintf("Cross-workspace Run [%s]: %s", strings.ToUpper(risk.String()), command)
+	} else if sensitiveFile != "" {
+		toolCallID = "native-sensitive-cmd-" + sanitizeTag(command)
+		title = fmt.Sprintf("Run sensitive file command (%s): %s", sensitiveFile, command)
+	}
+	perm, perr := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
+		ToolCall: acp.ToolCallSummary{
+			ToolCallID: toolCallID,
+			Title:      title,
+			Kind:       "execute",
+			RawInput:   rawIn,
+		},
+		Options: opts,
+	})
+	if perr != nil || perm.Outcome.Outcome != acp.OutcomeSelected || strings.HasPrefix(perm.Outcome.OptionID, "reject") {
+		meta := map[string]any{"rejectedCommand": command}
+		if isCrossWorkspace {
+			meta["crossWorkspace"] = true
+		}
+		return &ToolOutput{
+			IsError:  true,
+			Metadata: meta,
+			Title:    "Command rejected: " + command,
+			Text:     "Command execution was rejected by the user. Do not retry the same command without modifying your approach or asking the user.",
+		}
+	}
+	return nil
 }
 
 func lastNLines(s string, n int) string {

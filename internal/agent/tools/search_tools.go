@@ -51,7 +51,6 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 	root := displayRoot(ctx, ec)
 	dir, err := ec.Host.PathGuard().ResolveDir(ctx, in.Path)
-	outside := false
 	if err != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 && strings.TrimSpace(in.Path) != "" {
 		if altDir, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
 			dir = altDir
@@ -59,20 +58,14 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		}
 	}
 	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
-		extDir, isOut, extErr := ec.Host.PathGuard().ResolveDirExternal(ctx, in.Path)
+		extDir, _, extErr := ec.Host.PathGuard().ResolveDirExternal(ctx, in.Path)
 		if extErr == nil {
 			dir = extDir
-			outside = isOut
 			err = nil
 		}
 	}
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("Glob denied: %v", err)}
-	}
-	if outside {
-		if denied := confirmCrossWorkspaceAccess(ctx, ec, "Glob", "search", dir); denied != nil {
-			return *denied
-		}
 	}
 	files, err := ec.Host.Backend().ListFiles(ctx, dir)
 	if err != nil {
@@ -172,7 +165,6 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	searchRoot, onlyFile := root, ""
 	if strings.TrimSpace(in.Path) != "" {
 		target, err := ec.Host.PathGuard().ResolveRead(ctx, root, in.Path)
-		outside := false
 		if err != nil && !isRemote && len(ec.AllowedReadRoots) > 0 {
 			if altTarget, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, false); ok {
 				target = altTarget
@@ -183,20 +175,14 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			}
 		}
 		if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
-			extTarget, isOut, extErr := ec.Host.PathGuard().ResolveReadExternal(ctx, root, in.Path)
+			extTarget, _, extErr := ec.Host.PathGuard().ResolveReadExternal(ctx, root, in.Path)
 			if extErr == nil {
 				target = extTarget
-				outside = isOut
 				err = nil
 			}
 		}
 		if err != nil {
 			return ToolOutput{IsError: true, Text: fmt.Sprintf("Grep denied: %v", err)}
-		}
-		if outside {
-			if denied := confirmCrossWorkspaceAccess(ctx, ec, "Grep", "search", target); denied != nil {
-				return *denied
-			}
 		}
 		if info, serr := ec.Host.Backend().Stat(ctx, target); serr == nil && !info.IsDir {
 			onlyFile = target
