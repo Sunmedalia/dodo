@@ -1,10 +1,12 @@
 package acp
 
 import (
-	"os"
-	"path/filepath"
+	"context"
 	"regexp"
 	"strings"
+	"time"
+
+	"dodo/internal/git"
 )
 
 // CommandRisk classifies shell command blast radius for deterministic approval policy.
@@ -80,7 +82,7 @@ func classifyCommandRiskDepth(command string, roots []string, cwd string, depth 
 	if reason := windowsHighRiskReasonSegments(segs); reason != "" {
 		return RiskHigh, reason
 	}
-	if reason := unixHighRiskReasonSegments(collapsed, segs, origSegs, roots, cwd, depth); reason != "" {
+	if reason := unixHighRiskReasonSegments(collapsed, origSegs, roots, cwd, depth); reason != "" {
 		return RiskHigh, reason
 	}
 	if reason := remoteSubstitutionExecReasonSegments(collapsed, segs); reason != "" {
@@ -88,9 +90,6 @@ func classifyCommandRiskDepth(command string, roots []string, cwd string, depth 
 	}
 	if reason := opaqueCommandReasonSegments(segs, origSegs, roots, true); reason != "" {
 		return RiskHigh, reason
-	}
-	if hasForcePushSegments(segs) {
-		return RiskHigh, "force push or remote ref deletion"
 	}
 	if hasRemoteScriptFetchSegments(segs) && pipesIntoShellSegments(segs) {
 		return RiskHigh, "piped remote script execution"
@@ -317,22 +316,14 @@ func hasRecursiveForceRemoveSegments(segs []shellSegment) bool {
 	return false
 }
 
-func hasForcePushSegments(segs []shellSegment) bool {
-	for _, seg := range segs {
-		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
-		if bin != "git" {
-			continue
-		}
-		gsub, gargs := gitSubcommand(args)
-		if gsub != "push" {
-			continue
-		}
-		for _, arg := range gargs {
-			if arg == "-f" || strings.HasPrefix(arg, "--force") || arg == "--prune" || arg == "--mirror" || arg == "--delete" || arg == "-d" ||
-				(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "f")) ||
-				strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, ":") {
-				return true
-			}
+func gitPushMayDeleteRefs(args []string) bool {
+	for _, arg := range args {
+		// Git accepts unambiguous long-option prefixes, including --pru.
+		prune := strings.HasPrefix(arg, "--pru") && strings.HasPrefix("--prune", arg)
+		if arg == "-f" || strings.HasPrefix(arg, "--force") || prune || arg == "--mirror" || arg == "--delete" || arg == "-d" ||
+			(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "f")) ||
+			strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, ":") {
+			return true
 		}
 	}
 	return false
@@ -735,13 +726,19 @@ func gitRestoreOnlyUnstages(args []string) bool {
 		switch arg {
 		case "--":
 			return staged
-		case "--staged", "-S":
+		case "--staged":
 			staged = true
-		case "--quiet", "-q":
+		case "--quiet":
 		default:
-			if strings.HasPrefix(arg, "-") {
+			if !strings.HasPrefix(arg, "-") {
+				continue
+			}
+			// Short flags may be bundled (-Sq or -qS). Any other flag,
+			// including -s and -W, makes this more than simple unstaging.
+			if strings.Trim(arg[1:], "Sq") != "" {
 				return false
 			}
+			staged = staged || strings.Contains(arg, "S")
 		}
 	}
 	return staged
@@ -775,11 +772,15 @@ func gitCheckoutMayDiscard(args []string, cwd string) bool {
 	if branchOnly || target == "" {
 		return false
 	}
-	if cwd == "" || !filepath.IsLocal(target) || strings.ContainsAny(target, "*?[:$") {
+	// Missing files can still be tracked. Only skip review for a verified
+	// local branch, and never treat shell expansions as literal ref names.
+	if cwd == "" || strings.ContainsAny(target, "*?[:$`{}~") {
 		return true
 	}
-	_, err := os.Lstat(filepath.Join(cwd, target))
-	return !os.IsNotExist(err)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := git.Run(ctx, cwd, "show-ref", "--verify", "--quiet", "refs/heads/"+target)
+	return err != nil
 }
 
 // unixHighRiskReasonSegments flags POSIX/macOS commands whose blast radius extends
@@ -788,7 +789,7 @@ func gitCheckoutMayDiscard(args []string, cwd string) bool {
 // permission changes outside the workspace, deletes/moves of system or home paths,
 // git history rewrite/discard, package publishing, container/cluster/infrastructure
 // teardown, and destructive SQL. collapsed must already be lowercased.
-func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment, roots []string, cwd string, depth int) string {
+func unixHighRiskReasonSegments(collapsed string, segs []shellSegment, roots []string, cwd string, depth int) string {
 	dbClient := false
 	for _, seg := range segs {
 		bin, _, _, _ := segmentCommandTokens(seg.tokens, true)
@@ -805,13 +806,12 @@ func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment,
 		}
 	}
 	for idx, seg := range segs {
-		bin, _, args, _ := segmentCommandTokens(seg.tokens, false)
-		var origArgs []string
-		if idx < len(origSegs) {
-			_, _, origArgs, _ = segmentCommandTokens(origSegs[idx].tokens, false)
-		}
-		if len(origArgs) != len(args) {
-			origArgs = args
+		// Unwrap before folding case: env -C consumes a directory, and git
+		// restore distinguishes -S from -s.
+		bin, _, origArgs, _ := segmentCommandTokens(seg.tokens, false)
+		args := make([]string, len(origArgs))
+		for i, arg := range origArgs {
+			args[i] = strings.ToLower(arg)
 		}
 		if bin == "" {
 			continue
@@ -918,6 +918,10 @@ func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment,
 			gsub, gargs := gitSubcommand(args)
 			_, originalGitArgs := gitSubcommand(origArgs)
 			switch gsub {
+			case "push":
+				if gitPushMayDeleteRefs(gargs) {
+					return "force push or remote ref deletion"
+				}
 			case "reset":
 				if hasAnyArg(gargs, "--hard") {
 					return "hard git reset"
@@ -956,8 +960,16 @@ func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment,
 				// A preceding shell segment or git -C/--work-tree can change
 				// where a bare filename resolves. Review ambiguous cases.
 				dir := cwd
-				if idx != 0 || len(args) != len(gargs)+1 {
+				if idx != 0 || len(seg.tokens) != len(args)+1 {
 					dir = ""
+				}
+				for _, opt := range origArgs {
+					if !strings.HasPrefix(opt, "-") {
+						break
+					}
+					if opt != "--no-pager" && opt != "-P" && opt != "--no-optional-locks" {
+						dir = ""
+					}
 				}
 				if gitCheckoutMayDiscard(originalGitArgs, dir) {
 					return "discard working tree changes"

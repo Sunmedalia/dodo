@@ -161,7 +161,9 @@ func TestGitDiscardRisk(t *testing.T) {
 	}
 	for _, cmd := range []string{
 		"git checkout main.go", "git checkout -q Makefile", "git checkout HEAD main.go",
-		"git checkout '*.go'", "git checkout --pathspec-from-file=paths",
+		"git checkout '*.go'", "git checkout --pathspec-from-file=paths", "git checkout {main,other}.go",
+		"env -C sub git restore file", "env -C sub git checkout file", "env -C sub git push --prune origin",
+		"git push --pru origin", "git push --prun origin", "git restore -SqW main.go", "git restore -Sqs HEAD main.go",
 		"git -C sub checkout Makefile", "cd sub && git checkout Makefile",
 		"git restore --staged --work .", "git restore --staged --source=HEAD~1 .",
 		"git restore -S -s HEAD .", "git restore -SW main.go", "git restore -s HEAD main.go",
@@ -172,7 +174,7 @@ func TestGitDiscardRisk(t *testing.T) {
 		}
 	}
 	for _, cmd := range []string{
-		"git checkout main", "git checkout feature/topic", "git checkout -b topic HEAD",
+		"git checkout -b topic HEAD", "git restore -Sq main.go", "git restore -qS main.go",
 		"git checkout -", "git switch main", "git restore -S main.go",
 		"git restore --staged -- --worktree", "git restore -q -S .",
 		"git restore --staged -- --source=HEAD", "sh -c 'git restore -S main.go'",
