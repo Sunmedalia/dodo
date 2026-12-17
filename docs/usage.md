@@ -253,14 +253,16 @@ Diff 审阅基线绑定到当时的 checkout（HEAD 与分支）。如果在终�
 
 | 模式 | 行为 |
 |---|---|
-| `auto` | 默认。读取、修改文件，普通命令（构建、测试、安装依赖、一般文件操作等）直接执行；只有高危命令需要审批（见下文） |
+| `auto` | 默认。自动执行工作区内的常规读写、构建和测试。高危命令和引用外部路径的命令需单次确认。敏感文件按 `sensitiveFilePolicy` 处理。外部工作目录和直接访问外部文件仍受限制。 |
 | `plan` | 只读调研，输出结构化的实施计划 |
 | `ask` | 严格只读的问答，不改文件也不执行命令 |
-| `bypass` | 工作区内自动放行读写与命令；支持跨工作区文件读写与命令执行，但所有跨工作区操作必须经过人工审核确认（仅允许单次放行） |
+| `bypass` | 跳过工具审批。前台和后台命令、高危操作、敏感文件读写、外部工作目录及跨工作区文件操作均无需确认。 |
+
+`bypass` 仍遵守工作区只读限制、显式拒绝的钩子和已启用的命令沙箱。工作区外的修改无法通过 `/rewind` 恢复。
 
 输入框中按 `Tab` 循环切换，也可以用 `/mode <name>` 或 `/bypass` 直接设置。配置中也可以通过 `nativeAgent.defaultMode` 指定默认模式。
 
-**auto 模式下需要审批的高危命令**：`sudo` / `su` 等提权；`rm -rf`、删除或覆盖工作区外（根目录、`~`、`/etc`、`/usr` 等系统目录、`..`）的路径；`git push --force`（普通 `git push` 直接执行）、`git reset --hard`、`git rebase`、`git commit --amend`、`git clean -f`、丢弃工作区改动等；`npm/cargo/twine publish`、`gh release/repo delete/pr merge`；`docker system prune/rm -f/push`、`kubectl delete/apply`、`helm`、`terraform apply/destroy`、云资源删除；`DROP TABLE` 等破坏性 SQL；关机重启、`killall`、停用系统服务；`curl … | sh` 或 `bash <(curl …)` 等远程脚本执行；重定向写入工作区外的路径（`/dev/null` 除外）。无法静态判定实际执行内容的写法也按高危处理：命令名来自变量或命令替换（`$CMD …`）、把程序文本管道或重定向给裸解释器（`base64 -d | sh`、`python3 <<EOF`）、命令行内联的解释器代码（`python3 -c`、`node -e`、`perl -pe`、`ruby -e`、`php -r` 等，包括经 `uv run` / `npx` 等转发，以及 `python3.13`、`pythonw`、`py -3.13`、`ruby3.3`、`php8.3` 等带版本号或替代实现的解释器）、会执行命令的 awk（`system()`、管道到命令）与 sed（`e` 命令 / `s///e`）；运行工作区内的脚本或模块（如 `python3 scripts/x.py`、`python3 -m pytest`）不受影响。`bash -c "…"` / `eval "…"` 会解析内层命令后再判定，多行命令会按语句逐条检查，`\` 续行按 shell 规则拼接后再判定。高危命令只能“允许一次”，不提供“总是允许”。如需恢复“普通命令也要审批”的严格策略，设置 `nativeAgent.requireCommandPermission: true`。
+**auto 模式下需要审批的高危命令**：`sudo` / `su` 等提权；`rm -rf`、删除或覆盖工作区外（根目录、`~`、`/etc`、`/usr` 等系统目录、`..`）的路径；`git push --force`、`git push --prune`（普通 `git push` 直接执行）、`git reset --hard`、`git rebase`、`git commit --amend`、`git clean -f`、`git checkout -- <文件>`、`git restore <文件>` 等丢弃工作区改动的操作（仅取消暂存的 `git restore --staged <文件>` 默认放行）；`npm/cargo/twine publish`、`gh release/repo delete/pr merge`；`docker system prune/rm -f/push`、`kubectl delete/apply`、`helm`、`terraform apply/destroy`、云资源删除；`DROP TABLE` 等破坏性 SQL；关机重启、`killall`、停用系统服务；`curl … | sh` 或 `bash <(curl …)` 等远程脚本执行；重定向写入工作区外的路径（`/dev/null` 除外）。无法静态判定实际执行内容的写法也按高危处理：命令名来自变量或命令替换（`$CMD …`）、把程序文本管道或重定向给裸解释器（`base64 -d | sh`、`python3 <<EOF`）、命令行内联的解释器代码（`python3 -c`、`node -e`、`perl -pe`、`ruby -e`、`php -r` 等，包括经 `uv run` / `npx` 等转发，以及 `python3.13`、`pythonw`、`py -3.13`、`ruby3.3`、`php8.3` 等带版本号或替代实现的解释器）、会执行命令的 awk（`system()`、管道到命令）与 sed（`e` 命令 / `s///e`）；运行工作区内的脚本或模块（如 `python3 scripts/x.py`、`python3 -m pytest`）不受影响。`bash -c "…"` / `eval "…"` 会解析内层命令后再判定，多行命令会按语句逐条检查，`\` 续行按 shell 规则拼接后再判定。高危命令只能“允许一次”，不提供“总是允许”。如需恢复“普通命令也要审批”的严格策略，设置 `nativeAgent.requireCommandPermission: true`。
 
 ### Slash 命令
 

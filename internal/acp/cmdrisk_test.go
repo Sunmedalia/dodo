@@ -103,6 +103,8 @@ func TestClassifyCommandRiskAutoModeHighTier(t *testing.T) {
 		// git history rewrite / publishing
 		"git push -f origin main", "git rebase -i HEAD~3", "git commit --amend -m x",
 		"git stash drop", "git stash clear", "git update-ref -d refs/heads/x", "git reflog expire --expire=now --all",
+		"git checkout -- main.go", "git checkout HEAD -- src/", "git restore main.go", "git restore -- --staged",
+		"git restore --staged --worktree main.go", "git push --prune origin", "git -C src restore main.go",
 		"git gc --prune=now", "git checkout -f main", "git checkout .", "git switch --discard-changes main", "git restore :/",
 		// package publishing / remote mutation
 		"npm publish", "pnpm publish --access public", "yarn npm publish", "cargo publish", "twine upload dist/*",

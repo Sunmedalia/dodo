@@ -232,42 +232,6 @@ func canAccessOutsideWorkspace(ec *ExecContext) bool {
 	return ec != nil && ec.BypassPermissions && ec.Host != nil && !ec.Host.ReadOnly()
 }
 
-// Only resolved local temporary paths are exempt from one-time review.
-func confirmCrossWorkspaceAccess(ctx context.Context, ec *ExecContext, verb, kind, resolvedPath string) *ToolOutput {
-	if canAccessOutsideWorkspace(ec) && !ec.Host.IsRemote() && acp.IsLocalTempPath(resolvedPath) {
-		return nil
-	}
-	rawIn, _ := json.Marshal(map[string]any{
-		"path":            resolvedPath,
-		"operation":       verb,
-		"cross_workspace": true,
-		"risk":            "high",
-		"reason":          "operation outside workspace root",
-	})
-	perm, err := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
-		ToolCall: acp.ToolCallSummary{
-			ToolCallID: "native-xws-" + strings.ToLower(verb) + "-" + sanitizeTag(resolvedPath),
-			Title:      fmt.Sprintf("Cross-workspace %s: %s", verb, resolvedPath),
-			Kind:       kind,
-			Locations:  []acp.ToolCallLocation{{Path: resolvedPath}},
-			RawInput:   rawIn,
-		},
-		Options: []acp.PermissionOption{
-			{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
-			{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce},
-		},
-	})
-	if err != nil || perm.Outcome.Outcome != acp.OutcomeSelected || strings.HasPrefix(perm.Outcome.OptionID, "reject") {
-		return &ToolOutput{
-			Metadata: map[string]any{"permissionDenied": true, "crossWorkspace": true},
-			IsError:  true,
-			Title:    verb + " rejected: " + resolvedPath,
-			Text:     fmt.Sprintf("Cross-workspace %s of %s was rejected by the user. Do not retry without user direction.", verb, resolvedPath),
-		}
-	}
-	return nil
-}
-
 // resolveForRead resolves path access and applies sensitive-file checks without
 // reading file contents yet.
 func resolveForRead(ctx context.Context, ec *ExecContext, path, verb string) (string, string, *ToolOutput) {
@@ -295,9 +259,6 @@ func resolveForRead(ctx context.Context, ec *ExecContext, path, verb string) (st
 		return "", "", &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
 	}
 	if outside {
-		if denied := confirmCrossWorkspaceAccess(ctx, ec, verb, "read", resolved); denied != nil {
-			return "", "", denied
-		}
 		rel = resolved
 	}
 	if rel == "" {
@@ -643,11 +604,6 @@ func openForWrite(ctx context.Context, ec *ExecContext, path, verb string) (stri
 	}
 	if err != nil {
 		return "", "", agent.DiskText{}, false, &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
-	}
-	if outside {
-		if denied := confirmCrossWorkspaceAccess(ctx, ec, verb, "edit", resolved); denied != nil {
-			return "", "", agent.DiskText{}, true, denied
-		}
 	}
 	rel := resolved
 	if !outside {

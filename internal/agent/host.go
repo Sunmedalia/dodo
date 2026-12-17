@@ -20,7 +20,7 @@ type WriteCondition struct {
 	ExpectedOldExist      bool     // whether target existed on disk at read time
 	ExpectedOldHash       [32]byte // expected SHA-256 of existing disk bytes when HasExpectedHash is true
 	HasExpectedHash       bool
-	AllowOutsideWorkspace bool // bypass mode with approval or a local temporary target
+	AllowOutsideWorkspace bool // external target in bypass mode
 }
 
 // WriteOutcome reports the before/after state of an agent-initiated file write.
@@ -40,8 +40,8 @@ type CommandRequest struct {
 	CWD                    string
 	Timeout                time.Duration
 	Sandbox                bool
-	SandboxExtraWriteRoots []string // optional explicitly approved external write targets when Sandbox is true
-	AllowOutsideWorkspace  bool     // bypass mode with approval or a local temporary target
+	SandboxExtraWriteRoots []string // explicit external write targets when Sandbox is true
+	AllowOutsideWorkspace  bool     // external target in bypass mode
 	OutputCap              int
 	SpillDir               string // optional: stream full raw output here when output exceeds OutputCap
 }

@@ -14,7 +14,7 @@ import (
 	"dodo/internal/config"
 )
 
-func TestReviewModeRemovedAndBypassCrossWorkspaceAudited(t *testing.T) {
+func TestReviewModeRemovedAndBypassCrossWorkspaceNoPrompts(t *testing.T) {
 	// Approval fixtures must live outside the system temporary directory.
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -133,18 +133,18 @@ func TestReviewModeRemovedAndBypassCrossWorkspaceAudited(t *testing.T) {
 		t.Fatalf("resumed legacy review session escalated to %q, want read-only \"ask\"", resumed.Mode())
 	}
 
-	// System prompt in bypass mode must describe audited cross-workspace operations.
+	// System prompt in bypass mode must describe automatic cross-workspace operations.
 	secs := BuildSystemSections("bypass", host, ProjectMemory{}, "")
-	if len(secs) < 3 || !strings.Contains(secs[2].Text, "Cross-workspace") {
-		t.Fatalf("expected bypass mode directive to mention cross-workspace approval, got: %+v", secs)
+	if len(secs) < 3 || !strings.Contains(secs[2].Text, "without approval") {
+		t.Fatalf("expected bypass mode directive to describe bypass permissions, got: %+v", secs)
 	}
 
 	stop, err := sess.Prompt(context.Background(), "inspect and update external workspace", nil, nil)
 	if err != nil || stop != "end_turn" {
 		t.Fatalf("Prompt = (%q, %v)", stop, err)
 	}
-	if len(permTitles) != 3 {
-		t.Fatalf("expected 3 approval prompts (Read, Write, Bash), got %d: %v", len(permTitles), permTitles)
+	if len(permTitles) != 0 {
+		t.Fatalf("expected no approval prompts (Read, Write, Bash), got %d: %v", len(permTitles), permTitles)
 	}
 	if b, err := os.ReadFile(filepath.Join(other, "written.txt")); err != nil || string(b) != "ok\n" {
 		t.Fatalf("cross-workspace write failed: err=%v content=%q", err, string(b))

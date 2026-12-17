@@ -14,8 +14,6 @@ const maxCrossWorkspaceDepth = 4
 // executed from workspaceRoot references, navigates to, executes from, or
 // redirects to any path outside workspaceRoot (or uses opaque shell execution
 // whose target paths cannot be statically verified).
-//
-// Local bypass callers may separately check for temporary-directory access.
 func DetectCrossWorkspaceCommand(command, workspaceRoot string) (bool, string) {
 	return DetectCrossWorkspaceCommandInDir(command, workspaceRoot, workspaceRoot)
 }
@@ -25,37 +23,6 @@ func DetectCrossWorkspaceCommand(command, workspaceRoot string) (bool, string) {
 // working directory the command will run in).
 func DetectCrossWorkspaceCommandInDir(command, workspaceRoot, execCWD string) (bool, string) {
 	return detectCommandInRoots(command, workspaceRoot, execCWD, collectWorkspaceRoots(workspaceRoot))
-}
-
-// Temporary roots are local to this process. Never treat a filesystem root as
-// temporary, even if the environment sets TMPDIR to it.
-func localTempRoots() []string {
-	var roots []string
-	dirs := []string{os.TempDir()}
-	if os.PathSeparator == '/' {
-		dirs = append(dirs, "/tmp")
-	}
-	for _, dir := range dirs {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		real, err := filepath.EvalSymlinks(dir)
-		if err == nil && filepath.Dir(real) != real {
-			roots = append(roots, cleanCrossPath(real))
-		}
-	}
-	return roots
-}
-
-func IsLocalTempPath(path string) bool {
-	return filepath.IsAbs(path) && isWithinAnyWorkspaceRoot(path, localTempRoots())
-}
-
-// DetectOutsideWorkspaceAndTemp checks the entire command, including its cwd,
-// so a temporary argument cannot mask another external target.
-func DetectOutsideWorkspaceAndTemp(command, workspaceRoot, execCWD string) (bool, string) {
-	roots := append(collectWorkspaceRoots(workspaceRoot), localTempRoots()...)
-	return detectCommandInRoots(command, workspaceRoot, execCWD, roots)
 }
 
 func detectCommandInRoots(command, workspaceRoot, execCWD string, roots []string) (bool, string) {
@@ -74,7 +41,7 @@ func detectCommandInRoots(command, workspaceRoot, execCWD string, roots []string
 // ExtractCrossWorkspacePaths returns canonicalized external paths explicitly
 // referenced by command (and execCWD if outside workspaceRoot), resolving all
 // relative paths against the actual execution directory so sandbox write
-// allowances match the exact approved targets.
+// allowances match the explicit external targets.
 func ExtractCrossWorkspacePaths(command, workspaceRoot, execCWD string) []string {
 	roots := collectWorkspaceRoots(workspaceRoot)
 	primaryRoot := primaryWorkspaceRoot(workspaceRoot)
@@ -98,19 +65,6 @@ func ExtractCrossWorkspacePaths(command, workspaceRoot, execCWD string) []string
 		out = append(out, p)
 	}
 	return out
-}
-
-// IsPathOutsideWorkspace performs a lexical and symlink check reporting whether
-// requested resolves to a path outside workspaceRoot.
-func IsPathOutsideWorkspace(requested, workspaceRoot string) bool {
-	req := strings.TrimSpace(requested)
-	if req == "" {
-		return false
-	}
-	roots := collectWorkspaceRoots(workspaceRoot)
-	primaryRoot := primaryWorkspaceRoot(workspaceRoot)
-	outside, _, _ := checkCrossWorkspaceToken(req, false, primaryRoot, roots, false, false)
-	return outside
 }
 
 func primaryWorkspaceRoot(workspaceRoot string) string {

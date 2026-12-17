@@ -64,10 +64,10 @@ type modeChoiceSpec struct {
 }
 
 var canonicalModes = []modeChoiceSpec{
-	{"auto", "auto", "Auto edits; confirm high-risk shell"},
+	{"auto", "auto", "Auto edits and builds, review risky actions"},
 	{"plan", "plan", "Read-only planning"},
 	{"ask", "ask", "Strictly read-only Q&A"},
-	{"bypass", "bypass", "Auto in workspace; confirm cross-workspace"},
+	{"bypass", "bypass", "No prompts, including external paths"},
 }
 
 func (a *App) buildModeChoices(ag *core.AgentController, persistDefault bool) ([]pickerChoice, int) {

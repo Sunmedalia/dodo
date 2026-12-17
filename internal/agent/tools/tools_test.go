@@ -384,3 +384,26 @@ func TestUpdatePlanNormalizesStatusesAndEchoesProgress(t *testing.T) {
 		t.Fatalf("expected explicit empty entries to clear plan, got out=%+v called=%v", clearOut, called)
 	}
 }
+
+func TestAutoSensitiveCommandRequiresOneTimeReview(t *testing.T) {
+	host := agent.NewLocalHostEnv(t.TempDir(), false, false)
+	prompts := 0
+	host.PermissionFn = func(_ context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+		prompts++
+		var payload struct{ Risk, Reason string }
+		if err := json.Unmarshal(req.ToolCall.RawInput, &payload); err != nil || payload.Risk != "high" || !strings.Contains(payload.Reason, ".env") {
+			t.Fatalf("missing sensitive-file risk or reason: %s", req.ToolCall.RawInput)
+		}
+		for _, option := range req.Options {
+			if option.Kind == acp.PermissionAllowAlways {
+				t.Fatal("sensitive command offered persistent approval")
+			}
+		}
+		return acp.SelectedPermissionResult("reject_once"), nil
+	}
+	ec := &ExecContext{Host: host, Mode: "auto", SensitiveFilePolicy: "confirm"}
+	out := (BashTool{}).Execute(context.Background(), ec, json.RawMessage(`{"command":"cat .env"}`))
+	if !out.IsError || prompts != 1 || !strings.Contains(out.Title, "rejected") {
+		t.Fatalf("expected one rejected prompt: %+v prompts=%d", out, prompts)
+	}
+}

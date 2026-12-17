@@ -82,7 +82,7 @@ func classifyCommandRiskDepth(command string, roots []string, depth int) (Comman
 		return RiskHigh, reason
 	}
 	if hasForcePushSegments(segs) {
-		return RiskHigh, "force push"
+		return RiskHigh, "force push or remote ref deletion"
 	}
 	if hasRemoteScriptFetchSegments(segs) && pipesIntoShellSegments(segs) {
 		return RiskHigh, "piped remote script execution"
@@ -320,7 +320,7 @@ func hasForcePushSegments(segs []shellSegment) bool {
 			continue
 		}
 		for _, arg := range gargs {
-			if arg == "-f" || strings.HasPrefix(arg, "--force") || arg == "--mirror" || arg == "--delete" || arg == "-d" ||
+			if arg == "-f" || strings.HasPrefix(arg, "--force") || arg == "--prune" || arg == "--mirror" || arg == "--delete" || arg == "-d" ||
 				(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "f")) ||
 				strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, ":") {
 				return true
@@ -892,13 +892,8 @@ func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment,
 				if hasAnyArg(gargs, "-f", "--force") || (len(gargs) == 1 && gargs[0] == ".") {
 					return "discard working tree changes"
 				}
-				afterDash := false
-				for _, a := range gargs {
-					if a == "--" {
-						afterDash = true
-						continue
-					}
-					if afterDash && (a == "." || a == ":/" || a == "*") {
+				for i, a := range gargs {
+					if a == "--" && i+1 < len(gargs) {
 						return "discard working tree changes"
 					}
 				}
@@ -907,10 +902,18 @@ func unixHighRiskReasonSegments(collapsed string, segs, origSegs []shellSegment,
 					return "discard working tree changes"
 				}
 			case "restore":
-				for _, a := range gargs {
-					if a == "." || a == ":/" || a == "*" {
-						return "discard working tree changes"
+				// Only an index-only restore leaves the working tree untouched.
+				staged := false
+				for _, arg := range gargs {
+					if arg == "--" {
+						break
 					}
+					if arg == "--staged" {
+						staged = true
+					}
+				}
+				if !staged || hasShortOrLongFlag(gargs, 'w', "--worktree") || hasAnyArg(gargs, "--no-staged") {
+					return "discard working tree changes"
 				}
 			case "filter-branch", "filter-repo", "replace":
 				return "git history rewrite"

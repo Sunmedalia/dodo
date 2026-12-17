@@ -54,9 +54,6 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("ListDir denied: %v", err)}
 	}
 	if outside {
-		if denied := confirmCrossWorkspaceAccess(ctx, ec, "ListDir", "search", dir); denied != nil {
-			return *denied
-		}
 		displayDir = dir
 	}
 	entries, err := ec.Host.Backend().ReadDir(ctx, dir)
