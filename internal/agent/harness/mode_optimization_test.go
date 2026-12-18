@@ -154,3 +154,78 @@ func TestReviewModeRemovedAndBypassCrossWorkspaceNoPrompts(t *testing.T) {
 		t.Fatalf("expected 0 workspace checkpoints for cross-workspace-only writes, got %+v", cps)
 	}
 }
+
+func TestModeChangeDuringStreamBlocksPendingWrite(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "blocked.txt")
+	args, _ := json.Marshal(map[string]string{"file_path": path, "content": "blocked"})
+	var sess *Session
+	prov := &eventProvider{steps: []func(func(llm.StreamEvent)) (string, error){
+		func(on func(llm.StreamEvent)) (string, error) {
+			on(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "w", ToolName: "Write"})
+			if err := sess.SetMode("plan"); err != nil {
+				return "", err
+			}
+			on(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "w", ToolName: "Write", Args: args})
+			return "tool_use", nil
+		},
+		textStep("Write blocked."),
+	}}
+	cfg := config.DefaultNativeAgentConfig()
+	cfg.DefaultMode = "auto"
+	sess = newTestSession(t, agent.NewLocalHostEnv(root, false, false), prov, cfg, nil)
+	if _, err := sess.Prompt(context.Background(), "write a file", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("write was not blocked: %v", err)
+	}
+	if len(prov.requests) < 2 {
+		t.Fatal("missing tool result")
+	}
+	data, _ := json.Marshal(prov.requests[1].Messages)
+	if !strings.Contains(string(data), "disabled in plan mode") {
+		t.Fatalf("missing plan denial: %s", data)
+	}
+}
+
+type modeSwitchHost struct {
+	agent.HostEnv
+	session *Session
+}
+
+func (h *modeSwitchHost) WriteWorkspaceText(ctx context.Context, path, content, name string, cond agent.WriteCondition) (agent.WriteOutcome, error) {
+	if err := h.session.SetMode("ask"); err != nil {
+		return agent.WriteOutcome{}, err
+	}
+	return h.HostEnv.WriteWorkspaceText(ctx, path, content, name, cond)
+}
+
+func TestModeChangeBetweenSerialWrites(t *testing.T) {
+	root := t.TempDir()
+	write := func(id string) llm.ContentPart {
+		args, err := json.Marshal(map[string]string{"file_path": filepath.Join(root, id), "content": id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return llm.ContentPart{Type: "tool_use", ToolCallID: id, ToolName: "Write", Input: args}
+	}
+	prov := &scriptedProvider{id: "mock", steps: []scriptedStep{
+		{toolCalls: []llm.ContentPart{write("first"), write("second")}, stopReason: "tool_use"},
+		{text: "Done.", stopReason: "end_turn"},
+	}}
+	cfg := config.DefaultNativeAgentConfig()
+	cfg.DefaultMode = "bypass"
+	host := &modeSwitchHost{HostEnv: agent.NewLocalHostEnv(root, false, false)}
+	sess := newTestSession(t, host, prov, cfg, nil)
+	host.session = sess
+	if _, err := sess.Prompt(context.Background(), "write two files", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "first")); err != nil || string(data) != "first" {
+		t.Fatalf("in-flight write did not finish: %q, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "second")); !os.IsNotExist(err) {
+		t.Fatalf("second write should be blocked in ask mode: %v", err)
+	}
+}

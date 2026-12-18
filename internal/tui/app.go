@@ -304,6 +304,7 @@ type App struct {
 	paneContentRects   map[int]core.Rect
 
 	// Transient toast notification, history & animation
+	paneReturn        notificationReturn
 	toast             string
 	toastLevel        ToastLevel
 	toastAt           time.Time
@@ -2726,6 +2727,9 @@ func (a *App) Draw() {
 	a.syncInboxNotice()
 	a.curView = core.ViewSnapshot{}
 	a.curView = a.currentView()
+	if a.paneReturn.to != a.curView.ActivePaneID {
+		a.paneReturn = notificationReturn{}
+	}
 	a.rememberView(a.curView.WSID)
 	if a.launcher.paneID != a.curView.ActivePaneID {
 		a.launcher = launcherState{}

@@ -1115,8 +1115,19 @@ func (a *App) drawBottomBar() {
 	})
 	x += mw
 
-	fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
-	x += fw + 1
+	if a.paneReturn.from > 0 {
+		label := fmt.Sprintf(" Back to p%d ", a.paneReturn.from)
+		if r.W < 42 {
+			label = " Back "
+		}
+		bw := a.drawPill(x, r.Y, label, a.styles.Chrome.Foreground(a.palette.Info).Bold(true))
+		a.registerClick(core.Rect{X: x, Y: r.Y, W: bw, H: 1}, a.returnFromNotification)
+		x += bw + 1
+	}
+	if a.paneReturn.from == 0 || r.W >= 42 {
+		fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
+		x += fw + 1
+	}
 	if vs.SyncInput {
 		sw := a.drawPill(x, r.Y, " SYNC ", a.styles.WarningPill)
 		x += sw + 1

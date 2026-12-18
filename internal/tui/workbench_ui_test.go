@@ -1071,3 +1071,72 @@ func TestAgentUsageNarrowSplit(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletionReturnButton(t *testing.T) {
+	for _, tc := range []struct {
+		width int
+		theme string
+	}{{140, "github-dark"}, {40, "github-light"}} {
+		t.Run(tc.theme, func(t *testing.T) {
+			a, scr, _, _ := newTestApp(t, tc.width, 32)
+			a.SetTheme(tc.theme, false)
+			origin := a.currentPane()
+			_, target := a.mgr.CreateSharedWorkspaceIn("other", core.PaneAgent, false)
+			a.attention.ensureInit()
+			a.attention.unreadDone[target.ID] = true
+			a.openAgentSwitcher("done")
+			if a.currentPane() != target {
+				t.Fatal("did not focus completion")
+			}
+			a.jumpToCompletedAgent(target.ID)
+			a.Toast("Another notification")
+			a.Draw()
+			clickText(t, a, scr, a.bottomBarRect.Y, "Back")
+			if a.currentPane() != origin || a.paneReturn.from != 0 {
+				t.Fatal("did not return to original pane")
+			}
+		})
+	}
+}
+
+func TestReturnAfterSourceClosed(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 100, 32)
+	_, target := a.mgr.CreateSharedWorkspaceIn("target", core.PaneAgent, false)
+	source, _ := a.mgr.CreateSharedWorkspace("source", core.PaneTerminal)
+	a.jumpToCompletedAgent(target.ID)
+	if err := a.mgr.CloseWorkspace(source.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.returnFromNotification()
+	if a.currentPane() != target || a.toast != "Previous pane closed" || a.paneReturn.from != 0 {
+		t.Fatal("stale return target not handled")
+	}
+}
+
+func TestZenPermissionReturnShortcut(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 100, 32)
+	origin := a.currentPane()
+	_, target := a.mgr.CreateSharedWorkspaceIn("other", core.PaneTerminal, false)
+	target.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "permission", Message: "Approve command"})
+	a.zen = true
+	a.Draw()
+	chord := func(key tcell.Key, text string) {
+		a.HandleEvent(tcell.NewEventKey(tcell.KeyNUL, "", tcell.ModCtrl))
+		a.HandleEvent(tcell.NewEventKey(key, text, tcell.ModNone))
+		a.Draw()
+	}
+	chord(tcell.KeyRune, "p")
+	if a.currentPane() != target || a.bottomBarRect.H != 0 {
+		t.Fatal("expected permission target with no bottom bar")
+	}
+	chord(tcell.KeyBackspace2, "")
+	if !a.zen || a.currentPane() != origin || a.paneReturn.from != 0 {
+		t.Fatal("shortcut did not return in Zen mode")
+	}
+	chord(tcell.KeyRune, "p")
+	a.focusAgentPane(origin.ID)
+	a.Draw()
+	if a.paneReturn.from != 0 {
+		t.Fatal("manual focus change in Zen mode left a stale return")
+	}
+}

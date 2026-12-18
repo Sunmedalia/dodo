@@ -1850,6 +1850,8 @@ turnLoop:
 		streamRetries = 0
 		emptyRetries = 0
 
+		// The user may have changed mode while the response streamed.
+		mode = s.Mode()
 		// Persist assistant message node preserving exact stream block order.
 		aParts := orderedParts
 		if len(aParts) > 0 {
@@ -1924,13 +1926,13 @@ turnLoop:
 			}
 		}
 		// Execute tool calls: parallel for pure read-only batches, strictly serial for mutations.
-		results, doomHalt, doomNotice, stepEdited := s.executeToolBatch(ctx, turnID, mode, cfgSnap, pendingCalls, argErrs, doom, &checks)
+		results, doomHalt, doomNotice, stepEdited := s.executeToolBatch(ctx, turnID, cfgSnap, pendingCalls, argErrs, doom, &checks)
 		if stepEdited {
 			editedAnyFile = true
 		}
 
 		toolMsg := llm.Message{Role: llm.RoleTool, Parts: results}
-		if _, err := store.Append(SessionNode{Kind: NodeMessage, Mode: mode, Message: &toolMsg, Task: checks.snapshot()}); err != nil {
+		if _, err := store.Append(SessionNode{Kind: NodeMessage, Mode: s.Mode(), Message: &toolMsg, Task: checks.snapshot()}); err != nil {
 			return "error", fmt.Errorf("persist tool results: %w", err)
 		}
 

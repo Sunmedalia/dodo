@@ -119,6 +119,8 @@ make build
 
 点击底栏的 **active** 或 **done** 数字可以只看运行中或未读完成的任务。只有一个匹配项时直接跳转。列表显示打开时的状态，跳转不会向目标发送按键或处理审批。
 
+从完成通知、底栏 **done** 或 **blocked**、收件箱消息跳转到其他面板后，点击底栏 **Back to p…**（窄窗口显示 **Back**）或按 `Ctrl+Space` 再按 `Backspace` 回到跳转前的面板，并恢复原来的放大状态。Zen 模式下也可使用该快捷键。手动切换到其他面板后，返回按钮消失。
+
 **顶栏**显示当前工作区的 Tab。点击 `+` 新建，双击活动 Tab 重命名。右侧显示审批、完成提醒、Inbox 和连接信息。
 
 **侧栏**显示工作区、分支和状态。单击侧栏可将键盘焦点移到侧栏，共用分隔线的圆角会朝左。单击面板可将焦点切回面板。工作区徽标优先提示待审批、错误、运行、未读完成及待审阅。进入侧栏后按 `j/k` 移动，选中工作区时显示关闭按钮，`Enter` 跳转，`Space` 展开或收起，`p` 切换面板列表，`Esc` 返回正文。
@@ -174,6 +176,7 @@ Diff 正文不足 76 列时自动使用统一视图。宽度达到 40 列即可�
 | `Alt+N` | `c` / `n` | 新建 Workspace |
 | `Alt+1..9` | `1..9` | 切换到第 n 个 Workspace |
 | `Alt+P` | `p` | 跳转到待审批的权限请求（会自动恢复被隐藏的 Agent 面板） |
+| — | `Backspace` | 返回通知跳转前的面板 |
 | `Ctrl+Q` / `Alt+Q` | `q` | 守护进程模式下 detach；前台模式下退出 |
 
 ## 各面板操作
@@ -324,6 +327,8 @@ Diff 审阅基线绑定到当时的 checkout（HEAD 与分支）。如果在终�
 `bypass` 仍遵守工作区只读限制、显式拒绝的钩子和已启用的命令沙箱。启用 `nativeAgent.sandboxCommands` 时，前后台命令引用外部路径或切换到外部目录都不会扩大沙箱的可写范围。命令沙箱不限制直接使用文件工具进行的编辑。工作区外的修改无法通过 `/rewind` 恢复。
 
 输入框中按 `Tab` 循环切换，也可以用 `/mode <name>` 或 `/bypass` 直接设置。配置中也可以通过 `nativeAgent.defaultMode` 指定默认模式。
+
+内置 Agent 运行时也可以点击模式名称切换。新模式对后续工具调用和下一次模型请求生效。已开始的操作和正在等待审批的请求沿用原模式。取消当前任务后，该面板仍保留新模式。
 
 **auto 模式下需要审批的高危命令**：`sudo` / `su` 等提权；`rm -rf`、删除或覆盖工作区外（根目录、`~`、`/etc`、`/usr` 等系统目录、`..`）的路径；`git push --force`、`git push --prune`（普通 `git push` 直接执行）、`git reset --hard`、`git rebase`、`git commit --amend`、`git clean -f`、`git checkout [<版本>] [--] <文件>`、`git restore <文件>` 等可能覆盖工作区或暂存区改动的操作（普通取消暂存 `git restore --staged <文件>` 或 `git restore -S <文件>` 默认放行，指定恢复来源时需确认）；`npm/cargo/twine publish`、`gh release/repo delete/pr merge`；`docker system prune/rm -f/push`、`kubectl delete/apply`、`helm`、`terraform apply/destroy`、云资源删除；`DROP TABLE` 等破坏性 SQL；关机重启、`killall`、停用系统服务；`curl … | sh` 或 `bash <(curl …)` 等远程脚本执行；重定向写入工作区外的路径（`/dev/null` 除外）。无法静态判定实际执行内容的写法也按高危处理：命令名来自变量或命令替换（`$CMD …`）、把程序文本管道或重定向给裸解释器（`base64 -d | sh`、`python3 <<EOF`）、命令行内联的解释器代码（`python3 -c`、`node -e`、`perl -pe`、`ruby -e`、`php -r` 等，包括经 `uv run` / `npx` 等转发，以及 `python3.13`、`pythonw`、`py -3.13`、`ruby3.3`、`php8.3` 等带版本号或替代实现的解释器）、会执行命令的 awk（`system()`、管道到命令）与 sed（`e` 命令 / `s///e`）；运行工作区内的脚本或模块（如 `python3 scripts/x.py`、`python3 -m pytest`）不受影响。`bash -c "…"` / `eval "…"` 会解析内层命令后再判定，多行命令会按语句逐条检查，`\` 续行按 shell 规则拼接后再判定。高危命令只能“允许一次”，不提供“总是允许”。如需恢复“普通命令也要审批”的严格策略，设置 `nativeAgent.requireCommandPermission: true`。
 

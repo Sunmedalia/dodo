@@ -369,6 +369,14 @@ func TestIndependentClientGlobalActionsStayScopedToInvokingClient(t *testing.T) 
 		t.Fatalf("jumpToPermission leaked to Client A (%d) or global activeWS (%d), want ws1 (%d)", viewA.wsID, mgr.ActiveWorkspace().ID, ws1.ID)
 	}
 
+	if viewA.paneReturn.from != 0 || app.paneReturn.from != 0 || viewB.paneReturn.to != ws2Pane.ID {
+		t.Fatal("permission return must belong only to client B")
+	}
+	app.withClientView(clientB, func() { app.returnFromNotification() })
+	if viewB.wsID != ws1.ID || viewB.paneReturn.from != 0 {
+		t.Fatal("client B did not return")
+	}
+
 	// 3. openNewWorkspaceModal -> "New Shared Workspace" invoked by Client B switches ONLY Client B to ws3.
 	app.activeClientID = clientB.id
 	app.withClientView(clientB, func() {
