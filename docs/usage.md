@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | s
 curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- -y
 
 # 指定版本或安装目录
-curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.4 --bin-dir "$HOME/bin"
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.5 --bin-dir "$HOME/bin"
 
 # 跳过 Skill 安装并保留 Shell 配置（亦可用 --install-skills / --modify-path 显式开启）
 curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --skip-skills --no-modify-path

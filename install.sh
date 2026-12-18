@@ -5,7 +5,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --yes
-#   curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.4
+#   curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.5
 #
 # Environment variables:
 #   DODO_VERSION         Release version to install (default: latest)
@@ -162,7 +162,7 @@ Usage:
   install.sh [options]
 
 Options:
-  -v, --version <ver>       Release version to install (e.g. v0.1.4, 0.1.4, latest)
+  -v, --version <ver>       Release version to install (e.g. v0.1.5, 0.1.5, latest)
   -b, --bin-dir <dir>       Directory to install the dodo binary (default: ~/.local/bin)
   --skills-dir <dir>        Target directory for Agent Skill (repeatable; overrides default)
   --install-skills          Install Dodo Agent Skill without prompting (alias: --with-skills)
