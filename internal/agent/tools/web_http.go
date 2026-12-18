@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/net/html/charset"
 )
@@ -44,10 +46,17 @@ func publicWebIP(ip netip.Addr) bool {
 	return true
 }
 
-func checkWebURL(u *url.URL) error {
+const maxWebURLBytes = 4096
+
+func checkWebURL(u *url.URL) error { return checkWebURLSize(u, maxWebURLBytes) }
+
+func checkWebURLSize(u *url.URL, limit int) error {
+	if len(u.String()) > limit {
+		return fmt.Errorf("encoded URL exceeds %d bytes", limit)
+	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	port := u.Port()
-	if (u.Scheme != "https" && u.Scheme != "http") || host == "" || u.User != nil || len(u.String()) > 4096 ||
+	if (u.Scheme != "https" && u.Scheme != "http") || host == "" || u.User != nil ||
 		(port != "" && !(u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80")) {
 		return fmt.Errorf("expected a public HTTP(S) URL without credentials on the default port")
 	}
@@ -82,6 +91,9 @@ var webClient = &http.Client{
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		// net/http populates Referer before this hook, including the previous query.
 		req.Header.Del("Referer")
+		if err := req.Context().Err(); err != nil {
+			return err
+		}
 		if len(via) > 5 {
 			return fmt.Errorf("too many redirects")
 		}
@@ -93,11 +105,18 @@ var webClient = &http.Client{
 }
 
 func getWeb(ctx context.Context, client *http.Client, target string) (finalURL, kind, body string, err error) {
+	return getWebWithURLLimit(ctx, client, target, maxWebURLBytes)
+}
+
+func getWebWithURLLimit(ctx context.Context, client *http.Client, target string, limit int) (finalURL, kind, body string, err error) {
+	if err = ctx.Err(); err != nil {
+		return "", "", "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return "", "", "", fmt.Errorf("invalid URL")
 	}
-	if err = checkWebURL(req.URL); err != nil {
+	if err = checkWebURLSize(req.URL, limit); err != nil {
 		return "", "", "", err
 	}
 	req.Header.Set("User-Agent", "Dodo/1.0")
@@ -116,10 +135,21 @@ func getWeb(ctx context.Context, client *http.Client, target string) (finalURL, 
 	var reader io.Reader = limited
 	switch kind {
 	case "text/html", "application/xhtml+xml":
-		reader, err = charset.NewReader(reader, ct)
-		if err != nil {
-			return "", "", "", err
+		// The HTML sniffer only samples the first 1024 bytes. A long ASCII
+		// header can hide UTF-8 text, so verify the bounded body before using
+		// the default Windows-1252 decoder.
+		raw, readErr := io.ReadAll(limited)
+		if readErr != nil {
+			return "", "", "", readErr
 		}
+		if limited.N == 0 {
+			return "", "", "", fmt.Errorf("page exceeds 3 MiB")
+		}
+		enc, name, certain := charset.DetermineEncoding(raw, ct)
+		if name == "utf-8" || (!certain && name == "windows-1252" && utf8.Valid(raw)) {
+			return resp.Request.URL.String(), kind, strings.ToValidUTF8(string(raw), "�"), nil
+		}
+		reader = enc.NewDecoder().Reader(bytes.NewReader(raw))
 	case "text/plain", "text/markdown":
 		if label := params["charset"]; label != "" {
 			reader, err = charset.NewReaderLabel(label, reader)

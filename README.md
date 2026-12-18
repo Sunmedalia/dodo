@@ -152,7 +152,7 @@ Dodo 原生 Agent 随二进制内置六个技能，按需加载，无需复制�
 
 ### 原生联网工具
 
-原生 `web_search` 和 `web_fetch` 无需 API Key 或外部 CLI。在 **Settings → Safety → Native Web Tools** 中可以关闭这两个工具。关闭后，主 Agent 和子 Agent 都不能再调用它们，bypass 模式也不例外。这个设置不控制其他程序、Shell 或外部 MCP 的网络访问。单独禁用技能只会隐藏对应技能。
+原生 `web_search` 和 `web_fetch` 无需 API Key 或外部 CLI。在 **Settings → Safety → Native Web Tools** 中可以关闭这两个工具。关闭时会取消主 Agent 和子 Agent 正在执行的原生联网请求，并停止后续搜索源切换。关闭后即使在 bypass 模式下也无法调用这两个工具。这个设置不控制其他程序、Shell 或外部 MCP 的网络访问。单独禁用技能只会隐藏对应技能。
 
 以下字段可放在 `nativeAgent.web` 下。
 
@@ -164,7 +164,7 @@ Dodo 原生 Agent 随二进制内置六个技能，按需加载，无需复制�
 | `timeoutSeconds` | `15` | 单次 HTTP 请求含重定向的超时秒数，支持 1–60。 |
 | `maxResults` | `10` | 搜索结果上限，支持 1–10。未指定 `limit` 时最多返回 5 条。 |
 
-只使用公开关键词和 URL。搜索页可能改版、限流或要求验证。原生工具从运行 Dodo 的机器直连公开 HTTP(S) 默认端口，不使用环境代理、登录 Cookie 或网页脚本，每次连接检查目标 IP，最多允许 5 次跳转，跳转时清除 Referer。
+搜索词最多 512 个字符，中文按字符计数。只使用公开关键词和 URL。搜索页可能改版、限流或要求验证。原生工具从运行 Dodo 的机器直连公开 HTTP(S) 默认端口，不使用环境代理、登录 Cookie 或网页脚本，每次连接检查目标 IP，最多允许 5 次跳转，跳转时清除 Referer。
 
 `web_fetch` 会合并多篇文章并跳过带隐藏属性或常见隐藏内联样式的内容。纯文本和 Markdown 按响应声明的字符集解码，支持 GBK。响应最多 3 MiB，每次最多返回 12000 个字符，按提示用 `offset` 继续读取。
 

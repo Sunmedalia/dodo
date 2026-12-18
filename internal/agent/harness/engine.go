@@ -184,6 +184,7 @@ type Session struct {
 	closed              bool
 	sessionCtx          context.Context
 	sessionCancel       context.CancelFunc
+	webCalls            map[context.Context]context.CancelFunc // protected by mu
 	providerID          string
 	providerCfg         config.LLMProviderConfig
 	provider            llm.Provider
@@ -771,6 +772,7 @@ func (s *Session) ensureSkillsCatalog(ctx context.Context) *skills.Catalog {
 func (s *Session) Close() {
 	s.mu.Lock()
 	s.closed = true
+	s.cancelWebCallsLocked()
 	cancel := s.sessionCancel
 	s.mu.Unlock()
 	if cancel != nil {
@@ -923,6 +925,13 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.EnableRepoMap = cloned.EnableRepoMap
 	s.cfg.SandboxCommands = cloned.SandboxCommands
 	s.cfg.SensitiveFilePolicy = cloned.SensitiveFilePolicy
+	// Revoke the old policy before publishing its replacement. A quick
+	// off/on cycle must not allow an earlier search to resume its fallback.
+	if !cloned.Web.IsEnabled() || s.cfg.Web.SearchProvider != cloned.Web.SearchProvider ||
+		s.cfg.Web.RequirePermission != cloned.Web.RequirePermission ||
+		s.cfg.EffectiveRequireCommandPermission() != cloned.EffectiveRequireCommandPermission() {
+		s.cancelWebCallsLocked()
+	}
 	s.cfg.RequireCommandPermission = cloned.RequireCommandPermission
 	s.cfg.Web = cloned.Web
 	s.cfg.PermissionTimeoutSec = cloned.PermissionTimeoutSec

@@ -317,7 +317,6 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 			AllowedReadRoots:         s.skillAllowedReadRoots(ctx),
 			SensitiveFilePolicy:      sensPolicy,
 			RequireCommandPermission: reqPerm,
-			Web:                      s.webConfig(),
 			BypassPermissions:        bypass,
 			SandboxCommands:          cfgSnap.SandboxCommands,
 			AllowSubagent:            false,

@@ -110,7 +110,6 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 			BgProcs:                  s.bgProcs,
 			SensitiveFilePolicy:      sensPolicy,
 			RequireCommandPermission: reqPerm,
-			Web:                      s.webConfig(),
 			BypassPermissions:        bypass,
 			SandboxCommands:          cfgSnap.SandboxCommands,
 			AllowSubagent:            true,
@@ -419,6 +418,43 @@ func (s *Session) recordBeforeWrite(absPath string, prev agent.DiskText) error {
 	return s.cps().RecordBeforeWrite(absPath, prev)
 }
 
+func (s *Session) cancelWebCallsLocked() {
+	for _, cancel := range s.webCalls {
+		cancel()
+	}
+	clear(s.webCalls)
+}
+
+// Register atomically with the policy snapshot. Subagents share their execution
+// context across parallel calls, so only update a private copy here.
+func (s *Session) executeWebTool(ctx context.Context, t tools.Tool, ec *tools.ExecContext, input json.RawMessage) tools.ToolOutput {
+	s.mu.Lock()
+	if s.closed || !s.cfg.Web.IsEnabled() {
+		s.mu.Unlock()
+		return tools.ToolOutput{Title: t.Name(), IsError: true, Text: "Native web access is disabled. Do not retry via another tool."}
+	}
+	local := *ec
+	local.Web = s.cfg.Web
+	local.RequireCommandPermission = s.cfg.EffectiveRequireCommandPermission()
+	run, cancel := context.WithCancel(ctx)
+	if s.webCalls == nil {
+		s.webCalls = make(map[context.Context]context.CancelFunc)
+	}
+	s.webCalls[run] = cancel
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.webCalls, run)
+		s.mu.Unlock()
+	}()
+	out := t.Execute(run, &local, input)
+	if run.Err() != nil {
+		return tools.ToolOutput{Title: t.Name(), IsError: true, Text: "Web request canceled. Do not retry via another tool."}
+	}
+	return out
+}
+
 // runToolGated executes one tool call through the shared deterministic gate
 // used by both the main loop and subagents: PreToolUse hooks (deny / ask with
 // host permission), execution, then PostEdit / PostToolUse hook feedback.
@@ -452,7 +488,13 @@ func (s *Session) runToolGated(ctx context.Context, t tools.Tool, call llm.Conte
 	if onStart != nil {
 		onStart()
 	}
-	out := t.Execute(ctx, ec, call.Input)
+	var out tools.ToolOutput
+	switch t.Name() {
+	case "web_search", "web_fetch":
+		out = s.executeWebTool(ctx, t, ec, call.Input)
+	default:
+		out = t.Execute(ctx, ec, call.Input)
+	}
 
 	// PostEdit & PostToolUse hooks append deterministic feedback back into observation.
 	if !out.IsError && len(out.Diffs) > 0 {

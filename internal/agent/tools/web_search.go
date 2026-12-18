@@ -14,6 +14,10 @@ import (
 	"golang.org/x/net/html"
 )
 
+// A 512-rune query can expand to 512 × 4 UTF-8 bytes × 3 escaped
+// characters. Reserve room for the provider endpoint and market parameter.
+const maxSearchURLBytes = 512*4*3 + 128
+
 type WebSearchTool struct{}
 
 func (WebSearchTool) Name() string   { return "web_search" }
@@ -76,7 +80,7 @@ func searchWeb(ctx context.Context, ec *ExecContext, raw json.RawMessage, client
 			}
 			target = "https://www.bing.com/search?mkt=" + market + "&q=" + url.QueryEscape(in.Query)
 		}
-		_, _, body, err := getWeb(ctx, client, target)
+		_, _, body, err := getWebWithURLLimit(ctx, client, target, maxSearchURLBytes)
 		if err != nil {
 			failures = append(failures, provider+": "+err.Error())
 			continue

@@ -200,41 +200,40 @@ func pageText(body string) string {
 	if err != nil {
 		return ""
 	}
-	var mains, articles []*html.Node
-	// Ignore hidden ancestors before picking content. Only select outermost
-	// articles so nested replies don't appear twice.
-	var collect func(*html.Node, bool, bool)
-	collect = func(n *html.Node, inMain, inArticle bool) {
+	// Keep outermost main and article elements together in document order.
+	// An article nested inside main (or another article) is already included.
+	var roots []*html.Node
+	var collect func(*html.Node, bool)
+	collect = func(n *html.Node, inside bool) {
 		for child := n.FirstChild; child != nil; {
 			next := child.NextSibling
 			if child.Type == html.ElementNode {
 				if hiddenWebElement(child) || skipWebTag(child.Data) {
 					n.RemoveChild(child)
 				} else {
-					main, article := child.Data == "main", child.Data == "article"
-					if main && !inMain {
-						mains = append(mains, child)
+					content := child.Data == "main" || child.Data == "article"
+					if content && !inside {
+						roots = append(roots, child)
 					}
-					if article && !inArticle {
-						articles = append(articles, child)
-					}
-					collect(child, inMain || main, inArticle || article)
+					collect(child, inside || content)
 				}
 			}
 			child = next
 		}
 	}
-	collect(doc, false, false)
-	for _, roots := range [][]*html.Node{mains, articles, {webElement(doc, "body")}} {
-		var parts []string
-		for _, root := range roots {
-			if text := visibleText(root); text != "" {
-				parts = append(parts, text)
-			}
+	collect(doc, false)
+	var parts []string
+	for _, root := range roots {
+		if text := visibleText(root); text != "" {
+			parts = append(parts, text)
 		}
-		if len(parts) > 0 {
-			return strings.TrimSpace(visibleText(webElement(doc, "title")) + "\n" + strings.Join(parts, "\n"))
-		}
+	}
+	bodyText := strings.Join(parts, "\n")
+	if bodyText == "" {
+		bodyText = visibleText(webElement(doc, "body"))
+	}
+	if bodyText != "" {
+		return strings.TrimSpace(visibleText(webElement(doc, "title")) + "\n" + bodyText)
 	}
 	return ""
 }

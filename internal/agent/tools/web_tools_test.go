@@ -178,10 +178,12 @@ func TestWebRedirectPrivacyAndCharset(t *testing.T) {
 
 func TestWebArticleVisibility(t *testing.T) {
 	for input, want := range map[string]string{
-		"<article>first</article><article>second</article>":                      "first\nsecond",
-		"<main hidden>hidden</main><main>visible</main>":                         "visible",
-		"<div hidden><main>hidden</main></div><article>visible</article>":        "visible",
-		"<article>one<article>nested</article></article><article>last</article>": "one\nnested\nlast",
+		"<main>index</main><article>one</article><article>two</article>":                                   "index\none\ntwo",
+		"<article>first</article><main>body<article>nested</article></main><article hidden>hide</article>": "first\nbody\nnested",
+		"<article>first</article><article>second</article>":                                                "first\nsecond",
+		"<main hidden>hidden</main><main>visible</main>":                                                   "visible",
+		"<div hidden><main>hidden</main></div><article>visible</article>":                                  "visible",
+		"<article>one<article>nested</article></article><article>last</article>":                           "one\nnested\nlast",
 		"<main>yes<span hidden>no</span><span aria-hidden='true'>no</span><div style='color:red; DISPLAY: none !important'>no</div><p style='visibility:hidden'>no</p></main>": "yes",
 	} {
 		if got := pageText(input); got != want {
@@ -252,5 +254,64 @@ func TestWebDisabledEvenInBypass(t *testing.T) {
 		if !out.IsError || !strings.Contains(out.Text, "disabled") {
 			t.Fatal(out)
 		}
+	}
+}
+
+func TestWebHTMLLongASCIIHead(t *testing.T) {
+	for _, tc := range []struct{ kind, meta, body string }{
+		{"text/html", "", "中文文档"},
+		{"text/html; charset=gbk", "", "\xd6\xd0\xce\xc4\xce\xc4\xb5\xb5"},
+		{"text/html", "<meta charset='gbk'>", "\xd6\xd0\xce\xc4\xce\xc4\xb5\xb5"},
+	} {
+		client := &http.Client{Transport: webTestTransport(func(*http.Request) *http.Response {
+			return webFixture(tc.kind, "<head>"+tc.meta+strings.Repeat(" ", 1200)+"</head><main>"+tc.body+"</main>")
+		})}
+		_, _, html, err := getWeb(t.Context(), client, "https://example.org/")
+		if err != nil || pageText(html) != "中文文档" {
+			t.Fatalf("%s %s: text=%q err=%v", tc.kind, tc.meta, pageText(html), err)
+		}
+	}
+}
+
+func TestWebLongSearchQueries(t *testing.T) {
+	for _, query := range []string{strings.Repeat("字", 460), strings.Repeat("文", 512), strings.Repeat("𠮷", 512)} {
+		calls := 0
+		client := &http.Client{Transport: webTestTransport(func(r *http.Request) *http.Response {
+			calls++
+			if r.URL.Query().Get("q") != query {
+				t.Fatal("query truncated")
+			}
+			if checkWebURL(r.URL) == nil {
+				t.Fatal("ordinary URL size limit was relaxed")
+			}
+			if calls == 1 {
+				resp := webFixture("text/plain", "")
+				resp.StatusCode = 429
+				return resp
+			}
+			return webFixture("text/html", "<div class='result'><a class='result__a' href='https://go.dev/'>Go</a></div>")
+		})}
+		raw, _ := json.Marshal(map[string]string{"query": query})
+		out := searchWeb(t.Context(), &ExecContext{}, raw, client)
+		if out.IsError || calls != 2 {
+			t.Fatalf("calls=%d: %s", calls, out.Text)
+		}
+	}
+}
+
+func TestWebCancellationStopsFallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	client := &http.Client{Transport: webTestTransport(func(r *http.Request) *http.Response {
+		calls++
+		cancel()
+		resp := webFixture("text/plain", "")
+		resp.StatusCode = 429
+		return resp
+	})}
+	out := searchWeb(ctx, &ExecContext{}, json.RawMessage("{\"query\":\"Go\"}"), client)
+	if !out.IsError || calls != 1 {
+		t.Fatalf("canceled search made %d requests: %+v", calls, out)
 	}
 }
