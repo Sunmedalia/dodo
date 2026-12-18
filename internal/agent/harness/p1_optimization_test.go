@@ -287,6 +287,8 @@ func TestOptionalBuiltinToolsDeferredUntilNeeded(t *testing.T) {
 	t.Setenv("DODO_INBOX_FILE", "")
 
 	prov := &captureProvider{id: "mock"}
+	cfg := config.DefaultNativeAgentConfig()
+	cfg.Skills.Disabled = []string{"find-skills", "web-search", "web-fetch", "docs-search", "agent-browser", "deep-research"}
 	sess, err := NewSession(Options{
 		Host:          host,
 		SessionDir:    t.TempDir(),
@@ -296,7 +298,7 @@ func TestOptionalBuiltinToolsDeferredUntilNeeded(t *testing.T) {
 		ProviderID:    "mock",
 		Provider:      prov,
 		Model:         "claude-sonnet-4-5",
-		Config:        config.DefaultNativeAgentConfig(),
+		Config:        cfg,
 	})
 	if err != nil {
 		t.Fatal(err)

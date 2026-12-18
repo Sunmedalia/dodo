@@ -137,6 +137,29 @@ dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 
 ## Agent Skills
 
+Dodo 原生 Agent 随二进制内置六个技能，按需加载，无需复制到项目目录。
+
+| 调用示例 | 用途与依赖 |
+|---|---|
+| `/skill web-search 查找 Go 最新稳定版的发布说明` | 通过 Bing 公开搜索页找资料，读取原文并附来源。 |
+| `/skill web-fetch 总结 https://go.dev/doc/` | 提取公开网页正文，也可读取纯文本、Markdown 和 JSON。 |
+| `/skill docs-search 查 Go 1.26 的 net/http 超时设置` | 按依赖版本查官方文档，可选用已连接的 Context7。 |
+| `/skill agent-browser 检查页面的交互流程` | 通过已连接的浏览器工具或已安装的 agent-browser CLI 操作动态页面。 |
+| `/skill deep-research 对比 Go 和 Rust 的跨平台编译支持` | 检索多份资料、交叉核对并标注出处。 |
+| `/skill find-skills 推荐适合 Go 项目的测试技能` | 优先查本地技能，可联网查询 skills.sh、比较候选。不会因查询自动安装。 |
+
+同名的项目、用户或额外目录技能优先。可在 `nativeAgent.skills.disabled` 中按 ID 禁用，例如 `["web-search", "find-skills"]`。禁用同样适用于同名的外部技能。
+
+### 原生联网工具
+
+`web_search` 和 `web_fetch` 由 Go 直接发起请求，无需搜索服务 API Key 或外部 CLI。技能负责指导使用，禁用技能不会关闭工具。设置 `nativeAgent.requireCommandPermission` 为 `true` 可在非 bypass 模式下逐次审批联网请求。
+
+- `web_search` 把公开关键词发送给 Bing，默认返回 5 条，最多 10 条。不要在查询或 URL 中放入私有代码、密钥或内部标识。搜索页可能改版、限流或要求验证，此时工具会报告失败。
+- `web_fetch` 从运行 Dodo 的机器直连公开 HTTP(S) 默认端口，检查每次连接的目标 IP，限制 5 次跳转和 15 秒超时。工具不使用环境代理、登录 Cookie，也不运行网页脚本。响应最多 3 MiB，每次最多返回 12000 个字符，可按提示用 `offset` 继续读取。
+- 两个工具都支持中文。联网冒烟测试可运行 `DODO_TEST_LIVE_WEB=1 go test ./internal/agent/tools -run TestWebLive -count=1`，会访问 Bing、go.dev 和 skills.sh。
+
+### 外部 Agent 的 Dodo 协作技能
+
 从 v0.1.2 起，Dodo 将四个协作 Skill 合并为一个 [`dodo` Skill](.agents/skills/dodo/)。Agent 先读取 `SKILL.md`，再按任务打开 `references/` 中的文档。安装内容取决于[所选发布版本](#快速开始)。
 
 | 模块文档 | 用途 |

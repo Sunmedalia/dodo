@@ -410,6 +410,8 @@ func DefaultRegistry() *Registry {
 		UpdatePlanTool{},
 		SpawnSubagentTool{},
 		LoadSkillTool{},
+		WebSearchTool{},
+		WebFetchTool{},
 		InboxTool{},
 		MCPToolSearchTool{},
 	)

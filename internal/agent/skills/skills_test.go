@@ -89,8 +89,8 @@ Run custom linter across repository.
 	})
 
 	all := cat.All()
-	if len(all) != 5 {
-		t.Fatalf("expected 5 non-shadowed skills, got %d: %+v", len(all), all)
+	if len(all) != 11 {
+		t.Fatalf("expected 5 external and 6 builtin skills, got %d: %+v", len(all), all)
 	}
 
 	goRev, ok := cat.Find("go-review")
@@ -155,8 +155,8 @@ func TestDisableCompatDirsAndCreateTemplate(t *testing.T) {
 		HomeDir:       homeDir,
 		Config:        config.NativeSkillsConfig{DisableCompatDirs: true},
 	})
-	if len(cat.All()) != 0 {
-		t.Fatalf("expected 0 skills when DisableCompatDirs=true, got %+v", cat.All())
+	if _, ok := cat.FindAny("compat-only"); ok {
+		t.Fatalf("expected no compat-only skill when DisableCompatDirs=true, got %+v", cat.All())
 	}
 
 	targetDir := filepath.Join(ws, ".dodo", "skills")
@@ -199,5 +199,31 @@ func TestSkillUTF8SafeTruncation(t *testing.T) {
 	}
 	if !loaded.Truncated || !utf8.ValidString(loaded.Body) {
 		t.Fatalf("LoadBody produced invalid UTF-8 or missed truncation: truncated=%v valid=%v", loaded.Truncated, utf8.ValidString(loaded.Body))
+	}
+}
+
+func TestBuiltinSkills(t *testing.T) {
+	ctx := context.Background()
+	opts := DiscoverOptions{HomeDir: t.TempDir(), IsRemote: true}
+	cat := Discover(ctx, opts)
+	for id, marker := range map[string]string{"find-skills": "skills.sh", "web-search": "web_search", "web-fetch": "web_fetch", "docs-search": "Context7", "agent-browser": "snapshot -i", "deep-research": "web_search"} {
+		sk, ok := cat.Find(id)
+		if !ok || sk.Scope != ScopeBuiltin || sk.IsRemote || !sk.UserInvocable || !strings.Contains(cat.FormatPromptCatalog(), id+"** [BUILTIN]") {
+			t.Fatalf("missing builtin %s: %+v", id, sk)
+		}
+		loaded, err := LoadBody(ctx, nil, sk)
+		if err != nil || !strings.Contains(loaded.Body, marker) || loaded.Truncated || len(loaded.BundledFiles) > 0 {
+			t.Fatalf("loading %s: %+v %v", id, loaded, err)
+		}
+	}
+	opts.Config.Disabled = []string{"web-search"}
+	opts.Config.ExtraDirs = []string{t.TempDir()}
+	writeTestSkill(t, opts.Config.ExtraDirs[0], "find-skills", "---\nname: find-skills\n---\nLocal replacement")
+	cat = Discover(ctx, opts)
+	if sk, ok := cat.Find("find-skills"); !ok || sk.Scope != ScopeExtra {
+		t.Fatalf("expected override: %+v", sk)
+	}
+	if _, ok := cat.Find("web-search"); ok || strings.Contains(cat.FormatPromptCatalog(), "web-search") {
+		t.Fatal("disabled builtin visible")
 	}
 }
