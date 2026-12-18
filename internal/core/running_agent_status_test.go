@@ -539,3 +539,52 @@ func TestSharedDaemonHookSessionBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexCompletionFallback(t *testing.T) {
+	now := time.Now()
+	running := &DetectedTerminalAgent{Agent: "codex", Running: true, CommandActive: true, UpdatedAt: now}
+	quiet := DetectedTerminalAgent{Agent: "codex", CommandActive: true, UpdatedAt: now.Add(3 * time.Second)}
+	for _, tt := range []struct {
+		name      string
+		prev      *DetectedTerminalAgent
+		interrupt time.Time
+		activity  time.Time
+		blocked   bool
+	}{
+		{"just opened", nil, time.Time{}, time.Time{}, false},
+		{"interrupted", running, now.Add(time.Second), now, false},
+		{"interrupted before prev update", &DetectedTerminalAgent{Agent: "codex", Running: true, CommandActive: true, UpdatedAt: now.Add(2 * time.Second)}, now.Add(time.Second), now, false},
+		{"approval", running, time.Time{}, now, true},
+	} {
+		next := quiet
+		if tt.blocked {
+			next.ScreenState = &terminal.ScreenAgentState{State: "blocked"}
+		}
+		next.trackCodexCompletion(tt.prev, tt.interrupt, tt.activity)
+		if !next.CompletedAt.IsZero() {
+			t.Errorf("%s inferred done", tt.name)
+		}
+	}
+	done := quiet
+	done.trackCodexCompletion(running, time.Time{}, now)
+	again := quiet
+	again.UpdatedAt = now.Add(time.Minute)
+	again.trackCodexCompletion(&done, time.Time{}, now)
+	if !again.CodexDone() || !again.CompletedAt.Equal(quiet.UpdatedAt) {
+		t.Fatalf("completion not retained: %+v", again)
+	}
+	p := &Pane{Kind: PaneTerminal}
+	p.SetDetectedAgent(&again)
+	ps, n, _, _ := paneStatusLocked(p, true, false)
+	if ps.State != "done" || n != 0 {
+		t.Fatalf("status %+v", ps)
+	}
+	if state := computeUnifiedPaneState(daemon.MuxPaneInfo{Kind: "terminal", DetectedAgent: detectedAgentBadge("codex", "Codex", &again)}); state != "completed" {
+		t.Fatal(state)
+	}
+	next := *running
+	next.trackCodexCompletion(&again, time.Time{}, now)
+	if !next.CompletedAt.IsZero() {
+		t.Fatal("stale completion")
+	}
+}

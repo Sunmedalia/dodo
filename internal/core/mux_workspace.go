@@ -7,7 +7,38 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
+	"dodo/internal/toolpath"
 )
+
+// Resolve only registered agent IDs on the daemon host without holding m.mu.
+// Never treat the ID as shell input.
+func (m *WorkspaceManager) resolveHookedProgram(root string, extraPaths []string, agent string, kind PaneKind, opts *terminalSpawnOpts) error {
+	if agent == "" {
+		return nil
+	}
+	if kind != PaneTerminal || opts.Cmd != "" {
+		return invalidControl("--agent requires a terminal and cannot be combined with a command")
+	}
+	id, err := config.NormalizeHookAgentID(agent)
+	if err != nil {
+		return invalidControl(err.Error())
+	}
+	var resolver *toolpath.Resolver
+	if m.backend != nil {
+		resolver = m.backend.ToolResolver()
+	}
+	for _, h := range config.LaunchableHarnesses(root, extraPaths, resolver, nil) {
+		if h.ID != id {
+			continue
+		}
+		opts.program = h.BinaryPath
+		if opts.Title == "" {
+			opts.Title = h.Name
+		}
+		return nil
+	}
+	return invalidControl("cannot launch " + id + ": check the CLI installation and dodo hook status")
+}
 
 // --- New Workspace ---
 
@@ -102,12 +133,30 @@ func (m *WorkspaceManager) muxKillWorkspace(ctx context.Context, req daemon.MuxT
 
 func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNewTabResponse, error) {
 	kind := PaneAgent
+	if req.Agent != "" {
+		kind = PaneTerminal
+	}
 	if req.Kind != "" {
 		k, ok := NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
 		if !ok {
 			return daemon.MuxNewTabResponse{}, invalidControl("unknown pane kind " + req.Kind)
 		}
 		kind = k
+	}
+	var opts terminalSpawnOpts
+	if req.Agent != "" {
+		m.mu.RLock()
+		ws := m.findWorkspaceByTargetLocked(req.Workspace)
+		if ws == nil {
+			m.mu.RUnlock()
+			return daemon.MuxNewTabResponse{}, notFoundControl("workspace not found")
+		}
+		root := ws.Root
+		extraPaths := append([]string(nil), m.cfg.ExtraPaths...)
+		m.mu.RUnlock()
+		if err := m.resolveHookedProgram(root, extraPaths, req.Agent, kind, &opts); err != nil {
+			return daemon.MuxNewTabResponse{}, err
+		}
 	}
 	m.mu.Lock()
 	ws := m.findWorkspaceByTargetLocked(req.Workspace)
@@ -116,7 +165,7 @@ func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNew
 		return daemon.MuxNewTabResponse{}, notFoundControl("workspace not found")
 	}
 	prevTab := ws.WorkspaceTab
-	p := m.newWorkspaceTabLocked(ws, kind)
+	p := m.newWorkspaceTabWithOptsLocked(ws, kind, opts)
 	tab := p.tab
 	if title := strings.TrimSpace(req.Title); title != "" {
 		tab.Title = title

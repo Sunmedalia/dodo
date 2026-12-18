@@ -152,14 +152,17 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 			switch {
 			case det.IsScreenBlocked():
 				ps.Activity = "blocked"
+			case det.CodexDone():
+				ps.State = "done"
+			case det.CodexRunning():
+				ps.State, ps.Running, runningCount = "running", true, 1
 			case det.Running:
 				ps.Activity = "active"
 			default:
 				ps.Activity = "open"
 			}
 		}
-		// Terminal pane running/permission/error/done state is driven strictly by
-		// explicit agent hooks; plain terminal commands and PTY heuristics are ignored.
+		// Explicit lifecycle states take priority over detected activity.
 		if ext != nil {
 			ps.Tool = ext.Tool
 			switch ext.State {

@@ -64,6 +64,8 @@ type StartOptions struct {
 	TargetHost string
 	// DisableShellIntegration opts out of zero-config OSC 133 + OSC 7 injection.
 	DisableShellIntegration bool
+	// DirectProgram means the PTY leader is the command itself, not an idle shell.
+	DirectProgram bool
 	// OnDataReady is invoked at most once per coalesced output batch when bytes
 	// are buffered and waiting for DrainOutput. Mutually exclusive with OnOutput.
 	OnDataReady func()
@@ -127,6 +129,7 @@ type Backend interface {
 // Session owns the PTY and emulator. The UI applies output through Feed or
 // DrainOutput, so rendering and emulator mutations stay serialized on the UI loop.
 type Session struct {
+	directProgram                bool
 	VT                           *vt.Emulator
 	file                         *os.File
 	cmd                          *exec.Cmd
@@ -388,6 +391,7 @@ func startSession(rw io.ReadWriter, f *os.File, cmd *exec.Cmd, local *localPTY, 
 	}
 
 	s := &Session{
+		directProgram:     opts.DirectProgram,
 		VT:                vt.NewEmulator(w, h),
 		file:              f,
 		cmd:               cmd,
@@ -1704,7 +1708,7 @@ func (s *Session) foregroundAndShellPID() (fgPGID, shellPID int) {
 // (for example after Ctrl+C or a subshell exit) never leaves the shell stuck
 // in a non-idle state, and a running child process is never misreported idle.
 func (s *Session) IsShellIdle() bool {
-	if s == nil {
+	if s == nil || s.directProgram {
 		return false
 	}
 	if fgPGID, shellPID := s.foregroundAndShellPID(); fgPGID > 0 && shellPID > 0 {
@@ -1722,6 +1726,14 @@ func (s *Session) IsShellIdle() bool {
 func (s *Session) IsCommandRunning() bool {
 	if s == nil {
 		return false
+	}
+	if s.directProgram {
+		select {
+		case <-s.done:
+			return false
+		default:
+			return true
+		}
 	}
 	if fgPGID, shellPID := s.foregroundAndShellPID(); fgPGID > 0 && shellPID > 0 {
 		return fgPGID != shellPID

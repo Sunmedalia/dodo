@@ -1159,3 +1159,42 @@ func TestExternalAgentReadyIgnoresStaleCompletedWhenForegroundIsMakeOrIdleShell(
 	}
 	termPane.ActiveTerminal().Session = nil
 }
+
+func TestMuxHookedAgentLaunch(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("PATH", root)
+	exe := filepath.Join(root, "pi")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	if err := os.WriteFile(exe, []byte("stub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewWorkspaceManager(ManagerOptions{Root: root, Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+	if _, err := mgr.muxNewTab(daemon.MuxNewTabRequest{Agent: "pi"}); err == nil {
+		t.Fatal("accepted unhooked CLI")
+	}
+	path, err := config.ExternalHookSettingsPath("pi", true, root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.InstallExternalHook("pi", path, "dodo", false); err != nil {
+		t.Fatal(err)
+	}
+	tab, err := mgr.muxNewTab(daemon.MuxNewTabRequest{Agent: "pi"})
+	if err != nil || tab.Tab.Index != 2 || tab.Pane.Kind != "terminal" || tab.Pane.Title != "Pi Coding Agent" {
+		t.Fatalf("new tab %+v %v", tab, err)
+	}
+	split, err := mgr.muxSplit(daemon.MuxSplitRequest{Target: tab.Pane.Ref, Agent: "pi", Title: "pi-2", Axis: "vertical"})
+	if err != nil || split.Pane.TabID != tab.Tab.ID || split.Pane.Title != "pi-2" {
+		t.Fatalf("split %+v %v", split, err)
+	}
+	for _, req := range []daemon.MuxSplitRequest{{Agent: "pi", Cmd: "cat"}, {Agent: "pi", Kind: "files"}, {Agent: "pi; echo bad"}} {
+		if _, err := mgr.muxSplit(req); err == nil {
+			t.Fatalf("accepted %+v", req)
+		}
+	}
+}

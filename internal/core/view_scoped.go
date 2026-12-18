@@ -383,6 +383,18 @@ func (m *WorkspaceManager) ResizeActiveIn(wsID, tabID int, dir NavDir, delta flo
 
 // SplitActiveIn splits the active pane of (wsID, tabID) along axis with kind.
 func (m *WorkspaceManager) SplitActiveIn(wsID, tabID int, axis SplitAxis, kind PaneKind) (*Pane, error) {
+	return m.splitActiveIn(wsID, tabID, axis, kind, terminalSpawnOpts{})
+}
+
+// SplitProgramIn starts a resolved executable directly in a new terminal split.
+func (m *WorkspaceManager) SplitProgramIn(wsID, tabID int, axis SplitAxis, path, title string) (*Pane, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("expected absolute program path")
+	}
+	return m.splitActiveIn(wsID, tabID, axis, PaneTerminal, terminalSpawnOpts{program: path, Title: title})
+}
+
+func (m *WorkspaceManager) splitActiveIn(wsID, tabID int, axis SplitAxis, kind PaneKind, opts terminalSpawnOpts) (*Pane, error) {
 	m.mu.Lock()
 	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
@@ -394,7 +406,8 @@ func (m *WorkspaceManager) SplitActiveIn(wsID, tabID int, axis SplitAxis, kind P
 		m.mu.Unlock()
 		return nil, fmt.Errorf("no active pane")
 	}
-	p := m.splitPaneWithOptsLocked(ws, target, axis, kind, 0.50, false, terminalSpawnOpts{interactive: m.uiAttached.Load()})
+	opts.interactive = m.uiAttached.Load()
+	p := m.splitPaneWithOptsLocked(ws, target, axis, kind, 0.50, false, opts)
 	m.mu.Unlock()
 	m.emitChange()
 	return p, nil

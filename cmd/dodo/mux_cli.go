@@ -450,9 +450,9 @@ AI Agent & Workbench Control:
   open <path[:line]>  Open a file in the Files preview pane (-t <target>)
 
 Layout, Tabs, Hide-Keepalive & Workspace Control:
-  split (sp)          Split a pane (-x/--horizontal|-v/--vertical, -k terminal|agent|files|diff, -c dir, --title, --cmd, --ratio, -b, -d, [cmd])
+  split (sp)          Split a pane (-x/--horizontal|-v/--vertical, -k terminal|agent|files|diff, -c dir, --title, --agent ID | --cmd, --ratio, -b, -d, [cmd])
   new-workspace       Create a workspace (-n title, -w/--worktree slug, --kind)
-  new-tab             Create a tab in a workspace (-w, -k, --title, -d)
+  new-tab             Create a tab in a workspace (-w, -k, --agent ID, --title, -d)
   switch-tab          Switch active tab (-w, <tN|wN:tN|tb_<hex>|title|next|prev>)
   rename-tab          Rename a tab (-w, --tab, <title>)
   kill-tab            Close a tab (-t/--tab TAB|PANE, -w, -f/--force)
@@ -494,6 +494,8 @@ Examples:
   dodo mux start .
   dodo mux new-workspace --worktree fix-auth --wait-setup
   dodo mux scripts && dodo mux run-script test --wait
+  dodo mux new-tab --agent pi
+  dodo mux split -x --agent codex
   dodo mux split -v -k terminal -c ./internal --title tests
   dodo mux send -t w1:t1:p2 "go test ./..." Enter --wait-idle --capture
   dodo mux exec --in-pane -t tests "pwd"
@@ -1436,7 +1438,8 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
 	var horiz, vert, detach, before bool
-	var axis, kind, cwd, title, cmdFlag string
+	var axis, kind, cwd, title, cmdFlag, agent string
+	fs.StringVar(&agent, "agent", "", "launch a hooked CLI agent (e.g. pi)")
 	var ratio float64
 	fs.BoolVar(&horiz, "x", false, "split horizontally (left/right)")
 	fs.BoolVar(&horiz, "horizontal", false, "split horizontally (left/right)")
@@ -1488,6 +1491,7 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	defer cancel()
 	var resp daemon.MuxSplitResponse
 	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSplit, daemon.MuxSplitRequest{
+		Agent:  agent,
 		Target: effectivePaneTarget(g.Target, rd),
 		Axis:   axis,
 		Kind:   kind,

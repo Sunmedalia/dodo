@@ -300,6 +300,7 @@ func BuildJSONSchema() map[string]any {
 							"thinkingDisplay": propFromMeta("nativeAgent.ui.thinkingDisplay", nil),
 							"showToolArgs":    propFromMeta("nativeAgent.ui.showToolArgs", nil),
 							"showTimestamps":  propFromMeta("nativeAgent.ui.showTimestamps", nil),
+							"showTokenSpeed":  propFromMeta("nativeAgent.ui.showTokenSpeed", nil),
 						},
 					},
 				},

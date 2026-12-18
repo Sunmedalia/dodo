@@ -367,6 +367,10 @@ func paneLiveState(p *core.Pane) (state, agentLabel, detail string, completedAt 
 		case "completed":
 			return "completed", label, detail, ext.UpdatedAt
 		}
+	} else if det := p.DetectedAgentStatus(); det.CodexRunning() {
+		return "running", "codex", "", time.Time{}
+	} else if det.CodexDone() {
+		return "completed", "codex", "Turn completed", det.CompletedAt
 	}
 	return "idle", "", "", time.Time{}
 }

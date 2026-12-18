@@ -705,6 +705,28 @@ func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.UI.ShowTimestamps = nil; return nil })
 			}),
 		},
+		{
+			id:         "nativeAgent.ui.showTokenSpeed",
+			category:   "Display",
+			label:      "Show Token Speed",
+			detail:     "Output tokens per second",
+			badge:      boolBadge(na.UI.EffectiveShowTokenSpeed()),
+			badgeStyle: boolBadgeStyle(na.UI.EffectiveShowTokenSpeed()),
+			sourceTag:  a.settingSourceTag("nativeAgent.ui.showTokenSpeed"),
+			modified:   na.UI.EffectiveShowTokenSpeed(),
+			keywords:   "tokens speed tok/s throughput",
+			action: func() {
+				next := !na.UI.EffectiveShowTokenSpeed()
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.UI.ShowTokenSpeed = &next; return nil }); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Show token speed: " + boolBadge(next))
+			},
+			reset: a.makeResetAction("nativeAgent.ui.showTokenSpeed", "Show Token Speed", func() error {
+				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.UI.ShowTokenSpeed = nil; return nil })
+			}),
+		},
 	}
 }
 

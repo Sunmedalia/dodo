@@ -27,7 +27,7 @@ For companion subsystems, see [hooks.md](hooks.md) (`dodo hook`), [inbox.md](inb
 | Fast one-off command (clean output + exit code) | `dodo mux exec --dir <repo> --json "<cmd>"` |
 | Stateful shell command (keeps `cd`, `export`, venv) | `dodo mux exec --in-pane --create -t <pane> --json "<cmd>"` |
 | Background dev server / watcher / interactive TUI | `dodo mux split -v -k terminal --title srv --cmd "<cmd>" -d` → `wait -t srv --match "<ready-re>" --timeout 30s --capture` |
-| Start and wait for a hooked external CLI agent | `PANE=$(dodo mux split -x --title pi-1 --cmd "pi --approve" -d)` → `dodo mux wait -t "$PANE" --external-agent-ready --timeout 30s` |
+| Start and wait for a hooked external CLI agent | `PANE=$(dodo mux split -x --agent pi --title pi-1 -d)` → `dodo mux wait -t "$PANE" --external-agent-ready --timeout 30s` |
 | Drive a peer CLI agent inside a terminal pane | `dodo mux prompt -t "$PANE" --wait --timeout 3m "<prompt>"` (or `dodo mux send -t "$PANE" --paste --enter "<prompt>" --wait-external-state turn-end --timeout 3m --capture`) |
 | Drive a Dodo Agent pane | `dodo mux send -t agent "<prompt>" --wait-idle --wait-permission --timeout 5m --capture --json` |
 | Unblock an Agent waiting on permission | `dodo mux permissions --json` → `dodo mux approve --id <perm-id> --allow` (or `--always` / `--deny` / `--cancel`) |
@@ -75,11 +75,13 @@ Inspect the exit code and JSON shape:
 - **Exit `124` (timeout)**: stdout emits flat `MuxWaitResponse` (`{.matched: false, .reason: "timeout", .capture: {...}}`, **not** nested under `.wait`); inspect `.capture` or interrupt with `dodo mux agent -t agent cancel`.
 
 ### C. Supervise Hooked External CLI Agents in Terminal Panes
+Use `dodo mux new-tab --agent pi --json` for a new tab, or `dodo mux split -x --agent pi --json` for a right split (`-v` for down). Reuse the returned `pane.ref`. The daemon resolves the executable and checks user and workspace hooks. Use `dodo hook status --json` and `dodo hook status --project --json` for discovery. Use `--cmd` separately when you need custom arguments.
+
 When Claude Code, Codex, Gemini CLI, AGY, Pi, or OpenCode runs inside a terminal pane with Dodo hooks installed (see [hooks.md](hooks.md)):
 - `dodo mux ls --json` exposes `state` (unified state: `idle|completed|running|blocked|error|busy|exited`), `externalAgent`, `externalAgentState` (`running|permission|completed|idle|error`), `externalAgentMessage`, and top-level `eventSeq` (current daemon event cursor). Note: `idle` on a terminal pane reflects shell PTY idle (which stays `false` while an interactive CLI holds the foreground), so inspect `state` or `externalAgentState` instead.
 - **Launch + deterministic ready wait** (no `sleep` guessing):
   ```sh
-  PANE=$(dodo mux split -x -k terminal --title pi-1 --cmd "pi --approve" -d)
+  PANE=$(dodo mux split -x --agent pi --title pi-1 -d)
   dodo mux wait -t "$PANE" --external-agent-ready --timeout 30s --json
   ```
 - **Wait for turn completion (returns immediately if already in target state)**:

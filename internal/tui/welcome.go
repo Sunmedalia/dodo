@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/toolpath"
 )
@@ -34,14 +35,40 @@ func (a *App) rememberView(id int) {
 	}
 }
 
+func (a *App) toolResolver() *toolpath.Resolver {
+	if a.mgr == nil || a.mgr.Backend() == nil {
+		return nil
+	}
+	return a.mgr.Backend().ToolResolver()
+}
+
+func probeHookedLaunchTools(root string, extra []string, resolver *toolpath.Resolver, detect func(config.HarnessDetectOptions) []config.ExternalHarnessStatus) []launchTool {
+	harnesses := config.LaunchableHarnesses(root, extra, resolver, detect)
+	if len(harnesses) == 0 {
+		return nil
+	}
+	out := make([]launchTool, 0, len(harnesses))
+	for _, h := range harnesses {
+		out = append(out, launchTool{id: h.ID, label: h.Name, path: h.BinaryPath})
+	}
+	return out
+}
+
 // Probe lazily on the daemon host, only when an empty conversation is visible.
 // Keep selection by name so a late result cannot change the action under Enter.
 func (a *App) discoverLaunchTools() {
-	if !a.loopRunning.Load() || a.launchChecked || a.mgr == nil {
+	if !a.loopRunning.Load() || a.mgr == nil {
 		return
 	}
-	a.launchChecked = true
-	resolver := a.mgr.Backend().ToolResolver()
+	root := a.activeWorkspaceRoot()
+	if a.launchChecked && a.launchRoot == root {
+		return
+	}
+	a.launchChecked, a.launchRoot = true, root
+	a.launchTools = nil
+	extra := append([]string(nil), a.cfg.ExtraPaths...)
+	detect := a.harnessDetectFn
+	resolver := a.toolResolver()
 	if resolver == nil {
 		return
 	}
@@ -57,8 +84,26 @@ func (a *App) discoverLaunchTools() {
 				found = append(found, tool)
 			}
 		}
-		if len(found) > 0 && ctx.Err() == nil {
-			a.Post(func() { a.launchTools = found })
+		seen := map[string]bool{}
+		for _, tool := range found {
+			seen[tool.id] = true
+		}
+		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
+		for _, tool := range hooked {
+			if !seen[tool.id] {
+				found = append(found, tool)
+			}
+		}
+		if ctx.Err() == nil {
+			a.Post(func() {
+				if a.launchRoot == root {
+					a.launchTools = found
+				}
+				if a.activeWorkspaceRoot() == root {
+					a.hookedRoot = root
+					a.hookedTools = hooked
+				}
+			})
 		}
 	})
 }

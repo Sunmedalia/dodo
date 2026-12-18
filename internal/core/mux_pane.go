@@ -32,6 +32,24 @@ func (m *WorkspaceManager) muxSplit(req daemon.MuxSplitRequest) (daemon.MuxSplit
 	}
 
 	req.Target = m.preResolveAgentPredicate(req.Target)
+	opts := terminalSpawnOpts{
+		Title: strings.TrimSpace(req.Title),
+		Cmd:   strings.TrimSpace(req.Cmd),
+	}
+	if req.Agent != "" {
+		m.mu.RLock()
+		ws, _, err := m.resolveTargetLocked(req.Target)
+		if err != nil {
+			m.mu.RUnlock()
+			return daemon.MuxSplitResponse{}, err
+		}
+		root := ws.Root
+		extraPaths := append([]string(nil), m.cfg.ExtraPaths...)
+		m.mu.RUnlock()
+		if err := m.resolveHookedProgram(root, extraPaths, req.Agent, kind, &opts); err != nil {
+			return daemon.MuxSplitResponse{}, err
+		}
+	}
 	m.mu.Lock()
 	ws, target, err := m.resolveTargetLocked(req.Target)
 	if err != nil {
@@ -50,13 +68,10 @@ func (m *WorkspaceManager) muxSplit(req daemon.MuxSplitRequest) (daemon.MuxSplit
 			return daemon.MuxSplitResponse{}, invalidControl(fmt.Sprintf("invalid directory %q", req.Dir))
 		}
 	}
+	opts.Dir = spawnDir
 	tab := target.tab
 	prevActive := tab.ActivePaneID
-	p := m.splitPaneWithOptsLocked(ws, target, axis, kind, ratio, req.Before, terminalSpawnOpts{
-		Dir:   spawnDir,
-		Title: strings.TrimSpace(req.Title),
-		Cmd:   strings.TrimSpace(req.Cmd),
-	})
+	p := m.splitPaneWithOptsLocked(ws, target, axis, kind, ratio, req.Before, opts)
 	if req.Focus != nil && !*req.Focus {
 		tab.ActivePaneID = prevActive
 	}

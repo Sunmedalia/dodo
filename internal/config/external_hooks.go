@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"dodo/internal/filelock"
+	"dodo/internal/toolpath"
 )
 
 var hookFileMu sync.Mutex
@@ -354,6 +356,50 @@ func ExternalHookSettingsPath(agentID string, project bool, projectDir, homeDir 
 	default:
 		return "", fmt.Errorf("unsupported agent %q", agentID)
 	}
+}
+
+// LaunchableHarnesses merges user and workspace hooks, keeping only resolved
+// direct executables (skipping Windows batch shims that ConPTY cannot spawn).
+func LaunchableHarnesses(root string, extraPaths []string, resolver *toolpath.Resolver, detect func(HarnessDetectOptions) []ExternalHarnessStatus) []ExternalHarnessStatus {
+	if detect == nil {
+		detect = DetectExternalHarnesses
+	}
+	var lookPath func(string) (string, error)
+	if resolver != nil {
+		lookPath = func(bin string) (string, error) {
+			res, err := resolver.Resolve(toolpath.ResolveRequest{
+				Primary:       toolpath.Candidate{Command: bin},
+				DisallowBatch: true,
+			})
+			if err != nil {
+				return "", err
+			}
+			return res.Path, nil
+		}
+	}
+	var result []ExternalHarnessStatus
+	seen := make(map[string]bool)
+	for _, project := range []bool{false, true} {
+		if project && root == "" {
+			continue
+		}
+		for _, h := range detect(HarnessDetectOptions{
+			ProjectDir: root,
+			Project:    project,
+			ExtraPaths: extraPaths,
+			LookPath:   lookPath,
+		}) {
+			if !h.Hooked || seen[h.ID] || !filepath.IsAbs(h.BinaryPath) {
+				continue
+			}
+			if runtime.GOOS == "windows" && toolpath.IsWindowsBatch(h.BinaryPath) {
+				continue
+			}
+			seen[h.ID] = true
+			result = append(result, h)
+		}
+	}
+	return result
 }
 
 // DetectExternalHarnesses probes the local machine for installed external AI

@@ -258,6 +258,7 @@ type AgentUIConfig struct {
 	ThinkingDisplay string `json:"thinkingDisplay,omitempty"` // "stream_collapse" (default) | "collapsed" | "expanded" | "hidden"
 	ShowToolArgs    *bool  `json:"showToolArgs,omitempty"`
 	ShowTimestamps  *bool  `json:"showTimestamps,omitempty"`
+	ShowTokenSpeed  *bool  `json:"showTokenSpeed,omitempty"`
 }
 
 func (u AgentUIConfig) EffectiveThinkingDisplay() string {
@@ -275,6 +276,10 @@ func (u AgentUIConfig) EffectiveThinkingDisplay() string {
 
 func (u AgentUIConfig) EffectiveShowToolArgs() bool {
 	return u.ShowToolArgs == nil || *u.ShowToolArgs
+}
+
+func (u AgentUIConfig) EffectiveShowTokenSpeed() bool {
+	return u.ShowTokenSpeed != nil && *u.ShowTokenSpeed
 }
 
 func (u AgentUIConfig) EffectiveShowTimestamps() bool {
@@ -1204,6 +1209,7 @@ func CloneNativeAgentConfig(na NativeAgentConfig) NativeAgentConfig {
 	out.RequireCommandPermission = cloneBool(na.RequireCommandPermission)
 	out.UI.ShowToolArgs = cloneBool(na.UI.ShowToolArgs)
 	out.UI.ShowTimestamps = cloneBool(na.UI.ShowTimestamps)
+	out.UI.ShowTokenSpeed = cloneBool(na.UI.ShowTokenSpeed)
 	if len(na.FallbackModels) > 0 {
 		out.FallbackModels = append([]FallbackTarget(nil), na.FallbackModels...)
 	} else {

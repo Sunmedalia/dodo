@@ -70,6 +70,7 @@ type Event struct {
 	Status                string // "pending" | "in_progress" | "completed" | "failed"
 	RawInput              json.RawMessage
 	DurationMs            int64
+	OutputTokensPerSecond float64
 	SpillPath             string
 	MCPServer             string
 	SystemKind            string // "info" | "notice" | "error" | "checkpoint" | "compaction" | "skill" | "mcp"
@@ -1659,6 +1660,17 @@ turnLoop:
 		}
 		s.recordModelRequest(estimated, nextAttempt)
 		nextAttempt = modelInitial
+		// Measure each model request separately, excluding tools and user waits.
+		streamStart := time.Now()
+		var estimate llm.TokenEstimate
+		emitDelta := func(kind EventKind, text string) {
+			estimate.Add(text)
+			var rate float64
+			if elapsed := time.Since(streamStart); elapsed >= 250*time.Millisecond {
+				rate = float64(estimate.Tokens()) / elapsed.Seconds()
+			}
+			s.emit(Event{Kind: kind, TurnID: turnID, MessageID: msgID, Text: text, OutputTokensPerSecond: rate})
+		}
 		usage, stepStop, err := stepProvider.Stream(ctx, req, func(ev llm.StreamEvent) {
 			switch ev.Kind {
 			case llm.EventThinkingStart:
@@ -1677,7 +1689,7 @@ turnLoop:
 					}
 					closeThinking(false)
 					textBuf.WriteString(ev.Text)
-					s.emit(Event{Kind: EventTextDelta, TurnID: turnID, MessageID: msgID, Text: ev.Text})
+					emitDelta(EventTextDelta, ev.Text)
 				}
 			case llm.EventThinkingDelta:
 				// Deltas are for live display only; persistence uses EventThinkingBlockDone.
@@ -1690,7 +1702,7 @@ turnLoop:
 						thinkingStarted = time.Now()
 						s.emit(Event{Kind: EventThinkingStart, TurnID: turnID, MessageID: msgID})
 					}
-					s.emit(Event{Kind: EventThinkingDelta, TurnID: turnID, MessageID: msgID, Text: ev.Text})
+					emitDelta(EventThinkingDelta, ev.Text)
 				}
 			case llm.EventThinkingBlockDone:
 				if b := thinkingBlockPart(ev); b != nil {
@@ -1715,6 +1727,7 @@ turnLoop:
 			}
 		})
 
+		elapsed := time.Since(streamStart)
 		s.turnCostNano.Add(usage.EstimatedCostNano)
 		if err != nil || len(orderedParts) == 0 && textBuf.Len() == 0 {
 			s.persistAdditionalUsage("attempt", usage)
@@ -1734,7 +1747,7 @@ turnLoop:
 					estimatedPrompt = estimated
 				}
 			}
-			s.recordUsageForModel(usage, promptTokens, estimatedPrompt > 0, stepModel, stepProviderCfg, stepModelInfo)
+			s.recordUsageForModel(usage, promptTokens, estimatedPrompt > 0, stepModel, stepProviderCfg, stepModelInfo, elapsed)
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
@@ -2479,10 +2492,10 @@ func (s *Session) recordUsage(delta llm.Usage, promptTokens int) {
 	s.mu.Lock()
 	m, pCfg, mInfo := s.model, s.providerCfg, s.modelInfo
 	s.mu.Unlock()
-	s.recordUsageForModel(delta, promptTokens, false, m, pCfg, mInfo)
+	s.recordUsageForModel(delta, promptTokens, false, m, pCfg, mInfo, 0)
 }
 
-func (s *Session) recordUsageForModel(delta llm.Usage, promptTokens int, useEstimate bool, activeModel string, activeProvCfg config.LLMProviderConfig, activeInfo llm.ModelInfo) {
+func (s *Session) recordUsageForModel(delta llm.Usage, promptTokens int, useEstimate bool, activeModel string, activeProvCfg config.LLMProviderConfig, activeInfo llm.ModelInfo, elapsed time.Duration) {
 	s.mu.Lock()
 	s.totalUsage.Add(delta)
 	if promptTokens > 0 {
@@ -2503,7 +2516,12 @@ func (s *Session) recordUsageForModel(delta llm.Usage, promptTokens int, useEsti
 
 	dCopy := delta
 	tCopy := tot
+	var rate float64
+	if elapsed > 0 && delta.OutputTokens > 0 {
+		rate = float64(delta.OutputTokens) / elapsed.Seconds()
+	}
 	s.emit(Event{
+		OutputTokensPerSecond: rate,
 		Kind:                  EventUsageUpdate,
 		Usage:                 &dCopy,
 		TotalUsage:            &tCopy,

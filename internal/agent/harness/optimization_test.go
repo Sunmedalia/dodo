@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dodo/internal/agent"
 	"dodo/internal/agent/llm"
@@ -347,5 +348,22 @@ func TestRemoteCheckpointPathAndTaskWords(t *testing.T) {
 		if got := taskGuide("auto", prompt); !strings.Contains(got, want) {
 			t.Errorf("%q: %q", prompt, got)
 		}
+	}
+}
+
+func TestTokenSpeedUsesOnlyCurrentRequest(t *testing.T) {
+	var ev Event
+	s := &Session{onEvent: func(e Event) { ev = e }}
+	s.recordUsage(llm.Usage{OutputTokens: 900}, 0)
+	s.recordUsageForModel(llm.Usage{OutputTokens: 60}, 0, false, "", config.LLMProviderConfig{}, llm.ModelInfo{}, 2*time.Second)
+	if ev.Kind != EventUsageUpdate || ev.OutputTokensPerSecond != 30 || ev.TotalUsage.OutputTokens != 960 {
+		t.Fatalf("unexpected usage event: %+v", ev)
+	}
+	var est llm.TokenEstimate
+	for _, delta := range []string{"a", "b", "c", "中", "文"} {
+		est.Add(delta)
+	}
+	if est.Tokens() != llm.EstimateTokens("abc中文") {
+		t.Fatal("estimate depends on chunk boundaries")
 	}
 }

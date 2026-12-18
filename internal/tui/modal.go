@@ -1504,7 +1504,7 @@ func (a *App) openQuickOpenModal() {
 	})
 }
 
-func (a *App) paneTypePickerItems(onPick func(core.PaneKind)) []ModalItem {
+func (a *App) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(launchTool), hooked []launchTool) []ModalItem {
 	choices := []struct {
 		label string
 		kind  core.PaneKind
@@ -1516,7 +1516,7 @@ func (a *App) paneTypePickerItems(onPick func(core.PaneKind)) []ModalItem {
 		{"Settings", core.PaneConfig},
 		{"Inbox", core.PaneInbox},
 	}
-	items := make([]ModalItem, 0, len(choices))
+	items := make([]ModalItem, 0, len(choices)+len(hooked))
 	for _, ch := range choices {
 		kind := ch.kind
 		items = append(items, ModalItem{
@@ -1526,7 +1526,62 @@ func (a *App) paneTypePickerItems(onPick func(core.PaneKind)) []ModalItem {
 			},
 		})
 	}
+	for _, tool := range hooked {
+		t := tool
+		items = append(items, ModalItem{Label: t.label, Badge: "Hook", Action: func() { onLaunch(t) }})
+	}
 	return items
+}
+
+func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch func(launchTool)) {
+	root := a.activeWorkspaceRoot()
+	extra := append([]string(nil), a.cfg.ExtraPaths...)
+	resolver := a.toolResolver()
+	detect := a.harnessDetectFn
+	if !a.loopRunning.Load() {
+		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
+		a.hookedRoot = root
+		a.hookedTools = hooked
+		m.Items = a.paneTypePickerItems(onPick, onLaunch, hooked)
+		a.openModal(m)
+		return
+	}
+	var cached []launchTool
+	if a.hookedRoot == root {
+		cached = a.hookedTools
+	}
+	m.Items = a.paneTypePickerItems(onPick, onLaunch, cached)
+	a.openModal(m)
+	a.spawnBG(func(ctx context.Context) {
+		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
+		if ctx.Err() != nil {
+			return
+		}
+		a.Post(func() {
+			if a.activeWorkspaceRoot() != root {
+				return
+			}
+			a.hookedRoot = root
+			a.hookedTools = hooked
+			if a.modal != m {
+				return
+			}
+			var selLabel string
+			if m.Selected >= 0 && m.Selected < len(m.Visible) {
+				selLabel = m.Visible[m.Selected].Label
+			}
+			m.Items = a.paneTypePickerItems(onPick, onLaunch, hooked)
+			m.refilter()
+			if selLabel != "" {
+				for i, it := range m.Visible {
+					if it.Label == selLabel {
+						m.Selected = i
+						break
+					}
+				}
+			}
+		})
+	})
 }
 
 func (a *App) openNewTabPickerModal() {
@@ -1547,10 +1602,7 @@ func (a *App) openNewTabPicker(anchor *core.Rect) {
 	if anchorCopy == nil {
 		title = "New Tab — Choose Pane Type"
 	}
-	items := a.paneTypePickerItems(func(kind core.PaneKind) {
-		a.newWorkspaceTabWithKind(kind)
-	})
-	a.openModal(&Modal{
+	a.openPaneTypePicker(&Modal{
 		Title:       title,
 		Placeholder: "Select pane type…",
 		Hint:        "Click or Enter to open tab · Esc cancels",
@@ -1558,8 +1610,9 @@ func (a *App) openNewTabPicker(anchor *core.Rect) {
 		Dropdown:    anchorCopy != nil,
 		Anchor:      anchorCopy,
 		mouseSelect: true,
-		Items:       items,
-	})
+	}, func(kind core.PaneKind) {
+		a.newWorkspaceTabWithKind(kind)
+	}, func(tool launchTool) { a.activateLaunch(tool, "") })
 }
 
 func (a *App) openSplitPickerModal(axis core.SplitAxis) {
@@ -1583,13 +1636,7 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 	if anchor == nil {
 		title = splitPickerTitlePrefix + dirLbl + " — Choose Pane Type"
 	}
-	items := a.paneTypePickerItems(func(kind core.PaneKind) {
-		wsID, tabID := a.viewScope()
-		p, _ := a.mgr.SplitActiveIn(wsID, tabID, axis, kind)
-		a.initConfigPane(p)
-		a.SyncFocusWithActivePane()
-	})
-	a.openModal(&Modal{
+	a.openPaneTypePicker(&Modal{
 		Title:       title,
 		Placeholder: "Select pane type…",
 		Hint:        "Click or Enter to split · Esc cancels",
@@ -1597,7 +1644,18 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 		Dropdown:    anchor != nil,
 		Anchor:      anchor,
 		mouseSelect: true,
-		Items:       items,
+	}, func(kind core.PaneKind) {
+		wsID, tabID := a.viewScope()
+		p, _ := a.mgr.SplitActiveIn(wsID, tabID, axis, kind)
+		a.initConfigPane(p)
+		a.SyncFocusWithActivePane()
+	}, func(tool launchTool) {
+		wsID, tabID := a.viewScope()
+		if _, err := a.mgr.SplitProgramIn(wsID, tabID, axis, tool.path, tool.label); err != nil {
+			a.Toast("Could not open " + tool.label + ": " + err.Error())
+			return
+		}
+		a.SyncFocusWithActivePane()
 	})
 }
 

@@ -150,6 +150,8 @@ dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 ```sh
 dodo mux start .                                   # 无界面启动（或复用）项目守护进程
 dodo mux ls --json                                 # 列出 Workspace、Tab、Pane 及实时 CWD / 前台进程 / Agent 状态
+dodo mux new-tab --agent pi                       # 在新标签页启动已安装 Hook 的 Pi
+dodo mux split -x --agent codex                   # 在右侧分屏启动 Codex，改用 -v 向下分屏
 dodo mux split -v -k terminal -c ./api --title srv # 垂直分屏并打开终端
 dodo mux send -t srv "go test ./..." Enter --wait-idle --capture
 dodo mux exec "git status -s"                      # 无状态快速执行（加 --in-pane 可在真实 Shell 中执行）

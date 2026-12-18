@@ -214,6 +214,7 @@ func staleAgentHook(ext *ExternalAgentStatus, insp terminal.Inspection, before t
 // DetectedTerminalAgent holds the latest background-inspected foreground
 // process and AI CLI agent metadata for a PaneTerminal.
 type DetectedTerminalAgent struct {
+	CompletedAt   time.Time                  // inferred end of a hookless Codex turn
 	Agent         string                     // canonical agent id, e.g. "claude", "codex", "agy", "opencode", "pi", "omp", "grok"
 	AgentName     string                     // human display name, e.g. "Claude Code", "Codex", "Antigravity"
 	Foreground    string                     // foreground command binary name when non-idle
@@ -221,6 +222,30 @@ type DetectedTerminalAgent struct {
 	CommandActive bool                       // true when a foreground child process is alive (!shellIdle)
 	ScreenState   *terminal.ScreenAgentState // heuristic approval/confirmation prompt detected from viewport bottom lines
 	UpdatedAt     time.Time                  // time of last inspection
+}
+
+// CodexRunning is a display fallback when no lifecycle hook has arrived.
+func (d *DetectedTerminalAgent) CodexRunning() bool {
+	return d != nil && d.Agent == "codex" && d.CommandActive && d.Running && !d.IsScreenBlocked()
+}
+
+// Keep inferred completion separate from hook events and clear it on new activity.
+func (d *DetectedTerminalAgent) trackCodexCompletion(prev *DetectedTerminalAgent, interrupt, lastActivity time.Time) {
+	if d.Agent != "codex" || !d.CommandActive || d.Running || d.IsScreenBlocked() || prev == nil || prev.Agent != d.Agent || !prev.CommandActive || interrupt.After(prev.UpdatedAt) {
+		return
+	}
+	if prev.CodexRunning() {
+		if !interrupt.IsZero() && !lastActivity.After(interrupt) {
+			return
+		}
+		d.CompletedAt = d.UpdatedAt
+	} else {
+		d.CompletedAt = prev.CompletedAt
+	}
+}
+
+func (d *DetectedTerminalAgent) CodexDone() bool {
+	return d != nil && d.Agent == "codex" && d.CommandActive && !d.Running && !d.IsScreenBlocked() && !d.CompletedAt.IsZero()
 }
 
 // IsScreenBlocked reports whether the detected terminal state indicates an
@@ -956,6 +981,11 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 			changed = true
 		}
 
+		lastActivityAt := pr.lastAutoOutputAt
+		if pr.progUpdatedAt.After(lastActivityAt) {
+			lastActivityAt = pr.progUpdatedAt
+		}
+
 		// Handle Ctrl+C / Esc interrupt while an interactive CLI agent (like Claude)
 		// stays open at its prompt without emitting a Stop hook or OSC 9;4;0.
 		if !pr.lastInterrupt.IsZero() && now.Sub(pr.lastInterrupt) >= 1200*time.Millisecond {
@@ -1031,6 +1061,9 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 			ScreenState:   screenState,
 			UpdatedAt:     now,
 		}
+		if ext == nil {
+			nextDet.trackCodexCompletion(prevDet, pr.lastInterrupt, lastActivityAt)
+		}
 		nextBlocked := nextDet.IsScreenBlocked()
 		prevPrompt := ""
 		if prevDet != nil && prevDet.ScreenState != nil {
@@ -1045,6 +1078,7 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 			prevDet.AgentName != nextDet.AgentName ||
 			prevDet.Foreground != nextDet.Foreground ||
 			prevDet.Running != nextDet.Running ||
+			!prevDet.CompletedAt.Equal(nextDet.CompletedAt) ||
 			prevDet.CommandActive != nextDet.CommandActive ||
 			prevBlocked != nextBlocked ||
 			prevPrompt != nextPrompt {
@@ -1660,12 +1694,16 @@ func (m *WorkspaceManager) newWorkspaceLocked(title, root string, isWT bool, bra
 }
 
 func (m *WorkspaceManager) newWorkspaceTabLocked(ws *Workspace, kind PaneKind) *Pane {
+	return m.newWorkspaceTabWithOptsLocked(ws, kind, terminalSpawnOpts{})
+}
+
+func (m *WorkspaceManager) newWorkspaceTabWithOptsLocked(ws *Workspace, kind PaneKind, opts terminalSpawnOpts) *Pane {
 	tab := &WorkspaceTab{
 		ID:  ws.nextTabID,
 		UID: NewEntityUID(UIDPrefixTab),
 	}
 	ws.nextTabID++
-	p := m.newPaneLocked(ws, tab, kind)
+	p := m.newPaneWithOptsLocked(ws, tab, kind, opts)
 	tab.Layout = &LayoutNode{PaneID: p.ID}
 	tab.ActivePaneID = p.ID
 	ws.tabs = append(ws.tabs, tab)
@@ -1962,6 +2000,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			IsLight:                 isLightPtr,
 			Env:                     env,
 			DisableShellIntegration: disableSI,
+			DirectProgram:           spawnOpts.program != "",
 			OnDataReady: func() {
 				m.onTerminalDataReady(wsID, paneID, tab)
 				m.cbMu.RLock()

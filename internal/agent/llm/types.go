@@ -547,14 +547,28 @@ func EstimateTokens(text string) int {
 	if text == "" {
 		return 0
 	}
-	asciiBytes := 0
-	nonASCIIBytes := 0
+	var e TokenEstimate
+	e.Add(text)
+	return e.Tokens()
+}
+
+// TokenEstimate accumulates streamed text without rounding each delta.
+type TokenEstimate struct{ asciiBytes, nonASCIIBytes int }
+
+func (e *TokenEstimate) Add(text string) {
 	for i := 0; i < len(text); i++ {
 		if text[i] < 0x80 {
-			asciiBytes++
+			e.asciiBytes++
 		} else {
-			nonASCIIBytes++
+			e.nonASCIIBytes++
 		}
+	}
+}
+
+func (e TokenEstimate) Tokens() int {
+	asciiBytes, nonASCIIBytes := e.asciiBytes, e.nonASCIIBytes
+	if asciiBytes+nonASCIIBytes == 0 {
+		return 0
 	}
 	// asciiBytes/3.6 ≈ asciiBytes*10/36, nonASCIIBytes/2.0 = nonASCIIBytes/2
 	n := (asciiBytes*10+35)/36 + (nonASCIIBytes+1)/2

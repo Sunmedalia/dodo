@@ -119,6 +119,10 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		case "idle":
 			badge, badgeSt = a.statusChip("idle", "Idle")
 		}
+	} else if det.CodexDone() {
+		badge, badgeSt = a.statusChip("done", "Done")
+	} else if det.CodexRunning() {
+		badge, badgeSt = a.statusChip("running", "Running")
 	}
 
 	var inner core.Rect

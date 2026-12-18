@@ -82,9 +82,10 @@ func (e *ControlError) Error() string {
 // --- Shared Mux Control DTOs ---
 
 type MuxAgentBadge struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Running bool   `json:"running,omitempty"`
+	Completed bool   `json:"completed,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Running   bool   `json:"running,omitempty"`
 }
 
 type MuxCursorInfo struct {
@@ -444,6 +445,7 @@ type MuxExecResponse struct {
 }
 
 type MuxSplitRequest struct {
+	Agent  string  `json:"agent,omitempty"`
 	Target string  `json:"target,omitempty"`
 	Axis   string  `json:"axis,omitempty"` // "horizontal" | "vertical"
 	Kind   string  `json:"kind,omitempty"` // "terminal" | "agent" | "files" | "diff"
@@ -509,6 +511,7 @@ type MuxToggleRequest struct {
 }
 
 type MuxNewTabRequest struct {
+	Agent     string `json:"agent,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
 	Kind      string `json:"kind,omitempty"`
 	Title     string `json:"title,omitempty"`
