@@ -32,6 +32,15 @@ func ClassifyCommandRisk(command string) (CommandRisk, string) {
 
 // BashTool executes workspace shell commands via HostEnv (local & Remote-SSH).
 type BashTool struct{}
+type commandInput struct {
+	Command    string `json:"command"`
+	CWD        string `json:"cwd"`
+	TimeoutMs  int    `json:"timeout"`
+	Background bool   `json:"background"`
+	program    string
+	args       []string
+	script     bool
+}
 
 func (BashTool) Name() string   { return "Bash" }
 func (BashTool) Kind() string   { return "execute" }
@@ -44,15 +53,13 @@ func (BashTool) Schema() json.RawMessage {
 }
 
 func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
-	var in struct {
-		Command    string `json:"command"`
-		CWD        string `json:"cwd"`
-		TimeoutMs  int    `json:"timeout"`
-		Background bool   `json:"background"`
-	}
+	var in commandInput
 	if err := json.Unmarshal(raw, &in); err != nil || strings.TrimSpace(in.Command) == "" {
 		return ToolOutput{IsError: true, Text: "Bash requires non-empty \"command\"."}
 	}
+	return runCommand(ctx, ec, in)
+}
+func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutput {
 	if ec.Host.ReadOnly() {
 		return ToolOutput{IsError: true, Title: "Run: " + in.Command, Text: "Bash is unavailable: the workspace is read-only (untrusted). Ask the user to trust the folder first."}
 	}
@@ -91,7 +98,7 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 
 	if !ec.BypassPermissions {
-		if denied := reviewBashCommand(ctx, ec, in.Command, cwd); denied != nil {
+		if denied := reviewBashCommand(ctx, ec, in.Command, cwd, in.script); denied != nil {
 			return *denied
 		}
 	}
@@ -130,7 +137,7 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 
 	// Bypass skips approval, but neither command arguments nor an external
 	// working directory grant additional sandbox write access.
-	req := agent.CommandRequest{
+	req := agent.CommandRequest{Program: in.program, Args: in.args,
 		Command:               in.Command,
 		CWD:                   cwd,
 		Sandbox:               ec.SandboxCommands,
@@ -250,7 +257,7 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 }
 
-func reviewBashCommand(ctx context.Context, ec *ExecContext, command, cwd string) *ToolOutput {
+func reviewBashCommand(ctx context.Context, ec *ExecContext, command, cwd string, script bool) *ToolOutput {
 	localCWD := cwd
 	if ec.Host.IsRemote() {
 		localCWD = ""
@@ -274,7 +281,10 @@ func reviewBashCommand(ctx context.Context, ec *ExecContext, command, cwd string
 		}
 	}
 
-	if isCrossWorkspace || sensitiveFile != "" {
+	if script {
+		reason = "PowerShell script execution requires explicit approval"
+	}
+	if script || isCrossWorkspace || sensitiveFile != "" {
 		risk = RiskHigh
 	}
 	if risk != RiskHigh && (!ec.RequireCommandPermission || risk == RiskLow) {

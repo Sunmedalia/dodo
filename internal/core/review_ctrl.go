@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,9 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
-	"dodo/internal/agent"
 	gitservice "dodo/internal/git"
 	"dodo/internal/review"
 	"dodo/internal/workspace"
@@ -25,6 +22,7 @@ import (
 // workbench or a terminal, the session is rebuilt from the new HEAD instead
 // of being recomputed, and Accept/Reject verify the checkout before acting.
 type ReviewController struct {
+	encodings  sync.Map // absolute path to last agent-written encoding
 	mu         sync.RWMutex
 	root       string
 	backend    workspace.Backend
@@ -410,10 +408,16 @@ func (r *ReviewController) readWorking(absPath string) workingCopy {
 	if !exists {
 		return workingCopy{}
 	}
-	if len(data) > gitservice.MaxGutterBytes || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+	hint, _ := r.encodings.Load(absPath)
+	name, _ := hint.(string)
+	if len(data) > gitservice.MaxGutterBytes {
 		return workingCopy{exists: true, err: gitservice.ErrBaseNotText}
 	}
-	txt, _, _ := workspace.DecodeText(data)
+	txt, _, decodeErr := workspace.DecodeFile(data, name)
+	if decodeErr != nil {
+		return workingCopy{exists: true, err: gitservice.ErrBaseNotText}
+	}
+
 	return workingCopy{text: txt, exists: true}
 }
 
@@ -784,13 +788,18 @@ func (r *ReviewController) writeDiskText(absPath, text string, shouldExist bool)
 	if err != nil {
 		return err
 	}
-	var bom, crlf bool
-	if exists {
-		_, bom, crlf = workspace.DecodeText(data)
+	hint, _ := r.encodings.Load(absPath)
+	name, _ := hint.(string)
+	old, format, err := workspace.DecodeFile(data, name)
+	if err != nil {
+		return err
 	}
-	encoded := agent.EncodeTextLike(strings.ReplaceAll(text, "\r\n", "\n"), bom, crlf)
+	encoded, err := format.Encode(old, strings.ReplaceAll(text, "\r\n", "\n"))
+	if err != nil {
+		return err
+	}
 	r.selfWrites.Record(absPath, encoded)
-	_, err = r.backend.FileStore().SaveData(absPath, encoded, st.Hash, exists, true)
+	_, err = r.backend.FileStore().SaveData(absPath, encoded, st.Hash, exists, false)
 	if err != nil {
 		return err
 	}

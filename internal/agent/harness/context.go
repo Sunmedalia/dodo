@@ -168,6 +168,9 @@ Core Operating Rules:
 
 	var proj strings.Builder
 	fmt.Fprintf(&proj, "Workspace root: %s\nTarget OS: %s", host.WorkspaceRoot(), host.TargetOS())
+	if host.TargetOS() == "windows" && !host.IsRemote() {
+		proj.WriteString("\nWindows: prefer ReadMany, FileInfo, Grep and Edit for files. Use forward slashes in JSON paths. For large files specify offset/limit. For commands in writable modes prefer Exec(program,args) for .exe programs or PowerShell(script) for pipelines. Bash uses cmd.exe syntax on Windows. Call SystemInfo to load ReadMany, FileInfo, Exec and PowerShell schemas on demand and inspect runtime details.")
+	}
 	if host.IsRemote() {
 		proj.WriteString(" (Remote-SSH)")
 	}
@@ -243,7 +246,7 @@ func prunedResult(p llm.ContentPart, prior []llm.Message) string {
 				break
 			}
 		}
-	case "Bash":
+	case "Bash", "Exec", "PowerShell":
 		preview = safeUTF8Prefix(body, 120) + "\n...\n" + safeUTF8Suffix(body, 360)
 	case "Grep", "Glob":
 		preview = safeUTF8Prefix(body, 320) + "\n...\n" + safeUTF8Suffix(body, 100)

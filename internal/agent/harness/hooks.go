@@ -62,9 +62,9 @@ func (r *HookRunner) RunEvent(ctx context.Context, event, toolName string, paylo
 		}
 		// Keep existing file access policies active for derived tools.
 		inherited := (toolName == "MultiEdit" && h.MatchTool == "Edit") ||
-			(toolName == "Outline" && h.MatchTool == "Read") ||
+			((toolName == "Outline" || toolName == "ReadMany" || toolName == "FileInfo") && h.MatchTool == "Read") ||
 			(toolName == "ListDir" && h.MatchTool == "Glob") ||
-			(toolName == "BashProcess" && h.MatchTool == "Bash")
+			((toolName == "BashProcess" || toolName == "Exec" || toolName == "PowerShell") && h.MatchTool == "Bash")
 		if h.MatchTool != "" && h.MatchTool != "*" && h.MatchTool != toolName && !inherited {
 			continue
 		}

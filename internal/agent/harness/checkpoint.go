@@ -16,12 +16,17 @@ import (
 	"sync"
 	"time"
 
+	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/filelock"
+	"dodo/internal/workspace"
 )
 
 // FileBaseline captures a file's state right before a turn modifies it.
 type FileBaseline struct {
+	RawVersion     int    `json:"rawVersion,omitempty"`
+	Encoding       string `json:"encoding,omitempty"`
+	AfterEncoding  string `json:"afterEncoding,omitempty"`
 	AbsPath        string `json:"absPath"`
 	Existed        bool   `json:"existed"`
 	BeforeHash     string `json:"beforeHash,omitempty"`
@@ -150,7 +155,13 @@ func (c *CheckpointStore) recordBaseline(path string, prev agent.DiskText, after
 		fb = FileBaseline{AbsPath: path, Existed: prev.Exists}
 		if prev.Exists {
 			fb.BeforeHash = hex.EncodeToString(prev.Hash[:])
-			fb.BlobHash, err = c.writeBlob([]byte(prev.Text))
+			data := []byte(prev.Text)
+			if prev.Format.Encoding != "" {
+				fb.RawVersion = 1
+				fb.Encoding = prev.Format.Encoding
+				data = prev.Raw
+			}
+			fb.BlobHash, err = c.writeBlob(data)
 			if err != nil {
 				return err
 			}
@@ -160,6 +171,7 @@ func (c *CheckpointStore) recordBaseline(path string, prev agent.DiskText, after
 		if fb.AfterHash != "" && (!prev.Exists || fb.AfterHash != hex.EncodeToString(prev.Hash[:])) {
 			fb.ExternalChange = true
 		}
+		fb.AfterEncoding = prev.AfterEncoding
 		fb.AfterHash = hex.EncodeToString(after[:])
 	}
 	c.active.Files[path] = fb
@@ -242,6 +254,8 @@ func canonicalCheckpointPath(root, canonical, abs string, remote bool) string {
 }
 
 type rewindOp struct {
+	raw      []byte
+	format   *workspace.TextFormat
 	origPath string
 	resolved string
 	existed  bool
@@ -298,6 +312,7 @@ func (c *CheckpointStore) rewind(ctx context.Context, host agent.HostEnv, checkp
 	// Earliest baseline across [targetIdx .. end] wins for each path.
 	toRestore := make(map[string]FileBaseline)
 	var order []string
+	latestEncoding := map[string]string{}
 	latest := make(map[string]string)
 	var conflicts, legacy []string
 	for i := targetIdx; i < len(c.checkpoints); i++ {
@@ -308,6 +323,7 @@ func (c *CheckpointStore) rewind(ctx context.Context, host agent.HostEnv, checkp
 			if fb.ExternalChange || (latest[p] != "" && latest[p] != fb.BeforeHash) {
 				conflicts = append(conflicts, p)
 			}
+			latestEncoding[p] = fb.AfterEncoding
 			latest[p] = fb.AfterHash
 			if _, exists := toRestore[p]; !exists {
 				toRestore[p] = fb
@@ -339,6 +355,15 @@ func (c *CheckpointStore) rewind(ctx context.Context, host agent.HostEnv, checkp
 				return "", nil, fmt.Errorf("read checkpoint blob for %s: %w", absPath, berr)
 			}
 			op.blob = blob
+			if fb.RawVersion == 1 {
+				text, format, e := workspace.DecodeFile(blob, fb.Encoding)
+				if e != nil {
+					return "", nil, e
+				}
+				op.raw = blob
+				op.format = &format
+				op.blob = []byte(text)
+			}
 		}
 		expectedPath := absPath
 		if canonical, err := host.Backend().EvalSymlinks(ctx, root); err == nil {
@@ -347,11 +372,15 @@ func (c *CheckpointStore) rewind(ctx context.Context, host agent.HostEnv, checkp
 		if resolved != expectedPath {
 			return "", nil, fmt.Errorf("rewind path changed: %s", absPath)
 		}
-		disk, err := agent.ReadDiskText(host, resolved)
+		disk, err := agent.ReadDiskTextBounded(host, resolved, latestEncoding[absPath], acp.MaxWriteFileBytes)
+		if err != nil && fb.RawVersion == 1 && errors.Is(err, acp.ErrInvalidTextContent) {
+			// A resumed rewind may already have restored the original encoding.
+			disk, err = agent.ReadDiskTextBounded(host, resolved, fb.Encoding, acp.MaxWriteFileBytes)
+		}
 		if err != nil {
 			return "", nil, err
 		}
-		if disk.Exists == fb.Existed && (!disk.Exists || disk.Text == string(op.blob)) {
+		if disk.Exists == fb.Existed && (!disk.Exists || (op.format == nil && disk.Text == string(op.blob)) || (op.format != nil && hex.EncodeToString(disk.Hash[:]) == fb.BeforeHash)) {
 			continue
 		}
 		if latest[absPath] == "" {
@@ -391,7 +420,7 @@ func (c *CheckpointStore) rewind(ctx context.Context, host agent.HostEnv, checkp
 			return "", restored, err
 		}
 		if op.existed {
-			if _, werr := host.WriteWorkspaceText(ctx, op.resolved, string(op.blob), agentName+" (rewind)", agent.WriteCondition{RequireOldState: true, ExpectedOldExist: op.expected.Exists, HasExpectedHash: op.expected.Exists, ExpectedOldHash: op.expected.Hash}); werr != nil {
+			if _, werr := host.WriteWorkspaceText(ctx, op.resolved, string(op.blob), agentName+" (rewind)", agent.WriteCondition{RestoreRaw: op.raw, Format: op.format, SourceEncoding: op.expected.Format.Encoding, RequireOldState: true, ExpectedOldExist: op.expected.Exists, HasExpectedHash: op.expected.Exists, ExpectedOldHash: op.expected.Hash}); werr != nil {
 				return "", restored, fmt.Errorf("restore %s: %w", op.origPath, werr)
 			}
 		} else {
@@ -399,7 +428,7 @@ func (c *CheckpointStore) rewind(ctx context.Context, host agent.HostEnv, checkp
 			if err != nil {
 				return "", restored, err
 			}
-			cur, err := agent.ReadDiskText(host, op.resolved)
+			cur, err := agent.ReadDiskTextBounded(host, op.resolved, op.expected.Format.Encoding, acp.MaxWriteFileBytes)
 			if err != nil || !cur.Exists || cur.Hash != op.expected.Hash || info.IsSymlink {
 				return "", restored, fmt.Errorf("%w before removing %s", agent.ErrWriteConflict, op.origPath)
 			}

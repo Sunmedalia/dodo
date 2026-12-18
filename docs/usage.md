@@ -351,6 +351,29 @@ Diff 审阅基线绑定到当时的 checkout（HEAD 与分支）。如果在终�
 
 在输入框中输入 `@` 补全文件路径；或者在 Files 面板中选中若干行后按 `Enter` / `@`，把 `@path:L1-L2` 插入输入框。
 
+### Windows 原生工具
+
+在本地 Windows 工作区，内置 Agent 调用一次 `SystemInfo` 即可查看系统、代码页和可用程序，并在后续请求中加载四个工具。使用默认工具集时无需安装插件。远程 SSH 会话沿用远端工具。
+
+| 工具 | 用法 |
+|---|---|
+| `FileInfo` | 查看文件大小和只读属性。4 MiB 以内的文本文件还会显示编码、BOM、行尾和原始字节的 SHA-256。此操作不授予编辑权限。 |
+| `ReadMany` | 在 `files` 中提供 1–10 个不同文本文件的 Read 参数。最多并发读取 4 个文件，按原顺序返回，共享 32 KiB 输出。 |
+| `Exec` | 用 `program` 和 `args` 数组启动 .exe。参数中的空格、引号、百分号和 & 按字面值传递。 |
+| `PowerShell` | 用 `script` 执行非交互脚本。优先使用 pwsh，找不到时使用 Windows PowerShell。沿用命令权限与超时控制。 |
+
+Windows 上的 `Bash` 使用 cmd 语法，可用于批处理。Ask 和 Plan 模式禁止执行命令。JSON 路径可写成 `src/中文目录/main.cpp`。
+
+**读写中文文件**。Read 自动识别 UTF-8 和带 BOM 的 UTF-16。旧项目可显式指定 `gbk`、`gb18030`、`utf16le` 或 `utf16be`。例如先读取指定函数，再用 Edit 修改。
+
+```json
+{"file_path":"src/main.cpp","encoding":"gbk","around":"InitializeWindow","context":10}
+```
+
+Edit 和 MultiEdit 可提供 `expected_hash` 校验读到的版本。已有文件默认保留格式。若 GBK 无法表示新增字符，写入会停止。需要转换时，先 Read 再用 Write 明确指定目标编码和完整内容。Write 的 `mode` 支持 `create`、`overwrite` 和默认的 `upsert`。新文件默认 UTF-8 无 BOM 和 LF。混合行尾文件建议局部 Edit，整体覆盖需指定 `newline` 为 `lf` 或 `crlf`。仅改变编码或换行的写入可能没有可见文本差异，可通过检查点回滚原始字节。
+
+**查找与预览**。Grep 的 `context` 最多为 10 行。目录搜索默认走索引，设置 `encoding: "auto"` 可逐文件识别 BOM，旧编码可指定 `gbk` 等。此模式跳过无法解码或大于 4 MiB 的文件。ListDir 支持 1–5 层及 `file`、`dir`、`symlink` 类型过滤。大于 4 MiB 的本地文本可通过 Read 的 `offset` 或 `limit` 流式预览，不能凭预览覆盖原文件。
+
 ### 审阅 Agent 的改动
 
 Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，底栏和侧栏显示 `Δn`。按 `Alt+D` 逐个 Hunk 接受或拒绝。

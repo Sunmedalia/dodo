@@ -71,10 +71,17 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("Glob failed: %v", err)}
 	}
+	win := ec.Host.TargetOS() == "windows" && !ec.Host.IsRemote()
+	if win {
+		in.Pattern = strings.ToLower(strings.ReplaceAll(in.Pattern, `\`, "/"))
+	}
 	patterns := expandBracesList(strings.TrimPrefix(strings.TrimSpace(in.Pattern), "./"))
 	var matched []string
 	for _, f := range files {
 		rel := relDisplay(dir, f, ec.Host.IsRemote())
+		if win {
+			rel = strings.ToLower(filepath.ToSlash(rel))
+		}
 		for _, pat := range patterns {
 			if globMatch(pat, rel) {
 				matched = append(matched, relDisplay(root, f, ec.Host.IsRemote()))
@@ -137,7 +144,7 @@ func (GrepTool) Description() string {
 	return "Search file contents with a regular expression (ripgrep / RE2 syntax). output_mode: files_with_matches (default), content (path:line:text), or count."
 }
 func (GrepTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression"},"path":{"type":"string","description":"File or directory to search (default workspace root)"},"glob":{"type":"string","description":"Filter files, e.g. *.go or *.{ts,tsx}"},"ignore_case":{"type":"boolean"},"output_mode":{"type":"string","enum":["files_with_matches","content","count"]},"head_limit":{"type":"integer","description":"Max output entries (default 100)"}},"required":["pattern"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression"},"path":{"type":"string","description":"File or directory to search (default workspace root)"},"glob":{"type":"string","description":"Filter files, e.g. *.go or *.{ts,tsx}"},"encoding":{"type":"string","description":"Use auto for BOM-aware directory search or specify gbk, gb18030, utf16le or utf16be"},"context":{"type":"integer","minimum":0,"maximum":10},"ignore_case":{"type":"boolean"},"output_mode":{"type":"string","enum":["files_with_matches","content","count"]},"head_limit":{"type":"integer","description":"Max output entries (default 100)"}},"required":["pattern"]}`)
 }
 
 func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
@@ -145,6 +152,8 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		Pattern    string `json:"pattern"`
 		Path       string `json:"path"`
 		Glob       string `json:"glob"`
+		Encoding   string
+		Context    int
 		IgnoreCase bool   `json:"ignore_case"`
 		OutputMode string `json:"output_mode"`
 		HeadLimit  int    `json:"head_limit"`
@@ -190,6 +199,12 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			searchRoot = target
 		}
 	}
+	if ec.Host.TargetOS() == "windows" && !isRemote {
+		in.Glob = strings.ReplaceAll(in.Glob, `\`, "/")
+	}
+	if in.Context > 0 && in.OutputMode == "" {
+		in.OutputMode = "content"
+	}
 	opts := search.Options{Regex: true, Case: !in.IgnoreCase, IgnoreCase: in.IgnoreCase, Include: expandBraces(in.Glob)}
 	var (
 		hits      []search.Hit
@@ -214,11 +229,21 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		case "count":
 			maxHits = search.Limit
 		}
-		hits, truncated, err = grepSingleFile(ctx, ec.Host, onlyFile, in.Pattern, opts, maxHits)
+		if in.Encoding != "" {
+			hits, truncated, err = grepEncoded(ctx, ec, []string{onlyFile}, searchRoot, in.Pattern, in.Encoding, opts, maxHits, true)
+		} else {
+			hits, truncated, err = grepSingleFile(ctx, ec.Host, onlyFile, in.Pattern, opts, maxHits)
+		}
 		// In single-file files_with_matches mode, maxHits=1 stops as soon as the
 		// file is confirmed to match — the file list is complete, not truncated.
 		if in.OutputMode != "count" {
 			truncated = false
+		}
+	} else if in.Encoding != "" {
+		var files []string
+		files, err = ec.Host.Backend().ListFiles(ctx, searchRoot)
+		if err == nil {
+			hits, truncated, err = grepEncoded(ctx, ec, files, searchRoot, in.Pattern, in.Encoding, opts, search.Limit, false)
 		}
 	} else {
 		hits, truncated, err = ec.Host.Backend().Search(ctx, searchRoot, in.Pattern, opts, nil)
@@ -261,9 +286,26 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	case "content":
 		for _, rel := range order {
 			seenLines := make(map[int]bool, len(byFile[rel]))
+			var contextLines []string
+			if in.Context > 0 && n < limit && sb.Len() < grepMaxBytes {
+				if dt, e := agent.ReadDiskTextAs(ec.Host, byFile[rel][0].Path, in.Encoding); e == nil {
+					contextLines = strings.Split(dt.Text, "\n")
+				}
+			}
 			for _, h := range byFile[rel] {
 				if n >= limit {
 					break
+				}
+				if h.Line >= 0 && len(contextLines) > h.Line && strings.HasPrefix(contextLines[h.Line], h.Text) && sb.Len() < grepMaxBytes {
+					radius := min(10, in.Context)
+					for j := max(0, h.Line-radius); j <= min(len(contextLines)-1, h.Line+radius); j++ {
+						if !seenLines[j] {
+							fmt.Fprintf(&sb, "%s:%d:%s\n", rel, j+1, validUTF8Prefix(contextLines[j], maxLineChars))
+							seenLines[j] = true
+						}
+					}
+					n++
+					continue
 				}
 				if seenLines[h.Line] {
 					continue
@@ -324,6 +366,13 @@ func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern str
 		n, rerr := f.Read(sniff[:])
 		if rerr != nil && !errors.Is(rerr, io.EOF) {
 			return nil, false, rerr
+		}
+		if _, bom := workspace.DetectEncoding(sniff[:n], ""); bom == 2 {
+			rd, e := workspace.TextReader(io.MultiReader(bytes.NewReader(sniff[:n]), f), "auto")
+			if e != nil {
+				return nil, false, e
+			}
+			return grepReader(ctx, rd, target, re, maxHits)
 		}
 		if bytes.IndexByte(sniff[:n], 0) >= 0 {
 			return nil, false, nil
@@ -511,4 +560,48 @@ func findExpandableBrace(s string) (open, closeIdx int, alts []string, ok bool) 
 		i = foundClose
 	}
 	return -1, -1, nil, false
+}
+
+// Explicitly encoded searches bypass byte-oriented binary detection and prefilters.
+func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pattern, hint string, opts search.Options, limit int, single bool) ([]search.Hit, bool, error) {
+	re, err := search.CompilePattern(pattern, opts)
+	if err != nil {
+		return nil, false, err
+	}
+	if _, _, e := workspace.DecodeFile(nil, hint); e != nil {
+		return nil, false, e
+	}
+	var hits []search.Hit
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		if !single {
+			resolved, e := ec.Host.PathGuard().ResolveRead(ctx, root, file)
+			if e != nil {
+				continue
+			}
+			file = resolved
+			rel := relDisplay(root, file, ec.Host.IsRemote())
+			if !matchesAnyGlob(opts.Include, rel, file) || ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
+				continue
+			}
+		}
+		dt, e := agent.ReadDiskTextAs(ec.Host, file, hint)
+		if e != nil {
+			if single {
+				return nil, false, e
+			}
+			continue
+		}
+		found, more, e := grepReader(ctx, strings.NewReader(dt.Text), file, re, limit-len(hits))
+		if e != nil {
+			return nil, false, e
+		}
+		hits = append(hits, found...)
+		if more || len(hits) >= limit {
+			return hits, true, nil
+		}
+	}
+	return hits, false, nil
 }

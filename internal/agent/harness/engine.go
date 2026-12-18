@@ -345,6 +345,9 @@ func (s *Session) configureOptionalBuiltins(opts Options) {
 	if s.registry == nil {
 		return
 	}
+	if !opts.Host.IsRemote() && opts.Host.TargetOS() == "windows" {
+		tools.RegisterWindowsTools(s.registry)
+	}
 	s.registry.DeferIfPresent("load_skill")
 	s.registry.DeferIfPresent("mcp_tool_search")
 	if len(opts.Config.MCPServers) > 0 || (opts.WorkspaceMCPTrusted && hasWorkspaceMCPConfigFile(opts.Host)) {
