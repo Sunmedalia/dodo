@@ -658,9 +658,14 @@ func (a *App) splitDropdownAnchoredIn(r core.Rect) bool {
 }
 
 func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int, attn PaneAttention) core.Rect {
+	if paneID > 0 && a.mgr != nil {
+		if custom := a.mgr.PaneCustomTitle(paneID); custom != "" {
+			title = custom
+		}
+	}
 	if a.singlePaneTab() && r == a.canvasRect {
 		badge, badgeSt = a.paneAttentionBadge(badge, badgeSt, focused, attn)
-		a.tabPaneStatus = paneBarStatus{text: a.cleanASCII(badge), style: badgeSt}
+		a.tabPaneStatus = paneBarStatus{title: a.cleanASCII(title), text: a.cleanASCII(badge), style: badgeSt}
 		if a.sidebarRect.W > 0 {
 			a.drawLeftDivider(r, a.styles.Border)
 		}
@@ -671,11 +676,6 @@ func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge stri
 		return body
 	}
 	splitMenuHere := a.splitDropdownAnchoredIn(r)
-	if paneID > 0 && a.mgr != nil {
-		if custom := a.mgr.PaneCustomTitle(paneID); custom != "" {
-			title = custom
-		}
-	}
 	dragSource := a.dragPane != nil && a.dragPane.dragging && a.dragVisibleForDraw(a.dragPane.clientID) && a.dragPane.paneID == paneID
 	dropBadge, dragTarget := a.paneHeaderDropBadge(paneID)
 	if a.hasVisibleFloatingPopup() {

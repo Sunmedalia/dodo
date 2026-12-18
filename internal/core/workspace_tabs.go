@@ -57,7 +57,18 @@ type WorkspaceTabStatus struct {
 
 // Label is the short display label, e.g. "1 Claude".
 func (s WorkspaceTabStatus) Label() string {
-	return fmt.Sprintf("%d %s", s.Index, s.Title)
+	// A single visible pane has no separate header. Keep its custom name
+	// visible without changing the tab title used for mux lookups.
+	title := s.Title
+	if !s.CustomTitle && len(s.Panes)-s.Hidden == 1 {
+		for _, p := range s.Panes {
+			if !p.Hidden && p.CustomTitle {
+				title = p.Title
+				break
+			}
+		}
+	}
+	return fmt.Sprintf("%d %s", s.Index, title)
 }
 
 func displayAgentLabel(agentID, agentName string) string {

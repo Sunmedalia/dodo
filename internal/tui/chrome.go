@@ -57,6 +57,7 @@ func (a *App) frameWorkspaceStatuses() []core.WorkspaceStatus {
 }
 
 type paneBarStatus struct {
+	title          string
 	text           string
 	style          tcell.Style
 	keepAgentBadge bool
@@ -101,10 +102,31 @@ func (a *App) drawTopBar() {
 		x = a.canvasRect.X
 	}
 
+	workspaceID, tabs := a.currentWorkspaceTabs()
 	rx := r.X + r.W - 1
 	if a.singlePaneTab() {
 		rx -= 2 * paneButtonWidth
-		a.drawSplitButtons(rx, r.Y, a.curView.LeafIDs[0], a.styles.Chrome.Foreground(a.palette.FG))
+		id := a.curView.LeafIDs[0]
+		a.drawSplitButtons(rx, r.Y, id, a.styles.Chrome.Foreground(a.palette.FG))
+		if len(tabs) > 1 {
+			// Reuse pane-header drag and double-click behavior without
+			// taking over the tab label's reorder gesture.
+			grip := "⠿"
+			if a.ascii {
+				grip = ":"
+			}
+			if rx-x >= 15 { // leave 12 cells for the compact tab strip
+				grip = " " + grip + " "
+			}
+			w := displayWidth(grip)
+			rx -= w
+			a.drawPill(rx, r.Y, grip, a.styles.Chrome.Foreground(a.palette.FG))
+			a.paneHeaders = append(a.paneHeaders, paneHeaderHit{
+				rect: core.Rect{X: rx, Y: r.Y, W: w, H: 1},
+				wsID: a.curView.WSID, tabID: a.curView.TabID,
+				paneID: id, label: a.tabPaneStatus.title,
+			})
+		}
 		rx--
 	}
 	statusMinX := x + min(24, max(12, (r.W-x)/2))
@@ -165,7 +187,7 @@ func (a *App) drawTopBar() {
 	}
 
 	if tabsW := rx - x + 1; tabsW > 0 {
-		a.drawWorkspaceTabs(core.Rect{X: x, Y: r.Y, W: tabsW, H: 1}, showPaneStatus)
+		a.drawWorkspaceTabs(core.Rect{X: x, Y: r.Y, W: tabsW, H: 1}, workspaceID, tabs, showPaneStatus)
 	}
 }
 
@@ -281,12 +303,8 @@ func (a *App) switchWorkspaceTab(workspaceID, tabID int) {
 const tabLabelMax = 16
 
 // drawWorkspaceTabs renders the workspace tab strip and compact "+" button inside r.
-func (a *App) drawWorkspaceTabs(r core.Rect, showPaneStatus bool) {
-	if r.W <= 0 || r.H <= 0 {
-		return
-	}
-	workspaceID, tabs := a.currentWorkspaceTabs()
-	if len(tabs) == 0 {
+func (a *App) drawWorkspaceTabs(r core.Rect, workspaceID int, tabs []core.WorkspaceTabStatus, showPaneStatus bool) {
+	if r.W <= 0 || r.H <= 0 || len(tabs) == 0 {
 		return
 	}
 	newLabel := " + "

@@ -580,3 +580,39 @@ func TestDaemonMirrorAndIndependentDragPreviewVisibility(t *testing.T) {
 		t.Fatalf("expected client 2 screen to isolate client 1 drag preview, got %q", txtB)
 	}
 }
+
+func TestSinglePaneGripJoinsAnotherTab(t *testing.T) {
+	for _, ascii := range []bool{false, true} {
+		a, scr, _, _ := newTestApp(t, 80, 24)
+		a.sidebarOpen, a.ascii = false, ascii
+		dst := a.curView.TabID
+		first := a.currentPane()
+		p := a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+		a.SyncFocusWithActivePane()
+		a.Draw()
+
+		grip := findPaneHeader(t, a, p.ID).rect
+		x := grip.X + grip.W/2
+		want := "⠿"
+		if ascii {
+			want = ":"
+		}
+		if ch, _, _ := scr.Get(x, 0); grip.Y != 0 || ch != want {
+			t.Fatalf("missing top-bar grip at %+v, got %q", grip, ch)
+		}
+		target := findTabHit(t, a, dst).rect
+		a.HandleEvent(tcell.NewEventMouse(x, 0, tcell.Button1, tcell.ModNone))
+		a.HandleEvent(tcell.NewEventMouse(target.X+1, 0, tcell.Button1, tcell.ModNone))
+		if a.dragPane == nil || a.dragPane.drop.kind != dropIntoTab || a.dragPane.drop.tabID != dst {
+			t.Fatalf("expected pane drop onto tab %d, got %+v", dst, a.dragPane)
+		}
+		a.Draw()
+		a.HandleEvent(tcell.NewEventMouse(target.X+1, 0, tcell.ButtonNone, tcell.ModNone))
+		a.Draw()
+		_, tabs := a.mgr.WorkspaceTabs()
+		ids := a.curView.LeafIDs
+		if len(tabs) != 1 || a.curView.TabID != dst || len(ids) != 2 || ids[0] != first.ID || ids[1] != p.ID {
+			t.Fatalf("expected both panes in tab %d, got %+v", dst, tabs)
+		}
+	}
+}

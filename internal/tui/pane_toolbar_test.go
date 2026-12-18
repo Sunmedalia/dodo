@@ -245,3 +245,35 @@ func TestCompactTabMenuWithSplitButtons(t *testing.T) {
 		a.dismissAllModals()
 	}
 }
+
+func TestSinglePaneCustomTitleInTabStrip(t *testing.T) {
+	a, s, _, _ := newTestApp(t, 80, 24)
+	a.sidebarOpen = false
+	p := a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	a.SyncFocusWithActivePane()
+	check := func(want string) {
+		t.Helper()
+		a.Draw()
+		top := screenRegionText(s, 0, 0, 80, 1)
+		if !strings.Contains(top, "2 "+want+" ") {
+			t.Fatalf("expected tab label %q in %q", want, top)
+		}
+	}
+	a.mgr.RenamePane(p.ID, "prod-db")
+	check("prod-db")
+	a.mgr.RenameWorkspaceTab("deploy")
+	check("deploy")
+	a.mgr.RenameWorkspaceTab("")
+	check("prod-db")
+	other, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("Term")
+	if err := a.mgr.HidePane(other.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("prod-db")
+	a.mgr.RenamePane(p.ID, "")
+	check("Term")
+}
