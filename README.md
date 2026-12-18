@@ -129,7 +129,7 @@ dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 
 ## 多项目控制台
 
-在 macOS 或 Linux 的本地工作台点击底栏 **Menu → Open Project** 并输入另一个项目的目录。点击侧栏底部的项目名即可切换，也可以按 `Ctrl+Space` 再按 `m` 搜索。每个项目保留自己的 daemon，切换后原项目的终端和 Agent 继续运行。参见[多项目切换](docs/usage.md#多项目切换)。
+在 macOS 或 Linux 的本地工作台点击底栏 **Menu → + Project** 并输入另一个项目的目录。点击侧栏底部的项目名即可切换，也可以按 `Ctrl+Space` 再按 `m` 搜索。每个项目保留自己的 daemon，切换后原项目的终端和 Agent 继续运行。参见[多项目切换](docs/usage.md#多项目切换)。
 
 ## 多 Agent 编排
 

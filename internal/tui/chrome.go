@@ -251,7 +251,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 		},
 	}
 	if a.projectClient() != nil {
-		items = append(items, ModalItem{Label: "Open Project…", Action: a.openProject})
+		items = append(items, ModalItem{Label: "+ Project", Action: a.openProject})
 	}
 	if ws != nil {
 		items = append(items, ModalItem{

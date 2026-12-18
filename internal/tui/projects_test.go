@@ -27,7 +27,7 @@ func TestProjectSidebarAndClientIsolation(t *testing.T) {
 	}
 	a.openTopActionsDropdown(core.Rect{}, a.mgr.ActiveWorkspace(), 0, 0)
 	for i, it := range a.modal.Visible {
-		if it.Label == "Open Project…" {
+		if it.Label == "+ Project" {
 			a.activateModalItem(i)
 			break
 		}
