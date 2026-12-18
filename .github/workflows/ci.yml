@@ -40,6 +40,10 @@ jobs:
             echo "$files"
             exit 1
           fi
+      - name: Test Windows installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/test_install.ps1
       - run: go mod verify
       - name: Install ripgrep for workspace search tests
         shell: bash

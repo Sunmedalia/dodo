@@ -2,6 +2,7 @@
 
 dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再看界面 → 再看每个面板 → 最后是命令行与配置”的顺序介绍日常用法。快捷键速查也可以看 [README](../README.md#快捷键速查)。
 
+- [安装与升级](#安装与升级)
 - [核心概念：Workspace → Tab → Pane](#核心概念workspace--tab--pane)
 - [界面布局](#界面布局)
 - [面板的打开、隐藏与关闭](#面板的打开隐藏与关闭)
@@ -16,6 +17,68 @@ dodo 是终端原生的 AI Agent 工作台。本文按“先建立概念 → 再
 - [配置](#配置)
 
 ---
+
+## 安装与升级
+
+### macOS / Linux
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh
+```
+
+安装脚本会检测系统（`darwin` / `linux`）和架构（`amd64` / `arm64`），默认从 [GitHub Releases](https://github.com/Sunmedalia/dodo/releases/latest) 获取最新版本，按 `SHA256SUMS` 校验压缩包后将程序安装到 `~/.local/bin/dodo`。
+
+在交互式终端中，脚本会在下载前询问尚未指定的选项。直接回车表示同意。非交互环境、CI 或使用 `-y` 时，未指定的选项默认开启。
+
+- **配置 PATH**。若安装目录已在 `PATH` 中，脚本会跳过询问和写入。否则可选择更新当前 Shell（`zsh` / `bash` / `fish` / `sh`）的配置文件。
+- **安装 Agent Skills**。脚本从**所选版本**的源码包中安装到 `~/.agents/skills`。检测到 `~/.claude` 目录或 `claude` 命令时，也会安装到 `~/.claude/skills`。选择跳过后不会下载源码包。
+
+从 v0.1.1 升级到 v0.1.2 或更高版本并安装[统一 Skill](../README.md#agent-skills) 时，脚本会将旧的 `dodo-mux`、`dodo-hooks`、`dodo-inbox` 和 `dodo-orchestration` Skill 移到目标目录下的 `.dodo-backup.*` 备份目录。同名 Skill 内容有变化时也会先备份再替换。
+
+常用可选参数与环境变量：
+
+```sh
+# 非交互安装（直接采用默认选项：配置 PATH + 安装对应版本的 Skills）
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- -y
+
+# 指定版本或安装目录
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --version v0.1.4 --bin-dir "$HOME/bin"
+
+# 跳过 Skill 安装并保留 Shell 配置（亦可用 --install-skills / --modify-path 显式开启）
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --skip-skills --no-modify-path
+
+# 通过环境变量控制（DODO_MODIFY_PATH=0/1、DODO_INSTALL_SKILLS=0/1、DODO_YES=1）
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | DODO_MODIFY_PATH=0 DODO_INSTALL_SKILLS=1 sh
+
+# 自定义 Skill 目标目录（覆盖默认目录，可重复指定，仍遵循 --skip-skills）
+curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | sh -s -- --skills-dir "$HOME/.agents/skills" --skills-dir "$HOME/.claude/skills"
+```
+
+安装完成后重新打开终端（或 `source` 脚本提示的配置文件），运行 `dodo .` 即可在当前目录启动工作台。
+
+### Windows x64
+
+在 PowerShell 中运行以下命令，无需管理员权限。
+
+```powershell
+irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
+```
+
+脚本下载最新正式版并按 `SHA256SUMS` 校验，将 `dodo.exe` 安装到 `$HOME\.local\bin`。可选择更新当前用户的 PATH 和安装对应版本的 Agent Skill。升级前请先退出正在运行的 Dodo。
+
+如需手动安装，可从 [GitHub Releases](https://github.com/Sunmedalia/dodo/releases/latest) 下载 `dodo_<version>_windows_amd64.zip`，解压后将 `dodo.exe` 所在目录加入系统 `PATH`。
+
+### 从源码构建
+
+需要 **Go 1.26.2+**：
+
+```sh
+git clone https://github.com/Sunmedalia/dodo.git && cd dodo
+make build
+./dodo .                 # 在当前目录启动工作台
+```
+
+也可以使用 `go install ./cmd/dodo` 安装到 Go bin 目录。建议使用支持 UTF-8、鼠标与真彩色的终端。
 
 ## 核心概念：Workspace → Tab → Pane
 
