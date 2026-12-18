@@ -639,14 +639,36 @@ func (a *App) jumpToCompletedAgent(paneID int) {
 		a.attention.recentDone = nil
 		a.attention.recentDoneUntil = time.Time{}
 	}
-	ws, tabID, _ := a.mgr.FocusPaneByIDIn(paneID, !a.viewOverride)
-	if a.viewOverride && ws != nil {
-		a.viewWSID = ws.ID
-		if tabID > 0 {
-			a.viewTabID = tabID
-		}
+	if !a.focusNotificationPane(paneID) {
+		a.Toast("Agent pane closed")
 	}
-	a.SyncFocusWithActivePane()
+}
+
+type notificationReturn struct {
+	from, to int
+}
+
+func (a *App) rememberNotificationJump(from, to int) {
+	if from > 0 && from != to {
+		a.paneReturn = notificationReturn{from: from, to: to}
+	}
+}
+
+func (a *App) focusNotificationPane(id int) bool {
+	from := a.currentView().ActivePaneID
+	if !a.focusPaneByID(id) {
+		return false
+	}
+	a.rememberNotificationJump(from, id)
+	return true
+}
+
+func (a *App) returnFromNotification() {
+	jump := a.paneReturn
+	a.paneReturn = notificationReturn{}
+	if jump.from > 0 && jump.to == a.currentView().ActivePaneID && !a.focusPaneByID(jump.from) {
+		a.Toast("Previous pane closed")
+	}
 }
 
 func (a *App) dismissRecentDoneNotice() {

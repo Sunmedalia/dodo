@@ -278,14 +278,7 @@ func (a *App) jumpToInboxPane(msg inbox.Message) {
 		a.Toast("This message is not linked to a specific pane")
 		return
 	}
-	if ws, tabID, target := a.mgr.FocusPaneByIDIn(msg.PaneID, !a.viewOverride); ws != nil && target != nil {
-		if a.viewOverride {
-			a.viewWSID = ws.ID
-			if tabID > 0 {
-				a.viewTabID = tabID
-			}
-		}
-		a.SyncFocusWithActivePane()
+	if a.focusNotificationPane(msg.PaneID) {
 		a.Toast(fmt.Sprintf("Focused %s [%s]", a.inboxPaneLabel(msg), msg.From))
 		return
 	}

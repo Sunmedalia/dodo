@@ -47,7 +47,13 @@ func (a *App) openAgentSwitcher(filter string) {
 					Label: label, AgentState: displayState, Detail: strings.Join(parts, a.dotSep()), Badge: state,
 					Value:    fmt.Sprintf("%s %s %s", p.AgentName, ws.Branch, p.Ref),
 					MRUBoost: priority,
-					Action:   func() { a.focusAgentPane(p.ID) },
+					Action: func() {
+						if filter == "done" {
+							a.jumpToCompletedAgent(p.ID)
+							return
+						}
+						a.focusAgentPane(p.ID)
+					},
 				})
 			}
 		}
@@ -109,14 +115,20 @@ func agentPaneLabel(p core.PaneStatus) string {
 }
 
 func (a *App) focusAgentPane(id int) {
+	if !a.focusPaneByID(id) {
+		a.Toast("Agent pane closed")
+	}
+}
+
+func (a *App) focusPaneByID(id int) bool {
 	// Re-resolve at activation in case the pane was moved or closed.
 	target, tabID, pane := a.mgr.FocusPaneByIDIn(id, !a.viewOverride)
 	if target == nil || pane == nil {
-		a.Toast("Agent pane closed")
-		return
+		return false
 	}
 	if a.viewOverride {
 		a.viewWSID, a.viewTabID = target.ID, tabID
 	}
 	a.SyncFocusWithActivePane()
+	return true
 }

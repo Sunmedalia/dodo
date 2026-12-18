@@ -610,6 +610,20 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 		}
 		targetVer := a.cfgVersion
 		if targetVer == appliedVer {
+			// The first turn may still be building its provider when the user
+			// switches modes. SetMode emits events, so release mu first.
+			if a.turnActive && a.modeOverridden && a.mode != curMode {
+				selected := a.mode
+				a.mu.Unlock()
+				err := nr.SetMode(selected)
+				if err == nil {
+					curMode = selected
+					continue
+				}
+				nr.Close()
+				a.finishTurnError(err)
+				return false
+			}
 			prev := a.runner
 			a.runner = nr
 			if prev != nil && prev != nr {
@@ -993,13 +1007,13 @@ func (a *AgentController) CycleMode() (string, error) {
 }
 
 func (a *AgentController) SetMode(mode string) error {
+	// Serialize the mode override with runner installation and config reload.
+	a.rebuildMu.Lock()
+	defer a.rebuildMu.Unlock()
 	a.mu.RLock()
-	native, r, busy := a.isNative, a.runner, a.turnActive
+	native, r := a.isNative, a.runner
 	a.mu.RUnlock()
 	if native {
-		if busy {
-			return fmt.Errorf("wait for the current turn before changing modes")
-		}
 		m, ok := config.NormalizeAgentMode(mode)
 		if !ok || m == "" {
 			return fmt.Errorf("unknown mode %q", mode)

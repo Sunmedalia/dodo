@@ -304,6 +304,7 @@ type App struct {
 	paneContentRects   map[int]core.Rect
 
 	// Transient toast notification, history & animation
+	paneReturn        notificationReturn
 	toast             string
 	toastLevel        ToastLevel
 	toastAt           time.Time

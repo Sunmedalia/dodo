@@ -725,6 +725,7 @@ func (a *App) handleKey(e *tcell.EventKey) {
 }
 
 func (a *App) jumpToPermission() {
+	from := a.currentView().ActivePaneID
 	ws, tabID, p, perm := a.mgr.JumpToPendingPermissionIn(!a.viewOverride)
 	if perm == nil {
 		a.Toast("No pending permissions")
@@ -737,6 +738,9 @@ func (a *App) jumpToPermission() {
 		}
 	}
 	a.SyncFocusWithActivePane()
+	if p != nil {
+		a.rememberNotificationJump(from, p.ID)
+	}
 	if p != nil && p.Kind == core.PaneTerminal {
 		a.Toast(fmt.Sprintf("Permission needed in %s (%s): %s", ws.DisplayTitle(), perm.AgentName, perm.Title))
 		return

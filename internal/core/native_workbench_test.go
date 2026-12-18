@@ -40,8 +40,11 @@ func TestWorkbenchQueueCancelAndMode(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("not started")
 	}
-	if err := a.SetMode("auto"); err == nil {
-		t.Fatal("mode changed while busy")
+	if err := a.SetMode("auto"); err != nil {
+		t.Fatal(err)
+	}
+	if a.Snapshot().Mode != "auto" || a.runner.(*nativeRunner).sess.Mode() != "auto" {
+		t.Fatal("live mode change did not reach the active session")
 	}
 	if err := a.Clear(); err == nil {
 		t.Fatal("cleared while busy")
@@ -63,8 +66,8 @@ func TestWorkbenchQueueCancelAndMode(t *testing.T) {
 	if a.Snapshot().State != "cancelled" || a.TakeDraft() != "steer\nlater" || a.TakeDraft() != "" {
 		t.Fatalf("draft recovery %+v", a.Snapshot())
 	}
-	if err := a.SetMode("auto"); err != nil {
-		t.Fatal(err)
+	if a.Snapshot().Mode != "auto" || a.runner.(*nativeRunner).sess.Mode() != "auto" {
+		t.Fatal("cancel lost the selected mode")
 	}
 	if err := a.SetMode("invalid"); err == nil || a.Snapshot().Mode != "auto" {
 		t.Fatal("invalid mode applied")
@@ -140,5 +143,26 @@ func TestSubagentTerminalStatus(t *testing.T) {
 		if item.ToolStatus != want || (want == "stopped" && !strings.Contains(item.Title, strings.ReplaceAll(outcome, "_", " "))) {
 			t.Errorf("%s: %s %s", outcome, item.ToolStatus, item.Title)
 		}
+	}
+}
+
+func TestModeChangedDuringRunnerInitialization(t *testing.T) {
+	cfg := testNativeConfig("openai", "gpt-5")
+	cfg.NativeAgent.DefaultMode = "auto"
+	a := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
+	defer a.Close()
+	a.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
+		return &stubLLMProvider{}, nil
+	})
+	init, err := a.initNativeRunner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.turnActive = true
+	if err := a.SetMode("plan"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.installNativeRunner(context.Background(), init, nil) || init.runner.sess.Mode() != "plan" || a.Snapshot().Mode != "plan" {
+		t.Fatal("runner installation lost mode override")
 	}
 }

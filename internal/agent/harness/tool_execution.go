@@ -39,11 +39,11 @@ func (s *Session) emitToolStart(turnID, msgID, id, name string) {
 	s.emit(start)
 }
 
-func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfgSnap config.NativeAgentConfig, calls []llm.ContentPart, argErrs []string, doom *DoomLoopDetector, checks *verification) (parts []llm.ContentPart, doomHalt bool, doomNotice string, edited bool) {
+func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap config.NativeAgentConfig, calls []llm.ContentPart, argErrs []string, doom *DoomLoopDetector, checks *verification) (parts []llm.ContentPart, doomHalt bool, doomNotice string, edited bool) {
 	outputs := make([]tools.ToolOutput, len(calls))
 	durations := make([]time.Duration, len(calls))
 	skipped := make([]bool, len(calls))
-	bypass := strings.EqualFold(strings.TrimSpace(mode), "bypass")
+
 	planUpdated := false
 
 	runOne := func(i int, call llm.ContentPart) {
@@ -76,6 +76,9 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 			}
 			return
 		}
+		// Recheck at dispatch, including between serial calls in one response.
+		mode := s.Mode()
+		bypass := mode == "bypass"
 		if !tools.AllowedInMode(t, mode, true) {
 			outputs[i] = tools.ToolOutput{Metadata: map[string]any{"permissionDenied": true},
 				IsError: true,
@@ -189,7 +192,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 		if calls[idx].ToolName == "spawn_subagent" && cfgSnap.MaxCostUSDPerTurn > 0 {
 			return false
 		}
-		return isParallelSafeToolCall(s.registry, calls[idx], errMsg, s.host.WorkspaceRoot(), bypass)
+		return isParallelSafeToolCall(s.registry, calls[idx], errMsg, s.host.WorkspaceRoot(), s.Mode() == "bypass")
 	}, func(idx int) {
 		if ctx.Err() != nil {
 			outputs[idx] = tools.ToolOutput{IsError: true, Text: "cancelled"}
@@ -299,7 +302,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID, mode string, cfg
 			}
 		}
 		if targetIdx >= 0 && checks.shouldRemindPlanSync(edited) {
-			if note := checks.planSyncReminder(mode); note != "" {
+			if note := checks.planSyncReminder(s.Mode()); note != "" {
 				target := &parts[targetIdx]
 				if strings.TrimSpace(target.Text) != "" {
 					target.Text += "\n\n" + note

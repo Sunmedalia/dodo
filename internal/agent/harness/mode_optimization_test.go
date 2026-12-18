@@ -154,3 +154,37 @@ func TestReviewModeRemovedAndBypassCrossWorkspaceNoPrompts(t *testing.T) {
 		t.Fatalf("expected 0 workspace checkpoints for cross-workspace-only writes, got %+v", cps)
 	}
 }
+
+func TestModeChangeDuringStreamBlocksPendingWrite(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "blocked.txt")
+	args, _ := json.Marshal(map[string]string{"file_path": path, "content": "blocked"})
+	var sess *Session
+	prov := &eventProvider{steps: []func(func(llm.StreamEvent)) (string, error){
+		func(on func(llm.StreamEvent)) (string, error) {
+			on(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "w", ToolName: "Write"})
+			if err := sess.SetMode("plan"); err != nil {
+				return "", err
+			}
+			on(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "w", ToolName: "Write", Args: args})
+			return "tool_use", nil
+		},
+		textStep("Write blocked."),
+	}}
+	cfg := config.DefaultNativeAgentConfig()
+	cfg.DefaultMode = "auto"
+	sess = newTestSession(t, agent.NewLocalHostEnv(root, false, false), prov, cfg, nil)
+	if _, err := sess.Prompt(context.Background(), "write a file", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("write was not blocked: %v", err)
+	}
+	if len(prov.requests) < 2 {
+		t.Fatal("missing tool result")
+	}
+	data, _ := json.Marshal(prov.requests[1].Messages)
+	if !strings.Contains(string(data), "disabled in plan mode") {
+		t.Fatalf("missing plan denial: %s", data)
+	}
+}
