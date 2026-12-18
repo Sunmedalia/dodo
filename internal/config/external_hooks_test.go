@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"dodo/internal/toolpath"
 )
 
 func TestDetectExternalHarnessesAndInstallUninstallCursorAndClaude(t *testing.T) {
@@ -1096,5 +1098,37 @@ func TestInspectCodexCombinedSessionStartNotStuckInNeedsRepair(t *testing.T) {
 	})
 	if insp.NeedsRepair {
 		t.Fatalf("combined non-standalone SessionStart hook should not be stuck in NeedsRepair: %+v", insp)
+	}
+}
+
+func TestLaunchableHarnessesUsesResolver(t *testing.T) {
+	home := t.TempDir()
+	proj := t.TempDir()
+	binDir := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", t.TempDir())
+
+	exe := filepath.Join(binDir, "pi")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	if err := os.WriteFile(exe, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path, err := ExternalHookSettingsPath("pi", true, proj, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallExternalHook("pi", path, "dodo", false); err != nil {
+		t.Fatal(err)
+	}
+	resolver := toolpath.NewResolver(toolpath.ResolverConfig{
+		ExtraPaths:         []string{binDir},
+		DisableSystemProbe: true,
+	})
+	got := LaunchableHarnesses(proj, nil, resolver, nil)
+	if len(got) != 1 || got[0].ID != "pi" || got[0].BinaryPath != exe {
+		t.Fatalf("expected pi resolved via ToolResolver (%q), got %+v", exe, got)
 	}
 }

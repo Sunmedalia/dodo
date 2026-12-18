@@ -35,6 +35,25 @@ func (a *App) rememberView(id int) {
 	}
 }
 
+func (a *App) toolResolver() *toolpath.Resolver {
+	if a.mgr == nil || a.mgr.Backend() == nil {
+		return nil
+	}
+	return a.mgr.Backend().ToolResolver()
+}
+
+func probeHookedLaunchTools(root string, extra []string, resolver *toolpath.Resolver, detect func(config.HarnessDetectOptions) []config.ExternalHarnessStatus) []launchTool {
+	harnesses := config.LaunchableHarnesses(root, extra, resolver, detect)
+	if len(harnesses) == 0 {
+		return nil
+	}
+	out := make([]launchTool, 0, len(harnesses))
+	for _, h := range harnesses {
+		out = append(out, launchTool{id: h.ID, label: h.Name, path: h.BinaryPath})
+	}
+	return out
+}
+
 // Probe lazily on the daemon host, only when an empty conversation is visible.
 // Keep selection by name so a late result cannot change the action under Enter.
 func (a *App) discoverLaunchTools() {
@@ -49,7 +68,7 @@ func (a *App) discoverLaunchTools() {
 	a.launchTools = nil
 	extra := append([]string(nil), a.cfg.ExtraPaths...)
 	detect := a.harnessDetectFn
-	resolver := a.mgr.Backend().ToolResolver()
+	resolver := a.toolResolver()
 	if resolver == nil {
 		return
 	}
@@ -69,15 +88,20 @@ func (a *App) discoverLaunchTools() {
 		for _, tool := range found {
 			seen[tool.id] = true
 		}
-		for _, h := range config.LaunchableHarnesses(root, extra, detect) {
-			if !seen[h.ID] {
-				found = append(found, launchTool{id: h.ID, label: h.Name, path: h.BinaryPath})
+		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
+		for _, tool := range hooked {
+			if !seen[tool.id] {
+				found = append(found, tool)
 			}
 		}
 		if ctx.Err() == nil {
 			a.Post(func() {
 				if a.launchRoot == root {
 					a.launchTools = found
+				}
+				if a.activeWorkspaceRoot() == root {
+					a.hookedRoot = root
+					a.hookedTools = hooked
 				}
 			})
 		}

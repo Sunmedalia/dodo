@@ -7,10 +7,12 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
+	"dodo/internal/toolpath"
 )
 
-// Resolve only registered agent IDs on the daemon host. Never treat the ID as shell input.
-func (m *WorkspaceManager) hookedProgramLocked(ws *Workspace, agent string, kind PaneKind, opts *terminalSpawnOpts) error {
+// Resolve only registered agent IDs on the daemon host without holding m.mu.
+// Never treat the ID as shell input.
+func (m *WorkspaceManager) resolveHookedProgram(root string, extraPaths []string, agent string, kind PaneKind, opts *terminalSpawnOpts) error {
 	if agent == "" {
 		return nil
 	}
@@ -21,7 +23,11 @@ func (m *WorkspaceManager) hookedProgramLocked(ws *Workspace, agent string, kind
 	if err != nil {
 		return invalidControl(err.Error())
 	}
-	for _, h := range config.LaunchableHarnesses(ws.Root, m.cfg.ExtraPaths, nil) {
+	var resolver *toolpath.Resolver
+	if m.backend != nil {
+		resolver = m.backend.ToolResolver()
+	}
+	for _, h := range config.LaunchableHarnesses(root, extraPaths, resolver, nil) {
 		if h.ID != id {
 			continue
 		}
@@ -137,6 +143,21 @@ func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNew
 		}
 		kind = k
 	}
+	var opts terminalSpawnOpts
+	if req.Agent != "" {
+		m.mu.RLock()
+		ws := m.findWorkspaceByTargetLocked(req.Workspace)
+		if ws == nil {
+			m.mu.RUnlock()
+			return daemon.MuxNewTabResponse{}, notFoundControl("workspace not found")
+		}
+		root := ws.Root
+		extraPaths := append([]string(nil), m.cfg.ExtraPaths...)
+		m.mu.RUnlock()
+		if err := m.resolveHookedProgram(root, extraPaths, req.Agent, kind, &opts); err != nil {
+			return daemon.MuxNewTabResponse{}, err
+		}
+	}
 	m.mu.Lock()
 	ws := m.findWorkspaceByTargetLocked(req.Workspace)
 	if ws == nil {
@@ -144,11 +165,6 @@ func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNew
 		return daemon.MuxNewTabResponse{}, notFoundControl("workspace not found")
 	}
 	prevTab := ws.WorkspaceTab
-	var opts terminalSpawnOpts
-	if err := m.hookedProgramLocked(ws, req.Agent, kind, &opts); err != nil {
-		m.mu.Unlock()
-		return daemon.MuxNewTabResponse{}, err
-	}
 	p := m.newWorkspaceTabWithOptsLocked(ws, kind, opts)
 	tab := p.tab
 	if title := strings.TrimSpace(req.Title); title != "" {

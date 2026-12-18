@@ -548,26 +548,28 @@ func TestCodexCompletionFallback(t *testing.T) {
 		name      string
 		prev      *DetectedTerminalAgent
 		interrupt time.Time
+		activity  time.Time
 		blocked   bool
 	}{
-		{"just opened", nil, time.Time{}, false},
-		{"interrupted", running, now.Add(time.Second), false},
-		{"approval", running, time.Time{}, true},
+		{"just opened", nil, time.Time{}, time.Time{}, false},
+		{"interrupted", running, now.Add(time.Second), now, false},
+		{"interrupted before prev update", &DetectedTerminalAgent{Agent: "codex", Running: true, CommandActive: true, UpdatedAt: now.Add(2 * time.Second)}, now.Add(time.Second), now, false},
+		{"approval", running, time.Time{}, now, true},
 	} {
 		next := quiet
 		if tt.blocked {
 			next.ScreenState = &terminal.ScreenAgentState{State: "blocked"}
 		}
-		next.trackCodexCompletion(tt.prev, tt.interrupt)
+		next.trackCodexCompletion(tt.prev, tt.interrupt, tt.activity)
 		if !next.CompletedAt.IsZero() {
 			t.Errorf("%s inferred done", tt.name)
 		}
 	}
 	done := quiet
-	done.trackCodexCompletion(running, time.Time{})
+	done.trackCodexCompletion(running, time.Time{}, now)
 	again := quiet
 	again.UpdatedAt = now.Add(time.Minute)
-	again.trackCodexCompletion(&done, time.Time{})
+	again.trackCodexCompletion(&done, time.Time{}, now)
 	if !again.CodexDone() || !again.CompletedAt.Equal(quiet.UpdatedAt) {
 		t.Fatalf("completion not retained: %+v", again)
 	}
@@ -581,7 +583,7 @@ func TestCodexCompletionFallback(t *testing.T) {
 		t.Fatal(state)
 	}
 	next := *running
-	next.trackCodexCompletion(&again, time.Time{})
+	next.trackCodexCompletion(&again, time.Time{}, now)
 	if !next.CompletedAt.IsZero() {
 		t.Fatal("stale completion")
 	}

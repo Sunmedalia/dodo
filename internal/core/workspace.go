@@ -230,11 +230,14 @@ func (d *DetectedTerminalAgent) CodexRunning() bool {
 }
 
 // Keep inferred completion separate from hook events and clear it on new activity.
-func (d *DetectedTerminalAgent) trackCodexCompletion(prev *DetectedTerminalAgent, interrupt time.Time) {
+func (d *DetectedTerminalAgent) trackCodexCompletion(prev *DetectedTerminalAgent, interrupt, lastActivity time.Time) {
 	if d.Agent != "codex" || !d.CommandActive || d.Running || d.IsScreenBlocked() || prev == nil || prev.Agent != d.Agent || !prev.CommandActive || interrupt.After(prev.UpdatedAt) {
 		return
 	}
 	if prev.CodexRunning() {
+		if !interrupt.IsZero() && !lastActivity.After(interrupt) {
+			return
+		}
 		d.CompletedAt = d.UpdatedAt
 	} else {
 		d.CompletedAt = prev.CompletedAt
@@ -978,6 +981,11 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 			changed = true
 		}
 
+		lastActivityAt := pr.lastAutoOutputAt
+		if pr.progUpdatedAt.After(lastActivityAt) {
+			lastActivityAt = pr.progUpdatedAt
+		}
+
 		// Handle Ctrl+C / Esc interrupt while an interactive CLI agent (like Claude)
 		// stays open at its prompt without emitting a Stop hook or OSC 9;4;0.
 		if !pr.lastInterrupt.IsZero() && now.Sub(pr.lastInterrupt) >= 1200*time.Millisecond {
@@ -1054,7 +1062,7 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 			UpdatedAt:     now,
 		}
 		if ext == nil {
-			nextDet.trackCodexCompletion(prevDet, pr.lastInterrupt)
+			nextDet.trackCodexCompletion(prevDet, pr.lastInterrupt, lastActivityAt)
 		}
 		nextBlocked := nextDet.IsScreenBlocked()
 		prevPrompt := ""
