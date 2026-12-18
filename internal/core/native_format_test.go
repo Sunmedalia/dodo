@@ -70,3 +70,79 @@ func TestNativeReviewRejectLegacyText(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeReviewDoubleCRLFAndSymlinkedGBKAndRevertClearsFormatOnly(t *testing.T) {
+	realParent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realRoot := filepath.Join(realParent, "real")
+	if err := os.MkdirAll(realRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symRoot := filepath.Join(realParent, "sym")
+	if err := os.Symlink(realRoot, symRoot); err != nil {
+		t.Skip(err)
+	}
+
+	// 1. \r\r\n Reject works without ErrFileChanged when \r\n survives inside the file.
+	doublePath := filepath.Join(realRoot, "double.txt")
+	doubleOrig := []byte("foo\r\r\nbar\r\n")
+	if err := os.WriteFile(doublePath, doubleOrig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local := agent.NewLocalHostEnv(symRoot, false, true)
+	rc := NewReviewController(symRoot, local.Backend(), nil)
+	host := &nativeHostBridge{LocalHostEnv: local, ctrl: &AgentController{review: rc}}
+	ec := &tools.ExecContext{Host: host, Mode: "auto", Reads: tools.NewReadTracker(), BypassPermissions: true}
+	if out := (tools.ReadTool{}).Execute(t.Context(), ec, []byte(`{"file_path":"double.txt"}`)); out.IsError {
+		t.Fatal(out.Text)
+	}
+	if out := (tools.EditTool{}).Execute(t.Context(), ec, []byte(`{"file_path":"double.txt","old_string":"bar","new_string":"baz"}`)); out.IsError {
+		t.Fatal(out.Text)
+	}
+	if err := rc.RejectFileByPath(doublePath, 0); err != nil {
+		t.Fatalf("reject double CRLF failed: %v", err)
+	}
+	if got, err := os.ReadFile(doublePath); err != nil || !bytes.Equal(got, doubleOrig) {
+		t.Fatalf("got %q want %q (%v)", got, doubleOrig, err)
+	}
+
+	// 2. Symlinked root encoding hint matches + external revert clears formatOnly.
+	gbkPath := filepath.Join(realRoot, "gbk.txt")
+	gbkOrig, err := (workspace.TextFormat{Encoding: "gbk", Newline: "crlf"}).Encode("", "中文\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gbkPath, gbkOrig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := (tools.ReadTool{}).Execute(t.Context(), ec, []byte(`{"file_path":"gbk.txt","encoding":"gbk"}`)); out.IsError {
+		t.Fatal(out.Text)
+	}
+	if out := (tools.WriteTool{}).Execute(t.Context(), ec, []byte(`{"file_path":"gbk.txt","content":"中文\n","encoding":"gbk","newline":"lf"}`)); out.IsError {
+		t.Fatal(out.Text)
+	}
+	if rc.Summary().PendingFiles != 1 {
+		t.Fatalf("expected formatOnly pending file, got %+v", rc.Summary())
+	}
+	if w := rc.readWorking(filepath.Join(symRoot, "gbk.txt")); w.err != nil || w.text != "中文\n" {
+		t.Fatalf("symlinked readWorking failed: %+v", w)
+	}
+	if err := os.WriteFile(gbkPath, gbkOrig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := rc.session.FileByPath(gbkPath)
+	if f == nil {
+		t.Fatal("missing review file")
+	}
+	rc.mu.Lock()
+	w := rc.readWorking(gbkPath)
+	f.Recompute(w.text, w.exists)
+	f.SyncWorkingHash(w.hash)
+	rc.session.PruneClean()
+	rc.mu.Unlock()
+	if rc.Summary().PendingFiles != 0 {
+		t.Fatalf("expected external revert to clear formatOnly, got %+v", rc.Summary())
+	}
+}

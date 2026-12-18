@@ -40,12 +40,13 @@ func codec(name string) (encoding.Encoding, error) {
 }
 
 func DetectEncoding(data []byte, hint string) (string, int) {
+	normHint := strings.ToLower(strings.TrimSpace(hint))
 	switch {
-	case bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}):
+	case (normHint == "" || normHint == "auto" || normHint == "utf8" || normHint == "utf8-bom") && bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}):
 		return "utf8-bom", 3
-	case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
+	case (normHint == "" || normHint == "auto" || normHint == "utf16le") && bytes.HasPrefix(data, []byte{0xff, 0xfe}):
 		return "utf16le", 2
-	case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+	case (normHint == "" || normHint == "auto" || normHint == "utf16be") && bytes.HasPrefix(data, []byte{0xfe, 0xff}):
 		return "utf16be", 2
 	}
 	if hint == "" || hint == "auto" {
@@ -102,6 +103,16 @@ func (f TextFormat) AfterReplacement(before string, first int, old, replacement 
 	if removed == added {
 		return f
 	}
+	oldLines := strings.Split(old, "\n")
+	repLines := strings.Split(replacement, "\n")
+	pre := 0
+	for pre < removed && pre < added && oldLines[pre] == repLines[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < removed-pre && suf < added-pre && oldLines[len(oldLines)-1-suf] == repLines[len(repLines)-1-suf] {
+		suf++
+	}
 	remaining := f.endings
 	result := make([]bool, 0, len(remaining)+count*(added-removed))
 	for i := 0; i < count; i++ {
@@ -109,10 +120,11 @@ func (f TextFormat) AfterReplacement(before string, first int, old, replacement 
 			first = strings.Index(before, old)
 		}
 		keep := strings.Count(before[:first], "\n")
-		result = append(result, remaining[:keep+min(removed, added)]...)
-		if added > removed {
-			result = append(result, make([]bool, added-removed)...)
+		result = append(result, remaining[:keep+pre]...)
+		if mid := added - pre - suf; mid > 0 {
+			result = append(result, make([]bool, mid)...)
 		}
+		result = append(result, remaining[keep+removed-suf:keep+removed]...)
 		remaining = remaining[keep+removed:]
 		before = before[first+len(old):]
 	}

@@ -133,6 +133,9 @@ func readPage(ctx context.Context, ec *ExecContext, in readArgs, resolved, rel s
 		in.Around = strings.ReplaceAll(in.Around, "\r\n", "\n")
 		count := strings.Count(dt.Text, in.Around)
 		if count != 1 {
+			if count == 0 {
+				return ToolOutput{IsError: true, Text: "around matched 0 times; narrow it or use offset"}
+			}
 			return ToolOutput{IsError: true, Text: fmt.Sprintf("around matched %d times (lines %s); narrow it or use offset", count, matchLines(dt.Text, in.Around, 10))}
 		}
 		n := 10
@@ -141,7 +144,7 @@ func readPage(ctx context.Context, ec *ExecContext, in readArgs, resolved, rel s
 		}
 		line := 1 + strings.Count(dt.Text[:strings.Index(dt.Text, in.Around)], "\n")
 		in.Offset = max(1, line-n)
-		in.Limit = line + n - in.Offset + 1 + strings.Count(in.Around, "\n")
+		in.Limit = line + n - in.Offset + 1 + strings.Count(strings.TrimSuffix(in.Around, "\n"), "\n")
 	}
 	ec.Reads.set(resolved, dt.Hash, dt.Format.Encoding)
 	body, start := formatLines(dt.Text, in.Offset, in.Limit)
@@ -270,7 +273,7 @@ func resolveForRead(ctx context.Context, ec *ExecContext, path, verb string) (st
 	resolved, err := ec.Host.PathGuard().ResolveRead(ctx, ec.Host.WorkspaceRoot(), path)
 	rel := ""
 	outside := false
-	if err != nil {
+	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) {
 		if ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
 			if altResolved, altRel, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, path, false); ok {
 				resolved = altResolved
@@ -727,6 +730,9 @@ func commitWrite(ctx context.Context, ec *ExecContext, resolved, rel, content st
 		if errors.Is(err, agent.ErrWriteConflict) {
 			return ToolOutput{IsError: true, Title: verb + " " + rel + " (conflict)", Text: fmt.Sprintf("FILE_CHANGED: %s changed on disk while writing. Read it again, then retry.", rel)}, false
 		}
+		if errors.Is(err, acp.ErrFileTooLarge) {
+			return ToolOutput{IsError: true, Title: verb + " " + rel, Text: fmt.Sprintf("FILE_TOO_LARGE: %s failed: %v", verb+" "+rel, err)}, false
+		}
 		return fileFailure(verb+" "+rel, err), false
 	}
 	prev.AfterEncoding = format.Encoding
@@ -809,7 +815,7 @@ func recordCheckpoint(ec *ExecContext, resolved, rel string, prev agent.DiskText
 // scratch directory where truncated tool output is spilled, so the model can
 // page through "full output saved to ..." files that live outside the workspace.
 func scratchSpillPath(scratchDir, requested string) (string, bool) {
-	if strings.TrimSpace(scratchDir) == "" || !filepath.IsAbs(requested) {
+	if strings.TrimSpace(scratchDir) == "" || !filepath.IsAbs(requested) || strings.HasPrefix(filepath.FromSlash(requested), `\\`) {
 		return "", false
 	}
 	base, err := filepath.EvalSymlinks(scratchDir)

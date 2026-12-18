@@ -63,9 +63,12 @@ func TestWindowsLiteralArgs(t *testing.T) {
 
 func TestWindowsPathAndSharingViolation(t *testing.T) {
 	root, ec := newFSEnv(t, map[string]string{"目录/文件.txt": "before"})
-	for _, name := range []string{`C:relative`, `\\.\NUL`, `file:stream`, `dir\CON.txt`, `dir\con .log`, `NUL.data`, `com1.log`, `Lpt9.bak`, `\\?\C:\x`} {
+	for _, name := range []string{`C:relative`, `\\.\NUL`, `\\?\C:\x`, `\\attacker.com\share\file`, `//attacker.com/share/file`, `file:stream`, `dir\CON.txt`, `dir\con .log`, `NUL.data`, `com1.log`, `Lpt9.bak`} {
 		if _, _, err := ec.Host.PathGuard().ResolveWriteExternal(t.Context(), root, name); err == nil {
 			t.Fatal(name)
+		}
+		if _, _, err := ec.Host.PathGuard().ResolveReadExternal(t.Context(), root, name); err == nil {
+			t.Fatal("read allowed: " + name)
 		}
 	}
 	for _, name := range []string{".env.example", "config.txt", "console.log", "COM10.txt"} {

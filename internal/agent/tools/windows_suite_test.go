@@ -2,7 +2,7 @@ package tools
 
 import (
 	"bytes"
-
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"dodo/internal/acp"
+	"dodo/internal/agent"
 	"dodo/internal/workspace"
 )
 
@@ -163,6 +164,7 @@ func TestMixedEndingsFollowActualMatches(t *testing.T) {
 	}{
 		{"delete first duplicate", "start\nsame\r\nsame\nend\n", "start\nsame\nend\n", []map[string]any{{"old_string": "start\nsame\n", "new_string": "start\n"}}},
 		{"delete second duplicate", "start\nsame\r\nsame\nend\n", "start\nsame\r\nend\n", []map[string]any{{"old_string": "same\nend\n", "new_string": "end\n"}}},
+		{"preserve trailing crlf on suffix anchor", "start\nsame\r\nsame\nend\r\n", "start\nsame\r\nend\r\n", []map[string]any{{"old_string": "same\nend\n", "new_string": "end\n"}}},
 		{"batch with replace all", "one\r\ndrop\ntwo\ndrop\r\nend\r\n", "one\r\ntwo\nextra\nend\r\n", []map[string]any{{"old_string": "drop\n", "new_string": "", "replace_all": true}, {"old_string": "two", "new_string": "two\nextra"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,5 +179,92 @@ func TestMixedEndingsFollowActualMatches(t *testing.T) {
 				t.Fatalf("%q want %q (%v)", got, tc.want, err)
 			}
 		})
+	}
+}
+
+func TestWindowsReviewFixesGrepListDirReadAndEncoding(t *testing.T) {
+	// Explicit GBK starting with EF BB BF must not be hijacked as UTF-8 BOM.
+	gbkEFBBBF := []byte{0xef, 0xbb, 0xbf, 0xd6, 0xd0}
+	if enc, n := workspace.DetectEncoding(gbkEFBBBF, "gbk"); enc != "gbk" || n != 0 {
+		t.Fatalf("DetectEncoding(gbk) = (%q, %d)", enc, n)
+	}
+
+	// Read around=0 match & trailing newline window.
+	_, ec := newFSEnv(t, map[string]string{"lines.txt": "l1\nl2\nl3\n"})
+	if out := run(t, ReadTool{}, ec, map[string]any{"file_path": "lines.txt", "around": "absent"}); !out.IsError || strings.Contains(out.Text, "(lines )") {
+		t.Fatalf("unexpected 0-match around output: %s", out.Text)
+	}
+	if out := run(t, ReadTool{}, ec, map[string]any{"file_path": "lines.txt", "around": "l2\n", "context": 0}); out.IsError || strings.Contains(out.Text, "l3") {
+		t.Fatalf("trailing newline inflated context window: %s", out.Text)
+	}
+
+	// Encoded Grep skips escaping symlinks and respects files_with_matches per-file cap.
+	root, ec := newFSEnv(t, nil)
+	ext := t.TempDir()
+	extTarget := filepath.Join(ext, "secret.txt")
+	if err := os.WriteFile(extTarget, []byte("needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(extTarget, filepath.Join(root, "escape.txt")); err == nil {
+		if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte(strings.Repeat("needle\n", 5)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "b.txt"), []byte("needle\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := run(t, GrepTool{}, ec, map[string]any{"pattern": "needle", "encoding": "auto"})
+		if out.IsError || !strings.Contains(out.Text, "a.txt") || !strings.Contains(out.Text, "b.txt") {
+			t.Fatalf("encoded grep failed with escaping symlink: %s", out.Text)
+		}
+	}
+
+	// Grep context must not emit phantom trailing empty line and must keep context on CRLF/long lines.
+	longLine := "prefix-" + strings.Repeat("x", 260) + "-needle"
+	_, ec2 := newFSEnv(t, map[string]string{"ctx.txt": "alpha\r\n" + longLine + "\r\n"})
+	out := run(t, GrepTool{}, ec2, map[string]any{"pattern": "needle", "output_mode": "content", "context": 1})
+	if out.IsError || !strings.Contains(out.Text, "ctx.txt:1:alpha") || strings.Contains(out.Text, "ctx.txt:3:") {
+		t.Fatalf("unexpected context output: %s", out.Text)
+	}
+
+	// ListDir(depth>1) works inside AllowedReadRoots.
+	skillRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(skillRoot, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillRoot, "sub", "SKILL.md"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ec.AllowedReadRoots = []string{skillRoot}
+	ldOut := run(t, ListDirTool{}, ec, map[string]any{"path": skillRoot, "depth": 2})
+	if ldOut.IsError || !strings.Contains(ldOut.Text, "sub/SKILL.md") {
+		t.Fatalf("ListDir depth=2 on AllowedReadRoots failed: %s", ldOut.Text)
+	}
+
+	// Non-bypass PowerShell/Exec review rejects # bypass and does not treat bare pwsh as cross-workspace.
+	var permTitle string
+	var permRaw []byte
+	host := agent.NewLocalHostEnv(root, false, false)
+	host.PermissionFn = func(_ context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+		permTitle = req.ToolCall.Title
+		permRaw = req.ToolCall.RawInput
+		return acp.SelectedPermissionResult("reject_once"), nil
+	}
+	ecRev := &ExecContext{Host: host, Mode: "auto", SensitiveFilePolicy: "block"}
+	denied := reviewBashCommand(t.Context(), ecRev, commandInput{
+		Command: "findstr.exe /V # .env",
+		program: "findstr.exe",
+		args:    []string{"/V", "#", ".env"},
+	}, root)
+	if denied == nil || !strings.Contains(denied.Text, ".env") {
+		t.Fatalf("expected Exec sensitive-file block across #, got %+v", denied)
+	}
+	psDenied := reviewBashCommand(t.Context(), ecRev, commandInput{
+		Command:   "pwsh.exe -NoProfile -NonInteractive -Command Write-Output 1",
+		program:   `C:\Program Files\PowerShell\7\pwsh.exe`,
+		script:    true,
+		rawScript: "Write-Output 1",
+	}, root)
+	if psDenied == nil || strings.Contains(permTitle, "Cross-workspace") || bytes.Contains(permRaw, []byte(`"cross_workspace":true`)) {
+		t.Fatalf("PowerShell falsely marked cross-workspace: title=%q raw=%s", permTitle, permRaw)
 	}
 }

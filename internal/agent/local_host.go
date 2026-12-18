@@ -153,9 +153,10 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 		}
 	} else {
 		restored, _, e := workspace.DecodeFile(encoded, format.Encoding)
-		if e != nil || restored != normalized {
+		if e != nil || restored != content {
 			return WriteOutcome{}, errors.New("checkpoint content mismatch")
 		}
+		normalized = restored
 	}
 	if len(encoded) > acp.MaxWriteFileBytes {
 		return WriteOutcome{}, acp.ErrFileTooLarge

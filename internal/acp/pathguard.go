@@ -105,6 +105,12 @@ func (g PathGuard) resolveExternal(ctx context.Context, baseCWD, requested strin
 	if !g.IsRemote && runtime.GOOS == "windows" {
 		p := filepath.FromSlash(requested)
 		vol := filepath.VolumeName(p)
+		if strings.HasPrefix(p, `\\`) {
+			rootVol := filepath.VolumeName(filepath.FromSlash(strings.TrimSpace(g.Root)))
+			if rootVol == "" || !strings.HasPrefix(rootVol, `\\`) || !strings.EqualFold(vol, rootVol) {
+				return "", false, fmt.Errorf("UNC path blocked")
+			}
+		}
 		if strings.HasPrefix(p, `\\.\`) || strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\??\`) || vol != "" && !filepath.IsAbs(p) || strings.Contains(p[len(vol):], ":") || vol == "" && strings.HasPrefix(p, `\`) {
 			return "", false, fmt.Errorf("invalid or ambiguous Windows path")
 		}

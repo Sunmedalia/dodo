@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,7 +41,7 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 	dir, err := ec.Host.PathGuard().ResolveDir(ctx, in.Path)
 	displayDir := ""
 	outside := false
-	if err != nil && ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
+	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
 		if altDir, altRel, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
 			dir = altDir
 			displayDir = altRel
@@ -68,6 +70,9 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 		if in.Depth > 5 || in.Type != "" && in.Type != "file" && in.Type != "dir" && in.Type != "symlink" {
 			return ToolOutput{IsError: true, Text: "Invalid ListDir depth or type"}
 		}
+		const listDirWalkCap = 10000
+		guard := ec.Host.PathGuard()
+		guard.Root = dir
 		var flat []workspace.DirEntry
 		var walk func([]workspace.DirEntry, string, int) error
 		walk = func(items []workspace.DirEntry, prefix string, depth int) error {
@@ -84,22 +89,31 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 				}
 				if in.Type == "" || in.Type == kind {
 					flat = append(flat, e)
+					if len(flat) >= listDirWalkCap {
+						return nil
+					}
 				}
 				if kind == "dir" && depth < in.Depth {
 					child := path.Join(dir, e.Name)
 					if !ec.Host.IsRemote() {
 						child = filepath.Join(dir, e.Name)
 					}
-					resolved, err := ec.Host.PathGuard().ResolveDir(ctx, child)
+					resolved, err := guard.ResolveDir(ctx, child)
 					if err != nil {
 						continue
 					}
 					sub, err := ec.Host.Backend().ReadDir(ctx, resolved)
 					if err != nil {
+						if errors.Is(err, os.ErrPermission) || errors.Is(err, fs.ErrPermission) {
+							continue
+						}
 						return err
 					}
 					if err = walk(sub, e.Name, depth+1); err != nil {
 						return err
+					}
+					if len(flat) >= listDirWalkCap {
+						return nil
 					}
 				}
 			}

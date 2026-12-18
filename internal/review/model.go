@@ -177,6 +177,14 @@ func (f *File) OriginalBytes(target string) ([]byte, string, bool) {
 
 func (f *File) ClearFormatChange() { f.formatOnly = false }
 
+// SyncWorkingHash clears or restores formatOnly when disk bytes match or diverge from the baseline snapshot.
+func (f *File) SyncWorkingHash(hash [32]byte) {
+	if f == nil || f.disk == nil {
+		return
+	}
+	f.formatOnly = f.BaseText == f.disk.text && f.CurrText == f.BaseText && sha256.Sum256(f.disk.raw) != hash
+}
+
 // Pending reports whether this file still has unreviewed changes.
 func (f *File) Pending() bool {
 	if f == nil {

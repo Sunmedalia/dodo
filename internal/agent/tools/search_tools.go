@@ -51,7 +51,7 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 	root := displayRoot(ctx, ec)
 	dir, err := ec.Host.PathGuard().ResolveDir(ctx, in.Path)
-	if err != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 && strings.TrimSpace(in.Path) != "" {
+	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 && strings.TrimSpace(in.Path) != "" {
 		if altDir, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
 			dir = altDir
 			err = nil
@@ -174,7 +174,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	searchRoot, onlyFile := root, ""
 	if strings.TrimSpace(in.Path) != "" {
 		target, err := ec.Host.PathGuard().ResolveRead(ctx, root, in.Path)
-		if err != nil && !isRemote && len(ec.AllowedReadRoots) > 0 {
+		if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && !isRemote && len(ec.AllowedReadRoots) > 0 {
 			if altTarget, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, false); ok {
 				target = altTarget
 				err = nil
@@ -230,7 +230,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			maxHits = search.Limit
 		}
 		if in.Encoding != "" {
-			hits, truncated, err = grepEncoded(ctx, ec, []string{onlyFile}, searchRoot, in.Pattern, in.Encoding, opts, maxHits, true)
+			hits, truncated, err = grepEncoded(ctx, ec, []string{onlyFile}, searchRoot, in.Pattern, in.Encoding, opts, maxHits, 0, true)
 		} else {
 			hits, truncated, err = grepSingleFile(ctx, ec.Host, onlyFile, in.Pattern, opts, maxHits)
 		}
@@ -243,7 +243,11 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		var files []string
 		files, err = ec.Host.Backend().ListFiles(ctx, searchRoot)
 		if err == nil {
-			hits, truncated, err = grepEncoded(ctx, ec, files, searchRoot, in.Pattern, in.Encoding, opts, search.Limit, false)
+			perFileLimit := 0
+			if in.OutputMode != "content" && in.OutputMode != "count" {
+				perFileLimit = 1
+			}
+			hits, truncated, err = grepEncoded(ctx, ec, files, searchRoot, in.Pattern, in.Encoding, opts, search.Limit, perFileLimit, false)
 		}
 	} else {
 		hits, truncated, err = ec.Host.Backend().Search(ctx, searchRoot, in.Pattern, opts, nil)
@@ -289,14 +293,15 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			var contextLines []string
 			if in.Context > 0 && n < limit && sb.Len() < grepMaxBytes {
 				if dt, e := agent.ReadDiskTextAs(ec.Host, byFile[rel][0].Path, in.Encoding); e == nil {
-					contextLines = strings.Split(dt.Text, "\n")
+					contextLines = strings.Split(strings.TrimSuffix(dt.Text, "\n"), "\n")
 				}
 			}
 			for _, h := range byFile[rel] {
 				if n >= limit {
 					break
 				}
-				if h.Line >= 0 && len(contextLines) > h.Line && strings.HasPrefix(contextLines[h.Line], h.Text) && sb.Len() < grepMaxBytes {
+				needle := strings.TrimSuffix(strings.TrimRight(h.Text, "\r\n"), "…")
+				if h.Line >= 0 && len(contextLines) > h.Line && strings.HasPrefix(contextLines[h.Line], needle) && sb.Len() < grepMaxBytes {
 					radius := min(10, in.Context)
 					for j := max(0, h.Line-radius); j <= min(len(contextLines)-1, h.Line+radius); j++ {
 						if !seenLines[j] {
@@ -563,7 +568,7 @@ func findExpandableBrace(s string) (open, closeIdx int, alts []string, ok bool) 
 }
 
 // Explicitly encoded searches bypass byte-oriented binary detection and prefilters.
-func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pattern, hint string, opts search.Options, limit int, single bool) ([]search.Hit, bool, error) {
+func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pattern, hint string, opts search.Options, limit, perFileLimit int, single bool) ([]search.Hit, bool, error) {
 	re, err := search.CompilePattern(pattern, opts)
 	if err != nil {
 		return nil, false, err
@@ -584,7 +589,7 @@ func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pat
 		if !single {
 			resolved, e := guard.ResolveRead(ctx, root, file)
 			if e != nil {
-				return nil, false, fmt.Errorf("access denied for search candidate %q: %w", file, e)
+				continue
 			}
 			file = resolved
 			rel := relDisplay(root, file, ec.Host.IsRemote())
@@ -599,12 +604,16 @@ func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pat
 			}
 			continue
 		}
-		found, more, e := grepReader(ctx, strings.NewReader(dt.Text), file, re, limit-len(hits))
+		maxForFile := limit - len(hits)
+		if perFileLimit > 0 && perFileLimit < maxForFile {
+			maxForFile = perFileLimit
+		}
+		found, more, e := grepReader(ctx, strings.NewReader(dt.Text), file, re, maxForFile)
 		if e != nil {
 			return nil, false, e
 		}
 		hits = append(hits, found...)
-		if more || len(hits) >= limit {
+		if (perFileLimit <= 0 && more) || len(hits) >= limit {
 			return hits, true, nil
 		}
 	}

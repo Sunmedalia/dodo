@@ -51,6 +51,45 @@ func ClassifyCommandRiskInDir(command, workspaceRoot, cwd string) (CommandRisk, 
 	return classifyCommandRiskDepth(command, collectWorkspaceRoots(workspaceRoot), cwd, 0)
 }
 
+// ClassifyExecRiskInDir evaluates an argv-based direct execution (program +
+// literal args) without POSIX shell comment/quote tokenization.
+func ClassifyExecRiskInDir(program string, args []string, workspaceRoot, cwd string) (CommandRisk, string) {
+	prog := strings.TrimSpace(program)
+	if prog == "" {
+		return RiskHigh, "empty command"
+	}
+	fields := make([]string, 0, 1+len(args))
+	fields = append(fields, prog)
+	fields = append(fields, args...)
+	lower := strings.ToLower(strings.Join(fields, " "))
+	collapsed := collapseShellWhitespace(lower)
+	roots := collectWorkspaceRoots(workspaceRoot)
+	segs := argvToSegments(prog, args, true)
+	origSegs := argvToSegments(prog, args, false)
+	if hasFindExecSegments(segs) {
+		return RiskHigh, "find with exec/delete"
+	}
+	if hasRecursiveForceRemoveSegments(segs) {
+		return RiskHigh, "recursive force delete"
+	}
+	if hasWindowsRecursiveDeleteSegments(segs) {
+		return RiskHigh, "windows recursive delete"
+	}
+	if reason := windowsHighRiskReasonSegments(segs); reason != "" {
+		return RiskHigh, reason
+	}
+	if reason := unixHighRiskReasonSegments(collapsed, origSegs, roots, cwd, 0); reason != "" {
+		return RiskHigh, reason
+	}
+	if reason := remoteSubstitutionExecReasonSegments(collapsed, segs); reason != "" {
+		return RiskHigh, reason
+	}
+	if reason := opaqueCommandReasonSegments(segs, origSegs, roots, true); reason != "" {
+		return RiskHigh, reason
+	}
+	return classifySimpleFieldsRisk(fields, collapsed)
+}
+
 func classifyCommandRiskDepth(command string, roots []string, cwd string, depth int) (CommandRisk, string) {
 	if depth > maxCrossWorkspaceDepth {
 		return RiskHigh, "deeply nested shell command"
@@ -130,6 +169,10 @@ func classifyCommandRiskDepth(command string, roots []string, cwd string, depth 
 	if len(fields) == 0 {
 		return RiskMedium, ""
 	}
+	return classifySimpleFieldsRisk(fields, lower)
+}
+
+func classifySimpleFieldsRisk(fields []string, lower string) (CommandRisk, string) {
 	bin := normalizeRiskBinName(fields[0])
 	switch bin {
 	case "ls", "dir", "pwd", "cat", "type", "head", "tail", "wc", "stat", "which", "where", "file", "echo", "printf", "uname", "ver",
@@ -1316,8 +1359,8 @@ func hasInlineProgram(bin string, args []string) bool {
 			}
 		case "pwsh":
 			// PowerShell accepts any unambiguous prefix of a parameter name
-			// (-c, -com, -Command, -CommandWithArgs, -cwa); be conservative.
-			if !long && short != "" && (strings.HasPrefix("command", short) || strings.HasPrefix("commandwithargs", short) || short == "cwa") {
+			// (-c, -com, -Command, -CommandWithArgs, -cwa, -ec, -enc, -EncodedCommand).
+			if !long && short != "" && (strings.HasPrefix("command", short) || strings.HasPrefix("commandwithargs", short) || short == "cwa" || short == "ec" || (len(short) >= 3 && strings.HasPrefix("encodedcommand", short))) {
 				return true
 			}
 		case "nu", "xonsh", "elvish":

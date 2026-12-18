@@ -74,8 +74,11 @@ func (PowerShellTool) Execute(ctx context.Context, ec *ExecContext, raw json.Raw
 		if e != nil {
 			continue
 		}
-		script := "[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)\nWrite-Output ('PowerShell ' + $PSVersionTable.PSVersion.ToString())\n" + in.Script
-		return runCommand(ctx, ec, commandInput{Command: p + " -NoProfile -NonInteractive -Command " + in.Script, program: p, args: []string{"-NoProfile", "-NonInteractive", "-Command", script}, CWD: in.CWD, TimeoutMs: in.Timeout, script: true})
+		script := "[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)\n" + in.Script
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.Script)), "using ") {
+			script = in.Script
+		}
+		return runCommand(ctx, ec, commandInput{Command: name + " -NoProfile -NonInteractive -Command " + in.Script, program: p, args: []string{"-NoProfile", "-NonInteractive", "-Command", script}, CWD: in.CWD, TimeoutMs: in.Timeout, script: true, rawScript: in.Script})
 	}
 	return ToolOutput{IsError: true, Text: "SHELL_NOT_FOUND: pwsh.exe and powershell.exe unavailable"}
 }

@@ -18,6 +18,41 @@ func DetectCrossWorkspaceCommand(command, workspaceRoot string) (bool, string) {
 	return DetectCrossWorkspaceCommandInDir(command, workspaceRoot, workspaceRoot)
 }
 
+// DetectCrossWorkspaceExecInDir evaluates an argv-based direct execution
+// (program + literal args) without POSIX shell comment/quote tokenization.
+func DetectCrossWorkspaceExecInDir(program string, args []string, workspaceRoot, execCWD string) (bool, string) {
+	roots := collectWorkspaceRoots(workspaceRoot)
+	primaryRoot := primaryWorkspaceRoot(workspaceRoot)
+	startDir, outsideCWD := resolveStartDir(execCWD, primaryRoot, roots)
+	if outsideCWD {
+		return true, "working directory outside workspace: " + strings.TrimSpace(execCWD)
+	}
+	segs := argvToSegments(program, args, false)
+	if len(segs) == 0 {
+		return false, ""
+	}
+	return detectCrossWorkspaceSegments(segs, startDir, roots, 0, nil)
+}
+
+func argvToSegments(program string, args []string, lower bool) []shellSegment {
+	prog := strings.TrimSpace(program)
+	if prog == "" {
+		return nil
+	}
+	if lower {
+		prog = strings.ToLower(prog)
+	}
+	tokens := make([]shellToken, 0, 1+len(args))
+	tokens = append(tokens, shellToken{text: prog})
+	for _, a := range args {
+		if lower {
+			a = strings.ToLower(a)
+		}
+		tokens = append(tokens, shellToken{text: a})
+	}
+	return []shellSegment{{tokens: tokens}}
+}
+
 // DetectCrossWorkspaceCommandInDir behaves like DetectCrossWorkspaceCommand
 // while resolving relative paths and symlinks against execCWD (the actual
 // working directory the command will run in).
@@ -276,11 +311,6 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 	}
 	norm := normalizeShellPreserveCase(command)
 	collapsedLower := collapseShellWhitespace(strings.ToLower(norm))
-	recordPath := func(p string) {
-		if collect != nil && strings.TrimSpace(p) != "" {
-			*collect = append(*collect, p)
-		}
-	}
 
 	// 1. Opaque shell execution whose target paths cannot be verified statically.
 	if collect == nil {
@@ -305,6 +335,15 @@ func detectCrossWorkspace(command, startDir string, roots []string, depth int, c
 
 	// 3. Parse into shell segments preserving quote metadata and track actual exec dir.
 	segments := tokenizeShellSegments(norm)
+	return detectCrossWorkspaceSegments(segments, startDir, roots, depth, collect)
+}
+
+func detectCrossWorkspaceSegments(segments []shellSegment, startDir string, roots []string, depth int, collect *[]string) (bool, string) {
+	recordPath := func(p string) {
+		if collect != nil && strings.TrimSpace(p) != "" {
+			*collect = append(*collect, p)
+		}
+	}
 	hasXargs := false
 	for _, s := range segments {
 		for _, tok := range s.tokens {
@@ -1091,6 +1130,26 @@ func extractNestedShellCommand(binLower, canonBin string, args []shellToken) (st
 			}
 		}
 	}
+	if canonBin == "pwsh" {
+		for i, a := range args {
+			low := strings.ToLower(a.text)
+			if low == "--" {
+				break
+			}
+			if (strings.HasPrefix(low, "-") && !strings.HasPrefix(low, "--")) || strings.HasPrefix(low, "/") {
+				flag := low[1:]
+				if flag != "" && (strings.HasPrefix("command", flag) || strings.HasPrefix("commandwithargs", flag) || flag == "cwa") {
+					if i+1 < len(args) {
+						parts := make([]string, 0, len(args)-(i+1))
+						for _, x := range args[i+1:] {
+							parts = append(parts, x.text)
+						}
+						return strings.Join(parts, " "), true
+					}
+				}
+			}
+		}
+	}
 	if binLower == "cmd" || binLower == "cmd.exe" {
 		for i, a := range args {
 			low := strings.ToLower(a.text)
@@ -1545,6 +1604,16 @@ func DetectSensitiveFileCommand(command string) (string, bool) {
 	return detectSensitiveCommandDepth(command, 0)
 }
 
+// DetectSensitiveFileExec evaluates an argv-based direct execution
+// (program + literal args) without POSIX shell comment/quote tokenization.
+func DetectSensitiveFileExec(program string, args []string) (string, bool) {
+	segs := argvToSegments(program, args, false)
+	if len(segs) == 0 {
+		return "", false
+	}
+	return detectSensitiveSegmentsDepth(segs, 0)
+}
+
 func detectSensitiveCommandDepth(command string, depth int) (string, bool) {
 	if depth > maxCrossWorkspaceDepth {
 		return "", false
@@ -1558,7 +1627,13 @@ func detectSensitiveCommandDepth(command string, depth int) (string, bool) {
 			return p, true
 		}
 	}
-	segments := tokenizeShellSegments(norm)
+	return detectSensitiveSegmentsDepth(tokenizeShellSegments(norm), depth)
+}
+
+func detectSensitiveSegmentsDepth(segments []shellSegment, depth int) (string, bool) {
+	if depth > maxCrossWorkspaceDepth {
+		return "", false
+	}
 	hasXargs := false
 	for _, s := range segments {
 		for _, tok := range s.tokens {
@@ -1978,10 +2053,24 @@ func isStandardSystemBinaryPath(tok string) bool {
 	if strings.Contains(tok, "..") {
 		return false
 	}
-	cleaned := stdpath.Clean(tok)
+	cleaned := stdpath.Clean(strings.ReplaceAll(tok, `\`, "/"))
 	for _, pre := range standardSystemBinPrefixes {
 		if strings.HasPrefix(cleaned, pre) {
 			return true
+		}
+	}
+	lower := strings.ToLower(cleaned)
+	if len(lower) >= 3 && lower[0] >= 'a' && lower[0] <= 'z' && lower[1] == ':' && lower[2] == '/' {
+		rest := lower[3:]
+		for _, pre := range []string{
+			"windows/system32/",
+			"windows/syswow64/",
+			"program files/powershell/",
+			"program files (x86)/powershell/",
+		} {
+			if strings.HasPrefix(rest, pre) {
+				return true
+			}
 		}
 	}
 	return false
