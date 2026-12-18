@@ -127,6 +127,7 @@ const (
 	ModeControl      = "control"
 	ModeSubscribe    = "subscribe"
 
+	DetachProject    = "switch-project"
 	DetachBackground = "background"
 	DetachTakeover   = "takeover"
 	DetachShutdown   = "shutdown"
@@ -134,7 +135,28 @@ const (
 	DetachError      = "error"
 )
 
+// ProjectView is carried by the switching client, scoped to a single daemon
+// socket. It contains navigation state only, never modal or terminal content.
+type ProjectView struct {
+	Tabs              map[int]int   `json:"tabs,omitempty"`
+	Focus             uint8         `json:"focus"`
+	SidebarOpen       bool          `json:"sidebarOpen"`
+	SidebarManual     bool          `json:"sidebarManual"`
+	SidebarWidth      int           `json:"sidebarWidth"`
+	SidebarIndex      int           `json:"sidebarIndex"`
+	Agents            bool          `json:"agents"`
+	ProjectsCollapsed bool          `json:"projectsCollapsed"`
+	Expanded          map[int]bool  `json:"expanded,omitempty"`
+	ExpandedTabs      map[int][]int `json:"expandedTabs,omitempty"`
+	Zen               bool          `json:"zen"`
+}
+
 type HelloRequest struct {
+	ProjectView     *ProjectView      `json:"projectView,omitempty"`
+	ProjectSwitch   bool              `json:"projectSwitch,omitempty"`
+	ViewWorkspace   int               `json:"viewWorkspace,omitempty"`
+	ViewTab         int               `json:"viewTab,omitempty"`
+	Notice          string            `json:"notice,omitempty"`
 	ProtocolVersion int               `json:"protocolVersion"`
 	Mode            string            `json:"mode"`
 	Force           bool              `json:"force,omitempty"`
@@ -156,6 +178,9 @@ type HelloRequest struct {
 }
 
 type WelcomeResponse struct {
+	ProjectSwitch      bool            `json:"projectSwitch,omitempty"`
+	AgentErrors        int             `json:"agentErrors,omitempty"`
+	UnreadDone         int             `json:"unreadDone,omitempty"`
 	OK                 bool            `json:"ok"`
 	Code               string          `json:"code,omitempty"`
 	Error              string          `json:"error,omitempty"`
@@ -205,9 +230,13 @@ type ResizePayload struct {
 }
 
 type DetachPayload struct {
-	Reason   string `json:"reason"`
-	Message  string `json:"message,omitempty"`
-	ExitCode int    `json:"exitCode,omitempty"`
+	ProjectView   *ProjectView `json:"projectView,omitempty"`
+	ProjectRoot   string       `json:"projectRoot,omitempty"`
+	ViewWorkspace int          `json:"viewWorkspace,omitempty"`
+	ViewTab       int          `json:"viewTab,omitempty"`
+	Reason        string       `json:"reason"`
+	Message       string       `json:"message,omitempty"`
+	ExitCode      int          `json:"exitCode,omitempty"`
 }
 
 // clientEnvAllowlist lists terminal, color, clipboard and locale variables that

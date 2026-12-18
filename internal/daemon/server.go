@@ -19,6 +19,11 @@ import (
 // AttachConnection carries an initialized remote screen ready to be installed
 // into the UI event loop.
 type AttachConnection struct {
+	ProjectSwitch bool
+	ProjectView   *ProjectView
+	ViewWorkspace int
+	ViewTab       int
+	Notice        string
 	Screen        tcell.Screen
 	ColorTTY      *terminal.ColorTty
 	RemoteTTY     *RemoteTty
@@ -37,6 +42,8 @@ type AttachConnection struct {
 
 // StateSnapshot holds live workspace metadata reported by App to the daemon server.
 type StateSnapshot struct {
+	AgentErrors        int
+	UnreadDone         int
 	Root               string
 	Attached           bool
 	AttachedClients    int
@@ -148,6 +155,7 @@ func (s *Server) SetBuildIdentity(buildID, binaryHash string) {
 	s.stateMu.Unlock()
 }
 
+func (s *Server) ConfigPath() string                { return s.configPath }
 func (s *Server) ID() string                        { return s.id }
 func (s *Server) SocketPath() string                { return s.sockPath }
 func (s *Server) MetaPath() string                  { return s.metaPath }
@@ -297,6 +305,9 @@ func (s *Server) currentWelcome(ok bool, errMsg string) WelcomeResponse {
 	binaryHash := s.binaryHash
 	s.stateMu.RUnlock()
 	return WelcomeResponse{
+		ProjectSwitch:      true,
+		AgentErrors:        st.AgentErrors,
+		UnreadDone:         st.UnreadDone,
 		OK:                 ok,
 		Error:              errMsg,
 		ProtocolVersion:    ProtocolVersion,
@@ -693,6 +704,11 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		return
 	}
 	ac := AttachConnection{
+		ProjectSwitch: hello.ProjectSwitch,
+		ProjectView:   hello.ProjectView,
+		ViewWorkspace: hello.ViewWorkspace,
+		ViewTab:       hello.ViewTab,
+		Notice:        hello.Notice,
 		Screen:        screen,
 		ColorTTY:      colorTTY,
 		RemoteTTY:     rt,

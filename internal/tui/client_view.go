@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"maps"
+	"slices"
 	"time"
 
 	"dodo/internal/core"
+	"dodo/internal/daemon"
 	"github.com/gdamore/tcell/v3"
 	"github.com/rivo/uniseg"
 )
@@ -208,6 +211,10 @@ func (s *clientFrameSurface) Sync() { s.present(true) }
 // geometry, and workspace/tab view selection for Zellij / tmux grouped-session
 // style multi-client sessions (Client A views WS 1 while Client B views WS 2).
 type clientView struct {
+	sidebarExpanded    map[int]bool
+	sidebarTabExpanded map[sidebarTabKey]bool
+	projectsCollapsed  bool
+
 	wsID             int
 	tabByWS          map[int]int
 	focus            FocusTarget
@@ -259,6 +266,12 @@ func (a *App) ensureClientView(c *attachedClient) *clientView {
 			surface:      newClientFrameSurface(c),
 		}
 	}
+	if c.view.sidebarExpanded == nil {
+		c.view.sidebarExpanded = map[int]bool{}
+	}
+	if c.view.sidebarTabExpanded == nil {
+		c.view.sidebarTabExpanded = map[sidebarTabKey]bool{}
+	}
 	if c.view.tabByWS == nil {
 		c.view.tabByWS = map[int]int{}
 	}
@@ -266,6 +279,67 @@ func (a *App) ensureClientView(c *attachedClient) *clientView {
 		c.view.surface = newClientFrameSurface(c)
 	}
 	return c.view
+}
+
+func (cv *clientView) projectView() *daemon.ProjectView {
+	state := &daemon.ProjectView{
+		Tabs:              maps.Clone(cv.tabByWS),
+		Focus:             uint8(cv.focus),
+		SidebarOpen:       cv.sidebarOpen,
+		SidebarManual:     cv.sidebarManual,
+		SidebarWidth:      cv.sidebarWidth,
+		SidebarIndex:      cv.sidebarIdx,
+		Agents:            cv.sidebarAgents,
+		ProjectsCollapsed: cv.projectsCollapsed,
+		Expanded:          maps.Clone(cv.sidebarExpanded),
+		ExpandedTabs:      map[int][]int{},
+		Zen:               cv.zen,
+	}
+	for key, open := range cv.sidebarTabExpanded {
+		if open {
+			state.ExpandedTabs[key.wsID] = append(state.ExpandedTabs[key.wsID], key.tabID)
+		}
+	}
+	return state
+}
+
+// Ignore closed tabs and workspaces. A different client may have changed the
+// layout while this client was attached to another project.
+func (a *App) restoreProjectView(c *attachedClient, conn daemon.AttachConnection) {
+	cv := a.ensureClientView(c)
+	state := conn.ProjectView
+	if state != nil {
+		cv.sidebarOpen, cv.sidebarManual = state.SidebarOpen, state.SidebarManual
+		cv.sidebarWidth = min(sidebarMaxWidth, max(0, state.SidebarWidth))
+		cv.sidebarIdx = max(0, state.SidebarIndex)
+		cv.sidebarAgents, cv.projectsCollapsed, cv.zen = state.Agents, state.ProjectsCollapsed, state.Zen
+		for _, ws := range a.mgr.WorkspaceStatuses() {
+			id := ws.WorkspaceID
+			if state.Expanded[id] {
+				cv.sidebarExpanded[id] = true
+			}
+			for _, tab := range ws.Tabs {
+				if state.Tabs[id] == tab.ID {
+					cv.tabByWS[id] = tab.ID
+				}
+				if slices.Contains(state.ExpandedTabs[id], tab.ID) {
+					cv.sidebarTabExpanded[sidebarTabKey{id, tab.ID}] = true
+				}
+			}
+		}
+	}
+	if conn.ViewWorkspace <= 0 || conn.ViewTab <= 0 {
+		return
+	}
+	vs := a.mgr.ViewSnapshotFor(conn.ViewWorkspace, conn.ViewTab)
+	if vs.WSID != conn.ViewWorkspace || vs.TabID != conn.ViewTab {
+		return
+	}
+	cv.wsID = vs.WSID
+	cv.tabByWS[vs.WSID] = vs.TabID
+	if state != nil && FocusTarget(state.Focus) <= FocusSidebar {
+		cv.focus = FocusTarget(state.Focus)
+	}
 }
 
 func (a *App) isIndependentMultiClient() bool {
@@ -518,6 +592,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedSideOpen := a.sidebarOpen
 	savedSideManual := a.sidebarManual
 	savedSideW := a.sidebarWidth
+	savedExpanded, savedTabs, savedCollapsed := a.sidebarExpanded, a.sidebarTabExpanded, a.projects.collapsed
 	savedSideIdx, savedAgents := a.sidebarIdx, a.sidebarAgents
 	savedRecent, savedLauncher := a.recentViews, a.launcher
 	savedZen, savedAnchor := a.zen, a.sidebarAnchor
@@ -554,6 +629,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarOpen = cv.sidebarOpen
 	a.sidebarManual = cv.sidebarManual
 	a.sidebarWidth = cv.sidebarWidth
+	a.sidebarExpanded, a.sidebarTabExpanded, a.projects.collapsed = cv.sidebarExpanded, cv.sidebarTabExpanded, cv.projectsCollapsed
 	a.sidebarIdx, a.sidebarAgents = cv.sidebarIdx, cv.sidebarAgents
 	a.recentViews, a.launcher = cv.recentViews, cv.launcher
 	a.zen, a.sidebarAnchor = cv.zen, cv.sidebarAnchor
@@ -591,6 +667,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.sidebarOpen = a.sidebarOpen
 	cv.sidebarManual = a.sidebarManual
 	cv.sidebarWidth = a.sidebarWidth
+	cv.sidebarExpanded, cv.sidebarTabExpanded, cv.projectsCollapsed = a.sidebarExpanded, a.sidebarTabExpanded, a.projects.collapsed
 	cv.sidebarIdx, cv.sidebarAgents = a.sidebarIdx, a.sidebarAgents
 	cv.recentViews, cv.launcher = a.recentViews, a.launcher
 	cv.zen, cv.sidebarAnchor = a.zen, a.sidebarAnchor
@@ -628,6 +705,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarOpen = savedSideOpen
 	a.sidebarManual = savedSideManual
 	a.sidebarWidth = savedSideW
+	a.sidebarExpanded, a.sidebarTabExpanded, a.projects.collapsed = savedExpanded, savedTabs, savedCollapsed
 	a.sidebarIdx, a.sidebarAgents = savedSideIdx, savedAgents
 	a.recentViews, a.launcher = savedRecent, savedLauncher
 	a.zen, a.sidebarAnchor = savedZen, savedAnchor

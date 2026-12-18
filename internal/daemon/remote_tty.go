@@ -173,12 +173,15 @@ func (r *RemoteTty) ReleaseInitReadLimit() {
 // SetDetachNotice configures the FrameDetach payload sent when Stop/Close runs.
 // Uses its own mutex so callers never wait on a blocked Write().
 func (r *RemoteTty) SetDetachNotice(reason, message string, exitCode int) {
-	r.noticeMu.Lock()
-	r.detachNotice = DetachPayload{
+	r.SetDetachPayload(DetachPayload{
 		Reason:   reason,
 		Message:  message,
 		ExitCode: exitCode,
-	}
+	})
+}
+func (r *RemoteTty) SetDetachPayload(p DetachPayload) {
+	r.noticeMu.Lock()
+	r.detachNotice = p
 	r.noticeMu.Unlock()
 }
 

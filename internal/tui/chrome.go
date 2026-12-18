@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+
 	"strings"
 
 	"dodo/internal/core"
@@ -73,7 +74,15 @@ func (a *App) drawTopBar() {
 	a.registerClick(core.Rect{X: x, Y: r.Y, W: sw, H: 1}, a.toggleSidebar)
 	x += sw + 1
 	if a.sidebarRect.W > 0 {
-		if a.canvasRect.X > x+4 {
+		if a.projectClient() != nil && a.canvasRect.X > x+4 {
+			w := a.canvasRect.X - x - 1
+			arrow := " ▾"
+			if a.ascii {
+				arrow = " v"
+			}
+			a.put(x, r.Y, w, a.fit(a.projects.name(a.mgr.Root()), w-2)+arrow, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
+			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { a.projectPicker(switchProjects) })
+		} else if a.canvasRect.X > x+4 {
 			a.put(x, r.Y, 4, "dodo", a.styles.Chrome.Bold(true))
 		}
 		// The first tab's padding sits directly above the pane's left border.
@@ -192,6 +201,9 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 			Badge:  "Ctrl+K",
 			Action: a.openCommandPalette,
 		},
+	}
+	if a.projectClient() != nil {
+		items = append(items, ModalItem{Label: "Open Project…", Action: a.openProject})
 	}
 	if ws != nil {
 		items = append(items, ModalItem{
@@ -572,6 +584,7 @@ func (a *App) drawSidebar() {
 	}
 
 	focused := a.focus == FocusSidebar && a.modal == nil && a.formModal == nil && !a.hasVisibleFloatingPopup()
+	r = a.drawProjectList(r)
 	a.drawSidebarTabs(r)
 	entries := a.sidebarEntries()
 	if prev := a.sidebarAnchor; focused && prev.ws != 0 && prev.idx == a.sidebarIdx {

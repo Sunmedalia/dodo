@@ -30,6 +30,7 @@ type ModalItem struct {
 type Modal struct {
 	taskTable   *viewTable
 	list        viewList
+	projectMode string
 	Title       string
 	Placeholder string
 	Hint        string
@@ -1027,6 +1028,14 @@ func (a *App) openCommandPalette() {
 				a.Toast("Session auto-save resumed")
 			},
 		})
+	}
+	if a.projectClient() != nil {
+		items = append(items,
+			ModalItem{Label: switchProjects, Detail: "Search running and recent projects", Badge: a.shortcutBadge("project.switch", ""), Action: func() { a.projectPicker(switchProjects) }},
+			ModalItem{Label: "Open Project…", Detail: "Open a directory in this terminal", Action: a.openProject},
+			ModalItem{Label: stopProjects, Detail: "Stop a project and its terminals", Action: func() { a.projectPicker(stopProjects) }},
+			ModalItem{Label: forgetProjects, Detail: "Forget a project without stopping it", Action: func() { a.projectPicker(forgetProjects) }},
+		)
 	}
 	if a.daemon != nil {
 		items = append(items,

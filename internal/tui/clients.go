@@ -92,6 +92,8 @@ type clientCtrlOp struct {
 const maxQueuedClientCtrlOps = 32
 
 type attachedClient struct {
+	projectSwitch bool
+	switchRoot    string
 	id            uint64
 	screen        tcell.Screen
 	remoteTTY     *daemon.RemoteTty
@@ -985,7 +987,16 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 		c.colorTTY.SetOnChange(nil)
 	}
 	if c.remoteTTY != nil {
-		c.remoteTTY.SetDetachNotice(reason, message, 0)
+		notice := daemon.DetachPayload{Reason: reason, Message: message}
+		if c.switchRoot != "" && reason == daemon.DetachBackground {
+			notice = daemon.DetachPayload{Reason: daemon.DetachProject, ProjectRoot: c.switchRoot}
+			if c.view != nil {
+				notice.ProjectView = c.view.projectView()
+				notice.ViewWorkspace = c.view.wsID
+				notice.ViewTab = c.view.tabByWS[c.view.wsID]
+			}
+		}
+		c.remoteTTY.SetDetachPayload(notice)
 		deadline := 300 * time.Millisecond
 		if reason == daemon.DetachDisconnect {
 			deadline = 150 * time.Millisecond

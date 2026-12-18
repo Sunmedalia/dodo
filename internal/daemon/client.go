@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dodo/internal/clipboard"
@@ -18,6 +19,12 @@ import (
 
 // AttachOptions configures optional per-attach overrides forwarded to the daemon.
 type AttachOptions struct {
+	ProjectSwitch bool
+	ProjectView   *ProjectView
+	ViewWorkspace int
+	ViewTab       int
+	Notice        string
+	OnAttached    func()
 	WorkspaceMode string // optional: "ide" or "ade"
 }
 
@@ -40,6 +47,11 @@ func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty,
 		ws.Width, ws.Height = 80, 24
 	}
 	hello := HelloRequest{
+		ProjectSwitch:   opts.ProjectSwitch,
+		ProjectView:     opts.ProjectView,
+		ViewWorkspace:   opts.ViewWorkspace,
+		ViewTab:         opts.ViewTab,
+		Notice:          opts.Notice,
 		ProtocolVersion: ProtocolVersion,
 		Mode:            ModeAttach,
 		TargetDir:       CanonicalPath(targetDir),
@@ -85,6 +97,9 @@ func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty,
 		_ = conn.Close()
 		return DetachPayload{}, err
 	}
+	if opts.OnAttached != nil {
+		opts.OnAttached()
+	}
 
 	var connWriteMu sync.Mutex
 	sendFrame := func(frameType byte, data []byte) error {
@@ -98,6 +113,7 @@ func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty,
 		return WriteJSONFrame(conn, frameType, v)
 	}
 
+	var localExit atomic.Bool
 	stopCh := make(chan struct{})
 	stdinDone := make(chan struct{})
 	ctrlDone := make(chan struct{})
@@ -122,6 +138,7 @@ func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty,
 				select {
 				case <-stopCh:
 				default:
+					localExit.Store(true)
 					// Local TTY vanished (e.g. PTY master closed); notify daemon so it
 					// immediately detaches into background and let this client exit.
 					_ = sendFrame(FrameClientBye, nil)
@@ -153,6 +170,7 @@ func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty,
 					})
 				}
 			case <-sigCh:
+				localExit.Store(true)
 				_ = sendFrame(FrameClientBye, nil)
 				_ = conn.Close()
 				return
@@ -165,7 +183,9 @@ func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty,
 	for {
 		typ, payload, err := ReadFrame(conn)
 		if err != nil {
-			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+			if opts.ProjectSwitch && !localExit.Load() && errors.Is(err, io.EOF) {
+				readErr = io.ErrUnexpectedEOF
+			} else if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 				readErr = err
 			}
 			break

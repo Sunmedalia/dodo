@@ -18,6 +18,7 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
+	"dodo/internal/workspace"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -343,6 +344,7 @@ type App struct {
 	preserveSnapshotOnExit atomic.Bool
 	loopRunning            atomic.Bool
 	detachReq              bool
+	projects               projectPanel
 
 	bgMu     sync.Mutex
 	bgClosed bool
@@ -415,6 +417,10 @@ func New(opts AppOptions) *App {
 		quitCh:               make(chan struct{}),
 		bgCtx:                bgCtx,
 		bgCancel:             bgCancel,
+	}
+	if a.daemon != nil && a.mgr != nil {
+		root := a.mgr.Root()
+		a.projects.names = map[string]string{root: workspace.ProjectName(root)}
 	}
 	if opts.ColorTTY != nil {
 		a.colorSource = opts.ColorTTY
@@ -2180,26 +2186,30 @@ func (a *App) RunDaemon(ctx context.Context) error {
 
 		a.nextClientID++
 		c := &attachedClient{
-			id:          a.nextClientID,
-			screen:      conn.Screen,
-			remoteTTY:   conn.RemoteTTY,
-			colorTTY:    conn.ColorTTY,
-			clientEnv:   conn.ClientEnv,
-			iconCaps:    conn.IconCaps,
-			multiplexer: clipboard.ParseMultiplexer(conn.Multiplexer),
-			term:        conn.Term,
-			colorFGBG:   conn.ColorFGBG,
-			noColor:     conn.NoColor,
-			isSSH:       conn.SSH,
-			focused:     true,
-			ascii:       config.ResolveActivityIcons(a.cfg.ActivityIcons, conn.IconCaps) == "ascii",
-			stopPoll:    make(chan struct{}),
-			pollDone:    make(chan struct{}),
+			id:            a.nextClientID,
+			projectSwitch: conn.ProjectSwitch,
+			screen:        conn.Screen,
+			remoteTTY:     conn.RemoteTTY,
+			colorTTY:      conn.ColorTTY,
+			clientEnv:     conn.ClientEnv,
+			iconCaps:      conn.IconCaps,
+			multiplexer:   clipboard.ParseMultiplexer(conn.Multiplexer),
+			term:          conn.Term,
+			colorFGBG:     conn.ColorFGBG,
+			noColor:       conn.NoColor,
+			isSSH:         conn.SSH,
+			focused:       true,
+			ascii:         config.ResolveActivityIcons(a.cfg.ActivityIcons, conn.IconCaps) == "ascii",
+			stopPoll:      make(chan struct{}),
+			pollDone:      make(chan struct{}),
 		}
 		c.startRenderLoop()
 		a.mirror.add(c)
+		if c.projectSwitch {
+			a.refreshProjects(true)
+		}
 		if a.isIndependentMultiClient() {
-			a.ensureClientView(c)
+			a.restoreProjectView(c, conn)
 			a.syncVisibleViewsToManager()
 		}
 		a.syncEffectiveASCII()
@@ -2211,6 +2221,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		if n := a.mirror.count(); n > 1 {
 			vw, vh := a.mirror.Size()
 			a.Toast(fmt.Sprintf("Terminal attached (%d synced · %dx%d)", n, vw, vh))
+		}
+		if conn.Notice != "" {
+			a.toastForClient(c.id, conn.Notice)
 		}
 	}
 
@@ -2436,6 +2449,8 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	}
 
 	lastStructuralRev := a.mgr.StructuralRevision()
+	projectTick := time.NewTicker(3 * time.Second)
+	defer projectTick.Stop()
 	daemonSyncPending := false
 	flushDaemonState := func() {
 		if !daemonSyncPending {
@@ -2456,6 +2471,12 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			return nil
 		case <-a.quitCh:
 			return nil
+		case <-projectTick.C:
+			// Agent activity can change without a structural workspace revision.
+			a.updateDaemonState(a.mirror.count())
+			if a.mirror.count() > 0 {
+				a.refreshProjects(false)
+			}
 		case conn := <-a.daemon.AttachCh():
 			attachClient(conn)
 			drawNow()
@@ -2591,7 +2612,18 @@ func (a *App) updateDaemonState(attachedClients int) {
 		return
 	}
 	g := a.mgr.GlobalStats()
+	if attachedClients == 0 {
+		a.syncDetachedAttention()
+	}
+	errors := 0
+	for _, st := range a.attention.current {
+		if st == AttentionError {
+			errors++
+		}
+	}
 	a.daemon.UpdateState(daemon.StateSnapshot{
+		AgentErrors:        errors,
+		UnreadDone:         len(a.attention.unreadDone),
 		Root:               a.mgr.Root(),
 		Attached:           attachedClients > 0,
 		AttachedClients:    attachedClients,

@@ -55,6 +55,9 @@ var knownKeyActions = map[string]bool{
 	"workbench.close_tab":        true,
 	"workbench.rename_tab":       true,
 	"workbench.rename_workspace": true,
+	"project.switch":             true,
+	"project.prev":               true,
+	"project.next":               true,
 	"workbench.jump_permission":  true,
 	"workbench.open_inbox":       true,
 	"workbench.workspace_1":      true,
@@ -227,6 +230,9 @@ func defaultKeySpecs() []defaultKeySpec {
 		{"alt+shift+down", "pane.resize_down", scopeGlobal},
 
 		// Tier 2a: tmux/Zellij-style Ctrl+Space prefix chords
+		{"ctrl+space>m", "project.switch", scopeGlobal},
+		{"ctrl+space>e", "project.prev", scopeGlobal},
+		{"ctrl+space>y", "project.next", scopeGlobal},
 		{"ctrl+space>g", "workbench.toggle_lock", scopeAlways},
 		{"ctrl+space>ctrl+space", "workbench.send_prefix", scopeAlways},
 		{"ctrl+space>a", "pane.focus_agent", scopeGlobal},
@@ -776,6 +782,16 @@ func (a *App) executeKeyAction(action string) bool {
 	case "pane.zoom":
 		a.toggleZoom()
 		return true
+	case "project.switch":
+		if a.projectClient() == nil {
+			return false
+		}
+		a.projectPicker(switchProjects)
+		return true
+	case "project.prev":
+		return a.cycleProject(-1)
+	case "project.next":
+		return a.cycleProject(1)
 	case "workbench.jump_permission":
 		a.jumpToPermission()
 		return true

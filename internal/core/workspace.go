@@ -2458,6 +2458,20 @@ func (m *WorkspaceManager) Workspaces() []*Workspace {
 	return out
 }
 
+// PaneReferences captures the pane set while mux clients may be changing
+// the layout. Only thread-safe agent status accessors may be read afterwards.
+func (m *WorkspaceManager) PaneReferences() map[int]*Pane {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[int]*Pane)
+	for _, ws := range m.workspaces {
+		for id, p := range ws.Panes {
+			out[id] = p
+		}
+	}
+	return out
+}
+
 func (m *WorkspaceManager) WorkspaceStatuses() []WorkspaceStatus {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

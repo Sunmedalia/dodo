@@ -382,95 +382,196 @@ func applyStartupResume(mgr *core.WorkspaceManager, resumeID string) string {
 }
 
 func runWithDaemon(cfgPath, targetArg string, noSession bool, resumeID string) (int, error) {
-	devTty, err := tcell.NewDevTty()
+	root, file, err := daemon.ResolveTarget(targetArg)
 	if err != nil {
 		return 1, err
 	}
-	targetDir, targetFile, err := daemon.ResolveTarget(targetArg)
-	if err != nil {
-		_ = devTty.Close()
-		return 1, err
+	var notice daemon.DetachPayload
+	var upgradeHint string
+	for attempt := 0; attempt < 2; attempt++ {
+		tty, err := tcell.NewDevTty()
+		if err != nil {
+			return 1, err
+		}
+		if attempt == 0 {
+			repairStartupHooks(root)
+		}
+		sock, existing, hint, err := projectSocket(cfgPath, root, noSession, resumeID, false)
+		if err != nil {
+			_ = tty.Close()
+			return 1, err
+		}
+		upgradeHint = hint
+		var switched bool
+		notice, switched, err = attachProjects(cfgPath, sock, root, file, tty)
+		if err != nil && !switched && attempt == 0 && existing && daemon.IsRetryableAttachError(err) {
+			upgradeHint = ""
+			continue
+		}
+		if upgradeHint != "" {
+			fmt.Fprintln(os.Stderr, "dodo:", upgradeHint)
+		}
+		if notice.Message != "" && (err == nil || notice.Message != err.Error()) {
+			fmt.Fprintln(os.Stderr, notice.Message)
+		}
+		if err != nil {
+			return 1, err
+		}
+		return notice.ExitCode, nil
 	}
+	return 1, err
+}
+
+// Normal launches may reuse a parent. An explicit project selection must
+// never silently land in another checkout, even when nested under it.
+func projectSocket(cfgPath, targetDir string, noSession bool, resumeID string, exact bool) (string, bool, string, error) {
 	runtimeDir, err := daemon.RuntimeDir(cfgPath)
 	if err != nil {
-		_ = devTty.Close()
-		return 1, err
+		return "", false, "", err
 	}
-
-	repairStartupHooks(targetDir)
-	var notice daemon.DetachPayload
-	var attachErr error
+	var sockPath string
+	var existing bool
 	var upgradeHint string
-	for attempt := range 2 {
-		var sockPath string
-		var matchedExisting bool
-		err = daemon.WithRegistryLock(runtimeDir, func() error {
-			list, listErr := daemon.ListInDir(runtimeDir)
-			if listErr != nil {
-				return listErr
+	err = daemon.WithRegistryLock(runtimeDir, func() error {
+		if exact {
+			// Re-resolve under the registry lock, including paths from old history.
+			targetDir = daemon.CanonicalPath(targetDir)
+			if st, err := os.Stat(targetDir); err != nil || !st.IsDir() {
+				return fmt.Errorf("invalid project directory %q", targetDir)
+			}
+			p, found, err := daemon.ProjectForRoot(cfgPath, targetDir)
+			if err != nil {
+				return err
+			}
+			if found {
+				if !p.Switchable() {
+					return fmt.Errorf("project unavailable or requires daemon upgrade: %s", targetDir)
+				}
+				if p.Running() {
+					sockPath = p.Socket
+					existing = true
+					return nil
+				}
+			}
+		} else {
+			list, err := daemon.ListInDir(runtimeDir)
+			if err != nil {
+				return err
 			}
 			if match, ok := daemon.FindBestMatch(list, targetDir); ok {
 				sockPath = match.SocketPath
-				matchedExisting = true
-				if mismatched, hint := daemon.CheckVersionUpgrade(match.Version, match.BuildID, match.BinaryHash, version, buildID, daemon.CurrentBinaryHash()); mismatched {
+				existing = true
+				if mismatch, hint := daemon.CheckVersionUpgrade(match.Version, match.BuildID, match.BinaryHash, version, buildID, daemon.CurrentBinaryHash()); mismatch && hint != "" {
 					upgradeHint = hint
 				}
 				return nil
 			}
-			id, idErr := daemon.GenerateID()
-			if idErr != nil {
-				return idErr
-			}
-			sockPath = daemon.DaemonEndpoint(runtimeDir, cfgPath, id)
-			metaPath := filepath.Join(runtimeDir, id+".json")
-			exe, exeErr := os.Executable()
-			if exeErr != nil {
-				return exeErr
-			}
-			spawnArgs := []string{
-				"--daemon-serve",
-				"--daemon-id", id,
-				"--daemon-sock", sockPath,
-				"--daemon-meta", metaPath,
-				"--config", cfgPath,
-			}
-			if noSession {
-				spawnArgs = append(spawnArgs, "--no-session")
-			}
-			if resumeID != "" {
-				spawnArgs = append(spawnArgs, "--resume", resumeID)
-			}
-			spawnArgs = append(spawnArgs, targetDir)
-			return daemon.SpawnAndWait(exe, spawnArgs, 8*time.Second)
-		})
-		if err != nil {
-			_ = devTty.Close()
-			return 1, err
 		}
+		id, idErr := daemon.GenerateID()
+		if idErr != nil {
+			return idErr
+		}
+		sockPath = daemon.DaemonEndpoint(runtimeDir, cfgPath, id)
+		metaPath := filepath.Join(runtimeDir, id+".json")
+		exe, exeErr := os.Executable()
+		if exeErr != nil {
+			return exeErr
+		}
+		spawnArgs := []string{
+			"--daemon-serve",
+			"--daemon-id", id,
+			"--daemon-sock", sockPath,
+			"--daemon-meta", metaPath,
+			"--config", cfgPath,
+		}
+		if noSession {
+			spawnArgs = append(spawnArgs, "--no-session")
+		}
+		if resumeID != "" {
+			spawnArgs = append(spawnArgs, "--resume", resumeID)
+		}
+		spawnArgs = append(spawnArgs, targetDir)
+		return daemon.SpawnAndWait(exe, spawnArgs, 8*time.Second)
+	})
+	return sockPath, existing, upgradeHint, err
+}
 
-		notice, attachErr = daemon.AttachWithOptions(sockPath, targetDir, targetFile, devTty, daemon.AttachOptions{
+func attachProjects(cfg, sock, root, file string, tty tcell.Tty) (daemon.DetachPayload, bool, error) {
+	views := map[string]daemon.DetachPayload{}
+	var previous string
+	var attachNotice string
+	var fallbackErr error
+	switched := false
+	for {
+		view := views[sock]
+		if tty == nil {
+			var err error
+			tty, err = tcell.NewDevTty()
+			if err != nil {
+				if fallbackErr != nil {
+					return daemon.DetachPayload{}, switched, fmt.Errorf("%w (reconnect failed: %v)", fallbackErr, err)
+				}
+				return daemon.DetachPayload{}, switched, err
+			}
+		}
+		attached := false
+		notice, err := daemon.AttachWithOptions(sock, root, file, tty, daemon.AttachOptions{
 			WorkspaceMode: "ade",
+			ProjectSwitch: true,
+			ProjectView:   view.ProjectView,
+			ViewWorkspace: view.ViewWorkspace,
+			ViewTab:       view.ViewTab,
+			Notice:        attachNotice,
+			OnAttached: func() {
+				attached = true
+				fallbackErr = nil
+			},
 		})
-		if attachErr == nil {
-			break
+		attachNotice = ""
+		if err != nil {
+			_ = tty.Close()
 		}
-		if attempt == 0 && matchedExisting && daemon.IsRetryableAttachError(attachErr) {
-			upgradeHint = ""
-			continue
+		tty = nil
+		if notice.Reason == daemon.DetachError {
+			msg := strings.TrimSpace(notice.Message)
+			if msg == "" {
+				msg = "daemon error"
+			}
+			err = errors.New(msg)
 		}
-		break
+		if err == nil && notice.Reason != daemon.DetachProject {
+			return notice, switched, nil
+		}
+		if err == nil {
+			switched = true
+			views[sock] = notice
+			previous = sock
+			root, file = notice.ProjectRoot, ""
+			if st, statErr := os.Stat(root); !filepath.IsAbs(root) || statErr != nil || !st.IsDir() {
+				err = fmt.Errorf("invalid project directory %q", root)
+			} else {
+				repairStartupHooks(root)
+				sock, _, _, err = projectSocket(cfg, root, false, "", true)
+			}
+			if err == nil {
+				continue
+			}
+			attached = false
+		}
+		if previous == "" {
+			if fallbackErr != nil {
+				return notice, switched, fmt.Errorf("%w (reconnect failed: %v)", fallbackErr, err)
+			}
+			return notice, switched, err
+		}
+		fallbackErr = err
+		if attached {
+			attachNotice = "Project disconnected: " + err.Error()
+		} else {
+			attachNotice = "Project switch failed: " + err.Error()
+		}
+		sock, root, file, previous = previous, "", "", ""
 	}
-
-	if upgradeHint != "" {
-		fmt.Fprintln(os.Stderr, "dodo:", upgradeHint)
-	}
-	if notice.Message != "" {
-		fmt.Fprintln(os.Stderr, notice.Message)
-	}
-	if attachErr != nil {
-		return 1, attachErr
-	}
-	return notice.ExitCode, nil
 }
 
 func runDaemonServer(cfgPath string, headless, noSession, forceRestore bool, resumeID, id, sockPath, metaPath string, readyFD int, targetArg string) error {

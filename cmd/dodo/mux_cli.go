@@ -817,6 +817,11 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(posArgs) > 0 && g.Dir == "" {
 		g.Dir = posArgs[0]
 	}
+	if strings.TrimSpace(g.ConfigPath) != "" {
+		if abs, absErr := filepath.Abs(g.ConfigPath); absErr == nil {
+			g.ConfigPath = abs
+		}
+	}
 	rd, err := resolveMuxDaemon(g)
 	if err != nil {
 		return 1, err
@@ -829,13 +834,18 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if targetDir == "" {
 		targetDir, _, _ = daemon.ResolveTarget(g.Dir)
 	}
+	var notice daemon.DetachPayload
+	var attachErr error
 	if g.Remote == "" {
 		repairStartupHooks(targetDir)
+		notice, _, attachErr = attachProjects(g.ConfigPath, rd.SocketPath, targetDir, "", devTty)
+	} else {
+		notice, attachErr = daemon.AttachWithOptions(rd.SocketPath, targetDir, "", devTty, daemon.AttachOptions{WorkspaceMode: "ade"})
+		if attachErr != nil {
+			_ = devTty.Close()
+		}
 	}
-	notice, attachErr := daemon.AttachWithOptions(rd.SocketPath, targetDir, "", devTty, daemon.AttachOptions{
-		WorkspaceMode: "ade",
-	})
-	if notice.Message != "" {
+	if notice.Message != "" && (attachErr == nil || notice.Message != attachErr.Error()) {
 		fmt.Fprintln(env.Stderr, notice.Message)
 	}
 	if attachErr != nil {
