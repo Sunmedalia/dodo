@@ -20,6 +20,7 @@ type TextFormat struct {
 	Newline  string
 	BOM      bool
 	endings  []bool
+	mapped   bool // endings already correspond to the edited text
 }
 
 func codec(name string) (encoding.Encoding, error) {
@@ -89,6 +90,36 @@ func DecodeFile(data []byte, hint string) (string, TextFormat, error) {
 	return s, f, nil
 }
 
+// AfterReplacement follows the actual, non-overlapping matches used by Edit.
+// Identical adjacent lines may have different terminators, so the final text
+// alone cannot tell us which terminator a deletion removed.
+func (f TextFormat) AfterReplacement(before string, first int, old, replacement string, count int) TextFormat {
+	if f.Newline != "mixed" {
+		return f
+	}
+	f.mapped = true
+	removed, added := strings.Count(old, "\n"), strings.Count(replacement, "\n")
+	if removed == added {
+		return f
+	}
+	remaining := f.endings
+	result := make([]bool, 0, len(remaining)+count*(added-removed))
+	for i := 0; i < count; i++ {
+		if i > 0 {
+			first = strings.Index(before, old)
+		}
+		keep := strings.Count(before[:first], "\n")
+		result = append(result, remaining[:keep+min(removed, added)]...)
+		if added > removed {
+			result = append(result, make([]bool, added-removed)...)
+		}
+		remaining = remaining[keep+removed:]
+		before = before[first+len(old):]
+	}
+	f.endings = append(result, remaining...)
+	return f
+}
+
 func (f TextFormat) Encode(old, text string) ([]byte, error) {
 	if f.Encoding == "" {
 		f.Encoding = "utf8"
@@ -98,23 +129,26 @@ func (f TextFormat) Encode(old, text string) ([]byte, error) {
 	case "crlf":
 		text = strings.ReplaceAll(text, "\n", "\r\n")
 	case "mixed":
-		diff := review.ComputeDiff(old, text, 0)
-		if diff.TooLarge {
-			return nil, fmt.Errorf("mixed line endings: specify newline explicitly with Write")
+		endings := f.endings
+		if !f.mapped {
+			diff := review.ComputeDiff(old, text, 0)
+			if diff.TooLarge {
+				return nil, fmt.Errorf("mixed line endings: specify newline explicitly with Write")
+			}
+			// Copy unchanged line endings once, even for many disjoint edits.
+			endings = make([]bool, 0, strings.Count(text, "\n"))
+			pos := 0
+			for _, h := range diff.Hunks {
+				start := min(h.BaseStartLine, len(f.endings))
+				end := min(start+h.BaseLineCount, len(f.endings))
+				endings = append(endings, f.endings[pos:start]...)
+				retained := min(end-start, h.CurrLineCount)
+				endings = append(endings, f.endings[start:start+retained]...)
+				endings = append(endings, make([]bool, h.CurrLineCount-retained)...)
+				pos = end
+			}
+			endings = append(endings, f.endings[pos:]...)
 		}
-		// Copy unchanged line endings once, even for many disjoint edits.
-		endings := make([]bool, 0, strings.Count(text, "\n"))
-		pos := 0
-		for _, h := range diff.Hunks {
-			start := min(h.BaseStartLine, len(f.endings))
-			end := min(start+h.BaseLineCount, len(f.endings))
-			endings = append(endings, f.endings[pos:start]...)
-			retained := min(end-start, h.CurrLineCount)
-			endings = append(endings, f.endings[start:start+retained]...)
-			endings = append(endings, make([]bool, h.CurrLineCount-retained)...)
-			pos = end
-		}
-		endings = append(endings, f.endings[pos:]...)
 		var out strings.Builder
 		for i := 0; ; i++ {
 			line, rest, ok := strings.Cut(text, "\n")

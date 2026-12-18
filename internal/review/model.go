@@ -1,6 +1,7 @@
 package review
 
 import (
+	"crypto/sha256"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -26,7 +27,15 @@ type ByteEdit struct {
 	Text  string
 }
 
+// Immutable snapshots can be shared by UI clones and the accept undo stack.
+type diskBaseline struct {
+	text, encoding string
+	raw            []byte
+}
+
 type baseSnapshot struct {
+	disk             *diskBaseline
+	formatOnly       bool
 	text             string
 	exists           bool
 	unavailable      bool
@@ -60,7 +69,9 @@ type File struct {
 	Added   int
 	Removed int
 
-	undoBase []baseSnapshot
+	undoBase   []baseSnapshot
+	disk       *diskBaseline
+	formatOnly bool
 }
 
 // NewFile constructs a reviewed file entry and computes its initial hunks.
@@ -146,12 +157,32 @@ func (f *File) ApplyDiff(currText string, currExists bool, res DiffResult) {
 	f.TooLarge = res.TooLarge
 }
 
+// RecordDiskWrite preserves the first native write's bytes while its text
+// baseline is still current. A pre-existing Git diff can have a different base.
+func (f *File) RecordDiskWrite(oldText string, raw []byte, encoding string, after [32]byte) {
+	if f.disk == nil && f.BaseExists && f.BaseText == oldText && encoding != "" {
+		f.disk = &diskBaseline{text: oldText, raw: raw, encoding: encoding}
+	}
+	f.formatOnly = f.disk != nil && f.BaseText == f.disk.text && f.CurrText == f.BaseText && sha256.Sum256(f.disk.raw) != after
+}
+
+// OriginalBytes returns an immutable snapshot only for a complete revert.
+// A partially accepted baseline must never be overwritten with an older one.
+func (f *File) OriginalBytes(target string) ([]byte, string, bool) {
+	if f.disk == nil || target != f.BaseText || target != f.disk.text || !f.BaseExists {
+		return nil, "", false
+	}
+	return f.disk.raw, f.disk.encoding, true
+}
+
+func (f *File) ClearFormatChange() { f.formatOnly = false }
+
 // Pending reports whether this file still has unreviewed changes.
 func (f *File) Pending() bool {
 	if f == nil {
 		return false
 	}
-	if f.ExternalConflict || f.BaseUnavailable {
+	if f.formatOnly || f.ExternalConflict || f.BaseUnavailable {
 		return true
 	}
 	if f.Binary {
@@ -175,6 +206,8 @@ func (f *File) AcceptHunk(hunkIdx int) bool {
 		return false
 	}
 	f.pushBaseUndo()
+	f.disk = nil
+	f.formatOnly = false
 	f.BaseText = f.BaseText[:h.BaseByteStart] + f.CurrText[h.CurrByteStart:h.CurrByteEnd] + f.BaseText[h.BaseByteEnd:]
 	if len(f.Hunks) == 1 {
 		f.BaseExists = f.CurrExists
@@ -189,6 +222,8 @@ func (f *File) AcceptAll() bool {
 		return false
 	}
 	f.pushBaseUndo()
+	f.disk = nil
+	f.formatOnly = false
 	f.BaseText = f.CurrText
 	f.BaseExists = f.CurrExists
 	f.BaseUnavailable = false
@@ -205,6 +240,8 @@ func (f *File) UndoAccept() bool {
 	}
 	last := f.undoBase[len(f.undoBase)-1]
 	f.undoBase = f.undoBase[:len(f.undoBase)-1]
+	f.disk = last.disk
+	f.formatOnly = last.formatOnly
 	f.BaseText = last.text
 	f.BaseExists = last.exists
 	f.BaseUnavailable = last.unavailable
@@ -221,6 +258,8 @@ func (f *File) pushBaseUndo() {
 		f.undoBase = f.undoBase[:maxUndo-1]
 	}
 	f.undoBase = append(f.undoBase, baseSnapshot{
+		disk:             f.disk,
+		formatOnly:       f.formatOnly,
 		text:             f.BaseText,
 		exists:           f.BaseExists,
 		unavailable:      f.BaseUnavailable,

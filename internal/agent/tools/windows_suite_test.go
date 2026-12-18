@@ -127,3 +127,55 @@ func TestBatchRespectsReadPolicies(t *testing.T) {
 		t.Fatal("metadata gave write credit")
 	}
 }
+
+func TestEncodedGrepExternalRoot(t *testing.T) {
+	_, ec := newFSEnv(t, nil)
+	ext, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"match.txt", ".env"} {
+		if err := os.WriteFile(filepath.Join(ext, name), []byte("needle"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := map[string]any{"pattern": "needle", "path": ext, "encoding": "auto"}
+	if out := run(t, GrepTool{}, ec, args); !out.IsError {
+		t.Fatal("unapproved directory was accepted")
+	}
+	ec.SensitiveFilePolicy = "block"
+	for _, bypass := range []bool{true, false} {
+		ec.BypassPermissions = bypass
+		if !bypass {
+			ec.AllowedReadRoots = []string{ext}
+		}
+		out := run(t, GrepTool{}, ec, args)
+		if out.IsError || !strings.Contains(out.Text, "match.txt") || strings.Contains(out.Text, ".env") {
+			t.Fatalf("bypass=%t: %s", bypass, out.Text)
+		}
+	}
+}
+
+func TestMixedEndingsFollowActualMatches(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, want string
+		edits              []map[string]any
+	}{
+		{"delete first duplicate", "start\nsame\r\nsame\nend\n", "start\nsame\nend\n", []map[string]any{{"old_string": "start\nsame\n", "new_string": "start\n"}}},
+		{"delete second duplicate", "start\nsame\r\nsame\nend\n", "start\nsame\r\nend\n", []map[string]any{{"old_string": "same\nend\n", "new_string": "end\n"}}},
+		{"batch with replace all", "one\r\ndrop\ntwo\ndrop\r\nend\r\n", "one\r\ntwo\nextra\nend\r\n", []map[string]any{{"old_string": "drop\n", "new_string": "", "replace_all": true}, {"old_string": "two", "new_string": "two\nextra"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, ec := newFSEnv(t, map[string]string{"a": tc.before})
+			run(t, ReadTool{}, ec, map[string]any{"file_path": "a"})
+			out := run(t, MultiEditTool{}, ec, map[string]any{"file_path": "a", "edits": tc.edits})
+			if out.IsError {
+				t.Fatal(out.Text)
+			}
+			got, err := os.ReadFile(filepath.Join(root, "a"))
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("%q want %q (%v)", got, tc.want, err)
+			}
+		})
+	}
+}

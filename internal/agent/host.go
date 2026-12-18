@@ -27,14 +27,16 @@ type WriteCondition struct {
 
 // WriteOutcome reports the before/after state of an agent-initiated file write.
 type WriteOutcome struct {
-	Encoding  string
-	AbsPath   string
-	OldText   string
-	OldExists bool
-	NewText   string
-	NewHash   [32]byte // SHA-256 of the bytes now on disk
-	Added     int
-	Removed   int
+	OldRaw      []byte `json:"-"` // immutable pre-write snapshot for whole-file review rejection
+	OldEncoding string
+	Encoding    string
+	AbsPath     string
+	OldText     string
+	OldExists   bool
+	NewText     string
+	NewHash     [32]byte // SHA-256 of the bytes now on disk
+	Added       int
+	Removed     int
 }
 
 // CommandRequest describes a workspace-scoped shell/command execution.

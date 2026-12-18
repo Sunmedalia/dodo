@@ -446,6 +446,7 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path, expectedHash s
 	if expectedHash != "" && !strings.EqualFold(expectedHash, fmt.Sprintf("%x", dt.Hash)) {
 		return fail("FILE_CHANGED: expected_hash mismatch; Read again.")
 	}
+	format := dt.Format
 	updated := dt.Text
 	var (
 		total  int
@@ -480,8 +481,9 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path, expectedHash s
 			if growth := len(m.newActual) - len(m.oldActual); growth > 0 && m.count > (acp.MaxWriteFileBytes-len(updated))/growth {
 				return fail(fmt.Sprintf("Edit %d would exceed the file size limit.", i+1))
 			}
+			pos := strings.Index(updated, m.oldActual)
+			format = format.AfterReplacement(updated, pos, m.oldActual, m.newActual, m.count)
 			if m.count == 1 {
-				pos := strings.Index(updated, m.oldActual)
 				ranges = recordEditRange(ranges, updated, pos, m.oldActual, m.newActual)
 				updated = updated[:pos] + m.newActual + updated[pos+len(m.oldActual):]
 			} else {
@@ -513,6 +515,7 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path, expectedHash s
 			if growth := len(m.newActual) - len(oldSpan); growth > 0 && len(updated)+growth > acp.MaxWriteFileBytes {
 				return fail(fmt.Sprintf("Edit %d would exceed the file size limit.", i+1))
 			}
+			format = format.AfterReplacement(updated, m.startByte, oldSpan, m.newActual, 1)
 			ranges = recordEditRange(ranges, updated, m.startByte, oldSpan, m.newActual)
 			updated = updated[:m.startByte] + m.newActual + updated[m.endByte:]
 		}
@@ -530,7 +533,7 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path, expectedHash s
 	if err := ctx.Err(); err != nil {
 		return fail(err.Error())
 	}
-	out, ok := commitWrite(ctx, ec, resolved, rel, updated, dt, verb, outside, dt.Format)
+	out, ok := commitWrite(ctx, ec, resolved, rel, updated, dt, verb, outside, format)
 	if !ok {
 		return out
 	}

@@ -108,8 +108,19 @@ func (g PathGuard) resolveExternal(ctx context.Context, baseCWD, requested strin
 		if strings.HasPrefix(p, `\\.\`) || strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\??\`) || vol != "" && !filepath.IsAbs(p) || strings.Contains(p[len(vol):], ":") || vol == "" && strings.HasPrefix(p, `\`) {
 			return "", false, fmt.Errorf("invalid or ambiguous Windows path")
 		}
+		// Report protected aliases before rejecting trailing dots or spaces.
+		if forWrite && isProtectedGitInternalPath(filepath.ToSlash(p)) {
+			return "", false, ErrProtectedPath
+		}
 		for _, part := range strings.Split(p[len(vol):], `\`) {
-			if part != "" && part != "." && part != ".." && (!filepath.IsLocal(part) || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ")) {
+			if part == "" || part == "." || part == ".." {
+				continue
+			}
+			// Windows versions differ on device names with extensions.
+			// Check the bare stem too, including "CON .txt" and "COM1.log".
+			stem, _, _ := strings.Cut(part, ".")
+			stem = strings.TrimRight(stem, " ")
+			if (stem != "" && !filepath.IsLocal(stem)) || !filepath.IsLocal(part) || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
 				return "", false, fmt.Errorf("invalid Windows path component %q", part)
 			}
 		}

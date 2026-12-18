@@ -571,15 +571,20 @@ func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pat
 	if _, _, e := workspace.DecodeFile(nil, hint); e != nil {
 		return nil, false, e
 	}
+	// The caller has authorized this search directory, which can be an
+	// allowed read root or a bypass-mode directory outside the workspace.
+	// Recheck each candidate against that directory after resolving links.
+	guard := ec.Host.PathGuard()
+	guard.Root = root
 	var hits []search.Hit
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
 		if !single {
-			resolved, e := ec.Host.PathGuard().ResolveRead(ctx, root, file)
+			resolved, e := guard.ResolveRead(ctx, root, file)
 			if e != nil {
-				continue
+				return nil, false, fmt.Errorf("access denied for search candidate %q: %w", file, e)
 			}
 			file = resolved
 			rel := relDisplay(root, file, ec.Host.IsRemote())
@@ -589,7 +594,7 @@ func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pat
 		}
 		dt, e := agent.ReadDiskTextAs(ec.Host, file, hint)
 		if e != nil {
-			if single {
+			if single || errors.Is(e, os.ErrPermission) {
 				return nil, false, e
 			}
 			continue

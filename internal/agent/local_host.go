@@ -141,6 +141,7 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 		}
 	}
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	oldEncoding := format.Encoding
 	if cond.Format != nil {
 		format = *cond.Format
 	}
@@ -171,14 +172,16 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 	}
 	added, removed := review.CountChanges(oldText, normalized)
 	return WriteOutcome{
-		Encoding:  format.Encoding,
-		AbsPath:   resolved,
-		OldText:   oldText,
-		OldExists: oldExists,
-		NewText:   normalized,
-		NewHash:   saved.Hash,
-		Added:     added,
-		Removed:   removed,
+		OldRaw:      data,
+		OldEncoding: oldEncoding,
+		Encoding:    format.Encoding,
+		AbsPath:     resolved,
+		OldText:     oldText,
+		OldExists:   oldExists,
+		NewText:     normalized,
+		NewHash:     saved.Hash,
+		Added:       added,
+		Removed:     removed,
 	}, nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"dodo/internal/agent"
 	gitservice "dodo/internal/git"
 	"dodo/internal/review"
 	"dodo/internal/workspace"
@@ -94,13 +95,22 @@ func NewReviewController(root string, backend workspace.Backend, onChange func()
 
 // RecordAgentWrite records an agent-initiated file edit into the review session.
 func (r *ReviewController) RecordAgentWrite(absPath, oldText string, oldExists bool, newText string, agentName string) {
+	r.recordWrite(agent.WriteOutcome{AbsPath: absPath, OldText: oldText, OldExists: oldExists, NewText: newText}, agentName)
+}
+
+func (r *ReviewController) recordWrite(out agent.WriteOutcome, agentName string) {
+	absPath := out.AbsPath
 	if r == nil || absPath == "" {
 		return
 	}
 	r.bindCheckout(context.Background())
 	rel := r.relPath(absPath)
 	r.mu.Lock()
-	r.session.UpsertFile(absPath, rel, oldText, oldExists, newText, true, review.SourceNativeAgent, agentName)
+	f := r.session.UpsertFile(absPath, rel, out.OldText, out.OldExists, out.NewText, true, review.SourceNativeAgent, agentName)
+	if out.Encoding != "" {
+		r.encodings.Store(absPath, out.Encoding)
+		f.RecordDiskWrite(out.OldText, out.OldRaw, out.OldEncoding, out.NewHash)
+	}
 	r.stateGen++
 	r.mu.Unlock()
 	if r.onChange != nil {
@@ -392,13 +402,15 @@ func (r *ReviewController) reportCheckout(status gitservice.Status) {
 // workingCopy is one read of a working-tree file. err is set when the file
 // exists but is binary, too large or unreadable.
 type workingCopy struct {
+	hash   [32]byte
+	format workspace.TextFormat
 	text   string
 	exists bool
 	err    error
 }
 
 func (r *ReviewController) readWorking(absPath string) workingCopy {
-	_, data, exists, _, err := r.backend.FileStore().OpenData(absPath)
+	_, data, exists, st, err := r.backend.FileStore().OpenData(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return workingCopy{}
@@ -413,12 +425,12 @@ func (r *ReviewController) readWorking(absPath string) workingCopy {
 	if len(data) > gitservice.MaxGutterBytes {
 		return workingCopy{exists: true, err: gitservice.ErrBaseNotText}
 	}
-	txt, _, decodeErr := workspace.DecodeFile(data, name)
+	txt, format, decodeErr := workspace.DecodeFile(data, name)
 	if decodeErr != nil {
 		return workingCopy{exists: true, err: gitservice.ErrBaseNotText}
 	}
 
-	return workingCopy{text: txt, exists: true}
+	return workingCopy{text: txt, exists: true, hash: st.Hash, format: format}
 }
 
 // Issues returns the changed files that are currently left out of the review.
@@ -740,6 +752,7 @@ func (r *ReviewController) reject(fileIdx int, targetPath string, expectedRev ui
 	}
 	absPath, snapText, snapExists := f.AbsPath, f.CurrText, f.CurrExists
 	newText, newExists, ok := plan(f)
+	raw, encoding, restore := f.OriginalBytes(newText)
 	if ok {
 		// Invalidate any in-flight RefreshFromGit snapshot started before this Reject.
 		r.stateGen++
@@ -755,11 +768,24 @@ func (r *ReviewController) reject(fileIdx int, targetPath string, expectedRev ui
 	if w.err != nil || w.exists != snapExists || (w.exists && w.text != normalizeEOL(snapText)) {
 		return ErrFileChanged
 	}
-	if err := r.writeDiskText(absPath, newText, newExists); err != nil {
+	if newExists && !restore {
+		var err error
+		raw, err = w.format.Encode(w.text, normalizeEOL(newText))
+		if err != nil {
+			return err
+		}
+	}
+	if err := r.writeReviewData(absPath, raw, newExists, w); err != nil {
 		return err
 	}
 	r.mu.Lock()
+	if restore {
+		r.encodings.Store(absPath, encoding)
+	}
 	if tf := r.session.FileByPath(absPath); tf != nil {
+		if restore {
+			tf.ClearFormatChange()
+		}
 		tf.Recompute(newText, newExists)
 		r.session.PruneClean()
 	}
@@ -773,7 +799,7 @@ func (r *ReviewController) reject(fileIdx int, targetPath string, expectedRev ui
 
 func normalizeEOL(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 
-func (r *ReviewController) writeDiskText(absPath, text string, shouldExist bool) error {
+func (r *ReviewController) writeReviewData(absPath string, encoded []byte, shouldExist bool, expected workingCopy) error {
 	if !shouldExist {
 		err := os.Remove(absPath)
 		if err != nil && !os.IsNotExist(err) {
@@ -784,27 +810,16 @@ func (r *ReviewController) writeDiskText(absPath, text string, shouldExist bool)
 		}
 		return nil
 	}
-	_, data, exists, st, err := r.backend.FileStore().OpenData(absPath)
-	if err != nil {
-		return err
-	}
-	hint, _ := r.encodings.Load(absPath)
-	name, _ := hint.(string)
-	old, format, err := workspace.DecodeFile(data, name)
-	if err != nil {
-		return err
-	}
-	encoded, err := format.Encode(old, strings.ReplaceAll(text, "\r\n", "\n"))
-	if err != nil {
-		return err
-	}
 	r.selfWrites.Record(absPath, encoded)
-	_, err = r.backend.FileStore().SaveData(absPath, encoded, st.Hash, exists, false)
+	_, err := r.backend.FileStore().SaveData(absPath, encoded, expected.hash, expected.exists, false)
+	if errors.Is(err, workspace.ErrConflict) {
+		return ErrFileChanged
+	}
 	if err != nil {
 		return err
 	}
 	if inv, ok := r.backend.(workspace.SearchCacheInvalidator); ok {
-		inv.InvalidateSearchCache([]string{absPath}, !exists)
+		inv.InvalidateSearchCache([]string{absPath}, !expected.exists)
 	}
 	return nil
 }
