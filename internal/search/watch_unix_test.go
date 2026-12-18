@@ -322,10 +322,45 @@ func TestParseInotifyMaxUserWatches(t *testing.T) {
 		{"", 0},
 		{"abc\n", 0},
 		{"-1\n", 0},
+		{"999999999999999999\n", 1 << 28},
 	}
 	for _, tc := range cases {
 		if got := parseInotifyMaxUserWatches(tc.in); got != tc.want {
 			t.Errorf("parseInotifyMaxUserWatches(%q) = %d, want %d", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestWorkspaceCacheSubdirReusesAncestorWatcher(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+	defer cache.Close()
+	if !cache.HasActiveWatcher(root) {
+		t.Skip("OS watcher unavailable")
+	}
+	for i := 0; i < maxWatchedRoots+2; i++ {
+		sub := filepath.Join(root, fmt.Sprintf("pkg%d", i))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f := filepath.Join(sub, "a.go")
+		if err := os.WriteFile(f, []byte("package p\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := cache.GetOrBuildTree(context.Background(), sub, true, func(context.Context, string) ([]string, error) {
+			return []string{f}, nil
+		})
+		if err != nil || len(got) != 1 || got[0] != f {
+			t.Fatalf("subdir %d tree = (%v, %v)", i, got, err)
+		}
+	}
+	cache.watchMu.RLock()
+	watcherCount := len(cache.watchers)
+	cache.watchMu.RUnlock()
+	if watcherCount != 1 {
+		t.Fatalf("expected subdirs to reuse root watcher without eviction, got %d watchers", watcherCount)
 	}
 }

@@ -44,7 +44,7 @@ func (ListDirTool) Name() string   { return "ListDir" }
 func (ListDirTool) Kind() string   { return "search" }
 func (ListDirTool) ReadOnly() bool { return true }
 func (ListDirTool) Description() string {
-	return "List entries (depth 1-5, default 1) including hidden names in a workspace directory. Directories end in /, symlinks in @."
+	return "List entries (depth 1-5, default 1) including hidden names in a workspace directory. Directories end in /, symlinks in @. Common dependency/build/VCS dirs (.git, node_modules, vendor, target, dist, build) are pruned when depth > 1 unless inspected directly."
 }
 func (ListDirTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Defaults to workspace root"},"depth":{"type":"integer","minimum":1,"maximum":5},"type":{"type":"string","enum":["file","dir","symlink"]},"offset":{"type":"integer","description":"1-based entry index"},"limit":{"type":"integer","description":"Maximum entries, up to 200"}}}`)
@@ -86,6 +86,7 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("ListDir failed: %v", err)}
 	}
+	prunedDirs := map[string]bool{}
 	if in.Depth > 1 || in.Type != "" {
 		if in.Depth > 5 || in.Type != "" && in.Type != "file" && in.Type != "dir" && in.Type != "symlink" {
 			return ToolOutput{IsError: true, Text: "Invalid ListDir depth or type"}
@@ -113,7 +114,11 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 						return nil
 					}
 				}
-				if kind == "dir" && depth < in.Depth && !listDirPruneDirs[path.Base(e.Name)] {
+				if kind == "dir" && depth < in.Depth {
+					if listDirPruneDirs[path.Base(e.Name)] {
+						prunedDirs[e.Name] = true
+						continue
+					}
 					child := path.Join(dir, e.Name)
 					if !ec.Host.IsRemote() {
 						child = filepath.Join(dir, e.Name)
@@ -160,6 +165,9 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 			name += "@"
 		} else if e.IsDir {
 			name += "/"
+			if prunedDirs[e.Name] {
+				name += fmt.Sprintf(" (pruned; pass path=%q to inspect)", e.Name)
+			}
 		}
 		if i-start >= in.Limit || body.Len()+len(name) > defaultOutputMaxBytes {
 			fmt.Fprintf(&body, "(%d more; continue with offset=%d)", len(entries)-i, i+1)

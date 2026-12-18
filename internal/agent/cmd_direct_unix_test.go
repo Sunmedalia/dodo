@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -92,10 +93,6 @@ func TestRunHostCommandDirectProgramLiteralArgs(t *testing.T) {
 	}
 	root := t.TempDir()
 	h := NewLocalHostEnv(root, false, true)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Invoking /bin/sh directly with -c and literal $1/$2 proves arguments are
 	// passed straight through execve without an extra shell parsing layer.
 	res, err := h.RunHostCommand(context.Background(), CommandRequest{
@@ -121,5 +118,44 @@ func TestRunHostCommandDirectProgramLiteralArgs(t *testing.T) {
 	if err != nil || !strings.Contains(resEnv.Output, "nc=1 pip=off py=1") {
 		t.Fatalf("missing noise-suppression env defaults: err=%v out=%q", err, resEnv.Output)
 	}
-	_ = exe
+}
+
+func TestDirectUnixPathCWDAndENOEXECFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix direct exec test")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "sub")
+	binDir := filepath.Join(sub, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Shebang-less executable script triggers ENOEXEC on direct execve and must fall back to shell.
+	if err := os.WriteFile(filepath.Join(binDir, "no-shebang"), []byte("echo pwd_is=$PWD\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "./bin:"+os.Getenv("PATH"))
+	h := NewLocalHostEnv(root, false, true)
+	res, err := h.RunHostCommand(context.Background(), CommandRequest{
+		Command: "no-shebang",
+		CWD:     sub,
+		Timeout: 10 * time.Second,
+	}, nil)
+	if err != nil || res.ExitCode != 0 || !strings.Contains(res.Output, "pwd_is="+sub) {
+		t.Fatalf("relative PATH / ENOEXEC fallback failed: err=%v res=%+v", err, res)
+	}
+
+	// Direct exec path sets PWD to target cwd.
+	resPWD, err := h.RunHostCommand(context.Background(), CommandRequest{
+		Program: "/bin/sh",
+		Args:    []string{"-c", `printf "direct_pwd=%s\n" "$PWD"`},
+		CWD:     sub,
+		Timeout: 10 * time.Second,
+	}, nil)
+	if err != nil || resPWD.ExitCode != 0 || !strings.Contains(resPWD.Output, "direct_pwd="+sub) {
+		t.Fatalf("direct exec did not update PWD: err=%v res=%+v", err, resPWD)
+	}
 }

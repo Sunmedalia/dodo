@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -16,6 +17,7 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 		cmd         *exec.Cmd
 		sandboxEnv  []string
 		sandboxWarn string
+		usedDirect  bool
 	)
 	if req.Program != "" {
 		if strings.ContainsRune(req.Program, 0) {
@@ -34,25 +36,20 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 		argv = append(argv, resolved)
 		argv = append(argv, req.Args...)
 		cmd, sandboxEnv, sandboxWarn = buildSandboxedExecCommand(ctx, root, cwd, argv, req.Sandbox, req.SandboxExtraWriteRoots)
+		usedDirect = true
 	} else if prog, args, ok := ParseDirectUnixCommand(req.Command); ok {
 		if resolved, err := resolveDirectUnixProgram(prog, cwd, env); err == nil {
 			argv := make([]string, 0, 1+len(args))
 			argv = append(argv, resolved)
 			argv = append(argv, args...)
 			cmd, sandboxEnv, sandboxWarn = buildSandboxedExecCommand(ctx, root, cwd, argv, req.Sandbox, req.SandboxExtraWriteRoots)
+			usedDirect = true
 		}
 	}
 	if cmd == nil {
 		cmd, sandboxEnv, sandboxWarn = buildSandboxedShellCommand(ctx, root, cwd, req.Command, req.Sandbox, req.SandboxExtraWriteRoots)
 	}
-	if len(sandboxEnv) > 0 {
-		env = mergeEnvPairs(env, sandboxEnv)
-	}
-	cmd.Env = env
-	cmd.Stdin = nil
-	configureCommandProcGroup(cmd)
-	// Don't let lingering grandchildren holding stdout/stderr block Wait forever.
-	cmd.WaitDelay = time.Second
+	baseEnv := env
 
 	capBytes := req.OutputCap
 	if capBytes <= 0 {
@@ -70,13 +67,38 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 			}
 		},
 	}
-	cmd.Stdout = pw
-	cmd.Stderr = pw
+
+	prepareCmd := func(c *exec.Cmd, sEnv []string) {
+		runEnv := baseEnv
+		if usedDirect && cwd != "" {
+			runEnv = mergeEnvPairs(runEnv, []string{"PWD=" + cwd})
+		}
+		if len(sEnv) > 0 {
+			runEnv = mergeEnvPairs(runEnv, sEnv)
+		}
+		c.Env = runEnv
+		c.Stdin = nil
+		configureCommandProcGroup(c)
+		// Don't let lingering grandchildren holding stdout/stderr block Wait forever.
+		c.WaitDelay = time.Second
+		c.Stdout = pw
+		c.Stderr = pw
+	}
+	prepareCmd(cmd, sandboxEnv)
 
 	start := time.Now()
 	runErr := cmd.Run()
 	elapsed := time.Since(start)
 	killCommandProcGroup(cmd)
+
+	if usedDirect && req.Program == "" && cmd.ProcessState == nil && errors.Is(runErr, syscall.ENOEXEC) && ctx.Err() == nil {
+		usedDirect = false
+		cmd, sandboxEnv, sandboxWarn = buildSandboxedShellCommand(ctx, root, cwd, req.Command, req.Sandbox, req.SandboxExtraWriteRoots)
+		prepareCmd(cmd, sandboxEnv)
+		runErr = cmd.Run()
+		elapsed = time.Since(start)
+		killCommandProcGroup(cmd)
+	}
 
 	// Treat ErrWaitDelay as normal shell completion only when the command
 	// context did not time out / cancel. Preserve both non-zero exit codes

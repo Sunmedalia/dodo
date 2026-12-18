@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -214,19 +215,19 @@ func TestGlobStaticPrefixNarrowingSemantics(t *testing.T) {
 
 func TestListDirPrunesNoiseDirsAtDepthGreaterThanOne(t *testing.T) {
 	_, ec := newFSEnv(t, map[string]string{
-		"src/main.go":                "package main\n",
-		"node_modules/pkg/index.js":  "module.exports = {}\n",
-		".git/objects/ab/123456":     "blob",
-		"vendor/lib/lib.go":          "package lib\n",
-		"__pycache__/mod.pyc":        "pyc",
+		"src/main.go":               "package main\n",
+		"node_modules/pkg/index.js": "module.exports = {}\n",
+		".git/objects/ab/123456":    "blob",
+		"vendor/lib/lib.go":         "package lib\n",
+		"__pycache__/mod.pyc":       "pyc",
 	})
 
 	out := run(t, ListDirTool{}, ec, map[string]any{"depth": 3})
 	if out.IsError {
 		t.Fatalf("ListDir failed: %+v", out)
 	}
-	// Top-level entries remain visible, while noise directories are NOT expanded.
-	for _, want := range []string{"src/\n", "src/main.go\n", "node_modules/\n", ".git/\n", "vendor/\n"} {
+	// Top-level entries remain visible with pruned annotations, while noise directories are NOT expanded.
+	for _, want := range []string{"src/\n", "src/main.go\n", "node_modules/ (pruned;", ".git/ (pruned;", "vendor/ (pruned;"} {
 		if !strings.Contains(out.Text, want) {
 			t.Fatalf("expected %q in ListDir output:\n%s", want, out.Text)
 		}
@@ -271,5 +272,41 @@ func TestUnixFileInfoModeExecAndSymlink(t *testing.T) {
 func TestGrepSchemaValidJSON(t *testing.T) {
 	if !json.Valid((GrepTool{}).Schema()) {
 		t.Fatal("Grep schema is invalid JSON")
+	}
+}
+
+func TestGlobSymlinkPrefixExcludeDirAndLargeSpillSanitize(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix symlink test")
+	}
+	root, ec := newFSEnv(t, map[string]string{
+		"real/pkg/hit.go":   "package pkg\n",
+		"vendor/dep/dep.go": "package dep\n",
+		"src/keep.go":       "package src\n",
+	})
+	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	globOut := run(t, GlobTool{}, ec, map[string]any{"pattern": "linked/pkg/*.go"})
+	if globOut.IsError || !strings.Contains(globOut.Text, "hit.go") {
+		t.Fatalf("symlinked glob prefix failed: %+v", globOut)
+	}
+
+	if !matchesExcludeGlob("vendor/", "vendor/dep/dep.go", filepath.Join(root, "vendor/dep/dep.go")) {
+		t.Fatal("exclude_glob with trailing slash should match nested files")
+	}
+
+	// Large >4 MiB spill file with invalid UTF-8 and NUL must page cleanly via Read.
+	scratch := t.TempDir()
+	ec.ScratchDir = scratch
+	spillPath := filepath.Join(scratch, "huge-spill.log")
+	payload := append(bytes.Repeat([]byte("ok line\n"), (acp.MaxReadFileBytes/8)+16), []byte("bad\xff\x00tail\n")...)
+	if err := os.WriteFile(spillPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	totalLines := bytes.Count(payload, []byte("\n"))
+	readOut := run(t, ReadTool{}, ec, map[string]any{"file_path": spillPath, "offset": totalLines, "limit": 5})
+	if readOut.IsError || !strings.Contains(readOut.Text, "bad\uFFFD\uFFFDtail") {
+		t.Fatalf("large spill read failed: %+v", readOut)
 	}
 }

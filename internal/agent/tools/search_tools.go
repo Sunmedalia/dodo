@@ -69,11 +69,15 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 	win := ec.Host.TargetOS() == "windows" && !ec.Host.IsRemote()
 	scanDir := dir
+	relPrefix := ""
 	if strings.TrimSpace(in.Path) == "" && !win {
 		if prefix := extractStaticGlobDirPrefix(in.Pattern); prefix != "" {
 			if subDir, serr := ec.Host.PathGuard().ResolveDir(ctx, prefix); serr == nil {
 				if st, stErr := ec.Host.Backend().Stat(ctx, subDir); stErr == nil && st.IsDir {
 					scanDir = subDir
+					if subDir != filepath.Join(dir, filepath.FromSlash(prefix)) {
+						relPrefix = prefix
+					}
 				}
 			}
 		}
@@ -89,12 +93,17 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	var matched []string
 	for _, f := range files {
 		rel := relDisplay(dir, f, ec.Host.IsRemote())
+		outPath := relDisplay(root, f, ec.Host.IsRemote())
+		if relPrefix != "" {
+			rel = path.Join(relPrefix, relDisplay(scanDir, f, ec.Host.IsRemote()))
+			outPath = rel
+		}
 		if win {
 			rel = strings.ToLower(filepath.ToSlash(rel))
 		}
 		for _, pat := range patterns {
 			if globMatch(pat, rel) {
-				matched = append(matched, relDisplay(root, f, ec.Host.IsRemote()))
+				matched = append(matched, outPath)
 				break
 			}
 		}
@@ -277,7 +286,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		if !isSpill && ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
 			return ToolOutput{Title: "Grep " + in.Pattern, Text: "No matches found." + withheldNote(1)}
 		}
-		if !matchesAnyGlob(opts.Include, rel, onlyFile) || (opts.Exclude != "" && matchesAnyGlob(opts.Exclude, rel, onlyFile)) {
+		if !matchesAnyGlob(opts.Include, rel, onlyFile) || (opts.Exclude != "" && matchesExcludeGlob(opts.Exclude, rel, onlyFile)) {
 			return ToolOutput{Title: "Grep " + in.Pattern, Text: "No matches found."}
 		}
 		maxHits := 1
@@ -520,6 +529,32 @@ func grepReader(ctx context.Context, r io.Reader, target string, re *regexp.Rege
 	return hits, truncated, nil
 }
 
+func matchesExcludeGlob(exclude, rel, abs string) bool {
+	exclude = strings.TrimSpace(exclude)
+	if exclude == "" {
+		return false
+	}
+	slashRel := strings.TrimPrefix(filepath.ToSlash(rel), "./")
+	base := path.Base(filepath.ToSlash(abs))
+	for _, raw := range strings.Split(exclude, ",") {
+		pat := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(raw), "./"), "/")
+		if pat == "" {
+			continue
+		}
+		if globMatch(pat, slashRel) || globMatch(pat, base) || strings.HasPrefix(slashRel, pat+"/") {
+			return true
+		}
+		if !strings.Contains(pat, "/") {
+			for _, seg := range strings.Split(path.Dir(slashRel), "/") {
+				if seg != "." && globMatch(pat, seg) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func matchesAnyGlob(include, rel, abs string) bool {
 	include = strings.TrimSpace(include)
 	if include == "" {
@@ -668,7 +703,7 @@ func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pat
 			}
 			file = resolved
 			rel := relDisplay(root, file, ec.Host.IsRemote())
-			if !matchesAnyGlob(opts.Include, rel, file) || (opts.Exclude != "" && matchesAnyGlob(opts.Exclude, rel, file)) || ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
+			if !matchesAnyGlob(opts.Include, rel, file) || (opts.Exclude != "" && matchesExcludeGlob(opts.Exclude, rel, file)) || ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
 				continue
 			}
 		}

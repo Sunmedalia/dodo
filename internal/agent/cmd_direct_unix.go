@@ -3,7 +3,6 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -203,16 +202,18 @@ func resolveDirectUnixProgram(prog, cwd string, env []string) (string, error) {
 	if prog == "" || strings.ContainsRune(prog, 0) {
 		return "", errors.New("invalid executable name")
 	}
-	isExec := func(p string) bool {
-		info, err := os.Stat(p)
-		return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
-	}
 	if strings.ContainsRune(prog, '/') {
 		cand := prog
 		if !filepath.IsAbs(cand) && cwd != "" {
 			cand = filepath.Join(cwd, cand)
 		}
-		if isExec(cand) {
+		if !filepath.IsAbs(cand) {
+			if abs, err := filepath.Abs(cand); err == nil {
+				cand = abs
+			}
+		}
+		cand = filepath.Clean(cand)
+		if isExecutableFile(cand) {
 			return cand, nil
 		}
 		return "", fmt.Errorf("executable not found: %s", prog)
@@ -227,8 +228,17 @@ func resolveDirectUnixProgram(prog, cwd string, env []string) (string, error) {
 		if dir == "" {
 			dir = "."
 		}
+		if !filepath.IsAbs(dir) && cwd != "" {
+			dir = filepath.Join(cwd, dir)
+		}
 		cand := filepath.Join(dir, prog)
-		if isExec(cand) {
+		if !filepath.IsAbs(cand) {
+			if abs, err := filepath.Abs(cand); err == nil {
+				cand = abs
+			}
+		}
+		cand = filepath.Clean(cand)
+		if isExecutableFile(cand) {
 			return cand, nil
 		}
 	}

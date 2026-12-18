@@ -430,7 +430,7 @@ func (c *WorkspaceCache) ensureWatcher(canonRoot string) dirWatcher {
 	keyClean := normalizeCacheKey(canonRoot)
 	c.watchMu.RLock()
 	for _, wr := range c.watchers {
-		if wr.keyClean == keyClean && wr.watcher != nil && wr.watcher.Active() {
+		if (wr.keyClean == keyClean || strings.HasPrefix(keyClean, wr.keySlash)) && wr.watcher != nil && wr.watcher.Active() {
 			w := wr.watcher
 			c.watchMu.RUnlock()
 			return w

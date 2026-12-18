@@ -61,18 +61,6 @@ func resolveUnixShell() string {
 	return ResolveUnixShell()
 }
 
-// sandboxCacheDir returns a writable per-user cache root under os.TempDir() so
-// sandboxed builds (go test, npm, pip, uv) succeed even when $HOME caches are read-only.
-func sandboxCacheDir() string {
-	tmp := os.TempDir()
-	if real, err := filepath.EvalSymlinks(tmp); err == nil && real != "" {
-		tmp = real
-	}
-	base := filepath.Join(tmp, "dodo-sandbox-cache")
-	_ = os.MkdirAll(base, 0o700)
-	return base
-}
-
 // sandboxCacheEnv returns environment overrides redirecting write-heavy build
 // caches into a writable sandbox temp directory while leaving read-only module
 // stores (like GOMODCACHE) accessible in place.
@@ -130,8 +118,10 @@ func isProtectedSandboxExtraPath(target, homeDir, cfgDir string) bool {
 			}
 		}
 	}
-	if cfgDir != "" && within(filepath.Join(cfgDir, "Dodo"), target) {
-		return true
+	if cfgDir != "" {
+		if within(filepath.Join(cfgDir, "Dodo"), target) || within(filepath.Join(cfgDir, "dodo"), target) {
+			return true
+		}
 	}
 	return false
 }

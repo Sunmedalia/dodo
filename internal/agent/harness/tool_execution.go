@@ -340,41 +340,49 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, w
 	if t.ReadOnly() {
 		return true
 	}
-	if call.ToolName == "Bash" || call.ToolName == "Exec" {
-		var cmd, cwd string
-		if call.ToolName == "Bash" {
-			var in struct {
-				Command string `json:"command"`
-				CWD     string `json:"cwd"`
-			}
-			if json.Unmarshal(call.Input, &in) == nil {
-				cmd = strings.TrimSpace(in.Command)
-				cwd = strings.TrimSpace(in.CWD)
-			}
-		} else {
-			var in struct {
-				Program string   `json:"program"`
-				Args    []string `json:"args"`
-				CWD     string   `json:"cwd"`
-			}
-			if json.Unmarshal(call.Input, &in) == nil && strings.TrimSpace(in.Program) != "" {
-				cmd = tools.FormatExecDisplayCommand(in.Program, in.Args)
-				cwd = strings.TrimSpace(in.CWD)
-			}
+	if call.ToolName == "Bash" {
+		var in struct {
+			Command string `json:"command"`
+			CWD     string `json:"cwd"`
 		}
-		if cmd != "" {
-			if cwd != "" {
+		if json.Unmarshal(call.Input, &in) == nil && strings.TrimSpace(in.Command) != "" {
+			if strings.TrimSpace(in.CWD) != "" {
 				return false
 			}
-			risk, _ := tools.ClassifyCommandRisk(cmd)
+			risk, _ := tools.ClassifyCommandRisk(in.Command)
 			if risk != tools.RiskLow {
 				return false
 			}
 			if !bypass {
-				if _, sensitive := acp.DetectSensitiveFileCommand(cmd); sensitive {
+				if _, sensitive := acp.DetectSensitiveFileCommand(in.Command); sensitive {
 					return false
 				}
-				if outside, _ := acp.DetectCrossWorkspaceCommand(cmd, workspaceRoot); outside {
+				if outside, _ := acp.DetectCrossWorkspaceCommand(in.Command, workspaceRoot); outside {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	if call.ToolName == "Exec" {
+		var in struct {
+			Program string   `json:"program"`
+			Args    []string `json:"args"`
+			CWD     string   `json:"cwd"`
+		}
+		if json.Unmarshal(call.Input, &in) == nil && strings.TrimSpace(in.Program) != "" {
+			if strings.TrimSpace(in.CWD) != "" {
+				return false
+			}
+			risk, _ := acp.ClassifyExecRiskInDir(in.Program, in.Args, workspaceRoot, "")
+			if risk != tools.RiskLow {
+				return false
+			}
+			if !bypass {
+				if _, sensitive := acp.DetectSensitiveFileExec(in.Program, in.Args); sensitive {
+					return false
+				}
+				if outside, _ := acp.DetectCrossWorkspaceExecInDir(in.Program, in.Args, workspaceRoot, ""); outside {
 					return false
 				}
 			}

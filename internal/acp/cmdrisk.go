@@ -182,11 +182,22 @@ func classifySimpleFieldsRisk(fields []string, lower string) (CommandRisk, strin
 		"nl", "cut", "tr", "uniq", "basename", "dirname", "realpath", "du", "df", "date", "whoami", "hostname", "jq", "diff", "findstr",
 		"id", "nproc", "lscpu", "free", "uptime", "readlink", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum",
 		"strings", "nm", "readelf", "objdump", "pkg-config", "getconf", "lsb_release",
-		"comm", "paste", "column", "expand", "fold", "rev", "tac", "hexdump", "xxd", "od", "bat", "batcat":
+		"comm", "paste", "column", "expand", "fold", "rev", "tac", "hexdump", "od":
+		return RiskLow, "read-only command"
+	case "bat", "batcat":
+		for _, f := range fields[1:] {
+			lf := strings.ToLower(strings.Trim(f, `'"`))
+			if lf == "--pager" || strings.HasPrefix(lf, "--pager=") {
+				return RiskHigh, "bat with custom pager"
+			}
+			if lf == "cache" || lf == "--paging" || strings.HasPrefix(lf, "--paging=") {
+				return RiskMedium, "bat cache or paging control"
+			}
+		}
 		return RiskLow, "read-only command"
 	case "sort":
 		for _, f := range fields[1:] {
-			lf := strings.ToLower(f)
+			lf := strings.ToLower(strings.Trim(f, `'"`))
 			if lf == "-o" || strings.HasPrefix(lf, "-o") || strings.HasPrefix(lf, "--output") {
 				return RiskMedium, "sort writes output file"
 			}
@@ -429,7 +440,18 @@ func isFdExecFlag(arg string) bool {
 		return true
 	}
 	if len(arg) >= 2 && arg[0] == '-' && arg[1] != '-' {
-		return strings.ContainsAny(arg[1:], "xX")
+		if arg == "-x" || arg == "-X" {
+			return true
+		}
+		for i := 1; i < len(arg); i++ {
+			switch arg[i] {
+			case 'x', 'X':
+				return true
+			case 'H', 'I', 'u', 'p', 's', 'i', 'g', 'F', 'a', 'l', 'L', '0', '1', 'q', 'h', 'V':
+			default:
+				return false
+			}
+		}
 	}
 	return false
 }

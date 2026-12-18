@@ -47,10 +47,11 @@ func parseInotifyMaxUserWatches(data string) int {
 		if s[i] < '0' || s[i] > '9' {
 			return 0
 		}
-		n = n*10 + int(s[i]-'0')
-		if n > 1<<28 {
+		d := int(s[i] - '0')
+		if n > (1<<28-d)/10 {
 			return 1 << 28
 		}
+		n = n*10 + d
 	}
 	return n
 }
@@ -65,7 +66,7 @@ func unixWatchMaxDirs() int {
 	if runtime.GOOS == "linux" {
 		if raw, err := os.ReadFile("/proc/sys/fs/inotify/max_user_watches"); err == nil {
 			if sysMax := parseInotifyMaxUserWatches(string(raw)); sysMax > 0 {
-				return min(4096, max(256, sysMax/4))
+				return min(4096, min(sysMax, max(256, sysMax/4)))
 			}
 		}
 	}

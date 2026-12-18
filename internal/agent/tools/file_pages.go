@@ -43,7 +43,7 @@ func fileFailure(title string, err error) ToolOutput {
 	return ToolOutput{Title: title, IsError: true, Text: fmt.Sprintf("%s%s failed: %v", code, title, err)}
 }
 
-func largePage(ctx context.Context, in readArgs, path, rel string) ToolOutput {
+func largePage(ctx context.Context, in readArgs, path, rel string, sanitize bool) ToolOutput {
 	if in.Around != "" {
 		return ToolOutput{IsError: true, Text: "FILE_TOO_LARGE: use Grep then Read with offset/limit."}
 	}
@@ -82,12 +82,18 @@ func largePage(ctx context.Context, in readArgs, path, rel string) ToolOutput {
 			fmt.Fprintf(&b, "continue with offset=%d", line)
 			break
 		}
-		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
-			return fileFailure(rel, acp.ErrInvalidTextContent)
+		var text string
+		if sanitize {
+			cleaned := strings.ReplaceAll(strings.ToValidUTF8(string(data), "\uFFFD"), "\x00", "\uFFFD")
+			text = cleaned
+		} else {
+			if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
+				return fileFailure(rel, acp.ErrInvalidTextContent)
+			}
+			text = string(data)
 		}
 		if line >= start {
-			text := string(data)
-			if more || len(data) > maxLineChars {
+			if more || len(text) > maxLineChars {
 				text = validUTF8Prefix(text, maxLineChars) + "…"
 			}
 			fmt.Fprintf(&b, "%6d\t%s\n", line, text)

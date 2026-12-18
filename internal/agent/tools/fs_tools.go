@@ -123,7 +123,7 @@ func readSpillFile(ctx context.Context, in readArgs, spill string) ToolOutput {
 		if in.Around != "" {
 			return ToolOutput{IsError: true, Text: "FILE_TOO_LARGE: use Grep(path=<spill>) then Read with offset/limit."}
 		}
-		return largePage(ctx, in, spill, base)
+		return largePage(ctx, in, spill, base, true)
 	}
 	data, err := os.ReadFile(spill)
 	if err != nil {
@@ -151,7 +151,7 @@ func readSpillFile(ctx context.Context, in readArgs, spill string) ToolOutput {
 func readPage(ctx context.Context, ec *ExecContext, in readArgs, resolved, rel string) ToolOutput {
 	dt, err := agent.ReadDiskTextAs(ec.Host, resolved, in.Encoding)
 	if errors.Is(err, acp.ErrFileTooLarge) && !ec.Host.IsRemote() && (in.Offset > 0 || in.Limit > 0) {
-		return largePage(ctx, in, resolved, rel)
+		return largePage(ctx, in, resolved, rel, false)
 	}
 	if err == nil && !dt.Exists {
 		err = os.ErrNotExist

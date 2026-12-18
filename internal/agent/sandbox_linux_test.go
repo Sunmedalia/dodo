@@ -25,12 +25,19 @@ func TestBuildLinuxBwrapArgsMasksDirsAndCredentialFiles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".config", "Dodo"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(home, ".config", "dodo"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	args := buildLinuxBwrapArgsForArgv(root, root, []string{"/usr/bin/go", "test", "./..."}, nil)
+	linkToGit := filepath.Join(t.TempDir(), "gitlink")
+	if err := os.Symlink(filepath.Join(root, ".git"), linkToGit); err != nil {
+		t.Fatal(err)
+	}
+	args := buildLinuxBwrapArgsForArgv(root, root, []string{"/usr/bin/go", "test", "./..."}, []string{filepath.Join(linkToGit, "hooks", "post-commit")})
 
 	hasPair := func(flag, val string) bool {
 		for i := 0; i+1 < len(args); i++ {
@@ -73,6 +80,19 @@ func TestBuildLinuxBwrapArgsMasksDirsAndCredentialFiles(t *testing.T) {
 	if !hasTriple("--ro-bind", "/dev/null", filepath.Join(realHome, ".npmrc")) {
 		t.Fatalf("expected .npmrc file masked with --ro-bind /dev/null: %v", args)
 	}
+	realCfgDodo, _ := filepath.EvalSymlinks(filepath.Join(home, ".config", "dodo"))
+	if realCfgDodo == "" {
+		realCfgDodo = filepath.Join(home, ".config", "dodo")
+	}
+	if !hasPair("--tmpfs", realCfgDodo) {
+		t.Fatalf("expected lowercase ~/.config/dodo masked with --tmpfs: %v", args)
+	}
+	if hasTriple("--bind", linkToGit, linkToGit) || hasTriple("--bind", filepath.Join(realRoot, ".git"), filepath.Join(realRoot, ".git")) {
+		t.Fatalf("symlinked extraWriteRoot escaped into .git bind: %v", args)
+	}
+	if !isProtectedSandboxExtraPath(realCfgDodo, realHome, filepath.Dir(realCfgDodo)) {
+		t.Fatal("lowercase config dir must be protected")
+	}
 	idx := slices.Index(args, "--")
 	if idx < 0 || !slices.Equal(args[idx+1:], []string{"/usr/bin/go", "test", "./..."}) {
 		t.Fatalf("unexpected argv tail in bwrap args: %v", args)
@@ -103,5 +123,21 @@ func TestProbeLinuxBwrapCachingAndDegradation(t *testing.T) {
 	}
 	if r1.available || r2.available || !strings.Contains(r1.reason, "Permission denied") {
 		t.Fatalf("unexpected probe results: r1=%+v r2=%+v", r1, r2)
+	}
+
+	// Transient deadline timeout must NOT be cached permanently.
+	resetLinuxBwrapProbeForTest()
+	calls = 0
+	linuxBwrapProbeOverride = func() linuxBwrapProbeResult {
+		calls++
+		if calls == 1 {
+			return linuxBwrapProbeResult{available: false, transient: true, reason: "context deadline exceeded"}
+		}
+		return linuxBwrapProbeResult{path: "/usr/bin/bwrap", available: true}
+	}
+	t1 := probeLinuxBwrap()
+	t2 := probeLinuxBwrap()
+	if t1.available || !t2.available || calls != 2 {
+		t.Fatalf("transient timeout was cached permanently: calls=%d t1=%+v t2=%+v", calls, t1, t2)
 	}
 }

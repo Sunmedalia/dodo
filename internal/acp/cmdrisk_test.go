@@ -366,10 +366,25 @@ func TestClassifyCommandRiskLinuxReadOnlyAndFdExec(t *testing.T) {
 		"uv --version",
 		"bwrap --version",
 		"fd -e go | wc -l",
+		"fd -etxt",
+		"fd -tx",
+		"fd -E*.xml",
+		"bat README.md",
 	}
 	for _, c := range low {
 		if r, why := ClassifyCommandRisk(c); r != RiskLow {
 			t.Errorf("%q: expected low, got %s (%s)", c, r, why)
+		}
+	}
+	medium := []string{
+		"xxd src.txt out.txt",
+		"bat cache --build",
+		"bat --paging=always README.md",
+		"sort '-o out.txt' in.txt",
+	}
+	for _, c := range medium {
+		if r, why := ClassifyCommandRisk(c); r != RiskMedium {
+			t.Errorf("%q: expected medium, got %s (%s)", c, r, why)
 		}
 	}
 	high := []string{
@@ -378,6 +393,8 @@ func TestClassifyCommandRiskLinuxReadOnlyAndFdExec(t *testing.T) {
 		"fd -X rm",
 		"fd --exec-batch=rm",
 		"fdfind -Hx chmod +x",
+		"bat --pager=sh README.md",
+		"batcat --pager='rm -rf build' README.md",
 	}
 	for _, c := range high {
 		if r, why := ClassifyCommandRisk(c); r != RiskHigh {

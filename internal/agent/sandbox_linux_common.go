@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,12 +18,14 @@ type linuxBwrapProbeResult struct {
 	path      string
 	available bool
 	reason    string
+	transient bool
 }
 
 var (
-	linuxBwrapMu     sync.Mutex
-	linuxBwrapProbed bool
-	linuxBwrapResult linuxBwrapProbeResult
+	linuxBwrapMu      sync.Mutex
+	linuxBwrapProbeMu sync.Mutex
+	linuxBwrapProbed  bool
+	linuxBwrapResult  linuxBwrapProbeResult
 
 	// linuxBwrapProbeOverride allows deterministic unit tests without invoking bwrap.
 	linuxBwrapProbeOverride func() linuxBwrapProbeResult
@@ -42,6 +45,17 @@ func probeLinuxBwrap() linuxBwrapProbeResult {
 		linuxBwrapMu.Unlock()
 		return res
 	}
+	linuxBwrapMu.Unlock()
+
+	linuxBwrapProbeMu.Lock()
+	defer linuxBwrapProbeMu.Unlock()
+
+	linuxBwrapMu.Lock()
+	if linuxBwrapProbed {
+		res := linuxBwrapResult
+		linuxBwrapMu.Unlock()
+		return res
+	}
 	override := linuxBwrapProbeOverride
 	linuxBwrapMu.Unlock()
 
@@ -52,14 +66,16 @@ func probeLinuxBwrap() linuxBwrapProbeResult {
 		res = runLinuxBwrapProbe()
 	}
 
-	linuxBwrapMu.Lock()
-	if !linuxBwrapProbed {
-		linuxBwrapResult = res
-		linuxBwrapProbed = true
-	} else {
-		res = linuxBwrapResult
+	if !res.transient {
+		linuxBwrapMu.Lock()
+		if !linuxBwrapProbed {
+			linuxBwrapResult = res
+			linuxBwrapProbed = true
+		} else {
+			res = linuxBwrapResult
+		}
+		linuxBwrapMu.Unlock()
 	}
-	linuxBwrapMu.Unlock()
 	return res
 }
 
@@ -71,7 +87,7 @@ func runLinuxBwrapProbe() linuxBwrapProbeResult {
 			reason:    "bubblewrap (bwrap) was not found in PATH on Linux",
 		}
 	}
-	probeArgs := []string{"--die-with-parent", "--ro-bind", "/", "/", "--"}
+	probeArgs := []string{"--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--"}
 	if truePath, terr := exec.LookPath("true"); terr == nil && truePath != "" {
 		probeArgs = append(probeArgs, truePath)
 	} else {
@@ -93,6 +109,7 @@ func runLinuxBwrapProbe() linuxBwrapProbeResult {
 		return linuxBwrapProbeResult{
 			path:      bwrapPath,
 			available: false,
+			transient: errors.Is(rerr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded),
 			reason:    fmt.Sprintf("bubblewrap (bwrap) cannot create user namespaces in this environment (%s)", detail),
 		}
 	}
@@ -201,6 +218,9 @@ func buildLinuxBwrapArgsForArgv(root, cwd string, argv []string, extraWriteRoots
 		target := p
 		if info, err := os.Stat(p); err != nil || !info.IsDir() {
 			parent := filepath.Dir(p)
+			if realParent, rerr := filepath.EvalSymlinks(parent); rerr == nil && realParent != "" {
+				parent = filepath.Clean(realParent)
+			}
 			if parent == "/" || parent == "." || (homeDir != "" && parent == homeDir) || isProtectedSandboxExtraPath(parent, homeDir, cfgDir) {
 				continue
 			}
@@ -234,9 +254,19 @@ func buildLinuxBwrapArgsForArgv(root, cwd string, argv []string, extraWriteRoots
 		}
 	}
 	if cfgDir != "" {
-		dodoCfg := filepath.Join(cfgDir, "Dodo")
-		if info, err := os.Stat(dodoCfg); err == nil && info.IsDir() {
-			args = append(args, "--tmpfs", dodoCfg)
+		maskedCfg := map[string]bool{}
+		for _, sub := range []string{"Dodo", "dodo"} {
+			dodoCfg := filepath.Join(cfgDir, sub)
+			if info, err := os.Stat(dodoCfg); err == nil && info.IsDir() {
+				canon := filepath.Clean(dodoCfg)
+				if real, rerr := filepath.EvalSymlinks(dodoCfg); rerr == nil && real != "" {
+					canon = filepath.Clean(real)
+				}
+				if !maskedCfg[canon] {
+					maskedCfg[canon] = true
+					args = append(args, "--tmpfs", canon)
+				}
+			}
 		}
 	}
 
