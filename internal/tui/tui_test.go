@@ -1490,7 +1490,8 @@ func TestTerminalFaintBlendAndCursorStyle(t *testing.T) {
 }
 
 func TestAgentComposerUniformInputBackground(t *testing.T) {
-	app, scr, _, _ := newTestApp(t, 120, 36)
+	t.Setenv("NO_COLOR", "")
+	app, scr, mt, _ := newTestApp(t, 120, 36)
 	app.SetTheme("github-light", false)
 	app.Draw()
 
@@ -1511,10 +1512,17 @@ func TestAgentComposerUniformInputBackground(t *testing.T) {
 	if ap == nil {
 		t.Fatal("expected active agent pane")
 	}
-	// The prompt, placeholder and both padding rows share a single tint.
+	// Only the active caret may interrupt the uniform composer tint.
+	cursor := mt.Pos()
 	for y := inputY - 1; y <= inputY+1; y++ {
 		for x := ap.Rect.X + 1; x < ap.Rect.X+ap.Rect.W-1; x++ {
 			_, st, _ := scr.Get(x, y)
+			if x == int(cursor.X) && y == int(cursor.Y) {
+				if contrastRatio(st.GetBackground(), app.palette.Raised) < 3 {
+					t.Fatal("composer cursor blends into the input background")
+				}
+				continue
+			}
 			if bg := st.GetBackground(); bg != app.palette.Raised {
 				t.Fatalf("composer cell (%d,%d) has bg=%v, want %v", x, y, bg, app.palette.Raised)
 			}
