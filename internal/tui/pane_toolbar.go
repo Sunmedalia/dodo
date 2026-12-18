@@ -81,30 +81,23 @@ func (a *App) drawPaneToolbar(r core.Rect, id int, bar buttonGroup) {
 		return
 	}
 	x := r.X + r.W - 1 - bar.width
+	st := a.styles.Raised.Foreground(a.palette.FG)
+	if bar.split {
+		a.drawSplitButtons(x, r.Y, id, st)
+		x += 2 * paneButtonWidth
+	}
 	if bar.zoom {
-		glyphs := [3]string{"◫", "⊟", "□"}
+		glyph := "□"
 		if a.ascii {
-			glyphs = [3]string{"|", "=", "Z"}
+			glyph = "Z"
 		}
 		if bar.restore {
-			glyphs[2] = "❐"
+			glyph = "❐"
 			if a.ascii {
-				glyphs[2] = "R"
+				glyph = "R"
 			}
 		}
-		st := a.styles.Raised.Foreground(a.palette.FG)
-		if bar.split {
-			for i, axis := range []core.SplitAxis{core.SplitHorizontal, core.SplitVertical} {
-				a.drawIconButton(x, r.Y, iconButton{glyph: glyphs[i], style: st}, func(anchor core.Rect) {
-					if a.focusPane(id) {
-						a.SyncFocusWithActivePane()
-						a.openSplitDropdown(axis, anchor)
-					}
-				})
-				x += paneButtonWidth
-			}
-		}
-		a.drawIconButton(x, r.Y, iconButton{glyph: glyphs[2], style: st, pressed: bar.restore}, func(core.Rect) {
+		a.drawIconButton(x, r.Y, iconButton{glyph: glyph, style: st, pressed: bar.restore}, func(core.Rect) {
 			if a.focusPane(id) {
 				a.SyncFocusWithActivePane()
 				a.toggleZoom()
@@ -114,5 +107,20 @@ func (a *App) drawPaneToolbar(r core.Rect, id int, bar buttonGroup) {
 	}
 	if bar.close {
 		a.drawIconButton(x, r.Y, a.closeButton(bar.active, a.styles.Surface), func(core.Rect) { a.closePane(id) })
+	}
+}
+
+func (a *App) drawSplitButtons(x, y, id int, st tcell.Style) {
+	glyphs := [2]string{"◫", "⊟"}
+	if a.ascii {
+		glyphs = [2]string{"|", "="}
+	}
+	for i, axis := range []core.SplitAxis{core.SplitHorizontal, core.SplitVertical} {
+		a.drawIconButton(x+i*paneButtonWidth, y, iconButton{glyph: glyphs[i], style: st}, func(anchor core.Rect) {
+			if a.focusPane(id) {
+				a.SyncFocusWithActivePane()
+				a.openSplitDropdown(axis, anchor)
+			}
+		})
 	}
 }

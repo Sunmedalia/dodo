@@ -230,7 +230,7 @@ func TestWorkspaceSidebarAndTabButtons(t *testing.T) {
 	app.Draw()
 
 	// Clicking compact "+" in the top bar opens an anchored pane-type picker dropdown
-	// (same choices as Split: Terminal / Files / Diff / Agent / Settings) instead of defaulting to Agent.
+	// (same choices as Split: Terminal / Files / Diff / Settings / Inbox / dodo) instead of defaulting to Agent.
 	clickLabel(0, " + ")
 	if app.modal == nil || !app.modal.Dropdown || app.modal.Title != "New Tab" {
 		t.Fatalf("expected clicking + to open anchored New Tab dropdown, got %+v", app.modal)
@@ -241,18 +241,18 @@ func TestWorkspaceSidebarAndTabButtons(t *testing.T) {
 	if len(ws.Layout.LeafIDs()) == 0 || ws.ActivePane() != files {
 		t.Fatal("opening + picker must not create a tab before the user picks a pane type")
 	}
-	// Pick "Agent" (4th item, index 3) from the + dropdown.
+	// Pick "dodo" from the + dropdown.
 	agentIdx := -1
 	for i, it := range app.modal.Visible {
-		if it.Label == "Agent" {
+		if it.Label == "dodo" {
 			agentIdx = i
 			break
 		}
 	}
 	if agentIdx < 0 {
-		t.Fatalf("expected Agent choice in New Tab picker, got %+v", app.modal.Visible)
+		t.Fatalf("expected dodo choice in New Tab picker, got %+v", app.modal.Visible)
 	}
-	clickLabel(app.modal.itemRect.Y+agentIdx, "Agent")
+	clickLabel(app.modal.itemRect.Y+agentIdx, "dodo")
 	if app.modal != nil || ws.ActivePane().Kind != core.PaneAgent || ws.FindPaneByKind(core.PaneFiles) != nil || files.Rect.W != 0 {
 		t.Fatal("expected picking Agent in + dropdown to create a new tab with its own panes and mouse hitboxes")
 	}
@@ -515,21 +515,21 @@ func TestPaneHeaderSplitButtons(t *testing.T) {
 		app.HandleEvent(tcell.NewEventMouse(x, y, tcell.ButtonNone, tcell.ModNone))
 		app.Draw()
 	}
-	clickSplit := func(p *core.Pane, glyph, title string) {
+	clickSplit := func(r core.Rect, glyph, title string) {
 		t.Helper()
-		for x := p.Rect.X; x < p.Rect.X+p.Rect.W; x++ {
-			if cell, _, _ := scr.Get(x, p.Rect.Y); cell == glyph {
-				click(x, p.Rect.Y)
+		for x := r.X; x < r.X+r.W; x++ {
+			if cell, _, _ := scr.Get(x, r.Y); cell == glyph {
+				click(x, r.Y)
 				if app.modal == nil || !strings.HasPrefix(app.modal.Title, title) {
 					t.Fatalf("expected %s picker", title)
 				}
 				return
 			}
 		}
-		t.Fatalf("missing %s button on pane %d", title, p.ID)
+		t.Fatalf("missing %s button in %+v", title, r)
 	}
 
-	clickSplit(agent, "◫", "Split Right")
+	clickSplit(app.topBarRect, "◫", "Split Right")
 	click(app.modal.itemRect.X, app.modal.itemRect.Y+1)
 	files := ws.ActivePane()
 	if app.modal != nil || files.Kind != core.PaneFiles || ws.Layout.Axis != core.SplitHorizontal {
@@ -542,7 +542,7 @@ func TestPaneHeaderSplitButtons(t *testing.T) {
 		}
 	}
 	click(agent.Rect.X+4, agent.Rect.Y+3) // focus the Agent pane
-	clickSplit(agent, "⊟", "Split Down")
+	clickSplit(agent.Rect, "⊟", "Split Down")
 	click(app.modal.itemRect.X, app.modal.itemRect.Y)
 	left := ws.Layout.Left
 	if app.modal != nil || left == nil || left.IsLeaf() || left.Axis != core.SplitVertical ||
@@ -907,11 +907,11 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 		}
 	}
 	checkTabAlignment()
-	if len(app.paneHeaders) == 0 || app.paneHeaders[0].rect.X != app.canvasRect.X+1 {
-		t.Fatalf("expected single-pane header title aligned with tab text at x=%d, got paneHeaders=%+v", app.canvasRect.X+1, app.paneHeaders)
+	if len(app.paneHeaders) != 0 {
+		t.Fatalf("unexpected header hitboxes on single-pane tab: %+v", app.paneHeaders)
 	}
 	// Single pane: left border sits at canvasRect.X in plain Border style without highlight or top line.
-	if ch, st, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" || st != app.styles.Border.Background(app.styles.Surface.GetBackground()) {
+	if ch, st, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y); ch != "│" || st != app.styles.Border {
 		t.Fatalf("expected unhighlighted single-pane border │ at x=%d, got (%q, %v)", app.canvasRect.X, ch, st)
 	}
 	if ch, st, _ := scr.Get(app.canvasRect.X, app.canvasRect.Y+app.canvasRect.H-1); ch != "│" || st != app.styles.Border {
@@ -1225,7 +1225,7 @@ func TestExternalAgentHookBadgeAndJumpToPermission(t *testing.T) {
 	})
 	app.Draw()
 	txt := screenText(scr)
-	if !strings.Contains(txt, "claude") || !strings.Contains(txt, "Bash") || !strings.Contains(txt, "1 active") {
+	if !strings.Contains(txt, "Claude") || !strings.Contains(txt, "Bash") || !strings.Contains(txt, "1 active") {
 		t.Fatalf("expected external agent running badge on terminal & top bar:\n%s", txt)
 	}
 
@@ -1760,7 +1760,7 @@ func TestPaneHeaderControlsLayoutAndPressedState(t *testing.T) {
 	t.Logf("ascii header:   %q", asciiBorder)
 }
 
-func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
+func TestSinglePaneTabControlsAndFullscreenRestore(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 120, 32)
 	app.Draw()
 	ws := app.mgr.ActiveWorkspace()
@@ -1789,13 +1789,18 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 		t.Fatalf("glyph %q not found in pane header %q", glyph, readBorder(p))
 	}
 
-	// 1. Even on a single-pane tab, both fullscreen (□) and close (×) buttons are rendered.
-	if b := readBorder(only); !strings.Contains(b, " ◫  ⊟  □  × ") {
-		t.Fatalf("expected fullscreen and close controls on single-pane header, got %q", b)
+	if b := readBorder(only); strings.ContainsAny(b, "◫⊟□×") || strings.Contains(b, "dodo") {
+		t.Fatalf("unexpected pane header: %q", b)
 	}
-
-	// 2. Clicking □ expands the pane to full screen (0,0,120,32) and hides top bar, bottom bar, and sidebar.
-	clickGlyph(only, "□")
+	if top := screenRegionText(scr, 0, 0, 120, 1); !strings.Contains(top, "Idle") || !strings.Contains(top, " ◫  ⊟ ") || strings.ContainsAny(top, "□×") {
+		t.Fatalf("expected status and only split buttons in tab bar: %q", top)
+	}
+	if body := app.paneContentRect(only); body.Y != only.Rect.Y || body.H != only.Rect.H {
+		t.Fatalf("single pane lost a content row: %+v", body)
+	}
+	// Zoom remains available by keyboard. Fullscreen still needs a restore button.
+	app.toggleZoom()
+	app.Draw()
 	if app.topBarRect != (core.Rect{}) || app.bottomBarRect != (core.Rect{}) || app.sidebarRect != (core.Rect{}) {
 		t.Fatalf("expected top/bottom bars and sidebar hidden in fullscreen, got top=%+v bot=%+v side=%+v",
 			app.topBarRect, app.bottomBarRect, app.sidebarRect)
@@ -1823,7 +1828,8 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	}
 
 	// 3b. Pressing Ctrl+B (toggleSidebar) while in fullscreen exits fullscreen and opens sidebar.
-	clickGlyph(only, "□")
+	app.toggleZoom()
+	app.Draw()
 	app.toggleSidebar()
 	app.Draw()
 	if app.topBarRect.H != 1 || app.sidebarRect.W == 0 {
@@ -1841,19 +1847,26 @@ func TestPaneFullscreenButtonAndAlwaysVisibleCloseButton(t *testing.T) {
 	})
 	app.SyncFocusWithActivePane()
 	app.Draw()
-	if b := readBorder(termTabPane); !strings.Contains(b, " × ") {
-		t.Fatalf("expected × close button on sole pane in tab 2, got %q", b)
+	if b := readBorder(termTabPane); strings.Contains(b, " × ") || termTabPane.BodyRect.Y != termTabPane.Rect.Y {
+		t.Fatalf("unexpected header on sole terminal: %q", b)
 	}
-	clickGlyph(termTabPane, "×")
-	if app.modal == nil || app.modal.Title != "Close Pane?" {
-		t.Fatalf("expected Close Pane? confirm modal for busy sole pane, got %+v", app.modal)
+	activeTab := app.tabHits[1].rect
+	x := activeTab.X + activeTab.W
+	if ch, _, _ := scr.Get(x, activeTab.Y); ch != "×" {
+		t.Fatal("missing tab close button")
+	}
+	app.HandleEvent(tcell.NewEventMouse(x, activeTab.Y, tcell.Button1, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(x, activeTab.Y, tcell.ButtonNone, tcell.ModNone))
+	app.Draw()
+	if app.modal == nil || app.modal.Title != "Close Tab?" {
+		t.Fatalf("expected confirmation for busy tab, got %+v", app.modal)
 	}
 	for _, it := range app.modal.Items {
 		if strings.Contains(it.Label, "Hide") {
 			t.Fatalf("sole visible pane confirm modal must not offer invalid Hide option: %+v", app.modal.Items)
 		}
 	}
-	// Confirm close (first item: Close pane) -> closes pane & tab 2 cleanly.
+	// Confirm close (first item: Close tab) -> closes pane & tab 2 cleanly.
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	app.Draw()
 	if _, tabs := app.mgr.WorkspaceTabs(); len(tabs) != 1 {

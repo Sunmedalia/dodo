@@ -884,7 +884,7 @@ func (a *App) openCommandPalette() {
 			a.SyncFocusWithActivePane()
 		}},
 		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.openConfigPane},
-		{Label: "Settings: Hooks…", Detail: "Detect installed harnesses (Claude/Gemini/Codex/Cursor/OpenCode/Pi/AGY) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
+		{Label: "Settings: Hooks…", Detail: "Detect installed harnesses (Claude/Gemini/codex/Cursor/OpenCode/pi/agy) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
 		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
 		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
 		{Label: "Notification & Toast History…", Detail: "Review recent status, warning, and error toasts", Action: a.openToastHistoryModal},
@@ -1449,7 +1449,7 @@ func (a *App) openInfoModal(title string, bodyLines []string) {
 func paneKindLabel(kind core.PaneKind) string {
 	switch kind {
 	case core.PaneAgent:
-		return "Agent"
+		return config.NativeAgentID
 	case core.PaneTerminal:
 		return "Terminal"
 	case core.PaneDiff:
@@ -1521,9 +1521,9 @@ func (a *App) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(laun
 		{"Terminal", core.PaneTerminal},
 		{"Files", core.PaneFiles},
 		{"Diff", core.PaneDiff},
-		{"Agent", core.PaneAgent},
 		{"Settings", core.PaneConfig},
 		{"Inbox", core.PaneInbox},
+		{config.NativeAgentID, core.PaneAgent},
 	}
 	items := make([]ModalItem, 0, len(choices)+len(hooked))
 	for _, ch := range choices {
@@ -1537,7 +1537,7 @@ func (a *App) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(laun
 	}
 	for _, tool := range hooked {
 		t := tool
-		items = append(items, ModalItem{Label: t.label, Badge: "Hook", Action: func() { onLaunch(t) }})
+		items = append(items, ModalItem{Label: t.label, Action: func() { onLaunch(t) }})
 	}
 	return items
 }

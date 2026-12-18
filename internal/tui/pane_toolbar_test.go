@@ -55,7 +55,12 @@ func TestPaneToolbarResponsiveTargets(t *testing.T) {
 
 func TestPaneToolbarSplitAnchorSurvivesBadgeGrowth(t *testing.T) {
 	a, s, _, _ := newTestApp(t, 120, 32)
-	p := a.currentPane()
+	p, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.SyncFocusWithActivePane()
+	a.Draw()
 	r := p.Rect
 	x := r.X + r.W - 4*paneButtonWidth
 	a.HandleEvent(tcell.NewEventMouse(x, r.Y, tcell.Button1, tcell.ModNone))
@@ -144,4 +149,131 @@ func TestPaneFrameThemeVariants(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestSinglePaneTabSplitButtonsStayAnchored(t *testing.T) {
+	for _, w := range []int{28, 40, 80, 120} {
+		a, s, _, _ := newTestApp(t, w, 24)
+		p := a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+		a.SyncFocusWithActivePane()
+		for _, ascii := range []bool{false, true} {
+			a.ascii = ascii
+			buttons := " ◫  ⊟ "
+			if ascii {
+				buttons = " |  = "
+			}
+			x := w - 1 - 2*paneButtonWidth
+			for _, tool := range []string{"Edit", strings.Repeat("测试", 50)} {
+				p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running", Tool: tool})
+				a.Draw()
+				if got := screenRegionText(s, x, 0, 2*paneButtonWidth, 1); strings.TrimSuffix(got, "\n") != buttons {
+					t.Fatalf("width %d: expected %q at %d, got %q", w, buttons, x, got)
+				}
+				if ch, _, _ := s.Get(a.tabStripEndX+1, 0); ch != "+" {
+					t.Fatalf("width %d: lost new tab button: %q", w, screenRegionText(s, 0, 0, w, 1))
+				}
+			}
+			a.HandleEvent(tcell.NewEventMouse(x+4, 0, tcell.Button1, tcell.ModNone))
+			a.HandleEvent(tcell.NewEventMouse(x+4, 0, tcell.ButtonNone, tcell.ModNone))
+			a.Draw()
+			if a.modal == nil || a.modal.Title != "Split Down" || a.modal.Anchor == nil || !a.modal.Anchor.Contains(x+4, 0) {
+				t.Fatalf("width %d: missing anchored split dropdown", w)
+			}
+			if _, st, _ := s.Get(x+4, 0); st != a.styles.AccentPill {
+				t.Fatalf("width %d: pressed split button lost highlight", w)
+			}
+			a.dismissAllModals()
+		}
+	}
+}
+
+func TestSinglePaneTerminalModeKeepsAgentBadge(t *testing.T) {
+	a, s, _, _ := newTestApp(t, 120, 32)
+	p := a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	a.SyncFocusWithActivePane()
+	for _, tc := range []struct {
+		state        string
+		mode         termViewMode
+		scroll       int
+		label, badge string
+	}{
+		{"running", termModeCopy, 0, "COPY", "●1"},
+		{"error", termModeLive, 5, "scroll +5", "✕"},
+		{"running", termModeLive, 0, "Running", ""},
+	} {
+		p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: tc.state})
+		a.termView(p.ID).mode = tc.mode
+		p.ActiveTerminal().Scroll = tc.scroll
+		a.Draw()
+		top := screenRegionText(s, 0, 0, 120, 1)
+		if !strings.Contains(top, tc.label) || !strings.Contains(top, tc.badge) || (tc.badge == "" && strings.Contains(top, "●1")) {
+			t.Errorf("want %q and agent badge %q: %q", tc.label, tc.badge, top)
+		}
+	}
+}
+
+func TestHookedTerminalHeaderUsesAgentLabel(t *testing.T) {
+	a, s, _, _ := newTestApp(t, 160, 32)
+	p, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "antigravity", State: "idle"})
+	a.Draw()
+	if header := screenRegionText(s, p.Rect.X, p.Rect.Y, p.Rect.W, 1); !strings.Contains(header, "agy") {
+		t.Fatalf("unexpected agent label: %q", header)
+	}
+}
+
+func TestCompactTabMenuWithSplitButtons(t *testing.T) {
+	a, s, _, _ := newTestApp(t, 28, 24)
+	a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	a.SyncFocusWithActivePane()
+	for _, ascii := range []bool{false, true} {
+		a.ascii = ascii
+		a.Draw()
+		x := a.tabStripEndX - 2
+		ch, _, _ := s.Get(x, 0)
+		if ch != a.caretDown() {
+			t.Fatalf("missing compact tab picker: %q", screenRegionText(s, 0, 0, 28, 1))
+		}
+		a.HandleEvent(tcell.NewEventMouse(x, 0, tcell.Button1, tcell.ModNone))
+		a.HandleEvent(tcell.NewEventMouse(x, 0, tcell.ButtonNone, tcell.ModNone))
+		if a.modal == nil || len(a.modal.Items) != 2 {
+			t.Fatal("compact picker should list both tabs")
+		}
+		a.dismissAllModals()
+	}
+}
+
+func TestSinglePaneCustomTitleInTabStrip(t *testing.T) {
+	a, s, _, _ := newTestApp(t, 80, 24)
+	a.sidebarOpen = false
+	p := a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	a.SyncFocusWithActivePane()
+	check := func(want string) {
+		t.Helper()
+		a.Draw()
+		top := screenRegionText(s, 0, 0, 80, 1)
+		if !strings.Contains(top, "2 "+want+" ") {
+			t.Fatalf("expected tab label %q in %q", want, top)
+		}
+	}
+	a.mgr.RenamePane(p.ID, "prod-db")
+	check("prod-db")
+	a.mgr.RenameWorkspaceTab("deploy")
+	check("deploy")
+	a.mgr.RenameWorkspaceTab("")
+	check("prod-db")
+	other, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("Term")
+	if err := a.mgr.HidePane(other.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("prod-db")
+	a.mgr.RenamePane(p.ID, "")
+	check("Term")
 }

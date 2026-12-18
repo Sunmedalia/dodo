@@ -47,8 +47,7 @@ func TestGroupedIndependentMultiClientViewsAndSameTabNegotiation(t *testing.T) {
 
 	ws1 := mgr.Workspaces()[0]
 	ws2, _ := mgr.CreateSharedWorkspace("backend-service", core.PaneTerminal)
-	ws2.ActivePane().ActiveTerminal().Title = "backend-term"
-	ws2.ActivePane().ActiveTerminal().CustomTitle = true
+	ws2.ActivePane().SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running", Tool: "backend-task"})
 
 	// Reset manager active workspace to ws1 before attaching clients.
 	mgr.SwitchWorkspaceByID(ws1.ID)
@@ -83,14 +82,14 @@ func TestGroupedIndependentMultiClientViewsAndSameTabNegotiation(t *testing.T) {
 
 	app.drawIndependentClients()
 
-	// Client A renders ws1 (Agent pane), Client B renders ws2 ("backend-term" terminal pane)!
+	// Client A renders ws1 (Agent pane), Client B renders ws2 ("backend-task" terminal pane)!
 	textA := screenText(scrA)
 	textB := screenText(scrB)
-	if strings.Contains(textA, "backend-term") {
-		t.Fatalf("Client A (viewing ws1) should not render ws2's backend-term pane")
+	if strings.Contains(textA, "backend-task") {
+		t.Fatalf("Client A (viewing ws1) should not render ws2's backend-task pane")
 	}
-	if !strings.Contains(textB, "backend-term") {
-		t.Fatalf("Client B (viewing ws2) must render backend-term pane; got:\n%s", textB)
+	if !strings.Contains(textB, "backend-task") {
+		t.Fatalf("Client B (viewing ws2) must render backend-task pane; got:\n%s", textB)
 	}
 	// Larger Client A must have NO smallest-client margin border while on a disjoint workspace!
 	if strings.Contains(textA, "(smallest)") {

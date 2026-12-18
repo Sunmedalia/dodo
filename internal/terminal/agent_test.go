@@ -35,7 +35,7 @@ func TestDetectAgentProcessesAndFalsePositives(t *testing.T) {
 			fgPGID:    200,
 			procs:     []ProcessInfo{{PID: 200, PGID: 200, ExecPath: "/opt/homebrew/bin/claude", Args: []string{"claude"}}},
 			wantAgent: "claude",
-			wantName:  "Claude Code",
+			wantName:  "Claude",
 			wantFG:    "claude",
 		},
 		{
@@ -49,7 +49,7 @@ func TestDetectAgentProcessesAndFalsePositives(t *testing.T) {
 				Args:     []string{"node", "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js"},
 			}},
 			wantAgent: "claude",
-			wantName:  "Claude Code",
+			wantName:  "Claude",
 			wantFG:    "claude",
 		},
 		{
@@ -62,7 +62,7 @@ func TestDetectAgentProcessesAndFalsePositives(t *testing.T) {
 				Args: []string{"npx", "-y", "@openai/codex@latest"},
 			}},
 			wantAgent: "codex",
-			wantName:  "Codex",
+			wantName:  "codex",
 			wantFG:    "codex",
 		},
 		{
@@ -88,7 +88,7 @@ func TestDetectAgentProcessesAndFalsePositives(t *testing.T) {
 				Args: []string{"bun", "/Users/dev/.bun/install/global/node_modules/@google/gemini-cli/dist/index.js"},
 			}},
 			wantAgent: "gemini",
-			wantName:  "Gemini CLI",
+			wantName:  "Gemini",
 			wantFG:    "gemini",
 		},
 		{
@@ -166,7 +166,7 @@ func TestDetectAgentProcessesAndFalsePositives(t *testing.T) {
 				Args: []string{"agy"},
 			}},
 			wantAgent: "agy",
-			wantName:  "Antigravity",
+			wantName:  "agy",
 			wantFG:    "agy",
 		},
 		{
@@ -179,7 +179,7 @@ func TestDetectAgentProcessesAndFalsePositives(t *testing.T) {
 				Args: []string{"pi"},
 			}},
 			wantAgent: "pi",
-			wantName:  "Pi Agent",
+			wantName:  "pi",
 			wantFG:    "pi",
 		},
 		{
@@ -193,7 +193,7 @@ func TestDetectAgentProcessesAndFalsePositives(t *testing.T) {
 			}},
 			title:     "✳ Claude Code · Dodo",
 			wantAgent: "claude",
-			wantName:  "Claude Code",
+			wantName:  "Claude",
 			wantFG:    "node",
 		},
 		{
@@ -402,7 +402,7 @@ while True:
 	}
 
 	insp := s.Inspect("/bin/sh")
-	if insp.Agent != "claude" || insp.AgentName != "Claude Code" {
+	if insp.Agent != "claude" || insp.AgentName != "Claude" {
 		t.Fatalf("expected live PTY agent detection for claude, got %+v", insp)
 	}
 	if !insp.BracketedPaste {
@@ -467,7 +467,7 @@ func TestPTYProcessDetectionWithoutOSCTitle(t *testing.T) {
 		}
 	}
 	insp := s.Inspect("/bin/sh")
-	if insp.Agent != "codex" || insp.AgentName != "Codex" {
+	if insp.Agent != "codex" || insp.AgentName != "codex" {
 		t.Fatalf("expected pure process detection for codex without OSC title, got %+v", insp)
 	}
 }
@@ -491,7 +491,7 @@ func TestPiForegroundIdentity(t *testing.T) {
 		{"Antigravity", []ProcessInfo{{PID: 3, Args: []string{"agy"}}, {PID: 2, Args: []string{"pi"}}}},
 	} {
 		_, id, name := DetectAgent(1, 2, tc.procs, tc.title, "zsh")
-		if id != "pi" || name != "Pi Agent" {
+		if id != "pi" || name != "pi" {
 			t.Errorf("title %q: got %q (%s)", tc.title, id, name)
 		}
 	}

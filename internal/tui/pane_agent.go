@@ -286,7 +286,7 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		}
 	case snap.State == "error":
 		badge, badgeSt = a.statusChip("error", "Error")
-	case snap.State == "idle":
+	case snap.State == "idle" || (snap.State == "ready" && a.singlePaneTab()):
 		badge, badgeSt = a.statusChip("idle", "Idle")
 	}
 

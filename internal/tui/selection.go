@@ -72,18 +72,15 @@ func (a *App) paneContentRect(p *core.Pane) core.Rect {
 	if pr.W <= 2 || pr.H <= 2 {
 		return core.Rect{}
 	}
-	if p.Kind == core.PaneTerminal {
-		if a.viewOverride && a.paneContentRects != nil {
-			if r := a.paneContentRects[p.ID]; r.W > 0 && r.H > 0 {
-				return r
-			}
-		} else {
-			if p.BodyRect.W > 0 && p.BodyRect.H > 0 {
-				return p.BodyRect
-			}
-			if tv := a.termViews[p.ID]; tv != nil && tv.contentRect.W > 0 && tv.contentRect.H > 0 {
-				return tv.contentRect
-			}
+	if r := a.paneContentRects[p.ID]; r.W > 0 && r.H > 0 {
+		return r
+	}
+	if p.Kind == core.PaneTerminal && !a.viewOverride {
+		if p.BodyRect.W > 0 && p.BodyRect.H > 0 {
+			return p.BodyRect
+		}
+		if tv := a.termViews[p.ID]; tv != nil && tv.contentRect.W > 0 && tv.contentRect.H > 0 {
+			return tv.contentRect
 		}
 	}
 	return tiledBody(pr)

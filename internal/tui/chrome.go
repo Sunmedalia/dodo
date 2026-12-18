@@ -56,6 +56,19 @@ func (a *App) frameWorkspaceStatuses() []core.WorkspaceStatus {
 	return statuses
 }
 
+type paneBarStatus struct {
+	title          string
+	text           string
+	style          tcell.Style
+	keepAgentBadge bool
+}
+
+// Count layout leaves, not rendered rectangles: a narrow viewport may
+// temporarily show just the active pane of a multi-pane tab.
+func (a *App) singlePaneTab() bool {
+	return a.topBarRect.H > 0 && len(a.curView.LeafIDs) == 1 && !a.inPopupRender
+}
+
 // drawTopBar renders the single-row top tab bar: sidebar toggle on the left,
 // workspace tabs and compact "+" button as the primary content, and global
 // status pills anchored on the right.
@@ -89,7 +102,33 @@ func (a *App) drawTopBar() {
 		x = a.canvasRect.X
 	}
 
+	workspaceID, tabs := a.currentWorkspaceTabs()
 	rx := r.X + r.W - 1
+	if a.singlePaneTab() {
+		rx -= 2 * paneButtonWidth
+		id := a.curView.LeafIDs[0]
+		a.drawSplitButtons(rx, r.Y, id, a.styles.Chrome.Foreground(a.palette.FG))
+		if len(tabs) > 1 {
+			// Reuse pane-header drag and double-click behavior without
+			// taking over the tab label's reorder gesture.
+			grip := "⠿"
+			if a.ascii {
+				grip = ":"
+			}
+			if rx-x >= 15 { // leave 12 cells for the compact tab strip
+				grip = " " + grip + " "
+			}
+			w := displayWidth(grip)
+			rx -= w
+			a.drawPill(rx, r.Y, grip, a.styles.Chrome.Foreground(a.palette.FG))
+			a.paneHeaders = append(a.paneHeaders, paneHeaderHit{
+				rect: core.Rect{X: rx, Y: r.Y, W: w, H: 1},
+				wsID: a.curView.WSID, tabID: a.curView.TabID,
+				paneID: id, label: a.tabPaneStatus.title,
+			})
+		}
+		rx--
+	}
 	statusMinX := x + min(24, max(12, (r.W-x)/2))
 
 	// Status pills are anchored on the right and yield to the tab strip first.
@@ -111,6 +150,15 @@ func (a *App) drawTopBar() {
 			mark = "!"
 		}
 		pill(fmt.Sprintf(" %s %d perm ", mark, stats.PendingPermissions), a.styles.WarningPill, a.jumpToPermission)
+	}
+	showPaneStatus := a.tabPaneStatus.text != "" && rx-statusMinX >= 5
+	if showPaneStatus {
+		status := a.tabPaneStatus
+		st := status.style
+		if !st.HasReverse() && st.GetBackground() == a.palette.BG {
+			st = st.Background(a.styles.Chrome.GetBackground())
+		}
+		pill(" "+a.fit(status.text, min(36, rx-statusMinX-2))+" ", st, nil)
 	}
 	if doneLabel, donePaneID, isUnread := a.topBarDoneNotice(); doneLabel != "" {
 		targetID := donePaneID
@@ -139,7 +187,7 @@ func (a *App) drawTopBar() {
 	}
 
 	if tabsW := rx - x + 1; tabsW > 0 {
-		a.drawWorkspaceTabs(core.Rect{X: x, Y: r.Y, W: tabsW, H: 1})
+		a.drawWorkspaceTabs(core.Rect{X: x, Y: r.Y, W: tabsW, H: 1}, workspaceID, tabs, showPaneStatus)
 	}
 }
 
@@ -255,12 +303,8 @@ func (a *App) switchWorkspaceTab(workspaceID, tabID int) {
 const tabLabelMax = 16
 
 // drawWorkspaceTabs renders the workspace tab strip and compact "+" button inside r.
-func (a *App) drawWorkspaceTabs(r core.Rect) {
-	if r.W <= 0 || r.H <= 0 {
-		return
-	}
-	workspaceID, tabs := a.currentWorkspaceTabs()
-	if len(tabs) == 0 {
+func (a *App) drawWorkspaceTabs(r core.Rect, workspaceID int, tabs []core.WorkspaceTabStatus, showPaneStatus bool) {
+	if r.W <= 0 || r.H <= 0 || len(tabs) == 0 {
 		return
 	}
 	newLabel := " + "
@@ -286,7 +330,12 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	active := 0
 	for i, tab := range tabs {
 		labelMax[i] = tabLabelMax
-		bStr, _ := a.tabBadge(tab, a.styles.Chrome)
+		// Keep aggregate indicators for hidden panes, but don't repeat
+		// the sole pane's live status beside its tab label.
+		var bStr string
+		if !tab.Active || !showPaneStatus || a.tabPaneStatus.keepAgentBadge || tab.Hidden > 0 {
+			bStr, _ = a.tabBadge(tab, a.styles.Chrome)
+		}
 		badges[i] = bStr
 		bw := 0
 		if bStr != "" {
@@ -327,7 +376,21 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 		if badges[active] != "" {
 			badgeW = displayWidth(badges[active]) + 1
 		}
-		room := end - x - overflowW - 2 - closeW - badgeW - 1
+		// Protect the active tab and "+" even when the overflow menu can't fit.
+		available := end - x - 2 - closeW - 1
+		if overflowW > 0 && available-badgeW-overflowW < 2 {
+			moreLabel = a.caretDown()
+			moreW = displayWidth(moreLabel)
+			overflowW = moreW + 1
+		}
+		if available-badgeW < 2 {
+			badges[active] = ""
+			badgeW = 0
+		}
+		if available-badgeW-overflowW < 2 {
+			overflowW = 0
+		}
+		room := available - overflowW - badgeW
 		labelMax[active] = max(2, room)
 		widths[active] = displayWidth(a.fit(tabs[active].Label(), labelMax[active])) + 2 + closeW + badgeW + 1
 	}
@@ -344,9 +407,9 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	}
 
 	for i := lo; i <= hi; i++ {
-		x += a.drawWorkspaceTab(x, r.Y, workspaceID, tabs[i], labelMax[i], closable) + 1
+		x += a.drawWorkspaceTab(x, r.Y, workspaceID, tabs[i], labelMax[i], closable, badges[i]) + 1
 	}
-	if (lo > 0 || hi < len(tabs)-1) && x+moreW <= r.X+r.W {
+	if (lo > 0 || hi < len(tabs)-1) && x+moreW+1 <= end {
 		w := a.drawPill(x, r.Y, moreLabel, a.styles.Raised)
 		moreRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
 		a.registerClick(moreRect, func() { a.openWorkspaceTabsDropdown(moreRect) })
@@ -360,7 +423,7 @@ func (a *App) drawWorkspaceTabs(r core.Rect) {
 	}
 }
 
-func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatus, labelMax int, closable bool) int {
+func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatus, labelMax int, closable bool, badge string) int {
 	st := a.styles.Chrome.Foreground(a.palette.Muted)
 	if tab.Active {
 		st = a.styles.ActiveTab
@@ -368,7 +431,6 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 	if a.dragTab != nil && a.dragTab.dragging && a.dragVisibleForDraw(a.dragTab.clientID) && a.dragTab.wsID == workspaceID && a.dragTab.tabID == tab.ID {
 		st = a.styles.AccentPill.Bold(true)
 	}
-	bText, bSt := a.tabBadge(tab, st)
 	label := " " + a.fit(tab.Label(), labelMax) + " "
 	w := a.drawPill(x, y, label, st)
 	// The divider runs through the center of its cell. Paint only the
@@ -386,8 +448,9 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 		}
 		a.put(x, y, 1, glyph, edge)
 	}
-	if bText != "" {
-		w += a.drawPill(x+w, y, bText+" ", bSt)
+	if badge != "" {
+		_, bSt := a.tabBadge(tab, st)
+		w += a.drawPill(x+w, y, badge+" ", bSt)
 	}
 	tabRect := core.Rect{X: x, Y: y, W: w, H: 1}
 	tabID := tab.ID

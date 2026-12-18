@@ -27,6 +27,8 @@ func TestDetectExternalHarnessesAndInstallUninstallCursorAndClaude(t *testing.T)
 		"cursor-agent": "/usr/local/bin/cursor-agent",
 		"opencode":     "/usr/local/bin/opencode",
 		"goose":        "/usr/local/bin/goose",
+		"kimi":         "/usr/local/bin/kimi",
+		"copilot":      "/usr/local/bin/copilot",
 	}
 	lookPath := func(name string) (string, error) {
 		if p, ok := fakeBins[name]; ok {
@@ -45,6 +47,14 @@ func TestDetectExternalHarnessesAndInstallUninstallCursorAndClaude(t *testing.T)
 	byID := map[string]ExternalHarnessStatus{}
 	for _, st := range list {
 		byID[st.ID] = st
+	}
+	for id, want := range map[string]string{
+		"claude": "Claude", "gemini": "Gemini", "codex": "codex", "agy": "agy",
+		"pi": "pi", "kimi": "Kimi", "copilot": "copilot",
+	} {
+		if got := byID[id].Name; got != want {
+			t.Errorf("display name for %s = %q, want %q", id, got, want)
+		}
 	}
 	if !byID["claude"].Detected || byID["claude"].BinaryPath != "/usr/local/bin/claude" || byID["claude"].Hooked {
 		t.Fatalf("unexpected claude detection: %+v", byID["claude"])

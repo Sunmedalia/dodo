@@ -449,8 +449,8 @@ func TestUnnamedSiblingPaneIsolationAndSenderPanePreserved(t *testing.T) {
 	ws2, _ := m.CreateSharedWorkspace("second", PaneAgent)
 	paneA := m.FocusKind(PaneTerminal)
 	paneB := m.NewWorkspaceTabWithKind(PaneTerminal)
-	paneA.SetDetectedAgent(&DetectedTerminalAgent{Agent: "pi", AgentName: "Pi Agent", CommandActive: true})
-	paneB.SetDetectedAgent(&DetectedTerminalAgent{Agent: "pi", AgentName: "Pi Agent", CommandActive: true})
+	paneA.SetDetectedAgent(&DetectedTerminalAgent{Agent: "pi", AgentName: "pi", CommandActive: true})
+	paneB.SetDetectedAgent(&DetectedTerminalAgent{Agent: "pi", AgentName: "pi", CommandActive: true})
 
 	refA := m.PaneRefByID(paneA.ID)
 	refB := m.PaneRefByID(paneB.ID)

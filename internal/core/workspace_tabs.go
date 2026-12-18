@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"dodo/internal/daemon"
+	"dodo/internal/terminal"
 )
 
 // PaneStatus summarizes one pane inside a workspace tab for sidebar and tab UI.
@@ -56,7 +57,18 @@ type WorkspaceTabStatus struct {
 
 // Label is the short display label, e.g. "1 Claude".
 func (s WorkspaceTabStatus) Label() string {
-	return fmt.Sprintf("%d %s", s.Index, s.Title)
+	// A single visible pane has no separate header. Keep its custom name
+	// visible without changing the tab title used for mux lookups.
+	title := s.Title
+	if !s.CustomTitle && len(s.Panes)-s.Hidden == 1 {
+		for _, p := range s.Panes {
+			if !p.Hidden && p.CustomTitle {
+				title = p.Title
+				break
+			}
+		}
+	}
+	return fmt.Sprintf("%d %s", s.Index, title)
 }
 
 func displayAgentLabel(agentID, agentName string) string {
@@ -64,30 +76,10 @@ func displayAgentLabel(agentID, agentName string) string {
 		return s
 	}
 	switch strings.ToLower(strings.TrimSpace(agentID)) {
-	case "claude", "claude-code":
-		return "Claude Code"
-	case "codex", "openai-codex":
-		return "Codex"
-	case "agy", "antigravity":
-		return "Antigravity"
-	case "opencode":
-		return "OpenCode"
-	case "pi", "pi-coding-agent":
-		return "Pi Agent"
-	case "omp", "oh-my-pi":
-		return "OMP"
-	case "grok", "grok-cli":
-		return "Grok"
-	case "gemini", "gemini-cli":
-		return "Gemini CLI"
 	case "cursor", "cursor-agent":
 		return "Cursor"
-	case "aider":
-		return "Aider"
-	case "goose":
-		return "Goose"
 	default:
-		return strings.TrimSpace(agentID)
+		return terminal.AgentDisplayName(agentID)
 	}
 }
 

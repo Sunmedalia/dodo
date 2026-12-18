@@ -169,6 +169,19 @@ func (a *App) fill(r core.Rect, st tcell.Style) {
 	if a.screen == nil || r.W <= 0 || r.H <= 0 {
 		return
 	}
+	// A popup or pill can cover just half of a wide glyph. Erase the
+	// exposed half in its original style before replacing the covered cells.
+	right := r.X + r.W
+	for y := r.Y; y < r.Y+r.H; y++ {
+		if r.X > 0 {
+			if _, old, width := a.screen.Get(r.X-1, y); width == 2 {
+				a.screen.Put(r.X-1, y, " ", old)
+			}
+		}
+		if _, old, width := a.screen.Get(right-1, y); width == 2 {
+			a.screen.Put(right, y, " ", old)
+		}
+	}
 	a.screen.FillArea(r.X, r.Y, r.W, r.H, ' ', st)
 }
 
@@ -303,19 +316,17 @@ func (a *App) resizeBorder() tcell.Style {
 	return st
 }
 
-func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, controlsW int, attn PaneAttention, dragHighlight, tiled bool) (core.Rect, core.Rect) {
-	if r.W < 4 || r.H < 3 {
-		return r, core.Rect{}
+func (a *App) drawLeftDivider(r core.Rect, st tcell.Style) {
+	vertical := '│'
+	if a.ascii {
+		vertical = '|'
 	}
-	g := a.glyphs()
-	frame := a.paneFrameStyle(focused, tiled)
-	multiPane := a.tiledPaneCount > 1
-	highlightTiledBorder := focused && multiPane
-	if tiled && !highlightTiledBorder {
-		frame.border = a.styles.Border
+	if a.screen != nil {
+		a.screen.FillArea(r.X, r.Y, 1, r.H, vertical, st)
 	}
-	bSt := frame.border
+}
 
+func (a *App) paneAttentionBadge(badge string, badgeSt tcell.Style, focused bool, attn PaneAttention) (string, tcell.Style) {
 	// Attention is persistent and never flashes.
 	switch attn {
 	case AttentionPermission:
@@ -338,6 +349,23 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 			badgeSt = a.styles.Success.Bold(true)
 		}
 	}
+	return badge, badgeSt
+}
+
+func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tcell.Style, focused bool, controlsW int, attn PaneAttention, dragHighlight, tiled bool) (core.Rect, core.Rect) {
+	if r.W < 4 || r.H < 3 {
+		return r, core.Rect{}
+	}
+	g := a.glyphs()
+	frame := a.paneFrameStyle(focused, tiled)
+	multiPane := a.tiledPaneCount > 1
+	highlightTiledBorder := focused && multiPane
+	if tiled && !highlightTiledBorder {
+		frame.border = a.styles.Border
+	}
+	bSt := frame.border
+
+	badge, badgeSt = a.paneAttentionBadge(badge, badgeSt, focused, attn)
 
 	stacked := tiled && r.Y > a.canvasRect.Y && !a.inPopupRender
 	hasTop := false
@@ -352,13 +380,7 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 		if hasLeft {
 			leftSt := frame.border
 			a.put(r.X, r.Y, 1, g.v, leftSt.Background(frame.header.GetBackground()))
-			vertical := '│'
-			if a.ascii {
-				vertical = '|'
-			}
-			if a.screen != nil {
-				a.screen.FillArea(r.X, r.Y+1, 1, r.H-1, vertical, leftSt)
-			}
+			a.drawLeftDivider(core.Rect{X: r.X, Y: r.Y + 1, W: 1, H: r.H - 1}, leftSt)
 		}
 		if hasTop {
 			// The lower header doubles as the resize handle. Draw behind its
@@ -636,12 +658,24 @@ func (a *App) splitDropdownAnchoredIn(r core.Rect) bool {
 }
 
 func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int, attn PaneAttention) core.Rect {
-	splitMenuHere := a.splitDropdownAnchoredIn(r)
 	if paneID > 0 && a.mgr != nil {
 		if custom := a.mgr.PaneCustomTitle(paneID); custom != "" {
 			title = custom
 		}
 	}
+	if a.singlePaneTab() && r == a.canvasRect {
+		badge, badgeSt = a.paneAttentionBadge(badge, badgeSt, focused, attn)
+		a.tabPaneStatus = paneBarStatus{title: a.cleanASCII(title), text: a.cleanASCII(badge), style: badgeSt}
+		if a.sidebarRect.W > 0 {
+			a.drawLeftDivider(r, a.styles.Border)
+		}
+		body := core.Rect{X: r.X + 1, Y: r.Y, W: r.W - 2, H: r.H}
+		if a.paneContentRects != nil {
+			a.paneContentRects[paneID] = body
+		}
+		return body
+	}
+	splitMenuHere := a.splitDropdownAnchoredIn(r)
 	dragSource := a.dragPane != nil && a.dragPane.dragging && a.dragVisibleForDraw(a.dragPane.clientID) && a.dragPane.paneID == paneID
 	dropBadge, dragTarget := a.paneHeaderDropBadge(paneID)
 	if a.hasVisibleFloatingPopup() {

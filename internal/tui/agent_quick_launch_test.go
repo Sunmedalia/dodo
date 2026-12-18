@@ -21,8 +21,8 @@ func TestHookedAgentPickers(t *testing.T) {
 			t.Fatalf("root %q", o.ProjectDir)
 		}
 		return []config.ExternalHarnessStatus{
-			{ID: "pi", Name: "Pi", Hooked: true, BinaryPath: path},
-			{ID: "codex", Name: "Codex", Hooked: o.Project, BinaryPath: path},
+			{ID: "pi", Name: "pi", Hooked: true, BinaryPath: path},
+			{ID: "codex", Name: "codex", Hooked: o.Project, BinaryPath: path},
 			{ID: "other", Name: "Other", BinaryPath: path},
 			{ID: "missing", Name: "Missing", Hooked: true},
 		}
@@ -32,8 +32,13 @@ func TestHookedAgentPickers(t *testing.T) {
 		_, before := a.mgr.WorkspaceTabs()
 		open()
 		items := a.modal.Items
-		if len(items) != 8 || items[6].Label != "Pi" || items[7].Label != "Codex" {
+		if len(items) != 8 || items[5].Label != "dodo" || items[6].Label != "pi" || items[7].Label != "codex" {
 			t.Fatalf("picker %d: %+v", i, items)
+		}
+		for _, item := range items[5:] {
+			if item.Badge != "" {
+				t.Fatalf("picker %d: unexpected badge for %s: %q", i, item.Label, item.Badge)
+			}
 		}
 		a.modal = nil
 		items[6].Action()
@@ -42,7 +47,7 @@ func TestHookedAgentPickers(t *testing.T) {
 			t.Fatalf("tab %d -> %d for picker %d", len(before), len(after), i)
 		}
 		p := a.mgr.ActiveWorkspace().ActivePane()
-		if p.Kind != core.PaneTerminal || p.ActiveTerminal().Title != "Pi" {
+		if p.Kind != core.PaneTerminal || p.ActiveTerminal().Title != "pi" {
 			t.Fatalf("wrong launch %v", p.Kind)
 		}
 	}
@@ -54,7 +59,7 @@ func TestCodexDetectedRunningHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "codex", AgentName: "Codex", CommandActive: true, Running: true})
+	p.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "codex", AgentName: "codex", CommandActive: true, Running: true})
 	check := func(want string) {
 		t.Helper()
 		a.Draw()
