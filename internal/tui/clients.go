@@ -991,6 +991,7 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 		if c.switchRoot != "" && reason == daemon.DetachBackground {
 			notice = daemon.DetachPayload{Reason: daemon.DetachProject, ProjectRoot: c.switchRoot}
 			if c.view != nil {
+				notice.ProjectView = c.view.projectView()
 				notice.ViewWorkspace = c.view.wsID
 				notice.ViewTab = c.view.tabByWS[c.view.wsID]
 			}

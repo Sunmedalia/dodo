@@ -93,7 +93,11 @@ func readProjects(cfg string) ([]string, error) {
 }
 
 func UpdateRecentProject(cfg, root string, remove bool) error {
-	root = CanonicalPath(root)
+	// A saved directory may now be a symlink to another recent project.
+	// Remove only the stored key, even if the operation is repeated.
+	if !remove {
+		root = CanonicalPath(root)
+	}
 	if root == "" || cfg == "" {
 		return fmt.Errorf("missing project or config path")
 	}

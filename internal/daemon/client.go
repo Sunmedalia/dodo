@@ -20,6 +20,7 @@ import (
 // AttachOptions configures optional per-attach overrides forwarded to the daemon.
 type AttachOptions struct {
 	ProjectSwitch bool
+	ProjectView   *ProjectView
 	ViewWorkspace int
 	ViewTab       int
 	WorkspaceMode string // optional: "ide" or "ade"
@@ -45,6 +46,7 @@ func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty,
 	}
 	hello := HelloRequest{
 		ProjectSwitch:   opts.ProjectSwitch,
+		ProjectView:     opts.ProjectView,
 		ViewWorkspace:   opts.ViewWorkspace,
 		ViewTab:         opts.ViewTab,
 		ProtocolVersion: ProtocolVersion,

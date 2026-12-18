@@ -51,4 +51,12 @@ func TestProjectSocketNestedDirectory(t *testing.T) {
 	if sock, reused, err := projectSocket(cfg, child, false, "", true); err != nil || sock != nested || !reused {
 		t.Fatalf("explicit selection: %q %t %v", sock, reused, err)
 	}
+
+	alias := filepath.Join(root, "old-project")
+	if err := os.Symlink(child, alias); err != nil {
+		t.Skip(err)
+	}
+	if sock, reused, err := projectSocket(cfg, alias, false, "", true); err != nil || sock != nested || !reused {
+		t.Fatalf("alias selection: %q %t %v", sock, reused, err)
+	}
 }

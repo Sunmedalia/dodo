@@ -24,7 +24,7 @@ func TestRecentProjects(t *testing.T) {
 	if err != nil || !slices.Equal(roots, []string{root, other}) {
 		t.Fatalf("recent %v %v", roots, err)
 	}
-	if err := UpdateRecentProject(cfg, alias, true); err != nil {
+	if err := UpdateRecentProject(cfg, root, true); err != nil {
 		t.Fatal(err)
 	}
 	roots, err = readProjects(cfg)
@@ -86,5 +86,35 @@ func TestProjectsLiveAndUnavailable(t *testing.T) {
 	rows, err = Projects(cfg)
 	if err != nil || len(rows) != 1 || !rows[0].Running() || rows[0].Recent {
 		t.Fatalf("removed live: %+v %v", rows, err)
+	}
+}
+
+func TestRecentProjectRemovalAfterSymlinkRetarget(t *testing.T) {
+	dir := CanonicalPath(t.TempDir())
+	cfg := filepath.Join(dir, "config.json")
+	old, target := filepath.Join(dir, "old"), filepath.Join(dir, "target")
+	for _, path := range []string{old, target} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := UpdateRecentProject(cfg, path, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, old); err != nil {
+		t.Skip(err)
+	}
+	if err := UpdateRecentProject(cfg, old, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateRecentProject(cfg, old, true); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := readProjects(cfg)
+	if err != nil || !slices.Equal(roots, []string{target}) {
+		t.Fatalf("removing former path changed target: %v %v", roots, err)
 	}
 }

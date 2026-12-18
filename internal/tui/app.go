@@ -2206,14 +2206,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			a.refreshProjects(true)
 		}
 		if a.isIndependentMultiClient() {
-			cv := a.ensureClientView(c)
-			if conn.ViewWorkspace > 0 && conn.ViewTab > 0 {
-				vs := a.mgr.ViewSnapshotFor(conn.ViewWorkspace, conn.ViewTab)
-				if vs.WSID == conn.ViewWorkspace && vs.TabID == conn.ViewTab {
-					cv.wsID = conn.ViewWorkspace
-					cv.tabByWS[cv.wsID] = conn.ViewTab
-				}
-			}
+			a.restoreProjectView(c, conn)
 			a.syncVisibleViewsToManager()
 		}
 		a.syncEffectiveASCII()

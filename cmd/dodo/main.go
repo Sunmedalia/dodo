@@ -426,6 +426,11 @@ func projectSocket(cfgPath, targetDir string, noSession bool, resumeID string, e
 	var existing bool
 	err = daemon.WithRegistryLock(runtimeDir, func() error {
 		if exact {
+			// Re-resolve under the registry lock, including paths from old history.
+			targetDir = daemon.CanonicalPath(targetDir)
+			if st, err := os.Stat(targetDir); err != nil || !st.IsDir() {
+				return fmt.Errorf("invalid project directory %q", targetDir)
+			}
 			projects, err := daemon.Projects(cfgPath)
 			if err != nil && projects == nil {
 				return err
@@ -501,6 +506,7 @@ func attachProjects(cfg, sock, root, file string, tty tcell.Tty) (daemon.DetachP
 		notice, err := daemon.AttachWithOptions(sock, root, file, tty, daemon.AttachOptions{
 			WorkspaceMode: "ade",
 			ProjectSwitch: true,
+			ProjectView:   view.ProjectView,
 			ViewWorkspace: view.ViewWorkspace,
 			ViewTab:       view.ViewTab,
 		})

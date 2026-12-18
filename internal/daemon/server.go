@@ -20,6 +20,7 @@ import (
 // into the UI event loop.
 type AttachConnection struct {
 	ProjectSwitch bool
+	ProjectView   *ProjectView
 	ViewWorkspace int
 	ViewTab       int
 	Screen        tcell.Screen
@@ -703,6 +704,7 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 	}
 	ac := AttachConnection{
 		ProjectSwitch: hello.ProjectSwitch,
+		ProjectView:   hello.ProjectView,
 		ViewWorkspace: hello.ViewWorkspace,
 		ViewTab:       hello.ViewTab,
 		Screen:        screen,

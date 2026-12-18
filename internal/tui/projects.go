@@ -11,11 +11,13 @@ import (
 
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	gitservice "dodo/internal/git"
 	"dodo/internal/workspace"
 	"github.com/gdamore/tcell/v3"
 )
 
 type projectPanel struct {
+	qualifiers                          map[string]string
 	names                               map[string]string
 	rows                                []daemon.Project
 	collapsed, loading, again, remember bool
@@ -28,6 +30,49 @@ func (p *projectPanel) name(root string) string {
 		return name
 	}
 	return filepath.Base(root)
+}
+
+// Only duplicate names need a second line. Refresh HEAD outside the draw
+// loop so branch changes show up without restarting a project.
+func projectQualifiers(rows []daemon.Project, names map[string]string) map[string]string {
+	counts := map[string]int{}
+	for _, row := range rows {
+		counts[names[row.Root]]++
+	}
+	result := map[string]string{}
+	type key struct{ name, branch string }
+	branches := map[key]int{}
+	for _, row := range rows {
+		name := names[row.Root]
+		if counts[name] < 2 {
+			continue
+		}
+		branch, _ := gitservice.ReadHeadBranch(row.Root)
+		result[row.Root] = branch
+		branches[key{name, branch}]++
+	}
+	for root, branch := range result {
+		if branch == "" || branches[key{names[root], branch}] > 1 {
+			// Detached worktrees can share a commit. Use the shortest unique
+			// trailing directory path instead of showing identical labels.
+			suffix := filepath.Base(root)
+			for parent := filepath.Dir(root); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+				duplicate := false
+				for other := range result {
+					if other != root && names[other] == names[root] && strings.HasSuffix(other, string(filepath.Separator)+suffix) {
+						duplicate = true
+						break
+					}
+				}
+				if !duplicate {
+					break
+				}
+				suffix = filepath.Join(filepath.Base(parent), suffix)
+			}
+			result[root] = suffix
+		}
+	}
+	return result
 }
 
 func (a *App) projectClient() *attachedClient {
@@ -77,6 +122,7 @@ func (a *App) refreshProjects(remember bool) {
 			}
 			names[row.Root] = name
 		}
+		qualifiers := projectQualifiers(rows, names)
 		if err == nil {
 			err = saveErr
 		}
@@ -109,6 +155,7 @@ func (a *App) refreshProjects(remember bool) {
 			if rows != nil || err == nil {
 				p.rows = rows
 				p.names = names
+				p.qualifiers = qualifiers
 			}
 			if p.again {
 				p.again = false
@@ -124,6 +171,7 @@ func (a *App) switchProject(root string) {
 		a.Toast("Project switching needs a local Dodo client")
 		return
 	}
+	root = daemon.CanonicalPath(root)
 	if root == a.mgr.Root() {
 		return
 	}
@@ -177,8 +225,7 @@ func (a *App) openProject() {
 		if !filepath.IsAbs(s) {
 			s = filepath.Join(a.mgr.Root(), s)
 		}
-		root := daemon.CanonicalPath(s)
-		a.switchProject(root)
+		a.switchProject(s)
 	}})
 }
 
@@ -227,7 +274,11 @@ func (a *App) projectPicker(mode string) {
 		if current {
 			badge = "Current · " + badge
 		}
-		items = append(items, ModalItem{Label: a.projects.name(p.Root), Detail: p.Root, Badge: badge, Active: current, Action: func() {
+		label := a.projects.name(p.Root)
+		if q := a.projects.qualifiers[p.Root]; q != "" {
+			label += a.dotSep() + q
+		}
+		items = append(items, ModalItem{Label: label, Detail: p.Root, Badge: badge, Active: current, Action: func() {
 			switch mode {
 			case stopProjects:
 				a.openConfirmDetailsModal("Stop Project", []string{p.Root, "All terminals and agents in this project will stop.", fmt.Sprintf("%d attached client(s) · %d running · %d pending", p.Status.AttachedClients, p.Status.RunningLanes, p.Status.PendingPermissions)}, "Stop", func() { a.projectAction(p, false) })
@@ -280,27 +331,6 @@ func (a *App) drawProjectList(r core.Rect) core.Rect {
 	if len(a.projects.rows) < 2 || r.H < 10 || a.projectClient() == nil {
 		return r
 	}
-	n := min(5, len(a.projects.rows), r.H-9)
-	if a.projects.collapsed {
-		n = 0
-	}
-	h := 1
-	if n > 0 {
-		h += n + 1
-	}
-	r.H -= h
-	row := core.Rect{X: r.X + 1, Y: r.Y + r.H, W: r.W - 2, H: 1}
-	arrow := ">"
-	if n > 0 {
-		arrow = "v"
-	}
-	label := fmt.Sprintf("%s Projects %d", arrow, len(a.projects.rows))
-	a.fill(row, a.styles.Raised)
-	a.put(row.X, row.Y, row.W, a.fit(label, row.W), a.styles.Raised.Bold(true))
-	a.registerClick(row, func() { a.projects.collapsed = !a.projects.collapsed })
-	if n == 0 {
-		return r
-	}
 	rows := slices.Clone(a.projects.rows)
 	// Surface actionable projects even if the list is truncated.
 	priority := func(p daemon.Project) int {
@@ -324,6 +354,36 @@ func (a *App) drawProjectList(r core.Rect) core.Rect {
 		copy(rows[1:i+1], rows[:i])
 		rows[0] = cur
 	}
+	n, h := 0, 1
+	if !a.projects.collapsed {
+		for _, p := range rows[:min(5, len(rows))] {
+			cost := 1
+			if a.projects.qualifiers[p.Root] != "" {
+				cost++
+			}
+			if h+cost+1 > r.H-7 {
+				break
+			}
+			n++
+			h += cost
+		}
+	}
+	if n > 0 {
+		h++
+	}
+	r.H -= h
+	row := core.Rect{X: r.X + 1, Y: r.Y + r.H, W: r.W - 2, H: 1}
+	arrow := ">"
+	if n > 0 {
+		arrow = "v"
+	}
+	label := fmt.Sprintf("%s Projects %d", arrow, len(rows))
+	a.fill(row, a.styles.Raised)
+	a.put(row.X, row.Y, row.W, a.fit(label, row.W), a.styles.Raised.Bold(true))
+	a.registerClick(row, func() { a.projects.collapsed = !a.projects.collapsed })
+	if n == 0 {
+		return r
+	}
 	for _, p := range rows[:n] {
 		row.Y++
 		st := a.styles.Surface
@@ -339,7 +399,17 @@ func (a *App) drawProjectList(r core.Rect) core.Rect {
 		w := min(row.W/2, displayWidth(badge))
 		a.put(row.X, row.Y, row.W-w-1, a.fit(prefix+a.projects.name(p.Root), row.W-w-1), st)
 		a.put(row.X+row.W-w, row.Y, w, badge, a.styles.Surface.Foreground(color))
-		a.registerClick(row, func() { a.switchProject(p.Root) })
+		target := row
+		if q := a.projects.qualifiers[p.Root]; q != "" {
+			mark := "  └ "
+			if a.ascii {
+				mark = "  - "
+			}
+			row.Y++
+			a.put(row.X, row.Y, row.W, a.fit(mark+q, row.W), a.styles.Surface.Foreground(a.palette.Muted))
+			target.H++
+		}
+		a.registerClick(target, func() { a.switchProject(p.Root) })
 	}
 	row.Y++
 	a.put(row.X, row.Y, row.W, a.fit("+ Open project", row.W), a.styles.Surface.Foreground(a.palette.Accent))
