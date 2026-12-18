@@ -141,7 +141,7 @@ Dodo 原生 Agent 随二进制内置六个技能，按需加载，无需复制�
 
 | 调用示例 | 用途与依赖 |
 |---|---|
-| `/skill web-search 查找 Go 最新稳定版的发布说明` | 通过 Bing 公开搜索页找资料，读取原文并附来源。 |
+| `/skill web-search 查找 Go 最新稳定版的发布说明` | 通过 Bing 或 DuckDuckGo 找资料，读取原文并附来源。 |
 | `/skill web-fetch 总结 https://go.dev/doc/` | 提取公开网页正文，也可读取纯文本、Markdown 和 JSON。 |
 | `/skill docs-search 查 Go 1.26 的 net/http 超时设置` | 按依赖版本查官方文档，可选用已连接的 Context7。 |
 | `/skill agent-browser 检查页面的交互流程` | 通过已连接的浏览器工具或已安装的 agent-browser CLI 操作动态页面。 |
@@ -152,11 +152,23 @@ Dodo 原生 Agent 随二进制内置六个技能，按需加载，无需复制�
 
 ### 原生联网工具
 
-`web_search` 和 `web_fetch` 由 Go 直接发起请求，无需搜索服务 API Key 或外部 CLI。技能负责指导使用，禁用技能不会关闭工具。设置 `nativeAgent.requireCommandPermission` 为 `true` 可在非 bypass 模式下逐次审批联网请求。
+原生 `web_search` 和 `web_fetch` 无需 API Key 或外部 CLI。在 **Settings → Safety → Native Web Tools** 中可以关闭这两个工具。关闭后，主 Agent 和子 Agent 都不能再调用它们，bypass 模式也不例外。这个设置不控制其他程序、Shell 或外部 MCP 的网络访问。单独禁用技能只会隐藏对应技能。
 
-- `web_search` 把公开关键词发送给 Bing，默认返回 5 条，最多 10 条。不要在查询或 URL 中放入私有代码、密钥或内部标识。搜索页可能改版、限流或要求验证，此时工具会报告失败。
-- `web_fetch` 从运行 Dodo 的机器直连公开 HTTP(S) 默认端口，检查每次连接的目标 IP，限制 5 次跳转和 15 秒超时。工具不使用环境代理、登录 Cookie，也不运行网页脚本。响应最多 3 MiB，每次最多返回 12000 个字符，可按提示用 `offset` 继续读取。
-- 两个工具都支持中文。联网冒烟测试可运行 `DODO_TEST_LIVE_WEB=1 go test ./internal/agent/tools -run TestWebLive -count=1`，会访问 Bing、go.dev 和 skills.sh。
+以下字段可放在 `nativeAgent.web` 下。
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 控制两个原生联网工具。 |
+| `searchProvider` | `"auto"` | 先查询 Bing，请求失败或无可用结果时会把相同关键词发送给 DuckDuckGo。配置 `"bing"` 或 `"duckduckgo"` 可固定单一来源。 |
+| `requirePermission` | `false` | 此项或 `nativeAgent.requireCommandPermission` 开启时，非 bypass 模式会为每个搜索源和每次网页读取单独申请许可。拒绝后停止。 |
+| `timeoutSeconds` | `15` | 单次 HTTP 请求含重定向的超时秒数，支持 1–60。 |
+| `maxResults` | `10` | 搜索结果上限，支持 1–10。未指定 `limit` 时最多返回 5 条。 |
+
+只使用公开关键词和 URL。搜索页可能改版、限流或要求验证。原生工具从运行 Dodo 的机器直连公开 HTTP(S) 默认端口，不使用环境代理、登录 Cookie 或网页脚本，每次连接检查目标 IP，最多允许 5 次跳转，跳转时清除 Referer。
+
+`web_fetch` 会合并多篇文章并跳过带隐藏属性或常见隐藏内联样式的内容。纯文本和 Markdown 按响应声明的字符集解码，支持 GBK。响应最多 3 MiB，每次最多返回 12000 个字符，按提示用 `offset` 继续读取。
+
+运行 `DODO_TEST_LIVE_WEB=1 go test ./internal/agent/tools -run TestWebLive -count=1` 可实测中英文查询、go.dev 正文和 skills.sh JSON。搜索会访问 Bing，必要时也会访问 DuckDuckGo。
 
 ### 外部 Agent 的 Dodo 协作技能
 

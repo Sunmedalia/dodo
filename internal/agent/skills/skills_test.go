@@ -88,9 +88,14 @@ Run custom linter across repository.
 		},
 	})
 
-	all := cat.All()
-	if len(all) != 11 {
-		t.Fatalf("expected 5 external and 6 builtin skills, got %d: %+v", len(all), all)
+	external := 0
+	for _, sk := range cat.All() {
+		if sk.Scope != ScopeBuiltin {
+			external++
+		}
+	}
+	if external != 5 {
+		t.Fatalf("expected 5 external skills, got %d: %+v", external, cat.All())
 	}
 
 	goRev, ok := cat.Find("go-review")

@@ -110,6 +110,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 			BgProcs:                  s.bgProcs,
 			SensitiveFilePolicy:      sensPolicy,
 			RequireCommandPermission: reqPerm,
+			Web:                      s.webConfig(),
 			BypassPermissions:        bypass,
 			SandboxCommands:          cfgSnap.SandboxCommands,
 			AllowSubagent:            true,

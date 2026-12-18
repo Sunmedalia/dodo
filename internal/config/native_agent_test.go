@@ -547,3 +547,26 @@ func TestSaveAgentSecretsAndMCPSecretsPreserveSiblingsConcurrently(t *testing.T)
 		t.Fatalf("expected MCP secret preserved, got=%+v rebind=%v", got, rebind)
 	}
 }
+
+func TestNativeWebConfig(t *testing.T) {
+	cfg := DefaultNativeAgentConfig()
+	if !cfg.Web.IsEnabled() {
+		t.Fatal("expected web tools enabled by default")
+	}
+	enabled := false
+	cfg.Web = NativeWebConfig{Enabled: &enabled, SearchProvider: "duckduckgo", TimeoutSeconds: 8, MaxResults: 3, RequirePermission: true}
+	if err := ValidateNativeAgent(cfg); err != nil {
+		t.Fatal(err)
+	}
+	clone := CloneNativeAgentConfig(cfg)
+	enabled = true
+	if clone.Web.IsEnabled() {
+		t.Fatal("web enabled pointer shared across config snapshots")
+	}
+	for _, bad := range []NativeWebConfig{{TimeoutSeconds: 61}, {MaxResults: -1}, {MaxResults: 11}, {SearchProvider: "unsupported"}} {
+		cfg.Web = bad
+		if err := ValidateNativeAgent(cfg); err == nil {
+			t.Fatalf("invalid web config accepted: %+v", bad)
+		}
+	}
+}

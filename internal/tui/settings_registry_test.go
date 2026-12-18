@@ -664,3 +664,24 @@ func TestProviderDeletionPersistsCredentialedFallback(t *testing.T) {
 		t.Fatalf("saved fallback %s/%s", cfg.NativeAgent.DefaultProvider, cfg.NativeAgent.DefaultModel)
 	}
 }
+
+func TestSettingsNativeWebToggle(t *testing.T) {
+	app, _, _ := newSettingsTestApp(t, `{"nativeAgent":{"web":{"searchProvider":"duckduckgo"}}}`)
+	app.openConfigPane()
+	cv := app.configView(app.mgr.ActiveWorkspace().ActivePane().ID)
+	for _, it := range app.buildSafetyConfigItems(cv) {
+		if it.id != "nativeAgent.web.enabled" {
+			continue
+		}
+		it.action()
+		if app.cfg.NativeAgent.Web.IsEnabled() {
+			t.Fatal("web tools still enabled after toggle")
+		}
+		it.reset()
+		if !app.cfg.NativeAgent.Web.IsEnabled() || app.cfg.NativeAgent.Web.SearchProvider != "duckduckgo" {
+			t.Fatalf("web reset lost provider: %+v", app.cfg.NativeAgent.Web)
+		}
+		return
+	}
+	t.Fatal("missing native web setting")
+}

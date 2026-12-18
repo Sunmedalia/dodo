@@ -153,7 +153,7 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		result.Usage = subUsage
 		s.emit(Event{Kind: EventSubagentDone, TurnID: turnID, SubagentID: subID, SubagentRole: role, Subagent: result, IsError: retErr != nil || result.Status == "failed", Title: fmt.Sprintf("Subagent[%s] %s (%d in / %d out)", role, result.Status, subUsage.TotalPromptTokens(), subUsage.OutputTokens), Text: report, Usage: &subUsage})
 	}()
-	toolSpecs := subReg.SpecsForMode(mode, false)
+	sysSections, toolSpecs := s.applyWebPolicy(sysSections, subReg.SpecsForMode(mode, false))
 	subAffinity := subID
 	if parentSessionID != "" {
 		subAffinity = parentSessionID + ":" + subID
@@ -317,6 +317,7 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 			AllowedReadRoots:         s.skillAllowedReadRoots(ctx),
 			SensitiveFilePolicy:      sensPolicy,
 			RequireCommandPermission: reqPerm,
+			Web:                      s.webConfig(),
 			BypassPermissions:        bypass,
 			SandboxCommands:          cfgSnap.SandboxCommands,
 			AllowSubagent:            false,

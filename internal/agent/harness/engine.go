@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -873,6 +874,23 @@ func (s *Session) SetProviderModel(providerID string, cfg config.LLMProviderConf
 	})
 }
 
+// Read the current web policy at dispatch too, even for a turn started before a settings change.
+func (s *Session) webConfig() config.NativeWebConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.Web
+}
+
+func (s *Session) applyWebPolicy(sections []llm.SystemSection, specs []llm.ToolSpec) ([]llm.SystemSection, []llm.ToolSpec) {
+	if s.webConfig().IsEnabled() {
+		return sections, specs
+	}
+	sections = append(sections, llm.SystemSection{Text: "Native web access is disabled. Do not use external tools or shell commands to work around this setting. Use local sources only unless the user explicitly requests an external integration."})
+	return sections, slices.DeleteFunc(specs, func(spec llm.ToolSpec) bool {
+		return spec.Name == "web_search" || spec.Name == "web_fetch"
+	})
+}
+
 // runtimeConfigSnapshot returns a deep-cloned, immutable snapshot of s.cfg under s.mu.
 func (s *Session) runtimeConfigSnapshot() config.NativeAgentConfig {
 	s.mu.Lock()
@@ -906,6 +924,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.SandboxCommands = cloned.SandboxCommands
 	s.cfg.SensitiveFilePolicy = cloned.SensitiveFilePolicy
 	s.cfg.RequireCommandPermission = cloned.RequireCommandPermission
+	s.cfg.Web = cloned.Web
 	s.cfg.PermissionTimeoutSec = cloned.PermissionTimeoutSec
 	s.cfg.PromptCacheTTL = cloned.PromptCacheTTL
 	s.cfg.MCPDeferredLoading = cloned.MCPDeferredLoading
@@ -1462,7 +1481,7 @@ turnLoop:
 		}
 		var toolSpecs []llm.ToolSpec
 		if stepModelInfo.SupportsTools {
-			toolSpecs = s.registry.StableSpecs(true)
+			sysSections, toolSpecs = s.applyWebPolicy(sysSections, s.registry.StableSpecs(true))
 		}
 		if background != nil && (!cfgSnap.BackgroundCompaction || cfgSnap.MaxCostUSDPerTurn > 0 || !autoCompactOn) {
 			background.stop()

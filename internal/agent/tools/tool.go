@@ -14,6 +14,7 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/llm"
+	"dodo/internal/config"
 )
 
 const (
@@ -62,6 +63,7 @@ type ExecContext struct {
 	Reads                    *ReadTracker                    // nil disables read-before-write checks
 	BgProcs                  *agent.BackgroundProcessManager // session-scoped background process manager (optional)
 	SensitiveFilePolicy      string
+	Web                      config.NativeWebConfig
 	RequireCommandPermission bool
 	BypassPermissions        bool
 	SandboxCommands          bool

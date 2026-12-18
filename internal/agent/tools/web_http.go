@@ -80,6 +80,8 @@ var webClient = &http.Client{
 		IdleConnTimeout: 30 * time.Second, MaxIdleConns: 8,
 	},
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		// net/http populates Referer before this hook, including the previous query.
+		req.Header.Del("Referer")
 		if len(via) > 5 {
 			return fmt.Errorf("too many redirects")
 		}
@@ -109,7 +111,7 @@ func getWeb(ctx context.Context, client *http.Client, target string) (finalURL, 
 		return "", "", "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	ct := resp.Header.Get("Content-Type")
-	kind, _, _ = mime.ParseMediaType(ct)
+	kind, params, _ := mime.ParseMediaType(ct)
 	limited := &io.LimitedReader{R: resp.Body, N: maxWebBytes + 1}
 	var reader io.Reader = limited
 	switch kind {
@@ -118,7 +120,14 @@ func getWeb(ctx context.Context, client *http.Client, target string) (finalURL, 
 		if err != nil {
 			return "", "", "", err
 		}
-	case "text/plain", "text/markdown", "application/json":
+	case "text/plain", "text/markdown":
+		if label := params["charset"]; label != "" {
+			reader, err = charset.NewReaderLabel(label, reader)
+			if err != nil {
+				return "", "", "", err
+			}
+		}
+	case "application/json":
 	default:
 		return "", "", "", fmt.Errorf("unsupported response type %q", kind)
 	}
