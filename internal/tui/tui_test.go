@@ -2255,6 +2255,15 @@ func TestCodexPromptCursor(t *testing.T) {
 	sess.Feed([]byte("\x1b[0 q\x1b[?25l"))
 	app.Draw()
 	check(x+2, "c", false)
+	// Lingering completed/error hooks after Codex exits must not keep the composer cursor on a plain shell prompt.
+	p.SetDetectedAgent(nil)
+	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "completed"})
+	sess.Feed([]byte("\x1b[1;1H\x1b[K$ ls\x1b[1;5H\x1b[?25h"))
+	app.Draw()
+	check(x+2, " ", false)
+	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "idle"})
+	app.Draw()
+	check(x+2, " ", true)
 }
 
 func TestAgentCursorAcrossThemes(t *testing.T) {

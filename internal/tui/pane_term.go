@@ -447,8 +447,11 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			codex := det != nil && det.Agent == "codex"
 			if det == nil || det.Agent == "" {
 				// Process detection can lag behind the first prompt redraw.
+				// Ignore completed/error hooks that linger after Codex exits.
 				row := v.cells[v.cursorY*inner.W:][:inner.W]
-				codex = (ext != nil && strings.EqualFold(ext.Agent, "codex")) ||
+				extCodex := ext != nil && strings.EqualFold(ext.Agent, "codex") &&
+					ext.State != "completed" && ext.State != "error"
+				codex = extCodex ||
 					(v.cursorX >= 2 && row[0].ch == "›" && row[0].st.GetAttributes()&tcell.AttrBold != 0 && row[1].ch == " ")
 			}
 			if codex && !v.cursorExplicit {
