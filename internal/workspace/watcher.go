@@ -316,8 +316,11 @@ func resolveGitDirs(gitRoot string) (gitDir, common string) {
 	}
 	if raw, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
 		common = strings.TrimSpace(string(raw))
-		if common != "" && !filepath.IsAbs(common) {
-			common = filepath.Join(gitDir, common)
+		if common != "" {
+			if !filepath.IsAbs(common) {
+				common = filepath.Join(gitDir, common)
+			}
+			common = filepath.Clean(common)
 		}
 	}
 	return gitDir, common

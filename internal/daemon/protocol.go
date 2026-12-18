@@ -156,6 +156,7 @@ type HelloRequest struct {
 	ProjectSwitch   bool              `json:"projectSwitch,omitempty"`
 	ViewWorkspace   int               `json:"viewWorkspace,omitempty"`
 	ViewTab         int               `json:"viewTab,omitempty"`
+	Notice          string            `json:"notice,omitempty"`
 	ProtocolVersion int               `json:"protocolVersion"`
 	Mode            string            `json:"mode"`
 	Force           bool              `json:"force,omitempty"`

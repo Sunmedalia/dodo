@@ -118,3 +118,70 @@ func TestRecentProjectRemovalAfterSymlinkRetarget(t *testing.T) {
 		t.Fatalf("removing former path changed target: %v %v", roots, err)
 	}
 }
+
+func TestRecentProjectsSymlinkedConfigPath(t *testing.T) {
+	dir := CanonicalPath(t.TempDir())
+	realCfg := filepath.Join(dir, "real-config.json")
+	if err := os.WriteFile(realCfg, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkCfg := filepath.Join(dir, "linked-config.json")
+	if err := os.Symlink(realCfg, linkCfg); err != nil {
+		t.Skip(err)
+	}
+	proj := filepath.Join(dir, "proj")
+	if err := os.Mkdir(proj, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateRecentProject(linkCfg, proj, false); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := Projects(linkCfg)
+	if err != nil || len(rows) != 1 || rows[0].Root != proj || !rows[0].Recent {
+		t.Fatalf("symlinked config mismatch: %+v %v", rows, err)
+	}
+}
+
+func TestProjectForRootMatchesOnlyTarget(t *testing.T) {
+	if !Supported() {
+		t.Skip("daemon unsupported")
+	}
+	root := CanonicalPath(t.TempDir())
+	cfg := filepath.Join(root, "config.json")
+	t.Setenv("DODO_DAEMON_DIR", "")
+	dir, err := RuntimeDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "target")
+	unrelated := filepath.Join(root, "unrelated")
+	for _, p := range []string{target, unrelated} {
+		if err := os.Mkdir(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An unreachable unrelated daemon must not affect ProjectForRoot(target).
+	badMeta := filepath.Join(dir, "bad99999.json")
+	defer os.Remove(badMeta)
+	badSock := DaemonEndpoint(dir, cfg, "bad99999")
+	if err := WriteMetadata(badMeta, Metadata{ConfigPath: cfg, Root: unrelated, ID: "bad99999", SocketPath: badSock, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := ProjectForRoot(cfg, target); err != nil || found {
+		t.Fatalf("expected no match for target before server starts: found=%t err=%v", found, err)
+	}
+	id := "good1234"
+	sock := DaemonEndpoint(dir, cfg, id)
+	meta := filepath.Join(dir, id+".json")
+	defer os.Remove(meta)
+	s, err := NewServer(id, sock, meta, cfg, "test", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Start(0)
+	defer s.Close()
+	p, found, err := ProjectForRoot(cfg, target)
+	if err != nil || !found || !p.Running() || !p.Switchable() || p.Socket != sock {
+		t.Fatalf("expected live target project: %+v found=%t err=%v", p, found, err)
+	}
+}

@@ -85,6 +85,16 @@ func TestResolveGitWatchDirsStandardAndWorktree(t *testing.T) {
 	if got := ProjectName(repo); got != filepath.Base(repo) {
 		t.Fatalf("main checkout = %q", got)
 	}
+	// Absolute commondir with trailing slash must still resolve main checkout name.
+	if err := os.WriteFile(filepath.Join(wtGit, "commondir"), []byte(filepath.Join(repo, ".git")+string(os.PathSeparator)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ProjectName(wt); got != filepath.Base(repo) {
+		t.Fatalf("absolute commondir with trailing slash = %q, want %q", got, filepath.Base(repo))
+	}
+	if err := os.WriteFile(filepath.Join(wtGit, "commondir"), []byte("../..\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	wtDirs := ResolveGitWatchDirs(wt)
 	foundWT, foundHeads := false, false
 	for _, d := range wtDirs {

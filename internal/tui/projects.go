@@ -94,8 +94,52 @@ func (a *App) projectClient() *attachedClient {
 	return nil
 }
 
+func (a *App) toastForClient(clientID uint64, msg string) {
+	if !a.isIndependentMultiClient() || a.mirror == nil {
+		a.Toast(msg)
+		return
+	}
+	if clientID != 0 {
+		if c := a.mirror.find(clientID); c != nil {
+			a.withClientView(c, func() {
+				a.Toast(msg)
+			})
+		}
+		return
+	}
+	for _, c := range a.mirror.clients {
+		if c.projectSwitch {
+			a.withClientView(c, func() {
+				a.Toast(msg)
+			})
+		}
+	}
+}
+
+func (a *App) syncOpenProjectPickers() {
+	refreshModal := func(m *Modal) {
+		if m == nil || m.projectMode == "" {
+			return
+		}
+		m.Items = a.buildProjectPickerItems(m.projectMode)
+		m.Loading = false
+		m.refilter()
+	}
+	if a.isIndependentMultiClient() && a.mirror != nil {
+		for _, c := range a.mirror.clients {
+			if c.view != nil && c.view.modal != nil && c.view.modal.projectMode != "" {
+				a.withClientView(c, func() {
+					refreshModal(a.modal)
+				})
+			}
+		}
+		return
+	}
+	refreshModal(a.modal)
+}
+
 func (a *App) refreshProjects(remember bool) {
-	if a.projectClient() == nil {
+	if a.projectClient() == nil || a.daemon.ConfigPath() == "" {
 		return
 	}
 	p := &a.projects
@@ -146,7 +190,7 @@ func (a *App) refreshProjects(remember bool) {
 			p.loading = false
 			if err != nil {
 				if p.lastError != err.Error() {
-					a.Toast("Projects: " + err.Error())
+					a.toastForClient(0, "Projects: "+err.Error())
 				}
 				p.lastError = err.Error()
 			} else {
@@ -156,6 +200,7 @@ func (a *App) refreshProjects(remember bool) {
 				p.rows = rows
 				p.names = names
 				p.qualifiers = qualifiers
+				a.syncOpenProjectPickers()
 			}
 			if p.again {
 				p.again = false
@@ -193,6 +238,11 @@ func (a *App) cycleProject(delta int) bool {
 	if a.projectClient() == nil {
 		return false
 	}
+	if len(a.projects.rows) == 0 {
+		a.refreshProjects(false)
+		a.Toast("Loading projects…")
+		return true
+	}
 	var roots []string
 	for _, p := range a.projects.rows {
 		if p.Running() && p.Switchable() {
@@ -209,6 +259,10 @@ func (a *App) cycleProject(delta int) bool {
 }
 
 func (a *App) openProject() {
+	if a.projectClient() == nil {
+		a.Toast("Project switching needs a local Dodo client")
+		return
+	}
 	a.openModal(&Modal{Title: "Open Project", Placeholder: "Directory path…", Hint: "Enter open · relative to project root · Esc cancel", OnSubmit: func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" {
@@ -231,6 +285,7 @@ func (a *App) openProject() {
 
 func (a *App) projectAction(p daemon.Project, remove bool) {
 	cfg := a.daemon.ConfigPath()
+	clientID := a.activeClientID
 	a.spawnBG(func(ctx context.Context) {
 		var err error
 		if remove {
@@ -243,11 +298,11 @@ func (a *App) projectAction(p daemon.Project, remove bool) {
 		}
 		a.Post(func() {
 			if err != nil {
-				a.Toast(err.Error())
+				a.toastForClient(clientID, err.Error())
 			} else if remove {
-				a.Toast("Removed from recent projects")
+				a.toastForClient(clientID, "Removed from recent projects")
 			} else {
-				a.Toast("Stopping " + p.Root)
+				a.toastForClient(clientID, "Stopping "+p.Root)
 			}
 			a.refreshProjects(false)
 		})
@@ -260,10 +315,7 @@ const (
 	forgetProjects = "Remove from Recent"
 )
 
-func (a *App) projectPicker(mode string) {
-	if a.projectClient() == nil {
-		return
-	}
+func (a *App) buildProjectPickerItems(mode string) []ModalItem {
 	var items []ModalItem
 	for _, p := range a.projects.rows {
 		if mode == stopProjects && !p.Running() || mode == forgetProjects && !p.Recent {
@@ -292,11 +344,28 @@ func (a *App) projectPicker(mode string) {
 	if mode == switchProjects {
 		items = append(items, ModalItem{Label: "+ Open Project…", Action: a.openProject})
 	}
-	if len(items) == 0 {
+	return items
+}
+
+func (a *App) projectPicker(mode string) {
+	if a.projectClient() == nil {
+		return
+	}
+	a.refreshProjects(false)
+	items := a.buildProjectPickerItems(mode)
+	if len(items) == 0 && !a.projects.loading {
 		a.Toast("No matching projects")
 		return
 	}
-	a.openModal(&Modal{Title: mode, Filterable: true, Placeholder: "Search projects…", Hint: "↑/↓ navigate · Enter select · Esc cancel", Items: items})
+	a.openModal(&Modal{
+		projectMode: mode,
+		Title:       mode,
+		Filterable:  true,
+		Loading:     len(a.projects.rows) == 0 && a.projects.loading,
+		Placeholder: "Search projects…",
+		Hint:        "↑/↓ navigate · Enter select · Esc cancel",
+		Items:       items,
+	})
 }
 
 func (a *App) projectBadge(p daemon.Project) (string, string, tcell.Color) {
@@ -373,14 +442,18 @@ func (a *App) drawProjectList(r core.Rect) core.Rect {
 	}
 	r.H -= h
 	row := core.Rect{X: r.X + 1, Y: r.Y + r.H, W: r.W - 2, H: 1}
-	arrow := ">"
+	arrow := a.caretRight()
 	if n > 0 {
-		arrow = "v"
+		arrow = a.caretDown()
 	}
 	label := fmt.Sprintf("%s Projects %d", arrow, len(rows))
 	a.fill(row, a.styles.Raised)
 	a.put(row.X, row.Y, row.W, a.fit(label, row.W), a.styles.Raised.Bold(true))
-	a.registerClick(row, func() { a.projects.collapsed = !a.projects.collapsed })
+	if !a.projects.collapsed && n == 0 {
+		a.registerClick(row, func() { a.projectPicker(switchProjects) })
+	} else {
+		a.registerClick(row, func() { a.projects.collapsed = !a.projects.collapsed })
+	}
 	if n == 0 {
 		return r
 	}
@@ -412,7 +485,12 @@ func (a *App) drawProjectList(r core.Rect) core.Rect {
 		a.registerClick(target, func() { a.switchProject(p.Root) })
 	}
 	row.Y++
-	a.put(row.X, row.Y, row.W, a.fit("+ Open project", row.W), a.styles.Surface.Foreground(a.palette.Accent))
-	a.registerClick(row, a.openProject)
+	if len(rows) > n {
+		a.put(row.X, row.Y, row.W, a.fit(fmt.Sprintf("All %d projects…", len(rows)), row.W), a.styles.Surface.Foreground(a.palette.Accent))
+		a.registerClick(row, func() { a.projectPicker(switchProjects) })
+	} else {
+		a.put(row.X, row.Y, row.W, a.fit("+ Open project", row.W), a.styles.Surface.Foreground(a.palette.Accent))
+		a.registerClick(row, a.openProject)
+	}
 	return r
 }

@@ -23,6 +23,8 @@ type AttachOptions struct {
 	ProjectView   *ProjectView
 	ViewWorkspace int
 	ViewTab       int
+	Notice        string
+	OnAttached    func()
 	WorkspaceMode string // optional: "ide" or "ade"
 }
 
@@ -49,6 +51,7 @@ func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty,
 		ProjectView:     opts.ProjectView,
 		ViewWorkspace:   opts.ViewWorkspace,
 		ViewTab:         opts.ViewTab,
+		Notice:          opts.Notice,
 		ProtocolVersion: ProtocolVersion,
 		Mode:            ModeAttach,
 		TargetDir:       CanonicalPath(targetDir),
@@ -93,6 +96,9 @@ func AttachWithOptions(sockPath, targetDir, targetFile string, devTty tcell.Tty,
 	if err := devTty.Start(); err != nil {
 		_ = conn.Close()
 		return DetachPayload{}, err
+	}
+	if opts.OnAttached != nil {
+		opts.OnAttached()
 	}
 
 	var connWriteMu sync.Mutex

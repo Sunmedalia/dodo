@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"dodo/internal/filelock"
 )
@@ -26,19 +27,18 @@ func (p Project) Switchable() bool {
 	return !p.Unavailable && (!p.Running() || (p.Status.ProjectSwitch && p.Status.ProtocolVersion == ProtocolVersion))
 }
 
-func Projects(cfg string) ([]Project, error) {
-	dir, err := RuntimeDir(cfg)
-	if err != nil {
-		return nil, err
-	}
+const maxConcurrentProjectPings = 8
+
+func readProjectMetadata(dir, cfg, onlyRoot string) ([]Metadata, error) {
 	// Read metadata without performing the cleanup done by ListInDir.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
 		return nil, err
 	}
-	cfg = CanonicalPath(cfg)
-	var projects []Project
-	byRoot := map[string]int{}
+	var metas []Metadata
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
 			continue
@@ -47,24 +47,114 @@ func Projects(cfg string) ([]Project, error) {
 		if err != nil || meta.Root == "" || CanonicalPath(meta.ConfigPath) != cfg {
 			continue
 		}
+		if onlyRoot != "" && CanonicalPath(meta.Root) != onlyRoot {
+			continue
+		}
+		metas = append(metas, meta)
+	}
+	return metas, nil
+}
+
+func probeProjectMetas(dir, cfg string, metas []Metadata) []Project {
+	if len(metas) == 0 {
+		return nil
+	}
+	type probeResult struct {
+		project Project
+		ok      bool
+	}
+	results := make([]probeResult, len(metas))
+	probeOne := func(i int, meta Metadata) {
 		sock := meta.SocketPath
 		if sock == "" {
 			sock = DaemonEndpoint(dir, cfg, meta.ID)
 		}
 		status, err := Ping(sock, pingTimeout)
 		if err != nil && !processAlive(meta.PID) {
-			continue
+			return
 		}
 		root := CanonicalPath(meta.Root)
-		p := Project{Root: root, Socket: sock, ID: meta.ID, Status: status, Unavailable: err != nil || status.ID != meta.ID || CanonicalPath(status.Root) != root}
-		if i, ok := byRoot[root]; ok {
-			if !p.Unavailable && (projects[i].Unavailable || status.StartedAt.After(projects[i].Status.StartedAt)) {
+		results[i] = probeResult{
+			ok: true,
+			project: Project{
+				Root:        root,
+				Socket:      sock,
+				ID:          meta.ID,
+				Status:      status,
+				Unavailable: err != nil || status.ID != meta.ID || CanonicalPath(status.Root) != root,
+			},
+		}
+	}
+	if len(metas) == 1 {
+		probeOne(0, metas[0])
+	} else {
+		sem := make(chan struct{}, min(maxConcurrentProjectPings, len(metas)))
+		var wg sync.WaitGroup
+		for i, meta := range metas {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(idx int, m Metadata) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				probeOne(idx, m)
+			}(i, meta)
+		}
+		wg.Wait()
+	}
+
+	var projects []Project
+	byRoot := map[string]int{}
+	for _, res := range results {
+		if !res.ok {
+			continue
+		}
+		p := res.project
+		if i, ok := byRoot[p.Root]; ok {
+			if !p.Unavailable && (projects[i].Unavailable || p.Status.StartedAt.After(projects[i].Status.StartedAt)) {
 				projects[i] = p
 			}
 			continue
 		}
-		byRoot[root] = len(projects)
+		byRoot[p.Root] = len(projects)
 		projects = append(projects, p)
+	}
+	return projects
+}
+
+// ProjectForRoot probes only registry entries matching targetRoot under cfg,
+// avoiding unrelated daemon pings and history reads while holding registry locks.
+func ProjectForRoot(cfg, targetRoot string) (Project, bool, error) {
+	dir, err := RuntimeDir(cfg)
+	if err != nil {
+		return Project{}, false, err
+	}
+	cfg = CanonicalPath(cfg)
+	targetRoot = CanonicalPath(targetRoot)
+	metas, err := readProjectMetadata(dir, cfg, targetRoot)
+	if err != nil {
+		return Project{}, false, err
+	}
+	projects := probeProjectMetas(dir, cfg, metas)
+	if len(projects) == 0 {
+		return Project{}, false, nil
+	}
+	return projects[0], true, nil
+}
+
+func Projects(cfg string) ([]Project, error) {
+	dir, err := RuntimeDir(cfg)
+	if err != nil {
+		return nil, err
+	}
+	cfg = CanonicalPath(cfg)
+	metas, err := readProjectMetadata(dir, cfg, "")
+	if err != nil {
+		return nil, err
+	}
+	projects := probeProjectMetas(dir, cfg, metas)
+	byRoot := make(map[string]int, len(projects))
+	for i, p := range projects {
+		byRoot[p.Root] = i
 	}
 	recent, err := readProjects(cfg)
 	for _, root := range recent {
@@ -78,7 +168,7 @@ func Projects(cfg string) ([]Project, error) {
 	return projects, err
 }
 
-func projectFile(cfg string) string { return cfg + ".projects.json" }
+func projectFile(cfg string) string { return CanonicalPath(cfg) + ".projects.json" }
 func readProjects(cfg string) ([]string, error) {
 	data, err := os.ReadFile(projectFile(cfg))
 	if errors.Is(err, os.ErrNotExist) {
@@ -95,6 +185,7 @@ func readProjects(cfg string) ([]string, error) {
 func UpdateRecentProject(cfg, root string, remove bool) error {
 	// A saved directory may now be a symlink to another recent project.
 	// Remove only the stored key, even if the operation is repeated.
+	cfg = CanonicalPath(cfg)
 	if !remove {
 		root = CanonicalPath(root)
 	}

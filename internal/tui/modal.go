@@ -30,6 +30,7 @@ type ModalItem struct {
 type Modal struct {
 	taskTable   *viewTable
 	list        viewList
+	projectMode string
 	Title       string
 	Placeholder string
 	Hint        string

@@ -30,7 +30,7 @@ func TestProjectSocketNestedDirectory(t *testing.T) {
 	if err := os.Mkdir(child, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if sock, reused, err := projectSocket(cfg, child, false, "", false); err != nil || sock != parent || !reused {
+	if sock, reused, _, err := projectSocket(cfg, child, false, "", false); err != nil || sock != parent || !reused {
 		t.Fatalf("normal launch: %q %t %v", sock, reused, err)
 	}
 	meta := filepath.Join(dir, "child.json")
@@ -39,7 +39,7 @@ func TestProjectSocketNestedDirectory(t *testing.T) {
 	if err := daemon.WriteMetadata(meta, daemon.Metadata{ID: "child", Root: child, PID: os.Getpid(), ConfigPath: cfg, SocketPath: nested}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := projectSocket(cfg, child, false, "", true); err == nil {
+	if _, _, _, err := projectSocket(cfg, child, false, "", true); err == nil {
 		t.Fatal("explicit project must not select parent or duplicate an unreachable live daemon")
 	}
 	s, err := daemon.NewServer("child", nested, meta, cfg, version, child)
@@ -48,7 +48,7 @@ func TestProjectSocketNestedDirectory(t *testing.T) {
 	}
 	defer s.Close()
 	s.Start(0)
-	if sock, reused, err := projectSocket(cfg, child, false, "", true); err != nil || sock != nested || !reused {
+	if sock, reused, _, err := projectSocket(cfg, child, false, "", true); err != nil || sock != nested || !reused {
 		t.Fatalf("explicit selection: %q %t %v", sock, reused, err)
 	}
 
@@ -56,7 +56,7 @@ func TestProjectSocketNestedDirectory(t *testing.T) {
 	if err := os.Symlink(child, alias); err != nil {
 		t.Skip(err)
 	}
-	if sock, reused, err := projectSocket(cfg, alias, false, "", true); err != nil || sock != nested || !reused {
+	if sock, reused, _, err := projectSocket(cfg, alias, false, "", true); err != nil || sock != nested || !reused {
 		t.Fatalf("alias selection: %q %t %v", sock, reused, err)
 	}
 }

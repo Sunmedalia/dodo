@@ -23,6 +23,7 @@ type AttachConnection struct {
 	ProjectView   *ProjectView
 	ViewWorkspace int
 	ViewTab       int
+	Notice        string
 	Screen        tcell.Screen
 	ColorTTY      *terminal.ColorTty
 	RemoteTTY     *RemoteTty
@@ -707,6 +708,7 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 		ProjectView:   hello.ProjectView,
 		ViewWorkspace: hello.ViewWorkspace,
 		ViewTab:       hello.ViewTab,
+		Notice:        hello.Notice,
 		Screen:        screen,
 		ColorTTY:      colorTTY,
 		RemoteTTY:     rt,

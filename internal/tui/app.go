@@ -2219,6 +2219,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			vw, vh := a.mirror.Size()
 			a.Toast(fmt.Sprintf("Terminal attached (%d synced · %dx%d)", n, vw, vh))
 		}
+		if conn.Notice != "" {
+			a.toastForClient(c.id, conn.Notice)
+		}
 	}
 
 	reloadSigCh := make(chan os.Signal, 1)

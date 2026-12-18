@@ -89,21 +89,94 @@ func TestProjectSidebarAndClientIsolation(t *testing.T) {
 	if a.executeKeyAction("project.switch") {
 		t.Fatal("legacy client switched")
 	}
+	a.dismissAllModals()
+	a.openProject()
+	if a.modal != nil {
+		t.Fatal("legacy client should not open project modal")
+	}
+	// Truncated sidebar list (>5 projects) shows an "All N projects…" picker entry.
+	second.projectSwitch = true
+	a.projects.collapsed = false
+	a.projects.rows = nil
+	for i := 0; i < 6; i++ {
+		p := live(filepath.Join(root, "p"+string(rune('a'+i))))
+		if i == 0 {
+			p.Root = root
+		}
+		a.projects.rows = append(a.projects.rows, p)
+	}
+	r = core.Rect{Y: 1, W: 24, H: 24}
+	got = a.drawProjectList(r)
+	rendered = screenRegionText(scr, 0, r.Y+got.H, r.W, r.H-got.H)
+	if !strings.Contains(rendered, "All 6 projects") {
+		t.Fatalf("expected truncated footer link, got: %q", rendered)
+	}
 }
 
 func TestProjectDetachedAgentAttention(t *testing.T) {
 	a, _, _, _ := newTestApp(t, 100, 28)
 	_, pane := a.mgr.CreateSharedWorkspace("test", core.PaneTerminal)
+	// Already-completed pane seen for the first time while detached must not
+	// false-positive as unread on subsequent ticks.
+	oldDone := time.Now().Add(-time.Minute)
+	pane.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "completed", UpdatedAt: oldDone})
+	a.syncDetachedAttention()
+	a.syncDetachedAttention()
+	if a.attention.unreadDone[pane.ID] {
+		t.Fatal("pre-existing completed pane must not trigger unreadDone while detached")
+	}
 	for _, state := range []string{"running", "permission", "error", "running", "completed", "running"} {
 		pane.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: state, UpdatedAt: time.Now()})
 		a.syncDetachedAttention()
 		if a.attention.unreadDone[pane.ID] != (state == "completed") || (a.attention.current[pane.ID] == AttentionError) != (state == "error") {
 			t.Fatalf("incorrect attention for %s", state)
 		}
+		if state == "completed" {
+			lbl, targetID, unread := a.topBarDoneNotice()
+			if !unread || targetID != pane.ID || !strings.Contains(lbl, "codex") {
+				t.Fatalf("detached completion lost agent metadata: label=%q id=%d unread=%t", lbl, targetID, unread)
+			}
+		}
 		stats := a.mgr.GlobalStats()
 		if (stats.PendingPermissions > 0) != (state == "permission") || (stats.RunningAgents > 0) != (state == "running") {
 			t.Fatalf("%s: %+v", state, stats)
 		}
+	}
+}
+
+func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
+	a, _, _, root := newTestApp(t, 120, 35)
+	a.cfg.MultiClientMode = "independent"
+	a.daemon = &daemon.Server{}
+	a.mirror = newMirrorScreen()
+	first := &attachedClient{id: 1, projectSwitch: true, width: 120, height: 35}
+	second := &attachedClient{id: 2, projectSwitch: true, width: 120, height: 35}
+	a.mirror.clients = []*attachedClient{first, second}
+	a.ensureClientView(first)
+	a.ensureClientView(second)
+
+	a.toastForClient(first.id, "Project switch failed: nope")
+	if first.view.toast != "Project switch failed: nope" || second.view.toast != "" {
+		t.Fatalf("targeted toast leaked or missed: first=%q second=%q", first.view.toast, second.view.toast)
+	}
+
+	a.withClientView(first, func() {
+		a.projectPicker(switchProjects)
+		a.modal.Input = "gamma"
+		a.modal.refilter()
+	})
+	if first.view.modal == nil || len(first.view.modal.Visible) != 0 {
+		t.Fatalf("expected empty filtered picker before refresh: %+v", first.view.modal)
+	}
+	gamma := filepath.Join(root, "gamma")
+	a.projects.rows = []daemon.Project{
+		{Root: root, Socket: "s1", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
+		{Root: gamma, Socket: "s2", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
+	}
+	a.projects.names = map[string]string{root: "dodo", gamma: "gamma"}
+	a.syncOpenProjectPickers()
+	if len(first.view.modal.Visible) != 1 || first.view.modal.Visible[0].Label != "gamma" {
+		t.Fatalf("open picker did not live-refresh: %+v", first.view.modal.Visible)
 	}
 }
 
