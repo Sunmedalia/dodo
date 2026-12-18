@@ -18,6 +18,7 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
+	"dodo/internal/workspace"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -413,6 +414,10 @@ func New(opts AppOptions) *App {
 		quitCh:               make(chan struct{}),
 		bgCtx:                bgCtx,
 		bgCancel:             bgCancel,
+	}
+	if a.daemon != nil && a.mgr != nil {
+		root := a.mgr.Root()
+		a.projects.names = map[string]string{root: workspace.ProjectName(root)}
 	}
 	if opts.ColorTTY != nil {
 		a.colorSource = opts.ColorTTY

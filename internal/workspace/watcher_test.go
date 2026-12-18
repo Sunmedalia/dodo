@@ -79,6 +79,12 @@ func TestResolveGitWatchDirsStandardAndWorktree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+wtGit+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if got := ProjectName(wt); got != filepath.Base(repo) {
+		t.Fatalf("linked project = %q, want %q", got, filepath.Base(repo))
+	}
+	if got := ProjectName(repo); got != filepath.Base(repo) {
+		t.Fatalf("main checkout = %q", got)
+	}
 	wtDirs := ResolveGitWatchDirs(wt)
 	foundWT, foundHeads := false, false
 	for _, d := range wtDirs {

@@ -361,7 +361,9 @@ Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，底栏和
 
 ## 多项目切换
 
-在 macOS 或 Linux 上运行 `dodo .`，按 `Ctrl+K` 选择 **Open Project**。输入绝对路径、`~/` 开头的路径或相对当前项目根目录的路径。显式打开子目录也会将它作为独立项目。已有的项目复用原 daemon，停止的项目会重新启动。
+在 macOS 或 Linux 上运行 `dodo .`，点击底栏 **Menu → Open Project**，也可以按 `Ctrl+K` 搜索 **Open Project**。输入绝对路径、`~/` 开头的路径或相对当前项目根目录的路径。显式打开子目录也会将它作为独立项目。已有的项目复用原 daemon，停止的项目会重新启动。
+
+Git worktree 使用主仓库的目录名作为项目名。每个 worktree 仍按自己的路径独立运行，切换器会显示完整路径。
 
 点击左上角的项目名或按 `Ctrl+Space` 再按 `m`，按名称或路径搜索，按 `Enter` 切换，按 `Esc` 取消。`Ctrl+Space` 后按 `e` 或 `y`，可按路径顺序循环访问上一个或下一个运行中的项目。三个可配置动作依次为 `project.switch`、`project.prev`、`project.next`。
 

@@ -11,13 +11,23 @@ import (
 
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/workspace"
 	"github.com/gdamore/tcell/v3"
 )
 
 type projectPanel struct {
+	names                               map[string]string
 	rows                                []daemon.Project
 	collapsed, loading, again, remember bool
 	lastError                           string
+}
+
+// Resolve names outside the render loop, keeping paths as switch targets.
+func (p *projectPanel) name(root string) string {
+	if name := p.names[root]; name != "" {
+		return name
+	}
+	return filepath.Base(root)
 }
 
 func (a *App) projectClient() *attachedClient {
@@ -52,12 +62,21 @@ func (a *App) refreshProjects(remember bool) {
 	p.loading = true
 	remember, p.remember = p.remember, false
 	cfg, root := a.daemon.ConfigPath(), a.mgr.Root()
+	previous := p.names // immutable snapshot, replaced on the UI thread
 	a.spawnBG(func(ctx context.Context) {
 		var saveErr error
 		if remember {
 			saveErr = daemon.UpdateRecentProject(cfg, root, false)
 		}
 		rows, err := daemon.Projects(cfg)
+		names := make(map[string]string, len(rows))
+		for _, row := range rows {
+			name := previous[row.Root]
+			if name == "" || remember {
+				name = workspace.ProjectName(row.Root)
+			}
+			names[row.Root] = name
+		}
 		if err == nil {
 			err = saveErr
 		}
@@ -89,6 +108,7 @@ func (a *App) refreshProjects(remember bool) {
 			}
 			if rows != nil || err == nil {
 				p.rows = rows
+				p.names = names
 			}
 			if p.again {
 				p.again = false
@@ -207,7 +227,7 @@ func (a *App) projectPicker(mode string) {
 		if current {
 			badge = "Current · " + badge
 		}
-		items = append(items, ModalItem{Label: filepath.Base(p.Root), Detail: p.Root, Badge: badge, Active: current, Action: func() {
+		items = append(items, ModalItem{Label: a.projects.name(p.Root), Detail: p.Root, Badge: badge, Active: current, Action: func() {
 			switch mode {
 			case stopProjects:
 				a.openConfirmDetailsModal("Stop Project", []string{p.Root, "All terminals and agents in this project will stop.", fmt.Sprintf("%d attached client(s) · %d running · %d pending", p.Status.AttachedClients, p.Status.RunningLanes, p.Status.PendingPermissions)}, "Stop", func() { a.projectAction(p, false) })
@@ -317,7 +337,7 @@ func (a *App) drawProjectList(r core.Rect) core.Rect {
 		}
 		badge, _, color := a.projectBadge(p)
 		w := min(row.W/2, displayWidth(badge))
-		a.put(row.X, row.Y, row.W-w-1, a.fit(prefix+filepath.Base(p.Root), row.W-w-1), st)
+		a.put(row.X, row.Y, row.W-w-1, a.fit(prefix+a.projects.name(p.Root), row.W-w-1), st)
 		a.put(row.X+row.W-w, row.Y, w, badge, a.styles.Surface.Foreground(color))
 		a.registerClick(row, func() { a.switchProject(p.Root) })
 	}

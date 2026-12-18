@@ -266,29 +266,47 @@ func convertWatchOp(op fsnotify.Op) WatchOp {
 	return out
 }
 
-// ResolveGitWatchDirs returns existing Git metadata directories (.git, refs/heads,
-// refs/remotes) to watch for branch/commit/index changes, supporting both standard
-// repositories and linked Git worktrees.
-func ResolveGitWatchDirs(gitRoot string) []string {
+// ProjectName keeps linked worktrees under the name of their main checkout.
+// The caller still uses the original directory for project identity.
+func ProjectName(root string) string {
+	_, common := resolveGitDirs(root)
+	if common != "" {
+		if st, err := os.Stat(common); err == nil && st.IsDir() {
+			if filepath.Base(common) == ".git" {
+				return filepath.Base(filepath.Dir(common))
+			}
+			// A worktree can also be linked to a bare repository.
+			if name, ok := strings.CutSuffix(filepath.Base(common), ".git"); ok && name != "" {
+				return name
+			}
+		}
+	}
+	return filepath.Base(root)
+}
+
+func resolveGitDirs(gitRoot string) (gitDir, common string) {
 	if gitRoot == "" {
-		return nil
+		return "", ""
 	}
 	dotGit := filepath.Join(gitRoot, ".git")
 	info, err := os.Stat(dotGit)
 	if err != nil {
-		return nil
+		return "", ""
 	}
-	gitDir := dotGit
+	gitDir = dotGit
 	if !info.IsDir() {
+		if !info.Mode().IsRegular() {
+			return "", ""
+		}
 		// Linked worktree: `.git` is a text file containing `gitdir: <path>`.
 		data, err := os.ReadFile(dotGit)
 		if err != nil {
-			return nil
+			return "", ""
 		}
 		line := strings.TrimSpace(string(data))
 		target, ok := strings.CutPrefix(line, "gitdir:")
 		if !ok {
-			return nil
+			return "", ""
 		}
 		target = strings.TrimSpace(target)
 		if !filepath.IsAbs(target) {
@@ -296,26 +314,27 @@ func ResolveGitWatchDirs(gitRoot string) []string {
 		}
 		gitDir = filepath.Clean(target)
 	}
-	candidates := []string{
-		gitDir,
-		filepath.Join(gitDir, "refs"),
-		filepath.Join(gitDir, "refs", "heads"),
-		filepath.Join(gitDir, "refs", "remotes"),
+	if raw, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		common = strings.TrimSpace(string(raw))
+		if common != "" && !filepath.IsAbs(common) {
+			common = filepath.Join(gitDir, common)
+		}
 	}
-	// Linked worktrees store shared refs in commondir.
-	if commonRaw, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-		common := strings.TrimSpace(string(commonRaw))
-		if common != "" {
-			if !filepath.IsAbs(common) {
-				common = filepath.Join(gitDir, common)
-			}
-			common = filepath.Clean(common)
-			candidates = append(candidates,
-				common,
-				filepath.Join(common, "refs"),
-				filepath.Join(common, "refs", "heads"),
-				filepath.Join(common, "refs", "remotes"),
-			)
+	return gitDir, common
+}
+
+// ResolveGitWatchDirs returns existing Git metadata directories (.git, refs/heads,
+// refs/remotes) to watch for branch/commit/index changes, supporting both standard
+// repositories and linked Git worktrees.
+func ResolveGitWatchDirs(gitRoot string) []string {
+	gitDir, common := resolveGitDirs(gitRoot)
+	if gitDir == "" {
+		return nil
+	}
+	var candidates []string
+	for _, dir := range []string{gitDir, common} {
+		if dir != "" {
+			candidates = append(candidates, dir, filepath.Join(dir, "refs"), filepath.Join(dir, "refs", "heads"), filepath.Join(dir, "refs", "remotes"))
 		}
 	}
 	var dirs []string

@@ -2,7 +2,7 @@ package tui
 
 import (
 	"fmt"
-	"path/filepath"
+
 	"strings"
 
 	"dodo/internal/core"
@@ -80,7 +80,7 @@ func (a *App) drawTopBar() {
 			if a.ascii {
 				arrow = " v"
 			}
-			a.put(x, r.Y, w, a.fit(filepath.Base(a.mgr.Root()), w-2)+arrow, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
+			a.put(x, r.Y, w, a.fit(a.projects.name(a.mgr.Root()), w-2)+arrow, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { a.projectPicker(switchProjects) })
 		} else if a.canvasRect.X > x+4 {
 			a.put(x, r.Y, 4, "dodo", a.styles.Chrome.Bold(true))
@@ -201,6 +201,9 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 			Badge:  "Ctrl+K",
 			Action: a.openCommandPalette,
 		},
+	}
+	if a.projectClient() != nil {
+		items = append(items, ModalItem{Label: "Open Project…", Action: a.openProject})
 	}
 	if ws != nil {
 		items = append(items, ModalItem{

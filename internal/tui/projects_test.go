@@ -19,6 +19,22 @@ func TestProjectSidebarAndClientIsolation(t *testing.T) {
 	second := &attachedClient{id: 2, projectSwitch: true}
 	a.mirror.clients = []*attachedClient{first, second}
 	a.activeClientID = 2
+	a.projects.names = map[string]string{root: "dodo"}
+	a.drawTopBar()
+	if line := screenRegionText(scr, 0, 0, 24, 1); !strings.Contains(line, "dodo") {
+		t.Fatalf("header: %q", line)
+	}
+	a.openTopActionsDropdown(core.Rect{}, a.mgr.ActiveWorkspace(), 0, 0)
+	for i, it := range a.modal.Visible {
+		if it.Label == "Open Project…" {
+			a.activateModalItem(i)
+			break
+		}
+	}
+	if a.modal == nil || a.modal.Title != "Open Project" || a.modal.OnSubmit == nil {
+		t.Fatal("Menu should open the project path prompt")
+	}
+	a.dismissAllModals()
 	r := core.Rect{Y: 1, W: 24, H: 24}
 	live := func(path string) daemon.Project {
 		return daemon.Project{Root: path, Socket: "test", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}}
@@ -40,7 +56,7 @@ func TestProjectSidebarAndClientIsolation(t *testing.T) {
 		t.Fatalf("unexpected height %v", got)
 	}
 	rendered := screenRegionText(scr, 0, r.Y+got.H, r.W, 5)
-	for _, part := range []string{"Projects 3", "beta", "!2", "stopped", "+ Open project"} {
+	for _, part := range []string{"Projects 3", "dodo", "beta", "!2", "stopped", "+ Open project"} {
 		if !strings.Contains(rendered, part) {
 			t.Fatalf("missing %s: %s", part, rendered)
 		}
@@ -55,6 +71,9 @@ func TestProjectSidebarAndClientIsolation(t *testing.T) {
 	}
 	if !a.executeKeyAction("project.switch") || a.modal == nil || len(a.modal.Items) != 4 {
 		t.Fatal("picker")
+	}
+	if item := a.modal.Items[0]; item.Label != "dodo" || item.Detail != root {
+		t.Fatalf("picker lost name or path: %+v", item)
 	}
 	a.modal.Input = "beta"
 	a.modal.refilter()
