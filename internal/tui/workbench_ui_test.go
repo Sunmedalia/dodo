@@ -109,7 +109,7 @@ func TestWelcomeSelectionSurvivesLateDiscovery(t *testing.T) {
 	key := func(k tcell.Key) { a.HandleEvent(tcell.NewEventKey(k, "", tcell.ModNone)); a.Draw() }
 	key(tcell.KeyDown)
 	key(tcell.KeyDown)
-	a.launchTools = []launchTool{{id: "codex", label: "Codex", path: "relative-path-must-not-run"}}
+	a.launchTools = []launchTool{{id: "codex", label: "codex", path: "relative-path-must-not-run"}}
 	key(tcell.KeyEnter)
 	if a.mgr.ActiveWorkspace().ActivePane().Kind != core.PaneTerminal {
 		t.Fatal("late discovery changed selected action")
@@ -156,12 +156,12 @@ func TestAgentSwitcherOmitsShellAndRestoresHidden(t *testing.T) {
 		t.Fatal("shell listed as agent")
 	}
 	a.dismissAllModals()
-	term.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "codex", AgentName: "Codex", CommandActive: true})
+	term.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "codex", AgentName: "codex", CommandActive: true})
 	a.hideActivePane()
 	a.Draw()
 	a.openAgentSwitcher("")
 	for _, item := range a.modal.Visible {
-		if item.Label == "Codex" {
+		if item.Label == "codex" {
 			if item.Badge != "Open" || !strings.Contains(item.Detail, "hidden") {
 				t.Fatalf("missing status or hidden hint: %+v", item)
 			}
@@ -222,8 +222,7 @@ func TestPaneToolbarNarrowZoomAndRestore(t *testing.T) {
 
 func TestPaneToolbarIconPaddingIsClickable(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 140, 40)
-	p := a.mgr.ActiveWorkspace().ActivePane()
-	r := p.Rect
+	r := a.topBarRect
 	for x := r.X + r.W - 30; x < r.X+r.W; x++ {
 		if ch, _, _ := scr.Get(x, r.Y); ch == "◫" {
 			x++ // Right padding of the icon.
@@ -413,11 +412,11 @@ func TestSidebarDetectedAgentActivity(t *testing.T) {
 		running      bool
 		glyph, label string
 	}{{false, "◇", "Open"}, {true, "◆", "Active"}} {
-		term.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "pi", AgentName: "Pi Agent", CommandActive: true, Running: tc.running})
+		term.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "pi", AgentName: "pi", CommandActive: true, Running: tc.running})
 		a.Draw()
 		found := false
 		for _, line := range strings.Split(screenText(scr), "\n") {
-			if strings.Contains(line, tc.glyph+"  Pi Agent") && strings.Contains(line, tc.label) {
+			if strings.Contains(line, tc.glyph+"  pi") && strings.Contains(line, tc.label) {
 				found = true
 			}
 		}
@@ -525,7 +524,7 @@ func TestSinglePaneNoTopLineOrSidebarHighlight(t *testing.T) {
 	botY := a.canvasRect.Y + a.canvasRect.H - 1
 	checkSinglePane := func(label string) {
 		t.Helper()
-		if ch, st, _ := scr.Get(borderX, topY); ch != "│" || st != a.styles.Border.Background(a.styles.Surface.GetBackground()) {
+		if ch, st, _ := scr.Get(borderX, topY); ch != "│" || st != a.styles.Border {
 			t.Fatalf("%s: expected unhighlighted top border │, got (%q, %v)", label, ch, st)
 		}
 		if ch, st, _ := scr.Get(borderX, midY); ch != "│" || st != a.styles.Border {

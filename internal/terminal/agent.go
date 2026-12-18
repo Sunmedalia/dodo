@@ -3,6 +3,7 @@ package terminal
 import (
 	"bytes"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -56,21 +57,21 @@ type agentSpec struct {
 var knownAgents = []agentSpec{
 	{
 		id:       "claude",
-		name:     "Claude Code",
+		name:     "Claude",
 		tokens:   []string{"claude", "claude-code"},
 		packages: []string{"@anthropic-ai/claude-code", "claude-code"},
 		titles:   []string{"claude code", "claude"},
 	},
 	{
 		id:       "codex",
-		name:     "Codex",
+		name:     "codex",
 		tokens:   []string{"codex", "openai-codex"},
 		packages: []string{"@openai/codex", "openai-codex"},
 		titles:   []string{"codex"},
 	},
 	{
 		id:       "gemini",
-		name:     "Gemini CLI",
+		name:     "Gemini",
 		tokens:   []string{"gemini", "gemini-cli"},
 		packages: []string{"@google/gemini-cli", "gemini-cli"},
 		titles:   []string{"gemini cli", "gemini"},
@@ -98,7 +99,7 @@ var knownAgents = []agentSpec{
 	},
 	{
 		id:       "agy",
-		name:     "Antigravity",
+		name:     "agy",
 		tokens:   []string{"agy", "antigravity", "antigravity-cli"},
 		packages: []string{"antigravity"},
 		titles:   []string{"antigravity"},
@@ -140,7 +141,7 @@ var knownAgents = []agentSpec{
 	},
 	{
 		id:       "kimi",
-		name:     "Kimi CLI",
+		name:     "Kimi",
 		tokens:   []string{"kimi", "kimi-cli"},
 		packages: []string{"kimi-cli"},
 		titles:   []string{"kimi"},
@@ -154,14 +155,14 @@ var knownAgents = []agentSpec{
 	},
 	{
 		id:       "pi",
-		name:     "Pi Agent",
+		name:     "pi",
 		tokens:   []string{"pi", "pi-coding-agent"},
 		packages: []string{"@mariozechner/pi-coding-agent", "pi-coding-agent"},
 		titles:   []string{"pi agent"},
 	},
 	{
 		id:       "copilot",
-		name:     "GitHub Copilot CLI",
+		name:     "copilot",
 		tokens:   []string{"copilot"},
 		packages: []string{"@github/copilot"},
 		titles:   []string{"github copilot"},
@@ -187,6 +188,19 @@ var knownAgents = []agentSpec{
 		packages: []string{"@vibe-kit/grok-cli", "grok-cli"},
 		titles:   []string{"grok cli", "grok"},
 	},
+}
+
+// AgentDisplayName shares short labels across process detection, launchers and settings.
+// Command aliases and OSC title patterns stay independent of the displayed name.
+func AgentDisplayName(id string) string {
+	id = strings.TrimSpace(id)
+	key := strings.ToLower(id)
+	for _, spec := range knownAgents {
+		if spec.id == key || slices.Contains(spec.tokens, key) {
+			return spec.name
+		}
+	}
+	return id
 }
 
 // SnapshotMetadata captures lightweight session state without blocking on OS

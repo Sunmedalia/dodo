@@ -55,7 +55,12 @@ func TestPaneToolbarResponsiveTargets(t *testing.T) {
 
 func TestPaneToolbarSplitAnchorSurvivesBadgeGrowth(t *testing.T) {
 	a, s, _, _ := newTestApp(t, 120, 32)
-	p := a.currentPane()
+	p, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.SyncFocusWithActivePane()
+	a.Draw()
 	r := p.Rect
 	x := r.X + r.W - 4*paneButtonWidth
 	a.HandleEvent(tcell.NewEventMouse(x, r.Y, tcell.Button1, tcell.ModNone))
@@ -142,6 +147,42 @@ func TestPaneFrameThemeVariants(t *testing.T) {
 			if mode == "mono" && !a.resizeBorder().HasReverse() {
 				t.Fatal("drag indistinguishable")
 			}
+		}
+	}
+}
+
+func TestSinglePaneTabSplitButtonsStayAnchored(t *testing.T) {
+	for _, w := range []int{28, 40, 80, 120} {
+		a, s, _, _ := newTestApp(t, w, 24)
+		p := a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+		a.SyncFocusWithActivePane()
+		for _, ascii := range []bool{false, true} {
+			a.ascii = ascii
+			buttons := " ◫  ⊟ "
+			if ascii {
+				buttons = " |  = "
+			}
+			x := w - 1 - 2*paneButtonWidth
+			for _, tool := range []string{"Edit", strings.Repeat("测试", 50)} {
+				p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running", Tool: tool})
+				a.Draw()
+				if got := screenRegionText(s, x, 0, 2*paneButtonWidth, 1); strings.TrimSuffix(got, "\n") != buttons {
+					t.Fatalf("width %d: expected %q at %d, got %q", w, buttons, x, got)
+				}
+				if ch, _, _ := s.Get(a.tabStripEndX+1, 0); ch != "+" {
+					t.Fatalf("width %d: lost new tab button: %q", w, screenRegionText(s, 0, 0, w, 1))
+				}
+			}
+			a.HandleEvent(tcell.NewEventMouse(x+4, 0, tcell.Button1, tcell.ModNone))
+			a.HandleEvent(tcell.NewEventMouse(x+4, 0, tcell.ButtonNone, tcell.ModNone))
+			a.Draw()
+			if a.modal == nil || a.modal.Title != "Split Down" || a.modal.Anchor == nil || !a.modal.Anchor.Contains(x+4, 0) {
+				t.Fatalf("width %d: missing anchored split dropdown", w)
+			}
+			if _, st, _ := s.Get(x+4, 0); st != a.styles.AccentPill {
+				t.Fatalf("width %d: pressed split button lost highlight", w)
+			}
+			a.dismissAllModals()
 		}
 	}
 }

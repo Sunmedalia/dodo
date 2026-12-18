@@ -877,9 +877,9 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 		firstPrefW := displayWidth(rail + tsStr)
 		contPad := strings.Repeat(" ", displayWidth(tsStr))
 		wrapped := wrapWordText(it.Text, max(1, w-firstPrefW))
-		railSt := a.styles.Raised.Foreground(a.palette.Muted).Bold(true)
-		tsSt := a.styles.Raised.Foreground(a.palette.Muted)
-		bodySt := a.styles.Raised.Bold(true)
+		railSt := a.styles.Accent.Bold(true)
+		tsSt := a.styles.Muted
+		bodySt := a.styles.Base
 		for idx, line := range wrapped {
 			if idx == 0 {
 				var runs []styledRun
@@ -888,9 +888,9 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 					runs = append(runs, styledRun{text: tsStr, style: tsSt})
 				}
 				runs = append(runs, styledRun{text: line, style: bodySt})
-				rows = append(rows, newRunsLine(a.styles.Raised, true, runs...))
+				rows = append(rows, newRunsLine(a.styles.Base, false, runs...))
 			} else {
-				rows = append(rows, newRunsLine(a.styles.Raised, true,
+				rows = append(rows, newRunsLine(a.styles.Base, false,
 					styledRun{text: rail, style: railSt},
 					styledRun{text: contPad + line, style: bodySt},
 				))

@@ -1185,7 +1185,7 @@ func TestMuxHookedAgentLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	tab, err := mgr.muxNewTab(daemon.MuxNewTabRequest{Agent: "pi"})
-	if err != nil || tab.Tab.Index != 2 || tab.Pane.Kind != "terminal" || tab.Pane.Title != "Pi Coding Agent" {
+	if err != nil || tab.Tab.Index != 2 || tab.Pane.Kind != "terminal" || tab.Pane.Title != "pi" {
 		t.Fatalf("new tab %+v %v", tab, err)
 	}
 	split, err := mgr.muxSplit(daemon.MuxSplitRequest{Target: tab.Pane.Ref, Agent: "pi", Title: "pi-2", Axis: "vertical"})

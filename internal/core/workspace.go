@@ -216,7 +216,7 @@ func staleAgentHook(ext *ExternalAgentStatus, insp terminal.Inspection, before t
 type DetectedTerminalAgent struct {
 	CompletedAt   time.Time                  // inferred end of a hookless Codex turn
 	Agent         string                     // canonical agent id, e.g. "claude", "codex", "agy", "opencode", "pi", "omp", "grok"
-	AgentName     string                     // human display name, e.g. "Claude Code", "Codex", "Antigravity"
+	AgentName     string                     // human display name, e.g. "Claude", "codex", "agy"
 	Foreground    string                     // foreground command binary name when non-idle
 	Running       bool                       // true when actively executing (streaming output / progress / non-agent cmd)
 	CommandActive bool                       // true when a foreground child process is alive (!shellIdle)

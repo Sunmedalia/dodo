@@ -300,6 +300,7 @@ type App struct {
 	inPopupRender      bool
 	activeTiledFrame   core.Rect
 	tiledPaneCount     int
+	tabPaneStatus      styledRun
 	paneRects          map[int]core.Rect
 	paneContentRects   map[int]core.Rect
 
@@ -2806,11 +2807,13 @@ func (a *App) Draw() {
 			}
 		}
 
-		a.drawTopBar()
 		if sideW > 0 {
 			a.drawSidebar()
 		}
+		a.tabPaneStatus = styledRun{}
 		a.drawCanvas()
+		// The single pane supplies its live status while drawing its body.
+		a.drawTopBar()
 		a.drawSelectionOverlay()
 		a.drawDragDropOverlay()
 		a.drawBottomBar()

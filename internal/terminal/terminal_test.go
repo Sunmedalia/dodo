@@ -282,7 +282,7 @@ func TestRemoteInspectOSCTitleFallback(t *testing.T) {
 	defer s.Close()
 	s.Feed([]byte("\x1b]2;Claude Code\x07"))
 	got := s.Inspect("/bin/bash")
-	if got.Agent != "claude" || got.AgentName != "Claude Code" {
+	if got.Agent != "claude" || got.AgentName != "Claude" {
 		t.Fatalf("expected OSC title fallback to detect claude, got %+v", got)
 	}
 	be.mu.Lock()

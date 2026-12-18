@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"dodo/internal/daemon"
+	"dodo/internal/terminal"
 )
 
 // PaneStatus summarizes one pane inside a workspace tab for sidebar and tab UI.
@@ -64,30 +65,10 @@ func displayAgentLabel(agentID, agentName string) string {
 		return s
 	}
 	switch strings.ToLower(strings.TrimSpace(agentID)) {
-	case "claude", "claude-code":
-		return "Claude Code"
-	case "codex", "openai-codex":
-		return "Codex"
-	case "agy", "antigravity":
-		return "Antigravity"
-	case "opencode":
-		return "OpenCode"
-	case "pi", "pi-coding-agent":
-		return "Pi Agent"
-	case "omp", "oh-my-pi":
-		return "OMP"
-	case "grok", "grok-cli":
-		return "Grok"
-	case "gemini", "gemini-cli":
-		return "Gemini CLI"
 	case "cursor", "cursor-agent":
 		return "Cursor"
-	case "aider":
-		return "Aider"
-	case "goose":
-		return "Goose"
 	default:
-		return strings.TrimSpace(agentID)
+		return terminal.AgentDisplayName(agentID)
 	}
 }
 

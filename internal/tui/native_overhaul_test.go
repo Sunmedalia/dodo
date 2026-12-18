@@ -680,8 +680,15 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 		t.Fatalf("expected configPageHooks active, got %v", cv.current().kind)
 	}
 	txt := screenText(scr)
-	if !strings.Contains(txt, "Claude Code") || !strings.Contains(txt, "Codex CLI") || !strings.Contains(txt, "OpenCode") || !strings.Contains(txt, "Goose (CLI)") {
-		t.Fatalf("expected detected harnesses listed on Hooks page:\n%s", txt)
+	for _, label := range []string{"Claude", "codex", "OpenCode", "Goose"} {
+		if !strings.Contains(txt, label) {
+			t.Fatalf("missing %q on Hooks page:\n%s", label, txt)
+		}
+	}
+	for _, old := range []string{"(CLI)", "Codex CLI", "Claude Code", "Gemini CLI", "Antigravity"} {
+		if strings.Contains(txt, old) {
+			t.Fatalf("obsolete label %q on Hooks page:\n%s", old, txt)
+		}
 	}
 
 	// 2. Toggle Hook Scope (index 0) from user -> project.
@@ -692,7 +699,7 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 		t.Fatal("expected Hook Scope toggled to project")
 	}
 
-	// 3. Install Claude Code hook in project scope (index 1).
+	// 3. Install Claude hook in project scope (index 1).
 	cv.current().selected = 1
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	app.Draw()
@@ -704,7 +711,7 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 		t.Fatalf("expected hooked badge after install:\n%s", screenText(scr))
 	}
 
-	// 4. Press Enter on Claude Code again -> opens secondary confirmation modal (must NOT uninstall yet).
+	// 4. Press Enter on Claude again -> opens secondary confirmation modal (must NOT uninstall yet).
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	app.Draw()
 	if app.modal == nil || !app.modal.Confirm {
@@ -714,7 +721,7 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 		t.Fatal("Claude hook must not be removed before confirmation")
 	}
 	confirmScreen := screenText(scr)
-	if !strings.Contains(confirmScreen, "Confirm Uninstall: Claude Code Hooks") || !strings.Contains(confirmScreen, "PreToolUse") || !strings.Contains(confirmScreen, "settings.local.json") {
+	if !strings.Contains(confirmScreen, "Confirm Uninstall: Claude Hooks") || !strings.Contains(confirmScreen, "PreToolUse") || !strings.Contains(confirmScreen, "settings.local.json") {
 		t.Fatalf("expected confirmation modal to show target file and events:\n%s", confirmScreen)
 	}
 
@@ -736,11 +743,11 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 	if config.IsExternalHookInstalled("claude", claudeProjFile) {
 		t.Fatalf("expected Claude hook uninstalled from %s after confirmation", claudeProjFile)
 	}
-	if !strings.Contains(app.toast, "Uninstalled Claude Code") || !strings.Contains(app.toast, "PreToolUse") {
+	if !strings.Contains(app.toast, "Uninstalled Claude") || !strings.Contains(app.toast, "PreToolUse") {
 		t.Fatalf("expected uninstall toast with removed details, got %q", app.toast)
 	}
 	summaryScreen := screenText(scr)
-	if !strings.Contains(summaryScreen, "Uninstalled Claude Code Hooks") || !strings.Contains(summaryScreen, "settings.local.json") || !strings.Contains(summaryScreen, "PreToolUse") {
+	if !strings.Contains(summaryScreen, "Uninstalled Claude Hooks") || !strings.Contains(summaryScreen, "settings.local.json") || !strings.Contains(summaryScreen, "PreToolUse") {
 		t.Fatalf("expected deletion summary modal listing deleted file & events:\n%s", summaryScreen)
 	}
 	// Dismiss deletion summary modal.
@@ -811,19 +818,19 @@ func TestConfigPaneHooksRepairAndUninstallAllConfirmation(t *testing.T) {
 	items := app.buildHooksConfigItems(cv)
 	claudeIdx := -1
 	for i, it := range items {
-		if strings.Contains(it.label, "Claude Code") {
+		if strings.Contains(it.label, "Claude") {
 			claudeIdx = i
 			break
 		}
 	}
 	if claudeIdx < 0 {
-		t.Fatal("Claude Code item not found")
+		t.Fatal("Claude item not found")
 	}
 	cv.current().selected = claudeIdx
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	app.Draw()
-	if app.modal == nil || !strings.Contains(app.modal.Title, "Manage Claude Code Hooks") {
-		t.Fatalf("expected Manage Claude Code Hooks modal, got %+v", app.modal)
+	if app.modal == nil || !strings.Contains(app.modal.Title, "Manage Claude Hooks") {
+		t.Fatalf("expected Manage Claude Hooks modal, got %+v", app.modal)
 	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	app.Draw()
@@ -1183,5 +1190,41 @@ func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testin
 	gotAfter := app.cfg.NativeAgent.MCPServers["fs"]
 	if gotAfter.Transport != "stdio" || gotAfter.Command != "/usr/local/My Bin/mcp" || !reflect.DeepEqual(gotAfter.Args, wantArgs) || gotAfter.Env["TOKEN"] != "keep" || gotAfter.TimeoutSec != 45 || !gotAfter.Disabled {
 		t.Fatalf("existing MCP entry was overwritten by duplicate Add: %+v", gotAfter)
+	}
+}
+
+func TestAgentScrollHintClearsSplitWideGlyph(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 80, 24)
+	p := app.mgr.ActiveWorkspace().ActivePane()
+	r := core.Rect{W: 40, H: 4}
+	hintX := r.W - 2 - displayWidth(" ↓ 1 below · G ")
+	// Position the second cell of 界 exactly under the left edge of the hint.
+	body := strings.Repeat("a", hintX-2) + "界"
+	snap := core.AgentSnapshot{Items: []core.TranscriptItem{
+		{ID: "reply", Kind: core.ItemAssistant, Text: "one\ntwo\n" + body + "\nlast"},
+	}}
+	for name, surface := range map[string]renderSurface{
+		"local":       scr,
+		"shared":      &mirrorScreen{viewW: 80, viewH: 24},
+		"independent": &clientFrameSurface{viewW: 80, viewH: 24},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app.screen = surface
+			v := newAgentPaneView()
+			v.scrollLines = 1
+			surface.Fill(' ', app.styles.Base)
+			app.drawAgentTranscript(r, snap, v, p.Agent)
+			for x, want := range map[int]string{hintX - 2: "a", hintX - 1: " ", hintX + 1: "↓"} {
+				if got, _, w := surface.Get(x, r.H-1); got != want || w != 1 {
+					t.Fatalf("column %d: got %q width %d, want %q width 1", x, got, w, want)
+				}
+			}
+			v.scrollLines = 0
+			surface.Fill(' ', app.styles.Base)
+			app.drawAgentTranscript(r, snap, v, p.Agent)
+			if got, _, w := surface.Get(hintX-1, r.H-2); got != "界" || w != 2 {
+				t.Fatalf("after scrolling: got %q width %d", got, w)
+			}
+		})
 	}
 }

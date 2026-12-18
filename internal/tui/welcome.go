@@ -4,9 +4,11 @@ import (
 	"context"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"dodo/internal/config"
 	"dodo/internal/core"
+	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 )
 
@@ -74,14 +76,13 @@ func (a *App) discoverLaunchTools() {
 	}
 	a.spawnBG(func(ctx context.Context) {
 		var found []launchTool
-		for _, tool := range []launchTool{{id: "claude", label: "Claude Code"}, {id: "codex", label: "Codex"}, {id: "gemini", label: "Gemini CLI"}} {
+		for _, id := range []string{"claude", "codex", "gemini"} {
 			if ctx.Err() != nil {
 				return
 			}
-			result, err := resolver.Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: tool.id}, DisallowBatch: true})
+			result, err := resolver.Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: id}, DisallowBatch: true})
 			if err == nil && filepath.IsAbs(result.Path) {
-				tool.path = result.Path
-				found = append(found, tool)
+				found = append(found, launchTool{id: id, label: terminal.AgentDisplayName(id), path: result.Path})
 			}
 		}
 		seen := map[string]bool{}
@@ -110,7 +111,7 @@ func (a *App) discoverLaunchTools() {
 
 func (a *App) launchChoices() []launchTool {
 	rows := append([]launchTool(nil), a.launchTools...)
-	rows = append(rows, launchTool{id: "native", label: "dodo Agent"}, launchTool{id: "shell", label: "Terminal"}, launchTool{id: "workspace", label: "New workspace"}, launchTool{id: "resume", label: "Resume a conversation"})
+	rows = append(rows, launchTool{id: "native", label: config.NativeAgentID}, launchTool{id: "shell", label: "Terminal"}, launchTool{id: "workspace", label: "New workspace"}, launchTool{id: "resume", label: "Resume a conversation"})
 	if a.recentViews[1] != 0 {
 		statuses := a.frameWorkspaceStatuses()
 		for _, id := range a.recentViews[1:] {
@@ -258,7 +259,7 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot, v *agentPan
 		case "resume":
 			hint = "/resume"
 		default:
-			if row.path != "" {
+			if row.path != "" && !strings.EqualFold(row.label, row.id) {
 				hint = row.id
 			}
 		}

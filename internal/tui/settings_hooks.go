@@ -183,7 +183,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		items = append(items, configItem{
 			id:         "hooks.cli." + st.ID,
 			category:   "Hooks",
-			label:      st.Name + " (CLI)",
+			label:      st.Name,
 			detail:     detail,
 			badge:      "detected",
 			badgeStyle: "muted",
