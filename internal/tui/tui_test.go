@@ -1225,7 +1225,7 @@ func TestExternalAgentHookBadgeAndJumpToPermission(t *testing.T) {
 	})
 	app.Draw()
 	txt := screenText(scr)
-	if !strings.Contains(txt, "claude") || !strings.Contains(txt, "Bash") || !strings.Contains(txt, "1 active") {
+	if !strings.Contains(txt, "Claude") || !strings.Contains(txt, "Bash") || !strings.Contains(txt, "1 active") {
 		t.Fatalf("expected external agent running badge on terminal & top bar:\n%s", txt)
 	}
 

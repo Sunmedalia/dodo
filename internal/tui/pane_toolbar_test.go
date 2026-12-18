@@ -218,9 +218,9 @@ func TestHookedTerminalHeaderUsesAgentLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "idle"})
+	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "antigravity", State: "idle"})
 	a.Draw()
-	if header := screenRegionText(s, p.Rect.X, p.Rect.Y, p.Rect.W, 1); !strings.Contains(header, "Claude") {
+	if header := screenRegionText(s, p.Rect.X, p.Rect.Y, p.Rect.W, 1); !strings.Contains(header, "agy") {
 		t.Fatalf("unexpected agent label: %q", header)
 	}
 }
