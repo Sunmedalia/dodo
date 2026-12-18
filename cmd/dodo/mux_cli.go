@@ -827,12 +827,14 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if targetDir == "" {
 		targetDir, _, _ = daemon.ResolveTarget(g.Dir)
 	}
+	var notice daemon.DetachPayload
+	var attachErr error
 	if g.Remote == "" {
 		repairStartupHooks(targetDir)
+		notice, attachErr = attachProjects(g.ConfigPath, rd.SocketPath, targetDir, "", devTty)
+	} else {
+		notice, attachErr = daemon.AttachWithOptions(rd.SocketPath, targetDir, "", devTty, daemon.AttachOptions{WorkspaceMode: "ade"})
 	}
-	notice, attachErr := daemon.AttachWithOptions(rd.SocketPath, targetDir, "", devTty, daemon.AttachOptions{
-		WorkspaceMode: "ade",
-	})
 	if notice.Message != "" {
 		fmt.Fprintln(env.Stderr, notice.Message)
 	}

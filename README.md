@@ -127,6 +127,10 @@ dodo --doctor                          # 检查工具链与内置 dodo Agent
 dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 ```
 
+## 多项目控制台
+
+在 macOS 或 Linux 的本地工作台按 `Ctrl+K`，选择 **Open Project** 并输入另一个项目的目录。点击侧栏底部的项目名即可切换，也可以按 `Ctrl+Space` 再按 `m` 搜索。每个项目保留自己的 daemon，切换后原项目的终端和 Agent 继续运行。参见[多项目切换](docs/usage.md#多项目切换)。
+
 ## 多 Agent 编排
 
 运行 `dodo mux start .`，再用 `dodo worker start --agent codex --task "检查最近一次提交" --json` 派遣独立 Worker。按 `Ctrl+K` 搜索 **Tasks** 查看进度、处理决策或跳转到终端。参见[编排指南](docs/orchestration.md)和[并行审阅示例](.dodo/workflows/review.yaml)。

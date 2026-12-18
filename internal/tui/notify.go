@@ -543,6 +543,34 @@ func (a *App) syncPaneAttention() {
 	}
 }
 
+// Detached daemons have no draw pass. Track transitions without emitting
+// terminal notifications or treating the last selected pane as focused.
+func (a *App) syncDetachedAttention() {
+	tr := &a.attention
+	tr.ensureInit()
+	live := map[int]struct{}{}
+	for id, p := range a.mgr.PaneReferences() {
+		live[id] = struct{}{}
+		state, _, _, at := paneLiveState(p)
+		prev, seen := tr.lastState[id]
+		tr.lastState[id] = state
+		if state == "completed" && seen && (prev != state || (!at.IsZero() && !at.Equal(tr.lastCompletedAt[id]))) {
+			tr.unreadDone[id] = true
+			tr.lastCompletedAt[id] = at
+		}
+		if state == "running" {
+			delete(tr.unreadDone, id)
+			delete(tr.unreadDoneInfo, id)
+		}
+		if state == "error" {
+			tr.current[id] = AttentionError
+		} else {
+			delete(tr.current, id)
+		}
+	}
+	tr.prune(live)
+}
+
 // topBarDoneNotice returns the top-right completion pill text and target pane
 // when one or more agents have finished executing.
 func (a *App) topBarDoneNotice() (label string, targetPaneID int, isUnread bool) {
