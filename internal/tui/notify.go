@@ -646,17 +646,18 @@ func (a *App) jumpToCompletedAgent(paneID int) {
 
 type notificationReturn struct {
 	from, to int
+	zoomed   bool
 }
 
-func (a *App) rememberNotificationJump(from, to int) {
-	if from > 0 && from != to {
-		a.paneReturn = notificationReturn{from: from, to: to}
+func (a *App) rememberNotificationJump(from core.ViewSnapshot, to int) {
+	if from.ActivePaneID > 0 && from.ActivePaneID != to {
+		a.paneReturn = notificationReturn{from: from.ActivePaneID, to: to, zoomed: from.ZoomedPaneID == from.ActivePaneID}
 	}
 }
 
 func (a *App) focusNotificationPane(id int) bool {
-	from := a.currentView().ActivePaneID
-	if !a.focusPaneByID(id) {
+	from := a.currentView()
+	if !a.focusPaneByID(id, false) {
 		return false
 	}
 	a.rememberNotificationJump(from, id)
@@ -666,7 +667,7 @@ func (a *App) focusNotificationPane(id int) bool {
 func (a *App) returnFromNotification() {
 	jump := a.paneReturn
 	a.paneReturn = notificationReturn{}
-	if jump.from > 0 && jump.to == a.currentView().ActivePaneID && !a.focusPaneByID(jump.from) {
+	if jump.from > 0 && jump.to == a.currentView().ActivePaneID && !a.focusPaneByID(jump.from, jump.zoomed) {
 		a.Toast("Previous pane closed")
 	}
 }

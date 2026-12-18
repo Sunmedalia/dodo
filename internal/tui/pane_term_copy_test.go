@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dodo/internal/core"
 	"dodo/internal/terminal"
@@ -193,9 +194,12 @@ func TestQuickHintRootFileWindowsBackslashWideCursorAndZoomedSyncInput(t *testin
 	if err != nil || p2 == nil {
 		t.Fatalf("SplitActive failed: %v", err)
 	}
-	var wroteP2 []byte
+	wroteP2 := make(chan string, 1)
 	p2Backend := &syncRecordingTermBackend{closed: make(chan struct{}), onWrite: func(b []byte) {
-		wroteP2 = append(wroteP2, b...)
+		select {
+		case wroteP2 <- string(b):
+		default:
+		}
 	}}
 	sess2, err := terminal.StartBackendWithOptions(p2Backend, terminal.StartOptions{Dir: ws.Root, Width: 40, Height: 20})
 	if err != nil {
@@ -210,8 +214,19 @@ func TestQuickHintRootFileWindowsBackslashWideCursorAndZoomedSyncInput(t *testin
 	app.mgr.ToggleSyncInput()
 	app.mgr.ToggleZoom()
 	app.SyncFocusWithActivePane()
+	_, target := app.mgr.CreateSharedWorkspaceIn("other", core.PaneTerminal, false)
+	target.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "permission"})
+	app.jumpToPermission()
+	app.Draw()
+	clickText(t, app, scr, app.bottomBarRect.Y, "Back")
+	if vs := app.currentView(); vs.ActivePaneID != p1.ID || vs.ZoomedPaneID != p1.ID || !vs.SyncInput {
+		t.Fatalf("Back lost zoom or sync state: active=%d zoom=%d sync=%v", vs.ActivePaneID, vs.ZoomedPaneID, vs.SyncInput)
+	}
+
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "x", tcell.ModNone))
-	if len(wroteP2) != 0 {
+	select {
+	case <-time.After(100 * time.Millisecond):
+	case wroteP2 := <-wroteP2:
 		t.Fatalf("zoomed SyncInput leaked keystrokes to occluded pane p2: %q", string(wroteP2))
 	}
 }

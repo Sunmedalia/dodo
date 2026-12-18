@@ -59,6 +59,7 @@ var knownKeyActions = map[string]bool{
 	"project.prev":               true,
 	"project.next":               true,
 	"workbench.jump_permission":  true,
+	"workbench.jump_back":        true,
 	"workbench.open_inbox":       true,
 	"workbench.workspace_1":      true,
 	"workbench.workspace_2":      true,
@@ -252,6 +253,8 @@ func defaultKeySpecs() []defaultKeySpec {
 		{"ctrl+space>$", "workbench.rename_workspace", scopeGlobal},
 		{"f2", "workbench.rename_tab", scopeNonTerminal},
 		{"ctrl+space>p", "workbench.jump_permission", scopeGlobal},
+		{"ctrl+space>backspace", "workbench.jump_back", scopeGlobal},
+		{"ctrl+space>ctrl+h", "workbench.jump_back", scopeGlobal}, // BS (0x08)
 		{"ctrl+space>i", "workbench.open_inbox", scopeGlobal},
 		{"ctrl+space>:", "workbench.command_palette", scopeGlobal},
 		{"ctrl+space>space", "workbench.command_palette", scopeGlobal},
@@ -792,6 +795,9 @@ func (a *App) executeKeyAction(action string) bool {
 		return a.cycleProject(-1)
 	case "project.next":
 		return a.cycleProject(1)
+	case "workbench.jump_back":
+		a.returnFromNotification()
+		return true
 	case "workbench.jump_permission":
 		a.jumpToPermission()
 		return true

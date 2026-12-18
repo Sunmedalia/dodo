@@ -1112,3 +1112,31 @@ func TestReturnAfterSourceClosed(t *testing.T) {
 		t.Fatal("stale return target not handled")
 	}
 }
+
+func TestZenPermissionReturnShortcut(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 100, 32)
+	origin := a.currentPane()
+	_, target := a.mgr.CreateSharedWorkspaceIn("other", core.PaneTerminal, false)
+	target.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "permission", Message: "Approve command"})
+	a.zen = true
+	a.Draw()
+	chord := func(key tcell.Key, text string) {
+		a.HandleEvent(tcell.NewEventKey(tcell.KeyNUL, "", tcell.ModCtrl))
+		a.HandleEvent(tcell.NewEventKey(key, text, tcell.ModNone))
+		a.Draw()
+	}
+	chord(tcell.KeyRune, "p")
+	if a.currentPane() != target || a.bottomBarRect.H != 0 {
+		t.Fatal("expected permission target with no bottom bar")
+	}
+	chord(tcell.KeyBackspace2, "")
+	if !a.zen || a.currentPane() != origin || a.paneReturn.from != 0 {
+		t.Fatal("shortcut did not return in Zen mode")
+	}
+	chord(tcell.KeyRune, "p")
+	a.focusAgentPane(origin.ID)
+	a.Draw()
+	if a.paneReturn.from != 0 {
+		t.Fatal("manual focus change in Zen mode left a stale return")
+	}
+}

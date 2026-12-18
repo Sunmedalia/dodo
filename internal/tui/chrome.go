@@ -1115,9 +1115,6 @@ func (a *App) drawBottomBar() {
 	})
 	x += mw
 
-	if a.paneReturn.to != vs.ActivePaneID {
-		a.paneReturn = notificationReturn{}
-	}
 	if a.paneReturn.from > 0 {
 		label := fmt.Sprintf(" Back to p%d ", a.paneReturn.from)
 		if r.W < 42 {

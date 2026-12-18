@@ -127,7 +127,9 @@ func (m *WorkspaceManager) RestorePaneInTab(paneID int) bool {
 // FocusPaneByIDIn focuses paneID and returns its owning workspace, tab ID, and pane.
 // When mutateGlobal is false (independent multi-client mode), global m.activeWSID and
 // ws.WorkspaceTab are left untouched so other attached clients are not disturbed.
-func (m *WorkspaceManager) FocusPaneByIDIn(paneID int, mutateGlobal bool) (*Workspace, int, *Pane) {
+// Apply zoom under the same lock as focus so synced input never sees an
+// intermediate unzoomed tab when returning from a notification.
+func (m *WorkspaceManager) FocusPaneByIDIn(paneID int, mutateGlobal, zoom bool) (*Workspace, int, *Pane) {
 	if paneID <= 0 {
 		return nil, 0, nil
 	}
@@ -147,6 +149,9 @@ func (m *WorkspaceManager) FocusPaneByIDIn(paneID int, mutateGlobal bool) (*Work
 			}
 			if p.tab != nil {
 				p.tab.ZoomedPaneID = 0
+				if zoom {
+					p.tab.ZoomedPaneID = p.ID
+				}
 			}
 			m.mu.Unlock()
 			m.emitChange()

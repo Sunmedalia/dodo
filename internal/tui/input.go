@@ -725,7 +725,7 @@ func (a *App) handleKey(e *tcell.EventKey) {
 }
 
 func (a *App) jumpToPermission() {
-	from := a.currentView().ActivePaneID
+	from := a.currentView()
 	ws, tabID, p, perm := a.mgr.JumpToPendingPermissionIn(!a.viewOverride)
 	if perm == nil {
 		a.Toast("No pending permissions")
