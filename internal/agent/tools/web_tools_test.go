@@ -94,9 +94,10 @@ func TestWebDestinations(t *testing.T) {
 
 func TestWebParsing(t *testing.T) {
 	link := "https://go.dev/doc/"
-	item := `<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1` + base64.RawURLEncoding.EncodeToString([]byte(link)) + `">Go &amp; docs</a></h2><p>Go <b>标准库</b></p></li>`
-	got := parseWebResults("<ol>"+item+item+`<li class="b_algo"><h2><a href="javascript:bad()">bad</a></h2></li></ol>`, "Bing", 5)
-	if got != "1. Go & docs\nhttps://go.dev/doc/\nGo 标准库\n" {
+	item := `<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1` + base64.RawURLEncoding.EncodeToString([]byte(link)) + `">Go &amp; docs<span hidden>IGNORE</span></a></h2><p>Go <b>标准库</b><span style="display:none">INJECT</span></p></li>`
+	cnItem := `<li class="b_algo"><h2><a href="https://CN.BING.COM/ck/a?u=a1` + base64.RawURLEncoding.EncodeToString([]byte("https://pkg.go.dev/")) + `">Pkg</a></h2><p>Docs</p></li>`
+	got := parseWebResults("<ol>"+item+item+cnItem+`<li class="b_algo"><h2><a href="javascript:bad()">bad</a></h2></li></ol>`, "Bing", 5)
+	if got != "1. Go & docs\nhttps://go.dev/doc/\nGo 标准库\n2. Pkg\nhttps://pkg.go.dev/\nDocs\n" {
 		t.Fatal(got)
 	}
 	page := pageText("<title>文档</title><nav>menu</nav><main><h1>Intro</h1><p>hello <b>world</b></p><script>bad()</script></main><footer>copyright</footer>")
@@ -184,7 +185,7 @@ func TestWebArticleVisibility(t *testing.T) {
 		"<main hidden>hidden</main><main>visible</main>":                                                   "visible",
 		"<div hidden><main>hidden</main></div><article>visible</article>":                                  "visible",
 		"<article>one<article>nested</article></article><article>last</article>":                           "one\nnested\nlast",
-		"<main>yes<span hidden>no</span><span aria-hidden='true'>no</span><div style='color:red; DISPLAY: none !important'>no</div><p style='visibility:hidden'>no</p></main>": "yes",
+		"<main>yes<span hidden>no</span><span aria-hidden='true'>no</span><div style='color:red; DISPLAY: none !important'>no</div><div style='/*c*/display:/*c*/none'>no</div><div style='/*unclosed;visibility:hidden'>still-yes</div><p style='visibility:hidden'>no</p></main>": "yes\nstill-yes",
 	} {
 		if got := pageText(input); got != want {
 			t.Errorf("%s: got %q want %q", input, got, want)
@@ -313,5 +314,48 @@ func TestWebCancellationStopsFallback(t *testing.T) {
 	out := searchWeb(ctx, &ExecContext{}, json.RawMessage("{\"query\":\"Go\"}"), client)
 	if !out.IsError || calls != 1 {
 		t.Fatalf("canceled search made %d requests: %+v", calls, out)
+	}
+}
+
+func TestWebLongSearchRedirectAndUniquePermissionIDs(t *testing.T) {
+	query := strings.Repeat("文", 512)
+	client := &http.Client{
+		CheckRedirect: webClient.CheckRedirect,
+		Transport: webTestTransport(func(r *http.Request) *http.Response {
+			if r.URL.Host == "www.bing.com" {
+				resp := webFixture("text/plain", "")
+				resp.StatusCode = 302
+				resp.Header.Set("Location", "https://cn.bing.com/search?q="+url.QueryEscape(query))
+				return resp
+			}
+			return webFixture("text/html", `<ol><li class="b_algo"><h2><a href="https://go.dev/">Go</a></h2><p>Docs</p></li></ol>`)
+		}),
+	}
+	raw, _ := json.Marshal(map[string]string{"query": query})
+	out := searchWeb(t.Context(), &ExecContext{}, raw, client)
+	if out.IsError || !strings.Contains(out.Text, "https://go.dev/") {
+		t.Fatalf("long search redirect failed: %+v", out)
+	}
+
+	host := agent.NewLocalHostEnv(t.TempDir(), false, false)
+	var ids []string
+	host.PermissionFn = func(_ context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+		ids = append(ids, req.ToolCall.ToolCallID)
+		return acp.SelectedPermissionResult("reject_once"), nil
+	}
+	ec := &ExecContext{Host: host, Web: config.NativeWebConfig{RequirePermission: true}}
+	for _, q := range []string{`{"query":"Go 文档"}`, `{"query":"Rust 文档"}`} {
+		denied := WebSearchTool{}.Execute(t.Context(), ec, json.RawMessage(q))
+		if !denied.IsError || denied.Metadata["permissionDenied"] != true {
+			t.Fatalf("expected permissionDenied metadata, got %+v", denied)
+		}
+	}
+	if len(ids) != 2 || ids[0] == ids[1] {
+		t.Fatalf("expected unique ToolCallIDs, got %v", ids)
+	}
+
+	outHost := webPageOutput("old.example.org", "https://final.example.org/doc", "hello", 0)
+	if outHost.Title != "Read old.example.org" {
+		t.Fatalf("unexpected title %q", outHost.Title)
 	}
 }

@@ -192,7 +192,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 		if calls[idx].ToolName == "spawn_subagent" && cfgSnap.MaxCostUSDPerTurn > 0 {
 			return false
 		}
-		return isParallelSafeToolCall(s.registry, calls[idx], errMsg, s.host.WorkspaceRoot(), s.Mode() == "bypass")
+		return isParallelSafeToolCall(s.registry, calls[idx], errMsg, s.host.WorkspaceRoot(), s.Mode() == "bypass", s.webConfig().RequirePermission || cfgSnap.EffectiveRequireCommandPermission())
 	}, func(idx int) {
 		if ctx.Err() != nil {
 			outputs[idx] = tools.ToolOutput{IsError: true, Text: "cancelled"}
@@ -319,7 +319,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 // with adjacent read-only calls in the same LLM turn. In addition to tools
 // declaring ReadOnly()==true, low-risk read-only Bash invocations (which
 // never mutate files or trigger interactive permission prompts) are eligible.
-func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, workspaceRoot string, bypass bool) bool {
+func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, workspaceRoot string, bypass, webRequirePerm bool) bool {
 	if argErr != "" {
 		return true
 	}
@@ -330,6 +330,8 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, w
 	switch call.ToolName {
 	case "update_plan":
 		return false
+	case "web_search", "web_fetch":
+		return bypass || !webRequirePerm
 	case "Inbox":
 		var req tools.InboxRequest
 		return json.Unmarshal(call.Input, &req) == nil && (req.Action == "" || req.Action == "list")

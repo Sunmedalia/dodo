@@ -284,7 +284,7 @@ var (
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"autoCompact", "compactionThreshold", "enableRepoMap", "sandboxCommands",
 		"sensitiveFilePolicy", "requireCommandPermission", "permissionTimeoutSec",
-		"providers", "models", "hooks", "mcpServers", "skills", "ui",
+		"providers", "models", "hooks", "mcpServers", "web", "skills", "ui",
 	}
 	untrustedNativeSafeScalarKeys = []string{
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
@@ -294,6 +294,7 @@ var (
 		"autoCompact", "compactionThreshold", "enableRepoMap", "permissionTimeoutSec",
 	}
 	nativeUIAllowlist     = []string{"thinkingDisplay", "showToolArgs", "showTimestamps", "showTokenSpeed"}
+	nativeWebCanonical    = []string{"enabled", "searchProvider", "requirePermission", "timeoutSeconds", "maxResults"}
 	nativeSkillsCanonical = []string{"disabled", "extraDirs", "disableCompatDirs"}
 	nativeSkillsUntrusted = []string{"disabled", "disableCompatDirs"}
 	providerCanonicalKeys = []string{
@@ -646,6 +647,21 @@ func canonicalizeTrustedProjectLayer(rawMap map[string]json.RawMessage) (map[str
 					}
 					if enc, err := json.Marshal(cObj); err == nil {
 						cNA["ui"] = enc
+					}
+				}
+			}
+			if webRaw, hasWeb := cNA["web"]; hasWeb {
+				var obj map[string]json.RawMessage
+				if err := json.Unmarshal(webRaw, &obj); err != nil {
+					return nil, fmt.Errorf("nativeAgent.web: %w", err)
+				}
+				if obj != nil {
+					cObj, wCols := canonicalizeKnownKeys(obj, nativeWebCanonical)
+					if len(wCols) > 0 {
+						return nil, fmt.Errorf("nativeAgent.web: duplicate case-colliding key(s): %s", strings.Join(wCols, ", "))
+					}
+					if enc, err := json.Marshal(cObj); err == nil {
+						cNA["web"] = enc
 					}
 				}
 			}

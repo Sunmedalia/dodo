@@ -48,6 +48,24 @@ func publicWebIP(ip netip.Addr) bool {
 
 const maxWebURLBytes = 4096
 
+type webURLLimitKey struct{}
+
+func withWebURLLimit(ctx context.Context, limit int) context.Context {
+	if limit <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, webURLLimitKey{}, limit)
+}
+
+func webURLLimitFromContext(ctx context.Context) int {
+	if ctx != nil {
+		if limit, ok := ctx.Value(webURLLimitKey{}).(int); ok && limit > 0 {
+			return limit
+		}
+	}
+	return maxWebURLBytes
+}
+
 func checkWebURL(u *url.URL) error { return checkWebURLSize(u, maxWebURLBytes) }
 
 func checkWebURLSize(u *url.URL, limit int) error {
@@ -100,7 +118,7 @@ var webClient = &http.Client{
 		if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
 			return fmt.Errorf("HTTPS downgrade blocked")
 		}
-		return checkWebURL(req.URL)
+		return checkWebURLSize(req.URL, webURLLimitFromContext(req.Context()))
 	},
 }
 
@@ -112,6 +130,7 @@ func getWebWithURLLimit(ctx context.Context, client *http.Client, target string,
 	if err = ctx.Err(); err != nil {
 		return "", "", "", err
 	}
+	ctx = withWebURLLimit(ctx, limit)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return "", "", "", fmt.Errorf("invalid URL")

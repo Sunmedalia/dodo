@@ -843,7 +843,11 @@ func (s *Session) SetMode(mode string) error {
 		return fmt.Errorf("cannot enter %s mode in a read-only workspace", m)
 	}
 	s.mu.Lock()
+	prev := s.mode
 	s.mode = m
+	if prev == "bypass" && m != "bypass" && (s.cfg.Web.RequirePermission || s.cfg.EffectiveRequireCommandPermission()) {
+		s.cancelWebCallsLocked()
+	}
 	s.mu.Unlock()
 	s.emit(Event{Kind: EventModeChanged, Mode: m})
 	return nil

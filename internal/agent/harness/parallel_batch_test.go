@@ -88,22 +88,22 @@ func TestHarnessParallelizesLowRiskRunCommandsAndSerializesMutating(t *testing.T
 
 	// Medium/mutating commands must remain strictly serial.
 	reg := tools.DefaultRegistry()
-	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"go test ./..."}`)}, "", root, false) {
+	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"go test ./..."}`)}, "", root, false, false) {
 		t.Fatal("medium-risk command must not be marked parallel-safe")
 	}
-	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"rm -rf dist"}`)}, "", root, false) {
+	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"rm -rf dist"}`)}, "", root, false, false) {
 		t.Fatal("high-risk command must not be marked parallel-safe")
 	}
-	if !isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"git.exe log -n 5"}`)}, "", root, false) {
+	if !isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"git.exe log -n 5"}`)}, "", root, false, false) {
 		t.Fatal("low-risk git.exe log must be parallel-safe")
 	}
-	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"ls /etc"}`)}, "", root, false) {
+	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"ls /etc"}`)}, "", root, false, false) {
 		t.Fatal("cross-workspace low-risk command must not be marked parallel-safe")
 	}
-	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"cat .env"}`)}, "", root, false) {
+	if isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Bash", Input: json.RawMessage(`{"command":"cat .env"}`)}, "", root, false, false) {
 		t.Fatal("sensitive commands may prompt and must stay serial in auto mode")
 	}
-	if !isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Read", Input: json.RawMessage(`{"file_path":"/etc/hosts"}`)}, "", root, true) {
+	if !isParallelSafeToolCall(reg, llm.ContentPart{ToolName: "Read", Input: json.RawMessage(`{"file_path":"/etc/hosts"}`)}, "", root, true, false) {
 		t.Fatal("cross-workspace Read in bypass mode must be marked parallel-safe")
 	}
 }

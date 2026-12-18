@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"dodo/internal/acp"
@@ -40,7 +41,7 @@ func (WebFetchTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMe
 		return webError("web_fetch", "expected public HTTP(S) URL on default port without credentials")
 	}
 	if !allowWeb(ctx, ec, "Read public page", in.URL, raw) {
-		return webError("web_fetch", "network request denied; do not retry with another tool")
+		return webPermissionDenied("web_fetch")
 	}
 	final, kind, body, err := getWeb(ctx, ec.webHTTPClient(), in.URL)
 	if err != nil {
@@ -49,7 +50,11 @@ func (WebFetchTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMe
 	if kind == "text/html" || kind == "application/xhtml+xml" {
 		body = pageText(body)
 	}
-	return webPageOutput(u.Hostname(), final, body, in.Offset)
+	host := u.Hostname()
+	if fu, ferr := url.Parse(final); ferr == nil && fu.Hostname() != "" {
+		host = fu.Hostname()
+	}
+	return webPageOutput(host, final, body, in.Offset)
 }
 
 func webPageOutput(host, final, body string, offset int) ToolOutput {
@@ -83,7 +88,18 @@ func (ec *ExecContext) webTimeout() time.Duration {
 	return time.Duration(min(ec.Web.TimeoutSeconds, 60)) * time.Second
 }
 
+var webPermSeq atomic.Uint64
+
 func webError(name, msg string) ToolOutput { return ToolOutput{Title: name, IsError: true, Text: msg} }
+
+func webPermissionDenied(name string) ToolOutput {
+	return ToolOutput{
+		Title:    name,
+		IsError:  true,
+		Text:     "network request denied; do not retry with another tool",
+		Metadata: map[string]any{"permissionDenied": true},
+	}
+}
 
 func allowWeb(ctx context.Context, ec *ExecContext, action, value string, raw json.RawMessage) bool {
 	if ec == nil {
@@ -95,8 +111,9 @@ func allowWeb(ctx context.Context, ec *ExecContext, action, value string, raw js
 	if ec.Host == nil {
 		return false
 	}
+	callID := fmt.Sprintf("native-web-%d-%s", webPermSeq.Add(1), sanitizeTag(value))
 	result, err := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
-		ToolCall: acp.ToolCallSummary{ToolCallID: "native-web-" + sanitizeTag(value), Title: action + ": " + value, Kind: "read", RawInput: raw},
+		ToolCall: acp.ToolCallSummary{ToolCallID: callID, Title: action + ": " + value, Kind: "read", RawInput: raw},
 		Options:  []acp.PermissionOption{{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce}, {OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce}},
 	})
 	return err == nil && result.Outcome.Outcome == acp.OutcomeSelected && result.Outcome.OptionID == "allow_once"
@@ -144,7 +161,7 @@ func visibleText(root *html.Node) string {
 		if n.Type != html.ElementNode {
 			return
 		}
-		if skipWebTag(n.Data) {
+		if skipWebTag(n.Data) || hiddenWebElement(n) {
 			return
 		}
 		switch n.Data {
@@ -168,6 +185,28 @@ func visibleText(root *html.Node) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
+func stripCSSComments(s string) string {
+	var b strings.Builder
+	for len(s) > 0 {
+		start := strings.Index(s, "/*")
+		if start < 0 {
+			if b.Len() == 0 {
+				return s
+			}
+			b.WriteString(s)
+			break
+		}
+		b.WriteString(s[:start])
+		rest := s[start+2:]
+		end := strings.Index(rest, "*/")
+		if end < 0 {
+			break
+		}
+		s = rest[end+2:]
+	}
+	return b.String()
+}
+
 func hiddenWebElement(n *html.Node) bool {
 	for _, a := range n.Attr {
 		switch a.Key {
@@ -178,7 +217,7 @@ func hiddenWebElement(n *html.Node) bool {
 				return true
 			}
 		case "style":
-			for decl := range strings.SplitSeq(strings.ToLower(a.Val), ";") {
+			for decl := range strings.SplitSeq(strings.ToLower(stripCSSComments(a.Val)), ";") {
 				prop, val, ok := strings.Cut(decl, ":")
 				if !ok {
 					continue

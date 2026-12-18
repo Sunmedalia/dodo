@@ -69,7 +69,7 @@ func searchWeb(ctx context.Context, ec *ExecContext, raw json.RawMessage, client
 			return webError("web_search", ctx.Err().Error())
 		}
 		if !allowWeb(ctx, ec, "Search "+provider, in.Query, raw) {
-			return webError("web_search", "network request denied; do not retry with another tool")
+			return webPermissionDenied("web_search")
 		}
 		target := "https://html.duckduckgo.com/html/?q=" + url.QueryEscape(in.Query)
 		if provider == "Bing" {
@@ -127,7 +127,8 @@ func resultURL(href, provider string) string {
 	if err != nil {
 		return ""
 	}
-	if provider == "Bing" && (u.Hostname() == "www.bing.com" || u.Host == "") && u.Path == "/ck/a" {
+	host := strings.ToLower(u.Hostname())
+	if provider == "Bing" && (host == "www.bing.com" || host == "cn.bing.com" || u.Host == "") && u.Path == "/ck/a" {
 		encoded, ok := strings.CutPrefix(u.Query().Get("u"), "a1")
 		if !ok {
 			return ""
@@ -137,7 +138,7 @@ func resultURL(href, provider string) string {
 			return ""
 		}
 		u, err = url.Parse(string(decoded))
-	} else if provider == "DuckDuckGo" && (u.Hostname() == "duckduckgo.com" || u.Host == "" || u.Hostname() == "html.duckduckgo.com") && u.Path == "/l/" {
+	} else if provider == "DuckDuckGo" && (host == "duckduckgo.com" || u.Host == "" || host == "html.duckduckgo.com") && u.Path == "/l/" {
 		u, err = url.Parse(u.Query().Get("uddg"))
 	}
 	if err != nil || checkWebURL(u) != nil {
