@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/toolpath"
 )
@@ -37,10 +38,17 @@ func (a *App) rememberView(id int) {
 // Probe lazily on the daemon host, only when an empty conversation is visible.
 // Keep selection by name so a late result cannot change the action under Enter.
 func (a *App) discoverLaunchTools() {
-	if !a.loopRunning.Load() || a.launchChecked || a.mgr == nil {
+	if !a.loopRunning.Load() || a.mgr == nil {
 		return
 	}
-	a.launchChecked = true
+	root := a.activeWorkspaceRoot()
+	if a.launchChecked && a.launchRoot == root {
+		return
+	}
+	a.launchChecked, a.launchRoot = true, root
+	a.launchTools = nil
+	extra := append([]string(nil), a.cfg.ExtraPaths...)
+	detect := a.harnessDetectFn
 	resolver := a.mgr.Backend().ToolResolver()
 	if resolver == nil {
 		return
@@ -57,8 +65,21 @@ func (a *App) discoverLaunchTools() {
 				found = append(found, tool)
 			}
 		}
-		if len(found) > 0 && ctx.Err() == nil {
-			a.Post(func() { a.launchTools = found })
+		seen := map[string]bool{}
+		for _, tool := range found {
+			seen[tool.id] = true
+		}
+		for _, h := range config.LaunchableHarnesses(root, extra, detect) {
+			if !seen[h.ID] {
+				found = append(found, launchTool{id: h.ID, label: h.Name, path: h.BinaryPath})
+			}
+		}
+		if ctx.Err() == nil {
+			a.Post(func() {
+				if a.launchRoot == root {
+					a.launchTools = found
+				}
+			})
 		}
 	})
 }

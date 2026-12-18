@@ -19,6 +19,15 @@ type paneInspectTask struct {
 	shellIdle   bool
 }
 
+func detectedAgentBadge(id, name string, det *DetectedTerminalAgent) *daemon.MuxAgentBadge {
+	badge := &daemon.MuxAgentBadge{ID: id, Name: name}
+	if det != nil && det.Agent == id {
+		badge.Running = det.Running
+		badge.Completed = det.CodexDone()
+	}
+	return badge
+}
+
 func applyInspectTasks(workspaces []*daemon.MuxWorkspaceInfo, tasks []paneInspectTask) {
 	for _, task := range tasks {
 		if task.wsIdx < 0 || task.wsIdx >= len(workspaces) {
@@ -35,12 +44,7 @@ func applyInspectTasks(workspaces []*daemon.MuxWorkspaceInfo, tasks []paneInspec
 		applyExternalAgentStaleness(p, task.shellIdle, insp, task.detStatus)
 		p.Foreground = insp.Foreground
 		if insp.Agent != "" {
-			running := task.detStatus != nil && task.detStatus.Agent == insp.Agent && task.detStatus.Running
-			p.DetectedAgent = &daemon.MuxAgentBadge{
-				ID:      insp.Agent,
-				Name:    insp.AgentName,
-				Running: running,
-			}
+			p.DetectedAgent = detectedAgentBadge(insp.Agent, insp.AgentName, task.detStatus)
 			if !task.customTitle {
 				p.Title = insp.AgentName
 			}
@@ -193,11 +197,7 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 			info.Title = defaultTerminalPaneTitle(info.Ref, p.ID)
 		}
 		if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
-			info.DetectedAgent = &daemon.MuxAgentBadge{
-				ID:      det.Agent,
-				Name:    det.AgentName,
-				Running: det.Running,
-			}
+			info.DetectedAgent = detectedAgentBadge(det.Agent, det.AgentName, det)
 			if info.Foreground == "" && det.Foreground != "" {
 				info.Foreground = det.Foreground
 			}
@@ -272,6 +272,9 @@ func computeUnifiedPaneState(info daemon.MuxPaneInfo) string {
 			return info.ExternalAgentState
 		}
 		if info.DetectedAgent != nil && info.DetectedAgent.ID != "" {
+			if info.DetectedAgent.Completed {
+				return "completed"
+			}
 			if info.DetectedAgent.Running {
 				return "running"
 			}
@@ -597,16 +600,12 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 			inspectedLive = true
 		}
 		if insp.Agent != "" {
-			running := detStatus != nil && detStatus.Agent == insp.Agent && detStatus.Running
-			detAgent = &daemon.MuxAgentBadge{ID: insp.Agent, Name: insp.AgentName, Running: running}
+			detAgent = detectedAgentBadge(insp.Agent, insp.AgentName, detStatus)
+
 		}
 	}
 	if !inspectedLive && detAgent == nil && detStatus != nil && detStatus.Agent != "" {
-		detAgent = &daemon.MuxAgentBadge{
-			ID:      detStatus.Agent,
-			Name:    detStatus.AgentName,
-			Running: detStatus.Running,
-		}
+		detAgent = detectedAgentBadge(detStatus.Agent, detStatus.AgentName, detStatus)
 		if fg == "" {
 			fg = detStatus.Foreground
 		}

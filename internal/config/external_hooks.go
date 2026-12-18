@@ -356,6 +356,28 @@ func ExternalHookSettingsPath(agentID string, project bool, projectDir, homeDir 
 	}
 }
 
+// LaunchableHarnesses merges user and workspace hooks, keeping only resolved programs.
+func LaunchableHarnesses(root string, extraPaths []string, detect func(HarnessDetectOptions) []ExternalHarnessStatus) []ExternalHarnessStatus {
+	if detect == nil {
+		detect = DetectExternalHarnesses
+	}
+	var result []ExternalHarnessStatus
+	seen := make(map[string]bool)
+	for _, project := range []bool{false, true} {
+		if project && root == "" {
+			continue
+		}
+		for _, h := range detect(HarnessDetectOptions{ProjectDir: root, Project: project, ExtraPaths: extraPaths}) {
+			if !h.Hooked || seen[h.ID] || !filepath.IsAbs(h.BinaryPath) {
+				continue
+			}
+			seen[h.ID] = true
+			result = append(result, h)
+		}
+	}
+	return result
+}
+
 // DetectExternalHarnesses probes the local machine for installed external AI
 // CLI harnesses and checks whether Dodo hooks are installed for each hookable
 // harness in the requested scope.

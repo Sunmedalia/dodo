@@ -325,6 +325,17 @@ func SettingMetadata() []SettingMeta {
 			Default:     true,
 			Scope:       "both",
 		},
+		{
+			ID:          "nativeAgent.ui.showTokenSpeed",
+			Path:        []string{"nativeAgent", "ui", "showTokenSpeed"},
+			Category:    "display",
+			Label:       "Show Token Speed",
+			Description: "Show output tokens per second in the composer footer",
+			Keywords:    []string{"tokens", "speed", "throughput"},
+			Type:        "boolean",
+			Default:     false,
+			Scope:       "both",
+		},
 
 		// --- Safety & Budgets ---
 		{

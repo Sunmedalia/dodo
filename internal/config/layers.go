@@ -293,7 +293,7 @@ var (
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"autoCompact", "compactionThreshold", "enableRepoMap", "permissionTimeoutSec",
 	}
-	nativeUIAllowlist     = []string{"thinkingDisplay", "showToolArgs", "showTimestamps"}
+	nativeUIAllowlist     = []string{"thinkingDisplay", "showToolArgs", "showTimestamps", "showTokenSpeed"}
 	nativeSkillsCanonical = []string{"disabled", "extraDirs", "disableCompatDirs"}
 	nativeSkillsUntrusted = []string{"disabled", "disableCompatDirs"}
 	providerCanonicalKeys = []string{

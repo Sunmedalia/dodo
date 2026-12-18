@@ -46,6 +46,7 @@ If `$DODO_DISPATCH_ID` is set in your environment, you are running as a Dodo man
 | Domain | Most-Used Commands |
 |---|---|
 | **Mux** | `dodo mux start . --json` · `dodo mux ls --json` · `dodo mux exec --json "<cmd>"` · `dodo mux split -v -k terminal --title srv -d` · `dodo mux prompt -t <pane> --wait --timeout 5m "<prompt>"` · `dodo mux wait -t <pane> --idle --timeout 2m --capture` · `dodo mux new-workspace --worktree <slug> --json` |
+| **Quick launch** | `dodo mux new-tab --agent pi --json` · `dodo mux split -x --agent codex --json` · `dodo mux split -v --agent pi -d --json` |
 | **Hooks** | `dodo hook status [--project] --json` · `dodo hook install <agent> [--project] --dry-run` · `dodo hook test <agent>` · `dodo hook uninstall <agent> --yes` |
 | **Inbox** | `dodo inbox unread --to <agent> --json` · `dodo inbox send --to <agent> --stdin <<'EOF'` · `dodo inbox ack --reader <agent> <msg_id> --json` · `dodo mux events --types inbox.message --timeout 60s --json` |
 | **Orchestration** | `dodo worker start --agent codex --task "..." --worktree new --request-id <id> --json` · `dodo run create` / `show` / `diff` / `integrate` · `dodo task create` / `wait` / `ask` · `dodo gate list` / `resolve` · `dodo workflow validate` / `run` |

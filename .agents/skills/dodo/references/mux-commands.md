@@ -65,9 +65,9 @@ Supported pane kinds (`-k`/`--kind`, `toggle`, layout specs, `-t`):
 
 | Command | Key Flags |
 |---|---|
-| `dodo mux split` (`split-window`, `sp`) | `-t <target>`, `-x`/`--horizontal` (left/right, default) / `-v`/`--vertical` (top/bottom) / `--axis`, `-k/--kind <kind>` (default `terminal`), `-c/--cwd <dir>`, `--title <name>`, `--cmd <command>`, `--ratio <0.15..0.85>`, `-b/--before`, `-d/--detach`, `[cmd...]`. Prints canonical pane ref `w<N>:t<M>:p<K>`. |
+| `dodo mux split` (`split-window`, `sp`) | `--agent <id>` launches a hooked terminal CLI (exclusive with `--cmd` or positional command), `-t <target>`, `-x`/`--horizontal` (left/right, default) / `-v`/`--vertical` (top/bottom) / `--axis`, `-k/--kind <kind>` (default `terminal`), `-c/--cwd <dir>`, `--title <name>`, `--cmd <command>`, `--ratio <0.15..0.85>`, `-b/--before`, `-d/--detach`, `[cmd...]`. Prints canonical pane ref `w<N>:t<M>:p<K>`. |
 | `dodo mux new-workspace` (`new-window`, `neww`) | `[title]` / `-n/--title <name>`, `-w/--worktree <slug>`, `--agent <id>`, `--kind <k>` (default `agent`). |
-| `dodo mux new-tab` | `-w/--workspace <ws>`, `-k/--kind <k>` (default `agent`), `-n/--title <name>`, `-d/--detach`. Prints `w<N>:t<M> (w<N>:t<M>:p<K>)`. |
+| `dodo mux new-tab` | `--agent <id>` launches a hooked terminal CLI, `-w/--workspace <ws>`, `-k/--kind <k>` (default `agent`), `-n/--title <name>`, `-d/--detach`. Prints `w<N>:t<M> (w<N>:t<M>:p<K>)`. |
 | `dodo mux switch-tab` (`select-tab`) | `-w <ws>`, `<tN\|wN:tN\|tb_<hex>\|title\|next\|prev>`. |
 | `dodo mux rename-tab` | `-w <ws>`, `--tab <spec>`, `<title>`. |
 | `dodo mux kill-tab` | `-w <ws>`, `--tab <spec>` (or positional), `-f/--force`. |

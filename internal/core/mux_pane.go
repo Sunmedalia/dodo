@@ -52,11 +52,16 @@ func (m *WorkspaceManager) muxSplit(req daemon.MuxSplitRequest) (daemon.MuxSplit
 	}
 	tab := target.tab
 	prevActive := tab.ActivePaneID
-	p := m.splitPaneWithOptsLocked(ws, target, axis, kind, ratio, req.Before, terminalSpawnOpts{
+	opts := terminalSpawnOpts{
 		Dir:   spawnDir,
 		Title: strings.TrimSpace(req.Title),
 		Cmd:   strings.TrimSpace(req.Cmd),
-	})
+	}
+	if err := m.hookedProgramLocked(ws, req.Agent, kind, &opts); err != nil {
+		m.mu.Unlock()
+		return daemon.MuxSplitResponse{}, err
+	}
+	p := m.splitPaneWithOptsLocked(ws, target, axis, kind, ratio, req.Before, opts)
 	if req.Focus != nil && !*req.Focus {
 		tab.ActivePaneID = prevActive
 	}

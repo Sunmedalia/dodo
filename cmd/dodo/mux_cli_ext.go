@@ -390,12 +390,13 @@ func muxCmdNewTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("mux new-tab", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	var ws, kind, title string
+	var ws, kind, title, agent string
+	fs.StringVar(&agent, "agent", "", "launch a hooked CLI agent (e.g. pi)")
 	var detach bool
 	fs.StringVar(&ws, "w", "", "target workspace")
 	fs.StringVar(&ws, "workspace", "", "target workspace")
-	fs.StringVar(&kind, "k", "agent", "initial pane kind: agent|terminal|files|diff")
-	fs.StringVar(&kind, "kind", "agent", "initial pane kind: agent|terminal|files|diff")
+	fs.StringVar(&kind, "k", "", "initial pane kind: agent|terminal|files|diff")
+	fs.StringVar(&kind, "kind", "", "initial pane kind: agent|terminal|files|diff")
 	fs.StringVar(&title, "title", "", "tab title")
 	fs.StringVar(&title, "n", "", "tab title")
 	fs.BoolVar(&detach, "d", false, "do not focus the newly created tab")
@@ -414,8 +415,15 @@ func muxCmdNewTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if kind == "" {
+		kind = "agent"
+		if agent != "" {
+			kind = "terminal"
+		}
+	}
 	var resp daemon.MuxNewTabResponse
 	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxNewTab, daemon.MuxNewTabRequest{
+		Agent:     agent,
 		Workspace: ws,
 		Kind:      kind,
 		Title:     title,

@@ -49,7 +49,8 @@
     "ui": {
       "thinkingDisplay": "stream_collapse",
       "showToolArgs": true,
-      "showTimestamps": true
+      "showTimestamps": true,
+      "showTokenSpeed": false
     },
     "skills": {
       "disabled": []

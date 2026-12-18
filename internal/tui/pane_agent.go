@@ -941,6 +941,13 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 	}
 	effort += caret
 	ctx, cache, ctxStyle := a.agentUsageValues(snap)
+	speed := ""
+	if snap.IsNative && a.cfg.NativeAgent.UI.EffectiveShowTokenSpeed() && snap.OutputTokensPerSecond > 0 {
+		speed = fmt.Sprintf("%.1f tok/s", snap.OutputTokensPerSecond)
+		if snap.SpeedEstimated {
+			speed = "~" + speed
+		}
+	}
 	usageWidth := len("CTX ") + max(4, len(ctx)) + len("  CACHE 100%")
 	// Choose the metric format before fitting the model. Otherwise a long
 	// model can consume an entire single-row footer in a short split.
@@ -949,6 +956,15 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 		required = 0
 		if snap.IsNative {
 			required = displayWidth(effort) + 1
+		}
+	}
+	// Anchor speed to the pane edge, independently of the model and cache widths.
+	speedX := r.X + r.W - 1 - displayWidth(speed)
+	if speed != "" && speedX-left >= required+len(ctx)+len(cache)+3+3 {
+		right = speedX - 3
+		a.put(speedX, r.Y+r.H-1, displayWidth(speed), speed, a.styles.Info)
+		if footerH == 1 {
+			maxFX = right
 		}
 	}
 	if right-left < required+usageWidth {

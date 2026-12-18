@@ -391,6 +391,8 @@ dodo mux start .                                   # 无界面启动（或复用
 dodo mux stop .                                    # 停止守护进程（-f 强制，--idle 仅空闲时）
 dodo mux ls --json                                 # 列出 Workspace、Tab 与面板（含实时 CWD/前台进程/AI Agent 检测）
 dodo mux list-panes                                # 表格列出面板；* 聚焦，Z 放大，H 已隐藏
+dodo mux new-tab --agent pi                       # 在新标签页启动已安装 Hook 的 Pi
+dodo mux split -x --agent codex                   # 在右侧分屏启动 Codex，改用 -v 向下分屏
 dodo mux split -v -k terminal -c ./api --title srv # 向下分出终端，支持自定义目录、标题、--ratio、-b
 dodo mux send -t srv "go test ./..." Enter --wait-idle --capture
 dodo mux exec "git status -s"                      # 无状态快速执行，返回干净输出与退出码

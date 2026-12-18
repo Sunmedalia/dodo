@@ -130,6 +130,9 @@ exec -a codex /bin/cat > received
 	for {
 		_, s, _ := w.target(p.UID)
 		if s != nil && s.BracketedPasteEnabled() {
+			if s.IsShellIdle() || !s.IsCommandRunning() {
+				t.Fatal("direct CLI reported as idle shell")
+			}
 			break
 		}
 		if time.Now().After(until) {

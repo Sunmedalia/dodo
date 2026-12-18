@@ -181,6 +181,7 @@ type sidebarTabKey struct {
 // App is the clean presentation & input-routing shell for dodo.
 type App struct {
 	launchChecked        bool
+	launchRoot           string
 	launchTools          []launchTool
 	mgr                  *core.WorkspaceManager
 	cfg                  config.Config

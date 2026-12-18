@@ -9,6 +9,31 @@ import (
 	"dodo/internal/terminal"
 )
 
+// Resolve only registered agent IDs on the daemon host. Never treat the ID as shell input.
+func (m *WorkspaceManager) hookedProgramLocked(ws *Workspace, agent string, kind PaneKind, opts *terminalSpawnOpts) error {
+	if agent == "" {
+		return nil
+	}
+	if kind != PaneTerminal || opts.Cmd != "" {
+		return invalidControl("--agent requires a terminal and cannot be combined with a command")
+	}
+	id, err := config.NormalizeHookAgentID(agent)
+	if err != nil {
+		return invalidControl(err.Error())
+	}
+	for _, h := range config.LaunchableHarnesses(ws.Root, m.cfg.ExtraPaths, nil) {
+		if h.ID != id {
+			continue
+		}
+		opts.program = h.BinaryPath
+		if opts.Title == "" {
+			opts.Title = h.Name
+		}
+		return nil
+	}
+	return invalidControl("cannot launch " + id + ": check the CLI installation and dodo hook status")
+}
+
 // --- New Workspace ---
 
 func (m *WorkspaceManager) muxNewWorkspace(ctx context.Context, req daemon.MuxNewWorkspaceRequest) (daemon.MuxNewWorkspaceResponse, error) {
@@ -102,6 +127,9 @@ func (m *WorkspaceManager) muxKillWorkspace(ctx context.Context, req daemon.MuxT
 
 func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNewTabResponse, error) {
 	kind := PaneAgent
+	if req.Agent != "" {
+		kind = PaneTerminal
+	}
 	if req.Kind != "" {
 		k, ok := NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
 		if !ok {
@@ -116,7 +144,12 @@ func (m *WorkspaceManager) muxNewTab(req daemon.MuxNewTabRequest) (daemon.MuxNew
 		return daemon.MuxNewTabResponse{}, notFoundControl("workspace not found")
 	}
 	prevTab := ws.WorkspaceTab
-	p := m.newWorkspaceTabLocked(ws, kind)
+	var opts terminalSpawnOpts
+	if err := m.hookedProgramLocked(ws, req.Agent, kind, &opts); err != nil {
+		m.mu.Unlock()
+		return daemon.MuxNewTabResponse{}, err
+	}
+	p := m.newWorkspaceTabWithOptsLocked(ws, kind, opts)
 	tab := p.tab
 	if title := strings.TrimSpace(req.Title); title != "" {
 		tab.Title = title

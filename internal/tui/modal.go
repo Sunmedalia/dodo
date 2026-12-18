@@ -1504,7 +1504,7 @@ func (a *App) openQuickOpenModal() {
 	})
 }
 
-func (a *App) paneTypePickerItems(onPick func(core.PaneKind)) []ModalItem {
+func (a *App) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(launchTool)) []ModalItem {
 	choices := []struct {
 		label string
 		kind  core.PaneKind
@@ -1525,6 +1525,10 @@ func (a *App) paneTypePickerItems(onPick func(core.PaneKind)) []ModalItem {
 				onPick(kind)
 			},
 		})
+	}
+	for _, h := range config.LaunchableHarnesses(a.activeWorkspaceRoot(), a.cfg.ExtraPaths, a.harnessDetectFn) {
+		tool := launchTool{id: h.ID, label: h.Name, path: h.BinaryPath}
+		items = append(items, ModalItem{Label: h.Name, Badge: "Hook", Action: func() { onLaunch(tool) }})
 	}
 	return items
 }
@@ -1549,7 +1553,7 @@ func (a *App) openNewTabPicker(anchor *core.Rect) {
 	}
 	items := a.paneTypePickerItems(func(kind core.PaneKind) {
 		a.newWorkspaceTabWithKind(kind)
-	})
+	}, func(tool launchTool) { a.activateLaunch(tool, "") })
 	a.openModal(&Modal{
 		Title:       title,
 		Placeholder: "Select pane type…",
@@ -1587,6 +1591,13 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 		wsID, tabID := a.viewScope()
 		p, _ := a.mgr.SplitActiveIn(wsID, tabID, axis, kind)
 		a.initConfigPane(p)
+		a.SyncFocusWithActivePane()
+	}, func(tool launchTool) {
+		wsID, tabID := a.viewScope()
+		if _, err := a.mgr.SplitProgramIn(wsID, tabID, axis, tool.path, tool.label); err != nil {
+			a.Toast("Could not open " + tool.label + ": " + err.Error())
+			return
+		}
 		a.SyncFocusWithActivePane()
 	})
 	a.openModal(&Modal{

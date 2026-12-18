@@ -284,7 +284,13 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 	ui := a.cfg.NativeAgent.UI
 	id := fmt.Sprintf("%d/%s/%s", a.sessionSeq, ev.TurnID, ev.ToolCallID)
 	streamOnly := false
+	if ev.OutputTokensPerSecond > 0 {
+		a.outputRate = ev.OutputTokensPerSecond
+		a.speedEstimated = ev.Kind != harness.EventUsageUpdate
+	}
 	switch ev.Kind {
+	case harness.EventTurnStart:
+		a.outputRate, a.speedEstimated = 0, false
 	case harness.EventUserMessageInjected:
 		if ev.SystemKind == "follow_up" && len(a.followUps) > 0 {
 			a.followUps = a.followUps[1:]

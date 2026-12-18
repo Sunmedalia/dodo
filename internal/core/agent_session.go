@@ -119,6 +119,8 @@ type AgentSnapshot struct {
 	Permissions               []*PendingPermission
 	InputTokens               int
 	OutputTokens              int
+	OutputTokensPerSecond     float64
+	SpeedEstimated            bool
 	LastError                 string
 }
 
@@ -170,6 +172,8 @@ type AgentController struct {
 	permissions     []*PendingPermission
 	inputTokens     int
 	outputTokens    int
+	outputRate      float64
+	speedEstimated  bool
 	lastError       string
 	seq             int
 
@@ -848,7 +852,10 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 		Permissions:      perms,
 		InputTokens:      a.inputTokens,
 		OutputTokens:     a.outputTokens,
-		LastError:        a.lastError,
+
+		OutputTokensPerSecond: a.outputRate,
+		SpeedEstimated:        a.speedEstimated,
+		LastError:             a.lastError,
 	}
 }
 
@@ -905,6 +912,7 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 
 func (a *AgentController) resetUsageLocked() {
 	a.promptEstimated = false
+	a.outputRate, a.speedEstimated = 0, false
 	a.inputTokens, a.outputTokens, a.lastPrompt, a.lastCacheRead, a.cacheReadTokens, a.cacheWriteTokens, a.contextWindow, a.costUSD = 0, 0, 0, 0, 0, 0, 0, 0
 	a.verification = ""
 	a.plan = nil
