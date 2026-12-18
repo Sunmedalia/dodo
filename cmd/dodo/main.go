@@ -533,7 +533,11 @@ func attachProjects(cfg, sock, root, file string, tty tcell.Tty) (daemon.DetachP
 		}
 		tty = nil
 		if notice.Reason == daemon.DetachError {
-			err = errors.New(notice.Message)
+			msg := strings.TrimSpace(notice.Message)
+			if msg == "" {
+				msg = "daemon error"
+			}
+			err = errors.New(msg)
 		}
 		if err == nil && notice.Reason != daemon.DetachProject {
 			return notice, switched, nil

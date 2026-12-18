@@ -174,9 +174,31 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 		{Root: gamma, Socket: "s2", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 	}
 	a.projects.names = map[string]string{root: "dodo", gamma: "gamma"}
-	a.syncOpenProjectPickers()
+	first.view.modal.Loading = true
+	a.syncOpenProjectPickers(false)
+	if first.view.modal.Loading {
+		t.Fatal("failed refresh must clear picker loading state")
+	}
+	a.syncOpenProjectPickers(true)
 	if len(first.view.modal.Visible) != 1 || first.view.modal.Visible[0].Label != "gamma" {
 		t.Fatalf("open picker did not live-refresh: %+v", first.view.modal.Visible)
+	}
+	// Selection stays on the same project when new rows are inserted before it.
+	a.withClientView(first, func() {
+		a.modal.Input = ""
+		a.modal.refilter()
+		a.modal.Selected = 1 // gamma
+	})
+	alpha := filepath.Join(root, "alpha")
+	a.projects.rows = []daemon.Project{
+		{Root: alpha, Socket: "s0", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
+		{Root: root, Socket: "s1", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
+		{Root: gamma, Socket: "s2", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
+	}
+	a.projects.names[alpha] = "alpha"
+	a.syncOpenProjectPickers(true)
+	if first.view.modal.Visible[first.view.modal.Selected].Detail != gamma {
+		t.Fatalf("picker selection drifted on refresh: got %+v", first.view.modal.Visible[first.view.modal.Selected])
 	}
 }
 

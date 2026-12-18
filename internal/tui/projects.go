@@ -116,14 +116,37 @@ func (a *App) toastForClient(clientID uint64, msg string) {
 	}
 }
 
-func (a *App) syncOpenProjectPickers() {
+func (a *App) syncOpenProjectPickers(updateItems bool) {
 	refreshModal := func(m *Modal) {
 		if m == nil || m.projectMode == "" {
 			return
 		}
-		m.Items = a.buildProjectPickerItems(m.projectMode)
 		m.Loading = false
+		if !updateItems {
+			return
+		}
+		var selectedKey string
+		if m.Selected >= 0 && m.Selected < len(m.Visible) {
+			it := m.Visible[m.Selected]
+			selectedKey = it.Detail
+			if selectedKey == "" {
+				selectedKey = it.Label
+			}
+		}
+		m.Items = a.buildProjectPickerItems(m.projectMode)
 		m.refilter()
+		if selectedKey != "" {
+			for i, it := range m.Visible {
+				key := it.Detail
+				if key == "" {
+					key = it.Label
+				}
+				if key == selectedKey {
+					m.Selected = i
+					break
+				}
+			}
+		}
 	}
 	if a.isIndependentMultiClient() && a.mirror != nil {
 		for _, c := range a.mirror.clients {
@@ -196,12 +219,13 @@ func (a *App) refreshProjects(remember bool) {
 			} else {
 				p.lastError = ""
 			}
-			if rows != nil || err == nil {
+			updated := rows != nil || err == nil
+			if updated {
 				p.rows = rows
 				p.names = names
 				p.qualifiers = qualifiers
-				a.syncOpenProjectPickers()
 			}
+			a.syncOpenProjectPickers(updated)
 			if p.again {
 				p.again = false
 				a.refreshProjects(false)
