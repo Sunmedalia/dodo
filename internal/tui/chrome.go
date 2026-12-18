@@ -56,6 +56,12 @@ func (a *App) frameWorkspaceStatuses() []core.WorkspaceStatus {
 	return statuses
 }
 
+type paneBarStatus struct {
+	text           string
+	style          tcell.Style
+	keepAgentBadge bool
+}
+
 // Count layout leaves, not rendered rectangles: a narrow viewport may
 // temporarily show just the active pane of a multi-pane tab.
 func (a *App) singlePaneTab() bool {
@@ -309,7 +315,7 @@ func (a *App) drawWorkspaceTabs(r core.Rect, showPaneStatus bool) {
 		// Keep aggregate indicators for hidden panes, but don't repeat
 		// the sole pane's live status beside its tab label.
 		var bStr string
-		if !tab.Active || !showPaneStatus || tab.Hidden > 0 {
+		if !tab.Active || !showPaneStatus || a.tabPaneStatus.keepAgentBadge || tab.Hidden > 0 {
 			bStr, _ = a.tabBadge(tab, a.styles.Chrome)
 		}
 		badges[i] = bStr
@@ -354,12 +360,17 @@ func (a *App) drawWorkspaceTabs(r core.Rect, showPaneStatus bool) {
 		}
 		// Protect the active tab and "+" even when the overflow menu can't fit.
 		available := end - x - 2 - closeW - 1
-		if available-badgeW-overflowW < 2 {
-			overflowW = 0
+		if overflowW > 0 && available-badgeW-overflowW < 2 {
+			moreLabel = a.caretDown()
+			moreW = displayWidth(moreLabel)
+			overflowW = moreW + 1
 		}
 		if available-badgeW < 2 {
 			badges[active] = ""
 			badgeW = 0
+		}
+		if available-badgeW-overflowW < 2 {
+			overflowW = 0
 		}
 		room := available - overflowW - badgeW
 		labelMax[active] = max(2, room)

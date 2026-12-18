@@ -186,3 +186,62 @@ func TestSinglePaneTabSplitButtonsStayAnchored(t *testing.T) {
 		}
 	}
 }
+
+func TestSinglePaneTerminalModeKeepsAgentBadge(t *testing.T) {
+	a, s, _, _ := newTestApp(t, 120, 32)
+	p := a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	a.SyncFocusWithActivePane()
+	for _, tc := range []struct {
+		state        string
+		mode         termViewMode
+		scroll       int
+		label, badge string
+	}{
+		{"running", termModeCopy, 0, "COPY", "●1"},
+		{"error", termModeLive, 5, "scroll +5", "✕"},
+		{"running", termModeLive, 0, "Running", ""},
+	} {
+		p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: tc.state})
+		a.termView(p.ID).mode = tc.mode
+		p.ActiveTerminal().Scroll = tc.scroll
+		a.Draw()
+		top := screenRegionText(s, 0, 0, 120, 1)
+		if !strings.Contains(top, tc.label) || !strings.Contains(top, tc.badge) || (tc.badge == "" && strings.Contains(top, "●1")) {
+			t.Errorf("want %q and agent badge %q: %q", tc.label, tc.badge, top)
+		}
+	}
+}
+
+func TestHookedTerminalHeaderUsesAgentLabel(t *testing.T) {
+	a, s, _, _ := newTestApp(t, 160, 32)
+	p, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "idle"})
+	a.Draw()
+	if header := screenRegionText(s, p.Rect.X, p.Rect.Y, p.Rect.W, 1); !strings.Contains(header, "Claude") {
+		t.Fatalf("unexpected agent label: %q", header)
+	}
+}
+
+func TestCompactTabMenuWithSplitButtons(t *testing.T) {
+	a, s, _, _ := newTestApp(t, 28, 24)
+	a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	a.SyncFocusWithActivePane()
+	for _, ascii := range []bool{false, true} {
+		a.ascii = ascii
+		a.Draw()
+		x := a.tabStripEndX - 2
+		ch, _, _ := s.Get(x, 0)
+		if ch != a.caretDown() {
+			t.Fatalf("missing compact tab picker: %q", screenRegionText(s, 0, 0, 28, 1))
+		}
+		a.HandleEvent(tcell.NewEventMouse(x, 0, tcell.Button1, tcell.ModNone))
+		a.HandleEvent(tcell.NewEventMouse(x, 0, tcell.ButtonNone, tcell.ModNone))
+		if a.modal == nil || len(a.modal.Items) != 2 {
+			t.Fatal("compact picker should list both tabs")
+		}
+		a.dismissAllModals()
+	}
+}

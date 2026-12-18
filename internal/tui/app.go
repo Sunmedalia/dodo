@@ -300,7 +300,7 @@ type App struct {
 	inPopupRender      bool
 	activeTiledFrame   core.Rect
 	tiledPaneCount     int
-	tabPaneStatus      styledRun
+	tabPaneStatus      paneBarStatus
 	paneRects          map[int]core.Rect
 	paneContentRects   map[int]core.Rect
 
@@ -2810,7 +2810,7 @@ func (a *App) Draw() {
 		if sideW > 0 {
 			a.drawSidebar()
 		}
-		a.tabPaneStatus = styledRun{}
+		a.tabPaneStatus = paneBarStatus{}
 		a.drawCanvas()
 		// The single pane supplies its live status while drawing its body.
 		a.drawTopBar()

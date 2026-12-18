@@ -40,7 +40,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		}
 		if !custom {
 			if ext != nil && ext.Agent != "" {
-				label = ext.Agent
+				label = terminal.AgentDisplayName(ext.Agent)
 			} else if det != nil && det.AgentName != "" {
 				label = det.AgentName
 			}
@@ -102,27 +102,33 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	} else if tab != nil && tab.UnreadAlert.Load() {
 		badge = "notify"
 		badgeSt = a.styles.WarningPill
-	} else if ext != nil {
-		switch ext.State {
-		case "permission":
-			badge, badgeSt = a.statusChip("permission", "Approval")
-		case "running":
-			label := ext.Tool
-			if label == "" {
-				label = "Running"
+	}
+	// A terminal mode replaces the pane's lifecycle label, so the tab's
+	// aggregate badge still carries independent agent information.
+	terminalStatus := badge != ""
+	if !terminalStatus {
+		if ext != nil {
+			switch ext.State {
+			case "permission":
+				badge, badgeSt = a.statusChip("permission", "Approval")
+			case "running":
+				label := ext.Tool
+				if label == "" {
+					label = "Running"
+				}
+				badge, badgeSt = a.statusChip("running", label)
+			case "error":
+				badge, badgeSt = a.statusChip("error", "Error")
+			case "completed":
+				badge, badgeSt = a.statusChip("done", "Done")
+			case "idle":
+				badge, badgeSt = a.statusChip("idle", "Idle")
 			}
-			badge, badgeSt = a.statusChip("running", label)
-		case "error":
-			badge, badgeSt = a.statusChip("error", "Error")
-		case "completed":
+		} else if det.CodexDone() {
 			badge, badgeSt = a.statusChip("done", "Done")
-		case "idle":
-			badge, badgeSt = a.statusChip("idle", "Idle")
+		} else if det.CodexRunning() {
+			badge, badgeSt = a.statusChip("running", "Running")
 		}
-	} else if det.CodexDone() {
-		badge, badgeSt = a.statusChip("done", "Done")
-	} else if det.CodexRunning() {
-		badge, badgeSt = a.statusChip("running", "Running")
 	}
 
 	var inner core.Rect
@@ -130,6 +136,9 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		inner = a.drawFloatingPaneFrame(r, title, badge, badgeSt, focused, ws.ID)
 	} else {
 		inner = a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
+		if a.singlePaneTab() {
+			a.tabPaneStatus.keepAgentBadge = terminalStatus
+		}
 	}
 	if inner.W < 2 || inner.H < 2 {
 		if a.paneContentRects != nil {

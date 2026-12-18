@@ -660,7 +660,7 @@ func (a *App) splitDropdownAnchoredIn(r core.Rect) bool {
 func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int, attn PaneAttention) core.Rect {
 	if a.singlePaneTab() && r == a.canvasRect {
 		badge, badgeSt = a.paneAttentionBadge(badge, badgeSt, focused, attn)
-		a.tabPaneStatus = styledRun{text: a.cleanASCII(badge), style: badgeSt}
+		a.tabPaneStatus = paneBarStatus{text: a.cleanASCII(badge), style: badgeSt}
 		if a.sidebarRect.W > 0 {
 			a.drawLeftDivider(r, a.styles.Border)
 		}
