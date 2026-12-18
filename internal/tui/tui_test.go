@@ -2155,8 +2155,8 @@ func TestInputCursorOverPlaceholderAndSelection(t *testing.T) {
 		x, y := int(pos.X), int(pos.Y)
 		ch, st, _ := scr.Get(x, y)
 		_, next, _ := scr.Get(x+1, y)
-		if ch != first || st != next {
-			t.Fatalf("expected %q at cursor with same style as next letter, got %q (%v vs %v)", first, ch, st, next)
+		if ch != first || (st != next) != (want == vt.SteadyBar) {
+			t.Fatalf("expected %q at cursor with expected cursor styling, got %q (%v vs %v)", first, ch, st, next)
 		}
 		app.sel = textSelection{active: true, clipRect: core.Rect{W: 120, H: 36},
 			anchorX: x + 2, anchorY: y, focusX: x, focusY: y}
@@ -2166,7 +2166,7 @@ func TestInputCursorOverPlaceholderAndSelection(t *testing.T) {
 		}
 		_, selected, _ := scr.Get(x, y)
 		_, adjacent, _ := scr.Get(x+1, y)
-		if selected == st || selected != adjacent {
+		if selected == next || selected != adjacent {
 			t.Fatal("selection did not highlight the first two letters uniformly")
 		}
 		app.clearSelection()
@@ -2176,7 +2176,7 @@ func TestInputCursorOverPlaceholderAndSelection(t *testing.T) {
 		}
 	}
 	app.SetTheme("terminal-default", false)
-	check("A", vt.SteadyBlock)
+	check("A", vt.SteadyBar)
 	app.SetTheme("github-light", false)
 	tp := app.mgr.FocusKind(core.PaneTerminal)
 	app.SyncFocusWithActivePane()
@@ -2196,5 +2196,88 @@ func TestInputCursorOverPlaceholderAndSelection(t *testing.T) {
 	app.Draw()
 	if mt.Backend().GetCursor().IsVisible() {
 		t.Fatal("child requested a hidden cursor")
+	}
+}
+
+func TestCodexPromptCursor(t *testing.T) {
+	app, scr, mt, _ := newTestApp(t, 120, 36)
+	p := app.mgr.FocusKind(core.PaneTerminal)
+	app.SyncFocusWithActivePane()
+	sess, err := terminal.StartBackendWithOptions(newNopTermBackend(), terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	p.Terms = []*core.TerminalTab{{Session: sess}}
+	p.ActiveTab = 0
+	p.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "codex"})
+	app.Draw()
+	sess.Feed([]byte("\x1b[?2026h\x1b[?25l\x1b[1m›\x1b[22m \x1b[2mAsk Codex\x1b[0m\x1b[1;3H\x1b[?25h\x1b[?2026l"))
+	app.Draw()
+	pos := mt.Pos()
+	x, y := int(pos.X), int(pos.Y)
+	check := func(col int, want string, marked bool) {
+		t.Helper()
+		ch, st, _ := scr.Get(col, y)
+		_, base, _ := scr.Get(x+6, y)
+		block := st.HasReverse() != base.HasReverse() || st.GetBackground() != base.GetBackground()
+		if ch != want || block != marked {
+			t.Fatalf("column %d: got %q block=%v, want %q block=%v", col, ch, block, want, marked)
+		}
+	}
+	check(x, "A", true)
+	p.SetDetectedAgent(nil)
+	app.Draw()
+	check(x, "A", true)
+	p.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "claude"})
+	app.Draw()
+	check(x, "A", false)
+	p.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "codex"})
+	sess.Feed([]byte("abc\x1b[K\x1b[1;6H\x1b[?25h"))
+	app.Draw()
+	check(x, "a", false)
+	check(x+3, " ", true)
+	sess.Feed([]byte("\x1b[D"))
+	app.Draw()
+	check(x+2, "c", true)
+	check(x+3, " ", false)
+	sess.Feed([]byte("\x1b[2 q"))
+	app.Draw()
+	check(x+2, "c", false)
+	sess.Feed([]byte("\x1b[0 q\x1b[?25l"))
+	app.Draw()
+	check(x+2, "c", false)
+}
+
+func TestAgentCursorAcrossThemes(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	app, scr, mt, _ := newTestApp(t, 120, 36)
+	v := app.agentView(app.mgr.ActiveWorkspace().ActivePane().ID)
+	for _, theme := range []string{"github-light", "tokyo-night", "github-light"} {
+		app.SetTheme(theme, false)
+		for _, tc := range []struct {
+			input  string
+			cursor int
+			want   string
+		}{{"", 0, "A"}, {"a中", 1, "中"}, {"a中", 2, " "}} {
+			v.input, v.cursor = []rune(tc.input), tc.cursor
+			app.Draw()
+			pos := mt.Pos()
+			ch, st, _ := scr.Get(int(pos.X), int(pos.Y))
+			bg := app.styles.Raised.GetBackground()
+			if ch != tc.want || !bg.IsRGB() || !st.GetBackground().IsRGB() ||
+				contrastRatio(st.GetBackground(), bg) < 3 ||
+				contrastRatio(st.GetForeground(), st.GetBackground()) < 4.5 {
+				t.Fatalf("%s input=%q cursor=%d got %q style=%v on %v", theme, tc.input, tc.cursor, ch, st, bg)
+			}
+		}
+	}
+	app.cfg.Theme.Background = "transparent"
+	app.SetTheme("tokyo-night", false)
+	app.Draw()
+	pos := mt.Pos()
+	_, st, _ := scr.Get(int(pos.X), int(pos.Y))
+	if !app.palette.TransparentBG || !st.GetBackground().IsRGB() || contrastRatio(st.GetBackground(), app.palette.ReferenceBG) < 3 {
+		t.Fatalf("transparent cursor style=%v on %v", st, app.palette.ReferenceBG)
 	}
 }
