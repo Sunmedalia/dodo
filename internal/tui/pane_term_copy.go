@@ -76,6 +76,7 @@ type termPaneView struct {
 	cursorX        int
 	cursorY        int
 	cursorStyle    tcell.CursorStyle
+	cursorExplicit bool
 	cursorColor    tcell.Color
 	mode           termViewMode
 	cursorAbsRow   int

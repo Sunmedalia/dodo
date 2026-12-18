@@ -2627,18 +2627,45 @@ func (a *App) defaultCursorColor() tcell.Color {
 // Child applications can override the default input cursor with DECSCUSR.
 const inputCursorStyle = tcell.CursorStyleSteadyBlock
 
-func (a *App) showInputCursor(x, y int, style tcell.CursorStyle, color tcell.Color) {
+// Draw the block into the frame so it survives hosts that omit the hardware
+// cursor on colored cells. A thin native caret keeps IME positioning intact
+// without inverting the entire block a second time.
+func (a *App) showComposerCursor(x, y int) {
+	ch, st, width := a.screen.Get(x, y)
+	bg := st.GetBackground()
+	if !bg.Valid() {
+		bg = a.palette.ReferenceBG
+	}
+	fill := tcell.ColorReset
+	st = st.Dim(false)
+	if !a.palette.NoColor && bg.IsRGB() {
+		fill = a.palette.Accent
+		if !fill.IsRGB() || contrastRatio(fill, bg) < 3 {
+			fill = bestOnColor(bg)
+		}
+		st = st.Reverse(false).Background(fill).Foreground(bestOnColor(fill))
+	} else {
+		st = st.Reverse(!st.HasReverse())
+	}
+	if a.showInputCursor(x, y, tcell.CursorStyleSteadyBar, fill) && width > 0 {
+		a.screen.Put(x, y, ch, st)
+	}
+}
+
+// showInputCursor reports whether the cursor was shown outside a selection.
+func (a *App) showInputCursor(x, y int, style tcell.CursorStyle, color tcell.Color) bool {
 	// The outer terminal paints its cursor after SGR selection highlighting.
 	// Logical selections are confined to the transcript, outside the input.
 	if a.sel.active && !a.sel.logical && a.sel.clipRect.Contains(x, y) {
 		sx, sy, ex, ey := a.sel.ordered()
 		if (y > sy || y == sy && x >= sx) && (y < ey || y == ey && x <= ex) {
 			a.screen.HideCursor()
-			return
+			return false
 		}
 	}
 	a.screen.SetCursorStyle(style, color)
 	a.screen.ShowCursor(x, y)
+	return true
 }
 
 // Draw renders the entire frame cleanly from top to bottom.

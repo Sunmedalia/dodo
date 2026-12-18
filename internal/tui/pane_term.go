@@ -346,7 +346,9 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			pos := tab.Session.VT.CursorPosition()
 			v.cursorX = pos.X
 			v.cursorY = pos.Y
-			if vtStyle, blink, explicit := tab.Session.CursorStyleState(); explicit {
+			vtStyle, blink, explicit := tab.Session.CursorStyleState()
+			v.cursorExplicit = explicit
+			if explicit {
 				v.cursorStyle = vtCursorStyleToTcell(vtStyle, blink)
 			} else {
 				v.cursorStyle = inputCursorStyle
@@ -441,7 +443,22 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 
 	if focused && !v.isActive() && scrollZero && a.modal == nil && !v.cursorHidden {
 		if v.cursorX >= 0 && v.cursorX < inner.W && v.cursorY >= 0 && v.cursorY < h {
-			a.showInputCursor(inner.X+v.cursorX, y+v.cursorY, v.cursorStyle, v.cursorColor)
+			x, cy := inner.X+v.cursorX, y+v.cursorY
+			codex := det != nil && det.Agent == "codex"
+			if det == nil || det.Agent == "" {
+				// Process detection can lag behind the first prompt redraw.
+				// Ignore completed/error hooks that linger after Codex exits.
+				row := v.cells[v.cursorY*inner.W:][:inner.W]
+				extCodex := ext != nil && strings.EqualFold(ext.Agent, "codex") &&
+					ext.State != "completed" && ext.State != "error"
+				codex = extCodex ||
+					(v.cursorX >= 2 && row[0].ch == "›" && row[0].st.GetAttributes()&tcell.AttrBold != 0 && row[1].ch == " ")
+			}
+			if codex && !v.cursorExplicit {
+				a.showComposerCursor(x, cy)
+			} else {
+				a.showInputCursor(x, cy, v.cursorStyle, v.cursorColor)
+			}
 		}
 	}
 }
