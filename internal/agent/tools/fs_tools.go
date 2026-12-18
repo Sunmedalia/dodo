@@ -89,7 +89,7 @@ func (ReadTool) Name() string   { return "Read" }
 func (ReadTool) Kind() string   { return "read" }
 func (ReadTool) ReadOnly() bool { return true }
 func (ReadTool) Description() string {
-	return "Read a text file or workspace image (PNG, JPEG, WebP, GIF). Text output lines are prefixed with their 1-based line number and a tab. Use offset/limit to page through large text files."
+	return "Read a text file or workspace image (PNG, JPEG, WebP, GIF). Text output lines are prefixed with their 1-based line number and a tab. Use offset/limit or around/context to read targeted ranges of large files."
 }
 func (ReadTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"file_path":{"type":"string","description":"Absolute or workspace-relative path"},"encoding":{"type":"string","description":"auto, utf8, utf16le, utf16be, gbk or gb18030"},"around":{"type":"string","description":"Locate a literal string"},"context":{"type":"integer","minimum":0,"maximum":100},"offset":{"type":"integer","description":"1-based line to start from"},"limit":{"type":"integer","description":"Max lines (default 2000)"}},"required":["file_path"]}`)
@@ -101,12 +101,7 @@ func (ReadTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		return ToolOutput{IsError: true, Text: `Read requires "file_path".`}
 	}
 	if spill, ok := scratchSpillPath(ec.ScratchDir, in.FilePath); ok {
-		data, err := os.ReadFile(spill)
-		if err != nil {
-			return ToolOutput{IsError: true, Text: fmt.Sprintf("Read %s failed: %v", spill, err)}
-		}
-		body, _ := formatLines(strings.ToValidUTF8(string(data), "�"), in.Offset, in.Limit)
-		return ToolOutput{Title: "Read " + filepath.Base(spill), Text: body}
+		return readSpillFile(ctx, in, spill)
 	}
 	resolved, rel, errOut := resolveForRead(ctx, ec, in.FilePath, "Read")
 	if errOut != nil {
@@ -116,6 +111,41 @@ func (ReadTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		return readImageFile(ec, resolved, rel)
 	}
 	return readPage(ctx, ec, in, resolved, rel)
+}
+
+func readSpillFile(ctx context.Context, in readArgs, spill string) ToolOutput {
+	base := filepath.Base(spill)
+	st, err := os.Stat(spill)
+	if err != nil {
+		return ToolOutput{IsError: true, Text: fmt.Sprintf("Read %s failed: %v", spill, err)}
+	}
+	if st.Size() > acp.MaxReadFileBytes {
+		if in.Around != "" {
+			return ToolOutput{IsError: true, Text: "FILE_TOO_LARGE: use Grep(path=<spill>) then Read with offset/limit."}
+		}
+		return largePage(ctx, in, spill, base)
+	}
+	data, err := os.ReadFile(spill)
+	if err != nil {
+		return ToolOutput{IsError: true, Text: fmt.Sprintf("Read %s failed: %v", spill, err)}
+	}
+	text := strings.ReplaceAll(strings.ToValidUTF8(string(data), "\uFFFD"), "\r\n", "\n")
+	if in.Around != "" {
+		around := strings.ReplaceAll(in.Around, "\r\n", "\n")
+		count := strings.Count(text, around)
+		if count != 1 {
+			return ToolOutput{IsError: true, Text: fmt.Sprintf("around matched %d times (lines %s); narrow it or use Grep/offset", count, matchLines(text, around, 10))}
+		}
+		n := 10
+		if in.Context != nil {
+			n = max(0, min(100, *in.Context))
+		}
+		line := 1 + strings.Count(text[:strings.Index(text, around)], "\n")
+		in.Offset = max(1, line-n)
+		in.Limit = line + n - in.Offset + 1 + strings.Count(around, "\n")
+	}
+	body, _ := formatLines(text, in.Offset, in.Limit)
+	return ToolOutput{Title: "Read " + base, Text: body}
 }
 
 func readPage(ctx context.Context, ec *ExecContext, in readArgs, resolved, rel string) ToolOutput {

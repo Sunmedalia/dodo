@@ -340,24 +340,41 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, w
 	if t.ReadOnly() {
 		return true
 	}
-	if call.ToolName == "Bash" {
-		var in struct {
-			Command string `json:"command"`
-			CWD     string `json:"cwd"`
+	if call.ToolName == "Bash" || call.ToolName == "Exec" {
+		var cmd, cwd string
+		if call.ToolName == "Bash" {
+			var in struct {
+				Command string `json:"command"`
+				CWD     string `json:"cwd"`
+			}
+			if json.Unmarshal(call.Input, &in) == nil {
+				cmd = strings.TrimSpace(in.Command)
+				cwd = strings.TrimSpace(in.CWD)
+			}
+		} else {
+			var in struct {
+				Program string   `json:"program"`
+				Args    []string `json:"args"`
+				CWD     string   `json:"cwd"`
+			}
+			if json.Unmarshal(call.Input, &in) == nil && strings.TrimSpace(in.Program) != "" {
+				cmd = tools.FormatExecDisplayCommand(in.Program, in.Args)
+				cwd = strings.TrimSpace(in.CWD)
+			}
 		}
-		if json.Unmarshal(call.Input, &in) == nil && strings.TrimSpace(in.Command) != "" {
-			if strings.TrimSpace(in.CWD) != "" {
+		if cmd != "" {
+			if cwd != "" {
 				return false
 			}
-			risk, _ := tools.ClassifyCommandRisk(in.Command)
+			risk, _ := tools.ClassifyCommandRisk(cmd)
 			if risk != tools.RiskLow {
 				return false
 			}
 			if !bypass {
-				if _, sensitive := acp.DetectSensitiveFileCommand(in.Command); sensitive {
+				if _, sensitive := acp.DetectSensitiveFileCommand(cmd); sensitive {
 					return false
 				}
-				if outside, _ := acp.DetectCrossWorkspaceCommand(in.Command, workspaceRoot); outside {
+				if outside, _ := acp.DetectCrossWorkspaceCommand(cmd, workspaceRoot); outside {
 					return false
 				}
 			}

@@ -41,7 +41,7 @@ type WriteOutcome struct {
 
 // CommandRequest describes a workspace-scoped shell/command execution.
 type CommandRequest struct {
-	Program                string // When set, launch this Windows executable without a shell.
+	Program                string // When set, launch this executable directly without a shell.
 	Args                   []string
 	Command                string
 	CWD                    string

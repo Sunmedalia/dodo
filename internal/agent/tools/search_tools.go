@@ -67,11 +67,21 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("Glob denied: %v", err)}
 	}
-	files, err := ec.Host.Backend().ListFiles(ctx, dir)
+	win := ec.Host.TargetOS() == "windows" && !ec.Host.IsRemote()
+	scanDir := dir
+	if strings.TrimSpace(in.Path) == "" && !win {
+		if prefix := extractStaticGlobDirPrefix(in.Pattern); prefix != "" {
+			if subDir, serr := ec.Host.PathGuard().ResolveDir(ctx, prefix); serr == nil {
+				if st, stErr := ec.Host.Backend().Stat(ctx, subDir); stErr == nil && st.IsDir {
+					scanDir = subDir
+				}
+			}
+		}
+	}
+	files, err := ec.Host.Backend().ListFiles(ctx, scanDir)
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("Glob failed: %v", err)}
 	}
-	win := ec.Host.TargetOS() == "windows" && !ec.Host.IsRemote()
 	if win {
 		in.Pattern = strings.ToLower(strings.ReplaceAll(in.Pattern, `\`, "/"))
 	}
@@ -100,6 +110,26 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		text += fmt.Sprintf("\n(%d more; narrow the pattern or path)", total-globMaxResults)
 	}
 	return ToolOutput{Title: fmt.Sprintf("Glob %s (%d)", in.Pattern, total), Text: text}
+}
+
+// extractStaticGlobDirPrefix returns the longest leading directory path of
+// pattern that contains no glob metacharacters or brace expansions, allowing
+// Glob to narrow its filesystem scan root without changing matching semantics.
+func extractStaticGlobDirPrefix(pattern string) string {
+	p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(pattern)), "./")
+	if p == "" || strings.HasPrefix(p, "/") || !strings.Contains(p, "/") {
+		return ""
+	}
+	segs := strings.Split(p, "/")
+	var static []string
+	for i := 0; i < len(segs)-1; i++ {
+		seg := segs[i]
+		if seg == "" || seg == "." || seg == ".." || seg == "**" || strings.ContainsAny(seg, "*?[\\{}") {
+			break
+		}
+		static = append(static, seg)
+	}
+	return strings.Join(static, "/")
 }
 
 // globMatch matches a slash-separated relative path against pattern, where
@@ -141,22 +171,24 @@ func (GrepTool) Name() string   { return "Grep" }
 func (GrepTool) Kind() string   { return "search" }
 func (GrepTool) ReadOnly() bool { return true }
 func (GrepTool) Description() string {
-	return "Search file contents with a regular expression (ripgrep / RE2 syntax). output_mode: files_with_matches (default), content (path:line:text), or count."
+	return "Search file contents with a regular expression (or literal via fixed_strings). Also supports searching truncated command spill files directly via path. output_mode: files_with_matches (default), content (path:line:text), or count."
 }
 func (GrepTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression"},"path":{"type":"string","description":"File or directory to search (default workspace root)"},"glob":{"type":"string","description":"Filter files, e.g. *.go or *.{ts,tsx}"},"encoding":{"type":"string","description":"Use auto for BOM-aware directory search or specify gbk, gb18030, utf16le or utf16be"},"context":{"type":"integer","minimum":0,"maximum":10},"ignore_case":{"type":"boolean"},"output_mode":{"type":"string","enum":["files_with_matches","content","count"]},"head_limit":{"type":"integer","description":"Max output entries (default 100)"}},"required":["pattern"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression (or literal when fixed_strings=true)"},"path":{"type":"string","description":"File, directory, or command spill file to search (default workspace root)"},"glob":{"type":"string","description":"Filter files, e.g. *.go or *.{ts,tsx}"},"exclude_glob":{"type":"string","description":"Exclude matching files, e.g. *_test.go or *.lock"},"fixed_strings":{"type":"boolean","description":"Match pattern as a literal string instead of regex"},"encoding":{"type":"string","description":"Use auto for BOM-aware directory search or specify gbk, gb18030, utf16le or utf16be"},"context":{"type":"integer","minimum":0,"maximum":10},"ignore_case":{"type":"boolean"},"output_mode":{"type":"string","enum":["files_with_matches","content","count"]},"head_limit":{"type":"integer","description":"Max output entries (default 100)"}},"required":["pattern"]}`)
 }
 
 func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
 	var in struct {
-		Pattern    string `json:"pattern"`
-		Path       string `json:"path"`
-		Glob       string `json:"glob"`
-		Encoding   string
-		Context    int
-		IgnoreCase bool   `json:"ignore_case"`
-		OutputMode string `json:"output_mode"`
-		HeadLimit  int    `json:"head_limit"`
+		Pattern      string `json:"pattern"`
+		Path         string `json:"path"`
+		Glob         string `json:"glob"`
+		ExcludeGlob  string `json:"exclude_glob"`
+		FixedStrings bool   `json:"fixed_strings"`
+		Encoding     string
+		Context      int
+		IgnoreCase   bool   `json:"ignore_case"`
+		OutputMode   string `json:"output_mode"`
+		HeadLimit    int    `json:"head_limit"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil || in.Pattern == "" {
 		return ToolOutput{IsError: true, Text: `Grep requires "pattern".`}
@@ -169,43 +201,67 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	disp := displayRoot(ctx, ec)
 	isRemote := ec.Host.IsRemote()
 
-	// path may name a directory (search root) or a single file (searched directly
-	// without scanning sibling files in its parent directory).
-	searchRoot, onlyFile := root, ""
+	// path may name a directory (search root), a single workspace file, or a
+	// session-owned scratch spill file (from truncated command output).
+	searchRoot, onlyFile, isSpill := root, "", false
 	if strings.TrimSpace(in.Path) != "" {
-		target, err := ec.Host.PathGuard().ResolveRead(ctx, root, in.Path)
-		if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && !isRemote && len(ec.AllowedReadRoots) > 0 {
-			if altTarget, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, false); ok {
-				target = altTarget
-				err = nil
-			} else if altDir, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
-				target = altDir
-				err = nil
+		if spill, ok := scratchSpillPath(ec.ScratchDir, in.Path); ok {
+			onlyFile = spill
+			isSpill = true
+		}
+		if !isSpill {
+			target, err := ec.Host.PathGuard().ResolveRead(ctx, root, in.Path)
+			if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && !isRemote && len(ec.AllowedReadRoots) > 0 {
+				if altTarget, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, false); ok {
+					target = altTarget
+					err = nil
+				} else if altDir, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
+					target = altDir
+					err = nil
+				}
 			}
-		}
-		if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
-			extTarget, _, extErr := ec.Host.PathGuard().ResolveReadExternal(ctx, root, in.Path)
-			if extErr == nil {
-				target = extTarget
-				err = nil
+			if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+				extTarget, _, extErr := ec.Host.PathGuard().ResolveReadExternal(ctx, root, in.Path)
+				if extErr == nil {
+					target = extTarget
+					err = nil
+				}
 			}
-		}
-		if err != nil {
-			return ToolOutput{IsError: true, Text: fmt.Sprintf("Grep denied: %v", err)}
-		}
-		if info, serr := ec.Host.Backend().Stat(ctx, target); serr == nil && !info.IsDir {
-			onlyFile = target
-		} else {
-			searchRoot = target
+			if err != nil {
+				return ToolOutput{IsError: true, Text: fmt.Sprintf("Grep denied: %v", err)}
+			}
+			if info, serr := ec.Host.Backend().Stat(ctx, target); serr == nil && !info.IsDir {
+				onlyFile = target
+			} else {
+				searchRoot = target
+			}
 		}
 	}
 	if ec.Host.TargetOS() == "windows" && !isRemote {
 		in.Glob = strings.ReplaceAll(in.Glob, `\`, "/")
+		in.ExcludeGlob = strings.ReplaceAll(in.ExcludeGlob, `\`, "/")
 	}
 	if in.Context > 0 && in.OutputMode == "" {
 		in.OutputMode = "content"
 	}
-	opts := search.Options{Regex: true, Case: !in.IgnoreCase, IgnoreCase: in.IgnoreCase, Include: expandBraces(in.Glob)}
+	if isSpill && in.OutputMode == "" {
+		in.OutputMode = "content"
+	}
+	opts := search.Options{
+		Regex:      !in.FixedStrings,
+		Case:       !in.IgnoreCase,
+		IgnoreCase: in.IgnoreCase,
+		Include:    expandBraces(in.Glob),
+		Exclude:    expandBraces(in.ExcludeGlob),
+	}
+	if onlyFile == "" && in.Encoding == "" {
+		switch in.OutputMode {
+		case "", "files_with_matches":
+			opts.FilesOnly = true
+		case "count":
+			opts.CountOnly = true
+		}
+	}
 	var (
 		hits      []search.Hit
 		truncated bool
@@ -213,13 +269,15 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	)
 	if onlyFile != "" {
 		rel := relDisplay(root, onlyFile, isRemote)
-		if rel == onlyFile {
+		if isSpill {
+			rel = filepath.Base(onlyFile)
+		} else if rel == onlyFile {
 			rel = relDisplay(disp, onlyFile, isRemote)
 		}
-		if ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
+		if !isSpill && ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
 			return ToolOutput{Title: "Grep " + in.Pattern, Text: "No matches found." + withheldNote(1)}
 		}
-		if !matchesAnyGlob(opts.Include, rel, onlyFile) {
+		if !matchesAnyGlob(opts.Include, rel, onlyFile) || (opts.Exclude != "" && matchesAnyGlob(opts.Exclude, rel, onlyFile)) {
 			return ToolOutput{Title: "Grep " + in.Pattern, Text: "No matches found."}
 		}
 		maxHits := 1
@@ -265,10 +323,12 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			continue
 		}
 		rel := relDisplay(root, h.Path, isRemote)
-		if rel == h.Path {
+		if isSpill {
+			rel = filepath.Base(h.Path)
+		} else if rel == h.Path {
 			rel = relDisplay(disp, h.Path, isRemote)
 		}
-		if ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
+		if !isSpill && ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
 			if _, seen := byFile[rel]; !seen {
 				withheld++
 				byFile[rel] = nil
@@ -292,7 +352,14 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			seenLines := make(map[int]bool, len(byFile[rel]))
 			var contextLines []string
 			if in.Context > 0 && n < limit && sb.Len() < grepMaxBytes {
-				if dt, e := agent.ReadDiskTextAs(ec.Host, byFile[rel][0].Path, in.Encoding); e == nil {
+				if isSpill {
+					if st, serr := os.Stat(onlyFile); serr == nil && st.Size() <= acp.MaxReadFileBytes {
+						if rawBytes, rerr := os.ReadFile(onlyFile); rerr == nil {
+							norm := strings.ReplaceAll(strings.ToValidUTF8(string(rawBytes), "\uFFFD"), "\r\n", "\n")
+							contextLines = strings.Split(strings.TrimSuffix(norm, "\n"), "\n")
+						}
+					}
+				} else if dt, e := agent.ReadDiskTextAs(ec.Host, byFile[rel][0].Path, in.Encoding); e == nil {
 					contextLines = strings.Split(strings.TrimSuffix(dt.Text, "\n"), "\n")
 				}
 			}
@@ -326,7 +393,15 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		}
 	case "count":
 		for _, rel := range order[:min(len(order), limit)] {
-			fmt.Fprintf(&sb, "%s:%d\n", rel, len(byFile[rel]))
+			total := 0
+			for _, h := range byFile[rel] {
+				if h.Count > 0 {
+					total += h.Count
+				} else {
+					total++
+				}
+			}
+			fmt.Fprintf(&sb, "%s:%d\n", rel, total)
 			n++
 		}
 	default:
@@ -593,7 +668,7 @@ func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pat
 			}
 			file = resolved
 			rel := relDisplay(root, file, ec.Host.IsRemote())
-			if !matchesAnyGlob(opts.Include, rel, file) || ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
+			if !matchesAnyGlob(opts.Include, rel, file) || (opts.Exclude != "" && matchesAnyGlob(opts.Exclude, rel, file)) || ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
 				continue
 			}
 		}

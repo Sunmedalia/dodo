@@ -12,6 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func RegisterLinuxTools(*Registry) {}
+
 func RegisterWindowsTools(r *Registry) {
 	if !r.standard {
 		return

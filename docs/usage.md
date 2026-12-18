@@ -374,6 +374,23 @@ Edit 和 MultiEdit 可提供 `expected_hash` 校验读到的版本。已有文�
 
 **查找与预览**。Grep 的 `context` 最多为 10 行。目录搜索默认走索引，设置 `encoding: "auto"` 可逐文件识别 BOM，旧编码可指定 `gbk` 等。此模式跳过无法解码或大于 4 MiB 的文件。ListDir 支持 1–5 层及 `file`、`dir`、`symlink` 类型过滤。大于 4 MiB 的本地文本可通过 Read 的 `offset` 或 `limit` 流式预览，不能凭预览覆盖原文件。
 
+### Linux 原生工具与效率优化
+
+在本地 Linux 工作区，内置 Agent 默认保持轻量工具列表，调用一次 `SystemInfo` 即可返回发行版、内核、架构、容器/WSL 标记、默认 shell、`bwrap` 沙箱状态及可用开发工具链，并在后续请求中按需加载三个工具（追加至工具列表末尾，不破坏 Prompt Cache 前缀）。
+
+| 工具 | 用法 |
+|---|---|
+| `FileInfo` | 查看文件大小、只读属性、八进制权限（`mode`）、可执行位（`exec=true`）与符号链接目标（`symlink->...`）。4 MiB 以内的文本文件同时返回编码、行尾和 SHA-256，不授予编辑权限。 |
+| `ReadMany` | 一次请求并发读取 1–10 个文本文件（共享 32 KiB 输出预算），大幅减少多文件探索轮次与 token 占用。 |
+| `Exec` | 通过 `execve` 直接启动可执行文件并按字面值传递 `args`，跳过 shell 展开与引号转义风险，同时完整受模式限制、风险审批与 `bwrap` 沙箱约束。 |
+
+**命令与搜索加速**：
+
+- **无 shell 直连与无噪输出**：`Bash` 会自动对不含 shell 元字符与内建命令的简单调用走直接 `execve` 快路径；默认注入 `NO_COLOR=1`、`PIP_PROGRESS_BAR=off`、`NPM_CONFIG_PROGRESS=false`、`CARGO_TERM_PROGRESS_WHEN=never`、`PYTHONUTF8=1` 等环境变量，并在返回前折叠 `\r` 进度条覆盖帧、压缩长命令回显头、双向提取省略中段的编译/测试关键错误行。
+- **Spill 文件直接检索**：命令超长输出保存至会话临时 spill 文件后，可直接对其调用 `Grep(path=<spill>, pattern=...)` 一步定位错误行，或通过 `Read` 使用 `around`/`offset`/`limit` 流式分页，避免反复整页读取浪费 token。
+- **搜索与目录剪枝**：`Grep` 支持 `fixed_strings`（字面量搜索）与 `exclude_glob`（排除测试/构建文件），在 `files_with_matches` 与 `count` 模式下分别直走 `rg --files-with-matches` / `--count-matches`，避免单文件大量命中导致截断；`ListDir` 在 `depth > 1` 时自动跳过 `.git`、`node_modules`、`vendor`、`target`、`__pycache__` 等噪声目录内部展开；Linux 文件监听会感知 `/proc/sys/fs/inotify/max_user_watches` 上限避免耗尽配额。
+- **`bwrap` 沙箱探测与凭据隔离**：启用命令沙箱时，会一次性探测 `bwrap` 是否允许创建 user namespace；在受限容器或 Ubuntu AppArmor 环境中自动平滑降级并给出单行警告，且同时遮蔽 `$HOME` 下的凭据目录（`--tmpfs`）与凭据文件（如 `.netrc`/`.npmrc`/`.pypirc`，`--ro-bind /dev/null`）。
+
 ### 审阅 Agent 的改动
 
 Agent 写入的文件会进入当前 Workspace 的 Diff 审阅列表，底栏和侧栏显示 `Δn`。按 `Alt+D` 逐个 Hunk 接受或拒绝。

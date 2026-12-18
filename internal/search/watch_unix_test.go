@@ -311,3 +311,21 @@ func TestWorkspaceCacheInvalGenBlocksStaleColdMissInsert(t *testing.T) {
 		t.Fatalf("expected final content after concurrent invalidation, got res=%+v err=%v", got, err)
 	}
 }
+
+func TestParseInotifyMaxUserWatches(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int
+	}{
+		{"8192\n", 8192},
+		{"  65536 \n", 65536},
+		{"", 0},
+		{"abc\n", 0},
+		{"-1\n", 0},
+	}
+	for _, tc := range cases {
+		if got := parseInotifyMaxUserWatches(tc.in); got != tc.want {
+			t.Errorf("parseInotifyMaxUserWatches(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}

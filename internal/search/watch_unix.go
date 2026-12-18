@@ -37,12 +37,37 @@ func isKqueuePlatform() bool {
 	}
 }
 
+func parseInotifyMaxUserWatches(data string) int {
+	s := strings.TrimSpace(data)
+	if s == "" {
+		return 0
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0
+		}
+		n = n*10 + int(s[i]-'0')
+		if n > 1<<28 {
+			return 1 << 28
+		}
+	}
+	return n
+}
+
 func unixWatchMaxDirs() int {
 	if ov := int(unixWatchMaxDirsForTest.Load()); ov > 0 {
 		return ov
 	}
 	if isKqueuePlatform() {
 		return 512
+	}
+	if runtime.GOOS == "linux" {
+		if raw, err := os.ReadFile("/proc/sys/fs/inotify/max_user_watches"); err == nil {
+			if sysMax := parseInotifyMaxUserWatches(string(raw)); sysMax > 0 {
+				return min(4096, max(256, sysMax/4))
+			}
+		}
 	}
 	return 4096
 }

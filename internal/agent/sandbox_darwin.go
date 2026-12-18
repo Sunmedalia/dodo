@@ -18,18 +18,29 @@ import (
 // protections. It also returns cache environment overrides and any degradation warning.
 func buildSandboxedShellCommand(ctx context.Context, root, cwd, command string, sandbox bool, extraWriteRoots []string) (*exec.Cmd, []string, string) {
 	shell := resolveUnixShell()
+	return buildSandboxedExecCommand(ctx, root, cwd, []string{shell, "-c", command}, sandbox, extraWriteRoots)
+}
+
+func buildSandboxedExecCommand(ctx context.Context, root, cwd string, argv []string, sandbox bool, extraWriteRoots []string) (*exec.Cmd, []string, string) {
+	if len(argv) == 0 {
+		shell := resolveUnixShell()
+		argv = []string{shell, "-c", ""}
+	}
 	if !sandbox {
-		cmd := exec.CommandContext(ctx, shell, "-c", command)
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir = cwd
 		return cmd, nil, ""
 	}
 	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
-		cmd := exec.CommandContext(ctx, shell, "-c", command)
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir = cwd
 		return cmd, nil, "macOS /usr/bin/sandbox-exec is unavailable; command ran unsandboxed."
 	}
 	profile := buildDarwinSandboxProfile(root, extraWriteRoots)
-	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", profile, shell, "-c", command)
+	sbArgs := make([]string, 0, 2+len(argv))
+	sbArgs = append(sbArgs, "-p", profile)
+	sbArgs = append(sbArgs, argv...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", sbArgs...)
 	cmd.Dir = cwd
 	return cmd, sandboxCacheEnv(), ""
 }

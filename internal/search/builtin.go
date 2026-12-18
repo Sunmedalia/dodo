@@ -338,10 +338,22 @@ func BuiltinWithCache(ctx context.Context, root, query string, options Options, 
 			defer wg.Done()
 			for job := range jobs {
 				var r searchFileResult
+				count := 0
 				r.err = scanFileWithCache(ctx, job.filename, pattern, prefilter, options.Word, cache, func(hit Hit) bool {
+					if options.FilesOnly {
+						r.hits = append(r.hits, Hit{Path: hit.Path, Count: 1})
+						return false
+					}
+					if options.CountOnly {
+						count++
+						return true
+					}
 					r.hits = append(r.hits, hit)
 					return len(r.hits) < Limit
 				})
+				if options.CountOnly && count > 0 {
+					r.hits = []Hit{{Path: job.filename, Count: count}}
+				}
 				job.done <- r
 			}
 		}()
@@ -682,10 +694,22 @@ func searchFileListWithCache(ctx context.Context, root string, files []string, p
 			defer wg.Done()
 			for job := range jobs {
 				var r searchFileResult
+				count := 0
 				r.err = scanFileWithCache(ctx, job.filename, pattern, prefilter, options.Word, cache, func(hit Hit) bool {
+					if options.FilesOnly {
+						r.hits = append(r.hits, Hit{Path: hit.Path, Count: 1})
+						return false
+					}
+					if options.CountOnly {
+						count++
+						return true
+					}
 					r.hits = append(r.hits, hit)
 					return len(r.hits) < Limit
 				})
+				if options.CountOnly && count > 0 {
+					r.hits = []Hit{{Path: job.filename, Count: count}}
+				}
 				if os.IsNotExist(r.err) {
 					r.err = nil
 				}

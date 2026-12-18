@@ -7,11 +7,44 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 )
 
 func runPlatformCommand(ctx context.Context, root, cwd string, req CommandRequest, env []string, onOutput func([]byte)) (CommandResult, error) {
-	cmd, sandboxEnv, sandboxWarn := buildSandboxedShellCommand(ctx, root, cwd, req.Command, req.Sandbox, req.SandboxExtraWriteRoots)
+	var (
+		cmd         *exec.Cmd
+		sandboxEnv  []string
+		sandboxWarn string
+	)
+	if req.Program != "" {
+		if strings.ContainsRune(req.Program, 0) {
+			return CommandResult{ExitCode: -1}, errors.New("run command: program contains embedded NUL")
+		}
+		for _, a := range req.Args {
+			if strings.ContainsRune(a, 0) {
+				return CommandResult{ExitCode: -1}, errors.New("run command: argument contains embedded NUL")
+			}
+		}
+		resolved, err := resolveDirectUnixProgram(req.Program, cwd, env)
+		if err != nil {
+			return CommandResult{ExitCode: -1}, fmt.Errorf("run command: %w", err)
+		}
+		argv := make([]string, 0, 1+len(req.Args))
+		argv = append(argv, resolved)
+		argv = append(argv, req.Args...)
+		cmd, sandboxEnv, sandboxWarn = buildSandboxedExecCommand(ctx, root, cwd, argv, req.Sandbox, req.SandboxExtraWriteRoots)
+	} else if prog, args, ok := ParseDirectUnixCommand(req.Command); ok {
+		if resolved, err := resolveDirectUnixProgram(prog, cwd, env); err == nil {
+			argv := make([]string, 0, 1+len(args))
+			argv = append(argv, resolved)
+			argv = append(argv, args...)
+			cmd, sandboxEnv, sandboxWarn = buildSandboxedExecCommand(ctx, root, cwd, argv, req.Sandbox, req.SandboxExtraWriteRoots)
+		}
+	}
+	if cmd == nil {
+		cmd, sandboxEnv, sandboxWarn = buildSandboxedShellCommand(ctx, root, cwd, req.Command, req.Sandbox, req.SandboxExtraWriteRoots)
+	}
 	if len(sandboxEnv) > 0 {
 		env = mergeEnvPairs(env, sandboxEnv)
 	}

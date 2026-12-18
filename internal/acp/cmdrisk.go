@@ -112,6 +112,9 @@ func classifyCommandRiskDepth(command string, roots []string, cwd string, depth 
 	if hasFindExecSegments(segs) {
 		return RiskHigh, "find with exec/delete"
 	}
+	if hasFdExecSegments(segs) {
+		return RiskHigh, "fd with exec"
+	}
 	if hasRecursiveForceRemoveSegments(segs) {
 		return RiskHigh, "recursive force delete"
 	}
@@ -176,7 +179,10 @@ func classifySimpleFieldsRisk(fields []string, lower string) (CommandRisk, strin
 	bin := normalizeRiskBinName(fields[0])
 	switch bin {
 	case "ls", "dir", "pwd", "cat", "type", "head", "tail", "wc", "stat", "which", "where", "file", "echo", "printf", "uname", "ver",
-		"nl", "cut", "tr", "uniq", "basename", "dirname", "realpath", "du", "df", "date", "whoami", "hostname", "jq", "diff", "findstr":
+		"nl", "cut", "tr", "uniq", "basename", "dirname", "realpath", "du", "df", "date", "whoami", "hostname", "jq", "diff", "findstr",
+		"id", "nproc", "lscpu", "free", "uptime", "readlink", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum",
+		"strings", "nm", "readelf", "objdump", "pkg-config", "getconf", "lsb_release",
+		"comm", "paste", "column", "expand", "fold", "rev", "tac", "hexdump", "xxd", "od", "bat", "batcat":
 		return RiskLow, "read-only command"
 	case "sort":
 		for _, f := range fields[1:] {
@@ -201,6 +207,13 @@ func classifySimpleFieldsRisk(fields []string, lower string) (CommandRisk, strin
 				return RiskHigh, "find with exec/delete"
 			case "-fprint", "-fprint0", "-fprintf", "-fls":
 				return RiskMedium, "find writes output file"
+			}
+		}
+		return RiskLow, "read-only search"
+	case "fd", "fdfind":
+		for _, f := range fields[1:] {
+			if isFdExecFlag(f) {
+				return RiskHigh, "fd with exec"
 			}
 		}
 		return RiskLow, "read-only search"
@@ -262,7 +275,8 @@ func classifySimpleFieldsRisk(fields []string, lower string) (CommandRisk, strin
 			}
 		}
 		return RiskMedium, "go toolchain command"
-	case "node", "npm", "npx", "python", "python3", "rustc", "cargo", "gh":
+	case "node", "npm", "npx", "python", "python3", "rustc", "cargo", "gh",
+		"gcc", "g++", "clang", "clang++", "make", "cmake", "uv", "pip", "pip3", "docker", "podman", "kubectl", "bwrap":
 		if len(fields) == 2 && (fields[1] == "--version" || fields[1] == "-v" || fields[1] == "-V") {
 			return RiskLow, "read-only version check"
 		}
@@ -398,6 +412,39 @@ func hasFindExecSegments(segs []shellSegment) bool {
 		for _, arg := range args {
 			switch arg {
 			case "-exec", "-execdir", "-ok", "-okdir", "-delete":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isFdExecFlag(arg string) bool {
+	if arg == "--" {
+		return false
+	}
+	lower := strings.ToLower(arg)
+	if lower == "--exec" || lower == "--exec-batch" ||
+		strings.HasPrefix(lower, "--exec=") || strings.HasPrefix(lower, "--exec-batch=") {
+		return true
+	}
+	if len(arg) >= 2 && arg[0] == '-' && arg[1] != '-' {
+		return strings.ContainsAny(arg[1:], "xX")
+	}
+	return false
+}
+
+func hasFdExecSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
+		if bin != "fd" && bin != "fdfind" {
+			continue
+		}
+		for _, arg := range args {
+			if arg == "--" {
+				break
+			}
+			if isFdExecFlag(arg) {
 				return true
 			}
 		}

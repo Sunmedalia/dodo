@@ -18,6 +18,26 @@ import (
 	"path/filepath"
 )
 
+// listDirPruneDirs lists VCS, dependency, cache, and build-artifact directories
+// that ListDir shows at their own level but skips expanding when depth > 1 so
+// recursive listings stay fast and token-efficient.
+var listDirPruneDirs = map[string]bool{
+	".git":          true,
+	"node_modules":  true,
+	"vendor":        true,
+	"target":        true,
+	"__pycache__":   true,
+	".venv":         true,
+	".pytest_cache": true,
+	".mypy_cache":   true,
+	".ruff_cache":   true,
+	".next":         true,
+	".nuxt":         true,
+	"dist":          true,
+	"build":         true,
+	"coverage":      true,
+}
+
 type ListDirTool struct{}
 
 func (ListDirTool) Name() string   { return "ListDir" }
@@ -93,7 +113,7 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 						return nil
 					}
 				}
-				if kind == "dir" && depth < in.Depth {
+				if kind == "dir" && depth < in.Depth && !listDirPruneDirs[path.Base(e.Name)] {
 					child := path.Join(dir, e.Name)
 					if !ec.Host.IsRemote() {
 						child = filepath.Join(dir, e.Name)

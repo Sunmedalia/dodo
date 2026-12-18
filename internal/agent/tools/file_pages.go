@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -129,6 +130,25 @@ func (FileInfoTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMe
 		return fileFailure(rel, err)
 	}
 	text := fmt.Sprintf("%s | %d bytes | readonly=%t", rel, st.Size, st.Mode.Perm()&0222 == 0)
+	if ec.Host.TargetOS() != "windows" {
+		perm := st.Mode.Perm()
+		text += fmt.Sprintf(" | mode=%04o", perm)
+		if st.IsRegular && perm&0o111 != 0 {
+			text += " | exec=true"
+		}
+		if !ec.Host.IsRemote() {
+			cand := in.FilePath
+			if !filepath.IsAbs(cand) {
+				cand = filepath.Join(ec.Host.WorkspaceRoot(), cand)
+			}
+			cand = filepath.Clean(cand)
+			if lst, lerr := ec.Host.Backend().Lstat(ctx, cand); lerr == nil && lst.IsSymlink {
+				if target, rerr := os.Readlink(cand); rerr == nil && target != "" {
+					text += " | symlink->" + validUTF8Prefix(target, 160)
+				}
+			}
+		}
+	}
 	if st.IsRegular && st.Size <= acp.MaxReadFileBytes {
 		dt, e := agent.ReadDiskTextAs(ec.Host, p, in.Encoding)
 		if e != nil {

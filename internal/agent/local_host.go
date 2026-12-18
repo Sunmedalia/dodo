@@ -223,7 +223,7 @@ func isCrossWorkspacePermission(req acp.RequestPermissionParams) bool {
 }
 
 func (h *LocalHostEnv) RunHostCommand(ctx context.Context, req CommandRequest, onOutput func([]byte)) (CommandResult, error) {
-	if strings.TrimSpace(req.Command) == "" {
+	if strings.TrimSpace(req.Command) == "" && strings.TrimSpace(req.Program) == "" {
 		return CommandResult{}, errors.New("command is required")
 	}
 	if h.ReadOnlyMode {

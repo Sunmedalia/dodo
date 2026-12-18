@@ -348,3 +348,40 @@ func TestClassifyExecAndPowerShellBypassPrevention(t *testing.T) {
 		t.Fatalf("pwsh -File should not be RiskHigh, got %s (%s)", r, why)
 	}
 }
+
+func TestClassifyCommandRiskLinuxReadOnlyAndFdExec(t *testing.T) {
+	low := []string{
+		"nproc",
+		"id",
+		"free -m",
+		"readlink -f main.go",
+		"sha256sum go.mod",
+		"readelf -h app",
+		"strings app",
+		"fd main src/",
+		"fdfind -e go",
+		"gcc --version",
+		"clang --version",
+		"make --version",
+		"uv --version",
+		"bwrap --version",
+		"fd -e go | wc -l",
+	}
+	for _, c := range low {
+		if r, why := ClassifyCommandRisk(c); r != RiskLow {
+			t.Errorf("%q: expected low, got %s (%s)", c, r, why)
+		}
+	}
+	high := []string{
+		"fd -x rm {}",
+		"fd --exec rm {}",
+		"fd -X rm",
+		"fd --exec-batch=rm",
+		"fdfind -Hx chmod +x",
+	}
+	for _, c := range high {
+		if r, why := ClassifyCommandRisk(c); r != RiskHigh {
+			t.Errorf("%q: expected high, got %s (%s)", c, r, why)
+		}
+	}
+}
