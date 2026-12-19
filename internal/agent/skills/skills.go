@@ -2,6 +2,7 @@ package skills
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,9 @@ const (
 	maxBundledEntries   = 24
 )
 
+//go:embed builtin/*/SKILL.md
+var builtinFiles embed.FS
+
 // Scope identifies where a skill was discovered and determines override precedence.
 type Scope string
 
@@ -30,7 +34,8 @@ const (
 	ScopeCompatWorkspace Scope = "compat-workspace" // <root>/.agents/skills, <root>/.claude/skills
 	ScopeUser            Scope = "user"             // <configDir>/skills
 	ScopeCompatUser      Scope = "compat-user"      // ~/.agents/skills, ~/.claude/skills
-	ScopeExtra           Scope = "extra"            // nativeAgent.skills.extraDirs
+	ScopeBuiltin         Scope = "builtin"
+	ScopeExtra           Scope = "extra" // nativeAgent.skills.extraDirs
 )
 
 // Skill describes one discovered SKILL.md entry.
@@ -63,6 +68,8 @@ func (s Skill) ScopeTag() string {
 		return "USER"
 	case ScopeCompatUser:
 		return "COMPAT"
+	case ScopeBuiltin:
+		return "BUILTIN"
 	case ScopeExtra:
 		return "EXTRA"
 	default:
@@ -192,17 +199,20 @@ func Discover(ctx context.Context, opts DiscoverOptions) *Catalog {
 		})
 	}
 
+	// Local definitions always win over embedded defaults.
+	specs = append(specs, scanSpec{dir: "builtin", scope: ScopeBuiltin, label: "builtin"})
 	seenDirs := make(map[string]bool)
 	for _, sp := range specs {
-		dirKey := sp.dir
-		if !sp.isRemote {
-			dirKey = filepath.Clean(sp.dir)
+		if sp.scope != ScopeBuiltin {
+			dirKey := sp.dir
+			if !sp.isRemote {
+				dirKey = filepath.Clean(sp.dir)
+			}
+			if seenDirs[dirKey] {
+				continue
+			}
+			seenDirs[dirKey] = true
 		}
-		if seenDirs[dirKey] {
-			continue
-		}
-		seenDirs[dirKey] = true
-
 		found := scanSkillDir(ctx, opts.Backend, sp.dir, sp.scope, sp.label, sp.isRemote, sp.useWS)
 		for _, sk := range found {
 			sk.Disabled = opts.Config.IsDisabled(sk.ID) || opts.Config.IsDisabled(sk.Name)
@@ -242,14 +252,23 @@ func scopeRank(s Scope) int {
 		return 2
 	case ScopeCompatUser:
 		return 3
-	default:
+	case ScopeExtra:
 		return 4
+	default:
+		return 5
 	}
 }
 
 func scanSkillDir(ctx context.Context, backend workspace.Backend, dir string, scope Scope, label string, isRemote, useWS bool) []Skill {
 	var childNames []string
-	if useWS && backend != nil {
+	if scope == ScopeBuiltin {
+		entries, _ := builtinFiles.ReadDir(dir)
+		for _, e := range entries {
+			if e.IsDir() {
+				childNames = append(childNames, e.Name())
+			}
+		}
+	} else if useWS && backend != nil {
 		entries, err := backend.ReadDir(ctx, dir)
 		if err != nil {
 			return nil
@@ -286,14 +305,14 @@ func scanSkillDir(ctx context.Context, backend workspace.Backend, dir string, sc
 	var out []Skill
 	for _, folder := range childNames {
 		var skillDir, skillFile string
-		if isRemote {
+		if isRemote || scope == ScopeBuiltin {
 			skillDir = strings.TrimRight(dir, "/") + "/" + folder
 			skillFile = skillDir + "/SKILL.md"
 		} else {
 			skillDir = filepath.Join(dir, folder)
 			skillFile = filepath.Join(skillDir, "SKILL.md")
 		}
-		raw, ok := readBoundedFile(ctx, backend, skillFile, maxSkillHeaderBytes, isRemote && useWS)
+		raw, ok := readBoundedFile(ctx, backend, scope, skillFile, maxSkillHeaderBytes, isRemote && useWS)
 		if !ok || strings.TrimSpace(raw) == "" {
 			continue
 		}
@@ -335,7 +354,11 @@ func scanSkillDir(ctx context.Context, backend workspace.Backend, dir string, sc
 	return out
 }
 
-func readBoundedFile(ctx context.Context, backend workspace.Backend, path string, maxBytes int64, useBackend bool) (string, bool) {
+func readBoundedFile(ctx context.Context, backend workspace.Backend, scope Scope, path string, maxBytes int64, useBackend bool) (string, bool) {
+	if scope == ScopeBuiltin {
+		data, err := builtinFiles.ReadFile(path)
+		return string(data[:min(int64(len(data)), maxBytes+1)]), err == nil
+	}
 	if useBackend && backend != nil {
 		prev, err := backend.ReadPreview(ctx, path, maxBytes)
 		if err != nil {
@@ -441,7 +464,7 @@ func LoadBody(ctx context.Context, backend workspace.Backend, s Skill) (LoadedSk
 	if strings.TrimSpace(s.FilePath) == "" {
 		return LoadedSkill{}, errors.New("skill has no file path")
 	}
-	raw, ok := readBoundedFile(ctx, backend, s.FilePath, maxSkillBodyBytes, s.IsRemote)
+	raw, ok := readBoundedFile(ctx, backend, s.Scope, s.FilePath, maxSkillBodyBytes, s.IsRemote)
 	if !ok {
 		return LoadedSkill{}, fmt.Errorf("failed to read skill %q at %s", s.ID, s.FilePath)
 	}
@@ -461,6 +484,9 @@ func LoadBody(ctx context.Context, backend workspace.Backend, s Skill) (LoadedSk
 }
 
 func listBundledSkillFiles(ctx context.Context, backend workspace.Backend, s Skill) []string {
+	if s.Scope == ScopeBuiltin {
+		return nil
+	}
 	var out []string
 	for _, sub := range []string{"scripts", "references", "assets"} {
 		if len(out) >= maxBundledEntries {

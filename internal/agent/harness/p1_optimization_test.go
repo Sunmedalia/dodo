@@ -16,6 +16,7 @@ import (
 
 	"dodo/internal/agent"
 	"dodo/internal/agent/llm"
+	"dodo/internal/agent/skills"
 	"dodo/internal/config"
 )
 
@@ -287,6 +288,12 @@ func TestOptionalBuiltinToolsDeferredUntilNeeded(t *testing.T) {
 	t.Setenv("DODO_INBOX_FILE", "")
 
 	prov := &captureProvider{id: "mock"}
+	cfg := config.DefaultNativeAgentConfig()
+	for _, sk := range skills.Discover(t.Context(), skills.DiscoverOptions{HomeDir: t.TempDir()}).All() {
+		if sk.Scope == skills.ScopeBuiltin {
+			cfg.Skills.Disabled = append(cfg.Skills.Disabled, sk.ID)
+		}
+	}
 	sess, err := NewSession(Options{
 		Host:          host,
 		SessionDir:    t.TempDir(),
@@ -296,7 +303,7 @@ func TestOptionalBuiltinToolsDeferredUntilNeeded(t *testing.T) {
 		ProviderID:    "mock",
 		Provider:      prov,
 		Model:         "claude-sonnet-4-5",
-		Config:        config.DefaultNativeAgentConfig(),
+		Config:        cfg,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -498,5 +505,33 @@ func TestCheckpointGCProtectsReusedBlobBeforeWrite(t *testing.T) {
 	data, err := writer.readBlob(cp.Files["file"].BlobHash)
 	if err != nil || string(data) != prev.Text {
 		t.Fatalf("baseline=%q err=%v", data, err)
+	}
+}
+
+func TestNativeWebHotReload(t *testing.T) {
+	prov := &captureProvider{id: "mock"}
+	cfg := config.DefaultNativeAgentConfig()
+	sess, err := NewSession(Options{
+		Host: agent.NewLocalHostEnv(t.TempDir(), false, true), SessionDir: t.TempDir(), CheckpointDir: t.TempDir(),
+		HomeDir: t.TempDir(), ConfigDir: t.TempDir(), ProviderID: "mock", Provider: prov, Model: "claude-sonnet-4-5", Config: cfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	for _, enabled := range []bool{true, false, true} {
+		cfg.Web.Enabled = &enabled
+		sess.UpdateRuntimeConfig(cfg, config.LLMProviderConfig{})
+		if _, err := sess.Prompt(t.Context(), "hello", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		req := prov.reqs[len(prov.reqs)-1]
+		seen := map[string]bool{}
+		for _, spec := range req.Tools {
+			seen[spec.Name] = true
+		}
+		if seen["web_search"] != enabled || seen["web_fetch"] != enabled || sess.webConfig().IsEnabled() != enabled {
+			t.Fatalf("enabled=%v tools=%v", enabled, seen)
+		}
 	}
 }

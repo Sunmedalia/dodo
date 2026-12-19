@@ -153,7 +153,7 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		result.Usage = subUsage
 		s.emit(Event{Kind: EventSubagentDone, TurnID: turnID, SubagentID: subID, SubagentRole: role, Subagent: result, IsError: retErr != nil || result.Status == "failed", Title: fmt.Sprintf("Subagent[%s] %s (%d in / %d out)", role, result.Status, subUsage.TotalPromptTokens(), subUsage.OutputTokens), Text: report, Usage: &subUsage})
 	}()
-	toolSpecs := subReg.SpecsForMode(mode, false)
+	baseSysSections := sysSections
 	subAffinity := subID
 	if parentSessionID != "" {
 		subAffinity = parentSessionID + ":" + subID
@@ -190,10 +190,10 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		return true
 	}
 
-	request := func(specs []llm.ToolSpec) llm.StreamRequest {
+	request := func(sections []llm.SystemSection, specs []llm.ToolSpec) llm.StreamRequest {
 		r := llm.StreamRequest{
 			Model:           subModel,
-			SystemSections:  sysSections,
+			SystemSections:  sections,
 			Messages:        messages,
 			Tools:           specs,
 			MaxOutputTokens: maxOutput,
@@ -245,7 +245,8 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 			}
 		}
 		var argErrs []string
-		u, stopReason, err := subProvider.Stream(ctx, request(toolSpecs), func(ev llm.StreamEvent) {
+		stepSys, stepTools := s.applyWebPolicy(append([]llm.SystemSection(nil), baseSysSections...), subReg.SpecsForMode(mode, false))
+		u, stopReason, err := subProvider.Stream(ctx, request(stepSys, stepTools), func(ev llm.StreamEvent) {
 			switch ev.Kind {
 			case llm.EventTextDelta:
 				assistantText.WriteString(ev.Text)
@@ -302,16 +303,21 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 			break
 		}
 
-		bypass := strings.EqualFold(strings.TrimSpace(parentMode), "bypass")
+		liveCfg := s.runtimeConfigSnapshot()
+		bypass := strings.EqualFold(strings.TrimSpace(parentMode), "bypass") && strings.EqualFold(strings.TrimSpace(s.Mode()), "bypass")
+		stepMode := mode
+		if !bypass && stepMode == "bypass" {
+			stepMode = "auto"
+		}
 		sensPolicy := cfgSnap.EffectiveSensitiveFilePolicy()
-		reqPerm := cfgSnap.EffectiveRequireCommandPermission()
+		reqPerm := liveCfg.EffectiveRequireCommandPermission()
 		if bypass {
 			sensPolicy = "allow"
 			reqPerm = false
 		}
 		ec := &tools.ExecContext{
 			Host:                     s.host,
-			Mode:                     mode,
+			Mode:                     stepMode,
 			AgentName:                s.agentName + " (" + role + ")",
 			ScratchDir:               s.scratchDir,
 			AllowedReadRoots:         s.skillAllowedReadRoots(ctx),
@@ -322,9 +328,10 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 			AllowSubagent:            false,
 			RecordWritten:            s.cps().RecordWritten,
 		}
+		webPerm := liveCfg.Web.RequirePermission || reqPerm
 		outputs := make([]tools.ToolOutput, len(pendingCalls))
 		runParallelSafeBatches(ctx, len(pendingCalls), func(ci int) bool {
-			return isParallelSafeToolCall(subReg, pendingCalls[ci], argErrs[ci], s.host.WorkspaceRoot(), bypass)
+			return isParallelSafeToolCall(subReg, pendingCalls[ci], argErrs[ci], s.host.WorkspaceRoot(), bypass, webPerm)
 		}, func(ci int) {
 			call := pendingCalls[ci]
 			t, ok := subReg.Get(call.ToolName)
@@ -389,7 +396,8 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 	if !finished && !budgetPaused && strings.TrimSpace(finalText.String()) == "" && ctx.Err() == nil && !s.costBudgetExceeded(maxCostUSD()) {
 		messages = append(messages, llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: subagentWrapUpPrompt}}})
 		var wrapText strings.Builder
-		u, _, err := subProvider.Stream(ctx, request(nil), func(ev llm.StreamEvent) {
+		wrapSys, _ := s.applyWebPolicy(append([]llm.SystemSection(nil), baseSysSections...), nil)
+		u, _, err := subProvider.Stream(ctx, request(wrapSys, nil), func(ev llm.StreamEvent) {
 			if ev.Kind == llm.EventTextDelta {
 				wrapText.WriteString(ev.Text)
 			}

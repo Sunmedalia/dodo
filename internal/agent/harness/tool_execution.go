@@ -192,7 +192,8 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 		if calls[idx].ToolName == "spawn_subagent" && cfgSnap.MaxCostUSDPerTurn > 0 {
 			return false
 		}
-		return isParallelSafeToolCall(s.registry, calls[idx], errMsg, s.host.WorkspaceRoot(), s.Mode() == "bypass")
+		bypass, webReq := s.webParallelGate()
+		return isParallelSafeToolCall(s.registry, calls[idx], errMsg, s.host.WorkspaceRoot(), bypass, webReq)
 	}, func(idx int) {
 		if ctx.Err() != nil {
 			outputs[idx] = tools.ToolOutput{IsError: true, Text: "cancelled"}
@@ -319,7 +320,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 // with adjacent read-only calls in the same LLM turn. In addition to tools
 // declaring ReadOnly()==true, low-risk read-only Bash invocations (which
 // never mutate files or trigger interactive permission prompts) are eligible.
-func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, workspaceRoot string, bypass bool) bool {
+func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, workspaceRoot string, bypass, webRequirePerm bool) bool {
 	if argErr != "" {
 		return true
 	}
@@ -330,6 +331,8 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, w
 	switch call.ToolName {
 	case "update_plan":
 		return false
+	case "web_search", "web_fetch":
+		return bypass || !webRequirePerm
 	case "Inbox":
 		var req tools.InboxRequest
 		return json.Unmarshal(call.Input, &req) == nil && (req.Action == "" || req.Action == "list")
@@ -443,6 +446,50 @@ func (s *Session) recordBeforeWrite(absPath string, prev agent.DiskText) error {
 	return s.cps().RecordBeforeWrite(absPath, prev)
 }
 
+func (s *Session) cancelWebCallsLocked() {
+	for _, cancel := range s.webCalls {
+		cancel()
+	}
+	clear(s.webCalls)
+}
+
+func (s *Session) webParallelGate() (bypass, webRequirePerm bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mode == "bypass", s.cfg.Web.RequirePermission || s.cfg.EffectiveRequireCommandPermission()
+}
+
+// Register atomically with the policy snapshot. Subagents share their execution
+// context across parallel calls, so only update a private copy here.
+func (s *Session) executeWebTool(ctx context.Context, t tools.Tool, ec *tools.ExecContext, input json.RawMessage) tools.ToolOutput {
+	s.mu.Lock()
+	if s.closed || !s.cfg.Web.IsEnabled() {
+		s.mu.Unlock()
+		return tools.ToolOutput{Title: t.Name(), IsError: true, Text: "Native web access is disabled. Do not retry via another tool."}
+	}
+	local := *ec
+	local.Web = s.cfg.Web
+	local.RequireCommandPermission = s.cfg.EffectiveRequireCommandPermission()
+	local.BypassPermissions = local.BypassPermissions && s.mode == "bypass"
+	run, cancel := context.WithCancel(ctx)
+	if s.webCalls == nil {
+		s.webCalls = make(map[context.Context]context.CancelFunc)
+	}
+	s.webCalls[run] = cancel
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.webCalls, run)
+		s.mu.Unlock()
+	}()
+	out := t.Execute(run, &local, input)
+	if run.Err() != nil {
+		return tools.ToolOutput{Title: t.Name(), IsError: true, Text: "Web request canceled. Do not retry via another tool."}
+	}
+	return out
+}
+
 // runToolGated executes one tool call through the shared deterministic gate
 // used by both the main loop and subagents: PreToolUse hooks (deny / ask with
 // host permission), execution, then PostEdit / PostToolUse hook feedback.
@@ -476,7 +523,13 @@ func (s *Session) runToolGated(ctx context.Context, t tools.Tool, call llm.Conte
 	if onStart != nil {
 		onStart()
 	}
-	out := t.Execute(ctx, ec, call.Input)
+	var out tools.ToolOutput
+	switch t.Name() {
+	case "web_search", "web_fetch":
+		out = s.executeWebTool(ctx, t, ec, call.Input)
+	default:
+		out = t.Execute(ctx, ec, call.Input)
+	}
 
 	// PostEdit & PostToolUse hooks append deterministic feedback back into observation.
 	if !out.IsError && len(out.Diffs) > 0 {

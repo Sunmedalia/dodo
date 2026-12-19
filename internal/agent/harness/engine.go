@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -183,6 +184,7 @@ type Session struct {
 	closed              bool
 	sessionCtx          context.Context
 	sessionCancel       context.CancelFunc
+	webCalls            map[context.Context]context.CancelFunc // protected by mu
 	providerID          string
 	providerCfg         config.LLMProviderConfig
 	provider            llm.Provider
@@ -778,6 +780,7 @@ func (s *Session) ensureSkillsCatalog(ctx context.Context) *skills.Catalog {
 func (s *Session) Close() {
 	s.mu.Lock()
 	s.closed = true
+	s.cancelWebCallsLocked()
 	cancel := s.sessionCancel
 	s.mu.Unlock()
 	if cancel != nil {
@@ -848,7 +851,11 @@ func (s *Session) SetMode(mode string) error {
 		return fmt.Errorf("cannot enter %s mode in a read-only workspace", m)
 	}
 	s.mu.Lock()
+	prev := s.mode
 	s.mode = m
+	if prev == "bypass" && m != "bypass" && (s.cfg.Web.RequirePermission || s.cfg.EffectiveRequireCommandPermission()) {
+		s.cancelWebCallsLocked()
+	}
 	s.mu.Unlock()
 	s.emit(Event{Kind: EventModeChanged, Mode: m})
 	return nil
@@ -878,6 +885,23 @@ func (s *Session) SetProviderModel(providerID string, cfg config.LLMProviderConf
 		LastCacheReadTokens:   lastCache,
 		ContextWindow:         win,
 		ContextWindowExplicit: explicitWin,
+	})
+}
+
+// Read the current web policy at dispatch too, even for a turn started before a settings change.
+func (s *Session) webConfig() config.NativeWebConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.Web
+}
+
+func (s *Session) applyWebPolicy(sections []llm.SystemSection, specs []llm.ToolSpec) ([]llm.SystemSection, []llm.ToolSpec) {
+	if s.webConfig().IsEnabled() {
+		return sections, specs
+	}
+	sections = append(sections, llm.SystemSection{Text: "Native web access is disabled. Do not use external tools or shell commands to work around this setting. Use local sources only unless the user explicitly requests an external integration."})
+	return sections, slices.DeleteFunc(specs, func(spec llm.ToolSpec) bool {
+		return spec.Name == "web_search" || spec.Name == "web_fetch"
 	})
 }
 
@@ -913,7 +937,15 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.EnableRepoMap = cloned.EnableRepoMap
 	s.cfg.SandboxCommands = cloned.SandboxCommands
 	s.cfg.SensitiveFilePolicy = cloned.SensitiveFilePolicy
+	// Revoke the old policy before publishing its replacement. A quick
+	// off/on cycle must not allow an earlier search to resume its fallback.
+	if !cloned.Web.IsEnabled() || s.cfg.Web.SearchProvider != cloned.Web.SearchProvider ||
+		s.cfg.Web.RequirePermission != cloned.Web.RequirePermission ||
+		s.cfg.EffectiveRequireCommandPermission() != cloned.EffectiveRequireCommandPermission() {
+		s.cancelWebCallsLocked()
+	}
 	s.cfg.RequireCommandPermission = cloned.RequireCommandPermission
+	s.cfg.Web = cloned.Web
 	s.cfg.PermissionTimeoutSec = cloned.PermissionTimeoutSec
 	s.cfg.PromptCacheTTL = cloned.PromptCacheTTL
 	s.cfg.MCPDeferredLoading = cloned.MCPDeferredLoading
@@ -1470,7 +1502,7 @@ turnLoop:
 		}
 		var toolSpecs []llm.ToolSpec
 		if stepModelInfo.SupportsTools {
-			toolSpecs = s.registry.StableSpecs(true)
+			sysSections, toolSpecs = s.applyWebPolicy(sysSections, s.registry.StableSpecs(true))
 		}
 		if background != nil && (!cfgSnap.BackgroundCompaction || cfgSnap.MaxCostUSDPerTurn > 0 || !autoCompactOn) {
 			background.stop()

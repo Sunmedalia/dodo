@@ -200,6 +200,17 @@ func (m MCPServerConfig) EffectiveTimeoutSec() int {
 	return m.TimeoutSec
 }
 
+// NativeWebConfig controls the native HTTP tools independently of skill discovery.
+type NativeWebConfig struct {
+	Enabled           *bool  `json:"enabled,omitempty"`
+	SearchProvider    string `json:"searchProvider,omitempty"`
+	RequirePermission bool   `json:"requirePermission,omitempty"`
+	TimeoutSeconds    int    `json:"timeoutSeconds,omitempty"`
+	MaxResults        int    `json:"maxResults,omitempty"`
+}
+
+func (w NativeWebConfig) IsEnabled() bool { return w.Enabled == nil || *w.Enabled }
+
 // NativeSkillsConfig controls workspace and user skill discovery.
 type NativeSkillsConfig struct {
 	Disabled          []string `json:"disabled,omitempty"`
@@ -316,6 +327,7 @@ type NativeAgentConfig struct {
 	Models                   []ModelConfig                `json:"models,omitempty"` // Read-only legacy input.
 	Hooks                    []AgentHookConfig            `json:"hooks,omitempty"`
 	MCPServers               map[string]MCPServerConfig   `json:"mcpServers,omitempty"`
+	Web                      NativeWebConfig              `json:"web,omitzero"`
 	Skills                   NativeSkillsConfig           `json:"skills,omitempty"`
 	UI                       AgentUIConfig                `json:"ui,omitempty"`
 }
@@ -931,6 +943,17 @@ func (c *Config) normalizeNativeAgent() error {
 	default:
 		return fmt.Errorf("nativeAgent.sensitiveFilePolicy must be confirm, block, or allow")
 	}
+	switch strings.ToLower(strings.TrimSpace(na.Web.SearchProvider)) {
+	case "", "auto", "bing", "duckduckgo":
+	default:
+		return fmt.Errorf("nativeAgent.web.searchProvider must be auto, bing, or duckduckgo")
+	}
+	if na.Web.TimeoutSeconds < 0 || na.Web.TimeoutSeconds > 60 {
+		return fmt.Errorf("nativeAgent.web.timeoutSeconds must be between 0 and 60")
+	}
+	if na.Web.MaxResults < 0 || na.Web.MaxResults > 10 {
+		return fmt.Errorf("nativeAgent.web.maxResults must be between 0 and 10")
+	}
 	if na.PermissionTimeoutSec < 0 || na.PermissionTimeoutSec > 3600 {
 		return fmt.Errorf("nativeAgent.permissionTimeoutSec must be between 0 and 3600")
 	}
@@ -1206,6 +1229,7 @@ func CloneNativeAgentConfig(na NativeAgentConfig) NativeAgentConfig {
 	out.Enabled = cloneBool(na.Enabled)
 	out.AutoCompact = cloneBool(na.AutoCompact)
 	out.EnableRepoMap = cloneBool(na.EnableRepoMap)
+	out.Web.Enabled = cloneBool(na.Web.Enabled)
 	out.RequireCommandPermission = cloneBool(na.RequireCommandPermission)
 	out.UI.ShowToolArgs = cloneBool(na.UI.ShowToolArgs)
 	out.UI.ShowTimestamps = cloneBool(na.UI.ShowTimestamps)

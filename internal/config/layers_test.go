@@ -454,3 +454,57 @@ func TestUntrustedProjectCannotOverrideKeybindings(t *testing.T) {
 		t.Fatalf("trusted project should be allowed to set keybindings, got %+v", trusted.Keybindings)
 	}
 }
+
+func TestNativeAgentWebConfigLayersRegistryAndSchema(t *testing.T) {
+	if _, ok := LookupSettingMeta("nativeAgent.web.enabled"); !ok {
+		t.Fatal("nativeAgent.web.enabled missing from SettingsRegistry")
+	}
+	schema := BuildJSONSchema()
+	props := schema["properties"].(map[string]any)["nativeAgent"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := props["web"]; !ok {
+		t.Fatal("nativeAgent.web missing from JSON Schema")
+	}
+
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.json")
+	wsRoot := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(filepath.Join(wsRoot, ".dodo"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalPath, []byte(`{"nativeAgent":{"web":{"enabled":true,"searchProvider":"bing"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projPath := filepath.Join(wsRoot, ".dodo", "config.jsonc")
+	if err := os.WriteFile(projPath, []byte(`{"nativeAgent":{"Web":{"Enabled":false,"SearchProvider":"duckduckgo"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	untrusted, err := LoadWithOptions(LoadOptions{GlobalPath: globalPath, WorkspaceRoot: wsRoot, SkipEnvLayer: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !untrusted.NativeAgent.Web.IsEnabled() || untrusted.NativeAgent.Web.SearchProvider != "bing" {
+		t.Fatalf("untrusted project must not override nativeAgent.web: %+v", untrusted.NativeAgent.Web)
+	}
+
+	if err := SaveTrustedFolders(globalPath, []string{wsRoot}); err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := LoadWithOptions(LoadOptions{GlobalPath: globalPath, WorkspaceRoot: wsRoot, SkipEnvLayer: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trusted.NativeAgent.Web.IsEnabled() || trusted.NativeAgent.Web.SearchProvider != "duckduckgo" {
+		t.Fatalf("trusted project canonicalized web config not applied: %+v", trusted.NativeAgent.Web)
+	}
+	if trusted.Sources["nativeAgent.web.enabled"] != SourceProject {
+		t.Fatalf("expected canonical source key, got %+v", trusted.Sources)
+	}
+
+	if err := os.WriteFile(projPath, []byte(`{"nativeAgent":{"web":{"enabled":false,"Enabled":true}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadWithOptions(LoadOptions{GlobalPath: globalPath, WorkspaceRoot: wsRoot, SkipEnvLayer: true}); err == nil || !strings.Contains(err.Error(), "duplicate case-colliding") {
+		t.Fatalf("expected case-colliding key error, got %v", err)
+	}
+}

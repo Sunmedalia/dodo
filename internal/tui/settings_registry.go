@@ -890,6 +890,28 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			}),
 		},
 		{
+			id:         "nativeAgent.web.enabled",
+			category:   "Safety",
+			label:      "Native Web Tools",
+			detail:     "Allow web_search and web_fetch",
+			badge:      boolBadge(na.Web.IsEnabled()),
+			badgeStyle: boolBadgeStyle(na.Web.IsEnabled()),
+			sourceTag:  a.settingSourceTag("nativeAgent.web.enabled"),
+			modified:   !na.Web.IsEnabled(),
+			keywords:   "network internet search fetch 联网 搜索",
+			action: func() {
+				next := !na.Web.IsEnabled()
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.Web.Enabled = &next; return nil }); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Native Web Tools: " + boolBadge(next))
+			},
+			reset: a.makeResetAction("nativeAgent.web.enabled", "Native Web Tools", func() error {
+				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.Web.Enabled = nil; return nil })
+			}),
+		},
+		{
 			id:         "nativeAgent.requireCommandPermission",
 			category:   "Safety",
 			label:      "Require Command Permission",

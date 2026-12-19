@@ -286,6 +286,16 @@ func BuildJSONSchema() map[string]any {
 					"providers":                map[string]any{"type": "object", "additionalProperties": providerSchema, "description": "Configured LLM API providers (connection & auth), keyed by unique provider ID"},
 					"hooks":                    map[string]any{"type": "array", "items": hookSchema},
 					"mcpServers":               map[string]any{"type": "object", "additionalProperties": mcpServerSchema},
+					"web": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"enabled":           propFromMeta("nativeAgent.web.enabled", nil),
+							"searchProvider":    propFromMeta("nativeAgent.web.searchProvider", nil),
+							"requirePermission": propFromMeta("nativeAgent.web.requirePermission", nil),
+							"timeoutSeconds":    propFromMeta("nativeAgent.web.timeoutSeconds", nil),
+							"maxResults":        propFromMeta("nativeAgent.web.maxResults", nil),
+						},
+					},
 					"skills": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
