@@ -339,6 +339,16 @@ func (w *unixDirWatcher) ContentEpoch() uint64 { return w.contentEpoch.Load() }
 func (w *unixDirWatcher) BumpTreeEpoch()       { w.treeEpoch.Add(1) }
 func (w *unixDirWatcher) BumpContentEpoch()    { w.contentEpoch.Add(1) }
 
+func (w *unixDirWatcher) CoversDir(canonDir string) bool {
+	if !w.Active() {
+		return false
+	}
+	w.mu.Lock()
+	_, ok := w.watchedDirs[canonDir]
+	w.mu.Unlock()
+	return ok
+}
+
 func (w *unixDirWatcher) Stop() {
 	w.stopOnce.Do(func() {
 		w.active.Store(false)

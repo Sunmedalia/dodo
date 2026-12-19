@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"dodo/internal/acp"
+	"dodo/internal/agent"
+	"dodo/internal/search"
 )
 
 func TestLinuxSystemInfoFormattingAndExecQuoting(t *testing.T) {
@@ -215,11 +218,12 @@ func TestGlobStaticPrefixNarrowingSemantics(t *testing.T) {
 
 func TestListDirPrunesNoiseDirsAtDepthGreaterThanOne(t *testing.T) {
 	_, ec := newFSEnv(t, map[string]string{
-		"src/main.go":               "package main\n",
-		"node_modules/pkg/index.js": "module.exports = {}\n",
-		".git/objects/ab/123456":    "blob",
-		"vendor/lib/lib.go":         "package lib\n",
-		"__pycache__/mod.pyc":       "pyc",
+		"src/main.go":                  "package main\n",
+		"node_modules/pkg/index.js":    "module.exports = {}\n",
+		"apps/web/node_modules/pkg.js": "module.exports = {}\n",
+		".git/objects/ab/123456":       "blob",
+		"vendor/lib/lib.go":            "package lib\n",
+		"__pycache__/mod.pyc":          "pyc",
 	})
 
 	out := run(t, ListDirTool{}, ec, map[string]any{"depth": 3})
@@ -236,6 +240,10 @@ func TestListDirPrunesNoiseDirsAtDepthGreaterThanOne(t *testing.T) {
 		if strings.Contains(out.Text, unwanted) {
 			t.Fatalf("expected pruned entry %q omitted from ListDir(depth=3):\n%s", unwanted, out.Text)
 		}
+	}
+	subOut := run(t, ListDirTool{}, ec, map[string]any{"path": "apps/web", "depth": 3})
+	if subOut.IsError || !strings.Contains(subOut.Text, `path="apps/web/node_modules"`) {
+		t.Fatalf("expected prefixed pruned hint in subdir ListDir, got: %+v", subOut)
 	}
 }
 
@@ -295,8 +303,11 @@ func TestGlobSymlinkPrefixExcludeDirAndLargeSpillSanitize(t *testing.T) {
 	if !matchesExcludeGlob("vendor/", "vendor/dep/dep.go", filepath.Join(root, "vendor/dep/dep.go")) {
 		t.Fatal("exclude_glob with trailing slash should match nested files")
 	}
+	if !matchesExcludeGlob("src/*/gen/", "src/foo/gen/a.go", filepath.Join(root, "src/foo/gen/a.go")) {
+		t.Fatal("exclude_glob with wildcard directory and trailing slash should match nested files")
+	}
 
-	// Large >4 MiB spill file with invalid UTF-8 and NUL must page cleanly via Read.
+	// Large >4 MiB spill file with invalid UTF-8 and NUL must page cleanly via Read and Grep (including remote hosts).
 	scratch := t.TempDir()
 	ec.ScratchDir = scratch
 	spillPath := filepath.Join(scratch, "huge-spill.log")
@@ -309,4 +320,16 @@ func TestGlobSymlinkPrefixExcludeDirAndLargeSpillSanitize(t *testing.T) {
 	if readOut.IsError || !strings.Contains(readOut.Text, "bad\uFFFD\uFFFDtail") {
 		t.Fatalf("large spill read failed: %+v", readOut)
 	}
+	grepOut := run(t, GrepTool{}, ec, map[string]any{"pattern": "bad", "path": spillPath})
+	if grepOut.IsError || !strings.Contains(grepOut.Text, "bad\uFFFD\uFFFDtail") {
+		t.Fatalf("spill grep failed or did not sanitize NUL/UTF-8: %+v", grepOut)
+	}
+	hits, _, err := grepSingleFile(context.Background(), remoteFlagHost{ec.Host}, spillPath, "bad", search.Options{}, 10, true)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("remote-host local spill grep = (%v, %v)", hits, err)
+	}
 }
+
+type remoteFlagHost struct{ agent.HostEnv }
+
+func (remoteFlagHost) IsRemote() bool { return true }

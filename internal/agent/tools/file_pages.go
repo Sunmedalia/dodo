@@ -82,21 +82,24 @@ func largePage(ctx context.Context, in readArgs, path, rel string, sanitize bool
 			fmt.Fprintf(&b, "continue with offset=%d", line)
 			break
 		}
-		var text string
-		if sanitize {
-			cleaned := strings.ReplaceAll(strings.ToValidUTF8(string(data), "\uFFFD"), "\x00", "\uFFFD")
-			text = cleaned
-		} else {
-			if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
-				return fileFailure(rel, acp.ErrInvalidTextContent)
-			}
-			text = string(data)
-		}
 		if line >= start {
+			var text string
+			if sanitize {
+				text = strings.ReplaceAll(strings.ToValidUTF8(string(data), "\uFFFD"), "\x00", "\uFFFD")
+			} else {
+				if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
+					return fileFailure(rel, acp.ErrInvalidTextContent)
+				}
+				text = string(data)
+			}
 			if more || len(text) > maxLineChars {
 				text = validUTF8Prefix(text, maxLineChars) + "…"
 			}
 			fmt.Fprintf(&b, "%6d\t%s\n", line, text)
+		} else if !sanitize {
+			if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
+				return fileFailure(rel, acp.ErrInvalidTextContent)
+			}
 		}
 		for more {
 			if err := ctx.Err(); err != nil {

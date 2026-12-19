@@ -17,6 +17,7 @@ var nonInteractiveEnvDefaults = []string{
 	"GIT_TERMINAL_PROMPT=0",
 	"GCM_INTERACTIVE=never",
 	"PAGER=cat",
+	"BAT_PAGER=cat",
 	"GIT_PAGER=cat",
 	"MANPAGER=cat",
 	"CI=true",

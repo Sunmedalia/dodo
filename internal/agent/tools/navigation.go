@@ -154,6 +154,10 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 	if in.Limit <= 0 || in.Limit > 200 {
 		in.Limit = 200
 	}
+	basePrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(in.Path)), "/")
+	if basePrefix == "." {
+		basePrefix = ""
+	}
 	var body strings.Builder
 	for i := start; i < len(entries); i++ {
 		e := entries[i]
@@ -166,7 +170,11 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 		} else if e.IsDir {
 			name += "/"
 			if prunedDirs[e.Name] {
-				name += fmt.Sprintf(" (pruned; pass path=%q to inspect)", e.Name)
+				hintPath := e.Name
+				if basePrefix != "" {
+					hintPath = path.Join(basePrefix, e.Name)
+				}
+				name += fmt.Sprintf(" (pruned; pass path=%q to inspect)", hintPath)
 			}
 		}
 		if i-start >= in.Limit || body.Len()+len(name) > defaultOutputMaxBytes {

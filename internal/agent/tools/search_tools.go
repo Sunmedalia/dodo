@@ -296,10 +296,10 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		case "count":
 			maxHits = search.Limit
 		}
-		if in.Encoding != "" {
+		if in.Encoding != "" && !isSpill {
 			hits, truncated, err = grepEncoded(ctx, ec, []string{onlyFile}, searchRoot, in.Pattern, in.Encoding, opts, maxHits, 0, true)
 		} else {
-			hits, truncated, err = grepSingleFile(ctx, ec.Host, onlyFile, in.Pattern, opts, maxHits)
+			hits, truncated, err = grepSingleFile(ctx, ec.Host, onlyFile, in.Pattern, opts, maxHits, isSpill)
 		}
 		// In single-file files_with_matches mode, maxHits=1 stops as soon as the
 		// file is confirmed to match — the file list is complete, not truncated.
@@ -392,7 +392,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 					continue
 				}
 				seenLines[h.Line] = true
-				line := strings.TrimRight(h.Text, "\r\n")
+				line := strings.ReplaceAll(strings.ToValidUTF8(strings.TrimRight(h.Text, "\r\n"), "\uFFFD"), "\x00", "\uFFFD")
 				if len(line) > maxLineChars {
 					line = validUTF8Prefix(line, maxLineChars) + "…"
 				}
@@ -434,7 +434,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 }
 
-func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern string, opts search.Options, maxHits int) ([]search.Hit, bool, error) {
+func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern string, opts search.Options, maxHits int, localOnly bool) ([]search.Hit, bool, error) {
 	re, err := search.CompilePattern(pattern, opts)
 	if err != nil {
 		return nil, false, err
@@ -442,7 +442,7 @@ func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern str
 	if maxHits <= 0 {
 		maxHits = search.Limit
 	}
-	if !host.IsRemote() {
+	if localOnly || !host.IsRemote() {
 		f, err := os.Open(target)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -463,7 +463,7 @@ func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern str
 			}
 			return grepReader(ctx, rd, target, re, maxHits)
 		}
-		if bytes.IndexByte(sniff[:n], 0) >= 0 {
+		if !localOnly && bytes.IndexByte(sniff[:n], 0) >= 0 {
 			return nil, false, nil
 		}
 		var r io.Reader = bytes.NewReader(sniff[:n])
@@ -541,7 +541,7 @@ func matchesExcludeGlob(exclude, rel, abs string) bool {
 		if pat == "" {
 			continue
 		}
-		if globMatch(pat, slashRel) || globMatch(pat, base) || strings.HasPrefix(slashRel, pat+"/") {
+		if globMatch(pat, slashRel) || globMatch(pat, base) || strings.HasPrefix(slashRel, pat+"/") || globMatch(pat+"/**", slashRel) {
 			return true
 		}
 		if !strings.Contains(pat, "/") {

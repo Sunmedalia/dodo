@@ -30,7 +30,7 @@ func TestBuildLinuxBwrapArgsMasksDirsAndCredentialFiles(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, ".git", "hooks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	linkToGit := filepath.Join(t.TempDir(), "gitlink")
@@ -87,7 +87,9 @@ func TestBuildLinuxBwrapArgsMasksDirsAndCredentialFiles(t *testing.T) {
 	if !hasPair("--tmpfs", realCfgDodo) {
 		t.Fatalf("expected lowercase ~/.config/dodo masked with --tmpfs: %v", args)
 	}
-	if hasTriple("--bind", linkToGit, linkToGit) || hasTriple("--bind", filepath.Join(realRoot, ".git"), filepath.Join(realRoot, ".git")) {
+	if hasTriple("--bind", linkToGit, linkToGit) || hasTriple("--bind", filepath.Join(realRoot, ".git"), filepath.Join(realRoot, ".git")) ||
+		hasTriple("--bind", filepath.Join(linkToGit, "hooks"), filepath.Join(linkToGit, "hooks")) ||
+		hasTriple("--bind", filepath.Join(realRoot, ".git", "hooks"), filepath.Join(realRoot, ".git", "hooks")) {
 		t.Fatalf("symlinked extraWriteRoot escaped into .git bind: %v", args)
 	}
 	if !isProtectedSandboxExtraPath(realCfgDodo, realHome, filepath.Dir(realCfgDodo)) {

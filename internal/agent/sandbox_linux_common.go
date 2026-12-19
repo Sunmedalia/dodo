@@ -218,9 +218,11 @@ func buildLinuxBwrapArgsForArgv(root, cwd string, argv []string, extraWriteRoots
 		target := p
 		if info, err := os.Stat(p); err != nil || !info.IsDir() {
 			parent := filepath.Dir(p)
-			if realParent, rerr := filepath.EvalSymlinks(parent); rerr == nil && realParent != "" {
-				parent = filepath.Clean(realParent)
+			realParent, rerr := filepath.EvalSymlinks(parent)
+			if rerr != nil || realParent == "" {
+				continue
 			}
+			parent = filepath.Clean(realParent)
 			if parent == "/" || parent == "." || (homeDir != "" && parent == homeDir) || isProtectedSandboxExtraPath(parent, homeDir, cfgDir) {
 				continue
 			}

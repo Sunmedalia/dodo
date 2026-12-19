@@ -336,11 +336,8 @@ func TestWorkspaceCacheSubdirReusesAncestorWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
-	defer cache.Close()
-	if !cache.HasActiveWatcher(root) {
-		t.Skip("OS watcher unavailable")
-	}
+	subs := make([]string, 0, maxWatchedRoots+2)
+	files := make([]string, 0, maxWatchedRoots+2)
 	for i := 0; i < maxWatchedRoots+2; i++ {
 		sub := filepath.Join(root, fmt.Sprintf("pkg%d", i))
 		if err := os.MkdirAll(sub, 0o755); err != nil {
@@ -350,6 +347,16 @@ func TestWorkspaceCacheSubdirReusesAncestorWatcher(t *testing.T) {
 		if err := os.WriteFile(f, []byte("package p\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		subs = append(subs, sub)
+		files = append(files, f)
+	}
+	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+	defer cache.Close()
+	if !cache.HasActiveWatcher(root) {
+		t.Skip("OS watcher unavailable")
+	}
+	for i, sub := range subs {
+		f := files[i]
 		got, err := cache.GetOrBuildTree(context.Background(), sub, true, func(context.Context, string) ([]string, error) {
 			return []string{f}, nil
 		})
@@ -362,5 +369,49 @@ func TestWorkspaceCacheSubdirReusesAncestorWatcher(t *testing.T) {
 	cache.watchMu.RUnlock()
 	if watcherCount != 1 {
 		t.Fatalf("expected subdirs to reuse root watcher without eviction, got %d watchers", watcherCount)
+	}
+}
+
+func TestWorkspaceCacheSubdirSkipsGitignoredAncestorWatcher(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("build/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buildDir := filepath.Join(root, "build")
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+	defer cache.Close()
+	if !cache.HasActiveWatcher(root) {
+		t.Skip("OS watcher unavailable")
+	}
+	f := filepath.Join(buildDir, "gen.go")
+	if err := os.WriteFile(f, []byte("package gen\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cache.GetOrBuildTree(context.Background(), buildDir, true, func(context.Context, string) ([]string, error) {
+		return []string{f}, nil
+	})
+	if err != nil || len(got) != 1 || got[0] != f {
+		t.Fatalf("gitignored subdir tree = (%v, %v)", got, err)
+	}
+	cache.watchMu.RLock()
+	var rootWatcher, buildWatcher dirWatcher
+	for _, wr := range cache.watchers {
+		switch wr.root {
+		case root:
+			rootWatcher = wr.watcher
+		case buildDir:
+			buildWatcher = wr.watcher
+		}
+	}
+	watcherCount := len(cache.watchers)
+	cache.watchMu.RUnlock()
+	if rootWatcher == nil || buildWatcher == nil || rootWatcher == buildWatcher || watcherCount != 2 {
+		t.Fatalf("expected dedicated watcher for gitignored subdir, got count=%d sameWatcher=%v", watcherCount, rootWatcher != nil && rootWatcher == buildWatcher)
 	}
 }
