@@ -304,6 +304,7 @@ type Pane struct {
 	ID          int
 	UID         string // opaque persistent pane UID, e.g. "pn_9f2a8c1b"
 	Kind        PaneKind
+	GroupID     string // optional active group ID for PaneGroup
 	CustomTitle string // optional user-assigned pane title (empty = auto)
 	Agent       *AgentController
 	Files       *FilesController
@@ -593,6 +594,7 @@ type ManagerOptions struct {
 // agents, terminals, diff reviews, and file previews.
 type WorkspaceManager struct {
 	orch            orchestrationState
+	groups          groupState
 	mu              sync.RWMutex
 	root            string
 	cfg             config.Config
@@ -1826,7 +1828,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		tabID := tab.ID
 		paneID := id
 		paneUID := p.UID
-		p.Agent.orchestrationTools = m.workerTools(paneUID, termOpts.ExtraEnv)
+		p.Agent.orchestrationTools = append(m.workerTools(paneUID, termOpts.ExtraEnv), m.groupTools(paneUID)...)
 		p.Agent.SetInboxHandler(func(ctx context.Context, req tools.InboxRequest) (string, error) {
 			agName := config.NativeAgentID
 			if snap := p.Agent.summary(); snap.AgentID != "" {
@@ -3274,7 +3276,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 	if idx := tab.hiddenIndex(paneID); idx >= 0 {
 		tab.Hidden = append(tab.Hidden[:idx], tab.Hidden[idx+1:]...)
 		delete(ws.Panes, paneID)
-		m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID})
+		m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
 		go closePaneResources(p)
 		return nil
 	}
@@ -3296,7 +3298,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 				tab.Layout = &LayoutNode{PaneID: promoted.PaneID}
 				tab.ActivePaneID = promoted.PaneID
 				tab.ZoomedPaneID = 0
-				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID})
+				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
 				go closePaneResources(p)
 				return nil
 			}
@@ -3316,7 +3318,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 				if tab == ws.WorkspaceTab {
 					ws.WorkspaceTab = ws.tabs[min(idx, len(ws.tabs)-1)]
 				}
-				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID})
+				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
 				go closePaneResources(p)
 				return nil
 			}
@@ -3515,6 +3517,7 @@ func (m *WorkspaceManager) Close() {
 		return
 	}
 	m.stopBackgroundDrain()
+	m.closeGroups()
 	m.bgMu.Lock()
 	m.bgClosed = true
 	cancel := m.bgCancel

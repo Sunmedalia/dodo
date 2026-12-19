@@ -301,6 +301,8 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 				leaf.File = rel
 			}
 		}
+	case PaneGroup:
+		leaf.GroupID = p.GroupID
 	}
 	if leaf.Title == "" && strings.TrimSpace(p.CustomTitle) != "" {
 		leaf.Title = strings.TrimSpace(p.CustomTitle)
@@ -577,6 +579,9 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 					PresetPaneID: leaf.PaneID,
 					PresetUID:    leaf.UID,
 				})
+				if kind == PaneGroup && leaf.GroupID != "" {
+					p.GroupID = leaf.GroupID
+				}
 				res.Panes++
 				if leaf.NodeID > 0 {
 					nodeToPane[leaf.NodeID] = p.ID

@@ -947,6 +947,15 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	if req.AcceptContext != nil {
 		acceptCtx = *req.AcceptContext
 	}
+	if cls.InjectContext && acceptCtx && resp.Decision == "" && agentName != "" && agentName != "external" {
+		if gctx := m.takePendingGroupContext(paneUID); gctx != "" {
+			if strings.TrimSpace(resp.AdditionalContext) != "" {
+				resp.AdditionalContext = gctx + "\n\n" + resp.AdditionalContext
+			} else {
+				resp.AdditionalContext = gctx
+			}
+		}
+	}
 	if cls.InjectContext && acceptCtx && resp.Decision == "" && m.inbox != nil && agentName != "" && agentName != "external" {
 		reader := agentName
 		aliases := []string{agentName}
@@ -1003,7 +1012,11 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			for _, msg := range directUnread {
 				counts[msg.ID] = msg.InjectionsFor(injectReaderFor(msg))
 			}
-			resp.AdditionalContext = inbox.FormatDirectContextCounts(reader, directUnread, counts)
+			if strings.TrimSpace(resp.AdditionalContext) != "" {
+				resp.AdditionalContext = strings.TrimSpace(resp.AdditionalContext) + "\n\n" + inbox.FormatDirectContextCounts(reader, directUnread, counts)
+			} else {
+				resp.AdditionalContext = inbox.FormatDirectContextCounts(reader, directUnread, counts)
+			}
 			var readerIDs, paneIDs []uint64
 			for _, msg := range directUnread {
 				if paneAddr != "" && inbox.IsPaneAddress(msg.To) && msg.RecipientName == "" {
@@ -1039,6 +1052,10 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 				})
 			}
 		}
+	}
+
+	if updatePaneTelemetry && cls.State == "completed" && paneUID != "" {
+		m.notifyGroupHookStop(paneUID, req.Message, req.Payload)
 	}
 
 	m.emitChange()

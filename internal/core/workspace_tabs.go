@@ -182,6 +182,8 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 		ps.Title = "Settings"
 	case PaneInbox:
 		ps.Title = "Inbox"
+	case PaneGroup:
+		ps.Title = "Group"
 	default:
 		ps.Title = string(p.Kind)
 	}
@@ -298,6 +300,8 @@ func tabBaseTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
 		return "Settings"
 	case PaneInbox:
 		return "Inbox"
+	case PaneGroup:
+		return "Group"
 	}
 	return "Tab"
 }

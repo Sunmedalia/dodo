@@ -1,0 +1,150 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"dodo/internal/agent/tools"
+	"dodo/internal/config"
+	"dodo/internal/group"
+)
+
+type groupTool struct {
+	mgr             *WorkspaceManager
+	name, desc, uid string
+	readOnly        bool
+}
+
+func (m *WorkspaceManager) groupTools(paneUID string) []tools.Tool {
+	return []tools.Tool{
+		groupTool{mgr: m, name: "GroupPost", desc: "Post a message or reply to an Agent Group you belong to (optionally mentioning @alias).", uid: paneUID, readOnly: false},
+		groupTool{mgr: m, name: "GroupRead", desc: "Read recent or incremental messages from an Agent Group.", uid: paneUID, readOnly: true},
+		groupTool{mgr: m, name: "GroupMembers", desc: "List members, aliases, roles, and live status in an Agent Group.", uid: paneUID, readOnly: true},
+	}
+}
+
+func (t groupTool) Name() string        { return t.name }
+func (t groupTool) Kind() string        { return "other" }
+func (t groupTool) ReadOnly() bool      { return t.readOnly }
+func (t groupTool) Description() string { return t.desc }
+
+func (t groupTool) Schema() json.RawMessage {
+	switch t.name {
+	case "GroupPost":
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Optional active dispatch ID (gdsp_...)"},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown message body (use @alias to mention peers)"}},"required":["body"],"additionalProperties":false}`)
+	case "GroupRead":
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name"},"since_seq":{"type":"integer","description":"Return messages with groupSeq > since_seq"},"limit":{"type":"integer","description":"Max messages to return (default 30)"}},"required":["group"],"additionalProperties":false}`)
+	case "GroupMembers":
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name"}},"required":["group"],"additionalProperties":false}`)
+	default:
+		return json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
+	}
+}
+
+func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.RawMessage) tools.ToolOutput {
+	fail := func(msg string) tools.ToolOutput { return tools.ToolOutput{IsError: true, Text: msg} }
+	eng, disp, err := t.mgr.groupEngine()
+	if err != nil {
+		return fail(err.Error())
+	}
+	var in struct {
+		Group    string `json:"group"`
+		Dispatch string `json:"dispatch"`
+		ReplyTo  string `json:"reply_to"`
+		Body     string `json:"body"`
+		SinceSeq int64  `json:"since_seq"`
+		Limit    int    `json:"limit"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return fail(err.Error())
+	}
+
+	switch t.name {
+	case "GroupMembers":
+		g, err := eng.Store().GetGroup(in.Group)
+		if err != nil {
+			return fail(err.Error())
+		}
+		members, err := eng.Store().ListMembers(g.ID)
+		if err != nil {
+			return fail(err.Error())
+		}
+		members = t.mgr.enrichMembers(g.ID, members)
+		b, _ := json.Marshal(members)
+		return tools.ToolOutput{Text: string(b)}
+
+	case "GroupRead":
+		g, err := eng.Store().GetGroup(in.Group)
+		if err != nil {
+			return fail(err.Error())
+		}
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 30
+		}
+		msgs, err := eng.Store().ListMessages(g.ID, in.SinceSeq, limit)
+		if err != nil {
+			return fail(err.Error())
+		}
+		b, _ := json.Marshal(msgs)
+		return tools.ToolOutput{Text: string(b)}
+
+	case "GroupPost":
+		if ec != nil && ec.Host != nil && ec.Host.ReadOnly() && !config.IsWritableMode(ec.Mode) {
+			// Allow read-only native agents in plan/ask mode to still post replies to group discussions
+			// when they are explicitly answering a dispatch; no filesystem writes occur.
+		}
+		groupRef := strings.TrimSpace(in.Group)
+		memberships, _ := eng.Store().FindMembersByPaneUID(t.uid)
+		var matched *group.Member
+		if groupRef != "" {
+			if g, gerr := eng.Store().GetGroup(groupRef); gerr == nil {
+				for i := range memberships {
+					if memberships[i].GroupID == g.ID {
+						matched = &memberships[i]
+						break
+					}
+				}
+			}
+		} else if len(memberships) == 1 {
+			matched = &memberships[0]
+			groupRef = matched.GroupID
+		} else if d, ok, _ := eng.Store().FindActiveDispatchForPane(t.uid); ok {
+			groupRef = d.GroupID
+			for i := range memberships {
+				if memberships[i].ID == d.MemberID {
+					matched = &memberships[i]
+					break
+				}
+			}
+		}
+		if matched == nil {
+			return fail("this agent pane is not a member of the specified group")
+		}
+		msg, d, settled, err := eng.SettleReply(group.SettleInput{
+			GroupRef:      groupRef,
+			DispatchID:    strings.TrimSpace(in.Dispatch),
+			MemberID:      matched.ID,
+			MemberAlias:   matched.Alias,
+			PaneUID:       t.uid,
+			ReplyToRef:    strings.TrimSpace(in.ReplyTo),
+			Body:          in.Body,
+			CaptureSource: group.CaptureNativeTool,
+		})
+		if err != nil {
+			return fail(err.Error())
+		}
+		if disp != nil && d.ID != "" {
+			disp.cancelDispatch(d.ID)
+		}
+		b, _ := json.Marshal(map[string]any{
+			"ok":      settled,
+			"message": msg,
+			"code":    msg.Code,
+			"settled": settled,
+		})
+		return tools.ToolOutput{Text: string(b)}
+	}
+	return fail("unknown group tool " + t.name)
+}

@@ -1,0 +1,686 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"dodo/internal/config"
+	"dodo/internal/group"
+	"dodo/internal/inbox"
+	"dodo/internal/terminal"
+	"dodo/internal/toolpath"
+)
+
+type groupState struct {
+	mu         sync.Mutex
+	engine     *group.Engine
+	dispatcher *groupDispatcher
+	closed     bool
+}
+
+func (m *WorkspaceManager) groupDBPath() string {
+	path := m.InboxPath()
+	if path == "" {
+		path = inbox.DefaultPath("", m.root)
+	}
+	return filepath.Join(filepath.Dir(filepath.Dir(path)), "groups", strings.TrimSuffix(filepath.Base(path), ".jsonl")+".db")
+}
+
+func (m *WorkspaceManager) groupEngine() (*group.Engine, *groupDispatcher, error) {
+	m.groups.mu.Lock()
+	defer m.groups.mu.Unlock()
+	if m.closed.Load() || m.groups.closed {
+		return nil, nil, errors.New("workspace closed")
+	}
+	if m.groups.engine != nil {
+		return m.groups.engine, m.groups.dispatcher, nil
+	}
+	store, err := group.Open(m.groupDBPath())
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := store.Recover(); err != nil {
+		_ = store.Close()
+		return nil, nil, err
+	}
+	disp := newGroupDispatcher(m)
+	eng := group.NewEngine(store, disp)
+	disp.engine = eng
+	disp.start()
+	m.groups.engine = eng
+	m.groups.dispatcher = disp
+	return eng, disp, nil
+}
+
+func (m *WorkspaceManager) closeGroups() {
+	m.groups.mu.Lock()
+	m.groups.closed = true
+	disp := m.groups.dispatcher
+	eng := m.groups.engine
+	m.groups.dispatcher = nil
+	m.groups.engine = nil
+	m.groups.mu.Unlock()
+	if disp != nil {
+		disp.stop()
+	}
+	if eng != nil {
+		_ = eng.Store().Close()
+	}
+}
+
+// GroupEngine exposes the lazily initialized group engine (primarily for TUI/tests).
+func (m *WorkspaceManager) GroupEngine() (*group.Engine, error) {
+	eng, _, err := m.groupEngine()
+	return eng, err
+}
+
+// EnsureDefaultGroup ensures at least one group exists (creating #general) and returns it.
+func (m *WorkspaceManager) EnsureDefaultGroup() (group.Group, error) {
+	eng, _, err := m.groupEngine()
+	if err != nil {
+		return group.Group{}, err
+	}
+	wsID := 0
+	m.mu.RLock()
+	if ws := m.activeWorkspaceLocked(); ws != nil {
+		wsID = ws.ID
+	}
+	m.mu.RUnlock()
+	return eng.Store().EnsureDefaultGroup(wsID)
+}
+
+// ListGroups returns all non-archived groups.
+func (m *WorkspaceManager) ListGroups() ([]group.Group, error) {
+	eng, _, err := m.groupEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.Store().ListGroups()
+}
+
+// GroupSummary returns display label and aggregate badge status for a PaneGroup.
+func (m *WorkspaceManager) GroupSummary(groupID string) (name string, memberCount int, status string) {
+	m.groups.mu.Lock()
+	eng := m.groups.engine
+	m.groups.mu.Unlock()
+	if eng == nil {
+		return "Group", 0, ""
+	}
+	var g group.Group
+	var err error
+	if strings.TrimSpace(groupID) != "" {
+		g, err = eng.Store().GetGroup(groupID)
+	} else {
+		g, err = eng.Store().EnsureDefaultGroup(0)
+	}
+	if err != nil {
+		return "Group", 0, ""
+	}
+	members, _ := eng.Store().ListMembers(g.ID)
+	active, _ := eng.Store().ActiveDispatches(g.ID)
+	for _, d := range active {
+		if d.Status == group.DispatchPermission {
+			return "#" + g.Name, len(members), "permission"
+		}
+	}
+	for _, d := range active {
+		if d.Status == group.DispatchWorking || d.Status == group.DispatchDelivering || d.Status == group.DispatchQueued {
+			return "#" + g.Name, len(members), "running"
+		}
+	}
+	if g.LoopGuard.Paused {
+		return "#" + g.Name, len(members), "paused"
+	}
+	return "#" + g.Name, len(members), "idle"
+}
+
+// enrichMembersLocked populates live runtime telemetry fields on each member.
+// Must NOT be called while holding WorkspaceManager.mu.
+func (m *WorkspaceManager) enrichMembers(groupID string, members []group.Member) []group.Member {
+	if len(members) == 0 {
+		return members
+	}
+	m.groups.mu.Lock()
+	eng := m.groups.engine
+	m.groups.mu.Unlock()
+	var activeDispatches []group.Dispatch
+	if eng != nil {
+		activeDispatches, _ = eng.Store().ActiveDispatches(groupID)
+	}
+	dispByMember := make(map[string]group.Dispatch, len(activeDispatches))
+	for _, d := range activeDispatches {
+		dispByMember[d.MemberID] = d
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]group.Member, len(members))
+	for i, mem := range members {
+		if d, ok := dispByMember[mem.ID]; ok {
+			switch d.Status {
+			case group.DispatchPermission:
+				mem.Status = "permission"
+			case group.DispatchWorking, group.DispatchDelivering:
+				mem.Status = "working"
+			case group.DispatchQueued:
+				mem.Status = "queued"
+			}
+		}
+		ws, p, err := m.resolveTargetLocked(mem.PaneUID)
+		if err != nil || p == nil {
+			if mem.Status == "" {
+				mem.Status = "offline"
+			}
+			out[i] = mem
+			continue
+		}
+		mem.PaneRef = p.ScopeRef(ws.ID)
+		if p.Kind == PaneAgent && p.Agent != nil {
+			as := p.Agent.summary()
+			mem.Hooked = true
+			if mem.Status == "" {
+				switch {
+				case len(as.Permissions) > 0:
+					mem.Status = "permission"
+				case as.TurnActive:
+					mem.Status = "working"
+				case as.State == "error":
+					mem.Status = "error"
+				default:
+					mem.Status = "idle"
+				}
+			}
+		} else if p.Kind == PaneTerminal {
+			t := p.ActiveTerminal()
+			if t == nil || t.IsExited() {
+				if mem.Status == "" {
+					mem.Status = "offline"
+				}
+			} else if ext := p.ExternalAgentStatus(); ext != nil {
+				mem.Hooked = true
+				mem.Tool = ext.Tool
+				if mem.Status == "" {
+					switch ext.State {
+					case "permission":
+						mem.Status = "permission"
+					case "running":
+						mem.Status = "working"
+					case "error":
+						mem.Status = "error"
+					default:
+						mem.Status = "idle"
+					}
+				}
+			} else if mem.Status == "" {
+				mem.Status = "idle"
+			}
+		}
+		out[i] = mem
+	}
+	return out
+}
+
+// ListGroupCandidates returns all agents discoverable for joining groupRef:
+// running agent panes (Attach), built-in dodo native agent (Spawn), and
+// installed external CLIs detected on the host (Spawn).
+func (m *WorkspaceManager) ListGroupCandidates(groupRef string) ([]group.AgentCandidate, error) {
+	eng, _, err := m.groupEngine()
+	if err != nil {
+		return nil, err
+	}
+	boundByPane := map[string]string{}
+	if strings.TrimSpace(groupRef) != "" {
+		if members, merr := eng.Store().ListMembers(groupRef); merr == nil {
+			for _, mem := range members {
+				if mem.PaneUID != "" {
+					boundByPane[mem.PaneUID] = mem.Alias
+				}
+			}
+		}
+	}
+
+	var out []group.AgentCandidate
+	m.mu.RLock()
+	root := m.root
+	extraPaths := append([]string(nil), m.cfg.ExtraPaths...)
+	nativeEnabled := m.cfg.NativeAgent.Enabled == nil || *m.cfg.NativeAgent.Enabled
+	for _, ws := range m.workspaces {
+		for _, tab := range ws.tabs {
+			for _, id := range tab.allPaneIDs() {
+				p := ws.Panes[id]
+				if p == nil {
+					continue
+				}
+				switch p.Kind {
+				case PaneAgent:
+					state := "idle"
+					name := "Dodo"
+					agentID := config.NativeAgentID
+					if p.Agent != nil {
+						snap := p.Agent.summary()
+						if snap.TurnActive {
+							state = "running"
+						}
+						if len(snap.Permissions) > 0 {
+							state = "permission"
+						}
+					}
+					alias := group.SanitizeAlias(p.CustomTitle)
+					if strings.TrimSpace(p.CustomTitle) == "" {
+						alias = config.NativeAgentID
+					}
+					out = append(out, group.AgentCandidate{
+						Kind:           "running_pane",
+						AgentID:        agentID,
+						DisplayName:    name,
+						SuggestedAlias: alias,
+						PaneUID:        p.UID,
+						PaneRef:        p.ScopeRef(ws.ID),
+						WorkspaceRef:   ws.ScopeRef(),
+						WorkspaceTitle: ws.DisplayTitle(),
+						Branch:         ws.Branch,
+						State:          state,
+						SupportsHook:   true,
+						Hooked:         true,
+						AlreadyInGroup: boundByPane[p.UID],
+					})
+				case PaneTerminal:
+					t := p.ActiveTerminal()
+					if t == nil || t.IsExited() {
+						continue
+					}
+					ext := p.ExternalAgentStatus()
+					det := p.DetectedAgentStatus()
+					agentID := ""
+					displayName := ""
+					state := "open"
+					hooked := false
+					if ext != nil && ext.Agent != "" {
+						agentID = ext.Agent
+						displayName = terminal.AgentDisplayName(ext.Agent)
+						state = ext.State
+						hooked = true
+					} else if det != nil && det.Agent != "" && det.CommandActive {
+						agentID = det.Agent
+						displayName = det.AgentName
+						if det.Running {
+							state = "running"
+						}
+					} else {
+						continue
+					}
+					title, custom := t.TitleSnapshot()
+					alias := group.SanitizeAlias(agentID)
+					if custom && group.ValidAlias(title) {
+						alias = group.NormalizeAlias(title)
+					}
+					out = append(out, group.AgentCandidate{
+						Kind:           "running_pane",
+						AgentID:        agentID,
+						DisplayName:    displayName,
+						SuggestedAlias: alias,
+						PaneUID:        p.UID,
+						PaneRef:        p.ScopeRef(ws.ID),
+						WorkspaceRef:   ws.ScopeRef(),
+						WorkspaceTitle: ws.DisplayTitle(),
+						Branch:         ws.Branch,
+						State:          state,
+						SupportsHook:   hooked,
+						Hooked:         hooked,
+						AlreadyInGroup: boundByPane[p.UID],
+					})
+				}
+			}
+		}
+	}
+	resolver := m.backend.ToolResolver()
+	m.mu.RUnlock()
+
+	if nativeEnabled {
+		out = append(out, group.AgentCandidate{
+			Kind:           "native",
+			AgentID:        config.NativeAgentID,
+			DisplayName:    "Dodo (Built-in)",
+			SuggestedAlias: config.NativeAgentID,
+			SupportsHook:   true,
+			Hooked:         true,
+		})
+	}
+
+	lookPath := func(name string) (string, error) {
+		if resolver == nil {
+			return exec.LookPath(name)
+		}
+		res, err := resolver.Resolve(toolpath.ResolveRequest{
+			Primary:       toolpath.Candidate{Command: name},
+			DisallowBatch: true,
+		})
+		if err != nil {
+			return "", err
+		}
+		return res.Path, nil
+	}
+	detected := config.DetectExternalHarnesses(config.HarnessDetectOptions{
+		ProjectDir: root,
+		ExtraPaths: extraPaths,
+		LookPath:   lookPath,
+	})
+	seenCLI := map[string]bool{}
+	for _, h := range detected {
+		if !h.Detected || h.BinaryPath == "" {
+			continue
+		}
+		seenCLI[h.ID] = true
+		out = append(out, group.AgentCandidate{
+			Kind:           "installed_cli",
+			AgentID:        h.ID,
+			DisplayName:    h.Name,
+			SuggestedAlias: group.SanitizeAlias(h.ID),
+			BinaryPath:     h.BinaryPath,
+			SupportsHook:   h.SupportsHook,
+			Hooked:         h.Hooked,
+		})
+	}
+	// Supplement additional CLIs known to terminal detection but not in DetectExternalHarnesses.
+	for _, extraID := range []string{"omp", "kilo", "grok"} {
+		if seenCLI[extraID] {
+			continue
+		}
+		if bin, err := lookPath(extraID); err == nil && filepath.IsAbs(bin) {
+			out = append(out, group.AgentCandidate{
+				Kind:           "installed_cli",
+				AgentID:        extraID,
+				DisplayName:    terminal.AgentDisplayName(extraID),
+				SuggestedAlias: group.SanitizeAlias(extraID),
+				BinaryPath:     bin,
+			})
+		}
+	}
+	return out, nil
+}
+
+// AddGroupMember adds an agent to a group either by attaching an existing live
+// pane or by spawning a managed native/external-CLI pane (optionally in a new worktree).
+func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemberRequest) (group.Member, error) {
+	eng, _, err := m.groupEngine()
+	if err != nil {
+		return group.Member{}, err
+	}
+	g, err := eng.Store().GetGroup(req.Group)
+	if err != nil {
+		return group.Member{}, err
+	}
+
+	source := strings.ToLower(strings.TrimSpace(req.Source))
+	if source == "" {
+		if strings.TrimSpace(req.Pane) != "" {
+			source = group.SourceAttached
+		} else {
+			source = group.SourceSpawned
+		}
+	}
+	managedHidden := true
+	if req.ManagedHidden != nil {
+		managedHidden = *req.ManagedHidden
+	}
+	worktreeMode := group.WorktreeShared
+	if strings.EqualFold(strings.TrimSpace(req.WorktreeMode), group.WorktreeIsolated) || strings.EqualFold(strings.TrimSpace(req.WorktreeMode), "new") {
+		worktreeMode = group.WorktreeIsolated
+	}
+
+	if source == group.SourceAttached {
+		if strings.TrimSpace(req.Pane) == "" {
+			return group.Member{}, errors.New("pane target is required when attaching an existing agent")
+		}
+		m.mu.RLock()
+		ws, p, rerr := m.resolveTargetLocked(req.Pane)
+		if rerr != nil || p == nil {
+			m.mu.RUnlock()
+			if rerr == nil {
+				rerr = errors.New("pane not found")
+			}
+			return group.Member{}, rerr
+		}
+		agentID := config.NativeAgentID
+		displayName := "Dodo"
+		switch p.Kind {
+		case PaneAgent:
+		case PaneTerminal:
+			if t := p.ActiveTerminal(); t == nil || t.IsExited() {
+				m.mu.RUnlock()
+				return group.Member{}, errors.New("terminal pane has exited")
+			}
+			if ext := p.ExternalAgentStatus(); ext != nil && ext.Agent != "" {
+				agentID = ext.Agent
+				displayName = terminal.AgentDisplayName(ext.Agent)
+			} else if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
+				agentID = det.Agent
+				displayName = det.AgentName
+			} else {
+				agentID = "cli"
+				displayName = "CLI"
+			}
+		default:
+			m.mu.RUnlock()
+			return group.Member{}, fmt.Errorf("cannot attach pane of kind %s to group", p.Kind)
+		}
+		paneUID := p.UID
+		wsUID := ws.UID
+		m.mu.RUnlock()
+
+		alias := strings.TrimSpace(req.Alias)
+		if alias == "" {
+			alias = group.SanitizeAlias(agentID)
+		}
+		mem, err := eng.Store().AddMember(group.Member{
+			GroupID:       g.ID,
+			Alias:         alias,
+			AgentID:       agentID,
+			DisplayName:   displayName,
+			Role:          strings.TrimSpace(req.Role),
+			Source:        group.SourceAttached,
+			PaneUID:       paneUID,
+			WorkspaceUID:  wsUID,
+			WorktreeMode:  group.WorktreeShared,
+			ManagedHidden: false,
+		}, req.AutoSuffixAlias)
+		if err != nil {
+			return group.Member{}, err
+		}
+		m.publishGroupEvent("group.member", g.ID, mem.Alias, "attached", mem.AgentID)
+		return m.enrichMembers(g.ID, []group.Member{mem})[0], nil
+	}
+
+	// Spawn mode.
+	agentID := strings.ToLower(strings.TrimSpace(req.AgentID))
+	if agentID == "" {
+		return group.Member{}, errors.New("agentId is required to spawn a group member")
+	}
+	alias := strings.TrimSpace(req.Alias)
+	if alias == "" {
+		alias = group.SanitizeAlias(agentID)
+	}
+	memberID := group.NewMemberID()
+	paneUID := NewEntityUID(UIDPrefixPane)
+	displayName := terminal.AgentDisplayName(agentID)
+	if agentID == config.NativeAgentID {
+		displayName = "Dodo"
+	}
+
+	var binPath string
+	if agentID != config.NativeAgentID {
+		m.mu.RLock()
+		resolver := m.backend.ToolResolver()
+		m.mu.RUnlock()
+		if resolver == nil {
+			return group.Member{}, errors.New("tool resolver unavailable")
+		}
+		res, err := resolver.Resolve(toolpath.ResolveRequest{
+			Primary:       toolpath.Candidate{Command: agentID},
+			DisallowBatch: true,
+		})
+		if err != nil || !filepath.IsAbs(res.Path) {
+			if err != nil {
+				return group.Member{}, fmt.Errorf("%s executable not found: %w", agentID, err)
+			}
+			return group.Member{}, fmt.Errorf("%s executable not found", agentID)
+		}
+		binPath = res.Path
+	}
+
+	// Determine target workspace (optionally creating an isolated worktree).
+	var ws *Workspace
+	m.mu.RLock()
+	root := m.root
+	if g.WorkspaceID > 0 {
+		ws = m.workspaceByIDLocked(g.WorkspaceID)
+	}
+	if ws == nil {
+		ws = m.activeWorkspaceLocked()
+	}
+	if ws != nil {
+		root = ws.Root
+	}
+	m.mu.RUnlock()
+
+	if worktreeMode == group.WorktreeIsolated {
+		head, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--verify", "HEAD").Output()
+		if err != nil {
+			return group.Member{}, fmt.Errorf("cannot resolve git HEAD for worktree isolation: %w", err)
+		}
+		wtName := "grp-" + g.Name + "-" + alias
+		wtWS, _, err := m.CreateWorktreeWorkspaceWithOptions(ctx, WorktreeCreateOptions{
+			Name:        wtName,
+			BaseRef:     strings.TrimSpace(string(head)),
+			InitialKind: PaneDiff,
+			WaitSetup:   true,
+		})
+		if err != nil {
+			return group.Member{}, err
+		}
+		ws = wtWS
+	}
+	if ws == nil {
+		return group.Member{}, errors.New("workspace unavailable")
+	}
+
+	env := []string{
+		"DODO_GROUP_ID=" + g.ID,
+		"DODO_GROUP_NAME=" + g.Name,
+		"DODO_GROUP_MEMBER=" + memberID,
+		"DODO_GROUP_ALIAS=" + alias,
+	}
+	opts := terminalSpawnOpts{
+		Title:     alias,
+		ExtraEnv:  env,
+		PresetUID: paneUID,
+	}
+	kind := PaneAgent
+	var starts []terminalStart
+	if agentID != config.NativeAgentID {
+		kind = PaneTerminal
+		opts.program = binPath
+		opts.startQueue = &starts
+	}
+
+	m.mu.Lock()
+	targetWS := m.workspaceByIDLocked(ws.ID)
+	if targetWS == nil {
+		m.mu.Unlock()
+		return group.Member{}, errors.New("workspace closed during member spawn")
+	}
+	wsUID := targetWS.UID
+	var targetPane *Pane
+	if managedHidden && targetWS.WorkspaceTab != nil {
+		targetPane = m.newPaneWithOptsLocked(targetWS, targetWS.WorkspaceTab, kind, opts)
+		targetWS.WorkspaceTab.Hidden = append(targetWS.WorkspaceTab.Hidden, &HiddenPane{
+			PaneID: targetPane.ID,
+			Axis:   SplitHorizontal,
+			Ratio:  0.5,
+		})
+	} else {
+		m.mu.Unlock()
+		targetPane, _ = m.newTabIn(targetWS.ID, kind, false, opts)
+		m.mu.Lock()
+	}
+	m.mu.Unlock()
+
+	if targetPane == nil {
+		return group.Member{}, errors.New("failed to create member pane")
+	}
+	if kind == PaneTerminal {
+		for _, st := range starts {
+			st.run(ctx)
+		}
+	} else if kind == PaneAgent && targetPane.Agent != nil {
+		if req.ProviderOverride != "" && req.ModelOverride != "" {
+			_ = targetPane.Agent.SetNativeProviderModel(req.ProviderOverride, req.ModelOverride)
+		}
+	}
+
+	mem, err := eng.Store().AddMember(group.Member{
+		ID:               memberID,
+		GroupID:          g.ID,
+		Alias:            alias,
+		AgentID:          agentID,
+		DisplayName:      displayName,
+		Role:             strings.TrimSpace(req.Role),
+		Source:           group.SourceSpawned,
+		PaneUID:          targetPane.UID,
+		WorkspaceUID:     wsUID,
+		WorktreeMode:     worktreeMode,
+		ManagedHidden:    managedHidden,
+		ProviderOverride: strings.TrimSpace(req.ProviderOverride),
+		ModelOverride:    strings.TrimSpace(req.ModelOverride),
+	}, req.AutoSuffixAlias)
+	if err != nil {
+		if kind == PaneTerminal || kind == PaneAgent {
+			_ = m.ClosePane(targetPane.ID)
+		}
+		return group.Member{}, err
+	}
+	if mem.Alias != alias {
+		m.mu.Lock()
+		targetPane.CustomTitle = mem.Alias
+		m.mu.Unlock()
+	}
+	m.publishGroupEvent("group.member", g.ID, mem.Alias, "spawned", mem.AgentID)
+	return m.enrichMembers(g.ID, []group.Member{mem})[0], nil
+}
+
+// RemoveGroupMember removes alias from groupRef, cancels active dispatches,
+// and closes the backing pane ONLY when source=="spawned" and closePane==true.
+func (m *WorkspaceManager) RemoveGroupMember(groupRef, alias string, closePane bool) (group.Member, error) {
+	eng, disp, err := m.groupEngine()
+	if err != nil {
+		return group.Member{}, err
+	}
+	if cancelled, cerr := eng.CancelDispatches(groupRef, alias); cerr == nil && disp != nil {
+		for _, d := range cancelled {
+			disp.cancelDispatch(d.ID)
+		}
+	}
+	mem, err := eng.Store().RemoveMember(groupRef, alias)
+	if err != nil {
+		return group.Member{}, err
+	}
+	if mem.Source == group.SourceSpawned && closePane && mem.PaneUID != "" {
+		m.mu.RLock()
+		_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+		paneID := 0
+		if rerr == nil && p != nil {
+			paneID = p.ID
+		}
+		m.mu.RUnlock()
+		if paneID > 0 {
+			_ = m.ClosePane(paneID)
+		}
+	}
+	m.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "removed", mem.AgentID)
+	return mem, nil
+}

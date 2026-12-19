@@ -243,6 +243,9 @@ func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (daemon.MuxPan
 		info.Title = "Settings"
 	case PaneInbox:
 		info.Title = "Inbox"
+	case PaneGroup:
+		info.Title = "Group"
+		info.GroupID = p.GroupID
 	}
 	if p.Kind == PaneAgent && info.PendingPermissions > 0 {
 		if blocked, src, kind, summary, _, _ := paneBlockStatus(p); blocked {
@@ -518,6 +521,8 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 	shellIdle := paneShellIdle(p)
 
 	captureInbox := false
+	captureGroup := false
+	captureGroupID := ""
 	switch p.Kind {
 	case PaneTerminal:
 		if t := p.ActiveTerminal(); t != nil {
@@ -567,6 +572,9 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 		text = "Native Agent Settings"
 	case PaneInbox:
 		captureInbox = true
+	case PaneGroup:
+		captureGroup = true
+		captureGroupID = p.GroupID
 	}
 	m.mu.RUnlock()
 
@@ -586,6 +594,26 @@ func (m *WorkspaceManager) muxCapture(req daemon.MuxCaptureRequest) (daemon.MuxC
 				fmt.Fprintf(&sb, "%s %s [%s] (%s) %s\n", mark, msg.DisplayID(), msg.From, msg.Kind, msg.Summary())
 			}
 			text = strings.TrimRight(sb.String(), "\n")
+		}
+	}
+	if captureGroup {
+		if eng, _, gerr := m.groupEngine(); gerr == nil {
+			g, err := eng.Store().EnsureDefaultGroup(0)
+			if strings.TrimSpace(captureGroupID) != "" {
+				if g2, e2 := eng.Store().GetGroup(captureGroupID); e2 == nil {
+					g, err = g2, nil
+				}
+			}
+			if err == nil {
+				members, _ := eng.Store().ListMembers(g.ID)
+				msgs, _ := eng.Store().ListMessages(g.ID, 0, 30)
+				var sb strings.Builder
+				fmt.Fprintf(&sb, "Group #%s (%d members, %d messages)\n", g.Name, len(members), len(msgs))
+				for _, msg := range msgs {
+					fmt.Fprintf(&sb, "%s [@%s] %s\n", msg.Code, msg.SenderAlias, msg.Body)
+				}
+				text = strings.TrimRight(sb.String(), "\n")
+			}
 		}
 	}
 
