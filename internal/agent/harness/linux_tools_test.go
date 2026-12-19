@@ -88,7 +88,7 @@ func TestIsParallelSafeExecCalls(t *testing.T) {
 		ToolName:   "Exec",
 		Input:      json.RawMessage(`{"program":"git","args":["status"]}`),
 	}
-	if !isParallelSafeToolCall(reg, lowCall, "", root, false) {
+	if !isParallelSafeToolCall(reg, lowCall, "", root, false, false) {
 		t.Fatal("expected read-only Exec(git status) to be parallel-safe")
 	}
 
@@ -98,7 +98,7 @@ func TestIsParallelSafeExecCalls(t *testing.T) {
 		ToolName:   "Exec",
 		Input:      json.RawMessage(`{"program":"go","args":["test","./..."]}`),
 	}
-	if isParallelSafeToolCall(reg, medCall, "", root, false) {
+	if isParallelSafeToolCall(reg, medCall, "", root, false, false) {
 		t.Fatal("expected mutating/medium-risk Exec(go test) to run serially")
 	}
 
@@ -108,7 +108,7 @@ func TestIsParallelSafeExecCalls(t *testing.T) {
 		ToolName:   "Exec",
 		Input:      json.RawMessage(`{"program":"cat","args":[".env"]}`),
 	}
-	if isParallelSafeToolCall(reg, sensCall, "", root, false) {
+	if isParallelSafeToolCall(reg, sensCall, "", root, false, false) {
 		t.Fatal("expected sensitive-file Exec(cat .env) to run serially")
 	}
 }
