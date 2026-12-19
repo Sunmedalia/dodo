@@ -17,11 +17,11 @@ import (
 )
 
 type projectPanel struct {
-	qualifiers                          map[string]string
-	names                               map[string]string
-	rows                                []daemon.Project
-	collapsed, loading, again, remember bool
-	lastError                           string
+	qualifiers               map[string]string
+	names                    map[string]string
+	rows                     []daemon.Project
+	loading, again, remember bool
+	lastError                string
 }
 
 // Resolve names outside the render loop, keeping paths as switch targets.
@@ -116,49 +116,61 @@ func (a *App) toastForClient(clientID uint64, msg string) {
 	}
 }
 
+func (a *App) projectPickerItemKey(it ModalItem) string {
+	if it.Value != "" {
+		return it.Value
+	}
+	if it.Detail != "" {
+		return it.Detail
+	}
+	return it.Label
+}
+
 func (a *App) syncOpenProjectPickers(updateItems bool) {
 	refreshModal := func(m *Modal) {
 		if m == nil || m.projectMode == "" {
 			return
 		}
+		wasLoading := m.Loading
+		prevCount := len(m.Items)
 		m.Loading = false
 		if !updateItems {
 			return
 		}
 		var selectedKey string
 		if m.Selected >= 0 && m.Selected < len(m.Visible) {
-			it := m.Visible[m.Selected]
-			selectedKey = it.Detail
-			if selectedKey == "" {
-				selectedKey = it.Label
-			}
+			selectedKey = a.projectPickerItemKey(m.Visible[m.Selected])
 		}
 		m.Items = a.buildProjectPickerItems(m.projectMode)
 		m.refilter()
+		if wasLoading && m.Input == "" && prevCount <= 1 {
+			m.Selected = a.initialProjectSelection(m.projectMode, m.Visible)
+			return
+		}
 		if selectedKey != "" {
 			for i, it := range m.Visible {
-				key := it.Detail
-				if key == "" {
-					key = it.Label
-				}
-				if key == selectedKey {
+				if a.projectPickerItemKey(it) == selectedKey {
 					m.Selected = i
 					break
 				}
 			}
 		}
 	}
+	refreshView := func() {
+		refreshModal(a.modal)
+		for _, m := range a.modalStack {
+			refreshModal(m)
+		}
+	}
 	if a.isIndependentMultiClient() && a.mirror != nil {
 		for _, c := range a.mirror.clients {
-			if c.view != nil && c.view.modal != nil && c.view.modal.projectMode != "" {
-				a.withClientView(c, func() {
-					refreshModal(a.modal)
-				})
+			if c.view != nil && (len(c.view.modalStack) > 0 || (c.view.modal != nil && c.view.modal.projectMode != "")) {
+				a.withClientView(c, refreshView)
 			}
 		}
 		return
 	}
-	refreshModal(a.modal)
+	refreshView()
 }
 
 func (a *App) refreshProjects(remember bool) {
@@ -244,13 +256,28 @@ func (a *App) switchProject(root string) {
 	if root == a.mgr.Root() {
 		return
 	}
+	// The directory may have been restored since the last registry refresh.
+	st, err := os.Stat(root)
+	if err != nil && !os.IsNotExist(err) {
+		a.Toast(err.Error())
+		return
+	}
+	missing := err != nil || !st.IsDir()
 	for _, p := range a.projects.rows {
-		if p.Root == root && !p.Switchable() {
+		if p.Root != root {
+			continue
+		}
+		if missing && p.Recent {
+			a.confirmRemoveMissingProject(p)
+			return
+		}
+		if !p.Switchable() {
 			a.Toast("Project unavailable or requires a daemon upgrade")
 			return
 		}
+		break
 	}
-	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+	if missing {
 		a.Toast("Invalid directory: " + root)
 		return
 	}
@@ -282,40 +309,315 @@ func (a *App) cycleProject(delta int) bool {
 	return true
 }
 
+func stripOuterQuotes(s string) string {
+	if len(s) >= 2 {
+		if (s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"') {
+			return s[1 : len(s)-1]
+		}
+	}
+	return s
+}
+
+func resolveProjectInputPath(raw, baseRoot string) (string, error) {
+	s := stripOuterQuotes(strings.TrimSpace(raw))
+	if s == "" {
+		return "", fmt.Errorf("empty directory path")
+	}
+	if s == "~" || strings.HasPrefix(filepath.ToSlash(s), "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		s = filepath.Join(home, s[1:])
+	}
+	if !filepath.IsAbs(s) {
+		s = filepath.Join(baseRoot, s)
+	}
+	return filepath.Clean(s), nil
+}
+
+func longestCommonPrefix(strs []string) string {
+	if len(strs) == 0 {
+		return ""
+	}
+	prefix := []rune(strs[0])
+	for _, s := range strs[1:] {
+		rs := []rune(s)
+		n := min(len(prefix), len(rs))
+		i := 0
+		for i < n && prefix[i] == rs[i] {
+			i++
+		}
+		prefix = prefix[:i]
+		if len(prefix) == 0 {
+			return ""
+		}
+	}
+	return string(prefix)
+}
+
+func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project) ([]ModalItem, string) {
+	byRoot := make(map[string]daemon.Project, len(rows))
+	for _, p := range rows {
+		byRoot[p.Root] = p
+	}
+	trimmed := stripOuterQuotes(strings.TrimSpace(raw))
+	var scanDir, prefix string
+	if trimmed == "" {
+		scanDir = filepath.Dir(baseRoot)
+	} else {
+		hasTrailingSep := strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, string(filepath.Separator))
+		resolved, err := resolveProjectInputPath(trimmed, baseRoot)
+		if err != nil {
+			return nil, ""
+		}
+		if hasTrailingSep {
+			scanDir = resolved
+			prefix = ""
+		} else {
+			scanDir = filepath.Dir(resolved)
+			prefix = filepath.Base(resolved)
+		}
+	}
+	entries, err := os.ReadDir(scanDir)
+	if err != nil {
+		return nil, ""
+	}
+	prefixLower := strings.ToLower(prefix)
+	showHidden := strings.HasPrefix(prefix, ".")
+	cleanBase := filepath.Clean(baseRoot)
+	var canonBase string
+	if trimmed == "" {
+		canonBase = daemon.CanonicalPath(baseRoot)
+	}
+	var names []string
+	for _, ent := range entries {
+		name := ent.Name()
+		if !showHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(strings.ToLower(name), prefixLower) {
+			continue
+		}
+		isSymlink := ent.Type()&os.ModeSymlink != 0
+		full := filepath.Join(scanDir, name)
+		if !ent.IsDir() {
+			if !isSymlink {
+				continue
+			}
+			st, statErr := os.Stat(full)
+			if statErr != nil || !st.IsDir() {
+				continue
+			}
+		}
+		if trimmed == "" {
+			cleanFull := filepath.Clean(full)
+			if cleanFull == cleanBase {
+				continue
+			}
+			if (isSymlink || canonBase != cleanBase) && daemon.CanonicalPath(full) == canonBase {
+				continue
+			}
+		}
+		names = append(names, name)
+	}
+	// os.ReadDir sorts by name. The first and last matches determine the
+	// common prefix even when only the first 50 rows are displayed.
+	var common string
+	if len(names) > 1 {
+		common = longestCommonPrefix([]string{
+			filepath.Join(scanDir, names[0]),
+			filepath.Join(scanDir, names[len(names)-1]),
+		})
+	}
+	if len(names) > 50 {
+		names = names[:50]
+	}
+	items := make([]ModalItem, 0, len(names))
+	for _, name := range names {
+		full := filepath.Join(scanDir, name)
+		canon := daemon.CanonicalPath(full)
+		badge := "dir"
+		tone := toneMuted
+		if p, ok := byRoot[canon]; ok {
+			badge, tone = a.projectBadge(p)
+		}
+		target := full
+		items = append(items, ModalItem{
+			Label:     name + "/",
+			Detail:    shortenHomePath(full),
+			Value:     full,
+			Badge:     badge,
+			BadgeTone: tone,
+			Action:    func() { a.switchProject(target) },
+		})
+	}
+	return items, common
+}
+
 func (a *App) openProject() {
 	if a.projectClient() == nil {
 		a.Toast("Project switching needs a local Dodo client")
 		return
 	}
-	a.openModal(&Modal{Title: "Open Project", Placeholder: "Directory path…", Hint: "Enter open · relative to project root · Esc cancel", OnSubmit: func(s string) {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return
-		}
-		if s == "~" || strings.HasPrefix(s, "~/") {
-			home, err := os.UserHomeDir()
+	root := a.mgr.Root()
+	userNavigated := false
+	var common string
+	openTarget := func(target string) {
+		a.modal = nil
+		a.modalStack = nil
+		a.switchProject(target)
+	}
+	m := &Modal{
+		Title:       "Open Project",
+		Placeholder: "Directory path (Tab completes)…",
+		Hint:        "Tab complete · ↑/↓ pick · Enter open · Esc cancel",
+		mouseSelect: true,
+		OnHighlight: func(_ ModalItem, idx int) {
+			if idx > 0 {
+				userNavigated = true
+			}
+		},
+		OnSubmit: func(s string) {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return
+			}
+			target, err := resolveProjectInputPath(s, root)
 			if err != nil {
 				a.Toast(err.Error())
 				return
 			}
-			s = filepath.Join(home, s[1:])
+			a.switchProject(target)
+		},
+	}
+	m.OnInputChange = func(input string) {
+		userNavigated = false
+		m.Items, common = a.projectDirSuggestions(input, root, a.projects.rows)
+		m.Visible = m.Items
+		m.Selected = 0
+	}
+	m.OnInputChange("")
+	m.OnKey = func(_ *tcell.EventKey, name string) bool {
+		switch name {
+		case "up", "down", "pageup", "pagedown", "ctrl+p", "ctrl+n":
+			userNavigated = true
+			return false
+		case "tab":
+			if len(m.Visible) == 0 {
+				return true
+			}
+			var nextInput string
+			if len(m.Visible) == 1 {
+				nextInput = shortenHomePath(m.Visible[0].Value) + string(filepath.Separator)
+			} else {
+				sep := string(filepath.Separator)
+				trimmed := stripOuterQuotes(strings.TrimSpace(m.Input))
+				var compareBase string
+				if trimmed == "" {
+					compareBase = filepath.Dir(root)
+					if compareBase != "" && !strings.HasSuffix(compareBase, sep) {
+						compareBase += sep
+					}
+				} else {
+					compareBase, _ = resolveProjectInputPath(m.Input, root)
+					hasTrailingSep := strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, sep)
+					if hasTrailingSep && compareBase != "" && !strings.HasSuffix(compareBase, sep) {
+						compareBase += sep
+					}
+				}
+				if len(common) > len(compareBase) && strings.HasPrefix(common, compareBase) {
+					nextInput = shortenHomePath(common)
+				} else {
+					idx := m.Selected
+					if idx < 0 || idx >= len(m.Visible) {
+						idx = 0
+					}
+					nextInput = shortenHomePath(m.Visible[idx].Value) + sep
+				}
+			}
+			m.Input = nextInput
+			m.textInput.SetValue(nextInput)
+			m.OnInputChange(m.Input)
+			return true
+		case "enter":
+			if userNavigated && m.Selected >= 0 && m.Selected < len(m.Visible) {
+				openTarget(m.Visible[m.Selected].Value)
+				return true
+			}
+			if strings.TrimSpace(m.Input) == "" {
+				if m.Selected >= 0 && m.Selected < len(m.Visible) {
+					openTarget(m.Visible[m.Selected].Value)
+				}
+				return true
+			}
+			target, err := resolveProjectInputPath(m.Input, root)
+			if err != nil {
+				a.Toast(err.Error())
+				return true
+			}
+			if st, statErr := os.Stat(target); statErr != nil || !st.IsDir() {
+				a.Toast("Invalid directory: " + shortenHomePath(target))
+				return true
+			}
+			openTarget(target)
+			return true
 		}
-		if !filepath.IsAbs(s) {
-			s = filepath.Join(a.mgr.Root(), s)
-		}
-		a.switchProject(s)
-	}})
+		return false
+	}
+	a.openModal(m)
+}
+
+func (a *App) confirmStopProject(p daemon.Project) {
+	name := a.projects.name(p.Root)
+	lines := []string{
+		shortenHomePath(p.Root),
+		"All terminals and agents in this project will stop.",
+		fmt.Sprintf("%d attached client(s) · %d running · %d pending", p.Status.AttachedClients, p.Status.RunningLanes, p.Status.PendingPermissions),
+	}
+	if p.Root == a.mgr.Root() {
+		lines = append([]string{"This is the current project. Stopping it will detach this terminal."}, lines...)
+	}
+	a.openConfirmDetailsModal("Stop Project · "+name, lines, "Stop", func() { a.projectAction(p, false) })
+}
+
+func (a *App) confirmRemoveMissingProject(p daemon.Project) {
+	a.openConfirmDetailsModal(
+		"Directory Not Found",
+		[]string{shortenHomePath(p.Root), "This directory no longer exists on disk."},
+		"Remove",
+		func() { a.projectAction(p, true) },
+	)
 }
 
 func (a *App) projectAction(p daemon.Project, remove bool) {
 	cfg := a.daemon.ConfigPath()
 	clientID := a.activeClientID
+	name := a.projects.name(p.Root)
+	isCurrent := p.Root == a.mgr.Root()
 	a.spawnBG(func(ctx context.Context) {
 		var err error
+		stopped := false
 		if remove {
 			err = daemon.UpdateRecentProject(cfg, p.Root, true)
 		} else {
 			err = daemon.RequestShutdownWithOptions(p.Socket, daemon.ShutdownOptions{KeepSession: true, Timeout: 3 * time.Second})
+			if err == nil && !isCurrent && p.Socket != "" {
+				for i := 0; i < 10; i++ {
+					if ctx.Err() != nil {
+						return
+					}
+					if _, pingErr := daemon.Ping(p.Socket, 100*time.Millisecond); pingErr != nil {
+						stopped = true
+						break
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+			}
 		}
 		if ctx.Err() != nil {
 			return
@@ -324,9 +626,11 @@ func (a *App) projectAction(p daemon.Project, remove bool) {
 			if err != nil {
 				a.toastForClient(clientID, err.Error())
 			} else if remove {
-				a.toastForClient(clientID, "Removed from recent projects")
+				a.toastForClient(clientID, "Removed "+name+" from recent")
+			} else if stopped {
+				a.toastForClient(clientID, "Stopped "+name)
 			} else {
-				a.toastForClient(clientID, "Stopping "+p.Root)
+				a.toastForClient(clientID, "Stopping "+name)
 			}
 			a.refreshProjects(false)
 		})
@@ -339,39 +643,318 @@ const (
 	forgetProjects = "Remove from Recent"
 )
 
-func (a *App) buildProjectPickerItems(mode string) []ModalItem {
-	var items []ModalItem
+func projectActionPriority(p daemon.Project) int {
+	switch {
+	case p.Status.PendingPermissions > 0:
+		return 0
+	case p.Status.AgentErrors > 0:
+		return 1
+	case p.Status.RunningLanes > 0:
+		return 2
+	case p.Status.UnreadDone > 0:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func sortedProjectsForPicker(rows []daemon.Project, currentRoot string) []daemon.Project {
+	sorted := slices.Clone(rows)
+	rank := func(p daemon.Project) int {
+		switch {
+		case p.Root == currentRoot:
+			return 0
+		case p.Running():
+			return 1
+		case !p.Missing:
+			return 2
+		default:
+			return 3
+		}
+	}
+	recentRank := func(p daemon.Project) int {
+		if p.Recent && p.RecentIndex >= 0 {
+			return p.RecentIndex
+		}
+		return 1 << 30
+	}
+	slices.SortStableFunc(sorted, func(x, y daemon.Project) int {
+		if rx, ry := rank(x), rank(y); rx != ry {
+			return rx - ry
+		}
+		if rank(x) == 1 {
+			if px, py := projectActionPriority(x), projectActionPriority(y); px != py {
+				return px - py
+			}
+		}
+		if mx, my := recentRank(x), recentRank(y); mx != my {
+			return mx - my
+		}
+		return strings.Compare(x.Root, y.Root)
+	})
+	return sorted
+}
+
+func (a *App) otherProjectsAttention() (string, badgeTone) {
+	var pending, errs, done, running int
+	current := a.mgr.Root()
 	for _, p := range a.projects.rows {
+		if p.Root == current || !p.Running() {
+			continue
+		}
+		pending += p.Status.PendingPermissions
+		errs += p.Status.AgentErrors
+		done += p.Status.UnreadDone
+		running += p.Status.RunningLanes
+	}
+	pick := func(u, v string) string {
+		if a.ascii {
+			return v
+		}
+		return u
+	}
+	switch {
+	case pending > 0:
+		return fmt.Sprintf("!%d", pending), toneWarning
+	case errs > 0:
+		return fmt.Sprintf("%s%d", pick("×", "x"), errs), toneDanger
+	case done > 0:
+		return fmt.Sprintf("%s%d", pick("✓", "+"), done), toneSuccess
+	case running > 0:
+		return fmt.Sprintf("%s%d", pick("●", "*"), running), toneInfo
+	default:
+		return "", toneDefault
+	}
+}
+
+func (a *App) projectDropdownOpenAt(x, y int) bool {
+	return a.modal != nil && a.modal.Dropdown && a.modal.projectMode == switchProjects && a.modal.Anchor != nil && a.modal.Anchor.X == x && a.modal.Anchor.Y == y
+}
+
+func (a *App) drawTopBarProjectButton(x, y, maxW int, fillFull bool) int {
+	if maxW < 4 {
+		return 0
+	}
+	open := a.projectDropdownOpenAt(x, y)
+	arrow := " ▾"
+	if open {
+		arrow = " ▴"
+	}
+	if a.ascii {
+		if open {
+			arrow = " ^"
+		} else {
+			arrow = " v"
+		}
+	}
+	arrowW := displayWidth(arrow)
+
+	attnText, attnTone := a.otherProjectsAttention()
+	badgeW := 0
+	if attnText != "" && maxW >= displayWidth(attnText)+arrowW+5 {
+		badgeW = 1 + displayWidth(attnText)
+	} else {
+		attnText = ""
+	}
+	nameAvail := max(2, maxW-badgeW-arrowW)
+	name := a.fit(a.projects.name(a.mgr.Root()), nameAvail)
+	nameW := displayWidth(name)
+	rectW := min(maxW, nameW+badgeW+arrowW)
+	if fillFull {
+		rectW = maxW
+	}
+	rect := core.Rect{X: x, Y: y, W: rectW, H: 1}
+	baseSt := a.styles.Chrome.Foreground(a.palette.Accent).Bold(true)
+	if open {
+		baseSt = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
+		a.fill(rect, baseSt)
+	}
+	cx := x
+	cx += a.put(cx, y, nameW, name, baseSt)
+	if attnText != "" {
+		cx += a.put(cx, y, 1, " ", baseSt)
+		cx += a.put(cx, y, displayWidth(attnText), attnText, a.badgeToneStyle(baseSt, attnTone))
+	}
+	a.put(cx, y, arrowW, arrow, baseSt)
+	a.registerClick(rect, func() { a.openProjectDropdown(rect) })
+	a.registerRightClick(rect, func() { a.openCurrentProjectContextMenu(rect) })
+	return rectW
+}
+
+func (a *App) openCurrentProjectContextMenu(anchor core.Rect) {
+	anchorCopy := anchor
+	root := a.mgr.Root()
+	items := []ModalItem{
+		{
+			Label:  "Open Project…",
+			Detail: "Browse or enter another directory",
+			Action: a.openProject,
+		},
+		{
+			Label:  "Switch Project…",
+			Detail: "Search running and recent projects",
+			Badge:  a.shortcutBadge("project.switch", ""),
+			Action: func() { a.projectPicker(switchProjects) },
+		},
+		{
+			Label:  "Copy Project Path",
+			Detail: shortenHomePath(root),
+			Action: func() { a.copyToClipboard(root, "project path") },
+		},
+		{
+			Label:   "Stop Current Project",
+			warning: true,
+			Detail:  "Stop daemon and detach this terminal",
+			Action: func() {
+				for _, p := range a.projects.rows {
+					if p.Root == root && p.Running() {
+						a.confirmStopProject(p)
+						return
+					}
+				}
+				a.RequestQuit()
+			},
+		},
+	}
+	a.openModal(&Modal{
+		Title:       a.projects.name(root),
+		Dropdown:    true,
+		Anchor:      &anchorCopy,
+		mouseSelect: true,
+		Items:       items,
+	})
+}
+
+func (a *App) openProjectItemContextMenu(anchor core.Rect, p daemon.Project) {
+	anchorCopy := anchor
+	current := p.Root == a.mgr.Root()
+	var items []ModalItem
+	if !current && !p.Missing {
+		items = append(items, ModalItem{
+			Label:  "Switch to Project",
+			Detail: shortenHomePath(p.Root),
+			Action: func() { a.switchProject(p.Root) },
+		})
+	}
+	if p.Running() {
+		items = append(items, ModalItem{
+			Label:   "Stop Project…",
+			warning: true,
+			Detail:  "Stop daemon, terminals, and agents",
+			Action:  func() { a.confirmStopProject(p) },
+		})
+	}
+	if p.Recent {
+		items = append(items, ModalItem{
+			Label:  "Remove from Recent",
+			Detail: "Forget this entry from history",
+			Action: func() { a.projectAction(p, true) },
+		})
+	}
+	items = append(items, ModalItem{
+		Label:  "Copy Path",
+		Detail: shortenHomePath(p.Root),
+		Action: func() { a.copyToClipboard(p.Root, "project path") },
+	})
+	a.openModal(&Modal{
+		Title:       a.projects.name(p.Root),
+		Dropdown:    true,
+		Anchor:      &anchorCopy,
+		mouseSelect: true,
+		Items:       items,
+	})
+}
+
+func (a *App) initialProjectSelection(mode string, items []ModalItem) int {
+	if mode != switchProjects || len(items) == 0 {
+		return 0
+	}
+	byRoot := make(map[string]daemon.Project, len(a.projects.rows))
+	for _, p := range a.projects.rows {
+		byRoot[p.Root] = p
+	}
+	for i, it := range items {
+		if it.Active || it.Value == "" {
+			continue
+		}
+		if p, ok := byRoot[it.Value]; ok && !p.Missing && p.Switchable() {
+			return i
+		}
+	}
+	for i, it := range items {
+		if it.Value == "" {
+			return i
+		}
+	}
+	return 0
+}
+
+func (a *App) buildProjectPickerItems(mode string) []ModalItem {
+	rows := sortedProjectsForPicker(a.projects.rows, a.mgr.Root())
+	var items []ModalItem
+	for _, p := range rows {
 		if mode == stopProjects && !p.Running() || mode == forgetProjects && !p.Recent {
 			continue
 		}
 		current := p.Root == a.mgr.Root()
-		_, badge, _ := a.projectBadge(p)
+		badge, tone := a.projectBadge(p)
 		if current {
-			badge = "Current · " + badge
+			switch tone {
+			case toneWarning, toneDanger:
+				badge = "Current · " + badge
+			case toneMuted:
+				badge = "Current"
+				tone = toneSuccess
+			default:
+				badge = "Current · " + badge
+			}
 		}
 		label := a.projects.name(p.Root)
 		if q := a.projects.qualifiers[p.Root]; q != "" {
 			label += a.dotSep() + q
 		}
-		items = append(items, ModalItem{Label: label, Detail: p.Root, Badge: badge, Active: current, Action: func() {
-			switch mode {
-			case stopProjects:
-				a.openConfirmDetailsModal("Stop Project", []string{p.Root, "All terminals and agents in this project will stop.", fmt.Sprintf("%d attached client(s) · %d running · %d pending", p.Status.AttachedClients, p.Status.RunningLanes, p.Status.PendingPermissions)}, "Stop", func() { a.projectAction(p, false) })
-			case forgetProjects:
-				a.projectAction(p, true)
-			default:
-				a.switchProject(p.Root)
+		proj := p
+		var onRightClick func(core.Rect)
+		if mode == switchProjects {
+			onRightClick = func(anchor core.Rect) {
+				a.openProjectItemContextMenu(anchor, proj)
 			}
-		}})
+		}
+		items = append(items, ModalItem{
+			Label:        label,
+			Detail:       shortenHomePath(proj.Root),
+			Value:        proj.Root,
+			Badge:        badge,
+			BadgeTone:    tone,
+			Active:       current,
+			OnRightClick: onRightClick,
+			Action: func() {
+				switch mode {
+				case stopProjects:
+					a.confirmStopProject(proj)
+				case forgetProjects:
+					a.projectAction(proj, true)
+				default:
+					a.switchProject(proj.Root)
+				}
+			},
+		})
 	}
 	if mode == switchProjects {
-		items = append(items, ModalItem{Label: "+ Open Project…", Action: a.openProject})
+		items = append(items, ModalItem{Label: "+ Open Project…", BadgeTone: toneAccent, Action: a.openProject})
 	}
 	return items
 }
 
 func (a *App) projectPicker(mode string) {
+	a.openProjectPicker(mode, nil)
+}
+
+func (a *App) openProjectDropdown(anchor core.Rect) {
+	a.openProjectPicker(switchProjects, &anchor)
+}
+
+func (a *App) openProjectPicker(mode string, anchor *core.Rect) {
 	if a.projectClient() == nil {
 		return
 	}
@@ -381,18 +964,68 @@ func (a *App) projectPicker(mode string) {
 		a.Toast("No matching projects")
 		return
 	}
+	selected := a.initialProjectSelection(mode, items)
+	var anchorCopy *core.Rect
+	if anchor != nil {
+		c := *anchor
+		anchorCopy = &c
+	}
+	hint := "↑/↓ navigate · Enter select · Esc cancel"
+	var onKey func(*tcell.EventKey, string) bool
+	if mode == switchProjects {
+		if anchorCopy != nil {
+			hint = "Enter switch · Ctrl+X stop/remove · Esc close"
+		} else {
+			hint = "↑/↓ navigate · Enter switch · Ctrl+X stop/remove · Esc cancel"
+		}
+		onKey = func(_ *tcell.EventKey, name string) bool {
+			if name != "ctrl+x" || a.modal == nil {
+				return false
+			}
+			m := a.modal
+			if m.Selected < 0 || m.Selected >= len(m.Visible) {
+				return true
+			}
+			root := m.Visible[m.Selected].Value
+			if root == "" {
+				return true
+			}
+			for _, p := range a.projects.rows {
+				if p.Root != root {
+					continue
+				}
+				if p.Running() {
+					a.inModalAction = true
+					a.confirmStopProject(p)
+					a.inModalAction = false
+					if a.modal != nil && a.modal != m {
+						a.modalStack = append(a.modalStack, m)
+					}
+				} else if p.Recent {
+					a.projectAction(p, true)
+				}
+				return true
+			}
+			return true
+		}
+	}
 	a.openModal(&Modal{
 		projectMode: mode,
 		Title:       mode,
 		Filterable:  true,
 		Loading:     len(a.projects.rows) == 0 && a.projects.loading,
 		Placeholder: "Search projects…",
-		Hint:        "↑/↓ navigate · Enter select · Esc cancel",
+		Hint:        hint,
+		Dropdown:    anchorCopy != nil,
+		Anchor:      anchorCopy,
+		mouseSelect: true,
+		Selected:    selected,
+		OnKey:       onKey,
 		Items:       items,
 	})
 }
 
-func (a *App) projectBadge(p daemon.Project) (string, string, tcell.Color) {
+func (a *App) projectBadge(p daemon.Project) (string, badgeTone) {
 	s := p.Status
 	pick := func(u, v string) string {
 		if a.ascii {
@@ -401,120 +1034,27 @@ func (a *App) projectBadge(p daemon.Project) (string, string, tcell.Color) {
 		return u
 	}
 	switch {
+	case p.Missing:
+		return "? Missing", toneWarning
 	case p.Unavailable:
-		return "?", "Unavailable", a.palette.Warning
+		return "? Unavailable", toneWarning
 	case !p.Running():
-		return pick("○", "-"), "Stopped", a.palette.Muted
+		return pick("○", "-") + " Stopped", toneMuted
 	case !p.Switchable():
-		return "?", "Upgrade daemon", a.palette.Warning
+		return "? Upgrade", toneWarning
 	case s.PendingPermissions > 0:
-		return fmt.Sprintf("!%d", s.PendingPermissions), fmt.Sprintf("%d pending", s.PendingPermissions), a.palette.Warning
+		return fmt.Sprintf("!%d pending", s.PendingPermissions), toneWarning
 	case s.AgentErrors > 0:
-		return fmt.Sprintf("%s%d", pick("×", "x"), s.AgentErrors), fmt.Sprintf("%d errors", s.AgentErrors), a.palette.Danger
+		unit := "errors"
+		if s.AgentErrors == 1 {
+			unit = "error"
+		}
+		return fmt.Sprintf("%s%d %s", pick("×", "x"), s.AgentErrors, unit), toneDanger
 	case s.RunningLanes > 0:
-		return fmt.Sprintf("%s%d", pick("●", "*"), s.RunningLanes), fmt.Sprintf("%d active", s.RunningLanes), a.palette.Success
+		return fmt.Sprintf("%s%d active", pick("●", "*"), s.RunningLanes), toneInfo
 	case s.UnreadDone > 0:
-		return fmt.Sprintf("%s%d", pick("✓", "+"), s.UnreadDone), fmt.Sprintf("%d done", s.UnreadDone), a.palette.Accent
+		return fmt.Sprintf("%s%d done", pick("✓", "+"), s.UnreadDone), toneSuccess
 	default:
-		return pick("·", "."), "Idle", a.palette.Muted
+		return pick("●", "*") + " Idle", toneMuted
 	}
-}
-
-func (a *App) drawProjectList(r core.Rect) core.Rect {
-	if len(a.projects.rows) < 2 || r.H < 10 || a.projectClient() == nil {
-		return r
-	}
-	rows := slices.Clone(a.projects.rows)
-	// Surface actionable projects even if the list is truncated.
-	priority := func(p daemon.Project) int {
-		switch {
-		case p.Status.PendingPermissions > 0:
-			return 0
-		case p.Status.AgentErrors > 0:
-			return 1
-		case p.Status.RunningLanes > 0:
-			return 2
-		case p.Status.UnreadDone > 0:
-			return 3
-		default:
-			return 4
-		}
-	}
-	slices.SortStableFunc(rows, func(x, y daemon.Project) int { return priority(x) - priority(y) })
-	// Keep the current project visible even when the list is truncated.
-	if i := slices.IndexFunc(rows, func(p daemon.Project) bool { return p.Root == a.mgr.Root() }); i > 0 {
-		cur := rows[i]
-		copy(rows[1:i+1], rows[:i])
-		rows[0] = cur
-	}
-	n, h := 0, 1
-	if !a.projects.collapsed {
-		for _, p := range rows[:min(5, len(rows))] {
-			cost := 1
-			if a.projects.qualifiers[p.Root] != "" {
-				cost++
-			}
-			if h+cost+1 > r.H-7 {
-				break
-			}
-			n++
-			h += cost
-		}
-	}
-	if n > 0 {
-		h++
-	}
-	r.H -= h
-	row := core.Rect{X: r.X + 1, Y: r.Y + r.H, W: r.W - 2, H: 1}
-	arrow := a.caretRight()
-	if n > 0 {
-		arrow = a.caretDown()
-	}
-	label := fmt.Sprintf("%s Projects %d", arrow, len(rows))
-	a.fill(row, a.styles.Raised)
-	a.put(row.X, row.Y, row.W, a.fit(label, row.W), a.styles.Raised.Bold(true))
-	if !a.projects.collapsed && n == 0 {
-		a.registerClick(row, func() { a.projectPicker(switchProjects) })
-	} else {
-		a.registerClick(row, func() { a.projects.collapsed = !a.projects.collapsed })
-	}
-	if n == 0 {
-		return r
-	}
-	for _, p := range rows[:n] {
-		row.Y++
-		st := a.styles.Surface
-		prefix := "  "
-		if p.Root == a.mgr.Root() {
-			st = st.Foreground(a.palette.Accent).Bold(true)
-			prefix = "◆ "
-			if a.ascii {
-				prefix = "> "
-			}
-		}
-		badge, _, color := a.projectBadge(p)
-		w := min(row.W/2, displayWidth(badge))
-		a.put(row.X, row.Y, row.W-w-1, a.fit(prefix+a.projects.name(p.Root), row.W-w-1), st)
-		a.put(row.X+row.W-w, row.Y, w, badge, a.styles.Surface.Foreground(color))
-		target := row
-		if q := a.projects.qualifiers[p.Root]; q != "" {
-			mark := "  └ "
-			if a.ascii {
-				mark = "  - "
-			}
-			row.Y++
-			a.put(row.X, row.Y, row.W, a.fit(mark+q, row.W), a.styles.Surface.Foreground(a.palette.Muted))
-			target.H++
-		}
-		a.registerClick(target, func() { a.switchProject(p.Root) })
-	}
-	row.Y++
-	if len(rows) > n {
-		a.put(row.X, row.Y, row.W, a.fit(fmt.Sprintf("All %d projects…", len(rows)), row.W), a.styles.Surface.Foreground(a.palette.Accent))
-		a.registerClick(row, func() { a.projectPicker(switchProjects) })
-	} else {
-		a.put(row.X, row.Y, row.W, a.fit("+ Open project", row.W), a.styles.Surface.Foreground(a.palette.Accent))
-		a.registerClick(row, a.openProject)
-	}
-	return r
 }

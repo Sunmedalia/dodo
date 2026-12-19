@@ -331,11 +331,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		if m.Filterable || m.OnSubmit != nil {
 			m.textInput.SyncFrom(m.Input)
 			if m.textInput.Insert(text) {
-				m.Input = m.textInput.Value()
-				if m.Filterable {
-					m.Selected = 0
-				}
-				m.refilter()
+				m.applyTextChange()
 			}
 		}
 		if overflowed {
@@ -1316,6 +1312,23 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				return true
 			}
 			return false
+		}
+		rightPressed := btns&tcell.ButtonSecondary != 0 && prevBtns&tcell.ButtonSecondary == 0
+		if rightPressed && m.mouseSelect && m.itemRect.Contains(x, y) {
+			idx := m.firstItem + y - m.itemRect.Y
+			if idx >= 0 && idx < len(m.Visible) && m.Visible[idx].OnRightClick != nil {
+				m.Selected = idx
+				m.notifyHighlight()
+				prev := m
+				fn := m.Visible[idx].OnRightClick
+				a.inModalAction = true
+				fn(core.Rect{X: x, Y: y, W: 1, H: 1})
+				a.inModalAction = false
+				if a.modal != nil && a.modal != prev && !a.modal.NoBack && !prev.Confirm && a.modal.Title != prev.Title {
+					a.modalStack = append(a.modalStack, prev)
+				}
+				return true
+			}
 		}
 		if pressed {
 			if !m.rect.Contains(x, y) {

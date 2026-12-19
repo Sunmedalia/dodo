@@ -138,17 +138,16 @@ const (
 // ProjectView is carried by the switching client, scoped to a single daemon
 // socket. It contains navigation state only, never modal or terminal content.
 type ProjectView struct {
-	Tabs              map[int]int   `json:"tabs,omitempty"`
-	Focus             uint8         `json:"focus"`
-	SidebarOpen       bool          `json:"sidebarOpen"`
-	SidebarManual     bool          `json:"sidebarManual"`
-	SidebarWidth      int           `json:"sidebarWidth"`
-	SidebarIndex      int           `json:"sidebarIndex"`
-	Agents            bool          `json:"agents"`
-	ProjectsCollapsed bool          `json:"projectsCollapsed"`
-	Expanded          map[int]bool  `json:"expanded,omitempty"`
-	ExpandedTabs      map[int][]int `json:"expandedTabs,omitempty"`
-	Zen               bool          `json:"zen"`
+	Tabs          map[int]int   `json:"tabs,omitempty"`
+	Focus         uint8         `json:"focus"`
+	SidebarOpen   bool          `json:"sidebarOpen"`
+	SidebarManual bool          `json:"sidebarManual"`
+	SidebarWidth  int           `json:"sidebarWidth"`
+	SidebarIndex  int           `json:"sidebarIndex"`
+	Agents        bool          `json:"agents"`
+	Expanded      map[int]bool  `json:"expanded,omitempty"`
+	ExpandedTabs  map[int][]int `json:"expandedTabs,omitempty"`
+	Zen           bool          `json:"zen"`
 }
 
 type HelloRequest struct {

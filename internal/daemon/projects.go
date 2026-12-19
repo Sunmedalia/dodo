@@ -20,6 +20,8 @@ type Project struct {
 	Status           WelcomeResponse
 	Unavailable      bool
 	Recent           bool
+	RecentIndex      int
+	Missing          bool
 }
 
 func (p Project) Running() bool { return p.Socket != "" && !p.Unavailable }
@@ -82,6 +84,7 @@ func probeProjectMetas(dir, cfg string, metas []Metadata) []Project {
 				ID:          meta.ID,
 				Status:      status,
 				Unavailable: err != nil || status.ID != meta.ID || CanonicalPath(status.Root) != root,
+				RecentIndex: -1,
 			},
 		}
 	}
@@ -154,16 +157,20 @@ func Projects(cfg string) ([]Project, error) {
 	projects := probeProjectMetas(dir, cfg, metas)
 	byRoot := make(map[string]int, len(projects))
 	for i, p := range projects {
+		projects[i].RecentIndex = -1
 		byRoot[p.Root] = i
 	}
 	recent, err := readProjects(cfg)
-	for _, root := range recent {
+	for idx, root := range recent {
 		if i, ok := byRoot[root]; ok {
 			projects[i].Recent = true
+			projects[i].RecentIndex = idx
 			continue
 		}
+		st, statErr := os.Stat(root)
+		missing := errors.Is(statErr, os.ErrNotExist) || (statErr == nil && !st.IsDir())
 		byRoot[root] = len(projects)
-		projects = append(projects, Project{Root: root, Recent: true})
+		projects = append(projects, Project{Root: root, Recent: true, RecentIndex: idx, Missing: missing})
 	}
 	return projects, err
 }

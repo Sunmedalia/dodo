@@ -181,7 +181,43 @@ func TestProjectForRootMatchesOnlyTarget(t *testing.T) {
 	s.Start(0)
 	defer s.Close()
 	p, found, err := ProjectForRoot(cfg, target)
-	if err != nil || !found || !p.Running() || !p.Switchable() || p.Socket != sock {
-		t.Fatalf("expected live target project: %+v found=%t err=%v", p, found, err)
+	if err != nil || !found || !p.Running() || !p.Switchable() || p.Socket != sock || p.RecentIndex != -1 {
+		t.Fatalf("expected live target project with RecentIndex -1: %+v found=%t err=%v", p, found, err)
+	}
+}
+
+func TestProjectsRecentIndexAndMissing(t *testing.T) {
+	root := CanonicalPath(t.TempDir())
+	cfg := filepath.Join(root, "config.json")
+	older := filepath.Join(root, "older")
+	newer := filepath.Join(root, "newer")
+	gone := filepath.Join(root, "gone")
+	for _, dir := range []string{older, newer, gone} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := UpdateRecentProject(cfg, dir, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := Projects(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRoot := map[string]Project{}
+	for _, p := range rows {
+		byRoot[p.Root] = p
+	}
+	if got := byRoot[gone]; !got.Recent || got.RecentIndex != 0 || !got.Missing {
+		t.Fatalf("expected gone to be most recent and missing: %+v", got)
+	}
+	if got := byRoot[newer]; !got.Recent || got.RecentIndex != 1 || got.Missing {
+		t.Fatalf("expected newer at RecentIndex 1 and present: %+v", got)
+	}
+	if got := byRoot[older]; !got.Recent || got.RecentIndex != 2 || got.Missing {
+		t.Fatalf("expected older at RecentIndex 2 and present: %+v", got)
 	}
 }
