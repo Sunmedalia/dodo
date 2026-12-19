@@ -32,16 +32,16 @@ func TestHookedAgentPickers(t *testing.T) {
 		_, before := a.mgr.WorkspaceTabs()
 		open()
 		items := a.modal.Items
-		if len(items) != 8 || items[5].Label != "dodo" || items[6].Label != "pi" || items[7].Label != "codex" {
+		if len(items) != 9 || items[5].Label != "Group" || items[6].Label != "dodo" || items[7].Label != "pi" || items[8].Label != "codex" {
 			t.Fatalf("picker %d: %+v", i, items)
 		}
-		for _, item := range items[5:] {
+		for _, item := range items[6:] {
 			if item.Badge != "" {
 				t.Fatalf("picker %d: unexpected badge for %s: %q", i, item.Label, item.Badge)
 			}
 		}
 		a.modal = nil
-		items[6].Action()
+		items[7].Action()
 		_, after := a.mgr.WorkspaceTabs()
 		if (i == 0) != (len(before) != len(after)) {
 			t.Fatalf("tab %d -> %d for picker %d", len(before), len(after), i)
