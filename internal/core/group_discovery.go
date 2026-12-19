@@ -79,6 +79,40 @@ func (m *WorkspaceManager) GroupEngine() (*group.Engine, error) {
 	return eng, err
 }
 
+// BindGroupPane safely updates a PaneGroup's bound group ID and display title under m.mu.
+func (m *WorkspaceManager) BindGroupPane(paneID int, groupID, title string) bool {
+	if m == nil || paneID <= 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil && p.Kind == PaneGroup {
+			p.GroupID = strings.TrimSpace(groupID)
+			if strings.TrimSpace(title) != "" {
+				p.CustomTitle = strings.TrimSpace(title)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// GroupPaneID safely reads a PaneGroup's bound group ID under m.mu.
+func (m *WorkspaceManager) GroupPaneID(paneID int) string {
+	if m == nil || paneID <= 0 {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil && p.Kind == PaneGroup {
+			return strings.TrimSpace(p.GroupID)
+		}
+	}
+	return ""
+}
+
 // EnsureDefaultGroup ensures at least one group exists (creating #general) and returns it.
 func (m *WorkspaceManager) EnsureDefaultGroup() (group.Group, error) {
 	eng, _, err := m.groupEngine()

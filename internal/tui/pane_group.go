@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -107,8 +108,7 @@ func (a *App) openGroupPaneWithID(groupID string) {
 		}
 		if g.ID != "" {
 			v.groupID = g.ID
-			p.GroupID = g.ID
-			p.CustomTitle = "#" + g.Name
+			a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 		}
 	}
 	a.SyncFocusWithActivePane()
@@ -121,7 +121,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	}
 	gid := strings.TrimSpace(v.groupID)
 	if gid == "" {
-		gid = strings.TrimSpace(p.GroupID)
+		gid = a.mgr.GroupPaneID(p.ID)
 	}
 	var g group.Group
 	if gid != "" {
@@ -134,9 +134,8 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		}
 	}
 	v.groupID = g.ID
-	if p.GroupID != g.ID {
-		p.GroupID = g.ID
-		p.CustomTitle = "#" + g.Name
+	if a.mgr.GroupPaneID(p.ID) != g.ID {
+		a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 	}
 	members, _ := eng.Store().ListMembers(g.ID)
 	// Populate lightweight live member state without blocking on DB writes.
@@ -944,8 +943,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		v.groupID = g.ID
-		p.GroupID = g.ID
-		p.CustomTitle = "#" + g.Name
+		a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 		a.Toast("Created #" + g.Name)
 	case "/switch":
 		a.openGroupSwitcherModal(p.ID)
@@ -979,6 +977,11 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		if out == "" {
 			out = "group-export.md"
 		}
+		if !filepath.IsAbs(out) {
+			if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
+				out = filepath.Join(ws.Root, out)
+			}
+		}
 		if err := os.WriteFile(out, []byte(md), 0644); err != nil {
 			a.Toast(err.Error())
 			return
@@ -1011,11 +1014,7 @@ func (a *App) groupContinue(groupID string, hops int) {
 }
 
 func (a *App) groupStop(groupID, alias string) {
-	eng, err := a.mgr.GroupEngine()
-	if err != nil {
-		return
-	}
-	cancelled, err := eng.CancelDispatches(groupID, alias)
+	cancelled, err := a.mgr.StopGroupDispatches(groupID, alias)
 	if err != nil {
 		a.Toast(err.Error())
 		return

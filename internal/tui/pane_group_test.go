@@ -117,3 +117,44 @@ func TestGroupOpenKeybindingAndDraw(t *testing.T) {
 		t.Fatalf("expected focus to move to agentPane %d, got %+v", agentPane.ID, ws.ActivePane())
 	}
 }
+
+func TestGroupSimulationScreenRender(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 120, 34)
+	mgr := app.mgr
+	ws := mgr.ActiveWorkspace()
+	agentPane := ws.ActivePane()
+	app.openGroupPane()
+	ap := ws.ActivePane()
+	if ap == nil || ap.Kind != core.PaneGroup {
+		t.Fatalf("expected PaneGroup active, got %+v", ap)
+	}
+	gv := app.groupView(ap.ID)
+	if _, err := mgr.AddGroupMember(context.Background(), group.AddMemberRequest{
+		Group:  gv.groupID,
+		Pane:   agentPane.UID,
+		Alias:  "dodo",
+		Source: group.SourceAttached,
+	}); err != nil {
+		t.Fatalf("AddGroupMember: %v", err)
+	}
+	eng, _ := mgr.GroupEngine()
+	if _, err := eng.PostMessage(group.PostInput{
+		GroupRef:   gv.groupID,
+		SenderType: group.SenderHuman,
+		Body:       "Hello @dodo **please check** `main.go`",
+	}); err != nil {
+		t.Fatalf("PostMessage: %v", err)
+	}
+	// Trigger @ autocomplete popup during render.
+	gv.input = []rune("@")
+	gv.cursor = 1
+	app.updateGroupAutocomplete(ws, ap, gv)
+
+	app.Draw()
+	txt := screenText(scr)
+	for _, want := range []string{"#general", "@dodo", "+ Add", "Policy", "please check", "Complete (@)", "@all"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("expected %q in rendered PaneGroup screen:\n%s", want, txt)
+		}
+	}
+}

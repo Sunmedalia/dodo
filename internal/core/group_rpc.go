@@ -10,6 +10,36 @@ import (
 	"dodo/internal/group"
 )
 
+// StopGroupDispatches cancels active dispatches in groupRef (optionally filtered
+// by alias), stops dispatcher watchers, and cancels in-flight native agent turns.
+func (m *WorkspaceManager) StopGroupDispatches(groupRef, alias string) ([]group.Dispatch, error) {
+	eng, disp, err := m.groupEngine()
+	if err != nil {
+		return nil, err
+	}
+	cancelled, err := eng.CancelDispatches(groupRef, alias)
+	if err != nil {
+		return nil, err
+	}
+	var nativeToCancel []*AgentController
+	for _, d := range cancelled {
+		if disp != nil {
+			disp.cancelDispatch(d.ID)
+		}
+		if d.PaneUID != "" {
+			m.mu.RLock()
+			if _, p, rerr := m.resolveTargetLocked(d.PaneUID); rerr == nil && p != nil && p.Kind == PaneAgent && p.Agent != nil {
+				nativeToCancel = append(nativeToCancel, p.Agent)
+			}
+			m.mu.RUnlock()
+		}
+	}
+	for _, ag := range nativeToCancel {
+		ag.Cancel()
+	}
+	return cancelled, nil
+}
+
 func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (group.Response, error) {
 	eng, disp, err := m.groupEngine()
 	if err != nil {
@@ -334,25 +364,9 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		return group.Response{OK: true, Group: &res.Group, Message: &res.Message, Dispatches: res.Dispatches}, nil
 
 	case "group.stop":
-		cancelled, err := eng.CancelDispatches(req.Group, req.Alias)
+		cancelled, err := m.StopGroupDispatches(req.Group, req.Alias)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
-		}
-		var nativeToCancel []*AgentController
-		for _, d := range cancelled {
-			if disp != nil {
-				disp.cancelDispatch(d.ID)
-			}
-			if d.PaneUID != "" {
-				m.mu.RLock()
-				if _, p, rerr := m.resolveTargetLocked(d.PaneUID); rerr == nil && p != nil && p.Kind == PaneAgent && p.Agent != nil {
-					nativeToCancel = append(nativeToCancel, p.Agent)
-				}
-				m.mu.RUnlock()
-			}
-		}
-		for _, ag := range nativeToCancel {
-			ag.Cancel()
 		}
 		return group.Response{OK: true, Dispatches: cancelled, Cancelled: len(cancelled)}, nil
 
