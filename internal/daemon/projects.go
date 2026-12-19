@@ -168,7 +168,7 @@ func Projects(cfg string) ([]Project, error) {
 			continue
 		}
 		st, statErr := os.Stat(root)
-		missing := statErr != nil || !st.IsDir()
+		missing := errors.Is(statErr, os.ErrNotExist) || (statErr == nil && !st.IsDir())
 		byRoot[root] = len(projects)
 		projects = append(projects, Project{Root: root, Recent: true, RecentIndex: idx, Missing: missing})
 	}

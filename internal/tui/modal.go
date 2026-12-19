@@ -128,6 +128,17 @@ func (m *Modal) notifyHighlight() {
 	m.OnHighlight(it, m.Selected)
 }
 
+func (m *Modal) applyTextChange() {
+	m.Input = m.textInput.Value()
+	if m.OnInputChange != nil {
+		m.OnInputChange(m.Input)
+	}
+	if m.Filterable {
+		m.Selected = 0
+	}
+	m.refilter()
+}
+
 func (m *Modal) refilter() {
 	if !m.Filterable {
 		m.Visible = m.Items
@@ -869,14 +880,7 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 			m.textInput.SyncFrom(m.Input)
 			if handled, changed := m.textInput.HandleKey(e, name); handled {
 				if changed {
-					m.Input = m.textInput.Value()
-					if m.OnInputChange != nil {
-						m.OnInputChange(m.Input)
-					}
-					if m.Filterable {
-						m.Selected = 0
-					}
-					m.refilter()
+					m.applyTextChange()
 					m.notifyHighlight()
 				}
 			}

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -157,17 +156,21 @@ func (a *App) syncOpenProjectPickers(updateItems bool) {
 			}
 		}
 	}
+	refreshView := func() {
+		refreshModal(a.modal)
+		for _, m := range a.modalStack {
+			refreshModal(m)
+		}
+	}
 	if a.isIndependentMultiClient() && a.mirror != nil {
 		for _, c := range a.mirror.clients {
-			if c.view != nil && c.view.modal != nil && c.view.modal.projectMode != "" {
-				a.withClientView(c, func() {
-					refreshModal(a.modal)
-				})
+			if c.view != nil && (len(c.view.modalStack) > 0 || (c.view.modal != nil && c.view.modal.projectMode != "")) {
+				a.withClientView(c, refreshView)
 			}
 		}
 		return
 	}
-	refreshModal(a.modal)
+	refreshView()
 }
 
 func (a *App) refreshProjects(remember bool) {
@@ -253,26 +256,28 @@ func (a *App) switchProject(root string) {
 	if root == a.mgr.Root() {
 		return
 	}
-	for _, p := range a.projects.rows {
-		if p.Root == root {
-			if p.Missing {
-				a.confirmRemoveMissingProject(p)
-				return
-			}
-			if !p.Switchable() {
-				a.Toast("Project unavailable or requires a daemon upgrade")
-				return
-			}
-			break
-		}
+	// The directory may have been restored since the last registry refresh.
+	st, err := os.Stat(root)
+	if err != nil && !os.IsNotExist(err) {
+		a.Toast(err.Error())
+		return
 	}
-	if st, err := os.Stat(root); err != nil || !st.IsDir() {
-		for _, p := range a.projects.rows {
-			if p.Root == root && p.Recent {
-				a.confirmRemoveMissingProject(p)
-				return
-			}
+	missing := err != nil || !st.IsDir()
+	for _, p := range a.projects.rows {
+		if p.Root != root {
+			continue
 		}
+		if missing && p.Recent {
+			a.confirmRemoveMissingProject(p)
+			return
+		}
+		if !p.Switchable() {
+			a.Toast("Project unavailable or requires a daemon upgrade")
+			return
+		}
+		break
+	}
+	if missing {
 		a.Toast("Invalid directory: " + root)
 		return
 	}
@@ -318,7 +323,7 @@ func resolveProjectInputPath(raw, baseRoot string) (string, error) {
 	if s == "" {
 		return "", fmt.Errorf("empty directory path")
 	}
-	if s == "~" || strings.HasPrefix(s, "~/") {
+	if s == "~" || strings.HasPrefix(filepath.ToSlash(s), "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
@@ -351,7 +356,7 @@ func longestCommonPrefix(strs []string) string {
 	return string(prefix)
 }
 
-func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project) []ModalItem {
+func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project) ([]ModalItem, string) {
 	byRoot := make(map[string]daemon.Project, len(rows))
 	for _, p := range rows {
 		byRoot[p.Root] = p
@@ -364,7 +369,7 @@ func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project)
 		hasTrailingSep := strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, string(filepath.Separator))
 		resolved, err := resolveProjectInputPath(trimmed, baseRoot)
 		if err != nil {
-			return nil
+			return nil, ""
 		}
 		if hasTrailingSep {
 			scanDir = resolved
@@ -376,7 +381,7 @@ func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project)
 	}
 	entries, err := os.ReadDir(scanDir)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	prefixLower := strings.ToLower(prefix)
 	showHidden := strings.HasPrefix(prefix, ".")
@@ -416,7 +421,15 @@ func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project)
 		}
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	// os.ReadDir sorts by name. The first and last matches determine the
+	// common prefix even when only the first 50 rows are displayed.
+	var common string
+	if len(names) > 1 {
+		common = longestCommonPrefix([]string{
+			filepath.Join(scanDir, names[0]),
+			filepath.Join(scanDir, names[len(names)-1]),
+		})
+	}
 	if len(names) > 50 {
 		names = names[:50]
 	}
@@ -439,7 +452,7 @@ func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project)
 			Action:    func() { a.switchProject(target) },
 		})
 	}
-	return items
+	return items, common
 }
 
 func (a *App) openProject() {
@@ -449,11 +462,7 @@ func (a *App) openProject() {
 	}
 	root := a.mgr.Root()
 	userNavigated := false
-	refreshSuggestions := func(m *Modal, input string) {
-		m.Items = a.projectDirSuggestions(input, root, a.projects.rows)
-		m.Visible = m.Items
-		m.Selected = 0
-	}
+	var common string
 	openTarget := func(target string) {
 		a.modal = nil
 		a.modalStack = nil
@@ -464,15 +473,6 @@ func (a *App) openProject() {
 		Placeholder: "Directory path (Tab completes)…",
 		Hint:        "Tab complete · ↑/↓ pick · Enter open · Esc cancel",
 		mouseSelect: true,
-		Items:       a.projectDirSuggestions("", root, a.projects.rows),
-		OnInputChange: func(input string) {
-			userNavigated = false
-			if a.modal != nil {
-				a.modal.Items = a.projectDirSuggestions(input, root, a.projects.rows)
-				a.modal.Visible = a.modal.Items
-				a.modal.Selected = 0
-			}
-		},
 		OnHighlight: func(_ ModalItem, idx int) {
 			if idx > 0 {
 				userNavigated = true
@@ -491,6 +491,13 @@ func (a *App) openProject() {
 			a.switchProject(target)
 		},
 	}
+	m.OnInputChange = func(input string) {
+		userNavigated = false
+		m.Items, common = a.projectDirSuggestions(input, root, a.projects.rows)
+		m.Visible = m.Items
+		m.Selected = 0
+	}
+	m.OnInputChange("")
 	m.OnKey = func(_ *tcell.EventKey, name string) bool {
 		switch name {
 		case "up", "down", "pageup", "pagedown", "ctrl+p", "ctrl+n":
@@ -504,11 +511,6 @@ func (a *App) openProject() {
 			if len(m.Visible) == 1 {
 				nextInput = shortenHomePath(m.Visible[0].Value) + string(filepath.Separator)
 			} else {
-				vals := make([]string, len(m.Visible))
-				for i, it := range m.Visible {
-					vals[i] = it.Value
-				}
-				lcp := longestCommonPrefix(vals)
 				sep := string(filepath.Separator)
 				trimmed := stripOuterQuotes(strings.TrimSpace(m.Input))
 				var compareBase string
@@ -524,8 +526,8 @@ func (a *App) openProject() {
 						compareBase += sep
 					}
 				}
-				if lcp != "" && len(lcp) > len(compareBase) && strings.HasPrefix(lcp, compareBase) {
-					nextInput = shortenHomePath(lcp)
+				if len(common) > len(compareBase) && strings.HasPrefix(common, compareBase) {
+					nextInput = shortenHomePath(common)
 				} else {
 					idx := m.Selected
 					if idx < 0 || idx >= len(m.Visible) {
@@ -536,8 +538,7 @@ func (a *App) openProject() {
 			}
 			m.Input = nextInput
 			m.textInput.SetValue(nextInput)
-			userNavigated = false
-			refreshSuggestions(m, m.Input)
+			m.OnInputChange(m.Input)
 			return true
 		case "enter":
 			if userNavigated && m.Selected >= 0 && m.Selected < len(m.Visible) {
@@ -934,10 +935,6 @@ func (a *App) buildProjectPickerItems(mode string) []ModalItem {
 				case forgetProjects:
 					a.projectAction(proj, true)
 				default:
-					if proj.Missing {
-						a.confirmRemoveMissingProject(proj)
-						return
-					}
 					a.switchProject(proj.Root)
 				}
 			},

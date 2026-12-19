@@ -331,11 +331,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		if m.Filterable || m.OnSubmit != nil {
 			m.textInput.SyncFrom(m.Input)
 			if m.textInput.Insert(text) {
-				m.Input = m.textInput.Value()
-				if m.Filterable {
-					m.Selected = 0
-				}
-				m.refilter()
+				m.applyTextChange()
 			}
 		}
 		if overflowed {

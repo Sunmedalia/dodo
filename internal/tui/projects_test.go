@@ -232,7 +232,16 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 		{Root: gamma, Socket: "s2", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 	}
 	a.projects.names[alpha] = "alpha"
+	a.withClientView(first, func() {
+		a.handleModalKey(nil, "ctrl+x")
+	})
 	a.syncOpenProjectPickers(true)
+	a.withClientView(first, func() {
+		a.closeModalOrBack()
+	})
+	if len(first.view.modal.Visible) != 4 {
+		t.Errorf("picker behind stop confirmation missed refresh")
+	}
 	if first.view.modal.Visible[first.view.modal.Selected].Value != gamma {
 		t.Fatalf("picker selection drifted on refresh: got %+v", first.view.modal.Visible[first.view.modal.Selected])
 	}
@@ -443,7 +452,8 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 	mruIdle := live("/mru-idle", 1, daemon.WelcomeResponse{})
 	oldIdle := live("/old-idle", 3, daemon.WelcomeResponse{})
 	stopped := daemon.Project{Root: "/stopped", Recent: true, RecentIndex: 0}
-	missing := daemon.Project{Root: "/missing", Recent: true, RecentIndex: 2, Missing: true}
+	missingRoot := daemon.CanonicalPath(filepath.Join(root, "missing"))
+	missing := daemon.Project{Root: missingRoot, Recent: true, RecentIndex: 2, Missing: true}
 	a.projects.rows = []daemon.Project{missing, oldIdle, stopped, mruIdle, errProj, cur}
 	a.projects.names = map[string]string{
 		root:        "cur",
@@ -451,11 +461,11 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 		"/mru-idle": "mru-idle",
 		"/old-idle": "old-idle",
 		"/stopped":  "stopped",
-		"/missing":  "missing",
+		missingRoot: "missing",
 	}
 
 	items := a.buildProjectPickerItems(switchProjects)
-	wantOrder := []string{root, "/err", "/mru-idle", "/old-idle", "/stopped", "/missing", ""}
+	wantOrder := []string{root, "/err", "/mru-idle", "/old-idle", "/stopped", missingRoot, ""}
 	if len(items) != len(wantOrder) {
 		t.Fatalf("got %d items, want %d: %+v", len(items), len(wantOrder), items)
 	}
@@ -576,7 +586,7 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 	// Activating a Missing project opens Directory Not Found confirm modal.
 	a.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 	for i, it := range a.modal.Visible {
-		if it.Value == "/missing" {
+		if it.Value == missingRoot {
 			a.activateModalItem(i)
 			break
 		}
@@ -720,5 +730,63 @@ func TestMenuDropdownNoTruncationForProjectAndShortcut(t *testing.T) {
 		if strings.Contains(bottomBorder, "…") || strings.Contains(bottomBorder, "...") {
 			t.Fatalf("ascii=%t: Menu dropdown bottom border truncated with ellipsis: %q", ascii, bottomBorder)
 		}
+	}
+}
+
+func TestOpenProjectPasteAndRestoredDirectory(t *testing.T) {
+	a, _, _, root := newTestApp(t, 120, 35)
+	a.daemon = &daemon.Server{}
+	a.mirror = newMirrorScreen()
+	client := &attachedClient{id: 1, projectSwitch: true}
+	a.mirror.clients = []*attachedClient{client}
+	a.activeClientID = client.id
+	dir := filepath.Join(root, "恢复 project")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := daemon.CanonicalPath(dir)
+	a.projects.rows = []daemon.Project{{Root: target, Recent: true, Missing: true}}
+	a.openProject()
+	sendPasteSequence(a, `"恢复 pro"`)
+	if got := a.modal.Visible; len(got) != 1 || got[0].Label != "恢复 project/" {
+		t.Fatalf("stale suggestions after paste: %+v", got)
+	}
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if client.switchRoot != target || !a.detachReq {
+		t.Fatalf("restored project did not open: %q", client.switchRoot)
+	}
+}
+
+func TestOpenProjectCompletionUsesAllMatches(t *testing.T) {
+	a, _, _, root := newTestApp(t, 120, 35)
+	a.daemon = &daemon.Server{}
+	a.mirror = newMirrorScreen()
+	a.mirror.clients = []*attachedClient{{id: 1, projectSwitch: true}}
+	a.activeClientID = 1
+	for range 50 {
+		if _, err := os.MkdirTemp(root, "project-alpha"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "project-beta"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a.openProject()
+	sendPasteSequence(a, "proj")
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	if got, want := a.modal.Input, shortenHomePath(filepath.Join(root, "project-")); got != want {
+		t.Fatalf("Tab ignored matches beyond the display limit: got %q, want %q", got, want)
+	}
+}
+
+func TestProjectHomePathRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	want := filepath.Join(home, "project")
+	got, err := resolveProjectInputPath(shortenHomePath(want), filepath.Join(home, "other"))
+	if err != nil || got != want {
+		t.Fatalf("resolved home path = %q, %v, want %q", got, err, want)
 	}
 }
