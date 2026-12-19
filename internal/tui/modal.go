@@ -519,6 +519,11 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 	anchor := *m.Anchor
 
 	const maxDropdownRows = 12
+	spaceBelow := max(0, screenH-1-(anchor.Y+anchor.H))
+	spaceAbove := max(0, anchor.Y-1)
+	maxSideH := min(screenH-2, max(spaceBelow, spaceAbove))
+	maxRowsNoFilter := min(maxDropdownRows, max(1, maxSideH-2))
+
 	maxRowW := displayWidth(m.Title) + 6
 	maxLabelW := 0
 	maxBadgeW := 0
@@ -546,7 +551,7 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 	if maxBadgeW > 0 {
 		tableW = max(tableW, 2*maxBadgeW)
 	}
-	if len(m.Items) > maxDropdownRows {
+	if len(m.Items) > maxRowsNoFilter {
 		tableW++
 	}
 	if tableW > maxRowW {
@@ -558,11 +563,6 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 		}
 	}
 	w := max(16, min(64, screenW-2, maxRowW+4))
-
-	spaceBelow := max(0, screenH-1-(anchor.Y+anchor.H))
-	spaceAbove := max(0, anchor.Y-1)
-	maxSideH := min(screenH-2, max(spaceBelow, spaceAbove))
-	maxRowsNoFilter := min(maxDropdownRows, max(1, maxSideH-2))
 
 	filterRows := 0
 	if m.Filterable && (m.Input != "" || len(m.Items) > maxRowsNoFilter) {

@@ -84,6 +84,7 @@ func probeProjectMetas(dir, cfg string, metas []Metadata) []Project {
 				ID:          meta.ID,
 				Status:      status,
 				Unavailable: err != nil || status.ID != meta.ID || CanonicalPath(status.Root) != root,
+				RecentIndex: -1,
 			},
 		}
 	}

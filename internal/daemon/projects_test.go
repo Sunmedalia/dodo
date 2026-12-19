@@ -181,8 +181,8 @@ func TestProjectForRootMatchesOnlyTarget(t *testing.T) {
 	s.Start(0)
 	defer s.Close()
 	p, found, err := ProjectForRoot(cfg, target)
-	if err != nil || !found || !p.Running() || !p.Switchable() || p.Socket != sock {
-		t.Fatalf("expected live target project: %+v found=%t err=%v", p, found, err)
+	if err != nil || !found || !p.Running() || !p.Switchable() || p.Socket != sock || p.RecentIndex != -1 {
+		t.Fatalf("expected live target project with RecentIndex -1: %+v found=%t err=%v", p, found, err)
 	}
 }
 

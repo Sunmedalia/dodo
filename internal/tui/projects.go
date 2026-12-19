@@ -380,11 +380,13 @@ func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project)
 	}
 	prefixLower := strings.ToLower(prefix)
 	showHidden := strings.HasPrefix(prefix, ".")
+	cleanBase := filepath.Clean(baseRoot)
+	var canonBase string
+	if trimmed == "" {
+		canonBase = daemon.CanonicalPath(baseRoot)
+	}
 	var names []string
 	for _, ent := range entries {
-		if !ent.IsDir() {
-			continue
-		}
 		name := ent.Name()
 		if !showHidden && strings.HasPrefix(name, ".") {
 			continue
@@ -392,9 +394,25 @@ func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project)
 		if prefix != "" && !strings.HasPrefix(strings.ToLower(name), prefixLower) {
 			continue
 		}
+		isSymlink := ent.Type()&os.ModeSymlink != 0
 		full := filepath.Join(scanDir, name)
-		if trimmed == "" && daemon.CanonicalPath(full) == daemon.CanonicalPath(baseRoot) {
-			continue
+		if !ent.IsDir() {
+			if !isSymlink {
+				continue
+			}
+			st, statErr := os.Stat(full)
+			if statErr != nil || !st.IsDir() {
+				continue
+			}
+		}
+		if trimmed == "" {
+			cleanFull := filepath.Clean(full)
+			if cleanFull == cleanBase {
+				continue
+			}
+			if (isSymlink || canonBase != cleanBase) && daemon.CanonicalPath(full) == canonBase {
+				continue
+			}
 		}
 		names = append(names, name)
 	}
@@ -455,6 +473,11 @@ func (a *App) openProject() {
 				a.modal.Selected = 0
 			}
 		},
+		OnHighlight: func(_ ModalItem, idx int) {
+			if idx > 0 {
+				userNavigated = true
+			}
+		},
 		OnSubmit: func(s string) {
 			s = strings.TrimSpace(s)
 			if s == "" {
@@ -486,17 +509,29 @@ func (a *App) openProject() {
 					vals[i] = it.Value
 				}
 				lcp := longestCommonPrefix(vals)
-				curResolved, _ := resolveProjectInputPath(m.Input, root)
+				sep := string(filepath.Separator)
 				trimmed := stripOuterQuotes(strings.TrimSpace(m.Input))
-				hasTrailingSep := strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, string(filepath.Separator))
-				if lcp != "" && (hasTrailingSep || len(lcp) > len(curResolved)) && lcp != curResolved {
+				var compareBase string
+				if trimmed == "" {
+					compareBase = filepath.Dir(root)
+					if compareBase != "" && !strings.HasSuffix(compareBase, sep) {
+						compareBase += sep
+					}
+				} else {
+					compareBase, _ = resolveProjectInputPath(m.Input, root)
+					hasTrailingSep := strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, sep)
+					if hasTrailingSep && compareBase != "" && !strings.HasSuffix(compareBase, sep) {
+						compareBase += sep
+					}
+				}
+				if lcp != "" && len(lcp) > len(compareBase) && strings.HasPrefix(lcp, compareBase) {
 					nextInput = shortenHomePath(lcp)
 				} else {
 					idx := m.Selected
 					if idx < 0 || idx >= len(m.Visible) {
 						idx = 0
 					}
-					nextInput = shortenHomePath(m.Visible[idx].Value) + string(filepath.Separator)
+					nextInput = shortenHomePath(m.Visible[idx].Value) + sep
 				}
 			}
 			m.Input = nextInput
@@ -561,6 +596,7 @@ func (a *App) projectAction(p daemon.Project, remove bool) {
 	isCurrent := p.Root == a.mgr.Root()
 	a.spawnBG(func(ctx context.Context) {
 		var err error
+		stopped := false
 		if remove {
 			err = daemon.UpdateRecentProject(cfg, p.Root, true)
 		} else {
@@ -571,6 +607,7 @@ func (a *App) projectAction(p daemon.Project, remove bool) {
 						return
 					}
 					if _, pingErr := daemon.Ping(p.Socket, 100*time.Millisecond); pingErr != nil {
+						stopped = true
 						break
 					}
 					select {
@@ -589,10 +626,10 @@ func (a *App) projectAction(p daemon.Project, remove bool) {
 				a.toastForClient(clientID, err.Error())
 			} else if remove {
 				a.toastForClient(clientID, "Removed "+name+" from recent")
-			} else if isCurrent {
-				a.toastForClient(clientID, "Stopping "+name)
-			} else {
+			} else if stopped {
 				a.toastForClient(clientID, "Stopped "+name)
+			} else {
+				a.toastForClient(clientID, "Stopping "+name)
 			}
 			a.refreshProjects(false)
 		})

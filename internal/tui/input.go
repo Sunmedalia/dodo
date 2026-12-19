@@ -1323,7 +1323,14 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			if idx >= 0 && idx < len(m.Visible) && m.Visible[idx].OnRightClick != nil {
 				m.Selected = idx
 				m.notifyHighlight()
-				m.Visible[idx].OnRightClick(core.Rect{X: x, Y: y, W: 1, H: 1})
+				prev := m
+				fn := m.Visible[idx].OnRightClick
+				a.inModalAction = true
+				fn(core.Rect{X: x, Y: y, W: 1, H: 1})
+				a.inModalAction = false
+				if a.modal != nil && a.modal != prev && !a.modal.NoBack && !prev.Confirm && a.modal.Title != prev.Title {
+					a.modalStack = append(a.modalStack, prev)
+				}
 				return true
 			}
 		}

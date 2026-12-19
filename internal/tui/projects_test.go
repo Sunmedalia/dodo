@@ -492,13 +492,85 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 		t.Fatalf("expected Esc from Stop confirm to return to project dropdown, got %+v", a.modal)
 	}
 
-	// Right-click on a dropdown row opens Project Actions submenu.
+	// Right-click on a dropdown row opens Project Actions submenu, and Esc returns to the project dropdown.
 	a.Draw()
 	errIdx := 1
 	a.HandleEvent(tcell.NewEventMouse(a.modal.itemRect.X+1, a.modal.itemRect.Y+errIdx-a.modal.firstItem, tcell.ButtonSecondary, tcell.ModNone))
 	a.HandleEvent(tcell.NewEventMouse(a.modal.itemRect.X+1, a.modal.itemRect.Y+errIdx-a.modal.firstItem, tcell.ButtonNone, tcell.ModNone))
 	if a.modal == nil || !a.modal.Dropdown || a.modal.Title != "err" {
 		t.Fatalf("expected Project Actions context menu on right-click, got %+v", a.modal)
+	}
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+	if a.modal == nil || !a.modal.Dropdown || a.modal.projectMode != switchProjects {
+		t.Fatalf("expected Esc from row context menu to return to project dropdown, got %+v", a.modal)
+	}
+
+	// Single current project selects "+ Open Project…" initially.
+	onlyCurrent := []ModalItem{{Label: "cur", Value: root, Active: true}, {Label: "+ Open Project…", Value: ""}}
+	if idx := a.initialProjectSelection(switchProjects, onlyCurrent); idx != 1 {
+		t.Fatalf("expected initialProjectSelection on + Open Project… (idx 1), got %d", idx)
+	}
+
+	// Ctrl+X on a stopped recent project removes it from recent history.
+	if daemon.Supported() {
+		tmpCfgDir := t.TempDir()
+		cfgPath := filepath.Join(tmpCfgDir, "config.json")
+		stoppedDir := filepath.Join(tmpCfgDir, "stopped")
+		if err := os.Mkdir(stoppedDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		stoppedDir = daemon.CanonicalPath(stoppedDir)
+		if err := daemon.UpdateRecentProject(cfgPath, stoppedDir, false); err != nil {
+			t.Fatal(err)
+		}
+		dir, err := daemon.RuntimeDir(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sockPath := daemon.DaemonEndpoint(dir, cfgPath, "tstctrlx")
+		metaPath := filepath.Join(dir, "tstctrlx.json")
+		t.Cleanup(func() { os.Remove(metaPath) })
+		srv, err := daemon.NewServer("tstctrlx", sockPath, metaPath, cfgPath, "test", root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { srv.Close() })
+		prevDaemon := a.daemon
+		a.daemon = srv
+		a.projects.rows = append(a.projects.rows, daemon.Project{Root: stoppedDir, Recent: true, RecentIndex: 0})
+		a.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
+		for i, it := range a.modal.Visible {
+			if it.Value == stoppedDir {
+				a.modal.Selected = i
+				break
+			}
+		}
+		a.HandleEvent(tcell.NewEventKey(tcell.KeyCtrlX, "", tcell.ModNone))
+		deadline := time.Now().Add(2 * time.Second)
+		removed := false
+		var lastRows []daemon.Project
+		for time.Now().Before(deadline) {
+			rows, listErr := daemon.Projects(cfgPath)
+			lastRows = rows
+			if listErr == nil {
+				found := false
+				for _, p := range rows {
+					if p.Root == stoppedDir {
+						found = true
+						break
+					}
+				}
+				if !found {
+					removed = true
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		a.daemon = prevDaemon
+		if !removed {
+			t.Fatalf("expected Ctrl+X on stopped recent project to remove %q from recent history, got %+v", stoppedDir, lastRows)
+		}
 	}
 
 	// Activating a Missing project opens Directory Not Found confirm modal.
@@ -532,27 +604,71 @@ func TestOpenProjectSmartBrowserAndTabCompletion(t *testing.T) {
 		}
 	}
 
+	// Symlink to a directory should be included in suggestions.
+	symTarget := filepath.Join(t.TempDir(), "real-target")
+	if err := os.MkdirAll(symTarget, 0700); err != nil {
+		t.Fatal(err)
+	}
+	symLink := filepath.Join(parent, "proj-link")
+	if err := os.Symlink(symTarget, symLink); err != nil {
+		t.Skip(err)
+	}
+
+	// Separate directory with unrelated sibling names to test trailing-slash Tab completion.
+	mixed := filepath.Join(parent, "mixed")
+	for _, sub := range []string{"alpha", "beta"} {
+		if err := os.MkdirAll(filepath.Join(mixed, sub), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	a.openProject()
 	if a.modal == nil || a.modal.Title != "Open Project" {
 		t.Fatalf("expected Open Project modal, got %+v", a.modal)
 	}
-	// Empty input lists sibling directories, excluding hidden dirs and current root.
+	// Empty input lists sibling directories and symlinks to dirs, excluding hidden dirs and current root.
 	var labels []string
 	for _, it := range a.modal.Visible {
 		labels = append(labels, it.Label)
 	}
-	if !strings.Contains(strings.Join(labels, ","), "proj-alpha/") || !strings.Contains(strings.Join(labels, ","), "proj-beta/") {
-		t.Fatalf("expected sibling directories, got %v", labels)
+	joined := strings.Join(labels, ",")
+	if !strings.Contains(joined, "proj-alpha/") || !strings.Contains(joined, "proj-beta/") || !strings.Contains(joined, "proj-link/") {
+		t.Fatalf("expected sibling dirs and symlink dir, got %v", labels)
 	}
-	if strings.Contains(strings.Join(labels, ","), ".hidden-dir/") {
+	if strings.Contains(joined, ".hidden-dir/") {
 		t.Fatalf("hidden directory should not be listed on empty input: %v", labels)
 	}
 
-	// Typing a quoted prefix strips quotes and filters suggestions.
+	// Tab on trailing slash with unrelated sibling names advances to the highlighted subdir (alpha/).
+	mixedWithSep := mixed + string(filepath.Separator)
+	a.modal.Input = mixedWithSep
+	a.modal.textInput.SetValue(mixedWithSep)
+	a.modal.OnInputChange(mixedWithSep)
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	wantAlpha := filepath.Join(mixed, "alpha") + string(filepath.Separator)
+	if a.modal.Input != wantAlpha {
+		t.Fatalf("Tab on trailing slash with unrelated siblings stuck: got %q, want %q", a.modal.Input, wantAlpha)
+	}
+
+	// Mouse wheel scrolling selects a subdir and Enter opens it instead of the typed parent dir.
+	a.modal.Input = mixedWithSep
+	a.modal.textInput.SetValue(mixedWithSep)
+	a.modal.OnInputChange(mixedWithSep)
+	a.Draw()
+	a.HandleEvent(tcell.NewEventMouse(a.modal.itemRect.X+1, a.modal.itemRect.Y, tcell.WheelDown, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if a.mirror.clients[0].switchRoot != daemon.CanonicalPath(filepath.Join(mixed, "beta")) {
+		t.Fatalf("expected wheel-selected beta/ to open on Enter, got %q", a.mirror.clients[0].switchRoot)
+	}
+	a.mirror.clients[0].switchRoot = ""
+	a.detachReq = false
+
+	// Re-open for quoted prefix, Tab completion, and invalid path checks.
+	a.openProject()
 	a.modal.Input = `"` + filepath.Join(parent, "proj-") + `"`
 	a.modal.OnInputChange(a.modal.Input)
-	if len(a.modal.Visible) != 2 {
-		t.Fatalf("expected 2 filtered siblings for quoted prefix, got %+v", a.modal.Visible)
+	if len(a.modal.Visible) != 3 {
+		t.Fatalf("expected 3 filtered siblings (alpha, beta, link) for quoted prefix, got %+v", a.modal.Visible)
 	}
 
 	// Tab completes unique directory with trailing separator and reveals subdirectories.
