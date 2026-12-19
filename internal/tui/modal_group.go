@@ -458,19 +458,25 @@ func (a *App) confirmGroupRetry(eng *group.Engine, id, ref, alias string) {
 				a.Toast("Start a new request to retry a peer handoff")
 				return
 			}
-			a.openConfirmDetailsModal("Retry only @"+d.MemberAlias+"?", []string{
-				fmt.Sprintf("Round #%d · request #%d · %s", r.Root, m.GroupSeq, d.Status),
-				"Check for work already performed. This uses one more dispatch.",
-				"Original request:", m.Body,
-			}, "Retry", func() {
-				if _, err := eng.Retry(d.ID); err != nil {
-					a.Toast(err.Error())
-					return
-				}
-				a.Toast("Retried @" + d.MemberAlias)
-			})
+			a.confirmGroupDispatchRetry(eng, m, d)
 			return
 		}
 	}
 	a.Toast("No failed or timed-out request to retry for this member")
+}
+
+// Bind the confirmation to the exact request displayed. Engine.Retry checks
+// that the dispatch is still the latest attempt for the same member and pane.
+func (a *App) confirmGroupDispatchRetry(eng *group.Engine, m group.Message, d group.Dispatch) {
+	a.openConfirmDetailsModal("Retry only @"+d.MemberAlias+"?", []string{
+		fmt.Sprintf("Round #%d%srequest #%d%s%s", m.RoundSeq, a.dotSep(), m.GroupSeq, a.dotSep(), d.Status),
+		"Check for work already performed. This uses one more dispatch.",
+		"Original request:", m.Body,
+	}, "Retry", func() {
+		if _, err := eng.Retry(d.ID); err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		a.Toast("Retried @" + d.MemberAlias)
+	})
 }

@@ -1,0 +1,164 @@
+package tui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"dodo/internal/core"
+	"dodo/internal/group"
+)
+
+type groupLayout struct {
+	scope, topic, members core.Rect
+	log, activity, pause  core.Rect
+	input, footer         core.Rect
+	lines                 []string
+	cursorRow, cursorCol  int
+}
+
+// Measure the composer at chat width, reserving a row each for the log,
+// scope, draft preview and (when paused) the Loop Guard controls.
+func layoutGroup(inner core.Rect, v *groupPaneView, g group.Group, busy bool) groupLayout {
+	var l groupLayout
+	chat := inner
+	const railWidth = 26
+	if inner.W >= 108 {
+		chat.W -= railWidth
+		l.members = core.Rect{X: chat.X + chat.W, Y: chat.Y, W: railWidth, H: chat.H}
+	}
+	row := func(y int) core.Rect { return core.Rect{X: chat.X, Y: y, W: chat.W, H: 1} }
+	l.scope = row(chat.Y)
+	top, bottom := chat.Y+1, chat.Y+chat.H-1
+	l.footer = row(bottom)
+	// Place status controls above the input so that the preview stays
+	// adjacent to the draft and autocomplete cannot cover the controls.
+	reserved := 0
+	if g.LoopGuard.Paused {
+		reserved++
+	}
+	if l.members.W == 0 && bottom-top-reserved >= 3 {
+		l.members = row(top)
+		top++
+	}
+	showActivity := l.members.H == 1 && busy && bottom-top-reserved >= 3
+	if showActivity {
+		reserved++
+	}
+	l.lines, l.cursorRow, l.cursorCol = wrapComposerLines(v.input, v.cursor, chat.W-4)
+	h := min(4, max(1, len(l.lines)), bottom-top-reserved-1)
+	l.input = core.Rect{X: chat.X, Y: bottom - h, W: chat.W, H: h}
+	bottom = l.input.Y
+	if g.LoopGuard.Paused {
+		bottom--
+		l.pause = row(bottom)
+	}
+	if showActivity {
+		bottom--
+		l.activity = row(bottom)
+	}
+	if g.Topic != "" && !(g.Name == group.DefaultGroupName && g.Topic == "Default agent group channel") && bottom-top >= 5 {
+		l.topic = row(top)
+		top++
+	}
+	l.log = core.Rect{X: chat.X, Y: top, W: chat.W, H: bottom - top}
+	return l
+}
+
+func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group) {
+	a.fill(r, a.styles.Surface)
+	base := a.styles.Surface
+	muted := base.Foreground(a.palette.Muted)
+	label := "All messages"
+	round := v.round
+	if round != nil {
+		if v.roundRef != "" {
+			label = fmt.Sprintf("Round #%d", round.Root)
+		} else if r.W >= 46 {
+			label += fmt.Sprintf("  %s  Latest #%d", a.caretRight(), round.Root)
+		} else {
+			label = fmt.Sprintf("All  %s  #%d", a.caretRight(), round.Root)
+		}
+		if len(round.Messages) > 0 {
+			ref := round.Messages[0].Code
+			a.registerClick(r, func() {
+				if v.roundRef == "" {
+					v.roundRef = ref
+				} else {
+					v.roundRef = ""
+				}
+				v.scrollLines = 0
+			})
+		}
+	}
+	x, end := r.X+1, r.X+r.W-1
+	if r.W < 64 && r.W >= 24 {
+		name := a.fit("#"+g.Name, min(16, r.W/3))
+		x += a.put(x, r.Y, end-x, name+"  ", base.Foreground(a.palette.FG).Bold(true))
+	}
+	x += a.put(x, r.Y, end-x, a.fit(label, end-x), base.Foreground(a.palette.Accent).Bold(true))
+	if round != nil {
+		total := len(round.Dispatches)
+		if total > 0 {
+			count := fmt.Sprintf("%d/%d", round.Replied, total)
+			if r.W >= 58 {
+				count += " replied"
+			}
+			x += a.put(x, r.Y, end-x, "  "+count, base.Foreground(a.palette.FG))
+		}
+		if round.Failed > 0 {
+			failed := fmt.Sprintf("  !%d", round.Failed)
+			if r.W >= 70 {
+				failed = fmt.Sprintf("  %d unsuccessful", round.Failed)
+			}
+			x += a.put(x, r.Y, end-x, failed, base.Foreground(a.palette.Danger).Bold(true))
+		}
+		budget := fmt.Sprintf("  Budget %d/%d", total, round.Budget)
+		if total > 0 && end-x >= len(budget) {
+			x += a.put(x, r.Y, end-x, budget, muted)
+		}
+	}
+	if mode := g.Policy.DispatchMode; end-x >= len(mode)+2 {
+		a.put(end-len(mode), r.Y, len(mode), mode, muted)
+	}
+}
+
+func (a *App) drawGroupPause(r core.Rect, g group.Group, v *groupPaneView) {
+	a.fill(r, a.styles.WarningPill)
+	var rounds []string
+	seen := make(map[int64]bool)
+	for _, pending := range g.LoopGuard.Pending {
+		if !seen[pending.RoundSeq] {
+			seen[pending.RoundSeq] = true
+			rounds = append(rounds, strconv.FormatInt(pending.RoundSeq, 10))
+		}
+	}
+	w := r.W - 2
+	if len(rounds) > 1 {
+		a.put(r.X+1, r.Y, w, a.fit("Paused"+a.dotSep()+"Select round "+strings.Join(rounds, ", "), w), a.styles.WarningPill)
+		a.registerClick(r, func() {
+			items := make([]ModalItem, 0, len(rounds))
+			for _, ref := range rounds {
+				items = append(items, ModalItem{Label: "Round #" + ref, Detail: "Focus to review and resume", Action: func() {
+					v.roundRef = ref
+					v.scrollLines = 0
+				}})
+			}
+			a.openModal(&Modal{Title: "Paused rounds", Items: items, Hint: "Enter focus   Esc cancel"})
+		})
+		return
+	}
+	btn := fmt.Sprintf("Continue +%d", group.DefaultMaxHops)
+	if w < len(btn)+8 {
+		btn = "Resume"
+	}
+	bx := r.X + r.W - 1 - len(btn)
+	label := "Paused"
+	if g.LoopGuard.PauseReason != "" {
+		label += a.dotSep() + g.LoopGuard.PauseReason
+	}
+	a.put(r.X+1, r.Y, w-len(btn)-1, a.fit(label, w-len(btn)-1), a.styles.WarningPill)
+	a.put(bx, r.Y, len(btn), btn, a.styles.Selection.Bold(true))
+	ref := v.roundRef
+	a.registerClick(core.Rect{X: bx, Y: r.Y, W: len(btn), H: 1}, func() { a.groupContinue(g.ID, ref, group.DefaultMaxHops) })
+}
