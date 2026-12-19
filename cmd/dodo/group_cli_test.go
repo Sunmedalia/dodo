@@ -1,0 +1,156 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"dodo/internal/config"
+	"dodo/internal/core"
+	"dodo/internal/daemon"
+	"dodo/internal/group"
+)
+
+func TestGroupCLIRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	sockPath := filepath.Join(t.TempDir(), "dodo.sock")
+	metaPath := filepath.Join(root, "daemon.json")
+
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:        root,
+		Config:      config.Default(),
+		InboxPath:   filepath.Join(root, "inbox.jsonl"),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	srv, err := daemon.NewServer("test-group-daemon", sockPath, metaPath, filepath.Join(root, "config.json"), "0.2.0-test", root)
+	if err != nil {
+		t.Fatalf("daemon.NewServer: %v", err)
+	}
+	defer srv.Close()
+	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.Start(0)
+
+	run := func(stdin string, args ...string) (int, string) {
+		t.Helper()
+		var out bytes.Buffer
+		env := muxCLIEnv{Stdout: &out, Stderr: &out}
+		if stdin != "" {
+			env.Stdin = strings.NewReader(stdin)
+		}
+		code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sockPath, JSON: true}, args, env)
+		if err != nil {
+			t.Fatalf("group %v error: %v (out=%s)", args, err, out.String())
+		}
+		return code, out.String()
+	}
+
+	// 1. Create group
+	code, raw := run("", "create", "auth-review", "--topic", "Review JWT", "--max-hops", "4", "--mode", "sequential")
+	if code != 0 {
+		t.Fatalf("create code=%d", code)
+	}
+	var createResp group.Response
+	if err := json.Unmarshal([]byte(raw), &createResp); err != nil {
+		t.Fatalf("unmarshal create: %v\n%s", err, raw)
+	}
+	if createResp.Group == nil || createResp.Group.Name != "auth-review" || createResp.Group.Policy.MaxAgentHops != 4 {
+		t.Fatalf("unexpected created group: %+v", createResp.Group)
+	}
+	gid := createResp.Group.ID
+
+	// 2. Discover candidates and attach running native pane
+	_, raw = run("", "candidates", "--group", gid)
+	var candResp group.Response
+	if err := json.Unmarshal([]byte(raw), &candResp); err != nil {
+		t.Fatalf("unmarshal candidates: %v\n%s", err, raw)
+	}
+	paneUID := ""
+	for _, c := range candResp.Candidates {
+		if c.Kind == "running_pane" && c.PaneUID != "" {
+			paneUID = c.PaneUID
+			break
+		}
+	}
+	if paneUID == "" {
+		t.Fatalf("expected at least one running_pane candidate, got %+v", candResp.Candidates)
+	}
+
+	_, raw = run("", "add", gid, "--pane", paneUID, "--as", "dodo", "--role", "Reviewer")
+	var addResp group.Response
+	if err := json.Unmarshal([]byte(raw), &addResp); err != nil {
+		t.Fatalf("unmarshal add: %v\n%s", err, raw)
+	}
+	if addResp.Member == nil || addResp.Member.Alias != "dodo" {
+		t.Fatalf("unexpected member: %+v", addResp.Member)
+	}
+
+	// 3. Send human message via --stdin mentioning @dodo
+	_, raw = run("@dodo check `token.go` $JWT", "send", gid, "--stdin")
+	var sendResp group.Response
+	if err := json.Unmarshal([]byte(raw), &sendResp); err != nil {
+		t.Fatalf("unmarshal send: %v\n%s", err, raw)
+	}
+	if sendResp.Message == nil || len(sendResp.Dispatches) != 1 {
+		t.Fatalf("expected 1 dispatch, got %+v", sendResp)
+	}
+	dispID := sendResp.Dispatches[0].ID
+
+	// 4. Reply using DODO_GROUP_ID / DODO_PANE_UID env vars
+	t.Setenv("DODO_GROUP_ID", gid)
+	t.Setenv("DODO_PANE_UID", paneUID)
+	_, raw = run("Looks good overall!", "reply", "--dispatch", dispID, "--stdin")
+	var replyResp group.Response
+	if err := json.Unmarshal([]byte(raw), &replyResp); err != nil {
+		t.Fatalf("unmarshal reply: %v\n%s", err, raw)
+	}
+	if !replyResp.Settled || replyResp.Message == nil || replyResp.Message.SenderAlias != "dodo" {
+		t.Fatalf("unexpected reply response: %+v", replyResp)
+	}
+
+	// 5. History, policy update, export, delete
+	_, raw = run("", "history", gid)
+	var histResp group.Response
+	if err := json.Unmarshal([]byte(raw), &histResp); err != nil {
+		t.Fatalf("unmarshal history: %v\n%s", err, raw)
+	}
+	if len(histResp.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(histResp.Messages))
+	}
+
+	_, raw = run("", "policy", gid, "--agent-mentions", "off", "--max-hops", "2")
+	var polResp group.Response
+	if err := json.Unmarshal([]byte(raw), &polResp); err != nil {
+		t.Fatalf("unmarshal policy: %v\n%s", err, raw)
+	}
+	if polResp.Group.Policy.AllowAgentMentions || polResp.Group.Policy.MaxAgentHops != 2 {
+		t.Fatalf("unexpected policy: %+v", polResp.Group.Policy)
+	}
+
+	_, raw = run("", "export", gid)
+	var expResp group.Response
+	if err := json.Unmarshal([]byte(raw), &expResp); err != nil {
+		t.Fatalf("unmarshal export: %v\n%s", err, raw)
+	}
+	if !strings.Contains(expResp.Markdown, "# #auth-review") || !strings.Contains(expResp.Markdown, "Looks good overall!") {
+		t.Fatalf("unexpected markdown export:\n%s", expResp.Markdown)
+	}
+
+	// Forwarded via `dodo mux group list`
+	var muxOut bytes.Buffer
+	muxCode, muxErr := runMuxCLIWithEnv([]string{"--socket", sockPath, "--json", "group", "list"}, muxCLIEnv{Stdout: &muxOut, Stderr: &muxOut})
+	if muxErr != nil || muxCode != 0 || !strings.Contains(muxOut.String(), "auth-review") {
+		t.Fatalf("mux group list failed: code=%d err=%v out=%s", muxCode, muxErr, muxOut.String())
+	}
+
+	_, _ = run("", "delete", gid, "--yes")
+	_, raw = run("", "list")
+	var listResp group.Response
+	_ = json.Unmarshal([]byte(raw), &listResp)
+	if len(listResp.Groups) != 0 {
+		t.Fatalf("expected 0 groups after delete, got %+v", listResp.Groups)
+	}
+}
