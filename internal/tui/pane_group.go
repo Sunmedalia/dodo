@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"dodo/internal/core"
 	"dodo/internal/group"
@@ -46,7 +45,6 @@ type groupPaneView struct {
 	paneID      int
 	groupID     string
 	returnTabID int
-	membersOpen bool
 
 	drafts map[string]groupDraft
 	groupDraft
@@ -61,6 +59,10 @@ type groupPaneView struct {
 	lastViewH     int
 	round         *group.Round
 	renderW       int
+	renderASCII   bool
+	anchorCode    string
+	anchorOffset  int
+	anchorScroll  int
 	renderPalette Palette
 	rendered      map[string][]renderedLine
 }
@@ -89,7 +91,7 @@ func (v *groupPaneView) bind(id string) {
 	if !ok {
 		draft.histIdx = -1
 	}
-	*v = groupPaneView{paneID: v.paneID, returnTabID: v.returnTabID, groupID: id, groupDraft: draft, drafts: v.drafts, membersOpen: v.membersOpen}
+	*v = groupPaneView{paneID: v.paneID, returnTabID: v.returnTabID, groupID: id, groupDraft: draft, drafts: v.drafts}
 }
 
 func newGroupPaneView() *groupPaneView {
@@ -299,6 +301,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 
 	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
+	v.logRect, v.inputRect, v.acRect = core.Rect{}, core.Rect{}, core.Rect{}
 	if inner.W < 10 || inner.H < 5 {
 		return
 	}
@@ -307,374 +310,19 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		return
 	}
 
-	// 1. Member bar (1 row; collapsible pill on narrow terminals < 72 cols).
-	curY := inner.Y
-	a.fill(core.Rect{X: inner.X, Y: curY, W: inner.W, H: 1}, a.styles.Surface)
-	mx := inner.X + 1
-	maxX := inner.X + inner.W - 1
-	if inner.W < 72 && !v.membersOpen {
-		lbl := fmt.Sprintf(" Members: %d ▾ ", len(members))
-		w := a.drawPill(mx, curY, lbl, a.styles.Raised.Foreground(a.palette.FG))
-		a.registerClick(core.Rect{X: mx, Y: curY, W: w, H: 1}, func() { v.membersOpen = !v.membersOpen })
-		mx += w + 1
-	} else {
-		for _, mem := range members {
-			m := mem
-			glyph, col := a.groupMemberGlyph(m.Status)
-			lbl := fmt.Sprintf(" %s @%s ", glyph, m.Alias)
-			lw := displayWidth(lbl)
-			if mx+lw+10 > maxX {
-				break
-			}
-			st := a.styles.Raised.Foreground(col)
-			w := a.drawPill(mx, curY, lbl, st)
-			rect := core.Rect{X: mx, Y: curY, W: w, H: 1}
-			a.registerClick(rect, func() { a.jumpToGroupMember(m) })
-			a.registerRightClick(rect, func() { a.openGroupMemberMenu(rect, g.ID, m) })
-			mx += w + 1
-		}
+	roster := groupRoster(members, active)
+	layout := layoutGroup(inner, v, g, len(roster) > 0 && roster[0].needsAttention())
+	v.logRect, v.inputRect = layout.log, layout.input
+	a.drawGroupMembers(layout, v, g, roster)
+	a.drawGroupScope(layout.scope, v, g)
+	if layout.topic.H > 0 {
+		a.put(layout.topic.X+1, layout.topic.Y, layout.topic.W-2, a.fit(g.Topic, layout.topic.W-2), a.styles.Muted)
 	}
-	// Right-aligned action pills: [+ Add] [Policy] [▾]
-	rx := maxX
-	swLabel := " ▾ # "
-	swW := displayWidth(swLabel)
-	if rx-swW >= mx {
-		rx -= swW
-		a.drawPill(rx, curY, swLabel, a.styles.Raised.Foreground(a.palette.FG))
-		a.registerClick(core.Rect{X: rx, Y: curY, W: swW, H: 1}, func() { a.openGroupSwitcherModal(p.ID) })
-		rx--
+	a.drawGroupTimeline(v, g, msgs, members)
+	if layout.pause.H > 0 {
+		a.drawGroupPause(layout.pause, g, v)
 	}
-	polLabel := " Policy "
-	polW := displayWidth(polLabel)
-	if rx-polW >= mx {
-		rx -= polW
-		a.drawPill(rx, curY, polLabel, a.styles.Raised.Foreground(a.palette.Muted))
-		a.registerClick(core.Rect{X: rx, Y: curY, W: polW, H: 1}, func() { a.openGroupPolicyModal(g.ID) })
-		rx--
-	}
-	addLabel := " + Add "
-	addW := displayWidth(addLabel)
-	if rx-addW >= mx {
-		rx -= addW
-		a.drawPill(rx, curY, addLabel, a.styles.AccentPill)
-		a.registerClick(core.Rect{X: rx, Y: curY, W: addW, H: 1}, func() { a.openGroupAddMemberModal(g.ID) })
-	}
-	curY++
-
-	// Optional topic line
-	if g.Topic != "" && inner.H >= 8 {
-		a.put(inner.X+1, curY, inner.W-2, a.fit(g.Topic, inner.W-2), a.styles.Muted)
-		curY++
-	}
-	div := "─"
-	if a.ascii {
-		div = "-"
-	}
-	a.put(inner.X, curY, inner.W, strings.Repeat(div, inner.W), a.styles.Border)
-	curY++
-
-	// Footer & composer sizing.
-	footerH := 1
-	composerLines := 1
-	if len(v.input) > 0 {
-		if strings.ContainsRune(string(v.input), '\n') {
-			composerLines = min(4, strings.Count(string(v.input), "\n")+1)
-		}
-	}
-	pauseBannerH := 0
-	if g.LoopGuard.Paused {
-		pauseBannerH = 1
-	}
-	composerBorderH := composerLines + 2
-	logH := max(1, inner.Y+inner.H-curY-pauseBannerH-composerBorderH-footerH)
-	v.logRect = core.Rect{X: inner.X, Y: curY, W: inner.W, H: logH}
-
-	// 2. Message Timeline
-	type lineItem struct {
-		text  string
-		style tcell.Style
-		runs  []styledRun
-		click func()
-	}
-	var rows []lineItem
-	bodyW := max(12, inner.W-4)
-	if v.renderW != bodyW || v.renderPalette != a.palette || len(v.rendered) > 240 || v.rendered == nil {
-		v.rendered = make(map[string][]renderedLine)
-		v.renderW = bodyW
-		v.renderPalette = a.palette
-	}
-	if len(msgs) == 0 {
-		rows = append(rows, lineItem{text: "Welcome to #" + g.Name + "!", style: a.styles.Base.Bold(true)})
-		rows = append(rows, lineItem{text: "Click [+ Add] or type /add to invite agents (running panes, built-in dodo, or installed CLIs).", style: a.styles.Muted})
-		rows = append(rows, lineItem{text: "Use @alias or @all to invoke members. Use /round to focus a discussion.", style: a.styles.Muted})
-	} else {
-		for _, msg := range msgs {
-			m := msg
-			ts := m.CreatedAt.Local().Format("15:04")
-			nameCol := a.groupAliasColor(m.SenderAlias)
-			header := fmt.Sprintf("%s  @%s", ts, m.SenderAlias)
-			if m.SenderType == group.SenderHuman {
-				header = fmt.Sprintf("%s  human", ts)
-			} else if m.SenderType == group.SenderSystem {
-				header = fmt.Sprintf("%s  system", ts)
-			}
-			header += fmt.Sprintf("  #%d", m.GroupSeq)
-			if m.Intent != "" {
-				header += "  [" + m.Intent + "]"
-			}
-			if len(m.Mentions) > 0 && m.Intent != "decision" && (m.SenderType == group.SenderHuman || m.Intent == "handoff") {
-				var tags []string
-				for _, t := range m.Mentions {
-					tags = append(tags, "@"+t)
-				}
-				header += " " + a.arrowRight() + " " + strings.Join(tags, " ")
-			}
-			if m.ReplyToCode != "" {
-				header += fmt.Sprintf("  ↩ #%d", m.ReplyToSeq)
-			}
-			meta := ""
-			if m.CaptureSource != "" && m.CaptureSource != group.CaptureHuman && m.CaptureSource != group.CaptureSystem {
-				meta = "  (" + m.CaptureSource + ")"
-			}
-			var jumpFn func()
-			if m.SenderType == group.SenderAgent && m.SenderPaneUID != "" {
-				uid := m.SenderPaneUID
-				jumpFn = func() { a.focusPaneByUID(uid) }
-				meta += "  [Jump]"
-			}
-			hSt := a.styles.Base.Foreground(nameCol).Bold(true)
-			if m.SenderType == group.SenderSystem {
-				hSt = a.styles.Muted
-			}
-			rows = append(rows, lineItem{text: header + meta, style: hSt, click: jumpFn})
-
-			rendered, ok := v.rendered[m.Code]
-			if !ok {
-				rendered = a.renderSimpleMarkdown(m.Body, bodyW)
-				v.rendered[m.Code] = rendered
-			}
-			if len(rendered) == 0 {
-				for _, ln := range wrapText(m.Body, bodyW) {
-					rows = append(rows, lineItem{text: "  " + ln, style: a.styles.Base})
-				}
-			} else {
-				for _, rl := range rendered {
-					rows = append(rows, lineItem{text: "  " + rl.text, style: rl.style, runs: rl.runs})
-				}
-			}
-			rows = append(rows, lineItem{text: "", style: a.styles.Base})
-		}
-	}
-
-	if v.round != nil {
-		for _, d := range v.round.Dispatches {
-			if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
-				rows = append(rows, lineItem{text: fmt.Sprintf("#%d · @%s %s · %s", d.TriggerMsgSeq, d.MemberAlias, d.Status, d.ErrorText), style: a.styles.Danger})
-			}
-		}
-	}
-	// Active dispatch progress rows.
-	for _, d := range active {
-		disp := d
-		glyph, col := a.groupMemberGlyph(disp.Status)
-		elapsed := ""
-		if !disp.StartedAt.IsZero() {
-			elapsed = fmt.Sprintf(" · %.1fs", time.Since(disp.StartedAt).Seconds())
-		}
-		txt := fmt.Sprintf("%s @%s  %s%s", glyph, disp.MemberAlias, disp.Status, elapsed)
-		if disp.Status == group.DispatchPermission {
-			txt += "  [Jump to approve]"
-		}
-		uid := disp.PaneUID
-		var fn func()
-		if uid != "" {
-			fn = func() { a.focusPaneByUID(uid) }
-		}
-		rows = append(rows, lineItem{text: txt, style: a.styles.Base.Foreground(col), click: fn})
-	}
-
-	v.lastTotal = len(rows)
-	v.lastViewH = logH
-	maxScroll := max(0, len(rows)-logH)
-	if v.scrollLines > maxScroll {
-		v.scrollLines = maxScroll
-	}
-	start := max(0, len(rows)-logH-v.scrollLines)
-	end := min(len(rows), start+logH)
-	for i := start; i < end; i++ {
-		ry := curY + (i - start)
-		item := rows[i]
-		if len(item.runs) > 0 {
-			cx := inner.X + 3
-			for _, run := range item.runs {
-				w := displayWidth(run.text)
-				if cx+w > inner.X+inner.W-1 {
-					w = inner.X + inner.W - 1 - cx
-				}
-				if w <= 0 {
-					break
-				}
-				a.put(cx, ry, w, a.fit(run.text, w), run.style)
-				cx += w
-			}
-		} else {
-			a.put(inner.X+1, ry, inner.W-2, a.fit(item.text, inner.W-2), item.style)
-		}
-		if item.click != nil {
-			a.registerClick(core.Rect{X: inner.X + 1, Y: ry, W: inner.W - 2, H: 1}, item.click)
-		}
-	}
-	curY += logH
-
-	// 3. Loop Guard Pause Banner
-	if g.LoopGuard.Paused {
-		a.fill(core.Rect{X: inner.X, Y: curY, W: inner.W, H: 1}, a.styles.WarningPill)
-		msg := fmt.Sprintf(" ⏸ Loop Guard paused (%s) ", g.LoopGuard.PauseReason)
-		var rounds []string
-		seen := make(map[int64]bool)
-		for _, pending := range g.LoopGuard.Pending {
-			if !seen[pending.RoundSeq] {
-				seen[pending.RoundSeq] = true
-				rounds = append(rounds, strconv.FormatInt(pending.RoundSeq, 10))
-			}
-		}
-		if len(rounds) > 1 {
-			msg = " ⏸ Select /round <number> to resume · paused rounds " + strings.Join(rounds, ", ")
-			a.put(inner.X+1, curY, inner.W-2, a.fit(msg, inner.W-2), a.styles.WarningPill)
-		} else {
-			a.put(inner.X+1, curY, inner.W-16, a.fit(msg, inner.W-16), a.styles.WarningPill)
-			btn := " [Continue +3] "
-			bw := displayWidth(btn)
-			bx := inner.X + inner.W - bw - 1
-			a.put(bx, curY, bw, btn, a.styles.Selection.Bold(true))
-			a.registerClick(core.Rect{X: bx, Y: curY, W: bw, H: 1}, func() { a.groupContinue(g.ID, v.roundRef, group.DefaultMaxHops) })
-		}
-		curY++
-	}
-
-	// 4. Composer
-	compRect := core.Rect{X: inner.X, Y: curY, W: inner.W, H: composerBorderH}
-	v.inputRect = compRect
-	inputInner := a.drawPaneFrame(compRect, "", "", a.styles.Muted, focused && a.focus == FocusGroupInput, 0)
-	inputLines, curRow, curCol := wrapComposerLines(v.input, v.cursor, max(1, inputInner.W-2))
-	if len(inputLines) == 0 {
-		inputLines = []string{""}
-	}
-	vStart := max(0, len(inputLines)-inputInner.H)
-	if curRow < vStart {
-		vStart = curRow
-	}
-	if len(v.input) == 0 {
-		placeholder := "Message @all or @member…  (/round, /summarize, /stop)"
-		a.put(inputInner.X+2, inputInner.Y, inputInner.W-2, a.fit(placeholder, inputInner.W-2), a.styles.Muted)
-		a.put(inputInner.X, inputInner.Y, 2, "> ", a.styles.Base.Foreground(a.palette.Accent).Bold(true))
-	} else {
-		for row := 0; row < inputInner.H && vStart+row < len(inputLines); row++ {
-			prefix := "  "
-			if vStart+row == 0 {
-				prefix = "> "
-			}
-			a.put(inputInner.X, inputInner.Y+row, 2, prefix, a.styles.Base.Foreground(a.palette.Accent).Bold(true))
-			a.put(inputInner.X+2, inputInner.Y+row, inputInner.W-2, a.fit(inputLines[vStart+row], inputInner.W-2), a.styles.Base)
-		}
-	}
-	if focused && a.focus == FocusGroupInput && a.modal == nil && a.formModal == nil && a.screen != nil {
-		sy := inputInner.Y + max(0, curRow-vStart)
-		sx := min(inputInner.X+inputInner.W-1, inputInner.X+2+curCol)
-		a.screen.ShowCursor(sx, sy)
-	}
-	a.registerClick(compRect, func() {
-		a.focus = FocusGroupInput
-		a.syncTerminalFocus()
-	})
-	curY += composerBorderH
-
-	// 5. Footer bar
-	footer := fmt.Sprintf(" %s · %d parallel · %d dispatches/round · /policy", g.Policy.DispatchMode, g.Policy.MaxParallelAgents, g.Policy.MaxDispatchesPerRound)
-	if v.round != nil {
-		scope := "Latest"
-		if v.roundRef != "" {
-			scope = "Focused"
-		}
-		footer = fmt.Sprintf(" %s · %s · %s", scope, v.round.Status(), g.Policy.DispatchMode)
-		ref := v.round.Messages[0].Code
-		a.registerClick(core.Rect{X: inner.X, Y: curY, W: inner.W, H: 1}, func() {
-			if v.roundRef == "" {
-				v.roundRef = ref
-			} else {
-				v.roundRef = ""
-			}
-			v.scrollLines = 0
-		})
-	}
-	if draft := strings.TrimSpace(string(v.input)); draft != "" && !strings.HasPrefix(draft, "/") {
-		parsed := group.ParseMentions(draft, members, "human")
-		targets := parsed.Targets
-		if len(targets) == 0 && !g.Policy.RequireMention {
-			targets = members
-		}
-		if len(targets) > 0 {
-			var labels []string
-			for _, m := range targets {
-				label := "@" + m.Alias
-				if m.Status != "" && m.Status != "idle" {
-					label += " (" + m.Status + ")"
-				}
-				labels = append(labels, label)
-			}
-			footer = " Send to " + strings.Join(labels, ", ") + " · " + g.Policy.DispatchMode
-		} else {
-			footer = " Note only · no agents will be invoked"
-		}
-		if len(parsed.UnknownMentions) > 0 {
-			footer = " Unknown @" + strings.Join(parsed.UnknownMentions, ", @") + " ·" + footer
-		}
-	}
-	a.fill(core.Rect{X: inner.X, Y: curY, W: inner.W, H: 1}, a.styles.Surface)
-	a.put(inner.X, curY, inner.W, a.fit(footer, inner.W), a.styles.Muted)
-
-	// 6. Autocomplete popup above composer
-	if focused && a.focus == FocusGroupInput && v.acMode != "" && len(v.acItems) > 0 {
-		a.drawGroupAutocomplete(compRect, v)
-	} else {
-		v.acRect = core.Rect{}
-	}
-}
-
-func (a *App) drawGroupAutocomplete(compRect core.Rect, v *groupPaneView) {
-	maxItems := min(10, len(v.acItems))
-	h := maxItems + 2
-	w := min(compRect.W, 64)
-	y := compRect.Y - h
-	if y < 1 {
-		y = 1
-	}
-	popR := core.Rect{X: compRect.X, Y: y, W: w, H: h}
-	v.acRect = popR
-	inner := a.drawPaneFrame(popR, "Complete ("+v.acMode+")", "", a.styles.Muted, true, 0)
-	start := 0
-	if v.acIdx >= maxItems {
-		start = v.acIdx - maxItems + 1
-	}
-	for i := 0; i < maxItems && start+i < len(v.acItems); i++ {
-		idx := start + i
-		it := v.acItems[idx]
-		st := a.styles.Base
-		if idx == v.acIdx {
-			st = a.styles.Selection.Bold(true)
-			a.fill(core.Rect{X: inner.X, Y: inner.Y + i, W: inner.W, H: 1}, st)
-		}
-		line := it.label
-		if it.detail != "" {
-			line += "  " + it.detail
-		}
-		a.put(inner.X, inner.Y+i, inner.W, a.fit(line, inner.W), st)
-		capturedIdx := idx
-		a.registerClick(core.Rect{X: inner.X, Y: inner.Y + i, W: inner.W, H: 1}, func() {
-			v.acIdx = capturedIdx
-			a.acceptGroupAutocomplete(v)
-		})
-	}
+	a.drawGroupComposer(layout, v, g, members, focused && a.focus == FocusGroupInput)
 }
 
 func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
@@ -822,6 +470,8 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.scrollLines = max(0, v.lastTotal-v.lastViewH)
 		case "shift+g":
 			v.scrollLines = 0
+		case "m":
+			a.openGroupMembers(v.groupID)
 		case "a":
 			a.openGroupAddMemberModal(v.groupID)
 		case "p":
@@ -875,6 +525,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		if len(v.input) > 0 {
 			v.input = nil
 			v.cursor = 0
+			a.updateGroupAutocomplete(vs.WS, p, v)
 			return
 		}
 		a.groupStop(v.groupID, v.roundRef, "")
@@ -882,6 +533,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 	case "shift+enter", "alt+enter", "ctrl+j":
 		v.input = append(v.input[:v.cursor], append([]rune{'\n'}, v.input[v.cursor:]...)...)
 		v.cursor++
+		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "enter":
 		a.submitGroupInput(vs.WS, p, v)
@@ -900,9 +552,11 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		return
 	case "home", "ctrl+a":
 		v.cursor = 0
+		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "end", "ctrl+e":
 		v.cursor = len(v.input)
+		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "backspace":
 		if v.cursor > 0 {
@@ -1076,16 +730,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		a.confirmRemoveGroupMember(v.groupID, arg)
 	case "/members":
-		members, _ := eng.Store().ListMembers(v.groupID)
-		if len(members) == 0 {
-			a.Toast("No members yet — use /add")
-			return
-		}
-		var names []string
-		for _, m := range members {
-			names = append(names, "@"+m.Alias+"("+m.AgentID+")")
-		}
-		a.Toast(strings.Join(names, " · "))
+		a.openGroupMembers(v.groupID)
 	case "/new":
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
