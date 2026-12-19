@@ -348,3 +348,71 @@ func TestClassifyExecAndPowerShellBypassPrevention(t *testing.T) {
 		t.Fatalf("pwsh -File should not be RiskHigh, got %s (%s)", r, why)
 	}
 }
+
+func TestClassifyCommandRiskLinuxReadOnlyAndFdExec(t *testing.T) {
+	low := []string{
+		"nproc",
+		"id",
+		"free -m",
+		"readlink -f main.go",
+		"sha256sum go.mod",
+		"readelf -h app",
+		"strings app",
+		"fd main src/",
+		"fdfind -e go",
+		"gcc --version",
+		"clang --version",
+		"make --version",
+		"uv --version",
+		"bwrap --version",
+		"fd -e go | wc -l",
+		"fd -etxt",
+		"fd -tx",
+		"fd -E*.xml",
+		"bat README.md",
+	}
+	for _, c := range low {
+		if r, why := ClassifyCommandRisk(c); r != RiskLow {
+			t.Errorf("%q: expected low, got %s (%s)", c, r, why)
+		}
+	}
+	medium := []string{
+		"xxd src.txt out.txt",
+		"bat cache --build",
+		"bat --paging=always README.md",
+		"sort '-o out.txt' in.txt",
+		"sort -'o' out.txt in.txt",
+		"sort -ro out.txt in.txt",
+	}
+	for _, c := range medium {
+		if r, why := ClassifyCommandRisk(c); r != RiskMedium {
+			t.Errorf("%q: expected medium, got %s (%s)", c, r, why)
+		}
+	}
+	high := []string{
+		"fd -x rm {}",
+		"fd --exec rm {}",
+		"fd -X rm",
+		"fd --exec-batch=rm",
+		"fdfind -Hx chmod +x",
+		"true && fd -Fx rm {}",
+		"bat --pager=sh README.md",
+		"bat --'pager'=sh README.md",
+		`bat \--pager=sh README.md`,
+		"bat --config-file ./x README.md",
+		"bat --lessopen README.md",
+		"echo hi | bat --pager=sh",
+		"true && bat --pager=sh README.md",
+		"env bat --pager=sh README.md",
+		"batcat --pager='rm -rf build' README.md",
+		"sort --compress-program=sh in.txt",
+	}
+	for _, c := range high {
+		if r, why := ClassifyCommandRisk(c); r != RiskHigh {
+			t.Errorf("%q: expected high, got %s (%s)", c, r, why)
+		}
+	}
+	if r, why := ClassifyExecRiskInDir("env", []string{"fd", "-x", "rm", "{}"}, t.TempDir(), ""); r != RiskHigh {
+		t.Fatalf("env fd -x expected RiskHigh, got %s (%s)", r, why)
+	}
+}

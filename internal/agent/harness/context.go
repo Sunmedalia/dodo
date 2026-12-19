@@ -170,6 +170,8 @@ Core Operating Rules:
 	fmt.Fprintf(&proj, "Workspace root: %s\nTarget OS: %s", host.WorkspaceRoot(), host.TargetOS())
 	if host.TargetOS() == "windows" && !host.IsRemote() {
 		proj.WriteString("\nWindows: prefer ReadMany, FileInfo, Grep and Edit for files. Use forward slashes in JSON paths. For large files specify offset/limit. For commands in writable modes prefer Exec(program,args) for .exe programs or PowerShell(script) for pipelines. Bash uses cmd.exe syntax on Windows. Call SystemInfo to load ReadMany, FileInfo, Exec and PowerShell schemas on demand and inspect runtime details.")
+	} else if host.TargetOS() == "linux" && !host.IsRemote() {
+		proj.WriteString("\nLinux: prefer ReadMany, FileInfo, Outline, Grep and Edit/MultiEdit for files; for large files or truncated command spill files, use Grep(path=<spill>) or Read(offset,limit). Call SystemInfo to inspect distro/toolchain/sandbox details and load ReadMany, FileInfo and Exec schemas on demand.")
 	}
 	if host.IsRemote() {
 		proj.WriteString(" (Remote-SSH)")
@@ -227,7 +229,7 @@ func prunedResult(p llm.ContentPart, prior []llm.Message) string {
 	preview := safeUTF8Prefix(body, 240)
 	var hint string
 	switch p.ToolName {
-	case "Read", "Edit", "MultiEdit", "Write":
+	case "Read", "Edit", "MultiEdit", "Write", "Outline", "FileInfo":
 		if len(prior) > 0 {
 			for _, call := range prior[len(prior)-1].Parts {
 				if call.Type != "tool_use" || call.ToolCallID != p.ToolCallID {
@@ -242,6 +244,61 @@ func prunedResult(p llm.ContentPart, prior []llm.Message) string {
 					if p.ToolName == "Read" {
 						hint += fmt.Sprintf(" offset=%d limit=%d", args.Offset, args.Limit)
 					}
+				}
+				break
+			}
+		}
+	case "ReadMany":
+		if len(prior) > 0 {
+			for _, call := range prior[len(prior)-1].Parts {
+				if call.Type != "tool_use" || call.ToolCallID != p.ToolCallID {
+					continue
+				}
+				var args struct {
+					Files []struct {
+						Path string `json:"file_path"`
+					} `json:"files"`
+				}
+				if json.Unmarshal(call.Input, &args) == nil && len(args.Files) > 0 {
+					var names []string
+					for _, f := range args.Files {
+						if fp := strings.TrimSpace(f.Path); fp != "" {
+							names = append(names, safeUTF8Prefix(fp, 64))
+						}
+					}
+					hint = "files=" + safeUTF8Prefix(strings.Join(names, ","), 240)
+				}
+				break
+			}
+		}
+	case "ListDir":
+		if len(prior) > 0 {
+			for _, call := range prior[len(prior)-1].Parts {
+				if call.Type != "tool_use" || call.ToolCallID != p.ToolCallID {
+					continue
+				}
+				var args struct {
+					Path string `json:"path"`
+				}
+				if json.Unmarshal(call.Input, &args) == nil && strings.TrimSpace(args.Path) != "" {
+					hint = safeUTF8Prefix(args.Path, 160)
+				}
+				break
+			}
+		}
+	case "Git":
+		preview = safeUTF8Prefix(body, 200) + "\n...\n" + safeUTF8Suffix(body, 160)
+		if len(prior) > 0 {
+			for _, call := range prior[len(prior)-1].Parts {
+				if call.Type != "tool_use" || call.ToolCallID != p.ToolCallID {
+					continue
+				}
+				var args struct {
+					Action string `json:"action"`
+					Path   string `json:"path"`
+				}
+				if json.Unmarshal(call.Input, &args) == nil {
+					hint = strings.TrimSpace(args.Action + " " + args.Path)
 				}
 				break
 			}

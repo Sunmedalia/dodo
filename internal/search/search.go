@@ -5,12 +5,14 @@ package search
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,15 +29,19 @@ type Options struct {
 	Word       bool   `json:"word"`
 	Include    string `json:"include,omitempty"`
 	Exclude    string `json:"exclude,omitempty"`
+	FilesOnly  bool   `json:"filesOnly,omitempty"`
+	CountOnly  bool   `json:"countOnly,omitempty"`
 }
 
-// Hit represents one workspace search match.
+// Hit represents one workspace search match (or one per-file summary when
+// FilesOnly / CountOnly is set).
 type Hit struct {
 	Path   string `json:"path"`
 	Text   string `json:"text"`
 	Line   int    `json:"line"`
 	Column int    `json:"column"`
 	End    int    `json:"end"`
+	Count  int    `json:"count,omitempty"`
 }
 
 // Run executes a workspace search rooted at root using ripgrep when available
@@ -76,7 +82,15 @@ func Run(ctx context.Context, root, query string, options Options, onBatch func(
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	args := []string{"--no-config", "--json"}
+	args := []string{"--no-config"}
+	switch {
+	case options.FilesOnly:
+		args = append(args, "--files-with-matches", "--null")
+	case options.CountOnly:
+		args = append(args, "--count-matches", "--null")
+	default:
+		args = append(args, "--json")
+	}
 	switch {
 	case options.Case:
 		args = append(args, "--case-sensitive")
@@ -117,39 +131,69 @@ func Run(ctx context.Context, root, query string, options Options, onBatch func(
 	}
 	scanner := bufio.NewScanner(pipe)
 	scanner.Buffer(make([]byte, 4096), 4*1024*1024)
+	if options.FilesOnly {
+		scanner.Split(splitNullTerm)
+	}
 	var results []Hit
 	truncated := false
 	lastPublish := time.Now()
 	for scanner.Scan() {
-		var row struct {
-			Type string `json:"type"`
-			Data struct {
-				Path struct {
-					Text string `json:"text"`
-				} `json:"path"`
-				Lines struct {
-					Text string `json:"text"`
-				} `json:"lines"`
-				Line       int `json:"line_number"`
-				Submatches []struct {
-					Start int `json:"start"`
-					End   int `json:"end"`
-				} `json:"submatches"`
-			} `json:"data"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &row) != nil || row.Type != "match" || row.Data.Path.Text == "" {
-			continue
-		}
-		for _, match := range row.Data.Submatches {
+		switch {
+		case options.FilesOnly:
+			rel := strings.TrimPrefix(scanner.Text(), "./")
+			if rel == "" {
+				continue
+			}
 			results = append(results, Hit{
-				Path:   filepath.Join(root, row.Data.Path.Text),
-				Text:   row.Data.Lines.Text,
-				Line:   row.Data.Line - 1,
-				Column: match.Start,
-				End:    match.End,
+				Path:  filepath.Join(root, rel),
+				Count: 1,
 			})
-			if len(results) >= Limit {
-				break
+		case options.CountOnly:
+			raw := scanner.Bytes()
+			sep := bytes.LastIndexByte(raw, 0)
+			if sep <= 0 || sep+1 >= len(raw) {
+				continue
+			}
+			rel := strings.TrimPrefix(string(raw[:sep]), "./")
+			cnt, perr := strconv.Atoi(strings.TrimSpace(string(raw[sep+1:])))
+			if rel == "" || perr != nil || cnt <= 0 {
+				continue
+			}
+			results = append(results, Hit{
+				Path:  filepath.Join(root, rel),
+				Count: cnt,
+			})
+		default:
+			var row struct {
+				Type string `json:"type"`
+				Data struct {
+					Path struct {
+						Text string `json:"text"`
+					} `json:"path"`
+					Lines struct {
+						Text string `json:"text"`
+					} `json:"lines"`
+					Line       int `json:"line_number"`
+					Submatches []struct {
+						Start int `json:"start"`
+						End   int `json:"end"`
+					} `json:"submatches"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(scanner.Bytes(), &row) != nil || row.Type != "match" || row.Data.Path.Text == "" {
+				continue
+			}
+			for _, match := range row.Data.Submatches {
+				results = append(results, Hit{
+					Path:   filepath.Join(root, row.Data.Path.Text),
+					Text:   row.Data.Lines.Text,
+					Line:   row.Data.Line - 1,
+					Column: match.Start,
+					End:    match.End,
+				})
+				if len(results) >= Limit {
+					break
+				}
 			}
 		}
 		if onBatch != nil && (len(results)%64 == 0 || time.Since(lastPublish) > 100*time.Millisecond) {
@@ -186,6 +230,19 @@ func Run(ctx context.Context, root, query string, options Options, onBatch func(
 
 // ExecError preserves human-readable search backend diagnostics.
 type ExecError struct{ Msg string }
+
+func splitNullTerm(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	if i := bytes.IndexByte(data, 0); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
 
 func (e *ExecError) Error() string { return e.Msg }
 

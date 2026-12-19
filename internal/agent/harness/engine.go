@@ -345,8 +345,13 @@ func (s *Session) configureOptionalBuiltins(opts Options) {
 	if s.registry == nil {
 		return
 	}
-	if !opts.Host.IsRemote() && opts.Host.TargetOS() == "windows" {
-		tools.RegisterWindowsTools(s.registry)
+	if !opts.Host.IsRemote() {
+		switch opts.Host.TargetOS() {
+		case "windows":
+			tools.RegisterWindowsTools(s.registry)
+		case "linux":
+			tools.RegisterLinuxTools(s.registry)
+		}
 	}
 	s.registry.DeferIfPresent("load_skill")
 	s.registry.DeferIfPresent("mcp_tool_search")

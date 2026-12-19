@@ -246,6 +246,7 @@ func (s *contentShard) clearLocked() {
 type dirWatcher interface {
 	ID() uint64
 	Active() bool
+	CoversDir(canonDir string) bool
 	TreeEpoch() uint64
 	ContentEpoch() uint64
 	BumpTreeEpoch()
@@ -430,7 +431,7 @@ func (c *WorkspaceCache) ensureWatcher(canonRoot string) dirWatcher {
 	keyClean := normalizeCacheKey(canonRoot)
 	c.watchMu.RLock()
 	for _, wr := range c.watchers {
-		if wr.keyClean == keyClean && wr.watcher != nil && wr.watcher.Active() {
+		if wr.watcher != nil && wr.watcher.Active() && (wr.keyClean == keyClean || (strings.HasPrefix(keyClean, wr.keySlash) && wr.watcher.CoversDir(canonRoot))) {
 			w := wr.watcher
 			c.watchMu.RUnlock()
 			return w
@@ -474,7 +475,7 @@ func (c *WorkspaceCache) ensureWatcher(canonRoot string) dirWatcher {
 		return nil
 	}
 	for _, wr := range c.watchers {
-		if wr.keyClean == keyClean && wr.watcher != nil && wr.watcher.Active() {
+		if wr.watcher != nil && wr.watcher.Active() && (wr.keyClean == keyClean || (strings.HasPrefix(keyClean, wr.keySlash) && wr.watcher.CoversDir(canonRoot))) {
 			inflight.w = wr.watcher
 			c.watchMu.RUnlock()
 			return wr.watcher

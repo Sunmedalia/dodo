@@ -311,3 +311,107 @@ func TestWorkspaceCacheInvalGenBlocksStaleColdMissInsert(t *testing.T) {
 		t.Fatalf("expected final content after concurrent invalidation, got res=%+v err=%v", got, err)
 	}
 }
+
+func TestParseInotifyMaxUserWatches(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int
+	}{
+		{"8192\n", 8192},
+		{"  65536 \n", 65536},
+		{"", 0},
+		{"abc\n", 0},
+		{"-1\n", 0},
+		{"999999999999999999\n", 1 << 28},
+	}
+	for _, tc := range cases {
+		if got := parseInotifyMaxUserWatches(tc.in); got != tc.want {
+			t.Errorf("parseInotifyMaxUserWatches(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestWorkspaceCacheSubdirReusesAncestorWatcher(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := make([]string, 0, maxWatchedRoots+2)
+	files := make([]string, 0, maxWatchedRoots+2)
+	for i := 0; i < maxWatchedRoots+2; i++ {
+		sub := filepath.Join(root, fmt.Sprintf("pkg%d", i))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f := filepath.Join(sub, "a.go")
+		if err := os.WriteFile(f, []byte("package p\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		subs = append(subs, sub)
+		files = append(files, f)
+	}
+	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+	defer cache.Close()
+	if !cache.HasActiveWatcher(root) {
+		t.Skip("OS watcher unavailable")
+	}
+	for i, sub := range subs {
+		f := files[i]
+		got, err := cache.GetOrBuildTree(context.Background(), sub, true, func(context.Context, string) ([]string, error) {
+			return []string{f}, nil
+		})
+		if err != nil || len(got) != 1 || got[0] != f {
+			t.Fatalf("subdir %d tree = (%v, %v)", i, got, err)
+		}
+	}
+	cache.watchMu.RLock()
+	watcherCount := len(cache.watchers)
+	cache.watchMu.RUnlock()
+	if watcherCount != 1 {
+		t.Fatalf("expected subdirs to reuse root watcher without eviction, got %d watchers", watcherCount)
+	}
+}
+
+func TestWorkspaceCacheSubdirSkipsGitignoredAncestorWatcher(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("build/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buildDir := filepath.Join(root, "build")
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := NewWorkspaceCacheWithCapacity(true, 4*1024*1024)
+	defer cache.Close()
+	if !cache.HasActiveWatcher(root) {
+		t.Skip("OS watcher unavailable")
+	}
+	f := filepath.Join(buildDir, "gen.go")
+	if err := os.WriteFile(f, []byte("package gen\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cache.GetOrBuildTree(context.Background(), buildDir, true, func(context.Context, string) ([]string, error) {
+		return []string{f}, nil
+	})
+	if err != nil || len(got) != 1 || got[0] != f {
+		t.Fatalf("gitignored subdir tree = (%v, %v)", got, err)
+	}
+	cache.watchMu.RLock()
+	var rootWatcher, buildWatcher dirWatcher
+	for _, wr := range cache.watchers {
+		switch wr.root {
+		case root:
+			rootWatcher = wr.watcher
+		case buildDir:
+			buildWatcher = wr.watcher
+		}
+	}
+	watcherCount := len(cache.watchers)
+	cache.watchMu.RUnlock()
+	if rootWatcher == nil || buildWatcher == nil || rootWatcher == buildWatcher || watcherCount != 2 {
+		t.Fatalf("expected dedicated watcher for gitignored subdir, got count=%d sameWatcher=%v", watcherCount, rootWatcher != nil && rootWatcher == buildWatcher)
+	}
+}

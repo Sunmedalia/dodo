@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -42,7 +43,7 @@ func fileFailure(title string, err error) ToolOutput {
 	return ToolOutput{Title: title, IsError: true, Text: fmt.Sprintf("%s%s failed: %v", code, title, err)}
 }
 
-func largePage(ctx context.Context, in readArgs, path, rel string) ToolOutput {
+func largePage(ctx context.Context, in readArgs, path, rel string, sanitize bool) ToolOutput {
 	if in.Around != "" {
 		return ToolOutput{IsError: true, Text: "FILE_TOO_LARGE: use Grep then Read with offset/limit."}
 	}
@@ -81,15 +82,24 @@ func largePage(ctx context.Context, in readArgs, path, rel string) ToolOutput {
 			fmt.Fprintf(&b, "continue with offset=%d", line)
 			break
 		}
-		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
-			return fileFailure(rel, acp.ErrInvalidTextContent)
-		}
 		if line >= start {
-			text := string(data)
-			if more || len(data) > maxLineChars {
+			var text string
+			if sanitize {
+				text = strings.ReplaceAll(strings.ToValidUTF8(string(data), "\uFFFD"), "\x00", "\uFFFD")
+			} else {
+				if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
+					return fileFailure(rel, acp.ErrInvalidTextContent)
+				}
+				text = string(data)
+			}
+			if more || len(text) > maxLineChars {
 				text = validUTF8Prefix(text, maxLineChars) + "…"
 			}
 			fmt.Fprintf(&b, "%6d\t%s\n", line, text)
+		} else if !sanitize {
+			if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
+				return fileFailure(rel, acp.ErrInvalidTextContent)
+			}
 		}
 		for more {
 			if err := ctx.Err(); err != nil {
@@ -129,6 +139,25 @@ func (FileInfoTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMe
 		return fileFailure(rel, err)
 	}
 	text := fmt.Sprintf("%s | %d bytes | readonly=%t", rel, st.Size, st.Mode.Perm()&0222 == 0)
+	if ec.Host.TargetOS() != "windows" {
+		perm := st.Mode.Perm()
+		text += fmt.Sprintf(" | mode=%04o", perm)
+		if st.IsRegular && perm&0o111 != 0 {
+			text += " | exec=true"
+		}
+		if !ec.Host.IsRemote() {
+			cand := in.FilePath
+			if !filepath.IsAbs(cand) {
+				cand = filepath.Join(ec.Host.WorkspaceRoot(), cand)
+			}
+			cand = filepath.Clean(cand)
+			if lst, lerr := ec.Host.Backend().Lstat(ctx, cand); lerr == nil && lst.IsSymlink {
+				if target, rerr := os.Readlink(cand); rerr == nil && target != "" {
+					text += " | symlink->" + validUTF8Prefix(target, 160)
+				}
+			}
+		}
+	}
 	if st.IsRegular && st.Size <= acp.MaxReadFileBytes {
 		dt, e := agent.ReadDiskTextAs(ec.Host, p, in.Encoding)
 		if e != nil {

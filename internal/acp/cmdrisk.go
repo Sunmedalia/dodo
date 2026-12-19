@@ -69,6 +69,15 @@ func ClassifyExecRiskInDir(program string, args []string, workspaceRoot, cwd str
 	if hasFindExecSegments(segs) {
 		return RiskHigh, "find with exec/delete"
 	}
+	if hasFdExecSegments(origSegs) {
+		return RiskHigh, "fd with exec"
+	}
+	if hasBatPagerSegments(segs) {
+		return RiskHigh, "bat executes external pager or config"
+	}
+	if hasSortExecSegments(segs) {
+		return RiskHigh, "sort executes compression program"
+	}
 	if hasRecursiveForceRemoveSegments(segs) {
 		return RiskHigh, "recursive force delete"
 	}
@@ -111,6 +120,15 @@ func classifyCommandRiskDepth(command string, roots []string, cwd string, depth 
 	}
 	if hasFindExecSegments(segs) {
 		return RiskHigh, "find with exec/delete"
+	}
+	if hasFdExecSegments(origSegs) {
+		return RiskHigh, "fd with exec"
+	}
+	if hasBatPagerSegments(segs) {
+		return RiskHigh, "bat executes external pager or config"
+	}
+	if hasSortExecSegments(segs) {
+		return RiskHigh, "sort executes compression program"
 	}
 	if hasRecursiveForceRemoveSegments(segs) {
 		return RiskHigh, "recursive force delete"
@@ -165,7 +183,15 @@ func classifyCommandRiskDepth(command string, roots []string, cwd string, depth 
 		return RiskMedium, "compound shell expression"
 	}
 
-	fields := strings.Fields(trimmed)
+	var fields []string
+	if len(origSegs) == 1 && len(origSegs[0].tokens) > 0 {
+		fields = make([]string, len(origSegs[0].tokens))
+		for i, tok := range origSegs[0].tokens {
+			fields[i] = tok.text
+		}
+	} else {
+		fields = strings.Fields(trimmed)
+	}
 	if len(fields) == 0 {
 		return RiskMedium, ""
 	}
@@ -176,12 +202,40 @@ func classifySimpleFieldsRisk(fields []string, lower string) (CommandRisk, strin
 	bin := normalizeRiskBinName(fields[0])
 	switch bin {
 	case "ls", "dir", "pwd", "cat", "type", "head", "tail", "wc", "stat", "which", "where", "file", "echo", "printf", "uname", "ver",
-		"nl", "cut", "tr", "uniq", "basename", "dirname", "realpath", "du", "df", "date", "whoami", "hostname", "jq", "diff", "findstr":
+		"nl", "cut", "tr", "uniq", "basename", "dirname", "realpath", "du", "df", "date", "whoami", "hostname", "jq", "diff", "findstr",
+		"id", "nproc", "lscpu", "free", "uptime", "readlink", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum",
+		"strings", "nm", "readelf", "objdump", "pkg-config", "getconf", "lsb_release",
+		"comm", "paste", "column", "expand", "fold", "rev", "tac", "hexdump", "od":
+		return RiskLow, "read-only command"
+	case "bat", "batcat":
+		for _, f := range fields[1:] {
+			lf := strings.ToLower(normalizePosixFlagToken(f))
+			if lf == "--" {
+				break
+			}
+			if lf == "--pager" || strings.HasPrefix(lf, "--pager=") ||
+				lf == "--config-file" || strings.HasPrefix(lf, "--config-file=") ||
+				lf == "--config-dir" || strings.HasPrefix(lf, "--config-dir=") ||
+				lf == "--lessopen" {
+				return RiskHigh, "bat executes external pager or config"
+			}
+			if lf == "cache" || lf == "--paging" || strings.HasPrefix(lf, "--paging=") ||
+				lf == "--cache-dir" || strings.HasPrefix(lf, "--cache-dir=") {
+				return RiskMedium, "bat cache or paging control"
+			}
+		}
 		return RiskLow, "read-only command"
 	case "sort":
 		for _, f := range fields[1:] {
-			lf := strings.ToLower(f)
-			if lf == "-o" || strings.HasPrefix(lf, "-o") || strings.HasPrefix(lf, "--output") {
+			lf := strings.ToLower(normalizePosixFlagToken(f))
+			if lf == "--" {
+				break
+			}
+			if lf == "--compress-program" || strings.HasPrefix(lf, "--compress-program=") {
+				return RiskHigh, "sort executes compression program"
+			}
+			if lf == "-o" || strings.HasPrefix(lf, "-o") || strings.HasPrefix(lf, "--output") ||
+				(len(lf) >= 2 && lf[0] == '-' && lf[1] != '-' && strings.ContainsRune(lf[1:], 'o')) {
 				return RiskMedium, "sort writes output file"
 			}
 		}
@@ -201,6 +255,13 @@ func classifySimpleFieldsRisk(fields []string, lower string) (CommandRisk, strin
 				return RiskHigh, "find with exec/delete"
 			case "-fprint", "-fprint0", "-fprintf", "-fls":
 				return RiskMedium, "find writes output file"
+			}
+		}
+		return RiskLow, "read-only search"
+	case "fd", "fdfind":
+		for _, f := range fields[1:] {
+			if isFdExecFlag(f) {
+				return RiskHigh, "fd with exec"
 			}
 		}
 		return RiskLow, "read-only search"
@@ -262,7 +323,8 @@ func classifySimpleFieldsRisk(fields []string, lower string) (CommandRisk, strin
 			}
 		}
 		return RiskMedium, "go toolchain command"
-	case "node", "npm", "npx", "python", "python3", "rustc", "cargo", "gh":
+	case "node", "npm", "npx", "python", "python3", "rustc", "cargo", "gh",
+		"gcc", "g++", "clang", "clang++", "make", "cmake", "uv", "pip", "pip3", "docker", "podman", "kubectl", "bwrap":
 		if len(fields) == 2 && (fields[1] == "--version" || fields[1] == "-v" || fields[1] == "-V") {
 			return RiskLow, "read-only version check"
 		}
@@ -403,6 +465,102 @@ func hasFindExecSegments(segs []shellSegment) bool {
 		}
 	}
 	return false
+}
+
+func isFdExecFlag(arg string) bool {
+	arg = normalizePosixFlagToken(arg)
+	if arg == "--" {
+		return false
+	}
+	lower := strings.ToLower(arg)
+	if lower == "--exec" || lower == "--exec-batch" ||
+		strings.HasPrefix(lower, "--exec=") || strings.HasPrefix(lower, "--exec-batch=") {
+		return true
+	}
+	if len(arg) >= 2 && arg[0] == '-' && arg[1] != '-' {
+		if arg == "-x" || arg == "-X" {
+			return true
+		}
+		for i := 1; i < len(arg); i++ {
+			switch arg[i] {
+			case 'x', 'X':
+				return true
+			case 'H', 'I', 'u', 'p', 's', 'i', 'g', 'F', 'a', 'l', 'L', '0', '1', 'q', 'h', 'V':
+			default:
+				return false
+			}
+		}
+	}
+	return false
+}
+
+func hasFdExecSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
+		if bin != "fd" && bin != "fdfind" {
+			continue
+		}
+		for _, arg := range args {
+			if arg == "--" {
+				break
+			}
+			if isFdExecFlag(arg) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasBatPagerSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
+		if bin != "bat" && bin != "batcat" {
+			continue
+		}
+		for _, arg := range args {
+			arg = strings.ToLower(normalizePosixFlagToken(arg))
+			if arg == "--" {
+				break
+			}
+			if arg == "--pager" || strings.HasPrefix(arg, "--pager=") ||
+				arg == "--config-file" || strings.HasPrefix(arg, "--config-file=") ||
+				arg == "--config-dir" || strings.HasPrefix(arg, "--config-dir=") ||
+				arg == "--lessopen" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasSortExecSegments(segs []shellSegment) bool {
+	for _, seg := range segs {
+		bin, _, args, _ := segmentCommandTokens(seg.tokens, true)
+		if bin != "sort" {
+			continue
+		}
+		for _, arg := range args {
+			arg = strings.ToLower(normalizePosixFlagToken(arg))
+			if arg == "--" {
+				break
+			}
+			if arg == "--compress-program" || strings.HasPrefix(arg, "--compress-program=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// normalizePosixFlagToken strips outer quotes and POSIX backslash escapes from
+// non-Windows-path flag tokens (e.g. \--pager=sh, --\pager=sh, \-x).
+func normalizePosixFlagToken(arg string) string {
+	s := strings.Trim(arg, `'"`)
+	if isWindowsDrivePath(s) || strings.HasPrefix(s, `\\`) {
+		return s
+	}
+	return strings.ReplaceAll(s, `\`, "")
 }
 
 func normalizeRiskBinName(tok string) string {

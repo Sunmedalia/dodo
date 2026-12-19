@@ -40,12 +40,13 @@ type winDirWatcher struct {
 	wg           sync.WaitGroup
 }
 
-func (w *winDirWatcher) ID() uint64           { return w.id }
-func (w *winDirWatcher) Active() bool         { return w.active.Load() }
-func (w *winDirWatcher) TreeEpoch() uint64    { return w.treeEpoch.Load() }
-func (w *winDirWatcher) ContentEpoch() uint64 { return w.contentEpoch.Load() }
-func (w *winDirWatcher) BumpTreeEpoch()       { w.treeEpoch.Add(1) }
-func (w *winDirWatcher) BumpContentEpoch()    { w.contentEpoch.Add(1) }
+func (w *winDirWatcher) ID() uint64            { return w.id }
+func (w *winDirWatcher) Active() bool          { return w.active.Load() }
+func (w *winDirWatcher) CoversDir(string) bool { return true }
+func (w *winDirWatcher) TreeEpoch() uint64     { return w.treeEpoch.Load() }
+func (w *winDirWatcher) ContentEpoch() uint64  { return w.contentEpoch.Load() }
+func (w *winDirWatcher) BumpTreeEpoch()        { w.treeEpoch.Add(1) }
+func (w *winDirWatcher) BumpContentEpoch()     { w.contentEpoch.Add(1) }
 
 func (w *winDirWatcher) Stop() {
 	w.stopOnce.Do(func() {

@@ -482,7 +482,7 @@ func ShapeOutputWithSpill(text, existingSpillPath, scratchDir, tag string, maxBy
 	note := fmt.Sprintf("\n\n... [output truncated: %d bytes omitted across %d total lines", omitted, totalLines)
 	if existingSpillPath != "" {
 		spillPath = existingSpillPath
-		note += fmt.Sprintf("; full raw output saved to %s (page through it with Read file_path=<that path> offset=N)", existingSpillPath)
+		note += fmt.Sprintf("; full raw output saved to %s (search with Grep path=<that path> pattern=... or page with Read file_path=<that path> offset=N)", existingSpillPath)
 	} else if scratchDir != "" {
 		if err := os.MkdirAll(scratchDir, 0700); err == nil {
 			safeTag := sanitizeTag(tag)
@@ -490,7 +490,7 @@ func ShapeOutputWithSpill(text, existingSpillPath, scratchDir, tag string, maxBy
 			full := filepath.Join(scratchDir, fname)
 			if err := os.WriteFile(full, []byte(text), 0600); err == nil {
 				spillPath = full
-				note += fmt.Sprintf("; full output saved to %s (page through it with Read file_path=<that path> offset=N)", full)
+				note += fmt.Sprintf("; full output saved to %s (search with Grep path=<that path> pattern=... or page with Read file_path=<that path> offset=N)", full)
 			}
 		}
 	}
@@ -506,14 +506,24 @@ func extractOmittedSignalLines(mid string, startLine, maxLines, maxBytes int) st
 	if mid == "" || maxLines <= 0 || maxBytes <= 0 {
 		return ""
 	}
-	var sb strings.Builder
 	const header = "Key error/failure lines from omitted middle:\n"
-	sb.WriteString(header)
-	seen := make(map[string]bool, maxLines)
-	kept := 0
+	headQuota := maxLines
+	tailQuota := 0
+	if maxLines >= 4 {
+		headQuota = (maxLines*5 + 4) / 9 // ~10 for maxLines=18
+		tailQuota = maxLines - headQuota // ~8 for maxLines=18
+	}
+	type signalEntry struct {
+		lineNo  int
+		snippet string
+	}
+	seen := make(map[string]bool, maxLines*2)
+	headEntries := make([]signalEntry, 0, headQuota)
+	tailEntries := make([]signalEntry, 0, tailQuota)
+
 	lineNo := startLine
 	rest := mid
-	for len(rest) > 0 && kept < maxLines {
+	for len(rest) > 0 {
 		var line string
 		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
 			line = rest[:nl]
@@ -529,14 +539,47 @@ func extractOmittedSignalLines(mid string, startLine, maxLines, maxBytes int) st
 			if len(snippet) > 220 {
 				snippet = validUTF8Prefix(snippet, 220) + "…"
 			}
-			entry := fmt.Sprintf("  L%d: %s\n", lineNo, snippet)
-			if sb.Len()+len(entry) > maxBytes {
-				break
+			ent := signalEntry{lineNo: lineNo, snippet: snippet}
+			if len(headEntries) < headQuota {
+				headEntries = append(headEntries, ent)
+				if tailQuota == 0 && len(headEntries) >= headQuota {
+					break
+				}
+			} else if tailQuota > 0 {
+				if len(tailEntries) < tailQuota {
+					tailEntries = append(tailEntries, ent)
+				} else {
+					copy(tailEntries, tailEntries[1:])
+					tailEntries[tailQuota-1] = ent
+				}
 			}
-			sb.WriteString(entry)
-			kept++
 		}
 		lineNo++
+	}
+	if len(headEntries) == 0 && len(tailEntries) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(header)
+	kept := 0
+	appendEnt := func(e signalEntry) bool {
+		entry := fmt.Sprintf("  L%d: %s\n", e.lineNo, e.snippet)
+		if sb.Len()+len(entry) > maxBytes {
+			return false
+		}
+		sb.WriteString(entry)
+		kept++
+		return true
+	}
+	for _, e := range headEntries {
+		if !appendEnt(e) {
+			break
+		}
+	}
+	for _, e := range tailEntries {
+		if !appendEnt(e) {
+			break
+		}
 	}
 	if kept == 0 {
 		return ""
@@ -553,9 +596,29 @@ func isHighSignalErrorLine(trimmed string) bool {
 	if strings.Contains(lower, "--- fail:") ||
 		strings.HasPrefix(lower, "fail\t") ||
 		strings.Contains(lower, "undefined:") ||
+		strings.Contains(lower, "undefined reference") ||
+		strings.Contains(lower, "linker command failed") ||
+		strings.Contains(lower, "compilation terminated") ||
+		strings.Contains(lower, "collect2: error") ||
+		strings.Contains(lower, "error[e") ||
+		strings.Contains(lower, "make: ***") ||
+		strings.Contains(lower, "no such file or directory") ||
+		strings.Contains(lower, "permission denied") ||
+		strings.Contains(lower, "command not found") ||
+		strings.Contains(lower, "cannot find ") ||
+		strings.Contains(lower, "core dumped") ||
+		strings.Contains(lower, "out of memory") ||
+		strings.Contains(lower, "oom-killer") ||
+		strings.Contains(lower, "exit status ") ||
 		strings.Contains(lower, "syntaxerror") ||
 		strings.Contains(lower, "typeerror") ||
 		strings.Contains(lower, "referenceerror") ||
+		strings.Contains(lower, "modulenotfounderror") ||
+		strings.Contains(lower, "importerror") ||
+		strings.Contains(lower, "attributeerror") ||
+		strings.Contains(lower, "keyerror") ||
+		strings.Contains(lower, "valueerror") ||
+		strings.Contains(lower, "runtimeerror") ||
 		strings.Contains(lower, "segmentation fault") {
 		return true
 	}

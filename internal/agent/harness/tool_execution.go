@@ -364,6 +364,31 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, w
 			return true
 		}
 	}
+	if call.ToolName == "Exec" {
+		var in struct {
+			Program string   `json:"program"`
+			Args    []string `json:"args"`
+			CWD     string   `json:"cwd"`
+		}
+		if json.Unmarshal(call.Input, &in) == nil && strings.TrimSpace(in.Program) != "" {
+			if strings.TrimSpace(in.CWD) != "" {
+				return false
+			}
+			risk, _ := acp.ClassifyExecRiskInDir(in.Program, in.Args, workspaceRoot, "")
+			if risk != tools.RiskLow {
+				return false
+			}
+			if !bypass {
+				if _, sensitive := acp.DetectSensitiveFileExec(in.Program, in.Args); sensitive {
+					return false
+				}
+				if outside, _ := acp.DetectCrossWorkspaceExecInDir(in.Program, in.Args, workspaceRoot, ""); outside {
+					return false
+				}
+			}
+			return true
+		}
+	}
 	return false
 }
 

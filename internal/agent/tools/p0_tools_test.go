@@ -48,19 +48,33 @@ func TestP0GrepIgnoreCaseDedupAndTruncationNotice(t *testing.T) {
 		t.Fatalf("expected line with 3 submatches printed once, got %d:\n%s", cnt, dedupOut.Text)
 	}
 
-	// 3. Global search.Limit (2000) truncation must surface an explicit warning in files_with_matches mode.
+	// 3. Global search.Limit (2000) truncation must surface an explicit warning in
+	// content mode, while files_with_matches uses per-file fast-path without being
+	// starved by a single high-hit file.
 	truncWS := t.TempDir()
 	if err := os.WriteFile(filepath.Join(truncWS, "many.txt"), []byte(strings.Repeat("NEEDLE_TRUNC\n", 2100)), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(truncWS, "zzz_other.txt"), []byte("NEEDLE_TRUNC\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	truncEC := &ExecContext{Host: agent.NewLocalHostEnv(truncWS, false, true), Mode: "auto"}
-	rawTrunc, _ := json.Marshal(map[string]any{
+	rawFiles, _ := json.Marshal(map[string]any{
 		"pattern":     "NEEDLE_TRUNC",
 		"output_mode": "files_with_matches",
 	})
+	filesOut := (GrepTool{}).Execute(context.Background(), truncEC, rawFiles)
+	if filesOut.IsError || !strings.Contains(filesOut.Text, "many.txt") || !strings.Contains(filesOut.Text, "zzz_other.txt") {
+		t.Fatalf("expected files_with_matches to return both files without single-file truncation, got:\n%s", filesOut.Text)
+	}
+	rawTrunc, _ := json.Marshal(map[string]any{
+		"pattern":     "NEEDLE_TRUNC",
+		"output_mode": "content",
+		"head_limit":  5000,
+	})
 	truncOut := (GrepTool{}).Execute(context.Background(), truncEC, rawTrunc)
 	if truncOut.IsError || !strings.Contains(truncOut.Text, "truncated") {
-		t.Fatalf("expected explicit truncation notice when hitting search.Limit, got:\n%s", truncOut.Text)
+		t.Fatalf("expected explicit truncation notice when hitting search.Limit in content mode, got:\n%s", truncOut.Text)
 	}
 }
 

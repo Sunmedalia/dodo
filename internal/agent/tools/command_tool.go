@@ -127,7 +127,7 @@ func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutpu
 		if !force && !lastTailEmit.IsZero() && now.Sub(lastTailEmit) < streamTailThrottle {
 			return
 		}
-		tail := lastNLines(ansi.Strip(tailBuf.String()), 6)
+		tail := lastNLines(collapseCarriageReturns(ansi.Strip(tailBuf.String())), 6)
 		tailDirty = false
 		if tail == lastTailText {
 			return
@@ -196,10 +196,10 @@ func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutpu
 		}
 	}
 
-	cleanOut := ansi.Strip(res.Output)
+	cleanOut := collapseCarriageReturns(ansi.Strip(res.Output))
 	shaped, spill := ShapeOutputWithSpill(cleanOut, res.SpillPath, ec.ScratchDir, "cmd", 16*1024)
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Command: %s\nExit code: %d (elapsed: %s", in.Command, res.ExitCode, res.Duration.Round(time.Millisecond))
+	fmt.Fprintf(&sb, "Command: %s\nExit code: %d (elapsed: %s", compactCommandHeader(in.Command), res.ExitCode, res.Duration.Round(time.Millisecond))
 	if res.Signal != "" {
 		fmt.Fprintf(&sb, ", terminated by signal: %s", res.Signal)
 	}
@@ -214,7 +214,7 @@ func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutpu
 		fmt.Fprintf(&sb, "Warning: %s\n", res.SandboxWarning)
 	}
 	if res.Truncated && spill != "" && !strings.Contains(shaped, spill) {
-		fmt.Fprintf(&sb, "Full raw output saved to %s (page through it with Read file_path=%s offset=N)\n", spill, spill)
+		fmt.Fprintf(&sb, "Full raw output saved to %s (search with Grep path=%s pattern=... or page with Read file_path=%s offset=N)\n", spill, spill, spill)
 	}
 	if res.SpillTruncated && spill != "" {
 		fmt.Fprintf(&sb, "Note: raw spill file %s reached the 32 MiB cap; later bytes beyond 32 MiB were not written to disk (tail is still preserved below).\n", spill)
@@ -387,6 +387,73 @@ func reviewBashCommand(ctx context.Context, ec *ExecContext, in commandInput, cw
 	return nil
 }
 
+func collapseCarriageReturns(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	rest := s
+	for {
+		nl := strings.IndexByte(rest, '\n')
+		var line string
+		hasNL := nl >= 0
+		if hasNL {
+			line = rest[:nl]
+			rest = rest[nl+1:]
+		} else {
+			line = rest
+			rest = ""
+		}
+		if strings.ContainsRune(line, '\r') {
+			parts := strings.Split(line, "\r")
+			chosen := ""
+			for i := len(parts) - 1; i >= 0; i-- {
+				if parts[i] != "" {
+					chosen = parts[i]
+					break
+				}
+			}
+			sb.WriteString(chosen)
+		} else {
+			sb.WriteString(line)
+		}
+		if hasNL {
+			sb.WriteByte('\n')
+		}
+		if rest == "" {
+			break
+		}
+	}
+	return sb.String()
+}
+
+func compactCommandHeader(cmd string) string {
+	norm := strings.TrimSpace(strings.ReplaceAll(cmd, "\r\n", "\n"))
+	if !strings.ContainsRune(norm, '\n') {
+		if len(norm) <= 140 {
+			return norm
+		}
+		return validUTF8Prefix(norm, 136) + "..."
+	}
+	lines := strings.Split(norm, "\n")
+	first := ""
+	for _, l := range lines {
+		if t := strings.TrimSpace(l); t != "" {
+			first = t
+			break
+		}
+	}
+	if len(first) > 120 {
+		first = validUTF8Prefix(first, 116) + "..."
+	}
+	return fmt.Sprintf("%s ... (%d lines)", first, len(lines))
+}
+
 func lastNLines(s string, n int) string {
 	if s == "" || n <= 0 {
 		return ""
@@ -501,7 +568,7 @@ func formatBgProcessOutput(verb string, info agent.BackgroundProcessInfo) ToolOu
 	if info.SandboxWarning != "" {
 		fmt.Fprintf(&sb, "Warning: %s\n", info.SandboxWarning)
 	}
-	cleanTail := ansi.Strip(info.Tail)
+	cleanTail := collapseCarriageReturns(ansi.Strip(info.Tail))
 	if strings.TrimSpace(cleanTail) != "" {
 		sb.WriteString("\nRecent output:\n")
 		sb.WriteString(cleanTail)

@@ -37,12 +37,38 @@ func isKqueuePlatform() bool {
 	}
 }
 
+func parseInotifyMaxUserWatches(data string) int {
+	s := strings.TrimSpace(data)
+	if s == "" {
+		return 0
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0
+		}
+		d := int(s[i] - '0')
+		if n > (1<<28-d)/10 {
+			return 1 << 28
+		}
+		n = n*10 + d
+	}
+	return n
+}
+
 func unixWatchMaxDirs() int {
 	if ov := int(unixWatchMaxDirsForTest.Load()); ov > 0 {
 		return ov
 	}
 	if isKqueuePlatform() {
 		return 512
+	}
+	if runtime.GOOS == "linux" {
+		if raw, err := os.ReadFile("/proc/sys/fs/inotify/max_user_watches"); err == nil {
+			if sysMax := parseInotifyMaxUserWatches(string(raw)); sysMax > 0 {
+				return min(4096, min(sysMax, max(256, sysMax/4)))
+			}
+		}
 	}
 	return 4096
 }
@@ -312,6 +338,16 @@ func (w *unixDirWatcher) TreeEpoch() uint64    { return w.treeEpoch.Load() }
 func (w *unixDirWatcher) ContentEpoch() uint64 { return w.contentEpoch.Load() }
 func (w *unixDirWatcher) BumpTreeEpoch()       { w.treeEpoch.Add(1) }
 func (w *unixDirWatcher) BumpContentEpoch()    { w.contentEpoch.Add(1) }
+
+func (w *unixDirWatcher) CoversDir(canonDir string) bool {
+	if !w.Active() {
+		return false
+	}
+	w.mu.Lock()
+	_, ok := w.watchedDirs[canonDir]
+	w.mu.Unlock()
+	return ok
+}
 
 func (w *unixDirWatcher) Stop() {
 	w.stopOnce.Do(func() {

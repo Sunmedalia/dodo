@@ -26,13 +26,14 @@ func newFakeDirWatcher(id uint64) *fakeDirWatcher {
 	return w
 }
 
-func (w *fakeDirWatcher) ID() uint64           { return w.id }
-func (w *fakeDirWatcher) Active() bool         { return w.active.Load() }
-func (w *fakeDirWatcher) TreeEpoch() uint64    { return w.treeEpoch.Load() }
-func (w *fakeDirWatcher) ContentEpoch() uint64 { return w.contentEpoch.Load() }
-func (w *fakeDirWatcher) BumpTreeEpoch()       { w.treeEpoch.Add(1) }
-func (w *fakeDirWatcher) BumpContentEpoch()    { w.contentEpoch.Add(1) }
-func (w *fakeDirWatcher) Stop()                { w.active.Store(false) }
+func (w *fakeDirWatcher) ID() uint64            { return w.id }
+func (w *fakeDirWatcher) Active() bool          { return w.active.Load() }
+func (w *fakeDirWatcher) CoversDir(string) bool { return true }
+func (w *fakeDirWatcher) TreeEpoch() uint64     { return w.treeEpoch.Load() }
+func (w *fakeDirWatcher) ContentEpoch() uint64  { return w.contentEpoch.Load() }
+func (w *fakeDirWatcher) BumpTreeEpoch()        { w.treeEpoch.Add(1) }
+func (w *fakeDirWatcher) BumpContentEpoch()     { w.contentEpoch.Add(1) }
+func (w *fakeDirWatcher) Stop()                 { w.active.Store(false) }
 
 func TestWorkspaceCacheTreeSingleflightAndInvalidation(t *testing.T) {
 	root := t.TempDir()
