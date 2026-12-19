@@ -16,6 +16,7 @@ Use this single skill as the entry point for all Dodo CLI capabilities. **Read o
 | Control daemon, PTY panes, splits, Git worktrees, drive CLI/Dodo agents, wait/capture/events, layouts, or `--agent-run` | [references/mux.md](references/mux.md) | [references/mux-commands.md](references/mux-commands.md) |
 | Install, verify, uninstall, or emit external CLI lifecycle hooks (`claude`, `gemini`, `codex`, `cursor`, `agy`, `pi`, `opencode`, generic) | [references/hooks.md](references/hooks.md) | [references/hooks-protocol.md](references/hooks-protocol.md) |
 | Send/read/ack/watch async multi-harness messages, handoffs, or hook alerts (`dodo inbox` / native `Inbox` tool) | [references/inbox.md](references/inbox.md) | [references/inbox-protocol.md](references/inbox-protocol.md) |
+| Collaborate in multi-agent `@mention` group rooms (`dodo group` / `GroupPost` tool / `PaneGroup`) | [references/group.md](references/group.md) | — |
 | Coordinate supervised workers, task DAGs, decision gates, YAML workflows, or report from a managed worker (`$DODO_DISPATCH_ID`) | [references/orchestration.md](references/orchestration.md) | — |
 
 ## 2. Core Essentials (Always Apply)
@@ -49,4 +50,5 @@ If `$DODO_DISPATCH_ID` is set in your environment, you are running as a Dodo man
 | **Quick launch** | `dodo mux new-tab --agent pi --json` · `dodo mux split -x --agent codex --json` · `dodo mux split -v --agent pi -d --json` |
 | **Hooks** | `dodo hook status [--project] --json` · `dodo hook install <agent> [--project] --dry-run` · `dodo hook test <agent>` · `dodo hook uninstall <agent> --yes` |
 | **Inbox** | `dodo inbox unread --to <agent> --json` · `dodo inbox send --to <agent> --stdin <<'EOF'` · `dodo inbox ack --reader <agent> <msg_id> --json` · `dodo mux events --types inbox.message --timeout 60s --json` |
+| **Groups** | `dodo group create <name> --json` · `dodo group candidates --json` · `dodo group add <g> --agent claude --json` · `dodo group send <g> "@claude ..." --json` · `dodo group reply --group <g> --dispatch <d> --stdin <<'EOF'` |
 | **Orchestration** | `dodo worker start --agent codex --task "..." --worktree new --request-id <id> --json` · `dodo run create` / `show` / `diff` / `integrate` · `dodo task create` / `wait` / `ask` · `dodo gate list` / `resolve` · `dodo workflow validate` / `run` |

@@ -35,6 +35,8 @@ type MetadataSnapshot struct {
 // Inspection holds the resolved foreground process and AI agent detection
 // metadata for a running terminal session.
 type Inspection struct {
+	// DirectPID identifies the verified sole process of a Windows ConPTY job.
+	DirectPID      int
 	ShellPID       int
 	ForegroundPGID int
 	Shell          string
@@ -229,6 +231,38 @@ func (s *Session) SnapshotMetadata(shell string) MetadataSnapshot {
 	}
 	s.fdMu.RUnlock()
 	return snap
+}
+
+// InputProcessID is the verified foreground group on Unix or the directly
+// launched, sole process on a local Windows console.
+func (i Inspection) InputProcessID() int {
+	if i.DirectPID > 0 {
+		return i.DirectPID
+	}
+	return i.ForegroundPGID
+}
+
+// InspectForeground uses process identity only. It deliberately does not
+// read mutable VT state or use window titles as evidence for automated input.
+func (s *Session) InspectForeground() Inspection {
+	if s == nil {
+		return Inspection{}
+	}
+	if s.backend != nil {
+		info, ok := s.backend.Inspect("", "")
+		if !ok {
+			return Inspection{}
+		}
+		return info
+	}
+	if s.directProgram && s.local != nil && s.cmd == nil {
+		return s.inspectDirectProgram()
+	}
+	pgid, pid := s.foregroundAndShellPID()
+	if pgid <= 0 {
+		return Inspection{}
+	}
+	return InspectSnapshot(MetadataSnapshot{ShellPID: pid, ForegroundPGID: pgid})
 }
 
 // InspectSnapshot resolves the foreground process group and agent identity for
@@ -620,6 +654,20 @@ func matchAgentPath(raw string) (agentSpec, bool) {
 	base := strings.ToLower(filepath.Base(raw))
 	base = strings.TrimSuffix(base, filepath.Ext(base))
 	return matchAgentToken(base)
+}
+
+// WindowsAgentExecutable recognizes only explicit agent executable names.
+// Wrappers can launch a different child and cannot be bound to the job leader.
+func WindowsAgentExecutable(path string) (id, name string) {
+	base := strings.ToLower(filepath.Base(path))
+	if !strings.HasSuffix(base, ".exe") {
+		return "", ""
+	}
+	spec, ok := matchAgentToken(strings.TrimSuffix(base, ".exe"))
+	if !ok {
+		return "", ""
+	}
+	return spec.id, spec.name
 }
 
 func matchAgentToken(token string) (agentSpec, bool) {

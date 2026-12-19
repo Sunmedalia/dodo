@@ -495,6 +495,81 @@ func firstString(vals ...string) string {
 	return ""
 }
 
+func extractLastAssistantFromTranscript(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" || !filepath.IsAbs(path) {
+		return ""
+	}
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	const tailLimit = 64 * 1024
+	offset := st.Size() - tailLimit
+	if offset < 0 {
+		offset = 0
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, tailLimit))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(data), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(line), &obj) != nil {
+			continue
+		}
+		role, _ := obj["role"].(string)
+		typ, _ := obj["type"].(string)
+		if msg, ok := obj["message"].(map[string]any); ok {
+			if r, ok := msg["role"].(string); ok && strings.EqualFold(r, "assistant") {
+				if txt := extractTranscriptContentText(msg["content"]); txt != "" {
+					return txt
+				}
+			}
+		}
+		if strings.EqualFold(role, "assistant") || strings.EqualFold(typ, "assistant") {
+			if txt := extractTranscriptContentText(obj["content"]); txt != "" {
+				return txt
+			}
+		}
+	}
+	return ""
+}
+
+func extractTranscriptContentText(content any) string {
+	switch c := content.(type) {
+	case string:
+		return strings.TrimSpace(c)
+	case []any:
+		var parts []string
+		for _, item := range c {
+			if m, ok := item.(map[string]any); ok {
+				if t, _ := m["type"].(string); t == "text" || t == "" {
+					if s, ok := m["text"].(string); ok && strings.TrimSpace(s) != "" {
+						parts = append(parts, strings.TrimSpace(s))
+					}
+				}
+			}
+		}
+		return strings.Join(parts, "\n")
+	default:
+		return ""
+	}
+}
+
 func mergeHookPayload(req *daemon.MuxHookRequest, raw []byte) {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
@@ -535,7 +610,12 @@ func mergeHookPayload(req *daemon.MuxHookRequest, raw []byte) {
 			// Never fall back to user input fields ("prompt" / "lastUserInput") on
 			// turn-completion hooks (e.g. AGY Stop), which would broadcast the user's
 			// prompt instead of the assistant's reply.
-			req.Message = str("last_assistant_message", "last-assistant-message", "assistant_message", "assistantMessage", "response", "final_response", "finalResponse", "message", "error", "reason", "title", "notification_type", "terminationReason")
+			req.Message = str("last_assistant_message", "last-assistant-message", "assistant_message", "assistantMessage", "prompt_response", "response", "final_response", "finalResponse", "message", "error", "reason", "title", "notification_type", "terminationReason")
+			if req.Message == "" {
+				if tp := str("transcript_path", "transcriptPath"); tp != "" {
+					req.Message = extractLastAssistantFromTranscript(tp)
+				}
+			}
 		default:
 			req.Message = str("message", "last_assistant_message", "last-assistant-message", "error", "reason", "prompt", "lastUserInput", "title", "notification_type", "terminationReason")
 		}

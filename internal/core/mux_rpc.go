@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"dodo/internal/daemon"
+	"dodo/internal/group"
 	"dodo/internal/orchestration"
 )
 
@@ -354,6 +355,17 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 			return nil, invalidControl(err.Error())
 		}
 		res, err := m.muxInbox(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionMuxGroup:
+		var req group.Request
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.muxGroup(ctx, req)
 		if err != nil {
 			return nil, err
 		}

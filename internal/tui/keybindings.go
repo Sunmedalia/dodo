@@ -61,6 +61,7 @@ var knownKeyActions = map[string]bool{
 	"workbench.jump_permission":  true,
 	"workbench.jump_back":        true,
 	"workbench.open_inbox":       true,
+	"workbench.open_group":       true,
 	"workbench.workspace_1":      true,
 	"workbench.workspace_2":      true,
 	"workbench.workspace_3":      true,
@@ -146,6 +147,8 @@ func canonicalKeyAction(raw string) string {
 		return "pane.toggle_files"
 	case "pane.inbox":
 		return "workbench.open_inbox"
+	case "pane.group":
+		return "workbench.open_group"
 	case "pane.splitright":
 		return "pane.split_right"
 	case "pane.splitdown":
@@ -211,6 +214,7 @@ func defaultKeySpecs() []defaultKeySpec {
 		{"alt+z", "pane.zoom", scopeGlobal},
 		{"alt+p", "workbench.jump_permission", scopeGlobal},
 		{"alt+i", "workbench.open_inbox", scopeGlobal},
+		{"alt+g", "workbench.open_group", scopeGlobal},
 		{"alt+v", "pane.split_right", scopeGlobal},
 		{"alt+s", "pane.split_down", scopeGlobal},
 		{"alt+h", "pane.nav_left", scopeGlobal},
@@ -256,6 +260,7 @@ func defaultKeySpecs() []defaultKeySpec {
 		{"ctrl+space>backspace", "workbench.jump_back", scopeGlobal},
 		{"ctrl+space>ctrl+h", "workbench.jump_back", scopeGlobal}, // BS (0x08)
 		{"ctrl+space>i", "workbench.open_inbox", scopeGlobal},
+		{"ctrl+space>shift+g", "workbench.open_group", scopeGlobal},
 		{"ctrl+space>:", "workbench.command_palette", scopeGlobal},
 		{"ctrl+space>space", "workbench.command_palette", scopeGlobal},
 		{"ctrl+space>o", "workbench.quick_open", scopeGlobal},
@@ -803,6 +808,9 @@ func (a *App) executeKeyAction(action string) bool {
 		return true
 	case "workbench.open_inbox":
 		a.openInboxPane()
+		return true
+	case "workbench.open_group":
+		a.openGroupPane()
 		return true
 	case "pane.split_right":
 		a.openSplitPickerModal(core.SplitHorizontal)

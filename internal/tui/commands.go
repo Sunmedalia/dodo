@@ -21,6 +21,7 @@ func defaultGlobalKeybindings() map[string]string {
 		"alt+d":           "pane.diff",
 		"alt+f":           "pane.files",
 		"alt+i":           "pane.inbox",
+		"alt+g":           "pane.group",
 		"alt+n":           "workspace.new",
 		"alt+shift+n":     "tab.new",
 		"alt+,":           "tab.prev",

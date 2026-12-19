@@ -64,6 +64,8 @@ const (
 	FocusConfig
 	FocusInbox
 	FocusSidebar
+	FocusGroupInput
+	FocusGroupLog
 )
 
 func (f FocusTarget) Label() string {
@@ -84,6 +86,10 @@ func (f FocusTarget) Label() string {
 		return "Inbox"
 	case FocusSidebar:
 		return "Workspaces"
+	case FocusGroupInput:
+		return "Group"
+	case FocusGroupLog:
+		return "Group (Scroll)"
 	default:
 		return "Agent"
 	}
@@ -248,6 +254,7 @@ type App struct {
 	filesViews      map[int]*filesPaneView
 	configViews     map[int]*configPaneView
 	inboxViews      map[int]*inboxPaneView
+	groupViews      map[int]*groupPaneView
 	prStates        map[string]*prState         // gh pull request cache keyed by workspace root
 	issueStates     map[string]*issueState      // gh issue cache keyed by workspace root
 	historyStates   map[string]*gitHistoryState // git commit/branch/stash cache keyed by workspace root
@@ -411,6 +418,7 @@ func New(opts AppOptions) *App {
 		filesViews:           map[int]*filesPaneView{},
 		configViews:          map[int]*configPaneView{},
 		inboxViews:           map[int]*inboxPaneView{},
+		groupViews:           map[int]*groupPaneView{},
 		notifyCh:             make(chan struct{}, 1),
 		termNotifyCh:         make(chan struct{}, 1),
 		termDataCh:           make(chan struct{}, 1),
@@ -1690,6 +1698,8 @@ func (a *App) SyncFocusWithActivePane() {
 		a.focus = FocusConfig
 	case core.PaneInbox:
 		a.focus = FocusInbox
+	case core.PaneGroup:
+		a.focus = FocusGroupInput
 	}
 	a.syncTerminalFocus()
 }
@@ -2837,7 +2847,7 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.prStates)+len(a.issueStates)+len(a.historyStates)+len(a.attention.lastState) == 0 {
+	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.groupViews)+len(a.prStates)+len(a.issueStates)+len(a.historyStates)+len(a.attention.lastState) == 0 {
 		return
 	}
 	live := a.mgr.LivePaneIDs()
@@ -2879,6 +2889,11 @@ func (a *App) pruneClosedPaneViews() {
 	for id := range a.inboxViews {
 		if _, ok := live[id]; !ok {
 			delete(a.inboxViews, id)
+		}
+	}
+	for id := range a.groupViews {
+		if _, ok := live[id]; !ok {
+			delete(a.groupViews, id)
 		}
 	}
 	for root := range a.prStates {
@@ -2958,6 +2973,10 @@ func (a *App) reconcileFocus() {
 		a.focus = FocusConfig
 	case core.PaneInbox:
 		a.focus = FocusInbox
+	case core.PaneGroup:
+		if a.focus != FocusGroupInput && a.focus != FocusGroupLog {
+			a.focus = FocusGroupInput
+		}
 	}
 	a.syncTerminalFocus()
 }
@@ -3083,6 +3102,8 @@ func (a *App) drawCanvas() {
 			a.drawConfigPane(ws, p, r, focused)
 		case core.PaneInbox:
 			a.drawInboxPane(ws, p, r, focused)
+		case core.PaneGroup:
+			a.drawGroupPane(ws, p, r, focused)
 		}
 	}
 	// A resize guide replaces all focus corners, including those away from

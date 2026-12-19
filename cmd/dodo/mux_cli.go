@@ -394,6 +394,8 @@ func dispatchMuxSubcommand(globals muxGlobalOpts, sub string, subArgs []string, 
 		return runHookCLIWithGlobals(globals, subArgs, env)
 	case "inbox":
 		return runInboxCLIWithGlobals(globals, subArgs, env)
+	case "group":
+		return runGroupCLIWithGlobals(globals, subArgs, env)
 	default:
 		return 1, fmt.Errorf("unknown mux subcommand %q (run 'dodo mux help')", sub)
 	}

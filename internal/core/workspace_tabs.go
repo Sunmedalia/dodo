@@ -40,6 +40,20 @@ func (m *WorkspaceManager) PaneRefByID(paneID int) string {
 	return ""
 }
 
+// PaneRefByUID returns the canonical scoped pane ref for a persistent pane UID.
+func (m *WorkspaceManager) PaneRefByUID(uid string) string {
+	if m == nil || strings.TrimSpace(uid) == "" {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ws, p, err := m.resolveTargetLocked(uid)
+	if err != nil || p == nil || ws == nil {
+		return ""
+	}
+	return p.ScopeRef(ws.ID)
+}
+
 type WorkspaceTabStatus struct {
 	ID           int
 	Index        int    // 1-based position in the workspace
@@ -182,6 +196,8 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 		ps.Title = "Settings"
 	case PaneInbox:
 		ps.Title = "Inbox"
+	case PaneGroup:
+		ps.Title = "Group"
 	default:
 		ps.Title = string(p.Kind)
 	}
@@ -298,6 +314,8 @@ func tabBaseTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
 		return "Settings"
 	case PaneInbox:
 		return "Inbox"
+	case PaneGroup:
+		return "Group"
 	}
 	return "Tab"
 }

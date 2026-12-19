@@ -599,3 +599,37 @@ func (s *Session) reapLocalPTY() {
 	}
 	lp.closeAllHandles()
 }
+
+// Windows has no tcgetpgrp. Accept only the process launched into our own
+// ConPTY job while it is alive and has no other processes sharing that job.
+// An attached shell, a wrapper or an unverifiable job never qualifies.
+func (s *Session) inspectDirectProgram() Inspection {
+	p := s.local
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.hpcClosed || p.writeClosed || p.procHandle == 0 || p.jobHandle == 0 || p.pid == 0 {
+		return Inspection{}
+	}
+	var name [1024]uint16
+	size := uint32(len(name))
+	if err := windows.QueryFullProcessImageName(p.procHandle, 0, &name[0], &size); err != nil {
+		return Inspection{}
+	}
+	path := windows.UTF16ToString(name[:size])
+	id, display := WindowsAgentExecutable(path)
+	if id == "" {
+		return Inspection{}
+	}
+	// JOBOBJECT_BASIC_PROCESS_ID_LIST with room for exactly one process.
+	var ids struct {
+		Assigned, Count uint32
+		ID              uintptr
+	}
+	if err := windows.QueryInformationJobObject(p.jobHandle, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&ids)), uint32(unsafe.Sizeof(ids)), nil); err != nil || ids.Assigned != 1 || ids.Count != 1 || ids.ID != uintptr(p.pid) {
+		return Inspection{}
+	}
+	if state, err := windows.WaitForSingleObject(p.procHandle, 0); err != nil || state != uint32(windows.WAIT_TIMEOUT) {
+		return Inspection{}
+	}
+	return Inspection{DirectPID: int(p.pid), Foreground: normalizeCommandBase(path), Agent: id, AgentName: display}
+}

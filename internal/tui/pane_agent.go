@@ -36,6 +36,7 @@ var builtinSlashCmds = []slashCmd{
 	{"/config", "Alias for /settings"},
 	{"/hooks", "Open Settings → Hooks"},
 	{"/inbox", "Open shared Agent Inbox (or /inbox [@agent] <msg> to send)"},
+	{"/group", "Open multi-agent @mention Group chat workbench"},
 	{"/model", "Select LLM provider & model"},
 	{"/apikey", "Configure LLM provider API key (0600 secrets)"},
 	{"/resume", "Browse and resume saved Native Agent sessions (/resume [id|latest])"},
@@ -1905,6 +1906,9 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			} else {
 				a.openInboxPane()
 			}
+			return
+		case "/group":
+			a.openGroupPane()
 			return
 		case "/sessions", "/resume":
 			if strings.EqualFold(strings.TrimSpace(arg), "latest") {

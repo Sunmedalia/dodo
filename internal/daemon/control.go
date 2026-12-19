@@ -47,6 +47,7 @@ const (
 	ActionMuxBatch           = "mux.batch"
 	ActionMuxHook            = "mux.hook"
 	ActionMuxInbox           = "mux.inbox"
+	ActionMuxGroup           = "mux.group"
 	ActionMuxSaveSession     = "mux.save_session"
 	ActionMuxRestoreSession  = "mux.restore_session"
 	ActionMuxBalanceLayout   = "mux.balance_layout"
@@ -105,7 +106,8 @@ type MuxPaneInfo struct {
 	TabID              int            `json:"tabId,omitempty"`
 	TabIndex           int            `json:"tabIndex,omitempty"`
 	TabTitle           string         `json:"tabTitle,omitempty"`
-	Kind               string         `json:"kind"` // "agent" | "terminal" | "files" | "diff" | "config"
+	Kind               string         `json:"kind"` // "agent" | "terminal" | "files" | "diff" | "config" | "inbox" | "group"
+	GroupID            string         `json:"groupId,omitempty"`
 	Title              string         `json:"title"`
 	Focused            bool           `json:"focused"`
 	Zoomed             bool           `json:"zoomed,omitempty"`
@@ -628,7 +630,8 @@ type MuxLayoutNodeSpec struct {
 	Left   *MuxLayoutNodeSpec `json:"left,omitempty"`
 	Right  *MuxLayoutNodeSpec `json:"right,omitempty"`
 	// Leaf fields:
-	Kind           string               `json:"kind,omitempty"` // "agent" | "terminal" | "files" | "diff" | "config" | "inbox"
+	Kind           string               `json:"kind,omitempty"` // "agent" | "terminal" | "files" | "diff" | "config" | "inbox" | "group"
+	GroupID        string               `json:"groupId,omitempty"`
 	Title          string               `json:"title,omitempty"`
 	Dir            string               `json:"dir,omitempty"`
 	TerminalCWD    string               `json:"terminalCWD,omitempty"`
@@ -815,6 +818,8 @@ type MuxEvent struct {
 	InboxRecipient string `json:"inboxRecipient,omitempty"`
 	InboxRef       string `json:"inboxRef,omitempty"`
 	InboxID        string `json:"inboxId,omitempty"`
+	GroupID        string `json:"groupId,omitempty"`
+	GroupAlias     string `json:"groupAlias,omitempty"`
 	Seq            uint64 `json:"seq"`
 	Type           string `json:"type"`
 	TimestampMs    int64  `json:"timestampMs"`

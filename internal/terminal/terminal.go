@@ -99,6 +99,8 @@ type InputOptions struct {
 }
 
 type inputJob struct {
+	guard       func() bool
+	result      chan error
 	payload     []byte
 	submit      bool
 	submitDelay time.Duration
@@ -863,6 +865,9 @@ func (s *Session) runSendLoop(w io.Writer) {
 		case <-s.done:
 			return
 		case job := <-s.sendCh:
+			if !job.allowed() {
+				continue
+			}
 			if !s.writeChunked(w, job.payload) {
 				return
 			}
@@ -879,11 +884,48 @@ func (s *Session) runSendLoop(w io.Writer) {
 					case <-timer.C:
 					}
 				}
+				if !job.allowed() {
+					continue
+				}
 				if !s.writeChunked(w, []byte{'\r'}) {
 					return
 				}
+				if job.guard != nil {
+					s.NoteSubmit()
+				}
+			}
+			if job.result != nil {
+				job.result <- nil
 			}
 		}
+	}
+}
+
+func (job inputJob) allowed() bool {
+	if job.guard == nil || job.guard() {
+		return true
+	}
+	job.result <- errors.New("terminal no longer accepts this input")
+	return false
+}
+
+// SubmitGuarded checks the target on the input writer before both paste and
+// Enter, including after queueing and the submit delay. Never fall back to
+// unbracketed raw input for an automated multi-line prompt.
+func (s *Session) SubmitGuarded(text string, guard func() bool) error {
+	if s == nil || guard == nil || !s.BracketedPasteEnabled() {
+		return errors.New("guarded submit requires bracketed paste")
+	}
+	payload := []byte(ansi.BracketedPasteStart + SanitizeInput(text) + ansi.BracketedPasteEnd)
+	done := make(chan error, 1)
+	if err := s.enqueueJob(inputJob{payload: payload, submit: true, submitDelay: 300 * time.Millisecond, guard: func() bool { return s.BracketedPasteEnabled() && guard() }, result: done}); err != nil {
+		return err
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-s.sendDone:
+		return errors.New("terminal input closed")
 	}
 }
 
@@ -931,7 +973,7 @@ func (s *Session) enqueueJob(job inputJob) error {
 			s.lastSubmitUnixNano.Store(0)
 			s.NoteInteraction()
 		}
-		if job.submit {
+		if job.submit && job.guard == nil {
 			s.NoteSubmit()
 		}
 		return nil

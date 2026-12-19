@@ -1114,6 +1114,17 @@ func (a *AgentController) Send(prompt string, focusPaths []string) error {
 
 // SendWithAttachments submits a user prompt with optional image attachments.
 func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string, images []ImageAttachment) error {
+	return a.sendTurn(context.Background(), prompt, focusPaths, images, nil)
+}
+
+type agentTurnResult struct {
+	text string
+	err  error
+}
+
+// sendTurn ties completion and cancellation to this invocation. A later turn
+// on the same pane must never inherit its reply or cancellation.
+func (a *AgentController) sendTurn(parent context.Context, prompt string, focusPaths []string, images []ImageAttachment, done chan<- agentTurnResult) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" && len(images) == 0 {
 		return nil
@@ -1158,7 +1169,8 @@ func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string
 		Text:      displayPrompt,
 		CreatedAt: time.Now(),
 	})
-	ctx, cancel := context.WithCancel(context.Background())
+	start := len(a.items)
+	ctx, cancel := context.WithCancel(parent)
 	a.cancel = cancel
 	a.plan = nil
 	a.verification = ""
@@ -1173,6 +1185,15 @@ func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string
 	go func() {
 		defer cancel()
 		var err error
+		var reply string
+		if done != nil {
+			defer func() {
+				if err == nil {
+					err = ctx.Err()
+				}
+				done <- agentTurnResult{text: reply, err: err}
+			}()
+		}
 		if runner == nil {
 			var init nativeRunnerInit
 			init, err = a.initNativeRunner()
@@ -1215,6 +1236,14 @@ func (a *AgentController) SendWithAttachments(prompt string, focusPaths []string
 			a.steering, a.followUps = nil, nil
 		}
 		a.finishOpenThinkingLocked(a.cfg.NativeAgent.UI)
+		if done != nil {
+			for i := len(a.items) - 1; i >= start; i-- {
+				if a.items[i].Kind == ItemAssistant && strings.TrimSpace(a.items[i].Text) != "" {
+					reply = a.items[i].Text
+					break
+				}
+			}
+		}
 		a.turnActive = false
 		a.cancel = nil
 		rebuildNative, _ := a.runner.(*nativeRunner)

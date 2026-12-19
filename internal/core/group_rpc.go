@@ -1,0 +1,398 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"dodo/internal/group"
+)
+
+func (m *WorkspaceManager) StopGroupDispatches(groupRef, alias string) ([]group.Dispatch, error) {
+	return m.StopRoundDispatches(groupRef, "", alias)
+}
+
+func (m *WorkspaceManager) StopRoundDispatches(groupRef, roundRef, alias string) ([]group.Dispatch, error) {
+	eng, disp, err := m.groupEngine()
+	if err != nil {
+		return nil, err
+	}
+	r, err := eng.Stop(groupRef, roundRef, alias, false)
+	if err != nil {
+		return nil, err
+	}
+	return disp.stopOwned(r), nil
+}
+
+// A pane that belongs to another group or can no longer be resolved must
+// never silently acquire the operator's routing privileges.
+func (m *WorkspaceManager) groupCaller(store *group.Store, req group.Request) ([]group.Member, bool, error) {
+	ref := strings.TrimSpace(req.CallerPaneUID)
+	if ref == "" {
+		ref = strings.TrimSpace(req.CallerPaneRef)
+	}
+	if ref == "" {
+		return nil, true, nil
+	}
+	uid, operator := ref, false
+	m.mu.RLock()
+	if _, p, err := m.resolveTargetLocked(ref); err == nil && p != nil {
+		uid = p.UID
+		operator = p.Kind == PaneTerminal && p.ExternalAgentStatus() == nil && p.DetectedAgentStatus() == nil
+	}
+	m.mu.RUnlock()
+	members, err := store.FindMembersByPaneUID(uid)
+	return members, operator && len(members) == 0, err
+}
+
+func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (group.Response, error) {
+	eng, disp, err := m.groupEngine()
+	if err != nil {
+		return group.Response{}, err
+	}
+	op := strings.ToLower(strings.TrimSpace(req.Op))
+
+	if op == "group.summarize" || op == "group.continue" {
+		_, operator, err := m.groupCaller(eng.Store(), req)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		if !operator {
+			return group.Response{}, invalidControl("only the operator may " + strings.TrimPrefix(op, "group."))
+		}
+	}
+	switch op {
+	case "group.create":
+		pol := group.DefaultPolicy()
+		if req.Policy != nil {
+			pol = req.Policy.Normalize()
+		}
+		if req.PolicyPatch != nil {
+			pol = req.PolicyPatch.Apply(pol)
+		}
+		wsID := req.WorkspaceID
+		if wsID == 0 {
+			m.mu.RLock()
+			if ws := m.activeWorkspaceLocked(); ws != nil {
+				wsID = ws.ID
+			}
+			m.mu.RUnlock()
+		}
+		g, err := eng.Store().CreateGroup(req.Name, req.Topic, wsID, pol)
+		if err != nil {
+			return group.Response{}, invalidControl(err.Error())
+		}
+		m.publishGroupEvent("group.created", g.ID, "", g.Name, g.Topic)
+		return group.Response{OK: true, Group: &g}, nil
+
+	case "group.list":
+		groups, err := eng.Store().ListGroups()
+		if err != nil {
+			return group.Response{}, invalidControl(err.Error())
+		}
+		return group.Response{OK: true, Groups: groups}, nil
+
+	case "group.show":
+		g, err := eng.Store().GetGroup(req.Group)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		members, err := eng.Store().ListMembers(g.ID)
+		if err != nil {
+			return group.Response{}, invalidControl(err.Error())
+		}
+		members = m.enrichMembers(g.ID, members)
+		active, _ := eng.Store().ActiveDispatches(g.ID)
+		return group.Response{OK: true, Group: &g, Members: members, Dispatches: active}, nil
+
+	case "group.delete":
+		if _, err := m.StopGroupDispatches(req.Group, ""); err != nil {
+			return group.Response{}, err
+		}
+		g, err := eng.Store().DeleteGroup(req.Group)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		m.publishGroupEvent("group.deleted", g.ID, "", g.Name, "")
+		return group.Response{OK: true, Group: &g}, nil
+
+	case "group.topic":
+		g, err := eng.Store().UpdateGroupTopic(req.Group, req.Topic)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		m.publishGroupEvent("group.updated", g.ID, "", "topic", g.Topic)
+		return group.Response{OK: true, Group: &g}, nil
+
+	case "group.policy":
+		g, err := eng.Store().GetGroup(req.Group)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		pol := g.Policy
+		if req.Policy != nil {
+			pol = req.Policy.Normalize()
+		}
+		if req.PolicyPatch != nil {
+			pol = req.PolicyPatch.Apply(pol)
+		}
+		updated, err := eng.Store().UpdateGroupPolicy(g.ID, pol)
+		if err != nil {
+			return group.Response{}, invalidControl(err.Error())
+		}
+		m.publishGroupEvent("group.updated", updated.ID, "", "policy", "")
+		return group.Response{OK: true, Group: &updated}, nil
+
+	case "group.candidates":
+		cands, err := m.ListGroupCandidates(req.Group)
+		if err != nil {
+			return group.Response{}, invalidControl(err.Error())
+		}
+		return group.Response{OK: true, Candidates: cands}, nil
+
+	case "group.add_member":
+		mem, err := m.AddGroupMember(ctx, group.AddMemberRequest{
+			Group:            req.Group,
+			AgentID:          req.AgentID,
+			Pane:             req.Pane,
+			Alias:            req.Alias,
+			Role:             req.Role,
+			Source:           req.Source,
+			WorktreeMode:     req.WorktreeMode,
+			ManagedHidden:    req.ManagedHidden,
+			ProviderOverride: req.ProviderOverride,
+			ModelOverride:    req.ModelOverride,
+			AutoSuffixAlias:  req.AutoSuffixAlias,
+		})
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Member: &mem}, nil
+
+	case "group.update_member":
+		mem, err := eng.Store().UpdateMember(req.Group, req.Alias, func(mm *group.Member) error {
+			if strings.TrimSpace(req.NewAlias) != "" {
+				mm.Alias = req.NewAlias
+			}
+			if req.Role != "" {
+				mm.Role = strings.TrimSpace(req.Role)
+			}
+			return nil
+		})
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		mem = m.enrichMembers(mem.GroupID, []group.Member{mem})[0]
+		m.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "updated", mem.Role)
+		return group.Response{OK: true, Member: &mem}, nil
+
+	case "group.remove_member":
+		mem, err := m.RemoveGroupMember(req.Group, req.Alias, req.ClosePane)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Member: &mem}, nil
+
+	case "group.send":
+		senderType := group.SenderHuman
+		senderAlias := "human"
+		senderAgentID := ""
+		senderPaneUID := ""
+		memberships, operator, err := m.groupCaller(eng.Store(), req)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		if !operator {
+			g, err := eng.Store().GetGroup(req.Group)
+			if err != nil {
+				return group.Response{}, mapGroupErr(err)
+			}
+			for _, mem := range memberships {
+				if mem.GroupID == g.ID {
+					senderType, senderAlias = group.SenderAgent, mem.Alias
+					senderAgentID, senderPaneUID = mem.AgentID, mem.PaneUID
+					break
+				}
+			}
+			if senderType != group.SenderAgent {
+				return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
+			}
+		} else if strings.TrimSpace(req.Alias) != "" && group.NormalizeAlias(req.Alias) != "human" {
+			return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
+		}
+
+		res, err := eng.PostMessage(group.PostInput{
+			GroupRef:      req.Group,
+			SenderType:    senderType,
+			SenderAlias:   senderAlias,
+			SenderAgentID: senderAgentID,
+			SenderPaneUID: senderPaneUID,
+			ReplyToRef:    req.ReplyTo,
+			Body:          req.Body,
+		})
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		resp := group.Response{
+			OK:              true,
+			Group:           &res.Group,
+			Message:         &res.Message,
+			NoticeMessage:   res.NoticeMessage,
+			Dispatches:      res.Dispatches,
+			LoopPaused:      res.LoopPaused,
+			UnknownMentions: res.UnknownMentions,
+		}
+		if req.Wait && len(res.Dispatches) > 0 {
+			timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+			if timeout <= 0 {
+				timeout = time.Duration(res.Group.Policy.Normalize().ReplyTimeoutSec) * time.Second
+			}
+			deadline := time.Now().Add(timeout)
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
+			ticker := time.NewTicker(150 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				allDone := true
+				resp.Dispatches = nil
+				for _, d := range res.Dispatches {
+					latest, err := eng.Store().GetDispatch(d.ID)
+					if err != nil {
+						return group.Response{}, mapGroupErr(err)
+					}
+					resp.Dispatches = append(resp.Dispatches, latest)
+					allDone = allDone && group.IsTerminalDispatchStatus(latest.Status)
+				}
+				if allDone {
+					break
+				}
+				if !time.Now().Before(deadline) {
+					resp.TimedOut = true
+					resp.OK = false
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return resp, ctx.Err()
+				case <-timer.C:
+				case <-ticker.C:
+				}
+			}
+			for _, d := range resp.Dispatches {
+				if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
+					resp.OK = false
+				}
+				if d.ReplyMsgSeq == 0 {
+					continue
+				}
+				msg, err := eng.Store().GetMessageByRef(d.GroupID, fmt.Sprint(d.ReplyMsgSeq))
+				if err != nil {
+					return group.Response{}, mapGroupErr(err)
+				}
+				resp.Messages = append(resp.Messages, msg)
+			}
+		}
+		return resp, nil
+
+	case "group.reply":
+		callerRef := strings.TrimSpace(req.CallerPaneUID)
+		if callerRef == "" {
+			callerRef = strings.TrimSpace(req.CallerPaneRef)
+		}
+		resolvedUID := ""
+		if callerRef != "" {
+			resolvedUID = callerRef
+			m.mu.RLock()
+			if _, p, rerr := m.resolveTargetLocked(callerRef); rerr == nil && p != nil {
+				resolvedUID = p.UID
+			}
+			m.mu.RUnlock()
+		}
+		settleIn := group.SettleInput{
+			GroupRef:      req.Group,
+			DispatchID:    req.DispatchID,
+			PaneUID:       resolvedUID,
+			MemberAlias:   req.Alias,
+			ReplyToRef:    req.ReplyTo,
+			Body:          req.Body,
+			CaptureSource: group.CaptureCLIReply,
+			HandoffTo:     req.HandoffTo,
+		}
+		if resolvedUID == "" || strings.TrimSpace(req.DispatchID) == "" {
+			return group.Response{}, invalidControl("reply requires a member pane and an explicit dispatch ID")
+		}
+		msg, d, settled, err := eng.SettleReply(settleIn)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		if disp != nil && settled && d.ID != "" {
+			disp.replyReceived(d.ID)
+		}
+		return group.Response{OK: true, Message: &msg, Dispatch: &d, Settled: settled}, nil
+
+	case "group.round":
+		round, err := eng.Store().Round(req.Group, req.RoundRef)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Round: &round}, nil
+	case "group.summarize":
+		res, err := eng.Summarize(req.Group, req.RoundRef, req.Alias)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Message: &res.Message, Dispatches: res.Dispatches}, nil
+	case "group.history":
+		msgs, err := eng.Store().ListMessages(req.Group, req.SinceSeq, req.Limit)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Messages: msgs}, nil
+
+	case "group.continue":
+		res, err := eng.ContinueRound(req.Group, req.RoundRef, req.ExtraHops)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Group: &res.Group, Message: &res.Message, Dispatches: res.Dispatches}, nil
+
+	case "group.stop":
+		cancelled, err := m.StopRoundDispatches(req.Group, req.RoundRef, req.Alias)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Dispatches: cancelled, Cancelled: len(cancelled)}, nil
+
+	case "group.clear":
+		if _, err := m.StopGroupDispatches(req.Group, ""); err != nil {
+			return group.Response{}, err
+		}
+		if err := eng.Store().ClearMessages(req.Group); err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		m.publishGroupEvent("group.updated", req.Group, "", "cleared", "")
+		return group.Response{OK: true}, nil
+
+	case "group.export":
+		md, err := eng.Store().ExportMarkdown(req.Group)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Markdown: md}, nil
+
+	default:
+		return group.Response{}, invalidControl(fmt.Sprintf("unknown group op %q", req.Op))
+	}
+}
+
+func mapGroupErr(err error) error {
+	if errors.Is(err, group.ErrGroupNotFound) ||
+		errors.Is(err, group.ErrMemberNotFound) ||
+		errors.Is(err, group.ErrMessageNotFound) ||
+		errors.Is(err, group.ErrDispatchNotFound) {
+		return notFoundControl(err.Error())
+	}
+	return invalidControl(err.Error())
+}

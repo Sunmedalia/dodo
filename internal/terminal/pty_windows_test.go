@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -213,5 +215,43 @@ func TestWindowsConPTYCloseAsyncWithPendingInputWriteDoesNotBlock(t *testing.T) 
 	case <-reapDone:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for background ConPTY reap with pending input write")
+	}
+}
+
+func TestWindowsConPTYDirectGroupIdentity(t *testing.T) {
+	if os.Getenv("DODO_TEST_CONPTY_AGENT") == "1" {
+		time.Sleep(10 * time.Second)
+		return
+	}
+	// Run this test executable as a standalone agent with no child process.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	program := filepath.Join(dir, "codex.exe")
+	if err = os.WriteFile(program, data, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := StartWithOptions(StartOptions{
+		Shell: program, Args: []string{"-test.run=^TestWindowsConPTYDirectGroupIdentity$"},
+		Dir: dir, Env: []string{"DODO_TEST_CONPTY_AGENT=1"},
+		Width: 80, Height: 24, DirectProgram: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got := s.InspectForeground()
+	if got.Agent != "codex" || got.DirectPID <= 0 || got.InputProcessID() != got.DirectPID {
+		t.Fatalf("direct agent not identified: %+v", got)
+	}
+	s.Close()
+	if got := s.InspectForeground(); got.InputProcessID() != 0 {
+		t.Fatalf("closed job accepted: %+v", got)
 	}
 }
