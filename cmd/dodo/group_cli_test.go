@@ -17,7 +17,9 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	t.Setenv("DODO_PANE_UID", "")
 	t.Setenv("DODO_PANE_REF", "")
 	root := t.TempDir()
-	sockPath := filepath.Join(t.TempDir(), "dodo.sock")
+	const daemonID = "grp"
+	cfgPath := filepath.Join(root, "config.json")
+	sockPath := daemon.DaemonEndpoint(root, cfgPath, daemonID)
 	metaPath := filepath.Join(root, "daemon.json")
 
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
@@ -28,7 +30,7 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	srv, err := daemon.NewServer("test-group-daemon", sockPath, metaPath, filepath.Join(root, "config.json"), "0.2.0-test", root)
+	srv, err := daemon.NewServer(daemonID, sockPath, metaPath, cfgPath, "0.2.0-test", root)
 	if err != nil {
 		t.Fatalf("daemon.NewServer: %v", err)
 	}
