@@ -192,7 +192,8 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 		if calls[idx].ToolName == "spawn_subagent" && cfgSnap.MaxCostUSDPerTurn > 0 {
 			return false
 		}
-		return isParallelSafeToolCall(s.registry, calls[idx], errMsg, s.host.WorkspaceRoot(), s.Mode() == "bypass", s.webConfig().RequirePermission || cfgSnap.EffectiveRequireCommandPermission())
+		bypass, webReq := s.webParallelGate()
+		return isParallelSafeToolCall(s.registry, calls[idx], errMsg, s.host.WorkspaceRoot(), bypass, webReq)
 	}, func(idx int) {
 		if ctx.Err() != nil {
 			outputs[idx] = tools.ToolOutput{IsError: true, Text: "cancelled"}
@@ -427,6 +428,12 @@ func (s *Session) cancelWebCallsLocked() {
 	clear(s.webCalls)
 }
 
+func (s *Session) webParallelGate() (bypass, webRequirePerm bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mode == "bypass", s.cfg.Web.RequirePermission || s.cfg.EffectiveRequireCommandPermission()
+}
+
 // Register atomically with the policy snapshot. Subagents share their execution
 // context across parallel calls, so only update a private copy here.
 func (s *Session) executeWebTool(ctx context.Context, t tools.Tool, ec *tools.ExecContext, input json.RawMessage) tools.ToolOutput {
@@ -438,6 +445,7 @@ func (s *Session) executeWebTool(ctx context.Context, t tools.Tool, ec *tools.Ex
 	local := *ec
 	local.Web = s.cfg.Web
 	local.RequireCommandPermission = s.cfg.EffectiveRequireCommandPermission()
+	local.BypassPermissions = local.BypassPermissions && s.mode == "bypass"
 	run, cancel := context.WithCancel(ctx)
 	if s.webCalls == nil {
 		s.webCalls = make(map[context.Context]context.CancelFunc)

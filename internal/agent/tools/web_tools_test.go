@@ -185,7 +185,7 @@ func TestWebArticleVisibility(t *testing.T) {
 		"<main hidden>hidden</main><main>visible</main>":                                                   "visible",
 		"<div hidden><main>hidden</main></div><article>visible</article>":                                  "visible",
 		"<article>one<article>nested</article></article><article>last</article>":                           "one\nnested\nlast",
-		"<main>yes<span hidden>no</span><span aria-hidden='true'>no</span><div style='color:red; DISPLAY: none !important'>no</div><div style='/*c*/display:/*c*/none'>no</div><div style='/*unclosed;visibility:hidden'>still-yes</div><p style='visibility:hidden'>no</p></main>": "yes\nstill-yes",
+		`<main>yes<span hidden>no</span><span aria-hidden='true'>no</span><div style='color:red; DISPLAY: none !important'>no</div><div style='/*c*/display:/*c*/none'>no</div><div style='content:"/*";display:none'>no</div><div style='/*unclosed;visibility:hidden'>still-yes</div><p style='visibility:hidden'>no</p></main>`: "yes\nstill-yes",
 	} {
 		if got := pageText(input); got != want {
 			t.Errorf("%s: got %q want %q", input, got, want)
@@ -344,7 +344,7 @@ func TestWebLongSearchRedirectAndUniquePermissionIDs(t *testing.T) {
 		return acp.SelectedPermissionResult("reject_once"), nil
 	}
 	ec := &ExecContext{Host: host, Web: config.NativeWebConfig{RequirePermission: true}}
-	for _, q := range []string{`{"query":"Go 文档"}`, `{"query":"Rust 文档"}`} {
+	for _, q := range []string{`{"query":"中文搜索"}`, `{"query":"日本搜索"}`} {
 		denied := WebSearchTool{}.Execute(t.Context(), ec, json.RawMessage(q))
 		if !denied.IsError || denied.Metadata["permissionDenied"] != true {
 			t.Fatalf("expected permissionDenied metadata, got %+v", denied)
@@ -354,8 +354,20 @@ func TestWebLongSearchRedirectAndUniquePermissionIDs(t *testing.T) {
 		t.Fatalf("expected unique ToolCallIDs, got %v", ids)
 	}
 
-	outHost := webPageOutput("old.example.org", "https://final.example.org/doc", "hello", 0)
-	if outHost.Title != "Read old.example.org" {
-		t.Fatalf("unexpected title %q", outHost.Title)
+	fetchClient := &http.Client{
+		CheckRedirect: webClient.CheckRedirect,
+		Transport: webTestTransport(func(r *http.Request) *http.Response {
+			if r.URL.Host == "old.example.org" {
+				resp := webFixture("text/plain", "")
+				resp.StatusCode = 302
+				resp.Header.Set("Location", "https://final.example.org/doc")
+				return resp
+			}
+			return webFixture("text/plain", "hello")
+		}),
+	}
+	outHost := fetchWeb(t.Context(), &ExecContext{}, json.RawMessage(`{"url":"https://old.example.org/start"}`), fetchClient)
+	if outHost.IsError || outHost.Title != "Read final.example.org" {
+		t.Fatalf("unexpected post-redirect title: %+v", outHost)
 	}
 }

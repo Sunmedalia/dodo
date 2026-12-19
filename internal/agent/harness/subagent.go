@@ -305,6 +305,10 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 
 		liveCfg := s.runtimeConfigSnapshot()
 		bypass := strings.EqualFold(strings.TrimSpace(parentMode), "bypass") && strings.EqualFold(strings.TrimSpace(s.Mode()), "bypass")
+		stepMode := mode
+		if !bypass && stepMode == "bypass" {
+			stepMode = "auto"
+		}
 		sensPolicy := cfgSnap.EffectiveSensitiveFilePolicy()
 		reqPerm := liveCfg.EffectiveRequireCommandPermission()
 		if bypass {
@@ -313,7 +317,7 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		}
 		ec := &tools.ExecContext{
 			Host:                     s.host,
-			Mode:                     mode,
+			Mode:                     stepMode,
 			AgentName:                s.agentName + " (" + role + ")",
 			ScratchDir:               s.scratchDir,
 			AllowedReadRoots:         s.skillAllowedReadRoots(ctx),

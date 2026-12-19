@@ -29,6 +29,13 @@ func (WebFetchTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMe
 	if ec == nil || !ec.Web.IsEnabled() {
 		return webDisabled("web_fetch")
 	}
+	return fetchWeb(ctx, ec, raw, ec.webHTTPClient())
+}
+
+func fetchWeb(ctx context.Context, ec *ExecContext, raw json.RawMessage, client *http.Client) ToolOutput {
+	if ec == nil || !ec.Web.IsEnabled() {
+		return webDisabled("web_fetch")
+	}
 	var in struct {
 		URL    string
 		Offset int
@@ -43,7 +50,7 @@ func (WebFetchTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMe
 	if !allowWeb(ctx, ec, "Read public page", in.URL, raw) {
 		return webPermissionDenied("web_fetch")
 	}
-	final, kind, body, err := getWeb(ctx, ec.webHTTPClient(), in.URL)
+	final, kind, body, err := getWeb(ctx, client, in.URL)
 	if err != nil {
 		return webError("web_fetch", err.Error())
 	}
@@ -187,22 +194,42 @@ func visibleText(root *html.Node) string {
 
 func stripCSSComments(s string) string {
 	var b strings.Builder
-	for len(s) > 0 {
-		start := strings.Index(s, "/*")
-		if start < 0 {
-			if b.Len() == 0 {
-				return s
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inSingle || inDouble {
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(s) {
+				i++
+				b.WriteByte(s[i])
+				continue
 			}
-			b.WriteString(s)
-			break
+			if inSingle && c == '\'' {
+				inSingle = false
+			} else if inDouble && c == '"' {
+				inDouble = false
+			}
+			continue
 		}
-		b.WriteString(s[:start])
-		rest := s[start+2:]
-		end := strings.Index(rest, "*/")
-		if end < 0 {
-			break
+		if c == '\'' {
+			inSingle = true
+			b.WriteByte(c)
+			continue
 		}
-		s = rest[end+2:]
+		if c == '"' {
+			inDouble = true
+			b.WriteByte(c)
+			continue
+		}
+		if c == '/' && i+1 < len(s) && s[i+1] == '*' {
+			end := strings.Index(s[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 1
+			continue
+		}
+		b.WriteByte(c)
 	}
 	return b.String()
 }

@@ -155,3 +155,33 @@ func TestSubagentReappliesWebPolicyPerStep(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type inspectWebBypassTool struct{ fakeTool }
+
+func (inspectWebBypassTool) Execute(_ context.Context, ec *tools.ExecContext, _ json.RawMessage) tools.ToolOutput {
+	return tools.ToolOutput{Text: func() string {
+		if ec.BypassPermissions {
+			return "bypass=true"
+		}
+		return "bypass=false"
+	}()}
+}
+
+func TestExecuteWebToolDowngradesStaleBypassContext(t *testing.T) {
+	cfg := config.DefaultNativeAgentConfig()
+	s := newTestSession(t, agent.NewLocalHostEnv(t.TempDir(), false, true), &captureProvider{id: "mock"}, cfg, nil)
+	if err := s.SetMode("bypass"); err != nil {
+		t.Fatal(err)
+	}
+	staleEC := &tools.ExecContext{BypassPermissions: true}
+	if err := s.SetMode("auto"); err != nil {
+		t.Fatal(err)
+	}
+	out := s.executeWebTool(t.Context(), inspectWebBypassTool{fakeTool{name: "web_search", ro: true}}, staleEC, nil)
+	if out.IsError || out.Text != "bypass=false" {
+		t.Fatalf("expected executeWebTool to downgrade BypassPermissions, got %+v", out)
+	}
+	if !staleEC.BypassPermissions {
+		t.Fatal("executeWebTool should not mutate caller ExecContext")
+	}
+}
