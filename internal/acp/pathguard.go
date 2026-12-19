@@ -6,6 +6,7 @@ import (
 	"fmt"
 	stdpath "path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -101,6 +102,35 @@ func (g PathGuard) resolveExternal(ctx context.Context, baseCWD, requested strin
 		return "", false, fmt.Errorf("invalid path")
 	}
 
+	if !g.IsRemote && runtime.GOOS == "windows" {
+		p := filepath.FromSlash(requested)
+		vol := filepath.VolumeName(p)
+		if strings.HasPrefix(p, `\\`) {
+			rootVol := filepath.VolumeName(filepath.FromSlash(strings.TrimSpace(g.Root)))
+			if rootVol == "" || !strings.HasPrefix(rootVol, `\\`) || !strings.EqualFold(vol, rootVol) {
+				return "", false, fmt.Errorf("UNC path blocked")
+			}
+		}
+		if strings.HasPrefix(p, `\\.\`) || strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\??\`) || vol != "" && !filepath.IsAbs(p) || strings.Contains(p[len(vol):], ":") || vol == "" && strings.HasPrefix(p, `\`) {
+			return "", false, fmt.Errorf("invalid or ambiguous Windows path")
+		}
+		// Report protected aliases before rejecting trailing dots or spaces.
+		if forWrite && isProtectedGitInternalPath(filepath.ToSlash(p)) {
+			return "", false, ErrProtectedPath
+		}
+		for _, part := range strings.Split(p[len(vol):], `\`) {
+			if part == "" || part == "." || part == ".." {
+				continue
+			}
+			// Windows versions differ on device names with extensions.
+			// Check the bare stem too, including "CON .txt" and "COM1.log".
+			stem, _, _ := strings.Cut(part, ".")
+			stem = strings.TrimRight(stem, " ")
+			if (stem != "" && !filepath.IsLocal(stem)) || !filepath.IsLocal(part) || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+				return "", false, fmt.Errorf("invalid Windows path component %q", part)
+			}
+		}
+	}
 	rootCanon, err := g.canonical(ctx, g.Root)
 	if err != nil || rootCanon == "" {
 		return "", false, ErrPathOutsideWorkspace

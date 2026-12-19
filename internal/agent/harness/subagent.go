@@ -434,6 +434,7 @@ var subagentDeniedTools = map[string]bool{
 	"load_skill":        true,
 	"mcp_tool_search":   true,
 	"mcp_read_resource": true,
+	"SystemInfo":        true,
 }
 
 // buildSubagentRegistry builds a strict WHITELIST registry for a subagent role:

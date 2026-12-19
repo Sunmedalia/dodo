@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"dodo/internal/acp"
 	"dodo/internal/config"
@@ -122,7 +120,8 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 		}
 	}
 	var oldText string
-	var oldExists, oldBOM, oldCRLF bool
+	var oldExists bool
+	var format workspace.TextFormat
 	var diskState workspace.DiskState
 	_, data, exists, st, err := h.backend.FileStore().OpenData(resolved)
 	if err != nil {
@@ -136,12 +135,33 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 	if exists {
 		oldExists = true
 		diskState = st
-		if bytes.IndexByte(data, 0) < 0 && utf8.Valid(data) {
-			oldText, oldBOM, oldCRLF = workspace.DecodeText(data)
+		oldText, format, err = workspace.DecodeFile(data, cond.SourceEncoding)
+		if err != nil {
+			return WriteOutcome{}, err
 		}
 	}
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
-	saved, err := h.backend.FileStore().SaveData(resolved, EncodeTextLike(normalized, oldBOM, oldCRLF), diskState.Hash, oldExists, false)
+	oldEncoding := format.Encoding
+	if cond.Format != nil {
+		format = *cond.Format
+	}
+	encoded := cond.RestoreRaw
+	if encoded == nil {
+		encoded, err = format.Encode(oldText, normalized)
+		if err != nil {
+			return WriteOutcome{}, err
+		}
+	} else {
+		restored, _, e := workspace.DecodeFile(encoded, format.Encoding)
+		if e != nil || restored != content {
+			return WriteOutcome{}, errors.New("checkpoint content mismatch")
+		}
+		normalized = restored
+	}
+	if len(encoded) > acp.MaxWriteFileBytes {
+		return WriteOutcome{}, acp.ErrFileTooLarge
+	}
+	saved, err := h.backend.FileStore().SaveData(resolved, encoded, diskState.Hash, oldExists, false)
 	if err != nil {
 		if errors.Is(err, workspace.ErrConflict) {
 			return WriteOutcome{}, fmt.Errorf("%w: %s", ErrWriteConflict, absPath)
@@ -153,13 +173,16 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 	}
 	added, removed := review.CountChanges(oldText, normalized)
 	return WriteOutcome{
-		AbsPath:   resolved,
-		OldText:   oldText,
-		OldExists: oldExists,
-		NewText:   normalized,
-		NewHash:   saved.Hash,
-		Added:     added,
-		Removed:   removed,
+		OldRaw:      data,
+		OldEncoding: oldEncoding,
+		Encoding:    format.Encoding,
+		AbsPath:     resolved,
+		OldText:     oldText,
+		OldExists:   oldExists,
+		NewText:     normalized,
+		NewHash:     saved.Hash,
+		Added:       added,
+		Removed:     removed,
 	}, nil
 }
 

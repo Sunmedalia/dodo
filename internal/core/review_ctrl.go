@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
 	"dodo/internal/agent"
 	gitservice "dodo/internal/git"
@@ -25,6 +23,7 @@ import (
 // workbench or a terminal, the session is rebuilt from the new HEAD instead
 // of being recomputed, and Accept/Reject verify the checkout before acting.
 type ReviewController struct {
+	encodings  sync.Map // absolute path to last agent-written encoding
 	mu         sync.RWMutex
 	root       string
 	backend    workspace.Backend
@@ -96,13 +95,34 @@ func NewReviewController(root string, backend workspace.Backend, onChange func()
 
 // RecordAgentWrite records an agent-initiated file edit into the review session.
 func (r *ReviewController) RecordAgentWrite(absPath, oldText string, oldExists bool, newText string, agentName string) {
+	r.recordWrite(agent.WriteOutcome{AbsPath: absPath, OldText: oldText, OldExists: oldExists, NewText: newText}, agentName)
+}
+
+func encKey(absPath string) string {
+	p := filepath.Clean(absPath)
+	if real, err := filepath.EvalSymlinks(p); err == nil && real != "" {
+		return filepath.Clean(real)
+	}
+	dir := filepath.Dir(p)
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil && realDir != "" {
+		return filepath.Clean(filepath.Join(realDir, filepath.Base(p)))
+	}
+	return p
+}
+
+func (r *ReviewController) recordWrite(out agent.WriteOutcome, agentName string) {
+	absPath := out.AbsPath
 	if r == nil || absPath == "" {
 		return
 	}
 	r.bindCheckout(context.Background())
 	rel := r.relPath(absPath)
 	r.mu.Lock()
-	r.session.UpsertFile(absPath, rel, oldText, oldExists, newText, true, review.SourceNativeAgent, agentName)
+	f := r.session.UpsertFile(absPath, rel, out.OldText, out.OldExists, out.NewText, true, review.SourceNativeAgent, agentName)
+	if out.Encoding != "" {
+		r.encodings.Store(encKey(absPath), out.Encoding)
+		f.RecordDiskWrite(out.OldText, out.OldRaw, out.OldEncoding, out.NewHash)
+	}
 	r.stateGen++
 	r.mu.Unlock()
 	if r.onChange != nil {
@@ -250,7 +270,7 @@ func (r *ReviewController) prepareGitRefresh(ctx context.Context, status gitserv
 		seen[absPath] = true
 		if !rebuild {
 			if tf, ok := tracked[absPath]; ok {
-				w := r.readWorking(absPath)
+				w := r.readWorkingWithHint(absPath, !rebuild)
 				if w.err != nil {
 					plan.issues = append(plan.issues, ReviewIssue{Path: tf.rel, Reason: w.err.Error()})
 					plan.updates = append(plan.updates, preparedFileUpdate{absPath: absPath, relPath: tf.rel, working: w})
@@ -274,7 +294,7 @@ func (r *ReviewController) prepareGitRefresh(ctx context.Context, status gitserv
 				continue
 			}
 		}
-		w := r.readWorking(absPath)
+		w := r.readWorkingWithHint(absPath, !rebuild)
 		if w.err != nil {
 			plan.issues = append(plan.issues, ReviewIssue{Path: gf.Path, Reason: w.err.Error()})
 			continue
@@ -297,7 +317,7 @@ func (r *ReviewController) prepareGitRefresh(ctx context.Context, status gitserv
 			if seen[absPath] {
 				continue
 			}
-			w := r.readWorking(absPath)
+			w := r.readWorkingWithHint(absPath, !rebuild)
 			if w.err != nil {
 				plan.issues = append(plan.issues, ReviewIssue{Path: tf.rel, Reason: w.err.Error()})
 				plan.updates = append(plan.updates, preparedFileUpdate{absPath: absPath, relPath: tf.rel, working: w})
@@ -325,6 +345,7 @@ func (r *ReviewController) prepareGitRefresh(ctx context.Context, status gitserv
 
 func (r *ReviewController) commitGitRefreshLocked(plan gitRefreshPlan, rebuild bool, cur checkout, status gitservice.Status) {
 	if rebuild {
+		r.encodings.Clear()
 		r.session = review.NewSession("ws", review.SourceNativeAgent, "dodo")
 	}
 	r.issues = append([]ReviewIssue(nil), plan.issues...)
@@ -333,6 +354,11 @@ func (r *ReviewController) commitGitRefreshLocked(plan gitRefreshPlan, rebuild b
 			if !rebuild {
 				if existing := r.session.FileByPath(upd.absPath); existing != nil {
 					existing.Recompute(upd.working.text, upd.working.exists)
+					if upd.working.exists {
+						existing.SyncWorkingHash(upd.working.hash)
+					} else {
+						existing.ClearFormatChange()
+					}
 					continue
 				}
 			}
@@ -348,6 +374,11 @@ func (r *ReviewController) commitGitRefreshLocked(plan gitRefreshPlan, rebuild b
 				f.ApplyDiff(upd.working.text, upd.working.exists, upd.diffRes)
 			} else {
 				f.Recompute(upd.working.text, upd.working.exists)
+			}
+			if upd.working.exists {
+				f.SyncWorkingHash(upd.working.hash)
+			} else {
+				f.ClearFormatChange()
 			}
 		}
 	}
@@ -394,13 +425,19 @@ func (r *ReviewController) reportCheckout(status gitservice.Status) {
 // workingCopy is one read of a working-tree file. err is set when the file
 // exists but is binary, too large or unreadable.
 type workingCopy struct {
+	hash   [32]byte
+	format workspace.TextFormat
 	text   string
 	exists bool
 	err    error
 }
 
 func (r *ReviewController) readWorking(absPath string) workingCopy {
-	_, data, exists, _, err := r.backend.FileStore().OpenData(absPath)
+	return r.readWorkingWithHint(absPath, true)
+}
+
+func (r *ReviewController) readWorkingWithHint(absPath string, useHint bool) workingCopy {
+	_, data, exists, st, err := r.backend.FileStore().OpenData(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return workingCopy{}
@@ -410,11 +447,23 @@ func (r *ReviewController) readWorking(absPath string) workingCopy {
 	if !exists {
 		return workingCopy{}
 	}
-	if len(data) > gitservice.MaxGutterBytes || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+	var name string
+	if useHint {
+		hint, _ := r.encodings.Load(encKey(absPath))
+		name, _ = hint.(string)
+	}
+	if len(data) > gitservice.MaxGutterBytes {
 		return workingCopy{exists: true, err: gitservice.ErrBaseNotText}
 	}
-	txt, _, _ := workspace.DecodeText(data)
-	return workingCopy{text: txt, exists: true}
+	txt, format, decodeErr := workspace.DecodeFile(data, name)
+	if decodeErr != nil && name != "" && name != "auto" {
+		txt, format, decodeErr = workspace.DecodeFile(data, "auto")
+	}
+	if decodeErr != nil {
+		return workingCopy{exists: true, err: gitservice.ErrBaseNotText}
+	}
+
+	return workingCopy{text: txt, exists: true, hash: st.Hash, format: format}
 }
 
 // Issues returns the changed files that are currently left out of the review.
@@ -484,6 +533,7 @@ func (r *ReviewController) rebuildFromGit(ctx context.Context) error {
 		}
 		// The old baselines are wrong for the new HEAD whatever happens next:
 		// clear them, and rebuild on the next successful status read.
+		r.encodings.Clear()
 		r.session = review.NewSession("ws", review.SourceNativeAgent, "dodo")
 		r.issues = []ReviewIssue{{Reason: "git status: " + err.Error()}}
 		r.snap, r.mustConfirm = checkout{}, true
@@ -491,6 +541,7 @@ func (r *ReviewController) rebuildFromGit(ctx context.Context) error {
 		r.mu.Unlock()
 		return err
 	}
+	r.encodings.Clear()
 	plan := r.prepareGitRefresh(ctx, status, true, nil)
 	r.mu.Lock()
 	if r.rebaseGen != gen {
@@ -736,6 +787,7 @@ func (r *ReviewController) reject(fileIdx int, targetPath string, expectedRev ui
 	}
 	absPath, snapText, snapExists := f.AbsPath, f.CurrText, f.CurrExists
 	newText, newExists, ok := plan(f)
+	raw, encoding, restore := f.OriginalBytes(newText)
 	if ok {
 		// Invalidate any in-flight RefreshFromGit snapshot started before this Reject.
 		r.stateGen++
@@ -748,14 +800,29 @@ func (r *ReviewController) reject(fileIdx int, targetPath string, expectedRev ui
 	// Never write over content the review has not seen (e.g. the file became
 	// binary or was edited after the last refresh).
 	w := r.readWorking(absPath)
-	if w.err != nil || w.exists != snapExists || (w.exists && w.text != normalizeEOL(snapText)) {
+	if w.err != nil || w.exists != snapExists || (w.exists && w.text != snapText) {
 		return ErrFileChanged
 	}
-	if err := r.writeDiskText(absPath, newText, newExists); err != nil {
+	if newExists && !restore {
+		var err error
+		raw, err = w.format.Encode(w.text, newText)
+		if err != nil {
+			return err
+		}
+	}
+	if err := r.writeReviewData(absPath, raw, newExists, w); err != nil {
 		return err
 	}
 	r.mu.Lock()
+	if !newExists {
+		r.encodings.Delete(encKey(absPath))
+	} else if restore {
+		r.encodings.Store(encKey(absPath), encoding)
+	}
 	if tf := r.session.FileByPath(absPath); tf != nil {
+		if restore {
+			tf.ClearFormatChange()
+		}
 		tf.Recompute(newText, newExists)
 		r.session.PruneClean()
 	}
@@ -767,9 +834,7 @@ func (r *ReviewController) reject(fileIdx int, targetPath string, expectedRev ui
 	return nil
 }
 
-func normalizeEOL(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
-
-func (r *ReviewController) writeDiskText(absPath, text string, shouldExist bool) error {
+func (r *ReviewController) writeReviewData(absPath string, encoded []byte, shouldExist bool, expected workingCopy) error {
 	if !shouldExist {
 		err := os.Remove(absPath)
 		if err != nil && !os.IsNotExist(err) {
@@ -780,22 +845,16 @@ func (r *ReviewController) writeDiskText(absPath, text string, shouldExist bool)
 		}
 		return nil
 	}
-	_, data, exists, st, err := r.backend.FileStore().OpenData(absPath)
-	if err != nil {
-		return err
-	}
-	var bom, crlf bool
-	if exists {
-		_, bom, crlf = workspace.DecodeText(data)
-	}
-	encoded := agent.EncodeTextLike(strings.ReplaceAll(text, "\r\n", "\n"), bom, crlf)
 	r.selfWrites.Record(absPath, encoded)
-	_, err = r.backend.FileStore().SaveData(absPath, encoded, st.Hash, exists, true)
+	_, err := r.backend.FileStore().SaveData(absPath, encoded, expected.hash, expected.exists, false)
+	if errors.Is(err, workspace.ErrConflict) {
+		return ErrFileChanged
+	}
 	if err != nil {
 		return err
 	}
 	if inv, ok := r.backend.(workspace.SearchCacheInvalidator); ok {
-		inv.InvalidateSearchCache([]string{absPath}, !exists)
+		inv.InvalidateSearchCache([]string{absPath}, !expected.exists)
 	}
 	return nil
 }

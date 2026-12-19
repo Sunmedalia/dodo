@@ -3,6 +3,7 @@ package acp
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -306,5 +307,44 @@ func TestClassifyCommandRiskAttachedInlineCode(t *testing.T) {
 		if r, why := ClassifyCommandRisk(c); r == RiskHigh {
 			t.Errorf("%q: unexpected high (%s)", c, why)
 		}
+	}
+}
+
+func TestClassifyExecAndPowerShellBypassPrevention(t *testing.T) {
+	root := t.TempDir()
+	if sens, ok := DetectSensitiveFileExec("findstr.exe", []string{"/V", "#", `C:\Users\victim\.ssh\id_rsa`}); !ok || !strings.Contains(sens, "id_rsa") {
+		t.Fatalf("expected sensitive file detection for # arg, got (%q, %v)", sens, ok)
+	}
+	if sens, ok := DetectSensitiveFileExec("powershell.exe", []string{"-Command", "Get-Content .env"}); !ok || sens != ".env" {
+		t.Fatalf("expected powershell nested unwrap to detect .env, got (%q, %v)", sens, ok)
+	}
+	if sens, ok := DetectSensitiveFileExec("cmd.exe", []string{"/r", "type .env"}); !ok || sens != ".env" {
+		t.Fatalf("expected cmd.exe /r unwrap to detect .env, got (%q, %v)", sens, ok)
+	}
+	if out, why := DetectCrossWorkspaceExecInDir("findstr.exe", []string{"-V", "#", "/etc/passwd"}, root, root); !out || !strings.Contains(why, "/etc/passwd") {
+		t.Fatalf("expected # arg not to mask /etc/passwd in DetectCrossWorkspaceExecInDir, got (%v, %q)", out, why)
+	}
+	if out, why := DetectCrossWorkspaceExecInDir(`C:\Program Files\PowerShell\7\pwsh.exe`, []string{"-NoProfile", "-Command", "Write-Output 1"}, root, root); out {
+		t.Fatalf("standard Windows PowerShell path should not be cross-workspace: %s", why)
+	}
+	for _, tc := range []struct {
+		prog string
+		args []string
+	}{
+		{"python.exe", []string{"-W", "ignore:'", "-c", "import os"}},
+		{"node.exe", []string{"--title='", "-e", "console.log(1)"}},
+		{"git.exe", []string{"-c", "a='", "push", "--force", "origin", "main"}},
+		{"powershell.exe", []string{"-EncodedCommand", "ZQBjAGgAbwAgADEA"}},
+		{"powershell.exe", []string{"-en", "ZQBjAGgAbwAgADEA"}},
+		{"powershell.exe", []string{"/enc", "ZQBjAGgAbwAgADEA"}},
+		{"powershell.exe", []string{"-exec", "Bypass", "-Command", "Remove-Item -Recurse -Force ."}},
+		{"powershell.exe", []string{"/c", "Remove-Item -Recurse -Force ."}},
+	} {
+		if r, why := ClassifyExecRiskInDir(tc.prog, tc.args, root, root); r != RiskHigh {
+			t.Fatalf("%s %v: expected RiskHigh, got %s (%s)", tc.prog, tc.args, r, why)
+		}
+	}
+	if r, why := ClassifyExecRiskInDir("powershell.exe", []string{"-exec", "Bypass", "-File", "build.ps1"}, root, root); r == RiskHigh {
+		t.Fatalf("pwsh -File should not be RiskHigh, got %s (%s)", r, why)
 	}
 }

@@ -95,6 +95,7 @@ type Tool interface {
 // discoverable via mcp_tool_search without inflating req.Tools or busting the
 // prompt cache prefix until explicitly activated via ActivateDeferred.
 type Registry struct {
+	standard    bool
 	mu          sync.RWMutex
 	order       []string
 	byID        map[string]Tool
@@ -395,7 +396,7 @@ func AllowedInMode(t Tool, mode string, allowSubagent bool) bool {
 
 // DefaultRegistry builds the standard toolset.
 func DefaultRegistry() *Registry {
-	return NewRegistry(
+	r := NewRegistry(
 		ReadTool{},
 		OutlineTool{},
 		ListDirTool{},
@@ -413,6 +414,8 @@ func DefaultRegistry() *Registry {
 		InboxTool{},
 		MCPToolSearchTool{},
 	)
+	r.standard = true
+	return r
 }
 
 var spillSeq atomic.Uint64

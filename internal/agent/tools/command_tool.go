@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,16 @@ func ClassifyCommandRisk(command string) (CommandRisk, string) {
 
 // BashTool executes workspace shell commands via HostEnv (local & Remote-SSH).
 type BashTool struct{}
+type commandInput struct {
+	Command    string `json:"command"`
+	CWD        string `json:"cwd"`
+	TimeoutMs  int    `json:"timeout"`
+	Background bool   `json:"background"`
+	program    string
+	args       []string
+	script     bool
+	rawScript  string
+}
 
 func (BashTool) Name() string   { return "Bash" }
 func (BashTool) Kind() string   { return "execute" }
@@ -44,15 +55,13 @@ func (BashTool) Schema() json.RawMessage {
 }
 
 func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
-	var in struct {
-		Command    string `json:"command"`
-		CWD        string `json:"cwd"`
-		TimeoutMs  int    `json:"timeout"`
-		Background bool   `json:"background"`
-	}
+	var in commandInput
 	if err := json.Unmarshal(raw, &in); err != nil || strings.TrimSpace(in.Command) == "" {
 		return ToolOutput{IsError: true, Text: "Bash requires non-empty \"command\"."}
 	}
+	return runCommand(ctx, ec, in)
+}
+func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutput {
 	if ec.Host.ReadOnly() {
 		return ToolOutput{IsError: true, Title: "Run: " + in.Command, Text: "Bash is unavailable: the workspace is read-only (untrusted). Ask the user to trust the folder first."}
 	}
@@ -91,7 +100,7 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 
 	if !ec.BypassPermissions {
-		if denied := reviewBashCommand(ctx, ec, in.Command, cwd); denied != nil {
+		if denied := reviewBashCommand(ctx, ec, in, cwd); denied != nil {
 			return *denied
 		}
 	}
@@ -130,7 +139,7 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 
 	// Bypass skips approval, but neither command arguments nor an external
 	// working directory grant additional sandbox write access.
-	req := agent.CommandRequest{
+	req := agent.CommandRequest{Program: in.program, Args: in.args,
 		Command:               in.Command,
 		CWD:                   cwd,
 		Sandbox:               ec.SandboxCommands,
@@ -250,31 +259,62 @@ func (BashTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 }
 
-func reviewBashCommand(ctx context.Context, ec *ExecContext, command, cwd string) *ToolOutput {
+func reviewBashCommand(ctx context.Context, ec *ExecContext, in commandInput, cwd string) *ToolOutput {
+	command := in.Command
 	localCWD := cwd
 	if ec.Host.IsRemote() {
 		localCWD = ""
 	}
-	risk, reason := acp.ClassifyCommandRiskInDir(command, ec.Host.WorkspaceRoot(), localCWD)
-	isCrossWorkspace, xwsReason := acp.DetectCrossWorkspaceCommandInDir(command, ec.Host.WorkspaceRoot(), cwd)
-
-	// Enforce SensitiveFilePolicy on Bash commands so `cat .env` / `head .env`
-	// cannot silently bypass Read/Grep sensitive-file controls as RiskLow.
-	sensitiveFile := ""
-	if ec.SensitiveFilePolicy != "allow" {
-		if sensPath, hasSens := acp.DetectSensitiveFileCommand(command); hasSens {
-			if ec.SensitiveFilePolicy == "block" {
-				return &ToolOutput{
-					IsError: true,
-					Title:   "Bash blocked (sensitive file): " + sensPath,
-					Text:    fmt.Sprintf("Command references sensitive file %s, which is blocked by sensitiveFilePolicy=block.", sensPath),
-				}
-			}
-			sensitiveFile = sensPath
+	var (
+		risk             CommandRisk
+		reason           string
+		isCrossWorkspace bool
+		xwsReason        string
+		sensPath         string
+		hasSens          bool
+	)
+	switch {
+	case in.script:
+		exe := filepath.Base(strings.TrimSpace(in.program))
+		if exe == "" || exe == "." {
+			exe = "powershell.exe"
+		}
+		psArgs := []string{"-NoProfile", "-NonInteractive", "-Command", in.rawScript}
+		risk = RiskHigh
+		reason = "PowerShell script execution requires explicit approval"
+		isCrossWorkspace, xwsReason = acp.DetectCrossWorkspaceExecInDir(exe, psArgs, ec.Host.WorkspaceRoot(), cwd)
+		if ec.SensitiveFilePolicy != "allow" {
+			sensPath, hasSens = acp.DetectSensitiveFileExec(exe, psArgs)
+		}
+	case in.program != "":
+		risk, reason = acp.ClassifyExecRiskInDir(in.program, in.args, ec.Host.WorkspaceRoot(), localCWD)
+		isCrossWorkspace, xwsReason = acp.DetectCrossWorkspaceExecInDir(in.program, in.args, ec.Host.WorkspaceRoot(), cwd)
+		if ec.SensitiveFilePolicy != "allow" {
+			sensPath, hasSens = acp.DetectSensitiveFileExec(in.program, in.args)
+		}
+	default:
+		risk, reason = acp.ClassifyCommandRiskInDir(command, ec.Host.WorkspaceRoot(), localCWD)
+		isCrossWorkspace, xwsReason = acp.DetectCrossWorkspaceCommandInDir(command, ec.Host.WorkspaceRoot(), cwd)
+		if ec.SensitiveFilePolicy != "allow" {
+			sensPath, hasSens = acp.DetectSensitiveFileCommand(command)
 		}
 	}
 
-	if isCrossWorkspace || sensitiveFile != "" {
+	// Enforce SensitiveFilePolicy on Bash/Exec/PowerShell commands so `cat .env` / `findstr`
+	// cannot silently bypass Read/Grep sensitive-file controls as RiskLow.
+	sensitiveFile := ""
+	if hasSens {
+		if ec.SensitiveFilePolicy == "block" {
+			return &ToolOutput{
+				IsError: true,
+				Title:   "Bash blocked (sensitive file): " + sensPath,
+				Text:    fmt.Sprintf("Command references sensitive file %s, which is blocked by sensitiveFilePolicy=block.", sensPath),
+			}
+		}
+		sensitiveFile = sensPath
+	}
+
+	if in.script || isCrossWorkspace || sensitiveFile != "" {
 		risk = RiskHigh
 	}
 	if risk != RiskHigh && (!ec.RequireCommandPermission || risk == RiskLow) {

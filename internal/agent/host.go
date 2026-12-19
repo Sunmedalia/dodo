@@ -1,11 +1,10 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"time"
-	"unicode/utf8"
 
 	"dodo/internal/acp"
 	"dodo/internal/workspace"
@@ -16,6 +15,9 @@ var ErrWriteConflict = errors.New("file changed on disk since read")
 
 // WriteCondition is an optional compare-and-swap guard for WriteWorkspaceText.
 type WriteCondition struct {
+	SourceEncoding        string
+	Format                *workspace.TextFormat
+	RestoreRaw            []byte
 	RequireOldState       bool     // fail with ErrWriteConflict if disk existence or bytes changed since read
 	ExpectedOldExist      bool     // whether target existed on disk at read time
 	ExpectedOldHash       [32]byte // expected SHA-256 of existing disk bytes when HasExpectedHash is true
@@ -25,17 +27,22 @@ type WriteCondition struct {
 
 // WriteOutcome reports the before/after state of an agent-initiated file write.
 type WriteOutcome struct {
-	AbsPath   string
-	OldText   string
-	OldExists bool
-	NewText   string
-	NewHash   [32]byte // SHA-256 of the bytes now on disk
-	Added     int
-	Removed   int
+	OldRaw      []byte `json:"-"` // immutable pre-write snapshot for whole-file review rejection
+	OldEncoding string
+	Encoding    string
+	AbsPath     string
+	OldText     string
+	OldExists   bool
+	NewText     string
+	NewHash     [32]byte // SHA-256 of the bytes now on disk
+	Added       int
+	Removed     int
 }
 
 // CommandRequest describes a workspace-scoped shell/command execution.
 type CommandRequest struct {
+	Program                string // When set, launch this Windows executable without a shell.
+	Args                   []string
 	Command                string
 	CWD                    string
 	Timeout                time.Duration
@@ -64,9 +71,12 @@ type CommandResult struct {
 // DiskText is a decoded (LF-normalized, BOM-stripped) text file read straight
 // from the workspace backend, plus the SHA-256 of its raw on-disk bytes.
 type DiskText struct {
-	Text   string
-	Hash   [32]byte
-	Exists bool
+	AfterEncoding string
+	Raw           []byte
+	Format        workspace.TextFormat
+	Text          string
+	Hash          [32]byte
+	Exists        bool
 }
 
 // DiskBytes holds raw bytes read from the workspace backend along with its SHA-256 hash.
@@ -93,15 +103,23 @@ func ReadDiskBytes(host HostEnv, absPath string, maxBytes int64) (DiskBytes, err
 // A missing file returns Exists=false with a nil error; binary or oversized
 // files return acp.ErrInvalidTextContent / acp.ErrFileTooLarge.
 func ReadDiskText(host HostEnv, absPath string) (DiskText, error) {
-	raw, err := ReadDiskBytes(host, absPath, acp.MaxReadFileBytes)
+	return ReadDiskTextAs(host, absPath, "")
+}
+func ReadDiskTextAs(host HostEnv, absPath, hint string) (DiskText, error) {
+	return ReadDiskTextBounded(host, absPath, hint, acp.MaxReadFileBytes)
+}
+
+// ReadDiskTextBounded allows rewind to validate files up to the write limit.
+func ReadDiskTextBounded(host HostEnv, absPath, hint string, limit int64) (DiskText, error) {
+	raw, err := ReadDiskBytes(host, absPath, limit)
 	if err != nil || !raw.Exists {
 		return DiskText{}, err
 	}
-	if bytes.IndexByte(raw.Data, 0) >= 0 || !utf8.Valid(raw.Data) {
-		return DiskText{}, acp.ErrInvalidTextContent
+	text, format, err := workspace.DecodeFile(raw.Data, hint)
+	if err != nil {
+		return DiskText{}, fmt.Errorf("%v: %w", err, acp.ErrInvalidTextContent)
 	}
-	text, _, _ := workspace.DecodeText(raw.Data)
-	return DiskText{Text: text, Hash: raw.Hash, Exists: true}, nil
+	return DiskText{Text: text, Raw: raw.Data, Format: format, Hash: raw.Hash, Exists: true}, nil
 }
 
 // HostEnv decouples internal/agent from internal/ui so the exact same harness

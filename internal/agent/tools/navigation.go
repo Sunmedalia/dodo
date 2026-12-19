@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 
 	"dodo/internal/acp"
 	"dodo/internal/syntax"
+	"dodo/internal/workspace"
+	"path"
+	"path/filepath"
 )
 
 type ListDirTool struct{}
@@ -19,15 +24,16 @@ func (ListDirTool) Name() string   { return "ListDir" }
 func (ListDirTool) Kind() string   { return "search" }
 func (ListDirTool) ReadOnly() bool { return true }
 func (ListDirTool) Description() string {
-	return "List immediate entries including hidden names in a workspace directory. Directories end in /, symlinks in @. Use Glob for recursive searches."
+	return "List entries (depth 1-5, default 1) including hidden names in a workspace directory. Directories end in /, symlinks in @."
 }
 func (ListDirTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Defaults to workspace root"},"offset":{"type":"integer","description":"1-based entry index"},"limit":{"type":"integer","description":"Maximum entries, up to 200"}}}`)
+	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Defaults to workspace root"},"depth":{"type":"integer","minimum":1,"maximum":5},"type":{"type":"string","enum":["file","dir","symlink"]},"offset":{"type":"integer","description":"1-based entry index"},"limit":{"type":"integer","description":"Maximum entries, up to 200"}}}`)
 }
 func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage) ToolOutput {
 	var in struct {
-		Path          string
-		Offset, Limit int
+		Path                 string
+		Offset, Limit, Depth int
+		Type                 string
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return ToolOutput{IsError: true, Text: "ListDir expects path, offset and limit as optional arguments."}
@@ -35,7 +41,7 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 	dir, err := ec.Host.PathGuard().ResolveDir(ctx, in.Path)
 	displayDir := ""
 	outside := false
-	if err != nil && ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
+	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
 		if altDir, altRel, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
 			dir = altDir
 			displayDir = altRel
@@ -59,6 +65,64 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 	entries, err := ec.Host.Backend().ReadDir(ctx, dir)
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("ListDir failed: %v", err)}
+	}
+	if in.Depth > 1 || in.Type != "" {
+		if in.Depth > 5 || in.Type != "" && in.Type != "file" && in.Type != "dir" && in.Type != "symlink" {
+			return ToolOutput{IsError: true, Text: "Invalid ListDir depth or type"}
+		}
+		const listDirWalkCap = 10000
+		guard := ec.Host.PathGuard()
+		guard.Root = dir
+		var flat []workspace.DirEntry
+		var walk func([]workspace.DirEntry, string, int) error
+		walk = func(items []workspace.DirEntry, prefix string, depth int) error {
+			for _, e := range items {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				e.Name = path.Join(prefix, e.Name)
+				kind := "file"
+				if e.IsSymlink {
+					kind = "symlink"
+				} else if e.IsDir {
+					kind = "dir"
+				}
+				if in.Type == "" || in.Type == kind {
+					flat = append(flat, e)
+					if len(flat) >= listDirWalkCap {
+						return nil
+					}
+				}
+				if kind == "dir" && depth < in.Depth {
+					child := path.Join(dir, e.Name)
+					if !ec.Host.IsRemote() {
+						child = filepath.Join(dir, e.Name)
+					}
+					resolved, err := guard.ResolveDir(ctx, child)
+					if err != nil {
+						continue
+					}
+					sub, err := ec.Host.Backend().ReadDir(ctx, resolved)
+					if err != nil {
+						if errors.Is(err, os.ErrPermission) || errors.Is(err, fs.ErrPermission) {
+							continue
+						}
+						return err
+					}
+					if err = walk(sub, e.Name, depth+1); err != nil {
+						return err
+					}
+					if len(flat) >= listDirWalkCap {
+						return nil
+					}
+				}
+			}
+			return nil
+		}
+		if err := walk(entries, "", 1); err != nil {
+			return fileFailure("ListDir", err)
+		}
+		entries = flat
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	start := max(1, in.Offset) - 1

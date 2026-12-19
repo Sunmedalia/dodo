@@ -232,7 +232,19 @@ func runPlatformCommand(ctx context.Context, _, cwd string, req CommandRequest, 
 	}
 
 	env := InjectPythonUTF8Env(baseEnv)
-	appPath, cmdLine, err := resolveWindowsLaunch(req.Command, cwd, env)
+	var appPath, cmdLine string
+	var err error
+	if req.Program == "" {
+		appPath, cmdLine, err = resolveWindowsLaunch(req.Command, cwd, env)
+	} else {
+		appPath, err = defaultWindowsPathCache.Resolve(req.Program, cwd, env, ';')
+		if err == nil {
+			if !strings.EqualFold(filepath.Ext(appPath), ".exe") {
+				return CommandResult{ExitCode: -1}, errors.New("Exec requires an .exe; use Bash for batch scripts")
+			}
+			cmdLine, err = BuildWin32CommandLine(appPath, req.Args)
+		}
+	}
 	if err != nil {
 		return CommandResult{ExitCode: -1}, fmt.Errorf("run command: %w", err)
 	}
