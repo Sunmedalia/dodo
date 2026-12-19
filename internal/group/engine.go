@@ -116,6 +116,12 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		return PostResult{}, err
 	}
 
+	if replySeq != 0 {
+		if err = applyRoundPolicy(tx, &g, replySeq); err != nil {
+			e.store.mu.Unlock()
+			return PostResult{}, err
+		}
+	}
 	parsed := ParseMentions(body, members, senderAlias)
 	targets := parsed.Targets
 	if len(targets) == 0 && senderType == SenderHuman && (!g.Policy.RequireMention || in.BypassRequireMention) {
@@ -191,17 +197,6 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 			e.store.mu.Unlock()
 			return PostResult{}, err
 		}
-		g.LoopGuard.ConsecutiveHops = 0
-		g.LoopGuard.Paused = false
-		g.LoopGuard.PauseReason = ""
-		g.LoopGuard.Pending = nil
-		if _, err := tx.Exec(
-			`UPDATE groups SET consecutive_hops = 0, loop_paused = 0, loop_pause_reason = '', pending_json = '[]', updated_at = ? WHERE id = ?`,
-			now.UnixMilli(), g.ID,
-		); err != nil {
-			e.store.mu.Unlock()
-			return PostResult{}, err
-		}
 		for _, tgt := range targets {
 			d, err := e.store.insertDispatchTx(tx, Dispatch{
 				GroupID:        g.ID,
@@ -254,14 +249,20 @@ func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets
 	if budgetErr != nil && !errors.Is(budgetErr, ErrRoundFull) && !errors.Is(budgetErr, ErrRoundExpired) {
 		return nil, nil, budgetErr
 	}
-	if g.LoopGuard.Paused || nextHop > hopLimit || budgetErr != nil {
+	paused := g.LoopGuard.forRound(msg.RoundSeq)
+	if paused.Paused || nextHop > hopLimit || budgetErr != nil {
 		aliases := make([]string, 0, len(targets))
+		var bindings []PendingTarget
 		for _, t := range targets {
+			bindings = append(bindings, PendingTarget{MemberID: t.ID, PaneUID: t.PaneUID})
 			aliases = append(aliases, t.Alias)
 		}
 		g.LoopGuard.ConsecutiveHops = max(g.LoopGuard.ConsecutiveHops, currentHop)
 		g.LoopGuard.Paused = true
 		g.LoopGuard.PauseReason = fmt.Sprintf("reached %d consecutive agent-to-agent hops", hopLimit)
+		if paused.Paused {
+			g.LoopGuard.PauseReason = paused.PauseReason
+		}
 		if budgetErr != nil {
 			g.LoopGuard.PauseReason = budgetErr.Error()
 		}
@@ -270,6 +271,10 @@ func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets
 			TriggerMsgCode: msg.Code,
 			SenderAlias:    msg.SenderAlias,
 			TargetAliases:  aliases,
+			Targets:        bindings,
+			RoundSeq:       msg.RoundSeq,
+			Reason:         g.LoopGuard.PauseReason,
+			HopDepth:       currentHop,
 		})
 		if _, err := tx.Exec(
 			`UPDATE groups SET consecutive_hops = ?, loop_paused = 1, loop_pause_reason = ?, pending_json = ?, updated_at = ? WHERE id = ?`,
@@ -327,8 +332,13 @@ func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets
 	return dispatches, nil, nil
 }
 
-// ContinueLoop resets the Loop Guard pause state and dispatches any pending @mentions.
 func (e *Engine) ContinueLoop(groupRef string, extraHops int) (PostResult, error) {
+	return e.ContinueRound(groupRef, "", extraHops)
+}
+
+// ContinueRound resumes one discussion. An unqualified resume is only safe
+// when there is exactly one paused round.
+func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult, error) {
 	if extraHops <= 0 {
 		extraHops = DefaultMaxHops
 	}
@@ -359,44 +369,61 @@ func (e *Engine) ContinueLoop(groupRef string, extraHops int) (PostResult, error
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
-	byAlias := make(map[string]Member, len(members))
+	byID := make(map[string]Member, len(members))
 	for _, m := range members {
-		byAlias[NormalizeAlias(m.Alias)] = m
+		byID[m.ID] = m
 	}
-
-	pending := g.LoopGuard.Pending
-	g.LoopGuard.ConsecutiveHops = 0
-	g.LoopGuard.Paused = false
-	g.LoopGuard.PauseReason = ""
-	g.LoopGuard.Pending = nil
-	now := time.Now()
-	if _, err := tx.Exec(
-		`UPDATE groups SET consecutive_hops = 0, loop_paused = 0, loop_pause_reason = '', pending_json = '[]', updated_at = ? WHERE id = ?`,
-		now.UnixMilli(), g.ID,
-	); err != nil {
+	var root int64
+	if ref != "" {
+		root, err = e.store.roundRootTx(tx, g.ID, ref)
+		if err != nil {
+			e.store.mu.Unlock()
+			return PostResult{}, err
+		}
+	} else {
+		for _, p := range g.LoopGuard.Pending {
+			if root != 0 && p.RoundSeq != root {
+				e.store.mu.Unlock()
+				return PostResult{}, errors.New("multiple rounds paused; select a round first")
+			}
+			root = p.RoundSeq
+		}
+	}
+	pending := g.LoopGuard.forRound(root).Pending
+	if root == 0 || len(pending) == 0 {
+		e.store.mu.Unlock()
+		return PostResult{}, errors.New("no pending handoff for this round")
+	}
+	if err = applyRoundPolicy(tx, &g, root); err != nil {
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
-
+	now := time.Now()
+	if err = discardPending(tx, &g, root, ""); err != nil {
+		e.store.mu.Unlock()
+		return PostResult{}, err
+	}
 	var allDispatches []Dispatch
 	for _, p := range pending {
 		trig, err := scanMessage(tx.QueryRow(`SELECT `+msgSelectCols+` FROM group_messages WHERE group_id = ? AND group_seq = ?`, g.ID, p.TriggerMsgSeq))
-		if err != nil {
-			continue
+		if err != nil || trig.Code != p.TriggerMsgCode || trig.RoundSeq != root || len(p.Targets) == 0 {
+			e.store.mu.Unlock()
+			return PostResult{}, errors.New("handoff is stale; send a new request")
 		}
 		if !g.Policy.AllowAgentMentions || g.Policy.DispatchMode == DispatchModeIndependent {
 			e.store.mu.Unlock()
 			return PostResult{}, errors.New("handoffs disabled for this group")
 		}
-		if err := checkBudget(tx, g, trig.RoundSeq, len(p.TargetAliases)); err != nil {
+		if err := checkBudget(tx, g, trig.RoundSeq, len(p.Targets)); err != nil {
 			e.store.mu.Unlock()
 			return PostResult{}, err
 		}
 		var ds []Dispatch
-		for _, alias := range p.TargetAliases {
-			m, ok := byAlias[NormalizeAlias(alias)]
-			if !ok {
-				continue
+		for _, target := range p.Targets {
+			m, ok := byID[target.MemberID]
+			if !ok || m.PaneUID != target.PaneUID {
+				e.store.mu.Unlock()
+				return PostResult{}, errors.New("handoff target changed; send a new request")
 			}
 			d, err := e.store.insertDispatchTx(tx, Dispatch{
 				GroupID:        g.ID,
@@ -427,6 +454,8 @@ func (e *Engine) ContinueLoop(groupRef string, extraHops int) (PostResult, error
 		SenderType:    SenderSystem,
 		SenderAlias:   "system",
 		Body:          text,
+		ReplyToSeq:    pending[0].TriggerMsgSeq,
+		ReplyToCode:   pending[0].TriggerMsgCode,
 		CaptureSource: CaptureSystem,
 		CreatedAt:     now,
 	})
@@ -580,6 +609,12 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 		}
 	}
 
+	if hasDispatch {
+		if err = applyRoundPolicy(tx, &g, disp.TriggerMsgSeq); err != nil {
+			e.store.mu.Unlock()
+			return Message{}, Dispatch{}, false, err
+		}
+	}
 	parsed := ParseMentions(body, members, member.Alias)
 	targets, err := handoffTargets(in, members, member, g.Policy, parsed)
 	if err != nil {
@@ -687,23 +722,27 @@ func (e *Engine) MarkDispatchStatus(dispatchID, status, errText string) (Dispatc
 	return d, true, nil
 }
 
-// CancelDispatches cancels all active dispatches in a group (optionally filtered by alias).
+// CancelDispatches only cancels scheduled work. Operator stops additionally
+// discard paused handoffs in their scope.
 func (e *Engine) CancelDispatches(groupRef, alias string) ([]Dispatch, error) {
-	active, err := e.store.ActiveDispatches(groupRef)
+	r, err := e.store.stopDispatches(groupRef, "", alias, false, false)
+	if err == nil {
+		e.emitCancelled(r.Dispatches)
+	}
+	return r.Dispatches, err
+}
+
+func (e *Engine) emitCancelled(ds []Dispatch) {
+	for _, d := range ds {
+		e.emit("group.dispatch", d.GroupID, d.MemberAlias, d.Status, d.ID)
+	}
+}
+
+func (e *Engine) Stop(groupRef, roundRef, alias string, remove bool) (StopResult, error) {
+	r, err := e.store.stopDispatches(groupRef, roundRef, alias, true, remove)
 	if err != nil {
-		return nil, err
+		return StopResult{}, err
 	}
-	want := NormalizeAlias(alias)
-	var cancelled []Dispatch
-	for _, d := range active {
-		if want != "" && NormalizeAlias(d.MemberAlias) != want {
-			continue
-		}
-		updated, changed, err := e.store.UpdateDispatchStatus(d.ID, DispatchCancelled, "cancelled by user")
-		if err == nil && changed {
-			cancelled = append(cancelled, updated)
-			e.emit("group.dispatch", updated.GroupID, updated.MemberAlias, updated.Status, updated.ID)
-		}
-	}
-	return cancelled, nil
+	e.emitCancelled(r.Dispatches)
+	return r, nil
 }

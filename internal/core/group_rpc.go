@@ -10,24 +10,20 @@ import (
 	"dodo/internal/group"
 )
 
-// StopGroupDispatches cancels active dispatches in groupRef (optionally filtered
-// by alias), stops dispatcher watchers, and cancels only the native turns owned by these jobs.
 func (m *WorkspaceManager) StopGroupDispatches(groupRef, alias string) ([]group.Dispatch, error) {
+	return m.StopRoundDispatches(groupRef, "", alias)
+}
+
+func (m *WorkspaceManager) StopRoundDispatches(groupRef, roundRef, alias string) ([]group.Dispatch, error) {
 	eng, disp, err := m.groupEngine()
 	if err != nil {
 		return nil, err
 	}
-	cancelled, err := eng.CancelDispatches(groupRef, alias)
+	r, err := eng.Stop(groupRef, roundRef, alias, false)
 	if err != nil {
 		return nil, err
 	}
-
-	for _, d := range cancelled {
-		if disp != nil {
-			disp.cancelDispatch(d.ID)
-		}
-	}
-	return cancelled, nil
+	return disp.stopOwned(r), nil
 }
 
 // A pane that belongs to another group or can no longer be resolved must
@@ -112,10 +108,8 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		return group.Response{OK: true, Group: &g, Members: members, Dispatches: active}, nil
 
 	case "group.delete":
-		if cancelled, cerr := eng.CancelDispatches(req.Group, ""); cerr == nil && disp != nil {
-			for _, d := range cancelled {
-				disp.cancelDispatch(d.ID)
-			}
+		if _, err := m.StopGroupDispatches(req.Group, ""); err != nil {
+			return group.Response{}, err
 		}
 		g, err := eng.Store().DeleteGroup(req.Group)
 		if err != nil {
@@ -287,6 +281,9 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 				}
 			}
 			for _, d := range resp.Dispatches {
+				if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
+					resp.OK = false
+				}
 				if d.ReplyMsgSeq == 0 {
 					continue
 				}
@@ -355,14 +352,14 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		return group.Response{OK: true, Messages: msgs}, nil
 
 	case "group.continue":
-		res, err := eng.ContinueLoop(req.Group, req.ExtraHops)
+		res, err := eng.ContinueRound(req.Group, req.RoundRef, req.ExtraHops)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
 		return group.Response{OK: true, Group: &res.Group, Message: &res.Message, Dispatches: res.Dispatches}, nil
 
 	case "group.stop":
-		cancelled, err := m.StopGroupDispatches(req.Group, req.Alias)
+		cancelled, err := m.StopRoundDispatches(req.Group, req.RoundRef, req.Alias)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}

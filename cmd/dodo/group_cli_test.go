@@ -176,3 +176,50 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 		t.Fatalf("expected 0 groups after delete, got %+v", listResp.Groups)
 	}
 }
+
+func TestGroupCLIWait(t *testing.T) {
+	t.Setenv("DODO_PANE_REF", "")
+	t.Setenv("DODO_PANE_UID", "")
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.json")
+	sock := daemon.DaemonEndpoint(dir, cfg, "rr")
+	m := core.NewWorkspaceManager(core.ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
+	defer m.Close()
+	srv, err := daemon.NewServer("rr", sock, filepath.Join(dir, "meta.json"), cfg, "test", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.SetControlHandler(m.HandleControlRPC)
+	srv.Start(0)
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.Store().CreateGroup("test", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_missing"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	exit, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"send", g.Name, "@alice check", "--wait", "--timeout", "2s"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Store().Round(g.ID, "")
+	if err != nil || len(r.Dispatches) != 1 {
+		t.Fatal(err, r)
+	}
+	if r.Dispatches[0].Status != group.DispatchFailed || exit != 1 || !strings.Contains(out.String(), "@alice failed") {
+		t.Fatalf("all recipients failed but exit=%d, output=%q", exit, out.String())
+	}
+	out.Reset()
+	exit, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"send", g.Name, "@alice check", "--wait", "--timeout", "2s"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	var resp group.Response
+	if err != nil || exit != 1 || json.Unmarshal(out.Bytes(), &resp) != nil || resp.OK || resp.TimedOut || len(resp.Dispatches) != 1 || resp.Dispatches[0].Status != group.DispatchFailed {
+		t.Fatalf("JSON wait exit=%d, error=%v, output=%q", exit, err, out.String())
+	}
+}

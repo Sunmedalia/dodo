@@ -247,3 +247,195 @@ func TestRoundDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func postRoundMessage(t *testing.T, e *Engine, g Group, body, ref string) PostResult {
+	t.Helper()
+	p, err := e.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Body: body, ReplyToRef: ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func replyInRound(t *testing.T, e *Engine, d Dispatch, body string, targets ...string) Message {
+	t.Helper()
+	m, _, ok, err := e.SettleReply(SettleInput{DispatchID: d.ID, PaneUID: d.PaneUID, MemberID: d.MemberID, Body: body, HandoffTo: targets, CaptureSource: CaptureNativeTool})
+	if err != nil || !ok {
+		t.Fatal(err, ok)
+	}
+	return m
+}
+
+func pausedRound(t *testing.T) (*Engine, Group) {
+	p := DefaultPolicy()
+	p.MaxAgentHops = 0
+	e, g := discussion(t, p)
+	start := postRoundMessage(t, e, g, "@alice review", "")
+	replyInRound(t, e, start.Dispatches[0], "Please check the tests", "bob")
+	cur, err := e.store.GetGroup(g.ID)
+	if err != nil || !cur.LoopGuard.Paused || len(cur.LoopGuard.Pending) != 1 {
+		t.Fatal(cur, err)
+	}
+	return e, g
+}
+
+func TestGroupAliasReused(t *testing.T) {
+	e, g := pausedRound(t)
+	old, err := e.store.RemoveMember(g.ID, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.store.AddMember(Member{GroupID: g.ID, Alias: "bob", AgentID: "other", PaneUID: "pn_replacement"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.ContinueLoop(g.ID, 1)
+	if err == nil || len(res.Dispatches) > 0 {
+		t.Fatalf("paused handoff for %s resumed on replacement %s", old.PaneUID, other.PaneUID)
+	}
+}
+
+func TestGroupPauseLost(t *testing.T) {
+	e, g := pausedRound(t)
+	postRoundMessage(t, e, g, "unrelated human note", "")
+	r, err := e.ContinueLoop(g.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Dispatches) != 1 {
+		t.Fatalf("pending dispatches before note=1, resumed after note=%d", len(r.Dispatches))
+	}
+}
+
+func TestGroupBudgetAcrossRounds(t *testing.T) {
+	p := DefaultPolicy()
+	p.MaxDispatchesPerRound = 2
+	e, g := discussion(t, p)
+	a := postRoundMessage(t, e, g, "@all first", "")
+	b := postRoundMessage(t, e, g, "@alice second", "")
+	replyInRound(t, e, a.Dispatches[0], "out of budget", "bob")
+	replyInRound(t, e, b.Dispatches[0], "enough budget", "bob")
+	r, err := e.store.Round(g.ID, b.Message.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, resumeErr := e.ContinueLoop(g.ID, 1)
+	if r.Active != 1 || len(r.Dispatches) != 2 || !errors.Is(resumeErr, ErrRoundFull) {
+		t.Fatalf("round B used %d/%d, no active handoff. Continue blocked by A: %s", len(r.Dispatches), r.Budget, resumeErr)
+	}
+}
+
+func TestGroupSequentialFollowup(t *testing.T) {
+	p := DefaultPolicy()
+	p.DispatchMode = DispatchModeSequential
+	e, g := discussion(t, p)
+	root := postRoundMessage(t, e, g, "original question", "")
+	followup := postRoundMessage(t, e, g, "@all sequential follow-up", root.Message.Code)
+	a, b := followup.Dispatches[0], followup.Dispatches[1]
+	first := replyInRound(t, e, a, "first review")
+	msgs, err := e.store.ContextMessages(g.ID, Member{ID: b.MemberID, PaneUID: b.PaneUID}, followup.Message, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.Code == first.Code {
+			return
+		}
+	}
+	t.Fatalf("second reviewer @%s did not receive first review #%d, context count=%d", b.MemberAlias, first.GroupSeq, len(msgs))
+}
+
+func TestGroupIndependentChanged(t *testing.T) {
+	p := DefaultPolicy()
+	p.DispatchMode = DispatchModeIndependent
+	e, g := discussion(t, p)
+	start := postRoundMessage(t, e, g, "@alice independent review", "")
+	if _, err := e.store.UpdateGroupPolicy(g.ID, DefaultPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	d := start.Dispatches[0]
+	_, _, _, err := e.SettleReply(SettleInput{DispatchID: d.ID, Body: "handoff", HandoffTo: []string{"bob"}, CaptureSource: CaptureNativeTool})
+	if err == nil {
+		t.Fatal("independent handoff accepted")
+	}
+	r, err := e.store.Round(g.ID, start.Message.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Dispatches) != 1 {
+		t.Fatalf("independent review created %d dispatches after group default changed", len(r.Dispatches))
+	}
+}
+
+func TestGroupResumeSelectedRoundAfterRename(t *testing.T) {
+	e, g := pausedRound(t)
+	b := postRoundMessage(t, e, g, "@alice second", "")
+	replyInRound(t, e, b.Dispatches[0], "second handoff", "bob")
+	if _, err := e.ContinueLoop(g.ID, 1); err == nil {
+		t.Fatal("ambiguous resume")
+	}
+	bob, err := e.store.UpdateMember(g.ID, "bob", func(m *Member) error { m.Alias = "robert"; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.ContinueRound(g.ID, b.Message.Code, 1)
+	if err != nil || len(res.Dispatches) != 1 || res.Dispatches[0].MemberID != bob.ID || res.Dispatches[0].MemberAlias != "robert" {
+		t.Fatal(res, err)
+	}
+	first, err := e.store.Round(g.ID, "1")
+	if err != nil || !first.LoopGuard.Paused || first.Active != 0 {
+		t.Fatal(first, err)
+	}
+	second, err := e.store.Round(g.ID, b.Message.Code)
+	if err != nil || second.LoopGuard.Paused || second.Active != 1 {
+		t.Fatal(second, err)
+	}
+}
+
+func TestGroupLegacyPauseMigration(t *testing.T) {
+	e, g := pausedRound(t)
+	path := e.store.Path()
+	if _, err := e.store.db.Exec(`UPDATE groups SET pending_json=json_remove(CAST(pending_json AS TEXT),
+			'$[0].roundSeq','$[0].targets','$[0].reason');
+			DROP TABLE group_round_policy;
+			PRAGMA user_version=2;`); err != nil {
+		t.Fatal(err)
+	}
+	e.store.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	e = NewEngine(s, nil)
+	if _, err = e.ContinueRound(g.ID, "1", 1); err == nil {
+		t.Fatal("resumed unverifiable legacy recipient")
+	}
+	if _, err = e.Stop(g.ID, "1", "bob", false); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Round(g.ID, "1")
+	if err != nil || len(r.LoopGuard.Pending) != 1 || !r.LoopGuard.Paused || r.Active != 0 || !strings.Contains(r.LoopGuard.PauseReason, "Legacy") {
+		t.Fatal(r, err)
+	}
+	if _, err = e.Stop(g.ID, "1", "", false); err != nil {
+		t.Fatal(err)
+	}
+	r, err = s.Round(g.ID, "1")
+	if err != nil || r.LoopGuard.Paused {
+		t.Fatal(r, err)
+	}
+}
+
+func TestGroupSequentialReadCursor(t *testing.T) {
+	p := DefaultPolicy()
+	p.DispatchMode = DispatchModeSequential
+	e, g := discussion(t, p)
+	root := postRoundMessage(t, e, g, "@all sequential review", "")
+	first := replyInRound(t, e, root.Dispatches[0], "first answer")
+	other := postRoundMessage(t, e, g, "unrelated note", "")
+	msgs, err := e.store.ContextMessages(g.ID, Member{LastSeenSeq: other.Message.GroupSeq}, root.Message, p)
+	if err != nil || len(msgs) != 1 || msgs[0].Code != first.Code {
+		t.Fatal(msgs, err)
+	}
+}

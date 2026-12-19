@@ -14,7 +14,7 @@ import (
 type groupTerminalBinding struct {
 	uid       string
 	session   *terminal.Session
-	pgid      int
+	processID int
 	sessionID string
 }
 
@@ -36,7 +36,7 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 		return false
 	}
 	insp := s.InspectForeground()
-	if !sameNormalizedHookAgent(insp.Agent, member.AgentID) || insp.Agent == "" || insp.ForegroundPGID <= 0 || b.pgid != 0 && b.pgid != insp.ForegroundPGID {
+	if !sameNormalizedHookAgent(insp.Agent, member.AgentID) || insp.Agent == "" || insp.InputProcessID() <= 0 || b.processID != 0 && b.processID != insp.InputProcessID() {
 		return false
 	}
 

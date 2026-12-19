@@ -294,7 +294,7 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 			return out, errors.New("resolve gate before retry")
 		}
 		if q.Agent != "" {
-			if !validAgent(q.Agent) {
+			if !SupportsWorkerAgent(q.Agent) {
 				return out, errors.New("unsupported agent")
 			}
 			t.Agent = q.Agent
@@ -386,7 +386,10 @@ func finish(tx *sql.Tx, r *Run, t *Task, d *Dispatch, res Result) error {
 	return notify(tx, r, r.Coordinator, fmt.Sprintf("%s %s: %.500s", t.ID, res.Status, res.Summary), delay)
 }
 
-func validAgent(s string) bool { return s == "codex" || s == "claude" || s == "dodo" || s == "gemini" }
+// SupportsWorkerAgent reports whether a worker can be launched with this agent.
+func SupportsWorkerAgent(s string) bool {
+	return s == "codex" || s == "claude" || s == "dodo" || s == "gemini"
+}
 func (r *Run) add(q Request) (*Task, error) {
 	if q.ID == "" {
 		q.ID = ID("task")
@@ -406,7 +409,7 @@ func (r *Run) add(q Request) (*Task, error) {
 	if q.Worktree == "existing:" {
 		return nil, errors.New("existing worktree requires a workspace")
 	}
-	if q.Spec == "" || !validAgent(q.Agent) || r.task(q.ID) != nil || q.Retries < 0 || q.Retries > 10 {
+	if q.Spec == "" || !SupportsWorkerAgent(q.Agent) || r.task(q.ID) != nil || q.Retries < 0 || q.Retries > 10 {
 		return nil, errors.New("missing task, invalid agent/retries or duplicate task ID")
 	}
 	if q.Worktree != "new" && q.Worktree != "new-child" && q.Worktree != "current" && !strings.HasPrefix(q.Worktree, "existing:") {

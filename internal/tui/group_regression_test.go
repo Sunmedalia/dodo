@@ -100,3 +100,44 @@ func TestGroupRetryConfirmation(t *testing.T) {
 		t.Fatal("dispatched before confirmation", ds, err)
 	}
 }
+
+func TestGroupFocusedStop(t *testing.T) {
+	a, m := newTestGroupApp(t)
+	a.openGroupPane()
+	p := m.ActiveWorkspace().ActivePane()
+	v := a.groupView(p.ID)
+	live, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := group.NewEngine(live.Store(), nil)
+	_, err = e.Store().AddMember(group.Member{GroupID: v.groupID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_test"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@alice first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@alice second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.handleGroupSlashCmd(p, v, "/round", first.Message.Code)
+	_, _, active, _, err := a.resolvePaneGroup(p, v)
+	if err != nil || len(active) != 1 {
+		t.Fatal(err, active)
+	}
+	a.handleGroupSlashCmd(p, v, "/stop", "@alice")
+	other, err := e.Store().GetDispatch(second.Dispatches[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	focused, err := e.Store().GetDispatch(first.Dispatches[0].ID)
+	if err != nil || focused.Status != group.DispatchCancelled {
+		t.Fatal(focused, err)
+	}
+	if other.Status != group.DispatchQueued {
+		t.Fatalf("only round #%d visible, /stop @alice also cancelled hidden round #%d", first.Message.RoundSeq, second.Message.RoundSeq)
+	}
+}

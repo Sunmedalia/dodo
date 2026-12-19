@@ -186,6 +186,8 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if r, rerr := eng.Store().Round(g.ID, v.roundRef); rerr == nil {
 		v.round = &r
 		if v.roundRef != "" {
+			g.LoopGuard = r.LoopGuard
+			g.Policy.DispatchMode = r.Mode
 			active = nil
 			for _, d := range r.Dispatches {
 				if !group.IsTerminalDispatchStatus(d.Status) {
@@ -528,12 +530,25 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	if g.LoopGuard.Paused {
 		a.fill(core.Rect{X: inner.X, Y: curY, W: inner.W, H: 1}, a.styles.WarningPill)
 		msg := fmt.Sprintf(" ⏸ Loop Guard paused (%s) ", g.LoopGuard.PauseReason)
-		a.put(inner.X+1, curY, inner.W-16, a.fit(msg, inner.W-16), a.styles.WarningPill)
-		btn := " [Continue +3] "
-		bw := displayWidth(btn)
-		bx := inner.X + inner.W - bw - 1
-		a.put(bx, curY, bw, btn, a.styles.Selection.Bold(true))
-		a.registerClick(core.Rect{X: bx, Y: curY, W: bw, H: 1}, func() { a.groupContinue(g.ID, group.DefaultMaxHops) })
+		var rounds []string
+		seen := make(map[int64]bool)
+		for _, pending := range g.LoopGuard.Pending {
+			if !seen[pending.RoundSeq] {
+				seen[pending.RoundSeq] = true
+				rounds = append(rounds, strconv.FormatInt(pending.RoundSeq, 10))
+			}
+		}
+		if len(rounds) > 1 {
+			msg = " ⏸ Select /round <number> to resume · paused rounds " + strings.Join(rounds, ", ")
+			a.put(inner.X+1, curY, inner.W-2, a.fit(msg, inner.W-2), a.styles.WarningPill)
+		} else {
+			a.put(inner.X+1, curY, inner.W-16, a.fit(msg, inner.W-16), a.styles.WarningPill)
+			btn := " [Continue +3] "
+			bw := displayWidth(btn)
+			bx := inner.X + inner.W - bw - 1
+			a.put(bx, curY, bw, btn, a.styles.Selection.Bold(true))
+			a.registerClick(core.Rect{X: bx, Y: curY, W: bw, H: 1}, func() { a.groupContinue(g.ID, v.roundRef, group.DefaultMaxHops) })
+		}
 		curY++
 	}
 
@@ -862,7 +877,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.cursor = 0
 			return
 		}
-		a.groupStop(v.groupID, "")
+		a.groupStop(v.groupID, v.roundRef, "")
 		return
 	case "shift+enter", "alt+enter", "ctrl+j":
 		v.input = append(v.input[:v.cursor], append([]rune{'\n'}, v.input[v.cursor:]...)...)
@@ -1103,9 +1118,9 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		if n, err := strconv.Atoi(strings.TrimSpace(arg)); err == nil && n > 0 {
 			hops = n
 		}
-		a.groupContinue(v.groupID, hops)
+		a.groupContinue(v.groupID, v.roundRef, hops)
 	case "/stop", "/cancel":
-		a.groupStop(v.groupID, arg)
+		a.groupStop(v.groupID, v.roundRef, arg)
 	case "/policy":
 		a.openGroupPolicyModal(v.groupID)
 	case "/export":
@@ -1155,12 +1170,12 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	}
 }
 
-func (a *App) groupContinue(groupID string, hops int) {
+func (a *App) groupContinue(groupID, roundRef string, hops int) {
 	eng, err := a.mgr.GroupEngine()
 	if err != nil {
 		return
 	}
-	res, err := eng.ContinueLoop(groupID, hops)
+	res, err := eng.ContinueRound(groupID, roundRef, hops)
 	if err != nil {
 		a.Toast(err.Error())
 		return
@@ -1168,8 +1183,8 @@ func (a *App) groupContinue(groupID string, hops int) {
 	a.Toast(fmt.Sprintf("Resumed (%d dispatch(es))", len(res.Dispatches)))
 }
 
-func (a *App) groupStop(groupID, alias string) {
-	cancelled, err := a.mgr.StopGroupDispatches(groupID, alias)
+func (a *App) groupStop(groupID, roundRef, alias string) {
+	cancelled, err := a.mgr.StopRoundDispatches(groupID, roundRef, alias)
 	if err != nil {
 		a.Toast(err.Error())
 		return

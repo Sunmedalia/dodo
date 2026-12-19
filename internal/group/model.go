@@ -264,12 +264,22 @@ func (p GroupPolicy) Normalize() GroupPolicy {
 	return p
 }
 
-// PendingTrigger holds @mentions deferred when the Loop Guard pauses a group.
+// PendingTarget pins a deferred handoff to its original membership and pane.
+type PendingTarget struct {
+	MemberID string `json:"memberId"`
+	PaneUID  string `json:"paneUid"`
+}
+
+// PendingTrigger records one deferred handoff. Aliases are display-only.
 type PendingTrigger struct {
-	TriggerMsgSeq  int64    `json:"triggerMsgSeq"`
-	TriggerMsgCode string   `json:"triggerMsgCode"`
-	SenderAlias    string   `json:"senderAlias"`
-	TargetAliases  []string `json:"targetAliases"`
+	RoundSeq       int64           `json:"roundSeq"`
+	Reason         string          `json:"reason"`
+	HopDepth       int             `json:"hopDepth"`
+	Targets        []PendingTarget `json:"targets"`
+	TriggerMsgSeq  int64           `json:"triggerMsgSeq"`
+	TriggerMsgCode string          `json:"triggerMsgCode"`
+	SenderAlias    string          `json:"senderAlias"`
+	TargetAliases  []string        `json:"targetAliases"`
 }
 
 // LoopGuardState tracks consecutive agent-to-agent hops and pause status.
@@ -371,6 +381,7 @@ type Dispatch struct {
 
 // AgentCandidate describes an agent discoverable for joining a group.
 type AgentCandidate struct {
+	Unavailable    string `json:"unavailable,omitempty"`
 	Kind           string `json:"kind"` // "running_pane" | "native" | "installed_cli"
 	AgentID        string `json:"agentId"`
 	DisplayName    string `json:"displayName"`

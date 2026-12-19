@@ -26,7 +26,15 @@ const (
 	groupMemberQueueCap  = 32
 )
 
+type ownedGroupTurn struct {
+	cancel   context.CancelFunc
+	groupID  string
+	memberID string
+	root     int64
+}
+
 type groupDispatchJob struct {
+	ctx      context.Context
 	g        group.Group
 	trigger  group.Message
 	dispatch group.Dispatch
@@ -57,7 +65,7 @@ type groupDispatcher struct {
 	running         map[string]int
 	slotsChanged    chan struct{}
 	pendingCtx      map[string]pendingCtxEntry // paneUID -> context to inject on next turn-start hook
-	activeCancels   map[string]context.CancelFunc
+	activeCancels   map[string]ownedGroupTurn
 	hookStopSignals map[string]chan string // dispatchID -> Stop message ("" if empty)
 	terminals       map[string]groupTerminalBinding
 }
@@ -72,7 +80,7 @@ func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
 		running:         map[string]int{},
 		slotsChanged:    make(chan struct{}),
 		pendingCtx:      map[string]pendingCtxEntry{},
-		activeCancels:   map[string]context.CancelFunc{},
+		activeCancels:   map[string]ownedGroupTurn{},
 		hookStopSignals: map[string]chan string{},
 		terminals:       map[string]groupTerminalBinding{},
 	}
@@ -89,8 +97,8 @@ func (d *groupDispatcher) start() {
 func (d *groupDispatcher) stop() {
 	d.cancel()
 	d.mu.Lock()
-	for id, fn := range d.activeCancels {
-		fn()
+	for id, turn := range d.activeCancels {
+		turn.cancel()
 		delete(d.activeCancels, id)
 	}
 	d.mu.Unlock()
@@ -158,18 +166,45 @@ func (d *groupDispatcher) EnqueueDispatches(g group.Group, trigger group.Message
 	if len(dispatches) == 0 {
 		return
 	}
-	if g.Policy.DispatchMode == group.DispatchModeSequential && len(dispatches) > 1 {
+	// Register deadlines before any per-pane, sequential or concurrency wait.
+	root, err := d.engine.Store().GetMessageByRef(g.ID, fmt.Sprint(trigger.RoundSeq))
+	if err != nil {
+		for _, disp := range dispatches {
+			_, _, _ = d.engine.MarkDispatchStatus(disp.ID, group.DispatchFailed, err.Error())
+		}
+		return
+	}
+	deadline := root.CreatedAt.Add(time.Duration(g.Policy.RoundTimeoutSec) * time.Second)
+	jobs := make([]groupDispatchJob, 0, len(dispatches))
+	for _, disp := range dispatches {
+		ctx, cancel := context.WithDeadline(d.ctx, deadline)
+		d.mu.Lock()
+		d.activeCancels[disp.ID] = ownedGroupTurn{cancel: cancel, groupID: g.ID, memberID: disp.MemberID, root: trigger.RoundSeq}
+		d.mu.Unlock()
+		context.AfterFunc(ctx, func() {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				_, _, _ = d.engine.MarkDispatchStatus(disp.ID, group.DispatchTimeout, "round deadline reached")
+				d.cancelDispatch(disp.ID)
+			}
+		})
+		jobs = append(jobs, groupDispatchJob{g: g, trigger: trigger, dispatch: disp, ctx: ctx})
+	}
+	if g.Policy.DispatchMode == group.DispatchModeSequential && len(jobs) > 1 {
 		d.wg.Add(1)
 		go func() {
 			defer d.wg.Done()
-			for _, disp := range dispatches {
+			for _, job := range jobs {
 				if d.ctx.Err() != nil {
 					return
 				}
-				done := make(chan struct{})
-				d.enqueueOne(groupDispatchJob{g: g, trigger: trigger, dispatch: disp, done: done})
+				if job.ctx.Err() != nil {
+					continue
+				}
+				job.done = make(chan struct{})
+				d.enqueueOne(job)
 				select {
-				case <-done:
+				case <-job.done:
+				case <-job.ctx.Done():
 				case <-d.ctx.Done():
 					return
 				}
@@ -177,8 +212,8 @@ func (d *groupDispatcher) EnqueueDispatches(g group.Group, trigger group.Message
 		}()
 		return
 	}
-	for _, disp := range dispatches {
-		d.enqueueOne(groupDispatchJob{g: g, trigger: trigger, dispatch: disp})
+	for _, job := range jobs {
+		d.enqueueOne(job)
 	}
 }
 
@@ -213,16 +248,41 @@ func (d *groupDispatcher) enqueueOne(job groupDispatchJob) {
 	case w.ch <- job:
 	default:
 		_, _, _ = d.engine.MarkDispatchStatus(job.dispatch.ID, group.DispatchFailed, "member queue full")
+		d.cancelDispatch(job.dispatch.ID)
 		if job.done != nil {
 			close(job.done)
 		}
 	}
 }
 
+// A native tool can post before the model stops. Keep the reply, but also
+// cancel any still-owned invocation matching this exact stop scope.
+func (d *groupDispatcher) stopOwned(scope group.StopResult) []group.Dispatch {
+	stopped := scope.Dispatches
+	for _, disp := range stopped {
+		d.cancelDispatch(disp.ID)
+	}
+	var ids []string
+	d.mu.Lock()
+	for id, turn := range d.activeCancels {
+		if turn.groupID == scope.GroupID && (scope.Root == 0 || scope.Root == turn.root) && (scope.Member.ID == "" || scope.Member.ID == turn.memberID) {
+			ids = append(ids, id)
+		}
+	}
+	d.mu.Unlock()
+	for _, id := range ids {
+		if cur, err := d.engine.Store().GetDispatch(id); err == nil && cur.Status == group.DispatchReplied {
+			d.cancelDispatch(id)
+			stopped = append(stopped, cur)
+		}
+	}
+	return stopped
+}
+
 func (d *groupDispatcher) cancelDispatch(dispatchID string) {
 	d.mu.Lock()
-	if fn, ok := d.activeCancels[dispatchID]; ok {
-		fn()
+	if turn, ok := d.activeCancels[dispatchID]; ok {
+		turn.cancel()
 		delete(d.activeCancels, dispatchID)
 	}
 	for uid, entry := range d.pendingCtx {
@@ -360,28 +420,17 @@ func (d *groupDispatcher) release(id string) {
 
 func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	dispID := job.dispatch.ID
+	defer d.cancelDispatch(dispID)
+	jobCtx := job.ctx
+	if jobCtx.Err() != nil {
+		return
+	}
 	// Skip if already cancelled while queued.
 	cur, err := d.engine.Store().GetDispatch(dispID)
 	if err != nil || group.IsTerminalDispatchStatus(cur.Status) {
 		return
 	}
 
-	root, err := d.engine.Store().GetMessageByRef(job.g.ID, fmt.Sprint(job.trigger.RoundSeq))
-	if err != nil {
-		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, err.Error())
-		return
-	}
-	deadline := root.CreatedAt.Add(time.Duration(job.g.Policy.RoundTimeoutSec) * time.Second)
-	jobCtx, jobCancel := context.WithDeadline(d.ctx, deadline)
-	d.mu.Lock()
-	d.activeCancels[dispID] = jobCancel
-	d.mu.Unlock()
-	defer d.cancelDispatch(dispID)
-	defer func() {
-		if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
-			_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchTimeout, "round deadline reached")
-		}
-	}()
 	if !d.acquire(jobCtx, job.g) {
 		return
 	}
@@ -441,6 +490,10 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 
 	// Build incremental context envelope.
 	envelope := d.buildContextEnvelope(job.g, members, member, job.trigger, job.dispatch, kind == PaneAgent)
+	if envelope == "" {
+		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "discussion context unavailable or too large; increase the context budget")
+		return
+	}
 	timeoutDur := time.Duration(job.g.Policy.Normalize().ReplyTimeoutSec) * time.Second
 
 	stopCh := make(chan string, 1)
@@ -741,10 +794,10 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 	var b strings.Builder
 	fmt.Fprintf(&b, "<group_context group=\"#%s\" id=\"%s\" you=\"@%s\" dispatch=\"%s\">\n", g.Name, g.ID, self.Alias, disp.ID)
 	if g.Topic != "" {
-		fmt.Fprintf(&b, "Topic: %s\n", g.Topic)
+		fmt.Fprintf(&b, "Topic: %s\n", html.EscapeString(g.Topic))
 	}
 	if self.Role != "" {
-		fmt.Fprintf(&b, "Your role: %s\n", self.Role)
+		fmt.Fprintf(&b, "Your role: %s\n", html.EscapeString(self.Role))
 	}
 	roster := make([]string, 0, len(members))
 	for _, m := range members {
@@ -752,8 +805,25 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 	}
 	fmt.Fprintf(&b, "Members: %s\n", strings.Join(roster, ", "))
 
-	// Fetch incremental unread history since member.LastSeenSeq.
-	msgs, _ := d.engine.Store().ContextMessages(g.ID, self, trigger, pol)
+	var msgs []group.Message
+	if trigger.Intent == "summary" {
+		r, err := d.engine.Store().Round(g.ID, trigger.Code)
+		if err != nil {
+			return ""
+		}
+		b.WriteString("\nDiscussion context:\n")
+		summary := summaryContext(r, trigger, pol.ContextMaxBytes-b.Len())
+		if summary == "" {
+			return ""
+		}
+		b.WriteString(summary)
+	} else {
+		var err error
+		msgs, err = d.engine.Store().ContextMessages(g.ID, self, trigger, pol)
+		if err != nil {
+			return ""
+		}
+	}
 	if pol.DispatchMode == group.DispatchModeIndependent && trigger.Intent != "summary" {
 		b.WriteString("Review independently. Do not consult peers or delegate.\n")
 	}
@@ -763,7 +833,7 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 		var entries []string
 		for i := len(msgs) - 1; i >= 0; i-- {
 			m := msgs[i]
-			if m.GroupSeq == trigger.GroupSeq || (trigger.Intent != "summary" && m.SenderPaneUID == self.PaneUID && m.SenderType == group.SenderAgent) {
+			if m.GroupSeq == trigger.GroupSeq || (m.SenderPaneUID == self.PaneUID && m.SenderType == group.SenderAgent) {
 				continue
 			}
 			tag := "human_message"

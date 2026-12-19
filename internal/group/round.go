@@ -2,6 +2,7 @@ package group
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,17 +12,47 @@ import (
 // A round is the transitive reply tree rooted at one message. Group sequence
 // numbers are stable within a group and make compact CLI and TUI references.
 type Round struct {
-	Root       int64      `json:"root"`
-	Messages   []Message  `json:"messages"`
-	Dispatches []Dispatch `json:"dispatches"`
-	Budget     int        `json:"budget"`
-	Replied    int        `json:"replied"`
-	Active     int        `json:"active"`
-	Failed     int        `json:"failed"`
-	Deadline   time.Time  `json:"deadline"`
+	Mode       string         `json:"mode"`
+	LoopGuard  LoopGuardState `json:"loopGuard"`
+	Root       int64          `json:"root"`
+	Messages   []Message      `json:"messages"`
+	Dispatches []Dispatch     `json:"dispatches"`
+	Budget     int            `json:"budget"`
+	Replied    int            `json:"replied"`
+	Active     int            `json:"active"`
+	Failed     int            `json:"failed"`
+	Deadline   time.Time      `json:"deadline"`
 }
 
 const roundFilter = `group_id=? AND trigger_msg_code IN (SELECT code FROM group_messages WHERE group_id=? AND round_seq=?)`
+
+// Freeze the mode and wall-clock deadline at the root. Later policy changes
+// can tighten handoff permissions, but cannot grant them retroactively.
+// Operators may still adjust the group concurrency cap and invocation budget.
+func applyRoundPolicy(tx *sql.Tx, g *Group, seq int64) error {
+	var raw []byte
+	err := tx.QueryRow(`SELECT p.policy_json FROM group_messages m
+	JOIN group_messages root ON root.group_id=m.group_id AND root.group_seq=m.round_seq
+	JOIN group_round_policy p ON p.root_code=root.code
+	WHERE m.group_id=? AND m.group_seq=?`, g.ID, seq).Scan(&raw)
+	if err != nil {
+		return err
+	}
+	initial := DefaultPolicy()
+	if err = json.Unmarshal(raw, &initial); err != nil {
+		return err
+	}
+	initial = initial.Normalize()
+	p := &g.Policy
+	if p.DispatchMode != DispatchModeIndependent {
+		p.DispatchMode = initial.DispatchMode
+	}
+	p.RoundTimeoutSec = initial.RoundTimeoutSec
+	p.AllowAgentMentions = p.AllowAgentMentions && initial.AllowAgentMentions
+	p.AllowAgentBroadcast = p.AllowAgentBroadcast && initial.AllowAgentBroadcast
+	p.AutoAgentMentions = p.AutoAgentMentions && initial.AutoAgentMentions
+	return nil
+}
 
 func checkBudget(tx *sql.Tx, g Group, root int64, n int) error {
 	if n == 0 {
@@ -71,6 +102,79 @@ func (s *Store) allMessages(id string) ([]Message, error) {
 	return readMessages(s.db.Query("SELECT "+msgSelectCols+" FROM group_messages WHERE group_id=? ORDER BY group_seq", id))
 }
 
+func (s *Store) roundRootTx(tx *sql.Tx, id, ref string) (int64, error) {
+	var root int64
+	var err error
+	if ref == "" || ref == "latest" {
+		err = tx.QueryRow("SELECT round_seq FROM group_messages WHERE group_id=? AND sender_type='human' ORDER BY group_seq DESC LIMIT 1", id).Scan(&root)
+	} else {
+		seq, _, e := s.resolveMsgRefLocked(tx, id, ref)
+		if e != nil {
+			return 0, e
+		}
+		err = tx.QueryRow("SELECT round_seq FROM group_messages WHERE group_id=? AND group_seq=?", id, seq).Scan(&root)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrMessageNotFound
+	}
+	return root, err
+}
+
+func (l LoopGuardState) forRound(root int64) LoopGuardState {
+	var r LoopGuardState
+	for _, p := range l.Pending {
+		if p.RoundSeq == root {
+			r.Paused = true
+			r.PauseReason = p.Reason
+			r.ConsecutiveHops = max(r.ConsecutiveHops, p.HopDepth)
+			r.Pending = append(r.Pending, p)
+		}
+	}
+	return r
+}
+
+// discardPending keeps unrelated rounds and recipients intact.
+func discardPending(tx *sql.Tx, g *Group, root int64, memberID string) error {
+	var keep LoopGuardState
+	for _, p := range g.LoopGuard.Pending {
+		if root == 0 || p.RoundSeq == root {
+			if memberID == "" {
+				continue
+			}
+			// A member-scoped stop cannot identify legacy recipients by alias.
+			if len(p.Targets) == 0 {
+				keep.Pending = append(keep.Pending, p)
+				continue
+			}
+			var targets []PendingTarget
+			var aliases []string
+			for i, t := range p.Targets {
+				if t.MemberID != memberID {
+					targets = append(targets, t)
+					if i < len(p.TargetAliases) {
+						aliases = append(aliases, p.TargetAliases[i])
+					}
+				}
+			}
+			if len(targets) == 0 {
+				continue
+			}
+			p.Targets, p.TargetAliases = targets, aliases
+		}
+		keep.Pending = append(keep.Pending, p)
+	}
+	if n := len(keep.Pending); n > 0 {
+		keep.Paused = true
+		keep.PauseReason = keep.Pending[n-1].Reason
+	}
+	for _, p := range keep.Pending {
+		keep.ConsecutiveHops = max(keep.ConsecutiveHops, p.HopDepth)
+	}
+	g.LoopGuard = keep
+	_, err := tx.Exec(`UPDATE groups SET consecutive_hops=?,loop_paused=?,loop_pause_reason=?,pending_json=?,updated_at=? WHERE id=?`, keep.ConsecutiveHops, keep.Paused, keep.PauseReason, marshalJSONOr(keep.Pending, "[]"), time.Now().UnixMilli(), g.ID)
+	return err
+}
+
 // Round returns a consistent snapshot by message number/code or the latest
 // human-initiated discussion. Interleaved traffic in other rounds is omitted.
 func (s *Store) Round(groupRef, ref string) (Round, error) {
@@ -86,18 +190,7 @@ func (s *Store) Round(groupRef, ref string) (Round, error) {
 		return Round{}, err
 	}
 	r := Round{Budget: g.Policy.MaxDispatchesPerRound}
-	if ref == "" || ref == "latest" {
-		err = tx.QueryRow("SELECT round_seq FROM group_messages WHERE group_id=? AND sender_type='human' ORDER BY group_seq DESC LIMIT 1", g.ID).Scan(&r.Root)
-	} else {
-		seq, _, e := s.resolveMsgRefLocked(tx, g.ID, ref)
-		if e != nil {
-			return Round{}, e
-		}
-		err = tx.QueryRow("SELECT round_seq FROM group_messages WHERE group_id=? AND group_seq=?", g.ID, seq).Scan(&r.Root)
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return Round{}, ErrMessageNotFound
-	}
+	r.Root, err = s.roundRootTx(tx, g.ID, ref)
 	if err != nil {
 		return Round{}, err
 	}
@@ -108,6 +201,11 @@ func (s *Store) Round(groupRef, ref string) (Round, error) {
 	if len(r.Messages) == 0 {
 		return Round{}, ErrMessageNotFound
 	}
+	if err = applyRoundPolicy(tx, &g, r.Root); err != nil {
+		return Round{}, err
+	}
+	r.Mode = g.Policy.DispatchMode
+	r.LoopGuard = g.LoopGuard.forRound(r.Root)
 	r.Deadline = r.Messages[0].CreatedAt.Add(time.Duration(g.Policy.RoundTimeoutSec) * time.Second)
 	rows, err := tx.Query("SELECT "+dispatchSelectCols+" FROM group_dispatches WHERE "+roundFilter+" ORDER BY created_at,rowid", g.ID, g.ID, r.Root)
 	if err != nil {
@@ -127,6 +225,7 @@ func (s *Store) Round(groupRef, ref string) (Round, error) {
 			r.Failed++
 		default:
 			r.Active++
+			r.LoopGuard.ConsecutiveHops = max(r.LoopGuard.ConsecutiveHops, d.HopDepth)
 		}
 	}
 	return r, rows.Err()
@@ -239,7 +338,7 @@ func (s *Store) ContextMessages(id string, self Member, trigger Message, pol Gro
 	query := "SELECT " + msgSelectCols + " FROM group_messages WHERE group_id=?"
 	args := []any{id}
 	switch {
-	case trigger.Intent == "summary" || trigger.ReplyToSeq != 0 && pol.DispatchMode != DispatchModeIndependent:
+	case trigger.Intent == "summary":
 		query += " AND round_seq=? AND group_seq<?"
 		args = append(args, trigger.RoundSeq, trigger.GroupSeq)
 	case pol.DispatchMode == DispatchModeIndependent:
@@ -250,15 +349,23 @@ func (s *Store) ContextMessages(id string, self Member, trigger Message, pol Gro
 			args = append(args, trigger.RoundSeq)
 		}
 	default:
-		query += " AND group_seq>?"
-		args = append(args, self.LastSeenSeq)
-		if pol.DispatchMode != DispatchModeSequential {
-			query += " AND group_seq<?"
-			args = append(args, trigger.GroupSeq)
+		query += " AND ((group_seq<?"
+		args = append(args, trigger.GroupSeq)
+		if trigger.ReplyToSeq != 0 {
+			query += " AND round_seq=?"
+			args = append(args, trigger.RoundSeq)
 		} else {
-			query += " AND (group_seq<? OR round_seq=?)"
-			args = append(args, trigger.GroupSeq, trigger.RoundSeq)
+			query += " AND group_seq>?"
+			args = append(args, self.LastSeenSeq)
 		}
+		query += ")"
+		if pol.DispatchMode == DispatchModeSequential {
+			// Earlier reviewers' answers belong to this request regardless
+			// of whether a different round has advanced our read cursor.
+			query += " OR group_seq IN (SELECT reply_msg_seq FROM group_dispatches WHERE group_id=? AND trigger_msg_code=? AND status=?)"
+			args = append(args, id, trigger.Code, DispatchReplied)
+		}
+		query += ")"
 	}
 	query = "SELECT * FROM (" + query + " ORDER BY group_seq DESC LIMIT ?) ORDER BY group_seq"
 	return readMessages(s.db.Query(query, append(args, pol.ContextWindowMsgs)...))

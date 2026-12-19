@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
@@ -150,6 +150,24 @@ WITH RECURSIVE tree(code,group_id,group_seq,root) AS (
 )
 UPDATE group_messages SET round_seq=COALESCE((SELECT root FROM tree WHERE tree.code=group_messages.code),group_seq);
 PRAGMA user_version=2;`)
+	}
+	if err == nil && ver < 3 {
+		// Existing rounds inherit the current policy once. Old pending aliases
+		// have no verifiable identity and must never be routed to new members.
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS group_round_policy (
+			root_code TEXT PRIMARY KEY REFERENCES group_messages(code) ON DELETE CASCADE,
+			policy_json BLOB NOT NULL
+		);
+		INSERT OR IGNORE INTO group_round_policy SELECT m.code,g.policy_json
+			FROM group_messages m JOIN groups g ON g.id=m.group_id WHERE m.group_seq=m.round_seq;
+		UPDATE groups SET loop_pause_reason='Legacy handoff without member IDs. Stop this round and resend.',
+			pending_json=(SELECT json_group_array(json_set(x.value,
+				'$.roundSeq', m.round_seq, '$.targets', json('[]'),
+				'$.reason', 'Legacy handoff without member IDs. Stop this round and resend.'))
+				FROM json_each(CAST(groups.pending_json AS TEXT)) x
+				LEFT JOIN group_messages m ON m.group_id=groups.id AND m.code=json_extract(x.value,'$.triggerMsgCode'))
+			WHERE loop_paused=1;
+		PRAGMA user_version=3;`)
 	}
 	if err == nil {
 		_, err = db.Exec("COMMIT")
@@ -678,27 +696,98 @@ func (s *Store) UpdateMemberLastSeen(memberID string, seq int64) error {
 	return err
 }
 
-// RemoveMember removes a member from a group and returns the removed member record.
+// RemoveMember removes a member and cancels its outstanding work atomically.
 func (s *Store) RemoveMember(groupRef, alias string) (Member, error) {
+	r, err := s.stopDispatches(groupRef, "", alias, true, true)
+	return r.Member, err
+}
+
+// StopResult carries the resolved identities so the runtime can also cancel
+// native turns which have already posted their answer.
+type StopResult struct {
+	GroupID    string
+	Root       int64
+	Member     Member
+	Dispatches []Dispatch
+}
+
+func (s *Store) stopDispatches(groupRef, ref, alias string, discard, remove bool) (StopResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	g, err := s.getGroupLocked(nil, groupRef)
+	tx, err := s.db.Begin()
 	if err != nil {
-		return Member{}, err
+		return StopResult{}, err
 	}
-	norm := NormalizeAlias(alias)
-	m, err := scanMember(s.db.QueryRow(`SELECT `+memberSelectCols+` FROM group_members WHERE group_id = ? AND (alias = ? OR id = ?) LIMIT 1`, g.ID, norm, strings.TrimSpace(alias)))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Member{}, ErrMemberNotFound
-	}
+	defer tx.Rollback()
+	g, err := s.getGroupLocked(tx, groupRef)
 	if err != nil {
-		return Member{}, err
+		return StopResult{}, err
 	}
-	if _, err := s.db.Exec(`DELETE FROM group_members WHERE id = ?`, m.ID); err != nil {
-		return Member{}, err
+	r := StopResult{GroupID: g.ID}
+	query := "SELECT " + dispatchSelectCols + " FROM group_dispatches WHERE group_id=? AND status IN (?,?,?,?)"
+	args := []any{g.ID, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission}
+	if ref != "" {
+		if remove {
+			return StopResult{}, errors.New("member removal requires group scope")
+		}
+		r.Root, err = s.roundRootTx(tx, g.ID, ref)
+		if err != nil {
+			return StopResult{}, err
+		}
+		query += " AND " + roundFilter
+		args = append(args, g.ID, g.ID, r.Root)
 	}
-	_, _ = s.db.Exec(`UPDATE groups SET updated_at = ? WHERE id = ?`, time.Now().UnixMilli(), g.ID)
-	return m, nil
+	if alias != "" || remove {
+		r.Member, err = scanMember(tx.QueryRow("SELECT "+memberSelectCols+" FROM group_members WHERE group_id=? AND (alias=? OR id=?)", g.ID, NormalizeAlias(alias), strings.TrimSpace(alias)))
+		if errors.Is(err, sql.ErrNoRows) {
+			return StopResult{}, ErrMemberNotFound
+		}
+		if err != nil {
+			return StopResult{}, err
+		}
+		query += " AND member_id=?"
+		args = append(args, r.Member.ID)
+	}
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return StopResult{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		d, err := scanDispatch(rows)
+		if err != nil {
+			return StopResult{}, err
+		}
+		r.Dispatches = append(r.Dispatches, d)
+	}
+	if err = rows.Err(); err != nil {
+		return StopResult{}, err
+	}
+	now := time.Now()
+	for i := range r.Dispatches {
+		d := &r.Dispatches[i]
+		d.FinishedAt, d.Status, d.ErrorText = now, DispatchCancelled, "cancelled by user"
+		if _, err = tx.Exec("UPDATE group_dispatches SET status=?,error_text=?,finished_at=? WHERE id=?", d.Status, d.ErrorText, now.UnixMilli(), d.ID); err != nil {
+			return StopResult{}, err
+		}
+	}
+	if discard && len(g.LoopGuard.Pending) > 0 {
+		if err = discardPending(tx, &g, r.Root, r.Member.ID); err != nil {
+			return StopResult{}, err
+		}
+	}
+	if remove {
+		if _, err = tx.Exec("DELETE FROM group_members WHERE id=?", r.Member.ID); err != nil {
+			return StopResult{}, err
+		}
+		if _, err = tx.Exec("UPDATE groups SET updated_at=? WHERE id=?", now.UnixMilli(), g.ID); err != nil {
+			return StopResult{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return StopResult{}, err
+	}
+	return r, nil
 }
 
 const msgSelectCols = `seq, code, group_id, group_seq, sender_type, sender_alias,
@@ -782,6 +871,11 @@ func (s *Store) appendMessageTx(tx *sql.Tx, msg Message) (Message, error) {
 		return Message{}, err
 	}
 	msg.Seq, _ = res.LastInsertId()
+	if msg.RoundSeq == msg.GroupSeq {
+		if _, err := tx.Exec("INSERT INTO group_round_policy SELECT ?, policy_json FROM groups WHERE id=?", msg.Code, msg.GroupID); err != nil {
+			return Message{}, err
+		}
+	}
 	_, _ = tx.Exec(`UPDATE groups SET updated_at = ? WHERE id = ?`, msg.CreatedAt.UnixMilli(), msg.GroupID)
 	return msg, nil
 }

@@ -64,6 +64,10 @@ func (a *App) openGroupAddMemberModal(groupID string) {
 						badge = "pty"
 					}
 				}
+				if cand.Unavailable != "" {
+					badge = "unavailable"
+					detailParts = append([]string{cand.Unavailable}, detailParts...)
+				}
 				if cand.AlreadyInGroup != "" {
 					detailParts = append(detailParts, "joined as @"+cand.AlreadyInGroup)
 				}
@@ -73,6 +77,10 @@ func (a *App) openGroupAddMemberModal(groupID string) {
 					Badge:  badge,
 					Value:  cand.AgentID + " " + cand.DisplayName + " " + cand.PaneRef,
 					Action: func() {
+						if cand.Unavailable != "" {
+							a.Toast(cand.Unavailable)
+							return
+						}
 						a.openGroupAddMemberForm(groupID, cand)
 					},
 				})
@@ -404,18 +412,16 @@ func (a *App) confirmGroupTask(eng *group.Engine, id, ref, arg string) {
 			continue
 		}
 		agent := member.AgentID
+		if !o.SupportsWorkerAgent(agent) {
+			a.Toast("Unsupported worker agent " + agent + " · choose dodo, codex, claude or gemini")
+			return
+		}
 		root := r.Messages[0].Code
 		mgr := a.mgr
 		q := o.Request{Op: "worker.start", RequestID: group.NewMessageCode(), Agent: agent, Worktree: "new", Title: fmt.Sprintf("Round #%d · %.60s", r.Root, spec), Spec: spec}
 		a.openConfirmDetailsModal("Start a separate worker?", []string{"Agent: " + agent + " · new Git worktree from project HEAD", "Source: " + root, "Only these instructions will be sent:", spec}, "Start task", func() {
 			a.spawnBG(func(ctx context.Context) {
-				out, err := mgr.Orchestrate(ctx, q)
-				if err == nil {
-					_, err = eng.PostMessage(group.PostInput{GroupRef: id, ReplyToRef: root, SenderType: group.SenderSystem, Intent: "task", Body: fmt.Sprintf("Started %s · run %s · task %s. Open /tasks for progress and results.", agent, out.RunID, out.TaskID)})
-					if err != nil {
-						err = fmt.Errorf("started task %s but could not link it: %w", out.TaskID, err)
-					}
-				}
+				out, err := mgr.StartGroupTask(ctx, id, root, q)
 				a.Post(func() {
 					if err != nil {
 						a.Toast(err.Error())

@@ -134,8 +134,8 @@ Commands:
   round <group> [seq|code]   Show one discussion and all dispatch outcomes (default latest)
   summarize <group> @alias [seq|code]   Ask one member to summarize a finished round
   history <group>            Print messages (--since <seq>, --limit 50)
-  continue <group>           Resume Loop Guard pause (--hops 3)
-  stop <group> [@alias]      Cancel active dispatches
+  continue <group>           Resume a paused round (--round seq|code, --hops 3)
+  stop <group> [@alias] [--round seq|code]      Cancel active dispatches
   clear <group>              Clear messages and reset Loop Guard
   export <group>             Export group conversation as Markdown (--out <file>)
   watch <group>              Stream live group.* events
@@ -372,7 +372,9 @@ func groupCmdShow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		grp.Policy.RequireMention, grp.Policy.AllowAgentMentions, grp.Policy.MaxAgentHops, grp.Policy.DispatchMode, grp.Policy.ReplyTimeoutSec)
 	printRoundPolicy(env.Stdout, grp.Policy)
 	if grp.LoopGuard.Paused {
-		fmt.Fprintf(env.Stdout, "Loop Guard: PAUSED (%s)\n", grp.LoopGuard.PauseReason)
+		for _, p := range grp.LoopGuard.Pending {
+			fmt.Fprintf(env.Stdout, "Round #%d paused · request #%d · %s\n", p.RoundSeq, p.TriggerMsgSeq, p.Reason)
+		}
 	}
 	fmt.Fprintf(env.Stdout, "Members (%d):\n", len(resp.Members))
 	for _, m := range resp.Members {
@@ -515,6 +517,10 @@ func groupCmdCandidates(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 		} else if c.SupportsHook {
 			hookTag = "unhooked"
 		}
+		if c.Unavailable != "" {
+			fmt.Fprintf(env.Stdout, "%s  %s  unavailable  %s\n", c.Kind, c.AgentID, c.Unavailable)
+			continue
+		}
 		target := c.PaneRef
 		if target == "" {
 			target = c.BinaryPath
@@ -541,11 +547,11 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, errors.New("usage: dodo group add <group> (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role ...] [--worktree shared|new] [--model <provider/model>] [--visible]")
 	}
 	var provOverride, modelOverride string
-	if strings.TrimSpace(*model) != "" {
-		if p, m, ok := strings.Cut(*model, "/"); ok {
-			provOverride, modelOverride = strings.TrimSpace(p), strings.TrimSpace(m)
-		} else {
-			modelOverride = strings.TrimSpace(*model)
+	if *model != "" {
+		p, m, _ := strings.Cut(*model, "/")
+		provOverride, modelOverride = strings.TrimSpace(p), strings.TrimSpace(m)
+		if provOverride == "" || modelOverride == "" {
+			return 1, errors.New("--model requires provider/model")
 		}
 	}
 	hidden := !*visible
@@ -646,6 +652,9 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if err == nil && resp.TimedOut {
 			return 124, nil
 		}
+		if err == nil && *wait && !resp.OK {
+			return 1, nil
+		}
 		return code, err
 	}
 	if resp.Message != nil {
@@ -654,9 +663,19 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	for _, m := range resp.Messages {
 		fmt.Fprintf(env.Stdout, "[@%s · %s] %s\n", m.SenderAlias, m.CaptureSource, m.Body)
 	}
+	if *wait {
+		for _, d := range resp.Dispatches {
+			if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
+				fmt.Fprintf(env.Stderr, "@%s %s  %s\n", d.MemberAlias, d.Status, d.ErrorText)
+			}
+		}
+	}
 	if resp.TimedOut {
 		fmt.Fprintln(env.Stderr, "Timed out waiting for replies; pending dispatches may still run.")
 		return 124, nil
+	}
+	if *wait && !resp.OK {
+		return 1, nil
 	}
 	return 0, nil
 }
@@ -735,15 +754,16 @@ func groupCmdHistory(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 
 func groupCmdContinue(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("continue", g)
+	round := fs.String("round", "", "")
 	hops := fs.Int("hops", group.DefaultMaxHops, "")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
 	}
 	if len(pos) == 0 {
-		return 1, errors.New("usage: dodo group continue <group> [--hops 3]")
+		return 1, errors.New("usage: dodo group continue <group> [--round seq|code] [--hops 3]")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.continue", Group: pos[0], ExtraHops: *hops})
+	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.continue", RoundRef: *round, Group: pos[0], ExtraHops: *hops})
 	if err != nil {
 		return 1, err
 	}
@@ -756,18 +776,19 @@ func groupCmdContinue(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 
 func groupCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("stop", g)
+	round := fs.String("round", "", "")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
 	}
 	if len(pos) == 0 {
-		return 1, errors.New("usage: dodo group stop <group> [@alias]")
+		return 1, errors.New("usage: dodo group stop <group> [@alias] [--round seq|code]")
 	}
 	alias := ""
 	if len(pos) > 1 {
 		alias = pos[1]
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.stop", Group: pos[0], Alias: alias})
+	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.stop", RoundRef: *round, Group: pos[0], Alias: alias})
 	if err != nil {
 		return 1, err
 	}
@@ -906,6 +927,9 @@ func groupCmdRound(g muxGlobalOpts, op string, args []string, env muxCLIEnv) (in
 	}
 	if r := resp.Round; r != nil {
 		fmt.Fprintln(env.Stdout, r.Status())
+		if r.LoopGuard.Paused {
+			fmt.Fprintln(env.Stdout, "Handoffs paused ·", r.LoopGuard.PauseReason)
+		}
 		for _, m := range r.Messages {
 			fmt.Fprintf(env.Stdout, "#%d @%s  %s\n", m.GroupSeq, m.SenderAlias, m.Body)
 		}

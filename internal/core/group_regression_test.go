@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,8 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
+	o "dodo/internal/orchestration"
+	"dodo/internal/toolpath"
 )
 
 func groupFixture(t *testing.T) (*WorkspaceManager, *group.Engine, group.Group) {
@@ -264,5 +268,278 @@ func TestGroupNoOperatorFallback(t *testing.T) {
 	r, err := m.muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob note"})
 	if err != nil || r.Message == nil || r.Message.SenderType != group.SenderAgent || len(r.Dispatches) != 0 {
 		t.Fatal(r, err)
+	}
+}
+
+type waitingGroupRunner struct {
+	agentRunner
+	started chan context.Context
+}
+
+func (r *waitingGroupRunner) Send(ctx context.Context, prompt string, _ []string) error {
+	select {
+	case r.started <- ctx:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (r *waitingGroupRunner) Cancel() {}
+
+func (r *waitingGroupRunner) Close() {}
+
+func liveGroupRunner(t *testing.T) (*WorkspaceManager, *group.Engine, group.Group, *Pane, *waitingGroupRunner) {
+	t.Helper()
+	m := newTestGroupManager(t, t.TempDir())
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.Store().CreateGroup("test", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := m.ActiveWorkspace().ActivePane()
+	if p.Agent == nil {
+		t.Fatal("no native pane")
+	}
+	runner := &waitingGroupRunner{started: make(chan context.Context, 1)}
+	p.Agent.mu.Lock()
+	p.Agent.runner = runner
+	p.Agent.providerID = "local"
+	p.Agent.model = "test"
+	p.Agent.mu.Unlock()
+	_, err = m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, Pane: p.UID, Source: group.SourceAttached, Alias: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, e, g, p, runner
+}
+
+func startWaitingGroupTurn(t *testing.T, e *group.Engine, g group.Group, r *waitingGroupRunner) (group.Dispatch, context.Context) {
+	t.Helper()
+	post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@alice first question"})
+	if err != nil || len(post.Dispatches) != 1 {
+		t.Fatal(post, err)
+	}
+	select {
+	case ctx := <-r.started:
+		return post.Dispatches[0], ctx
+	case <-time.After(3 * time.Second):
+		t.Fatal("native runner not started")
+	}
+	panic("unreachable")
+}
+
+func TestGroupStopAfterPost(t *testing.T) {
+	m, e, g, p, r := liveGroupRunner(t)
+	d, ctx := startWaitingGroupTurn(t, e, g, r)
+	raw, _ := json.Marshal(map[string]string{"group": g.ID, "dispatch": d.ID, "body": "message delivered"})
+	out := m.groupTools(p.UID)[0].Execute(ctx, nil, raw)
+	if out.IsError {
+		t.Fatal(out.Text)
+	}
+	ds, err := m.StopGroupDispatches(g.ID, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("stopped turn still running")
+	}
+	cur, err := e.Store().GetDispatch(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.Status != group.DispatchReplied || len(ds) != 1 {
+		t.Fatalf("after GroupPost, /stop cancelled %d, status=%s, owned turn still active, context err=%v", len(ds), cur.Status, ctx.Err())
+	}
+}
+
+func TestGroupQueueDeadline(t *testing.T) {
+	m, e, g, p, r := liveGroupRunner(t)
+	_, _ = startWaitingGroupTurn(t, e, g, r)
+	pol := group.DefaultPolicy()
+	pol.RoundTimeoutSec = 1
+	g2, err := e.Store().CreateGroup("fast", "", 1, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g2.ID, Pane: p.UID, Source: group.SourceAttached, Alias: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.PostMessage(group.PostInput{GroupRef: g2.ID, Body: "@alice quick"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		cur, err := e.Store().GetDispatch(res.Dispatches[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur.Status == group.DispatchTimeout {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("queued dispatch still %s past deadline", cur.Status)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestGroupWaitAllFailed(t *testing.T) {
+	m := newTestGroupManager(t, t.TempDir())
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.Store().CreateGroup("test", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_nonexistent"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := m.muxGroup(t.Context(), group.Request{Op: "group.send", Group: g.ID, Body: "@alice check", Wait: true, TimeoutMs: 1500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.OK || resp.TimedOut || len(resp.Dispatches) != 1 || resp.Dispatches[0].Status != group.DispatchFailed {
+		t.Fatalf("incorrect failure receipt: %+v", resp)
+	}
+}
+
+func TestGroupInvalidModel(t *testing.T) {
+	m := newTestGroupManager(t, t.TempDir())
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, Source: group.SourceSpawned, AgentID: config.NativeAgentID, Alias: "reviewer", ProviderOverride: "no-such-provider", ModelOverride: "review-model"})
+	if err == nil {
+		t.Fatal("invalid override accepted")
+	}
+	ms, err := m.GroupMembers(g.ID)
+	if err != nil || len(ms) != 0 {
+		t.Fatal(ms, err)
+	}
+}
+
+func TestGroupSummaryLongResponse(t *testing.T) {
+	m, e, g := groupFixture(t)
+	start, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@all original question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, d := range start.Dispatches {
+		body := "first opinion marker"
+		if i == 1 {
+			body = "second opinion marker" + strings.Repeat("x", 13000)
+		}
+		if _, _, _, err = e.SettleReply(group.SettleInput{DispatchID: d.ID, Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum, err := e.Summarize(g.ID, start.Message.Code, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mem := range members {
+		if mem.Alias == "bob" {
+			prompt := m.groups.dispatcher.buildContextEnvelope(g, members, mem, sum.Message, sum.Dispatches[0], true)
+			if !strings.Contains(prompt, "first opinion marker") || !strings.Contains(prompt, "second opinion marker") || !strings.Contains(prompt, "original question") || !strings.Contains(prompt, "truncated") {
+				t.Fatalf("summary omitted the question and both reviews; prompt length=%d bytes, truncation notice=%t", len(prompt), strings.Contains(prompt, "truncated"))
+			}
+		}
+	}
+}
+
+func TestGroupRemoveRenamed(t *testing.T) {
+	m, e, g, p, r := liveGroupRunner(t)
+	d, ctx := startWaitingGroupTurn(t, e, g, r)
+	_, err := e.Store().UpdateMember(g.ID, "alice", func(mem *group.Member) error { mem.Alias = "newname"; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.RemoveGroupMember(g.ID, "newname", false); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := e.Store().GetDispatch(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.Status != group.DispatchCancelled || ctx.Err() == nil {
+		t.Fatalf("removed renamed member, dispatch still %s, turn active=%v", cur.Status, p.Agent.summary().TurnActive)
+	}
+}
+
+func TestGroupWorkerLaunchFailure(t *testing.T) {
+	// An empty, non-Git project can accept a request but cannot create a worktree.
+	checkGroupWorkerReceipt(t, newTestGroupManager(t, t.TempDir()), "dodo", "Worker failed")
+}
+
+func TestGroupWorkerLaunchSuccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake CLI")
+	}
+	bin := t.TempDir()
+	path := filepath.Join(bin, "codex")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexec sleep 30\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	m := NewWorkspaceManager(ManagerOptions{Root: initTestGitRepo(t), Config: config.Default(), InboxPath: filepath.Join(t.TempDir(), "inbox", "test.jsonl")})
+	defer m.Close()
+	found, err := m.backend.ToolResolver().Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: "codex"}, DisallowBatch: true})
+	if err != nil || found.Path != path {
+		t.Fatalf("expected test executable: %s %v", found.Path, err)
+	}
+	checkGroupWorkerReceipt(t, m, "codex", "Started")
+}
+
+func checkGroupWorkerReceipt(t *testing.T, m *WorkspaceManager, agent, want string) {
+	t.Helper()
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "design discussion"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := m.StartGroupTask(t.Context(), g.ID, start.Message.Code, o.Request{Op: "worker.start", Agent: agent, Spec: "test task", Worktree: "new", RequestID: group.NewMessageCode()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		r, err := e.Store().Round(g.ID, start.Message.Code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Messages) >= 3 {
+			if !strings.HasPrefix(r.Messages[1].Body, "Created") || !strings.Contains(r.Messages[1].Body, out.TaskID) || !strings.HasPrefix(r.Messages[2].Body, want) || len(r.Dispatches) != 0 {
+				t.Fatal(r)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("missing startup receipt", r)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

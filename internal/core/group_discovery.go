@@ -397,6 +397,7 @@ func (m *WorkspaceManager) ListGroupCandidates(groupRef string) ([]group.AgentCa
 		}
 	}
 	resolver := m.backend.ToolResolver()
+	targetOS := m.backend.Target().OS
 	m.mu.RUnlock()
 
 	if nativeEnabled {
@@ -459,7 +460,38 @@ func (m *WorkspaceManager) ListGroupCandidates(groupRef string) ([]group.AgentCa
 			})
 		}
 	}
+	if targetOS == "windows" {
+		for i := range out {
+			c := &out[i]
+			switch c.Kind {
+			case "running_pane":
+				if c.AgentID != config.NativeAgentID {
+					m.mu.RLock()
+					_, p, err := m.resolveTargetLocked(c.PaneUID)
+					var s *terminal.Session
+					if err == nil && p != nil && p.ActiveTerminal() != nil {
+						s = p.ActiveTerminal().ActiveSession()
+					}
+					m.mu.RUnlock()
+					if s == nil || s.InspectForeground().InputProcessID() <= 0 {
+						c.Unavailable = windowsGroupRequirement
+					}
+				}
+			case "installed_cli":
+				if !windowsAgentExecutable(c.BinaryPath, c.AgentID) {
+					c.Unavailable = windowsGroupRequirement
+				}
+			}
+		}
+	}
 	return out, nil
+}
+
+const windowsGroupRequirement = "Windows requires a directly launched agent .exe with a verifiable single-process console"
+
+func windowsAgentExecutable(path, id string) bool {
+	agent, _ := terminal.WindowsAgentExecutable(path)
+	return agent != "" && strings.EqualFold(agent, id)
 }
 
 // AddGroupMember adds an agent to a group either by attaching an existing live
@@ -481,6 +513,21 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		} else {
 			source = group.SourceSpawned
 		}
+	}
+	req.ProviderOverride = strings.TrimSpace(req.ProviderOverride)
+	req.ModelOverride = strings.TrimSpace(req.ModelOverride)
+	if req.ProviderOverride != "" || req.ModelOverride != "" {
+		if source != group.SourceSpawned || !strings.EqualFold(strings.TrimSpace(req.AgentID), config.NativeAgentID) || req.ProviderOverride == "" || req.ModelOverride == "" {
+			return group.Member{}, errors.New("a model override requires a new Dodo agent and provider/model")
+		}
+		m.mu.RLock()
+		provider, available := m.cfg.NativeAgent.EffectiveProviderConfig(req.ProviderOverride)
+		model, found := m.cfg.NativeAgent.FindModel(req.ProviderOverride, req.ModelOverride)
+		m.mu.RUnlock()
+		if !available || provider.Disabled || !found || model.Disabled {
+			return group.Member{}, fmt.Errorf("unavailable provider or model %s/%s", req.ProviderOverride, req.ModelOverride)
+		}
+		req.ModelOverride = model.ID
 	}
 	managedHidden := true
 	if req.ManagedHidden != nil {
@@ -529,11 +576,14 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		m.mu.RUnlock()
 		if bound.session != nil {
 			insp := bound.session.InspectForeground()
-			if insp.Agent == "" || insp.ForegroundPGID <= 0 {
+			if insp.Agent == "" || insp.InputProcessID() <= 0 {
+				if m.backend.Target().OS == "windows" {
+					return group.Member{}, errors.New(windowsGroupRequirement)
+				}
 				return group.Member{}, errors.New("no verified foreground agent in terminal")
 			}
 			agentID, displayName = insp.Agent, insp.AgentName
-			bound.pgid = insp.ForegroundPGID
+			bound.processID = insp.InputProcessID()
 		}
 
 		alias := strings.TrimSpace(req.Alias)
@@ -597,6 +647,9 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 			return group.Member{}, fmt.Errorf("%s executable not found", agentID)
 		}
 		binPath = res.Path
+		if m.backend.Target().OS == "windows" && !windowsAgentExecutable(binPath, agentID) {
+			return group.Member{}, errors.New(windowsGroupRequirement)
+		}
 	}
 
 	// Determine target workspace (optionally creating an isolated worktree).
@@ -683,9 +736,14 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		for _, st := range starts {
 			st.run(ctx)
 		}
-	} else if kind == PaneAgent && targetPane.Agent != nil {
-		if req.ProviderOverride != "" && req.ModelOverride != "" {
-			_ = targetPane.Agent.SetNativeProviderModel(req.ProviderOverride, req.ModelOverride)
+	} else if req.ModelOverride != "" {
+		if targetPane.Agent == nil {
+			err = errors.New("native agent unavailable")
+		} else {
+			err = targetPane.Agent.SetNativeProviderModel(req.ProviderOverride, req.ModelOverride)
+		}
+		if err != nil {
+			return group.Member{}, errors.Join(fmt.Errorf("set group member model: %w", err), m.ClosePane(targetPane.ID))
 		}
 	}
 
@@ -732,15 +790,12 @@ func (m *WorkspaceManager) RemoveGroupMember(groupRef, alias string, closePane b
 	if err != nil {
 		return group.Member{}, err
 	}
-	if cancelled, cerr := eng.CancelDispatches(groupRef, alias); cerr == nil && disp != nil {
-		for _, d := range cancelled {
-			disp.cancelDispatch(d.ID)
-		}
-	}
-	mem, err := eng.Store().RemoveMember(groupRef, alias)
+	stopped, err := eng.Stop(groupRef, "", alias, true)
 	if err != nil {
 		return group.Member{}, err
 	}
+	disp.stopOwned(stopped)
+	mem := stopped.Member
 	disp.bindTerminal(mem.ID, groupTerminalBinding{})
 	if mem.Source == group.SourceSpawned && closePane && mem.PaneUID != "" {
 		m.mu.RLock()
