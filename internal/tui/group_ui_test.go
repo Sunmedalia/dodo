@@ -227,3 +227,56 @@ func TestGroupPausedRoundsAndRoster(t *testing.T) {
 		t.Fatalf("bad roster: %v", rows)
 	}
 }
+
+func TestGroupResumeDoesNotFollowAChangedPause(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 80, 18)
+	preset, _ := config.FindTheme("github-light")
+	a.palette, a.styles = buildTheme(preset.Theme)
+	a.openGroupPane()
+	id := a.groupView(a.mgr.ActiveWorkspace().ActivePane().ID).groupID
+	live, err := a.mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := group.NewEngine(live.Store(), nil)
+	policy := group.DefaultPolicy()
+	policy.MaxAgentHops = 0
+	if _, err = e.Store().UpdateGroupPolicy(id, policy); err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{"alice", "bob"} {
+		if _, err := e.Store().AddMember(group.Member{GroupID: id, Alias: alias, AgentID: "dodo", PaneUID: "pn_" + alias}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pause := func() string {
+		t.Helper()
+		res, err := e.PostMessage(group.PostInput{GroupRef: id, Body: "@alice review"})
+		if err != nil || len(res.Dispatches) != 1 {
+			t.Fatal(res, err)
+		}
+		if _, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: res.Dispatches[0].ID, Body: "Check the tests", HandoffTo: []string{"bob"}}); err != nil || !ok {
+			t.Fatal(err)
+		}
+		return res.Message.Code
+	}
+	first := pause()
+	a.Draw()
+	// Another client resolves the visible pause, then starts a new one
+	// before this client has received a new frame.
+	if _, err = e.Stop(id, first, "", false); err != nil {
+		t.Fatal(err)
+	}
+	second := pause()
+	clickGroupText(t, a, scr, "Continue")
+	round, err := e.Store().Round(id, second)
+	if err != nil || !round.LoopGuard.Paused || len(round.Dispatches) != 1 {
+		t.Fatalf("stale Continue resumed a different round: paused=%t, dispatches=%d, err=%v", round.LoopGuard.Paused, len(round.Dispatches), err)
+	}
+	a.Draw()
+	clickGroupText(t, a, scr, "Continue")
+	round, err = e.Store().Round(id, second)
+	if err != nil || round.LoopGuard.Paused || len(round.Dispatches) != 2 {
+		t.Fatalf("fresh Continue failed to resume the visible round: paused=%t, dispatches=%d, err=%v", round.LoopGuard.Paused, len(round.Dispatches), err)
+	}
+}

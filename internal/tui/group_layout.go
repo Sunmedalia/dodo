@@ -148,17 +148,26 @@ func (a *App) drawGroupPause(r core.Rect, g group.Group, v *groupPaneView) {
 		})
 		return
 	}
+	// Bind the action to the displayed round. An empty reference would
+	// resume whichever round is paused when the click reaches the engine.
+	if len(rounds) == 0 {
+		a.put(r.X+1, r.Y, w, a.fit("Paused"+a.dotSep()+g.LoopGuard.PauseReason, w), a.styles.WarningPill)
+		return
+	}
+	ref := g.LoopGuard.Pending[0].TriggerMsgCode
+	if ref == "" {
+		ref = rounds[0]
+	}
+	label := "Paused #" + rounds[0]
 	btn := fmt.Sprintf("Continue +%d", group.DefaultMaxHops)
-	if w < len(btn)+8 {
+	if w < len(btn)+len(label)+1 {
 		btn = "Resume"
 	}
 	bx := r.X + r.W - 1 - len(btn)
-	label := "Paused"
 	if g.LoopGuard.PauseReason != "" {
 		label += a.dotSep() + g.LoopGuard.PauseReason
 	}
 	a.put(r.X+1, r.Y, w-len(btn)-1, a.fit(label, w-len(btn)-1), a.styles.WarningPill)
 	a.put(bx, r.Y, len(btn), btn, a.styles.Selection.Bold(true))
-	ref := v.roundRef
 	a.registerClick(core.Rect{X: bx, Y: r.Y, W: len(btn), H: 1}, func() { a.groupContinue(g.ID, ref, group.DefaultMaxHops) })
 }
