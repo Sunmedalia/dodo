@@ -54,6 +54,8 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdSend(globals, subArgs, env)
 	case "reply", "respond":
 		return groupCmdReply(globals, subArgs, env)
+	case "round", "summarize":
+		return groupCmdRound(globals, sub, subArgs, env)
 	case "history", "log", "messages":
 		return groupCmdHistory(globals, subArgs, env)
 	case "continue", "resume":
@@ -118,7 +120,7 @@ Usage:
   dodo mux group [global-flags] <command> [options] [args...]
 
 Commands:
-  create <name>              Create a group (--topic, --max-hops 3, --mode parallel|sequential)
+  create <name>              Create a group (--topic, --max-hops 3, --mode parallel|sequential|independent)
   list                       List all groups
   show <group>               Show group details, members, policy, and active dispatches
   delete <group>             Delete a group (--yes)
@@ -128,13 +130,22 @@ Commands:
   add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--worktree shared|new] [--model <p/m>] [--visible]
   remove <group> <alias>     Remove member (--close-pane for spawned members)
   send <group> "<msg>"       Send message with @mentions (--reply-to, --stdin, --body-file, --wait, --timeout 5m)
-  reply "<msg>"              Reply as current member pane (--group, --dispatch, --reply-to, --stdin, --body-file)
+  reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --group, --reply-to, --stdin)
+  round <group> [seq|code]   Show one discussion and all dispatch outcomes (default latest)
+  summarize <group> @alias [seq|code]   Ask one member to summarize a finished round
   history <group>            Print messages (--since <seq>, --limit 50)
   continue <group>           Resume Loop Guard pause (--hops 3)
   stop <group> [@alias]      Cancel active dispatches
   clear <group>              Clear messages and reset Loop Guard
   export <group>             Export group conversation as Markdown (--out <file>)
   watch <group>              Stream live group.* events
+
+Round policy flags for create and policy:
+  --max-dispatches N         Total invocations per discussion (default 12)
+  --max-parallel N           Simultaneous invocations per group (default 3)
+  --round-timeout N          Wall-clock deadline in seconds (default 600)
+  --auto-mentions on|off     Dispatch ordinary mentions in explicit replies (default off)
+  --agent-broadcast on|off   Allow an agent to hand off to all peers (default off)
 
 Global Flags:
   --socket <path>            Explicit Dodo daemon Unix socket path
@@ -145,6 +156,11 @@ Global Flags:
 }
 
 func callGroupRPC(g muxGlobalOpts, timeout time.Duration, req group.Request) (group.Response, error) {
+	switch req.Op {
+	case "group.send", "group.reply", "group.continue", "group.summarize":
+		req.CallerPaneUID = strings.TrimSpace(os.Getenv("DODO_PANE_UID"))
+		req.CallerPaneRef = strings.TrimSpace(os.Getenv("DODO_PANE_REF"))
+	}
 	if g.ConfigPath == "" {
 		g.ConfigPath = config.ResolveGlobalConfigPath("")
 	}
@@ -229,8 +245,44 @@ func parseOnOffBool(raw string) (bool, error) {
 	}
 }
 
+func bindRoundPolicy(fs *flag.FlagSet, patch *group.PolicyPatch) {
+	for name, field := range map[string]**int{"max-dispatches": &patch.MaxDispatchesPerRound, "max-parallel": &patch.MaxParallelAgents, "round-timeout": &patch.RoundTimeoutSec} {
+		fs.Func(name, "positive integer", func(raw string) error {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 {
+				return errors.New("expected a positive integer")
+			}
+			*field = &n
+			return nil
+		})
+	}
+	for name, field := range map[string]**bool{"auto-mentions": &patch.AutoAgentMentions, "agent-broadcast": &patch.AllowAgentBroadcast} {
+		fs.Func(name, "on or off", func(raw string) error {
+			v, err := parseOnOffBool(raw)
+			if err == nil {
+				*field = &v
+			}
+			return err
+		})
+	}
+}
+
+func printRoundPolicy(w io.Writer, p group.GroupPolicy) {
+	fmt.Fprintf(w, "Round: maxDispatches=%d maxParallel=%d deadline=%ds autoMentions=%v agentBroadcast=%v\n", p.MaxDispatchesPerRound, p.MaxParallelAgents, p.RoundTimeoutSec, p.AutoAgentMentions, p.AllowAgentBroadcast)
+}
+
+func validateGroupMode(mode string) error {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case group.DispatchModeParallel, group.DispatchModeSequential, group.DispatchModeIndependent:
+		return nil
+	}
+	return errors.New("expected --mode parallel, independent or sequential")
+}
+
 func groupCmdCreate(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("create", g)
+	var limits group.PolicyPatch
+	bindRoundPolicy(fs, &limits)
 	topic := fs.String("topic", "", "")
 	maxHops := fs.Int("max-hops", group.DefaultMaxHops, "")
 	mode := fs.String("mode", group.DispatchModeParallel, "")
@@ -239,11 +291,15 @@ func groupCmdCreate(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		return 1, err
 	}
 	if len(pos) == 0 {
-		return 1, errors.New("usage: dodo group create <name> [--topic ...] [--max-hops 3] [--mode parallel|sequential]")
+		return 1, errors.New("usage: dodo group create <name> [--topic ...] [--max-hops 3] [--mode parallel|sequential|independent]")
 	}
 	pol := group.DefaultPolicy()
 	pol.MaxAgentHops = *maxHops
+	if err := validateGroupMode(*mode); err != nil {
+		return 1, err
+	}
 	pol.DispatchMode = *mode
+	pol = limits.Apply(pol)
 	resp, err := callGroupRPC(*opts, 0, group.Request{
 		Op:     "group.create",
 		Name:   pos[0],
@@ -314,6 +370,7 @@ func groupCmdShow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	fmt.Fprintf(env.Stdout, "Policy: requireMention=%v allowAgentMentions=%v maxHops=%d mode=%s timeout=%ds\n",
 		grp.Policy.RequireMention, grp.Policy.AllowAgentMentions, grp.Policy.MaxAgentHops, grp.Policy.DispatchMode, grp.Policy.ReplyTimeoutSec)
+	printRoundPolicy(env.Stdout, grp.Policy)
 	if grp.LoopGuard.Paused {
 		fmt.Fprintf(env.Stdout, "Loop Guard: PAUSED (%s)\n", grp.LoopGuard.PauseReason)
 	}
@@ -384,14 +441,15 @@ func groupCmdPolicy(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	reqMention := fs.String("require-mention", "", "")
 	mode := fs.String("mode", "", "")
 	timeoutSec := fs.Int("timeout", 0, "")
+	patch := &group.PolicyPatch{}
+	bindRoundPolicy(fs, patch)
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
 	}
 	if len(pos) == 0 {
-		return 1, errors.New("usage: dodo group policy <group> [--max-hops N] [--agent-mentions on|off] [--require-mention on|off] [--mode parallel|sequential] [--timeout <sec>]")
+		return 1, errors.New("usage: dodo group policy <group> [--max-hops N] [--agent-mentions on|off] [--require-mention on|off] [--mode parallel|sequential|independent] [--timeout <sec>]")
 	}
-	patch := &group.PolicyPatch{}
 	if *maxHops >= 0 {
 		patch.MaxAgentHops = maxHops
 	}
@@ -410,6 +468,9 @@ func groupCmdPolicy(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		patch.RequireMention = &v
 	}
 	if *mode != "" {
+		if err := validateGroupMode(*mode); err != nil {
+			return 1, err
+		}
 		m := strings.ToLower(strings.TrimSpace(*mode))
 		patch.DispatchMode = &m
 	}
@@ -426,6 +487,7 @@ func groupCmdPolicy(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	p := resp.Group.Policy
 	fmt.Fprintf(env.Stdout, "Policy for #%s: requireMention=%v allowAgentMentions=%v maxHops=%d mode=%s timeout=%ds\n",
 		resp.Group.Name, p.RequireMention, p.AllowAgentMentions, p.MaxAgentHops, p.DispatchMode, p.ReplyTimeoutSec)
+	printRoundPolicy(env.Stdout, p)
 	return 0, nil
 }
 
@@ -569,14 +631,12 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		rpcTimeout = *timeout + 10*time.Second
 	}
 	resp, err := callGroupRPC(*opts, rpcTimeout, group.Request{
-		Op:            "group.send",
-		Group:         grp,
-		ReplyTo:       *replyTo,
-		Body:          body,
-		Wait:          *wait,
-		TimeoutMs:     int(timeout.Milliseconds()),
-		CallerPaneUID: strings.TrimSpace(os.Getenv("DODO_PANE_UID")),
-		CallerPaneRef: strings.TrimSpace(os.Getenv("DODO_PANE_REF")),
+		Op:        "group.send",
+		Group:     grp,
+		ReplyTo:   *replyTo,
+		Body:      body,
+		Wait:      *wait,
+		TimeoutMs: int(timeout.Milliseconds()),
 	})
 	if err != nil {
 		return 1, err
@@ -605,6 +665,7 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("reply", g)
 	grp := fs.String("group", strings.TrimSpace(os.Getenv("DODO_GROUP_ID")), "")
 	dispID := fs.String("dispatch", "", "")
+	handoff := fs.String("handoff", "", "")
 	replyTo := fs.String("reply-to", "", "")
 	useStdin := fs.Bool("stdin", false, "")
 	bodyFile := fs.String("body-file", "", "")
@@ -616,14 +677,17 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	var targets []string
+	if *handoff != "" {
+		targets = strings.Split(*handoff, ",")
+	}
 	resp, err := callGroupRPC(*opts, 0, group.Request{
-		Op:            "group.reply",
-		Group:         *grp,
-		DispatchID:    *dispID,
-		ReplyTo:       *replyTo,
-		Body:          body,
-		CallerPaneUID: strings.TrimSpace(os.Getenv("DODO_PANE_UID")),
-		CallerPaneRef: strings.TrimSpace(os.Getenv("DODO_PANE_REF")),
+		HandoffTo:  targets,
+		Op:         "group.reply",
+		Group:      *grp,
+		DispatchID: *dispID,
+		ReplyTo:    *replyTo,
+		Body:       body,
 	})
 	if err != nil {
 		return 1, err
@@ -813,5 +877,43 @@ func groupCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	return 0, nil
 }
 
-// Keep strconv used if needed later for numeric filters.
-var _ = strconv.Itoa
+func groupCmdRound(g muxGlobalOpts, op string, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet(op, g)
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	n := 1
+	if op == "summarize" {
+		n = 2
+	}
+	if len(pos) < n || len(pos) > n+1 {
+		return 1, errors.New("usage: dodo group round <group> [seq|code] or summarize <group> @alias [seq|code]")
+	}
+	req := group.Request{Op: "group." + op, Group: pos[0]}
+	if n == 2 {
+		req.Alias = pos[1]
+	}
+	if len(pos) > n {
+		req.RoundRef = pos[n]
+	}
+	resp, err := callGroupRPC(*opts, 0, req)
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if r := resp.Round; r != nil {
+		fmt.Fprintln(env.Stdout, r.Status())
+		for _, m := range r.Messages {
+			fmt.Fprintf(env.Stdout, "#%d @%s  %s\n", m.GroupSeq, m.SenderAlias, m.Body)
+		}
+		for _, d := range r.Dispatches {
+			fmt.Fprintf(env.Stdout, "@%s  %s  %s\n", d.MemberAlias, d.Status, d.ErrorText)
+		}
+	} else if resp.Message != nil {
+		fmt.Fprintf(env.Stdout, "Requested summary for round #%d\n", resp.Message.RoundSeq)
+	}
+	return 0, nil
+}

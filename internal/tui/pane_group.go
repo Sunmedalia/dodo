@@ -15,6 +15,12 @@ import (
 )
 
 var groupSlashCmds = []slashCmd{
+	{"/round", "Focus a discussion (/round [seq|code], /round all to return)"},
+	{"/retry", "Retry only a failed member after confirmation (/retry @alias [seq|code])"},
+	{"/summarize", "Ask one agent to summarize (/summarize @alias [seq|code])"},
+	{"/decision", "Record a decision without waking members"},
+	{"/task", "Start a new worktree task after confirmation (/task @alias instructions)"},
+	{"/tasks", "Review worker progress, results and decisions"},
 	{"/add", "Add a recognized agent or running pane to this group"},
 	{"/remove", "Remove a member (/remove @alias)"},
 	{"/members", "List group members and live status"},
@@ -44,20 +50,23 @@ type groupPaneView struct {
 
 	drafts map[string]groupDraft
 	groupDraft
-	inputRect  core.Rect
-	logRect    core.Rect
-	acMode     string
-	acStart    int
-	acItems    []groupACItem
-	acIdx      int
-	acRect     core.Rect
-	lastTotal  int
-	lastViewH  int
-	lastGroup  string
-	cachedMsgs []group.Message
+	inputRect     core.Rect
+	logRect       core.Rect
+	acMode        string
+	acStart       int
+	acItems       []groupACItem
+	acIdx         int
+	acRect        core.Rect
+	lastTotal     int
+	lastViewH     int
+	round         *group.Round
+	renderW       int
+	renderPalette Palette
+	rendered      map[string][]renderedLine
 }
 
 type groupDraft struct {
+	roundRef    string
 	scrollLines int
 	input       []rune
 	cursor      int
@@ -165,37 +174,34 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if a.mgr.GroupPaneID(p.ID) != g.ID {
 		a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 	}
-	members, _ := eng.Store().ListMembers(g.ID)
-	// Populate lightweight live member state without blocking on DB writes.
-	active, _ := eng.Store().ActiveDispatches(g.ID)
-	dispByMember := map[string]group.Dispatch{}
-	for _, d := range active {
-		dispByMember[d.MemberID] = d
+	members, err := a.mgr.GroupMembers(g.ID)
+	if err != nil {
+		return g, nil, nil, nil, err
 	}
-	for i := range members {
-		if d, ok := dispByMember[members[i].ID]; ok {
-			switch d.Status {
-			case group.DispatchPermission:
-				members[i].Status = "permission"
-			case group.DispatchWorking, group.DispatchDelivering:
-				members[i].Status = "working"
-			case group.DispatchQueued:
-				members[i].Status = "queued"
+	active, err := eng.Store().ActiveDispatches(g.ID)
+	if err != nil {
+		return g, nil, nil, nil, err
+	}
+	v.round = nil
+	if r, rerr := eng.Store().Round(g.ID, v.roundRef); rerr == nil {
+		v.round = &r
+		if v.roundRef != "" {
+			active = nil
+			for _, d := range r.Dispatches {
+				if !group.IsTerminalDispatchStatus(d.Status) {
+					active = append(active, d)
+				}
 			}
-		} else if members[i].PaneUID != "" {
-			if ref := a.mgr.PaneRefByUID(members[i].PaneUID); ref != "" {
-				members[i].PaneRef = ref
-				members[i].Status = "idle"
-			} else {
-				members[i].Status = "offline"
-			}
-		} else {
-			members[i].Status = "offline"
+			return g, members, active, r.Messages, nil
 		}
+	} else if v.roundRef != "" {
+		v.roundRef = ""
+		a.Toast("Discussion unavailable; showing all messages")
 	}
-	msgs, _ := eng.Store().ListMessages(g.ID, 0, 120)
-	v.cachedMsgs = msgs
-	v.lastGroup = g.ID
+	msgs, err := eng.Store().ListMessages(g.ID, 0, 120)
+	if err != nil {
+		return g, nil, nil, nil, err
+	}
 	return g, members, active, msgs, nil
 }
 
@@ -390,10 +396,15 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 	var rows []lineItem
 	bodyW := max(12, inner.W-4)
+	if v.renderW != bodyW || v.renderPalette != a.palette || len(v.rendered) > 240 || v.rendered == nil {
+		v.rendered = make(map[string][]renderedLine)
+		v.renderW = bodyW
+		v.renderPalette = a.palette
+	}
 	if len(msgs) == 0 {
 		rows = append(rows, lineItem{text: "Welcome to #" + g.Name + "!", style: a.styles.Base.Bold(true)})
 		rows = append(rows, lineItem{text: "Click [+ Add] or type /add to invite agents (running panes, built-in dodo, or installed CLIs).", style: a.styles.Muted})
-		rows = append(rows, lineItem{text: "Use @alias or @all to invoke members. Loop Guard pauses automatically after 3 consecutive agent hops.", style: a.styles.Muted})
+		rows = append(rows, lineItem{text: "Use @alias or @all to invoke members. Use /round to focus a discussion.", style: a.styles.Muted})
 	} else {
 		for _, msg := range msgs {
 			m := msg
@@ -405,7 +416,11 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 			} else if m.SenderType == group.SenderSystem {
 				header = fmt.Sprintf("%s  system", ts)
 			}
-			if len(m.Mentions) > 0 {
+			header += fmt.Sprintf("  #%d", m.GroupSeq)
+			if m.Intent != "" {
+				header += "  [" + m.Intent + "]"
+			}
+			if len(m.Mentions) > 0 && m.Intent != "decision" && (m.SenderType == group.SenderHuman || m.Intent == "handoff") {
 				var tags []string
 				for _, t := range m.Mentions {
 					tags = append(tags, "@"+t)
@@ -413,7 +428,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 				header += " " + a.arrowRight() + " " + strings.Join(tags, " ")
 			}
 			if m.ReplyToCode != "" {
-				header += "  ↩ " + m.ReplyToCode
+				header += fmt.Sprintf("  ↩ #%d", m.ReplyToSeq)
 			}
 			meta := ""
 			if m.CaptureSource != "" && m.CaptureSource != group.CaptureHuman && m.CaptureSource != group.CaptureSystem {
@@ -431,7 +446,11 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 			}
 			rows = append(rows, lineItem{text: header + meta, style: hSt, click: jumpFn})
 
-			rendered := a.renderSimpleMarkdown(m.Body, bodyW)
+			rendered, ok := v.rendered[m.Code]
+			if !ok {
+				rendered = a.renderSimpleMarkdown(m.Body, bodyW)
+				v.rendered[m.Code] = rendered
+			}
 			if len(rendered) == 0 {
 				for _, ln := range wrapText(m.Body, bodyW) {
 					rows = append(rows, lineItem{text: "  " + ln, style: a.styles.Base})
@@ -445,6 +464,13 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		}
 	}
 
+	if v.round != nil {
+		for _, d := range v.round.Dispatches {
+			if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
+				rows = append(rows, lineItem{text: fmt.Sprintf("#%d · @%s %s · %s", d.TriggerMsgSeq, d.MemberAlias, d.Status, d.ErrorText), style: a.styles.Danger})
+			}
+		}
+	}
 	// Active dispatch progress rows.
 	for _, d := range active {
 		disp := d
@@ -524,7 +550,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		vStart = curRow
 	}
 	if len(v.input) == 0 {
-		placeholder := "Message #@all or @member…  (/add, /policy, /stop)"
+		placeholder := "Message @all or @member…  (/round, /summarize, /stop)"
 		a.put(inputInner.X+2, inputInner.Y, inputInner.W-2, a.fit(placeholder, inputInner.W-2), a.styles.Muted)
 		a.put(inputInner.X, inputInner.Y, 2, "> ", a.styles.Base.Foreground(a.palette.Accent).Bold(true))
 	} else {
@@ -549,12 +575,46 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	curY += composerBorderH
 
 	// 5. Footer bar
-	modeLabel := "Parallel"
-	if g.Policy.DispatchMode == group.DispatchModeSequential {
-		modeLabel = "Sequential"
+	footer := fmt.Sprintf(" %s · %d parallel · %d dispatches/round · /policy", g.Policy.DispatchMode, g.Policy.MaxParallelAgents, g.Policy.MaxDispatchesPerRound)
+	if v.round != nil {
+		scope := "Latest"
+		if v.roundRef != "" {
+			scope = "Focused"
+		}
+		footer = fmt.Sprintf(" %s · %s · %s", scope, v.round.Status(), g.Policy.DispatchMode)
+		ref := v.round.Messages[0].Code
+		a.registerClick(core.Rect{X: inner.X, Y: curY, W: inner.W, H: 1}, func() {
+			if v.roundRef == "" {
+				v.roundRef = ref
+			} else {
+				v.roundRef = ""
+			}
+			v.scrollLines = 0
+		})
 	}
-	footer := fmt.Sprintf(" %s   [%s]   [Hops: %d/%d]   [@all · /add · /stop · Alt+G]",
-		"#"+g.Name, modeLabel, g.LoopGuard.ConsecutiveHops, g.Policy.MaxAgentHops)
+	if draft := strings.TrimSpace(string(v.input)); draft != "" && !strings.HasPrefix(draft, "/") {
+		parsed := group.ParseMentions(draft, members, "human")
+		targets := parsed.Targets
+		if len(targets) == 0 && !g.Policy.RequireMention {
+			targets = members
+		}
+		if len(targets) > 0 {
+			var labels []string
+			for _, m := range targets {
+				label := "@" + m.Alias
+				if m.Status != "" && m.Status != "idle" {
+					label += " (" + m.Status + ")"
+				}
+				labels = append(labels, label)
+			}
+			footer = " Send to " + strings.Join(labels, ", ") + " · " + g.Policy.DispatchMode
+		} else {
+			footer = " Note only · no agents will be invoked"
+		}
+		if len(parsed.UnknownMentions) > 0 {
+			footer = " Unknown @" + strings.Join(parsed.UnknownMentions, ", @") + " ·" + footer
+		}
+	}
 	a.fill(core.Rect{X: inner.X, Y: curY, W: inner.W, H: 1}, a.styles.Surface)
 	a.put(inner.X, curY, inner.W, a.fit(footer, inner.W), a.styles.Muted)
 
@@ -920,8 +980,11 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 		GroupRef:   v.groupID,
 		SenderType: group.SenderHuman,
 		Body:       raw,
+		ReplyToRef: v.roundRef,
 	})
 	if err != nil {
+		v.input = []rune(raw)
+		v.cursor = len(v.input)
 		a.Toast("Send failed: " + err.Error())
 		return
 	}
@@ -939,6 +1002,56 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		return
 	}
 	switch cmd {
+	case "/round":
+		if arg == "all" {
+			v.roundRef = ""
+			v.scrollLines = 0
+			return
+		}
+		r, err := eng.Store().Round(v.groupID, arg)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		v.roundRef = r.Messages[0].Code
+		v.scrollLines = 0
+		a.Toast(r.Status() + " · /round all to return")
+	case "/retry", "/summarize":
+		fields := strings.Fields(arg)
+		if len(fields) < 1 || len(fields) > 2 {
+			a.Toast("Usage: " + cmd + " @alias [seq|code]")
+			return
+		}
+		ref := v.roundRef
+		if len(fields) == 2 {
+			ref = fields[1]
+		}
+		if cmd == "/retry" {
+			a.confirmGroupRetry(eng, v.groupID, ref, fields[0])
+			return
+		}
+		if _, err := eng.Summarize(v.groupID, ref, fields[0]); err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		a.Toast("Requested summary from @" + group.NormalizeAlias(fields[0]))
+	case "/decision":
+		if arg == "" {
+			a.Toast("Usage: /decision <agreed outcome>")
+			return
+		}
+		r, err := eng.Store().Round(v.groupID, v.roundRef)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		if _, err := eng.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: r.Messages[0].Code, Body: arg, SenderType: group.SenderHuman, Intent: "decision"}); err != nil {
+			a.Toast(err.Error())
+		}
+	case "/task":
+		a.confirmGroupTask(eng, v.groupID, v.roundRef, arg)
+	case "/tasks":
+		a.openTasks()
 	case "/add":
 		a.openGroupAddMemberModal(v.groupID)
 	case "/remove", "/kick":
@@ -1010,23 +1123,33 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 				out = filepath.Join(ws.Root, out)
 			}
 		}
-		if err := os.WriteFile(out, []byte(md), 0644); err != nil {
-			a.Toast(err.Error())
-			return
+		save := func() {
+			if err := os.WriteFile(out, []byte(md), 0600); err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			a.Toast("Exported to " + out)
 		}
-		a.Toast("Exported to " + out)
+		if _, err := os.Lstat(out); err == nil {
+			a.openConfirmModal("Replace existing export?", out, "Replace", save)
+		} else {
+			save()
+		}
 	case "/clear":
-		if _, err := a.mgr.StopGroupDispatches(v.groupID, ""); err != nil {
-			a.Toast(err.Error())
-			return
-		}
-		if err := eng.Store().ClearMessages(v.groupID); err != nil {
-			a.Toast(err.Error())
-			return
-		}
-		a.Toast("Cleared group history")
+		id := v.groupID
+		a.openConfirmModal("Clear this group?", "Cancel dispatches and delete all messages.", "Clear history", func() {
+			if _, err := a.mgr.StopGroupDispatches(id, ""); err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			if err := eng.Store().ClearMessages(id); err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			a.Toast("Cleared group history")
+		})
 	case "/help":
-		a.Toast("/add · /remove · /switch · /new · /topic · /continue · /stop · /policy · /export · /clear")
+		a.Toast("/round · /retry · /summarize · /decision · /task · /tasks · /add · /switch · /stop · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}

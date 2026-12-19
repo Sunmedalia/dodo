@@ -890,6 +890,9 @@ func (s *Session) runSendLoop(w io.Writer) {
 				if !s.writeChunked(w, []byte{'\r'}) {
 					return
 				}
+				if job.guard != nil {
+					s.NoteSubmit()
+				}
 			}
 			if job.result != nil {
 				job.result <- nil
@@ -915,7 +918,7 @@ func (s *Session) SubmitGuarded(text string, guard func() bool) error {
 	}
 	payload := []byte(ansi.BracketedPasteStart + SanitizeInput(text) + ansi.BracketedPasteEnd)
 	done := make(chan error, 1)
-	if err := s.enqueueJob(inputJob{payload: payload, submit: true, submitDelay: 300 * time.Millisecond, guard: guard, result: done}); err != nil {
+	if err := s.enqueueJob(inputJob{payload: payload, submit: true, submitDelay: 300 * time.Millisecond, guard: func() bool { return s.BracketedPasteEnabled() && guard() }, result: done}); err != nil {
 		return err
 	}
 	select {
@@ -970,7 +973,7 @@ func (s *Session) enqueueJob(job inputJob) error {
 			s.lastSubmitUnixNano.Store(0)
 			s.NoteInteraction()
 		}
-		if job.submit {
+		if job.submit && job.guard == nil {
 			s.NoteSubmit()
 		}
 		return nil

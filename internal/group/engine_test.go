@@ -75,6 +75,7 @@ func TestEngineLoopGuardAndContinue(t *testing.T) {
 		_, settled, ok, err := eng.SettleReply(SettleInput{
 			DispatchID:    d.ID,
 			Body:          nextTarget + " your turn",
+			HandoffTo:     []string{nextTarget},
 			CaptureSource: CaptureCLIReply,
 		})
 		if err != nil || !ok {
@@ -97,6 +98,7 @@ func TestEngineLoopGuardAndContinue(t *testing.T) {
 	_, _, ok, err := eng.SettleReply(SettleInput{
 		DispatchID:    d.ID,
 		Body:          "@claude one more round",
+		HandoffTo:     []string{"claude"},
 		CaptureSource: CaptureCLIReply,
 	})
 	if err != nil || !ok {

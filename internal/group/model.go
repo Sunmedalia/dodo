@@ -59,8 +59,9 @@ const (
 
 // Dispatch modes.
 const (
-	DispatchModeParallel   = "parallel"
-	DispatchModeSequential = "sequential"
+	DispatchModeParallel    = "parallel"
+	DispatchModeSequential  = "sequential"
+	DispatchModeIndependent = "independent"
 )
 
 // Capture sources.
@@ -183,31 +184,52 @@ func IsTerminalDispatchStatus(status string) bool {
 
 // GroupPolicy configures routing, Loop Guard, and context windowing for a group.
 type GroupPolicy struct {
-	RequireMention     bool   `json:"requireMention"`
-	AllowAgentMentions bool   `json:"allowAgentMentions"`
-	MaxAgentHops       int    `json:"maxAgentHops"`
-	DispatchMode       string `json:"dispatchMode"`
-	ReplyTimeoutSec    int    `json:"replyTimeoutSec"`
-	ContextWindowMsgs  int    `json:"contextWindowMsgs"`
-	ContextMaxBytes    int    `json:"contextMaxBytes"`
+	RoundTimeoutSec       int    `json:"roundTimeoutSec"`
+	MaxParallelAgents     int    `json:"maxParallelAgents"`
+	MaxDispatchesPerRound int    `json:"maxDispatchesPerRound"`
+	AutoAgentMentions     bool   `json:"autoAgentMentions"`
+	AllowAgentBroadcast   bool   `json:"allowAgentBroadcast"`
+	RequireMention        bool   `json:"requireMention"`
+	AllowAgentMentions    bool   `json:"allowAgentMentions"`
+	MaxAgentHops          int    `json:"maxAgentHops"`
+	DispatchMode          string `json:"dispatchMode"`
+	ReplyTimeoutSec       int    `json:"replyTimeoutSec"`
+	ContextWindowMsgs     int    `json:"contextWindowMsgs"`
+	ContextMaxBytes       int    `json:"contextMaxBytes"`
 }
 
 // DefaultPolicy returns the recommended defaults: mention-gated, agent-to-agent
-// @mentions allowed up to 3 consecutive hops, parallel dispatch, 5m timeout.
+// explicit handoffs allowed up to 3 consecutive hops, parallel dispatch, 5m timeout.
 func DefaultPolicy() GroupPolicy {
 	return GroupPolicy{
-		RequireMention:     true,
-		AllowAgentMentions: true,
-		MaxAgentHops:       DefaultMaxHops,
-		DispatchMode:       DispatchModeParallel,
-		ReplyTimeoutSec:    DefaultReplyTimeoutSec,
-		ContextWindowMsgs:  DefaultContextMsgs,
-		ContextMaxBytes:    DefaultContextBytes,
+		RequireMention:        true,
+		MaxDispatchesPerRound: 12,
+		MaxParallelAgents:     3,
+		RoundTimeoutSec:       600,
+		AllowAgentMentions:    true,
+		MaxAgentHops:          DefaultMaxHops,
+		DispatchMode:          DispatchModeParallel,
+		ReplyTimeoutSec:       DefaultReplyTimeoutSec,
+		ContextWindowMsgs:     DefaultContextMsgs,
+		ContextMaxBytes:       DefaultContextBytes,
 	}
 }
 
 // Normalize clamps out-of-range fields on GroupPolicy to safe bounds.
 func (p GroupPolicy) Normalize() GroupPolicy {
+	def := DefaultPolicy()
+	if p.MaxDispatchesPerRound <= 0 {
+		p.MaxDispatchesPerRound = def.MaxDispatchesPerRound
+	}
+	if p.MaxParallelAgents <= 0 {
+		p.MaxParallelAgents = def.MaxParallelAgents
+	}
+	if p.RoundTimeoutSec <= 0 {
+		p.RoundTimeoutSec = def.RoundTimeoutSec
+	}
+	p.MaxDispatchesPerRound = min(p.MaxDispatchesPerRound, 128)
+	p.MaxParallelAgents = min(p.MaxParallelAgents, 16)
+	p.RoundTimeoutSec = min(p.RoundTimeoutSec, 86400)
 	if p.MaxAgentHops < 0 {
 		p.MaxAgentHops = 0
 	}
@@ -215,6 +237,8 @@ func (p GroupPolicy) Normalize() GroupPolicy {
 		p.MaxAgentHops = MaxAllowedHops
 	}
 	switch strings.ToLower(strings.TrimSpace(p.DispatchMode)) {
+	case DispatchModeIndependent:
+		p.DispatchMode = DispatchModeIndependent
 	case DispatchModeSequential:
 		p.DispatchMode = DispatchModeSequential
 	default:
@@ -306,6 +330,8 @@ type FileRef struct {
 
 // Message is one chronological entry in a group's conversation log.
 type Message struct {
+	RoundSeq      int64     `json:"roundSeq"`
+	Intent        string    `json:"intent,omitempty"`
 	Seq           int64     `json:"seq"`
 	GroupSeq      int64     `json:"groupSeq"`
 	Code          string    `json:"code"`
@@ -378,6 +404,9 @@ type AddMemberRequest struct {
 
 // PostInput is the engine input for appending a message and evaluating routing.
 type PostInput struct {
+	retryID       string
+	Intent        string
+	Target        string
 	GroupRef      string
 	SenderType    string // "human" | "agent" | "system"
 	SenderAlias   string
@@ -403,6 +432,7 @@ type PostResult struct {
 
 // SettleInput settles an active dispatch with an agent's reply.
 type SettleInput struct {
+	HandoffTo     []string
 	GroupRef      string
 	DispatchID    string
 	MemberID      string
@@ -415,6 +445,8 @@ type SettleInput struct {
 
 // Request is the unified RPC payload for daemon.ActionMuxGroup.
 type Request struct {
+	HandoffTo        []string     `json:"handoffTo,omitempty"`
+	RoundRef         string       `json:"round,omitempty"`
 	Op               string       `json:"op"`
 	Group            string       `json:"group,omitempty"`
 	Name             string       `json:"name,omitempty"`
@@ -448,13 +480,18 @@ type Request struct {
 
 // PolicyPatch supports partial updates to a GroupPolicy.
 type PolicyPatch struct {
-	RequireMention     *bool   `json:"requireMention,omitempty"`
-	AllowAgentMentions *bool   `json:"allowAgentMentions,omitempty"`
-	MaxAgentHops       *int    `json:"maxAgentHops,omitempty"`
-	DispatchMode       *string `json:"dispatchMode,omitempty"`
-	ReplyTimeoutSec    *int    `json:"replyTimeoutSec,omitempty"`
-	ContextWindowMsgs  *int    `json:"contextWindowMsgs,omitempty"`
-	ContextMaxBytes    *int    `json:"contextMaxBytes,omitempty"`
+	RoundTimeoutSec       *int    `json:"roundTimeoutSec,omitempty"`
+	MaxParallelAgents     *int    `json:"maxParallelAgents,omitempty"`
+	MaxDispatchesPerRound *int    `json:"maxDispatchesPerRound,omitempty"`
+	AutoAgentMentions     *bool   `json:"autoAgentMentions,omitempty"`
+	AllowAgentBroadcast   *bool   `json:"allowAgentBroadcast,omitempty"`
+	RequireMention        *bool   `json:"requireMention,omitempty"`
+	AllowAgentMentions    *bool   `json:"allowAgentMentions,omitempty"`
+	MaxAgentHops          *int    `json:"maxAgentHops,omitempty"`
+	DispatchMode          *string `json:"dispatchMode,omitempty"`
+	ReplyTimeoutSec       *int    `json:"replyTimeoutSec,omitempty"`
+	ContextWindowMsgs     *int    `json:"contextWindowMsgs,omitempty"`
+	ContextMaxBytes       *int    `json:"contextMaxBytes,omitempty"`
 }
 
 // Apply merges non-nil patch fields onto base and normalizes.
@@ -480,11 +517,27 @@ func (pp PolicyPatch) Apply(base GroupPolicy) GroupPolicy {
 	if pp.ContextMaxBytes != nil {
 		base.ContextMaxBytes = *pp.ContextMaxBytes
 	}
+	if pp.AllowAgentBroadcast != nil {
+		base.AllowAgentBroadcast = *pp.AllowAgentBroadcast
+	}
+	if pp.AutoAgentMentions != nil {
+		base.AutoAgentMentions = *pp.AutoAgentMentions
+	}
+	if pp.MaxDispatchesPerRound != nil {
+		base.MaxDispatchesPerRound = *pp.MaxDispatchesPerRound
+	}
+	if pp.MaxParallelAgents != nil {
+		base.MaxParallelAgents = *pp.MaxParallelAgents
+	}
+	if pp.RoundTimeoutSec != nil {
+		base.RoundTimeoutSec = *pp.RoundTimeoutSec
+	}
 	return base.Normalize()
 }
 
 // Response is the unified RPC response for daemon.ActionMuxGroup.
 type Response struct {
+	Round           *Round           `json:"round,omitempty"`
 	OK              bool             `json:"ok"`
 	Group           *Group           `json:"group,omitempty"`
 	Groups          []Group          `json:"groups,omitempty"`

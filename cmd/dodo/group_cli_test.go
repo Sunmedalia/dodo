@@ -14,6 +14,8 @@ import (
 )
 
 func TestGroupCLIRoundTrip(t *testing.T) {
+	t.Setenv("DODO_PANE_UID", "")
+	t.Setenv("DODO_PANE_REF", "")
 	root := t.TempDir()
 	sockPath := filepath.Join(t.TempDir(), "dodo.sock")
 	metaPath := filepath.Join(root, "daemon.json")
@@ -49,7 +51,7 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	}
 
 	// 1. Create group
-	code, raw := run("", "create", "auth-review", "--topic", "Review JWT", "--max-hops", "4", "--mode", "sequential")
+	code, raw := run("", "create", "auth-review", "--topic", "Review JWT", "--max-hops", "4", "--mode", "sequential", "--max-dispatches", "9", "--max-parallel", "2", "--round-timeout", "90")
 	if code != 0 {
 		t.Fatalf("create code=%d", code)
 	}
@@ -59,6 +61,10 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	}
 	if createResp.Group == nil || createResp.Group.Name != "auth-review" || createResp.Group.Policy.MaxAgentHops != 4 {
 		t.Fatalf("unexpected created group: %+v", createResp.Group)
+	}
+	policy := createResp.Group.Policy
+	if policy.MaxDispatchesPerRound != 9 || policy.MaxParallelAgents != 2 || policy.RoundTimeoutSec != 90 {
+		t.Fatalf("unexpected policy: %+v", policy)
 	}
 	gid := createResp.Group.ID
 
@@ -88,16 +94,25 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected member: %+v", addResp.Member)
 	}
 
-	// 3. Send human message via --stdin mentioning @dodo
-	_, raw = run("@dodo check `token.go` $JWT", "send", gid, "--stdin")
+	// 3. Send a human note via --stdin.
+	_, raw = run("check `token.go` $JWT", "send", gid, "--stdin")
 	var sendResp group.Response
 	if err := json.Unmarshal([]byte(raw), &sendResp); err != nil {
 		t.Fatalf("unmarshal send: %v\n%s", err, raw)
 	}
-	if sendResp.Message == nil || len(sendResp.Dispatches) != 1 {
-		t.Fatalf("expected 1 dispatch, got %+v", sendResp)
+	if sendResp.Message == nil || len(sendResp.Dispatches) != 0 || !strings.Contains(sendResp.Message.Body, "$JWT") {
+		t.Fatalf("unexpected note: %+v", sendResp)
 	}
-	dispID := sendResp.Dispatches[0].ID
+	// Seed a pending dispatch without racing a real model turn against the CLI reply.
+	eng, err := mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := group.NewEngine(eng.Store(), nil).PostMessage(group.PostInput{GroupRef: gid, Body: "@dodo check", ReplyToRef: sendResp.Message.Code})
+	if err != nil || len(prompt.Dispatches) != 1 {
+		t.Fatal(prompt, err)
+	}
+	dispID := prompt.Dispatches[0].ID
 
 	// 4. Reply using DODO_GROUP_ID / DODO_PANE_UID env vars
 	t.Setenv("DODO_GROUP_ID", gid)
@@ -111,22 +126,27 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected reply response: %+v", replyResp)
 	}
 
+	_, raw = run("", "round", gid, sendResp.Message.Code)
+	var snapshot group.Response
+	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil || snapshot.Round == nil || snapshot.Round.Replied != 1 || snapshot.Round.Budget != 9 {
+		t.Fatalf("round %s: %v", raw, err)
+	}
 	// 5. History, policy update, export, delete
 	_, raw = run("", "history", gid)
 	var histResp group.Response
 	if err := json.Unmarshal([]byte(raw), &histResp); err != nil {
 		t.Fatalf("unmarshal history: %v\n%s", err, raw)
 	}
-	if len(histResp.Messages) != 2 {
-		t.Fatalf("expected 2 messages, got %d", len(histResp.Messages))
+	if len(histResp.Messages) != 3 {
+		t.Fatalf("expected 3 messages, got %d", len(histResp.Messages))
 	}
 
-	_, raw = run("", "policy", gid, "--agent-mentions", "off", "--max-hops", "2")
+	_, raw = run("", "policy", gid, "--agent-mentions", "off", "--max-hops", "2", "--max-parallel", "1", "--mode", "independent")
 	var polResp group.Response
 	if err := json.Unmarshal([]byte(raw), &polResp); err != nil {
 		t.Fatalf("unmarshal policy: %v\n%s", err, raw)
 	}
-	if polResp.Group.Policy.AllowAgentMentions || polResp.Group.Policy.MaxAgentHops != 2 {
+	if polResp.Group.Policy.DispatchMode != "independent" || polResp.Group.Policy.MaxParallelAgents != 1 || polResp.Group.Policy.AllowAgentMentions || polResp.Group.Policy.MaxAgentHops != 2 {
 		t.Fatalf("unexpected policy: %+v", polResp.Group.Policy)
 	}
 

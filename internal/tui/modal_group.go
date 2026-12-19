@@ -8,6 +8,7 @@ import (
 
 	"dodo/internal/core"
 	"dodo/internal/group"
+	o "dodo/internal/orchestration"
 )
 
 func (a *App) openGroupAddMemberModal(groupID string) {
@@ -188,7 +189,7 @@ func (a *App) openGroupCreateModal(paneID int) {
 			newTextField("name", "Group Name", "e.g. auth-review", "", true),
 			newTextField("topic", "Topic (optional)", "e.g. Review token middleware", "", false),
 			newTextField("hops", "Max Agent Hops", "3", "3", false),
-			newSelectField("mode", "Dispatch Mode", []string{"parallel", "sequential"}, 0),
+			newSelectField("mode", "Dispatch Mode", []string{"parallel", "sequential", "independent"}, 0),
 		},
 		OnSubmit: func(values map[string]string, _ map[string]bool) error {
 			eng, err := a.mgr.GroupEngine()
@@ -225,13 +226,20 @@ func (a *App) openGroupPolicyModal(groupID string) {
 	modeIdx := 0
 	if g.Policy.DispatchMode == group.DispatchModeSequential {
 		modeIdx = 1
+	} else if g.Policy.DispatchMode == group.DispatchModeIndependent {
+		modeIdx = 2
 	}
 	fm := &FormModal{
 		Title:       "Group Policy · #" + g.Name,
 		SubmitLabel: "Save",
 		Fields: []FormField{
 			newToggleField("requireMention", "Require @mention to invoke agents", g.Policy.RequireMention),
-			newToggleField("allowAgentMentions", "Allow agent-to-agent @mentions", g.Policy.AllowAgentMentions),
+			newToggleField("allowAgentMentions", "Allow agent handoffs", g.Policy.AllowAgentMentions),
+			newToggleField("auto", "Route plain @mentions in explicit replies", g.Policy.AutoAgentMentions),
+			newToggleField("broadcast", "Allow agent @all broadcasts", g.Policy.AllowAgentBroadcast),
+			newTextField("budget", "Dispatches per round", "12", strconv.Itoa(g.Policy.MaxDispatchesPerRound), true),
+			newTextField("parallel", "Concurrent agents", "3", strconv.Itoa(g.Policy.MaxParallelAgents), true),
+			newTextField("deadline", "Round deadline (seconds)", "600", strconv.Itoa(g.Policy.RoundTimeoutSec), true),
 			newTextField("maxHops", "Max consecutive agent hops", "3", strconv.Itoa(g.Policy.MaxAgentHops), false),
 			newSelectField("mode", "Dispatch mode", []string{"parallel", "sequential"}, modeIdx),
 			newTextField("timeout", "Reply timeout (seconds)", "300", strconv.Itoa(g.Policy.ReplyTimeoutSec), false),
@@ -240,6 +248,15 @@ func (a *App) openGroupPolicyModal(groupID string) {
 			pol := g.Policy
 			pol.RequireMention = bools["requireMention"]
 			pol.AllowAgentMentions = bools["allowAgentMentions"]
+			pol.AutoAgentMentions = bools["auto"]
+			pol.AllowAgentBroadcast = bools["broadcast"]
+			for key, field := range map[string]*int{"budget": &pol.MaxDispatchesPerRound, "parallel": &pol.MaxParallelAgents, "deadline": &pol.RoundTimeoutSec} {
+				n, err := strconv.Atoi(values[key])
+				if err != nil || n < 1 {
+					return fmt.Errorf("%s must be a positive number", key)
+				}
+				*field = n
+			}
 			if n, err := strconv.Atoi(strings.TrimSpace(values["maxHops"])); err == nil && n >= 0 {
 				pol.MaxAgentHops = n
 			}
@@ -361,4 +378,93 @@ func (a *App) confirmRemoveGroupMember(groupID, alias string) {
 		return
 	}
 	a.Toast("Detached @" + target.Alias + " (pane kept running)")
+}
+
+// Only operator-entered instructions cross into orchestration. Peer messages
+// remain discussion data and are never promoted to executable work implicitly.
+func (a *App) confirmGroupTask(eng *group.Engine, id, ref, arg string) {
+	alias, spec, ok := strings.Cut(strings.TrimSpace(arg), " ")
+	spec = strings.TrimSpace(spec)
+	if !ok || spec == "" {
+		a.Toast("Usage: /task @alias <instructions>")
+		return
+	}
+	r, err := eng.Store().Round(id, ref)
+	if err != nil {
+		a.Toast(err.Error())
+		return
+	}
+	members, err := eng.Store().ListMembers(id)
+	if err != nil {
+		a.Toast(err.Error())
+		return
+	}
+	for _, member := range members {
+		if member.Alias != group.NormalizeAlias(alias) {
+			continue
+		}
+		agent := member.AgentID
+		root := r.Messages[0].Code
+		mgr := a.mgr
+		q := o.Request{Op: "worker.start", RequestID: group.NewMessageCode(), Agent: agent, Worktree: "new", Title: fmt.Sprintf("Round #%d · %.60s", r.Root, spec), Spec: spec}
+		a.openConfirmDetailsModal("Start a separate worker?", []string{"Agent: " + agent + " · new Git worktree from project HEAD", "Source: " + root, "Only these instructions will be sent:", spec}, "Start task", func() {
+			a.spawnBG(func(ctx context.Context) {
+				out, err := mgr.Orchestrate(ctx, q)
+				if err == nil {
+					_, err = eng.PostMessage(group.PostInput{GroupRef: id, ReplyToRef: root, SenderType: group.SenderSystem, Intent: "task", Body: fmt.Sprintf("Started %s · run %s · task %s. Open /tasks for progress and results.", agent, out.RunID, out.TaskID)})
+					if err != nil {
+						err = fmt.Errorf("started task %s but could not link it: %w", out.TaskID, err)
+					}
+				}
+				a.Post(func() {
+					if err != nil {
+						a.Toast(err.Error())
+						return
+					}
+					a.Toast("Created " + out.TaskID + " · /tasks")
+				})
+			})
+		})
+		return
+	}
+	a.Toast("Unknown group member")
+}
+
+func (a *App) confirmGroupRetry(eng *group.Engine, id, ref, alias string) {
+	r, err := eng.Store().Round(id, ref)
+	if err != nil {
+		a.Toast(err.Error())
+		return
+	}
+	for i := len(r.Dispatches) - 1; i >= 0; i-- {
+		d := r.Dispatches[i]
+		if d.MemberAlias != group.NormalizeAlias(alias) {
+			continue
+		}
+		if d.Status != group.DispatchFailed && d.Status != group.DispatchTimeout {
+			break
+		}
+		for _, m := range r.Messages {
+			if m.Code != d.TriggerMsgCode {
+				continue
+			}
+			if m.SenderType != group.SenderHuman {
+				a.Toast("Start a new request to retry a peer handoff")
+				return
+			}
+			a.openConfirmDetailsModal("Retry only @"+d.MemberAlias+"?", []string{
+				fmt.Sprintf("Round #%d · request #%d · %s", r.Root, m.GroupSeq, d.Status),
+				"Check for work already performed. This uses one more dispatch.",
+				"Original request:", m.Body,
+			}, "Retry", func() {
+				if _, err := eng.Retry(d.ID); err != nil {
+					a.Toast(err.Error())
+					return
+				}
+				a.Toast("Retried @" + d.MemberAlias)
+			})
+			return
+		}
+	}
+	a.Toast("No failed or timed-out request to retry for this member")
 }

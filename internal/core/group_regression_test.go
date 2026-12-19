@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/daemon"
@@ -109,7 +110,7 @@ func TestGroupPauseAndResume(t *testing.T) {
 		if d.MemberAlias == "alice" {
 			peer = "bob"
 		}
-		_, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: d.ID, Body: "@" + peer + " go"})
+		_, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: d.ID, Body: "@" + peer + " go", HandoffTo: []string{peer}})
 		if !ok || err != nil {
 			t.Fatal(err)
 		}
@@ -222,5 +223,46 @@ func TestGroupWaitTimeout(t *testing.T) {
 	}
 	if r.Dispatches[0].Status != group.DispatchQueued {
 		t.Errorf("reported OK, status=%s, replies=%d", r.Dispatches[0].Status, len(r.Messages))
+	}
+}
+
+func TestGroupConcurrentSlotLimit(t *testing.T) {
+	m, _, g := groupFixture(t)
+	d := m.groups.dispatcher
+	g.Policy.MaxParallelAgents = 1
+	if !d.acquire(t.Context(), g) {
+		t.Fatal("first slot refused")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if d.acquire(ctx, g) {
+		t.Fatal("exceeded concurrency limit")
+	}
+	d.release(g.ID)
+	if !d.acquire(t.Context(), g) {
+		t.Fatal("slot not released")
+	}
+	d.release(g.ID)
+}
+
+func TestGroupNoOperatorFallback(t *testing.T) {
+	m, e, g := groupFixture(t)
+	other, err := e.Store().CreateGroup("other", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []group.Request{
+		{Op: "group.send", Group: other.ID, CallerPaneUID: "pn_alice", Body: "@all cross-group"},
+		{Op: "group.send", Group: g.ID, CallerPaneRef: "pn_unknown", Body: "@all stale"},
+		{Op: "group.continue", Group: g.ID, CallerPaneRef: "pn_alice"},
+		{Op: "group.summarize", Group: g.ID, CallerPaneUID: "pn_alice", Alias: "bob"},
+	} {
+		if _, err := m.muxGroup(context.Background(), req); err == nil {
+			t.Errorf("allowed %+v", req)
+		}
+	}
+	r, err := m.muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob note"})
+	if err != nil || r.Message == nil || r.Message.SenderType != group.SenderAgent || len(r.Dispatches) != 0 {
+		t.Fatal(r, err)
 	}
 }

@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
@@ -134,8 +134,28 @@ CREATE TABLE IF NOT EXISTS group_dispatch_state (
     pid INTEGER NOT NULL,
     hop_limit INTEGER NOT NULL
 );
-PRAGMA user_version=1;
-COMMIT;`)
+`)
+	if err == nil {
+		err = db.QueryRow("PRAGMA user_version").Scan(&ver)
+	}
+	if err == nil && ver < 2 {
+		_, err = db.Exec(`ALTER TABLE group_messages ADD COLUMN round_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE group_messages ADD COLUMN intent TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_group_round ON group_messages(group_id,round_seq,group_seq);
+CREATE INDEX idx_group_parent ON group_messages(group_id,reply_to_seq);
+WITH RECURSIVE tree(code,group_id,group_seq,root) AS (
+ SELECT code,group_id,group_seq,group_seq FROM group_messages WHERE reply_to_seq=0
+ UNION ALL SELECT m.code,m.group_id,m.group_seq,t.root FROM group_messages m JOIN tree t
+ ON m.group_id=t.group_id AND m.reply_to_seq=t.group_seq AND m.group_seq>t.group_seq
+)
+UPDATE group_messages SET round_seq=COALESCE((SELECT root FROM tree WHERE tree.code=group_messages.code),group_seq);
+PRAGMA user_version=2;`)
+	}
+	if err == nil {
+		_, err = db.Exec("COMMIT")
+	} else {
+		_, _ = db.Exec("ROLLBACK")
+	}
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -683,7 +703,7 @@ func (s *Store) RemoveMember(groupRef, alias string) (Member, error) {
 
 const msgSelectCols = `seq, code, group_id, group_seq, sender_type, sender_alias,
 	sender_agent_id, sender_pane_uid, reply_to_seq, reply_to_code,
-	mentions_json, attachments_json, body, capture_source, hop_depth, created_at`
+	mentions_json, attachments_json, body, capture_source, hop_depth, created_at, round_seq, intent`
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var msg Message
@@ -692,7 +712,7 @@ func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	if err := row.Scan(
 		&msg.Seq, &msg.Code, &msg.GroupID, &msg.GroupSeq, &msg.SenderType, &msg.SenderAlias,
 		&msg.SenderAgentID, &msg.SenderPaneUID, &msg.ReplyToSeq, &msg.ReplyToCode,
-		&mentionsRaw, &attachRaw, &msg.Body, &msg.CaptureSource, &msg.HopDepth, &createdMs,
+		&mentionsRaw, &attachRaw, &msg.Body, &msg.CaptureSource, &msg.HopDepth, &createdMs, &msg.RoundSeq, &msg.Intent,
 	); err != nil {
 		return Message{}, err
 	}
@@ -741,16 +761,22 @@ func (s *Store) appendMessageTx(tx *sql.Tx, msg Message) (Message, error) {
 		return Message{}, err
 	}
 	msg.GroupSeq = nextSeq
+	msg.RoundSeq = nextSeq
+	if msg.ReplyToSeq != 0 {
+		if err := tx.QueryRow("SELECT round_seq FROM group_messages WHERE group_id=? AND group_seq=?", msg.GroupID, msg.ReplyToSeq).Scan(&msg.RoundSeq); err != nil {
+			return Message{}, err
+		}
+	}
 	res, err := tx.Exec(
 		`INSERT INTO group_messages (
 			code, group_id, group_seq, sender_type, sender_alias,
 			sender_agent_id, sender_pane_uid, reply_to_seq, reply_to_code,
-			mentions_json, attachments_json, body, capture_source, hop_depth, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			mentions_json, attachments_json, body, capture_source, hop_depth, created_at, round_seq, intent
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.Code, msg.GroupID, msg.GroupSeq, msg.SenderType, msg.SenderAlias,
 		msg.SenderAgentID, msg.SenderPaneUID, msg.ReplyToSeq, msg.ReplyToCode,
 		marshalJSONOr(msg.Mentions, "[]"), marshalJSONOr(msg.Attachments, "[]"),
-		msg.Body, msg.CaptureSource, msg.HopDepth, msg.CreatedAt.UnixMilli(),
+		msg.Body, msg.CaptureSource, msg.HopDepth, msg.CreatedAt.UnixMilli(), msg.RoundSeq, msg.Intent,
 	)
 	if err != nil {
 		return Message{}, err
@@ -1048,7 +1074,7 @@ func (s *Store) ExportMarkdown(groupRef string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	msgs, err := s.ListMessages(g.ID, 0, 500)
+	msgs, err := s.allMessages(g.ID)
 	if err != nil {
 		return "", err
 	}
@@ -1068,10 +1094,14 @@ func (s *Store) ExportMarkdown(groupRef string) (string, error) {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("## Messages\n\n")
+	fmt.Fprintf(&b, "## Messages (%d)\n\n", len(msgs))
 	for _, msg := range msgs {
 		ts := msg.CreatedAt.Local().Format("2006-01-02 15:04:05")
 		header := fmt.Sprintf("### %s · %s (`%s`)", ts, msg.SenderAlias, msg.Code)
+		header += fmt.Sprintf(" · Round #%d", msg.RoundSeq)
+		if msg.Intent != "" {
+			header += " · " + msg.Intent
+		}
 		if msg.CaptureSource != "" && msg.CaptureSource != CaptureHuman && msg.CaptureSource != CaptureSystem {
 			header += fmt.Sprintf(" _[%s]_", msg.CaptureSource)
 		}

@@ -30,6 +30,27 @@ func (m *WorkspaceManager) StopGroupDispatches(groupRef, alias string) ([]group.
 	return cancelled, nil
 }
 
+// A pane that belongs to another group or can no longer be resolved must
+// never silently acquire the operator's routing privileges.
+func (m *WorkspaceManager) groupCaller(store *group.Store, req group.Request) ([]group.Member, bool, error) {
+	ref := strings.TrimSpace(req.CallerPaneUID)
+	if ref == "" {
+		ref = strings.TrimSpace(req.CallerPaneRef)
+	}
+	if ref == "" {
+		return nil, true, nil
+	}
+	uid, operator := ref, false
+	m.mu.RLock()
+	if _, p, err := m.resolveTargetLocked(ref); err == nil && p != nil {
+		uid = p.UID
+		operator = p.Kind == PaneTerminal && p.ExternalAgentStatus() == nil && p.DetectedAgentStatus() == nil
+	}
+	m.mu.RUnlock()
+	members, err := store.FindMembersByPaneUID(uid)
+	return members, operator && len(members) == 0, err
+}
+
 func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (group.Response, error) {
 	eng, disp, err := m.groupEngine()
 	if err != nil {
@@ -37,6 +58,15 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 	}
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 
+	if op == "group.summarize" || op == "group.continue" {
+		_, operator, err := m.groupCaller(eng.Store(), req)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		if !operator {
+			return group.Response{}, invalidControl("only the operator may " + strings.TrimPrefix(op, "group."))
+		}
+	}
 	switch op {
 	case "group.create":
 		pol := group.DefaultPolicy()
@@ -176,38 +206,27 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		senderAlias := "human"
 		senderAgentID := ""
 		senderPaneUID := ""
-		callerRef := strings.TrimSpace(req.CallerPaneUID)
-		if callerRef == "" {
-			callerRef = strings.TrimSpace(req.CallerPaneRef)
+		memberships, operator, err := m.groupCaller(eng.Store(), req)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
 		}
-		if callerRef != "" {
-			// Resolve pane identity server-side to prevent agents spoofing human or peers.
-			resolvedUID := callerRef
-			m.mu.RLock()
-			if _, p, rerr := m.resolveTargetLocked(callerRef); rerr == nil && p != nil {
-				resolvedUID = p.UID
+		if !operator {
+			g, err := eng.Store().GetGroup(req.Group)
+			if err != nil {
+				return group.Response{}, mapGroupErr(err)
 			}
-			m.mu.RUnlock()
-			g, gerr := eng.Store().GetGroup(req.Group)
-			if gerr != nil {
-				return group.Response{}, mapGroupErr(gerr)
-			}
-			memberships, _ := eng.Store().FindMembersByPaneUID(resolvedUID)
 			for _, mem := range memberships {
 				if mem.GroupID == g.ID {
-					senderType = group.SenderAgent
-					senderAlias = mem.Alias
-					senderAgentID = mem.AgentID
-					senderPaneUID = resolvedUID
+					senderType, senderAlias = group.SenderAgent, mem.Alias
+					senderAgentID, senderPaneUID = mem.AgentID, mem.PaneUID
 					break
 				}
 			}
-			if senderType == group.SenderHuman {
-				// Non-member pane calling send: still forbid impersonating peers.
-				if strings.TrimSpace(req.Alias) != "" && group.NormalizeAlias(req.Alias) != "human" {
-					return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
-				}
+			if senderType != group.SenderAgent {
+				return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
 			}
+		} else if strings.TrimSpace(req.Alias) != "" && group.NormalizeAlias(req.Alias) != "human" {
+			return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
 		}
 
 		res, err := eng.PostMessage(group.PostInput{
@@ -302,6 +321,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			ReplyToRef:    req.ReplyTo,
 			Body:          req.Body,
 			CaptureSource: group.CaptureCLIReply,
+			HandoffTo:     req.HandoffTo,
 		}
 		if resolvedUID == "" || strings.TrimSpace(req.DispatchID) == "" {
 			return group.Response{}, invalidControl("reply requires a member pane and an explicit dispatch ID")
@@ -315,6 +335,18 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		}
 		return group.Response{OK: true, Message: &msg, Dispatch: &d, Settled: settled}, nil
 
+	case "group.round":
+		round, err := eng.Store().Round(req.Group, req.RoundRef)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Round: &round}, nil
+	case "group.summarize":
+		res, err := eng.Summarize(req.Group, req.RoundRef, req.Alias)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Message: &res.Message, Dispatches: res.Dispatches}, nil
 	case "group.history":
 		msgs, err := eng.Store().ListMessages(req.Group, req.SinceSeq, req.Limit)
 		if err != nil {

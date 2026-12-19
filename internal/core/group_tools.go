@@ -31,7 +31,7 @@ func (t groupTool) Description() string { return t.desc }
 func (t groupTool) Schema() json.RawMessage {
 	switch t.name {
 	case "GroupPost":
-		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Use the exact dispatch ID (gdsp_...) to reply. Omit only for a standalone note."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown message body (use @alias to mention peers)"}},"required":["body"],"additionalProperties":false}`)
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Use the exact dispatch ID (gdsp_...) to reply. Omit only for a standalone note."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown reply. Mentions are references by default."},"handoff_to":{"type":"array","items":{"type":"string"},"description":"Explicitly request a response from named peers"}},"required":["body"],"additionalProperties":false}`)
 	case "GroupRead":
 		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name"},"since_seq":{"type":"integer","description":"Return messages with groupSeq > since_seq"},"limit":{"type":"integer","description":"Max messages to return (default 30)"}},"required":["group"],"additionalProperties":false}`)
 	case "GroupMembers":
@@ -48,12 +48,13 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		return fail(err.Error())
 	}
 	var in struct {
-		Group    string `json:"group"`
-		Dispatch string `json:"dispatch"`
-		ReplyTo  string `json:"reply_to"`
-		Body     string `json:"body"`
-		SinceSeq int64  `json:"since_seq"`
-		Limit    int    `json:"limit"`
+		HandoffTo []string `json:"handoff_to"`
+		Group     string   `json:"group"`
+		Dispatch  string   `json:"dispatch"`
+		ReplyTo   string   `json:"reply_to"`
+		Body      string   `json:"body"`
+		SinceSeq  int64    `json:"since_seq"`
+		Limit     int      `json:"limit"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return fail(err.Error())
@@ -146,6 +147,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			ReplyToRef:    strings.TrimSpace(in.ReplyTo),
 			Body:          in.Body,
 			CaptureSource: group.CaptureNativeTool,
+			HandoffTo:     in.HandoffTo,
 		})
 		if err != nil {
 			return fail(err.Error())

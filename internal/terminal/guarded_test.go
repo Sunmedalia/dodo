@@ -18,4 +18,10 @@ func TestGuardedInputChecksBeforePasteAndSubmit(t *testing.T) {
 	if err == nil || calls != 2 || !bytes.Contains(buf.Bytes(), []byte("prompt")) || bytes.Contains(buf.Bytes(), []byte("\r")) {
 		t.Fatalf("unexpected submit %q, %v", buf.String(), err)
 	}
+	if !s.LastSubmitAt().IsZero() {
+		t.Fatal("rejected job recorded a submission")
+	}
+	if err := s.SubmitGuarded("ok", func() bool { return true }); err != nil || s.LastSubmitAt().IsZero() {
+		t.Fatal("accepted job missing submission", err)
+	}
 }

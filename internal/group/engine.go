@@ -126,7 +126,25 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		}
 	}
 
+	if in.Intent == "decision" {
+		targets = nil
+	}
+	if in.Target != "" {
+		targets = nil
+		for _, m := range members {
+			if m.Alias == NormalizeAlias(in.Target) {
+				targets = []Member{m}
+				break
+			}
+		}
+		if len(targets) == 0 {
+			e.store.mu.Unlock()
+			return PostResult{}, ErrMemberNotFound
+		}
+		parsed.MentionAliases = []string{targets[0].Alias}
+	}
 	msg, err := e.store.appendMessageTx(tx, Message{
+		Intent:        in.Intent,
 		GroupID:       g.ID,
 		SenderType:    senderType,
 		SenderAlias:   senderAlias,
@@ -148,7 +166,31 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 
 	// Route targets according to sender type and Loop Guard.
 	now := time.Now()
-	if senderType == SenderHuman {
+	if senderType == SenderHuman && in.Intent != "decision" {
+		if in.retryID != "" {
+			if err := checkRetry(tx, msg, targets[0], in.retryID); err != nil {
+				e.store.mu.Unlock()
+				return PostResult{}, err
+			}
+		}
+		// Test and reserve the summary in the same transaction. Another caller
+		// may have added a dispatch since the operator selected the round.
+		if in.Intent == "summary" {
+			var busy bool
+			err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM group_dispatches WHERE "+roundFilter+" AND status IN (?, ?, ?, ?))",
+				g.ID, g.ID, msg.RoundSeq, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission).Scan(&busy)
+			if err != nil || busy {
+				e.store.mu.Unlock()
+				if err != nil {
+					return PostResult{}, err
+				}
+				return PostResult{}, errors.New("wait for pending replies or stop the round before summarizing")
+			}
+		}
+		if err := checkBudget(tx, g, msg.RoundSeq, len(targets)); err != nil {
+			e.store.mu.Unlock()
+			return PostResult{}, err
+		}
 		g.LoopGuard.ConsecutiveHops = 0
 		g.LoopGuard.Paused = false
 		g.LoopGuard.PauseReason = ""
@@ -208,7 +250,11 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 
 func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets []Member, currentHop, hopLimit int, now time.Time) ([]Dispatch, *Message, error) {
 	nextHop := currentHop + 1
-	if g.LoopGuard.Paused || nextHop > hopLimit {
+	budgetErr := checkBudget(tx, *g, msg.RoundSeq, len(targets))
+	if budgetErr != nil && !errors.Is(budgetErr, ErrRoundFull) && !errors.Is(budgetErr, ErrRoundExpired) {
+		return nil, nil, budgetErr
+	}
+	if g.LoopGuard.Paused || nextHop > hopLimit || budgetErr != nil {
 		aliases := make([]string, 0, len(targets))
 		for _, t := range targets {
 			aliases = append(aliases, t.Alias)
@@ -216,6 +262,9 @@ func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets
 		g.LoopGuard.ConsecutiveHops = max(g.LoopGuard.ConsecutiveHops, currentHop)
 		g.LoopGuard.Paused = true
 		g.LoopGuard.PauseReason = fmt.Sprintf("reached %d consecutive agent-to-agent hops", hopLimit)
+		if budgetErr != nil {
+			g.LoopGuard.PauseReason = budgetErr.Error()
+		}
 		g.LoopGuard.Pending = append(g.LoopGuard.Pending, PendingTrigger{
 			TriggerMsgSeq:  msg.GroupSeq,
 			TriggerMsgCode: msg.Code,
@@ -233,10 +282,11 @@ func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets
 			tagged = append(tagged, "@"+a)
 		}
 		notice, err := e.store.appendMessageTx(tx, Message{
-			GroupID:       g.ID,
-			SenderType:    SenderSystem,
-			SenderAlias:   "system",
-			Body:          fmt.Sprintf("Loop Guard paused after %d consecutive agent-to-agent hops. Pending: %s. Use /continue to resume.", hopLimit, strings.Join(tagged, ", ")),
+			GroupID:     g.ID,
+			SenderType:  SenderSystem,
+			SenderAlias: "system",
+			ReplyToSeq:  msg.GroupSeq, ReplyToCode: msg.Code,
+			Body:          fmt.Sprintf("Loop Guard paused (%s). Pending: %s.", g.LoopGuard.PauseReason, strings.Join(tagged, ", ")),
 			CaptureSource: CaptureSystem,
 			HopDepth:      currentHop,
 			CreatedAt:     now,
@@ -333,6 +383,14 @@ func (e *Engine) ContinueLoop(groupRef string, extraHops int) (PostResult, error
 		trig, err := scanMessage(tx.QueryRow(`SELECT `+msgSelectCols+` FROM group_messages WHERE group_id = ? AND group_seq = ?`, g.ID, p.TriggerMsgSeq))
 		if err != nil {
 			continue
+		}
+		if !g.Policy.AllowAgentMentions || g.Policy.DispatchMode == DispatchModeIndependent {
+			e.store.mu.Unlock()
+			return PostResult{}, errors.New("handoffs disabled for this group")
+		}
+		if err := checkBudget(tx, g, trig.RoundSeq, len(p.TargetAliases)); err != nil {
+			e.store.mu.Unlock()
+			return PostResult{}, err
 		}
 		var ds []Dispatch
 		for _, alias := range p.TargetAliases {
@@ -523,7 +581,36 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 	}
 
 	parsed := ParseMentions(body, members, member.Alias)
+	targets, err := handoffTargets(in, members, member, g.Policy, parsed)
+	if err != nil {
+		e.store.mu.Unlock()
+		return Message{}, Dispatch{}, false, err
+	}
+	if len(targets) > 0 {
+		var parentIntent string
+		if err := tx.QueryRow("SELECT intent FROM group_messages WHERE code=?", disp.TriggerMsgCode).Scan(&parentIntent); err != nil {
+			e.store.mu.Unlock()
+			return Message{}, Dispatch{}, false, err
+		}
+		if parentIntent == "summary" {
+			if len(in.HandoffTo) > 0 {
+				e.store.mu.Unlock()
+				return Message{}, Dispatch{}, false, errors.New("summary cannot delegate")
+			}
+			// Quoting a reviewer in a summary never schedules more work.
+			targets = nil
+		}
+	}
+	intent := ""
+	if len(targets) > 0 {
+		intent = "handoff"
+		parsed.MentionAliases = nil
+		for _, target := range targets {
+			parsed.MentionAliases = append(parsed.MentionAliases, target.Alias)
+		}
+	}
 	savedMsg, err = e.store.appendMessageTx(tx, Message{
+		Intent:        intent,
 		GroupID:       g.ID,
 		SenderType:    SenderAgent,
 		SenderAlias:   member.Alias,
@@ -557,13 +644,13 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 
 	// Only delivery advances the read cursor. Messages arriving while a model
 	// is responding have not been shown to that model yet.
-	if hasDispatch && capture != CapturePTYCapture && len(parsed.Targets) > 0 && g.Policy.AllowAgentMentions {
+	if len(targets) > 0 {
 		var limit int
 		if err := tx.QueryRow("SELECT hop_limit FROM group_dispatch_state WHERE dispatch_id=?", disp.ID).Scan(&limit); err != nil {
 			e.store.mu.Unlock()
 			return Message{}, Dispatch{}, false, err
 		}
-		nextDispatches, noticeMsg, err = e.routeAgentMentionsTx(tx, &g, savedMsg, parsed.Targets, disp.HopDepth, limit, now)
+		nextDispatches, noticeMsg, err = e.routeAgentMentionsTx(tx, &g, savedMsg, targets, disp.HopDepth, limit, now)
 		if err != nil {
 			e.store.mu.Unlock()
 			return Message{}, Dispatch{}, false, err

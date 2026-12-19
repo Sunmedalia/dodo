@@ -174,22 +174,45 @@ func (m *WorkspaceManager) GroupSummary(groupID string) (name string, memberCoun
 	return "#" + g.Name, len(members), "idle"
 }
 
-// enrichMembersLocked populates live runtime telemetry fields on each member.
+// GroupMembers resolves live member state for all clients.
+func (m *WorkspaceManager) GroupMembers(ref string) ([]group.Member, error) {
+	eng, err := m.GroupEngine()
+	if err != nil {
+		return nil, err
+	}
+	members, err := eng.Store().ListMembers(ref)
+	if err != nil {
+		return nil, err
+	}
+	return m.enrichMembers(ref, members), nil
+}
+
+// enrichMembers populates live runtime telemetry fields on each member.
 // Must NOT be called while holding WorkspaceManager.mu.
 func (m *WorkspaceManager) enrichMembers(groupID string, members []group.Member) []group.Member {
 	if len(members) == 0 {
 		return members
 	}
 	m.groups.mu.Lock()
-	eng := m.groups.engine
+	eng, dispatcher := m.groups.engine, m.groups.dispatcher
 	m.groups.mu.Unlock()
+	bindings := make(map[string]groupTerminalBinding)
+	if dispatcher != nil {
+		dispatcher.mu.Lock()
+		for _, mem := range members {
+			bindings[mem.ID] = dispatcher.terminals[mem.ID]
+		}
+		dispatcher.mu.Unlock()
+	}
 	var activeDispatches []group.Dispatch
 	if eng != nil {
 		activeDispatches, _ = eng.Store().ActiveDispatches(groupID)
 	}
 	dispByMember := make(map[string]group.Dispatch, len(activeDispatches))
 	for _, d := range activeDispatches {
-		dispByMember[d.MemberID] = d
+		if prev, ok := dispByMember[d.MemberID]; !ok || prev.Status == group.DispatchQueued {
+			dispByMember[d.MemberID] = d
+		}
 	}
 
 	m.mu.RLock()
@@ -232,7 +255,7 @@ func (m *WorkspaceManager) enrichMembers(groupID string, members []group.Member)
 			}
 		} else if p.Kind == PaneTerminal {
 			t := p.ActiveTerminal()
-			if t == nil || t.IsExited() {
+			if t == nil || t.IsExited() || bindings[mem.ID].session == nil || bindings[mem.ID].session != t.ActiveSession() {
 				if mem.Status == "" {
 					mem.Status = "offline"
 				}
