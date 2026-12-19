@@ -243,6 +243,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 			Badge:  inboxBadge,
 			Action: a.openInboxPane,
 		},
+		paneItem(core.PaneGroup, "Groups", "Alt+G"),
 		paneItem(core.PaneConfig, "Settings", "/settings"),
 		{
 			Label:  "Commands",

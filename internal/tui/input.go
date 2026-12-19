@@ -454,6 +454,19 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 			}
 		}
 
+	case FocusGroupInput:
+		v := a.groupView(p.ID)
+		rs := []rune(text)
+		if len(rs) > 0 {
+			out := make([]rune, 0, len(v.input)+len(rs))
+			out = append(out, v.input[:v.cursor]...)
+			out = append(out, rs...)
+			out = append(out, v.input[v.cursor:]...)
+			v.input = out
+			v.cursor += len(rs)
+			a.updateGroupAutocomplete(vs.WS, p, v)
+		}
+
 	case FocusConfig:
 		v := a.configView(p.ID)
 		if v.edit != nil {
@@ -721,6 +734,8 @@ func (a *App) handleKey(e *tcell.EventKey) {
 		a.handleConfigKey(e, name)
 	case FocusInbox:
 		a.handleInboxKey(e, name)
+	case FocusGroupInput, FocusGroupLog:
+		a.handleGroupKey(e, name)
 	}
 }
 
@@ -1929,6 +1944,12 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 				}
 				iv.setSelectedIndex(filtered, iv.selected+step)
 			}
+		case core.PaneGroup:
+			if delta == 0 {
+				return
+			}
+			gv := a.groupView(p.ID)
+			gv.scrollLines = max(0, gv.scrollLines-delta)
 		}
 		return
 	}

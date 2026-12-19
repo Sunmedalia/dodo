@@ -886,6 +886,8 @@ func (a *App) openCommandPalette() {
 		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.openConfigPane},
 		{Label: "Settings: Hooks…", Detail: "Detect installed harnesses (Claude/Gemini/codex/Cursor/OpenCode/pi/agy) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
 		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
+		{Label: "Open Agent Group…", Detail: "Multi-agent @mention chat room (attach panes or launch CLIs)", Badge: a.shortcutBadge("pane.group", "Alt+G"), Action: a.openGroupPane},
+		{Label: "New Agent Group…", Detail: "Create a new multi-agent chat channel", Action: func() { a.openGroupCreateModal(0) }},
 		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
 		{Label: "Notification & Toast History…", Detail: "Review recent status, warning, and error toasts", Action: a.openToastHistoryModal},
 		{Label: "Switch Model", Detail: "Switch active configured LLM model (saved to config.json)", Badge: "/model", Action: func() {
@@ -1523,6 +1525,7 @@ func (a *App) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(laun
 		{"Diff", core.PaneDiff},
 		{"Settings", core.PaneConfig},
 		{"Inbox", core.PaneInbox},
+		{"Group", core.PaneGroup},
 		{config.NativeAgentID, core.PaneAgent},
 	}
 	items := make([]ModalItem, 0, len(choices)+len(hooked))
