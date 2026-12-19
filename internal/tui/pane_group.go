@@ -39,18 +39,14 @@ type groupACItem struct {
 type groupPaneView struct {
 	paneID      int
 	groupID     string
-	scrollLines int // lines scrolled up from bottom (0 = pinned to bottom)
 	returnTabID int
 	membersOpen bool
 
-	input      []rune
-	cursor     int
-	history    []string
-	histIdx    int
-	histDraft  string
+	drafts map[string]groupDraft
+	groupDraft
 	inputRect  core.Rect
 	logRect    core.Rect
-	acMode     string // "" | "@" | "/"
+	acMode     string
 	acStart    int
 	acItems    []groupACItem
 	acIdx      int
@@ -61,8 +57,34 @@ type groupPaneView struct {
 	cachedMsgs []group.Message
 }
 
+type groupDraft struct {
+	scrollLines int
+	input       []rune
+	cursor      int
+	history     []string
+	histIdx     int
+	histDraft   string
+}
+
+func (v *groupPaneView) bind(id string) {
+	if v.groupID == id {
+		return
+	}
+	if v.drafts == nil {
+		v.drafts = make(map[string]groupDraft)
+	}
+	if v.groupID != "" {
+		v.drafts[v.groupID] = v.groupDraft
+	}
+	draft, ok := v.drafts[id]
+	if !ok {
+		draft.histIdx = -1
+	}
+	*v = groupPaneView{paneID: v.paneID, returnTabID: v.returnTabID, groupID: id, groupDraft: draft, drafts: v.drafts, membersOpen: v.membersOpen}
+}
+
 func newGroupPaneView() *groupPaneView {
-	return &groupPaneView{histIdx: -1}
+	return &groupPaneView{groupDraft: groupDraft{histIdx: -1}}
 }
 
 func (a *App) groupView(paneID int) *groupPaneView {
@@ -91,11 +113,7 @@ func (a *App) openGroupPaneWithID(groupID string) {
 			}
 		}
 	}
-	if g.ID == "" {
-		if def, err := a.mgr.EnsureDefaultGroup(); err == nil {
-			g = def
-		}
-	}
+
 	wsID, tabID := a.viewScope()
 	p, targetTabID, prevTabID, _ := a.mgr.FocusOrOpenTabWithKindIn(wsID, tabID, core.PaneGroup, !a.viewOverride)
 	if a.viewOverride && targetTabID > 0 {
@@ -106,8 +124,18 @@ func (a *App) openGroupPaneWithID(groupID string) {
 		if prevTabID != 0 {
 			v.returnTabID = prevTabID
 		}
+		if g.ID == "" {
+			if id := a.mgr.GroupPaneID(p.ID); id != "" {
+				if eng, err := a.mgr.GroupEngine(); err == nil {
+					g, _ = eng.Store().GetGroup(id)
+				}
+			}
+			if g.ID == "" {
+				g, _ = a.mgr.EnsureDefaultGroup()
+			}
+		}
 		if g.ID != "" {
-			v.groupID = g.ID
+			v.bind(g.ID)
 			a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 		}
 	}
@@ -133,7 +161,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 			return group.Group{}, nil, nil, nil, err
 		}
 	}
-	v.groupID = g.ID
+	v.bind(g.ID)
 	if a.mgr.GroupPaneID(p.ID) != g.ID {
 		a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 	}
@@ -942,7 +970,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast(err.Error())
 			return
 		}
-		v.groupID = g.ID
+		v.bind(g.ID)
 		a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 		a.Toast("Created #" + g.Name)
 	case "/switch":
@@ -988,6 +1016,10 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		a.Toast("Exported to " + out)
 	case "/clear":
+		if _, err := a.mgr.StopGroupDispatches(v.groupID, ""); err != nil {
+			a.Toast(err.Error())
+			return
+		}
 		if err := eng.Store().ClearMessages(v.groupID); err != nil {
 			a.Toast(err.Error())
 			return

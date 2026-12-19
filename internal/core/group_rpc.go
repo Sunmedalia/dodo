@@ -11,7 +11,7 @@ import (
 )
 
 // StopGroupDispatches cancels active dispatches in groupRef (optionally filtered
-// by alias), stops dispatcher watchers, and cancels in-flight native agent turns.
+// by alias), stops dispatcher watchers, and cancels only the native turns owned by these jobs.
 func (m *WorkspaceManager) StopGroupDispatches(groupRef, alias string) ([]group.Dispatch, error) {
 	eng, disp, err := m.groupEngine()
 	if err != nil {
@@ -21,21 +21,11 @@ func (m *WorkspaceManager) StopGroupDispatches(groupRef, alias string) ([]group.
 	if err != nil {
 		return nil, err
 	}
-	var nativeToCancel []*AgentController
+
 	for _, d := range cancelled {
 		if disp != nil {
 			disp.cancelDispatch(d.ID)
 		}
-		if d.PaneUID != "" {
-			m.mu.RLock()
-			if _, p, rerr := m.resolveTargetLocked(d.PaneUID); rerr == nil && p != nil && p.Kind == PaneAgent && p.Agent != nil {
-				nativeToCancel = append(nativeToCancel, p.Agent)
-			}
-			m.mu.RUnlock()
-		}
-	}
-	for _, ag := range nativeToCancel {
-		ag.Cancel()
 	}
 	return cancelled, nil
 }
@@ -247,37 +237,45 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 				timeout = time.Duration(res.Group.Policy.Normalize().ReplyTimeoutSec) * time.Second
 			}
 			deadline := time.Now().Add(timeout)
-			ids := make(map[string]bool, len(res.Dispatches))
-			for _, d := range res.Dispatches {
-				ids[d.ID] = true
-			}
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
 			ticker := time.NewTicker(150 * time.Millisecond)
 			defer ticker.Stop()
-			for time.Now().Before(deadline) {
+			for {
 				allDone := true
-				var cur []group.Dispatch
+				resp.Dispatches = nil
 				for _, d := range res.Dispatches {
-					latest, lerr := eng.Store().GetDispatch(d.ID)
-					if lerr != nil {
-						continue
+					latest, err := eng.Store().GetDispatch(d.ID)
+					if err != nil {
+						return group.Response{}, mapGroupErr(err)
 					}
-					cur = append(cur, latest)
-					if !group.IsTerminalDispatchStatus(latest.Status) {
-						allDone = false
-					}
+					resp.Dispatches = append(resp.Dispatches, latest)
+					allDone = allDone && group.IsTerminalDispatchStatus(latest.Status)
 				}
-				resp.Dispatches = cur
 				if allDone {
+					break
+				}
+				if !time.Now().Before(deadline) {
+					resp.TimedOut = true
+					resp.OK = false
 					break
 				}
 				select {
 				case <-ctx.Done():
 					return resp, ctx.Err()
+				case <-timer.C:
 				case <-ticker.C:
 				}
 			}
-			if msgs, merr := eng.Store().ListMessages(res.Group.ID, res.Message.GroupSeq, 50); merr == nil {
-				resp.Messages = msgs
+			for _, d := range resp.Dispatches {
+				if d.ReplyMsgSeq == 0 {
+					continue
+				}
+				msg, err := eng.Store().GetMessageByRef(d.GroupID, fmt.Sprint(d.ReplyMsgSeq))
+				if err != nil {
+					return group.Response{}, mapGroupErr(err)
+				}
+				resp.Messages = append(resp.Messages, msg)
 			}
 		}
 		return resp, nil
@@ -305,47 +303,15 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			Body:          req.Body,
 			CaptureSource: group.CaptureCLIReply,
 		}
-		// Enforce caller pane identity when provided by Dodo pane environment.
-		if resolvedUID != "" {
-			if req.DispatchID != "" {
-				d, derr := eng.Store().GetDispatch(req.DispatchID)
-				if derr != nil {
-					return group.Response{}, mapGroupErr(derr)
-				}
-				if d.PaneUID != "" && d.PaneUID != resolvedUID {
-					return group.Response{}, invalidControl("cannot reply to another member's dispatch")
-				}
-				settleIn.MemberID = d.MemberID
-				settleIn.MemberAlias = d.MemberAlias
-				settleIn.GroupRef = d.GroupID
-			} else if memberships, _ := eng.Store().FindMembersByPaneUID(resolvedUID); len(memberships) > 0 {
-				var matched *group.Member
-				if strings.TrimSpace(req.Group) != "" {
-					if g, gerr := eng.Store().GetGroup(req.Group); gerr == nil {
-						for i := range memberships {
-							if memberships[i].GroupID == g.ID {
-								matched = &memberships[i]
-								break
-							}
-						}
-					}
-				} else {
-					matched = &memberships[0]
-				}
-				if matched != nil {
-					settleIn.GroupRef = matched.GroupID
-					settleIn.MemberID = matched.ID
-					settleIn.MemberAlias = matched.Alias
-				}
-			}
+		if resolvedUID == "" || strings.TrimSpace(req.DispatchID) == "" {
+			return group.Response{}, invalidControl("reply requires a member pane and an explicit dispatch ID")
 		}
-
 		msg, d, settled, err := eng.SettleReply(settleIn)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
-		if disp != nil && d.ID != "" {
-			disp.cancelDispatch(d.ID)
+		if disp != nil && settled && d.ID != "" {
+			disp.replyReceived(d.ID)
 		}
 		return group.Response{OK: true, Message: &msg, Dispatch: &d, Settled: settled}, nil
 
@@ -371,6 +337,9 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		return group.Response{OK: true, Dispatches: cancelled, Cancelled: len(cancelled)}, nil
 
 	case "group.clear":
+		if _, err := m.StopGroupDispatches(req.Group, ""); err != nil {
+			return group.Response{}, err
+		}
 		if err := eng.Store().ClearMessages(req.Group); err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}

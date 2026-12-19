@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"dodo/internal/config"
+	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
@@ -44,7 +45,7 @@ func (m *WorkspaceManager) groupEngine() (*group.Engine, *groupDispatcher, error
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := store.Recover(); err != nil {
+	if err := store.RecoverWithLiveness(daemon.ProcessAlive); err != nil {
 		_ = store.Close()
 		return nil, nil, err
 	}
@@ -441,7 +442,7 @@ func (m *WorkspaceManager) ListGroupCandidates(groupRef string) ([]group.AgentCa
 // AddGroupMember adds an agent to a group either by attaching an existing live
 // pane or by spawning a managed native/external-CLI pane (optionally in a new worktree).
 func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemberRequest) (group.Member, error) {
-	eng, _, err := m.groupEngine()
+	eng, disp, err := m.groupEngine()
 	if err != nil {
 		return group.Member{}, err
 	}
@@ -482,22 +483,19 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		}
 		agentID := config.NativeAgentID
 		displayName := "Dodo"
+		var bound groupTerminalBinding
 		switch p.Kind {
 		case PaneAgent:
 		case PaneTerminal:
-			if t := p.ActiveTerminal(); t == nil || t.IsExited() {
+			t := p.ActiveTerminal()
+			if t == nil || t.IsExited() || t.ActiveSession() == nil {
 				m.mu.RUnlock()
-				return group.Member{}, errors.New("terminal pane has exited")
+				return group.Member{}, errors.New("cannot attach an unidentified or exited terminal")
 			}
-			if ext := p.ExternalAgentStatus(); ext != nil && ext.Agent != "" {
-				agentID = ext.Agent
-				displayName = terminal.AgentDisplayName(ext.Agent)
-			} else if det := p.DetectedAgentStatus(); det != nil && det.Agent != "" {
-				agentID = det.Agent
-				displayName = det.AgentName
-			} else {
-				agentID = "cli"
-				displayName = "CLI"
+			bound.session = t.ActiveSession()
+			bound.uid = p.UID
+			if ext := p.ExternalAgentStatus(); ext != nil {
+				bound.sessionID = ext.SessionID
 			}
 		default:
 			m.mu.RUnlock()
@@ -506,6 +504,14 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		paneUID := p.UID
 		wsUID := ws.UID
 		m.mu.RUnlock()
+		if bound.session != nil {
+			insp := bound.session.InspectForeground()
+			if insp.Agent == "" || insp.ForegroundPGID <= 0 {
+				return group.Member{}, errors.New("no verified foreground agent in terminal")
+			}
+			agentID, displayName = insp.Agent, insp.AgentName
+			bound.pgid = insp.ForegroundPGID
+		}
 
 		alias := strings.TrimSpace(req.Alias)
 		if alias == "" {
@@ -525,6 +531,9 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		}, req.AutoSuffixAlias)
 		if err != nil {
 			return group.Member{}, err
+		}
+		if bound.session != nil {
+			disp.bindTerminal(mem.ID, bound)
 		}
 		m.publishGroupEvent("group.member", g.ID, mem.Alias, "attached", mem.AgentID)
 		return m.enrichMembers(g.ID, []group.Member{mem})[0], nil
@@ -678,6 +687,12 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		}
 		return group.Member{}, err
 	}
+	if kind == PaneTerminal {
+		m.mu.RLock()
+		sess := targetPane.ActiveTerminal().ActiveSession()
+		m.mu.RUnlock()
+		disp.bindTerminal(mem.ID, groupTerminalBinding{uid: mem.PaneUID, session: sess})
+	}
 	if mem.Alias != alias {
 		m.mu.Lock()
 		targetPane.CustomTitle = mem.Alias
@@ -703,6 +718,7 @@ func (m *WorkspaceManager) RemoveGroupMember(groupRef, alias string, closePane b
 	if err != nil {
 		return group.Member{}, err
 	}
+	disp.bindTerminal(mem.ID, groupTerminalBinding{})
 	if mem.Source == group.SourceSpawned && closePane && mem.PaneUID != "" {
 		m.mu.RLock()
 		_, p, rerr := m.resolveTargetLocked(mem.PaneUID)

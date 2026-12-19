@@ -947,8 +947,8 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	if req.AcceptContext != nil {
 		acceptCtx = *req.AcceptContext
 	}
-	if cls.InjectContext && acceptCtx && resp.Decision == "" && agentName != "" && agentName != "external" {
-		if gctx := m.takePendingGroupContext(paneUID); gctx != "" {
+	if updatePaneTelemetry && cls.InjectContext && acceptCtx && resp.Decision == "" && agentName != "" && agentName != "external" {
+		if gctx := m.takePendingGroupContext(paneUID, req); gctx != "" {
 			if strings.TrimSpace(resp.AdditionalContext) != "" {
 				resp.AdditionalContext = gctx + "\n\n" + resp.AdditionalContext
 			} else {

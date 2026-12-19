@@ -19,9 +19,11 @@ const schemaVersion = 1
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
-	db   *sql.DB
-	mu   sync.Mutex
-	path string
+	db     *sql.DB
+	mu     sync.Mutex
+	path   string
+	owner  string
+	closed bool
 }
 
 // Open opens (or initializes) a group SQLite database at path with 0600 perms.
@@ -126,13 +128,19 @@ CREATE TABLE IF NOT EXISTS group_dispatches (
     finished_at      INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_group_dispatches_active ON group_dispatches(group_id, status);
+CREATE TABLE IF NOT EXISTS group_dispatch_state (
+    dispatch_id TEXT PRIMARY KEY REFERENCES group_dispatches(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
+    pid INTEGER NOT NULL,
+    hop_limit INTEGER NOT NULL
+);
 PRAGMA user_version=1;
 COMMIT;`)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, path: path}, nil
+	return &Store{db: db, path: path, owner: genHexID("store_")}, nil
 }
 
 // Path returns the SQLite database path.
@@ -142,27 +150,53 @@ func (s *Store) Path() string { return s.path }
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.db == nil {
+	if s.closed {
 		return nil
 	}
-	err := s.db.Close()
-	s.db = nil
-	return err
+	s.closed = true
+	// Do not invalidate another manager's work in the same project database.
+	_, err := s.db.Exec(`UPDATE group_dispatches SET status = 'failed', error_text = 'manager closed', finished_at = ?
+        WHERE status IN ('queued','delivering','working','permission')
+        AND id IN (SELECT dispatch_id FROM group_dispatch_state WHERE owner = ?)`, time.Now().UnixMilli(), s.owner)
+	return errors.Join(err, s.db.Close())
 }
 
-// Recover marks any non-terminal dispatches left from a previous daemon run as failed.
-func (s *Store) Recover() error {
+// Recover handles legacy rows and work abandoned by previous processes.
+// Sharing a project database between live managers must not invalidate their turns.
+func (s *Store) Recover() error { return s.RecoverWithLiveness(nil) }
+
+func (s *Store) RecoverWithLiveness(alive func(int) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now().UnixMilli()
-	_, err := s.db.Exec(
-		`UPDATE group_dispatches
-		 SET status = ?, error_text = ?, finished_at = ?
-		 WHERE status IN (?, ?, ?, ?)`,
-		DispatchFailed, "daemon restarted", now,
-		DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
-	)
-	return err
+	rows, err := s.db.Query(`SELECT d.id, COALESCE(st.pid,0) FROM group_dispatches d
+        LEFT JOIN group_dispatch_state st ON st.dispatch_id = d.id
+        WHERE d.status IN ('queued','delivering','working','permission')`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var stale []string
+	for rows.Next() {
+		var id string
+		var pid int
+		if err := rows.Scan(&id, &pid); err != nil {
+			return err
+		}
+		if pid == os.Getpid() || (pid > 0 && alive != nil && alive(pid)) {
+			continue
+		}
+		stale = append(stale, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range stale {
+		if _, err := s.db.Exec(`UPDATE group_dispatches SET status='failed', error_text='daemon restarted', finished_at=?
+            WHERE id=? AND status IN ('queued','delivering','working','permission')`, time.Now().UnixMilli(), id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func scanGroup(row interface{ Scan(...any) error }) (Group, error) {
@@ -512,6 +546,9 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 	}
 	taken := make(map[string]bool, len(existing))
 	for _, em := range existing {
+		if m.PaneUID != "" && em.PaneUID == m.PaneUID {
+			return Member{}, fmt.Errorf("pane already joined as @%s", em.Alias)
+		}
 		taken[NormalizeAlias(em.Alias)] = true
 	}
 	alias := baseAlias
@@ -849,7 +886,7 @@ func scanDispatch(row interface{ Scan(...any) error }) (Dispatch, error) {
 	return d, nil
 }
 
-func (s *Store) insertDispatchTx(tx *sql.Tx, d Dispatch) (Dispatch, error) {
+func (s *Store) insertDispatchTx(tx *sql.Tx, d Dispatch, hopLimit int) (Dispatch, error) {
 	if d.ID == "" {
 		d.ID = NewDispatchID()
 	}
@@ -872,6 +909,9 @@ func (s *Store) insertDispatchTx(tx *sql.Tx, d Dispatch) (Dispatch, error) {
 		d.MemberAlias, d.PaneUID, d.Status, d.HopDepth, d.ReplyMsgSeq, d.CaptureSource,
 		d.ErrorText, d.CreatedAt.UnixMilli(), startedMs, finishedMs,
 	); err != nil {
+		return Dispatch{}, err
+	}
+	if _, err := tx.Exec("INSERT INTO group_dispatch_state(dispatch_id,owner,pid,hop_limit) VALUES (?,?,?,?)", d.ID, s.owner, os.Getpid(), hopLimit); err != nil {
 		return Dispatch{}, err
 	}
 	return d, nil

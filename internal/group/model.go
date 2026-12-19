@@ -104,10 +104,10 @@ func genHexID(prefix string) string {
 	return prefix + hex.EncodeToString(b[:])
 }
 
-func NewGroupID() string    { return genHexID("grp_") }
-func NewMemberID() string   { return genHexID("mbr_") }
+func NewGroupID() string     { return genHexID("grp_") }
+func NewMemberID() string    { return genHexID("mbr_") }
 func NewMessageCode() string { return genHexID("gmsg_") }
-func NewDispatchID() string { return genHexID("gdsp_") }
+func NewDispatchID() string  { return genHexID("gdsp_") }
 
 // NormalizeAlias trims whitespace, strips leading '@', and lowercases the alias.
 func NormalizeAlias(raw string) string {
@@ -496,6 +496,7 @@ type Response struct {
 	Messages        []Message        `json:"messages,omitempty"`
 	Dispatch        *Dispatch        `json:"dispatch,omitempty"`
 	Dispatches      []Dispatch       `json:"dispatches,omitempty"`
+	TimedOut        bool             `json:"timedOut,omitempty"`
 	Settled         bool             `json:"settled,omitempty"`
 	LoopPaused      bool             `json:"loopPaused,omitempty"`
 	UnknownMentions []string         `json:"unknownMentions,omitempty"`

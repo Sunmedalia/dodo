@@ -15,7 +15,6 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 const (
@@ -34,8 +33,9 @@ type groupDispatchJob struct {
 }
 
 type pendingCtxEntry struct {
-	text      string
-	createdAt time.Time
+	dispatchID, sessionID, turnID string
+	text                          string
+	createdAt                     time.Time
 }
 
 type groupMemberWorker struct {
@@ -56,7 +56,7 @@ type groupDispatcher struct {
 	pendingCtx      map[string]pendingCtxEntry // paneUID -> context to inject on next turn-start hook
 	activeCancels   map[string]context.CancelFunc
 	hookStopSignals map[string]chan string // dispatchID -> Stop message ("" if empty)
-	hookGraceTimers map[string]*time.Timer
+	terminals       map[string]groupTerminalBinding
 }
 
 func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
@@ -69,7 +69,7 @@ func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
 		pendingCtx:      map[string]pendingCtxEntry{},
 		activeCancels:   map[string]context.CancelFunc{},
 		hookStopSignals: map[string]chan string{},
-		hookGraceTimers: map[string]*time.Timer{},
+		terminals:       map[string]groupTerminalBinding{},
 	}
 }
 
@@ -87,10 +87,6 @@ func (d *groupDispatcher) stop() {
 	for id, fn := range d.activeCancels {
 		fn()
 		delete(d.activeCancels, id)
-	}
-	for id, t := range d.hookGraceTimers {
-		t.Stop()
-		delete(d.hookGraceTimers, id)
 	}
 	d.mu.Unlock()
 	d.wg.Wait()
@@ -112,18 +108,6 @@ func (d *groupDispatcher) watchEvents() {
 				if ev.PaneUID != "" {
 					d.handlePaneClosed(ev.PaneUID)
 				}
-			case "agent.permission":
-				if ev.PaneUID != "" {
-					d.handlePanePermission(ev.PaneUID)
-				}
-			case "agent.turn_end":
-				if ev.PaneUID != "" {
-					d.handleNativeTurnEnd(ev.PaneUID)
-				}
-			case "agent.error":
-				if ev.PaneUID != "" {
-					d.handlePaneError(ev.PaneUID, ev.Detail)
-				}
 			}
 		}
 	}
@@ -133,78 +117,19 @@ func (d *groupDispatcher) handlePaneClosed(paneUID string) {
 	if d.engine == nil {
 		return
 	}
+	d.mu.Lock()
+	for id, b := range d.terminals {
+		if b.uid == paneUID {
+			delete(d.terminals, id)
+		}
+	}
+	d.mu.Unlock()
 	disp, ok, err := d.engine.Store().FindActiveDispatchForPane(paneUID)
 	if err == nil && ok {
 		d.cancelDispatch(disp.ID)
 		_, _, _ = d.engine.MarkDispatchStatus(disp.ID, group.DispatchFailed, "member pane closed")
 	}
 	d.mgr.emitChange()
-}
-
-func (d *groupDispatcher) handlePanePermission(paneUID string) {
-	if d.engine == nil {
-		return
-	}
-	disp, ok, err := d.engine.Store().FindActiveDispatchForPane(paneUID)
-	if err == nil && ok && (disp.Status == group.DispatchWorking || disp.Status == group.DispatchDelivering) {
-		_, _, _ = d.engine.MarkDispatchStatus(disp.ID, group.DispatchPermission, "waiting for permission approval")
-	}
-}
-
-func (d *groupDispatcher) handlePaneError(paneUID, detail string) {
-	if d.engine == nil {
-		return
-	}
-	disp, ok, err := d.engine.Store().FindActiveDispatchForPane(paneUID)
-	if err == nil && ok && disp.Status != group.DispatchQueued {
-		_, _, _ = d.engine.MarkDispatchStatus(disp.ID, group.DispatchFailed, detail)
-		d.cancelDispatch(disp.ID)
-	}
-}
-
-func (d *groupDispatcher) handleNativeTurnEnd(paneUID string) {
-	if d.engine == nil {
-		return
-	}
-	d.mgr.mu.RLock()
-	_, p, err := d.mgr.resolveTargetLocked(paneUID)
-	if err != nil || p == nil || p.Kind != PaneAgent || p.Agent == nil {
-		d.mgr.mu.RUnlock()
-		return
-	}
-	ag := p.Agent
-	wsID := 0
-	if p.tab != nil {
-		for _, ws := range d.mgr.workspaces {
-			if ws.Panes[p.ID] == p {
-				wsID = ws.ID
-				break
-			}
-		}
-	}
-	paneID := p.ID
-	d.mgr.mu.RUnlock()
-
-	disp, ok, err := d.engine.Store().FindActiveDispatchForPane(paneUID)
-	if err != nil || !ok || disp.Status == group.DispatchQueued {
-		return
-	}
-	// Give GroupPost tool calls a tiny moment if already racing.
-	capInfo := buildAgentCapture(wsID, paneID, ag.Snapshot())
-	reply := strings.TrimSpace(capInfo.LastAssistantText)
-	if reply == "" {
-		_, _, _ = d.engine.MarkDispatchStatus(disp.ID, group.DispatchFailed, "agent ended turn with no reply")
-		d.cancelDispatch(disp.ID)
-		return
-	}
-	_, _, settled, _ := d.engine.SettleReply(group.SettleInput{
-		DispatchID:    disp.ID,
-		Body:          reply,
-		CaptureSource: group.CaptureNativeTurn,
-	})
-	if settled {
-		d.cancelDispatch(disp.ID)
-	}
 }
 
 // OnGroupEvent implements group.Runtime.
@@ -254,10 +179,10 @@ func (d *groupDispatcher) EnqueueDispatches(g group.Group, trigger group.Message
 
 func (d *groupDispatcher) enqueueOne(job groupDispatchJob) {
 	d.mu.Lock()
-	w, ok := d.workers[job.dispatch.MemberID]
+	w, ok := d.workers[job.dispatch.PaneUID]
 	if !ok {
 		w = &groupMemberWorker{ch: make(chan groupDispatchJob, groupMemberQueueCap)}
-		d.workers[job.dispatch.MemberID] = w
+		d.workers[job.dispatch.PaneUID] = w
 	}
 	d.mu.Unlock()
 
@@ -295,92 +220,99 @@ func (d *groupDispatcher) cancelDispatch(dispatchID string) {
 		fn()
 		delete(d.activeCancels, dispatchID)
 	}
-	if t, ok := d.hookGraceTimers[dispatchID]; ok {
-		t.Stop()
-		delete(d.hookGraceTimers, dispatchID)
+	for uid, entry := range d.pendingCtx {
+		if entry.dispatchID == dispatchID {
+			delete(d.pendingCtx, uid)
+		}
 	}
 	delete(d.hookStopSignals, dispatchID)
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) setPendingGroupContext(paneUID, text string) {
-	if paneUID == "" || strings.TrimSpace(text) == "" {
-		return
-	}
+// Explicit replies end external capture. Native workers hold their lane
+// until sendTurn completes, even if a GroupPost tool has already replied.
+func (d *groupDispatcher) replyReceived(id string) {
 	d.mu.Lock()
-	d.pendingCtx[paneUID] = pendingCtxEntry{text: text, createdAt: time.Now()}
+	_, external := d.hookStopSignals[id]
+	d.mu.Unlock()
+	if external {
+		d.cancelDispatch(id)
+	}
+}
+
+func (d *groupDispatcher) setPendingGroupContext(uid, id, text string) {
+	d.mu.Lock()
+	d.pendingCtx[uid] = pendingCtxEntry{text: text, dispatchID: id, createdAt: time.Now()}
 	d.mu.Unlock()
 }
 
-func (m *WorkspaceManager) takePendingGroupContext(paneUID string) string {
-	m.groups.mu.Lock()
-	disp := m.groups.dispatcher
-	m.groups.mu.Unlock()
-	if disp == nil || paneUID == "" {
-		return ""
+func hookField(payload map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := payload[k].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
 	}
-	disp.mu.Lock()
-	defer disp.mu.Unlock()
-	entry, ok := disp.pendingCtx[paneUID]
-	if !ok {
-		return ""
-	}
-	delete(disp.pendingCtx, paneUID)
-	if time.Since(entry.createdAt) > groupPendingCtxTTL {
-		return ""
-	}
-	return entry.text
+	return ""
 }
 
-func (m *WorkspaceManager) notifyGroupHookStop(paneUID, message string, payload map[string]any) {
+func (m *WorkspaceManager) takePendingGroupContext(uid string, req daemon.MuxHookRequest) string {
 	m.groups.mu.Lock()
-	disp := m.groups.dispatcher
-	eng := m.groups.engine
+	d := m.groups.dispatcher
 	m.groups.mu.Unlock()
-	if disp == nil || eng == nil || paneUID == "" {
-		return
+	if d == nil {
+		return ""
 	}
-	active, ok, err := eng.Store().FindActiveDispatchForPane(paneUID)
-	if err != nil || !ok || active.Status == group.DispatchQueued {
-		return
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	entry, ok := d.pendingCtx[uid]
+	if !ok || entry.text == "" || time.Since(entry.createdAt) > groupPendingCtxTTL {
+		return ""
 	}
-	msgText := strings.TrimSpace(message)
-	if msgText == "" && payload != nil {
-		for _, k := range []string{"last_assistant_message", "prompt_response", "response", "final_response", "assistant_message"} {
-			if s, ok := payload[k].(string); ok && strings.TrimSpace(s) != "" {
-				msgText = strings.TrimSpace(s)
-				break
-			}
-		}
+	prompt := hookField(req.Payload, "prompt", "lastUserInput", "user_prompt", "input")
+	if prompt == "" {
+		prompt = req.Message
 	}
+	if !strings.Contains(prompt, "dispatch "+entry.dispatchID+"]") {
+		return ""
+	}
+	text := entry.text
+	entry.text = ""
+	entry.sessionID = req.SessionID
+	entry.turnID = hookField(req.Payload, "turn_id", "turnId", "turn-id")
+	d.pendingCtx[uid] = entry
+	return text
+}
 
-	disp.mu.Lock()
-	if ch, ok := disp.hookStopSignals[active.ID]; ok {
-		select {
-		case ch <- msgText:
-		default:
-		}
+// A pane and session alone cannot disambiguate a delayed Stop. Accept only
+// the dispatch token or a turn ID bound to our exact submitted prompt.
+func (m *WorkspaceManager) notifyGroupHookStop(uid, message string, payload map[string]any) {
+	m.groups.mu.Lock()
+	d := m.groups.dispatcher
+	m.groups.mu.Unlock()
+	if d == nil {
+		return
 	}
-	if msgText != "" {
-		if prev, ok := disp.hookGraceTimers[active.ID]; ok {
-			prev.Stop()
-		}
-		dispID := active.ID
-		disp.hookGraceTimers[dispID] = time.AfterFunc(groupHookGraceWindow, func() {
-			disp.mu.Lock()
-			delete(disp.hookGraceTimers, dispID)
-			disp.mu.Unlock()
-			_, _, settled, _ := eng.SettleReply(group.SettleInput{
-				DispatchID:    dispID,
-				Body:          msgText,
-				CaptureSource: group.CaptureHookStop,
-			})
-			if settled {
-				disp.cancelDispatch(dispID)
-			}
-		})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	entry, ok := d.pendingCtx[uid]
+	if !ok {
+		return
 	}
-	disp.mu.Unlock()
+	session := hookField(payload, "session_id", "sessionId", "thread_id", "thread-id")
+	turn := hookField(payload, "turn_id", "turnId", "turn-id")
+	if session != "" && entry.sessionID != "" && session != entry.sessionID {
+		return
+	}
+	if hookField(payload, "dispatch_id", "dispatchId") != entry.dispatchID && (turn == "" || turn != entry.turnID || session != entry.sessionID) {
+		return
+	}
+	if message == "" {
+		message = hookField(payload, "last_assistant_message", "prompt_response", "response", "final_response", "assistant_message")
+	}
+	select {
+	case d.hookStopSignals[entry.dispatchID] <- message:
+	default:
+	}
 }
 
 func (d *groupDispatcher) runJob(job groupDispatchJob) {
@@ -410,7 +342,9 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 		return
 	}
 
-	_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchDelivering, "")
+	if _, changed, err := d.engine.MarkDispatchStatus(dispID, group.DispatchDelivering, ""); err != nil || !changed {
+		return
+	}
 
 	d.mgr.mu.RLock()
 	ws, p, rerr := d.mgr.resolveTargetLocked(member.PaneUID)
@@ -450,36 +384,19 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 
 	d.mu.Lock()
 	d.activeCancels[dispID] = jobCancel
-	d.hookStopSignals[dispID] = stopCh
+	if kind == PaneTerminal {
+		d.hookStopSignals[dispID] = stopCh
+	}
 	d.mu.Unlock()
 	defer d.cancelDispatch(dispID)
 
 	if kind == PaneAgent {
-		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchWorking, "")
-		snap := agentCtrl.summary()
-		var sendErr error
-		if snap.TurnActive {
-			sendErr = agentCtrl.Queue(envelope, nil, true)
-		} else {
-			sendErr = agentCtrl.Send(envelope, nil)
-		}
-		if sendErr != nil {
-			_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, sendErr.Error())
-			return
-		}
-		_ = d.engine.Store().UpdateMemberLastSeen(member.ID, job.trigger.GroupSeq)
-		// Wait until settled (via GroupPost tool or agent.turn_end listener), cancelled, or timed out.
-		d.waitForSettlement(jobCtx, dispID, timeoutDur)
+		d.runNative(jobCtx, agentCtrl, job, envelope, timeoutDur)
 		return
 	}
-
-	// External CLI in PaneTerminal.
-	// Startup readiness barrier for freshly spawned panes.
-	if time.Since(member.JoinedAt) < 15*time.Second {
-		d.waitForTerminalReady(jobCtx, paneUID, termSess, 12*time.Second)
-		if jobCtx.Err() != nil {
-			return
-		}
+	if kind != PaneTerminal || !d.waitForTerminalReady(jobCtx, member, termSess, 12*time.Second) {
+		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "agent not ready or terminal changed; reattach the agent")
+		return
 	}
 
 	// Re-check hook telemetry after readiness wait.
@@ -506,28 +423,22 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	triggerLine := buildCompactTriggerLine(job.g, job.trigger, job.dispatch, member)
 	payloadText := triggerLine
 	if injectableHook {
-		d.setPendingGroupContext(paneUID, envelope)
+		d.setPendingGroupContext(paneUID, dispID, envelope)
 	} else {
 		if len(envelope) <= groupInlineCtxLimit {
-			payloadText = envelope
+			payloadText = envelope + "\n" + triggerLine
 		} else if ctxPath, werr := d.writeContextFile(dispID, envelope); werr == nil {
-			payloadText = fmt.Sprintf("%s\n(Read full group context at %s)", triggerLine, ctxPath)
+			defer os.Remove(ctxPath)
+			payloadText = fmt.Sprintf("(Read full group context at %s)\n%s", ctxPath, triggerLine)
 		} else {
-			payloadText = envelope
+			payloadText = envelope + "\n" + triggerLine
 		}
 	}
 
-	termSess.Paste(payloadText)
-	submitDelay := 180 * time.Millisecond
-	if len(payloadText) > 120 || strings.ContainsAny(payloadText, "\r\n") {
-		submitDelay = 300 * time.Millisecond
-	}
-	select {
-	case <-time.After(submitDelay):
-	case <-jobCtx.Done():
+	if err := d.sendGroupInput(jobCtx, member, termSess, dispID, payloadText); err != nil {
+		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, err.Error())
 		return
 	}
-	termSess.Key(uv.Key{Code: uv.KeyEnter})
 
 	_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchWorking, "")
 	_ = d.engine.Store().UpdateMemberLastSeen(member.ID, job.trigger.GroupSeq)
@@ -576,7 +487,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			waitCancel()
 			if strings.TrimSpace(hookMsg) != "" {
 				// Let Tier 2 grace timer settle (unless Tier 1 already won).
-				d.waitForSettlement(jobCtx, dispID, 2*time.Second)
+				d.settleHook(jobCtx, dispID, hookMsg)
 				return
 			}
 			// Empty Hook Stop: fall through to Tier 3 PTY delta immediately.
@@ -585,7 +496,9 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 				ScrollbackLines: 400,
 				JoinWrapped:     true,
 			})
-			if cerr == nil {
+			if cerr != nil {
+				_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, cerr.Error())
+			} else {
 				d.settleFromPTYCapture(dispID, preCap.Text, afterCap.Text, triggerLine)
 			}
 			return
@@ -615,7 +528,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 					return
 				case hookMsg := <-stopCh:
 					if strings.TrimSpace(hookMsg) != "" {
-						d.waitForSettlement(jobCtx, dispID, 2*time.Second)
+						d.settleHook(jobCtx, dispID, hookMsg)
 						return
 					}
 				case <-time.After(groupHookGraceWindow):
@@ -646,31 +559,61 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchTimeout, "reply timed out")
 }
 
-func (d *groupDispatcher) waitForSettlement(ctx context.Context, dispID string, timeout time.Duration) {
-	deadline := time.Now().Add(timeout)
+func (d *groupDispatcher) settleHook(ctx context.Context, id, text string) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(groupHookGraceWindow):
+	}
+	if _, _, _, err := d.engine.SettleReply(group.SettleInput{DispatchID: id, Body: text, CaptureSource: group.CaptureHookStop}); err != nil {
+		_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchFailed, err.Error())
+	}
+}
+
+func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job groupDispatchJob, envelope string, remaining time.Duration) {
+	id := job.dispatch.ID
+	if _, changed, err := d.engine.MarkDispatchStatus(id, group.DispatchWorking, ""); err != nil || !changed || ctx.Err() != nil {
+		return
+	}
+	result := make(chan agentTurnResult, 1)
+	if err := a.sendTurn(ctx, envelope, nil, nil, result); err != nil {
+		_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchFailed, err.Error())
+		return
+	}
+	_ = d.engine.Store().UpdateMemberLastSeen(job.dispatch.MemberID, job.trigger.GroupSeq)
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
+	last := time.Now()
+	blocked := false
 	for {
-		if ctx.Err() != nil {
-			return
-		}
-		if cur, err := d.engine.Store().GetDispatch(dispID); err == nil {
-			if group.IsTerminalDispatchStatus(cur.Status) {
-				return
-			}
-			if cur.Status == group.DispatchPermission {
-				// Pause timeout clock while awaiting human approval.
-				deadline = deadline.Add(150 * time.Millisecond)
-			}
-		}
-		if time.Now().After(deadline) {
-			_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchTimeout, "reply timed out")
-			return
-		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case r := <-result:
+			if r.err == nil {
+				_, _, _, r.err = d.engine.SettleReply(group.SettleInput{DispatchID: id, Body: r.text, CaptureSource: group.CaptureNativeTurn})
+			}
+			if r.err != nil {
+				_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchFailed, r.err.Error())
+			}
+			return
+		case now := <-ticker.C:
+			if !blocked {
+				remaining -= now.Sub(last)
+			}
+			last = now
+			if remaining <= 0 {
+				_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchTimeout, "reply timed out")
+				return
+			}
+			if waiting := len(a.summary().Permissions) > 0; waiting != blocked {
+				blocked = waiting
+				status := group.DispatchWorking
+				if blocked {
+					status = group.DispatchPermission
+				}
+				_, _, _ = d.engine.MarkDispatchStatus(id, status, "")
+			}
 		}
 	}
 }
@@ -685,33 +628,6 @@ func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef string) 
 		case <-ticker.C:
 			capInfo, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneRef})
 			if err != nil || (!capInfo.Blocked && capInfo.ExternalAgentState != "permission") {
-				return
-			}
-		}
-	}
-}
-
-func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, paneUID string, sess *terminal.Session, timeout time.Duration) {
-	deadline := time.Now().Add(timeout)
-	ticker := time.NewTicker(150 * time.Millisecond)
-	defer ticker.Stop()
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		d.mgr.mu.RLock()
-		var ext *ExternalAgentStatus
-		if _, p, err := d.mgr.resolveTargetLocked(paneUID); err == nil && p != nil {
-			ext = p.ExternalAgentStatus()
-		}
-		d.mgr.mu.RUnlock()
-		if ext != nil && (ext.State == "idle" || ext.State == "completed") {
-			return
-		}
-		if sess != nil && sess.BracketedPasteEnabled() {
-			if last := sess.LastOutputAt(); !last.IsZero() && time.Since(last) >= 400*time.Millisecond {
 				return
 			}
 		}
@@ -772,7 +688,7 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 	if len(msgs) > 0 {
 		b.WriteString("\nUnread messages:\n")
 		for _, m := range msgs {
-			if m.GroupSeq == trigger.GroupSeq {
+			if m.GroupSeq == trigger.GroupSeq || m.SenderPaneUID == self.PaneUID && m.SenderType == group.SenderAgent {
 				continue
 			}
 			tag := "human_message"
@@ -841,53 +757,25 @@ func isBarePromptLine(t string) bool {
 // lines, and terminal box-drawing chrome.
 func ExtractPTYReplyDelta(beforeText, afterText, triggerLine string) string {
 	cleanAfter := ansiEscapeRe.ReplaceAllString(afterText, "")
-	cleanBefore := ansiEscapeRe.ReplaceAllString(beforeText, "")
-	cleanAfter = strings.ReplaceAll(cleanAfter, "\r\n", "\n")
-	cleanBefore = strings.ReplaceAll(cleanBefore, "\r\n", "\n")
-
-	afterLines := strings.Split(cleanAfter, "\n")
-	beforeLines := strings.Split(cleanBefore, "\n")
+	afterLines := strings.Split(strings.ReplaceAll(cleanAfter, "\r\n", "\n"), "\n")
+	// Never publish history, the roster or the submitted envelope as a
+	// response. A missing or ambiguous echo is a failed capture.
 	trigTrim := strings.TrimSpace(triggerLine)
-
-	// Prefer locating the echoed trigger line directly (most reliable anchor).
+	if trigTrim == "" || strings.Contains(beforeText, trigTrim) {
+		return ""
+	}
 	startIdx := -1
-	if trigTrim != "" {
-		trigPrefix := trigTrim
-		if len(trigPrefix) > 40 {
-			trigPrefix = trigPrefix[:40]
-		}
-		for i := len(afterLines) - 1; i >= 0; i-- {
-			t := strings.TrimSpace(afterLines[i])
-			if t != "" && (strings.Contains(t, trigTrim) || strings.Contains(t, trigPrefix)) {
-				startIdx = i + 1
-				break
+	for i, line := range afterLines {
+		if strings.Contains(line, trigTrim) {
+			if startIdx >= 0 {
+				return ""
 			}
+			startIdx = i + 1
 		}
 	}
-
-	// Fallback: match the last meaningful non-prompt, non-chrome line from beforeLines.
 	if startIdx < 0 {
-		startIdx = 0
-		if len(beforeLines) > 0 {
-			anchor := ""
-			for i := len(beforeLines) - 1; i >= 0; i-- {
-				t := strings.TrimSpace(beforeLines[i])
-				if t != "" && !isBarePromptLine(t) && !isChromeOrDividerLine(t) {
-					anchor = t
-					break
-				}
-			}
-			if anchor != "" {
-				for i := len(afterLines) - 1; i >= 0; i-- {
-					if strings.TrimSpace(afterLines[i]) == anchor {
-						startIdx = i + 1
-						break
-					}
-				}
-			}
-		}
+		return ""
 	}
-
 	var out []string
 	for i := startIdx; i < len(afterLines); i++ {
 		line := strings.TrimRight(afterLines[i], " \t")

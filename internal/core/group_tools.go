@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"dodo/internal/agent/tools"
-	"dodo/internal/config"
 	"dodo/internal/group"
 )
 
@@ -32,7 +31,7 @@ func (t groupTool) Description() string { return t.desc }
 func (t groupTool) Schema() json.RawMessage {
 	switch t.name {
 	case "GroupPost":
-		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Optional active dispatch ID (gdsp_...)"},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown message body (use @alias to mention peers)"}},"required":["body"],"additionalProperties":false}`)
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Use the exact dispatch ID (gdsp_...) to reply. Omit only for a standalone note."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown message body (use @alias to mention peers)"}},"required":["body"],"additionalProperties":false}`)
 	case "GroupRead":
 		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name"},"since_seq":{"type":"integer","description":"Return messages with groupSeq > since_seq"},"limit":{"type":"integer","description":"Max messages to return (default 30)"}},"required":["group"],"additionalProperties":false}`)
 	case "GroupMembers":
@@ -60,6 +59,26 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		return fail(err.Error())
 	}
 
+	if t.name != "GroupPost" {
+		g, err := eng.Store().GetGroup(in.Group)
+		if err != nil {
+			return fail(err.Error())
+		}
+		members, err := eng.Store().FindMembersByPaneUID(t.uid)
+		if err != nil {
+			return fail(err.Error())
+		}
+		joined := false
+		for _, mem := range members {
+			if mem.GroupID == g.ID {
+				joined = true
+				break
+			}
+		}
+		if !joined {
+			return fail(group.ErrUnauthorized.Error())
+		}
+	}
 	switch t.name {
 	case "GroupMembers":
 		g, err := eng.Store().GetGroup(in.Group)
@@ -91,10 +110,6 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		return tools.ToolOutput{Text: string(b)}
 
 	case "GroupPost":
-		if ec != nil && ec.Host != nil && ec.Host.ReadOnly() && !config.IsWritableMode(ec.Mode) {
-			// Allow read-only native agents in plan/ask mode to still post replies to group discussions
-			// when they are explicitly answering a dispatch; no filesystem writes occur.
-		}
 		groupRef := strings.TrimSpace(in.Group)
 		memberships, _ := eng.Store().FindMembersByPaneUID(t.uid)
 		var matched *group.Member
@@ -136,7 +151,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			return fail(err.Error())
 		}
 		if disp != nil && d.ID != "" {
-			disp.cancelDispatch(d.ID)
+			disp.replyReceived(d.ID)
 		}
 		b, _ := json.Marshal(map[string]any{
 			"ok":      settled,

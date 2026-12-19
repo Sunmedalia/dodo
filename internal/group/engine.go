@@ -2,7 +2,6 @@ package group
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -112,7 +111,7 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		return PostResult{}, err
 	}
 	replySeq, replyCode, err := e.store.resolveMsgRefLocked(tx, g.ID, in.ReplyToRef)
-	if err != nil && !errors.Is(err, ErrMessageNotFound) {
+	if err != nil {
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
@@ -172,18 +171,12 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 				Status:         DispatchQueued,
 				HopDepth:       0,
 				CreatedAt:      now,
-			})
+			}, g.Policy.MaxAgentHops)
 			if err != nil {
 				e.store.mu.Unlock()
 				return PostResult{}, err
 			}
 			createdDispatches = append(createdDispatches, d)
-		}
-	} else if senderType == SenderAgent && len(targets) > 0 && g.Policy.AllowAgentMentions {
-		createdDispatches, noticeMsg, err = e.routeAgentMentionsTx(tx, &g, msg, targets, in.HopDepth, now)
-		if err != nil {
-			e.store.mu.Unlock()
-			return PostResult{}, err
 		}
 	}
 	updatedGroup = g
@@ -213,16 +206,16 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 	return result, nil
 }
 
-func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets []Member, currentHop int, now time.Time) ([]Dispatch, *Message, error) {
+func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets []Member, currentHop, hopLimit int, now time.Time) ([]Dispatch, *Message, error) {
 	nextHop := currentHop + 1
-	if g.Policy.MaxAgentHops >= 0 && nextHop > g.Policy.MaxAgentHops {
+	if g.LoopGuard.Paused || nextHop > hopLimit {
 		aliases := make([]string, 0, len(targets))
 		for _, t := range targets {
 			aliases = append(aliases, t.Alias)
 		}
-		g.LoopGuard.ConsecutiveHops = currentHop
+		g.LoopGuard.ConsecutiveHops = max(g.LoopGuard.ConsecutiveHops, currentHop)
 		g.LoopGuard.Paused = true
-		g.LoopGuard.PauseReason = fmt.Sprintf("reached %d consecutive agent-to-agent hops", g.Policy.MaxAgentHops)
+		g.LoopGuard.PauseReason = fmt.Sprintf("reached %d consecutive agent-to-agent hops", hopLimit)
 		g.LoopGuard.Pending = append(g.LoopGuard.Pending, PendingTrigger{
 			TriggerMsgSeq:  msg.GroupSeq,
 			TriggerMsgCode: msg.Code,
@@ -243,7 +236,7 @@ func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets
 			GroupID:       g.ID,
 			SenderType:    SenderSystem,
 			SenderAlias:   "system",
-			Body:          fmt.Sprintf("Loop Guard paused after %d consecutive agent-to-agent hops. Pending: %s. Use /continue to resume.", g.Policy.MaxAgentHops, strings.Join(tagged, ", ")),
+			Body:          fmt.Sprintf("Loop Guard paused after %d consecutive agent-to-agent hops. Pending: %s. Use /continue to resume.", hopLimit, strings.Join(tagged, ", ")),
 			CaptureSource: CaptureSystem,
 			HopDepth:      currentHop,
 			CreatedAt:     now,
@@ -275,7 +268,7 @@ func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets
 			Status:         DispatchQueued,
 			HopDepth:       nextHop,
 			CreatedAt:      now,
-		})
+		}, hopLimit)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -289,6 +282,7 @@ func (e *Engine) ContinueLoop(groupRef string, extraHops int) (PostResult, error
 	if extraHops <= 0 {
 		extraHops = DefaultMaxHops
 	}
+	extraHops = min(extraHops, MaxAllowedHops)
 	type batch struct {
 		trigger    Message
 		dispatches []Dispatch
@@ -356,7 +350,7 @@ func (e *Engine) ContinueLoop(groupRef string, extraHops int) (PostResult, error
 				Status:         DispatchQueued,
 				HopDepth:       0,
 				CreatedAt:      now,
-			})
+			}, extraHops)
 			if err != nil {
 				e.store.mu.Unlock()
 				return PostResult{}, err
@@ -443,6 +437,17 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 			e.store.mu.Unlock()
 			return Message{}, Dispatch{}, false, err
 		}
+		if (in.MemberID != "" && in.MemberID != d.MemberID) || (in.PaneUID != "" && in.PaneUID != d.PaneUID) {
+			e.store.mu.Unlock()
+			return Message{}, Dispatch{}, false, ErrUnauthorized
+		}
+		if in.GroupRef != "" {
+			claimed, err := e.store.getGroupLocked(tx, in.GroupRef)
+			if err != nil || claimed.ID != d.GroupID {
+				e.store.mu.Unlock()
+				return Message{}, Dispatch{}, false, ErrUnauthorized
+			}
+		}
 		if IsTerminalDispatchStatus(d.Status) {
 			// Already settled by a higher-priority tier (e.g. CLI reply before Hook Stop).
 			e.store.mu.Unlock()
@@ -450,40 +455,6 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 		}
 		disp = d
 		hasDispatch = true
-	} else {
-		var row *sql.Row
-		if in.MemberID != "" && in.GroupRef != "" {
-			g, gerr := e.store.getGroupLocked(tx, in.GroupRef)
-			if gerr != nil {
-				e.store.mu.Unlock()
-				return Message{}, Dispatch{}, false, gerr
-			}
-			row = tx.QueryRow(
-				`SELECT `+dispatchSelectCols+` FROM group_dispatches
-				 WHERE group_id = ? AND member_id = ? AND status IN (?, ?, ?, ?)
-				 ORDER BY CASE status WHEN 'working' THEN 0 WHEN 'permission' THEN 1 WHEN 'delivering' THEN 2 ELSE 3 END, created_at ASC
-				 LIMIT 1`,
-				g.ID, in.MemberID, DispatchWorking, DispatchPermission, DispatchDelivering, DispatchQueued,
-			)
-		} else if in.PaneUID != "" {
-			row = tx.QueryRow(
-				`SELECT `+dispatchSelectCols+` FROM group_dispatches
-				 WHERE pane_uid = ? AND status IN (?, ?, ?, ?)
-				 ORDER BY CASE status WHEN 'working' THEN 0 WHEN 'permission' THEN 1 WHEN 'delivering' THEN 2 ELSE 3 END, created_at ASC
-				 LIMIT 1`,
-				in.PaneUID, DispatchWorking, DispatchPermission, DispatchDelivering, DispatchQueued,
-			)
-		}
-		if row != nil {
-			d, err := scanDispatch(row)
-			if err == nil {
-				disp = d
-				hasDispatch = true
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				e.store.mu.Unlock()
-				return Message{}, Dispatch{}, false, err
-			}
-		}
 	}
 
 	groupRef := in.GroupRef
@@ -504,10 +475,11 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 	var member Member
 	foundMember := false
 	for _, m := range members {
-		if (hasDispatch && m.ID == disp.MemberID) ||
-			(in.MemberID != "" && m.ID == in.MemberID) ||
-			(in.MemberAlias != "" && NormalizeAlias(m.Alias) == NormalizeAlias(in.MemberAlias)) ||
-			(in.PaneUID != "" && m.PaneUID == in.PaneUID) {
+		if (!hasDispatch || m.ID == disp.MemberID) &&
+			(in.MemberID == "" || m.ID == in.MemberID) &&
+			(in.MemberAlias == "" || NormalizeAlias(m.Alias) == NormalizeAlias(in.MemberAlias)) &&
+			(in.PaneUID == "" || m.PaneUID == in.PaneUID) &&
+			(hasDispatch || in.MemberID != "" || in.PaneUID != "") {
 			member = m
 			foundMember = true
 			break
@@ -521,7 +493,11 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 	var replySeq int64
 	var replyCode string
 	if strings.TrimSpace(in.ReplyToRef) != "" {
-		replySeq, replyCode, _ = e.store.resolveMsgRefLocked(tx, g.ID, in.ReplyToRef)
+		replySeq, replyCode, err = e.store.resolveMsgRefLocked(tx, g.ID, in.ReplyToRef)
+		if err != nil || (hasDispatch && replySeq != disp.TriggerMsgSeq) {
+			e.store.mu.Unlock()
+			return Message{}, Dispatch{}, false, ErrMessageNotFound
+		}
 	} else if hasDispatch {
 		replySeq, replyCode = disp.TriggerMsgSeq, disp.TriggerMsgCode
 	}
@@ -579,10 +555,15 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 		settledDispatch = disp
 	}
 
-	_, _ = tx.Exec(`UPDATE group_members SET last_seen_seq = MAX(last_seen_seq, ?) WHERE id = ?`, savedMsg.GroupSeq, member.ID)
-
-	if len(parsed.Targets) > 0 && g.Policy.AllowAgentMentions {
-		nextDispatches, noticeMsg, err = e.routeAgentMentionsTx(tx, &g, savedMsg, parsed.Targets, disp.HopDepth, now)
+	// Only delivery advances the read cursor. Messages arriving while a model
+	// is responding have not been shown to that model yet.
+	if hasDispatch && capture != CapturePTYCapture && len(parsed.Targets) > 0 && g.Policy.AllowAgentMentions {
+		var limit int
+		if err := tx.QueryRow("SELECT hop_limit FROM group_dispatch_state WHERE dispatch_id=?", disp.ID).Scan(&limit); err != nil {
+			e.store.mu.Unlock()
+			return Message{}, Dispatch{}, false, err
+		}
+		nextDispatches, noticeMsg, err = e.routeAgentMentionsTx(tx, &g, savedMsg, parsed.Targets, disp.HopDepth, limit, now)
 		if err != nil {
 			e.store.mu.Unlock()
 			return Message{}, Dispatch{}, false, err
@@ -639,6 +620,3 @@ func (e *Engine) CancelDispatches(groupRef, alias string) ([]Dispatch, error) {
 	}
 	return cancelled, nil
 }
-
-// DecodeGroupEventJSON is a helper unused internally but ensures json import stays clean if needed.
-var _ = json.Valid

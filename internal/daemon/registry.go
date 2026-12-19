@@ -864,3 +864,6 @@ func minDuration(a, b time.Duration) time.Duration {
 	}
 	return b
 }
+
+// ProcessAlive reports whether a local daemon process is still alive.
+func ProcessAlive(pid int) bool { return processAlive(pid) }

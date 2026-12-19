@@ -231,6 +231,26 @@ func (s *Session) SnapshotMetadata(shell string) MetadataSnapshot {
 	return snap
 }
 
+// InspectForeground uses process identity only. It deliberately does not
+// read mutable VT state or use window titles as evidence for automated input.
+func (s *Session) InspectForeground() Inspection {
+	if s == nil {
+		return Inspection{}
+	}
+	if s.backend != nil {
+		info, ok := s.backend.Inspect("", "")
+		if !ok {
+			return Inspection{}
+		}
+		return info
+	}
+	pgid, pid := s.foregroundAndShellPID()
+	if pgid <= 0 {
+		return Inspection{}
+	}
+	return InspectSnapshot(MetadataSnapshot{ShellPID: pid, ForegroundPGID: pgid})
+}
+
 // InspectSnapshot resolves the foreground process group and agent identity for
 // a previously captured MetadataSnapshot. Safe to invoke on a background goroutine.
 func InspectSnapshot(snap MetadataSnapshot) Inspection {

@@ -151,12 +151,13 @@ func TestGroupHookContextMergeAndStopDedup(t *testing.T) {
 		t.Fatalf("AddMember: %v", err)
 	}
 
-	disp.setPendingGroupContext(termPane.UID, "<group_context group=\"#dev\">hello</group_context>")
+	disp.setPendingGroupContext(termPane.UID, "gdsp_test", "<group_context group=\"#dev\">hello</group_context>")
 	accept := true
 	resp, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
 		Target:        termPane.UID,
 		Agent:         "claude",
 		Event:         "UserPromptSubmit",
+		Message:       "[Group #dev | dispatch gdsp_test] hello",
 		CWD:           dir,
 		AcceptContext: &accept,
 	})
@@ -168,7 +169,7 @@ func TestGroupHookContextMergeAndStopDedup(t *testing.T) {
 	}
 
 	// Verify Tier 1 vs Tier 2 dedup: post human message creating dispatch, settle via Tier 1, then emit Stop hook.
-	res, err := eng.PostMessage(group.PostInput{
+	res, err := group.NewEngine(eng.Store(), nil).PostMessage(group.PostInput{
 		GroupRef:   g.ID,
 		SenderType: group.SenderHuman,
 		Body:       "@claude answer",
@@ -176,9 +177,7 @@ func TestGroupHookContextMergeAndStopDedup(t *testing.T) {
 	if err != nil || len(res.Dispatches) != 1 {
 		t.Fatalf("PostMessage: %+v err=%v", res, err)
 	}
-	// Cancel dispatcher goroutine from running against empty PTY in unit test.
 	dispID := res.Dispatches[0].ID
-	disp.cancelDispatch(dispID)
 
 	if _, _, ok, err := eng.SettleReply(group.SettleInput{
 		DispatchID:    dispID,

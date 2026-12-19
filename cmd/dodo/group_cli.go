@@ -582,13 +582,21 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if opts.JSON {
-		return printGroupJSON(env.Stdout, resp)
+		code, err := printGroupJSON(env.Stdout, resp)
+		if err == nil && resp.TimedOut {
+			return 124, nil
+		}
+		return code, err
 	}
 	if resp.Message != nil {
 		fmt.Fprintf(env.Stdout, "Sent %s (%d dispatch(es))\n", resp.Message.Code, len(resp.Dispatches))
 	}
 	for _, m := range resp.Messages {
 		fmt.Fprintf(env.Stdout, "[@%s · %s] %s\n", m.SenderAlias, m.CaptureSource, m.Body)
+	}
+	if resp.TimedOut {
+		fmt.Fprintln(env.Stderr, "Timed out waiting for replies; pending dispatches may still run.")
+		return 124, nil
 	}
 	return 0, nil
 }
