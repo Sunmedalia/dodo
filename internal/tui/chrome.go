@@ -88,18 +88,17 @@ func (a *App) drawTopBar() {
 	x += sw + 1
 	if a.sidebarRect.W > 0 {
 		if a.projectClient() != nil && a.canvasRect.X > x+4 {
-			w := a.canvasRect.X - x - 1
-			arrow := " ▾"
-			if a.ascii {
-				arrow = " v"
-			}
-			a.put(x, r.Y, w, a.fit(a.projects.name(a.mgr.Root()), w-2)+arrow, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
-			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { a.projectPicker(switchProjects) })
+			a.drawTopBarProjectButton(x, r.Y, a.canvasRect.X-x-1, true)
 		} else if a.canvasRect.X > x+4 {
 			a.put(x, r.Y, 4, "dodo", a.styles.Chrome.Bold(true))
 		}
 		// The first tab's padding sits directly above the pane's left border.
 		x = a.canvasRect.X
+	} else if a.projectClient() != nil && r.W >= 48 {
+		maxW := min(22, max(10, (r.W-x)/4))
+		if pw := a.drawTopBarProjectButton(x, r.Y, maxW, false); pw > 0 {
+			x += pw + 1
+		}
 	}
 
 	workspaceID, tabs := a.currentWorkspaceTabs()
@@ -647,7 +646,6 @@ func (a *App) drawSidebar() {
 	}
 
 	focused := a.focus == FocusSidebar && a.modal == nil && a.formModal == nil && !a.hasVisibleFloatingPopup()
-	r = a.drawProjectList(r)
 	a.drawSidebarTabs(r)
 	entries := a.sidebarEntries()
 	if prev := a.sidebarAnchor; focused && prev.ws != 0 && prev.idx == a.sidebarIdx {
@@ -1262,7 +1260,7 @@ func (a *App) drawBottomBar() {
 		if a.activeTermLocked() {
 			msg = fmt.Sprintf("Locked Prefix (%s): g Unlock · Ctrl+Space Send ^@ · Esc Cancel", activePfx)
 		} else if activePfx == "ctrl+space" {
-			msg = "Prefix: g Lock · Ctrl+Space Send ^@ · a Agent · t Term · d Diff · f Files · z Zoom · , . Tab · + New Tab · & Close Tab · c New Workspace · x Close · hjkl Nav · 1-9 Workspace"
+			msg = "Prefix: g Lock · Ctrl+Space Send ^@ · m Projects · a Agent · t Term · d Diff · f Files · z Zoom · , . Tab · + New Tab · & Close Tab · c New Workspace · x Close · hjkl Nav · 1-9 Workspace"
 		} else {
 			msg = fmt.Sprintf("Prefix (%s): Esc Cancel", activePfx)
 		}

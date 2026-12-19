@@ -61,6 +61,25 @@ func (v *viewList) layout(a *App, items []ModalItem, width int) {
 	}
 }
 
+func (a *App) badgeToneStyle(base tcell.Style, tone badgeTone) tcell.Style {
+	switch tone {
+	case toneMuted:
+		return base.Foreground(a.palette.Muted)
+	case toneInfo:
+		return base.Foreground(a.palette.Info).Bold(true)
+	case toneSuccess:
+		return base.Foreground(a.palette.Success).Bold(true)
+	case toneWarning:
+		return base.Foreground(a.palette.Warning).Bold(true)
+	case toneDanger:
+		return base.Foreground(a.palette.Danger).Bold(true)
+	case toneAccent:
+		return base.Foreground(a.palette.Accent)
+	default:
+		return base.Foreground(a.palette.Accent)
+	}
+}
+
 func (a *App) drawModalList(m *Modal) {
 	r := m.itemRect
 	if r.H <= 0 || r.W <= 0 || a.screen == nil {
@@ -120,6 +139,8 @@ func (a *App) drawModalList(m *Modal) {
 		switch {
 		case it.AgentState != "":
 			_, badge = a.paneStatusBadge(it.AgentState, st)
+		case it.BadgeTone != toneDefault:
+			badge = a.badgeToneStyle(st, it.BadgeTone)
 		case strings.EqualFold(it.Badge, "danger") || strings.EqualFold(it.Badge, "bypass"):
 			badge = st.Foreground(a.palette.Warning).Bold(true)
 		case it.Active || strings.EqualFold(it.Badge, "active"):

@@ -213,7 +213,6 @@ func (s *clientFrameSurface) Sync() { s.present(true) }
 type clientView struct {
 	sidebarExpanded    map[int]bool
 	sidebarTabExpanded map[sidebarTabKey]bool
-	projectsCollapsed  bool
 
 	wsID             int
 	tabByWS          map[int]int
@@ -284,17 +283,16 @@ func (a *App) ensureClientView(c *attachedClient) *clientView {
 
 func (cv *clientView) projectView() *daemon.ProjectView {
 	state := &daemon.ProjectView{
-		Tabs:              maps.Clone(cv.tabByWS),
-		Focus:             uint8(cv.focus),
-		SidebarOpen:       cv.sidebarOpen,
-		SidebarManual:     cv.sidebarManual,
-		SidebarWidth:      cv.sidebarWidth,
-		SidebarIndex:      cv.sidebarIdx,
-		Agents:            cv.sidebarAgents,
-		ProjectsCollapsed: cv.projectsCollapsed,
-		Expanded:          maps.Clone(cv.sidebarExpanded),
-		ExpandedTabs:      map[int][]int{},
-		Zen:               cv.zen,
+		Tabs:          maps.Clone(cv.tabByWS),
+		Focus:         uint8(cv.focus),
+		SidebarOpen:   cv.sidebarOpen,
+		SidebarManual: cv.sidebarManual,
+		SidebarWidth:  cv.sidebarWidth,
+		SidebarIndex:  cv.sidebarIdx,
+		Agents:        cv.sidebarAgents,
+		Expanded:      maps.Clone(cv.sidebarExpanded),
+		ExpandedTabs:  map[int][]int{},
+		Zen:           cv.zen,
 	}
 	for key, open := range cv.sidebarTabExpanded {
 		if open {
@@ -313,7 +311,7 @@ func (a *App) restoreProjectView(c *attachedClient, conn daemon.AttachConnection
 		cv.sidebarOpen, cv.sidebarManual = state.SidebarOpen, state.SidebarManual
 		cv.sidebarWidth = min(sidebarMaxWidth, max(0, state.SidebarWidth))
 		cv.sidebarIdx = max(0, state.SidebarIndex)
-		cv.sidebarAgents, cv.projectsCollapsed, cv.zen = state.Agents, state.ProjectsCollapsed, state.Zen
+		cv.sidebarAgents, cv.zen = state.Agents, state.Zen
 		for _, ws := range a.mgr.WorkspaceStatuses() {
 			id := ws.WorkspaceID
 			if state.Expanded[id] {
@@ -593,7 +591,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedSideOpen := a.sidebarOpen
 	savedSideManual := a.sidebarManual
 	savedSideW := a.sidebarWidth
-	savedExpanded, savedTabs, savedCollapsed := a.sidebarExpanded, a.sidebarTabExpanded, a.projects.collapsed
+	savedExpanded, savedTabs := a.sidebarExpanded, a.sidebarTabExpanded
 	savedSideIdx, savedAgents := a.sidebarIdx, a.sidebarAgents
 	savedRecent, savedLauncher := a.recentViews, a.launcher
 	savedZen, savedAnchor := a.zen, a.sidebarAnchor
@@ -631,7 +629,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarOpen = cv.sidebarOpen
 	a.sidebarManual = cv.sidebarManual
 	a.sidebarWidth = cv.sidebarWidth
-	a.sidebarExpanded, a.sidebarTabExpanded, a.projects.collapsed = cv.sidebarExpanded, cv.sidebarTabExpanded, cv.projectsCollapsed
+	a.sidebarExpanded, a.sidebarTabExpanded = cv.sidebarExpanded, cv.sidebarTabExpanded
 	a.sidebarIdx, a.sidebarAgents = cv.sidebarIdx, cv.sidebarAgents
 	a.recentViews, a.launcher = cv.recentViews, cv.launcher
 	a.zen, a.sidebarAnchor = cv.zen, cv.sidebarAnchor
@@ -670,7 +668,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.sidebarOpen = a.sidebarOpen
 	cv.sidebarManual = a.sidebarManual
 	cv.sidebarWidth = a.sidebarWidth
-	cv.sidebarExpanded, cv.sidebarTabExpanded, cv.projectsCollapsed = a.sidebarExpanded, a.sidebarTabExpanded, a.projects.collapsed
+	cv.sidebarExpanded, cv.sidebarTabExpanded = a.sidebarExpanded, a.sidebarTabExpanded
 	cv.sidebarIdx, cv.sidebarAgents = a.sidebarIdx, a.sidebarAgents
 	cv.recentViews, cv.launcher = a.recentViews, a.launcher
 	cv.zen, cv.sidebarAnchor = a.zen, a.sidebarAnchor
@@ -709,7 +707,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarOpen = savedSideOpen
 	a.sidebarManual = savedSideManual
 	a.sidebarWidth = savedSideW
-	a.sidebarExpanded, a.sidebarTabExpanded, a.projects.collapsed = savedExpanded, savedTabs, savedCollapsed
+	a.sidebarExpanded, a.sidebarTabExpanded = savedExpanded, savedTabs
 	a.sidebarIdx, a.sidebarAgents = savedSideIdx, savedAgents
 	a.recentViews, a.launcher = savedRecent, savedLauncher
 	a.zen, a.sidebarAnchor = savedZen, savedAnchor

@@ -1317,6 +1317,16 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			}
 			return false
 		}
+		rightPressed := btns&tcell.ButtonSecondary != 0 && prevBtns&tcell.ButtonSecondary == 0
+		if rightPressed && m.mouseSelect && m.itemRect.Contains(x, y) {
+			idx := m.firstItem + y - m.itemRect.Y
+			if idx >= 0 && idx < len(m.Visible) && m.Visible[idx].OnRightClick != nil {
+				m.Selected = idx
+				m.notifyHighlight()
+				m.Visible[idx].OnRightClick(core.Rect{X: x, Y: y, W: 1, H: 1})
+				return true
+			}
+		}
 		if pressed {
 			if !m.rect.Contains(x, y) {
 				a.dismissAllModals()

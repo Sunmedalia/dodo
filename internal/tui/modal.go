@@ -12,17 +12,31 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+type badgeTone uint8
+
+const (
+	toneDefault badgeTone = iota
+	toneMuted
+	toneInfo
+	toneSuccess
+	toneWarning
+	toneDanger
+	toneAccent
+)
+
 type ModalItem struct {
-	task       *taskRow
-	warning    bool
-	Label      string
-	AgentState string // optional semantic color for agent status badges
-	Detail     string
-	Badge      string
-	Value      string
-	Active     bool
-	MRUBoost   int
-	Action     func()
+	task         *taskRow
+	warning      bool
+	Label        string
+	AgentState   string // optional semantic color for agent status badges
+	Detail       string
+	Badge        string
+	BadgeTone    badgeTone
+	Value        string
+	Active       bool
+	MRUBoost     int
+	Action       func()
+	OnRightClick func(anchor core.Rect)
 }
 
 // Modal is the single unified overlay widget powering Command Palette, Quick Open,
@@ -59,6 +73,8 @@ type Modal struct {
 	Wide bool
 	// OnKey optionally intercepts key events before default modal handling.
 	OnKey func(e *tcell.EventKey, name string) bool
+	// OnInputChange runs when text input changes, before refiltering.
+	OnInputChange func(input string)
 
 	// Dropdown renders as a compact anchored menu at Anchor instead of a centered dialog.
 	Dropdown bool
@@ -502,27 +518,47 @@ func (a *App) drawModal(screenW, screenH int) {
 func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 	anchor := *m.Anchor
 
+	const maxDropdownRows = 12
 	maxRowW := displayWidth(m.Title) + 6
+	maxLabelW := 0
+	maxBadgeW := 0
 	for _, it := range m.Items {
-		rw := displayWidth(it.Label)
-		if it.Detail != "" {
-			rw += 5 + min(30, displayWidth(it.Detail))
+		lw := displayWidth(a.cleanASCII(it.Label))
+		bw := displayWidth(a.cleanASCII(it.Badge))
+		if lw > maxLabelW {
+			maxLabelW = lw
 		}
-		if it.Badge != "" {
-			rw += displayWidth(it.Badge) + 3
+		if bw > maxBadgeW {
+			maxBadgeW = bw
+		}
+		rw := lw
+		if it.Detail != "" {
+			rw += 5 + min(30, displayWidth(a.cleanASCII(it.Detail)))
+		}
+		if bw > 0 {
+			rw += bw + 3
 		}
 		if rw > maxRowW {
 			maxRowW = rw
 		}
+	}
+	tableW := maxLabelW + maxBadgeW + 2
+	if maxBadgeW > 0 {
+		tableW = max(tableW, 2*maxBadgeW)
+	}
+	if len(m.Items) > maxDropdownRows {
+		tableW++
+	}
+	if tableW > maxRowW {
+		maxRowW = tableW
 	}
 	if m.Filterable && m.Placeholder != "" {
 		if pw := displayWidth(m.Placeholder) + 4; pw > maxRowW {
 			maxRowW = pw
 		}
 	}
-	w := max(16, min(56, screenW-2, maxRowW+4))
+	w := max(16, min(64, screenW-2, maxRowW+4))
 
-	const maxDropdownRows = 12
 	spaceBelow := max(0, screenH-1-(anchor.Y+anchor.H))
 	spaceAbove := max(0, anchor.Y-1)
 	maxSideH := min(screenH-2, max(spaceBelow, spaceAbove))
@@ -582,18 +618,39 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 
 	a.fill(m.rect, a.styles.Raised)
 	badge := ""
-	if visibleCount != len(m.Items) && len(m.Items) > 0 {
+	badgeSt := a.styles.Muted
+	switch {
+	case m.Loading:
+		badge = spinnerGlyph(a.animFrame, a.ascii) + " loading"
+		badgeSt = a.styles.Accent.Bold(true)
+	case visibleCount != len(m.Items) && len(m.Items) > 0:
 		if visibleCount == 0 {
 			badge = fmt.Sprintf("0/%d", len(m.Items))
 		} else {
 			badge = fmt.Sprintf("%d/%d (%d)", m.Selected+1, visibleCount, len(m.Items))
 		}
-	} else if visibleCount > listH {
+	case visibleCount > listH:
 		badge = fmt.Sprintf("%d/%d", m.Selected+1, visibleCount)
-	} else if m.Filterable && m.Input == "" && filterRows == 0 {
+	case m.Filterable && m.Input == "" && filterRows == 0:
 		badge = "type to filter"
 	}
-	inner := a.drawPaneFrame(m.rect, m.Title, badge, a.styles.Muted, true, 0)
+	inner := a.drawPaneFrame(m.rect, m.Title, badge, badgeSt, true, 0)
+	if m.Hint != "" && m.rect.W >= 18 {
+		avail := m.rect.W - 6
+		hint := a.cleanASCII(m.Hint)
+		for displayWidth(hint) > avail {
+			idx := max(strings.LastIndex(hint, " · "), strings.LastIndex(hint, " | "))
+			if idx < 0 {
+				hint = ""
+				break
+			}
+			hint = hint[:idx]
+		}
+		if hint != "" {
+			padded := " " + hint + " "
+			a.put(m.rect.X+2, m.rect.Y+m.rect.H-1, displayWidth(padded), padded, a.styles.Raised.Foreground(a.palette.Muted))
+		}
+	}
 	if inner.W <= 0 || inner.H <= 0 {
 		return
 	}
@@ -628,6 +685,10 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 		listY++
 	}
 
+	if m.Loading && len(m.Items) == 0 {
+		a.put(inner.X+1, listY, max(0, inner.W-2), spinnerGlyph(a.animFrame, a.ascii)+" Loading"+a.ellipsis(), a.styles.Accent)
+		return
+	}
 	if visibleCount == 0 {
 		a.put(inner.X+1, listY, max(0, inner.W-2), "No matches", a.styles.Muted)
 		return
@@ -809,6 +870,9 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 			if handled, changed := m.textInput.HandleKey(e, name); handled {
 				if changed {
 					m.Input = m.textInput.Value()
+					if m.OnInputChange != nil {
+						m.OnInputChange(m.Input)
+					}
 					if m.Filterable {
 						m.Selected = 0
 					}
