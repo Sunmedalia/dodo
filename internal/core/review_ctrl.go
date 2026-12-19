@@ -270,7 +270,7 @@ func (r *ReviewController) prepareGitRefresh(ctx context.Context, status gitserv
 		seen[absPath] = true
 		if !rebuild {
 			if tf, ok := tracked[absPath]; ok {
-				w := r.readWorking(absPath)
+				w := r.readWorkingWithHint(absPath, !rebuild)
 				if w.err != nil {
 					plan.issues = append(plan.issues, ReviewIssue{Path: tf.rel, Reason: w.err.Error()})
 					plan.updates = append(plan.updates, preparedFileUpdate{absPath: absPath, relPath: tf.rel, working: w})
@@ -294,7 +294,7 @@ func (r *ReviewController) prepareGitRefresh(ctx context.Context, status gitserv
 				continue
 			}
 		}
-		w := r.readWorking(absPath)
+		w := r.readWorkingWithHint(absPath, !rebuild)
 		if w.err != nil {
 			plan.issues = append(plan.issues, ReviewIssue{Path: gf.Path, Reason: w.err.Error()})
 			continue
@@ -317,7 +317,7 @@ func (r *ReviewController) prepareGitRefresh(ctx context.Context, status gitserv
 			if seen[absPath] {
 				continue
 			}
-			w := r.readWorking(absPath)
+			w := r.readWorkingWithHint(absPath, !rebuild)
 			if w.err != nil {
 				plan.issues = append(plan.issues, ReviewIssue{Path: tf.rel, Reason: w.err.Error()})
 				plan.updates = append(plan.updates, preparedFileUpdate{absPath: absPath, relPath: tf.rel, working: w})
@@ -354,6 +354,11 @@ func (r *ReviewController) commitGitRefreshLocked(plan gitRefreshPlan, rebuild b
 			if !rebuild {
 				if existing := r.session.FileByPath(upd.absPath); existing != nil {
 					existing.Recompute(upd.working.text, upd.working.exists)
+					if upd.working.exists {
+						existing.SyncWorkingHash(upd.working.hash)
+					} else {
+						existing.ClearFormatChange()
+					}
 					continue
 				}
 			}
@@ -428,6 +433,10 @@ type workingCopy struct {
 }
 
 func (r *ReviewController) readWorking(absPath string) workingCopy {
+	return r.readWorkingWithHint(absPath, true)
+}
+
+func (r *ReviewController) readWorkingWithHint(absPath string, useHint bool) workingCopy {
 	_, data, exists, st, err := r.backend.FileStore().OpenData(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -438,13 +447,16 @@ func (r *ReviewController) readWorking(absPath string) workingCopy {
 	if !exists {
 		return workingCopy{}
 	}
-	hint, _ := r.encodings.Load(encKey(absPath))
-	name, _ := hint.(string)
+	var name string
+	if useHint {
+		hint, _ := r.encodings.Load(encKey(absPath))
+		name, _ = hint.(string)
+	}
 	if len(data) > gitservice.MaxGutterBytes {
 		return workingCopy{exists: true, err: gitservice.ErrBaseNotText}
 	}
 	txt, format, decodeErr := workspace.DecodeFile(data, name)
-	if decodeErr != nil && name != "" && name != "auto" && name != "utf8" && name != "utf8-bom" {
+	if decodeErr != nil && name != "" && name != "auto" {
 		txt, format, decodeErr = workspace.DecodeFile(data, "auto")
 	}
 	if decodeErr != nil {

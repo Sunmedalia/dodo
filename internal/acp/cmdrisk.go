@@ -504,7 +504,7 @@ func windowsHighRiskReasonSegments(segs []shellSegment) string {
 			}
 		case "powershell", "pwsh":
 			for _, arg := range args {
-				if arg == "-enc" || arg == "-encodedcommand" || arg == "-e" || arg == "-ec" {
+				if isPowerShellEncodedFlag(arg) {
 					return "encoded powershell execution"
 				}
 			}
@@ -1326,6 +1326,9 @@ func hasInlineProgram(bin string, args []string) bool {
 	if bin == "python" {
 		return pythonHasInlineProgram(args)
 	}
+	if bin == "pwsh" {
+		return pwshHasInlineProgram(args)
+	}
 	valueFlags := interpreterValueFlags[bin]
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -1355,12 +1358,6 @@ func hasInlineProgram(bin string, args []string) bool {
 			}
 		case "lua", "osascript", "rscript", "julia", "tclsh", "elixir", "erl":
 			if (!long && strings.HasPrefix(short, "e")) || strings.HasPrefix(a, "--eval") {
-				return true
-			}
-		case "pwsh":
-			// PowerShell accepts any unambiguous prefix of a parameter name
-			// (-c, -com, -Command, -CommandWithArgs, -cwa, -ec, -enc, -EncodedCommand).
-			if !long && short != "" && (strings.HasPrefix("command", short) || strings.HasPrefix("commandwithargs", short) || short == "cwa" || short == "ec" || (len(short) >= 3 && strings.HasPrefix("encodedcommand", short))) {
 				return true
 			}
 		case "nu", "xonsh", "elvish":
@@ -1401,8 +1398,75 @@ var interpreterValueFlags = map[string][]string{
 	"perl": {"-i"},
 	"php":  {"-c", "-d", "-z"},
 	"lua":  {"-l"},
-	"pwsh": {"-executionpolicy", "-ep", "-ex", "-workingdirectory", "-wd", "-configurationname", "-config",
-		"-outputformat", "-of", "-o", "-inputformat", "-if", "-windowstyle", "-w", "-settingsfile", "-settings", "-version", "-v"},
+}
+
+func parsePowerShellSwitchBody(arg string) (string, bool) {
+	if len(arg) < 2 || strings.HasPrefix(arg, "--") {
+		return "", false
+	}
+	if arg[0] != '-' && arg[0] != '/' {
+		return "", false
+	}
+	return strings.ToLower(arg[1:]), true
+}
+
+func isPowerShellEncodedFlag(arg string) bool {
+	body, ok := parsePowerShellSwitchBody(arg)
+	if !ok {
+		return false
+	}
+	return body == "e" || body == "ec" || (len(body) >= 2 && strings.HasPrefix("encodedcommand", body))
+}
+
+func isPowerShellCommandFlag(arg string) bool {
+	body, ok := parsePowerShellSwitchBody(arg)
+	if !ok {
+		return false
+	}
+	return body != "" && (strings.HasPrefix("command", body) || strings.HasPrefix("commandwithargs", body) || body == "cwa")
+}
+
+func isPowerShellValueFlag(body string) bool {
+	for _, full := range []string{
+		"executionpolicy", "ep", "ex",
+		"windowstyle",
+		"workingdirectory", "wd",
+		"configurationname",
+		"outputformat", "of",
+		"inputformat", "if",
+		"settingsfile",
+		"version",
+	} {
+		if body == full || (len(body) >= 2 && strings.HasPrefix(full, body)) {
+			return true
+		}
+	}
+	return body == "w" || body == "v" || body == "o"
+}
+
+func pwshHasInlineProgram(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || a == "-" {
+			return false
+		}
+		body, ok := parsePowerShellSwitchBody(a)
+		if !ok {
+			return false
+		}
+		if isPowerShellEncodedFlag(a) || isPowerShellCommandFlag(a) {
+			return true
+		}
+		if body == "f" || (len(body) >= 2 && strings.HasPrefix("file", body)) {
+			return false
+		}
+		if i+1 < len(args) && !strings.ContainsAny(a, "=:") {
+			if _, nextIsSwitch := parsePowerShellSwitchBody(args[i+1]); !nextIsSwitch && isPowerShellValueFlag(body) {
+				i++
+			}
+		}
+	}
+	return false
 }
 
 // versionedInterpreterRE matches interpreter executables with an optional

@@ -145,4 +145,21 @@ func TestNativeReviewDoubleCRLFAndSymlinkedGBKAndRevertClearsFormatOnly(t *testi
 	if rc.Summary().PendingFiles != 0 {
 		t.Fatalf("expected external revert to clear formatOnly, got %+v", rc.Summary())
 	}
+
+	// 3. Cached "utf8" hint falls back to UTF-16 BOM, and rebuild=true ignores stale r.encodings.
+	utf16Path := filepath.Join(realRoot, "switch.txt")
+	utf16Bytes, err := (workspace.TextFormat{Encoding: "utf16le", BOM: true, Newline: "lf"}).Encode("", "hello\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(utf16Path, utf16Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc.encodings.Store(encKey(utf16Path), "utf8")
+	if w := rc.readWorking(utf16Path); w.err != nil || w.text != "hello\n" {
+		t.Fatalf("expected UTF-16 BOM fallback when hint was utf8, got %+v", w)
+	}
+	if w := rc.readWorkingWithHint(gbkPath, false); w.err == nil {
+		t.Fatalf("expected rebuild=true (useHint=false) to ignore stale GBK hint, got %+v", w)
+	}
 }

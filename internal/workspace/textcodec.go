@@ -49,10 +49,10 @@ func DetectEncoding(data []byte, hint string) (string, int) {
 	case (normHint == "" || normHint == "auto" || normHint == "utf16be") && bytes.HasPrefix(data, []byte{0xfe, 0xff}):
 		return "utf16be", 2
 	}
-	if hint == "" || hint == "auto" {
-		hint = "utf8"
+	if normHint == "" || normHint == "auto" {
+		normHint = "utf8"
 	}
-	return hint, 0
+	return normHint, 0
 }
 
 func DecodeFile(data []byte, hint string) (string, TextFormat, error) {

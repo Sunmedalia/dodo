@@ -1153,7 +1153,7 @@ func extractNestedShellCommand(binLower, canonBin string, args []shellToken) (st
 	if binLower == "cmd" || binLower == "cmd.exe" {
 		for i, a := range args {
 			low := strings.ToLower(a.text)
-			if low == "/c" || low == "/k" {
+			if low == "/c" || low == "/k" || low == "/r" {
 				if i+1 < len(args) {
 					parts := make([]string, 0, len(args)-(i+1))
 					for _, x := range args[i+1:] {
