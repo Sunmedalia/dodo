@@ -117,7 +117,10 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		for {
 			line, tooLong, err := readBoundedLine(br, s.maxLineBytes)
 			if err != nil && len(line) == 0 && !tooLong {
-				events <- readEvent{err: err}
+				select {
+				case events <- readEvent{err: err}:
+				case <-ctx.Done():
+				}
 				return
 			}
 			select {
