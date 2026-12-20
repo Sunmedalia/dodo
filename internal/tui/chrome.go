@@ -203,6 +203,11 @@ func (a *App) toggleInboxFromMenu() {
 				a.switchWorkspaceTab(vs.WSID, iv.returnTabID)
 			}
 		}
+		if a.currentView().TabID == vs.TabID {
+			if _, tabs := a.currentWorkspaceTabs(); len(tabs) > 1 {
+				a.cycleWorkspaceTab(-1)
+			}
+		}
 	case core.PaneHidden:
 		a.togglePaneVisibility(core.PaneInbox)
 	default:
@@ -221,6 +226,11 @@ func (a *App) toggleGroupFromMenu() {
 		if p := a.currentPane(); p != nil {
 			if gv := a.groupViews[p.ID]; gv != nil && gv.returnTabID > 0 && gv.returnTabID != vs.TabID {
 				a.switchWorkspaceTab(vs.WSID, gv.returnTabID)
+			}
+		}
+		if a.currentView().TabID == vs.TabID {
+			if _, tabs := a.currentWorkspaceTabs(); len(tabs) > 1 {
+				a.cycleWorkspaceTab(-1)
 			}
 		}
 	case core.PaneHidden:
@@ -794,8 +804,8 @@ func (a *App) drawSidebar() {
 	}
 
 	focused := a.focus == FocusSidebar && a.modal == nil && a.formModal == nil && !a.hasVisibleFloatingPopup()
-	a.drawSidebarTabs(r)
 	entries := a.sidebarEntries()
+	a.drawSidebarTabs(r)
 	if prev := a.sidebarAnchor; focused && prev.idx == a.sidebarIdx && (prev.ws != 0 || prev.groupID != "") {
 		for i, e := range entries {
 			if a.sidebarMode == sidebarGroups {
@@ -816,6 +826,8 @@ func (a *App) drawSidebar() {
 	if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 		e := entries[a.sidebarIdx]
 		a.sidebarAnchor = sidebarSelection{a.sidebarIdx, e.wsID, e.tabID, e.paneID, e.groupID}
+	} else {
+		a.sidebarAnchor = sidebarSelection{}
 	}
 	listY := r.Y + 2
 	listMaxY := r.Y + r.H - 2
@@ -983,13 +995,6 @@ func (a *App) drawSidebar() {
 						expMark = a.caretDown()
 					}
 					a.put(r.X+1, y, 1, expMark, rowSt.Foreground(a.palette.Muted))
-					a.registerClick(core.Rect{X: r.X + 1, Y: y, W: 2, H: 1}, func() {
-						if a.sidebarExpanded == nil {
-							a.sidebarExpanded = map[int]bool{}
-						}
-						a.sidebarExpanded[wsID] = !a.sidebarExpanded[wsID]
-						a.focusSidebar()
-					})
 					caretW = 2
 				}
 
@@ -1006,37 +1011,29 @@ func (a *App) drawSidebar() {
 				}
 				bw := displayWidth(badge)
 				rightUsed := 0
+				closeX := -1
 				if contentW >= 14 && focused && idx == a.sidebarIdx {
 					closeGlyph := "×"
 					if a.ascii {
 						closeGlyph = "x"
 					}
-					closeX := r.X + contentW - 2
+					closeX = r.X + contentW - 2
 					closeSt := rowSt.Foreground(a.palette.Muted)
 					a.put(closeX, y, 1, closeGlyph, closeSt)
-					a.registerClick(core.Rect{X: closeX, Y: y, W: 2, H: 1}, func() {
-						a.closeWorkspace(wsID)
-					})
 					rightUsed += 2
 				}
 				if bw > 0 && contentW > rightUsed+bw+6 {
 					a.put(r.X+contentW-rightUsed-bw-1, y, bw, badge, badgeSt)
 					rightUsed += bw + 1
 				}
+				countX := -1
 				if countPillW > 0 && contentW > rightUsed+countPillW+7 {
 					pad := 1
 					if rightUsed == 0 {
 						pad = 2
 					}
-					tx := r.X + contentW - pad - rightUsed - countPillW
-					a.put(tx, y, countPillW, countPill, rowSt.Foreground(a.palette.Muted))
-					a.registerClick(core.Rect{X: tx, Y: y, W: countPillW, H: 1}, func() {
-						if a.sidebarExpanded == nil {
-							a.sidebarExpanded = map[int]bool{}
-						}
-						a.sidebarExpanded[wsID] = !a.sidebarExpanded[wsID]
-						a.focusSidebar()
-					})
+					countX = r.X + contentW - pad - rightUsed - countPillW
+					a.put(countX, y, countPillW, countPill, rowSt.Foreground(a.palette.Muted))
 					rightUsed += countPillW + pad
 				}
 
@@ -1045,22 +1042,46 @@ func (a *App) drawSidebar() {
 				avail := max(2, r.X+contentW-rightUsed-1-labelX)
 				a.put(labelX, y, avail, a.fit(label, avail), rowSt)
 
-				clickX := r.X
-				if caretW > 0 {
-					clickX = r.X + 3
-				}
-				clickW := max(1, r.X+contentW-rightUsed-clickX)
-				wsClickR := core.Rect{X: clickX, Y: y, W: clickW, H: 1}
-				a.registerClick(wsClickR, func() {
+				// Register full-row click first so leading glyph has no dead zone,
+				// then small controls on top (clicks are matched in reverse order).
+				a.registerClick(rowR, func() {
 					a.sidebarIdx = entryIdx
 					a.sidebarFollowCursor = true
 					a.switchWorkspaceByID(wsID)
 					a.focusSidebar()
 				})
 				if st.Active {
-					a.registerDoubleClick(wsClickR, func() {
+					dblX := r.X
+					if caretW > 0 {
+						dblX = r.X + 3
+					}
+					dblW := max(1, r.X+contentW-rightUsed-dblX)
+					a.registerDoubleClick(core.Rect{X: dblX, Y: y, W: dblW, H: 1}, func() {
 						a.sidebarIdx = entryIdx
 						a.openRenameWorkspaceModal(wsID)
+					})
+				}
+				if expandable {
+					a.registerClick(core.Rect{X: r.X + 1, Y: y, W: 2, H: 1}, func() {
+						if a.sidebarExpanded == nil {
+							a.sidebarExpanded = map[int]bool{}
+						}
+						a.sidebarExpanded[wsID] = !a.sidebarExpanded[wsID]
+						a.focusSidebar()
+					})
+				}
+				if countX >= 0 {
+					a.registerClick(core.Rect{X: countX, Y: y, W: countPillW, H: 1}, func() {
+						if a.sidebarExpanded == nil {
+							a.sidebarExpanded = map[int]bool{}
+						}
+						a.sidebarExpanded[wsID] = !a.sidebarExpanded[wsID]
+						a.focusSidebar()
+					})
+				}
+				if closeX >= 0 {
+					a.registerClick(core.Rect{X: closeX, Y: y, W: 2, H: 1}, func() {
+						a.closeWorkspace(wsID)
 					})
 				}
 				a.registerRightClick(rowR, func() {
@@ -1171,18 +1192,17 @@ func (a *App) drawSidebar() {
 			wsID, tabID, paneID, hidden := e.wsID, e.tabID, e.paneID, e.pane.Hidden
 			entryIdx := idx
 			closeW := 0
+			closeX := -1
 			if focused && idx == a.sidebarIdx && contentW >= 16 && a.mgr.CanClosePane(paneID) {
 				closeGlyph := "×"
 				if a.ascii {
 					closeGlyph = "x"
 				}
-				closeX := r.X + contentW - 2 - rightW
-				if closeX > prefixX+pw+3 {
+				candX := r.X + contentW - 2 - rightW
+				if candX > prefixX+pw+3 {
+					closeX = candX
 					a.put(closeX, y, 1, closeGlyph, rowSt.Foreground(a.palette.Muted))
 					closeW = 2
-					a.registerClick(core.Rect{X: closeX, Y: y, W: 2, H: 1}, func() {
-						a.closePane(paneID)
-					})
 				}
 			}
 
@@ -1200,8 +1220,8 @@ func (a *App) drawSidebar() {
 			avail := max(1, r.X+contentW-1-rightW-closeW-labelX)
 			a.put(labelX, y, avail, a.fit(paneLabel, avail), rowSt)
 
-			clickW := max(1, contentW-closeW-rightW)
-			a.registerClick(core.Rect{X: r.X, Y: y, W: clickW, H: 1}, func() {
+			// Full-row click first; close button registered last so it wins.
+			a.registerClick(rowR, func() {
 				a.sidebarIdx = entryIdx
 				a.sidebarFollowCursor = true
 				a.switchWorkspaceTab(wsID, tabID)
@@ -1212,6 +1232,11 @@ func (a *App) drawSidebar() {
 				}
 				a.SyncFocusWithActivePane()
 			})
+			if closeX >= 0 {
+				a.registerClick(core.Rect{X: closeX, Y: y, W: 2, H: 1}, func() {
+					a.closePane(paneID)
+				})
+			}
 			a.registerRightClick(rowR, func() {
 				a.openPaneContextMenu(rowR, wsID, tabID, paneID, hidden)
 			})
@@ -1259,6 +1284,7 @@ func (a *App) drawSidebar() {
 		entryIdx := idx
 		k := sidebarTabKey{wsID: wsID, tabID: tabID}
 		caretW := 0
+		caretX := -1
 		if len(e.tab.Panes) > 1 {
 			expMark := a.caretRight()
 			if a.sidebarTabExpanded[k] {
@@ -1266,14 +1292,8 @@ func (a *App) drawSidebar() {
 			}
 			cx := prefixX + pw
 			if cx+1 < r.X+contentW {
+				caretX = cx
 				a.put(cx, y, 1, expMark, rowSt.Foreground(a.palette.Muted))
-				a.registerClick(core.Rect{X: cx, Y: y, W: 2, H: 1}, func() {
-					if a.sidebarTabExpanded == nil {
-						a.sidebarTabExpanded = map[sidebarTabKey]bool{}
-					}
-					a.sidebarTabExpanded[k] = !a.sidebarTabExpanded[k]
-					a.focusSidebar()
-				})
 				caretW = 2
 			}
 		}
@@ -1286,34 +1306,28 @@ func (a *App) drawSidebar() {
 			rightW = bw + 1
 		}
 		closeW := 0
+		closeX := -1
 		if focused && idx == a.sidebarIdx && contentW >= 14 {
 			closeGlyph := "×"
 			if a.ascii {
 				closeGlyph = "x"
 			}
-			closeX := r.X + contentW - 2 - rightW
-			if closeX > prefixX+pw+caretW+3 {
+			candX := r.X + contentW - 2 - rightW
+			if candX > prefixX+pw+caretW+3 {
+				closeX = candX
 				a.put(closeX, y, 1, closeGlyph, rowSt.Foreground(a.palette.Muted))
 				closeW = 2
-				a.registerClick(core.Rect{X: closeX, Y: y, W: 2, H: 1}, func() {
-					a.closeWorkspaceTab(wsID, tabID)
-				})
 			}
 		}
 
+		panePillX := -1
+		panePillW := 0
 		if len(e.tab.Panes) > 1 && !a.sidebarTabExpanded[k] {
 			panePill := fmt.Sprintf("%dp", len(e.tab.Panes))
-			panePillW := displayWidth(panePill)
+			panePillW = displayWidth(panePill)
 			if r.X+contentW-1-rightW-closeW-panePillW > prefixX+pw+caretW+4 {
-				px := r.X + contentW - 1 - rightW - closeW - panePillW
-				a.put(px, y, panePillW, panePill, rowSt.Foreground(a.palette.Muted))
-				a.registerClick(core.Rect{X: px, Y: y, W: panePillW, H: 1}, func() {
-					if a.sidebarTabExpanded == nil {
-						a.sidebarTabExpanded = map[sidebarTabKey]bool{}
-					}
-					a.sidebarTabExpanded[k] = !a.sidebarTabExpanded[k]
-					a.focusSidebar()
-				})
+				panePillX = r.X + contentW - 1 - rightW - closeW - panePillW
+				a.put(panePillX, y, panePillW, panePill, rowSt.Foreground(a.palette.Muted))
 				rightW += panePillW + 1
 			}
 		}
@@ -1322,22 +1336,46 @@ func (a *App) drawSidebar() {
 		avail := max(1, r.X+contentW-1-rightW-closeW-labelX)
 		a.put(labelX, y, avail, a.fit(e.tab.Label(), avail), rowSt)
 
-		clickX := r.X
-		if caretW > 0 {
-			clickX = labelX
-		}
-		clickW := max(1, r.X+contentW-closeW-rightW-clickX)
-		tabClickR := core.Rect{X: clickX, Y: y, W: clickW, H: 1}
-		a.registerClick(tabClickR, func() {
+		// Full-row click first so tree connector has no dead zone;
+		// caret, pill, and close button registered after so they win.
+		a.registerClick(rowR, func() {
 			a.sidebarIdx = entryIdx
 			a.sidebarFollowCursor = true
 			a.switchWorkspaceTab(wsID, tabID)
 			a.focusSidebar()
 		})
 		if isCurrentTab {
-			a.registerDoubleClick(tabClickR, func() {
+			dblX := r.X
+			if caretW > 0 {
+				dblX = labelX
+			}
+			dblW := max(1, r.X+contentW-closeW-rightW-dblX)
+			a.registerDoubleClick(core.Rect{X: dblX, Y: y, W: dblW, H: 1}, func() {
 				a.sidebarIdx = entryIdx
 				a.openRenameTabModalFor(wsID, tabID)
+			})
+		}
+		if caretX >= 0 {
+			a.registerClick(core.Rect{X: caretX, Y: y, W: 2, H: 1}, func() {
+				if a.sidebarTabExpanded == nil {
+					a.sidebarTabExpanded = map[sidebarTabKey]bool{}
+				}
+				a.sidebarTabExpanded[k] = !a.sidebarTabExpanded[k]
+				a.focusSidebar()
+			})
+		}
+		if panePillX >= 0 {
+			a.registerClick(core.Rect{X: panePillX, Y: y, W: panePillW, H: 1}, func() {
+				if a.sidebarTabExpanded == nil {
+					a.sidebarTabExpanded = map[sidebarTabKey]bool{}
+				}
+				a.sidebarTabExpanded[k] = !a.sidebarTabExpanded[k]
+				a.focusSidebar()
+			})
+		}
+		if closeX >= 0 {
+			a.registerClick(core.Rect{X: closeX, Y: y, W: 2, H: 1}, func() {
+				a.closeWorkspaceTab(wsID, tabID)
 			})
 		}
 		a.registerRightClick(rowR, func() {

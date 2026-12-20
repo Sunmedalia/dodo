@@ -769,10 +769,17 @@ func (a *App) jumpToPermission() {
 	a.Toast(fmt.Sprintf("Permission needed in %s: %s (press a/A/r)", ws.DisplayTitle(), perm.Title))
 }
 
-func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
+func (a *App) handleSidebarKey(e *tcell.EventKey, name string) {
 	entries := a.sidebarEntries()
 	if a.sidebarIdx >= len(entries) {
 		a.sidebarIdx = max(0, len(entries)-1)
+	}
+	if e != nil && e.Key() == tcell.KeyRune && e.Str() == "G" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+		if len(entries) > 0 {
+			a.sidebarIdx = len(entries) - 1
+			a.sidebarFollowCursor = true
+		}
+		return
 	}
 	if a.sidebarMode == sidebarGroups {
 		switch name {
@@ -900,7 +907,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 			a.sidebarScroll = 0
 			a.sidebarFollowCursor = true
 		}
-	case "G", "end":
+	case "G", "shift+g", "end":
 		if len(entries) > 0 {
 			a.sidebarIdx = len(entries) - 1
 			a.sidebarFollowCursor = true

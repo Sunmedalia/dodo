@@ -148,15 +148,6 @@ func (m *Modal) isSelectable(idx int) bool {
 	return idx >= 0 && idx < len(m.Visible) && !m.Visible[idx].Section
 }
 
-func (m *Modal) firstSelectable() int {
-	for i := range m.Visible {
-		if !m.Visible[i].Section {
-			return i
-		}
-	}
-	return -1
-}
-
 func (m *Modal) clampSelection() {
 	if len(m.Visible) == 0 {
 		m.Selected = 0
@@ -823,7 +814,7 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 	if m.Selected >= listH {
 		start = m.Selected - listH + 1
 	}
-	if start > 0 && start == m.Selected && m.Visible[start-1].Section {
+	if listH > 1 && start > 0 && start == m.Selected && m.Visible[start-1].Section {
 		start--
 	}
 	rows := min(listH, visibleCount-start)

@@ -57,7 +57,25 @@ func (a *App) sidebarAgentsAttention() (string, badgeTone) {
 	return "", toneDefault
 }
 
+func (a *App) refreshLoadedGroupList() {
+	if a.mgr == nil {
+		return
+	}
+	if time.Since(a.groupList.updated) <= time.Second && a.groupList.includeArchived == a.showArchivedGroups {
+		return
+	}
+	groups, loaded, err := a.mgr.ListLoadedGroups(a.showArchivedGroups)
+	if !loaded {
+		return
+	}
+	a.groupList.groups = groups
+	a.groupList.err = err
+	a.groupList.includeArchived = a.showArchivedGroups
+	a.groupList.updated = time.Now()
+}
+
 func (a *App) sidebarGroupsAttention() (string, badgeTone) {
+	a.refreshLoadedGroupList()
 	pick := func(uni, ascii string) string {
 		if a.ascii {
 			return ascii
@@ -87,6 +105,7 @@ func (a *App) sidebarAgentCount() int {
 }
 
 func (a *App) openSidebarModeDropdown(anchor core.Rect) {
+	a.refreshLoadedGroupList()
 	anchorCopy := anchor
 	wsCount := len(a.frameWorkspaceStatuses())
 	agentCount := a.sidebarAgentCount()

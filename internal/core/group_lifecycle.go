@@ -19,6 +19,22 @@ func (m *WorkspaceManager) ListGroupsWithOptions(includeArchived bool) ([]group.
 	return eng.Store().ListGroupsWithOptions(includeArchived)
 }
 
+// ListLoadedGroups lists groups only if the group engine is already initialized,
+// avoiding lazy SQLite creation when groups have not been used in this session.
+func (m *WorkspaceManager) ListLoadedGroups(includeArchived bool) ([]group.Group, bool, error) {
+	if m == nil {
+		return nil, false, nil
+	}
+	m.groups.mu.Lock()
+	eng := m.groups.engine
+	m.groups.mu.Unlock()
+	if eng == nil {
+		return nil, false, nil
+	}
+	groups, err := eng.Store().ListGroupsWithOptions(includeArchived)
+	return groups, true, err
+}
+
 // ArchiveGroup marks groupRef archived first (blocking new dispatches) and then
 // cancels any active dispatches for that group.
 func (m *WorkspaceManager) ArchiveGroup(groupRef string) (group.Group, error) {

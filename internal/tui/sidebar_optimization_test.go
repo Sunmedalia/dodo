@@ -229,21 +229,51 @@ func TestSidebarWheelScrollScrollbarAndGroupAnchor(t *testing.T) {
 		t.Fatalf("expected scrollbar callback to scroll to bottom, got %d", a.sidebarScroll)
 	}
 
-	// Keyboard g / G / PageUp / PageDown.
+	// Keyboard g / Shift+G / Home / End / PageUp through real HandleEvent (normalizeKey path).
 	a.focus = FocusSidebar
-	a.handleSidebarKey(nil, "g")
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone))
 	a.Draw()
 	if a.sidebarIdx != 0 || a.sidebarScroll != 0 || !a.sidebarFollowCursor {
 		t.Fatalf("expected g to jump to top, idx=%d scroll=%d follow=%v", a.sidebarIdx, a.sidebarScroll, a.sidebarFollowCursor)
 	}
-	a.handleSidebarKey(nil, "G")
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "G", tcell.ModNone))
 	a.Draw()
 	if a.sidebarIdx != len(a.sidebarEntries())-1 {
-		t.Fatalf("expected G to jump to last entry, idx=%d", a.sidebarIdx)
+		t.Fatalf("expected Shift+G via HandleEvent to jump to last entry, idx=%d want %d", a.sidebarIdx, len(a.sidebarEntries())-1)
 	}
-	a.handleSidebarKey(nil, "pageup")
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone))
+	a.Draw()
+	if a.sidebarIdx != 0 {
+		t.Fatalf("expected Home to jump to top, idx=%d", a.sidebarIdx)
+	}
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyEnd, "", tcell.ModNone))
+	a.Draw()
+	if a.sidebarIdx != len(a.sidebarEntries())-1 {
+		t.Fatalf("expected End to jump to last entry, idx=%d", a.sidebarIdx)
+	}
+	a.HandleEvent(tcell.NewEventKey(tcell.KeyPgUp, "", tcell.ModNone))
 	if a.sidebarIdx >= len(a.sidebarEntries())-1 {
 		t.Fatalf("expected pageup to move cursor up, idx=%d", a.sidebarIdx)
+	}
+
+	// Scroll to the very bottom with cursor still on ws1, then Alt+1 jump must re-enable follow and scroll ws1 back to top.
+	a.focus = FocusAgentInput
+	a.Draw()
+	a.sidebarScroll = a.sidebarTotalRows - a.sidebarListRect.H
+	a.sidebarFollowCursor = false
+	a.Draw()
+	if a.sidebarScroll == 0 {
+		t.Fatal("expected sidebar scrolled away from top before Alt+1")
+	}
+	if !a.executeKeyAction("workbench.workspace_1") {
+		t.Fatal("expected workbench.workspace_1 to succeed")
+	}
+	a.Draw()
+	if !a.sidebarFollowCursor || a.sidebarIdx != 0 {
+		t.Fatalf("expected Alt+1 to re-enable follow and select ws1 (idx 0), follow=%v idx=%d", a.sidebarFollowCursor, a.sidebarIdx)
+	}
+	if a.sidebarScroll != 0 {
+		t.Fatalf("expected Alt+1 to scroll ws1 back into view, scroll=%d", a.sidebarScroll)
 	}
 
 	// Groups anchor tracks by groupID even when a new group is prepended.
@@ -528,6 +558,151 @@ func TestUnifiedMenuSectionsDynamicShortcutsAndToggles(t *testing.T) {
 	a.toggleInboxFromMenu()
 	if a.currentPane().Kind == core.PaneInbox {
 		t.Fatalf("expected second toggleInboxFromMenu to return from Inbox tab")
+	}
+
+	// Verify toggleInboxFromMenu / toggleGroupFromMenu still leave tab when returnTabID == 0.
+	// Open a fresh workspace so there is only the new Inbox/Group tab plus the origin Agent tab.
+	a.mgr.CreateSharedWorkspace("toggle-ws", core.PaneAgent)
+	a.newWorkspaceTabWithKind(core.PaneInbox)
+	if a.currentPane().Kind != core.PaneInbox {
+		t.Fatal("expected PaneInbox tab")
+	}
+	inboxTabID := a.currentView().TabID
+	a.toggleInboxFromMenu()
+	if a.currentView().TabID == inboxTabID || a.currentPane().Kind == core.PaneInbox {
+		t.Fatal("expected toggleInboxFromMenu to leave Inbox tab even with returnTabID == 0")
+	}
+	a.mgr.CreateSharedWorkspace("toggle-grp-ws", core.PaneAgent)
+	a.newWorkspaceTabWithKind(core.PaneGroup)
+	if a.currentPane().Kind != core.PaneGroup {
+		t.Fatal("expected PaneGroup tab")
+	}
+	groupTabID := a.currentView().TabID
+	a.toggleGroupFromMenu()
+	if a.currentView().TabID == groupTabID || a.currentPane().Kind == core.PaneGroup {
+		t.Fatal("expected toggleGroupFromMenu to leave Group tab even with returnTabID == 0")
+	}
+
+	// Verify drawDropdown with listH == 1 keeps Selected visible instead of showing only its Section header.
+	tiny := &Modal{
+		Title:    "Menu",
+		Dropdown: true,
+		Anchor:   &core.Rect{X: 0, Y: 4, W: 8, H: 1},
+		Items: []ModalItem{
+			{Label: "First", Section: true},
+			{Label: "Alpha"},
+			{Label: "Second", Section: true},
+			{Label: "Beta"},
+		},
+		Selected:    3,
+		mouseSelect: true,
+	}
+	a.openModal(tiny)
+	a.drawDropdown(80, 6, tiny)
+	if tiny.Visible[tiny.firstItem].Section {
+		t.Fatalf("expected listH==1 dropdown not to scroll to section header, firstItem=%d item=%+v", tiny.firstItem, tiny.Visible[tiny.firstItem])
+	}
+}
+
+func TestSidebarReviewRegressionFixes(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 36)
+
+	// 1. Paused group surfaces warning badge on Groups tab even while in Spaces mode.
+	eng, err := a.mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := group.DefaultPolicy()
+	pol.MaxAgentHops = 0
+	pol.AllowAgentMentions = true
+	pol.AutoAgentMentions = true
+	g, err := eng.Store().CreateGroup("alert-g", "", 0, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Store().AddMember(group.Member{GroupID: g.ID, Alias: "alpha", AgentID: "dodo"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Store().AddMember(group.Member{GroupID: g.ID, Alias: "beta", AgentID: "dodo"}, false); err != nil {
+		t.Fatal(err)
+	}
+	seed, err := eng.PostMessage(group.PostInput{
+		GroupRef:   g.ID,
+		SenderType: group.SenderHuman,
+		Body:       "@alpha start",
+	})
+	if err != nil || len(seed.Dispatches) == 0 {
+		t.Fatalf("expected seed dispatch for alpha, seed=%+v err=%v", seed, err)
+	}
+	if _, _, _, err := eng.SettleReply(group.SettleInput{
+		DispatchID: seed.Dispatches[0].ID,
+		Body:       "@beta handoff",
+		HandoffTo:  []string{"beta"},
+	}); err != nil {
+		t.Fatalf("SettleReply failed: %v", err)
+	}
+	updated, err := eng.Store().GetGroup(g.ID)
+	if err != nil || !updated.LoopGuard.Paused {
+		t.Fatalf("expected agent handoff with MaxAgentHops=0 to pause loop guard, group=%+v err=%v", updated, err)
+	}
+	a.groupList = sidebarGroupList{}
+	a.sidebarMode = sidebarSpaces
+	a.Draw()
+	header := screenRegionText(scr, a.sidebarRect.X, a.sidebarRect.Y, a.sidebarRect.W, 1)
+	if !strings.Contains(header, "Groups⚠") {
+		t.Fatalf("expected paused group warning badge on Groups tab while in Spaces mode, got %q", header)
+	}
+
+	// 2. Empty Groups list clears stale sidebarAnchor.
+	a.sidebarMode = sidebarGroups
+	a.sidebarAnchor = sidebarSelection{idx: 2, groupID: "stale"}
+	if _, err := a.mgr.ArchiveGroup(g.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.groupList = sidebarGroupList{}
+	a.Draw()
+	if a.sidebarAnchor.groupID != "" || a.sidebarAnchor.ws != 0 {
+		t.Fatalf("expected empty sidebar list to clear sidebarAnchor, got %+v", a.sidebarAnchor)
+	}
+
+	// 3. Clicking the left connector of a multi-pane Child Tab selects it (no dead zone),
+	// while clicking the leading caret still toggles pane expansion.
+	a.setSidebarMode(sidebarSpaces)
+	ws := a.mgr.ActiveWorkspace()
+	a.mgr.RenameWorkspaceTab("TabOne")
+	if _, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
+		t.Fatal(err)
+	}
+	a.newWorkspaceTab()
+	a.mgr.RenameWorkspaceTab("TabTwo")
+	a.sidebarExpanded[ws.ID] = true
+	a.Draw()
+
+	tabOneRow := -1
+	for y := a.sidebarListRect.Y; y < a.sidebarListRect.Y+a.sidebarListRect.H; y++ {
+		if strings.Contains(screenRegionText(scr, a.sidebarRect.X, y, a.sidebarRect.W, 1), "TabOne") {
+			tabOneRow = y
+			break
+		}
+	}
+	if tabOneRow < 0 {
+		t.Fatal("TabOne row not found")
+	}
+	// Click left tree connector at r.X+2 (where "├─ " sits).
+	clickAt(a, a.sidebarRect.X+2, tabOneRow)
+	_, tabs := a.mgr.WorkspaceTabs()
+	if !tabs[0].Active {
+		t.Fatalf("expected clicking tree connector of TabOne to select TabOne, tabs=%+v", tabs)
+	}
+	// Click leading ▸ caret to expand TabOne's panes.
+	line := screenRegionText(scr, a.sidebarRect.X, tabOneRow, a.sidebarRect.W, 1)
+	pos := strings.Index(line, "▸")
+	if pos < 0 {
+		t.Fatalf("expected leading ▸ caret on multi-pane TabOne row, got %q", line)
+	}
+	clickAt(a, a.sidebarRect.X+displayWidth(line[:pos]), tabOneRow)
+	if !a.sidebarTabExpanded[sidebarTabKey{wsID: ws.ID, tabID: tabs[0].ID}] {
+		t.Fatal("expected clicking leading ▸ on TabOne to expand its child panes")
 	}
 }
 
