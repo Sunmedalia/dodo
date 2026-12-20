@@ -9,8 +9,10 @@ Dodo provides a lightweight, zero-external-dependency local stdio MCP (Model Con
 - **Strict identity & safety boundary**:
   - The bridge automatically reads `$DODO_PANE_UID`, `$DODO_PANE_REF`, and `$DODO_GROUP_ID` from the launching environment and attaches them server-side to every RPC call.
   - Tool arguments cannot override caller identity.
+  - MCP callers are strictly unprivileged and fail closed: without a valid member `$DODO_PANE_UID` / `$DODO_PANE_REF`, all tools return `unauthorized`.
   - Member panes are authorized strictly to the group(s) they belong to — cross-group reads and replies are rejected by the daemon (`group.ErrUnauthorized`).
-  - Operator-privileged operations (create/delete group, policy changes, sending as `human`, `continue`, `summarize`, `decision`, `stop`, `clear`, `export`) are never exposed.
+  - During blind `independent` review or anonymous `critique` dispatches, read tools (`group_read`, `group_members`, `group_round`, `group_search`) are disabled to preserve blind isolation.
+  - Operator-privileged operations (create/delete group, policy changes, sending as `human`, `continue`, `summarize`, `critique`, `council`, `decision`, `stop`, `clear`, `export`) are never exposed.
 
 ## Exposed MCP Tools
 
@@ -66,6 +68,7 @@ Add the output of `dodo mcp print-config --client codex` to `~/.codex/config.tom
 [mcp_servers.dodo-group]
 command = "/absolute/path/to/dodo"
 args = ["mcp", "group"]
+env_vars = ["DODO_DAEMON_SOCK", "DODO_DAEMON_ID", "DODO_PANE_UID", "DODO_PANE_REF", "DODO_GROUP_ID"]
 ```
 
 ### Gemini CLI
@@ -121,7 +124,7 @@ Configure AGY's MCP settings with the standard `mcpServers` entry printed by `do
 ## Protocol Notes
 
 - Transport: newline-delimited JSON-RPC 2.0 over stdio.
-- Frame size limit: 4 MiB per line (comfortably supporting 1 MiB+ replies).
+- Frame size limit: 4 MiB per JSON-RPC line (`group_reply` message body limit is 32 KiB per engine policy).
 - Supported protocol versions: `2024-11-05` and `2025-03-26`.
 - Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
 - Logging: all diagnostics are written strictly to `stderr`; `stdout` carries only valid JSON-RPC frames.

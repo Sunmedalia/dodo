@@ -22,7 +22,7 @@ type groupMessageBlock struct {
 func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Message, members []group.Member) {
 	r := v.logRect
 	bodyW := r.W - 4
-	if v.renderW != bodyW || v.renderPalette != a.palette || v.renderASCII != a.ascii || len(v.rendered) > 240 || v.rendered == nil {
+	if v.renderW != bodyW || v.renderPalette != a.palette || v.renderASCII != a.ascii || len(v.rendered) > max(480, len(msgs)*2) || v.rendered == nil {
 		v.rendered = make(map[string][]renderedLine)
 		v.renderW, v.renderPalette, v.renderASCII = bodyW, a.palette, a.ascii
 	}
@@ -74,7 +74,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 		b := groupMessageBlock{msg: m, top: total, body: body, attRows: attRows, failures: failures[m.Code]}
 		blocks = append(blocks, b)
 		if ((v.scrollLines > 0 && v.scrollLines == v.anchorScroll) || v.forceAnchor) && v.anchorCode == m.Code {
-			anchor = total + min(v.anchorOffset, len(body)+b.attRows+len(b.failures)+1)
+			anchor = max(0, total+min(v.anchorOffset, len(body)+b.attRows+len(b.failures)+1))
 		}
 		total += 1 + len(body) + b.attRows + len(b.failures)
 	}
@@ -146,6 +146,11 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			retry := b.msg.SenderType == group.SenderHuman && latest && (d.Status == group.DispatchFailed || d.Status == group.DispatchTimeout)
 			a.drawGroupFailure(core.Rect{X: r.X + 3, Y: y + i, W: bodyW, H: 1}, b.msg, d, retry)
 		}
+	}
+	if v.anchorCode == "" && showLoadEarlier && start == 0 && len(blocks) > 0 {
+		// Pin the top "Load earlier messages..." banner when scrolled to row 0.
+		v.anchorCode = blocks[0].msg.Code
+		v.anchorOffset = -1
 	}
 	a.drawInteractiveScrollbar(r.X+r.W-1, r.Y, r.H, total, start, r.H, func(top int) {
 		v.scrollLines = maxScroll - top
@@ -249,8 +254,8 @@ func (a *App) drawGroupAttachments(r core.Rect, refs []group.FileRef) {
 			break
 		}
 		fitW := avail
-		if remaining > 0 && lw+displayWidth(more) > avail && i > 0 {
-			overflow := fmt.Sprintf("+%d", len(refs)-i)
+		if remaining > 0 && lw+2+displayWidth(overflowCountLabel(remaining)) > avail && i > 0 {
+			overflow := overflowCountLabel(len(refs) - i)
 			if displayWidth(overflow) <= avail {
 				a.put(x, r.Y, avail, overflow, a.styles.Muted)
 			}
@@ -276,6 +281,10 @@ func (a *App) drawGroupAttachments(r core.Rect, refs []group.FileRef) {
 			x += 2
 		}
 	}
+}
+
+func overflowCountLabel(n int) string {
+	return fmt.Sprintf("+%d", n)
 }
 
 func formatGroupFileRef(ref group.FileRef) string {
@@ -369,12 +378,16 @@ func (a *App) openGroupFileRef(ref group.FileRef) {
 		if fc.Snapshot().LoadErr != "" {
 			return
 		}
+		fv.syncOpenedFile(rel)
 		fv.focusTree = false
 		fv.codeLine = targetLine
 		fv.codeScroll = max(0, targetLine-3)
 		fv.followCode = true
 		fv.horizScroll = 0
 		fv.selAnchor = -1
+		if ref.StartLine > 0 && isMarkdownFile(rel) {
+			fv.mdRawMode = true
+		}
 	})
 }
 

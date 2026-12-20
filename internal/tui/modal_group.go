@@ -427,7 +427,7 @@ func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
 					initHops = strconv.Itoa(*p.Policy.MaxAgentHops)
 				}
 				if p.Policy.DispatchMode != nil {
-					switch *p.Policy.DispatchMode {
+					switch strings.ToLower(strings.TrimSpace(*p.Policy.DispatchMode)) {
 					case group.DispatchModeSequential:
 						initModeIdx = 1
 					case group.DispatchModeIndependent:
@@ -454,13 +454,21 @@ func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
 				presetID = ""
 			}
 			pol := group.DefaultPolicy()
-			if n, err := strconv.Atoi(strings.TrimSpace(values["hops"])); err == nil && n >= 0 {
+			rawHops := strings.TrimSpace(values["hops"])
+			if rawHops != "" {
+				n, err := strconv.Atoi(rawHops)
+				if err != nil || n < 0 || n > group.MaxAllowedHops {
+					return fmt.Errorf("max agent hops must be an integer between 0 and %d", group.MaxAllowedHops)
+				}
 				pol.MaxAgentHops = n
 			}
 			pol.DispatchMode = values["mode"]
 
 			if presetID != "" {
-				name := values["name"]
+				name := strings.TrimSpace(values["name"])
+				if !group.ValidGroupName(name) {
+					return fmt.Errorf("invalid group name %q (use letters, digits, '.', '_', '-')", values["name"])
+				}
 				topic := values["topic"]
 				patch := group.PolicyPatch{
 					MaxAgentHops: &pol.MaxAgentHops,
@@ -510,32 +518,35 @@ func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
 		if changed.Key != "preset" {
 			return
 		}
-		p, ok := presetByID[changed.TextValue()]
-		if !ok {
-			return
-		}
+		p, hasPreset := presetByID[changed.TextValue()]
 		for i := range fm.Fields {
 			f := &fm.Fields[i]
 			switch f.Key {
 			case "topic":
-				if p.Topic != "" {
-					f.input.SetValue(p.Topic)
+				topic := ""
+				if hasPreset {
+					topic = p.Topic
 				}
+				f.input.SetValue(topic)
 			case "hops":
-				if p.Policy != nil && p.Policy.MaxAgentHops != nil {
-					f.input.SetValue(strconv.Itoa(*p.Policy.MaxAgentHops))
+				hops := strconv.Itoa(group.DefaultMaxHops)
+				if hasPreset && p.Policy != nil && p.Policy.MaxAgentHops != nil {
+					hops = strconv.Itoa(*p.Policy.MaxAgentHops)
 				}
+				f.input.SetValue(hops)
 			case "mode":
-				if p.Policy != nil && p.Policy.DispatchMode != nil {
-					switch *p.Policy.DispatchMode {
+				idx := 0
+				if hasPreset && p.Policy != nil && p.Policy.DispatchMode != nil {
+					switch strings.ToLower(strings.TrimSpace(*p.Policy.DispatchMode)) {
 					case group.DispatchModeParallel:
-						f.SelectIdx = 0
+						idx = 0
 					case group.DispatchModeSequential:
-						f.SelectIdx = 1
+						idx = 1
 					case group.DispatchModeIndependent:
-						f.SelectIdx = 2
+						idx = 2
 					}
 				}
+				f.SelectIdx = idx
 			}
 		}
 	}
@@ -755,6 +766,8 @@ func (a *App) confirmGroupTask(eng *group.Engine, id, ref, arg string) {
 		}
 		root := r.Messages[0].Code
 		mgr := a.mgr
+		post := a.groupModalPost()
+		titleSpec := truncateRunes(spec, 60, "…")
 		start := func(taskSpec string) func() {
 			return func() {
 				q := o.Request{
@@ -762,12 +775,12 @@ func (a *App) confirmGroupTask(eng *group.Engine, id, ref, arg string) {
 					RequestID: group.NewMessageCode(),
 					Agent:     agent,
 					Worktree:  "new",
-					Title:     fmt.Sprintf("Round #%d · %.60s", r.Root, spec),
+					Title:     fmt.Sprintf("Round #%d · %s", r.Root, titleSpec),
 					Spec:      taskSpec,
 				}
 				a.spawnBG(func(ctx context.Context) {
 					out, err := mgr.StartGroupTask(ctx, id, root, q)
-					a.Post(func() {
+					post(func() {
 						if err != nil {
 							a.Toast(err.Error())
 							return
@@ -791,24 +804,33 @@ func (a *App) confirmGroupTask(eng *group.Engine, id, ref, arg string) {
 			"Agent: " + agent + " · new Git worktree from project HEAD",
 			"Source: " + root,
 			"Instructions:",
-			spec,
-			"Confirmed human /decision record(s) in this round (optional):",
 		}
+		lines = append(lines, wrapText(spec, 84)...)
+		lines = append(lines, "Confirmed human /decision record(s) in this round (optional):")
 		for _, d := range decisions {
-			lines = append(lines, fmt.Sprintf("  [%s] %s", d.Code, strings.TrimSpace(d.Body)))
+			decText := fmt.Sprintf("  [%s] %s", d.Code, strings.TrimSpace(d.Body))
+			lines = append(lines, wrapText(decText, 84)...)
 		}
 		lines = append(lines, "Peer messages are never included.")
-		a.openConfirmDetailsModal(
-			"Start a separate worker?",
-			lines,
-			"Start task (instructions only)",
-			start(spec),
-			ModalItem{
-				Label:  "Start task with confirmed decision(s)",
-				Detail: fmt.Sprintf("Append %d human /decision record(s)", len(decisions)),
-				Action: start(formatGroupTaskSpec(spec, decisions)),
+		a.openModal(&Modal{
+			Title:          "Start a separate worker?",
+			Wide:           true,
+			ScrollableBody: true,
+			BodyLines:      lines,
+			Hint:           "y / Enter confirm · n / Esc cancel",
+			Items: []ModalItem{
+				{Label: "Start task (instructions only)", Badge: "y", Action: start(spec)},
+				{
+					Label:  "Start task with confirmed decision(s)",
+					Detail: fmt.Sprintf("Append %d human /decision record(s)", len(decisions)),
+					Action: start(formatGroupTaskSpec(spec, decisions)),
+				},
+				{Label: "Cancel", Badge: "n", Action: func() {}},
 			},
-		)
+			Confirm:     true,
+			NoBack:      true,
+			mouseSelect: true,
+		})
 		return
 	}
 	a.Toast("Unknown group member")

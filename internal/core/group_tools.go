@@ -79,6 +79,11 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		if !joined {
 			return fail(group.ErrUnauthorized.Error())
 		}
+		if blind, berr := eng.Store().HasBlindActiveDispatchForPane(g.ID, t.uid); berr != nil {
+			return fail(berr.Error())
+		} else if blind {
+			return fail("group read tools are disabled during blind independent review or anonymous critique; rely on the provided context envelope")
+		}
 	}
 	switch t.name {
 	case "GroupMembers":

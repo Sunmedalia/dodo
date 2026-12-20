@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -86,6 +87,10 @@ func mcpCmdGroup(ctx context.Context, g muxGlobalOpts, args []string, env muxCLI
 	fs.StringVar(&opts.ConfigPath, "config", g.ConfigPath, "")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printMCPHelp(env.Stdout)
+			return 0, nil
+		}
 		return 1, err
 	}
 	if len(pos) > 0 {
@@ -122,6 +127,10 @@ func mcpCmdPrintConfig(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	asJSON := fs.Bool("json", g.JSON, "")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printMCPHelp(env.Stdout)
+			return 0, nil
+		}
 		return 1, err
 	}
 	if len(pos) > 0 {
@@ -153,9 +162,6 @@ func resolveCurrentDodoExecutable() (string, error) {
 	}
 	if abs, err := filepath.Abs(exe); err == nil {
 		exe = abs
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
 	}
 	return exe, nil
 }

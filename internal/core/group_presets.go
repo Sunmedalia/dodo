@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -153,8 +154,17 @@ func (m *WorkspaceManager) CreateGroupFromPreset(
 			AutoSuffixAlias:  strings.TrimSpace(pm.Alias) == "",
 		})
 		if merr != nil {
+			if ctx.Err() != nil || errors.Is(merr, context.Canceled) || errors.Is(merr, context.DeadlineExceeded) {
+				if refreshed, rerr := eng.Store().GetGroup(g.ID); rerr == nil {
+					res.Group = refreshed
+				}
+				if ctx.Err() != nil {
+					return res, ctx.Err()
+				}
+				return res, merr
+			}
 			skip := group.PresetMemberResult{
-				Alias:   alias,
+				Alias:   strings.TrimPrefix(alias, "@"),
 				AgentID: agentID,
 				Status:  "skipped",
 				Error:   merr.Error(),

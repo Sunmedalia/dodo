@@ -286,6 +286,7 @@ func (e *Engine) observe(r *Run, t *Task, d *Dispatch) {
 			}
 			if !permission && t.Reason == "permission" {
 				t.Status, d.Status, t.Reason = "running", "running", ""
+				t.GroupFeedbackStatus = ""
 			}
 			return nil
 		}); err == nil {

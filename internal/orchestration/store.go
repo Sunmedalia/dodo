@@ -594,6 +594,8 @@ func GroupFeedbackState(t *Task) (key string, terminal bool, ok bool) {
 			return fmt.Sprintf("%d:blocked:%s", attempt, reason), false, true
 		}
 		return fmt.Sprintf("%d:blocked", attempt), false, true
+	case t.Status == "unknown":
+		return fmt.Sprintf("%d:unknown", attempt), false, true
 	default:
 		return "", false, false
 	}

@@ -875,8 +875,15 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 			if merged == nil {
 				merged = map[string]GroupPreset{}
 			}
+			seen := make(map[string]string, len(projPresets))
 			for k, v := range projPresets {
-				merged[normalizeGroupPresetID(k)] = v.Clone()
+				norm := normalizeGroupPresetID(k)
+				if prevKey, dup := seen[norm]; dup {
+					return fmt.Errorf("groupPresets: duplicate preset ID %q (collides with %q)", k, prevKey)
+				}
+				seen[norm] = k
+				merged[norm] = v.Clone()
+				c.Sources["groupPresets."+norm] = source
 			}
 			c.GroupPresets = merged
 		} else {
@@ -889,8 +896,15 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 				return fmt.Errorf("groupPresets: %w", err)
 			}
 			normalized := make(map[string]GroupPreset, len(globalPresets))
+			seen := make(map[string]string, len(globalPresets))
 			for k, v := range globalPresets {
-				normalized[normalizeGroupPresetID(k)] = v.Clone()
+				norm := normalizeGroupPresetID(k)
+				if prevKey, dup := seen[norm]; dup {
+					return fmt.Errorf("groupPresets: duplicate preset ID %q (collides with %q)", k, prevKey)
+				}
+				seen[norm] = k
+				normalized[norm] = v.Clone()
+				c.Sources["groupPresets."+norm] = source
 			}
 			c.GroupPresets = normalized
 		}

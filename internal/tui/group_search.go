@@ -13,61 +13,21 @@ const groupTimelinePageSize = 120
 
 // loadGroupHistoryWindow loads messages from historyFromSeq (or the latest
 // groupTimelinePageSize messages when historyFromSeq <= 0) through the latest
-// message in ascending group_seq order.
+// message in ascending group_seq order. If historyFromSeq points beyond the
+// current messages (for example after an external /clear reset group_seq to 1),
+// it falls back to the latest page.
 func loadGroupHistoryWindow(store *group.Store, groupID string, historyFromSeq int64) ([]group.Message, bool, error) {
 	if historyFromSeq <= 0 {
 		return store.ListMessagesBefore(groupID, 0, groupTimelinePageSize)
 	}
-	const maxPages = 20
-	var pages [][]group.Message
-	var beforeSeq int64
-	hasMore := false
-	for i := 0; i < maxPages; i++ {
-		limit := groupTimelinePageSize
-		if i > 0 {
-			limit = 500
-		}
-		batch, more, err := store.ListMessagesBefore(groupID, beforeSeq, limit)
-		if err != nil {
-			return nil, false, err
-		}
-		if len(batch) == 0 {
-			hasMore = false
-			break
-		}
-		trimmed := false
-		if batch[0].GroupSeq < historyFromSeq {
-			idx := 0
-			for idx < len(batch) && batch[idx].GroupSeq < historyFromSeq {
-				idx++
-			}
-			if idx > 0 {
-				batch = batch[idx:]
-				trimmed = true
-			}
-		}
-		if len(batch) > 0 {
-			pages = append(pages, batch)
-		}
-		if trimmed {
-			hasMore = true
-			break
-		}
-		hasMore = more
-		if len(batch) == 0 || batch[0].GroupSeq <= historyFromSeq || !more {
-			break
-		}
-		beforeSeq = batch[0].GroupSeq
+	msgs, hasMore, err := store.ListMessagesFrom(groupID, historyFromSeq, 0)
+	if err != nil {
+		return nil, false, err
 	}
-	total := 0
-	for _, p := range pages {
-		total += len(p)
+	if len(msgs) == 0 {
+		return store.ListMessagesBefore(groupID, 0, groupTimelinePageSize)
 	}
-	out := make([]group.Message, 0, total)
-	for i := len(pages) - 1; i >= 0; i-- {
-		out = append(out, pages[i]...)
-	}
-	return out, hasMore, nil
+	return msgs, hasMore, nil
 }
 
 func (a *App) loadEarlierGroupMessages(v *groupPaneView) {
@@ -100,6 +60,10 @@ func (a *App) loadEarlierGroupMessages(v *groupPaneView) {
 }
 
 func (a *App) focusGroupRound(v *groupPaneView, roundRef string, focusInput bool) {
+	a.focusGroupMessage(v, roundRef, "", focusInput)
+}
+
+func (a *App) focusGroupMessage(v *groupPaneView, roundRef, targetCode string, focusInput bool) {
 	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
@@ -115,9 +79,16 @@ func (a *App) focusGroupRound(v *groupPaneView, roundRef string, focusInput bool
 	}
 	v.roundRef = r.Messages[0].Code
 	v.scrollLines = 0
-	v.anchorCode = ""
-	v.forceAnchor = false
+	if targetCode != "" {
+		v.anchorCode = targetCode
+		v.anchorOffset = 0
+		v.forceAnchor = true
+	} else {
+		v.anchorCode = ""
+		v.forceAnchor = false
+	}
 	if focusInput {
+		v.railFilterFocus = false
 		a.focus = FocusGroupInput
 		a.syncTerminalFocus()
 		a.Toast(fmt.Sprintf("Replying to Round #%d · /round all to return", r.Root))
@@ -243,7 +214,7 @@ func (a *App) openGroupSearchModal(v *groupPaneView, initialQuery string) {
 				Badge:  badge,
 				Value:  msg.Code,
 				Action: func() {
-					a.focusGroupRound(v, roundRef, false)
+					a.focusGroupMessage(v, roundRef, msgCopy.Code, false)
 				},
 				OnRightClick: func(anchor core.Rect) {
 					a.openGroupMessageMenu(v, anchor, msgCopy)

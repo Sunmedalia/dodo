@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 )
 
@@ -17,6 +17,16 @@ type PrintConfigOptions struct {
 	BinaryPath string
 	Dir        string
 	JSON       bool
+}
+
+// DefaultCodexEnvVars lists the Dodo environment variables Codex must allowlist
+// so stdio MCP subprocesses keep daemon discovery and pane identity.
+var DefaultCodexEnvVars = []string{
+	"DODO_DAEMON_SOCK",
+	"DODO_DAEMON_ID",
+	"DODO_PANE_UID",
+	"DODO_PANE_REF",
+	"DODO_GROUP_ID",
 }
 
 // FormatClientConfig generates a ready-to-use MCP configuration snippet pointing
@@ -35,8 +45,10 @@ func FormatClientConfig(opts PrintConfigOptions) (string, error) {
 	bin := strings.TrimSpace(opts.BinaryPath)
 	if bin == "" {
 		bin = "dodo"
-	} else if abs, err := filepath.Abs(bin); err == nil {
-		bin = abs
+	} else if filepath.IsAbs(bin) || strings.ContainsAny(bin, "/\\") {
+		if abs, err := filepath.Abs(bin); err == nil {
+			bin = abs
+		}
 	}
 
 	args := []string{"mcp", "group"}
@@ -65,10 +77,14 @@ func FormatClientConfig(opts PrintConfigOptions) (string, error) {
 		if opts.JSON {
 			return marshalStandardMCPServersJSON(bin, args)
 		}
+		quote := shellQuote
+		if runtime.GOOS == "windows" || strings.ContainsRune(bin, '\\') {
+			quote = windowsQuote
+		}
 		var parts []string
-		parts = append(parts, "claude", "mcp", "add", ServerName, "--", shellQuote(bin))
+		parts = append(parts, "claude", "mcp", "add", ServerName, "--", quote(bin))
 		for _, a := range args {
-			parts = append(parts, shellQuote(a))
+			parts = append(parts, quote(a))
 		}
 		return strings.Join(parts, " ") + "\n", nil
 
@@ -78,9 +94,14 @@ func FormatClientConfig(opts PrintConfigOptions) (string, error) {
 		}
 		quotedArgs := make([]string, len(args))
 		for i, a := range args {
-			quotedArgs[i] = strconv.Quote(a)
+			quotedArgs[i] = tomlQuote(a)
 		}
-		return fmt.Sprintf("[mcp_servers.%s]\ncommand = %s\nargs = [%s]\n", ServerName, strconv.Quote(bin), strings.Join(quotedArgs, ", ")), nil
+		quotedEnv := make([]string, len(DefaultCodexEnvVars))
+		for i, v := range DefaultCodexEnvVars {
+			quotedEnv[i] = tomlQuote(v)
+		}
+		return fmt.Sprintf("[mcp_servers.%s]\ncommand = %s\nargs = [%s]\nenv_vars = [%s]\n",
+			ServerName, tomlQuote(bin), strings.Join(quotedArgs, ", "), strings.Join(quotedEnv, ", ")), nil
 
 	default:
 		// generic, gemini, cursor all share the standard mcpServers schema.
@@ -123,4 +144,46 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func windowsQuote(s string) string {
+	if s == "" {
+		return `""`
+	}
+	if !strings.ContainsAny(s, " \t\"") {
+		return s
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+}
+
+// tomlQuote encodes s as a TOML 1.0 basic string.
+func tomlQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }

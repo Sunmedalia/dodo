@@ -203,25 +203,57 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, bool, error) {
 	}
 }
 
+func isValidRequestID(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		return json.Unmarshal(trimmed, &s) == nil
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		var n json.Number
+		return json.Unmarshal(trimmed, &n) == nil
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil
 	}
-	var req rpcRequest
-	if err := json.Unmarshal(trimmed, &req); err != nil {
+	if trimmed[0] != '{' {
+		if json.Valid(trimmed) {
+			return s.writeError(w, json.RawMessage("null"), errCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
+		}
+		s.logf("parse error: invalid JSON")
+		return s.writeError(w, json.RawMessage("null"), errCodeParseError, "parse error: invalid JSON")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
 		s.logf("parse error: %v", err)
 		return s.writeError(w, json.RawMessage("null"), errCodeParseError, "parse error: "+err.Error())
 	}
-
-	isNotification := len(bytes.TrimSpace(req.ID)) == 0
-	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
-		if isNotification {
-			s.logf("ignoring invalid notification")
-			return nil
-		}
-		return s.writeError(w, req.ID, errCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
+	idRaw, hasID := obj["id"]
+	if hasID && !isValidRequestID(idRaw) {
+		return s.writeError(w, json.RawMessage("null"), errCodeInvalidRequest, "invalid JSON-RPC 2.0 request id")
 	}
+	var req rpcRequest
+	if err := json.Unmarshal(trimmed, &req); err != nil {
+		s.logf("parse error: %v", err)
+		return s.writeError(w, json.RawMessage("null"), errCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
+	}
+	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
+		respID := json.RawMessage("null")
+		if hasID {
+			respID = idRaw
+		}
+		return s.writeError(w, respID, errCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
+	}
+	isNotification := !hasID
 
 	switch req.Method {
 	case "notifications/initialized":

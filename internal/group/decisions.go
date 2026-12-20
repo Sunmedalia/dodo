@@ -21,8 +21,8 @@ func (s *Store) ListDecisions(groupRef string, roundSeq int64, limit int) ([]Mes
 	if limit > maxDecisionsLimit {
 		limit = maxDecisionsLimit
 	}
-	where := "group_id = ? AND intent = 'decision'"
-	args := []any{g.ID}
+	where := "group_id = ? AND intent = 'decision' AND sender_type = ?"
+	args := []any{g.ID, SenderHuman}
 	if roundSeq > 0 {
 		where += " AND round_seq = ?"
 		args = append(args, roundSeq)
@@ -80,8 +80,8 @@ func (s *Store) CountDecisions(groupRef string) (int, error) {
 	}
 	var count int
 	if err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM group_messages WHERE group_id = ? AND intent = 'decision'`,
-		g.ID,
+		`SELECT COUNT(*) FROM group_messages WHERE group_id = ? AND intent = 'decision' AND sender_type = ?`,
+		g.ID, SenderHuman,
 	).Scan(&count); err != nil {
 		return 0, err
 	}

@@ -27,6 +27,11 @@ func (m *WorkspaceManager) StartGroupTask(ctx context.Context, id, root string, 
 	if err != nil {
 		return o.Response{}, err
 	}
+	if g, gerr := eng.Store().GetGroup(msg.GroupID); gerr != nil {
+		return o.Response{}, gerr
+	} else if g.Archived {
+		return o.Response{}, group.ErrGroupArchived
+	}
 	q.SourceGroupID = msg.GroupID
 	q.SourceGroupRootCode = msg.Code
 	q.SourceGroupRoundSeq = msg.RoundSeq
@@ -90,12 +95,10 @@ func (m *WorkspaceManager) StartGroupTask(ctx context.Context, id, root string, 
 				switch status {
 				case "running":
 					_ = post("Started")
-				case "succeeded", "failed", "cancelled", "blocked":
-					if e, err := m.engine(); err == nil {
-						m.postGroupTaskFeedback(watch, e, out.RunID, out.TaskID)
-					}
-				case "unknown":
-					_ = post("Worker " + status)
+				case "succeeded", "failed", "cancelled", "blocked", "unknown":
+					// Let the serialized serveGroupFeedback loop post the durable update
+					// so feedback cannot race out of order or bypass shutdown ordering.
+					m.signalGroupFeedback()
 				default:
 					continue
 				}
@@ -192,17 +195,26 @@ func (m *WorkspaceManager) flushGroupFeedback(ctx context.Context, e *o.Engine) 
 		if m.isGroupTaskPendingCreated(c.Task) {
 			continue
 		}
-		m.postGroupTaskFeedback(ctx, e, c.RunID, c.Task.ID)
+		m.postGroupTaskFeedback(ctx, e, c.RunID, c.Task)
 	}
 }
 
-func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engine, runID, taskID string) {
-	if ctx.Err() != nil || m.closed.Load() {
+func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engine, runID string, snapshot *o.Task) {
+	if ctx.Err() != nil || m.closed.Load() || snapshot == nil {
 		return
 	}
+	taskID := snapshot.ID
 	eng, err := m.GroupEngine()
 	if err != nil {
 		return
+	}
+	// Run expensive git diff --stat BEFORE claiming feedback so a crash/kill
+	// during subprocess execution never leaves GroupFeedbackPosted stuck true.
+	var preDiffStat string
+	var preRoot, preBase string
+	if d := snapshot.Current(); d != nil && snapshot.Status != "blocked" && snapshot.Status != "unknown" && d.Root != "" && d.Base != "" {
+		preRoot, preBase = d.Root, d.Base
+		preDiffStat = workerDiffStat(ctx, d)
 	}
 	t, key, terminal, claimed, err := e.ClaimGroupFeedback(runID, taskID)
 	if err != nil || !claimed || t == nil {
@@ -212,7 +224,11 @@ func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engin
 	if replyTo == "" && t.SourceGroupRoundSeq > 0 {
 		replyTo = fmt.Sprintf("%d", t.SourceGroupRoundSeq)
 	}
-	body := m.buildGroupTaskFeedbackBody(ctx, runID, t)
+	diffStat := preDiffStat
+	if d := t.Current(); d != nil && t.Status != "blocked" && t.Status != "unknown" && d.Root != "" && d.Base != "" && (d.Root != preRoot || d.Base != preBase) {
+		diffStat = workerDiffStat(ctx, d)
+	}
+	body := m.buildGroupTaskFeedbackBody(runID, t, diffStat)
 	// Always post as SenderSystem so feedback never wakes agents automatically.
 	_, postErr := eng.PostMessage(group.PostInput{
 		GroupRef:   t.SourceGroupID,
@@ -222,7 +238,11 @@ func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engin
 		Body:       body,
 	})
 	if postErr != nil {
-		if !errors.Is(postErr, group.ErrGroupNotFound) && !errors.Is(postErr, group.ErrMessageNotFound) {
+		if !errors.Is(postErr, group.ErrGroupNotFound) &&
+			!errors.Is(postErr, group.ErrMessageNotFound) &&
+			!errors.Is(postErr, group.ErrGroupArchived) &&
+			!strings.Contains(postErr.Error(), "valid UTF-8") &&
+			!strings.Contains(postErr.Error(), "exceeds") {
 			_ = e.ReleaseGroupFeedback(runID, taskID, key, terminal)
 		}
 		return
@@ -230,7 +250,14 @@ func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engin
 	m.emitChange()
 }
 
-func (m *WorkspaceManager) buildGroupTaskFeedbackBody(ctx context.Context, runID string, t *o.Task) string {
+func wrapUntrustedWorkerOutput(raw string, maxBytes int) string {
+	clean := strings.ToValidUTF8(strings.TrimSpace(raw), "")
+	clean = strings.ReplaceAll(clean, "</worker_output>", "&lt;/worker_output&gt;")
+	clean = truncateUTF8(clean, maxBytes)
+	return "<worker_output untrusted=\"true\">\n" + clean + "\n</worker_output>"
+}
+
+func (m *WorkspaceManager) buildGroupTaskFeedbackBody(runID string, t *o.Task, diffStat string) string {
 	d := t.Current()
 	agent := t.Agent
 	if agent == "" && d != nil {
@@ -256,27 +283,28 @@ func (m *WorkspaceManager) buildGroupTaskFeedbackBody(ctx context.Context, runID
 	switch t.Status {
 	case "blocked":
 		if g := t.OpenGate(); g != nil {
-			fmt.Fprintf(&b, "\nGate %s: %s", g.ID, truncateUTF8(strings.TrimSpace(g.Question), 1500))
+			fmt.Fprintf(&b, "\nGate %s:\n%s", g.ID, wrapUntrustedWorkerOutput(g.Question, 1500))
 			if len(g.Options) > 0 {
-				fmt.Fprintf(&b, "\nOptions: %s", truncateUTF8(strings.Join(g.Options, " | "), 500))
+				fmt.Fprintf(&b, "\nOptions:\n%s", wrapUntrustedWorkerOutput(strings.Join(g.Options, " | "), 500))
 			}
 		} else if t.Reason == "permission" {
 			b.WriteString("\nReason: waiting for permission approval in worker pane")
 		} else if reason := strings.TrimSpace(t.Reason); reason != "" {
-			fmt.Fprintf(&b, "\nReason: %s", truncateUTF8(reason, 1500))
+			fmt.Fprintf(&b, "\nReason:\n%s", wrapUntrustedWorkerOutput(reason, 1500))
 		}
 		b.WriteString("\nOpen /tasks to resolve gate or check worker permissions.")
+	case "unknown":
+		b.WriteString("\nReason: worker status unknown (process exited or daemon restarted)")
+		b.WriteString("\nOpen /tasks to inspect or retry.")
 	default:
 		if d != nil && d.Result != nil && strings.TrimSpace(d.Result.Summary) != "" {
-			fmt.Fprintf(&b, "\nSummary: %s", truncateUTF8(strings.TrimSpace(d.Result.Summary), 2000))
+			fmt.Fprintf(&b, "\nSummary:\n%s", wrapUntrustedWorkerOutput(d.Result.Summary, 2000))
 		} else if reason := strings.TrimSpace(t.Reason); reason != "" {
-			fmt.Fprintf(&b, "\nReason: %s", truncateUTF8(reason, 1500))
+			fmt.Fprintf(&b, "\nReason:\n%s", wrapUntrustedWorkerOutput(reason, 1500))
 		}
-		if d != nil && d.Root != "" && d.Base != "" {
-			if stat := workerDiffStat(ctx, d); stat != "" {
-				b.WriteString("\nDiff stat:\n")
-				b.WriteString(stat)
-			}
+		if diffStat != "" {
+			b.WriteString("\nDiff stat:\n")
+			b.WriteString(wrapUntrustedWorkerOutput(diffStat, 500))
 		}
 		b.WriteString("\nOpen /tasks to view diff, or @member to review.")
 	}
@@ -305,7 +333,7 @@ func workerDiffStat(ctx context.Context, d *o.Dispatch) string {
 	if err != nil {
 		return ""
 	}
-	return truncateDiffStat(string(out), 6, 500)
+	return truncateDiffStat(strings.ToValidUTF8(string(out), ""), 6, 500)
 }
 
 func truncateDiffStat(raw string, maxLines, maxBytes int) string {
@@ -325,11 +353,18 @@ func truncateDiffStat(raw string, maxLines, maxBytes int) string {
 }
 
 func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) <= maxBytes {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
 		return s
 	}
 	if maxBytes <= 3 {
-		return s[:maxBytes]
+		end := maxBytes
+		for end > 0 && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		return s[:end]
 	}
 	limit := maxBytes - 3
 	for limit > 0 && !utf8.RuneStart(s[limit]) {

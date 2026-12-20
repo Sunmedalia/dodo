@@ -1204,7 +1204,7 @@ func (a *App) hasActiveSpinner() bool {
 	if a.hasEdgeAutoScroll() {
 		return true
 	}
-	if a.mgr != nil && a.mgr.GlobalStats().RunningAgents > 0 {
+	if a.mgr != nil && (a.mgr.GlobalStats().RunningAgents > 0 || a.mgr.HasActiveGroupDispatches()) {
 		return true
 	}
 	if a.hasLoadingPR() || a.hasRefreshingDiff() || a.hasLoadingFiles() || a.hasLoadingConfig() {

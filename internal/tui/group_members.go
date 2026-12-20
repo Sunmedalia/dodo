@@ -1036,7 +1036,7 @@ func (a *App) editGroupMember(m group.Member) {
 
 	fm := &FormModal{
 		Title:       "Edit @" + m.Alias,
-		Subtitle:    subtitle,
+		Subtitle:    a.cleanASCII(subtitle),
 		SubmitLabel: "Save",
 		Fields:      fields,
 		OnSubmit: func(v map[string]string, _ map[string]bool) error {

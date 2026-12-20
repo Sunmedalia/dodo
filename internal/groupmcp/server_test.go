@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -424,8 +426,9 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 }
 
 func TestFormatClientConfig(t *testing.T) {
-	bin := "/opt/my dodo/bin/dodo"
-	dir := "/tmp/project"
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "my dodo", "bin", "dodo")
+	dir := filepath.Join(tmp, "project")
 
 	for _, client := range SupportedClients {
 		out, err := FormatClientConfig(PrintConfigOptions{
@@ -436,8 +439,8 @@ func TestFormatClientConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("FormatClientConfig(%s) error: %v", client, err)
 		}
-		if !strings.Contains(out, bin) || !strings.Contains(out, "mcp") || !strings.Contains(out, "group") || !strings.Contains(out, dir) {
-			t.Fatalf("FormatClientConfig(%s) missing expected values:\n%s", client, out)
+		if !strings.Contains(out, "mcp") || !strings.Contains(out, "group") {
+			t.Fatalf("FormatClientConfig(%s) missing mcp group args:\n%s", client, out)
 		}
 		switch client {
 		case "generic", "gemini", "cursor":
@@ -445,9 +448,14 @@ func TestFormatClientConfig(t *testing.T) {
 			if err := json.Unmarshal([]byte(out), &parsed); err != nil {
 				t.Fatalf("%s invalid JSON: %v\n%s", client, err, out)
 			}
-			servers := parsed["mcpServers"].(map[string]any)
-			if _, ok := servers[ServerName]; !ok {
-				t.Fatalf("%s missing mcpServers.%s", client, ServerName)
+			entry := parsed["mcpServers"].(map[string]any)[ServerName].(map[string]any)
+			if entry["command"] != bin {
+				t.Fatalf("%s command=%v want %q", client, entry["command"], bin)
+			}
+			argsJSON, _ := json.Marshal(entry["args"])
+			wantArgs, _ := json.Marshal([]string{"mcp", "group", "--dir", dir})
+			if string(argsJSON) != string(wantArgs) {
+				t.Fatalf("%s args=%s want %s", client, argsJSON, wantArgs)
 			}
 		case "opencode":
 			var parsed map[string]any
@@ -458,9 +466,22 @@ func TestFormatClientConfig(t *testing.T) {
 			if entry["type"] != "local" || entry["enabled"] != true {
 				t.Fatalf("unexpected opencode entry: %#v", entry)
 			}
+			cmdJSON, _ := json.Marshal(entry["command"])
+			wantCmd, _ := json.Marshal([]string{bin, "mcp", "group", "--dir", dir})
+			if string(cmdJSON) != string(wantCmd) {
+				t.Fatalf("opencode command=%s want %s", cmdJSON, wantCmd)
+			}
 		case "claude":
-			if !strings.Contains(out, "claude mcp add dodo-group -- '/opt/my dodo/bin/dodo'") {
+			wantPrefix := "claude mcp add dodo-group -- "
+			if !strings.HasPrefix(out, wantPrefix) {
 				t.Fatalf("unexpected claude command: %s", out)
+			}
+			if runtime.GOOS == "windows" {
+				if !strings.Contains(out, `"`+bin+`"`) || !strings.Contains(out, `"`+dir+`"`) {
+					t.Fatalf("expected double-quoted Windows claude command: %s", out)
+				}
+			} else if !strings.Contains(out, "'"+bin+"'") || !strings.Contains(out, dir) {
+				t.Fatalf("unexpected POSIX claude command: %s", out)
 			}
 			jsonOut, err := FormatClientConfig(PrintConfigOptions{Client: "claude", BinaryPath: bin, JSON: true})
 			if err != nil || !strings.Contains(jsonOut, `"mcpServers"`) {
@@ -470,6 +491,12 @@ func TestFormatClientConfig(t *testing.T) {
 			if !strings.Contains(out, "[mcp_servers.dodo-group]") {
 				t.Fatalf("unexpected codex TOML: %s", out)
 			}
+			if !strings.Contains(out, "command = "+tomlQuote(bin)) || !strings.Contains(out, tomlQuote(dir)) {
+				t.Fatalf("codex TOML missing quoted paths:\n%s", out)
+			}
+			if !strings.Contains(out, `env_vars = ["DODO_DAEMON_SOCK", "DODO_DAEMON_ID", "DODO_PANE_UID", "DODO_PANE_REF", "DODO_GROUP_ID"]`) {
+				t.Fatalf("codex TOML missing env_vars:\n%s", out)
+			}
 			jsonOut, err := FormatClientConfig(PrintConfigOptions{Client: "codex", BinaryPath: bin, JSON: true})
 			if err != nil || !strings.Contains(jsonOut, `"mcpServers"`) {
 				t.Fatalf("codex --json failed: err=%v out=%s", err, jsonOut)
@@ -477,7 +504,55 @@ func TestFormatClientConfig(t *testing.T) {
 		}
 	}
 
+	// Bare binary name must remain "dodo" instead of being joined with cwd.
+	bareOut, err := FormatClientConfig(PrintConfigOptions{Client: "generic", BinaryPath: "dodo"})
+	if err != nil {
+		t.Fatalf("FormatClientConfig bare binary error: %v", err)
+	}
+	var bareParsed map[string]any
+	if err := json.Unmarshal([]byte(bareOut), &bareParsed); err != nil {
+		t.Fatalf("bare generic invalid JSON: %v", err)
+	}
+	if cmd := bareParsed["mcpServers"].(map[string]any)[ServerName].(map[string]any)["command"]; cmd != "dodo" {
+		t.Fatalf("expected bare binary 'dodo', got %v", cmd)
+	}
+
 	if _, err := FormatClientConfig(PrintConfigOptions{Client: "unknown"}); err == nil {
 		t.Fatal("expected error for unsupported client")
+	}
+}
+
+func TestServerJSONRPCInvalidRequestAndIDValidation(t *testing.T) {
+	srv := NewServer(nil, Caller{}, Options{})
+	cases := []string{
+		`{}`,
+		`{"foo":"bar"}`,
+		`[]`,
+		`123`,
+		`null`,
+		`{"jsonrpc":"2.0","id":null,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":true,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":{},"method":"ping"}`,
+	}
+	var in bytes.Buffer
+	for _, c := range cases {
+		in.WriteString(c + "\n")
+	}
+	var out bytes.Buffer
+	if err := srv.Serve(context.Background(), &in, &out); err != nil {
+		t.Fatalf("Serve error: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != len(cases) {
+		t.Fatalf("expected %d error responses, got %d:\n%s", len(cases), len(lines), out.String())
+	}
+	for i, line := range lines {
+		var resp rpcResponse
+		if err := json.Unmarshal([]byte(line), &resp); err != nil {
+			t.Fatalf("case %d invalid JSON %q: %v", i, line, err)
+		}
+		if resp.Error == nil || resp.Error.Code != errCodeInvalidRequest {
+			t.Fatalf("case %d (%s) expected -32600, got %s", i, cases[i], line)
+		}
 	}
 }

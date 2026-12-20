@@ -366,7 +366,23 @@ func (s *Store) EnsureDefaultGroup(workspaceID int) (Group, error) {
 	}
 	g, err := s.CreateGroup(DefaultGroupName, "Default agent group channel", workspaceID, DefaultPolicy())
 	if errors.Is(err, ErrGroupNameTaken) {
-		return s.GetGroup(DefaultGroupName)
+		existing, gerr := s.GetGroup(DefaultGroupName)
+		if gerr == nil && !existing.Archived {
+			return existing, nil
+		}
+		for i := 2; i < 1000; i++ {
+			candidate := fmt.Sprintf("%s-%d", DefaultGroupName, i)
+			alt, aerr := s.CreateGroup(candidate, "Default agent group channel", workspaceID, DefaultPolicy())
+			if aerr == nil {
+				return alt, nil
+			}
+			if !errors.Is(aerr, ErrGroupNameTaken) {
+				return Group{}, aerr
+			}
+			if existingAlt, egerr := s.GetGroup(candidate); egerr == nil && !existingAlt.Archived {
+				return existingAlt, nil
+			}
+		}
 	}
 	return g, err
 }
@@ -401,6 +417,9 @@ func (s *Store) UpdateGroupTopic(ref, topic string) (Group, error) {
 	if err != nil {
 		return Group{}, err
 	}
+	if g.Archived {
+		return Group{}, ErrGroupArchived
+	}
 	now := time.Now()
 	if _, err := s.db.Exec(`UPDATE groups SET topic = ?, updated_at = ? WHERE id = ?`, topic, now.UnixMilli(), g.ID); err != nil {
 		return Group{}, err
@@ -418,6 +437,9 @@ func (s *Store) UpdateGroupPolicy(ref string, policy GroupPolicy) (Group, error)
 	g, err := s.getGroupLocked(nil, ref)
 	if err != nil {
 		return Group{}, err
+	}
+	if g.Archived {
+		return Group{}, ErrGroupArchived
 	}
 	now := time.Now()
 	if _, err := s.db.Exec(`UPDATE groups SET policy_json = ?, updated_at = ? WHERE id = ?`, marshalJSONOr(policy, "{}"), now.UnixMilli(), g.ID); err != nil {
@@ -976,6 +998,9 @@ func (s *Store) ClearMessages(groupRef string) error {
 	g, err := s.getGroupLocked(nil, groupRef)
 	if err != nil {
 		return err
+	}
+	if g.Archived {
+		return ErrGroupArchived
 	}
 	tx, err := s.db.Begin()
 	if err != nil {

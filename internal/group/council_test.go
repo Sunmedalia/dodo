@@ -90,7 +90,7 @@ func TestAnonymizeAndRedactPeerResponses(t *testing.T) {
 		{Alias: "carol", AgentID: "gemini"},
 	}
 
-	entries, mapA := AnonymizePeerResponses("root1", "trig1", "pn_alice", initial, true)
+	entries, mapA := AnonymizePeerResponses("root1", "trig1", "alice", initial, true)
 	if len(entries) != 2 {
 		t.Fatalf("expected self excluded leaving 2 peers, got %d", len(entries))
 	}
@@ -108,7 +108,7 @@ func TestAnonymizeAndRedactPeerResponses(t *testing.T) {
 	}
 
 	// Deterministic across calls.
-	entries2, _ := AnonymizePeerResponses("root1", "trig1", "pn_alice", initial, true)
+	entries2, _ := AnonymizePeerResponses("root1", "trig1", "alice", initial, true)
 	if entries[0].Message.Code != entries2[0].Message.Code || entries[1].Message.Code != entries2[1].Message.Code {
 		t.Fatal("anonymous shuffle was not deterministic")
 	}
@@ -121,8 +121,17 @@ func TestAnonymizeAndRedactPeerResponses(t *testing.T) {
 		t.Fatalf("unexpected redaction result: %q", redacted)
 	}
 
+	// Adjacent and punctuation-prefixed mentions must also be redacted.
+	adj := RedactPeerMentions("@bob@carol @bob/@carol done.@bob -@carol _@bob test@example.com", mapA, members, "alice")
+	if strings.Contains(adj, "@bob") || strings.Contains(adj, "@carol") {
+		t.Fatalf("adjacent/punctuated peer mentions not redacted: %q", adj)
+	}
+	if !strings.Contains(adj, "test@example.com") {
+		t.Fatalf("email should remain intact: %q", adj)
+	}
+
 	// Attributed mode preserves chronological order and alias/agentId.
-	attr, _ := AnonymizePeerResponses("root1", "trig1", "pn_alice", initial, false)
+	attr, _ := AnonymizePeerResponses("root1", "trig1", "alice", initial, false)
 	if len(attr) != 2 || attr[0].Alias != "bob" || attr[0].AgentID != "codex" || attr[1].Alias != "carol" {
 		t.Fatalf("unexpected attributed entries: %+v", attr)
 	}

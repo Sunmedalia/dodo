@@ -237,3 +237,87 @@ func TestGroupLiveActivityAndRoundElapsedDisplay(t *testing.T) {
 		t.Fatalf("expected member card to show compact token summary:\n%s", txt)
 	}
 }
+
+func TestGroupTimelineClearRecoveryCacheRetentionTopAnchorAndArchiveShow(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 120, 26)
+	a.openGroupPane()
+	p := a.mgr.ActiveWorkspace().ActivePane()
+	v := a.groupView(p.ID)
+	e, err := a.mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 260 messages (> 240 old cache wipe ceiling).
+	for i := 1; i <= 260; i++ {
+		if _, err := e.PostMessage(group.PostInput{
+			GroupRef:    v.groupID,
+			SenderType:  group.SenderHuman,
+			SenderAlias: "human",
+			Body:        fmt.Sprintf("msg-%03d", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Pin top "Load earlier messages..." banner and ensure a new reply keeps it pinned.
+	a.Draw()
+	v.scrollLines = max(0, v.lastTotal-v.lastViewH)
+	a.Draw()
+	if !strings.Contains(screenText(scr), "Load earlier messages...") {
+		t.Fatalf("expected top banner before new message:\n%s", screenText(scr))
+	}
+	if _, err := e.PostMessage(group.PostInput{
+		GroupRef:    v.groupID,
+		SenderType:  group.SenderHuman,
+		SenderAlias: "human",
+		Body:        "new-reply-261",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.Draw()
+	if !strings.Contains(screenText(scr), "Load earlier messages...") {
+		t.Fatalf("expected top banner to stay pinned after new message:\n%s", screenText(scr))
+	}
+
+	// Load all 261 messages (> 240) and confirm render cache is NOT wiped on consecutive draws.
+	v.historyFromSeq = 1
+	a.Draw()
+	firstCacheLen := len(v.rendered)
+	if firstCacheLen < 250 {
+		t.Fatalf("expected render cache >= 250 entries, got %d", firstCacheLen)
+	}
+	a.Draw()
+	if len(v.rendered) != firstCacheLen {
+		t.Fatalf("expected render cache retained across draws, got %d -> %d", firstCacheLen, len(v.rendered))
+	}
+
+	// External clear resets group_seq to 1; new message #1 must be shown instead of hidden.
+	if err := e.Store().ClearMessages(v.groupID); err != nil {
+		t.Fatal(err)
+	}
+	v.historyFromSeq = 120
+	if _, err := e.PostMessage(group.PostInput{
+		GroupRef:    v.groupID,
+		SenderType:  group.SenderHuman,
+		SenderAlias: "human",
+		Body:        "AFTER_EXTERNAL_CLEAR_MSG",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v.scrollLines = 0
+	a.Draw()
+	if v.historyFromSeq != 0 {
+		t.Fatalf("expected stale historyFromSeq reset to 0 after clear, got %d", v.historyFromSeq)
+	}
+	if !strings.Contains(screenText(scr), "AFTER_EXTERNAL_CLEAR_MSG") {
+		t.Fatalf("expected message after external clear to be visible:\n%s", screenText(scr))
+	}
+
+	// /archive show must keep archived groups visible when already enabled.
+	a.showArchivedGroups = true
+	a.handleGroupSlashCmd(p, v, "/archive", "show")
+	if !a.showArchivedGroups {
+		t.Fatal("expected /archive show to keep showArchivedGroups=true")
+	}
+}

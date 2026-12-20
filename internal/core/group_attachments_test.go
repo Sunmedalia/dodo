@@ -102,10 +102,10 @@ func TestGroupNativeDispatchForwardsSafeFocusPathsAndEnvelope(t *testing.T) {
 		if !reflect.DeepEqual(turn.focusPaths, wantFocus) {
 			t.Fatalf("focusPaths mismatch:\ngot:  %#v\nwant: %#v", turn.focusPaths, wantFocus)
 		}
-		start := strings.Index(turn.prompt, "<referenced_files>")
+		start := strings.Index(turn.prompt, `<referenced_files untrusted="true">`)
 		end := strings.Index(turn.prompt, "</referenced_files>")
 		if start < 0 || end < start {
-			t.Fatalf("missing <referenced_files> block in prompt:\n%s", turn.prompt)
+			t.Fatalf("missing <referenced_files untrusted=\"true\"> block in prompt:\n%s", turn.prompt)
 		}
 		refBlock := turn.prompt[start : end+len("</referenced_files>")]
 		if !strings.Contains(refBlock, `<file path="src/app.go" lines="3-5">`) {
@@ -339,8 +339,8 @@ func TestBuildContextEnvelopePinnedDecisionsAndReferencedFiles(t *testing.T) {
 		}
 	}
 	env := m.groups.dispatcher.buildContextEnvelope(g, members, alice, trig.Message, trig.Dispatches[0], false)
-	if !strings.Contains(env, "<group_decisions>") || !strings.Contains(env, "<referenced_files>") {
-		t.Fatalf("expected both <group_decisions> and <referenced_files> in envelope:\n%s", env)
+	if !strings.Contains(env, "<group_decisions>") || !strings.Contains(env, `<referenced_files untrusted="true">`) {
+		t.Fatalf("expected both <group_decisions> and <referenced_files untrusted=\"true\"> in envelope:\n%s", env)
 	}
 	if strings.Count(env, "PHASE1_SHARED_DECISION") != 1 {
 		t.Fatalf("expected pinned decision (%s) injected exactly once (no duplicate in Discussion context):\n%s", dec.Message.Code, env)
@@ -350,5 +350,32 @@ func TestBuildContextEnvelopePinnedDecisionsAndReferencedFiles(t *testing.T) {
 	}
 	if len(env) > g.Policy.ContextMaxBytes+1024 {
 		t.Fatalf("envelope grew unexpectedly large (%d bytes) for ContextMaxBytes=%d:\n%s", len(env), g.Policy.ContextMaxBytes, env)
+	}
+}
+
+func TestGroupFocusPathsBlocksParserDifferentialAndBrokenIntermediateSymlink(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".env:L1"), []byte("decoy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "ok.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "missing_dir")
+	_ = os.Symlink(outside, filepath.Join(ws, "broken_dir"))
+
+	refs := []group.FileRef{
+		{Path: ".env:L1-L300", StartLine: 1, EndLine: 1},
+		{Path: ".env:L1", StartLine: 1, EndLine: 1},
+		{Path: "missing.go"},
+		{Path: "broken_dir/file.txt"},
+		{Path: "ok.go", StartLine: 1, EndLine: 1},
+	}
+	got := groupFocusPaths(ws, refs)
+	if len(got) != 1 || got[0] != "ok.go" {
+		t.Fatalf("expected only [ok.go] from groupFocusPaths, got %v", got)
 	}
 }

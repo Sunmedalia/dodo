@@ -240,9 +240,9 @@ func TestGroupTaskFeedbackRestartRecoveryAndIdempotency(t *testing.T) {
 	for range 6 {
 		wg.Go(func() {
 			m2.flushGroupFeedback(t.Context(), e2)
-			m2.postGroupTaskFeedback(t.Context(), e2, succeeded.RunID, succeeded.TaskID)
-			m2.postGroupTaskFeedback(t.Context(), e2, blocked.RunID, blocked.TaskID)
-			m2.postGroupTaskFeedback(t.Context(), e2, cancelled.RunID, cancelled.TaskID)
+			m2.postGroupTaskFeedback(t.Context(), e2, succeeded.RunID, &o.Task{ID: succeeded.TaskID})
+			m2.postGroupTaskFeedback(t.Context(), e2, blocked.RunID, &o.Task{ID: blocked.TaskID})
+			m2.postGroupTaskFeedback(t.Context(), e2, cancelled.RunID, &o.Task{ID: cancelled.TaskID})
 		})
 	}
 	wg.Wait()
@@ -338,12 +338,12 @@ func TestTruncateDiffStatAndPermissionBlockedBody(t *testing.T) {
 	}
 
 	m := &WorkspaceManager{}
-	body := m.buildGroupTaskFeedbackBody(t.Context(), "run_1", &o.Task{
+	body := m.buildGroupTaskFeedbackBody("run_1", &o.Task{
 		ID:     "task_1",
 		Agent:  "codex",
 		Status: "blocked",
 		Reason: "permission",
-	})
+	}, "")
 	for _, want := range []string{"Worker blocked", "run_1", "task_1", "permission approval", "/tasks"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("permission blocked body missing %q:\n%s", want, body)

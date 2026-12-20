@@ -5,7 +5,7 @@
 ## 添加成员与切换群
 
 - 点击左侧栏顶部的下拉菜单，在 **Spaces、Agents、Groups** 之间切换。侧栏聚焦时用 Tab 和 Shift+Tab 循环切换。
-- 在 **Groups** 中点击群名打开群聊，右键可管理成员、归档/取消归档及切换显示已归档群。点击 **+ Group** 或按 `n` 新建群（可在弹窗中选择编队预设），按 `a` 切换显示已归档群。仍可使用 `/new review`、`/new review --preset review-council`、`/presets`、`/archive` 和 `/switch`。同一工作区的每个群都有独立标签页，重复打开会回到原来的标签页。
+- 在 **Groups** 中点击群名打开群聊，右键可管理成员、归档/取消归档及切换显示已归档群（已归档群为只读，取消归档后恢复发消息、派发与成员变更）。点击 **+ Group** 或按 `n` 新建群（可在弹窗中选择编队预设），按 `a` 切换显示已归档群。仍可使用 `/new review`、`/new review --preset review-council`、`/presets`、`/archive` 和 `/switch`。同一工作区的每个群都有独立标签页，重复打开会回到原来的标签页。
 - 编队预设（`groupPresets`）内置 `review-council` 与 `pair-dev`，可在全局 `config.jsonc` 或受信任项目 `.dodo/config.jsonc` 中按名称合并覆盖，一次配置 `description`、`topic`、`policy` 与 `members`（含 `agent`/`alias`/`role`/`provider`/`model`/`effort`/`worktree`/`hidden`）。若某外部 CLI 未安装，建群仍会成功并汇总已添加与跳过成员。
 - 输入 `/add`，选择 **Launch** 后点击模型、推理强度或工作区字段，从弹窗中选择。模型列表支持搜索。没有合适的选项时，可输入完整模型 ID 或保留 CLI 默认值。Tab 切换字段，Enter 打开选项，Esc 返回，Ctrl+S 添加。**Attach** 沿用运行中会话的设置。各工具的参数见[启动方式](group-agents.md)。
 - 在成员 **Edit** 表单中，对新建（spawned）成员可热编辑别名、角色、模型、推理强度与工作区模式，并保留原成员 ID 与会话记忆（`group_member_memory`）。离线成员保存后下次 **Reopen** 直接生效；在线成员可选择“仅保存（下次 Reopen 生效）”或“保存并立即重启窗格”。附加（attached）成员仍禁止覆盖启动参数。
@@ -49,7 +49,7 @@
 - /retry @成员 [编号] 仅重试该成员最后一次失败或超时的人类请求。也可以点击请求下方的 Retry。确认前请检查外部程序是否已完成部分工作。重试仍受原轮时限和次数限制。
 - /critique [@成员...] [编号] [--no-anonymous] 在当前轮次无活跃派发且已有至少 2 份不同评审员初审答复时，发起 Stage 2 匿名交叉质询。默认匿名模式会将同伴答复去标识化并按确定性哈希打乱为 `Response A / Response B / ...`（隐藏真实 `@alias` 与 `agentId`，转义 HTML 并标注 `untrusted="true"`，同时排除自身答复以消除自恋偏差），要求按 `P0-P3` 严重度、置信度与证据位置指出误报、遗漏与分歧，并严格禁止再次交接（防无限互评循环）。
 - /council @评审1 @评审2 --chair @汇总人 <指令> 一键启动三阶段 Council 评审闭环：Stage 1 强制冻结 `independent` 盲审 -> 至少 2 份有效初审回复后自动进入 Stage 2 匿名 `/critique` -> 至少 2 份有效质询回复后自动触发 Stage 3 `/summarize @chair` 综合裁决。任一阶段因超时/失败不足 2 份有效答复或被 `/stop` 取消时，自动发布系统通知并优雅中止后续阶段。
-- /summarize @成员 [编号] 只唤醒指定成员，要求区分共识、分歧、证据与待决事项。当轮次包含 `critique` 阶段答复时，会自动为“原问题 + Stage 1 初审 + Stage 2 交叉质询”分层预留预算，并提示输出共识、分歧、已证伪误报、按 `P0-P3` 排级的最终清单与待决事项。汇总占一次预算。/decision 记录结论，不会唤醒成员；已确认的人类决策会作为 `<group_decisions>` 常驻注入后续上下文信封（独立配额 `min(contextMaxBytes/5, 2048)`，普通模式与 independent 模式均可见，超出配额保留最新决策并标明省略条数），与 Discussion context 自动去重。通过 `/decisions` 或顶部 `Decisions N` 可查看全部决策并点击聚焦对应轮次。
+- /summarize @成员 [编号] 只唤醒指定成员，要求区分共识、分歧、证据与待决事项。当轮次包含 `critique` 阶段答复时，会自动为“原问题 + Stage 1 初审 + Stage 2 交叉质询”分层预留预算，并提示输出共识、分歧、已证伪误报、按 `P0-P3` 排级的最终清单与待决事项。汇总占一次预算。/decision 记录结论，不会唤醒成员；已确认的人类决策会作为 `<group_decisions>` 常驻注入后续上下文信封（独立配额 `min(contextMaxBytes/5, 2048)`，普通模式与 independent 模式均可见，超出配额保留最新决策并标明省略条数），与 Discussion context 自动去重。通过 `/decisions` 或顶部 `Decisions N` 可查看最近 50 条决策并点击聚焦对应轮次（CLI `dodo group decisions --limit` 最高可查 500 条）。
 - /task @成员 指令 经确认后使用该成员的 Agent 类型启动独立 Worker，基于项目 HEAD 新建 Git worktree。默认仅发送你填写的任务指令；若当前轮次存在人类通过 `/decision` 记录的结论，确认弹窗会展示这些结论全文，并提供“仅发送指令启动”和“附带本轮已确认决策启动”两个选项（同伴讨论消息绝不会被自动带入 Worker 指令）。群里先显示已创建和 Run、Task 编号，收到启动回执后再显示已启动或失败；三分钟内未收到回执时会提示启动状态待确认。当 Worker 进入终态（`succeeded` / `failed` / `cancelled`）或 `blocked`（等待决策门/权限）时，系统会以 `system` 身份幂等回流一条结果消息到原群原轮次（含状态、Run/Task ID、分支/worktree、结果摘要或原因、可用的 `git diff --stat` 简短摘要，以及 `/tasks` 查看 Diff 或 `@成员` 复审提示），即使 daemon 重启也会自动补发且绝不重复发帖、不会自动唤醒任何 Agent。通过 /tasks 查看结果、Diff 和审批。支持 dodo、codex、claude 和 gemini，详见[任务编排](orchestration.md)。
 - /stop [@成员] 在聚焦时只停止该轮，返回全群后作用于所有轮次。停止会清除范围内的待交接请求，取消仍在执行的原生调用并保留已有回复。外部程序可能仍在运行，必要时跳转检查。移除附加成员会保留原窗格。
 

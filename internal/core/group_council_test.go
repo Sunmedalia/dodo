@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -318,5 +319,119 @@ func TestCouncilAndCritiqueRPCOperatorCheck(t *testing.T) {
 		CallerPaneUID: "pn_alice",
 	}); err == nil || !strings.Contains(err.Error(), "only the operator") {
 		t.Fatalf("expected non-operator council rejection, got %v", err)
+	}
+}
+
+func TestBlindCritiqueRootAndTriggerLineHidePeerMapping(t *testing.T) {
+	m, e, g := groupFixture(t)
+	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "carol", AgentID: "gemini-cli", PaneUID: "pn_carol"}, false); err != nil {
+		t.Fatal(err)
+	}
+	root, err := e.PostMessage(group.PostInput{
+		GroupRef:   g.ID,
+		SenderType: group.SenderHuman,
+		Targets:    []string{"alice", "bob", "carol"},
+		Body:       "@alice @bob @carol Audit auth middleware",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range root.Dispatches {
+		if _, _, _, err := e.SettleReply(group.SettleInput{DispatchID: d.ID, Body: "finding from " + d.MemberAlias}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	crit, err := e.Critique(g.ID, root.Message.Code, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alice group.Member
+	for _, mem := range members {
+		if mem.Alias == "alice" {
+			alice = mem
+		}
+	}
+	env := m.groups.dispatcher.buildContextEnvelope(g, members, alice, crit.Message, crit.Dispatches[0], false)
+	if strings.Contains(env, "@bob") || strings.Contains(env, "@carol") {
+		t.Fatalf("anonymous critique envelope leaked peer alias:\n%s", env)
+	}
+	// Root prompt must use uniform [peer], never [Response X] bijection.
+	rootStart := strings.Index(env, "<human_message")
+	rootEnd := strings.Index(env, "</human_message>")
+	if rootStart < 0 || rootEnd < rootStart {
+		t.Fatalf("missing root human_message in critique envelope:\n%s", env)
+	}
+	rootSection := env[rootStart:rootEnd]
+	if strings.Contains(rootSection, "[Response ") {
+		t.Fatalf("root prompt leaked [Response X] label mapping:\n%s", rootSection)
+	}
+	if !strings.Contains(rootSection, "[peer]") {
+		t.Fatalf("expected uniform [peer] redaction in root prompt:\n%s", rootSection)
+	}
+	// Compact trigger line for external CLIs must not leak peer @aliases.
+	trigLine := buildCompactTriggerLine(g, crit.Message, crit.Dispatches[0], alice)
+	if strings.Contains(trigLine, "@bob") || strings.Contains(trigLine, "@carol") {
+		t.Fatalf("compact trigger line leaked peer alias: %q", trigLine)
+	}
+}
+
+func TestStartCouncilPreflightBudgetAndArchivedGroup(t *testing.T) {
+	m, e, g := groupFixture(t)
+	if _, err := e.Store().UpdateGroupPolicy(g.ID, group.GroupPolicy{MaxDispatchesPerRound: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.StartCouncil(context.Background(), CouncilRequest{
+		GroupRef:  g.ID,
+		Reviewers: []string{"alice", "bob"},
+		Chair:     "alice",
+		Prompt:    "check",
+		Anonymous: true,
+	}); err == nil || !strings.Contains(err.Error(), "maxDispatchesPerRound") {
+		t.Fatalf("expected preflight maxDispatchesPerRound error, got %v", err)
+	}
+
+	if _, err := m.ArchiveGroup(g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.StartCouncil(context.Background(), CouncilRequest{
+		GroupRef:  g.ID,
+		Reviewers: []string{"alice", "bob"},
+		Chair:     "alice",
+		Prompt:    "check archived",
+		Anonymous: true,
+	}); !errors.Is(err, group.ErrGroupArchived) {
+		t.Fatalf("expected ErrGroupArchived, got %v", err)
+	}
+}
+
+func TestTieredSummaryContextLongAliasesTightBudget(t *testing.T) {
+	longA := "reviewer-alpha-security-01"
+	longB := "reviewer-beta-concurrency-02"
+	longC := "reviewer-gamma-regression-03"
+	r := group.Round{
+		Root: 1,
+		Messages: []group.Message{
+			{GroupSeq: 1, Code: "m1", RoundSeq: 1, SenderType: group.SenderHuman, SenderAlias: "human", Body: "Audit everything carefully"},
+			{GroupSeq: 2, Code: "m2", RoundSeq: 1, SenderType: group.SenderAgent, SenderAlias: longA, Body: strings.Repeat("initial A ", 20)},
+			{GroupSeq: 3, Code: "m3", RoundSeq: 1, SenderType: group.SenderAgent, SenderAlias: longB, Body: strings.Repeat("initial B ", 20)},
+			{GroupSeq: 4, Code: "m4", RoundSeq: 1, SenderType: group.SenderAgent, SenderAlias: longC, Body: strings.Repeat("initial C ", 20)},
+			{GroupSeq: 5, Code: "m5", RoundSeq: 1, SenderType: group.SenderHuman, SenderAlias: "human", Intent: group.IntentCritique, Body: "Cross-critique"},
+			{GroupSeq: 6, Code: "m6", RoundSeq: 1, SenderType: group.SenderAgent, SenderAlias: longA, ReplyToCode: "m5", Body: strings.Repeat("critique A ", 20)},
+			{GroupSeq: 7, Code: "m7", RoundSeq: 1, SenderType: group.SenderAgent, SenderAlias: longB, ReplyToCode: "m5", Body: strings.Repeat("critique B ", 20)},
+			{GroupSeq: 8, Code: "m8", RoundSeq: 1, SenderType: group.SenderAgent, SenderAlias: longC, ReplyToCode: "m5", Body: strings.Repeat("critique C ", 20)},
+		},
+	}
+	trig := group.Message{GroupSeq: 9, Code: "m9", RoundSeq: 1, Intent: "summary"}
+	// Tight budget that previously starved Stage 2 under the hardcoded 96-byte floor.
+	got := summaryContext(r, trig, 1100)
+	if got == "" {
+		t.Fatal("expected tieredSummaryContext to succeed with long aliases and tight budget")
+	}
+	if !strings.Contains(got, "Stage 1 — Initial reviews:") || !strings.Contains(got, "Stage 2 — Cross-critiques:") {
+		t.Fatalf("missing stage sections:\n%s", got)
 	}
 }

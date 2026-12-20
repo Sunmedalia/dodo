@@ -165,6 +165,7 @@ func (s *Server) resolveGroup(explicit string, required bool) (string, error) {
 func (s *Server) attachCaller(req group.Request) group.Request {
 	req.CallerPaneUID = s.caller.PaneUID
 	req.CallerPaneRef = s.caller.PaneRef
+	req.CallerIsMCP = true
 	return req
 }
 
@@ -226,6 +227,135 @@ func projectMembers(members []group.Member) []memberView {
 	return out
 }
 
+type messageView struct {
+	RoundSeq      int64           `json:"roundSeq"`
+	Intent        string          `json:"intent,omitempty"`
+	Seq           int64           `json:"seq"`
+	GroupSeq      int64           `json:"groupSeq"`
+	Code          string          `json:"code"`
+	GroupID       string          `json:"groupId"`
+	SenderType    string          `json:"senderType"`
+	SenderAlias   string          `json:"senderAlias"`
+	SenderAgentID string          `json:"senderAgentId,omitempty"`
+	ReplyToSeq    int64           `json:"replyToSeq,omitempty"`
+	ReplyToCode   string          `json:"replyToCode,omitempty"`
+	Mentions      []string        `json:"mentions,omitempty"`
+	Attachments   []group.FileRef `json:"attachments,omitempty"`
+	Body          string          `json:"body"`
+	CaptureSource string          `json:"captureSource"`
+	HopDepth      int             `json:"hopDepth,omitempty"`
+	CreatedAt     time.Time       `json:"createdAt"`
+}
+
+func projectMessage(m *group.Message) *messageView {
+	if m == nil {
+		return nil
+	}
+	return &messageView{
+		RoundSeq:      m.RoundSeq,
+		Intent:        m.Intent,
+		Seq:           m.Seq,
+		GroupSeq:      m.GroupSeq,
+		Code:          m.Code,
+		GroupID:       m.GroupID,
+		SenderType:    m.SenderType,
+		SenderAlias:   m.SenderAlias,
+		SenderAgentID: m.SenderAgentID,
+		ReplyToSeq:    m.ReplyToSeq,
+		ReplyToCode:   m.ReplyToCode,
+		Mentions:      m.Mentions,
+		Attachments:   m.Attachments,
+		Body:          m.Body,
+		CaptureSource: m.CaptureSource,
+		HopDepth:      m.HopDepth,
+		CreatedAt:     m.CreatedAt,
+	}
+}
+
+func projectMessages(msgs []group.Message) []messageView {
+	out := make([]messageView, 0, len(msgs))
+	for i := range msgs {
+		out = append(out, *projectMessage(&msgs[i]))
+	}
+	return out
+}
+
+type dispatchView struct {
+	ID             string    `json:"id,omitempty"`
+	GroupID        string    `json:"groupId"`
+	TriggerMsgSeq  int64     `json:"triggerMsgSeq"`
+	TriggerMsgCode string    `json:"triggerMsgCode"`
+	MemberAlias    string    `json:"memberAlias"`
+	Status         string    `json:"status"`
+	HopDepth       int       `json:"hopDepth"`
+	ReplyMsgSeq    int64     `json:"replyMsgSeq,omitempty"`
+	CaptureSource  string    `json:"captureSource,omitempty"`
+	ErrorText      string    `json:"errorText,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	StartedAt      time.Time `json:"startedAt,omitempty"`
+	FinishedAt     time.Time `json:"finishedAt,omitempty"`
+}
+
+func projectDispatch(d *group.Dispatch, includeID bool) *dispatchView {
+	if d == nil {
+		return nil
+	}
+	id := ""
+	if includeID {
+		id = d.ID
+	}
+	return &dispatchView{
+		ID:             id,
+		GroupID:        d.GroupID,
+		TriggerMsgSeq:  d.TriggerMsgSeq,
+		TriggerMsgCode: d.TriggerMsgCode,
+		MemberAlias:    d.MemberAlias,
+		Status:         d.Status,
+		HopDepth:       d.HopDepth,
+		ReplyMsgSeq:    d.ReplyMsgSeq,
+		CaptureSource:  d.CaptureSource,
+		ErrorText:      d.ErrorText,
+		CreatedAt:      d.CreatedAt,
+		StartedAt:      d.StartedAt,
+		FinishedAt:     d.FinishedAt,
+	}
+}
+
+type roundView struct {
+	Mode       string               `json:"mode"`
+	LoopGuard  group.LoopGuardState `json:"loopGuard"`
+	Root       int64                `json:"root"`
+	Messages   []messageView        `json:"messages"`
+	Dispatches []dispatchView       `json:"dispatches"`
+	Budget     int                  `json:"budget"`
+	Replied    int                  `json:"replied"`
+	Active     int                  `json:"active"`
+	Failed     int                  `json:"failed"`
+	Deadline   time.Time            `json:"deadline"`
+}
+
+func projectRound(r *group.Round) *roundView {
+	if r == nil {
+		return nil
+	}
+	disps := make([]dispatchView, 0, len(r.Dispatches))
+	for i := range r.Dispatches {
+		disps = append(disps, *projectDispatch(&r.Dispatches[i], false))
+	}
+	return &roundView{
+		Mode:       r.Mode,
+		LoopGuard:  r.LoopGuard,
+		Root:       r.Root,
+		Messages:   projectMessages(r.Messages),
+		Dispatches: disps,
+		Budget:     r.Budget,
+		Replied:    r.Replied,
+		Active:     r.Active,
+		Failed:     r.Failed,
+		Deadline:   r.Deadline,
+	}
+}
+
 func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) ToolResult {
 	switch name {
 	case ToolGroupReply:
@@ -267,8 +397,8 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		out := map[string]any{
 			"ok":       resp.OK,
 			"settled":  resp.Settled,
-			"message":  resp.Message,
-			"dispatch": resp.Dispatch,
+			"message":  projectMessage(resp.Message),
+			"dispatch": projectDispatch(resp.Dispatch, true),
 		}
 		if resp.Message != nil {
 			out["code"] = resp.Message.Code
@@ -314,13 +444,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil {
 			return errorResult(err.Error())
 		}
-		msgs := resp.Messages
-		if msgs == nil {
-			msgs = []group.Message{}
-		}
 		return jsonResult(map[string]any{
 			"group":    groupRef,
-			"messages": msgs,
+			"messages": projectMessages(resp.Messages),
 			"hasMore":  resp.HasMore,
 		})
 
@@ -375,13 +501,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil {
 			return errorResult(err.Error())
 		}
-		msgs := resp.Messages
-		if msgs == nil {
-			msgs = []group.Message{}
-		}
 		return jsonResult(map[string]any{
 			"group":     groupRef,
-			"decisions": msgs,
+			"decisions": projectMessages(resp.Messages),
 		})
 
 	case ToolGroupRound:
@@ -404,7 +526,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil {
 			return errorResult(err.Error())
 		}
-		return jsonResult(resp.Round)
+		return jsonResult(projectRound(resp.Round))
 
 	case ToolGroupSearch:
 		var in struct {
@@ -441,14 +563,10 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil {
 			return errorResult(err.Error())
 		}
-		msgs := resp.Messages
-		if msgs == nil {
-			msgs = []group.Message{}
-		}
 		return jsonResult(map[string]any{
 			"group":    groupRef,
 			"query":    query,
-			"messages": msgs,
+			"messages": projectMessages(resp.Messages),
 		})
 
 	default:

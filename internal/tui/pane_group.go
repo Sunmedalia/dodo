@@ -257,6 +257,9 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
+	if v.historyFromSeq > 0 && (len(msgs) == 0 || v.historyFromSeq > msgs[len(msgs)-1].GroupSeq) {
+		v.historyFromSeq = 0
+	}
 	v.hasMoreHistory = hasMore
 	if len(msgs) > 0 {
 		v.lastEarliestSeq = msgs[0].GroupSeq
@@ -997,7 +1000,9 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		if sub == "list" || sub == "show" {
-			a.toggleShowArchivedGroups()
+			if !a.showArchivedGroups {
+				a.toggleShowArchivedGroups()
+			}
 			a.openGroupSwitcherModal(p.ID)
 			return
 		}

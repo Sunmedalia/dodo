@@ -534,6 +534,9 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	if err != nil {
 		return group.Member{}, err
 	}
+	if g.Archived {
+		return group.Member{}, group.ErrGroupArchived
+	}
 
 	source := strings.ToLower(strings.TrimSpace(req.Source))
 	if source == "" {
@@ -809,9 +812,11 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	}
 	m.mu.RUnlock()
 
-	if ws == nil && spec.worktreeMode == group.WorktreeIsolated && spec.workspaceUID != "" {
+	if ws == nil && spec.worktreeMode == group.WorktreeIsolated {
 		// Only reopen a registered checkout of this repository. A directory
 		// with a matching name alone does not establish worktree ownership.
+		// Checking even when spec.workspaceUID is empty allows switching a
+		// member worktree -> shared -> worktree without hitting ErrWorktreeExists.
 		trees, err := gitservice.ListWorktrees(ctx, root)
 		if err != nil {
 			return nil, "", nil, err
@@ -1021,6 +1026,9 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 	g, err := eng.Store().GetGroup(groupRef)
 	if err != nil {
 		return group.Member{}, err
+	}
+	if g.Archived {
+		return group.Member{}, group.ErrGroupArchived
 	}
 	members, err := eng.Store().ListMembers(g.ID)
 	if err != nil {

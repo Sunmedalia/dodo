@@ -60,18 +60,18 @@ func TestListDecisionsAndPinnedDecisions(t *testing.T) {
 		t.Fatalf("unexpected default window: first=%q last=%q", latest[0].Body, latest[len(latest)-1].Body)
 	}
 
-	// Filter by roundSeq.
+	// Filter by roundSeq (excludes untrusted agent decision).
 	r1Decs, err := s.ListDecisions(g.ID, r1.Message.GroupSeq, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r1Decs) != 2 || r1Decs[0].Code != d1.Message.Code || r1Decs[1].Code != agentDec.Message.Code {
+	if len(r1Decs) != 1 || r1Decs[0].Code != d1.Message.Code {
 		t.Fatalf("unexpected round 1 decisions: %+v", r1Decs)
 	}
 
-	// CountDecisions counts all intent=decision rows.
-	if count, err := s.CountDecisions(g.ID); err != nil || count != 27 {
-		t.Fatalf("expected 27 decisions, got %d err=%v", count, err)
+	// CountDecisions counts confirmed human intent=decision rows only.
+	if count, err := s.CountDecisions(g.ID); err != nil || count != 26 {
+		t.Fatalf("expected 26 human decisions, got %d err=%v", count, err)
 	}
 
 	// PinnedDecisions excludes agent decisions and messages at or after beforeSeq.

@@ -24,7 +24,7 @@ func TestGroupCLIPresetsEditAndArchive(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	const daemonID = "lc"
 	cfgPath := filepath.Join(root, "c.json")
-	sockPath := filepath.Join(root, "s.sock")
+	sockPath := daemon.DaemonEndpoint(root, cfgPath, daemonID)
 	metaPath := filepath.Join(root, "d.json")
 
 	cfg := config.Default()

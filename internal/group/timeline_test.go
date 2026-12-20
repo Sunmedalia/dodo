@@ -3,6 +3,7 @@ package group
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -157,5 +158,31 @@ func TestSearchMessagesEscapesLikeWildcards(t *testing.T) {
 	byCode, err := s.SearchMessages(g.ID, m3.Message.Code, 10)
 	if err != nil || len(byCode) != 1 || byCode[0].Code != m3.Message.Code {
 		t.Fatalf("code search got %+v err=%v", byCode, err)
+	}
+
+	// Search by @alias strips leading '@' for sender_alias match.
+	byAlias, err := s.SearchMessages(g.ID, "@codex", 10)
+	if err != nil || len(byAlias) == 0 {
+		t.Fatalf("@alias search got %+v err=%v", byAlias, err)
+	}
+	foundCodexSender := false
+	for _, msg := range byAlias {
+		if strings.Contains(msg.SenderAlias, "codex") {
+			foundCodexSender = true
+		}
+	}
+	if !foundCodexSender {
+		t.Fatalf("expected @codex search to match sender_alias containing codex, got %+v", byAlias)
+	}
+
+	// Blank query on nonexistent group must return ErrGroupNotFound.
+	if _, err := s.SearchMessages("no-such-group", "   ", 10); err == nil {
+		t.Fatal("expected ErrGroupNotFound for blank query on missing group")
+	}
+
+	// ListMessagesSince returns accurate hasMore for forward pagination.
+	sincePage, more, err := s.ListMessagesSince(g.ID, 1, 2)
+	if err != nil || len(sincePage) != 2 || !more {
+		t.Fatalf("ListMessagesSince(1,2) got len=%d hasMore=%v err=%v", len(sincePage), more, err)
 	}
 }

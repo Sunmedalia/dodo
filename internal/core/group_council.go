@@ -77,11 +77,12 @@ func critiqueContext(r group.Round, members []group.Member, self group.Member, t
 	}
 
 	// Render original question first, capping its share so peer reviews retain at
-	// least two thirds of the available budget. Redact peer @mentions in blind
-	// mode so the prompt header does not reveal who participated.
+	// least two thirds of the available budget. Redact peer @mentions with a
+	// uniform [peer] placeholder (never [Response X]) so aligning Stage 1 and
+	// Stage 2 root prompts cannot reveal the shuffled label mapping.
 	rootBody := stages.Root.Body
 	if anonymous {
-		rootBody = group.RedactPeerMentions(rootBody, aliasToLabel, members, self.Alias)
+		rootBody = group.RedactPeerMentions(rootBody, nil, members, self.Alias)
 	}
 	rootOpen := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", stages.Root.GroupSeq, stages.Root.SenderAlias)
 	const rootClose = "\n</human_message>\n"
@@ -178,6 +179,13 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 	if err != nil {
 		return CouncilResult{}, err
 	}
+	if g.Archived {
+		return CouncilResult{}, group.ErrGroupArchived
+	}
+	neededDispatches := 2*len(reviewers) + 1
+	if g.Policy.Normalize().MaxDispatchesPerRound < neededDispatches {
+		return CouncilResult{}, fmt.Errorf("council with %d reviewer(s) requires at least %d maxDispatchesPerRound (current %d)", len(reviewers), neededDispatches, g.Policy.Normalize().MaxDispatchesPerRound)
+	}
 	members, err := eng.Store().ListMembers(g.ID)
 	if err != nil {
 		return CouncilResult{}, err
@@ -225,11 +233,17 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 	councilCtx, cancel := context.WithDeadline(disp.ctx, deadline)
 	rootCode := stage1Res.Message.Code
 	disp.mu.Lock()
+	if disp.stopped || disp.ctx.Err() != nil {
+		disp.mu.Unlock()
+		cancel()
+		return CouncilResult{}, errors.New("group dispatcher is shutting down")
+	}
 	disp.councils[rootCode] = ownedCouncil{
 		cancel:  cancel,
 		groupID: stage1Res.Group.ID,
 		root:    stage1Res.Message.GroupSeq,
 	}
+	disp.wg.Add(1)
 	disp.mu.Unlock()
 
 	var statusMu sync.Mutex
@@ -266,7 +280,6 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 	}
 
 	done := make(chan struct{})
-	disp.wg.Add(1)
 	go func() {
 		defer disp.wg.Done()
 		defer close(done)
@@ -283,16 +296,36 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 				postNotice(reason)
 			}
 		}
+		checkTransition := func(stageLabel string) bool {
+			if disp.ctx.Err() != nil {
+				setStatus(group.CouncilStageCancelled, true, "daemon shutting down")
+				return false
+			}
+			if councilCtx.Err() != nil {
+				if errors.Is(councilCtx.Err(), context.DeadlineExceeded) {
+					abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted before %s: round deadline reached.", stage1Res.Message.GroupSeq, stageLabel))
+				} else {
+					abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop before %s.", stage1Res.Message.GroupSeq, stageLabel))
+				}
+				return false
+			}
+			curG, gerr := eng.Store().GetGroup(stage1Res.Group.ID)
+			if gerr != nil || curG.Archived {
+				abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d stopped before %s: group is unavailable or archived.", stage1Res.Message.GroupSeq, stageLabel))
+				return false
+			}
+			return true
+		}
 
 		// Stage 1: wait for independent blind reviews.
 		s1, cancelled, ctxDone := waitCouncilDispatches(councilCtx, eng, stage1Res.Dispatches)
 		if ctxDone {
-			if disp.ctx.Err() == nil {
-				if errors.Is(councilCtx.Err(), context.DeadlineExceeded) {
-					abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted after stage 1: round deadline reached.", stage1Res.Message.GroupSeq))
-				} else {
-					abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop during stage 1.", stage1Res.Message.GroupSeq))
-				}
+			if disp.ctx.Err() != nil {
+				setStatus(group.CouncilStageCancelled, true, "daemon shutting down")
+			} else if errors.Is(councilCtx.Err(), context.DeadlineExceeded) {
+				abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted after stage 1: round deadline reached.", stage1Res.Message.GroupSeq))
+			} else {
+				abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop during stage 1.", stage1Res.Message.GroupSeq))
 			}
 			return
 		}
@@ -300,10 +333,26 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 			abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop during stage 1.", stage1Res.Message.GroupSeq))
 			return
 		}
-		var s1Replied []string
+		s1MemberIDs := make(map[string]bool, len(s1))
 		for _, d := range s1 {
 			if d.Status == group.DispatchReplied {
-				s1Replied = append(s1Replied, d.MemberAlias)
+				s1MemberIDs[d.MemberID] = true
+			}
+		}
+		// Re-resolve surviving Stage 1 reviewers by stable MemberID so a member
+		// removed or renamed before Stage 2 does not abort or misroute the council.
+		var s1Replied []string
+		if curMembers, merr := eng.Store().ListMembers(stage1Res.Group.ID); merr == nil {
+			for _, cm := range curMembers {
+				if s1MemberIDs[cm.ID] {
+					s1Replied = append(s1Replied, cm.Alias)
+				}
+			}
+		} else {
+			for _, d := range s1 {
+				if d.Status == group.DispatchReplied {
+					s1Replied = append(s1Replied, d.MemberAlias)
+				}
 			}
 		}
 		if len(s1Replied) < group.MinCritiqueResponses {
@@ -312,7 +361,10 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 			return
 		}
 
-		// Stage 2: anonymized cross-critique among replying reviewers.
+		// Stage 2: anonymized cross-critique among surviving replying reviewers.
+		if !checkTransition("stage 2") {
+			return
+		}
 		setStatus(group.CouncilStageCritique, false, "")
 		modeLabel := "anonymous"
 		if !req.Anonymous {
@@ -325,14 +377,19 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 			abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted before stage 2: %s", stage1Res.Message.GroupSeq, err.Error()))
 			return
 		}
+		if councilCtx.Err() != nil {
+			_, _ = m.StopRoundDispatches(stage1Res.Group.ID, rootCode, "")
+			checkTransition("stage 2")
+			return
+		}
 		s2, cancelled, ctxDone := waitCouncilDispatches(councilCtx, eng, s2Res.Dispatches)
 		if ctxDone {
-			if disp.ctx.Err() == nil {
-				if errors.Is(councilCtx.Err(), context.DeadlineExceeded) {
-					abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted after stage 2: round deadline reached.", stage1Res.Message.GroupSeq))
-				} else {
-					abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop during stage 2.", stage1Res.Message.GroupSeq))
-				}
+			if disp.ctx.Err() != nil {
+				setStatus(group.CouncilStageCancelled, true, "daemon shutting down")
+			} else if errors.Is(councilCtx.Err(), context.DeadlineExceeded) {
+				abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted after stage 2: round deadline reached.", stage1Res.Message.GroupSeq))
+			} else {
+				abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop during stage 2.", stage1Res.Message.GroupSeq))
 			}
 			return
 		}
@@ -353,6 +410,9 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 		}
 
 		// Stage 3: chair synthesis via Summarize.
+		if !checkTransition("stage 3") {
+			return
+		}
 		setStatus(group.CouncilStageSummary, false, "")
 		postNotice(fmt.Sprintf("Council #%d stage 2 complete (%d/%d critiques replied). Starting stage 3 summary by @%s.",
 			stage1Res.Message.GroupSeq, s2Replied, len(s2), chair))
@@ -361,14 +421,19 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 			abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted before stage 3: %s", stage1Res.Message.GroupSeq, err.Error()))
 			return
 		}
+		if councilCtx.Err() != nil {
+			_, _ = m.StopRoundDispatches(stage1Res.Group.ID, rootCode, "")
+			checkTransition("stage 3")
+			return
+		}
 		s3, cancelled, ctxDone := waitCouncilDispatches(councilCtx, eng, s3Res.Dispatches)
 		if ctxDone {
-			if disp.ctx.Err() == nil {
-				if errors.Is(councilCtx.Err(), context.DeadlineExceeded) {
-					abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted during stage 3: round deadline reached.", stage1Res.Message.GroupSeq))
-				} else {
-					abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop during stage 3.", stage1Res.Message.GroupSeq))
-				}
+			if disp.ctx.Err() != nil {
+				setStatus(group.CouncilStageCancelled, true, "daemon shutting down")
+			} else if errors.Is(councilCtx.Err(), context.DeadlineExceeded) {
+				abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted during stage 3: round deadline reached.", stage1Res.Message.GroupSeq))
+			} else {
+				abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop during stage 3.", stage1Res.Message.GroupSeq))
 			}
 			return
 		}
@@ -436,26 +501,38 @@ func waitCouncilDispatches(ctx context.Context, eng *group.Engine, dispatches []
 	for {
 		latest := make([]group.Dispatch, 0, len(dispatches))
 		allDone := true
-		anyCancelled := false
+		cancelledCount := 0
+		repliedCount := 0
 		for _, d := range dispatches {
 			cur, err := eng.Store().GetDispatch(d.ID)
 			if err != nil {
+				if errors.Is(err, group.ErrDispatchNotFound) {
+					return latest, true, false
+				}
 				latest = append(latest, d)
+				allDone = false
 				continue
 			}
 			latest = append(latest, cur)
 			if cur.Status == group.DispatchCancelled {
-				anyCancelled = true
+				cancelledCount++
+			}
+			if cur.Status == group.DispatchReplied {
+				repliedCount++
 			}
 			if !group.IsTerminalDispatchStatus(cur.Status) {
 				allDone = false
 			}
 		}
-		if anyCancelled {
-			return latest, true, false
-		}
 		if allDone {
-			return latest, false, false
+			// Treat as cancelled only when cancellation left fewer than the
+			// minimum required replies (or cancelled the single chair dispatch).
+			need := group.MinCritiqueResponses
+			if len(dispatches) < need {
+				need = len(dispatches)
+			}
+			allNonRepliedCancelled := cancelledCount > 0 && cancelledCount == len(dispatches)-repliedCount
+			return latest, allNonRepliedCancelled && repliedCount < need, false
 		}
 		select {
 		case <-ctx.Done():

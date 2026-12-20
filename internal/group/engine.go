@@ -105,6 +105,10 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
+	if g.Archived {
+		e.store.mu.Unlock()
+		return PostResult{}, ErrGroupArchived
+	}
 	members, err := e.store.listMembersLocked(tx, g.ID)
 	if err != nil {
 		e.store.mu.Unlock()
@@ -417,6 +421,10 @@ func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult,
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
+	if g.Archived {
+		e.store.mu.Unlock()
+		return PostResult{}, ErrGroupArchived
+	}
 	members, err := e.store.listMembersLocked(tx, g.ID)
 	if err != nil {
 		e.store.mu.Unlock()
@@ -605,6 +613,10 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 	if err != nil {
 		e.store.mu.Unlock()
 		return Message{}, Dispatch{}, false, err
+	}
+	if g.Archived {
+		e.store.mu.Unlock()
+		return Message{}, Dispatch{}, false, ErrGroupArchived
 	}
 	members, err := e.store.listMembersLocked(tx, g.ID)
 	if err != nil {

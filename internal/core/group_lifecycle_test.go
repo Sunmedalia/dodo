@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -326,5 +327,77 @@ func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *test
 	}
 	if got := agentFor(reopened.PaneUID).summary().ReasoningEffort; got != "high" {
 		t.Fatalf("expected reopened controller ReasoningEffort=high after session resume, got %q", got)
+	}
+}
+
+func TestArchivedGroupRejectsMutationsAndEnsureDefaultSkipsArchived(t *testing.T) {
+	m, eng, g := groupFixture(t)
+	if _, err := m.ArchiveGroup(g.ID); err != nil {
+		t.Fatalf("ArchiveGroup: %v", err)
+	}
+	if _, err := eng.PostMessage(group.PostInput{GroupRef: g.ID, SenderType: group.SenderHuman, Body: "nope"}); !errors.Is(err, group.ErrGroupArchived) {
+		t.Fatalf("expected ErrGroupArchived on PostMessage, got %v", err)
+	}
+	if _, err := eng.Store().UpdateGroupTopic(g.ID, "nope"); !errors.Is(err, group.ErrGroupArchived) {
+		t.Fatalf("expected ErrGroupArchived on UpdateGroupTopic, got %v", err)
+	}
+	if _, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: "alice", NewAlias: "al"}); !errors.Is(err, group.ErrGroupArchived) {
+		t.Fatalf("expected ErrGroupArchived on UpdateGroupMember, got %v", err)
+	}
+
+	// Archiving #general must not cause EnsureDefaultGroup to return an archived group.
+	gen, err := eng.Store().EnsureDefaultGroup(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ArchiveGroup(gen.ID); err != nil {
+		t.Fatal(err)
+	}
+	next, err := eng.Store().EnsureDefaultGroup(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Archived || next.ID == gen.ID {
+		t.Fatalf("expected active replacement default group, got %+v", next)
+	}
+}
+
+func TestUpdateGroupMemberRejectsMalformedModelSlash(t *testing.T) {
+	root := t.TempDir()
+	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
+	cfg.AgentSecrets = map[string]string{"anthropic": "test-key"}
+	m := NewWorkspaceManager(ManagerOptions{
+		Root:        root,
+		Config:      cfg,
+		InboxPath:   filepath.Join(root, "inbox", "test.jsonl"),
+		SkipTermPTY: true,
+	})
+	t.Cleanup(m.Close)
+	eng, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := eng.Store().CreateGroup("edit-slash", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
+		Group:            g.ID,
+		AgentID:          config.NativeAgentID,
+		Alias:            "dodo",
+		Source:           group.SourceSpawned,
+		ProviderOverride: "anthropic",
+		ModelOverride:    "claude-sonnet-4-5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := "anthropic/"
+	if _, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
+		Group:         g.ID,
+		Member:        mem.ID,
+		ModelOverride: &bad,
+	}); err == nil {
+		t.Fatal("expected trailing-slash model override to fail")
 	}
 }

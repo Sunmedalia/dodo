@@ -3539,6 +3539,7 @@ func (m *WorkspaceManager) Close() {
 		return
 	}
 	m.stopBackgroundDrain()
+	m.stopGroupFeedback()
 	m.closeGroups()
 	m.bgMu.Lock()
 	m.bgClosed = true

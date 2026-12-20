@@ -94,12 +94,12 @@ func (m GroupPresetMember) Clone() GroupPresetMember {
 
 // GroupPreset defines a reusable Agent Group template (topic, policy patch, members).
 type GroupPreset struct {
-	ID          string              `json:"id,omitempty"`
+	ID          string              `json:"-"`
 	Description string              `json:"description,omitempty"`
 	Topic       string              `json:"topic,omitempty"`
 	Policy      *GroupPresetPolicy  `json:"policy,omitempty"`
 	Members     []GroupPresetMember `json:"members,omitempty"`
-	Source      string              `json:"source,omitempty"`
+	Source      string              `json:"-"`
 }
 
 // Clone returns a deep copy of the group preset.
@@ -115,7 +115,13 @@ func (p GroupPreset) Clone() GroupPreset {
 	return cp
 }
 
-var groupPresetIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
+var (
+	groupPresetIDRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
+	groupPresetAliasRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	reservedGroupAlias = map[string]bool{
+		"all": true, "everyone": true, "human": true, "system": true, "here": true,
+	}
+)
 
 func normalizeGroupPresetID(id string) string {
 	return strings.ToLower(strings.TrimSpace(id))
@@ -247,9 +253,20 @@ func ValidateGroupPresets(presets map[string]GroupPreset) error {
 				return fmt.Errorf("groupPresets.%s.policy.replyTimeoutSec: must be between 10 and 3600", rawID)
 			}
 		}
+		seenAliases := make(map[string]bool, len(p.Members))
 		for i, m := range p.Members {
 			if strings.TrimSpace(m.Agent) == "" {
 				return fmt.Errorf("groupPresets.%s.members[%d].agent: is required", rawID, i)
+			}
+			if rawAlias := strings.TrimSpace(m.Alias); rawAlias != "" {
+				normAlias := strings.ToLower(strings.TrimPrefix(rawAlias, "@"))
+				if !groupPresetAliasRe.MatchString(normAlias) || reservedGroupAlias[normAlias] {
+					return fmt.Errorf("groupPresets.%s.members[%d].alias: invalid or reserved alias %q", rawID, i, m.Alias)
+				}
+				if seenAliases[normAlias] {
+					return fmt.Errorf("groupPresets.%s.members[%d].alias: duplicate alias %q", rawID, i, m.Alias)
+				}
+				seenAliases[normAlias] = true
 			}
 			switch strings.ToLower(strings.TrimSpace(m.Worktree)) {
 			case "", "shared", "worktree", "new":

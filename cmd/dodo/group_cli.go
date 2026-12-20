@@ -185,11 +185,8 @@ Global Flags:
 }
 
 func callGroupRPC(g muxGlobalOpts, timeout time.Duration, req group.Request) (group.Response, error) {
-	switch req.Op {
-	case "group.send", "group.reply", "group.continue", "group.summarize", "group.critique", "group.council", "group.decision":
-		req.CallerPaneUID = strings.TrimSpace(os.Getenv("DODO_PANE_UID"))
-		req.CallerPaneRef = strings.TrimSpace(os.Getenv("DODO_PANE_REF"))
-	}
+	req.CallerPaneUID = strings.TrimSpace(os.Getenv("DODO_PANE_UID"))
+	req.CallerPaneRef = strings.TrimSpace(os.Getenv("DODO_PANE_REF"))
 	if g.ConfigPath == "" {
 		g.ConfigPath = config.ResolveGlobalConfigPath("")
 	}
@@ -451,6 +448,9 @@ func groupCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	archivedOnly := fs.Bool("archived", false, "")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
+	}
+	if *showAll && *archivedOnly {
+		return 1, errors.New("use either --all or --archived, not both")
 	}
 	resp, err := callGroupRPC(*opts, 0, group.Request{
 		Op:              "group.list",
@@ -998,6 +998,12 @@ func groupCmdHistory(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo group history <group> [--since <seq>] [--before <seq>] [--limit 50]")
 	}
+	if *since < 0 || *before < 0 {
+		return 1, errors.New("--since and --before must be non-negative")
+	}
+	if *limit < 0 {
+		return 1, errors.New("--limit must be non-negative")
+	}
 	if *since > 0 && *before > 0 {
 		return 1, errors.New("use either --since or --before, not both")
 	}
@@ -1030,6 +1036,9 @@ func groupCmdSearch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	}
 	if len(pos) < 2 {
 		return 1, errors.New("usage: dodo group search <group> <query> [--limit 30] [--json]")
+	}
+	if *limit < 0 {
+		return 1, errors.New("--limit must be non-negative")
 	}
 	query := strings.Join(pos[1:], " ")
 	resp, err := callGroupRPC(*opts, 0, group.Request{

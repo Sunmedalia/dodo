@@ -19,18 +19,19 @@ func (m *WorkspaceManager) ListGroupsWithOptions(includeArchived bool) ([]group.
 	return eng.Store().ListGroupsWithOptions(includeArchived)
 }
 
-// ArchiveGroup cancels active dispatches for groupRef and marks it archived.
+// ArchiveGroup marks groupRef archived first (blocking new dispatches) and then
+// cancels any active dispatches for that group.
 func (m *WorkspaceManager) ArchiveGroup(groupRef string) (group.Group, error) {
 	eng, _, err := m.groupEngine()
 	if err != nil {
 		return group.Group{}, err
 	}
-	if _, err := m.StopGroupDispatches(groupRef, ""); err != nil {
-		return group.Group{}, err
-	}
 	g, err := eng.Store().SetGroupArchived(groupRef, true)
 	if err != nil {
 		return group.Group{}, err
+	}
+	if _, err := m.StopGroupDispatches(g.ID, ""); err != nil {
+		return g, err
 	}
 	m.publishGroupEvent("group.updated", g.ID, "", "archived", g.Name)
 	return g, nil
@@ -101,6 +102,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	g, err := eng.Store().GetGroup(req.Group)
 	if err != nil {
 		return group.Member{}, err
+	}
+	if g.Archived {
+		return group.Member{}, group.ErrGroupArchived
 	}
 	members, err := eng.Store().ListMembers(g.ID)
 	if err != nil {
@@ -175,103 +179,153 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	if mem.Source == group.SourceSpawned {
 		if mem.AgentID == config.NativeAgentID && req.ProviderOverride == nil && req.ModelOverride != nil && strings.Contains(newModel, "/") {
 			p, mdl, _ := strings.Cut(newModel, "/")
-			newProv, newModel = strings.TrimSpace(p), strings.TrimSpace(mdl)
+			p, mdl = strings.TrimSpace(p), strings.TrimSpace(mdl)
+			if p == "" || mdl == "" {
+				return group.Member{}, fmt.Errorf("invalid model override %q (expected provider/model)", newModel)
+			}
+			newProv, newModel = p, mdl
 		}
 		if newModel == "" && req.ModelOverride != nil && req.ProviderOverride == nil {
 			newProv = ""
 		}
-		newProv, newModel, newEffort, err = m.validateSpawnLaunchConfig(mem.AgentID, newProv, newModel, newEffort)
-		if err != nil {
-			return group.Member{}, err
-		}
-	}
-
-	worktreeChanged := mem.Source == group.SourceSpawned && newWorktree != mem.WorktreeMode
-	updated, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
-		if target.ID != mem.ID {
-			return group.ErrMemberNotFound
-		}
-		if strings.TrimSpace(req.NewAlias) != "" {
-			target.Alias = req.NewAlias
-		}
-		if req.Role != nil {
-			target.Role = strings.TrimSpace(*req.Role)
-		}
-		if target.Source == group.SourceSpawned {
-			target.ProviderOverride = newProv
-			target.ModelOverride = newModel
-			target.ReasoningEffort = newEffort
-			target.WorktreeMode = newWorktree
-			if worktreeChanged && !req.Restart {
-				// Clear bound workspace so next Reopen spawns in the new worktree mode.
-				target.WorkspaceUID = ""
+		launchChanged := newProv != mem.ProviderOverride || newModel != mem.ModelOverride || newEffort != mem.ReasoningEffort
+		if launchChanged || req.Restart {
+			newProv, newModel, newEffort, err = m.validateSpawnLaunchConfig(mem.AgentID, newProv, newModel, newEffort)
+			if err != nil {
+				return group.Member{}, err
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		return group.Member{}, err
 	}
 
-	enriched := m.enrichMembers(g.ID, []group.Member{updated})[0]
-	if !req.Restart || updated.Source != group.SourceSpawned {
-		m.publishGroupEvent("group.member", g.ID, updated.Alias, "updated", updated.Role)
-		return enriched, nil
+	// Validate new alias uniqueness up front before spawning or mutating.
+	newAlias := mem.Alias
+	if strings.TrimSpace(req.NewAlias) != "" {
+		normNew := group.NormalizeAlias(req.NewAlias)
+		if !group.ValidAlias(normNew) {
+			return group.Member{}, fmt.Errorf("invalid alias %q", req.NewAlias)
+		}
+		for _, cand := range members {
+			if cand.ID != mem.ID && group.NormalizeAlias(cand.Alias) == normNew {
+				return group.Member{}, group.ErrAliasTaken
+			}
+		}
+		newAlias = normNew
 	}
-
-	// If offline and restart requested, reopen with new config.
-	if enriched.Status == "offline" || enriched.PaneRef == "" {
-		return m.ReopenGroupMember(ctx, g.ID, updated.ID, nil)
+	newRole := mem.Role
+	if req.Role != nil {
+		newRole = strings.TrimSpace(*req.Role)
 	}
+	worktreeChanged := mem.Source == group.SourceSpawned && newWorktree != mem.WorktreeMode
 
-	// Online spawned member: restart pane with new launch configuration while preserving memory.
+	// Acquire the per-member reopening guard before touching SQLite or spawning
+	// so concurrent edits/reopens cannot clobber each other.
 	disp.mu.Lock()
-	if disp.reopening[updated.ID] {
+	if disp.reopening[mem.ID] {
 		disp.mu.Unlock()
 		return group.Member{}, errors.New("member is already reopening")
 	}
-	disp.reopening[updated.ID] = true
+	disp.reopening[mem.ID] = true
 	disp.mu.Unlock()
-	defer func() {
-		disp.mu.Lock()
-		delete(disp.reopening, updated.ID)
-		disp.mu.Unlock()
-	}()
+	reopenReleased := false
+	releaseReopen := func() {
+		if !reopenReleased {
+			reopenReleased = true
+			disp.mu.Lock()
+			delete(disp.reopening, mem.ID)
+			disp.mu.Unlock()
+		}
+	}
+	defer releaseReopen()
 
-	stopped, err := eng.Stop(g.ID, "", updated.ID, false)
+	commitMetadata := func(clearWS bool) (group.Member, error) {
+		return eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
+			if target.ID != mem.ID {
+				return group.ErrMemberNotFound
+			}
+			if strings.TrimSpace(req.NewAlias) != "" {
+				target.Alias = newAlias
+			}
+			if req.Role != nil {
+				target.Role = newRole
+			}
+			if target.Source == group.SourceSpawned {
+				target.ProviderOverride = newProv
+				target.ModelOverride = newModel
+				target.ReasoningEffort = newEffort
+				target.WorktreeMode = newWorktree
+				if clearWS {
+					target.WorkspaceUID = ""
+				}
+			}
+			return nil
+		})
+	}
+
+	preEnriched := m.enrichMembers(g.ID, []group.Member{mem})[0]
+	if !req.Restart || mem.Source != group.SourceSpawned {
+		updated, err := commitMetadata(worktreeChanged)
+		if err != nil {
+			return group.Member{}, err
+		}
+		if updated.Alias != mem.Alias && updated.PaneUID != "" {
+			m.mu.Lock()
+			if _, p, rerr := m.resolveTargetLocked(updated.PaneUID); rerr == nil && p != nil {
+				p.CustomTitle = updated.Alias
+			}
+			m.mu.Unlock()
+		}
+		m.publishGroupEvent("group.member", g.ID, updated.Alias, "updated", updated.Role)
+		return m.enrichMembers(g.ID, []group.Member{updated})[0], nil
+	}
+
+	// Offline spawned member with Restart requested: commit edits (clearing stale
+	// WorkspaceUID when worktreeMode changed), release the guard to avoid
+	// self-deadlock, then delegate to ReopenGroupMember.
+	if preEnriched.Status == "offline" || preEnriched.PaneRef == "" {
+		updated, err := commitMetadata(worktreeChanged)
+		if err != nil {
+			return group.Member{}, err
+		}
+		releaseReopen()
+		return m.ReopenGroupMember(ctx, g.ID, updated.ID, nil)
+	}
+
+	// Online spawned member: stop dispatches and spawn the replacement pane BEFORE
+	// committing DB changes so a spawn failure leaves DB and old pane intact.
+	stopped, err := eng.Stop(g.ID, "", mem.ID, false)
 	if err != nil {
 		return group.Member{}, err
 	}
 	disp.stopOwned(stopped)
 
 	oldPaneID := 0
-	if updated.PaneUID != "" {
+	if mem.PaneUID != "" {
 		m.mu.RLock()
-		if _, p, rerr := m.resolveTargetLocked(updated.PaneUID); rerr == nil && p != nil {
+		if _, p, rerr := m.resolveTargetLocked(mem.PaneUID); rerr == nil && p != nil {
 			oldPaneID = p.ID
 		}
 		m.mu.RUnlock()
 	}
 
-	memory, err := eng.Store().MemberMemory(updated.ID)
+	memory, err := eng.Store().MemberMemory(mem.ID)
 	if err != nil {
 		return group.Member{}, err
 	}
-	wsUIDHint := updated.WorkspaceUID
+	wsUIDHint := mem.WorkspaceUID
 	if worktreeChanged {
 		wsUIDHint = ""
 	}
 	targetPane, wsUID, sess, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
 		group:            g,
-		memberID:         updated.ID,
-		alias:            updated.Alias,
-		agentID:          updated.AgentID,
-		providerOverride: updated.ProviderOverride,
-		modelOverride:    updated.ModelOverride,
-		reasoningEffort:  updated.ReasoningEffort,
-		worktreeMode:     updated.WorktreeMode,
+		memberID:         mem.ID,
+		alias:            newAlias,
+		agentID:          mem.AgentID,
+		providerOverride: newProv,
+		modelOverride:    newModel,
+		reasoningEffort:  newEffort,
+		worktreeMode:     newWorktree,
 		workspaceUID:     wsUIDHint,
-		managedHidden:    updated.ManagedHidden,
+		managedHidden:    mem.ManagedHidden,
 	})
 	if err != nil {
 		return group.Member{}, err
@@ -281,16 +335,26 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	if targetPane.Agent != nil && memory.NativeSession != "" {
 		resumed = targetPane.Agent.ResumeSession(memory.NativeSession) == nil
 	}
-	if resumed && updated.ReasoningEffort != "" {
-		_ = targetPane.Agent.SetReasoningEffort(updated.ReasoningEffort)
+	if resumed && newEffort != "" {
+		_ = targetPane.Agent.SetReasoningEffort(newEffort)
 	}
-	rebound, err := eng.Store().UpdateMember(g.ID, updated.ID, func(target *group.Member) error {
-		if target.ID != updated.ID {
+	rebound, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
+		if target.ID != mem.ID {
 			return group.ErrMemberNotFound
+		}
+		if strings.TrimSpace(req.NewAlias) != "" {
+			target.Alias = newAlias
+		}
+		if req.Role != nil {
+			target.Role = newRole
 		}
 		if !resumed {
 			target.LastSeenSeq = min(target.LastSeenSeq, memory.JoinedSeq)
 		}
+		target.ProviderOverride = newProv
+		target.ModelOverride = newModel
+		target.ReasoningEffort = newEffort
+		target.WorktreeMode = newWorktree
 		target.PaneUID = targetPane.UID
 		target.WorkspaceUID = wsUID
 		target.Source = group.SourceSpawned

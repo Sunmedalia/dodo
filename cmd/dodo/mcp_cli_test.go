@@ -256,6 +256,41 @@ func TestMCPGroupEndToEndAndAuth(t *testing.T) {
 			t.Fatalf("beta message leaked on id=%d", id)
 		}
 	}
+
+	// Verify internal paneUid / memberId fields are never leaked by group_read / group_round / group_reply.
+	for _, id := range []int{5, 7, 9} {
+		txt, _ := toolText(id)
+		if strings.Contains(txt, `"senderPaneUid"`) || strings.Contains(txt, `"paneUid"`) || strings.Contains(txt, `"memberId"`) {
+			t.Fatalf("internal identity field leaked in id=%d response: %s", id, txt)
+		}
+	}
+
+	// Launching dodo mcp group with empty DODO_PANE_UID / DODO_PANE_REF must fail closed.
+	t.Setenv("DODO_PANE_UID", "")
+	t.Setenv("DODO_PANE_REF", "")
+	var fcIn, fcOut, fcErr bytes.Buffer
+	for i, tool := range []string{"group_read", "group_members", "group_decisions", "group_round"} {
+		b, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      i + 1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": tool, "arguments": map[string]any{"group": alpha.ID}},
+		})
+		fcIn.Write(b)
+		fcIn.WriteByte('\n')
+	}
+	if code, err := runMCPCLIWithContext(context.Background(), muxGlobalOpts{SocketPath: sockPath}, []string{"group"}, muxCLIEnv{
+		Stdin:  &fcIn,
+		Stdout: &fcOut,
+		Stderr: &fcErr,
+	}); err != nil || code != 0 {
+		t.Fatalf("fail-closed mcp run failed: code=%d err=%v stderr=%s", code, err, fcErr.String())
+	}
+	for _, line := range strings.Split(strings.TrimSpace(fcOut.String()), "\n") {
+		if !strings.Contains(line, `"isError":true`) || !strings.Contains(line, group.ErrUnauthorized.Error()) {
+			t.Fatalf("expected fail-closed unauthorized response with empty caller env, got: %s", line)
+		}
+	}
 }
 
 func TestMCPPrintConfigCLI(t *testing.T) {

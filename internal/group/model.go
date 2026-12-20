@@ -82,6 +82,7 @@ var (
 	ErrDispatchNotFound = errors.New("group dispatch not found")
 	ErrAliasTaken       = errors.New("group alias already taken")
 	ErrGroupNameTaken   = errors.New("group name already exists")
+	ErrGroupArchived    = errors.New("group is archived")
 	ErrUnauthorized     = errors.New("caller is not authorized for this group action")
 
 	aliasRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -497,6 +498,7 @@ type Request struct {
 	ClosePane        bool         `json:"closePane,omitempty"`
 	CallerPaneUID    string       `json:"callerPaneUid,omitempty"`
 	CallerPaneRef    string       `json:"callerPaneRef,omitempty"`
+	CallerIsMCP      bool         `json:"callerIsMcp,omitempty"`
 	DispatchID       string       `json:"dispatchId,omitempty"`
 	ReplyTo          string       `json:"replyTo,omitempty"`
 	Body             string       `json:"body,omitempty"`

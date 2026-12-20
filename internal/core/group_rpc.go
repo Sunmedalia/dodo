@@ -27,14 +27,28 @@ func (m *WorkspaceManager) StopRoundDispatches(groupRef, roundRef, alias string)
 }
 
 // A pane that belongs to another group or can no longer be resolved must
-// never silently acquire the operator's routing privileges.
-func (m *WorkspaceManager) groupCaller(store *group.Store, req group.Request) ([]group.Member, bool, error) {
+// never silently acquire the operator's routing privileges. MCP bridge callers
+// are strictly unprivileged and fail closed when no member pane identity is present.
+func (m *WorkspaceManager) groupCallerInfo(store *group.Store, req group.Request) ([]group.Member, string, bool, error) {
 	ref := strings.TrimSpace(req.CallerPaneUID)
 	if ref == "" {
 		ref = strings.TrimSpace(req.CallerPaneRef)
 	}
+	if req.CallerIsMCP {
+		if ref == "" {
+			return nil, "", false, nil
+		}
+		uid := ref
+		m.mu.RLock()
+		if _, p, err := m.resolveTargetLocked(ref); err == nil && p != nil {
+			uid = p.UID
+		}
+		m.mu.RUnlock()
+		members, err := store.FindMembersByPaneUID(uid)
+		return members, uid, false, err
+	}
 	if ref == "" {
-		return nil, true, nil
+		return nil, "", true, nil
 	}
 	uid, operator := ref, false
 	m.mu.RLock()
@@ -44,7 +58,12 @@ func (m *WorkspaceManager) groupCaller(store *group.Store, req group.Request) ([
 	}
 	m.mu.RUnlock()
 	members, err := store.FindMembersByPaneUID(uid)
-	return members, operator && len(members) == 0, err
+	return members, uid, operator && len(members) == 0, err
+}
+
+func (m *WorkspaceManager) groupCaller(store *group.Store, req group.Request) ([]group.Member, bool, error) {
+	members, _, operator, err := m.groupCallerInfo(store, req)
+	return members, operator, err
 }
 
 func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (group.Response, error) {
@@ -54,35 +73,51 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 	}
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 
-	if op == "group.summarize" || op == "group.critique" || op == "group.council" || op == "group.continue" || op == "group.decision" {
+	switch op {
+	case "group.presets", "group.create", "group.list", "group.archive", "group.unarchive",
+		"group.delete", "group.topic", "group.policy", "group.candidates",
+		"group.add_member", "group.update_member", "group.remove_member", "group.reopen_member",
+		"group.summarize", "group.critique", "group.council", "group.continue",
+		"group.decision", "group.stop", "group.clear", "group.export":
 		_, operator, err := m.groupCaller(eng.Store(), req)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
 		if !operator {
+			if req.CallerIsMCP {
+				return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
+			}
 			return group.Response{}, invalidControl("only the operator may " + strings.TrimPrefix(op, "group."))
 		}
-	}
-	if op == "group.show" || op == "group.history" || op == "group.round" || op == "group.decisions" || op == "group.search" {
-		if strings.TrimSpace(req.CallerPaneUID) != "" || strings.TrimSpace(req.CallerPaneRef) != "" {
-			memberships, operator, err := m.groupCaller(eng.Store(), req)
+
+	case "group.show", "group.history", "group.round", "group.decisions", "group.search":
+		memberships, callerUID, operator, err := m.groupCallerInfo(eng.Store(), req)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		if !operator {
+			if len(memberships) == 0 {
+				return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
+			}
+			g, err := eng.Store().GetGroup(req.Group)
 			if err != nil {
 				return group.Response{}, mapGroupErr(err)
 			}
-			if !operator {
-				g, err := eng.Store().GetGroup(req.Group)
-				if err != nil {
-					return group.Response{}, mapGroupErr(err)
+			joined := false
+			for _, mem := range memberships {
+				if mem.GroupID == g.ID {
+					joined = true
+					break
 				}
-				joined := false
-				for _, mem := range memberships {
-					if mem.GroupID == g.ID {
-						joined = true
-						break
-					}
-				}
-				if !joined {
-					return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
+			}
+			if !joined {
+				return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
+			}
+			if op != "group.decisions" {
+				if blind, berr := eng.Store().HasBlindActiveDispatchForPane(g.ID, callerUID); berr != nil {
+					return group.Response{}, mapGroupErr(berr)
+				} else if blind {
+					return group.Response{}, invalidControl("group read tools are disabled during blind independent review or anonymous critique; rely on the provided context envelope")
 				}
 			}
 		}
@@ -171,7 +206,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 
 	case "group.delete":
 		if _, err := m.StopGroupDispatches(req.Group, ""); err != nil {
-			return group.Response{}, err
+			return group.Response{}, mapGroupErr(err)
 		}
 		g, err := eng.Store().DeleteGroup(req.Group)
 		if err != nil {
@@ -478,6 +513,15 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			Council:    &res.Status,
 		}, nil
 	case "group.history":
+		if req.SinceSeq < 0 || req.BeforeSeq < 0 {
+			return group.Response{}, invalidControl("sinceSeq and beforeSeq must be non-negative")
+		}
+		if req.Limit < 0 {
+			return group.Response{}, invalidControl("limit must be non-negative")
+		}
+		if req.SinceSeq > 0 && req.BeforeSeq > 0 {
+			return group.Response{}, invalidControl("sinceSeq and beforeSeq are mutually exclusive")
+		}
 		if req.BeforeSeq > 0 || req.SinceSeq <= 0 {
 			msgs, hasMore, err := eng.Store().ListMessagesBefore(req.Group, req.BeforeSeq, req.Limit)
 			if err != nil {
@@ -485,11 +529,11 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			}
 			return group.Response{OK: true, Messages: msgs, HasMore: hasMore}, nil
 		}
-		msgs, err := eng.Store().ListMessages(req.Group, req.SinceSeq, req.Limit)
+		msgs, hasMore, err := eng.Store().ListMessagesSince(req.Group, req.SinceSeq, req.Limit)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
-		return group.Response{OK: true, Messages: msgs}, nil
+		return group.Response{OK: true, Messages: msgs, HasMore: hasMore}, nil
 
 	case "group.search":
 		msgs, err := eng.Store().SearchMessages(req.Group, req.Query, req.Limit)
@@ -559,7 +603,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 
 	case "group.clear":
 		if _, err := m.StopGroupDispatches(req.Group, ""); err != nil {
-			return group.Response{}, err
+			return group.Response{}, mapGroupErr(err)
 		}
 		if err := eng.Store().ClearMessages(req.Group); err != nil {
 			return group.Response{}, mapGroupErr(err)

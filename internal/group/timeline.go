@@ -73,19 +73,91 @@ func (s *Store) ListMessagesBefore(groupRef string, beforeSeq int64, limit int) 
 	return desc, hasMore, nil
 }
 
-// SearchMessages searches a group's messages by body, sender_alias, or code.
-// LIKE wildcards ('%', '_', '\') are escaped strictly. Results are returned
-// newest first (descending group_seq).
-func (s *Store) SearchMessages(groupRef, query string, limit int) ([]Message, error) {
-	q := strings.TrimSpace(query)
-	if q == "" {
-		return nil, nil
+// ListMessagesSince returns up to limit messages strictly after sinceSeq in
+// ascending group_seq order, along with hasMore reporting whether later messages exist.
+func (s *Store) ListMessagesSince(groupRef string, sinceSeq int64, limit int) (msgs []Message, hasMore bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, err := s.getGroupLocked(nil, groupRef)
+	if err != nil {
+		return nil, false, err
 	}
+	if limit <= 0 {
+		limit = DefaultHistoryPageSize
+	}
+	if limit > maxTimelineQueryLimit {
+		limit = maxTimelineQueryLimit
+	}
+	rows, err := s.db.Query(
+		`SELECT `+msgSelectCols+` FROM group_messages
+		 WHERE group_id = ? AND group_seq > ?
+		 ORDER BY group_seq ASC LIMIT ?`,
+		g.ID, sinceSeq, limit+1,
+	)
+	out, err := readMessages(rows, err)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(out) > limit {
+		hasMore = true
+		out = out[:limit]
+	}
+	return out, hasMore, nil
+}
+
+// ListMessagesFrom returns messages with group_seq >= fromSeq in ascending order
+// (bounded by limit when limit > 0), along with hasMore indicating whether earlier
+// messages exist before the first returned message.
+func (s *Store) ListMessagesFrom(groupRef string, fromSeq int64, limit int) (msgs []Message, hasMore bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, err := s.getGroupLocked(nil, groupRef)
+	if err != nil {
+		return nil, false, err
+	}
+	var rows *sql.Rows
+	if limit > 0 {
+		rows, err = s.db.Query(
+			`SELECT `+msgSelectCols+` FROM group_messages
+			 WHERE group_id = ? AND group_seq >= ?
+			 ORDER BY group_seq ASC LIMIT ?`,
+			g.ID, fromSeq, limit,
+		)
+	} else {
+		rows, err = s.db.Query(
+			`SELECT `+msgSelectCols+` FROM group_messages
+			 WHERE group_id = ? AND group_seq >= ?
+			 ORDER BY group_seq ASC`,
+			g.ID, fromSeq,
+		)
+	}
+	out, err := readMessages(rows, err)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(out) > 0 && out[0].GroupSeq > 1 {
+		_ = s.db.QueryRow(
+			`SELECT EXISTS(SELECT 1 FROM group_messages WHERE group_id = ? AND group_seq < ?)`,
+			g.ID, out[0].GroupSeq,
+		).Scan(&hasMore)
+	}
+	return out, hasMore, nil
+}
+
+// SearchMessages searches a group's messages by body, sender_alias, or code.
+// Leading '@' is stripped when matching sender_alias so "@codex" finds messages
+// authored by codex. LIKE wildcards ('%', '_', '\') are escaped strictly.
+// Results are returned newest first (descending group_seq).
+func (s *Store) SearchMessages(groupRef, query string, limit int) ([]Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, err := s.getGroupLocked(nil, groupRef)
 	if err != nil {
 		return nil, err
+	}
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
 	}
 	if limit <= 0 {
 		limit = DefaultSearchLimit
@@ -94,6 +166,21 @@ func (s *Store) SearchMessages(groupRef, query string, limit int) ([]Message, er
 		limit = maxTimelineQueryLimit
 	}
 	pattern := "%" + escapeLikePattern(q) + "%"
+	aliasQ := strings.TrimSpace(strings.TrimPrefix(q, "@"))
+	if aliasQ != "" && aliasQ != q {
+		aliasPattern := "%" + escapeLikePattern(aliasQ) + "%"
+		rows, err := s.db.Query(
+			`SELECT `+msgSelectCols+` FROM group_messages
+			 WHERE group_id = ? AND (
+			     body LIKE ? ESCAPE '\' OR
+			     sender_alias LIKE ? ESCAPE '\' OR
+			     code LIKE ? ESCAPE '\'
+			 )
+			 ORDER BY group_seq DESC LIMIT ?`,
+			g.ID, pattern, aliasPattern, pattern, limit,
+		)
+		return readMessages(rows, err)
+	}
 	rows, err := s.db.Query(
 		`SELECT `+msgSelectCols+` FROM group_messages
 		 WHERE group_id = ? AND (

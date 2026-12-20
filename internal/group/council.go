@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -55,11 +54,12 @@ type AnonymizedEntry struct {
 }
 
 // ReviewerKey returns the stable identity key for a message author within a round.
+// Prefer normalized alias so reopening/restarting a member pane preserves identity.
 func ReviewerKey(m Message) string {
-	if strings.TrimSpace(m.SenderPaneUID) != "" {
-		return m.SenderPaneUID
+	if norm := NormalizeAlias(m.SenderAlias); norm != "" {
+		return norm
 	}
-	return NormalizeAlias(m.SenderAlias)
+	return strings.TrimSpace(m.SenderPaneUID)
 }
 
 // SplitRoundStages separates a round into root, initial reviews, and critiques
@@ -214,10 +214,18 @@ func AnonymizePeerResponses(roundRootCode, triggerCode, selfKey string, initial 
 	return entries, aliasToLabel
 }
 
-var mentionTokenRe = regexp.MustCompile(`(^|[^a-zA-Z0-9_./-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})`)
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func isASCIIAliasByte(b byte) bool {
+	return isASCIIAlnum(b) || b == '_' || b == '-'
+}
 
 // RedactPeerMentions replaces @alias references to non-self group members inside
 // anonymized critique text with [Response X] (when mapped) or [peer].
+// It handles adjacent mentions (@bob@carol), punctuation prefixes (done.@bob,
+// @bob/@carol, -@bob, _@bob), while preserving email addresses (alice@bob.com).
 func RedactPeerMentions(text string, aliasToLabel map[string]string, members []Member, selfAlias string) string {
 	selfNorm := NormalizeAlias(selfAlias)
 	peerAliases := make(map[string]string, len(members)+len(aliasToLabel))
@@ -238,20 +246,118 @@ func RedactPeerMentions(text string, aliasToLabel map[string]string, members []M
 		}
 		peerAliases[a] = "[" + lbl + "]"
 	}
-	if len(peerAliases) == 0 {
+	if len(peerAliases) == 0 || !strings.ContainsRune(text, '@') {
 		return text
 	}
-	return mentionTokenRe.ReplaceAllStringFunc(text, func(match string) string {
-		sub := mentionTokenRe.FindStringSubmatch(match)
-		if len(sub) < 3 {
-			return match
+	var out strings.Builder
+	out.Grow(len(text))
+	justRedacted := false
+	for i := 0; i < len(text); {
+		if text[i] != '@' {
+			out.WriteByte(text[i])
+			justRedacted = false
+			i++
+			continue
 		}
-		alias := strings.ToLower(sub[2])
-		if rep, ok := peerAliases[alias]; ok {
-			return sub[1] + rep
+		// Reject alphanumeric-preceded '@' (emails like user@domain), unless we
+		// immediately finished redacting an adjacent @alias token (@bob@carol).
+		if i > 0 && isASCIIAlnum(text[i-1]) && !justRedacted {
+			out.WriteByte(text[i])
+			justRedacted = false
+			i++
+			continue
 		}
-		return match
-	})
+		// Alias starts with [a-zA-Z0-9] followed by up to 31 [a-zA-Z0-9_-].
+		j := i + 1
+		if j < len(text) && isASCIIAlnum(text[j]) {
+			j++
+			for j < len(text) && j-(i+1) < 32 && isASCIIAliasByte(text[j]) {
+				j++
+			}
+			// Ensure we didn't stop mid-identifier.
+			if j < len(text) && isASCIIAliasByte(text[j]) {
+				out.WriteByte(text[i])
+				justRedacted = false
+				i++
+				continue
+			}
+			alias := strings.ToLower(text[i+1 : j])
+			if rep, ok := peerAliases[alias]; ok {
+				out.WriteString(rep)
+				justRedacted = true
+				i = j
+				continue
+			}
+		}
+		out.WriteByte(text[i])
+		justRedacted = false
+		i++
+	}
+	return out.String()
+}
+
+// HasBlindActiveDispatchForPane reports whether paneUID currently has an active
+// dispatch in groupID whose context requires blind isolation (either an
+// independent-mode non-summary dispatch or an anonymous cross-critique dispatch).
+func (s *Store) HasBlindActiveDispatchForPane(groupID, paneUID string) (bool, error) {
+	if strings.TrimSpace(groupID) == "" || strings.TrimSpace(paneUID) == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(
+		`SELECT m.intent, m.body, m.round_seq
+		 FROM group_dispatches d
+		 JOIN group_messages m ON m.code = d.trigger_msg_code
+		 WHERE d.group_id = ? AND d.pane_uid = ? AND d.status IN (?, ?, ?, ?)`,
+		groupID, paneUID, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+	)
+	if err != nil {
+		return false, err
+	}
+	type item struct {
+		intent, body string
+		roundSeq     int64
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.intent, &it.body, &it.roundSeq); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, err
+	}
+	_ = rows.Close()
+	if len(items) == 0 {
+		return false, nil
+	}
+	baseGroup, err := s.getGroupLocked(tx, groupID)
+	if err != nil {
+		return false, err
+	}
+	for _, it := range items {
+		if it.intent == IntentCritique && CritiqueIsAnonymous(Message{Body: it.body}) {
+			return true, nil
+		}
+		if it.intent == "summary" {
+			continue
+		}
+		g := baseGroup
+		if err := applyRoundPolicy(tx, &g, it.roundSeq); err == nil && g.Policy.DispatchMode == DispatchModeIndependent {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func countInitialReviewersTx(tx *sql.Tx, groupID string, roundSeq, beforeSeq int64) (int, error) {
@@ -289,9 +395,9 @@ func countInitialReviewersTx(tx *sql.Tx, groupID string, roundSeq, beforeSeq int
 		if parentIntent == "summary" || parentIntent == IntentCritique {
 			continue
 		}
-		key := it.paneUID
-		if strings.TrimSpace(key) == "" {
-			key = NormalizeAlias(it.alias)
+		key := NormalizeAlias(it.alias)
+		if key == "" {
+			key = strings.TrimSpace(it.paneUID)
 		}
 		seen[key] = true
 	}
@@ -318,6 +424,9 @@ func (e *Engine) Critique(groupRef, roundRef string, targets []string, anonymous
 	g, err := e.store.GetGroup(groupRef)
 	if err != nil {
 		return PostResult{}, err
+	}
+	if g.Archived {
+		return PostResult{}, ErrGroupArchived
 	}
 	members, err := e.store.ListMembers(g.ID)
 	if err != nil {
@@ -354,15 +463,13 @@ func (e *Engine) Critique(groupRef, roundRef string, targets []string, anonymous
 		}
 		var online, fallback []string
 		for _, mem := range members {
-			key := mem.PaneUID
-			if strings.TrimSpace(key) == "" {
-				key = NormalizeAlias(mem.Alias)
-			}
-			if !reviewerSet[key] && !reviewerSet[NormalizeAlias(mem.Alias)] {
+			normAlias := NormalizeAlias(mem.Alias)
+			paneKey := strings.TrimSpace(mem.PaneUID)
+			if !reviewerSet[normAlias] && (paneKey == "" || !reviewerSet[paneKey]) {
 				continue
 			}
 			fallback = append(fallback, mem.Alias)
-			if strings.TrimSpace(mem.PaneUID) != "" {
+			if paneKey != "" {
 				online = append(online, mem.Alias)
 			}
 		}

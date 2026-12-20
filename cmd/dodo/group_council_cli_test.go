@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,14 +17,9 @@ func TestGroupCLICritiqueAndCouncil(t *testing.T) {
 	t.Setenv("DODO_PANE_UID", "")
 	t.Setenv("DODO_PANE_REF", "")
 	root := t.TempDir()
-	sockDir, err := os.MkdirTemp("/tmp", "dodo-cc-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	const daemonID = "cc"
 	cfgPath := filepath.Join(root, "config.json")
-	sockPath := filepath.Join(sockDir, "d.sock")
+	sockPath := daemon.DaemonEndpoint(root, cfgPath, daemonID)
 	metaPath := filepath.Join(root, "daemon.json")
 
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{

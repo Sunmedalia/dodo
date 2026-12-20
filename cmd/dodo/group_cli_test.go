@@ -161,6 +161,32 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected search response: %+v", searchResp.Messages)
 	}
 
+	// Member pane cannot invoke operator-only actions or read another group.
+	otherGroup, err := eng.Store().CreateGroup("private-other", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatalf("create other group: %v", err)
+	}
+	for _, blocked := range [][]string{
+		{"policy", gid, "--mode", "parallel"},
+		{"export", gid},
+		{"archive", gid},
+		{"delete", gid, "--yes"},
+		{"edit", gid, "dodo", "--role", "hijack"},
+		{"history", otherGroup.ID},
+		{"search", otherGroup.ID, "anything"},
+		{"show", otherGroup.ID},
+	} {
+		var out bytes.Buffer
+		if _, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sockPath, JSON: true}, blocked, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil {
+			t.Fatalf("expected member pane to be rejected for %v, got output: %s", blocked, out.String())
+		}
+	}
+
+	// Switch back to operator context for admin operations.
+	t.Setenv("DODO_PANE_UID", "")
+	t.Setenv("DODO_GROUP_ID", "")
+	_, _ = run("", "delete", otherGroup.ID, "--yes")
+
 	_, raw = run("", "policy", gid, "--agent-mentions", "off", "--max-hops", "2", "--max-parallel", "1", "--mode", "independent")
 	var polResp group.Response
 	if err := json.Unmarshal([]byte(raw), &polResp); err != nil {
