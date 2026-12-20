@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -24,6 +25,22 @@ type Store struct {
 	path   string
 	owner  string
 	closed bool
+	ver    atomic.Uint64
+}
+
+// Version returns a monotonically increasing counter bumped after every
+// committed store mutation (used by TUI caches to avoid redundant per-frame reads).
+func (s *Store) Version() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.ver.Load()
+}
+
+func (s *Store) bumpVersion() {
+	if s != nil {
+		s.ver.Add(1)
+	}
 }
 
 // Open opens (or initializes) a group SQLite database at path with 0600 perms.
@@ -346,6 +363,7 @@ func (s *Store) CreateGroup(name, topic string, workspaceID int, policy GroupPol
 		}
 		return Group{}, err
 	}
+	s.bumpVersion()
 	return g, nil
 }
 
@@ -366,58 +384,30 @@ func (s *Store) EnsureDefaultGroup(workspaceID int) (Group, error) {
 	}
 	g, err := s.CreateGroup(DefaultGroupName, "Default agent group channel", workspaceID, DefaultPolicy())
 	if errors.Is(err, ErrGroupNameTaken) {
-		return s.GetGroup(DefaultGroupName)
+		existing, gerr := s.GetGroup(DefaultGroupName)
+		if gerr == nil && !existing.Archived {
+			return existing, nil
+		}
+		for i := 2; i < 1000; i++ {
+			candidate := fmt.Sprintf("%s-%d", DefaultGroupName, i)
+			alt, aerr := s.CreateGroup(candidate, "Default agent group channel", workspaceID, DefaultPolicy())
+			if aerr == nil {
+				return alt, nil
+			}
+			if !errors.Is(aerr, ErrGroupNameTaken) {
+				return Group{}, aerr
+			}
+			if existingAlt, egerr := s.GetGroup(candidate); egerr == nil && !existingAlt.Archived {
+				return existingAlt, nil
+			}
+		}
 	}
 	return g, err
 }
 
 // ListGroups returns all non-archived groups with member and message counts.
 func (s *Store) ListGroups() ([]Group, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rows, err := s.db.Query(
-		`SELECT g.id, g.name, g.topic, g.workspace_id, g.policy_json,
-		        g.consecutive_hops, g.loop_paused, g.loop_pause_reason, g.pending_json,
-		        g.archived, g.created_at, g.updated_at,
-		        (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id),
-		        (SELECT COUNT(*) FROM group_messages msg WHERE msg.group_id = g.id)
-		 FROM groups g
-		 WHERE g.archived = 0
-		 ORDER BY g.updated_at DESC, g.name ASC`,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Group
-	for rows.Next() {
-		var g Group
-		var policyRaw, pendingRaw []byte
-		var pausedInt, archivedInt int
-		var createdMs, updatedMs int64
-		if err := rows.Scan(
-			&g.ID, &g.Name, &g.Topic, &g.WorkspaceID, &policyRaw,
-			&g.LoopGuard.ConsecutiveHops, &pausedInt, &g.LoopGuard.PauseReason, &pendingRaw,
-			&archivedInt, &createdMs, &updatedMs,
-			&g.MemberCount, &g.MsgCount,
-		); err != nil {
-			return nil, err
-		}
-		g.LoopGuard.Paused = pausedInt != 0
-		g.Archived = archivedInt != 0
-		g.CreatedAt = time.UnixMilli(createdMs)
-		g.UpdatedAt = time.UnixMilli(updatedMs)
-		g.Policy = DefaultPolicy()
-		if len(policyRaw) > 0 {
-			_ = json.Unmarshal(policyRaw, &g.Policy)
-			g.Policy = g.Policy.Normalize()
-		}
-		if len(pendingRaw) > 0 {
-			_ = json.Unmarshal(pendingRaw, &g.LoopGuard.Pending)
-		}
-		out = append(out, g)
-	}
-	return out, rows.Err()
+	return s.ListGroupsWithOptions(false)
 }
 
 // GetGroup retrieves a group by ID or name slug.
@@ -445,12 +435,16 @@ func (s *Store) UpdateGroupTopic(ref, topic string) (Group, error) {
 	if err != nil {
 		return Group{}, err
 	}
+	if g.Archived {
+		return Group{}, ErrGroupArchived
+	}
 	now := time.Now()
 	if _, err := s.db.Exec(`UPDATE groups SET topic = ?, updated_at = ? WHERE id = ?`, topic, now.UnixMilli(), g.ID); err != nil {
 		return Group{}, err
 	}
 	g.Topic = topic
 	g.UpdatedAt = now
+	s.bumpVersion()
 	return g, nil
 }
 
@@ -463,12 +457,16 @@ func (s *Store) UpdateGroupPolicy(ref string, policy GroupPolicy) (Group, error)
 	if err != nil {
 		return Group{}, err
 	}
+	if g.Archived {
+		return Group{}, ErrGroupArchived
+	}
 	now := time.Now()
 	if _, err := s.db.Exec(`UPDATE groups SET policy_json = ?, updated_at = ? WHERE id = ?`, marshalJSONOr(policy, "{}"), now.UnixMilli(), g.ID); err != nil {
 		return Group{}, err
 	}
 	g.Policy = policy
 	g.UpdatedAt = now
+	s.bumpVersion()
 	return g, nil
 }
 
@@ -483,6 +481,7 @@ func (s *Store) DeleteGroup(ref string) (Group, error) {
 	if _, err := s.db.Exec(`DELETE FROM groups WHERE id = ?`, g.ID); err != nil {
 		return Group{}, err
 	}
+	s.bumpVersion()
 	return g, nil
 }
 
@@ -571,6 +570,9 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 	g, err := s.getGroupLocked(nil, m.GroupID)
 	if err != nil {
 		return Member{}, err
+	}
+	if g.Archived {
+		return Member{}, ErrGroupArchived
 	}
 	m.GroupID = g.ID
 	if m.ID == "" {
@@ -667,16 +669,20 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 	if err := tx.Commit(); err != nil {
 		return Member{}, err
 	}
+	s.bumpVersion()
 	return m, nil
 }
 
-// UpdateMember updates alias, role, pane binding, or last seen sequence.
+// UpdateMember updates alias, role, source, pane binding, launch overrides, or last seen sequence.
 func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Member, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, err := s.getGroupLocked(nil, groupRef)
 	if err != nil {
 		return Member{}, err
+	}
+	if g.Archived {
+		return Member{}, ErrGroupArchived
 	}
 	norm := NormalizeAlias(alias)
 	m, err := scanMember(s.db.QueryRow(`SELECT `+memberSelectCols+` FROM group_members WHERE group_id = ? AND (alias = ? OR id = ?) LIMIT 1`, g.ID, norm, strings.TrimSpace(alias)))
@@ -700,10 +706,10 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 	}
 	if _, err := s.db.Exec(
 		`UPDATE group_members
-		 SET alias = ?, display_name = ?, role = ?, pane_uid = ?, workspace_uid = ?,
+		 SET alias = ?, display_name = ?, role = ?, source = ?, pane_uid = ?, workspace_uid = ?,
 		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, last_seen_seq = ?
 		 WHERE id = ?`,
-		m.Alias, m.DisplayName, m.Role, m.PaneUID, m.WorkspaceUID,
+		m.Alias, m.DisplayName, m.Role, m.Source, m.PaneUID, m.WorkspaceUID,
 		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.LastSeenSeq, m.ID,
 	); err != nil {
 		if m.Alias != oldAlias && strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -711,6 +717,7 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 		}
 		return Member{}, err
 	}
+	s.bumpVersion()
 	return m, nil
 }
 
@@ -848,6 +855,7 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID, matchPaneUID stri
 	if err = tx.Commit(); err != nil {
 		return StopResult{}, err
 	}
+	s.bumpVersion()
 	return r, nil
 }
 
@@ -1021,6 +1029,9 @@ func (s *Store) ClearMessages(groupRef string) error {
 	if err != nil {
 		return err
 	}
+	if g.Archived {
+		return ErrGroupArchived
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -1042,7 +1053,11 @@ func (s *Store) ClearMessages(groupRef string) error {
 	if _, err := tx.Exec(`UPDATE groups SET consecutive_hops = 0, loop_paused = 0, loop_pause_reason = '', pending_json = '[]', updated_at = ? WHERE id = ?`, time.Now().UnixMilli(), g.ID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpVersion()
+	return nil
 }
 
 const dispatchSelectCols = `id, group_id, trigger_msg_seq, trigger_msg_code, member_id,
@@ -1231,6 +1246,7 @@ func (s *Store) UpdateDispatchStatus(dispatchID, status, errText string) (Dispat
 	if n == 0 {
 		return d, false, nil
 	}
+	s.bumpVersion()
 	d.Status = status
 	d.ErrorText = errText
 	return d, true, nil

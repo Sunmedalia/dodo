@@ -30,6 +30,25 @@
     "autoAttachContext": true,
     "defaultViewMode": "unified"
   },
+  "groupPresets": {
+    "review-council": {
+      "description": "Independent code review council",
+      "topic": "Independent multi-agent code review",
+      "policy": {
+        "dispatchMode": "independent",
+        "maxAgentHops": 2,
+        "maxDispatchesPerRound": 12,
+        "maxParallelAgents": 3,
+        "roundTimeoutSec": 600,
+        "requireMention": true
+      },
+      "members": [
+        { "agent": "codex", "alias": "codex", "role": "Reviewer (regressions)", "hidden": true },
+        { "agent": "claude", "alias": "claude", "role": "Reviewer (tests)", "hidden": true },
+        { "agent": "dodo", "alias": "dodo", "role": "Summarizer", "hidden": true }
+      ]
+    }
+  },
   "nativeAgent": {
     "defaultProvider": "my-api",
     "defaultModel": "model-a",

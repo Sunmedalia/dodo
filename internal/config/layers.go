@@ -260,7 +260,7 @@ var (
 		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "trustedFolders",
 		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
 		"sessionRestore", "windowSizePolicy", "multiClientMode", "extraPaths", "tools", "theme",
-		"keybindings", "worktree", "scripts", "agents", "defaultAgent", "agentReview", "nativeAgent", "secretBackend",
+		"keybindings", "worktree", "scripts", "agents", "defaultAgent", "groupPresets", "agentReview", "nativeAgent", "secretBackend",
 	}
 	untrustedTopAllowlist = []string{
 		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "terminalScrollback",
@@ -789,6 +789,7 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 	prevWorktree := c.Worktree.Clone()
 	prevScripts := cloneScriptsMap(c.Scripts)
 	prevAgents := cloneAgentsMap(c.Agents)
+	prevGroupPresets := cloneGroupPresetsMap(c.GroupPresets)
 	prevTheme := c.Theme
 	prevNative := CloneNativeAgentConfig(c.NativeAgent)
 	prevReview := c.AgentReview
@@ -864,6 +865,48 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 			c.Scripts = merged
 		} else {
 			c.Scripts = prevScripts
+		}
+		if _, raw, ok := findKey(rawMap, "groupPresets"); ok {
+			var projPresets map[string]GroupPreset
+			if err := json.Unmarshal(raw, &projPresets); err != nil {
+				return fmt.Errorf("groupPresets: %w", err)
+			}
+			merged := cloneGroupPresetsMap(prevGroupPresets)
+			if merged == nil {
+				merged = map[string]GroupPreset{}
+			}
+			seen := make(map[string]string, len(projPresets))
+			for k, v := range projPresets {
+				norm := normalizeGroupPresetID(k)
+				if prevKey, dup := seen[norm]; dup {
+					return fmt.Errorf("groupPresets: duplicate preset ID %q (collides with %q)", k, prevKey)
+				}
+				seen[norm] = k
+				merged[norm] = v.Clone()
+				c.Sources["groupPresets."+norm] = source
+			}
+			c.GroupPresets = merged
+		} else {
+			c.GroupPresets = prevGroupPresets
+		}
+	} else {
+		if _, raw, ok := findKey(rawMap, "groupPresets"); ok {
+			var globalPresets map[string]GroupPreset
+			if err := json.Unmarshal(raw, &globalPresets); err != nil {
+				return fmt.Errorf("groupPresets: %w", err)
+			}
+			normalized := make(map[string]GroupPreset, len(globalPresets))
+			seen := make(map[string]string, len(globalPresets))
+			for k, v := range globalPresets {
+				norm := normalizeGroupPresetID(k)
+				if prevKey, dup := seen[norm]; dup {
+					return fmt.Errorf("groupPresets: duplicate preset ID %q (collides with %q)", k, prevKey)
+				}
+				seen[norm] = k
+				normalized[norm] = v.Clone()
+				c.Sources["groupPresets."+norm] = source
+			}
+			c.GroupPresets = normalized
 		}
 	}
 
@@ -1158,6 +1201,9 @@ func finalizeLoadedConfig(c *Config) error {
 		return err
 	}
 	if err := ValidateProjectScripts(c.Scripts); err != nil {
+		return err
+	}
+	if err := ValidateGroupPresets(c.GroupPresets); err != nil {
 		return err
 	}
 	if !ValidActivityIconMode(c.ActivityIcons) {

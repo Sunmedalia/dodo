@@ -236,6 +236,7 @@ type App struct {
 	launcher           launcherState
 	sidebarMode        sidebarMode
 	groupList          sidebarGroupList
+	showArchivedGroups bool
 	sidebarAnchor      sidebarSelection
 	sidebarExpanded    map[int]bool           // workspaces explicitly expanded in sidebar
 	sidebarTabExpanded map[sidebarTabKey]bool // multi-tab workspace tabs explicitly expanded to show panes
@@ -1203,7 +1204,7 @@ func (a *App) hasActiveSpinner() bool {
 	if a.hasEdgeAutoScroll() {
 		return true
 	}
-	if a.mgr != nil && a.mgr.GlobalStats().RunningAgents > 0 {
+	if a.mgr != nil && (a.mgr.GlobalStats().RunningAgents > 0 || a.mgr.HasActiveGroupDispatches()) {
 		return true
 	}
 	if a.hasLoadingPR() || a.hasRefreshingDiff() || a.hasLoadingFiles() || a.hasLoadingConfig() {

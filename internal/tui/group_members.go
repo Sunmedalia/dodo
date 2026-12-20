@@ -1,11 +1,14 @@
 package tui
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/group"
 	"github.com/gdamore/tcell/v3"
@@ -930,6 +933,9 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 			if role := strings.TrimSpace(m.Role); role != "" {
 				tags = append(tags, role)
 			}
+			if total := m.InputTokens + m.OutputTokens; total > 0 {
+				tags = append(tags, formatCompactTokens(total)+" tok")
+			}
 			if m.Hidden {
 				tags = append(tags, "bg")
 			}
@@ -952,6 +958,12 @@ func (a *App) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
 		}
 		glyph, col := a.groupMemberGlyph(m.Status)
 		label := glyph + " @" + m.Alias + " " + m.statusText()
+		if !m.started.IsZero() && m.Status != group.DispatchPermission {
+			d := max(time.Duration(0), time.Since(m.started)).Truncate(time.Second).String()
+			if displayWidth(label)+1+len(d) <= end-x || x == r.X+1 {
+				label += " " + d
+			}
+		}
 		if x > r.X+1 && displayWidth(label) > end-x {
 			break
 		}
@@ -962,24 +974,196 @@ func (a *App) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
 }
 
 func (a *App) editGroupMember(m group.Member) {
-	a.openFormModal(&FormModal{Title: "Edit @" + m.Alias, SubmitLabel: "Save", Fields: []FormField{
-		newTextField("alias", "Alias", "Handle", m.Alias, true), newTextField("role", "Role", "Optional", m.Role, false),
-	}, OnSubmit: func(v map[string]string, _ map[string]bool) error {
-		eng, err := a.mgr.GroupEngine()
-		if err != nil {
-			return err
-		}
-		_, err = eng.Store().UpdateMember(m.GroupID, m.Alias, func(target *group.Member) error {
-			if target.ID != m.ID {
-				return fmt.Errorf("member has changed, reopen the list")
+	fields := []FormField{
+		newTextField("alias", "Alias", "Handle", m.Alias, true),
+		newTextField("role", "Role", "Optional", m.Role, false),
+	}
+	online := m.Status != "offline" && m.PaneRef != ""
+	isSpawned := m.Source == group.SourceSpawned
+	if isSpawned {
+		supportsModel, efforts := core.GroupLaunchOptions(m.AgentID)
+		if m.AgentID == config.NativeAgentID {
+			options := []string{"Default"}
+			current := ""
+			if m.ProviderOverride != "" && m.ModelOverride != "" {
+				current = m.ProviderOverride + "/" + m.ModelOverride
 			}
-			target.Alias = group.NormalizeAlias(v["alias"])
-			target.Role = strings.TrimSpace(v["role"])
-			return nil
-		})
-		if err == nil {
-			a.Toast("Updated @" + group.NormalizeAlias(v["alias"]))
+			for _, mdl := range a.cfg.NativeAgent.EffectiveModels() {
+				if provider, ok := a.cfg.NativeAgent.EffectiveProviderConfig(mdl.Provider); ok && !provider.Disabled && !mdl.Disabled {
+					opt := mdl.Provider + "/" + mdl.ID
+					if !slices.Contains(options, opt) {
+						options = append(options, opt)
+					}
+				}
+			}
+			if current != "" && !slices.Contains(options, current) {
+				options = append(options, current)
+			}
+			idx := 0
+			if current != "" {
+				if i := slices.Index(options, current); i >= 0 {
+					idx = i
+				}
+			}
+			fields = append(fields, newSelectField("model", "Model", options, idx))
+		} else if supportsModel {
+			fields = append(fields, newTextField("model", "Model", "CLI default (or enter model ID)", m.ModelOverride, false))
 		}
-		return err
-	}})
+		if len(efforts) > 0 {
+			options := append([]string{"Default"}, efforts...)
+			if m.ReasoningEffort != "" && !slices.Contains(options, m.ReasoningEffort) {
+				options = append(options, m.ReasoningEffort)
+			}
+			idx := max(0, slices.Index(options, m.ReasoningEffort))
+			fields = append(fields, newSelectField("effort", "Reasoning effort", options, idx))
+		}
+		wtIdx := 0
+		if m.WorktreeMode == group.WorktreeIsolated {
+			wtIdx = 1
+		}
+		fields = append(fields, newSelectField("worktree", "Workspace", []string{"Shared workspace", "New Git worktree"}, wtIdx))
+		if online {
+			fields = append(fields, newSelectField("apply", "Apply changes", []string{"Save (next Reopen)", "Save & Restart now"}, 0))
+		}
+	}
+
+	subtitle := "Enter choose   Tab next   Ctrl+S save"
+	if isSpawned && online {
+		subtitle = "Save applies on next Reopen, or choose Restart to apply immediately"
+	} else if !isSpawned {
+		subtitle = "Attached session — launch settings are owned by the running pane"
+	}
+
+	fm := &FormModal{
+		Title:       "Edit @" + m.Alias,
+		Subtitle:    a.cleanASCII(subtitle),
+		SubmitLabel: "Save",
+		Fields:      fields,
+		OnSubmit: func(v map[string]string, _ map[string]bool) error {
+			alias := group.NormalizeAlias(v["alias"])
+			if !group.ValidAlias(alias) {
+				return fmt.Errorf("invalid alias %q", v["alias"])
+			}
+			role := strings.TrimSpace(v["role"])
+			req := group.UpdateMemberRequest{
+				Group:    m.GroupID,
+				Member:   m.ID,
+				NewAlias: alias,
+				Role:     &role,
+			}
+			if isSpawned {
+				if rawModel, hasModel := v["model"]; hasModel {
+					trimmed := strings.TrimSpace(rawModel)
+					if trimmed == "" || trimmed == "Default" {
+						empty := ""
+						req.ProviderOverride = &empty
+						req.ModelOverride = &empty
+					} else if m.AgentID == config.NativeAgentID {
+						prov, mdl, ok := strings.Cut(trimmed, "/")
+						if !ok || strings.TrimSpace(prov) == "" || strings.TrimSpace(mdl) == "" {
+							return fmt.Errorf("invalid model %q (expected provider/model)", trimmed)
+						}
+						prov, mdl = strings.TrimSpace(prov), strings.TrimSpace(mdl)
+						req.ProviderOverride = &prov
+						req.ModelOverride = &mdl
+					} else {
+						req.ModelOverride = &trimmed
+					}
+				}
+				if rawEffort, hasEffort := v["effort"]; hasEffort {
+					trimmed := strings.TrimSpace(rawEffort)
+					if trimmed == "" || trimmed == "Default" {
+						empty := ""
+						req.ReasoningEffort = &empty
+					} else {
+						req.ReasoningEffort = &trimmed
+					}
+				}
+				if rawWT, hasWT := v["worktree"]; hasWT {
+					wt := group.WorktreeShared
+					if rawWT == "New Git worktree" {
+						wt = group.WorktreeIsolated
+					}
+					req.WorktreeMode = &wt
+				}
+				if v["apply"] == "Save & Restart now" {
+					req.Restart = true
+				}
+			}
+
+			if req.Restart {
+				post := a.groupModalPost()
+				a.Toast("Restarting @" + alias + "…")
+				a.spawnBG(func(ctx context.Context) {
+					updated, err := a.mgr.UpdateGroupMember(ctx, req)
+					post(func() {
+						if err != nil {
+							a.Toast("Update failed: " + err.Error())
+							return
+						}
+						a.groupList = sidebarGroupList{}
+						if updated.SessionResumed {
+							a.Toast("Updated & restarted @" + updated.Alias + " (session resumed)")
+						} else {
+							a.Toast("Updated & restarted @" + updated.Alias)
+						}
+					})
+				})
+				return nil
+			}
+			updated, err := a.mgr.UpdateGroupMember(context.Background(), req)
+			if err != nil {
+				return err
+			}
+			a.groupList = sidebarGroupList{}
+			if isSpawned && online {
+				a.Toast("Saved @" + updated.Alias + " (new launch settings apply on next Reopen)")
+			} else {
+				a.Toast("Updated @" + updated.Alias)
+			}
+			return nil
+		},
+	}
+	for i := range fm.Fields {
+		f := &fm.Fields[i]
+		f.picker = f.Kind == FormFieldSelect || f.Key == "model"
+		if f.Key == "model" && f.Kind == FormFieldText {
+			f.Options = []string{""}
+		}
+	}
+	a.openFormModal(fm)
+	if isSpawned && m.AgentID != config.NativeAgentID {
+		if supportsModel, _ := core.GroupLaunchOptions(m.AgentID); supportsModel {
+			a.loadGroupMemberEditModels(fm, m)
+		}
+	}
+}
+
+func (a *App) loadGroupMemberEditModels(fm *FormModal, m group.Member) {
+	if a.mgr == nil {
+		return
+	}
+	post := a.groupModalPost()
+	a.spawnBG(func(ctx context.Context) {
+		cands, err := a.mgr.ListGroupCandidates(m.GroupID)
+		if err != nil {
+			return
+		}
+		var match group.AgentCandidate
+		for _, c := range cands {
+			if c.Kind == "installed_cli" && strings.EqualFold(c.AgentID, m.AgentID) {
+				match = c
+				break
+			}
+		}
+		if match.AgentID == "" {
+			return
+		}
+		post(func() {
+			if a.formModal != fm && (a.modal == nil || a.modal.formOwner != fm) {
+				return
+			}
+			a.loadGroupModels(fm, match)
+		})
+	})
 }

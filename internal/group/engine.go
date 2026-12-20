@@ -105,6 +105,10 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
+	if g.Archived {
+		e.store.mu.Unlock()
+		return PostResult{}, ErrGroupArchived
+	}
 	members, err := e.store.listMembersLocked(tx, g.ID)
 	if err != nil {
 		e.store.mu.Unlock()
@@ -148,6 +152,35 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 			return PostResult{}, ErrMemberNotFound
 		}
 		parsed.MentionAliases = []string{targets[0].Alias}
+	} else if len(in.Targets) > 0 {
+		targets = nil
+		seen := make(map[string]bool, len(in.Targets))
+		var aliases []string
+		for _, raw := range in.Targets {
+			norm := NormalizeAlias(raw)
+			if norm == "" || seen[norm] {
+				continue
+			}
+			var found *Member
+			for i := range members {
+				if NormalizeAlias(members[i].Alias) == norm {
+					found = &members[i]
+					break
+				}
+			}
+			if found == nil {
+				e.store.mu.Unlock()
+				return PostResult{}, fmt.Errorf("%w: @%s", ErrMemberNotFound, norm)
+			}
+			seen[norm] = true
+			targets = append(targets, *found)
+			aliases = append(aliases, found.Alias)
+		}
+		if len(targets) == 0 {
+			e.store.mu.Unlock()
+			return PostResult{}, ErrMemberNotFound
+		}
+		parsed.MentionAliases = aliases
 	}
 	msg, err := e.store.appendMessageTx(tx, Message{
 		Intent:        in.Intent,
@@ -168,6 +201,16 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
+	if in.ForceIndependent && msg.RoundSeq == msg.GroupSeq {
+		g.Policy.DispatchMode = DispatchModeIndependent
+		g.Policy.AllowAgentMentions = false
+		g.Policy.AllowAgentBroadcast = false
+		g.Policy.AutoAgentMentions = false
+		if _, err := tx.Exec(`UPDATE group_round_policy SET policy_json=? WHERE root_code=?`, marshalJSONOr(g.Policy, "{}"), msg.Code); err != nil {
+			e.store.mu.Unlock()
+			return PostResult{}, err
+		}
+	}
 	triggerMsg = msg
 
 	// Route targets according to sender type and Loop Guard.
@@ -179,9 +222,9 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 				return PostResult{}, err
 			}
 		}
-		// Test and reserve the summary in the same transaction. Another caller
+		// Test and reserve the summary/critique in the same transaction. Another caller
 		// may have added a dispatch since the operator selected the round.
-		if in.Intent == "summary" {
+		if in.Intent == "summary" || in.Intent == IntentCritique {
 			var busy bool
 			err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM group_dispatches WHERE "+roundFilter+" AND status IN (?, ?, ?, ?))",
 				g.ID, g.ID, msg.RoundSeq, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission).Scan(&busy)
@@ -190,7 +233,21 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 				if err != nil {
 					return PostResult{}, err
 				}
+				if in.Intent == IntentCritique {
+					return PostResult{}, errors.New("wait for pending replies or stop the round before requesting critique")
+				}
 				return PostResult{}, errors.New("wait for pending replies or stop the round before summarizing")
+			}
+			if in.Intent == IntentCritique {
+				n, cerr := countInitialReviewersTx(tx, g.ID, msg.RoundSeq, msg.GroupSeq)
+				if cerr != nil {
+					e.store.mu.Unlock()
+					return PostResult{}, cerr
+				}
+				if n < MinCritiqueResponses {
+					e.store.mu.Unlock()
+					return PostResult{}, fmt.Errorf("critique requires at least %d initial replies from distinct reviewers (got %d)", MinCritiqueResponses, n)
+				}
 			}
 		}
 		if err := checkBudget(tx, g, msg.RoundSeq, len(targets)); err != nil {
@@ -222,6 +279,7 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
+	e.store.bumpVersion()
 	e.store.mu.Unlock()
 
 	result = PostResult{
@@ -364,6 +422,10 @@ func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult,
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
+	if g.Archived {
+		e.store.mu.Unlock()
+		return PostResult{}, ErrGroupArchived
+	}
 	members, err := e.store.listMembersLocked(tx, g.ID)
 	if err != nil {
 		e.store.mu.Unlock()
@@ -469,6 +531,7 @@ func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult,
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
+	e.store.bumpVersion()
 	e.store.mu.Unlock()
 
 	e.emit("group.message", updatedGroup.ID, "system", noticeMsg.Code, noticeMsg.Body)
@@ -553,6 +616,10 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 		e.store.mu.Unlock()
 		return Message{}, Dispatch{}, false, err
 	}
+	if g.Archived {
+		e.store.mu.Unlock()
+		return Message{}, Dispatch{}, false, ErrGroupArchived
+	}
 	members, err := e.store.listMembersLocked(tx, g.ID)
 	if err != nil {
 		e.store.mu.Unlock()
@@ -627,12 +694,12 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 			e.store.mu.Unlock()
 			return Message{}, Dispatch{}, false, err
 		}
-		if parentIntent == "summary" {
+		if parentIntent == "summary" || parentIntent == IntentCritique {
 			if len(in.HandoffTo) > 0 {
 				e.store.mu.Unlock()
-				return Message{}, Dispatch{}, false, errors.New("summary cannot delegate")
+				return Message{}, Dispatch{}, false, fmt.Errorf("%s cannot delegate", parentIntent)
 			}
-			// Quoting a reviewer in a summary never schedules more work.
+			// Quoting a reviewer in a summary or critique never schedules more work.
 			targets = nil
 		}
 	}
@@ -703,6 +770,7 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 		e.store.mu.Unlock()
 		return Message{}, Dispatch{}, false, err
 	}
+	e.store.bumpVersion()
 	e.store.mu.Unlock()
 
 	e.emit("group.message", updatedGroup.ID, savedMsg.SenderAlias, savedMsg.Code, savedMsg.Body)

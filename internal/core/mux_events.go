@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"dodo/internal/daemon"
+	"dodo/internal/group"
 )
 
 const (
@@ -286,6 +287,42 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 		}
 		if ev.Seq > 0 && ev.Seq <= lastEmittedSeq {
 			return false, nil
+		}
+		if strings.HasPrefix(ev.Type, "group.") && (strings.TrimSpace(req.CallerPaneUID) != "" || strings.TrimSpace(req.CallerPaneRef) != "") {
+			eng, _, gerr := m.groupEngine()
+			if gerr != nil {
+				return false, nil
+			}
+			memberships, callerUID, operator, cerr := m.groupCallerInfo(eng.Store(), group.Request{
+				CallerPaneUID: req.CallerPaneUID,
+				CallerPaneRef: req.CallerPaneRef,
+			})
+			if cerr != nil {
+				return false, nil
+			}
+			if !operator {
+				if ev.GroupID == "" {
+					return false, nil
+				}
+				ownAlias := ""
+				joined := false
+				for _, mem := range memberships {
+					if mem.GroupID == ev.GroupID {
+						joined = true
+						ownAlias = mem.Alias
+						break
+					}
+				}
+				if !joined {
+					return false, nil
+				}
+				if blind, berr := eng.Store().HasBlindActiveDispatchForPane(ev.GroupID, callerUID); berr != nil || blind {
+					return false, nil
+				}
+				if ev.Type == "group.dispatch" && ev.GroupAlias != ownAlias {
+					return false, nil
+				}
+			}
 		}
 		raw, err := json.Marshal(ev)
 		if err != nil {

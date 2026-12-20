@@ -19,10 +19,29 @@ import (
 )
 
 type orchestrationState struct {
-	integration sync.Mutex
-	mu          sync.Mutex
-	engine      *o.Engine
-	sessions    sync.Map
+	integration    sync.Mutex
+	mu             sync.Mutex
+	engine         *o.Engine
+	sessions       sync.Map
+	feedbackKick   chan struct{}
+	feedbackCancel context.CancelFunc
+	feedbackDone   chan struct{}
+	pendingCreated map[string]int
+}
+
+// stopGroupFeedback stops the group feedback loop before closing the group SQLite DB
+// so an in-flight feedback post finishes cleanly while both databases remain open.
+func (m *WorkspaceManager) stopGroupFeedback() {
+	m.orch.mu.Lock()
+	cancel := m.orch.feedbackCancel
+	done := m.orch.feedbackDone
+	m.orch.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
 }
 
 func (m *WorkspaceManager) orchestrationPath() string {
@@ -56,8 +75,32 @@ func (m *WorkspaceManager) engine() (*o.Engine, error) {
 		s.Close()
 		return nil, err
 	}
+	if m.orch.feedbackKick == nil {
+		m.orch.feedbackKick = make(chan struct{}, 1)
+	}
 	e := o.New(s, workerRuntime{m})
+	e.SetOnChange(m.signalGroupFeedback)
 	m.orch.engine = e
+	m.bgMu.Lock()
+	if m.bgClosed {
+		m.bgMu.Unlock()
+		m.orch.engine = nil
+		s.Close()
+		return nil, errors.New("workspace closed")
+	}
+	fbCtx, fbCancel := context.WithCancel(m.bgCtx)
+	fbDone := make(chan struct{})
+	m.orch.feedbackCancel = fbCancel
+	m.orch.feedbackDone = fbDone
+	m.bgMu.Unlock()
+	var feedbackWG sync.WaitGroup
+	feedbackWG.Add(1)
+	m.spawnBG(func(context.Context) {
+		defer close(fbDone)
+		defer feedbackWG.Done()
+		defer fbCancel()
+		m.serveGroupFeedback(fbCtx, e)
+	})
 	m.spawnBG(func(ctx context.Context) {
 		tick := time.NewTicker(15 * time.Second)
 		defer tick.Stop()
@@ -75,7 +118,13 @@ func (m *WorkspaceManager) engine() (*o.Engine, error) {
 			}
 		}
 	})
-	m.spawnBG(func(ctx context.Context) { defer s.Close(); e.Serve(ctx) })
+	m.spawnBG(func(ctx context.Context) {
+		defer func() {
+			feedbackWG.Wait()
+			s.Close()
+		}()
+		e.Serve(ctx)
+	})
 	return e, nil
 }
 

@@ -75,6 +75,69 @@ func TestGroupTaskRequiresConfirmation(t *testing.T) {
 	}
 }
 
+func TestGroupTaskOptionalDecisionConfirmation(t *testing.T) {
+	a, m := newTestGroupApp(t)
+	a.openGroupPane()
+	p := m.ActiveWorkspace().ActivePane()
+	v := a.groupView(p.ID)
+	e, _ := m.GroupEngine()
+	if _, err := e.Store().AddMember(group.Member{GroupID: v.groupID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_alice"}, false); err != nil {
+		t.Fatal(err)
+	}
+	root, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, SenderType: group.SenderHuman, Body: "earlier discussion"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Peer reply and agent message spoofing Intent="decision" must never be included.
+	if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: root.Message.Code, SenderType: group.SenderAgent, SenderAlias: "alice", Body: "peer secret suggestion"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: root.Message.Code, SenderType: group.SenderAgent, SenderAlias: "alice", Intent: "decision", Body: "agent fake decision"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: root.Message.Code, SenderType: group.SenderHuman, Intent: "decision", Body: "use table-driven tests"}); err != nil {
+		t.Fatal(err)
+	}
+
+	a.handleGroupSlashCmd(p, v, "/task", "@alice add coverage")
+	if a.modal == nil || !a.modal.Confirm {
+		t.Fatal("missing task confirmation")
+	}
+	details := strings.Join(a.modal.BodyLines, "\n")
+	if !strings.Contains(details, "add coverage") || !strings.Contains(details, "use table-driven tests") {
+		t.Fatalf("expected instructions and human decision in modal:\n%s", details)
+	}
+	for _, forbidden := range []string{"earlier discussion", "peer secret suggestion", "agent fake decision"} {
+		if strings.Contains(details, forbidden) {
+			t.Fatalf("modal leaked forbidden text %q:\n%s", forbidden, details)
+		}
+	}
+	if len(a.modal.Items) != 3 {
+		t.Fatalf("expected 3 modal items (instructions only, with decision, cancel), got %d: %+v", len(a.modal.Items), a.modal.Items)
+	}
+	if !strings.Contains(a.modal.Items[0].Label, "instructions only") || !strings.Contains(a.modal.Items[1].Label, "decision") {
+		t.Fatalf("unexpected modal item labels: %+v", a.modal.Items)
+	}
+
+	round, err := e.Store().Round(v.groupID, root.Message.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisions := roundHumanDecisions(round)
+	if len(decisions) != 1 || decisions[0].Body != "use table-driven tests" {
+		t.Fatalf("expected exactly one human decision, got %+v", decisions)
+	}
+	combined := formatGroupTaskSpec("add coverage", decisions)
+	if !strings.Contains(combined, "add coverage") || !strings.Contains(combined, "use table-driven tests") {
+		t.Fatalf("unexpected combined spec: %q", combined)
+	}
+	for _, forbidden := range []string{"earlier discussion", "peer secret suggestion", "agent fake decision"} {
+		if strings.Contains(combined, forbidden) {
+			t.Fatalf("combined spec leaked forbidden text %q: %q", forbidden, combined)
+		}
+	}
+}
+
 func TestGroupRetryConfirmation(t *testing.T) {
 	a, m := newTestGroupApp(t)
 	a.openGroupPane()

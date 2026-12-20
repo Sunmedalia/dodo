@@ -21,11 +21,32 @@ type Runtime interface {
 
 type Engine struct {
 	*Store
-	rt   Runtime
-	kick chan struct{}
+	rt         Runtime
+	kick       chan struct{}
+	onChangeMu sync.RWMutex
+	onChange   func()
 }
 
-func New(s *Store, rt Runtime) *Engine { return &Engine{s, rt, make(chan struct{}, 1)} }
+func New(s *Store, rt Runtime) *Engine {
+	return &Engine{Store: s, rt: rt, kick: make(chan struct{}, 1)}
+}
+
+// SetOnChange registers an optional callback invoked when the engine updates
+// persisted run/task state (including launch failures and observed blocks).
+func (e *Engine) SetOnChange(fn func()) {
+	e.onChangeMu.Lock()
+	e.onChange = fn
+	e.onChangeMu.Unlock()
+}
+
+func (e *Engine) notifyChange() {
+	e.onChangeMu.RLock()
+	fn := e.onChange
+	e.onChangeMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
 
 func (e *Engine) Signal() {
 	select {
@@ -42,6 +63,7 @@ func (e *Engine) Execute(ctx context.Context, q Request) (Response, error) {
 		}
 		if out.RunID != "" && q.Op != "task.show" {
 			e.Signal()
+			e.notifyChange()
 		}
 	}
 	return out, err
@@ -124,16 +146,19 @@ func (e *Engine) launch(ctx context.Context, r *Run, t *Task) {
 		}
 	}
 	e.Signal()
+	e.notifyChange()
 }
 
 func (e *Engine) markUnconfirmed(run, task, id string) {
-	_ = e.update(run, task, id, "worker.unconfirmed", func(tx *sql.Tx, r *Run, t *Task, d *Dispatch) error {
+	if err := e.update(run, task, id, "worker.unconfirmed", func(tx *sql.Tx, r *Run, t *Task, d *Dispatch) error {
 		if d.Status != "dispatching" || d.Pane == "" {
 			return errors.New("dispatch no longer awaiting receipt")
 		}
 		t.Status, d.Status, t.Reason = "unknown", "unknown", "startup receipt missing; verify worker before retry"
 		return notify(tx, r, r.Coordinator, t.ID+" "+t.Reason, 0)
-	})
+	}); err == nil {
+		e.notifyChange()
+	}
 }
 
 func (e *Engine) Serve(ctx context.Context) {
@@ -247,7 +272,7 @@ func (e *Engine) observe(r *Run, t *Task, d *Dispatch) {
 	alive, permission, session := e.rt.Inspect(d.Location)
 	permissionChanged := (t.Reason == "" || t.Reason == "permission") && permission != (t.Reason == "permission")
 	if !alive || (session != "" && session != d.Session) || permissionChanged {
-		_ = e.update(r.ID, t.ID, d.ID, "worker.observed", func(tx *sql.Tx, r *Run, t *Task, d *Dispatch) error {
+		if err := e.update(r.ID, t.ID, d.ID, "worker.observed", func(tx *sql.Tx, r *Run, t *Task, d *Dispatch) error {
 			if !alive {
 				t.Status, d.Status, t.Reason = "unknown", "unknown", "worker disappeared without report"
 				return notify(tx, r, r.Coordinator, t.ID+" "+t.Reason, 0)
@@ -261,8 +286,11 @@ func (e *Engine) observe(r *Run, t *Task, d *Dispatch) {
 			}
 			if !permission && t.Reason == "permission" {
 				t.Status, d.Status, t.Reason = "running", "running", ""
+				t.GroupFeedbackStatus = ""
 			}
 			return nil
-		})
+		}); err == nil {
+			e.notifyChange()
+		}
 	}
 }

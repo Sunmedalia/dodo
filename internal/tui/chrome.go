@@ -499,6 +499,7 @@ type sidebarEntry struct {
 	parentHasTabs                 bool
 	groupID, groupName, groupInfo string
 	groupActive                   bool
+	groupArchived                 bool
 	wsSlot                        int // 1-based workspace display index
 	wsID                          int
 	tabID                         int

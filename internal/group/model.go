@@ -82,6 +82,7 @@ var (
 	ErrDispatchNotFound = errors.New("group dispatch not found")
 	ErrAliasTaken       = errors.New("group alias already taken")
 	ErrGroupNameTaken   = errors.New("group name already exists")
+	ErrGroupArchived    = errors.New("group is archived")
 	ErrUnauthorized     = errors.New("caller is not authorized for this group action")
 
 	aliasRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -332,6 +333,8 @@ type Member struct {
 	Hidden          bool   `json:"hidden,omitempty"`
 	Status          string `json:"status,omitempty"` // "idle"|"working"|"permission"|"error"|"offline"|"queued"
 	Tool            string `json:"tool,omitempty"`
+	InputTokens     int    `json:"inputTokens,omitempty"`
+	OutputTokens    int    `json:"outputTokens,omitempty"`
 	Hooked          bool   `json:"hooked,omitempty"`
 	PaneRef         string `json:"paneRef,omitempty"`
 }
@@ -421,18 +424,20 @@ type AddMemberRequest struct {
 
 // PostInput is the engine input for appending a message and evaluating routing.
 type PostInput struct {
-	retryID       string
-	Intent        string
-	Target        string
-	GroupRef      string
-	SenderType    string // "human" | "agent" | "system"
-	SenderAlias   string
-	SenderAgentID string
-	SenderPaneUID string
-	ReplyToRef    string
-	Body          string
-	CaptureSource string
-	HopDepth      int
+	retryID          string
+	Intent           string
+	Target           string
+	Targets          []string
+	ForceIndependent bool
+	GroupRef         string
+	SenderType       string // "human" | "agent" | "system"
+	SenderAlias      string
+	SenderAgentID    string
+	SenderPaneUID    string
+	ReplyToRef       string
+	Body             string
+	CaptureSource    string
+	HopDepth         int
 	// BypassRequireMention overrides Policy.RequireMention when explicitly set by caller.
 	BypassRequireMention bool
 }
@@ -468,6 +473,9 @@ type Request struct {
 	Group            string       `json:"group,omitempty"`
 	Name             string       `json:"name,omitempty"`
 	Topic            string       `json:"topic,omitempty"`
+	Preset           string       `json:"preset,omitempty"`
+	IncludeArchived  bool         `json:"includeArchived,omitempty"`
+	ArchivedOnly     bool         `json:"archivedOnly,omitempty"`
 	WorkspaceID      int          `json:"workspaceId,omitempty"`
 	Policy           *GroupPolicy `json:"policy,omitempty"`
 	PolicyPatch      *PolicyPatch `json:"policyPatch,omitempty"`
@@ -476,24 +484,35 @@ type Request struct {
 	Alias            string       `json:"alias,omitempty"`
 	NewAlias         string       `json:"newAlias,omitempty"`
 	Role             string       `json:"role,omitempty"`
+	ClearRole        bool         `json:"clearRole,omitempty"`
 	Source           string       `json:"source,omitempty"`
 	WorktreeMode     string       `json:"worktreeMode,omitempty"`
 	ManagedHidden    *bool        `json:"managedHidden,omitempty"`
 	ProviderOverride string       `json:"providerOverride,omitempty"`
 	ModelOverride    string       `json:"modelOverride,omitempty"`
+	ClearModel       bool         `json:"clearModel,omitempty"`
 	ReasoningEffort  string       `json:"reasoningEffort,omitempty"`
+	ClearEffort      bool         `json:"clearEffort,omitempty"`
+	Restart          bool         `json:"restart,omitempty"`
 	AutoSuffixAlias  bool         `json:"autoSuffixAlias,omitempty"`
 	ClosePane        bool         `json:"closePane,omitempty"`
 	CallerPaneUID    string       `json:"callerPaneUid,omitempty"`
 	CallerPaneRef    string       `json:"callerPaneRef,omitempty"`
+	CallerIsMCP      bool         `json:"callerIsMcp,omitempty"`
 	DispatchID       string       `json:"dispatchId,omitempty"`
 	ReplyTo          string       `json:"replyTo,omitempty"`
 	Body             string       `json:"body,omitempty"`
 	SinceSeq         int64        `json:"sinceSeq,omitempty"`
+	BeforeSeq        int64        `json:"beforeSeq,omitempty"`
+	Query            string       `json:"query,omitempty"`
 	Limit            int          `json:"limit,omitempty"`
 	ExtraHops        int          `json:"extraHops,omitempty"`
 	Wait             bool         `json:"wait,omitempty"`
 	TimeoutMs        int          `json:"timeoutMs,omitempty"`
+	Targets          []string     `json:"targets,omitempty"`
+	Reviewers        []string     `json:"reviewers,omitempty"`
+	Chair            string       `json:"chair,omitempty"`
+	Anonymous        *bool        `json:"anonymous,omitempty"`
 }
 
 // PolicyPatch supports partial updates to a GroupPolicy.
@@ -555,24 +574,28 @@ func (pp PolicyPatch) Apply(base GroupPolicy) GroupPolicy {
 
 // Response is the unified RPC response for daemon.ActionMuxGroup.
 type Response struct {
-	Round           *Round           `json:"round,omitempty"`
-	OK              bool             `json:"ok"`
-	Group           *Group           `json:"group,omitempty"`
-	Groups          []Group          `json:"groups,omitempty"`
-	Member          *Member          `json:"member,omitempty"`
-	Members         []Member         `json:"members,omitempty"`
-	Candidates      []AgentCandidate `json:"candidates,omitempty"`
-	Message         *Message         `json:"message,omitempty"`
-	NoticeMessage   *Message         `json:"noticeMessage,omitempty"`
-	Messages        []Message        `json:"messages,omitempty"`
-	Dispatch        *Dispatch        `json:"dispatch,omitempty"`
-	Dispatches      []Dispatch       `json:"dispatches,omitempty"`
-	TimedOut        bool             `json:"timedOut,omitempty"`
-	Settled         bool             `json:"settled,omitempty"`
-	LoopPaused      bool             `json:"loopPaused,omitempty"`
-	UnknownMentions []string         `json:"unknownMentions,omitempty"`
-	Cancelled       int              `json:"cancelled,omitempty"`
-	Markdown        string           `json:"markdown,omitempty"`
+	Round           *Round              `json:"round,omitempty"`
+	OK              bool                `json:"ok"`
+	Group           *Group              `json:"group,omitempty"`
+	Groups          []Group             `json:"groups,omitempty"`
+	Member          *Member             `json:"member,omitempty"`
+	Members         []Member            `json:"members,omitempty"`
+	Candidates      []AgentCandidate    `json:"candidates,omitempty"`
+	Message         *Message            `json:"message,omitempty"`
+	NoticeMessage   *Message            `json:"noticeMessage,omitempty"`
+	Messages        []Message           `json:"messages,omitempty"`
+	HasMore         bool                `json:"hasMore,omitempty"`
+	Dispatch        *Dispatch           `json:"dispatch,omitempty"`
+	Dispatches      []Dispatch          `json:"dispatches,omitempty"`
+	TimedOut        bool                `json:"timedOut,omitempty"`
+	Settled         bool                `json:"settled,omitempty"`
+	LoopPaused      bool                `json:"loopPaused,omitempty"`
+	UnknownMentions []string            `json:"unknownMentions,omitempty"`
+	Cancelled       int                 `json:"cancelled,omitempty"`
+	Markdown        string              `json:"markdown,omitempty"`
+	Presets         []PresetInfo        `json:"presets,omitempty"`
+	PresetResult    *PresetCreateResult `json:"presetResult,omitempty"`
+	Council         *CouncilStatus      `json:"council,omitempty"`
 }
 
 func marshalJSONOr(v any, fallback string) []byte {

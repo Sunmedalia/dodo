@@ -79,6 +79,11 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		if !joined {
 			return fail(group.ErrUnauthorized.Error())
 		}
+		if blind, berr := eng.Store().HasBlindActiveDispatchForPane(g.ID, t.uid); berr != nil {
+			return fail(berr.Error())
+		} else if blind {
+			return fail("group read tools are disabled during blind independent review or anonymous critique; rely on the provided context envelope")
+		}
 	}
 	switch t.name {
 	case "GroupMembers":
@@ -91,6 +96,11 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			return fail(err.Error())
 		}
 		members = t.mgr.enrichMembers(g.ID, members)
+		for i := range members {
+			members[i].ID = ""
+			members[i].PaneUID = ""
+			members[i].WorkspaceUID = ""
+		}
 		b, _ := json.Marshal(members)
 		return tools.ToolOutput{Text: string(b)}
 
@@ -106,6 +116,9 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		msgs, err := eng.Store().ListMessages(g.ID, in.SinceSeq, limit)
 		if err != nil {
 			return fail(err.Error())
+		}
+		for i := range msgs {
+			msgs[i].SenderPaneUID = ""
 		}
 		b, _ := json.Marshal(msgs)
 		return tools.ToolOutput{Text: string(b)}
@@ -137,6 +150,13 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		}
 		if matched == nil {
 			return fail("this agent pane is not a member of the specified group")
+		}
+		if strings.TrimSpace(in.Dispatch) == "" {
+			if blind, berr := eng.Store().HasBlindActiveDispatchForPane(matched.GroupID, t.uid); berr != nil {
+				return fail(berr.Error())
+			} else if blind {
+				return fail("standalone group posts are disabled during blind independent review or anonymous critique; reply using your active dispatch ID")
+			}
 		}
 		msg, d, settled, err := eng.SettleReply(group.SettleInput{
 			GroupRef:      groupRef,

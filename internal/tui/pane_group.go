@@ -16,15 +16,21 @@ import (
 
 var groupSlashCmds = []slashCmd{
 	{"/round", "Focus a discussion (/round [seq|code], /round all to return)"},
+	{"/search", "Search messages in this group (/search [query])"},
 	{"/retry", "Retry only a failed member after confirmation (/retry @alias [seq|code])"},
+	{"/critique", "Blind peer cross-critique (/critique [@a @b] [round])"},
+	{"/council", "3-stage council review (/council @a @b --chair @c <prompt>)"},
 	{"/summarize", "Ask one agent to summarize (/summarize @alias [seq|code])"},
 	{"/decision", "Record a decision without waking members"},
+	{"/decisions", "View pinned decisions and focus their round"},
 	{"/task", "Start a new worktree task after confirmation (/task @alias instructions)"},
 	{"/tasks", "Review worker progress, results and decisions"},
 	{"/add", "Add a recognized agent or running pane to this group"},
 	{"/remove", "Remove a member (/remove @alias)"},
 	{"/members", "List group members and live status"},
-	{"/new", "Create a new group (/new <name> [topic])"},
+	{"/new", "Create a new group (/new <name> [--preset <id>] [topic])"},
+	{"/presets", "List group presets and create a group from one"},
+	{"/archive", "Archive or unarchive this group (/archive [unarchive])"},
 	{"/switch", "Switch to another group"},
 	{"/topic", "Set group topic (/topic <text>)"},
 	{"/continue", "Resume Loop Guard pause (/continue [hops])"},
@@ -58,48 +64,66 @@ type groupPaneView struct {
 
 	drafts map[string]groupDraft
 	groupDraft
-	inputRect       core.Rect
-	logRect         core.Rect
-	acMode          string
-	acStart         int
-	acItems         []groupACItem
-	acIdx           int
-	acRect          core.Rect
-	lastTotal       int
-	lastViewH       int
-	railOpen        bool
-	railManual      bool
-	railWidth       int
-	railTab         groupRailTab
-	railFilter      []rune
-	railFilterFocus bool
-	railSelected    int
-	railReveal      bool
-	railRows        []groupMemberRow
-	railScroll      int
-	railRect        core.Rect
-	railDivider     core.Rect
-	innerRect       core.Rect
-	railTotalH      int
-	railViewH       int
-	round           *group.Round
-	renderW         int
-	renderASCII     bool
-	anchorCode      string
-	anchorOffset    int
-	anchorScroll    int
-	renderPalette   Palette
-	rendered        map[string][]renderedLine
+	inputRect           core.Rect
+	logRect             core.Rect
+	acMode              string
+	acStart             int
+	acItems             []groupACItem
+	acIdx               int
+	acRect              core.Rect
+	lastTotal           int
+	lastViewH           int
+	railOpen            bool
+	railManual          bool
+	railWidth           int
+	railTab             groupRailTab
+	railFilter          []rune
+	railFilterFocus     bool
+	railSelected        int
+	railReveal          bool
+	railRows            []groupMemberRow
+	railScroll          int
+	railRect            core.Rect
+	railDivider         core.Rect
+	innerRect           core.Rect
+	railTotalH          int
+	railViewH           int
+	round               *group.Round
+	decisionCount       int
+	renderW             int
+	renderASCII         bool
+	anchorCode          string
+	anchorOffset        int
+	anchorScroll        int
+	forceAnchor         bool
+	hasMoreHistory      bool
+	lastEarliestSeq     int64
+	lastFirstCode       string
+	renderPalette       Palette
+	rendered            map[string][]renderedLine
+	cacheValid          bool
+	cacheVersion        uint64
+	cacheGroupID        string
+	cacheRoundRef       string
+	cacheFromSeq        int64
+	cachedGroup         group.Group
+	cachedMsgs          []group.Message
+	cachedActive        []group.Dispatch
+	cachedDispatches    []group.Dispatch
+	cachedRound         *group.Round
+	cachedDecisionCount int
+	cachedHasMore       bool
 }
 
 type groupDraft struct {
-	roundRef    string
-	scrollLines int
-	input       []rune
-	cursor      int
-	history     []string
-	histIdx     int
-	histDraft   string
+	roundRef       string
+	scrollLines    int
+	historyFromSeq int64
+	input          []rune
+	cursor         int
+	history        []string
+	histIdx        int
+	histDraft      string
 }
 
 func (v *groupPaneView) bind(id string) {
@@ -216,12 +240,42 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
+	ver := eng.Store().Version()
+	if v.cacheValid && v.cacheVersion == ver && v.cacheGroupID == g.ID && v.cacheRoundRef == v.roundRef && v.cacheFromSeq == v.historyFromSeq {
+		v.round = v.cachedRound
+		v.timelineDispatches = v.cachedDispatches
+		v.decisionCount = v.cachedDecisionCount
+		v.hasMoreHistory = v.cachedHasMore
+		if len(v.cachedMsgs) > 0 {
+			v.lastEarliestSeq = v.cachedMsgs[0].GroupSeq
+			v.lastFirstCode = v.cachedMsgs[0].Code
+		} else {
+			v.lastEarliestSeq = 0
+			v.lastFirstCode = ""
+		}
+		return v.cachedGroup, members, v.cachedActive, v.cachedMsgs, nil
+	}
 	active, err := eng.Store().ActiveDispatches(g.ID)
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
 	v.round = nil
 	v.timelineDispatches = nil
+	v.decisionCount, _ = eng.Store().CountDecisions(g.ID)
+	storeCache := func(cg group.Group, cactive []group.Dispatch, cmsgs []group.Message, chasMore bool) {
+		v.cacheValid = true
+		v.cacheVersion = ver
+		v.cacheGroupID = g.ID
+		v.cacheRoundRef = v.roundRef
+		v.cacheFromSeq = v.historyFromSeq
+		v.cachedGroup = cg
+		v.cachedMsgs = cmsgs
+		v.cachedActive = cactive
+		v.cachedDispatches = v.timelineDispatches
+		v.cachedRound = v.round
+		v.cachedDecisionCount = v.decisionCount
+		v.cachedHasMore = chasMore
+	}
 	if r, rerr := eng.Store().Round(g.ID, v.roundRef); rerr == nil {
 		v.round = &r
 		if v.roundRef != "" {
@@ -234,22 +288,33 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 					active = append(active, d)
 				}
 			}
+			storeCache(g, active, r.Messages, false)
 			return g, members, active, r.Messages, nil
 		}
 	} else if v.roundRef != "" {
 		v.roundRef = ""
 		a.Toast("Discussion unavailable; showing all messages")
 	}
-	msgs, err := eng.Store().ListMessages(g.ID, 0, 120)
+	msgs, hasMore, err := loadGroupHistoryWindow(eng.Store(), g.ID, v.historyFromSeq)
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
+	if v.historyFromSeq > 0 && (len(msgs) == 0 || v.historyFromSeq > msgs[len(msgs)-1].GroupSeq) {
+		v.historyFromSeq = 0
+	}
+	v.hasMoreHistory = hasMore
 	if len(msgs) > 0 {
+		v.lastEarliestSeq = msgs[0].GroupSeq
+		v.lastFirstCode = msgs[0].Code
 		v.timelineDispatches, err = eng.Store().DispatchesForMessages(g.ID, msgs[0].GroupSeq, msgs[len(msgs)-1].GroupSeq)
 		if err != nil {
 			return g, nil, nil, nil, err
 		}
+	} else {
+		v.lastEarliestSeq = 0
+		v.lastFirstCode = ""
 	}
+	storeCache(g, active, msgs, hasMore)
 	return g, members, active, msgs, nil
 }
 
@@ -337,6 +402,9 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 			badge, badgeSt = a.statusChip("permission", "perm")
 		case hasWork:
 			badge, badgeSt = a.statusChip("running", fmt.Sprintf("working(%d)", len(active)))
+		case g.Archived:
+			badge = "archived"
+			badgeSt = a.styles.Muted
 		case g.LoopGuard.Paused:
 			badge = "paused"
 			badgeSt = a.styles.WarningPill
@@ -397,18 +465,24 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 	if before == "" {
 		return
 	}
-	// Slash command autocomplete at start of input.
+	// Slash command autocomplete at start of input (prefix matches before substring matches).
 	if strings.HasPrefix(before, "/") && !strings.ContainsAny(before, " \t\n") {
 		q := strings.ToLower(before[1:])
+		var subMatches []groupACItem
 		for _, c := range groupSlashCmds {
-			if q == "" || strings.Contains(strings.ToLower(c.name), q) {
-				v.acItems = append(v.acItems, groupACItem{
-					label:  fmt.Sprintf("%-11s", c.name),
-					detail: c.desc,
-					insert: c.name + " ",
-				})
+			lowName := strings.ToLower(c.name)
+			item := groupACItem{
+				label:  fmt.Sprintf("%-11s", c.name),
+				detail: c.desc,
+				insert: c.name + " ",
+			}
+			if q == "" || strings.HasPrefix(lowName, "/"+q) {
+				v.acItems = append(v.acItems, item)
+			} else if strings.Contains(lowName, q) {
+				subMatches = append(subMatches, item)
 			}
 		}
+		v.acItems = append(v.acItems, subMatches...)
 		if len(v.acItems) > 0 {
 			v.acMode = "/"
 			v.acStart = 0
@@ -515,21 +589,38 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 	v := a.groupView(p.ID)
 
 	if a.focus == FocusGroupLog {
+		maxScroll := max(0, v.lastTotal-v.lastViewH)
 		switch name {
-		case "tab", "i", "enter":
+		case "tab", "i":
+			a.focus = FocusGroupInput
+		case "enter":
+			if v.roundRef == "" && v.hasMoreHistory && v.scrollLines >= maxScroll && v.lastTotal > 0 {
+				a.loadEarlierGroupMessages(v)
+				return
+			}
 			a.focus = FocusGroupInput
 		case "up", "k":
+			if v.roundRef == "" && v.hasMoreHistory && v.scrollLines >= maxScroll && maxScroll > 0 {
+				a.loadEarlierGroupMessages(v)
+				return
+			}
 			v.scrollLines++
 		case "down", "j":
 			v.scrollLines = max(0, v.scrollLines-1)
 		case "pageup":
+			if v.roundRef == "" && v.hasMoreHistory && v.scrollLines >= maxScroll && maxScroll > 0 {
+				a.loadEarlierGroupMessages(v)
+				return
+			}
 			v.scrollLines += max(1, v.lastViewH-2)
 		case "pagedown":
 			v.scrollLines = max(0, v.scrollLines-max(1, v.lastViewH-2))
 		case "g":
-			v.scrollLines = max(0, v.lastTotal-v.lastViewH)
+			v.scrollLines = maxScroll
 		case "shift+g":
 			v.scrollLines = 0
+		case "/":
+			a.openGroupSearchModal(v, "")
 		case "m":
 			a.openGroupManage(v)
 		case "a":
@@ -621,7 +712,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		case "tab", "enter":
 			if name == "enter" && v.acMode == "/" && v.acIdx >= 0 && v.acIdx < len(v.acItems) && v.cursor == len(v.input) && strings.EqualFold(strings.TrimSpace(v.acItems[v.acIdx].insert), string(v.input)) {
 				switch strings.ToLower(string(v.input)) {
-				case "/add", "/members", "/switch", "/policy", "/new":
+				case "/add", "/members", "/switch", "/policy", "/new", "/decisions", "/presets", "/archive", "/search":
 					a.submitGroupInput(vs.WS, p, v)
 					return
 				}
@@ -812,6 +903,8 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		v.roundRef = r.Messages[0].Code
 		v.scrollLines = 0
 		a.Toast(r.Status() + " · /round all to return")
+	case "/search":
+		a.openGroupSearchModal(v, arg)
 	case "/retry", "/summarize":
 		fields := strings.Fields(arg)
 		if len(fields) < 1 || len(fields) > 2 {
@@ -831,6 +924,34 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		a.Toast("Requested summary from @" + group.NormalizeAlias(fields[0]))
+	case "/critique":
+		targets, ref, anonymous, err := parseCritiqueSlashArgs(arg, v.roundRef)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		res, err := eng.Critique(v.groupID, ref, targets, anonymous)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		mode := "anonymous"
+		if !anonymous {
+			mode = "attributed"
+		}
+		a.Toast(fmt.Sprintf("Requested %s critique (%d member(s))", mode, len(res.Dispatches)))
+	case "/council":
+		req, err := parseCouncilSlashArgs(v.groupID, arg)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		res, err := a.mgr.StartCouncil(context.Background(), req)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		a.Toast(fmt.Sprintf("Started council #%d (%d reviewer(s), chair @%s)", res.Message.RoundSeq, len(req.Reviewers), req.Chair))
 	case "/decision":
 		if arg == "" {
 			a.Toast("Usage: /decision <agreed outcome>")
@@ -844,6 +965,8 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		if _, err := eng.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: r.Messages[0].Code, Body: arg, SenderType: group.SenderHuman, Intent: "decision"}); err != nil {
 			a.Toast(err.Error())
 		}
+	case "/decisions":
+		a.openGroupDecisionsModal(v)
 	case "/task":
 		a.confirmGroupTask(eng, v.groupID, v.roundRef, arg)
 	case "/tasks":
@@ -864,14 +987,75 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.openGroupCreateModal(p.ID)
 			return
 		}
-		topic := strings.TrimSpace(strings.TrimPrefix(arg, fields[0]))
-		g, err := eng.Store().CreateGroup(fields[0], topic, 0, group.DefaultPolicy())
+		name := fields[0]
+		presetID := ""
+		var topicParts []string
+		for i := 1; i < len(fields); i++ {
+			f := fields[i]
+			if f == "--preset" && i+1 < len(fields) {
+				i++
+				presetID = fields[i]
+				continue
+			}
+			if strings.HasPrefix(f, "--preset=") {
+				presetID = strings.TrimPrefix(f, "--preset=")
+				continue
+			}
+			topicParts = append(topicParts, f)
+		}
+		topic := strings.Join(topicParts, " ")
+		if presetID != "" {
+			post := a.groupModalPost()
+			a.Toast("Creating group from preset " + presetID + "…")
+			a.spawnBG(func(ctx context.Context) {
+				res, err := a.mgr.CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, nil)
+				post(func() {
+					if err != nil {
+						a.Toast("Create failed: " + err.Error())
+						return
+					}
+					a.groupList = sidebarGroupList{}
+					a.openGroupPaneWithID(res.Group.ID)
+					if len(res.Skipped) > 0 {
+						a.Toast(fmt.Sprintf("Created #%s (%d added, %d skipped)", res.Group.Name, len(res.Added), len(res.Skipped)))
+					} else {
+						a.Toast(fmt.Sprintf("Created #%s (%d member(s))", res.Group.Name, len(res.Added)))
+					}
+				})
+			})
+			return
+		}
+		g, err := eng.Store().CreateGroup(name, topic, 0, group.DefaultPolicy())
 		if err != nil {
 			a.Toast(err.Error())
 			return
 		}
+		a.groupList = sidebarGroupList{}
 		a.openGroupPaneWithID(g.ID)
 		a.Toast("Created #" + g.Name)
+	case "/presets":
+		a.openGroupPresetsModal(p.ID)
+	case "/archive":
+		sub := strings.ToLower(strings.TrimSpace(arg))
+		g, gerr := eng.Store().GetGroup(v.groupID)
+		if gerr != nil {
+			a.Toast(gerr.Error())
+			return
+		}
+		if sub == "list" || sub == "show" {
+			if !a.showArchivedGroups {
+				a.toggleShowArchivedGroups()
+			}
+			a.openGroupSwitcherModal(p.ID)
+			return
+		}
+		if sub == "unarchive" || g.Archived {
+			a.unarchiveGroup(g.ID)
+			return
+		}
+		a.confirmArchiveGroup(g.ID, g.Name)
+	case "/unarchive":
+		a.unarchiveGroup(v.groupID)
 	case "/switch":
 		a.openGroupSwitcherModal(p.ID)
 	case "/topic":
@@ -932,10 +1116,17 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 				a.Toast(err.Error())
 				return
 			}
+			v.historyFromSeq = 0
+			v.hasMoreHistory = false
+			v.lastEarliestSeq = 0
+			v.lastFirstCode = ""
+			v.anchorCode = ""
+			v.forceAnchor = false
+			v.scrollLines = 0
 			a.Toast("Cleared group history")
 		})
 	case "/help":
-		a.Toast("/round · /retry · /summarize · /decision · /task · /tasks · /add · /switch · /stop · /policy · /export · /clear")
+		a.Toast("/round · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /switch · /stop · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}
@@ -1070,4 +1261,69 @@ func (a *App) focusPaneByUID(uid string) bool {
 		return true
 	}
 	return false
+}
+
+func parseCritiqueSlashArgs(arg, defaultRound string) (targets []string, roundRef string, anonymous bool, err error) {
+	anonymous = true
+	roundRef = defaultRound
+	roundSet := false
+	for _, f := range strings.Fields(arg) {
+		switch {
+		case f == "--no-anonymous" || f == "--attributed":
+			anonymous = false
+		case strings.HasPrefix(f, "@"):
+			for _, part := range strings.Split(f, ",") {
+				if a := strings.TrimSpace(part); a != "" {
+					targets = append(targets, a)
+				}
+			}
+		case !roundSet && !strings.HasPrefix(f, "-"):
+			roundRef = f
+			roundSet = true
+		default:
+			return nil, "", false, fmt.Errorf("Usage: /critique [@a @b] [round] [--no-anonymous]")
+		}
+	}
+	return targets, roundRef, anonymous, nil
+}
+
+func parseCouncilSlashArgs(groupID, arg string) (core.CouncilRequest, error) {
+	req := core.CouncilRequest{
+		GroupRef:  groupID,
+		Anonymous: true,
+	}
+	fields := strings.Fields(arg)
+	var promptParts []string
+	inPrompt := false
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if !inPrompt {
+			switch {
+			case f == "--chair" && i+1 < len(fields):
+				i++
+				req.Chair = group.NormalizeAlias(fields[i])
+				continue
+			case strings.HasPrefix(f, "--chair="):
+				req.Chair = group.NormalizeAlias(strings.TrimPrefix(f, "--chair="))
+				continue
+			case f == "--no-anonymous" || f == "--attributed":
+				req.Anonymous = false
+				continue
+			case strings.HasPrefix(f, "@"):
+				for _, part := range strings.Split(f, ",") {
+					if a := group.NormalizeAlias(part); a != "" {
+						req.Reviewers = append(req.Reviewers, a)
+					}
+				}
+				continue
+			}
+		}
+		inPrompt = true
+		promptParts = append(promptParts, f)
+	}
+	req.Prompt = strings.TrimSpace(strings.Join(promptParts, " "))
+	if len(req.Reviewers) < group.MinCritiqueResponses || req.Chair == "" || req.Prompt == "" {
+		return core.CouncilRequest{}, fmt.Errorf("Usage: /council @a @b --chair @c <prompt>")
+	}
+	return req, nil
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"dodo/internal/core"
 	"dodo/internal/group"
@@ -206,6 +207,20 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 		a.put(end-len(mode), r.Y, len(mode), mode, muted)
 		end -= len(mode) + 2
 	}
+	if v != nil && v.decisionCount > 0 {
+		dLabel := fmt.Sprintf("Decisions %d", v.decisionCount)
+		if end-x < len(dLabel)+14 {
+			dLabel = fmt.Sprintf("Dec %d", v.decisionCount)
+		}
+		if end-x >= len(dLabel)+10 {
+			dx := end - len(dLabel)
+			a.put(dx, r.Y, len(dLabel), dLabel, base.Foreground(a.palette.Accent))
+			a.registerClick(core.Rect{X: dx, Y: r.Y, W: len(dLabel), H: 1}, func() {
+				a.openGroupDecisionsModal(v)
+			})
+			end = dx - 2
+		}
+	}
 	if r.W < 64 && r.W >= 24 && end > x {
 		name := a.fit("#"+g.Name, min(16, r.W/3))
 		x += a.put(x, r.Y, end-x, name+"  ", base.Foreground(a.palette.FG).Bold(true))
@@ -229,11 +244,46 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 			}
 			x += a.put(x, r.Y, end-x, failed, base.Foreground(a.palette.Danger).Bold(true))
 		}
+		if elapsed := roundElapsedDuration(round, time.Now()); elapsed > 0 || round.Active > 0 {
+			dur := "  " + elapsed.String()
+			if end-x >= len(dur) {
+				x += a.put(x, r.Y, end-x, dur, muted)
+			}
+		}
 		budget := fmt.Sprintf("  Budget %d/%d", total, round.Budget)
 		if total > 0 && end-x >= len(budget) {
 			a.put(x, r.Y, end-x, budget, muted)
 		}
 	}
+}
+
+func roundElapsedDuration(r *group.Round, now time.Time) time.Duration {
+	if r == nil || len(r.Messages) == 0 {
+		return 0
+	}
+	start := r.Messages[0].CreatedAt
+	if start.IsZero() {
+		return 0
+	}
+	end := start
+	if r.Active > 0 {
+		end = now
+	} else {
+		for _, m := range r.Messages {
+			if m.CreatedAt.After(end) {
+				end = m.CreatedAt
+			}
+		}
+		for _, d := range r.Dispatches {
+			if d.FinishedAt.After(end) {
+				end = d.FinishedAt
+			}
+		}
+	}
+	if end.Before(start) {
+		return 0
+	}
+	return end.Sub(start).Truncate(time.Second)
 }
 
 func (a *App) drawGroupPause(r core.Rect, g group.Group, v *groupPaneView) {

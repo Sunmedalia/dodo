@@ -118,6 +118,7 @@ type Config struct {
 	Scripts                    map[string]ProjectScript   `json:"scripts,omitempty"`
 	Agents                     map[string]AgentConfig     `json:"agents,omitempty"`
 	DefaultAgent               string                     `json:"defaultAgent,omitempty"`
+	GroupPresets               map[string]GroupPreset     `json:"groupPresets,omitempty"`
 	AgentReview                AgentReviewConfig          `json:"agentReview,omitempty"`
 	NativeAgent                NativeAgentConfig          `json:"nativeAgent,omitempty"`
 	SecretBackend              string                     `json:"secretBackend,omitempty"`
