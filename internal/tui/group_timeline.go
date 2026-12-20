@@ -2,6 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	stdpath "path"
+	"path/filepath"
 	"strings"
 
 	"dodo/internal/core"
@@ -12,6 +15,7 @@ type groupMessageBlock struct {
 	msg      group.Message
 	top      int
 	body     []renderedLine
+	attRows  int
 	failures []group.Dispatch
 }
 
@@ -59,12 +63,16 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			body = a.renderSimpleMarkdown(m.Body, bodyW)
 			v.rendered[m.Code] = body
 		}
-		b := groupMessageBlock{msg: m, top: total, body: body, failures: failures[m.Code]}
+		attRows := 0
+		if len(m.Attachments) > 0 {
+			attRows = 1
+		}
+		b := groupMessageBlock{msg: m, top: total, body: body, attRows: attRows, failures: failures[m.Code]}
 		blocks = append(blocks, b)
 		if v.scrollLines > 0 && v.scrollLines == v.anchorScroll && v.anchorCode == m.Code {
-			anchor = total + min(v.anchorOffset, len(body)+len(b.failures)+1)
+			anchor = total + min(v.anchorOffset, len(body)+b.attRows+len(b.failures)+1)
 		}
-		total += 1 + len(body) + len(b.failures)
+		total += 1 + len(body) + b.attRows + len(b.failures)
 	}
 	v.lastTotal = total
 	maxScroll := max(0, total-r.H)
@@ -82,7 +90,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			v.anchorCode, v.anchorOffset = b.msg.Code, start-b.top
 		}
 		y := r.Y + b.top - start
-		if y+len(b.body)+len(b.failures) < r.Y {
+		if y+len(b.body)+b.attRows+len(b.failures) < r.Y {
 			continue
 		}
 		if y >= r.Y {
@@ -101,6 +109,15 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			a.drawRenderedLine(r.X+3, y+i, bodyW, line)
 		}
 		y += len(b.body)
+		if b.attRows > 0 {
+			if y >= r.Y && y < r.Y+r.H {
+				if b.msg.SenderType == group.SenderAgent {
+					a.put(r.X+1, y, 1, a.glyphs().v, bar)
+				}
+				a.drawGroupAttachments(core.Rect{X: r.X + 3, Y: y, W: bodyW, H: 1}, b.msg.Attachments)
+			}
+			y += b.attRows
+		}
 		for i, d := range b.failures {
 			if y+i < r.Y || y+i >= r.Y+r.H {
 				continue
@@ -169,6 +186,161 @@ func (a *App) drawGroupMessageHeader(r core.Rect, m group.Message) {
 		text := "  " + a.arrowRight() + " @" + strings.Join(m.Mentions, " @")
 		a.put(x, r.Y, end-x, a.fit(text, end-x), a.styles.Muted)
 	}
+}
+
+func (a *App) drawGroupAttachments(r core.Rect, refs []group.FileRef) {
+	if r.W <= 0 || len(refs) == 0 {
+		return
+	}
+	x := r.X
+	end := r.X + r.W
+	for i, ref := range refs {
+		if x >= end {
+			break
+		}
+		label := formatGroupFileRef(ref)
+		avail := end - x
+		lw := displayWidth(label)
+		remaining := len(refs) - i - 1
+		more := ""
+		if remaining > 0 {
+			more = fmt.Sprintf(" +%d", remaining)
+		}
+		if i > 0 && lw > avail {
+			overflow := fmt.Sprintf("+%d", len(refs)-i)
+			if displayWidth(overflow) <= avail {
+				a.put(x, r.Y, avail, overflow, a.styles.Muted)
+			}
+			break
+		}
+		fitW := avail
+		if remaining > 0 && lw+displayWidth(more) > avail && i > 0 {
+			overflow := fmt.Sprintf("+%d", len(refs)-i)
+			if displayWidth(overflow) <= avail {
+				a.put(x, r.Y, avail, overflow, a.styles.Muted)
+			}
+			break
+		}
+		if i == 0 && remaining > 0 && lw+displayWidth(more) > avail && avail > displayWidth(more)+4 {
+			fitW = avail - displayWidth(more)
+		}
+		drawn := a.fit(label, fitW)
+		n := a.put(x, r.Y, fitW, drawn, a.styles.Info)
+		captured := ref
+		a.registerClick(core.Rect{X: x, Y: r.Y, W: n, H: 1}, func() {
+			a.openGroupFileRef(captured)
+		})
+		x += n
+		if i == 0 && remaining > 0 && lw+displayWidth(more) > avail {
+			if end-x >= displayWidth(more) {
+				a.put(x, r.Y, end-x, more, a.styles.Muted)
+			}
+			break
+		}
+		if remaining > 0 {
+			x += 2
+		}
+	}
+}
+
+func formatGroupFileRef(ref group.FileRef) string {
+	if ref.StartLine > 0 && ref.EndLine > ref.StartLine {
+		return fmt.Sprintf("@%s:L%d-L%d", ref.Path, ref.StartLine, ref.EndLine)
+	}
+	if ref.StartLine > 0 {
+		return fmt.Sprintf("@%s:L%d", ref.Path, ref.StartLine)
+	}
+	return "@" + ref.Path
+}
+
+func resolveGroupFileRef(wsRoot, raw string) (relSlash string, exists bool, safe bool) {
+	wsRoot = strings.TrimSpace(wsRoot)
+	raw = strings.TrimSpace(raw)
+	if wsRoot == "" || raw == "" || strings.ContainsRune(raw, 0) {
+		return "", false, false
+	}
+	if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, `\`) || filepath.IsAbs(raw) || stdpath.IsAbs(raw) {
+		return "", false, false
+	}
+	slashRaw := strings.ReplaceAll(raw, `\`, "/")
+	for _, seg := range strings.Split(slashRaw, "/") {
+		if seg == ".." {
+			return "", false, false
+		}
+	}
+	if !filepath.IsLocal(filepath.FromSlash(slashRaw)) {
+		return "", false, false
+	}
+	cleanSlash := stdpath.Clean(slashRaw)
+	if cleanSlash == "." || cleanSlash == ".." || strings.HasPrefix(cleanSlash, "../") {
+		return "", false, false
+	}
+	rootCanon, err := filepath.EvalSymlinks(wsRoot)
+	if err != nil {
+		return "", false, false
+	}
+	joined := filepath.Join(rootCanon, filepath.FromSlash(cleanSlash))
+	resolved, err := filepath.EvalSymlinks(joined)
+	if err != nil {
+		if linfo, lerr := os.Lstat(joined); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			return "", false, false
+		}
+		return cleanSlash, false, true
+	}
+	rel, err := filepath.Rel(rootCanon, resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false, false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
+		return filepath.ToSlash(rel), false, true
+	}
+	return filepath.ToSlash(rel), true, true
+}
+
+func (a *App) openGroupFileRef(ref group.FileRef) {
+	ws := a.currentWorkspace()
+	if ws == nil {
+		a.Toast("Workspace unavailable")
+		return
+	}
+	rel, exists, safe := resolveGroupFileRef(ws.Root, ref.Path)
+	if !safe {
+		a.Toast("Invalid file reference: " + ref.Path)
+		return
+	}
+	if !exists {
+		a.Toast("File not found: " + ref.Path)
+		return
+	}
+	fp := a.focusKind(core.PaneFiles)
+	if fp == nil {
+		a.Toast("Files preview unavailable")
+		return
+	}
+	fc := paneFilesCtrl(ws, fp)
+	if fc == nil {
+		a.Toast("Files preview unavailable")
+		return
+	}
+	fv := a.filesView(fp.ID)
+	a.focus = FocusFiles
+	a.recordMRUFile(ws.Root, rel)
+	targetLine := 0
+	if ref.StartLine > 0 {
+		targetLine = ref.StartLine - 1
+	}
+	a.openFileAsync(fc, fp.ID, rel, func() {
+		if fc.Snapshot().LoadErr != "" {
+			return
+		}
+		fv.focusTree = false
+		fv.codeLine = targetLine
+		fv.codeScroll = max(0, targetLine-3)
+		fv.followCode = true
+		fv.horizScroll = 0
+		fv.selAnchor = -1
+	})
 }
 
 func (a *App) drawGroupFailure(r core.Rect, m group.Message, d group.Dispatch, retry bool) {
