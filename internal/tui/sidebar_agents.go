@@ -1,40 +1,10 @@
 package tui
 
 import (
-	"dodo/internal/core"
 	"fmt"
+
+	"dodo/internal/core"
 )
-
-func (a *App) setSidebarAgents(agents bool) {
-	if a.sidebarAgents == agents {
-		return
-	}
-	a.sidebarAgents = agents
-	a.sidebarAnchor = sidebarSelection{}
-	a.sidebarIdx = 0
-	a.selectCurrentSidebarEntry()
-}
-
-func (a *App) drawSidebarTabs(r core.Rect) {
-	for i, label := range []string{"Spaces", "Agents"} {
-		left, right := r.X+i*r.W/2, r.X+(i+1)*r.W/2
-		tab := core.Rect{X: left, Y: r.Y, W: right - left, H: 1}
-		agents := i == 1
-		st := a.styles.Surface.Foreground(a.palette.Muted)
-		if agents == a.sidebarAgents {
-			st = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
-			if a.palette.NoColor {
-				st = a.styles.AccentPill
-			}
-		}
-		a.fill(tab, st)
-		if tab.W < len(label) {
-			label = label[:1]
-		}
-		a.put(left+(tab.W-len(label))/2, tab.Y, len(label), label, st)
-		a.registerClick(tab, func() { a.setSidebarAgents(agents) })
-	}
-}
 
 func (a *App) drawAgentRow(r core.Rect, e sidebarEntry, idx int, focused bool) {
 	current := e.ws.Active && e.tab.Active && e.pane.Active

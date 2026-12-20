@@ -163,8 +163,8 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			WorktreeMode:     req.WorktreeMode,
 			ManagedHidden:    req.ManagedHidden,
 			ProviderOverride: req.ProviderOverride,
-			ModelOverride:    req.ModelOverride,
-			AutoSuffixAlias:  req.AutoSuffixAlias,
+			ModelOverride:    req.ModelOverride, ReasoningEffort: req.ReasoningEffort,
+			AutoSuffixAlias: req.AutoSuffixAlias,
 		})
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)

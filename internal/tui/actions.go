@@ -31,6 +31,10 @@ func (a *App) togglePaneVisibility(kind core.PaneKind) {
 }
 
 func (a *App) hideActivePane() {
+	if jump := a.paneReturn; jump.groupID != "" && jump.to == a.currentView().ActivePaneID {
+		a.hideGroupSession(jump.to, jump.groupID)
+		return
+	}
 	wsID, tabID := a.viewScope()
 	if err := a.mgr.HideActivePaneIn(wsID, tabID); err != nil {
 		a.Toast(err.Error())

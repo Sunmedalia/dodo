@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -238,6 +239,7 @@ func (m *WorkspaceManager) enrichMembers(groupID string, members []group.Member)
 			continue
 		}
 		mem.PaneRef = p.ScopeRef(ws.ID)
+		mem.Hidden = p.tab != nil && p.tab.hiddenIndex(p.ID) >= 0
 		if p.Kind == PaneAgent && p.Agent != nil {
 			as := p.Agent.summary()
 			mem.Hooked = true
@@ -516,7 +518,16 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	}
 	req.ProviderOverride = strings.TrimSpace(req.ProviderOverride)
 	req.ModelOverride = strings.TrimSpace(req.ModelOverride)
-	if req.ProviderOverride != "" || req.ModelOverride != "" {
+	agentID := strings.ToLower(strings.TrimSpace(req.AgentID))
+	req.ReasoningEffort = strings.TrimSpace(req.ReasoningEffort)
+	if source != group.SourceSpawned && (req.ProviderOverride != "" || req.ModelOverride != "" || req.ReasoningEffort != "") {
+		return group.Member{}, errors.New("only new agents accept launch settings")
+	}
+	args, err := groupLaunchArgs(agentID, req.ModelOverride, req.ReasoningEffort)
+	if err != nil {
+		return group.Member{}, err
+	}
+	if req.ProviderOverride != "" || (agentID == config.NativeAgentID && req.ModelOverride != "") {
 		if source != group.SourceSpawned || !strings.EqualFold(strings.TrimSpace(req.AgentID), config.NativeAgentID) || req.ProviderOverride == "" || req.ModelOverride == "" {
 			return group.Member{}, errors.New("a model override requires a new Dodo agent and provider/model")
 		}
@@ -613,7 +624,6 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	}
 
 	// Spawn mode.
-	agentID := strings.ToLower(strings.TrimSpace(req.AgentID))
 	if agentID == "" {
 		return group.Member{}, errors.New("agentId is required to spawn a group member")
 	}
@@ -636,10 +646,14 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		if resolver == nil {
 			return group.Member{}, errors.New("tool resolver unavailable")
 		}
-		res, err := resolver.Resolve(toolpath.ResolveRequest{
-			Primary:       toolpath.Candidate{Command: agentID},
-			DisallowBatch: true,
-		})
+		launch := toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: agentID}, DisallowBatch: true}
+		if names := config.HarnessBinaries(agentID); len(names) > 0 {
+			launch.Primary.Command = names[0]
+			for _, name := range names[1:] {
+				launch.Fallbacks = append(launch.Fallbacks, toolpath.Candidate{Command: name})
+			}
+		}
+		res, err := resolver.Resolve(launch)
 		if err != nil || !filepath.IsAbs(res.Path) {
 			if err != nil {
 				return group.Member{}, fmt.Errorf("%s executable not found: %w", agentID, err)
@@ -704,7 +718,27 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	if agentID != config.NativeAgentID {
 		kind = PaneTerminal
 		opts.program = binPath
+		opts.programArgs = args
 		opts.startQueue = &starts
+		if req.ModelOverride != "" && agentID == "opencode" {
+			opts.programArgs = openCodeInteractiveArgs(ctx, binPath, args)
+		}
+		if req.ModelOverride != "" && agentID == "goose" {
+			opts.ExtraEnv = append(opts.ExtraEnv, "GOOSE_MODEL="+req.ModelOverride)
+		}
+		if agentID == "droid" && (req.ModelOverride != "" || req.ReasoningEffort != "") {
+			path, err := droidGroupSettings(req.ModelOverride, req.ReasoningEffort)
+			if err != nil {
+				return group.Member{}, err
+			}
+			opts.programArgs = []string{"--settings", path}
+			opts.cleanupProgram = func() { _ = os.Remove(path) }
+			defer func() {
+				if len(starts) == 0 {
+					opts.cleanupProgram()
+				}
+			}()
+		}
 	}
 
 	m.mu.Lock()
@@ -718,9 +752,9 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	if managedHidden && targetWS.WorkspaceTab != nil {
 		targetPane = m.newPaneWithOptsLocked(targetWS, targetWS.WorkspaceTab, kind, opts)
 		targetWS.WorkspaceTab.Hidden = append(targetWS.WorkspaceTab.Hidden, &HiddenPane{
-			PaneID: targetPane.ID,
-			Axis:   SplitHorizontal,
-			Ratio:  0.5,
+			PaneID: targetPane.ID, Kind: targetPane.Kind,
+			Axis:  SplitHorizontal,
+			Ratio: 0.5,
 		})
 	} else {
 		m.mu.Unlock()
@@ -735,12 +769,30 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	if kind == PaneTerminal {
 		for _, st := range starts {
 			st.run(ctx)
+			if st.tab.ActiveSession() == nil {
+				if opts.cleanupProgram != nil {
+					opts.cleanupProgram()
+				}
+				_, _, startErr := st.tab.ExitStatus()
+				if startErr == nil {
+					startErr = ctx.Err()
+				}
+				if startErr == nil {
+					startErr = errors.New("terminal did not start")
+				}
+				return group.Member{}, errors.Join(fmt.Errorf("start %s: %w", agentID, startErr), m.ClosePane(targetPane.ID))
+			}
 		}
-	} else if req.ModelOverride != "" {
+	} else if req.ModelOverride != "" || req.ReasoningEffort != "" {
 		if targetPane.Agent == nil {
 			err = errors.New("native agent unavailable")
 		} else {
-			err = targetPane.Agent.SetNativeProviderModel(req.ProviderOverride, req.ModelOverride)
+			if req.ModelOverride != "" {
+				err = targetPane.Agent.SetNativeProviderModel(req.ProviderOverride, req.ModelOverride)
+			}
+			if err == nil && req.ReasoningEffort != "" {
+				err = targetPane.Agent.SetReasoningEffort(req.ReasoningEffort)
+			}
 		}
 		if err != nil {
 			return group.Member{}, errors.Join(fmt.Errorf("set group member model: %w", err), m.ClosePane(targetPane.ID))
@@ -786,11 +838,27 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 // RemoveGroupMember removes alias from groupRef, cancels active dispatches,
 // and closes the backing pane ONLY when source=="spawned" and closePane==true.
 func (m *WorkspaceManager) RemoveGroupMember(groupRef, alias string, closePane bool) (group.Member, error) {
+	return m.removeGroupMember(groupRef, alias, "", closePane)
+}
+
+func (m *WorkspaceManager) RemoveGroupMemberByID(groupRef, id string, closePane bool) (group.Member, error) {
+	if id == "" {
+		return group.Member{}, group.ErrMemberNotFound
+	}
+	return m.removeGroupMember(groupRef, "", id, closePane)
+}
+
+func (m *WorkspaceManager) removeGroupMember(groupRef, alias, id string, closePane bool) (group.Member, error) {
 	eng, disp, err := m.groupEngine()
 	if err != nil {
 		return group.Member{}, err
 	}
-	stopped, err := eng.Stop(groupRef, "", alias, true)
+	var stopped group.StopResult
+	if id != "" {
+		stopped, err = eng.RemoveMemberByID(groupRef, id)
+	} else {
+		stopped, err = eng.Stop(groupRef, "", alias, true)
+	}
 	if err != nil {
 		return group.Member{}, err
 	}

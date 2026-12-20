@@ -145,6 +145,7 @@ type ProjectView struct {
 	SidebarWidth  int           `json:"sidebarWidth"`
 	SidebarIndex  int           `json:"sidebarIndex"`
 	Agents        bool          `json:"agents"`
+	Groups        bool          `json:"groups,omitempty"`
 	Expanded      map[int]bool  `json:"expanded,omitempty"`
 	ExpandedTabs  map[int][]int `json:"expandedTabs,omitempty"`
 	Zen           bool          `json:"zen"`

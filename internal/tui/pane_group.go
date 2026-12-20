@@ -116,6 +116,7 @@ func (a *App) openGroupPaneWithID(groupID string) {
 	if a.mgr == nil {
 		return
 	}
+	a.groupList = sidebarGroupList{}
 	var g group.Group
 	if strings.TrimSpace(groupID) != "" {
 		if eng, err := a.mgr.GroupEngine(); err == nil {
@@ -126,7 +127,7 @@ func (a *App) openGroupPaneWithID(groupID string) {
 	}
 
 	wsID, tabID := a.viewScope()
-	p, targetTabID, prevTabID, _ := a.mgr.FocusOrOpenTabWithKindIn(wsID, tabID, core.PaneGroup, !a.viewOverride)
+	p, targetTabID, prevTabID, _ := a.mgr.FocusOrOpenGroupIn(wsID, tabID, g.ID, !a.viewOverride)
 	if a.viewOverride && targetTabID > 0 {
 		a.viewTabID = targetTabID
 	}
@@ -499,6 +500,13 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.acIdx = (v.acIdx + 1) % len(v.acItems)
 			return
 		case "tab", "enter":
+			if name == "enter" && v.acMode == "/" && v.acIdx >= 0 && v.acIdx < len(v.acItems) && v.cursor == len(v.input) && strings.EqualFold(strings.TrimSpace(v.acItems[v.acIdx].insert), string(v.input)) {
+				switch strings.ToLower(string(v.input)) {
+				case "/add", "/members", "/switch", "/policy", "/new":
+					a.submitGroupInput(vs.WS, p, v)
+					return
+				}
+			}
 			a.acceptGroupAutocomplete(v)
 			return
 		case "escape":
@@ -743,8 +751,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast(err.Error())
 			return
 		}
-		v.bind(g.ID)
-		a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
+		a.openGroupPaneWithID(g.ID)
 		a.Toast("Created #" + g.Name)
 	case "/switch":
 		a.openGroupSwitcherModal(p.ID)
@@ -842,7 +849,23 @@ func (a *App) jumpToGroupMember(m group.Member) {
 		a.Toast("@" + m.Alias + " has no bound pane")
 		return
 	}
-	a.focusPaneByUID(m.PaneUID)
+	if a.focusPaneByUID(m.PaneUID) && m.GroupID != "" {
+		a.paneReturn.groupID = m.GroupID
+		a.paneReturn.to = a.mgr.WorkerPaneID(m.PaneUID)
+	}
+}
+
+func (a *App) hideGroupSession(id int, groupID string) {
+	if err := a.mgr.HideGroupSession(id, groupID); err != nil {
+		a.Toast(err.Error())
+		return
+	}
+	jump := a.paneReturn
+	a.paneReturn = notificationReturn{}
+	if jump.to != id || a.mgr.GroupPaneID(jump.from) != groupID || !a.focusPaneByID(jump.from, jump.zoomed) {
+		a.openGroupPaneWithID(groupID)
+	}
+	a.Toast("Session hidden · still running")
 }
 
 func (a *App) focusPaneByUID(uid string) bool {
@@ -857,6 +880,9 @@ func (a *App) focusPaneByUID(uid string) bool {
 	}
 	if a.focusPaneByID(id, false) {
 		a.rememberNotificationJump(from, id)
+		if from.ActivePaneID != id {
+			a.paneReturn.groupID = a.mgr.GroupPaneID(from.ActivePaneID)
+		}
 		return true
 	}
 	return false

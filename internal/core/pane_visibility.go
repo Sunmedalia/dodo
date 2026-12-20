@@ -328,3 +328,73 @@ func (m *WorkspaceManager) FocusKind(kind PaneKind) *Pane {
 	m.emitChange()
 	return p
 }
+
+// HideGroupSession keeps the member's pane alive, including when it is the
+// only visible pane of its tab. Never migrate a PTY between workspaces.
+func (m *WorkspaceManager) HideGroupSession(id int, groupID string) error {
+	m.mu.Lock()
+	ws, p, err := m.findPaneByIDLocked(id)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	tab := p.tab
+	if groupID == "" || tab == nil || (p.Kind != PaneTerminal && p.Kind != PaneAgent) {
+		m.mu.Unlock()
+		return fmt.Errorf("not a group session")
+	}
+	if tab.hiddenIndex(id) >= 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	if tab.Layout.FindLeaf(id) == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("session is not in the layout")
+	}
+	if len(tab.Layout.LeafIDs()) > 1 {
+		err = m.hidePaneLocked(p)
+	} else {
+		// Fold an otherwise empty tab into the group's tab. Keep unrelated
+		// background panes in their original tab if there are any.
+		dest := tab
+		if len(tab.Hidden) == 0 {
+			for _, other := range ws.tabs {
+				for _, pid := range other.Layout.LeafIDs() {
+					if g := ws.Panes[pid]; g != nil && g.Kind == PaneGroup && g.GroupID == groupID {
+						dest = other
+						break
+					}
+				}
+				if dest != tab {
+					break
+				}
+			}
+		}
+		if dest != tab {
+			for i, t := range ws.tabs {
+				if t == tab {
+					ws.tabs = append(ws.tabs[:i], ws.tabs[i+1:]...)
+					break
+				}
+			}
+			if ws.WorkspaceTab == tab {
+				ws.WorkspaceTab = dest
+			}
+			p.tab = dest
+		} else {
+			// An isolated worktree may have no other tab to return to.
+			g := m.newPaneWithOptsLocked(ws, tab, PaneGroup, terminalSpawnOpts{})
+			g.GroupID = groupID
+			tab.Layout = &LayoutNode{PaneID: g.ID}
+			tab.ActivePaneID = g.ID
+			tab.ZoomedPaneID = 0
+		}
+		p.Rect = Rect{}
+		dest.Hidden = append(dest.Hidden, &HiddenPane{PaneID: id, Kind: p.Kind, Axis: SplitHorizontal, Ratio: 0.5})
+	}
+	m.mu.Unlock()
+	if err == nil {
+		m.emitChange()
+	}
+	return err
+}

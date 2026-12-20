@@ -144,7 +144,7 @@ func (a *App) drawGroupPause(r core.Rect, g group.Group, v *groupPaneView) {
 					v.scrollLines = 0
 				}})
 			}
-			a.openModal(&Modal{Title: "Paused rounds", Items: items, Hint: "Enter focus   Esc cancel"})
+			a.openModal(&Modal{mouseSelect: true, Title: "Paused rounds", Items: items, Hint: "Enter focus   Esc cancel"})
 		})
 		return
 	}

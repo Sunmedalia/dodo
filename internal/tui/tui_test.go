@@ -79,7 +79,7 @@ func screenText(scr tcell.Screen) string {
 func TestInitialRenderWideAndNarrow(t *testing.T) {
 	app, scr, mt, _ := newTestApp(t, 140, 40)
 	txt := screenText(scr)
-	if !strings.Contains(txt, "dodo") || !strings.Contains(txt, "Spaces") || !strings.Contains(txt, "Agents") {
+	if !strings.Contains(txt, "dodo") || !strings.Contains(txt, "Spaces") || !strings.Contains(txt, "Spaces "+app.caretDown()) {
 		t.Fatalf("expected brand and Spaces rail on wide screen:\n%s", txt)
 	}
 	lines := strings.Split(strings.TrimSuffix(txt, "\n"), "\n")

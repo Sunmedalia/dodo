@@ -325,6 +325,7 @@ type Member struct {
 	JoinedAt         time.Time `json:"joinedAt"`
 
 	// Runtime-only telemetry populated by core.
+	Hidden  bool   `json:"hidden,omitempty"`
 	Status  string `json:"status,omitempty"` // "idle"|"working"|"permission"|"error"|"offline"|"queued"
 	Tool    string `json:"tool,omitempty"`
 	Hooked  bool   `json:"hooked,omitempty"`
@@ -400,6 +401,7 @@ type AgentCandidate struct {
 
 // AddMemberRequest specifies adding an agent via Attach or Spawn.
 type AddMemberRequest struct {
+	ReasoningEffort  string `json:"reasoningEffort,omitempty"`
 	Group            string `json:"group"`
 	AgentID          string `json:"agentId,omitempty"`
 	Pane             string `json:"pane,omitempty"`
@@ -475,6 +477,7 @@ type Request struct {
 	ManagedHidden    *bool        `json:"managedHidden,omitempty"`
 	ProviderOverride string       `json:"providerOverride,omitempty"`
 	ModelOverride    string       `json:"modelOverride,omitempty"`
+	ReasoningEffort  string       `json:"reasoningEffort,omitempty"`
 	AutoSuffixAlias  bool         `json:"autoSuffixAlias,omitempty"`
 	ClosePane        bool         `json:"closePane,omitempty"`
 	CallerPaneUID    string       `json:"callerPaneUid,omitempty"`

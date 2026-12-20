@@ -543,3 +543,169 @@ func checkGroupWorkerReceipt(t *testing.T, m *WorkspaceManager, agent, want stri
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+func TestGroupAGYReplyWithoutDaemonCommand(t *testing.T) {
+	m, e, g := groupFixture(t)
+	req, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@alice hi"})
+	if err != nil || len(req.Dispatches) != 1 {
+		t.Fatal(err)
+	}
+	d := req.Dispatches[0]
+	members, _ := e.Store().ListMembers(g.ID)
+	self := group.Member{AgentID: "agy", Alias: "alice", ID: d.MemberID}
+	dispatcher := m.groups.dispatcher
+	prompt := dispatcher.buildContextEnvelope(g, members, self, req.Message, d, false)
+	if !strings.Contains(prompt, "BEGIN-"+d.ID) || strings.Contains(prompt, "dodo group reply") || strings.Contains(prompt, "--handoff") {
+		t.Fatal(prompt)
+	}
+	reply := "● BEGIN-" + d.ID + "\r\n你好！\nEND-" + d.ID + "\nstatus"
+	for _, bad := range []string{prompt, reply + reply, strings.ReplaceAll(reply, d.ID, "other"), "BEGIN-" + d.ID + "\npartial"} {
+		if agyReply(d.ID, "", bad) != "" {
+			t.Fatal("accepted ambiguous capture")
+		}
+	}
+	dispatcher.settleFromPTYCapture(d.ID, "", prompt+"\n"+reply, "", true)
+	r, err := e.Store().Round(g.ID, req.Message.Code)
+	if err != nil || len(r.Messages) != 2 || r.Messages[1].Body != "你好！" || r.Replied != 1 {
+		t.Fatal(r, err)
+	}
+}
+
+func TestGroupPaneCloseClearsMembershipsAndQueues(t *testing.T) {
+	m, e, g := groupFixture(t)
+	p, err := m.SplitActive(SplitHorizontal, PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.Store().CreateGroup("other", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ds []group.Dispatch
+	for _, id := range []string{g.ID, other.ID} {
+		if _, err = e.Store().AddMember(group.Member{GroupID: id, AgentID: "pi", Alias: "pi", PaneUID: p.UID, Source: group.SourceSpawned}, false); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			res, err := e.PostMessage(group.PostInput{GroupRef: id, Body: "@pi test"})
+			if err != nil || len(res.Dispatches) != 1 {
+				t.Fatal(res, err)
+			}
+			ds = append(ds, res.Dispatches...)
+		}
+	}
+	if err = m.ClosePane(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		rows, err := e.Store().FindMembersByPaneUID(p.UID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stale member", rows)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, d := range ds {
+		current, err := e.Store().GetDispatch(d.ID)
+		if err != nil || current.Status != group.DispatchCancelled {
+			t.Fatal(current, err)
+		}
+	}
+}
+
+func TestGroupLaunchSettings(t *testing.T) {
+	for _, tc := range []struct{ agent, level, want string }{
+		{"agy", "max", "--model model --effort max"}, {"pi", "off", "--model model --thinking off"}, {"codex", "high", "--model model -c model_reasoning_effort=\"high\""}, {"grok", "low", "--model model --effort low"}, {"opencode", "", "--model model"},
+	} {
+		args, err := groupLaunchArgs(tc.agent, "model", tc.level)
+		if err != nil || strings.Join(args, " ") != tc.want {
+			t.Fatal(args, err)
+		}
+	}
+	if _, err := groupLaunchArgs("pi", "model", "wrong"); err == nil {
+		t.Fatal("invalid thinking level")
+	}
+}
+
+func TestGroupRemovalPinnedToMemberID(t *testing.T) {
+	m, e, g := groupFixture(t)
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil || len(members) != 2 {
+		t.Fatal(members, err)
+	}
+	old := members[0]
+	if _, err = e.Store().UpdateMember(g.ID, old.Alias, func(row *group.Member) error { row.Alias = "renamed"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: old.Alias, AgentID: "pi", PaneUID: "pn_new"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.RemoveGroupMemberByID(g.ID, old.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.RemoveGroupMemberByID(g.ID, old.ID, false); err == nil {
+		t.Fatal("stale confirmation succeeded")
+	}
+	rows, err := e.Store().FindMembersByPaneUID(replacement.PaneUID)
+	if err != nil || len(rows) != 1 || rows[0].ID != replacement.ID {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestGroupNativeLaunchEffort(t *testing.T) {
+	m, _, g := groupFixture(t)
+	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, AgentID: "dodo", ReasoningEffort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := m.ActiveWorkspace().Panes[m.WorkerPaneID(mem.PaneUID)]
+	if p == nil || p.Agent == nil || p.Agent.Snapshot().ReasoningEffort != "high" {
+		t.Fatal("effort not applied")
+	}
+}
+
+func TestGroupInteractiveLaunchVariants(t *testing.T) {
+	for _, tc := range []struct{ agent, effort, want string }{
+		{"amp", "high", "--model model --effort high"},
+		{"cline", "xhigh", "--model model --thinking xhigh"},
+		{"kimi", "off", "--model model --no-thinking"},
+		{"kimi", "on", "--model model --thinking"},
+		{"copilot", "medium", "--model model --reasoning-effort medium"},
+		{"kiro", "", "chat --model model"},
+		{"goose", "", "session"},
+		{"omp", "auto", "--model model --thinking=auto"},
+		{"kilo", "", "--model model"},
+	} {
+		args, err := groupLaunchArgs(tc.agent, "model", tc.effort)
+		if err != nil || strings.Join(args, " ") != tc.want {
+			t.Fatal(tc.agent, args, err)
+		}
+	}
+	path, err := droidGroupSettings("provider/name", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(path)
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(raw)) != `{"sessionDefaultSettings":{"model":"provider/name","reasoningEffort":"high"}}` {
+		t.Fatal(string(raw), err)
+	}
+	if runtime.GOOS != "windows" {
+		bin := filepath.Join(t.TempDir(), "opencode")
+		for _, tc := range []struct{ help, want string }{{"  mini  Start the minimal interactive interface", "mini --model provider/id"}, {"  --model, -m  Model to use", "--model provider/id"}} {
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '"+tc.help+"'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			args := openCodeInteractiveArgs(t.Context(), bin, []string{"--model", "provider/id"})
+			if strings.Join(args, " ") != tc.want {
+				t.Fatal(tc.help, args)
+			}
+		}
+	}
+}

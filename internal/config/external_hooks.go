@@ -3217,3 +3217,13 @@ func writeHookFileAtomic(path string, data []byte, defaultPerm os.FileMode) erro
 	renamed = true
 	return nil
 }
+
+// HarnessBinaries uses the same executable aliases and order as discovery.
+func HarnessBinaries(agentID string) []string {
+	for _, spec := range externalHarnessSpecs {
+		if spec.id == agentID {
+			return append([]string(nil), spec.binaries...)
+		}
+	}
+	return nil
+}

@@ -86,6 +86,12 @@ func (a *App) drawModalList(m *Modal) {
 		return
 	}
 	items := m.Visible[m.firstItem : m.firstItem+r.H]
+	for _, it := range items {
+		if len(it.buttons) > 0 {
+			a.drawModalActionRows(m, items)
+			return
+		}
+	}
 	v := &m.list
 	// Keep the marker outside the text columns to avoid moving search matches.
 	if r.W >= 5 {
@@ -208,4 +214,56 @@ func (a *App) drawTreeRows(v *viewTree, r core.Rect, rows []core.TreeRow, select
 		t.cells[i].style = st
 	}
 	t.draw(a.screen, r)
+}
+
+type modalButton struct {
+	label  string
+	action func()
+	danger bool
+	rect   core.Rect
+}
+
+// Narrow screens retain the full action menu on Enter or a row click.
+func (a *App) drawModalActionRows(m *Modal, items []ModalItem) {
+	r := m.itemRect
+	for i, it := range items {
+		y := r.Y + i
+		st := a.styles.Raised
+		if m.firstItem+i == m.Selected {
+			st = a.styles.Selection.Bold(true)
+		}
+		a.fill(core.Rect{X: r.X, Y: y, W: r.W, H: 1}, st)
+		end := r.X + r.W
+		width := 0
+		for k := range it.buttons {
+			it.buttons[k].rect = core.Rect{}
+			width += displayWidth(it.buttons[k].label) + 3
+		}
+		if width+26 <= r.W {
+			for k := len(it.buttons) - 1; k >= 0; k-- {
+				b := &it.buttons[k]
+				label := " " + b.label + " "
+				w := displayWidth(label)
+				end -= w
+				bs := a.styles.Base.Foreground(a.palette.Accent)
+				if b.danger {
+					bs = bs.Foreground(a.palette.Danger)
+				}
+				a.put(end, y, w, label, bs)
+				b.rect = core.Rect{X: end, Y: y, W: w, H: 1}
+				end--
+			}
+		}
+		x := r.X + 1
+		if bw := displayWidth(it.Badge); bw > 0 && end-x >= bw+10 {
+			end -= bw + 1
+			a.put(end, y, bw, it.Badge, st.Foreground(a.palette.Info))
+		}
+		w := min(20, end-x-1)
+		a.put(x, y, w, a.fit(it.Label, w), st.Bold(true))
+		x += w + 1
+		if end-x >= 4 {
+			a.put(x, y, end-x-1, a.fit(a.cleanASCII(it.Detail), end-x-1), st.Foreground(a.palette.Muted))
+		}
+	}
 }

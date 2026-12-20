@@ -127,7 +127,7 @@ Commands:
   topic <group> "<topic>"    Update a group's topic
   policy <group>             Update routing & Loop Guard (--max-hops, --agent-mentions, --require-mention, --mode, --timeout)
   candidates [--group <g>]   Discover running agent panes, built-in dodo, and installed CLIs
-  add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--worktree shared|new] [--model <p/m>] [--visible]
+  add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--worktree shared|new] [--model <id>] [--effort <level>] [--visible]
   remove <group> <alias>     Remove member (--close-pane for spawned members)
   send <group> "<msg>"       Send message with @mentions (--reply-to, --stdin, --body-file, --wait, --timeout 5m)
   reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --group, --reply-to, --stdin)
@@ -538,16 +538,18 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	role := fs.String("role", "", "")
 	worktree := fs.String("worktree", group.WorktreeShared, "")
 	model := fs.String("model", "", "")
+	effort := fs.String("effort", "", "")
 	visible := fs.Bool("visible", false, "")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
 	}
 	if len(pos) == 0 || (*agentID == "" && *pane == "") {
-		return 1, errors.New("usage: dodo group add <group> (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role ...] [--worktree shared|new] [--model <provider/model>] [--visible]")
+		return 1, errors.New("usage: dodo group add <group> (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role ...] [--worktree shared|new] [--model <id>] [--effort <level>] [--visible]")
 	}
-	var provOverride, modelOverride string
-	if *model != "" {
+	var provOverride string
+	modelOverride := strings.TrimSpace(*model)
+	if *model != "" && strings.EqualFold(*agentID, config.NativeAgentID) {
 		p, m, _ := strings.Cut(*model, "/")
 		provOverride, modelOverride = strings.TrimSpace(p), strings.TrimSpace(m)
 		if provOverride == "" || modelOverride == "" {
@@ -570,8 +572,8 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		WorktreeMode:     *worktree,
 		ManagedHidden:    &hidden,
 		ProviderOverride: provOverride,
-		ModelOverride:    modelOverride,
-		AutoSuffixAlias:  *alias == "",
+		ModelOverride:    modelOverride, ReasoningEffort: *effort,
+		AutoSuffixAlias: *alias == "",
 	})
 	if err != nil {
 		return 1, err
