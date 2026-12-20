@@ -94,6 +94,12 @@ CREATE TABLE IF NOT EXISTS group_members (
 );
 CREATE INDEX IF NOT EXISTS idx_group_members_pane ON group_members(pane_uid);
 
+CREATE TABLE IF NOT EXISTS group_member_memory (
+    member_id      TEXT PRIMARY KEY REFERENCES group_members(id) ON DELETE CASCADE,
+    joined_seq     INTEGER NOT NULL,
+    native_session TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS group_messages (
     seq              INTEGER PRIMARY KEY AUTOINCREMENT,
     code             TEXT NOT NULL UNIQUE,
@@ -635,7 +641,9 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 	// Initialize LastSeenSeq to current latest message so newly added members
 	// don't inherit unbounded old history unless explicitly read.
 	var maxSeq int64
-	_ = tx.QueryRow(`SELECT COALESCE(MAX(group_seq), 0) FROM group_messages WHERE group_id = ?`, g.ID).Scan(&maxSeq)
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(group_seq), 0) FROM group_messages WHERE group_id = ?`, g.ID).Scan(&maxSeq); err != nil {
+		return Member{}, err
+	}
 	if m.LastSeenSeq == 0 {
 		m.LastSeenSeq = maxSeq
 	}
@@ -650,6 +658,9 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 		m.PaneUID, m.WorkspaceUID, m.WorktreeMode, hiddenInt,
 		m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
 	); err != nil {
+		return Member{}, err
+	}
+	if _, err := tx.Exec(`INSERT INTO group_member_memory(member_id,joined_seq) VALUES (?,?)`, m.ID, maxSeq); err != nil {
 		return Member{}, err
 	}
 	_, _ = tx.Exec(`UPDATE groups SET updated_at = ? WHERE id = ?`, time.Now().UnixMilli(), g.ID)
@@ -703,14 +714,16 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 	return m, nil
 }
 
+const advanceMemberCursor = `UPDATE group_members SET last_seen_seq = MAX(last_seen_seq, ?) WHERE id = ? AND pane_uid = ?`
+
 // UpdateMemberLastSeen advances member.last_seen_seq monotonically.
-func (s *Store) UpdateMemberLastSeen(memberID string, seq int64) error {
+func (s *Store) UpdateMemberLastSeen(memberID, paneUID string, seq int64) error {
 	if memberID == "" || seq <= 0 {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE group_members SET last_seen_seq = MAX(last_seen_seq, ?) WHERE id = ?`, seq, memberID)
+	_, err := s.db.Exec(advanceMemberCursor, seq, memberID, paneUID)
 	return err
 }
 
@@ -1017,6 +1030,10 @@ func (s *Store) ClearMessages(groupRef string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM group_messages WHERE group_id = ?`, g.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE group_member_memory SET joined_seq=0,native_session=''
+		WHERE member_id IN (SELECT id FROM group_members WHERE group_id=?)`, g.ID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE group_members SET last_seen_seq = 0 WHERE group_id = ?`, g.ID); err != nil {

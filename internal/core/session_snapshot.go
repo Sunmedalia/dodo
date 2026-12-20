@@ -435,6 +435,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		path string
 	}
 	var agentTasks []agentRestoreTask
+	var agentPanes []*Pane
 	var fileTasks []fileOpenTask
 	var starts []terminalStart
 	var queue *[]terminalStart
@@ -623,6 +624,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 					}
 				}
 				if kind == PaneAgent && p.Agent != nil {
+					agentPanes = append(agentPanes, p)
 					agentTasks = append(agentTasks, agentRestoreTask{
 						ag:         p.Agent,
 						agentID:    strings.TrimSpace(leaf.AgentID),
@@ -781,6 +783,12 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		}
 	}
 	m.mu.Unlock()
+
+	// Bind before asynchronous replay so Clear and the first new turn both
+	// update the group member's saved session.
+	if err := m.bindRestoredGroupSessions(agentPanes); err != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("restore group memory: %v", err))
+	}
 
 	// Tear down old panes asynchronously.
 	for _, old := range toClose {

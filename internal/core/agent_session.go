@@ -200,6 +200,7 @@ type AgentController struct {
 	providerFactory           func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error)
 	muxEnv                    []string
 	onMuxEvent                func(eventType, detail string)
+	onNewGroupSession         func(sessionID string)
 	orchestrationTools        []tools.Tool
 	inboxHandler              func(ctx context.Context, req tools.InboxRequest) (string, error)
 	mcpHTTPTransport          http.RoundTripper
@@ -1065,7 +1066,11 @@ func (a *AgentController) Clear() error {
 	a.lastError = ""
 	a.state = "ready"
 	a.cancelAllPermissionsLocked()
+	onSession := a.onNewGroupSession
 	a.mu.Unlock()
+	if onSession != nil {
+		onSession("")
+	}
 	if old != nil {
 		old.Close()
 	}
@@ -1185,6 +1190,7 @@ func (a *AgentController) sendTurn(parent context.Context, prompt string, focusP
 	a.state = "thinking"
 	a.lastError = ""
 	runner := a.runner
+	onSession := a.onNewGroupSession
 	a.mu.Unlock()
 	a.emitNotify()
 	a.emitMuxEvent("agent.turn_start", "")
@@ -1220,6 +1226,11 @@ func (a *AgentController) sendTurn(parent context.Context, prompt string, focusP
 				return
 			}
 			runner = init.runner
+			// Only remember sessions created here, never an unrelated session
+			// explicitly opened by the operator in this pane.
+			if onSession != nil {
+				onSession(init.runner.sess.SessionID())
+			}
 			a.emitNotify()
 		}
 		if len(images) > 0 {

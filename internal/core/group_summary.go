@@ -67,18 +67,7 @@ func summaryContext(r group.Round, trigger group.Message, budget int) string {
 		if limit < 32 {
 			return ""
 		}
-		body := html.EscapeString(m.Body)
-		if len(body) > limit {
-			const suffix = " … (truncated)"
-			end := limit - len(suffix)
-			for end > 0 && !utf8.RuneStart(body[end]) {
-				end--
-			}
-			if cut := strings.LastIndexByte(body[:end], '&'); cut >= 0 && !strings.Contains(body[cut:end], ";") {
-				end = cut
-			}
-			body = body[:end] + suffix
-		}
+		body := escapedGroupBody(m.Body, limit)
 		entry := open + body + closeTag
 		out.WriteString(entry)
 		budget -= len(entry)
@@ -88,4 +77,22 @@ func summaryContext(r group.Round, trigger group.Message, budget int) string {
 		return ""
 	}
 	return out.String()
+}
+
+// escapedGroupBody keeps truncation on UTF-8 and HTML entity boundaries.
+// Callers reserve at least 32 bytes for a clipped body.
+func escapedGroupBody(text string, limit int) string {
+	body := html.EscapeString(text)
+	if len(body) > limit {
+		const suffix = " … (truncated)"
+		end := limit - len(suffix)
+		for end > 0 && !utf8.RuneStart(body[end]) {
+			end--
+		}
+		if cut := strings.LastIndexByte(body[:end], '&'); cut >= 0 && !strings.Contains(body[cut:end], ";") {
+			end = cut
+		}
+		body = body[:end] + suffix
+	}
+	return body
 }
