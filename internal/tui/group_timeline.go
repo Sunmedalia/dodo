@@ -30,13 +30,20 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 	}
 
 	failures := make(map[string][]group.Dispatch)
-	last := make(map[string]string)
-	if v.round != nil && v.round.Failed > 0 {
-		for _, d := range v.round.Dispatches {
-			last[d.MemberAlias] = d.ID
-			if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
-				failures[d.TriggerMsgCode] = append(failures[d.TriggerMsgCode], d)
-			}
+	// Match the scope of group.checkRetry even when rounds interleave.
+	type attemptKey struct {
+		round        int64
+		member, pane string
+	}
+	rounds := make(map[string]int64, len(msgs))
+	for _, m := range msgs {
+		rounds[m.Code] = m.RoundSeq
+	}
+	last := make(map[attemptKey]string)
+	for _, d := range v.timelineDispatches {
+		last[attemptKey{rounds[d.TriggerMsgCode], d.MemberID, d.PaneUID}] = d.ID
+		if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
+			failures[d.TriggerMsgCode] = append(failures[d.TriggerMsgCode], d)
 		}
 	}
 	// Only lay out blocks here. Headers, hit targets and cell styles are
@@ -98,7 +105,8 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			if y+i < r.Y || y+i >= r.Y+r.H {
 				continue
 			}
-			retry := b.msg.SenderType == group.SenderHuman && last[d.MemberAlias] == d.ID && (d.Status == group.DispatchFailed || d.Status == group.DispatchTimeout)
+			latest := last[attemptKey{b.msg.RoundSeq, d.MemberID, d.PaneUID}] == d.ID
+			retry := b.msg.SenderType == group.SenderHuman && latest && (d.Status == group.DispatchFailed || d.Status == group.DispatchTimeout)
 			a.drawGroupFailure(core.Rect{X: r.X + 3, Y: y + i, W: bodyW, H: 1}, b.msg, d, retry)
 		}
 	}

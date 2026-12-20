@@ -50,6 +50,8 @@ const (
 )
 
 type groupPaneView struct {
+	timelineDispatches []group.Dispatch
+
 	paneID      int
 	groupID     string
 	returnTabID int
@@ -217,9 +219,11 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		return g, nil, nil, nil, err
 	}
 	v.round = nil
+	v.timelineDispatches = nil
 	if r, rerr := eng.Store().Round(g.ID, v.roundRef); rerr == nil {
 		v.round = &r
 		if v.roundRef != "" {
+			v.timelineDispatches = r.Dispatches
 			g.LoopGuard = r.LoopGuard
 			g.Policy.DispatchMode = r.Mode
 			active = nil
@@ -237,6 +241,12 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	msgs, err := eng.Store().ListMessages(g.ID, 0, 120)
 	if err != nil {
 		return g, nil, nil, nil, err
+	}
+	if len(msgs) > 0 {
+		v.timelineDispatches, err = eng.Store().DispatchesForMessages(g.ID, msgs[0].GroupSeq, msgs[len(msgs)-1].GroupSeq)
+		if err != nil {
+			return g, nil, nil, nil, err
+		}
 	}
 	return g, members, active, msgs, nil
 }
@@ -300,6 +310,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 	v := a.groupView(p.ID)
 	g, members, active, msgs, err := a.resolvePaneGroup(p, v)
+	roster := groupRoster(members, active)
 	title := "◆ Group"
 	if a.ascii {
 		title = "* Group"
@@ -310,7 +321,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		if a.ascii {
 			title = fmt.Sprintf("* #%s (%d)", g.Name, len(members))
 		}
-		hasPerm := false
+		hasPerm := len(roster) > 0 && roster[0].Status == group.DispatchPermission
 		hasWork := false
 		for _, d := range active {
 			if d.Status == group.DispatchPermission {
@@ -344,7 +355,6 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		return
 	}
 
-	roster := groupRoster(members, active)
 	layout := layoutGroup(inner, v, g, len(roster) > 0 && roster[0].needsAttention())
 	v.logRect, v.inputRect = layout.log, layout.input
 	if layout.members.H > 1 && layout.members.W > 0 {

@@ -45,7 +45,8 @@ func groupRoster(members []group.Member, active []group.Dispatch) []groupMemberR
 	rows := make([]groupMemberRow, 0, len(members))
 	for _, m := range members {
 		row := groupMemberRow{Member: m}
-		if d, ok := current[m.ID]; ok {
+		// A queued turn in the focused round can be blocked by approval in another.
+		if d, ok := current[m.ID]; ok && m.Status != group.DispatchPermission {
 			row.Status, row.started = d.Status, d.StartedAt
 		}
 		rows = append(rows, row)

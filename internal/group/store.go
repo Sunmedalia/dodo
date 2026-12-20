@@ -45,9 +45,13 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 
 	var ver int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver > schemaVersion {
+	if err := db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("unsupported group database version %d (%v)", ver, err)
+		return nil, fmt.Errorf("read group database version: %w", err)
+	}
+	if ver > schemaVersion {
+		_ = db.Close()
+		return nil, fmt.Errorf("unsupported group database version %d (this build supports up to %d); upgrade Dodo", ver, schemaVersion)
 	}
 
 	_, err = db.Exec(`PRAGMA journal_mode=WAL;
@@ -129,6 +133,7 @@ CREATE TABLE IF NOT EXISTS group_dispatches (
     finished_at      INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_group_dispatches_active ON group_dispatches(group_id, status);
+CREATE INDEX IF NOT EXISTS idx_group_dispatches_trigger ON group_dispatches(group_id, trigger_msg_seq);
 CREATE TABLE IF NOT EXISTS group_dispatch_state (
     dispatch_id TEXT PRIMARY KEY REFERENCES group_dispatches(id) ON DELETE CASCADE,
     owner TEXT NOT NULL,
@@ -171,30 +176,10 @@ PRAGMA user_version=2;`)
 		PRAGMA user_version=3;`)
 	}
 	if err == nil && ver < 4 {
-		// Downgrade tests can reset user_version without dropping columns.
-		// Check table_info first so this migration is idempotent.
-		hasCol := false
-		rows, qerr := db.Query("PRAGMA table_info(group_members)")
-		if qerr != nil {
-			err = qerr
-		} else {
-			for rows.Next() {
-				var cid, notnull, pk int
-				var name, ctype string
-				var dflt any
-				if serr := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); serr != nil {
-					err = serr
-					break
-				}
-				if name == "reasoning_effort" {
-					hasCol = true
-				}
-			}
-			if rerr := rows.Err(); err == nil && rerr != nil {
-				err = rerr
-			}
-			_ = rows.Close()
-		}
+		// A database restored with an older user_version may already have the column.
+		var hasCol bool
+		err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_members')
+			WHERE name = 'reasoning_effort')`).Scan(&hasCol)
 		if err == nil && !hasCol {
 			_, err = db.Exec(`ALTER TABLE group_members ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
 		}
@@ -1136,6 +1121,19 @@ func (s *Store) ActiveDispatches(groupRef string) ([]Dispatch, error) {
 			DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
 		)
 	}
+	return readDispatches(rows, err)
+}
+
+// DispatchesForMessages returns attempts in insertion order for a contiguous
+// message window. Include successful and pending attempts to supersede failures.
+func (s *Store) DispatchesForMessages(groupID string, first, last int64) ([]Dispatch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return readDispatches(s.db.Query(`SELECT `+dispatchSelectCols+` FROM group_dispatches
+		WHERE group_id = ? AND trigger_msg_seq BETWEEN ? AND ? ORDER BY rowid`, groupID, first, last))
+}
+
+func readDispatches(rows *sql.Rows, err error) ([]Dispatch, error) {
 	if err != nil {
 		return nil, err
 	}
