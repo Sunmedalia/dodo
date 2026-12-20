@@ -12,7 +12,10 @@ import (
 
 // Cache visible text only. Actions, matches and styles always come from the
 // current modal, even if an asynchronous refresh keeps the same labels.
-type listText struct{ label, detail, badge string }
+type listText struct {
+	label, detail, badge string
+	section              bool
+}
 type viewList struct {
 	table          viewTable
 	source, fitted []listText
@@ -24,7 +27,7 @@ func (v *viewList) layout(a *App, items []ModalItem, width int) {
 	same := v.width == width && v.ascii == a.ascii && len(v.source) == len(items)
 	if same {
 		for i, it := range items {
-			if v.source[i] != (listText{it.Label, it.Detail, it.Badge}) {
+			if v.source[i] != (listText{it.Label, it.Detail, it.Badge, it.Section}) {
 				same = false
 				break
 			}
@@ -39,8 +42,12 @@ func (v *viewList) layout(a *App, items []ModalItem, width int) {
 	label, badge := 0, 0
 	hasDetail := false
 	for _, it := range items {
-		v.source = append(v.source, listText{it.Label, it.Detail, it.Badge})
-		row := listText{a.cleanASCII(it.Label), a.cleanASCII(it.Detail), a.cleanASCII(it.Badge)}
+		v.source = append(v.source, listText{it.Label, it.Detail, it.Badge, it.Section})
+		if it.Section {
+			v.fitted = append(v.fitted, listText{label: a.cleanASCII(it.Label), section: true})
+			continue
+		}
+		row := listText{label: a.cleanASCII(it.Label), detail: a.cleanASCII(it.Detail), badge: a.cleanASCII(it.Badge)}
 		v.fitted = append(v.fitted, row)
 		label = max(label, displayWidth(row.label))
 		badge = max(badge, displayWidth(row.badge))
@@ -57,7 +64,10 @@ func (v *viewList) layout(a *App, items []ModalItem, width int) {
 		label = available
 	}
 	for i, row := range v.fitted {
-		v.fitted[i] = listText{a.fit(row.label, label), a.fit(row.detail, detail), a.fit(row.badge, badge)}
+		if row.section {
+			continue
+		}
+		v.fitted[i] = listText{label: a.fit(row.label, label), detail: a.fit(row.detail, detail), badge: a.fit(row.badge, badge)}
 	}
 }
 
@@ -107,6 +117,18 @@ func (a *App) drawModalList(m *Modal) {
 	t.begin(cols)
 	for i, row := range v.fitted {
 		it := items[i]
+		expand := 1
+		if v.details {
+			expand = 0
+		}
+		if it.Section {
+			t.add("", a.styles.Raised, cview.AlignLeft, expand)
+			if v.details {
+				t.add("", a.styles.Raised, cview.AlignLeft, 1)
+			}
+			t.add("", a.styles.Raised, cview.AlignRight, 0)
+			continue
+		}
 		selected := m.firstItem+i == m.Selected
 		st := a.styles.Raised
 		if selected {
@@ -124,10 +146,6 @@ func (a *App) drawModalList(m *Modal) {
 		name := st
 		if it.warning || (m.Confirm && m.firstItem+i == 0) {
 			name = st.Foreground(a.palette.Warning).Bold(true)
-		}
-		expand := 1
-		if v.details {
-			expand = 0
 		}
 		t.add(row.label, name, cview.AlignLeft, expand)
 		a.highlightLabel(t, m, i)
@@ -158,6 +176,26 @@ func (a *App) drawModalList(m *Modal) {
 		t.add(row.badge, badge, cview.AlignRight, 0)
 	}
 	t.draw(a.screen, r)
+	rule := "─"
+	if a.ascii {
+		rule = "-"
+	}
+	secSt := a.styles.Raised.Foreground(a.palette.Disabled)
+	for i, it := range items {
+		if !it.Section {
+			continue
+		}
+		rowY := r.Y + i
+		a.fill(core.Rect{X: m.itemRect.X, Y: rowY, W: m.itemRect.W, H: 1}, a.styles.Raised)
+		if m.itemRect.W < 4 {
+			continue
+		}
+		prefix := rule + " " + a.fit(a.cleanASCII(it.Label), max(1, m.itemRect.W-4)) + " "
+		pw := a.put(m.itemRect.X, rowY, m.itemRect.W, prefix, secSt)
+		if rem := m.itemRect.W - pw; rem > 0 {
+			a.putRepeat(m.itemRect.X+pw, rowY, rem, rule, secSt)
+		}
+	}
 }
 
 type viewTree struct {

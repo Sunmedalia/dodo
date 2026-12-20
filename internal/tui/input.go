@@ -787,7 +787,19 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 				a.openGroupMembers(entries[a.sidebarIdx].groupID)
 			}
 			return
-		case "x", "delete", "r", "t":
+		case "r":
+			if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+				e := entries[a.sidebarIdx]
+				a.openGroupTopicModal(e.groupID, e.groupName)
+			}
+			return
+		case "x", "delete":
+			if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+				e := entries[a.sidebarIdx]
+				a.confirmDeleteGroup(e.groupID, e.groupName)
+			}
+			return
+		case "t":
 			return
 		}
 	}
@@ -840,7 +852,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		a.SyncFocusWithActivePane()
 	case "h", "left":
 		if a.sidebarMode != sidebarSpaces {
-			a.setSidebarMode(sidebarSpaces)
+			a.setSidebarMode((a.sidebarMode + sidebarModeCount - 1) % sidebarModeCount)
 			return
 		}
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
@@ -851,6 +863,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 				for i := a.sidebarIdx - 1; i >= 0; i-- {
 					if entries[i].isTab && entries[i].wsID == e.wsID && entries[i].tabID == e.tabID {
 						a.sidebarIdx = i
+						a.sidebarFollowCursor = true
 						break
 					}
 				}
@@ -865,6 +878,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 				for i := a.sidebarIdx; i >= 0; i-- {
 					if !entries[i].isTab && !entries[i].isPane && entries[i].wsID == e.wsID {
 						a.sidebarIdx = i
+						a.sidebarFollowCursor = true
 						break
 					}
 				}
@@ -873,10 +887,50 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 	case "j", "down":
 		if a.sidebarIdx+1 < len(entries) {
 			a.sidebarIdx++
+			a.sidebarFollowCursor = true
 		}
 	case "k", "up":
 		if a.sidebarIdx > 0 {
 			a.sidebarIdx--
+			a.sidebarFollowCursor = true
+		}
+	case "g", "home":
+		if len(entries) > 0 {
+			a.sidebarIdx = 0
+			a.sidebarScroll = 0
+			a.sidebarFollowCursor = true
+		}
+	case "G", "end":
+		if len(entries) > 0 {
+			a.sidebarIdx = len(entries) - 1
+			a.sidebarFollowCursor = true
+		}
+	case "pageup":
+		if len(entries) > 0 {
+			step := max(1, a.sidebarListRect.H)
+			if a.sidebarMode != sidebarSpaces {
+				step = max(1, step/2)
+			}
+			a.sidebarIdx = max(0, a.sidebarIdx-step)
+			a.sidebarFollowCursor = true
+		}
+	case "pagedown":
+		if len(entries) > 0 {
+			step := max(1, a.sidebarListRect.H)
+			if a.sidebarMode != sidebarSpaces {
+				step = max(1, step/2)
+			}
+			a.sidebarIdx = min(len(entries)-1, a.sidebarIdx+step)
+			a.sidebarFollowCursor = true
+		}
+	case "/":
+		switch a.sidebarMode {
+		case sidebarAgents:
+			a.openAgentSwitcher("")
+		case sidebarGroups:
+			a.openGroupSwitcherModal(0)
+		default:
+			a.openJumpPaneModal()
 		}
 	case "enter":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
@@ -906,6 +960,10 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		}
 		a.openNewTabPickerModal()
 	case "n":
+		if a.sidebarMode == sidebarAgents {
+			a.openNewTabPickerModal()
+			return
+		}
 		a.openNewWorkspaceModal()
 	case "x", "delete":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
@@ -1377,12 +1435,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				}
 				return false
 			}
-			if m.Selected > 0 {
-				m.Selected--
-				m.notifyHighlight()
-				return true
-			}
-			return false
+			return m.stepSelection(-1)
 		}
 		if btns&tcell.WheelDown != 0 {
 			if m.ScrollableBody && len(m.bodyWrapped) > m.bodyViewH && !m.itemRect.Contains(x, y) {
@@ -1393,17 +1446,15 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				}
 				return false
 			}
-			if m.Selected+1 < len(m.Visible) {
-				m.Selected++
-				m.notifyHighlight()
-				return true
-			}
-			return false
+			return m.stepSelection(1)
 		}
 		rightPressed := btns&tcell.ButtonSecondary != 0 && prevBtns&tcell.ButtonSecondary == 0
 		if rightPressed && m.mouseSelect && m.itemRect.Contains(x, y) {
 			idx := m.firstItem + y - m.itemRect.Y
-			if idx >= 0 && idx < len(m.Visible) && m.Visible[idx].OnRightClick != nil {
+			if !m.isSelectable(idx) {
+				return false
+			}
+			if m.Visible[idx].OnRightClick != nil {
 				m.Selected = idx
 				m.notifyHighlight()
 				prev := m
@@ -1428,11 +1479,12 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			}
 			if m.mouseSelect && m.itemRect.Contains(x, y) {
 				idx := m.firstItem + y - m.itemRect.Y
-				if idx >= 0 && idx < len(m.Visible) {
-					for _, b := range m.Visible[idx].buttons {
-						if b.rect.Contains(x, y) {
-							return a.activateModalAction(b.action)
-						}
+				if !m.isSelectable(idx) {
+					return false
+				}
+				for _, b := range m.Visible[idx].buttons {
+					if b.rect.Contains(x, y) {
+						return a.activateModalAction(b.action)
 					}
 				}
 				a.activateModalItem(idx)
@@ -1797,13 +1849,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				return true
 			}
 		}
-		sidebarClick := a.sidebarRect.Contains(x, y)
 		matchedClick()
-		// Workspace and tab switches sync focus to their active pane.
-		// Keep keyboard navigation in the sidebar after a mouse selection.
-		if sidebarClick && a.sidebarOpen && a.modal == nil && a.formModal == nil {
-			a.focusSidebar()
-		}
 		return true
 	}
 
@@ -1858,6 +1904,19 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 	case btns&tcell.WheelRight != 0:
 		uvWheel = uv.MouseWheelRight
 	default:
+		return
+	}
+
+	if a.sidebarRect.W > 0 && a.sidebarRect.Contains(x, y) && delta != 0 {
+		maxScroll := max(0, a.sidebarTotalRows-max(1, a.sidebarListRect.H))
+		if maxScroll > 0 {
+			step := 2
+			if delta < 0 {
+				step = -2
+			}
+			a.sidebarScroll = max(0, min(maxScroll, a.sidebarScroll+step))
+			a.sidebarFollowCursor = false
+		}
 		return
 	}
 

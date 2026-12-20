@@ -79,8 +79,8 @@ func screenText(scr tcell.Screen) string {
 func TestInitialRenderWideAndNarrow(t *testing.T) {
 	app, scr, mt, _ := newTestApp(t, 140, 40)
 	txt := screenText(scr)
-	if !strings.Contains(txt, "dodo") || !strings.Contains(txt, "Spaces") || !strings.Contains(txt, "Spaces "+app.caretDown()) {
-		t.Fatalf("expected brand and Spaces rail on wide screen:\n%s", txt)
+	if !strings.Contains(txt, "dodo") || !strings.Contains(txt, "Spaces") || !strings.Contains(txt, "Agents") || !strings.Contains(txt, "Groups") {
+		t.Fatalf("expected brand and inline Spaces/Agents/Groups tabs on wide screen:\n%s", txt)
 	}
 	lines := strings.Split(strings.TrimSuffix(txt, "\n"), "\n")
 	header := lines[0]
@@ -928,9 +928,14 @@ func TestSidebarDragResizeClampedAndHide(t *testing.T) {
 		checkTabAlignment()
 		r := app.sidebarRect
 		row := screenRegionText(scr, r.X, r.Y+r.H-1, r.W, 1)
-		const label = "+ Space"
-		if strings.TrimSpace(row) != label || strings.Index(row, label) != (r.W-len(label))/2 {
-			t.Fatalf("expected centered %q at sidebar width %d, got %q", label, r.W, row)
+		if !strings.Contains(row, "+ Space") {
+			t.Fatalf("expected footer dock button + Space at sidebar width %d, got %q", r.W, row)
+		}
+		if r.W >= 18 && !strings.Contains(row, "+ Tab") {
+			t.Fatalf("expected footer dock button + Tab at sidebar width %d, got %q", r.W, row)
+		}
+		if r.W >= 28 && !strings.Contains(row, "Settings") {
+			t.Fatalf("expected Settings button in wide footer dock at width %d, got %q", r.W, row)
 		}
 	}
 	checkSidebarLayout()
@@ -1103,24 +1108,26 @@ func TestSidebarShowsAndControlsWorkspaceTabs(t *testing.T) {
 		return sb.String()
 	}
 	compactSB := readSidebar()
-	if !strings.Contains(compactSB, "▸2t") {
-		t.Fatalf("expected compact ▸2t tab count badge in collapsed sidebar:\n%s", compactSB)
+	if !strings.Contains(compactSB, "▸") || !strings.Contains(compactSB, "2t") {
+		t.Fatalf("expected leading ▸ caret and 2t tab count badge in collapsed sidebar:\n%s", compactSB)
 	}
 	if strings.Contains(compactSB, "├─ 1 Alpha") {
 		t.Fatalf("expected child tabs hidden until workspace is expanded:\n%s", compactSB)
 	}
-	// Click the ▸2t pill to expand child tabs on demand.
+	// Click the leading ▸ caret to expand child tabs on demand.
 	toggleRow, toggleX := -1, -1
 	for y := app.sidebarRect.Y; y < app.sidebarRect.Y+app.sidebarRect.H; y++ {
 		part := sidebarSlice(y)
-		if pos := strings.Index(part, "▸2t"); pos >= 0 {
-			toggleRow = y
-			toggleX = displayWidth(part[:pos])
-			break
+		if strings.Contains(part, "1 main") {
+			if pos := strings.Index(part, "▸"); pos >= 0 {
+				toggleRow = y
+				toggleX = displayWidth(part[:pos])
+				break
+			}
 		}
 	}
 	if toggleRow < 0 || toggleX < 0 {
-		t.Fatalf("expected clickable ▸2t badge in sidebar:\n%s", compactSB)
+		t.Fatalf("expected clickable leading ▸ caret in sidebar:\n%s", compactSB)
 	}
 	app.HandleEvent(tcell.NewEventMouse(toggleX, toggleRow, tcell.Button1, tcell.ModNone))
 	app.HandleEvent(tcell.NewEventMouse(toggleX, toggleRow, tcell.ButtonNone, tcell.ModNone))
@@ -1146,6 +1153,9 @@ func TestSidebarShowsAndControlsWorkspaceTabs(t *testing.T) {
 		}
 		if strings.Contains(part, "2 Beta") {
 			betaRow = y
+			if strings.Contains(part, "×") {
+				t.Fatalf("expected unselected Beta row not to show permanent ×: %q", part)
+			}
 		}
 	}
 	if alphaRow < 0 || betaRow < 0 {
@@ -1162,7 +1172,10 @@ func TestSidebarShowsAndControlsWorkspaceTabs(t *testing.T) {
 		t.Fatalf("expected Alpha tab active after sidebar click, got %+v", tabs)
 	}
 
-	// Click the close button (×) on the Beta tab row in the sidebar -> closes Beta tab.
+	// Focus Beta row in sidebar so its contextual × button appears, then click it to close Beta.
+	app.focus = FocusSidebar
+	app.sidebarIdx = 2 // ws1=0, Alpha=1, Beta=2
+	app.Draw()
 	betaRow = -1
 	closeX := -1
 	for y := app.sidebarRect.Y; y < app.sidebarRect.Y+app.sidebarRect.H; y++ {
@@ -1176,7 +1189,7 @@ func TestSidebarShowsAndControlsWorkspaceTabs(t *testing.T) {
 		}
 	}
 	if betaRow < 0 || closeX < 0 {
-		t.Fatalf("expected clickable × on Beta sidebar tab row, row=%d x=%d", betaRow, closeX)
+		t.Fatalf("expected clickable × on focused Beta sidebar tab row, row=%d x=%d\n%s", betaRow, closeX, readSidebar())
 	}
 	app.HandleEvent(tcell.NewEventMouse(closeX, betaRow, tcell.Button1, tcell.ModNone))
 	app.HandleEvent(tcell.NewEventMouse(closeX, betaRow, tcell.ButtonNone, tcell.ModNone))
