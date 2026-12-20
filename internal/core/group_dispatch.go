@@ -44,6 +44,7 @@ type groupDispatchJob struct {
 type pendingCtxEntry struct {
 	dispatchID, sessionID, turnID string
 	text                          string
+	markedReply                   bool
 	createdAt                     time.Time
 }
 
@@ -68,6 +69,8 @@ type groupDispatcher struct {
 	activeCancels   map[string]ownedGroupTurn
 	hookStopSignals map[string]chan string // dispatchID -> Stop message ("" if empty)
 	terminals       map[string]groupTerminalBinding
+	closedPanes     []string
+	closedWake      chan struct{}
 }
 
 func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
@@ -83,16 +86,15 @@ func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
 		activeCancels:   map[string]ownedGroupTurn{},
 		hookStopSignals: map[string]chan string{},
 		terminals:       map[string]groupTerminalBinding{},
+		closedWake:      make(chan struct{}, 1),
 	}
 }
 
 func (d *groupDispatcher) start() {
-	evCh, unsub := d.mgr.events.Subscribe(0, 64)
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
-		defer unsub()
-		d.watchEvents(evCh)
+		d.watchClosedPanes()
 	}()
 }
 
@@ -107,22 +109,53 @@ func (d *groupDispatcher) stop() {
 	d.wg.Wait()
 }
 
-func (d *groupDispatcher) watchEvents(evCh <-chan daemon.MuxEvent) {
+func (d *groupDispatcher) enqueuePaneClosed(paneUID string) {
+	if paneUID == "" {
+		return
+	}
+	d.mu.Lock()
+	d.closedPanes = append(d.closedPanes, paneUID)
+	d.mu.Unlock()
+	select {
+	case d.closedWake <- struct{}{}:
+	default:
+	}
+}
+
+func (d *groupDispatcher) watchClosedPanes() {
 	for {
+		var uid string
+		d.mu.Lock()
+		if len(d.closedPanes) > 0 {
+			uid = d.closedPanes[0]
+			d.closedPanes[0] = ""
+			d.closedPanes = d.closedPanes[1:]
+		}
+		d.mu.Unlock()
+		if uid != "" {
+			if d.ctx.Err() != nil {
+				return
+			}
+			d.handlePaneClosed(uid)
+			continue
+		}
 		select {
 		case <-d.ctx.Done():
 			return
-		case ev, ok := <-evCh:
-			if !ok {
-				return
-			}
-			switch ev.Type {
-			case "pane.closed":
-				if ev.PaneUID != "" {
-					d.handlePaneClosed(ev.PaneUID)
-				}
-			}
+		case <-d.closedWake:
 		}
+	}
+}
+
+func (m *WorkspaceManager) notifyGroupPaneClosed(paneUID string) {
+	if m == nil || paneUID == "" {
+		return
+	}
+	m.groups.mu.Lock()
+	d := m.groups.dispatcher
+	m.groups.mu.Unlock()
+	if d != nil {
+		d.enqueuePaneClosed(paneUID)
 	}
 }
 
@@ -312,8 +345,12 @@ func (d *groupDispatcher) replyReceived(id string) {
 }
 
 func (d *groupDispatcher) setPendingGroupContext(uid, id, text string) {
+	d.setPendingGroupContextEntry(uid, id, text, false)
+}
+
+func (d *groupDispatcher) setPendingGroupContextEntry(uid, id, text string, markedReply bool) {
 	d.mu.Lock()
-	d.pendingCtx[uid] = pendingCtxEntry{text: text, dispatchID: id, createdAt: time.Now()}
+	d.pendingCtx[uid] = pendingCtxEntry{text: text, dispatchID: id, markedReply: markedReply, createdAt: time.Now()}
 	d.mu.Unlock()
 }
 
@@ -369,16 +406,19 @@ func (m *WorkspaceManager) notifyGroupHookStop(uid, message string, payload map[
 	if !ok {
 		return
 	}
-	session := hookField(payload, "session_id", "sessionId", "thread_id", "thread-id")
+	session := hookField(payload, "session_id", "sessionId", "conversationId", "thread_id", "thread-id")
 	turn := hookField(payload, "turn_id", "turnId", "turn-id")
 	if session != "" && entry.sessionID != "" && session != entry.sessionID {
 		return
 	}
-	if hookField(payload, "dispatch_id", "dispatchId") != entry.dispatchID && (turn == "" || turn != entry.turnID || session != entry.sessionID) {
-		return
-	}
 	if message == "" {
-		message = hookField(payload, "last_assistant_message", "prompt_response", "response", "final_response", "assistant_message")
+		message = hookField(payload, "last_assistant_message", "last-assistant-message", "assistant_message", "assistantMessage", "prompt_response", "response", "final_response", "finalResponse")
+	}
+	correlated := hookField(payload, "dispatch_id", "dispatchId") == entry.dispatchID ||
+		(turn != "" && turn == entry.turnID && session == entry.sessionID) ||
+		(entry.markedReply && agyReply(entry.dispatchID, "", message) != "")
+	if !correlated {
+		return
 	}
 	select {
 	case d.hookStopSignals[entry.dispatchID] <- message:
@@ -546,7 +586,12 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	triggerLine := buildCompactTriggerLine(job.g, job.trigger, job.dispatch, member)
 	payloadText := triggerLine
 	if injectableHook {
-		d.setPendingGroupContext(paneUID, dispID, envelope)
+		d.setPendingGroupContextEntry(paneUID, dispID, envelope, agy)
+	} else if agy {
+		// AGY runs in a sandbox that may not access ~/.dodo/groups/ctx outside the
+		// workspace; deliver the marked-reply envelope inline and register for Stop markers.
+		d.setPendingGroupContextEntry(paneUID, dispID, "", true)
+		payloadText = envelope + "\n" + triggerLine
 	} else {
 		if len(envelope) <= groupInlineCtxLimit {
 			payloadText = envelope + "\n" + triggerLine
@@ -671,8 +716,11 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 				afterText := ""
 				if wr.Capture != nil {
 					afterText = wr.Capture.Text
-				} else if ac, cerr := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneRef, ScrollbackLines: 400, JoinWrapped: true}); cerr == nil {
-					afterText = ac.Text
+				}
+				if afterText == "" || (agy && agyReply(dispID, preCap.Text, afterText) == "") {
+					if ac, cerr := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneRef, ScrollbackLines: 400, JoinWrapped: true}); cerr == nil {
+						afterText = ac.Text
+					}
 				}
 				d.settleFromPTYCapture(dispID, preCap.Text, afterText, triggerLine, agy)
 				return
@@ -778,7 +826,8 @@ func agyReply(id, before, after string) string {
 	}
 	var lines []string
 	opened, closed := false, false
-	for _, line := range strings.Split(ansiEscapeRe.ReplaceAllString(after, ""), "\n") {
+	clean := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(after, ""), "\r\n", "\n")
+	for _, line := range strings.Split(clean, "\n") {
 		label := strings.Trim(strings.TrimSpace(line), " │┃●•><▸")
 		switch label {
 		case start:

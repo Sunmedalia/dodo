@@ -1213,7 +1213,7 @@ func (a *App) drawBottomBar() {
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: bw, H: 1}, a.returnFromNotification)
 		x += bw + 1
 	}
-	if a.paneReturn.from == 0 || r.W >= 42 {
+	if (a.paneReturn.from == 0 && a.paneReturn.groupID == "") || r.W >= 42 {
 		fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 		x += fw + 1
 	}

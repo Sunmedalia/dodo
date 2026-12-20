@@ -5,7 +5,7 @@ import "strings"
 // Keep the form, including cursor positions and typed values, while the
 // searchable list owns input. A catalog can arrive while this list is open.
 func (a *App) pickFormOption(fm *FormModal, f *FormField) {
-	menu := &Modal{Title: f.Label, Filterable: f.Kind == FormFieldText || len(f.Options) > 8, Placeholder: "Search options", Hint: "Enter select   Esc back", mouseSelect: true, formOwner: fm}
+	menu := &Modal{Title: f.Label, Filterable: f.Kind == FormFieldText || len(f.Options) > 8, Placeholder: "Search options", Hint: "Enter select   Esc back", mouseSelect: true, formOwner: fm, formFieldKey: f.Key}
 	a.formModal = nil
 	a.openModal(menu)
 	a.fillFormOptions(menu, f)
@@ -53,6 +53,15 @@ func (a *App) fillFormOptions(menu *Modal, f *FormField) {
 			}
 		}
 		menu.Items = append(menu.Items, ModalItem{Label: "Enter custom model ID…", Action: func() {
+			if custom := strings.TrimSpace(menu.Input); custom != "" {
+				f.input.SetValueSelected(custom)
+				f.SelectIdx = 0
+				a.formModal = fm
+				if fm.onChange != nil {
+					fm.onChange(f)
+				}
+				return
+			}
 			f.input.SetValueSelected(f.TextValue())
 			a.formModal = fm
 		}})

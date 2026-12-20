@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -540,6 +542,102 @@ func TestGroupModelCatalogFormats(t *testing.T) {
 		}
 		if tc.agent == "omp" && strings.Join(cat.levels[tc.want], ",") != "low,high" {
 			t.Fatal(cat)
+		}
+	}
+}
+
+func TestGroupCatalogDoesNotClobberOtherPicker(t *testing.T) {
+	a, _, _, dir := newTestApp(t, 100, 22)
+	t.Setenv("CODEX_HOME", dir)
+	if err := os.WriteFile(filepath.Join(dir, "models_cache.json"), []byte(`{"models":[{"slug":"model-a","supported_reasoning_levels":[{"effort":"low"}]}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "installed_cli", BinaryPath: filepath.Join(dir, "codex")})
+	fm := a.formModal
+	fm.FocusIdx = 4
+	a.handleFormModalKey(nil, "enter")
+	if a.modal == nil || a.modal.Title != "Workspace" {
+		t.Fatalf("expected Workspace picker, got %+v", a.modal)
+	}
+	a.modal.Selected = 1
+	drainPosts(t, a)
+	if a.modal == nil || a.modal.Title != "Workspace" || a.modal.Selected != 1 {
+		t.Fatalf("catalog load clobbered picker: %+v", a.modal)
+	}
+}
+
+func TestGroupCustomModelIDFuzzyMatchNotDiscarded(t *testing.T) {
+	a, _ := newTestGroupApp(t)
+	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "pi", DisplayName: "Pi", Kind: "installed_cli"})
+	fm := a.formModal
+	fm.FocusIdx = 2
+	a.handleFormModalKey(nil, "enter")
+	if a.modal == nil {
+		t.Fatal("expected Model picker")
+	}
+	a.modal.Input = "test"
+	a.modal.refilter()
+	if len(a.modal.Visible) == 0 || a.modal.Visible[0].Label != "Enter custom model ID…" {
+		t.Fatalf("expected fuzzy match on custom item, got %+v", a.modal.Visible)
+	}
+	a.handleModalKey(nil, "enter")
+	if a.formModal != fm || fm.Fields[2].TextValue() != "test" {
+		t.Fatalf("custom model ID discarded: form=%v val=%q", a.formModal == fm, fm.Fields[2].TextValue())
+	}
+}
+
+func TestGroupModelCatalogANSIAndEdgeCases(t *testing.T) {
+	for _, tc := range []struct{ agent, raw, want string }{
+		{"pi", "\x1b[1mprovider model context\x1b[0m\r\n\x1b[32macme\x1b[0m test 128k\r\n", "acme/test"},
+		{"grok", "\x1b[36mAvailable models:\x1b[0m\r\n  * \x1b[32mgrok-test\x1b[0m (default)\r\n", "grok-test"},
+		{"agy", "\x1b[33mmodel-id\x1b[0m\tModel Name\r\n", "model-id"},
+		{"opencode", "\x1b[32macme/example\x1b[0m\r\n", "acme/example"},
+	} {
+		var cat groupCatalog
+		cat.parse(tc.agent, tc.raw)
+		if !slices.Equal(cat.ids, []string{tc.want}) {
+			t.Fatalf("%s ANSI parse got %v want [%s]", tc.agent, cat.ids, tc.want)
+		}
+	}
+
+	var ompCat groupCatalog
+	ompCat.parse("omp", `{"models":[{"selector":"p/omitted"},{"selector":"p/empty","thinking":[]}]}`)
+	if _, restricted := ompCat.levels["p/omitted"]; restricted {
+		t.Fatalf("omitted thinking should not restrict levels: %+v", ompCat.levels)
+	}
+	if levels, restricted := ompCat.levels["p/empty"]; !restricted || len(levels) != 0 {
+		t.Fatalf("explicit empty thinking should restrict to empty slice: restricted=%t levels=%v", restricted, levels)
+	}
+
+	if runtime.GOOS != "windows" {
+		dir := t.TempDir()
+		t.Setenv("CODEX_HOME", dir)
+		t.Setenv("HOME", "")
+		if err := os.WriteFile(filepath.Join(dir, "models_cache.json"), []byte(`{"models":[{"slug":"codex-env-only"}]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cat := discoverGroupCatalog(t.Context(), group.AgentCandidate{AgentID: "codex"}, dir)
+		if !slices.Equal(cat.ids, []string{"codex-env-only"}) {
+			t.Fatalf("expected CODEX_HOME read with empty HOME, got %v", cat.ids)
+		}
+	}
+
+	// Deterministic provider ordering for gemini/qwen.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	gemDir := filepath.Join(home, ".gemini")
+	if err := os.MkdirAll(gemDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gemDir, "settings.json"), []byte(`{"modelProviders":{"z":[{"id":"z-model"}],"a":[{"id":"a-model"}],"m":[{"id":"m-model"}]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		cat := discoverGroupCatalog(t.Context(), group.AgentCandidate{AgentID: "gemini"}, home)
+		want := []string{"a-model", "m-model", "z-model", "auto"}
+		if !slices.Equal(cat.ids, want) {
+			t.Fatalf("non-deterministic gemini provider order: got %v want %v", cat.ids, want)
 		}
 	}
 }

@@ -43,8 +43,9 @@ type ModalItem struct {
 // Modal is the single unified overlay widget powering Command Palette, Quick Open,
 // New Workspace/Worktree, Agent/Model/Theme pickers, and API Key setup.
 type Modal struct {
-	formOwner   *FormModal
-	taskTable   *viewTable
+	formOwner    *FormModal
+	formFieldKey string
+	taskTable    *viewTable
 	list        viewList
 	projectMode string
 	Title       string

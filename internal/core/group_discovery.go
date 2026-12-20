@@ -752,7 +752,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	if managedHidden && targetWS.WorkspaceTab != nil {
 		targetPane = m.newPaneWithOptsLocked(targetWS, targetWS.WorkspaceTab, kind, opts)
 		targetWS.WorkspaceTab.Hidden = append(targetWS.WorkspaceTab.Hidden, &HiddenPane{
-			PaneID: targetPane.ID, Kind: targetPane.Kind,
+			PaneID: targetPane.ID, Kind: targetPane.Kind, GroupManaged: true,
 			Axis:  SplitHorizontal,
 			Ratio: 0.5,
 		})

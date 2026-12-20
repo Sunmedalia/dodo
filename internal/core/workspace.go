@@ -2759,6 +2759,13 @@ func (m *WorkspaceManager) ResetLastWorkspace(wsID int) error {
 	m.mu.Unlock()
 
 	for _, p := range panes {
+		if p != nil {
+			var tabID int
+			if p.tab != nil {
+				tabID = p.tab.ID
+			}
+			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: oldWS.ID, TabID: tabID, PaneID: p.ID, PaneUID: p.UID})
+		}
 		closePaneResources(p)
 	}
 	m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: oldWS.ID, Detail: oldWS.DisplayTitle()})
@@ -2914,6 +2921,13 @@ func (m *WorkspaceManager) CloseWorkspace(wsID int) error {
 	m.mu.Unlock()
 
 	for _, p := range panes {
+		if p != nil {
+			var tabID int
+			if p.tab != nil {
+				tabID = p.tab.ID
+			}
+			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tabID, PaneID: p.ID, PaneUID: p.UID})
+		}
 		closePaneResources(p)
 	}
 	m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: ws.ID})
@@ -3249,10 +3263,6 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 	}
 	// If this pane is the sole pane in the workspace and other workspaces exist, close the workspace.
 	if len(m.workspaces) > 1 {
-		var tabID int
-		if p.tab != nil {
-			tabID = p.tab.ID
-		}
 		panes := make([]*Pane, 0, len(ws.Panes))
 		for _, wp := range ws.Panes {
 			panes = append(panes, wp)
@@ -3261,7 +3271,15 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 		if m.activeWSID == ws.ID {
 			m.activeWSID = m.workspaces[min(wsIdx, len(m.workspaces)-1)].ID
 		}
-		m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tabID, PaneID: p.ID, PaneUID: p.UID})
+		for _, wp := range panes {
+			if wp != nil {
+				var wpTabID int
+				if wp.tab != nil {
+					wpTabID = wp.tab.ID
+				}
+				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: wpTabID, PaneID: wp.ID, PaneUID: wp.UID})
+			}
+		}
 		m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: ws.ID})
 		for _, wp := range panes {
 			go closePaneResources(wp)

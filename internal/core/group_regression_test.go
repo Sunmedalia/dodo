@@ -709,3 +709,151 @@ func TestGroupInteractiveLaunchVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupAGYStopHookAndCRLF(t *testing.T) {
+	m, e, g := groupFixture(t)
+	d := postWorking(t, e, g, "@alice check")
+	disp := m.groups.dispatcher
+	ch := make(chan string, 1)
+	disp.mu.Lock()
+	disp.hookStopSignals[d.ID] = ch
+	disp.mu.Unlock()
+	disp.setPendingGroupContextEntry(d.PaneUID, d.ID, "ctx", true)
+	req := daemon.MuxHookRequest{SessionID: "conv-1", Message: "[dispatch " + d.ID + "]", Payload: map[string]any{"conversationId": "conv-1"}}
+	if m.takePendingGroupContext(d.PaneUID, req) != "ctx" {
+		t.Fatal("context not bound")
+	}
+
+	// Unmarked Stop, stale markers, and mismatched conversationId must be rejected.
+	m.notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "terminationReason": "NO_TOOL_CALL"})
+	m.notifyGroupHookStop(d.PaneUID, "BEGIN-other\r\nstale\r\nEND-other", map[string]any{"conversationId": "conv-1"})
+	m.notifyGroupHookStop(d.PaneUID, "BEGIN-"+d.ID+"\r\nwrong\r\nEND-"+d.ID, map[string]any{"conversationId": "conv-2"})
+	select {
+	case got := <-ch:
+		t.Fatalf("unexpected stop delivery: %q", got)
+	default:
+	}
+
+	// Valid AGY Stop with conversationId and CRLF multiline body delivers and normalizes line endings.
+	msg := "BEGIN-" + d.ID + "\r\nline1\r\nline2\r\nEND-" + d.ID + "\r\nfooter"
+	m.notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "last_assistant_message": msg})
+	select {
+	case got := <-ch:
+		parsed := agyReply(d.ID, "", got)
+		if parsed != "line1\nline2" || strings.Contains(parsed, "\r") {
+			t.Fatalf("got %q want %q", parsed, "line1\\nline2")
+		}
+	default:
+		t.Fatal("missing AGY stop hook delivery")
+	}
+}
+
+func TestGroupWorkspaceCloseAndOutputBurstCleanup(t *testing.T) {
+	m, e, g := groupFixture(t)
+	ws2, pVis := m.CreateSharedWorkspace("wt2", PaneTerminal)
+	if ws2 == nil || pVis == nil {
+		t.Fatal("failed to create second workspace")
+	}
+	m.mu.Lock()
+	pHidden := m.newPaneWithOptsLocked(ws2, ws2.WorkspaceTab, PaneTerminal, terminalSpawnOpts{})
+	ws2.WorkspaceTab.Hidden = append(ws2.WorkspaceTab.Hidden, &HiddenPane{
+		PaneID: pHidden.ID, Kind: pHidden.Kind, GroupManaged: true, Axis: SplitHorizontal, Ratio: 0.5,
+	})
+	m.mu.Unlock()
+
+	var ds []group.Dispatch
+	for i, p := range []*Pane{pVis, pHidden} {
+		alias := fmt.Sprintf("wt%d", i+1)
+		if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, AgentID: "pi", Alias: alias, PaneUID: p.UID, Source: group.SourceSpawned}, false); err != nil {
+			t.Fatal(err)
+		}
+		res, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@" + alias + " test"})
+		if err != nil || len(res.Dispatches) != 1 {
+			t.Fatal(res, err)
+		}
+		ds = append(ds, res.Dispatches...)
+	}
+
+	for i := 0; i < 100; i++ {
+		m.publishEvent(daemon.MuxEvent{Type: "pane.output", WorkspaceID: ws2.ID, PaneID: pVis.ID, Text: "burst"})
+	}
+	if err := m.CloseWorkspace(ws2.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		m.publishEvent(daemon.MuxEvent{Type: "pane.output", WorkspaceID: ws2.ID, PaneID: pVis.ID, Text: "burst"})
+	}
+
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		rows1, err1 := e.Store().FindMembersByPaneUID(pVis.UID)
+		rows2, err2 := e.Store().FindMembersByPaneUID(pHidden.UID)
+		if err1 != nil || err2 != nil {
+			t.Fatal(err1, err2)
+		}
+		if len(rows1) == 0 && len(rows2) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stale members after workspace close: vis=%v hidden=%v", rows1, rows2)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, d := range ds {
+		cur, err := e.Store().GetDispatch(d.ID)
+		if err != nil || cur.Status != group.DispatchCancelled {
+			t.Fatalf("dispatch %s status=%v err=%v", d.ID, cur.Status, err)
+		}
+	}
+}
+
+func TestGroupHideSessionTitleAndKindIsolation(t *testing.T) {
+	m, _, g := groupFixture(t)
+	ws2, p := m.CreateSharedWorkspace("wt2", PaneTerminal)
+	if ws2 == nil || p == nil {
+		t.Fatal("failed to create second workspace")
+	}
+	if err := m.HideGroupSession(p.ID, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	grpPane := ws2.Panes[ws2.WorkspaceTab.ActivePaneID]
+	m.mu.RUnlock()
+	if grpPane == nil || grpPane.Kind != PaneGroup || grpPane.GroupID != g.ID || grpPane.CustomTitle != "#review" {
+		t.Fatalf("unexpected fallback group pane: %+v", grpPane)
+	}
+
+	// Group-managed hidden terminal must not be hijacked by PaneState/TogglePane(PaneTerminal).
+	if st := m.PaneState(PaneTerminal); st != PaneAbsent {
+		t.Fatalf("PaneState(PaneTerminal)=%v want PaneAbsent", st)
+	}
+	toggled := m.TogglePane(PaneTerminal)
+	if toggled == nil || toggled.ID == p.ID {
+		t.Fatalf("TogglePane(PaneTerminal) hijacked hidden group pane %d", p.ID)
+	}
+
+	// Hide the group pane inside its tab, then hide a sole-pane member in another tab of ws2;
+	// HideGroupSession must fold into the existing tab instead of creating a duplicate PaneGroup.
+	m.mu.Lock()
+	grpTab := grpPane.tab
+	if err := m.hidePaneLocked(grpPane); err != nil {
+		m.mu.Unlock()
+		t.Fatal(err)
+	}
+	m.mu.Unlock()
+	solePane, _ := m.newTabIn(ws2.ID, PaneTerminal, false, terminalSpawnOpts{})
+	if err := m.HideGroupSession(solePane.ID, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	groupPaneCount := 0
+	for _, wp := range ws2.Panes {
+		if wp != nil && wp.Kind == PaneGroup && wp.GroupID == g.ID {
+			groupPaneCount++
+		}
+	}
+	folded := solePane.tab == grpTab
+	m.mu.RUnlock()
+	if groupPaneCount != 1 || !folded {
+		t.Fatalf("expected sole pane folded into existing group tab: groupPaneCount=%d folded=%t", groupPaneCount, folded)
+	}
+}

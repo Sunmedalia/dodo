@@ -409,7 +409,7 @@ func (a *App) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
 		return false
 	}
 	if !pressed {
-		if len(fm.Fields) > 0 && fm.rect.H < 2*len(fm.Fields)+6 {
+		if len(fm.Fields) > 0 && (fm.firstField > 0 || fm.Fields[len(fm.Fields)-1].rect.H == 0) {
 			if e.Buttons()&tcell.WheelDown != 0 {
 				fm.FocusIdx = min(len(fm.Fields)-1, fm.FocusIdx+1)
 				return true

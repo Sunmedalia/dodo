@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -30,7 +31,13 @@ func (c *groupCatalog) add(id string) {
 	c.ids = append(c.ids, id)
 }
 
+var catalogANSIRe = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\))")
+
 func (c *groupCatalog) restrict(id string, levels []string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
 	if c.levels == nil {
 		c.levels = map[string][]string{}
 	}
@@ -76,6 +83,7 @@ func (a *App) loadGroupModels(fm *FormModal, c group.AgentCandidate) {
 				fm.Subtitle = catalog.warning
 			}
 			model.Options = append([]string{""}, catalog.ids...)
+			var effortChanged bool
 			if effort != nil {
 				all := effort.Options
 				fm.onChange = func(changed *FormField) {
@@ -84,7 +92,7 @@ func (a *App) loadGroupModels(fm *FormModal, c group.AgentCandidate) {
 					}
 					prev := effort.TextValue()
 					effort.Options = all
-					if allowed, ok := catalog.levels[model.TextValue()]; ok {
+					if allowed, ok := catalog.levels[strings.TrimSpace(model.TextValue())]; ok {
 						effort.Options = []string{"Default"}
 						for _, level := range allowed {
 							if core.GroupEffortSupported(c.AgentID, level) && !slices.Contains(effort.Options, level) {
@@ -94,10 +102,19 @@ func (a *App) loadGroupModels(fm *FormModal, c group.AgentCandidate) {
 					}
 					effort.SelectIdx = max(0, slices.Index(effort.Options, prev))
 				}
+				prevEffort := slices.Clone(effort.Options)
 				fm.onChange(model)
+				effortChanged = !slices.Equal(prevEffort, effort.Options)
 			}
 			if a.modal != nil && a.modal.formOwner == fm {
-				a.fillFormOptions(a.modal, &fm.Fields[fm.FocusIdx])
+				switch a.modal.formFieldKey {
+				case "model":
+					a.fillFormOptions(a.modal, model)
+				case "effort":
+					if effort != nil && effortChanged {
+						a.fillFormOptions(a.modal, effort)
+					}
+				}
 			}
 		})
 	})
@@ -107,8 +124,14 @@ func (a *App) loadGroupModels(fm *FormModal, c group.AgentCandidate) {
 func discoverGroupCatalog(ctx context.Context, c group.AgentCandidate, root string) groupCatalog {
 	var cat groupCatalog
 	home, _ := os.UserHomeDir()
+	homePath := func(elems ...string) string {
+		if home == "" {
+			return ""
+		}
+		return filepath.Join(append([]string{home}, elems...)...)
+	}
 	read := func(path string, dest any) {
-		if home == "" || path == "" {
+		if path == "" {
 			return
 		}
 		data, err := os.ReadFile(path)
@@ -121,7 +144,7 @@ func discoverGroupCatalog(ctx context.Context, c group.AgentCandidate, root stri
 	case "codex":
 		dir := os.Getenv("CODEX_HOME")
 		if dir == "" {
-			dir = filepath.Join(home, ".codex")
+			dir = homePath(".codex")
 		}
 		var cache struct {
 			Models []struct {
@@ -131,7 +154,9 @@ func discoverGroupCatalog(ctx context.Context, c group.AgentCandidate, root stri
 				} `json:"supported_reasoning_levels"`
 			}
 		}
-		read(filepath.Join(dir, "models_cache.json"), &cache)
+		if dir != "" {
+			read(filepath.Join(dir, "models_cache.json"), &cache)
+		}
 		for _, m := range cache.Models {
 			if m.Visibility == "hide" {
 				continue
@@ -153,7 +178,7 @@ func discoverGroupCatalog(ctx context.Context, c group.AgentCandidate, root stri
 			AvailableModels []string
 			ModelSettings   map[string]json.RawMessage
 		}
-		read(filepath.Join(home, ".claude", "settings.json"), &s)
+		read(homePath(".claude", "settings.json"), &s)
 		if len(s.AvailableModels) > 0 {
 			for _, id := range s.AvailableModels {
 				cat.add(id)
@@ -177,14 +202,14 @@ func discoverGroupCatalog(ctx context.Context, c group.AgentCandidate, root stri
 			SessionDefaultSettings struct{ Model string }
 			CustomModels           []struct{ ID string }
 		}
-		read(filepath.Join(home, ".factory", "settings.json"), &s)
+		read(homePath(".factory", "settings.json"), &s)
 		cat.add(s.SessionDefaultSettings.Model)
 		for _, m := range s.CustomModels {
 			cat.add(m.ID)
 		}
 	case "copilot":
 		var s struct{ Model string }
-		read(filepath.Join(home, ".copilot", "config.json"), &s)
+		read(homePath(".copilot", "config.json"), &s)
 		cat.add(s.Model)
 		cat.add("auto")
 	case "gemini", "qwen":
@@ -192,10 +217,15 @@ func discoverGroupCatalog(ctx context.Context, c group.AgentCandidate, root stri
 			Model          struct{ Name string }
 			ModelProviders map[string][]struct{ ID string }
 		}
-		read(filepath.Join(home, "."+c.AgentID, "settings.json"), &s)
+		read(homePath("."+c.AgentID, "settings.json"), &s)
 		cat.add(s.Model.Name)
-		for _, providers := range s.ModelProviders {
-			for _, m := range providers {
+		providerKeys := make([]string, 0, len(s.ModelProviders))
+		for k := range s.ModelProviders {
+			providerKeys = append(providerKeys, k)
+		}
+		slices.Sort(providerKeys)
+		for _, k := range providerKeys {
+			for _, m := range s.ModelProviders[k] {
 				cat.add(m.ID)
 			}
 		}
@@ -211,11 +241,11 @@ func discoverGroupCatalog(ctx context.Context, c group.AgentCandidate, root stri
 	case "omp":
 		args = []string{"models", "--json", "--no-extensions"}
 	case "goose", "aider":
-		path := filepath.Join(home, ".config", "goose", "config.yaml")
+		path := homePath(".config", "goose", "config.yaml")
 		if c.AgentID == "aider" {
-			path = filepath.Join(home, ".aider.conf.yml")
+			path = homePath(".aider.conf.yml")
 		}
-		if home != "" {
+		if path != "" {
 			if data, err := os.ReadFile(path); err == nil {
 				var settings struct {
 					Goose string `yaml:"GOOSE_MODEL"`
@@ -241,6 +271,7 @@ func discoverGroupCatalog(ctx context.Context, c group.AgentCandidate, root stri
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
 	cmd.Dir = root
+	cmd.Env = catalogCmdEnv(os.Environ())
 	cmd.WaitDelay = time.Second
 	raw, err := cmd.Output()
 	if err != nil {
@@ -258,7 +289,21 @@ func discoverGroupCatalog(ctx context.Context, c group.AgentCandidate, root stri
 	return cat
 }
 
+func catalogCmdEnv(base []string) []string {
+	out := make([]string, 0, len(base)+2)
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(k) {
+		case "NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "NO_COLOR=1", "CLICOLOR=0")
+}
+
 func (cat *groupCatalog) parse(agent, raw string) {
+	raw = strings.ReplaceAll(catalogANSIRe.ReplaceAllString(raw, ""), "\r\n", "\n")
 	if agent == "omp" {
 		var result struct {
 			Models []struct {
@@ -269,7 +314,9 @@ func (cat *groupCatalog) parse(agent, raw string) {
 		if json.Unmarshal([]byte(raw), &result) == nil {
 			for _, m := range result.Models {
 				cat.add(m.Selector)
-				cat.restrict(m.Selector, m.Thinking)
+				if m.Thinking != nil {
+					cat.restrict(m.Selector, m.Thinking)
+				}
 			}
 		}
 		return
