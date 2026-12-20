@@ -37,6 +37,11 @@ const (
 // DEC ?2004 bracketed paste mode, unless AllowUnbracketedMultiline is set.
 var ErrUnbracketedMultiline = errors.New("target terminal does not have bracketed paste enabled; multi-line input would execute immediately")
 
+// ErrPendingInput is returned by SubmitGuarded when the terminal already has
+// unsubmitted prompt input (or received new prompt input before submitting)
+// so automated delivery will not overwrite or submit a user's draft.
+var ErrPendingInput = errors.New("terminal has pending input; review the terminal before retrying")
+
 // ExitInfo captures a terminal shell's exit code and wait error.
 type ExitInfo struct {
 	Code int
@@ -99,7 +104,7 @@ type InputOptions struct {
 }
 
 type inputJob struct {
-	guard       func() bool
+	guard       func() error
 	result      chan error
 	payload     []byte
 	submit      bool
@@ -907,11 +912,14 @@ func (s *Session) runSendLoop(w io.Writer) {
 }
 
 func (job inputJob) allowed() bool {
-	if job.guard == nil || job.guard() {
+	if job.guard == nil {
 		return true
 	}
-	job.result <- errors.New("terminal no longer accepts this input")
-	return false
+	if err := job.guard(); err != nil {
+		job.result <- err
+		return false
+	}
+	return true
 }
 
 // SubmitGuarded checks the target on the input writer before both paste and
@@ -925,17 +933,32 @@ func (s *Session) SubmitGuarded(text string, guard func() bool) error {
 	revision, pending := s.promptRevision, s.promptPending
 	s.promptMu.Unlock()
 	if pending {
-		return errors.New("agent has pending input; review the terminal before retrying")
+		return ErrPendingInput
 	}
 	beforePaste := true
-	check := func() bool {
-		if !s.BracketedPasteEnabled() || !guard() {
-			return false
+	check := func() error {
+		if !s.BracketedPasteEnabled() {
+			return errors.New("terminal no longer accepts this input")
+		}
+		s.promptMu.Lock()
+		changed, pendingNow := revision != s.promptRevision, s.promptPending
+		s.promptMu.Unlock()
+		if changed {
+			if pendingNow {
+				return ErrPendingInput
+			}
+			return errors.New("terminal no longer accepts this input")
+		}
+		if !guard() || !s.BracketedPasteEnabled() {
+			return errors.New("terminal no longer accepts this input")
 		}
 		s.promptMu.Lock()
 		defer s.promptMu.Unlock()
 		if revision != s.promptRevision {
-			return false
+			if s.promptPending {
+				return ErrPendingInput
+			}
+			return errors.New("terminal no longer accepts this input")
 		}
 		// Reserve the prompt until Enter is approved. A rejected Enter
 		// leaves the paste in the editor, so retries must respect it.
@@ -943,7 +966,7 @@ func (s *Session) SubmitGuarded(text string, guard func() bool) error {
 		s.promptRevision++
 		revision = s.promptRevision
 		beforePaste = false
-		return true
+		return nil
 	}
 	payload := []byte(ansi.BracketedPasteStart + SanitizeInput(text) + ansi.BracketedPasteEnd)
 	done := make(chan error, 1)
@@ -988,9 +1011,9 @@ func (s *Session) enqueuePrompt(job inputJob, enter bool) error {
 	if enter {
 		s.NoteSubmit()
 	}
-	if enter || job.submit {
+	if enter || job.submit || isCtrlCKey(job.payload) {
 		s.promptPending = false
-	} else if !isInterruptKey(job.payload) {
+	} else if !isEscapeKey(job.payload) {
 		s.promptPending = true
 	}
 	return nil
@@ -1252,6 +1275,19 @@ func (s *Session) LastSubmitAt() time.Time {
 	return time.Unix(0, ns)
 }
 
+// HasPendingPromptInput reports whether unsubmitted prompt edits are currently
+// tracked on the session (independent of passive UI interactions like focus,
+// mouse, or resize).
+func (s *Session) HasPendingPromptInput() bool {
+	if s == nil {
+		return false
+	}
+	s.promptMu.Lock()
+	pending := s.promptPending
+	s.promptMu.Unlock()
+	return pending
+}
+
 // LastAutonomousOutputAt returns the timestamp of the most recent visible PTY
 // output judged to be autonomous execution rather than an interactive UI echo
 // (focus/blur/mouse/resize/typing redraw).
@@ -1475,15 +1511,24 @@ func isInterruptInput(payload []byte) bool {
 	return bytes.IndexByte(payload, 0x03) >= 0 || isInterruptKey(payload)
 }
 
+func isCtrlCKey(payload []byte) bool {
+	return (len(payload) == 1 && payload[0] == 0x03) ||
+		bytes.Equal(payload, []byte("\x1b[99;5u")) ||
+		bytes.Equal(payload, []byte("\x1b[27;5;99~"))
+}
+
+func isEscapeKey(payload []byte) bool {
+	return (len(payload) == 1 && payload[0] == 0x1b) ||
+		bytes.Equal(payload, []byte("\x1b[27u"))
+}
+
 // A paste containing Ctrl+C alongside text can still leave a draft.
 func isInterruptKey(payload []byte) bool {
-	if len(payload) == 1 && (payload[0] == 0x1b || payload[0] == 0x03) {
-		return true
-	}
-	if bytes.Equal(payload, []byte("\x1b[99;5u")) || bytes.Equal(payload, []byte("\x1b[27;5;99~")) || bytes.Equal(payload, []byte("\x1b[27u")) {
-		return true
-	}
-	return false
+	return isCtrlCKey(payload) || isEscapeKey(payload)
+}
+
+func isPassiveNavigationKey(k uv.Key) bool {
+	return k.Code == uv.KeyPgUp || k.Code == uv.KeyPgDown
 }
 
 // AltScreenActive reports whether the alternate screen buffer is active safely from any goroutine.
@@ -1579,9 +1624,13 @@ func (s *Session) Key(k uv.Key) {
 	if seq == "" {
 		return
 	}
-	isSubmit := (k.Code == uv.KeyEnter || k.Code == uv.KeyKpEnter) && (k.Mod&(uv.ModShift|uv.ModAlt) == 0)
+	isSubmit := (k.Code == uv.KeyEnter || k.Code == uv.KeyKpEnter) && (k.Mod&(uv.ModShift|uv.ModAlt|uv.ModCtrl) == 0)
 	if !isSubmit && !isInterruptInput([]byte(seq)) {
 		s.NoteInteraction()
+	}
+	if isPassiveNavigationKey(k) {
+		_ = s.enqueueJob(inputJob{payload: []byte(seq)})
+		return
 	}
 	_ = s.enqueuePrompt(inputJob{payload: []byte(seq)}, isSubmit)
 }
@@ -1592,9 +1641,13 @@ func (s *Session) Paste(text string) {
 	if s == nil || text == "" {
 		return
 	}
-	s.NoteInteraction()
+	bracketed := s.BracketedPasteEnabled()
+	enter := !bracketed && (strings.HasSuffix(text, "\r") || strings.HasSuffix(text, "\n"))
+	if !enter {
+		s.NoteInteraction()
+	}
 	var payload []byte
-	if s.BracketedPasteEnabled() {
+	if bracketed {
 		clean := stripBracketedPasteMarkers(text)
 		payload = make([]byte, 0, len(ansi.BracketedPasteStart)+len(clean)+len(ansi.BracketedPasteEnd))
 		payload = append(payload, ansi.BracketedPasteStart...)
@@ -1603,7 +1656,7 @@ func (s *Session) Paste(text string) {
 	} else {
 		payload = []byte(text)
 	}
-	_ = s.enqueuePrompt(inputJob{payload: payload}, false)
+	_ = s.enqueuePrompt(inputJob{payload: payload}, enter)
 }
 
 func decodeOSC52Payload(raw []byte) (string, bool) {

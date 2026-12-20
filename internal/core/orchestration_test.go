@@ -8,10 +8,13 @@ import (
 	"testing"
 	"time"
 
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 	o "dodo/internal/orchestration"
+	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 )
 
@@ -166,5 +169,60 @@ exec -a codex /bin/cat > received
 			t.Fatal("wake not received")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestWorkerWakeIgnoresPassiveActivityAfterIdleAndProtectsDraft(t *testing.T) {
+	m := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), InboxPath: filepath.Join(t.TempDir(), "inbox", "test.jsonl"), SkipTermPTY: true})
+	defer m.Close()
+	p, _ := m.newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
+	backend := newGroupTestBackend("pi", 4242)
+	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	tab := p.ActiveTerminal()
+	tab.VTMu.Lock()
+	tab.Session = sess
+	tab.VTMu.Unlock()
+	sess.Feed([]byte("\x1b[?2004h\x1b[?1004h\x1b[?1000h"))
+
+	m.orch.sessions.Store(p.UID, managedSession{pty: sess, agent: "pi", hook: "s1"})
+	p.SetExternalAgent(&ExternalAgentStatus{Agent: "pi", SessionID: "s1", State: "idle", UpdatedAt: time.Now().Add(-2 * time.Second)})
+
+	sess.Paste("previous")
+	sess.Key(uv.Key{Code: uv.KeyEnter})
+	sess.ResetAutonomousOutput()
+	sess.Focus()
+	sess.Mouse(uv.MouseClickEvent{X: 2, Y: 1, Button: uv.MouseLeft})
+	if err := sess.Resize(90, 25); err != nil {
+		t.Fatal(err)
+	}
+	sess.Blur()
+	if !sess.LastInteractionAt().After(sess.LastSubmitAt()) {
+		t.Fatal("expected passive UI interaction after idle reset")
+	}
+
+	w := workerRuntime{m}
+	if !w.Wake(t.Context(), p.UID, "wake-after-ui") {
+		t.Fatal("expected Wake to succeed after passive UI activity")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(backend.String(), "wake-after-ui") {
+		if time.Now().After(deadline) {
+			t.Fatalf("wake payload not written: %q", backend.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	sess.ResetAutonomousOutput()
+	sess.Key(uv.Key{Code: 'd', Text: "d"})
+	if w.Wake(t.Context(), p.UID, "blocked-by-draft") {
+		t.Fatal("Wake submitted over pending draft")
+	}
+	sess.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
+	if !w.Wake(t.Context(), p.UID, "wake-after-ctrlc") {
+		t.Fatal("expected Wake to recover after Ctrl+C")
 	}
 }
