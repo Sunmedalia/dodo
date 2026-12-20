@@ -417,18 +417,24 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 	if before == "" {
 		return
 	}
-	// Slash command autocomplete at start of input.
+	// Slash command autocomplete at start of input (prefix matches before substring matches).
 	if strings.HasPrefix(before, "/") && !strings.ContainsAny(before, " \t\n") {
 		q := strings.ToLower(before[1:])
+		var subMatches []groupACItem
 		for _, c := range groupSlashCmds {
-			if q == "" || strings.Contains(strings.ToLower(c.name), q) {
-				v.acItems = append(v.acItems, groupACItem{
-					label:  fmt.Sprintf("%-11s", c.name),
-					detail: c.desc,
-					insert: c.name + " ",
-				})
+			lowName := strings.ToLower(c.name)
+			item := groupACItem{
+				label:  fmt.Sprintf("%-11s", c.name),
+				detail: c.desc,
+				insert: c.name + " ",
+			}
+			if q == "" || strings.HasPrefix(lowName, "/"+q) {
+				v.acItems = append(v.acItems, item)
+			} else if strings.Contains(lowName, q) {
+				subMatches = append(subMatches, item)
 			}
 		}
+		v.acItems = append(v.acItems, subMatches...)
 		if len(v.acItems) > 0 {
 			v.acMode = "/"
 			v.acStart = 0
