@@ -69,6 +69,7 @@ type groupDispatcher struct {
 	activeCancels   map[string]ownedGroupTurn
 	hookStopSignals map[string]chan string // dispatchID -> Stop message ("" if empty)
 	terminals       map[string]groupTerminalBinding
+	reopening       map[string]bool
 	closedPanes     []string
 	closedWake      chan struct{}
 }
@@ -86,6 +87,7 @@ func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
 		activeCancels:   map[string]ownedGroupTurn{},
 		hookStopSignals: map[string]chan string{},
 		terminals:       map[string]groupTerminalBinding{},
+		reopening:       map[string]bool{},
 		closedWake:      make(chan struct{}, 1),
 	}
 }
@@ -176,9 +178,9 @@ func (d *groupDispatcher) handlePaneClosed(paneUID string) {
 		return
 	}
 	for _, mem := range members {
-		if stopped, err := d.engine.RemoveMemberByID(mem.GroupID, mem.ID); err == nil {
+		if stopped, err := d.engine.DetachMemberPaneByID(mem.GroupID, mem.ID, paneUID); err == nil && stopped.Member.ID != "" {
 			d.stopOwned(stopped)
-			d.mgr.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "removed", mem.AgentID)
+			d.mgr.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "offline", mem.AgentID)
 		}
 	}
 	d.mgr.emitChange()
@@ -500,15 +502,26 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 		return
 	}
 
+	// Jobs are serialized by the original pane UID. A reopen while waiting
+	// for a slot must not redirect an old request into a different session.
+	if member.PaneUID != cur.PaneUID {
+		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchCancelled, "member pane changed before delivery")
+		return
+	}
+
 	if _, changed, err := d.engine.MarkDispatchStatus(dispID, group.DispatchDelivering, ""); err != nil || !changed {
 		return
 	}
 
+	if strings.TrimSpace(member.PaneUID) == "" {
+		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "member pane offline (reopen in Members/Manage)")
+		return
+	}
 	d.mgr.mu.RLock()
 	ws, p, rerr := d.mgr.resolveTargetLocked(member.PaneUID)
 	if rerr != nil || p == nil {
 		d.mgr.mu.RUnlock()
-		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "member pane offline")
+		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "member pane offline (reopen in Members/Manage)")
 		return
 	}
 	kind := p.Kind

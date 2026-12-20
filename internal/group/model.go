@@ -326,11 +326,13 @@ type Member struct {
 	JoinedAt         time.Time `json:"joinedAt"`
 
 	// Runtime-only telemetry populated by core.
-	Hidden  bool   `json:"hidden,omitempty"`
-	Status  string `json:"status,omitempty"` // "idle"|"working"|"permission"|"error"|"offline"|"queued"
-	Tool    string `json:"tool,omitempty"`
-	Hooked  bool   `json:"hooked,omitempty"`
-	PaneRef string `json:"paneRef,omitempty"`
+	EffectiveModel  string `json:"effectiveModel,omitempty"`
+	EffectiveEffort string `json:"effectiveEffort,omitempty"`
+	Hidden          bool   `json:"hidden,omitempty"`
+	Status          string `json:"status,omitempty"` // "idle"|"working"|"permission"|"error"|"offline"|"queued"
+	Tool            string `json:"tool,omitempty"`
+	Hooked          bool   `json:"hooked,omitempty"`
+	PaneRef         string `json:"paneRef,omitempty"`
 }
 
 // FileRef represents a parsed @path[:L1[-L2]] code reference inside a message.

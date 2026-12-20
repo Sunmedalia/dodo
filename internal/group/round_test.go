@@ -524,3 +524,55 @@ func TestGroupMemberReasoningEffortMigrationAndPersistence(t *testing.T) {
 		t.Fatalf("post-migration add failed: %+v %v", added, err)
 	}
 }
+
+func TestGroupDetachMemberPanePreservesConfigAndGuardsStaleUID(t *testing.T) {
+	e, g := discussion(t, DefaultPolicy())
+	m, err := e.store.AddMember(Member{
+		GroupID:         g.ID,
+		Alias:           "keepme",
+		AgentID:         "codex",
+		Role:            "reviewer",
+		PaneUID:         "pn_old",
+		ModelOverride:   "gpt-5-codex",
+		ReasoningEffort: "xhigh",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.PostMessage(PostInput{GroupRef: g.ID, Body: "@keepme check"})
+	if err != nil || len(res.Dispatches) != 1 {
+		t.Fatal(res, err)
+	}
+	// Mismatched paneUID must be a no-op (guards against stale pane.closed events).
+	noop, err := e.DetachMemberPaneByID(g.ID, m.ID, "pn_other")
+	if err != nil || noop.Member.ID != "" || len(noop.Dispatches) != 0 {
+		t.Fatalf("expected stale detach to be ignored: res=%+v err=%v", noop, err)
+	}
+	stillBound, err := e.store.FindMembersByPaneUID("pn_old")
+	if err != nil || len(stillBound) != 1 {
+		t.Fatalf("stale detach cleared binding: %+v %v", stillBound, err)
+	}
+
+	// Matching paneUID cancels active dispatch, clears pane_uid, and preserves member config.
+	stopped, err := e.DetachMemberPaneByID(g.ID, m.ID, "pn_old")
+	if err != nil || stopped.Member.ID != m.ID || stopped.Member.PaneUID != "" || len(stopped.Dispatches) != 1 {
+		t.Fatalf("unexpected detach result: %+v err=%v", stopped, err)
+	}
+	d, err := e.store.GetDispatch(res.Dispatches[0].ID)
+	if err != nil || d.Status != DispatchCancelled || d.ErrorText != "pane closed" {
+		t.Fatalf("expected dispatch cancelled with 'pane closed', got %+v %v", d, err)
+	}
+	members, err := e.store.ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Member
+	for _, row := range members {
+		if row.ID == m.ID {
+			got = row
+		}
+	}
+	if got.ID == "" || got.PaneUID != "" || got.ModelOverride != "gpt-5-codex" || got.ReasoningEffort != "xhigh" || got.Role != "reviewer" {
+		t.Fatalf("detach lost member config: %+v", got)
+	}
+}

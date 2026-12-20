@@ -44,6 +44,41 @@ func TestGroupLayoutBounds(t *testing.T) {
 			}
 		}
 	}
+	// Manually collapsed and custom-resized right sidebar bounds.
+	for _, cfg := range []struct {
+		open   bool
+		manual bool
+		width  int
+		w      int
+		wantRW int
+	}{
+		{open: false, manual: true, width: 32, w: 140, wantRW: 0},
+		{open: true, manual: true, width: 42, w: 140, wantRW: 42},
+		{open: true, manual: true, width: 30, w: 80, wantRW: 30},
+	} {
+		gv := newGroupPaneView()
+		gv.railOpen, gv.railManual, gv.railWidth = cfg.open, cfg.manual, cfg.width
+		inner := core.Rect{X: 3, Y: 5, W: cfg.w, H: 20}
+		l := layoutGroup(inner, gv, group.Group{Topic: "Review", LoopGuard: group.LoopGuardState{Paused: true}}, true)
+		if l.members.W != cfg.wantRW {
+			t.Fatalf("cfg=%+v got members=%+v want W=%d", cfg, l.members, cfg.wantRW)
+		}
+		if cfg.wantRW == 0 && l.activity.H == 0 {
+			t.Fatalf("expected activity bar visible when rail manually collapsed: %+v", l)
+		}
+		used := map[[2]int]bool{}
+		for _, r := range []core.Rect{l.scope, l.topic, l.members, l.log, l.activity, l.pause, l.input, l.footer} {
+			for y := r.Y; y < r.Y+r.H; y++ {
+				for x := r.X; x < r.X+r.W; x++ {
+					cell := [2]int{x, y}
+					if !inner.Contains(x, y) || used[cell] {
+						t.Fatalf("cfg=%+v overlap or overflow at %v in %v: %v", cfg, cell, inner, r)
+					}
+					used[cell] = true
+				}
+			}
+		}
+	}
 }
 
 func clickGroupText(t *testing.T, a *App, scr tcell.Screen, text string) {
@@ -83,7 +118,7 @@ func TestGroupMemberOverflowAndApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Draw()
-	for _, want := range []string{"Members 14", "Needs approval", "more", "+ Add", "Policy", "Switch"} {
+	for _, want := range []string{"Members 14", "Manage", "Needs approval", "more", "+ Add", "Policy", "Switch"} {
 		if !strings.Contains(screenText(scr), want) {
 			t.Fatalf("missing %q:\n%s", want, screenText(scr))
 		}
@@ -98,8 +133,12 @@ func TestGroupMemberOverflowAndApproval(t *testing.T) {
 		t.Fatal("focused queue hid a pending approval", screenText(scr))
 	}
 	clickGroupText(t, a, scr, "more")
-	if a.modal == nil || !a.modal.Filterable || len(a.modal.Items) != 15 || a.modal.Items[0].Label != "@reviewer13" {
-		t.Fatal("expected permission first and all members accessible")
+	a.Draw()
+	if a.modal != nil || v.railTab != groupRailTabManage {
+		t.Fatalf("expected +more to switch to inline Manage tab, modal=%v tab=%v", a.modal, v.railTab)
+	}
+	if !strings.Contains(screenText(scr), "Filter") || !strings.Contains(screenText(scr), "@reviewer13") {
+		t.Fatalf("expected Manage tab with filter and permission-first member:\n%s", screenText(scr))
 	}
 	a.dismissAllModals()
 	mt.SetSize(vt.Coord{X: 40, Y: 15})
@@ -326,18 +365,9 @@ func TestGroupIndependentTabsAndMemberRemoval(t *testing.T) {
 	if _, err := e.Store().AddMember(group.Member{Alias: "pi", AgentID: "pi", GroupID: first.GroupID, Source: group.SourceSpawned, PaneUID: "pn_missing"}, false); err != nil {
 		t.Fatal(err)
 	}
-	for _, label := range []string{"Members 1", "@pi", "Remove from group", "Remove member"} {
+	for _, label := range []string{"Manage", "Remove", "Remove member"} {
 		a.Draw()
-		if label == "@pi" {
-			if a.modal == nil || !a.modal.mouseSelect {
-				t.Fatal("member list is not clickable")
-			}
-			r := a.modal.itemRect
-			a.HandleEvent(tcell.NewEventMouse(r.X+2, r.Y, tcell.Button1, tcell.ModNone))
-			a.HandleEvent(tcell.NewEventMouse(r.X+2, r.Y, tcell.ButtonNone, tcell.ModNone))
-		} else {
-			clickGroupText(t, a, scr, label)
-		}
+		clickGroupText(t, a, scr, label)
 	}
 	members, err := e.Store().ListMembers(first.GroupID)
 	if err != nil || len(members) > 0 {
@@ -524,15 +554,16 @@ func TestGroupMemberEditFromManagement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.Draw()
 	v.input = []rune("/members")
 	v.cursor = len(v.input)
 	a.updateGroupAutocomplete(ws, p, v)
 	a.handleGroupKey(nil, "enter")
 	a.Draw()
-	if a.modal == nil {
-		t.Fatal("expected management after one Enter")
+	if a.modal != nil || v.railTab != groupRailTabManage || !v.railFilterFocus {
+		t.Fatalf("expected inline Manage tab focused after /members: modal=%v tab=%v filterFocus=%v", a.modal, v.railTab, v.railFilterFocus)
 	}
-	clickText(t, a, scr, a.modal.itemRect.Y, "Edit")
+	clickGroupText(t, a, scr, "Edit")
 	if a.formModal == nil {
 		t.Fatal("missing form")
 	}
@@ -661,4 +692,367 @@ func TestGroupModelCatalogANSIAndEdgeCases(t *testing.T) {
 			t.Fatalf("non-deterministic gemini provider order: got %v want %v", cat.ids, want)
 		}
 	}
+}
+
+func TestGroupRightSidebarCollapseDragScrollAndMeta(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 160, 18)
+	a.sidebarOpen = false
+	a.sidebarManual = true
+	a.openGroupPane()
+	ws := a.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := a.groupView(p.ID)
+	live, _ := a.mgr.GroupEngine()
+	e := group.NewEngine(live.Store(), nil)
+
+	baseTime := time.Now().Add(-time.Minute)
+	specs := []group.Member{
+		{GroupID: v.groupID, Alias: "lead", AgentID: "codex", PaneUID: "pn_lead", ModelOverride: "gpt-5-codex", ReasoningEffort: "xhigh", Role: "architect", JoinedAt: baseTime},
+		{GroupID: v.groupID, Alias: "rev", AgentID: "claude", PaneUID: "pn_rev", ModelOverride: "claude-opus-4", ReasoningEffort: "high", Role: "security", JoinedAt: baseTime.Add(time.Second)},
+		{GroupID: v.groupID, Alias: "qa", AgentID: "dodo", PaneUID: "pn_qa", ModelOverride: "fast-model", ReasoningEffort: "medium", JoinedAt: baseTime.Add(2 * time.Second)},
+		{GroupID: v.groupID, Alias: "helper1", AgentID: "pi", PaneUID: "pn_h1", ModelOverride: "acme/m1", ReasoningEffort: "low", JoinedAt: baseTime.Add(3 * time.Second)},
+		{GroupID: v.groupID, Alias: "helper2", AgentID: "gemini", PaneUID: "pn_h2", ModelOverride: "gemini-pro", JoinedAt: baseTime.Add(4 * time.Second)},
+	}
+	for _, m := range specs {
+		if _, err := e.Store().AddMember(m, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Mark lead as needing approval so activity persists when collapsed.
+	res, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@lead check"})
+	if err != nil || len(res.Dispatches) != 1 {
+		t.Fatal(res, err)
+	}
+	if _, _, err = e.MarkDispatchStatus(res.Dispatches[0].ID, group.DispatchPermission, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	a.Draw()
+	txt := screenText(scr)
+	for _, want := range []string{"@lead", "codex", "gpt-5-codex", "xhigh", "archit", "Needs approval", "@rev", "claude", "claude-opus-4", "high", "security", "@qa", "fast-model", "medium"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("missing %q in redesigned group sidebar:\n%s", want, txt)
+		}
+	}
+
+	// Verify v.bind preserves rail preferences across group switches.
+	v.railWidth = 36
+	origID := v.groupID
+	v.bind("other-group")
+	if v.railWidth != 36 || !v.railOpen {
+		t.Fatalf("bind reset rail preferences: open=%v width=%d", v.railOpen, v.railWidth)
+	}
+	v.bind(origID)
+	v.railWidth = 0
+	a.Draw()
+
+	// Scroll wheel inside right sidebar scrolls overflowing member cards.
+	if v.railTotalH <= v.railViewH {
+		t.Fatalf("expected overflowing rail cards: total=%d view=%d", v.railTotalH, v.railViewH)
+	}
+	rx, ry := v.railRect.X+2, v.railRect.Y+2
+	for i := 0; i < 6; i++ {
+		a.HandleEvent(tcell.NewEventMouse(rx, ry, tcell.WheelDown, tcell.ModNone))
+	}
+	if v.railScroll <= 0 {
+		t.Fatalf("expected wheel down inside rail to advance railScroll, got %d", v.railScroll)
+	}
+	a.Draw()
+	scrolledTxt := screenText(scr)
+	for _, want := range []string{"@helper1", "pi", "acme/m1", "low", "@helper2", "gemini-pro"} {
+		if !strings.Contains(scrolledTxt, want) {
+			t.Fatalf("expected scrolled rail to reveal %q:\n%s", want, scrolledTxt)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		a.HandleEvent(tcell.NewEventMouse(rx, ry, tcell.WheelUp, tcell.ModNone))
+	}
+	if v.railScroll != 0 {
+		t.Fatalf("expected wheel up inside rail to return to 0, got %d", v.railScroll)
+	}
+
+	// Drag divider left to widen and right to narrow, clamping at min/max.
+	divX, divY := v.railDivider.X, v.railDivider.Y+3
+	bounds := v.innerRect
+	a.HandleEvent(tcell.NewEventMouse(divX, divY, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(bounds.X+bounds.W-40, divY, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(bounds.X+bounds.W-40, divY, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if v.railRect.W != 40 {
+		t.Fatalf("expected dragged rail width 40, got %d", v.railRect.W)
+	}
+	if !strings.Contains(screenText(scr), "architect") {
+		t.Fatalf("expected full role 'architect' visible at width 40:\n%s", screenText(scr))
+	}
+	// Drag past max clamp.
+	divX = v.railDivider.X
+	a.HandleEvent(tcell.NewEventMouse(divX, divY, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(bounds.X+5, divY, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(bounds.X+5, divY, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	wantMax := groupRailMaxForPane(bounds.W)
+	if v.railRect.W != wantMax {
+		t.Fatalf("expected rail clamped to max %d, got %d", wantMax, v.railRect.W)
+	}
+	// Drag past min clamp.
+	divX = v.railDivider.X
+	a.HandleEvent(tcell.NewEventMouse(divX, divY, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(bounds.X+bounds.W-15, divY, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(bounds.X+bounds.W-15, divY, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if v.railRect.W != groupRailMinWidth {
+		t.Fatalf("expected rail clamped to min %d, got %d", groupRailMinWidth, v.railRect.W)
+	}
+	// Drag past hide threshold collapses sidebar.
+	divX = v.railDivider.X
+	a.HandleEvent(tcell.NewEventMouse(divX, divY, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(bounds.X+bounds.W-4, divY, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(bounds.X+bounds.W-4, divY, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if v.railOpen || v.railRect.W != 0 {
+		t.Fatalf("expected drag past hide threshold to collapse rail: open=%v rect=%+v", v.railOpen, v.railRect)
+	}
+	// Dragging back from collapsed via scope toggle pill re-opens rail.
+	collapsedTxt := screenText(scr)
+	if !strings.Contains(collapsedTxt, "Needs approval") {
+		t.Fatalf("expected approval alert retained above composer when rail collapsed:\n%s", collapsedTxt)
+	}
+	clickGroupText(t, a, scr, "Members 5")
+	a.Draw()
+	if !v.railOpen || v.railRect.W < groupRailMinWidth {
+		t.Fatalf("expected scope toggle click to re-open rail: open=%v rect=%+v", v.railOpen, v.railRect)
+	}
+
+	// Clicking collapse glyph in rail header hides the rail again.
+	a.HandleEvent(tcell.NewEventMouse(v.railRect.X+v.railRect.W-2, v.railRect.Y, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(v.railRect.X+v.railRect.W-2, v.railRect.Y, tcell.ButtonNone, tcell.ModNone))
+	a.Draw()
+	if v.railOpen || v.railRect.W != 0 {
+		t.Fatalf("expected header collapse click to hide rail: open=%v rect=%+v", v.railOpen, v.railRect)
+	}
+}
+
+func TestGroupSidebarManageTabAndReopenOfflineMember(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 150, 22)
+	a.sidebarOpen = false
+	a.sidebarManual = true
+	a.openGroupPane()
+	ws := a.mgr.ActiveWorkspace()
+	grpPane := ws.ActivePane()
+	v := a.groupView(grpPane.ID)
+	e, _ := a.mgr.GroupEngine()
+
+	// Smart slash-separated model truncation keeps the model name visible.
+	if got := fitMemberModel("magpie/workbuddy-ai/deepseek-v4.1-flash-sg", 26, false); got != "…/deepseek-v4.1-flash-sg" {
+		t.Fatalf("unexpected smart model fit: %q", got)
+	}
+	if got := fitMemberModel("magpie/workbuddy-ai/deepseek-v4.1-flash-sg", 24, true); got != "deepseek-v4.1-flash-sg" {
+		t.Fatalf("unexpected ascii tail model fit: %q", got)
+	}
+
+	if _, err := e.Store().AddMember(group.Member{
+		GroupID:       v.groupID,
+		Alias:         "pi",
+		AgentID:       "pi",
+		Source:        group.SourceSpawned,
+		PaneUID:       "pn_offline_pi",
+		ModelOverride: "magpie/workbuddy-ai/deepseek-v4.1-flash-sg",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{
+		GroupID:         v.groupID,
+		Alias:           "helper",
+		AgentID:         config.NativeAgentID,
+		Source:          group.SourceSpawned,
+		PaneUID:         "pn_offline_dodo",
+		ReasoningEffort: "high",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	a.Draw()
+	// Both "Members 2" and "Manage" must sit on the exact same header row.
+	headerLine := strings.Split(screenText(scr), "\n")[v.railRect.Y]
+	if !strings.Contains(headerLine, "Members 2") || !strings.Contains(headerLine, "Manage") {
+		t.Fatalf("expected Members 2 and Manage on one header row, got %q", headerLine)
+	}
+	// Long slash-separated model shows its model tail instead of only provider prefix.
+	if !strings.Contains(screenText(scr), "deepseek-v4.1-flash-sg") {
+		t.Fatalf("expected model name visible in card:\n%s", screenText(scr))
+	}
+
+	// Switch to inline Manage tab without opening a modal.
+	clickGroupText(t, a, scr, "Manage")
+	a.Draw()
+	if a.modal != nil || v.railTab != groupRailTabManage {
+		t.Fatalf("expected inline Manage tab, modal=%v tab=%v", a.modal, v.railTab)
+	}
+	manageTxt := screenText(scr)
+	for _, want := range []string{"Filter", "@pi", "@helper", "Offline", "Reopen", "Edit", "Remove"} {
+		if !strings.Contains(manageTxt, want) {
+			t.Fatalf("missing %q in inline Manage tab:\n%s", want, manageTxt)
+		}
+	}
+
+	// Focus filter box and filter by reasoning effort.
+	clickGroupText(t, a, scr, "Filter")
+	for _, r := range "high" {
+		a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone), string(r))
+	}
+	a.Draw()
+	filteredTxt := screenText(scr)
+	if !strings.Contains(filteredTxt, "@helper") || strings.Contains(filteredTxt, "deepseek-v4.1-flash-sg") {
+		t.Fatalf("expected filter 'high' to keep only @helper:\n%s", filteredTxt)
+	}
+	// Escape clears filter first, second Escape unfocuses.
+	a.handleGroupKey(nil, "escape")
+	if len(v.railFilter) != 0 || !v.railFilterFocus {
+		t.Fatalf("expected first Esc to clear filter while keeping focus: filter=%q focus=%v", string(v.railFilter), v.railFilterFocus)
+	}
+	a.handleGroupKey(nil, "escape")
+	if v.railFilterFocus {
+		t.Fatal("expected second Esc to unfocus filter")
+	}
+
+	// Click Reopen on offline @helper -> spawns live pane and focuses it with return link.
+	a.Draw()
+	// Filter to @helper so the single Reopen button belongs to @helper.
+	v.railFilter = []rune("helper")
+	a.Draw()
+	clickGroupText(t, a, scr, "Reopen")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		drainPosts(t, a)
+		if ws.ActivePane() != grpPane {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ws.ActivePane() == grpPane || ws.ActivePane().Kind != core.PaneAgent {
+		t.Fatalf("expected Reopen to launch and focus @helper pane, got active=%v", ws.ActivePane())
+	}
+	if a.paneReturn.groupID != v.groupID {
+		t.Fatalf("expected paneReturn linked to group %s, got %+v", v.groupID, a.paneReturn)
+	}
+}
+
+func TestGroupManageKeyboardScroll(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 150, 18)
+	a.openGroupPane()
+	v := a.groupView(a.mgr.ActiveWorkspace().ActivePane().ID)
+	eng, err := a.mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 14; i++ {
+		_, err := eng.Store().AddMember(group.Member{GroupID: v.groupID, Alias: fmt.Sprintf("reviewer%d", i), AgentID: "dodo", PaneUID: fmt.Sprintf("pn_%d", i)}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Draw()
+	a.openGroupManage(v)
+	a.Draw()
+	for i := 0; i < 13; i++ {
+		a.handleGroupKey(nil, "down")
+		a.Draw()
+	}
+	if v.railSelected != 13 || !strings.Contains(screenText(scr), "@reviewer13") {
+		t.Fatalf("selected=%d scroll=%d, last visible=%v", v.railSelected, v.railScroll, strings.Contains(screenText(scr), "@reviewer13"))
+	}
+	for i := 0; i < 13; i++ {
+		a.handleGroupKey(nil, "up")
+		a.Draw()
+	}
+	if v.railScroll != 0 || v.railSelected != 0 {
+		t.Fatalf("failed to return to top: scroll=%d selected=%d", v.railScroll, v.railSelected)
+	}
+}
+
+func TestGroupNarrowResizeRestoresComposer(t *testing.T) {
+	a, scr, mt, _ := newTestApp(t, 150, 22)
+	a.openGroupPane()
+	ws := a.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := a.groupView(p.ID)
+	a.Draw()
+	a.openGroupManage(v)
+	a.Draw()
+	mt.SetSize(vt.Coord{X: 40, Y: 22})
+	scr.Sync()
+	a.Draw()
+	a.handlePaste("/", false)
+	a.Draw()
+	if v.railFilterFocus || v.acRect.H == 0 {
+		t.Fatalf("rail=%v filter=%v draft=%s completions=%d rect=%v", v.railRect, v.railFilterFocus, string(v.input), len(v.acItems), v.acRect)
+	}
+}
+
+func TestGroupManageEnterUsesDisplayedOrder(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 150, 30)
+	a.openGroupPane()
+	p := a.mgr.ActiveWorkspace().ActivePane()
+	v := a.groupView(p.ID)
+	live, _ := a.mgr.GroupEngine()
+	e := group.NewEngine(live.Store(), nil)
+	for _, alias := range []string{"alice", "bob"} {
+		_, err := e.Store().AddMember(group.Member{GroupID: v.groupID, Alias: alias, AgentID: "dodo", PaneUID: "pn_" + alias}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@alice first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = e.MarkDispatchStatus(first.Dispatches[0].ID, group.DispatchWorking, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@alice @bob second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range next.Dispatches {
+		if d.MemberAlias == "bob" {
+			_, _, err = e.MarkDispatchStatus(d.ID, group.DispatchWorking, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	v.roundRef = next.Message.Code
+	a.Draw()
+	a.openGroupManage(v)
+	a.Draw()
+	if len(v.railRows) != 2 || v.railRows[0].Alias != "bob" {
+		t.Fatalf("expected bob first in focused round: %+v", v.railRows)
+	}
+	shown := v.railRows[v.railSelected].Alias
+	a.handleGroupKey(nil, "enter")
+	if a.modal == nil {
+		t.Fatal("no menu")
+	}
+	if !strings.Contains(a.modal.Title, shown) {
+		t.Fatalf("shown=%s menu=%s", shown, a.modal.Title)
+	}
+}
+
+func TestGroupIndependentRailState(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 150, 30)
+	a.openGroupPane()
+	id := a.mgr.ActiveWorkspace().ActivePane().ID
+	a.cfg.MultiClientMode = "independent"
+	a.mirror = newMirrorScreen()
+	first := &attachedClient{id: 1, width: 150, height: 30}
+	second := &attachedClient{id: 2, width: 150, height: 30}
+	a.mirror.clients = []*attachedClient{first, second}
+	a.withClientView(first, func() { v := a.groupView(id); v.railWidth = 39; v.railFilter = []rune("alice") })
+	a.withClientView(second, func() {
+		v := a.groupView(id)
+		if v.railWidth == 39 || len(v.railFilter) > 0 {
+			t.Fatal("rail settings leaked across clients")
+		}
+	})
 }

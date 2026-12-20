@@ -372,8 +372,12 @@ func TestProjectCollapsedSidebarTopBarAndAttentionBadge(t *testing.T) {
 	}
 	a.Draw()
 	header := screenRegionText(scr, 0, 0, 40, 1)
-	if !strings.Contains(header, "dodo") {
-		t.Fatalf("collapsed sidebar top bar should still show project button: %q", header)
+	// When collapsed, there is no project switcher button ("dodo v") between [|] and the tab strip.
+	if strings.Contains(header, "dodo v") || strings.Contains(header, "dodo ^") {
+		t.Fatalf("collapsed sidebar top bar should hide project button: %q", header)
+	}
+	if !strings.HasPrefix(strings.TrimLeft(header, " "), "[|]   1 ") {
+		t.Fatalf("expected tab strip immediately after sidebar toggle when collapsed, got %q", header)
 	}
 
 	// Priority: pending > errors > done > running.
@@ -397,21 +401,49 @@ func TestProjectCollapsedSidebarTopBarAndAttentionBadge(t *testing.T) {
 		t.Fatalf("expected pending badge, got %q %v", text, tone)
 	}
 
+	// Collapsed sidebar keeps top-left project button and badge hidden.
 	a.Draw()
 	header = screenRegionText(scr, 0, 0, 40, 1)
-	if !strings.Contains(header, "!2") {
-		t.Fatalf("expected '!2' cross-project badge in collapsed top bar, got %q", header)
+	if strings.Contains(header, "dodo v") || strings.Contains(header, "dodo ^") || strings.Contains(header, "!2") {
+		t.Fatalf("collapsed sidebar top bar should hide project button and badge: %q", header)
+	}
+	a.HandleEvent(tcell.NewEventMouse(7, 0, tcell.Button1, tcell.ModNone))
+	a.HandleEvent(tcell.NewEventMouse(7, 0, tcell.ButtonNone, tcell.ModNone))
+	if a.modal != nil && a.modal.Dropdown && a.modal.projectMode == switchProjects {
+		t.Fatalf("clicking collapsed top bar where project button sat should not open project dropdown: %+v", a.modal)
+	}
+	a.dismissAllModals()
+
+	// Expanding the sidebar restores the project button and cross-project badge.
+	a.toggleSidebar()
+	a.Draw()
+	header = screenRegionText(scr, 0, 0, a.sidebarRect.W, 1)
+	if !strings.Contains(header, "dodo") || !strings.Contains(header, "!2") {
+		t.Fatalf("expected 'dodo' and '!2' in expanded top bar, got %q", header)
 	}
 	col := strings.Index(header, "dodo")
 	// Left click opens dropdown.
 	a.HandleEvent(tcell.NewEventMouse(col, 0, tcell.Button1, tcell.ModNone))
 	a.HandleEvent(tcell.NewEventMouse(col, 0, tcell.ButtonNone, tcell.ModNone))
 	if a.modal == nil || !a.modal.Dropdown {
-		t.Fatalf("expected clicking collapsed top bar trigger to open dropdown, got %+v", a.modal)
+		t.Fatalf("expected clicking expanded top bar trigger to open dropdown, got %+v", a.modal)
 	}
-	a.dismissAllModals()
+	// Collapsing the sidebar dismisses the anchored project dropdown and hides the button again.
+	a.toggleSidebar()
+	if a.modal != nil {
+		t.Fatalf("expected collapsing sidebar to dismiss project dropdown, got %+v", a.modal)
+	}
+	a.Draw()
+	header = screenRegionText(scr, 0, 0, 40, 1)
+	if strings.Contains(header, "dodo v") || strings.Contains(header, "dodo ^") || strings.Contains(header, "!2") {
+		t.Fatalf("re-collapsed sidebar top bar should hide project button and badge: %q", header)
+	}
 
-	// Right click opens current project quick context menu.
+	// Expand again to verify right-click context menu.
+	a.toggleSidebar()
+	a.Draw()
+	header = screenRegionText(scr, 0, 0, a.sidebarRect.W, 1)
+	col = strings.Index(header, "dodo")
 	a.HandleEvent(tcell.NewEventMouse(col, 0, tcell.ButtonSecondary, tcell.ModNone))
 	a.HandleEvent(tcell.NewEventMouse(col, 0, tcell.ButtonNone, tcell.ModNone))
 	if a.modal == nil || !a.modal.Dropdown || a.modal.Title != "dodo" {

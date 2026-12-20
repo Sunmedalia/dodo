@@ -170,9 +170,10 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 		// releases outside the terminal window never leave stale drag state,
 		// without interrupting another attached client's active drag.
 		owner := a.activeClientID
-		if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID == owner {
+		if (a.dragSidebar || a.dragDivider != nil || a.dragGroupRailPaneID != 0) && a.dragClientID == owner {
 			a.dragSidebar = false
 			a.dragDivider = nil
+			a.dragGroupRailPaneID = 0
 			a.dragClientID = 0
 			dirty = true
 		}
@@ -452,6 +453,15 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 
 	case FocusGroupInput:
 		v := a.groupView(p.ID)
+		if v.railTab == groupRailTabManage && v.railFilterFocus && v.railRect.H > 1 {
+			clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
+			if rs := []rune(clean); len(rs) > 0 {
+				v.railFilter = append(v.railFilter, rs...)
+				v.railScroll = 0
+				v.railSelected = 0
+			}
+			break
+		}
 		rs := []rune(text)
 		if len(rs) > 0 {
 			out := make([]rune, 0, len(v.input)+len(rs))
@@ -1028,7 +1038,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	shiftHeld := mods&tcell.ModShift != 0
 
 	// Prevent another attached terminal from disrupting an active drag or selection.
-	if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID != a.activeClientID {
+	if (a.dragSidebar || a.dragDivider != nil || a.dragGroupRailPaneID != 0) && a.dragClientID != a.activeClientID {
 		return false
 	}
 	if a.dragScrollbar != nil && a.dragScrollbar.clientID != a.activeClientID {
@@ -1064,6 +1074,10 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			a.sidebarManual = true
 			if a.focus == FocusSidebar {
 				a.SyncFocusWithActivePane()
+			}
+			if a.modal != nil && a.modal.Dropdown && a.modal.projectMode == switchProjects {
+				a.dismissAllModals()
+				changed = true
 			}
 			return changed
 		}
@@ -1105,6 +1119,43 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			a.dragDivider.Ratio = ratio
 		}
 		return a.dragDivider.Ratio != prevRatio
+	}
+
+	// Active group right-sidebar resize drag
+	if a.dragGroupRailPaneID != 0 {
+		if btns&tcell.Button1 == 0 {
+			a.dragGroupRailPaneID = 0
+			a.dragClientID = 0
+			return true
+		}
+		v := a.groupViews[a.dragGroupRailPaneID]
+		if v == nil {
+			a.dragGroupRailPaneID = 0
+			a.dragClientID = 0
+			return true
+		}
+		bounds := a.dragGroupRailBounds
+		if v.innerRect.W > 0 {
+			bounds = v.innerRect
+			a.dragGroupRailBounds = bounds
+		}
+		maxW := groupRailMaxForPane(bounds.W)
+		if maxW < groupRailMinWidth {
+			return false
+		}
+		rawW := bounds.X + bounds.W - x
+		if rawW <= groupRailHideThreshold {
+			changed := v.railOpen || !v.railManual
+			v.railOpen = false
+			v.railManual = true
+			return changed
+		}
+		nextW := max(groupRailMinWidth, min(maxW, rawW))
+		changed := !v.railOpen || !v.railManual || v.railWidth != nextW
+		v.railOpen = true
+		v.railManual = true
+		v.railWidth = nextW
+		return changed
 	}
 
 	// Active scrollbar thumb drag
@@ -1553,6 +1604,14 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			a.dragClientID = a.activeClientID
 			return true
 		}
+		for _, d := range a.groupRailDividers {
+			if d.rect.Contains(x, y) {
+				a.dragGroupRailPaneID = d.paneID
+				a.dragGroupRailBounds = d.bounds
+				a.dragClientID = a.activeClientID
+				return true
+			}
+		}
 	}
 
 	// 2.5 Check interactive scrollbar press / drag start before pane selection.
@@ -1998,6 +2057,11 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 				} else {
 					gv.acIdx = min(len(gv.acItems)-1, gv.acIdx+1)
 				}
+				return
+			}
+			if gv.railRect.H > 1 && gv.railRect.Contains(x, y) {
+				maxScroll := max(0, gv.railTotalH-gv.railViewH)
+				gv.railScroll = max(0, min(maxScroll, gv.railScroll+delta))
 				return
 			}
 			if gv.logRect.Contains(x, y) {

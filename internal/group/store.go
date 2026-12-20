@@ -716,9 +716,17 @@ func (s *Store) UpdateMemberLastSeen(memberID string, seq int64) error {
 
 // RemoveMember removes a member and cancels its outstanding work atomically.
 func (s *Store) RemoveMember(groupRef, alias string) (Member, error) {
-	r, err := s.stopDispatches(groupRef, "", alias, "", true, true)
+	r, err := s.stopDispatches(groupRef, "", alias, "", "", true, memberStopRemove)
 	return r.Member, err
 }
+
+type memberStopMode uint8
+
+const (
+	memberStopKeep memberStopMode = iota
+	memberStopDetach
+	memberStopRemove
+)
 
 // StopResult carries the resolved identities so the runtime can also cancel
 // native turns which have already posted their answer.
@@ -729,7 +737,7 @@ type StopResult struct {
 	Dispatches []Dispatch
 }
 
-func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, remove bool) (StopResult, error) {
+func (s *Store) stopDispatches(groupRef, ref, alias, memberID, matchPaneUID string, discard bool, mode memberStopMode) (StopResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -745,7 +753,7 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 	query := "SELECT " + dispatchSelectCols + " FROM group_dispatches WHERE group_id=? AND status IN (?,?,?,?)"
 	args := []any{g.ID, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission}
 	if ref != "" {
-		if remove {
+		if mode != memberStopKeep {
 			return StopResult{}, errors.New("member removal requires group scope")
 		}
 		r.Root, err = s.roundRootTx(tx, g.ID, ref)
@@ -755,7 +763,7 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 		query += " AND " + roundFilter
 		args = append(args, g.ID, g.ID, r.Root)
 	}
-	if alias != "" || remove {
+	if alias != "" || mode != memberStopKeep {
 		if memberID != "" {
 			r.Member, err = scanMember(tx.QueryRow("SELECT "+memberSelectCols+" FROM group_members WHERE group_id=? AND id=?", g.ID, memberID))
 		} else {
@@ -766,6 +774,11 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 		}
 		if err != nil {
 			return StopResult{}, err
+		}
+		if mode == memberStopDetach && matchPaneUID != "" && r.Member.PaneUID != matchPaneUID {
+			// Guard against a stale pane.closed event arriving after the member
+			// has already been rebound to a newly reopened pane.
+			return StopResult{}, nil
 		}
 		query += " AND member_id=?"
 		args = append(args, r.Member.ID)
@@ -785,10 +798,14 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 	if err = rows.Err(); err != nil {
 		return StopResult{}, err
 	}
+	errText := "cancelled by user"
+	if mode == memberStopDetach {
+		errText = "pane closed"
+	}
 	now := time.Now()
 	for i := range r.Dispatches {
 		d := &r.Dispatches[i]
-		d.FinishedAt, d.Status, d.ErrorText = now, DispatchCancelled, "cancelled by user"
+		d.FinishedAt, d.Status, d.ErrorText = now, DispatchCancelled, errText
 		if _, err = tx.Exec("UPDATE group_dispatches SET status=?,error_text=?,finished_at=? WHERE id=?", d.Status, d.ErrorText, now.UnixMilli(), d.ID); err != nil {
 			return StopResult{}, err
 		}
@@ -798,7 +815,16 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 			return StopResult{}, err
 		}
 	}
-	if remove {
+	switch mode {
+	case memberStopDetach:
+		if _, err = tx.Exec("UPDATE group_members SET pane_uid='' WHERE id=?", r.Member.ID); err != nil {
+			return StopResult{}, err
+		}
+		if _, err = tx.Exec("UPDATE groups SET updated_at=? WHERE id=?", now.UnixMilli(), g.ID); err != nil {
+			return StopResult{}, err
+		}
+		r.Member.PaneUID = ""
+	case memberStopRemove:
 		if _, err = tx.Exec("DELETE FROM group_members WHERE id=?", r.Member.ID); err != nil {
 			return StopResult{}, err
 		}

@@ -32,7 +32,11 @@ func (a *App) drawGroupComposer(l groupLayout, v *groupPaneView, g group.Group, 
 		}
 		a.put(r.X+3, r.Y, r.W-4, a.fit(hint, r.W-4), base.Foreground(a.palette.Muted))
 	}
-	a.registerClick(r, func() { a.focus = FocusGroupInput; a.syncTerminalFocus() })
+	a.registerClick(r, func() {
+		v.railFilterFocus = false
+		a.focus = FocusGroupInput
+		a.syncTerminalFocus()
+	})
 	text, style := a.groupPreview(v, g, members, l.footer.W-2)
 	a.put(l.footer.X+1, l.footer.Y, l.footer.W-2, a.fit(text, l.footer.W-2), style)
 	if focused && a.modal == nil && a.formModal == nil && a.screen != nil {
