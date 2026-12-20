@@ -32,10 +32,16 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 	case "help", "-h", "--help":
 		printGroupHelp(env.Stdout)
 		return 0, nil
+	case "presets":
+		return groupCmdPresets(globals, subArgs, env)
 	case "create", "new":
 		return groupCmdCreate(globals, subArgs, env)
 	case "list", "ls":
 		return groupCmdList(globals, subArgs, env)
+	case "archive":
+		return groupCmdSetArchived(globals, true, subArgs, env)
+	case "unarchive":
+		return groupCmdSetArchived(globals, false, subArgs, env)
 	case "show", "get", "info":
 		return groupCmdShow(globals, subArgs, env)
 	case "delete", "rm", "del":
@@ -48,6 +54,10 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdCandidates(globals, subArgs, env)
 	case "add", "join":
 		return groupCmdAdd(globals, subArgs, env)
+	case "edit", "update-member":
+		return groupCmdEditMember(globals, subArgs, env)
+	case "member":
+		return groupCmdMember(globals, subArgs, env)
 	case "remove", "leave", "kick":
 		return groupCmdRemove(globals, subArgs, env)
 	case "send", "post":
@@ -124,14 +134,18 @@ Usage:
   dodo mux group [global-flags] <command> [options] [args...]
 
 Commands:
-  create <name>              Create a group (--topic, --max-hops 3, --mode parallel|sequential|independent)
-  list                       List all groups
+  presets                    List built-in and configured group presets
+  create <name>              Create a group (--preset <id>, --topic, --max-hops 3, --mode parallel|sequential|independent)
+  list                       List groups (--all | --archived)
+  archive <group>            Cancel active dispatches and archive a group
+  unarchive <group>          Restore an archived group
   show <group>               Show group details, members, policy, and active dispatches
   delete <group>             Delete a group (--yes)
   topic <group> "<topic>"    Update a group's topic
   policy <group>             Update routing & Loop Guard (--max-hops, --agent-mentions, --require-mention, --mode, --timeout)
   candidates [--group <g>]   Discover running agent panes, built-in dodo, and installed CLIs
   add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--worktree shared|new] [--model <id>] [--effort <level>] [--visible]
+  edit <group> <alias>       Edit member config ([--as <new>] [--role <text>] [--model <id|default>] [--effort <level|default>] [--worktree shared|worktree] [--restart])
   remove <group> <alias>     Remove member (--close-pane for spawned members)
   send <group> "<msg>"       Send message with @mentions (--reply-to, --stdin, --body-file, --wait, --timeout 5m)
   reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --group, --reply-to, --stdin)
@@ -285,10 +299,72 @@ func validateGroupMode(mode string) error {
 	return errors.New("expected --mode parallel, independent or sequential")
 }
 
+func groupCmdPresets(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("presets", g)
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return 1, err
+	}
+	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.presets"})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if len(resp.Presets) == 0 {
+		fmt.Fprintln(env.Stdout, "No group presets available.")
+		return 0, nil
+	}
+	for _, p := range resp.Presets {
+		src := p.Source
+		if src == "" {
+			src = "builtin"
+		}
+		fmt.Fprintf(env.Stdout, "%-18s [%s]  %d member(s)", p.ID, src, len(p.Members))
+		if p.Description != "" {
+			fmt.Fprintf(env.Stdout, "  %s", p.Description)
+		}
+		fmt.Fprintln(env.Stdout)
+		if p.Policy != nil && p.Policy.DispatchMode != nil {
+			fmt.Fprintf(env.Stdout, "  mode=%s", *p.Policy.DispatchMode)
+			if p.Policy.MaxAgentHops != nil {
+				fmt.Fprintf(env.Stdout, " maxHops=%d", *p.Policy.MaxAgentHops)
+			}
+			if p.Policy.MaxParallelAgents != nil {
+				fmt.Fprintf(env.Stdout, " maxParallel=%d", *p.Policy.MaxParallelAgents)
+			}
+			fmt.Fprintln(env.Stdout)
+		}
+		for _, m := range p.Members {
+			label := m.Alias
+			if label == "" {
+				label = m.Agent
+			}
+			fmt.Fprintf(env.Stdout, "  - @%s (%s)", label, m.Agent)
+			if m.Model != "" {
+				if m.Provider != "" {
+					fmt.Fprintf(env.Stdout, " %s/%s", m.Provider, m.Model)
+				} else {
+					fmt.Fprintf(env.Stdout, " %s", m.Model)
+				}
+			}
+			if m.Effort != "" {
+				fmt.Fprintf(env.Stdout, " effort=%s", m.Effort)
+			}
+			if m.Role != "" {
+				fmt.Fprintf(env.Stdout, " role=%q", m.Role)
+			}
+			fmt.Fprintln(env.Stdout)
+		}
+	}
+	return 0, nil
+}
+
 func groupCmdCreate(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("create", g)
 	var limits group.PolicyPatch
 	bindRoundPolicy(fs, &limits)
+	preset := fs.String("preset", "", "")
 	topic := fs.String("topic", "", "")
 	maxHops := fs.Int("max-hops", group.DefaultMaxHops, "")
 	mode := fs.String("mode", group.DispatchModeParallel, "")
@@ -297,21 +373,47 @@ func groupCmdCreate(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		return 1, err
 	}
 	if len(pos) == 0 {
-		return 1, errors.New("usage: dodo group create <name> [--topic ...] [--max-hops 3] [--mode parallel|sequential|independent]")
+		return 1, errors.New("usage: dodo group create <name> [--preset <id>] [--topic ...] [--max-hops 3] [--mode parallel|sequential|independent]")
 	}
-	pol := group.DefaultPolicy()
-	pol.MaxAgentHops = *maxHops
-	if err := validateGroupMode(*mode); err != nil {
-		return 1, err
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if visited["mode"] {
+		if err := validateGroupMode(*mode); err != nil {
+			return 1, err
+		}
 	}
-	pol.DispatchMode = *mode
-	pol = limits.Apply(pol)
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+
+	req := group.Request{
 		Op:     "group.create",
 		Name:   pos[0],
 		Topic:  *topic,
-		Policy: &pol,
-	})
+		Preset: strings.TrimSpace(*preset),
+	}
+	timeout := 30 * time.Second
+	if req.Preset != "" {
+		timeout = 2 * time.Minute
+		patch := limits
+		if visited["max-hops"] {
+			h := *maxHops
+			patch.MaxAgentHops = &h
+		}
+		if visited["mode"] {
+			m := strings.ToLower(strings.TrimSpace(*mode))
+			patch.DispatchMode = &m
+		}
+		req.PolicyPatch = &patch
+	} else {
+		pol := group.DefaultPolicy()
+		if visited["max-hops"] {
+			pol.MaxAgentHops = *maxHops
+		}
+		if visited["mode"] {
+			pol.DispatchMode = *mode
+		}
+		pol = limits.Apply(pol)
+		req.Policy = &pol
+	}
+	resp, err := callGroupRPC(*opts, timeout, req)
 	if err != nil {
 		return 1, err
 	}
@@ -321,15 +423,31 @@ func groupCmdCreate(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if resp.Group != nil {
 		fmt.Fprintf(env.Stdout, "Created group #%s (%s)\n", resp.Group.Name, resp.Group.ID)
 	}
+	if pr := resp.PresetResult; pr != nil {
+		fmt.Fprintf(env.Stdout, "Preset %s: added %d, skipped %d\n", pr.PresetID, len(pr.Added), len(pr.Skipped))
+		for _, r := range pr.Results {
+			if r.Status == "added" {
+				fmt.Fprintf(env.Stdout, "  + @%s (%s) pane=%s\n", r.Alias, r.AgentID, r.PaneRef)
+			} else {
+				fmt.Fprintf(env.Stdout, "  ! @%s (%s) skipped: %s\n", r.Alias, r.AgentID, r.Error)
+			}
+		}
+	}
 	return 0, nil
 }
 
 func groupCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("list", g)
+	showAll := fs.Bool("all", false, "")
+	archivedOnly := fs.Bool("archived", false, "")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.list"})
+	resp, err := callGroupRPC(*opts, 0, group.Request{
+		Op:              "group.list",
+		IncludeArchived: *showAll,
+		ArchivedOnly:    *archivedOnly,
+	})
 	if err != nil {
 		return 1, err
 	}
@@ -337,15 +455,144 @@ func groupCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return printGroupJSON(env.Stdout, resp)
 	}
 	if len(resp.Groups) == 0 {
-		fmt.Fprintln(env.Stdout, "No groups yet. Create one with: dodo group create general")
+		if *archivedOnly {
+			fmt.Fprintln(env.Stdout, "No archived groups.")
+		} else {
+			fmt.Fprintln(env.Stdout, "No groups yet. Create one with: dodo group create general")
+		}
 		return 0, nil
 	}
 	for _, grp := range resp.Groups {
 		state := ""
+		if grp.Archived {
+			state += " [archived]"
+		}
 		if grp.LoopGuard.Paused {
-			state = " [loop-paused]"
+			state += " [loop-paused]"
 		}
 		fmt.Fprintf(env.Stdout, "#%-20s %s  members=%d msgs=%d%s\n", grp.Name, grp.ID, grp.MemberCount, grp.MsgCount, state)
+	}
+	return 0, nil
+}
+
+func groupCmdSetArchived(g muxGlobalOpts, archived bool, args []string, env muxCLIEnv) (int, error) {
+	opName := "archive"
+	verb := "Archived"
+	if !archived {
+		opName = "unarchive"
+		verb = "Unarchived"
+	}
+	fs, opts := newGroupFlagSet(opName, g)
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) == 0 {
+		return 1, fmt.Errorf("usage: dodo group %s <group>", opName)
+	}
+	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group." + opName, Group: pos[0]})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if resp.Group != nil {
+		fmt.Fprintf(env.Stdout, "%s group #%s (%s)\n", verb, resp.Group.Name, resp.Group.ID)
+	}
+	return 0, nil
+}
+
+func groupCmdMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	if len(args) == 0 {
+		return 1, errors.New("usage: dodo group member edit <group> <alias> [flags]")
+	}
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	switch sub {
+	case "edit", "update":
+		return groupCmdEditMember(g, args[1:], env)
+	default:
+		return 1, fmt.Errorf("unknown group member subcommand %q (supported: edit)", sub)
+	}
+}
+
+func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("edit", g)
+	newAlias := fs.String("as", "", "")
+	role := fs.String("role", "", "")
+	model := fs.String("model", "", "")
+	effort := fs.String("effort", "", "")
+	worktree := fs.String("worktree", "", "")
+	restart := fs.Bool("restart", false, "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) < 2 {
+		return 1, errors.New("usage: dodo group edit <group> <alias> [--as <new>] [--role <text>] [--model <id|default>] [--effort <level|default>] [--worktree shared|worktree] [--restart]")
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+
+	req := group.Request{
+		Op:       "group.update_member",
+		Group:    pos[0],
+		Alias:    pos[1],
+		NewAlias: strings.TrimSpace(*newAlias),
+		Restart:  *restart,
+	}
+	if visited["role"] {
+		if strings.TrimSpace(*role) == "" {
+			req.ClearRole = true
+		} else {
+			req.Role = strings.TrimSpace(*role)
+		}
+	}
+	if visited["model"] {
+		m := strings.TrimSpace(*model)
+		if m == "" || strings.EqualFold(m, "default") {
+			req.ClearModel = true
+		} else {
+			req.ModelOverride = m
+		}
+	}
+	if visited["effort"] {
+		ef := strings.TrimSpace(*effort)
+		if ef == "" || strings.EqualFold(ef, "default") {
+			req.ClearEffort = true
+		} else {
+			req.ReasoningEffort = ef
+		}
+	}
+	if visited["worktree"] {
+		req.WorktreeMode = strings.TrimSpace(*worktree)
+	}
+	timeout := 30 * time.Second
+	if *restart {
+		timeout = 60 * time.Second
+	}
+	resp, err := callGroupRPC(*opts, timeout, req)
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if resp.Member != nil {
+		m := resp.Member
+		modelLabel := m.ModelOverride
+		if m.ProviderOverride != "" && m.ModelOverride != "" {
+			modelLabel = m.ProviderOverride + "/" + m.ModelOverride
+		}
+		if modelLabel == "" {
+			modelLabel = "default"
+		}
+		effLabel := m.ReasoningEffort
+		if effLabel == "" {
+			effLabel = "default"
+		}
+		fmt.Fprintf(env.Stdout, "Updated @%s (%s) model=%s effort=%s worktree=%s status=%s\n",
+			m.Alias, m.AgentID, modelLabel, effLabel, m.WorktreeMode, m.Status)
 	}
 	return 0, nil
 }

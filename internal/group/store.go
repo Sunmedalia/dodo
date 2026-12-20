@@ -373,51 +373,7 @@ func (s *Store) EnsureDefaultGroup(workspaceID int) (Group, error) {
 
 // ListGroups returns all non-archived groups with member and message counts.
 func (s *Store) ListGroups() ([]Group, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rows, err := s.db.Query(
-		`SELECT g.id, g.name, g.topic, g.workspace_id, g.policy_json,
-		        g.consecutive_hops, g.loop_paused, g.loop_pause_reason, g.pending_json,
-		        g.archived, g.created_at, g.updated_at,
-		        (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id),
-		        (SELECT COUNT(*) FROM group_messages msg WHERE msg.group_id = g.id)
-		 FROM groups g
-		 WHERE g.archived = 0
-		 ORDER BY g.updated_at DESC, g.name ASC`,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Group
-	for rows.Next() {
-		var g Group
-		var policyRaw, pendingRaw []byte
-		var pausedInt, archivedInt int
-		var createdMs, updatedMs int64
-		if err := rows.Scan(
-			&g.ID, &g.Name, &g.Topic, &g.WorkspaceID, &policyRaw,
-			&g.LoopGuard.ConsecutiveHops, &pausedInt, &g.LoopGuard.PauseReason, &pendingRaw,
-			&archivedInt, &createdMs, &updatedMs,
-			&g.MemberCount, &g.MsgCount,
-		); err != nil {
-			return nil, err
-		}
-		g.LoopGuard.Paused = pausedInt != 0
-		g.Archived = archivedInt != 0
-		g.CreatedAt = time.UnixMilli(createdMs)
-		g.UpdatedAt = time.UnixMilli(updatedMs)
-		g.Policy = DefaultPolicy()
-		if len(policyRaw) > 0 {
-			_ = json.Unmarshal(policyRaw, &g.Policy)
-			g.Policy = g.Policy.Normalize()
-		}
-		if len(pendingRaw) > 0 {
-			_ = json.Unmarshal(pendingRaw, &g.LoopGuard.Pending)
-		}
-		out = append(out, g)
-	}
-	return out, rows.Err()
+	return s.ListGroupsWithOptions(false)
 }
 
 // GetGroup retrieves a group by ID or name slug.

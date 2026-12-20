@@ -779,6 +779,9 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		case "n":
 			a.openGroupCreateModal(0)
 			return
+		case "a":
+			a.toggleShowArchivedGroups()
+			return
 		case "m", "space":
 			if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 				a.openGroupMembers(entries[a.sidebarIdx].groupID)

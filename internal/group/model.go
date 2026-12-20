@@ -468,6 +468,9 @@ type Request struct {
 	Group            string       `json:"group,omitempty"`
 	Name             string       `json:"name,omitempty"`
 	Topic            string       `json:"topic,omitempty"`
+	Preset           string       `json:"preset,omitempty"`
+	IncludeArchived  bool         `json:"includeArchived,omitempty"`
+	ArchivedOnly     bool         `json:"archivedOnly,omitempty"`
 	WorkspaceID      int          `json:"workspaceId,omitempty"`
 	Policy           *GroupPolicy `json:"policy,omitempty"`
 	PolicyPatch      *PolicyPatch `json:"policyPatch,omitempty"`
@@ -476,12 +479,16 @@ type Request struct {
 	Alias            string       `json:"alias,omitempty"`
 	NewAlias         string       `json:"newAlias,omitempty"`
 	Role             string       `json:"role,omitempty"`
+	ClearRole        bool         `json:"clearRole,omitempty"`
 	Source           string       `json:"source,omitempty"`
 	WorktreeMode     string       `json:"worktreeMode,omitempty"`
 	ManagedHidden    *bool        `json:"managedHidden,omitempty"`
 	ProviderOverride string       `json:"providerOverride,omitempty"`
 	ModelOverride    string       `json:"modelOverride,omitempty"`
+	ClearModel       bool         `json:"clearModel,omitempty"`
 	ReasoningEffort  string       `json:"reasoningEffort,omitempty"`
+	ClearEffort      bool         `json:"clearEffort,omitempty"`
+	Restart          bool         `json:"restart,omitempty"`
 	AutoSuffixAlias  bool         `json:"autoSuffixAlias,omitempty"`
 	ClosePane        bool         `json:"closePane,omitempty"`
 	CallerPaneUID    string       `json:"callerPaneUid,omitempty"`
@@ -555,24 +562,26 @@ func (pp PolicyPatch) Apply(base GroupPolicy) GroupPolicy {
 
 // Response is the unified RPC response for daemon.ActionMuxGroup.
 type Response struct {
-	Round           *Round           `json:"round,omitempty"`
-	OK              bool             `json:"ok"`
-	Group           *Group           `json:"group,omitempty"`
-	Groups          []Group          `json:"groups,omitempty"`
-	Member          *Member          `json:"member,omitempty"`
-	Members         []Member         `json:"members,omitempty"`
-	Candidates      []AgentCandidate `json:"candidates,omitempty"`
-	Message         *Message         `json:"message,omitempty"`
-	NoticeMessage   *Message         `json:"noticeMessage,omitempty"`
-	Messages        []Message        `json:"messages,omitempty"`
-	Dispatch        *Dispatch        `json:"dispatch,omitempty"`
-	Dispatches      []Dispatch       `json:"dispatches,omitempty"`
-	TimedOut        bool             `json:"timedOut,omitempty"`
-	Settled         bool             `json:"settled,omitempty"`
-	LoopPaused      bool             `json:"loopPaused,omitempty"`
-	UnknownMentions []string         `json:"unknownMentions,omitempty"`
-	Cancelled       int              `json:"cancelled,omitempty"`
-	Markdown        string           `json:"markdown,omitempty"`
+	Round           *Round              `json:"round,omitempty"`
+	OK              bool                `json:"ok"`
+	Group           *Group              `json:"group,omitempty"`
+	Groups          []Group             `json:"groups,omitempty"`
+	Member          *Member             `json:"member,omitempty"`
+	Members         []Member            `json:"members,omitempty"`
+	Candidates      []AgentCandidate    `json:"candidates,omitempty"`
+	Message         *Message            `json:"message,omitempty"`
+	NoticeMessage   *Message            `json:"noticeMessage,omitempty"`
+	Messages        []Message           `json:"messages,omitempty"`
+	Dispatch        *Dispatch           `json:"dispatch,omitempty"`
+	Dispatches      []Dispatch          `json:"dispatches,omitempty"`
+	TimedOut        bool                `json:"timedOut,omitempty"`
+	Settled         bool                `json:"settled,omitempty"`
+	LoopPaused      bool                `json:"loopPaused,omitempty"`
+	UnknownMentions []string            `json:"unknownMentions,omitempty"`
+	Cancelled       int                 `json:"cancelled,omitempty"`
+	Markdown        string              `json:"markdown,omitempty"`
+	Presets         []PresetInfo        `json:"presets,omitempty"`
+	PresetResult    *PresetCreateResult `json:"presetResult,omitempty"`
 }
 
 func marshalJSONOr(v any, fallback string) []byte {

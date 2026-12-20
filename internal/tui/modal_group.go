@@ -196,71 +196,348 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 	}
 }
 
+func (a *App) toggleShowArchivedGroups() {
+	a.showArchivedGroups = !a.showArchivedGroups
+	a.groupList = sidebarGroupList{}
+	if a.showArchivedGroups {
+		a.Toast("Showing archived groups")
+	} else {
+		a.Toast("Hiding archived groups")
+	}
+}
+
+func (a *App) confirmArchiveGroup(groupID, groupName string) {
+	label := groupName
+	if label == "" {
+		label = groupID
+	}
+	if !strings.HasPrefix(label, "#") {
+		label = "#" + label
+	}
+	a.openConfirmModal(
+		"Archive "+label+"?",
+		"Active dispatches will be cancelled. History and members are preserved and can be restored anytime.",
+		"Archive",
+		func() {
+			g, err := a.mgr.ArchiveGroup(groupID)
+			if err != nil {
+				a.Toast("Archive failed: " + err.Error())
+				return
+			}
+			a.groupList = sidebarGroupList{}
+			a.Toast("Archived #" + g.Name)
+		},
+	)
+}
+
+func (a *App) unarchiveGroup(groupID string) {
+	g, err := a.mgr.UnarchiveGroup(groupID)
+	if err != nil {
+		a.Toast("Unarchive failed: " + err.Error())
+		return
+	}
+	a.groupList = sidebarGroupList{}
+	a.Toast("Unarchived #" + g.Name)
+}
+
+func (a *App) openGroupSidebarMenu(groupID, groupName string, archived bool) {
+	items := []ModalItem{
+		{Label: "Open group", Action: func() { a.openGroupPaneWithID(groupID) }},
+		{Label: "Manage members…", Action: func() { a.openGroupMembers(groupID) }},
+	}
+	if archived {
+		items = append(items, ModalItem{
+			Label:  "Unarchive group",
+			Detail: "Restore to active list",
+			Action: func() { a.unarchiveGroup(groupID) },
+		})
+	} else {
+		items = append(items, ModalItem{
+			Label:  "Archive group…",
+			Detail: "Cancel active dispatches and hide from active list",
+			Action: func() { a.confirmArchiveGroup(groupID, groupName) },
+		})
+	}
+	toggleLbl := "Show archived groups"
+	if a.showArchivedGroups {
+		toggleLbl = "Hide archived groups"
+	}
+	items = append(items, ModalItem{
+		Label:  toggleLbl,
+		Action: func() { a.toggleShowArchivedGroups() },
+	})
+	a.openModal(&Modal{
+		mouseSelect: true,
+		Title:       groupName,
+		Items:       items,
+		Hint:        "Enter select   Esc cancel",
+	})
+}
+
+func (a *App) openGroupPresetsModal(paneID int) {
+	presets := a.mgr.ListGroupPresets()
+	items := make([]ModalItem, 0, len(presets))
+	for _, pr := range presets {
+		p := pr
+		members := make([]string, 0, len(p.Members))
+		for _, m := range p.Members {
+			lbl := m.Alias
+			if lbl == "" {
+				lbl = m.Agent
+			}
+			members = append(members, "@"+lbl)
+		}
+		detail := p.Description
+		if detail == "" {
+			detail = p.Topic
+		}
+		if len(members) > 0 {
+			if detail != "" {
+				detail += a.dotSep()
+			}
+			detail += strings.Join(members, ", ")
+		}
+		badge := p.Source
+		if badge == "" {
+			badge = "builtin"
+		}
+		items = append(items, ModalItem{
+			Label:  p.ID,
+			Detail: detail,
+			Badge:  badge,
+			Value:  p.ID + " " + detail,
+			Action: func() { a.openGroupCreateModalWithPreset(paneID, p.ID) },
+		})
+	}
+	m := &Modal{
+		mouseSelect: true,
+		Wide:        true,
+		Title:       "Group Presets",
+		Filterable:  true,
+		Items:       items,
+		Placeholder: "Choose a preset to create a group…",
+		Hint:        "Enter create from preset   Esc cancel",
+	}
+	if len(items) == 0 {
+		m.BodyLines = []string{"No group presets available."}
+	}
+	a.openModal(m)
+}
+
 func (a *App) openGroupSwitcherModal(paneID int) {
-	groups, err := a.mgr.ListGroups()
+	groups, err := a.mgr.ListGroupsWithOptions(a.showArchivedGroups)
 	if err != nil {
 		a.Toast("Failed to list groups: " + err.Error())
 		return
 	}
-	items := make([]ModalItem, 0, len(groups)+1)
+	items := make([]ModalItem, 0, len(groups)+3)
+	items = append(items,
+		ModalItem{
+			Label:  "+ New Group…",
+			Detail: "Create a new multi-agent channel (optional preset)",
+			Action: func() { a.openGroupCreateModal(paneID) },
+		},
+		ModalItem{
+			Label:  "Presets…",
+			Detail: "Create a group from a built-in or configured preset",
+			Action: func() { a.openGroupPresetsModal(paneID) },
+		},
+	)
+	toggleLabel := "Show archived groups"
+	if a.showArchivedGroups {
+		toggleLabel = "Hide archived groups"
+	}
 	items = append(items, ModalItem{
-		Label:  "+ New Group…",
-		Detail: "Create a new multi-agent channel",
-		Action: func() { a.openGroupCreateModal(paneID) },
+		Label: toggleLabel,
+		Action: func() {
+			a.toggleShowArchivedGroups()
+			a.openGroupSwitcherModal(paneID)
+		},
 	})
 	for _, grp := range groups {
 		g := grp
 		badge := fmt.Sprintf("%d members", g.MemberCount)
-		if g.LoopGuard.Paused {
+		if g.Archived {
+			badge = "archived"
+		} else if g.LoopGuard.Paused {
 			badge = "paused"
 		}
+		var buttons []modalButton
+		if g.Archived {
+			buttons = append(buttons, modalButton{
+				label: "Unarchive",
+				action: func() {
+					a.unarchiveGroup(g.ID)
+					a.openGroupSwitcherModal(paneID)
+				},
+			})
+		} else {
+			buttons = append(buttons, modalButton{
+				label:  "Archive",
+				action: func() { a.confirmArchiveGroup(g.ID, g.Name) },
+			})
+		}
 		items = append(items, ModalItem{
-			Label:  "#" + g.Name,
-			Detail: g.Topic,
-			Badge:  badge,
-			Value:  g.Name + " " + g.Topic,
+			Label:   "#" + g.Name,
+			Detail:  g.Topic,
+			Badge:   badge,
+			buttons: buttons,
+			Value:   g.Name + " " + g.Topic,
 			Action: func() {
 				a.openGroupPaneWithID(g.ID)
 			},
 		})
 	}
 	a.openModal(&Modal{mouseSelect: true,
+		Wide:        true,
 		Title:       "Agent Groups",
 		Filterable:  true,
 		Items:       items,
-		Placeholder: "Switch group or create new…",
+		Placeholder: "Switch group, use a preset, or archive…",
 		Hint:        "Enter open   Esc cancel",
 	})
 }
 
 func (a *App) openGroupCreateModal(paneID int) {
+	a.openGroupCreateModalWithPreset(paneID, "")
+}
+
+func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
+	presets := a.mgr.ListGroupPresets()
+	presetOpts := make([]string, 0, len(presets)+1)
+	presetOpts = append(presetOpts, "None (custom)")
+	presetByID := make(map[string]group.PresetInfo, len(presets))
+	presetIdx := 0
+	for _, p := range presets {
+		presetByID[p.ID] = p
+		presetOpts = append(presetOpts, p.ID)
+		if initialPreset != "" && strings.EqualFold(p.ID, initialPreset) {
+			presetIdx = len(presetOpts) - 1
+		}
+	}
+
+	initTopic := ""
+	initHops := "3"
+	initModeIdx := 0
+	if presetIdx > 0 {
+		if p, ok := presetByID[presetOpts[presetIdx]]; ok {
+			initTopic = p.Topic
+			if p.Policy != nil {
+				if p.Policy.MaxAgentHops != nil {
+					initHops = strconv.Itoa(*p.Policy.MaxAgentHops)
+				}
+				if p.Policy.DispatchMode != nil {
+					switch *p.Policy.DispatchMode {
+					case group.DispatchModeSequential:
+						initModeIdx = 1
+					case group.DispatchModeIndependent:
+						initModeIdx = 2
+					}
+				}
+			}
+		}
+	}
+
 	fm := &FormModal{
 		Title:       "Create Agent Group",
 		SubmitLabel: "Create",
 		Fields: []FormField{
 			newTextField("name", "Group Name", "e.g. auth-review", "", true),
-			newTextField("topic", "Topic (optional)", "e.g. Review token middleware", "", false),
-			newTextField("hops", "Max Agent Hops", "3", "3", false),
-			newSelectField("mode", "Dispatch Mode", []string{"parallel", "sequential", "independent"}, 0),
+			newSelectField("preset", "Preset", presetOpts, presetIdx),
+			newTextField("topic", "Topic (optional)", "e.g. Review token middleware", initTopic, false),
+			newTextField("hops", "Max Agent Hops", "3", initHops, false),
+			newSelectField("mode", "Dispatch Mode", []string{"parallel", "sequential", "independent"}, initModeIdx),
 		},
 		OnSubmit: func(values map[string]string, _ map[string]bool) error {
-			eng, err := a.mgr.GroupEngine()
-			if err != nil {
-				return err
+			presetID := strings.TrimSpace(values["preset"])
+			if presetID == "None (custom)" {
+				presetID = ""
 			}
 			pol := group.DefaultPolicy()
 			if n, err := strconv.Atoi(strings.TrimSpace(values["hops"])); err == nil && n >= 0 {
 				pol.MaxAgentHops = n
 			}
 			pol.DispatchMode = values["mode"]
+
+			if presetID != "" {
+				name := values["name"]
+				topic := values["topic"]
+				patch := group.PolicyPatch{
+					MaxAgentHops: &pol.MaxAgentHops,
+					DispatchMode: &pol.DispatchMode,
+				}
+				post := a.groupModalPost()
+				a.Toast("Creating group from preset " + presetID + "…")
+				a.spawnBG(func(ctx context.Context) {
+					res, err := a.mgr.CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, &patch)
+					post(func() {
+						if err != nil {
+							a.Toast("Create failed: " + err.Error())
+							return
+						}
+						a.groupList = sidebarGroupList{}
+						a.openGroupPaneWithID(res.Group.ID)
+						if len(res.Skipped) > 0 {
+							a.Toast(fmt.Sprintf("Created #%s (%d added, %d skipped)", res.Group.Name, len(res.Added), len(res.Skipped)))
+						} else {
+							a.Toast(fmt.Sprintf("Created #%s (%d member(s))", res.Group.Name, len(res.Added)))
+						}
+					})
+				})
+				return nil
+			}
+
+			eng, err := a.mgr.GroupEngine()
+			if err != nil {
+				return err
+			}
 			g, err := eng.Store().CreateGroup(values["name"], values["topic"], 0, pol)
 			if err != nil {
 				return err
 			}
+			a.groupList = sidebarGroupList{}
 			a.openGroupPaneWithID(g.ID)
 			a.Toast("Created #" + g.Name)
 			return nil
 		},
+	}
+	for i := range fm.Fields {
+		if fm.Fields[i].Kind == FormFieldSelect {
+			fm.Fields[i].picker = true
+		}
+	}
+	fm.onChange = func(changed *FormField) {
+		if changed.Key != "preset" {
+			return
+		}
+		p, ok := presetByID[changed.TextValue()]
+		if !ok {
+			return
+		}
+		for i := range fm.Fields {
+			f := &fm.Fields[i]
+			switch f.Key {
+			case "topic":
+				if p.Topic != "" {
+					f.input.SetValue(p.Topic)
+				}
+			case "hops":
+				if p.Policy != nil && p.Policy.MaxAgentHops != nil {
+					f.input.SetValue(strconv.Itoa(*p.Policy.MaxAgentHops))
+				}
+			case "mode":
+				if p.Policy != nil && p.Policy.DispatchMode != nil {
+					switch *p.Policy.DispatchMode {
+					case group.DispatchModeParallel:
+						f.SelectIdx = 0
+					case group.DispatchModeSequential:
+						f.SelectIdx = 1
+					case group.DispatchModeIndependent:
+						f.SelectIdx = 2
+					}
+				}
+			}
+		}
 	}
 	a.openFormModal(fm)
 }
@@ -375,7 +652,7 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 			ModalItem{Label: "Restart in background", Detail: "Keep session hidden", Action: func() { a.reopenGroupMember(m, false) }},
 		)
 	}
-	items = append(items, ModalItem{Label: "Edit alias and role…", Action: func() { a.editGroupMember(m) }}, ModalItem{Label: "Remove from group", Detail: m.Source, Action: func() { a.confirmRemoveGroupTarget(groupID, m) }})
+	items = append(items, ModalItem{Label: "Edit member…", Action: func() { a.editGroupMember(m) }}, ModalItem{Label: "Remove from group", Detail: m.Source, Action: func() { a.confirmRemoveGroupTarget(groupID, m) }})
 	a.openModal(&Modal{mouseSelect: true,
 		Title:     "@" + m.Alias + " (" + m.AgentID + ")",
 		BodyLines: body,

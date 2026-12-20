@@ -244,6 +244,49 @@ func BuildJSONSchema() map[string]any {
 				"description":          "Per-external-CLI-agent hook policies keyed by agent ID (e.g. claude, codex, gemini)",
 				"additionalProperties": externalAgentHookSchema,
 			},
+			"groupPresets": map[string]any{
+				"type":        "object",
+				"description": "Reusable Agent Group presets keyed by preset ID (trusted project configs merge/override global and built-in presets)",
+				"additionalProperties": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"description": map[string]any{"type": "string"},
+						"topic":       map[string]any{"type": "string"},
+						"policy": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"dispatchMode":          map[string]any{"type": "string", "enum": []string{"parallel", "sequential", "independent"}},
+								"maxAgentHops":          map[string]any{"type": "integer", "minimum": 0, "maximum": 10},
+								"maxDispatchesPerRound": map[string]any{"type": "integer", "minimum": 1, "maximum": 128},
+								"maxParallelAgents":     map[string]any{"type": "integer", "minimum": 1, "maximum": 16},
+								"roundTimeoutSec":       map[string]any{"type": "integer", "minimum": 1, "maximum": 86400},
+								"requireMention":        map[string]any{"type": "boolean"},
+								"allowAgentMentions":    map[string]any{"type": "boolean"},
+								"autoAgentMentions":     map[string]any{"type": "boolean"},
+								"allowAgentBroadcast":   map[string]any{"type": "boolean"},
+								"replyTimeoutSec":       map[string]any{"type": "integer", "minimum": 10, "maximum": 3600},
+							},
+						},
+						"members": map[string]any{
+							"type": "array",
+							"items": map[string]any{
+								"type":     "object",
+								"required": []string{"agent"},
+								"properties": map[string]any{
+									"agent":    map[string]any{"type": "string"},
+									"alias":    map[string]any{"type": "string"},
+									"role":     map[string]any{"type": "string"},
+									"provider": map[string]any{"type": "string"},
+									"model":    map[string]any{"type": "string"},
+									"effort":   map[string]any{"type": "string"},
+									"worktree": map[string]any{"type": "string", "enum": []string{"shared", "worktree", "new"}},
+									"hidden":   map[string]any{"type": "boolean"},
+								},
+							},
+						},
+					},
+				},
+			},
 			"nativeAgent": map[string]any{
 				"type":        "object",
 				"description": "Configuration for the built-in Dodo coding agent",
