@@ -343,6 +343,10 @@ func TestGroupStopAfterPost(t *testing.T) {
 	if out.IsError {
 		t.Fatal(out.Text)
 	}
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil || len(members) != 1 || members[0].LastSeenSeq != d.TriggerMsgSeq {
+		t.Fatal("GroupPost did not acknowledge the original request", members, err)
+	}
 	ds, err := m.StopGroupDispatches(g.ID, "alice")
 	if err != nil {
 		t.Fatal(err)

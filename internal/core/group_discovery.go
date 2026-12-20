@@ -979,6 +979,33 @@ func bindGroupSession(store *group.Store, mem group.Member, pane *Pane) {
 	a.mu.Unlock()
 }
 
+func (m *WorkspaceManager) bindRestoredGroupSessions(panes []*Pane) error {
+	if len(panes) == 0 {
+		return nil
+	}
+	// Workbench restore also runs for projects that have never used groups.
+	if _, err := os.Stat(m.groupDBPath()); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	eng, err := m.GroupEngine()
+	if err != nil {
+		return err
+	}
+	store := eng.Store()
+	for _, p := range panes {
+		members, err := store.FindMembersByPaneUID(p.UID)
+		if err != nil {
+			return err
+		}
+		for _, mem := range members {
+			bindGroupSession(store, mem, p)
+		}
+	}
+	return nil
+}
+
 // ReopenGroupMember launches a fresh pane for an offline group member using its
 // saved configuration (agent, provider/model, reasoning effort, worktree mode).
 func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memberRef string, forceHidden *bool) (group.Member, error) {

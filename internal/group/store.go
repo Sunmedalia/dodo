@@ -714,6 +714,8 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 	return m, nil
 }
 
+const advanceMemberCursor = `UPDATE group_members SET last_seen_seq = MAX(last_seen_seq, ?) WHERE id = ? AND pane_uid = ?`
+
 // UpdateMemberLastSeen advances member.last_seen_seq monotonically.
 func (s *Store) UpdateMemberLastSeen(memberID, paneUID string, seq int64) error {
 	if memberID == "" || seq <= 0 {
@@ -721,7 +723,7 @@ func (s *Store) UpdateMemberLastSeen(memberID, paneUID string, seq int64) error 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE group_members SET last_seen_seq = MAX(last_seen_seq, ?) WHERE id = ? AND pane_uid = ?`, seq, memberID, paneUID)
+	_, err := s.db.Exec(advanceMemberCursor, seq, memberID, paneUID)
 	return err
 }
 

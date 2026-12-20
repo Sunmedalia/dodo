@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,13 +78,36 @@ func TestGroupReopenRestoresNativeSession(t *testing.T) {
 	if !found || reopened.Snapshot().TurnActive {
 		t.Fatal("expected restored transcript with no new turn")
 	}
+	// Restart the workbench before clearing. The restored controller must
+	// still update the original member, including for hidden panes.
+	snap := m.DumpWorkbenchSnapshot(nil)
+	m.Close()
+	m = NewWorkspaceManager(ManagerOptions{Root: root, Config: cfg, InboxPath: filepath.Join(root, "inbox", "test.jsonl"), SkipTermPTY: true})
+	t.Cleanup(m.Close)
+	if _, err := m.RestoreWorkbenchSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	reopened = agent(got.PaneUID)
+	if reopened.SessionID() != session {
+		t.Fatal("snapshot did not resume original session")
+	}
 	if err := reopened.Clear(); err != nil {
 		t.Fatal(err)
 	}
-	e, _ := m.GroupEngine()
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
 	memory, err := e.Store().MemberMemory(mem.ID)
 	if err != nil || memory.NativeSession != "" {
 		t.Fatal("cleared session would be restored", memory, err)
+	}
+	if err := m.ClosePane(m.WorkerPaneID(got.PaneUID)); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	if err != nil || fresh.SessionResumed || agent(fresh.PaneUID).SessionID() != "" {
+		t.Fatal("reopened cleared session", err)
 	}
 }
 
@@ -155,8 +179,28 @@ func TestGroupReopenReplaysHistoryOnce(t *testing.T) {
 			t.Fatal("inherited pre-join history")
 		}
 	}
-	if err := e.Store().UpdateMemberLastSeen(mem.ID, got.PaneUID, next.Message.GroupSeq); err != nil {
-		t.Fatal(err)
+	// A turn accepted by sendTurn can still fail during async initialization.
+	m.mu.RLock()
+	_, pane, err := m.resolveTargetLocked(got.PaneUID)
+	m.mu.RUnlock()
+	if err != nil || pane == nil || pane.Agent == nil {
+		t.Fatal("missing reopened pane", err)
+	}
+	pane.Agent.SetProviderFactory(func(_ string, _ config.LLMProviderConfig, _, _ string) (llm.Provider, error) {
+		return nil, errors.New("provider unavailable")
+	})
+	job := groupDispatchJob{g: g, trigger: next.Message, dispatch: next.Dispatches[0], ctx: t.Context()}
+	m.groups.dispatcher.runJob(job)
+	failed, err := e.Store().GetDispatch(job.dispatch.ID)
+	if err != nil || failed.Status != group.DispatchFailed {
+		t.Fatal("expected initialization failure", failed, err)
+	}
+	retry := post("@author try again")
+	if !strings.Contains(envelope(retry, true), "original question") {
+		t.Fatal("failed turn consumed recovery history")
+	}
+	if _, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: retry.Dispatches[0].ID, Body: "received", CaptureSource: group.CaptureNativeTurn}); err != nil || !ok {
+		t.Fatal("settle retry", err)
 	}
 	again := post("@author next")
 	if strings.Contains(envelope(again, true), "original question") {
@@ -188,5 +232,28 @@ func TestGroupHistoryClipsLongReplyAndRetainsQuestion(t *testing.T) {
 	}
 	if strings.Contains(context, "�") || strings.Index(context, "Latest message addressed") > g.Policy.ContextMaxBytes+1 {
 		t.Fatalf("invalid history: %s", context)
+	}
+}
+
+func TestGroupHistoryFitsWithoutTruncation(t *testing.T) {
+	m, e, g := groupFixture(t)
+	a := postWorking(t, e, g, "@alice question")
+	answer := strings.Repeat("x", 9000) + " FINAL_DECISION"
+	if _, _, _, err := e.SettleReply(group.SettleInput{DispatchID: a.ID, Body: answer}); err != nil {
+		t.Fatal(err)
+	}
+	b := postWorking(t, e, g, "@bob continue")
+	msg, err := e.Store().GetMessageByRef(g.ID, b.TriggerMsgCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := group.Member{ID: b.MemberID, PaneUID: b.PaneUID, Alias: b.MemberAlias}
+	prompt := m.groups.dispatcher.buildContextEnvelope(g, members, self, msg, b, false)
+	if !strings.Contains(prompt, answer) || !strings.Contains(prompt, "@alice question") {
+		t.Fatal("history truncated despite sufficient space")
 	}
 }

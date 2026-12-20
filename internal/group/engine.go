@@ -670,6 +670,14 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 			e.store.mu.Unlock()
 			return Message{}, Dispatch{}, false, err
 		}
+		// Native delivery is asynchronous. Commit the cursor with the reply
+		// (including explicit GroupPost), never on queueing or runner failure.
+		if capture == CaptureNativeTurn || capture == CaptureNativeTool {
+			if _, err := tx.Exec(advanceMemberCursor, disp.TriggerMsgSeq, disp.MemberID, disp.PaneUID); err != nil {
+				e.store.mu.Unlock()
+				return Message{}, Dispatch{}, false, err
+			}
+		}
 		disp.Status = DispatchReplied
 		disp.CaptureSource = capture
 		disp.ReplyMsgSeq = savedMsg.GroupSeq
@@ -677,8 +685,6 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 		settledDispatch = disp
 	}
 
-	// Only delivery advances the read cursor. Messages arriving while a model
-	// is responding have not been shown to that model yet.
 	if len(targets) > 0 {
 		var limit int
 		if err := tx.QueryRow("SELECT hop_limit FROM group_dispatch_state WHERE dispatch_id=?", disp.ID).Scan(&limit); err != nil {
