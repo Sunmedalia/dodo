@@ -695,6 +695,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		}
 		return group.Member{}, err
 	}
+	bindGroupSession(eng.Store(), mem, targetPane)
 	if targetPane.Kind == PaneTerminal && sess != nil {
 		disp.bindTerminal(mem.ID, groupTerminalBinding{uid: mem.PaneUID, session: sess})
 	}
@@ -963,6 +964,21 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	return targetPane, wsUID, sess, nil
 }
 
+// A group-created native agent owns its session. Attached agents may have
+// private conversations outside the group, so their sessions are never copied.
+func bindGroupSession(store *group.Store, mem group.Member, pane *Pane) {
+	if pane.Kind != PaneAgent || pane.Agent == nil || mem.Source != group.SourceSpawned {
+		return
+	}
+	id, uid := mem.ID, mem.PaneUID
+	a := pane.Agent
+	a.mu.Lock()
+	a.onNewGroupSession = func(sessionID string) {
+		_ = store.SaveNativeSession(id, uid, sessionID)
+	}
+	a.mu.Unlock()
+}
+
 // ReopenGroupMember launches a fresh pane for an offline group member using its
 // saved configuration (agent, provider/model, reasoning effort, worktree mode).
 func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memberRef string, forceHidden *bool) (group.Member, error) {
@@ -1022,6 +1038,10 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 		m.mu.RUnlock()
 	}
 
+	memory, err := eng.Store().MemberMemory(mem.ID)
+	if err != nil {
+		return group.Member{}, err
+	}
 	managedHidden := mem.ManagedHidden
 	if forceHidden != nil {
 		managedHidden = *forceHidden
@@ -1042,6 +1062,12 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 		return group.Member{}, err
 	}
 
+	// Resume only this member's exact session in the target workspace. A
+	// missing session or unavailable provider falls back to group context.
+	resumed := false
+	if mem.Source == group.SourceSpawned && targetPane.Agent != nil && memory.NativeSession != "" {
+		resumed = targetPane.Agent.ResumeSession(memory.NativeSession) == nil
+	}
 	updated, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 		if target.ID != mem.ID {
 			return group.ErrMemberNotFound
@@ -1049,6 +1075,11 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 		// A close may have cleared the old UID. Never overwrite a newer binding.
 		if target.PaneUID != "" && target.PaneUID != mem.PaneUID {
 			return errors.New("member pane changed while reopening")
+		}
+		if !resumed {
+			// Reuse normal policy-aware context selection on the next dispatch.
+			// Never submit a synthetic turn or replay old commands on reopen.
+			target.LastSeenSeq = min(target.LastSeenSeq, memory.JoinedSeq)
 		}
 		target.PaneUID = targetPane.UID
 		target.WorkspaceUID = wsUID
@@ -1060,6 +1091,7 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 		_ = m.ClosePane(targetPane.ID)
 		return group.Member{}, err
 	}
+	bindGroupSession(eng.Store(), updated, targetPane)
 	if targetPane.Kind == PaneTerminal && sess != nil {
 		disp.bindTerminal(updated.ID, groupTerminalBinding{uid: updated.PaneUID, session: sess})
 	}
@@ -1067,7 +1099,9 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 		_ = m.ClosePane(oldPaneID)
 	}
 	m.publishGroupEvent("group.member", g.ID, updated.Alias, "reopened", updated.AgentID)
-	return m.enrichMembers(g.ID, []group.Member{updated})[0], nil
+	result := m.enrichMembers(g.ID, []group.Member{updated})[0]
+	result.SessionResumed = resumed
+	return result, nil
 }
 
 // RemoveGroupMember removes alias from groupRef, cancels active dispatches,

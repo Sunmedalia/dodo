@@ -157,7 +157,7 @@ func TestGroupPauseAndResume(t *testing.T) {
 func TestGroupUnread(t *testing.T) {
 	m, e, g := groupFixture(t)
 	a := postWorking(t, e, g, "@alice first")
-	e.Store().UpdateMemberLastSeen(a.MemberID, a.TriggerMsgSeq)
+	e.Store().UpdateMemberLastSeen(a.MemberID, a.PaneUID, a.TriggerMsgSeq)
 	_, err := e.PostMessage(group.PostInput{GroupRef: g.ID, SenderType: group.SenderHuman, Body: "important note while working"})
 	if err != nil {
 		t.Fatal(err)

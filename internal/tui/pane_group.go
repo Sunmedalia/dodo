@@ -1027,7 +1027,11 @@ func (a *App) reopenGroupMember(m group.Member, focusPane bool) {
 				return
 			}
 			a.groupList = sidebarGroupList{}
-			a.Toast("Reopened @" + reopened.Alias)
+			if reopened.SessionResumed {
+				a.Toast("Resumed @" + reopened.Alias + " · previous session restored")
+			} else {
+				a.Toast("Reopened @" + reopened.Alias + " · group context on next request")
+			}
 			if focusPane {
 				a.jumpToLiveGroupMember(reopened)
 			}
