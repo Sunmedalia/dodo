@@ -933,6 +933,9 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 			if role := strings.TrimSpace(m.Role); role != "" {
 				tags = append(tags, role)
 			}
+			if total := m.InputTokens + m.OutputTokens; total > 0 {
+				tags = append(tags, formatCompactTokens(total)+" tok")
+			}
 			if m.Hidden {
 				tags = append(tags, "bg")
 			}
@@ -955,6 +958,12 @@ func (a *App) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
 		}
 		glyph, col := a.groupMemberGlyph(m.Status)
 		label := glyph + " @" + m.Alias + " " + m.statusText()
+		if !m.started.IsZero() && m.Status != group.DispatchPermission {
+			d := max(time.Duration(0), time.Since(m.started)).Truncate(time.Second).String()
+			if displayWidth(label)+1+len(d) <= end-x || x == r.X+1 {
+				label += " " + d
+			}
+		}
 		if x > r.X+1 && displayWidth(label) > end-x {
 			break
 		}

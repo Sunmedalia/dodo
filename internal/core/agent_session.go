@@ -114,6 +114,7 @@ type AgentSnapshot struct {
 	ThinkingDisplay           string
 	State                     string
 	TurnActive                bool
+	ActiveTool                string
 	Items                     []TranscriptItem
 	Plan                      []acp.PlanEntry
 	Permissions               []*PendingPermission
@@ -732,9 +733,66 @@ func (a *AgentController) summary() AgentSnapshot {
 		Model:           a.model,
 		ReasoningEffort: a.reasoningEffort,
 		TurnActive:      a.turnActive,
+		ActiveTool:      a.activeToolSummaryLocked(),
 		State:           a.state,
 		Permissions:     append([]*PendingPermission(nil), a.permissions...),
+		InputTokens:     a.inputTokens,
+		OutputTokens:    a.outputTokens,
 	}
+}
+
+func (a *AgentController) activeToolSummaryLocked() string {
+	if len(a.permissions) > 0 {
+		if tool := compactActivityLabel(a.permissions[0].ToolName); tool != "" {
+			return tool
+		}
+		if title := compactActivityLabel(a.permissions[0].Title); title != "" {
+			return title
+		}
+	}
+	if !a.turnActive {
+		return ""
+	}
+	for i := len(a.items) - 1; i >= 0; i-- {
+		it := a.items[i]
+		if it.Kind == ItemUser {
+			break
+		}
+		if it.Kind == ItemToolCall && (it.ToolStatus == "running" || !it.Finished) {
+			if tool := compactActivityLabel(it.ToolName); tool != "" {
+				return tool
+			}
+			if title := compactActivityLabel(it.Title); title != "" {
+				return title
+			}
+		}
+	}
+	for i := len(a.items) - 1; i >= 0; i-- {
+		it := a.items[i]
+		if it.Kind == ItemUser {
+			break
+		}
+		if it.Kind == ItemThinking && !it.Finished {
+			return "Thinking"
+		}
+		if it.Kind == ItemAssistant && !it.Finished {
+			return "Writing"
+		}
+	}
+	return ""
+}
+
+func compactActivityLabel(raw string) string {
+	s := strings.Join(strings.Fields(raw), " ")
+	if s == "" {
+		return ""
+	}
+	const maxRunes = 36
+	rs := []rune(s)
+	if len(rs) > maxRunes {
+		return string(rs[:maxRunes-1]) + "…"
+	}
+	return s
 }
 
 // SessionID returns the active agent session identifier for session

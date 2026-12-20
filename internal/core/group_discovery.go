@@ -253,6 +253,11 @@ func (m *WorkspaceManager) enrichMembers(groupID string, members []group.Member)
 		if p.Kind == PaneAgent && p.Agent != nil {
 			as := p.Agent.summary()
 			mem.Hooked = true
+			if as.ActiveTool != "" {
+				mem.Tool = as.ActiveTool
+			}
+			mem.InputTokens = as.InputTokens
+			mem.OutputTokens = as.OutputTokens
 			if as.Model != "" {
 				mem.EffectiveModel = as.Model
 			}

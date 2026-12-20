@@ -52,10 +52,14 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 	}
 	// Only lay out blocks here. Headers, hit targets and cell styles are
 	// produced for the visible rows, even for a very long Markdown reply.
+	showLoadEarlier := v.roundRef == "" && v.hasMoreHistory
 	blocks := make([]groupMessageBlock, 0, len(msgs))
 	total, anchor := 0, -1
+	if showLoadEarlier {
+		total = 1
+	}
 	for _, m := range msgs {
-		if total > 0 && m.SenderType != group.SenderSystem {
+		if total > 0 && !(showLoadEarlier && total == 1) && m.SenderType != group.SenderSystem {
 			total++
 		}
 		body, ok := v.rendered[m.Code]
@@ -69,7 +73,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 		}
 		b := groupMessageBlock{msg: m, top: total, body: body, attRows: attRows, failures: failures[m.Code]}
 		blocks = append(blocks, b)
-		if v.scrollLines > 0 && v.scrollLines == v.anchorScroll && v.anchorCode == m.Code {
+		if ((v.scrollLines > 0 && v.scrollLines == v.anchorScroll) || v.forceAnchor) && v.anchorCode == m.Code {
 			anchor = total + min(v.anchorOffset, len(body)+b.attRows+len(b.failures)+1)
 		}
 		total += 1 + len(body) + b.attRows + len(b.failures)
@@ -79,9 +83,25 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 	if anchor >= 0 {
 		v.scrollLines = maxScroll - anchor
 	}
+	v.forceAnchor = false
 	v.scrollLines = min(maxScroll, max(0, v.scrollLines))
 	start := maxScroll - v.scrollLines
 	v.anchorCode, v.anchorScroll = "", v.scrollLines
+	if showLoadEarlier && start == 0 && r.H > 0 {
+		btnLabel := "↑ Load earlier messages..."
+		if a.ascii {
+			btnLabel = "^ Load earlier messages..."
+		}
+		if v.lastEarliestSeq > 1 {
+			btnLabel += fmt.Sprintf(" (before #%d)", v.lastEarliestSeq)
+		}
+		rowRect := core.Rect{X: r.X + 1, Y: r.Y, W: max(0, r.W-2), H: 1}
+		a.fill(rowRect, a.styles.Surface)
+		a.put(rowRect.X+1, rowRect.Y, max(0, rowRect.W-2), a.fit(btnLabel, max(0, rowRect.W-2)), a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
+		a.registerClick(rowRect, func() {
+			a.loadEarlierGroupMessages(v)
+		})
+	}
 	for _, b := range blocks {
 		if b.top >= start+r.H {
 			break
@@ -94,7 +114,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			continue
 		}
 		if y >= r.Y {
-			a.drawGroupMessageHeader(core.Rect{X: r.X + 1, Y: y, W: r.W - 2, H: 1}, b.msg)
+			a.drawGroupMessageHeader(core.Rect{X: r.X + 1, Y: y, W: r.W - 2, H: 1}, v, b.msg)
 		}
 		y++
 		bar := a.styles.Base.Foreground(a.groupAliasColor(b.msg.SenderAlias))
@@ -132,7 +152,12 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 	})
 }
 
-func (a *App) drawGroupMessageHeader(r core.Rect, m group.Message) {
+func (a *App) drawGroupMessageHeader(r core.Rect, v *groupPaneView, m group.Message) {
+	msgCopy := m
+	openMenu := func() { a.openGroupMessageMenu(v, r, msgCopy) }
+	// Register right-click across the full header row for message actions.
+	a.registerRightClick(r, openMenu)
+
 	name, style := "@"+m.SenderAlias, a.styles.Base.Foreground(a.groupAliasColor(m.SenderAlias)).Bold(true)
 	switch m.SenderType {
 	case group.SenderHuman:
@@ -142,7 +167,6 @@ func (a *App) drawGroupMessageHeader(r core.Rect, m group.Message) {
 	case group.SenderAgent:
 		if m.SenderPaneUID != "" {
 			name += " " + a.caretRight()
-			a.registerClick(r, func() { a.focusPaneByUID(m.SenderPaneUID) })
 		}
 	}
 	meta := fmt.Sprintf("#%d", m.GroupSeq)
@@ -170,11 +194,17 @@ func (a *App) drawGroupMessageHeader(r core.Rect, m group.Message) {
 	}
 	end := r.X + r.W
 	if room >= displayWidth(meta) {
-		end -= displayWidth(meta)
-		a.put(end, r.Y, displayWidth(meta), meta, a.styles.Muted)
+		mw := displayWidth(meta)
+		end -= mw
+		a.put(end, r.Y, mw, meta, a.styles.Muted)
+		a.registerClick(core.Rect{X: end, Y: r.Y, W: mw, H: 1}, openMenu)
 		end -= 2
 	}
-	x := r.X + a.put(r.X, r.Y, end-r.X, a.fit(name, end-r.X), style)
+	nw := a.put(r.X, r.Y, end-r.X, a.fit(name, end-r.X), style)
+	if m.SenderType == group.SenderAgent && m.SenderPaneUID != "" && nw > 0 {
+		a.registerClick(core.Rect{X: r.X, Y: r.Y, W: nw, H: 1}, func() { a.focusPaneByUID(m.SenderPaneUID) })
+	}
+	x := r.X + nw
 	if m.Intent != "" {
 		st := a.styles.Info
 		if m.Intent == "decision" {
