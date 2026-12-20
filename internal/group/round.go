@@ -244,7 +244,12 @@ func (e *Engine) Summarize(groupRef, ref, alias string) (PostResult, error) {
 	if !ValidAlias(alias) {
 		return PostResult{}, ErrMemberNotFound
 	}
-	return e.PostMessage(PostInput{GroupRef: groupRef, SenderType: SenderHuman, ReplyToRef: r.Messages[0].Code, Intent: "summary", Target: NormalizeAlias(alias), Body: fmt.Sprintf("@%s Summarize round #%d. Identify consensus, disagreements, evidence and open decisions. Flag missing answers. Do not delegate or change files.", NormalizeAlias(alias), r.Root)})
+	target := NormalizeAlias(alias)
+	body := fmt.Sprintf("@%s Summarize round #%d. Identify consensus, disagreements, evidence and open decisions. Flag missing answers. Do not delegate or change files.", target, r.Root)
+	if len(SplitRoundStages(r, 0).Critiques) > 0 {
+		body = fmt.Sprintf("@%s Summarize round #%d across all three council stages (initial reviews, cross-critiques, and final synthesis). Produce: consensus, disagreements, refuted false positives, a P0-P3 prioritized final checklist with evidence locations, and open decisions. Flag missing answers. Do not delegate or change files.", target, r.Root)
+	}
+	return e.PostMessage(PostInput{GroupRef: groupRef, SenderType: SenderHuman, ReplyToRef: r.Messages[0].Code, Intent: "summary", Target: target, Body: body})
 }
 
 // Retry repeats only the original operator's request for one failed member.
@@ -262,8 +267,8 @@ func (e *Engine) Retry(dispatchID string) (PostResult, error) {
 		return PostResult{}, errors.New("start a new request to retry a peer handoff")
 	}
 	intent := "retry"
-	if m.Intent == "summary" {
-		intent = "summary"
+	if m.Intent == "summary" || m.Intent == IntentCritique {
+		intent = m.Intent
 	}
 	return e.PostMessage(PostInput{GroupRef: d.GroupID, ReplyToRef: m.Code, Target: d.MemberAlias,
 		SenderType: SenderHuman, Intent: intent, Body: m.Body, retryID: d.ID})
@@ -338,7 +343,7 @@ func (s *Store) ContextMessages(id string, self Member, trigger Message, pol Gro
 	query := "SELECT " + msgSelectCols + " FROM group_messages WHERE group_id=?"
 	args := []any{id}
 	switch {
-	case trigger.Intent == "summary":
+	case trigger.Intent == "summary" || trigger.Intent == IntentCritique:
 		query += " AND round_seq=? AND group_seq<?"
 		args = append(args, trigger.RoundSeq, trigger.GroupSeq)
 	case pol.DispatchMode == DispatchModeIndependent:

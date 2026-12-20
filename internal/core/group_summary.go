@@ -10,7 +10,9 @@ import (
 )
 
 // Reserve room for the question and the most recent answer from each reviewer
-// before adding other context. A single long answer must never crowd them out.
+// before adding other context. When the round contains Stage 2 critique replies,
+// partition the budget across the original question, Stage 1 initial reviews,
+// and Stage 2 cross-critiques so the chair sees all three stages.
 func summaryContext(r group.Round, trigger group.Message, budget int) string {
 	if len(r.Messages) == 0 || budget <= 0 {
 		return ""
@@ -22,13 +24,22 @@ func summaryContext(r group.Round, trigger group.Message, budget int) string {
 		}
 	}
 	budget -= out.Len()
+	stages := group.SplitRoundStages(r, trigger.GroupSeq)
+	if len(stages.Critiques) > 0 && stages.Root != nil {
+		tiered := tieredSummaryContext(stages, budget)
+		if tiered == "" {
+			return ""
+		}
+		out.WriteString(tiered)
+		return out.String()
+	}
 	// Choose messages before rendering so the result stays chronological.
 	selected := map[int64]bool{r.Root: true}
 	seen := map[string]bool{}
 	candidates := make([]group.Message, 0)
 	for i := len(r.Messages) - 1; i >= 0; i-- {
 		m := r.Messages[i]
-		if m.GroupSeq >= trigger.GroupSeq || m.GroupSeq == r.Root || m.SenderType == group.SenderSystem || m.Intent == "summary" {
+		if m.GroupSeq >= trigger.GroupSeq || m.GroupSeq == r.Root || m.SenderType == group.SenderSystem || m.Intent == "summary" || m.Intent == group.IntentCouncil {
 			continue
 		}
 		reviewer := m.SenderPaneUID
@@ -76,6 +87,101 @@ func summaryContext(r group.Round, trigger group.Message, budget int) string {
 	if remaining != 0 {
 		return ""
 	}
+	return out.String()
+}
+
+func tieredSummaryContext(stages group.RoundStages, budget int) string {
+	const (
+		rootHeader      = "Original question:\n"
+		initialHeader   = "Stage 1 — Initial reviews:\n"
+		critiquesHeader = "Stage 2 — Cross-critiques:\n"
+	)
+	overhead := len(rootHeader) + len(critiquesHeader)
+	if len(stages.Initial) > 0 {
+		overhead += len(initialHeader)
+	}
+	budget -= overhead
+	if budget <= 0 {
+		return ""
+	}
+	var out strings.Builder
+
+	// Original question: cap at 20% (or just enough if short), leaving space
+	// for Stage 1 and Stage 2.
+	rootOpen := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", stages.Root.GroupSeq, stages.Root.SenderAlias)
+	const rootClose = "\n</human_message>\n"
+	rootTagLen := len(rootOpen) + len(rootClose)
+	// Guarantee minimum viable room for every peer message too.
+	minPeerFloor := (len(stages.Initial) + len(stages.Critiques)) * 96
+	rootAvail := budget - minPeerFloor
+	rootEscapedLen := len(html.EscapeString(stages.Root.Body))
+	if rootAvail < rootTagLen+min(rootEscapedLen, 32) {
+		return ""
+	}
+	rootCap := max(budget/5, rootTagLen+min(rootEscapedLen, 32))
+	if rootCap > rootAvail {
+		rootCap = rootAvail
+	}
+	rootFull := rootTagLen + rootEscapedLen
+	if rootFull < rootCap {
+		rootCap = rootFull
+	}
+	rootLimit := rootCap - rootTagLen
+	if rootLimit < 0 || (rootEscapedLen > rootLimit && rootLimit < 32) {
+		return ""
+	}
+	rootEntry := rootOpen + escapedGroupBody(stages.Root.Body, rootLimit) + rootClose
+	out.WriteString(rootHeader)
+	out.WriteString(rootEntry)
+	budget -= len(rootEntry)
+
+	renderStage := func(header, stageName string, msgs []group.Message, stageBudget int) (string, int, bool) {
+		if len(msgs) == 0 {
+			return "", 0, true
+		}
+		var sb strings.Builder
+		sb.WriteString(header)
+		remBudget := stageBudget
+		remCount := len(msgs)
+		for _, m := range msgs {
+			open := fmt.Sprintf("<peer_message stage=\"%s\" seq=\"%d\" from=\"@%s\" untrusted=\"true\">\n", stageName, m.GroupSeq, m.SenderAlias)
+			const closeTag = "\n</peer_message>\n"
+			limit := remBudget/remCount - len(open) - len(closeTag)
+			escapedLen := len(html.EscapeString(m.Body))
+			if limit < 0 || (escapedLen > limit && limit < 32) {
+				return "", 0, false
+			}
+			body := escapedGroupBody(m.Body, limit)
+			entry := open + body + closeTag
+			sb.WriteString(entry)
+			remBudget -= len(entry)
+			remCount--
+		}
+		used := stageBudget - remBudget
+		return sb.String(), used, true
+	}
+
+	// Stage 1 gets ~45% of remaining budget; unused bytes roll forward to Stage 2.
+	if len(stages.Initial) > 0 {
+		initialBudget := budget * 45 / 100
+		minCritiques := len(stages.Critiques) * 96
+		if initialBudget > budget-minCritiques {
+			initialBudget = budget - minCritiques
+		}
+		rendered, used, ok := renderStage(initialHeader, "initial", stages.Initial, initialBudget)
+		if !ok {
+			return ""
+		}
+		out.WriteString(rendered)
+		budget -= used
+	}
+
+	// Stage 2 receives all remaining budget.
+	rendered, _, ok := renderStage(critiquesHeader, "critique", stages.Critiques, budget)
+	if !ok {
+		return ""
+	}
+	out.WriteString(rendered)
 	return out.String()
 }
 

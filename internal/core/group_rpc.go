@@ -54,7 +54,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 	}
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 
-	if op == "group.summarize" || op == "group.continue" || op == "group.decision" {
+	if op == "group.summarize" || op == "group.critique" || op == "group.council" || op == "group.continue" || op == "group.decision" {
 		_, operator, err := m.groupCaller(eng.Store(), req)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
@@ -417,6 +417,42 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			return group.Response{}, mapGroupErr(err)
 		}
 		return group.Response{OK: true, Message: &res.Message, Dispatches: res.Dispatches}, nil
+	case "group.critique":
+		anonymous := true
+		if req.Anonymous != nil {
+			anonymous = *req.Anonymous
+		}
+		res, err := eng.Critique(req.Group, req.RoundRef, req.Targets, anonymous)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Group: &res.Group, Message: &res.Message, Dispatches: res.Dispatches}, nil
+	case "group.council":
+		anonymous := true
+		if req.Anonymous != nil {
+			anonymous = *req.Anonymous
+		}
+		res, err := m.StartCouncil(ctx, CouncilRequest{
+			GroupRef:  req.Group,
+			Reviewers: req.Reviewers,
+			Chair:     req.Chair,
+			Prompt:    req.Body,
+			Anonymous: anonymous,
+			Wait:      req.Wait,
+			Timeout:   time.Duration(req.TimeoutMs) * time.Millisecond,
+		})
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{
+			OK:         res.OK,
+			Group:      &res.Group,
+			Message:    &res.Message,
+			Dispatches: res.Dispatches,
+			Messages:   res.Messages,
+			TimedOut:   res.TimedOut,
+			Council:    &res.Status,
+		}, nil
 	case "group.history":
 		if req.BeforeSeq > 0 || req.SinceSeq <= 0 {
 			msgs, hasMore, err := eng.Store().ListMessagesBefore(req.Group, req.BeforeSeq, req.Limit)
