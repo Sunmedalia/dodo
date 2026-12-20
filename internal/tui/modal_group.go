@@ -516,6 +516,67 @@ func (a *App) confirmGroupDispatchRetry(eng *group.Engine, m group.Message, d gr
 	})
 }
 
+func (a *App) openGroupDecisionsModal(v *groupPaneView) {
+	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+		return
+	}
+	groupID := v.groupID
+	eng, err := a.mgr.GroupEngine()
+	if err != nil {
+		a.Toast("Group error: " + err.Error())
+		return
+	}
+	decisions, err := eng.Store().ListDecisions(groupID, 0, 50)
+	if err != nil {
+		a.Toast(err.Error())
+		return
+	}
+	gName := groupID
+	if g, gerr := eng.Store().GetGroup(groupID); gerr == nil {
+		gName = "#" + g.Name
+	}
+	items := make([]ModalItem, 0, len(decisions))
+	for i := len(decisions) - 1; i >= 0; i-- {
+		d := decisions[i]
+		ts := d.CreatedAt.Local().Format("01-02 15:04")
+		summary := strings.Join(strings.Fields(d.Body), " ")
+		roundRef := strconv.FormatInt(d.RoundSeq, 10)
+		badge := "human"
+		if d.SenderType != group.SenderHuman {
+			badge = d.SenderAlias
+		}
+		items = append(items, ModalItem{
+			Label:  fmt.Sprintf("#%d · %s", d.GroupSeq, summary),
+			Detail: fmt.Sprintf("Round #%d%s%s%s%s", d.RoundSeq, a.dotSep(), ts, a.dotSep(), d.Code),
+			Badge:  badge,
+			Value:  fmt.Sprintf("%d %d %s %s %s", d.GroupSeq, d.RoundSeq, d.Code, d.SenderAlias, d.Body),
+			Action: func() {
+				r, rerr := eng.Store().Round(groupID, roundRef)
+				if rerr != nil {
+					a.Toast(rerr.Error())
+					return
+				}
+				v.roundRef = r.Messages[0].Code
+				v.scrollLines = 0
+				a.Toast(fmt.Sprintf("Focused Round #%d · /round all to return", r.Root))
+			},
+		})
+	}
+	m := &Modal{
+		mouseSelect: true,
+		Title:       "Decisions · " + gName,
+		Filterable:  true,
+		Wide:        true,
+		Placeholder: "Search decisions…",
+		Items:       items,
+		Hint:        "Enter focus round   Esc cancel",
+	}
+	if len(items) == 0 {
+		m.BodyLines = []string{"No decisions recorded yet. Use /decision <outcome> to pin one."}
+	}
+	a.openModal(m)
+}
+
 // Independent clients keep their modals on the client view between frames.
 func (a *App) groupModalPost() func(func()) {
 	if !a.viewOverride {

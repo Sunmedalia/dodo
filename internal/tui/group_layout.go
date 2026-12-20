@@ -206,6 +206,20 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 		a.put(end-len(mode), r.Y, len(mode), mode, muted)
 		end -= len(mode) + 2
 	}
+	if v != nil && v.decisionCount > 0 {
+		dLabel := fmt.Sprintf("Decisions %d", v.decisionCount)
+		if end-x < len(dLabel)+14 {
+			dLabel = fmt.Sprintf("Dec %d", v.decisionCount)
+		}
+		if end-x >= len(dLabel)+10 {
+			dx := end - len(dLabel)
+			a.put(dx, r.Y, len(dLabel), dLabel, base.Foreground(a.palette.Accent))
+			a.registerClick(core.Rect{X: dx, Y: r.Y, W: len(dLabel), H: 1}, func() {
+				a.openGroupDecisionsModal(v)
+			})
+			end = dx - 2
+		}
+	}
 	if r.W < 64 && r.W >= 24 && end > x {
 		name := a.fit("#"+g.Name, min(16, r.W/3))
 		x += a.put(x, r.Y, end-x, name+"  ", base.Foreground(a.palette.FG).Bold(true))

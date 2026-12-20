@@ -934,12 +934,25 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 		roster = append(roster, fmt.Sprintf("@%s (%s)", m.Alias, m.AgentID))
 	}
 	fmt.Fprintf(&b, "Members: %s\n", strings.Join(roster, ", "))
+	pinned := d.renderPinnedDecisions(g, trigger, pol)
+	if pinned.block != "" {
+		b.WriteString(pinned.block)
+	}
 
 	var msgs []group.Message
 	if trigger.Intent == "summary" {
 		r, err := d.engine.Store().Round(g.ID, trigger.Code)
 		if err != nil {
 			return ""
+		}
+		if len(pinned.injected) > 0 {
+			filtered := make([]group.Message, 0, len(r.Messages))
+			for _, m := range r.Messages {
+				if m.GroupSeq == r.Root || !pinned.injected[m.GroupSeq] {
+					filtered = append(filtered, m)
+				}
+			}
+			r.Messages = filtered
 		}
 		b.WriteString("\nDiscussion context:\n")
 		summary := summaryContext(r, trigger, pol.ContextMaxBytes-b.Len())
@@ -962,7 +975,7 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 		remaining := pol.ContextMaxBytes - b.Len()
 		var entries []string
 		eligible := func(m group.Message) bool {
-			return m.GroupSeq != trigger.GroupSeq && !(m.SenderPaneUID == self.PaneUID && m.SenderType == group.SenderAgent)
+			return m.GroupSeq != trigger.GroupSeq && !pinned.injected[m.GroupSeq] && !(m.SenderPaneUID == self.PaneUID && m.SenderType == group.SenderAgent)
 		}
 		for i := len(msgs) - 1; i >= 0; i-- {
 			m := msgs[i]

@@ -30,6 +30,8 @@ dodo group add auth-review --pane w1:t2:p3 --as codex --json
 dodo group send auth-review "@claude @codex review @internal/auth.go" --wait --timeout 5m --json
 dodo group round auth-review --json
 dodo group summarize auth-review @codex --json
+dodo group decision auth-review "Require HS256/RS256 allowlist" --json
+dodo group decisions auth-review --json
 dodo group history auth-review --limit 50 --json
 dodo group continue auth-review --round 12 --hops 3 --json
 dodo group stop auth-review @codex --round 12 --json
