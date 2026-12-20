@@ -109,7 +109,7 @@ make build
 
 ### 切换工作
 
-点击侧栏顶部的 **Spaces** 或 **Agents** 切换视图。侧栏获得焦点时也可按 `Tab`。Spaces 显示工作区树，Agents 按工作区顺序列出所有内置 Agent 和已识别的 CLI。点击名称或下方的工作区即可跳转。切换视图会保留工作区的展开状态。
+点击侧栏顶部的 **Spaces**、**Agents** 或 **Groups** 切换视图。侧栏获得焦点时也可按 `Tab`。Spaces 显示工作区树，Agents 按工作区顺序列出所有内置 Agent 和已识别的 CLI。点击名称或下方的工作区即可跳转。切换视图会保留工作区的展开状态。
 
 ![Agents 侧栏预览](images/sidebar-agents.svg)
 

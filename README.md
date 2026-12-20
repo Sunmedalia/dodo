@@ -19,7 +19,20 @@
   <img src="docs/images/workbench-v2.svg" alt="dodo 工作台" width="860" />
 </p>
 
-上图为 136 × 32 模拟终端渲染的示例会话。[查看改版前的同一场景](docs/images/workbench-before.svg)
+上图为 v0.1.11 在 136 × 32 模拟终端渲染的示例会话（三视图侧栏、双面板分屏与底部状态栏）。[查看改版前的同一场景](docs/images/workbench-before.svg)
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/sidebar-agents.svg" alt="Agents 侧栏按状态排序与权限提醒" /><br />
+      <sub><strong>Agents 视图</strong>：按待审批 → 运行中 → 空闲排序，顶部与底栏同步提示权限请求</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/menu-unified.svg" alt="统一分组 Menu 菜单与跨项目提醒" /><br />
+      <sub><strong>分组 Menu ▴</strong>：<code>Panes / Create / Workbench</code> 分组、动态快捷键、恢复隐藏面板与跨项目提醒</sub>
+    </td>
+  </tr>
+</table>
 
 **dodo** 把多个 AI Agent、真实终端、代码改动审阅与 Git Worktree 收进同一个终端界面。它以 **纯 Go、零 CGO、单二进制** 交付，在 macOS、Linux、Windows 上开箱即用。
 
@@ -150,6 +163,12 @@ dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 在 macOS 或 Linux 的本地工作台点击底栏 **Menu → + Project** 并输入另一个项目的目录（支持同级目录浏览、Tab 补全与即时校验）。侧栏展开时点击**左上角项目下拉按钮**即可切换（附带其他项目的待审批/错误/运行提醒徽标）；侧栏收起时可通过底栏 **Menu → Switch Project**（同样展示跨项目提醒徽标）切换，也可以随时按 `Ctrl+Space m` 搜索、`Ctrl+Space e` / `y` 轮换。每个项目保留自己的 daemon，切换后原项目的终端和 Agent 继续运行。参见[多项目切换](docs/usage.md#多项目切换)。
 
 ## Agent 群聊与 Group MCP
+
+<p align="center">
+  <img src="docs/images/group-chat.svg" alt="dodo Agent 群聊与成员侧栏" width="860" />
+</p>
+
+<p align="center"><sub>左侧 <code>Groups</code> 侧栏、中间 <code>#arch-review</code> 讨论与置顶决策、右侧在线成员 <code>Members</code> 栏</sub></p>
 
 按 `Alt+G` 打开多 Agent 群聊，使用 `/add` 接入内置 `dodo` Agent、已安装的外部 CLI 或运行中的 Pane：
 
