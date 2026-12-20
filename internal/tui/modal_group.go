@@ -3,9 +3,11 @@ package tui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
+	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
@@ -15,7 +17,7 @@ func (a *App) openGroupAddMemberModal(groupID string) {
 	if a.mgr == nil || strings.TrimSpace(groupID) == "" {
 		return
 	}
-	m := &Modal{
+	m := &Modal{mouseSelect: true,
 		Title:       "Add Agent to Group",
 		Filterable:  true,
 		Loading:     true,
@@ -24,9 +26,10 @@ func (a *App) openGroupAddMemberModal(groupID string) {
 		Hint:        "Enter configure & add   Esc cancel",
 	}
 	a.openModal(m)
+	post := a.groupModalPost()
 	a.spawnBG(func(ctx context.Context) {
 		cands, err := a.mgr.ListGroupCandidates(groupID)
-		a.Post(func() {
+		post(func() {
 			if a.modal != m {
 				return
 			}
@@ -100,6 +103,21 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 		newTextField("role", "Role (optional)", "e.g. Security reviewer, Test writer", "", false),
 	}
 	if cand.Kind != "running_pane" {
+		model, efforts := core.GroupLaunchOptions(cand.AgentID)
+		if cand.AgentID == config.NativeAgentID {
+			options := []string{"Default"}
+			for _, m := range a.cfg.NativeAgent.EffectiveModels() {
+				if provider, ok := a.cfg.NativeAgent.EffectiveProviderConfig(m.Provider); ok && !provider.Disabled && !m.Disabled {
+					options = append(options, m.Provider+"/"+m.ID)
+				}
+			}
+			fields = append(fields, newSelectField("model", "Model", options, 0))
+		} else if model {
+			fields = append(fields, newTextField("model", "Model", "CLI default (or enter model ID)", "", false))
+		}
+		if len(efforts) > 0 {
+			fields = append(fields, newSelectField("effort", "Reasoning effort", append([]string{"Default"}, efforts...), 0))
+		}
 		fields = append(fields,
 			newSelectField("worktree", "Workspace", []string{"Shared workspace", "New Git worktree"}, 0),
 			newToggleField("hidden", "Keep pane hidden (background)", true),
@@ -107,7 +125,7 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 	}
 	fm := &FormModal{
 		Title:       "Add " + cand.DisplayName,
-		Subtitle:    "Press Enter to join with defaults",
+		Subtitle:    "Click or press Enter to choose   Tab next   Ctrl+S add",
 		SubmitLabel: "Add Member",
 		Fields:      fields,
 		OnSubmit: func(values map[string]string, bools map[string]bool) error {
@@ -127,6 +145,17 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 			} else {
 				req.Source = group.SourceSpawned
 				req.AgentID = cand.AgentID
+				model := strings.TrimSpace(values["model"])
+				if cand.AgentID == config.NativeAgentID {
+					if model != "" && model != "Default" {
+						req.ProviderOverride, req.ModelOverride, _ = strings.Cut(model, "/")
+					}
+				} else {
+					req.ModelOverride = model
+				}
+				if values["effort"] != "Default" {
+					req.ReasoningEffort = values["effort"]
+				}
 				if values["worktree"] == "New Git worktree" {
 					req.WorktreeMode = group.WorktreeIsolated
 				} else {
@@ -135,21 +164,36 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 				hidden := bools["hidden"]
 				req.ManagedHidden = &hidden
 			}
+			post := a.groupModalPost()
 			a.Toast("Adding @" + alias + "…")
 			a.spawnBG(func(ctx context.Context) {
 				mem, err := a.mgr.AddGroupMember(ctx, req)
-				a.Post(func() {
+				post(func() {
 					if err != nil {
 						a.Toast("Add failed: " + err.Error())
 						return
 					}
+					a.groupList = sidebarGroupList{}
 					a.Toast(fmt.Sprintf("Added @%s (%s)", mem.Alias, mem.AgentID))
 				})
 			})
 			return nil
 		},
 	}
+	for i := range fm.Fields {
+		f := &fm.Fields[i]
+		f.picker = f.Kind == FormFieldSelect || f.Key == "model"
+		if f.Key == "model" && f.Kind == FormFieldText {
+			f.Options = []string{""}
+		}
+	}
+	if cand.Kind == "running_pane" {
+		fm.Subtitle = "Attach to the running session with its current settings"
+	}
 	a.openFormModal(fm)
+	if cand.Kind == "installed_cli" && filepath.IsAbs(cand.BinaryPath) {
+		a.loadGroupModels(fm, cand)
+	}
 }
 
 func (a *App) openGroupSwitcherModal(paneID int) {
@@ -180,7 +224,7 @@ func (a *App) openGroupSwitcherModal(paneID int) {
 			},
 		})
 	}
-	a.openModal(&Modal{
+	a.openModal(&Modal{mouseSelect: true,
 		Title:       "Agent Groups",
 		Filterable:  true,
 		Items:       items,
@@ -249,7 +293,7 @@ func (a *App) openGroupPolicyModal(groupID string) {
 			newTextField("parallel", "Concurrent agents", "3", strconv.Itoa(g.Policy.MaxParallelAgents), true),
 			newTextField("deadline", "Round deadline (seconds)", "600", strconv.Itoa(g.Policy.RoundTimeoutSec), true),
 			newTextField("maxHops", "Max consecutive agent hops", "3", strconv.Itoa(g.Policy.MaxAgentHops), false),
-			newSelectField("mode", "Dispatch mode", []string{"parallel", "sequential"}, modeIdx),
+			newSelectField("mode", "Dispatch mode", []string{"parallel", "sequential", "independent"}, modeIdx),
 			newTextField("timeout", "Reply timeout (seconds)", "300", strconv.Itoa(g.Policy.ReplyTimeoutSec), false),
 		},
 		OnSubmit: func(values map[string]string, bools map[string]bool) error {
@@ -289,59 +333,12 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 			Detail: m.PaneRef,
 			Action: func() { a.jumpToGroupMember(m) },
 		},
-		{
-			Label: "Rename alias…",
-			Action: func() {
-				a.openModal(&Modal{
-					Title:       "Rename @" + m.Alias,
-					Placeholder: m.Alias,
-					OnSubmit: func(raw string) {
-						eng, err := a.mgr.GroupEngine()
-						if err != nil {
-							return
-						}
-						if _, err := eng.Store().UpdateMember(groupID, m.Alias, func(mm *group.Member) error {
-							mm.Alias = raw
-							return nil
-						}); err != nil {
-							a.Toast(err.Error())
-							return
-						}
-						a.Toast("Renamed to @" + group.NormalizeAlias(raw))
-					},
-				})
-			},
-		},
-		{
-			Label: "Edit role…",
-			Action: func() {
-				a.openModal(&Modal{
-					Title:       "Role for @" + m.Alias,
-					Placeholder: m.Role,
-					OnSubmit: func(raw string) {
-						eng, err := a.mgr.GroupEngine()
-						if err != nil {
-							return
-						}
-						if _, err := eng.Store().UpdateMember(groupID, m.Alias, func(mm *group.Member) error {
-							mm.Role = strings.TrimSpace(raw)
-							return nil
-						}); err != nil {
-							a.Toast(err.Error())
-							return
-						}
-						a.Toast("Updated role for @" + m.Alias)
-					},
-				})
-			},
-		},
-		{
-			Label:  "Remove from group",
-			Detail: m.Source,
-			Action: func() { a.confirmRemoveGroupMember(groupID, m.Alias) },
-		},
 	}
-	a.openModal(&Modal{
+	if m.PaneRef != "" && !m.Hidden {
+		items = append(items, ModalItem{Label: "Hide in background", Detail: "Keep session running", Action: func() { a.hideGroupSession(a.mgr.WorkerPaneID(m.PaneUID), groupID) }})
+	}
+	items = append(items, ModalItem{Label: "Edit alias and role…", Action: func() { a.editGroupMember(m) }}, ModalItem{Label: "Remove from group", Detail: m.Source, Action: func() { a.confirmRemoveGroupTarget(groupID, m) }})
+	a.openModal(&Modal{mouseSelect: true,
 		Title: "@" + m.Alias + " (" + m.AgentID + ")",
 		Items: items,
 		Hint:  "Enter select   Esc cancel",
@@ -366,26 +363,25 @@ func (a *App) confirmRemoveGroupMember(groupID, alias string) {
 		a.Toast("Member not found: @" + norm)
 		return
 	}
+	a.confirmRemoveGroupTarget(groupID, *target)
+}
+
+func (a *App) confirmRemoveGroupTarget(groupID string, target group.Member) {
+	remove := func(closePane bool) func() {
+		return func() {
+			if _, err := a.mgr.RemoveGroupMemberByID(groupID, target.ID, closePane); err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			a.groupList = sidebarGroupList{}
+			a.Toast("Removed @" + target.Alias)
+		}
+	}
+	var extra []ModalItem
 	if target.Source == group.SourceSpawned {
-		a.openConfirmModal(
-			"Remove @"+target.Alias+"?",
-			"Close its managed pane too? (Worktree files are always preserved.)",
-			"Remove & Close",
-			func() {
-				if _, err := a.mgr.RemoveGroupMember(groupID, target.Alias, true); err != nil {
-					a.Toast(err.Error())
-					return
-				}
-				a.Toast("Removed @" + target.Alias)
-			},
-		)
-		return
+		extra = append(extra, ModalItem{Label: "Remove & Close pane", Detail: "Preserve worktree files", Action: remove(true)})
 	}
-	if _, err := a.mgr.RemoveGroupMember(groupID, target.Alias, false); err != nil {
-		a.Toast(err.Error())
-		return
-	}
-	a.Toast("Detached @" + target.Alias + " (pane kept running)")
+	a.openConfirmModal("Remove @"+target.Alias+"?", "Cancel group work and keep the pane open.", "Remove member", remove(false), extra...)
 }
 
 // Only operator-entered instructions cross into orchestration. Peer messages
@@ -479,4 +475,21 @@ func (a *App) confirmGroupDispatchRetry(eng *group.Engine, m group.Message, d gr
 		}
 		a.Toast("Retried @" + d.MemberAlias)
 	})
+}
+
+// Independent clients keep their modals on the client view between frames.
+func (a *App) groupModalPost() func(func()) {
+	if !a.viewOverride {
+		return a.Post
+	}
+	id := a.activeClientID
+	return func(fn func()) {
+		a.Post(func() {
+			if a.mirror != nil {
+				if c := a.mirror.find(id); c != nil {
+					a.withClientView(c, fn)
+				}
+			}
+		})
+	}
 }

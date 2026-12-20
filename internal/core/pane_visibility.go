@@ -8,12 +8,13 @@ import (
 // HiddenPane remembers where a hidden pane sat so it can be restored in place.
 // The pane itself (PTY, agent session, scroll state) stays alive in Workspace.Panes.
 type HiddenPane struct {
-	PaneID   int
-	Kind     PaneKind
-	Siblings []int // leaves of the sibling subtree at hide time
-	Axis     SplitAxis
-	Ratio    float64
-	First    bool // pane was the Left/Top child of its parent split
+	PaneID       int
+	Kind         PaneKind
+	GroupManaged bool
+	Siblings     []int // leaves of the sibling subtree at hide time
+	Axis         SplitAxis
+	Ratio        float64
+	First        bool // pane was the Left/Top child of its parent split
 }
 
 func (t *WorkspaceTab) hiddenIndex(paneID int) int {
@@ -31,7 +32,7 @@ func (t *WorkspaceTab) hiddenIndex(paneID int) int {
 // hiddenIndexByKind returns the most recently hidden pane of kind, or -1.
 func (t *WorkspaceTab) hiddenIndexByKind(kind PaneKind) int {
 	for i := len(t.Hidden) - 1; i >= 0; i-- {
-		if t.Hidden[i].Kind == kind {
+		if t.Hidden[i].Kind == kind && !t.Hidden[i].GroupManaged {
 			return i
 		}
 	}
@@ -327,4 +328,92 @@ func (m *WorkspaceManager) FocusKind(kind PaneKind) *Pane {
 	m.mu.Unlock()
 	m.emitChange()
 	return p
+}
+
+// HideGroupSession keeps the member's pane alive, including when it is the
+// only visible pane of its tab. Never migrate a PTY between workspaces.
+func (m *WorkspaceManager) HideGroupSession(id int, groupID string) error {
+	var groupTitle string
+	m.groups.mu.Lock()
+	eng := m.groups.engine
+	m.groups.mu.Unlock()
+	if eng != nil && groupID != "" {
+		if g, gerr := eng.Store().GetGroup(groupID); gerr == nil && g.Name != "" {
+			groupTitle = "#" + g.Name
+		}
+	}
+	m.mu.Lock()
+	ws, p, err := m.findPaneByIDLocked(id)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	tab := p.tab
+	if groupID == "" || tab == nil || (p.Kind != PaneTerminal && p.Kind != PaneAgent) {
+		m.mu.Unlock()
+		return fmt.Errorf("not a group session")
+	}
+	if tab.hiddenIndex(id) >= 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	if tab.Layout.FindLeaf(id) == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("session is not in the layout")
+	}
+	if len(tab.Layout.LeafIDs()) > 1 {
+		err = m.hidePaneLocked(p)
+		if err == nil {
+			if idx := tab.hiddenIndex(id); idx >= 0 {
+				tab.Hidden[idx].GroupManaged = true
+			}
+		}
+	} else {
+		// Fold an otherwise empty tab into the group's tab. Keep unrelated
+		// background panes in their original tab if there are any.
+		dest := tab
+		if len(tab.Hidden) == 0 {
+			for _, other := range ws.tabs {
+				if other == tab {
+					continue
+				}
+				for _, pid := range other.allPaneIDs() {
+					if g := ws.Panes[pid]; g != nil && g.Kind == PaneGroup && g.GroupID == groupID {
+						dest = other
+						break
+					}
+				}
+				if dest != tab {
+					break
+				}
+			}
+		}
+		if dest != tab {
+			for i, t := range ws.tabs {
+				if t == tab {
+					ws.tabs = append(ws.tabs[:i], ws.tabs[i+1:]...)
+					break
+				}
+			}
+			if ws.WorkspaceTab == tab {
+				ws.WorkspaceTab = dest
+			}
+			p.tab = dest
+		} else {
+			// An isolated worktree may have no other tab to return to.
+			g := m.newPaneWithOptsLocked(ws, tab, PaneGroup, terminalSpawnOpts{})
+			g.GroupID = groupID
+			g.CustomTitle = groupTitle
+			tab.Layout = &LayoutNode{PaneID: g.ID}
+			tab.ActivePaneID = g.ID
+			tab.ZoomedPaneID = 0
+		}
+		p.Rect = Rect{}
+		dest.Hidden = append(dest.Hidden, &HiddenPane{PaneID: id, Kind: p.Kind, GroupManaged: true, Axis: SplitHorizontal, Ratio: 0.5})
+	}
+	m.mu.Unlock()
+	if err == nil {
+		m.emitChange()
+	}
+	return err
 }

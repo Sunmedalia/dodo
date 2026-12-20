@@ -646,6 +646,7 @@ func (a *App) jumpToCompletedAgent(paneID int) {
 
 type notificationReturn struct {
 	from, to int
+	groupID  string
 	zoomed   bool
 }
 
@@ -666,6 +667,10 @@ func (a *App) focusNotificationPane(id int) bool {
 
 func (a *App) returnFromNotification() {
 	jump := a.paneReturn
+	if jump.groupID != "" && jump.to == a.currentView().ActivePaneID {
+		a.hideGroupSession(jump.to, jump.groupID)
+		return
+	}
 	a.paneReturn = notificationReturn{}
 	if jump.from > 0 && jump.to == a.currentView().ActivePaneID && !a.focusPaneByID(jump.from, jump.zoomed) {
 		a.Toast("Previous pane closed")

@@ -234,7 +234,8 @@ type App struct {
 	zen                bool
 	recentViews        [4]int
 	launcher           launcherState
-	sidebarAgents      bool
+	sidebarMode        sidebarMode
+	groupList          sidebarGroupList
 	sidebarAnchor      sidebarSelection
 	sidebarExpanded    map[int]bool           // workspaces explicitly expanded in sidebar
 	sidebarTabExpanded map[sidebarTabKey]bool // multi-tab workspace tabs explicitly expanded to show panes
@@ -2925,6 +2926,15 @@ func (a *App) syncSidebarIndex() {
 
 func (a *App) selectCurrentSidebarEntry() {
 	entries := a.sidebarEntries()
+	if a.sidebarMode == sidebarGroups {
+		for i, e := range entries {
+			if e.groupActive {
+				a.sidebarIdx = i
+				break
+			}
+		}
+		return
+	}
 	fallbackTab := -1
 	fallbackWS := -1
 	for i, e := range entries {

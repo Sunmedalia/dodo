@@ -42,6 +42,8 @@ type FormField struct {
 	// Select backing state
 	Options   []string
 	SelectIdx int
+	picker    bool
+	loading   bool
 
 	rect core.Rect
 }
@@ -128,6 +130,8 @@ type FormModal struct {
 	SubmitLabel string
 	Fields      []FormField
 	FocusIdx    int
+	onChange    func(*FormField)
+	firstField  int
 	OnSubmit    func(values map[string]string, bools map[string]bool) error
 	OnCancel    func()
 	errMsg      string
@@ -217,8 +221,30 @@ func (a *App) handleFormModalKey(e *tcell.EventKey, name string) {
 		return
 	}
 	f := &fm.Fields[fm.FocusIdx]
+	if f.picker && (name == "enter" || name == "alt+down" || (f.Kind == FormFieldSelect && (name == "space" || name == " "))) {
+		a.pickFormOption(fm, f)
+		return
+	}
+	var before string
+	if fm.onChange != nil {
+		before = f.TextValue()
+	}
+	defer func() {
+		if fm.onChange != nil && f.TextValue() != before {
+			fm.onChange(f)
+		}
+	}()
 	switch f.Kind {
 	case FormFieldText:
+		if len(f.Options) > 0 && (name == "up" || name == "down") {
+			step := 1
+			if name == "up" {
+				step = -1
+			}
+			f.SelectIdx = (f.SelectIdx + len(f.Options) + step) % len(f.Options)
+			f.input.SetValueSelected(f.Options[f.SelectIdx])
+			return
+		}
 		if name == "enter" {
 			if fm.FocusIdx == len(fm.Fields)-1 {
 				a.submitFormModal()
@@ -383,6 +409,16 @@ func (a *App) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
 		return false
 	}
 	if !pressed {
+		if len(fm.Fields) > 0 && (fm.firstField > 0 || fm.Fields[len(fm.Fields)-1].rect.H == 0) {
+			if e.Buttons()&tcell.WheelDown != 0 {
+				fm.FocusIdx = min(len(fm.Fields)-1, fm.FocusIdx+1)
+				return true
+			}
+			if e.Buttons()&tcell.WheelUp != 0 {
+				fm.FocusIdx = max(0, fm.FocusIdx-1)
+				return true
+			}
+		}
 		return false
 	}
 	mx, my := e.Position()
@@ -401,6 +437,10 @@ func (a *App) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
 	for i := range fm.Fields {
 		if fm.Fields[i].rect.Contains(mx, my) {
 			fm.FocusIdx = i
+			if fm.Fields[i].picker {
+				a.pickFormOption(fm, &fm.Fields[i])
+				return true
+			}
 			switch fm.Fields[i].Kind {
 			case FormFieldToggle:
 				fm.Fields[i].BoolVal = !fm.Fields[i].BoolVal
@@ -478,7 +518,12 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	}
 
 	curX, curY := -1, -1
-	for i := range fm.Fields {
+	if multiCount == 0 {
+		count := max(1, (maxY-iy)/2)
+		fm.firstField = max(0, min(fm.firstField, len(fm.Fields)-count))
+		fm.firstField = max(0, min(fm.FocusIdx, max(fm.firstField, fm.FocusIdx-count+1)))
+	}
+	for i := fm.firstField; i < len(fm.Fields); i++ {
 		if iy >= maxY {
 			break
 		}
@@ -493,6 +538,35 @@ func (a *App) drawFormModal(screenW, screenH int) {
 			lbl += " *"
 		}
 
+		if f.picker {
+			if f.loading {
+				lbl += " (loading…)"
+			} else if f.Kind == FormFieldText && len(f.Options) <= 1 {
+				lbl += " (enter ID or use default)"
+			}
+			a.put(ix, iy, iw, a.fit(a.cleanASCII(lbl), iw), lblSt)
+			if iy+1 >= maxY {
+				break
+			}
+			f.rect = core.Rect{X: ix, Y: iy, W: iw, H: 2}
+			iy++
+			st := a.styles.Base
+			if focused {
+				st = a.styles.Selection
+			}
+			a.fill(core.Rect{X: ix, Y: iy, W: iw, H: 1}, st)
+			if f.Kind == FormFieldText {
+				cx := f.input.Render(a, ix+1, iy, max(1, iw-5), st, st.Foreground(a.palette.Muted), f.Placeholder, false)
+				if focused {
+					curX, curY = cx, iy
+				}
+			} else {
+				a.put(ix+1, iy, iw-4, a.fit(f.TextValue(), iw-4), st)
+			}
+			a.put(ix+iw-2, iy, 1, a.caretDown(), st.Foreground(a.palette.Accent))
+			iy++
+			continue
+		}
 		switch f.Kind {
 		case FormFieldText:
 			a.put(ix, iy, iw, a.fit(lbl, iw), lblSt)
@@ -574,6 +648,17 @@ func (a *App) drawFormModal(screenW, screenH int) {
 			f.rect = rowR
 			a.fill(rowR, a.styles.Base)
 			px := ix + 1
+			// Long model IDs and effort lists must keep the selection visible.
+			total := 0
+			for _, opt := range f.Options {
+				total += displayWidth(opt) + 3
+			}
+			if total > iw && f.SelectIdx >= 0 && f.SelectIdx < len(f.Options) {
+				selected := fmt.Sprintf("< %s  %d/%d >", a.fit(f.Options[f.SelectIdx], max(1, iw-13)), f.SelectIdx+1, len(f.Options))
+				a.put(px, iy, iw-1, a.fit(selected, iw-1), a.styles.Selection.Bold(focused))
+				iy++
+				continue
+			}
 			for oi, opt := range f.Options {
 				st := a.styles.Base.Foreground(a.palette.Muted)
 				if oi == f.SelectIdx {
@@ -620,7 +705,12 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	}
 	if hintX := cxBtn + cw + 2; hintX < maxBtnX {
 		hint := a.cleanASCII("Tab next · Shift+Tab prev · Ctrl+S submit")
-		a.put(hintX, btnY, maxBtnX-hintX, a.fit(hint, maxBtnX-hintX), a.styles.Surface.Foreground(a.palette.Disabled))
+		if displayWidth(hint) > maxBtnX-hintX {
+			hint = a.cleanASCII("Tab next · Shift+Tab prev")
+		}
+		if displayWidth(hint) <= maxBtnX-hintX {
+			a.put(hintX, btnY, maxBtnX-hintX, hint, a.styles.Surface.Foreground(a.palette.Disabled))
+		}
 	}
 
 	if curX >= 0 && curY >= 0 && a.screen != nil {

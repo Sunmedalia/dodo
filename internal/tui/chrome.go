@@ -492,21 +492,26 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 type sidebarSelection struct{ idx, ws, tab, pane int }
 
 type sidebarEntry struct {
-	isTab         bool
-	isLastTab     bool
-	isPane        bool
-	isLastPane    bool
-	parentHasTabs bool
-	wsSlot        int // 1-based workspace display index
-	wsID          int
-	tabID         int
-	paneID        int
-	ws            core.WorkspaceStatus
-	tab           core.WorkspaceTabStatus
-	pane          core.PaneStatus
+	isTab                         bool
+	isLastTab                     bool
+	isPane                        bool
+	isLastPane                    bool
+	parentHasTabs                 bool
+	groupID, groupName, groupInfo string
+	groupActive                   bool
+	wsSlot                        int // 1-based workspace display index
+	wsID                          int
+	tabID                         int
+	paneID                        int
+	ws                            core.WorkspaceStatus
+	tab                           core.WorkspaceTabStatus
+	pane                          core.PaneStatus
 }
 
 func (a *App) sidebarEntries() []sidebarEntry {
+	if a.sidebarMode == sidebarGroups {
+		return a.groupSidebarEntries()
+	}
 	statuses := a.frameWorkspaceStatuses()
 	var viewWSID, viewTabID, viewPaneID int
 	if a.viewOverride {
@@ -534,7 +539,7 @@ func (a *App) sidebarEntries() []sidebarEntry {
 			}
 			st.Tabs = tabsCopy
 		}
-		if a.sidebarAgents {
+		if a.sidebarMode == sidebarAgents {
 			for _, tab := range st.Tabs {
 				for _, p := range tab.Panes {
 					if isAgentPane(p) {
@@ -670,11 +675,18 @@ func (a *App) drawSidebar() {
 	availRows := max(1, maxY-y)
 
 	// Estimate row heights so the selected entry stays scrolled into view.
-	if a.sidebarAgents && len(entries) == 0 {
+	if a.sidebarMode == sidebarGroups && len(entries) == 0 {
+		msg := "No groups yet"
+		if a.groupList.err != nil {
+			msg = a.groupList.err.Error()
+		}
+		a.put(r.X+2, y, r.W-3, a.fit(msg, r.W-3), a.styles.Muted)
+	}
+	if a.sidebarMode == sidebarAgents && len(entries) == 0 {
 		a.put(r.X+2, y, r.W-3, a.fit("No agents", r.W-3), a.styles.Surface.Foreground(a.palette.Muted))
 	}
 	entryRows := func(e sidebarEntry) int {
-		if a.sidebarAgents {
+		if a.sidebarMode != sidebarSpaces {
 			return 2
 		}
 		if !e.isTab && !e.isPane {
@@ -704,11 +716,16 @@ func (a *App) drawSidebar() {
 			break
 		}
 		e := entries[idx]
-		if a.sidebarAgents {
+		if a.sidebarMode != sidebarSpaces {
 			if y+2 > maxY && idx != a.sidebarIdx {
 				break
 			}
-			a.drawAgentRow(core.Rect{X: r.X, Y: y, W: r.W, H: min(2, maxY-y)}, e, idx, focused)
+			rr := core.Rect{X: r.X, Y: y, W: r.W, H: min(2, maxY-y)}
+			if a.sidebarMode == sidebarGroups {
+				a.drawGroupRow(rr, e, idx, focused)
+			} else {
+				a.drawAgentRow(rr, e, idx, focused)
+			}
 			y += 2
 			continue
 		}
@@ -1081,9 +1098,13 @@ func (a *App) drawSidebar() {
 	a.fill(btnR, a.styles.Raised)
 	lbl := "+ Space"
 	action := a.openNewWorkspaceModal
-	if a.sidebarAgents {
+	if a.sidebarMode == sidebarAgents {
 		lbl = "Find agent"
 		action = func() { a.openAgentSwitcher("") }
+	}
+	if a.sidebarMode == sidebarGroups {
+		lbl = "+ Group"
+		action = func() { a.openGroupCreateModal(0) }
 	}
 	lbl = a.fit(lbl, btnR.W)
 	labelW := displayWidth(lbl)
@@ -1177,16 +1198,22 @@ func (a *App) drawBottomBar() {
 	})
 	x += mw
 
-	if a.paneReturn.from > 0 {
+	if a.paneReturn.from > 0 || a.paneReturn.groupID != "" {
 		label := fmt.Sprintf(" Back to p%d ", a.paneReturn.from)
 		if r.W < 42 {
 			label = " Back "
+		}
+		if a.paneReturn.groupID != "" {
+			label = " Hide & return to group "
+			if r.W < 60 {
+				label = " Hide "
+			}
 		}
 		bw := a.drawPill(x, r.Y, label, a.styles.Chrome.Foreground(a.palette.Info).Bold(true))
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: bw, H: 1}, a.returnFromNotification)
 		x += bw + 1
 	}
-	if a.paneReturn.from == 0 || r.W >= 42 {
+	if (a.paneReturn.from == 0 && a.paneReturn.groupID == "") || r.W >= 42 {
 		fw := a.drawPill(x, r.Y, " "+a.focus.Label()+" ", a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 		x += fw + 1
 	}

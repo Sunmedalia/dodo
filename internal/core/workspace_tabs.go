@@ -661,6 +661,7 @@ func (m *WorkspaceManager) CloseWorkspaceTab(workspaceID, tabID int) error {
 		if p != nil {
 			m.publishEvent(daemon.MuxEvent{
 				Type:        "pane.closed",
+				PaneUID:     p.UID,
 				WorkspaceID: workspaceID,
 				TabID:       tabID,
 				PaneID:      p.ID,

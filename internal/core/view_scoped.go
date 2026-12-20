@@ -960,6 +960,16 @@ func (m *WorkspaceManager) MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneI
 // FocusOrOpenTabWithKindIn focuses an existing pane of kind in wsID (starting
 // at tabID) or opens a new tab, returning (pane, targetTabID, prevTabID, openedNew).
 func (m *WorkspaceManager) FocusOrOpenTabWithKindIn(wsID, tabID int, kind PaneKind, activateGlobal bool) (pane *Pane, targetTabID int, prevTabID int, openedNewTab bool) {
+	return m.focusOrOpenTab(wsID, tabID, kind, "", activateGlobal)
+}
+
+// FocusOrOpenGroupIn reuses only a tab bound to the requested group.
+// An empty group ID (Alt+G) still prefers the current group.
+func (m *WorkspaceManager) FocusOrOpenGroupIn(wsID, tabID int, groupID string, activateGlobal bool) (*Pane, int, int, bool) {
+	return m.focusOrOpenTab(wsID, tabID, PaneGroup, groupID, activateGlobal)
+}
+
+func (m *WorkspaceManager) focusOrOpenTab(wsID, tabID int, kind PaneKind, groupID string, activateGlobal bool) (*Pane, int, int, bool) {
 	if kind == "" {
 		kind = PaneAgent
 	}
@@ -979,12 +989,15 @@ func (m *WorkspaceManager) FocusOrOpenTabWithKindIn(wsID, tabID int, kind PaneKi
 			return nil
 		}
 		for _, id := range tab.Layout.LeafIDs() {
-			if p := ws.Panes[id]; p != nil && p.Kind == kind {
+			if p := ws.Panes[id]; p != nil && p.Kind == kind && (groupID == "" || p.GroupID == groupID) {
 				return p
 			}
 		}
-		if idx := tab.hiddenIndexByKind(kind); idx >= 0 {
-			if p := ws.Panes[tab.Hidden[idx].PaneID]; p != nil {
+		for _, h := range tab.Hidden {
+			if h == nil {
+				continue
+			}
+			if p := ws.Panes[h.PaneID]; p != nil && p.Kind == kind && (groupID == "" || p.GroupID == groupID) {
 				m.ensureVisibleLocked(p)
 				return p
 			}
@@ -1024,6 +1037,7 @@ func (m *WorkspaceManager) FocusOrOpenTabWithKindIn(wsID, tabID int, kind PaneKi
 	newTab := &WorkspaceTab{ID: ws.nextTabID}
 	ws.nextTabID++
 	p := m.newPaneWithOptsLocked(ws, newTab, kind, terminalSpawnOpts{interactive: m.uiAttached.Load()})
+	p.GroupID = groupID
 	newTab.Layout = &LayoutNode{PaneID: p.ID}
 	newTab.ActivePaneID = p.ID
 	ws.tabs = append(ws.tabs, newTab)

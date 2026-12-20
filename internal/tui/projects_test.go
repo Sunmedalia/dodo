@@ -284,13 +284,13 @@ func TestProjectViewRoundTripAndIsolation(t *testing.T) {
 		a.sidebarOpen = true
 		a.sidebarManual = true
 		a.sidebarWidth = 33
-		a.sidebarAgents = true
+		a.sidebarMode = sidebarGroups
 		a.sidebarExpanded[ws1] = true
 		a.sidebarTabExpanded[key] = true
 		a.focus = FocusSidebar
 	})
 	a.withClientView(other, func() {
-		if a.sidebarExpanded[ws1] || a.sidebarTabExpanded[key] || a.sidebarAgents {
+		if a.sidebarExpanded[ws1] || a.sidebarTabExpanded[key] || a.sidebarMode != sidebarSpaces {
 			t.Fatal("sidebar state leaked to another client")
 		}
 	})
@@ -310,7 +310,7 @@ func TestProjectViewRoundTripAndIsolation(t *testing.T) {
 	if got.wsID != ws1 || got.tabByWS[ws1] != tab2 || got.tabByWS[ws2.ID] != ws2.WorkspaceTab.ID || got.tabByWS[999999] != 0 {
 		t.Fatalf("incorrect tab restore: %v", got.tabByWS)
 	}
-	if got.focus != FocusSidebar || !got.sidebarOpen || !got.sidebarManual || got.sidebarWidth != 33 || !got.sidebarAgents || !got.sidebarExpanded[ws1] || !got.sidebarTabExpanded[key] {
+	if got.focus != FocusSidebar || !got.sidebarOpen || !got.sidebarManual || got.sidebarWidth != 33 || got.sidebarMode != sidebarGroups || !got.sidebarExpanded[ws1] || !got.sidebarTabExpanded[key] {
 		t.Fatal("independent navigation state lost")
 	}
 }

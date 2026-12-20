@@ -25,6 +25,7 @@ const (
 )
 
 type ModalItem struct {
+	buttons      []modalButton
 	task         *taskRow
 	warning      bool
 	Label        string
@@ -42,22 +43,24 @@ type ModalItem struct {
 // Modal is the single unified overlay widget powering Command Palette, Quick Open,
 // New Workspace/Worktree, Agent/Model/Theme pickers, and API Key setup.
 type Modal struct {
-	taskTable   *viewTable
-	list        viewList
-	projectMode string
-	Title       string
-	Placeholder string
-	Hint        string
-	Input       string
-	Secret      bool
-	Filterable  bool
-	IsFilePath  bool
-	Items       []ModalItem
-	Visible     []ModalItem
-	Selected    int
-	OnSubmit    func(input string)
-	OnHighlight func(item ModalItem, idx int)
-	OnCancel    func()
+	formOwner    *FormModal
+	formFieldKey string
+	taskTable    *viewTable
+	list         viewList
+	projectMode  string
+	Title        string
+	Placeholder  string
+	Hint         string
+	Input        string
+	Secret       bool
+	Filterable   bool
+	IsFilePath   bool
+	Items        []ModalItem
+	Visible      []ModalItem
+	Selected     int
+	OnSubmit     func(input string)
+	OnHighlight  func(item ModalItem, idx int)
+	OnCancel     func()
 
 	// Confirm modals accept y/n shortcuts in addition to Enter/Esc.
 	Confirm bool
@@ -249,6 +252,11 @@ func (a *App) openModal(m *Modal) {
 }
 
 func (a *App) closeModalOrBack() {
+	if a.modal != nil && a.modal.formOwner != nil {
+		a.formModal = a.modal.formOwner
+		a.modal = nil
+		return
+	}
 	if a.modal != nil && a.modal.OnCancel != nil {
 		a.modal.OnCancel()
 	}
@@ -727,7 +735,11 @@ func (a *App) activateModalItem(idx int) bool {
 	if prev == nil || idx < 0 || idx >= len(prev.Visible) || prev.Visible[idx].Action == nil {
 		return false
 	}
-	action := prev.Visible[idx].Action
+	return a.activateModalAction(prev.Visible[idx].Action)
+}
+
+func (a *App) activateModalAction(action func()) bool {
+	prev := a.modal
 	a.modal = nil
 	a.inModalAction = true
 	action()

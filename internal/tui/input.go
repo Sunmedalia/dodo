@@ -764,11 +764,27 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 	if a.sidebarIdx >= len(entries) {
 		a.sidebarIdx = max(0, len(entries)-1)
 	}
+	if a.sidebarMode == sidebarGroups {
+		switch name {
+		case "n":
+			a.openGroupCreateModal(0)
+			return
+		case "m", "space":
+			if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
+				a.openGroupMembers(entries[a.sidebarIdx].groupID)
+			}
+			return
+		case "x", "delete", "r", "t":
+			return
+		}
+	}
 	switch name {
 	case "escape":
 		a.SyncFocusWithActivePane()
 	case "tab":
-		a.setSidebarAgents(!a.sidebarAgents)
+		a.setSidebarMode((a.sidebarMode + 1) % sidebarModeCount)
+	case "backtab", "shift+tab":
+		a.setSidebarMode((a.sidebarMode + sidebarModeCount - 1) % sidebarModeCount)
 	case "space":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
@@ -786,7 +802,7 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 			}
 		}
 	case "p":
-		if !a.sidebarAgents {
+		if a.sidebarMode == sidebarSpaces {
 			a.toggleSidebarShowPanes()
 		}
 	case "l", "right":
@@ -810,8 +826,8 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		}
 		a.SyncFocusWithActivePane()
 	case "h", "left":
-		if a.sidebarAgents {
-			a.setSidebarAgents(false)
+		if a.sidebarMode != sidebarSpaces {
+			a.setSidebarMode(sidebarSpaces)
 			return
 		}
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
@@ -853,7 +869,9 @@ func (a *App) handleSidebarKey(_ *tcell.EventKey, name string) {
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
 			switch {
-			case a.sidebarAgents:
+			case a.sidebarMode == sidebarGroups:
+				a.openGroupPaneWithID(e.groupID)
+			case a.sidebarMode == sidebarAgents:
 				a.focusAgentPane(e.paneID)
 			case e.isPane:
 				a.switchWorkspaceTab(e.wsID, e.tabID)
@@ -1347,11 +1365,23 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		}
 		if pressed {
 			if !m.rect.Contains(x, y) {
+				if m.formOwner != nil {
+					a.closeModalOrBack()
+					return true
+				}
 				a.dismissAllModals()
 				return true
 			}
 			if m.mouseSelect && m.itemRect.Contains(x, y) {
-				a.activateModalItem(m.firstItem + y - m.itemRect.Y)
+				idx := m.firstItem + y - m.itemRect.Y
+				if idx >= 0 && idx < len(m.Visible) {
+					for _, b := range m.Visible[idx].buttons {
+						if b.rect.Contains(x, y) {
+							return a.activateModalAction(b.action)
+						}
+					}
+				}
+				a.activateModalItem(idx)
 				return true
 			}
 		}

@@ -7,7 +7,8 @@ Dodo provides multi-agent `@mention` group rooms backed by SQLite so the human o
 When you receive a `<group_context group="#name" id="grp_..." you="@alias" dispatch="gdsp_...">` message:
 
 - **Inside Dodo Native Agent**: call the built-in `GroupPost` tool with `group`, `dispatch`, `reply_to`, and Markdown `body`.
-- **Inside an external CLI harness**: prefer `dodo group reply --stdin` so backticks, quotes, and `$vars` are preserved verbatim:
+- **AGY with a marked reply envelope**: follow the envelope’s BEGIN and END instructions and answer directly. Do not invoke the reply CLI or request sandbox exceptions for delivery.
+- **Other external CLI harnesses**: prefer `dodo group reply --stdin` so backticks, quotes, and `$vars` are preserved verbatim:
   ```sh
   dodo group reply --group "$DODO_GROUP_ID" --dispatch gdsp_... --reply-to gmsg_... --stdin <<'EOF'
   Your concise Markdown reply here.

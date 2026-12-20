@@ -169,17 +169,18 @@ type terminalStart struct {
 }
 
 type terminalSpawnOpts struct {
-	program      string
-	programArgs  []string
-	interactive  bool
-	startQueue   *[]terminalStart
-	Dir          string
-	Title        string
-	Cmd          string
-	DirectCmd    bool
-	ExtraEnv     []string
-	PresetPaneID int
-	PresetUID    string
+	program        string
+	programArgs    []string
+	cleanupProgram func()
+	interactive    bool
+	startQueue     *[]terminalStart
+	Dir            string
+	Title          string
+	Cmd            string
+	DirectCmd      bool
+	ExtraEnv       []string
+	PresetPaneID   int
+	PresetUID      string
 }
 
 func shellDirectCommandArgs(shell, cmd string) []string {
@@ -2103,6 +2104,9 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				})
 			},
 			OnExited: func(info terminal.ExitInfo) {
+				if spawnOpts.cleanupProgram != nil {
+					spawnOpts.cleanupProgram()
+				}
 				var closeFloating *Pane
 				var closeLastApp bool
 				// Wait until tab.Session is populated so fast-exiting commands
@@ -2755,6 +2759,13 @@ func (m *WorkspaceManager) ResetLastWorkspace(wsID int) error {
 	m.mu.Unlock()
 
 	for _, p := range panes {
+		if p != nil {
+			var tabID int
+			if p.tab != nil {
+				tabID = p.tab.ID
+			}
+			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: oldWS.ID, TabID: tabID, PaneID: p.ID, PaneUID: p.UID})
+		}
 		closePaneResources(p)
 	}
 	m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: oldWS.ID, Detail: oldWS.DisplayTitle()})
@@ -2910,6 +2921,13 @@ func (m *WorkspaceManager) CloseWorkspace(wsID int) error {
 	m.mu.Unlock()
 
 	for _, p := range panes {
+		if p != nil {
+			var tabID int
+			if p.tab != nil {
+				tabID = p.tab.ID
+			}
+			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tabID, PaneID: p.ID, PaneUID: p.UID})
+		}
 		closePaneResources(p)
 	}
 	m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: ws.ID})
@@ -3212,7 +3230,7 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 			tab.Layout = &LayoutNode{PaneID: promoted.PaneID}
 			tab.ActivePaneID = promoted.PaneID
 			tab.ZoomedPaneID = 0
-			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: p.ID})
+			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: p.ID, PaneUID: p.UID})
 			go closePaneResources(p)
 			return false, nil
 		}
@@ -3233,7 +3251,7 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 			if tab == ws.WorkspaceTab {
 				ws.WorkspaceTab = ws.tabs[min(idx, len(ws.tabs)-1)]
 			}
-			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: p.ID})
+			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: p.ID, PaneUID: p.UID})
 			go closePaneResources(p)
 			return false, nil
 		}
@@ -3245,10 +3263,6 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 	}
 	// If this pane is the sole pane in the workspace and other workspaces exist, close the workspace.
 	if len(m.workspaces) > 1 {
-		var tabID int
-		if p.tab != nil {
-			tabID = p.tab.ID
-		}
 		panes := make([]*Pane, 0, len(ws.Panes))
 		for _, wp := range ws.Panes {
 			panes = append(panes, wp)
@@ -3257,7 +3271,15 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 		if m.activeWSID == ws.ID {
 			m.activeWSID = m.workspaces[min(wsIdx, len(m.workspaces)-1)].ID
 		}
-		m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tabID, PaneID: p.ID})
+		for _, wp := range panes {
+			if wp != nil {
+				var wpTabID int
+				if wp.tab != nil {
+					wpTabID = wp.tab.ID
+				}
+				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: wpTabID, PaneID: wp.ID, PaneUID: wp.UID})
+			}
+		}
 		m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: ws.ID})
 		for _, wp := range panes {
 			go closePaneResources(wp)
@@ -3337,7 +3359,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 	if tab.ActivePaneID == paneID {
 		tab.ActivePaneID = tab.Layout.LeafIDs()[0]
 	}
-	m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID})
+	m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
 	go closePaneResources(p)
 	return nil
 }

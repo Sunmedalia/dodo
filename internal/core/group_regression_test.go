@@ -543,3 +543,317 @@ func checkGroupWorkerReceipt(t *testing.T, m *WorkspaceManager, agent, want stri
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+func TestGroupAGYReplyWithoutDaemonCommand(t *testing.T) {
+	m, e, g := groupFixture(t)
+	req, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@alice hi"})
+	if err != nil || len(req.Dispatches) != 1 {
+		t.Fatal(err)
+	}
+	d := req.Dispatches[0]
+	members, _ := e.Store().ListMembers(g.ID)
+	self := group.Member{AgentID: "agy", Alias: "alice", ID: d.MemberID}
+	dispatcher := m.groups.dispatcher
+	prompt := dispatcher.buildContextEnvelope(g, members, self, req.Message, d, false)
+	if !strings.Contains(prompt, "BEGIN-"+d.ID) || strings.Contains(prompt, "dodo group reply") || strings.Contains(prompt, "--handoff") {
+		t.Fatal(prompt)
+	}
+	reply := "● BEGIN-" + d.ID + "\r\n你好！\nEND-" + d.ID + "\nstatus"
+	for _, bad := range []string{prompt, reply + reply, strings.ReplaceAll(reply, d.ID, "other"), "BEGIN-" + d.ID + "\npartial"} {
+		if agyReply(d.ID, "", bad) != "" {
+			t.Fatal("accepted ambiguous capture")
+		}
+	}
+	dispatcher.settleFromPTYCapture(d.ID, "", prompt+"\n"+reply, "", true)
+	r, err := e.Store().Round(g.ID, req.Message.Code)
+	if err != nil || len(r.Messages) != 2 || r.Messages[1].Body != "你好！" || r.Replied != 1 {
+		t.Fatal(r, err)
+	}
+}
+
+func TestGroupPaneCloseClearsMembershipsAndQueues(t *testing.T) {
+	m, e, g := groupFixture(t)
+	p, err := m.SplitActive(SplitHorizontal, PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.Store().CreateGroup("other", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ds []group.Dispatch
+	for _, id := range []string{g.ID, other.ID} {
+		if _, err = e.Store().AddMember(group.Member{GroupID: id, AgentID: "pi", Alias: "pi", PaneUID: p.UID, Source: group.SourceSpawned}, false); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			res, err := e.PostMessage(group.PostInput{GroupRef: id, Body: "@pi test"})
+			if err != nil || len(res.Dispatches) != 1 {
+				t.Fatal(res, err)
+			}
+			ds = append(ds, res.Dispatches...)
+		}
+	}
+	if err = m.ClosePane(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		rows, err := e.Store().FindMembersByPaneUID(p.UID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stale member", rows)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, d := range ds {
+		current, err := e.Store().GetDispatch(d.ID)
+		if err != nil || current.Status != group.DispatchCancelled {
+			t.Fatal(current, err)
+		}
+	}
+}
+
+func TestGroupLaunchSettings(t *testing.T) {
+	for _, tc := range []struct{ agent, level, want string }{
+		{"agy", "max", "--model model --effort max"}, {"pi", "off", "--model model --thinking off"}, {"codex", "high", "--model model -c model_reasoning_effort=\"high\""}, {"grok", "low", "--model model --effort low"}, {"opencode", "", "--model model"},
+	} {
+		args, err := groupLaunchArgs(tc.agent, "model", tc.level)
+		if err != nil || strings.Join(args, " ") != tc.want {
+			t.Fatal(args, err)
+		}
+	}
+	if _, err := groupLaunchArgs("pi", "model", "wrong"); err == nil {
+		t.Fatal("invalid thinking level")
+	}
+}
+
+func TestGroupRemovalPinnedToMemberID(t *testing.T) {
+	m, e, g := groupFixture(t)
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil || len(members) != 2 {
+		t.Fatal(members, err)
+	}
+	old := members[0]
+	if _, err = e.Store().UpdateMember(g.ID, old.Alias, func(row *group.Member) error { row.Alias = "renamed"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: old.Alias, AgentID: "pi", PaneUID: "pn_new"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.RemoveGroupMemberByID(g.ID, old.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.RemoveGroupMemberByID(g.ID, old.ID, false); err == nil {
+		t.Fatal("stale confirmation succeeded")
+	}
+	rows, err := e.Store().FindMembersByPaneUID(replacement.PaneUID)
+	if err != nil || len(rows) != 1 || rows[0].ID != replacement.ID {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestGroupNativeLaunchEffort(t *testing.T) {
+	m, _, g := groupFixture(t)
+	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, AgentID: "dodo", ReasoningEffort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := m.ActiveWorkspace().Panes[m.WorkerPaneID(mem.PaneUID)]
+	if p == nil || p.Agent == nil || p.Agent.Snapshot().ReasoningEffort != "high" {
+		t.Fatal("effort not applied")
+	}
+}
+
+func TestGroupInteractiveLaunchVariants(t *testing.T) {
+	for _, tc := range []struct{ agent, effort, want string }{
+		{"amp", "high", "--model model --effort high"},
+		{"cline", "xhigh", "--model model --thinking xhigh"},
+		{"kimi", "off", "--model model --no-thinking"},
+		{"kimi", "on", "--model model --thinking"},
+		{"copilot", "medium", "--model model --reasoning-effort medium"},
+		{"kiro", "", "chat --model model"},
+		{"goose", "", "session"},
+		{"omp", "auto", "--model model --thinking=auto"},
+		{"kilo", "", "--model model"},
+	} {
+		args, err := groupLaunchArgs(tc.agent, "model", tc.effort)
+		if err != nil || strings.Join(args, " ") != tc.want {
+			t.Fatal(tc.agent, args, err)
+		}
+	}
+	path, err := droidGroupSettings("provider/name", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(path)
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(raw)) != `{"sessionDefaultSettings":{"model":"provider/name","reasoningEffort":"high"}}` {
+		t.Fatal(string(raw), err)
+	}
+	if runtime.GOOS != "windows" {
+		bin := filepath.Join(t.TempDir(), "opencode")
+		for _, tc := range []struct{ help, want string }{{"  mini  Start the minimal interactive interface", "mini --model provider/id"}, {"  --model, -m  Model to use", "--model provider/id"}} {
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '"+tc.help+"'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			args := openCodeInteractiveArgs(t.Context(), bin, []string{"--model", "provider/id"})
+			if strings.Join(args, " ") != tc.want {
+				t.Fatal(tc.help, args)
+			}
+		}
+	}
+}
+
+func TestGroupAGYStopHookAndCRLF(t *testing.T) {
+	m, e, g := groupFixture(t)
+	d := postWorking(t, e, g, "@alice check")
+	disp := m.groups.dispatcher
+	ch := make(chan string, 1)
+	disp.mu.Lock()
+	disp.hookStopSignals[d.ID] = ch
+	disp.mu.Unlock()
+	disp.setPendingGroupContextEntry(d.PaneUID, d.ID, "ctx", true)
+	req := daemon.MuxHookRequest{SessionID: "conv-1", Message: "[dispatch " + d.ID + "]", Payload: map[string]any{"conversationId": "conv-1"}}
+	if m.takePendingGroupContext(d.PaneUID, req) != "ctx" {
+		t.Fatal("context not bound")
+	}
+
+	// Unmarked Stop, stale markers, and mismatched conversationId must be rejected.
+	m.notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "terminationReason": "NO_TOOL_CALL"})
+	m.notifyGroupHookStop(d.PaneUID, "BEGIN-other\r\nstale\r\nEND-other", map[string]any{"conversationId": "conv-1"})
+	m.notifyGroupHookStop(d.PaneUID, "BEGIN-"+d.ID+"\r\nwrong\r\nEND-"+d.ID, map[string]any{"conversationId": "conv-2"})
+	select {
+	case got := <-ch:
+		t.Fatalf("unexpected stop delivery: %q", got)
+	default:
+	}
+
+	// Valid AGY Stop with conversationId and CRLF multiline body delivers and normalizes line endings.
+	msg := "BEGIN-" + d.ID + "\r\nline1\r\nline2\r\nEND-" + d.ID + "\r\nfooter"
+	m.notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "last_assistant_message": msg})
+	select {
+	case got := <-ch:
+		parsed := agyReply(d.ID, "", got)
+		if parsed != "line1\nline2" || strings.Contains(parsed, "\r") {
+			t.Fatalf("got %q want %q", parsed, "line1\\nline2")
+		}
+	default:
+		t.Fatal("missing AGY stop hook delivery")
+	}
+}
+
+func TestGroupWorkspaceCloseAndOutputBurstCleanup(t *testing.T) {
+	m, e, g := groupFixture(t)
+	ws2, pVis := m.CreateSharedWorkspace("wt2", PaneTerminal)
+	if ws2 == nil || pVis == nil {
+		t.Fatal("failed to create second workspace")
+	}
+	m.mu.Lock()
+	pHidden := m.newPaneWithOptsLocked(ws2, ws2.WorkspaceTab, PaneTerminal, terminalSpawnOpts{})
+	ws2.WorkspaceTab.Hidden = append(ws2.WorkspaceTab.Hidden, &HiddenPane{
+		PaneID: pHidden.ID, Kind: pHidden.Kind, GroupManaged: true, Axis: SplitHorizontal, Ratio: 0.5,
+	})
+	m.mu.Unlock()
+
+	var ds []group.Dispatch
+	for i, p := range []*Pane{pVis, pHidden} {
+		alias := fmt.Sprintf("wt%d", i+1)
+		if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, AgentID: "pi", Alias: alias, PaneUID: p.UID, Source: group.SourceSpawned}, false); err != nil {
+			t.Fatal(err)
+		}
+		res, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@" + alias + " test"})
+		if err != nil || len(res.Dispatches) != 1 {
+			t.Fatal(res, err)
+		}
+		ds = append(ds, res.Dispatches...)
+	}
+
+	for i := 0; i < 100; i++ {
+		m.publishEvent(daemon.MuxEvent{Type: "pane.output", WorkspaceID: ws2.ID, PaneID: pVis.ID, Text: "burst"})
+	}
+	if err := m.CloseWorkspace(ws2.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		m.publishEvent(daemon.MuxEvent{Type: "pane.output", WorkspaceID: ws2.ID, PaneID: pVis.ID, Text: "burst"})
+	}
+
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		rows1, err1 := e.Store().FindMembersByPaneUID(pVis.UID)
+		rows2, err2 := e.Store().FindMembersByPaneUID(pHidden.UID)
+		if err1 != nil || err2 != nil {
+			t.Fatal(err1, err2)
+		}
+		if len(rows1) == 0 && len(rows2) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stale members after workspace close: vis=%v hidden=%v", rows1, rows2)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, d := range ds {
+		cur, err := e.Store().GetDispatch(d.ID)
+		if err != nil || cur.Status != group.DispatchCancelled {
+			t.Fatalf("dispatch %s status=%v err=%v", d.ID, cur.Status, err)
+		}
+	}
+}
+
+func TestGroupHideSessionTitleAndKindIsolation(t *testing.T) {
+	m, _, g := groupFixture(t)
+	ws2, p := m.CreateSharedWorkspace("wt2", PaneTerminal)
+	if ws2 == nil || p == nil {
+		t.Fatal("failed to create second workspace")
+	}
+	if err := m.HideGroupSession(p.ID, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	grpPane := ws2.Panes[ws2.WorkspaceTab.ActivePaneID]
+	m.mu.RUnlock()
+	if grpPane == nil || grpPane.Kind != PaneGroup || grpPane.GroupID != g.ID || grpPane.CustomTitle != "#review" {
+		t.Fatalf("unexpected fallback group pane: %+v", grpPane)
+	}
+
+	// Group-managed hidden terminal must not be hijacked by PaneState/TogglePane(PaneTerminal).
+	if st := m.PaneState(PaneTerminal); st != PaneAbsent {
+		t.Fatalf("PaneState(PaneTerminal)=%v want PaneAbsent", st)
+	}
+	toggled := m.TogglePane(PaneTerminal)
+	if toggled == nil || toggled.ID == p.ID {
+		t.Fatalf("TogglePane(PaneTerminal) hijacked hidden group pane %d", p.ID)
+	}
+
+	// Hide the group pane inside its tab, then hide a sole-pane member in another tab of ws2;
+	// HideGroupSession must fold into the existing tab instead of creating a duplicate PaneGroup.
+	m.mu.Lock()
+	grpTab := grpPane.tab
+	if err := m.hidePaneLocked(grpPane); err != nil {
+		m.mu.Unlock()
+		t.Fatal(err)
+	}
+	m.mu.Unlock()
+	solePane, _ := m.newTabIn(ws2.ID, PaneTerminal, false, terminalSpawnOpts{})
+	if err := m.HideGroupSession(solePane.ID, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	groupPaneCount := 0
+	for _, wp := range ws2.Panes {
+		if wp != nil && wp.Kind == PaneGroup && wp.GroupID == g.ID {
+			groupPaneCount++
+		}
+	}
+	folded := solePane.tab == grpTab
+	m.mu.RUnlock()
+	if groupPaneCount != 1 || !folded {
+		t.Fatalf("expected sole pane folded into existing group tab: groupPaneCount=%d folded=%t", groupPaneCount, folded)
+	}
+}

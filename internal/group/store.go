@@ -698,7 +698,7 @@ func (s *Store) UpdateMemberLastSeen(memberID string, seq int64) error {
 
 // RemoveMember removes a member and cancels its outstanding work atomically.
 func (s *Store) RemoveMember(groupRef, alias string) (Member, error) {
-	r, err := s.stopDispatches(groupRef, "", alias, true, true)
+	r, err := s.stopDispatches(groupRef, "", alias, "", true, true)
 	return r.Member, err
 }
 
@@ -711,7 +711,7 @@ type StopResult struct {
 	Dispatches []Dispatch
 }
 
-func (s *Store) stopDispatches(groupRef, ref, alias string, discard, remove bool) (StopResult, error) {
+func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, remove bool) (StopResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -738,7 +738,11 @@ func (s *Store) stopDispatches(groupRef, ref, alias string, discard, remove bool
 		args = append(args, g.ID, g.ID, r.Root)
 	}
 	if alias != "" || remove {
-		r.Member, err = scanMember(tx.QueryRow("SELECT "+memberSelectCols+" FROM group_members WHERE group_id=? AND (alias=? OR id=?)", g.ID, NormalizeAlias(alias), strings.TrimSpace(alias)))
+		if memberID != "" {
+			r.Member, err = scanMember(tx.QueryRow("SELECT "+memberSelectCols+" FROM group_members WHERE group_id=? AND id=?", g.ID, memberID))
+		} else {
+			r.Member, err = scanMember(tx.QueryRow("SELECT "+memberSelectCols+" FROM group_members WHERE group_id=? AND (alias=? OR id=?)", g.ID, NormalizeAlias(alias), strings.TrimSpace(alias)))
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return StopResult{}, ErrMemberNotFound
 		}
@@ -1206,4 +1210,24 @@ func (s *Store) ExportMarkdown(groupRef string) (string, error) {
 		b.WriteString(msg.Body + "\n\n")
 	}
 	return b.String(), nil
+}
+
+// MemberModels returns a short list of model overrides used by this agent.
+func (s *Store) MemberModels(agent string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT model_override FROM group_members WHERE agent_id=? AND model_override<>'' GROUP BY model_override ORDER BY MAX(joined_at) DESC LIMIT 20`, agent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }

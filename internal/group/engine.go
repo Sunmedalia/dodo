@@ -725,7 +725,7 @@ func (e *Engine) MarkDispatchStatus(dispatchID, status, errText string) (Dispatc
 // CancelDispatches only cancels scheduled work. Operator stops additionally
 // discard paused handoffs in their scope.
 func (e *Engine) CancelDispatches(groupRef, alias string) ([]Dispatch, error) {
-	r, err := e.store.stopDispatches(groupRef, "", alias, false, false)
+	r, err := e.store.stopDispatches(groupRef, "", alias, "", false, false)
 	if err == nil {
 		e.emitCancelled(r.Dispatches)
 	}
@@ -739,10 +739,23 @@ func (e *Engine) emitCancelled(ds []Dispatch) {
 }
 
 func (e *Engine) Stop(groupRef, roundRef, alias string, remove bool) (StopResult, error) {
-	r, err := e.store.stopDispatches(groupRef, roundRef, alias, true, remove)
+	r, err := e.store.stopDispatches(groupRef, roundRef, alias, "", true, remove)
 	if err != nil {
 		return StopResult{}, err
 	}
 	e.emitCancelled(r.Dispatches)
 	return r, nil
+}
+
+// RemoveMemberByID pins a pending confirmation or pane-close event to the
+// original membership even when another agent has taken over its alias.
+func (e *Engine) RemoveMemberByID(groupRef, id string) (StopResult, error) {
+	if id == "" {
+		return StopResult{}, ErrMemberNotFound
+	}
+	r, err := e.store.stopDispatches(groupRef, "", "", id, true, true)
+	if err == nil {
+		e.emitCancelled(r.Dispatches)
+	}
+	return r, err
 }

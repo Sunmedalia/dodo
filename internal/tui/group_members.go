@@ -84,17 +84,48 @@ func (a *App) openGroupMembers(id string) {
 		a.Toast(err.Error())
 		return
 	}
+	title := "Manage members"
+	if eng, err := a.mgr.GroupEngine(); err == nil {
+		if g, err := eng.Store().GetGroup(id); err == nil {
+			title += " · #" + g.Name
+		}
+	}
 	items := make([]ModalItem, 0, len(members)+1)
 	for _, m := range groupRoster(members, nil) {
+		detail := m.AgentID
+		for _, s := range []string{m.ModelOverride, m.Role} {
+			if s != "" {
+				detail += a.dotSep() + s
+			}
+		}
+		status := m.statusText()
+		if m.Hidden {
+			status += " · hidden"
+		}
+		var buttons []modalButton
+		if m.PaneRef != "" {
+			buttons = append(buttons, modalButton{label: "Open", action: func() { a.jumpToGroupMember(m.Member) }})
+			if !m.Hidden {
+				buttons = append(buttons, modalButton{label: "Hide", action: func() { a.hideGroupSession(a.mgr.WorkerPaneID(m.PaneUID), id) }})
+			}
+		}
+		buttons = append(buttons, modalButton{label: "Edit", action: func() { a.editGroupMember(m.Member) }}, modalButton{label: "Remove", danger: true, action: func() { a.confirmRemoveGroupTarget(id, m.Member) }})
 		items = append(items, ModalItem{
-			Label: "@" + m.Alias, Detail: strings.TrimSpace(m.AgentID + "  " + m.Role + "  " + m.PaneRef),
-			Badge: m.statusText(), Value: m.Alias + " " + m.AgentID + " " + m.Role + " " + m.statusText(),
+			buttons: buttons, Label: "@" + m.Alias, Detail: detail,
+			Badge: status, Value: m.Alias + " " + detail + " " + status,
 			Action: func() { a.openGroupMemberMenu(core.Rect{}, id, m.Member) },
 		})
 	}
 	items = append(items, ModalItem{Label: "+ Add", Action: func() { a.openGroupAddMemberModal(id) }})
-	a.openModal(&Modal{Title: fmt.Sprintf("Members (%d)", len(members)), Filterable: true, Items: items,
-		Placeholder: "Search members", Hint: "Enter actions   Esc close"})
+	a.openModal(&Modal{mouseSelect: true, Wide: true, Title: fmt.Sprintf("%s (%d)", title, len(members)), Filterable: true, Items: items,
+		Placeholder: "Find by name, role, model or status", Hint: "Enter actions   Ctrl+N add   Esc close",
+		OnKey: func(_ *tcell.EventKey, name string) bool {
+			if name == "ctrl+n" {
+				a.openGroupAddMemberModal(id)
+				return true
+			}
+			return false
+		}})
 }
 
 func (a *App) groupMemberHit(r core.Rect, id string, m group.Member) {
@@ -174,7 +205,7 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 func (a *App) drawGroupMember(r core.Rect, id string, m groupMemberRow) {
 	glyph, col := a.groupMemberGlyph(m.Status)
 	a.put(r.X, r.Y, 2, glyph, a.styles.Base.Foreground(col))
-	a.put(r.X+2, r.Y, r.W-2, a.fit("@"+m.Alias, r.W-2), a.styles.Base.Foreground(a.groupAliasColor(m.Alias)).Bold(true))
+	a.put(r.X+2, r.Y, r.W-5, a.fit("@"+m.Alias, r.W-5), a.styles.Base.Foreground(a.groupAliasColor(m.Alias)).Bold(true))
 	w := r.W - 2
 	if !m.started.IsZero() && m.Status != group.DispatchPermission {
 		d := max(time.Duration(0), time.Since(m.started)).Truncate(time.Second).String()
@@ -187,6 +218,9 @@ func (a *App) drawGroupMember(r core.Rect, id string, m groupMemberRow) {
 	}
 	a.put(r.X+2, r.Y+1, w, a.fit(m.statusText(), w), st)
 	a.groupMemberHit(r, id, m.Member)
+	btn := core.Rect{X: r.X + r.W - 3, Y: r.Y, W: 3, H: 1}
+	a.put(btn.X, btn.Y, btn.W, "[x]", a.styles.Muted)
+	a.registerClick(btn, func() { a.confirmRemoveGroupTarget(id, m.Member) })
 }
 
 func (a *App) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
@@ -204,4 +238,27 @@ func (a *App) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
 		a.groupMemberHit(core.Rect{X: x, Y: r.Y, W: w, H: 1}, id, m.Member)
 		x += w + 3
 	}
+}
+
+func (a *App) editGroupMember(m group.Member) {
+	a.openFormModal(&FormModal{Title: "Edit @" + m.Alias, SubmitLabel: "Save", Fields: []FormField{
+		newTextField("alias", "Alias", "Handle", m.Alias, true), newTextField("role", "Role", "Optional", m.Role, false),
+	}, OnSubmit: func(v map[string]string, _ map[string]bool) error {
+		eng, err := a.mgr.GroupEngine()
+		if err != nil {
+			return err
+		}
+		_, err = eng.Store().UpdateMember(m.GroupID, m.Alias, func(target *group.Member) error {
+			if target.ID != m.ID {
+				return fmt.Errorf("member has changed, reopen the list")
+			}
+			target.Alias = group.NormalizeAlias(v["alias"])
+			target.Role = strings.TrimSpace(v["role"])
+			return nil
+		})
+		if err == nil {
+			a.Toast("Updated @" + group.NormalizeAlias(v["alias"]))
+		}
+		return err
+	}})
 }

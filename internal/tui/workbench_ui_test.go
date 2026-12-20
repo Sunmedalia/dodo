@@ -74,15 +74,15 @@ func TestCompactCompanionAndAgentNavigation(t *testing.T) {
 	a.focusKind(core.PaneAgent)
 	a.SyncFocusWithActivePane()
 	a.Draw()
-	clickText(t, a, scr, a.sidebarRect.Y, "Agents")
+	chooseSidebar(t, a, scr, "Agents")
 	a.Draw()
-	if !a.sidebarAgents || a.modal != nil || len(a.sidebarEntries()) != 2 {
+	if a.sidebarMode != sidebarAgents || a.modal != nil || len(a.sidebarEntries()) != 2 {
 		t.Fatal(screenText(scr))
 	}
 	a.focus = FocusSidebar
-	a.HandleEvent(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	a.handleSidebarKey(nil, "backtab")
 	a.Draw()
-	if a.sidebarAgents || len(a.sidebarEntries()) != 1 {
+	if a.sidebarMode != sidebarSpaces || len(a.sidebarEntries()) != 1 {
 		t.Fatal("Spaces should only show the collapsed workspace")
 	}
 	a.HandleEvent(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
@@ -303,19 +303,19 @@ func TestSidebarAgentCrossWorkspace(t *testing.T) {
 	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "permission"})
 	a.switchWorkspaceByID(first.ID)
 	a.Draw()
-	clickText(t, a, scr, a.sidebarRect.Y, "Agents")
+	chooseSidebar(t, a, scr, "Agents")
 	a.Draw()
 	if a.mgr.ActiveWorkspace() != first || a.modal != nil {
 		t.Fatal("switching views changed workspace")
 	}
 	clickText(t, a, scr, a.sidebarRect.Y+5, "backend")
 	a.Draw()
-	if a.mgr.ActiveWorkspace() != other || other.ActivePane() != p || !a.sidebarAgents {
+	if a.mgr.ActiveWorkspace() != other || other.ActivePane() != p || a.sidebarMode != sidebarAgents {
 		t.Fatal(screenText(scr))
 	}
-	clickText(t, a, scr, a.sidebarRect.Y, "Spaces")
+	chooseSidebar(t, a, scr, "Spaces")
 	a.Draw()
-	if a.sidebarAgents || a.sidebarIdx != 1 {
+	if a.sidebarMode != sidebarSpaces || a.sidebarIdx != 1 {
 		t.Fatal("missing current workspace after return")
 	}
 }
@@ -407,7 +407,7 @@ func TestReviewBadgeMatchesCurrentWorkspace(t *testing.T) {
 func TestSidebarDetectedAgentActivity(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 140, 40)
 	term := a.mgr.FocusKind(core.PaneTerminal)
-	a.setSidebarAgents(true)
+	a.setSidebarMode(sidebarAgents)
 	for _, tc := range []struct {
 		running      bool
 		glyph, label string
@@ -946,7 +946,7 @@ func TestSidebarPointerFocusAndCollapsedEdge(t *testing.T) {
 			t.Fatalf("cell %d,%d got %q want %q", x, y, ch, want)
 		}
 	}
-	for _, row := range []int{y + 15, y} {
+	for _, row := range []int{y + 15, y + 1} {
 		click(4, row)
 		if a.focus != FocusSidebar {
 			t.Fatalf("expected sidebar focus after clicking row %d", row)
@@ -1138,4 +1138,20 @@ func TestZenPermissionReturnShortcut(t *testing.T) {
 	if a.paneReturn.from != 0 {
 		t.Fatal("manual focus change in Zen mode left a stale return")
 	}
+}
+
+func chooseSidebar(t *testing.T, a *App, scr tcell.Screen, label string) {
+	t.Helper()
+	clickText(t, a, scr, a.sidebarRect.Y, sidebarNames[a.sidebarMode])
+	a.Draw()
+	if a.modal == nil || !a.modal.Dropdown {
+		t.Fatal("expected sidebar menu")
+	}
+	for i, it := range a.modal.Visible {
+		if it.Label == label {
+			clickText(t, a, scr, a.modal.itemRect.Y+i, label)
+			return
+		}
+	}
+	t.Fatal("missing sidebar option", label)
 }

@@ -206,6 +206,9 @@ func (m *WorkspaceManager) publishEvent(ev daemon.MuxEvent) {
 			ev.PaneRef = PaneRef(ev.WorkspaceID, ev.TabID, ev.PaneID)
 		}
 		m.events.Publish(ev)
+		if ev.Type == "pane.closed" && ev.PaneUID != "" {
+			m.notifyGroupPaneClosed(ev.PaneUID)
+		}
 		if ev.Type == "pane.created" && m.inbox != nil {
 			// Panes created by this process are owned by it (every new
 			// workspace/tab creates its panes through pane.created).
