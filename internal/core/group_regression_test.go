@@ -1,16 +1,21 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
 
 	"dodo/internal/config"
 	"dodo/internal/daemon"
@@ -1149,5 +1154,129 @@ func TestGroupQueuedDispatchDoesNotFollowReopenedPane(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("stale dispatch did not settle")
+	}
+}
+
+type groupTestBackend struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	agent string
+	pgid  int
+	done  chan struct{}
+	once  sync.Once
+}
+
+func newGroupTestBackend(agent string, pgid int) *groupTestBackend {
+	return &groupTestBackend{agent: agent, pgid: pgid, done: make(chan struct{})}
+}
+
+func (b *groupTestBackend) Read([]byte) (int, error) {
+	<-b.done
+	return 0, io.EOF
+}
+
+func (b *groupTestBackend) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *groupTestBackend) Resize(int, int) error { return nil }
+func (b *groupTestBackend) Wait() error           { <-b.done; return nil }
+func (b *groupTestBackend) Close() error {
+	b.once.Do(func() { close(b.done) })
+	return nil
+}
+func (b *groupTestBackend) Inspect(string, string) (terminal.Inspection, bool) {
+	return terminal.Inspection{Agent: b.agent, ForegroundPGID: b.pgid}, true
+}
+func (b *groupTestBackend) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestGroupSendInputIgnoresPassiveUIAndRecoversAfterCtrlC(t *testing.T) {
+	m, e, g := groupFixture(t)
+	wsID := m.ActiveWorkspace().ID
+	termPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	backend := newGroupTestBackend("pi", 4242)
+	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	tab := termPane.ActiveTerminal()
+	tab.VTMu.Lock()
+	tab.Session = sess
+	tab.VTMu.Unlock()
+	sess.Feed([]byte("\x1b[?2004h\x1b[?1004h\x1b[?1000h"))
+
+	mem, err := e.Store().AddMember(group.Member{
+		GroupID: g.ID,
+		Alias:   "pi",
+		AgentID: "pi",
+		Source:  group.SourceAttached,
+		PaneUID: termPane.UID,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp := m.groups.dispatcher
+	disp.bindTerminal(mem.ID, groupTerminalBinding{uid: termPane.UID, session: sess, processID: 4242, sessionID: "pi-sess-1"})
+
+	idle := func() {
+		t.Helper()
+		if _, err := m.muxHook(context.Background(), daemon.MuxHookRequest{
+			Agent:     "pi",
+			Event:     "idle",
+			Target:    termPane.ScopeRef(wsID),
+			SessionID: "pi-sess-1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sess.Paste("previous")
+	sess.Key(uv.Key{Code: uv.KeyEnter})
+	idle()
+	sess.Focus()
+	sess.Mouse(uv.MouseClickEvent{X: 2, Y: 1, Button: uv.MouseLeft})
+	if err := sess.Resize(90, 25); err != nil {
+		t.Fatal(err)
+	}
+	sess.Key(uv.Key{Code: uv.KeyPgUp})
+	sess.Blur()
+	if !sess.LastInteractionAt().After(sess.LastSubmitAt()) {
+		t.Fatal("expected passive UI interaction after idle hook")
+	}
+
+	d1 := postWorking(t, e, g, "@pi first")
+	if err := disp.sendGroupInput(t.Context(), mem, sess, d1.ID, "first-group-msg"); err != nil {
+		t.Fatalf("sendGroupInput after passive UI failed: %v", err)
+	}
+	if out := backend.String(); !strings.Contains(out, "first-group-msg") || !strings.Contains(out, "\r") {
+		t.Fatalf("expected payload and Enter in backend, got %q", out)
+	}
+
+	idle()
+	sess.Key(uv.Key{Code: 'x', Text: "x"})
+	d2 := postWorking(t, e, g, "@pi blocked-by-draft")
+	if err := disp.sendGroupInput(t.Context(), mem, sess, d2.ID, "blocked-msg"); !errors.Is(err, terminal.ErrPendingInput) {
+		t.Fatalf("expected ErrPendingInput with draft, got %v", err)
+	}
+	sess.Key(uv.Key{Code: uv.KeyEscape})
+	if err := disp.sendGroupInput(t.Context(), mem, sess, d2.ID, "still-blocked"); !errors.Is(err, terminal.ErrPendingInput) {
+		t.Fatalf("expected ErrPendingInput after Esc, got %v", err)
+	}
+	sess.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
+	if !disp.terminalMatches(mem, sess, true) {
+		t.Fatal("expected terminal ready after Ctrl+C")
+	}
+	if err := disp.sendGroupInput(t.Context(), mem, sess, d2.ID, "recovered-msg"); err != nil {
+		t.Fatalf("sendGroupInput after Ctrl+C failed: %v", err)
+	}
+	if out := backend.String(); !strings.Contains(out, "recovered-msg") {
+		t.Fatalf("expected recovered payload in backend, got %q", out)
 	}
 }

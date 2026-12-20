@@ -321,7 +321,7 @@ func (w workerRuntime) Wake(ctx context.Context, uid, msg string) bool {
 		}
 		return a.Send(msg, nil) == nil
 	}
-	if s == nil || st == nil || (st.State != "completed" && st.State != "idle") || time.Since(st.UpdatedAt) < time.Second || s.LastInteractionAt().After(s.LastSubmitAt()) || s.LastSubmitAt().After(st.UpdatedAt) || !s.BracketedPasteEnabled() {
+	if s == nil || st == nil || (st.State != "completed" && st.State != "idle") || time.Since(st.UpdatedAt) < time.Second || s.HasPendingPromptInput() || s.LastSubmitAt().After(st.UpdatedAt) || !s.BracketedPasteEnabled() {
 		return false
 	}
 	if ctx.Err() != nil || st.Agent == "" || !w.matchesWorker(uid, s, st, false) {
@@ -349,7 +349,7 @@ func (w workerRuntime) Wake(ctx context.Context, uid, msg string) bool {
 		return false
 	}
 	_, current, latest := w.target(uid)
-	if current != s || latest != st || s.LastInteractionAt().After(s.LastSubmitAt()) || s.LastSubmitAt().After(st.UpdatedAt) || !s.BracketedPasteEnabled() {
+	if current != s || latest != st || s.HasPendingPromptInput() || s.LastSubmitAt().After(st.UpdatedAt) || !s.BracketedPasteEnabled() {
 		return false
 	}
 	return s.SendInput(msg, terminal.InputOptions{Sanitize: true, Submit: true}) == nil

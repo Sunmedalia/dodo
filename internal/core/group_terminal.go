@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"dodo/internal/group"
@@ -95,14 +94,14 @@ func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group
 }
 
 func (d *groupDispatcher) sendGroupInput(ctx context.Context, member group.Member, s *terminal.Session, id, text string) error {
-	if !d.terminalMatches(member, s, true) || s.LastInteractionAt().After(s.LastSubmitAt()) {
-		return errors.New("agent busy, changed, or has pending input")
-	}
-	last := s.LastInteractionAt()
+	// Check readiness on the writer just before paste. Once pasted, the
+	// agent may redraw, so only revalidate the binding before Enter.
+	beforePaste := true
 	return s.SubmitGuarded(text, func() bool {
-		if ctx.Err() != nil || !d.terminalMatches(member, s, false) || s.LastInteractionAt() != last {
+		if ctx.Err() != nil || !d.terminalMatches(member, s, beforePaste) {
 			return false
 		}
+		beforePaste = false
 		cur, err := d.engine.Store().GetDispatch(id)
 		return ctx.Err() == nil && err == nil && !group.IsTerminalDispatchStatus(cur.Status)
 	})
