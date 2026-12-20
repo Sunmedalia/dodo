@@ -1182,7 +1182,7 @@ func (b *groupTestBackend) Write(p []byte) (int, error) {
 }
 
 func (b *groupTestBackend) Resize(int, int) error { return nil }
-func (b *groupTestBackend) Wait() error         { <-b.done; return nil }
+func (b *groupTestBackend) Wait() error           { <-b.done; return nil }
 func (b *groupTestBackend) Close() error {
 	b.once.Do(func() { close(b.done) })
 	return nil

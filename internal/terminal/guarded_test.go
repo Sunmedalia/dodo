@@ -138,14 +138,17 @@ func TestGuardedInputEscapeMidFlightAborts(t *testing.T) {
 
 func TestGuardedInputProtectsDraftAcrossIdle(t *testing.T) {
 	for name, edit := range map[string]func(*Session){
-		"control paste":                   func(s *Session) { s.Paste("draft\x03") },
-		"key":                             func(s *Session) { s.Key(uv.Key{Code: 'x', Text: "x"}) },
-		"newline":                         func(s *Session) { s.Key(uv.Key{Code: uv.KeyEnter, Mod: uv.ModShift}) },
-		"ctrl+enter":                      func(s *Session) { s.Key(uv.Key{Code: 'a', Text: "a"}); s.Key(uv.Key{Code: uv.KeyEnter, Mod: uv.ModCtrl}) },
-		"paste":                           func(s *Session) { s.Paste("draft") },
+		"control paste": func(s *Session) { s.Paste("draft\x03") },
+		"key":           func(s *Session) { s.Key(uv.Key{Code: 'x', Text: "x"}) },
+		"newline":       func(s *Session) { s.Key(uv.Key{Code: uv.KeyEnter, Mod: uv.ModShift}) },
+		"ctrl+enter": func(s *Session) {
+			s.Key(uv.Key{Code: 'a', Text: "a"})
+			s.Key(uv.Key{Code: uv.KeyEnter, Mod: uv.ModCtrl})
+		},
+		"paste":                            func(s *Session) { s.Paste("draft") },
 		"bracketed trailing newline paste": func(s *Session) { s.Paste("draft\n") },
-		"insert":                          func(s *Session) { _ = s.SendInput("draft", InputOptions{}) },
-		"draft then esc":                  func(s *Session) { s.Paste("draft"); s.Key(uv.Key{Code: uv.KeyEscape}) },
+		"insert":                           func(s *Session) { _ = s.SendInput("draft", InputOptions{}) },
+		"draft then esc":                   func(s *Session) { s.Paste("draft"); s.Key(uv.Key{Code: uv.KeyEscape}) },
 		"draft then kitty esc": func(s *Session) {
 			s.Feed([]byte("\x1b[>1u"))
 			s.Paste("draft")
