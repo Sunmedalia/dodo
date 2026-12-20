@@ -423,8 +423,33 @@ func (a *App) confirmRemoveGroupTarget(groupID string, target group.Member) {
 	a.openConfirmModal("Remove @"+target.Alias+"?", "Cancel group work and keep the pane open.", "Remove member", remove(false), extra...)
 }
 
-// Only operator-entered instructions cross into orchestration. Peer messages
-// remain discussion data and are never promoted to executable work implicitly.
+// Only operator-entered instructions (and, when explicitly chosen in the
+// confirmation modal, human /decision records from the same round) cross into
+// orchestration. Peer messages remain discussion data and are never promoted
+// to executable work implicitly.
+func roundHumanDecisions(r group.Round) []group.Message {
+	var out []group.Message
+	for _, m := range r.Messages {
+		if m.SenderType == group.SenderHuman && m.Intent == "decision" && strings.TrimSpace(m.Body) != "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func formatGroupTaskSpec(spec string, decisions []group.Message) string {
+	if len(decisions) == 0 {
+		return spec
+	}
+	var b strings.Builder
+	b.WriteString(spec)
+	b.WriteString("\n\nConfirmed decision(s):")
+	for _, d := range decisions {
+		fmt.Fprintf(&b, "\n- [%s] %s", d.Code, strings.TrimSpace(d.Body))
+	}
+	return b.String()
+}
+
 func (a *App) confirmGroupTask(eng *group.Engine, id, ref, arg string) {
 	alias, spec, ok := strings.Cut(strings.TrimSpace(arg), " ")
 	spec = strings.TrimSpace(spec)
@@ -453,19 +478,60 @@ func (a *App) confirmGroupTask(eng *group.Engine, id, ref, arg string) {
 		}
 		root := r.Messages[0].Code
 		mgr := a.mgr
-		q := o.Request{Op: "worker.start", RequestID: group.NewMessageCode(), Agent: agent, Worktree: "new", Title: fmt.Sprintf("Round #%d · %.60s", r.Root, spec), Spec: spec}
-		a.openConfirmDetailsModal("Start a separate worker?", []string{"Agent: " + agent + " · new Git worktree from project HEAD", "Source: " + root, "Only these instructions will be sent:", spec}, "Start task", func() {
-			a.spawnBG(func(ctx context.Context) {
-				out, err := mgr.StartGroupTask(ctx, id, root, q)
-				a.Post(func() {
-					if err != nil {
-						a.Toast(err.Error())
-						return
-					}
-					a.Toast("Created " + out.TaskID + " · /tasks")
+		start := func(taskSpec string) func() {
+			return func() {
+				q := o.Request{
+					Op:        "worker.start",
+					RequestID: group.NewMessageCode(),
+					Agent:     agent,
+					Worktree:  "new",
+					Title:     fmt.Sprintf("Round #%d · %.60s", r.Root, spec),
+					Spec:      taskSpec,
+				}
+				a.spawnBG(func(ctx context.Context) {
+					out, err := mgr.StartGroupTask(ctx, id, root, q)
+					a.Post(func() {
+						if err != nil {
+							a.Toast(err.Error())
+							return
+						}
+						a.Toast("Created " + out.TaskID + " · /tasks")
+					})
 				})
-			})
-		})
+			}
+		}
+		decisions := roundHumanDecisions(r)
+		if len(decisions) == 0 {
+			a.openConfirmDetailsModal(
+				"Start a separate worker?",
+				[]string{"Agent: " + agent + " · new Git worktree from project HEAD", "Source: " + root, "Only these instructions will be sent:", spec},
+				"Start task",
+				start(spec),
+			)
+			return
+		}
+		lines := []string{
+			"Agent: " + agent + " · new Git worktree from project HEAD",
+			"Source: " + root,
+			"Instructions:",
+			spec,
+			"Confirmed human /decision record(s) in this round (optional):",
+		}
+		for _, d := range decisions {
+			lines = append(lines, fmt.Sprintf("  [%s] %s", d.Code, strings.TrimSpace(d.Body)))
+		}
+		lines = append(lines, "Peer messages are never included.")
+		a.openConfirmDetailsModal(
+			"Start a separate worker?",
+			lines,
+			"Start task (instructions only)",
+			start(spec),
+			ModalItem{
+				Label:  "Start task with confirmed decision(s)",
+				Detail: fmt.Sprintf("Append %d human /decision record(s)", len(decisions)),
+				Action: start(formatGroupTaskSpec(spec, decisions)),
+			},
+		)
 		return
 	}
 	a.Toast("Unknown group member")
