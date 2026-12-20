@@ -261,3 +261,87 @@ func TestRenderGroupReferencedFilesFilteringAndBudget(t *testing.T) {
 		t.Fatalf("rendered length %d exceeded remaining/3 (%d):\n%s", len(small), smallRemaining/3, small)
 	}
 }
+
+func TestGroupFocusPathsSkipsSensitiveFiles(t *testing.T) {
+	wsRoot := t.TempDir()
+	for name, content := range map[string]string{
+		"main.go": "package main\n",
+		".env":    "SECRET=topsecret\n",
+	} {
+		if err := os.WriteFile(filepath.Join(wsRoot, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := groupFocusPaths(wsRoot, []group.FileRef{
+		{Path: ".env", StartLine: 1, EndLine: 1},
+		{Path: "main.go", StartLine: 1, EndLine: 1},
+		{Path: "main.go"},
+	})
+	if len(got) != 1 || got[0] != "main.go" {
+		t.Fatalf("expected only [main.go] with sensitive .env excluded, got %v", got)
+	}
+}
+
+func TestBuildContextEnvelopePinnedDecisionsAndReferencedFiles(t *testing.T) {
+	m, e, g := groupFixture(t)
+	wsRoot := m.Root()
+	if err := os.WriteFile(filepath.Join(wsRoot, "file.go"), []byte("package main\n\nfunc hello() {}\nfunc extra() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Tighten ContextMaxBytes so both pinned decisions and referenced files share a constrained budget.
+	g.Policy.ContextMaxBytes = 2048
+	g, err := e.Store().UpdateGroupPolicy(g.ID, g.Policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := e.PostMessage(group.PostInput{
+		GroupRef:   g.ID,
+		SenderType: group.SenderHuman,
+		Body:       "kickoff discussion",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := e.PostMessage(group.PostInput{
+		GroupRef:   g.ID,
+		SenderType: group.SenderHuman,
+		ReplyToRef: root.Message.Code,
+		Intent:     "decision",
+		Body:       "PHASE1_SHARED_DECISION keep strict path guards",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trig, err := e.PostMessage(group.PostInput{
+		GroupRef:   g.ID,
+		SenderType: group.SenderHuman,
+		ReplyToRef: root.Message.Code,
+		Body:       "@alice review @file.go:L1-L3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alice group.Member
+	for _, mem := range members {
+		if mem.Alias == "alice" {
+			alice = mem
+		}
+	}
+	env := m.groups.dispatcher.buildContextEnvelope(g, members, alice, trig.Message, trig.Dispatches[0], false)
+	if !strings.Contains(env, "<group_decisions>") || !strings.Contains(env, "<referenced_files>") {
+		t.Fatalf("expected both <group_decisions> and <referenced_files> in envelope:\n%s", env)
+	}
+	if strings.Count(env, "PHASE1_SHARED_DECISION") != 1 {
+		t.Fatalf("expected pinned decision (%s) injected exactly once (no duplicate in Discussion context):\n%s", dec.Message.Code, env)
+	}
+	if !strings.Contains(env, "1: package main") || !strings.Contains(env, "3: func hello() {}") {
+		t.Fatalf("expected referenced file snippet in envelope:\n%s", env)
+	}
+	if len(env) > g.Policy.ContextMaxBytes+1024 {
+		t.Fatalf("envelope grew unexpectedly large (%d bytes) for ContextMaxBytes=%d:\n%s", len(env), g.Policy.ContextMaxBytes, env)
+	}
+}

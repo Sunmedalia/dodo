@@ -100,7 +100,7 @@ func groupFocusPaths(wsRoot string, refs []group.FileRef) []string {
 	var out []string
 	for _, ref := range refs {
 		_, rel, ok := resolveGroupAttachmentPath(wsRoot, ref.Path)
-		if !ok || seen[rel] {
+		if !ok || seen[rel] || acp.IsSensitiveReadPath(rel) {
 			continue
 		}
 		seen[rel] = true
