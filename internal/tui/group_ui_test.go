@@ -88,6 +88,15 @@ func TestGroupMemberOverflowAndApproval(t *testing.T) {
 			t.Fatalf("missing %q:\n%s", want, screenText(scr))
 		}
 	}
+	queued, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@reviewer13 next round"})
+	if err != nil || len(queued.Dispatches) != 1 || queued.Dispatches[0].Status != group.DispatchQueued {
+		t.Fatal(queued, err)
+	}
+	v.roundRef = queued.Message.Code
+	a.Draw()
+	if !strings.Contains(screenText(scr), "Needs approval") {
+		t.Fatal("focused queue hid a pending approval", screenText(scr))
+	}
 	clickGroupText(t, a, scr, "more")
 	if a.modal == nil || !a.modal.Filterable || len(a.modal.Items) != 15 || a.modal.Items[0].Label != "@reviewer13" {
 		t.Fatal("expected permission first and all members accessible")
@@ -147,6 +156,13 @@ func TestGroupRoundPreviewAndRetry(t *testing.T) {
 	if v.roundRef != "" || string(v.input) != "@codex @missing check again" {
 		t.Fatal("round toggle lost draft")
 	}
+	if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@claude new round"}); err != nil {
+		t.Fatal(err)
+	}
+	a.Draw()
+	if text := screenText(scr); !strings.Contains(text, "@claude timeout") || strings.Count(text, "[Retry]") != 1 {
+		t.Fatal("new round hid a previous timeout or retry", text)
+	}
 	// A later failure can arrive between drawing the button and the click.
 	next, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: res.Message.Code, Body: "@claude different request"})
 	if err != nil || len(next.Dispatches) != 1 {
@@ -161,6 +177,11 @@ func TestGroupRoundPreviewAndRetry(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(a.modal.BodyLines, " "), res.Message.Body) {
 		t.Fatal("retry confirmation changed target")
+	}
+	a.dismissAllModals()
+	a.Draw()
+	if text := screenText(scr); strings.Count(text, "@claude timeout") != 2 || strings.Count(text, "[Retry]") != 1 {
+		t.Fatal("only the latest attempt in the same round should be retryable", text)
 	}
 }
 

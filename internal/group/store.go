@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS group_dispatches (
     finished_at      INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_group_dispatches_active ON group_dispatches(group_id, status);
+CREATE INDEX IF NOT EXISTS idx_group_dispatches_trigger ON group_dispatches(group_id, trigger_msg_seq);
 CREATE TABLE IF NOT EXISTS group_dispatch_state (
     dispatch_id TEXT PRIMARY KEY REFERENCES group_dispatches(id) ON DELETE CASCADE,
     owner TEXT NOT NULL,
@@ -1077,6 +1078,19 @@ func (s *Store) ActiveDispatches(groupRef string) ([]Dispatch, error) {
 			DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
 		)
 	}
+	return readDispatches(rows, err)
+}
+
+// DispatchesForMessages returns attempts in insertion order for a contiguous
+// message window. Include successful and pending attempts to supersede failures.
+func (s *Store) DispatchesForMessages(groupID string, first, last int64) ([]Dispatch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return readDispatches(s.db.Query(`SELECT `+dispatchSelectCols+` FROM group_dispatches
+		WHERE group_id = ? AND trigger_msg_seq BETWEEN ? AND ? ORDER BY rowid`, groupID, first, last))
+}
+
+func readDispatches(rows *sql.Rows, err error) ([]Dispatch, error) {
 	if err != nil {
 		return nil, err
 	}
