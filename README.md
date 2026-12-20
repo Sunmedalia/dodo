@@ -9,7 +9,7 @@
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-64748B)](#快速开始)
 [![CGO](https://img.shields.io/badge/CGO-free-2E8B57)](#快速开始)
 
-[快速开始](#快速开始) · [核心能力](#核心能力) · [快捷键](#快捷键速查) · [Agent](#原生-agent) · [多 Agent 编排](#多-agent-编排) · [Agent Skills](#agent-skills) · [`dodo mux`](#dodo-mux) · [配置](#配置) · [使用指南](docs/usage.md)
+[快速开始](#快速开始) · [核心能力](#核心能力) · [快捷键](#快捷键速查) · [Agent](#原生-agent) · [Agent 群聊](#agent-群聊与-group-mcp) · [多项目控制台](#多项目控制台) · [多 Agent 编排](#多-agent-编排) · [Agent Skills](#agent-skills) · [`dodo mux`](#dodo-mux) · [配置](#配置) · [使用指南](docs/usage.md)
 
 </div>
 
@@ -56,12 +56,13 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 
 | 能力 | 说明 |
 |---|---|
-| **三层工作台与拖拽分屏** | **Workspace → Tab → Pane**：左侧支持 **Spaces / Agents** 双视图侧栏（`Ctrl+B` 折叠）与跨工作区 **Jump to Agent**；支持鼠标拖拽面板与 Tab 实时预览停靠/分屏，底层保留完整 BSP 布局 |
+| **三层工作台与拖拽分屏** | **Workspace → Tab → Pane**：左侧支持 **`Spaces` / `Agents` / `Groups` 三视图侧栏**（`Ctrl+B` 折叠）——顶行一键标签切换（带实时状态徽标）+ 上下文快捷按钮（`⊞`/`⊟`、`⌕`、`+`），窄宽自动降级下拉；行首 `▸`/`▾` 折叠与防误触仅聚焦 `×`；悬停滚轮与交互式滚动条；底部自适应多按钮操作坞；智能点击焦点分流与拖拽预览停靠/分屏 |
+| **统一分组 `Menu ▴` 菜单** | 底栏菜单分为 **`Panes` / `Create` / `Workbench`** 三组并动态显示真实快捷键；统一 `Agent` / `Files` / `Diff` / `Term` / `Inbox` / `Groups` / `Settings` / `Floating Term` 开关与返回语义；内置 `Restore Hidden`、`+ Space`、`Switch Project`（侧栏折叠后仍可切换并显示跨项目提醒）、`Tasks`、`Layout Presets` 与 `Switch Theme` |
 | **隐藏保活** | 再按一次面板快捷键只是**隐藏**：终端进程、滚动与选中状态全部保留，再按原位恢复；只有 `Alt+W` 或面板 `×` 才真正关闭 |
 | **统一快捷键** | Modal → 全局 `Alt+…` → 面板局部键三层路由，所有面板零冲突；`Ctrl+Space` 作为 tmux 风格前缀兜底 |
 | **内置 `dodo` Agent** | 纯 Go Agent Harness，支持 Anthropic / OpenAI / Gemini / DeepSeek / Ollama，内联权限审批、`@file` 与 `/cmd` 补全、检查点回滚、多轮工具调用实时进度与 `CTX`/`CACHE` 状态栏 |
 | **外部 CLI 桥接与 Inbox** | 在 PTY 终端中运行 Claude Code、Codex、Gemini CLI、Cursor、AGY、Pi、OpenCode 等，通过 `dodo hook` 与 `dodo inbox` 实时同步状态、隔离投递、权限提醒与跨 Harness 协作 |
-| **Agent 群聊** | 按 Alt+G 加入或创建讨论，支持独立评审、按轮汇总、记录决策和转为 Worktree 任务。参见[群聊指南](docs/groups.md) |
+| **Agent 群聊与 Group MCP** | 按 `Alt+G` 加入或创建讨论，支持并行/顺序/独立评审、`/council` 与 `/critique` 匿名交叉互评、`@file:L1-L2` 代码引用、`/decision` 置顶决策、`/presets` 预设、`/archive` 归档、时间线搜索分页、`/task` Worktree 结果回传与内置 **`dodo mcp group`**。参见[群聊指南](docs/groups.md)与[Group MCP 桥接](docs/group-mcp.md) |
 | **多 Agent 任务编排** | `dodo run` / `task` / `worker` / `gate` / `workflow` 支持持久化 Run、任务 DAG 依赖、决策门、Worktree 集成以及定时/CI 触发工作流 |
 | **多文件 Diff 审阅** | 逐 Hunk（`a`/`r`）或逐文件（`A`/`R`）接受或拒绝改动，支持 Unified 与 Side-by-Side（`v`） |
 | **只读代码预览** | 轻量语法高亮，`v` 选行后按 `Enter` 或 `@` 即可把 `@path:L1-L2` 插入 Agent 输入框 |
@@ -92,11 +93,25 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 | `Alt+T` | `Ctrl+Space t` | 打开 / 聚焦 / 隐藏 Terminal 副面板 |
 | `Alt+D` | `Ctrl+Space d` | 打开 / 聚焦 / 隐藏 Diff 审阅面板 |
 | `Alt+F` | `Ctrl+Space f` | 打开 / 聚焦 / 隐藏 Files 只读预览 |
+| `Alt+I` | `Ctrl+Space i` | 打开 / 切换 Agent Inbox |
+| `Alt+G` | `Ctrl+Space Shift+G` | 打开 / 切换 Agent 群聊 |
+| `Alt+Space` | `Ctrl+Space Shift+P` | 开关悬浮终端（Floating Scratchpad） |
 | `Alt+h/j/k/l` | `Ctrl+Space h/j/k/l` | 在可见面板与侧栏之间切换焦点 |
 | `Alt+Z` | `Ctrl+Space z` | 放大 / 还原当前面板 |
 | `Alt+V` / `Alt+S` | `Ctrl+Space v` / `s` | 向右 / 向下分屏 |
 | `Alt+W` | `Ctrl+Space x` | 关闭当前面板（有运行中进程时确认，可改为隐藏） |
 | `Alt+P` | `Ctrl+Space p` | 跳转到待审批的 Permission 请求 |
+
+**侧边栏导航**（焦点位于侧边栏时）
+
+| 快捷键 | 功能 |
+|---|---|
+| `Tab` / `Shift+Tab` | 循环切换 `Spaces` / `Agents` / `Groups` 视图 |
+| `j` / `k`、`g` / `Shift+G`、`PgUp` / `PgDn` | 移动光标、跳至首/尾、翻页 |
+| `Space` / `h` / `l` | 展开 / 折叠树节点（在非 Spaces 视图按 `h` 切回上一视图） |
+| `/` | 按当前视图快速检索（跳转 Pane / 查找 Agent / 切换 Group） |
+| `n` / `t` / `r` / `x` | 新建（空间/Tab/群组）、新建 Tab、重命名（Groups 编辑主题）、关闭或删除 |
+| `a` | 在 `Groups` 视图切换显示已归档群组 |
 
 **其他**
 
@@ -104,6 +119,8 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 |---|---|---|
 | `Ctrl+K` / `F1` | `Ctrl+Space :` | 打开统一 Command Palette |
 | `Ctrl+P` | `Ctrl+Space o` | Quick Open 文件（只读预览） |
+| `Ctrl+Space m` / `e` / `y` | — | 搜索切换项目 / 轮换到上一个或下一个运行中项目 |
+| `Ctrl+Space g` | — | 锁定 / 解锁终端按键透传 |
 | `Ctrl+Q` | `Ctrl+Space q` | Detach 守护进程（前台模式下退出） |
 
 ## 原生 Agent
@@ -130,7 +147,17 @@ dodo --agent-run "explain main.go"     # 无头运行内置 dodo
 
 ## 多项目控制台
 
-在 macOS 或 Linux 的本地工作台点击底栏 **Menu → + Project** 并输入另一个项目的目录。点击侧栏底部的项目名即可切换，也可以按 `Ctrl+Space` 再按 `m` 搜索。每个项目保留自己的 daemon，切换后原项目的终端和 Agent 继续运行。参见[多项目切换](docs/usage.md#多项目切换)。
+在 macOS 或 Linux 的本地工作台点击底栏 **Menu → + Project** 并输入另一个项目的目录（支持同级目录浏览、Tab 补全与即时校验）。侧栏展开时点击**左上角项目下拉按钮**即可切换（附带其他项目的待审批/错误/运行提醒徽标）；侧栏收起时可通过底栏 **Menu → Switch Project**（同样展示跨项目提醒徽标）切换，也可以随时按 `Ctrl+Space m` 搜索、`Ctrl+Space e` / `y` 轮换。每个项目保留自己的 daemon，切换后原项目的终端和 Agent 继续运行。参见[多项目切换](docs/usage.md#多项目切换)。
+
+## Agent 群聊与 Group MCP
+
+按 `Alt+G` 打开多 Agent 群聊，使用 `/add` 接入内置 `dodo` Agent、已安装的外部 CLI 或运行中的 Pane：
+
+- **协作与评审**：支持 `parallel`、`sequential` 与 `independent` 三种派发模式，提供 `/council` 与 `/critique` 匿名交叉互评、`/summarize` 按轮汇总、`/decision` 置顶关键决策、`/task` 派生独立 Git Worktree 任务并回传结果。
+- **上下文与生命周期**：消息支持 `@file:L1-L2` 代码引用附件（含敏感路径过滤）；成员关闭后保留模型/思考深度/角色配置支持一键重开；提供 `/presets` 群组预设、成员热编辑、`/archive` 归档恢复（侧栏按 `a` 切换）以及时间线分页、搜索与消息操作。
+- **内置 Group MCP（`dodo mcp group`）**：零外部依赖的本地 stdio MCP 桥接，暴露 `group_reply`、`group_read`、`group_members`、`group_decisions`、`group_round`、`group_search` 工具。运行时按 `$DODO_PANE_UID` 严格隔离成员身份，并在独立盲审/匿名互评期间自动禁用读工具。通过 `dodo mcp print-config --client claude|codex|gemini|cursor|opencode` 可一键生成客户端配置。
+
+详见[群聊指南](docs/groups.md)、[群聊 Agent 启动选项](docs/group-agents.md)与[Group MCP 桥接](docs/group-mcp.md)。
 
 ## 多 Agent 编排
 
@@ -208,13 +235,16 @@ dodo mux attach                                    # 重新附着到交互式 TU
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│  internal/tui      表现层：Chrome · 四大面板 · Modal · 输入路由 │
+│  internal/tui      表现层：Chrome · 三视图侧栏 · 分组 Menu │
+│                    多面板（Agent · Terminal · Diff · Files │
+│                    Inbox · Groups · Settings · Floating）  │
 ├──────────────────────────────────────────────────────────┤
-│  internal/core     无头编排内核：WorkspaceManager · 布局 ·     │
-│                    Agent 控制器 · Review · Files · mux RPC  │
+│  internal/core     无头编排内核：WorkspaceManager · 布局 · │
+│                    Agent 控制器 · Review · Files · mux RPC │
 ├──────────────────────────────────────────────────────────┤
 │  agent · terminal · review · git · daemon · workspace     │
-│  syntax · search · config                                 │
+│  group · groupmcp · orchestration · inbox · syntax ·      │
+│  search · config                                          │
 └──────────────────────────────────────────────────────────┘
 ```
 
