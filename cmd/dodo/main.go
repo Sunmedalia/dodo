@@ -78,6 +78,9 @@ func run() (int, error) {
 	if len(os.Args) >= 2 && os.Args[1] == "group" {
 		return runGroupCLI(os.Args[2:])
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "mcp" {
+		return runMCPCLI(os.Args[2:])
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "config" {
 		return runConfigCLI(os.Args[2:])
 	}
@@ -131,6 +134,7 @@ func run() (int, error) {
 		fmt.Fprintln(os.Stderr, "       dodo run|task|worker|gate|workflow --help")
 		fmt.Fprintln(os.Stderr, "       dodo inbox <list|send|ack|watch|clear|path> [args...]")
 		fmt.Fprintln(os.Stderr, "       dodo group <create|list|show|add|remove|send|reply|history|continue|stop|watch> [args...]")
+		fmt.Fprintln(os.Stderr, "       dodo mcp <group|print-config> [args...]")
 		fmt.Fprintln(os.Stderr, "       dodo config <path|schema|validate|effective|reload|secret|mcp-secret|secret-backend> [args...]")
 		fmt.Fprintln(os.Stderr, "")
 		flag.VisitAll(func(f *flag.Flag) {

@@ -63,6 +63,30 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			return group.Response{}, invalidControl("only the operator may " + strings.TrimPrefix(op, "group."))
 		}
 	}
+	if op == "group.show" || op == "group.history" || op == "group.round" || op == "group.decisions" || op == "group.search" {
+		if strings.TrimSpace(req.CallerPaneUID) != "" || strings.TrimSpace(req.CallerPaneRef) != "" {
+			memberships, operator, err := m.groupCaller(eng.Store(), req)
+			if err != nil {
+				return group.Response{}, mapGroupErr(err)
+			}
+			if !operator {
+				g, err := eng.Store().GetGroup(req.Group)
+				if err != nil {
+					return group.Response{}, mapGroupErr(err)
+				}
+				joined := false
+				for _, mem := range memberships {
+					if mem.GroupID == g.ID {
+						joined = true
+						break
+					}
+				}
+				if !joined {
+					return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
+				}
+			}
+		}
+	}
 	switch op {
 	case "group.presets":
 		return group.Response{OK: true, Presets: m.ListGroupPresets()}, nil

@@ -111,3 +111,5 @@ dodo group history review --before 121 --limit 50 --json
 Agent 回复默认通过 GroupPost 的 handoff_to 或 group reply --handoff 显式交接。--agent-mentions off 禁止交接，--auto-mentions on 开启正文提及自动派发，--agent-broadcast on 允许代理广播。Hook 和 PTY 兜底文本不会自动派工。
 
 外部终端需要可验证的前台 Agent 和括号粘贴支持。Windows 本地终端只允许直接运行的 Agent .exe，且必须能确认它是对应作业中的唯一进程。通过 shell 或脚本启动的进程无法接收自动派发。重启工作台恢复出普通 shell 后，先重新运行 Agent，再移除旧绑定并附加当前进程。无法确认轮次的 Stop 不会直接提交为回复。优先使用[显式回复协议](../.agents/skills/dodo/references/group.md)。
+
+外部 CLI（Claude Code、Codex、Gemini、OpenCode、Cursor、AGY 等）也可挂载内置本地 Group MCP Server（`dodo mcp group`），通过标准 MCP 工具（`group_reply` / `group_read` / `group_members` / `group_decisions` / `group_round` / `group_search`）直接收发与交接，详见 [Group MCP Server 指南](group-mcp.md)。
