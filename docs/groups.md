@@ -31,6 +31,7 @@
 /round
 /summarize @dodo
 /decision 先补并发回归测试，再改调度逻辑。
+/decisions
 /task @codex 为并发派发补回归测试，只修改测试文件。
 /tasks
 /round all
@@ -39,7 +40,7 @@
 - 输入时，底栏预览将唤醒的成员。普通消息默认只有提及成员才派发。群内人类发言可以使用 @all。
 - /round 聚焦最新一轮，/round 12 定位到第 12 条消息所属的讨论。聚焦期间发送的消息继续该轮。点击顶部轮次栏切换聚焦，/round all 返回全群。默认时间线显示最近 120 条，/export 导出全部。
 - /retry @成员 [编号] 仅重试该成员最后一次失败或超时的人类请求。也可以点击请求下方的 Retry。确认前请检查外部程序是否已完成部分工作。重试仍受原轮时限和次数限制。
-- /summarize @成员 [编号] 只唤醒指定成员，要求区分共识、分歧、证据与待决事项。汇总会为原问题和每位评审的最新答复预留空间，标明截断内容和派发失败状态。上下文不足时会提示失败。汇总占一次预算。/decision 记录结论，不会唤醒成员。
+- /summarize @成员 [编号] 只唤醒指定成员，要求区分共识、分歧、证据与待决事项。汇总会为原问题和每位评审的最新答复预留空间，标明截断内容和派发失败状态。上下文不足时会提示失败。汇总占一次预算。/decision 记录结论，不会唤醒成员；已确认的人类决策会作为 `<group_decisions>` 常驻注入后续上下文信封（独立配额 `min(contextMaxBytes/5, 2048)`，普通模式与 independent 模式均可见，超出配额保留最新决策并标明省略条数），与 Discussion context 自动去重。通过 `/decisions` 或顶部 `Decisions N` 可查看全部决策并点击聚焦对应轮次。
 - /task @成员 指令 经确认后使用该成员的 Agent 类型启动独立 Worker，基于项目 HEAD 新建 Git worktree。仅发送你填写的任务指令。群里先显示已创建和 Run、Task 编号，收到启动回执后再显示已启动或失败。三分钟内未收到回执时会提示启动状态待确认。通过 /tasks 查看结果、Diff 和审批。支持 dodo、codex、claude 和 gemini，详见[任务编排](orchestration.md)。
 - /stop [@成员] 在聚焦时只停止该轮，返回全群后作用于所有轮次。停止会清除范围内的待交接请求，取消仍在执行的原生调用并保留已有回复。外部程序可能仍在运行，必要时跳转检查。移除附加成员会保留原窗格。
 
@@ -54,6 +55,8 @@ dodo group add review --agent dodo
 dodo group send review '@codex @claude 独立评审当前分支，只读并列证据' --wait --timeout 5m --json
 dodo group round review --json
 dodo group summarize review @dodo
+dodo group decision review "先补并发回归测试，再改调度逻辑。"
+dodo group decisions review --json
 ```
 
 新消息默认开启一轮。可用 send --reply-to 指定父消息编号或代码。round 可传该轮任意消息编号或代码，省略时选最近一条人类消息所在的讨论。新建原生成员可用 `--agent dodo --model provider/model` 选择已启用的模型。

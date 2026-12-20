@@ -223,3 +223,101 @@ func TestGroupCLIWait(t *testing.T) {
 		t.Fatalf("JSON wait exit=%d, error=%v, output=%q", exit, err, out.String())
 	}
 }
+
+func TestGroupCLIDecisions(t *testing.T) {
+	t.Setenv("DODO_PANE_UID", "")
+	t.Setenv("DODO_PANE_REF", "")
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.json")
+	sock := daemon.DaemonEndpoint(dir, cfg, "dec")
+	m := core.NewWorkspaceManager(core.ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
+	defer m.Close()
+	srv, err := daemon.NewServer("dec", sock, filepath.Join(dir, "meta.json"), cfg, "test", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.SetControlHandler(m.HandleControlRPC)
+	srv.Start(0)
+
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.Store().CreateGroup("arch", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "codex", AgentID: "codex", PaneUID: "pn_codex"}, false); err != nil {
+		t.Fatal(err)
+	}
+	r1, err := e.PostMessage(group.PostInput{GroupRef: g.ID, SenderType: group.SenderHuman, Body: "round 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := e.PostMessage(group.PostInput{GroupRef: g.ID, SenderType: group.SenderHuman, Body: "round 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty list text output.
+	var out bytes.Buffer
+	code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decisions", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "No decisions recorded yet") {
+		t.Fatalf("empty decisions output: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// Agent pane cannot record a human decision.
+	t.Setenv("DODO_PANE_UID", "pn_codex")
+	out.Reset()
+	if _, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "bad agent decision"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil {
+		t.Fatal("expected agent pane to be rejected by dodo group decision")
+	}
+	t.Setenv("DODO_PANE_UID", "")
+
+	// Record decision on round 1 (mentioning @codex must NOT wake codex) and round 2.
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "--round", r1.Message.Code, "@codex use WAL"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("decision r1 failed: code=%d err=%v out=%s", code, err, out.String())
+	}
+	var decResp group.Response
+	if err := json.Unmarshal(out.Bytes(), &decResp); err != nil || decResp.Message == nil || decResp.Message.Intent != "decision" || decResp.Message.RoundSeq != r1.Message.GroupSeq {
+		t.Fatalf("unexpected decision JSON: %s (%v)", out.String(), err)
+	}
+	if active, aerr := e.Store().ActiveDispatches(g.ID); aerr != nil || len(active) != 0 {
+		t.Fatalf("decision woke agent: %+v err=%v", active, aerr)
+	}
+
+	// Omitting --round attaches to the latest human message's round (round #1 here, since d1 was the latest human message).
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "keep latest round"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "round #1") {
+		t.Fatalf("decision default round failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// Explicit --round attaches to round #2.
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "--round", r2.Message.Code, "keep schema v4"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "round #2") {
+		t.Fatalf("decision r2 failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// List all decisions in text mode.
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decisions", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "@codex use WAL") || !strings.Contains(out.String(), "keep schema v4") {
+		t.Fatalf("decisions list failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// Filter by round 2 in JSON mode.
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decisions", g.Name, "--round", r2.Message.Code}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("decisions --round failed: code=%d err=%v out=%s", code, err, out.String())
+	}
+	var listResp group.Response
+	if err := json.Unmarshal(out.Bytes(), &listResp); err != nil || len(listResp.Messages) != 1 || listResp.Messages[0].Body != "keep schema v4" {
+		t.Fatalf("unexpected filtered decisions JSON: %s (%v)", out.String(), err)
+	}
+}

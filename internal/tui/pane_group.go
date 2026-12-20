@@ -19,6 +19,7 @@ var groupSlashCmds = []slashCmd{
 	{"/retry", "Retry only a failed member after confirmation (/retry @alias [seq|code])"},
 	{"/summarize", "Ask one agent to summarize (/summarize @alias [seq|code])"},
 	{"/decision", "Record a decision without waking members"},
+	{"/decisions", "View pinned decisions and focus their round"},
 	{"/task", "Start a new worktree task after confirmation (/task @alias instructions)"},
 	{"/tasks", "Review worker progress, results and decisions"},
 	{"/add", "Add a recognized agent or running pane to this group"},
@@ -83,6 +84,7 @@ type groupPaneView struct {
 	railTotalH      int
 	railViewH       int
 	round           *group.Round
+	decisionCount   int
 	renderW         int
 	renderASCII     bool
 	anchorCode      string
@@ -222,6 +224,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	}
 	v.round = nil
 	v.timelineDispatches = nil
+	v.decisionCount, _ = eng.Store().CountDecisions(g.ID)
 	if r, rerr := eng.Store().Round(g.ID, v.roundRef); rerr == nil {
 		v.round = &r
 		if v.roundRef != "" {
@@ -621,7 +624,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		case "tab", "enter":
 			if name == "enter" && v.acMode == "/" && v.acIdx >= 0 && v.acIdx < len(v.acItems) && v.cursor == len(v.input) && strings.EqualFold(strings.TrimSpace(v.acItems[v.acIdx].insert), string(v.input)) {
 				switch strings.ToLower(string(v.input)) {
-				case "/add", "/members", "/switch", "/policy", "/new":
+				case "/add", "/members", "/switch", "/policy", "/new", "/decisions":
 					a.submitGroupInput(vs.WS, p, v)
 					return
 				}
@@ -844,6 +847,8 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		if _, err := eng.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: r.Messages[0].Code, Body: arg, SenderType: group.SenderHuman, Intent: "decision"}); err != nil {
 			a.Toast(err.Error())
 		}
+	case "/decisions":
+		a.openGroupDecisionsModal(v)
 	case "/task":
 		a.confirmGroupTask(eng, v.groupID, v.roundRef, arg)
 	case "/tasks":
@@ -935,7 +940,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast("Cleared group history")
 		})
 	case "/help":
-		a.Toast("/round · /retry · /summarize · /decision · /task · /tasks · /add · /switch · /stop · /policy · /export · /clear")
+		a.Toast("/round · /retry · /summarize · /decision · /decisions · /task · /tasks · /add · /switch · /stop · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}

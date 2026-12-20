@@ -54,7 +54,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 	}
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 
-	if op == "group.summarize" || op == "group.continue" {
+	if op == "group.summarize" || op == "group.continue" || op == "group.decision" {
 		_, operator, err := m.groupCaller(eng.Store(), req)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
@@ -357,6 +357,51 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			return group.Response{}, mapGroupErr(err)
 		}
 		return group.Response{OK: true, Messages: msgs}, nil
+
+	case "group.decisions":
+		var roundSeq int64
+		if strings.TrimSpace(req.RoundRef) != "" {
+			r, err := eng.Store().Round(req.Group, req.RoundRef)
+			if err != nil {
+				return group.Response{}, mapGroupErr(err)
+			}
+			roundSeq = r.Root
+		}
+		msgs, err := eng.Store().ListDecisions(req.Group, roundSeq, req.Limit)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Messages: msgs}, nil
+
+	case "group.decision":
+		replyTo := ""
+		if strings.TrimSpace(req.RoundRef) != "" {
+			r, err := eng.Store().Round(req.Group, req.RoundRef)
+			if err != nil {
+				return group.Response{}, mapGroupErr(err)
+			}
+			replyTo = r.Messages[0].Code
+		} else if r, err := eng.Store().Round(req.Group, ""); err == nil {
+			replyTo = r.Messages[0].Code
+		} else if !errors.Is(err, group.ErrMessageNotFound) {
+			return group.Response{}, mapGroupErr(err)
+		}
+		res, err := eng.PostMessage(group.PostInput{
+			GroupRef:    req.Group,
+			SenderType:  group.SenderHuman,
+			SenderAlias: "human",
+			ReplyToRef:  replyTo,
+			Intent:      "decision",
+			Body:        req.Body,
+		})
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{
+			OK:      true,
+			Group:   &res.Group,
+			Message: &res.Message,
+		}, nil
 
 	case "group.continue":
 		res, err := eng.ContinueRound(req.Group, req.RoundRef, req.ExtraHops)

@@ -56,6 +56,10 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdReply(globals, subArgs, env)
 	case "round", "summarize":
 		return groupCmdRound(globals, sub, subArgs, env)
+	case "decisions":
+		return groupCmdDecisions(globals, subArgs, env)
+	case "decision":
+		return groupCmdDecision(globals, subArgs, env)
 	case "history", "log", "messages":
 		return groupCmdHistory(globals, subArgs, env)
 	case "continue", "resume":
@@ -133,6 +137,8 @@ Commands:
   reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --group, --reply-to, --stdin)
   round <group> [seq|code]   Show one discussion and all dispatch outcomes (default latest)
   summarize <group> @alias [seq|code]   Ask one member to summarize a finished round
+  decisions <group>          List pinned decisions (--round seq|code, --limit 20)
+  decision <group> "<text>"  Record a human decision without waking agents (--round seq|code)
   history <group>            Print messages (--since <seq>, --limit 50)
   continue <group>           Resume a paused round (--round seq|code, --hops 3)
   stop <group> [@alias] [--round seq|code]      Cancel active dispatches
@@ -157,7 +163,7 @@ Global Flags:
 
 func callGroupRPC(g muxGlobalOpts, timeout time.Duration, req group.Request) (group.Response, error) {
 	switch req.Op {
-	case "group.send", "group.reply", "group.continue", "group.summarize":
+	case "group.send", "group.reply", "group.continue", "group.summarize", "group.decision":
 		req.CallerPaneUID = strings.TrimSpace(os.Getenv("DODO_PANE_UID"))
 		req.CallerPaneRef = strings.TrimSpace(os.Getenv("DODO_PANE_REF"))
 	}
@@ -940,6 +946,74 @@ func groupCmdRound(g muxGlobalOpts, op string, args []string, env muxCLIEnv) (in
 		}
 	} else if resp.Message != nil {
 		fmt.Fprintf(env.Stdout, "Requested summary for round #%d\n", resp.Message.RoundSeq)
+	}
+	return 0, nil
+}
+
+func groupCmdDecisions(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("decisions", g)
+	round := fs.String("round", "", "")
+	limit := fs.Int("limit", group.DefaultDecisionsLimit, "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) != 1 {
+		return 1, errors.New("usage: dodo group decisions <group> [--round seq|code] [--limit 20] [--json]")
+	}
+	resp, err := callGroupRPC(*opts, 0, group.Request{
+		Op:       "group.decisions",
+		Group:    pos[0],
+		RoundRef: *round,
+		Limit:    *limit,
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if len(resp.Messages) == 0 {
+		fmt.Fprintln(env.Stdout, "No decisions recorded yet.")
+		return 0, nil
+	}
+	for _, m := range resp.Messages {
+		ts := m.CreatedAt.Local().Format("2006-01-02 15:04:05")
+		fmt.Fprintf(env.Stdout, "%s #%d (round #%d) %s [%s] %s\n", ts, m.GroupSeq, m.RoundSeq, m.Code, m.SenderAlias, m.Body)
+	}
+	return 0, nil
+}
+
+func groupCmdDecision(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("decision", g)
+	round := fs.String("round", "", "")
+	useStdin := fs.Bool("stdin", false, "")
+	bodyFile := fs.String("body-file", "", "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) == 0 {
+		return 1, errors.New(`usage: dodo group decision <group> "<text>" [--round seq|code] [--json]`)
+	}
+	body, err := readGroupMessageBody(pos[1:], *useStdin, *bodyFile, env.Stdin)
+	if err != nil {
+		return 1, err
+	}
+	resp, err := callGroupRPC(*opts, 0, group.Request{
+		Op:       "group.decision",
+		Group:    pos[0],
+		RoundRef: *round,
+		Body:     body,
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if resp.Message != nil {
+		fmt.Fprintf(env.Stdout, "Recorded decision %s (#%d, round #%d)\n", resp.Message.Code, resp.Message.GroupSeq, resp.Message.RoundSeq)
 	}
 	return 0, nil
 }
