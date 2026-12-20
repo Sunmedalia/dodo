@@ -281,6 +281,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	if targetPane.Agent != nil && memory.NativeSession != "" {
 		resumed = targetPane.Agent.ResumeSession(memory.NativeSession) == nil
 	}
+	if resumed && updated.ReasoningEffort != "" {
+		_ = targetPane.Agent.SetReasoningEffort(updated.ReasoningEffort)
+	}
 	rebound, err := eng.Store().UpdateMember(g.ID, updated.ID, func(target *group.Member) error {
 		if target.ID != updated.ID {
 			return group.ErrMemberNotFound

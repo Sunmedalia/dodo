@@ -4,7 +4,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/group"
 )
@@ -233,5 +235,96 @@ func TestArchiveGroupCancelsDispatchesAndUnarchives(t *testing.T) {
 	active, _ = m.ListGroups()
 	if len(active) != 1 || active[0].ID != g.ID {
 		t.Fatalf("expected group restored to active list, got %+v", active)
+	}
+}
+
+func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *testing.T) {
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "APPDATA"} {
+		t.Setenv(key, home)
+	}
+	root := t.TempDir()
+	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
+	cfg.AgentSecrets = map[string]string{"anthropic": "test-key"}
+	cfg.NativeAgent.ReasoningEffort = "low"
+	m := NewWorkspaceManager(ManagerOptions{Root: root, Config: cfg, InboxPath: filepath.Join(root, "inbox", "test.jsonl"), SkipTermPTY: true})
+	t.Cleanup(m.Close)
+
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
+		Group:   g.ID,
+		Alias:   "alice",
+		AgentID: config.NativeAgentID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentFor := func(uid string) *AgentController {
+		t.Helper()
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		_, p, err := m.resolveTargetLocked(uid)
+		if err != nil || p == nil || p.Agent == nil {
+			t.Fatal("missing agent", err)
+		}
+		return p.Agent
+	}
+	old := agentFor(mem.PaneUID)
+	old.SetProviderFactory(func(_ string, _ config.LLMProviderConfig, _, _ string) (llm.Provider, error) {
+		return noopCoreProvider{}, nil
+	})
+	if err := old.Send("remember this session", nil); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); old.Snapshot().TurnActive; {
+		if time.Now().After(end) {
+			t.Fatal("turn still running")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	origSess := old.SessionID()
+	if origSess == "" {
+		t.Fatalf("missing session id: %s", old.Snapshot().LastError)
+	}
+
+	newEffort := "high"
+	restarted, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
+		Group:           g.ID,
+		Member:          mem.ID,
+		ReasoningEffort: &newEffort,
+		Restart:         true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateGroupMember restart: %v", err)
+	}
+	if !restarted.SessionResumed {
+		t.Fatalf("expected original session %s to be resumed", origSess)
+	}
+	if got := restarted.EffectiveEffort; got != "high" {
+		t.Fatalf("expected restarted EffectiveEffort=high after session resume, got %q", got)
+	}
+	if got := agentFor(restarted.PaneUID).summary().ReasoningEffort; got != "high" {
+		t.Fatalf("expected controller ReasoningEffort=high after session resume, got %q", got)
+	}
+
+	// ReopenGroupMember must also reapply the member's saved effort on session resume.
+	if err := m.ClosePane(m.WorkerPaneID(restarted.PaneUID)); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	if err != nil {
+		t.Fatalf("ReopenGroupMember: %v", err)
+	}
+	if !reopened.SessionResumed {
+		t.Fatalf("expected session %s resumed on reopen", origSess)
+	}
+	if got := reopened.EffectiveEffort; got != "high" {
+		t.Fatalf("expected reopened EffectiveEffort=high after session resume, got %q", got)
+	}
+	if got := agentFor(reopened.PaneUID).summary().ReasoningEffort; got != "high" {
+		t.Fatalf("expected reopened controller ReasoningEffort=high after session resume, got %q", got)
 	}
 }

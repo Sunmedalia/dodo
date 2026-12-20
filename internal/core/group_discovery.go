@@ -1100,6 +1100,9 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 	if mem.Source == group.SourceSpawned && targetPane.Agent != nil && memory.NativeSession != "" {
 		resumed = targetPane.Agent.ResumeSession(memory.NativeSession) == nil
 	}
+	if resumed && mem.ReasoningEffort != "" {
+		_ = targetPane.Agent.SetReasoningEffort(mem.ReasoningEffort)
+	}
 	updated, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 		if target.ID != mem.ID {
 			return group.ErrMemberNotFound
