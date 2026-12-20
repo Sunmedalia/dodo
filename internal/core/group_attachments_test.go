@@ -285,6 +285,13 @@ func TestGroupFocusPathsSkipsSensitiveFiles(t *testing.T) {
 func TestBuildContextEnvelopePinnedDecisionsAndReferencedFiles(t *testing.T) {
 	m, e, g := groupFixture(t)
 	wsRoot := m.Root()
+	realPane := m.ActiveWorkspace().ActivePane()
+	if _, err := e.Store().UpdateMember(g.ID, "alice", func(mem *group.Member) error {
+		mem.PaneUID = realPane.UID
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(wsRoot, "file.go"), []byte("package main\n\nfunc hello() {}\nfunc extra() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
