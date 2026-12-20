@@ -477,8 +477,8 @@ func TestFormatClientConfig(t *testing.T) {
 				t.Fatalf("unexpected claude command: %s", out)
 			}
 			if runtime.GOOS == "windows" {
-				if !strings.Contains(out, `"`+bin+`"`) || !strings.Contains(out, `"`+dir+`"`) {
-					t.Fatalf("expected double-quoted Windows claude command: %s", out)
+				if !strings.Contains(out, windowsQuote(bin)) || !strings.Contains(out, windowsQuote(dir)) {
+					t.Fatalf("expected Windows-quoted claude command: %s", out)
 				}
 			} else if !strings.Contains(out, "'"+bin+"'") || !strings.Contains(out, dir) {
 				t.Fatalf("unexpected POSIX claude command: %s", out)
