@@ -18,6 +18,8 @@ var groupSlashCmds = []slashCmd{
 	{"/round", "Focus a discussion (/round [seq|code], /round all to return)"},
 	{"/search", "Search messages in this group (/search [query])"},
 	{"/retry", "Retry only a failed member after confirmation (/retry @alias [seq|code])"},
+	{"/critique", "Blind peer cross-critique (/critique [@a @b] [round])"},
+	{"/council", "3-stage council review (/council @a @b --chair @c <prompt>)"},
 	{"/summarize", "Ask one agent to summarize (/summarize @alias [seq|code])"},
 	{"/decision", "Record a decision without waking members"},
 	{"/decisions", "View pinned decisions and focus their round"},
@@ -876,6 +878,34 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		a.Toast("Requested summary from @" + group.NormalizeAlias(fields[0]))
+	case "/critique":
+		targets, ref, anonymous, err := parseCritiqueSlashArgs(arg, v.roundRef)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		res, err := eng.Critique(v.groupID, ref, targets, anonymous)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		mode := "anonymous"
+		if !anonymous {
+			mode = "attributed"
+		}
+		a.Toast(fmt.Sprintf("Requested %s critique (%d member(s))", mode, len(res.Dispatches)))
+	case "/council":
+		req, err := parseCouncilSlashArgs(v.groupID, arg)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		res, err := a.mgr.StartCouncil(context.Background(), req)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		a.Toast(fmt.Sprintf("Started council #%d (%d reviewer(s), chair @%s)", res.Message.RoundSeq, len(req.Reviewers), req.Chair))
 	case "/decision":
 		if arg == "" {
 			a.Toast("Usage: /decision <agreed outcome>")
@@ -1048,7 +1078,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast("Cleared group history")
 		})
 	case "/help":
-		a.Toast("/round · /search · /retry · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /switch · /stop · /policy · /export · /clear")
+		a.Toast("/round · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /switch · /stop · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}
@@ -1183,4 +1213,69 @@ func (a *App) focusPaneByUID(uid string) bool {
 		return true
 	}
 	return false
+}
+
+func parseCritiqueSlashArgs(arg, defaultRound string) (targets []string, roundRef string, anonymous bool, err error) {
+	anonymous = true
+	roundRef = defaultRound
+	roundSet := false
+	for _, f := range strings.Fields(arg) {
+		switch {
+		case f == "--no-anonymous" || f == "--attributed":
+			anonymous = false
+		case strings.HasPrefix(f, "@"):
+			for _, part := range strings.Split(f, ",") {
+				if a := strings.TrimSpace(part); a != "" {
+					targets = append(targets, a)
+				}
+			}
+		case !roundSet && !strings.HasPrefix(f, "-"):
+			roundRef = f
+			roundSet = true
+		default:
+			return nil, "", false, fmt.Errorf("Usage: /critique [@a @b] [round] [--no-anonymous]")
+		}
+	}
+	return targets, roundRef, anonymous, nil
+}
+
+func parseCouncilSlashArgs(groupID, arg string) (core.CouncilRequest, error) {
+	req := core.CouncilRequest{
+		GroupRef:  groupID,
+		Anonymous: true,
+	}
+	fields := strings.Fields(arg)
+	var promptParts []string
+	inPrompt := false
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if !inPrompt {
+			switch {
+			case f == "--chair" && i+1 < len(fields):
+				i++
+				req.Chair = group.NormalizeAlias(fields[i])
+				continue
+			case strings.HasPrefix(f, "--chair="):
+				req.Chair = group.NormalizeAlias(strings.TrimPrefix(f, "--chair="))
+				continue
+			case f == "--no-anonymous" || f == "--attributed":
+				req.Anonymous = false
+				continue
+			case strings.HasPrefix(f, "@"):
+				for _, part := range strings.Split(f, ",") {
+					if a := group.NormalizeAlias(part); a != "" {
+						req.Reviewers = append(req.Reviewers, a)
+					}
+				}
+				continue
+			}
+		}
+		inPrompt = true
+		promptParts = append(promptParts, f)
+	}
+	req.Prompt = strings.TrimSpace(strings.Join(promptParts, " "))
+	if len(req.Reviewers) < group.MinCritiqueResponses || req.Chair == "" || req.Prompt == "" {
+		return core.CouncilRequest{}, fmt.Errorf("Usage: /council @a @b --chair @c <prompt>")
+	}
+	return req, nil
 }

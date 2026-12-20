@@ -423,18 +423,20 @@ type AddMemberRequest struct {
 
 // PostInput is the engine input for appending a message and evaluating routing.
 type PostInput struct {
-	retryID       string
-	Intent        string
-	Target        string
-	GroupRef      string
-	SenderType    string // "human" | "agent" | "system"
-	SenderAlias   string
-	SenderAgentID string
-	SenderPaneUID string
-	ReplyToRef    string
-	Body          string
-	CaptureSource string
-	HopDepth      int
+	retryID          string
+	Intent           string
+	Target           string
+	Targets          []string
+	ForceIndependent bool
+	GroupRef         string
+	SenderType       string // "human" | "agent" | "system"
+	SenderAlias      string
+	SenderAgentID    string
+	SenderPaneUID    string
+	ReplyToRef       string
+	Body             string
+	CaptureSource    string
+	HopDepth         int
 	// BypassRequireMention overrides Policy.RequireMention when explicitly set by caller.
 	BypassRequireMention bool
 }
@@ -505,6 +507,10 @@ type Request struct {
 	ExtraHops        int          `json:"extraHops,omitempty"`
 	Wait             bool         `json:"wait,omitempty"`
 	TimeoutMs        int          `json:"timeoutMs,omitempty"`
+	Targets          []string     `json:"targets,omitempty"`
+	Reviewers        []string     `json:"reviewers,omitempty"`
+	Chair            string       `json:"chair,omitempty"`
+	Anonymous        *bool        `json:"anonymous,omitempty"`
 }
 
 // PolicyPatch supports partial updates to a GroupPolicy.
@@ -587,6 +593,7 @@ type Response struct {
 	Markdown        string              `json:"markdown,omitempty"`
 	Presets         []PresetInfo        `json:"presets,omitempty"`
 	PresetResult    *PresetCreateResult `json:"presetResult,omitempty"`
+	Council         *CouncilStatus      `json:"council,omitempty"`
 }
 
 func marshalJSONOr(v any, fallback string) []byte {

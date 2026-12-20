@@ -66,6 +66,10 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdReply(globals, subArgs, env)
 	case "round", "summarize":
 		return groupCmdRound(globals, sub, subArgs, env)
+	case "critique":
+		return groupCmdCritique(globals, subArgs, env)
+	case "council":
+		return groupCmdCouncil(globals, subArgs, env)
 	case "decisions":
 		return groupCmdDecisions(globals, subArgs, env)
 	case "decision":
@@ -153,6 +157,8 @@ Commands:
   reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --group, --reply-to, --stdin)
   round <group> [seq|code]   Show one discussion and all dispatch outcomes (default latest)
   summarize <group> @alias [seq|code]   Ask one member to summarize a finished round
+  critique <group> [round] [--targets @a,@b] [--no-anonymous] [--json]   Run blind Stage 2 cross-critique
+  council <group> --reviewers @a,@b --chair @c [--no-anonymous] [--wait] [--timeout 10m] "<prompt>"   Run 3-stage council
   decisions <group>          List pinned decisions (--round seq|code, --limit 20)
   decision <group> "<text>"  Record a human decision without waking agents (--round seq|code)
   history <group>            Print messages (--since <seq>, --before <seq>, --limit 50)
@@ -180,7 +186,7 @@ Global Flags:
 
 func callGroupRPC(g muxGlobalOpts, timeout time.Duration, req group.Request) (group.Response, error) {
 	switch req.Op {
-	case "group.send", "group.reply", "group.continue", "group.summarize", "group.decision":
+	case "group.send", "group.reply", "group.continue", "group.summarize", "group.critique", "group.council", "group.decision":
 		req.CallerPaneUID = strings.TrimSpace(os.Getenv("DODO_PANE_UID"))
 		req.CallerPaneRef = strings.TrimSpace(os.Getenv("DODO_PANE_REF"))
 	}
@@ -1303,6 +1309,136 @@ func groupCmdDecision(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	}
 	if resp.Message != nil {
 		fmt.Fprintf(env.Stdout, "Recorded decision %s (#%d, round #%d)\n", resp.Message.Code, resp.Message.GroupSeq, resp.Message.RoundSeq)
+	}
+	return 0, nil
+}
+
+func splitCSVAliases(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if a := strings.TrimSpace(part); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func groupCmdCritique(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("critique", g)
+	targetsFlag := fs.String("targets", "", "")
+	noAnon := fs.Bool("no-anonymous", false, "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) < 1 || len(pos) > 2 {
+		return 1, errors.New("usage: dodo group critique <group> [round] [--targets @a,@b] [--no-anonymous] [--json]")
+	}
+	roundRef := ""
+	if len(pos) == 2 {
+		roundRef = pos[1]
+	}
+	anon := !*noAnon
+	var targets []string
+	if strings.TrimSpace(*targetsFlag) != "" {
+		targets = splitCSVAliases(*targetsFlag)
+	}
+	resp, err := callGroupRPC(*opts, 0, group.Request{
+		Op:        "group.critique",
+		Group:     pos[0],
+		RoundRef:  roundRef,
+		Targets:   targets,
+		Anonymous: &anon,
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	mode := "anonymous"
+	if !anon {
+		mode = "attributed"
+	}
+	if resp.Message != nil {
+		fmt.Fprintf(env.Stdout, "Requested %s critique for round #%d (%d dispatch(es))\n", mode, resp.Message.RoundSeq, len(resp.Dispatches))
+	}
+	return 0, nil
+}
+
+func groupCmdCouncil(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("council", g)
+	reviewersFlag := fs.String("reviewers", "", "")
+	chairFlag := fs.String("chair", "", "")
+	noAnon := fs.Bool("no-anonymous", false, "")
+	wait := fs.Bool("wait", false, "")
+	timeout := fs.Duration("timeout", 10*time.Minute, "")
+	useStdin := fs.Bool("stdin", false, "")
+	bodyFile := fs.String("body-file", "", "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) == 0 || strings.TrimSpace(*reviewersFlag) == "" || strings.TrimSpace(*chairFlag) == "" {
+		return 1, errors.New(`usage: dodo group council <group> --reviewers @a,@b --chair @c [--no-anonymous] [--wait] [--timeout 10m] "<prompt>" [--json]`)
+	}
+	body, err := readGroupMessageBody(pos[1:], *useStdin, *bodyFile, env.Stdin)
+	if err != nil {
+		return 1, err
+	}
+	anon := !*noAnon
+	rpcTimeout := 30 * time.Second
+	if *wait && *timeout > 0 {
+		rpcTimeout = *timeout + 10*time.Second
+	}
+	resp, err := callGroupRPC(*opts, rpcTimeout, group.Request{
+		Op:        "group.council",
+		Group:     pos[0],
+		Reviewers: splitCSVAliases(*reviewersFlag),
+		Chair:     strings.TrimSpace(*chairFlag),
+		Body:      body,
+		Anonymous: &anon,
+		Wait:      *wait,
+		TimeoutMs: int(timeout.Milliseconds()),
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		code, err := printGroupJSON(env.Stdout, resp)
+		if err == nil && resp.TimedOut {
+			return 124, nil
+		}
+		if err == nil && *wait && !resp.OK {
+			return 1, nil
+		}
+		return code, err
+	}
+	if resp.Message != nil {
+		mode := "anonymous"
+		if !anon {
+			mode = "attributed"
+		}
+		stage := group.CouncilStageInitial
+		if resp.Council != nil && resp.Council.Stage != "" {
+			stage = resp.Council.Stage
+		}
+		fmt.Fprintf(env.Stdout, "Council round #%d (%s) stage=%s (%d dispatch(es))\n", resp.Message.RoundSeq, mode, stage, len(resp.Dispatches))
+	}
+	if resp.Council != nil && resp.Council.Aborted && resp.Council.AbortReason != "" {
+		fmt.Fprintln(env.Stderr, resp.Council.AbortReason)
+	}
+	for _, m := range resp.Messages {
+		if m.SenderType == group.SenderAgent {
+			fmt.Fprintf(env.Stdout, "[@%s · %s] %s\n", m.SenderAlias, m.CaptureSource, m.Body)
+		}
+	}
+	if resp.TimedOut {
+		fmt.Fprintln(env.Stderr, "Timed out waiting for council; pipeline may still be running.")
+		return 124, nil
+	}
+	if *wait && !resp.OK {
+		return 1, nil
 	}
 	return 0, nil
 }

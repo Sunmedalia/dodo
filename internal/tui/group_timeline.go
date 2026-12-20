@@ -207,8 +207,13 @@ func (a *App) drawGroupMessageHeader(r core.Rect, v *groupPaneView, m group.Mess
 	x := r.X + nw
 	if m.Intent != "" {
 		st := a.styles.Info
-		if m.Intent == "decision" {
+		switch m.Intent {
+		case "decision":
 			st = a.styles.Success.Bold(true)
+		case group.IntentCritique:
+			st = a.styles.Warning.Bold(true)
+		case group.IntentCouncil:
+			st = a.styles.Accent.Bold(true)
 		}
 		x += a.put(x, r.Y, end-x, "  "+m.Intent, st)
 	}
