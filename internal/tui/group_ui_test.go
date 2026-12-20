@@ -936,3 +936,123 @@ func TestGroupSidebarManageTabAndReopenOfflineMember(t *testing.T) {
 		t.Fatalf("expected paneReturn linked to group %s, got %+v", v.groupID, a.paneReturn)
 	}
 }
+
+func TestGroupManageKeyboardScroll(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 150, 18)
+	a.openGroupPane()
+	v := a.groupView(a.mgr.ActiveWorkspace().ActivePane().ID)
+	eng, err := a.mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 14; i++ {
+		_, err := eng.Store().AddMember(group.Member{GroupID: v.groupID, Alias: fmt.Sprintf("reviewer%d", i), AgentID: "dodo", PaneUID: fmt.Sprintf("pn_%d", i)}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Draw()
+	a.openGroupManage(v)
+	a.Draw()
+	for i := 0; i < 13; i++ {
+		a.handleGroupKey(nil, "down")
+		a.Draw()
+	}
+	if v.railSelected != 13 || !strings.Contains(screenText(scr), "@reviewer13") {
+		t.Fatalf("selected=%d scroll=%d, last visible=%v", v.railSelected, v.railScroll, strings.Contains(screenText(scr), "@reviewer13"))
+	}
+	for i := 0; i < 13; i++ {
+		a.handleGroupKey(nil, "up")
+		a.Draw()
+	}
+	if v.railScroll != 0 || v.railSelected != 0 {
+		t.Fatalf("failed to return to top: scroll=%d selected=%d", v.railScroll, v.railSelected)
+	}
+}
+
+func TestGroupNarrowResizeRestoresComposer(t *testing.T) {
+	a, scr, mt, _ := newTestApp(t, 150, 22)
+	a.openGroupPane()
+	ws := a.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := a.groupView(p.ID)
+	a.Draw()
+	a.openGroupManage(v)
+	a.Draw()
+	mt.SetSize(vt.Coord{X: 40, Y: 22})
+	scr.Sync()
+	a.Draw()
+	a.handlePaste("/", false)
+	a.Draw()
+	if v.railFilterFocus || v.acRect.H == 0 {
+		t.Fatalf("rail=%v filter=%v draft=%s completions=%d rect=%v", v.railRect, v.railFilterFocus, string(v.input), len(v.acItems), v.acRect)
+	}
+}
+
+func TestGroupManageEnterUsesDisplayedOrder(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 150, 30)
+	a.openGroupPane()
+	p := a.mgr.ActiveWorkspace().ActivePane()
+	v := a.groupView(p.ID)
+	live, _ := a.mgr.GroupEngine()
+	e := group.NewEngine(live.Store(), nil)
+	for _, alias := range []string{"alice", "bob"} {
+		_, err := e.Store().AddMember(group.Member{GroupID: v.groupID, Alias: alias, AgentID: "dodo", PaneUID: "pn_" + alias}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@alice first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = e.MarkDispatchStatus(first.Dispatches[0].ID, group.DispatchWorking, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@alice @bob second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range next.Dispatches {
+		if d.MemberAlias == "bob" {
+			_, _, err = e.MarkDispatchStatus(d.ID, group.DispatchWorking, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	v.roundRef = next.Message.Code
+	a.Draw()
+	a.openGroupManage(v)
+	a.Draw()
+	if len(v.railRows) != 2 || v.railRows[0].Alias != "bob" {
+		t.Fatalf("expected bob first in focused round: %+v", v.railRows)
+	}
+	shown := v.railRows[v.railSelected].Alias
+	a.handleGroupKey(nil, "enter")
+	if a.modal == nil {
+		t.Fatal("no menu")
+	}
+	if !strings.Contains(a.modal.Title, shown) {
+		t.Fatalf("shown=%s menu=%s", shown, a.modal.Title)
+	}
+}
+
+func TestGroupIndependentRailState(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 150, 30)
+	a.openGroupPane()
+	id := a.mgr.ActiveWorkspace().ActivePane().ID
+	a.cfg.MultiClientMode = "independent"
+	a.mirror = newMirrorScreen()
+	first := &attachedClient{id: 1, width: 150, height: 30}
+	second := &attachedClient{id: 2, width: 150, height: 30}
+	a.mirror.clients = []*attachedClient{first, second}
+	a.withClientView(first, func() { v := a.groupView(id); v.railWidth = 39; v.railFilter = []rune("alice") })
+	a.withClientView(second, func() {
+		v := a.groupView(id)
+		if v.railWidth == 39 || len(v.railFilter) > 0 {
+			t.Fatal("rail settings leaked across clients")
+		}
+	})
+}

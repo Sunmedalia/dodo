@@ -74,6 +74,8 @@ type groupPaneView struct {
 	railFilter      []rune
 	railFilterFocus bool
 	railSelected    int
+	railReveal      bool
+	railRows        []groupMemberRow
 	railScroll      int
 	railRect        core.Rect
 	railDivider     core.Rect
@@ -192,9 +194,9 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if err != nil {
 		return group.Group{}, nil, nil, nil, err
 	}
-	gid := strings.TrimSpace(v.groupID)
+	gid := a.mgr.GroupPaneID(p.ID)
 	if gid == "" {
-		gid = a.mgr.GroupPaneID(p.ID)
+		gid = strings.TrimSpace(v.groupID)
 	}
 	var g group.Group
 	if gid != "" {
@@ -347,6 +349,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	v.logRect, v.inputRect, v.acRect = core.Rect{}, core.Rect{}, core.Rect{}
 	v.railRect, v.railDivider, v.innerRect = core.Rect{}, core.Rect{}, inner
 	v.railTotalH, v.railViewH = 0, 0
+	v.railRows = nil
 	if inner.W < 10 || inner.H < 5 {
 		return
 	}
@@ -367,6 +370,8 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 				bounds: inner,
 			})
 		}
+	} else {
+		v.railFilterFocus = false
 	}
 	a.drawGroupMembers(layout, v, g, roster, focused)
 	a.drawGroupScope(layout.scope, v, g, roster, layout.members, inner.W)
@@ -569,20 +574,19 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			}
 			return
 		case "up":
+			v.railReveal = true
 			if v.railSelected > 0 {
 				v.railSelected--
 			}
 			return
 		case "down":
+			v.railReveal = true
 			v.railSelected++
 			return
 		case "enter":
-			members, err := a.mgr.GroupMembers(v.groupID)
-			if err != nil {
-				a.Toast(err.Error())
-				return
-			}
-			filtered := a.filterGroupMembers(groupRoster(members, nil), string(v.railFilter))
+			// Use the order displayed in the last frame, including focused-round
+			// priorities. Live status updates can reorder the roster between frames.
+			filtered := a.filterGroupMembers(v.railRows, string(v.railFilter))
 			if len(filtered) == 0 {
 				a.openGroupAddMemberModal(v.groupID)
 				return
@@ -971,6 +975,7 @@ func (a *App) openGroupManage(v *groupPaneView) {
 		v.railOpen = true
 		v.railManual = true
 		v.railTab = groupRailTabManage
+		v.railSelected = 0
 		v.railScroll = 0
 		v.railFilterFocus = true
 		a.focus = FocusGroupInput

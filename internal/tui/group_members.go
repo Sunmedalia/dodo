@@ -589,6 +589,7 @@ func (a *App) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, r
 	}
 	filtered := a.filterGroupMembers(rows, query)
 	if v != nil {
+		v.railRows = rows
 		if len(filtered) == 0 {
 			v.railSelected = 0
 		} else {
@@ -615,6 +616,13 @@ func (a *App) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, r
 	cardH, step := 3, 4
 	if cardsH <= 2 {
 		cardH, step = 2, 2
+	}
+	// Reveal only on keyboard navigation so a wheel or scrollbar drag
+	// can still move away from the selection.
+	if v != nil && v.railReveal {
+		top := v.railSelected * step
+		v.railScroll = max(top+cardH-cardsH, min(top, v.railScroll))
+		v.railReveal = false
 	}
 	totalH := len(filtered)*step - (step - cardH)
 	overflow := totalH > cardsH

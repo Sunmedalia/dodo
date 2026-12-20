@@ -240,6 +240,7 @@ type clientView struct {
 	bottomBarRect     core.Rect
 	dividers          []core.Divider
 	groupRailDividers []groupRailDividerHit
+	groupViews        map[int]*groupPaneView
 	clicks            []clickTarget
 	rightClicks       []clickTarget
 	doubleClicks      []clickTarget
@@ -266,6 +267,9 @@ func (a *App) ensureClientView(c *attachedClient) *clientView {
 			sidebarWidth: a.sidebarWidth,
 			surface:      newClientFrameSurface(c),
 		}
+	}
+	if c.view.groupViews == nil {
+		c.view.groupViews = make(map[int]*groupPaneView)
 	}
 	if c.view.sidebarExpanded == nil {
 		c.view.sidebarExpanded = map[int]bool{}
@@ -615,6 +619,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedCanvas := a.canvasRect
 	savedBot := a.bottomBarRect
 	savedDivs := a.dividers
+	savedGroupViews := a.groupViews
 	savedGroupRailDivs := a.groupRailDividers
 	savedClicks := a.clicks
 	savedRightClicks := a.rightClicks
@@ -654,6 +659,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.canvasRect = cv.canvasRect
 	a.bottomBarRect = cv.bottomBarRect
 	a.dividers = cv.dividers
+	a.groupViews = cv.groupViews
 	a.groupRailDividers = cv.groupRailDividers
 	a.clicks = cv.clicks
 	a.rightClicks = cv.rightClicks
@@ -734,6 +740,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.canvasRect = savedCanvas
 	a.bottomBarRect = savedBot
 	a.dividers = savedDivs
+	a.groupViews = savedGroupViews
 	a.groupRailDividers = savedGroupRailDivs
 	a.clicks = savedClicks
 	a.rightClicks = savedRightClicks
