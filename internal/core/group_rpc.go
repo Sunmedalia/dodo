@@ -64,7 +64,22 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		}
 	}
 	switch op {
+	case "group.presets":
+		return group.Response{OK: true, Presets: m.ListGroupPresets()}, nil
+
 	case "group.create":
+		if strings.TrimSpace(req.Preset) != "" {
+			res, err := m.CreateGroupFromPreset(ctx, req.Name, req.Topic, req.Preset, req.WorkspaceID, req.Policy, req.PolicyPatch)
+			if err != nil {
+				return group.Response{}, invalidControl(err.Error())
+			}
+			return group.Response{
+				OK:           true,
+				Group:        &res.Group,
+				Members:      res.Added,
+				PresetResult: &res,
+			}, nil
+		}
 		pol := group.DefaultPolicy()
 		if req.Policy != nil {
 			pol = req.Policy.Normalize()
@@ -88,11 +103,34 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		return group.Response{OK: true, Group: &g}, nil
 
 	case "group.list":
-		groups, err := eng.Store().ListGroups()
+		groups, err := eng.Store().ListGroupsWithOptions(req.IncludeArchived || req.ArchivedOnly)
 		if err != nil {
 			return group.Response{}, invalidControl(err.Error())
 		}
+		if req.ArchivedOnly {
+			filtered := make([]group.Group, 0, len(groups))
+			for _, g := range groups {
+				if g.Archived {
+					filtered = append(filtered, g)
+				}
+			}
+			groups = filtered
+		}
 		return group.Response{OK: true, Groups: groups}, nil
+
+	case "group.archive":
+		g, err := m.ArchiveGroup(req.Group)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Group: &g}, nil
+
+	case "group.unarchive":
+		g, err := m.UnarchiveGroup(req.Group)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Group: &g}, nil
 
 	case "group.show":
 		g, err := eng.Store().GetGroup(req.Group)
@@ -172,20 +210,48 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		return group.Response{OK: true, Member: &mem}, nil
 
 	case "group.update_member":
-		mem, err := eng.Store().UpdateMember(req.Group, req.Alias, func(mm *group.Member) error {
-			if strings.TrimSpace(req.NewAlias) != "" {
-				mm.Alias = req.NewAlias
+		upd := group.UpdateMemberRequest{
+			Group:    req.Group,
+			Member:   req.Alias,
+			NewAlias: req.NewAlias,
+			Restart:  req.Restart,
+		}
+		if req.ClearRole {
+			empty := ""
+			upd.Role = &empty
+		} else if req.Role != "" {
+			r := req.Role
+			upd.Role = &r
+		}
+		if req.ClearModel {
+			empty := ""
+			upd.ProviderOverride = &empty
+			upd.ModelOverride = &empty
+		} else if req.ProviderOverride != "" || req.ModelOverride != "" {
+			if req.ProviderOverride != "" {
+				p := req.ProviderOverride
+				upd.ProviderOverride = &p
 			}
-			if req.Role != "" {
-				mm.Role = strings.TrimSpace(req.Role)
+			if req.ModelOverride != "" {
+				mdl := req.ModelOverride
+				upd.ModelOverride = &mdl
 			}
-			return nil
-		})
+		}
+		if req.ClearEffort {
+			empty := ""
+			upd.ReasoningEffort = &empty
+		} else if req.ReasoningEffort != "" {
+			eff := req.ReasoningEffort
+			upd.ReasoningEffort = &eff
+		}
+		if req.WorktreeMode != "" {
+			wt := req.WorktreeMode
+			upd.WorktreeMode = &wt
+		}
+		mem, err := m.UpdateGroupMember(ctx, upd)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
-		mem = m.enrichMembers(mem.GroupID, []group.Member{mem})[0]
-		m.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "updated", mem.Role)
 		return group.Response{OK: true, Member: &mem}, nil
 
 	case "group.remove_member":

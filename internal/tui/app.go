@@ -236,6 +236,7 @@ type App struct {
 	launcher           launcherState
 	sidebarMode        sidebarMode
 	groupList          sidebarGroupList
+	showArchivedGroups bool
 	sidebarAnchor      sidebarSelection
 	sidebarExpanded    map[int]bool           // workspaces explicitly expanded in sidebar
 	sidebarTabExpanded map[sidebarTabKey]bool // multi-tab workspace tabs explicitly expanded to show panes

@@ -5,8 +5,10 @@
 ## 添加成员与切换群
 
 - 点击左侧栏顶部的下拉菜单，在 **Spaces、Agents、Groups** 之间切换。侧栏聚焦时用 Tab 和 Shift+Tab 循环切换。
-- 在 **Groups** 中点击群名打开群聊，右键管理成员。点击 **+ Group** 或按 `n` 新建群。仍可使用 `/new review` 和 `/switch`。同一工作区的每个群都有独立标签页，重复打开会回到原来的标签页。
+- 在 **Groups** 中点击群名打开群聊，右键可管理成员、归档/取消归档及切换显示已归档群。点击 **+ Group** 或按 `n` 新建群（可在弹窗中选择编队预设），按 `a` 切换显示已归档群。仍可使用 `/new review`、`/new review --preset review-council`、`/presets`、`/archive` 和 `/switch`。同一工作区的每个群都有独立标签页，重复打开会回到原来的标签页。
+- 编队预设（`groupPresets`）内置 `review-council` 与 `pair-dev`，可在全局 `config.jsonc` 或受信任项目 `.dodo/config.jsonc` 中按名称合并覆盖，一次配置 `description`、`topic`、`policy` 与 `members`（含 `agent`/`alias`/`role`/`provider`/`model`/`effort`/`worktree`/`hidden`）。若某外部 CLI 未安装，建群仍会成功并汇总已添加与跳过成员。
 - 输入 `/add`，选择 **Launch** 后点击模型、推理强度或工作区字段，从弹窗中选择。模型列表支持搜索。没有合适的选项时，可输入完整模型 ID 或保留 CLI 默认值。Tab 切换字段，Enter 打开选项，Esc 返回，Ctrl+S 添加。**Attach** 沿用运行中会话的设置。各工具的参数见[启动方式](group-agents.md)。
+- 在成员 **Edit** 表单中，对新建（spawned）成员可热编辑别名、角色、模型、推理强度与工作区模式，并保留原成员 ID 与会话记忆（`group_member_memory`）。离线成员保存后下次 **Reopen** 直接生效；在线成员可选择“仅保存（下次 Reopen 生效）”或“保存并立即重启窗格”。附加（attached）成员仍禁止覆盖启动参数。
 - 右侧栏顶部同一行提供 **Members N** 与 **Manage** 两个标签页，在侧栏内直接完成成员搜索、**Open / Reopen / Hide / Edit / Remove** 操作，不再弹出遮挡聊天记录的大弹窗；输入 `/members` 或按 `m` 会直接切换到 **Manage** 标签页并聚焦搜索框。窄屏（无法展开右侧栏）下仍自动使用居中弹窗。Ctrl+N 添加成员。
 - 从群聊打开成员会话后，点击标题栏 **Hide** 或底栏 **Hide & return to group**，也可以依次按 Ctrl+Space、Backspace。隐藏会保留进程和成员，下次点击同一成员即可继续。若成员独占标签页，Dodo 会将它收回同工作区的群聊标签页，或在原位置显示群聊。
 - 手动关闭 Agent 窗格不会删除群成员：成员会转为 **Offline** 并保留原有 Agent、模型、思考强度与角色配置。点击离线成员卡片、**Manage** 标签页中的 **Reopen** 或右键菜单中的 **Reopen pane / Restart in background** 即可重新打开。点击成员旁的 `×`（ASCII 下 `[x]`）、**Remove** 或输入 `/remove @pi`，经确认后才会真正移除成员。
@@ -47,7 +49,13 @@
 ## 从 CLI 操作
 
 ```sh
+dodo group presets [--json]
+dodo group create review --preset review-council
 dodo group create review --mode independent --max-dispatches 12 --max-parallel 3 --round-timeout 600
+dodo group list --all | --archived
+dodo group archive review
+dodo group unarchive review
+dodo group edit review dodo --model provider/model --effort high [--worktree shared|worktree] [--restart]
 dodo group candidates --group review
 dodo group add review --agent codex
 dodo group add review --agent claude

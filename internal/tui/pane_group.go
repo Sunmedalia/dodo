@@ -25,7 +25,9 @@ var groupSlashCmds = []slashCmd{
 	{"/add", "Add a recognized agent or running pane to this group"},
 	{"/remove", "Remove a member (/remove @alias)"},
 	{"/members", "List group members and live status"},
-	{"/new", "Create a new group (/new <name> [topic])"},
+	{"/new", "Create a new group (/new <name> [--preset <id>] [topic])"},
+	{"/presets", "List group presets and create a group from one"},
+	{"/archive", "Archive or unarchive this group (/archive [unarchive])"},
 	{"/switch", "Switch to another group"},
 	{"/topic", "Set group topic (/topic <text>)"},
 	{"/continue", "Resume Loop Guard pause (/continue [hops])"},
@@ -340,6 +342,9 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 			badge, badgeSt = a.statusChip("permission", "perm")
 		case hasWork:
 			badge, badgeSt = a.statusChip("running", fmt.Sprintf("working(%d)", len(active)))
+		case g.Archived:
+			badge = "archived"
+			badgeSt = a.styles.Muted
 		case g.LoopGuard.Paused:
 			badge = "paused"
 			badgeSt = a.styles.WarningPill
@@ -624,7 +629,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		case "tab", "enter":
 			if name == "enter" && v.acMode == "/" && v.acIdx >= 0 && v.acIdx < len(v.acItems) && v.cursor == len(v.input) && strings.EqualFold(strings.TrimSpace(v.acItems[v.acIdx].insert), string(v.input)) {
 				switch strings.ToLower(string(v.input)) {
-				case "/add", "/members", "/switch", "/policy", "/new", "/decisions":
+				case "/add", "/members", "/switch", "/policy", "/new", "/decisions", "/presets", "/archive":
 					a.submitGroupInput(vs.WS, p, v)
 					return
 				}
@@ -869,14 +874,73 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.openGroupCreateModal(p.ID)
 			return
 		}
-		topic := strings.TrimSpace(strings.TrimPrefix(arg, fields[0]))
-		g, err := eng.Store().CreateGroup(fields[0], topic, 0, group.DefaultPolicy())
+		name := fields[0]
+		presetID := ""
+		var topicParts []string
+		for i := 1; i < len(fields); i++ {
+			f := fields[i]
+			if f == "--preset" && i+1 < len(fields) {
+				i++
+				presetID = fields[i]
+				continue
+			}
+			if strings.HasPrefix(f, "--preset=") {
+				presetID = strings.TrimPrefix(f, "--preset=")
+				continue
+			}
+			topicParts = append(topicParts, f)
+		}
+		topic := strings.Join(topicParts, " ")
+		if presetID != "" {
+			post := a.groupModalPost()
+			a.Toast("Creating group from preset " + presetID + "…")
+			a.spawnBG(func(ctx context.Context) {
+				res, err := a.mgr.CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, nil)
+				post(func() {
+					if err != nil {
+						a.Toast("Create failed: " + err.Error())
+						return
+					}
+					a.groupList = sidebarGroupList{}
+					a.openGroupPaneWithID(res.Group.ID)
+					if len(res.Skipped) > 0 {
+						a.Toast(fmt.Sprintf("Created #%s (%d added, %d skipped)", res.Group.Name, len(res.Added), len(res.Skipped)))
+					} else {
+						a.Toast(fmt.Sprintf("Created #%s (%d member(s))", res.Group.Name, len(res.Added)))
+					}
+				})
+			})
+			return
+		}
+		g, err := eng.Store().CreateGroup(name, topic, 0, group.DefaultPolicy())
 		if err != nil {
 			a.Toast(err.Error())
 			return
 		}
+		a.groupList = sidebarGroupList{}
 		a.openGroupPaneWithID(g.ID)
 		a.Toast("Created #" + g.Name)
+	case "/presets":
+		a.openGroupPresetsModal(p.ID)
+	case "/archive":
+		sub := strings.ToLower(strings.TrimSpace(arg))
+		g, gerr := eng.Store().GetGroup(v.groupID)
+		if gerr != nil {
+			a.Toast(gerr.Error())
+			return
+		}
+		if sub == "list" || sub == "show" {
+			a.toggleShowArchivedGroups()
+			a.openGroupSwitcherModal(p.ID)
+			return
+		}
+		if sub == "unarchive" || g.Archived {
+			a.unarchiveGroup(g.ID)
+			return
+		}
+		a.confirmArchiveGroup(g.ID, g.Name)
+	case "/unarchive":
+		a.unarchiveGroup(v.groupID)
 	case "/switch":
 		a.openGroupSwitcherModal(p.ID)
 	case "/topic":
@@ -940,7 +1004,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast("Cleared group history")
 		})
 	case "/help":
-		a.Toast("/round · /retry · /summarize · /decision · /decisions · /task · /tasks · /add · /switch · /stop · /policy · /export · /clear")
+		a.Toast("/round · /retry · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /switch · /stop · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}

@@ -47,15 +47,17 @@ func (a *App) drawSidebarTabs(r core.Rect) {
 }
 
 type sidebarGroupList struct {
-	groups  []group.Group
-	err     error
-	updated time.Time
+	groups          []group.Group
+	err             error
+	updated         time.Time
+	includeArchived bool
 }
 
 func (a *App) groupSidebarEntries() []sidebarEntry {
 	// Groups can also be changed by a different client or the CLI.
-	if time.Since(a.groupList.updated) > time.Second {
-		a.groupList.groups, a.groupList.err = a.mgr.ListGroups()
+	if time.Since(a.groupList.updated) > time.Second || a.groupList.includeArchived != a.showArchivedGroups {
+		a.groupList.groups, a.groupList.err = a.mgr.ListGroupsWithOptions(a.showArchivedGroups)
+		a.groupList.includeArchived = a.showArchivedGroups
 		a.groupList.updated = time.Now()
 	}
 	current := a.mgr.GroupPaneID(a.currentView().ActivePaneID)
@@ -65,18 +67,29 @@ func (a *App) groupSidebarEntries() []sidebarEntry {
 		if g.MemberCount == 1 {
 			info = "1 member"
 		}
-		if g.LoopGuard.Paused {
+		if g.Archived {
+			info += " · archived"
+		} else if g.LoopGuard.Paused {
 			info += " · paused"
 		} else if g.Topic != "" {
 			info += " · " + g.Topic
 		}
-		entries = append(entries, sidebarEntry{groupID: g.ID, groupName: "#" + g.Name, groupInfo: info, groupActive: current == g.ID})
+		entries = append(entries, sidebarEntry{
+			groupID:       g.ID,
+			groupName:     "#" + g.Name,
+			groupInfo:     info,
+			groupActive:   current == g.ID,
+			groupArchived: g.Archived,
+		})
 	}
 	return entries
 }
 
 func (a *App) drawGroupRow(r core.Rect, e sidebarEntry, idx int, focused bool) {
 	st := a.styles.Surface.Foreground(a.palette.FG)
+	if e.groupArchived {
+		st = a.styles.Surface.Foreground(a.palette.Muted)
+	}
 	if e.groupActive {
 		st = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
 	}
@@ -92,5 +105,5 @@ func (a *App) drawGroupRow(r core.Rect, e sidebarEntry, idx int, focused bool) {
 		a.put(r.X+2, r.Y+1, r.W-3, a.fit(a.cleanASCII(e.groupInfo), r.W-3), st.Bold(false).Foreground(a.palette.Muted))
 	}
 	a.registerClick(r, func() { a.sidebarIdx = idx; a.openGroupPaneWithID(e.groupID) })
-	a.registerRightClick(r, func() { a.openGroupMembers(e.groupID) })
+	a.registerRightClick(r, func() { a.openGroupSidebarMenu(e.groupID, e.groupName, e.groupArchived) })
 }
