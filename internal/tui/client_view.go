@@ -214,43 +214,47 @@ type clientView struct {
 	sidebarExpanded    map[int]bool
 	sidebarTabExpanded map[sidebarTabKey]bool
 
-	wsID              int
-	tabByWS           map[int]int
-	focus             FocusTarget
-	sidebarOpen       bool
-	sidebarManual     bool
-	sidebarWidth      int
-	sidebarIdx        int
-	zen               bool
-	recentViews       [4]int
-	launcher          launcherState
-	sidebarMode       sidebarMode
-	sidebarAnchor     sidebarSelection
-	modal             *Modal
-	modalStack        []*Modal
-	formModal         *FormModal
-	paneReturn        notificationReturn
-	toast             string
-	toastUntil        time.Time
-	topBarRect        core.Rect
-	tabStripEndX      int
-	sidebarRect       core.Rect
-	sidebarDivider    core.Rect
-	canvasRect        core.Rect
-	bottomBarRect     core.Rect
-	dividers          []core.Divider
-	groupRailDividers []groupRailDividerHit
-	groupViews        map[int]*groupPaneView
-	clicks            []clickTarget
-	rightClicks       []clickTarget
-	doubleClicks      []clickTarget
-	scrollbars        []scrollbarTarget
-	tabHits           []tabDragHit
-	paneHeaders       []paneHeaderHit
-	popupClicks       []clickTarget
-	paneRects         map[int]core.Rect
-	paneContentRects  map[int]core.Rect
-	surface           *clientFrameSurface
+	wsID                int
+	tabByWS             map[int]int
+	focus               FocusTarget
+	sidebarOpen         bool
+	sidebarManual       bool
+	sidebarWidth        int
+	sidebarIdx          int
+	sidebarScroll       int
+	sidebarFollowCursor bool
+	sidebarListRect     core.Rect
+	sidebarTotalRows    int
+	zen                 bool
+	recentViews         [4]int
+	launcher            launcherState
+	sidebarMode         sidebarMode
+	sidebarAnchor       sidebarSelection
+	modal               *Modal
+	modalStack          []*Modal
+	formModal           *FormModal
+	paneReturn          notificationReturn
+	toast               string
+	toastUntil          time.Time
+	topBarRect          core.Rect
+	tabStripEndX        int
+	sidebarRect         core.Rect
+	sidebarDivider      core.Rect
+	canvasRect          core.Rect
+	bottomBarRect       core.Rect
+	dividers            []core.Divider
+	groupRailDividers   []groupRailDividerHit
+	groupViews          map[int]*groupPaneView
+	clicks              []clickTarget
+	rightClicks         []clickTarget
+	doubleClicks        []clickTarget
+	scrollbars          []scrollbarTarget
+	tabHits             []tabDragHit
+	paneHeaders         []paneHeaderHit
+	popupClicks         []clickTarget
+	paneRects           map[int]core.Rect
+	paneContentRects    map[int]core.Rect
+	surface             *clientFrameSurface
 }
 
 func (a *App) ensureClientView(c *attachedClient) *clientView {
@@ -260,12 +264,13 @@ func (a *App) ensureClientView(c *attachedClient) *clientView {
 	if c.view == nil {
 		wsID, tabID := a.mgr.ActiveViewContext()
 		c.view = &clientView{
-			wsID:         wsID,
-			tabByWS:      map[int]int{wsID: tabID},
-			focus:        a.focus,
-			sidebarOpen:  a.sidebarOpen,
-			sidebarWidth: a.sidebarWidth,
-			surface:      newClientFrameSurface(c),
+			wsID:                wsID,
+			tabByWS:             map[int]int{wsID: tabID},
+			focus:               a.focus,
+			sidebarOpen:         a.sidebarOpen,
+			sidebarWidth:        a.sidebarWidth,
+			sidebarFollowCursor: true,
+			surface:             newClientFrameSurface(c),
 		}
 	}
 	if c.view.groupViews == nil {
@@ -604,6 +609,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedSideW := a.sidebarWidth
 	savedExpanded, savedTabs := a.sidebarExpanded, a.sidebarTabExpanded
 	savedSideIdx, savedMode := a.sidebarIdx, a.sidebarMode
+	savedSideScroll, savedFollowCursor := a.sidebarScroll, a.sidebarFollowCursor
+	savedSideListRect, savedSideTotal := a.sidebarListRect, a.sidebarTotalRows
 	savedRecent, savedLauncher := a.recentViews, a.launcher
 	savedZen, savedAnchor := a.zen, a.sidebarAnchor
 	savedModal := a.modal
@@ -644,6 +651,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarWidth = cv.sidebarWidth
 	a.sidebarExpanded, a.sidebarTabExpanded = cv.sidebarExpanded, cv.sidebarTabExpanded
 	a.sidebarIdx, a.sidebarMode = cv.sidebarIdx, cv.sidebarMode
+	a.sidebarScroll, a.sidebarFollowCursor = cv.sidebarScroll, cv.sidebarFollowCursor
+	a.sidebarListRect, a.sidebarTotalRows = cv.sidebarListRect, cv.sidebarTotalRows
 	a.recentViews, a.launcher = cv.recentViews, cv.launcher
 	a.zen, a.sidebarAnchor = cv.zen, cv.sidebarAnchor
 	a.modal = cv.modal
@@ -685,6 +694,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.sidebarWidth = a.sidebarWidth
 	cv.sidebarExpanded, cv.sidebarTabExpanded = a.sidebarExpanded, a.sidebarTabExpanded
 	cv.sidebarIdx, cv.sidebarMode = a.sidebarIdx, a.sidebarMode
+	cv.sidebarScroll, cv.sidebarFollowCursor = a.sidebarScroll, a.sidebarFollowCursor
+	cv.sidebarListRect, cv.sidebarTotalRows = a.sidebarListRect, a.sidebarTotalRows
 	cv.recentViews, cv.launcher = a.recentViews, a.launcher
 	cv.zen, cv.sidebarAnchor = a.zen, a.sidebarAnchor
 	cv.modal = a.modal
@@ -725,6 +736,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.sidebarWidth = savedSideW
 	a.sidebarExpanded, a.sidebarTabExpanded = savedExpanded, savedTabs
 	a.sidebarIdx, a.sidebarMode = savedSideIdx, savedMode
+	a.sidebarScroll, a.sidebarFollowCursor = savedSideScroll, savedFollowCursor
+	a.sidebarListRect, a.sidebarTotalRows = savedSideListRect, savedSideTotal
 	a.recentViews, a.launcher = savedRecent, savedLauncher
 	a.zen, a.sidebarAnchor = savedZen, savedAnchor
 	a.modal = savedModal

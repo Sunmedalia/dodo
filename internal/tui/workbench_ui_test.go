@@ -308,7 +308,8 @@ func TestSidebarAgentCrossWorkspace(t *testing.T) {
 	if a.mgr.ActiveWorkspace() != first || a.modal != nil {
 		t.Fatal("switching views changed workspace")
 	}
-	clickText(t, a, scr, a.sidebarRect.Y+5, "backend")
+	// Permission agent sorts ahead of idle agent, so "backend" appears on the first agent card.
+	clickText(t, a, scr, a.sidebarListRect.Y+1, "backend")
 	a.Draw()
 	if a.mgr.ActiveWorkspace() != other || other.ActivePane() != p || a.sidebarMode != sidebarAgents {
 		t.Fatal(screenText(scr))
@@ -1142,6 +1143,16 @@ func TestZenPermissionReturnShortcut(t *testing.T) {
 
 func chooseSidebar(t *testing.T, a *App, scr tcell.Screen, label string) {
 	t.Helper()
+	row := screenRegionText(scr, a.sidebarRect.X, a.sidebarRect.Y, a.sidebarRect.W, 1)
+	singular := strings.TrimSuffix(label, "s")
+	if strings.Contains(row, label) {
+		clickText(t, a, scr, a.sidebarRect.Y, label)
+		return
+	}
+	if singular != label && strings.Contains(row, singular) {
+		clickText(t, a, scr, a.sidebarRect.Y, singular)
+		return
+	}
 	clickText(t, a, scr, a.sidebarRect.Y, sidebarNames[a.sidebarMode])
 	a.Draw()
 	if a.modal == nil || !a.modal.Dropdown {

@@ -28,6 +28,7 @@ type ModalItem struct {
 	buttons      []modalButton
 	task         *taskRow
 	warning      bool
+	Section      bool
 	Label        string
 	AgentState   string // optional semantic color for agent status badges
 	Detail       string
@@ -82,6 +83,7 @@ type Modal struct {
 	// Dropdown renders as a compact anchored menu at Anchor instead of a centered dialog.
 	Dropdown bool
 	Anchor   *core.Rect
+	MaxRows  int
 	NoBack   bool
 	Loading  bool
 
@@ -142,10 +144,95 @@ func (m *Modal) applyTextChange() {
 	m.refilter()
 }
 
+func (m *Modal) isSelectable(idx int) bool {
+	return idx >= 0 && idx < len(m.Visible) && !m.Visible[idx].Section
+}
+
+func (m *Modal) clampSelection() {
+	if len(m.Visible) == 0 {
+		m.Selected = 0
+		return
+	}
+	if m.Selected >= len(m.Visible) {
+		m.Selected = len(m.Visible) - 1
+	}
+	if m.Selected < 0 {
+		m.Selected = 0
+	}
+	if !m.Visible[m.Selected].Section {
+		return
+	}
+	for i := m.Selected + 1; i < len(m.Visible); i++ {
+		if !m.Visible[i].Section {
+			m.Selected = i
+			return
+		}
+	}
+	for i := m.Selected - 1; i >= 0; i-- {
+		if !m.Visible[i].Section {
+			m.Selected = i
+			return
+		}
+	}
+	m.Selected = 0
+}
+
+func (m *Modal) stepSelection(delta int) bool {
+	if len(m.Visible) == 0 || delta == 0 {
+		return false
+	}
+	prev := m.Selected
+	if delta == 1 || delta == -1 {
+		for i := m.Selected + delta; i >= 0 && i < len(m.Visible); i += delta {
+			if !m.Visible[i].Section {
+				m.Selected = i
+				if m.Selected != prev {
+					m.notifyHighlight()
+					return true
+				}
+				return false
+			}
+		}
+		return false
+	}
+	target := m.Selected + delta
+	if target < 0 {
+		target = 0
+	} else if target >= len(m.Visible) {
+		target = len(m.Visible) - 1
+	}
+	dir := 1
+	if delta < 0 {
+		dir = -1
+	}
+	for i := target; i >= 0 && i < len(m.Visible); i += dir {
+		if !m.Visible[i].Section {
+			m.Selected = i
+			if m.Selected != prev {
+				m.notifyHighlight()
+				return true
+			}
+			return false
+		}
+	}
+	for i := target - dir; i >= 0 && i < len(m.Visible); i -= dir {
+		if !m.Visible[i].Section {
+			m.Selected = i
+			if m.Selected != prev {
+				m.notifyHighlight()
+				return true
+			}
+			return false
+		}
+	}
+	return false
+}
+
 func (m *Modal) refilter() {
 	if !m.Filterable {
 		m.Visible = m.Items
 		m.visibleMatches = nil
+		m.clampSelection()
 		return
 	}
 	q := strings.TrimSpace(m.Input)
@@ -177,6 +264,9 @@ func (m *Modal) refilter() {
 		query := prepareFuzzyQuery(q)
 		scored := make([]scoredItem, 0, min(128, len(m.Items)))
 		for _, it := range m.Items {
+			if it.Section {
+				continue
+			}
 			if !query.possible(it.Label, it.Detail, it.Badge, it.Value) {
 				continue
 			}
@@ -230,9 +320,7 @@ func (m *Modal) refilter() {
 		m.Visible = out
 		m.visibleMatches = matches
 	}
-	if m.Selected >= len(m.Visible) {
-		m.Selected = max(0, len(m.Visible)-1)
-	}
+	m.clampSelection()
 }
 
 func (a *App) openModal(m *Modal) {
@@ -242,6 +330,7 @@ func (a *App) openModal(m *Modal) {
 		a.modal.OnCancel()
 	}
 	m.refilter()
+	m.clampSelection()
 	if m.OnHighlight != nil && len(m.Visible) > 0 && m.Selected >= 0 && m.Selected < len(m.Visible) {
 		it := m.Visible[m.Selected]
 		m.lastHiliteInit = true
@@ -537,7 +626,10 @@ func (a *App) drawModal(screenW, screenH int) {
 func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 	anchor := *m.Anchor
 
-	const maxDropdownRows = 12
+	maxDropdownRows := 12
+	if m.MaxRows > 0 {
+		maxDropdownRows = m.MaxRows
+	}
 	spaceBelow := max(0, screenH-1-(anchor.Y+anchor.H))
 	spaceAbove := max(0, anchor.Y-1)
 	maxSideH := min(screenH-2, max(spaceBelow, spaceAbove))
@@ -548,6 +640,12 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 	maxBadgeW := 0
 	for _, it := range m.Items {
 		lw := displayWidth(a.cleanASCII(it.Label))
+		if it.Section {
+			if lw+4 > maxRowW {
+				maxRowW = lw + 4
+			}
+			continue
+		}
 		bw := displayWidth(a.cleanASCII(it.Badge))
 		if lw > maxLabelW {
 			maxLabelW = lw
@@ -716,6 +814,9 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 	if m.Selected >= listH {
 		start = m.Selected - listH + 1
 	}
+	if listH > 1 && start > 0 && start == m.Selected && m.Visible[start-1].Section {
+		start--
+	}
 	rows := min(listH, visibleCount-start)
 	hasSB := visibleCount > listH && inner.W > 12
 	contentW := inner.W
@@ -732,7 +833,7 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 
 func (a *App) activateModalItem(idx int) bool {
 	prev := a.modal
-	if prev == nil || idx < 0 || idx >= len(prev.Visible) || prev.Visible[idx].Action == nil {
+	if prev == nil || !prev.isSelectable(idx) || prev.Visible[idx].Action == nil {
 		return false
 	}
 	return a.activateModalAction(prev.Visible[idx].Action)
@@ -829,25 +930,13 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 		}
 		a.closeModalOrBack()
 	case "up", "ctrl+p":
-		if m.Selected > 0 {
-			m.Selected--
-			m.notifyHighlight()
-		}
+		m.stepSelection(-1)
 	case "down", "ctrl+n":
-		if m.Selected+1 < len(m.Visible) {
-			m.Selected++
-			m.notifyHighlight()
-		}
+		m.stepSelection(1)
 	case "pageup":
-		if m.Selected > 0 {
-			m.Selected = max(0, m.Selected-8)
-			m.notifyHighlight()
-		}
+		m.stepSelection(-8)
 	case "pagedown":
-		if len(m.Visible) > 0 && m.Selected < len(m.Visible)-1 {
-			m.Selected = min(len(m.Visible)-1, m.Selected+8)
-			m.notifyHighlight()
-		}
+		m.stepSelection(8)
 	case "enter":
 		if m.Confirm {
 			a.activateModalItem(m.Selected)
@@ -875,16 +964,10 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 		if !editable && !m.Confirm {
 			switch name {
 			case "j":
-				if m.Selected+1 < len(m.Visible) {
-					m.Selected++
-					m.notifyHighlight()
-				}
+				m.stepSelection(1)
 				return
 			case "k":
-				if m.Selected > 0 {
-					m.Selected--
-					m.notifyHighlight()
-				}
+				m.stepSelection(-1)
 				return
 			}
 		}
@@ -1371,6 +1454,19 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 				a.SyncFocusWithActivePane()
 			},
 		})
+		if a.mgr.CanHidePane(paneID) {
+			items = append(items, ModalItem{
+				Label:  "Hide Pane",
+				Detail: "Keep running out of view (Menu / Ctrl+K restores)",
+				Action: func() {
+					if err := a.mgr.HidePane(paneID); err != nil {
+						a.Toast(err.Error())
+					}
+					a.reconcileThemePreview()
+					a.SyncFocusWithActivePane()
+				},
+			})
+		}
 	}
 	items = append(items, ModalItem{
 		Label:  "Rename Pane…",

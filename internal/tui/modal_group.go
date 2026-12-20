@@ -240,10 +240,74 @@ func (a *App) unarchiveGroup(groupID string) {
 	a.Toast("Unarchived #" + g.Name)
 }
 
+func (a *App) openGroupTopicModal(groupID, groupName string) {
+	eng, err := a.mgr.GroupEngine()
+	if err != nil {
+		a.Toast(err.Error())
+		return
+	}
+	g, err := eng.Store().GetGroup(groupID)
+	if err != nil {
+		a.Toast(err.Error())
+		return
+	}
+	label := groupName
+	if label == "" {
+		label = "#" + g.Name
+	}
+	m := &Modal{
+		Title:       "Edit Topic · " + label,
+		Input:       g.Topic,
+		Placeholder: "Group topic (empty clears topic)…",
+		Hint:        "Enter saves · ←/→ edit existing · Esc cancels",
+		OnSubmit: func(topic string) {
+			updated, err := eng.Store().UpdateGroupTopic(groupID, strings.TrimSpace(topic))
+			if err != nil {
+				a.Toast("Topic update failed: " + err.Error())
+				return
+			}
+			a.groupList = sidebarGroupList{}
+			a.Toast("Updated topic for #" + updated.Name)
+		},
+	}
+	m.textInput.SetValueSelected(g.Topic)
+	a.openModal(m)
+}
+
+func (a *App) confirmDeleteGroup(groupID, groupName string) {
+	label := groupName
+	if label == "" {
+		label = groupID
+	}
+	if !strings.HasPrefix(label, "#") {
+		label = "#" + label
+	}
+	a.openConfirmModal(
+		"Delete "+label+"?",
+		"Active dispatches will be stopped and group history will be permanently deleted.",
+		"Delete group",
+		func() {
+			g, err := a.mgr.DeleteGroup(groupID)
+			if err != nil {
+				a.Toast("Delete failed: " + err.Error())
+				return
+			}
+			a.groupList = sidebarGroupList{}
+			a.Toast("Deleted #" + g.Name)
+		},
+	)
+}
+
 func (a *App) openGroupSidebarMenu(groupID, groupName string, archived bool) {
+	a.openGroupSidebarMenuAt(nil, groupID, groupName, archived)
+}
+
+func (a *App) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName string, archived bool) {
 	items := []ModalItem{
 		{Label: "Open group", Action: func() { a.openGroupPaneWithID(groupID) }},
 		{Label: "Manage members…", Action: func() { a.openGroupMembers(groupID) }},
+		{Label: "Edit topic…", Action: func() { a.openGroupTopicModal(groupID, groupName) }},
+		{Label: "Group policy…", Action: func() { a.openGroupPolicyModal(groupID) }},
 	}
 	if archived {
 		items = append(items, ModalItem{
@@ -262,13 +326,28 @@ func (a *App) openGroupSidebarMenu(groupID, groupName string, archived bool) {
 	if a.showArchivedGroups {
 		toggleLbl = "Hide archived groups"
 	}
-	items = append(items, ModalItem{
-		Label:  toggleLbl,
-		Action: func() { a.toggleShowArchivedGroups() },
-	})
+	items = append(items,
+		ModalItem{
+			Label:  toggleLbl,
+			Action: func() { a.toggleShowArchivedGroups() },
+		},
+		ModalItem{
+			Label:   "Delete group…",
+			warning: true,
+			Detail:  "Permanently delete this group and its history",
+			Action:  func() { a.confirmDeleteGroup(groupID, groupName) },
+		},
+	)
+	var anchorCopy *core.Rect
+	if anchor != nil {
+		c := *anchor
+		anchorCopy = &c
+	}
 	a.openModal(&Modal{
 		mouseSelect: true,
 		Title:       groupName,
+		Dropdown:    anchorCopy != nil,
+		Anchor:      anchorCopy,
 		Items:       items,
 		Hint:        "Enter select   Esc cancel",
 	})

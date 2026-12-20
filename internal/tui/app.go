@@ -223,31 +223,35 @@ type App struct {
 	localTerm       string
 
 	// Layout & focus state
-	focus              FocusTarget
-	windowFocused      bool
-	focusedTermTab     *core.TerminalTab
-	focusedTermSess    *terminal.Session
-	sidebarOpen        bool
-	sidebarManual      bool
-	sidebarWidth       int // 0 = auto default; >0 = user-resized width within [min, max]
-	sidebarIdx         int
-	zen                bool
-	recentViews        [4]int
-	launcher           launcherState
-	sidebarMode        sidebarMode
-	groupList          sidebarGroupList
-	showArchivedGroups bool
-	sidebarAnchor      sidebarSelection
-	sidebarExpanded    map[int]bool           // workspaces explicitly expanded in sidebar
-	sidebarTabExpanded map[sidebarTabKey]bool // multi-tab workspace tabs explicitly expanded to show panes
-	prefix             string                 // armed chord prefix (e.g. "ctrl+space")
-	bindings           map[string]string
-	termLocked         bool // Zellij-style passthrough lock for FocusTerminal
-	lockedPending      []*tcell.EventKey
-	paste              pasteState
-	keyRouter          *keyRouter
-	mru                *mruStore
-	compHistory        *composerHistoryStore
+	focus               FocusTarget
+	windowFocused       bool
+	focusedTermTab      *core.TerminalTab
+	focusedTermSess     *terminal.Session
+	sidebarOpen         bool
+	sidebarManual       bool
+	sidebarWidth        int // 0 = auto default; >0 = user-resized width within [min, max]
+	sidebarIdx          int
+	sidebarScroll       int
+	sidebarFollowCursor bool
+	sidebarListRect     core.Rect
+	sidebarTotalRows    int
+	zen                 bool
+	recentViews         [4]int
+	launcher            launcherState
+	sidebarMode         sidebarMode
+	groupList           sidebarGroupList
+	showArchivedGroups  bool
+	sidebarAnchor       sidebarSelection
+	sidebarExpanded     map[int]bool           // workspaces explicitly expanded in sidebar
+	sidebarTabExpanded  map[sidebarTabKey]bool // multi-tab workspace tabs explicitly expanded to show panes
+	prefix              string                 // armed chord prefix (e.g. "ctrl+space")
+	bindings            map[string]string
+	termLocked          bool // Zellij-style passthrough lock for FocusTerminal
+	lockedPending       []*tcell.EventKey
+	paste               pasteState
+	keyRouter           *keyRouter
+	mru                 *mruStore
+	compHistory         *composerHistoryStore
 
 	// Per-pane / per-workspace lightweight view state
 	agentViews      map[int]*agentPaneView
@@ -411,6 +415,7 @@ func New(opts AppOptions) *App {
 		windowFocused:        true,
 		sidebarOpen:          sidebarOpen,
 		sidebarWidth:         opts.RestoreSidebarWidth,
+		sidebarFollowCursor:  true,
 		savedSideOpen:        sidebarOpen,
 		savedSideWidth:       opts.RestoreSidebarWidth,
 		sidebarExpanded:      map[int]bool{},
@@ -1149,6 +1154,40 @@ func (a *App) expandAllSidebarNodes() {
 func (a *App) collapseAllSidebarNodes() {
 	a.sidebarExpanded = map[int]bool{}
 	a.sidebarTabExpanded = map[sidebarTabKey]bool{}
+}
+
+func (a *App) focusLabel() string {
+	if a.focus == FocusSidebar {
+		return sidebarNames[a.sidebarMode]
+	}
+	return a.focus.Label()
+}
+
+func (a *App) anySidebarNodeExpanded() bool {
+	for _, open := range a.sidebarExpanded {
+		if open {
+			return true
+		}
+	}
+	for _, open := range a.sidebarTabExpanded {
+		if open {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) toggleSidebarExpandAll() {
+	if a.anySidebarNodeExpanded() {
+		a.collapseAllSidebarNodes()
+		a.sidebarScroll = 0
+		a.sidebarFollowCursor = true
+		a.Toast("Collapsed all spaces")
+		return
+	}
+	a.expandAllSidebarNodes()
+	a.sidebarFollowCursor = true
+	a.Toast("Expanded all spaces")
 }
 
 func (a *App) toggleSidebarShowPanes() {
@@ -2807,7 +2846,7 @@ func (a *App) Draw() {
 			if want <= 0 {
 				want = sidebarDefaultWidth
 				if w < 120 {
-					want = 20
+					want = 22
 				}
 			}
 			sideW = max(minW, min(maxW, want))
@@ -2937,35 +2976,38 @@ func (a *App) syncSidebarIndex() {
 
 func (a *App) selectCurrentSidebarEntry() {
 	entries := a.sidebarEntries()
+	next := -1
 	if a.sidebarMode == sidebarGroups {
 		for i, e := range entries {
 			if e.groupActive {
-				a.sidebarIdx = i
+				next = i
 				break
 			}
 		}
-		return
-	}
-	fallbackTab := -1
-	fallbackWS := -1
-	for i, e := range entries {
-		if e.isPane && e.ws.Active && e.tab.Active && e.pane.Active {
-			a.sidebarIdx = i
-			return
+	} else {
+		fallbackTab := -1
+		fallbackWS := -1
+		for i, e := range entries {
+			if e.isPane && e.ws.Active && e.tab.Active && e.pane.Active {
+				next = i
+				break
+			}
+			if e.isTab && e.ws.Active && e.tab.Active {
+				fallbackTab = i
+			}
+			if !e.isTab && !e.isPane && e.ws.Active {
+				fallbackWS = i
+			}
 		}
-		if e.isTab && e.ws.Active && e.tab.Active {
-			fallbackTab = i
-		}
-		if !e.isTab && !e.isPane && e.ws.Active {
-			fallbackWS = i
+		if next < 0 && fallbackTab >= 0 {
+			next = fallbackTab
+		} else if next < 0 && fallbackWS >= 0 {
+			next = fallbackWS
 		}
 	}
-	if fallbackTab >= 0 {
-		a.sidebarIdx = fallbackTab
-		return
-	}
-	if fallbackWS >= 0 {
-		a.sidebarIdx = fallbackWS
+	if next >= 0 && next != a.sidebarIdx {
+		a.sidebarIdx = next
+		a.sidebarFollowCursor = true
 	}
 }
 

@@ -868,6 +868,8 @@ func (a *App) executeKeyAction(action string) bool {
 		slot := int(action[len(action)-1] - '0')
 		if a.switchWorkspaceByIndex(slot) {
 			a.sidebarIdx = slot - 1
+			a.sidebarFollowCursor = true
+			a.selectCurrentSidebarEntry()
 		}
 		return true
 	}

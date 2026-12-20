@@ -221,14 +221,10 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		return group.Response{OK: true, Group: &g, Members: members, Dispatches: active}, nil
 
 	case "group.delete":
-		if _, err := m.StopGroupDispatches(req.Group, ""); err != nil {
-			return group.Response{}, mapGroupErr(err)
-		}
-		g, err := eng.Store().DeleteGroup(req.Group)
+		g, err := m.DeleteGroup(req.Group)
 		if err != nil {
-			return group.Response{}, mapGroupErr(err)
+			return group.Response{}, err
 		}
-		m.publishGroupEvent("group.deleted", g.ID, "", g.Name, "")
 		return group.Response{OK: true, Group: &g}, nil
 
 	case "group.topic":
@@ -645,6 +641,23 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 	default:
 		return group.Response{}, invalidControl(fmt.Sprintf("unknown group op %q", req.Op))
 	}
+}
+
+// DeleteGroup stops active dispatches, deletes the group, and publishes group.deleted.
+func (m *WorkspaceManager) DeleteGroup(ref string) (group.Group, error) {
+	eng, err := m.GroupEngine()
+	if err != nil {
+		return group.Group{}, err
+	}
+	if _, err := m.StopGroupDispatches(ref, ""); err != nil {
+		return group.Group{}, mapGroupErr(err)
+	}
+	g, err := eng.Store().DeleteGroup(ref)
+	if err != nil {
+		return group.Group{}, mapGroupErr(err)
+	}
+	m.publishGroupEvent("group.deleted", g.ID, "", g.Name, "")
+	return g, nil
 }
 
 func mapGroupErr(err error) error {
