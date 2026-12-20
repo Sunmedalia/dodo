@@ -1061,3 +1061,89 @@ func TestGroupReopenMemberAfterCloseOrOffline(t *testing.T) {
 		t.Fatalf("expected offline attached member reopened: %+v err=%v", attReopened, err)
 	}
 }
+
+func TestGroupIsolatedWorktreesSurviveReopen(t *testing.T) {
+	dir := initTestGitRepo(t)
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox", "test.jsonl"), SkipTermPTY: true})
+	t.Cleanup(m.Close)
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func() group.Member {
+		mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, AgentID: config.NativeAgentID, Alias: "coder", AutoSuffixAlias: true, WorktreeMode: group.WorktreeIsolated})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mem
+	}
+	a, b := add(), add()
+	if a.WorkspaceUID == b.WorkspaceUID {
+		t.Fatalf("%s and %s share isolated workspace %s", a.Alias, b.Alias, a.WorkspaceUID)
+	}
+	workspace := func(mem group.Member) *Workspace {
+		t.Helper()
+		for _, ws := range m.Workspaces() {
+			if ws.UID == mem.WorkspaceUID && ws.IsWorktree {
+				return ws
+			}
+		}
+		t.Fatalf("missing worktree for %s", mem.Alias)
+		return nil
+	}
+	first, second := workspace(a), workspace(b)
+	if first.Root == second.Root {
+		t.Fatal("new members share a checkout")
+	}
+	// Close the workspace without deleting its checkout. The alias was
+	// auto-suffixed, so looking up the checkout by alias would be incorrect.
+	if err := m.CloseWorkspace(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := m.ReopenGroupMember(t.Context(), g.ID, b.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := workspace(reopened).Root; got != second.Root {
+		t.Fatalf("reopened in %q, expected %q", got, second.Root)
+	}
+}
+
+func TestGroupQueuedDispatchDoesNotFollowReopenedPane(t *testing.T) {
+	m, live, g, pane, runner := liveGroupRunner(t)
+	// Hold an offline request before its worker gets a slot, then bind a live pane.
+	store := live.Store()
+	bind := func(uid string) {
+		t.Helper()
+		_, err := store.UpdateMember(g.ID, "alice", func(mem *group.Member) error {
+			mem.PaneUID = uid
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind("")
+	post, err := group.NewEngine(store, nil).PostMessage(group.PostInput{GroupRef: g.ID, Body: "@alice queued"})
+	if err != nil || len(post.Dispatches) != 1 {
+		t.Fatal(post, err)
+	}
+	bind(pane.UID)
+	_, dispatcher, err := m.groupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := groupDispatchJob{g: g, trigger: post.Message, dispatch: post.Dispatches[0], ctx: t.Context(), done: make(chan struct{})}
+	dispatcher.enqueueOne(job)
+	select {
+	case <-runner.started:
+		t.Fatal("offline request was sent to the new pane")
+	case <-job.done:
+		d, err := store.GetDispatch(job.dispatch.ID)
+		if err != nil || d.Status != group.DispatchCancelled {
+			t.Fatal(d, err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("stale dispatch did not settle")
+	}
+}

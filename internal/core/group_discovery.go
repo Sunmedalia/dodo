@@ -777,7 +777,9 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	g := spec.group
 	alias := spec.alias
 	var ws *Workspace
-	var needWTAttach string
+	// An alias can be renamed or auto-suffixed after spawn. Only the member
+	// ID is stable and unique across new members and daemon restarts.
+	wtName := "grp-" + spec.memberID
 	m.mu.RLock()
 	root := m.root
 	if spec.workspaceUID != "" {
@@ -786,19 +788,6 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 				ws = cand
 				break
 			}
-		}
-	}
-	if ws == nil && spec.worktreeMode == group.WorktreeIsolated {
-		wtName := "grp-" + g.Name + "-" + alias
-		slug := gitservice.SanitizeWorktreeSlug(wtName)
-		for _, cand := range m.workspaces {
-			if cand != nil && cand.IsWorktree && (cand.Title == wtName || cand.Title == slug) {
-				ws = cand
-				break
-			}
-		}
-		if ws == nil {
-			needWTAttach = filepath.Join(m.root, ".worktrees", slug)
 		}
 	}
 	if ws == nil && spec.worktreeMode != group.WorktreeIsolated {
@@ -814,22 +803,37 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	}
 	m.mu.RUnlock()
 
-	if ws == nil && needWTAttach != "" {
-		if st, serr := os.Stat(needWTAttach); serr == nil && st.IsDir() {
-			branch, _ := gitservice.ReadHeadBranch(needWTAttach)
-			slug := filepath.Base(needWTAttach)
+	if ws == nil && spec.worktreeMode == group.WorktreeIsolated && spec.workspaceUID != "" {
+		// Only reopen a registered checkout of this repository. A directory
+		// with a matching name alone does not establish worktree ownership.
+		trees, err := gitservice.ListWorktrees(ctx, root)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		slug := gitservice.SanitizeWorktreeSlug(wtName)
+		// Git reports physical paths even when the project was opened via a symlink.
+		physicalRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		path := filepath.Join(physicalRoot, ".worktrees", slug)
+		for _, tree := range trees {
+			if tree.IsMain || tree.Prunable || filepath.Clean(tree.Path) != path {
+				continue
+			}
 			m.mu.Lock()
 			for _, cand := range m.workspaces {
-				if cand != nil && cand.IsWorktree && cand.Root == needWTAttach {
+				if cand != nil && cand.IsWorktree && cand.Root == path {
 					ws = cand
 					break
 				}
 			}
 			if ws == nil {
-				ws, _ = m.newWorkspaceLocked(slug, needWTAttach, true, branch, "", PaneDiff)
+				ws, _ = m.newWorkspaceLocked(slug, path, true, tree.Branch, "", PaneDiff)
+				m.workspaces = append(m.workspaces, ws)
 			}
-			root = ws.Root
 			m.mu.Unlock()
+			break
 		}
 	}
 
@@ -838,7 +842,6 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 		if err != nil {
 			return nil, "", nil, fmt.Errorf("cannot resolve git HEAD for worktree isolation: %w", err)
 		}
-		wtName := "grp-" + g.Name + "-" + alias
 		wtWS, _, err := m.CreateWorktreeWorkspaceWithOptions(ctx, WorktreeCreateOptions{
 			Name:        wtName,
 			BaseRef:     strings.TrimSpace(string(head)),
@@ -1042,6 +1045,10 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 	updated, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 		if target.ID != mem.ID {
 			return group.ErrMemberNotFound
+		}
+		// A close may have cleared the old UID. Never overwrite a newer binding.
+		if target.PaneUID != "" && target.PaneUID != mem.PaneUID {
+			return errors.New("member pane changed while reopening")
 		}
 		target.PaneUID = targetPane.UID
 		target.WorkspaceUID = wsUID

@@ -502,6 +502,13 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 		return
 	}
 
+	// Jobs are serialized by the original pane UID. A reopen while waiting
+	// for a slot must not redirect an old request into a different session.
+	if member.PaneUID != cur.PaneUID {
+		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchCancelled, "member pane changed before delivery")
+		return
+	}
+
 	if _, changed, err := d.engine.MarkDispatchStatus(dispID, group.DispatchDelivering, ""); err != nil || !changed {
 		return
 	}
