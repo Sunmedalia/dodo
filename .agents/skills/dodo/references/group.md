@@ -52,3 +52,7 @@ dodo group remove auth-review codex --json
 - `continue` requires `--round` if multiple rounds are paused. `stop` without `--round` applies across the group. Stopping also clears matching pending handoffs. Legacy handoffs with no member ID must be stopped and reissued.
 - `send --wait` waits for the initial targets. It returns 1 for any failed, cancelled or expired dispatch and 124 when the wait itself times out. Check the round before retrying. A timeout does not stop a running external program.
 - Restored or changed terminals need verified reattachment. Local Windows terminals require a directly launched agent .exe running alone in its ConPTY job with bracketed paste enabled. If the foreground process cannot be verified, do not paste a prompt into the shell manually.
+
+## 5. Local Group MCP Bridge (`dodo mcp group`)
+
+External CLI agents (Claude Code, Codex, Gemini, OpenCode, Cursor, AGY) can mount `dodo mcp group` as a local stdio MCP server to use `group_reply` (with native `handoff_to`), `group_read`, `group_members`, `group_decisions`, `group_round`, and `group_search` without shell heredocs or text-marker fallbacks. Run `dodo mcp print-config --client <name>` to generate client configuration; see [docs/group-mcp.md](../../../../docs/group-mcp.md).
