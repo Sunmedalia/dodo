@@ -321,6 +321,7 @@ type Member struct {
 	ManagedHidden    bool      `json:"managedHidden"`
 	ProviderOverride string    `json:"providerOverride,omitempty"`
 	ModelOverride    string    `json:"modelOverride,omitempty"`
+	ReasoningEffort  string    `json:"reasoningEffort,omitempty"`
 	LastSeenSeq      int64     `json:"lastSeenSeq"`
 	JoinedAt         time.Time `json:"joinedAt"`
 

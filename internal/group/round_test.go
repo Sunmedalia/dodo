@@ -439,3 +439,88 @@ func TestGroupSequentialReadCursor(t *testing.T) {
 		t.Fatal(msgs, err)
 	}
 }
+
+func TestGroupMemberReasoningEffortMigrationAndPersistence(t *testing.T) {
+	e, g := discussion(t, DefaultPolicy())
+	m, err := e.store.AddMember(Member{
+		GroupID:         g.ID,
+		Alias:           "thinker",
+		AgentID:         "codex",
+		PaneUID:         "pn_thinker",
+		ModelOverride:   "gpt-5-codex",
+		ReasoningEffort: "xhigh",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := e.store.Path()
+	// Reset user_version to 3 without dropping the column to verify idempotency.
+	if _, err := e.store.db.Exec(`PRAGMA user_version=3`); err != nil {
+		t.Fatal(err)
+	}
+	e.store.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := s.ListMembers(g.ID)
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	found := false
+	for _, mem := range members {
+		if mem.ID == m.ID {
+			found = true
+			if mem.ReasoningEffort != "xhigh" || mem.ModelOverride != "gpt-5-codex" {
+				s.Close()
+				t.Fatalf("lost reasoning effort or model after idempotent v4 open: %+v", mem)
+			}
+		}
+	}
+	if !found {
+		s.Close()
+		t.Fatal("member missing after reopen")
+	}
+
+	// Verify UpdateMember persists ReasoningEffort changes.
+	updated, err := s.UpdateMember(g.ID, m.Alias, func(target *Member) error {
+		target.ReasoningEffort = "high"
+		return nil
+	})
+	if err != nil || updated.ReasoningEffort != "high" {
+		s.Close()
+		t.Fatalf("UpdateMember effort failed: updated=%+v err=%v", updated, err)
+	}
+
+	// Verify real v3 -> v4 upgrade when reasoning_effort column is absent.
+	if _, err := s.db.Exec(`ALTER TABLE group_members DROP COLUMN reasoning_effort; PRAGMA user_version=3;`); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	members2, err := s2.ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members2) == 0 {
+		t.Fatal("expected members after v3->v4 migration")
+	}
+	added, err := s2.AddMember(Member{
+		GroupID:         g.ID,
+		Alias:           "migrated",
+		AgentID:         "claude",
+		PaneUID:         "pn_migrated",
+		ReasoningEffort: "medium",
+	}, false)
+	if err != nil || added.ReasoningEffort != "medium" {
+		t.Fatalf("post-migration add failed: %+v %v", added, err)
+	}
+}

@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
@@ -45,9 +45,13 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 
 	var ver int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver > schemaVersion {
+	if err := db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("unsupported group database version %d (%v)", ver, err)
+		return nil, fmt.Errorf("read group database version: %w", err)
+	}
+	if ver > schemaVersion {
+		_ = db.Close()
+		return nil, fmt.Errorf("unsupported group database version %d (this build supports up to %d); upgrade Dodo", ver, schemaVersion)
 	}
 
 	_, err = db.Exec(`PRAGMA journal_mode=WAL;
@@ -83,6 +87,7 @@ CREATE TABLE IF NOT EXISTS group_members (
     managed_hidden    INTEGER NOT NULL DEFAULT 1,
     provider_override TEXT NOT NULL DEFAULT '',
     model_override    TEXT NOT NULL DEFAULT '',
+    reasoning_effort  TEXT NOT NULL DEFAULT '',
     last_seen_seq     INTEGER NOT NULL DEFAULT 0,
     joined_at         INTEGER NOT NULL,
     UNIQUE(group_id, alias)
@@ -169,6 +174,18 @@ PRAGMA user_version=2;`)
 				LEFT JOIN group_messages m ON m.group_id=groups.id AND m.code=json_extract(x.value,'$.triggerMsgCode'))
 			WHERE loop_paused=1;
 		PRAGMA user_version=3;`)
+	}
+	if err == nil && ver < 4 {
+		// A database restored with an older user_version may already have the column.
+		var hasCol bool
+		err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_members')
+			WHERE name = 'reasoning_effort')`).Scan(&hasCol)
+		if err == nil && !hasCol {
+			_, err = db.Exec(`ALTER TABLE group_members ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
+		}
+		if err == nil {
+			_, err = db.Exec(`PRAGMA user_version=4`)
+		}
 	}
 	if err == nil {
 		_, err = db.Exec("COMMIT")
@@ -465,7 +482,7 @@ func (s *Store) DeleteGroup(ref string) (Group, error) {
 
 const memberSelectCols = `id, group_id, alias, agent_id, display_name, role, source,
 	pane_uid, workspace_uid, worktree_mode, managed_hidden,
-	provider_override, model_override, last_seen_seq, joined_at`
+	provider_override, model_override, reasoning_effort, last_seen_seq, joined_at`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
@@ -474,7 +491,7 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	if err := row.Scan(
 		&m.ID, &m.GroupID, &m.Alias, &m.AgentID, &m.DisplayName, &m.Role, &m.Source,
 		&m.PaneUID, &m.WorkspaceUID, &m.WorktreeMode, &hiddenInt,
-		&m.ProviderOverride, &m.ModelOverride, &m.LastSeenSeq, &joinedMs,
+		&m.ProviderOverride, &m.ModelOverride, &m.ReasoningEffort, &m.LastSeenSeq, &joinedMs,
 	); err != nil {
 		return Member{}, err
 	}
@@ -628,10 +645,10 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 		hiddenInt = 1
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.GroupID, m.Alias, m.AgentID, m.DisplayName, m.Role, m.Source,
 		m.PaneUID, m.WorkspaceUID, m.WorktreeMode, hiddenInt,
-		m.ProviderOverride, m.ModelOverride, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
+		m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
 	); err != nil {
 		return Member{}, err
 	}
@@ -673,10 +690,10 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 	if _, err := s.db.Exec(
 		`UPDATE group_members
 		 SET alias = ?, display_name = ?, role = ?, pane_uid = ?, workspace_uid = ?,
-		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, last_seen_seq = ?
+		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, last_seen_seq = ?
 		 WHERE id = ?`,
 		m.Alias, m.DisplayName, m.Role, m.PaneUID, m.WorkspaceUID,
-		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.LastSeenSeq, m.ID,
+		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.LastSeenSeq, m.ID,
 	); err != nil {
 		if m.Alias != oldAlias && strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return Member{}, fmt.Errorf("%w: @%s", ErrAliasTaken, m.Alias)
