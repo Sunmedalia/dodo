@@ -1962,7 +1962,17 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 				return
 			}
 			gv := a.groupView(p.ID)
-			gv.scrollLines = max(0, gv.scrollLines-delta)
+			if gv.acRect.Contains(x, y) && len(gv.acItems) > 0 {
+				if delta < 0 {
+					gv.acIdx = max(0, gv.acIdx-1)
+				} else {
+					gv.acIdx = min(len(gv.acItems)-1, gv.acIdx+1)
+				}
+				return
+			}
+			if gv.logRect.Contains(x, y) {
+				gv.scrollLines = max(0, gv.scrollLines-delta)
+			}
 		}
 		return
 	}
