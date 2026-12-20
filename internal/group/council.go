@@ -251,19 +251,19 @@ func RedactPeerMentions(text string, aliasToLabel map[string]string, members []M
 	}
 	var out strings.Builder
 	out.Grow(len(text))
-	justRedacted := false
+	afterAtToken := false
 	for i := 0; i < len(text); {
 		if text[i] != '@' {
 			out.WriteByte(text[i])
-			justRedacted = false
+			afterAtToken = false
 			i++
 			continue
 		}
 		// Reject alphanumeric-preceded '@' (emails like user@domain), unless we
-		// immediately finished redacting an adjacent @alias token (@bob@carol).
-		if i > 0 && isASCIIAlnum(text[i-1]) && !justRedacted {
+		// immediately finished an adjacent @mention token (@bob@carol, @alice@bob, @all@bob).
+		if i > 0 && isASCIIAlnum(text[i-1]) && !afterAtToken {
 			out.WriteByte(text[i])
-			justRedacted = false
+			afterAtToken = false
 			i++
 			continue
 		}
@@ -274,23 +274,48 @@ func RedactPeerMentions(text string, aliasToLabel map[string]string, members []M
 			for j < len(text) && j-(i+1) < 32 && isASCIIAliasByte(text[j]) {
 				j++
 			}
-			// Ensure we didn't stop mid-identifier.
+			// If longer than max alias length, treat as a non-alias identifier.
 			if j < len(text) && isASCIIAliasByte(text[j]) {
 				out.WriteByte(text[i])
-				justRedacted = false
+				afterAtToken = false
 				i++
 				continue
 			}
-			alias := strings.ToLower(text[i+1 : j])
-			if rep, ok := peerAliases[alias]; ok {
+			rawToken := text[i+1 : j]
+			lowerToken := strings.ToLower(rawToken)
+			if rep, ok := peerAliases[lowerToken]; ok {
 				out.WriteString(rep)
-				justRedacted = true
+				afterAtToken = true
 				i = j
 				continue
 			}
+			// Handle Markdown emphasis / trailing punctuation such as _@bob_, __@bob__, @bob--.
+			matched := false
+			for trimEnd := len(lowerToken) - 1; trimEnd >= 1; trimEnd-- {
+				ch := lowerToken[trimEnd]
+				if ch != '_' && ch != '-' {
+					break
+				}
+				candidate := lowerToken[:trimEnd]
+				if rep, ok := peerAliases[candidate]; ok {
+					out.WriteString(rep)
+					afterAtToken = true
+					i = i + 1 + trimEnd
+					matched = true
+					break
+				}
+			}
+			if matched {
+				continue
+			}
+			// Unredacted @mention (e.g. @alice or @all): still allow adjacent @bob.
+			out.WriteString(text[i:j])
+			afterAtToken = true
+			i = j
+			continue
 		}
 		out.WriteByte(text[i])
-		justRedacted = false
+		afterAtToken = false
 		i++
 	}
 	return out.String()
@@ -346,14 +371,24 @@ func (s *Store) HasBlindActiveDispatchForPane(groupID, paneUID string) (bool, er
 		return false, err
 	}
 	for _, it := range items {
-		if it.intent == IntentCritique && CritiqueIsAnonymous(Message{Body: it.body}) {
-			return true, nil
+		if it.intent == IntentCritique {
+			if CritiqueIsAnonymous(Message{Body: it.body}) {
+				return true, nil
+			}
+			// Attributed critique intentionally exposes peer identities.
+			continue
 		}
 		if it.intent == "summary" {
 			continue
 		}
 		g := baseGroup
-		if err := applyRoundPolicy(tx, &g, it.roundSeq); err == nil && g.Policy.DispatchMode == DispatchModeIndependent {
+		if err := applyRoundPolicy(tx, &g, it.roundSeq); err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				return true, err
+			}
+			continue
+		}
+		if g.Policy.DispatchMode == DispatchModeIndependent {
 			return true, nil
 		}
 	}
@@ -457,9 +492,14 @@ func (e *Engine) Critique(groupRef, roundRef string, targets []string, anonymous
 			return PostResult{}, errors.New("critique requires at least one valid target member")
 		}
 	} else {
-		reviewerSet := make(map[string]bool, len(stages.Initial))
+		reviewerSet := make(map[string]bool, len(stages.Initial)*2)
 		for _, m := range stages.Initial {
-			reviewerSet[ReviewerKey(m)] = true
+			if norm := NormalizeAlias(m.SenderAlias); norm != "" {
+				reviewerSet[norm] = true
+			}
+			if pane := strings.TrimSpace(m.SenderPaneUID); pane != "" {
+				reviewerSet[pane] = true
+			}
 		}
 		var online, fallback []string
 		for _, mem := range members {

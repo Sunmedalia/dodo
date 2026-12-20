@@ -177,13 +177,15 @@ func muxCmdEvents(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 	err = daemon.Subscribe(ctx, rd.SocketPath, daemon.MuxSubscribeRequest{
-		Kind:     "events",
-		Target:   strings.TrimSpace(g.Target),
-		Types:    types,
-		Replay:   replay || sinceSeqExplicit,
-		SinceSeq: sinceSeq,
-		NoFollow: noFollow,
-		Limit:    limit,
+		Kind:          "events",
+		Target:        strings.TrimSpace(g.Target),
+		Types:         types,
+		Replay:        replay || sinceSeqExplicit,
+		SinceSeq:      sinceSeq,
+		NoFollow:      noFollow,
+		Limit:         limit,
+		CallerPaneUID: strings.TrimSpace(os.Getenv("DODO_PANE_UID")),
+		CallerPaneRef: strings.TrimSpace(os.Getenv("DODO_PANE_REF")),
 	}, func(raw json.RawMessage) error {
 		if g.JSON {
 			_, werr := fmt.Fprintf(env.Stdout, "%s\n", string(raw))

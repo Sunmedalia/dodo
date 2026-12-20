@@ -64,43 +64,55 @@ type groupPaneView struct {
 
 	drafts map[string]groupDraft
 	groupDraft
-	inputRect       core.Rect
-	logRect         core.Rect
-	acMode          string
-	acStart         int
-	acItems         []groupACItem
-	acIdx           int
-	acRect          core.Rect
-	lastTotal       int
-	lastViewH       int
-	railOpen        bool
-	railManual      bool
-	railWidth       int
-	railTab         groupRailTab
-	railFilter      []rune
-	railFilterFocus bool
-	railSelected    int
-	railReveal      bool
-	railRows        []groupMemberRow
-	railScroll      int
-	railRect        core.Rect
-	railDivider     core.Rect
-	innerRect       core.Rect
-	railTotalH      int
-	railViewH       int
-	round           *group.Round
-	decisionCount   int
-	renderW         int
-	renderASCII     bool
-	anchorCode      string
-	anchorOffset    int
-	anchorScroll    int
-	forceAnchor     bool
-	hasMoreHistory  bool
-	lastEarliestSeq int64
-	lastFirstCode   string
-	renderPalette   Palette
-	rendered        map[string][]renderedLine
+	inputRect           core.Rect
+	logRect             core.Rect
+	acMode              string
+	acStart             int
+	acItems             []groupACItem
+	acIdx               int
+	acRect              core.Rect
+	lastTotal           int
+	lastViewH           int
+	railOpen            bool
+	railManual          bool
+	railWidth           int
+	railTab             groupRailTab
+	railFilter          []rune
+	railFilterFocus     bool
+	railSelected        int
+	railReveal          bool
+	railRows            []groupMemberRow
+	railScroll          int
+	railRect            core.Rect
+	railDivider         core.Rect
+	innerRect           core.Rect
+	railTotalH          int
+	railViewH           int
+	round               *group.Round
+	decisionCount       int
+	renderW             int
+	renderASCII         bool
+	anchorCode          string
+	anchorOffset        int
+	anchorScroll        int
+	forceAnchor         bool
+	hasMoreHistory      bool
+	lastEarliestSeq     int64
+	lastFirstCode       string
+	renderPalette       Palette
+	rendered            map[string][]renderedLine
+	cacheValid          bool
+	cacheVersion        uint64
+	cacheGroupID        string
+	cacheRoundRef       string
+	cacheFromSeq        int64
+	cachedGroup         group.Group
+	cachedMsgs          []group.Message
+	cachedActive        []group.Dispatch
+	cachedDispatches    []group.Dispatch
+	cachedRound         *group.Round
+	cachedDecisionCount int
+	cachedHasMore       bool
 }
 
 type groupDraft struct {
@@ -228,6 +240,21 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
+	ver := eng.Store().Version()
+	if v.cacheValid && v.cacheVersion == ver && v.cacheGroupID == g.ID && v.cacheRoundRef == v.roundRef && v.cacheFromSeq == v.historyFromSeq {
+		v.round = v.cachedRound
+		v.timelineDispatches = v.cachedDispatches
+		v.decisionCount = v.cachedDecisionCount
+		v.hasMoreHistory = v.cachedHasMore
+		if len(v.cachedMsgs) > 0 {
+			v.lastEarliestSeq = v.cachedMsgs[0].GroupSeq
+			v.lastFirstCode = v.cachedMsgs[0].Code
+		} else {
+			v.lastEarliestSeq = 0
+			v.lastFirstCode = ""
+		}
+		return v.cachedGroup, members, v.cachedActive, v.cachedMsgs, nil
+	}
 	active, err := eng.Store().ActiveDispatches(g.ID)
 	if err != nil {
 		return g, nil, nil, nil, err
@@ -235,6 +262,20 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	v.round = nil
 	v.timelineDispatches = nil
 	v.decisionCount, _ = eng.Store().CountDecisions(g.ID)
+	storeCache := func(cg group.Group, cactive []group.Dispatch, cmsgs []group.Message, chasMore bool) {
+		v.cacheValid = true
+		v.cacheVersion = ver
+		v.cacheGroupID = g.ID
+		v.cacheRoundRef = v.roundRef
+		v.cacheFromSeq = v.historyFromSeq
+		v.cachedGroup = cg
+		v.cachedMsgs = cmsgs
+		v.cachedActive = cactive
+		v.cachedDispatches = v.timelineDispatches
+		v.cachedRound = v.round
+		v.cachedDecisionCount = v.decisionCount
+		v.cachedHasMore = chasMore
+	}
 	if r, rerr := eng.Store().Round(g.ID, v.roundRef); rerr == nil {
 		v.round = &r
 		if v.roundRef != "" {
@@ -247,6 +288,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 					active = append(active, d)
 				}
 			}
+			storeCache(g, active, r.Messages, false)
 			return g, members, active, r.Messages, nil
 		}
 	} else if v.roundRef != "" {
@@ -272,6 +314,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		v.lastEarliestSeq = 0
 		v.lastFirstCode = ""
 	}
+	storeCache(g, active, msgs, hasMore)
 	return g, members, active, msgs, nil
 }
 

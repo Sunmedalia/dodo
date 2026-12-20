@@ -320,4 +320,21 @@ func TestGroupTimelineClearRecoveryCacheRetentionTopAnchorAndArchiveShow(t *test
 	if !a.showArchivedGroups {
 		t.Fatal("expected /archive show to keep showArchivedGroups=true")
 	}
+	a.closeModalOrBack()
+
+	// Timeline cache tracks Store.Version() and refreshes on mutation.
+	v1 := v.cacheVersion
+	if !v.cacheValid || v1 != e.Store().Version() {
+		t.Fatalf("expected valid cache at version %d, got valid=%v ver=%d", e.Store().Version(), v.cacheValid, v1)
+	}
+	if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, SenderType: group.SenderHuman, SenderAlias: "human", Body: "CACHE_REFRESH_MSG"}); err != nil {
+		t.Fatal(err)
+	}
+	if e.Store().Version() == v1 {
+		t.Fatal("expected Store.Version() to increment after PostMessage")
+	}
+	a.Draw()
+	if v.cacheVersion != e.Store().Version() || !strings.Contains(screenText(scr), "CACHE_REFRESH_MSG") {
+		t.Fatalf("expected cache refresh and new message visible:\n%s", screenText(scr))
+	}
 }

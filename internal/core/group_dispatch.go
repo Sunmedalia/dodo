@@ -246,6 +246,12 @@ func (d *groupDispatcher) EnqueueDispatches(g group.Group, trigger group.Message
 	for _, disp := range dispatches {
 		ctx, cancel := context.WithDeadline(d.ctx, deadline)
 		d.mu.Lock()
+		if d.stopped || d.ctx.Err() != nil {
+			d.mu.Unlock()
+			cancel()
+			_, _, _ = d.engine.MarkDispatchStatus(disp.ID, group.DispatchCancelled, "group dispatcher shutting down")
+			continue
+		}
 		d.activeCancels[disp.ID] = ownedGroupTurn{cancel: cancel, groupID: g.ID, memberID: disp.MemberID, root: trigger.RoundSeq}
 		d.mu.Unlock()
 		context.AfterFunc(ctx, func() {
@@ -256,8 +262,21 @@ func (d *groupDispatcher) EnqueueDispatches(g group.Group, trigger group.Message
 		})
 		jobs = append(jobs, groupDispatchJob{g: g, trigger: trigger, dispatch: disp, ctx: ctx})
 	}
+	if len(jobs) == 0 {
+		return
+	}
 	if g.Policy.DispatchMode == group.DispatchModeSequential && len(jobs) > 1 {
+		d.mu.Lock()
+		if d.stopped || d.ctx.Err() != nil {
+			d.mu.Unlock()
+			for _, job := range jobs {
+				_, _, _ = d.engine.MarkDispatchStatus(job.dispatch.ID, group.DispatchCancelled, "group dispatcher shutting down")
+				d.cancelDispatch(job.dispatch.ID)
+			}
+			return
+		}
 		d.wg.Add(1)
+		d.mu.Unlock()
 		go func() {
 			defer d.wg.Done()
 			for _, job := range jobs {
@@ -286,15 +305,28 @@ func (d *groupDispatcher) EnqueueDispatches(g group.Group, trigger group.Message
 
 func (d *groupDispatcher) enqueueOne(job groupDispatchJob) {
 	d.mu.Lock()
+	if d.stopped || d.ctx.Err() != nil {
+		d.mu.Unlock()
+		_, _, _ = d.engine.MarkDispatchStatus(job.dispatch.ID, group.DispatchCancelled, "group dispatcher shutting down")
+		d.cancelDispatch(job.dispatch.ID)
+		if job.done != nil {
+			close(job.done)
+		}
+		return
+	}
 	w, ok := d.workers[job.dispatch.PaneUID]
 	if !ok {
 		w = &groupMemberWorker{ch: make(chan groupDispatchJob, groupMemberQueueCap)}
 		d.workers[job.dispatch.PaneUID] = w
 	}
-	d.mu.Unlock()
-
+	startWorker := false
 	w.once.Do(func() {
 		d.wg.Add(1)
+		startWorker = true
+	})
+	d.mu.Unlock()
+
+	if startWorker {
 		go func() {
 			defer d.wg.Done()
 			for {
@@ -309,7 +341,7 @@ func (d *groupDispatcher) enqueueOne(job groupDispatchJob) {
 				}
 			}
 		}()
-	})
+	}
 
 	select {
 	case w.ch <- job:
@@ -956,6 +988,9 @@ func historyMessageTags(m group.Message) (string, string) {
 		extra = ` untrusted="true"`
 	} else if m.SenderType == group.SenderSystem {
 		tag = "system_message"
+		if m.Intent == "task" {
+			extra = ` untrusted="true"`
+		}
 	}
 	open := fmt.Sprintf("<%s seq=\"%d\" code=\"%s\" from=\"@%s\"%s>\n", tag, m.GroupSeq, m.Code, m.SenderAlias, extra)
 	closeTag := "\n</" + tag + ">\n"
@@ -986,7 +1021,15 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 	if pinned.block != "" {
 		block := pinned.block
 		if anonCritique {
-			block = group.RedactPeerMentions(block, nil, members, self.Alias)
+			redactMembers := append([]group.Member(nil), members...)
+			if r, rerr := d.engine.Store().Round(g.ID, trigger.Code); rerr == nil {
+				for _, m := range group.SplitRoundStages(r, trigger.GroupSeq).Initial {
+					if m.SenderAlias != "" && (self.PaneUID == "" || m.SenderPaneUID != self.PaneUID) {
+						redactMembers = append(redactMembers, group.Member{Alias: m.SenderAlias})
+					}
+				}
+			}
+			block = group.RedactPeerMentions(block, nil, redactMembers, self.Alias)
 		}
 		b.WriteString(block)
 	}

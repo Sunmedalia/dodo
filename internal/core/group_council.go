@@ -59,9 +59,31 @@ func critiqueContext(r group.Round, members []group.Member, self group.Member, t
 		return ""
 	}
 	selfKey := group.ReviewerKey(group.Message{SenderPaneUID: self.PaneUID, SenderAlias: self.Alias})
+	// If the reviewer was renamed between Stage 1 and Stage 2, match by PaneUID
+	// so self's prior reply is still excluded from cross-critique.
+	if self.PaneUID != "" {
+		for _, m := range stages.Initial {
+			if m.SenderPaneUID == self.PaneUID {
+				if key := group.ReviewerKey(m); key != "" {
+					selfKey = key
+				}
+				break
+			}
+		}
+	}
 	entries, aliasToLabel := group.AnonymizePeerResponses(stages.Root.Code, trigger.Code, selfKey, stages.Initial, anonymous)
 	if len(entries) == 0 {
 		return ""
+	}
+	// Augment current members with historical Stage 1 aliases so renamed or
+	// removed reviewers' old @alias references are still redacted.
+	redactMembers := make([]group.Member, len(members), len(members)+len(stages.Initial))
+	copy(redactMembers, members)
+	for _, m := range stages.Initial {
+		if m.SenderAlias == "" || group.ReviewerKey(m) == selfKey {
+			continue
+		}
+		redactMembers = append(redactMembers, group.Member{Alias: m.SenderAlias})
 	}
 
 	var out strings.Builder
@@ -82,7 +104,7 @@ func critiqueContext(r group.Round, members []group.Member, self group.Member, t
 	// Stage 2 root prompts cannot reveal the shuffled label mapping.
 	rootBody := stages.Root.Body
 	if anonymous {
-		rootBody = group.RedactPeerMentions(rootBody, nil, members, self.Alias)
+		rootBody = group.RedactPeerMentions(rootBody, nil, redactMembers, self.Alias)
 	}
 	rootOpen := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", stages.Root.GroupSeq, stages.Root.SenderAlias)
 	const rootClose = "\n</human_message>\n"
@@ -114,7 +136,7 @@ func critiqueContext(r group.Round, members []group.Member, self group.Member, t
 		const closeTag = "\n</peer_message>\n"
 		bodyText := entry.Message.Body
 		if anonymous {
-			bodyText = group.RedactPeerMentions(bodyText, aliasToLabel, members, self.Alias)
+			bodyText = group.RedactPeerMentions(bodyText, aliasToLabel, redactMembers, self.Alias)
 		}
 		escapedLen := len(html.EscapeString(bodyText))
 		limit := budget/remaining - len(open) - len(closeTag)
@@ -199,8 +221,17 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 			return CouncilResult{}, fmt.Errorf("%w: @%s", group.ErrMemberNotFound, r)
 		}
 	}
-	if _, ok := memberByAlias[chair]; !ok {
+	chairMember, ok := memberByAlias[chair]
+	if !ok {
 		return CouncilResult{}, fmt.Errorf("%w: @%s", group.ErrMemberNotFound, chair)
+	}
+	chairMemberID := chairMember.ID
+
+	disp.mu.Lock()
+	stoppedBeforePost := disp.stopped || disp.ctx.Err() != nil
+	disp.mu.Unlock()
+	if stoppedBeforePost {
+		return CouncilResult{}, errors.New("group dispatcher is shutting down")
 	}
 
 	// Prefix target mentions cleanly for human-readable timeline while routing
@@ -236,6 +267,7 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 	if disp.stopped || disp.ctx.Err() != nil {
 		disp.mu.Unlock()
 		cancel()
+		_, _ = eng.Stop(stage1Res.Group.ID, rootCode, "", false)
 		return CouncilResult{}, errors.New("group dispatcher is shutting down")
 	}
 	disp.councils[rootCode] = ownedCouncil{
@@ -374,7 +406,13 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 			stage1Res.Message.GroupSeq, len(s1Replied), len(s1), modeLabel))
 		s2Res, err := eng.Critique(stage1Res.Group.ID, rootCode, s1Replied, req.Anonymous)
 		if err != nil {
-			abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted before stage 2: %s", stage1Res.Message.GroupSeq, err.Error()))
+			if disp.ctx.Err() != nil {
+				setStatus(group.CouncilStageCancelled, true, "daemon shutting down")
+			} else if councilCtx.Err() != nil && !errors.Is(councilCtx.Err(), context.DeadlineExceeded) {
+				abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop before stage 2.", stage1Res.Message.GroupSeq))
+			} else {
+				abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted before stage 2: %s", stage1Res.Message.GroupSeq, err.Error()))
+			}
 			return
 		}
 		if councilCtx.Err() != nil {
@@ -409,16 +447,38 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 			return
 		}
 
-		// Stage 3: chair synthesis via Summarize.
+		// Stage 3: chair synthesis via Summarize (re-resolve chair by MemberID
+		// so renaming the chair mid-council does not abort or misroute Stage 3).
 		if !checkTransition("stage 3") {
 			return
 		}
+		chairAlias := chair
+		if curMembers, merr := eng.Store().ListMembers(stage1Res.Group.ID); merr == nil {
+			foundChair := false
+			for _, cm := range curMembers {
+				if cm.ID == chairMemberID {
+					chairAlias = cm.Alias
+					foundChair = true
+					break
+				}
+			}
+			if !foundChair {
+				abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted before stage 3: chair member was removed.", stage1Res.Message.GroupSeq))
+				return
+			}
+		}
 		setStatus(group.CouncilStageSummary, false, "")
 		postNotice(fmt.Sprintf("Council #%d stage 2 complete (%d/%d critiques replied). Starting stage 3 summary by @%s.",
-			stage1Res.Message.GroupSeq, s2Replied, len(s2), chair))
-		s3Res, err := eng.Summarize(stage1Res.Group.ID, rootCode, chair)
+			stage1Res.Message.GroupSeq, s2Replied, len(s2), chairAlias))
+		s3Res, err := eng.Summarize(stage1Res.Group.ID, rootCode, chairAlias)
 		if err != nil {
-			abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted before stage 3: %s", stage1Res.Message.GroupSeq, err.Error()))
+			if disp.ctx.Err() != nil {
+				setStatus(group.CouncilStageCancelled, true, "daemon shutting down")
+			} else if councilCtx.Err() != nil && !errors.Is(councilCtx.Err(), context.DeadlineExceeded) {
+				abort(group.CouncilStageCancelled, fmt.Sprintf("Council #%d cancelled by stop before stage 3.", stage1Res.Message.GroupSeq))
+			} else {
+				abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d aborted before stage 3: %s", stage1Res.Message.GroupSeq, err.Error()))
+			}
 			return
 		}
 		if councilCtx.Err() != nil {
@@ -443,14 +503,14 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 		}
 		if len(s3) == 1 && s3[0].Status == group.DispatchReplied {
 			setStatus(group.CouncilStageDone, false, "")
-			postNotice(fmt.Sprintf("Council #%d complete: chair @%s delivered final synthesis.", stage1Res.Message.GroupSeq, chair))
+			postNotice(fmt.Sprintf("Council #%d complete: chair @%s delivered final synthesis.", stage1Res.Message.GroupSeq, chairAlias))
 			return
 		}
 		failStatus := "failed"
 		if len(s3) > 0 {
 			failStatus = s3[0].Status
 		}
-		abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d stage 3 ended without synthesis (@%s %s).", stage1Res.Message.GroupSeq, chair, failStatus))
+		abort(group.CouncilStageAborted, fmt.Sprintf("Council #%d stage 3 ended without synthesis (@%s %s).", stage1Res.Message.GroupSeq, chairAlias, failStatus))
 	}()
 
 	result := CouncilResult{
@@ -523,6 +583,9 @@ func waitCouncilDispatches(ctx context.Context, eng *group.Engine, dispatches []
 			if !group.IsTerminalDispatchStatus(cur.Status) {
 				allDone = false
 			}
+		}
+		if ctx.Err() != nil {
+			return latest, false, true
 		}
 		if allDone {
 			// Treat as cancelled only when cancellation left fewer than the

@@ -321,17 +321,57 @@ func projectDispatch(d *group.Dispatch, includeID bool) *dispatchView {
 	}
 }
 
+type pendingTriggerView struct {
+	RoundSeq       int64    `json:"roundSeq"`
+	Reason         string   `json:"reason"`
+	HopDepth       int      `json:"hopDepth"`
+	TriggerMsgSeq  int64    `json:"triggerMsgSeq"`
+	TriggerMsgCode string   `json:"triggerMsgCode"`
+	SenderAlias    string   `json:"senderAlias"`
+	TargetAliases  []string `json:"targetAliases"`
+}
+
+type loopGuardView struct {
+	ConsecutiveHops int                  `json:"consecutiveHops"`
+	Paused          bool                 `json:"paused"`
+	PauseReason     string               `json:"pauseReason,omitempty"`
+	Pending         []pendingTriggerView `json:"pending,omitempty"`
+}
+
+func projectLoopGuard(lg group.LoopGuardState) loopGuardView {
+	out := loopGuardView{
+		ConsecutiveHops: lg.ConsecutiveHops,
+		Paused:          lg.Paused,
+		PauseReason:     lg.PauseReason,
+	}
+	if len(lg.Pending) > 0 {
+		out.Pending = make([]pendingTriggerView, 0, len(lg.Pending))
+		for _, p := range lg.Pending {
+			out.Pending = append(out.Pending, pendingTriggerView{
+				RoundSeq:       p.RoundSeq,
+				Reason:         p.Reason,
+				HopDepth:       p.HopDepth,
+				TriggerMsgSeq:  p.TriggerMsgSeq,
+				TriggerMsgCode: p.TriggerMsgCode,
+				SenderAlias:    p.SenderAlias,
+				TargetAliases:  p.TargetAliases,
+			})
+		}
+	}
+	return out
+}
+
 type roundView struct {
-	Mode       string               `json:"mode"`
-	LoopGuard  group.LoopGuardState `json:"loopGuard"`
-	Root       int64                `json:"root"`
-	Messages   []messageView        `json:"messages"`
-	Dispatches []dispatchView       `json:"dispatches"`
-	Budget     int                  `json:"budget"`
-	Replied    int                  `json:"replied"`
-	Active     int                  `json:"active"`
-	Failed     int                  `json:"failed"`
-	Deadline   time.Time            `json:"deadline"`
+	Mode       string         `json:"mode"`
+	LoopGuard  loopGuardView  `json:"loopGuard"`
+	Root       int64          `json:"root"`
+	Messages   []messageView  `json:"messages"`
+	Dispatches []dispatchView `json:"dispatches"`
+	Budget     int            `json:"budget"`
+	Replied    int            `json:"replied"`
+	Active     int            `json:"active"`
+	Failed     int            `json:"failed"`
+	Deadline   time.Time      `json:"deadline"`
 }
 
 func projectRound(r *group.Round) *roundView {
@@ -344,7 +384,7 @@ func projectRound(r *group.Round) *roundView {
 	}
 	return &roundView{
 		Mode:       r.Mode,
-		LoopGuard:  r.LoopGuard,
+		LoopGuard:  projectLoopGuard(r.LoopGuard),
 		Root:       r.Root,
 		Messages:   projectMessages(r.Messages),
 		Dispatches: disps,

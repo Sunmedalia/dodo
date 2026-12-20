@@ -113,12 +113,10 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			if !joined {
 				return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
 			}
-			if op != "group.decisions" {
-				if blind, berr := eng.Store().HasBlindActiveDispatchForPane(g.ID, callerUID); berr != nil {
-					return group.Response{}, mapGroupErr(berr)
-				} else if blind {
-					return group.Response{}, invalidControl("group read tools are disabled during blind independent review or anonymous critique; rely on the provided context envelope")
-				}
+			if blind, berr := eng.Store().HasBlindActiveDispatchForPane(g.ID, callerUID); berr != nil {
+				return group.Response{}, mapGroupErr(berr)
+			} else if blind {
+				return group.Response{}, invalidControl("group read tools are disabled during blind independent review or anonymous critique; rely on the provided context envelope")
 			}
 		}
 	}
@@ -202,6 +200,24 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		}
 		members = m.enrichMembers(g.ID, members)
 		active, _ := eng.Store().ActiveDispatches(g.ID)
+		_, callerUID, operator, _ := m.groupCallerInfo(eng.Store(), req)
+		if !operator {
+			for i := range members {
+				members[i].ID = ""
+				members[i].PaneUID = ""
+				members[i].WorkspaceUID = ""
+			}
+			filtered := make([]group.Dispatch, 0, len(active))
+			for _, d := range active {
+				if d.PaneUID == callerUID {
+					d.MemberID = ""
+					d.PaneUID = ""
+					filtered = append(filtered, d)
+				}
+			}
+			active = filtered
+			g.LoopGuard.Pending = nil
+		}
 		return group.Response{OK: true, Group: &g, Members: members, Dispatches: active}, nil
 
 	case "group.delete":
@@ -328,11 +344,14 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		return group.Response{OK: true, Member: &mem}, nil
 
 	case "group.send":
+		if req.CallerIsMCP {
+			return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
+		}
 		senderType := group.SenderHuman
 		senderAlias := "human"
 		senderAgentID := ""
 		senderPaneUID := ""
-		memberships, operator, err := m.groupCaller(eng.Store(), req)
+		memberships, callerUID, operator, err := m.groupCallerInfo(eng.Store(), req)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
@@ -350,6 +369,11 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			}
 			if senderType != group.SenderAgent {
 				return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
+			}
+			if blind, berr := eng.Store().HasBlindActiveDispatchForPane(g.ID, callerUID); berr != nil {
+				return group.Response{}, mapGroupErr(berr)
+			} else if blind {
+				return group.Response{}, invalidControl("group send is disabled during blind independent review or anonymous critique; reply to your active dispatch instead")
 			}
 		} else if strings.TrimSpace(req.Alias) != "" && group.NormalizeAlias(req.Alias) != "human" {
 			return group.Response{}, invalidControl(group.ErrUnauthorized.Error())

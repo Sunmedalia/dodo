@@ -244,7 +244,11 @@ func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error 
 	var req rpcRequest
 	if err := json.Unmarshal(trimmed, &req); err != nil {
 		s.logf("parse error: %v", err)
-		return s.writeError(w, json.RawMessage("null"), errCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
+		respID := json.RawMessage("null")
+		if hasID {
+			respID = idRaw
+		}
+		return s.writeError(w, respID, errCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
 	}
 	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
 		respID := json.RawMessage("null")
@@ -269,7 +273,7 @@ func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error 
 		}
 		if len(bytes.TrimSpace(req.Params)) > 0 {
 			if err := json.Unmarshal(req.Params, &in); err != nil {
-				return s.writeError(w, req.ID, errCodeInvalidParams, "invalid initialize params: "+err.Error())
+				return s.writeError(w, idRaw, errCodeInvalidParams, "invalid initialize params: "+err.Error())
 			}
 		}
 		proto := negotiateProtocolVersion(in.ProtocolVersion)
@@ -286,19 +290,19 @@ func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error 
 			},
 			"instructions": "Use group_reply with the exact dispatch ID (gdsp_...) from <group_context> to reply to a group dispatch; use handoff_to to explicitly hand off to peers. Use group_read, group_members, group_decisions, group_round, and group_search to inspect groups you belong to.",
 		}
-		return s.writeResult(w, req.ID, result)
+		return s.writeResult(w, idRaw, result)
 
 	case "ping":
 		if isNotification {
 			return nil
 		}
-		return s.writeResult(w, req.ID, map[string]any{})
+		return s.writeResult(w, idRaw, map[string]any{})
 
 	case "tools/list":
 		if isNotification {
 			return nil
 		}
-		return s.writeResult(w, req.ID, map[string]any{
+		return s.writeResult(w, idRaw, map[string]any{
 			"tools": ToolDefinitions(),
 		})
 
@@ -311,14 +315,14 @@ func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error 
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &in); err != nil {
-			return s.writeError(w, req.ID, errCodeInvalidParams, "invalid tools/call params: "+err.Error())
+			return s.writeError(w, idRaw, errCodeInvalidParams, "invalid tools/call params: "+err.Error())
 		}
 		name := strings.TrimSpace(in.Name)
 		if name == "" || !isKnownTool(name) {
-			return s.writeError(w, req.ID, errCodeInvalidParams, fmt.Sprintf("unknown tool %q", name))
+			return s.writeError(w, idRaw, errCodeInvalidParams, fmt.Sprintf("unknown tool %q", name))
 		}
 		res := s.callTool(ctx, name, in.Arguments)
-		return s.writeResult(w, req.ID, res)
+		return s.writeResult(w, idRaw, res)
 
 	default:
 		// Per JSON-RPC 2.0, notifications receive no response (even for unknown notifications).
@@ -326,7 +330,7 @@ func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error 
 			s.logf("ignoring notification %q", req.Method)
 			return nil
 		}
-		return s.writeError(w, req.ID, errCodeMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
+		return s.writeError(w, idRaw, errCodeMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
 	}
 }
 

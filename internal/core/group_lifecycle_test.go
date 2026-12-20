@@ -401,3 +401,41 @@ func TestUpdateGroupMemberRejectsMalformedModelSlash(t *testing.T) {
 		t.Fatal("expected trailing-slash model override to fail")
 	}
 }
+
+func TestStoreUpdateMemberPersistsSourceAndArchivedRejectsMembers(t *testing.T) {
+	m, eng, g := groupFixture(t)
+	if _, err := eng.Store().UpdateMember(g.ID, "alice", func(mem *group.Member) error {
+		mem.Source = group.SourceAttached
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Promote back to spawned and re-read from SQLite.
+	if _, err := eng.Store().UpdateMember(g.ID, "alice", func(mem *group.Member) error {
+		mem.Source = group.SourceSpawned
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	members, err := eng.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mem := range members {
+		if mem.Alias == "alice" && mem.Source != group.SourceSpawned {
+			t.Fatalf("expected source=spawned persisted in SQLite, got %q", mem.Source)
+		}
+	}
+	if _, err := m.ArchiveGroup(g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Store().AddMember(group.Member{GroupID: g.ID, Alias: "dave", AgentID: "codex"}, false); !errors.Is(err, group.ErrGroupArchived) {
+		t.Fatalf("expected ErrGroupArchived from Store.AddMember, got %v", err)
+	}
+	if _, err := eng.Store().UpdateMember(g.ID, "alice", func(mem *group.Member) error {
+		mem.Role = "x"
+		return nil
+	}); !errors.Is(err, group.ErrGroupArchived) {
+		t.Fatalf("expected ErrGroupArchived from Store.UpdateMember, got %v", err)
+	}
+}

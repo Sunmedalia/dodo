@@ -1,6 +1,7 @@
 package group
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -130,6 +131,17 @@ func TestAnonymizeAndRedactPeerResponses(t *testing.T) {
 		t.Fatalf("email should remain intact: %q", adj)
 	}
 
+	// Markdown emphasis (_@bob_, __@bob__, @bob--) and unredacted adjacent (@alice@bob, @all@bob).
+	md := RedactPeerMentions("_@bob_ __@carol__ @bob-- @alice@bob @all@carol @codex_bot test@example.com", mapA, members, "alice")
+	for _, leaked := range []string{"@bob", "@carol"} {
+		if strings.Contains(md, leaked) {
+			t.Fatalf("Markdown/adjacent mention %s leaked in %q", leaked, md)
+		}
+	}
+	if !strings.Contains(md, "@alice") || !strings.Contains(md, "@all") || !strings.Contains(md, "@codex_bot") || !strings.Contains(md, "test@example.com") {
+		t.Fatalf("non-peer tokens unexpectedly modified: %q", md)
+	}
+
 	// Attributed mode preserves chronological order and alias/agentId.
 	attr, _ := AnonymizePeerResponses("root1", "trig1", "alice", initial, false)
 	if len(attr) != 2 || attr[0].Alias != "bob" || attr[0].AgentID != "codex" || attr[1].Alias != "carol" {
@@ -188,5 +200,44 @@ func TestCritiqueTriggerBodyAndTargets(t *testing.T) {
 	}
 	if len(crit.Dispatches) != 1 || crit.Dispatches[0].MemberAlias != "chair" {
 		t.Fatalf("unexpected targeted critique dispatches: %+v", crit.Dispatches)
+	}
+}
+
+func TestHasBlindActiveDispatchAttributedCritiqueAllowed(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "groups.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	e := NewEngine(s, nil)
+	pol := DefaultPolicy()
+	pol.DispatchMode = DispatchModeIndependent
+	g, err := s.CreateGroup("blind-check", "", 1, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"alice", "bob"} {
+		if _, err := s.AddMember(Member{GroupID: g.ID, Alias: a, AgentID: a, PaneUID: "pn_" + a}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r1, err := e.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Body: "@alice @bob initial"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blind, err := s.HasBlindActiveDispatchForPane(g.ID, "pn_alice"); err != nil || !blind {
+		t.Fatalf("expected blind=true during independent Stage 1, got blind=%v err=%v", blind, err)
+	}
+	for _, d := range r1.Dispatches {
+		if _, _, _, err := e.SettleReply(SettleInput{DispatchID: d.ID, Body: "reply " + d.MemberAlias}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Attributed critique (--no-anonymous) must NOT block read tools.
+	if _, err := e.Critique(g.ID, r1.Message.Code, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if blind, err := s.HasBlindActiveDispatchForPane(g.ID, "pn_alice"); err != nil || blind {
+		t.Fatalf("expected blind=false during attributed critique, got blind=%v err=%v", blind, err)
 	}
 }

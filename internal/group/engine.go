@@ -279,6 +279,7 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
+	e.store.bumpVersion()
 	e.store.mu.Unlock()
 
 	result = PostResult{
@@ -530,6 +531,7 @@ func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult,
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
+	e.store.bumpVersion()
 	e.store.mu.Unlock()
 
 	e.emit("group.message", updatedGroup.ID, "system", noticeMsg.Code, noticeMsg.Body)
@@ -768,6 +770,7 @@ func (e *Engine) SettleReply(in SettleInput) (Message, Dispatch, bool, error) {
 		e.store.mu.Unlock()
 		return Message{}, Dispatch{}, false, err
 	}
+	e.store.bumpVersion()
 	e.store.mu.Unlock()
 
 	e.emit("group.message", updatedGroup.ID, savedMsg.SenderAlias, savedMsg.Code, savedMsg.Body)

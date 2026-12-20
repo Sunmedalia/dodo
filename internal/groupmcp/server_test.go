@@ -555,4 +555,48 @@ func TestServerJSONRPCInvalidRequestAndIDValidation(t *testing.T) {
 			t.Fatalf("case %d (%s) expected -32600, got %s", i, cases[i], line)
 		}
 	}
+
+	// Preserve valid id on field type mismatch and ignore uppercase "ID" clobber.
+	var mismatchIn, mismatchOut bytes.Buffer
+	mismatchIn.WriteString(`{"jsonrpc":"2.0","id":7,"method":123}` + "\n")
+	mismatchIn.WriteString(`{"jsonrpc":"2.0","id":9,"ID":{},"method":"ping"}` + "\n")
+	if err := srv.Serve(context.Background(), &mismatchIn, &mismatchOut); err != nil {
+		t.Fatalf("Serve mismatch error: %v", err)
+	}
+	mLines := strings.Split(strings.TrimSpace(mismatchOut.String()), "\n")
+	if len(mLines) != 2 || !strings.Contains(mLines[0], `"id":7`) || !strings.Contains(mLines[1], `"id":9`) {
+		t.Fatalf("unexpected id handling output:\n%s", mismatchOut.String())
+	}
+}
+
+func TestProjectRoundRedactsLoopGuardTargetsAndWindowsQuote(t *testing.T) {
+	r := &group.Round{
+		Mode: "parallel",
+		Root: 1,
+		LoopGuard: group.LoopGuardState{
+			Paused: true,
+			Pending: []group.PendingTrigger{
+				{
+					RoundSeq:       1,
+					TriggerMsgCode: "m1",
+					SenderAlias:    "alice",
+					TargetAliases:  []string{"bob"},
+					Targets:        []group.PendingTarget{{MemberID: "mbr_secret", PaneUID: "pn_secret"}},
+				},
+			},
+		},
+	}
+	b, err := json.Marshal(projectRound(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "mbr_secret") || strings.Contains(string(b), "pn_secret") || strings.Contains(string(b), `"memberId"`) || strings.Contains(string(b), `"paneUid"`) {
+		t.Fatalf("projectRound leaked LoopGuard internal IDs: %s", string(b))
+	}
+	if got := windowsQuote(`C:\My Projects\`); got != `"C:\My Projects\\"` {
+		t.Fatalf("windowsQuote trailing backslash got %s", got)
+	}
+	if got := windowsQuote(`C:\R&D\dodo.exe`); got != `"C:\R&D\dodo.exe"` {
+		t.Fatalf("windowsQuote metachar got %s", got)
+	}
 }

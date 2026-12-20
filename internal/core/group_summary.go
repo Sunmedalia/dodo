@@ -42,10 +42,7 @@ func summaryContext(r group.Round, trigger group.Message, budget int) string {
 		if m.GroupSeq >= trigger.GroupSeq || m.GroupSeq == r.Root || m.SenderType == group.SenderSystem || m.Intent == "summary" || m.Intent == group.IntentCritique || m.Intent == group.IntentCouncil {
 			continue
 		}
-		reviewer := m.SenderPaneUID
-		if reviewer == "" {
-			reviewer = m.SenderAlias
-		}
+		reviewer := group.ReviewerKey(m)
 		if m.SenderType == group.SenderAgent && !seen[reviewer] {
 			seen[reviewer] = true
 			selected[m.GroupSeq] = true
@@ -75,7 +72,7 @@ func summaryContext(r group.Round, trigger group.Message, budget int) string {
 		open := fmt.Sprintf("<%s seq=\"%d\" from=\"@%s\"%s>\n", tag, m.GroupSeq, m.SenderAlias, attr)
 		closeTag := "\n</" + tag + ">\n"
 		limit := budget/remaining - len(open) - len(closeTag)
-		if limit < 32 {
+		if limit < 0 || (len(html.EscapeString(m.Body)) > limit && limit < 32) {
 			return ""
 		}
 		body := escapedGroupBody(m.Body, limit)

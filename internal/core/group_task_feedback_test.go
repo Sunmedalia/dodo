@@ -349,4 +349,11 @@ func TestTruncateDiffStatAndPermissionBlockedBody(t *testing.T) {
 			t.Fatalf("permission blocked body missing %q:\n%s", want, body)
 		}
 	}
+	if strings.Contains(body, "<worker_output") {
+		t.Fatalf("stored feedback body should not contain raw XML wrapper:\n%s", body)
+	}
+	openTag, _ := historyMessageTags(group.Message{GroupSeq: 5, Code: "m5", SenderType: group.SenderSystem, SenderAlias: "system", Intent: "task"})
+	if !strings.Contains(openTag, `untrusted="true"`) {
+		t.Fatalf("expected untrusted=\"true\" on system task feedback tag, got %q", openTag)
+	}
 }

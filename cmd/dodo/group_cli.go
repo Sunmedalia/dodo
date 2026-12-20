@@ -1186,14 +1186,16 @@ func groupCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	subReq := daemon.MuxSubscribeRequest{
-		Types: []string{"group.message", "group.dispatch", "group.member", "group.loop_paused", "group.updated"},
+		Types:         []string{"group.message", "group.dispatch", "group.member", "group.loop_paused", "group.updated"},
+		CallerPaneUID: strings.TrimSpace(os.Getenv("DODO_PANE_UID")),
+		CallerPaneRef: strings.TrimSpace(os.Getenv("DODO_PANE_REF")),
 	}
 	err = daemon.Subscribe(ctx, d.SocketPath, subReq, func(raw json.RawMessage) error {
 		var ev daemon.MuxEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return nil
 		}
-		if targetID != "" && ev.GroupID != "" && ev.GroupID != targetID {
+		if targetID != "" && ev.GroupID != targetID {
 			return nil
 		}
 		if opts.JSON {

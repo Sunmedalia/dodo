@@ -76,6 +76,7 @@ func (s *Store) SetGroupArchived(groupRef string, archived bool) (Group, error) 
 	if _, err := s.db.Exec(`UPDATE groups SET archived = ?, updated_at = ? WHERE id = ?`, archInt, now.UnixMilli(), g.ID); err != nil {
 		return Group{}, err
 	}
+	s.bumpVersion()
 	g.Archived = archived
 	g.UpdatedAt = now
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM group_members WHERE group_id = ?`, g.ID).Scan(&g.MemberCount)

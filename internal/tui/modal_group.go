@@ -804,12 +804,11 @@ func (a *App) confirmGroupTask(eng *group.Engine, id, ref, arg string) {
 			"Agent: " + agent + " · new Git worktree from project HEAD",
 			"Source: " + root,
 			"Instructions:",
+			spec,
+			"Confirmed human /decision record(s) in this round (optional):",
 		}
-		lines = append(lines, wrapText(spec, 84)...)
-		lines = append(lines, "Confirmed human /decision record(s) in this round (optional):")
 		for _, d := range decisions {
-			decText := fmt.Sprintf("  [%s] %s", d.Code, strings.TrimSpace(d.Body))
-			lines = append(lines, wrapText(decText, 84)...)
+			lines = append(lines, fmt.Sprintf("  [%s] %s", d.Code, strings.TrimSpace(d.Body)))
 		}
 		lines = append(lines, "Peer messages are never included.")
 		a.openModal(&Modal{
@@ -817,7 +816,7 @@ func (a *App) confirmGroupTask(eng *group.Engine, id, ref, arg string) {
 			Wide:           true,
 			ScrollableBody: true,
 			BodyLines:      lines,
-			Hint:           "y / Enter confirm · n / Esc cancel",
+			Hint:           "Tab switch option · ↑↓ scroll · y / Enter confirm · n / Esc cancel",
 			Items: []ModalItem{
 				{Label: "Start task (instructions only)", Badge: "y", Action: start(spec)},
 				{

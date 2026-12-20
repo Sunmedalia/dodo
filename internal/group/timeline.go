@@ -105,9 +105,12 @@ func (s *Store) ListMessagesSince(groupRef string, sinceSeq int64, limit int) (m
 	return out, hasMore, nil
 }
 
+const maxHistoryWindowRows = 2000
+
 // ListMessagesFrom returns messages with group_seq >= fromSeq in ascending order
-// (bounded by limit when limit > 0), along with hasMore indicating whether earlier
-// messages exist before the first returned message.
+// (bounded to at most maxHistoryWindowRows, keeping the newest messages when
+// fromSeq is very old), along with hasMore indicating whether earlier messages
+// exist before the first returned message.
 func (s *Store) ListMessagesFrom(groupRef string, fromSeq int64, limit int) (msgs []Message, hasMore bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -115,33 +118,33 @@ func (s *Store) ListMessagesFrom(groupRef string, fromSeq int64, limit int) (msg
 	if err != nil {
 		return nil, false, err
 	}
-	var rows *sql.Rows
-	if limit > 0 {
-		rows, err = s.db.Query(
-			`SELECT `+msgSelectCols+` FROM group_messages
-			 WHERE group_id = ? AND group_seq >= ?
-			 ORDER BY group_seq ASC LIMIT ?`,
-			g.ID, fromSeq, limit,
-		)
-	} else {
-		rows, err = s.db.Query(
-			`SELECT `+msgSelectCols+` FROM group_messages
-			 WHERE group_id = ? AND group_seq >= ?
-			 ORDER BY group_seq ASC`,
-			g.ID, fromSeq,
-		)
+	if limit <= 0 || limit > maxHistoryWindowRows {
+		limit = maxHistoryWindowRows
 	}
-	out, err := readMessages(rows, err)
+	rows, err := s.db.Query(
+		`SELECT `+msgSelectCols+` FROM group_messages
+		 WHERE group_id = ? AND group_seq >= ?
+		 ORDER BY group_seq DESC LIMIT ?`,
+		g.ID, fromSeq, limit+1,
+	)
+	desc, err := readMessages(rows, err)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(out) > 0 && out[0].GroupSeq > 1 {
+	if len(desc) > limit {
+		hasMore = true
+		desc = desc[:limit]
+	}
+	for i, j := 0, len(desc)-1; i < j; i, j = i+1, j-1 {
+		desc[i], desc[j] = desc[j], desc[i]
+	}
+	if !hasMore && len(desc) > 0 && desc[0].GroupSeq > 1 {
 		_ = s.db.QueryRow(
 			`SELECT EXISTS(SELECT 1 FROM group_messages WHERE group_id = ? AND group_seq < ?)`,
-			g.ID, out[0].GroupSeq,
+			g.ID, desc[0].GroupSeq,
 		).Scan(&hasMore)
 	}
-	return out, hasMore, nil
+	return desc, hasMore, nil
 }
 
 // SearchMessages searches a group's messages by body, sender_alias, or code.

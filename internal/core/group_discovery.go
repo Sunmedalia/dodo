@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -829,12 +830,12 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 		}
 		path := filepath.Join(physicalRoot, ".worktrees", slug)
 		for _, tree := range trees {
-			if tree.IsMain || tree.Prunable || filepath.Clean(tree.Path) != path {
+			if tree.IsMain || tree.Prunable || !sameLocalPath(tree.Path, path) {
 				continue
 			}
 			m.mu.Lock()
 			for _, cand := range m.workspaces {
-				if cand != nil && cand.IsWorktree && cand.Root == path {
+				if cand != nil && cand.IsWorktree && sameLocalPath(cand.Root, path) {
 					ws = cand
 					break
 				}
@@ -1060,6 +1061,48 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 		delete(disp.reopening, mem.ID)
 		disp.mu.Unlock()
 	}()
+	return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, mem.ID, forceHidden)
+}
+
+func sameLocalPath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if ra, err := filepath.EvalSymlinks(ca); err == nil {
+		ca = filepath.Clean(ra)
+	}
+	if rb, err := filepath.EvalSymlinks(cb); err == nil {
+		cb = filepath.Clean(rb)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+// reopenGroupMemberHeld reopens memberID while caller already holds disp.reopening[memberID].
+func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group.Engine, disp *groupDispatcher, groupID, memberID string, forceHidden *bool) (group.Member, error) {
+	g, err := eng.Store().GetGroup(groupID)
+	if err != nil {
+		return group.Member{}, err
+	}
+	if g.Archived {
+		return group.Member{}, group.ErrGroupArchived
+	}
+	members, err := eng.Store().ListMembers(g.ID)
+	if err != nil {
+		return group.Member{}, err
+	}
+	var mem group.Member
+	found := false
+	for _, cand := range members {
+		if cand.ID == memberID {
+			mem = cand
+			found = true
+			break
+		}
+	}
+	if !found {
+		return group.Member{}, group.ErrMemberNotFound
+	}
 
 	enriched := m.enrichMembers(g.ID, []group.Member{mem})[0]
 	if enriched.Status != "offline" && enriched.PaneRef != "" {

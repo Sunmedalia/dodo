@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -24,6 +25,22 @@ type Store struct {
 	path   string
 	owner  string
 	closed bool
+	ver    atomic.Uint64
+}
+
+// Version returns a monotonically increasing counter bumped after every
+// committed store mutation (used by TUI caches to avoid redundant per-frame reads).
+func (s *Store) Version() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.ver.Load()
+}
+
+func (s *Store) bumpVersion() {
+	if s != nil {
+		s.ver.Add(1)
+	}
 }
 
 // Open opens (or initializes) a group SQLite database at path with 0600 perms.
@@ -346,6 +363,7 @@ func (s *Store) CreateGroup(name, topic string, workspaceID int, policy GroupPol
 		}
 		return Group{}, err
 	}
+	s.bumpVersion()
 	return g, nil
 }
 
@@ -426,6 +444,7 @@ func (s *Store) UpdateGroupTopic(ref, topic string) (Group, error) {
 	}
 	g.Topic = topic
 	g.UpdatedAt = now
+	s.bumpVersion()
 	return g, nil
 }
 
@@ -447,6 +466,7 @@ func (s *Store) UpdateGroupPolicy(ref string, policy GroupPolicy) (Group, error)
 	}
 	g.Policy = policy
 	g.UpdatedAt = now
+	s.bumpVersion()
 	return g, nil
 }
 
@@ -461,6 +481,7 @@ func (s *Store) DeleteGroup(ref string) (Group, error) {
 	if _, err := s.db.Exec(`DELETE FROM groups WHERE id = ?`, g.ID); err != nil {
 		return Group{}, err
 	}
+	s.bumpVersion()
 	return g, nil
 }
 
@@ -549,6 +570,9 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 	g, err := s.getGroupLocked(nil, m.GroupID)
 	if err != nil {
 		return Member{}, err
+	}
+	if g.Archived {
+		return Member{}, ErrGroupArchived
 	}
 	m.GroupID = g.ID
 	if m.ID == "" {
@@ -645,16 +669,20 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 	if err := tx.Commit(); err != nil {
 		return Member{}, err
 	}
+	s.bumpVersion()
 	return m, nil
 }
 
-// UpdateMember updates alias, role, pane binding, or last seen sequence.
+// UpdateMember updates alias, role, source, pane binding, launch overrides, or last seen sequence.
 func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Member, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, err := s.getGroupLocked(nil, groupRef)
 	if err != nil {
 		return Member{}, err
+	}
+	if g.Archived {
+		return Member{}, ErrGroupArchived
 	}
 	norm := NormalizeAlias(alias)
 	m, err := scanMember(s.db.QueryRow(`SELECT `+memberSelectCols+` FROM group_members WHERE group_id = ? AND (alias = ? OR id = ?) LIMIT 1`, g.ID, norm, strings.TrimSpace(alias)))
@@ -678,10 +706,10 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 	}
 	if _, err := s.db.Exec(
 		`UPDATE group_members
-		 SET alias = ?, display_name = ?, role = ?, pane_uid = ?, workspace_uid = ?,
+		 SET alias = ?, display_name = ?, role = ?, source = ?, pane_uid = ?, workspace_uid = ?,
 		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, last_seen_seq = ?
 		 WHERE id = ?`,
-		m.Alias, m.DisplayName, m.Role, m.PaneUID, m.WorkspaceUID,
+		m.Alias, m.DisplayName, m.Role, m.Source, m.PaneUID, m.WorkspaceUID,
 		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.LastSeenSeq, m.ID,
 	); err != nil {
 		if m.Alias != oldAlias && strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -689,6 +717,7 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 		}
 		return Member{}, err
 	}
+	s.bumpVersion()
 	return m, nil
 }
 
@@ -826,6 +855,7 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID, matchPaneUID stri
 	if err = tx.Commit(); err != nil {
 		return StopResult{}, err
 	}
+	s.bumpVersion()
 	return r, nil
 }
 
@@ -1023,7 +1053,11 @@ func (s *Store) ClearMessages(groupRef string) error {
 	if _, err := tx.Exec(`UPDATE groups SET consecutive_hops = 0, loop_paused = 0, loop_pause_reason = '', pending_json = '[]', updated_at = ? WHERE id = ?`, time.Now().UnixMilli(), g.ID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpVersion()
+	return nil
 }
 
 const dispatchSelectCols = `id, group_id, trigger_msg_seq, trigger_msg_code, member_id,
@@ -1212,6 +1246,7 @@ func (s *Store) UpdateDispatchStatus(dispatchID, status, errText string) (Dispat
 	if n == 0 {
 		return d, false, nil
 	}
+	s.bumpVersion()
 	d.Status = status
 	d.ErrorText = errText
 	return d, true, nil

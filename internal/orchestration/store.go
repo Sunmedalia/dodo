@@ -574,7 +574,7 @@ type GroupFeedbackCandidate struct {
 
 // GroupFeedbackState returns the idempotency key and terminality for a task
 // status that should be reported back to its source group. ok is false for
-// non-group tasks or non-reportable states (pending, ready, dispatching, running, unknown).
+// non-group tasks or non-reportable states (pending, ready, dispatching, running).
 func GroupFeedbackState(t *Task) (key string, terminal bool, ok bool) {
 	if t == nil || t.SourceGroupID == "" {
 		return "", false, false

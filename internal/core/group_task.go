@@ -216,6 +216,9 @@ func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engin
 		preRoot, preBase = d.Root, d.Base
 		preDiffStat = workerDiffStat(ctx, d)
 	}
+	if ctx.Err() != nil || m.closed.Load() {
+		return
+	}
 	t, key, terminal, claimed, err := e.ClaimGroupFeedback(runID, taskID)
 	if err != nil || !claimed || t == nil {
 		return
@@ -250,11 +253,8 @@ func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engin
 	m.emitChange()
 }
 
-func wrapUntrustedWorkerOutput(raw string, maxBytes int) string {
-	clean := strings.ToValidUTF8(strings.TrimSpace(raw), "")
-	clean = strings.ReplaceAll(clean, "</worker_output>", "&lt;/worker_output&gt;")
-	clean = truncateUTF8(clean, maxBytes)
-	return "<worker_output untrusted=\"true\">\n" + clean + "\n</worker_output>"
+func cleanWorkerFeedbackText(raw string, maxBytes int) string {
+	return truncateUTF8(strings.ToValidUTF8(strings.TrimSpace(raw), ""), maxBytes)
 }
 
 func (m *WorkspaceManager) buildGroupTaskFeedbackBody(runID string, t *o.Task, diffStat string) string {
@@ -283,14 +283,14 @@ func (m *WorkspaceManager) buildGroupTaskFeedbackBody(runID string, t *o.Task, d
 	switch t.Status {
 	case "blocked":
 		if g := t.OpenGate(); g != nil {
-			fmt.Fprintf(&b, "\nGate %s:\n%s", g.ID, wrapUntrustedWorkerOutput(g.Question, 1500))
+			fmt.Fprintf(&b, "\nGate %s: %s", g.ID, cleanWorkerFeedbackText(g.Question, 1500))
 			if len(g.Options) > 0 {
-				fmt.Fprintf(&b, "\nOptions:\n%s", wrapUntrustedWorkerOutput(strings.Join(g.Options, " | "), 500))
+				fmt.Fprintf(&b, "\nOptions: %s", cleanWorkerFeedbackText(strings.Join(g.Options, " | "), 500))
 			}
 		} else if t.Reason == "permission" {
 			b.WriteString("\nReason: waiting for permission approval in worker pane")
 		} else if reason := strings.TrimSpace(t.Reason); reason != "" {
-			fmt.Fprintf(&b, "\nReason:\n%s", wrapUntrustedWorkerOutput(reason, 1500))
+			fmt.Fprintf(&b, "\nReason: %s", cleanWorkerFeedbackText(reason, 1500))
 		}
 		b.WriteString("\nOpen /tasks to resolve gate or check worker permissions.")
 	case "unknown":
@@ -298,13 +298,13 @@ func (m *WorkspaceManager) buildGroupTaskFeedbackBody(runID string, t *o.Task, d
 		b.WriteString("\nOpen /tasks to inspect or retry.")
 	default:
 		if d != nil && d.Result != nil && strings.TrimSpace(d.Result.Summary) != "" {
-			fmt.Fprintf(&b, "\nSummary:\n%s", wrapUntrustedWorkerOutput(d.Result.Summary, 2000))
+			fmt.Fprintf(&b, "\nSummary: %s", cleanWorkerFeedbackText(d.Result.Summary, 2000))
 		} else if reason := strings.TrimSpace(t.Reason); reason != "" {
-			fmt.Fprintf(&b, "\nReason:\n%s", wrapUntrustedWorkerOutput(reason, 1500))
+			fmt.Fprintf(&b, "\nReason: %s", cleanWorkerFeedbackText(reason, 1500))
 		}
 		if diffStat != "" {
 			b.WriteString("\nDiff stat:\n")
-			b.WriteString(wrapUntrustedWorkerOutput(diffStat, 500))
+			b.WriteString(cleanWorkerFeedbackText(diffStat, 500))
 		}
 		b.WriteString("\nOpen /tasks to view diff, or @member to review.")
 	}

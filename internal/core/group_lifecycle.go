@@ -30,11 +30,9 @@ func (m *WorkspaceManager) ArchiveGroup(groupRef string) (group.Group, error) {
 	if err != nil {
 		return group.Group{}, err
 	}
-	if _, err := m.StopGroupDispatches(g.ID, ""); err != nil {
-		return g, err
-	}
+	_, stopErr := m.StopGroupDispatches(g.ID, "")
 	m.publishGroupEvent("group.updated", g.ID, "", "archived", g.Name)
-	return g, nil
+	return g, stopErr
 }
 
 // UnarchiveGroup restores an archived group to the active list.
@@ -112,10 +110,47 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	}
 	ref := strings.TrimSpace(req.Member)
 	normRef := group.NormalizeAlias(ref)
+	var memberID string
+	for _, cand := range members {
+		if cand.ID == ref || group.NormalizeAlias(cand.Alias) == normRef {
+			memberID = cand.ID
+			break
+		}
+	}
+	if memberID == "" {
+		return group.Member{}, group.ErrMemberNotFound
+	}
+
+	// Acquire the per-member reopening guard BEFORE reading authoritative state
+	// so concurrent edits/reopens cannot operate on stale member snapshots.
+	disp.mu.Lock()
+	if disp.reopening[memberID] {
+		disp.mu.Unlock()
+		return group.Member{}, errors.New("member is already reopening")
+	}
+	disp.reopening[memberID] = true
+	disp.mu.Unlock()
+	defer func() {
+		disp.mu.Lock()
+		delete(disp.reopening, memberID)
+		disp.mu.Unlock()
+	}()
+
+	g, err = eng.Store().GetGroup(g.ID)
+	if err != nil {
+		return group.Member{}, err
+	}
+	if g.Archived {
+		return group.Member{}, group.ErrGroupArchived
+	}
+	members, err = eng.Store().ListMembers(g.ID)
+	if err != nil {
+		return group.Member{}, err
+	}
 	var mem group.Member
 	found := false
 	for _, cand := range members {
-		if cand.ID == ref || group.NormalizeAlias(cand.Alias) == normRef {
+		if cand.ID == memberID {
 			mem = cand
 			found = true
 			break
@@ -217,26 +252,6 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	}
 	worktreeChanged := mem.Source == group.SourceSpawned && newWorktree != mem.WorktreeMode
 
-	// Acquire the per-member reopening guard before touching SQLite or spawning
-	// so concurrent edits/reopens cannot clobber each other.
-	disp.mu.Lock()
-	if disp.reopening[mem.ID] {
-		disp.mu.Unlock()
-		return group.Member{}, errors.New("member is already reopening")
-	}
-	disp.reopening[mem.ID] = true
-	disp.mu.Unlock()
-	reopenReleased := false
-	releaseReopen := func() {
-		if !reopenReleased {
-			reopenReleased = true
-			disp.mu.Lock()
-			delete(disp.reopening, mem.ID)
-			disp.mu.Unlock()
-		}
-	}
-	defer releaseReopen()
-
 	commitMetadata := func(clearWS bool) (group.Member, error) {
 		return eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 			if target.ID != mem.ID {
@@ -267,7 +282,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		if err != nil {
 			return group.Member{}, err
 		}
-		if updated.Alias != mem.Alias && updated.PaneUID != "" {
+		if updated.Source == group.SourceSpawned && updated.Alias != mem.Alias && updated.PaneUID != "" {
 			m.mu.Lock()
 			if _, p, rerr := m.resolveTargetLocked(updated.PaneUID); rerr == nil && p != nil {
 				p.CustomTitle = updated.Alias
@@ -279,15 +294,13 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	}
 
 	// Offline spawned member with Restart requested: commit edits (clearing stale
-	// WorkspaceUID when worktreeMode changed), release the guard to avoid
-	// self-deadlock, then delegate to ReopenGroupMember.
+	// WorkspaceUID when worktreeMode changed) and reopen while holding disp.reopening.
 	if preEnriched.Status == "offline" || preEnriched.PaneRef == "" {
 		updated, err := commitMetadata(worktreeChanged)
 		if err != nil {
 			return group.Member{}, err
 		}
-		releaseReopen()
-		return m.ReopenGroupMember(ctx, g.ID, updated.ID, nil)
+		return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, updated.ID, nil)
 	}
 
 	// Online spawned member: stop dispatches and spawn the replacement pane BEFORE
@@ -341,6 +354,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	rebound, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 		if target.ID != mem.ID {
 			return group.ErrMemberNotFound
+		}
+		if target.PaneUID != "" && target.PaneUID != mem.PaneUID {
+			return errors.New("member pane changed while restarting")
 		}
 		if strings.TrimSpace(req.NewAlias) != "" {
 			target.Alias = newAlias

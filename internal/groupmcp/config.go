@@ -78,7 +78,7 @@ func FormatClientConfig(opts PrintConfigOptions) (string, error) {
 			return marshalStandardMCPServersJSON(bin, args)
 		}
 		quote := shellQuote
-		if runtime.GOOS == "windows" || strings.ContainsRune(bin, '\\') {
+		if runtime.GOOS == "windows" {
 			quote = windowsQuote
 		}
 		var parts []string
@@ -146,14 +146,43 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// windowsQuote encodes s for Windows cmd.exe / Win32 CommandLineToArgvW.
+// Backslashes immediately preceding a quote or the closing quote are doubled.
 func windowsQuote(s string) string {
 	if s == "" {
 		return `""`
 	}
-	if !strings.ContainsAny(s, " \t\"") {
+	if !strings.ContainsAny(s, " \t\"&|<>^();%$\r\n") {
 		return s
 	}
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	b.WriteByte('"')
+	bs := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '\\':
+			bs++
+		case '"':
+			for range bs*2 + 1 {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('"')
+			bs = 0
+		default:
+			for range bs {
+				b.WriteByte('\\')
+			}
+			bs = 0
+			b.WriteByte(c)
+		}
+	}
+	for range bs * 2 {
+		b.WriteByte('\\')
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // tomlQuote encodes s as a TOML 1.0 basic string.

@@ -2,11 +2,13 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"dodo/internal/daemon"
 	"dodo/internal/group"
 )
 
@@ -433,5 +435,85 @@ func TestTieredSummaryContextLongAliasesTightBudget(t *testing.T) {
 	}
 	if !strings.Contains(got, "Stage 1 — Initial reviews:") || !strings.Contains(got, "Stage 2 — Cross-critiques:") {
 		t.Fatalf("missing stage sections:\n%s", got)
+	}
+}
+
+func TestBlindCritiqueRenameSelfExclusionAndDecisionSendBlock(t *testing.T) {
+	m, e, g := groupFixture(t)
+	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "carol", AgentID: "gemini-cli", PaneUID: "pn_carol"}, false); err != nil {
+		t.Fatal(err)
+	}
+	root, err := e.PostMessage(group.PostInput{
+		GroupRef:   g.ID,
+		SenderType: group.SenderHuman,
+		Targets:    []string{"alice", "bob", "carol"},
+		Body:       "@alice @bob @carol Audit auth",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range root.Dispatches {
+		if _, _, _, err := e.SettleReply(group.SettleInput{DispatchID: d.ID, Body: "S1_BODY_" + strings.ToUpper(d.MemberAlias)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Rename alice -> alpha before Stage 2.
+	if _, err := e.Store().UpdateMember(g.ID, "alice", func(mem *group.Member) error {
+		mem.Alias = "alpha"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	crit, err := e.Critique(g.ID, root.Message.Code, []string{"alpha", "bob", "carol"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alpha group.Member
+	for _, mem := range members {
+		if mem.Alias == "alpha" {
+			alpha = mem
+		}
+	}
+	env := m.groups.dispatcher.buildContextEnvelope(g, members, alpha, crit.Message, crit.Dispatches[0], false)
+	if strings.Contains(env, "S1_BODY_ALICE") {
+		t.Fatalf("renamed reviewer @alpha received own Stage 1 reply:\n%s", env)
+	}
+
+	// Blind dispatch must block group.decisions and group.send for active member.
+	for _, op := range []string{"group.decisions", "group.send"} {
+		if _, err := m.muxGroup(context.Background(), group.Request{
+			Op:            op,
+			Group:         g.ID,
+			Body:          "probe @bob",
+			CallerPaneUID: "pn_bob",
+		}); err == nil || !strings.Contains(err.Error(), "blind") {
+			t.Fatalf("expected %s blocked during blind critique, got %v", op, err)
+		}
+	}
+
+	// Event subscription replay must suppress group.* events for non-operator
+	// callers during blind critique and for cross-group callers.
+	var received []string
+	err = m.handleSubscribeEvents(context.Background(), daemon.MuxSubscribeRequest{
+		Kind:          "events",
+		Types:         []string{"group.message", "group.dispatch"},
+		Replay:        true,
+		NoFollow:      true,
+		CallerPaneUID: "pn_bob",
+	}, func(raw json.RawMessage) error {
+		if len(raw) > 0 {
+			received = append(received, string(raw))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("handleSubscribeEvents: %v", err)
+	}
+	if len(received) != 0 {
+		t.Fatalf("expected blind-phase group events suppressed, got %v", received)
 	}
 }

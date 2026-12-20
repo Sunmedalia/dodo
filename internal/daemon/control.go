@@ -809,6 +809,8 @@ type MuxSubscribeRequest struct {
 	ANSI            bool     `json:"ansi,omitempty"`
 	ScrollbackLines int      `json:"scrollbackLines,omitempty"`
 	IncludeSnapshot bool     `json:"includeSnapshot,omitempty"`
+	CallerPaneUID   string   `json:"callerPaneUid,omitempty"`
+	CallerPaneRef   string   `json:"callerPaneRef,omitempty"`
 }
 
 type MuxEvent struct {

@@ -323,6 +323,24 @@ func resolveGroupFileRef(wsRoot, raw string) (relSlash string, exists bool, safe
 	if err != nil {
 		return "", false, false
 	}
+	// Check intermediate path components for broken/escaping symlinks too.
+	cur := rootCanon
+	for _, seg := range strings.Split(cleanSlash, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		if linfo, lerr := os.Lstat(cur); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			resolvedLink, serr := filepath.EvalSymlinks(cur)
+			if serr != nil {
+				return "", false, false
+			}
+			relLink, rerr := filepath.Rel(rootCanon, resolvedLink)
+			if rerr != nil || relLink == ".." || strings.HasPrefix(relLink, ".."+string(filepath.Separator)) {
+				return "", false, false
+			}
+		}
+	}
 	joined := filepath.Join(rootCanon, filepath.FromSlash(cleanSlash))
 	resolved, err := filepath.EvalSymlinks(joined)
 	if err != nil {
