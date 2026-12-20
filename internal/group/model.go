@@ -332,6 +332,8 @@ type Member struct {
 	Hidden          bool   `json:"hidden,omitempty"`
 	Status          string `json:"status,omitempty"` // "idle"|"working"|"permission"|"error"|"offline"|"queued"
 	Tool            string `json:"tool,omitempty"`
+	InputTokens     int    `json:"inputTokens,omitempty"`
+	OutputTokens    int    `json:"outputTokens,omitempty"`
 	Hooked          bool   `json:"hooked,omitempty"`
 	PaneRef         string `json:"paneRef,omitempty"`
 }
@@ -490,6 +492,8 @@ type Request struct {
 	ReplyTo          string       `json:"replyTo,omitempty"`
 	Body             string       `json:"body,omitempty"`
 	SinceSeq         int64        `json:"sinceSeq,omitempty"`
+	BeforeSeq        int64        `json:"beforeSeq,omitempty"`
+	Query            string       `json:"query,omitempty"`
 	Limit            int          `json:"limit,omitempty"`
 	ExtraHops        int          `json:"extraHops,omitempty"`
 	Wait             bool         `json:"wait,omitempty"`
@@ -565,6 +569,7 @@ type Response struct {
 	Message         *Message         `json:"message,omitempty"`
 	NoticeMessage   *Message         `json:"noticeMessage,omitempty"`
 	Messages        []Message        `json:"messages,omitempty"`
+	HasMore         bool             `json:"hasMore,omitempty"`
 	Dispatch        *Dispatch        `json:"dispatch,omitempty"`
 	Dispatches      []Dispatch       `json:"dispatches,omitempty"`
 	TimedOut        bool             `json:"timedOut,omitempty"`

@@ -62,6 +62,8 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdDecision(globals, subArgs, env)
 	case "history", "log", "messages":
 		return groupCmdHistory(globals, subArgs, env)
+	case "search", "find":
+		return groupCmdSearch(globals, subArgs, env)
 	case "continue", "resume":
 		return groupCmdContinue(globals, subArgs, env)
 	case "stop", "cancel":
@@ -139,7 +141,8 @@ Commands:
   summarize <group> @alias [seq|code]   Ask one member to summarize a finished round
   decisions <group>          List pinned decisions (--round seq|code, --limit 20)
   decision <group> "<text>"  Record a human decision without waking agents (--round seq|code)
-  history <group>            Print messages (--since <seq>, --limit 50)
+  history <group>            Print messages (--since <seq>, --before <seq>, --limit 50)
+  search <group> <query>     Search messages by text, @alias, or code (--limit 30, --json)
   continue <group>           Resume a paused round (--round seq|code, --hops 3)
   stop <group> [@alias] [--round seq|code]      Cancel active dispatches
   clear <group>              Clear messages and reset Loop Guard
@@ -733,19 +736,24 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 func groupCmdHistory(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("history", g)
 	since := fs.Int64("since", 0, "")
+	before := fs.Int64("before", 0, "")
 	limit := fs.Int("limit", 50, "")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
 	}
 	if len(pos) == 0 {
-		return 1, errors.New("usage: dodo group history <group> [--since <seq>] [--limit 50]")
+		return 1, errors.New("usage: dodo group history <group> [--since <seq>] [--before <seq>] [--limit 50]")
+	}
+	if *since > 0 && *before > 0 {
+		return 1, errors.New("use either --since or --before, not both")
 	}
 	resp, err := callGroupRPC(*opts, 0, group.Request{
-		Op:       "group.history",
-		Group:    pos[0],
-		SinceSeq: *since,
-		Limit:    *limit,
+		Op:        "group.history",
+		Group:     pos[0],
+		SinceSeq:  *since,
+		BeforeSeq: *before,
+		Limit:     *limit,
 	})
 	if err != nil {
 		return 1, err
@@ -756,6 +764,40 @@ func groupCmdHistory(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	for _, m := range resp.Messages {
 		ts := m.CreatedAt.Local().Format("15:04:05")
 		fmt.Fprintf(env.Stdout, "%s #%d %s [%s] %s\n", ts, m.GroupSeq, m.Code, m.SenderAlias, m.Body)
+	}
+	return 0, nil
+}
+
+func groupCmdSearch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("search", g)
+	limit := fs.Int("limit", group.DefaultSearchLimit, "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) < 2 {
+		return 1, errors.New("usage: dodo group search <group> <query> [--limit 30] [--json]")
+	}
+	query := strings.Join(pos[1:], " ")
+	resp, err := callGroupRPC(*opts, 0, group.Request{
+		Op:    "group.search",
+		Group: pos[0],
+		Query: query,
+		Limit: *limit,
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if len(resp.Messages) == 0 {
+		fmt.Fprintln(env.Stdout, "No matching messages.")
+		return 0, nil
+	}
+	for _, m := range resp.Messages {
+		ts := m.CreatedAt.Local().Format("2006-01-02 15:04:05")
+		fmt.Fprintf(env.Stdout, "%s #%d (round #%d) %s [%s] %s\n", ts, m.GroupSeq, m.RoundSeq, m.Code, m.SenderAlias, m.Body)
 	}
 	return 0, nil
 }

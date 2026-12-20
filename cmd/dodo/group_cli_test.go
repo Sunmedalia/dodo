@@ -133,7 +133,7 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil || snapshot.Round == nil || snapshot.Round.Replied != 1 || snapshot.Round.Budget != 9 {
 		t.Fatalf("round %s: %v", raw, err)
 	}
-	// 5. History, policy update, export, delete
+	// 5. History (including --before), search, policy update, export, delete
 	_, raw = run("", "history", gid)
 	var histResp group.Response
 	if err := json.Unmarshal([]byte(raw), &histResp); err != nil {
@@ -141,6 +141,24 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	}
 	if len(histResp.Messages) != 3 {
 		t.Fatalf("expected 3 messages, got %d", len(histResp.Messages))
+	}
+
+	_, raw = run("", "history", gid, "--before", "3", "--limit", "1")
+	var beforeResp group.Response
+	if err := json.Unmarshal([]byte(raw), &beforeResp); err != nil {
+		t.Fatalf("unmarshal history --before: %v\n%s", err, raw)
+	}
+	if !beforeResp.HasMore || len(beforeResp.Messages) != 1 || beforeResp.Messages[0].GroupSeq != 2 {
+		t.Fatalf("unexpected history --before response: hasMore=%v msgs=%+v", beforeResp.HasMore, beforeResp.Messages)
+	}
+
+	_, raw = run("", "search", gid, "Looks good", "--limit", "10")
+	var searchResp group.Response
+	if err := json.Unmarshal([]byte(raw), &searchResp); err != nil {
+		t.Fatalf("unmarshal search: %v\n%s", err, raw)
+	}
+	if len(searchResp.Messages) != 1 || !strings.Contains(searchResp.Messages[0].Body, "Looks good overall!") {
+		t.Fatalf("unexpected search response: %+v", searchResp.Messages)
 	}
 
 	_, raw = run("", "policy", gid, "--agent-mentions", "off", "--max-hops", "2", "--max-parallel", "1", "--mode", "independent")

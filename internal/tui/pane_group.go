@@ -16,6 +16,7 @@ import (
 
 var groupSlashCmds = []slashCmd{
 	{"/round", "Focus a discussion (/round [seq|code], /round all to return)"},
+	{"/search", "Search messages in this group (/search [query])"},
 	{"/retry", "Retry only a failed member after confirmation (/retry @alias [seq|code])"},
 	{"/summarize", "Ask one agent to summarize (/summarize @alias [seq|code])"},
 	{"/decision", "Record a decision without waking members"},
@@ -90,18 +91,23 @@ type groupPaneView struct {
 	anchorCode      string
 	anchorOffset    int
 	anchorScroll    int
+	forceAnchor     bool
+	hasMoreHistory  bool
+	lastEarliestSeq int64
+	lastFirstCode   string
 	renderPalette   Palette
 	rendered        map[string][]renderedLine
 }
 
 type groupDraft struct {
-	roundRef    string
-	scrollLines int
-	input       []rune
-	cursor      int
-	history     []string
-	histIdx     int
-	histDraft   string
+	roundRef       string
+	scrollLines    int
+	historyFromSeq int64
+	input          []rune
+	cursor         int
+	history        []string
+	histIdx        int
+	histDraft      string
 }
 
 func (v *groupPaneView) bind(id string) {
@@ -243,15 +249,21 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		v.roundRef = ""
 		a.Toast("Discussion unavailable; showing all messages")
 	}
-	msgs, err := eng.Store().ListMessages(g.ID, 0, 120)
+	msgs, hasMore, err := loadGroupHistoryWindow(eng.Store(), g.ID, v.historyFromSeq)
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
+	v.hasMoreHistory = hasMore
 	if len(msgs) > 0 {
+		v.lastEarliestSeq = msgs[0].GroupSeq
+		v.lastFirstCode = msgs[0].Code
 		v.timelineDispatches, err = eng.Store().DispatchesForMessages(g.ID, msgs[0].GroupSeq, msgs[len(msgs)-1].GroupSeq)
 		if err != nil {
 			return g, nil, nil, nil, err
 		}
+	} else {
+		v.lastEarliestSeq = 0
+		v.lastFirstCode = ""
 	}
 	return g, members, active, msgs, nil
 }
@@ -518,21 +530,38 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 	v := a.groupView(p.ID)
 
 	if a.focus == FocusGroupLog {
+		maxScroll := max(0, v.lastTotal-v.lastViewH)
 		switch name {
-		case "tab", "i", "enter":
+		case "tab", "i":
+			a.focus = FocusGroupInput
+		case "enter":
+			if v.roundRef == "" && v.hasMoreHistory && v.scrollLines >= maxScroll && v.lastTotal > 0 {
+				a.loadEarlierGroupMessages(v)
+				return
+			}
 			a.focus = FocusGroupInput
 		case "up", "k":
+			if v.roundRef == "" && v.hasMoreHistory && v.scrollLines >= maxScroll && maxScroll > 0 {
+				a.loadEarlierGroupMessages(v)
+				return
+			}
 			v.scrollLines++
 		case "down", "j":
 			v.scrollLines = max(0, v.scrollLines-1)
 		case "pageup":
+			if v.roundRef == "" && v.hasMoreHistory && v.scrollLines >= maxScroll && maxScroll > 0 {
+				a.loadEarlierGroupMessages(v)
+				return
+			}
 			v.scrollLines += max(1, v.lastViewH-2)
 		case "pagedown":
 			v.scrollLines = max(0, v.scrollLines-max(1, v.lastViewH-2))
 		case "g":
-			v.scrollLines = max(0, v.lastTotal-v.lastViewH)
+			v.scrollLines = maxScroll
 		case "shift+g":
 			v.scrollLines = 0
+		case "/":
+			a.openGroupSearchModal(v, "")
 		case "m":
 			a.openGroupManage(v)
 		case "a":
@@ -624,7 +653,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		case "tab", "enter":
 			if name == "enter" && v.acMode == "/" && v.acIdx >= 0 && v.acIdx < len(v.acItems) && v.cursor == len(v.input) && strings.EqualFold(strings.TrimSpace(v.acItems[v.acIdx].insert), string(v.input)) {
 				switch strings.ToLower(string(v.input)) {
-				case "/add", "/members", "/switch", "/policy", "/new", "/decisions":
+				case "/add", "/members", "/switch", "/policy", "/new", "/decisions", "/search":
 					a.submitGroupInput(vs.WS, p, v)
 					return
 				}
@@ -815,6 +844,8 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		v.roundRef = r.Messages[0].Code
 		v.scrollLines = 0
 		a.Toast(r.Status() + " · /round all to return")
+	case "/search":
+		a.openGroupSearchModal(v, arg)
 	case "/retry", "/summarize":
 		fields := strings.Fields(arg)
 		if len(fields) < 1 || len(fields) > 2 {
@@ -937,10 +968,17 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 				a.Toast(err.Error())
 				return
 			}
+			v.historyFromSeq = 0
+			v.hasMoreHistory = false
+			v.lastEarliestSeq = 0
+			v.lastFirstCode = ""
+			v.anchorCode = ""
+			v.forceAnchor = false
+			v.scrollLines = 0
 			a.Toast("Cleared group history")
 		})
 	case "/help":
-		a.Toast("/round · /retry · /summarize · /decision · /decisions · /task · /tasks · /add · /switch · /stop · /policy · /export · /clear")
+		a.Toast("/round · /search · /retry · /summarize · /decision · /decisions · /task · /tasks · /add · /switch · /stop · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}
