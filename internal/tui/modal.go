@@ -46,21 +46,21 @@ type Modal struct {
 	formOwner    *FormModal
 	formFieldKey string
 	taskTable    *viewTable
-	list        viewList
-	projectMode string
-	Title       string
-	Placeholder string
-	Hint        string
-	Input       string
-	Secret      bool
-	Filterable  bool
-	IsFilePath  bool
-	Items       []ModalItem
-	Visible     []ModalItem
-	Selected    int
-	OnSubmit    func(input string)
-	OnHighlight func(item ModalItem, idx int)
-	OnCancel    func()
+	list         viewList
+	projectMode  string
+	Title        string
+	Placeholder  string
+	Hint         string
+	Input        string
+	Secret       bool
+	Filterable   bool
+	IsFilePath   bool
+	Items        []ModalItem
+	Visible      []ModalItem
+	Selected     int
+	OnSubmit     func(input string)
+	OnHighlight  func(item ModalItem, idx int)
+	OnCancel     func()
 
 	// Confirm modals accept y/n shortcuts in addition to Enter/Esc.
 	Confirm bool
