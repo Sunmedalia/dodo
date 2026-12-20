@@ -270,47 +270,50 @@ type App struct {
 	inModalAction bool
 
 	// Per-frame geometry & mouse hitboxes
-	inDrawFrame        bool
-	frameStatusesValid bool
-	frameStatuses      []core.WorkspaceStatus
-	frameStatsValid    bool
-	frameStats         core.GlobalStats
-	topBarRect         core.Rect
-	tabStripEndX       int
-	sidebarRect        core.Rect
-	sidebarDivider     core.Rect
-	canvasRect         core.Rect
-	bottomBarRect      core.Rect
-	dividers           []core.Divider
-	dragSidebar        bool
-	dragDivider        *core.LayoutNode
-	dragAxis           core.SplitAxis
-	dragBounds         core.Rect
-	dragClientID       uint64
-	dragScrollbar      *scrollbarDragState
-	dragTab            *tabDragState
-	dragPane           *paneDragState
-	ptyMousePaneID     int
-	ptyMouseClientID   uint64
-	sel                textSelection
-	lastMouseBtns      tcell.ButtonMask
-	lastChromeAt       time.Time
-	lastChromeX        int
-	lastChromeY        int
-	lastPaneHeaderID   int
-	clicks             []clickTarget
-	rightClicks        []clickTarget
-	doubleClicks       []clickTarget
-	scrollbars         []scrollbarTarget
-	tabHits            []tabDragHit
-	paneHeaders        []paneHeaderHit
-	popupClicks        []clickTarget
-	inPopupRender      bool
-	activeTiledFrame   core.Rect
-	tiledPaneCount     int
-	tabPaneStatus      paneBarStatus
-	paneRects          map[int]core.Rect
-	paneContentRects   map[int]core.Rect
+	inDrawFrame         bool
+	frameStatusesValid  bool
+	frameStatuses       []core.WorkspaceStatus
+	frameStatsValid     bool
+	frameStats          core.GlobalStats
+	topBarRect          core.Rect
+	tabStripEndX        int
+	sidebarRect         core.Rect
+	sidebarDivider      core.Rect
+	canvasRect          core.Rect
+	bottomBarRect       core.Rect
+	dividers            []core.Divider
+	groupRailDividers   []groupRailDividerHit
+	dragSidebar         bool
+	dragDivider         *core.LayoutNode
+	dragGroupRailPaneID int
+	dragGroupRailBounds core.Rect
+	dragAxis            core.SplitAxis
+	dragBounds          core.Rect
+	dragClientID        uint64
+	dragScrollbar       *scrollbarDragState
+	dragTab             *tabDragState
+	dragPane            *paneDragState
+	ptyMousePaneID      int
+	ptyMouseClientID    uint64
+	sel                 textSelection
+	lastMouseBtns       tcell.ButtonMask
+	lastChromeAt        time.Time
+	lastChromeX         int
+	lastChromeY         int
+	lastPaneHeaderID    int
+	clicks              []clickTarget
+	rightClicks         []clickTarget
+	doubleClicks        []clickTarget
+	scrollbars          []scrollbarTarget
+	tabHits             []tabDragHit
+	paneHeaders         []paneHeaderHit
+	popupClicks         []clickTarget
+	inPopupRender       bool
+	activeTiledFrame    core.Rect
+	tiledPaneCount      int
+	tabPaneStatus       paneBarStatus
+	paneRects           map[int]core.Rect
+	paneContentRects    map[int]core.Rect
 
 	// Transient toast notification, history & animation
 	paneReturn        notificationReturn
@@ -2089,9 +2092,10 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	clientEvCh := make(chan clientEvent, 128)
 
 	clearClientDrag := func(id uint64) {
-		if (a.dragSidebar || a.dragDivider != nil) && a.dragClientID == id {
+		if (a.dragSidebar || a.dragDivider != nil || a.dragGroupRailPaneID != 0) && a.dragClientID == id {
 			a.dragSidebar = false
 			a.dragDivider = nil
+			a.dragGroupRailPaneID = 0
 			a.dragClientID = 0
 		}
 		if a.dragScrollbar != nil && a.dragScrollbar.clientID == id {
@@ -2154,6 +2158,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		all := a.mirror.takeAll()
 		a.dragSidebar = false
 		a.dragDivider = nil
+		a.dragGroupRailPaneID = 0
 		a.dragClientID = 0
 		a.dragScrollbar = nil
 		a.dragTab = nil
@@ -2757,6 +2762,7 @@ func (a *App) Draw() {
 	a.scrollbars = a.scrollbars[:0]
 	a.tabHits = a.tabHits[:0]
 	a.paneHeaders = a.paneHeaders[:0]
+	a.groupRailDividers = a.groupRailDividers[:0]
 	a.popupClicks = a.popupClicks[:0]
 	a.screen.Fill(' ', a.styles.Base)
 	a.screen.HideCursor()
@@ -2895,6 +2901,10 @@ func (a *App) pruneClosedPaneViews() {
 	for id := range a.groupViews {
 		if _, ok := live[id]; !ok {
 			delete(a.groupViews, id)
+			if a.dragGroupRailPaneID == id {
+				a.dragGroupRailPaneID = 0
+				a.dragClientID = 0
+			}
 		}
 	}
 	for root := range a.prStates {
@@ -3118,7 +3128,7 @@ func (a *App) drawCanvas() {
 	}
 	// A resize guide replaces all focus corners, including those away from
 	// the moving seam. Restore the outline on the first frame after release.
-	if (a.dragSidebar || a.dragDivider != nil) && a.dragVisibleForDraw(a.dragClientID) {
+	if (a.dragSidebar || a.dragDivider != nil || a.dragGroupRailPaneID != 0) && a.dragVisibleForDraw(a.dragClientID) {
 		a.drawResizeGuide()
 	} else if a.activeTiledFrame.W > 0 {
 		a.drawFocusOutline(a.activeTiledFrame)

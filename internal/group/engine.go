@@ -725,7 +725,7 @@ func (e *Engine) MarkDispatchStatus(dispatchID, status, errText string) (Dispatc
 // CancelDispatches only cancels scheduled work. Operator stops additionally
 // discard paused handoffs in their scope.
 func (e *Engine) CancelDispatches(groupRef, alias string) ([]Dispatch, error) {
-	r, err := e.store.stopDispatches(groupRef, "", alias, "", false, false)
+	r, err := e.store.stopDispatches(groupRef, "", alias, "", "", false, memberStopKeep)
 	if err == nil {
 		e.emitCancelled(r.Dispatches)
 	}
@@ -739,7 +739,11 @@ func (e *Engine) emitCancelled(ds []Dispatch) {
 }
 
 func (e *Engine) Stop(groupRef, roundRef, alias string, remove bool) (StopResult, error) {
-	r, err := e.store.stopDispatches(groupRef, roundRef, alias, "", true, remove)
+	mode := memberStopKeep
+	if remove {
+		mode = memberStopRemove
+	}
+	r, err := e.store.stopDispatches(groupRef, roundRef, alias, "", "", true, mode)
 	if err != nil {
 		return StopResult{}, err
 	}
@@ -753,8 +757,22 @@ func (e *Engine) RemoveMemberByID(groupRef, id string) (StopResult, error) {
 	if id == "" {
 		return StopResult{}, ErrMemberNotFound
 	}
-	r, err := e.store.stopDispatches(groupRef, "", "", id, true, true)
+	r, err := e.store.stopDispatches(groupRef, "", "", id, "", true, memberStopRemove)
 	if err == nil {
+		e.emitCancelled(r.Dispatches)
+	}
+	return r, err
+}
+
+// DetachMemberPaneByID clears a closed pane binding while keeping the member
+// configuration intact so it can be reopened later. When paneUID is non-empty,
+// it verifies the member is still bound to that exact pane to ignore stale events.
+func (e *Engine) DetachMemberPaneByID(groupRef, id, paneUID string) (StopResult, error) {
+	if id == "" {
+		return StopResult{}, ErrMemberNotFound
+	}
+	r, err := e.store.stopDispatches(groupRef, "", "", id, paneUID, true, memberStopDetach)
+	if err == nil && r.Member.ID != "" {
 		e.emitCancelled(r.Dispatches)
 	}
 	return r, err

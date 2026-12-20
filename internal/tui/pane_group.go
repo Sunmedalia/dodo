@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,6 +42,13 @@ type groupACItem struct {
 	isFile bool
 }
 
+type groupRailTab uint8
+
+const (
+	groupRailTabMembers groupRailTab = iota
+	groupRailTabManage
+)
+
 type groupPaneView struct {
 	paneID      int
 	groupID     string
@@ -48,23 +56,36 @@ type groupPaneView struct {
 
 	drafts map[string]groupDraft
 	groupDraft
-	inputRect     core.Rect
-	logRect       core.Rect
-	acMode        string
-	acStart       int
-	acItems       []groupACItem
-	acIdx         int
-	acRect        core.Rect
-	lastTotal     int
-	lastViewH     int
-	round         *group.Round
-	renderW       int
-	renderASCII   bool
-	anchorCode    string
-	anchorOffset  int
-	anchorScroll  int
-	renderPalette Palette
-	rendered      map[string][]renderedLine
+	inputRect       core.Rect
+	logRect         core.Rect
+	acMode          string
+	acStart         int
+	acItems         []groupACItem
+	acIdx           int
+	acRect          core.Rect
+	lastTotal       int
+	lastViewH       int
+	railOpen        bool
+	railManual      bool
+	railWidth       int
+	railTab         groupRailTab
+	railFilter      []rune
+	railFilterFocus bool
+	railSelected    int
+	railScroll      int
+	railRect        core.Rect
+	railDivider     core.Rect
+	innerRect       core.Rect
+	railTotalH      int
+	railViewH       int
+	round           *group.Round
+	renderW         int
+	renderASCII     bool
+	anchorCode      string
+	anchorOffset    int
+	anchorScroll    int
+	renderPalette   Palette
+	rendered        map[string][]renderedLine
 }
 
 type groupDraft struct {
@@ -91,11 +112,21 @@ func (v *groupPaneView) bind(id string) {
 	if !ok {
 		draft.histIdx = -1
 	}
-	*v = groupPaneView{paneID: v.paneID, returnTabID: v.returnTabID, groupID: id, groupDraft: draft, drafts: v.drafts}
+	*v = groupPaneView{
+		paneID:      v.paneID,
+		returnTabID: v.returnTabID,
+		groupID:     id,
+		railOpen:    v.railOpen,
+		railManual:  v.railManual,
+		railWidth:   v.railWidth,
+		railTab:     v.railTab,
+		groupDraft:  draft,
+		drafts:      v.drafts,
+	}
 }
 
 func newGroupPaneView() *groupPaneView {
-	return &groupPaneView{groupDraft: groupDraft{histIdx: -1}}
+	return &groupPaneView{railOpen: true, groupDraft: groupDraft{histIdx: -1}}
 }
 
 func (a *App) groupView(paneID int) *groupPaneView {
@@ -303,6 +334,8 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 
 	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
 	v.logRect, v.inputRect, v.acRect = core.Rect{}, core.Rect{}, core.Rect{}
+	v.railRect, v.railDivider, v.innerRect = core.Rect{}, core.Rect{}, inner
+	v.railTotalH, v.railViewH = 0, 0
 	if inner.W < 10 || inner.H < 5 {
 		return
 	}
@@ -314,8 +347,19 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	roster := groupRoster(members, active)
 	layout := layoutGroup(inner, v, g, len(roster) > 0 && roster[0].needsAttention())
 	v.logRect, v.inputRect = layout.log, layout.input
-	a.drawGroupMembers(layout, v, g, roster)
-	a.drawGroupScope(layout.scope, v, g)
+	if layout.members.H > 1 && layout.members.W > 0 {
+		v.railRect = layout.members
+		v.railDivider = core.Rect{X: layout.members.X, Y: layout.members.Y, W: 1, H: layout.members.H}
+		if !a.inPopupRender {
+			a.groupRailDividers = append(a.groupRailDividers, groupRailDividerHit{
+				paneID: p.ID,
+				rect:   v.railDivider,
+				bounds: inner,
+			})
+		}
+	}
+	a.drawGroupMembers(layout, v, g, roster, focused)
+	a.drawGroupScope(layout.scope, v, g, roster, layout.members, inner.W)
 	if layout.topic.H > 0 {
 		a.put(layout.topic.X+1, layout.topic.Y, layout.topic.W-2, a.fit(g.Topic, layout.topic.W-2), a.styles.Muted)
 	}
@@ -323,7 +367,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	if layout.pause.H > 0 {
 		a.drawGroupPause(layout.pause, g, v)
 	}
-	a.drawGroupComposer(layout, v, g, members, focused && a.focus == FocusGroupInput)
+	a.drawGroupComposer(layout, v, g, members, focused && a.focus == FocusGroupInput && !v.railFilterFocus)
 }
 
 func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
@@ -472,16 +516,77 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		case "shift+g":
 			v.scrollLines = 0
 		case "m":
-			a.openGroupMembers(v.groupID)
+			a.openGroupManage(v)
 		case "a":
 			a.openGroupAddMemberModal(v.groupID)
 		case "p":
 			a.openGroupPolicyModal(v.groupID)
 		case "s":
 			a.openGroupSwitcherModal(p.ID)
+		case "]":
+			toggleGroupRail(v)
 		case "escape":
 			if v.returnTabID != 0 {
 				a.switchWorkspaceTab(vs.WSID, v.returnTabID)
+			}
+		}
+		return
+	}
+
+	// Inline Manage-tab search input takes precedence when focused.
+	if v.railTab == groupRailTabManage && v.railFilterFocus && v.railRect.H > 1 {
+		switch name {
+		case "escape":
+			if len(v.railFilter) > 0 {
+				v.railFilter = nil
+				v.railScroll = 0
+				v.railSelected = 0
+			} else {
+				v.railFilterFocus = false
+			}
+			return
+		case "tab":
+			v.railFilterFocus = false
+			return
+		case "ctrl+n":
+			a.openGroupAddMemberModal(v.groupID)
+			return
+		case "backspace":
+			if len(v.railFilter) > 0 {
+				v.railFilter = v.railFilter[:len(v.railFilter)-1]
+				v.railScroll = 0
+				v.railSelected = 0
+			}
+			return
+		case "up":
+			if v.railSelected > 0 {
+				v.railSelected--
+			}
+			return
+		case "down":
+			v.railSelected++
+			return
+		case "enter":
+			members, err := a.mgr.GroupMembers(v.groupID)
+			if err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			filtered := a.filterGroupMembers(groupRoster(members, nil), string(v.railFilter))
+			if len(filtered) == 0 {
+				a.openGroupAddMemberModal(v.groupID)
+				return
+			}
+			idx := max(0, min(len(filtered)-1, v.railSelected))
+			a.openGroupMemberMenu(core.Rect{}, v.groupID, filtered[idx].Member)
+			return
+		}
+		if e != nil && e.Key() == tcell.KeyRune && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+			rs := []rune(e.Str())
+			if len(rs) > 0 {
+				v.railFilter = append(v.railFilter, rs...)
+				v.railScroll = 0
+				v.railSelected = 0
 			}
 		}
 		return
@@ -738,7 +843,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		a.confirmRemoveGroupMember(v.groupID, arg)
 	case "/members":
-		a.openGroupMembers(v.groupID)
+		a.openGroupManage(v)
 	case "/new":
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
@@ -844,7 +949,28 @@ func (a *App) groupStop(groupID, roundRef, alias string) {
 	a.Toast(fmt.Sprintf("Stopped %d dispatch(es)", len(cancelled)))
 }
 
-func (a *App) jumpToGroupMember(m group.Member) {
+func (a *App) openGroupManage(v *groupPaneView) {
+	if v == nil {
+		return
+	}
+	paneW := v.innerRect.W
+	if paneW <= 0 {
+		paneW = a.canvasRect.W
+	}
+	if groupRailCanOpen(paneW) {
+		v.railOpen = true
+		v.railManual = true
+		v.railTab = groupRailTabManage
+		v.railScroll = 0
+		v.railFilterFocus = true
+		a.focus = FocusGroupInput
+		a.syncTerminalFocus()
+		return
+	}
+	a.openGroupMembers(v.groupID)
+}
+
+func (a *App) jumpToLiveGroupMember(m group.Member) {
 	if m.PaneUID == "" {
 		a.Toast("@" + m.Alias + " has no bound pane")
 		return
@@ -853,6 +979,45 @@ func (a *App) jumpToGroupMember(m group.Member) {
 		a.paneReturn.groupID = m.GroupID
 		a.paneReturn.to = a.mgr.WorkerPaneID(m.PaneUID)
 	}
+}
+
+func (a *App) jumpToGroupMember(m group.Member) {
+	if m.Status == "offline" || m.PaneUID == "" || m.PaneRef == "" || a.mgr.WorkerPaneID(m.PaneUID) == 0 {
+		a.reopenGroupMember(m, true)
+		return
+	}
+	a.jumpToLiveGroupMember(m)
+}
+
+func (a *App) reopenGroupMember(m group.Member, focusPane bool) {
+	if a.mgr == nil || m.GroupID == "" || (m.ID == "" && m.Alias == "") {
+		return
+	}
+	ref := m.ID
+	if ref == "" {
+		ref = m.Alias
+	}
+	var forceHidden *bool
+	if !focusPane {
+		h := true
+		forceHidden = &h
+	}
+	post := a.groupModalPost()
+	a.Toast("Reopening @" + m.Alias + "…")
+	a.spawnBG(func(ctx context.Context) {
+		reopened, err := a.mgr.ReopenGroupMember(ctx, m.GroupID, ref, forceHidden)
+		post(func() {
+			if err != nil {
+				a.Toast("Reopen failed: " + err.Error())
+				return
+			}
+			a.groupList = sidebarGroupList{}
+			a.Toast("Reopened @" + reopened.Alias)
+			if focusPane {
+				a.jumpToLiveGroupMember(reopened)
+			}
+		})
+	})
 }
 
 func (a *App) hideGroupSession(id int, groupID string) {

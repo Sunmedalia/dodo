@@ -468,6 +468,24 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 // The hit area spans two columns, but only its right column is visible.
 // A horizontal seam temporarily occupies the lower pane's header row.
 func (a *App) drawResizeGuide() {
+	if a.dragGroupRailPaneID != 0 {
+		var r core.Rect
+		for _, d := range a.groupRailDividers {
+			if d.paneID == a.dragGroupRailPaneID {
+				r = d.rect
+				break
+			}
+		}
+		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		glyph := a.glyphs().v
+		for y := r.Y; y < r.Y+r.H; y++ {
+			_, st, _ := a.screen.Get(r.X, y)
+			a.screen.Put(r.X, y, glyph, a.resizeBorder().Background(st.GetBackground()))
+		}
+		return
+	}
 	r := a.sidebarDivider
 	vertical := true
 	if !a.dragSidebar {

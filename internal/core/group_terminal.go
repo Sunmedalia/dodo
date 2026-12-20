@@ -43,6 +43,9 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 	m := d.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if member.PaneUID == "" {
+		return false
+	}
 	_, p, err := m.resolveTargetLocked(member.PaneUID)
 	if err != nil || p == nil || p.ActiveTerminal().IsExited() || p.ActiveTerminal().ActiveSession() != s {
 		return false

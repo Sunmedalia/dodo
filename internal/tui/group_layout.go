@@ -9,6 +9,69 @@ import (
 	"dodo/internal/group"
 )
 
+const (
+	groupRailDefaultWidth  = 30
+	groupRailMinWidth      = 22
+	groupRailMaxWidth      = 56
+	groupRailMinChatWidth  = 34
+	groupRailAutoMinWidth  = 108
+	groupRailHideThreshold = 10
+)
+
+func groupRailMaxForPane(paneW int) int {
+	lim := min(groupRailMaxWidth, paneW-groupRailMinChatWidth, (paneW*45)/100)
+	if lim < groupRailMinWidth {
+		return 0
+	}
+	return lim
+}
+
+func groupRailCanOpen(paneW int) bool {
+	return groupRailMaxForPane(paneW) >= groupRailMinWidth
+}
+
+func resolvedGroupRailWidth(paneW int, v *groupPaneView) int {
+	if !groupRailCanOpen(paneW) {
+		return 0
+	}
+	wantOpen := paneW >= groupRailAutoMinWidth
+	if v != nil && v.railManual {
+		wantOpen = v.railOpen
+	} else if v != nil && !v.railOpen {
+		wantOpen = false
+	}
+	if !wantOpen {
+		return 0
+	}
+	want := groupRailDefaultWidth
+	if v != nil && v.railWidth > 0 {
+		want = v.railWidth
+	}
+	return max(groupRailMinWidth, min(groupRailMaxForPane(paneW), want))
+}
+
+func toggleGroupRail(v *groupPaneView) {
+	if v == nil {
+		return
+	}
+	if v.railRect.W > 0 {
+		v.railOpen = false
+		v.railFilterFocus = false
+	} else {
+		v.railOpen = true
+		if v.railWidth > 0 && v.railWidth < groupRailMinWidth {
+			v.railWidth = groupRailDefaultWidth
+		}
+	}
+	v.railManual = true
+}
+
+type groupRailDividerHit struct {
+	paneID int
+	rect   core.Rect
+	bounds core.Rect
+}
+
 type groupLayout struct {
 	scope, topic, members core.Rect
 	log, activity, pause  core.Rect
@@ -22,10 +85,9 @@ type groupLayout struct {
 func layoutGroup(inner core.Rect, v *groupPaneView, g group.Group, busy bool) groupLayout {
 	var l groupLayout
 	chat := inner
-	const railWidth = 26
-	if inner.W >= 108 {
-		chat.W -= railWidth
-		l.members = core.Rect{X: chat.X + chat.W, Y: chat.Y, W: railWidth, H: chat.H}
+	if railW := resolvedGroupRailWidth(inner.W, v); railW > 0 {
+		chat.W -= railW
+		l.members = core.Rect{X: chat.X + chat.W, Y: chat.Y, W: railW, H: chat.H}
 	}
 	row := func(y int) core.Rect { return core.Rect{X: chat.X, Y: y, W: chat.W, H: 1} }
 	l.scope = row(chat.Y)
@@ -37,11 +99,11 @@ func layoutGroup(inner core.Rect, v *groupPaneView, g group.Group, busy bool) gr
 	if g.LoopGuard.Paused {
 		reserved++
 	}
-	if l.members.W == 0 && bottom-top-reserved >= 3 {
+	if l.members.W == 0 && !(v != nil && v.railManual && !v.railOpen && groupRailCanOpen(inner.W)) && bottom-top-reserved >= 3 {
 		l.members = row(top)
 		top++
 	}
-	showActivity := l.members.H == 1 && busy && bottom-top-reserved >= 3
+	showActivity := l.members.H <= 1 && busy && bottom-top-reserved >= 3
 	if showActivity {
 		reserved++
 	}
@@ -65,10 +127,59 @@ func layoutGroup(inner core.Rect, v *groupPaneView, g group.Group, busy bool) gr
 	return l
 }
 
-func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group) {
+func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows []groupMemberRow, membersRect core.Rect, paneW int) {
 	a.fill(r, a.styles.Surface)
 	base := a.styles.Surface
 	muted := base.Foreground(a.palette.Muted)
+	x, end := r.X+1, r.X+r.W-1
+
+	if membersRect.H <= 1 && groupRailCanOpen(paneW) {
+		toggleLabel := " ◨ "
+		if a.ascii {
+			toggleLabel = " [|] "
+		}
+		if membersRect.H == 0 {
+			full := fmt.Sprintf(" ◨ Members %d ", len(rows))
+			short := fmt.Sprintf(" ◨ %d ", len(rows))
+			if a.ascii {
+				full = fmt.Sprintf(" [|] Members %d ", len(rows))
+				short = fmt.Sprintf(" [|] %d ", len(rows))
+			}
+			if end-x >= displayWidth(full)+12 {
+				toggleLabel = full
+			} else if end-x >= displayWidth(short)+6 {
+				toggleLabel = short
+			}
+		}
+		tw := displayWidth(toggleLabel)
+		if end-x >= tw {
+			hasPerm := false
+			hasActive := false
+			for _, m := range rows {
+				if m.Status == group.DispatchPermission {
+					hasPerm = true
+				} else if m.needsAttention() {
+					hasActive = true
+				}
+			}
+			toggleSt := base.Foreground(a.palette.Muted)
+			if membersRect.H == 0 {
+				toggleSt = base.Foreground(a.palette.Accent)
+			}
+			if hasPerm {
+				toggleSt = base.Foreground(a.palette.Warning).Bold(true)
+			} else if hasActive {
+				toggleSt = base.Foreground(a.palette.Info).Bold(true)
+			}
+			tx := end - tw
+			a.put(tx, r.Y, tw, toggleLabel, toggleSt)
+			tRect := core.Rect{X: tx, Y: r.Y, W: tw, H: 1}
+			a.registerClick(tRect, func() { toggleGroupRail(v) })
+			a.registerRightClick(tRect, func() { a.openGroupMembers(g.ID) })
+			end = tx - 1
+		}
+	}
+
 	label := "All messages"
 	round := v.round
 	if round != nil {
@@ -79,9 +190,9 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group) {
 		} else {
 			label = fmt.Sprintf("All  %s  #%d", a.caretRight(), round.Root)
 		}
-		if len(round.Messages) > 0 {
+		if len(round.Messages) > 0 && end > r.X {
 			ref := round.Messages[0].Code
-			a.registerClick(r, func() {
+			a.registerClick(core.Rect{X: r.X, Y: r.Y, W: end - r.X, H: 1}, func() {
 				if v.roundRef == "" {
 					v.roundRef = ref
 				} else {
@@ -91,13 +202,18 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group) {
 			})
 		}
 	}
-	x, end := r.X+1, r.X+r.W-1
-	if r.W < 64 && r.W >= 24 {
+	if mode := g.Policy.DispatchMode; mode != "" && end-x >= len(mode)+10 {
+		a.put(end-len(mode), r.Y, len(mode), mode, muted)
+		end -= len(mode) + 2
+	}
+	if r.W < 64 && r.W >= 24 && end > x {
 		name := a.fit("#"+g.Name, min(16, r.W/3))
 		x += a.put(x, r.Y, end-x, name+"  ", base.Foreground(a.palette.FG).Bold(true))
 	}
-	x += a.put(x, r.Y, end-x, a.fit(label, end-x), base.Foreground(a.palette.Accent).Bold(true))
-	if round != nil {
+	if end > x {
+		x += a.put(x, r.Y, end-x, a.fit(label, end-x), base.Foreground(a.palette.Accent).Bold(true))
+	}
+	if round != nil && end > x {
 		total := len(round.Dispatches)
 		if total > 0 {
 			count := fmt.Sprintf("%d/%d", round.Replied, total)
@@ -115,11 +231,8 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group) {
 		}
 		budget := fmt.Sprintf("  Budget %d/%d", total, round.Budget)
 		if total > 0 && end-x >= len(budget) {
-			x += a.put(x, r.Y, end-x, budget, muted)
+			a.put(x, r.Y, end-x, budget, muted)
 		}
-	}
-	if mode := g.Policy.DispatchMode; end-x >= len(mode)+2 {
-		a.put(end-len(mode), r.Y, len(mode), mode, muted)
 	}
 }
 

@@ -327,21 +327,60 @@ func (a *App) openGroupPolicyModal(groupID string) {
 }
 
 func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
-	items := []ModalItem{
-		{
+	model := strings.TrimSpace(m.EffectiveModel)
+	if model == "" {
+		model = strings.TrimSpace(m.ModelOverride)
+	}
+	effort := strings.TrimSpace(m.EffectiveEffort)
+	if effort == "" {
+		effort = strings.TrimSpace(m.ReasoningEffort)
+	}
+	body := []string{"Agent: " + m.AgentID}
+	if model != "" {
+		body = append(body, "Model: "+model)
+	}
+	if effort != "" {
+		body = append(body, "Reasoning effort: "+effort)
+	}
+	if role := strings.TrimSpace(m.Role); role != "" {
+		body = append(body, "Role: "+role)
+	}
+	var sessionParts []string
+	if m.Source != "" {
+		sessionParts = append(sessionParts, m.Source)
+	}
+	if m.Hidden {
+		sessionParts = append(sessionParts, "hidden (background)")
+	}
+	if m.WorktreeMode == group.WorktreeIsolated {
+		sessionParts = append(sessionParts, "worktree")
+	}
+	if len(sessionParts) > 0 {
+		body = append(body, "Session: "+strings.Join(sessionParts, a.dotSep()))
+	}
+	var items []ModalItem
+	online := m.PaneRef != "" && m.Status != "offline"
+	if online {
+		items = append(items, ModalItem{
 			Label:  "Jump to pane",
 			Detail: m.PaneRef,
 			Action: func() { a.jumpToGroupMember(m) },
-		},
-	}
-	if m.PaneRef != "" && !m.Hidden {
-		items = append(items, ModalItem{Label: "Hide in background", Detail: "Keep session running", Action: func() { a.hideGroupSession(a.mgr.WorkerPaneID(m.PaneUID), groupID) }})
+		})
+		if !m.Hidden {
+			items = append(items, ModalItem{Label: "Hide in background", Detail: "Keep session running", Action: func() { a.hideGroupSession(a.mgr.WorkerPaneID(m.PaneUID), groupID) }})
+		}
+	} else {
+		items = append(items,
+			ModalItem{Label: "Reopen pane", Detail: "Relaunch with saved model & effort", Action: func() { a.reopenGroupMember(m, true) }},
+			ModalItem{Label: "Restart in background", Detail: "Keep session hidden", Action: func() { a.reopenGroupMember(m, false) }},
+		)
 	}
 	items = append(items, ModalItem{Label: "Edit alias and role…", Action: func() { a.editGroupMember(m) }}, ModalItem{Label: "Remove from group", Detail: m.Source, Action: func() { a.confirmRemoveGroupTarget(groupID, m) }})
 	a.openModal(&Modal{mouseSelect: true,
-		Title: "@" + m.Alias + " (" + m.AgentID + ")",
-		Items: items,
-		Hint:  "Enter select   Esc cancel",
+		Title:     "@" + m.Alias + " (" + m.AgentID + ")",
+		BodyLines: body,
+		Items:     items,
+		Hint:      "Enter select   Esc cancel",
 	})
 }
 

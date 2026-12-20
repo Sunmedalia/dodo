@@ -731,7 +731,7 @@ func (a *App) projectDropdownOpenAt(x, y int) bool {
 	return a.modal != nil && a.modal.Dropdown && a.modal.projectMode == switchProjects && a.modal.Anchor != nil && a.modal.Anchor.X == x && a.modal.Anchor.Y == y
 }
 
-func (a *App) drawTopBarProjectButton(x, y, maxW int, fillFull bool) int {
+func (a *App) drawTopBarProjectButton(x, y, maxW int) int {
 	if maxW < 4 {
 		return 0
 	}
@@ -759,10 +759,7 @@ func (a *App) drawTopBarProjectButton(x, y, maxW int, fillFull bool) int {
 	nameAvail := max(2, maxW-badgeW-arrowW)
 	name := a.fit(a.projects.name(a.mgr.Root()), nameAvail)
 	nameW := displayWidth(name)
-	rectW := min(maxW, nameW+badgeW+arrowW)
-	if fillFull {
-		rectW = maxW
-	}
+	rectW := maxW
 	rect := core.Rect{X: x, Y: y, W: rectW, H: 1}
 	baseSt := a.styles.Chrome.Foreground(a.palette.Accent).Bold(true)
 	if open {

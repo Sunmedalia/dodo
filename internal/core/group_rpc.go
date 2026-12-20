@@ -195,6 +195,13 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		}
 		return group.Response{OK: true, Member: &mem}, nil
 
+	case "group.reopen_member":
+		mem, err := m.ReopenGroupMember(ctx, req.Group, req.Alias, req.ManagedHidden)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, Member: &mem}, nil
+
 	case "group.send":
 		senderType := group.SenderHuman
 		senderAlias := "human"

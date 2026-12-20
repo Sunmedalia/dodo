@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
+	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 )
 
@@ -855,5 +857,207 @@ func TestGroupHideSessionTitleAndKindIsolation(t *testing.T) {
 	m.mu.RUnlock()
 	if groupPaneCount != 1 || !folded {
 		t.Fatalf("expected sole pane folded into existing group tab: groupPaneCount=%d folded=%t", groupPaneCount, folded)
+	}
+}
+
+func TestGroupMemberModelAndEffortEnrichment(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: cfg, InboxPath: filepath.Join(dir, "inbox", "test.jsonl"), SkipTermPTY: true})
+	t.Cleanup(m.Close)
+
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Spawned native member persists ReasoningEffort and reflects live updates.
+	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
+		Group:           g.ID,
+		AgentID:         config.NativeAgentID,
+		Alias:           "planner",
+		ReasoningEffort: "high",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mem.ReasoningEffort != "high" || mem.EffectiveEffort != "high" {
+		t.Fatalf("expected persisted & effective effort high, got %+v", mem)
+	}
+
+	paneID := m.WorkerPaneID(mem.PaneUID)
+	m.mu.RLock()
+	nativePane := m.ActiveWorkspace().Panes[paneID]
+	m.mu.RUnlock()
+	if nativePane == nil || nativePane.Agent == nil {
+		t.Fatal("missing native pane")
+	}
+	if err := nativePane.Agent.SetReasoningEffort("max"); err != nil {
+		t.Fatal(err)
+	}
+
+	// External terminal pane receives model & reasoning effort from hook payload.
+	termPane, _ := m.newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
+	tab := termPane.ActiveTerminal()
+	sess := terminal.NewPipeSession(io.Discard, 80, 24, nil)
+	defer sess.Close()
+	tab.Session = sess
+	eng, disp, err := m.groupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	extMem, err := eng.Store().AddMember(group.Member{
+		GroupID:       g.ID,
+		Alias:         "ext-codex",
+		AgentID:       "codex",
+		Source:        group.SourceAttached,
+		PaneUID:       termPane.UID,
+		ModelOverride: "fallback-model",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp.bindTerminal(extMem.ID, groupTerminalBinding{uid: termPane.UID, session: sess})
+
+	wsID := m.ActiveWorkspace().ID
+	if _, err := m.muxHook(context.Background(), daemon.MuxHookRequest{
+		Agent:     "codex",
+		Event:     "UserPromptSubmit",
+		Target:    termPane.ScopeRef(wsID),
+		SessionID: "sess-1",
+		Payload:   map[string]any{"model": "gpt-5-codex", "reasoning_effort": "xhigh"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Subsequent hook without model/effort preserves values for the same session.
+	if _, err := m.muxHook(context.Background(), daemon.MuxHookRequest{
+		Agent:     "codex",
+		Event:     "PreToolUse",
+		Tool:      "shell",
+		Target:    termPane.ScopeRef(wsID),
+		SessionID: "sess-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	members, err := m.GroupMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAlias := map[string]group.Member{}
+	for _, mm := range members {
+		byAlias[mm.Alias] = mm
+	}
+	if got := byAlias["planner"]; got.ReasoningEffort != "high" || got.EffectiveEffort != "max" {
+		t.Fatalf("planner expected stored=high effective=max, got %+v", got)
+	}
+	if got := byAlias["ext-codex"]; got.EffectiveModel != "gpt-5-codex" || got.EffectiveEffort != "xhigh" {
+		t.Fatalf("ext-codex expected live model/effort gpt-5-codex/xhigh, got %+v", got)
+	}
+
+	// Offline member falls back to stored overrides.
+	offMem, err := eng.Store().AddMember(group.Member{
+		GroupID:         g.ID,
+		Alias:           "offline-pi",
+		AgentID:         "pi",
+		PaneUID:         "pn_offline",
+		ModelOverride:   "acme/smart",
+		ReasoningEffort: "medium",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err = m.GroupMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mm := range members {
+		if mm.ID == offMem.ID {
+			if mm.EffectiveModel != "acme/smart" || mm.EffectiveEffort != "medium" {
+				t.Fatalf("offline member should fall back to stored overrides, got %+v", mm)
+			}
+		}
+	}
+}
+
+func TestGroupReopenMemberAfterCloseOrOffline(t *testing.T) {
+	dir := t.TempDir()
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox", "test.jsonl"), SkipTermPTY: true})
+	t.Cleanup(m.Close)
+
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
+		Group:           g.ID,
+		AgentID:         config.NativeAgentID,
+		Alias:           "reopenable",
+		Role:            "reviewer",
+		ReasoningEffort: "high",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPaneID := m.WorkerPaneID(mem.PaneUID)
+	if oldPaneID == 0 {
+		t.Fatal("expected spawned pane")
+	}
+	if err := m.ClosePane(oldPaneID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for async pane.closed handler to detach (not remove) the member.
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		members, err := m.GroupMembers(g.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(members) == 1 && members[0].ID == mem.ID && members[0].Status == "offline" && members[0].PaneUID == "" {
+			if members[0].ReasoningEffort != "high" || members[0].Role != "reviewer" {
+				t.Fatalf("detached member lost config: %+v", members[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected member detached to offline, got %+v", members)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	reopened, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.ID != mem.ID || reopened.Status == "offline" || reopened.PaneUID == "" || reopened.PaneUID == mem.PaneUID {
+		t.Fatalf("expected reopened member bound to new live pane: %+v (old=%s)", reopened, mem.PaneUID)
+	}
+	if reopened.EffectiveEffort != "high" || reopened.Role != "reviewer" {
+		t.Fatalf("reopened member lost effort/role: %+v", reopened)
+	}
+
+	// Calling ReopenGroupMember on a live member is idempotent.
+	same, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	if err != nil || same.PaneUID != reopened.PaneUID {
+		t.Fatalf("reopen live member should be idempotent: got=%+v wantUID=%s err=%v", same, reopened.PaneUID, err)
+	}
+
+	// Offline attached member can also be reopened.
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := e.Store().AddMember(group.Member{
+		GroupID: g.ID,
+		Alias:   "att-dodo",
+		AgentID: config.NativeAgentID,
+		Source:  group.SourceAttached,
+		PaneUID: "pn_gone",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attReopened, err := m.ReopenGroupMember(t.Context(), g.ID, att.Alias, nil)
+	if err != nil || attReopened.Status == "offline" || attReopened.PaneRef == "" || attReopened.Source != group.SourceSpawned {
+		t.Fatalf("expected offline attached member reopened: %+v err=%v", attReopened, err)
 	}
 }

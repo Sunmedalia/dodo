@@ -27,8 +27,13 @@ func (a *App) toggleSidebar() {
 	if a.sidebarOpen && a.sidebarWidth > 0 && a.sidebarWidth < sidebarMinWidth {
 		a.sidebarWidth = sidebarDefaultWidth
 	}
-	if !a.sidebarOpen && a.focus == FocusSidebar {
-		a.SyncFocusWithActivePane()
+	if !a.sidebarOpen {
+		if a.focus == FocusSidebar {
+			a.SyncFocusWithActivePane()
+		}
+		if a.modal != nil && a.modal.Dropdown && a.modal.projectMode == switchProjects {
+			a.dismissAllModals()
+		}
 	}
 }
 
@@ -88,17 +93,12 @@ func (a *App) drawTopBar() {
 	x += sw + 1
 	if a.sidebarRect.W > 0 {
 		if a.projectClient() != nil && a.canvasRect.X > x+4 {
-			a.drawTopBarProjectButton(x, r.Y, a.canvasRect.X-x-1, true)
+			a.drawTopBarProjectButton(x, r.Y, a.canvasRect.X-x-1)
 		} else if a.canvasRect.X > x+4 {
 			a.put(x, r.Y, 4, "dodo", a.styles.Chrome.Bold(true))
 		}
 		// The first tab's padding sits directly above the pane's left border.
 		x = a.canvasRect.X
-	} else if a.projectClient() != nil && r.W >= 48 {
-		maxW := min(22, max(10, (r.W-x)/4))
-		if pw := a.drawTopBarProjectButton(x, r.Y, maxW, false); pw > 0 {
-			x += pw + 1
-		}
 	}
 
 	workspaceID, tabs := a.currentWorkspaceTabs()

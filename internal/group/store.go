@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS group_members (
     managed_hidden    INTEGER NOT NULL DEFAULT 1,
     provider_override TEXT NOT NULL DEFAULT '',
     model_override    TEXT NOT NULL DEFAULT '',
+    reasoning_effort  TEXT NOT NULL DEFAULT '',
     last_seen_seq     INTEGER NOT NULL DEFAULT 0,
     joined_at         INTEGER NOT NULL,
     UNIQUE(group_id, alias)
@@ -168,6 +169,38 @@ PRAGMA user_version=2;`)
 				LEFT JOIN group_messages m ON m.group_id=groups.id AND m.code=json_extract(x.value,'$.triggerMsgCode'))
 			WHERE loop_paused=1;
 		PRAGMA user_version=3;`)
+	}
+	if err == nil && ver < 4 {
+		// Downgrade tests can reset user_version without dropping columns.
+		// Check table_info first so this migration is idempotent.
+		hasCol := false
+		rows, qerr := db.Query("PRAGMA table_info(group_members)")
+		if qerr != nil {
+			err = qerr
+		} else {
+			for rows.Next() {
+				var cid, notnull, pk int
+				var name, ctype string
+				var dflt any
+				if serr := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); serr != nil {
+					err = serr
+					break
+				}
+				if name == "reasoning_effort" {
+					hasCol = true
+				}
+			}
+			if rerr := rows.Err(); err == nil && rerr != nil {
+				err = rerr
+			}
+			_ = rows.Close()
+		}
+		if err == nil && !hasCol {
+			_, err = db.Exec(`ALTER TABLE group_members ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
+		}
+		if err == nil {
+			_, err = db.Exec(`PRAGMA user_version=4`)
+		}
 	}
 	if err == nil {
 		_, err = db.Exec("COMMIT")
@@ -464,7 +497,7 @@ func (s *Store) DeleteGroup(ref string) (Group, error) {
 
 const memberSelectCols = `id, group_id, alias, agent_id, display_name, role, source,
 	pane_uid, workspace_uid, worktree_mode, managed_hidden,
-	provider_override, model_override, last_seen_seq, joined_at`
+	provider_override, model_override, reasoning_effort, last_seen_seq, joined_at`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
@@ -473,7 +506,7 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	if err := row.Scan(
 		&m.ID, &m.GroupID, &m.Alias, &m.AgentID, &m.DisplayName, &m.Role, &m.Source,
 		&m.PaneUID, &m.WorkspaceUID, &m.WorktreeMode, &hiddenInt,
-		&m.ProviderOverride, &m.ModelOverride, &m.LastSeenSeq, &joinedMs,
+		&m.ProviderOverride, &m.ModelOverride, &m.ReasoningEffort, &m.LastSeenSeq, &joinedMs,
 	); err != nil {
 		return Member{}, err
 	}
@@ -627,10 +660,10 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 		hiddenInt = 1
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.GroupID, m.Alias, m.AgentID, m.DisplayName, m.Role, m.Source,
 		m.PaneUID, m.WorkspaceUID, m.WorktreeMode, hiddenInt,
-		m.ProviderOverride, m.ModelOverride, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
+		m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
 	); err != nil {
 		return Member{}, err
 	}
@@ -672,10 +705,10 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 	if _, err := s.db.Exec(
 		`UPDATE group_members
 		 SET alias = ?, display_name = ?, role = ?, pane_uid = ?, workspace_uid = ?,
-		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, last_seen_seq = ?
+		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, last_seen_seq = ?
 		 WHERE id = ?`,
 		m.Alias, m.DisplayName, m.Role, m.PaneUID, m.WorkspaceUID,
-		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.LastSeenSeq, m.ID,
+		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.LastSeenSeq, m.ID,
 	); err != nil {
 		if m.Alias != oldAlias && strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return Member{}, fmt.Errorf("%w: @%s", ErrAliasTaken, m.Alias)
@@ -698,9 +731,17 @@ func (s *Store) UpdateMemberLastSeen(memberID string, seq int64) error {
 
 // RemoveMember removes a member and cancels its outstanding work atomically.
 func (s *Store) RemoveMember(groupRef, alias string) (Member, error) {
-	r, err := s.stopDispatches(groupRef, "", alias, "", true, true)
+	r, err := s.stopDispatches(groupRef, "", alias, "", "", true, memberStopRemove)
 	return r.Member, err
 }
+
+type memberStopMode uint8
+
+const (
+	memberStopKeep memberStopMode = iota
+	memberStopDetach
+	memberStopRemove
+)
 
 // StopResult carries the resolved identities so the runtime can also cancel
 // native turns which have already posted their answer.
@@ -711,7 +752,7 @@ type StopResult struct {
 	Dispatches []Dispatch
 }
 
-func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, remove bool) (StopResult, error) {
+func (s *Store) stopDispatches(groupRef, ref, alias, memberID, matchPaneUID string, discard bool, mode memberStopMode) (StopResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -727,7 +768,7 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 	query := "SELECT " + dispatchSelectCols + " FROM group_dispatches WHERE group_id=? AND status IN (?,?,?,?)"
 	args := []any{g.ID, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission}
 	if ref != "" {
-		if remove {
+		if mode != memberStopKeep {
 			return StopResult{}, errors.New("member removal requires group scope")
 		}
 		r.Root, err = s.roundRootTx(tx, g.ID, ref)
@@ -737,7 +778,7 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 		query += " AND " + roundFilter
 		args = append(args, g.ID, g.ID, r.Root)
 	}
-	if alias != "" || remove {
+	if alias != "" || mode != memberStopKeep {
 		if memberID != "" {
 			r.Member, err = scanMember(tx.QueryRow("SELECT "+memberSelectCols+" FROM group_members WHERE group_id=? AND id=?", g.ID, memberID))
 		} else {
@@ -748,6 +789,11 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 		}
 		if err != nil {
 			return StopResult{}, err
+		}
+		if mode == memberStopDetach && matchPaneUID != "" && r.Member.PaneUID != matchPaneUID {
+			// Guard against a stale pane.closed event arriving after the member
+			// has already been rebound to a newly reopened pane.
+			return StopResult{}, nil
 		}
 		query += " AND member_id=?"
 		args = append(args, r.Member.ID)
@@ -767,10 +813,14 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 	if err = rows.Err(); err != nil {
 		return StopResult{}, err
 	}
+	errText := "cancelled by user"
+	if mode == memberStopDetach {
+		errText = "pane closed"
+	}
 	now := time.Now()
 	for i := range r.Dispatches {
 		d := &r.Dispatches[i]
-		d.FinishedAt, d.Status, d.ErrorText = now, DispatchCancelled, "cancelled by user"
+		d.FinishedAt, d.Status, d.ErrorText = now, DispatchCancelled, errText
 		if _, err = tx.Exec("UPDATE group_dispatches SET status=?,error_text=?,finished_at=? WHERE id=?", d.Status, d.ErrorText, now.UnixMilli(), d.ID); err != nil {
 			return StopResult{}, err
 		}
@@ -780,7 +830,16 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID string, discard, r
 			return StopResult{}, err
 		}
 	}
-	if remove {
+	switch mode {
+	case memberStopDetach:
+		if _, err = tx.Exec("UPDATE group_members SET pane_uid='' WHERE id=?", r.Member.ID); err != nil {
+			return StopResult{}, err
+		}
+		if _, err = tx.Exec("UPDATE groups SET updated_at=? WHERE id=?", now.UnixMilli(), g.ID); err != nil {
+			return StopResult{}, err
+		}
+		r.Member.PaneUID = ""
+	case memberStopRemove:
 		if _, err = tx.Exec("DELETE FROM group_members WHERE id=?", r.Member.ID); err != nil {
 			return StopResult{}, err
 		}

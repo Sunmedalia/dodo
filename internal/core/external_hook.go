@@ -19,12 +19,14 @@ import (
 // CLI agent (e.g. Claude Code, Codex, Gemini CLI, OpenCode) running inside a
 // terminal pane via `dodo hook` / `dodo mux hook`.
 type ExternalAgentStatus struct {
-	Agent     string    `json:"agent"`
-	State     string    `json:"state"` // "running" | "permission" | "completed" | "idle" | "error"
-	Tool      string    `json:"tool,omitempty"`
-	Message   string    `json:"message,omitempty"`
-	SessionID string    `json:"sessionId,omitempty"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	Agent           string    `json:"agent"`
+	State           string    `json:"state"` // "running" | "permission" | "completed" | "idle" | "error"
+	Tool            string    `json:"tool,omitempty"`
+	Message         string    `json:"message,omitempty"`
+	SessionID       string    `json:"sessionId,omitempty"`
+	Model           string    `json:"model,omitempty"`
+	ReasoningEffort string    `json:"reasoningEffort,omitempty"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 // ExternalHookClassification maps a raw external agent event name + optional
@@ -742,18 +744,30 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 				msg = strings.ToValidUTF8(msg[:120], "") + "…"
 			}
 			sessionID := strings.TrimSpace(req.SessionID)
-			if sessionID == "" {
-				if prev := p.ExternalAgentStatus(); prev != nil && sameNormalizedHookAgent(prev.Agent, agentName) {
+			model := hookField(req.Payload, "model", "model_id", "modelId", "model_name", "modelName")
+			effort := hookField(req.Payload, "reasoning_effort", "reasoningEffort", "thinking_level", "thinkingLevel", "effort")
+			if prev := p.ExternalAgentStatus(); prev != nil && sameNormalizedHookAgent(prev.Agent, agentName) {
+				if sessionID == "" {
 					sessionID = prev.SessionID
+				}
+				if sessionID == "" || prev.SessionID == "" || prev.SessionID == sessionID {
+					if model == "" {
+						model = prev.Model
+					}
+					if effort == "" {
+						effort = prev.ReasoningEffort
+					}
 				}
 			}
 			p.SetExternalAgent(&ExternalAgentStatus{
-				Agent:     agentName,
-				State:     cls.State,
-				Tool:      strings.TrimSpace(req.Tool),
-				Message:   msg,
-				SessionID: sessionID,
-				UpdatedAt: now,
+				Agent:           agentName,
+				State:           cls.State,
+				Tool:            strings.TrimSpace(req.Tool),
+				Message:         msg,
+				SessionID:       sessionID,
+				Model:           model,
+				ReasoningEffort: effort,
+				UpdatedAt:       now,
 			})
 		}
 		if cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" {

@@ -726,7 +726,14 @@ func (a *AgentController) RunningNative() bool {
 func (a *AgentController) summary() AgentSnapshot {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return AgentSnapshot{TurnActive: a.turnActive, State: a.state, Permissions: append([]*PendingPermission(nil), a.permissions...)}
+	return AgentSnapshot{
+		ProviderID:      a.providerID,
+		Model:           a.model,
+		ReasoningEffort: a.reasoningEffort,
+		TurnActive:      a.turnActive,
+		State:           a.state,
+		Permissions:     append([]*PendingPermission(nil), a.permissions...),
+	}
 }
 
 // SessionID returns the active agent session identifier for session

@@ -214,41 +214,42 @@ type clientView struct {
 	sidebarExpanded    map[int]bool
 	sidebarTabExpanded map[sidebarTabKey]bool
 
-	wsID             int
-	tabByWS          map[int]int
-	focus            FocusTarget
-	sidebarOpen      bool
-	sidebarManual    bool
-	sidebarWidth     int
-	sidebarIdx       int
-	zen              bool
-	recentViews      [4]int
-	launcher         launcherState
-	sidebarMode      sidebarMode
-	sidebarAnchor    sidebarSelection
-	modal            *Modal
-	modalStack       []*Modal
-	formModal        *FormModal
-	paneReturn       notificationReturn
-	toast            string
-	toastUntil       time.Time
-	topBarRect       core.Rect
-	tabStripEndX     int
-	sidebarRect      core.Rect
-	sidebarDivider   core.Rect
-	canvasRect       core.Rect
-	bottomBarRect    core.Rect
-	dividers         []core.Divider
-	clicks           []clickTarget
-	rightClicks      []clickTarget
-	doubleClicks     []clickTarget
-	scrollbars       []scrollbarTarget
-	tabHits          []tabDragHit
-	paneHeaders      []paneHeaderHit
-	popupClicks      []clickTarget
-	paneRects        map[int]core.Rect
-	paneContentRects map[int]core.Rect
-	surface          *clientFrameSurface
+	wsID              int
+	tabByWS           map[int]int
+	focus             FocusTarget
+	sidebarOpen       bool
+	sidebarManual     bool
+	sidebarWidth      int
+	sidebarIdx        int
+	zen               bool
+	recentViews       [4]int
+	launcher          launcherState
+	sidebarMode       sidebarMode
+	sidebarAnchor     sidebarSelection
+	modal             *Modal
+	modalStack        []*Modal
+	formModal         *FormModal
+	paneReturn        notificationReturn
+	toast             string
+	toastUntil        time.Time
+	topBarRect        core.Rect
+	tabStripEndX      int
+	sidebarRect       core.Rect
+	sidebarDivider    core.Rect
+	canvasRect        core.Rect
+	bottomBarRect     core.Rect
+	dividers          []core.Divider
+	groupRailDividers []groupRailDividerHit
+	clicks            []clickTarget
+	rightClicks       []clickTarget
+	doubleClicks      []clickTarget
+	scrollbars        []scrollbarTarget
+	tabHits           []tabDragHit
+	paneHeaders       []paneHeaderHit
+	popupClicks       []clickTarget
+	paneRects         map[int]core.Rect
+	paneContentRects  map[int]core.Rect
+	surface           *clientFrameSurface
 }
 
 func (a *App) ensureClientView(c *attachedClient) *clientView {
@@ -614,6 +615,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedCanvas := a.canvasRect
 	savedBot := a.bottomBarRect
 	savedDivs := a.dividers
+	savedGroupRailDivs := a.groupRailDividers
 	savedClicks := a.clicks
 	savedRightClicks := a.rightClicks
 	savedDoubleClicks := a.doubleClicks
@@ -652,6 +654,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.canvasRect = cv.canvasRect
 	a.bottomBarRect = cv.bottomBarRect
 	a.dividers = cv.dividers
+	a.groupRailDividers = cv.groupRailDividers
 	a.clicks = cv.clicks
 	a.rightClicks = cv.rightClicks
 	a.doubleClicks = cv.doubleClicks
@@ -691,6 +694,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.canvasRect = a.canvasRect
 	cv.bottomBarRect = a.bottomBarRect
 	cv.dividers = a.dividers
+	cv.groupRailDividers = a.groupRailDividers
 	cv.clicks = a.clicks
 	cv.rightClicks = a.rightClicks
 	cv.doubleClicks = a.doubleClicks
@@ -730,6 +734,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.canvasRect = savedCanvas
 	a.bottomBarRect = savedBot
 	a.dividers = savedDivs
+	a.groupRailDividers = savedGroupRailDivs
 	a.clicks = savedClicks
 	a.rightClicks = savedRightClicks
 	a.doubleClicks = savedDoubleClicks

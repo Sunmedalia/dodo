@@ -439,3 +439,140 @@ func TestGroupSequentialReadCursor(t *testing.T) {
 		t.Fatal(msgs, err)
 	}
 }
+
+func TestGroupMemberReasoningEffortMigrationAndPersistence(t *testing.T) {
+	e, g := discussion(t, DefaultPolicy())
+	m, err := e.store.AddMember(Member{
+		GroupID:         g.ID,
+		Alias:           "thinker",
+		AgentID:         "codex",
+		PaneUID:         "pn_thinker",
+		ModelOverride:   "gpt-5-codex",
+		ReasoningEffort: "xhigh",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := e.store.Path()
+	// Reset user_version to 3 without dropping the column to verify idempotency.
+	if _, err := e.store.db.Exec(`PRAGMA user_version=3`); err != nil {
+		t.Fatal(err)
+	}
+	e.store.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := s.ListMembers(g.ID)
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	found := false
+	for _, mem := range members {
+		if mem.ID == m.ID {
+			found = true
+			if mem.ReasoningEffort != "xhigh" || mem.ModelOverride != "gpt-5-codex" {
+				s.Close()
+				t.Fatalf("lost reasoning effort or model after idempotent v4 open: %+v", mem)
+			}
+		}
+	}
+	if !found {
+		s.Close()
+		t.Fatal("member missing after reopen")
+	}
+
+	// Verify UpdateMember persists ReasoningEffort changes.
+	updated, err := s.UpdateMember(g.ID, m.Alias, func(target *Member) error {
+		target.ReasoningEffort = "high"
+		return nil
+	})
+	if err != nil || updated.ReasoningEffort != "high" {
+		s.Close()
+		t.Fatalf("UpdateMember effort failed: updated=%+v err=%v", updated, err)
+	}
+
+	// Verify real v3 -> v4 upgrade when reasoning_effort column is absent.
+	if _, err := s.db.Exec(`ALTER TABLE group_members DROP COLUMN reasoning_effort; PRAGMA user_version=3;`); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	members2, err := s2.ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members2) == 0 {
+		t.Fatal("expected members after v3->v4 migration")
+	}
+	added, err := s2.AddMember(Member{
+		GroupID:         g.ID,
+		Alias:           "migrated",
+		AgentID:         "claude",
+		PaneUID:         "pn_migrated",
+		ReasoningEffort: "medium",
+	}, false)
+	if err != nil || added.ReasoningEffort != "medium" {
+		t.Fatalf("post-migration add failed: %+v %v", added, err)
+	}
+}
+
+func TestGroupDetachMemberPanePreservesConfigAndGuardsStaleUID(t *testing.T) {
+	e, g := discussion(t, DefaultPolicy())
+	m, err := e.store.AddMember(Member{
+		GroupID:         g.ID,
+		Alias:           "keepme",
+		AgentID:         "codex",
+		Role:            "reviewer",
+		PaneUID:         "pn_old",
+		ModelOverride:   "gpt-5-codex",
+		ReasoningEffort: "xhigh",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.PostMessage(PostInput{GroupRef: g.ID, Body: "@keepme check"})
+	if err != nil || len(res.Dispatches) != 1 {
+		t.Fatal(res, err)
+	}
+	// Mismatched paneUID must be a no-op (guards against stale pane.closed events).
+	noop, err := e.DetachMemberPaneByID(g.ID, m.ID, "pn_other")
+	if err != nil || noop.Member.ID != "" || len(noop.Dispatches) != 0 {
+		t.Fatalf("expected stale detach to be ignored: res=%+v err=%v", noop, err)
+	}
+	stillBound, err := e.store.FindMembersByPaneUID("pn_old")
+	if err != nil || len(stillBound) != 1 {
+		t.Fatalf("stale detach cleared binding: %+v %v", stillBound, err)
+	}
+
+	// Matching paneUID cancels active dispatch, clears pane_uid, and preserves member config.
+	stopped, err := e.DetachMemberPaneByID(g.ID, m.ID, "pn_old")
+	if err != nil || stopped.Member.ID != m.ID || stopped.Member.PaneUID != "" || len(stopped.Dispatches) != 1 {
+		t.Fatalf("unexpected detach result: %+v err=%v", stopped, err)
+	}
+	d, err := e.store.GetDispatch(res.Dispatches[0].ID)
+	if err != nil || d.Status != DispatchCancelled || d.ErrorText != "pane closed" {
+		t.Fatalf("expected dispatch cancelled with 'pane closed', got %+v %v", d, err)
+	}
+	members, err := e.store.ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Member
+	for _, row := range members {
+		if row.ID == m.ID {
+			got = row
+		}
+	}
+	if got.ID == "" || got.PaneUID != "" || got.ModelOverride != "gpt-5-codex" || got.ReasoningEffort != "xhigh" || got.Role != "reviewer" {
+		t.Fatalf("detach lost member config: %+v", got)
+	}
+}
