@@ -12,11 +12,12 @@ import (
 )
 
 type groupMessageBlock struct {
-	msg      group.Message
-	top      int
-	body     []renderedLine
-	attRows  int
-	failures []group.Dispatch
+	msg       group.Message
+	top       int
+	streaming bool
+	body      []renderedLine
+	attRows   int
+	failures  []group.Dispatch
 }
 
 func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Message, members []group.Member) {
@@ -64,7 +65,15 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 		}
 		body, ok := v.rendered[m.Code]
 		if !ok {
-			body = a.renderSimpleMarkdown(m.Body, bodyW)
+			switch m.SenderType {
+			case group.SenderHuman:
+				// The header already carries the timestamp.
+				body = a.transcriptRows(core.TranscriptItem{Kind: core.ItemUser, Text: m.Body}, bodyW, "", false)
+			case group.SenderAgent:
+				body = a.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: m.Body}, bodyW, "", false)
+			default:
+				body = a.renderSimpleMarkdown(m.Body, bodyW)
+			}
 			v.rendered[m.Code] = body
 		}
 		attRows := 0
@@ -77,6 +86,21 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			anchor = max(0, total+min(v.anchorOffset, len(body)+b.attRows+len(b.failures)+1))
 		}
 		total += 1 + len(body) + b.attRows + len(b.failures)
+	}
+	// Drafts use dispatch IDs for layout only. They do not enter the
+	// immutable message cache or expose copy/reply actions.
+	for _, d := range v.timelineDispatches {
+		if d.Status != group.DispatchWorking {
+			continue
+		}
+		text := a.mgr.GroupReplyPreview(d)
+		if text == "" {
+			continue
+		}
+		body := a.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: text}, bodyW, "", true)
+		total++
+		blocks = append(blocks, groupMessageBlock{msg: group.Message{Code: d.ID, SenderAlias: d.MemberAlias, SenderType: group.SenderAgent}, top: total, body: body, streaming: true})
+		total += 1 + len(body)
 	}
 	v.lastTotal = total
 	maxScroll := max(0, total-r.H)
@@ -113,7 +137,9 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 		if y+len(b.body)+b.attRows+len(b.failures) < r.Y {
 			continue
 		}
-		if y >= r.Y {
+		if y >= r.Y && b.streaming {
+			a.put(r.X+1, y, r.W-2, a.fit("@"+b.msg.SenderAlias+"  "+a.cleanASCII("Replying…"), r.W-2), a.styles.Base.Foreground(a.groupAliasColor(b.msg.SenderAlias)).Bold(true))
+		} else if y >= r.Y {
 			a.drawGroupMessageHeader(core.Rect{X: r.X + 1, Y: y, W: r.W - 2, H: 1}, v, b.msg)
 		}
 		y++
@@ -166,7 +192,7 @@ func (a *App) drawGroupMessageHeader(r core.Rect, v *groupPaneView, m group.Mess
 	name, style := "@"+m.SenderAlias, a.styles.Base.Foreground(a.groupAliasColor(m.SenderAlias)).Bold(true)
 	switch m.SenderType {
 	case group.SenderHuman:
-		name, style = "You", a.styles.Base.Bold(true)
+		name, style = "You", a.styles.Accent.Bold(true)
 	case group.SenderSystem:
 		name, style = "System", a.styles.Muted
 	case group.SenderAgent:

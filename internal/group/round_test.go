@@ -576,3 +576,90 @@ func TestGroupDetachMemberPanePreservesConfigAndGuardsStaleUID(t *testing.T) {
 		t.Fatalf("detach lost member config: %+v", got)
 	}
 }
+
+func TestGroupDiscussOrderedAndBounded(t *testing.T) {
+	p := DefaultPolicy()
+	p.AutoAgentMentions = true
+	e, g := discussion(t, p)
+	postRoundMessage(t, e, g, "unrelated task", "")
+	for _, in := range []PostInput{
+		{Body: "@alice just one"}, {Body: "@all @missing unknown"},
+		{Body: "@all agent", SenderType: SenderAgent},
+		{Body: "@all existing", ReplyToRef: "1"},
+	} {
+		in.GroupRef, in.Discuss = g.ID, true
+		if _, err := e.PostMessage(in); err == nil {
+			t.Fatalf("accepted %+v", in)
+		}
+	}
+	start, err := e.PostMessage(PostInput{GroupRef: g.ID, Body: "@bob @alice compare", Discuss: true})
+	if err != nil || len(start.Dispatches) != 2 || start.Dispatches[0].MemberAlias != "bob" || start.Group.Policy.DispatchMode != DispatchModeSequential || start.Group.Policy.AllowAgentMentions {
+		t.Fatal(start, err)
+	}
+	first := replyInRound(t, e, start.Dispatches[0], "@alice my evidence")
+	b := start.Dispatches[1]
+	msgs, err := e.store.ContextMessages(g.ID, Member{ID: b.MemberID, PaneUID: b.PaneUID}, start.Message, start.Group.Policy)
+	if err != nil || len(msgs) != 1 || msgs[0].Code != first.Code {
+		t.Fatal(msgs, err)
+	}
+	replyInRound(t, e, b, "@bob agreed")
+	r, err := e.store.Round(g.ID, start.Message.Code)
+	if err != nil || r.Mode != DispatchModeSequential || r.Replied != 2 || len(r.Dispatches) != 2 {
+		t.Fatal(r, err)
+	}
+	saved, err := e.store.GetGroup(g.ID)
+	if err != nil || saved.Policy.DispatchMode != DispatchModeParallel || !saved.Policy.AllowAgentMentions {
+		t.Fatal(saved, err)
+	}
+	p.DispatchMode = DispatchModeIndependent
+	if _, err = e.store.UpdateGroupPolicy(g.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.PostMessage(PostInput{GroupRef: g.ID, Body: "@all compare", Discuss: true}); err == nil {
+		t.Fatal("blind review accepted discussion")
+	}
+}
+
+func TestGroupFollowupKeepsReferenceAndSkipsSeenHistory(t *testing.T) {
+	p := DefaultPolicy()
+	e, g := discussion(t, p)
+	root := postRoundMessage(t, e, g, "original", "")
+	seen := postRoundMessage(t, e, g, "@bob old", root.Message.Code)
+	old := replyInRound(t, e, seen.Dispatches[0], "old answer")
+	last := postRoundMessage(t, e, g, "@alice read", root.Message.Code)
+	a := last.Dispatches[0]
+	replyInRound(t, e, a, "read")
+	fresh := postRoundMessage(t, e, g, "new evidence", root.Message.Code)
+	other := postRoundMessage(t, e, g, "different round", "")
+	next := postRoundMessage(t, e, g, "@alice follow up", old.Code)
+	self := Member{ID: a.MemberID, PaneUID: a.PaneUID, LastSeenSeq: other.Message.GroupSeq}
+	msgs, err := e.store.ContextMessages(g.ID, self, next.Message, p)
+	if err != nil || len(msgs) != 4 || msgs[0].Code != root.Message.Code || msgs[1].Code != old.Code || msgs[3].Code != fresh.Message.Code {
+		t.Fatal(msgs, err)
+	}
+	p.ContextWindowMsgs = 2
+	msgs, err = e.store.ContextMessages(g.ID, self, next.Message, p)
+	if err != nil || len(msgs) != 2 || msgs[0].Code != root.Message.Code || msgs[1].Code != old.Code {
+		t.Fatal(msgs, err)
+	}
+}
+
+func TestGroupPrivilegeModeMigration(t *testing.T) {
+	e, g := discussion(t, DefaultPolicy())
+	path := e.store.Path()
+	if _, err := e.store.db.Exec(`ALTER TABLE group_members DROP COLUMN privilege_mode; PRAGMA user_version=4`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	members, err := s.ListMembers(g.ID)
+	if err != nil || len(members) != 2 || members[0].PrivilegeMode != "" {
+		t.Fatal(members, err)
+	}
+}

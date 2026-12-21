@@ -178,7 +178,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 
 	// Reject launch overrides or restart on attached members.
 	if mem.Source == group.SourceAttached {
-		launchOverride := false
+		launchOverride := req.PrivilegeMode != nil
 		if req.ProviderOverride != nil && strings.TrimSpace(*req.ProviderOverride) != "" {
 			launchOverride = true
 		}
@@ -208,6 +208,13 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	newProv := mem.ProviderOverride
 	newModel := mem.ModelOverride
 	newEffort := mem.ReasoningEffort
+	newPrivilege := mem.PrivilegeMode
+	if req.PrivilegeMode != nil {
+		newPrivilege = strings.TrimSpace(*req.PrivilegeMode)
+		if _, err := groupPrivilegeArgs(mem.AgentID, newPrivilege); err != nil {
+			return group.Member{}, err
+		}
+	}
 	newWorktree := mem.WorktreeMode
 
 	if req.ProviderOverride != nil {
@@ -283,6 +290,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 				target.ProviderOverride = newProv
 				target.ModelOverride = newModel
 				target.ReasoningEffort = newEffort
+				target.PrivilegeMode = newPrivilege
 				target.WorktreeMode = newWorktree
 				if clearWS {
 					target.WorkspaceUID = ""
@@ -352,6 +360,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		providerOverride: newProv,
 		modelOverride:    newModel,
 		reasoningEffort:  newEffort,
+		privilegeMode:    newPrivilege,
 		worktreeMode:     newWorktree,
 		workspaceUID:     wsUIDHint,
 		managedHidden:    mem.ManagedHidden,
@@ -386,6 +395,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		target.ProviderOverride = newProv
 		target.ModelOverride = newModel
 		target.ReasoningEffort = newEffort
+		target.PrivilegeMode = newPrivilege
 		target.WorktreeMode = newWorktree
 		target.PaneUID = targetPane.UID
 		target.WorkspaceUID = wsUID

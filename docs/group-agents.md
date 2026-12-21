@@ -8,6 +8,24 @@
 dodo group add review --agent pi --as reviewer --model provider/model --effort high
 ```
 
+## Codex 权限
+
+在 **Launch** 或 **Edit** 中选择 **Privilege mode**，或在预设成员中填写 `privilegeMode`。新成员默认使用 `full`，具备当前用户的文件和命令权限。仅在可信环境中使用。原有成员沿用原设置，已运行的附加窗格保持自身权限。
+
+| 选项 | Codex 启动参数 |
+| --- | --- |
+| `full` | `--sandbox danger-full-access --ask-for-approval never` |
+| `workspace-write` | `--sandbox workspace-write --ask-for-approval on-request` |
+| `read-only` | `--sandbox read-only --ask-for-approval on-request` |
+| `default` | 沿用 Codex 配置 |
+
+```sh
+dodo group add review --agent codex --privilege-mode read-only
+dodo group edit review codex --privilege-mode workspace-write --restart
+```
+
+省略 `--restart` 时，修改在下次重新打开成员时生效。权限选项不代替项目或 hook 信任确认。
+
 ## 参数与选项来源
 
 下表的 `ID` 和 `LEVEL` 为占位符。参数以交互模式为准。工具版本、项目配置、账号权限都可能影响可用模型。外部 Agent 还会显示同一项目群成员用过的同类模型 ID，历史记录不保证仍可用。

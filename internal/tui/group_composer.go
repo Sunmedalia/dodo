@@ -55,7 +55,8 @@ func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Memb
 	if v.acMode != "" && len(v.acItems) > 0 && (strings.HasPrefix(draft, "/") || draft == "@") {
 		return "Tab complete   Esc dismiss", a.styles.Muted
 	}
-	if draft == "" || strings.HasPrefix(draft, "/") {
+	discuss := strings.HasPrefix(strings.ToLower(draft), "/discuss ")
+	if draft == "" || (strings.HasPrefix(draft, "/") && !discuss) {
 		if w < 58 {
 			return "@ Mention   / Commands", a.styles.Muted
 		}
@@ -63,8 +64,18 @@ func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Memb
 	}
 	parsed := group.ParseMentions(draft, members, group.SenderHuman)
 	targets := parsed.Targets
-	if len(targets) == 0 && !g.Policy.RequireMention {
+	if len(targets) == 0 && !g.Policy.RequireMention && !discuss {
 		targets = members
+	}
+	if discuss {
+		if len(parsed.UnknownMentions) > 0 || len(targets) < 2 {
+			return "Mention at least two known members or @all", a.styles.Warning
+		}
+		names := make([]string, len(targets))
+		for i, t := range targets {
+			names[i] = "@" + t.Alias
+		}
+		return "Discuss  " + strings.Join(names, " "+a.arrowRight()+" "), a.styles.Accent
 	}
 	label, style := "Note only", a.styles.Muted
 	if len(targets) > 0 {

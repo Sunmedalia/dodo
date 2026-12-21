@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"strings"
 	"time"
 
+	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -11,10 +13,11 @@ import (
 // Deliberately process-local. Restoring a terminal pane UID restores a shell,
 // not the original agent process. It must be explicitly reattached.
 type groupTerminalBinding struct {
-	uid       string
-	session   *terminal.Session
-	processID int
-	sessionID string
+	uid           string
+	session       *terminal.Session
+	processID     int
+	sessionID     string
+	repliedSubmit time.Time
 }
 
 func (d *groupDispatcher) bindTerminal(id string, b groupTerminalBinding) {
@@ -60,15 +63,73 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 		return false
 	}
 	if ready {
+		// SessionStart can precede the composer, and an extension can keep
+		// redrawing a startup spinner. Check the live screen before pasting.
+		if member.AgentID == "codex" {
+			tab := p.ActiveTerminal()
+			tab.VTMu.Lock()
+			lines := s.CaptureBottomLines(0)
+			tab.VTMu.Unlock()
+			if ready, _ := codexComposerState(lines); !ready {
+				return false
+			}
+		}
 		if ext != nil {
-			return (ext.State == "idle" || ext.State == "completed") && !s.LastSubmitAt().After(ext.UpdatedAt)
+			if ext.State != "idle" && ext.State != "completed" {
+				return false
+			}
+			if !s.LastSubmitAt().After(ext.UpdatedAt) {
+				return true
+			}
+			// Some installations emit only SessionStart. An exact marked
+			// answer acknowledges just our own submit, never a later edit.
+			if member.AgentID != "codex" || !s.LastSubmitAt().Equal(b.repliedSubmit) {
+				return false
+			}
 		}
 		return !s.LastOutputAt().IsZero() && time.Since(s.LastOutputAt()) >= 400*time.Millisecond
 	}
 	return true
 }
 
-func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group.Member, s *terminal.Session, timeout time.Duration) bool {
+// A selected menu item can have the same leading glyph as the composer.
+// Never paste into approval prompts or submit a menu selection.
+func codexComposerState(lines []string) (ready, blocked bool) {
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	lines = lines[max(0, len(lines)-10):]
+	if terminal.ClassifyScreenState(lines, terminal.ScreenClassifyOptions{Agent: "codex", CommandActive: true, BypassQuiet: true}).State == "blocked" {
+		return false, true
+	}
+	for i, stop := len(lines)-1, 0; i >= stop; i-- {
+		line := strings.ToLower(strings.TrimSpace(lines[i]))
+		if strings.Contains(line, "enter to confirm") || strings.Contains(line, "enter to select") || strings.Contains(line, "esc to cancel") {
+			return false, true
+		}
+		if strings.Contains(line, "esc to interrupt") || strings.Contains(line, "starting mcp") || strings.Contains(line, "running startup hooks") || strings.Contains(line, "loading hooks") {
+			return false, false
+		}
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "›") || strings.HasPrefix(line, "❯") || strings.HasPrefix(line, ">") {
+			text := strings.TrimSpace(strings.TrimLeft(line, "›❯>"))
+			if len(text) > 2 && text[0] >= '0' && text[0] <= '9' && (text[1] == '.' || text[1] == ')') {
+				return false, true
+			}
+			if ready {
+				break
+			}
+			ready = true
+			// Don't scan the full transcript for old activity messages.
+			stop = max(0, i-3)
+		}
+	}
+	return ready, false
+}
+
+func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group.Member, s *terminal.Session, id string, timeout time.Duration) bool {
 	d.mu.Lock()
 	bound := d.terminals[member.ID].session == s
 	d.mu.Unlock()
@@ -77,20 +138,41 @@ func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group
 	}
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	for {
+	last := time.Now()
+	blocked := false
+	for timeout > 0 && ctx.Err() == nil {
 		if d.terminalMatches(member, s, true) {
 			return true
+		}
+		if member.AgentID == "codex" {
+			cap, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: member.PaneUID, LastLines: 12})
+			if err != nil || cap.Exited {
+				return false
+			}
+			_, menu := codexComposerState(cap.Lines)
+			waiting := menu || cap.Blocked || cap.ExternalAgentState == "permission"
+			if waiting != blocked {
+				blocked = waiting
+				status, detail := group.DispatchDelivering, ""
+				if blocked {
+					status, detail = group.DispatchPermission, "Open the Codex pane to review the startup prompt"
+				}
+				if _, ok, err := d.engine.MarkDispatchStatus(id, status, detail); err != nil || !ok {
+					return false
+				}
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return false
-		case <-timer.C:
-			return false
-		case <-ticker.C:
+		case now := <-ticker.C:
+			if !blocked {
+				timeout -= now.Sub(last)
+			}
+			last = now
 		}
 	}
+	return false
 }
 
 func (d *groupDispatcher) sendGroupInput(ctx context.Context, member group.Member, s *terminal.Session, id, text string) error {

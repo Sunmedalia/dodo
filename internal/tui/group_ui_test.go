@@ -1056,3 +1056,71 @@ func TestGroupIndependentRailState(t *testing.T) {
 		}
 	})
 }
+
+func TestGroupCodexPrivilegePicker(t *testing.T) {
+	a, _ := newTestGroupApp(t)
+	check := func(want string) {
+		t.Helper()
+		for _, field := range a.formModal.Fields {
+			if field.Key == "privilegeMode" {
+				if want == "" || field.TextValue() != want || !field.picker || !slices.Equal(field.Options, []string{"full", "workspace-write", "read-only", "default"}) {
+					t.Fatalf("expected %q, got %+v", want, field)
+				}
+				return
+			}
+		}
+		if want != "" {
+			t.Fatalf("missing privilege picker, want %s", want)
+		}
+	}
+	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "installed_cli"})
+	check("full")
+	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "workspace-write"})
+	check("workspace-write")
+	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned})
+	check("default")
+	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceAttached})
+	check("")
+	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "running_pane"})
+	check("")
+}
+
+func TestGroupReplyToSpecificMessageAndTranscript(t *testing.T) {
+	a, m := newTestGroupApp(t)
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "root question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "**First answer**", SenderType: group.SenderAgent, SenderAlias: "alice", ReplyToRef: root.Message.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newGroupPaneView()
+	v.bind(g.ID)
+	a.openGroupMessageMenu(v, core.Rect{}, answer.Message)
+	a.modal.Items[1].Action()
+	if v.roundRef != answer.Message.Code || string(v.input) != "@alice " {
+		t.Fatal(v.roundRef, string(v.input))
+	}
+	v.input = append(v.input, []rune("why?")...)
+	a.submitGroupInput(nil, nil, v)
+	r, err := e.Store().Round(g.ID, root.Message.Code)
+	if err != nil || len(r.Messages) != 3 || r.Messages[2].ReplyToCode != answer.Message.Code {
+		t.Fatal(r, err)
+	}
+	v.logRect = core.Rect{W: 80}
+	a.drawGroupTimeline(v, g, r.Messages, nil)
+	human := v.rendered[root.Message.Code]
+	reply := v.rendered[answer.Message.Code]
+	if len(human) == 0 || !human[0].fill || len(reply) == 0 || len(reply[0].runs) == 0 {
+		t.Fatal(human, reply)
+	}
+}

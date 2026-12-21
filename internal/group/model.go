@@ -322,6 +322,7 @@ type Member struct {
 	ManagedHidden    bool      `json:"managedHidden"`
 	ProviderOverride string    `json:"providerOverride,omitempty"`
 	ModelOverride    string    `json:"modelOverride,omitempty"`
+	PrivilegeMode    string    `json:"privilegeMode,omitempty"`
 	ReasoningEffort  string    `json:"reasoningEffort,omitempty"`
 	LastSeenSeq      int64     `json:"lastSeenSeq"`
 	JoinedAt         time.Time `json:"joinedAt"`
@@ -408,6 +409,7 @@ type AgentCandidate struct {
 
 // AddMemberRequest specifies adding an agent via Attach or Spawn.
 type AddMemberRequest struct {
+	PrivilegeMode    string `json:"privilegeMode,omitempty"`
 	ReasoningEffort  string `json:"reasoningEffort,omitempty"`
 	Group            string `json:"group"`
 	AgentID          string `json:"agentId,omitempty"`
@@ -428,6 +430,7 @@ type PostInput struct {
 	Intent           string
 	Target           string
 	Targets          []string
+	Discuss          bool
 	ForceIndependent bool
 	GroupRef         string
 	SenderType       string // "human" | "agent" | "system"
@@ -491,6 +494,7 @@ type Request struct {
 	ProviderOverride string       `json:"providerOverride,omitempty"`
 	ModelOverride    string       `json:"modelOverride,omitempty"`
 	ClearModel       bool         `json:"clearModel,omitempty"`
+	PrivilegeMode    string       `json:"privilegeMode,omitempty"`
 	ReasoningEffort  string       `json:"reasoningEffort,omitempty"`
 	ClearEffort      bool         `json:"clearEffort,omitempty"`
 	Restart          bool         `json:"restart,omitempty"`
@@ -501,6 +505,7 @@ type Request struct {
 	CallerIsMCP      bool         `json:"callerIsMcp,omitempty"`
 	DispatchID       string       `json:"dispatchId,omitempty"`
 	ReplyTo          string       `json:"replyTo,omitempty"`
+	Discuss          bool         `json:"discuss,omitempty"`
 	Body             string       `json:"body,omitempty"`
 	SinceSeq         int64        `json:"sinceSeq,omitempty"`
 	BeforeSeq        int64        `json:"beforeSeq,omitempty"`

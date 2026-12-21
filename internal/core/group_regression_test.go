@@ -571,7 +571,7 @@ func TestGroupAGYReplyWithoutDaemonCommand(t *testing.T) {
 	}
 	reply := "● BEGIN-" + d.ID + "\r\n你好！\nEND-" + d.ID + "\nstatus"
 	for _, bad := range []string{prompt, reply + reply, strings.ReplaceAll(reply, d.ID, "other"), "BEGIN-" + d.ID + "\npartial"} {
-		if agyReply(d.ID, "", bad) != "" {
+		if markedGroupReply(d.ID, "", bad) != "" {
 			t.Fatal("accepted ambiguous capture")
 		}
 	}
@@ -750,7 +750,7 @@ func TestGroupAGYStopHookAndCRLF(t *testing.T) {
 	m.notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "last_assistant_message": msg})
 	select {
 	case got := <-ch:
-		parsed := agyReply(d.ID, "", got)
+		parsed := markedGroupReply(d.ID, "", got)
 		if parsed != "line1\nline2" || strings.Contains(parsed, "\r") {
 			t.Fatalf("got %q want %q", parsed, "line1\\nline2")
 		}

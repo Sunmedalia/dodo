@@ -272,8 +272,10 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			WorktreeMode:     req.WorktreeMode,
 			ManagedHidden:    req.ManagedHidden,
 			ProviderOverride: req.ProviderOverride,
-			ModelOverride:    req.ModelOverride, ReasoningEffort: req.ReasoningEffort,
-			AutoSuffixAlias: req.AutoSuffixAlias,
+			ModelOverride:    req.ModelOverride,
+			ReasoningEffort:  req.ReasoningEffort,
+			PrivilegeMode:    req.PrivilegeMode,
+			AutoSuffixAlias:  req.AutoSuffixAlias,
 		})
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
@@ -307,6 +309,9 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 				mdl := req.ModelOverride
 				upd.ModelOverride = &mdl
 			}
+		}
+		if req.PrivilegeMode != "" {
+			upd.PrivilegeMode = &req.PrivilegeMode
 		}
 		if req.ClearEffort {
 			empty := ""
@@ -378,6 +383,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		res, err := eng.PostMessage(group.PostInput{
 			GroupRef:      req.Group,
 			SenderType:    senderType,
+			Discuss:       req.Discuss,
 			SenderAlias:   senderAlias,
 			SenderAgentID: senderAgentID,
 			SenderPaneUID: senderPaneUID,

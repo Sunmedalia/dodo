@@ -19,6 +19,7 @@ var groupSlashCmds = []slashCmd{
 	{"/search", "Search messages in this group (/search [query])"},
 	{"/retry", "Retry only a failed member after confirmation (/retry @alias [seq|code])"},
 	{"/critique", "Blind peer cross-critique (/critique [@a @b] [round])"},
+	{"/discuss", "Start a discussion in mention order (/discuss @a @b question)"},
 	{"/council", "3-stage council review (/council @a @b --chair @c <prompt>)"},
 	{"/summarize", "Ask one agent to summarize (/summarize @alias [seq|code])"},
 	{"/decision", "Record a decision without waking members"},
@@ -850,24 +851,32 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 	v.acRect = core.Rect{}
 	v.scrollLines = 0
 
+	body, replyTo := raw, v.roundRef
+	discuss := false
 	if strings.HasPrefix(raw, "/") {
-		fields := strings.Fields(raw)
-		cmd := strings.ToLower(fields[0])
-		arg := strings.TrimSpace(strings.TrimPrefix(raw, fields[0]))
-		a.handleGroupSlashCmd(p, v, cmd, arg)
-		return
+		first := strings.Fields(raw)[0]
+		cmd := strings.ToLower(first)
+		arg := strings.TrimSpace(raw[len(first):])
+		if cmd != "/discuss" {
+			a.handleGroupSlashCmd(p, v, cmd, arg)
+			return
+		}
+		body, replyTo, discuss = arg, "", true
 	}
 
 	eng, err := a.mgr.GroupEngine()
 	if err != nil {
+		v.input = []rune(raw)
+		v.cursor = len(v.input)
 		a.Toast("Group error: " + err.Error())
 		return
 	}
 	res, err := eng.PostMessage(group.PostInput{
 		GroupRef:   v.groupID,
 		SenderType: group.SenderHuman,
-		Body:       raw,
-		ReplyToRef: v.roundRef,
+		Body:       body,
+		Discuss:    discuss,
+		ReplyToRef: replyTo,
 	})
 	if err != nil {
 		v.input = []rune(raw)
@@ -875,6 +884,13 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 		a.Toast("Send failed: " + err.Error())
 		return
 	}
+	if discuss {
+		v.roundRef = res.Message.Code
+	} else if replyTo != "" && v.round != nil && v.round.Root == res.Message.RoundSeq && len(v.round.Messages) > 0 {
+		// The message menu selects a parent for one reply only.
+		v.roundRef = v.round.Messages[0].Code
+	}
+	v.forceAnchor = false
 	if len(res.UnknownMentions) > 0 {
 		a.Toast("Unknown @mention: @" + strings.Join(res.UnknownMentions, ", @"))
 	} else if len(res.Dispatches) > 0 {
@@ -1126,7 +1142,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast("Cleared group history")
 		})
 	case "/help":
-		a.Toast("/round · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /switch · /stop · /policy · /export · /clear")
+		a.Toast("/round · /discuss · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /switch · /stop · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}

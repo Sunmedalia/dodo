@@ -44,14 +44,15 @@ func (m *WorkspaceManager) ListGroupPresets() []group.PresetInfo {
 			info.Members = make([]group.PresetMemberInfo, len(p.Members))
 			for i, pm := range p.Members {
 				info.Members[i] = group.PresetMemberInfo{
-					Agent:    pm.Agent,
-					Alias:    pm.Alias,
-					Role:     pm.Role,
-					Provider: pm.Provider,
-					Model:    pm.Model,
-					Effort:   pm.Effort,
-					Worktree: pm.Worktree,
-					Hidden:   pm.Hidden,
+					Agent:         pm.Agent,
+					Alias:         pm.Alias,
+					Role:          pm.Role,
+					Provider:      pm.Provider,
+					Model:         pm.Model,
+					Effort:        pm.Effort,
+					PrivilegeMode: pm.PrivilegeMode,
+					Worktree:      pm.Worktree,
+					Hidden:        pm.Hidden,
 				}
 			}
 		}
@@ -151,6 +152,7 @@ func (m *WorkspaceManager) CreateGroupFromPreset(
 			ProviderOverride: provOverride,
 			ModelOverride:    modelOverride,
 			ReasoningEffort:  strings.TrimSpace(pm.Effort),
+			PrivilegeMode:    pm.PrivilegeMode,
 			AutoSuffixAlias:  strings.TrimSpace(pm.Alias) == "",
 		})
 		if merr != nil {

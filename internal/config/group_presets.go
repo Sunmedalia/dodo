@@ -72,14 +72,15 @@ func (p *GroupPresetPolicy) Clone() *GroupPresetPolicy {
 
 // GroupPresetMember describes one member spawned when creating a group from a preset.
 type GroupPresetMember struct {
-	Agent    string `json:"agent"`
-	Alias    string `json:"alias,omitempty"`
-	Role     string `json:"role,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Effort   string `json:"effort,omitempty"`
-	Worktree string `json:"worktree,omitempty"`
-	Hidden   *bool  `json:"hidden,omitempty"`
+	Agent         string `json:"agent"`
+	Alias         string `json:"alias,omitempty"`
+	Role          string `json:"role,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	Model         string `json:"model,omitempty"`
+	PrivilegeMode string `json:"privilegeMode,omitempty"`
+	Effort        string `json:"effort,omitempty"`
+	Worktree      string `json:"worktree,omitempty"`
+	Hidden        *bool  `json:"hidden,omitempty"`
 }
 
 // Clone returns a deep copy of a preset member definition.

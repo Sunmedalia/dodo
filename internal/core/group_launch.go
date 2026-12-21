@@ -57,6 +57,24 @@ func GroupEffortSupported(agent, level string) bool {
 	return slices.Contains(levels, level)
 }
 
+// Empty is reserved for members created before privilege selection existed.
+func groupPrivilegeArgs(agent, mode string) ([]string, error) {
+	if mode == "" {
+		return nil, nil
+	}
+	if agent == "codex" {
+		switch mode {
+		case "full":
+			return []string{"--sandbox", "danger-full-access", "--ask-for-approval", "never"}, nil
+		case "workspace-write", "read-only":
+			return []string{"--sandbox", mode, "--ask-for-approval", "on-request"}, nil
+		case "default":
+			return nil, nil
+		}
+	}
+	return nil, fmt.Errorf("unsupported privilege mode %q for %s", mode, agent)
+}
+
 func groupLaunchArgs(agent, model, effort string) ([]string, error) {
 	supportsModel, _ := GroupLaunchOptions(agent)
 	if model != "" && (!supportsModel || strings.HasPrefix(model, "-") || strings.ContainsAny(model, "\x00\r\n")) {

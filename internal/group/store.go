@@ -16,7 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 4
+const schemaVersion = 5
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS group_members (
     provider_override TEXT NOT NULL DEFAULT '',
     model_override    TEXT NOT NULL DEFAULT '',
     reasoning_effort  TEXT NOT NULL DEFAULT '',
+    privilege_mode    TEXT NOT NULL DEFAULT '',
     last_seen_seq     INTEGER NOT NULL DEFAULT 0,
     joined_at         INTEGER NOT NULL,
     UNIQUE(group_id, alias)
@@ -208,6 +209,17 @@ PRAGMA user_version=2;`)
 		}
 		if err == nil {
 			_, err = db.Exec(`PRAGMA user_version=4`)
+		}
+	}
+	if err == nil && ver < 5 {
+		// Legacy sessions inherit the CLI policy until explicitly edited.
+		var exists bool
+		err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_members') WHERE name='privilege_mode')`).Scan(&exists)
+		if err == nil && !exists {
+			_, err = db.Exec(`ALTER TABLE group_members ADD COLUMN privilege_mode TEXT NOT NULL DEFAULT ''`)
+		}
+		if err == nil {
+			_, err = db.Exec(`PRAGMA user_version=5`)
 		}
 	}
 	if err == nil {
@@ -487,7 +499,7 @@ func (s *Store) DeleteGroup(ref string) (Group, error) {
 
 const memberSelectCols = `id, group_id, alias, agent_id, display_name, role, source,
 	pane_uid, workspace_uid, worktree_mode, managed_hidden,
-	provider_override, model_override, reasoning_effort, last_seen_seq, joined_at`
+	provider_override, model_override, reasoning_effort, privilege_mode, last_seen_seq, joined_at`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
@@ -496,7 +508,7 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	if err := row.Scan(
 		&m.ID, &m.GroupID, &m.Alias, &m.AgentID, &m.DisplayName, &m.Role, &m.Source,
 		&m.PaneUID, &m.WorkspaceUID, &m.WorktreeMode, &hiddenInt,
-		&m.ProviderOverride, &m.ModelOverride, &m.ReasoningEffort, &m.LastSeenSeq, &joinedMs,
+		&m.ProviderOverride, &m.ModelOverride, &m.ReasoningEffort, &m.PrivilegeMode, &m.LastSeenSeq, &joinedMs,
 	); err != nil {
 		return Member{}, err
 	}
@@ -655,10 +667,10 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 		hiddenInt = 1
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.GroupID, m.Alias, m.AgentID, m.DisplayName, m.Role, m.Source,
 		m.PaneUID, m.WorkspaceUID, m.WorktreeMode, hiddenInt,
-		m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
+		m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
 	); err != nil {
 		return Member{}, err
 	}
@@ -707,10 +719,10 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 	if _, err := s.db.Exec(
 		`UPDATE group_members
 		 SET alias = ?, display_name = ?, role = ?, source = ?, pane_uid = ?, workspace_uid = ?,
-		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, last_seen_seq = ?
+		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, privilege_mode = ?, last_seen_seq = ?
 		 WHERE id = ?`,
 		m.Alias, m.DisplayName, m.Role, m.Source, m.PaneUID, m.WorkspaceUID,
-		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.LastSeenSeq, m.ID,
+		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, m.LastSeenSeq, m.ID,
 	); err != nil {
 		if m.Alias != oldAlias && strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return Member{}, fmt.Errorf("%w: @%s", ErrAliasTaken, m.Alias)

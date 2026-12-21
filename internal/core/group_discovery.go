@@ -551,7 +551,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	req.ModelOverride = strings.TrimSpace(req.ModelOverride)
 	agentID := strings.ToLower(strings.TrimSpace(req.AgentID))
 	req.ReasoningEffort = strings.TrimSpace(req.ReasoningEffort)
-	if source != group.SourceSpawned && (req.ProviderOverride != "" || req.ModelOverride != "" || req.ReasoningEffort != "") {
+	if source != group.SourceSpawned && (req.ProviderOverride != "" || req.ModelOverride != "" || req.ReasoningEffort != "" || req.PrivilegeMode != "") {
 		return group.Member{}, errors.New("only new agents accept launch settings")
 	}
 	if _, err := groupLaunchArgs(agentID, req.ModelOverride, req.ReasoningEffort); err != nil {
@@ -654,6 +654,10 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	}
 
 	// Spawn mode.
+	req.PrivilegeMode = strings.TrimSpace(req.PrivilegeMode)
+	if agentID == "codex" && req.PrivilegeMode == "" {
+		req.PrivilegeMode = "full"
+	}
 	if agentID == "" {
 		return group.Member{}, errors.New("agentId is required to spawn a group member")
 	}
@@ -675,6 +679,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		providerOverride: req.ProviderOverride,
 		modelOverride:    req.ModelOverride,
 		reasoningEffort:  req.ReasoningEffort,
+		privilegeMode:    req.PrivilegeMode,
 		worktreeMode:     worktreeMode,
 		managedHidden:    managedHidden,
 	})
@@ -696,7 +701,8 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		ManagedHidden:    managedHidden,
 		ProviderOverride: strings.TrimSpace(req.ProviderOverride),
 		ModelOverride:    strings.TrimSpace(req.ModelOverride),
-		ReasoningEffort:  strings.TrimSpace(req.ReasoningEffort),
+		ReasoningEffort:  req.ReasoningEffort,
+		PrivilegeMode:    req.PrivilegeMode,
 	}, req.AutoSuffixAlias)
 	if err != nil {
 		if targetPane.Kind == PaneTerminal || targetPane.Kind == PaneAgent {
@@ -725,6 +731,7 @@ type groupSpawnSpec struct {
 	providerOverride string
 	modelOverride    string
 	reasoningEffort  string
+	privilegeMode    string
 	worktreeMode     string
 	workspaceUID     string
 	managedHidden    bool
@@ -742,6 +749,11 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	if err != nil {
 		return nil, "", nil, err
 	}
+	privilegeArgs, err := groupPrivilegeArgs(agentID, spec.privilegeMode)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	args = append(args, privilegeArgs...)
 	if providerOverride != "" || (agentID == config.NativeAgentID && modelOverride != "") {
 		if agentID != config.NativeAgentID || providerOverride == "" || modelOverride == "" {
 			return nil, "", nil, errors.New("a model override requires a new Dodo agent and provider/model")
@@ -1137,6 +1149,7 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 		providerOverride: mem.ProviderOverride,
 		modelOverride:    mem.ModelOverride,
 		reasoningEffort:  mem.ReasoningEffort,
+		privilegeMode:    mem.PrivilegeMode,
 		worktreeMode:     mem.WorktreeMode,
 		workspaceUID:     mem.WorkspaceUID,
 		managedHidden:    managedHidden,
