@@ -39,6 +39,7 @@ type cachedExplorationGroup struct {
 type cachedBlock struct {
 	item          core.TranscriptItem
 	streaming     bool
+	width         int
 	palette       Palette
 	rows          []renderedLine
 	plainLines    []string
@@ -52,6 +53,9 @@ type cachedBlock struct {
 type transcriptBlock struct {
 	id         string
 	itemID     string
+	renderW    int
+	groupChild bool
+	groupLast  bool
 	start      int
 	rows       []renderedLine
 	plainLines []string
@@ -350,6 +354,8 @@ func needsSpacerBetween(prevKind, nextKind transcriptBlockKind, prevMultiLine bo
 	}
 }
 
+const groupChildIndentW = 4
+
 func (a *App) indentGroupChildRows(rows []renderedLine, isLast bool) ([]renderedLine, []string) {
 	if len(rows) == 0 {
 		return nil, nil
@@ -364,8 +370,8 @@ func (a *App) indentGroupChildRows(rows []renderedLine, isLast bool) ([]rendered
 		headPrefix = "  | "
 		contPrefix = "  | "
 		if isLast {
-			headPrefix = "  `- "
-			contPrefix = "     "
+			headPrefix = "  `-"
+			contPrefix = "    "
 		}
 	}
 	out := make([]renderedLine, len(rows))
@@ -483,7 +489,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		blocks = append(blocks, transcriptBlock{start: total, rows: spacerRow, plainLines: spacerPlain})
 		total++
 	}
-	add := func(id, itemID string, kind transcriptBlockKind, rows []renderedLine, plainLines []string, skipSpacer bool) {
+	add := func(id, itemID string, kind transcriptBlockKind, renderW int, groupChild, groupLast bool, rows []renderedLine, plainLines []string, skipSpacer bool) {
 		if len(rows) == 0 {
 			return
 		}
@@ -493,23 +499,32 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		if id != "" {
 			v.blocks = append(v.blocks, id)
 		}
-		blocks = append(blocks, transcriptBlock{id: id, itemID: itemID, start: total, rows: rows, plainLines: plainLines})
+		blocks = append(blocks, transcriptBlock{
+			id:         id,
+			itemID:     itemID,
+			renderW:    renderW,
+			groupChild: groupChild,
+			groupLast:  groupLast,
+			start:      total,
+			rows:       rows,
+			plainLines: plainLines,
+		})
 		total += len(rows)
 		prevKind = kind
 		prevMultiLine = len(rows) > 1
 	}
-	renderItem := func(it core.TranscriptItem, streaming bool, prev cachedBlock, hasPrev bool) cachedBlock {
+	renderItem := func(it core.TranscriptItem, streaming bool, itemW int, prev cachedBlock, hasPrev bool) cachedBlock {
 		if it.Kind == core.ItemAssistant {
 			var mdState *streamingMarkdownState
 			if streaming {
 				mdState = prev.mdState
-				if !hasPrev || mdState == nil || prev.palette != a.palette {
+				if !hasPrev || mdState == nil || prev.palette != a.palette || prev.width != itemW {
 					mdState = &streamingMarkdownState{}
 				}
-			} else if hasPrev && prev.mdState != nil && prev.palette == a.palette {
+			} else if hasPrev && prev.mdState != nil && prev.palette == a.palette && prev.width == itemW {
 				mdState = prev.mdState
 			}
-			mdRows := a.renderMarkdownIncremental(it.Text, w, mdRenderOpts{
+			mdRows := a.renderMarkdownIncremental(it.Text, itemW, mdRenderOpts{
 				AgentOutput:      true,
 				Streaming:        streaming,
 				ShowCodeLineNums: true,
@@ -527,6 +542,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			return cachedBlock{
 				item:       it,
 				streaming:  streaming,
+				width:      itemW,
 				palette:    a.palette,
 				rows:       mdRows,
 				plainLines: buildPlainLines(mdRows),
@@ -539,13 +555,13 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			var thinkState *streamingThinkingState
 			if !it.Finished {
 				thinkState = prev.thinkState
-				if !hasPrev || thinkState == nil || prev.palette != a.palette {
+				if !hasPrev || thinkState == nil || prev.palette != a.palette || prev.width != itemW {
 					thinkState = &streamingThinkingState{}
 				}
-			} else if hasPrev && prev.thinkState != nil && prev.palette == a.palette {
+			} else if hasPrev && prev.thinkState != nil && prev.palette == a.palette && prev.width == itemW {
 				thinkState = prev.thinkState
 			}
-			rows := a.renderThinkingRows(it, w, thinkMode, dur, thinkState)
+			rows := a.renderThinkingRows(it, itemW, thinkMode, dur, thinkState)
 			var keptThinkState *streamingThinkingState
 			if !it.Finished {
 				keptThinkState = thinkState
@@ -553,6 +569,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			return cachedBlock{
 				item:          it,
 				streaming:     streaming,
+				width:         itemW,
 				palette:       a.palette,
 				rows:          rows,
 				plainLines:    buildPlainLines(rows),
@@ -561,10 +578,11 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				lastDur:       dur,
 			}
 		}
-		rows := a.transcriptRows(it, w, thinkMode, streaming)
+		rows := a.transcriptRows(it, itemW, thinkMode, streaming)
 		return cachedBlock{
 			item:          it,
 			streaming:     streaming,
+			width:         itemW,
 			palette:       a.palette,
 			rows:          rows,
 			plainLines:    buildPlainLines(rows),
@@ -584,20 +602,24 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		if it.Kind == core.ItemToolCall || it.Kind == core.ItemThinking {
 			id = it.ID
 		}
+		renderW := w
+		if inGroup {
+			renderW = max(4, w-groupChildIndentW)
+		}
 		streaming := it.Kind == core.ItemAssistant && lastAssistantID != "" && it.ID == lastAssistantID
 		live := it.ToolStatus == "running" || (it.Kind == core.ItemThinking && !it.Finished)
 		b, ok := v.cache[it.ID]
-		deferRecolor := ok && b.item == it && b.streaming == streaming && b.palette != a.palette &&
+		deferRecolor := ok && b.item == it && b.streaming == streaming && b.width == renderW && b.palette != a.palette &&
 			(total+len(b.rows) < estStart-12 || total > estEnd+12)
 		switch {
-		case ok && b.item == it && b.streaming == streaming && b.palette == a.palette:
+		case ok && b.item == it && b.streaming == streaming && b.width == renderW && b.palette == a.palette:
 			// Exact match: if this is a live running tool or unfinished thinking block,
 			// only refresh header row 0 when spinner frame or elapsed duration changed,
 			// keeping bodyRows 100% frozen without reflowing JSON/diffs/text.
 			if live && len(b.rows) > 0 {
 				dur := formatItemDuration(it, a.ascii)
 				if b.lastAnimFrame != a.animFrame || b.lastDur != dur {
-					b.rows[0] = a.renderLiveItemHeader(it, w, dur)
+					b.rows[0] = a.renderLiveItemHeader(it, renderW, dur)
 					if len(b.plainLines) == len(b.rows) {
 						b.plainLines[0] = renderedLinePlainText(b.rows[0])
 					} else {
@@ -613,12 +635,12 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			// Keep cached off-screen row count intact during theme switches;
 			// visible blocks are recolored immediately below if scrolled in.
 		default:
-			b = renderItem(it, streaming, b, ok)
+			b = renderItem(it, streaming, renderW, b, ok)
 			v.cache[it.ID] = b
 			markDirty(total)
 		}
 		if len(b.rows) > 0 {
-			lastVisibleAnimating = live
+			lastVisibleAnimating = live || (it.Kind == core.ItemAssistant && streaming && strings.TrimSpace(it.Text) != "")
 		}
 		if it.Kind == core.ItemAssistant {
 			if needsSpacerBetween(prevKind, blockAssistant, prevMultiLine) {
@@ -627,7 +649,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			blockStart := total
 			msgID := "msg:" + it.ID
 			v.copyTargets = append(v.copyTargets, msgID)
-			blocks = append(blocks, transcriptBlock{id: msgID, itemID: it.ID, start: blockStart, rows: b.rows, plainLines: b.plainLines})
+			blocks = append(blocks, transcriptBlock{id: msgID, itemID: it.ID, renderW: renderW, start: blockStart, rows: b.rows, plainLines: b.plainLines})
 			total += len(b.rows)
 			prevKind = blockAssistant
 			prevMultiLine = len(b.rows) > 1
@@ -644,7 +666,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		if inGroup {
 			rows, plainLines = a.indentGroupChildRows(rows, groupLast)
 		}
-		add(id, it.ID, blockKindForItem(it), rows, plainLines, inGroup)
+		add(id, it.ID, blockKindForItem(it), renderW, inGroup, groupLast, rows, plainLines, inGroup)
 	}
 	for i := 0; i < len(snap.Items); {
 		it := snap.Items[i]
@@ -733,7 +755,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					markDirty(total)
 				}
 				lastVisibleAnimating = running > 0
-				add(id, "", blockAction, cg.rows, cg.plainLine, false)
+				add(id, "", blockAction, w, false, false, cg.rows, cg.plainLine, false)
 				if expanded {
 					// Collect visible child items first so we know which one is last for tree connector.
 					var visibleChildren []core.TranscriptItem
@@ -852,11 +874,19 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			continue
 		}
 		if cb, ok := v.cache[b.itemID]; ok && cb.palette != a.palette {
-			updated := renderItem(cb.item, cb.streaming, cb, true)
+			rw := b.renderW
+			if rw <= 0 {
+				rw = w
+			}
+			updated := renderItem(cb.item, cb.streaming, rw, cb, true)
 			v.cache[b.itemID] = updated
-			delta := len(updated.rows) - len(b.rows)
-			b.rows = updated.rows
-			b.plainLines = updated.plainLines
+			newRows, newPlain := updated.rows, updated.plainLines
+			if b.groupChild {
+				newRows, newPlain = a.indentGroupChildRows(newRows, b.groupLast)
+			}
+			delta := len(newRows) - len(b.rows)
+			b.rows = newRows
+			b.plainLines = newPlain
 			if delta != 0 {
 				total += delta
 				v.lastTotal = total
@@ -1038,8 +1068,8 @@ func (a *App) arrow(collapsed bool) string {
 }
 
 var (
-	toolDiffStatRe  = regexp.MustCompile(`^(.*?)\s+\(?(\+\d+)\s+([−-]\d+)\)?\s*$`)
-	diffHunkHdrRe   = regexp.MustCompile(`^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@`)
+	toolDiffStatRe = regexp.MustCompile(`^(.*?)\s+\(?(\+\d+)\s+([−-]\d+)\)?\s*$`)
+	diffHunkHdrRe  = regexp.MustCompile(`^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@`)
 )
 
 func formatDurationShort(ms int64) string {
@@ -1102,14 +1132,32 @@ func fitMiddlePath(s string, maxW int, ascii bool) string {
 			if displayWidth(cand2) <= maxW {
 				return cand2
 			}
-			// Try keeping only the tail of basename.
+			// Keep only the tail of base so the file extension stays visible with one leading ellipsis.
 			ellW := displayWidth(ell)
 			if maxW > ellW+2 {
-				return ell + fitLabelASCII(base, maxW-ellW, ascii)
+				return ell + tailByDisplayWidth(base, maxW-ellW)
 			}
 		}
 	}
 	return fitLabelASCII(s, maxW, ascii)
+}
+
+func tailByDisplayWidth(s string, maxW int) string {
+	if maxW <= 0 || displayWidth(s) <= maxW {
+		return s
+	}
+	runes := []rune(s)
+	w := 0
+	start := len(runes)
+	for start > 0 {
+		rw := displayWidth(string(runes[start-1]))
+		if w+rw > maxW {
+			break
+		}
+		w += rw
+		start--
+	}
+	return string(runes[start:])
 }
 
 func (a *App) renderLiveItemHeader(it core.TranscriptItem, w int, dur string) renderedLine {
@@ -1185,7 +1233,10 @@ func (a *App) renderToolItemHeaderLine(it core.TranscriptItem, w int, dur string
 	}
 	inlineSummary := ""
 	if it.Collapsed && it.ToolStatus == "done" && exploration(it) && strings.TrimSpace(it.Summary) != "" && displayWidth(it.Summary) <= 36 {
-		inlineSummary = strings.TrimSpace(it.Summary)
+		// Avoid duplicating counts already in Grep's title, e.g. "Grep foo (3 files)".
+		if !(it.ToolName == "Grep" && strings.Contains(title, " file")) {
+			inlineSummary = strings.TrimSpace(it.Summary)
+		}
 	}
 	return a.renderToolHeaderLine(icon, title, inlineSummary, dur, w, st)
 }
@@ -1215,15 +1266,36 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 		railSt := rowBG.Foreground(a.palette.Accent).Bold(true)
 		tsSt := rowBG.Foreground(a.palette.Muted)
 		bodySt := rowBG
-		// Wrap full text to w - railW; if row 0 leaves room for right-aligned timestamp, keep it clean.
-		firstW := max(1, w-railW)
-		if tsStr != "" && w-railW-tsW-2 >= 16 {
-			firstW = w - railW - tsW - 2
+		// Wrap only row 0 to leave room for the right-aligned timestamp;
+		// continuation lines use the full transcript width.
+		fullW := max(1, w-railW)
+		firstW := fullW
+		if tsStr != "" && fullW-tsW-2 >= 16 {
+			firstW = fullW - tsW - 2
+		} else {
+			tsStr = ""
+			tsW = 0
 		}
-		wrapped := wrapWordText(it.Text, max(1, w-railW))
+		wrapped := wrapWordText(it.Text, fullW)
 		if tsStr != "" && len(wrapped) > 0 && displayWidth(wrapped[0]) > firstW {
-			// Rewrap only row 0 neatly by wrapping with firstW if it would collide with the timestamp.
-			wrapped = wrapWordText(it.Text, firstW)
+			var rewrapped []string
+			for pIdx, para := range strings.Split(strings.ReplaceAll(it.Text, "\r\n", "\n"), "\n") {
+				if pIdx == 0 {
+					head := wrapWordText(para, firstW)
+					if len(head) == 0 {
+						rewrapped = append(rewrapped, "")
+						continue
+					}
+					rewrapped = append(rewrapped, head[0])
+					rest := strings.TrimLeft(strings.TrimPrefix(para, strings.TrimRight(head[0], " ")), " ")
+					if rest != "" {
+						rewrapped = append(rewrapped, wrapWordText(rest, fullW)...)
+					}
+				} else {
+					rewrapped = append(rewrapped, wrapWordText(para, fullW)...)
+				}
+			}
+			wrapped = rewrapped
 		}
 		for idx, line := range wrapped {
 			if idx == 0 && tsStr != "" {
@@ -1347,8 +1419,8 @@ func (a *App) renderToolHeaderLine(prefix, title, inlineSummary, dur string, w i
 
 	runs := []styledRun{{text: prefix, style: st}}
 	// Bold neutral verb + highlighted middle-truncated target (path, pattern, command).
-	if verb, target, ok := strings.Cut(baseTitle, " "); ok && target != "" {
-		verbAvail := min(displayWidth(verb)+1, avail)
+	if verb, target, ok := strings.Cut(baseTitle, " "); ok && target != "" && displayWidth(verb)+1 < avail {
+		verbAvail := displayWidth(verb) + 1
 		targetAvail := max(1, avail-verbAvail)
 		fittedTarget := fitMiddlePath(target, targetAvail, a.ascii)
 		targetSt := a.styles.Base
@@ -1411,6 +1483,8 @@ func redundantArgKeys(toolName string, isDiff bool) map[string]bool {
 		return map[string]bool{"command": true, "program": true, "args": true, "script": true}
 	case "Read", "FileInfo", "ListDir", "Outline":
 		return map[string]bool{"file_path": true, "path": true}
+	case "ReadMany":
+		return map[string]bool{"files": true, "paths": true}
 	case "Grep", "Glob":
 		return map[string]bool{"pattern": true}
 	}
@@ -1474,8 +1548,11 @@ func (a *App) renderInlineDiffRows(rawLines []string, w int) []renderedLine {
 			continue
 		}
 		if strings.HasPrefix(raw, "-") {
-			ln := oldCur
-			oldCur++
+			ln := 0
+			if seenHunk {
+				ln = oldCur
+				oldCur++
+			}
 			if ln > maxNum {
 				maxNum = ln
 			}
@@ -1483,8 +1560,11 @@ func (a *App) renderInlineDiffRows(rawLines []string, w int) []renderedLine {
 			continue
 		}
 		if strings.HasPrefix(raw, "+") {
-			ln := newCur
-			newCur++
+			ln := 0
+			if seenHunk {
+				ln = newCur
+				newCur++
+			}
 			if ln > maxNum {
 				maxNum = ln
 			}
@@ -1495,15 +1575,18 @@ func (a *App) renderInlineDiffRows(rawLines []string, w int) []renderedLine {
 		if strings.HasPrefix(raw, " ") {
 			txt = raw[1:]
 		}
-		ln := newCur
-		if ln <= 0 {
-			ln = oldCur
-		}
-		if oldCur > 0 {
-			oldCur++
-		}
-		if newCur > 0 {
-			newCur++
+		ln := 0
+		if seenHunk {
+			ln = newCur
+			if ln <= 0 {
+				ln = oldCur
+			}
+			if oldCur > 0 {
+				oldCur++
+			}
+			if newCur > 0 {
+				newCur++
+			}
 		}
 		if ln > maxNum {
 			maxNum = ln
@@ -1574,33 +1657,55 @@ func (a *App) renderInlineDiffRows(rawLines []string, w int) []renderedLine {
 				sign = "+ "
 				ln = pr.newLine
 			}
-			gutter := strings.Repeat(" ", gutterW)
-			if ln > 0 {
-				gutter = fmt.Sprintf("%*d ", numW, ln)
+			wrapped := wrapText(pr.text, codeAvail)
+			if len(wrapped) == 0 {
+				wrapped = []string{""}
 			}
-			code := fitLabelASCII(pr.text, codeAvail, a.ascii)
-			pad := max(0, codeAvail-displayWidth(code))
-			if a.palette.NoColor || lineSt.GetBackground() == a.palette.BG {
-				pad = 0
+			for wIdx, seg := range wrapped {
+				rowConn := contConn
+				if i == 0 && wIdx == 0 {
+					rowConn = firstConn
+				}
+				gutter := strings.Repeat(" ", gutterW)
+				rowSign := "  "
+				if wIdx == 0 {
+					if ln > 0 {
+						gutter = fmt.Sprintf("%*d ", numW, ln)
+					}
+					rowSign = sign
+				}
+				pad := max(0, codeAvail-displayWidth(seg))
+				if a.palette.NoColor || lineSt.GetBackground() == a.palette.BG {
+					pad = 0
+				}
+				rows = append(rows, newRunsLine(a.styles.Base, false,
+					styledRun{text: rowConn, style: a.styles.Border},
+					styledRun{text: gutter, style: numSt},
+					styledRun{text: rowSign, style: signSt},
+					styledRun{text: seg + strings.Repeat(" ", pad), style: lineSt},
+				))
 			}
-			rows = append(rows, newRunsLine(a.styles.Base, false,
-				styledRun{text: conn, style: a.styles.Border},
-				styledRun{text: gutter, style: numSt},
-				styledRun{text: sign, style: signSt},
-				styledRun{text: code + strings.Repeat(" ", pad), style: lineSt},
-			))
 		default:
-			gutter := strings.Repeat(" ", gutterW)
-			if pr.newLine > 0 {
-				gutter = fmt.Sprintf("%*d ", numW, pr.newLine)
+			wrapped := wrapText(pr.text, codeAvail)
+			if len(wrapped) == 0 {
+				wrapped = []string{""}
 			}
-			code := fitLabelASCII(pr.text, codeAvail, a.ascii)
-			rows = append(rows, newRunsLine(a.styles.Base, false,
-				styledRun{text: conn, style: a.styles.Border},
-				styledRun{text: gutter, style: a.styles.Muted},
-				styledRun{text: "  ", style: a.styles.Muted},
-				styledRun{text: code, style: a.styles.Muted},
-			))
+			for wIdx, seg := range wrapped {
+				rowConn := contConn
+				if i == 0 && wIdx == 0 {
+					rowConn = firstConn
+				}
+				gutter := strings.Repeat(" ", gutterW)
+				if wIdx == 0 && pr.newLine > 0 {
+					gutter = fmt.Sprintf("%*d ", numW, pr.newLine)
+				}
+				rows = append(rows, newRunsLine(a.styles.Base, false,
+					styledRun{text: rowConn, style: a.styles.Border},
+					styledRun{text: gutter, style: a.styles.Muted},
+					styledRun{text: "  ", style: a.styles.Muted},
+					styledRun{text: seg, style: a.styles.Muted},
+				))
+			}
 		}
 	}
 	return rows
@@ -1625,10 +1730,11 @@ func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
 
 	if detail := strings.TrimSpace(it.Detail); detail != "" {
 		rawLines := strings.Split(strings.ReplaceAll(detail, "\r\n", "\n"), "\n")
-		if len(entries) == 0 && (it.IsDiff || looksLikeUnifiedDiff(rawLines)) {
+		isDiff := it.IsDiff || hasUnifiedDiffHunk(rawLines)
+		if len(entries) == 0 && isDiff {
 			return a.renderInlineDiffRows(rawLines, w)
 		}
-		if it.IsDiff || looksLikeUnifiedDiff(rawLines) {
+		if isDiff {
 			rows := make([]renderedLine, 0, len(entries)+len(rawLines))
 			for i, ent := range entries {
 				pfx := contConn
@@ -1718,6 +1824,15 @@ func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
 		rows = append(rows, newRunsLine(a.styles.Base, false, full...))
 	}
 	return rows
+}
+
+func hasUnifiedDiffHunk(lines []string) bool {
+	for _, l := range lines {
+		if diffHunkHdrRe.MatchString(l) {
+			return true
+		}
+	}
+	return false
 }
 
 func looksLikeUnifiedDiff(lines []string) bool {

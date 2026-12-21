@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -82,19 +83,33 @@ func FormatToolTitleFromInput(toolName string, rawInput json.RawMessage, workspa
 		return title
 
 	case "ReadMany":
-		if paths, ok := obj["paths"].([]any); ok && len(paths) > 0 {
-			var list []string
-			for _, it := range paths {
-				if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
-					list = append(list, relPath(strings.TrimSpace(s)))
+		var list []string
+		if files, ok := obj["files"].([]any); ok && len(files) > 0 {
+			for _, it := range files {
+				if m, ok := it.(map[string]any); ok {
+					for _, k := range []string{"file_path", "path"} {
+						if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+							list = append(list, relPath(strings.TrimSpace(s)))
+							break
+						}
+					}
 				}
 			}
-			if len(list) == 1 {
-				return "Read " + list[0]
+		}
+		if len(list) == 0 {
+			if paths, ok := obj["paths"].([]any); ok && len(paths) > 0 {
+				for _, it := range paths {
+					if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
+						list = append(list, relPath(strings.TrimSpace(s)))
+					}
+				}
 			}
-			if len(list) > 1 {
-				return fmt.Sprintf("Read %s (+%d)", list[0], len(list)-1)
-			}
+		}
+		if len(list) == 1 {
+			return "Read " + list[0]
+		}
+		if len(list) > 1 {
+			return fmt.Sprintf("Read %s (+%d)", list[0], len(list)-1)
 		}
 		return "Read files"
 
@@ -298,11 +313,16 @@ func NormalizeToolTitle(toolName, rawTitle string, rawInput json.RawMessage, wor
 		title = strings.TrimSuffix(title, " (exit 0)")
 	}
 
-	// Normalize diff stat suffix "(+A -R)" or "+A -R" -> "  +A −R" (unicode minus).
-	if m := rawDiffStatParenRe.FindStringSubmatch(title); len(m) == 4 {
-		title = fmt.Sprintf("%s  +%s −%s", strings.TrimSpace(m[1]), m[2], m[3])
-	} else if m := rawDiffStatBareRe.FindStringSubmatch(title); len(m) == 4 {
-		title = fmt.Sprintf("%s  +%s −%s", strings.TrimSpace(m[1]), m[2], m[3])
+	// Normalize diff stat suffix "(+A -R)" or "+A -R" -> "  +A −R" (unicode minus)
+	// only for file-editing tools so commands like `Bash echo +1 -2` stay untouched.
+	isFileEdit := name == "Edit" || name == "MultiEdit" || name == "Write" ||
+		strings.HasPrefix(title, "Edit ") || strings.HasPrefix(title, "MultiEdit ") || strings.HasPrefix(title, "Write ")
+	if isFileEdit {
+		if m := rawDiffStatParenRe.FindStringSubmatch(title); len(m) == 4 {
+			title = fmt.Sprintf("%s  +%s −%s", strings.TrimSpace(m[1]), m[2], m[3])
+		} else if m := rawDiffStatBareRe.FindStringSubmatch(title); len(m) == 4 {
+			title = fmt.Sprintf("%s  +%s −%s", strings.TrimSpace(m[1]), m[2], m[3])
+		}
 	}
 
 	return title
@@ -365,6 +385,11 @@ func SummarizeToolResult(toolName, rawText, termTail string, diffs []tools.FileD
 		fileSet := make(map[string]struct{})
 		matchLines := 0
 		sawFileHeaders := false
+		sawCountMode := false
+		countTotal := 0
+		countFiles := 0
+		plainFileLines := 0
+		nonSkipLines := 0
 		for _, ln := range strings.Split(trimmedRaw, "\n") {
 			t := strings.TrimSpace(ln)
 			if t == "" {
@@ -381,15 +406,48 @@ func SummarizeToolResult(toolName, rawText, termTail string, diffs []tools.FileD
 			if m := grepMatchCountRe.FindStringSubmatch(t); len(m) == 2 {
 				continue
 			}
+			nonSkipLines++
 			if !sawFileHeaders {
-				if idx := strings.IndexByte(t, ':'); idx > 0 && !strings.ContainsAny(t[:idx], " \t") {
-					prefix := t[:idx]
+				colonIdx := strings.IndexByte(t, ':')
+				if colonIdx < 0 {
+					plainFileLines++
+					continue
+				}
+				if colonIdx > 0 && !strings.ContainsAny(t[:colonIdx], " \t") {
+					prefix := t[:colonIdx]
+					rest := t[colonIdx+1:]
 					if _, err := strconv.Atoi(prefix); err != nil {
+						if !strings.ContainsRune(rest, ':') {
+							if c, cErr := strconv.Atoi(rest); cErr == nil && c >= 0 {
+								sawCountMode = true
+								countTotal += c
+								countFiles++
+								continue
+							}
+						}
 						fileSet[prefix] = struct{}{}
 					}
 				}
 			}
 			matchLines++
+		}
+		// files_with_matches (default Grep output): plain filename list without colons.
+		if !sawFileHeaders && nonSkipLines > 0 && plainFileLines == nonSkipLines {
+			if plainFileLines == 1 {
+				return "1 file matched", trimmedRaw
+			}
+			return fmt.Sprintf("%d files matched", plainFileLines), trimmedRaw
+		}
+		// count mode: every line is "path:count".
+		if !sawFileHeaders && sawCountMode && matchLines == 0 && plainFileLines == 0 {
+			switch {
+			case countTotal == 1 && countFiles == 1:
+				return "1 match in 1 file", trimmedRaw
+			case countFiles == 1:
+				return fmt.Sprintf("%d matches in 1 file", countTotal), trimmedRaw
+			default:
+				return fmt.Sprintf("%d matches in %d files", countTotal, countFiles), trimmedRaw
+			}
 		}
 		nFiles := len(fileSet)
 		switch {
@@ -614,9 +672,27 @@ func displayToolPath(p, workspaceRoot string) string {
 	if s == "" {
 		return ""
 	}
+	// Handle POSIX absolute paths directly so Windows hosts and Remote-SSH Linux
+	// workspaces normalize identically.
+	if workspaceRoot != "" && strings.HasPrefix(workspaceRoot, "/") && strings.HasPrefix(s, "/") {
+		rootClean := path.Clean(workspaceRoot)
+		sClean := path.Clean(s)
+		if sClean == rootClean {
+			return "."
+		}
+		if rootClean == "/" {
+			return strings.TrimPrefix(sClean, "/")
+		}
+		if strings.HasPrefix(sClean, rootClean+"/") {
+			return strings.TrimPrefix(sClean, rootClean+"/")
+		}
+	}
 	if workspaceRoot != "" && filepath.IsAbs(s) {
-		if rel, err := filepath.Rel(workspaceRoot, s); err == nil && rel != "" && !strings.HasPrefix(rel, "..") {
-			return filepath.ToSlash(rel)
+		if rel, err := filepath.Rel(workspaceRoot, s); err == nil && rel != "" {
+			relSlash := filepath.ToSlash(rel)
+			if relSlash != ".." && !strings.HasPrefix(relSlash, "../") {
+				return relSlash
+			}
 		}
 	}
 	s = filepath.ToSlash(s)

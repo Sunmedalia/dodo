@@ -238,3 +238,133 @@ func TestTranscriptBlockSpacingRhythm(t *testing.T) {
 		t.Fatal("expected 0-line spacing between consecutive system notices")
 	}
 }
+
+func TestPR77ReviewRegressions(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	app, scr, _, _ := newTestApp(t, 100, 30)
+	app.SetTheme("github-dark", false)
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.agentView(p.ID)
+
+	// 1. Long diff lines wrap with continuation rows preserving tail text and tint.
+	diffIt := core.TranscriptItem{
+		ID:         "d1",
+		Kind:       core.ItemToolCall,
+		ToolName:   "Edit",
+		Title:      "Edit a.go  +1 −1",
+		ToolStatus: "done",
+		IsDiff:     true,
+		Collapsed:  false,
+		Detail:     "@@ -5,1 +5,1 @@\n-oldVeryLongLineName := computeSomething(\"beforeValueTAIL_OLD\")\n+newVeryLongLineName := computeSomething(\"afterValueTAIL_NEW\")",
+	}
+	dRows := app.renderToolBodyRows(diffIt, 42)
+	var dText strings.Builder
+	sawTailAddBG := false
+	for _, row := range dRows {
+		dText.WriteString(row.text + "\n")
+		for _, rn := range row.runs {
+			if strings.Contains(rn.text, "TAIL_NEW") && rn.style.GetBackground() == app.palette.DiffAddBG {
+				sawTailAddBG = true
+			}
+		}
+	}
+	if !strings.Contains(dText.String(), "TAIL_OLD") || !sawTailAddBG {
+		t.Fatalf("expected long diff lines wrapped preserving tail text and tint:\n%s", dText.String())
+	}
+
+	// 2. Plain Bash stdout containing '-' and '+' lines must NOT be rendered as a line-numbered diff.
+	bashIt := core.TranscriptItem{
+		ID:         "b2",
+		Kind:       core.ItemToolCall,
+		ToolName:   "Bash",
+		Title:      "Bash echo list",
+		ToolStatus: "done",
+		Collapsed:  false,
+		Detail:     "- item one\n+1 ok result",
+	}
+	bRows := app.renderToolBodyRows(bashIt, 60)
+	for _, row := range bRows {
+		for _, rn := range row.runs {
+			if rn.style.GetBackground() == app.palette.DiffAddBG || rn.style.GetBackground() == app.palette.DiffDelBG {
+				t.Fatalf("plain Bash output misclassified as diff: %+v", row.runs)
+			}
+		}
+	}
+
+	// 3. ItemUser multi-line continuation rows use full width rather than shrinking for row-0 timestamp.
+	ts := time.Date(2026, 4, 20, 14, 30, 0, 0, time.Local)
+	uRows := app.transcriptRows(core.TranscriptItem{
+		Kind:      core.ItemUser,
+		Text:      "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen",
+		CreatedAt: ts,
+	}, 52, "", false)
+	if len(uRows) < 2 {
+		t.Fatalf("expected wrapped user message, got %d rows", len(uRows))
+	}
+	if !strings.Contains(uRows[0].text, "14:30") {
+		t.Fatalf("expected timestamp on user row 0, got %q", uRows[0].text)
+	}
+	// Continuation row should wrap near full width (52 cols), wider than row-0's reduced text budget (<= 43 cols).
+	if displayWidth(uRows[1].text) <= 44 {
+		t.Fatalf("expected continuation row to use full width (>44), got %d: %q", displayWidth(uRows[1].text), uRows[1].text)
+	}
+
+	// 4. Expanded exploration group child fits inside w (duration kept) and retains tree connectors across theme changes.
+	r := core.Rect{X: 0, Y: 0, W: 56, H: 20}
+	grpSnap := core.AgentSnapshot{
+		Items: []core.TranscriptItem{
+			{ID: "g1", Kind: core.ItemToolCall, ToolName: "Read", ToolStatus: "done", Title: "Read internal/tui/transcript.go", DurationMs: 42},
+			{ID: "g2", Kind: core.ItemToolCall, ToolName: "Grep", ToolStatus: "done", Title: "Grep renderInlineDiffRows", DurationMs: 18},
+		},
+	}
+	v.expanded = map[string]bool{"group:g1": true}
+	scr.Clear()
+	app.drawAgentTranscript(r, grpSnap, v, p.Agent)
+	txt := screenText(scr)
+	if !strings.Contains(txt, "42ms") || !strings.Contains(txt, "│") || !strings.Contains(txt, "╰") {
+		t.Fatalf("expected expanded child duration and tree connectors to fit inside width %d:\n%s", r.W, txt)
+	}
+	app.SetTheme("github-light", false)
+	scr.Clear()
+	app.drawAgentTranscript(r, grpSnap, v, p.Agent)
+	txtAfter := screenText(scr)
+	if !strings.Contains(txtAfter, "│") || !strings.Contains(txtAfter, "╰") {
+		t.Fatalf("expected tree connectors preserved after live theme change:\n%s", txtAfter)
+	}
+
+	// 5. Streaming non-empty assistant reply with State="thinking" must NOT show "Thinking…" pulse below it.
+	streamSnap := core.AgentSnapshot{
+		TurnActive:    true,
+		TurnStartedAt: time.Now().Add(-3 * time.Second),
+		State:         "thinking",
+		Items: []core.TranscriptItem{
+			{ID: "u1", Kind: core.ItemUser, Text: "Explain"},
+			{ID: "a1", Kind: core.ItemAssistant, Text: "Streaming answer text here."},
+		},
+	}
+	scr.Clear()
+	app.drawAgentTranscript(r, streamSnap, v, p.Agent)
+	if strings.Contains(screenText(scr), "Thinking…") {
+		t.Fatalf("unexpected Thinking… pulse under actively streaming assistant reply:\n%s", screenText(scr))
+	}
+
+	// 6. fitMiddlePath ultra-narrow fallback keeps extension with a single leading ellipsis.
+	narrow := fitMiddlePath("internal/agent/harness/tool_execution.go", 10, false)
+	if !strings.HasPrefix(narrow, "…") || !strings.HasSuffix(narrow, ".go") || strings.Count(narrow, "…") != 1 || displayWidth(narrow) > 10 {
+		t.Fatalf("fitMiddlePath ultra-narrow = %q (w=%d), want single leading … and .go suffix", narrow, displayWidth(narrow))
+	}
+
+	// 7. Single Grep with "(N files)" in title does not duplicate "files matched" summary inline.
+	grepHdr := app.renderToolItemHeaderLine(core.TranscriptItem{
+		Kind:       core.ItemToolCall,
+		ToolName:   "Grep",
+		Title:      "Grep foo (3 files)",
+		Summary:    "3 files matched",
+		ToolStatus: "done",
+		Collapsed:  true,
+	}, 80, "")
+	if strings.Contains(grepHdr.text, "3 files matched") {
+		t.Fatalf("expected redundant Grep inline summary omitted, got %q", grepHdr.text)
+	}
+}

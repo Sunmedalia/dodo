@@ -24,7 +24,9 @@ func TestFormatToolTitleFromInput(t *testing.T) {
 	}{
 		{"Read", `{"file_path":"` + filepath.ToSlash(inside) + `"}`, "Read internal/tui/transcript.go"},
 		{"Read", `{"file_path":"main.go","offset":10,"limit":25}`, "Read main.go L10-L34"},
+		{"ReadMany", `{"files":[{"file_path":"` + filepath.ToSlash(inside) + `"},{"file_path":"README.md"}]}`, "Read internal/tui/transcript.go (+1)"},
 		{"ReadMany", `{"paths":["` + filepath.ToSlash(inside) + `","README.md"]}`, "Read internal/tui/transcript.go (+1)"},
+		{"Read", `{"file_path":"` + filepath.ToSlash(filepath.Join(ws, "..foo.go")) + `"}`, "Read ..foo.go"},
 		{"Edit", `{"file_path":"` + filepath.ToSlash(inside) + `","old_string":"a","new_string":"b"}`, "Edit internal/tui/transcript.go"},
 		{"MultiEdit", `{"file_path":"main.go"}`, "Edit main.go"},
 		{"Write", `{"file_path":"new.go","content":"package main"}`, "Write new.go"},
@@ -59,16 +61,17 @@ func TestFormatToolTitleFromInput(t *testing.T) {
 func TestNormalizeToolTitle(t *testing.T) {
 	ws := "/repo"
 	cases := []struct {
-		tool   string
-		raw    string
-		input  string
-		isErr  bool
-		want   string
+		tool  string
+		raw   string
+		input string
+		isErr bool
+		want  string
 	}{
 		{"Read", "Read", `{"file_path":"internal/a.go"}`, false, "Read internal/a.go"},
 		{"Read", "", `{"file_path":"/repo/main.go"}`, false, "Read main.go"},
 		{"Bash", "Run: go test ./... (exit 0)", ``, false, "Bash go test ./..."},
 		{"Bash", "Run: go test ./... (exit 1)", ``, true, "Bash go test ./... (exit 1)"},
+		{"Bash", "Bash echo +1 -2", ``, false, "Bash echo +1 -2"},
 		{"Bash", "Run (bg): npm run dev", ``, false, "Bash (bg) npm run dev"},
 		{"load_skill", "load_skill web-search", ``, false, "Skill web-search"},
 		{"mcp_tool_search", "mcp_tool_search github", ``, false, "MCP Search github"},
@@ -129,7 +132,13 @@ func TestSummarizeToolResult(t *testing.T) {
 		t.Fatalf("Read image summary = %q", s)
 	}
 	if s, _ := SummarizeToolResult("Grep", "--- a.go ---\n1:foo\n2:bar\n--- b.go ---\n5:foo", "", nil, false); s != "3 matches in 2 files" {
-		t.Fatalf("Grep summary = %q", s)
+		t.Fatalf("Grep content summary = %q", s)
+	}
+	if s, _ := SummarizeToolResult("Grep", "a.go\nb.go\n(results capped at head_limit=2)", "", nil, false); s != "2 files matched" {
+		t.Fatalf("Grep files_with_matches summary = %q", s)
+	}
+	if s, _ := SummarizeToolResult("Grep", "a.go:3\nb.go:2", "", nil, false); s != "5 matches in 2 files" {
+		t.Fatalf("Grep count summary = %q", s)
 	}
 	if s, _ := SummarizeToolResult("Grep", "No matches found.", "", nil, false); s != "No matches" {
 		t.Fatalf("Grep no matches summary = %q", s)
