@@ -370,7 +370,7 @@ func main() {
 		Mac: application.MacWindow{
 			Backdrop:                application.MacBackdropLiquidGlass,
 			TitleBar:                application.MacTitleBarHiddenInset,
-			InvisibleTitleBarHeight: 44,
+			InvisibleTitleBarHeight: 52,
 			Appearance:              application.NSAppearanceNameDarkAqua,
 			LiquidGlass: application.MacLiquidGlass{
 				Style:    application.LiquidGlassStyleDark,

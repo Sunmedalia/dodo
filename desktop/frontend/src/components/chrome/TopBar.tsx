@@ -168,12 +168,12 @@ export const TopBar: React.FC = () => {
       ref={menuRef}
       style={{
         height: 'var(--topbar-h)',
-        paddingLeft: isDesktop && desktopPlatform === 'darwin' ? '78px' : '10px',
+        paddingLeft: isDesktop && desktopPlatform === 'darwin' ? '92px' : '10px',
       }}
       className="dodo-topbar dodo-drag-region flex items-center justify-between gap-2 pr-2.5 shrink-0 select-none relative z-30"
     >
       {/* Left: Sidebar toggle + Project switcher + Workspace tabs */}
-      <div className="dodo-no-drag flex items-center gap-1.5 min-w-0 flex-1">
+      <div className="dodo-no-drag flex items-center gap-1.5 min-w-0 flex-1 h-full">
         {!zenMode && (
           <button
             type="button"
@@ -187,7 +187,7 @@ export const TopBar: React.FC = () => {
         )}
 
         {/* Project switcher */}
-        <div className="relative">
+        <div className="relative flex items-center">
           <button
             type="button"
             onClick={() => setOpenMenu(openMenu === 'projects' ? null : 'projects')}
@@ -445,7 +445,7 @@ export const TopBar: React.FC = () => {
       </div>
 
       {/* Right: Branch badge + Attention Pill + Layout + Theme + Command Palette + Zen */}
-      <div className="dodo-no-drag flex items-center gap-1.5 shrink-0">
+      <div className="dodo-no-drag flex items-center gap-1.5 shrink-0 h-full">
         {activeWS?.branch && (
           <button
             type="button"
@@ -502,7 +502,7 @@ export const TopBar: React.FC = () => {
         )}
 
         {/* Layout preset picker */}
-        <div className="relative">
+        <div className="relative flex items-center">
           <button
             type="button"
             onClick={() => setOpenMenu(openMenu === 'layout' ? null : 'layout')}
@@ -566,7 +566,7 @@ export const TopBar: React.FC = () => {
         </div>
 
         {/* Upgraded Theme & Density popover */}
-        <div className="relative">
+        <div className="relative flex items-center">
           <button
             type="button"
             onClick={() => {

@@ -205,6 +205,14 @@
   --radius-modal: 18px;
 }
 
+/* Match macOS MacTitleBarHiddenInset traffic-light centerline (y ≈ 25.5px) across all densities */
+:root[data-desktop="darwin"],
+:root[data-desktop="darwin"][data-density="compact"],
+:root[data-desktop="darwin"][data-density="balanced"],
+:root[data-desktop="darwin"][data-density="comfortable"] {
+  --topbar-h: 52px;
+}
+
 * {
   box-sizing: border-box;
 }
