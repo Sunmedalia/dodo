@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -271,9 +272,199 @@ func TestAutoVerifyPoliciesAndModernChecks(t *testing.T) {
 		}
 		var v verification
 		v.changed([]tools.FileDiff{{Path: "main.go"}})
-		v.observeVerifySubagent(tools.ToolOutput{Text: `{"status":"completed","stopReason":"end_turn","report":"all passed"}`})
-		if v.result != "passed" || v.command != "subagent:verify" {
-			t.Fatalf("expected completed verify subagent to count as passed, got result=%q cmd=%q", v.result, v.command)
+		// Completed status with NO check evidence must not mark passed or clear failures.
+		v.observe(tools.ToolOutput{IsError: true, Text: "FAIL", Metadata: map[string]any{"executedCommand": "go test ./...", "cwd": "/repo", "exitCode": 1}})
+		noChecks, _ := json.Marshal(SubagentResult{Status: "completed", StopReason: "end_turn", Report: "looked at files"})
+		v.observeVerifySubagent(tools.ToolOutput{Text: string(noChecks)})
+		if v.result != "failed" || len(v.failures) != 1 {
+			t.Fatalf("expected verify subagent without checks to keep failure state, got result=%q failures=%+v", v.result, v.failures)
+		}
+		// Completed status reporting a failed check must record the failure.
+		failedRes, _ := json.Marshal(SubagentResult{
+			Status:       "completed",
+			StopReason:   "end_turn",
+			Report:       "tests failed",
+			Checks:       []CheckEvidence{{Command: "go test ./...", ExitCode: 1}},
+			VerifyResult: "failed",
+			VerifyCmd:    "go test ./...",
+			VerifyFail:   "FAIL TestFoo",
+		})
+		v.observeVerifySubagent(tools.ToolOutput{Text: string(failedRes)})
+		if v.result != "failed" || v.command != "go test ./..." {
+			t.Fatalf("expected failed verify subagent to stay failed, got result=%q cmd=%q", v.result, v.command)
+		}
+		// Only completed status with passing check evidence clears matching failure and marks passed.
+		passedRes, _ := json.Marshal(SubagentResult{
+			Status:       "completed",
+			StopReason:   "end_turn",
+			Report:       "all passed",
+			Checks:       []CheckEvidence{{Command: "go test ./...", ExitCode: 0}},
+			VerifyResult: "passed",
+			VerifyCmd:    "go test ./...",
+		})
+		v.observeVerifySubagent(tools.ToolOutput{Text: string(passedRes)})
+		if v.result != "passed" || v.command != "go test ./..." || len(v.failures) != 0 {
+			t.Fatalf("expected passing verify subagent with check evidence to pass, got result=%q cmd=%q failures=%+v", v.result, v.command, v.failures)
+		}
+	})
+
+	t.Run("verify_subagent_end_to_end_propagates_failure_and_pass", func(t *testing.T) {
+		runCase := func(testBody, wantStatus string) Event {
+			t.Helper()
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module demo\n\ngo 1.24\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package demo\nvar X = 1\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "main_test.go"), []byte(testBody), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			parentStep := 0
+			subStep := 0
+			var finalEv Event
+			p := &funcProvider{fn: func(_ int, req llm.StreamRequest) (string, []llm.ContentPart) {
+				if len(req.SystemSections) > 0 && strings.Contains(req.SystemSections[0].Text, "VERIFICATION subagent") {
+					subStep++
+					if subStep == 1 {
+						return "", []llm.ContentPart{toolCall("b1", "Bash", `{"command":"go test ."}`)}
+					}
+					return "finished verification", nil
+				}
+				parentStep++
+				switch parentStep {
+				case 1:
+					return "", []llm.ContentPart{toolCall("r1", "Read", `{"file_path":"main.go"}`)}
+				case 2:
+					return "", []llm.ContentPart{toolCall("e1", "Edit", `{"file_path":"main.go","old_string":"var X = 1","new_string":"var X = 2"}`)}
+				case 3:
+					return "", []llm.ContentPart{toolCall("s1", "spawn_subagent", `{"role":"verify","prompt":"run go test ."}`)}
+				default:
+					return "done", nil
+				}
+			}}
+			cfg := config.DefaultNativeAgentConfig()
+			cfg.AutoVerify = "always"
+			s, err := NewSession(Options{
+				Interactive:   true,
+				Provider:      p,
+				ProviderID:    "mock",
+				Model:         "demo",
+				SessionDir:    t.TempDir(),
+				CheckpointDir: t.TempDir(),
+				Host:          agent.NewLocalHostEnv(root, false, true),
+				Config:        cfg,
+				OnEvent: func(e Event) {
+					if e.Kind == EventVerification && e.Status != "running" {
+						finalEv = e
+					}
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if err := s.SetMode("bypass"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Prompt(context.Background(), "edit and verify", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if finalEv.Status != wantStatus {
+				t.Fatalf("expected final EventVerification status=%q, got %+v", wantStatus, finalEv)
+			}
+			return finalEv
+		}
+		failEv := runCase("package demo\nimport \"testing\"\nfunc TestBoom(t *testing.T) { t.Fatal(\"boom\") }\n", "failed")
+		if len(failEv.Checks) == 0 || failEv.Checks[0].ExitCode == 0 {
+			t.Fatalf("expected non-zero check evidence for failing verify subagent, got %+v", failEv.Checks)
+		}
+		passEv := runCase("package demo\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n", "passed")
+		if len(passEv.Checks) == 0 || passEv.Checks[0].ExitCode != 0 {
+			t.Fatalf("expected zero exit code check evidence for passing verify subagent, got %+v", passEv.Checks)
+		}
+	})
+
+	t.Run("mid_turn_verify_off_suppresses_current_step_reminder", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module demo\n\ngo 1.24\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package demo\nvar X = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := config.DefaultNativeAgentConfig()
+		cfg.AutoVerify = "always"
+		var sess *Session
+		var verEvents []Event
+		p := &funcProvider{fn: func(i int, _ llm.StreamRequest) (string, []llm.ContentPart) {
+			switch i {
+			case 0:
+				return "", []llm.ContentPart{toolCall("r1", "Read", `{"file_path":"main.go"}`)}
+			case 1:
+				return "", []llm.ContentPart{toolCall("e1", "Edit", `{"file_path":"main.go","old_string":"var X = 1","new_string":"var X = 2"}`)}
+			case 2:
+				// Simulate user running /verify off while the final response is streaming.
+				if !sess.SetAutoVerify("off") {
+					t.Fatal("expected SetAutoVerify(off) to succeed")
+				}
+				return "done", nil
+			default:
+				t.Fatalf("unexpected verification turn %d after mid-turn /verify off", i)
+				return "", nil
+			}
+		}}
+		var err error
+		sess, err = NewSession(Options{
+			Interactive:   true,
+			Provider:      p,
+			ProviderID:    "mock",
+			Model:         "demo",
+			SessionDir:    t.TempDir(),
+			CheckpointDir: t.TempDir(),
+			Host:          agent.NewLocalHostEnv(root, false, true),
+			Config:        cfg,
+			OnEvent: func(e Event) {
+				if e.Kind == EventVerification {
+					verEvents = append(verEvents, e)
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		if _, err := sess.Prompt(context.Background(), "bump X", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.reqs()) != 3 || len(verEvents) != 0 {
+			t.Fatalf("expected 3 turns and 0 verification events after mid-turn /verify off, got turns=%d events=%+v", len(p.reqs()), verEvents)
+		}
+	})
+
+	t.Run("monorepo_nested_project_check_marker", func(t *testing.T) {
+		root := t.TempDir()
+		backendDir := filepath.Join(root, "backend")
+		if err := os.MkdirAll(filepath.Join(backendDir, "pkg"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(backendDir, "go.mod"), []byte("module backend\n\ngo 1.24\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := newTestSession(t, agent.NewLocalHostEnv(root, false, true), &funcProvider{}, config.DefaultNativeAgentConfig(), nil)
+		defer s.Close()
+
+		var vNested verification
+		vNested.changed([]tools.FileDiff{{Path: filepath.Join(backendDir, "pkg", "handler.go")}})
+		if got := vNested.reminder(context.Background(), s, "always"); !strings.Contains(got, "go test ./...") {
+			t.Fatalf("expected nested backend/go.mod to trigger reminder with go test ./..., got %q", got)
+		}
+
+		var vOther verification
+		vOther.changed([]tools.FileDiff{{Path: filepath.Join(root, "scripts", "helper.sh")}})
+		if got := vOther.reminder(context.Background(), s, "always"); got != "" {
+			t.Fatalf("expected unrelated subdir without marker to skip reminder, got %q", got)
 		}
 	})
 
@@ -327,16 +518,40 @@ func TestWarmupAndRelatedFilesStopWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newTestSession(t, agent.NewLocalHostEnv(root, false, true), &funcProvider{}, config.DefaultNativeAgentConfig(), nil)
+	defer s.Close()
+
+	// Cancelled Warmup must not poison session caches.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.Warmup(cancelledCtx)
+	if s.projectMemLoaded || s.skillsCatalog != nil || s.cachedRepoMap() != "" {
+		t.Fatalf("expected cancelled Warmup not to populate caches (pmLoaded=%v skillsNil=%v rmLen=%d)", s.projectMemLoaded, s.skillsCatalog == nil, len(s.cachedRepoMap()))
+	}
+	// Ensure direct ensure* calls with a cancelled context also refuse to cache.
+	_ = s.ensureProjectMemory(cancelledCtx)
+	_ = s.ensureRepoMapWithFiles(cancelledCtx, []string{filepath.Join(root, "main.go")})
+	if s.projectMemLoaded || s.skillsCatalog != nil || s.cachedRepoMap() != "" {
+		t.Fatalf("expected cancelled ensure* calls not to poison caches (pmLoaded=%v skillsNil=%v rmLen=%d)", s.projectMemLoaded, s.skillsCatalog == nil, len(s.cachedRepoMap()))
+	}
+	// Subsequent live Warmup populates normally.
 	s.Warmup(context.Background())
 	if !s.projectMemLoaded || s.cachedRepoMap() == "" {
 		t.Fatalf("expected Warmup to populate project memory and repo map (pmLoaded=%v rmLen=%d)", s.projectMemLoaded, len(s.cachedRepoMap()))
 	}
-	s.Close()
 
-	if terms := extractRelatedTerms("优化 dodo agent 的 prompt 和 config modal"); len(terms) != 0 {
-		t.Fatalf("expected generic workbench words filtered out, got %+v", terms)
+	if terms := extractRelatedTerms("优化 dodo optimize 逻辑"); len(terms) != 0 {
+		t.Fatalf("expected meta words filtered out, got %+v", terms)
 	}
-	if terms := extractRelatedTerms("修复 StartServer 的 verify 逻辑"); terms["startserver"] != 2 {
-		t.Fatalf("expected strong code symbol preserved, got %+v", terms)
+	terms := extractRelatedTerms("修复 StartServer 的 config session modal 逻辑")
+	for _, want := range []string{"startserver", "config", "session", "modal"} {
+		if terms[want] == 0 {
+			t.Fatalf("expected domain term %q preserved, got %+v", want, terms)
+		}
+	}
+	sym := parseSymbolFile("service.go", []byte("package app\nfunc Handle() { _ = config; _ = session; _ = modal }\n"), [32]byte{})
+	for _, ref := range []string{"config", "session", "modal"} {
+		if !sym.refs[ref] {
+			t.Fatalf("expected symbol ref %q preserved in parseSymbolFile, got %+v", ref, sym.refs)
+		}
 	}
 }

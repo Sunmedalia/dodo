@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 
 	"dodo/internal/core"
-	"github.com/rivo/uniseg"
 )
 
 const (
@@ -263,6 +262,17 @@ func (v *composerBuffer) updatePastedChunk(id int, newContent string) (updated, 
 // unwrapPastedChunk expands chunk id's placeholder token inline into v.input
 // (undoable), removing the collapsed chunk metadata and closing its preview.
 func (v *composerBuffer) unwrapPastedChunk(id int) bool {
+	ch := v.pastedChunkByID(id)
+	if ch == nil {
+		return false
+	}
+	unwrapped, _ := v.unwrapPastedChunkWithContent(id, ch.Content)
+	return unwrapped
+}
+
+// unwrapPastedChunkWithContent expands chunk id's placeholder token inline
+// using content (normalized, undoable). Empty content removes the chunk.
+func (v *composerBuffer) unwrapPastedChunkWithContent(id int, content string) (unwrapped, removed bool) {
 	idx := -1
 	for i := range v.pastedChunks {
 		if v.pastedChunks[i].ID == id {
@@ -271,12 +281,16 @@ func (v *composerBuffer) unwrapPastedChunk(id int) bool {
 		}
 	}
 	if idx < 0 {
-		return false
+		return false, false
+	}
+	norm := normalizePasteNewlines(content)
+	if norm == "" {
+		return v.removePastedChunk(id), true
 	}
 	ch := v.pastedChunks[idx]
 	v.recordUndo(editKindOther)
 	if start, end, ok := v.findPastedTokenSpan(ch.Token); ok {
-		ins := []rune(ch.Content)
+		ins := []rune(norm)
 		next := make([]rune, 0, len(v.input)-(end-start)+len(ins))
 		next = append(next, v.input[:start]...)
 		next = append(next, ins...)
@@ -297,10 +311,10 @@ func (v *composerBuffer) unwrapPastedChunk(id int) bool {
 	}
 	v.pastePreviewRect = core.Rect{}
 	v.inputScrollManual = false
-	return true
+	return true, false
 }
 
-func (a *App) openPasteChunkEditor(v *composerBuffer, chunkID int, focusTarget FocusTarget, initialVisualRow int, previewBodyW int, onChanged func()) {
+func (a *App) openPasteChunkEditor(v *composerBuffer, chunkID int, focusTarget FocusTarget, initialCursor int, onChanged func()) {
 	if v == nil {
 		return
 	}
@@ -311,11 +325,8 @@ func (a *App) openPasteChunkEditor(v *composerBuffer, chunkID int, focusTarget F
 	origContent := ch.Content
 	origTitle := fmt.Sprintf("Edit Pasted text #%d", ch.ID)
 	field := newMultilineField("content", "Content", "Edit pasted text…", origContent, false)
-	if initialVisualRow >= 0 && previewBodyW > 0 {
-		vlines, _, _ := wrapComposerVisualLines(field.mlRunes, 0, previewBodyW)
-		if initialVisualRow < len(vlines) {
-			field.mlCursor = vlines[initialVisualRow].startRune
-		}
+	if initialCursor >= 0 {
+		field.mlCursor = snapGraphemeBoundary(field.mlRunes, min(initialCursor, len(field.mlRunes)))
 	}
 	restoreFocus := func() {
 		a.focus = focusTarget
@@ -348,12 +359,21 @@ func (a *App) openPasteChunkEditor(v *composerBuffer, chunkID int, focusTarget F
 			{
 				Label: " Unwrap ",
 				Style: a.styles.Raised.Foreground(a.palette.Info).Bold(true),
-				Action: func(_ *FormModal) {
-					if v.unwrapPastedChunk(chunkID) {
+				Action: func(m *FormModal) {
+					cur := origContent
+					if m != nil && len(m.Fields) > 0 {
+						cur = m.Fields[0].TextValue()
+					}
+					unwrapped, removed := v.unwrapPastedChunkWithContent(chunkID, cur)
+					if unwrapped {
 						if onChanged != nil {
 							onChanged()
 						}
-						a.Toast(fmt.Sprintf("Expanded Pasted text #%d into input", chunkID))
+						if removed {
+							a.Toast(fmt.Sprintf("Removed empty Pasted text #%d", chunkID))
+						} else {
+							a.Toast(fmt.Sprintf("Expanded Pasted text #%d into input", chunkID))
+						}
 					}
 					a.formModal = nil
 					restoreFocus()
@@ -662,41 +682,20 @@ func (a *App) drawComposerLineWithPasteTokens(x, y, maxW int, line string, v *co
 	}
 }
 
-func wrapPastePreviewLines(content string, maxW int) []string {
-	if maxW < 4 {
-		maxW = 4
+func wrapPastePreviewVisualLines(content string, bodyW, maxBodyH int) (vlines []composerVisualLine, textW int) {
+	if bodyW < 4 {
+		bodyW = 4
 	}
-	rawLines := strings.Split(content, "\n")
-	out := make([]string, 0, len(rawLines))
-	for _, ln := range rawLines {
-		if ln == "" {
-			out = append(out, "")
-			continue
+	runes := []rune(content)
+	vlines, _, _ = wrapComposerVisualLines(runes, 0, bodyW)
+	textW = bodyW
+	if maxBodyH > 0 && len(vlines) > maxBodyH {
+		textW = max(4, bodyW-1)
+		if textW != bodyW {
+			vlines, _, _ = wrapComposerVisualLines(runes, 0, textW)
 		}
-		var cur strings.Builder
-		col := 0
-		g := uniseg.NewGraphemes(ln)
-		for g.Next() {
-			gr := g.Str()
-			w := g.Width()
-			if gr == "\t" {
-				gr = "    "
-				w = 4
-			}
-			if w <= 0 {
-				w = 1
-			}
-			if col+w > maxW && col > 0 {
-				out = append(out, cur.String())
-				cur.Reset()
-				col = 0
-			}
-			cur.WriteString(gr)
-			col += w
-		}
-		out = append(out, cur.String())
 	}
-	return out
+	return vlines, textW
 }
 
 // drawAgentPastePreview renders the upward preview popover directly above
@@ -716,13 +715,17 @@ func (a *App) drawPastePreview(minY int, compRect core.Rect, v *composerBuffer, 
 	}
 	popW := min(compRect.W-2, max(36, compRect.W-4))
 	bodyW := max(8, popW-4)
-	lines := wrapPastePreviewLines(ch.Content, bodyW)
 	maxBodyH := min(12, max(1, availH-3))
-	bodyH := min(maxBodyH, max(1, len(lines)))
+	vlines, textW := wrapPastePreviewVisualLines(ch.Content, bodyW, maxBodyH)
+	bodyH := min(maxBodyH, max(1, len(vlines)))
 	popH := bodyH + 3
 	if popH > availH {
 		popH = max(4, availH)
 		bodyH = max(1, popH-3)
+		if len(vlines) > bodyH && textW == bodyW {
+			textW = max(4, bodyW-1)
+			vlines, _, _ = wrapComposerVisualLines([]rune(ch.Content), 0, textW)
+		}
 	}
 	popY := max(topBound, compRect.Y-popH)
 	popR := core.Rect{X: compRect.X + 1, Y: popY, W: popW, H: popH}
@@ -789,7 +792,7 @@ func (a *App) drawPastePreview(minY int, compRect core.Rect, v *composerBuffer, 
 	if editX > popR.X+2 {
 		a.drawPill(editX, hdrY, editLbl, a.styles.AccentPill)
 		a.registerClick(core.Rect{X: editX, Y: hdrY, W: editW, H: 1}, func() {
-			a.openPasteChunkEditor(v, cid, focusTarget, -1, bodyW, onChanged)
+			a.openPasteChunkEditor(v, cid, focusTarget, -1, onChanged)
 		})
 		leftBtnX = editX
 	}
@@ -798,22 +801,19 @@ func (a *App) drawPastePreview(minY int, compRect core.Rect, v *composerBuffer, 
 		a.put(popR.X+2, hdrY, hintAvail, a.fit(hint, hintAvail), a.styles.Surface.Foreground(a.palette.Muted))
 	}
 
-	maxScroll := max(0, len(lines)-bodyH)
+	maxScroll := max(0, len(vlines)-bodyH)
 	v.pastePreviewScroll = max(0, min(maxScroll, v.pastePreviewScroll))
-	textW := bodyW
-	if len(lines) > bodyH {
-		textW = max(4, bodyW-1)
-	}
-	for i := 0; i < min(bodyH, len(lines)-v.pastePreviewScroll); i++ {
+	for i := 0; i < min(bodyH, len(vlines)-v.pastePreviewScroll); i++ {
 		rowY := popR.Y + 2 + i
 		visRow := v.pastePreviewScroll + i
-		a.put(popR.X+2, rowY, textW, lines[visRow], a.styles.Raised.Foreground(a.palette.FG))
+		targetRune := vlines[visRow].startRune
+		a.put(popR.X+2, rowY, textW, vlines[visRow].text, a.styles.Raised.Foreground(a.palette.FG))
 		a.registerClick(core.Rect{X: popR.X + 2, Y: rowY, W: textW, H: 1}, func() {
-			a.openPasteChunkEditor(v, cid, focusTarget, visRow, bodyW, onChanged)
+			a.openPasteChunkEditor(v, cid, focusTarget, targetRune, onChanged)
 		})
 	}
-	if len(lines) > bodyH {
-		a.drawInteractiveScrollbar(popR.X+popR.W-2, popR.Y+2, bodyH, len(lines), v.pastePreviewScroll, bodyH, func(topOffset int) {
+	if len(vlines) > bodyH {
+		a.drawInteractiveScrollbar(popR.X+popR.W-2, popR.Y+2, bodyH, len(vlines), v.pastePreviewScroll, bodyH, func(topOffset int) {
 			v.pastePreviewScroll = max(0, min(maxScroll, topOffset))
 		})
 	}

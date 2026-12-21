@@ -849,6 +849,9 @@ func (s *Session) ensureSkillsCatalog(ctx context.Context) *skills.Catalog {
 		HomeDir:       homeDir,
 		Config:        cfg,
 	})
+	if ctx.Err() != nil {
+		return cat
+	}
 	s.mu.Lock()
 	s.skillsCatalog = cat
 	s.mu.Unlock()
@@ -1143,6 +1146,17 @@ func (s *Session) SetContextWindow(contextWindow, maxOutput int) {
 		ContextWindow:         win,
 		ContextWindowExplicit: explicitWin,
 	})
+}
+
+func (s *Session) SetAutoVerify(policy string) bool {
+	norm, ok := config.NormalizeAutoVerify(policy)
+	if !ok || norm == "" {
+		return false
+	}
+	s.mu.Lock()
+	s.cfg.AutoVerify = norm
+	s.mu.Unlock()
+	return true
 }
 
 func (s *Session) SetReasoningEffort(effort string) {
@@ -1617,7 +1631,7 @@ turnLoop:
 			repoMap = s.ensureRepoMap(ctx)
 		}
 
-		sysSections := BuildSystemSectionsWithVerify(mode, cfgSnap.EffectiveAutoVerify(), s.host, pm, repoMap)
+		sysSections := BuildSystemSectionsWithVerify(mode, s.runtimeConfigSnapshot().EffectiveAutoVerify(), s.host, pm, repoMap)
 		if s.mcpMgr != nil {
 			s.mcpMgr.LockToolPrefix()
 		}
@@ -2044,7 +2058,7 @@ turnLoop:
 			}
 			var advice string
 			if s.interactive && config.IsWritableMode(mode) && mapStopReason(stepStop) == acp.StopReasonEndTurn && ctx.Err() == nil {
-				advice = checks.reminder(ctx, s, cfgSnap.EffectiveAutoVerify())
+				advice = checks.reminder(ctx, s, s.runtimeConfigSnapshot().EffectiveAutoVerify())
 			}
 			if advice != "" {
 				reminder := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: advice}}}
@@ -2060,7 +2074,7 @@ turnLoop:
 			case queueKindSteering:
 				continue // delivered at the loop top after the budget gate
 			case queueKindFollowUp:
-				checks.finish(s, turnID, cfgSnap.EffectiveAutoVerify())
+				checks.finish(s, turnID, s.runtimeConfigSnapshot().EffectiveAutoVerify())
 				background.stop()
 				background = nil
 				checks = verification{remote: s.host.IsRemote()}
@@ -2313,14 +2327,11 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 			s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Post-edit verification: %s (use /verify off|on_failure|always)", cur)})
 			return true, "", acp.StopReasonEndTurn, nil
 		}
-		norm, ok := config.NormalizeAutoVerify(arg)
-		if !ok || norm == "" {
+		if !s.SetAutoVerify(arg) {
 			s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Invalid verify policy %q (expected off|on_failure|always)", arg), IsError: true})
 			return true, "", acp.StopReasonEndTurn, nil
 		}
-		s.mu.Lock()
-		s.cfg.AutoVerify = norm
-		s.mu.Unlock()
+		norm := s.runtimeConfigSnapshot().EffectiveAutoVerify()
 		s.emit(Event{Kind: EventSystemNotice, Text: "Post-edit verification set to " + norm})
 		return true, "", acp.StopReasonEndTurn, nil
 
@@ -2610,6 +2621,9 @@ func (s *Session) ensureProjectMemory(ctx context.Context) ProjectMemory {
 	s.mu.Unlock()
 	cat := s.ensureSkillsCatalog(ctx)
 	pm := LoadProjectMemoryWithSkills(ctx, s.host, cat)
+	if ctx.Err() != nil {
+		return pm
+	}
 	s.mu.Lock()
 	s.projectMem = pm
 	s.projectMemLoaded = true
@@ -2735,7 +2749,7 @@ func (s *Session) ensureRepoMapWithFiles(ctx context.Context, files []string) st
 	}
 	s.mu.Unlock()
 	rm, err := BuildRepoMapWithFiles(ctx, s.host, nil, files, 2200)
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return ""
 	}
 	s.mu.Lock()

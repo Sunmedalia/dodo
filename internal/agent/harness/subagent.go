@@ -30,13 +30,18 @@ func (s *Session) runSubagentWithConfig(ctx context.Context, parentMode string, 
 }
 
 type SubagentResult struct {
-	Status     string    `json:"status"`
-	StopReason string    `json:"stopReason"`
-	Report     string    `json:"report"`
-	Evidence   []string  `json:"evidence,omitempty"`
-	Files      []string  `json:"files,omitempty"`
-	Diagnostic string    `json:"diagnostic,omitempty"`
-	Usage      llm.Usage `json:"usage"`
+	Status       string          `json:"status"`
+	StopReason   string          `json:"stopReason"`
+	Report       string          `json:"report"`
+	Evidence     []string        `json:"evidence,omitempty"`
+	Files        []string        `json:"files,omitempty"`
+	Diagnostic   string          `json:"diagnostic,omitempty"`
+	Usage        llm.Usage       `json:"usage"`
+	Checks       []CheckEvidence `json:"checks,omitempty"`
+	VerifyResult string          `json:"verifyResult,omitempty"` // "passed" | "failed" | ""
+	VerifyCmd    string          `json:"verifyCommand,omitempty"`
+	VerifyFail   string          `json:"verifyFailure,omitempty"`
+	VerifyReason string          `json:"verifyReason,omitempty"`
 }
 
 func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string, cfgSnap config.NativeAgentConfig, req tools.SubagentRequest, result *SubagentResult) (report string, retErr error) {
@@ -140,6 +145,7 @@ func (s *Session) runSubagentWithStop(ctx context.Context, turnID, parentMode st
 
 	var finalText strings.Builder
 	var subUsage llm.Usage
+	subChecks := verification{remote: s.host.IsRemote()}
 	if result == nil {
 		result = &SubagentResult{}
 	}
@@ -153,6 +159,22 @@ func (s *Session) runSubagentWithStop(ctx context.Context, turnID, parentMode st
 			report = retErr.Error()
 			if errors.Is(retErr, context.Canceled) || errors.Is(retErr, context.DeadlineExceeded) {
 				result.Status, result.StopReason = "cancelled", "cancelled"
+			}
+		}
+		if role == "verify" {
+			if len(subChecks.checks) > 0 {
+				result.Checks = append([]CheckEvidence(nil), subChecks.checks...)
+			}
+			if f := subChecks.firstFailure(); f != "" {
+				result.VerifyResult = "failed"
+				result.VerifyCmd = f
+				result.VerifyFail = subChecks.failures[f]
+			} else if subChecks.result == "passed" {
+				result.VerifyResult = "passed"
+				result.VerifyCmd = subChecks.command
+			} else if subChecks.reason != "" {
+				result.VerifyReason = subChecks.reason
+				result.VerifyCmd = subChecks.command
 			}
 		}
 		result.Report = limitCompactionTranscript(report, 8192)
@@ -419,6 +441,12 @@ func (s *Session) runSubagentWithStop(ctx context.Context, turnID, parentMode st
 				result.Evidence = append(result.Evidence, fmt.Sprintf("%s error=%t %s", call.ToolName, out.IsError, safeUTF8Prefix(out.Text, 100)))
 			}
 			t, ok := subReg.Get(call.ToolName)
+			if role == "verify" && ctx.Err() == nil && argErrs[ci] == "" && ok {
+				switch call.ToolName {
+				case "Bash", "Exec", "PowerShell":
+					subChecks.observe(out)
+				}
+			}
 			nudge, halt := doom.ObserveCall(call.ToolName, call.Input, ok && t.ReadOnly(), len(out.Diffs) > 0, out.IsError, out.Text)
 			if nudge != "" {
 				out.Text += "\n\n" + nudge

@@ -206,6 +206,9 @@ func BuildRepoMapWithFiles(ctx context.Context, host agent.HostEnv, focusPaths [
 		}
 		wg.Wait()
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	var sb strings.Builder
 	sb.WriteString("Repository Symbol Map (top files & declarations):\n")

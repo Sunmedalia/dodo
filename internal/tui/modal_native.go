@@ -41,12 +41,27 @@ func (a *App) applyVerifyPreference(ag *core.AgentController, policy string) boo
 		a.Toast("Save verify policy failed: " + err.Error())
 		return false
 	}
+	effective := a.cfg.NativeAgent.EffectiveAutoVerify()
+	if ag != nil {
+		_ = ag.SetAutoVerify(norm)
+	}
+	if effective != norm {
+		if ag != nil {
+			a.Toast(fmt.Sprintf("Post-Edit Verification: %s for session (project/env config keeps %s)", norm, effective))
+		} else {
+			a.Toast(fmt.Sprintf("Saved global verify=%s, but project/env config overrides to %s", norm, effective))
+		}
+		return true
+	}
 	a.Toast("Post-Edit Verification: " + norm)
 	return true
 }
 
 func (a *App) openVerifyPolicyModal(ag *core.AgentController) {
 	cur := a.cfg.NativeAgent.EffectiveAutoVerify()
+	if ag != nil {
+		cur = ag.AutoVerify()
+	}
 	choices := []struct {
 		id, label, desc string
 	}{

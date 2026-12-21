@@ -2,10 +2,13 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/inbox"
 	"github.com/gdamore/tcell/v3"
@@ -721,5 +724,103 @@ func TestCollapsedPasteEditorEditUndoUnwrapAndGroup(t *testing.T) {
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "s", tcell.ModCtrl))
 	if got := gv.expandPastedTokens(string(gv.input)); !strings.HasSuffix(got, "\nG") {
 		t.Fatalf("expected group paste edit saved, got tail %q", got[max(0, len(got)-16):])
+	}
+}
+
+func TestPasteEditorUnwrapPreservesEditsAndPreviewRowCursorMapping(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 64, 30)
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.agentView(p.ID)
+	app.focus = FocusAgentInput
+
+	// Build long word-wrapped content with tabs that triggers a scrollbar in the preview popover.
+	var sb strings.Builder
+	for i := 1; i <= 14; i++ {
+		fmt.Fprintf(&sb, "line-%02d\talpha beta gamma delta epsilon zeta eta theta iota kappa\n", i)
+	}
+	orig := strings.TrimSuffix(sb.String(), "\n")
+	sendPasteSequence(app, orig)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyLeft, "", tcell.ModNone))
+	app.Draw()
+
+	if v.pastePreviewRect.W <= 0 || v.pastePreviewRect.H <= 0 {
+		t.Fatal("expected paste preview popover visible")
+	}
+	bodyW := max(8, v.pastePreviewRect.W-4)
+	maxBodyH := min(12, max(1, v.pastePreviewRect.H-3))
+	vlines, textW := wrapPastePreviewVisualLines(orig, bodyW, maxBodyH)
+	if len(vlines) <= maxBodyH || textW != max(4, bodyW-1) {
+		t.Fatalf("expected scrollbar to narrow textW from %d to %d (lines=%d maxBodyH=%d)", bodyW, textW, len(vlines), maxBodyH)
+	}
+
+	// Click preview row 2 (0-based) and verify editor cursor lands on exact vlines[2].startRune.
+	clickX := v.pastePreviewRect.X + 3
+	clickY := v.pastePreviewRect.Y + 2 + 2
+	app.HandleEvent(tcell.NewEventMouse(clickX, clickY, tcell.Button1, tcell.ModNone))
+	if app.formModal == nil {
+		t.Fatal("expected clicking paste preview body row to open paste editor")
+	}
+	ml := &app.formModal.Fields[0]
+	if ml.mlCursor != vlines[2].startRune {
+		t.Fatalf("expected cursor at wrapped row startRune=%d, got %d", vlines[2].startRune, ml.mlCursor)
+	}
+
+	// Edit content in the modal, then invoke [ Unwrap ] button (index 0).
+	edited := "UNWRAPPED-EDITED-CONTENT\nsecond-line"
+	ml.mlRunes = []rune(edited)
+	ml.mlCursor = len(ml.mlRunes)
+	if len(app.formModal.ExtraButtons) == 0 || !strings.Contains(app.formModal.ExtraButtons[0].Label, "Unwrap") {
+		t.Fatalf("expected Unwrap extra button, got %+v", app.formModal.ExtraButtons)
+	}
+	app.formModal.ExtraButtons[0].Action(app.formModal)
+	if app.formModal != nil {
+		t.Fatal("expected paste editor closed after Unwrap")
+	}
+	if len(v.pastedChunks) != 0 || string(v.input) != edited {
+		t.Fatalf("expected edited text unwrapped inline, chunks=%d input=%q", len(v.pastedChunks), string(v.input))
+	}
+	// Single Ctrl+Z must restore original collapsed chunk & original content.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyCtrlZ, "", tcell.ModNone))
+	if len(v.pastedChunks) != 1 || v.expandPastedTokens(string(v.input)) != orig {
+		t.Fatalf("expected Ctrl+Z after Unwrap to restore original chunk, chunks=%d content=%q", len(v.pastedChunks), v.expandPastedTokens(string(v.input)))
+	}
+}
+
+func TestApplyVerifyPreferenceReportsProjectOverrideAndUpdatesSession(t *testing.T) {
+	app, _, _, dir := newTestApp(t, 120, 32)
+	globalPath := filepath.Join(t.TempDir(), "global.jsonc")
+	if err := os.WriteFile(globalPath, []byte(`{"nativeAgent":{"autoVerify":"on_failure"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projCfgDir := filepath.Join(dir, ".dodo")
+	if err := os.MkdirAll(projCfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projCfgDir, "config.jsonc"), []byte(`{"nativeAgent":{"autoVerify":"always"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    globalPath,
+		WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.cfg = loaded
+	app.mgr.UpdateConfig(loaded)
+
+	ag := app.activeAgent()
+	if ag == nil {
+		t.Fatal("expected active agent controller")
+	}
+	if !app.applyVerifyPreference(ag, "off") {
+		t.Fatal("expected applyVerifyPreference(off) to succeed")
+	}
+	if got := ag.AutoVerify(); got != "off" {
+		t.Fatalf("expected active agent AutoVerify=off, got %q", got)
+	}
+	if !strings.Contains(app.toast, "project/env config keeps always") {
+		t.Fatalf("expected toast to report project override, got %q", app.toast)
 	}
 }

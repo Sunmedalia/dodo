@@ -1947,7 +1947,7 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 				if ch := v.pastedChunkByID(v.pastePreviewID); ch != nil {
 					bodyW := max(8, v.pastePreviewRect.W-4)
 					bodyH := max(1, v.pastePreviewRect.H-3)
-					lines := wrapPastePreviewLines(ch.Content, bodyW)
+					lines, _ := wrapPastePreviewVisualLines(ch.Content, bodyW, bodyH)
 					maxScroll := max(0, len(lines)-bodyH)
 					step := 2
 					if delta < 0 {
@@ -2129,7 +2129,7 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 				if ch := gv.pastedChunkByID(gv.pastePreviewID); ch != nil {
 					bodyW := max(8, gv.pastePreviewRect.W-4)
 					bodyH := max(1, gv.pastePreviewRect.H-3)
-					lines := wrapPastePreviewLines(ch.Content, bodyW)
+					lines, _ := wrapPastePreviewVisualLines(ch.Content, bodyW, bodyH)
 					maxScroll := max(0, len(lines)-bodyH)
 					step := 2
 					if delta < 0 {

@@ -211,13 +211,45 @@ var projectCheckMarkers = []struct{ file, command string }{
 	{"build.zig", "zig build test"},
 }
 
-func hasProjectCheckMarker(ctx context.Context, host agent.HostEnv) (hint string, found bool) {
+func hasProjectCheckMarker(ctx context.Context, host agent.HostEnv, editedFiles []string) (hint string, found bool) {
 	if host == nil || host.Backend() == nil {
 		return "", false
 	}
-	for _, project := range projectCheckMarkers {
-		if _, err := host.Backend().Stat(ctx, joinHostPath(host.WorkspaceRoot(), project.file, host.IsRemote())); err == nil {
-			return project.command, true
+	root := host.WorkspaceRoot()
+	isRemote := host.IsRemote()
+	seen := make(map[string]bool)
+	var dirs []string
+	addDir := func(relDir, absDir string) {
+		if seen[relDir] {
+			return
+		}
+		seen[relDir] = true
+		dirs = append(dirs, absDir)
+	}
+	for _, p := range editedFiles {
+		rel := normalizeRelPath(root, p, isRemote)
+		if rel == "" || strings.HasPrefix(rel, "..") || strings.HasPrefix(rel, "/") {
+			continue
+		}
+		relDir := path.Dir(rel)
+		for steps := 0; steps < 16 && relDir != "." && relDir != "/" && relDir != ""; steps++ {
+			addDir(relDir, joinHostPath(root, relDir, isRemote))
+			parent := path.Dir(relDir)
+			if parent == relDir {
+				break
+			}
+			relDir = parent
+		}
+	}
+	addDir(".", root)
+	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			return "", false
+		}
+		for _, project := range projectCheckMarkers {
+			if _, err := host.Backend().Stat(ctx, joinHostPath(dir, project.file, isRemote)); err == nil {
+				return project.command, true
+			}
 		}
 	}
 	return "", false
@@ -253,7 +285,7 @@ func (v *verification) reminder(ctx context.Context, s *Session, policy string) 
 	if v.reminded {
 		return ""
 	}
-	suggestedCmd, hasMarker := hasProjectCheckMarker(ctx, s.host)
+	suggestedCmd, hasMarker := hasProjectCheckMarker(ctx, s.host, v.files)
 	if !hasMarker {
 		return ""
 	}
@@ -633,14 +665,65 @@ func (v *verification) observeVerifySubagent(out tools.ToolOutput) {
 		return
 	}
 	var res SubagentResult
-	if json.Unmarshal([]byte(out.Text), &res) != nil || res.Status != "completed" {
+	if json.Unmarshal([]byte(out.Text), &res) != nil {
 		return
 	}
-	v.checks = append(v.checks, CheckEvidence{Version: v.version, Command: "subagent:verify", ExitCode: 0})
-	clear(v.failures)
-	v.reason = ""
-	v.result = "passed"
-	v.command = "subagent:verify"
+	for _, c := range res.Checks {
+		c.Version = v.version
+		v.checks = append(v.checks, c)
+	}
+	switch res.VerifyResult {
+	case "failed":
+		cmd := strings.TrimSpace(res.VerifyCmd)
+		if cmd == "" {
+			cmd = "subagent:verify"
+		}
+		detail := res.VerifyFail
+		if detail == "" {
+			detail = res.Diagnostic
+		}
+		if detail == "" {
+			detail = safeUTF8Suffix(res.Report, 900)
+		}
+		if v.failures == nil {
+			v.failures = map[string]string{}
+		}
+		v.failures[cmd] = detail
+		v.result = "failed"
+		v.command = v.firstFailure()
+	case "passed":
+		if res.Status != "completed" || len(res.Checks) == 0 {
+			return
+		}
+		for _, c := range res.Checks {
+			if c.ExitCode != 0 || c.TimedOut {
+				return
+			}
+		}
+		for _, c := range res.Checks {
+			delete(v.failures, c.Command)
+		}
+		if f := v.firstFailure(); f != "" {
+			v.result = "failed"
+			v.command = f
+			return
+		}
+		v.reason = ""
+		v.result = "passed"
+		cmd := strings.TrimSpace(res.VerifyCmd)
+		if cmd == "" {
+			cmd = "subagent:verify"
+		}
+		v.command = cmd
+	default:
+		if res.VerifyReason != "" && len(v.failures) == 0 {
+			v.reason = res.VerifyReason
+			if res.VerifyCmd != "" {
+				v.command = res.VerifyCmd
+				v.result = ""
+			}
+		}
+	}
 }
 
 func (v verification) finish(s *Session, turn string, policy string) {

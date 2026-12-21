@@ -176,12 +176,7 @@ var relatedStopWords = map[string]bool{
 	"then": true, "also": true, "explain": true, "review": true, "debug": true,
 	"refactor": true, "implement": true, "explore": true, "bug": true, "issue": true,
 	"commit": true, "push": true, "yes": true, "okay": true, "sure": true, "thanks": true,
-	"dodo": true, "agent": true, "agents": true, "prompt": true, "config": true, "mode": true,
-	"tool": true, "tools": true, "session": true, "panel": true, "pane": true, "button": true,
-	"modal": true, "option": true, "feature": true, "optimize": true, "verify": true,
-	"verification": true, "paste": true, "edit": true, "input": true, "output": true,
-	"text": true, "line": true, "lines": true, "build": true, "errors": true,
-	"message": true, "messages": true, "model": true, "models": true,
+	"dodo": true, "optimize": true,
 }
 
 func extractRelatedTerms(prompt string) map[string]int {

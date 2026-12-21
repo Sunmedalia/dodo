@@ -861,11 +861,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 				if next == "" {
 					next = "on_failure"
 				}
-				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.AutoVerify = next; return nil }); err != nil {
-					a.Toast("Save failed: " + err.Error())
-					return
-				}
-				a.Toast("Post-Edit Verification: " + next)
+				a.applyVerifyPreference(a.activeAgent(), next)
 			},
 			reset: a.makeResetAction("nativeAgent.autoVerify", "Post-Edit Verification", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.AutoVerify = ""; return nil })
