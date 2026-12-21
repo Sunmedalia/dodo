@@ -2298,7 +2298,7 @@ func (a *App) yankAgentSelection(snap core.AgentSnapshot, v *agentPaneView, code
 				if it.ID != firstID {
 					continue
 				}
-				end, explores, _, _ := explorationGroupRange(snap.Items, i, thinkMode)
+				end, explores, _, _, _, _, _ := explorationGroupRange(snap.Items, i, thinkMode)
 				if explores >= 2 {
 					for _, member := range snap.Items[i:end] {
 						if !exploration(member) {

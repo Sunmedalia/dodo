@@ -141,7 +141,7 @@ func TestBuiltInEditDiffStatBadgeAndInlinePreview(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 100, 30)
 	// Match both parenthesized native tool title and unparenthesized format.
 	for _, title := range []string{"Edit foo.go (+3 -1)", "MultiEdit internal/a.go (+12 -4)", "Edit bar.go  +2 −1"} {
-		row := app.renderToolHeaderLine("● ", title, "", 80, app.styles.Success)
+		row := app.renderToolHeaderLine("● ", title, "", "", 80, app.styles.Success)
 		var sawAdd, sawDel bool
 		for _, rn := range row.runs {
 			if strings.Contains(rn.text, "+") && rn.style == app.styles.Success.Bold(true) {
@@ -170,10 +170,10 @@ func TestBuiltInEditDiffStatBadgeAndInlinePreview(t *testing.T) {
 	var sawPlusMarker, sawMinusMarker bool
 	for _, row := range bodyRows {
 		for _, rn := range row.runs {
-			if rn.text == "+" && rn.style.GetForeground() == app.styles.Success.GetForeground() {
+			if strings.TrimSpace(rn.text) == "+" && rn.style.GetForeground() == app.palette.Success {
 				sawPlusMarker = true
 			}
-			if rn.text == "-" && rn.style.GetForeground() == app.styles.Danger.GetForeground() {
+			if strings.TrimSpace(rn.text) == "-" && rn.style.GetForeground() == app.palette.Danger {
 				sawMinusMarker = true
 			}
 		}
