@@ -570,3 +570,30 @@ func TestNativeWebConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeAutoVerifyConfig(t *testing.T) {
+	cfg := DefaultNativeAgentConfig()
+	if got := cfg.EffectiveAutoVerify(); got != "on_failure" {
+		t.Fatalf("default autoVerify = %q, want on_failure", got)
+	}
+	for _, valid := range []string{"", "off", "on_failure", "always", "OFF"} {
+		cfg.AutoVerify = valid
+		if err := ValidateNativeAgent(cfg); err != nil {
+			t.Fatalf("valid autoVerify %q rejected: %v", valid, err)
+		}
+	}
+	cfg.AutoVerify = "always"
+	clone := CloneNativeAgentConfig(cfg)
+	if clone.EffectiveAutoVerify() != "always" {
+		t.Fatalf("cloned autoVerify = %q, want always", clone.EffectiveAutoVerify())
+	}
+	cfg.AutoVerify = "sometimes"
+	if err := ValidateNativeAgent(cfg); err == nil || !strings.Contains(err.Error(), "autoVerify") {
+		t.Fatalf("expected invalid autoVerify rejection, got %v", err)
+	}
+	schema := BuildJSONSchema()
+	naProps := schema["properties"].(map[string]any)["nativeAgent"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := naProps["autoVerify"]; !ok {
+		t.Fatal("expected autoVerify in JSON schema nativeAgent.properties")
+	}
+}

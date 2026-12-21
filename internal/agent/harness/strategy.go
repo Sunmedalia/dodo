@@ -176,6 +176,7 @@ var relatedStopWords = map[string]bool{
 	"then": true, "also": true, "explain": true, "review": true, "debug": true,
 	"refactor": true, "implement": true, "explore": true, "bug": true, "issue": true,
 	"commit": true, "push": true, "yes": true, "okay": true, "sure": true, "thanks": true,
+	"dodo": true, "optimize": true,
 }
 
 func extractRelatedTerms(prompt string) map[string]int {
@@ -300,7 +301,19 @@ func (s *Session) relatedFilesWithFiles(ctx context.Context, prompt string, focu
 		return candidates[i].rel < candidates[j].rel
 	}
 	sort.Slice(candidates, rank)
-	const maxScanPerTurn = 256
+	maxScanPerTurn := 256
+	hasStrongLocator := len(focus) > 0
+	if !hasStrongLocator {
+		for _, w := range terms {
+			if w >= 2 {
+				hasStrongLocator = true
+				break
+			}
+		}
+	}
+	if !hasStrongLocator {
+		maxScanPerTurn = 48
+	}
 	if len(candidates) > maxScanPerTurn {
 		// Keep all pre-scored hits first, then rotate through uncached zero-score
 		// files using scanCursor so repos with >256 files get full symbol coverage

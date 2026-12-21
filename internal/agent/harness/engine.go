@@ -215,6 +215,8 @@ type Session struct {
 	projectMemLoaded   bool
 	repoMapCache       string
 	repoMapAt          time.Time
+	warmupMu           sync.Mutex
+	warmupDone         chan struct{}
 	microCompactCutoff int
 	requestMetrics     RequestMetrics
 	calibration        promptCalibration
@@ -847,6 +849,9 @@ func (s *Session) ensureSkillsCatalog(ctx context.Context) *skills.Catalog {
 		HomeDir:       homeDir,
 		Config:        cfg,
 	})
+	if ctx.Err() != nil {
+		return cat
+	}
 	s.mu.Lock()
 	s.skillsCatalog = cat
 	s.mu.Unlock()
@@ -1011,6 +1016,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.AutoCompact = cloned.AutoCompact
 	s.cfg.BackgroundCompaction = cloned.BackgroundCompaction
 	s.cfg.CompactionThreshold = cloned.CompactionThreshold
+	s.cfg.AutoVerify = cloned.AutoVerify
 	s.cfg.MaxStepsPerTurn = cloned.MaxStepsPerTurn
 	s.cfg.MaxCostUSDPerTurn = cloned.MaxCostUSDPerTurn
 	s.cfg.EnableRepoMap = cloned.EnableRepoMap
@@ -1142,6 +1148,17 @@ func (s *Session) SetContextWindow(contextWindow, maxOutput int) {
 	})
 }
 
+func (s *Session) SetAutoVerify(policy string) bool {
+	norm, ok := config.NormalizeAutoVerify(policy)
+	if !ok || norm == "" {
+		return false
+	}
+	s.mu.Lock()
+	s.cfg.AutoVerify = norm
+	s.mu.Unlock()
+	return true
+}
+
 func (s *Session) SetReasoningEffort(effort string) {
 	norm, ok := config.NormalizeReasoningEffort(effort)
 	if !ok {
@@ -1234,6 +1251,7 @@ func AvailableCommands() []acp.AvailableCommand {
 		{Name: "bypass", Description: "Bypass approvals for commands and files, including external paths"},
 		{Name: "ask", Description: "Switch to read-only Ask mode"},
 		{Name: "effort", Description: "Set reasoning effort: /effort [off|low|medium|high|max]"},
+		{Name: "verify", Description: "Set post-edit verification policy: /verify [off|on_failure|always]"},
 		{Name: "compact", Description: "Compact conversation context: /compact [focus]"},
 		{Name: "context", Description: "Show or set context window size: /context [e.g. 200k, 1m]"},
 		{Name: "checkpoint", Description: "List workspace checkpoints captured this session"},
@@ -1313,7 +1331,7 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 	var editedAnyFile bool
 	defer func() {
 		background.stop()
-		checks.finish(s, turnID)
+		checks.finish(s, turnID, s.runtimeConfigSnapshot().EffectiveAutoVerify())
 		if cp, err := checkpoints.CommitTurn(); err != nil {
 			s.emit(Event{Kind: EventSystemNotice, TurnID: turnID, IsError: true, Text: "Failed to save checkpoint: " + err.Error()})
 		} else if cp != nil {
@@ -1366,6 +1384,13 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 			return "error", err
 		}
 		return refuse(turnID)
+	}
+
+	// Wait for any in-flight background warmup so we reuse its cached memory
+	// and repo map instead of duplicating ListFiles / git / file scans.
+	s.waitWarmup(ctx)
+	if ctx.Err() != nil {
+		return acp.StopReasonCancelled, nil
 	}
 
 	// Parallelize turn-startup context discovery (project memory/skills +
@@ -1606,7 +1631,7 @@ turnLoop:
 			repoMap = s.ensureRepoMap(ctx)
 		}
 
-		sysSections := BuildSystemSections(mode, s.host, pm, repoMap)
+		sysSections := BuildSystemSectionsWithVerify(mode, s.runtimeConfigSnapshot().EffectiveAutoVerify(), s.host, pm, repoMap)
 		if s.mcpMgr != nil {
 			s.mcpMgr.LockToolPrefix()
 		}
@@ -2033,7 +2058,7 @@ turnLoop:
 			}
 			var advice string
 			if s.interactive && config.IsWritableMode(mode) && mapStopReason(stepStop) == acp.StopReasonEndTurn && ctx.Err() == nil {
-				advice = checks.reminder(ctx, s)
+				advice = checks.reminder(ctx, s, s.runtimeConfigSnapshot().EffectiveAutoVerify())
 			}
 			if advice != "" {
 				reminder := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: advice}}}
@@ -2049,7 +2074,7 @@ turnLoop:
 			case queueKindSteering:
 				continue // delivered at the loop top after the budget gate
 			case queueKindFollowUp:
-				checks.finish(s, turnID)
+				checks.finish(s, turnID, s.runtimeConfigSnapshot().EffectiveAutoVerify())
 				background.stop()
 				background = nil
 				checks = verification{remote: s.host.IsRemote()}
@@ -2294,6 +2319,20 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 		if arg != "" {
 			return false, arg, "", nil
 		}
+		return true, "", acp.StopReasonEndTurn, nil
+
+	case "/verify":
+		if arg == "" {
+			cur := s.runtimeConfigSnapshot().EffectiveAutoVerify()
+			s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Post-edit verification: %s (use /verify off|on_failure|always)", cur)})
+			return true, "", acp.StopReasonEndTurn, nil
+		}
+		if !s.SetAutoVerify(arg) {
+			s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Invalid verify policy %q (expected off|on_failure|always)", arg), IsError: true})
+			return true, "", acp.StopReasonEndTurn, nil
+		}
+		norm := s.runtimeConfigSnapshot().EffectiveAutoVerify()
+		s.emit(Event{Kind: EventSystemNotice, Text: "Post-edit verification set to " + norm})
 		return true, "", acp.StopReasonEndTurn, nil
 
 	case "/effort":
@@ -2582,6 +2621,9 @@ func (s *Session) ensureProjectMemory(ctx context.Context) ProjectMemory {
 	s.mu.Unlock()
 	cat := s.ensureSkillsCatalog(ctx)
 	pm := LoadProjectMemoryWithSkills(ctx, s.host, cat)
+	if ctx.Err() != nil {
+		return pm
+	}
 	s.mu.Lock()
 	s.projectMem = pm
 	s.projectMemLoaded = true
@@ -2618,6 +2660,82 @@ func (s *Session) cachedRepoMap() string {
 	return rm
 }
 
+// Warmup preloads project memory, skills metadata, and (when enabled) the
+// session-pinned RepoMap in the background so the first prompt avoids cold I/O.
+func (s *Session) Warmup(parent context.Context) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	closed := s.closed
+	pmLoaded := s.projectMemLoaded
+	enableRepoMap := s.cfg.EffectiveEnableRepoMap()
+	hasRepoMap := s.repoMapCache != ""
+	s.mu.Unlock()
+	if closed || (pmLoaded && (!enableRepoMap || s.host.IsRemote() || hasRepoMap)) {
+		return
+	}
+	s.warmupMu.Lock()
+	if s.warmupDone != nil {
+		s.warmupMu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	s.warmupDone = done
+	s.warmupMu.Unlock()
+	defer func() {
+		s.warmupMu.Lock()
+		if s.warmupDone == done {
+			s.warmupDone = nil
+		}
+		close(done)
+		s.warmupMu.Unlock()
+	}()
+
+	runCtx, stop := s.deriveSessionContext(parent)
+	defer stop()
+	if runCtx.Err() != nil {
+		return
+	}
+	var wg sync.WaitGroup
+	if !pmLoaded {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = s.ensureProjectMemory(runCtx)
+		}()
+	}
+	if enableRepoMap && !s.host.IsRemote() && !hasRepoMap {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ws := s.host.Backend()
+			if ws == nil {
+				return
+			}
+			listed, err := ws.ListFiles(runCtx, s.host.WorkspaceRoot())
+			if err != nil || runCtx.Err() != nil {
+				return
+			}
+			_ = s.ensureRepoMapWithFiles(runCtx, listed)
+		}()
+	}
+	wg.Wait()
+}
+
+func (s *Session) waitWarmup(ctx context.Context) {
+	s.warmupMu.Lock()
+	done := s.warmupDone
+	s.warmupMu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
 func (s *Session) ensureRepoMap(ctx context.Context) string {
 	return s.ensureRepoMapWithFiles(ctx, nil)
 }
@@ -2631,7 +2749,7 @@ func (s *Session) ensureRepoMapWithFiles(ctx context.Context, files []string) st
 	}
 	s.mu.Unlock()
 	rm, err := BuildRepoMapWithFiles(ctx, s.host, nil, files, 2200)
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return ""
 	}
 	s.mu.Lock()

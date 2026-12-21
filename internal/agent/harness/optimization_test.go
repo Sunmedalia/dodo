@@ -145,7 +145,7 @@ func TestCheckEvidenceAndRepairLimit(t *testing.T) {
 		t.Fatal(v.checks)
 	}
 	for i := 0; i < 3; i++ {
-		if (v.reminder(t.Context(), nil) != "") != (i < 2) {
+		if (v.reminder(t.Context(), nil, "always") != "") != (i < 2) {
 			t.Fatal("repair limit")
 		}
 	}
@@ -157,7 +157,7 @@ func TestCheckEvidenceAndRepairLimit(t *testing.T) {
 	}
 	v.changed(nil)
 	v.observe(tools.ToolOutput{Metadata: map[string]any{"rejectedCommand": "cd sub && go test ./..."}})
-	if v.result == "passed" || v.reason == "" || v.reminder(t.Context(), nil) != "" {
+	if v.result == "passed" || v.reason == "" || v.reminder(t.Context(), nil, "always") != "" {
 		t.Fatal("stale success or repeated approval")
 	}
 }
@@ -245,14 +245,14 @@ func TestVerificationFailureScope(t *testing.T) {
 	run("go test -run TestFoo ./...", 1)
 	run("cd sub && go test ./...", 1)
 	run("go vet ./...", 0)
-	v.finish(s, "turn")
+	v.finish(s, "turn", "always")
 	if final.Status != "failed" || !strings.Contains(final.Text, "cd sub") || final.Checks[1].Directory != "/work/sub" {
 		t.Fatalf("unexpected failure: %+v", final)
 	}
 	v.changed(nil)
 	run("go test ./...", 0)
-	v.finish(s, "turn")
-	if final.Status != "passed" || final.EditVersion != 2 || len(final.Checks) != 4 || v.reminder(t.Context(), s) != "" || v.snapshot().Failure != "" {
+	v.finish(s, "turn", "always")
+	if final.Status != "passed" || final.EditVersion != 2 || len(final.Checks) != 4 || v.reminder(t.Context(), s, "always") != "" || v.snapshot().Failure != "" {
 		t.Fatalf("stale failure: %+v", final)
 	}
 }

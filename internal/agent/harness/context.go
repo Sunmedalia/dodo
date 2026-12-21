@@ -145,22 +145,28 @@ func joinHostPath(root, rel string, isRemote bool) string {
 	return filepath.Join(root, filepath.FromSlash(rel))
 }
 
-// BuildSystemSections assembles cache-friendly, layered system prompt sections:
+// BuildSystemSections assembles cache-friendly, layered system prompt sections
+// using the default post-edit verification policy.
+func BuildSystemSections(mode string, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
+	return BuildSystemSectionsWithVerify(mode, config.DefaultNativeAgentConfig().EffectiveAutoVerify(), host, pm, repoMap)
+}
+
+// BuildSystemSectionsWithVerify assembles cache-friendly, layered system prompt sections:
 //   - Section 0 (static, CachePoint=false): core Dodo Native Agent harness prompt + ACI rules
 //   - Section 1 (session-static, CachePoint=true): workspace env + AGENTS.md/rules/skills + session-pinned RepoMap
 //     (single cache breakpoint at the end of the static prefix covers Tools + Section 0 + Section 1)
-//   - Section 2 (dynamic, CachePoint=false): active mode directive so switching between Plan/Auto/Bypass
-//     never invalidates the static prefix above it.
-func BuildSystemSections(mode string, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
+//   - Section 2 (dynamic, CachePoint=false): active mode & autoVerify directives so switching
+//     between Plan/Auto/Bypass or verify policies never invalidates the static prefix above it.
+func BuildSystemSectionsWithVerify(mode, autoVerify string, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
 	core := strings.TrimSpace(`You are dodo, an autonomous software engineering agent running inside Dodo.
 
 Core Operating Rules:
-1. Verify before claiming: inspect real code with tools before proposing changes, and run tests/build checks after edits whenever possible.
+1. Inspect before claiming: read real code with tools before proposing changes, and report only verified facts.
 2. Tools: Read (line-numbered, page with offset/limit), Edit (exact old_string -> new_string; Read the file first; old_string must be unique or use replace_all), Write (create or fully overwrite; Read first when overwriting), Glob (find files), Grep (regex search), Git (read-only status/diff/log/show/blame/branches), Bash (shell).
    - Use ListDir for one directory, Glob/Grep for recursive searches, and Outline to locate declarations before a targeted Read. Batch independent read-only calls together.
    - Prefer MultiEdit for several exact replacements in one previously Read file. Edits run in order and save once if all match.
    - If Edit reports the file changed or old_string was not found, Read the file again before retrying.
-3. After editing, verify with Bash (build/tests/linters) when possible.
+3. Follow the active post-edit verification directive in the current mode section below.
 4. For multi-step work, use update_plan to keep the user's progress checklist live: call it when starting (first step in_progress, rest pending), call it again immediately at every step transition (mark finished steps completed and the next step in_progress — batch update_plan alongside the next step's tool call so it adds no extra round-trip), and mark all steps completed before your final reply. Never wait until the end to mark completed steps all at once.
 5. When a listed Skill applies to the task, call load_skill(name=...) once and reuse its instructions without reloading unless context was compacted; when external MCP tools/resources are needed, call mcp_tool_search first to discover and activate matching MCP tools on demand.
 6. Delegate broad read-only codebase exploration or review to spawn_subagent when helpful so your main context stays focused.
@@ -195,16 +201,29 @@ Core Operating Rules:
 	if !ok || normMode == "" {
 		normMode = "auto"
 	}
+	normVerify, vok := config.NormalizeAutoVerify(autoVerify)
+	if !vok || normVerify == "" {
+		normVerify = "on_failure"
+	}
+	var verifyClause string
+	switch normVerify {
+	case "off":
+		verifyClause = "Only run build or test commands when the user asks or debugging requires them; otherwise finish concisely after making the requested edits."
+	case "always":
+		verifyClause = "verify with builds/tests, and finish with a clear summary of changes."
+	default: // "on_failure"
+		verifyClause = "Run focused checks when warranted by the change; fix any failed check before finishing, and conclude with a concise summary of changes."
+	}
 	var modeDirective string
 	switch normMode {
 	case "plan":
 		modeDirective = "CURRENT MODE: PLAN (READ-ONLY). Research the codebase thoroughly using parallel read-only tools (Read, ListDir, Outline, Glob, Grep, Git, explore/review subagents) and update_plan, then produce a concrete, actionable implementation plan (Goal, Files to Change, Step-by-Step Design, Risks, and Verification). Mutating tools (Edit, MultiEdit, Write, Bash, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time in this mode — do NOT call them."
 	case "bypass":
-		modeDirective = "CURRENT MODE: BYPASS. Run commands and access files inside and outside the workspace without approval. Stay within the requested task. Respect explicit hook denials and sandbox limits. Never modify .git internals. Work methodically, verify edits with diagnostics/tests, and conclude with a concise summary of changes and verification results."
+		modeDirective = "CURRENT MODE: BYPASS. Run commands and access files inside and outside the workspace without approval. Stay within the requested task. Respect explicit hook denials and sandbox limits. Never modify .git internals. Work methodically. " + verifyClause
 	case "ask":
 		modeDirective = "CURRENT MODE: ASK (STRICTLY READ-ONLY). Answer questions accurately grounded in workspace code without modifying files or running shell commands. Batch parallel read-only tool calls (ListDir, Outline, Read, Glob, Grep, Git, and explore subagents) to inspect code quickly in minimal turns. Mutating tools (Edit, MultiEdit, Write, Bash, update_plan, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time — do NOT call them."
 	default: // "auto"
-		modeDirective = "CURRENT MODE: AUTO. Proceed with workspace edits, builds and tests without asking in chat. Let the tool request approval for risky commands, external paths or sensitive files according to policy. Batch independent reads, verify with builds/tests, and finish with a clear summary of changes."
+		modeDirective = "CURRENT MODE: AUTO. Proceed with workspace edits, builds and tests without asking in chat. Let the tool request approval for risky commands, external paths or sensitive files according to policy. Batch independent reads. " + verifyClause
 	}
 
 	return []llm.SystemSection{

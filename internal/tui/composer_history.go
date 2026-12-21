@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -236,7 +237,7 @@ func (v *composerBuffer) recordUndo(kind composerEditKind) {
 	curText := string(v.input)
 	if n := len(v.undoStack); n > 0 {
 		last := v.undoStack[n-1]
-		if last.text == curText && last.cursor == v.cursor {
+		if last.text == curText && last.cursor == v.cursor && slices.Equal(last.pastedChunks, v.pastedChunks) {
 			return
 		}
 		// Coalesce rapid single-character typing/backspacing into one undo step.

@@ -1880,6 +1880,35 @@ func (a *AgentController) cancelAllPermissionsLocked() {
 	a.permissions = nil
 }
 
+// AutoVerify returns the active post-edit verification policy for this agent.
+func (a *AgentController) AutoVerify() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.NativeAgent.EffectiveAutoVerify()
+}
+
+// SetAutoVerify updates the post-edit verification policy for the active native session.
+func (a *AgentController) SetAutoVerify(policy string) error {
+	norm, ok := config.NormalizeAutoVerify(policy)
+	if !ok || norm == "" {
+		return fmt.Errorf("invalid verify policy %q (expected off|on_failure|always)", policy)
+	}
+	a.mu.Lock()
+	a.cfg.NativeAgent.AutoVerify = norm
+	prevVer := a.cfgVersion
+	a.cfgVersion++
+	native, _ := a.runner.(*nativeRunner)
+	if native != nil && a.appliedCfgVersion == prevVer {
+		a.appliedCfgVersion = a.cfgVersion
+	}
+	a.mu.Unlock()
+	if native != nil {
+		native.sess.SetAutoVerify(norm)
+	}
+	a.emitNotify()
+	return nil
+}
+
 // SetReasoningEffort updates reasoning effort for the native session.
 func (a *AgentController) SetReasoningEffort(effort string) error {
 	norm, ok := config.NormalizeReasoningEffort(effort)

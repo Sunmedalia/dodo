@@ -282,7 +282,7 @@ var (
 		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
 		"fallbackModels", "promptCacheTTL", "mcpDeferredLoading", "defaultMode", "reasoningEffort",
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
-		"autoCompact", "compactionThreshold", "enableRepoMap", "sandboxCommands",
+		"autoCompact", "compactionThreshold", "autoVerify", "enableRepoMap", "sandboxCommands",
 		"sensitiveFilePolicy", "requireCommandPermission", "permissionTimeoutSec",
 		"providers", "models", "hooks", "mcpServers", "web", "skills", "ui",
 	}
@@ -291,7 +291,7 @@ var (
 		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
 		"promptCacheTTL", "mcpDeferredLoading", "reasoningEffort",
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
-		"autoCompact", "compactionThreshold", "enableRepoMap", "permissionTimeoutSec",
+		"autoCompact", "compactionThreshold", "autoVerify", "enableRepoMap", "permissionTimeoutSec",
 	}
 	nativeUIAllowlist     = []string{"thinkingDisplay", "showToolArgs", "showTimestamps", "showTokenSpeed"}
 	nativeWebCanonical    = []string{"enabled", "searchProvider", "requirePermission", "timeoutSeconds", "maxResults"}

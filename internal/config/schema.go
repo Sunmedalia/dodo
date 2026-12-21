@@ -322,6 +322,7 @@ func BuildJSONSchema() map[string]any {
 					"autoCompact":              propFromMeta("nativeAgent.autoCompact", nil),
 					"compactionThreshold":      propFromMeta("nativeAgent.compactionThreshold", nil),
 					"backgroundCompaction":     propFromMeta("nativeAgent.backgroundCompaction", nil),
+					"autoVerify":               propFromMeta("nativeAgent.autoVerify", nil),
 					"enableRepoMap":            propFromMeta("nativeAgent.enableRepoMap", nil),
 					"sandboxCommands":          propFromMeta("nativeAgent.sandboxCommands", nil),
 					"sensitiveFilePolicy":      propFromMeta("nativeAgent.sensitiveFilePolicy", nil),
