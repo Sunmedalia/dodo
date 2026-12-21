@@ -297,6 +297,15 @@ func canAccessOutsideWorkspace(ec *ExecContext) bool {
 	return ec != nil && ec.BypassPermissions && ec.Host != nil && !ec.Host.ReadOnly()
 }
 
+// Only policy errors halt the turn. Invalid input and ordinary filesystem
+// failures remain recoverable by the model.
+func pathPolicyMetadata(err error) map[string]any {
+	if errors.Is(err, acp.ErrPathOutsideWorkspace) || errors.Is(err, acp.ErrProtectedPath) {
+		return map[string]any{"permissionDenied": true}
+	}
+	return nil
+}
+
 // resolveForRead resolves path access and applies sensitive-file checks without
 // reading file contents yet.
 func resolveForRead(ctx context.Context, ec *ExecContext, path, verb string) (string, string, *ToolOutput) {
@@ -321,7 +330,7 @@ func resolveForRead(ctx context.Context, ec *ExecContext, path, verb string) (st
 		}
 	}
 	if err != nil {
-		return "", "", &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
+		return "", "", &ToolOutput{IsError: true, Metadata: pathPolicyMetadata(err), Text: fmt.Sprintf("%s denied: %v", verb, err)}
 	}
 	if outside {
 		rel = resolved
@@ -725,7 +734,7 @@ func openForWrite(ctx context.Context, ec *ExecContext, path, verb string) (stri
 		}
 	}
 	if err != nil {
-		return "", "", agent.DiskText{}, false, &ToolOutput{IsError: true, Text: fmt.Sprintf("%s denied: %v", verb, err)}
+		return "", "", agent.DiskText{}, false, &ToolOutput{IsError: true, Metadata: pathPolicyMetadata(err), Text: fmt.Sprintf("%s denied: %v", verb, err)}
 	}
 	rel := resolved
 	if !outside {
@@ -806,7 +815,7 @@ func checkSensitiveRead(ctx context.Context, ec *ExecContext, resolved, rel stri
 	case "allow":
 		return nil
 	case "block":
-		return &ToolOutput{IsError: true, Title: "Read blocked: " + rel, Text: fmt.Sprintf("reading sensitive file %s is blocked by policy", rel)}
+		return &ToolOutput{IsError: true, Metadata: map[string]any{"permissionDenied": true}, Title: "Read blocked: " + rel, Text: fmt.Sprintf("reading sensitive file %s is blocked by policy", rel)}
 	}
 	rawIn, _ := json.Marshal(map[string]any{"file_path": rel})
 	perm, err := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{
@@ -824,7 +833,7 @@ func checkSensitiveRead(ctx context.Context, ec *ExecContext, resolved, rel stri
 		},
 	})
 	if err != nil || perm.Outcome.Outcome != acp.OutcomeSelected || strings.HasPrefix(perm.Outcome.OptionID, "reject") {
-		return &ToolOutput{IsError: true, Title: "Read rejected: " + rel, Text: fmt.Sprintf("user rejected reading sensitive file %s", rel)}
+		return &ToolOutput{IsError: true, Metadata: map[string]any{"permissionDenied": true}, Title: "Read rejected: " + rel, Text: fmt.Sprintf("user rejected reading sensitive file %s", rel)}
 	}
 	return nil
 }

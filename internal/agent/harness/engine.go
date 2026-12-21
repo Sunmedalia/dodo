@@ -1966,7 +1966,8 @@ turnLoop:
 			}
 		}
 		// Execute tool calls: parallel for pure read-only batches, strictly serial for mutations.
-		results, doomHalt, doomNotice, stepEdited := s.executeToolBatch(ctx, turnID, cfgSnap, pendingCalls, argErrs, doom, &checks)
+		var stop permissionStop
+		results, doomHalt, doomNotice, stepEdited := s.executeToolBatch(ctx, turnID, cfgSnap, pendingCalls, argErrs, doom, &checks, &stop)
 		if stepEdited {
 			editedAnyFile = true
 		}
@@ -1974,6 +1975,20 @@ turnLoop:
 		toolMsg := llm.Message{Role: llm.RoleTool, Parts: results}
 		if _, err := store.Append(SessionNode{Kind: NodeMessage, Mode: s.Mode(), Message: &toolMsg, Task: checks.snapshot()}); err != nil {
 			return "error", fmt.Errorf("persist tool results: %w", err)
+		}
+
+		if reason := stop.reason.Load(); reason != nil && ctx.Err() == nil {
+			reply := "I stopped after a permission denial. " + *reason
+			if len(checks.files) > 0 {
+				reply += "\nFiles changed so far: " + strings.Join(checks.files, ", ")
+			}
+			reply += "\nShould I skip this operation, or do you have another permitted approach in mind?"
+			msg := llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: reply}}}
+			if _, err := store.Append(SessionNode{Kind: NodeMessage, Mode: s.Mode(), Message: &msg}); err != nil {
+				return "error", err
+			}
+			s.emit(Event{Kind: EventTextDelta, TurnID: turnID, MessageID: msgID + "-denial", Text: reply})
+			return acp.StopReasonRefusal, nil
 		}
 
 		// Budgets are enforced by the gate at the top of the loop, before the next

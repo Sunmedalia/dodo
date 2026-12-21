@@ -202,13 +202,17 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			badge:      "Repair All",
 			badgeStyle: "warning",
 			action: func() {
-				bin, resolved := config.ResolveDodoBinary("")
+				var missingBin string
 				repaired, failed := 0, 0
 				for _, st := range v.harnesses {
 					if !st.SupportsHook || !st.Hooked || !st.NeedsRepair || st.SettingsPath == "" {
 						continue
 					}
-					if _, err := config.InstallExternalHook(st.ID, st.SettingsPath, bin, false); err != nil {
+					hookBin, resolved := config.ResolveHookBinary(st.ID, "")
+					if !resolved {
+						missingBin = hookBin
+					}
+					if _, err := config.InstallExternalHook(st.ID, st.SettingsPath, hookBin, false); err != nil {
 						failed++
 					} else {
 						repaired++
@@ -217,10 +221,10 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 				a.refreshConfigHarnesses(v)
 				if failed > 0 {
 					a.Toast(fmt.Sprintf("Repaired %d hook(s), %d failed", repaired, failed))
-				} else if !resolved {
-					a.Toast(fmt.Sprintf("Repaired %d hook(s) (warning: %q not in PATH)", repaired, bin))
+				} else if missingBin != "" {
+					a.Toast(fmt.Sprintf("Repaired %d hook(s) (warning: %q not in PATH)", repaired, missingBin))
 				} else {
-					a.Toast(fmt.Sprintf("Repaired %d harness hook(s) using %s", repaired, shortenHomePath(bin)))
+					a.Toast(fmt.Sprintf("Repaired %d harness hook(s)", repaired))
 				}
 			},
 		})
@@ -235,13 +239,17 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			badge:      "Install All",
 			badgeStyle: "accent",
 			action: func() {
-				bin, resolved := config.ResolveDodoBinary("")
+				var missingBin string
 				installed, failed := 0, 0
 				for _, st := range v.harnesses {
 					if !st.SupportsHook || !st.Detected || st.Hooked || st.SettingsPath == "" {
 						continue
 					}
-					if _, err := config.InstallExternalHook(st.ID, st.SettingsPath, bin, false); err != nil {
+					hookBin, resolved := config.ResolveHookBinary(st.ID, "")
+					if !resolved {
+						missingBin = hookBin
+					}
+					if _, err := config.InstallExternalHook(st.ID, st.SettingsPath, hookBin, false); err != nil {
 						failed++
 					} else {
 						installed++
@@ -250,8 +258,8 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 				a.refreshConfigHarnesses(v)
 				if failed > 0 {
 					a.Toast(fmt.Sprintf("Installed %d hook(s), %d failed", installed, failed))
-				} else if !resolved {
-					a.Toast(fmt.Sprintf("Installed hooks for %d harness(es) (warning: %q not in PATH)", installed, bin))
+				} else if missingBin != "" {
+					a.Toast(fmt.Sprintf("Installed hooks for %d harness(es) (warning: %q not in PATH)", installed, missingBin))
 				} else {
 					a.Toast(fmt.Sprintf("Installed hooks for %d detected harness(es)", installed))
 				}
@@ -669,7 +677,7 @@ func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.
 }
 
 func (a *App) installSingleHook(v *configPaneView, st config.ExternalHarnessStatus) {
-	bin, resolved := config.ResolveDodoBinary("")
+	bin, resolved := config.ResolveHookBinary(st.ID, "")
 	res, err := config.InstallExternalHook(st.ID, st.SettingsPath, bin, false)
 	if err != nil {
 		a.Toast("Install failed: " + err.Error())

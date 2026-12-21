@@ -298,6 +298,7 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 		},
 	}
 	cfg.Agents["codex"] = codexCfg
+	cfg.Agents["pi"] = config.AgentConfig{Command: "pi", Hooks: codexCfg.Hooks}
 
 	sockDir, err := os.MkdirTemp("/tmp", "dodo-hook-multi-*")
 	if err != nil {
@@ -363,6 +364,21 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "codex blocked rm") || !strings.Contains(out.String(), `"decision":"block"`) {
 		t.Fatalf("expected Codex deny reason on stderr and block JSON on stdout, stdout=%q stderr=%q", out.String(), errOut.String())
+	}
+
+	// A denial must reach Pi and leave the next frame independent.
+	out.Reset()
+	frames := codexPre + "\n" + `{"hook_event_name":"PreToolUse","tool_name":"Read"}` + "\n" + codexPre + "\n"
+	code, err = runHookCLIWithEnv([]string{"emit", "--agent", "pi", "--stream", "--strict", "--socket", sockPath, "-t", termRef}, muxCLIEnv{Stdout: &out, Stdin: strings.NewReader(frames)})
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if err != nil || code != 0 || len(lines) != 3 {
+		t.Fatalf("hook stream: %d %v %q", code, err, out.String())
+	}
+	for i, line := range lines {
+		var resp daemon.MuxHookResponse
+		if json.Unmarshal([]byte(line), &resp) != nil || (resp.Decision == "deny") != (i != 1) {
+			t.Fatalf("frame %d: %s", i, line)
+		}
 	}
 
 	// 3. Pi & OpenCode emit events update terminal pane status cleanly.

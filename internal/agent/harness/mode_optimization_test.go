@@ -180,10 +180,10 @@ func TestModeChangeDuringStreamBlocksPendingWrite(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("write was not blocked: %v", err)
 	}
-	if len(prov.requests) < 2 {
-		t.Fatal("missing tool result")
+	if len(prov.requests) != 1 {
+		t.Fatal("unexpected retry after mode denial")
 	}
-	data, _ := json.Marshal(prov.requests[1].Messages)
+	data, _ := json.Marshal(sess.store.ActiveMessages())
 	if !strings.Contains(string(data), "disabled in plan mode") {
 		t.Fatalf("missing plan denial: %s", data)
 	}
@@ -224,6 +224,11 @@ func TestModeChangeBetweenSerialWrites(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(root, "first")); err != nil || string(data) != "first" {
 		t.Fatalf("in-flight write did not finish: %q, %v", data, err)
+	}
+	history := sess.store.ActiveMessages()
+	last := history[len(history)-1]
+	if last.Role != llm.RoleAssistant || len(last.Parts) == 0 || !strings.Contains(last.Parts[0].Text, "first") {
+		t.Fatalf("denial should report prior edits: %+v", last)
 	}
 	if _, err := os.Stat(filepath.Join(root, "second")); !os.IsNotExist(err) {
 		t.Fatalf("second write should be blocked in ask mode: %v", err)

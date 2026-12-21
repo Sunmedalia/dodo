@@ -91,9 +91,10 @@ func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutpu
 		}
 		if err != nil {
 			return ToolOutput{
-				IsError: true,
-				Title:   "Bash cwd denied: " + in.CWD,
-				Text:    fmt.Sprintf("Bash cwd denied: %v", err),
+				IsError:  true,
+				Metadata: pathPolicyMetadata(err),
+				Title:    "Bash cwd denied: " + in.CWD,
+				Text:     fmt.Sprintf("Bash cwd denied: %v", err),
 			}
 		}
 		cwd = resolvedCWD
@@ -306,9 +307,10 @@ func reviewBashCommand(ctx context.Context, ec *ExecContext, in commandInput, cw
 	if hasSens {
 		if ec.SensitiveFilePolicy == "block" {
 			return &ToolOutput{
-				IsError: true,
-				Title:   "Bash blocked (sensitive file): " + sensPath,
-				Text:    fmt.Sprintf("Command references sensitive file %s, which is blocked by sensitiveFilePolicy=block.", sensPath),
+				IsError:  true,
+				Metadata: map[string]any{"permissionDenied": true},
+				Title:    "Bash blocked (sensitive file): " + sensPath,
+				Text:     fmt.Sprintf("Command references sensitive file %s, which is blocked by sensitiveFilePolicy=block.", sensPath),
 			}
 		}
 		sensitiveFile = sensPath
@@ -381,7 +383,7 @@ func reviewBashCommand(ctx context.Context, ec *ExecContext, in commandInput, cw
 			IsError:  true,
 			Metadata: meta,
 			Title:    "Command rejected: " + command,
-			Text:     "Command execution was rejected by the user. Do not retry the same command without modifying your approach or asking the user.",
+			Text:     "Command execution was rejected by the user. Stop and ask the user before proceeding. Do not retry through another tool or path.",
 		}
 	}
 	return nil

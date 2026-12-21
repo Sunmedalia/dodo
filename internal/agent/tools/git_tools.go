@@ -113,7 +113,7 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 		}
 		resolved, err := ec.Host.PathGuard().ResolveRead(ctx, root, in.Path)
 		if err != nil {
-			return "", &ToolOutput{IsError: true, Title: "Git " + action, Text: fmt.Sprintf("Git %s path denied: %v", action, err)}
+			return "", &ToolOutput{IsError: true, Metadata: pathPolicyMetadata(err), Title: "Git " + action, Text: fmt.Sprintf("Git %s path denied: %v", action, err)}
 		}
 		rel := relDisplay(displayRoot(ctx, ec), resolved, ec.Host.IsRemote())
 		if checkSensitive {

@@ -98,8 +98,8 @@ func TestModeSwitchPreservesToolPrefixAndBlocksWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(prov.reqs) < 3 {
-		t.Fatalf("expected 3 requests, got %d", len(prov.reqs))
+	if len(prov.reqs) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(prov.reqs))
 	}
 	if !reflect.DeepEqual(prov.reqs[0].Tools, prov.reqs[1].Tools) {
 		t.Fatalf("req.Tools changed across auto->ask mode switch (cache bust!): len %d vs %d", len(prov.reqs[0].Tools), len(prov.reqs[1].Tools))

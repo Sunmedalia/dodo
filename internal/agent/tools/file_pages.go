@@ -211,6 +211,11 @@ func (ReadManyTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMe
 	out := ToolOutput{Title: "ReadMany", IsError: true}
 	var b strings.Builder
 	for i, r := range results {
+		if r.Metadata["permissionDenied"] == true && out.Metadata == nil {
+			// Preserve independent successful pages, but surface the denial
+			// separately so the harness never quotes file contents in a notice.
+			out.Metadata = map[string]any{"permissionDenied": true, "denialReason": r.Text}
+		}
 		if !r.IsError {
 			out.IsError = false
 		}

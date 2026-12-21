@@ -65,7 +65,7 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		}
 	}
 	if err != nil {
-		return ToolOutput{IsError: true, Text: fmt.Sprintf("Glob denied: %v", err)}
+		return ToolOutput{IsError: true, Metadata: pathPolicyMetadata(err), Text: fmt.Sprintf("Glob denied: %v", err)}
 	}
 	win := ec.Host.TargetOS() == "windows" && !ec.Host.IsRemote()
 	scanDir := dir
@@ -237,7 +237,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 				}
 			}
 			if err != nil {
-				return ToolOutput{IsError: true, Text: fmt.Sprintf("Grep denied: %v", err)}
+				return ToolOutput{IsError: true, Metadata: pathPolicyMetadata(err), Text: fmt.Sprintf("Grep denied: %v", err)}
 			}
 			if info, serr := ec.Host.Backend().Stat(ctx, target); serr == nil && !info.IsDir {
 				onlyFile = target

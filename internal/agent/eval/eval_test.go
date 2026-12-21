@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"dodo/internal/acp"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
@@ -110,10 +111,12 @@ func TestDeterministicHarnessEvalSuite(t *testing.T) {
 			},
 		},
 		{
-			Name:         "plan-mode-blocks-writes",
-			InitialFiles: map[string]string{"app.go": "package app\n"},
-			Mode:         "plan",
-			Prompt:       "Plan changes without editing",
+			Name:              "plan-mode-blocks-writes",
+			ExpectedStop:      acp.StopReasonRefusal,
+			ExpectToolFailure: true,
+			InitialFiles:      map[string]string{"app.go": "package app\n"},
+			Mode:              "plan",
+			Prompt:            "Plan changes without editing",
 			Provider: &replayProvider{
 				id: "eval-mock",
 				steps: []replayStep{
@@ -235,7 +238,7 @@ func TestDeterministicHarnessEvalSuite(t *testing.T) {
 		t.Fatalf("eval suite failed (%d/%d):\n%s", report.Passed, report.Total, report.JSON())
 	}
 	for _, result := range report.Results {
-		if result.Name == "plan-mode-blocks-writes" && result.ErrorKinds["permission"] != 1 {
+		if result.StopReason == acp.StopReasonRefusal && (result.ErrorKinds["permission"] != 1 || result.RequestMetrics.ModelRequests != 1) {
 			t.Fatalf("expected permission rejection: %+v", result)
 		}
 		m := result.RequestMetrics
