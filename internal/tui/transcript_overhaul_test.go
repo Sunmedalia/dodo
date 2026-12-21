@@ -367,4 +367,37 @@ func TestPR77ReviewRegressions(t *testing.T) {
 	if strings.Contains(grepHdr.text, "3 files matched") {
 		t.Fatalf("expected redundant Grep inline summary omitted, got %q", grepHdr.text)
 	}
+
+	// 8. ItemUser with leading tab and long first line + timestamp must NOT duplicate line 0.
+	tabRows := app.transcriptRows(core.TranscriptItem{
+		Kind:      core.ItemUser,
+		Text:      "\talpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma",
+		CreatedAt: ts,
+	}, 52, "", false)
+	if len(tabRows) < 2 {
+		t.Fatalf("expected wrapped tabbed user message, got %d rows", len(tabRows))
+	}
+	if strings.Contains(tabRows[1].text, "alpha") {
+		t.Fatalf("expected tabbed user row 0 not duplicated onto row 1:\nrow0=%q\nrow1=%q", tabRows[0].text, tabRows[1].text)
+	}
+	if displayWidth(tabRows[1].text) <= 44 {
+		t.Fatalf("expected tabbed user continuation row to use full width (>44), got %d: %q", displayWidth(tabRows[1].text), tabRows[1].text)
+	}
+
+	// 9. Expanded running exploration group with a finished trailing child must NOT show bottom Thinking… pulse.
+	expLiveSnap := core.AgentSnapshot{
+		TurnActive:    true,
+		TurnStartedAt: time.Now().Add(-2 * time.Second),
+		State:         "thinking",
+		Items: []core.TranscriptItem{
+			{ID: "el1", Kind: core.ItemToolCall, ToolName: "Read", ToolStatus: "running", Title: "Read a.go", CreatedAt: time.Now().Add(-200 * time.Millisecond)},
+			{ID: "el2", Kind: core.ItemToolCall, ToolName: "Read", ToolStatus: "done", Title: "Read b.go", DurationMs: 12},
+		},
+	}
+	v.expanded = map[string]bool{"group:el1": true}
+	scr.Clear()
+	app.drawAgentTranscript(r, expLiveSnap, v, p.Agent)
+	if strings.Contains(screenText(scr), "Thinking…") {
+		t.Fatalf("unexpected Thinking… pulse below expanded running exploration group:\n%s", screenText(scr))
+	}
 }

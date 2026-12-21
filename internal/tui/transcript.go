@@ -768,6 +768,9 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					for cIdx, child := range visibleChildren {
 						item(child, true, cIdx == len(visibleChildren)-1)
 					}
+					if running > 0 {
+						lastVisibleAnimating = true
+					}
 				}
 				i = j
 				continue
@@ -1281,15 +1284,16 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 			var rewrapped []string
 			for pIdx, para := range strings.Split(strings.ReplaceAll(it.Text, "\r\n", "\n"), "\n") {
 				if pIdx == 0 {
-					head := wrapWordText(para, firstW)
-					if len(head) == 0 {
+					if para == "" {
 						rewrapped = append(rewrapped, "")
 						continue
 					}
-					rewrapped = append(rewrapped, head[0])
-					rest := strings.TrimLeft(strings.TrimPrefix(para, strings.TrimRight(head[0], " ")), " ")
-					if rest != "" {
-						rewrapped = append(rewrapped, wrapWordText(rest, fullW)...)
+					for _, lineRuns := range wrapStyledRuns([]styledRun{{text: expandTabs(para, 2)}}, firstW, fullW) {
+						var sb strings.Builder
+						for _, rn := range lineRuns {
+							sb.WriteString(rn.text)
+						}
+						rewrapped = append(rewrapped, sb.String())
 					}
 				} else {
 					rewrapped = append(rewrapped, wrapWordText(para, fullW)...)
@@ -1833,24 +1837,6 @@ func hasUnifiedDiffHunk(lines []string) bool {
 		}
 	}
 	return false
-}
-
-func looksLikeUnifiedDiff(lines []string) bool {
-	hasHunk, hasPlus, hasMinus := false, false, false
-	for _, l := range lines {
-		if strings.HasPrefix(l, "@@ ") {
-			hasHunk = true
-		} else if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
-			hasPlus = true
-		} else if strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "---") {
-			hasMinus = true
-		}
-	}
-	return hasHunk || (hasPlus && hasMinus)
-}
-
-func (a *App) formatToolArgs(raw string, bodyW int) []toolBodyEntry {
-	return a.formatToolArgsFiltered("", raw, false, bodyW)
 }
 
 func (a *App) formatToolArgsFiltered(toolName, raw string, isDiff bool, bodyW int) []toolBodyEntry {

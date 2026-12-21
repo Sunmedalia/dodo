@@ -140,6 +140,12 @@ func TestSummarizeToolResult(t *testing.T) {
 	if s, _ := SummarizeToolResult("Grep", "a.go:3\nb.go:2", "", nil, false); s != "5 matches in 2 files" {
 		t.Fatalf("Grep count summary = %q", s)
 	}
+	if s, _ := SummarizeToolResult("Grep", "C:/tmp/a.go\nC:/tmp/b.go", "", nil, false); s != "2 files matched" {
+		t.Fatalf("Grep Windows path files_with_matches summary = %q", s)
+	}
+	if s, _ := SummarizeToolResult("Grep", "C:/tmp/a.go:3\nC:/tmp/b.go:2", "", nil, false); s != "5 matches in 2 files" {
+		t.Fatalf("Grep Windows path count summary = %q", s)
+	}
 	if s, _ := SummarizeToolResult("Grep", "No matches found.", "", nil, false); s != "No matches" {
 		t.Fatalf("Grep no matches summary = %q", s)
 	}

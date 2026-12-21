@@ -408,7 +408,7 @@ func SummarizeToolResult(toolName, rawText, termTail string, diffs []tools.FileD
 			}
 			nonSkipLines++
 			if !sawFileHeaders {
-				colonIdx := strings.IndexByte(t, ':')
+				colonIdx := grepSplitColon(t)
 				if colonIdx < 0 {
 					plainFileLines++
 					continue
@@ -665,6 +665,18 @@ func summarizeCommandResult(normRaw, termTail string, isError bool) (summary str
 		return compactOneLine(nonEmpty[0], 100), cleanDetail
 	}
 	return fmt.Sprintf("%s (+%d lines)", compactOneLine(nonEmpty[len(nonEmpty)-1], 84), len(nonEmpty)-1), cleanDetail
+}
+
+func grepSplitColon(s string) int {
+	offset := 0
+	// Skip a Windows drive-letter colon such as "C:/tmp/a.go" or "C:\tmp\a.go".
+	if len(s) >= 3 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':' && (s[2] == '/' || s[2] == '\\') {
+		offset = 2
+	}
+	if idx := strings.IndexByte(s[offset:], ':'); idx >= 0 {
+		return offset + idx
+	}
+	return -1
 }
 
 func displayToolPath(p, workspaceRoot string) string {
