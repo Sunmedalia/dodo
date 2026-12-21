@@ -76,7 +76,7 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
 
   if (tab.zoomedPaneId && panesByID.has(tab.zoomedPaneId)) {
     return (
-      <div className="w-full h-full min-w-0 min-h-0 p-1">
+      <div className="w-full h-full min-w-0 min-h-0 p-2">
         {renderLeaf(tab.zoomedPaneId, true)}
       </div>
     )
@@ -91,7 +91,7 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
   }
 
   return (
-    <div className="w-full h-full min-w-0 min-h-0 p-1">
+    <div className="w-full h-full min-w-0 min-h-0 p-2">
       <SplitNode
         node={tab.layout}
         path={[]}
@@ -182,16 +182,16 @@ const SplitNode: React.FC<SplitNodeProps> = ({
         />
       </div>
 
-      {/* 6px hit-area, 1px crisp visual seam */}
+      {/* 8px floating rounded-pill gutter */}
       <div
         onPointerDown={onPointerDown}
-        className={`relative shrink-0 group z-10 ${isHorizontal ? 'w-[5px] cursor-col-resize' : 'h-[5px] cursor-row-resize'}`}
+        className={`relative shrink-0 group z-10 flex items-center justify-center ${isHorizontal ? 'w-[8px] cursor-col-resize' : 'h-[8px] cursor-row-resize'}`}
       >
         <div
-          className={`absolute transition-colors group-hover:bg-[var(--accent)] ${
-            isHorizontal ? 'inset-y-0 left-[2px] w-[1px]' : 'inset-x-0 top-[2px] h-[1px]'
+          className={`rounded-full transition-all duration-150 opacity-0 group-hover:opacity-100 ${
+            isHorizontal ? 'w-[3px] h-10' : 'h-[3px] w-10'
           }`}
-          style={{ background: 'transparent' }}
+          style={{ background: 'var(--accent)', boxShadow: '0 0 10px color-mix(in srgb, var(--accent) 60%, transparent)' }}
         />
       </div>
 

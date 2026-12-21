@@ -46,14 +46,11 @@ export const QuickOpenModal: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4">
       <div
-        className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
+        className="absolute inset-0 bg-black/35 backdrop-blur-[4px]"
         onClick={() => setQuickOpenModalOpen(false)}
       />
-      <div
-        className="relative w-full max-w-lg rounded-[var(--radius)] shadow-2xl overflow-hidden flex flex-col"
-        style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-      >
-        <div className="flex items-center gap-2 px-3 h-11" style={{ borderBottom: '1px solid var(--border)' }}>
+      <div className="dodo-glass-sheet relative w-full max-w-lg overflow-hidden flex flex-col">
+        <div className="flex items-center gap-2 px-3.5 h-12" style={{ borderBottom: '1px solid var(--glass-border)' }}>
           <Search size={15} style={{ color: 'var(--muted)' }} />
           <input
             ref={inputRef}

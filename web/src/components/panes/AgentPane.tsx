@@ -440,7 +440,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   return (
     <div
       className="flex flex-col w-full h-full min-w-0 min-h-0"
-      style={{ background: 'var(--bg)' }}
+      style={{ background: 'transparent' }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         const files = Array.from(e.dataTransfer.files || []).filter((f) => f.type.startsWith('image/'))
@@ -452,8 +452,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     >
       {/* Agent Sub-Toolbar */}
       <div
-        className="px-2.5 h-8 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
-        style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
+        className="dodo-glass-pane-header px-3 h-9 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <Sparkles size={12} style={{ color: 'var(--accent)' }} className="shrink-0" />
@@ -748,29 +747,31 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col"
-        style={{ gap: 'var(--msg-gap)' }}
+        className="flex-1 min-h-0 overflow-y-auto px-4 py-4"
       >
+        <div
+          className="max-w-[820px] w-full mx-auto flex flex-col min-h-full"
+          style={{ gap: 'var(--msg-gap)' }}
+        >
         {items.length === 0 && perms.length === 0 ? (
           <div className="my-auto max-w-xl w-full mx-auto flex flex-col items-center gap-4 py-6">
             <div className="text-center">
-              <div className="text-[18px] font-semibold tracking-tight flex items-center justify-center gap-2">
+              <div className="text-[19px] font-semibold tracking-tight flex items-center justify-center gap-2">
                 <Sparkles size={18} style={{ color: 'var(--accent)' }} />
                 <span>Start with dodo</span>
               </div>
-              <p className="text-[12.5px] mt-1" style={{ color: 'var(--muted)' }}>
+              <p className="text-[12.5px] mt-1.5" style={{ color: 'var(--muted)' }}>
                 Type a prompt below for the native agent, or quick-launch an installed CLI agent in a dedicated terminal tab.
               </p>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 w-full">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 w-full">
               {launchTools.map((tool) => (
                 <button
                   key={tool.id}
                   type="button"
                   onClick={() => void newTab('terminal', tool.id)}
-                  className="p-3 rounded-[var(--radius)] text-left transition-colors hover:bg-[var(--raised)] flex flex-col gap-1"
-                  style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                  className="dodo-glass-pill p-3 rounded-[14px] text-left transition-all hover:scale-[1.015] flex flex-col gap-1"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-semibold text-[12.5px]">{tool.label}</span>
@@ -784,8 +785,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
               <button
                 type="button"
                 onClick={() => void newTab('terminal')}
-                className="p-3 rounded-[var(--radius)] text-left transition-colors hover:bg-[var(--raised)] flex flex-col gap-1"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                className="dodo-glass-pill p-3 rounded-[14px] text-left transition-all hover:scale-[1.015] flex flex-col gap-1"
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="font-semibold text-[12.5px]">Terminal</span>
@@ -804,11 +804,12 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                 return (
                   <div
                     key={item.id}
-                    className="rounded-[var(--radius)] max-w-[92%] self-end"
+                    className="rounded-[14px] max-w-[88%] self-end shadow-sm"
                     style={{
                       padding: 'var(--msg-pad)',
-                      background: 'var(--selection)',
-                      border: '1px solid color-mix(in srgb, var(--accent) 35%, var(--border))',
+                      background: 'color-mix(in srgb, var(--selection) 78%, transparent)',
+                      border: '1px solid color-mix(in srgb, var(--accent) 32%, var(--glass-border))',
+                      boxShadow: 'var(--glass-specular)',
                     }}
                   >
                     <div className="text-[10px] uppercase tracking-wider font-semibold mb-1" style={{ color: 'var(--accent)' }}>
@@ -888,10 +889,12 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
             )}
           </>
         )}
+        </div>
       </div>
 
-      {/* Composer */}
-      <div className="px-3 pb-2.5 pt-1.5 shrink-0" style={{ borderTop: '1px solid var(--border)', background: 'var(--surface)' }}>
+      {/* Floating Glass Composer Capsule */}
+      <div className="mx-3 mb-3 pt-1 shrink-0" style={{ background: 'transparent' }}>
+        <div className="max-w-[820px] w-full mx-auto">
         {/* Queued messages bar */}
         {queued.length > 0 && (
           <div className="mb-1.5 px-2 py-1 rounded text-[11px] flex items-center gap-1.5" style={{ background: 'var(--raised)', color: 'var(--muted)' }}>
@@ -976,10 +979,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
               ))}
             </div>
           )}
-          <div
-            className="rounded-[var(--radius)] p-2 flex items-end gap-2"
-            style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
-          >
+          <div className="dodo-glass-composer p-2.5 flex items-end gap-2">
             <textarea
               ref={textareaRef}
               value={prompt}
@@ -1045,7 +1045,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
             <button
               type="button"
               onClick={() => void handleSubmit(false)}
-              className="h-7 px-3 rounded-[var(--radius-sm)] inline-flex items-center gap-1 text-[12px] font-semibold shrink-0"
+              className="h-7 px-3.5 rounded-full inline-flex items-center gap-1 text-[12px] font-semibold shrink-0 transition-transform hover:scale-[1.02]"
               style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
             >
               <Send size={12} />
@@ -1055,7 +1055,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         </div>
 
         {/* Telemetry footer */}
-        <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px] font-mono-code tabular-nums" style={{ color: 'var(--muted)' }}>
+        <div className="mt-1.5 px-1 flex items-center justify-between gap-2 text-[10.5px] font-mono-code tabular-nums" style={{ color: 'var(--muted)' }}>
           <div className="flex items-center gap-2.5 flex-wrap">
             {ctxWindow > 0 && (
               <span className="inline-flex items-center gap-1.5">
@@ -1077,6 +1077,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
             {ag && ag.outputTokensPerSecond > 0 && <span>{ag.outputTokensPerSecond.toFixed(0)} t/s</span>}
           </div>
           <span className="opacity-70">{ag?.state || 'ready'}</span>
+        </div>
         </div>
       </div>
     </div>

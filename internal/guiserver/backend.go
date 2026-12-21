@@ -116,19 +116,50 @@ func (d *DaemonBackend) Subscribe(ctx context.Context, req daemon.MuxSubscribeRe
 // Hub aggregates either a single DirectBackend (--no-daemon) or all discovered
 // multi-project daemons for a given configPath.
 type Hub struct {
-	cfgPath    string
-	daemonMode bool
-	spawnFn    func(ctx context.Context, root string) (string, string, error) // returns (id, sockPath, err)
-
-	mu     sync.RWMutex
-	direct *DirectBackend
+	cfgPath       string
+	daemonMode    bool
+	spawnFn       func(ctx context.Context, root string) (string, string, error) // returns (id, sockPath, err)
+	mu            sync.RWMutex
+	direct        *DirectBackend
+	directMap     map[string]*DirectBackend
+	directFactory func(root string) (*core.WorkspaceManager, error)
 }
 
 // NewDirectHub creates a Hub backed by a single in-process WorkspaceManager.
 func NewDirectHub(root string, mgr *core.WorkspaceManager) *Hub {
+	d := NewDirectBackend("local", root, mgr)
 	return &Hub{
 		daemonMode: false,
-		direct:     NewDirectBackend("local", root, mgr),
+		direct:     d,
+		directMap:  map[string]*DirectBackend{d.id: d},
+	}
+}
+
+// SetDirectFactory enables standalone multi-project opening in direct mode (used by Dodo Desktop).
+func (h *Hub) SetDirectFactory(fn func(root string) (*core.WorkspaceManager, error)) {
+	h.mu.Lock()
+	h.directFactory = fn
+	h.mu.Unlock()
+}
+
+// Close shuts down all direct in-process workspace managers managed by this Hub.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	seen := map[*core.WorkspaceManager]bool{}
+	var managers []*core.WorkspaceManager
+	if h.direct != nil && h.direct.mgr != nil && !seen[h.direct.mgr] {
+		seen[h.direct.mgr] = true
+		managers = append(managers, h.direct.mgr)
+	}
+	for _, d := range h.directMap {
+		if d != nil && d.mgr != nil && !seen[d.mgr] {
+			seen[d.mgr] = true
+			managers = append(managers, d.mgr)
+		}
+	}
+	h.mu.Unlock()
+	for _, m := range managers {
+		m.Close()
 	}
 }
 
@@ -151,23 +182,35 @@ func stableStoppedID(root string) string {
 func (h *Hub) ListProjects() ([]ProjectSummary, error) {
 	if !h.daemonMode {
 		h.mu.RLock()
-		d := h.direct
-		h.mu.RUnlock()
-		if d == nil {
-			return nil, nil
+		items := make([]*DirectBackend, 0, len(h.directMap)+1)
+		seen := map[string]bool{}
+		if h.direct != nil {
+			seen[h.direct.id] = true
+			items = append(items, h.direct)
 		}
-		stats := d.mgr.GlobalStats()
-		return []ProjectSummary{{
-			ID:                 d.id,
-			Root:               d.root,
-			Name:               filepath.Base(d.root),
-			Running:            true,
-			Direct:             true,
-			ActiveAgents:       stats.ActiveAgents,
-			PendingPermissions: stats.PendingPermissions,
-			Terminals:          stats.Terminals,
-			PendingReviews:     stats.PendingReviews,
-		}}, nil
+		for _, d := range h.directMap {
+			if d != nil && !seen[d.id] {
+				seen[d.id] = true
+				items = append(items, d)
+			}
+		}
+		h.mu.RUnlock()
+		out := make([]ProjectSummary, 0, len(items))
+		for _, d := range items {
+			stats := d.mgr.GlobalStats()
+			out = append(out, ProjectSummary{
+				ID:                 d.id,
+				Root:               d.root,
+				Name:               filepath.Base(d.root),
+				Running:            true,
+				Direct:             true,
+				ActiveAgents:       stats.ActiveAgents,
+				PendingPermissions: stats.PendingPermissions,
+				Terminals:          stats.Terminals,
+				PendingReviews:     stats.PendingReviews,
+			})
+		}
+		return out, nil
 	}
 	projects, err := daemon.Projects(h.cfgPath)
 	if err != nil {
@@ -207,7 +250,11 @@ func (h *Hub) ResolveBackend(id string) (ProjectBackend, error) {
 	if !h.daemonMode {
 		h.mu.RLock()
 		d := h.direct
+		mapped := h.directMap[id]
 		h.mu.RUnlock()
+		if mapped != nil {
+			return mapped, nil
+		}
 		if d == nil {
 			return nil, errors.New("no direct backend available")
 		}
@@ -262,14 +309,59 @@ func (h *Hub) OpenProject(ctx context.Context, rawDir string) (ProjectSummary, e
 	if !h.daemonMode {
 		h.mu.RLock()
 		d := h.direct
-		h.mu.RUnlock()
-		if d != nil && daemon.CanonicalPath(d.root) == canon {
-			list, _ := h.ListProjects()
-			if len(list) > 0 {
-				return list[0], nil
+		factory := h.directFactory
+		var existing *DirectBackend
+		for _, cand := range h.directMap {
+			if cand != nil && daemon.CanonicalPath(cand.root) == canon {
+				existing = cand
+				break
 			}
 		}
-		return ProjectSummary{}, errors.New("opening additional projects requires daemon mode (remove --no-daemon)")
+		if existing == nil && d != nil && daemon.CanonicalPath(d.root) == canon {
+			existing = d
+		}
+		h.mu.RUnlock()
+		if existing != nil {
+			stats := existing.mgr.GlobalStats()
+			return ProjectSummary{
+				ID:                 existing.id,
+				Root:               existing.root,
+				Name:               filepath.Base(existing.root),
+				Running:            true,
+				Direct:             true,
+				ActiveAgents:       stats.ActiveAgents,
+				PendingPermissions: stats.PendingPermissions,
+				Terminals:          stats.Terminals,
+				PendingReviews:     stats.PendingReviews,
+			}, nil
+		}
+		if factory == nil {
+			return ProjectSummary{}, errors.New("opening additional projects requires daemon mode (remove --no-daemon)")
+		}
+		mgr, ferr := factory(canon)
+		if ferr != nil {
+			return ProjectSummary{}, ferr
+		}
+		id := stableStoppedID(canon)
+		nb := NewDirectBackend(id, canon, mgr)
+		h.mu.Lock()
+		if h.directMap == nil {
+			h.directMap = map[string]*DirectBackend{}
+		}
+		h.directMap[id] = nb
+		h.mu.Unlock()
+		stats := mgr.GlobalStats()
+		return ProjectSummary{
+			ID:                 id,
+			Root:               canon,
+			Name:               filepath.Base(canon),
+			Running:            true,
+			Direct:             true,
+			ActiveAgents:       stats.ActiveAgents,
+			PendingPermissions: stats.PendingPermissions,
+			Terminals:          stats.Terminals,
+			PendingReviews:     stats.PendingReviews,
+		}, nil
 	}
 	if h.spawnFn == nil {
 		return ProjectSummary{}, errors.New("daemon spawning is not configured")

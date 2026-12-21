@@ -500,15 +500,15 @@ export const TasksDrawer: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" data-testid="tasks-drawer">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-[1px]" onClick={() => setTasksDrawerOpen(false)} />
+      <div className="absolute inset-0 bg-black/35 backdrop-blur-[3px]" onClick={() => setTasksDrawerOpen(false)} />
       <div
-        className="relative w-[92vw] max-w-5xl h-full shadow-2xl flex flex-col"
-        style={{ background: 'var(--bg)', color: 'var(--fg)', borderLeft: '1px solid var(--border)' }}
+        className="dodo-glass-sheet dodo-slide-right relative m-2 w-[92vw] max-w-5xl h-[calc(100%-16px)] flex flex-col overflow-hidden"
+        style={{ color: 'var(--fg)' }}
       >
         {/* Header */}
         <div
           className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0"
-          style={{ background: 'var(--chrome)', borderBottom: '1px solid var(--border)' }}
+          style={{ background: 'var(--glass-pane-header)', borderBottom: '1px solid var(--glass-border)' }}
         >
           <div className="flex items-center gap-2 min-w-0">
             <ListChecks size={16} style={{ color: 'var(--accent)' }} />

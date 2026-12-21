@@ -1,3 +1,4 @@
+import { getDesktopConfig } from './desktop'
 import type { MuxEvent, ProjectSummary } from './types'
 
 export type EventsMessage =
@@ -19,8 +20,12 @@ export function connectEventsWS(opts: EventsClientOptions): () => void {
   let timer: number | null = null
   let attempt = 0
 
+  const cfg = getDesktopConfig()
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const url = `${wsProto}//${window.location.host}/api/v1/events/ws?projectId=${encodeURIComponent(opts.projectId)}`
+  const params = new URLSearchParams({ projectId: opts.projectId })
+  if (cfg.isDesktop && cfg.token) params.set('token', cfg.token)
+  const wsBase = cfg.isDesktop ? cfg.wsBaseUrl : `${wsProto}//${window.location.host}`
+  const url = `${wsBase}/api/v1/events/ws?${params.toString()}`
 
   const connect = () => {
     if (closed) return

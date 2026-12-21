@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Eye, Lock, Unlock } from 'lucide-react'
+import { openExternalURL } from '../../api/desktop'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
 export const StatusBar: React.FC = () => {
@@ -9,6 +10,7 @@ export const StatusBar: React.FC = () => {
     snapshot,
     activeTheme,
     density,
+    glassMaterial,
     passthroughLock,
     togglePassthroughLock,
     toggleSyncInput,
@@ -38,11 +40,10 @@ export const StatusBar: React.FC = () => {
     <footer
       style={{
         height: 'var(--statusbar-h)',
-        background: 'var(--chrome)',
-        borderTop: '1px solid var(--border)',
+        borderTop: '1px solid var(--glass-border)',
         color: 'var(--muted)',
       }}
-      className="flex items-center justify-between gap-3 px-2.5 text-[11px] shrink-0 select-none relative z-20"
+      className="dodo-glass-chrome flex items-center justify-between gap-3 px-3.5 text-[11px] shrink-0 select-none relative z-20"
     >
       <div className="flex items-center gap-3 min-w-0">
         <span className="inline-flex items-center gap-1.5 shrink-0">
@@ -65,16 +66,15 @@ export const StatusBar: React.FC = () => {
       <div className="flex items-center gap-2.5 shrink-0">
         {/* Listening ports quick links */}
         {(snapshot?.ports || []).slice(0, 3).map((pt) => (
-          <a
+          <button
             key={`${pt.paneId}-${pt.port}`}
-            href={pt.url || `http://127.0.0.1:${pt.port}`}
-            target="_blank"
-            rel="noreferrer"
-            className="font-mono-code px-1.5 rounded hover:underline"
-            style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success)' }}
+            type="button"
+            onClick={() => openExternalURL(pt.url || `http://127.0.0.1:${pt.port}`)}
+            className="font-mono-code px-2 py-0.5 rounded-full hover:brightness-110 transition"
+            style={{ background: 'color-mix(in srgb, var(--success) 16%, transparent)', color: 'var(--success)', border: '1px solid color-mix(in srgb, var(--success) 30%, transparent)' }}
           >
             :{pt.port}
-          </a>
+          </button>
         ))}
 
         {/* Restore Hidden panes */}
@@ -138,8 +138,8 @@ export const StatusBar: React.FC = () => {
           <span className="hidden md:inline">{passthroughLock ? 'PTY Locked' : 'Shortcuts'}</span>
         </button>
 
-        <span className="hidden sm:inline opacity-80">
-          {activeTheme.label} · {density}
+        <span className="hidden sm:inline opacity-75">
+          {activeTheme.label} · {density} · {glassMaterial === 'liquid-glass' ? 'Glass' : glassMaterial === 'frosted' ? 'Frosted' : 'Solid'}
         </span>
       </div>
     </footer>

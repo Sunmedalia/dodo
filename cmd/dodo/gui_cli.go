@@ -34,6 +34,9 @@ func runGUICLI(args []string, webMode bool) (int, error) {
 	addr := fs.String("addr", defaultAddr, "HTTP listen address (default loopback)")
 	noOpen := fs.Bool("no-open", defaultNoOpen, "do not automatically open the browser")
 	noDaemon := fs.Bool("no-daemon", false, "run single-process in foreground without background daemon")
+	multiDirect := fs.Bool("multi-direct", false, "allow opening multiple projects in-process without background daemon")
+	desktopOrigin := fs.String("desktop-origin", "", "comma-separated extra allowed origins for desktop WebView shell")
+	printJSONReady := fs.Bool("json-ready", false, "print one-line JSON bootstrap metadata on stdout")
 	cfgPath := fs.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
 	devProxy := fs.String("dev-proxy", "", "reverse-proxy frontend assets to Vite dev server URL")
 	if err := fs.Parse(args); err != nil {
@@ -55,19 +58,30 @@ func runGUICLI(args []string, webMode bool) (int, error) {
 	var cleanupFn func()
 
 	if *noDaemon || !daemon.Supported() {
-		cfg, err := config.LoadWithOptions(config.LoadOptions{
-			GlobalPath:    absCfg,
-			WorkspaceRoot: targetDir,
-		})
+		makeMgr := func(root string) (*core.WorkspaceManager, error) {
+			cfg, err := config.LoadWithOptions(config.LoadOptions{
+				GlobalPath:    absCfg,
+				WorkspaceRoot: root,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return core.NewWorkspaceManager(core.ManagerOptions{
+				Root:   root,
+				Config: cfg,
+			}), nil
+		}
+		mgr, err := makeMgr(targetDir)
 		if err != nil {
 			return 1, err
 		}
-		mgr := core.NewWorkspaceManager(core.ManagerOptions{
-			Root:   targetDir,
-			Config: cfg,
-		})
-		cleanupFn = mgr.Close
 		hub = guiserver.NewDirectHub(targetDir, mgr)
+		if *multiDirect {
+			hub.SetDirectFactory(makeMgr)
+			cleanupFn = hub.Close
+		} else {
+			cleanupFn = mgr.Close
+		}
 		defaultProjectID = "local"
 	} else {
 		spawnFn := func(ctx context.Context, root string) (string, string, error) {
@@ -85,12 +99,20 @@ func runGUICLI(args []string, webMode bool) (int, error) {
 		defer cleanupFn()
 	}
 
+	var extraOrigins []string
+	for _, raw := range strings.Split(*desktopOrigin, ",") {
+		if t := strings.TrimSpace(raw); t != "" {
+			extraOrigins = append(extraOrigins, t)
+		}
+	}
 	srv, err := guiserver.New(guiserver.Options{
-		ListenAddr:       *addr,
-		Version:          version,
-		DevProxyURL:      *devProxy,
-		Hub:              hub,
-		DefaultProjectID: defaultProjectID,
+		ListenAddr:          *addr,
+		Version:             version,
+		DevProxyURL:         *devProxy,
+		Hub:                 hub,
+		DefaultProjectID:    defaultProjectID,
+		ExtraAllowedOrigins: extraOrigins,
+		AllowQueryTokenWS:   len(extraOrigins) > 0,
 	})
 	if err != nil {
 		return 1, err
@@ -108,8 +130,12 @@ func runGUICLI(args []string, webMode bool) (int, error) {
 	}
 
 	launchURL := srv.LaunchURL()
-	fmt.Printf("Dodo %s listening on http://%s\n", strings.ToUpper(cmdName), boundAddr)
-	fmt.Printf("Open: %s\n", launchURL)
+	if *printJSONReady {
+		fmt.Printf(`{"addr":%q,"token":%q,"defaultProjectId":%q}`+"\n", boundAddr, srv.AuthToken(), defaultProjectID)
+	} else {
+		fmt.Printf("Dodo %s listening on http://%s\n", strings.ToUpper(cmdName), boundAddr)
+		fmt.Printf("Open: %s\n", launchURL)
+	}
 	if !*noOpen {
 		openBrowser(launchURL)
 	}

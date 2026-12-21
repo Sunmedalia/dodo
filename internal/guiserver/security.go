@@ -48,10 +48,37 @@ func (s *Server) isAllowedHost(hostHeader string) bool {
 	return false
 }
 
+func normalizeAllowedOrigins(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	for _, o := range raw {
+		o = strings.TrimRight(strings.ToLower(strings.TrimSpace(o)), "/")
+		if o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+func (s *Server) isExtraAllowedOrigin(origin string) bool {
+	if len(s.extraAllowedOrigins) == 0 || origin == "" {
+		return false
+	}
+	norm := strings.TrimRight(strings.ToLower(strings.TrimSpace(origin)), "/")
+	for _, allowed := range s.extraAllowedOrigins {
+		if norm == allowed {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) isAllowedOrigin(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		// Non-browser clients (e.g. curl/tests) or same-origin navigations may omit Origin.
+		return true
+	}
+	if s.isExtraAllowedOrigin(origin) {
 		return true
 	}
 	u, err := url.Parse(origin)
@@ -74,6 +101,12 @@ func (s *Server) isAuthenticated(r *http.Request) bool {
 			return true
 		}
 	}
+	if s.allowQueryTokenWS && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		tok := strings.TrimSpace(r.URL.Query().Get("token"))
+		if tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.authToken)) == 1 {
+			return true
+		}
+	}
 	return false
 }
 
@@ -82,6 +115,22 @@ func (s *Server) secureMiddleware(next http.Handler) http.Handler {
 		s.setSecurityHeaders(w)
 		if !s.isAllowedHost(r.Host) {
 			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		extraOK := s.isExtraAllowedOrigin(origin)
+		if extraOK {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Add("Vary", "Origin")
+		}
+		if r.Method == http.MethodOptions {
+			if extraOK {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			http.Error(w, "forbidden origin", http.StatusForbidden)
 			return
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete || r.Method == http.MethodPatch {

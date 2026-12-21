@@ -130,11 +130,57 @@ const WorkbenchApp: React.FC = () => {
     zoomPane,
     switchWorkspace,
     hidePane,
+    openProjectFolderDialog,
+    saveSession,
+    restoreSession,
+    setGlassMaterial,
+    toggleZenMode,
   } = useWorkbenchStore()
 
   useEffect(() => {
     void bootstrap()
   }, [bootstrap])
+
+  // Native macOS desktop menu action bridge (Wails v3 -> WebView)
+  useEffect(() => {
+    const onDesktopAction = (ev: Event) => {
+      const action = (ev as CustomEvent<string>).detail
+      if (!action) return
+      switch (action) {
+        case 'open-folder': void openProjectFolderDialog(); break
+        case 'new-workspace': setNewWorkspaceModalOpen(true); break
+        case 'save-session': void saveSession(); break
+        case 'restore-session': void restoreSession(false); break
+        case 'open-settings': void togglePaneKind('config'); break
+        case 'command-palette': setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen); break
+        case 'quick-open': setQuickOpenModalOpen(true); break
+        case 'toggle-sidebar': toggleSidebar(); break
+        case 'open-scripts': setScriptsModalOpen(true); break
+        case 'open-tasks': setTasksDrawerOpen(true); break
+        case 'toggle-floating': void toggleFloatingTerminal(); break
+        case 'toggle-zen': toggleZenMode(); break
+        case 'material:liquid-glass': setGlassMaterial('liquid-glass'); break
+        case 'material:frosted': setGlassMaterial('frosted'); break
+        case 'material:solid': setGlassMaterial('solid'); break
+      }
+    }
+    window.addEventListener('dodo-desktop-action', onDesktopAction)
+    return () => window.removeEventListener('dodo-desktop-action', onDesktopAction)
+  }, [
+    openProjectFolderDialog,
+    setNewWorkspaceModalOpen,
+    saveSession,
+    restoreSession,
+    togglePaneKind,
+    setCommandPaletteOpen,
+    setQuickOpenModalOpen,
+    toggleSidebar,
+    setScriptsModalOpen,
+    setTasksDrawerOpen,
+    toggleFloatingTerminal,
+    toggleZenMode,
+    setGlassMaterial,
+  ])
 
   // Global Dodo keyboard shortcuts
   useEffect(() => {
@@ -214,7 +260,7 @@ const WorkbenchApp: React.FC = () => {
   const activeTab = activeWS?.tabs.find((t) => t.active) || activeWS?.tabs[0]
 
   return (
-    <div className="w-full h-full flex flex-col overflow-hidden" style={{ background: 'var(--bg)', color: 'var(--fg)' }}>
+    <div className="w-full h-full flex flex-col overflow-hidden" style={{ background: 'transparent', color: 'var(--fg)' }}>
       <TopBar />
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <Sidebar />
@@ -254,11 +300,10 @@ const WorkbenchApp: React.FC = () => {
               <div
                 key={t.id}
                 onClick={() => dismissToast(t.id)}
-                className="px-3 py-2 rounded-[var(--radius-sm)] shadow-xl text-[12px] cursor-pointer"
+                className="dodo-glass-sheet px-3.5 py-2.5 text-[12px] cursor-pointer"
                 style={{
-                  background: 'var(--surface)',
+                  borderRadius: 12,
                   color: 'var(--fg)',
-                  border: `1px solid color-mix(in srgb, ${accent} 55%, var(--border))`,
                   borderLeft: `3px solid ${accent}`,
                 }}
               >

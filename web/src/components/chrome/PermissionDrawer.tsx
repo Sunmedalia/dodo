@@ -19,16 +19,15 @@ export const PermissionDrawer: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div
-        className="absolute inset-0 bg-black/45 backdrop-blur-[1px]"
+        className="absolute inset-0 bg-black/30 backdrop-blur-[3px]"
         onClick={() => setPermissionDrawerOpen(false)}
       />
       <aside
-        className="relative w-full max-w-md h-full flex flex-col shadow-2xl"
-        style={{ background: 'var(--surface)', borderLeft: '1px solid var(--border)' }}
+        className="dodo-glass-sheet dodo-slide-right relative m-2 w-full max-w-md h-[calc(100%-16px)] flex flex-col overflow-hidden"
       >
         <div
           className="h-12 px-4 flex items-center justify-between shrink-0"
-          style={{ borderBottom: '1px solid var(--border)' }}
+          style={{ background: 'var(--glass-pane-header)', borderBottom: '1px solid var(--glass-border)' }}
         >
           <div className="flex items-center gap-2">
             <ShieldAlert size={16} style={{ color: 'var(--warning)' }} />

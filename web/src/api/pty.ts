@@ -1,3 +1,5 @@
+import { getDesktopConfig } from './desktop'
+
 export const WS_FRAME_DATA = 0x00
 export const WS_FRAME_CONTROL = 0x01
 
@@ -34,6 +36,7 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
 export function connectPTYStream(opts: PTYStreamOptions): PTYStreamHandle {
+  const cfg = getDesktopConfig()
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const params = new URLSearchParams({
     projectId: opts.projectId,
@@ -42,7 +45,11 @@ export function connectPTYStream(opts: PTYStreamOptions): PTYStreamHandle {
   if (opts.termTabId && opts.termTabId > 0) {
     params.set('tabId', String(opts.termTabId))
   }
-  const url = `${wsProto}//${window.location.host}/api/v1/pty/ws?${params.toString()}`
+  if (cfg.isDesktop && cfg.token) {
+    params.set('token', cfg.token)
+  }
+  const wsBase = cfg.isDesktop ? cfg.wsBaseUrl : `${wsProto}//${window.location.host}`
+  const url = `${wsBase}/api/v1/pty/ws?${params.toString()}`
 
   let closed = false
   let ws: WebSocket | null = null

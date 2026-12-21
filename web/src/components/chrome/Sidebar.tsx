@@ -119,10 +119,8 @@ export const Sidebar: React.FC = () => {
     <aside
       style={{
         width: sidebarWidth,
-        background: 'var(--chrome)',
-        borderRight: '1px solid var(--border)',
       }}
-      className="relative flex flex-col shrink-0 h-full select-none"
+      className="dodo-glass-sidebar relative flex flex-col shrink-0 h-full select-none"
     >
       {/* 3-view segmented switcher */}
       <div className="p-2 shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>

@@ -84,14 +84,14 @@ export const ScriptsModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] px-4" data-testid="scripts-modal">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-[1px]" onClick={() => setScriptsModalOpen(false)} />
+      <div className="absolute inset-0 bg-black/35 backdrop-blur-[4px]" onClick={() => setScriptsModalOpen(false)} />
       <div
-        className="relative w-full max-w-2xl rounded-[var(--radius)] shadow-2xl overflow-hidden flex flex-col max-h-[78vh]"
-        style={{ background: 'var(--surface)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+        className="dodo-glass-sheet relative w-full max-w-2xl overflow-hidden flex flex-col max-h-[78vh]"
+        style={{ color: 'var(--fg)' }}
       >
         <div
           className="px-4 h-11 flex items-center justify-between gap-2 shrink-0"
-          style={{ background: 'var(--chrome)', borderBottom: '1px solid var(--border)' }}
+          style={{ background: 'var(--glass-pane-header)', borderBottom: '1px solid var(--glass-border)' }}
         >
           <div className="flex items-center gap-2 font-semibold text-[13.5px]">
             <Terminal size={15} style={{ color: 'var(--accent)' }} />

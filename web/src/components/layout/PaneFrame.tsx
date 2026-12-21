@@ -83,13 +83,7 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
         setHoverZone(null)
         onDockDrop(zone)
       }}
-      className="relative flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden"
-      style={{
-        background: 'var(--bg)',
-        border: focused
-          ? '1px solid color-mix(in srgb, var(--border-focus) 70%, var(--border))'
-          : '1px solid var(--border)',
-      }}
+      className={`group/pane relative flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden dodo-glass-pane ${focused ? 'dodo-glass-pane-focused' : ''}`}
     >
       {/* Pane Header (draggable to dock/swap) */}
       <div
@@ -105,10 +99,8 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
         }}
         style={{
           height: 'var(--pane-header-h)',
-          background: focused ? 'var(--raised)' : 'var(--surface)',
-          borderBottom: '1px solid var(--border)',
         }}
-        className="flex items-center justify-between gap-2 px-2.5 shrink-0 select-none cursor-grab active:cursor-grabbing"
+        className="dodo-glass-pane-header flex items-center justify-between gap-2 px-3 shrink-0 select-none cursor-grab active:cursor-grabbing"
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <PaneIcon kind={pane.kind} />
@@ -172,7 +164,11 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div
+          className={`flex items-center gap-0.5 shrink-0 transition-opacity duration-150 ${
+            focused ? 'opacity-90' : 'opacity-40 group-hover/pane:opacity-95'
+          }`}
+        >
           <button
             type="button"
             title="Split Right"
@@ -254,22 +250,25 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
         {children}
       </div>
 
-      {/* 5-zone drag dock preview overlay */}
+      {/* 5-zone frosted glass drag dock preview overlay */}
       {isDragTarget && hoverZone && (
         <div
-          className="pointer-events-none absolute z-30 rounded-[var(--radius-sm)] border-2 transition-all"
+          className="pointer-events-none absolute z-30 rounded-[12px] border-2 transition-all duration-150"
           style={{
-            background: 'color-mix(in srgb, var(--accent) 22%, transparent)',
-            borderColor: 'var(--accent)',
+            background: 'color-mix(in srgb, var(--accent) 20%, transparent)',
+            backdropFilter: 'blur(12px)',
+            WebkitBackdropFilter: 'blur(12px)',
+            borderColor: 'color-mix(in srgb, var(--accent) 80%, transparent)',
+            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.22)',
             ...(hoverZone === 'left'
-              ? { top: 4, bottom: 4, left: 4, width: '48%' }
+              ? { top: 6, bottom: 6, left: 6, width: '48%' }
               : hoverZone === 'right'
-                ? { top: 4, bottom: 4, right: 4, width: '48%' }
+                ? { top: 6, bottom: 6, right: 6, width: '48%' }
                 : hoverZone === 'top'
-                  ? { top: 4, left: 4, right: 4, height: '48%' }
+                  ? { top: 6, left: 6, right: 6, height: '48%' }
                   : hoverZone === 'bottom'
-                    ? { bottom: 4, left: 4, right: 4, height: '48%' }
-                    : { inset: 8 }),
+                    ? { bottom: 6, left: 6, right: 6, height: '48%' }
+                    : { inset: 10 }),
           }}
         >
           <div className="w-full h-full flex items-center justify-center text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--fg)' }}>

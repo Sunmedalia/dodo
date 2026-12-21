@@ -30,11 +30,10 @@ export const NewWorkspaceModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-[1px]" onClick={() => setNewWorkspaceModalOpen(false)} />
+      <div className="absolute inset-0 bg-black/35 backdrop-blur-[4px]" onClick={() => setNewWorkspaceModalOpen(false)} />
       <form
         onSubmit={handleSubmit}
-        className="relative w-full max-w-md rounded-[var(--radius)] shadow-2xl p-4 flex flex-col gap-3.5"
-        style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+        className="dodo-glass-sheet relative w-full max-w-md p-5 flex flex-col gap-3.5"
       >
         <div className="flex items-center justify-between">
           <h2 className="font-semibold text-[15px]">New Workspace</h2>

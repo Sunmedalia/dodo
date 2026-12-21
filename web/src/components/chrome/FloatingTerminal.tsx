@@ -138,21 +138,20 @@ export const FloatingTerminal: React.FC = () => {
   return (
     <div
       data-testid="floating-terminal"
-      className="fixed z-[45] flex flex-col rounded-[var(--radius)] shadow-2xl overflow-hidden"
+      className="dodo-glass-sheet fixed z-[45] flex flex-col overflow-hidden"
       style={{
         left: geom.x,
         top: geom.y,
         width: geom.w,
         height: geom.h,
-        background: 'var(--bg)',
-        border: '1px solid var(--accent)',
+        borderColor: 'color-mix(in srgb, var(--accent) 42%, var(--glass-border-strong))',
       }}
     >
-      {/* Draggable header */}
+      {/* Draggable frosted HUD header */}
       <div
         onPointerDown={startDrag}
-        className="h-8 px-2.5 flex items-center justify-between gap-2 shrink-0 cursor-move select-none"
-        style={{ background: 'var(--chrome)', borderBottom: '1px solid var(--border)' }}
+        className="h-9 px-3 flex items-center justify-between gap-2 shrink-0 cursor-move select-none"
+        style={{ background: 'var(--glass-pane-header)', borderBottom: '1px solid var(--glass-border)' }}
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <TerminalIcon size={13} style={{ color: 'var(--accent)' }} />

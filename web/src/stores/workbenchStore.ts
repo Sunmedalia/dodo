@@ -1,8 +1,10 @@
 import { create } from 'zustand'
 import { callRPC, fetchHealth, fetchProjects, openProject, RPCError } from '../api/client'
+import { initDesktopBridge, openNativeFolderDialog, setDesktopDockBadge } from '../api/desktop'
 import { connectEventsWS } from '../api/events'
 import type {
   DensityMode,
+  GlassMaterial,
   GroupDTO,
   GroupResponseDTO,
   GUIAgentSnapshotResponse,
@@ -14,7 +16,14 @@ import type {
   ProjectSummary,
   SidebarMode,
 } from '../api/types'
-import { applyDensity, applyTheme, DEFAULT_DODO_THEME, loadSavedDensity } from '../theme/applyTheme'
+import {
+  applyDensity,
+  applyMaterial,
+  applyTheme,
+  DEFAULT_DODO_THEME,
+  loadSavedDensity,
+  loadSavedMaterial,
+} from '../theme/applyTheme'
 
 export interface ToastItem {
   id: string
@@ -35,6 +44,9 @@ export interface WorkbenchState {
   activeTheme: GUIThemeDTO
   previewTheme: GUIThemeDTO | null
   density: DensityMode
+  glassMaterial: GlassMaterial
+  isDesktop: boolean
+  desktopPlatform: string
 
   // Chrome & layout state
   sidebarOpen: boolean
@@ -62,8 +74,10 @@ export interface WorkbenchState {
   bootstrap: () => Promise<void>
   selectProject: (projectId: string) => Promise<void>
   openProjectPath: (path: string) => Promise<boolean>
+  openProjectFolderDialog: () => Promise<boolean>
   refreshSnapshot: () => Promise<void>
   refreshAgent: (paneUid: string) => Promise<void>
+  setGlassMaterial: (material: GlassMaterial) => void
 
   // Chrome setters
   setSidebarOpen: (open: boolean) => void
@@ -283,6 +297,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       themesRes.themes[0] ||
       DEFAULT_DODO_THEME
     applyTheme(resolvedTheme)
+    setDesktopDockBadge((snap.permissions?.length || 0) + (snap.unreadInbox || 0))
     set({
       activeProjectId: projectId,
       snapshot: snap,
@@ -331,6 +346,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     activeTheme: DEFAULT_DODO_THEME,
     previewTheme: null,
     density: loadSavedDensity(),
+    glassMaterial: loadSavedMaterial(false),
+    isDesktop: false,
+    desktopPlatform: 'web',
 
     sidebarOpen: true,
     sidebarWidth: loadSavedSidebarWidth(),
@@ -354,10 +372,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     toasts: [],
 
     bootstrap: async () => {
+      const desktopCfg = await initDesktopBridge()
       const density = loadSavedDensity()
+      const material = loadSavedMaterial(desktopCfg.isDesktop)
       applyDensity(density)
+      applyMaterial(material)
       applyTheme(DEFAULT_DODO_THEME)
-      set({ density, loading: true, authRequired: false })
+      set({
+        density,
+        glassMaterial: material,
+        isDesktop: desktopCfg.isDesktop,
+        desktopPlatform: desktopCfg.platform,
+        loading: true,
+        authRequired: false,
+      })
       try {
         const [health, projects] = await Promise.all([fetchHealth(), fetchProjects()])
         set({ health, projects })
@@ -406,12 +434,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       }
     },
 
+    openProjectFolderDialog: async () => {
+      const picked = await openNativeFolderDialog()
+      if (!picked) return false
+      return get().openProjectPath(picked)
+    },
+
+    setGlassMaterial: (material) => {
+      applyMaterial(material)
+      set({ glassMaterial: material })
+    },
+
     refreshSnapshot: async () => {
       const pId = get().activeProjectId
       if (!pId) return
       try {
         const snap = await callRPC<GUISnapshotResponse>(pId, 'gui.snapshot')
-        set({ snapshot: normalizeSnapshot(snap) })
+        const norm = normalizeSnapshot(snap)
+        setDesktopDockBadge((norm.permissions?.length || 0) + (norm.unreadInbox || 0))
+        set({ snapshot: norm })
       } catch (err) {
         if (err instanceof RPCError && err.status === 401) {
           set({ authRequired: true })

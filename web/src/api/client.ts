@@ -1,3 +1,4 @@
+import { getDesktopConfig } from './desktop'
 import type { HealthResponse, ProjectSummary } from './types'
 
 export class RPCError extends Error {
@@ -11,8 +12,29 @@ export class RPCError extends Error {
   }
 }
 
+function apiURL(path: string): string {
+  const cfg = getDesktopConfig()
+  return cfg.isDesktop ? `${cfg.baseUrl}${path}` : path
+}
+
+function apiHeaders(extra?: Record<string, string>): Record<string, string> {
+  const cfg = getDesktopConfig()
+  const headers: Record<string, string> = { ...(extra || {}) }
+  if (cfg.isDesktop && cfg.token) {
+    headers.Authorization = `Bearer ${cfg.token}`
+  }
+  return headers
+}
+
+function apiCreds(): RequestCredentials {
+  return getDesktopConfig().isDesktop ? 'omit' : 'same-origin'
+}
+
 export async function fetchHealth(): Promise<HealthResponse> {
-  const res = await fetch('/api/v1/health', { credentials: 'same-origin' })
+  const res = await fetch(apiURL('/api/v1/health'), {
+    credentials: apiCreds(),
+    headers: apiHeaders(),
+  })
   const data = await res.json()
   if (!res.ok || !data.ok) {
     throw new RPCError(data.error || 'Health check failed', res.status, data.code)
@@ -21,7 +43,10 @@ export async function fetchHealth(): Promise<HealthResponse> {
 }
 
 export async function fetchProjects(): Promise<ProjectSummary[]> {
-  const res = await fetch('/api/v1/projects', { credentials: 'same-origin' })
+  const res = await fetch(apiURL('/api/v1/projects'), {
+    credentials: apiCreds(),
+    headers: apiHeaders(),
+  })
   const data = await res.json()
   if (!res.ok || !data.ok) {
     throw new RPCError(data.error || 'Failed to load projects', res.status, data.code)
@@ -30,10 +55,10 @@ export async function fetchProjects(): Promise<ProjectSummary[]> {
 }
 
 export async function openProject(path: string): Promise<ProjectSummary> {
-  const res = await fetch('/api/v1/projects/open', {
+  const res = await fetch(apiURL('/api/v1/projects/open'), {
     method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: apiCreds(),
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ path }),
   })
   const data = await res.json()
@@ -48,10 +73,10 @@ export async function callRPC<T = unknown>(
   action: string,
   payload?: unknown,
 ): Promise<T> {
-  const res = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/rpc`, {
+  const res = await fetch(apiURL(`/api/v1/projects/${encodeURIComponent(projectId)}/rpc`), {
     method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: apiCreds(),
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ action, payload: payload ?? null }),
   })
   const data = await res.json()

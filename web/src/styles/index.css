@@ -40,55 +40,133 @@
   --ansi-14: #94e4e9;
   --ansi-15: #fdfeff;
 
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Balanced density tokens (default) */
-  --topbar-h: 40px;
-  --statusbar-h: 26px;
-  --pane-header-h: 32px;
-  --row-h: 28px;
+  --topbar-h: 44px;
+  --statusbar-h: 28px;
+  --pane-header-h: 36px;
+  --row-h: 30px;
   --ui-fs: 13px;
   --ui-fs-sm: 11.5px;
-  --pad-x: 10px;
-  --pad-y: 8px;
-  --gap: 6px;
-  --msg-pad: 12px 14px;
-  --msg-gap: 12px;
-  --radius: 8px;
-  --radius-sm: 5px;
+  --pad-x: 12px;
+  --pad-y: 9px;
+  --gap: 8px;
+  --msg-pad: 12px 16px;
+  --msg-gap: 14px;
+  --radius: 11px;
+  --radius-sm: 7px;
+  --radius-pane: 14px;
+  --radius-modal: 18px;
+  --radius-pill: 999px;
+
+  /* Default Liquid Glass tokens (browser fallback gets subtle ambient depth) */
+  --shell-bg:
+    radial-gradient(1200px 700px at 12% -10%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 55%),
+    radial-gradient(900px 600px at 92% 105%, color-mix(in srgb, var(--info) 12%, transparent), transparent 58%),
+    color-mix(in srgb, var(--bg) 92%, #05070c 8%);
+  --glass-chrome: color-mix(in srgb, var(--chrome) 52%, transparent);
+  --glass-sidebar: color-mix(in srgb, var(--chrome) 46%, transparent);
+  --glass-pane: color-mix(in srgb, var(--bg) 78%, transparent);
+  --glass-pane-header: color-mix(in srgb, var(--surface) 58%, transparent);
+  --glass-sheet: color-mix(in srgb, var(--surface) 78%, transparent);
+  --glass-pill: color-mix(in srgb, var(--raised) 56%, transparent);
+  --glass-composer: color-mix(in srgb, var(--surface) 72%, transparent);
+  --glass-border: color-mix(in srgb, var(--fg) 11%, transparent);
+  --glass-border-strong: color-mix(in srgb, var(--fg) 17%, transparent);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 -1px 0 rgba(255, 255, 255, 0.02);
+  --glass-blur: blur(26px) saturate(180%);
+  --glass-blur-heavy: blur(38px) saturate(195%);
+  --pane-shadow: 0 10px 30px rgba(0, 0, 0, 0.24), 0 1px 2px rgba(0, 0, 0, 0.18);
+  --pane-focus-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 46%, transparent), 0 16px 40px rgba(0, 0, 0, 0.30);
+  --sheet-shadow: 0 28px 70px rgba(0, 0, 0, 0.44), 0 4px 16px rgba(0, 0, 0, 0.24);
+}
+
+:root[data-tone="light"] {
+  --glass-border: rgba(15, 23, 42, 0.10);
+  --glass-border-strong: rgba(15, 23, 42, 0.16);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.72), inset 0 -1px 0 rgba(15, 23, 42, 0.04);
+  --pane-shadow: 0 8px 24px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --pane-focus-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 12px 32px rgba(15, 23, 42, 0.12);
+  --sheet-shadow: 0 24px 60px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+/* On native macOS desktop shell, keep root completely transparent so Apple Liquid Glass / Vibrancy shines through */
+:root[data-desktop="darwin"][data-material="liquid-glass"] {
+  --shell-bg: transparent;
+  --glass-chrome: color-mix(in srgb, var(--chrome) 36%, transparent);
+  --glass-sidebar: color-mix(in srgb, var(--chrome) 32%, transparent);
+  --glass-pane: color-mix(in srgb, var(--bg) 68%, transparent);
+  --glass-pane-header: color-mix(in srgb, var(--surface) 44%, transparent);
+  --glass-sheet: color-mix(in srgb, var(--surface) 66%, transparent);
+  --glass-composer: color-mix(in srgb, var(--surface) 62%, transparent);
+}
+
+:root[data-material="frosted"] {
+  --glass-chrome: color-mix(in srgb, var(--chrome) 76%, transparent);
+  --glass-sidebar: color-mix(in srgb, var(--chrome) 72%, transparent);
+  --glass-pane: color-mix(in srgb, var(--bg) 90%, transparent);
+  --glass-pane-header: color-mix(in srgb, var(--surface) 82%, transparent);
+  --glass-sheet: color-mix(in srgb, var(--surface) 88%, transparent);
+  --glass-composer: color-mix(in srgb, var(--surface) 88%, transparent);
+  --glass-blur: blur(18px) saturate(145%);
+  --glass-blur-heavy: blur(26px) saturate(160%);
+}
+
+:root[data-material="solid"] {
+  --shell-bg: var(--bg);
+  --glass-chrome: var(--chrome);
+  --glass-sidebar: var(--chrome);
+  --glass-pane: var(--surface);
+  --glass-pane-header: var(--raised);
+  --glass-sheet: var(--surface);
+  --glass-pill: var(--raised);
+  --glass-composer: var(--surface);
+  --glass-border: var(--border);
+  --glass-border-strong: var(--border);
+  --glass-specular: none;
+  --glass-blur: none;
+  --glass-blur-heavy: none;
+  --pane-shadow: none;
+  --pane-focus-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 65%, transparent);
+  --sheet-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
 }
 
 :root[data-density="compact"] {
-  --topbar-h: 34px;
-  --statusbar-h: 22px;
-  --pane-header-h: 26px;
-  --row-h: 24px;
+  --topbar-h: 38px;
+  --statusbar-h: 24px;
+  --pane-header-h: 30px;
+  --row-h: 26px;
   --ui-fs: 12px;
   --ui-fs-sm: 10.5px;
-  --pad-x: 8px;
-  --pad-y: 5px;
-  --gap: 4px;
-  --msg-pad: 8px 10px;
-  --msg-gap: 7px;
-  --radius: 6px;
-  --radius-sm: 4px;
+  --pad-x: 9px;
+  --pad-y: 6px;
+  --gap: 6px;
+  --msg-pad: 9px 12px;
+  --msg-gap: 9px;
+  --radius: 9px;
+  --radius-sm: 6px;
+  --radius-pane: 11px;
+  --radius-modal: 15px;
 }
 
 :root[data-density="comfortable"] {
-  --topbar-h: 46px;
-  --statusbar-h: 30px;
-  --pane-header-h: 38px;
+  --topbar-h: 48px;
+  --statusbar-h: 32px;
+  --pane-header-h: 40px;
   --row-h: 34px;
   --ui-fs: 14px;
   --ui-fs-sm: 12px;
   --pad-x: 14px;
   --pad-y: 11px;
   --gap: 10px;
-  --msg-pad: 16px 18px;
+  --msg-pad: 16px 20px;
   --msg-gap: 16px;
-  --radius: 10px;
-  --radius-sm: 6px;
+  --radius: 13px;
+  --radius-sm: 8px;
+  --radius-pane: 16px;
+  --radius-modal: 20px;
 }
 
 * {
@@ -103,12 +181,116 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--shell-bg);
   color: var(--fg);
   font-family: var(--font-sans);
   font-size: var(--ui-fs);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Wails v3 native macOS window dragging */
+.dodo-drag-region {
+  --wails-draggable: drag;
+  -webkit-app-region: drag;
+}
+.dodo-no-drag {
+  --wails-draggable: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* Liquid Glass surface primitives */
+.dodo-glass-chrome {
+  background: var(--glass-chrome);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-specular);
+}
+
+.dodo-glass-sidebar {
+  background: var(--glass-sidebar);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-right: 1px solid var(--glass-border);
+  box-shadow: var(--glass-specular);
+}
+
+.dodo-glass-pane {
+  background: var(--glass-pane);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pane);
+  box-shadow: var(--pane-shadow), var(--glass-specular);
+  transition: box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+}
+
+.dodo-glass-pane-focused {
+  border-color: color-mix(in srgb, var(--border-focus) 48%, var(--glass-border-strong));
+  box-shadow: var(--pane-focus-shadow), var(--glass-specular);
+}
+
+.dodo-glass-pane-header {
+  background: var(--glass-pane-header);
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.dodo-glass-sheet {
+  background: var(--glass-sheet);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-modal);
+  box-shadow: var(--sheet-shadow), var(--glass-specular);
+  animation: dodo-pop-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dodo-glass-pill {
+  background: var(--glass-pill);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-specular);
+}
+
+.dodo-glass-composer {
+  background: var(--glass-composer);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: 16px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24), var(--glass-specular);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.dodo-glass-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--glass-border-strong));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent), 0 14px 36px rgba(0, 0, 0, 0.28), var(--glass-specular);
+}
+
+@keyframes dodo-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dodo-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.dodo-slide-right {
+  animation: dodo-slide-in-right 210ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .font-mono-code {
@@ -129,11 +311,11 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--border) 75%, transparent);
+  background: color-mix(in srgb, var(--fg) 16%, transparent);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--muted) 60%, transparent);
+  background: color-mix(in srgb, var(--fg) 28%, transparent);
 }
 
 /* Subtle pulse for running agents */
@@ -149,7 +331,7 @@ body,
 .dodo-md {
   color: var(--fg);
   font-size: var(--ui-fs);
-  line-height: 1.6;
+  line-height: 1.62;
   word-break: break-word;
 }
 .dodo-md p { margin: 0.45em 0; }
@@ -157,8 +339,9 @@ body,
 .dodo-md p:last-child { margin-bottom: 0; }
 .dodo-md h1, .dodo-md h2, .dodo-md h3 {
   font-weight: 600;
-  margin: 0.8em 0 0.35em;
+  margin: 0.85em 0 0.35em;
   line-height: 1.3;
+  letter-spacing: -0.01em;
 }
 .dodo-md h1 { font-size: 1.25em; }
 .dodo-md h2 { font-size: 1.12em; }
@@ -177,35 +360,35 @@ body,
 }
 .dodo-md blockquote {
   border-left: 3px solid var(--accent);
-  margin: 0.5em 0;
-  padding: 0.15em 0.85em;
+  margin: 0.55em 0;
+  padding: 0.2em 0.9em;
   color: var(--muted);
-  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 }
 .dodo-md code {
   font-family: var(--font-mono);
   font-size: 0.88em;
-  background: color-mix(in srgb, var(--raised) 85%, transparent);
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  background: color-mix(in srgb, var(--raised) 76%, transparent);
+  padding: 1.5px 5.5px;
+  border-radius: 5px;
+  border: 1px solid var(--glass-border);
 }
 .dodo-md pre {
-  margin: 0.55em 0;
+  margin: 0.6em 0;
   padding: 0;
   background: color-mix(in srgb, var(--bg) 72%, #000 28%);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius);
   overflow-x: auto;
 }
 .dodo-md pre code {
   display: block;
-  padding: 10px 12px;
+  padding: 12px 14px;
   background: transparent;
   border: none;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.52;
 }
 .dodo-md table {
   border-collapse: collapse;
@@ -214,21 +397,21 @@ body,
   font-size: 0.92em;
 }
 .dodo-md th, .dodo-md td {
-  border: 1px solid var(--border);
-  padding: 5px 9px;
+  border: 1px solid var(--glass-border);
+  padding: 6px 10px;
   text-align: left;
 }
 .dodo-md th {
-  background: var(--raised);
+  background: color-mix(in srgb, var(--raised) 70%, transparent);
   font-weight: 600;
 }
 
-/* xterm padding and crisp fill */
+/* Ghostty-inspired rounded translucent terminal viewport */
 .dodo-xterm-host {
   width: 100%;
   height: 100%;
-  padding: 4px 6px;
-  background: var(--bg);
+  padding: 8px 10px;
+  background: transparent;
 }
 .dodo-xterm-host .xterm {
   height: 100%;

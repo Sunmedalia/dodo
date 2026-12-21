@@ -1,4 +1,5 @@
-import type { GUIThemeDTO, DensityMode } from '../api/types'
+import { setDesktopAppearance, setDesktopMaterial } from '../api/desktop'
+import type { DensityMode, GlassMaterial, GUIThemeDTO } from '../api/types'
 
 export const DEFAULT_DODO_THEME: GUIThemeDTO = {
   name: 'dodo',
@@ -70,6 +71,8 @@ export function applyTheme(theme: GUIThemeDTO): void {
     root.style.setProperty(k, v)
   }
   root.style.colorScheme = theme.isLight ? 'light' : 'dark'
+  root.setAttribute('data-tone', theme.isLight ? 'light' : 'dark')
+  setDesktopAppearance(theme.isLight)
 }
 
 export function applyDensity(density: DensityMode): void {
@@ -93,10 +96,42 @@ export function loadSavedDensity(): DensityMode {
   return 'balanced'
 }
 
-export function themeToXterm(theme: GUIThemeDTO) {
+export function applyMaterial(material: GlassMaterial): void {
+  document.documentElement.setAttribute('data-material', material)
+  setDesktopMaterial(material)
+  try {
+    localStorage.setItem('dodo-gui-material', material)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadSavedMaterial(isDesktop = false): GlassMaterial {
+  try {
+    const raw = localStorage.getItem('dodo-gui-material')
+    if (raw === 'liquid-glass' || raw === 'frosted' || raw === 'solid') {
+      return raw
+    }
+  } catch {
+    // ignore
+  }
+  return isDesktop ? 'liquid-glass' : 'liquid-glass'
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim()
+  if (clean.length !== 6) return hex
+  const r = parseInt(clean.slice(0, 2), 16)
+  const g = parseInt(clean.slice(2, 4), 16)
+  const b = parseInt(clean.slice(4, 6), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+export function themeToXterm(theme: GUIThemeDTO, material: GlassMaterial = 'solid') {
   const a = theme.ansi
+  const alpha = material === 'liquid-glass' ? 0.0 : material === 'frosted' ? 0.35 : 1.0
   return {
-    background: theme.background,
+    background: alpha === 0 ? 'rgba(0,0,0,0)' : alpha < 1 ? hexToRgba(theme.background, alpha) : theme.background,
     foreground: theme.foreground,
     cursor: theme.accent,
     cursorAccent: theme.background,

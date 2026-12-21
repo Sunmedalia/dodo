@@ -203,3 +203,71 @@ func TestBinaryPTYWebSocketEcho(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopExtraOriginCORSAndQueryTokenWS(t *testing.T) {
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	srv, err := New(Options{
+		ListenAddr:          "127.0.0.1:0",
+		Version:             "test",
+		Hub:                 NewDirectHub(mgr.Root(), mgr),
+		DefaultProjectID:    "local",
+		ExtraAllowedOrigins: []string{"wails://localhost", "wails://wails.localhost", "http://wails.localhost"},
+		AllowQueryTokenWS:   true,
+	})
+	if err != nil {
+		t.Fatalf("guiserver.New: %v", err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	// 1. OPTIONS preflight from allowlisted desktop origins succeeds with single-Origin CORS.
+	for _, allowedOrigin := range []string{"wails://localhost", "wails://wails.localhost"} {
+		req, _ := http.NewRequest(http.MethodOptions, "http://"+srv.Addr()+"/api/v1/health", nil)
+		req.Header.Set("Origin", allowedOrigin)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("OPTIONS failed for %s: %v", allowedOrigin, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("expected 204 for allowlisted OPTIONS %s, got %d", allowedOrigin, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != allowedOrigin {
+			t.Fatalf("expected single-origin ACAO header %q, got %q", allowedOrigin, got)
+		}
+	}
+
+	// 2. Non-allowlisted origin is still forbidden (403).
+	badReq, _ := http.NewRequest(http.MethodOptions, "http://"+srv.Addr()+"/api/v1/health", nil)
+	badReq.Header.Set("Origin", "https://evil.example")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatalf("bad OPTIONS failed: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-allowlisted origin, got %d", badResp.StatusCode)
+	}
+
+	// 3. Query-token WS upgrade succeeds from allowlisted desktop origins.
+	wsURL := "ws://" + srv.Addr() + "/api/v1/events/ws?projectId=local&token=" + srv.AuthToken()
+	for _, wsOrigin := range []string{"wails://localhost", "wails://wails.localhost"} {
+		cfg, err := websocket.NewConfig(wsURL, wsOrigin)
+		if err != nil {
+			t.Fatalf("ws config (%s): %v", wsOrigin, err)
+		}
+		conn, err := websocket.DialConfig(cfg)
+		if err != nil {
+			t.Fatalf("ws dial with query token failed (%s): %v", wsOrigin, err)
+		}
+		conn.Close()
+	}
+}

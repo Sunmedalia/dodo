@@ -61,6 +61,11 @@ export const TopBar: React.FC = () => {
     saveSession,
     restoreSession,
     renameTab,
+    openProjectFolderDialog,
+    glassMaterial,
+    setGlassMaterial,
+    isDesktop,
+    desktopPlatform,
   } = useWorkbenchStore()
 
   const [openMenu, setOpenMenu] = useState<null | 'projects' | 'layout' | 'theme'>(null)
@@ -103,13 +108,13 @@ export const TopBar: React.FC = () => {
       ref={menuRef}
       style={{
         height: 'var(--topbar-h)',
-        background: 'var(--chrome)',
-        borderBottom: '1px solid var(--border)',
+        borderBottom: '1px solid var(--glass-border)',
+        paddingLeft: isDesktop && desktopPlatform === 'darwin' ? '78px' : '10px',
       }}
-      className="flex items-center justify-between gap-2 px-2 shrink-0 select-none relative z-30"
+      className="dodo-glass-chrome dodo-drag-region flex items-center justify-between gap-2 pr-2.5 shrink-0 select-none relative z-30"
     >
       {/* Left: Sidebar toggle + Project switcher + Workspace tabs */}
-      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+      <div className="dodo-no-drag flex items-center gap-1.5 min-w-0 flex-1">
         {!zenMode && (
           <button
             type="button"
@@ -145,11 +150,26 @@ export const TopBar: React.FC = () => {
 
           {openMenu === 'projects' && (
             <div
-              className="absolute left-0 top-full mt-1.5 w-80 rounded-[var(--radius)] shadow-2xl p-2 z-50"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+              className="dodo-glass-sheet absolute left-0 top-full mt-2 w-80 p-2.5 z-50"
             >
-              <div className="text-[10px] uppercase tracking-wider px-2 pb-1.5 font-semibold" style={{ color: 'var(--muted)' }}>
-                Projects
+              <div className="flex items-center justify-between px-2 pb-1.5">
+                <span className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--muted)' }}>
+                  Projects
+                </span>
+                {isDesktop && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null)
+                      void openProjectFolderDialog()
+                    }}
+                    className="h-6 px-2 rounded-full text-[10.5px] font-medium flex items-center gap-1"
+                    style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                  >
+                    <FolderOpen size={11} />
+                    <span>Browse…</span>
+                  </button>
+                )}
               </div>
               <div className="max-h-56 overflow-y-auto flex flex-col gap-0.5">
                 {projects.map((p) => {
@@ -306,7 +326,7 @@ export const TopBar: React.FC = () => {
       </div>
 
       {/* Right: Branch badge + Global Attention Pill + Layout + Theme/Density + Zen + Command Palette */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="dodo-no-drag flex items-center gap-1.5 shrink-0">
         {activeWS?.branch && (
           <div
             className="hidden md:flex items-center gap-1 h-7 px-2 rounded-[var(--radius-sm)] text-[11px] font-mono-code"
@@ -415,10 +435,7 @@ export const TopBar: React.FC = () => {
             <LayoutGrid size={14} />
           </button>
           {openMenu === 'layout' && (
-            <div
-              className="absolute right-0 top-full mt-1.5 w-44 rounded-[var(--radius)] shadow-2xl p-1.5 z-50"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-            >
+            <div className="dodo-glass-sheet absolute right-0 top-full mt-2 w-48 p-1.5 z-50">
               <div className="text-[10px] uppercase tracking-wider px-2 pb-1 font-semibold" style={{ color: 'var(--muted)' }}>
                 Layout Presets
               </div>
@@ -491,9 +508,33 @@ export const TopBar: React.FC = () => {
           {openMenu === 'theme' && (
             <div
               onMouseLeave={() => setPreviewTheme(null)}
-              className="absolute right-0 top-full mt-1.5 w-64 rounded-[var(--radius)] shadow-2xl p-2 z-50"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+              className="dodo-glass-sheet absolute right-0 top-full mt-2 w-72 p-3 z-50"
             >
+              <div className="text-[10px] uppercase tracking-wider px-1 pb-1.5 font-semibold" style={{ color: 'var(--muted)' }}>
+                Glass Material
+              </div>
+              <div className="grid grid-cols-3 gap-1 mb-3">
+                {(
+                  [
+                    { id: 'liquid-glass', label: 'Glass' },
+                    { id: 'frosted', label: 'Frosted' },
+                    { id: 'solid', label: 'Solid' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setGlassMaterial(m.id)}
+                    className="h-7 rounded-full text-[11px] font-medium transition-colors"
+                    style={{
+                      background: glassMaterial === m.id ? 'var(--accent)' : 'var(--glass-pill)',
+                      color: glassMaterial === m.id ? 'var(--on-accent)' : 'var(--fg)',
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
               <div className="text-[10px] uppercase tracking-wider px-1 pb-1.5 font-semibold" style={{ color: 'var(--muted)' }}>
                 Density
               </div>

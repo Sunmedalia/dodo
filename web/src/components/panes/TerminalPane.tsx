@@ -16,6 +16,7 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
     activeProjectId,
     activeTheme,
     previewTheme,
+    glassMaterial,
     passthroughLock,
     ptyTabOp,
     sendPTYInput,
@@ -51,8 +52,9 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
       fontSize: 13,
       lineHeight: 1.25,
       allowProposedApi: true,
+      allowTransparency: true,
       scrollback: 10000,
-      theme: themeToXterm(effectiveTheme),
+      theme: themeToXterm(effectiveTheme, glassMaterial),
     })
 
     const fit = new FitAddon()
@@ -162,17 +164,17 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProjectId, pane.uid, activeTabID])
 
-  // Live theme sync without reconnecting PTY.
+  // Live theme & glass material sync without reconnecting PTY.
   useEffect(() => {
     if (termRef.current) {
-      termRef.current.options.theme = themeToXterm(effectiveTheme)
+      termRef.current.options.theme = themeToXterm(effectiveTheme, glassMaterial)
     }
-  }, [effectiveTheme])
+  }, [effectiveTheme, glassMaterial])
 
   const tabs = pane.terminalTabs || []
 
   return (
-    <div className="flex flex-col w-full h-full min-w-0 min-h-0" style={{ background: 'var(--bg)' }}>
+    <div className="flex flex-col w-full h-full min-w-0 min-h-0 relative" style={{ background: 'transparent' }}>
       {/* Sub-tab bar (shown when multiple terminal tabs or for quick + tab) */}
       {!embedded && tabs.length > 0 && (
         <div
@@ -270,11 +272,11 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
         </div>
       )}
 
-      {/* Search bar */}
+      {/* Floating frosted glass search pill (never shifts terminal rows) */}
       {searchOpen && (
         <div
-          className="h-8 px-2 flex items-center gap-1.5 shrink-0"
-          style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
+          className="dodo-glass-sheet absolute top-2 right-3 z-20 h-9 w-64 px-3 flex items-center gap-2"
+          style={{ borderRadius: 999 }}
         >
           <Search size={12} style={{ color: 'var(--muted)' }} />
           <input

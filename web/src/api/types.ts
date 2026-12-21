@@ -323,6 +323,7 @@ export interface HealthResponse {
 }
 
 export type DensityMode = 'compact' | 'balanced' | 'comfortable'
+export type GlassMaterial = 'liquid-glass' | 'frosted' | 'solid'
 export type SidebarMode = 'spaces' | 'agents' | 'groups'
 
 export interface MuxEvent {

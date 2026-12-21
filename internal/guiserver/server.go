@@ -28,25 +28,29 @@ const (
 
 // Options configures a local Dodo GUI HTTP/WebSocket server.
 type Options struct {
-	ListenAddr       string
-	Version          string
-	DevProxyURL      string
-	Hub              *Hub
-	DefaultProjectID string
-	AuthToken        string
+	ListenAddr          string
+	Version             string
+	DevProxyURL         string
+	Hub                 *Hub
+	DefaultProjectID    string
+	AuthToken           string
+	ExtraAllowedOrigins []string
+	AllowQueryTokenWS   bool
 }
 
 // Server serves the embedded Dodo GUI SPA and bridges REST/WebSocket traffic
 // to local or multi-project Dodo daemons (or a direct in-process WorkspaceManager).
 type Server struct {
-	hub              *Hub
-	version          string
-	authToken        string
-	defaultProjectID string
-	allowedHost      string
-	allowAnyHost     bool
-	devProxy         *httputil.ReverseProxy
-	webFS            fs.FS
+	hub                 *Hub
+	version             string
+	authToken           string
+	defaultProjectID    string
+	allowedHost         string
+	allowAnyHost        bool
+	extraAllowedOrigins []string
+	allowQueryTokenWS   bool
+	devProxy            *httputil.ReverseProxy
+	webFS               fs.FS
 
 	httpSrv  *http.Server
 	listener net.Listener
@@ -96,14 +100,16 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		hub:              opts.Hub,
-		version:          opts.Version,
-		authToken:        tok,
-		defaultProjectID: opts.DefaultProjectID,
-		allowedHost:      allowedHost,
-		allowAnyHost:     allowAnyHost,
-		devProxy:         devProxy,
-		webFS:            subFS,
+		hub:                 opts.Hub,
+		version:             opts.Version,
+		authToken:           tok,
+		defaultProjectID:    opts.DefaultProjectID,
+		allowedHost:         allowedHost,
+		allowAnyHost:        allowAnyHost,
+		extraAllowedOrigins: normalizeAllowedOrigins(opts.ExtraAllowedOrigins),
+		allowQueryTokenWS:   opts.AllowQueryTokenWS,
+		devProxy:            devProxy,
+		webFS:               subFS,
 		httpSrv: &http.Server{
 			Addr:              listenAddr,
 			ReadHeaderTimeout: 10 * time.Second,

@@ -18,6 +18,7 @@ import { callRPC } from '../../api/client'
 import type {
   DensityMode,
   ExternalHarnessStatusDTO,
+  GlassMaterial,
   GUIHookActionResponse,
   GUIHookTestResult,
   GUIMCPActionResponse,
@@ -40,10 +41,12 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
     themes,
     activeTheme,
     density,
+    glassMaterial,
     settingsRevision,
     setTheme,
     setPreviewTheme,
     setDensity,
+    setGlassMaterial,
     toast,
   } = useWorkbenchStore()
 
@@ -252,11 +255,11 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
   ]
 
   return (
-    <div className="w-full h-full flex min-h-0" style={{ background: 'var(--bg)', color: 'var(--fg)' }} data-testid="pane-settings">
+    <div className="w-full h-full flex min-h-0" style={{ background: 'transparent', color: 'var(--fg)' }} data-testid="pane-settings">
       {/* Left Category Rail */}
       <nav
         className="w-44 shrink-0 p-2 flex flex-col gap-0.5"
-        style={{ background: 'var(--chrome)', borderRight: '1px solid var(--border)' }}
+        style={{ background: 'var(--glass-pane-header)', borderRight: '1px solid var(--glass-border)' }}
       >
         <div className="px-2 py-1 text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--muted)' }}>
           Settings
@@ -567,11 +570,62 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
         {section === 'themes' && (
           <>
             <div>
-              <h2 className="text-[15px] font-semibold">Themes & Density</h2>
+              <h2 className="text-[15px] font-semibold">Themes, Material & Density</h2>
               <p className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
-                Hover a theme card to live-preview; click to save to config.
+                Tune native Liquid Glass translucency, spacing density, and hover a theme card to live-preview.
               </p>
             </div>
+
+            {/* Glass Material selector cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {(
+                [
+                  {
+                    id: 'liquid-glass' as GlassMaterial,
+                    title: 'Liquid Glass',
+                    desc: 'Translucent Apple Glass backdrop with specular hairlines',
+                    previewBg: 'linear-gradient(135deg, color-mix(in srgb, var(--accent) 26%, transparent), color-mix(in srgb, var(--surface) 38%, transparent))',
+                  },
+                  {
+                    id: 'frosted' as GlassMaterial,
+                    title: 'Frosted',
+                    desc: 'Balanced smoky blur for maximum text legibility',
+                    previewBg: 'linear-gradient(135deg, color-mix(in srgb, var(--accent) 12%, var(--surface)), color-mix(in srgb, var(--surface) 82%, transparent))',
+                  },
+                  {
+                    id: 'solid' as GlassMaterial,
+                    title: 'Solid',
+                    desc: 'Crisp opaque studio surfaces with zero backdrop blur',
+                    previewBg: 'var(--surface)',
+                  },
+                ]
+              ).map((mat) => {
+                const isActive = glassMaterial === mat.id
+                return (
+                  <button
+                    key={mat.id}
+                    type="button"
+                    data-testid={`material-card-${mat.id}`}
+                    onClick={() => setGlassMaterial(mat.id)}
+                    className="p-3 rounded-[14px] text-left flex flex-col gap-1.5 transition-all hover:scale-[1.01]"
+                    style={{
+                      background: mat.previewBg,
+                      border: `1.5px solid ${isActive ? 'var(--accent)' : 'var(--glass-border)'}`,
+                      boxShadow: isActive ? 'var(--pane-focus-shadow), var(--glass-specular)' : 'var(--glass-specular)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-semibold">{mat.title}</span>
+                      {isActive && <CheckCircle2 size={14} style={{ color: 'var(--accent)' }} />}
+                    </div>
+                    <span className="text-[11px] leading-snug" style={{ color: 'var(--muted)' }}>
+                      {mat.desc}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
             <div className="flex items-center gap-2 flex-wrap">
               <div className="flex rounded-[var(--radius-sm)] p-0.5" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
                 {(['compact', 'balanced', 'comfortable'] as DensityMode[]).map((d) => (

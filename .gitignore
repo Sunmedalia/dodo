@@ -3,6 +3,7 @@
 /cmd/dodo/rsrc_windows_*.syso
 /web/node_modules/
 /web/dist/
+/build/
 /dodo
 /dist/
 /coverage.out
@@ -18,3 +19,4 @@ __pycache__/
 /cmd/dodo/rsrc_windows_*.syso
 /web/node_modules/
 /web/dist/
+/build/
