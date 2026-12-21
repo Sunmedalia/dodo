@@ -132,14 +132,42 @@ func TestGUISnapshotLayoutAndThemes(t *testing.T) {
 
 	// Themes list & set.
 	themes := callTestRPC[daemon.GUIThemesResponse](t, mgr, daemon.ActionGUIThemes, nil)
-	if len(themes.Themes) < 5 {
-		t.Fatalf("expected built-in themes catalog, got %d", len(themes.Themes))
+	if themes.ActiveName != "mist-navy" {
+		t.Fatalf("expected default GUI theme mist-navy, got %q", themes.ActiveName)
+	}
+	contrastCount, monoCount := 0, 0
+	var mist *daemon.GUIThemeDTO
+	for i := range themes.Themes {
+		th := &themes.Themes[i]
+		if th.Category == "contrast" {
+			contrastCount++
+		} else if th.Category == "mono" {
+			monoCount++
+		}
+		if th.Name == "mist-navy" {
+			mist = th
+		}
+	}
+	if contrastCount != 8 || monoCount != 3 {
+		t.Fatalf("expected 8 contrast and 3 mono themes, got contrast=%d mono=%d", contrastCount, monoCount)
+	}
+	if mist == nil || mist.SidebarBG == "" || mist.TopBarBG == "" || mist.CanvasBG == "" || mist.AccentSecondary == "" {
+		t.Fatalf("expected mist-navy dual-tone studio tokens populated, got %+v", mist)
+	}
+	if mist.SidebarIsLight || !mist.IsLight {
+		t.Fatalf("expected mist-navy to pair dark chrome (sidebarIsLight=false) with light canvas (isLight=true), got %+v", mist)
 	}
 	updated := callTestRPC[daemon.GUIThemesResponse](t, mgr, daemon.ActionGUISetTheme, daemon.GUISetThemeRequest{
 		Name: "dodo-mint",
 	})
 	if updated.ActiveName != "dodo-mint" {
 		t.Fatalf("expected active theme dodo-mint, got %q", updated.ActiveName)
+	}
+	if mgr.cfg.Theme.GUI != "dodo-mint" {
+		t.Fatalf("expected cfg.Theme.GUI=dodo-mint, got %q", mgr.cfg.Theme.GUI)
+	}
+	if mgr.cfg.Theme.Name != "dodo" {
+		t.Fatalf("expected TUI cfg.Theme.Name to remain dodo, got %q", mgr.cfg.Theme.Name)
 	}
 }
 

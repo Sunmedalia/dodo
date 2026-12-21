@@ -965,6 +965,9 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 				return fmt.Errorf("theme: %w", err)
 			}
 		}
+		if strings.TrimSpace(baseTheme.GUI) == "" {
+			baseTheme.GUI = prevTheme.GUI
+		}
 		if err := validateTheme(&baseTheme, allPresets); err != nil {
 			return err
 		}

@@ -27,6 +27,7 @@ static void dodoSetAppearance(int isLight) {
 */
 import "C"
 import (
+	"os/exec"
 	"strconv"
 	"unsafe"
 )
@@ -49,4 +50,8 @@ func setNativeAppearance(isLight bool) {
 		flag = 1
 	}
 	C.dodoSetAppearance(flag)
+}
+
+func revealInFinder(path string) error {
+	return exec.Command("open", "-R", path).Start()
 }

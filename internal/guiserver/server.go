@@ -6,12 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -26,11 +22,10 @@ const (
 	wsWriteTimeout      = 5 * time.Second
 )
 
-// Options configures a local Dodo GUI HTTP/WebSocket server.
+// Options configures the local Dodo desktop-engine HTTP/WebSocket API server.
 type Options struct {
 	ListenAddr          string
 	Version             string
-	DevProxyURL         string
 	Hub                 *Hub
 	DefaultProjectID    string
 	AuthToken           string
@@ -38,8 +33,8 @@ type Options struct {
 	AllowQueryTokenWS   bool
 }
 
-// Server serves the embedded Dodo GUI SPA and bridges REST/WebSocket traffic
-// to local or multi-project Dodo daemons (or a direct in-process WorkspaceManager).
+// Server serves local REST/WebSocket RPC endpoints for the Dodo desktop client,
+// bridging traffic to local or multi-project Dodo daemons (or an in-process WorkspaceManager).
 type Server struct {
 	hub                 *Hub
 	version             string
@@ -49,8 +44,6 @@ type Server struct {
 	allowAnyHost        bool
 	extraAllowedOrigins []string
 	allowQueryTokenWS   bool
-	devProxy            *httputil.ReverseProxy
-	webFS               fs.FS
 
 	httpSrv  *http.Server
 	listener net.Listener
@@ -87,18 +80,6 @@ func New(opts Options) (*Server, error) {
 			allowAnyHost = true
 		}
 	}
-	var devProxy *httputil.ReverseProxy
-	if raw := strings.TrimSpace(opts.DevProxyURL); raw != "" {
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return nil, fmt.Errorf("invalid dev proxy URL %q", raw)
-		}
-		devProxy = httputil.NewSingleHostReverseProxy(u)
-	}
-	subFS, err := fs.Sub(embeddedWebFS, "webdist")
-	if err != nil {
-		return nil, err
-	}
 	s := &Server{
 		hub:                 opts.Hub,
 		version:             opts.Version,
@@ -108,8 +89,6 @@ func New(opts Options) (*Server, error) {
 		allowAnyHost:        allowAnyHost,
 		extraAllowedOrigins: normalizeAllowedOrigins(opts.ExtraAllowedOrigins),
 		allowQueryTokenWS:   opts.AllowQueryTokenWS,
-		devProxy:            devProxy,
-		webFS:               subFS,
 		httpSrv: &http.Server{
 			Addr:              listenAddr,
 			ReadHeaderTimeout: 10 * time.Second,
@@ -126,19 +105,6 @@ func (s *Server) Addr() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.addr
-}
-
-// LaunchURL returns the authenticated bootstrap URL for opening in a browser.
-func (s *Server) LaunchURL() string {
-	addr := s.Addr()
-	if addr == "" {
-		addr = s.httpSrv.Addr
-	}
-	host, port, err := net.SplitHostPort(addr)
-	if err == nil && (host == "0.0.0.0" || host == "::" || host == "") {
-		addr = net.JoinHostPort("127.0.0.1", port)
-	}
-	return fmt.Sprintf("http://%s/auth?token=%s", addr, url.QueryEscape(s.authToken))
 }
 
 // Start binds the TCP listener and begins serving HTTP/WS requests.
@@ -172,7 +138,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /auth", s.handleAuth)
 	mux.HandleFunc("GET /api/v1/health", s.requireAuth(s.handleHealth))
 	mux.HandleFunc("GET /api/v1/projects", s.requireAuth(s.handleListProjects))
 	mux.HandleFunc("POST /api/v1/projects/open", s.requireAuth(s.handleOpenProject))
@@ -180,8 +145,6 @@ func (s *Server) routes() http.Handler {
 
 	mux.Handle("GET /api/v1/events/ws", s.wsHandler(s.handleEventsWS))
 	mux.Handle("GET /api/v1/pty/ws", s.wsHandler(s.handlePTYWS))
-
-	mux.HandleFunc("/", s.handleStatic)
 	return mux
 }
 
@@ -473,40 +436,6 @@ func (s *Server) handlePTYWS(ws *websocket.Conn) {
 	if err != nil && ctx.Err() == nil {
 		_ = sendCtrl(daemon.GUIPTYStreamEvent{Type: "pty.error", Error: err.Error()})
 	}
-}
-
-func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
-	if s.devProxy != nil {
-		s.devProxy.ServeHTTP(w, r)
-		return
-	}
-	clean := path.Clean("/" + r.URL.Path)
-	if clean == "/" {
-		clean = "/index.html"
-	}
-	rel := strings.TrimPrefix(clean, "/")
-	if info, err := fs.Stat(s.webFS, rel); err == nil && !info.IsDir() {
-		if strings.HasPrefix(rel, "assets/") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
-		http.FileServer(http.FS(s.webFS)).ServeHTTP(w, r)
-		return
-	}
-	// SPA fallback for client routes.
-	if strings.HasPrefix(clean, "/api/") {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := fs.ReadFile(s.webFS, "index.html")
-	if err != nil {
-		http.Error(w, "SPA index not found", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = w.Write(data)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

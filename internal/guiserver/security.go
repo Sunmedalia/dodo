@@ -10,8 +10,6 @@ import (
 	"strings"
 )
 
-const sessionCookieName = "dodo_gui_session"
-
 func generateAuthToken() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -89,11 +87,6 @@ func (s *Server) isAllowedOrigin(r *http.Request) bool {
 }
 
 func (s *Server) isAuthenticated(r *http.Request) bool {
-	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
-		if subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.authToken)) == 1 {
-			return true
-		}
-	}
 	authz := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
 		tok := strings.TrimSpace(authz[7:])
@@ -143,29 +136,13 @@ func (s *Server) secureMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
-	tok := strings.TrimSpace(r.URL.Query().Get("token"))
-	if tok == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(s.authToken)) != 1 {
-		http.Error(w, "invalid token", http.StatusUnauthorized)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    s.authToken,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
-	http.Redirect(w, r, "/", http.StatusFound)
-}
-
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.isAuthenticated(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"ok":    false,
 				"code":  "unauthorized",
-				"error": "authentication required — open the launch URL printed by dodo gui",
+				"error": "authentication required",
 			})
 			return
 		}

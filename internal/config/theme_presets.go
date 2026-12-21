@@ -564,5 +564,102 @@ func ThemePresets() []ThemePreset {
 				},
 			},
 		},
+		// --- Designer dual-tone contrast themes (GUI studio series) ---
+		{
+			Label: "Mist & Navy", Description: "Light · cool mist & deep navy",
+			Theme: Theme{
+				Name: "mist-navy", Background: "#F1F3F7", Foreground: "#182234", Accent: "#2563EB",
+				Success: "#157A4B", Warning: "#A35700", Danger: "#C42B3B", Info: "#1668A8",
+				DiffAddBG: "#DCF2E6", DiffAddFG: "#115D38", DiffDelBG: "#FAE2E4", DiffDelFG: "#9E1F2D",
+				ANSI: [16]string{
+					"#182234", "#C42B3B", "#157A4B", "#945000", "#1E56B8", "#7A3EB1", "#0E6B78", "#4E5B70",
+					"#5C697E", "#A6202E", "#10603A", "#7A4200", "#174696", "#642E96", "#0A5863", "#24324A",
+				},
+			},
+		},
+		{
+			Label: "Sand & Forest", Description: "Light · warm linen & pine forest",
+			Theme: Theme{
+				Name: "sand-forest", Background: "#F4F0E8", Foreground: "#22201C", Accent: "#B84A24",
+				Success: "#1D6B4A", Warning: "#985408", Danger: "#B82A2A", Info: "#1C5D8C",
+				DiffAddBG: "#DFEFE5", DiffAddFG: "#155438", DiffDelBG: "#F7E1DF", DiffDelFG: "#951F1F",
+				ANSI: [16]string{
+					"#22201C", "#B82A2A", "#1D6B4A", "#8A4C06", "#1C5D8C", "#833B78", "#176961", "#57524A",
+					"#645E55", "#9B2020", "#155438", "#733E04", "#154A70", "#6B2D62", "#11554E", "#33302A",
+				},
+			},
+		},
+		{
+			Label: "Slate & Terracotta", Description: "Light · architectural slate & clay",
+			Theme: Theme{
+				Name: "slate-terracotta", Background: "#EFF1F5", Foreground: "#1C212B", Accent: "#BC4F29",
+				Success: "#197349", Warning: "#995700", Danger: "#BD2938", Info: "#1B6D7E",
+				DiffAddBG: "#DDF0E6", DiffAddFG: "#125937", DiffDelBG: "#F8E0E2", DiffDelFG: "#971E2B",
+				ANSI: [16]string{
+					"#1C212B", "#BD2938", "#197349", "#8A4E00", "#1D5BA3", "#7F409C", "#1B6D7E", "#505969",
+					"#5E6778", "#9D202D", "#125937", "#734100", "#164985", "#683282", "#145766", "#2A3140",
+				},
+			},
+		},
+		{
+			Label: "Pearl & Plum", Description: "Light · soft pearl & oxblood plum",
+			Theme: Theme{
+				Name: "pearl-plum", Background: "#F5F3F7", Foreground: "#241D26", Accent: "#A03855",
+				Success: "#1B6F4A", Warning: "#975405", Danger: "#B9263D", Info: "#385796",
+				DiffAddBG: "#DEF0E7", DiffAddFG: "#145739", DiffDelBG: "#F8DFE4", DiffDelFG: "#961C30",
+				ANSI: [16]string{
+					"#241D26", "#B9263D", "#1B6F4A", "#894C04", "#385796", "#873873", "#1A6A73", "#5A515E",
+					"#685E6C", "#991E32", "#145739", "#723F03", "#2B467A", "#6D2B5D", "#13545C", "#362C3A",
+				},
+			},
+		},
+		{
+			Label: "Cloud & Indigo", Description: "Light · pure cloud & steel indigo",
+			Theme: Theme{
+				Name: "cloud-indigo", Background: "#F4F6FB", Foreground: "#1A2033", Accent: "#4338CA",
+				Success: "#0F7A55", Warning: "#9C5600", Danger: "#C4273C", Info: "#1D63B8",
+				DiffAddBG: "#DBF2EA", DiffAddFG: "#0B5E41", DiffDelBG: "#FAE0E4", DiffDelFG: "#9E1C2E",
+				ANSI: [16]string{
+					"#1A2033", "#C4273C", "#0F7A55", "#8E4E00", "#1D63B8", "#6D34B5", "#0C6E7A", "#4F5770",
+					"#5E6680", "#A41F31", "#0B5E41", "#774100", "#164F94", "#582796", "#085862", "#262F4A",
+				},
+			},
+		},
+		{
+			Label: "Midnight & Amber", Description: "Dark · midnight navy & espresso gold",
+			Theme: Theme{
+				Name: "midnight-amber", Background: "#121826", Foreground: "#EDF2FC", Accent: "#E8A849",
+				Success: "#7CD9A3", Warning: "#F3C56B", Danger: "#F77F8E", Info: "#72BCF7",
+				DiffAddBG: "#183029", DiffAddFG: "#92E6B5", DiffDelBG: "#381E28", DiffDelFG: "#FF97A4",
+				ANSI: [16]string{
+					"#192236", "#F07182", "#74CFA0", "#E8B75C", "#6BAEF0", "#C59CF5", "#6CD4D4", "#D5DEF0",
+					"#8FA0C2", "#FF8FA0", "#92E6B5", "#F7CE7C", "#8CC4FA", "#D8BAFF", "#8BE6E6", "#F5F8FF",
+				},
+			},
+		},
+		{
+			Label: "Obsidian & Pine", Description: "Dark · carbon obsidian & botanical pine",
+			Theme: Theme{
+				Name: "obsidian-pine", Background: "#15181E", Foreground: "#EEF2F7", Accent: "#68C9A1",
+				Success: "#86DBA1", Warning: "#E9C478", Danger: "#F48490", Info: "#7DC4F0",
+				DiffAddBG: "#1A3129", DiffAddFG: "#9CE8B6", DiffDelBG: "#382026", DiffDelFG: "#FF9BA6",
+				ANSI: [16]string{
+					"#1D2129", "#EC7784", "#7CD198", "#E3BA68", "#74B8E8", "#C4A0F2", "#62C7B8", "#D7DFE8",
+					"#94A0B2", "#FF9BA6", "#9CE8B6", "#F2D18B", "#94CCFA", "#D7BAFA", "#84DEC8", "#F7FAFC",
+				},
+			},
+		},
+		{
+			Label: "Nordic Ink & Rust", Description: "Dark · nordic slate & muted rust",
+			Theme: Theme{
+				Name: "nordic-rust", Background: "#1B202A", Foreground: "#EEF2F9", Accent: "#E58569",
+				Success: "#8BD4A3", Warning: "#ECC578", Danger: "#F5838D", Info: "#73C6DB",
+				DiffAddBG: "#1E342C", DiffAddFG: "#A1E3B7", DiffDelBG: "#3C2229", DiffDelFG: "#FF9CA5",
+				ANSI: [16]string{
+					"#232936", "#EE7782", "#7FCCA0", "#E3BA6A", "#7EB3E6", "#C29FF0", "#68BBD1", "#D8E0EE",
+					"#95A2B8", "#FF9CA5", "#A1E3B7", "#F2D28B", "#9AC7F2", "#D5BAFA", "#89D4E8", "#F7F9FC",
+				},
+			},
+		},
 	}
 }

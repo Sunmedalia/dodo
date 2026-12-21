@@ -351,33 +351,55 @@ type GUIPTYStreamEvent struct {
 // --- GUI Theme DTOs ---
 
 type GUIThemeDTO struct {
-	Name        string     `json:"name"`
-	Label       string     `json:"label"`
-	Description string     `json:"description,omitempty"`
-	Tone        string     `json:"tone"` // "dark" | "light" | "terminal"
-	Custom      bool       `json:"custom,omitempty"`
-	IsLight     bool       `json:"isLight"`
-	Background  string     `json:"background"`
-	Foreground  string     `json:"foreground"`
-	Surface     string     `json:"surface"`
-	Raised      string     `json:"raised"`
-	ChromeBG    string     `json:"chromeBg"`
-	Muted       string     `json:"muted"`
-	Disabled    string     `json:"disabled"`
-	Accent      string     `json:"accent"`
-	OnAccent    string     `json:"onAccent"`
-	Border      string     `json:"border"`
-	BorderFocus string     `json:"borderFocus"`
-	Selection   string     `json:"selection"`
-	Success     string     `json:"success"`
-	Warning     string     `json:"warning"`
-	Danger      string     `json:"danger"`
-	Info        string     `json:"info"`
-	DiffAddBG   string     `json:"diffAddBg"`
-	DiffAddFG   string     `json:"diffAddFg"`
-	DiffDelBG   string     `json:"diffDelBg"`
-	DiffDelFG   string     `json:"diffDelFg"`
-	ANSI        [16]string `json:"ansi"`
+	Name            string     `json:"name"`
+	Label           string     `json:"label"`
+	Description     string     `json:"description,omitempty"`
+	Category        string     `json:"category,omitempty"` // "contrast" | "mono"
+	Tagline         string     `json:"tagline,omitempty"`
+	Tone            string     `json:"tone"` // "dark" | "light" | "terminal"
+	Custom          bool       `json:"custom,omitempty"`
+	IsLight         bool       `json:"isLight"`
+	Background      string     `json:"background"`
+	Foreground      string     `json:"foreground"`
+	Surface         string     `json:"surface"`
+	Raised          string     `json:"raised"`
+	ChromeBG        string     `json:"chromeBg"`
+	Muted           string     `json:"muted"`
+	Disabled        string     `json:"disabled"`
+	Accent          string     `json:"accent"`
+	AccentSecondary string     `json:"accentSecondary,omitempty"`
+	OnAccent        string     `json:"onAccent"`
+	Border          string     `json:"border"`
+	BorderFocus     string     `json:"borderFocus"`
+	Selection       string     `json:"selection"`
+	Success         string     `json:"success"`
+	Warning         string     `json:"warning"`
+	Danger          string     `json:"danger"`
+	Info            string     `json:"info"`
+	DiffAddBG       string     `json:"diffAddBg"`
+	DiffAddFG       string     `json:"diffAddFg"`
+	DiffDelBG       string     `json:"diffDelBg"`
+	DiffDelFG       string     `json:"diffDelFg"`
+	ANSI            [16]string `json:"ansi"`
+	// Dual-tone studio chrome tokens
+	CanvasBG        string    `json:"canvasBg,omitempty"`
+	SidebarBG       string    `json:"sidebarBg,omitempty"`
+	SidebarSurface  string    `json:"sidebarSurface,omitempty"`
+	SidebarFG       string    `json:"sidebarFg,omitempty"`
+	SidebarMuted    string    `json:"sidebarMuted,omitempty"`
+	SidebarBorder   string    `json:"sidebarBorder,omitempty"`
+	SidebarActiveBG string    `json:"sidebarActiveBg,omitempty"`
+	SidebarAccent   string    `json:"sidebarAccent,omitempty"`
+	SidebarIsLight  bool      `json:"sidebarIsLight,omitempty"`
+	RailBG          string    `json:"railBg,omitempty"`
+	RailFG          string    `json:"railFg,omitempty"`
+	RailActiveBG    string    `json:"railActiveBg,omitempty"`
+	TopBarBG        string    `json:"topbarBg,omitempty"`
+	TopBarFG        string    `json:"topbarFg,omitempty"`
+	TopBarMuted     string    `json:"topbarMuted,omitempty"`
+	TopBarBorder    string    `json:"topbarBorder,omitempty"`
+	TopBarActiveBG  string    `json:"topbarActiveBg,omitempty"`
+	Swatches        [4]string `json:"swatches,omitempty"`
 }
 
 type GUIThemesResponse struct {

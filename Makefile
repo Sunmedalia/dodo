@@ -1,14 +1,10 @@
-.PHONY: build build-web build-gui build-desktop run-desktop build-windows test check run bench clean
+.PHONY: build build-desktop run-desktop build-windows test check run bench clean
 
 BUILD_ID ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X main.buildID=$(BUILD_ID)
 
-build-web:
-	cd web && pnpm build
-
-build-gui: build-web build
-
-build-desktop: build-web
+build-desktop:
+	cd desktop/frontend && pnpm build
 	bash desktop/scripts/bundle_macos.sh
 
 run-desktop:

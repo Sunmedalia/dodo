@@ -1313,17 +1313,14 @@ func (m *WorkspaceManager) guiThemes() daemon.GUIThemesResponse {
 	m.mu.RUnlock()
 
 	presets := config.AllThemePresets(cfg.FilePath)
-	out := make([]daemon.GUIThemeDTO, 0, len(presets))
-	for _, pr := range presets {
-		if strings.EqualFold(pr.Theme.Name, "auto") || strings.EqualFold(pr.Theme.Name, "terminal-default") {
-			continue
-		}
-		out = append(out, themePresetToDTO(pr))
-	}
-	active := strings.TrimSpace(cfg.Theme.Name)
+	active := strings.TrimSpace(cfg.Theme.GUI)
 	if active == "" || strings.EqualFold(active, "auto") {
-		active = cfg.Theme.EffectiveDark()
+		active = guiDefaultThemeName
 	}
+	if _, ok := config.FindThemeInConfig(cfg.FilePath, active); !ok {
+		active = guiDefaultThemeName
+	}
+	out := curatedGUIThemes(presets, active)
 	return daemon.GUIThemesResponse{
 		ActiveName: active,
 		Mode:       cfg.Theme.Mode,
@@ -1345,12 +1342,12 @@ func (m *WorkspaceManager) guiSetTheme(req daemon.GUISetThemeRequest) (daemon.GU
 		return daemon.GUIThemesResponse{}, notFoundControl("unknown theme: " + name)
 	}
 	if cfg.FilePath != "" {
-		if err := config.SaveTheme(cfg.FilePath, preset.Theme.Name); err != nil {
+		if err := config.SaveGUITheme(cfg.FilePath, preset.Theme.Name); err != nil {
 			return daemon.GUIThemesResponse{}, invalidControl("save theme failed: " + err.Error())
 		}
 	}
 	m.mu.Lock()
-	m.cfg.Theme = preset.Theme.Clone()
+	m.cfg.Theme.GUI = preset.Theme.Name
 	m.mu.Unlock()
 	m.publishEvent(daemon.MuxEvent{Type: "theme.changed", Detail: preset.Theme.Name})
 	m.emitChange()
@@ -1403,7 +1400,7 @@ func themePresetToDTO(pr config.ThemePreset) daemon.GUIThemeDTO {
 			ansi[i] = fg
 		}
 	}
-	return daemon.GUIThemeDTO{
+	dto := daemon.GUIThemeDTO{
 		Name:        t.Name,
 		Label:       pr.Label,
 		Description: pr.Description,
@@ -1432,6 +1429,8 @@ func themePresetToDTO(pr config.ThemePreset) daemon.GUIThemeDTO {
 		DiffDelFG:   diffDelFG,
 		ANSI:        ansi,
 	}
+	applyGUIChromeOverlay(&dto)
+	return dto
 }
 
 func normHex(raw, fallback string) string {

@@ -127,6 +127,7 @@ func (t Theme) Equal(other Theme) bool {
 		a.Mode == b.Mode &&
 		a.Dark == b.Dark &&
 		a.Light == b.Light &&
+		a.GUI == b.GUI &&
 		a.Background == b.Background &&
 		a.Foreground == b.Foreground &&
 		a.Accent == b.Accent &&
@@ -246,6 +247,15 @@ func validateTheme(t *Theme, presets []ThemePreset) error {
 		}
 		t.Light = l
 	}
+	if g := strings.TrimSpace(t.GUI); g != "" {
+		if strings.EqualFold(g, "auto") {
+			return fmt.Errorf("theme.gui cannot be %q", g)
+		}
+		if _, ok := findThemeInPresets(presets, g); !ok {
+			return fmt.Errorf("unknown theme.gui %q", g)
+		}
+		t.GUI = g
+	}
 	if bg := strings.TrimSpace(t.Background); bg != "" {
 		if isTransparentKeyword(bg) {
 			t.Background = "transparent"
@@ -359,6 +369,17 @@ func SaveTheme(path, name string) error {
 		ops = append(ops, JSONCPatch{Path: []string{"theme", "mode"}, Delete: true})
 	}
 	return patchSettingsMode(path, false, ops)
+}
+
+// SaveGUITheme persists the GUI client's selected theme under theme.gui
+// without mutating the TUI's theme.name or color overrides.
+func SaveGUITheme(path, name string) error {
+	if _, ok := FindThemeInConfig(path, name); !ok {
+		return fmt.Errorf("unknown theme %q", name)
+	}
+	return patchSettingsMode(path, false, []JSONCPatch{
+		{Path: []string{"theme", "gui"}, Value: name},
+	})
 }
 
 // ValidHexColor reports whether s is a valid #RRGGBB hex color string.

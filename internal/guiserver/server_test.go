@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"strings"
 	"testing"
 	"time"
@@ -72,37 +71,12 @@ func TestSecurityAndAuthFlow(t *testing.T) {
 		t.Fatalf("expected 403 for forbidden host, got %d", resp.StatusCode)
 	}
 
-	// Exchange launch token for HttpOnly cookie.
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{
-		Jar: jar,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err = client.Get(srv.LaunchURL())
-	if err != nil {
-		t.Fatalf("GET auth: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("expected 302 from /auth, got %d", resp.StatusCode)
-	}
-	foundHttpOnly := false
-	for _, c := range resp.Cookies() {
-		if c.Name == sessionCookieName && c.HttpOnly && c.SameSite == http.SameSiteLaxMode {
-			foundHttpOnly = true
-		}
-	}
-	if !foundHttpOnly {
-		t.Fatal("expected HttpOnly SameSite=Lax session cookie")
-	}
-
 	// Authenticated POST with bad Origin must be rejected (CSRF guard).
 	badReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/v1/projects/local/rpc", bytes.NewBufferString(`{"action":"gui.snapshot"}`))
+	badReq.Header.Set("Authorization", "Bearer "+srv.AuthToken())
 	badReq.Header.Set("Origin", "https://evil.example.com")
 	badReq.Header.Set("Content-Type", "application/json")
-	resp, err = client.Do(badReq)
+	resp, err = http.DefaultClient.Do(badReq)
 	if err != nil {
 		t.Fatalf("CSRF request: %v", err)
 	}
@@ -111,10 +85,11 @@ func TestSecurityAndAuthFlow(t *testing.T) {
 		t.Fatalf("expected 403 for bad origin, got %d", resp.StatusCode)
 	}
 
-	// Authenticated RPC succeeds.
+	// Authenticated RPC succeeds with Bearer token.
 	rpcReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/v1/projects/local/rpc", bytes.NewBufferString(`{"action":"gui.snapshot"}`))
+	rpcReq.Header.Set("Authorization", "Bearer "+srv.AuthToken())
 	rpcReq.Header.Set("Content-Type", "application/json")
-	resp, err = client.Do(rpcReq)
+	resp, err = http.DefaultClient.Do(rpcReq)
 	if err != nil {
 		t.Fatalf("RPC request: %v", err)
 	}

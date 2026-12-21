@@ -1,10 +1,9 @@
 /dodo
 /dodo.exe
 /cmd/dodo/rsrc_windows_*.syso
-/web/node_modules/
-/web/dist/
+/desktop/frontend/node_modules/
+/desktop/frontend/dist/
 /build/
-/dodo
 /dist/
 /coverage.out
 *.test
@@ -15,8 +14,3 @@ __pycache__/
 /.worktrees/
 /.team/
 .DS_Store
-/dodo.exe
-/cmd/dodo/rsrc_windows_*.syso
-/web/node_modules/
-/web/dist/
-/build/

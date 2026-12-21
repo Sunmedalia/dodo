@@ -4,12 +4,12 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -81,10 +81,9 @@ func locateEngineBinary() (string, error) {
 func startEngine(enginePath, initialDir string) (*exec.Cmd, engineReadyLine, error) {
 	cmd := exec.Command(
 		enginePath,
-		"web",
+		"--desktop-engine",
 		"--no-daemon",
 		"--multi-direct",
-		"--no-open",
 		"--json-ready",
 		"--addr", "127.0.0.1:0",
 		"--desktop-origin", "wails://localhost,wails://wails.localhost,http://wails.localhost,https://wails.localhost,null",
@@ -166,20 +165,9 @@ func main() {
 
 	baseURL := "http://" + ready.Addr
 	wsBaseURL := "ws://" + ready.Addr
-	targetURL, err := url.Parse(baseURL)
-	if err != nil {
-		log.Fatalf("parse engine URL: %v", err)
-	}
 
-	proxy := httputil.NewSingleHostReverseProxy(targetURL)
-	origDirector := proxy.Director
-	proxy.Director = func(r *http.Request) {
-		origDirector(r)
-		r.Host = targetURL.Host
-		// Authenticate proxied asset fetches seamlessly for the embedded SPA.
-		r.Header.Set("Authorization", "Bearer "+ready.Token)
-		r.Header.Del("Origin")
-	}
+	webFS := frontendAssetsFS()
+	fileServer := http.FileServer(http.FS(webFS))
 
 	desktopCfg := desktopConfigDTO{
 		IsDesktop:           true,
@@ -262,12 +250,57 @@ func main() {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 				return
+			case "/__dodo_desktop/reveal-in-finder":
+				if r.Method != http.MethodPost {
+					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
+				var body struct {
+					Path string `json:"path"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				p := strings.TrimSpace(body.Path)
+				if p == "" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "path is required"})
+					return
+				}
+				if _, serr := os.Stat(p); serr != nil {
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": serr.Error()})
+					return
+				}
+				if rerr := revealInFinder(p); rerr != nil {
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": rerr.Error()})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				return
 			default:
 				http.NotFound(w, r)
 				return
 			}
 		}
-		proxy.ServeHTTP(w, r)
+		clean := path.Clean("/" + r.URL.Path)
+		if clean == "/" {
+			clean = "/index.html"
+		}
+		rel := strings.TrimPrefix(clean, "/")
+		if info, serr := fs.Stat(webFS, rel); serr == nil && !info.IsDir() {
+			if strings.HasPrefix(rel, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		data, rerr := fs.ReadFile(webFS, "index.html")
+		if rerr != nil {
+			http.Error(w, "desktop UI index not found", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(data)
 	})
 
 	app = application.New(application.Options{
