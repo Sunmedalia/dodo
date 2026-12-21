@@ -1,0 +1,268 @@
+import React, { useEffect, useState } from 'react'
+import { Loader2, Lock } from 'lucide-react'
+import { CommandPalette } from './components/chrome/CommandPalette'
+import { FloatingTerminal } from './components/chrome/FloatingTerminal'
+import { NewGroupModal } from './components/chrome/NewGroupModal'
+import { NewWorkspaceModal } from './components/chrome/NewWorkspaceModal'
+import { PermissionDrawer } from './components/chrome/PermissionDrawer'
+import { QuickOpenModal } from './components/chrome/QuickOpenModal'
+import { Sidebar } from './components/chrome/Sidebar'
+import { StatusBar } from './components/chrome/StatusBar'
+import { TasksDrawer } from './components/chrome/TasksDrawer'
+import { TopBar } from './components/chrome/TopBar'
+import { BspCanvas } from './components/layout/BspCanvas'
+import { useWorkbenchStore } from './stores/workbenchStore'
+
+const AuthScreen: React.FC = () => {
+  const [token, setToken] = useState('')
+  return (
+    <div
+      className="w-full h-full flex items-center justify-center p-6"
+      style={{ background: 'var(--bg)', color: 'var(--fg)' }}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!token.trim()) return
+          window.location.href = `/auth?token=${encodeURIComponent(token.trim())}`
+        }}
+        className="max-w-md w-full rounded-[var(--radius)] p-6 flex flex-col gap-3 shadow-2xl"
+        style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+      >
+        <div className="flex items-center gap-2 font-semibold text-[16px]">
+          <Lock size={17} style={{ color: 'var(--accent)' }} />
+          <span>Dodo GUI Authentication</span>
+        </div>
+        <p className="text-[12.5px]" style={{ color: 'var(--muted)' }}>
+          Open the launch URL printed by <code className="font-mono-code">dodo gui</code>, or paste the session token below.
+        </p>
+        <input
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          placeholder="Session token"
+          className="h-9 px-3 rounded-[var(--radius-sm)] font-mono-code text-[12px] outline-none"
+          style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+        />
+        <button
+          type="submit"
+          className="h-9 rounded-[var(--radius-sm)] font-semibold text-[13px]"
+          style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+        >
+          Authenticate
+        </button>
+      </form>
+    </div>
+  )
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null }
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div
+          className="w-full h-full flex items-center justify-center p-6"
+          style={{ background: 'var(--bg)', color: 'var(--fg)' }}
+        >
+          <div
+            className="max-w-lg w-full rounded-[var(--radius)] p-5 flex flex-col gap-3 shadow-2xl"
+            style={{ background: 'var(--surface)', border: '1px solid var(--danger)' }}
+          >
+            <div className="font-semibold text-[15px]" style={{ color: 'var(--danger)' }}>
+              Dodo GUI encountered a rendering error
+            </div>
+            <pre
+              className="text-[11.5px] font-mono-code p-2.5 rounded-[var(--radius-sm)] overflow-auto max-h-40 whitespace-pre-wrap"
+              style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+            >
+              {this.state.error.message}
+            </pre>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="self-start h-8 px-4 rounded-[var(--radius-sm)] text-[12.5px] font-semibold"
+              style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+            >
+              Reload
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+export const App: React.FC = () => {
+  return (
+    <AppErrorBoundary>
+      <WorkbenchApp />
+    </AppErrorBoundary>
+  )
+}
+
+const WorkbenchApp: React.FC = () => {
+  const {
+    loading,
+    authRequired,
+    snapshot,
+    zenMode,
+    toasts,
+    dismissToast,
+    bootstrap,
+    toggleSidebar,
+    setCommandPaletteOpen,
+    setPermissionDrawerOpen,
+    setNewWorkspaceModalOpen,
+    setQuickOpenModalOpen,
+    setTasksDrawerOpen,
+    toggleFloatingTerminal,
+    togglePaneKind,
+    splitPane,
+    zoomPane,
+    switchWorkspace,
+    hidePane,
+  } = useWorkbenchStore()
+
+  useEffect(() => {
+    void bootstrap()
+  }, [bootstrap])
+
+  // Global Dodo keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase()
+      if ((e.metaKey || e.ctrlKey) && k === 'k') {
+        e.preventDefault()
+        setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen)
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && k === 'b') {
+        e.preventDefault()
+        toggleSidebar()
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && k === 'p') {
+        e.preventDefault()
+        setQuickOpenModalOpen(true)
+        return
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const snap = useWorkbenchStore.getState().snapshot
+        if (/^[1-9]$/.test(k) && snap) {
+          const idx = Number(k) - 1
+          const ws = snap.workspaces[idx]
+          if (ws) {
+            e.preventDefault()
+            void switchWorkspace(ws.id)
+          }
+          return
+        }
+        if (k === 'v') { e.preventDefault(); void splitPane('horizontal', 'terminal'); return }
+        if (k === 's') { e.preventDefault(); void splitPane('vertical', 'agent'); return }
+        if (k === 'd') { e.preventDefault(); void togglePaneKind('diff'); return }
+        if (k === 'f') { e.preventDefault(); void togglePaneKind('files'); return }
+        if (k === 'g') { e.preventDefault(); void togglePaneKind('group'); return }
+        if (k === 'i') { e.preventDefault(); void togglePaneKind('inbox'); return }
+        if (k === 't') { e.preventDefault(); setTasksDrawerOpen(!useWorkbenchStore.getState().tasksDrawerOpen); return }
+        if (k === ',') { e.preventDefault(); void togglePaneKind('config'); return }
+        if (e.code === 'Space') { e.preventDefault(); void toggleFloatingTerminal(); return }
+        if (k === 'z') { e.preventDefault(); void zoomPane(); return }
+        if (k === 'p') { e.preventDefault(); setPermissionDrawerOpen(true); return }
+        if (k === 'n') { e.preventDefault(); setNewWorkspaceModalOpen(true); return }
+        if (k === 'w' && snap) {
+          const ws = snap.workspaces.find((w) => w.active)
+          const tab = ws?.tabs.find((t) => t.active)
+          const p = tab?.panes.find((x) => x.id === tab.activePaneId)
+          if (p) {
+            e.preventDefault()
+            void hidePane(p.uid)
+          }
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    toggleSidebar,
+    setCommandPaletteOpen,
+    setPermissionDrawerOpen,
+    setNewWorkspaceModalOpen,
+    setQuickOpenModalOpen,
+    setTasksDrawerOpen,
+    toggleFloatingTerminal,
+    togglePaneKind,
+    splitPane,
+    zoomPane,
+    switchWorkspace,
+    hidePane,
+  ])
+
+  if (authRequired) return <AuthScreen />
+
+  const activeWS = snapshot?.workspaces.find((w) => w.active) || snapshot?.workspaces[0]
+  const activeTab = activeWS?.tabs.find((t) => t.active) || activeWS?.tabs[0]
+
+  return (
+    <div className="w-full h-full flex flex-col overflow-hidden" style={{ background: 'var(--bg)', color: 'var(--fg)' }}>
+      <TopBar />
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <Sidebar />
+        <main className="flex-1 min-w-0 min-h-0 relative overflow-hidden">
+          {loading && !snapshot ? (
+            <div className="w-full h-full flex items-center justify-center gap-2 text-[13px]" style={{ color: 'var(--muted)' }}>
+              <Loader2 size={16} className="animate-spin" style={{ color: 'var(--accent)' }} />
+              <span>Connecting to dodo...</span>
+            </div>
+          ) : activeWS && activeTab ? (
+            <BspCanvas workspaceId={activeWS.id} tab={activeTab} />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-[13px]" style={{ color: 'var(--muted)' }}>
+              No active workspace. Click New Workspace in the sidebar.
+            </div>
+          )}
+        </main>
+      </div>
+      {!zenMode && <StatusBar />}
+
+      <PermissionDrawer />
+      <TasksDrawer />
+      <FloatingTerminal />
+      <CommandPalette />
+      <QuickOpenModal />
+      <NewWorkspaceModal />
+      <NewGroupModal />
+
+      {/* Toast stack */}
+      {toasts.length > 0 && (
+        <div className="fixed bottom-9 right-4 z-[60] flex flex-col gap-1.5 max-w-sm">
+          {toasts.map((t) => {
+            const accent =
+              t.tone === 'danger' ? 'var(--danger)' : t.tone === 'warning' ? 'var(--warning)' : t.tone === 'success' ? 'var(--success)' : 'var(--accent)'
+            return (
+              <div
+                key={t.id}
+                onClick={() => dismissToast(t.id)}
+                className="px-3 py-2 rounded-[var(--radius-sm)] shadow-xl text-[12px] cursor-pointer"
+                style={{
+                  background: 'var(--surface)',
+                  color: 'var(--fg)',
+                  border: `1px solid color-mix(in srgb, ${accent} 55%, var(--border))`,
+                  borderLeft: `3px solid ${accent}`,
+                }}
+              >
+                {t.message}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}

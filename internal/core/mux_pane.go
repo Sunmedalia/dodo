@@ -702,6 +702,7 @@ func (m *WorkspaceManager) muxPopup(req daemon.MuxPopupRequest) (daemon.MuxPopup
 	if fp != nil && fp.Pane != nil {
 		resp.Pane = &daemon.MuxPaneInfo{
 			PaneID:      fp.Pane.ID,
+			UID:         fp.Pane.UID,
 			WorkspaceID: wsID,
 			Kind:        string(PaneTerminal),
 			Title:       fp.Title,

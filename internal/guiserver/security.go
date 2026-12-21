@@ -1,0 +1,125 @@
+package guiserver
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+const sessionCookieName = "dodo_gui_session"
+
+func generateAuthToken() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func (s *Server) setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
+func (s *Server) isAllowedHost(hostHeader string) bool {
+	if hostHeader == "" {
+		return false
+	}
+	if s.allowAnyHost {
+		return true
+	}
+	host := hostHeader
+	if h, _, err := net.SplitHostPort(hostHeader); err == nil {
+		host = h
+	}
+	host = strings.Trim(strings.ToLower(host), "[]")
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	}
+	if s.allowedHost != "" && strings.EqualFold(host, s.allowedHost) {
+		return true
+	}
+	return false
+}
+
+func (s *Server) isAllowedOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		// Non-browser clients (e.g. curl/tests) or same-origin navigations may omit Origin.
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+func (s *Server) isAuthenticated(r *http.Request) bool {
+	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		if subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.authToken)) == 1 {
+			return true
+		}
+	}
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+		tok := strings.TrimSpace(authz[7:])
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.authToken)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) secureMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.setSecurityHeaders(w)
+		if !s.isAllowedHost(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete || r.Method == http.MethodPatch {
+			if !s.isAllowedOrigin(r) {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	if tok == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(s.authToken)) != 1 {
+		http.Error(w, "invalid token", http.StatusUnauthorized)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    s.authToken,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.isAuthenticated(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"ok":    false,
+				"code":  "unauthorized",
+				"error": "authentication required — open the launch URL printed by dodo gui",
+			})
+			return
+		}
+		next(w, r)
+	}
+}

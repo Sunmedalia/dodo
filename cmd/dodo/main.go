@@ -90,6 +90,12 @@ func run() (int, error) {
 	if len(os.Args) >= 2 && os.Args[1] == "daemon" {
 		return runDaemonSubcommandCLI(os.Args[2:])
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "gui" {
+		return runGUICLI(os.Args[2:], false)
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "web" {
+		return runGUICLI(os.Args[2:], true)
+	}
 
 	cfgFlag := flag.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
 	doctor := flag.Bool("doctor", false, "check toolchain and built-in dodo agent")
@@ -135,6 +141,8 @@ func run() (int, error) {
 		fmt.Fprintln(os.Stderr, "       dodo inbox <list|send|ack|watch|clear|path> [args...]")
 		fmt.Fprintln(os.Stderr, "       dodo group <create|list|show|add|remove|send|reply|history|continue|stop|watch> [args...]")
 		fmt.Fprintln(os.Stderr, "       dodo mcp <group|print-config> [args...]")
+		fmt.Fprintln(os.Stderr, "       dodo gui [--addr 127.0.0.1:0] [--no-open] [--no-daemon] [directory]")
+		fmt.Fprintln(os.Stderr, "       dodo web [--addr 127.0.0.1:4040] [--no-daemon] [directory]")
 		fmt.Fprintln(os.Stderr, "       dodo config <path|schema|validate|effective|reload|secret|mcp-secret|secret-backend> [args...]")
 		fmt.Fprintln(os.Stderr, "")
 		flag.VisitAll(func(f *flag.Flag) {

@@ -1,6 +1,8 @@
 /dodo
 /dodo.exe
 /cmd/dodo/rsrc_windows_*.syso
+/web/node_modules/
+/web/dist/
 /dodo
 /dist/
 /coverage.out
@@ -14,3 +16,5 @@ __pycache__/
 .DS_Store
 /dodo.exe
 /cmd/dodo/rsrc_windows_*.syso
+/web/node_modules/
+/web/dist/

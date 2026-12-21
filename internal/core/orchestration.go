@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 	o "dodo/internal/orchestration"
 	"dodo/internal/terminal"
@@ -79,7 +80,10 @@ func (m *WorkspaceManager) engine() (*o.Engine, error) {
 		m.orch.feedbackKick = make(chan struct{}, 1)
 	}
 	e := o.New(s, workerRuntime{m})
-	e.SetOnChange(m.signalGroupFeedback)
+	e.SetOnChange(func() {
+		m.signalGroupFeedback()
+		m.publishEvent(daemon.MuxEvent{Type: "orchestration.updated"})
+	})
 	m.orch.engine = e
 	m.bgMu.Lock()
 	if m.bgClosed {
@@ -155,6 +159,7 @@ func (m *WorkspaceManager) Orchestrate(ctx context.Context, q o.Request) (o.Resp
 		m.orch.sessions.Delete(q.Caller)
 	}
 	if err == nil && out.RunID != "" && q.Op != "task.show" {
+		m.publishEvent(daemon.MuxEvent{Type: "orchestration.updated", Detail: out.RunID})
 		m.emitChange()
 	}
 	return out, err

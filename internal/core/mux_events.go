@@ -238,6 +238,8 @@ func (m *WorkspaceManager) HandleSubscribeRPC(ctx context.Context, payload json.
 		return m.handleSubscribeEvents(ctx, req, emit)
 	case "follow":
 		return m.handleSubscribeFollow(ctx, req, emit)
+	case "pty_raw":
+		return m.handleSubscribePTYRaw(ctx, req, emit)
 	default:
 		return invalidControl("unknown subscribe kind " + req.Kind)
 	}

@@ -60,6 +60,28 @@ const (
 	ActionMuxPrompt          = "mux.prompt"
 	ActionMuxPorts           = "mux.ports"
 	ActionMuxPS              = "mux.ps"
+	ActionGUISnapshot        = "gui.snapshot"
+	ActionGUIAgentSnapshot   = "gui.agent.snapshot"
+	ActionGUIAgentSend       = "gui.agent.send"
+	ActionGUILayoutSetRatio  = "gui.layout.set_ratio"
+	ActionGUILayoutDock      = "gui.layout.dock"
+	ActionGUIPTYInput        = "gui.pty_input"
+	ActionGUIPTYResize       = "gui.pty_resize"
+	ActionGUIPTYTab          = "gui.pty_tab"
+	ActionGUIThemes          = "gui.themes"
+	ActionGUISetTheme        = "gui.set_theme"
+	ActionGUISwitchWorkspace = "gui.switch_workspace"
+	ActionGUIDiffSnapshot    = "gui.diff.snapshot"
+	ActionGUIDiffAction      = "gui.diff.action"
+	ActionGUIGit             = "gui.git"
+	ActionGUIFilesTree        = "gui.files.tree"
+	ActionGUIFilesRead        = "gui.files.read"
+	ActionGUIFilesSearch      = "gui.files.search"
+	ActionGUIGroupSetPane     = "gui.group.set_pane"
+	ActionGUISettingsSnapshot = "gui.settings.snapshot"
+	ActionGUISettingsSave     = "gui.settings.save"
+	ActionGUIProviderAction   = "gui.provider.action"
+	ActionGUIHookAction       = "gui.hook.action"
 )
 
 // ControlError is returned by Control handlers and clients to carry a machine
@@ -799,8 +821,9 @@ type MuxBatchResponse struct {
 // --- Streaming Subscribe (events / follow) ---
 
 type MuxSubscribeRequest struct {
-	Kind            string   `json:"kind"` // "events" | "follow"
+	Kind            string   `json:"kind"` // "events" | "follow" | "pty_raw"
 	Target          string   `json:"target,omitempty"`
+	TermTabID       int      `json:"termTabId,omitempty"`
 	Types           []string `json:"types,omitempty"`
 	Replay          bool     `json:"replay,omitempty"`
 	SinceSeq        uint64   `json:"sinceSeq,omitempty"`

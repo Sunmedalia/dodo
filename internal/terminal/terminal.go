@@ -219,6 +219,15 @@ type Session struct {
 	promptMu       sync.Mutex
 	promptRevision uint64
 	promptPending  bool
+
+	// Leaf-locked raw PTY output ring and non-blocking subscriber fan-out for GUI xterm.js streams.
+	rawMu       sync.Mutex
+	rawRing     []byte
+	rawRingPos  int
+	rawRingFull bool
+	rawSubs     map[uint64]*rawOutputSub
+	rawNextID   uint64
+	rawClosed   bool
 }
 
 // Start launches a shell session using the legacy streaming output callback.
@@ -1609,6 +1618,7 @@ func (s *Session) Feed(p []byte) {
 	}
 	s.vtParserState.advance(p)
 	_, _ = s.VT.Write(p)
+	s.appendRawOutput(p)
 	nowNS := time.Now().UnixNano()
 	s.lastOutputUnixNano.Store(nowNS)
 	s.recordAutonomousOutputLocked(p, nowNS)
@@ -1933,6 +1943,7 @@ func (s *Session) beginDetachIO() {
 		s.outPending = false
 		s.outCond.Broadcast()
 		s.outMu.Unlock()
+		s.closeRawSubscribers()
 
 		if s.backend != nil {
 			s.fdMu.Lock()

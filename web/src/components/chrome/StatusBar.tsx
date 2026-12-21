@@ -1,0 +1,132 @@
+import React, { useState } from 'react'
+import { Eye, Lock, Unlock } from 'lucide-react'
+import { useWorkbenchStore } from '../../stores/workbenchStore'
+
+export const StatusBar: React.FC = () => {
+  const {
+    connectionStatus,
+    health,
+    snapshot,
+    activeTheme,
+    density,
+    passthroughLock,
+    togglePassthroughLock,
+    showPane,
+  } = useWorkbenchStore()
+
+  const [hiddenOpen, setHiddenOpen] = useState(false)
+
+  const activeWS = snapshot?.workspaces.find((w) => w.active) || snapshot?.workspaces[0]
+  const activeTab = activeWS?.tabs.find((t) => t.active) || activeWS?.tabs[0]
+  const hiddenPanes = activeTab?.panes.filter((p) => p.hidden) || []
+
+  let runningAgents = 0
+  let waitingAgents = snapshot?.permissions.length || 0
+  for (const ws of snapshot?.workspaces || []) {
+    runningAgents += ws.runningCount || 0
+  }
+
+  const connColor =
+    connectionStatus === 'connected'
+      ? 'var(--success)'
+      : connectionStatus === 'reconnecting'
+        ? 'var(--warning)'
+        : 'var(--danger)'
+
+  return (
+    <footer
+      style={{
+        height: 'var(--statusbar-h)',
+        background: 'var(--chrome)',
+        borderTop: '1px solid var(--border)',
+        color: 'var(--muted)',
+      }}
+      className="flex items-center justify-between gap-3 px-2.5 text-[11px] shrink-0 select-none relative z-20"
+    >
+      <div className="flex items-center gap-3 min-w-0">
+        <span className="inline-flex items-center gap-1.5 shrink-0">
+          <span className="w-2 h-2 rounded-full" style={{ background: connColor }} />
+          <span className="capitalize">{connectionStatus === 'connected' ? 'Live' : connectionStatus}</span>
+          {health?.version && <span className="font-mono-code opacity-75">v{health.version}</span>}
+        </span>
+
+        {snapshot?.root && (
+          <span className="font-mono-code truncate max-w-[260px] hidden sm:inline opacity-85">
+            {snapshot.root}
+          </span>
+        )}
+
+        <span className="tabular-nums shrink-0">
+          {runningAgents} running{waitingAgents > 0 ? ` · ${waitingAgents} waiting` : ''}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-2.5 shrink-0">
+        {/* Listening ports quick links */}
+        {(snapshot?.ports || []).slice(0, 3).map((pt) => (
+          <a
+            key={`${pt.paneId}-${pt.port}`}
+            href={pt.url || `http://127.0.0.1:${pt.port}`}
+            target="_blank"
+            rel="noreferrer"
+            className="font-mono-code px-1.5 rounded hover:underline"
+            style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success)' }}
+          >
+            :{pt.port}
+          </a>
+        ))}
+
+        {/* Restore Hidden panes */}
+        {hiddenPanes.length > 0 && (
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setHiddenOpen((v) => !v)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--raised)]"
+              style={{ color: 'var(--accent)' }}
+            >
+              <Eye size={11} />
+              <span>Restore ({hiddenPanes.length})</span>
+            </button>
+            {hiddenOpen && (
+              <div
+                className="absolute right-0 bottom-full mb-1 w-48 rounded-[var(--radius-sm)] shadow-2xl p-1 z-50"
+                style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+              >
+                {hiddenPanes.map((p) => (
+                  <button
+                    key={p.uid}
+                    type="button"
+                    onClick={() => {
+                      void showPane(p.uid)
+                      setHiddenOpen(false)
+                    }}
+                    className="w-full text-left px-2 py-1 rounded text-[11px] hover:bg-[var(--raised)]"
+                    style={{ color: 'var(--fg)' }}
+                  >
+                    {p.title} ({p.kind})
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={togglePassthroughLock}
+          title="Toggle Terminal Passthrough Lock"
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--raised)]"
+          style={{ color: passthroughLock ? 'var(--warning)' : 'var(--muted)' }}
+        >
+          {passthroughLock ? <Lock size={11} /> : <Unlock size={11} />}
+          <span className="hidden md:inline">{passthroughLock ? 'PTY Locked' : 'Shortcuts'}</span>
+        </button>
+
+        <span className="hidden sm:inline opacity-80">
+          {activeTheme.label} · {density}
+        </span>
+      </div>
+    </footer>
+  )
+}
