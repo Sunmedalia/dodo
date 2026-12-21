@@ -24,6 +24,11 @@ type renderedLine struct {
 	codeBlockNum int // 1-based fenced code block header marker within an assistant reply
 }
 
+func (l renderedLine) withText(s string) renderedLine {
+	l.text = s
+	return l
+}
+
 func newRunsLine(base tcell.Style, fill bool, runs ...styledRun) renderedLine {
 	merged := mergeStyledRuns(runs)
 	var sb strings.Builder

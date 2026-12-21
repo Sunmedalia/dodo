@@ -46,6 +46,8 @@ type TranscriptItem struct {
 	Title      string
 	ToolName   string
 	ToolStatus string // "running" | "done" | "failed"
+	Summary    string // concise 1-line human summary shown when collapsed
+	IsDiff     bool   // true when Detail contains a structured unified diff
 	Detail     string
 	DurationMs int64
 	Collapsed  bool
@@ -114,6 +116,7 @@ type AgentSnapshot struct {
 	ThinkingDisplay           string
 	State                     string
 	TurnActive                bool
+	TurnStartedAt             time.Time
 	ActiveTool                string
 	Items                     []TranscriptItem
 	Plan                      []acp.PlanEntry
@@ -166,6 +169,7 @@ type AgentController struct {
 	reasoningEffort string
 	state           string
 	turnActive      bool
+	turnStartedAt   time.Time
 	completedAt     time.Time
 	allowedRules    map[string]bool
 	items           []TranscriptItem
@@ -927,6 +931,7 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 		ThinkingDisplay:  a.cfg.NativeAgent.UI.EffectiveThinkingDisplay(),
 		State:            a.state,
 		TurnActive:       a.turnActive,
+		TurnStartedAt:    a.turnStartedAt,
 		Items:            items,
 		Plan:             plan,
 		Permissions:      perms,
@@ -1245,6 +1250,7 @@ func (a *AgentController) sendTurn(parent context.Context, prompt string, focusP
 	a.plan = nil
 	a.verification = ""
 	a.turnActive = true
+	a.turnStartedAt = time.Now()
 	a.state = "thinking"
 	a.lastError = ""
 	runner := a.runner
@@ -2158,12 +2164,13 @@ func (a *AgentController) replayLineageLocked(lineage []harness.SessionNode) {
 					if a.cfg.NativeAgent.UI.EffectiveShowToolArgs() && len(p.Input) > 0 {
 						args = boundedDetail(string(p.Input))
 					}
+					title := FormatToolTitleFromInput(p.ToolName, p.Input, a.root)
 					idx := len(a.items)
 					a.appendItemLocked(TranscriptItem{
 						Kind:       ItemToolCall,
 						ID:         p.ToolCallID,
 						ToolName:   p.ToolName,
-						Title:      p.ToolName,
+						Title:      title,
 						Args:       args,
 						ToolStatus: "done",
 						Collapsed:  true,
@@ -2183,24 +2190,31 @@ func (a *AgentController) replayLineageLocked(lineage []harness.SessionNode) {
 				if p.IsError {
 					st = "failed"
 				}
-				detail := boundedDetail(p.Text)
+				toolName := p.ToolName
 				if idx, ok := toolIdxByCallID[p.ToolCallID]; ok && idx < len(a.items) {
+					if toolName == "" {
+						toolName = a.items[idx].ToolName
+					}
+					summary, cleanDetail := SummarizeToolResult(toolName, p.Text, "", nil, p.IsError)
 					a.items[idx].ToolStatus = st
-					a.items[idx].Detail = detail
+					a.items[idx].Summary = summary
+					a.items[idx].Detail = boundedDetail(cleanDetail)
 					if p.IsError {
 						a.items[idx].Collapsed = false
 					}
 				} else {
-					title := p.ToolName
+					title := toolName
 					if title == "" {
 						title = "Tool"
 					}
+					summary, cleanDetail := SummarizeToolResult(toolName, p.Text, "", nil, p.IsError)
 					a.appendItemLocked(TranscriptItem{
 						Kind:       ItemToolCall,
 						ID:         p.ToolCallID,
-						ToolName:   p.ToolName,
-						Title:      title,
-						Detail:     detail,
+						ToolName:   toolName,
+						Title:      NormalizeToolTitle(toolName, title, nil, a.root, p.IsError),
+						Summary:    summary,
+						Detail:     boundedDetail(cleanDetail),
 						ToolStatus: st,
 						Collapsed:  !p.IsError,
 						CreatedAt:  ts,

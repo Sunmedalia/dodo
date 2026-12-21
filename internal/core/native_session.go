@@ -291,6 +291,7 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 	switch ev.Kind {
 	case harness.EventTurnStart:
 		a.outputRate, a.speedEstimated = 0, false
+		a.turnStartedAt = time.Now()
 	case harness.EventUserMessageInjected:
 		if ev.SystemKind == "follow_up" && len(a.followUps) > 0 {
 			a.followUps = a.followUps[1:]
@@ -434,14 +435,12 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 	case harness.EventPlanUpdate:
 		a.plan = append([]acp.PlanEntry(nil), ev.Plan...)
 	case harness.EventToolStart:
-		title := ev.Title
-		if title == "" {
-			title = ev.ToolName
-		}
+		title := NormalizeToolTitle(ev.ToolName, ev.Title, ev.RawInput, a.root, false)
 		a.upsertToolCallLocked(id, ev.ToolName, title, "running", "", 0).StepID = ev.MessageID
 	case harness.EventToolUpdate:
 		streamOnly = true
-		it := a.upsertToolCallLocked(id, ev.ToolName, ev.Title, "running", boundedDetail(ev.TermTail), ev.DurationMs)
+		title := NormalizeToolTitle(ev.ToolName, ev.Title, ev.RawInput, a.root, false)
+		it := a.upsertToolCallLocked(id, ev.ToolName, title, "running", boundedDetail(ev.TermTail), ev.DurationMs)
 		if ui.EffectiveShowToolArgs() {
 			it.Args = boundedDetail(string(ev.RawInput))
 		}
@@ -453,10 +452,13 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		if ev.IsError || ev.Status == "failed" {
 			st = "failed"
 		}
-		title := ev.Title
-		detail := boundedDetail(ev.Text)
+		isErr := st == "failed"
+		title := NormalizeToolTitle(ev.ToolName, ev.Title, ev.RawInput, a.root, isErr)
+		summary, cleanDetail := SummarizeToolResult(ev.ToolName, ev.Text, ev.TermTail, ev.Diffs, isErr)
+		detail := boundedDetail(cleanDetail)
+		isDiff := false
 		diffLines := 0
-		if len(ev.Diffs) > 0 && st != "failed" {
+		if len(ev.Diffs) > 0 && !isErr {
 			if !strings.Contains(title, "(+") && !strings.Contains(title, "  +") {
 				totalAdd, totalRem := 0, 0
 				for _, d := range ev.Diffs {
@@ -467,16 +469,19 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 			}
 			if preview, nLines := formatToolDiffPreview(a.root, ev.Diffs, 80); preview != "" {
 				detail = boundedDetail(preview)
+				isDiff = true
 				diffLines = nLines
 			}
 		}
 		it := a.upsertToolCallLocked(id, ev.ToolName, title, st, detail, ev.DurationMs)
+		it.Summary = summary
+		it.IsDiff = isDiff
 		if ui.EffectiveShowToolArgs() {
 			it.Args = boundedDetail(string(ev.RawInput))
 		}
 		if !it.Manual {
-			// Auto-expand compact diffs (<= 16 lines) and failed tools; collapse larger outputs.
-			it.Collapsed = st != "failed" && !(diffLines > 0 && diffLines <= 16)
+			// Auto-expand compact diffs (<= 14 lines) and failed tools; collapse larger outputs.
+			it.Collapsed = !isErr && !(diffLines > 0 && diffLines <= 14)
 		}
 	case harness.EventUsageUpdate:
 		if ev.TotalUsage != nil {

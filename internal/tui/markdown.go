@@ -224,6 +224,12 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 		out = append(out, step...)
 		return out
 	}
+	withTrailingBlankIfAgent := func(step []renderedLine) []renderedLine {
+		if !a.agentOutput || len(step) == 0 {
+			return step
+		}
+		return append(step, renderedLine{text: "", style: a.styles.Base})
+	}
 
 	n := 0
 	if opts.AllowFrontmatter && baseOffset == 0 {
@@ -269,6 +275,9 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 				codeRows[0].codeBlockNum = codeBlockSeq
 			}
 			step := withLeadingBlank(codeRows)
+			if !unclosed {
+				step = withTrailingBlankIfAgent(step)
+			}
 			freezable := !unclosed && n < len(lines)
 			commitStep(step, n, freezable)
 			continue
@@ -280,10 +289,10 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 			if a.ascii {
 				hr = "-"
 			}
-			step := withLeadingBlank([]renderedLine{{
+			step := withTrailingBlankIfAgent(withLeadingBlank([]renderedLine{{
 				text:  strings.Repeat(hr, max(4, w-1)),
 				style: a.styles.Border,
-			}})
+			}}))
 			n++
 			commitStep(step, n, n < len(lines))
 			continue
@@ -294,6 +303,9 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 			hRows := a.renderHeading(level, body, w)
 			if hasRows && level <= 3 {
 				hRows = withLeadingBlank(hRows)
+			}
+			if level <= 2 {
+				hRows = withTrailingBlankIfAgent(hRows)
 			}
 			n++
 			commitStep(hRows, n, n < len(lines))
@@ -317,7 +329,7 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 
 		// 5. GFM Table (header + separator + body rows).
 		if tbl, endIdx, ok := tryParseMarkdownTable(lines, n); ok {
-			step := withLeadingBlank(a.renderMarkdownTable(tbl, w))
+			step := withTrailingBlankIfAgent(withLeadingBlank(a.renderMarkdownTable(tbl, w)))
 			n = endIdx
 			// Table is closed only once a subsequent non-table line has terminated.
 			commitStep(step, n, n+1 < len(lines))
@@ -585,17 +597,35 @@ func (a *markdownRenderer) renderHeading(level int, body string, w int) []render
 	contW := 0
 	switch level {
 	case 1:
-		baseSt = a.styles.Accent.Bold(true)
-	case 2:
-		baseSt = a.styles.Accent.Bold(true)
-		mark := "▌ "
-		if a.ascii {
-			mark = "## "
+		if a.agentOutput {
+			baseSt = a.styles.Base.Bold(true)
+		} else {
+			baseSt = a.styles.Accent.Bold(true)
 		}
-		prefix = []styledRun{{text: mark, style: a.styles.Accent.Bold(true)}}
-		contW = displayWidth(mark)
+	case 2:
+		if a.agentOutput {
+			baseSt = a.styles.Base.Bold(true)
+			mark := "▌ "
+			if a.ascii {
+				mark = "## "
+			}
+			prefix = []styledRun{{text: mark, style: a.styles.Muted}}
+			contW = displayWidth(mark)
+		} else {
+			baseSt = a.styles.Accent.Bold(true)
+			mark := "▌ "
+			if a.ascii {
+				mark = "## "
+			}
+			prefix = []styledRun{{text: mark, style: a.styles.Accent.Bold(true)}}
+			contW = displayWidth(mark)
+		}
 	case 3:
-		baseSt = a.styles.Info.Bold(true)
+		if a.agentOutput {
+			baseSt = a.styles.Base.Bold(true)
+		} else {
+			baseSt = a.styles.Info.Bold(true)
+		}
 	default:
 		baseSt = a.styles.Base.Bold(true)
 	}
@@ -607,8 +637,14 @@ func (a *markdownRenderer) renderHeading(level int, body string, w int) []render
 	rows := a.renderPrefixedInlineLine(prefix, contPrefix, body, baseSt, w)
 	if level == 1 && len(rows) > 0 {
 		ul := "═"
+		if a.agentOutput {
+			ul = "─"
+		}
 		if a.ascii {
 			ul = "="
+			if a.agentOutput {
+				ul = "-"
+			}
 		}
 		ruleW := min(max(1, w-1), max(16, displayWidth(rows[0].text)))
 		rows = append(rows, renderedLine{
@@ -712,7 +748,7 @@ func (a *markdownRenderer) parseListItem(raw string) (prefix []styledRun, contW 
 			bullet = bullets[depth%len(bullets)]
 		}
 		markerSt := a.styles.Accent
-		if depth > 0 {
+		if depth > 0 || a.agentOutput {
 			markerSt = a.styles.Muted
 		}
 		pref := []styledRun{
@@ -729,9 +765,13 @@ func (a *markdownRenderer) parseListItem(raw string) (prefix []styledRun, contW 
 	}
 	if i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && trimmed[i+1] == ' ' {
 		marker := trimmed[:i+2]
+		markerSt := a.styles.Accent
+		if a.agentOutput {
+			markerSt = a.styles.Muted
+		}
 		pref := []styledRun{
 			{text: indent, style: a.styles.Base},
-			{text: marker, style: a.styles.Accent},
+			{text: marker, style: markerSt},
 		}
 		return pref, displayWidth(indent + marker), trimmed[i+2:], a.styles.Base, true
 	}
@@ -1383,10 +1423,6 @@ func (a *markdownRenderer) parseInlineMarkdownRuns(line string, base tcell.Style
 						childSt = childSt.Bold(true)
 					case 1:
 						childSt = childSt.Italic(true)
-					}
-					// Bold terms are the keywords of agent prose.
-					if a.agentOutput && dLen >= 2 && !base.HasBold() {
-						childSt = childSt.Foreground(a.App.palette.Accent)
 					}
 					runs = append(runs, a.parseInlineMarkdownRuns(line[i+dLen:end], childSt)...)
 					i = end + dLen

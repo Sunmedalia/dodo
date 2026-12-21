@@ -635,7 +635,7 @@ func TestAgentOutputColors(t *testing.T) {
 		md := "# 标题\n\n- **关键字** 和 `file.go` [链接](https://example.com)\n- **这是一个比较长的关键短语用于测试高亮** 见 internal/tui/markdown.go:42 和 and/or\n\n```go\nreturn \"ok\", 123\n```\n\n```diff\n+new text\n-old text\n```"
 		rows := app.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: md}, 90, "", false)
 		want := map[string]tcell.Color{
-			"关键字": p.Accent, "这是一个比较长的关键短语用于测试高亮": p.Accent,
+			"关键字": p.FG, "这是一个比较长的关键短语用于测试高亮": p.FG,
 			"file.go": p.Accent, "internal/tui/markdown.go:42": p.InlineCodeFG,
 			"return": p.Accent, "+": p.Success, "-": p.Danger,
 		}
@@ -652,6 +652,11 @@ func TestAgentOutputColors(t *testing.T) {
 					if fg != color {
 						t.Errorf("%s: %q got %v, want %v", theme, text, fg, color)
 					}
+					if text == "关键字" || text == "这是一个比较长的关键短语用于测试高亮" {
+						if !run.style.HasBold() {
+							t.Errorf("%s: bold term %q expected bold=true", theme, text)
+						}
+					}
 					if text == "file.go" {
 						if !run.style.HasBold() || run.style.GetBackground() != p.BG {
 							t.Errorf("%s: inline code %q got bold=%v bg=%v, want bold=true bg=%v",
@@ -667,8 +672,8 @@ func TestAgentOutputColors(t *testing.T) {
 			t.Errorf("%s: missing accent markers, saw %v", theme, seen)
 		}
 		header := app.renderToolItemHeaderLine(core.TranscriptItem{Title: "Read main.go", ToolStatus: "failed"}, 90, "")
-		if len(header.runs) < 3 || header.runs[0].style.GetForeground() != p.Danger || header.runs[1].style.GetForeground() != p.FG {
-			t.Fatalf("expected only the failure marker in red: %+v", header.runs)
+		if len(header.runs) < 3 || header.runs[0].style.GetForeground() != p.Danger || header.runs[1].style.GetForeground() != p.FG || !header.runs[1].style.HasBold() {
+			t.Fatalf("expected only the failure marker in red and bold neutral verb: %+v", header.runs)
 		}
 		if header.runs[2].text != "main.go" || header.runs[2].style.GetForeground() != p.InlineCodeFG {
 			t.Fatalf("expected the tool target highlighted: %+v", header.runs)

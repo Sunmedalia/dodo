@@ -1201,7 +1201,7 @@ func TestAgentScrollHintClearsSplitWideGlyph(t *testing.T) {
 	// Position the second cell of 界 exactly under the left edge of the hint.
 	body := strings.Repeat("a", hintX-2) + "界"
 	snap := core.AgentSnapshot{Items: []core.TranscriptItem{
-		{ID: "reply", Kind: core.ItemAssistant, Text: "one\ntwo\n" + body + "\nlast"},
+		{ID: "reply", Kind: core.ItemAssistant, Text: "zero\none\ntwo\n" + body + "\nlast"},
 	}}
 	for name, surface := range map[string]renderSurface{
 		"local":       scr,
