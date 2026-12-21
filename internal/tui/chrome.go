@@ -126,6 +126,16 @@ func (a *App) drawTopBar() {
 				paneID: id, label: a.tabPaneStatus.title,
 			})
 		}
+		if gid := a.groupSessionHideTarget(id); gid != "" && rx-x >= 19 {
+			rx--
+			const hideLbl = " Hide "
+			rx -= len(hideLbl)
+			a.drawPill(rx, r.Y, hideLbl, a.styles.AccentPill)
+			targetID, targetGID := id, gid
+			a.registerClick(core.Rect{X: rx, Y: r.Y, W: len(hideLbl), H: 1}, func() {
+				a.hideOrReturnGroupSession(targetID, targetGID)
+			})
+		}
 		rx--
 	}
 	statusMinX := x + min(24, max(12, (r.W-x)/2))

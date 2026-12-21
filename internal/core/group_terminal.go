@@ -13,11 +13,14 @@ import (
 // Deliberately process-local. Restoring a terminal pane UID restores a shell,
 // not the original agent process. It must be explicitly reattached.
 type groupTerminalBinding struct {
-	uid           string
-	session       *terminal.Session
-	processID     int
-	sessionID     string
-	repliedSubmit time.Time
+	uid               string
+	session           *terminal.Session
+	processID         int
+	sessionID         string
+	groupSubmit       time.Time
+	repliedSubmit     time.Time
+	deferredAckSubmit time.Time
+	deferredAckAfter  time.Time
 }
 
 func (d *groupDispatcher) bindTerminal(id string, b groupTerminalBinding) {
@@ -25,7 +28,11 @@ func (d *groupDispatcher) bindTerminal(id string, b groupTerminalBinding) {
 	defer d.mu.Unlock()
 	if b.session == nil {
 		delete(d.terminals, id)
+		delete(d.sessions, id)
 		return
+	}
+	if prev, ok := d.terminals[id]; !ok || prev.session != b.session || prev.uid != b.uid {
+		delete(d.sessions, id)
 	}
 	d.terminals[id] = b
 }
@@ -82,8 +89,15 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 				return true
 			}
 			// Some installations emit only SessionStart. An exact marked
-			// answer acknowledges just our own submit, never a later edit.
-			if member.AgentID != "codex" || !s.LastSubmitAt().Equal(b.repliedSubmit) {
+			// answer (or deferred ack after stop/timeout/failure/compact)
+			// acknowledges just our own submit, never a later manual edit.
+			if member.AgentID != "codex" {
+				return false
+			}
+			lastSubmit := s.LastSubmitAt()
+			replied := lastSubmit.Equal(b.repliedSubmit)
+			deferred := lastSubmit.Equal(b.deferredAckSubmit) && !time.Now().Before(b.deferredAckAfter)
+			if !replied && !deferred {
 				return false
 			}
 		}
@@ -129,6 +143,43 @@ func codexComposerState(lines []string) (ready, blocked bool) {
 	return ready, false
 }
 
+func (d *groupDispatcher) recordCodexGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
+	if submitted.IsZero() {
+		return
+	}
+	d.mu.Lock()
+	if binding := d.terminals[memberID]; binding.session == s {
+		binding.groupSubmit = submitted
+		d.terminals[memberID] = binding
+	}
+	d.mu.Unlock()
+}
+
+func (d *groupDispatcher) ackCodexSubmit(memberID string, s *terminal.Session, submitted time.Time) {
+	if submitted.IsZero() {
+		return
+	}
+	d.mu.Lock()
+	if binding := d.terminals[memberID]; binding.session == s {
+		binding.repliedSubmit = submitted
+		d.terminals[memberID] = binding
+	}
+	d.mu.Unlock()
+}
+
+func (d *groupDispatcher) deferAckCodexSubmit(memberID string, s *terminal.Session, submitted time.Time, delay time.Duration) {
+	if submitted.IsZero() {
+		return
+	}
+	d.mu.Lock()
+	if binding := d.terminals[memberID]; binding.session == s {
+		binding.deferredAckSubmit = submitted
+		binding.deferredAckAfter = time.Now().Add(delay)
+		d.terminals[memberID] = binding
+	}
+	d.mu.Unlock()
+}
+
 func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group.Member, s *terminal.Session, id string, timeout time.Duration) bool {
 	d.mu.Lock()
 	bound := d.terminals[member.ID].session == s
@@ -136,12 +187,17 @@ func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group
 	if !bound {
 		return false
 	}
-	ticker := time.NewTicker(200 * time.Millisecond)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	last := time.Now()
 	blocked := false
 	for timeout > 0 && ctx.Err() == nil {
 		if d.terminalMatches(member, s, true) {
+			if blocked {
+				if _, ok, err := d.engine.MarkDispatchStatus(id, group.DispatchDelivering, ""); err != nil || !ok {
+					return false
+				}
+			}
 			return true
 		}
 		if member.AgentID == "codex" {
@@ -152,6 +208,9 @@ func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group
 			_, menu := codexComposerState(cap.Lines)
 			waiting := menu || cap.Blocked || cap.ExternalAgentState == "permission"
 			if waiting != blocked {
+				if blocked {
+					d.ackCodexSubmit(member.ID, s, s.LastSubmitAt())
+				}
 				blocked = waiting
 				status, detail := group.DispatchDelivering, ""
 				if blocked {

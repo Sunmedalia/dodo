@@ -103,7 +103,9 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 		case strings.Contains(nt, "permission") || strings.Contains(nt, "approval") ||
 			strings.Contains(lowMsg, "permission") || strings.Contains(lowMsg, "approval"):
 			return ExternalHookClassification{State: "permission", PostInbox: true, InboxKind: "permission"}
-		case strings.Contains(nt, "idle") || strings.Contains(nt, "complete"):
+		case isTurnCompleteNotification(nt):
+			return ExternalHookClassification{State: "completed", DodoEvent: "Stop", RefreshDiff: true, PostInbox: true, InboxKind: "done"}
+		case strings.Contains(nt, "idle"):
 			return ExternalHookClassification{State: "idle", PostInbox: true, InboxKind: "hook"}
 		case strings.Contains(nt, "error") || strings.Contains(nt, "fail"):
 			return ExternalHookClassification{State: "error", PostInbox: true, InboxKind: "error"}
@@ -149,6 +151,18 @@ func ClassifyExternalHookEvent(event, tool, message string, payload map[string]a
 		}
 		return ExternalHookClassification{State: "running"}
 	}
+}
+
+func isTurnCompleteNotification(nt string) bool {
+	nt = strings.ToLower(strings.TrimSpace(nt))
+	switch nt {
+	case "complete", "completed",
+		"turn_complete", "turn-complete",
+		"agent_turn_complete", "agent-turn-complete",
+		"agent_complete", "agent-complete":
+		return true
+	}
+	return strings.HasSuffix(nt, "-turn-complete") || strings.HasSuffix(nt, "_turn_complete")
 }
 
 func canonicalHookPath(p string) string {
@@ -1068,6 +1082,12 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		}
 	}
 
+	if updatePaneTelemetry && paneUID != "" {
+		evNorm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(req.Event)), "-", "_")
+		if cls.State == "clear" || evNorm == "sessionstart" || evNorm == "session_start" {
+			m.clearGroupPaneSessionDigest(paneUID)
+		}
+	}
 	if updatePaneTelemetry && cls.State == "completed" && paneUID != "" {
 		m.notifyGroupHookStop(paneUID, req.Message, req.Payload)
 	}

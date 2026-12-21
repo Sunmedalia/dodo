@@ -205,6 +205,8 @@ type Session struct {
 	hooks               *HookRunner
 	mcpMgr              *tools.MCPManager
 	skillsCatalog       *skills.Catalog
+	loadedSkills        map[string]bool
+	skillsReloadedAt    int
 	inboxHandler        func(ctx context.Context, req tools.InboxRequest) (string, error)
 	onEvent             func(Event)
 
@@ -685,8 +687,85 @@ func (s *Session) ReloadSkills(ctx context.Context, skillsCfg config.NativeSkill
 	s.cfg.Skills = skillsCfg
 	s.skillsCatalog = nil
 	s.projectMemLoaded = false
+	s.loadedSkills = nil
+	if s.store != nil {
+		s.skillsReloadedAt = len(s.store.ActiveMessages())
+	} else {
+		s.skillsReloadedAt = 0
+	}
 	s.mu.Unlock()
 	return s.ensureSkillsCatalog(ctx).All()
+}
+
+func hasActiveSkillInMessages(msgs []llm.Message, startIdx int, skillID string) bool {
+	if skillID == "" || len(msgs) == 0 {
+		return false
+	}
+	if startIdx < 0 {
+		startIdx = 0
+	}
+	marker := `<active_skill name="` + skillID + `" scope=`
+	for i := len(msgs) - 1; i >= startIdx; i-- {
+		for _, p := range msgs[i].Parts {
+			if (p.Type == "tool_result" || p.Type == "text") && strings.Contains(p.Text, marker) && !strings.Contains(p.Text, "[pruned load_skill output:") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Session) isSkillActiveInContext(skillID string) bool {
+	if skillID == "" {
+		return false
+	}
+	s.mu.Lock()
+	inMem := s.loadedSkills[skillID]
+	reloadedAt := s.skillsReloadedAt
+	cutoff := s.microCompactCutoff
+	store := s.store
+	s.mu.Unlock()
+
+	if store != nil {
+		msgs := store.ActiveMessages()
+		if cutoff > 0 {
+			msgs, _ = MicroCompactUpTo(msgs, cutoff)
+		}
+		return hasActiveSkillInMessages(msgs, reloadedAt, skillID)
+	}
+	return inMem
+}
+
+func (s *Session) markSkillLoaded(skillID string) {
+	if skillID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.loadedSkills == nil {
+		s.loadedSkills = make(map[string]bool)
+	}
+	s.loadedSkills[skillID] = true
+	s.mu.Unlock()
+}
+
+func (s *Session) resetLoadedSkillsLocked() {
+	s.loadedSkills = nil
+	s.skillsReloadedAt = 0
+}
+
+func (s *Session) resolveSkillForModel(ctx context.Context, name string) (skills.Skill, error) {
+	cat := s.ensureSkillsCatalog(ctx)
+	sk, ok := cat.Find(name)
+	if !ok {
+		if dis, exists := cat.FindAny(name); exists && dis.Disabled {
+			return skills.Skill{}, fmt.Errorf("skill %q is disabled in configuration", dis.ID)
+		}
+		return skills.Skill{}, fmt.Errorf("unknown skill %q", name)
+	}
+	if sk.DisableModelInvocation {
+		return skills.Skill{}, fmt.Errorf("skill %q disables model invocation and must be invoked explicitly by the user (/skill %s)", sk.ID, sk.ID)
+	}
+	return sk, nil
 }
 
 // LoadSkillBody loads the full body of an enabled skill by ID or name for explicit
@@ -2122,6 +2201,7 @@ func (s *Session) RewindConversation(beforeNodeID string) error {
 	s.mu.Lock()
 	s.microCompactCutoff = 0
 	s.calibration = promptCalibration{}
+	s.resetLoadedSkillsLocked()
 	s.mu.Unlock()
 	_ = store.SetMicroCompactCutoff("", 0)
 	return nil
@@ -2136,6 +2216,7 @@ func (s *Session) rewindInternal(ctx context.Context, checkpointID string) ([]st
 	s.mu.Lock()
 	s.microCompactCutoff = 0
 	s.calibration = promptCalibration{}
+	s.resetLoadedSkillsLocked()
 	s.mu.Unlock()
 	if store := s.Store(); store != nil {
 		_ = store.SetMicroCompactCutoff("", 0)
@@ -2286,6 +2367,7 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 		s.checkpoints = forkedCPs
 		s.microCompactCutoff = 0
 		s.calibration = promptCalibration{}
+		s.resetLoadedSkillsLocked()
 		s.totalUsage = llm.Usage{}
 		for _, n := range forked.Nodes() {
 			if n.Usage != nil {
@@ -2367,10 +2449,11 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 			s.emit(Event{Kind: EventSystemNotice, SystemKind: "error", Text: "Skill load failed: " + err.Error(), IsError: true})
 			return true, "", acp.StopReasonEndTurn, nil
 		}
-		s.emit(Event{Kind: EventSystemNotice, SystemKind: "skill", Text: fmt.Sprintf("Skill loaded: %s (%s)", loaded.Skill.ID, loaded.Skill.SourceLabel)})
+		s.markSkillLoaded(loaded.Skill.ID)
 		if rest == "" {
 			rest = fmt.Sprintf("Follow the %s skill instructions for the current workspace context.", loaded.Skill.ID)
 		}
+		s.emit(Event{Kind: EventSystemNotice, SystemKind: "skill", Text: fmt.Sprintf("Skill loaded: %s (%s)", loaded.Skill.ID, loaded.Skill.SourceLabel)})
 		return false, skills.FormatLoadedSkill(loaded) + "\n\n" + rest, "", nil
 
 	case "/mcp":
@@ -2420,16 +2503,17 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 	if candidate := strings.TrimPrefix(cmd, "/"); candidate != "" {
 		cat := s.ensureSkillsCatalog(ctx)
 		if sk, ok := cat.Find(candidate); ok && sk.UserInvocable {
+			rest := arg
+			if rest == "" {
+				rest = fmt.Sprintf("Follow the %s skill instructions for the current workspace context.", sk.ID)
+			}
 			loaded, err := skills.LoadBody(ctx, s.host.Backend(), sk)
 			if err != nil {
 				s.emit(Event{Kind: EventSystemNotice, SystemKind: "error", Text: "Skill load failed: " + err.Error(), IsError: true})
 				return true, "", acp.StopReasonEndTurn, nil
 			}
+			s.markSkillLoaded(sk.ID)
 			s.emit(Event{Kind: EventSystemNotice, SystemKind: "skill", Text: fmt.Sprintf("Skill loaded: %s (%s)", loaded.Skill.ID, loaded.Skill.SourceLabel)})
-			rest := arg
-			if rest == "" {
-				rest = fmt.Sprintf("Follow the %s skill instructions for the current workspace context.", loaded.Skill.ID)
-			}
 			return false, skills.FormatLoadedSkill(loaded) + "\n\n" + rest, "", nil
 		}
 	}

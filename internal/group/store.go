@@ -767,6 +767,7 @@ type StopResult struct {
 	Root       int64
 	Member     Member
 	Dispatches []Dispatch
+	WasWorking map[string]bool
 }
 
 func (s *Store) stopDispatches(groupRef, ref, alias, memberID, matchPaneUID string, discard bool, mode memberStopMode) (StopResult, error) {
@@ -837,6 +838,12 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID, matchPaneUID stri
 	now := time.Now()
 	for i := range r.Dispatches {
 		d := &r.Dispatches[i]
+		if d.Status == DispatchWorking {
+			if r.WasWorking == nil {
+				r.WasWorking = map[string]bool{}
+			}
+			r.WasWorking[d.ID] = true
+		}
 		d.FinishedAt, d.Status, d.ErrorText = now, DispatchCancelled, errText
 		if _, err = tx.Exec("UPDATE group_dispatches SET status=?,error_text=?,finished_at=? WHERE id=?", d.Status, d.ErrorText, now.UnixMilli(), d.ID); err != nil {
 			return StopResult{}, err

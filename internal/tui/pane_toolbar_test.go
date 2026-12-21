@@ -277,3 +277,38 @@ func TestSinglePaneCustomTitleInTabStrip(t *testing.T) {
 	a.mgr.RenamePane(p.ID, "")
 	check("Term")
 }
+
+func TestGroupSpawnedPanePersistentHideButton(t *testing.T) {
+	a, s, _, _ := newTestApp(t, 120, 30)
+	g, err := a.mgr.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := a.mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
+	a.SyncFocusWithActivePane()
+	// Standalone tab has no Hide button.
+	a.Draw()
+	if top := screenRegionText(s, 0, 0, 120, 1); strings.Contains(top, " Hide ") {
+		t.Fatalf("unexpected Hide button on standalone tab: %q", top)
+	}
+	// Mark pane as owned by the group (even with empty paneReturn).
+	p.OwnerGroupID = g.ID
+	a.Draw()
+	if top := screenRegionText(s, 0, 0, 120, 1); !strings.Contains(top, " Hide ") {
+		t.Fatalf("expected permanent Hide button on single-pane group member tab: %q", top)
+	}
+	// Multi-pane split: even unfocused group-spawned pane keeps Hide button in its toolbar.
+	other, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.SyncFocusWithActivePane()
+	bar := a.layoutPaneToolbar(p.Rect, p.ID, "", false, true)
+	if !bar.hide || bar.hideGroupID != g.ID {
+		t.Fatalf("expected unfocused group pane to keep Hide button, got %+v", bar)
+	}
+	otherBar := a.layoutPaneToolbar(other.Rect, other.ID, "", true, true)
+	if otherBar.hide {
+		t.Fatalf("unexpected Hide button on non-group pane: %+v", otherBar)
+	}
+}

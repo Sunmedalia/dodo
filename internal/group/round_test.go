@@ -663,3 +663,99 @@ func TestGroupPrivilegeModeMigration(t *testing.T) {
 		t.Fatal(members, err)
 	}
 }
+
+func TestGroupSequentialFollowupSkipsAlreadySeenPeerReplies(t *testing.T) {
+	p := DefaultPolicy()
+	p.DispatchMode = DispatchModeSequential
+	e, g := discussion(t, p)
+	start := postRoundMessage(t, e, g, "@bob @alice initial question", "")
+	bobReply := replyInRound(t, e, start.Dispatches[0], "bob initial evidence")
+	aliceDisp := start.Dispatches[1]
+	// Alice sees Bob's reply during the initial sequential pass.
+	msgs, err := e.store.ContextMessages(g.ID, Member{ID: aliceDisp.MemberID, PaneUID: aliceDisp.PaneUID}, start.Message, p)
+	if err != nil || len(msgs) != 1 || msgs[0].Code != bobReply.Code {
+		t.Fatalf("expected bob reply in sequential pass, got %+v err=%v", msgs, err)
+	}
+	replyInRound(t, e, aliceDisp, "alice initial answer")
+	// On a follow-up in the same round, Alice should NOT re-receive bobReply (unless explicitly referenced).
+	followup := postRoundMessage(t, e, g, "@alice follow up", start.Message.Code)
+	msgs, err = e.store.ContextMessages(g.ID, Member{ID: aliceDisp.MemberID, PaneUID: aliceDisp.PaneUID}, followup.Message, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.Code == bobReply.Code {
+			t.Fatalf("expected already-seen sequential peer reply %s to be skipped, got %+v", bobReply.Code, msgs)
+		}
+	}
+	// If the follow-up explicitly replies to bobReply, it MUST still be included.
+	direct := postRoundMessage(t, e, g, "@alice explain bob's point", bobReply.Code)
+	msgs, err = e.store.ContextMessages(g.ID, Member{ID: aliceDisp.MemberID, PaneUID: aliceDisp.PaneUID}, direct.Message, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundBob := false
+	for _, m := range msgs {
+		if m.Code == bobReply.Code {
+			foundBob = true
+		}
+	}
+	if !foundBob {
+		t.Fatalf("expected explicitly referenced peer reply %s to stay included, got %+v", bobReply.Code, msgs)
+	}
+}
+
+func TestGroupSequentialDedupUsesFrozenRoundPolicy(t *testing.T) {
+	// Case 1: Round started in parallel, later group switched to sequential.
+	// Alice never saw Bob's reply in the parallel pass, so follow-up must keep it.
+	parPol := DefaultPolicy()
+	parPol.DispatchMode = DispatchModeParallel
+	e, g := discussion(t, parPol)
+	parStart := postRoundMessage(t, e, g, "@bob @alice parallel q", "")
+	bobPar := replyInRound(t, e, parStart.Dispatches[0], "bob parallel reply")
+	aliceParDisp := parStart.Dispatches[1]
+	replyInRound(t, e, aliceParDisp, "alice parallel reply")
+
+	seqPol := parPol
+	seqPol.DispatchMode = DispatchModeSequential
+	if _, err := e.store.UpdateGroupPolicy(g.ID, seqPol); err != nil {
+		t.Fatal(err)
+	}
+	parFollow := postRoundMessage(t, e, g, "@alice follow up", parStart.Message.Code)
+	msgs, err := e.store.ContextMessages(g.ID, Member{ID: aliceParDisp.MemberID, PaneUID: aliceParDisp.PaneUID}, parFollow.Message, seqPol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundBobPar := false
+	for _, m := range msgs {
+		if m.Code == bobPar.Code {
+			foundBobPar = true
+		}
+	}
+	if !foundBobPar {
+		t.Fatalf("expected unseen parallel peer reply %s to remain after group switched to sequential, got %+v", bobPar.Code, msgs)
+	}
+
+	// Case 2: /discuss round started inside a parallel group IS sequential.
+	// Alice already saw Bob's reply during /discuss, so follow-up skips it.
+	if _, err := e.store.UpdateGroupPolicy(g.ID, parPol); err != nil {
+		t.Fatal(err)
+	}
+	discStart, err := e.PostMessage(PostInput{GroupRef: g.ID, Body: "@bob @alice ordered q", Discuss: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobDisc := replyInRound(t, e, discStart.Dispatches[0], "bob discuss reply")
+	aliceDiscDisp := discStart.Dispatches[1]
+	replyInRound(t, e, aliceDiscDisp, "alice discuss reply")
+	discFollow := postRoundMessage(t, e, g, "@alice follow up", discStart.Message.Code)
+	msgs, err = e.store.ContextMessages(g.ID, Member{ID: aliceDiscDisp.MemberID, PaneUID: aliceDiscDisp.PaneUID}, discFollow.Message, parPol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.Code == bobDisc.Code {
+			t.Fatalf("expected already-seen /discuss peer reply %s to be skipped in parallel group, got %+v", bobDisc.Code, msgs)
+		}
+	}
+}

@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -16,6 +18,7 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 const (
@@ -48,6 +51,13 @@ type pendingCtxEntry struct {
 	createdAt                     time.Time
 }
 
+type groupSessionDigest struct {
+	groupID       string
+	paneUID       string
+	staticHash    string
+	decisionsHash string
+}
+
 type groupMemberWorker struct {
 	ch   chan groupDispatchJob
 	once sync.Once
@@ -71,6 +81,7 @@ type groupDispatcher struct {
 	councils        map[string]ownedCouncil
 	hookStopSignals map[string]chan string // dispatchID -> Stop message ("" if empty)
 	terminals       map[string]groupTerminalBinding
+	sessions        map[string]groupSessionDigest
 	reopening       map[string]bool
 	closedPanes     []string
 	closedWake      chan struct{}
@@ -90,6 +101,7 @@ func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
 		councils:        map[string]ownedCouncil{},
 		hookStopSignals: map[string]chan string{},
 		terminals:       map[string]groupTerminalBinding{},
+		sessions:        map[string]groupSessionDigest{},
 		reopening:       map[string]bool{},
 		closedWake:      make(chan struct{}, 1),
 	}
@@ -195,6 +207,12 @@ func (d *groupDispatcher) handlePaneClosed(paneUID string) {
 	for id, b := range d.terminals {
 		if b.uid == paneUID {
 			delete(d.terminals, id)
+			delete(d.sessions, id)
+		}
+	}
+	for id, s := range d.sessions {
+		if s.paneUID == paneUID {
+			delete(d.sessions, id)
 		}
 	}
 	d.mu.Unlock()
@@ -354,12 +372,110 @@ func (d *groupDispatcher) enqueueOne(job groupDispatchJob) {
 	}
 }
 
+func (d *groupDispatcher) clearGroupSessions(groupID string) {
+	d.mu.Lock()
+	for id, s := range d.sessions {
+		if s.groupID == groupID {
+			delete(d.sessions, id)
+		}
+	}
+	d.mu.Unlock()
+}
+
+func (d *groupDispatcher) clearMemberSession(memberID string) {
+	d.mu.Lock()
+	delete(d.sessions, memberID)
+	d.mu.Unlock()
+}
+
+func (d *groupDispatcher) clearPaneSessions(paneUID string) {
+	if paneUID == "" {
+		return
+	}
+	d.mu.Lock()
+	for id, s := range d.sessions {
+		if s.paneUID == paneUID {
+			delete(d.sessions, id)
+		}
+	}
+	d.mu.Unlock()
+}
+
+func (m *WorkspaceManager) clearGroupPaneSessionDigest(paneUID string) {
+	if m == nil || paneUID == "" {
+		return
+	}
+	m.groups.mu.Lock()
+	d := m.groups.dispatcher
+	m.groups.mu.Unlock()
+	if d != nil {
+		d.clearPaneSessions(paneUID)
+	}
+}
+
+func (m *WorkspaceManager) clearGroupMemberSessionDigest(memberID string) {
+	if m == nil || memberID == "" {
+		return
+	}
+	m.groups.mu.Lock()
+	d := m.groups.dispatcher
+	m.groups.mu.Unlock()
+	if d != nil {
+		d.clearMemberSession(memberID)
+	}
+}
+
+func (d *groupDispatcher) sessionDigest(memberID, paneUID string) (groupSessionDigest, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s, ok := d.sessions[memberID]
+	if !ok || paneUID == "" || s.paneUID != paneUID {
+		return groupSessionDigest{}, false
+	}
+	return s, true
+}
+
+func (d *groupDispatcher) recordSettledSession(groupID, memberID, paneUID, staticHash, decisionsHash string) {
+	if memberID == "" || paneUID == "" || (staticHash == "" && decisionsHash == "") {
+		return
+	}
+	d.mu.Lock()
+	d.sessions[memberID] = groupSessionDigest{
+		groupID:       groupID,
+		paneUID:       paneUID,
+		staticHash:    staticHash,
+		decisionsHash: decisionsHash,
+	}
+	d.mu.Unlock()
+}
+
+func groupDigestHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
+}
+
 // A native tool can post before the model stops. Keep the reply, but also
 // cancel any still-owned invocation matching this exact stop scope.
 func (d *groupDispatcher) stopOwned(scope group.StopResult) []group.Dispatch {
 	stopped := scope.Dispatches
+	var interrupt []*terminal.Session
 	for _, disp := range stopped {
+		if scope.WasWorking[disp.ID] && disp.PaneUID != "" {
+			d.mu.Lock()
+			if b, ok := d.terminals[disp.MemberID]; ok && b.uid == disp.PaneUID && b.session != nil {
+				interrupt = append(interrupt, b.session)
+				if !b.groupSubmit.IsZero() && b.session.LastSubmitAt().Equal(b.groupSubmit) {
+					b.deferredAckSubmit = b.groupSubmit
+					b.deferredAckAfter = time.Now()
+					d.terminals[disp.MemberID] = b
+				}
+			}
+			d.mu.Unlock()
+		}
 		d.cancelDispatch(disp.ID)
+	}
+	for _, sess := range interrupt {
+		sess.Key(uv.Key{Code: uv.KeyEscape})
 	}
 	var ids []string
 	d.mu.Lock()
@@ -479,7 +595,7 @@ func (m *WorkspaceManager) notifyGroupHookStop(uid, message string, payload map[
 	if session != "" && entry.sessionID != "" && session != entry.sessionID {
 		return
 	}
-	if message == "" || entry.markedReply {
+	if message == "" || (entry.markedReply && markedGroupReply(entry.dispatchID, "", message) == "") {
 		if final := hookField(payload, "last_assistant_message", "last-assistant-message", "assistant_message", "assistantMessage", "prompt_response", "response", "final_response", "finalResponse"); final != "" {
 			message = final
 		}
@@ -619,10 +735,17 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	}
 
 	// Build incremental context envelope.
-	envelope := d.buildContextEnvelope(job.g, members, member, job.trigger, job.dispatch, kind == PaneAgent)
+	envelope, staticHash, decisionsHash := d.buildContextEnvelopeWithDigest(job.g, members, member, job.trigger, job.dispatch, kind == PaneAgent)
 	if envelope == "" {
 		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "discussion context unavailable or too large; increase the context budget")
 		return
+	}
+	if staticHash != "" || decisionsHash != "" {
+		defer func() {
+			if cur, err := d.engine.Store().GetDispatch(dispID); err == nil && cur.Status == group.DispatchReplied {
+				d.recordSettledSession(job.g.ID, member.ID, member.PaneUID, staticHash, decisionsHash)
+			}
+		}()
 	}
 	timeoutDur := time.Duration(job.g.Policy.Normalize().ReplyTimeoutSec) * time.Second
 
@@ -712,19 +835,20 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchWorking, "")
 	_ = d.engine.Store().UpdateMemberLastSeen(member.ID, member.PaneUID, job.trigger.GroupSeq)
 
+	var submitted time.Time
 	if codex {
-		submitted := termSess.LastSubmitAt()
+		submitted = termSess.LastSubmitAt()
+		d.recordCodexGroupSubmit(member.ID, termSess, submitted)
 		defer func() {
 			cur, err := d.engine.Store().GetDispatch(dispID)
-			if err != nil || cur.Status != group.DispatchReplied || (cur.CaptureSource != group.CapturePTYCapture && cur.CaptureSource != group.CaptureHookStop) {
+			if err != nil {
 				return
 			}
-			d.mu.Lock()
-			if binding := d.terminals[member.ID]; binding.session == termSess {
-				binding.repliedSubmit = submitted
-				d.terminals[member.ID] = binding
+			if cur.Status == group.DispatchReplied && (cur.CaptureSource == group.CapturePTYCapture || cur.CaptureSource == group.CaptureHookStop) {
+				d.ackCodexSubmit(member.ID, termSess, submitted)
+			} else if cur.Status == group.DispatchCancelled || cur.Status == group.DispatchTimeout || cur.Status == group.DispatchFailed {
+				d.deferAckCodexSubmit(member.ID, termSess, submitted, 0)
 			}
-			d.mu.Unlock()
 		}()
 	}
 
@@ -808,7 +932,11 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 				}
 				_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchPermission, summary)
 				// Pause timeout clock while waiting for human approval.
-				d.waitWhileBlocked(jobCtx, paneRef)
+				d.waitWhileBlocked(jobCtx, paneRef, member.AgentID)
+				if codex {
+					submitted = termSess.LastSubmitAt()
+					d.recordCodexGroupSubmit(member.ID, termSess, submitted)
+				}
 				_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchWorking, "")
 				continue
 			case "exited":
@@ -931,7 +1059,7 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 	}
 }
 
-func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef string) {
+func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID string) {
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -940,9 +1068,33 @@ func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef string) 
 			return
 		case <-ticker.C:
 			capInfo, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneRef})
-			if err != nil || (!capInfo.Blocked && capInfo.ExternalAgentState != "permission") {
+			if err != nil || capInfo.Exited {
 				return
 			}
+			if capInfo.Blocked || capInfo.ExternalAgentState == "permission" {
+				continue
+			}
+			if capInfo.Kind == string(PaneTerminal) && capInfo.Idle != nil && !*capInfo.Idle {
+				detAgent := agentID
+				if capInfo.DetectedAgent != nil && capInfo.DetectedAgent.ID != "" {
+					detAgent = capInfo.DetectedAgent.ID
+				} else if capInfo.ExternalAgent != "" {
+					detAgent = capInfo.ExternalAgent
+				}
+				if terminal.ClassifyScreenState(capInfo.Lines, terminal.ScreenClassifyOptions{
+					Agent:         detAgent,
+					CommandActive: true,
+					BypassQuiet:   true,
+				}).State == "blocked" {
+					continue
+				}
+				if agentID == "codex" {
+					if _, menu := codexComposerState(capInfo.Lines); menu {
+						continue
+					}
+				}
+			}
+			return
 		}
 	}
 }
@@ -1010,19 +1162,32 @@ func historyMessageTags(m group.Message) (string, string) {
 }
 
 func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Member, self group.Member, trigger group.Message, disp group.Dispatch, isNative bool) string {
+	env, _, _ := d.buildContextEnvelopeWithDigest(g, members, self, trigger, disp, isNative)
+	return env
+}
+
+func (d *groupDispatcher) buildContextEnvelopeWithDigest(g group.Group, members []group.Member, self group.Member, trigger group.Message, disp group.Dispatch, isNative bool) (string, string, string) {
 	pol := g.Policy.Normalize()
 	var b strings.Builder
 	fmt.Fprintf(&b, "<group_context group=\"#%s\" id=\"%s\" you=\"@%s\" dispatch=\"%s\">\n", g.Name, g.ID, self.Alias, disp.ID)
-	if g.Topic != "" {
-		fmt.Fprintf(&b, "Topic: %s\n", html.EscapeString(g.Topic))
-	}
-	if self.Role != "" {
-		fmt.Fprintf(&b, "Your role: %s\n", html.EscapeString(self.Role))
-	}
 	anonCritique := trigger.Intent == group.IntentCritique && group.CritiqueIsAnonymous(trigger)
+	canDedup := !anonCritique && trigger.Intent != "summary" && trigger.Intent != group.IntentCritique && self.ID != "" && self.PaneUID != ""
+	var prevDigest groupSessionDigest
+	var hasPrevDigest bool
+	if canDedup {
+		prevDigest, hasPrevDigest = d.sessionDigest(self.ID, self.PaneUID)
+	}
+	var staticHash, decisionsHash string
 	if anonCritique {
 		b.WriteString("Members: (anonymized for blind cross-critique)\n")
 	} else {
+		var sb strings.Builder
+		if g.Topic != "" {
+			fmt.Fprintf(&sb, "Topic: %s\n", html.EscapeString(g.Topic))
+		}
+		if self.Role != "" {
+			fmt.Fprintf(&sb, "Your role: %s\n", html.EscapeString(self.Role))
+		}
 		roster := make([]string, 0, len(members))
 		for _, m := range members {
 			name := "@" + m.Alias
@@ -1031,7 +1196,14 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 			}
 			roster = append(roster, name)
 		}
-		fmt.Fprintf(&b, "Members: %s\n", strings.Join(roster, ", "))
+		fmt.Fprintf(&sb, "Members: %s\n", strings.Join(roster, ", "))
+		staticBlock := sb.String()
+		if canDedup {
+			staticHash = groupDigestHash(staticBlock)
+		}
+		if !(hasPrevDigest && prevDigest.staticHash != "" && prevDigest.staticHash == staticHash) {
+			b.WriteString(staticBlock)
+		}
 	}
 	pinned := d.renderPinnedDecisions(g, trigger, pol)
 	if pinned.block != "" {
@@ -1046,8 +1218,14 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 				}
 			}
 			block = group.RedactPeerMentions(block, nil, redactMembers, self.Alias)
+		} else if canDedup {
+			decisionsHash = groupDigestHash(block)
 		}
-		b.WriteString(block)
+		if hasPrevDigest && decisionsHash != "" && prevDigest.decisionsHash == decisionsHash {
+			fmt.Fprintf(&b, "Pinned decisions unchanged (%d active).\n", len(pinned.injected))
+		} else {
+			b.WriteString(block)
+		}
 	}
 
 	refs := d.renderReferencedFiles(self, trigger, pol.ContextMaxBytes-b.Len())
@@ -1055,18 +1233,18 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 	if trigger.Intent == group.IntentCritique {
 		r, err := d.engine.Store().Round(g.ID, trigger.Code)
 		if err != nil {
-			return ""
+			return "", "", ""
 		}
 		b.WriteString("\nDiscussion context:\n")
 		ctxBlock := critiqueContext(r, members, self, trigger, anonCritique, pol.ContextMaxBytes-b.Len()-len(refs))
 		if ctxBlock == "" {
-			return ""
+			return "", "", ""
 		}
 		b.WriteString(ctxBlock)
 	} else if trigger.Intent == "summary" {
 		r, err := d.engine.Store().Round(g.ID, trigger.Code)
 		if err != nil {
-			return ""
+			return "", "", ""
 		}
 		if len(pinned.injected) > 0 {
 			filtered := make([]group.Message, 0, len(r.Messages))
@@ -1080,14 +1258,14 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 		b.WriteString("\nDiscussion context:\n")
 		summary := summaryContext(r, trigger, pol.ContextMaxBytes-b.Len()-len(refs))
 		if summary == "" {
-			return ""
+			return "", "", ""
 		}
 		b.WriteString(summary)
 	} else {
 		var err error
 		msgs, err = d.engine.Store().ContextMessages(g.ID, self, trigger, pol)
 		if err != nil {
-			return ""
+			return "", "", ""
 		}
 	}
 	if pol.DispatchMode == group.DispatchModeIndependent && trigger.Intent != "summary" && trigger.Intent != group.IntentCritique {
@@ -1101,7 +1279,7 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 		remaining := pol.ContextMaxBytes - b.Len() - len(refs) - len(historyHeader)
 		var history []group.Message
 		for _, m := range msgs {
-			if m.GroupSeq == trigger.GroupSeq || pinned.injected[m.GroupSeq] || (self.PaneUID != "" && m.SenderPaneUID == self.PaneUID && m.SenderType == group.SenderAgent) {
+			if m.GroupSeq == trigger.GroupSeq || pinned.injected[m.GroupSeq] || (m.GroupSeq != trigger.ReplyToSeq && self.PaneUID != "" && m.SenderPaneUID == self.PaneUID && m.SenderType == group.SenderAgent) {
 				continue
 			}
 			history = append(history, m)
@@ -1117,6 +1295,9 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 	if trigger.SenderType == group.SenderAgent {
 		trigTag = "peer_message"
 		trigExtra = ` untrusted="true"`
+	}
+	if trigger.ReplyToSeq != 0 {
+		trigExtra += fmt.Sprintf(` reply_to="#%d"`, trigger.ReplyToSeq)
 	}
 	trigBody := trigger.Body
 	if anonCritique {
@@ -1147,7 +1328,7 @@ func (d *groupDispatcher) buildContextEnvelope(g group.Group, members []group.Me
 		}
 	}
 	b.WriteString("</group_context>")
-	return b.String()
+	return b.String(), staticHash, decisionsHash
 }
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)

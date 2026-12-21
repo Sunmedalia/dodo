@@ -82,6 +82,8 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdContinue(globals, subArgs, env)
 	case "stop", "cancel":
 		return groupCmdStop(globals, subArgs, env)
+	case "compact":
+		return groupCmdCompact(globals, subArgs, env)
 	case "clear":
 		return groupCmdClear(globals, subArgs, env)
 	case "export":
@@ -165,6 +167,7 @@ Commands:
   search <group> <query>     Search messages by text, @alias, or code (--limit 30, --json)
   continue <group>           Resume a paused round (--round seq|code, --hops 3)
   stop <group> [@alias] [--round seq|code]      Cancel active dispatches
+  compact <group> [@alias]   Compact spawned member sessions
   clear <group>              Clear messages and reset Loop Guard
   export <group>             Export group conversation as Markdown (--out <file>)
   watch <group>              Stream live group.* events
@@ -552,12 +555,18 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 
 	req := group.Request{
-		Op:            "group.update_member",
-		Group:         pos[0],
-		Alias:         pos[1],
-		NewAlias:      strings.TrimSpace(*newAlias),
-		PrivilegeMode: *privilege,
-		Restart:       *restart,
+		Op:       "group.update_member",
+		Group:    pos[0],
+		Alias:    pos[1],
+		NewAlias: strings.TrimSpace(*newAlias),
+		Restart:  *restart,
+	}
+	if visited["privilege-mode"] {
+		pm := strings.TrimSpace(*privilege)
+		if pm == "" {
+			return 1, errors.New("privilege-mode must be full, workspace-write, read-only, or default")
+		}
+		req.PrivilegeMode = pm
 	}
 	if visited["role"] {
 		if strings.TrimSpace(*role) == "" {
@@ -1125,6 +1134,34 @@ func groupCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	return 0, nil
 }
 
+func groupCmdCompact(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("compact", g)
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) == 0 {
+		return 1, errors.New("usage: dodo group compact <group> [@alias]")
+	}
+	alias := ""
+	if len(pos) > 1 {
+		alias = pos[1]
+	}
+	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.compact", Group: pos[0], Alias: alias})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if resp.CompactedMembers > 0 {
+		fmt.Fprintf(env.Stdout, "Compacted %d member session(s).\n", resp.CompactedMembers)
+	} else {
+		fmt.Fprintln(env.Stdout, "No eligible spawned member sessions ready to compact.")
+	}
+	return 0, nil
+}
+
 func groupCmdClear(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("clear", g)
 	pos, err := parseInterspersedFlags(fs, args)
@@ -1141,7 +1178,11 @@ func groupCmdClear(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if opts.JSON {
 		return printGroupJSON(env.Stdout, resp)
 	}
-	fmt.Fprintln(env.Stdout, "Cleared group history.")
+	if resp.ResetMembers > 0 {
+		fmt.Fprintf(env.Stdout, "Cleared group history (reset %d member session(s)).\n", resp.ResetMembers)
+	} else {
+		fmt.Fprintln(env.Stdout, "Cleared group history.")
+	}
 	return 0, nil
 }
 

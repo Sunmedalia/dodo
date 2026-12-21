@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"dodo/internal/agent/llm"
+	"dodo/internal/agent/skills"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 )
@@ -161,6 +163,8 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 	subCacheTTL := cfgSnap.EffectivePromptCacheTTL(providerCfg)
 
 	subMicroCutoff := 0
+	var subLoadedMu sync.Mutex
+	subLoaded := make(map[string]bool)
 	compactSubagentHistory := func(tailBudget int) bool {
 		if len(messages) <= 2 {
 			return false
@@ -187,6 +191,9 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		}
 		messages = compacted
 		subMicroCutoff = 0
+		subLoadedMu.Lock()
+		clear(subLoaded)
+		subLoadedMu.Unlock()
 		return true
 	}
 
@@ -315,6 +322,11 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 			sensPolicy = "allow"
 			reqPerm = false
 		}
+		visibleMsgs := messages
+		if subMicroCutoff > 0 && subMicroCutoff < len(messages) {
+			visibleMsgs, _ = MicroCompactUpTo(messages, subMicroCutoff)
+		}
+		batchLoaded := make(map[string]bool)
 		ec := &tools.ExecContext{
 			Host:                     s.host,
 			Mode:                     stepMode,
@@ -327,6 +339,31 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 			SandboxCommands:          cfgSnap.SandboxCommands,
 			AllowSubagent:            false,
 			RecordWritten:            s.cps().RecordWritten,
+			LoadSkill: func(c context.Context, name string) (string, error) {
+				sk, err := s.resolveSkillForModel(c, name)
+				if err != nil {
+					return "", err
+				}
+				subLoadedMu.Lock()
+				already := batchLoaded[sk.ID] || (subLoaded[sk.ID] && hasActiveSkillInMessages(visibleMsgs, 0, sk.ID))
+				if !already {
+					batchLoaded[sk.ID] = true
+					subLoaded[sk.ID] = true
+				}
+				subLoadedMu.Unlock()
+				if already {
+					return skills.FormatAlreadyLoadedSkill(sk), nil
+				}
+				loaded, err := skills.LoadBody(c, s.host.Backend(), sk)
+				if err != nil {
+					subLoadedMu.Lock()
+					delete(batchLoaded, sk.ID)
+					delete(subLoaded, sk.ID)
+					subLoadedMu.Unlock()
+					return "", err
+				}
+				return skills.FormatLoadedSkill(loaded), nil
+			},
 		}
 		webPerm := liveCfg.Web.RequirePermission || reqPerm
 		outputs := make([]tools.ToolOutput, len(pendingCalls))

@@ -206,6 +206,7 @@ type AgentController struct {
 	muxEnv                    []string
 	onMuxEvent                func(eventType, detail string)
 	onNewGroupSession         func(sessionID string)
+	onGroupCompact            func()
 	orchestrationTools        []tools.Tool
 	inboxHandler              func(ctx context.Context, req tools.InboxRequest) (string, error)
 	mcpHTTPTransport          http.RoundTripper
@@ -1683,6 +1684,12 @@ func (a *AgentController) CompactWithFocus(ctx context.Context, focus string) (s
 	msg, err := r.Compact(ctx, focus)
 	if err != nil {
 		return "", err
+	}
+	a.mu.Lock()
+	onCompact := a.onGroupCompact
+	a.mu.Unlock()
+	if onCompact != nil {
+		onCompact()
 	}
 	if _, isNative := r.(*nativeRunner); !isNative {
 		a.AppendSystem(msg)

@@ -461,7 +461,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 				if sc.State == "blocked" && req.ScrollbackLines != 0 && cap.ScrollbackLen > 0 {
 					// A dismissed startup menu can remain in scrollback.
 					// Recheck only the live screen before pausing a turn.
-					live, err := m.muxCapture(daemon.MuxCaptureRequest{Target: targetSpec})
+					live, err := m.muxCapture(daemon.MuxCaptureRequest{Target: targetSpec, JoinWrapped: req.JoinWrapped})
 					if err != nil {
 						return daemon.MuxWaitResponse{}, err
 					}

@@ -274,6 +274,16 @@ func ValidateGroupPresets(presets map[string]GroupPreset) error {
 			default:
 				return fmt.Errorf("groupPresets.%s.members[%d].worktree: must be shared, worktree, or new", rawID, i)
 			}
+			if pm := strings.TrimSpace(m.PrivilegeMode); pm != "" {
+				if !strings.EqualFold(strings.TrimSpace(m.Agent), "codex") {
+					return fmt.Errorf("groupPresets.%s.members[%d].privilegeMode: unsupported for %s", rawID, i, m.Agent)
+				}
+				switch pm {
+				case "full", "workspace-write", "read-only", "default":
+				default:
+					return fmt.Errorf("groupPresets.%s.members[%d].privilegeMode: must be full, workspace-write, read-only, or default", rawID, i)
+				}
+			}
 		}
 	}
 	return nil

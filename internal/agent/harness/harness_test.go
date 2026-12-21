@@ -965,6 +965,186 @@ Always verify migrations and smoke tests before deploying.
 	}
 }
 
+func TestHarnessLoadSkillDeduplication(t *testing.T) {
+	ws := t.TempDir()
+	cfgDir := t.TempDir()
+	sessDir := t.TempDir()
+	cpDir := t.TempDir()
+
+	skillDir := filepath.Join(cfgDir, "skills", "dedup-check")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const uniqueBody = "UNIQUE_SKILL_BODY_TOKEN_SAVINGS_TEST"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: dedup-check\ndescription: Dedup test\n---\n"+uniqueBody+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prov := &eventProvider{
+		steps: []func(func(llm.StreamEvent)) (string, error){
+			func(on func(llm.StreamEvent)) (string, error) {
+				on(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "s1", ToolName: "load_skill"})
+				on(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "s1", ToolName: "load_skill", Args: json.RawMessage(`{"name":"dedup-check"}`)})
+				return "tool_use", nil
+			},
+			textStep("loaded once"),
+			func(on func(llm.StreamEvent)) (string, error) {
+				on(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "s2", ToolName: "load_skill"})
+				on(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "s2", ToolName: "load_skill", Args: json.RawMessage(`{"name":"dedup-check"}`)})
+				return "tool_use", nil
+			},
+			textStep("reused"),
+			func(on func(llm.StreamEvent)) (string, error) {
+				on(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "s3", ToolName: "load_skill"})
+				on(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "s3", ToolName: "load_skill", Args: json.RawMessage(`{"name":"dedup-check"}`)})
+				return "tool_use", nil
+			},
+			textStep("reloaded after ReloadSkills"),
+		},
+	}
+
+	sess, err := NewSession(Options{
+		WorkspaceKey:  ws,
+		SessionDir:    sessDir,
+		CheckpointDir: cpDir,
+		ConfigDir:     cfgDir,
+		HomeDir:       t.TempDir(),
+		Config:        config.DefaultNativeAgentConfig(),
+		ProviderID:    "anthropic",
+		Provider:      prov,
+		Model:         "claude-sonnet-4-5",
+		Host:          agent.NewLocalHostEnv(ws, false, true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	if _, err := sess.Prompt(context.Background(), "turn 1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.Prompt(context.Background(), "turn 2", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Find tool_result for s2 in the request right after s2 ran.
+	var s2Text string
+	for _, m := range prov.requests[3].Messages {
+		for _, p := range m.Parts {
+			if p.Type == "tool_result" && p.ToolCallID == "s2" {
+				s2Text = p.Text
+			}
+		}
+	}
+	if !strings.Contains(s2Text, `status="already_loaded"`) || strings.Contains(s2Text, uniqueBody) {
+		t.Fatalf("expected compact already_loaded stub for duplicate load_skill, got %q", s2Text)
+	}
+
+	// After ReloadSkills, model load_skill reloads the fresh body once again.
+	sess.ReloadSkills(context.Background(), config.DefaultNativeAgentConfig().Skills)
+	if _, err := sess.Prompt(context.Background(), "turn 3", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var s3Text string
+	for _, m := range prov.requests[5].Messages {
+		for _, p := range m.Parts {
+			if p.Type == "tool_result" && p.ToolCallID == "s3" {
+				s3Text = p.Text
+			}
+		}
+	}
+	if !strings.Contains(s3Text, uniqueBody) {
+		t.Fatalf("expected full body after ReloadSkills, got %q", s3Text)
+	}
+}
+
+func TestHarnessLoadSkillParallelBatchForkAndSubagentHelper(t *testing.T) {
+	ws := t.TempDir()
+	cfgDir := t.TempDir()
+	sessDir := t.TempDir()
+	cpDir := t.TempDir()
+
+	skillDir := filepath.Join(cfgDir, "skills", "parallel-check")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const uniqueBody = "PARALLEL_SKILL_BODY_ONCE"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: parallel-check\ndescription: Parallel dedup test\n---\n"+uniqueBody+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prov := &eventProvider{
+		steps: []func(func(llm.StreamEvent)) (string, error){
+			func(on func(llm.StreamEvent)) (string, error) {
+				on(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "p1", ToolName: "load_skill"})
+				on(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "p1", ToolName: "load_skill", Args: json.RawMessage(`{"name":"parallel-check"}`)})
+				on(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "p2", ToolName: "load_skill"})
+				on(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "p2", ToolName: "load_skill", Args: json.RawMessage(`{"name":"parallel-check"}`)})
+				return "tool_use", nil
+			},
+			textStep("done"),
+		},
+	}
+
+	sess, err := NewSession(Options{
+		WorkspaceKey:  ws,
+		SessionDir:    sessDir,
+		CheckpointDir: cpDir,
+		ConfigDir:     cfgDir,
+		HomeDir:       t.TempDir(),
+		Config:        config.DefaultNativeAgentConfig(),
+		ProviderID:    "anthropic",
+		Provider:      prov,
+		Model:         "claude-sonnet-4-5",
+		Host:          agent.NewLocalHostEnv(ws, false, true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	if _, err := sess.Prompt(context.Background(), "load twice", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	fullCount, stubCount := 0, 0
+	for _, m := range prov.requests[1].Messages {
+		for _, p := range m.Parts {
+			if p.Type == "tool_result" && (p.ToolCallID == "p1" || p.ToolCallID == "p2") {
+				if strings.Contains(p.Text, uniqueBody) {
+					fullCount++
+				}
+				if strings.Contains(p.Text, `status="already_loaded"`) {
+					stubCount++
+				}
+			}
+		}
+	}
+	if fullCount != 1 || stubCount != 1 {
+		t.Fatalf("expected 1 full body and 1 already_loaded stub in parallel batch, got full=%d stub=%d", fullCount, stubCount)
+	}
+
+	// Verify /fork clears in-memory loadedSkills cache cleanly.
+	sess.markSkillLoaded("parallel-check")
+	if handled, _, _, err := sess.handleSlashCommand(context.Background(), "/fork"); err != nil || !handled {
+		t.Fatalf("/fork failed: handled=%v err=%v", handled, err)
+	}
+	sess.mu.Lock()
+	loadedAfterFork := sess.loadedSkills
+	sess.mu.Unlock()
+	if len(loadedAfterFork) != 0 {
+		t.Fatalf("expected loadedSkills cleared on /fork, got %+v", loadedAfterFork)
+	}
+
+	// Verify hasActiveSkillInMessages rejects pruned skill outputs.
+	activeMsgs := []llm.Message{{Role: llm.RoleTool, Parts: []llm.ContentPart{{Type: "tool_result", Text: `<active_skill name="parallel-check" scope="user">body</active_skill>`}}}}
+	prunedMsgs := []llm.Message{{Role: llm.RoleTool, Parts: []llm.ContentPart{{Type: "tool_result", Text: `<active_skill name="parallel-check" scope="user">... [pruned load_skill output: 1200 bytes]`}}}}
+	if !hasActiveSkillInMessages(activeMsgs, 0, "parallel-check") {
+		t.Fatal("expected unpruned skill message to be detected as active")
+	}
+	if hasActiveSkillInMessages(prunedMsgs, 0, "parallel-check") {
+		t.Fatal("expected pruned skill output to NOT be detected as active")
+	}
+}
+
 func TestDeleteSessionRemovesCheckpointIndexAndPropagatesError(t *testing.T) {
 	ws := t.TempDir()
 	targetFile := filepath.Join(ws, "hello.txt")

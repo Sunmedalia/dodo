@@ -978,7 +978,11 @@ func codexPrivilegeField(mode string) FormField {
 	if mode == "" {
 		mode = "default"
 	}
-	return newSelectField("privilegeMode", "Privilege mode (full = no sandbox or approvals)", options, slices.Index(options, mode))
+	idx := slices.Index(options, mode)
+	if idx < 0 {
+		idx = slices.Index(options, "default")
+	}
+	return newSelectField("privilegeMode", "Privilege mode (full = no sandbox or approvals)", options, idx)
 }
 
 func (a *App) editGroupMember(m group.Member) {

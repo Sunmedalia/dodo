@@ -231,7 +231,7 @@ type composerUndoEntry struct {
 	at           time.Time
 }
 
-func (v *agentPaneView) recordUndo(kind composerEditKind) {
+func (v *composerBuffer) recordUndo(kind composerEditKind) {
 	now := time.Now()
 	curText := string(v.input)
 	if n := len(v.undoStack); n > 0 {
@@ -261,7 +261,7 @@ func (v *agentPaneView) recordUndo(kind composerEditKind) {
 	v.redoStack = nil
 }
 
-func (v *agentPaneView) undo() bool {
+func (v *composerBuffer) undo() bool {
 	if len(v.undoStack) == 0 {
 		return false
 	}
@@ -286,7 +286,7 @@ func (v *agentPaneView) undo() bool {
 	return true
 }
 
-func (v *agentPaneView) redo() bool {
+func (v *composerBuffer) redo() bool {
 	if len(v.redoStack) == 0 {
 		return false
 	}
@@ -762,20 +762,74 @@ func (a *App) pasteClipboardToComposer(ws *core.Workspace, p *core.Pane, v *agen
 	}()
 }
 
+func (a *App) applyGroupClipboardPasteText(paneID int, text string) {
+	if a.mgr == nil {
+		return
+	}
+	curWS := a.mgr.ActiveWorkspace()
+	if curWS == nil {
+		return
+	}
+	curPane := curWS.Panes[paneID]
+	if curPane == nil || curPane.Kind != core.PaneGroup {
+		return
+	}
+	gv := a.groupView(paneID)
+	if gv.histSearchActive {
+		if gv.histSearchInput.Insert(text) {
+			gv.histSearchIdx = 0
+			a.refreshHistorySearchFor(curWS, &gv.composerBuffer)
+		}
+		return
+	}
+	gv.recordUndo(editKindOther)
+	gv.insertPastedText(text)
+	gv.histIdx = -1
+	gv.desiredCol = -1
+	a.updateGroupAutocomplete(curWS, curPane, gv)
+}
+
+func (a *App) pasteClipboardToGroupComposer(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
+	paneID := p.ID
+	if a.activeClientIsSSH() {
+		if text := a.clip.Internal(); text != "" {
+			a.applyGroupClipboardPasteText(paneID, text)
+		} else {
+			a.Toast("Clipboard is empty")
+		}
+		return
+	}
+	go func() {
+		if text, _ := a.clip.Read(); text != "" {
+			a.Post(func() {
+				a.applyGroupClipboardPasteText(paneID, text)
+			})
+			return
+		}
+		a.Post(func() {
+			a.Toast("Clipboard is empty")
+		})
+	}()
+}
+
 // --- Reverse History Search (Ctrl+R) ---
 
-func (a *App) startHistorySearch(ws *core.Workspace, v *agentPaneView) {
+func (a *App) startHistorySearchFor(ws *core.Workspace, v *composerBuffer) {
 	v.histSearchActive = true
 	v.histSearchDraft = string(v.input)
 	v.histSearchDraftCursor = v.cursor
 	v.histSearchInput.Clear()
 	v.histSearchIdx = 0
-	v.acMode = ""
-	v.acItems = nil
-	a.refreshHistorySearch(ws, v)
+	a.refreshHistorySearchFor(ws, v)
 }
 
-func (a *App) refreshHistorySearch(ws *core.Workspace, v *agentPaneView) {
+func (a *App) startHistorySearch(ws *core.Workspace, v *agentPaneView) {
+	v.acMode = ""
+	v.acItems = nil
+	a.startHistorySearchFor(ws, &v.composerBuffer)
+}
+
+func (a *App) refreshHistorySearchFor(ws *core.Workspace, v *composerBuffer) {
 	wsRoot := ""
 	if ws != nil {
 		wsRoot = ws.Root
@@ -786,7 +840,11 @@ func (a *App) refreshHistorySearch(ws *core.Workspace, v *agentPaneView) {
 	}
 }
 
-func (a *App) acceptHistorySearch(ws *core.Workspace, v *agentPaneView) {
+func (a *App) refreshHistorySearch(ws *core.Workspace, v *agentPaneView) {
+	a.refreshHistorySearchFor(ws, &v.composerBuffer)
+}
+
+func (a *App) acceptHistorySearchFor(v *composerBuffer, after func()) {
 	if v.histSearchIdx >= 0 && v.histSearchIdx < len(v.histSearchHits) {
 		v.recordUndo(editKindOther)
 		v.input = []rune(v.histSearchHits[v.histSearchIdx].text)
@@ -799,10 +857,18 @@ func (a *App) acceptHistorySearch(ws *core.Workspace, v *agentPaneView) {
 	v.histSearchActive = false
 	v.histSearchHits = nil
 	v.histSearchRect = core.Rect{}
-	a.refreshAgentAutocomplete(ws, v)
+	if after != nil {
+		after()
+	}
 }
 
-func (a *App) cancelHistorySearch(v *agentPaneView) {
+func (a *App) acceptHistorySearch(ws *core.Workspace, v *agentPaneView) {
+	a.acceptHistorySearchFor(&v.composerBuffer, func() {
+		a.refreshAgentAutocomplete(ws, v)
+	})
+}
+
+func (a *App) cancelHistorySearchFor(v *composerBuffer) {
 	v.input = []rune(v.histSearchDraft)
 	v.cursor = min(len(v.input), max(0, v.histSearchDraftCursor))
 	v.histSearchActive = false
@@ -810,16 +876,27 @@ func (a *App) cancelHistorySearch(v *agentPaneView) {
 	v.histSearchRect = core.Rect{}
 }
 
+func (a *App) cancelHistorySearch(v *agentPaneView) {
+	a.cancelHistorySearchFor(&v.composerBuffer)
+}
+
 func (a *App) drawAgentHistorySearch(compRect core.Rect, ws *core.Workspace, v *agentPaneView) {
+	a.drawComposerHistorySearch(1, compRect, &v.composerBuffer, func() {
+		a.acceptHistorySearch(ws, v)
+	})
+}
+
+func (a *App) drawComposerHistorySearch(minY int, compRect core.Rect, v *composerBuffer, onAccept func()) {
 	v.histSearchRect = core.Rect{}
-	maxRows := min(5, max(1, compRect.Y-4))
+	topBound := max(1, minY)
+	maxRows := min(5, compRect.Y-topBound-3)
 	if maxRows <= 0 {
 		return
 	}
 	rows := min(maxRows, max(1, len(v.histSearchHits)))
 	popW := min(compRect.W-2, 72)
 	popH := rows + 3 // frame(2) + search input(1) + hits(rows)
-	popY := max(1, compRect.Y-popH)
+	popY := max(topBound, compRect.Y-popH)
 	popR := core.Rect{X: compRect.X + 1, Y: popY, W: popW, H: popH}
 	v.histSearchRect = popR
 
@@ -868,7 +945,9 @@ func (a *App) drawAgentHistorySearch(compRect core.Rect, ws *core.Workspace, v *
 		itemIdx := idx
 		a.registerClick(core.Rect{X: inner.X, Y: inner.Y + 1 + i, W: inner.W, H: 1}, func() {
 			v.histSearchIdx = itemIdx
-			a.acceptHistorySearch(ws, v)
+			if onAccept != nil {
+				onAccept()
+			}
 		})
 	}
 }

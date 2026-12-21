@@ -34,8 +34,45 @@ func parseMarkedGroupReply(id, before, after string) (string, bool) {
 	opened, closed := false, false
 	codexBullet := false
 	clean := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(after, ""), "\r\n", "\n")
+	if tag := `dispatch="` + id + `"`; strings.Contains(clean, tag) {
+		if idx := strings.Index(clean, tag); idx >= 0 {
+			rest := clean[idx:]
+			if endTag := strings.Index(rest, "</group_context>"); endTag >= 0 {
+				clean = rest[endTag+len("</group_context>"):]
+			} else {
+				// Codex may collapse a long echoed prompt or wrap </group_context>.
+				// Jump to an assistant bullet marker line when present, or skip the
+				// dispatch header line if no prompt instruction text leaked into rest.
+				found := false
+				offset := 0
+				for _, line := range strings.SplitAfter(rest, "\n") {
+					trimmed := strings.TrimSpace(line)
+					if (strings.HasPrefix(trimmed, "• ") || strings.HasPrefix(trimmed, "● ")) &&
+						strings.Trim(trimmed, " │┃●•><▸·`*") == start {
+						clean = rest[offset:]
+						found = true
+						break
+					}
+					offset += len(line)
+				}
+				if !found {
+					if !strings.Contains(rest, "Dodo captures your final answer") &&
+						!strings.Contains(rest, "alone first") &&
+						!strings.Contains(rest, "alone last") {
+						if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+							clean = rest[nl+1:]
+							found = true
+						}
+					}
+				}
+				if !found {
+					return "", false
+				}
+			}
+		}
+	}
 	for _, line := range strings.Split(clean, "\n") {
-		label := strings.Trim(strings.TrimSpace(line), " │┃●•><▸·")
+		label := strings.Trim(strings.TrimSpace(line), " │┃●•><▸·`*")
 		switch label {
 		case start:
 			if opened {

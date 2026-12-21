@@ -16,7 +16,7 @@ Use this single skill as the entry point for all Dodo CLI capabilities. **Read o
 | Control daemon, PTY panes, splits, Git worktrees, drive CLI/Dodo agents, wait/capture/events, layouts, or `--agent-run` | [references/mux.md](references/mux.md) | [references/mux-commands.md](references/mux-commands.md) |
 | Install, verify, uninstall, or emit external CLI lifecycle hooks (`claude`, `gemini`, `codex`, `cursor`, `agy`, `pi`, `opencode`, generic) | [references/hooks.md](references/hooks.md) | [references/hooks-protocol.md](references/hooks-protocol.md) |
 | Send/read/ack/watch async multi-harness messages, handoffs, or hook alerts (`dodo inbox` / native `Inbox` tool) | [references/inbox.md](references/inbox.md) | [references/inbox-protocol.md](references/inbox-protocol.md) |
-| Collaborate in multi-agent `@mention` group rooms (`dodo group` / `GroupPost` tool / `PaneGroup`) | [references/group.md](references/group.md) | — |
+| Collaborate in multi-agent `@mention` group rooms (`dodo group` / `GroupPost` tool / `PaneGroup`) | Load `dodo-groups` skill (or [references/group.md](references/group.md)) | — |
 | Coordinate supervised workers, task DAGs, decision gates, YAML workflows, or report from a managed worker (`$DODO_DISPATCH_ID`) | [references/orchestration.md](references/orchestration.md) | — |
 
 ## 2. Core Essentials (Always Apply)

@@ -579,28 +579,30 @@ func (pp PolicyPatch) Apply(base GroupPolicy) GroupPolicy {
 
 // Response is the unified RPC response for daemon.ActionMuxGroup.
 type Response struct {
-	Round           *Round              `json:"round,omitempty"`
-	OK              bool                `json:"ok"`
-	Group           *Group              `json:"group,omitempty"`
-	Groups          []Group             `json:"groups,omitempty"`
-	Member          *Member             `json:"member,omitempty"`
-	Members         []Member            `json:"members,omitempty"`
-	Candidates      []AgentCandidate    `json:"candidates,omitempty"`
-	Message         *Message            `json:"message,omitempty"`
-	NoticeMessage   *Message            `json:"noticeMessage,omitempty"`
-	Messages        []Message           `json:"messages,omitempty"`
-	HasMore         bool                `json:"hasMore,omitempty"`
-	Dispatch        *Dispatch           `json:"dispatch,omitempty"`
-	Dispatches      []Dispatch          `json:"dispatches,omitempty"`
-	TimedOut        bool                `json:"timedOut,omitempty"`
-	Settled         bool                `json:"settled,omitempty"`
-	LoopPaused      bool                `json:"loopPaused,omitempty"`
-	UnknownMentions []string            `json:"unknownMentions,omitempty"`
-	Cancelled       int                 `json:"cancelled,omitempty"`
-	Markdown        string              `json:"markdown,omitempty"`
-	Presets         []PresetInfo        `json:"presets,omitempty"`
-	PresetResult    *PresetCreateResult `json:"presetResult,omitempty"`
-	Council         *CouncilStatus      `json:"council,omitempty"`
+	Round            *Round              `json:"round,omitempty"`
+	OK               bool                `json:"ok"`
+	Group            *Group              `json:"group,omitempty"`
+	Groups           []Group             `json:"groups,omitempty"`
+	Member           *Member             `json:"member,omitempty"`
+	Members          []Member            `json:"members,omitempty"`
+	Candidates       []AgentCandidate    `json:"candidates,omitempty"`
+	Message          *Message            `json:"message,omitempty"`
+	NoticeMessage    *Message            `json:"noticeMessage,omitempty"`
+	Messages         []Message           `json:"messages,omitempty"`
+	HasMore          bool                `json:"hasMore,omitempty"`
+	Dispatch         *Dispatch           `json:"dispatch,omitempty"`
+	Dispatches       []Dispatch          `json:"dispatches,omitempty"`
+	TimedOut         bool                `json:"timedOut,omitempty"`
+	Settled          bool                `json:"settled,omitempty"`
+	LoopPaused       bool                `json:"loopPaused,omitempty"`
+	UnknownMentions  []string            `json:"unknownMentions,omitempty"`
+	Cancelled        int                 `json:"cancelled,omitempty"`
+	ResetMembers     int                 `json:"resetMembers,omitempty"`
+	CompactedMembers int                 `json:"compactedMembers,omitempty"`
+	Markdown         string              `json:"markdown,omitempty"`
+	Presets          []PresetInfo        `json:"presets,omitempty"`
+	PresetResult     *PresetCreateResult `json:"presetResult,omitempty"`
+	Council          *CouncilStatus      `json:"council,omitempty"`
 }
 
 func marshalJSONOr(v any, fallback string) []byte {

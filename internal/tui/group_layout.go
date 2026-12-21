@@ -108,8 +108,13 @@ func layoutGroup(inner core.Rect, v *groupPaneView, g group.Group, busy bool) gr
 	if showActivity {
 		reserved++
 	}
-	l.lines, l.cursorRow, l.cursorCol = wrapComposerLines(v.input, v.cursor, chat.W-4)
-	h := min(4, max(1, len(l.lines)), bottom-top-reserved-1)
+	const groupMaxInputRows = 15
+	l.lines, l.cursorRow, l.cursorCol = wrapComposerLines(v.input, v.cursor, max(1, chat.W-4))
+	available := bottom - top - reserved - 1
+	h := max(1, min(len(l.lines), available))
+	if available >= 3 {
+		h = 2 + min(groupMaxInputRows, max(1, len(l.lines)), max(1, available-2))
+	}
 	l.input = core.Rect{X: chat.X, Y: bottom - h, W: chat.W, H: h}
 	bottom = l.input.Y
 	if g.LoopGuard.Paused {

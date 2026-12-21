@@ -45,6 +45,8 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 	skipped := make([]bool, len(calls))
 
 	planUpdated := false
+	var batchSkillsMu sync.Mutex
+	batchSkills := make(map[string]bool)
 
 	runOne := func(i int, call llm.ContentPart) {
 		started := time.Now()
@@ -142,10 +144,27 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 				return string(data), err
 			},
 			LoadSkill: func(c context.Context, name string) (string, error) {
-				loaded, err := s.LoadSkillBodyForModel(c, name)
+				sk, err := s.resolveSkillForModel(c, name)
 				if err != nil {
 					return "", err
 				}
+				batchSkillsMu.Lock()
+				already := batchSkills[sk.ID] || s.isSkillActiveInContext(sk.ID)
+				if !already {
+					batchSkills[sk.ID] = true
+				}
+				batchSkillsMu.Unlock()
+				if already {
+					return skills.FormatAlreadyLoadedSkill(sk), nil
+				}
+				loaded, err := skills.LoadBody(c, s.host.Backend(), sk)
+				if err != nil {
+					batchSkillsMu.Lock()
+					delete(batchSkills, sk.ID)
+					batchSkillsMu.Unlock()
+					return "", err
+				}
+				s.markSkillLoaded(sk.ID)
 				return skills.FormatLoadedSkill(loaded), nil
 			},
 			ReadMCPResource: func(c context.Context, serverID, uri string) (string, string, error) {

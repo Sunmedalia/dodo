@@ -451,7 +451,8 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 			}
 		}
 
-	case FocusGroupInput:
+	case FocusGroupInput, FocusGroupLog:
+		a.focus = FocusGroupInput
 		v := a.groupView(p.ID)
 		if v.railTab == groupRailTabManage && v.railFilterFocus && v.railRect.H > 1 {
 			clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
@@ -462,15 +463,20 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 			}
 			break
 		}
-		rs := []rune(text)
-		if len(rs) > 0 {
-			out := make([]rune, 0, len(v.input)+len(rs))
-			out = append(out, v.input[:v.cursor]...)
-			out = append(out, rs...)
-			out = append(out, v.input[v.cursor:]...)
-			v.input = out
-			v.cursor += len(rs)
-			a.updateGroupAutocomplete(vs.WS, p, v)
+		if v.histSearchActive {
+			if v.histSearchInput.Insert(text) {
+				v.histSearchIdx = 0
+				a.refreshHistorySearchFor(ws, &v.composerBuffer)
+			}
+			break
+		}
+		v.recordUndo(editKindOther)
+		v.insertPastedText(text)
+		v.histIdx = -1
+		v.desiredCol = -1
+		a.updateGroupAutocomplete(ws, p, v)
+		if overflowed {
+			a.Toast("Large paste truncated at input limit")
 		}
 
 	case FocusConfig:
@@ -527,6 +533,10 @@ func (a *App) activePaneClaimsInlineCtrlP() bool {
 	switch a.focus {
 	case FocusAgentInput:
 		if p.Kind == core.PaneAgent && a.agentView(p.ID).histSearchActive {
+			return true
+		}
+	case FocusGroupInput:
+		if p.Kind == core.PaneGroup && a.groupView(p.ID).histSearchActive {
 			return true
 		}
 	case FocusConfig:
@@ -2120,6 +2130,14 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 				return
 			}
 			gv := a.groupView(p.ID)
+			if gv.histSearchActive && gv.histSearchRect.Contains(x, y) {
+				if delta < 0 && gv.histSearchIdx > 0 {
+					gv.histSearchIdx--
+				} else if delta > 0 && gv.histSearchIdx+1 < len(gv.histSearchHits) {
+					gv.histSearchIdx++
+				}
+				return
+			}
 			if gv.acRect.Contains(x, y) && len(gv.acItems) > 0 {
 				if delta < 0 {
 					gv.acIdx = max(0, gv.acIdx-1)
@@ -2127,6 +2145,33 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 					gv.acIdx = min(len(gv.acItems)-1, gv.acIdx+1)
 				}
 				return
+			}
+			if gv.pastePreviewRect.Contains(x, y) && gv.pastePreviewID != 0 {
+				if ch := gv.pastedChunkByID(gv.pastePreviewID); ch != nil {
+					bodyW := max(8, gv.pastePreviewRect.W-4)
+					bodyH := max(1, gv.pastePreviewRect.H-3)
+					lines := wrapPastePreviewLines(ch.Content, bodyW)
+					maxScroll := max(0, len(lines)-bodyH)
+					step := 2
+					if delta < 0 {
+						step = -2
+					}
+					gv.pastePreviewScroll = max(0, min(maxScroll, gv.pastePreviewScroll+step))
+					return
+				}
+			}
+			if gv.inputAreaRect.Contains(x, y) {
+				lines, _, _ := wrapComposerLines(gv.input, gv.cursor, max(1, gv.composerWidth))
+				maxScroll := max(0, len(lines)-gv.visibleInputRows())
+				if maxScroll > 0 {
+					step := 1
+					if delta < 0 {
+						step = -1
+					}
+					gv.inputScroll = max(0, min(maxScroll, gv.inputScroll+step))
+					gv.inputScrollManual = true
+					return
+				}
 			}
 			if gv.railRect.H > 1 && gv.railRect.Contains(x, y) {
 				maxScroll := max(0, gv.railTotalH-gv.railViewH)

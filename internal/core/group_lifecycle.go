@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/group"
+	"dodo/internal/terminal"
 )
 
 // ListGroupsWithOptions returns groups, optionally including archived groups.
@@ -211,6 +215,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	newPrivilege := mem.PrivilegeMode
 	if req.PrivilegeMode != nil {
 		newPrivilege = strings.TrimSpace(*req.PrivilegeMode)
+		if newPrivilege == "" {
+			return group.Member{}, fmt.Errorf("unsupported privilege mode %q for %s", *req.PrivilegeMode, mem.AgentID)
+		}
 		if _, err := groupPrivilegeArgs(mem.AgentID, newPrivilege); err != nil {
 			return group.Member{}, err
 		}
@@ -406,7 +413,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		_ = m.ClosePane(targetPane.ID)
 		return group.Member{}, err
 	}
-	bindGroupSession(eng.Store(), rebound, targetPane)
+	bindGroupSession(eng.Store(), disp, rebound, targetPane)
 	if targetPane.Kind == PaneTerminal && sess != nil {
 		disp.bindTerminal(rebound.ID, groupTerminalBinding{uid: rebound.PaneUID, session: sess})
 	}
@@ -417,4 +424,219 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	result := m.enrichMembers(g.ID, []group.Member{rebound})[0]
 	result.SessionResumed = resumed
 	return result, nil
+}
+
+func groupResetCommand(agentID string) string {
+	switch strings.ToLower(strings.TrimSpace(agentID)) {
+	case "codex", "pi", "opencode", "agy", "cursor":
+		return "/new"
+	case "claude", "gemini", "aider", "copilot", "cline", "amp", "kimi", "droid":
+		return "/clear"
+	default:
+		return ""
+	}
+}
+
+func groupCompactCommand(agentID string) string {
+	switch strings.ToLower(strings.TrimSpace(agentID)) {
+	case "codex", "claude", "pi", "opencode":
+		return "/compact"
+	default:
+		return ""
+	}
+}
+
+// ClearGroup stops active turns, clears group history and session digests, and
+// resets online group-spawned member panes (never touching attached user panes).
+func (m *WorkspaceManager) ClearGroup(ctx context.Context, groupRef string) (int, error) {
+	eng, disp, err := m.groupEngine()
+	if err != nil {
+		return 0, err
+	}
+	g, err := eng.Store().GetGroup(groupRef)
+	if err != nil {
+		return 0, err
+	}
+	if g.Archived {
+		return 0, group.ErrGroupArchived
+	}
+	if _, err := m.StopGroupDispatches(g.ID, ""); err != nil {
+		return 0, err
+	}
+	if err := eng.Store().ClearMessages(g.ID); err != nil {
+		return 0, err
+	}
+	disp.clearGroupSessions(g.ID)
+
+	members, err := eng.Store().ListMembers(g.ID)
+	var resetCount atomic.Int32
+	if err == nil {
+		var wg sync.WaitGroup
+		for _, mem := range members {
+			if mem.Source != group.SourceSpawned || strings.TrimSpace(mem.PaneUID) == "" {
+				continue
+			}
+			m.mu.RLock()
+			_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+			var kind PaneKind
+			var ag *AgentController
+			var sess *terminal.Session
+			if rerr == nil && p != nil {
+				kind = p.Kind
+				ag = p.Agent
+				if kind == PaneTerminal {
+					if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
+						sess = t.ActiveSession()
+					}
+				}
+			}
+			m.mu.RUnlock()
+			if rerr != nil || p == nil {
+				continue
+			}
+			mem := mem
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				switch kind {
+				case PaneAgent:
+					if ag == nil {
+						return
+					}
+					if ag.summary().TurnActive {
+						ag.Cancel()
+						for deadline := time.Now().Add(2 * time.Second); ag.summary().TurnActive && time.Now().Before(deadline) && ctx.Err() == nil; {
+							select {
+							case <-ctx.Done():
+							case <-time.After(50 * time.Millisecond):
+							}
+						}
+					}
+					if !ag.summary().TurnActive && ag.Clear() == nil {
+						resetCount.Add(1)
+					}
+				case PaneTerminal:
+					cmd := groupResetCommand(mem.AgentID)
+					if cmd == "" || sess == nil {
+						return
+					}
+					ready := false
+					for deadline := time.Now().Add(1500 * time.Millisecond); ctx.Err() == nil; {
+						if disp.terminalMatches(mem, sess, true) {
+							ready = true
+							break
+						}
+						if !time.Now().Before(deadline) {
+							break
+						}
+						select {
+						case <-ctx.Done():
+						case <-time.After(50 * time.Millisecond):
+						}
+					}
+					if !ready {
+						return
+					}
+					if err := sess.SubmitGuarded(cmd, func() bool {
+						return ctx.Err() == nil && disp.terminalMatches(mem, sess, true)
+					}); err == nil {
+						if mem.AgentID == "codex" {
+							disp.ackCodexSubmit(mem.ID, sess, sess.LastSubmitAt())
+						}
+						resetCount.Add(1)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	m.publishGroupEvent("group.updated", g.ID, "", "cleared", "")
+	return int(resetCount.Load()), nil
+}
+
+// CompactGroupMembers triggers compaction on online group-spawned members (or a
+// single named alias) and invalidates their cached static-context digests.
+func (m *WorkspaceManager) CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error) {
+	eng, disp, err := m.groupEngine()
+	if err != nil {
+		return 0, err
+	}
+	g, err := eng.Store().GetGroup(groupRef)
+	if err != nil {
+		return 0, err
+	}
+	if g.Archived {
+		return 0, group.ErrGroupArchived
+	}
+	members, err := eng.Store().ListMembers(g.ID)
+	if err != nil {
+		return 0, err
+	}
+	targetAlias := group.NormalizeAlias(alias)
+	var selected []group.Member
+	if targetAlias != "" {
+		for _, mem := range members {
+			if group.NormalizeAlias(mem.Alias) == targetAlias {
+				selected = append(selected, mem)
+				break
+			}
+		}
+		if len(selected) == 0 {
+			return 0, group.ErrMemberNotFound
+		}
+	} else {
+		selected = members
+	}
+
+	compacted := 0
+	for _, mem := range selected {
+		if mem.Source != group.SourceSpawned || strings.TrimSpace(mem.PaneUID) == "" {
+			continue
+		}
+		m.mu.RLock()
+		_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+		var kind PaneKind
+		var ag *AgentController
+		var sess *terminal.Session
+		if rerr == nil && p != nil {
+			kind = p.Kind
+			ag = p.Agent
+			if kind == PaneTerminal {
+				if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
+					sess = t.ActiveSession()
+				}
+			}
+		}
+		m.mu.RUnlock()
+		if rerr != nil || p == nil {
+			continue
+		}
+		switch kind {
+		case PaneAgent:
+			if ag == nil || ag.summary().TurnActive {
+				continue
+			}
+			if _, err := ag.Compact(ctx); err == nil {
+				disp.clearMemberSession(mem.ID)
+				compacted++
+			}
+		case PaneTerminal:
+			cmd := groupCompactCommand(mem.AgentID)
+			if cmd == "" || sess == nil || !disp.terminalMatches(mem, sess, true) {
+				continue
+			}
+			if err := sess.SubmitGuarded(cmd, func() bool {
+				return ctx.Err() == nil && disp.terminalMatches(mem, sess, true)
+			}); err == nil {
+				if mem.AgentID == "codex" {
+					submitted := sess.LastSubmitAt()
+					disp.recordCodexGroupSubmit(mem.ID, sess, submitted)
+					disp.deferAckCodexSubmit(mem.ID, sess, submitted, 1500*time.Millisecond)
+				}
+				disp.clearMemberSession(mem.ID)
+				compacted++
+			}
+		}
+	}
+	return compacted, nil
 }

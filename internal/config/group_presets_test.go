@@ -85,11 +85,20 @@ func TestGroupPresetsBuiltinAndLayeredMerge(t *testing.T) {
 		t.Fatal("expected proj-only preset")
 	}
 
-	// Schema exposes groupPresets.
+	// Schema exposes groupPresets and member privilegeMode.
 	schema := BuildJSONSchema()
 	props, _ := schema["properties"].(map[string]any)
-	if _, exists := props["groupPresets"]; !exists {
+	gp, exists := props["groupPresets"].(map[string]any)
+	if !exists {
 		t.Fatal("schema missing groupPresets property")
+	}
+	ap, _ := gp["additionalProperties"].(map[string]any)
+	gpProps, _ := ap["properties"].(map[string]any)
+	membersSchema, _ := gpProps["members"].(map[string]any)
+	itemsSchema, _ := membersSchema["items"].(map[string]any)
+	itemProps, _ := itemsSchema["properties"].(map[string]any)
+	if _, ok := itemProps["privilegeMode"]; !ok {
+		t.Fatal("schema missing groupPresets.members[].privilegeMode property")
 	}
 }
 
@@ -129,11 +138,16 @@ func TestValidateGroupPresets(t *testing.T) {
 		{"invalid mode", map[string]GroupPreset{"ok": {Policy: &GroupPresetPolicy{DispatchMode: &badMode}}}},
 		{"empty agent", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Alias: "x"}}}}},
 		{"bad worktree", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "dodo", Worktree: "bogus"}}}}},
+		{"invalid codex privilegeMode", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "unsafe"}}}}},
+		{"non-codex privilegeMode", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "claude", PrivilegeMode: "read-only"}}}}},
 	}
 	for _, tc := range cases {
 		if err := ValidateGroupPresets(tc.presets); err == nil {
 			t.Errorf("%s: expected error, got nil", tc.name)
 		}
+	}
+	if err := ValidateGroupPresets(map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "read-only"}}}}); err != nil {
+		t.Fatalf("expected valid codex privilegeMode preset to pass, got %v", err)
 	}
 }
 

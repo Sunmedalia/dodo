@@ -211,7 +211,7 @@ func TestBuiltinSkills(t *testing.T) {
 	ctx := context.Background()
 	opts := DiscoverOptions{HomeDir: t.TempDir(), IsRemote: true}
 	cat := Discover(ctx, opts)
-	for id, marker := range map[string]string{"find-skills": "skills.sh", "web-search": "web_search", "web-fetch": "web_fetch", "docs-search": "Context7", "agent-browser": "snapshot -i", "deep-research": "web_search"} {
+	for id, marker := range map[string]string{"find-skills": "skills.sh", "web-search": "web_search", "web-fetch": "web_fetch", "docs-search": "Context7", "agent-browser": "snapshot -i", "deep-research": "web_search", "dodo-groups": "GroupPost"} {
 		sk, ok := cat.Find(id)
 		if !ok || sk.Scope != ScopeBuiltin || sk.IsRemote || !sk.UserInvocable || !strings.Contains(cat.FormatPromptCatalog(), id+"** [BUILTIN]") {
 			t.Fatalf("missing builtin %s: %+v", id, sk)

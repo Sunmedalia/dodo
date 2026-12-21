@@ -38,6 +38,30 @@ func (a *App) closeButton(active bool, base tcell.Style) iconButton {
 type buttonGroup struct {
 	width                                     int
 	active, split, zoom, restore, close, hide bool
+	hideGroupID                               string
+}
+
+func (a *App) groupSessionHideTarget(id int) string {
+	if id <= 0 {
+		return ""
+	}
+	if a.mgr != nil {
+		if gid := a.mgr.GroupSessionOwnerID(id); gid != "" {
+			return gid
+		}
+	}
+	if a.paneReturn.groupID != "" && a.paneReturn.to == id {
+		return a.paneReturn.groupID
+	}
+	return ""
+}
+
+func (a *App) hideOrReturnGroupSession(id int, groupID string) {
+	if a.paneReturn.to == id && a.paneReturn.groupID == groupID {
+		a.returnFromNotification()
+		return
+	}
+	a.hideGroupSession(id, groupID)
 }
 
 // Keep the close target fixed and the two split actions together. A split
@@ -52,16 +76,17 @@ func (a *App) layoutPaneToolbar(r core.Rect, id int, badge string, active, closa
 		bar.close = true
 		bar.width = paneButtonWidth
 	}
+	available := r.W - bar.width
+	if hideGID := a.groupSessionHideTarget(id); hideGID != "" && available >= 14 {
+		bar.hide = true
+		bar.hideGroupID = hideGID
+		bar.width += 6
+		available -= 6
+	}
 	if !bar.active {
 		return bar
 	}
 	// Each button already includes one cell of padding on both sides.
-	available := r.W - bar.width
-	if a.paneReturn.groupID != "" && a.paneReturn.to == id && available >= 14 {
-		bar.hide = true
-		bar.width += 6
-		available -= 6
-	}
 	if available < 13 {
 		return bar
 	}
@@ -88,8 +113,11 @@ func (a *App) drawPaneToolbar(r core.Rect, id int, bar buttonGroup) {
 	x := r.X + r.W - 1 - bar.width
 	st := a.styles.Raised.Foreground(a.palette.FG)
 	if bar.hide {
+		hideGID := bar.hideGroupID
 		a.put(x, r.Y, 6, " Hide ", a.styles.AccentPill)
-		a.registerClick(core.Rect{X: x, Y: r.Y, W: 6, H: 1}, a.returnFromNotification)
+		a.registerClick(core.Rect{X: x, Y: r.Y, W: 6, H: 1}, func() {
+			a.hideOrReturnGroupSession(id, hideGID)
+		})
 		x += 6
 	}
 	if bar.split {
