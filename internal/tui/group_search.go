@@ -88,6 +88,18 @@ func (a *App) focusGroupMessage(v *groupPaneView, roundRef, targetCode string, f
 		v.forceAnchor = false
 	}
 	if focusInput {
+		// Round accepts any message code. Reply to the selected answer,
+		// keeping any draft intact and routing by explicit mention.
+		for _, msg := range r.Messages {
+			if targetCode != "" && msg.Code == targetCode {
+				v.roundRef = msg.Code
+				if msg.SenderType == group.SenderAgent && len(v.input) == 0 {
+					v.input = []rune("@" + msg.SenderAlias + " ")
+					v.cursor = len(v.input)
+				}
+				break
+			}
+		}
 		v.railFilterFocus = false
 		a.focus = FocusGroupInput
 		a.syncTerminalFocus()
@@ -119,7 +131,7 @@ func (a *App) openGroupMessageMenu(v *groupPaneView, anchor core.Rect, m group.M
 			Label:  fmt.Sprintf("Reply to #%d", m.GroupSeq),
 			Detail: fmt.Sprintf("Focus round #%d and switch to composer", roundNum),
 			Action: func() {
-				a.focusGroupRound(v, roundRef, true)
+				a.focusGroupMessage(v, m.Code, m.Code, true)
 			},
 		},
 		{

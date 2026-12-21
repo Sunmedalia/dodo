@@ -272,8 +272,10 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			WorktreeMode:     req.WorktreeMode,
 			ManagedHidden:    req.ManagedHidden,
 			ProviderOverride: req.ProviderOverride,
-			ModelOverride:    req.ModelOverride, ReasoningEffort: req.ReasoningEffort,
-			AutoSuffixAlias: req.AutoSuffixAlias,
+			ModelOverride:    req.ModelOverride,
+			ReasoningEffort:  req.ReasoningEffort,
+			PrivilegeMode:    req.PrivilegeMode,
+			AutoSuffixAlias:  req.AutoSuffixAlias,
 		})
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
@@ -307,6 +309,9 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 				mdl := req.ModelOverride
 				upd.ModelOverride = &mdl
 			}
+		}
+		if req.PrivilegeMode != "" {
+			upd.PrivilegeMode = &req.PrivilegeMode
 		}
 		if req.ClearEffort {
 			empty := ""
@@ -378,6 +383,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		res, err := eng.PostMessage(group.PostInput{
 			GroupRef:      req.Group,
 			SenderType:    senderType,
+			Discuss:       req.Discuss,
 			SenderAlias:   senderAlias,
 			SenderAgentID: senderAgentID,
 			SenderPaneUID: senderPaneUID,
@@ -622,14 +628,18 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		return group.Response{OK: true, Dispatches: cancelled, Cancelled: len(cancelled)}, nil
 
 	case "group.clear":
-		if _, err := m.StopGroupDispatches(req.Group, ""); err != nil {
+		resetCount, err := m.ClearGroup(ctx, req.Group)
+		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
-		if err := eng.Store().ClearMessages(req.Group); err != nil {
+		return group.Response{OK: true, ResetMembers: resetCount}, nil
+
+	case "group.compact":
+		compacted, err := m.CompactGroupMembers(ctx, req.Group, req.Alias)
+		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
-		m.publishGroupEvent("group.updated", req.Group, "", "cleared", "")
-		return group.Response{OK: true}, nil
+		return group.Response{OK: true, CompactedMembers: compacted}, nil
 
 	case "group.export":
 		md, err := eng.Store().ExportMarkdown(req.Group)
@@ -656,6 +666,15 @@ func (m *WorkspaceManager) DeleteGroup(ref string) (group.Group, error) {
 	if err != nil {
 		return group.Group{}, mapGroupErr(err)
 	}
+	m.mu.Lock()
+	for _, ws := range m.workspaces {
+		for _, p := range ws.Panes {
+			if p != nil && p.OwnerGroupID == g.ID {
+				p.OwnerGroupID = ""
+			}
+		}
+	}
+	m.mu.Unlock()
 	m.publishGroupEvent("group.deleted", g.ID, "", g.Name, "")
 	return g, nil
 }

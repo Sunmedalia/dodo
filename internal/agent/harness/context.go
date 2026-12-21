@@ -162,7 +162,7 @@ Core Operating Rules:
    - If Edit reports the file changed or old_string was not found, Read the file again before retrying.
 3. After editing, verify with Bash (build/tests/linters) when possible.
 4. For multi-step work, use update_plan to keep the user's progress checklist live: call it when starting (first step in_progress, rest pending), call it again immediately at every step transition (mark finished steps completed and the next step in_progress — batch update_plan alongside the next step's tool call so it adds no extra round-trip), and mark all steps completed before your final reply. Never wait until the end to mark completed steps all at once.
-5. When a listed Skill applies to the task, call load_skill(name=...) first and follow its instructions; when external MCP tools/resources are needed, call mcp_tool_search first to discover and activate matching MCP tools on demand.
+5. When a listed Skill applies to the task, call load_skill(name=...) once and reuse its instructions without reloading unless context was compacted; when external MCP tools/resources are needed, call mcp_tool_search first to discover and activate matching MCP tools on demand.
 6. Delegate broad read-only codebase exploration or review to spawn_subagent when helpful so your main context stays focused.
 7. Respect security boundaries: stay inside the workspace root unless operating in bypass mode under the access rules below, and never modify .git internals.`)
 

@@ -19,6 +19,7 @@ var groupSlashCmds = []slashCmd{
 	{"/search", "Search messages in this group (/search [query])"},
 	{"/retry", "Retry only a failed member after confirmation (/retry @alias [seq|code])"},
 	{"/critique", "Blind peer cross-critique (/critique [@a @b] [round])"},
+	{"/discuss", "Start a discussion in mention order (/discuss @a @b question)"},
 	{"/council", "3-stage council review (/council @a @b --chair @c <prompt>)"},
 	{"/summarize", "Ask one agent to summarize (/summarize @alias [seq|code])"},
 	{"/decision", "Record a decision without waking members"},
@@ -35,6 +36,7 @@ var groupSlashCmds = []slashCmd{
 	{"/topic", "Set group topic (/topic <text>)"},
 	{"/continue", "Resume Loop Guard pause (/continue [hops])"},
 	{"/stop", "Cancel active dispatches (/stop [@alias])"},
+	{"/compact", "Compact spawned member sessions (/compact [@alias])"},
 	{"/policy", "Configure routing & Loop Guard policy"},
 	{"/export", "Export group conversation to Markdown (/export [path])"},
 	{"/clear", "Clear group history and reset Loop Guard"},
@@ -42,10 +44,11 @@ var groupSlashCmds = []slashCmd{
 }
 
 type groupACItem struct {
-	label  string
-	detail string
-	insert string
-	isFile bool
+	label   string
+	detail  string
+	insert  string
+	matches []int
+	isFile  bool
 }
 
 type groupRailTab uint8
@@ -119,11 +122,7 @@ type groupDraft struct {
 	roundRef       string
 	scrollLines    int
 	historyFromSeq int64
-	input          []rune
-	cursor         int
-	history        []string
-	histIdx        int
-	histDraft      string
+	composerBuffer
 }
 
 func (v *groupPaneView) bind(id string) {
@@ -134,11 +133,14 @@ func (v *groupPaneView) bind(id string) {
 		v.drafts = make(map[string]groupDraft)
 	}
 	if v.groupID != "" {
+		v.clearTransientPopovers()
 		v.drafts[v.groupID] = v.groupDraft
 	}
 	draft, ok := v.drafts[id]
 	if !ok {
-		draft.histIdx = -1
+		draft.composerBuffer = newComposerBuffer()
+	} else {
+		draft.clearTransientPopovers()
 	}
 	*v = groupPaneView{
 		paneID:      v.paneID,
@@ -154,7 +156,7 @@ func (v *groupPaneView) bind(id string) {
 }
 
 func newGroupPaneView() *groupPaneView {
-	return &groupPaneView{railOpen: true, groupDraft: groupDraft{histIdx: -1}}
+	return &groupPaneView{railOpen: true, groupDraft: groupDraft{composerBuffer: newComposerBuffer()}}
 }
 
 func (a *App) groupView(paneID int) *groupPaneView {
@@ -450,7 +452,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	if layout.pause.H > 0 {
 		a.drawGroupPause(layout.pause, g, v)
 	}
-	a.drawGroupComposer(layout, v, g, members, focused && a.focus == FocusGroupInput && !v.railFilterFocus)
+	a.drawGroupComposer(layout, ws, p, v, g, members, focused && a.focus == FocusGroupInput && !v.railFilterFocus)
 }
 
 func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
@@ -465,24 +467,40 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 	if before == "" {
 		return
 	}
-	// Slash command autocomplete at start of input (prefix matches before substring matches).
+	// Slash command autocomplete at start of input (fuzzy scored with prefix bonus).
 	if strings.HasPrefix(before, "/") && !strings.ContainsAny(before, " \t\n") {
-		q := strings.ToLower(before[1:])
-		var subMatches []groupACItem
+		q := strings.ToLower(before)
+		type scoredCmd struct {
+			item  groupACItem
+			score int
+		}
+		var scored []scoredCmd
 		for _, c := range groupSlashCmds {
 			lowName := strings.ToLower(c.name)
-			item := groupACItem{
-				label:  fmt.Sprintf("%-11s", c.name),
-				detail: c.desc,
-				insert: c.name + " ",
+			res := fuzzyScore(q, c.name, false)
+			if q != "/" && !res.matched {
+				continue
 			}
-			if q == "" || strings.HasPrefix(lowName, "/"+q) {
-				v.acItems = append(v.acItems, item)
-			} else if strings.Contains(lowName, q) {
-				subMatches = append(subMatches, item)
+			sc := res.score
+			if strings.HasPrefix(lowName, q) {
+				sc += 40
 			}
+			scored = append(scored, scoredCmd{
+				item: groupACItem{
+					label:   fmt.Sprintf("%-11s", c.name),
+					detail:  c.desc,
+					insert:  c.name + " ",
+					matches: res.indices,
+				},
+				score: sc,
+			})
 		}
-		v.acItems = append(v.acItems, subMatches...)
+		sort.SliceStable(scored, func(i, j int) bool {
+			return scored[i].score > scored[j].score
+		})
+		for _, s := range scored {
+			v.acItems = append(v.acItems, s.item)
+		}
 		if len(v.acItems) > 0 {
 			v.acMode = "/"
 			v.acStart = 0
@@ -500,25 +518,48 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 	}
 	lowTok := strings.ToLower(token)
 	fileOnly := strings.ContainsAny(token, `/\.`)
+	shiftMatches := func(indices []int) []int {
+		if len(indices) == 0 {
+			return nil
+		}
+		out := make([]int, len(indices))
+		for i, pos := range indices {
+			out[i] = pos + 1
+		}
+		return out
+	}
 
 	if !fileOnly {
-		if lowTok == "" || strings.Contains("all", lowTok) {
+		if token == "" {
 			v.acItems = append(v.acItems, groupACItem{
 				label:  "@all",
 				detail: "mention all group members",
 				insert: "@all ",
 			})
+		} else if res := fuzzyScore(token, "all", false); res.matched {
+			v.acItems = append(v.acItems, groupACItem{
+				label:   "@all",
+				detail:  "mention all group members",
+				insert:  "@all ",
+				matches: shiftMatches(res.indices),
+			})
 		}
 		if eng, err := a.mgr.GroupEngine(); err == nil && v.groupID != "" {
 			if members, merr := eng.Store().ListMembers(v.groupID); merr == nil {
 				for _, m := range members {
-					if lowTok != "" && !strings.Contains(strings.ToLower(m.Alias), lowTok) && !strings.Contains(strings.ToLower(m.AgentID), lowTok) {
-						continue
+					var matches []int
+					if token != "" {
+						if res := fuzzyScore(token, m.Alias, false); res.matched {
+							matches = shiftMatches(res.indices)
+						} else if !strings.Contains(strings.ToLower(m.AgentID), lowTok) {
+							continue
+						}
 					}
 					v.acItems = append(v.acItems, groupACItem{
-						label:  "@" + m.Alias,
-						detail: m.AgentID + " (" + m.Source + ")",
-						insert: "@" + m.Alias + " ",
+						label:   "@" + m.Alias,
+						detail:  m.AgentID + " (" + m.Source + ")",
+						insert:  "@" + m.Alias + " ",
+						matches: matches,
 					})
 				}
 			}
@@ -527,8 +568,9 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 
 	if ws != nil && ws.Files != nil {
 		type scored struct {
-			path  string
-			score int
+			path    string
+			score   int
+			matches []int
 		}
 		var files []scored
 		for _, f := range ws.Files.AllFiles() {
@@ -537,7 +579,7 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 				continue
 			}
 			if res := fuzzyScore(token, f, true); res.matched {
-				files = append(files, scored{path: f, score: res.score + a.fileMRUBoost(ws.Root, f)})
+				files = append(files, scored{path: f, score: res.score + a.fileMRUBoost(ws.Root, f), matches: res.indices})
 			}
 		}
 		sort.SliceStable(files, func(i, j int) bool { return files[i].score > files[j].score })
@@ -547,10 +589,11 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 		}
 		for _, f := range files[:limit] {
 			v.acItems = append(v.acItems, groupACItem{
-				label:  "@" + f.path,
-				detail: "file",
-				insert: mentionPath(f.path) + " ",
-				isFile: true,
+				label:   "@" + f.path,
+				detail:  "file",
+				insert:  mentionPath(f.path) + " ",
+				matches: shiftMatches(f.matches),
+				isFile:  true,
 			})
 		}
 	}
@@ -568,13 +611,23 @@ func (a *App) acceptGroupAutocomplete(v *groupPaneView) {
 		v.acRect = core.Rect{}
 		return
 	}
-	rep := []rune(v.acItems[v.acIdx].insert)
+	chosen := v.acItems[v.acIdx]
+	if chosen.isFile && a.mgr != nil {
+		if ws := a.mgr.ActiveWorkspace(); ws != nil {
+			a.recordMRUFile(ws.Root, strings.TrimPrefix(chosen.label, "@"))
+		}
+	}
+	v.recordUndo(editKindOther)
+	rep := []rune(chosen.insert)
 	out := make([]rune, 0, len(v.input)+len(rep))
 	out = append(out, v.input[:v.acStart]...)
 	out = append(out, rep...)
 	out = append(out, v.input[v.cursor:]...)
 	v.input = out
 	v.cursor = v.acStart + len(rep)
+	v.histIdx = -1
+	v.desiredCol = -1
+	v.inputScrollManual = false
 	v.acMode = ""
 	v.acItems = nil
 	v.acRect = core.Rect{}
@@ -697,6 +750,38 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		return
 	}
 
+	// Inline reverse history search mode (Ctrl+R)
+	if v.histSearchActive {
+		switch name {
+		case "escape":
+			a.cancelHistorySearchFor(&v.composerBuffer)
+			return
+		case "enter", "tab":
+			a.acceptHistorySearchFor(&v.composerBuffer, func() {
+				a.updateGroupAutocomplete(vs.WS, p, v)
+			})
+			return
+		case "ctrl+r", "down", "ctrl+n":
+			if v.histSearchIdx+1 < len(v.histSearchHits) {
+				v.histSearchIdx++
+			} else if name == "ctrl+r" && len(v.histSearchHits) > 0 {
+				v.histSearchIdx = 0
+			}
+			return
+		case "up", "ctrl+p":
+			if v.histSearchIdx > 0 {
+				v.histSearchIdx--
+			}
+			return
+		default:
+			if handled, changed := v.histSearchInput.HandleKey(e, name); handled && changed {
+				v.histSearchIdx = 0
+				a.refreshHistorySearchFor(vs.WS, &v.composerBuffer)
+			}
+			return
+		}
+	}
+
 	// Autocomplete navigation takes precedence when open.
 	if v.acMode != "" && len(v.acItems) > 0 {
 		switch name {
@@ -727,90 +812,238 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		}
 	}
 
+	// Dismiss collapsed paste preview popover on Escape without deleting the pasted content.
+	if name == "escape" && ((v.pastePreviewID != 0 && v.pastedChunkByID(v.pastePreviewID) != nil) ||
+		(v.pastePreviewHoverID != 0 && v.pastePreviewHoverID != v.pastePreviewDismissedID && v.pastedChunkByID(v.pastePreviewHoverID) != nil)) {
+		v.dismissPastePreview()
+		return
+	}
+
 	switch name {
 	case "tab":
 		a.focus = FocusGroupLog
 		return
 	case "escape":
 		if len(v.input) > 0 {
-			v.input = nil
-			v.cursor = 0
+			v.recordUndo(editKindOther)
+			v.clearDraft()
 			return
 		}
 		a.focus = FocusGroupLog
 		return
-	case "ctrl+c":
-		if len(v.input) > 0 {
-			v.input = nil
-			v.cursor = 0
+	case "ctrl+r":
+		v.inputScrollManual = false
+		v.acMode = ""
+		v.acItems = nil
+		v.acRect = core.Rect{}
+		a.startHistorySearchFor(vs.WS, &v.composerBuffer)
+		return
+	case "ctrl+z", "ctrl+_":
+		v.inputScrollManual = false
+		if v.undo() {
 			a.updateGroupAutocomplete(vs.WS, p, v)
+		}
+		return
+	case "ctrl+y", "ctrl+shift+z":
+		v.inputScrollManual = false
+		if v.redo() {
+			a.updateGroupAutocomplete(vs.WS, p, v)
+		}
+		return
+	case "ctrl+v":
+		v.inputScrollManual = false
+		a.pasteClipboardToGroupComposer(vs.WS, p, v)
+		return
+	case "ctrl+c":
+		if len(v.input) > 0 || len(v.pastedChunks) > 0 {
+			v.recordUndo(editKindOther)
+			v.clearDraft()
+			v.acMode = ""
+			v.acItems = nil
+			v.acRect = core.Rect{}
 			return
 		}
 		a.groupStop(v.groupID, v.roundRef, "")
 		return
 	case "shift+enter", "alt+enter", "ctrl+j":
-		v.input = append(v.input[:v.cursor], append([]rune{'\n'}, v.input[v.cursor:]...)...)
-		v.cursor++
+		v.recordUndo(editKindOther)
+		v.insertText("\n")
+		v.histIdx = -1
+		v.desiredCol = -1
 		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "enter":
 		a.submitGroupInput(vs.WS, p, v)
 		return
 	case "left":
+		v.inputScrollManual = false
 		if v.cursor > 0 {
-			v.cursor--
+			v.cursor = prevGraphemeBoundary(v.input, v.cursor)
+			v.desiredCol = -1
 		}
 		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "right":
+		v.inputScrollManual = false
 		if v.cursor < len(v.input) {
-			v.cursor++
+			v.cursor = nextGraphemeBoundary(v.input, v.cursor)
+			v.desiredCol = -1
 		}
 		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
+	case "ctrl+left", "alt+b":
+		if v.cursor > 0 {
+			v.cursor = prevWordBoundary(v.input, v.cursor)
+			v.desiredCol = -1
+			a.updateGroupAutocomplete(vs.WS, p, v)
+		}
+		return
+	case "ctrl+right", "alt+f":
+		if v.cursor < len(v.input) {
+			v.cursor = nextWordBoundary(v.input, v.cursor)
+			v.desiredCol = -1
+			a.updateGroupAutocomplete(vs.WS, p, v)
+		}
+		return
 	case "home", "ctrl+a":
-		v.cursor = 0
+		v.inputScrollManual = false
+		lineStart := composerLineStart(v.input, v.cursor)
+		if v.cursor == lineStart {
+			v.cursor = 0
+		} else {
+			v.cursor = lineStart
+		}
+		v.desiredCol = -1
 		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "end", "ctrl+e":
-		v.cursor = len(v.input)
+		v.inputScrollManual = false
+		lineEnd := composerLineEnd(v.input, v.cursor)
+		if v.cursor == lineEnd {
+			v.cursor = len(v.input)
+		} else {
+			v.cursor = lineEnd
+		}
+		v.desiredCol = -1
 		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
-	case "backspace":
+	case "ctrl+u":
 		if v.cursor > 0 {
-			v.input = append(v.input[:v.cursor-1], v.input[v.cursor:]...)
-			v.cursor--
+			v.recordUndo(editKindOther)
+			lineStart := composerLineStart(v.input, v.cursor)
+			if v.cursor == lineStart {
+				v.input = append([]rune(nil), v.input[v.cursor:]...)
+				v.cursor = 0
+			} else {
+				v.input = append(v.input[:lineStart], v.input[v.cursor:]...)
+				v.cursor = lineStart
+			}
+			v.pruneOrphanedPastedChunks()
+			v.histIdx = -1
+			v.desiredCol = -1
+			a.updateGroupAutocomplete(vs.WS, p, v)
+		}
+		return
+	case "ctrl+w", "alt+backspace":
+		if v.cursor > 0 {
+			target := prevWordBoundary(v.input, v.cursor)
+			if target < v.cursor {
+				v.recordUndo(editKindOther)
+				v.input = append(v.input[:target], v.input[v.cursor:]...)
+				v.cursor = target
+				v.pruneOrphanedPastedChunks()
+				v.histIdx = -1
+				v.desiredCol = -1
+				a.updateGroupAutocomplete(vs.WS, p, v)
+			}
+		}
+		return
+	case "backspace":
+		v.inputScrollManual = false
+		if v.deletePastedTokenBackward() {
+			v.histIdx = -1
+			v.desiredCol = -1
+			a.updateGroupAutocomplete(vs.WS, p, v)
+			return
+		}
+		if v.cursor > 0 {
+			v.recordUndo(editKindDeleteChar)
+			prev := prevGraphemeBoundary(v.input, v.cursor)
+			v.input = append(v.input[:prev], v.input[v.cursor:]...)
+			v.cursor = prev
+			v.histIdx = -1
+			v.desiredCol = -1
 		}
 		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
-	case "delete":
+	case "delete", "ctrl+d":
+		v.inputScrollManual = false
+		if v.deletePastedTokenForward() {
+			v.histIdx = -1
+			v.desiredCol = -1
+			a.updateGroupAutocomplete(vs.WS, p, v)
+			return
+		}
 		if v.cursor < len(v.input) {
-			v.input = append(v.input[:v.cursor], v.input[v.cursor+1:]...)
+			v.recordUndo(editKindDeleteChar)
+			next := nextGraphemeBoundary(v.input, v.cursor)
+			v.input = append(v.input[:v.cursor], v.input[next:]...)
+			v.histIdx = -1
+			v.desiredCol = -1
 		}
 		a.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "up":
+		v.inputScrollManual = false
+		if v.moveCursorLine(-1) {
+			a.updateGroupAutocomplete(vs.WS, p, v)
+			return
+		}
 		if len(v.history) > 0 {
 			if v.histIdx < 0 {
 				v.histDraft = string(v.input)
+				v.histDraftPastedChunks = clonePastedChunks(v.pastedChunks)
+				v.histDraftSaved = true
 				v.histIdx = len(v.history) - 1
 			} else if v.histIdx > 0 {
 				v.histIdx--
 			}
 			v.input = []rune(v.history[v.histIdx])
+			v.pastedChunks = nil
+			v.pruneOrphanedPastedChunks()
 			v.cursor = len(v.input)
+			v.desiredCol = -1
+			a.updateGroupAutocomplete(vs.WS, p, v)
 		}
 		return
 	case "down":
+		v.inputScrollManual = false
+		if v.moveCursorLine(1) {
+			a.updateGroupAutocomplete(vs.WS, p, v)
+			return
+		}
 		if v.histIdx >= 0 {
-			if v.histIdx < len(v.history)-1 {
+			if v.histIdx+1 < len(v.history) {
 				v.histIdx++
 				v.input = []rune(v.history[v.histIdx])
+				v.pastedChunks = nil
+				v.pruneOrphanedPastedChunks()
 			} else {
 				v.histIdx = -1
-				v.input = []rune(v.histDraft)
+				if v.histDraftSaved {
+					v.input = []rune(v.histDraft)
+					v.pastedChunks = clonePastedChunks(v.histDraftPastedChunks)
+					v.histDraftPastedChunks = nil
+					v.histDraftSaved = false
+				} else {
+					v.input = nil
+					v.pastedChunks = nil
+				}
+				v.pruneOrphanedPastedChunks()
 			}
 			v.cursor = len(v.input)
+			v.desiredCol = -1
+			a.updateGroupAutocomplete(vs.WS, p, v)
 		}
 		return
 	case "pageup":
@@ -822,59 +1055,100 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 	}
 
 	if e != nil && e.Key() == tcell.KeyRune && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-		rs := []rune(e.Str())
-		if len(rs) > 0 {
-			out := make([]rune, 0, len(v.input)+len(rs))
-			out = append(out, v.input[:v.cursor]...)
-			out = append(out, rs...)
-			out = append(out, v.input[v.cursor:]...)
-			v.input = out
-			v.cursor += len(rs)
+		if s := e.Str(); s != "" {
+			kind := editKindInsertChar
+			if s == " " {
+				kind = editKindOther
+			}
+			v.recordUndo(kind)
+			v.insertText(s)
+			v.histIdx = -1
+			v.desiredCol = -1
 			a.updateGroupAutocomplete(vs.WS, p, v)
 		}
 	}
 }
 
 func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
-	raw := strings.TrimSpace(string(v.input))
+	rawInput := string(v.input)
+	savedChunks := clonePastedChunks(v.pastedChunks)
+	savedUndo := v.undoStack
+	savedRedo := v.redoStack
+	savedNextPaste := v.nextPasteID
+	raw := strings.TrimSpace(v.expandPastedTokens(rawInput))
 	if raw == "" {
 		return
 	}
-	v.history = append(v.history, raw)
-	v.histIdx = -1
-	v.histDraft = ""
-	v.input = nil
-	v.cursor = 0
+	recordHistory := func() {
+		if len(v.history) == 0 || v.history[len(v.history)-1] != raw {
+			v.history = append(v.history, raw)
+		}
+		if a.compHistory != nil {
+			wsRoot := ""
+			if ws != nil {
+				wsRoot = ws.Root
+			}
+			a.compHistory.append(wsRoot, raw, a.loopRunning.Load())
+		}
+	}
+	v.resetAfterSubmit()
 	v.acMode = ""
 	v.acItems = nil
 	v.acRect = core.Rect{}
 	v.scrollLines = 0
 
+	body, replyTo := raw, v.roundRef
+	discuss := false
 	if strings.HasPrefix(raw, "/") {
-		fields := strings.Fields(raw)
-		cmd := strings.ToLower(fields[0])
-		arg := strings.TrimSpace(strings.TrimPrefix(raw, fields[0]))
-		a.handleGroupSlashCmd(p, v, cmd, arg)
-		return
+		first := strings.Fields(raw)[0]
+		cmd := strings.ToLower(first)
+		arg := strings.TrimSpace(raw[len(first):])
+		if cmd != "/discuss" {
+			recordHistory()
+			a.handleGroupSlashCmd(p, v, cmd, arg)
+			return
+		}
+		body, replyTo, discuss = arg, "", true
 	}
 
+	restoreDraft := func() {
+		v.input = []rune(rawInput)
+		v.cursor = len(v.input)
+		v.pastedChunks = savedChunks
+		v.undoStack = savedUndo
+		v.redoStack = savedRedo
+		v.nextPasteID = savedNextPaste
+	}
 	eng, err := a.mgr.GroupEngine()
 	if err != nil {
+		restoreDraft()
 		a.Toast("Group error: " + err.Error())
 		return
 	}
 	res, err := eng.PostMessage(group.PostInput{
 		GroupRef:   v.groupID,
 		SenderType: group.SenderHuman,
-		Body:       raw,
-		ReplyToRef: v.roundRef,
+		Body:       body,
+		Discuss:    discuss,
+		ReplyToRef: replyTo,
 	})
 	if err != nil {
-		v.input = []rune(raw)
-		v.cursor = len(v.input)
+		restoreDraft()
 		a.Toast("Send failed: " + err.Error())
 		return
 	}
+	recordHistory()
+	if discuss {
+		v.roundRef = res.Message.Code
+	} else if replyTo != "" {
+		// The message menu selects a parent for one reply only.
+		if v.round != nil && v.round.Root == res.Message.RoundSeq && len(v.round.Messages) > 0 {
+			v.roundRef = v.round.Messages[0].Code
+		} else if r, rerr := eng.Store().Round(v.groupID, res.Message.Code); rerr == nil && len(r.Messages) > 0 {
+			v.roundRef = r.Messages[0].Code
+		}
+	}
+	v.forceAnchor = false
 	if len(res.UnknownMentions) > 0 {
 		a.Toast("Unknown @mention: @" + strings.Join(res.UnknownMentions, ", @"))
 	} else if len(res.Dispatches) > 0 {
@@ -1076,6 +1350,25 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		a.groupContinue(v.groupID, v.roundRef, hops)
 	case "/stop", "/cancel":
 		a.groupStop(v.groupID, v.roundRef, arg)
+	case "/compact":
+		id := v.groupID
+		alias := strings.TrimSpace(arg)
+		post := a.groupModalPost()
+		a.Toast("Compacting group member session(s)…")
+		a.spawnBG(func(ctx context.Context) {
+			n, err := a.mgr.CompactGroupMembers(ctx, id, alias)
+			post(func() {
+				if err != nil {
+					a.Toast("Compact failed: " + err.Error())
+					return
+				}
+				if n == 0 {
+					a.Toast("No eligible spawned member sessions ready to compact")
+					return
+				}
+				a.Toast(fmt.Sprintf("Compacted %d member session(s)", n))
+			})
+		})
 	case "/policy":
 		a.openGroupPolicyModal(v.groupID)
 	case "/export":
@@ -1107,26 +1400,35 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 	case "/clear":
 		id := v.groupID
-		a.openConfirmModal("Clear this group?", "Cancel dispatches and delete all messages.", "Clear history", func() {
-			if _, err := a.mgr.StopGroupDispatches(id, ""); err != nil {
-				a.Toast(err.Error())
-				return
-			}
-			if err := eng.Store().ClearMessages(id); err != nil {
-				a.Toast(err.Error())
-				return
-			}
-			v.historyFromSeq = 0
-			v.hasMoreHistory = false
-			v.lastEarliestSeq = 0
-			v.lastFirstCode = ""
-			v.anchorCode = ""
-			v.forceAnchor = false
-			v.scrollLines = 0
-			a.Toast("Cleared group history")
+		a.openConfirmModal("Clear this group?", "Cancel dispatches, delete messages, and reset spawned member sessions.", "Clear history", func() {
+			post := a.groupModalPost()
+			a.spawnBG(func(ctx context.Context) {
+				resetCount, err := a.mgr.ClearGroup(ctx, id)
+				post(func() {
+					if err != nil {
+						a.Toast(err.Error())
+						return
+					}
+					v.roundRef = ""
+					v.historyFromSeq = 0
+					v.hasMoreHistory = false
+					v.lastEarliestSeq = 0
+					v.lastFirstCode = ""
+					v.anchorCode = ""
+					v.forceAnchor = false
+					v.scrollLines = 0
+					v.rendered = nil
+					v.cacheValid = false
+					if resetCount > 0 {
+						a.Toast(fmt.Sprintf("Cleared group history · reset %d member(s)", resetCount))
+					} else {
+						a.Toast("Cleared group history")
+					}
+				})
+			})
 		})
 	case "/help":
-		a.Toast("/round · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /switch · /stop · /policy · /export · /clear")
+		a.Toast("/round · /discuss · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /switch · /stop · /compact · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}

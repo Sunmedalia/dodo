@@ -50,66 +50,33 @@ var builtinSlashCmds = []slashCmd{
 }
 
 type agentPaneView struct {
-	paneID                int
-	cache                 map[string]cachedBlock
-	groupCache            map[string]cachedExplorationGroup
-	cacheWidth            int
-	cachePalette          Palette
-	cacheASCII            bool
-	cacheTimestamps       bool
-	cacheThinking         string
-	selected              string
-	blocks                []string
-	copyTargets           []string
-	visibleAssistantID    string
-	visibleCodeID         string
-	expanded              map[string]bool
-	lastTotal             int
-	lastViewportH         int
-	lastStart             int
-	transcriptRect        core.Rect
-	transcriptLines       []string
-	blockRows             map[string]int
-	anchorBlockID         string
-	anchorScreenY         int
-	jump                  bool
-	input                 []rune
-	cursor                int
-	composerWidth         int
-	desiredCol            int // sticky display column across consecutive visual-line Up/Down (-1 = unset)
-	inputScroll           int // top visible visual line of composer input
-	inputScrollManual     bool
-	composerRect          core.Rect
-	inputAreaRect         core.Rect
-	history               []string
-	histIdx               int
-	histDraft             string
-	histDraftPastedChunks []pastedTextChunk
-	histDraftSaved        bool
-	undoStack             []composerUndoEntry
-	redoStack             []composerUndoEntry
-	attachments           []composerAttachment
-	scrollLines           int       // lines scrolled up from bottom (0 = pinned to bottom)
-	lastEscAt             time.Time // double-Esc detector for interactive rewind picker
-
-	// Collapsible long pasted text tokens `[Pasted text #N +M lines]` & upward preview popover
-	pastedChunks            []pastedTextChunk
-	nextPasteID             int
-	pastePreviewID          int
-	pastePreviewHoverID     int
-	pastePreviewDismissedID int
-	pastePreviewScroll      int
-	pastePreviewRect        core.Rect
-	pasteTokenHitboxes      []pasteTokenHit
-
-	// Inline reverse history search state (Ctrl+R)
-	histSearchActive      bool
-	histSearchInput       TextInput
-	histSearchHits        []histSearchHit
-	histSearchIdx         int
-	histSearchDraft       string
-	histSearchDraftCursor int
-	histSearchRect        core.Rect
+	paneID             int
+	cache              map[string]cachedBlock
+	groupCache         map[string]cachedExplorationGroup
+	cacheWidth         int
+	cachePalette       Palette
+	cacheASCII         bool
+	cacheTimestamps    bool
+	cacheThinking      string
+	selected           string
+	blocks             []string
+	copyTargets        []string
+	visibleAssistantID string
+	visibleCodeID      string
+	expanded           map[string]bool
+	lastTotal          int
+	lastViewportH      int
+	lastStart          int
+	transcriptRect     core.Rect
+	transcriptLines    []string
+	blockRows          map[string]int
+	anchorBlockID      string
+	anchorScreenY      int
+	jump               bool
+	composerBuffer
+	attachments []composerAttachment
+	scrollLines int       // lines scrolled up from bottom (0 = pinned to bottom)
+	lastEscAt   time.Time // double-Esc detector for interactive rewind picker
 
 	// Autocomplete popup state (for '/' slash commands or '@' workspace files)
 	acMode    string // "" | "/" | "@"
@@ -205,7 +172,7 @@ func (v *agentPaneView) agentSnapshot(ag *core.AgentController) core.AgentSnapsh
 }
 
 func newAgentPaneView() *agentPaneView {
-	return &agentPaneView{histIdx: -1, desiredCol: -1}
+	return &agentPaneView{composerBuffer: newComposerBuffer()}
 }
 
 func (v *agentPaneView) scrollBy(delta int) {
@@ -213,17 +180,6 @@ func (v *agentPaneView) scrollBy(delta int) {
 	if v.scrollLines < 0 {
 		v.scrollLines = 0
 	}
-}
-
-func (v *agentPaneView) insertText(s string) {
-	ins := []rune(s)
-	out := make([]rune, 0, len(v.input)+len(ins))
-	out = append(out, v.input[:v.cursor]...)
-	out = append(out, ins...)
-	out = append(out, v.input[v.cursor:]...)
-	v.input = out
-	v.cursor += len(ins)
-	v.inputScrollManual = false
 }
 
 func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
@@ -778,10 +734,6 @@ func anchorPtr(r core.Rect) *core.Rect {
 	return &c
 }
 
-func (v *agentPaneView) visibleInputRows() int {
-	return max(1, v.inputAreaRect.H-2)
-}
-
 func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentController, snap core.AgentSnapshot, v *agentPaneView, focused bool, extra, footerH int) {
 	inputW := max(1, r.W-4)
 	mentionList := v.mentionsCached()
@@ -893,7 +845,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 		}
 		v.inputScroll = max(0, min(maxScroll, v.inputScroll))
 		for i, line := range wrapped[v.inputScroll:min(len(wrapped), v.inputScroll+visible)] {
-			a.drawComposerLineWithPasteTokens(r.X+3, inputY+i, inputW, line, v)
+			a.drawComposerLineWithPasteTokens(r.X+3, inputY+i, inputW, line, &v.composerBuffer, FocusAgentInput)
 		}
 		if maxScroll > 0 {
 			a.drawInteractiveScrollbar(r.X+r.W-1, r.Y, v.inputAreaRect.H, len(wrapped), v.inputScroll, visible, func(topOffset int) {
@@ -2093,78 +2045,7 @@ func composerLineEnd(input []rune, cursor int) int {
 // soft-wrapped visual lines when composerWidth > 0 (or logical '\n' lines when
 // unrendered). Returns false on the boundary row so Up/Down falls through to history.
 func moveComposerCursorLine(v *agentPaneView, delta int) bool {
-	if len(v.input) == 0 {
-		return false
-	}
-	if v.composerWidth > 0 {
-		vlines, curRow, curCol := wrapComposerVisualLines(v.input, v.cursor, v.composerWidth)
-		if len(vlines) <= 1 {
-			return false
-		}
-		targetRow := curRow + delta
-		if targetRow < 0 || targetRow >= len(vlines) {
-			return false
-		}
-		targetCol := v.desiredCol
-		if targetCol < 0 {
-			targetCol = curCol
-			v.desiredCol = curCol
-		}
-		tl := vlines[targetRow]
-		if len(tl.clusters) == 0 {
-			v.cursor = tl.startRune
-			return true
-		}
-		bestRune := tl.endRune
-		// On a soft-wrapped visual row (no '\n' before next row), tl.endRune equals
-		// the next row's startRune; keep the cursor on targetRow at its last cluster.
-		if targetRow+1 < len(vlines) && tl.endRune == vlines[targetRow+1].startRune {
-			bestRune = tl.clusters[len(tl.clusters)-1].startRune
-		}
-		for _, cl := range tl.clusters {
-			if targetCol <= cl.colStart {
-				bestRune = cl.startRune
-				break
-			}
-			if targetCol < cl.colStart+cl.width {
-				bestRune = cl.startRune
-				break
-			}
-		}
-		v.cursor = snapGraphemeBoundary(v.input, bestRune)
-		return true
-	}
-
-	// Fallback before first Draw() (composerWidth == 0): logical '\n' lines.
-	starts := []int{0}
-	for i, r := range v.input {
-		if r == '\n' {
-			starts = append(starts, i+1)
-		}
-	}
-	if len(starts) <= 1 {
-		return false
-	}
-	lineIdx := 0
-	for i, st := range starts {
-		if st <= v.cursor {
-			lineIdx = i
-		} else {
-			break
-		}
-	}
-	target := lineIdx + delta
-	if target < 0 || target >= len(starts) {
-		return false
-	}
-	col := v.cursor - starts[lineIdx]
-	nextStart := starts[target]
-	nextEnd := len(v.input)
-	if target+1 < len(starts) {
-		nextEnd = starts[target+1] - 1 // exclude '\n'
-	}
-	v.cursor = snapGraphemeBoundary(v.input, min(nextEnd, nextStart+col))
-	return true
+	return v.moveCursorLine(delta)
 }
 
 func (a *App) resolvePermissionWithToast(ag *core.AgentController, id, decision string) {

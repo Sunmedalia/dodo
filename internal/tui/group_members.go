@@ -973,6 +973,18 @@ func (a *App) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
 	}
 }
 
+func codexPrivilegeField(mode string) FormField {
+	options := []string{"full", "workspace-write", "read-only", "default"}
+	if mode == "" {
+		mode = "default"
+	}
+	idx := slices.Index(options, mode)
+	if idx < 0 {
+		idx = slices.Index(options, "default")
+	}
+	return newSelectField("privilegeMode", "Privilege mode (full = no sandbox or approvals)", options, idx)
+}
+
 func (a *App) editGroupMember(m group.Member) {
 	fields := []FormField{
 		newTextField("alias", "Alias", "Handle", m.Alias, true),
@@ -1016,6 +1028,9 @@ func (a *App) editGroupMember(m group.Member) {
 			}
 			idx := max(0, slices.Index(options, m.ReasoningEffort))
 			fields = append(fields, newSelectField("effort", "Reasoning effort", options, idx))
+		}
+		if m.AgentID == "codex" {
+			fields = append(fields, codexPrivilegeField(m.PrivilegeMode))
 		}
 		wtIdx := 0
 		if m.WorktreeMode == group.WorktreeIsolated {
@@ -1078,6 +1093,9 @@ func (a *App) editGroupMember(m group.Member) {
 					} else {
 						req.ReasoningEffort = &trimmed
 					}
+				}
+				if mode, ok := v["privilegeMode"]; ok {
+					req.PrivilegeMode = &mode
 				}
 				if rawWT, hasWT := v["worktree"]; hasWT {
 					wt := group.WorktreeShared

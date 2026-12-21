@@ -7,14 +7,15 @@ import (
 
 // PresetMemberInfo describes a member template inside a group preset.
 type PresetMemberInfo struct {
-	Agent    string `json:"agent"`
-	Alias    string `json:"alias,omitempty"`
-	Role     string `json:"role,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Effort   string `json:"effort,omitempty"`
-	Worktree string `json:"worktree,omitempty"`
-	Hidden   *bool  `json:"hidden,omitempty"`
+	Agent         string `json:"agent"`
+	Alias         string `json:"alias,omitempty"`
+	Role          string `json:"role,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	Model         string `json:"model,omitempty"`
+	PrivilegeMode string `json:"privilegeMode,omitempty"`
+	Effort        string `json:"effort,omitempty"`
+	Worktree      string `json:"worktree,omitempty"`
+	Hidden        *bool  `json:"hidden,omitempty"`
 }
 
 // PresetInfo describes an available group preset returned by group.presets.
@@ -54,6 +55,7 @@ type UpdateMemberRequest struct {
 	Role             *string `json:"role,omitempty"`
 	ProviderOverride *string `json:"providerOverride,omitempty"`
 	ModelOverride    *string `json:"modelOverride,omitempty"`
+	PrivilegeMode    *string `json:"privilegeMode,omitempty"`
 	ReasoningEffort  *string `json:"reasoningEffort,omitempty"`
 	WorktreeMode     *string `json:"worktreeMode,omitempty"`
 	Restart          bool    `json:"restart,omitempty"`

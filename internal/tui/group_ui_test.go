@@ -26,8 +26,11 @@ func TestGroupLayoutBounds(t *testing.T) {
 			for _, paused := range []bool{false, true} {
 				inner := core.Rect{X: 7, Y: 11, W: w, H: h}
 				l := layoutGroup(inner, v, group.Group{Topic: "Review", LoopGuard: group.LoopGuardState{Paused: paused}}, true)
-				if (l.members.H > 1) != (w >= 108) || l.log.H < 1 || l.input.H < 1 || l.input.H > 4 || h >= 12 && l.input.H != 4 || (l.pause.H > 0) != paused {
+				if (l.members.H > 1) != (w >= 108) || l.log.H < 1 || l.input.H < 1 || l.input.H > 17 || (l.pause.H > 0) != paused {
 					t.Fatalf("bad layout at %dx%d: log=%v input=%v members=%v pause=%v", w, h, l.log, l.input, l.members, l.pause)
+				}
+				if h >= 30 && l.input.H != min(17, 2+len(l.lines)) {
+					t.Fatalf("expected tall group composer to match Dodo height at %dx%d: got %d want %d (lines=%d)", w, h, l.input.H, min(17, 2+len(l.lines)), len(l.lines))
 				}
 				used := map[[2]int]bool{}
 				for _, r := range []core.Rect{l.scope, l.topic, l.members, l.log, l.activity, l.pause, l.input, l.footer} {
@@ -1055,4 +1058,236 @@ func TestGroupIndependentRailState(t *testing.T) {
 			t.Fatal("rail settings leaked across clients")
 		}
 	})
+}
+
+func TestGroupCodexPrivilegePicker(t *testing.T) {
+	a, _ := newTestGroupApp(t)
+	check := func(want string) {
+		t.Helper()
+		for _, field := range a.formModal.Fields {
+			if field.Key == "privilegeMode" {
+				if want == "" || field.TextValue() != want || !field.picker || !slices.Equal(field.Options, []string{"full", "workspace-write", "read-only", "default"}) {
+					t.Fatalf("expected %q, got %+v", want, field)
+				}
+				return
+			}
+		}
+		if want != "" {
+			t.Fatalf("missing privilege picker, want %s", want)
+		}
+	}
+	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "installed_cli"})
+	check("full")
+	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "workspace-write"})
+	check("workspace-write")
+	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned})
+	check("default")
+	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "legacy-unknown"})
+	check("default")
+	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceAttached})
+	check("")
+	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "running_pane"})
+	check("")
+}
+
+func TestGroupReplyToSpecificMessageAndTranscript(t *testing.T) {
+	a, m := newTestGroupApp(t)
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "root question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "**First answer**", SenderType: group.SenderAgent, SenderAlias: "alice", ReplyToRef: root.Message.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newGroupPaneView()
+	v.bind(g.ID)
+	a.openGroupMessageMenu(v, core.Rect{}, answer.Message)
+	a.modal.Items[1].Action()
+	if v.roundRef != answer.Message.Code || string(v.input) != "@alice " {
+		t.Fatal(v.roundRef, string(v.input))
+	}
+	v.input = append(v.input, []rune("why?")...)
+	v.round = nil
+	a.submitGroupInput(nil, nil, v)
+	if v.roundRef != root.Message.Code {
+		t.Fatalf("expected roundRef reset to root %s when v.round was nil, got %s", root.Message.Code, v.roundRef)
+	}
+	r, err := e.Store().Round(g.ID, root.Message.Code)
+	if err != nil || len(r.Messages) != 3 || r.Messages[2].ReplyToCode != answer.Message.Code {
+		t.Fatal(r, err)
+	}
+	v.logRect = core.Rect{W: 80}
+	a.drawGroupTimeline(v, g, r.Messages, nil)
+	human := v.rendered[root.Message.Code]
+	reply := v.rendered[answer.Message.Code]
+	if len(human) == 0 || !human[0].fill || len(reply) == 0 || len(reply[0].runs) == 0 {
+		t.Fatal(human, reply)
+	}
+}
+
+func TestGroupDiscussPreview(t *testing.T) {
+	a, _ := newTestGroupApp(t)
+	a.focus = FocusGroupInput
+	members := []group.Member{
+		{Alias: "alice", AgentID: "codex"},
+		{Alias: "bob", AgentID: "claude"},
+	}
+	g := group.Group{Policy: group.DefaultPolicy()}
+	v := newGroupPaneView()
+
+	v.input = []rune("/discuss\n@alice @bob compare")
+	if got, _ := a.groupPreview(v, g, members, 80); !strings.HasPrefix(got, "Discuss  @alice ") || !strings.Contains(got, "@bob") {
+		t.Fatalf("unexpected newline discuss preview: %q", got)
+	}
+
+	v.input = []rune("/discuss @alice @bob @typo compare")
+	if got, _ := a.groupPreview(v, g, members, 80); got != "Unknown @typo" {
+		t.Fatalf("unexpected unknown mention preview: %q", got)
+	}
+
+	ind := g
+	ind.Policy.DispatchMode = group.DispatchModeIndependent
+	v.input = []rune("/discuss @alice @bob compare")
+	if got, _ := a.groupPreview(v, ind, members, 80); got != "Discussions require a parallel or sequential group" {
+		t.Fatalf("unexpected independent group discuss preview: %q", got)
+	}
+}
+
+func TestGroupComposerMatchesDodoFeatures(t *testing.T) {
+	a, _, _, _ := newTestApp(t, 120, 34)
+	a.openGroupPane()
+	ws := a.currentView().WS
+	p := a.currentPane()
+	v := a.groupView(p.ID)
+	a.focus = FocusGroupInput
+	a.Draw()
+	if v.inputAreaRect.H != 3 {
+		t.Fatalf("expected empty group composer height 3 (1+2 padding), got %d", v.inputAreaRect.H)
+	}
+
+	// Undo/Redo & word delete.
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), "h")
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModNone), "e")
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone), " ")
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, "w", tcell.ModNone), "w")
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlW, "", tcell.ModCtrl), "ctrl+w")
+	if string(v.input) != "he " {
+		t.Fatalf("expected ctrl+w to delete word, got %q", string(v.input))
+	}
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlZ, "", tcell.ModCtrl), "ctrl+z")
+	if string(v.input) != "he w" {
+		t.Fatalf("expected ctrl+z to undo word delete, got %q", string(v.input))
+	}
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlY, "", tcell.ModCtrl), "ctrl+y")
+	if string(v.input) != "he " {
+		t.Fatalf("expected ctrl+y to redo word delete, got %q", string(v.input))
+	}
+
+	// Collapsed long paste expands on submit and persists to history search.
+	v.clearDraft()
+	longPaste := "line1\nline2\nline3\nline4\nline5\nline6\nfinal-line"
+	a.handlePaste(longPaste, false)
+	if len(v.pastedChunks) != 1 || !strings.Contains(string(v.input), "[Pasted text #1 +6 lines]") {
+		t.Fatalf("expected collapsed paste token, got input=%q chunks=%+v", string(v.input), v.pastedChunks)
+	}
+	a.submitGroupInput(ws, p, v)
+	eng, _ := a.mgr.GroupEngine()
+	msgs, _ := eng.Store().ListMessages(v.groupID, 0, 10)
+	if len(msgs) != 1 || msgs[0].Body != longPaste {
+		t.Fatalf("expected submitted message to expand paste token, got %+v", msgs)
+	}
+
+	// Visual-line Up/Down inside multi-line input before cycling history.
+	v.input = []rune("first\nsecond")
+	v.cursor = len(v.input)
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone), "up")
+	if v.cursor != 5 || v.histIdx != -1 {
+		t.Fatalf("expected Up to move within multiline draft, got cursor=%d histIdx=%d", v.cursor, v.histIdx)
+	}
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), "down")
+	if v.cursor != len(v.input) {
+		t.Fatalf("expected Down to return to second line, got cursor=%d", v.cursor)
+	}
+
+	// Ctrl+R reverse history search finds submitted message.
+	v.clearDraft()
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl), "ctrl+r")
+	if !v.histSearchActive || len(v.histSearchHits) == 0 {
+		t.Fatalf("expected ctrl+r history search active with hits, got active=%v hits=%d", v.histSearchActive, len(v.histSearchHits))
+	}
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	if v.histSearchActive || string(v.input) != longPaste {
+		t.Fatalf("expected history search accept to restore %q, got active=%v input=%q", longPaste, v.histSearchActive, string(v.input))
+	}
+
+	// activePaneClaimsInlineCtrlP protects Ctrl+P while group history search is open.
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl), "ctrl+r")
+	if !a.activePaneClaimsInlineCtrlP() {
+		t.Fatal("expected activePaneClaimsInlineCtrlP() true while group Ctrl+R search is active")
+	}
+	a.handleGroupKey(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), "escape")
+
+	// Failed submit (/discuss @onlyone) restores draft and does not pollute history;
+	// successful submit clears undoStack and deduplicates consecutive history entries.
+	v.clearDraft()
+	v.undoStack = nil
+	histBefore := len(v.history)
+	v.input = []rune("/discuss @onlyone")
+	v.cursor = len(v.input)
+	v.recordUndo(editKindOther)
+	a.submitGroupInput(ws, p, v)
+	if string(v.input) != "/discuss @onlyone" || len(v.history) != histBefore {
+		t.Fatalf("expected failed /discuss to restore draft without recording history: input=%q hist=%d want=%d", string(v.input), len(v.history), histBefore)
+	}
+	v.input = []rune("same msg")
+	v.cursor = len(v.input)
+	v.recordUndo(editKindOther)
+	a.submitGroupInput(ws, p, v)
+	if len(v.undoStack) != 0 {
+		t.Fatalf("expected undoStack cleared after successful submit, got %d", len(v.undoStack))
+	}
+	histAfter1 := len(v.history)
+	v.input = []rune("same msg")
+	v.cursor = len(v.input)
+	a.submitGroupInput(ws, p, v)
+	if len(v.history) != histAfter1 {
+		t.Fatalf("expected duplicate consecutive history entry skipped: got %d want %d", len(v.history), histAfter1)
+	}
+
+	// Autocomplete populates fuzzy match indices and accept is undoable via Ctrl+Z.
+	v.input = []rune("/dis")
+	v.cursor = len(v.input)
+	a.updateGroupAutocomplete(ws, p, v)
+	if v.acMode != "/" || len(v.acItems) == 0 || len(v.acItems[0].matches) == 0 {
+		t.Fatalf("expected slash autocomplete matches populated, got mode=%q items=%+v", v.acMode, v.acItems)
+	}
+	a.acceptGroupAutocomplete(v)
+	if !strings.HasPrefix(string(v.input), "/discuss ") {
+		t.Fatalf("expected accepted autocomplete '/discuss ', got %q", string(v.input))
+	}
+	if !v.undo() || string(v.input) != "/dis" {
+		t.Fatalf("expected Ctrl+Z after acceptGroupAutocomplete to restore '/dis', got %q", string(v.input))
+	}
+
+	// Switching groups via bind clears transient popovers (Ctrl+R search / paste preview).
+	origGID := v.groupID
+	v.histSearchActive = true
+	v.pastePreviewID = 1
+	v.bind("grp_other")
+	if v.histSearchActive || v.pastePreviewID != 0 {
+		t.Fatal("expected bind to clear transient popovers on target group")
+	}
+	v.bind(origGID)
+	if v.histSearchActive || v.pastePreviewID != 0 {
+		t.Fatal("expected bind back to clear saved transient popovers")
+	}
 }

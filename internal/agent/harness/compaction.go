@@ -487,6 +487,7 @@ func (s *Session) compactPreparedWithContext(ctx context.Context, focus string, 
 	s.mu.Lock()
 	s.microCompactCutoff = 0
 	s.calibration = promptCalibration{}
+	s.resetLoadedSkillsLocked()
 	s.requestMetrics.CompactionTokensBefore += beforeEst
 	s.requestMetrics.CompactionTokensAfter += afterEst
 	s.lastPromptTokens = afterEst

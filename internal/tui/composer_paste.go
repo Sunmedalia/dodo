@@ -57,7 +57,7 @@ func clonePastedChunks(in []pastedTextChunk) []pastedTextChunk {
 // insertPastedText inserts pasted text into the composer, collapsing long or
 // multi-line pastes into a compact `[Pasted text #N +M lines]` token whose
 // full content is expanded on submit and previewed upward on cursor/hover.
-func (v *agentPaneView) insertPastedText(text string) (collapsed bool, chunk pastedTextChunk) {
+func (v *composerBuffer) insertPastedText(text string) (collapsed bool, chunk pastedTextChunk) {
 	norm := normalizePasteNewlines(text)
 	if norm == "" {
 		return false, pastedTextChunk{}
@@ -89,7 +89,7 @@ func (v *agentPaneView) insertPastedText(text string) (collapsed bool, chunk pas
 }
 
 // findPastedTokenSpan locates the rune range [start, end) of chunk.Token in v.input.
-func (v *agentPaneView) findPastedTokenSpan(token string) (start, end int, ok bool) {
+func (v *composerBuffer) findPastedTokenSpan(token string) (start, end int, ok bool) {
 	if token == "" || len(v.input) == 0 {
 		return 0, 0, false
 	}
@@ -114,7 +114,7 @@ func (v *agentPaneView) findPastedTokenSpan(token string) (start, end int, ok bo
 
 // pruneOrphanedPastedChunks drops chunks whose placeholder token was removed
 // from v.input by editing or history replacement.
-func (v *agentPaneView) pruneOrphanedPastedChunks() {
+func (v *composerBuffer) pruneOrphanedPastedChunks() {
 	if len(v.pastedChunks) == 0 {
 		v.pastePreviewID = 0
 		v.pastePreviewHoverID = 0
@@ -151,7 +151,7 @@ func (v *agentPaneView) pruneOrphanedPastedChunks() {
 	}
 }
 
-func (v *agentPaneView) pastedChunkByID(id int) *pastedTextChunk {
+func (v *composerBuffer) pastedChunkByID(id int) *pastedTextChunk {
 	if id <= 0 {
 		return nil
 	}
@@ -166,7 +166,7 @@ func (v *agentPaneView) pastedChunkByID(id int) *pastedTextChunk {
 // pastedChunkAtCursor returns the collapsed paste chunk whose token currently
 // contains v.cursor (strictly inside [start, end), so moving onto the token
 // opens its upward preview without popping up right after pasting).
-func (v *agentPaneView) pastedChunkAtCursor() *pastedTextChunk {
+func (v *composerBuffer) pastedChunkAtCursor() *pastedTextChunk {
 	if len(v.pastedChunks) == 0 {
 		return nil
 	}
@@ -180,7 +180,7 @@ func (v *agentPaneView) pastedChunkAtCursor() *pastedTextChunk {
 }
 
 // removePastedChunk removes chunk id's token from v.input (undoable) and closes its preview.
-func (v *agentPaneView) removePastedChunk(id int) bool {
+func (v *composerBuffer) removePastedChunk(id int) bool {
 	for i, ch := range v.pastedChunks {
 		if ch.ID != id {
 			continue
@@ -214,7 +214,7 @@ func (v *agentPaneView) removePastedChunk(id int) bool {
 
 // deletePastedTokenBackward deletes an entire collapsed token if cursor is
 // inside it or immediately at its closing bracket.
-func (v *agentPaneView) deletePastedTokenBackward() bool {
+func (v *composerBuffer) deletePastedTokenBackward() bool {
 	if len(v.pastedChunks) == 0 || v.cursor <= 0 {
 		return false
 	}
@@ -229,7 +229,7 @@ func (v *agentPaneView) deletePastedTokenBackward() bool {
 
 // deletePastedTokenForward deletes an entire collapsed token if cursor is at
 // its opening bracket or inside it.
-func (v *agentPaneView) deletePastedTokenForward() bool {
+func (v *composerBuffer) deletePastedTokenForward() bool {
 	if len(v.pastedChunks) == 0 || v.cursor >= len(v.input) {
 		return false
 	}
@@ -245,7 +245,7 @@ func (v *agentPaneView) deletePastedTokenForward() bool {
 // expandPastedTokens replaces every `[Pasted text #N ...]` placeholder token
 // in raw with its full original pasted text in a single pass so one chunk's
 // content cannot accidentally match another chunk's placeholder token.
-func (v *agentPaneView) expandPastedTokens(raw string) string {
+func (v *composerBuffer) expandPastedTokens(raw string) string {
 	if len(v.pastedChunks) == 0 || raw == "" {
 		return raw
 	}
@@ -263,7 +263,7 @@ func (v *agentPaneView) expandPastedTokens(raw string) string {
 
 // activePastePreview resolves which pasted chunk (if any) should be previewed
 // in the upward popover above the composer right now.
-func (v *agentPaneView) activePastePreview(focused bool) *pastedTextChunk {
+func (v *composerBuffer) activePastePreview(focused bool) *pastedTextChunk {
 	v.pruneOrphanedPastedChunks()
 	if len(v.pastedChunks) == 0 {
 		return nil
@@ -309,7 +309,7 @@ func (v *agentPaneView) activePastePreview(focused bool) *pastedTextChunk {
 
 // dismissPastePreview hides the currently open paste preview popover without
 // deleting the pasted content.
-func (v *agentPaneView) dismissPastePreview() bool {
+func (v *composerBuffer) dismissPastePreview() bool {
 	id := v.pastePreviewID
 	if id == 0 {
 		id = v.pastePreviewHoverID
@@ -336,14 +336,9 @@ func (a *App) handleAgentPasteHover(x, y int) bool {
 		return false
 	}
 	changed := false
-	for _, id := range vs.LeafIDs {
-		p := vs.WS.Panes[id]
-		if p == nil || p.Kind != core.PaneAgent {
-			continue
-		}
-		v := a.agentViews[p.ID]
+	updateBuf := func(v *composerBuffer) {
 		if v == nil || len(v.pastedChunks) == 0 {
-			continue
+			return
 		}
 		prevHover := v.pastePreviewHoverID
 		nextHover := 0
@@ -371,12 +366,28 @@ func (a *App) handleAgentPasteHover(x, y int) bool {
 			changed = true
 		}
 	}
+	for _, id := range vs.LeafIDs {
+		p := vs.WS.Panes[id]
+		if p == nil {
+			continue
+		}
+		switch p.Kind {
+		case core.PaneAgent:
+			if v := a.agentViews[p.ID]; v != nil {
+				updateBuf(&v.composerBuffer)
+			}
+		case core.PaneGroup:
+			if v := a.groupViews[p.ID]; v != nil {
+				updateBuf(&v.composerBuffer)
+			}
+		}
+	}
 	return changed
 }
 
 // drawComposerLineWithPasteTokens draws one visual composer line, highlighting
 // any `[Pasted text #N ...]` tokens and registering hover/click hitboxes.
-func (a *App) drawComposerLineWithPasteTokens(x, y, maxW int, line string, v *agentPaneView) {
+func (a *App) drawComposerLineWithPasteTokens(x, y, maxW int, line string, v *composerBuffer, focusTarget FocusTarget) {
 	if len(v.pastedChunks) == 0 {
 		a.put(x, y, maxW, line, a.styles.Raised)
 		return
@@ -437,7 +448,7 @@ func (a *App) drawComposerLineWithPasteTokens(x, y, maxW int, line string, v *ag
 				rect:    hitR,
 			})
 			a.registerClick(hitR, func() {
-				a.focus = FocusAgentInput
+				a.focus = focusTarget
 				v.pastePreviewDismissedID = 0
 				v.pastePreviewHoverID = cid
 				v.pastePreviewID = cid
@@ -499,6 +510,10 @@ func wrapPastePreviewLines(content string, maxW int) []string {
 // minY clamps the popover top inside the owning Agent pane interior so it never
 // overflows across a vertical split seam.
 func (a *App) drawAgentPastePreview(minY int, compRect core.Rect, v *agentPaneView, ch *pastedTextChunk) {
+	a.drawPastePreview(minY, compRect, &v.composerBuffer, ch)
+}
+
+func (a *App) drawPastePreview(minY int, compRect core.Rect, v *composerBuffer, ch *pastedTextChunk) {
 	topBound := max(1, minY)
 	availH := compRect.Y - topBound
 	if ch == nil || compRect.W < 18 || availH < 4 {

@@ -6,13 +6,15 @@
 
 - 点击左侧栏顶部的下拉菜单，在 **Spaces、Agents、Groups** 之间切换。侧栏聚焦时用 Tab 和 Shift+Tab 循环切换。
 - 在 **Groups** 中点击群名打开群聊，右键可管理成员、归档/取消归档及切换显示已归档群（已归档群为只读，取消归档后恢复发消息、派发与成员变更）。点击 **+ Group** 或按 `n` 新建群（可在弹窗中选择编队预设），按 `a` 切换显示已归档群。仍可使用 `/new review`、`/new review --preset review-council`、`/presets`、`/archive` 和 `/switch`。同一工作区的每个群都有独立标签页，重复打开会回到原来的标签页。
-- 编队预设（`groupPresets`）内置 `review-council` 与 `pair-dev`，可在全局 `config.jsonc` 或受信任项目 `.dodo/config.jsonc` 中按名称合并覆盖，一次配置 `description`、`topic`、`policy` 与 `members`（含 `agent`/`alias`/`role`/`provider`/`model`/`effort`/`worktree`/`hidden`）。若某外部 CLI 未安装，建群仍会成功并汇总已添加与跳过成员。
+- 编队预设（`groupPresets`）内置 `review-council` 与 `pair-dev`，可在全局 `config.jsonc` 或受信任项目 `.dodo/config.jsonc` 中按名称合并覆盖，一次配置 `description`、`topic`、`policy` 与 `members`（含 `agent`/`alias`/`role`/`provider`/`model`/`effort`/`privilegeMode`/`worktree`/`hidden`）。若某外部 CLI 未安装，建群仍会成功并汇总已添加与跳过成员。
 - 输入 `/add`，选择 **Launch** 后点击模型、推理强度或工作区字段，从弹窗中选择。模型列表支持搜索。没有合适的选项时，可输入完整模型 ID 或保留 CLI 默认值。Tab 切换字段，Enter 打开选项，Esc 返回，Ctrl+S 添加。**Attach** 沿用运行中会话的设置。各工具的参数见[启动方式](group-agents.md)。
 - 在成员 **Edit** 表单中，对新建（spawned）成员可热编辑别名、角色、模型、推理强度与工作区模式，并保留原成员 ID 与会话记忆（`group_member_memory`）。离线成员保存后下次 **Reopen** 直接生效；在线成员可选择“仅保存（下次 Reopen 生效）”或“保存并立即重启窗格”。附加（attached）成员仍禁止覆盖启动参数。
 - 右侧栏顶部同一行提供 **Members N** 与 **Manage** 两个标签页，在侧栏内直接完成成员搜索、**Open / Reopen / Hide / Edit / Remove** 操作，不再弹出遮挡聊天记录的大弹窗；输入 `/members` 或按 `m` 会直接切换到 **Manage** 标签页并聚焦搜索框。窄屏（无法展开右侧栏）下仍自动使用居中弹窗。Ctrl+N 添加成员。
-- 从群聊打开成员会话后，点击标题栏 **Hide** 或底栏 **Hide & return to group**，也可以依次按 Ctrl+Space、Backspace。隐藏会保留进程和成员，下次点击同一成员即可继续。若成员独占标签页，Dodo 会将它收回同工作区的群聊标签页，或在原位置显示群聊。
+- 从群聊打开成员会话后，群聊创建的成员窗格顶部会常驻 **Hide** 按钮（单窗格标签页顶部与分屏窗格工具栏均保留），也可按底栏 **Hide & return to group** 或依次按 Ctrl+Space、Backspace。隐藏会保留进程和成员，下次点击同一成员即可继续。若成员独占标签页，Dodo 会将它收回同工作区的群聊标签页，或在原位置显示群聊。工作区重启恢复后仍会保留归属关系。
 - 手动关闭 Agent 窗格不会删除群成员：成员会转为 **Offline** 并保留原有 Agent、模型、思考强度与角色配置。点击离线成员卡片、**Manage** 标签页中的 **Reopen** 或右键菜单中的 **Reopen pane / Restart in background** 即可重新打开。点击成员旁的 `×`（ASCII 下 `[x]`）、**Remove** 或输入 `/remove @pi`，经确认后才会真正移除成员。
-- agy 的群聊回复通过本轮专用标记从 Stop 事件或终端回收，无需在沙箱里执行回复命令。标记缺失或有歧义时不会把终端历史当作回复。此路径不支持命令式交接。
+- 新建 Codex 成员时，**Privilege mode** 默认选中 `full`，关闭命令沙箱和审批。只在可信工作区使用。也可选 `workspace-write`、`read-only` 或 `default`（沿用 Codex 设置）。旧成员升级后保留原设置。修改后可用 **Save & Restart now** 立即生效。
+- Codex 启动时，Dodo 会等待输入框就绪。看到 **Needs approval** 时，打开成员窗格查看并处理信任或授权提示。Codex 直接收到当前任务，生成中的正文可在群里预览，只有完整回复进入历史。
+- Codex 和 agy 的群聊回复通过本轮专用标记从 Stop 事件或终端回收，沙箱内无需执行回复命令、连接 socket 或写入 Dodo 数据库。缺少标记或有多份完整答复时，Dodo 不会把终端历史当作回复。此路径不支持命令式交接。
 
 ## 查看成员与消息
 
@@ -20,9 +22,10 @@
 - 右侧成员栏支持收起与拖拽调整宽度：点击标题栏右侧的 `◨`（ASCII 下为 `>`）或在浏览模式下按 `]` 收起/展开侧栏（收起后顶部状态栏右侧保留 `◨ Members N` 入口，存在审批/运行中成员时高亮显示，输入框上方仍会提示活动状态）；按住左侧分隔线（`⋮`）左右拖动可调整宽度，向右拖过阈值自动收起。
 - 窄屏下，正在工作的成员、当前工具/步骤与已耗时以及授权提示显示在输入框上方。
 - 点击 Members 或输入 `/members` 搜索全部成员。按 Tab 进入浏览模式，按 `m` 打开成员列表，按 `/` 打开群内消息搜索，按 `i` 回到输入框。补全菜单打开时，Tab 接受当前候选，Esc 关闭菜单。
-- 顶部显示全群或当前聚焦轮次（宽度允许时附带轮次已耗时/总耗时），并保留 `Decisions N` 入口；底部预览收件人。输入框会随内容扩展，最多显示四行。用 Shift+Enter 换行。看到 Note only 时，发送消息不会唤醒 Agent。
+- 顶部显示全群或当前聚焦轮次（宽度允许时附带轮次已耗时/总耗时），并保留 `Decisions N` 入口；底部预览收件人。输入框与 Dodo 原生 Agent 输入框一致，随内容自动扩展（最多 15 行正文加滚动条），支持 Shift+Enter 换行、长粘贴折叠预览、`Ctrl+Z`/`Ctrl+Y` 撤销重做、`Ctrl+R` 反向搜索历史以及 `@`/`/` 模糊高亮补全。看到 Note only 时，发送消息不会唤醒 Agent。
+- 群命令会与群聊创建的成员会话联动：`/stop [@alias]` 取消派发并向运行中的外部 CLI 发送 `Esc`；`/clear` 清空消息与上下文摘要并重置群聊创建的成员窗格（不触碰附加的外部窗格）；`/compact [@alias]`（或 `dodo group compact <group> [@alias]`）触发群聊创建的成员压缩并刷新静态上下文摘要。
 - 时间线默认加载最近 120 条消息，存在更早历史时顶部显示可点击的 `↑ Load earlier messages...` 行（浏览模式滚动到顶时按 `Enter` / `Up` 也可增量加载上一页，并保持滚动锚点不跳动）。每群独立保留已展开的分页窗口。
-- 右键消息头（或点击右侧 `#N` 元信息）可打开消息操作菜单：**Focus round #N**（聚焦该消息所属轮次）、**Reply to #N**（聚焦轮次并切回输入框）、**Copy message**（复制原始 Markdown 并显示 Toast 提示）。
+- 右键消息头（或点击右侧 `#N` 元信息）可打开消息操作菜单：**Focus round #N**（聚焦该消息所属轮次）、**Reply to #N**（直接回复所选消息，空草稿会自动填入该成员的 @提及）、**Copy message**（复制原始 Markdown 并显示 Toast 提示）。
 - 输入 `/search [query]`（或在浏览模式按 `/`）可按正文、发送者别名或消息代码实时搜索全群历史（安全转义 SQLite LIKE 通配符），点击结果聚焦对应轮次。
 - 消息中的 `@path` / `@path:L1-L2`（含带空格的 `@"my file.go":L12`）会在时间线下方显示紧凑的文件引用条；点击引用可在只读文件预览窗格中打开对应文件并定位到起始行，文件缺失或路径越界时以 Toast 提示。
 - 多轮同时暂停时，点击暂停提示并选择轮次，查看上下文后点击 Continue 恢复该轮。
@@ -92,7 +95,17 @@ dodo group history review --before 121 --limit 50 --json
 
 普通群聊默认最多回看 20 条消息，历史上下文预算为 12 KiB。长消息会截断。聚焦轮次和独立评审仍遵循下方的上下文规则。移除成员再用同名添加不会继承原成员的会话。清空群聊会解除保存的会话关联，不会删除本地原生会话文件。
 
+## 让成员按顺序讨论
+
+在 parallel 或 sequential 群里输入 `/discuss @codex @claude 这个改动还有哪些边界情况？`。Codex 先回答，Claude 会看到它的答复，再补充新证据或指出分歧。至少指定两位成员，也可以使用 `@all`。每位成员只收到一次初始请求，本轮禁用自动交接。这个命令会新开并聚焦一轮，保留群的默认策略。需要追问时直接在本轮 @成员，输入 `/round all` 返回全群。
+
+```sh
+dodo group send dev --discuss '@codex @claude 这个改动还有哪些边界情况？' --wait
+```
+
 ## 控制上下文和成本
+
+新讨论只带上本次请求的前序答复和固定决策。在同一轮追问时，Dodo 优先保留原问题和直接引用的消息，再补入该成员上次回答以来的新内容。长回复共享历史预算，超长时保留开头和结论。压缩仅影响发给成员的上下文，群聊记录仍保留全文。
 
 | 模式 | 派发和上下文 |
 | --- | --- |

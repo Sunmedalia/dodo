@@ -536,7 +536,7 @@ func (c *Catalog) FormatPromptCatalog() string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString("### Available Skills (call `load_skill(name=...)` before following a relevant skill)\n")
+	sb.WriteString("### Available Skills (call `load_skill(name=...)` once when relevant; do not reload skills already active in this session)\n")
 	for _, s := range visible {
 		fmt.Fprintf(&sb, "- **%s** [%s]: %s", s.ID, s.ScopeTag(), s.Description)
 		if len(s.Triggers) > 0 {
@@ -545,6 +545,12 @@ func (c *Catalog) FormatPromptCatalog() string {
 		sb.WriteByte('\n')
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+// FormatAlreadyLoadedSkill renders a compact stub when a skill is already active
+// in the current session context, avoiding duplicate full-body token charges.
+func FormatAlreadyLoadedSkill(sk Skill) string {
+	return fmt.Sprintf("<active_skill name=%q status=\"already_loaded\">Skill %q is already loaded in this session's active context. Follow the instructions loaded earlier without reloading.</active_skill>", sk.ID, sk.ID)
 }
 
 // FormatLoadedSkill renders a loaded skill into a structured block for tool output or turn injection.

@@ -128,6 +128,18 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 	}
 	parsed := ParseMentions(body, members, senderAlias)
 	targets := parsed.Targets
+	if in.Discuss {
+		// Only a new operator question can select this one-pass mode.
+		if g.Policy.DispatchMode == DispatchModeIndependent {
+			e.store.mu.Unlock()
+			return PostResult{}, errors.New("discussions require a parallel or sequential group")
+		}
+		if senderType != SenderHuman || replySeq != 0 || in.Intent != "" || in.ForceIndependent || len(in.Targets) > 0 || in.Target != "" || len(targets) < 2 || len(parsed.UnknownMentions) > 0 {
+			e.store.mu.Unlock()
+			return PostResult{}, errors.New("start a new discussion with at least two known @members or @all")
+		}
+		in.Intent = "discuss"
+	}
 	if len(targets) == 0 && senderType == SenderHuman && (!g.Policy.RequireMention || in.BypassRequireMention) {
 		for _, m := range members {
 			if NormalizeAlias(m.Alias) != NormalizeAlias(senderAlias) {
@@ -201,8 +213,11 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		e.store.mu.Unlock()
 		return PostResult{}, err
 	}
-	if in.ForceIndependent && msg.RoundSeq == msg.GroupSeq {
+	if (in.ForceIndependent || in.Discuss) && msg.RoundSeq == msg.GroupSeq {
 		g.Policy.DispatchMode = DispatchModeIndependent
+		if in.Discuss {
+			g.Policy.DispatchMode = DispatchModeSequential
+		}
 		g.Policy.AllowAgentMentions = false
 		g.Policy.AllowAgentBroadcast = false
 		g.Policy.AutoAgentMentions = false

@@ -302,14 +302,15 @@ func paneBlockStatus(p *Pane) (blocked bool, source, kind, summary, agentName, p
 
 // Pane is one leaf view inside a workspace tab's BSP layout.
 type Pane struct {
-	ID          int
-	UID         string // opaque persistent pane UID, e.g. "pn_9f2a8c1b"
-	Kind        PaneKind
-	GroupID     string // optional active group ID for PaneGroup
-	CustomTitle string // optional user-assigned pane title (empty = auto)
-	Agent       *AgentController
-	Files       *FilesController
-	tab         *WorkspaceTab
+	ID           int
+	UID          string // opaque persistent pane UID, e.g. "pn_9f2a8c1b"
+	Kind         PaneKind
+	GroupID      string // optional active group ID for PaneGroup
+	OwnerGroupID string // group ID that spawned this member pane (used for persistent Hide button)
+	CustomTitle  string // optional user-assigned pane title (empty = auto)
+	Agent        *AgentController
+	Files        *FilesController
+	tab          *WorkspaceTab
 
 	// Terminal pane state (1..N tabs).
 	Terms     []*TerminalTab

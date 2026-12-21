@@ -117,6 +117,22 @@ func (m *WorkspaceManager) GroupPaneID(paneID int) string {
 	return ""
 }
 
+// GroupSessionOwnerID safely reads the owning group ID of a spawned group
+// member pane (terminal or native agent) under m.mu.
+func (m *WorkspaceManager) GroupSessionOwnerID(paneID int) string {
+	if m == nil || paneID <= 0 {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil && (p.Kind == PaneTerminal || p.Kind == PaneAgent) {
+			return strings.TrimSpace(p.OwnerGroupID)
+		}
+	}
+	return ""
+}
+
 // EnsureDefaultGroup ensures at least one group exists (creating #general) and returns it.
 func (m *WorkspaceManager) EnsureDefaultGroup() (group.Group, error) {
 	eng, _, err := m.groupEngine()
@@ -551,11 +567,17 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	req.ModelOverride = strings.TrimSpace(req.ModelOverride)
 	agentID := strings.ToLower(strings.TrimSpace(req.AgentID))
 	req.ReasoningEffort = strings.TrimSpace(req.ReasoningEffort)
-	if source != group.SourceSpawned && (req.ProviderOverride != "" || req.ModelOverride != "" || req.ReasoningEffort != "") {
+	req.PrivilegeMode = strings.TrimSpace(req.PrivilegeMode)
+	if source != group.SourceSpawned && (req.ProviderOverride != "" || req.ModelOverride != "" || req.ReasoningEffort != "" || req.PrivilegeMode != "") {
 		return group.Member{}, errors.New("only new agents accept launch settings")
 	}
 	if _, err := groupLaunchArgs(agentID, req.ModelOverride, req.ReasoningEffort); err != nil {
 		return group.Member{}, err
+	}
+	if source == group.SourceSpawned {
+		if _, err := groupPrivilegeArgs(agentID, req.PrivilegeMode); err != nil {
+			return group.Member{}, err
+		}
 	}
 	if req.ProviderOverride != "" || (agentID == config.NativeAgentID && req.ModelOverride != "") {
 		if source != group.SourceSpawned || !strings.EqualFold(strings.TrimSpace(req.AgentID), config.NativeAgentID) || req.ProviderOverride == "" || req.ModelOverride == "" {
@@ -654,6 +676,9 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	}
 
 	// Spawn mode.
+	if agentID == "codex" && req.PrivilegeMode == "" {
+		req.PrivilegeMode = "full"
+	}
 	if agentID == "" {
 		return group.Member{}, errors.New("agentId is required to spawn a group member")
 	}
@@ -675,6 +700,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		providerOverride: req.ProviderOverride,
 		modelOverride:    req.ModelOverride,
 		reasoningEffort:  req.ReasoningEffort,
+		privilegeMode:    req.PrivilegeMode,
 		worktreeMode:     worktreeMode,
 		managedHidden:    managedHidden,
 	})
@@ -696,7 +722,8 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		ManagedHidden:    managedHidden,
 		ProviderOverride: strings.TrimSpace(req.ProviderOverride),
 		ModelOverride:    strings.TrimSpace(req.ModelOverride),
-		ReasoningEffort:  strings.TrimSpace(req.ReasoningEffort),
+		ReasoningEffort:  req.ReasoningEffort,
+		PrivilegeMode:    req.PrivilegeMode,
 	}, req.AutoSuffixAlias)
 	if err != nil {
 		if targetPane.Kind == PaneTerminal || targetPane.Kind == PaneAgent {
@@ -704,7 +731,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		}
 		return group.Member{}, err
 	}
-	bindGroupSession(eng.Store(), mem, targetPane)
+	bindGroupSession(eng.Store(), disp, mem, targetPane)
 	if targetPane.Kind == PaneTerminal && sess != nil {
 		disp.bindTerminal(mem.ID, groupTerminalBinding{uid: mem.PaneUID, session: sess})
 	}
@@ -725,6 +752,7 @@ type groupSpawnSpec struct {
 	providerOverride string
 	modelOverride    string
 	reasoningEffort  string
+	privilegeMode    string
 	worktreeMode     string
 	workspaceUID     string
 	managedHidden    bool
@@ -742,6 +770,11 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	if err != nil {
 		return nil, "", nil, err
 	}
+	privilegeArgs, err := groupPrivilegeArgs(agentID, spec.privilegeMode)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	args = append(args, privilegeArgs...)
 	if providerOverride != "" || (agentID == config.NativeAgentID && modelOverride != "") {
 		if agentID != config.NativeAgentID || providerOverride == "" || modelOverride == "" {
 			return nil, "", nil, errors.New("a model override requires a new Dodo agent and provider/model")
@@ -934,6 +967,9 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	if targetPane == nil {
 		return nil, "", nil, errors.New("failed to create member pane")
 	}
+	m.mu.Lock()
+	targetPane.OwnerGroupID = g.ID
+	m.mu.Unlock()
 	var sess *terminal.Session
 	if kind == PaneTerminal {
 		for _, st := range starts {
@@ -977,7 +1013,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 
 // A group-created native agent owns its session. Attached agents may have
 // private conversations outside the group, so their sessions are never copied.
-func bindGroupSession(store *group.Store, mem group.Member, pane *Pane) {
+func bindGroupSession(store *group.Store, disp *groupDispatcher, mem group.Member, pane *Pane) {
 	if pane.Kind != PaneAgent || pane.Agent == nil || mem.Source != group.SourceSpawned {
 		return
 	}
@@ -986,6 +1022,14 @@ func bindGroupSession(store *group.Store, mem group.Member, pane *Pane) {
 	a.mu.Lock()
 	a.onNewGroupSession = func(sessionID string) {
 		_ = store.SaveNativeSession(id, uid, sessionID)
+		if sessionID == "" && disp != nil {
+			disp.clearMemberSession(id)
+		}
+	}
+	a.onGroupCompact = func() {
+		if disp != nil {
+			disp.clearMemberSession(id)
+		}
 	}
 	a.mu.Unlock()
 }
@@ -1000,7 +1044,7 @@ func (m *WorkspaceManager) bindRestoredGroupSessions(panes []*Pane) error {
 	} else if err != nil {
 		return err
 	}
-	eng, err := m.GroupEngine()
+	eng, disp, err := m.groupEngine()
 	if err != nil {
 		return err
 	}
@@ -1011,7 +1055,12 @@ func (m *WorkspaceManager) bindRestoredGroupSessions(panes []*Pane) error {
 			return err
 		}
 		for _, mem := range members {
-			bindGroupSession(store, mem, p)
+			if mem.Source == group.SourceSpawned && (p.Kind == PaneTerminal || p.Kind == PaneAgent) {
+				m.mu.Lock()
+				p.OwnerGroupID = mem.GroupID
+				m.mu.Unlock()
+			}
+			bindGroupSession(store, disp, mem, p)
 		}
 	}
 	return nil
@@ -1137,6 +1186,7 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 		providerOverride: mem.ProviderOverride,
 		modelOverride:    mem.ModelOverride,
 		reasoningEffort:  mem.ReasoningEffort,
+		privilegeMode:    mem.PrivilegeMode,
 		worktreeMode:     mem.WorktreeMode,
 		workspaceUID:     mem.WorkspaceUID,
 		managedHidden:    managedHidden,
@@ -1177,7 +1227,7 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 		_ = m.ClosePane(targetPane.ID)
 		return group.Member{}, err
 	}
-	bindGroupSession(eng.Store(), updated, targetPane)
+	bindGroupSession(eng.Store(), disp, updated, targetPane)
 	if targetPane.Kind == PaneTerminal && sess != nil {
 		disp.bindTerminal(updated.ID, groupTerminalBinding{uid: updated.PaneUID, session: sess})
 	}
@@ -1220,18 +1270,27 @@ func (m *WorkspaceManager) removeGroupMember(groupRef, alias, id string, closePa
 	disp.stopOwned(stopped)
 	mem := stopped.Member
 	disp.bindTerminal(mem.ID, groupTerminalBinding{})
-	if mem.Source == group.SourceSpawned && closePane && mem.PaneUID != "" {
-		m.mu.RLock()
-		_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
-		paneID := 0
-		if rerr == nil && p != nil {
-			paneID = p.ID
-		}
-		m.mu.RUnlock()
-		if paneID > 0 {
-			_ = m.ClosePane(paneID)
+	if mem.Source == group.SourceSpawned && mem.PaneUID != "" {
+		if closePane {
+			m.mu.RLock()
+			_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+			paneID := 0
+			if rerr == nil && p != nil {
+				paneID = p.ID
+			}
+			m.mu.RUnlock()
+			if paneID > 0 {
+				_ = m.ClosePane(paneID)
+			}
+		} else {
+			m.mu.Lock()
+			if _, p, rerr := m.resolveTargetLocked(mem.PaneUID); rerr == nil && p != nil && p.OwnerGroupID == mem.GroupID {
+				p.OwnerGroupID = ""
+			}
+			m.mu.Unlock()
 		}
 	}
+	disp.clearMemberSession(mem.ID)
 	m.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "removed", mem.AgentID)
 	return mem, nil
 }

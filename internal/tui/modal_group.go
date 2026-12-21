@@ -118,10 +118,11 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 		if len(efforts) > 0 {
 			fields = append(fields, newSelectField("effort", "Reasoning effort", append([]string{"Default"}, efforts...), 0))
 		}
-		fields = append(fields,
-			newSelectField("worktree", "Workspace", []string{"Shared workspace", "New Git worktree"}, 0),
-			newToggleField("hidden", "Keep pane hidden (background)", true),
-		)
+		fields = append(fields, newSelectField("worktree", "Workspace", []string{"Shared workspace", "New Git worktree"}, 0))
+		if cand.AgentID == "codex" {
+			fields = append(fields, codexPrivilegeField("full"))
+		}
+		fields = append(fields, newToggleField("hidden", "Keep pane hidden (background)", true))
 	}
 	fm := &FormModal{
 		Title:       "Add " + cand.DisplayName,
@@ -145,6 +146,7 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 			} else {
 				req.Source = group.SourceSpawned
 				req.AgentID = cand.AgentID
+				req.PrivilegeMode = values["privilegeMode"]
 				model := strings.TrimSpace(values["model"])
 				if cand.AgentID == config.NativeAgentID {
 					if model != "" && model != "Default" {
@@ -706,6 +708,9 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 	if model != "" {
 		body = append(body, "Model: "+model)
 	}
+	if m.PrivilegeMode != "" {
+		body = append(body, "Privilege mode (launch): "+m.PrivilegeMode)
+	}
 	if effort != "" {
 		body = append(body, "Reasoning effort: "+effort)
 	}
@@ -738,7 +743,7 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 		}
 	} else {
 		items = append(items,
-			ModalItem{Label: "Reopen pane", Detail: "Relaunch with saved model & effort", Action: func() { a.reopenGroupMember(m, true) }},
+			ModalItem{Label: "Reopen pane", Detail: "Relaunch with saved settings", Action: func() { a.reopenGroupMember(m, true) }},
 			ModalItem{Label: "Restart in background", Detail: "Keep session hidden", Action: func() { a.reopenGroupMember(m, false) }},
 		)
 	}

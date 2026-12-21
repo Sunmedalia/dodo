@@ -235,6 +235,12 @@ func parseExternalStateSpec(spec string) (map[string]bool, error) {
 }
 
 func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitRequest) (daemon.MuxWaitResponse, error) {
+	return m.muxWaitWithOutput(ctx, req, nil)
+}
+
+// An in-process consumer can inspect changed output and recognize a complete
+// answer without a second polling loop or an extra terminal capture.
+func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.MuxWaitRequest, onOutput func(string) bool) (daemon.MuxWaitResponse, error) {
 	var re *regexp.Regexp
 	if req.Match != "" {
 		var err error
@@ -351,6 +357,7 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 			}
 		}
 
+		outputMatched := false
 		if needCapture {
 			cap, err := m.muxCapture(daemon.MuxCaptureRequest{
 				Target:          targetSpec,
@@ -391,6 +398,9 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 			nowTick := time.Now()
 			if haveCap && cap.Hash != lastCap.Hash {
 				lastActivityAt = nowTick
+			}
+			if onOutput != nil && (!haveCap || cap.Hash != lastCap.Hash) {
+				outputMatched = onOutput(cap.Text)
 			}
 			lastCap = cap
 			haveCap = true
@@ -443,12 +453,20 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 				} else if cap.ExternalAgent != "" {
 					detAgentID = cap.ExternalAgent
 				}
-				sc := terminal.ClassifyScreenState(cap.Lines, terminal.ScreenClassifyOptions{
-					Agent:         detAgentID,
-					QuietFor:      time.Since(lastFeedAt),
-					BypassQuiet:   extSettled,
-					CommandActive: true,
-				})
+				opts := terminal.ScreenClassifyOptions{
+					Agent: detAgentID, QuietFor: time.Since(lastFeedAt),
+					BypassQuiet: extSettled, CommandActive: true,
+				}
+				sc := terminal.ClassifyScreenState(cap.Lines, opts)
+				if sc.State == "blocked" && req.ScrollbackLines != 0 && cap.ScrollbackLen > 0 {
+					// A dismissed startup menu can remain in scrollback.
+					// Recheck only the live screen before pausing a turn.
+					live, err := m.muxCapture(daemon.MuxCaptureRequest{Target: targetSpec, JoinWrapped: req.JoinWrapped})
+					if err != nil {
+						return daemon.MuxWaitResponse{}, err
+					}
+					sc = terminal.ClassifyScreenState(live.Lines, opts)
+				}
 				if sc.State == "blocked" {
 					cap.Blocked = true
 					cap.BlockSource = sc.Source
@@ -470,7 +488,9 @@ func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitReques
 		var blockInfo *daemon.MuxBlockInfo
 		var stallInfo *daemon.MuxStallInfo
 
-		if re != nil {
+		if outputMatched {
+			matched, state, reason = true, "matched", "match"
+		} else if re != nil {
 			for _, line := range cap.Lines {
 				if re.MatchString(line) {
 					matched = true

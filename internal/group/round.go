@@ -357,8 +357,39 @@ func (s *Store) ContextMessages(id string, self Member, trigger Message, pol Gro
 		query += " AND ((group_seq<?"
 		args = append(args, trigger.GroupSeq)
 		if trigger.ReplyToSeq != 0 {
-			query += " AND round_seq=?"
-			args = append(args, trigger.RoundSeq)
+			// Replay the root and the referenced message, plus changes since
+			// this pane last answered *this* round. A group-wide read cursor
+			// may have advanced past a different, interleaved discussion.
+			query += ` AND round_seq=? AND (group_seq IN (?,?) OR group_seq>COALESCE((
+                SELECT MAX(d.trigger_msg_seq) FROM group_dispatches d
+                JOIN group_messages t ON t.code=d.trigger_msg_code AND t.group_id=d.group_id
+                WHERE d.group_id=? AND t.round_seq=? AND d.member_id=? AND d.pane_uid=?
+                AND d.status=? AND d.trigger_msg_seq<?),0))`
+			args = append(args, trigger.RoundSeq, trigger.RoundSeq, trigger.ReplyToSeq, id, trigger.RoundSeq, self.ID, self.PaneUID, DispatchReplied, trigger.GroupSeq)
+			roundSequential := pol.DispatchMode == DispatchModeSequential
+			var rawPolicy []byte
+			if qerr := s.db.QueryRow(`SELECT p.policy_json FROM group_messages root
+				JOIN group_round_policy p ON p.root_code=root.code
+				WHERE root.group_id=? AND root.group_seq=?`, id, trigger.RoundSeq).Scan(&rawPolicy); qerr == nil {
+				rp := DefaultPolicy()
+				if json.Unmarshal(rawPolicy, &rp) == nil {
+					roundSequential = rp.Normalize().DispatchMode == DispatchModeSequential
+				}
+			}
+			if roundSequential {
+				// Avoid re-sending earlier peer replies this pane already saw in
+				// an earlier sequential turn unless explicitly referenced.
+				query += ` AND (group_seq=? OR group_seq NOT IN (
+                SELECT p.reply_msg_seq FROM group_dispatches p
+                JOIN group_dispatches me ON me.group_id=p.group_id AND me.trigger_msg_code=p.trigger_msg_code
+                WHERE me.group_id=? AND me.member_id=? AND me.pane_uid=? AND me.status=?
+                AND p.status=? AND p.reply_msg_seq>0 AND p.reply_msg_seq<me.reply_msg_seq))`
+				args = append(args, trigger.ReplyToSeq, id, self.ID, self.PaneUID, DispatchReplied, DispatchReplied)
+			}
+		} else if trigger.Intent == "discuss" {
+			// A new discussion is self-contained. Include only answers to
+			// this request in the sequential branch below.
+			query += " AND 0"
 		} else {
 			query += " AND group_seq>?"
 			args = append(args, self.LastSeenSeq)
@@ -372,6 +403,12 @@ func (s *Store) ContextMessages(id string, self Member, trigger Message, pol Gro
 		}
 		query += ")"
 	}
-	query = "SELECT * FROM (" + query + " ORDER BY group_seq DESC LIMIT ?) ORDER BY group_seq"
+	if trigger.ReplyToSeq != 0 && trigger.Intent != "summary" && trigger.Intent != IntentCritique {
+		query += " ORDER BY (group_seq=?) DESC, (group_seq=?) DESC, group_seq DESC"
+		args = append(args, trigger.ReplyToSeq, trigger.RoundSeq)
+	} else {
+		query += " ORDER BY group_seq DESC"
+	}
+	query = "SELECT * FROM (" + query + " LIMIT ?) ORDER BY group_seq"
 	return readMessages(s.db.Query(query, append(args, pol.ContextWindowMsgs)...))
 }

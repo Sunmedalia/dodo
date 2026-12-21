@@ -72,14 +72,15 @@ func (p *GroupPresetPolicy) Clone() *GroupPresetPolicy {
 
 // GroupPresetMember describes one member spawned when creating a group from a preset.
 type GroupPresetMember struct {
-	Agent    string `json:"agent"`
-	Alias    string `json:"alias,omitempty"`
-	Role     string `json:"role,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Effort   string `json:"effort,omitempty"`
-	Worktree string `json:"worktree,omitempty"`
-	Hidden   *bool  `json:"hidden,omitempty"`
+	Agent         string `json:"agent"`
+	Alias         string `json:"alias,omitempty"`
+	Role          string `json:"role,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	Model         string `json:"model,omitempty"`
+	PrivilegeMode string `json:"privilegeMode,omitempty"`
+	Effort        string `json:"effort,omitempty"`
+	Worktree      string `json:"worktree,omitempty"`
+	Hidden        *bool  `json:"hidden,omitempty"`
 }
 
 // Clone returns a deep copy of a preset member definition.
@@ -272,6 +273,16 @@ func ValidateGroupPresets(presets map[string]GroupPreset) error {
 			case "", "shared", "worktree", "new":
 			default:
 				return fmt.Errorf("groupPresets.%s.members[%d].worktree: must be shared, worktree, or new", rawID, i)
+			}
+			if pm := strings.TrimSpace(m.PrivilegeMode); pm != "" {
+				if !strings.EqualFold(strings.TrimSpace(m.Agent), "codex") {
+					return fmt.Errorf("groupPresets.%s.members[%d].privilegeMode: unsupported for %s", rawID, i, m.Agent)
+				}
+				switch pm {
+				case "full", "workspace-write", "read-only", "default":
+				default:
+					return fmt.Errorf("groupPresets.%s.members[%d].privilegeMode: must be full, workspace-write, read-only, or default", rawID, i)
+				}
 			}
 		}
 	}
