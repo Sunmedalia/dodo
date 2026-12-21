@@ -157,4 +157,34 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if strings.Contains(indEnv, "handoff_to") {
 		t.Fatalf("independent envelope must not advertise handoff_to:\n%s", indEnv)
 	}
+
+	// P2-3a: External CLI (isNative=false) non-admin broadcast hint uses --handoff, not handoff_to.
+	aliceMem := group.Member{Alias: "alice", AgentID: "claude", PaneUID: "pn_alice"}
+	cliEnv := m.groups.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: group.DefaultPolicy()}, members, aliceMem, aliceStart.Message, aliceStart.Dispatches[0], false)
+	if !strings.Contains(cliEnv, "--handoff") || strings.Contains(cliEnv, "in handoff_to") {
+		t.Fatalf("expected external CLI envelope to reference --handoff, got:\n%s", cliEnv)
+	}
+
+	// P2-3d: --wait deadlock guard also triggers when caller holds a DispatchPermission dispatch.
+	dodoMem.Admin = true
+	if _, err := e.Store().UpdateMember(g.ID, dodoMem.ID, func(mm *group.Member) error { mm.Admin = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	permPost, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo needs permission"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.MarkDispatchStatus(permPost.Dispatches[0].ID, group.DispatchPermission, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.muxGroup(context.Background(), group.Request{
+		Op:            "group.send",
+		Group:         g.ID,
+		CallerPaneUID: "pn_dodo",
+		Body:          "@alice permission deadlock check",
+		Wait:          true,
+		TimeoutMs:     50,
+	}); err == nil || !strings.Contains(err.Error(), "concurrency slot") {
+		t.Fatalf("expected --wait deadlock guard on DispatchPermission, got %v", err)
+	}
 }

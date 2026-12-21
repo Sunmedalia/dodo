@@ -278,6 +278,7 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 
 	emitted := 0
 	var lastEmittedSeq uint64
+	verifiedCallerUID := m.verifiedCallerPaneUID(ctx)
 	emitEvent := func(ev daemon.MuxEvent) (bool, error) {
 		if filterPaneID > 0 && ev.PaneID != filterPaneID {
 			return false, nil
@@ -291,8 +292,8 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 		if strings.HasPrefix(ev.Type, "group.") {
 			callerUIDHint := req.CallerPaneUID
 			callerRefHint := req.CallerPaneRef
-			if verified := m.verifiedCallerPaneUID(ctx); verified != "" {
-				callerUIDHint = verified
+			if verifiedCallerUID != "" {
+				callerUIDHint = verifiedCallerUID
 				callerRefHint = ""
 			}
 			if strings.TrimSpace(callerUIDHint) != "" || strings.TrimSpace(callerRefHint) != "" {

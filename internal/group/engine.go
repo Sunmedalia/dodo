@@ -134,7 +134,7 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 			e.store.mu.Unlock()
 			return PostResult{}, errors.New("discussions require a parallel or sequential group")
 		}
-		if senderType != SenderHuman || replySeq != 0 || in.Intent != "" || in.ForceIndependent || len(in.Targets) > 0 || in.Target != "" || len(targets) < 2 || len(parsed.UnknownMentions) > 0 {
+		if senderType != SenderHuman || replySeq != 0 || in.Intent != "" || in.ForceIndependent || len(in.Targets) > 0 || len(in.HandoffTo) > 0 || in.Target != "" || len(targets) < 2 || len(parsed.UnknownMentions) > 0 {
 			e.store.mu.Unlock()
 			return PostResult{}, errors.New("start a new discussion with at least two known @members or @all")
 		}
@@ -193,18 +193,37 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 			return PostResult{}, ErrMemberNotFound
 		}
 		parsed.MentionAliases = aliases
+	} else if senderType == SenderHuman && in.Intent != "decision" && len(in.HandoffTo) > 0 {
+		resolved, herr := resolveExplicitHandoffTargets(in.HandoffTo, members, Member{Alias: senderAlias}, true)
+		if herr != nil {
+			e.store.mu.Unlock()
+			return PostResult{}, herr
+		}
+		if len(resolved) == 0 {
+			e.store.mu.Unlock()
+			return PostResult{}, ErrMemberNotFound
+		}
+		targets = resolved
+		aliases := make([]string, 0, len(resolved))
+		for _, m := range resolved {
+			aliases = append(aliases, m.Alias)
+		}
+		parsed.MentionAliases = aliases
 	}
 	var adminTargets []Member
 	var adminMember *Member
 	msgIntent := in.Intent
+	msgHopDepth := in.HopDepth
+	adminHopLimit := g.Policy.MaxAgentHops
 	if senderType == SenderAgent && in.Intent != "decision" {
-		for i := range members {
-			if in.SenderPaneUID != "" && members[i].PaneUID == in.SenderPaneUID {
-				adminMember = &members[i]
-				break
+		if strings.TrimSpace(in.SenderPaneUID) != "" {
+			for i := range members {
+				if members[i].PaneUID == in.SenderPaneUID {
+					adminMember = &members[i]
+					break
+				}
 			}
-		}
-		if adminMember == nil {
+		} else {
 			normSender := NormalizeAlias(senderAlias)
 			for i := range members {
 				if NormalizeAlias(members[i].Alias) == normSender {
@@ -241,6 +260,18 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 					}
 				}
 				if !parentBlocked {
+					if nonDel, ndErr := activeNonDelegatingIntentTx(tx, g.ID, adminMember.ID, adminMember.PaneUID); ndErr != nil {
+						e.store.mu.Unlock()
+						return PostResult{}, ndErr
+					} else if nonDel != "" {
+						if len(in.HandoffTo) > 0 {
+							e.store.mu.Unlock()
+							return PostResult{}, fmt.Errorf("%s cannot delegate", nonDel)
+						}
+						parentBlocked = true
+					}
+				}
+				if !parentBlocked {
 					if len(in.HandoffTo) > 0 {
 						var herr error
 						adminTargets, herr = resolveExplicitHandoffTargets(in.HandoffTo, members, *adminMember, true)
@@ -252,6 +283,18 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 						adminTargets = parsed.Targets
 					}
 				}
+			}
+			if len(adminTargets) > 0 && replySeq == 0 && g.LoopGuard.Paused {
+				e.store.mu.Unlock()
+				return PostResult{}, errors.New("group is paused by Loop Guard; wait for operator to /continue or /stop before starting a new admin dispatch")
+			}
+			if replySeq != 0 {
+				var parentRoundSeq int64
+				if err := tx.QueryRow("SELECT round_seq FROM group_messages WHERE group_id=? AND group_seq=?", g.ID, replySeq).Scan(&parentRoundSeq); err != nil {
+					e.store.mu.Unlock()
+					return PostResult{}, err
+				}
+				msgHopDepth, adminHopLimit = memberRoundHopTx(tx, g.ID, parentRoundSeq, adminMember.ID, adminMember.PaneUID, msgHopDepth, adminHopLimit)
 			}
 			if len(adminTargets) > 0 {
 				msgIntent = "handoff"
@@ -275,7 +318,7 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		Attachments:   parsed.FileRefs,
 		Body:          body,
 		CaptureSource: capture,
-		HopDepth:      in.HopDepth,
+		HopDepth:      msgHopDepth,
 	})
 	if err != nil {
 		e.store.mu.Unlock()
@@ -356,11 +399,7 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 			createdDispatches = append(createdDispatches, d)
 		}
 	} else if len(adminTargets) > 0 && adminMember != nil {
-		currentHop, hopLimit := in.HopDepth, g.Policy.MaxAgentHops
-		if replySeq != 0 {
-			currentHop, hopLimit = activeMemberHopTx(tx, g.ID, msg.RoundSeq, adminMember.ID, adminMember.PaneUID, currentHop, hopLimit)
-		}
-		createdDispatches, noticeMsg, err = e.routeAgentMentionsTx(tx, &g, msg, adminTargets, currentHop, hopLimit, now)
+		createdDispatches, noticeMsg, err = e.routeAgentMentionsTx(tx, &g, msg, adminTargets, msgHopDepth, adminHopLimit, now)
 		if err != nil {
 			e.store.mu.Unlock()
 			return PostResult{}, err
@@ -640,22 +679,51 @@ func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult,
 	}, nil
 }
 
-func activeMemberHopTx(tx *sql.Tx, groupID string, roundSeq int64, memberID, paneUID string, defaultHop, defaultLimit int) (int, int) {
-	var activeHop, activeLimit int
+// memberRoundHopTx returns the hop depth and limit for member in roundSeq.
+// It considers both active and already-replied dispatches so settling a
+// dispatch before posting a follow-up in the same round cannot reset hop_depth
+// to 0, while preferring an active dispatch (e.g. after ContinueRound).
+func memberRoundHopTx(tx *sql.Tx, groupID string, roundSeq int64, memberID, paneUID string, defaultHop, defaultLimit int) (int, int) {
+	var hop, limit int
 	err := tx.QueryRow(
 		`SELECT d.hop_depth, s.hop_limit
 		 FROM group_dispatches d
 		 JOIN group_dispatch_state s ON s.dispatch_id = d.id
 		 JOIN group_messages t ON t.code = d.trigger_msg_code AND t.group_id = d.group_id
-		 WHERE d.group_id = ? AND t.round_seq = ? AND d.member_id = ? AND d.pane_uid = ? AND d.status IN (?, ?, ?, ?)
-		 ORDER BY d.created_at ASC LIMIT 1`,
+		 WHERE d.group_id = ? AND t.round_seq = ? AND d.member_id = ? AND d.pane_uid = ?
+		   AND d.status IN (?, ?, ?, ?, ?)
+		 ORDER BY CASE WHEN d.status IN (?, ?, ?, ?) THEN 0 ELSE 1 END, d.rowid DESC
+		 LIMIT 1`,
 		groupID, roundSeq, memberID, paneUID,
+		DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission, DispatchReplied,
 		DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
-	).Scan(&activeHop, &activeLimit)
+	).Scan(&hop, &limit)
 	if err == nil {
-		return activeHop, activeLimit
+		return hop, limit
 	}
 	return defaultHop, defaultLimit
+}
+
+// activeNonDelegatingIntentTx reports whether (memberID, paneUID) currently
+// holds an active summary or critique dispatch in groupID.
+func activeNonDelegatingIntentTx(tx *sql.Tx, groupID, memberID, paneUID string) (string, error) {
+	var intent string
+	err := tx.QueryRow(
+		`SELECT m.intent
+		 FROM group_dispatches d
+		 JOIN group_messages m ON m.code = d.trigger_msg_code AND m.group_id = d.group_id
+		 WHERE d.group_id = ? AND d.member_id = ? AND d.pane_uid = ?
+		   AND d.status IN (?, ?, ?, ?)
+		   AND m.intent IN ('summary', ?)
+		 ORDER BY d.created_at ASC LIMIT 1`,
+		groupID, memberID, paneUID,
+		DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+		IntentCritique,
+	).Scan(&intent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return intent, err
 }
 
 // SettleReply atomically settles an active dispatch (if present) and posts the
@@ -817,7 +885,8 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 	if !hasDispatch {
 		parentCode = replyCode
 	}
-	if len(targets) > 0 && parentCode != "" {
+	parentBlocked := false
+	if parentCode != "" {
 		var parentIntent string
 		if err := tx.QueryRow("SELECT intent FROM group_messages WHERE code=?", parentCode).Scan(&parentIntent); err != nil {
 			e.store.mu.Unlock()
@@ -830,10 +899,24 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 			}
 			// Quoting a reviewer in a summary or critique never schedules more work.
 			targets = nil
+			parentBlocked = true
+		}
+	}
+	if !parentBlocked && !hasDispatch && member.Admin {
+		if nonDel, ndErr := activeNonDelegatingIntentTx(tx, g.ID, member.ID, member.PaneUID); ndErr != nil {
+			e.store.mu.Unlock()
+			return SettleResult{}, ndErr
+		} else if nonDel != "" {
+			if len(in.HandoffTo) > 0 {
+				e.store.mu.Unlock()
+				return SettleResult{}, fmt.Errorf("%s cannot delegate", nonDel)
+			}
+			targets = nil
+			parentBlocked = true
 		}
 	}
 	isExplicitCapture := in.CaptureSource == "" || in.CaptureSource == CaptureCLIReply || in.CaptureSource == CaptureNativeTool
-	if isExplicitCapture && len(targets) == 0 && !in.HandoffExplicit && (len(parsed.Targets) > 0 || parsed.Broadcast) {
+	if !parentBlocked && isExplicitCapture && len(targets) == 0 && !in.HandoffExplicit && (len(parsed.Targets) > 0 || parsed.Broadcast) {
 		switch {
 		case !g.Policy.AllowAgentMentions || g.Policy.DispatchMode == DispatchModeIndependent:
 			warning = "mentions were not dispatched because handoffs are disabled in this round"
@@ -853,6 +936,21 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 			parsed.MentionAliases = append(parsed.MentionAliases, target.Alias)
 		}
 	}
+	msgHopDepth := disp.HopDepth
+	hopLimit := g.Policy.MaxAgentHops
+	if hasDispatch {
+		if err := tx.QueryRow("SELECT hop_limit FROM group_dispatch_state WHERE dispatch_id=?", disp.ID).Scan(&hopLimit); err != nil {
+			e.store.mu.Unlock()
+			return SettleResult{}, err
+		}
+	} else if replySeq != 0 {
+		var parentRoundSeq int64
+		if err := tx.QueryRow("SELECT round_seq FROM group_messages WHERE group_id=? AND group_seq=?", g.ID, replySeq).Scan(&parentRoundSeq); err != nil {
+			e.store.mu.Unlock()
+			return SettleResult{}, err
+		}
+		msgHopDepth, hopLimit = memberRoundHopTx(tx, g.ID, parentRoundSeq, member.ID, member.PaneUID, 0, hopLimit)
+	}
 	savedMsg, err = e.store.appendMessageTx(tx, Message{
 		Intent:        intent,
 		GroupID:       g.ID,
@@ -866,7 +964,7 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 		Attachments:   parsed.FileRefs,
 		Body:          body,
 		CaptureSource: capture,
-		HopDepth:      disp.HopDepth,
+		HopDepth:      msgHopDepth,
 		CreatedAt:     now,
 	})
 	if err != nil {
@@ -895,17 +993,7 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 	}
 
 	if len(targets) > 0 {
-		currentHop, limit := 0, g.Policy.MaxAgentHops
-		if hasDispatch {
-			currentHop = disp.HopDepth
-			if err := tx.QueryRow("SELECT hop_limit FROM group_dispatch_state WHERE dispatch_id=?", disp.ID).Scan(&limit); err != nil {
-				e.store.mu.Unlock()
-				return SettleResult{}, err
-			}
-		} else if replySeq != 0 {
-			currentHop, limit = activeMemberHopTx(tx, g.ID, savedMsg.RoundSeq, member.ID, member.PaneUID, currentHop, limit)
-		}
-		nextDispatches, noticeMsg, err = e.routeAgentMentionsTx(tx, &g, savedMsg, targets, currentHop, limit, now)
+		nextDispatches, noticeMsg, err = e.routeAgentMentionsTx(tx, &g, savedMsg, targets, msgHopDepth, hopLimit, now)
 		if err != nil {
 			e.store.mu.Unlock()
 			return SettleResult{}, err

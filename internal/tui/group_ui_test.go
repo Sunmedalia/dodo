@@ -1319,3 +1319,37 @@ func TestGroupAdminSlashCommand(t *testing.T) {
 		t.Fatalf("expected /admin @dodo off to revoke admin, got %+v err=%v", members, err)
 	}
 }
+
+func TestGroupAdminBadgeCustomAliasMembersAndManage(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 140, 26)
+	a.openGroupPane()
+	p := a.mgr.ActiveWorkspace().ActivePane()
+	v := a.groupView(p.ID)
+	e, err := a.mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{
+		GroupID: v.groupID,
+		Alias:   "lead",
+		AgentID: "dodo",
+		PaneUID: "pn_lead",
+		Admin:   true,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	wantBadge := "★"
+	if a.ascii {
+		wantBadge = "*"
+	}
+	v.railTab = groupRailTabMembers
+	a.Draw()
+	if txt := screenText(scr); !strings.Contains(txt, "@lead "+wantBadge) {
+		t.Fatalf("expected custom-alias admin badge in Members tab, got:\n%s", txt)
+	}
+	v.railTab = groupRailTabManage
+	a.Draw()
+	if txt := screenText(scr); !strings.Contains(txt, "@lead "+wantBadge) {
+		t.Fatalf("expected custom-alias admin badge in Manage tab, got:\n%s", txt)
+	}
+}

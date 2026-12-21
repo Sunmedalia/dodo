@@ -1349,7 +1349,11 @@ func (d *groupDispatcher) buildContextEnvelopeWithDigest(g group.Group, members 
 					b.WriteString("- @all broadcast is enabled via --handoff all.\n")
 				}
 			} else {
-				b.WriteString(fmt.Sprintf("- @all broadcast is disabled; list explicit peer aliases in handoff_to, or ask the operator to run /admin @%s or enable agentBroadcast.\n", self.Alias))
+				handoffFlag := "handoff_to"
+				if !isNative {
+					handoffFlag = "--handoff"
+				}
+				b.WriteString(fmt.Sprintf("- @all broadcast is disabled; list explicit peer aliases in %s, or ask the operator to run /admin @%s or enable agentBroadcast.\n", handoffFlag, self.Alias))
 			}
 			if pol.AutoAgentMentions {
 				b.WriteString("- Warning: plain mentions also dispatch in this group.\n")

@@ -615,6 +615,7 @@ type Response struct {
 	TimedOut         bool                `json:"timedOut,omitempty"`
 	Settled          bool                `json:"settled,omitempty"`
 	LoopPaused       bool                `json:"loopPaused,omitempty"`
+	PauseReason      string              `json:"pauseReason,omitempty"`
 	Warning          string              `json:"warning,omitempty"`
 	UnknownMentions  []string            `json:"unknownMentions,omitempty"`
 	Cancelled        int                 `json:"cancelled,omitempty"`

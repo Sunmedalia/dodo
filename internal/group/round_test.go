@@ -1018,3 +1018,142 @@ func TestSettleReplyDetailedWarningOnUnroutedMentions(t *testing.T) {
 		t.Fatalf("expected autoAgentMentions warning, got %q", res2.Warning)
 	}
 }
+
+func TestGroupAdminReviewFixes(t *testing.T) {
+	p := DefaultPolicy()
+	p.MaxAgentHops = 2
+	p.MaxDispatchesPerRound = 20
+	e, g := discussion(t, p)
+	if _, err := e.store.AddMember(Member{GroupID: g.ID, Alias: "dodo", AgentID: "dodo", PaneUID: "pn_dodo", Admin: true}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. P1-1a/1b: Settling a dispatch at hop 2 with handoff_to:[] then posting
+	// standalone in the same round MUST carry hop_depth=2 (triggering Loop Guard),
+	// NOT reset to hop 0.
+	root := postRoundMessage(t, e, g, "@dodo start", "")
+	r1, err := e.SettleReplyDetailed(SettleInput{DispatchID: root.Dispatches[0].ID, Body: "@alice hop1", CaptureSource: CaptureNativeTool})
+	if err != nil || len(r1.Dispatches) != 1 || r1.Dispatches[0].HopDepth != 1 {
+		t.Fatalf("expected hop 1 dispatch, got %+v err=%v", r1, err)
+	}
+	r2, err := e.SettleReplyDetailed(SettleInput{DispatchID: r1.Dispatches[0].ID, Body: "@dodo hop2", HandoffTo: []string{"dodo"}, CaptureSource: CaptureNativeTool})
+	if err != nil || len(r2.Dispatches) != 1 || r2.Dispatches[0].HopDepth != 2 {
+		t.Fatalf("expected hop 2 dispatch, got %+v err=%v", r2, err)
+	}
+	// Admin settles hop 2 silently (replied) then attempts standalone dispatch in same round.
+	if _, err := e.SettleReplyDetailed(SettleInput{DispatchID: r2.Dispatches[0].ID, Body: "ack", HandoffExplicit: true, CaptureSource: CaptureNativeTool}); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := e.SettleReplyDetailed(SettleInput{
+		GroupRef:      g.ID,
+		PaneUID:       "pn_dodo",
+		MemberAlias:   "dodo",
+		ReplyToRef:    root.Message.Code,
+		Body:          "@alice sneaky hop reset",
+		CaptureSource: CaptureNativeTool,
+	})
+	if err != nil || !sa.LoopPaused || len(sa.Dispatches) != 0 || sa.Message.HopDepth != 2 {
+		t.Fatalf("expected standalone admin follow-up to inherit hopDepth=2 and pause Loop Guard, got %+v err=%v", sa, err)
+	}
+
+	// 2. P1-1c: While LoopGuard is paused, admin cannot start a new dispatching round without reply_to.
+	if _, err := e.PostMessage(PostInput{
+		GroupRef:      g.ID,
+		SenderType:    SenderAgent,
+		SenderAlias:   "dodo",
+		SenderPaneUID: "pn_dodo",
+		Body:          "@alice bypass pause",
+	}); err == nil || !strings.Contains(err.Error(), "paused by Loop Guard") {
+		t.Fatalf("expected Loop Guard pause to block new admin dispatch round, got %v", err)
+	}
+	// Clear pause for remaining assertions.
+	if _, err := e.Stop(g.ID, root.Message.Code, "", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. P1-2: While holding an active summary dispatch, admin cannot delegate
+	// via PostMessage or standalone SettleReplyDetailed even by replying to root.
+	sumRoot := postRoundMessage(t, e, g, "summarize topic", "")
+	sum, err := e.Summarize(g.ID, sumRoot.Message.Code, "dodo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.PostMessage(PostInput{
+		GroupRef:      g.ID,
+		SenderType:    SenderAgent,
+		SenderAlias:   "dodo",
+		SenderPaneUID: "pn_dodo",
+		ReplyToRef:    sumRoot.Message.Code,
+		Body:          "delegate via send",
+		HandoffTo:     []string{"bob"},
+	}); err == nil || !strings.Contains(err.Error(), "summary cannot delegate") {
+		t.Fatalf("expected summary delegation block on admin PostMessage, got %v", err)
+	}
+	if _, err := e.SettleReplyDetailed(SettleInput{
+		GroupRef:      g.ID,
+		PaneUID:       "pn_dodo",
+		MemberAlias:   "dodo",
+		ReplyToRef:    sumRoot.Message.Code,
+		Body:          "delegate via standalone",
+		HandoffTo:     []string{"bob"},
+		CaptureSource: CaptureNativeTool,
+	}); err == nil || !strings.Contains(err.Error(), "summary cannot delegate") {
+		t.Fatalf("expected summary delegation block on standalone admin post, got %v", err)
+	}
+
+	// 4. P2-1: Replying to a summary mentioning @bob (without handoff_to) emits NO misleading warning.
+	sumReply, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    sum.Dispatches[0].ID,
+		Body:          "Agreed with @bob on WAL.",
+		CaptureSource: CaptureNativeTool,
+	})
+	if err != nil || !sumReply.Settled || sumReply.Warning != "" {
+		t.Fatalf("expected no handoff_to warning on summary reply, got %+v err=%v", sumReply, err)
+	}
+	// Also test non-admin replying to summary with @bob.
+	sumRoot2 := postRoundMessage(t, e, g, "summarize topic 2", "")
+	sum2, err := e.Summarize(g.ID, sumRoot2.Message.Code, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumReply2, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    sum2.Dispatches[0].ID,
+		Body:          "Noted @bob's concern.",
+		CaptureSource: CaptureNativeTool,
+	})
+	if err != nil || !sumReply2.Settled || sumReply2.Warning != "" {
+		t.Fatalf("expected no handoff_to warning on non-admin summary reply, got %+v err=%v", sumReply2, err)
+	}
+
+	// 5. P1-3: Human PostMessage with HandoffTo dispatches explicit targets and @all.
+	hum, err := e.PostMessage(PostInput{
+		GroupRef:   g.ID,
+		SenderType: SenderHuman,
+		Body:       "review this without inline mention",
+		HandoffTo:  []string{"alice", "bob"},
+	})
+	if err != nil || len(hum.Dispatches) != 2 {
+		t.Fatalf("expected human HandoffTo to dispatch 2 members, got %+v err=%v", hum, err)
+	}
+	humAll, err := e.PostMessage(PostInput{
+		GroupRef:   g.ID,
+		SenderType: SenderHuman,
+		Body:       "broadcast without inline mention",
+		HandoffTo:  []string{"all"},
+	})
+	if err != nil || len(humAll.Dispatches) != 3 {
+		t.Fatalf("expected human HandoffTo all to dispatch 3 members, got %+v err=%v", humAll, err)
+	}
+
+	// 6. P1-4: Non-empty stale SenderPaneUID must NOT fall back to alias match for admin privileges.
+	if _, err := e.PostMessage(PostInput{
+		GroupRef:      g.ID,
+		SenderType:    SenderAgent,
+		SenderAlias:   "dodo",
+		SenderPaneUID: "pn_stale_other",
+		Body:          "spoof alias",
+		HandoffTo:     []string{"bob"},
+	}); err == nil {
+		t.Fatal("expected stale non-empty SenderPaneUID not to gain admin privileges via alias fallback")
+	}
+}

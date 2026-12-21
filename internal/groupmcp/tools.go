@@ -458,6 +458,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if len(projectedDisps) > 0 {
 			out["dispatches"] = projectedDisps
 		}
+		if resp.PauseReason != "" {
+			out["pause_reason"] = resp.PauseReason
+		} else if resp.LoopPaused && resp.NoticeMessage != nil && resp.NoticeMessage.Body != "" {
+			out["pause_reason"] = resp.NoticeMessage.Body
+		}
 		if resp.Warning != "" {
 			out["warning"] = resp.Warning
 		}

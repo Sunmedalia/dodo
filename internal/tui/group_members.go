@@ -738,10 +738,22 @@ func (a *App) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		a.put(cardX, y, 2, glyph, cardBg.Foreground(col))
 		aliasAvail := max(1, aliasEnd-(cardX+2))
 		aw := a.put(cardX+2, y, aliasAvail, a.fit("@"+m.Alias, aliasAvail), cardBg.Foreground(a.groupAliasColor(m.Alias)).Bold(true))
+		badgeX := cardX + 2 + aw + 1
+		if m.Admin {
+			badge := "★"
+			if a.ascii {
+				badge = "*"
+			}
+			bw := displayWidth(badge)
+			if badgeX+bw <= aliasEnd {
+				a.put(badgeX, y, bw, badge, cardBg.Foreground(a.palette.Accent).Bold(true))
+				badgeX += bw + 1
+			}
+		}
 		if m.AgentID != "" && !strings.EqualFold(m.Alias, m.AgentID) {
-			tagAvail := aliasEnd - (cardX + 2 + aw + 1)
+			tagAvail := aliasEnd - badgeX
 			if tagAvail >= len(m.AgentID) {
-				a.put(cardX+2+aw+1, y, tagAvail, m.AgentID, cardBg.Foreground(a.palette.Muted))
+				a.put(badgeX, y, tagAvail, m.AgentID, cardBg.Foreground(a.palette.Muted))
 			}
 		}
 	}
@@ -889,18 +901,22 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		aliasStr := "@" + m.Alias
 		drawnAlias := a.fit(aliasStr, aliasAvail)
 		aw := a.put(cardX+2, y, aliasAvail, drawnAlias, cardBg.Foreground(a.groupAliasColor(m.Alias)).Bold(true))
-		if m.AgentID != "" && !strings.EqualFold(m.Alias, m.AgentID) {
-			tagAvail := rmX - (cardX + 2 + aw + 1)
-			if tagAvail >= len(m.AgentID) {
-				a.put(cardX+2+aw+1, y, tagAvail, m.AgentID, cardBg.Foreground(a.palette.Muted))
-			}
-		} else if m.Admin {
+		badgeX := cardX + 2 + aw + 1
+		if m.Admin {
 			badge := "★"
 			if a.ascii {
 				badge = "*"
 			}
-			if cardX+2+aw+1+displayWidth(badge) <= rmX {
-				a.put(cardX+2+aw+1, y, displayWidth(badge), badge, cardBg.Foreground(a.palette.Accent).Bold(true))
+			bw := displayWidth(badge)
+			if badgeX+bw <= rmX {
+				a.put(badgeX, y, bw, badge, cardBg.Foreground(a.palette.Accent).Bold(true))
+				badgeX += bw + 1
+			}
+		}
+		if m.AgentID != "" && !strings.EqualFold(m.Alias, m.AgentID) {
+			tagAvail := rmX - badgeX
+			if tagAvail >= len(m.AgentID) {
+				a.put(badgeX, y, tagAvail, m.AgentID, cardBg.Foreground(a.palette.Muted))
 			}
 		}
 		btn := core.Rect{X: rmX, Y: y, W: rmW, H: 1}
@@ -1154,7 +1170,12 @@ func (a *App) editGroupMember(m group.Member) {
 				return err
 			}
 			a.groupList = sidebarGroupList{}
-			if isSpawned && online {
+			launchChanged := isSpawned && (req.ProviderOverride != nil && *req.ProviderOverride != m.ProviderOverride ||
+				req.ModelOverride != nil && *req.ModelOverride != m.ModelOverride ||
+				req.ReasoningEffort != nil && *req.ReasoningEffort != m.ReasoningEffort ||
+				req.PrivilegeMode != nil && *req.PrivilegeMode != m.PrivilegeMode ||
+				req.WorktreeMode != nil && *req.WorktreeMode != m.WorktreeMode)
+			if isSpawned && online && launchChanged {
 				a.Toast("Saved @" + updated.Alias + " (new launch settings apply on next Reopen)")
 			} else {
 				a.Toast("Updated @" + updated.Alias)

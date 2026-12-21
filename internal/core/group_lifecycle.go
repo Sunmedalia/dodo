@@ -342,6 +342,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		if err != nil {
 			return group.Member{}, err
 		}
+		if adminChanged {
+			disp.clearGroupSessions(g.ID)
+		}
 		return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, updated.ID, nil)
 	}
 

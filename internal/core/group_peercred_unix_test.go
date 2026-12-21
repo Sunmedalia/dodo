@@ -124,4 +124,41 @@ print(data.decode())
 	if envResp.ControlResult.Message.SenderType != group.SenderAgent || envResp.ControlResult.Message.SenderAlias != "dodo" {
 		t.Fatalf("expected SenderAgent @dodo even with unset env, got %+v", envResp.ControlResult.Message)
 	}
+
+	// 3. handleSubscribeEvents resolves peer PID once and suppresses group.* events
+	// for a member currently holding a blind independent dispatch even with empty CallerPaneUID.
+	indPol := group.DefaultPolicy()
+	indPol.DispatchMode = group.DispatchModeIndependent
+	e, err := mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().UpdateGroupPolicy(g.ID, indPol); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo blind event test"}); err != nil {
+		t.Fatal(err)
+	}
+	fakePeerPID := 424242
+	cleanupPID := mgr.registerAgentCmdPID(fakePeerPID, agentPane.UID)
+	defer cleanupPID()
+	subCtx, subCancel := context.WithCancel(daemon.WithControlPeerPID(context.Background(), fakePeerPID))
+	defer subCancel()
+	var seen []json.RawMessage
+	err = mgr.handleSubscribeEvents(subCtx, daemon.MuxSubscribeRequest{
+		Types:    []string{"group.message"},
+		Replay:   true,
+		NoFollow: true,
+	}, func(raw json.RawMessage) error {
+		if len(raw) > 0 {
+			seen = append(seen, raw)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("handleSubscribeEvents: %v", err)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("expected peer-PID blind filter to suppress group.message replay, got %d event(s)", len(seen))
+	}
 }

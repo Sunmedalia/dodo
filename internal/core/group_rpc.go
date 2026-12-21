@@ -111,19 +111,28 @@ func (m *WorkspaceManager) verifiedCallerPaneUID(ctx context.Context) string {
 		return ""
 	}
 	termShellPIDs := make(map[int]string)
+	addPaneTerms := func(p *Pane) {
+		if p == nil || p.Kind != PaneTerminal || p.UID == "" {
+			return
+		}
+		for _, t := range p.Terms {
+			if t == nil || t.IsExited() {
+				continue
+			}
+			if sess := t.ActiveSession(); sess != nil {
+				if sp := sess.ShellPID(); sp > 0 {
+					termShellPIDs[sp] = p.UID
+				}
+			}
+		}
+	}
 	m.mu.RLock()
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
-			if p == nil || p.Kind != PaneTerminal || p.UID == "" {
-				continue
-			}
-			if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
-				if sess := t.ActiveSession(); sess != nil {
-					if sp := sess.ShellPID(); sp > 0 {
-						termShellPIDs[sp] = p.UID
-					}
-				}
-			}
+			addPaneTerms(p)
+		}
+		if ws.Floating != nil && ws.Floating.Pane != nil {
+			addPaneTerms(ws.Floating.Pane)
 		}
 	}
 	m.mu.RUnlock()
@@ -487,7 +496,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 				if limit <= 1 {
 					if active, aerr := eng.Store().ActiveDispatches(g.ID); aerr == nil {
 						for _, d := range active {
-							if d.PaneUID == senderPaneUID && (d.Status == group.DispatchWorking || d.Status == group.DispatchDelivering) {
+							if d.PaneUID == senderPaneUID && (d.Status == group.DispatchWorking || d.Status == group.DispatchDelivering || d.Status == group.DispatchPermission) {
 								return group.Response{}, invalidControl("cannot use --wait while holding the only concurrency slot in this group; omit --wait or raise maxParallelAgents")
 							}
 						}
@@ -517,6 +526,10 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		if !operator && callerMember != nil && !callerMember.Admin && len(res.Dispatches) == 0 && !res.LoopPaused && len(res.Message.Mentions) > 0 {
 			warning = fmt.Sprintf("sent as note with 0 dispatches; non-admin group send does not wake peers (use GroupPost(handoff_to) / group reply --handoff during an active dispatch, or ask operator for /admin @%s)", callerMember.Alias)
 		}
+		pauseReason := ""
+		if res.LoopPaused {
+			pauseReason = res.Group.LoopGuard.PauseReason
+		}
 		resp := group.Response{
 			OK:              true,
 			Group:           &res.Group,
@@ -524,6 +537,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			NoticeMessage:   res.NoticeMessage,
 			Dispatches:      res.Dispatches,
 			LoopPaused:      res.LoopPaused,
+			PauseReason:     pauseReason,
 			Warning:         warning,
 			UnknownMentions: res.UnknownMentions,
 		}
@@ -620,6 +634,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			Dispatch:      &res.Dispatch,
 			Dispatches:    res.Dispatches,
 			LoopPaused:    res.LoopPaused,
+			PauseReason:   res.PauseReason,
 			NoticeMessage: res.NoticeMessage,
 			Warning:       res.Warning,
 			Settled:       res.Settled,
