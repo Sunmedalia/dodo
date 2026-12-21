@@ -759,3 +759,262 @@ func TestGroupSequentialDedupUsesFrozenRoundPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupAdminMigrationAndPersistence(t *testing.T) {
+	e, g := discussion(t, DefaultPolicy())
+	path := e.store.Path()
+	// Simulate upgrading from v5 without is_admin column.
+	if _, err := e.store.db.Exec(`ALTER TABLE group_members DROP COLUMN is_admin; PRAGMA user_version=5`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := s.ListMembers(g.ID)
+	if err != nil || len(members) != 2 || members[0].Admin {
+		s.Close()
+		t.Fatalf("expected legacy members with Admin=false: %+v err=%v", members, err)
+	}
+	updated, err := s.UpdateMember(g.ID, "alice", func(m *Member) error {
+		m.Admin = true
+		return nil
+	})
+	if err != nil || !updated.Admin {
+		s.Close()
+		t.Fatalf("expected Admin=true after update: %+v err=%v", updated, err)
+	}
+	// Reset user_version to 5 without dropping column to verify idempotent migration.
+	if _, err := s.db.Exec(`PRAGMA user_version=5`); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	members2, err := s2.ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range members2 {
+		if m.Alias == "alice" {
+			found = true
+			if !m.Admin {
+				t.Fatalf("expected alice Admin=true after idempotent reopen, got %+v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("alice missing after reopen")
+	}
+}
+
+func TestGroupAdminDirectDispatchAndBroadcast(t *testing.T) {
+	p := DefaultPolicy()
+	p.MaxDispatchesPerRound = 12
+	p.MaxAgentHops = 3
+	e, g := discussion(t, p)
+	if _, err := e.store.AddMember(Member{GroupID: g.ID, Alias: "dodo", AgentID: "dodo", PaneUID: "pn_dodo", Admin: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	// 1. Admin reply with @all broadcasts to peers (excluding self).
+	start := postRoundMessage(t, e, g, "@dodo broadcast to all", "")
+	res, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    start.Dispatches[0].ID,
+		Body:          "@all stand up report",
+		CaptureSource: CaptureNativeTool,
+	})
+	if err != nil || !res.Settled || len(res.Dispatches) != 2 || res.Warning != "" {
+		t.Fatalf("expected admin reply @all to dispatch to 2 peers, got %+v err=%v", res, err)
+	}
+	for _, d := range res.Dispatches {
+		if d.MemberAlias == "dodo" {
+			t.Fatal("admin should not self-dispatch on @all")
+		}
+	}
+
+	// 2. Admin reply with explicit empty handoff_to: [] suppresses auto-dispatch.
+	start2 := postRoundMessage(t, e, g, "@dodo mention only", "")
+	res2, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:      start2.Dispatches[0].ID,
+		Body:            "@all just mentioning everyone",
+		HandoffExplicit: true,
+		CaptureSource:   CaptureNativeTool,
+	})
+	if err != nil || !res2.Settled || len(res2.Dispatches) != 0 || res2.Warning != "" {
+		t.Fatalf("expected handoff_to:[] to suppress dispatch and warning, got %+v err=%v", res2, err)
+	}
+
+	// 3. Standalone Admin SettleReplyDetailed (DispatchID == "") dispatches and stays bounded.
+	sa, err := e.SettleReplyDetailed(SettleInput{
+		GroupRef:      g.ID,
+		PaneUID:       "pn_dodo",
+		MemberAlias:   "dodo",
+		ReplyToRef:    start2.Message.Code,
+		Body:          "direct sub-task",
+		HandoffTo:     []string{"all"},
+		CaptureSource: CaptureNativeTool,
+	})
+	if err != nil || !sa.Settled || len(sa.Dispatches) != 2 || sa.Message.RoundSeq != start2.Message.GroupSeq {
+		t.Fatalf("expected standalone admin broadcast to create 2 dispatches in round, got %+v err=%v", sa, err)
+	}
+
+	// 4. Admin PostMessage (SenderAgent) dispatches @all and explicit HandoffTo without self-dispatch.
+	pm, err := e.PostMessage(PostInput{
+		GroupRef:      g.ID,
+		SenderType:    SenderAgent,
+		SenderAlias:   "dodo",
+		SenderPaneUID: "pn_dodo",
+		Body:          "@all new task from admin",
+	})
+	if err != nil || len(pm.Dispatches) != 2 || pm.Message.SenderType != SenderAgent || pm.Message.Intent != "handoff" {
+		t.Fatalf("expected admin PostMessage @all to dispatch 2 peers as SenderAgent, got %+v err=%v", pm, err)
+	}
+	for _, d := range pm.Dispatches {
+		if d.MemberAlias == "dodo" {
+			t.Fatal("admin PostMessage should not self-dispatch")
+		}
+	}
+
+	// 5. Non-admin PostMessage with HandoffTo is rejected.
+	if _, err := e.PostMessage(PostInput{
+		GroupRef:      g.ID,
+		SenderType:    SenderAgent,
+		SenderAlias:   "alice",
+		SenderPaneUID: "pn_alice",
+		Body:          "nope",
+		HandoffTo:     []string{"bob"},
+	}); err == nil {
+		t.Fatal("expected non-admin PostMessage with HandoffTo to fail")
+	}
+
+	// 6. Admin is still blocked in independent, /discuss, summary, and critique rounds.
+	disc, err := e.PostMessage(PostInput{GroupRef: g.ID, Body: "@dodo @alice compare", Discuss: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    disc.Dispatches[0].ID,
+		Body:          "@all try broadcast",
+		HandoffTo:     []string{"all"},
+		CaptureSource: CaptureNativeTool,
+	}); err == nil {
+		t.Fatal("expected admin handoff to be rejected in /discuss round")
+	}
+	indPol := p
+	indPol.DispatchMode = DispatchModeIndependent
+	if _, err := e.store.UpdateGroupPolicy(g.ID, indPol); err != nil {
+		t.Fatal(err)
+	}
+	ind := postRoundMessage(t, e, g, "@dodo blind", "")
+	if _, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    ind.Dispatches[0].ID,
+		Body:          "@all leak",
+		HandoffTo:     []string{"all"},
+		CaptureSource: CaptureNativeTool,
+	}); err == nil {
+		t.Fatal("expected admin handoff to be rejected in independent round")
+	}
+	if _, err := e.PostMessage(PostInput{
+		GroupRef:      g.ID,
+		SenderType:    SenderAgent,
+		SenderAlias:   "dodo",
+		SenderPaneUID: "pn_dodo",
+		ReplyToRef:    ind.Message.Code,
+		Body:          "leak",
+		HandoffTo:     []string{"bob"},
+	}); err == nil {
+		t.Fatal("expected admin PostMessage handoff to be rejected in independent round")
+	}
+	// Restore parallel policy and verify summary cannot delegate even by admin.
+	if _, err := e.store.UpdateGroupPolicy(g.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	sumRoot := postRoundMessage(t, e, g, "topic", "")
+	sum, err := e.Summarize(g.ID, sumRoot.Message.Code, "dodo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    sum.Dispatches[0].ID,
+		Body:          "delegate",
+		HandoffTo:     []string{"bob"},
+		CaptureSource: CaptureNativeTool,
+	}); err == nil {
+		t.Fatal("expected admin summary handoff to be rejected")
+	}
+}
+
+func TestRoundPolicyMidRoundRelaxationAndFreeze(t *testing.T) {
+	p := DefaultPolicy()
+	p.AutoAgentMentions = false
+	p.AllowAgentBroadcast = false
+	e, g := discussion(t, p)
+	start := postRoundMessage(t, e, g, "@alice normal round", "")
+	disc, err := e.PostMessage(PostInput{GroupRef: g.ID, Body: "@alice @bob discuss round", Discuss: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mid-round operator enables AutoAgentMentions and AllowAgentBroadcast.
+	relaxed := p
+	relaxed.AutoAgentMentions = true
+	relaxed.AllowAgentBroadcast = true
+	if _, err := e.store.UpdateGroupPolicy(g.ID, relaxed); err != nil {
+		t.Fatal(err)
+	}
+	// Ordinary parallel round honors the relaxed policy immediately.
+	r1, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    start.Dispatches[0].ID,
+		Body:          "@all mid-round broadcast",
+		CaptureSource: CaptureNativeTool,
+	})
+	if err != nil || !r1.Settled || len(r1.Dispatches) != 1 || r1.Dispatches[0].MemberAlias != "bob" {
+		t.Fatalf("expected relaxed parallel round to dispatch @bob, got %+v err=%v", r1, err)
+	}
+	// /discuss round stays frozen (no auto-dispatch).
+	r2, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    disc.Dispatches[0].ID,
+		Body:          "@all stay frozen",
+		CaptureSource: CaptureNativeTool,
+	})
+	if err != nil || !r2.Settled || len(r2.Dispatches) != 0 {
+		t.Fatalf("expected /discuss round to remain frozen, got %+v err=%v", r2, err)
+	}
+}
+
+func TestSettleReplyDetailedWarningOnUnroutedMentions(t *testing.T) {
+	e, g := discussion(t, DefaultPolicy())
+	start := postRoundMessage(t, e, g, "@alice hello", "")
+	res, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    start.Dispatches[0].ID,
+		Body:          "@all check this",
+		CaptureSource: CaptureNativeTool,
+	})
+	if err != nil || !res.Settled || len(res.Dispatches) != 0 {
+		t.Fatalf("unexpected settle result: %+v err=%v", res, err)
+	}
+	if !strings.Contains(res.Warning, "broadcasts are disabled") {
+		t.Fatalf("expected broadcast disabled warning, got %q", res.Warning)
+	}
+	start2 := postRoundMessage(t, e, g, "@alice hello again", "")
+	res2, err := e.SettleReplyDetailed(SettleInput{
+		DispatchID:    start2.Dispatches[0].ID,
+		Body:          "@bob check this",
+		CaptureSource: CaptureNativeTool,
+	})
+	if err != nil || !res2.Settled || len(res2.Dispatches) != 0 {
+		t.Fatalf("unexpected settle result: %+v err=%v", res2, err)
+	}
+	if !strings.Contains(res2.Warning, "autoAgentMentions is off") {
+		t.Fatalf("expected autoAgentMentions warning, got %q", res2.Warning)
+	}
+}

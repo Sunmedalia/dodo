@@ -27,7 +27,10 @@ type Round struct {
 const roundFilter = `group_id=? AND trigger_msg_code IN (SELECT code FROM group_messages WHERE group_id=? AND round_seq=?)`
 
 // Freeze the mode and wall-clock deadline at the root. Later policy changes
-// can tighten handoff permissions, but cannot grant them retroactively.
+// can tighten handoff permissions, but cannot grant them retroactively in
+// independent or handoff-disabled rounds (e.g. /discuss). In ordinary
+// parallel/sequential rounds that began with handoffs enabled, operator changes
+// to AllowAgentBroadcast and AutoAgentMentions take effect immediately.
 // Operators may still adjust the group concurrency cap and invocation budget.
 func applyRoundPolicy(tx *sql.Tx, g *Group, seq int64) error {
 	var raw []byte
@@ -49,8 +52,10 @@ func applyRoundPolicy(tx *sql.Tx, g *Group, seq int64) error {
 	}
 	p.RoundTimeoutSec = initial.RoundTimeoutSec
 	p.AllowAgentMentions = p.AllowAgentMentions && initial.AllowAgentMentions
-	p.AllowAgentBroadcast = p.AllowAgentBroadcast && initial.AllowAgentBroadcast
-	p.AutoAgentMentions = p.AutoAgentMentions && initial.AutoAgentMentions
+	if p.DispatchMode == DispatchModeIndependent || !p.AllowAgentMentions {
+		p.AllowAgentBroadcast = false
+		p.AutoAgentMentions = false
+	}
 	return nil
 }
 
@@ -287,33 +292,20 @@ func checkRetry(tx *sql.Tx, msg Message, member Member, id string) error {
 	return nil
 }
 
-// Handoff targets are structured data, never parsed from quoted conversation.
-func handoffTargets(in SettleInput, members []Member, self Member, pol GroupPolicy, parsed ParseResult) ([]Member, error) {
-	if in.DispatchID == "" || (in.CaptureSource != "" && in.CaptureSource != CaptureCLIReply && in.CaptureSource != CaptureNativeTool) {
-		if len(in.HandoffTo) > 0 {
-			return nil, ErrUnauthorized
-		}
-		return nil, nil
-	}
-	if !pol.AllowAgentMentions || pol.DispatchMode == DispatchModeIndependent {
-		if len(in.HandoffTo) > 0 {
-			return nil, errors.New("handoffs disabled for this group")
-		}
-		return nil, nil
-	}
-	if len(in.HandoffTo) == 0 {
-		if pol.AutoAgentMentions && (!parsed.Broadcast || pol.AllowAgentBroadcast) {
-			return parsed.Targets, nil
-		}
-		return nil, nil
-	}
+// resolveExplicitHandoffTargets validates explicit handoff target aliases (or
+// "all"/"everyone" when allowBroadcast is true), excluding self and deduplicating.
+func resolveExplicitHandoffTargets(handoffTo []string, members []Member, self Member, allowBroadcast bool) ([]Member, error) {
 	seen := map[string]bool{}
 	var targets []Member
-	for _, raw := range in.HandoffTo {
+	sawAll := false
+	for _, raw := range handoffTo {
 		alias := NormalizeAlias(raw)
 		all := alias == "all" || alias == "everyone"
-		if all && !pol.AllowAgentBroadcast {
-			return nil, errors.New("agent broadcasts disabled")
+		if all {
+			sawAll = true
+			if !allowBroadcast {
+				return nil, errors.New("agent broadcasts disabled")
+			}
 		}
 		if !all && (!ValidAlias(alias) || alias == self.Alias || strings.TrimSpace(raw) == "") {
 			return nil, fmt.Errorf("invalid handoff target %q", raw)
@@ -329,10 +321,49 @@ func handoffTargets(in SettleInput, members []Member, self Member, pol GroupPoli
 			}
 		}
 		if !found {
+			if all && sawAll {
+				return nil, errors.New("no other members in group to broadcast to")
+			}
 			return nil, fmt.Errorf("%w: @%s", ErrMemberNotFound, alias)
 		}
 	}
 	return targets, nil
+}
+
+// Handoff targets are structured data, never parsed from quoted conversation.
+// Group admins may dispatch from standalone posts, auto-route body mentions
+// (unless suppressed with an explicit empty handoff_to: []), and broadcast @all.
+func handoffTargets(in SettleInput, members []Member, self Member, pol GroupPolicy, parsed ParseResult) ([]Member, error) {
+	isExplicitCapture := in.CaptureSource == "" || in.CaptureSource == CaptureCLIReply || in.CaptureSource == CaptureNativeTool
+	if !isExplicitCapture {
+		if len(in.HandoffTo) > 0 {
+			return nil, ErrUnauthorized
+		}
+		return nil, nil
+	}
+	if in.DispatchID == "" && !self.Admin {
+		if len(in.HandoffTo) > 0 {
+			return nil, ErrUnauthorized
+		}
+		return nil, nil
+	}
+	if !pol.AllowAgentMentions || pol.DispatchMode == DispatchModeIndependent {
+		if len(in.HandoffTo) > 0 {
+			return nil, errors.New("handoffs disabled for this group")
+		}
+		return nil, nil
+	}
+	allowBroadcast := pol.AllowAgentBroadcast || self.Admin
+	if len(in.HandoffTo) == 0 {
+		if in.HandoffExplicit {
+			return nil, nil
+		}
+		if (pol.AutoAgentMentions || self.Admin) && (!parsed.Broadcast || allowBroadcast) {
+			return parsed.Targets, nil
+		}
+		return nil, nil
+	}
+	return resolveExplicitHandoffTargets(in.HandoffTo, members, self, allowBroadcast)
 }
 
 // ContextMessages freezes independent reviews at the user's prompt. A summary

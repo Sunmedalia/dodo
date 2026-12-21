@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
+	"dodo/internal/daemon"
 	"dodo/internal/group"
+	"dodo/internal/terminal"
 )
 
 func (m *WorkspaceManager) StopGroupDispatches(groupRef, alias string) ([]group.Dispatch, error) {
@@ -66,7 +69,93 @@ func (m *WorkspaceManager) groupCaller(store *group.Store, req group.Request) ([
 	return members, operator, err
 }
 
+// registerAgentCmdPID records a direct child command PID spawned by a native
+// PaneAgent so Unix-socket peer-PID checks can attribute RPCs back to the pane
+// even if DODO_PANE_UID/DODO_PANE_REF are unset.
+func (m *WorkspaceManager) registerAgentCmdPID(pid int, paneUID string) func() {
+	if m == nil || pid <= 0 || strings.TrimSpace(paneUID) == "" {
+		return nil
+	}
+	m.agentCmdPIDMu.Lock()
+	if m.agentCmdPIDs == nil {
+		m.agentCmdPIDs = make(map[int]string)
+	}
+	m.agentCmdPIDs[pid] = paneUID
+	m.agentCmdPIDMu.Unlock()
+	return func() {
+		m.agentCmdPIDMu.Lock()
+		if m.agentCmdPIDs[pid] == paneUID {
+			delete(m.agentCmdPIDs, pid)
+		}
+		m.agentCmdPIDMu.Unlock()
+	}
+}
+
+func (m *WorkspaceManager) agentCmdPaneUID(pid int) string {
+	if m == nil || pid <= 0 {
+		return ""
+	}
+	m.agentCmdPIDMu.Lock()
+	uid := m.agentCmdPIDs[pid]
+	m.agentCmdPIDMu.Unlock()
+	return uid
+}
+
+// verifiedCallerPaneUID resolves the Unix-socket peer PID back to a managed
+// pane UID by walking the ancestor chain across native-agent command PIDs and
+// terminal shell PIDs (with a session-ID fallback for reparented children).
+// Returns "" for in-process callers (peerPID == os.Getpid()) and external shells.
+func (m *WorkspaceManager) verifiedCallerPaneUID(ctx context.Context) string {
+	peerPID := daemon.ControlPeerPID(ctx)
+	if m == nil || peerPID <= 0 || peerPID == os.Getpid() {
+		return ""
+	}
+	termShellPIDs := make(map[int]string)
+	m.mu.RLock()
+	for _, ws := range m.workspaces {
+		for _, p := range ws.Panes {
+			if p == nil || p.Kind != PaneTerminal || p.UID == "" {
+				continue
+			}
+			if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
+				if sess := t.ActiveSession(); sess != nil {
+					if sp := sess.ShellPID(); sp > 0 {
+						termShellPIDs[sp] = p.UID
+					}
+				}
+			}
+		}
+	}
+	m.mu.RUnlock()
+
+	cur := peerPID
+	selfPID := os.Getpid()
+	for hop := 0; hop < 32 && cur > 1 && cur != selfPID; hop++ {
+		if uid := m.agentCmdPaneUID(cur); uid != "" {
+			return uid
+		}
+		if uid := termShellPIDs[cur]; uid != "" {
+			return uid
+		}
+		next := terminal.ParentPID(cur)
+		if next <= 0 || next == cur {
+			break
+		}
+		cur = next
+	}
+	if sid := terminal.ProcessSessionID(peerPID); sid > 0 {
+		if uid := termShellPIDs[sid]; uid != "" {
+			return uid
+		}
+	}
+	return ""
+}
+
 func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (group.Response, error) {
+	if verified := m.verifiedCallerPaneUID(ctx); verified != "" {
+		req.CallerPaneUID = verified
+		req.CallerPaneRef = ""
+	}
 	eng, disp, err := m.groupEngine()
 	if err != nil {
 		return group.Response{}, err
@@ -275,6 +364,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			ModelOverride:    req.ModelOverride,
 			ReasoningEffort:  req.ReasoningEffort,
 			PrivilegeMode:    req.PrivilegeMode,
+			Admin:            req.Admin != nil && *req.Admin,
 			AutoSuffixAlias:  req.AutoSuffixAlias,
 		})
 		if err != nil {
@@ -324,6 +414,10 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			wt := req.WorktreeMode
 			upd.WorktreeMode = &wt
 		}
+		if req.Admin != nil {
+			adm := *req.Admin
+			upd.Admin = &adm
+		}
 		mem, err := m.UpdateGroupMember(ctx, upd)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
@@ -352,6 +446,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		senderAlias := "human"
 		senderAgentID := ""
 		senderPaneUID := ""
+		var callerMember *group.Member
 		memberships, callerUID, operator, err := m.groupCallerInfo(eng.Store(), req)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
@@ -361,8 +456,10 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			if err != nil {
 				return group.Response{}, mapGroupErr(err)
 			}
-			for _, mem := range memberships {
-				if mem.GroupID == g.ID {
+			for i := range memberships {
+				if memberships[i].GroupID == g.ID {
+					mem := memberships[i]
+					callerMember = &mem
 					senderType, senderAlias = group.SenderAgent, mem.Alias
 					senderAgentID, senderPaneUID = mem.AgentID, mem.PaneUID
 					break
@@ -376,22 +473,49 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			} else if blind {
 				return group.Response{}, invalidControl("group send is disabled during blind independent review or anonymous critique; reply to your active dispatch instead")
 			}
+			if req.Wait {
+				pol := g.Policy.Normalize()
+				if strings.TrimSpace(req.ReplyTo) != "" {
+					if r, rerr := eng.Store().Round(g.ID, req.ReplyTo); rerr == nil && r.Mode != "" {
+						pol.DispatchMode = r.Mode
+					}
+				}
+				limit := pol.MaxParallelAgents
+				if pol.DispatchMode == group.DispatchModeSequential {
+					limit = 1
+				}
+				if limit <= 1 {
+					if active, aerr := eng.Store().ActiveDispatches(g.ID); aerr == nil {
+						for _, d := range active {
+							if d.PaneUID == senderPaneUID && (d.Status == group.DispatchWorking || d.Status == group.DispatchDelivering) {
+								return group.Response{}, invalidControl("cannot use --wait while holding the only concurrency slot in this group; omit --wait or raise maxParallelAgents")
+							}
+						}
+					}
+				}
+			}
 		} else if strings.TrimSpace(req.Alias) != "" && group.NormalizeAlias(req.Alias) != "human" {
 			return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
 		}
 
 		res, err := eng.PostMessage(group.PostInput{
-			GroupRef:      req.Group,
-			SenderType:    senderType,
-			Discuss:       req.Discuss,
-			SenderAlias:   senderAlias,
-			SenderAgentID: senderAgentID,
-			SenderPaneUID: senderPaneUID,
-			ReplyToRef:    req.ReplyTo,
-			Body:          req.Body,
+			GroupRef:        req.Group,
+			SenderType:      senderType,
+			Discuss:         req.Discuss,
+			SenderAlias:     senderAlias,
+			SenderAgentID:   senderAgentID,
+			SenderPaneUID:   senderPaneUID,
+			ReplyToRef:      req.ReplyTo,
+			Body:            req.Body,
+			HandoffTo:       req.HandoffTo,
+			HandoffExplicit: req.HandoffExplicit || len(req.HandoffTo) > 0,
 		})
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
+		}
+		warning := ""
+		if !operator && callerMember != nil && !callerMember.Admin && len(res.Dispatches) == 0 && !res.LoopPaused && len(res.Message.Mentions) > 0 {
+			warning = fmt.Sprintf("sent as note with 0 dispatches; non-admin group send does not wake peers (use GroupPost(handoff_to) / group reply --handoff during an active dispatch, or ask operator for /admin @%s)", callerMember.Alias)
 		}
 		resp := group.Response{
 			OK:              true,
@@ -400,6 +524,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			NoticeMessage:   res.NoticeMessage,
 			Dispatches:      res.Dispatches,
 			LoopPaused:      res.LoopPaused,
+			Warning:         warning,
 			UnknownMentions: res.UnknownMentions,
 		}
 		if req.Wait && len(res.Dispatches) > 0 {
@@ -469,26 +594,36 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			m.mu.RUnlock()
 		}
 		settleIn := group.SettleInput{
-			GroupRef:      req.Group,
-			DispatchID:    req.DispatchID,
-			PaneUID:       resolvedUID,
-			MemberAlias:   req.Alias,
-			ReplyToRef:    req.ReplyTo,
-			Body:          req.Body,
-			CaptureSource: group.CaptureCLIReply,
-			HandoffTo:     req.HandoffTo,
+			GroupRef:        req.Group,
+			DispatchID:      req.DispatchID,
+			PaneUID:         resolvedUID,
+			MemberAlias:     req.Alias,
+			ReplyToRef:      req.ReplyTo,
+			Body:            req.Body,
+			CaptureSource:   group.CaptureCLIReply,
+			HandoffTo:       req.HandoffTo,
+			HandoffExplicit: req.HandoffExplicit,
 		}
 		if resolvedUID == "" || strings.TrimSpace(req.DispatchID) == "" {
 			return group.Response{}, invalidControl("reply requires a member pane and an explicit dispatch ID")
 		}
-		msg, d, settled, err := eng.SettleReply(settleIn)
+		res, err := eng.SettleReplyDetailed(settleIn)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
-		if disp != nil && settled && d.ID != "" {
-			disp.replyReceived(d.ID)
+		if disp != nil && res.Settled && res.Dispatch.ID != "" {
+			disp.replyReceived(res.Dispatch.ID)
 		}
-		return group.Response{OK: true, Message: &msg, Dispatch: &d, Settled: settled}, nil
+		return group.Response{
+			OK:            true,
+			Message:       &res.Message,
+			Dispatch:      &res.Dispatch,
+			Dispatches:    res.Dispatches,
+			LoopPaused:    res.LoopPaused,
+			NoticeMessage: res.NoticeMessage,
+			Warning:       res.Warning,
+			Settled:       res.Settled,
+		}, nil
 
 	case "group.round":
 		round, err := eng.Store().Round(req.Group, req.RoundRef)

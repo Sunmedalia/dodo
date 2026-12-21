@@ -123,6 +123,10 @@ dodo group send dev --discuss '@codex @claude 这个改动还有哪些边界情�
 
 Agent 回复默认通过 GroupPost 的 handoff_to 或 group reply --handoff 显式交接。--agent-mentions off 禁止交接，--auto-mentions on 开启正文提及自动派发，--agent-broadcast on 允许代理广播。Hook 和 PTY 兜底文本不会自动派工。
 
+群管理员（Group Admin）：使用 `/admin @dodo`（或 `dodo group add --admin` / `dodo group edit <g> <alias> --admin on|off`、成员卡片右键菜单 **Set as admin**、以及预设 `admin: true`）可将某个成员设为群管理员。群管理员在普通 `parallel`/`sequential` 轮次中可以直接分发任务与 `@all` 广播（正文提及 `@alias`/`@all` 即派发，传 `handoff_to: []` 可仅发帖不唤醒同伴），也可调用不带 `dispatch` 的 `GroupPost` 或执行 `dodo group send <g> [--handoff ...] [--wait]` 直接派发子任务；仍受 Loop Guard、轮次预算以及 `independent`/`/discuss`/`critique`/`summarize` 隔离限制。
+
+策略修改与身份校验：普通 `parallel`/`sequential` 轮次中途调整 `allowAgentBroadcast` 或 `autoAgentMentions` 会立即生效；`independent`、`/discuss` 与已禁用交接的轮次保持冻结。在 Unix 平台上，daemon 会通过 socket peer PID 反查所属窗格，防止成员通过清空 `DODO_PANE_UID` / `DODO_PANE_REF` 冒充人类操作员。
+
 外部终端需要可验证的前台 Agent 和括号粘贴支持。Windows 本地终端只允许直接运行的 Agent .exe，且必须能确认它是对应作业中的唯一进程。通过 shell 或脚本启动的进程无法接收自动派发。重启工作台恢复出普通 shell 后，先重新运行 Agent，再移除旧绑定并附加当前进程。无法确认轮次的 Stop 不会直接提交为回复。优先使用[显式回复协议](../.agents/skills/dodo/references/group.md)。
 
 外部 CLI（Claude Code、Codex、Gemini、OpenCode、Cursor、AGY 等）也可挂载内置本地 Group MCP Server（`dodo mcp group`），通过标准 MCP 工具（`group_reply` / `group_read` / `group_members` / `group_decisions` / `group_round` / `group_search`）直接收发与交接，详见 [Group MCP Server 指南](group-mcp.md)。

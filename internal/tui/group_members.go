@@ -187,6 +187,9 @@ func (a *App) openGroupMembers(id string) {
 	items := make([]ModalItem, 0, len(members)+1)
 	for _, m := range groupRoster(members, nil) {
 		detail := m.AgentID
+		if m.Admin {
+			detail += a.dotSep() + "admin"
+		}
 		for _, s := range []string{m.effectiveModel(), m.effectiveEffort(), m.Role} {
 			if s != "" {
 				detail += a.dotSep() + s
@@ -249,6 +252,9 @@ func (a *App) filterGroupMembers(rows []groupMemberRow, query string) []groupMem
 		}, " "))
 		if m.Hidden {
 			hay += " hidden bg"
+		}
+		if m.Admin {
+			hay += " admin"
 		}
 		if strings.Contains(hay, q) {
 			out = append(out, m)
@@ -888,6 +894,14 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 			if tagAvail >= len(m.AgentID) {
 				a.put(cardX+2+aw+1, y, tagAvail, m.AgentID, cardBg.Foreground(a.palette.Muted))
 			}
+		} else if m.Admin {
+			badge := "★"
+			if a.ascii {
+				badge = "*"
+			}
+			if cardX+2+aw+1+displayWidth(badge) <= rmX {
+				a.put(cardX+2+aw+1, y, displayWidth(badge), badge, cardBg.Foreground(a.palette.Accent).Bold(true))
+			}
 		}
 		btn := core.Rect{X: rmX, Y: y, W: rmW, H: 1}
 		a.put(btn.X, btn.Y, btn.W, rmLabel, cardBg.Foreground(a.palette.Muted))
@@ -930,6 +944,9 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		remW := innerW - sw
 		if remW > 3 {
 			var tags []string
+			if m.Admin {
+				tags = append(tags, "admin")
+			}
 			if role := strings.TrimSpace(m.Role); role != "" {
 				tags = append(tags, role)
 			}
@@ -989,6 +1006,7 @@ func (a *App) editGroupMember(m group.Member) {
 	fields := []FormField{
 		newTextField("alias", "Alias", "Handle", m.Alias, true),
 		newTextField("role", "Role", "Optional", m.Role, false),
+		newToggleField("admin", "Group admin (can dispatch tasks & @all)", m.Admin),
 	}
 	online := m.Status != "offline" && m.PaneRef != ""
 	isSpawned := m.Source == group.SourceSpawned
@@ -1054,17 +1072,19 @@ func (a *App) editGroupMember(m group.Member) {
 		Subtitle:    a.cleanASCII(subtitle),
 		SubmitLabel: "Save",
 		Fields:      fields,
-		OnSubmit: func(v map[string]string, _ map[string]bool) error {
+		OnSubmit: func(v map[string]string, bools map[string]bool) error {
 			alias := group.NormalizeAlias(v["alias"])
 			if !group.ValidAlias(alias) {
 				return fmt.Errorf("invalid alias %q", v["alias"])
 			}
 			role := strings.TrimSpace(v["role"])
+			admin := bools["admin"]
 			req := group.UpdateMemberRequest{
 				Group:    m.GroupID,
 				Member:   m.ID,
 				NewAlias: alias,
 				Role:     &role,
+				Admin:    &admin,
 			}
 			if isSpawned {
 				if rawModel, hasModel := v["model"]; hasModel {

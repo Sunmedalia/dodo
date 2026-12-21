@@ -124,6 +124,7 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 		}
 		fields = append(fields, newToggleField("hidden", "Keep pane hidden (background)", true))
 	}
+	fields = append(fields, newToggleField("admin", "Group admin (can dispatch tasks & @all)", false))
 	fm := &FormModal{
 		Title:       "Add " + cand.DisplayName,
 		Subtitle:    "Click or press Enter to choose   Tab next   Ctrl+S add",
@@ -138,6 +139,7 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 				Group:           groupID,
 				Alias:           alias,
 				Role:            strings.TrimSpace(values["role"]),
+				Admin:           bools["admin"],
 				AutoSuffixAlias: true,
 			}
 			if cand.Kind == "running_pane" {
@@ -717,6 +719,9 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 	if role := strings.TrimSpace(m.Role); role != "" {
 		body = append(body, "Role: "+role)
 	}
+	if m.Admin {
+		body = append(body, "Admin: yes (can dispatch tasks & @all)")
+	}
 	var sessionParts []string
 	if m.Source != "" {
 		sessionParts = append(sessionParts, m.Source)
@@ -747,7 +752,39 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 			ModalItem{Label: "Restart in background", Detail: "Keep session hidden", Action: func() { a.reopenGroupMember(m, false) }},
 		)
 	}
-	items = append(items, ModalItem{Label: "Edit member…", Action: func() { a.editGroupMember(m) }}, ModalItem{Label: "Remove from group", Detail: m.Source, Action: func() { a.confirmRemoveGroupTarget(groupID, m) }})
+	toggleAdminLabel := "Set as admin"
+	toggleAdminDetail := "Allow direct task dispatch & @all"
+	nextAdmin := true
+	if m.Admin {
+		toggleAdminLabel = "Revoke admin"
+		toggleAdminDetail = "Remove direct task dispatch & @all"
+		nextAdmin = false
+	}
+	items = append(items,
+		ModalItem{
+			Label:  toggleAdminLabel,
+			Detail: toggleAdminDetail,
+			Action: func() {
+				updated, err := a.mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+					Group:  groupID,
+					Member: m.ID,
+					Admin:  &nextAdmin,
+				})
+				if err != nil {
+					a.Toast(err.Error())
+					return
+				}
+				a.groupList = sidebarGroupList{}
+				if nextAdmin {
+					a.Toast(fmt.Sprintf("Granted admin to @%s (can dispatch tasks & @all)", updated.Alias))
+				} else {
+					a.Toast(fmt.Sprintf("Revoked admin from @%s", updated.Alias))
+				}
+			},
+		},
+		ModalItem{Label: "Edit member…", Action: func() { a.editGroupMember(m) }},
+		ModalItem{Label: "Remove from group", Detail: m.Source, Action: func() { a.confirmRemoveGroupTarget(groupID, m) }},
+	)
 	a.openModal(&Modal{mouseSelect: true,
 		Title:     "@" + m.Alias + " (" + m.AgentID + ")",
 		BodyLines: body,

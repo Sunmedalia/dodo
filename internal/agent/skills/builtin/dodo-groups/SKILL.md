@@ -12,7 +12,7 @@ user-invocable: true
 
 ## 1. Reply Delivery (when `<group_context ... dispatch="gdsp_...">` arrives)
 
-- **Dodo Native Agent**: call `GroupPost` with `group`, `dispatch`, `reply_to`, and Markdown `body`. Add `handoff_to: [alias]` only when explicitly handing off to a peer.
+- **Dodo Native Agent**: call `GroupPost` with `group`, `dispatch`, `reply_to`, and Markdown `body`. Add `handoff_to: [alias]` only when explicitly handing off to a peer (pass `[]` to suppress auto-dispatch). Group Admins (`admin: true`) can also dispatch directly by mentioning `@alias`/`@all` in `GroupPost` (with or without `dispatch`) or running `dodo group send`.
 - **Codex / AGY (marked envelope)**: reply directly with `BEGIN-<dispatch>` alone on the first line, blank lines around your answer, and `END-<dispatch>` alone on the last line. Never invoke `dodo group reply`, access Unix sockets, write Dodo storage, or request sandbox exceptions for delivery.
 - **Other external CLIs**: prefer `dodo group reply --group "$DODO_GROUP_ID" --dispatch <gdsp_...> --reply-to <gmsg_...> --stdin <<'EOF'` so quotes, backticks, and `$vars` stay intact.
 
@@ -27,6 +27,7 @@ user-invocable: true
 | `/critique [@a @b] [round] [--no-anonymous]` | Cross-critique of finished initial reviews (anonymous by default). |
 | `/council @a @b --chair @c <prompt>` | 3-stage review: independent initials → blind critique → chair synthesis. |
 | `/summarize @alias [seq\|code]` | Ask one member to summarize a finished round. |
+| `/admin [@alias [on\|off]]` | List admins, or grant/revoke Group Admin so a member can directly dispatch tasks & `@all` (bounded by Loop Guard, budget, and blind/critique/summary rules). |
 | `/decision <text>` | Pin an authoritative human decision without waking members. |
 | `/stop [@alias]` | Cancel dispatches and send `Esc` to interrupt actively running external CLI turns. |
 | `/clear` | Stop turns, clear history & session digests, and reset spawned member panes (`dodo` clear, `codex`/`pi`/`opencode`/`agy`/`cursor` `/new`, `claude`/`gemini`/others `/clear`). Attached panes are never cleared. |

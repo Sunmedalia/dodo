@@ -12,7 +12,22 @@ import (
 	"time"
 )
 
-func runPlatformCommand(ctx context.Context, root, cwd string, req CommandRequest, env []string, onOutput func([]byte)) (CommandResult, error) {
+func runTrackedCmd(cmd *exec.Cmd, onPID func(pid int) func()) error {
+	if onPID == nil {
+		return cmd.Run()
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if cmd.Process != nil && cmd.Process.Pid > 0 {
+		if cleanup := onPID(cmd.Process.Pid); cleanup != nil {
+			defer cleanup()
+		}
+	}
+	return cmd.Wait()
+}
+
+func runPlatformCommand(ctx context.Context, root, cwd string, req CommandRequest, env []string, onOutput func([]byte), onPID func(pid int) func()) (CommandResult, error) {
 	var (
 		cmd         *exec.Cmd
 		sandboxEnv  []string
@@ -87,7 +102,7 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 	prepareCmd(cmd, sandboxEnv)
 
 	start := time.Now()
-	runErr := cmd.Run()
+	runErr := runTrackedCmd(cmd, onPID)
 	elapsed := time.Since(start)
 	killCommandProcGroup(cmd)
 
@@ -95,7 +110,7 @@ func runPlatformCommand(ctx context.Context, root, cwd string, req CommandReques
 		usedDirect = false
 		cmd, sandboxEnv, sandboxWarn = buildSandboxedShellCommand(ctx, root, cwd, req.Command, req.Sandbox, req.SandboxExtraWriteRoots)
 		prepareCmd(cmd, sandboxEnv)
-		runErr = cmd.Run()
+		runErr = runTrackedCmd(cmd, onPID)
 		elapsed = time.Since(start)
 		killCommandProcGroup(cmd)
 	}

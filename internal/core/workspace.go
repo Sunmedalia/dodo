@@ -644,6 +644,9 @@ type WorkspaceManager struct {
 	inboxPanesMu    sync.Mutex
 	inboxOwnedPanes map[string]bool
 
+	agentCmdPIDMu sync.Mutex
+	agentCmdPIDs  map[int]string
+
 	// Tracked lifecycle context for background workspace tasks (e.g. initial
 	// tree index scan) so Close() cancels and waits before closing backend.
 	bgMu     sync.Mutex
@@ -1831,6 +1834,9 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		paneID := id
 		paneUID := p.UID
 		p.Agent.orchestrationTools = append(m.workerTools(paneUID, termOpts.ExtraEnv), m.groupTools(paneUID)...)
+		p.Agent.SetCommandPIDHook(func(pid int) func() {
+			return m.registerAgentCmdPID(pid, paneUID)
+		})
 		p.Agent.SetInboxHandler(func(ctx context.Context, req tools.InboxRequest) (string, error) {
 			agName := config.NativeAgentID
 			if snap := p.Agent.summary(); snap.AgentID != "" {

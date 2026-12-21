@@ -16,7 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 5
+const schemaVersion = 6
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS group_members (
     model_override    TEXT NOT NULL DEFAULT '',
     reasoning_effort  TEXT NOT NULL DEFAULT '',
     privilege_mode    TEXT NOT NULL DEFAULT '',
+    is_admin          INTEGER NOT NULL DEFAULT 0,
     last_seen_seq     INTEGER NOT NULL DEFAULT 0,
     joined_at         INTEGER NOT NULL,
     UNIQUE(group_id, alias)
@@ -220,6 +221,16 @@ PRAGMA user_version=2;`)
 		}
 		if err == nil {
 			_, err = db.Exec(`PRAGMA user_version=5`)
+		}
+	}
+	if err == nil && ver < 6 {
+		var exists bool
+		err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_members') WHERE name='is_admin')`).Scan(&exists)
+		if err == nil && !exists {
+			_, err = db.Exec(`ALTER TABLE group_members ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`)
+		}
+		if err == nil {
+			_, err = db.Exec(`PRAGMA user_version=6`)
 		}
 	}
 	if err == nil {
@@ -499,20 +510,21 @@ func (s *Store) DeleteGroup(ref string) (Group, error) {
 
 const memberSelectCols = `id, group_id, alias, agent_id, display_name, role, source,
 	pane_uid, workspace_uid, worktree_mode, managed_hidden,
-	provider_override, model_override, reasoning_effort, privilege_mode, last_seen_seq, joined_at`
+	provider_override, model_override, reasoning_effort, privilege_mode, is_admin, last_seen_seq, joined_at`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
-	var hiddenInt int
+	var hiddenInt, adminInt int
 	var joinedMs int64
 	if err := row.Scan(
 		&m.ID, &m.GroupID, &m.Alias, &m.AgentID, &m.DisplayName, &m.Role, &m.Source,
 		&m.PaneUID, &m.WorkspaceUID, &m.WorktreeMode, &hiddenInt,
-		&m.ProviderOverride, &m.ModelOverride, &m.ReasoningEffort, &m.PrivilegeMode, &m.LastSeenSeq, &joinedMs,
+		&m.ProviderOverride, &m.ModelOverride, &m.ReasoningEffort, &m.PrivilegeMode, &adminInt, &m.LastSeenSeq, &joinedMs,
 	); err != nil {
 		return Member{}, err
 	}
 	m.ManagedHidden = hiddenInt != 0
+	m.Admin = adminInt != 0
 	m.JoinedAt = time.UnixMilli(joinedMs)
 	return m, nil
 }
@@ -666,11 +678,15 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 	if m.ManagedHidden {
 		hiddenInt = 1
 	}
+	adminInt := 0
+	if m.Admin {
+		adminInt = 1
+	}
 	if _, err := tx.Exec(
-		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.GroupID, m.Alias, m.AgentID, m.DisplayName, m.Role, m.Source,
 		m.PaneUID, m.WorkspaceUID, m.WorktreeMode, hiddenInt,
-		m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
+		m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, adminInt, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
 	); err != nil {
 		return Member{}, err
 	}
@@ -716,13 +732,17 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 	if m.ManagedHidden {
 		hiddenInt = 1
 	}
+	adminInt := 0
+	if m.Admin {
+		adminInt = 1
+	}
 	if _, err := s.db.Exec(
 		`UPDATE group_members
 		 SET alias = ?, display_name = ?, role = ?, source = ?, pane_uid = ?, workspace_uid = ?,
-		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, privilege_mode = ?, last_seen_seq = ?
+		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, privilege_mode = ?, is_admin = ?, last_seen_seq = ?
 		 WHERE id = ?`,
 		m.Alias, m.DisplayName, m.Role, m.Source, m.PaneUID, m.WorkspaceUID,
-		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, m.LastSeenSeq, m.ID,
+		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, adminInt, m.LastSeenSeq, m.ID,
 	); err != nil {
 		if m.Alias != oldAlias && strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return Member{}, fmt.Errorf("%w: @%s", ErrAliasTaken, m.Alias)

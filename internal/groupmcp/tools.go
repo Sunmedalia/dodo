@@ -197,6 +197,7 @@ type memberView struct {
 	PaneRef         string    `json:"paneRef,omitempty"`
 	SessionResumed  bool      `json:"sessionResumed,omitempty"`
 	LastSeenSeq     int64     `json:"lastSeenSeq,omitempty"`
+	Admin           bool      `json:"admin,omitempty"`
 	JoinedAt        time.Time `json:"joinedAt,omitempty"`
 }
 
@@ -221,6 +222,7 @@ func projectMembers(members []group.Member) []memberView {
 			PaneRef:         m.PaneRef,
 			SessionResumed:  m.SessionResumed,
 			LastSeenSeq:     m.LastSeenSeq,
+			Admin:           m.Admin,
 			JoinedAt:        m.JoinedAt,
 		})
 	}
@@ -400,11 +402,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	switch name {
 	case ToolGroupReply:
 		var in struct {
-			Group     string   `json:"group"`
-			Dispatch  string   `json:"dispatch"`
-			ReplyTo   string   `json:"reply_to"`
-			Body      string   `json:"body"`
-			HandoffTo []string `json:"handoff_to"`
+			Group     string    `json:"group"`
+			Dispatch  string    `json:"dispatch"`
+			ReplyTo   string    `json:"reply_to"`
+			Body      string    `json:"body"`
+			HandoffTo *[]string `json:"handoff_to"`
 		}
 		if err := decodeStrictArgs(rawArgs, &in); err != nil {
 			return errorResult(err.Error())
@@ -418,27 +420,46 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		groupRef, _ := s.resolveGroup(in.Group, false)
 		var handoff []string
-		for _, h := range in.HandoffTo {
-			if trimmed := strings.TrimSpace(h); trimmed != "" {
-				handoff = append(handoff, trimmed)
+		handoffExplicit := in.HandoffTo != nil
+		if in.HandoffTo != nil {
+			for _, h := range *in.HandoffTo {
+				if trimmed := strings.TrimSpace(h); trimmed != "" {
+					handoff = append(handoff, trimmed)
+				}
 			}
 		}
 		resp, err := s.callBackend(ctx, group.Request{
-			Op:         "group.reply",
-			Group:      groupRef,
-			DispatchID: dispatchID,
-			ReplyTo:    strings.TrimSpace(in.ReplyTo),
-			Body:       in.Body,
-			HandoffTo:  handoff,
+			Op:              "group.reply",
+			Group:           groupRef,
+			DispatchID:      dispatchID,
+			ReplyTo:         strings.TrimSpace(in.ReplyTo),
+			Body:            in.Body,
+			HandoffTo:       handoff,
+			HandoffExplicit: handoffExplicit,
 		})
 		if err != nil {
 			return errorResult(err.Error())
 		}
+		dispatchedTo := make([]string, 0, len(resp.Dispatches))
+		projectedDisps := make([]dispatchView, 0, len(resp.Dispatches))
+		for i := range resp.Dispatches {
+			dispatchedTo = append(dispatchedTo, resp.Dispatches[i].MemberAlias)
+			projectedDisps = append(projectedDisps, *projectDispatch(&resp.Dispatches[i], true))
+		}
 		out := map[string]any{
-			"ok":       resp.OK,
-			"settled":  resp.Settled,
-			"message":  projectMessage(resp.Message),
-			"dispatch": projectDispatch(resp.Dispatch, true),
+			"ok":             resp.OK,
+			"settled":        resp.Settled,
+			"message":        projectMessage(resp.Message),
+			"dispatch":       projectDispatch(resp.Dispatch, true),
+			"dispatch_count": len(resp.Dispatches),
+			"dispatched_to":  dispatchedTo,
+			"loop_paused":    resp.LoopPaused,
+		}
+		if len(projectedDisps) > 0 {
+			out["dispatches"] = projectedDisps
+		}
+		if resp.Warning != "" {
+			out["warning"] = resp.Warning
 		}
 		if resp.Message != nil {
 			out["code"] = resp.Message.Code

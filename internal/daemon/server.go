@@ -540,7 +540,7 @@ func (s *Server) handleControl(conn net.Conn, hello HelloRequest) {
 	}
 
 	_ = conn.SetReadDeadline(time.Time{})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(WithControlPeerPID(context.Background(), connPeerPID(conn)))
 	defer cancel()
 
 	// Cancel ctx when the daemon shuts down or client disconnects mid-request.
@@ -599,7 +599,7 @@ func (s *Server) handleSubscribe(conn net.Conn, hello HelloRequest) {
 	}
 
 	_ = conn.SetReadDeadline(time.Time{})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(WithControlPeerPID(context.Background(), connPeerPID(conn)))
 	defer cancel()
 
 	stopWatch := make(chan struct{})

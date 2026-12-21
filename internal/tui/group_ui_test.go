@@ -388,8 +388,8 @@ func TestGroupAddFields(t *testing.T) {
 		}
 	}
 	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "pi", Kind: "running_pane"})
-	if len(a.formModal.Fields) != 2 {
-		t.Fatal("attached pane should keep its settings")
+	if len(a.formModal.Fields) != 3 || a.formModal.Fields[2].Key != "admin" {
+		t.Fatal("attached pane should keep its launch settings and only add admin toggle")
 	}
 }
 
@@ -1289,5 +1289,33 @@ func TestGroupComposerMatchesDodoFeatures(t *testing.T) {
 	v.bind(origGID)
 	if v.histSearchActive || v.pastePreviewID != 0 {
 		t.Fatal("expected bind back to clear saved transient popovers")
+	}
+}
+
+func TestGroupAdminSlashCommand(t *testing.T) {
+	a, m := newTestGroupApp(t)
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "dodo", AgentID: "dodo", PaneUID: "pn_dodo", Source: group.SourceAttached}, false); err != nil {
+		t.Fatal(err)
+	}
+	v := newGroupPaneView()
+	v.bind(g.ID)
+
+	a.handleGroupSlashCmd(nil, v, "/admin", "@dodo")
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil || len(members) != 1 || !members[0].Admin {
+		t.Fatalf("expected /admin @dodo to grant admin, got %+v err=%v", members, err)
+	}
+	a.handleGroupSlashCmd(nil, v, "/admin", "@dodo off")
+	members, err = e.Store().ListMembers(g.ID)
+	if err != nil || len(members) != 1 || members[0].Admin {
+		t.Fatalf("expected /admin @dodo off to revoke admin, got %+v err=%v", members, err)
 	}
 }

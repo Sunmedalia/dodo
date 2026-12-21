@@ -81,6 +81,7 @@ type GroupPresetMember struct {
 	Effort        string `json:"effort,omitempty"`
 	Worktree      string `json:"worktree,omitempty"`
 	Hidden        *bool  `json:"hidden,omitempty"`
+	Admin         bool   `json:"admin,omitempty"`
 }
 
 // Clone returns a deep copy of a preset member definition.

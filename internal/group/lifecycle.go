@@ -16,6 +16,7 @@ type PresetMemberInfo struct {
 	Effort        string `json:"effort,omitempty"`
 	Worktree      string `json:"worktree,omitempty"`
 	Hidden        *bool  `json:"hidden,omitempty"`
+	Admin         bool   `json:"admin,omitempty"`
 }
 
 // PresetInfo describes an available group preset returned by group.presets.
@@ -58,6 +59,7 @@ type UpdateMemberRequest struct {
 	PrivilegeMode    *string `json:"privilegeMode,omitempty"`
 	ReasoningEffort  *string `json:"reasoningEffort,omitempty"`
 	WorktreeMode     *string `json:"worktreeMode,omitempty"`
+	Admin            *bool   `json:"admin,omitempty"`
 	Restart          bool    `json:"restart,omitempty"`
 }
 

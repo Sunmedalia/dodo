@@ -185,3 +185,27 @@ func listSessionMembers(sid int) []sessionMember {
 	}
 	return members
 }
+
+// ParentPID returns the parent process ID of pid, or 0 if unavailable.
+func ParentPID(pid int) int {
+	if pid <= 0 {
+		return 0
+	}
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || kp == nil {
+		return 0
+	}
+	return int(kp.Eproc.Ppid)
+}
+
+// ProcessSessionID returns the POSIX session ID of pid, or 0 if unavailable.
+func ProcessSessionID(pid int) int {
+	if pid <= 0 {
+		return 0
+	}
+	sid, err := unix.Getsid(pid)
+	if err != nil || sid <= 0 {
+		return 0
+	}
+	return sid
+}
