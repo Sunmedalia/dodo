@@ -21,8 +21,8 @@ func TestSingleGlyphToolHeadersAndMiddlePathTruncation(t *testing.T) {
 		Collapsed:  true,
 		Summary:    "Read 120 lines",
 	}, 80, " · 42ms")
-	if !strings.HasPrefix(doneRow.text, "● Read ") {
-		t.Fatalf("expected single '● ' prefix without caret, got %q", doneRow.text)
+	if !strings.HasPrefix(doneRow.text, "  ● Read ") {
+		t.Fatalf("expected 2-col indented single '  ● ' prefix without caret, got %q", doneRow.text)
 	}
 	if !strings.Contains(doneRow.text, "Read 120 lines") || !strings.Contains(doneRow.text, "42ms") {
 		t.Fatalf("expected inline summary and duration on single Read row, got %q", doneRow.text)
@@ -35,8 +35,8 @@ func TestSingleGlyphToolHeadersAndMiddlePathTruncation(t *testing.T) {
 		ToolStatus: "failed",
 		Collapsed:  true,
 	}, 80, "")
-	if !strings.HasPrefix(failRow.text, "✗ Bash ") {
-		t.Fatalf("expected '✗ ' failure prefix, got %q", failRow.text)
+	if !strings.HasPrefix(failRow.text, "  ✗ Bash ") {
+		t.Fatalf("expected '  ✗ ' failure prefix, got %q", failRow.text)
 	}
 
 	// Narrow width middle-truncates long paths while preserving the basename.
@@ -91,8 +91,8 @@ func TestLiveExplorationGroupAndExpandedTreeIndent(t *testing.T) {
 	scr.Clear()
 	app.drawAgentTranscript(r, failSnap, v, p.Agent)
 	expTxt := screenText(scr)
-	if !strings.Contains(expTxt, "│ ● Read a.go") || !strings.Contains(expTxt, "╰ ● Grep foo") {
-		t.Fatalf("expected expanded group children indented with tree lines:\n%s", expTxt)
+	if !strings.Contains(expTxt, "    │ ● Read a.go") || !strings.Contains(expTxt, "    ╰ ● Grep foo") {
+		t.Fatalf("expected expanded group children nested under col 4 with tree lines:\n%s", expTxt)
 	}
 }
 
@@ -399,5 +399,102 @@ func TestPR77ReviewRegressions(t *testing.T) {
 	app.drawAgentTranscript(r, expLiveSnap, v, p.Agent)
 	if strings.Contains(screenText(scr), "Thinking…") {
 		t.Fatalf("unexpected Thinking… pulse below expanded running exploration group:\n%s", screenText(scr))
+	}
+}
+
+func TestThreeTierVisualHierarchy(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	app, scr, _, _ := newTestApp(t, 100, 32)
+	app.SetTheme("github-dark", false)
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.agentView(p.ID)
+	r := core.Rect{X: 0, Y: 0, W: 80, H: 28}
+
+	// 1. User input uses Raised background, ┃ ❯ prefix, and bold FG text.
+	uRows := app.transcriptRows(core.TranscriptItem{
+		Kind: core.ItemUser,
+		Text: "Fix the sidebar layout",
+	}, 70, "", false)
+	if len(uRows) != 1 || !strings.HasPrefix(uRows[0].text, "┃ ❯ Fix") {
+		t.Fatalf("expected user card prefix '┃ ❯ ', got %+v", uRows)
+	}
+	if uRows[0].style.GetBackground() != app.palette.Raised {
+		t.Fatalf("expected user card on Raised background, got %v vs %v", uRows[0].style.GetBackground(), app.palette.Raised)
+	}
+	foundBoldPrompt := false
+	for _, rn := range uRows[0].runs {
+		if strings.Contains(rn.text, "Fix") && rn.style.HasBold() && rn.style.GetForeground() == app.palette.FG {
+			foundBoldPrompt = true
+		}
+	}
+	if !foundBoldPrompt {
+		t.Fatalf("expected bold FG user prompt text, got %+v", uRows[0].runs)
+	}
+
+	// 2. Thinking block is indented 2 cols, dimmed Disabled fg, with ◌ Thought & ┆ rail.
+	thRows := app.transcriptRows(core.TranscriptItem{
+		Kind:       core.ItemThinking,
+		Text:       "Consider layout options\nCheck contrast",
+		Finished:   true,
+		Collapsed:  false,
+		DurationMs: 1800,
+	}, 70, config.ThinkingDisplayExpanded, false)
+	if len(thRows) < 3 || !strings.HasPrefix(thRows[0].text, "  ▾ Thought for 1.8s") {
+		t.Fatalf("expected indented thinking header, got %+v", thRows)
+	}
+	if thRows[0].style.GetForeground() != app.palette.Disabled || !thRows[0].style.HasDim() {
+		t.Fatalf("expected dimmed Disabled thinking header, got fg=%v dim=%v", thRows[0].style.GetForeground(), thRows[0].style.HasDim())
+	}
+	if !strings.HasPrefix(thRows[1].text, "    ┆ ") {
+		t.Fatalf("expected dashed '    ┆ ' thinking rail, got %q", thRows[1].text)
+	}
+
+	// 3. Routine tool header is muted non-bold (subordinate to conclusion); failed tool keeps bold verb.
+	okHdr := app.renderToolItemHeaderLine(core.TranscriptItem{
+		Kind:       core.ItemToolCall,
+		ToolName:   "Read",
+		Title:      "Read main.go",
+		ToolStatus: "done",
+		Collapsed:  true,
+	}, 70, "")
+	if okHdr.runs[1].style.HasBold() || okHdr.runs[1].style.GetForeground() != app.palette.Muted {
+		t.Fatalf("expected calm non-bold muted verb on routine tool, got %+v", okHdr.runs[1])
+	}
+	failHdr := app.renderToolItemHeaderLine(core.TranscriptItem{
+		Kind:       core.ItemToolCall,
+		ToolName:   "Bash",
+		Title:      "Bash go test",
+		ToolStatus: "failed",
+		Collapsed:  true,
+	}, 70, "")
+	if !failHdr.runs[1].style.HasBold() || failHdr.runs[1].style.GetForeground() != app.palette.FG {
+		t.Fatalf("expected bold FG verb on failed tool, got %+v", failHdr.runs[1])
+	}
+
+	// 4. Full transcript separates User Input, Thinking/Tools, Assistant Conclusion (◆ dodo), and Turn 2 divider (─).
+	snap := core.AgentSnapshot{
+		AgentName:       "dodo",
+		ThinkingDisplay: config.ThinkingDisplayStreamCollapse,
+		Items: []core.TranscriptItem{
+			{ID: "u1", Kind: core.ItemUser, Text: "First request"},
+			{ID: "t1", Kind: core.ItemThinking, Text: "Analyze code", Finished: true, Collapsed: true, DurationMs: 900},
+			{ID: "b1", Kind: core.ItemToolCall, ToolName: "Bash", Title: "Bash go test", ToolStatus: "done", Collapsed: true, Summary: "ok"},
+			{ID: "a1", Kind: core.ItemAssistant, Text: "Conclusion ready."},
+			{ID: "u2", Kind: core.ItemUser, Text: "Second request"},
+		},
+	}
+	scr.Clear()
+	app.drawAgentTranscript(r, snap, v, p.Agent)
+	txt := screenText(scr)
+	for _, want := range []string{"┃ ❯ First request", "  ◌ Thought for 900ms", "  ● Bash go test", "◆ dodo", "Conclusion ready.", "────────", "┃ ❯ Second request"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("missing %q in three-tier transcript:\n%s", want, txt)
+		}
+	}
+	// First turn must NOT start with a divider line.
+	firstLine := strings.Split(txt, "\n")[0]
+	if strings.Contains(firstLine, "────") || !strings.Contains(firstLine, "┃ ❯ First request") {
+		t.Fatalf("expected turn 1 to start directly without leading divider, got %q", firstLine)
 	}
 }

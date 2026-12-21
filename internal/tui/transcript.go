@@ -356,22 +356,50 @@ func needsSpacerBetween(prevKind, nextKind transcriptBlockKind, prevMultiLine bo
 
 const groupChildIndentW = 4
 
+func stripLeadingTwoSpaces(runs []styledRun) []styledRun {
+	if len(runs) == 0 {
+		return nil
+	}
+	out := make([]styledRun, 0, len(runs))
+	rem := 2
+	for _, rn := range runs {
+		if rem > 0 {
+			txt := rn.text
+			for rem > 0 && strings.HasPrefix(txt, " ") {
+				txt = txt[1:]
+				rem--
+			}
+			if txt == "" {
+				continue
+			}
+			rn.text = txt
+		}
+		out = append(out, rn)
+	}
+	return out
+}
+
 func (a *App) indentGroupChildRows(rows []renderedLine, isLast bool) ([]renderedLine, []string) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	headPrefix := "  │ "
-	contPrefix := "  │ "
+	// Child tool/thinking rows already carry a 2-col process-channel indent.
+	// Strip those 2 leading spaces and prepend a 6-col nested tree rail so the
+	// net added width stays exactly groupChildIndentW (4 cols):
+	//   top-level group: col 2 ("  ● Explored")
+	//   nested children: col 4 ("    │ ● Read a.go", "    ╰ ● Grep foo")
+	headPrefix := "    │ "
+	contPrefix := "    │ "
 	if isLast {
-		headPrefix = "  ╰ "
-		contPrefix = "    "
+		headPrefix = "    ╰ "
+		contPrefix = "      "
 	}
 	if a.ascii {
-		headPrefix = "  | "
-		contPrefix = "  | "
+		headPrefix = "    | "
+		contPrefix = "    | "
 		if isLast {
-			headPrefix = "  `-"
-			contPrefix = "    "
+			headPrefix = "    `-"
+			contPrefix = "      "
 		}
 	}
 	out := make([]renderedLine, len(rows))
@@ -382,11 +410,15 @@ func (a *App) indentGroupChildRows(rows []renderedLine, isLast bool) ([]rendered
 			pfx = headPrefix
 		}
 		var runs []styledRun
-		runs = append(runs, styledRun{text: pfx, style: a.styles.Border})
+		runs = append(runs, styledRun{text: pfx, style: a.styles.Border.Dim(true)})
 		if len(row.runs) > 0 {
-			runs = append(runs, row.runs...)
+			runs = append(runs, stripLeadingTwoSpaces(row.runs)...)
 		} else if row.text != "" {
-			runs = append(runs, styledRun{text: row.text, style: row.style})
+			txt := row.text
+			for k := 0; k < 2 && strings.HasPrefix(txt, " "); k++ {
+				txt = txt[1:]
+			}
+			runs = append(runs, styledRun{text: txt, style: row.style})
 		}
 		indented := newRunsLine(row.style, row.fill, runs...)
 		indented.codeBlockNum = row.codeBlockNum
@@ -489,12 +521,30 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		blocks = append(blocks, transcriptBlock{start: total, rows: spacerRow, plainLines: spacerPlain})
 		total++
 	}
+	addTurnDivider := func() {
+		addSpacer()
+		ch := "─"
+		if a.ascii {
+			ch = "-"
+		}
+		divRow := renderedLine{text: strings.Repeat(ch, max(4, w)), style: a.styles.Border.Dim(true)}
+		blocks = append(blocks, transcriptBlock{
+			start:      total,
+			rows:       []renderedLine{divRow},
+			plainLines: []string{renderedLinePlainText(divRow)},
+		})
+		total++
+	}
 	add := func(id, itemID string, kind transcriptBlockKind, renderW int, groupChild, groupLast bool, rows []renderedLine, plainLines []string, skipSpacer bool) {
 		if len(rows) == 0 {
 			return
 		}
 		if !skipSpacer && needsSpacerBetween(prevKind, kind, prevMultiLine) {
-			addSpacer()
+			if kind == blockUser {
+				addTurnDivider()
+			} else {
+				addSpacer()
+			}
 		}
 		if id != "" {
 			v.blocks = append(v.blocks, id)
@@ -646,6 +696,28 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			if needsSpacerBetween(prevKind, blockAssistant, prevMultiLine) {
 				addSpacer()
 			}
+			// Anchor the Assistant conclusion flush-left at col 0 with a crisp role badge
+			// whenever separating from user input/process or when an agent name is known.
+			if prevKind != blockAssistant && (prevKind != blockNone || snap.AgentName != "") {
+				badge := "◆ "
+				if a.ascii {
+					badge = "* "
+				}
+				agentLbl := snap.AgentName
+				if agentLbl == "" {
+					agentLbl = "dodo"
+				}
+				hdrRow := newRunsLine(a.styles.Base, false,
+					styledRun{text: badge, style: a.styles.Accent.Bold(true)},
+					styledRun{text: agentLbl, style: a.styles.Base.Bold(true)},
+				)
+				blocks = append(blocks, transcriptBlock{
+					start:      total,
+					rows:       []renderedLine{hdrRow},
+					plainLines: []string{renderedLinePlainText(hdrRow)},
+				})
+				total++
+			}
 			blockStart := total
 			msgID := "msg:" + it.ID
 			v.copyTargets = append(v.copyTargets, msgID)
@@ -686,30 +758,31 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				if !ok || cg.explores != explores || cg.reads != reads || cg.searches != searches || cg.running != running || !animCheck || cg.durLabel != durLabel || cg.activeKey != activeKey || cg.expanded != expanded || cg.palette != a.palette || cg.ascii != a.ascii {
 					checks := explores - reads - searches
 					counts := formatExplorationCounts(reads, searches, checks)
+					quietSt := a.processDimStyle()
 					var headRuns []styledRun
 					if running > 0 {
 						headRuns = append(headRuns,
-							styledRun{text: spinnerGlyph(a.animFrame, a.ascii) + " ", style: a.styles.Accent},
-							styledRun{text: "Exploring", style: a.styles.Base.Bold(true)},
+							styledRun{text: "  " + spinnerGlyph(a.animFrame, a.ascii) + " ", style: a.styles.Accent},
+							styledRun{text: "Exploring", style: a.styles.Muted},
 						)
 					} else {
-						dot := "● "
+						dot := "  ● "
 						if a.ascii {
-							dot = "* "
+							dot = "  * "
 						}
 						headRuns = append(headRuns,
 							styledRun{text: dot, style: a.styles.Success},
-							styledRun{text: "Explored", style: a.styles.Base.Bold(true)},
+							styledRun{text: "Explored", style: a.styles.Muted},
 						)
 					}
 					if counts != "" {
 						headRuns = append(headRuns,
-							styledRun{text: "  " + counts, style: a.styles.Muted},
+							styledRun{text: "  " + counts, style: quietSt},
 						)
 					}
 					if durLabel != "" {
 						headRuns = append(headRuns,
-							styledRun{text: a.dotSep() + durLabel, style: a.styles.Muted},
+							styledRun{text: a.dotSep() + durLabel, style: quietSt},
 						)
 					}
 					headRow := newRunsLine(a.styles.Base, false, headRuns...)
@@ -717,21 +790,21 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					plain := []string{renderedLinePlainText(headRow)}
 					if running > 0 && !expanded {
 						for idx, at := range activeTitles {
-							conn := "  ⎿ "
+							conn := "    ⎿ "
 							if idx > 0 {
-								conn = "    "
+								conn = "      "
 							}
 							if a.ascii {
-								conn = "  `- "
+								conn = "    `- "
 								if idx > 0 {
-									conn = "     "
+									conn = "       "
 								}
 							}
 							subAvail := max(4, w-displayWidth(conn))
 							subText := fitMiddlePath(at, subAvail, a.ascii)
 							subRow := newRunsLine(a.styles.Base, false,
-								styledRun{text: conn, style: a.styles.Border},
-								styledRun{text: subText, style: a.styles.Muted},
+								styledRun{text: conn, style: a.styles.Border.Dim(true)},
+								styledRun{text: subText, style: quietSt},
 							)
 							rows = append(rows, subRow)
 							plain = append(plain, renderedLinePlainText(subRow))
@@ -799,9 +872,10 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				label = "Thinking..."
 			}
 		}
+		quietSt := a.processDimStyle()
 		runs := []styledRun{
-			{text: spinnerGlyph(a.animFrame, a.ascii) + " ", style: a.styles.Accent},
-			{text: label, style: a.styles.Muted.Bold(true)},
+			{text: "  " + spinnerGlyph(a.animFrame, a.ascii) + " ", style: a.styles.Accent},
+			{text: label, style: quietSt},
 		}
 		if !snap.TurnStartedAt.IsZero() {
 			if sec := int(time.Since(snap.TurnStartedAt).Seconds()); sec >= 1 {
@@ -809,12 +883,12 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				if sec >= 60 {
 					elapsed = fmt.Sprintf("%dm%02ds", sec/60, sec%60)
 				}
-				runs = append(runs, styledRun{text: " " + elapsed, style: a.styles.Muted})
+				runs = append(runs, styledRun{text: " " + elapsed, style: quietSt})
 			}
 		}
-		if w >= 30 {
+		if w >= 32 {
 			runs = append(runs,
-				styledRun{text: a.dotSep() + "Esc to stop", style: a.styles.Muted},
+				styledRun{text: a.dotSep() + "Esc to stop", style: quietSt},
 			)
 		}
 		workRow := newRunsLine(a.styles.Base, false, runs...)
@@ -1174,57 +1248,66 @@ func (a *App) renderLiveItemHeader(it core.TranscriptItem, w int, dur string) re
 	}
 }
 
+func (a *App) processDimStyle() tcell.Style {
+	if a.palette.NoColor {
+		return a.styles.Base.Dim(true)
+	}
+	return a.styles.Base.Foreground(a.palette.Disabled).Dim(true)
+}
+
 func (a *App) renderThinkingHeaderLine(it core.TranscriptItem, w int, dur string) renderedLine {
-	headerSt := a.styles.Muted
-	var header string
+	dimSt := a.processDimStyle()
 	if !it.Finished {
 		spin := spinnerGlyph(a.animFrame, a.ascii)
-		header = spin + " Thinking" + dur
-		headerSt = a.styles.Muted.Bold(true)
-	} else {
-		ms := it.DurationMs
-		durShort := formatDurationShort(ms)
-		baseLabel := "Thought"
-		if durShort != "" {
-			baseLabel = "Thought for " + durShort
-		}
-		if it.Collapsed {
-			dot := "· "
-			if a.ascii {
-				dot = "* "
-			}
-			header = dot + baseLabel
-			if sum := thinkingSummary(it.Text); sum != "" {
-				sep := a.dotSep()
-				rem := w - displayWidth(header) - displayWidth(sep)
-				if rem >= 8 {
-					header += sep + fitLabelASCII(sum, rem, a.ascii)
-				}
-			}
-		} else {
-			header = a.arrow(false) + " " + baseLabel
-		}
+		text := fitLabelASCII("  "+spin+" Thinking"+dur, w, a.ascii)
+		return newRunsLine(dimSt, false,
+			styledRun{text: "  " + spin + " ", style: a.styles.Muted},
+			styledRun{text: fitLabelASCII("Thinking"+dur, max(1, w-4), a.ascii), style: dimSt},
+		).withText(text)
 	}
-	return renderedLine{text: fitLabelASCII(header, w, a.ascii), style: headerSt}
+	ms := it.DurationMs
+	durShort := formatDurationShort(ms)
+	baseLabel := "Thought"
+	if durShort != "" {
+		baseLabel = "Thought for " + durShort
+	}
+	var header string
+	if it.Collapsed {
+		dot := "  ◌ "
+		if a.ascii {
+			dot = "  ~ "
+		}
+		header = dot + baseLabel
+		if sum := thinkingSummary(it.Text); sum != "" {
+			sep := a.dotSep()
+			rem := w - displayWidth(header) - displayWidth(sep)
+			if rem >= 8 {
+				header += sep + fitLabelASCII(sum, rem, a.ascii)
+			}
+		}
+	} else {
+		header = "  " + a.arrow(false) + " " + baseLabel
+	}
+	return renderedLine{text: fitLabelASCII(header, w, a.ascii), style: dimSt}
 }
 
 func (a *App) renderToolItemHeaderLine(it core.TranscriptItem, w int, dur string) renderedLine {
-	icon, st := "● ", a.styles.Success
+	icon, st := "  ● ", a.styles.Success
 	if a.ascii {
-		icon = "* "
+		icon = "  * "
 	}
 	switch it.ToolStatus {
 	case "running":
-		icon, st = spinnerGlyph(a.animFrame, a.ascii)+" ", a.styles.Accent
+		icon, st = "  "+spinnerGlyph(a.animFrame, a.ascii)+" ", a.styles.Accent
 	case "failed":
-		icon, st = "✗ ", a.styles.Danger
+		icon, st = "  ✗ ", a.styles.Danger
 		if a.ascii {
-			icon = "! "
+			icon = "  ! "
 		}
 	case "stopped":
-		icon, st = "○ ", a.styles.Muted
+		icon, st = "  ○ ", a.styles.Muted
 		if a.ascii {
-			icon = "o "
+			icon = "  o "
 		}
 	}
 	title := it.Title
@@ -1255,20 +1338,22 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 	dur := formatItemDuration(it, a.ascii)
 	switch it.Kind {
 	case core.ItemUser:
-		rail := "▎ "
+		firstRail := "┃ ❯ "
+		contRail := "┃   "
 		if a.ascii {
-			rail = "> "
+			firstRail = "| > "
+			contRail = "|   "
 		}
-		railW := displayWidth(rail)
+		railW := displayWidth(firstRail)
 		tsStr := ""
 		if a.cfg.NativeAgent.UI.EffectiveShowTimestamps() && !it.CreatedAt.IsZero() && w >= 48 {
 			tsStr = it.CreatedAt.Format("15:04")
 		}
 		tsW := displayWidth(tsStr)
-		rowBG := a.styles.Surface
+		rowBG := a.styles.Raised
 		railSt := rowBG.Foreground(a.palette.Accent).Bold(true)
-		tsSt := rowBG.Foreground(a.palette.Muted)
-		bodySt := rowBG
+		tsSt := rowBG.Foreground(a.palette.Disabled)
+		bodySt := rowBG.Foreground(a.palette.FG).Bold(true)
 		// Wrap only row 0 to leave room for the right-aligned timestamp;
 		// continuation lines use the full transcript width.
 		fullW := max(1, w-railW)
@@ -1302,17 +1387,24 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 			wrapped = rewrapped
 		}
 		for idx, line := range wrapped {
-			if idx == 0 && tsStr != "" {
-				gap := max(2, w-railW-displayWidth(line)-tsW)
-				rows = append(rows, newRunsLine(rowBG, true,
-					styledRun{text: rail, style: railSt},
-					styledRun{text: line, style: bodySt},
-					styledRun{text: strings.Repeat(" ", gap), style: rowBG},
-					styledRun{text: tsStr, style: tsSt},
-				))
+			if idx == 0 {
+				if tsStr != "" {
+					gap := max(2, w-railW-displayWidth(line)-tsW)
+					rows = append(rows, newRunsLine(rowBG, true,
+						styledRun{text: firstRail, style: railSt},
+						styledRun{text: line, style: bodySt},
+						styledRun{text: strings.Repeat(" ", gap), style: rowBG},
+						styledRun{text: tsStr, style: tsSt},
+					))
+				} else {
+					rows = append(rows, newRunsLine(rowBG, true,
+						styledRun{text: firstRail, style: railSt},
+						styledRun{text: line, style: bodySt},
+					))
+				}
 			} else {
 				rows = append(rows, newRunsLine(rowBG, true,
-					styledRun{text: rail, style: railSt},
+					styledRun{text: contRail, style: railSt},
 					styledRun{text: line, style: bodySt},
 				))
 			}
@@ -1330,16 +1422,16 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 		if it.Collapsed {
 			if it.ToolStatus != "done" || !exploration(it) || displayWidth(strings.TrimSpace(it.Summary)) > 36 {
 				if sum := strings.TrimSpace(it.Summary); sum != "" {
-					conn := "  ⎿ "
+					conn := "    ⎿ "
 					if a.ascii {
-						conn = "  `- "
+						conn = "    `- "
 					}
-					sumSt := a.styles.Muted
+					sumSt := a.processDimStyle()
 					if it.ToolStatus == "failed" {
 						sumSt = a.styles.Danger
 					}
 					rows = append(rows, newRunsLine(a.styles.Base, false,
-						styledRun{text: conn, style: a.styles.Border},
+						styledRun{text: conn, style: a.styles.Border.Dim(true)},
 						styledRun{text: fitLabelASCII(sum, max(4, w-displayWidth(conn)), a.ascii), style: sumSt},
 					))
 				}
@@ -1368,10 +1460,11 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 }
 
 func (a *App) renderThinkingRows(it core.TranscriptItem, w int, thinkMode, dur string, state *streamingThinkingState) []renderedLine {
-	bar := "  │ "
+	bar := "    ┆ "
 	if a.ascii {
-		bar = "  | "
+		bar = "    | "
 	}
+	dimSt := a.processDimStyle()
 	rows := []renderedLine{a.renderThinkingHeaderLine(it, w, dur)}
 	if !it.Collapsed && strings.TrimSpace(it.Text) != "" {
 		bodyLines := wrapThinkingIncremental(it.Text, max(1, w-displayWidth(bar)), state)
@@ -1383,16 +1476,16 @@ func (a *App) renderThinkingRows(it core.TranscriptItem, w int, thinkMode, dur s
 			if a.ascii {
 				ellipsis = "..."
 			}
-			rows = append(rows, newRunsLine(a.styles.Muted, false,
-				styledRun{text: bar, style: a.styles.Border},
-				styledRun{text: fmt.Sprintf("%s +%d earlier lines", ellipsis, hiddenCount), style: a.styles.Muted},
+			rows = append(rows, newRunsLine(dimSt, false,
+				styledRun{text: bar, style: a.styles.Border.Dim(true)},
+				styledRun{text: fmt.Sprintf("%s +%d earlier lines", ellipsis, hiddenCount), style: dimSt},
 			))
 			bodyLines = bodyLines[hiddenCount:]
 		}
-		bodySt := a.styles.Muted.Italic(true)
+		bodySt := dimSt.Italic(true)
 		for _, bl := range bodyLines {
 			rows = append(rows, newRunsLine(bodySt, false,
-				styledRun{text: bar, style: a.styles.Border},
+				styledRun{text: bar, style: a.styles.Border.Dim(true)},
 				styledRun{text: bl, style: bodySt},
 			))
 		}
@@ -1422,21 +1515,28 @@ func (a *App) renderToolHeaderLine(prefix, title, inlineSummary, dur string, w i
 	avail := max(1, w-displayWidth(prefix)-displayWidth(statText)-displayWidth(sumText)-displayWidth(dur))
 
 	runs := []styledRun{{text: prefix, style: st}}
-	// Bold neutral verb + highlighted middle-truncated target (path, pattern, command).
+	isFailed := st.GetForeground() == a.palette.Danger && !a.palette.NoColor
+	verbSt := a.styles.Muted
+	if isFailed || (a.palette.NoColor && strings.Contains(prefix, "!")) {
+		verbSt = a.styles.Base.Bold(true)
+	}
+	// Quiet muted verb for normal process rows; bold neutral verb on failures so errors stand out.
 	if verb, target, ok := strings.Cut(baseTitle, " "); ok && target != "" && displayWidth(verb)+1 < avail {
 		verbAvail := displayWidth(verb) + 1
 		targetAvail := max(1, avail-verbAvail)
 		fittedTarget := fitMiddlePath(target, targetAvail, a.ascii)
-		targetSt := a.styles.Base
+		targetSt := a.styles.Muted
 		if !a.palette.NoColor {
 			targetSt = a.styles.Base.Foreground(a.palette.InlineCodeFG)
+		} else if isFailed {
+			targetSt = a.styles.Base
 		}
 		runs = append(runs,
-			styledRun{text: verb + " ", style: a.styles.Base.Bold(true)},
+			styledRun{text: verb + " ", style: verbSt},
 			styledRun{text: fittedTarget, style: targetSt},
 		)
 	} else {
-		runs = append(runs, styledRun{text: fitLabelASCII(baseTitle, avail, a.ascii), style: a.styles.Base.Bold(true)})
+		runs = append(runs, styledRun{text: fitLabelASCII(baseTitle, avail, a.ascii), style: verbSt})
 	}
 	if addedStat != "" {
 		runs = append(runs,
@@ -1444,11 +1544,12 @@ func (a *App) renderToolHeaderLine(prefix, title, inlineSummary, dur string, w i
 			styledRun{text: " " + removedStat, style: a.styles.Danger.Bold(true)},
 		)
 	}
+	quietSt := a.processDimStyle()
 	if sumText != "" {
-		runs = append(runs, styledRun{text: sumText, style: a.styles.Muted})
+		runs = append(runs, styledRun{text: sumText, style: quietSt})
 	}
 	if dur != "" {
-		runs = append(runs, styledRun{text: dur, style: a.styles.Muted})
+		runs = append(runs, styledRun{text: dur, style: quietSt})
 	}
 	return newRunsLine(a.styles.Base, false, runs...)
 }
@@ -1496,9 +1597,9 @@ func redundantArgKeys(toolName string, isDiff bool) map[string]bool {
 }
 
 func (a *App) renderInlineDiffRows(rawLines []string, w int) []renderedLine {
-	firstConn, contConn := "  ⎿ ", "    "
+	firstConn, contConn := "    ⎿ ", "      "
 	if a.ascii {
-		firstConn, contConn = "  `- ", "     "
+		firstConn, contConn = "    `- ", "       "
 	}
 	connW := displayWidth(firstConn)
 	contentW := max(6, w-connW)
@@ -1716,11 +1817,11 @@ func (a *App) renderInlineDiffRows(rawLines []string, w int) []renderedLine {
 }
 
 func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
-	firstConn, contConn := "  ⎿ ", "    "
-	railMid, railEnd := "  │ ", "  ╰ "
+	firstConn, contConn := "    ⎿ ", "      "
+	railMid, railEnd := "    │ ", "    ╰ "
 	if a.ascii {
-		firstConn, contConn = "  `- ", "     "
-		railMid, railEnd = "  | ", "  `- "
+		firstConn, contConn = "    `- ", "       "
+		railMid, railEnd = "    | ", "    `- "
 	}
 	bodyW := max(4, w-displayWidth(firstConn))
 
