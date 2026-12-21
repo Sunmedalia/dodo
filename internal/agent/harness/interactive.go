@@ -22,7 +22,7 @@ var referenceRange = regexp.MustCompile(`^(.+):L([0-9]+)(?:-L?([0-9]+))?$`)
 
 // Resolve explicit mentions only, at delivery time. Using the normal reader keeps
 // path checks, sensitive-file approval and the read-before-edit tracker intact.
-func (s *Session) referenceContext(ctx context.Context, refs []string) []string {
+func (s *Session) referenceContext(ctx context.Context, refs []string, stop *permissionStop) []string {
 	if len(refs) == 0 {
 		return nil
 	}
@@ -63,6 +63,10 @@ func (s *Session) referenceContext(ctx context.Context, refs []string) []string 
 		}
 		raw, _ := json.Marshal(map[string]any{"file_path": path, "offset": start, "limit": limit})
 		out := s.runToolGated(ctx, tools.ReadTool{}, llm.ContentPart{ToolName: "Read", Input: raw}, ec, nil)
+		if permissionDenied(out) {
+			stop.observe(out)
+			break
+		}
 		if out.IsError {
 			s.emit(Event{Kind: EventSystemNotice, IsError: true, Text: "Attachment skipped: " + out.Text})
 			continue

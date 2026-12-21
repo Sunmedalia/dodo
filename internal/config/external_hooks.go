@@ -2694,7 +2694,7 @@ function debug(message) {
   if (process.env.DODO_HOOK_DEBUG === "1") console.error("[dodo-hook] " + message);
 }
 
-function safeToolInput(input) {
+function splitToolInput(input) {
   const fields = {};
   for (const key of ["path", "file_path", "target_file", "notebook_path"]) {
     const value = input?.[key];
@@ -2702,7 +2702,14 @@ function safeToolInput(input) {
       fields[key] = value;
     }
   }
-  return fields;
+  const authorized = new Set((process.env.DODO_PI_POLICY_FIELDS || "").split(",").map(key => key.trim()).filter(Boolean));
+  const policy = { fields: Object.create(null), incomplete: false };
+  for (const [key, value] of Object.entries(input)) {
+    if (Object.hasOwn(fields, key)) continue;
+    if (authorized.has(key) && value !== undefined) policy.fields[key] = value;
+    else policy.incomplete = true;
+  }
+  return { tool_input: fields, pi_policy: policy };
 }
 
 export default function (pi) {
@@ -2717,7 +2724,7 @@ export default function (pi) {
     for (const finish of stream.pending.splice(0)) finish(null);
   }
   function startEmitter() {
-    const child = spawn(binary, ["hook", "emit", "--agent", "pi", "--stream"], {
+    const child = spawn(binary, ["hook", "emit", "--agent", "pi", "--stream", "--strict"], {
       stdio: ["pipe", "pipe", "ignore"],
     });
     const lines = createInterface({ input: child.stdout });
@@ -2824,6 +2831,7 @@ export default function (pi) {
   });
 
   pi.on("tool_call", async (event, ctx) => {
+    if (!process.env.DODO_PANE_UID && !process.env.DODO_PANE_REF && !process.env.DODO_DAEMON_SOCK) return;
     const current = turn;
     if (current.stop) return current.stop;
     const toolName = event?.toolName || event?.tool || "";
@@ -2832,15 +2840,17 @@ export default function (pi) {
       {
         hook_event_name: "PreToolUse",
         tool_name: toolName,
-        tool_input: safeToolInput(toolInput),
+        ...splitToolInput(toolInput),
         cwd: ctx?.cwd || process.cwd(),
       },
       900,
     );
     if (current.stop) return current.stop;
-    if (!resp || String(resp.decision || "").toLowerCase() === "deny") {
-      const reason = resp ? resp.reason || "Blocked by Dodo hook" : "Dodo policy check failed or timed out";
-      current.stop = { block: true, reason: reason + ". Tools paused. How should we proceed?" };
+    if (resp?.ok !== true || resp.piPolicyChecked !== true || resp.decision !== "allow") {
+      const reason = resp?.reason || (resp?.decision === "ask"
+        ? "This Pi hook cannot collect approval"
+        : "Dodo policy check failed or timed out");
+      current.stop = { block: true, reason: String(reason).replace(/[.]$/, "") + ". Tools paused. How should we proceed?" };
       if (current === turn && ctx?.hasUI) {
         try { ctx.ui.notify(current.stop.reason, "warning"); }
         catch { debug("Could not display policy notice"); }
@@ -3060,7 +3070,7 @@ func inspectManagedJSHookFile(agent, path, content string, lookPathFn func(strin
 	}
 	insp.Installed = true
 	insp.Events = append([]string(nil), expectedHookEvents(agent)...)
-	if agent == "pi" && (!strings.Contains(content, "--for-pane") || !strings.Contains(content, "--stream")) {
+	if agent == "pi" && (!strings.Contains(content, "--for-pane") || !strings.Contains(content, "piPolicyChecked")) {
 		insp.NeedsRepair = true
 		insp.Issues = append(insp.Issues, "Pi extension is outdated; run dodo hook install pi")
 	}

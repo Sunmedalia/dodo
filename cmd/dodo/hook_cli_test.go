@@ -298,7 +298,10 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 		},
 	}
 	cfg.Agents["codex"] = codexCfg
-	cfg.Agents["pi"] = config.AgentConfig{Command: "pi", Hooks: codexCfg.Hooks}
+	cfg.Agents["pi"] = config.AgentConfig{Command: "pi", Hooks: []config.AgentHookConfig{{
+		Event: "PreToolUse", MatchTool: "Command", Command: "/bin/sh",
+		Args: []string{"-c", `if grep -q '"command":"safe sample"'; then printf '{"decision":"allow"}'; else printf '{"decision":"deny","reason":"command rejected"}'; fi`},
+	}}}
 
 	sockDir, err := os.MkdirTemp("/tmp", "dodo-hook-multi-*")
 	if err != nil {
@@ -378,6 +381,32 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 		var resp daemon.MuxHookResponse
 		if json.Unmarshal([]byte(line), &resp) != nil || (resp.Decision == "deny") != (i != 1) {
 			t.Fatalf("frame %d: %s", i, line)
+		}
+	}
+
+	// Only the policy hook sees authorized command text. Missing input
+	// blocks matching policies but has no effect on unrelated tools.
+	for _, tc := range []struct {
+		tool, fields, decision, reason string
+		incomplete                     bool
+	}{
+		{"Bash", `{}`, "deny", "privacy settings", true},
+		{"Bash", `{}`, "deny", "privacy settings", false},
+		{"Bash", `{"command":"safe sample"}`, "allow", "", false},
+		{"Bash", `{"command":"other sample"}`, "deny", "command rejected", false},
+		{"Read", `{}`, "allow", "", true},
+	} {
+		payload, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": tc.tool, "tool_input": map[string]any{}, "pi_policy": map[string]any{"fields": json.RawMessage(tc.fields), "incomplete": tc.incomplete}})
+		req := daemon.MuxHookRequest{Agent: "pi"}
+		mergeHookPayload(&req, payload)
+		if req.Message != "" || req.Payload["pi_policy"] != nil || req.PiPolicy == nil {
+			t.Fatal("policy data not isolated")
+		}
+		out.Reset()
+		code, err = runHookCLIWithEnv([]string{"emit", "--agent", "pi", "--stream", "--strict", "--socket", sockPath, "-t", termRef}, muxCLIEnv{Stdout: &out, Stdin: bytes.NewReader(payload)})
+		var resp daemon.MuxHookResponse
+		if err != nil || code != 0 || json.Unmarshal(out.Bytes(), &resp) != nil || resp.Decision != tc.decision || !strings.Contains(resp.Reason, tc.reason) || (tc.decision == "allow" && (!resp.OK || !resp.PiPolicyChecked)) {
+			t.Fatalf("Pi policy %+v: %q, %v", tc, out.String(), err)
 		}
 	}
 

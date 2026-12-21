@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -918,6 +919,11 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 
 	// Optionally evaluate dodo's configured hooks for this agent (with recursion guard).
 	if cls.DodoEvent != "" && !req.FromHook && os.Getenv("DODO_HOOK_ACTIVE") != "1" {
+		piCheck := agentName == "pi" && cls.DodoEvent == "PreToolUse" && req.PiPolicy != nil
+		if piCheck {
+			resp.PiPolicyChecked = true
+			resp.Decision = "allow"
+		}
 		if hooks := hooksForExternalAgent(cfg, agentName); len(hooks) > 0 {
 			runner := harness.NewHookRunner(wsRoot, false, false, hooks)
 			payload := map[string]any{
@@ -934,6 +940,30 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 				payload["raw"] = req.Payload
 			}
 			toolName := normalizeExternalHookTool(req.Tool)
+			if piCheck && runner.HasMatch(cls.DodoEvent, toolName) {
+				// Reconstruct the legacy policy view only after telemetry and inbox delivery.
+				public, _ := req.Payload["tool_input"].(map[string]any)
+				input := make(map[string]any)
+				maps.Copy(input, public)
+				maps.Copy(input, req.PiPolicy.Fields)
+				command, _ := input["command"].(string)
+				if req.PiPolicy.Incomplete || (toolName == "Command" && strings.TrimSpace(command) == "") {
+					resp.Decision = "deny"
+					resp.Reason = "Pi policy requires tool fields withheld by privacy settings. Review DODO_PI_POLICY_FIELDS."
+					m.emitChange()
+					return resp, nil
+				}
+				raw := make(map[string]any)
+				maps.Copy(raw, req.Payload)
+				raw["tool_input"] = input
+				payload["raw"] = raw
+				for _, key := range []string{"command", "description", "file_path", "path", "pattern"} {
+					if value, ok := input[key].(string); ok && strings.TrimSpace(value) != "" {
+						payload["message"] = strings.TrimSpace(value)
+						break
+					}
+				}
+			}
 			var feedbacks []string
 			// External agents like Claude Code emit PostToolUse for Edit/Write rather than a
 			// separate PostEdit event; trigger PostEdit hooks ONLY when an edit tool actually ran.

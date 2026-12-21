@@ -2028,3 +2028,37 @@ func TestWorkspaceDenialStopsBatchAndAsksBeforeRetry(t *testing.T) {
 		t.Fatalf("new turn: %v", err)
 	}
 }
+
+func TestAttachmentDenialStopsBeforeProvider(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		root := t.TempDir()
+		refs := []string{filepath.Join(t.TempDir(), "outside.txt"), ".env"}
+		host := agent.NewLocalHostEnv(root, false, false)
+		host.PermissionFn = func(context.Context, acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+			t.Error("processed another attachment after denial")
+			return acp.SelectedPermissionResult("reject_once"), nil
+		}
+		prov := &scriptedProvider{id: "mock", steps: []scriptedStep{{text: "first"}, {text: "unexpected"}}}
+		var s *Session
+		var notice string
+		s = newTestSession(t, host, prov, config.DefaultNativeAgentConfig(), func(e Event) {
+			if e.Kind == EventTextDelta {
+				notice += e.Text
+				if queued && e.Text == "first" && !s.FollowUpInput(QueuedInput{Text: "check", Labels: refs}) {
+					t.Error("queue closed")
+				}
+			}
+		})
+		s.interactive = true
+		var initial []string
+		want := 1
+		if !queued {
+			initial = refs
+			want = 0
+		}
+		reason, err := s.Prompt(t.Context(), "check", nil, initial)
+		if err != nil || reason != acp.StopReasonRefusal || len(prov.requests) != want || !strings.Contains(notice, "trusted workspace") {
+			t.Fatalf("queued=%t reason=%s err=%v requests=%d notice=%s", queued, reason, err, len(prov.requests), notice)
+		}
+	}
+}

@@ -617,6 +617,13 @@ func mergeHookPayload(req *daemon.MuxHookRequest, raw []byte) {
 	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
 		return
 	}
+	// Remove private fields before deriving telemetry, including Message.
+	if policy, ok := m["pi_policy"].(map[string]any); ok && req.Agent == "pi" {
+		fields, _ := policy["fields"].(map[string]any)
+		incomplete, valid := policy["incomplete"].(bool)
+		req.PiPolicy = &daemon.PiPolicyInput{Fields: fields, Incomplete: !valid || incomplete}
+		delete(m, "pi_policy")
+	}
 	req.Payload = m
 	str := func(keys ...string) string {
 		for _, k := range keys {

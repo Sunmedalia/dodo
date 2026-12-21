@@ -356,24 +356,32 @@ if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
   __dodo_osc7() {
     printf '\033]7;file://%s%s\033\\' "${HOST:-localhost}" "$PWD"
   }
-  typeset -gi __dodo_command_seq=0 __dodo_prompt_seq=0
+  typeset -gi __dodo_command_seq=0 __dodo_prompt_seq=0 __dodo_pending=0
   __dodo_precmd() {
     local ec=$?
     # A prompt redraw has no matching C. Only complete an outstanding command.
-    if (( ! ${+__dodo_command_seq} || ! ${+__dodo_prompt_seq} ||
-          __dodo_command_seq < __dodo_prompt_seq || __dodo_command_seq > __dodo_prompt_seq + 1 )); then
-      print -ru2 -- 'dodo: inconsistent OSC 133 command state, resynchronizing'
-      typeset -gi __dodo_command_seq=1 __dodo_prompt_seq=0
+    local pending=${__dodo_pending:-0}
+    if (( ! ${+__dodo_pending} )); then
+      print -ru2 -- 'dodo: missing OSC 133 pending state, checking command sequence'
+      pending=$(( ${__dodo_command_seq:-0} == ${__dodo_prompt_seq:-0} + 1 ))
+      typeset -gi __dodo_pending=0
     fi
-    if (( __dodo_command_seq != __dodo_prompt_seq )); then
+    if (( ! ${+__dodo_command_seq} || ! ${+__dodo_prompt_seq} ||
+          __dodo_command_seq != __dodo_prompt_seq + pending )); then
+      print -ru2 -- 'dodo: inconsistent OSC 133 command state, resynchronizing'
+      typeset -gi __dodo_command_seq=0 __dodo_prompt_seq=0
+    fi
+    if (( pending )); then
       printf '\033]133;D;%d\033\\' "$ec"
+      __dodo_pending=0
       __dodo_prompt_seq=$__dodo_command_seq
     fi
     __dodo_osc7
     printf '\033]133;A\033\\'
   }
   __dodo_preexec() {
-    (( ++__dodo_command_seq ))
+    __dodo_pending=1
+    __dodo_command_seq=$(( ${__dodo_command_seq:-0} + 1 ))
     printf '\033]133;C\033\\'
   }
   autoload -Uz add-zsh-hook

@@ -1258,11 +1258,35 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 	}()
 	s.emit(Event{Kind: EventTurnStart, TurnID: turnID, Mode: mode})
 
+	var stop permissionStop
+	refuse := func(msgID string) (string, error) {
+		reason := stop.reason.Load()
+		reply := "I stopped after a permission denial. " + *reason
+		if len(checks.files) > 0 {
+			reply += "\nFiles changed so far: " + strings.Join(checks.files, ", ")
+		}
+		reply += "\nShould I skip this operation, or do you have another permitted approach in mind?"
+		msg := llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: reply}}}
+		if _, err := store.Append(SessionNode{Kind: NodeMessage, Mode: s.Mode(), Message: &msg}); err != nil {
+			return "error", err
+		}
+		s.emit(Event{Kind: EventTextDelta, TurnID: turnID, MessageID: msgID + "-denial", Text: reply})
+		return acp.StopReasonRefusal, nil
+	}
+
 	if s.interactive {
-		extraContext = append(extraContext, s.referenceContext(ctx, focusPaths)...)
+		extraContext = append(extraContext, s.referenceContext(ctx, focusPaths, &stop)...)
 		if ctx.Err() != nil {
 			return acp.StopReasonCancelled, nil
 		}
+	}
+
+	if stop.reason.Load() != nil {
+		msg := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: userPrompt}}}
+		if _, err := store.Append(SessionNode{Kind: NodeMessage, Mode: mode, Message: &msg, Task: &TaskState{Goal: trimmed}}); err != nil {
+			return "error", err
+		}
+		return refuse(turnID)
 	}
 
 	// Parallelize turn-startup context discovery (project memory/skills +
@@ -1385,7 +1409,11 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 		copy(enriched, msgs)
 		if s.interactive {
 			for i := range enriched {
-				refs := s.referenceContext(ctx, enriched[i].Labels)
+				refs := s.referenceContext(ctx, enriched[i].Labels, &stop)
+				if stop.reason.Load() != nil {
+					s.requeueFront(kind, msgs)
+					return nil
+				}
 				if len(refs) > 0 {
 					merged := make([]string, 0, len(enriched[i].ExtraContext)+len(refs))
 					merged = append(merged, enriched[i].ExtraContext...)
@@ -1489,6 +1517,9 @@ turnLoop:
 					break turnLoop
 				}
 				return "error", err
+			}
+			if stop.reason.Load() != nil {
+				return refuse(turnID)
 			}
 		}
 
@@ -1614,6 +1645,9 @@ turnLoop:
 						break turnLoop
 					}
 					return "error", err
+				}
+				if stop.reason.Load() != nil {
+					return refuse(turnID)
 				}
 				historyChanged = true
 			}
@@ -1947,6 +1981,9 @@ turnLoop:
 					}
 					return "error", err
 				}
+				if stop.reason.Load() != nil {
+					return refuse(turnID)
+				}
 				// A follow-up is a new user request: per-request budgets restart.
 				overflowRetries = 0
 				step = 0
@@ -1966,7 +2003,6 @@ turnLoop:
 			}
 		}
 		// Execute tool calls: parallel for pure read-only batches, strictly serial for mutations.
-		var stop permissionStop
 		results, doomHalt, doomNotice, stepEdited := s.executeToolBatch(ctx, turnID, cfgSnap, pendingCalls, argErrs, doom, &checks, &stop)
 		if stepEdited {
 			editedAnyFile = true
@@ -1977,18 +2013,8 @@ turnLoop:
 			return "error", fmt.Errorf("persist tool results: %w", err)
 		}
 
-		if reason := stop.reason.Load(); reason != nil && ctx.Err() == nil {
-			reply := "I stopped after a permission denial. " + *reason
-			if len(checks.files) > 0 {
-				reply += "\nFiles changed so far: " + strings.Join(checks.files, ", ")
-			}
-			reply += "\nShould I skip this operation, or do you have another permitted approach in mind?"
-			msg := llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: reply}}}
-			if _, err := store.Append(SessionNode{Kind: NodeMessage, Mode: s.Mode(), Message: &msg}); err != nil {
-				return "error", err
-			}
-			s.emit(Event{Kind: EventTextDelta, TurnID: turnID, MessageID: msgID + "-denial", Text: reply})
-			return acp.StopReasonRefusal, nil
+		if stop.reason.Load() != nil && ctx.Err() == nil {
+			return refuse(msgID)
 		}
 
 		// Budgets are enforced by the gate at the top of the loop, before the next

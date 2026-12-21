@@ -31,12 +31,14 @@ func TestPiHookStream(t *testing.T) {
 	write("extension.mjs", buildPiHookExtension(bin))
 	fake := write("fake dodo", `#!/usr/bin/env node
 const fs = require("node:fs");
-if (!process.argv.includes("--stream")) process.exit(1);
+if (!process.argv.includes("--stream") || !process.argv.includes("--strict")) process.exit(1);
 require("node:readline").createInterface({input:process.stdin}).on("line", line=>{
   const event=JSON.parse(line);
   fs.appendFileSync("events",JSON.stringify({pid:process.pid,event})+"\n");
   if (event.tool_name === "slow") return;
-  console.log(JSON.stringify(event.tool_name==="blocked" ? {decision:"deny",reason:"policy"} : {additionalContext:"hello"}));
+  if (event.tool_name==="empty") return console.log("{}");
+  if (event.tool_name==="legacy") return console.log(JSON.stringify({ok:true,decision:"allow"}));
+  console.log(JSON.stringify(event.tool_name==="blocked" ? {decision:"deny",reason:"policy"} : {ok:true,piPolicyChecked:true,decision:"allow",additionalContext:"hello"}));
 });
 `)
 	run := write("test.mjs", `import register from "./extension.mjs";
@@ -59,6 +61,15 @@ assert.equal(new Set(rows.map(r=>r.pid)).size,1);
 assert.deepEqual(rows[1].event.tool_input,{path:"ok.txt"});
 assert.ok(!JSON.stringify(rows).includes("secret"));
 await handlers.before_agent_start({},ctx);
+for (const toolName of ["empty","legacy"]) {
+  assert.equal((await handlers.tool_call({toolName},ctx)).block,true);
+  await handlers.before_agent_start({},ctx);
+}
+process.env.DODO_PI_POLICY_FIELDS="command";
+await handlers.tool_call({toolName:"bash",input:{command:"sample"}},ctx);
+const event=JSON.parse(fs.readFileSync("events","utf8").trim().split("\n").pop()).event;
+assert.deepEqual(event.tool_input,{});
+assert.deepEqual(event.pi_policy,{fields:{command:"sample"},incomplete:false});
 let tick=false;
 setTimeout(()=>{tick=true},10);
 const start=Date.now();
@@ -68,6 +79,7 @@ await handlers.before_agent_start({},ctx);
 assert.equal(await handlers.tool_call({toolName:"allowed"},ctx),undefined);
 await handlers.session_shutdown({},ctx);
 `)
+	t.Setenv("DODO_PI_POLICY_FIELDS", "")
 	t.Setenv("DODO_CLI", fake)
 	t.Setenv("DODO_PANE_UID", "test")
 	t.Setenv("DODO_HOOK_DEBUG", "1")

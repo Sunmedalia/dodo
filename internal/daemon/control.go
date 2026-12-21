@@ -849,9 +849,17 @@ type MuxOKResponse struct {
 	TabID        int    `json:"tabId,omitempty"`
 }
 
+// PiPolicyInput is separate from the telemetry payload. Only matching
+// PreToolUse hooks receive fields explicitly authorized by the Pi user.
+type PiPolicyInput struct {
+	Fields     map[string]any `json:"fields,omitempty"`
+	Incomplete bool           `json:"incomplete,omitempty"`
+}
+
 // MuxHookRequest carries an external CLI agent lifecycle event (e.g. Claude Code,
 // Codex, Gemini CLI, OpenCode) forwarded via `dodo hook` / `dodo mux hook`.
 type MuxHookRequest struct {
+	PiPolicy          *PiPolicyInput `json:"piPolicy,omitempty"`
 	Target            string         `json:"target,omitempty"`
 	TargetFromEnv     bool           `json:"targetFromEnv,omitempty"`
 	RequireAgentMatch bool           `json:"requireAgentMatch,omitempty"`
@@ -872,6 +880,7 @@ type MuxHookRequest struct {
 // returns a policy decision when configured dodo hooks evaluated the event,
 // plus optional targeted unread inbox context for the calling harness.
 type MuxHookResponse struct {
+	PiPolicyChecked   bool   `json:"piPolicyChecked,omitempty"`
 	OK                bool   `json:"ok"`
 	WorkspaceID       int    `json:"workspaceId,omitempty"`
 	PaneID            int    `json:"paneId,omitempty"`

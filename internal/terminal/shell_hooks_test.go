@@ -69,7 +69,7 @@ func TestZshRecoversCommandState(t *testing.T) {
 	out := runShellHook(t, "zsh", "PROMPT='>'", `
 __dodo_precmd
 __dodo_preexec
-unset __dodo_cmd_started
+unset __dodo_cmd_started __dodo_pending
 false
 __dodo_precmd
 __dodo_precmd
@@ -105,5 +105,23 @@ __dodo_precmd
 `)
 	if strings.Count(out, "inconsistent OSC 133") != 1 || strings.Count(out, "133;D;1") != 1 || strings.Count(out, "133;A") != 2 {
 		t.Fatalf("recovery: %q", out)
+	}
+}
+
+func TestZshLostCounterBetweenCommands(t *testing.T) {
+	out := runShellHook(t, "zsh", "", `
+__dodo_precmd
+unset __dodo_command_seq
+__dodo_precmd
+__dodo_preexec
+true
+__dodo_precmd
+unset __dodo_command_seq
+__dodo_preexec
+false
+__dodo_precmd
+`)
+	if strings.Count(out, "133;C") != 2 || strings.Count(out, "133;D;") != 2 || strings.Count(out, "133;D;1") != 1 || strings.Count(out, "133;D;0") != 1 {
+		t.Fatalf("unpaired markers %q", out)
 	}
 }
