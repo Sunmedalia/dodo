@@ -6,6 +6,7 @@ import { NewGroupModal } from './components/chrome/NewGroupModal'
 import { NewWorkspaceModal } from './components/chrome/NewWorkspaceModal'
 import { PermissionDrawer } from './components/chrome/PermissionDrawer'
 import { QuickOpenModal } from './components/chrome/QuickOpenModal'
+import { ScriptsModal } from './components/chrome/ScriptsModal'
 import { Sidebar } from './components/chrome/Sidebar'
 import { StatusBar } from './components/chrome/StatusBar'
 import { TasksDrawer } from './components/chrome/TasksDrawer'
@@ -122,6 +123,7 @@ const WorkbenchApp: React.FC = () => {
     setNewWorkspaceModalOpen,
     setQuickOpenModalOpen,
     setTasksDrawerOpen,
+    setScriptsModalOpen,
     toggleFloatingTerminal,
     togglePaneKind,
     splitPane,
@@ -171,6 +173,7 @@ const WorkbenchApp: React.FC = () => {
         if (k === 'g') { e.preventDefault(); void togglePaneKind('group'); return }
         if (k === 'i') { e.preventDefault(); void togglePaneKind('inbox'); return }
         if (k === 't') { e.preventDefault(); setTasksDrawerOpen(!useWorkbenchStore.getState().tasksDrawerOpen); return }
+        if (k === 'r') { e.preventDefault(); setScriptsModalOpen(!useWorkbenchStore.getState().scriptsModalOpen); return }
         if (k === ',') { e.preventDefault(); void togglePaneKind('config'); return }
         if (e.code === 'Space') { e.preventDefault(); void toggleFloatingTerminal(); return }
         if (k === 'z') { e.preventDefault(); void zoomPane(); return }
@@ -196,6 +199,7 @@ const WorkbenchApp: React.FC = () => {
     setNewWorkspaceModalOpen,
     setQuickOpenModalOpen,
     setTasksDrawerOpen,
+    setScriptsModalOpen,
     toggleFloatingTerminal,
     togglePaneKind,
     splitPane,
@@ -236,6 +240,7 @@ const WorkbenchApp: React.FC = () => {
       <FloatingTerminal />
       <CommandPalette />
       <QuickOpenModal />
+      <ScriptsModal />
       <NewWorkspaceModal />
       <NewGroupModal />
 

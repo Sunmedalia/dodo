@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Columns2, EyeOff, Maximize2, Minimize2, Rows2, Sparkles, Terminal, X, FileDiff, FolderTree, Users, Inbox, Settings } from 'lucide-react'
+import { ArrowUpRight, Columns2, EyeOff, Maximize2, Minimize2, RotateCw, Rows2, Sparkles, Terminal, X, FileDiff, FolderTree, Users, Inbox, Settings } from 'lucide-react'
 import type { GUIPaneInfo } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
@@ -41,8 +41,10 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
   onDockDrop,
   children,
 }) => {
-  const { splitPane, zoomPane, hidePane, killPane } = useWorkbenchStore()
+  const { splitPane, zoomPane, hidePane, killPane, breakPane, respawnPane, renamePane } = useWorkbenchStore()
   const [hoverZone, setHoverZone] = useState<DockZone | null>(null)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState(pane.title)
 
   const calcZone = (e: React.DragEvent<HTMLElement>): DockZone => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -110,9 +112,42 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <PaneIcon kind={pane.kind} />
-          <span className="font-medium text-[var(--ui-fs-sm)] truncate" style={{ color: focused ? 'var(--fg)' : 'var(--muted)' }}>
-            {pane.title}
-          </span>
+          {editingTitle ? (
+            <input
+              autoFocus
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void renamePane(pane.uid, titleDraft)
+                  setEditingTitle(false)
+                } else if (e.key === 'Escape') {
+                  setEditingTitle(false)
+                }
+              }}
+              onBlur={() => {
+                if (titleDraft.trim() && titleDraft !== pane.title) void renamePane(pane.uid, titleDraft)
+                setEditingTitle(false)
+              }}
+              className="h-5 px-1 rounded text-[11px] outline-none w-32"
+              style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--accent)' }}
+            />
+          ) : (
+            <span
+              onDoubleClick={(e) => {
+                e.stopPropagation()
+                setTitleDraft(pane.title)
+                setEditingTitle(true)
+              }}
+              title="Double-click to rename pane"
+              className="font-medium text-[var(--ui-fs-sm)] truncate cursor-text"
+              style={{ color: focused ? 'var(--fg)' : 'var(--muted)' }}
+            >
+              {pane.title}
+            </span>
+          )}
           {pane.externalAgent && (
             <span
               className="px-1.5 py-0.2 rounded text-[9.5px] font-mono-code"
@@ -156,6 +191,30 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
           >
             <Rows2 size={12} />
           </button>
+          <button
+            type="button"
+            title="Break to New Tab"
+            onClick={(e) => { e.stopPropagation(); void breakPane(pane.uid) }}
+            className="h-6 w-6 flex items-center justify-center rounded hover:bg-[var(--selection)]"
+            style={{ color: 'var(--muted)' }}
+          >
+            <ArrowUpRight size={12} />
+          </button>
+          {pane.kind === 'terminal' && (
+            <button
+              type="button"
+              title="Respawn Shell"
+              onClick={(e) => {
+                e.stopPropagation()
+                if (!window.confirm(`Respawn shell in "${pane.title}"?`)) return
+                void respawnPane(pane.uid)
+              }}
+              className="h-6 w-6 flex items-center justify-center rounded hover:bg-[var(--selection)]"
+              style={{ color: 'var(--muted)' }}
+            >
+              <RotateCw size={11} />
+            </button>
+          )}
           <button
             type="button"
             title={zoomed ? 'Unzoom (Alt+Z)' : 'Zoom (Alt+Z)'}

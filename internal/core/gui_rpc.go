@@ -230,6 +230,7 @@ func (m *WorkspaceManager) guiSnapshot() daemon.GUISnapshotResponse {
 				Active:       tab == ws.WorkspaceTab,
 				ActivePaneID: tab.ActivePaneID,
 				ZoomedPaneID: tab.ZoomedPaneID,
+				SyncInput:    tab.SyncInput,
 				Layout:       layoutNodeToDTO(tab.Layout),
 				HiddenIDs:    make([]int, 0, len(tab.Hidden)),
 				Panes:        make([]daemon.GUIPaneInfo, 0),
@@ -528,6 +529,16 @@ func (m *WorkspaceManager) guiAgentSnapshot(req daemon.GUIAgentSnapshotRequest) 
 		})
 	}
 	models := listConfiguredGUIModels(cfg)
+	availAgents := listConfiguredGUIAgents(cfg)
+	rawSlash := ag.AvailableSlashCommands()
+	slashCmds := make([]daemon.GUISlashCommandDTO, 0, len(rawSlash))
+	for _, sc := range rawSlash {
+		slashCmds = append(slashCmds, daemon.GUISlashCommandDTO{
+			Name:        sc.Name,
+			Description: sc.Description,
+		})
+	}
+	rewindCount := len(ag.ListRewindPoints())
 	queued := make([]string, len(snap.Queued))
 	copy(queued, snap.Queued)
 	var startedMs int64
@@ -574,7 +585,40 @@ func (m *WorkspaceManager) guiAgentSnapshot(req daemon.GUIAgentSnapshotRequest) 
 		Verification:          snap.Verification,
 		LastError:             snap.LastError,
 		AvailableModels:       models,
+		AvailableAgents:       availAgents,
+		SlashCommands:         slashCmds,
+		RewindCount:           rewindCount,
 	}, nil
+}
+
+func listConfiguredGUIAgents(cfg config.Config) []daemon.GUIAvailableAgent {
+	out := make([]daemon.GUIAvailableAgent, 0, 1+len(cfg.Agents))
+	out = append(out, daemon.GUIAvailableAgent{
+		ID:       config.NativeAgentID,
+		Label:    "Dodo (Native)",
+		IsNative: true,
+	})
+	ids := make([]string, 0, len(cfg.Agents))
+	for id := range cfg.Agents {
+		if config.IsReservedAgentKey(id) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		ag := cfg.Agents[id]
+		label := strings.TrimSpace(ag.Name)
+		if label == "" {
+			label = id
+		}
+		out = append(out, daemon.GUIAvailableAgent{
+			ID:      id,
+			Label:   label,
+			Command: ag.Command,
+		})
+	}
+	return out
 }
 
 func itemKindString(k ItemKind) string {
@@ -914,23 +958,53 @@ func (m *WorkspaceManager) guiPTYInput(req daemon.GUIPTYInputRequest) (daemon.Mu
 		return daemon.MuxOKResponse{OK: true}, nil
 	}
 	m.mu.RLock()
-	_, p, tt, err := m.resolveTerminalTabLocked(req.Target, req.TermTabID)
+	ws, p, tt, err := m.resolveTerminalTabLocked(req.Target, req.TermTabID)
 	if err != nil {
 		m.mu.RUnlock()
 		return daemon.MuxOKResponse{}, err
 	}
 	paneUID := p.UID
+	targets := []*TerminalTab{tt}
+	// Broadcast only when tab SyncInput is active, tab is NOT zoomed, and target is not a floating popup.
+	if p.tab != nil && p.tab.SyncInput && p.tab.ZoomedPaneID == 0 && p.tab.Layout != nil {
+		seen := map[*TerminalTab]bool{tt: true}
+		for _, id := range p.tab.Layout.LeafIDs() {
+			sp := ws.Panes[id]
+			if sp == nil || sp.Kind != PaneTerminal {
+				continue
+			}
+			stt := sp.ActiveTerminal()
+			if stt != nil && !seen[stt] {
+				seen[stt] = true
+				targets = append(targets, stt)
+			}
+		}
+	}
 	m.mu.RUnlock()
 
-	tt.VTMu.Lock()
-	sess := tt.Session
-	exited := tt.Exited
-	tt.VTMu.Unlock()
-	if exited || sess == nil {
-		return daemon.MuxOKResponse{OK: false, PaneUID: paneUID, Message: "terminal exited"}, nil
+	wroteAny := false
+	var firstErr error
+	for _, targetTT := range targets {
+		targetTT.VTMu.Lock()
+		sess := targetTT.Session
+		exited := targetTT.Exited
+		targetTT.VTMu.Unlock()
+		if exited || sess == nil {
+			continue
+		}
+		if werr := sess.WriteRawInput(data); werr != nil {
+			if firstErr == nil {
+				firstErr = werr
+			}
+			continue
+		}
+		wroteAny = true
 	}
-	if err := sess.WriteRawInput(data); err != nil {
-		return daemon.MuxOKResponse{}, invalidControl(err.Error())
+	if !wroteAny {
+		if firstErr != nil {
+			return daemon.MuxOKResponse{}, invalidControl(firstErr.Error())
+		}
+		return daemon.MuxOKResponse{OK: false, PaneUID: paneUID, Message: "terminal exited"}, nil
 	}
 	return daemon.MuxOKResponse{OK: true, PaneUID: paneUID}, nil
 }

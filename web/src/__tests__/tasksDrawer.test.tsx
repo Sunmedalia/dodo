@@ -53,6 +53,23 @@ describe('TasksDrawer', () => {
           ],
         }
       }
+      if (action === 'mux.ps') {
+        return {
+          root: '/tmp/repo',
+          workspaces: [
+            { id: 1, ref: 'w1', title: 'main', active: true, root: '/tmp/repo', branch: 'main', agentState: 'running', tabCount: 1, paneCount: 2 },
+          ],
+        }
+      }
+      if (action === 'gui.workflow.action') {
+        return {
+          ok: true,
+          runId: 'run_wf',
+          schedules: [
+            { id: 'sch_1', name: 'nightly-check', everySec: 1800, nextMs: Date.now() + 1800000, taskCount: 2, maxParallel: 2 },
+          ],
+        }
+      }
       return { ok: true, runId: 'run_1' }
     })
 
@@ -86,5 +103,17 @@ describe('TasksDrawer', () => {
     // Switch to DAG SVG view
     fireEvent.click(screen.getByRole('button', { name: /^dag$/i }))
     expect(screen.getByTestId('tasks-dag-svg')).toBeInTheDocument()
+
+    // Switch to Worktrees (PS) view
+    fireEvent.click(screen.getByRole('button', { name: /worktrees \(ps\)/i }))
+    await waitFor(() => expect(screen.getAllByText('main').length).toBeGreaterThan(0))
+
+    // Switch to Workflows view
+    fireEvent.click(screen.getByRole('button', { name: /workflows/i }))
+    await waitFor(() => expect(screen.getByText('nightly-check')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /run workflow/i }))
+    await waitFor(() => {
+      expect(mockCallRPC).toHaveBeenCalledWith('local', 'gui.workflow.action', expect.objectContaining({ op: 'run' }))
+    })
   })
 })

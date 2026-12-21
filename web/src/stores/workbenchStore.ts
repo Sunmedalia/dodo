@@ -46,6 +46,7 @@ export interface WorkbenchState {
   quickOpenModalOpen: boolean
   newGroupModalOpen: boolean
   tasksDrawerOpen: boolean
+  scriptsModalOpen: boolean
   pendingCitation: { text: string; targetKind: 'agent' | 'group'; nonce: number } | null
   groupList: GroupDTO[]
   groupRevision: number
@@ -75,8 +76,18 @@ export interface WorkbenchState {
   setQuickOpenModalOpen: (open: boolean) => void
   setNewGroupModalOpen: (open: boolean) => void
   setTasksDrawerOpen: (open: boolean) => void
+  setScriptsModalOpen: (open: boolean) => void
   toggleFloatingTerminal: (opts?: { cmd?: string; title?: string }) => Promise<void>
   closeFloatingTerminal: () => Promise<void>
+  toggleSyncInput: () => Promise<void>
+  balanceLayout: () => Promise<void>
+  breakPane: (target: string) => Promise<void>
+  respawnPane: (target: string) => Promise<void>
+  renameWorkspace: (target: string, title: string) => Promise<void>
+  renameTab: (workspace: string, tab: string, title: string) => Promise<void>
+  renamePane: (target: string, title: string) => Promise<void>
+  saveSession: () => Promise<void>
+  restoreSession: (force?: boolean) => Promise<void>
   insertCitation: (text: string, targetKind: 'agent' | 'group') => void
   clearCitation: () => void
   refreshGroups: () => Promise<void>
@@ -158,6 +169,8 @@ function normalizeAgentSnapshot(ag: GUIAgentSnapshotResponse): GUIAgentSnapshotR
     permissions: ag.permissions || [],
     queued: ag.queued || [],
     availableModels: ag.availableModels || [],
+    availableAgents: ag.availableAgents || [],
+    slashCommands: ag.slashCommands || [],
   }
 }
 
@@ -328,6 +341,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     quickOpenModalOpen: false,
     newGroupModalOpen: false,
     tasksDrawerOpen: false,
+    scriptsModalOpen: false,
     pendingCitation: null,
     groupList: [],
     groupRevision: 0,
@@ -436,6 +450,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     setQuickOpenModalOpen: (open) => set({ quickOpenModalOpen: open }),
     setNewGroupModalOpen: (open) => set({ newGroupModalOpen: open }),
     setTasksDrawerOpen: (open) => set({ tasksDrawerOpen: open }),
+    setScriptsModalOpen: (open) => set({ scriptsModalOpen: open }),
     toggleFloatingTerminal: async (opts) => {
       const pId = get().activeProjectId
       if (!pId) return
@@ -458,6 +473,59 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         await get().refreshSnapshot()
       } catch (err) {
         get().toast(err instanceof Error ? err.message : 'Failed to close floating terminal', 'danger')
+      }
+    },
+    toggleSyncInput: async () => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        const res = await callRPC<{ syncInput: boolean }>(pId, 'mux.sync_input', { mode: 'toggle' })
+        await get().refreshSnapshot()
+        get().toast(res.syncInput ? 'Sync Input ENABLED (broadcasting to visible terminals)' : 'Sync Input disabled', res.syncInput ? 'warning' : 'info')
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to toggle Sync Input', 'danger')
+      }
+    },
+    balanceLayout: async () => {
+      await runAction('mux.balance_layout', {})
+    },
+    breakPane: async (target) => {
+      await runAction('mux.break_pane', { target })
+    },
+    respawnPane: async (target) => {
+      await runAction('mux.respawn_pane', { target, force: true })
+    },
+    renameWorkspace: async (target, title) => {
+      if (!title.trim()) return
+      await runAction('mux.rename_workspace', { target, workspace: target, title: title.trim() })
+    },
+    renameTab: async (workspace, tab, title) => {
+      if (!title.trim()) return
+      await runAction('mux.rename_tab', { workspace, tab, title: title.trim() })
+    },
+    renamePane: async (target, title) => {
+      if (!title.trim()) return
+      await runAction('mux.rename_pane', { target, title: title.trim() })
+    },
+    saveSession: async () => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        const res = await callRPC<{ workspaces: number; tabs: number; panes: number }>(pId, 'mux.save_session', {})
+        get().toast(`Session saved (${res.workspaces} ws, ${res.tabs} tabs, ${res.panes} panes)`, 'success')
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to save session', 'danger')
+      }
+    },
+    restoreSession: async (force = false) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        const res = await callRPC<{ workspaces: number; tabs: number; panes: number }>(pId, 'mux.restore_session', { force })
+        await get().refreshSnapshot()
+        get().toast(`Session restored (${res.workspaces} ws, ${res.tabs} tabs, ${res.panes} panes)`, 'success')
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to restore session', 'danger')
       }
     },
     insertCitation: (text, targetKind) => {

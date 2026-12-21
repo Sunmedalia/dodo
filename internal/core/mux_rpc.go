@@ -758,6 +758,83 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 		}
 		return marshalControl(res)
 
+	case daemon.ActionGUIAgentSessions:
+		var req daemon.GUIAgentSessionsRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.guiAgentSessions(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionGUIAgentRewinds:
+		var req daemon.GUIAgentRewindsRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.guiAgentRewinds(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionGUIAgentRewind:
+		var req daemon.GUIAgentRewindRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.guiAgentRewind(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionGUIMCPAction:
+		var req daemon.GUIMCPActionRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.guiMCPAction(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionGUISkillsAction:
+		var req daemon.GUISkillsActionRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.guiSkillsAction(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionGUINativeHooksAction:
+		var req daemon.GUINativeHooksActionRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.guiNativeHooksAction(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionGUIWorkflowAction:
+		var req daemon.GUIWorkflowActionRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.guiWorkflowAction(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
 	default:
 		return nil, &daemon.ControlError{
 			Code:    daemon.CodeControlUnsupported,

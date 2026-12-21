@@ -11,6 +11,7 @@ export const StatusBar: React.FC = () => {
     density,
     passthroughLock,
     togglePassthroughLock,
+    toggleSyncInput,
     showPane,
   } = useWorkbenchStore()
 
@@ -111,6 +112,20 @@ export const StatusBar: React.FC = () => {
             )}
           </div>
         )}
+
+        <button
+          type="button"
+          onClick={() => void toggleSyncInput()}
+          title="Toggle Sync Input across visible terminals in this tab"
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--raised)]"
+          style={{
+            background: activeTab?.syncInput ? 'color-mix(in srgb, var(--warning) 20%, transparent)' : undefined,
+            color: activeTab?.syncInput ? 'var(--warning)' : 'var(--muted)',
+            fontWeight: activeTab?.syncInput ? 700 : 400,
+          }}
+        >
+          <span>{activeTab?.syncInput ? 'SYNC INPUT' : 'Sync'}</span>
+        </button>
 
         <button
           type="button"

@@ -3,8 +3,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
+  GitBranch,
   GitMerge,
   KanbanSquare,
+  Layers,
   ListChecks,
   Network,
   Play,
@@ -13,10 +15,15 @@ import {
   RotateCcw,
   ShieldCheck,
   Square,
+  Workflow,
   X,
 } from 'lucide-react'
 import { callRPC } from '../../api/client'
 import type {
+  GUIWorkflowActionResponse,
+  GUIWorkflowScheduleDTO,
+  MuxPSResponseDTO,
+  MuxWorkspacePSInfoDTO,
   OrchEventDTO,
   OrchGateDTO,
   OrchResponseDTO,
@@ -25,7 +32,21 @@ import type {
 } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
-type TasksViewMode = 'kanban' | 'dag' | 'diff'
+type TasksViewMode = 'kanban' | 'dag' | 'diff' | 'ps' | 'workflows'
+
+const EXAMPLE_WORKFLOW_YAML = `name: example-review
+max_parallel: 2
+tasks:
+  inspect:
+    agent: dodo
+    worktree: current
+    prompt: Inspect recent changes and summarize potential risks.
+  verify:
+    agent: dodo
+    worktree: current
+    depends_on: [inspect]
+    prompt: Run unit tests and confirm everything passes.
+`
 
 type KanbanColID = 'pending' | 'running' | 'blocked' | 'done' | 'failed'
 
@@ -98,6 +119,7 @@ export const TasksDrawer: React.FC = () => {
     tasksDrawerOpen,
     orchestrationRevision,
     setTasksDrawerOpen,
+    switchWorkspace,
     focusPane,
     toast,
   } = useWorkbenchStore()
@@ -121,6 +143,38 @@ export const TasksDrawer: React.FC = () => {
   const [taskAgent, setTaskAgent] = useState('dodo')
   const [taskWorktree, setTaskWorktree] = useState('new')
   const [taskDepends, setTaskDepends] = useState<string[]>([])
+
+  // Phase 4: Worktrees (PS) & YAML Workflows
+  const [psWorkspaces, setPsWorkspaces] = useState<MuxWorkspacePSInfoDTO[]>([])
+  const [wfYaml, setWfYaml] = useState(EXAMPLE_WORKFLOW_YAML)
+  const [wfEveryMin, setWfEveryMin] = useState(30)
+  const [wfSchedules, setWfSchedules] = useState<GUIWorkflowScheduleDTO[]>([])
+
+  const loadPS = useCallback(async () => {
+    if (!activeProjectId) return
+    try {
+      const res = await callRPC<MuxPSResponseDTO>(activeProjectId, 'mux.ps', { noCache: true })
+      setPsWorkspaces(res.workspaces || [])
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to load worktree status', 'danger')
+    }
+  }, [activeProjectId, toast])
+
+  const loadWorkflows = useCallback(async () => {
+    if (!activeProjectId) return
+    try {
+      const res = await callRPC<GUIWorkflowActionResponse>(activeProjectId, 'gui.workflow.action', { op: 'list' })
+      setWfSchedules(res.schedules || [])
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to load schedules', 'danger')
+    }
+  }, [activeProjectId, toast])
+
+  useEffect(() => {
+    if (!tasksDrawerOpen) return
+    if (view === 'ps') void loadPS()
+    if (view === 'workflows') void loadWorkflows()
+  }, [tasksDrawerOpen, view, loadPS, loadWorkflows])
 
   const loadRuns = useCallback(async () => {
     if (!activeProjectId) return
@@ -482,6 +536,8 @@ export const TasksDrawer: React.FC = () => {
                   { id: 'kanban', label: 'Kanban', icon: KanbanSquare },
                   { id: 'dag', label: 'DAG', icon: Network },
                   { id: 'diff', label: 'Diff & Events', icon: GitMerge },
+                  { id: 'ps', label: 'Worktrees (PS)', icon: Layers },
+                  { id: 'workflows', label: 'Workflows', icon: Workflow },
                 ] as Array<{ id: TasksViewMode; label: string; icon: React.ComponentType<{ size?: number }> }>
               ).map((t) => {
                 const Icon = t.icon
@@ -672,7 +728,204 @@ export const TasksDrawer: React.FC = () => {
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-auto p-4">
-          {!activeRun ? (
+          {view === 'ps' ? (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between">
+                <div className="text-[13px] font-semibold">Worktrees & Processes Overview ({psWorkspaces.length})</div>
+                <button
+                  type="button"
+                  onClick={() => void loadPS()}
+                  className="h-7 px-2.5 rounded text-[11px] flex items-center gap-1"
+                  style={{ background: 'var(--raised)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                >
+                  <RefreshCw size={11} />
+                  <span>Refresh</span>
+                </button>
+              </div>
+              {psWorkspaces.map((w) => (
+                <div
+                  key={w.uid || w.ref}
+                  className="p-3 rounded-[var(--radius)] flex items-center justify-between gap-3"
+                  style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-[13px]">{w.title}</span>
+                      {w.branch && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-mono-code" style={{ color: 'var(--accent)' }}>
+                          <GitBranch size={11} />
+                          {w.branch}
+                        </span>
+                      )}
+                      <span
+                        className="px-1.5 py-0.5 rounded text-[9.5px] uppercase font-semibold"
+                        style={{ background: 'var(--raised)', color: statusColor(w.agentState) }}
+                      >
+                        {w.agentState}
+                      </span>
+                      {w.dirty && <span className="text-[10.5px]" style={{ color: 'var(--info)' }}>Δ{w.dirtyFiles || 1}</span>}
+                      {w.mergeConflicts && <span className="text-[10.5px] font-semibold" style={{ color: 'var(--danger)' }}>CONFLICT</span>}
+                      {(w.pendingReviews || 0) > 0 && <span className="text-[10.5px]" style={{ color: 'var(--warning)' }}>{w.pendingReviews} review(s)</span>}
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] font-mono-code truncate" style={{ color: 'var(--muted)' }}>
+                      {w.root} · {w.tabCount} tab(s) · {w.paneCount} pane(s)
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {w.blockedPaneRef && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void focusPane(w.blockedPaneRef!)
+                          setTasksDrawerOpen(false)
+                        }}
+                        className="h-7 px-2 rounded text-[11px] font-semibold"
+                        style={{ background: 'var(--warning)', color: '#101318' }}
+                      >
+                        Resolve Block
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void switchWorkspace(w.id)
+                        setTasksDrawerOpen(false)
+                      }}
+                      className="h-7 px-2.5 rounded text-[11px] font-medium"
+                      style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                    >
+                      Switch
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : view === 'workflows' ? (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <div className="text-[13px] font-semibold">YAML Workflows & Schedules</div>
+                  <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                    Requires trusted workspace (Settings → Safety & Web).
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWfYaml(EXAMPLE_WORKFLOW_YAML)}
+                  className="h-7 px-2.5 rounded text-[11px]"
+                  style={{ background: 'var(--raised)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                >
+                  Insert Example
+                </button>
+              </div>
+              <textarea
+                value={wfYaml}
+                onChange={(e) => setWfYaml(e.target.value)}
+                rows={10}
+                className="p-2.5 rounded-[var(--radius)] text-[11.5px] font-mono-code outline-none resize-y"
+                style={{ background: 'var(--surface)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+              />
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!activeProjectId) return
+                    try {
+                      const res = await callRPC<GUIWorkflowActionResponse>(activeProjectId, 'gui.workflow.action', { op: 'run', yaml: wfYaml })
+                      toast(res.message || 'Workflow started', 'success')
+                      await loadRuns()
+                      if (res.runId) {
+                        setSelectedRunId(res.runId)
+                        setView('kanban')
+                      }
+                    } catch (err) {
+                      toast(err instanceof Error ? err.message : 'Workflow failed', 'danger')
+                    }
+                  }}
+                  className="h-7 px-3 rounded text-[11.5px] font-semibold flex items-center gap-1"
+                  style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                >
+                  <Play size={11} />
+                  <span>Run Workflow</span>
+                </button>
+                <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>
+                  <span>Every</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10080}
+                    value={wfEveryMin}
+                    onChange={(e) => setWfEveryMin(Number(e.target.value) || 1)}
+                    className="h-7 w-16 px-2 rounded text-[11.5px] outline-none"
+                    style={{ background: 'var(--surface)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                  />
+                  <span>min</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!activeProjectId) return
+                    try {
+                      const res = await callRPC<GUIWorkflowActionResponse>(activeProjectId, 'gui.workflow.action', {
+                        op: 'schedule',
+                        yaml: wfYaml,
+                        everyMinutes: wfEveryMin,
+                      })
+                      setWfSchedules(res.schedules || [])
+                      toast(res.message || 'Workflow scheduled', 'success')
+                    } catch (err) {
+                      toast(err instanceof Error ? err.message : 'Schedule failed', 'danger')
+                    }
+                  }}
+                  className="h-7 px-3 rounded text-[11.5px] font-medium"
+                  style={{ background: 'var(--raised)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                >
+                  Schedule
+                </button>
+              </div>
+              <div className="pt-2 flex flex-col gap-1.5" style={{ borderTop: '1px solid var(--border)' }}>
+                <div className="text-[12px] font-semibold">Active Schedules ({wfSchedules.length})</div>
+                {wfSchedules.length === 0 ? (
+                  <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>No scheduled workflows.</div>
+                ) : (
+                  wfSchedules.map((sc) => (
+                    <div
+                      key={sc.id}
+                      className="px-3 py-2 rounded flex items-center justify-between gap-2 text-[11.5px]"
+                      style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                    >
+                      <div>
+                        <span className="font-semibold">{sc.name}</span>
+                        <span className="ml-2 font-mono-code text-[10.5px]" style={{ color: 'var(--muted)' }}>
+                          every {Math.round(sc.everySec / 60)}m · {sc.taskCount} task(s)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!activeProjectId) return
+                          try {
+                            const res = await callRPC<GUIWorkflowActionResponse>(activeProjectId, 'gui.workflow.action', {
+                              op: 'unschedule',
+                              scheduleId: sc.id,
+                            })
+                            setWfSchedules(res.schedules || [])
+                            toast('Schedule removed', 'info')
+                          } catch (err) {
+                            toast(err instanceof Error ? err.message : 'Failed to unschedule', 'danger')
+                          }
+                        }}
+                        className="h-6 px-2 rounded text-[10.5px]"
+                        style={{ background: 'var(--raised)', color: 'var(--danger)' }}
+                      >
+                        Unschedule
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          ) : !activeRun ? (
             <div className="h-full flex flex-col items-center justify-center gap-2 text-[13px]" style={{ color: 'var(--muted)' }}>
               <ListChecks size={28} />
               <span>No orchestration runs yet. Create a run or launch a supervised worker.</span>

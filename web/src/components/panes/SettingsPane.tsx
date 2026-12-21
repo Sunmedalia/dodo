@@ -7,9 +7,11 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Server,
   Shield,
   Sparkles,
   Trash2,
+  Webhook,
   Wrench,
 } from 'lucide-react'
 import { callRPC } from '../../api/client'
@@ -18,13 +20,19 @@ import type {
   ExternalHarnessStatusDTO,
   GUIHookActionResponse,
   GUIHookTestResult,
+  GUIMCPActionResponse,
+  GUIMCPServerDTO,
+  GUINativeHookDTO,
+  GUINativeHooksActionResponse,
   GUIProviderActionResponse,
   GUIRemoteModelDTO,
   GUISettingsSnapshotResponse,
+  GUISkillDTO,
+  GUISkillsActionResponse,
 } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
-type SettingsSection = 'providers' | 'themes' | 'hooks' | 'safety'
+type SettingsSection = 'providers' | 'mcp' | 'nativeHooks' | 'themes' | 'hooks' | 'safety'
 
 export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
   const {
@@ -63,6 +71,87 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
   const [hookScope, setHookScope] = useState<'user' | 'project'>('user')
   const [harnesses, setHarnesses] = useState<ExternalHarnessStatusDTO[]>([])
   const [hookTestResult, setHookTestResult] = useState<GUIHookTestResult | null>(null)
+
+  // Phase 4: MCP, Skills & Native Hooks
+  const [mcpServers, setMcpServers] = useState<GUIMCPServerDTO[]>([])
+  const [mcpAddOpen, setMcpAddOpen] = useState(false)
+  const [mcpId, setMcpId] = useState('')
+  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio')
+  const [mcpCommand, setMcpCommand] = useState('')
+  const [mcpArgs, setMcpArgs] = useState('')
+  const [mcpUrl, setMcpUrl] = useState('')
+  const [skills, setSkills] = useState<GUISkillDTO[]>([])
+  const [nativeHooks, setNativeHooks] = useState<GUINativeHookDTO[]>([])
+  const [nhEvent, setNhEvent] = useState('PostEdit')
+  const [nhMatch, setNhMatch] = useState('')
+  const [nhCmd, setNhCmd] = useState('')
+  const [nhArgs, setNhArgs] = useState('')
+
+  const loadMCPAndSkills = useCallback(async () => {
+    if (!activeProjectId) return
+    try {
+      const [mRes, sRes] = await Promise.all([
+        callRPC<GUIMCPActionResponse>(activeProjectId, 'gui.mcp.action', { op: 'list' }),
+        callRPC<GUISkillsActionResponse>(activeProjectId, 'gui.skills.action', { op: 'list' }),
+      ])
+      setMcpServers(mRes.servers || [])
+      setSkills(sRes.skills || [])
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to load MCP/Skills', 'danger')
+    }
+  }, [activeProjectId, toast])
+
+  const loadNativeHooks = useCallback(async () => {
+    if (!activeProjectId) return
+    try {
+      const res = await callRPC<GUINativeHooksActionResponse>(activeProjectId, 'gui.native_hooks.action', { op: 'list' })
+      setNativeHooks(res.hooks || [])
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to load native hooks', 'danger')
+    }
+  }, [activeProjectId, toast])
+
+  useEffect(() => {
+    if (section === 'mcp') void loadMCPAndSkills()
+    if (section === 'nativeHooks') void loadNativeHooks()
+  }, [section, loadMCPAndSkills, loadNativeHooks, settingsRevision])
+
+  const mcpAction = async (payload: Record<string, unknown>) => {
+    if (!activeProjectId) return null
+    try {
+      const res = await callRPC<GUIMCPActionResponse>(activeProjectId, 'gui.mcp.action', payload)
+      setMcpServers(res.servers || [])
+      if (res.message) toast(res.message, 'success')
+      return res
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'MCP action failed', 'danger')
+      return null
+    }
+  }
+
+  const skillToggle = async (skillId: string, disabled: boolean) => {
+    if (!activeProjectId) return
+    try {
+      const res = await callRPC<GUISkillsActionResponse>(activeProjectId, 'gui.skills.action', { op: 'toggle', skillId, disabled })
+      setSkills(res.skills || [])
+      if (res.message) toast(res.message, 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Skill toggle failed', 'danger')
+    }
+  }
+
+  const nativeHookAction = async (payload: Record<string, unknown>) => {
+    if (!activeProjectId) return null
+    try {
+      const res = await callRPC<GUINativeHooksActionResponse>(activeProjectId, 'gui.native_hooks.action', payload)
+      setNativeHooks(res.hooks || [])
+      if (res.message) toast(res.message, 'success')
+      return res
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Native hook action failed', 'danger')
+      return null
+    }
+  }
 
   const loadSettings = useCallback(async (scope: 'user' | 'project' = hookScope) => {
     if (!activeProjectId) return
@@ -155,6 +244,8 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
 
   const navItems: Array<{ id: SettingsSection; label: string; icon: React.ComponentType<{ size?: number }> }> = [
     { id: 'providers', label: 'Providers & Models', icon: KeyRound },
+    { id: 'mcp', label: 'MCP & Skills', icon: Server },
+    { id: 'nativeHooks', label: 'Native Hooks', icon: Webhook },
     { id: 'themes', label: 'Themes & Density', icon: Palette },
     { id: 'hooks', label: 'External Hooks', icon: Plug },
     { id: 'safety', label: 'Safety & Web', icon: Shield },
@@ -878,6 +969,327 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
                   />
                 </label>
               </div>
+            </div>
+          </>
+        )}
+
+        {section === 'mcp' && (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[15px] font-semibold">MCP Servers & Skills</h2>
+                <p className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
+                  Manage Model Context Protocol servers (env/header values remain masked) and discovered skills.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMcpAddOpen((v) => !v)}
+                className="h-7 px-3 rounded-[var(--radius-sm)] text-[11.5px] font-medium flex items-center gap-1"
+                style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+              >
+                <Plus size={12} />
+                <span>Add MCP Server</span>
+              </button>
+            </div>
+
+            {mcpAddOpen && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  const res = await mcpAction({
+                    op: 'upsert',
+                    serverId: mcpId.trim(),
+                    transport: mcpTransport,
+                    command: mcpTransport === 'stdio' ? mcpCommand.trim() : '',
+                    args: mcpTransport === 'stdio' && mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [],
+                    url: mcpTransport === 'http' ? mcpUrl.trim() : '',
+                  })
+                  if (res?.ok) {
+                    setMcpId('')
+                    setMcpCommand('')
+                    setMcpArgs('')
+                    setMcpUrl('')
+                    setMcpAddOpen(false)
+                  }
+                }}
+                className="p-3 rounded-[var(--radius)] flex flex-col gap-2"
+                style={{ background: 'var(--surface)', border: '1px solid var(--accent)' }}
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    value={mcpId}
+                    onChange={(e) => setMcpId(e.target.value)}
+                    placeholder="Server ID (e.g. filesystem)"
+                    className="h-7 px-2 rounded text-[12px] font-mono-code outline-none"
+                    style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                  />
+                  <select
+                    value={mcpTransport}
+                    onChange={(e) => setMcpTransport(e.target.value as 'stdio' | 'http')}
+                    className="h-7 px-2 rounded text-[12px] outline-none"
+                    style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                  >
+                    <option value="stdio">stdio</option>
+                    <option value="http">http</option>
+                  </select>
+                </div>
+                {mcpTransport === 'stdio' ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      value={mcpCommand}
+                      onChange={(e) => setMcpCommand(e.target.value)}
+                      placeholder="Command (e.g. npx)"
+                      className="h-7 px-2 rounded text-[12px] font-mono-code outline-none"
+                      style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                    />
+                    <input
+                      value={mcpArgs}
+                      onChange={(e) => setMcpArgs(e.target.value)}
+                      placeholder="Args (space-separated)"
+                      className="h-7 px-2 rounded text-[12px] font-mono-code outline-none"
+                      style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                    />
+                  </div>
+                ) : (
+                  <input
+                    value={mcpUrl}
+                    onChange={(e) => setMcpUrl(e.target.value)}
+                    placeholder="https://example.com/mcp"
+                    className="h-7 px-2 rounded text-[12px] font-mono-code outline-none"
+                    style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                  />
+                )}
+                <div className="flex justify-end gap-1.5">
+                  <button type="button" onClick={() => setMcpAddOpen(false)} className="h-7 px-2.5 rounded text-[11px]" style={{ background: 'var(--raised)', color: 'var(--muted)' }}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="h-7 px-3 rounded text-[11px] font-medium" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>
+                    Save MCP
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="flex flex-col gap-2">
+              {mcpServers.length === 0 ? (
+                <div className="p-3 rounded-[var(--radius)] text-[12px]" style={{ background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
+                  No MCP servers configured.
+                </div>
+              ) : (
+                mcpServers.map((s) => {
+                  const stColor = s.state === 'connected' ? 'var(--success)' : s.state === 'error' ? 'var(--danger)' : s.disabled ? 'var(--disabled)' : 'var(--warning)'
+                  return (
+                    <div
+                      key={s.id}
+                      className="p-3 rounded-[var(--radius)] flex items-center justify-between gap-3"
+                      style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="w-2 h-2 rounded-full" style={{ background: stColor }} />
+                          <span className="font-semibold text-[12.5px] font-mono-code">{s.id}</span>
+                          <span className="px-1.5 py-0.5 rounded text-[10px]" style={{ background: 'var(--raised)', color: 'var(--muted)' }}>
+                            {s.transport} · {s.state}
+                          </span>
+                          <span className="text-[10.5px]" style={{ color: 'var(--muted)' }}>
+                            {s.toolCount || 0} tools · {s.resourceCount || 0} res · {s.promptCount || 0} prompts
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10.5px] font-mono-code truncate" style={{ color: 'var(--muted)' }}>
+                          {s.transport === 'http' ? s.url : `${s.command || ''} ${(s.args || []).join(' ')}`.trim()}
+                        </div>
+                        {s.envKeys.length > 0 && (
+                          <div className="mt-0.5 text-[10px]" style={{ color: 'var(--muted)' }}>
+                            env keys: {s.envKeys.join(', ')}
+                          </div>
+                        )}
+                        {s.lastError && <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--danger)' }}>{s.lastError}</div>}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void mcpAction({ op: 'reconnect', serverId: s.id })}
+                          className="h-7 px-2 rounded text-[11px] hover:bg-[var(--selection)]"
+                          style={{ background: 'var(--raised)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                        >
+                          Reconnect
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void mcpAction({ op: 'toggle', serverId: s.id, disabled: !s.disabled })}
+                          className="h-7 px-2 rounded text-[11px]"
+                          style={{ background: 'var(--raised)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+                        >
+                          {s.disabled ? 'Enable' : 'Disable'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void mcpAction({ op: 'delete', serverId: s.id })}
+                          className="h-7 w-7 flex items-center justify-center rounded hover:bg-[var(--raised)]"
+                          style={{ color: 'var(--danger)' }}
+                          title="Delete MCP server"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+
+            <div className="pt-2 flex flex-col gap-2" style={{ borderTop: '1px solid var(--border)' }}>
+              <h3 className="text-[13.5px] font-semibold">Discovered Skills ({skills.length})</h3>
+              <div className="flex flex-col gap-1.5">
+                {skills.map((sk) => (
+                  <label
+                    key={sk.id}
+                    className="p-2.5 rounded-[var(--radius-sm)] flex items-center justify-between gap-3 cursor-pointer"
+                    style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono-code font-medium text-[12px]">{sk.name || sk.id}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold" style={{ background: 'var(--raised)', color: 'var(--accent)' }}>
+                          {sk.scopeTag}
+                        </span>
+                      </div>
+                      {sk.description && <div className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>{sk.description}</div>}
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={!sk.disabled}
+                      onChange={(e) => void skillToggle(sk.id, !e.target.checked)}
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {section === 'nativeHooks' && (
+          <>
+            <div>
+              <h2 className="text-[15px] font-semibold">Native Agent Lifecycle Hooks</h2>
+              <p className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
+                Deterministic commands executed on PreToolUse, PostToolUse, PostEdit, or Stop inside trusted workspaces.
+              </p>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault()
+                if (!nhCmd.trim()) return
+                const res = await nativeHookAction({
+                  op: 'upsert',
+                  index: -1,
+                  event: nhEvent,
+                  matchTool: nhMatch.trim(),
+                  command: nhCmd.trim(),
+                  args: nhArgs.trim() ? nhArgs.trim().split(/\s+/) : [],
+                })
+                if (res?.ok) {
+                  setNhMatch('')
+                  setNhCmd('')
+                  setNhArgs('')
+                }
+              }}
+              className="p-3 rounded-[var(--radius)] flex flex-col gap-2"
+              style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+            >
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                <select
+                  value={nhEvent}
+                  onChange={(e) => setNhEvent(e.target.value)}
+                  className="h-7 px-2 rounded text-[11.5px] outline-none"
+                  style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                >
+                  <option value="PreToolUse">PreToolUse</option>
+                  <option value="PostToolUse">PostToolUse</option>
+                  <option value="PostEdit">PostEdit</option>
+                  <option value="Stop">Stop</option>
+                </select>
+                <input
+                  value={nhMatch}
+                  onChange={(e) => setNhMatch(e.target.value)}
+                  placeholder="Match tool (optional, *)"
+                  className="h-7 px-2 rounded text-[11.5px] font-mono-code outline-none"
+                  style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                />
+                <input
+                  value={nhCmd}
+                  onChange={(e) => setNhCmd(e.target.value)}
+                  placeholder="Command (e.g. gofmt)"
+                  className="h-7 px-2 rounded text-[11.5px] font-mono-code outline-none"
+                  style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                />
+                <input
+                  value={nhArgs}
+                  onChange={(e) => setNhArgs(e.target.value)}
+                  placeholder="Args (e.g. -w)"
+                  className="h-7 px-2 rounded text-[11.5px] font-mono-code outline-none"
+                  style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="h-7 px-3 rounded text-[11.5px] font-medium"
+                  style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                >
+                  + Add Hook Rule
+                </button>
+              </div>
+            </form>
+
+            <div className="flex flex-col gap-2">
+              {nativeHooks.length === 0 ? (
+                <div className="p-3 rounded-[var(--radius)] text-[12px]" style={{ background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
+                  No native lifecycle hooks configured.
+                </div>
+              ) : (
+                nativeHooks.map((h) => (
+                  <div
+                    key={`${h.index}-${h.event}-${h.command}`}
+                    className="p-2.5 rounded-[var(--radius-sm)] flex items-center justify-between gap-3"
+                    style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold" style={{ background: 'var(--raised)', color: 'var(--accent)' }}>
+                          {h.event}
+                        </span>
+                        {h.matchTool && <span className="text-[11px] font-mono-code" style={{ color: 'var(--info)' }}>{h.matchTool}</span>}
+                        {h.disabled && <span className="text-[10px]" style={{ color: 'var(--warning)' }}>(disabled)</span>}
+                      </div>
+                      <div className="mt-0.5 text-[11px] font-mono-code truncate" style={{ color: 'var(--muted)' }}>
+                        {h.command} {(h.args || []).join(' ')}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void nativeHookAction({ op: 'toggle', index: h.index, disabled: !h.disabled })}
+                        className="h-7 px-2 rounded text-[11px]"
+                        style={{ background: 'var(--raised)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+                      >
+                        {h.disabled ? 'Enable' : 'Disable'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void nativeHookAction({ op: 'delete', index: h.index })}
+                        className="h-7 w-7 flex items-center justify-center rounded hover:bg-[var(--raised)]"
+                        style={{ color: 'var(--danger)' }}
+                        title="Delete hook rule"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </>
         )}

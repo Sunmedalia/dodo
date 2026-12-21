@@ -31,6 +31,8 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
   const [searchQuery, setSearchQuery] = useState('')
   const [exitedCode, setExitedCode] = useState<number | null>(null)
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('connecting')
+  const [renamingTabId, setRenamingTabId] = useState<number | null>(null)
+  const [tabTitleDraft, setTabTitleDraft] = useState('')
 
   const effectiveTheme = previewTheme || activeTheme
   const activeTabID = pane.activeTermTabId || pane.terminalTabs?.[0]?.id || 0
@@ -89,7 +91,7 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'b') return false
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'p') return false
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
-        if (/^[1-9vszwpdfgit,]$/i.test(ev.key) || ev.code === 'Space') return false
+        if (/^[1-9vszwpdfgitr,]$/i.test(ev.key) || ev.code === 'Space') return false
       }
       return true
     })
@@ -191,7 +193,42 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
                 className="w-1.5 h-1.5 rounded-full"
                 style={{ background: tt.exited ? 'var(--danger)' : tt.active ? 'var(--success)' : 'var(--disabled)' }}
               />
-              <span className="truncate max-w-[120px] font-mono-code">{tt.title}</span>
+              {renamingTabId === tt.id ? (
+                <input
+                  autoFocus
+                  value={tabTitleDraft}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setTabTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      void ptyTabOp('rename', pane.uid, { termTabId: tt.id, title: tabTitleDraft })
+                      setRenamingTabId(null)
+                    } else if (e.key === 'Escape') {
+                      setRenamingTabId(null)
+                    }
+                  }}
+                  onBlur={() => {
+                    if (tabTitleDraft.trim() && tabTitleDraft !== tt.title) {
+                      void ptyTabOp('rename', pane.uid, { termTabId: tt.id, title: tabTitleDraft })
+                    }
+                    setRenamingTabId(null)
+                  }}
+                  className="h-4 w-20 px-1 rounded text-[10.5px] font-mono-code outline-none"
+                  style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--accent)' }}
+                />
+              ) : (
+                <span
+                  onDoubleClick={(e) => {
+                    e.stopPropagation()
+                    setTabTitleDraft(tt.title)
+                    setRenamingTabId(tt.id)
+                  }}
+                  title="Double-click to rename shell tab"
+                  className="truncate max-w-[120px] font-mono-code"
+                >
+                  {tt.title}
+                </span>
+              )}
               {tabs.length > 1 && (
                 <button
                   type="button"

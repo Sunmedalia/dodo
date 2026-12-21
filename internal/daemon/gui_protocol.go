@@ -70,6 +70,7 @@ type GUIWorkspaceTabInfo struct {
 	Active       bool           `json:"active"`
 	ActivePaneID int            `json:"activePaneId"`
 	ZoomedPaneID int            `json:"zoomedPaneId,omitempty"`
+	SyncInput    bool           `json:"syncInput,omitempty"`
 	Layout       *GUILayoutNode `json:"layout,omitempty"`
 	HiddenIDs    []int          `json:"hiddenIds,omitempty"`
 	Panes        []GUIPaneInfo  `json:"panes"`
@@ -251,9 +252,12 @@ type GUIAgentSnapshotResponse struct {
 	HasPricing            bool                 `json:"hasPricing,omitempty"`
 	OutputTokensPerSecond float64              `json:"outputTokensPerSecond"`
 	SpeedEstimated        bool                 `json:"speedEstimated,omitempty"`
-	Verification          string               `json:"verification,omitempty"`
-	LastError             string               `json:"lastError,omitempty"`
-	AvailableModels       []GUIAvailableModel  `json:"availableModels"`
+	Verification          string                `json:"verification,omitempty"`
+	LastError             string                `json:"lastError,omitempty"`
+	AvailableModels       []GUIAvailableModel   `json:"availableModels"`
+	AvailableAgents       []GUIAvailableAgent   `json:"availableAgents"`
+	SlashCommands         []GUISlashCommandDTO  `json:"slashCommands"`
+	RewindCount           int                   `json:"rewindCount,omitempty"`
 }
 
 type GUIImageAttachment struct {
@@ -742,4 +746,188 @@ type GUIHookActionResponse struct {
 	Message    string                `json:"message,omitempty"`
 	Harnesses  []GUIHarnessStatusDTO `json:"harnesses"`
 	TestResult *GUIHookTestResult    `json:"testResult,omitempty"`
+}
+
+// --- Phase 4: Agent Sessions, Rewind, Slash, MCP, Skills, Native Hooks & Workflows ---
+
+type GUIAvailableAgent struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	IsNative bool   `json:"isNative,omitempty"`
+	Command  string `json:"command,omitempty"`
+}
+
+type GUISlashCommandDTO struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type GUIAgentSessionsRequest struct {
+	Target        string `json:"target,omitempty"`
+	Query         string `json:"query,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
+	AllWorkspaces bool   `json:"allWorkspaces,omitempty"`
+}
+
+type GUIAgentSessionDTO struct {
+	SessionID    string  `json:"sessionId"`
+	Title        string  `json:"title"`
+	Model        string  `json:"model,omitempty"`
+	Provider     string  `json:"provider,omitempty"`
+	Mode         string  `json:"mode,omitempty"`
+	TurnCount    int     `json:"turnCount,omitempty"`
+	MessageCount int     `json:"messageCount,omitempty"`
+	TotalCostUSD float64 `json:"totalCostUsd,omitempty"`
+	Preview      string  `json:"preview,omitempty"`
+	CreatedAtMs  int64   `json:"createdAtMs,omitempty"`
+	UpdatedAtMs  int64   `json:"updatedAtMs,omitempty"`
+	MatchCount   int     `json:"matchCount,omitempty"`
+}
+
+type GUIAgentSessionsResponse struct {
+	Sessions []GUIAgentSessionDTO `json:"sessions"`
+}
+
+type GUIAgentRewindsRequest struct {
+	Target string `json:"target,omitempty"`
+}
+
+type GUIRewindPointDTO struct {
+	CheckpointID string   `json:"checkpointId"`
+	BeforeNodeID string   `json:"beforeNodeId"`
+	Prompt       string   `json:"prompt"`
+	CreatedAtMs  int64    `json:"createdAtMs,omitempty"`
+	FilesCount   int      `json:"filesCount"`
+	Files        []string `json:"files"`
+}
+
+type GUIAgentRewindsResponse struct {
+	Points []GUIRewindPointDTO `json:"points"`
+}
+
+type GUIAgentRewindRequest struct {
+	Target       string `json:"target,omitempty"`
+	CheckpointID string `json:"checkpointId,omitempty"`
+	BeforeNodeID string `json:"beforeNodeId,omitempty"`
+	RestoreFiles bool   `json:"restoreFiles,omitempty"`
+}
+
+type GUIAgentRewindResponse struct {
+	OK      bool   `json:"ok"`
+	Message string `json:"message,omitempty"`
+}
+
+// GUIMCPServerDTO intentionally omits raw env/header values to prevent secret leakage.
+type GUIMCPServerDTO struct {
+	ID            string   `json:"id"`
+	Source        string   `json:"source,omitempty"`
+	Transport     string   `json:"transport"`
+	Command       string   `json:"command,omitempty"`
+	Args          []string `json:"args"`
+	URL           string   `json:"url,omitempty"`
+	TimeoutSec    int      `json:"timeoutSec,omitempty"`
+	Disabled      bool     `json:"disabled,omitempty"`
+	State         string   `json:"state"`
+	ServerName    string   `json:"serverName,omitempty"`
+	ServerVersion string   `json:"serverVersion,omitempty"`
+	ToolCount     int      `json:"toolCount,omitempty"`
+	ResourceCount int      `json:"resourceCount,omitempty"`
+	PromptCount   int      `json:"promptCount,omitempty"`
+	LastError     string   `json:"lastError,omitempty"`
+	EnvKeys       []string `json:"envKeys"`
+	HeaderKeys    []string `json:"headerKeys"`
+}
+
+type GUIMCPActionRequest struct {
+	Op         string            `json:"op"` // "list"|"reconnect"|"upsert"|"delete"|"toggle"
+	Target     string            `json:"target,omitempty"`
+	ServerID   string            `json:"serverId,omitempty"`
+	Transport  string            `json:"transport,omitempty"`
+	Command    string            `json:"command,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	URL        string            `json:"url,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	TimeoutSec int               `json:"timeoutSec,omitempty"`
+	Disabled   bool              `json:"disabled,omitempty"`
+}
+
+type GUIMCPActionResponse struct {
+	OK      bool              `json:"ok"`
+	Message string            `json:"message,omitempty"`
+	Servers []GUIMCPServerDTO `json:"servers"`
+}
+
+type GUISkillDTO struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Description   string `json:"description,omitempty"`
+	Scope         string `json:"scope"`
+	ScopeTag      string `json:"scopeTag"`
+	SourceLabel   string `json:"sourceLabel,omitempty"`
+	FilePath      string `json:"filePath,omitempty"`
+	Disabled      bool   `json:"disabled,omitempty"`
+	UserInvocable bool   `json:"userInvocable,omitempty"`
+}
+
+type GUISkillsActionRequest struct {
+	Op       string `json:"op"` // "list"|"toggle"
+	SkillID  string `json:"skillId,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
+}
+
+type GUISkillsActionResponse struct {
+	OK      bool          `json:"ok"`
+	Message string        `json:"message,omitempty"`
+	Skills  []GUISkillDTO `json:"skills"`
+}
+
+type GUINativeHookDTO struct {
+	Index      int      `json:"index"`
+	Event      string   `json:"event"`
+	MatchTool  string   `json:"matchTool,omitempty"`
+	Command    string   `json:"command"`
+	Args       []string `json:"args"`
+	TimeoutSec int      `json:"timeoutSec,omitempty"`
+	Disabled   bool     `json:"disabled,omitempty"`
+}
+
+type GUINativeHooksActionRequest struct {
+	Op         string   `json:"op"` // "list"|"upsert"|"delete"|"toggle"
+	Index      int      `json:"index"`
+	Event      string   `json:"event,omitempty"`
+	MatchTool  string   `json:"matchTool,omitempty"`
+	Command    string   `json:"command,omitempty"`
+	Args       []string `json:"args,omitempty"`
+	TimeoutSec int      `json:"timeoutSec,omitempty"`
+	Disabled   bool     `json:"disabled,omitempty"`
+}
+
+type GUINativeHooksActionResponse struct {
+	OK      bool               `json:"ok"`
+	Message string             `json:"message,omitempty"`
+	Hooks   []GUINativeHookDTO `json:"hooks"`
+}
+
+type GUIWorkflowScheduleDTO struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	EverySec    int64  `json:"everySec"`
+	NextMs      int64  `json:"nextMs"`
+	TaskCount   int    `json:"taskCount"`
+	MaxParallel int    `json:"maxParallel"`
+}
+
+type GUIWorkflowActionRequest struct {
+	Op           string `json:"op"` // "run"|"schedule"|"list"|"unschedule"
+	YAML         string `json:"yaml,omitempty"`
+	EveryMinutes int    `json:"everyMinutes,omitempty"`
+	ScheduleID   string `json:"scheduleId,omitempty"`
+}
+
+type GUIWorkflowActionResponse struct {
+	OK        bool                     `json:"ok"`
+	Message   string                   `json:"message,omitempty"`
+	RunID     string                   `json:"runId,omitempty"`
+	Schedules []GUIWorkflowScheduleDTO `json:"schedules"`
 }

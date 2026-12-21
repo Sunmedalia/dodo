@@ -8,8 +8,11 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  History,
   ImagePlus,
   Loader2,
+  RotateCcw,
+  Search,
   Send,
   ShieldAlert,
   Sparkles,
@@ -18,10 +21,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import { callRPC } from '../../api/client'
 import type {
+  GUIAgentRewindsResponse,
+  GUIAgentSessionDTO,
+  GUIAgentSessionsResponse,
   GUIImageAttachment,
   GUIPaneInfo,
   GUIPermissionEntry,
+  GUIRewindPointDTO,
   GUITranscriptItem,
 } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
@@ -248,6 +256,7 @@ function fmtTokens(n: number): string {
 
 export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const {
+    activeProjectId,
     snapshot,
     agentSnapshots,
     refreshAgent,
@@ -267,6 +276,15 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const [editingPaste, setEditingPaste] = useState<string | null>(null)
   const [effort, setEffort] = useState('')
   const [planOpen, setPlanOpen] = useState(true)
+
+  // Phase 4: History, Rewind, Slash autocomplete
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [sessions, setSessions] = useState<GUIAgentSessionDTO[]>([])
+  const [rewindOpen, setRewindOpen] = useState(false)
+  const [rewindPoints, setRewindPoints] = useState<GUIRewindPointDTO[]>([])
+  const [restoreFiles, setRestoreFiles] = useState(true)
+  const [slashCursor, setSlashCursor] = useState(0)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -295,7 +313,59 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const plan = ag?.plan || []
   const queued = ag?.queued || []
   const availableModels = ag?.availableModels || []
+  const availableAgents = ag?.availableAgents || []
+  const slashCommands = ag?.slashCommands || []
   const launchTools = snapshot?.launchTools || []
+
+  const slashToken = /^\/([^\s\n]*)$/.exec(prompt)
+  const slashMatches = slashToken
+    ? slashCommands
+        .filter((c) => c.name.toLowerCase().includes(slashToken[1].toLowerCase()))
+        .slice(0, 12)
+    : []
+
+  const loadSessions = async (q = '') => {
+    if (!activeProjectId) return
+    try {
+      const res = await callRPC<GUIAgentSessionsResponse>(activeProjectId, 'gui.agent.sessions', {
+        target: pane.uid,
+        query: q,
+        limit: 40,
+      })
+      setSessions(res.sessions || [])
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to load sessions', 'danger')
+    }
+  }
+
+  const loadRewinds = async () => {
+    if (!activeProjectId) return
+    try {
+      const res = await callRPC<GUIAgentRewindsResponse>(activeProjectId, 'gui.agent.rewinds', {
+        target: pane.uid,
+      })
+      setRewindPoints(res.points || [])
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to load checkpoints', 'danger')
+    }
+  }
+
+  const handleRewind = async (pt: GUIRewindPointDTO) => {
+    if (!activeProjectId) return
+    try {
+      const res = await callRPC<{ ok: boolean; message?: string }>(activeProjectId, 'gui.agent.rewind', {
+        target: pane.uid,
+        checkpointId: pt.checkpointId,
+        beforeNodeId: pt.beforeNodeId,
+        restoreFiles,
+      })
+      setRewindOpen(false)
+      await refreshAgent(pane.uid)
+      toast(res.message || 'Rewound session', 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Rewind failed', 'danger')
+    }
+  }
 
   useEffect(() => {
     if (stickBottomRef.current && scrollRef.current) {
@@ -387,6 +457,23 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <Sparkles size={12} style={{ color: 'var(--accent)' }} className="shrink-0" />
+          {/* Agent switcher */}
+          {availableAgents.length > 0 && (
+            <select
+              aria-label="Switch agent"
+              value={ag?.agentId || 'dodo'}
+              onChange={(e) => void agentOp(pane.uid, 'switch', { value: e.target.value })}
+              className="h-6 px-1.5 rounded text-[11px] font-medium outline-none max-w-[130px]"
+              style={{ background: 'var(--bg)', color: 'var(--accent)', border: '1px solid var(--border)' }}
+              title="Switch Agent (Native / ACP)"
+            >
+              {availableAgents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          )}
           {/* Model selector */}
           <select
             value={ag?.providerId && ag?.model ? `${ag.providerId}/${ag.model}` : ''}
@@ -461,6 +548,41 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           )}
           <button
             type="button"
+            onClick={() => {
+              const next = !historyOpen
+              setHistoryOpen(next)
+              setRewindOpen(false)
+              if (next) void loadSessions(historyQuery)
+            }}
+            title="Session History"
+            className="h-6 px-1.5 rounded text-[11px] inline-flex items-center gap-1 hover:bg-[var(--raised)]"
+            style={{ color: historyOpen ? 'var(--accent)' : 'var(--muted)' }}
+          >
+            <History size={12} />
+            <span className="hidden md:inline">History</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !rewindOpen
+              setRewindOpen(next)
+              setHistoryOpen(false)
+              if (next) void loadRewinds()
+            }}
+            title="Rewind Checkpoints"
+            className="h-6 px-1.5 rounded text-[11px] inline-flex items-center gap-1 hover:bg-[var(--raised)]"
+            style={{ color: rewindOpen ? 'var(--warning)' : 'var(--muted)' }}
+          >
+            <RotateCcw size={11} />
+            <span className="hidden md:inline">Rewind</span>
+            {(ag?.rewindCount || 0) > 0 && (
+              <span className="text-[9.5px] tabular-nums" style={{ color: 'var(--warning)' }}>
+                {ag!.rewindCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => void agentOp(pane.uid, 'compact')}
             className="h-6 px-2 rounded text-[11px] hover:bg-[var(--raised)]"
             style={{ color: 'var(--muted)' }}
@@ -478,6 +600,119 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           </button>
         </div>
       </div>
+
+      {/* Session History Overlay Panel */}
+      {historyOpen && (
+        <div
+          className="px-3 py-2.5 flex flex-col gap-2 shrink-0 max-h-60 overflow-y-auto"
+          style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
+          data-testid="agent-history-panel"
+        >
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2" style={{ color: 'var(--muted)' }} />
+              <input
+                value={historyQuery}
+                onChange={(e) => {
+                  setHistoryQuery(e.target.value)
+                  void loadSessions(e.target.value)
+                }}
+                placeholder="Search saved sessions..."
+                className="w-full h-7 pl-6 pr-2 rounded text-[11.5px] outline-none"
+                style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+              />
+            </div>
+            <button type="button" onClick={() => setHistoryOpen(false)} style={{ color: 'var(--muted)' }}>
+              <X size={13} />
+            </button>
+          </div>
+          {sessions.length === 0 ? (
+            <div className="text-[11.5px] py-2" style={{ color: 'var(--muted)' }}>No saved sessions found.</div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {sessions.map((s) => (
+                <div
+                  key={s.sessionId}
+                  className="px-2 py-1.5 rounded flex items-center justify-between gap-2"
+                  style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-medium truncate">{s.title || s.sessionId}</div>
+                    <div className="text-[10px] font-mono-code truncate" style={{ color: 'var(--muted)' }}>
+                      {s.model || ''} {s.turnCount ? `· ${s.turnCount} turns` : ''} {s.totalCostUsd ? `· $${s.totalCostUsd.toFixed(4)}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void agentOp(pane.uid, 'resume', { value: s.sessionId })
+                      setHistoryOpen(false)
+                    }}
+                    className="h-6 px-2 rounded text-[10.5px] font-semibold shrink-0"
+                    style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                  >
+                    Resume
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Checkpoint Rewind Overlay Panel */}
+      {rewindOpen && (
+        <div
+          className="px-3 py-2.5 flex flex-col gap-2 shrink-0 max-h-60 overflow-y-auto"
+          style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
+          data-testid="agent-rewind-panel"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-semibold">Rewind Checkpoints</span>
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--muted)' }}>
+                <input
+                  type="checkbox"
+                  checked={restoreFiles}
+                  onChange={(e) => setRestoreFiles(e.target.checked)}
+                />
+                Restore modified files
+              </label>
+              <button type="button" onClick={() => setRewindOpen(false)} style={{ color: 'var(--muted)' }}>
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+          {rewindPoints.length === 0 ? (
+            <div className="text-[11.5px] py-2" style={{ color: 'var(--muted)' }}>No rewind points in this session yet.</div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {rewindPoints.map((pt, idx) => (
+                <div
+                  key={`${pt.checkpointId}-${pt.beforeNodeId}-${idx}`}
+                  className="px-2 py-1.5 rounded flex items-center justify-between gap-2"
+                  style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] truncate">{pt.prompt || '(turn)'}</div>
+                    <div className="text-[10px] font-mono-code truncate" style={{ color: 'var(--muted)' }}>
+                      {pt.filesCount} file(s){pt.files?.length ? `: ${pt.files.slice(0, 3).join(', ')}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRewind(pt)}
+                    className="h-6 px-2 rounded text-[10.5px] font-semibold shrink-0"
+                    style={{ background: 'var(--warning)', color: '#101318' }}
+                  >
+                    Rewind
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Plan checklist banner */}
       {plan.length > 0 && (
@@ -715,55 +950,108 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           />
         )}
 
-        <div
-          className="rounded-[var(--radius)] p-2 flex items-end gap-2"
-          style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
-        >
-          <textarea
-            ref={textareaRef}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            onPaste={handlePaste}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                void handleSubmit(false)
-              } else if (e.key === 'g' && e.ctrlKey) {
-                e.preventDefault()
-                void handleSubmit(true)
-              }
-            }}
-            rows={2}
-            placeholder="Ask dodo... (Enter send · Shift+Enter newline · paste image or long text)"
-            className="flex-1 bg-transparent outline-none resize-none text-[var(--ui-fs)] max-h-40"
-            style={{ color: 'var(--fg)' }}
-          />
-          <label
-            title="Attach image"
-            className="h-7 w-7 flex items-center justify-center rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--raised)] shrink-0"
-            style={{ color: 'var(--muted)' }}
+        <div className="relative">
+          {slashMatches.length > 0 && (
+            <div
+              data-testid="slash-autocomplete"
+              className="absolute bottom-full left-0 right-0 mb-1.5 rounded-[var(--radius-sm)] shadow-xl max-h-48 overflow-y-auto p-1 z-30"
+              style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+            >
+              {slashMatches.map((cmd, idx) => (
+                <button
+                  key={cmd.name}
+                  type="button"
+                  onMouseEnter={() => setSlashCursor(idx)}
+                  onClick={() => {
+                    setPrompt(`${cmd.name} `)
+                    setSlashCursor(0)
+                    textareaRef.current?.focus()
+                  }}
+                  className="w-full px-2 py-1 rounded text-left flex items-center justify-between gap-2 text-[11.5px]"
+                  style={{ background: idx === slashCursor ? 'var(--selection)' : 'transparent' }}
+                >
+                  <span className="font-mono-code font-medium" style={{ color: 'var(--accent)' }}>{cmd.name}</span>
+                  <span className="text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>{cmd.description}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div
+            className="rounded-[var(--radius)] p-2 flex items-end gap-2"
+            style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
           >
-            <ImagePlus size={14} />
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              hidden
+            <textarea
+              ref={textareaRef}
+              value={prompt}
               onChange={(e) => {
-                Array.from(e.target.files || []).forEach(readImageFile)
-                e.target.value = ''
+                setPrompt(e.target.value)
+                setSlashCursor(0)
               }}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if (slashMatches.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    setSlashCursor((c) => Math.min(slashMatches.length - 1, c + 1))
+                    return
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setSlashCursor((c) => Math.max(0, c - 1))
+                    return
+                  }
+                  if (e.key === 'Tab') {
+                    e.preventDefault()
+                    const picked = slashMatches[slashCursor] || slashMatches[0]
+                    if (picked) setPrompt(`${picked.name} `)
+                    return
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    setPrompt('')
+                    return
+                  }
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  void handleSubmit(false)
+                } else if (e.key === 'g' && e.ctrlKey) {
+                  e.preventDefault()
+                  void handleSubmit(true)
+                }
+              }}
+              rows={2}
+              placeholder="Ask dodo... (/ for commands & skills · Enter send · Shift+Enter newline)"
+              className="flex-1 bg-transparent outline-none resize-none text-[var(--ui-fs)] max-h-40"
+              style={{ color: 'var(--fg)' }}
             />
-          </label>
-          <button
-            type="button"
-            onClick={() => void handleSubmit(false)}
-            className="h-7 px-3 rounded-[var(--radius-sm)] inline-flex items-center gap-1 text-[12px] font-semibold shrink-0"
-            style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
-          >
-            <Send size={12} />
-            <span>Send</span>
-          </button>
+            <label
+              title="Attach image"
+              className="h-7 w-7 flex items-center justify-center rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--raised)] shrink-0"
+              style={{ color: 'var(--muted)' }}
+            >
+              <ImagePlus size={14} />
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={(e) => {
+                  Array.from(e.target.files || []).forEach(readImageFile)
+                  e.target.value = ''
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleSubmit(false)}
+              className="h-7 px-3 rounded-[var(--radius-sm)] inline-flex items-center gap-1 text-[12px] font-semibold shrink-0"
+              style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+            >
+              <Send size={12} />
+              <span>Send</span>
+            </button>
+          </div>
         </div>
 
         {/* Telemetry footer */}

@@ -76,6 +76,39 @@ describe('SettingsPane', () => {
       if (action === 'gui.settings.save') {
         return { ...baseSnapshot, ...(payload as object) }
       }
+      if (action === 'gui.mcp.action') {
+        return {
+          ok: true,
+          servers: [
+            {
+              id: 'fs-mcp',
+              transport: 'stdio',
+              command: 'npx',
+              args: ['-y', 'fs-server'],
+              state: 'connected',
+              toolCount: 4,
+              envKeys: ['API_TOKEN'],
+              headerKeys: [],
+            },
+          ],
+        }
+      }
+      if (action === 'gui.skills.action') {
+        return {
+          ok: true,
+          skills: [
+            { id: 'demo-skill', name: 'Demo Skill', scope: 'workspace', scopeTag: 'WS', description: 'Helpful skill', disabled: false },
+          ],
+        }
+      }
+      if (action === 'gui.native_hooks.action') {
+        return {
+          ok: true,
+          hooks: [
+            { index: 0, event: 'PostEdit', command: 'gofmt', args: ['-w'], disabled: false },
+          ],
+        }
+      }
       if (action === 'gui.hook.action') {
         const p = payload as { op?: string }
         return {
@@ -139,5 +172,18 @@ describe('SettingsPane', () => {
     await waitFor(() => {
       expect(mockCallRPC).toHaveBeenCalledWith('local', 'gui.settings.save', { trustCurrentFolder: false })
     })
+
+    // MCP & Skills
+    fireEvent.click(screen.getByRole('button', { name: /mcp & skills/i }))
+    await waitFor(() => expect(screen.getByText('fs-mcp')).toBeInTheDocument())
+    expect(screen.getByText('Demo Skill')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
+    await waitFor(() => {
+      expect(mockCallRPC).toHaveBeenCalledWith('local', 'gui.mcp.action', { op: 'reconnect', serverId: 'fs-mcp' })
+    })
+
+    // Native Hooks
+    fireEvent.click(screen.getByRole('button', { name: /native hooks/i }))
+    await waitFor(() => expect(screen.getByText('PostEdit')).toBeInTheDocument())
   })
 })

@@ -62,6 +62,7 @@ export interface GUIWorkspaceTabInfo {
   active: boolean
   activePaneId: number
   zoomedPaneId?: number
+  syncInput?: boolean
   layout?: GUILayoutNode
   hiddenIds?: number[]
   panes: GUIPaneInfo[]
@@ -249,6 +250,9 @@ export interface GUIAgentSnapshotResponse {
   verification?: string
   lastError?: string
   availableModels: GUIAvailableModel[]
+  availableAgents?: GUIAvailableAgentDTO[]
+  slashCommands?: GUISlashCommandDTO[]
+  rewindCount?: number
 }
 
 export interface GUIImageAttachment {
@@ -844,4 +848,198 @@ export interface GUIHookActionResponse {
   message?: string
   harnesses: ExternalHarnessStatusDTO[]
   testResult?: GUIHookTestResult
+}
+
+// --- Phase 4: Scripts, Agent Sessions/Rewind/Slash, MCP, Skills, Native Hooks, PS & Workflows ---
+
+export interface GUIAvailableAgentDTO {
+  id: string
+  label: string
+  isNative?: boolean
+  command?: string
+}
+
+export interface GUISlashCommandDTO {
+  name: string
+  description?: string
+}
+
+export interface GUIAgentSessionDTO {
+  sessionId: string
+  title: string
+  model?: string
+  provider?: string
+  mode?: string
+  turnCount?: number
+  messageCount?: number
+  totalCostUsd?: number
+  preview?: string
+  createdAtMs?: number
+  updatedAtMs?: number
+  matchCount?: number
+}
+
+export interface GUIAgentSessionsResponse {
+  sessions: GUIAgentSessionDTO[]
+}
+
+export interface GUIRewindPointDTO {
+  checkpointId: string
+  beforeNodeId: string
+  prompt: string
+  createdAtMs?: number
+  filesCount: number
+  files: string[]
+}
+
+export interface GUIAgentRewindsResponse {
+  points: GUIRewindPointDTO[]
+}
+
+export interface GUIAgentRewindResponse {
+  ok: boolean
+  message?: string
+}
+
+export interface GUIMCPServerDTO {
+  id: string
+  source?: string
+  transport: string
+  command?: string
+  args: string[]
+  url?: string
+  timeoutSec?: number
+  disabled?: boolean
+  state: string
+  serverName?: string
+  serverVersion?: string
+  toolCount?: number
+  resourceCount?: number
+  promptCount?: number
+  lastError?: string
+  envKeys: string[]
+  headerKeys: string[]
+}
+
+export interface GUIMCPActionResponse {
+  ok: boolean
+  message?: string
+  servers: GUIMCPServerDTO[]
+}
+
+export interface GUISkillDTO {
+  id: string
+  name: string
+  description?: string
+  scope: string
+  scopeTag: string
+  sourceLabel?: string
+  filePath?: string
+  disabled?: boolean
+  userInvocable?: boolean
+}
+
+export interface GUISkillsActionResponse {
+  ok: boolean
+  message?: string
+  skills: GUISkillDTO[]
+}
+
+export interface GUINativeHookDTO {
+  index: number
+  event: string
+  matchTool?: string
+  command: string
+  args: string[]
+  timeoutSec?: number
+  disabled?: boolean
+}
+
+export interface GUINativeHooksActionResponse {
+  ok: boolean
+  message?: string
+  hooks: GUINativeHookDTO[]
+}
+
+export interface GUIWorkflowScheduleDTO {
+  id: string
+  name: string
+  everySec: number
+  nextMs: number
+  taskCount: number
+  maxParallel: number
+}
+
+export interface GUIWorkflowActionResponse {
+  ok: boolean
+  message?: string
+  runId?: string
+  schedules: GUIWorkflowScheduleDTO[]
+}
+
+export interface MuxScriptInfoDTO {
+  name: string
+  cmd: string
+  cwd?: string
+  mode: string
+  title?: string
+  description?: string
+  source: string
+  trusted: boolean
+}
+
+export interface MuxScriptsResponseDTO {
+  workspaceRef?: string
+  workspaceId: number
+  workspaceRoot: string
+  workspaceTrusted: boolean
+  scripts: MuxScriptInfoDTO[]
+}
+
+export interface MuxWorkspacePSInfoDTO {
+  daemonId?: string
+  ref: string
+  uid?: string
+  id: number
+  title: string
+  active: boolean
+  worktree?: boolean
+  root: string
+  branch?: string
+  baseBranch?: string
+  dirty?: boolean
+  dirtyFiles?: number
+  ahead?: number
+  behind?: number
+  mergeConflicts?: boolean
+  pendingReviews?: number
+  agentState: string
+  activeAgents?: number
+  runningAgents?: number
+  pendingPermissions?: number
+  blockedPaneRef?: string
+  blockSource?: string
+  blockSummary?: string
+  setupState?: string
+  tabCount: number
+  paneCount: number
+  ports?: MuxPortInfo[]
+  lastActivityMs?: number
+}
+
+export interface MuxPSResponseDTO {
+  daemonId?: string
+  root: string
+  workspaces: MuxWorkspacePSInfoDTO[]
+}
+
+export interface MuxSessionSnapshotResponseDTO {
+  ok: boolean
+  path?: string
+  workspaces: number
+  tabs: number
+  panes: number
+  hiddenPanes?: number
+  resumedAgents?: number
+  warnings?: string[]
 }

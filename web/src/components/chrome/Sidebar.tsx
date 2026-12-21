@@ -52,12 +52,15 @@ export const Sidebar: React.FC = () => {
     setTasksDrawerOpen,
     switchWorkspace,
     killWorkspace,
+    renameWorkspace,
     splitPane,
     approvePermission,
   } = useWorkbenchStore()
 
   const [expandedWS, setExpandedWS] = useState<Record<number, boolean>>({})
   const [showArchivedGroups, setShowArchivedGroups] = useState(false)
+  const [editingWSId, setEditingWSId] = useState<number | null>(null)
+  const [wsDraft, setWsDraft] = useState('')
   const draggingRef = useRef(false)
 
   const allAgents = useMemo(() => {
@@ -201,7 +204,40 @@ export const Sidebar: React.FC = () => {
                     >
                       {isExp ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                     </button>
-                    <span className="font-medium truncate flex-1 text-[var(--ui-fs)]">{ws.title}</span>
+                    {editingWSId === ws.id ? (
+                      <input
+                        autoFocus
+                        value={wsDraft}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setWsDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            void renameWorkspace(ws.ref, wsDraft)
+                            setEditingWSId(null)
+                          } else if (e.key === 'Escape') {
+                            setEditingWSId(null)
+                          }
+                        }}
+                        onBlur={() => {
+                          if (wsDraft.trim() && wsDraft !== ws.title) void renameWorkspace(ws.ref, wsDraft)
+                          setEditingWSId(null)
+                        }}
+                        className="h-5 flex-1 min-w-0 px-1 rounded text-[11px] outline-none"
+                        style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--accent)' }}
+                      />
+                    ) : (
+                      <span
+                        onDoubleClick={(e) => {
+                          e.stopPropagation()
+                          setWsDraft(ws.title)
+                          setEditingWSId(ws.id)
+                        }}
+                        title="Double-click to rename workspace"
+                        className="font-medium truncate flex-1 text-[var(--ui-fs)]"
+                      >
+                        {ws.title}
+                      </span>
+                    )}
                     {ws.permCount ? (
                       <span className="text-[10px] font-semibold tabular-nums" style={{ color: 'var(--warning)' }}>
                         ⚠{ws.permCount}

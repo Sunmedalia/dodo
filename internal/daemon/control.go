@@ -78,10 +78,17 @@ const (
 	ActionGUIFilesRead        = "gui.files.read"
 	ActionGUIFilesSearch      = "gui.files.search"
 	ActionGUIGroupSetPane     = "gui.group.set_pane"
-	ActionGUISettingsSnapshot = "gui.settings.snapshot"
-	ActionGUISettingsSave     = "gui.settings.save"
-	ActionGUIProviderAction   = "gui.provider.action"
-	ActionGUIHookAction       = "gui.hook.action"
+	ActionGUISettingsSnapshot  = "gui.settings.snapshot"
+	ActionGUISettingsSave      = "gui.settings.save"
+	ActionGUIProviderAction    = "gui.provider.action"
+	ActionGUIHookAction        = "gui.hook.action"
+	ActionGUIAgentSessions     = "gui.agent.sessions"
+	ActionGUIAgentRewinds      = "gui.agent.rewinds"
+	ActionGUIAgentRewind       = "gui.agent.rewind"
+	ActionGUIMCPAction         = "gui.mcp.action"
+	ActionGUISkillsAction      = "gui.skills.action"
+	ActionGUINativeHooksAction = "gui.native_hooks.action"
+	ActionGUIWorkflowAction    = "gui.workflow.action"
 )
 
 // ControlError is returned by Control handlers and clients to carry a machine

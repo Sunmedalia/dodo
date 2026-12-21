@@ -11,6 +11,7 @@ import {
   Minimize2,
   Palette,
   PanelLeft,
+  Play,
   Plus,
   Settings,
   ShieldAlert,
@@ -52,12 +53,20 @@ export const TopBar: React.FC = () => {
     setPermissionDrawerOpen,
     setCommandPaletteOpen,
     setTasksDrawerOpen,
+    setScriptsModalOpen,
     toggleFloatingTerminal,
     togglePaneKind,
+    toggleSyncInput,
+    balanceLayout,
+    saveSession,
+    restoreSession,
+    renameTab,
   } = useWorkbenchStore()
 
   const [openMenu, setOpenMenu] = useState<null | 'projects' | 'layout' | 'theme'>(null)
   const [newProjPath, setNewProjPath] = useState('')
+  const [editingTabId, setEditingTabId] = useState<number | null>(null)
+  const [tabDraft, setTabDraft] = useState('')
   const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -234,7 +243,40 @@ export const TopBar: React.FC = () => {
                 ) : tab.runningCount ? (
                   <span className="w-1.5 h-1.5 rounded-full dodo-pulse" style={{ background: 'var(--success)' }} />
                 ) : null}
-                <span className="max-w-[140px] truncate">{tab.index} {tab.title}</span>
+                {editingTabId === tab.id ? (
+                  <input
+                    autoFocus
+                    value={tabDraft}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setTabDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        void renameTab(activeWS.ref, tab.ref, tabDraft)
+                        setEditingTabId(null)
+                      } else if (e.key === 'Escape') {
+                        setEditingTabId(null)
+                      }
+                    }}
+                    onBlur={() => {
+                      if (tabDraft.trim() && tabDraft !== tab.title) void renameTab(activeWS.ref, tab.ref, tabDraft)
+                      setEditingTabId(null)
+                    }}
+                    className="h-5 w-24 px-1 rounded text-[11px] outline-none"
+                    style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--accent)' }}
+                  />
+                ) : (
+                  <span
+                    onDoubleClick={(e) => {
+                      e.stopPropagation()
+                      setTabDraft(tab.title)
+                      setEditingTabId(tab.id)
+                    }}
+                    title="Double-click to rename tab"
+                    className="max-w-[140px] truncate"
+                  >
+                    {tab.index} {tab.title}
+                  </span>
+                )}
                 {activeWS.tabs.length > 1 && (
                   <button
                     type="button"
@@ -294,6 +336,17 @@ export const TopBar: React.FC = () => {
             <span>{totalPerms} Approval{totalPerms > 1 ? 's' : ''}</span>
           </button>
         )}
+
+        {/* Project Scripts */}
+        <button
+          type="button"
+          onClick={() => setScriptsModalOpen(true)}
+          title="Project Scripts (Alt+R)"
+          className="h-7 w-7 flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-[var(--raised)]"
+          style={{ color: 'var(--muted)' }}
+        >
+          <Play size={13} />
+        </button>
 
         {/* Floating Terminal */}
         <button
@@ -382,6 +435,37 @@ export const TopBar: React.FC = () => {
                   {pr.label}
                 </button>
               ))}
+              <div className="my-1" style={{ borderTop: '1px solid var(--border)' }} />
+              <button
+                type="button"
+                onClick={() => { void balanceLayout(); setOpenMenu(null) }}
+                className="w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] text-[12px] hover:bg-[var(--raised)]"
+              >
+                Balance Ratios
+              </button>
+              <button
+                type="button"
+                onClick={() => { void toggleSyncInput(); setOpenMenu(null) }}
+                className="w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] text-[12px] hover:bg-[var(--raised)]"
+                style={{ color: activeWS?.tabs.find((t) => t.active)?.syncInput ? 'var(--warning)' : undefined }}
+              >
+                {activeWS?.tabs.find((t) => t.active)?.syncInput ? 'Disable Sync Input' : 'Enable Sync Input'}
+              </button>
+              <div className="my-1" style={{ borderTop: '1px solid var(--border)' }} />
+              <button
+                type="button"
+                onClick={() => { void saveSession(); setOpenMenu(null) }}
+                className="w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] text-[12px] hover:bg-[var(--raised)]"
+              >
+                Save Session Snapshot
+              </button>
+              <button
+                type="button"
+                onClick={() => { void restoreSession(false); setOpenMenu(null) }}
+                className="w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] text-[12px] hover:bg-[var(--raised)]"
+              >
+                Restore Session
+              </button>
             </div>
           )}
         </div>
