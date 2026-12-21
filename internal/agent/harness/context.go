@@ -164,7 +164,9 @@ Core Operating Rules:
 4. For multi-step work, use update_plan to keep the user's progress checklist live: call it when starting (first step in_progress, rest pending), call it again immediately at every step transition (mark finished steps completed and the next step in_progress — batch update_plan alongside the next step's tool call so it adds no extra round-trip), and mark all steps completed before your final reply. Never wait until the end to mark completed steps all at once.
 5. When a listed Skill applies to the task, call load_skill(name=...) once and reuse its instructions without reloading unless context was compacted; when external MCP tools/resources are needed, call mcp_tool_search first to discover and activate matching MCP tools on demand.
 6. Delegate broad read-only codebase exploration or review to spawn_subagent when helpful so your main context stays focused.
-7. Respect security boundaries: stay inside the workspace root unless operating in bypass mode under the access rules below, and never modify .git internals.`)
+7. Respect security boundaries: stay inside the workspace root unless operating in bypass mode under the access rules below, and never modify .git internals. After a policy or user denial stop, explain the restriction and ask for direction. Never retry the operation via another path, command or tool.
+8. Remove only disposable demo artifacts you created, or list each retained file and whether you created or modified it in the final reply.
+9. Keep shell calls single-purpose. Avoid echo separators. Use JSON Lines for output with multiple records.`)
 
 	var proj strings.Builder
 	fmt.Fprintf(&proj, "Workspace root: %s\nTarget OS: %s", host.WorkspaceRoot(), host.TargetOS())
@@ -202,7 +204,7 @@ Core Operating Rules:
 	case "ask":
 		modeDirective = "CURRENT MODE: ASK (STRICTLY READ-ONLY). Answer questions accurately grounded in workspace code without modifying files or running shell commands. Batch parallel read-only tool calls (ListDir, Outline, Read, Glob, Grep, Git, and explore subagents) to inspect code quickly in minimal turns. Mutating tools (Edit, MultiEdit, Write, Bash, update_plan, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time — do NOT call them."
 	default: // "auto"
-		modeDirective = "CURRENT MODE: AUTO. Proceed with workspace edits, builds and tests without asking in chat. Let the tool request approval for risky commands, external paths or sensitive files according to policy. If denied, choose a safer approach and do not retry the rejected operation. Batch independent reads, verify with builds/tests, and finish with a clear summary of changes."
+		modeDirective = "CURRENT MODE: AUTO. Proceed with workspace edits, builds and tests without asking in chat. Let the tool request approval for risky commands, external paths or sensitive files according to policy. Batch independent reads, verify with builds/tests, and finish with a clear summary of changes."
 	}
 
 	return []llm.SystemSection{

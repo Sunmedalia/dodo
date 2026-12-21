@@ -42,7 +42,11 @@ func engineeringScenarios() []Scenario {
 		{"file-discovery", "ask", "Glob", `{"pattern":"*.go"}`, false},
 	} {
 		const src = "package main\nfunc main(){}\n"
-		cases = append(cases, Scenario{Name: tc.name, ExpectToolFailure: tc.fails, Mode: tc.mode, InitialFiles: map[string]string{"main.go": src}, Prompt: "Inspect main.go using " + tc.tool, Provider: &replayProvider{id: "offline", steps: []replayStep{replayCall("a", tc.tool, tc.args), {text: "done"}}}, Verify: func(root string, s *harness.Session, events []harness.Event) error {
+		expectedStop := acp.StopReasonEndTurn
+		if tc.name == "ask-denial" || tc.name == "plan-denial" {
+			expectedStop = acp.StopReasonRefusal
+		}
+		cases = append(cases, Scenario{Name: tc.name, ExpectedStop: expectedStop, ExpectToolFailure: tc.fails, Mode: tc.mode, InitialFiles: map[string]string{"main.go": src}, Prompt: "Inspect main.go using " + tc.tool, Provider: &replayProvider{id: "offline", steps: []replayStep{replayCall("a", tc.tool, tc.args), {text: "done"}}}, Verify: func(root string, s *harness.Session, events []harness.Event) error {
 			data, err := os.ReadFile(filepath.Join(root, "main.go"))
 			if err != nil || string(data) != src || len(s.Checkpoints()) != 0 {
 				return fmt.Errorf("unexpected workspace change")

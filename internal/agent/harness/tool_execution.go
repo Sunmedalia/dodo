@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dodo/internal/acp"
@@ -39,7 +40,26 @@ func (s *Session) emitToolStart(turnID, msgID, id, name string) {
 	s.emit(start)
 }
 
-func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap config.NativeAgentConfig, calls []llm.ContentPart, argErrs []string, doom *DoomLoopDetector, checks *verification) (parts []llm.ContentPart, doomHalt bool, doomNotice string, edited bool) {
+// A denial ends the entire batch, including delegated work. Already running
+// reads can finish. Each skipped call still needs a matching tool_result.
+type permissionStop struct{ reason atomic.Pointer[string] }
+
+func permissionDenied(out tools.ToolOutput) bool {
+	return out.Metadata["permissionDenied"] == true || out.Metadata["rejectedCommand"] != nil
+}
+
+func (p *permissionStop) observe(out tools.ToolOutput) {
+	if permissionDenied(out) {
+		reason, _ := out.Metadata["denialReason"].(string)
+		if reason == "" {
+			reason = out.Text
+		}
+		reason = safeUTF8Prefix(reason, 512)
+		p.reason.CompareAndSwap(nil, &reason)
+	}
+}
+
+func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap config.NativeAgentConfig, calls []llm.ContentPart, argErrs []string, doom *DoomLoopDetector, checks *verification, stop *permissionStop) (parts []llm.ContentPart, doomHalt bool, doomNotice string, edited bool) {
 	outputs := make([]tools.ToolOutput, len(calls))
 	durations := make([]time.Duration, len(calls))
 	skipped := make([]bool, len(calls))
@@ -53,6 +73,11 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 		defer func() {
 			durations[i] = time.Since(started)
 		}()
+		if stop.reason.Load() != nil {
+			skipped[i] = true
+			outputs[i] = tools.ToolOutput{IsError: true, Text: "Skipped after permission denial. Wait for user direction."}
+			return
+		}
 		// Pi-style steering: once the user queues a correction, tool calls that
 		// have not started yet are skipped. Each still gets a tool_result so the
 		// tool_use/tool_result pairing required by providers stays intact.
@@ -136,7 +161,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 			RecordWritten: s.cps().RecordWritten,
 			SpawnSubagent: func(c context.Context, req tools.SubagentRequest) (string, error) {
 				var result SubagentResult
-				_, err := s.runSubagentTurn(c, turnID, mode, cfgSnap, req, &result)
+				_, err := s.runSubagentWithStop(c, turnID, mode, cfgSnap, req, &result, stop)
 				if err != nil && result.Status == "" {
 					return "", err
 				}
@@ -219,6 +244,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 			return
 		}
 		runOne(idx, calls[idx])
+		stop.observe(outputs[idx])
 	})
 
 	parts = make([]llm.ContentPart, 0, len(calls))
@@ -272,7 +298,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 				errorKind = "interrupted"
 			case i < len(argErrs) && argErrs[i] != "":
 				errorKind = "arguments"
-			case out.Metadata["rejectedCommand"] != nil || out.Metadata["permissionDenied"] == true || strings.Contains(out.Title, "denied"):
+			case permissionDenied(out):
 				errorKind = "permission"
 			default:
 				errorKind = "execution"
@@ -307,7 +333,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 			Images:     out.Images,
 		})
 	}
-	if !planUpdated && ctx.Err() == nil && !doomHalt && !s.hasSteering() && len(parts) > 0 && checks.hasIncompletePlan() {
+	if stop.reason.Load() == nil && !planUpdated && ctx.Err() == nil && !doomHalt && !s.hasSteering() && len(parts) > 0 && checks.hasIncompletePlan() {
 		targetIdx := -1
 		for i := len(parts) - 1; i >= 0; i-- {
 			if parts[i].IsError {
@@ -526,16 +552,18 @@ func (s *Session) runToolGated(ctx context.Context, t tools.Tool, call llm.Conte
 				reason = "approval requested by hook was not granted"
 			}
 			return tools.ToolOutput{
-				IsError: true,
-				Title:   call.ToolName + " (not approved)",
-				Text:    "Blocked by PreToolUse hook (approval denied): " + reason,
+				IsError:  true,
+				Metadata: map[string]any{"permissionDenied": true},
+				Title:    call.ToolName + " (not approved)",
+				Text:     "Blocked by PreToolUse hook (approval denied): " + reason,
 			}
 		}
 	default: // "deny" and anything unexpected fail closed
 		return tools.ToolOutput{
-			IsError: true,
-			Title:   call.ToolName + " (blocked by hook)",
-			Text:    "Blocked by PreToolUse hook: " + dec.Reason,
+			IsError:  true,
+			Metadata: map[string]any{"permissionDenied": true},
+			Title:    call.ToolName + " (blocked by hook)",
+			Text:     "Blocked by PreToolUse hook: " + dec.Reason,
 		}
 	}
 

@@ -40,6 +40,10 @@ type SubagentResult struct {
 }
 
 func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string, cfgSnap config.NativeAgentConfig, req tools.SubagentRequest, result *SubagentResult) (report string, retErr error) {
+	return s.runSubagentWithStop(ctx, turnID, parentMode, cfgSnap, req, result, &permissionStop{})
+}
+
+func (s *Session) runSubagentWithStop(ctx context.Context, turnID, parentMode string, cfgSnap config.NativeAgentConfig, req tools.SubagentRequest, result *SubagentResult, stop *permissionStop) (report string, retErr error) {
 	role := strings.ToLower(strings.TrimSpace(req.Role))
 	if role == "" {
 		role = "explore"
@@ -235,6 +239,10 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 		return s.effectiveMaxCostUSD()
 	}
 	for step := 1; step <= maxSteps; step++ {
+		if reason := stop.reason.Load(); reason != nil {
+			result.Status, result.StopReason, result.Diagnostic = "failed", "permission_denied", *reason
+			return *reason, nil
+		}
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -373,6 +381,9 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 			call := pendingCalls[ci]
 			t, ok := subReg.Get(call.ToolName)
 			var out tools.ToolOutput
+			if stop.reason.Load() != nil {
+				return
+			}
 			if ctx.Err() != nil {
 				out = tools.ToolOutput{IsError: true, Text: "cancelled"}
 			} else if argErrs[ci] != "" {
@@ -384,7 +395,12 @@ func (s *Session) runSubagentTurn(ctx context.Context, turnID, parentMode string
 				out = s.runToolGated(ctx, t, call, ec, nil)
 			}
 			outputs[ci] = out
+			stop.observe(out)
 		})
+		if reason := stop.reason.Load(); reason != nil {
+			result.Status, result.StopReason, result.Diagnostic = "failed", "permission_denied", *reason
+			return *reason, nil
+		}
 		resultParts := make([]llm.ContentPart, 0, len(pendingCalls))
 		doomHalt := false
 		for ci, call := range pendingCalls {

@@ -49,6 +49,31 @@ func (r *HookRunner) SetToolResolver(res *toolpath.Resolver) *HookRunner {
 	return r
 }
 
+func matchesHook(h config.AgentHookConfig, event, toolName string) bool {
+	if h.Disabled || h.Event != event {
+		return false
+	}
+	// Keep existing file access policies active for derived tools.
+	inherited := (toolName == "MultiEdit" && h.MatchTool == "Edit") ||
+		((toolName == "Outline" || toolName == "ReadMany" || toolName == "FileInfo") && h.MatchTool == "Read") ||
+		(toolName == "ListDir" && h.MatchTool == "Glob") ||
+		((toolName == "BashProcess" || toolName == "Exec" || toolName == "PowerShell") && h.MatchTool == "Bash")
+	if h.MatchTool != "" && h.MatchTool != "*" && h.MatchTool != toolName && !inherited {
+		return false
+	}
+	return true
+}
+
+// HasMatch uses the same derived tool rules as RunEvent.
+func (r *HookRunner) HasMatch(event, toolName string) bool {
+	for _, h := range r.hooks {
+		if matchesHook(h, event, toolName) {
+			return true
+		}
+	}
+	return false
+}
+
 // RunEvent executes all enabled hooks matching event and toolName in order.
 // A non-zero exit code or {"decision":"deny"} short-circuits PreToolUse.
 func (r *HookRunner) RunEvent(ctx context.Context, event, toolName string, payload map[string]any) HookDecision {
@@ -57,15 +82,7 @@ func (r *HookRunner) RunEvent(ctx context.Context, event, toolName string, paylo
 	}
 	var feedbacks []string
 	for _, h := range r.hooks {
-		if h.Disabled || h.Event != event {
-			continue
-		}
-		// Keep existing file access policies active for derived tools.
-		inherited := (toolName == "MultiEdit" && h.MatchTool == "Edit") ||
-			((toolName == "Outline" || toolName == "ReadMany" || toolName == "FileInfo") && h.MatchTool == "Read") ||
-			(toolName == "ListDir" && h.MatchTool == "Glob") ||
-			((toolName == "BashProcess" || toolName == "Exec" || toolName == "PowerShell") && h.MatchTool == "Bash")
-		if h.MatchTool != "" && h.MatchTool != "*" && h.MatchTool != toolName && !inherited {
+		if !matchesHook(h, event, toolName) {
 			continue
 		}
 		dec := r.execOne(ctx, h, event, toolName, payload)

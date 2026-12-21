@@ -77,7 +77,7 @@ func (ListDirTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMes
 		}
 	}
 	if err != nil {
-		return ToolOutput{IsError: true, Text: fmt.Sprintf("ListDir denied: %v", err)}
+		return ToolOutput{IsError: true, Metadata: pathPolicyMetadata(err), Text: fmt.Sprintf("ListDir denied: %v", err)}
 	}
 	if outside {
 		displayDir = dir

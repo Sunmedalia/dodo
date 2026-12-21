@@ -356,24 +356,39 @@ if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
   __dodo_osc7() {
     printf '\033]7;file://%s%s\033\\' "${HOST:-localhost}" "$PWD"
   }
+  typeset -gi __dodo_command_seq=0 __dodo_prompt_seq=0 __dodo_pending=0
   __dodo_precmd() {
     local ec=$?
-    if [[ -n "${__dodo_cmd_started:-}" ]]; then
+    # A prompt redraw has no matching C. Only complete an outstanding command.
+    local pending=${__dodo_pending:-0}
+    if (( ! ${+__dodo_pending} )); then
+      print -ru2 -- 'dodo: missing OSC 133 pending state, checking command sequence'
+      pending=$(( ${__dodo_command_seq:-0} == ${__dodo_prompt_seq:-0} + 1 ))
+      typeset -gi __dodo_pending=0
+    fi
+    if (( ! ${+__dodo_command_seq} || ! ${+__dodo_prompt_seq} ||
+          __dodo_command_seq != __dodo_prompt_seq + pending )); then
+      print -ru2 -- 'dodo: inconsistent OSC 133 command state, resynchronizing'
+      typeset -gi __dodo_command_seq=0 __dodo_prompt_seq=0
+    fi
+    if (( pending )); then
       printf '\033]133;D;%d\033\\' "$ec"
-      unset __dodo_cmd_started
+      __dodo_pending=0
+      __dodo_prompt_seq=$__dodo_command_seq
     fi
     __dodo_osc7
     printf '\033]133;A\033\\'
   }
   __dodo_preexec() {
-    __dodo_cmd_started=1
+    __dodo_pending=1
+    __dodo_command_seq=$(( ${__dodo_command_seq:-0} + 1 ))
     printf '\033]133;C\033\\'
   }
   autoload -Uz add-zsh-hook
   add-zsh-hook precmd __dodo_precmd
   add-zsh-hook preexec __dodo_preexec
-  if [[ "$PROMPT" != *$'\033]133;B'* ]]; then
-    PROMPT="${PROMPT}"'%{\e]133;B\a%}'
+  if [[ "${PROMPT:-}" != *$'\033]133;B'* && "${PROMPT:-}" != *'\e]133;B'* ]]; then
+    PROMPT="${PROMPT:-}"$'%{\e]133;B\a%}'
   fi
 fi
 `, nil
@@ -388,8 +403,8 @@ if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
     printf '\033]7;file://%s%s\033\\' "${HOSTNAME:-localhost}" "$PWD"
   }
   __dodo_preexec() {
-    [[ "$__dodo_in_prompt" -eq 1 ]] && return
-    [[ "$BASH_COMMAND" == "__dodo_precmd"* ]] && return
+    [[ "$__dodo_in_prompt" -eq 1 || "$BASH_SUBSHELL" -ne 0 ]] && return 0
+    [[ "$BASH_COMMAND" == "__dodo_precmd"* ]] && return 0
     if [[ "$__dodo_cmd_started" -eq 0 ]]; then
       __dodo_cmd_started=1
       printf '\033]133;C\033\\'
@@ -404,12 +419,16 @@ if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
     fi
     return "$ec"
   }
+  __dodo_mark_input() {
+    local marker='\[\e]133;B\a\]'
+    if [[ "${PS1:-}" != *"$marker"* && "${PS1:-}" != *$'\033]133;B'* ]]; then
+      PS1="${PS1:-}$marker"
+    fi
+  }
   __dodo_precmd_end() {
     __dodo_osc7
     printf '\033]133;A\033\\'
-    if [[ "$PS1" != *$'\033]133;B'* ]]; then
-      PS1="${PS1}"'\[\e]133;B\a\]'
-    fi
+    __dodo_mark_input
     __dodo_cmd_started=0
     __dodo_in_prompt=0
   }
@@ -417,19 +436,28 @@ if [[ -z "${__DODO_SHELL_INTEGRATION:-}" ]]; then
     __dodo_precmd_start
     __dodo_precmd_end
   }
-  trap '__dodo_preexec' DEBUG
+  # Prefer bash-preexec. PROMPT_COMMAND alone cannot signal command start.
+  # With an unrelated DEBUG trap, keep prompt/cwd reporting only.
+  if [[ "$(declare -p preexec_functions 2>/dev/null)" == "declare -a "* ]]; then
+    if [[ " ${preexec_functions[*]:-} " != *" __dodo_preexec "* ]]; then
+      preexec_functions+=(__dodo_preexec)
+    fi
+  elif [[ -z "$(trap -p DEBUG)" ]]; then
+    trap '__dodo_preexec' DEBUG
+  fi
   if [[ "${PROMPT_COMMAND[*]:-}" != *"__dodo_precmd"* ]]; then
-    if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a "* ]]; then
+    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+      # Also preserves a multiline scalar as a single array element.
       PROMPT_COMMAND=(__dodo_precmd_start "${PROMPT_COMMAND[@]}" __dodo_precmd_end)
     elif [[ -n "${PROMPT_COMMAND:-}" ]]; then
+      # Older Bash runs only entry zero. Keep its text intact, including
+      # embedded newlines and trailing comments, without reparsing with eval.
       PROMPT_COMMAND=$'__dodo_precmd_start\n'"${PROMPT_COMMAND}"$'\n__dodo_precmd_end'
     else
       PROMPT_COMMAND="__dodo_precmd"
     fi
   fi
-  if [[ "$PS1" != *$'\033]133;B'* ]]; then
-    PS1="${PS1}"'\[\e]133;B\a\]'
-  fi
+  __dodo_mark_input
 fi
 `, nil
 

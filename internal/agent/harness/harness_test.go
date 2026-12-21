@@ -489,8 +489,11 @@ func TestPreToolUseAskRequiresHostPermissionAndSubagentHonorsHooks(t *testing.T)
 		if asked != 1 {
 			t.Fatalf("allow=%v: expected exactly one permission request, got %d", allow, asked)
 		}
+		if !allow && len(prov.requests) != 1 {
+			t.Fatal("retried after permission denial")
+		}
 		sawContent := false
-		for _, m := range prov.requests[1].Messages {
+		for _, m := range sess.store.ActiveMessages() {
 			for _, p := range m.Parts {
 				if p.Type == "tool_result" && strings.Contains(p.Text, "SECRET-CONTENT") {
 					sawContent = true
@@ -528,15 +531,9 @@ func TestPreToolUseAskRequiresHostPermissionAndSubagentHonorsHooks(t *testing.T)
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	if _, err := sess.runSubagent(context.Background(), "code", tools.SubagentRequest{Role: "explore", Prompt: "read"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range subProv.requests[1].Messages {
-		for _, p := range m.Parts {
-			if p.Type == "tool_result" && (strings.Contains(p.Text, "SECRET-CONTENT") || !strings.Contains(p.Text, "Blocked by PreToolUse hook")) {
-				t.Fatalf("subagent bypassed PreToolUse deny hook: %q", p.Text)
-			}
-		}
+	report, err := sess.runSubagent(context.Background(), "code", tools.SubagentRequest{Role: "explore", Prompt: "read"})
+	if err != nil || len(subProv.requests) != 1 || strings.Contains(report, "SECRET-CONTENT") || !strings.Contains(report, "Blocked by PreToolUse hook") {
+		t.Fatalf("subagent denial: %q, %v", report, err)
 	}
 }
 
@@ -2171,5 +2168,77 @@ func TestMultiEditSessionRewind(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); string(got) != "old value" {
 		t.Fatalf("rewound to %q", got)
+	}
+}
+
+func TestWorkspaceDenialStopsBatchAndAsksBeforeRetry(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "demo.md")
+	args, _ := json.Marshal(map[string]string{"file_path": outside, "content": "demo"})
+	prov := &scriptedProvider{id: "mock", steps: []scriptedStep{
+		{toolCalls: []llm.ContentPart{
+			{Type: "tool_use", ToolCallID: "w", ToolName: "Write", Input: args},
+			{Type: "tool_use", ToolCallID: "b", ToolName: "Bash", Input: json.RawMessage(`{"command":"pwd"}`)},
+			{Type: "tool_use", ToolCallID: "w2", ToolName: "Write", Input: json.RawMessage(`{"file_path":"retry.md","content":"demo"}`)},
+		}},
+		{text: "new direction"},
+	}}
+	var done []Event
+	var text string
+	s := newTestSession(t, agent.NewLocalHostEnv(root, false, false), prov, config.DefaultNativeAgentConfig(), func(e Event) {
+		if e.Kind == EventToolDone {
+			done = append(done, e)
+		}
+		if e.Kind == EventTextDelta {
+			text += e.Text
+		}
+	})
+	if _, err := s.Prompt(t.Context(), "demo", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(prov.requests) != 1 || len(done) != 3 || done[0].ErrorKind != "permission" || done[1].ErrorKind != "interrupted" || done[2].ErrorKind != "interrupted" || !strings.Contains(text, "trusted workspace") || !strings.Contains(text, "?") {
+		t.Fatalf("requests=%d reply=%q tools=%+v", len(prov.requests), text, done)
+	}
+	for _, p := range []string{outside, filepath.Join(root, "retry.md")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("unexpected write %s: %v", p, err)
+		}
+	}
+	if _, err := s.Prompt(t.Context(), "skip the demo", nil, nil); err != nil || len(prov.requests) != 2 {
+		t.Fatalf("new turn: %v", err)
+	}
+}
+
+func TestAttachmentDenialStopsBeforeProvider(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		root := t.TempDir()
+		refs := []string{filepath.Join(t.TempDir(), "outside.txt"), ".env"}
+		host := agent.NewLocalHostEnv(root, false, false)
+		host.PermissionFn = func(context.Context, acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+			t.Error("processed another attachment after denial")
+			return acp.SelectedPermissionResult("reject_once"), nil
+		}
+		prov := &scriptedProvider{id: "mock", steps: []scriptedStep{{text: "first"}, {text: "unexpected"}}}
+		var s *Session
+		var notice string
+		s = newTestSession(t, host, prov, config.DefaultNativeAgentConfig(), func(e Event) {
+			if e.Kind == EventTextDelta {
+				notice += e.Text
+				if queued && e.Text == "first" && !s.FollowUpInput(QueuedInput{Text: "check", Labels: refs}) {
+					t.Error("queue closed")
+				}
+			}
+		})
+		s.interactive = true
+		var initial []string
+		want := 1
+		if !queued {
+			initial = refs
+			want = 0
+		}
+		reason, err := s.Prompt(t.Context(), "check", nil, initial)
+		if err != nil || reason != acp.StopReasonRefusal || len(prov.requests) != want || !strings.Contains(notice, "trusted workspace") {
+			t.Fatalf("queued=%t reason=%s err=%v requests=%d notice=%s", queued, reason, err, len(prov.requests), notice)
+		}
 	}
 }

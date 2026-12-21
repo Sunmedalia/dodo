@@ -99,6 +99,9 @@ func repairHookData(path, agent, bin string, data []byte) ([]byte, error) {
 	if agent == "pi" || agent == "opencode" {
 		content := string(data)
 		cmd := extractManagedJSCommand(agent, content)
+		if agent == "pi" && strings.Contains(content, "process.env.DODO_CLI") && ExtractShellCommandBinary(cmd) == "dodo" {
+			return nil, nil // Resolved at runtime inside the pane.
+		}
 		if !isManagedJSHookContent(agent, content) || !stale(cmd) {
 			return nil, nil
 		}

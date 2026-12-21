@@ -85,6 +85,7 @@ Emit Flags:
   --dir <path>               Project directory to match a running Dodo daemon
   --strict                   Return non-zero error if no Dodo daemon is running (default: silent no-op)
   --json                     Emit machine-readable JSON response
+  --stream                   Process stdin JSON Lines in order, one JSON response per event
 
 Install / Uninstall / Test Flags:
   --project                  Use project-local config (e.g. .claude/settings.local.json)
@@ -121,6 +122,7 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	daemonID := fs.String("daemon", g.DaemonID, "daemon id")
 	dirFlag := fs.String("dir", g.Dir, "project directory")
 	cfgPath := fs.String("config", g.ConfigPath, "dodo config path")
+	stream := fs.Bool("stream", false, "process JSON Lines")
 	jsonOut := fs.Bool("json", g.JSON, "json output")
 	strict := fs.Bool("strict", false, "fail if no dodo daemon is running")
 	forceInbox := fs.Bool("inbox", false, "always deliver this hook event to the shared inbox")
@@ -161,6 +163,18 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		req.DeliverInbox = &v
 	}
 
+	opts := muxGlobalOpts{
+		ConfigPath: *cfgPath,
+		DaemonID:   *daemonID,
+		SocketPath: *sockPath,
+		Dir:        *dirFlag,
+	}
+	if *stream {
+		if len(pos) != 0 || env.Stdin == nil {
+			return 1, errors.New("--stream requires stdin JSON Lines without positional arguments")
+		}
+		return streamHookEvents(env, req, opts, *strict)
+	}
 	var rawPayload []byte
 	for _, p := range pos {
 		trimmed := strings.TrimSpace(p)
@@ -182,6 +196,43 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			}
 		}
 	}
+	return emitHookEvent(env, req, opts, rawPayload, *strict, *jsonOut)
+}
+
+// A fresh copy of the request and routing options per line prevents fields
+// (especially cwd, file paths and policy decisions) leaking across events.
+func streamHookEvents(env muxCLIEnv, base daemon.MuxHookRequest, opts muxGlobalOpts, strict bool) (int, error) {
+	scan := bufio.NewScanner(env.Stdin)
+	scan.Buffer(nil, 512*1024+1)
+	stdout := env.Stdout
+	var response bytes.Buffer
+	env.Stdout = &response
+	enc := json.NewEncoder(stdout)
+	for scan.Scan() {
+		raw := bytes.TrimSpace(scan.Bytes())
+		response.Reset()
+		if !bytes.HasPrefix(raw, []byte("{")) || !json.Valid(raw) {
+			return 1, errors.New("invalid hook JSON object")
+		}
+		// A denial returns exit code 2 in single-event mode. Forward its
+		// JSON like any other response without ending the stream.
+		if _, err := emitHookEvent(env, base, opts, raw, strict, true); err != nil {
+			return 1, err
+		}
+		if response.Len() == 0 {
+			response.WriteString("{}")
+		}
+		if err := enc.Encode(json.RawMessage(response.Bytes())); err != nil {
+			return 1, err
+		}
+	}
+	if err := scan.Err(); err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+func emitHookEvent(env muxCLIEnv, req daemon.MuxHookRequest, opts muxGlobalOpts, rawPayload []byte, strict, jsonOut bool) (int, error) {
 	if len(rawPayload) > 0 {
 		mergeHookPayload(&req, rawPayload)
 	}
@@ -191,27 +242,24 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 	if req.Event == "" {
-		if *strict {
+		if strict {
 			return 1, errors.New("hook event is required (via --event or JSON payload)")
 		}
-		if strings.EqualFold(req.Agent, "agy") && !*jsonOut {
+		if strings.EqualFold(req.Agent, "agy") && !jsonOut {
 			fmt.Fprintln(env.Stdout, "{}")
 		}
 		return 0, nil
 	}
 
-	hasExplicitTarget := explicitTarget != "" ||
-		strings.TrimSpace(*sockPath) != "" ||
-		strings.TrimSpace(*daemonID) != "" ||
-		strings.TrimSpace(*dirFlag) != ""
-	hasDodoEnv := targetFromEnv ||
+	hasExplicitTarget := (req.Target != "" && !req.TargetFromEnv) || firstString(opts.SocketPath, opts.DaemonID, opts.Dir) != ""
+	hasDodoEnv := req.TargetFromEnv ||
 		strings.TrimSpace(os.Getenv("DODO_DAEMON_SOCK")) != "" ||
 		strings.TrimSpace(os.Getenv("DODO_DAEMON_ID")) != "" ||
 		strings.TrimSpace(os.Getenv("DODO_WORKSPACE_ID")) != "" ||
 		strings.TrimSpace(os.Getenv("DODO_WORKSPACE_REF")) != ""
 	if !hasExplicitTarget && !hasDodoEnv {
 		if !isSharedDaemonHookAgent(req.Agent) {
-			if *strict {
+			if strict {
 				return 1, errors.New("hook emit ignored: not running inside a Dodo pane (pass --target/--socket/--daemon/--dir or run inside Dodo)")
 			}
 			return 0, nil
@@ -225,15 +273,9 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	// Explicitly advertise whether this CLI invocation will actually output
 	// `additionalContext` to the caller so the daemon never prematurely
 	// acknowledges unread direct messages for non-injecting clients.
-	acceptCtx := *jsonOut || hookCLISupportsAdditionalContext(req.Agent)
+	acceptCtx := jsonOut || hookCLISupportsAdditionalContext(req.Agent)
 	req.AcceptContext = &acceptCtx
 
-	opts := muxGlobalOpts{
-		ConfigPath: *cfgPath,
-		DaemonID:   *daemonID,
-		SocketPath: *sockPath,
-		Dir:        *dirFlag,
-	}
 	if opts.ConfigPath == "" {
 		opts.ConfigPath = config.Path()
 	}
@@ -243,10 +285,10 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 	d, err := resolveHookDaemon(opts, req.CWD)
 	if err != nil {
-		if *strict {
+		if strict {
 			return 1, err
 		}
-		if strings.EqualFold(req.Agent, "agy") && !*jsonOut {
+		if strings.EqualFold(req.Agent, "agy") && !jsonOut {
 			fmt.Fprintln(env.Stdout, "{}")
 		}
 		return 0, nil
@@ -256,10 +298,10 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	defer cancel()
 	var resp daemon.MuxHookResponse
 	if err := daemon.Control(ctx, d.SocketPath, daemon.ActionMuxHook, req, &resp); err != nil {
-		if *strict {
+		if strict {
 			return 1, err
 		}
-		if strings.EqualFold(req.Agent, "agy") && !*jsonOut {
+		if strings.EqualFold(req.Agent, "agy") && !jsonOut {
 			fmt.Fprintln(env.Stdout, "{}")
 		}
 		return 0, nil
@@ -330,7 +372,7 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 
-	if strings.TrimSpace(resp.AdditionalContext) != "" && !*jsonOut {
+	if strings.TrimSpace(resp.AdditionalContext) != "" && !jsonOut {
 		switch strings.ToLower(strings.TrimSpace(req.Agent)) {
 		case "claude", "codex":
 			out := map[string]any{
@@ -366,7 +408,7 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 
-	if strings.TrimSpace(resp.Feedback) != "" && !*jsonOut && strings.EqualFold(req.Agent, "claude") {
+	if strings.TrimSpace(resp.Feedback) != "" && !jsonOut && strings.EqualFold(req.Agent, "claude") {
 		normEv := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(req.Event), "-", "_"))
 		if normEv == "posttooluse" || normEv == "post_tool_use" || normEv == "postedit" || normEv == "post_edit" {
 			out := map[string]any{
@@ -380,7 +422,7 @@ func hookCmdEmit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 
-	if *jsonOut {
+	if jsonOut {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(resp)
@@ -575,6 +617,13 @@ func mergeHookPayload(req *daemon.MuxHookRequest, raw []byte) {
 	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
 		return
 	}
+	// Remove private fields before deriving telemetry, including Message.
+	if policy, ok := m["pi_policy"].(map[string]any); ok && req.Agent == "pi" {
+		fields, _ := policy["fields"].(map[string]any)
+		incomplete, valid := policy["incomplete"].(bool)
+		req.PiPolicy = &daemon.PiPolicyInput{Fields: fields, Incomplete: !valid || incomplete}
+		delete(m, "pi_policy")
+	}
 	req.Payload = m
 	str := func(keys ...string) string {
 		for _, k := range keys {
@@ -676,7 +725,7 @@ func hookCmdConfig(args []string, env muxCLIEnv) (int, error) {
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo hook config <claude|gemini|codex|cursor|agy|pi|opencode|generic>")
 	}
-	bin, _ := config.ResolveDodoBinary(*binary)
+	bin, _ := config.ResolveHookBinary(pos[0], *binary)
 	snippet, err := config.ExternalHookConfigSnippet(pos[0], bin)
 	if err != nil {
 		return 1, err
@@ -717,7 +766,7 @@ func hookCmdInstall(args []string, env muxCLIEnv) (int, error) {
 			return 1, err
 		}
 	}
-	bin, resolved := config.ResolveDodoBinary(*binary)
+	bin, resolved := config.ResolveHookBinary(pos[0], *binary)
 	res, err := config.InstallExternalHook(agent, path, bin, *dryRun)
 	if err != nil {
 		return 1, err

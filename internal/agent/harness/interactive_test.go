@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
@@ -41,7 +42,13 @@ func TestWorkbenchAttachmentsAndVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err = s.Prompt(context.Background(), "edit", nil, []string{"a.txt:L2-L2", ".env", "../outside", "a.txt:L8-L1"}); err != nil {
+	for _, denied := range []string{".env", "../outside"} {
+		reason, err := s.Prompt(t.Context(), "edit", nil, []string{"a.txt:L2-L2", denied})
+		if err != nil || reason != acp.StopReasonRefusal || len(p.reqs()) != 0 {
+			t.Fatalf("attachment %s should stop before model request: %s %v", denied, reason, err)
+		}
+	}
+	if _, err = s.Prompt(context.Background(), "edit", nil, []string{"a.txt:L2-L2", "a.txt:L8-L1"}); err != nil {
 		t.Fatal(err)
 	}
 	var statuses []string
