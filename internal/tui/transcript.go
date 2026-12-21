@@ -336,19 +336,15 @@ func blockKindForItem(it core.TranscriptItem) transcriptBlockKind {
 }
 
 func needsSpacerBetween(prevKind, nextKind transcriptBlockKind, prevMultiLine bool) bool {
+	_ = prevMultiLine
 	if prevKind == blockNone {
 		return false
 	}
 	switch nextKind {
-	case blockUser, blockAssistant:
+	case blockUser, blockAssistant, blockAction:
 		return true
-	case blockAction:
-		if prevKind != blockAction {
-			return true
-		}
-		return prevMultiLine
 	case blockSystem, blockError:
-		return prevKind == blockUser || prevKind == blockAssistant
+		return prevKind != blockSystem
 	default:
 		return false
 	}
@@ -534,6 +530,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			plainLines: []string{renderedLinePlainText(divRow)},
 		})
 		total++
+		addSpacer()
 	}
 	add := func(id, itemID string, kind transcriptBlockKind, renderW int, groupChild, groupLast bool, rows []renderedLine, plainLines []string, skipSpacer bool) {
 		if len(rows) == 0 {
@@ -717,6 +714,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					plainLines: []string{renderedLinePlainText(hdrRow)},
 				})
 				total++
+				addSpacer()
 			}
 			blockStart := total
 			msgID := "msg:" + it.ID

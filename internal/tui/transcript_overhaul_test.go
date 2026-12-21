@@ -223,10 +223,10 @@ func TestTranscriptBlockSpacingRhythm(t *testing.T) {
 		t.Fatal("first block must never get a leading spacer")
 	}
 	if !needsSpacerBetween(blockUser, blockAction, true) {
-		t.Fatal("expected spacer between user message and action cluster")
+		t.Fatal("expected spacer between user message and action block")
 	}
-	if needsSpacerBetween(blockAction, blockAction, false) {
-		t.Fatal("expected compact 0-line spacing between consecutive single-line actions")
+	if !needsSpacerBetween(blockAction, blockAction, false) {
+		t.Fatal("expected breathable 1-line spacing between consecutive top-level actions")
 	}
 	if !needsSpacerBetween(blockAction, blockAction, true) {
 		t.Fatal("expected spacer after expanded multi-line action before next action")
@@ -493,8 +493,38 @@ func TestThreeTierVisualHierarchy(t *testing.T) {
 		}
 	}
 	// First turn must NOT start with a divider line.
-	firstLine := strings.Split(txt, "\n")[0]
-	if strings.Contains(firstLine, "────") || !strings.Contains(firstLine, "┃ ❯ First request") {
-		t.Fatalf("expected turn 1 to start directly without leading divider, got %q", firstLine)
+	lines := strings.Split(txt, "\n")
+	if strings.Contains(lines[0], "────") || !strings.Contains(lines[0], "┃ ❯ First request") {
+		t.Fatalf("expected turn 1 to start directly without leading divider, got %q", lines[0])
+	}
+	// Verify breathable blank lines around divider, between thinking/tool, and below ◆ dodo.
+	idxOf := func(sub string) int {
+		for i, ln := range lines {
+			if strings.Contains(ln, sub) {
+				return i
+			}
+		}
+		return -1
+	}
+	iU1 := idxOf("┃ ❯ First request")
+	iTh := idxOf("  ◌ Thought for 900ms")
+	iB1 := idxOf("  ● Bash go test")
+	iRole := idxOf("◆ dodo")
+	iBody := idxOf("Conclusion ready.")
+	iDiv := idxOf("────────")
+	iU2 := idxOf("┃ ❯ Second request")
+	if iTh-iU1 < 2 || iB1-iTh < 2 || iRole-iB1 < 2 || iBody-iRole < 2 || iDiv-iBody < 2 || iU2-iDiv < 2 {
+		t.Fatalf("expected blank-line breathing room between sections (u1=%d th=%d b1=%d role=%d body=%d div=%d u2=%d):\n%s",
+			iU1, iTh, iB1, iRole, iBody, iDiv, iU2, txt)
+	}
+
+	// 5. Agent Markdown adds 1 breathing blank line after fenced code blocks without doubling existing blanks.
+	mdRows := app.renderMarkdown("```go\nx := 1\n```\nDone.", 50, mdRenderOpts{AgentOutput: true})
+	if len(mdRows) < 4 || strings.TrimSpace(mdRows[len(mdRows)-1].text) != "Done." || strings.TrimSpace(mdRows[len(mdRows)-2].text) != "" {
+		t.Fatalf("expected single blank line after code block before Done., got %+v", mdRows)
+	}
+	mdDouble := app.renderMarkdown("```go\nx := 1\n```\n\nDone.", 50, mdRenderOpts{AgentOutput: true})
+	if len(mdDouble) != len(mdRows) {
+		t.Fatalf("expected existing blank line not doubled: got %d vs %d", len(mdDouble), len(mdRows))
 	}
 }

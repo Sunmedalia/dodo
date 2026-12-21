@@ -224,6 +224,12 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 		out = append(out, step...)
 		return out
 	}
+	withTrailingBlankIfAgent := func(step []renderedLine) []renderedLine {
+		if !a.agentOutput || len(step) == 0 {
+			return step
+		}
+		return append(step, renderedLine{text: "", style: a.styles.Base})
+	}
 
 	n := 0
 	if opts.AllowFrontmatter && baseOffset == 0 {
@@ -269,6 +275,9 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 				codeRows[0].codeBlockNum = codeBlockSeq
 			}
 			step := withLeadingBlank(codeRows)
+			if !unclosed {
+				step = withTrailingBlankIfAgent(step)
+			}
 			freezable := !unclosed && n < len(lines)
 			commitStep(step, n, freezable)
 			continue
@@ -280,10 +289,10 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 			if a.ascii {
 				hr = "-"
 			}
-			step := withLeadingBlank([]renderedLine{{
+			step := withTrailingBlankIfAgent(withLeadingBlank([]renderedLine{{
 				text:  strings.Repeat(hr, max(4, w-1)),
 				style: a.styles.Border,
-			}})
+			}}))
 			n++
 			commitStep(step, n, n < len(lines))
 			continue
@@ -294,6 +303,9 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 			hRows := a.renderHeading(level, body, w)
 			if hasRows && level <= 3 {
 				hRows = withLeadingBlank(hRows)
+			}
+			if level <= 2 {
+				hRows = withTrailingBlankIfAgent(hRows)
 			}
 			n++
 			commitStep(hRows, n, n < len(lines))
@@ -317,7 +329,7 @@ func (a *markdownRenderer) render(md string, w int, opts mdRenderOpts, state *st
 
 		// 5. GFM Table (header + separator + body rows).
 		if tbl, endIdx, ok := tryParseMarkdownTable(lines, n); ok {
-			step := withLeadingBlank(a.renderMarkdownTable(tbl, w))
+			step := withTrailingBlankIfAgent(withLeadingBlank(a.renderMarkdownTable(tbl, w)))
 			n = endIdx
 			// Table is closed only once a subsequent non-table line has terminated.
 			commitStep(step, n, n+1 < len(lines))
