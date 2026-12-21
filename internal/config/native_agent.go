@@ -318,6 +318,7 @@ type NativeAgentConfig struct {
 	MaxCostUSDPerTurn        float64                      `json:"maxCostUSDPerTurn,omitempty"`
 	AutoCompact              *bool                        `json:"autoCompact,omitempty"`
 	CompactionThreshold      float64                      `json:"compactionThreshold,omitempty"`
+	AutoVerify               string                       `json:"autoVerify,omitempty"` // "" (default "on_failure") | "off" | "on_failure" | "always"
 	EnableRepoMap            *bool                        `json:"enableRepoMap,omitempty"`
 	SandboxCommands          bool                         `json:"sandboxCommands,omitempty"`
 	SensitiveFilePolicy      string                       `json:"sensitiveFilePolicy,omitempty"` // "confirm" | "block" | "allow"
@@ -371,6 +372,28 @@ func (n NativeAgentConfig) EffectiveMode() string {
 
 func (n NativeAgentConfig) EffectiveAutoCompact() bool {
 	return n.AutoCompact == nil || *n.AutoCompact
+}
+
+// NormalizeAutoVerify validates and normalizes nativeAgent.autoVerify.
+// Empty input returns ("", true).
+func NormalizeAutoVerify(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", true
+	case "off", "on_failure", "always":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// EffectiveAutoVerify returns the active post-edit verification policy
+// ("off", "on_failure", or "always"; defaults to "on_failure").
+func (n NativeAgentConfig) EffectiveAutoVerify() string {
+	if v, ok := NormalizeAutoVerify(n.AutoVerify); ok && v != "" {
+		return v
+	}
+	return "on_failure"
 }
 
 // MaxStepsPerTurnLimit is the largest accepted explicit maxStepsPerTurn value.
@@ -937,6 +960,11 @@ func (c *Config) normalizeNativeAgent() error {
 	}
 	if na.CompactionThreshold != 0 && (na.CompactionThreshold < 0.40 || na.CompactionThreshold > 0.95) {
 		return fmt.Errorf("nativeAgent.compactionThreshold must be between 0.40 and 0.95")
+	}
+	if normVerify, ok := NormalizeAutoVerify(na.AutoVerify); ok {
+		na.AutoVerify = normVerify
+	} else {
+		return fmt.Errorf("nativeAgent.autoVerify must be off, on_failure, or always")
 	}
 	switch strings.ToLower(strings.TrimSpace(na.SensitiveFilePolicy)) {
 	case "", "confirm", "block", "allow":

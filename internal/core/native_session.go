@@ -163,6 +163,13 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		defer cancel()
 		_, _ = sess.ConnectMCPServersWithRevision(mcpCtx, initMCPRev)
 	}()
+	// Preload project memory, skills catalog, and repo map in the background
+	// while the user composes their first message.
+	go func() {
+		warmCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		sess.Warmup(warmCtx)
+	}()
 
 	return nativeRunnerInit{
 		runner: &nativeRunner{

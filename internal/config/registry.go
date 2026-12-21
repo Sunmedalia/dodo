@@ -374,6 +374,18 @@ func SettingMetadata() []SettingMeta {
 			Scope:       "both",
 		},
 		{
+			ID:          "nativeAgent.autoVerify",
+			Path:        []string{"nativeAgent", "autoVerify"},
+			Category:    "safety",
+			Label:       "Post-Edit Verification",
+			Description: "Automatic post-edit verification policy (off | on_failure | always)",
+			Keywords:    []string{"verify", "verification", "test", "check", "auto", "post-edit"},
+			Type:        "string",
+			Enum:        []string{"off", "on_failure", "always"},
+			Default:     "on_failure",
+			Scope:       "both",
+		},
+		{
 			ID:          "nativeAgent.enableRepoMap",
 			Path:        []string{"nativeAgent", "enableRepoMap"},
 			Category:    "safety",

@@ -86,7 +86,9 @@ func (a *App) drawGroupComposer(l groupLayout, ws *core.Workspace, p *core.Pane,
 			v.pastePreviewRect = core.Rect{}
 			a.drawGroupAutocomplete(l.log, v)
 		} else if ch := v.activePastePreview(focused); ch != nil {
-			a.drawPastePreview(l.log.Y, v.composerRect, &v.composerBuffer, ch)
+			a.drawPastePreview(l.log.Y, v.composerRect, &v.composerBuffer, ch, FocusGroupInput, func() {
+				a.updateGroupAutocomplete(ws, p, v)
+			})
 		} else {
 			v.pastePreviewRect = core.Rect{}
 		}

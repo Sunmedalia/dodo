@@ -28,6 +28,58 @@ func boolBadge(v bool) string {
 	return "OFF"
 }
 
+func (a *App) applyVerifyPreference(ag *core.AgentController, policy string) bool {
+	norm, ok := config.NormalizeAutoVerify(policy)
+	if !ok || norm == "" {
+		a.Toast(fmt.Sprintf("Invalid verify policy %q (expected off|on_failure|always)", policy))
+		return false
+	}
+	if err := a.persistNativeConfig(func(na *config.NativeAgentConfig) error {
+		na.AutoVerify = norm
+		return nil
+	}); err != nil {
+		a.Toast("Save verify policy failed: " + err.Error())
+		return false
+	}
+	a.Toast("Post-Edit Verification: " + norm)
+	return true
+}
+
+func (a *App) openVerifyPolicyModal(ag *core.AgentController) {
+	cur := a.cfg.NativeAgent.EffectiveAutoVerify()
+	choices := []struct {
+		id, label, desc string
+	}{
+		{"on_failure", "on_failure", "Skip extra verify turn; remind once only if a check failed"},
+		{"off", "off", "Disable post-edit verification reminders and unverified badge"},
+		{"always", "always", "Remind to run a check after edits in recognized projects"},
+	}
+	items := make([]ModalItem, 0, len(choices))
+	selected := 0
+	for i, c := range choices {
+		if c.id == cur {
+			selected = i
+		}
+		val := c.id
+		items = append(items, ModalItem{
+			Label:  c.label,
+			Detail: c.desc,
+			Active: c.id == cur,
+			Action: func() {
+				a.applyVerifyPreference(ag, val)
+			},
+		})
+	}
+	a.openModal(&Modal{
+		Title:       "Post-Edit Verification",
+		Placeholder: "Select verification policy…",
+		Hint:        "* Current · Enter applies live & saves to config",
+		Items:       items,
+		Selected:    selected,
+		mouseSelect: true,
+	})
+}
+
 func (a *App) applyEffortPreference(ag *core.AgentController, effort string) bool {
 	norm, ok := config.NormalizeReasoningEffort(effort)
 	if !ok {

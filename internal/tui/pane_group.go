@@ -854,6 +854,13 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		v.inputScrollManual = false
 		a.pasteClipboardToGroupComposer(vs.WS, p, v)
 		return
+	case "alt+e":
+		if ch := a.activePasteEditorChunk(&v.composerBuffer); ch != nil {
+			a.openPasteChunkEditor(&v.composerBuffer, ch.ID, FocusGroupInput, -1, max(8, v.pastePreviewRect.W-4), func() {
+				a.updateGroupAutocomplete(vs.WS, p, v)
+			})
+		}
+		return
 	case "ctrl+c":
 		if len(v.input) > 0 || len(v.pastedChunks) > 0 {
 			v.recordUndo(editKindOther)

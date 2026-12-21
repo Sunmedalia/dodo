@@ -16,13 +16,14 @@ import (
 
 func TestWorkbenchAttachmentsAndVerification(t *testing.T) {
 	root := t.TempDir()
-	for name, body := range map[string]string{"a.txt": "omit\nselected\nignored\n", ".env": "sensitive"} {
+	for name, body := range map[string]string{"a.txt": "omit\nselected\nignored\n", ".env": "sensitive", "go.mod": "module demo\n\ngo 1.24\n"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	cfg := config.DefaultNativeAgentConfig()
 	cfg.SensitiveFilePolicy = "block"
+	cfg.AutoVerify = "always"
 	var events []Event
 	p := &funcProvider{fn: func(i int, req llm.StreamRequest) (string, []llm.ContentPart) {
 		if i == 0 {
@@ -137,12 +138,30 @@ func TestPlanSyncReminderOnStaleToolBatch(t *testing.T) {
 			if strings.Contains(lastTool.Parts[len(lastTool.Parts)-1].Text, "[Dodo plan]") {
 				t.Fatalf("unexpected reminder right after update_plan: %q", lastTool.Parts[len(lastTool.Parts)-1].Text)
 			}
-			// Run a regular tool without updating the plan.
+			// Stale round 1 (read-only).
 			return "", []llm.ContentPart{
-				toolCall("r1", "Read", `{"file_path":"a.txt"}`),
+				toolCall("r1a", "Read", `{"file_path":"a.txt"}`),
 			}
 		case 2:
-			// After a non-plan tool batch with an incomplete plan, tool_result must remind the model.
+			lastTool := req.Messages[len(req.Messages)-1]
+			if strings.Contains(lastTool.Parts[len(lastTool.Parts)-1].Text, "[Dodo plan]") {
+				t.Fatalf("stale read-only round 1 should be throttled: %q", lastTool.Parts[len(lastTool.Parts)-1].Text)
+			}
+			// Stale round 2 (read-only).
+			return "", []llm.ContentPart{
+				toolCall("r1b", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 3:
+			lastTool := req.Messages[len(req.Messages)-1]
+			if strings.Contains(lastTool.Parts[len(lastTool.Parts)-1].Text, "[Dodo plan]") {
+				t.Fatalf("stale read-only round 2 should be throttled: %q", lastTool.Parts[len(lastTool.Parts)-1].Text)
+			}
+			// Stale round 3 (read-only) -> triggers reminder.
+			return "", []llm.ContentPart{
+				toolCall("r1c", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 4:
+			// After 3 stale read-only batches with an incomplete plan, tool_result must remind the model.
 			lastTool := req.Messages[len(req.Messages)-1]
 			got := lastTool.Parts[len(lastTool.Parts)-1].Text
 			if !strings.Contains(got, "[Dodo plan] Active progress: 0/3 completed") ||
@@ -154,7 +173,7 @@ func TestPlanSyncReminderOnStaleToolBatch(t *testing.T) {
 				toolCall("p2", "update_plan", `{"entries":[{"content":"Inspect files","status":"completed"},{"content":"Edit code","status":"in_progress"},{"content":"Verify","status":"pending"}]}`),
 				toolCall("r2", "Read", `{"file_path":"a.txt"}`),
 			}
-		case 3:
+		case 5:
 			// Batch included update_plan, so no reminder should be appended to r2.
 			lastTool := req.Messages[len(req.Messages)-1]
 			if strings.Contains(lastTool.Parts[len(lastTool.Parts)-1].Text, "[Dodo plan]") {
@@ -164,12 +183,12 @@ func TestPlanSyncReminderOnStaleToolBatch(t *testing.T) {
 			return "", []llm.ContentPart{
 				toolCall("p3", "update_plan", `{"entries":[{"content":"Inspect files","status":"completed"},{"content":"Edit code","status":"completed"},{"content":"Verify","status":"completed"}]}`),
 			}
-		case 4:
+		case 6:
 			// Once all steps are completed, further tool calls must NOT get a reminder.
 			return "", []llm.ContentPart{
 				toolCall("r3", "Read", `{"file_path":"a.txt"}`),
 			}
-		case 5:
+		case 7:
 			lastTool := req.Messages[len(req.Messages)-1]
 			if strings.Contains(lastTool.Parts[len(lastTool.Parts)-1].Text, "[Dodo plan]") {
 				t.Fatalf("unexpected reminder after all plan steps completed: %q", lastTool.Parts[len(lastTool.Parts)-1].Text)
@@ -239,7 +258,8 @@ func TestPlanSyncReminderThrottlingErrorsAndPruning(t *testing.T) {
 		t.Fatalf("stripPlanSyncReminder must not strip mid-file occurrences, got: %q", got)
 	}
 
-	// 2. Failed-only batches do not nudge, and consecutive stale non-edit batches throttle every 2 rounds.
+	// 2. Failed-only batches do not nudge, read-only stale rounds wait until round 3,
+	// and an edit triggers a reminder starting at round 2.
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("hello\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -260,23 +280,32 @@ func TestPlanSyncReminderThrottlingErrorsAndPruning(t *testing.T) {
 			if strings.Contains(last, planReminderPrefix) {
 				t.Fatalf("failed-only batch should not receive plan reminder: %q", last)
 			}
-			// Stale round 1 (success): SHOULD remind.
+			// Stale round 1 (success, read-only): throttled.
 			return "", []llm.ContentPart{
 				toolCall("r1", "Read", `{"file_path":"a.txt"}`),
 			}
 		case 3:
 			last := req.Messages[len(req.Messages)-1].Parts[0].Text
-			if !strings.Contains(last, planReminderPrefix) {
-				t.Fatalf("stale round 1 should receive plan reminder: %q", last)
+			if strings.Contains(last, planReminderPrefix) {
+				t.Fatalf("stale round 1 should be throttled: %q", last)
 			}
-			// Stale round 2 (read-only): throttled, should NOT spam reminder.
+			// Stale round 2 (edit): SHOULD remind and reset counter.
 			return "", []llm.ContentPart{
-				toolCall("r2", "Read", `{"file_path":"a.txt"}`),
+				toolCall("e1", "Edit", `{"file_path":"a.txt","old_string":"hello","new_string":"world"}`),
 			}
 		case 4:
 			last := req.Messages[len(req.Messages)-1].Parts[0].Text
+			if !strings.Contains(last, planReminderPrefix) {
+				t.Fatalf("stale round 2 with edit should receive plan reminder: %q", last)
+			}
+			// Counter reset: next read-only round should stay quiet.
+			return "", []llm.ContentPart{
+				toolCall("r2", "Read", `{"file_path":"a.txt"}`),
+			}
+		case 5:
+			last := req.Messages[len(req.Messages)-1].Parts[0].Text
 			if strings.Contains(last, planReminderPrefix) {
-				t.Fatalf("stale round 2 without edit should be throttled: %q", last)
+				t.Fatalf("round 1 after reset should be throttled: %q", last)
 			}
 			return "done", nil
 		default:

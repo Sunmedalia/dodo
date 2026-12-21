@@ -358,7 +358,7 @@ func (s *Session) compactInternal(ctx context.Context, focus string, allowFallba
 				toolSpecs = s.registry.StableSpecs(true)
 			}
 			prefixCtx = &compactionPrefixContext{
-				SystemSections:     BuildSystemSections(mode, s.host, pm, repoMap),
+				SystemSections:     BuildSystemSectionsWithVerify(mode, cfgSnap.EffectiveAutoVerify(), s.host, pm, repoMap),
 				Tools:              toolSpecs,
 				SessionAffinity:    s.Store().SessionID(),
 				CacheTTL:           cfgSnap.EffectivePromptCacheTTL(provCfg),

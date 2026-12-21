@@ -21,6 +21,20 @@ const (
 	FormFieldSelect
 )
 
+type mlUndoEntry struct {
+	text   string
+	cursor int
+	kind   composerEditKind
+	at     time.Time
+}
+
+type formModalButton struct {
+	Label  string
+	Style  tcell.Style
+	Action func(*FormModal)
+	rect   core.Rect
+}
+
 // FormField defines a single editable control inside FormModal.
 type FormField struct {
 	Key         string
@@ -30,11 +44,17 @@ type FormField struct {
 	Required    bool
 
 	// Text / Multiline backing state
-	input   TextInput
-	lines   []string // multiline rows
-	row     int
-	col     int // rune index in lines[row]
-	scrollY int
+	input          TextInput
+	mlRunes        []rune
+	mlCursor       int
+	mlDesiredCol   int // sticky display column across visual-line Up/Down (-1 = unset)
+	mlScroll       int
+	mlScrollManual bool
+	mlWrapW        int
+	mlViewH        int
+	mlHasSB        bool
+	mlUndo         []mlUndoEntry
+	mlRedo         []mlUndoEntry
 
 	// Toggle backing state
 	BoolVal bool
@@ -54,7 +74,7 @@ func (f *FormField) TextValue() string {
 	case FormFieldText:
 		return f.input.Value()
 	case FormFieldMultiline:
-		return strings.Join(f.lines, "\n")
+		return string(f.mlRunes)
 	case FormFieldSelect:
 		if f.SelectIdx >= 0 && f.SelectIdx < len(f.Options) {
 			return f.Options[f.SelectIdx]
@@ -66,6 +86,154 @@ func (f *FormField) TextValue() string {
 		}
 		return "false"
 	}
+}
+
+func (f *FormField) mlRecordUndo(kind composerEditKind) {
+	now := time.Now()
+	cur := string(f.mlRunes)
+	if n := len(f.mlUndo); n > 0 {
+		last := f.mlUndo[n-1]
+		if last.text == cur && last.cursor == f.mlCursor {
+			return
+		}
+		if (kind == editKindInsertChar || kind == editKindDeleteChar) &&
+			last.kind == kind &&
+			now.Sub(last.at) <= undoCoalesceWindow {
+			f.mlUndo[n-1].at = now
+			f.mlRedo = nil
+			return
+		}
+	}
+	f.mlUndo = append(f.mlUndo, mlUndoEntry{
+		text:   cur,
+		cursor: f.mlCursor,
+		kind:   kind,
+		at:     now,
+	})
+	if len(f.mlUndo) > maxComposerUndoSteps {
+		f.mlUndo = f.mlUndo[len(f.mlUndo)-maxComposerUndoSteps:]
+	}
+	f.mlRedo = nil
+}
+
+func (f *FormField) mlDoUndo() bool {
+	if len(f.mlUndo) == 0 {
+		return false
+	}
+	f.mlRedo = append(f.mlRedo, mlUndoEntry{
+		text:   string(f.mlRunes),
+		cursor: f.mlCursor,
+	})
+	top := f.mlUndo[len(f.mlUndo)-1]
+	f.mlUndo = f.mlUndo[:len(f.mlUndo)-1]
+	f.mlRunes = []rune(top.text)
+	f.mlCursor = max(0, min(len(f.mlRunes), top.cursor))
+	f.mlDesiredCol = -1
+	f.mlScrollManual = false
+	return true
+}
+
+func (f *FormField) mlDoRedo() bool {
+	if len(f.mlRedo) == 0 {
+		return false
+	}
+	f.mlUndo = append(f.mlUndo, mlUndoEntry{
+		text:   string(f.mlRunes),
+		cursor: f.mlCursor,
+	})
+	top := f.mlRedo[len(f.mlRedo)-1]
+	f.mlRedo = f.mlRedo[:len(f.mlRedo)-1]
+	f.mlRunes = []rune(top.text)
+	f.mlCursor = max(0, min(len(f.mlRunes), top.cursor))
+	f.mlDesiredCol = -1
+	f.mlScrollManual = false
+	return true
+}
+
+func (f *FormField) mlInsertText(raw string) bool {
+	norm := normalizePasteNewlines(raw)
+	if norm == "" {
+		return false
+	}
+	f.mlClampCursor()
+	f.mlRecordUndo(editKindOther)
+	ins := []rune(norm)
+	out := make([]rune, 0, len(f.mlRunes)+len(ins))
+	out = append(out, f.mlRunes[:f.mlCursor]...)
+	out = append(out, ins...)
+	out = append(out, f.mlRunes[f.mlCursor:]...)
+	f.mlRunes = out
+	f.mlCursor += len(ins)
+	f.mlDesiredCol = -1
+	f.mlScrollManual = false
+	return true
+}
+
+func (f *FormField) mlClampCursor() {
+	if f.mlCursor < 0 {
+		f.mlCursor = 0
+	}
+	if f.mlCursor > len(f.mlRunes) {
+		f.mlCursor = len(f.mlRunes)
+	}
+}
+
+func (f *FormField) mlMoveVisualLine(delta int) bool {
+	if len(f.mlRunes) == 0 || delta == 0 {
+		return false
+	}
+	f.mlClampCursor()
+	if f.mlWrapW > 0 {
+		vlines, curRow, curCol := wrapComposerVisualLines(f.mlRunes, f.mlCursor, f.mlWrapW)
+		targetRow := max(0, min(len(vlines)-1, curRow+delta))
+		if targetRow == curRow {
+			return false
+		}
+		targetCol := f.mlDesiredCol
+		if targetCol < 0 {
+			targetCol = curCol
+			f.mlDesiredCol = curCol
+		}
+		tl := vlines[targetRow]
+		if len(tl.clusters) == 0 {
+			f.mlCursor = tl.startRune
+			f.mlScrollManual = false
+			return true
+		}
+		bestRune := tl.endRune
+		if targetRow+1 < len(vlines) && tl.endRune == vlines[targetRow+1].startRune {
+			bestRune = tl.clusters[len(tl.clusters)-1].startRune
+		}
+		for _, cl := range tl.clusters {
+			if targetCol <= cl.colStart || targetCol < cl.colStart+cl.width {
+				bestRune = cl.startRune
+				break
+			}
+		}
+		f.mlCursor = snapGraphemeBoundary(f.mlRunes, bestRune)
+		f.mlScrollManual = false
+		return true
+	}
+	// Fallback before first Draw(): logical '\n' lines.
+	lineStart := composerLineStart(f.mlRunes, f.mlCursor)
+	col := f.mlCursor - lineStart
+	if delta < 0 {
+		if lineStart == 0 {
+			return false
+		}
+		prevEnd := lineStart - 1
+		prevStart := composerLineStart(f.mlRunes, prevEnd)
+		f.mlCursor = snapGraphemeBoundary(f.mlRunes, min(prevEnd, prevStart+col))
+		return true
+	}
+	lineEnd := composerLineEnd(f.mlRunes, f.mlCursor)
+	if lineEnd >= len(f.mlRunes) {
+		return false
+	}
+	nextStart := lineEnd + 1
+	nextEnd := composerLineEnd(f.mlRunes, nextStart)
+	f.mlCursor = snapGraphemeBoundary(f.mlRunes, min(nextEnd, nextStart+col))
+	return true
 }
 
 func newTextField(key, label, placeholder, initial string, required bool) FormField {
@@ -83,20 +251,17 @@ func newTextField(key, label, placeholder, initial string, required bool) FormFi
 }
 
 func newMultilineField(key, label, placeholder, initial string, required bool) FormField {
-	lines := strings.Split(strings.ReplaceAll(initial, "\r\n", "\n"), "\n")
-	if len(lines) == 0 {
-		lines = []string{""}
-	}
-	last := len(lines) - 1
+	norm := normalizePasteNewlines(initial)
+	rs := []rune(norm)
 	return FormField{
-		Key:         key,
-		Label:       label,
-		Placeholder: placeholder,
-		Kind:        FormFieldMultiline,
-		Required:    required,
-		lines:       lines,
-		row:         last,
-		col:         len([]rune(lines[last])),
+		Key:          key,
+		Label:        label,
+		Placeholder:  placeholder,
+		Kind:         FormFieldMultiline,
+		Required:     required,
+		mlRunes:      rs,
+		mlCursor:     len(rs),
+		mlDesiredCol: -1,
 	}
 }
 
@@ -123,18 +288,24 @@ func newSelectField(key, label string, options []string, initial int) FormField 
 }
 
 // FormModal is a reusable multi-field modal dialog for Git workbench actions
-// (Commit, Create PR, Merge PR, Review PR, Comment, Create Issue, Branch, Stash).
+// (Commit, Create PR, Merge PR, Review PR, Comment, Create Issue, Branch, Stash)
+// as well as full-screen-friendly long paste editing.
 type FormModal struct {
-	Title       string
-	Subtitle    string
-	SubmitLabel string
-	Fields      []FormField
-	FocusIdx    int
-	onChange    func(*FormField)
-	firstField  int
-	OnSubmit    func(values map[string]string, bools map[string]bool) error
-	OnCancel    func()
-	errMsg      string
+	Title        string
+	Subtitle     string
+	SubtitleFn   func(*FormModal) string
+	SubmitLabel  string
+	Hint         string
+	Wide         bool
+	FillHeight   bool
+	ExtraButtons []formModalButton
+	Fields       []FormField
+	FocusIdx     int
+	onChange     func(*FormField)
+	firstField   int
+	OnSubmit     func(values map[string]string, bools map[string]bool) error
+	OnCancel     func()
+	errMsg       string
 
 	rect       core.Rect
 	submitRect core.Rect
@@ -149,8 +320,11 @@ func (a *App) openFormModal(fm *FormModal) {
 		fm.SubmitLabel = "Submit"
 	}
 	for i := range fm.Fields {
-		if fm.Fields[i].Kind == FormFieldMultiline && len(fm.Fields[i].lines) == 0 {
-			fm.Fields[i].lines = []string{""}
+		if fm.Fields[i].Kind == FormFieldMultiline {
+			fm.Fields[i].mlClampCursor()
+			if fm.Fields[i].mlDesiredCol == 0 && len(fm.Fields[i].mlRunes) == 0 {
+				fm.Fields[i].mlDesiredCol = -1
+			}
 		}
 	}
 	a.dismissAllModals()
@@ -207,11 +381,20 @@ func (a *App) handleFormModalKey(e *tcell.EventKey, name string) {
 		a.submitFormModal()
 		return
 	case "tab":
+		if len(fm.Fields) == 1 && fm.FocusIdx == 0 && fm.Fields[0].Kind == FormFieldMultiline {
+			if fm.Fields[0].mlInsertText("  ") {
+				fm.errMsg = ""
+			}
+			return
+		}
 		if len(fm.Fields) > 0 {
 			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
 		}
 		return
 	case "backtab", "shift+tab":
+		if len(fm.Fields) == 1 && fm.FocusIdx == 0 && fm.Fields[0].Kind == FormFieldMultiline {
+			return
+		}
 		if len(fm.Fields) > 0 {
 			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
 		}
@@ -287,116 +470,207 @@ func (a *App) handleFormModalKey(e *tcell.EventKey, name string) {
 			}
 		}
 	case FormFieldMultiline:
+		if name == "ctrl+v" {
+			a.pasteClipboardToFormField(fm, fm.FocusIdx)
+			return
+		}
 		if handleMultilineKey(f, e, name) {
 			fm.errMsg = ""
 		}
 	}
 }
 
+func (a *App) pasteClipboardToFormField(fm *FormModal, fieldIdx int) {
+	if a.activeClientIsSSH() {
+		if text := a.clip.Internal(); text != "" {
+			if fieldIdx >= 0 && fieldIdx < len(fm.Fields) && fm.Fields[fieldIdx].mlInsertText(text) {
+				fm.errMsg = ""
+			}
+		} else {
+			a.Toast("Clipboard is empty")
+		}
+		return
+	}
+	go func() {
+		if text, _ := a.clip.Read(); text != "" {
+			a.Post(func() {
+				if a.formModal != fm || fieldIdx < 0 || fieldIdx >= len(fm.Fields) {
+					return
+				}
+				if fm.Fields[fieldIdx].mlInsertText(text) {
+					fm.errMsg = ""
+				}
+			})
+			return
+		}
+		a.Post(func() {
+			if a.formModal == fm {
+				a.Toast("Clipboard is empty")
+			}
+		})
+	}()
+}
+
 func handleMultilineKey(f *FormField, e *tcell.EventKey, name string) bool {
-	if len(f.lines) == 0 {
-		f.lines = []string{""}
-		f.row, f.col = 0, 0
-	}
-	if f.row < 0 {
-		f.row = 0
-	}
-	if f.row >= len(f.lines) {
-		f.row = len(f.lines) - 1
-	}
-	cur := []rune(f.lines[f.row])
-	if f.col < 0 {
-		f.col = 0
-	}
-	if f.col > len(cur) {
-		f.col = len(cur)
-	}
+	f.mlClampCursor()
 	switch name {
+	case "ctrl+z", "ctrl+_":
+		return f.mlDoUndo()
+	case "ctrl+y", "ctrl+shift+z":
+		return f.mlDoRedo()
 	case "enter":
-		left := string(cur[:f.col])
-		right := string(cur[f.col:])
-		f.lines[f.row] = left
-		next := make([]string, 0, len(f.lines)+1)
-		next = append(next, f.lines[:f.row+1]...)
-		next = append(next, right)
-		next = append(next, f.lines[f.row+1:]...)
-		f.lines = next
-		f.row++
-		f.col = 0
+		f.mlRecordUndo(editKindOther)
+		out := make([]rune, 0, len(f.mlRunes)+1)
+		out = append(out, f.mlRunes[:f.mlCursor]...)
+		out = append(out, '\n')
+		out = append(out, f.mlRunes[f.mlCursor:]...)
+		f.mlRunes = out
+		f.mlCursor++
+		f.mlDesiredCol = -1
+		f.mlScrollManual = false
 		return true
 	case "backspace":
-		if f.col > 0 {
-			f.lines[f.row] = string(append(cur[:f.col-1], cur[f.col:]...))
-			f.col--
-			return true
-		}
-		if f.row > 0 {
-			prev := []rune(f.lines[f.row-1])
-			f.lines[f.row-1] = string(prev) + string(cur)
-			f.lines = append(f.lines[:f.row], f.lines[f.row+1:]...)
-			f.row--
-			f.col = len(prev)
+		if f.mlCursor > 0 {
+			f.mlRecordUndo(editKindDeleteChar)
+			prev := prevGraphemeBoundary(f.mlRunes, f.mlCursor)
+			f.mlRunes = append(f.mlRunes[:prev], f.mlRunes[f.mlCursor:]...)
+			f.mlCursor = prev
+			f.mlDesiredCol = -1
+			f.mlScrollManual = false
 			return true
 		}
 		return false
-	case "delete":
-		if f.col < len(cur) {
-			f.lines[f.row] = string(append(cur[:f.col], cur[f.col+1:]...))
+	case "delete", "ctrl+d":
+		if f.mlCursor < len(f.mlRunes) {
+			f.mlRecordUndo(editKindDeleteChar)
+			next := nextGraphemeBoundary(f.mlRunes, f.mlCursor)
+			f.mlRunes = append(f.mlRunes[:f.mlCursor], f.mlRunes[next:]...)
+			f.mlDesiredCol = -1
+			f.mlScrollManual = false
 			return true
 		}
-		if f.row+1 < len(f.lines) {
-			f.lines[f.row] = string(cur) + f.lines[f.row+1]
-			f.lines = append(f.lines[:f.row+1], f.lines[f.row+2:]...)
+		return false
+	case "ctrl+w", "alt+backspace":
+		if f.mlCursor > 0 {
+			target := prevWordBoundary(f.mlRunes, f.mlCursor)
+			if target < f.mlCursor {
+				f.mlRecordUndo(editKindOther)
+				f.mlRunes = append(f.mlRunes[:target], f.mlRunes[f.mlCursor:]...)
+				f.mlCursor = target
+				f.mlDesiredCol = -1
+				f.mlScrollManual = false
+				return true
+			}
+		}
+		return false
+	case "ctrl+u":
+		if f.mlCursor > 0 {
+			f.mlRecordUndo(editKindOther)
+			lineStart := composerLineStart(f.mlRunes, f.mlCursor)
+			if f.mlCursor == lineStart {
+				f.mlRunes = append([]rune(nil), f.mlRunes[f.mlCursor:]...)
+				f.mlCursor = 0
+			} else {
+				f.mlRunes = append(f.mlRunes[:lineStart], f.mlRunes[f.mlCursor:]...)
+				f.mlCursor = lineStart
+			}
+			f.mlDesiredCol = -1
+			f.mlScrollManual = false
+			return true
+		}
+		return false
+	case "ctrl+k":
+		if f.mlCursor < len(f.mlRunes) {
+			f.mlRecordUndo(editKindOther)
+			lineEnd := composerLineEnd(f.mlRunes, f.mlCursor)
+			if f.mlCursor == lineEnd {
+				f.mlRunes = append(f.mlRunes[:f.mlCursor], f.mlRunes[f.mlCursor+1:]...)
+			} else {
+				f.mlRunes = append(f.mlRunes[:f.mlCursor], f.mlRunes[lineEnd:]...)
+			}
+			f.mlDesiredCol = -1
+			f.mlScrollManual = false
 			return true
 		}
 		return false
 	case "left":
-		if f.col > 0 {
-			f.col--
-		} else if f.row > 0 {
-			f.row--
-			f.col = len([]rune(f.lines[f.row]))
+		if f.mlCursor > 0 {
+			f.mlCursor = prevGraphemeBoundary(f.mlRunes, f.mlCursor)
+			f.mlDesiredCol = -1
+			f.mlScrollManual = false
 		}
 		return false
 	case "right":
-		if f.col < len(cur) {
-			f.col++
-		} else if f.row+1 < len(f.lines) {
-			f.row++
-			f.col = 0
+		if f.mlCursor < len(f.mlRunes) {
+			f.mlCursor = nextGraphemeBoundary(f.mlRunes, f.mlCursor)
+			f.mlDesiredCol = -1
+			f.mlScrollManual = false
+		}
+		return false
+	case "ctrl+left", "alt+b":
+		if f.mlCursor > 0 {
+			f.mlCursor = prevWordBoundary(f.mlRunes, f.mlCursor)
+			f.mlDesiredCol = -1
+			f.mlScrollManual = false
+		}
+		return false
+	case "ctrl+right", "alt+f":
+		if f.mlCursor < len(f.mlRunes) {
+			f.mlCursor = nextWordBoundary(f.mlRunes, f.mlCursor)
+			f.mlDesiredCol = -1
+			f.mlScrollManual = false
 		}
 		return false
 	case "up":
-		if f.row > 0 {
-			f.row--
-			if n := len([]rune(f.lines[f.row])); f.col > n {
-				f.col = n
-			}
-		}
+		f.mlMoveVisualLine(-1)
 		return false
 	case "down":
-		if f.row+1 < len(f.lines) {
-			f.row++
-			if n := len([]rune(f.lines[f.row])); f.col > n {
-				f.col = n
-			}
-		}
+		f.mlMoveVisualLine(1)
+		return false
+	case "pageup":
+		step := max(3, f.mlViewH-1)
+		f.mlMoveVisualLine(-step)
+		return false
+	case "pagedown":
+		step := max(3, f.mlViewH-1)
+		f.mlMoveVisualLine(step)
 		return false
 	case "home", "ctrl+a":
-		f.col = 0
+		lineStart := composerLineStart(f.mlRunes, f.mlCursor)
+		if f.mlCursor == lineStart {
+			f.mlCursor = 0
+		} else {
+			f.mlCursor = lineStart
+		}
+		f.mlDesiredCol = -1
+		f.mlScrollManual = false
 		return false
 	case "end", "ctrl+e":
-		f.col = len(cur)
+		lineEnd := composerLineEnd(f.mlRunes, f.mlCursor)
+		if f.mlCursor == lineEnd {
+			f.mlCursor = len(f.mlRunes)
+		} else {
+			f.mlCursor = lineEnd
+		}
+		f.mlDesiredCol = -1
+		f.mlScrollManual = false
 		return false
 	default:
 		if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+			kind := editKindInsertChar
+			if s == " " {
+				kind = editKindOther
+			}
+			f.mlRecordUndo(kind)
 			ins := []rune(s)
-			out := make([]rune, 0, len(cur)+len(ins))
-			out = append(out, cur[:f.col]...)
+			out := make([]rune, 0, len(f.mlRunes)+len(ins))
+			out = append(out, f.mlRunes[:f.mlCursor]...)
 			out = append(out, ins...)
-			out = append(out, cur[f.col:]...)
-			f.lines[f.row] = string(out)
-			f.col += len(ins)
+			out = append(out, f.mlRunes[f.mlCursor:]...)
+			f.mlRunes = out
+			f.mlCursor += len(ins)
+			f.mlDesiredCol = -1
+			f.mlScrollManual = false
 			return true
 		}
 	}
@@ -408,20 +682,43 @@ func (a *App) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
 	if fm == nil {
 		return false
 	}
+	mx, my := e.Position()
 	if !pressed {
-		if len(fm.Fields) > 0 && (fm.firstField > 0 || fm.Fields[len(fm.Fields)-1].rect.H == 0) {
-			if e.Buttons()&tcell.WheelDown != 0 {
-				fm.FocusIdx = min(len(fm.Fields)-1, fm.FocusIdx+1)
-				return true
+		btns := e.Buttons()
+		if btns&(tcell.WheelUp|tcell.WheelDown) != 0 {
+			step := 3
+			if btns&tcell.WheelUp != 0 {
+				step = -3
 			}
-			if e.Buttons()&tcell.WheelUp != 0 {
-				fm.FocusIdx = max(0, fm.FocusIdx-1)
+			for i := range fm.Fields {
+				f := &fm.Fields[i]
+				if f.Kind == FormFieldMultiline && f.rect.Contains(mx, my) {
+					w := f.mlWrapW
+					if w < 4 {
+						w = max(4, f.rect.W-2)
+					}
+					vlines, _, _ := wrapComposerVisualLines(f.mlRunes, f.mlCursor, w)
+					maxScroll := max(0, len(vlines)-max(1, f.mlViewH))
+					next := max(0, min(maxScroll, f.mlScroll+step))
+					if next != f.mlScroll {
+						f.mlScroll = next
+						f.mlScrollManual = true
+						return true
+					}
+					return false
+				}
+			}
+			if len(fm.Fields) > 0 && (fm.firstField > 0 || fm.Fields[len(fm.Fields)-1].rect.H == 0) {
+				if step > 0 {
+					fm.FocusIdx = min(len(fm.Fields)-1, fm.FocusIdx+1)
+				} else {
+					fm.FocusIdx = max(0, fm.FocusIdx-1)
+				}
 				return true
 			}
 		}
 		return false
 	}
-	mx, my := e.Position()
 	if !fm.rect.Contains(mx, my) {
 		a.closeFormModal()
 		return true
@@ -434,20 +731,62 @@ func (a *App) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
 		a.closeFormModal()
 		return true
 	}
+	for i := range fm.ExtraButtons {
+		if fm.ExtraButtons[i].rect.Contains(mx, my) {
+			if fm.ExtraButtons[i].Action != nil {
+				fm.ExtraButtons[i].Action(fm)
+			}
+			return true
+		}
+	}
 	for i := range fm.Fields {
-		if fm.Fields[i].rect.Contains(mx, my) {
+		f := &fm.Fields[i]
+		if f.rect.Contains(mx, my) {
 			fm.FocusIdx = i
-			if fm.Fields[i].picker {
-				a.pickFormOption(fm, &fm.Fields[i])
+			if f.picker {
+				a.pickFormOption(fm, f)
 				return true
 			}
-			switch fm.Fields[i].Kind {
+			switch f.Kind {
 			case FormFieldToggle:
-				fm.Fields[i].BoolVal = !fm.Fields[i].BoolVal
+				f.BoolVal = !f.BoolVal
 			case FormFieldSelect:
-				if len(fm.Fields[i].Options) > 0 {
-					fm.Fields[i].SelectIdx = (fm.Fields[i].SelectIdx + 1) % len(fm.Fields[i].Options)
+				if len(f.Options) > 0 {
+					f.SelectIdx = (f.SelectIdx + 1) % len(f.Options)
 				}
+			case FormFieldMultiline:
+				w := f.mlWrapW
+				if w < 4 {
+					w = max(4, f.rect.W-2)
+				}
+				vlines, _, _ := wrapComposerVisualLines(f.mlRunes, f.mlCursor, w)
+				// Click on scrollbar column scrolls proportionally.
+				if f.mlHasSB && mx >= f.rect.X+f.rect.W-1 && f.rect.H > 0 {
+					maxScroll := max(0, len(vlines)-max(1, f.mlViewH))
+					if f.rect.H == 1 {
+						f.mlScroll = 0
+					} else {
+						rel := max(0, min(f.rect.H-1, my-f.rect.Y))
+						f.mlScroll = (rel * maxScroll) / (f.rect.H - 1)
+					}
+					f.mlScrollManual = true
+					return true
+				}
+				targetRow := max(0, min(len(vlines)-1, f.mlScroll+(my-f.rect.Y)))
+				targetCol := max(0, mx-(f.rect.X+1))
+				tl := vlines[targetRow]
+				bestRune := tl.endRune
+				if targetRow+1 < len(vlines) && tl.endRune == vlines[targetRow+1].startRune && len(tl.clusters) > 0 {
+					bestRune = tl.clusters[len(tl.clusters)-1].startRune
+				}
+				for _, cl := range tl.clusters {
+					if targetCol <= cl.colStart || targetCol < cl.colStart+cl.width {
+						bestRune = cl.startRune
+						break
+					}
+				}
+				f.mlCursor = snapGraphemeBoundary(f.mlRunes, bestRune)
+				f.mlDesiredCol = -1
 			}
 			return true
 		}
@@ -463,19 +802,29 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	for i := range fm.Fields {
 		fm.Fields[i].rect = core.Rect{}
 	}
+	for i := range fm.ExtraButtons {
+		fm.ExtraButtons[i].rect = core.Rect{}
+	}
 	fm.submitRect = core.Rect{}
 	fm.cancelRect = core.Rect{}
 	w := min(78, max(40, screenW-10))
+	if fm.Wide {
+		w = min(108, max(44, screenW-4))
+	}
 	if w > screenW-2 {
 		w = max(18, screenW-2)
 	}
 	if w > screenW {
 		w = screenW
 	}
+	subtitle := fm.Subtitle
+	if fm.SubtitleFn != nil {
+		subtitle = fm.SubtitleFn(fm)
+	}
 	// Calculate height from fixed fields first, then allocate rows to multiline fields
 	// so trailing controls (e.g. Draft / Amend toggles) are never clipped on small screens.
 	fixedH := 0
-	if fm.Subtitle != "" {
+	if subtitle != "" {
 		fixedH++
 	}
 	multiCount := 0
@@ -493,7 +842,12 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	multiRows := 5
 	if multiCount > 0 {
 		availForMulti := screenH - 2 - (fixedH + 5)
-		if per := availForMulti / multiCount; per < multiRows {
+		if fm.FillHeight {
+			if screenH >= 12 {
+				availForMulti = screenH - 6 - (fixedH + 5)
+			}
+			multiRows = max(5, availForMulti/multiCount)
+		} else if per := availForMulti / multiCount; per < multiRows {
 			multiRows = max(2, per)
 		}
 	}
@@ -501,6 +855,9 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	h := min(screenH-2, max(10, bodyH+5))
 	x := max(0, (screenW-w)/2)
 	y := max(0, (screenH-h)/3)
+	if fm.FillHeight {
+		y = max(1, (screenH-h)/2)
+	}
 	r := core.Rect{X: x, Y: y, W: w, H: h}
 	fm.rect = r
 
@@ -512,8 +869,8 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	iw := max(4, inner.W-2)
 	maxY := inner.Y + inner.H - 2
 
-	if fm.Subtitle != "" && iy < maxY {
-		a.put(ix, iy, iw, a.fit(fm.Subtitle, iw), a.styles.Surface.Foreground(a.palette.Muted))
+	if subtitle != "" && iy < maxY {
+		a.put(ix, iy, iw, a.fit(subtitle, iw), a.styles.Surface.Foreground(a.palette.Muted))
 		iy++
 	}
 
@@ -587,7 +944,11 @@ func (a *App) drawFormModal(screenW, screenH int) {
 			}
 			iy++
 		case FormFieldMultiline:
-			a.put(ix, iy, iw, a.fit(lbl+" (Enter newline · Ctrl+S submit)", iw), lblSt)
+			hdr := lbl + " (Enter newline · Ctrl+S submit)"
+			if fm.FillHeight && len(fm.Fields) == 1 {
+				hdr = lbl + " (Enter newline · Tab indent · Ctrl+S save)"
+			}
+			a.put(ix, iy, iw, a.fit(hdr, iw), lblSt)
 			iy++
 			avail := min(multiRows, maxY-iy)
 			if avail < 1 {
@@ -595,33 +956,43 @@ func (a *App) drawFormModal(screenW, screenH int) {
 			}
 			fieldR := core.Rect{X: ix, Y: iy, W: iw, H: avail}
 			f.rect = fieldR
+			f.mlViewH = avail
 			boxSt := a.styles.Base
 			if focused {
 				boxSt = a.styles.Raised
 			}
 			a.fill(fieldR, boxSt)
-			if f.row < f.scrollY {
-				f.scrollY = f.row
+			bodyW := max(4, iw-2)
+			vlines, curRow, curCol := wrapComposerVisualLines(f.mlRunes, f.mlCursor, bodyW)
+			hasSB := len(vlines) > avail && iw > 10
+			if hasSB {
+				bodyW = max(4, iw-3)
+				vlines, curRow, curCol = wrapComposerVisualLines(f.mlRunes, f.mlCursor, bodyW)
 			}
-			if f.row >= f.scrollY+avail {
-				f.scrollY = f.row - avail + 1
+			f.mlWrapW = bodyW
+			f.mlHasSB = hasSB
+			maxScroll := max(0, len(vlines)-avail)
+			if !f.mlScrollManual {
+				f.mlScroll = max(curRow-avail+1, min(f.mlScroll, curRow))
 			}
-			if len(f.lines) == 1 && f.lines[0] == "" && f.Placeholder != "" {
-				a.put(ix+1, iy, max(1, iw-2), a.fit(f.Placeholder, max(1, iw-2)), boxSt.Foreground(a.palette.Disabled))
+			f.mlScroll = max(0, min(maxScroll, f.mlScroll))
+			if len(f.mlRunes) == 0 && f.Placeholder != "" {
+				a.put(ix+1, iy, bodyW, a.fit(f.Placeholder, bodyW), boxSt.Foreground(a.palette.Disabled))
 				if focused {
 					curX, curY = ix+1, iy
 				}
 			} else {
-				for row := 0; row < avail && f.scrollY+row < len(f.lines); row++ {
-					li := f.scrollY + row
-					ln := f.lines[li]
-					a.put(ix+1, iy+row, max(1, iw-2), a.fit(ln, max(1, iw-2)), boxSt)
-					if focused && li == f.row {
-						prefix := string([]rune(ln)[:min(f.col, len([]rune(ln)))])
-						curX = min(ix+iw-1, ix+1+displayWidth(prefix))
-						curY = iy + row
-					}
+				for row := 0; row < avail && f.mlScroll+row < len(vlines); row++ {
+					li := f.mlScroll + row
+					a.put(ix+1, iy+row, bodyW, vlines[li].text, boxSt)
 				}
+				if focused && curRow >= f.mlScroll && curRow < f.mlScroll+avail {
+					curX = min(ix+iw-1, ix+1+min(bodyW, curCol))
+					curY = iy + curRow - f.mlScroll
+				}
+			}
+			if hasSB {
+				a.drawScrollbar(ix+iw-1, iy, avail, len(vlines), f.mlScroll, avail)
 			}
 			iy += avail + 1
 		case FormFieldToggle:
@@ -692,7 +1063,21 @@ func (a *App) drawFormModal(screenW, screenH int) {
 	subLbl = a.fit(subLbl, max(1, maxBtnX-ix))
 	sw := a.drawPill(ix, btnY, subLbl, a.styles.AccentPill)
 	fm.submitRect = core.Rect{X: ix, Y: btnY, W: sw, H: 1}
-	cxBtn := ix + sw + 2
+	btnX := ix + sw + 2
+	for i := range fm.ExtraButtons {
+		eb := &fm.ExtraButtons[i]
+		ebLbl := a.fit(eb.Label, max(1, maxBtnX-btnX))
+		if btnX >= maxBtnX || displayWidth(ebLbl) <= 0 {
+			continue
+		}
+		ew := a.drawPill(btnX, btnY, ebLbl, eb.Style)
+		eb.rect = core.Rect{X: btnX, Y: btnY, W: ew, H: 1}
+		btnX += ew + 1
+	}
+	cxBtn := btnX
+	if len(fm.ExtraButtons) > 0 {
+		cxBtn = btnX + 1
+	}
 	canLbl := " Cancel (Esc) "
 	if cxBtn+displayWidth(canLbl) > maxBtnX {
 		canLbl = " Cancel "
@@ -704,9 +1089,17 @@ func (a *App) drawFormModal(screenW, screenH int) {
 		fm.cancelRect = core.Rect{X: cxBtn, Y: btnY, W: cw, H: 1}
 	}
 	if hintX := cxBtn + cw + 2; hintX < maxBtnX {
-		hint := a.cleanASCII("Tab next · Shift+Tab prev · Ctrl+S submit")
+		hintText := fm.Hint
+		if hintText == "" {
+			hintText = "Tab next · Shift+Tab prev · Ctrl+S submit"
+		}
+		hint := a.cleanASCII(hintText)
 		if displayWidth(hint) > maxBtnX-hintX {
-			hint = a.cleanASCII("Tab next · Shift+Tab prev")
+			if fm.Hint == "" {
+				hint = a.cleanASCII("Tab next · Shift+Tab prev")
+			} else {
+				hint = a.fit(hint, maxBtnX-hintX)
+			}
 		}
 		if displayWidth(hint) <= maxBtnX-hintX {
 			a.put(hintX, btnY, maxBtnX-hintX, hint, a.styles.Surface.Foreground(a.palette.Disabled))

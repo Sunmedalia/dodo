@@ -274,8 +274,16 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 		if len(out.Diffs) > 0 && !out.IsError {
 			edited = true
 			checks.changed(out.Diffs)
-		} else if checks.edited && !skipped[i] && (call.ToolName == "Bash" || call.ToolName == "Exec" || call.ToolName == "PowerShell") {
-			checks.observe(out)
+		} else if checks.edited && !skipped[i] {
+			switch call.ToolName {
+			case "Bash", "Exec", "PowerShell":
+				checks.observe(out)
+			case "spawn_subagent":
+				var req tools.SubagentRequest
+				if json.Unmarshal(call.Input, &req) == nil && strings.EqualFold(strings.TrimSpace(req.Role), "verify") {
+					checks.observeVerifySubagent(out)
+				}
+			}
 		}
 
 		if !skipped[i] {

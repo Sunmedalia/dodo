@@ -588,3 +588,138 @@ func TestPRReviewPass1TUIHardening(t *testing.T) {
 		t.Fatalf("expected openRenameTabModal to pre-fill 'MyWorkTab', got %+v", app.modal)
 	}
 }
+
+func TestCollapsedPasteEditorEditUndoUnwrapAndGroup(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 120, 36)
+	ws := app.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := app.agentView(p.ID)
+	app.focus = FocusAgentInput
+
+	var lines []string
+	for i := 1; i <= 10; i++ {
+		lines = append(lines, fmt.Sprintf("alpha-line-%02d", i))
+	}
+	orig := strings.Join(lines, "\n")
+	sendPasteSequence(app, orig)
+	app.Draw()
+
+	// Move cursor onto token to open preview popover.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyLeft, "", tcell.ModNone))
+	app.Draw()
+	if !strings.Contains(screenText(scr), "Edit") || !strings.Contains(screenText(scr), "Inline") {
+		t.Fatalf("expected Edit and Inline buttons in paste preview, screen:\n%s", screenText(scr))
+	}
+
+	// Open editor via Alt+E.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModAlt))
+	app.Draw()
+	if app.formModal == nil || !strings.Contains(app.formModal.Title, "Edit Pasted text #1") {
+		t.Fatalf("expected paste editor modal open via Alt+E, got %+v", app.formModal)
+	}
+	// Replace same line count (10 lines -> 10 lines) so token label stays identical.
+	f := &app.formModal.Fields[0]
+	sameLineCountEdited := strings.Replace(orig, "alpha-line-10", "omega-line-10", 1)
+	f.mlRunes = []rune(sameLineCountEdited)
+	f.mlCursor = len(f.mlRunes)
+	// Test undo/redo inside multiline editor.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "!", tcell.ModNone))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyCtrlZ, "", tcell.ModNone))
+	if f.TextValue() != sameLineCountEdited {
+		t.Fatalf("expected Ctrl+Z in multiline editor to revert edit, got %q", f.TextValue())
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyCtrlY, "", tcell.ModNone))
+	if f.TextValue() != sameLineCountEdited+"!" {
+		t.Fatalf("expected Ctrl+Y in multiline editor to redo edit, got %q", f.TextValue())
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyCtrlZ, "", tcell.ModNone))
+	// Save via Ctrl+S.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "s", tcell.ModCtrl))
+	if app.formModal != nil {
+		t.Fatalf("expected paste editor closed after Ctrl+S, err=%q", app.formModal.errMsg)
+	}
+	if got := v.expandPastedTokens(string(v.input)); got != sameLineCountEdited {
+		t.Fatalf("expected edited chunk content after save, got %q", got)
+	}
+	// Composer Ctrl+Z must undo even though token string & cursor did not change.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyCtrlZ, "", tcell.ModNone))
+	if got := v.expandPastedTokens(string(v.input)); got != orig {
+		t.Fatalf("expected composer Ctrl+Z to restore original same-line-count chunk, got %q", got)
+	}
+
+	// Edit changing line count updates placeholder token label.
+	v.updatePastedChunk(1, orig+"\nextra-line-11\nextra-line-12")
+	if got := string(v.input); got != "[Pasted text #1 +11 lines]" {
+		t.Fatalf("expected updated token label with +11 lines, got %q", got)
+	}
+
+	// Unwrap expands chunk inline into composer and is undoable.
+	if !v.unwrapPastedChunk(1) {
+		t.Fatal("expected unwrapPastedChunk to succeed")
+	}
+	if len(v.pastedChunks) != 0 || !strings.Contains(string(v.input), "extra-line-12") {
+		t.Fatalf("expected unwrapped full text in input, chunks=%d input=%q", len(v.pastedChunks), string(v.input))
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyCtrlZ, "", tcell.ModNone))
+	if len(v.pastedChunks) != 1 || string(v.input) != "[Pasted text #1 +11 lines]" {
+		t.Fatalf("expected Ctrl+Z to revert unwrap, chunks=%d input=%q", len(v.pastedChunks), string(v.input))
+	}
+
+	// Empty save removes chunk cleanly.
+	v.updatePastedChunk(1, "")
+	if len(v.pastedChunks) != 0 || len(v.input) != 0 {
+		t.Fatalf("expected empty update to remove chunk, chunks=%d input=%q", len(v.pastedChunks), string(v.input))
+	}
+
+	// Verify multiline bracketed paste + Tab indentation in single-field editor.
+	sendPasteSequence(app, orig)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyLeft, "", tcell.ModNone))
+	app.Draw()
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModAlt))
+	if app.formModal == nil {
+		t.Fatal("expected paste editor modal open on second Alt+E")
+	}
+	sendPasteSequence(app, "\nappended")
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "s", tcell.ModCtrl))
+	if got := v.expandPastedTokens(string(v.input)); !strings.HasSuffix(got, "\nappended  ") {
+		t.Fatalf("expected pasted newline + Tab indent saved, got tail %q", got[max(0, len(got)-24):])
+	}
+
+	// Verify mouse wheel scrolls inside multiline editor without closing.
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModAlt))
+	app.Draw()
+	ml := &app.formModal.Fields[0]
+	ml.mlRunes = []rune(strings.Repeat("wrap-line-content-0123456789\n", 40))
+	ml.mlCursor = len(ml.mlRunes)
+	app.Draw()
+	prevScroll := ml.mlScroll
+	app.HandleEvent(tcell.NewEventMouse(ml.rect.X+2, ml.rect.Y+1, tcell.WheelUp, tcell.ModNone))
+	if ml.mlScroll >= prevScroll && prevScroll > 0 {
+		t.Fatalf("expected WheelUp to scroll multiline editor upward (prev=%d got=%d)", prevScroll, ml.mlScroll)
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+
+	// Verify PaneGroup composer also supports Alt+E paste chunk editing.
+	app.openGroupPane()
+	app.Draw()
+	gp := app.mgr.ActiveWorkspace().ActivePane()
+	if gp == nil || gp.Kind != core.PaneGroup {
+		t.Fatal("expected group pane")
+	}
+	gv := app.groupView(gp.ID)
+	app.focus = FocusGroupInput
+	sendPasteSequence(app, orig)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyLeft, "", tcell.ModNone))
+	app.Draw()
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModAlt))
+	if app.formModal == nil || !strings.Contains(app.formModal.Title, "Edit Pasted text #1") {
+		t.Fatalf("expected group paste editor open via Alt+E, got %+v", app.formModal)
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "G", tcell.ModNone))
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "s", tcell.ModCtrl))
+	if got := gv.expandPastedTokens(string(gv.input)); !strings.HasSuffix(got, "\nG") {
+		t.Fatalf("expected group paste edit saved, got tail %q", got[max(0, len(got)-16):])
+	}
+}

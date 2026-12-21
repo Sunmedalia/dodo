@@ -95,6 +95,8 @@ func TestVerificationSkipsDocsOnlyEdits(t *testing.T) {
 			return "", nil
 		}
 	}}
+	cfg := config.DefaultNativeAgentConfig()
+	cfg.AutoVerify = "always"
 	s, err := NewSession(Options{
 		Interactive:   true,
 		Provider:      p,
@@ -103,7 +105,7 @@ func TestVerificationSkipsDocsOnlyEdits(t *testing.T) {
 		SessionDir:    t.TempDir(),
 		CheckpointDir: t.TempDir(),
 		Host:          agent.NewLocalHostEnv(root, false, true),
-		Config:        config.DefaultNativeAgentConfig(),
+		Config:        cfg,
 		OnEvent: func(e Event) {
 			if e.Kind == EventVerification {
 				verEvents = append(verEvents, e)
@@ -171,5 +173,170 @@ func TestToolImagesOmittedFromSessionAndCompactionTail(t *testing.T) {
 	}
 	if len(msg.Parts[0].Images) != 1 || msg.Parts[0].Images[0].Data != payload {
 		t.Error("live tool image was modified")
+	}
+}
+
+func TestAutoVerifyPoliciesAndModernChecks(t *testing.T) {
+	t.Run("default_on_failure_skips_clean_edit_and_unverified_event", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package demo\nvar X = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module demo\n\ngo 1.24\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var verEvents []Event
+		p := &funcProvider{fn: func(i int, _ llm.StreamRequest) (string, []llm.ContentPart) {
+			switch i {
+			case 0:
+				return "", []llm.ContentPart{toolCall("r1", "Read", `{"file_path":"main.go"}`)}
+			case 1:
+				return "", []llm.ContentPart{toolCall("e1", "Edit", `{"file_path":"main.go","old_string":"var X = 1","new_string":"var X = 2"}`)}
+			case 2:
+				return "done", nil
+			default:
+				t.Fatalf("unexpected extra verification LLM turn %d under default on_failure", i)
+				return "", nil
+			}
+		}}
+		s, err := NewSession(Options{
+			Interactive:   true,
+			Provider:      p,
+			ProviderID:    "mock",
+			Model:         "demo",
+			SessionDir:    t.TempDir(),
+			CheckpointDir: t.TempDir(),
+			Host:          agent.NewLocalHostEnv(root, false, true),
+			Config:        config.DefaultNativeAgentConfig(),
+			OnEvent: func(e Event) {
+				if e.Kind == EventVerification {
+					verEvents = append(verEvents, e)
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if _, err := s.Prompt(context.Background(), "bump X", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.reqs()) != 3 || len(verEvents) != 0 {
+			t.Fatalf("expected 3 turns and 0 verification events, got turns=%d events=%+v", len(p.reqs()), verEvents)
+		}
+	})
+
+	t.Run("off_and_on_failure_behavior_with_failed_check", func(t *testing.T) {
+		var v verification
+		v.changed([]tools.FileDiff{{Path: "main.go"}})
+		v.observe(tools.ToolOutput{IsError: true, Text: "FAIL", Metadata: map[string]any{"executedCommand": "go test ./...", "cwd": "/repo", "exitCode": 1}})
+		s := newTestSession(t, agent.NewLocalHostEnv(t.TempDir(), false, true), &funcProvider{}, config.DefaultNativeAgentConfig(), nil)
+		defer s.Close()
+		if got := v.reminder(context.Background(), s, "off"); got != "" {
+			t.Fatalf("expected off policy to suppress failure reminder, got %q", got)
+		}
+		if got := v.reminder(context.Background(), s, "on_failure"); !strings.Contains(got, "Dodo verification") {
+			t.Fatalf("expected on_failure to remind once on failed check, got %q", got)
+		}
+		if got := v.reminder(context.Background(), s, "on_failure"); got != "" {
+			t.Fatalf("expected on_failure to stop after 1 repair reminder, got %q", got)
+		}
+	})
+
+	t.Run("always_skips_when_no_project_marker", func(t *testing.T) {
+		root := t.TempDir()
+		s := newTestSession(t, agent.NewLocalHostEnv(root, false, true), &funcProvider{}, config.DefaultNativeAgentConfig(), nil)
+		defer s.Close()
+		var v verification
+		v.changed([]tools.FileDiff{{Path: filepath.Join(root, "script.sh")}})
+		if got := v.reminder(context.Background(), s, "always"); got != "" {
+			t.Fatalf("expected always policy to skip workspace without project marker, got %q", got)
+		}
+	})
+
+	t.Run("modern_check_runners_and_verify_subagent_recognized", func(t *testing.T) {
+		for _, cmd := range []string{
+			"uv run pytest -q",
+			"poetry run ruff check .",
+			"just test",
+			"node --test",
+			"deno test",
+			"mix test",
+			"phpunit",
+			"make fmt-check",
+		} {
+			if !parseExecutedCheck(cmd, "/repo", false).matched {
+				t.Fatalf("expected checkCommand to recognize %q", cmd)
+			}
+		}
+		var v verification
+		v.changed([]tools.FileDiff{{Path: "main.go"}})
+		v.observeVerifySubagent(tools.ToolOutput{Text: `{"status":"completed","stopReason":"end_turn","report":"all passed"}`})
+		if v.result != "passed" || v.command != "subagent:verify" {
+			t.Fatalf("expected completed verify subagent to count as passed, got result=%q cmd=%q", v.result, v.command)
+		}
+	})
+
+	t.Run("verify_slash_command_updates_live_policy", func(t *testing.T) {
+		var notices []string
+		s := newTestSession(t, agent.NewLocalHostEnv(t.TempDir(), false, true), &funcProvider{}, config.DefaultNativeAgentConfig(), func(e Event) {
+			if e.Kind == EventSystemNotice {
+				notices = append(notices, e.Text)
+			}
+		})
+		defer s.Close()
+		if _, err := s.Prompt(context.Background(), "/verify off", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.runtimeConfigSnapshot().EffectiveAutoVerify(); got != "off" {
+			t.Fatalf("expected /verify off to update policy, got %q", got)
+		}
+		if _, err := s.Prompt(context.Background(), "/verify invalid", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.runtimeConfigSnapshot().EffectiveAutoVerify(); got != "off" {
+			t.Fatalf("expected invalid /verify to preserve policy, got %q", got)
+		}
+		if len(notices) < 2 || !strings.Contains(notices[1], "Invalid verify policy") {
+			t.Fatalf("expected error notice for invalid /verify, got %+v", notices)
+		}
+	})
+
+	t.Run("system_prompt_reflects_auto_verify_in_dynamic_section", func(t *testing.T) {
+		host := agent.NewLocalHostEnv(t.TempDir(), false, true)
+		sOff := BuildSystemSectionsWithVerify("auto", "off", host, ProjectMemory{}, "")
+		sOn := BuildSystemSectionsWithVerify("auto", "always", host, ProjectMemory{}, "")
+		if sOff[0].Text != sOn[0].Text || sOff[1].Text != sOn[1].Text {
+			t.Fatal("autoVerify change must not mutate cached static system prefix sections 0..1")
+		}
+		if !strings.Contains(sOff[2].Text, "Only run build or test commands when the user asks") {
+			t.Fatalf("expected off directive in section 2, got %q", sOff[2].Text)
+		}
+		if !strings.Contains(sOn[2].Text, "verify with builds/tests") {
+			t.Fatalf("expected always directive in section 2, got %q", sOn[2].Text)
+		}
+	})
+}
+
+func TestWarmupAndRelatedFilesStopWords(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# Rules\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc StartServer() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSession(t, agent.NewLocalHostEnv(root, false, true), &funcProvider{}, config.DefaultNativeAgentConfig(), nil)
+	s.Warmup(context.Background())
+	if !s.projectMemLoaded || s.cachedRepoMap() == "" {
+		t.Fatalf("expected Warmup to populate project memory and repo map (pmLoaded=%v rmLen=%d)", s.projectMemLoaded, len(s.cachedRepoMap()))
+	}
+	s.Close()
+
+	if terms := extractRelatedTerms("优化 dodo agent 的 prompt 和 config modal"); len(terms) != 0 {
+		t.Fatalf("expected generic workbench words filtered out, got %+v", terms)
+	}
+	if terms := extractRelatedTerms("修复 StartServer 的 verify 逻辑"); terms["startserver"] != 2 {
+		t.Fatalf("expected strong code symbol preserved, got %+v", terms)
 	}
 }

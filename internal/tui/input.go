@@ -290,37 +290,9 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 					fm.errMsg = ""
 				}
 			case FormFieldMultiline:
-				if len(f.lines) == 0 {
-					f.lines = []string{""}
+				if f.mlInsertText(text) {
+					fm.errMsg = ""
 				}
-				if f.row < 0 {
-					f.row = 0
-				}
-				if f.row >= len(f.lines) {
-					f.row = len(f.lines) - 1
-				}
-				cur := []rune(f.lines[f.row])
-				col := max(0, min(f.col, len(cur)))
-				left := string(cur[:col])
-				right := string(cur[col:])
-				pasted := strings.Split(text, "\n")
-				if len(pasted) == 1 {
-					f.lines[f.row] = left + pasted[0] + right
-					f.col = len([]rune(left)) + len([]rune(pasted[0]))
-				} else {
-					f.lines[f.row] = left + pasted[0]
-					tail := pasted[len(pasted)-1] + right
-					mid := append([]string{}, pasted[1:len(pasted)-1]...)
-					mid = append(mid, tail)
-					next := make([]string, 0, len(f.lines)+len(mid))
-					next = append(next, f.lines[:f.row+1]...)
-					next = append(next, mid...)
-					next = append(next, f.lines[f.row+1:]...)
-					f.lines = next
-					f.row += len(mid)
-					f.col = len([]rune(pasted[len(pasted)-1]))
-				}
-				fm.errMsg = ""
 			}
 		}
 		if overflowed {
@@ -1876,10 +1848,17 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	if hitPane != nil {
 		a.focusPane(hitPane.ID)
 		a.SyncFocusWithActivePane()
-		if hitPane.Kind == core.PaneAgent && matchedClick != nil {
-			if av := a.agentViews[hitPane.ID]; av != nil && av.pastePreviewRect.Contains(x, y) {
-				matchedClick()
-				return true
+		if matchedClick != nil {
+			if hitPane.Kind == core.PaneAgent {
+				if av := a.agentViews[hitPane.ID]; av != nil && av.pastePreviewRect.Contains(x, y) {
+					matchedClick()
+					return true
+				}
+			} else if hitPane.Kind == core.PaneGroup {
+				if gv := a.groupViews[hitPane.ID]; gv != nil && gv.pastePreviewRect.Contains(x, y) {
+					matchedClick()
+					return true
+				}
 			}
 		}
 		if hitContent.Contains(x, y) {

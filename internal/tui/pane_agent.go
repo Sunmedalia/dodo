@@ -31,6 +31,7 @@ var builtinSlashCmds = []slashCmd{
 	{"/mode", "Select or set mode: auto | plan | ask | bypass"},
 	{"/bypass", "Bypass approvals for commands and files, including external paths"},
 	{"/effort", "Set reasoning effort (off / low / medium / high / max)"},
+	{"/verify", "Set post-edit verification (off / on_failure / always)"},
 	{"/thinking", "Set thinking display (stream_collapse / expanded / collapsed / hidden)"},
 	{"/settings", "Open Settings pane (general, model, safety, hooks, MCP, skills & theme)"},
 	{"/config", "Alias for /settings"},
@@ -327,7 +328,10 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		v.acRect = core.Rect{}
 		v.histSearchRect = core.Rect{}
 		if ch := v.activePastePreview(focused && a.focus == FocusAgentInput); ch != nil {
-			a.drawAgentPastePreview(inner.Y, compRect, v, ch)
+			a.drawAgentPastePreview(inner.Y, compRect, v, ch, func() {
+				v.cachedWrapValid = false
+				a.refreshAgentAutocomplete(ws, v)
+			})
 		} else {
 			v.pastePreviewRect = core.Rect{}
 		}
@@ -835,7 +839,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 			}
 		}
 		a.put(r.X+3, inputY, inputW, a.fit(ph, inputW), a.styles.Raised.Foreground(a.palette.Muted))
-		if focused && a.screen != nil && a.modal == nil {
+		if focused && a.screen != nil && a.modal == nil && a.formModal == nil {
 			a.showComposerCursor(r.X+3, inputY)
 		}
 	} else {
@@ -853,7 +857,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 				v.inputScrollManual = true
 			})
 		}
-		if focused && a.screen != nil && a.modal == nil && curLineIdx >= v.inputScroll && curLineIdx < v.inputScroll+visible {
+		if focused && a.screen != nil && a.modal == nil && a.formModal == nil && curLineIdx >= v.inputScroll && curLineIdx < v.inputScroll+visible {
 			a.showComposerCursor(r.X+3+min(inputW, curCol), inputY+curLineIdx-v.inputScroll)
 		}
 	}
@@ -1385,25 +1389,21 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	case "ctrl+v":
 		v.inputScrollManual = false
 		a.pasteClipboardToComposer(ws, p, v)
+	case "alt+e":
+		if ch := a.activePasteEditorChunk(&v.composerBuffer); ch != nil {
+			a.openPasteChunkEditor(&v.composerBuffer, ch.ID, FocusAgentInput, -1, max(8, v.pastePreviewRect.W-4), func() {
+				v.cachedWrapValid = false
+				a.refreshAgentAutocomplete(ws, v)
+			})
+		}
 	case "ctrl+c":
 		if ks.TurnActive {
 			p.Agent.Cancel()
 			a.Toast("Cancelled agent turn")
 		} else if len(v.input) > 0 || len(v.attachments) > 0 || len(v.pastedChunks) > 0 {
 			v.recordUndo(editKindOther)
-			v.input = nil
-			v.cursor = 0
+			v.clearDraft()
 			v.clearAttachments()
-			v.pastedChunks = nil
-			v.pastePreviewID = 0
-			v.pastePreviewHoverID = 0
-			v.pastePreviewDismissedID = 0
-			v.pastePreviewRect = core.Rect{}
-			v.pastePreviewScroll = 0
-			v.histIdx = -1
-			v.histDraftSaved = false
-			v.histDraftPastedChunks = nil
-			v.desiredCol = -1
 			v.acMode = ""
 			v.acItems = nil
 			v.acMatches = nil
@@ -1467,6 +1467,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 				v.recordUndo(editKindOther)
 				v.input = append(v.input[:target], v.input[v.cursor:]...)
 				v.cursor = target
+				v.pruneOrphanedPastedChunks()
 				v.histIdx = -1
 				v.desiredCol = -1
 				a.refreshAgentAutocomplete(ws, v)
@@ -1492,7 +1493,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.desiredCol = -1
 			a.refreshAgentAutocomplete(ws, v)
 		}
-	case "ctrl+right":
+	case "ctrl+right", "alt+f":
 		if v.cursor < len(v.input) {
 			v.cursor = nextWordBoundary(v.input, v.cursor)
 			v.desiredCol = -1
@@ -1529,6 +1530,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 				v.input = append(v.input[:lineStart], v.input[v.cursor:]...)
 				v.cursor = lineStart
 			}
+			v.pruneOrphanedPastedChunks()
 			v.histIdx = -1
 			v.desiredCol = -1
 			a.refreshAgentAutocomplete(ws, v)
@@ -1778,22 +1780,8 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 				a.compHistory.append(wsRoot, expandedRaw, a.loopRunning.Load())
 			}
 		}
-		v.histIdx = -1
+		v.resetAfterSubmit()
 		v.histDraft = ""
-		v.histDraftSaved = false
-		v.desiredCol = -1
-		v.undoStack = nil
-		v.redoStack = nil
-		v.input = nil
-		v.cursor = 0
-		v.pastedChunks = nil
-		v.histDraftPastedChunks = nil
-		v.nextPasteID = 0
-		v.pastePreviewID = 0
-		v.pastePreviewHoverID = 0
-		v.pastePreviewDismissedID = 0
-		v.pastePreviewRect = core.Rect{}
-		v.pastePreviewScroll = 0
 		v.acMode = ""
 		v.acItems = nil
 		v.acMatches = nil
@@ -1835,6 +1823,13 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 				accepted = a.applyEffortPreference(p.Agent, arg)
 			} else {
 				a.openEffortPicker(anchorPtr(v.effortRect))
+			}
+			return
+		case "/verify":
+			if arg != "" {
+				accepted = a.applyVerifyPreference(p.Agent, arg)
+			} else {
+				a.openVerifyPolicyModal(p.Agent)
 			}
 			return
 		case "/thinking":
@@ -2074,7 +2069,7 @@ func (a *App) resolvePermissionWithToast(ag *core.AgentController, id, decision 
 
 func isSlashCmdAllowedWhileRunning(cmd string) bool {
 	switch cmd {
-	case "/help", "/theme", "/settings", "/config", "/hooks", "/hook", "/inbox", "/thinking", "/effort", "/apikey", "/worktree":
+	case "/help", "/theme", "/settings", "/config", "/hooks", "/hook", "/inbox", "/thinking", "/effort", "/verify", "/apikey", "/worktree":
 		return true
 	default:
 		return false

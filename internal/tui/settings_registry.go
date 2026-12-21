@@ -846,6 +846,32 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			}),
 		},
 		{
+			id:         "nativeAgent.autoVerify",
+			category:   "Safety",
+			label:      "Post-Edit Verification",
+			detail:     "Post-edit check policy",
+			badge:      na.EffectiveAutoVerify(),
+			badgeStyle: "accent",
+			sourceTag:  a.settingSourceTag("nativeAgent.autoVerify"),
+			modified:   na.EffectiveAutoVerify() != "on_failure",
+			keywords:   "verify verification test check auto post-edit",
+			action: func() {
+				cur := na.EffectiveAutoVerify()
+				next := map[string]string{"on_failure": "off", "off": "always", "always": "on_failure"}[cur]
+				if next == "" {
+					next = "on_failure"
+				}
+				if err := a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.AutoVerify = next; return nil }); err != nil {
+					a.Toast("Save failed: " + err.Error())
+					return
+				}
+				a.Toast("Post-Edit Verification: " + next)
+			},
+			reset: a.makeResetAction("nativeAgent.autoVerify", "Post-Edit Verification", func() error {
+				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.AutoVerify = ""; return nil })
+			}),
+		},
+		{
 			id:         "nativeAgent.enableRepoMap",
 			category:   "Safety",
 			label:      "Enable Repo Map",
