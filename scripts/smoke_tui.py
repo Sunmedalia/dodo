@@ -22,7 +22,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="dodo-smoke-") as workspace:
         config = Path(workspace) / "config.json"
         original = {"name": "nightfox", "dark": "nord", "light": "dodo-paper"}
-        config.write_text(json.dumps({"theme": original, "shell": "/bin/sh",
+        config.write_text(json.dumps({"userName": "smoke-user", "theme": original, "shell": "/bin/sh",
                                       "keybindings": {"f9": "app.settings"}}), encoding="utf-8")
         env = dict(os.environ, HOME=workspace, XDG_CONFIG_HOME=workspace,
                    TERM="xterm-256color", COLORTERM="truecolor", NO_COLOR="",

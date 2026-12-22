@@ -41,6 +41,7 @@ type completedAgentNotice struct {
 	wsID      int
 	wsTitle   string
 	agentName string
+	detail    string
 	at        time.Time
 }
 
@@ -512,6 +513,7 @@ func (a *App) syncPaneAttention() {
 						wsID:      ws.ID,
 						wsTitle:   wsTitle,
 						agentName: agentLabel,
+						detail:    detail,
 						at:        now,
 					}
 					if !isFocusedPane {
@@ -556,7 +558,7 @@ func (a *App) syncDetachedAttention() {
 	live := map[int]struct{}{}
 	for id, p := range a.mgr.PaneReferences() {
 		live[id] = struct{}{}
-		state, agentLabel, _, at := paneLiveState(p)
+		state, agentLabel, detail, at := paneLiveState(p)
 		prev, seen := tr.lastState[id]
 		prevCompletedAt := tr.lastCompletedAt[id]
 		tr.lastState[id] = state
@@ -568,6 +570,7 @@ func (a *App) syncDetachedAttention() {
 			tr.unreadDoneInfo[id] = completedAgentNotice{
 				paneID:    id,
 				agentName: agentLabel,
+				detail:    detail,
 				at:        now,
 			}
 		}
@@ -632,16 +635,61 @@ func (a *App) jumpToCompletedAgent(paneID int) {
 	if paneID <= 0 || a.mgr == nil {
 		return
 	}
+	a.ackCompletedAgent(paneID)
+	if !a.focusNotificationPane(paneID) {
+		a.Toast("Agent pane closed")
+	}
+}
+
+func (a *App) ackCompletedAgent(paneID int) {
+	if paneID <= 0 {
+		return
+	}
 	delete(a.attention.unreadDone, paneID)
 	delete(a.attention.unreadDoneInfo, paneID)
-	delete(a.attention.current, paneID)
+	if a.attention.current != nil && a.attention.current[paneID] == AttentionDone {
+		delete(a.attention.current, paneID)
+	}
 	if a.attention.recentDone != nil && a.attention.recentDone.paneID == paneID {
 		a.attention.recentDone = nil
 		a.attention.recentDoneUntil = time.Time{}
 	}
-	if !a.focusNotificationPane(paneID) {
-		a.Toast("Agent pane closed")
+}
+
+func (a *App) confirmAllCompletedAgents() {
+	n := len(a.attention.unreadDone)
+	hadRecent := a.attention.recentDone != nil
+	clear(a.attention.unreadDone)
+	clear(a.attention.unreadDoneInfo)
+	for pid, attn := range a.attention.current {
+		if attn == AttentionDone {
+			delete(a.attention.current, pid)
+		}
 	}
+	a.attention.recentDone = nil
+	a.attention.recentDoneUntil = time.Time{}
+	if n > 0 {
+		a.ToastSuccess(fmt.Sprintf("Confirmed %d completed agent(s)", n))
+	} else if hadRecent {
+		a.Toast("Dismissed completion notice")
+	}
+}
+
+func formatRelativeAge(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	if d < 2*time.Second {
+		return "just now"
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%dh ago", int(d.Hours()))
 }
 
 type notificationReturn struct {

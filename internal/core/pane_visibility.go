@@ -3,6 +3,9 @@ package core
 import (
 	"context"
 	"fmt"
+	"strings"
+
+	"dodo/internal/group"
 )
 
 // HiddenPane remembers where a hidden pane sat so it can be restored in place.
@@ -416,4 +419,86 @@ func (m *WorkspaceManager) HideGroupSession(id int, groupID string) error {
 		m.emitChange()
 	}
 	return err
+}
+
+// HideGroupSessions hides all visible online member panes (or the specified aliases)
+// into the background while keeping their sessions alive.
+func (m *WorkspaceManager) HideGroupSessions(groupRef string, aliases []string) (group.HideResult, error) {
+	eng, _, err := m.groupEngine()
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	g, err := eng.Store().GetGroup(groupRef)
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	members, err := eng.Store().ListMembers(g.ID)
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	enriched := m.enrichMembers(g.ID, members)
+
+	var selected []group.Member
+	if len(aliases) > 0 {
+		seen := make(map[string]bool, len(aliases))
+		for _, raw := range aliases {
+			norm := group.NormalizeAlias(raw)
+			if norm == "" {
+				continue
+			}
+			var found *group.Member
+			for i := range enriched {
+				if enriched[i].ID == strings.TrimSpace(raw) || group.NormalizeAlias(enriched[i].Alias) == norm {
+					found = &enriched[i]
+					break
+				}
+			}
+			if found == nil {
+				return group.HideResult{}, fmt.Errorf("%w: @%s", group.ErrMemberNotFound, norm)
+			}
+			if seen[found.ID] {
+				continue
+			}
+			seen[found.ID] = true
+			selected = append(selected, *found)
+		}
+	} else {
+		selected = enriched
+	}
+
+	res := group.HideResult{GroupID: g.ID}
+	seenPane := make(map[int]bool, len(selected))
+	for _, mem := range selected {
+		if mem.Status == "offline" || mem.PaneRef == "" || mem.PaneUID == "" {
+			res.Offline++
+			continue
+		}
+		if mem.Hidden {
+			res.AlreadyHidden++
+			continue
+		}
+		paneID := m.WorkerPaneID(mem.PaneUID)
+		if paneID <= 0 {
+			res.Offline++
+			continue
+		}
+		if seenPane[paneID] {
+			res.AlreadyHidden++
+			continue
+		}
+		seenPane[paneID] = true
+		if herr := m.HideGroupSession(paneID, g.ID); herr != nil {
+			res.Failed = append(res.Failed, group.WakeMemberFailure{
+				MemberID: mem.ID,
+				Alias:    mem.Alias,
+				Error:    herr.Error(),
+			})
+			continue
+		}
+		res.Hidden = append(res.Hidden, mem.Alias)
+	}
+	if len(res.Hidden) > 0 {
+		m.publishGroupEvent("group.updated", g.ID, "", "hidden", fmt.Sprintf("%d", len(res.Hidden)))
+	}
+	return res, nil
 }

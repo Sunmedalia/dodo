@@ -2517,6 +2517,17 @@ func (m *WorkspaceManager) WorkspaceStatuses() []WorkspaceStatus {
 	return out
 }
 
+// EffectiveUserName returns the configured user display name, defaulting to "human".
+func (m *WorkspaceManager) EffectiveUserName() string {
+	if m == nil {
+		return config.DefaultUserName
+	}
+	m.mu.RLock()
+	name := m.cfg.EffectiveUserName()
+	m.mu.RUnlock()
+	return name
+}
+
 func (m *WorkspaceManager) GlobalStats() GlobalStats {
 	m.mu.RLock()
 	var g GlobalStats

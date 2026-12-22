@@ -214,6 +214,37 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 			a.registerRightClick(tRect, func() { a.openGroupMembers(g.ID) })
 			end = tx - 1
 		}
+		if membersRect.H == 0 {
+			if offline := countOfflineGroupMembers(rows); offline > 0 || a.groupWaking[g.ID] {
+				wLabel := fmt.Sprintf(" ⚡ Wake %d ", offline)
+				if a.ascii {
+					wLabel = fmt.Sprintf(" * Wake %d ", offline)
+				}
+				if a.groupWaking[g.ID] {
+					wLabel = fmt.Sprintf(" %s Waking… ", spinnerGlyph(a.animFrame, a.ascii))
+					if a.ascii {
+						wLabel = fmt.Sprintf(" %s Waking... ", spinnerGlyph(a.animFrame, a.ascii))
+					}
+				}
+				ww := displayWidth(wLabel)
+				if end-x >= ww+10 {
+					wx := end - ww
+					a.put(wx, r.Y, ww, wLabel, base.Foreground(a.palette.Accent).Bold(true))
+					a.registerClick(core.Rect{X: wx, Y: r.Y, W: ww, H: 1}, func() { a.wakeGroupMembers(g.ID, nil) })
+					end = wx - 1
+				}
+			}
+			if visible := countVisibleGroupMembers(rows); visible > 0 {
+				hLabel := fmt.Sprintf(" Hide %d ", visible)
+				hw := displayWidth(hLabel)
+				if end-x >= hw+10 {
+					hx := end - hw
+					a.put(hx, r.Y, hw, hLabel, base.Foreground(a.palette.Info).Bold(true))
+					a.registerClick(core.Rect{X: hx, Y: r.Y, W: hw, H: 1}, func() { a.hideGroupMembers(g.ID, nil) })
+					end = hx - 1
+				}
+			}
+		}
 	}
 
 	if v != nil && v.decisionCount > 0 {

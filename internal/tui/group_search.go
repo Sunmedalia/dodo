@@ -216,7 +216,10 @@ func (a *App) openGroupSearchModal(v *groupPaneView, initialQuery string) {
 			badge := "@" + msg.SenderAlias
 			switch msg.SenderType {
 			case group.SenderHuman:
-				badge = "human"
+				badge = strings.TrimSpace(msg.SenderAlias)
+				if badge == "" {
+					badge = a.cfg.EffectiveUserName()
+				}
 			case group.SenderSystem:
 				badge = "system"
 			}

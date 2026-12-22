@@ -106,7 +106,7 @@ func critiqueContext(r group.Round, members []group.Member, self group.Member, t
 	if anonymous {
 		rootBody = group.RedactPeerMentions(rootBody, nil, redactMembers, self.Alias)
 	}
-	rootOpen := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", stages.Root.GroupSeq, stages.Root.SenderAlias)
+	rootOpen := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", stages.Root.GroupSeq, html.EscapeString(stages.Root.SenderAlias))
 	const rootClose = "\n</human_message>\n"
 	rootOverhead := len(rootOpen) + len(rootClose)
 	rootEscapedLen := len(html.EscapeString(rootBody))
@@ -250,7 +250,7 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 	stage1Res, err := eng.PostMessage(group.PostInput{
 		GroupRef:         g.ID,
 		SenderType:       group.SenderHuman,
-		SenderAlias:      "human",
+		SenderAlias:      m.EffectiveUserName(),
 		Intent:           group.IntentCouncil,
 		Targets:          reviewers,
 		ForceIndependent: true,

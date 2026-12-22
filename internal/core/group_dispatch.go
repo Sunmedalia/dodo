@@ -1252,7 +1252,7 @@ func historyMessageTags(m group.Message) (string, string) {
 			extra = ` untrusted="true"`
 		}
 	}
-	open := fmt.Sprintf("<%s seq=\"%d\" code=\"%s\" from=\"@%s\"%s>\n", tag, m.GroupSeq, m.Code, m.SenderAlias, extra)
+	open := fmt.Sprintf("<%s seq=\"%d\" code=\"%s\" from=\"@%s\"%s>\n", tag, m.GroupSeq, m.Code, html.EscapeString(m.SenderAlias), extra)
 	closeTag := "\n</" + tag + ">\n"
 	return open, closeTag
 }
@@ -1432,7 +1432,7 @@ func (d *groupDispatcher) buildContextEnvelopeWithDigest(g group.Group, members 
 		trigBody = fmt.Sprintf("Cross-critique round #%d (anonymous). Verify evidence, flag false positives, note missed risks and disagreements with P0-P3 severity, confidence, and evidence locations. Do not delegate or change files.", trigger.RoundSeq)
 	}
 	fmt.Fprintf(&b, "\nLatest message addressed to you:\n<%s seq=\"%d\" code=\"%s\" from=\"@%s\"%s>\n%s\n</%s>\n",
-		trigTag, trigger.GroupSeq, trigger.Code, trigger.SenderAlias, trigExtra, html.EscapeString(trigBody), trigTag)
+		trigTag, trigger.GroupSeq, trigger.Code, html.EscapeString(trigger.SenderAlias), trigExtra, html.EscapeString(trigBody), trigTag)
 	b.WriteString(refs)
 
 	b.WriteString("\nReply briefly unless detail is requested.\n")

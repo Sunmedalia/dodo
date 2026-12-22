@@ -91,12 +91,73 @@ const (
 	SourceCLI     ConfigSource = "cli"
 )
 
+const DefaultUserName = "human"
+
+// SanitizeUserName trims whitespace, strips leading '@', removes control runes,
+// collapses internal whitespace runs to single spaces, and caps at 32 runes.
+func SanitizeUserName(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	prevSpace := false
+	for _, r := range raw {
+		if r == '\r' || r == '\n' || r == '\t' {
+			r = ' '
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		if r == ' ' {
+			if prevSpace {
+				continue
+			}
+			prevSpace = true
+		} else {
+			prevSpace = false
+		}
+		b.WriteRune(r)
+	}
+	s := strings.TrimSpace(b.String())
+	s = strings.TrimLeft(s, "@")
+	s = strings.TrimSpace(s)
+	if rs := []rune(s); len(rs) > 32 {
+		s = strings.TrimSpace(string(rs[:32]))
+	}
+	return s
+}
+
+// ValidateUserName validates a user display name (empty means unset / fallback to human).
+func ValidateUserName(raw string) error {
+	s := SanitizeUserName(raw)
+	if s == "" {
+		return nil
+	}
+	switch strings.ToLower(s) {
+	case "all", "everyone", "system", "here":
+		return fmt.Errorf("userName %q is reserved", s)
+	}
+	return nil
+}
+
+// EffectiveUserName returns the configured user name or DefaultUserName ("human").
+func (c Config) EffectiveUserName() string {
+	if s := SanitizeUserName(c.UserName); s != "" {
+		return s
+	}
+	return DefaultUserName
+}
+
+// HasConfiguredUserName reports whether the user has explicitly selected a name.
+func (c Config) HasConfiguredUserName() bool {
+	return SanitizeUserName(c.UserName) != ""
+}
+
 // Config holds the streamlined dodo workbench configuration.
 // Unknown JSON keys from earlier IDE/Remote versions are silently ignored on Load.
 type Config struct {
 	FilePath                   string                     `json:"-"`
 	ProjectFilePath            string                     `json:"-"`
 	Schema                     string                     `json:"$schema,omitempty"`
+	UserName                   string                     `json:"userName,omitempty"`
 	ActivityIcons              string                     `json:"activityIcons"`
 	MouseCapture               bool                       `json:"mouseCapture"`
 	SidebarShowPanes           bool                       `json:"sidebarShowPanes,omitempty"`

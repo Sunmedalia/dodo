@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
@@ -174,7 +175,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 	switch op {
 	case "group.presets", "group.create", "group.list", "group.archive", "group.unarchive",
 		"group.delete", "group.topic", "group.policy", "group.candidates",
-		"group.add_member", "group.update_member", "group.remove_member", "group.reopen_member",
+		"group.add_member", "group.update_member", "group.remove_member", "group.reopen_member", "group.wake", "group.hide",
 		"group.summarize", "group.critique", "group.council", "group.continue",
 		"group.decision", "group.stop", "group.clear", "group.export":
 		_, operator, err := m.groupCaller(eng.Store(), req)
@@ -447,12 +448,41 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		}
 		return group.Response{OK: true, Member: &mem}, nil
 
+	case "group.wake":
+		targets := append([]string(nil), req.Targets...)
+		if strings.TrimSpace(req.Alias) != "" {
+			targets = append(targets, strings.TrimSpace(req.Alias))
+		}
+		res, err := m.WakeGroupMembers(ctx, req.Group, targets, req.ManagedHidden)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{
+			OK:         len(res.Failed) == 0,
+			Members:    res.Woken,
+			WakeResult: &res,
+		}, nil
+
+	case "group.hide":
+		targets := append([]string(nil), req.Targets...)
+		if strings.TrimSpace(req.Alias) != "" {
+			targets = append(targets, strings.TrimSpace(req.Alias))
+		}
+		res, err := m.HideGroupSessions(req.Group, targets)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{
+			OK:         len(res.Failed) == 0,
+			HideResult: &res,
+		}, nil
+
 	case "group.send":
 		if req.CallerIsMCP {
 			return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
 		}
 		senderType := group.SenderHuman
-		senderAlias := "human"
+		senderAlias := m.EffectiveUserName()
 		senderAgentID := ""
 		senderPaneUID := ""
 		var callerMember *group.Member
@@ -508,7 +538,9 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 					}
 				}
 			}
-		} else if strings.TrimSpace(req.Alias) != "" && group.NormalizeAlias(req.Alias) != "human" {
+		} else if strings.TrimSpace(req.Alias) != "" &&
+			group.NormalizeAlias(req.Alias) != "human" &&
+			!strings.EqualFold(config.SanitizeUserName(req.Alias), m.EffectiveUserName()) {
 			return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
 		}
 
@@ -848,7 +880,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		res, err := eng.PostMessage(group.PostInput{
 			GroupRef:    req.Group,
 			SenderType:  group.SenderHuman,
-			SenderAlias: "human",
+			SenderAlias: m.EffectiveUserName(),
 			ReplyToRef:  replyTo,
 			Intent:      "decision",
 			Body:        req.Body,

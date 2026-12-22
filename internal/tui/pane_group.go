@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/group"
 	"github.com/gdamore/tcell/v3"
@@ -74,6 +75,9 @@ var groupSlashCmds = []groupSlashCmd{
 	// Members & Control
 	{name: "/add", category: cmdCatMembers, desc: "Add an agent or running pane to this group", usage: "/add", directRun: true},
 	{name: "/members", category: cmdCatMembers, desc: "Manage group members and live status", usage: "/members", directRun: true},
+	{name: "/wake", category: cmdCatMembers, desc: "Wake offline group members (/wake [@alias...])", usage: "/wake [@alias...]", directRun: true},
+	{name: "/hide", category: cmdCatMembers, desc: "Hide visible member panes in background (/hide [@alias...])", usage: "/hide [@alias...]", directRun: true},
+	{name: "/reopen", category: cmdCatMembers, desc: "Alias for /wake to reopen offline members", usage: "/reopen [@alias...]", directRun: true, secondary: true},
 	{name: "/admin", category: cmdCatMembers, desc: "Grant or revoke group admin (picker when no arg)", usage: "/admin [@alias [on|off]]", directRun: true},
 	{name: "/remove", category: cmdCatMembers, desc: "Remove a member (picker when no arg)", usage: "/remove [@alias]", directRun: true},
 	{name: "/compact", category: cmdCatMembers, desc: "Compact spawned member sessions", usage: "/compact [@alias]", directRun: true},
@@ -394,6 +398,9 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 }
 
 func (a *App) groupAliasColor(alias string) tcell.Color {
+	if strings.EqualFold(alias, a.cfg.EffectiveUserName()) {
+		return a.palette.FG
+	}
 	switch strings.ToLower(alias) {
 	case "human":
 		return a.palette.FG
@@ -455,13 +462,13 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		title = "* Group"
 	}
 	badge, badgeSt := "", a.styles.Muted
+	hasPerm, hasWork := false, false
 	if err == nil {
 		title = fmt.Sprintf("%s #%s (%d)", "◆", g.Name, len(members))
 		if a.ascii {
 			title = fmt.Sprintf("* #%s (%d)", g.Name, len(members))
 		}
-		hasPerm := len(roster) > 0 && roster[0].Status == group.DispatchPermission
-		hasWork := false
+		hasPerm = len(roster) > 0 && roster[0].Status == group.DispatchPermission
 		for _, d := range active {
 			if d.Status == group.DispatchPermission {
 				hasPerm = true
@@ -486,6 +493,18 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 
 	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
+	if err == nil && a.singlePaneTab() && r == a.canvasRect {
+		gid := g.ID
+		switch {
+		case hasPerm:
+			a.tabPaneStatus.onClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, true, rect, false) }
+			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, true, rect, true) }
+		case hasWork:
+			a.tabPaneStatus.groupWorkingCount = len(active)
+			a.tabPaneStatus.onClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, false, rect, false) }
+			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, false, rect, true) }
+		}
+	}
 	v.logRect, v.inputRect, v.acRect = core.Rect{}, core.Rect{}, core.Rect{}
 	v.railRect, v.railDivider, v.innerRect = core.Rect{}, core.Rect{}, inner
 	v.railTotalH, v.railViewH = 0, 0
@@ -1268,12 +1287,13 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 		return
 	}
 	res, err := eng.PostMessage(group.PostInput{
-		GroupRef:   v.groupID,
-		SenderType: group.SenderHuman,
-		Body:       body,
-		Discuss:    discuss,
-		Any:        anyMode,
-		ReplyToRef: replyTo,
+		GroupRef:    v.groupID,
+		SenderType:  group.SenderHuman,
+		SenderAlias: a.cfg.EffectiveUserName(),
+		Body:        body,
+		Discuss:     discuss,
+		Any:         anyMode,
+		ReplyToRef:  replyTo,
 	})
 	if err != nil {
 		restoreDraft()
@@ -1413,7 +1433,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast(err.Error())
 			return
 		}
-		if _, err := eng.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: r.Messages[0].Code, Body: arg, SenderType: group.SenderHuman, Intent: "decision"}); err != nil {
+		if _, err := eng.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: r.Messages[0].Code, Body: arg, SenderType: group.SenderHuman, SenderAlias: a.cfg.EffectiveUserName(), Intent: "decision"}); err != nil {
 			a.Toast(err.Error())
 		}
 	case "/decisions":
@@ -1428,6 +1448,26 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		a.openTasks()
 	case "/add":
 		a.openGroupAddMemberModal(v.groupID)
+	case "/wake", "/reopen":
+		var aliases []string
+		for _, tok := range strings.Fields(arg) {
+			for _, part := range strings.Split(tok, ",") {
+				if al := strings.TrimSpace(part); al != "" {
+					aliases = append(aliases, al)
+				}
+			}
+		}
+		a.wakeGroupMembers(v.groupID, aliases)
+	case "/hide":
+		var aliases []string
+		for _, tok := range strings.Fields(arg) {
+			for _, part := range strings.Split(tok, ",") {
+				if al := strings.TrimSpace(part); al != "" {
+					aliases = append(aliases, al)
+				}
+			}
+		}
+		a.hideGroupMembers(v.groupID, aliases)
 	case "/admin":
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
@@ -1713,6 +1753,88 @@ func (a *App) jumpToGroupMember(m group.Member) {
 		return
 	}
 	a.jumpToLiveGroupMember(m)
+}
+
+func (a *App) wakeGroupMembers(groupID string, aliases []string) {
+	if a.mgr == nil || strings.TrimSpace(groupID) == "" {
+		return
+	}
+	if a.groupWaking == nil {
+		a.groupWaking = map[string]bool{}
+	}
+	if a.groupWaking[groupID] {
+		a.ToastInfo("Already waking offline member(s)…")
+		return
+	}
+	a.groupWaking[groupID] = true
+	post := a.groupModalPost()
+	a.ToastInfo("Waking offline member(s)…")
+	a.spawnBG(func(ctx context.Context) {
+		res, err := a.mgr.WakeGroupMembers(ctx, groupID, aliases, config.BoolPtr(true))
+		post(func() {
+			delete(a.groupWaking, groupID)
+			a.groupList = sidebarGroupList{}
+			for _, gv := range a.groupViews {
+				if gv != nil && gv.groupID == groupID {
+					gv.cacheValid = false
+				}
+			}
+			if err != nil {
+				a.ToastError("Wake failed: " + err.Error())
+				return
+			}
+			switch {
+			case len(res.Woken) > 0 && len(res.Failed) > 0:
+				msg := fmt.Sprintf("Woke %d member(s), %d failed (%s: %s)", len(res.Woken), len(res.Failed), "@"+res.Failed[0].Alias, res.Failed[0].Error)
+				a.ToastWarn(msg)
+			case len(res.Woken) > 0:
+				msg := fmt.Sprintf("Woke %d member(s)", len(res.Woken))
+				if res.ResumedCount > 0 {
+					msg += fmt.Sprintf(" · %d resumed", res.ResumedCount)
+				}
+				a.ToastSuccess(msg)
+			case len(res.Failed) > 0:
+				a.ToastError(fmt.Sprintf("Wake failed for %d member(s) (%s: %s)", len(res.Failed), "@"+res.Failed[0].Alias, res.Failed[0].Error))
+			case res.AlreadyWaking > 0:
+				a.ToastInfo(fmt.Sprintf("%d member(s) already waking", res.AlreadyWaking))
+			default:
+				a.ToastInfo(fmt.Sprintf("All %d member(s) are already online", res.AlreadyOnline))
+			}
+		})
+	})
+}
+
+func (a *App) hideGroupMembers(groupID string, aliases []string) {
+	if a.mgr == nil || strings.TrimSpace(groupID) == "" {
+		return
+	}
+	res, err := a.mgr.HideGroupSessions(groupID, aliases)
+	if err != nil {
+		a.ToastError("Hide failed: " + err.Error())
+		return
+	}
+	if a.paneReturn.groupID == groupID {
+		a.paneReturn = notificationReturn{}
+	}
+	a.groupList = sidebarGroupList{}
+	for _, gv := range a.groupViews {
+		if gv != nil && gv.groupID == groupID {
+			gv.cacheValid = false
+		}
+	}
+	a.SyncFocusWithActivePane()
+	switch {
+	case len(res.Hidden) > 0 && len(res.Failed) > 0:
+		a.ToastWarn(fmt.Sprintf("Hidden %d member pane(s), %d failed (%s: %s)", len(res.Hidden), len(res.Failed), "@"+res.Failed[0].Alias, res.Failed[0].Error))
+	case len(res.Hidden) > 0:
+		a.ToastSuccess(fmt.Sprintf("Hidden %d member pane(s) · still running", len(res.Hidden)))
+	case len(res.Failed) > 0:
+		a.ToastError(fmt.Sprintf("Hide failed for %d member(s) (%s: %s)", len(res.Failed), "@"+res.Failed[0].Alias, res.Failed[0].Error))
+	case res.AlreadyHidden > 0:
+		a.ToastInfo(fmt.Sprintf("All %d online member(s) are already hidden", res.AlreadyHidden))
+	default:
+		a.ToastInfo("No visible online member panes to hide")
+	}
 }
 
 func (a *App) reopenGroupMember(m group.Member, focusPane bool) {

@@ -1254,6 +1254,138 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 	return result, nil
 }
 
+// WakeGroupMembers reopens offline group members concurrently (bounded worker pool).
+// When aliases is empty, all offline members are targeted.
+func (m *WorkspaceManager) WakeGroupMembers(ctx context.Context, groupRef string, aliases []string, forceHidden *bool) (group.WakeResult, error) {
+	eng, disp, err := m.groupEngine()
+	if err != nil {
+		return group.WakeResult{}, err
+	}
+	g, err := eng.Store().GetGroup(groupRef)
+	if err != nil {
+		return group.WakeResult{}, err
+	}
+	if g.Archived {
+		return group.WakeResult{}, group.ErrGroupArchived
+	}
+	members, err := eng.Store().ListMembers(g.ID)
+	if err != nil {
+		return group.WakeResult{}, err
+	}
+	enriched := m.enrichMembers(g.ID, members)
+
+	var selected []group.Member
+	if len(aliases) > 0 {
+		seen := make(map[string]bool, len(aliases))
+		for _, raw := range aliases {
+			norm := group.NormalizeAlias(raw)
+			if norm == "" {
+				continue
+			}
+			var found *group.Member
+			for i := range enriched {
+				if enriched[i].ID == strings.TrimSpace(raw) || group.NormalizeAlias(enriched[i].Alias) == norm {
+					found = &enriched[i]
+					break
+				}
+			}
+			if found == nil {
+				return group.WakeResult{}, fmt.Errorf("%w: @%s", group.ErrMemberNotFound, norm)
+			}
+			if seen[found.ID] {
+				continue
+			}
+			seen[found.ID] = true
+			selected = append(selected, *found)
+		}
+	} else {
+		selected = enriched
+	}
+
+	res := group.WakeResult{GroupID: g.ID}
+	var offline []group.Member
+	for _, mem := range selected {
+		if mem.Status != "offline" && mem.PaneRef != "" {
+			res.AlreadyOnline++
+			continue
+		}
+		offline = append(offline, mem)
+	}
+	if len(offline) == 0 {
+		return res, nil
+	}
+
+	type wakeOutcome struct {
+		woken         bool
+		alreadyWaking bool
+		member        group.Member
+		err           error
+	}
+	outcomes := make([]wakeOutcome, len(offline))
+	workers := max(1, min(4, len(offline)))
+	jobs := make(chan int, len(offline))
+	for i := range offline {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				mem := offline[idx]
+				disp.mu.Lock()
+				if disp.reopening[mem.ID] {
+					disp.mu.Unlock()
+					outcomes[idx] = wakeOutcome{alreadyWaking: true}
+					continue
+				}
+				disp.reopening[mem.ID] = true
+				disp.mu.Unlock()
+
+				reopened, rerr := func() (group.Member, error) {
+					defer func() {
+						disp.mu.Lock()
+						delete(disp.reopening, mem.ID)
+						disp.mu.Unlock()
+					}()
+					return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, mem.ID, forceHidden)
+				}()
+				if rerr != nil {
+					outcomes[idx] = wakeOutcome{err: rerr}
+				} else {
+					outcomes[idx] = wakeOutcome{woken: true, member: reopened}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	for i, out := range outcomes {
+		switch {
+		case out.alreadyWaking:
+			res.AlreadyWaking++
+		case out.woken:
+			res.Woken = append(res.Woken, out.member)
+			if out.member.SessionResumed {
+				res.ResumedCount++
+			}
+		case out.err != nil:
+			res.Failed = append(res.Failed, group.WakeMemberFailure{
+				MemberID: offline[i].ID,
+				Alias:    offline[i].Alias,
+				Error:    out.err.Error(),
+			})
+		}
+	}
+	if len(res.Woken) > 0 {
+		m.publishGroupEvent("group.updated", g.ID, "", "woke", fmt.Sprintf("%d", len(res.Woken)))
+	}
+	return res, nil
+}
+
 // RemoveGroupMember removes alias from groupRef, cancels active dispatches,
 // and closes the backing pane ONLY when source=="spawned" and closePane==true.
 func (m *WorkspaceManager) RemoveGroupMember(groupRef, alias string, closePane bool) (group.Member, error) {

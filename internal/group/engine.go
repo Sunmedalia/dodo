@@ -128,7 +128,11 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 			return PostResult{}, err
 		}
 	}
-	parsed := ParseMentions(body, members, senderAlias)
+	parseSender := senderAlias
+	if senderType == SenderHuman {
+		parseSender = SenderHuman
+	}
+	parsed := ParseMentions(body, members, parseSender)
 	targets := parsed.Targets
 	if in.Discuss {
 		// Only a new operator question can select this one-pass mode.
@@ -169,11 +173,7 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		in.Intent = IntentAny
 	}
 	if len(targets) == 0 && senderType == SenderHuman && (!g.Policy.RequireMention || in.BypassRequireMention) {
-		for _, m := range members {
-			if NormalizeAlias(m.Alias) != NormalizeAlias(senderAlias) {
-				targets = append(targets, m)
-			}
-		}
+		targets = append(targets, members...)
 	}
 
 	if in.Intent == "decision" {
@@ -222,7 +222,7 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		}
 		parsed.MentionAliases = aliases
 	} else if senderType == SenderHuman && in.Intent != "decision" && len(in.HandoffTo) > 0 {
-		resolved, herr := resolveExplicitHandoffTargets(in.HandoffTo, members, Member{Alias: senderAlias}, true)
+		resolved, herr := resolveExplicitHandoffTargets(in.HandoffTo, members, Member{Alias: SenderHuman}, true)
 		if herr != nil {
 			e.store.mu.Unlock()
 			return PostResult{}, herr
