@@ -187,4 +187,26 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "concurrency slot") {
 		t.Fatalf("expected --wait deadlock guard on DispatchPermission, got %v", err)
 	}
+
+	// Admin running group.send without --reply-to during an active /discuss
+	// dispatch inherits that round and cannot delegate.
+	if _, err := m.StopGroupDispatches(g.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	disc, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Discuss: true, Body: "@dodo @alice compare"})
+	if err != nil || len(disc.Dispatches) != 2 {
+		t.Fatalf("discuss post failed: %+v err=%v", disc, err)
+	}
+	discSend, err := m.muxGroup(context.Background(), group.Request{
+		Op:            "group.send",
+		Group:         g.ID,
+		CallerPaneUID: "pn_dodo",
+		Body:          "@bob try delegate during discuss",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error on admin discuss note: %v", err)
+	}
+	if len(discSend.Dispatches) != 0 || discSend.Message.RoundSeq != disc.Message.RoundSeq {
+		t.Fatalf("expected admin group.send to inherit /discuss round with 0 dispatches, got %+v", discSend)
+	}
 }

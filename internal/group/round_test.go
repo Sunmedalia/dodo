@@ -1156,4 +1156,54 @@ func TestGroupAdminReviewFixes(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected stale non-empty SenderPaneUID not to gain admin privileges via alias fallback")
 	}
+
+	// 7. Cross-round admin hop tracking without reply_to pauses Loop Guard,
+	// standalone SettleReplyDetailed respects pause, and a human message resets hops.
+	d1, err := e.PostMessage(PostInput{
+		GroupRef:      g.ID,
+		SenderType:    SenderAgent,
+		SenderAlias:   "dodo",
+		SenderPaneUID: "pn_dodo",
+		Body:          "@alice cross-round hop 1",
+	})
+	if err != nil || len(d1.Dispatches) != 1 || d1.Dispatches[0].HopDepth != 1 {
+		t.Fatalf("expected hop 1 cross-round dispatch, got %+v err=%v", d1, err)
+	}
+	d2, err := e.PostMessage(PostInput{
+		GroupRef:      g.ID,
+		SenderType:    SenderAgent,
+		SenderAlias:   "dodo",
+		SenderPaneUID: "pn_dodo",
+		Body:          "@alice cross-round hop 2",
+	})
+	if err != nil || len(d2.Dispatches) != 1 || d2.Dispatches[0].HopDepth != 2 {
+		t.Fatalf("expected hop 2 cross-round dispatch, got %+v err=%v", d2, err)
+	}
+	d3, err := e.PostMessage(PostInput{
+		GroupRef:      g.ID,
+		SenderType:    SenderAgent,
+		SenderAlias:   "dodo",
+		SenderPaneUID: "pn_dodo",
+		Body:          "@alice cross-round hop 3 pauses",
+	})
+	if err != nil || !d3.LoopPaused || len(d3.Dispatches) != 0 {
+		t.Fatalf("expected hop 3 cross-round admin dispatch to pause Loop Guard, got %+v err=%v", d3, err)
+	}
+	if _, err := e.SettleReplyDetailed(SettleInput{
+		GroupRef:      g.ID,
+		PaneUID:       "pn_dodo",
+		MemberAlias:   "dodo",
+		Body:          "@alice standalone bypass pause",
+		CaptureSource: CaptureNativeTool,
+	}); err == nil || !strings.Contains(err.Error(), "paused by Loop Guard") {
+		t.Fatalf("expected standalone admin SettleReplyDetailed blocked while Loop Guard paused, got %v", err)
+	}
+	if _, err := e.Stop(g.ID, "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	postRoundMessage(t, e, g, "@alice human resets hops", "")
+	gReset, err := e.store.GetGroup(g.ID)
+	if err != nil || gReset.LoopGuard.ConsecutiveHops != 0 {
+		t.Fatalf("expected human message to reset ConsecutiveHops, got %+v err=%v", gReset.LoopGuard, err)
+	}
 }

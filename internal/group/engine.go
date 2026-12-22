@@ -2,6 +2,7 @@ package group
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -295,6 +296,8 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 					return PostResult{}, err
 				}
 				msgHopDepth, adminHopLimit = memberRoundHopTx(tx, g.ID, parentRoundSeq, adminMember.ID, adminMember.PaneUID, msgHopDepth, adminHopLimit)
+			} else if len(adminTargets) > 0 && g.LoopGuard.ConsecutiveHops > msgHopDepth {
+				msgHopDepth = g.LoopGuard.ConsecutiveHops
 			}
 			if len(adminTargets) > 0 {
 				msgIntent = "handoff"
@@ -379,6 +382,13 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		if err := checkBudget(tx, g, msg.RoundSeq, len(targets)); err != nil {
 			e.store.mu.Unlock()
 			return PostResult{}, err
+		}
+		if len(targets) > 0 && !g.LoopGuard.Paused && g.LoopGuard.ConsecutiveHops != 0 {
+			g.LoopGuard.ConsecutiveHops = 0
+			if _, err := tx.Exec(`UPDATE groups SET consecutive_hops = 0 WHERE id = ?`, g.ID); err != nil {
+				e.store.mu.Unlock()
+				return PostResult{}, err
+			}
 		}
 		for _, tgt := range targets {
 			d, err := e.store.insertDispatchTx(tx, Dispatch{
@@ -705,25 +715,45 @@ func memberRoundHopTx(tx *sql.Tx, groupID string, roundSeq int64, memberID, pane
 }
 
 // activeNonDelegatingIntentTx reports whether (memberID, paneUID) currently
-// holds an active summary or critique dispatch in groupID.
+// holds an active summary, critique, discuss, or frozen non-delegating dispatch
+// in groupID.
 func activeNonDelegatingIntentTx(tx *sql.Tx, groupID, memberID, paneUID string) (string, error) {
-	var intent string
-	err := tx.QueryRow(
-		`SELECT m.intent
+	rows, err := tx.Query(
+		`SELECT m.intent, p.policy_json
 		 FROM group_dispatches d
 		 JOIN group_messages m ON m.code = d.trigger_msg_code AND m.group_id = d.group_id
+		 JOIN group_messages root ON root.group_id = m.group_id AND root.group_seq = m.round_seq
+		 LEFT JOIN group_round_policy p ON p.root_code = root.code
 		 WHERE d.group_id = ? AND d.member_id = ? AND d.pane_uid = ?
 		   AND d.status IN (?, ?, ?, ?)
-		   AND m.intent IN ('summary', ?)
-		 ORDER BY d.created_at ASC LIMIT 1`,
+		 ORDER BY d.created_at ASC`,
 		groupID, memberID, paneUID,
 		DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
-		IntentCritique,
-	).Scan(&intent)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+	)
+	if err != nil {
+		return "", err
 	}
-	return intent, err
+	defer rows.Close()
+	for rows.Next() {
+		var intent string
+		var rawPolicy []byte
+		if serr := rows.Scan(&intent, &rawPolicy); serr != nil {
+			return "", serr
+		}
+		if intent == "summary" || intent == IntentCritique || intent == "discuss" {
+			return intent, nil
+		}
+		if len(rawPolicy) > 0 {
+			rp := DefaultPolicy()
+			if json.Unmarshal(rawPolicy, &rp) == nil {
+				rp = rp.Normalize()
+				if !rp.AllowAgentMentions || rp.DispatchMode == DispatchModeIndependent {
+					return "non-delegating round", nil
+				}
+			}
+		}
+	}
+	return "", rows.Err()
 }
 
 // SettleReply atomically settles an active dispatch (if present) and posts the
@@ -915,6 +945,10 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 			parentBlocked = true
 		}
 	}
+	if !hasDispatch && member.Admin && replySeq == 0 && len(targets) > 0 && g.LoopGuard.Paused {
+		e.store.mu.Unlock()
+		return SettleResult{}, errors.New("group is paused by Loop Guard; wait for operator to /continue or /stop before starting a new admin dispatch")
+	}
 	isExplicitCapture := in.CaptureSource == "" || in.CaptureSource == CaptureCLIReply || in.CaptureSource == CaptureNativeTool
 	if !parentBlocked && isExplicitCapture && len(targets) == 0 && !in.HandoffExplicit && (len(parsed.Targets) > 0 || parsed.Broadcast) {
 		switch {
@@ -950,6 +984,8 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 			return SettleResult{}, err
 		}
 		msgHopDepth, hopLimit = memberRoundHopTx(tx, g.ID, parentRoundSeq, member.ID, member.PaneUID, 0, hopLimit)
+	} else if member.Admin && len(targets) > 0 && g.LoopGuard.ConsecutiveHops > msgHopDepth {
+		msgHopDepth = g.LoopGuard.ConsecutiveHops
 	}
 	savedMsg, err = e.store.appendMessageTx(tx, Message{
 		Intent:        intent,
