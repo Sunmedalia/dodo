@@ -712,7 +712,7 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 	}
 	tab.VTMu.Unlock()
 	for _, id := range vs.LeafIDs {
-		tp := ws.Panes[id]
+		tp := a.mgr.WorkspacePane(ws, id)
 		if tp == nil || tp.Kind != core.PaneTerminal {
 			continue
 		}
@@ -751,16 +751,14 @@ func (a *App) syncTerminalFocus() {
 	var desiredTab *core.TerminalTab
 	var desiredSess *terminal.Session
 	if a.anyWindowFocused() && a.focus == FocusTerminal && a.modal == nil && a.mgr != nil {
-		if ws := a.mgr.ActiveWorkspace(); ws != nil {
-			if p := ws.ActivePane(); p != nil && p.Kind == core.PaneTerminal {
-				if tab := p.ActiveTerminal(); tab != nil {
-					tab.VTMu.Lock()
-					if !tab.Exited && tab.Session != nil {
-						desiredTab = tab
-						desiredSess = tab.Session
-					}
-					tab.VTMu.Unlock()
+		if p := a.mgr.ViewSnapshotFor(0, 0).ActivePane; p != nil && p.Kind == core.PaneTerminal {
+			if tab := p.ActiveTerminal(); tab != nil {
+				tab.VTMu.Lock()
+				if !tab.Exited && tab.Session != nil {
+					desiredTab = tab
+					desiredSess = tab.Session
 				}
+				tab.VTMu.Unlock()
 			}
 		}
 	}

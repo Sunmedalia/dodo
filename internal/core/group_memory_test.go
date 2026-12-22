@@ -81,6 +81,14 @@ func TestGroupReopenRestoresNativeSession(t *testing.T) {
 	// Restart the workbench before clearing. The restored controller must
 	// still update the original member, including for hidden panes.
 	snap := m.DumpWorkbenchSnapshot(nil)
+	// Simulate a snapshot written before groupManaged was persisted.
+	for _, ws := range snap.Workspaces {
+		for _, tab := range ws.Tabs {
+			for i := range tab.HiddenPanes {
+				tab.HiddenPanes[i].GroupManaged = false
+			}
+		}
+	}
 	m.Close()
 	m = NewWorkspaceManager(ManagerOptions{Root: root, Config: cfg, InboxPath: filepath.Join(root, "inbox", "test.jsonl"), SkipTermPTY: true})
 	t.Cleanup(m.Close)
@@ -90,6 +98,12 @@ func TestGroupReopenRestoresNativeSession(t *testing.T) {
 	reopened = agent(got.PaneUID)
 	if reopened.SessionID() != session {
 		t.Fatal("snapshot did not resume original session")
+	}
+	if hidden := m.HiddenPanes(); len(hidden) != 1 || !hidden[0].GroupManaged {
+		t.Fatalf("legacy snapshot lost group ownership: %+v", hidden)
+	}
+	if mode := reopened.Snapshot().Mode; mode != "bypass" {
+		t.Fatalf("restored group session mode = %q, want bypass", mode)
 	}
 	if err := reopened.Clear(); err != nil {
 		t.Fatal(err)

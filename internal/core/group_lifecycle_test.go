@@ -304,6 +304,9 @@ func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *test
 	if !restarted.SessionResumed {
 		t.Fatalf("expected original session %s to be resumed", origSess)
 	}
+	if restarted.PrivilegeMode != "full" || agentFor(restarted.PaneUID).Snapshot().Mode != "bypass" {
+		t.Fatalf("expected restarted member in full/bypass mode, got privilege=%q mode=%q", restarted.PrivilegeMode, agentFor(restarted.PaneUID).Snapshot().Mode)
+	}
 	if got := restarted.EffectiveEffort; got != "high" {
 		t.Fatalf("expected restarted EffectiveEffort=high after session resume, got %q", got)
 	}
@@ -321,6 +324,9 @@ func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *test
 	}
 	if !reopened.SessionResumed {
 		t.Fatalf("expected session %s resumed on reopen", origSess)
+	}
+	if reopened.PrivilegeMode != "full" || agentFor(reopened.PaneUID).Snapshot().Mode != "bypass" {
+		t.Fatalf("expected reopened member in full/bypass mode, got privilege=%q mode=%q", reopened.PrivilegeMode, agentFor(reopened.PaneUID).Snapshot().Mode)
 	}
 	if got := reopened.EffectiveEffort; got != "high" {
 		t.Fatalf("expected reopened EffectiveEffort=high after session resume, got %q", got)

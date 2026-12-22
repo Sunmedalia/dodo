@@ -227,15 +227,23 @@ func inboxRouteLabel(m inbox.Message) string {
 	return from + "→@" + m.To
 }
 
-func (a *App) inboxRouteDisplay(m inbox.Message) string {
-	from := strings.TrimSpace(m.From)
-	if from == "" {
-		from = "agent"
+func (a *App) inboxParticipantLabel(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "agent"
 	}
+	if inbox.NormalizeRecipient(s) == "human" {
+		return a.cfg.EffectiveUserName()
+	}
+	return s
+}
+
+func (a *App) inboxRouteDisplay(m inbox.Message) string {
+	from := a.inboxParticipantLabel(m.From)
 	if m.IsBroadcast() {
 		return from
 	}
-	return from + a.arrowRight() + "@" + m.To
+	return from + a.arrowRight() + "@" + a.inboxParticipantLabel(m.To)
 }
 
 func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
@@ -866,14 +874,14 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	// Metadata card (compact 2-3 lines on Surface background).
 	toText := "All harnesses (broadcast)"
 	if !msg.IsBroadcast() {
-		toText = "@" + msg.To
+		toText = "@" + a.inboxParticipantLabel(msg.To)
 	}
 	timeText := ""
 	if !msg.Timestamp.IsZero() {
 		timeText = msg.Timestamp.Local().Format("2006-01-02 15:04:05")
 	}
 	var metaLines []string
-	lineA := fmt.Sprintf("ID: %s   From: %s   To: %s", msg.DisplayID(), msg.From, toText)
+	lineA := fmt.Sprintf("ID: %s   From: %s   To: %s", msg.DisplayID(), a.inboxParticipantLabel(msg.From), toText)
 	if rd := msg.ReplyDisplayID(); rd != "" {
 		lineA += "   ReplyTo: " + rd
 	}
@@ -898,7 +906,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	if len(msg.ReadBy) > 0 {
 		readers := make([]string, 0, len(msg.ReadBy))
 		for reader := range msg.ReadBy {
-			readers = append(readers, reader)
+			readers = append(readers, a.inboxParticipantLabel(reader))
 		}
 		sort.Strings(readers)
 		details = append(details, "Read by: "+strings.Join(readers, ", "))

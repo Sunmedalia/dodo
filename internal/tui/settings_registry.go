@@ -289,6 +289,34 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 
 	return []configItem{
 		{
+			id:         "userName",
+			category:   "General",
+			label:      "User Name",
+			detail:     "Display name in groups",
+			badge:      a.cfg.EffectiveUserName(),
+			badgeStyle: "accent",
+			sourceTag:  a.settingSourceTag("userName"),
+			modified:   a.cfg.HasConfiguredUserName() && !strings.EqualFold(a.cfg.EffectiveUserName(), config.DefaultUserName),
+			keywords:   "user name profile alias identity human",
+			action: func() {
+				v.startEdit(&configInlineEdit{
+					title:       "User Name",
+					placeholder: "Display name (empty resets to human)",
+					value:       a.cfg.EffectiveUserName(),
+					onSubmit: func(val string) bool {
+						if err := a.persistUserName(val); err != nil {
+							v.setEditError(err.Error())
+							a.ToastError(err.Error())
+							return false
+						}
+						a.ToastSuccess("User name: " + a.cfg.EffectiveUserName())
+						return true
+					},
+				})
+			},
+			reset: a.makeResetAction("userName", "User Name", func() error { return a.persistUserName(config.DefaultUserName) }),
+		},
+		{
 			id:         "nativeAgent.enabled",
 			category:   "General",
 			label:      "Built-in Dodo Agent",

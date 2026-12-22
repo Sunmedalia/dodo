@@ -648,11 +648,12 @@ type MuxLayoutNodeSpec struct {
 }
 
 type MuxHiddenPaneSpec struct {
-	Pane     MuxLayoutNodeSpec `json:"pane"`
-	Siblings []int             `json:"siblings,omitempty"` // references visible leaf NodeIDs
-	Axis     string            `json:"axis,omitempty"`
-	Ratio    float64           `json:"ratio,omitempty"`
-	First    bool              `json:"first,omitempty"`
+	GroupManaged bool              `json:"groupManaged,omitempty"`
+	Pane         MuxLayoutNodeSpec `json:"pane"`
+	Siblings     []int             `json:"siblings,omitempty"` // references visible leaf NodeIDs
+	Axis         string            `json:"axis,omitempty"`
+	Ratio        float64           `json:"ratio,omitempty"`
+	First        bool              `json:"first,omitempty"`
 }
 
 type MuxTabLayoutSpec struct {

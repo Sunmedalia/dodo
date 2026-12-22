@@ -1047,6 +1047,7 @@ func (a *App) openCommandPalette() {
 			a.SyncFocusWithActivePane()
 		}},
 		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.openConfigPane},
+		{Label: "Set User Name…", Detail: "Choose your display name for groups and notifications", Action: func() { a.openUserNamePromptModal(false) }},
 		{Label: "Settings: Hooks…", Detail: "Detect installed harnesses (Claude/Gemini/codex/Cursor/OpenCode/pi/agy) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
 		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
 		{Label: "Open Agent Group…", Detail: "Multi-agent @mention chat room (attach panes or launch CLIs)", Badge: a.shortcutBadge("pane.group", "Alt+G"), Action: a.openGroupPane},

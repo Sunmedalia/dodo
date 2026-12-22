@@ -417,9 +417,9 @@ func (n NativeAgentConfig) EffectiveMaxSteps() int {
 
 // Goal/Loop default iteration limits and hard caps.
 const (
-	DefaultGoalMaxIterations        = 10
-	MaxGoalIterationsLimit          = 50
-	DefaultLoopMaxIterations        = 5
+	DefaultGoalMaxIterations         = 10
+	MaxGoalIterationsLimit           = 50
+	DefaultLoopMaxIterations         = 5
 	MaxLoopContinuousIterationsLimit = 100
 )
 

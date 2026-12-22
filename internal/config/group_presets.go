@@ -316,13 +316,14 @@ func cloneGroupPresetsMap(m map[string]GroupPreset) map[string]GroupPreset {
 	return out
 }
 
-// GroupPrivilegeModes lists launch choices for managed external agents, default first.
-// Attached panes and the native agent have their own permission policies.
+// GroupPrivilegeModes lists launch choices for managed group agents (including
+// built-in dodo and external CLIs), default first. Attached panes keep their own
+// permission policies.
 func GroupPrivilegeModes(agent string) []string {
 	switch agent {
 	case "codex":
 		return []string{"full", "workspace-write", "read-only", "default"}
-	case "omp", "grok", "kilo":
+	case NativeAgentID, "omp", "grok", "kilo":
 		// Discovered separately from the external hook registry.
 	default:
 		if len(HarnessBinaries(agent)) == 0 {

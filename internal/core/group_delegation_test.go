@@ -48,11 +48,11 @@ func TestDelegationReportAndGoalCoordinatorEnvelope(t *testing.T) {
 
 	// Non-admin @lead delegates to @alice and @bob.
 	leadReply, err := e.SettleReplyDetailed(group.SettleInput{
-		GroupRef:    g.ID,
-		DispatchID:  gres.Dispatches[0].ID,
-		PaneUID:     lead.PaneUID,
-		Body:        "@alice implement & @bob review",
-		HandoffTo:   []string{"alice", "bob"},
+		GroupRef:        g.ID,
+		DispatchID:      gres.Dispatches[0].ID,
+		PaneUID:         lead.PaneUID,
+		Body:            "@alice implement & @bob review",
+		HandoffTo:       []string{"alice", "bob"},
 		HandoffExplicit: true,
 	})
 	if err != nil {

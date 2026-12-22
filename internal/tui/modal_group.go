@@ -325,11 +325,23 @@ func (a *App) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName strin
 			Action: func() { a.unarchiveGroup(groupID) },
 		})
 	} else {
-		items = append(items, ModalItem{
-			Label:  "Archive group…",
-			Detail: "Cancel active dispatches and hide from active list",
-			Action: func() { a.confirmArchiveGroup(groupID, groupName) },
-		})
+		items = append(items,
+			ModalItem{
+				Label:  "Wake offline members",
+				Detail: "Reopen all offline member panes in background",
+				Action: func() { a.wakeGroupMembers(groupID, nil) },
+			},
+			ModalItem{
+				Label:  "Hide all member panes",
+				Detail: "Keep visible member sessions running in background",
+				Action: func() { a.hideGroupMembers(groupID, nil) },
+			},
+			ModalItem{
+				Label:  "Archive group…",
+				Detail: "Cancel active dispatches and hide from active list",
+				Action: func() { a.confirmArchiveGroup(groupID, groupName) },
+			},
+		)
 	}
 	toggleLbl := "Show archived groups"
 	if a.showArchivedGroups {
@@ -810,6 +822,7 @@ func (a *App) openGroupGoalModal(v *groupPaneView) {
 			}
 			res, err := eng.StartGroupGoal(group.GroupGoalInput{
 				GroupRef:    v.groupID,
+				SenderAlias: a.cfg.EffectiveUserName(),
 				Coordinator: coord,
 				Objective:   obj,
 				MaxWaves:    maxWaves,
@@ -1157,7 +1170,10 @@ func (a *App) openGroupDecisionsModal(v *groupPaneView) {
 		ts := d.CreatedAt.Local().Format("01-02 15:04")
 		summary := strings.Join(strings.Fields(d.Body), " ")
 		roundRef := strconv.FormatInt(d.RoundSeq, 10)
-		badge := "human"
+		badge := strings.TrimSpace(d.SenderAlias)
+		if badge == "" {
+			badge = a.cfg.EffectiveUserName()
+		}
 		if d.SenderType != group.SenderHuman {
 			badge = d.SenderAlias
 		}
@@ -1224,11 +1240,12 @@ func (a *App) openGroupRecordDecisionModal(v *groupPaneView) {
 				return
 			}
 			if _, perr := eng.PostMessage(group.PostInput{
-				GroupRef:   v.groupID,
-				ReplyToRef: r.Messages[0].Code,
-				Body:       outcome,
-				SenderType: group.SenderHuman,
-				Intent:     "decision",
+				GroupRef:    v.groupID,
+				ReplyToRef:  r.Messages[0].Code,
+				Body:        outcome,
+				SenderType:  group.SenderHuman,
+				SenderAlias: a.cfg.EffectiveUserName(),
+				Intent:      "decision",
 			}); perr != nil {
 				a.Toast(perr.Error())
 				return
@@ -1257,7 +1274,7 @@ func (a *App) openGroupHelpModal(p *core.Pane, v *groupPaneView) {
 			}
 			runSafe := false
 			switch cmd.name {
-			case "/add", "/members", "/policy", "/switch", "/new", "/round", "/filter", "/search",
+			case "/add", "/members", "/wake", "/hide", "/reopen", "/policy", "/switch", "/new", "/round", "/filter", "/search",
 				"/council", "/topic", "/decision", "/decisions", "/task", "/tasks",
 				"/summarize", "/remove", "/admin", "/retry", "/presets", "/archive", "/clear":
 				runSafe = true
@@ -1727,13 +1744,21 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 
 // Independent clients keep their modals on the client view between frames.
 func (a *App) groupModalPost() func(func()) {
-	if !a.viewOverride {
-		return a.Post
-	}
-	id := a.activeClientID
+	return a.groupModalPostWithCleanup(nil)
+}
+
+// Shared state must be released on the UI loop even if the initiating
+// independent client has disconnected before its result arrives.
+func (a *App) groupModalPostWithCleanup(cleanup func()) func(func()) {
+	independent, id := a.viewOverride, a.activeClientID
 	return func(fn func()) {
 		a.Post(func() {
-			if a.mirror != nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			if !independent {
+				fn()
+			} else if a.mirror != nil {
 				if c := a.mirror.find(id); c != nil {
 					a.withClientView(c, fn)
 				}

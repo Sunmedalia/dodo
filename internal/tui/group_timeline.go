@@ -940,7 +940,11 @@ func (a *App) drawGroupMessageHeaderStyled(r core.Rect, v *groupPaneView, m grou
 	name, style := "@"+m.SenderAlias, baseSt.Foreground(a.groupAliasColor(m.SenderAlias)).Bold(true)
 	switch m.SenderType {
 	case group.SenderHuman:
-		name, style = "You", baseSt.Foreground(a.palette.Accent).Bold(true)
+		humanName := strings.TrimSpace(m.SenderAlias)
+		if humanName == "" {
+			humanName = a.cfg.EffectiveUserName()
+		}
+		name, style = humanName, baseSt.Foreground(a.palette.Accent).Bold(true)
 		if kind == msgKindDecision {
 			style = baseSt.Foreground(a.palette.Success).Bold(true)
 		}
@@ -1360,6 +1364,28 @@ func (a *App) drawGroupWelcome(r core.Rect, g group.Group, members []group.Membe
 			}
 			a.put(x, y, w, a.fit("  · "+a.cleanASCII(ex), w), a.styles.Muted)
 			y++
+		}
+		offline := 0
+		for _, m := range members {
+			if m.Status == "offline" || m.PaneRef == "" {
+				offline++
+			}
+		}
+		if (offline > 0 || a.groupWaking[g.ID]) && y+1 < r.Y+r.H {
+			y++
+			mark := "⚡"
+			if a.ascii {
+				mark = "*"
+			}
+			btn := fmt.Sprintf("[%s Wake all %d offline member(s)]", mark, offline)
+			if a.groupWaking[g.ID] {
+				btn = fmt.Sprintf("[%s Waking offline member(s)…]", spinnerGlyph(a.animFrame, a.ascii))
+				if a.ascii {
+					btn = fmt.Sprintf("[%s Waking offline member(s)...]", spinnerGlyph(a.animFrame, a.ascii))
+				}
+			}
+			bw := a.put(x, y, w, a.fit(btn, w), a.styles.Accent.Bold(true))
+			a.registerClick(core.Rect{X: x, Y: y, W: bw, H: 1}, func() { a.wakeGroupMembers(g.ID, nil) })
 		}
 	} else if y+1 < r.Y+r.H {
 		y++

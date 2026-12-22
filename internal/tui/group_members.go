@@ -172,6 +172,111 @@ func (a *App) memberEffortBadge(m groupMemberRow, base tcell.Style, compact bool
 	}
 }
 
+func countOfflineGroupMembers(rows []groupMemberRow) int {
+	n := 0
+	for _, m := range rows {
+		if m.Status == "offline" || m.PaneRef == "" {
+			n++
+		}
+	}
+	return n
+}
+
+func countVisibleGroupMembers(rows []groupMemberRow) int {
+	n := 0
+	for _, m := range rows {
+		if m.Status != "offline" && m.PaneRef != "" && !m.Hidden {
+			n++
+		}
+	}
+	return n
+}
+
+func (a *App) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, visibleCount int) bool {
+	waking := a.groupWaking[groupID]
+	showWake := offlineCount > 0 || waking
+	showHide := visibleCount > 0
+	if w <= 0 || (!showWake && !showHide) {
+		return false
+	}
+
+	wakeLabel := func(full bool) string {
+		if waking {
+			if a.ascii {
+				return fmt.Sprintf(" %s Waking... ", spinnerGlyph(a.animFrame, a.ascii))
+			}
+			return fmt.Sprintf(" %s Waking… ", spinnerGlyph(a.animFrame, a.ascii))
+		}
+		mark := "⚡"
+		if a.ascii {
+			mark = "*"
+		}
+		if full {
+			return fmt.Sprintf(" %s Wake all (%d) ", mark, offlineCount)
+		}
+		return fmt.Sprintf(" %s Wake %d ", mark, offlineCount)
+	}
+	hideLabel := func(full bool) string {
+		mark := "◌"
+		if a.ascii {
+			mark = "-"
+		}
+		if full {
+			return fmt.Sprintf(" %s Hide all (%d) ", mark, visibleCount)
+		}
+		return fmt.Sprintf(" Hide %d ", visibleCount)
+	}
+
+	if showWake && !showHide {
+		r := core.Rect{X: x, Y: y, W: w, H: 1}
+		st := a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
+		a.fill(r, st)
+		a.put(x+1, y, max(0, w-2), a.fit(wakeLabel(true), max(0, w-2)), st)
+		a.registerClick(r, func() { a.wakeGroupMembers(groupID, nil) })
+		return true
+	}
+	if showHide && !showWake {
+		r := core.Rect{X: x, Y: y, W: w, H: 1}
+		st := a.styles.Raised.Foreground(a.palette.Info).Bold(true)
+		a.fill(r, st)
+		a.put(x+1, y, max(0, w-2), a.fit(hideLabel(true), max(0, w-2)), st)
+		a.registerClick(r, func() { a.hideGroupMembers(groupID, nil) })
+		return true
+	}
+
+	// Both Wake and Hide apply: split into two side-by-side buttons with a 1-cell gap.
+	a.fill(core.Rect{X: x, Y: y, W: w, H: 1}, a.styles.Surface)
+	if w < 10 {
+		r := core.Rect{X: x, Y: y, W: w, H: 1}
+		st := a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
+		a.fill(r, st)
+		a.put(x, y, w, a.fit(wakeLabel(false), w), st)
+		a.registerClick(r, func() { a.wakeGroupMembers(groupID, nil) })
+		return true
+	}
+	leftW := (w - 1) / 2
+	rightW := w - 1 - leftW
+	leftR := core.Rect{X: x, Y: y, W: leftW, H: 1}
+	rightR := core.Rect{X: x + leftW + 1, Y: y, W: rightW, H: 1}
+	wLbl := wakeLabel(false)
+	if displayWidth(wakeLabel(true)) <= leftW {
+		wLbl = wakeLabel(true)
+	}
+	hLbl := hideLabel(false)
+	if displayWidth(hideLabel(true)) <= rightW {
+		hLbl = hideLabel(true)
+	}
+	wakeSt := a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
+	hideSt := a.styles.Raised.Foreground(a.palette.Info).Bold(true)
+	a.fill(leftR, wakeSt)
+	a.fill(rightR, hideSt)
+	a.put(leftR.X, y, leftR.W, a.fit(wLbl, leftR.W), wakeSt)
+	a.put(rightR.X, y, rightR.W, a.fit(hLbl, rightR.W), hideSt)
+	a.registerClick(leftR, func() { a.wakeGroupMembers(groupID, nil) })
+	a.registerClick(rightR, func() { a.hideGroupMembers(groupID, nil) })
+	return true
+}
+
 func (a *App) openGroupMembers(id string) {
 	members, err := a.mgr.GroupMembers(id)
 	if err != nil {
@@ -184,8 +289,11 @@ func (a *App) openGroupMembers(id string) {
 			title += " · #" + g.Name
 		}
 	}
+	roster := groupRoster(members, nil)
+	offlineCount := countOfflineGroupMembers(roster)
+	visibleCount := countVisibleGroupMembers(roster)
 	items := make([]ModalItem, 0, len(members)+1)
-	for _, m := range groupRoster(members, nil) {
+	for _, m := range roster {
 		detail := m.AgentID
 		if m.Admin {
 			detail += a.dotSep() + "admin"
@@ -216,11 +324,30 @@ func (a *App) openGroupMembers(id string) {
 		})
 	}
 	items = append(items, ModalItem{Label: "+ Add", Action: func() { a.openGroupAddMemberModal(id) }})
+	hintParts := []string{"Enter actions"}
+	if offlineCount > 0 {
+		hintParts = append(hintParts, fmt.Sprintf("Ctrl+W wake (%d)", offlineCount))
+	}
+	if visibleCount > 0 {
+		hintParts = append(hintParts, fmt.Sprintf("Ctrl+H hide (%d)", visibleCount))
+	}
+	hintParts = append(hintParts, "Ctrl+N add", "Esc close")
+	hint := strings.Join(hintParts, "   ")
 	a.openModal(&Modal{mouseSelect: true, Wide: true, Title: fmt.Sprintf("%s (%d)", title, len(members)), Filterable: true, Items: items,
-		Placeholder: "Find by name, role, model or status", Hint: "Enter actions   Ctrl+N add   Esc close",
+		Placeholder: "Find by name, role, model or status", Hint: hint,
 		OnKey: func(_ *tcell.EventKey, name string) bool {
 			if name == "ctrl+n" {
 				a.openGroupAddMemberModal(id)
+				return true
+			}
+			if name == "ctrl+w" && offlineCount > 0 {
+				a.dismissAllModals()
+				a.wakeGroupMembers(id, nil)
+				return true
+			}
+			if name == "ctrl+h" && visibleCount > 0 {
+				a.dismissAllModals()
+				a.hideGroupMembers(id, nil)
 				return true
 			}
 			return false
@@ -293,7 +420,29 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 		}
 		x = button(x, r.Y, end, label, a.styles.Base.Bold(true), func() { a.openGroupMembers(g.ID) }) + 2
 		const actionsWidth = len("+ Add  Policy  Switch")
-		x = max(x, end-actionsWidth)
+		actX := max(x, end-actionsWidth)
+		if offline := countOfflineGroupMembers(rows); offline > 0 || a.groupWaking[g.ID] {
+			wLabel := fmt.Sprintf("⚡ Wake %d", offline)
+			if a.ascii {
+				wLabel = fmt.Sprintf("* Wake %d", offline)
+			}
+			if a.groupWaking[g.ID] {
+				wLabel = spinnerGlyph(a.animFrame, a.ascii) + " Waking…"
+				if a.ascii {
+					wLabel = spinnerGlyph(a.animFrame, a.ascii) + " Waking..."
+				}
+			}
+			if x+displayWidth(wLabel)+2 <= actX {
+				x = button(x, r.Y, actX-2, wLabel, a.styles.Accent.Bold(true), func() { a.wakeGroupMembers(g.ID, nil) }) + 2
+			}
+		}
+		if visible := countVisibleGroupMembers(rows); visible > 0 {
+			hLabel := fmt.Sprintf("Hide %d", visible)
+			if x+displayWidth(hLabel)+2 <= actX {
+				x = button(x, r.Y, actX-2, hLabel, a.styles.Info.Bold(true), func() { a.hideGroupMembers(g.ID, nil) }) + 2
+			}
+		}
+		x = max(x, actX)
 		for _, act := range []struct {
 			label string
 			style tcell.Style
@@ -446,6 +595,12 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 	if listH <= 0 {
 		return
 	}
+	if offline, visible := countOfflineGroupMembers(rows), countVisibleGroupMembers(rows); (offline > 0 || visible > 0 || a.groupWaking[g.ID]) && listH >= 4 {
+		if a.drawGroupBulkBanner(r.X+1, listTop, r.W-1, g.ID, offline, visible) {
+			listTop++
+			listH--
+		}
+	}
 	if len(rows) == 0 {
 		msgY := listTop + max(0, (listH-2)/3)
 		a.put(r.X+2, msgY, r.W-3, a.fit("No agents yet", r.W-3), a.styles.Muted)
@@ -595,6 +750,12 @@ func (a *App) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, r
 	cardsH := availH - 1
 	if cardsH <= 0 {
 		return
+	}
+	if offline, visible := countOfflineGroupMembers(rows), countVisibleGroupMembers(rows); (offline > 0 || visible > 0 || a.groupWaking[g.ID]) && cardsH >= 4 {
+		if a.drawGroupBulkBanner(r.X+1, cardsTop, r.W-1, g.ID, offline, visible) {
+			cardsTop++
+			cardsH--
+		}
 	}
 	filtered := a.filterGroupMembers(rows, query)
 	if v != nil {

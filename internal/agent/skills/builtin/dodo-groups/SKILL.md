@@ -37,9 +37,9 @@ user-invocable: true
 | `/clear` | Stop turns, clear history & session digests, and reset spawned member panes (`dodo` clear, `codex`/`pi`/`opencode`/`agy`/`cursor` `/new`, `claude`/`gemini`/others `/clear`). Attached panes are never cleared. |
 | `/compact [@alias]` | Trigger compaction on spawned member panes and refresh their static-context digest. |
 
-## 3. External CLI Launch Privileges
+## 3. Agent Launch Privileges
 
-Group-spawned external agents default to `full` on launch, including previously unset modes on restart. Use only in trusted projects. This can skip tool approvals and trust workspace files, MCP servers, and enabled hooks. Select `default` to keep CLI settings via `--privilege-mode`, **Privilege mode** in Add/Edit, or preset `privilegeMode`. Codex also supports `workspace-write` and `read-only`. Attached panes keep their own settings. Check `launchWarning` for unsupported flags. A continuous 30-second approval wait fails the current full-mode dispatch. Check the member pane before retrying.
+Group-spawned agents (including built-in `dodo` and external CLIs) default to `full` on launch, including previously unset modes on restart. Use only in trusted projects. This can skip tool approvals and trust workspace files, MCP servers, and enabled hooks. Select `default` to keep agent/CLI settings via `--privilege-mode`, **Privilege mode** in Add/Edit, or preset `privilegeMode`. Codex also supports `workspace-write` and `read-only`. Attached panes keep their own settings. Check `launchWarning` for unsupported flags. A continuous 30-second approval wait fails the current full-mode dispatch. Check the member pane before retrying.
 
 ## 4. Safety & Token Discipline
 

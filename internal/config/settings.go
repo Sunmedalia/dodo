@@ -319,6 +319,17 @@ func writeFileAtomicLocked(target string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
+func SaveUserName(path, name string) error {
+	if err := ValidateUserName(name); err != nil {
+		return err
+	}
+	val := SanitizeUserName(name)
+	if val == "" {
+		val = DefaultUserName
+	}
+	return saveSettings(path, map[string]any{"userName": val})
+}
+
 func SaveActivityIcons(path, mode string) error {
 	if !ValidActivityIconMode(mode) {
 		return fmt.Errorf("activityIcons must be auto, nerd, unicode, or ascii")

@@ -33,6 +33,18 @@ func SettingMetadata() []SettingMeta {
 	return []SettingMeta{
 		// --- General & Workbench ---
 		{
+			ID:            "userName",
+			Path:          []string{"userName"},
+			Category:      "general",
+			Label:         "User Name",
+			Description:   "Display name used in groups and notifications (defaults to human if skipped)",
+			Keywords:      []string{"user", "name", "profile", "alias", "identity", "human"},
+			Type:          "string",
+			Default:       DefaultUserName,
+			Scope:         "global",
+			PaletteAction: true,
+		},
+		{
 			ID:            "activityIcons",
 			Path:          []string{"activityIcons"},
 			Category:      "general",

@@ -69,12 +69,12 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		HandoffTo  *[]string `json:"handoff_to"`
 		ReportBack *bool     `json:"report_back"`
 		Group      string    `json:"group"`
-		Dispatch  string    `json:"dispatch"`
-		ReplyTo   string    `json:"reply_to"`
-		Body      string    `json:"body"`
-		Reason    string    `json:"reason"`
-		SinceSeq  int64     `json:"since_seq"`
-		Limit     int       `json:"limit"`
+		Dispatch   string    `json:"dispatch"`
+		ReplyTo    string    `json:"reply_to"`
+		Body       string    `json:"body"`
+		Reason     string    `json:"reason"`
+		SinceSeq   int64     `json:"since_seq"`
+		Limit      int       `json:"limit"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return fail(err.Error())

@@ -19,7 +19,7 @@ type fakeGroupRuntime struct {
 func (f *fakeGroupRuntime) EnqueueDispatches(g Group, trigger Message, dispatches []Dispatch) {
 	f.enqueued = append(f.enqueued, recordedEnqueue{group: g, trigger: trigger, dispatches: dispatches})
 }
-func (f *fakeGroupRuntime) CancelOwnedDispatches([]Dispatch, map[string]bool) {}
+func (f *fakeGroupRuntime) CancelOwnedDispatches([]Dispatch, map[string]bool)   {}
 func (f *fakeGroupRuntime) OnGroupEvent(string, string, string, string, string) {}
 
 func newDelegationFixture(t *testing.T, pol GroupPolicy) (*Engine, Group, *fakeGroupRuntime, Member, Member, Member) {

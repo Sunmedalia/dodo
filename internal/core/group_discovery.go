@@ -1000,7 +1000,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 			binding.session = tab.ActiveSession()
 		}
 		m.mu.RUnlock()
-	} else if modelOverride != "" || reasoningEffort != "" {
+	} else if modelOverride != "" || reasoningEffort != "" || spec.privilegeMode == "full" {
 		if targetPane.Agent == nil {
 			err = errors.New("native agent unavailable")
 		} else {
@@ -1009,6 +1009,9 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 			}
 			if err == nil && reasoningEffort != "" {
 				err = targetPane.Agent.SetReasoningEffort(reasoningEffort)
+			}
+			if err == nil && spec.privilegeMode == "full" {
+				err = targetPane.Agent.SetMode("bypass")
 			}
 		}
 		if err != nil {
@@ -1065,6 +1068,13 @@ func (m *WorkspaceManager) bindRestoredGroupSessions(panes []*Pane) error {
 			if mem.Source == group.SourceSpawned && (p.Kind == PaneTerminal || p.Kind == PaneAgent) {
 				m.mu.Lock()
 				p.OwnerGroupID = mem.GroupID
+				// Older snapshots omitted the group marker. Recover it only
+				// for hidden panes spawned in the background by this group.
+				if mem.ManagedHidden {
+					if i := p.tab.hiddenIndex(p.ID); i >= 0 {
+						p.tab.Hidden[i].GroupManaged = true
+					}
+				}
 				m.mu.Unlock()
 			}
 			bindGroupSession(store, disp, mem, p)
@@ -1217,6 +1227,9 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 	if resumed && mem.ReasoningEffort != "" {
 		_ = targetPane.Agent.SetReasoningEffort(mem.ReasoningEffort)
 	}
+	if resumed && mem.PrivilegeMode == "full" {
+		_ = targetPane.Agent.SetMode("bypass")
+	}
 	updated, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 		if target.ID != mem.ID {
 			return group.ErrMemberNotFound
@@ -1252,6 +1265,160 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 	result := m.enrichMembers(g.ID, []group.Member{updated})[0]
 	result.SessionResumed = resumed
 	return result, nil
+}
+
+// selectGroupMembers resolves all targets before any pane changes. Only an
+// omitted target list means everyone, never an explicitly empty selection.
+func selectGroupMembers(members []group.Member, targets []string) ([]group.Member, error) {
+	if len(targets) == 0 {
+		return members, nil
+	}
+	byAlias := make(map[string]int, len(members))
+	byID := make(map[string]int, len(members))
+	for i, mem := range members {
+		byAlias[group.NormalizeAlias(mem.Alias)] = i
+		byID[mem.ID] = i
+	}
+	var selected []group.Member
+	seen := make(map[int]bool)
+	for _, target := range targets {
+		for _, raw := range strings.Split(target, ",") {
+			ref := strings.TrimSpace(raw)
+			if ref == "" {
+				continue
+			}
+			idx, ok := byID[ref]
+			if !ok {
+				idx, ok = byAlias[group.NormalizeAlias(ref)]
+			}
+			if !ok {
+				return nil, fmt.Errorf("%w: %s", group.ErrMemberNotFound, ref)
+			}
+			if !seen[idx] {
+				selected = append(selected, members[idx])
+				seen[idx] = true
+			}
+		}
+	}
+	if len(selected) == 0 {
+		return nil, fmt.Errorf("%w: empty member list", group.ErrMemberNotFound)
+	}
+	return selected, nil
+}
+
+// WakeGroupMembers reopens offline group members concurrently (bounded worker pool).
+// When aliases is empty, all offline members are targeted.
+func (m *WorkspaceManager) WakeGroupMembers(ctx context.Context, groupRef string, aliases []string, forceHidden *bool) (group.WakeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return group.WakeResult{}, err
+	}
+	eng, disp, err := m.groupEngine()
+	if err != nil {
+		return group.WakeResult{}, err
+	}
+	g, err := eng.Store().GetGroup(groupRef)
+	if err != nil {
+		return group.WakeResult{}, err
+	}
+	if g.Archived {
+		return group.WakeResult{}, group.ErrGroupArchived
+	}
+	members, err := eng.Store().ListMembers(g.ID)
+	if err != nil {
+		return group.WakeResult{}, err
+	}
+	selected, err := selectGroupMembers(members, aliases)
+	if err != nil {
+		return group.WakeResult{}, err
+	}
+	selected = m.enrichMembers(g.ID, selected)
+
+	res := group.WakeResult{GroupID: g.ID}
+	var offline []group.Member
+	for _, mem := range selected {
+		if mem.Status != "offline" && mem.PaneRef != "" {
+			res.AlreadyOnline++
+			continue
+		}
+		offline = append(offline, mem)
+	}
+	if len(offline) == 0 {
+		return res, nil
+	}
+
+	type wakeOutcome struct {
+		woken         bool
+		alreadyWaking bool
+		member        group.Member
+		err           error
+	}
+	outcomes := make([]wakeOutcome, len(offline))
+	workers := max(1, min(4, len(offline)))
+	jobs := make(chan int, len(offline))
+	for i := range offline {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if err := ctx.Err(); err != nil {
+					outcomes[idx] = wakeOutcome{err: err}
+					continue
+				}
+				mem := offline[idx]
+				disp.mu.Lock()
+				if disp.reopening[mem.ID] {
+					disp.mu.Unlock()
+					outcomes[idx] = wakeOutcome{alreadyWaking: true}
+					continue
+				}
+				disp.reopening[mem.ID] = true
+				disp.mu.Unlock()
+
+				reopened, rerr := func() (group.Member, error) {
+					defer func() {
+						disp.mu.Lock()
+						delete(disp.reopening, mem.ID)
+						disp.mu.Unlock()
+					}()
+					return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, mem.ID, forceHidden)
+				}()
+				if rerr != nil {
+					outcomes[idx] = wakeOutcome{err: rerr}
+				} else {
+					outcomes[idx] = wakeOutcome{woken: true, member: reopened}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	for i, out := range outcomes {
+		switch {
+		case out.alreadyWaking:
+			res.AlreadyWaking++
+		case out.woken:
+			res.Woken = append(res.Woken, out.member)
+			if out.member.SessionResumed {
+				res.ResumedCount++
+			}
+		case out.err != nil:
+			res.Failed = append(res.Failed, group.WakeMemberFailure{
+				MemberID: offline[i].ID,
+				Alias:    offline[i].Alias,
+				Error:    out.err.Error(),
+			})
+		}
+	}
+	if len(res.Woken) > 0 {
+		m.publishGroupEvent("group.updated", g.ID, "", "woke", fmt.Sprintf("%d", len(res.Woken)))
+	}
+	return res, nil
 }
 
 // RemoveGroupMember removes alias from groupRef, cancels active dispatches,

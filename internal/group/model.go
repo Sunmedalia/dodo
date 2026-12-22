@@ -781,6 +781,32 @@ func (pp PolicyPatch) Apply(base GroupPolicy) GroupPolicy {
 	return base.Normalize()
 }
 
+// WakeMemberFailure reports a single member that failed to reopen during group wake.
+type WakeMemberFailure struct {
+	MemberID string `json:"memberId"`
+	Alias    string `json:"alias"`
+	Error    string `json:"error"`
+}
+
+// WakeResult summarizes a batch WakeGroupMembers operation.
+type WakeResult struct {
+	GroupID       string              `json:"groupId"`
+	Woken         []Member            `json:"woken,omitempty"`
+	ResumedCount  int                 `json:"resumedCount,omitempty"`
+	AlreadyOnline int                 `json:"alreadyOnline,omitempty"`
+	AlreadyWaking int                 `json:"alreadyWaking,omitempty"`
+	Failed        []WakeMemberFailure `json:"failed,omitempty"`
+}
+
+// HideResult summarizes a batch HideGroupSessions operation.
+type HideResult struct {
+	GroupID       string              `json:"groupId"`
+	Hidden        []string            `json:"hidden,omitempty"`
+	AlreadyHidden int                 `json:"alreadyHidden,omitempty"`
+	Offline       int                 `json:"offline,omitempty"`
+	Failed        []WakeMemberFailure `json:"failed,omitempty"`
+}
+
 // Response is the unified RPC response for daemon.ActionMuxGroup.
 type Response struct {
 	Round            *Round              `json:"round,omitempty"`
@@ -815,6 +841,8 @@ type Response struct {
 	Goal             *GroupGoal          `json:"goal,omitempty"`
 	BatchID          string              `json:"batchId,omitempty"`
 	Wave             int                 `json:"wave,omitempty"`
+	WakeResult       *WakeResult         `json:"wakeResult,omitempty"`
+	HideResult       *HideResult         `json:"hideResult,omitempty"`
 }
 
 func marshalJSONOr(v any, fallback string) []byte {

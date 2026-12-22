@@ -415,7 +415,7 @@ func (a *App) extractTerminalSelectionText(sx, sy, ex, ey int) (string, bool) {
 	if ws == nil {
 		return "", false
 	}
-	p := ws.Panes[a.sel.paneID]
+	p := a.mgr.WorkspacePane(ws, a.sel.paneID)
 	if p == nil || p.Kind != core.PaneTerminal {
 		return "", false
 	}

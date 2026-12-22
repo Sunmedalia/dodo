@@ -224,3 +224,49 @@ func TestStoreRecoverOnReopen(t *testing.T) {
 		t.Fatalf("expected recovered dispatch to be failed, got %s", d.Status)
 	}
 }
+
+func TestHumanSenderMatchingMemberAliasDoesNotSuppressMention(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "groups.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+	eng := NewEngine(store, nil)
+	g, err := store.CreateGroup("alias-match", "", 1, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddMember(Member{GroupID: g.ID, Alias: "dodo", AgentID: "dodo", PaneUID: "pn_dodo"}, false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := eng.PostMessage(PostInput{
+		GroupRef:    g.ID,
+		SenderType:  SenderHuman,
+		SenderAlias: "dodo",
+		Body:        "@dodo review this",
+	})
+	if err != nil {
+		t.Fatalf("PostMessage: %v", err)
+	}
+	if len(res.Dispatches) != 1 || res.Dispatches[0].MemberAlias != "dodo" {
+		t.Fatalf("expected human named dodo to still dispatch @dodo, got %+v", res.Dispatches)
+	}
+	// Also when requireMention is false.
+	pol := g.Policy
+	pol.RequireMention = false
+	if _, err := store.UpdateGroupPolicy(g.ID, pol); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := eng.PostMessage(PostInput{
+		GroupRef:    g.ID,
+		SenderType:  SenderHuman,
+		SenderAlias: "dodo",
+		Body:        "hello room",
+	})
+	if err != nil {
+		t.Fatalf("PostMessage broadcast: %v", err)
+	}
+	if len(res2.Dispatches) != 1 || res2.Dispatches[0].MemberAlias != "dodo" {
+		t.Fatalf("expected unmentioned human message from 'dodo' to dispatch @dodo, got %+v", res2.Dispatches)
+	}
+}
