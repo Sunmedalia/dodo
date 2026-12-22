@@ -327,20 +327,32 @@ func TestUserNameBlankDoesNotSelectSystemProfile(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 80, 24)
 	app.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
 	app.openUserNamePromptModal(true)
+	if len(app.modal.Visible) != 1 || app.modal.Visible[0].Label != `Use "human"` {
+		t.Fatalf("expected only Use \"human\" without system profile suggestions, got %+v", app.modal.Visible)
+	}
+	for _, it := range app.modal.Visible {
+		if strings.Contains(it.Label, "suggested-user") || strings.Contains(strings.ToLower(it.Detail), "system profile") {
+			t.Fatalf("unexpected system profile suggestion item: %+v", it)
+		}
+	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	if app.modal != nil || app.cfg.UserName != config.DefaultUserName {
 		t.Fatalf("empty input should save human, got %q", app.cfg.UserName)
 	}
 	app.openUserNamePromptModal(false)
-	app.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
-	suggestion := app.modal.Visible[app.modal.Selected].Label
+	if len(app.modal.Visible) != 1 {
+		t.Fatalf("expected no system profile suggestions on rename modal, got %+v", app.modal.Visible)
+	}
+	for _, r := range "CustomName" {
+		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone))
+	}
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	if app.cfg.UserName != suggestion || suggestion == config.DefaultUserName {
-		t.Fatalf("explicit choice should save %q, got %q", suggestion, app.cfg.UserName)
+	if app.cfg.UserName != "CustomName" {
+		t.Fatalf("expected custom name to be saved as CustomName, got %q", app.cfg.UserName)
 	}
 	app.openUserNamePromptModal(false)
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
-	if app.cfg.UserName != suggestion {
+	if app.cfg.UserName != "CustomName" {
 		t.Fatal("canceling a rename changed the saved name")
 	}
 }

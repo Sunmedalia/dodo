@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1108,46 +1107,15 @@ func (a *App) shouldPromptUserName() bool {
 	return a.cfg.FilePath != "" && !a.cfg.HasConfiguredUserName() && !a.userNamePrompted && a.modal == nil && a.formModal == nil
 }
 
-func (a *App) suggestedUserNames() []string {
-	var raw []string
-	if u, err := user.Current(); err == nil && u != nil {
-		if n := strings.TrimSpace(u.Name); n != "" {
-			raw = append(raw, n)
-		}
-		if un := strings.TrimSpace(u.Username); un != "" {
-			raw = append(raw, un)
-		}
-	}
-	if envUser := strings.TrimSpace(os.Getenv("USER")); envUser != "" {
-		raw = append(raw, envUser)
-	}
-	seen := map[string]bool{strings.ToLower(config.DefaultUserName): true}
-	var out []string
-	for _, cand := range raw {
-		s := config.SanitizeUserName(cand)
-		if s == "" || config.ValidateUserName(s) != nil {
-			continue
-		}
-		low := strings.ToLower(s)
-		if seen[low] {
-			continue
-		}
-		seen[low] = true
-		out = append(out, s)
-	}
-	return out
-}
-
 func (a *App) openUserNamePromptModal(firstRun bool) {
 	a.userNamePrompted = true
-	suggestions := a.suggestedUserNames()
 	title := "Set Your Name"
 	escHint := "Esc cancel"
-	instructions := `Type a custom name or pick a suggestion below. Leave blank to use "human".`
+	instructions := `Type a custom name below. Leave blank to use "human".`
 	if firstRun {
 		title = "Welcome to Dodo — Choose Your Name"
 		escHint = "Esc use human"
-		instructions = `Type a custom name or pick a suggestion below. Leave blank or press Esc to use "human".`
+		instructions = `Type a custom name below. Leave blank or press Esc to use "human".`
 	}
 
 	var reopen func(initial string)
@@ -1175,7 +1143,7 @@ func (a *App) openUserNamePromptModal(firstRun bool) {
 			Title:       title,
 			Input:       initial,
 			Placeholder: "Type your name (leave empty for human)...",
-			Hint:        "Type name + Enter" + a.dotSep() + "↑/↓ pick suggestion" + a.dotSep() + escHint,
+			Hint:        "Type name + Enter" + a.dotSep() + escHint,
 			BodyLines: []string{
 				"Choose how agents address you in groups and discussions.",
 				instructions,
@@ -1186,7 +1154,7 @@ func (a *App) openUserNamePromptModal(firstRun bool) {
 		m.textInput.SetValue(initial)
 		buildItems := func(input string) {
 			trimmed := config.SanitizeUserName(input)
-			items := make([]ModalItem, 0, len(suggestions)+2)
+			items := make([]ModalItem, 0, 2)
 			useDefault := ModalItem{
 				Label:     `Use "human"`,
 				Detail:    "Default name (changeable in Settings)",
@@ -1202,24 +1170,10 @@ func (a *App) openUserNamePromptModal(firstRun bool) {
 					BadgeTone: toneAccent,
 					Action:    func() { applyChoice(chosen, false) },
 				})
-			} else {
-				// Enter activates the selected item before OnSubmit. A system
-				// profile name must always require an explicit selection.
-				items = append(items, useDefault)
-			}
-			for _, sug := range suggestions {
-				if trimmed != "" && strings.EqualFold(sug, trimmed) {
-					continue
+				if !strings.EqualFold(trimmed, config.DefaultUserName) {
+					items = append(items, useDefault)
 				}
-				name := sug
-				items = append(items, ModalItem{
-					Label:  name,
-					Detail: "Suggested from system profile",
-					Badge:  "select",
-					Action: func() { applyChoice(name, false) },
-				})
-			}
-			if trimmed != "" && trimmed != config.DefaultUserName {
+			} else {
 				items = append(items, useDefault)
 			}
 			m.Items = items
