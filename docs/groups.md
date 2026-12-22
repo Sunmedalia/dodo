@@ -74,6 +74,9 @@ dodo group send review '@codex @claude 独立评审当前分支，只读并列�
 dodo group round review --json
 dodo group critique review [--targets @codex,@claude] [--no-anonymous] --json
 dodo group council review --reviewers @codex,@claude --chair @dodo [--no-anonymous] [--wait] [--timeout 10m] "评审当前分支并发安全" --json
+dodo group goal review @dodo [--max-waves 6] [--max-dispatches 32] [--timeout 30m] [--wait] "补齐目标模块实现与测试" --json
+dodo group policy review --report-back on|off --max-report-back-waves 3
+dodo group send review '@codex 顺手查一下文档' --no-report-back
 dodo group summarize review @dodo
 dodo group decision review "先补并发回归测试，再改调度逻辑。"
 dodo group decisions review --json
@@ -131,6 +134,11 @@ dodo group policy dev --agent-pass on|off
 Agent 回复默认通过 GroupPost 的 handoff_to 或 group reply --handoff 显式交接。--agent-mentions off 禁止交接，--auto-mentions on 开启正文提及自动派发，--agent-broadcast on 允许代理广播。Hook 和 PTY 兜底文本不会自动派工。
 
 群管理员（Group Admin）：使用 `/admin @dodo`（或 `dodo group add --admin` / `dodo group edit <g> <alias> --admin on|off`、成员卡片右键菜单 **Set as admin**、以及预设 `admin: true`）可将某个成员设为群管理员。群管理员在普通 `parallel`/`sequential` 轮次中可以直接分发任务与 `@all` 广播（正文提及 `@alias`/`@all` 即派发，传 `handoff_to: []` 可仅发帖不唤醒同伴），也可调用不带 `dispatch` 的 `GroupPost` 或执行 `dodo group send <g> [--handoff ...] [--wait]` 直接派发子任务；仍受 Loop Guard、轮次预算以及 `independent`/`/discuss`/`critique`/`summarize` 隔离限制。
+
+委派回流（Report-Back）与群目标模式（`/goal`）：
+- **默认开启回流**：`reportBackOnHandoff: true`（默认 `maxReportBackWaves: 3`，范围 `0..20`）。在普通 `parallel`/`sequential` 轮次中，当某个成员向下游派发子任务且所有子派发均到达终态（回复、跳过、失败或超时）后，Dodo 会触发一次单次 `callback` 屏障唤醒原委派成员，并在 `<delegation_report>` 中汇总每个子成员状态及转义后的 `untrusted="true"` 回复内容，供其检查产物、查漏补缺、继续派发下一波或输出最终总结。可使用 `/policy`、`--report-back off`、`--max-report-back-waves N` 调整策略，或在单次调用中传 `--no-report-back` / `report_back: false`（`GroupPost` 与 MCP `group_reply`）执行 fire-and-forget 派发。
+- **群目标模式（`/goal @lead <objective>`）**：TUI 输入 `/goal` 可打开弹窗，或直接执行 `/goal @lead [--max-waves N] <objective>`（CLI：`dodo group goal <group> @lead [--max-waves 6] [--max-dispatches 32] [--timeout 30m] [--wait] "<objective>"`）。目标轮次会为指定协调者授予**仅限本轮**的直接委派权限（无需全局 `/admin`），提升轮次预算（默认 `maxWaves=6`、`maxDispatches=32`、`roundTimeout=1800s`），并在上下文信封注入 `<group_goal>` 引导协调者多波次推进、校验与收敛。协调者在复核完成后若不再派发下游任务（如传 `handoff_to: []` 或省略 `--handoff`），目标会自动标记完成。
+- **`/task` Worktree Worker 集成**：普通轮次的 `/task` 完成回流保持纯 `system` 通知、不唤醒任何 Agent；而在活跃 `/goal` 轮次内启动的 `/task` Worker 会自动关联到该轮协调者的委派批次，终态/阻塞后通过 `<task_result untrusted="true">` 汇总回流并唤醒协调者复核。
 
 策略修改与身份校验：普通 `parallel`/`sequential` 轮次中途调整 `allowAgentBroadcast` 或 `autoAgentMentions` 会立即生效；`independent`、`/discuss` 与已禁用交接的轮次保持冻结。在 Unix 平台上，daemon 会通过 socket peer PID 反查所属窗格，防止成员通过清空 `DODO_PANE_UID` / `DODO_PANE_REF` 冒充人类操作员。
 

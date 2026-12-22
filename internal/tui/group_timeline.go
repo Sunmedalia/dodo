@@ -25,6 +25,8 @@ const (
 	msgKindCritiqueReply
 	msgKindTask
 	msgKindCouncilStage
+	msgKindCallback
+	msgKindGoal
 	msgKindSystemQuiet
 )
 
@@ -60,6 +62,8 @@ func classifyGroupMessage(m group.Message, intentByCode map[string]string) group
 			return msgKindDecision
 		case "summary":
 			return msgKindSummaryTrigger
+		case group.IntentGoal:
+			return msgKindGoal
 		default:
 			return msgKindHuman
 		}
@@ -69,6 +73,8 @@ func classifyGroupMessage(m group.Message, intentByCode map[string]string) group
 			return msgKindTask
 		case group.IntentCouncil:
 			return msgKindCouncilStage
+		case group.IntentCallback, group.IntentGoal:
+			return msgKindCallback
 		default:
 			return msgKindSystemQuiet
 		}
@@ -190,7 +196,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			if m.RoundSeq > 0 {
 				keyRounds[m.RoundSeq] = true
 			}
-		case msgKindTask, msgKindCouncilStage:
+		case msgKindTask, msgKindCouncilStage, msgKindCallback:
 			taskCount++
 		}
 	}
@@ -214,7 +220,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			isKeyRoot := m.RoundSeq > 0 && m.GroupSeq == m.RoundSeq && keyRounds[m.RoundSeq]
 			keep = k == msgKindDecision || k == msgKindSummary || isKeyRoot
 		case groupFilterTasks:
-			keep = k == msgKindTask || k == msgKindCouncilStage || m.Intent == group.IntentCouncil
+			keep = k == msgKindTask || k == msgKindCouncilStage || k == msgKindCallback || k == msgKindGoal || m.Intent == group.IntentCouncil
 		}
 		if keep {
 			filtered = append(filtered, m)
@@ -265,7 +271,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 	var prevRoundSeq int64
 	for i, m := range filtered {
 		k := filteredKinds[i]
-		isCompact := k == msgKindSummaryTrigger || k == msgKindTask || k == msgKindCouncilStage || k == msgKindSystemQuiet
+		isCompact := k == msgKindSummaryTrigger || k == msgKindTask || k == msgKindCouncilStage || k == msgKindCallback || k == msgKindSystemQuiet
 
 		// Cross-round visual divider in All-messages view.
 		if v.roundRef == "" && m.RoundSeq > 0 && prevRoundSeq > 0 && m.RoundSeq != prevRoundSeq {
@@ -436,7 +442,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			a.drawGroupLiveCard(r, y, bodyW, g, v, b)
 			continue
 		}
-		if b.kind == msgKindSummaryTrigger || b.kind == msgKindTask || b.kind == msgKindCouncilStage || b.kind == msgKindSystemQuiet {
+		if b.kind == msgKindSummaryTrigger || b.kind == msgKindTask || b.kind == msgKindCouncilStage || b.kind == msgKindCallback || b.kind == msgKindSystemQuiet {
 			if y >= r.Y && y < r.Y+r.H {
 				a.drawGroupCompactEventRow(core.Rect{X: r.X + 1, Y: y, W: max(0, r.W-2), H: 1}, v, b.kind, b.msg)
 			}
@@ -846,6 +852,23 @@ func (a *App) drawGroupCompactEventRow(r core.Rect, v *groupPaneView, kind group
 		}
 		iconSt = a.styles.Accent
 		text = "Council" + a.dotSep() + bodyLine
+	case msgKindCallback:
+		icon = "↩ "
+		if a.ascii {
+			icon = "<- "
+		}
+		iconSt = a.styles.Info
+		if strings.HasPrefix(strings.ToLower(bodyLine), "goal ") {
+			icon = "◎ "
+			if a.ascii {
+				icon = "* "
+			}
+			iconSt = a.styles.Success.Bold(true)
+			st = a.styles.Success
+		} else {
+			st = a.styles.Muted
+		}
+		text = bodyLine
 	default:
 		icon = "· "
 		if a.ascii {
@@ -963,6 +986,18 @@ func (a *App) drawGroupMessageHeaderStyled(r core.Rect, v *groupPaneView, m grou
 			badgeText = "* council"
 		}
 		badgeSt = baseSt.Foreground(a.palette.Accent).Bold(true)
+	case m.Intent == group.IntentGoal || kind == msgKindGoal:
+		badgeText = "◎ goal"
+		if a.ascii {
+			badgeText = "* goal"
+		}
+		badgeSt = baseSt.Foreground(a.palette.Success).Bold(true)
+	case m.Intent == group.IntentCallback:
+		badgeText = "↩ report-back"
+		if a.ascii {
+			badgeText = "<- report-back"
+		}
+		badgeSt = baseSt.Foreground(a.palette.Info)
 	case m.Intent == group.IntentAny:
 		badgeText = "⚡ any"
 		if a.ascii {

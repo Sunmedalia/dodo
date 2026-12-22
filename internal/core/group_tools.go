@@ -33,7 +33,7 @@ func (t groupTool) Description() string { return t.desc }
 func (t groupTool) Schema() json.RawMessage {
 	switch t.name {
 	case "GroupPost":
-		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Use the exact dispatch ID (gdsp_...) to reply. Omit for a standalone note (or for a Group Admin dispatching separate sub-tasks)."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown reply. Ordinary mentions are references unless autoAgentMentions is enabled or you are a Group Admin."},"handoff_to":{"type":"array","items":{"type":"string"},"description":"Explicitly request a response from named peers (or [\"all\"] when broadcast is enabled / as Group Admin). Pass [] to suppress auto-dispatch."}},"required":["body"],"additionalProperties":false}`)
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Use the exact dispatch ID (gdsp_...) to reply. Omit for a standalone note (or for a Group Admin dispatching separate sub-tasks)."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown reply. Ordinary mentions are references unless autoAgentMentions is enabled or you are a Group Admin."},"handoff_to":{"type":"array","items":{"type":"string"},"description":"Explicitly request a response from named peers (or [\"all\"] when broadcast is enabled / as Group Admin). Pass [] to suppress auto-dispatch."},"report_back":{"type":"boolean","description":"Wait for delegated peers to finish and wake you to review (defaults to group policy). Pass false for fire-and-forget."}},"required":["body"],"additionalProperties":false}`)
 	case "GroupPass":
 		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when dispatch is given)"},"dispatch":{"type":"string","description":"Exact active dispatch ID (gdsp_...) to pass on."},"reason":{"type":"string","description":"Optional brief reason for staying silent (e.g. already answered or outside role)."}},"required":["dispatch"],"additionalProperties":false}`)
 	case "GroupClaim":
@@ -54,8 +54,9 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		return fail(err.Error())
 	}
 	var in struct {
-		HandoffTo *[]string `json:"handoff_to"`
-		Group     string    `json:"group"`
+		HandoffTo  *[]string `json:"handoff_to"`
+		ReportBack *bool     `json:"report_back"`
+		Group      string    `json:"group"`
 		Dispatch  string    `json:"dispatch"`
 		ReplyTo   string    `json:"reply_to"`
 		Body      string    `json:"body"`
@@ -239,6 +240,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			CaptureSource:   group.CaptureNativeTool,
 			HandoffTo:       handoff,
 			HandoffExplicit: handoffExplicit,
+			ReportBack:      in.ReportBack,
 		})
 		if err != nil {
 			return fail(err.Error())
@@ -274,6 +276,10 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		}
 		if res.Warning != "" {
 			out["warning"] = res.Warning
+		}
+		if res.BatchID != "" {
+			out["batch_id"] = res.BatchID
+			out["wave"] = res.Wave
 		}
 		b, _ := json.Marshal(out)
 		return tools.ToolOutput{Text: string(b)}

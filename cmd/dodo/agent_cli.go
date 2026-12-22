@@ -48,6 +48,18 @@ type agentCLIOptions struct {
 	MaxCostUSD float64
 	// Timeout bounds the whole headless run when > 0.
 	Timeout time.Duration
+	// Goal mode flags.
+	Goal         bool
+	GoalVerify   string
+	GoalMaxIters int
+	GoalAudit    bool
+	// Loop mode flags.
+	Loop           bool
+	LoopInterval   time.Duration
+	LoopMax        int
+	LoopUntil      string
+	LoopUntilMatch string
+	LoopFresh      bool
 }
 
 // applyAgentCLILimits validates and applies optional --agent-max-steps /
@@ -62,6 +74,12 @@ func applyAgentCLILimits(na *config.NativeAgentConfig, opts agentCLIOptions) err
 	}
 	if opts.Timeout < 0 {
 		return errors.New("--agent-timeout must not be negative")
+	}
+	if opts.Goal && opts.Loop {
+		return errors.New("--agent-goal and --agent-loop are mutually exclusive")
+	}
+	if opts.GoalMaxIters < 0 || opts.GoalMaxIters > config.MaxGoalIterationsLimit {
+		return fmt.Errorf("--agent-goal-max-iters must be between 0 (default) and %d", config.MaxGoalIterationsLimit)
 	}
 	if opts.MaxSteps >= 0 {
 		na.MaxStepsPerTurn = opts.MaxSteps
@@ -276,6 +294,57 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 			if !opts.JSONOutput {
 				fmt.Fprintf(os.Stderr, "[mcp] %s\n", note)
 			}
+		}
+	}
+
+	if opts.Goal {
+		gState, gErr := sess.RunGoal(ctx, harness.GoalConfig{
+			Objective:      opts.Prompt,
+			VerifyCmd:      opts.GoalVerify,
+			MaxIterations:  opts.GoalMaxIters,
+			MaxCostUSD:     opts.MaxCostUSD,
+			Timeout:        opts.Timeout,
+			VerifySubagent: opts.GoalAudit,
+		}, nil)
+		if !opts.JSONOutput {
+			fmt.Println()
+		}
+		switch gState.Status {
+		case harness.GoalCompleted:
+			return agentExitOK, nil
+		case harness.GoalPaused, harness.GoalBlocked, harness.GoalCancelled:
+			return agentExitIncomplete, nil
+		default:
+			if gErr != nil {
+				return agentExitError, gErr
+			}
+			return agentExitError, fmt.Errorf("goal ended with status %s", gState.Status)
+		}
+	}
+	if opts.Loop {
+		lState, lErr := harness.RunLoop(ctx, sess, harness.LoopConfig{
+			Prompt:        opts.Prompt,
+			Interval:      opts.LoopInterval,
+			MaxIterations: opts.LoopMax,
+			UntilCmd:      opts.LoopUntil,
+			UntilMatch:    opts.LoopUntilMatch,
+			FreshContext:  opts.LoopFresh,
+			MaxCostUSD:    opts.MaxCostUSD,
+			Timeout:       opts.Timeout,
+		}, nil)
+		if !opts.JSONOutput {
+			fmt.Println()
+		}
+		switch lState.Status {
+		case harness.LoopCompleted:
+			return agentExitOK, nil
+		case harness.LoopPaused, harness.LoopCancelled:
+			return agentExitIncomplete, nil
+		default:
+			if lErr != nil {
+				return agentExitError, lErr
+			}
+			return agentExitError, fmt.Errorf("loop ended with status %s", lState.Status)
 		}
 	}
 

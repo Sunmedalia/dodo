@@ -15,6 +15,7 @@ type Round struct {
 	Mode       string         `json:"mode"`
 	LoopGuard  LoopGuardState `json:"loopGuard"`
 	Root       int64          `json:"root"`
+	Goal       *GroupGoal     `json:"goal,omitempty"`
 	Messages   []Message      `json:"messages"`
 	Dispatches []Dispatch     `json:"dispatches"`
 	Budget     int            `json:"budget"`
@@ -197,12 +198,18 @@ func applyRoundPolicy(tx *sql.Tx, g *Group, seq int64) error {
 	p.RoundTimeoutSec = initial.RoundTimeoutSec
 	p.AllowAgentMentions = p.AllowAgentMentions && initial.AllowAgentMentions
 	p.AllowAgentPass = p.AllowAgentPass && initial.AllowAgentPass
+	p.ReportBackOnHandoff = p.ReportBackOnHandoff && initial.ReportBackOnHandoff
+	if initial.MaxReportBackWaves > p.MaxReportBackWaves {
+		p.MaxReportBackWaves = initial.MaxReportBackWaves
+	}
 	if p.DispatchMode == DispatchModeIndependent {
 		p.AllowAgentPass = false
+		p.ReportBackOnHandoff = false
 	}
 	if p.DispatchMode == DispatchModeIndependent || !p.AllowAgentMentions {
 		p.AllowAgentBroadcast = false
 		p.AutoAgentMentions = false
+		p.ReportBackOnHandoff = false
 	}
 	return nil
 }
@@ -360,6 +367,9 @@ func (s *Store) Round(groupRef, ref string) (Round, error) {
 	r.Mode = g.Policy.DispatchMode
 	r.LoopGuard = g.LoopGuard.forRound(r.Root)
 	r.Deadline = r.Messages[0].CreatedAt.Add(time.Duration(g.Policy.RoundTimeoutSec) * time.Second)
+	if gg, gerr := groupGoalByRoundTx(tx, g.ID, r.Root); gerr == nil {
+		r.Goal = gg
+	}
 	rows, err := tx.Query("SELECT "+dispatchSelectCols+" FROM group_dispatches WHERE "+roundFilter+" ORDER BY created_at,rowid", g.ID, g.ID, r.Root)
 	if err != nil {
 		return Round{}, err
@@ -487,14 +497,19 @@ func resolveExplicitHandoffTargets(handoffTo []string, members []Member, self Me
 // Group admins may dispatch from standalone posts, auto-route body mentions
 // (unless suppressed with an explicit empty handoff_to: []), and broadcast @all.
 func handoffTargets(in SettleInput, members []Member, self Member, pol GroupPolicy, parsed ParseResult) ([]Member, error) {
+	return handoffTargetsWithRole(in, members, self, pol, parsed, false)
+}
+
+func handoffTargetsWithRole(in SettleInput, members []Member, self Member, pol GroupPolicy, parsed ParseResult, isCoordinator bool) ([]Member, error) {
 	isExplicitCapture := in.CaptureSource == "" || in.CaptureSource == CaptureCLIReply || in.CaptureSource == CaptureNativeTool
+	privileged := self.Admin || isCoordinator
 	if !isExplicitCapture {
 		if len(in.HandoffTo) > 0 {
 			return nil, ErrUnauthorized
 		}
 		return nil, nil
 	}
-	if in.DispatchID == "" && !self.Admin {
+	if in.DispatchID == "" && !privileged {
 		if len(in.HandoffTo) > 0 {
 			return nil, ErrUnauthorized
 		}
@@ -506,12 +521,12 @@ func handoffTargets(in SettleInput, members []Member, self Member, pol GroupPoli
 		}
 		return nil, nil
 	}
-	allowBroadcast := pol.AllowAgentBroadcast || self.Admin
+	allowBroadcast := pol.AllowAgentBroadcast || privileged
 	if len(in.HandoffTo) == 0 {
 		if in.HandoffExplicit {
 			return nil, nil
 		}
-		if (pol.AutoAgentMentions || self.Admin) && (!parsed.Broadcast || allowBroadcast) {
+		if (pol.AutoAgentMentions || privileged) && (!parsed.Broadcast || allowBroadcast) {
 			return parsed.Targets, nil
 		}
 		return nil, nil

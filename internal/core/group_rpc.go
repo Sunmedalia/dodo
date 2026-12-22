@@ -175,7 +175,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 	case "group.presets", "group.create", "group.list", "group.archive", "group.unarchive",
 		"group.delete", "group.topic", "group.policy", "group.candidates",
 		"group.add_member", "group.update_member", "group.remove_member", "group.reopen_member",
-		"group.summarize", "group.critique", "group.council", "group.continue",
+		"group.summarize", "group.critique", "group.council", "group.goal", "group.continue",
 		"group.decision", "group.stop", "group.clear", "group.export":
 		_, operator, err := m.groupCaller(eng.Store(), req)
 		if err != nil {
@@ -524,6 +524,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			Body:            req.Body,
 			HandoffTo:       req.HandoffTo,
 			HandoffExplicit: req.HandoffExplicit || len(req.HandoffTo) > 0,
+			ReportBack:      req.ReportBack,
 		})
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
@@ -546,6 +547,8 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			PauseReason:     pauseReason,
 			Warning:         warning,
 			UnknownMentions: res.UnknownMentions,
+			BatchID:         res.BatchID,
+			Wave:            res.Wave,
 		}
 		if req.Wait && len(res.Dispatches) > 0 {
 			timeout := time.Duration(req.TimeoutMs) * time.Millisecond
@@ -636,6 +639,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			CaptureSource:   group.CaptureCLIReply,
 			HandoffTo:       req.HandoffTo,
 			HandoffExplicit: req.HandoffExplicit,
+			ReportBack:      req.ReportBack,
 		}
 		if resolvedUID == "" || strings.TrimSpace(req.DispatchID) == "" {
 			return group.Response{}, invalidControl("reply requires a member pane and an explicit dispatch ID")
@@ -657,6 +661,8 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			NoticeMessage: res.NoticeMessage,
 			Warning:       res.Warning,
 			Settled:       res.Settled,
+			BatchID:       res.BatchID,
+			Wave:          res.Wave,
 		}, nil
 
 	case "group.pass":
@@ -787,6 +793,87 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			TimedOut:   res.TimedOut,
 			Council:    &res.Status,
 		}, nil
+	case "group.goal":
+		if strings.TrimSpace(req.Body) == "" && strings.TrimSpace(req.RoundRef) != "" {
+			goal, err := eng.Store().GetGroupGoal(req.Group, req.RoundRef)
+			if err != nil {
+				return group.Response{}, mapGroupErr(err)
+			}
+			return group.Response{OK: true, Goal: goal}, nil
+		}
+		var maxDispatches, roundTimeout int
+		if req.PolicyPatch != nil {
+			if req.PolicyPatch.MaxDispatchesPerRound != nil {
+				maxDispatches = *req.PolicyPatch.MaxDispatchesPerRound
+			}
+			if req.PolicyPatch.RoundTimeoutSec != nil {
+				roundTimeout = *req.PolicyPatch.RoundTimeoutSec
+			}
+		} else if req.Policy != nil {
+			maxDispatches = req.Policy.MaxDispatchesPerRound
+			roundTimeout = req.Policy.RoundTimeoutSec
+		}
+		res, err := eng.StartGroupGoal(group.GroupGoalInput{
+			GroupRef:              req.Group,
+			Coordinator:           req.GoalCoordinator,
+			Objective:             req.Body,
+			MaxWaves:              req.MaxWaves,
+			MaxDispatchesPerRound: maxDispatches,
+			RoundTimeoutSec:       roundTimeout,
+		})
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		resp := group.Response{
+			OK:         true,
+			Group:      &res.Group,
+			Goal:       &res.Goal,
+			Message:    &res.Message,
+			Dispatches: res.Dispatches,
+		}
+		if req.Wait {
+			timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+			if timeout <= 0 {
+				timeout = time.Duration(res.Group.Policy.Normalize().RoundTimeoutSec) * time.Second
+			}
+			deadline := time.Now().Add(timeout)
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
+			ticker := time.NewTicker(150 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				latestGoal, gerr := eng.Store().GetGroupGoal(res.Group.ID, res.Message.Code)
+				if gerr == nil && latestGoal != nil {
+					resp.Goal = latestGoal
+					if latestGoal.Status != group.GroupGoalActive {
+						break
+					}
+				}
+				if r, rerr := eng.Store().Round(res.Group.ID, res.Message.Code); rerr == nil && r.Active == 0 {
+					activeGoal, _ := eng.Store().ActiveGroupGoal(res.Group.ID, res.Message.RoundSeq)
+					if activeGoal == nil {
+						break
+					}
+				}
+				if !time.Now().Before(deadline) {
+					resp.TimedOut = true
+					resp.OK = false
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return group.Response{}, ctx.Err()
+				case <-timer.C:
+					resp.TimedOut = true
+					resp.OK = false
+				case <-ticker.C:
+				}
+				if resp.TimedOut {
+					break
+				}
+			}
+		}
+		return resp, nil
 	case "group.history":
 		if req.SinceSeq < 0 || req.BeforeSeq < 0 {
 			return group.Response{}, invalidControl("sinceSeq and beforeSeq must be non-negative")

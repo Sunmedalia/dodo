@@ -32,6 +32,8 @@ func TestApplyAgentCLILimits(t *testing.T) {
 		{MaxSteps: config.MaxStepsPerTurnLimit + 1, MaxCostUSD: -1},
 		{MaxSteps: -1, MaxCostUSD: 1001},
 		{MaxSteps: -1, MaxCostUSD: -1, Timeout: -time.Second},
+		{MaxSteps: -1, MaxCostUSD: -1, Goal: true, Loop: true},
+		{MaxSteps: -1, MaxCostUSD: -1, Goal: true, GoalMaxIters: config.MaxGoalIterationsLimit + 1},
 	} {
 		if err := applyAgentCLILimits(&na, bad); err == nil {
 			t.Fatalf("expected validation error for %+v", bad)

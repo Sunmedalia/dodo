@@ -28,9 +28,12 @@ type Request struct {
 	Since                                 int64
 	Workflow                              *Workflow
 	Every                                 time.Duration
-	SourceGroupID                         string `json:"sourceGroupId,omitempty"`
-	SourceGroupRootCode                   string `json:"sourceGroupRootCode,omitempty"`
-	SourceGroupRoundSeq                   int64  `json:"sourceGroupRoundSeq,omitempty"`
+	SourceGroupID               string `json:"sourceGroupId,omitempty"`
+	SourceGroupRootCode         string `json:"sourceGroupRootCode,omitempty"`
+	SourceGroupRoundSeq         int64  `json:"sourceGroupRoundSeq,omitempty"`
+	SourceGroupCoordinatorID    string `json:"sourceGroupCoordinatorId,omitempty"`
+	SourceGroupCoordinatorAlias string `json:"sourceGroupCoordinatorAlias,omitempty"`
+	SourceGroupBatchID          string `json:"sourceGroupBatchId,omitempty"`
 }
 
 type Run struct {
@@ -57,11 +60,14 @@ type Task struct {
 	Reason              string      `json:"reason,omitempty"`
 	Attempts            []*Dispatch `json:"attempts,omitempty"`
 	Gates               []*Gate     `json:"gates,omitempty"`
-	SourceGroupID       string      `json:"sourceGroupId,omitempty"`
-	SourceGroupRootCode string      `json:"sourceGroupRootCode,omitempty"`
-	SourceGroupRoundSeq int64       `json:"sourceGroupRoundSeq,omitempty"`
-	GroupFeedbackPosted bool        `json:"groupFeedbackPosted,omitempty"`
-	GroupFeedbackStatus string      `json:"groupFeedbackStatus,omitempty"`
+	SourceGroupID               string      `json:"sourceGroupId,omitempty"`
+	SourceGroupRootCode         string      `json:"sourceGroupRootCode,omitempty"`
+	SourceGroupRoundSeq         int64       `json:"sourceGroupRoundSeq,omitempty"`
+	SourceGroupCoordinatorID    string      `json:"sourceGroupCoordinatorId,omitempty"`
+	SourceGroupCoordinatorAlias string      `json:"sourceGroupCoordinatorAlias,omitempty"`
+	SourceGroupBatchID          string      `json:"sourceGroupBatchId,omitempty"`
+	GroupFeedbackPosted         bool        `json:"groupFeedbackPosted,omitempty"`
+	GroupFeedbackStatus         string      `json:"groupFeedbackStatus,omitempty"`
 }
 
 type Dispatch struct {

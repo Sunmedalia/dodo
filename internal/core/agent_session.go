@@ -121,6 +121,8 @@ type AgentSnapshot struct {
 	ActiveTool                string
 	Items                     []TranscriptItem
 	Plan                      []acp.PlanEntry
+	Goal                      *harness.GoalState
+	Loop                      *harness.LoopState
 	Permissions               []*PendingPermission
 	InputTokens               int
 	OutputTokens              int
@@ -175,6 +177,10 @@ type AgentController struct {
 	allowedRules    map[string]bool
 	items           []TranscriptItem
 	plan            []acp.PlanEntry
+	goalState       *harness.GoalState
+	loopState       *harness.LoopState
+	loopCtrl        *agentLoopController
+	turnDoneCh      chan struct{}
 	permissions     []*PendingPermission
 	inputTokens     int
 	outputTokens    int
@@ -644,6 +650,9 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 			}
 			prev := a.runner
 			a.runner = nr
+			if nr != nil && nr.sess != nil {
+				a.goalState = cloneHarnessGoal(nr.sess.GoalState())
+			}
 			if prev != nil && prev != nr {
 				a.mcpStatuses = nil
 			}
@@ -1043,6 +1052,8 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 		TurnStartedAt:    a.turnStartedAt,
 		Items:            items,
 		Plan:             plan,
+		Goal:             cloneHarnessGoal(a.goalState),
+		Loop:             cloneHarnessLoop(a.loopState),
 		Permissions:      perms,
 		InputTokens:      a.inputTokens,
 		OutputTokens:     a.outputTokens,
@@ -1057,6 +1068,7 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 // External ACP agents are disabled.
 func (a *AgentController) SwitchAgent(agentID string) error {
 	agentID = strings.TrimSpace(agentID)
+	a.stopLoopController(true)
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -1073,6 +1085,8 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	a.resetUsageLocked()
 	old := a.runner
 	a.runner = nil
+	a.goalState = nil
+	a.loopState = nil
 	a.mcpStatuses = nil
 	a.pendingProviderRebuild = false
 	a.appliedCfgVersion = 0
@@ -1215,6 +1229,7 @@ func (a *AgentController) SetMode(mode string) error {
 
 // Clear resets the visual transcript and closes the underlying runner so the next prompt starts fresh.
 func (a *AgentController) Clear() error {
+	a.stopLoopController(true)
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -1227,6 +1242,8 @@ func (a *AgentController) Clear() error {
 	a.resetUsageLocked()
 	old := a.runner
 	a.runner = nil
+	a.goalState = nil
+	a.loopState = nil
 	a.mcpStatuses = nil
 	a.pendingProviderRebuild = false
 	a.appliedCfgVersion = 0
@@ -1437,6 +1454,7 @@ func (a *AgentController) sendTurn(parent context.Context, prompt string, focusP
 		}
 		a.turnActive = false
 		a.cancel = nil
+		a.signalTurnDoneLocked()
 		rebuildNative, _ := a.runner.(*nativeRunner)
 		needSync := rebuildNative != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
 		if ctx.Err() != nil {
@@ -1468,6 +1486,7 @@ func (a *AgentController) finishTurnError(err error) {
 	a.mu.Lock()
 	a.turnActive = false
 	a.cancel = nil
+	a.signalTurnDoneLocked()
 	a.state = "error"
 	a.lastError = err.Error()
 	a.appendItemLocked(TranscriptItem{
@@ -2534,11 +2553,13 @@ func (a *AgentController) RenderPlainText() string {
 }
 
 func (a *AgentController) Close() {
+	a.stopLoopController(true)
 	a.mu.Lock()
 	a.closed = true
 	if a.cancel != nil {
 		a.cancel()
 	}
+	a.signalTurnDoneLocked()
 	r := a.runner
 	a.runner = nil
 	a.mcpStatuses = nil

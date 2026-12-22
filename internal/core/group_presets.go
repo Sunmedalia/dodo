@@ -26,6 +26,8 @@ func presetPolicyToPatch(p *config.GroupPresetPolicy) *group.PolicyPatch {
 		AllowAgentBroadcast:   p.AllowAgentBroadcast,
 		AllowAgentPass:        p.AllowAgentPass,
 		ReplyTimeoutSec:       p.ReplyTimeoutSec,
+		ReportBackOnHandoff:   p.ReportBackOnHandoff,
+		MaxReportBackWaves:    p.MaxReportBackWaves,
 	}
 }
 

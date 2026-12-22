@@ -116,6 +116,17 @@ func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Memb
 	fields := strings.Fields(draft)
 	discuss := len(fields) > 0 && strings.EqualFold(fields[0], "/discuss") && len(draft) > len(fields[0])
 	anyMode := len(fields) > 0 && strings.EqualFold(fields[0], "/any") && len(draft) > len(fields[0])
+	goalMode := len(fields) > 0 && strings.EqualFold(fields[0], "/goal") && len(draft) > len(fields[0])
+	if goalMode {
+		coord, maxWaves, obj, err := parseGroupGoalSlashArgs(strings.TrimSpace(draft[len(fields[0]):]))
+		if err != nil {
+			return err.Error(), a.styles.Warning
+		}
+		if maxWaves <= 0 {
+			maxWaves = group.DefaultGoalMaxWaves
+		}
+		return fmt.Sprintf("Goal %s @%s (max %d waves)%s%s", a.arrowRight(), coord, maxWaves, a.dotSep(), obj), a.styles.Accent
+	}
 	if draft == "" || (strings.HasPrefix(draft, "/") && !discuss && !anyMode) {
 		if v.roundRef != "" && v.round != nil && draft == "" {
 			if w < 58 {

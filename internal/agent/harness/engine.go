@@ -52,6 +52,8 @@ const (
 	EventThinkingStart
 	EventStepReset
 	EventEffortChanged
+	EventGoalUpdate
+	EventLoopUpdate
 )
 
 // Event carries one streaming harness notification.
@@ -80,6 +82,8 @@ type Event struct {
 	Diffs                 []tools.FileDiff
 	TermTail              string
 	Plan                  []acp.PlanEntry
+	Goal                  *GoalState `json:",omitempty"`
+	Loop                  *LoopState `json:",omitempty"`
 	Mode                  string
 	Effort                string
 	SubagentID            string
@@ -238,6 +242,13 @@ type Session struct {
 	// subagents) for the active request so maxCostUSDPerTurn is enforced
 	// uniformly across every model call.
 	turnCostNano atomic.Int64
+
+	// Orthogonal run-mode overlay state (guarded by mu).
+	goalState       *GoalState
+	goalPauseReq    bool
+	goalIterOutcome string // "" | "completed" | "blocked"
+	goalIterProgressed bool
+	loopState       *LoopState
 }
 
 func (s *Session) costBudgetExceeded(maxCostUSD float64) bool {
@@ -361,6 +372,7 @@ func (s *Session) configureOptionalBuiltins(opts Options) {
 	}
 	s.registry.DeferIfPresent("load_skill")
 	s.registry.DeferIfPresent("mcp_tool_search")
+	s.registry.DeferIfPresent("goal_update")
 	if len(opts.Config.MCPServers) > 0 || (opts.WorkspaceMCPTrusted && hasWorkspaceMCPConfigFile(opts.Host)) {
 		s.registry.ActivateDeferred("mcp_tool_search")
 	}
@@ -390,6 +402,14 @@ func (s *Session) restoreFromStore() {
 	for _, n := range s.store.Nodes() {
 		if n.Usage != nil {
 			s.totalUsage.Add(*n.Usage)
+		}
+		if n.Kind == NodeMeta && n.MetaKind == "goal_state" && n.Goal != nil {
+			cp := cloneGoalState(n.Goal)
+			if cp.Status == GoalRunning {
+				// Never auto-resume paid autonomous loops across process restarts.
+				cp.Status = GoalPaused
+			}
+			s.goalState = cp
 		}
 	}
 	lineage := s.store.ActiveLineageNodes()
@@ -1263,6 +1283,8 @@ func AvailableCommands() []acp.AvailableCommand {
 		{Name: "mcp", Description: "Show MCP servers, connected tools, resources, and prompts"},
 		{Name: "memory", Description: "Show or reload loaded project instructions (DODO.md/AGENTS.md)"},
 		{Name: "init", Description: "Generate a project AGENTS.md guide from the current codebase"},
+		{Name: "goal", Description: "Autonomous goal mode: /goal [--max N] [--verify cmd] [--audit] <objective> | status|pause|resume|stop"},
+		{Name: "loop", Description: "Periodic or continuous loop: /loop [interval] [--max N] [--until cmd] <prompt> | status|pause|resume|now|stop"},
 	}
 }
 
@@ -1287,7 +1309,10 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 		s.activeCancel = nil
 		s.mu.Unlock()
 	}()
+	return s.promptSingleTurn(ctx, userPrompt, extraContext, focusPaths, images, true)
+}
 
+func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extraContext []string, focusPaths []string, images []llm.ContentPart, allowSlash bool) (stopReason string, turnErr error) {
 	trimmed := strings.TrimSpace(userPrompt)
 	if pending := s.cps().PendingRewind(); pending != "" {
 		fields := strings.Fields(trimmed)
@@ -1295,7 +1320,7 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 			return "error", fmt.Errorf("finish the interrupted rewind with /rewind %s", pending)
 		}
 	}
-	if strings.HasPrefix(trimmed, "/") {
+	if allowSlash && strings.HasPrefix(trimmed, "/") {
 		handled, rewritePrompt, stopReason, err := s.handleSlashCommand(ctx, trimmed)
 		if handled {
 			return stopReason, err
@@ -1547,6 +1572,11 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 			s.emit(Event{Kind: EventUserMessageInjected, TurnID: turnID, SystemKind: kind, Text: in.Text, Labels: in.Labels})
 		}
 		doom.Reset()
+		s.mu.Lock()
+		if s.goalState != nil && kind == queueKindSteering {
+			s.goalState.NoProgressCount = 0
+		}
+		s.mu.Unlock()
 		return nil
 	}
 
@@ -1577,6 +1607,10 @@ turnLoop:
 		cfgSnap = config.CloneNativeAgentConfig(s.cfg)
 		pinnedCutoff := s.microCompactCutoff
 		calibration := s.calibration
+		overlay := RunOverlay{
+			Goal: cloneGoalState(s.goalState),
+			Loop: cloneLoopState(s.loopState),
+		}
 		s.mu.Unlock()
 		stepProvider := provider
 		stepProviderID := providerID
@@ -1631,7 +1665,7 @@ turnLoop:
 			repoMap = s.ensureRepoMap(ctx)
 		}
 
-		sysSections := BuildSystemSectionsWithVerify(mode, s.runtimeConfigSnapshot().EffectiveAutoVerify(), s.host, pm, repoMap)
+		sysSections := BuildSystemSectionsWithOverlay(mode, s.runtimeConfigSnapshot().EffectiveAutoVerify(), overlay, s.host, pm, repoMap)
 		if s.mcpMgr != nil {
 			s.mcpMgr.LockToolPrefix()
 		}
@@ -2110,6 +2144,9 @@ turnLoop:
 		results, doomHalt, doomNotice, stepEdited := s.executeToolBatch(ctx, turnID, cfgSnap, pendingCalls, argErrs, doom, &checks, &stop)
 		if stepEdited {
 			editedAnyFile = true
+			s.mu.Lock()
+			s.goalIterProgressed = true
+			s.mu.Unlock()
 		}
 
 		toolMsg := llm.Message{Role: llm.RoleTool, Parts: results}

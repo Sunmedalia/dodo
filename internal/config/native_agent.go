@@ -316,6 +316,8 @@ type NativeAgentConfig struct {
 	MaxOutputTokens          int                          `json:"maxOutputTokens,omitempty"`
 	MaxStepsPerTurn          int                          `json:"maxStepsPerTurn,omitempty"`
 	MaxCostUSDPerTurn        float64                      `json:"maxCostUSDPerTurn,omitempty"`
+	GoalMaxIterations        int                          `json:"goalMaxIterations,omitempty"`
+	LoopDefaultMaxIterations int                          `json:"loopDefaultMaxIterations,omitempty"`
 	AutoCompact              *bool                        `json:"autoCompact,omitempty"`
 	CompactionThreshold      float64                      `json:"compactionThreshold,omitempty"`
 	AutoVerify               string                       `json:"autoVerify,omitempty"` // "" (default "on_failure") | "off" | "on_failure" | "always"
@@ -411,6 +413,36 @@ func (n NativeAgentConfig) EffectiveMaxSteps() int {
 		return MaxStepsPerTurnLimit
 	}
 	return n.MaxStepsPerTurn
+}
+
+// Goal/Loop default iteration limits and hard caps.
+const (
+	DefaultGoalMaxIterations        = 10
+	MaxGoalIterationsLimit          = 50
+	DefaultLoopMaxIterations        = 5
+	MaxLoopContinuousIterationsLimit = 100
+)
+
+// EffectiveGoalMaxIterations returns the default max iterations for /goal runs.
+func (n NativeAgentConfig) EffectiveGoalMaxIterations() int {
+	if n.GoalMaxIterations <= 0 {
+		return DefaultGoalMaxIterations
+	}
+	if n.GoalMaxIterations > MaxGoalIterationsLimit {
+		return MaxGoalIterationsLimit
+	}
+	return n.GoalMaxIterations
+}
+
+// EffectiveLoopDefaultMaxIterations returns the default max iterations for continuous /loop runs.
+func (n NativeAgentConfig) EffectiveLoopDefaultMaxIterations() int {
+	if n.LoopDefaultMaxIterations <= 0 {
+		return DefaultLoopMaxIterations
+	}
+	if n.LoopDefaultMaxIterations > MaxLoopContinuousIterationsLimit {
+		return MaxLoopContinuousIterationsLimit
+	}
+	return n.LoopDefaultMaxIterations
 }
 
 func (n NativeAgentConfig) EffectiveCompactionThreshold() float64 {
@@ -957,6 +989,12 @@ func (c *Config) normalizeNativeAgent() error {
 	}
 	if na.MaxCostUSDPerTurn < 0 || na.MaxCostUSDPerTurn > 1000 {
 		return fmt.Errorf("nativeAgent.maxCostUSDPerTurn must be between 0 and 1000")
+	}
+	if na.GoalMaxIterations < 0 || na.GoalMaxIterations > MaxGoalIterationsLimit {
+		return fmt.Errorf("nativeAgent.goalMaxIterations must be between 0 (default %d) and %d", DefaultGoalMaxIterations, MaxGoalIterationsLimit)
+	}
+	if na.LoopDefaultMaxIterations < 0 || na.LoopDefaultMaxIterations > MaxLoopContinuousIterationsLimit {
+		return fmt.Errorf("nativeAgent.loopDefaultMaxIterations must be between 0 (default %d) and %d", DefaultLoopMaxIterations, MaxLoopContinuousIterationsLimit)
 	}
 	if na.CompactionThreshold != 0 && (na.CompactionThreshold < 0.40 || na.CompactionThreshold > 0.95) {
 		return fmt.Errorf("nativeAgent.compactionThreshold must be between 0.40 and 0.95")

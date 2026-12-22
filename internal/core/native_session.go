@@ -443,6 +443,14 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		}
 	case harness.EventPlanUpdate:
 		a.plan = append([]acp.PlanEntry(nil), ev.Plan...)
+	case harness.EventGoalUpdate:
+		if ev.Goal != nil {
+			a.goalState = cloneHarnessGoal(ev.Goal)
+		}
+	case harness.EventLoopUpdate:
+		if ev.Loop != nil {
+			a.loopState = cloneHarnessLoop(ev.Loop)
+		}
 	case harness.EventToolStart:
 		title := NormalizeToolTitle(ev.ToolName, ev.Title, ev.RawInput, a.root, false)
 		a.upsertToolCallLocked(id, ev.ToolName, title, "running", "", 0).StepID = ev.MessageID

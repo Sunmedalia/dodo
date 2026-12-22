@@ -145,19 +145,32 @@ func joinHostPath(root, rel string, isRemote bool) string {
 	return filepath.Join(root, filepath.FromSlash(rel))
 }
 
+// RunOverlay carries orthogonal Goal or Loop runtime state rendered into the
+// dynamic system prompt section (after the static cache breakpoint) so toggling
+// or advancing a Goal/Loop never invalidates the cached static prefix.
+type RunOverlay struct {
+	Goal *GoalState
+	Loop *LoopState
+}
+
 // BuildSystemSections assembles cache-friendly, layered system prompt sections
 // using the default post-edit verification policy.
 func BuildSystemSections(mode string, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
-	return BuildSystemSectionsWithVerify(mode, config.DefaultNativeAgentConfig().EffectiveAutoVerify(), host, pm, repoMap)
+	return BuildSystemSectionsWithOverlay(mode, config.DefaultNativeAgentConfig().EffectiveAutoVerify(), RunOverlay{}, host, pm, repoMap)
 }
 
-// BuildSystemSectionsWithVerify assembles cache-friendly, layered system prompt sections:
+// BuildSystemSectionsWithVerify assembles cache-friendly, layered system prompt sections.
+func BuildSystemSectionsWithVerify(mode, autoVerify string, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
+	return BuildSystemSectionsWithOverlay(mode, autoVerify, RunOverlay{}, host, pm, repoMap)
+}
+
+// BuildSystemSectionsWithOverlay assembles cache-friendly, layered system prompt sections:
 //   - Section 0 (static, CachePoint=false): core Dodo Native Agent harness prompt + ACI rules
 //   - Section 1 (session-static, CachePoint=true): workspace env + AGENTS.md/rules/skills + session-pinned RepoMap
 //     (single cache breakpoint at the end of the static prefix covers Tools + Section 0 + Section 1)
-//   - Section 2 (dynamic, CachePoint=false): active mode & autoVerify directives so switching
-//     between Plan/Auto/Bypass or verify policies never invalidates the static prefix above it.
-func BuildSystemSectionsWithVerify(mode, autoVerify string, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
+//   - Section 2 (dynamic, CachePoint=false): active mode, autoVerify, and optional Goal/Loop directives
+//     so switching modes or advancing iterations never invalidates the static prefix above it.
+func BuildSystemSectionsWithOverlay(mode, autoVerify string, overlay RunOverlay, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
 	core := strings.TrimSpace(`You are dodo, an autonomous software engineering agent running inside Dodo.
 
 Core Operating Rules:
@@ -224,6 +237,13 @@ Core Operating Rules:
 		modeDirective = "CURRENT MODE: ASK (STRICTLY READ-ONLY). Answer questions accurately grounded in workspace code without modifying files or running shell commands. Batch parallel read-only tool calls (ListDir, Outline, Read, Glob, Grep, Git, and explore subagents) to inspect code quickly in minimal turns. Mutating tools (Edit, MultiEdit, Write, Bash, update_plan, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time — do NOT call them."
 	default: // "auto"
 		modeDirective = "CURRENT MODE: AUTO. Proceed with workspace edits, builds and tests without asking in chat. Let the tool request approval for risky commands, external paths or sensitive files according to policy. Batch independent reads. " + verifyClause
+	}
+
+	if overlay.Goal != nil && overlay.Goal.Status == GoalRunning {
+		modeDirective += "\n\n" + formatActiveGoalDirective(overlay.Goal)
+	}
+	if overlay.Loop != nil && overlay.Loop.Status == LoopRunning {
+		modeDirective += "\n\n" + formatActiveLoopDirective(overlay.Loop)
 	}
 
 	return []llm.SystemSection{

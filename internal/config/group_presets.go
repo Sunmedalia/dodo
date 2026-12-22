@@ -20,6 +20,8 @@ type GroupPresetPolicy struct {
 	AutoAgentMentions     *bool   `json:"autoAgentMentions,omitempty"`
 	AllowAgentBroadcast   *bool   `json:"allowAgentBroadcast,omitempty"`
 	AllowAgentPass        *bool   `json:"allowAgentPass,omitempty"`
+	ReportBackOnHandoff   *bool   `json:"reportBackOnHandoff,omitempty"`
+	MaxReportBackWaves    *int    `json:"maxReportBackWaves,omitempty"`
 	ReplyTimeoutSec       *int    `json:"replyTimeoutSec,omitempty"`
 }
 
@@ -68,6 +70,14 @@ func (p *GroupPresetPolicy) Clone() *GroupPresetPolicy {
 	if p.AllowAgentPass != nil {
 		v := *p.AllowAgentPass
 		cp.AllowAgentPass = &v
+	}
+	if p.ReportBackOnHandoff != nil {
+		v := *p.ReportBackOnHandoff
+		cp.ReportBackOnHandoff = &v
+	}
+	if p.MaxReportBackWaves != nil {
+		v := *p.MaxReportBackWaves
+		cp.MaxReportBackWaves = &v
 	}
 	if p.ReplyTimeoutSec != nil {
 		v := *p.ReplyTimeoutSec
@@ -259,6 +269,9 @@ func ValidateGroupPresets(presets map[string]GroupPreset) error {
 			}
 			if p.Policy.ReplyTimeoutSec != nil && (*p.Policy.ReplyTimeoutSec < 10 || *p.Policy.ReplyTimeoutSec > 3600) {
 				return fmt.Errorf("groupPresets.%s.policy.replyTimeoutSec: must be between 10 and 3600", rawID)
+			}
+			if p.Policy.MaxReportBackWaves != nil && (*p.Policy.MaxReportBackWaves < 0 || *p.Policy.MaxReportBackWaves > 20) {
+				return fmt.Errorf("groupPresets.%s.policy.maxReportBackWaves: must be between 0 and 20", rawID)
 			}
 		}
 		seenAliases := make(map[string]bool, len(p.Members))

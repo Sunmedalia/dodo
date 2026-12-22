@@ -426,9 +426,12 @@ func (r *Run) add(q Request) (*Task, error) {
 		Worktree:            q.Worktree,
 		Retries:             q.Retries,
 		Status:              "pending",
-		SourceGroupID:       q.SourceGroupID,
-		SourceGroupRootCode: q.SourceGroupRootCode,
-		SourceGroupRoundSeq: q.SourceGroupRoundSeq,
+		SourceGroupID:               q.SourceGroupID,
+		SourceGroupRootCode:         q.SourceGroupRootCode,
+		SourceGroupRoundSeq:         q.SourceGroupRoundSeq,
+		SourceGroupCoordinatorID:    q.SourceGroupCoordinatorID,
+		SourceGroupCoordinatorAlias: q.SourceGroupCoordinatorAlias,
+		SourceGroupBatchID:          q.SourceGroupBatchID,
 	}
 	r.Tasks = append(r.Tasks, t)
 	return t, nil
