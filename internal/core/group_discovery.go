@@ -1068,6 +1068,13 @@ func (m *WorkspaceManager) bindRestoredGroupSessions(panes []*Pane) error {
 			if mem.Source == group.SourceSpawned && (p.Kind == PaneTerminal || p.Kind == PaneAgent) {
 				m.mu.Lock()
 				p.OwnerGroupID = mem.GroupID
+				// Older snapshots omitted the group marker. Recover it only
+				// for hidden panes spawned in the background by this group.
+				if mem.ManagedHidden {
+					if i := p.tab.hiddenIndex(p.ID); i >= 0 {
+						p.tab.Hidden[i].GroupManaged = true
+					}
+				}
 				m.mu.Unlock()
 			}
 			bindGroupSession(store, disp, mem, p)

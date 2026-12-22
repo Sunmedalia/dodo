@@ -191,11 +191,12 @@ func dumpWorkspaceSpecLocked(ws *Workspace) daemon.MuxLayoutSpec {
 				axis = "vertical"
 			}
 			ts.HiddenPanes = append(ts.HiddenPanes, daemon.MuxHiddenPaneSpec{
-				Pane:     leaf,
-				Siblings: sibNodes,
-				Axis:     axis,
-				Ratio:    h.Ratio,
-				First:    h.First,
+				GroupManaged: h.GroupManaged,
+				Pane:         leaf,
+				Siblings:     sibNodes,
+				Axis:         axis,
+				Ratio:        h.Ratio,
+				First:        h.First,
 			})
 		}
 		spec.Tabs = append(spec.Tabs, ts)
@@ -705,12 +706,13 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 					ratio = 0.50
 				}
 				tab.Hidden = append(tab.Hidden, &HiddenPane{
-					PaneID:   p.ID,
-					Kind:     p.Kind,
-					Siblings: sibIDs,
-					Axis:     axis,
-					Ratio:    clampRatio(ratio),
-					First:    hs.First,
+					GroupManaged: hs.GroupManaged,
+					PaneID:       p.ID,
+					Kind:         p.Kind,
+					Siblings:     sibIDs,
+					Axis:         axis,
+					Ratio:        clampRatio(ratio),
+					First:        hs.First,
 				})
 				res.HiddenPanes++
 			}

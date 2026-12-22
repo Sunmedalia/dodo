@@ -411,3 +411,49 @@ func TestGroupNativeDodoBypassLifecycle(t *testing.T) {
 		t.Fatalf("expected attached pane to keep ask mode: att=%+v mode=%q err=%v", att, agentMode(existingPane.UID), err)
 	}
 }
+
+func TestGroupBypassStaysSeparateAfterSnapshotRestore(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.NativeAgent.DefaultMode = "ask"
+	opts := ManagerOptions{Root: root, Config: cfg, InboxPath: filepath.Join(root, "inbox", "test.jsonl"), SkipTermPTY: true}
+	m := NewWorkspaceManager(opts)
+	t.Cleanup(m.Close)
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := m.NewWorkspaceTabWithKind(PaneGroup)
+	m.BindGroupPane(room.ID, g.ID, "#"+g.Name)
+	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
+		Group: g.ID, AgentID: config.NativeAgentID, Alias: "reviewer", ManagedHidden: config.BoolPtr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := m.HideGroupSessions(g.ID, nil); err != nil || len(res.Hidden) != 1 {
+		t.Fatalf("hide: %+v, %v", res, err)
+	}
+	path := filepath.Join(root, "workbench.json")
+	if _, _, err := m.SaveWorkbenchSnapshot(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	snap, err := LoadWorkbenchSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = NewWorkspaceManager(opts)
+	t.Cleanup(m.Close)
+	if _, err := m.RestoreWorkbenchSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	member := m.PaneReferences()[m.WorkerPaneID(mem.PaneUID)]
+	if member == nil || member.Agent.Snapshot().Mode != "bypass" {
+		t.Fatal("restored member lost bypass")
+	}
+	ordinary := m.FocusKind(PaneAgent)
+	if ordinary == member || ordinary.Agent.Snapshot().Mode != "ask" {
+		t.Fatal("opening an ordinary agent reused the hidden bypass member")
+	}
+}
