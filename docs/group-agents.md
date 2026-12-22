@@ -28,7 +28,7 @@ Dodo 按本机交互式命令的帮助选择参数，仅为本次进程传参或
 | Codex | 保持 `--sandbox danger-full-access --ask-for-approval never`。支持时用 `-c` 信任当前工作目录或独立 worktree，并用 `--dangerously-bypass-hook-trust` 运行已启用的 hook。另可选 `workspace-write` 或 `read-only`，两者都按需审批。 |
 | Claude Code | `--dangerously-skip-permissions`，通过 `--settings` 跳过首次 bypass 警告。新目录可能仍需单独信任。 |
 | AGY | `--dangerously-skip-permissions`，用会话 `--settings` 设置 `trustedWorkspaces`。登录仍需本人完成。 |
-| OpenCode | `--auto` 保留明确拒绝的规则。若只有 mini 支持模型参数，优先用 `--standalone --auto` 和 `OPENCODE_CONFIG_CONTENT` 指定模型。已有内联配置或带变体等特殊模型名时保留 mini，只传它支持的参数。 |
+| OpenCode | `--auto` 保留明确拒绝的规则。若只有 mini 支持模型参数，Dodo 先在成员目录查询 `opencode models --standalone`。仅当完整模型 ID 匹配、主 Agent 没有冲突的模型设置且环境中不存在内联配置时，才用 `--standalone --auto` 和 `OPENCODE_CONFIG_CONTENT` 指定模型。无法确认模型、检测到冲突、带变体或已有内联配置时，保留 `mini --model`。若 mini 不支持自动审批，成员信息会显示警告。 |
 | Gemini | `--yolo` 或 `--approval-mode yolo`，并设置 `GEMINI_CLI_TRUST_WORKSPACE=true`。 |
 | Pi | `--approve` 和 `--mcp-project-servers allow` 处理项目信任与 MCP 服务。 |
 | Grok、Copilot、OMP | 分别优先使用 `--always-approve`、`--allow-all`、`--auto-approve`。 |
@@ -37,7 +37,7 @@ Dodo 按本机交互式命令的帮助选择参数，仅为本次进程传参或
 | Kiro | 为 `chat` 探测 `--trust-all-tools` 和 `--trust-workspace`。 |
 | Amp、Droid | 仅在交互式帮助列出时分别使用 `--dangerously-allow-all`、`--skip-permissions-unsafe`。不会改用单次执行的 `exec`。 |
 
-没有检测到适用的免确认参数时，Dodo 保留交互会话并在成员信息中显示提示（JSON 字段 `launchWarning`）。遇到 **Needs approval**，可打开成员窗格检查。若 `full` 成员在启动或执行中持续等待审批达到 30 秒，当前派发失败并释放并行名额。Dodo 不代按确认键，也不关闭窗格。处理登录或信任提示后，可重试该任务。
+没有检测到适用的免确认参数时，Dodo 保留交互会话并在成员信息中显示提示（JSON 字段 `launchWarning`）。遇到 **Needs approval**，可打开成员窗格检查。若 `full` 成员在启动或执行中持续等待审批达到 30 秒，当前派发失败并释放并行名额。等待期间仍接收 Stop hook。超时前会再检查当前提示和已完成的标记回复。Dodo 不代按确认键，也不关闭窗格。处理登录或信任提示后，可重试该任务。
 
 ## 参数与选项来源
 

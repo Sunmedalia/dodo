@@ -876,6 +876,25 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			return passOK
 		}
 	}
+	finishStop := func(hookMsg string) {
+		if jobCtx.Err() != nil {
+			return
+		}
+		if d.settleMarkedOrHook(jobCtx, dispID, hookMsg, marked) {
+			return
+		}
+		// Empty Hook Stop: fall through to Tier 3 PTY delta immediately.
+		afterCap, cerr := d.mgr.muxCapture(daemon.MuxCaptureRequest{
+			Target:          paneRef,
+			ScrollbackLines: 400,
+			JoinWrapped:     true,
+		})
+		if cerr != nil {
+			_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, cerr.Error())
+		} else {
+			d.settleFromPTYCapture(dispID, preCap.Text, afterCap.Text, triggerLine, marked)
+		}
+	}
 	for remaining > 0 {
 		if jobCtx.Err() != nil {
 			return
@@ -916,20 +935,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			return
 		case hookMsg := <-stopCh:
 			waitCancel()
-			if d.settleMarkedOrHook(jobCtx, dispID, hookMsg, marked) {
-				return
-			}
-			// Empty Hook Stop: fall through to Tier 3 PTY delta immediately.
-			afterCap, cerr := d.mgr.muxCapture(daemon.MuxCaptureRequest{
-				Target:          paneRef,
-				ScrollbackLines: 400,
-				JoinWrapped:     true,
-			})
-			if cerr != nil {
-				_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, cerr.Error())
-			} else {
-				d.settleFromPTYCapture(dispID, preCap.Text, afterCap.Text, triggerLine, marked)
-			}
+			finishStop(hookMsg)
 			return
 		case wr := <-waitDone:
 			waitCancel()
@@ -940,11 +946,23 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 					summary = wr.BlockInfo.Summary
 				}
 				_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchPermission, summary)
-				timedOut := d.waitWhileBlocked(jobCtx, paneRef, member.AgentID, approvalTimeout)
+				hook, timedOut := d.waitWhileBlocked(jobCtx, paneUID, member.AgentID, approvalTimeout, stopCh)
 				if jobCtx.Err() != nil {
 					return
 				}
+				if hook != nil {
+					finishStop(*hook)
+					return
+				}
 				if timedOut {
+					// A marked PTY answer can arrive before the permission
+					// indicator clears even if no Stop hook is installed.
+					if marked {
+						if cap, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneUID, ScrollbackLines: 400, JoinWrapped: true}); err == nil && hasMarkedGroupOutcome(dispID, preCap.Text, cap.Text) {
+							d.settleFromPTYCapture(dispID, preCap.Text, cap.Text, triggerLine, true)
+							return
+						}
+					}
 					_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, fmt.Sprintf("%s: approval timed out after %s (%s); open the member pane and retry", member.AgentID, approvalTimeout, summary))
 					return
 				}
@@ -1098,7 +1116,9 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 	}
 }
 
-func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID string, timeout time.Duration) (timedOut bool) {
+// A nil hook distinguishes resuming the turn from an empty Stop event,
+// which requests PTY capture. Never let a pending Stop lose to the deadline.
+func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID string, timeout time.Duration, stopCh <-chan string) (hook *string, timedOut bool) {
 	// Attached and explicitly interactive sessions keep waiting for a person.
 	var deadline <-chan time.Time
 	if timeout > 0 {
@@ -1111,40 +1131,54 @@ func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID
 	for {
 		select {
 		case <-ctx.Done():
-			return false
+			return nil, false
+		case msg := <-stopCh:
+			return &msg, false
 		case <-deadline:
-			return true
+			blocked := d.groupStillBlocked(paneRef, agentID)
+			select {
+			case msg := <-stopCh:
+				return &msg, false
+			default:
+				return nil, blocked
+			}
 		case <-ticker.C:
-			capInfo, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneRef})
-			if err != nil || capInfo.Exited {
-				return false
+			if !d.groupStillBlocked(paneRef, agentID) {
+				return nil, false
 			}
-			if capInfo.Blocked || capInfo.ExternalAgentState == "permission" {
-				continue
-			}
-			if capInfo.Kind == string(PaneTerminal) && capInfo.Idle != nil && !*capInfo.Idle {
-				detAgent := agentID
-				if capInfo.DetectedAgent != nil && capInfo.DetectedAgent.ID != "" {
-					detAgent = capInfo.DetectedAgent.ID
-				} else if capInfo.ExternalAgent != "" {
-					detAgent = capInfo.ExternalAgent
-				}
-				if terminal.ClassifyScreenState(capInfo.Lines, terminal.ScreenClassifyOptions{
-					Agent:         detAgent,
-					CommandActive: true,
-					BypassQuiet:   true,
-				}).State == "blocked" {
-					continue
-				}
-				if agentID == "codex" {
-					if _, menu := codexComposerState(capInfo.Lines); menu {
-						continue
-					}
-				}
-			}
-			return false
 		}
 	}
+}
+
+func (d *groupDispatcher) groupStillBlocked(paneRef, agentID string) bool {
+	capInfo, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneRef})
+	if err != nil || capInfo.Exited {
+		return false
+	}
+	if capInfo.Blocked || capInfo.ExternalAgentState == "permission" {
+		return true
+	}
+	if capInfo.Kind == string(PaneTerminal) && capInfo.Idle != nil && !*capInfo.Idle {
+		detAgent := agentID
+		if capInfo.DetectedAgent != nil && capInfo.DetectedAgent.ID != "" {
+			detAgent = capInfo.DetectedAgent.ID
+		} else if capInfo.ExternalAgent != "" {
+			detAgent = capInfo.ExternalAgent
+		}
+		if terminal.ClassifyScreenState(capInfo.Lines, terminal.ScreenClassifyOptions{
+			Agent:         detAgent,
+			CommandActive: true,
+			BypassQuiet:   true,
+		}).State == "blocked" {
+			return true
+		}
+		if agentID == "codex" {
+			if _, menu := codexComposerState(capInfo.Lines); menu {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d *groupDispatcher) settleFromPTYCapture(dispID, beforeText, afterText, triggerLine string, marked bool) {

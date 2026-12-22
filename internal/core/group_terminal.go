@@ -194,11 +194,28 @@ func (d *groupDispatcher) deferAckCodexSubmit(memberID string, s *terminal.Sessi
 // Evaluate only the live viewport, never the command history. Login choices
 // (notably AGY) may otherwise look like an idle composer to a PTY.
 func groupLoginPrompt(lines []string) bool {
-	for _, line := range lines {
-		switch strings.ToLower(strings.TrimSpace(line)) {
+	// A heading quoted in a previous reply can stay visible above an idle
+	// composer. Only recognize it in the active prompt or a trailing menu.
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	choice := false
+	for i := len(lines) - 1; i >= max(0, len(lines)-10); i-- {
+		line := strings.ToLower(strings.TrimSpace(lines[i]))
+		switch line {
 		case "select login method:", "select login method", "sign in to chatgpt", "please sign in to continue", "choose login method:":
-			return true
+			return i == len(lines)-1 || choice
+		case "":
+			continue
 		}
+		if strings.Contains(line, "enter") && (strings.Contains(line, "select") || strings.Contains(line, "navigate")) {
+			continue
+		}
+		option := strings.TrimLeft(line, "›❯> ")
+		if len(option) < 3 || option[0] < '0' || option[0] > '9' || (option[1] != '.' && option[1] != ')') {
+			return false
+		}
+		choice = true
 	}
 	return false
 }

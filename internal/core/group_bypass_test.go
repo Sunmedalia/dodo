@@ -78,7 +78,17 @@ func TestGroupOpenCodeAuto(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "opencode")
 	if err := os.WriteFile(bin, []byte(`#!/bin/sh
-if [ "$1" = mini ]; then echo ' --model'; else printf '  mini  interactive\n  --standalone\n  --auto\n'; fi
+case "$1" in
+ models)
+   [ "$2" = --standalone ] && [ -f ./catalog ] || exit 1
+   cat ./catalog
+   exit "${CATALOG_STATUS:-0}" ;;
+ debug)
+   [ "$2" = agents ] && [ "$3" = --standalone ] || exit 1
+   cat ./agents ;;
+ mini) printf ' --model\n --standalone\n' ;;
+ *) printf '  mini  interactive\n  --standalone\n  --auto\n' ;;
+esac
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -88,13 +98,55 @@ if [ "$1" = mini ]; then echo ' --model'; else printf '  mini  interactive\n  --
 		warning := configureGroupLaunch(t.Context(), &opts, "opencode", "full", dir, "provider/id")
 		return opts, warning
 	}
-	opts, warn := launch("")
-	if warn != "" || !slices.Equal(opts.programArgs, []string{"--standalone", "--auto"}) || !slices.Equal(opts.ExtraEnv, []string{`OPENCODE_CONFIG_CONTENT={"model":"provider/id"}`}) {
-		t.Fatal(warn, opts)
+	for _, tc := range []struct {
+		name, catalog, status, content, agents string
+		auto                                   bool
+	}{
+		{"exact match", "provider/id-more\nprovider/id\r\n", "0", "", `[{"mode":"primary"},{"mode":"subagent","model":{"id":"other"}}]`, true},
+		{"matching primary", "provider/id", "0", "", `[{"mode":"primary","model":{"id":"id","providerID":"provider"}}]`, true},
+		{"agent override", "provider/id", "0", "", `[{"mode":"primary","model":{"id":"other","providerID":"provider"}}]`, false},
+		{"different provider", "provider/id", "0", "", `[{"mode":"all","model":{"id":"id","providerID":"other"}}]`, false},
+		{"unknown agent settings", "provider/id", "0", "", "unavailable", false},
+		{"similar id", "provider/id-more\nother/id\n", "0", "", `[{"mode":"primary"}]`, false},
+		{"failed listing", "provider/id\n", "1", "", `[{"mode":"primary"}]`, false},
+		{"empty catalog", "", "0", "", `[{"mode":"primary"}]`, false},
+		{"existing config", "provider/id\n", "0", `{"permission":"deny"}`, `[{"mode":"primary"}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, "catalog"), []byte(tc.catalog), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "agents"), []byte(tc.agents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CATALOG_STATUS", tc.status)
+			opts, warn := launch(tc.content)
+			if tc.auto {
+				if warn != "" || !slices.Equal(opts.programArgs, []string{"--standalone", "--auto"}) || !slices.Equal(opts.ExtraEnv, []string{`OPENCODE_CONFIG_CONTENT={"model":"provider/id"}`}) {
+					t.Fatal(warn, opts)
+				}
+			} else if !strings.Contains(warn, "mini") || !slices.Equal(opts.programArgs, []string{"mini", "--model", "provider/id", "--standalone"}) || len(opts.ExtraEnv) != 0 {
+				t.Fatal("lost explicit model or overrode user config", warn, opts)
+			}
+		})
 	}
-	opts, warn = launch(`{"permission":"deny"}`)
-	if warn == "" || !slices.Equal(opts.programArgs, []string{"mini", "--model", "provider/id"}) || len(opts.ExtraEnv) > 0 {
-		t.Fatal("clobbered user configuration or passed unsupported mini flag", warn, opts)
+}
+
+func TestGroupLoginMenuRequiresLivePrompt(t *testing.T) {
+	for _, tc := range []struct {
+		agent, screen string
+		blocked       bool
+	}{
+		{"codex", "Example UX strings\nSign in to ChatGPT\nOther output\n› Ask Codex", false},
+		{"agy", "Select login method:\n> 1. Continue with Google\n2. Use enterprise SSO\n↑/↓ Navigate · enter Select\n\n", true},
+		{"agy", "Select login method:\n> 1. Continue with Google\n2. Use enterprise SSO\n› Ask anything", false},
+		{"claude", "Please sign in to continue\n❯", false},
+		{"claude", "Please sign in to continue\n\n", true},
+	} {
+		lines := strings.Split(tc.screen, "\n")
+		if blocked := groupStartupBlock(tc.agent, lines) != ""; blocked != tc.blocked {
+			t.Errorf("blocked = %v for %q", blocked, tc.screen)
+		}
 	}
 }
 
@@ -102,11 +154,14 @@ func TestGroupUnattendedBlockedDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		agent, screen, want string
 		midTurn             bool
+		completion          string
 	}{
-		{"agy", "Select login method:\r\n> 1. Continue with Google\r\n2. Use enterprise SSO", "authentication", false},
-		{"claude", "Accessing workspace:\r\n❯ No, exit\r\n  Yes, I trust this folder\r\nEnter to confirm", "startup", false},
-		{"codex", "Trust this folder?\r\n› 1. Trust and continue\r\nEnter to confirm", "startup", false},
-		{"codex", "Approve command execution?\r\n› 1. Yes\r\n2. No\r\nEnter to confirm", "approval timed out", true},
+		{"agy", "Select login method:\r\n> 1. Continue with Google\r\n2. Use enterprise SSO", "authentication", false, ""},
+		{"claude", "Accessing workspace:\r\n❯ No, exit\r\n  Yes, I trust this folder\r\nEnter to confirm", "startup", false, ""},
+		{"codex", "Trust this folder?\r\n› 1. Trust and continue\r\nEnter to confirm", "startup", false, ""},
+		{"codex", "Approve command execution?\r\n› 1. Yes\r\n2. No\r\nEnter to confirm", "approval timed out", true, ""},
+		{"codex", "Approve command execution?\r\n› 1. Yes\r\n2. No\r\nEnter to confirm", "stop during approval", true, group.CaptureHookStop},
+		{"codex", "Approve command execution?\r\n› 1. Yes\r\n2. No\r\nEnter to confirm", "PTY before deadline", true, group.CapturePTYCapture},
 	} {
 		t.Run(tc.agent+"-"+tc.want, func(t *testing.T) {
 			m, e, g := groupFixture(t)
@@ -150,22 +205,40 @@ func TestGroupUnattendedBlockedDispatch(t *testing.T) {
 				defer close(done)
 				d.runJob(groupDispatchJob{ctx: ctx, g: g, trigger: post.Message, dispatch: dsp})
 			}()
-			if tc.midTurn {
+			waitFor := func(status string) {
+				t.Helper()
 				for {
 					cur, _ := e.Store().GetDispatch(dsp.ID)
-					if cur.Status == group.DispatchWorking {
-						break
+					if cur.Status == status {
+						return
 					}
 					if ctx.Err() != nil || group.IsTerminalDispatchStatus(cur.Status) {
-						t.Fatalf("never started: %+v", cur)
+						t.Fatalf("never reached %s: %+v", status, cur)
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
+			}
+			if tc.midTurn {
+				waitFor(group.DispatchWorking)
 				feed(tc.screen)
+				if tc.completion != "" {
+					waitFor(group.DispatchPermission)
+					// Leave the menu visible to model a stale permission signal.
+					reply := "BEGIN-" + dsp.ID + "\r\n\r\nfinished\r\n\r\nEND-" + dsp.ID
+					if tc.completion == group.CaptureHookStop {
+						m.notifyGroupHookStop(p.UID, "done", map[string]any{"last_assistant_message": reply})
+					} else {
+						feed(reply + "\r\n" + tc.screen)
+					}
+				}
 			}
 			<-done
 			cur, err := e.Store().GetDispatch(dsp.ID)
-			if err != nil || cur.Status != group.DispatchFailed || !strings.Contains(cur.ErrorText, tc.want) {
+			if tc.completion != "" {
+				if err != nil || cur.Status != group.DispatchReplied || cur.CaptureSource != tc.completion {
+					t.Fatal(cur, err)
+				}
+			} else if err != nil || cur.Status != group.DispatchFailed || !strings.Contains(cur.ErrorText, tc.want) {
 				t.Fatal(cur, err)
 			}
 			if !tc.midTurn && backend.String() != "" {

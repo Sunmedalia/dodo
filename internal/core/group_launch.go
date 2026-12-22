@@ -143,10 +143,11 @@ func droidGroupSettings(model, effort string) (string, error) {
 
 // Probe the same executable and interactive subcommand we will actually run.
 // In particular, flags on "exec" and "run" often don't exist on the TUI.
-func groupCLIHelp(ctx context.Context, bin string, subcommands ...string) string {
+func groupCLIHelp(ctx context.Context, bin, root string, subcommands ...string) string {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, append(subcommands, "--help")...)
+	cmd.Dir = root
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -174,6 +175,67 @@ func groupCLIFlag(help, flag string) bool {
 	return false
 }
 
+// The root OpenCode TUI treats a configured model as a preference and can
+// silently select a different provider. Require an exact match from the same
+// project's standalone catalog before replacing an explicit --model argument.
+func openCodeCanUseRoot(ctx context.Context, bin, root, model string) bool {
+	provider, id, ok := strings.Cut(model, "/")
+	if !ok || provider == "" || id == "" || strings.ContainsAny(model, "{}# \t") {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	probe := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, bin, append(args, "--standalone")...)
+		cmd.Dir = root
+		cmd.Env = append(cmd.Environ(), "NO_COLOR=1", "CLICOLOR=0")
+		cmd.WaitDelay = time.Second
+		return cmd.Output()
+	}
+	catalog, err := probe("models")
+	if err != nil {
+		return false
+	}
+	listed := false
+	for line := range strings.SplitSeq(string(catalog), "\n") {
+		if strings.TrimSpace(line) == model {
+			listed = true
+			break
+		}
+	}
+	if !listed {
+		return false
+	}
+
+	// An agent-level model takes precedence over the root preference. If we
+	// cannot rule out a conflicting primary, keep mini's explicit --model.
+	raw, err := probe("debug", "agents")
+	if err != nil {
+		return false
+	}
+	var agents []struct {
+		Mode  string
+		Model *struct{ ID, ProviderID string }
+	}
+	if json.Unmarshal(raw, &agents) != nil {
+		return false
+	}
+	primary := false
+	for _, a := range agents {
+		if a.Mode == "subagent" {
+			continue
+		}
+		if a.Mode != "primary" && a.Mode != "all" {
+			return false
+		}
+		primary = true
+		if a.Model != nil && (a.Model.ProviderID != provider || a.Model.ID != id) {
+			return false
+		}
+	}
+	return primary
+}
+
 // configureGroupLaunch only affects this terminal's argv and environment.
 // A missing flag should leave a usable interactive pane and a visible warning.
 func configureGroupLaunch(ctx context.Context, opts *terminalSpawnOpts, agent, mode, root, model string) string {
@@ -191,15 +253,14 @@ func configureGroupLaunch(ctx context.Context, opts *terminalSpawnOpts, agent, m
 	}
 	var help string
 	if agent == "kiro" {
-		help = groupCLIHelp(ctx, opts.program, "chat")
+		help = groupCLIHelp(ctx, opts.program, root, "chat")
 	} else {
-		help = groupCLIHelp(ctx, opts.program)
+		help = groupCLIHelp(ctx, opts.program, root)
 	}
 	if agent == "opencode" && model != "" && !groupCLIFlag(help, "--model") && strings.Contains(help, "mini ") {
 		// OpenCode 2.x exposes --model on mini but --auto on the root.
-		// A private server reads the per-process model without changing the
-		// shared service. Never displace user config or expand config tokens.
-		if full && groupCLIFlag(help, "--auto") && groupCLIFlag(help, "--standalone") && os.Getenv("OPENCODE_CONFIG_CONTENT") == "" && !strings.ContainsAny(model, "{}#") {
+		// Preserve user-supplied inline config and keep variants on mini.
+		if full && groupCLIFlag(help, "--auto") && groupCLIFlag(help, "--standalone") && os.Getenv("OPENCODE_CONFIG_CONTENT") == "" && openCodeCanUseRoot(ctx, opts.program, root, model) {
 			cfg, _ := json.Marshal(map[string]string{"model": model})
 			opts.ExtraEnv = append(opts.ExtraEnv, "OPENCODE_CONFIG_CONTENT="+string(cfg))
 			opts.programArgs = []string{"--standalone", "--auto"}
@@ -207,8 +268,17 @@ func configureGroupLaunch(ctx context.Context, opts *terminalSpawnOpts, agent, m
 		}
 		opts.programArgs = append([]string{"mini"}, opts.programArgs...)
 		if full {
-			help = groupCLIHelp(ctx, opts.program, "mini")
+			help = groupCLIHelp(ctx, opts.program, root, "mini")
+			// Use the same isolated server on fallback, so mini does not
+			// depend on the user's background service being available.
+			if groupCLIFlag(help, "--standalone") {
+				opts.programArgs = append(opts.programArgs, "--standalone")
+			}
+			if warning := applyGroupBypass(opts, agent, root, help); warning != "" {
+				return "Preserved explicit OpenCode model via mini. Automatic approval unavailable for this launch."
+			}
 		}
+		return ""
 	}
 	if !full {
 		return ""
