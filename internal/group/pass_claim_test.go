@@ -243,10 +243,10 @@ func TestAnyValidationAndFirstReplyWins(t *testing.T) {
 		t.Fatalf("expected 2 cancelled siblings with bob wasWorking=true, got count=%d bob=%v", cancelledCount, bobWasWorking)
 	}
 
-	// Late reply from bob gets Settled=false and is NOT appended.
+	// Late reply from bob gets Settled=false, surfaces cancellation warning, and is NOT appended.
 	late, err := eng.SettleReplyDetailed(SettleInput{DispatchID: follow.Dispatches[1].ID, PaneUID: members[1].PaneUID, Body: "bob too late"})
-	if err != nil || late.Settled {
-		t.Fatalf("expected late reply rejected, got %+v err=%v", late, err)
+	if err != nil || late.Settled || !strings.Contains(late.Warning, "answered by @alice") {
+		t.Fatalf("expected late reply rejected with answered-by warning, got %+v err=%v", late, err)
 	}
 	msgs, err := store.ListMessages(g.ID, 0, 50)
 	if err != nil {
@@ -314,6 +314,10 @@ func TestClaimDispatchAtomicAndConcurrency(t *testing.T) {
 	if err != nil || !pr.Settled || !pr.AllPassed || pr.NoticeMessage == nil || !strings.Contains(pr.NoticeMessage.Body, "No member replied") {
 		t.Fatalf("expected zero-reply notice when claimer passes, got %+v err=%v", pr, err)
 	}
+	// Re-claiming after passing fails because the dispatch is terminal.
+	if _, err := eng.ClaimDispatch(ClaimInput{DispatchID: race.Dispatches[winIdx].ID, PaneUID: members[winIdx].PaneUID}); err == nil || !strings.Contains(err.Error(), "already finished") {
+		t.Fatalf("expected re-claim after pass rejected as already finished, got %v", err)
+	}
 	rt.mu.Lock()
 	cancelCalls := len(rt.cancelled)
 	rt.mu.Unlock()
@@ -330,9 +334,18 @@ func TestClaimDispatchAtomicAndConcurrency(t *testing.T) {
 	if err != nil || !cr.Claimed {
 		t.Fatal(cr, err)
 	}
+	// Late loser replying after claim gets Settled=false with claimed-by warning.
+	lateClaim, err := eng.SettleReplyDetailed(SettleInput{DispatchID: race2.Dispatches[1].ID, PaneUID: members[1].PaneUID, Body: "bob too late after claim"})
+	if err != nil || lateClaim.Settled || !strings.Contains(lateClaim.Warning, "claimed by @alice") {
+		t.Fatalf("expected late reply after claim rejected with claimed-by warning, got %+v err=%v", lateClaim, err)
+	}
 	sr, err := eng.SettleReplyDetailed(SettleInput{DispatchID: race2.Dispatches[0].ID, PaneUID: members[0].PaneUID, Body: "done"})
 	if err != nil || !sr.Settled {
 		t.Fatalf("claimer reply failed: %+v err=%v", sr, err)
+	}
+	// Re-claiming after replying fails because the dispatch is terminal.
+	if _, err := eng.ClaimDispatch(ClaimInput{DispatchID: race2.Dispatches[0].ID, PaneUID: members[0].PaneUID}); err == nil || !strings.Contains(err.Error(), "already finished") {
+		t.Fatalf("expected re-claim after reply rejected as already finished, got %v", err)
 	}
 	_ = store
 }

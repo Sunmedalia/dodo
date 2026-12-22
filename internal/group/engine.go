@@ -849,7 +849,11 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 		if IsTerminalDispatchStatus(d.Status) {
 			// Already settled by a higher-priority tier (e.g. CLI reply before Hook Stop).
 			e.store.mu.Unlock()
-			return SettleResult{Dispatch: d, Settled: false}, nil
+			var warn string
+			if d.Status == DispatchCancelled && strings.TrimSpace(d.ErrorText) != "" {
+				warn = d.ErrorText
+			}
+			return SettleResult{Dispatch: d, Settled: false, Warning: warn}, nil
 		}
 		disp = d
 		hasDispatch = true
@@ -1537,6 +1541,10 @@ func (e *Engine) ClaimDispatch(in ClaimInput) (ClaimResult, error) {
 	cerr := tx.QueryRow(`SELECT dispatch_id, member_alias FROM group_trigger_claims WHERE trigger_msg_code = ?`, trig.Code).Scan(&existingDispID, &existingAlias)
 	switch {
 	case cerr == nil && existingDispID == disp.ID:
+		if IsTerminalDispatchStatus(disp.Status) {
+			e.store.mu.Unlock()
+			return ClaimResult{}, errors.New("dispatch is already finished")
+		}
 		e.store.mu.Unlock()
 		return ClaimResult{Claimed: true, WinnerAlias: member.Alias, Dispatch: disp}, nil
 	case cerr == nil && existingDispID != disp.ID:
