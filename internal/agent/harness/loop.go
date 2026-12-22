@@ -527,6 +527,12 @@ func RunLoop(parent context.Context, s *Session, cfg LoopConfig, onState func(Lo
 		state.TotalCostNano += s.turnCostNano.Load()
 
 		if turnErr != nil || stopReason == "error" {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				state.Status = LoopCompleted
+				state.LastOutcome = "timeout"
+				publish()
+				return state, nil
+			}
 			if errors.Is(turnErr, context.Canceled) || ctx.Err() != nil {
 				state.Status = LoopCancelled
 				state.LastOutcome = "cancelled"
@@ -547,8 +553,13 @@ func RunLoop(parent context.Context, s *Session, cfg LoopConfig, onState func(Lo
 				return state, lastErr
 			}
 		} else if stopReason == acp.StopReasonCancelled {
-			state.Status = LoopCancelled
-			state.LastOutcome = "cancelled"
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				state.Status = LoopCompleted
+				state.LastOutcome = "timeout"
+			} else {
+				state.Status = LoopCancelled
+				state.LastOutcome = "cancelled"
+			}
 			publish()
 			return state, nil
 		} else {

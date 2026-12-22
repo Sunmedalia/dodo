@@ -87,3 +87,74 @@ func TestRunNativeAgentCLITimeoutExitsIncomplete(t *testing.T) {
 		t.Fatalf("timeout not enforced")
 	}
 }
+
+type goalCompleteCLIProvider struct{ stubCLIProvider }
+
+func (goalCompleteCLIProvider) Stream(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+	// On first call with goal_update available, emit complete; otherwise return text.
+	hasGoal := false
+	for _, ts := range req.Tools {
+		if ts.Name == "goal_update" {
+			hasGoal = true
+			break
+		}
+	}
+	if hasGoal && len(req.Messages) == 1 {
+		emit(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "g1", ToolName: "goal_update"})
+		emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "g1", ToolName: "goal_update", Args: []byte(`{"action":"complete","summary":"cli goal ok"}`)})
+		return llm.Usage{}, "tool_use", nil
+	}
+	emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "ok"})
+	return llm.Usage{}, "end_turn", nil
+}
+
+func TestRunNativeAgentCLIGoalAndLoopDefaultMaxCost(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+
+	origFactory := newAgentCLIProvider
+	newAgentCLIProvider = func(_ string, _ config.LLMProviderConfig, _, _ string) (llm.Provider, error) {
+		return goalCompleteCLIProvider{}, nil
+	}
+	defer func() { newAgentCLIProvider = origFactory }()
+
+	cfg := config.Default()
+	cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+	cfg.NativeAgent = config.DefaultNativeAgentConfig()
+	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
+		"anthropic": {Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com"},
+	}
+	cfg.NativeAgent.Models = []config.ModelConfig{
+		{ID: "claude-sonnet-4-6", Provider: "anthropic"},
+	}
+	cfg.AgentSecrets = map[string]string{"anthropic": "sk-test-cli"}
+
+	// Default MaxCostUSD: -1 must normalize to 0 (unlimited) instead of failing NormalizeLoopConfig.
+	code, err := runNativeAgentCLI(cfg, agentCLIOptions{
+		Prompt:     "tick",
+		Workspace:  t.TempDir(),
+		JSONOutput: true,
+		MaxSteps:   -1,
+		MaxCostUSD: -1,
+		Loop:       true,
+		LoopMax:    1,
+	})
+	if err != nil || code != agentExitOK {
+		t.Fatalf("default --agent-loop = (%d, %v), want (%d, nil)", code, err, agentExitOK)
+	}
+
+	code, err = runNativeAgentCLI(cfg, agentCLIOptions{
+		Prompt:       "finish",
+		Workspace:    t.TempDir(),
+		JSONOutput:   true,
+		MaxSteps:     -1,
+		MaxCostUSD:   -1,
+		Goal:         true,
+		GoalMaxIters: 2,
+	})
+	if err != nil || code != agentExitOK {
+		t.Fatalf("default --agent-goal = (%d, %v), want (%d, nil)", code, err, agentExitOK)
+	}
+}

@@ -771,12 +771,19 @@ func (a *App) openGroupGoalModal(v *groupPaneView) {
 		return
 	}
 	opts := make([]string, 0, len(members))
-	coordIdx := 0
+	coordIdx := -1
 	for i, m := range members {
 		opts = append(opts, "@"+m.Alias)
-		if m.Admin || strings.EqualFold(m.AgentID, config.NativeAgentID) {
+		isMarked := m.AgentID == "codex" || m.AgentID == "agy"
+		if isMarked {
+			continue
+		}
+		if coordIdx < 0 || m.Admin || strings.EqualFold(m.AgentID, config.NativeAgentID) {
 			coordIdx = i
 		}
+	}
+	if coordIdx < 0 {
+		coordIdx = 0
 	}
 	fm := &FormModal{
 		Title:       "Start Group Goal",

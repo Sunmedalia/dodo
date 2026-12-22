@@ -178,11 +178,12 @@ const roundFilter = `group_id=? AND trigger_msg_code IN (SELECT code FROM group_
 // to AllowAgentBroadcast and AutoAgentMentions take effect immediately.
 // Operators may still adjust the group concurrency cap and invocation budget.
 func applyRoundPolicy(tx *sql.Tx, g *Group, seq int64) error {
+	var rootSeq int64
 	var raw []byte
-	err := tx.QueryRow(`SELECT p.policy_json FROM group_messages m
+	err := tx.QueryRow(`SELECT root.group_seq, p.policy_json FROM group_messages m
 	JOIN group_messages root ON root.group_id=m.group_id AND root.group_seq=m.round_seq
 	JOIN group_round_policy p ON p.root_code=root.code
-	WHERE m.group_id=? AND m.group_seq=?`, g.ID, seq).Scan(&raw)
+	WHERE m.group_id=? AND m.group_seq=?`, g.ID, seq).Scan(&rootSeq, &raw)
 	if err != nil {
 		return err
 	}
@@ -196,11 +197,23 @@ func applyRoundPolicy(tx *sql.Tx, g *Group, seq int64) error {
 		p.DispatchMode = initial.DispatchMode
 	}
 	p.RoundTimeoutSec = initial.RoundTimeoutSec
-	p.AllowAgentMentions = p.AllowAgentMentions && initial.AllowAgentMentions
-	p.AllowAgentPass = p.AllowAgentPass && initial.AllowAgentPass
-	p.ReportBackOnHandoff = p.ReportBackOnHandoff && initial.ReportBackOnHandoff
-	if initial.MaxReportBackWaves > p.MaxReportBackWaves {
-		p.MaxReportBackWaves = initial.MaxReportBackWaves
+	goal, gerr := groupGoalByRoundTx(tx, g.ID, rootSeq)
+	isGoalRound := gerr == nil && goal != nil && (goal.Status == GroupGoalActive || goal.Status == GroupGoalPaused)
+	if isGoalRound && p.DispatchMode != DispatchModeIndependent {
+		// Preserve elevated /goal round budgets and delegation/report-back flags across waves.
+		p.MaxDispatchesPerRound = max(p.MaxDispatchesPerRound, initial.MaxDispatchesPerRound)
+		p.MaxAgentHops = max(p.MaxAgentHops, initial.MaxAgentHops)
+		p.MaxReportBackWaves = max(p.MaxReportBackWaves, initial.MaxReportBackWaves)
+		p.AllowAgentMentions = initial.AllowAgentMentions
+		p.ReportBackOnHandoff = initial.ReportBackOnHandoff
+		p.AllowAgentPass = p.AllowAgentPass && initial.AllowAgentPass
+	} else {
+		p.AllowAgentMentions = p.AllowAgentMentions && initial.AllowAgentMentions
+		p.AllowAgentPass = p.AllowAgentPass && initial.AllowAgentPass
+		p.ReportBackOnHandoff = p.ReportBackOnHandoff && initial.ReportBackOnHandoff
+		if initial.MaxReportBackWaves < p.MaxReportBackWaves {
+			p.MaxReportBackWaves = initial.MaxReportBackWaves
+		}
 	}
 	if p.DispatchMode == DispatchModeIndependent {
 		p.AllowAgentPass = false

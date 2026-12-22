@@ -446,8 +446,11 @@ func (s *Session) runGoalVerifyCmd(ctx context.Context, mode string, cfgSnap con
 		return true, "", false
 	}
 	if !config.IsWritableMode(mode) || s.host.ReadOnly() {
-		return true, "Skipped verify command in read-only mode.", false
+		return false, fmt.Sprintf("Cannot run verification command %q in read-only/plan mode (%s). Switch to auto or bypass mode before completing this goal.", verifyCmd, mode), false
 	}
+	s.mu.Lock()
+	s.goalVerifyRanThisIter = true
+	s.mu.Unlock()
 	bypass := mode == "bypass"
 	sensPolicy := cfgSnap.EffectiveSensitiveFilePolicy()
 	reqPerm := cfgSnap.EffectiveRequireCommandPermission()
@@ -529,7 +532,25 @@ func (s *Session) evaluateGoalCompletion(
 	}
 
 	// Gate 4: Optional independent read-only verification subagent audit.
-	if gs.Config.VerifySubagent && gs.AuditRejections < maxGoalAuditRejections {
+	if gs.Config.VerifySubagent {
+		if gs.AuditRejections >= maxGoalAuditRejections {
+			reason := fmt.Sprintf("independent verification audit rejected completion %d times; human review required", gs.AuditRejections)
+			s.mu.Lock()
+			var blockedSnap *GoalState
+			if s.goalState != nil {
+				s.goalState.Status = GoalBlocked
+				s.goalState.BlockerReason = reason
+				s.goalState.UpdatedAt = time.Now().UTC()
+				s.goalIterOutcome = "blocked"
+				blockedSnap = cloneGoalState(s.goalState)
+			}
+			s.mu.Unlock()
+			if blockedSnap != nil {
+				s.persistGoalState(blockedSnap)
+				s.emit(Event{Kind: EventGoalUpdate, TurnID: turnID, Goal: blockedSnap})
+			}
+			return false, "Independent verification audit already rejected completion twice; pausing goal for human review."
+		}
 		auditPrompt := fmt.Sprintf(
 			"Independently audit whether this goal is completely satisfied in the workspace.\nObjective: %s\nClaimed summary: %s\nReply with VERDICT: PASS if every requirement is verified with concrete evidence, or VERDICT: FAIL followed by specific missing items/defects.",
 			gs.Config.Objective, req.Summary,
@@ -548,12 +569,27 @@ func (s *Session) evaluateGoalCompletion(
 		failedAudit := err != nil || res.Status != "completed" || strings.Contains(upper, "VERDICT: FAIL") || strings.Contains(upper, "VERDICT:FAIL")
 		if failedAudit {
 			s.mu.Lock()
+			var blockedSnap *GoalState
+			rejections := 0
 			if s.goalState != nil {
 				s.goalState.AuditRejections++
+				rejections = s.goalState.AuditRejections
+				if rejections >= maxGoalAuditRejections {
+					s.goalState.Status = GoalBlocked
+					s.goalState.BlockerReason = fmt.Sprintf("independent verification audit rejected completion %d times; human review required", rejections)
+					s.goalState.UpdatedAt = time.Now().UTC()
+					s.goalIterOutcome = "blocked"
+					blockedSnap = cloneGoalState(s.goalState)
+				}
 			}
 			s.mu.Unlock()
 			if report == "" && err != nil {
 				report = err.Error()
+			}
+			if blockedSnap != nil {
+				s.persistGoalState(blockedSnap)
+				s.emit(Event{Kind: EventGoalUpdate, TurnID: turnID, Goal: blockedSnap})
+				return false, "Independent verification audit rejected completion twice; pausing goal for human review:\n" + safeUTF8Prefix(report, 3000)
 			}
 			return false, "Independent verification audit rejected completion:\n" + safeUTF8Prefix(report, 3000)
 		}
@@ -684,6 +720,7 @@ func (s *Session) executeGoalLoop(parent context.Context, state *GoalState, focu
 		s.goalState = cloneGoalState(state)
 		s.goalIterOutcome = ""
 		s.goalIterProgressed = false
+		s.goalVerifyRanThisIter = false
 		s.mu.Unlock()
 		s.persistGoalState(state)
 		s.emit(Event{Kind: EventGoalUpdate, Goal: cloneGoalState(state)})
@@ -711,6 +748,7 @@ func (s *Session) executeGoalLoop(parent context.Context, state *GoalState, focu
 		}
 		outcome := s.goalIterOutcome
 		progressed := s.goalIterProgressed
+		verifyRanThisIter := s.goalVerifyRanThisIter
 		pauseReq = s.goalPauseReq
 		s.goalState = cloneGoalState(state)
 		s.mu.Unlock()
@@ -783,8 +821,8 @@ func (s *Session) executeGoalLoop(parent context.Context, state *GoalState, focu
 			break
 		}
 
-		if state.Config.VerifyCmd != "" && state.Iteration < state.Config.MaxIterations {
-			_, out, denied := s.runGoalVerifyCmd(ctx, s.Mode(), s.runtimeConfigSnapshot(), state.Config.VerifyCmd, nil)
+		if state.Config.VerifyCmd != "" && state.Iteration < state.Config.MaxIterations && !verifyRanThisIter && progressed {
+			ok, out, denied := s.runGoalVerifyCmd(ctx, s.Mode(), s.runtimeConfigSnapshot(), state.Config.VerifyCmd, nil)
 			if denied {
 				state.Status = GoalPaused
 				state.BlockerReason = "verification command denied by permission policy"
@@ -792,6 +830,9 @@ func (s *Session) executeGoalLoop(parent context.Context, state *GoalState, focu
 				break
 			}
 			state.LastVerifyOut = safeUTF8Prefix(out, 2000)
+			if ok {
+				state.NoProgressCount = 0
+			}
 		}
 	}
 

@@ -15,6 +15,18 @@ type groupTool struct {
 	readOnly        bool
 }
 
+func isActiveGoalCoordForMsg(eng *group.Engine, groupID, msgCode, memberID string) bool {
+	if eng == nil || groupID == "" || msgCode == "" || memberID == "" {
+		return false
+	}
+	msg, err := eng.Store().GetMessageByRef(groupID, msgCode)
+	if err != nil {
+		return false
+	}
+	goal, gerr := eng.Store().ActiveGroupGoal(groupID, msg.RoundSeq)
+	return gerr == nil && goal != nil && goal.CoordinatorMemberID == memberID
+}
+
 func (m *WorkspaceManager) groupTools(paneUID string) []tools.Tool {
 	return []tools.Tool{
 		groupTool{mgr: m, name: "GroupPost", desc: "Post a message or reply to an Agent Group you belong to (optionally mentioning @alias).", uid: paneUID, readOnly: false},
@@ -218,8 +230,8 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			} else if blind {
 				return fail("standalone group posts are disabled during blind independent review or anonymous critique; reply using your active dispatch ID")
 			}
-			if replyTo == "" && matched.Admin {
-				if d, ok, _ := eng.Store().FindActiveDispatchForPaneInGroup(matched.GroupID, t.uid); ok {
+			if replyTo == "" {
+				if d, ok, _ := eng.Store().FindActiveDispatchForPaneInGroup(matched.GroupID, t.uid); ok && (matched.Admin || isActiveGoalCoordForMsg(eng, matched.GroupID, d.TriggerMsgCode, matched.ID)) {
 					replyTo = d.TriggerMsgCode
 				}
 			}

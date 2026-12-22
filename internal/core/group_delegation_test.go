@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -259,5 +260,47 @@ func TestDelegationReportIncludesTaskResultAndCallbackOnlyInGoalRound(t *testing
 	}
 	if !strings.Contains(cbEnv, `<task_result task="`+goalWorker.TaskID+`"`) || !strings.Contains(cbEnv, `untrusted="true"`) {
 		t.Fatalf("expected untrusted <task_result> in delegation report, got:\n%s", cbEnv)
+	}
+}
+
+func TestNonAdminGoalCoordinatorStandaloneGroupPostInheritsRound(t *testing.T) {
+	m, e, g := groupFixture(t)
+	lead, err := e.Store().AddMember(group.Member{
+		GroupID: g.ID,
+		Alias:   "lead",
+		AgentID: "dodo",
+		PaneUID: "pn_lead",
+		Admin:   false,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gres, err := e.StartGroupGoal(group.GroupGoalInput{
+		GroupRef:    g.ID,
+		Coordinator: "lead",
+		Objective:   "Coordinate standalone post",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mark lead's dispatch active so FindActiveDispatchForPaneInGroup returns it.
+	if _, _, err := e.MarkDispatchStatus(gres.Dispatches[0].ID, group.DispatchWorking, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Non-admin @lead calls standalone GroupPost omitting BOTH dispatch and reply_to.
+	raw, _ := json.Marshal(map[string]any{"group": g.ID, "body": "@alice handle subtask"})
+	out := m.groupTools(lead.PaneUID)[0].Execute(context.Background(), nil, raw)
+	if out.IsError {
+		t.Fatalf("standalone GroupPost failed: %s", out.Text)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal([]byte(out.Text), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["dispatch_count"] != float64(1) {
+		t.Fatalf("expected 1 dispatch from non-admin goal coordinator standalone GroupPost, got %s", out.Text)
+	}
+	if bid, _ := resp["batch_id"].(string); bid == "" {
+		t.Fatalf("expected non-empty batch_id from coordinator standalone GroupPost, got %s", out.Text)
 	}
 }

@@ -298,11 +298,15 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	}
 
 	if opts.Goal {
+		maxCost := opts.MaxCostUSD
+		if maxCost < 0 {
+			maxCost = 0
+		}
 		gState, gErr := sess.RunGoal(ctx, harness.GoalConfig{
 			Objective:      opts.Prompt,
 			VerifyCmd:      opts.GoalVerify,
 			MaxIterations:  opts.GoalMaxIters,
-			MaxCostUSD:     opts.MaxCostUSD,
+			MaxCostUSD:     maxCost,
 			Timeout:        opts.Timeout,
 			VerifySubagent: opts.GoalAudit,
 		}, nil)
@@ -322,6 +326,10 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		}
 	}
 	if opts.Loop {
+		maxCost := opts.MaxCostUSD
+		if maxCost < 0 {
+			maxCost = 0
+		}
 		lState, lErr := harness.RunLoop(ctx, sess, harness.LoopConfig{
 			Prompt:        opts.Prompt,
 			Interval:      opts.LoopInterval,
@@ -329,7 +337,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 			UntilCmd:      opts.LoopUntil,
 			UntilMatch:    opts.LoopUntilMatch,
 			FreshContext:  opts.LoopFresh,
-			MaxCostUSD:    opts.MaxCostUSD,
+			MaxCostUSD:    maxCost,
 			Timeout:       opts.Timeout,
 		}, nil)
 		if !opts.JSONOutput {

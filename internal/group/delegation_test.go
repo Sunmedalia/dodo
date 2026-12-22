@@ -344,3 +344,154 @@ func TestDelegationTaskCallback(t *testing.T) {
 		t.Fatalf("expected task completion callback to lead, got %+v", rt.enqueued)
 	}
 }
+
+func TestGroupGoalMultiWaveWithDefaultGroupPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reportBack bool
+	}{
+		{"defaultPolicy", true},
+		{"groupReportBackDisabled", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pol := DefaultPolicy()
+			pol.MaxAgentHops = 3
+			pol.MaxDispatchesPerRound = 12
+			pol.ReportBackOnHandoff = tc.reportBack
+			eng, g, rt, lead, _, _ := newDelegationFixture(t, pol)
+
+			gr, err := eng.StartGroupGoal(GroupGoalInput{
+				GroupRef: g.ID, Coordinator: "lead", Objective: "Run 3 waves", MaxWaves: 6,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt.enqueued = nil
+			curDisp := gr.Dispatches[0]
+			for wave := 1; wave <= 3; wave++ {
+				w, err := eng.SettleReplyDetailed(SettleInput{
+					DispatchID: curDisp.ID, Body: "dispatching wave",
+					HandoffTo: []string{"claude"}, CaptureSource: CaptureNativeTool,
+				})
+				if err != nil || len(w.Dispatches) != 1 || w.Wave != wave {
+					t.Fatalf("wave %d dispatch failed: %+v err=%v", wave, w, err)
+				}
+				rt.enqueued = nil
+				if _, err := eng.SettleReplyDetailed(SettleInput{
+					DispatchID: w.Dispatches[0].ID, Body: "claude done", CaptureSource: CaptureCLIReply,
+				}); err != nil {
+					t.Fatalf("wave %d worker reply failed: %v", wave, err)
+				}
+				if len(rt.enqueued) != 1 || rt.enqueued[0].trigger.Intent != IntentCallback || rt.enqueued[0].dispatches[0].MemberID != lead.ID {
+					t.Fatalf("wave %d expected callback to lead, got %+v", wave, rt.enqueued)
+				}
+				curDisp = rt.enqueued[0].dispatches[0]
+			}
+			// Finalize without delegating -> GroupGoalCompleted.
+			if _, err := eng.SettleReplyDetailed(SettleInput{
+				DispatchID: curDisp.ID, Body: "All 3 waves verified complete.", HandoffExplicit: true, CaptureSource: CaptureNativeTool,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			gg, err := eng.Store().GetGroupGoal(g.ID, gr.Message.Code)
+			if err != nil || gg == nil || gg.Status != GroupGoalCompleted {
+				t.Fatalf("expected GroupGoalCompleted, got %+v err=%v", gg, err)
+			}
+		})
+	}
+}
+
+func TestGroupGoalDirectCompleteWithoutDelegationAndFailurePause(t *testing.T) {
+	eng, g, _, _, _, _ := newDelegationFixture(t, DefaultPolicy())
+
+	// (a) Coordinator answers directly with 0 delegations -> completed.
+	g1, err := eng.StartGroupGoal(GroupGoalInput{GroupRef: g.ID, Coordinator: "lead", Objective: "Quick answer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SettleReplyDetailed(SettleInput{
+		DispatchID: g1.Dispatches[0].ID, Body: "Solved directly.", HandoffExplicit: true, CaptureSource: CaptureNativeTool,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gg1, err := eng.Store().GetGroupGoal(g.ID, g1.Message.Code)
+	if err != nil || gg1 == nil || gg1.Status != GroupGoalCompleted {
+		t.Fatalf("expected direct-complete goal to be completed, got %+v err=%v", gg1, err)
+	}
+
+	// (b) Coordinator dispatch fails -> paused.
+	g2, err := eng.StartGroupGoal(GroupGoalInput{GroupRef: g.ID, Coordinator: "lead", Objective: "Fail case"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := eng.MarkDispatchStatus(g2.Dispatches[0].ID, DispatchFailed, "boom"); err != nil {
+		t.Fatal(err)
+	}
+	gg2, err := eng.Store().GetGroupGoal(g.ID, g2.Message.Code)
+	if err != nil || gg2 == nil || gg2.Status != GroupGoalPaused {
+		t.Fatalf("expected failed coordinator goal to be paused, got %+v err=%v", gg2, err)
+	}
+}
+
+func TestGroupGoalRejectsMarkedEnvelopeCoordinator(t *testing.T) {
+	eng, g, _, _, _, _ := newDelegationFixture(t, DefaultPolicy())
+	if _, err := eng.Store().AddMember(Member{GroupID: g.ID, Alias: "agy", AgentID: "agy", PaneUID: "pn_agy"}, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{"codex", "agy"} {
+		if _, err := eng.StartGroupGoal(GroupGoalInput{GroupRef: g.ID, Coordinator: alias, Objective: "Should fail"}); err == nil {
+			t.Fatalf("expected StartGroupGoal to reject marked-envelope coordinator @%s", alias)
+		}
+	}
+}
+
+func TestContinueRoundRestoresPausedGoalAndBatch(t *testing.T) {
+	pol := DefaultPolicy()
+	pol.MaxAgentHops = 2
+	eng, g, rt, lead, _, _ := newDelegationFixture(t, pol)
+
+	gr, err := eng.StartGroupGoal(GroupGoalInput{GroupRef: g.ID, Coordinator: "lead", Objective: "Test continue", MaxWaves: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Manually force max_agent_hops=1 on round policy to trigger pause on wave 1 callback.
+	w1, err := eng.SettleReplyDetailed(SettleInput{
+		DispatchID: gr.Dispatches[0].ID, Body: "w1", HandoffTo: []string{"claude"}, CaptureSource: CaptureNativeTool,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hit real hop limit by using child handoff on a low-hop group round.
+	eng.store.mu.Lock()
+	_, _ = eng.store.db.Exec(`UPDATE group_delegation_batches SET status=?, callback_msg_code='' WHERE id=?`, BatchStatusPaused, w1.BatchID)
+	_, _ = eng.store.db.Exec(`UPDATE group_goals SET status=? WHERE root_code=?`, GroupGoalPaused, gr.Message.Code)
+	g.LoopGuard.Pending = []PendingTrigger{{
+		RoundSeq:       gr.Message.RoundSeq,
+		Reason:         "hop limit",
+		HopDepth:       2,
+		TriggerMsgSeq:  gr.Message.GroupSeq,
+		TriggerMsgCode: gr.Message.Code,
+		SenderAlias:    "claude",
+		TargetAliases:  []string{"lead"},
+		Targets:        []PendingTarget{{MemberID: lead.ID, PaneUID: lead.PaneUID}},
+	}}
+	_, _ = eng.store.db.Exec(`UPDATE groups SET loop_paused=1, loop_pause_reason='hop limit', pending_json=? WHERE id=?`,
+		marshalJSONOr(g.LoopGuard.Pending, "[]"), g.ID)
+	eng.store.mu.Unlock()
+	rt.enqueued = nil
+
+	if _, err := eng.ContinueRound(g.ID, gr.Message.Code, 4); err != nil {
+		t.Fatalf("ContinueRound: %v", err)
+	}
+	gg, err := eng.Store().GetGroupGoal(g.ID, gr.Message.Code)
+	if err != nil || gg == nil || gg.Status != GroupGoalActive {
+		t.Fatalf("expected goal reactivated after ContinueRound, got %+v err=%v", gg, err)
+	}
+	eng.store.mu.Lock()
+	var bStatus string
+	_ = eng.store.db.QueryRow(`SELECT status FROM group_delegation_batches WHERE id=?`, w1.BatchID).Scan(&bStatus)
+	eng.store.mu.Unlock()
+	if bStatus != BatchStatusSuperseded {
+		t.Fatalf("expected paused non-callback batch targeting coordinator to become superseded, got %q", bStatus)
+	}
+}

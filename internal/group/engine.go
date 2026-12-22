@@ -707,6 +707,30 @@ func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult,
 					 WHERE callback_msg_code=? AND status=?`,
 					BatchStatusReviewing, d.ID, max(1, extraHops/2), now.UnixMilli(), trig.Code, BatchStatusPaused,
 				)
+				_, _ = tx.Exec(
+					`UPDATE group_goals
+					 SET status=?, max_waves=MAX(max_waves, (SELECT COALESCE(MAX(max_waves), max_waves) FROM group_delegation_batches WHERE group_id=? AND round_seq=?)), updated_at=?
+					 WHERE group_id=? AND round_seq=? AND status IN (?,?)`,
+					GroupGoalActive, g.ID, root, now.UnixMilli(), g.ID, root, GroupGoalActive, GroupGoalPaused,
+				)
+			} else {
+				// Unblock paused non-callback batches (e.g. child handoff back to coordinator hit hop cap).
+				_, _ = tx.Exec(
+					`UPDATE group_delegation_batches
+					 SET status=?, updated_at=?
+					 WHERE group_id=? AND round_seq=? AND status=? AND callback_msg_code='' AND coordinator_member_id=?`,
+					BatchStatusSuperseded, now.UnixMilli(), g.ID, root, BatchStatusPaused, m.ID,
+				)
+				_, _ = tx.Exec(
+					`UPDATE group_delegation_batches
+					 SET status=?, updated_at=?
+					 WHERE group_id=? AND round_seq=? AND status=? AND callback_msg_code='' AND coordinator_member_id!=?`,
+					BatchStatusWaiting, now.UnixMilli(), g.ID, root, BatchStatusPaused, m.ID,
+				)
+				_, _ = tx.Exec(
+					`UPDATE group_goals SET status=?, updated_at=? WHERE group_id=? AND round_seq=? AND status=?`,
+					GroupGoalActive, now.UnixMilli(), g.ID, root, GroupGoalPaused,
+				)
 			}
 			ds = append(ds, d)
 			allDispatches = append(allDispatches, d)

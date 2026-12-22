@@ -482,8 +482,8 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			} else if blind {
 				return group.Response{}, invalidControl("group send is disabled during blind independent review or anonymous critique; reply to your active dispatch instead")
 			}
-			if callerMember != nil && callerMember.Admin && strings.TrimSpace(req.ReplyTo) == "" {
-				if activeDisp, ok, _ := eng.Store().FindActiveDispatchForPaneInGroup(g.ID, senderPaneUID); ok {
+			if callerMember != nil && strings.TrimSpace(req.ReplyTo) == "" {
+				if activeDisp, ok, _ := eng.Store().FindActiveDispatchForPaneInGroup(g.ID, senderPaneUID); ok && (callerMember.Admin || isActiveGoalCoordForMsg(eng, g.ID, activeDisp.TriggerMsgCode, callerMember.ID)) {
 					req.ReplyTo = activeDisp.TriggerMsgCode
 				}
 			}
@@ -531,7 +531,11 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		}
 		warning := ""
 		if !operator && callerMember != nil && !callerMember.Admin && len(res.Dispatches) == 0 && !res.LoopPaused && len(res.Message.Mentions) > 0 {
-			warning = fmt.Sprintf("sent as note with 0 dispatches; non-admin group send does not wake peers (use GroupPost(handoff_to) / group reply --handoff during an active dispatch, or ask operator for /admin @%s)", callerMember.Alias)
+			goal, _ := eng.Store().ActiveGroupGoal(res.Group.ID, res.Message.RoundSeq)
+			isCoord := goal != nil && goal.CoordinatorMemberID == callerMember.ID
+			if !isCoord {
+				warning = fmt.Sprintf("sent as note with 0 dispatches; non-admin group send does not wake peers (use GroupPost(handoff_to) / group reply --handoff during an active dispatch, or ask operator for /admin @%s)", callerMember.Alias)
+			}
 		}
 		pauseReason := ""
 		if res.LoopPaused {

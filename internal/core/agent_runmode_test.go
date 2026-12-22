@@ -184,6 +184,10 @@ func TestAgentLoopPauseResumeStopAndClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForCond(t, 5*time.Second, "initial run", func() bool { return runs.Load() == 1 && !ac.Snapshot().TurnActive })
+	// ResumeLoop when not paused must fail so no stale resume token is left behind.
+	if err := ac.ResumeLoop(); err == nil {
+		t.Fatal("expected ResumeLoop to fail when loop is not paused")
+	}
 	if err := ac.PauseLoop(); err != nil {
 		t.Fatal(err)
 	}

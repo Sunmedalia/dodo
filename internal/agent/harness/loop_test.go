@@ -130,3 +130,24 @@ func TestLoopPeriodicFiresAndStops(t *testing.T) {
 		t.Fatalf("unexpected periodic state: %+v", st)
 	}
 }
+
+func TestLoopTimeoutDuringActivePromptReportsTimeout(t *testing.T) {
+	prov := &goalLoopProvider{
+		handler: func(call int, _ llm.StreamRequest, _ func(llm.StreamEvent)) (llm.Usage, string, error) {
+			time.Sleep(120 * time.Millisecond)
+			return llm.Usage{}, "", context.DeadlineExceeded
+		},
+	}
+	sess := newGoalTestSession(t, prov, "loop-timeout-mid")
+	st, err := RunLoop(context.Background(), sess, LoopConfig{
+		Prompt:        "slow check",
+		MaxIterations: 3,
+		Timeout:       50 * time.Millisecond,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunLoop timeout: %v", err)
+	}
+	if st.Status != LoopCompleted || st.LastOutcome != "timeout" {
+		t.Fatalf("expected LoopCompleted/timeout on mid-prompt deadline, got %+v", st)
+	}
+}

@@ -6,7 +6,20 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "")
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
 
 func NewBatchID() string { return genHexID("gbat_") }
 
@@ -465,6 +478,7 @@ func (e *Engine) evaluateDelegationBatchesTx(
 	candidateIDs := make(map[string]bool)
 
 	// 1. If settledDispatchID was a reviewing callback dispatch that spawned NO new child batch, complete it.
+	completedReviewGoal := false
 	if settledDispatchID != "" {
 		revB, err := scanDelegationBatch(tx.QueryRow(
 			`SELECT `+batchSelectCols+` FROM group_delegation_batches
@@ -486,12 +500,10 @@ func (e *Engine) evaluateDelegationBatchesTx(
 						`SELECT count(*) FROM group_delegation_batches WHERE group_id=? AND round_seq=? AND status IN (?,?)`,
 						g.ID, revB.RoundSeq, BatchStatusWaiting, BatchStatusReviewing,
 					).Scan(&remaining); cerr == nil && remaining == 0 {
-						summary := strings.TrimSpace(replySummary)
-						if len(summary) > 1000 {
-							summary = summary[:1000]
-						}
+						summary := truncateUTF8Bytes(strings.TrimSpace(replySummary), 1000)
 						_, _ = tx.Exec(`UPDATE group_goals SET status=?, summary=?, updated_at=? WHERE root_code=?`,
 							GroupGoalCompleted, summary, nowMs, goal.RootCode)
+						completedReviewGoal = true
 						notice, nerr := e.store.appendMessageTx(tx, Message{
 							GroupID:       g.ID,
 							SenderType:    SenderSystem,
@@ -511,6 +523,72 @@ func (e *Engine) evaluateDelegationBatchesTx(
 			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, err
+		}
+
+		// Direct Goal completion / failure pause when coordinator ends a turn with no remaining batches or active dispatches.
+		if !completedReviewGoal {
+			var roundSeq int64
+			var dispMemberID, dispMemberAlias string
+			if derr := tx.QueryRow(
+				`SELECT m.round_seq, d.member_id, d.member_alias
+				 FROM group_dispatches d
+				 JOIN group_messages m ON m.code = d.trigger_msg_code AND m.group_id = d.group_id
+				 WHERE d.id=?`,
+				settledDispatchID,
+			).Scan(&roundSeq, &dispMemberID, &dispMemberAlias); derr == nil {
+				if goal, ok, gerr := activeGroupGoalTx(tx, g.ID, roundSeq); gerr == nil && ok && goal.CoordinatorMemberID == dispMemberID {
+					var remainingBatches, activeDisps int
+					_ = tx.QueryRow(
+						`SELECT count(*) FROM group_delegation_batches WHERE group_id=? AND round_seq=? AND status IN (?,?,?)`,
+						g.ID, roundSeq, BatchStatusWaiting, BatchStatusReviewing, BatchStatusPaused,
+					).Scan(&remainingBatches)
+					_ = tx.QueryRow(
+						`SELECT count(*) FROM group_dispatches d
+						 JOIN group_messages m ON m.code = d.trigger_msg_code AND m.group_id = d.group_id
+						 WHERE d.group_id=? AND m.round_seq=? AND d.id != ? AND d.status IN (?,?,?,?)`,
+						g.ID, roundSeq, settledDispatchID, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+					).Scan(&activeDisps)
+					if remainingBatches == 0 && activeDisps == 0 {
+						if settledStatus == DispatchReplied {
+							summary := truncateUTF8Bytes(strings.TrimSpace(replySummary), 1000)
+							_, _ = tx.Exec(`UPDATE group_goals SET status=?, summary=?, updated_at=? WHERE root_code=?`,
+								GroupGoalCompleted, summary, nowMs, goal.RootCode)
+							notice, nerr := e.store.appendMessageTx(tx, Message{
+								GroupID:       g.ID,
+								SenderType:    SenderSystem,
+								SenderAlias:   "system",
+								ReplyToSeq:    goal.RoundSeq,
+								ReplyToCode:   goal.RootCode,
+								Intent:        IntentGoal,
+								Body:          fmt.Sprintf("Goal #%d completed by @%s.", goal.RoundSeq, dispMemberAlias),
+								CaptureSource: CaptureSystem,
+								CreatedAt:     now,
+							})
+							if nerr == nil {
+								notices = append(notices, notice)
+							}
+						} else {
+							summary := fmt.Sprintf("coordinator dispatch ended with status %s", settledStatus)
+							_, _ = tx.Exec(`UPDATE group_goals SET status=?, summary=?, updated_at=? WHERE root_code=?`,
+								GroupGoalPaused, summary, nowMs, goal.RootCode)
+							notice, nerr := e.store.appendMessageTx(tx, Message{
+								GroupID:       g.ID,
+								SenderType:    SenderSystem,
+								SenderAlias:   "system",
+								ReplyToSeq:    goal.RoundSeq,
+								ReplyToCode:   goal.RootCode,
+								Intent:        IntentGoal,
+								Body:          fmt.Sprintf("Goal #%d paused: coordinator @%s %s.", goal.RoundSeq, dispMemberAlias, settledStatus),
+								CaptureSource: CaptureSystem,
+								CreatedAt:     now,
+							})
+							if nerr == nil {
+								notices = append(notices, notice)
+							}
+						}
+					}
+				}
+			}
 		}
 
 		// Collect waiting batches referencing settledDispatchID as item or coordinator_dispatch_id.
@@ -920,6 +998,10 @@ func (e *Engine) StartGroupGoal(in GroupGoalInput) (GroupGoalResult, error) {
 	if !found {
 		e.store.mu.Unlock()
 		return GroupGoalResult{}, fmt.Errorf("%w: @%s", ErrMemberNotFound, coordAlias)
+	}
+	if coord.AgentID == "codex" || coord.AgentID == "agy" {
+		e.store.mu.Unlock()
+		return GroupGoalResult{}, fmt.Errorf("@%s (%s) uses marked-envelope capture which does not support peer delegation; choose a native dodo or explicit-reply CLI member as /goal coordinator", coord.Alias, coord.AgentID)
 	}
 
 	senderAlias := strings.TrimSpace(in.SenderAlias)

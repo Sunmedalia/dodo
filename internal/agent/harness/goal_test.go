@@ -309,7 +309,55 @@ func TestGoalAuditSubagentRejectionCap(t *testing.T) {
 	if err != nil && !errors.Is(err, nil) {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if st.Status != GoalCompleted || st.AuditRejections != maxGoalAuditRejections {
-		t.Fatalf("expected completion after %d audit rejections, got %+v", maxGoalAuditRejections, st)
+	if st.Status != GoalBlocked || st.AuditRejections != maxGoalAuditRejections || !strings.Contains(st.BlockerReason, "human review required") {
+		t.Fatalf("expected GoalBlocked after %d audit rejections, got %+v", maxGoalAuditRejections, st)
+	}
+}
+
+func TestGoalVerifyCmdRejectedInPlanMode(t *testing.T) {
+	prov := &goalLoopProvider{
+		handler: func(call int, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			if call == 1 {
+				emitToolCall(emit, "c1", "goal_update", map[string]any{"action": "complete", "summary": "done in plan"})
+				return llm.Usage{}, "tool_use", nil
+			}
+			emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "cannot verify in plan mode"})
+			return llm.Usage{}, "end_turn", nil
+		},
+	}
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "ws")
+	_ = os.MkdirAll(ws, 0755)
+	host := agent.NewLocalHostEnv(ws, false, true)
+	sess, err := NewSession(Options{
+		WorkspaceKey:  ws,
+		SessionID:     "goal-plan-verify",
+		SessionDir:    filepath.Join(dir, "sessions"),
+		CheckpointDir: filepath.Join(dir, "checkpoints"),
+		Config:        config.NativeAgentConfig{DefaultMode: "plan"},
+		ProviderID:    "mock",
+		Provider:      prov,
+		Model:         "mock",
+		Host:          host,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sess.RunGoal(context.Background(), GoalConfig{
+		Objective:     "Must run verify",
+		VerifyCmd:     "echo ok",
+		MaxIterations: 1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunGoal: %v", err)
+	}
+	if st.Status == GoalCompleted {
+		t.Fatalf("expected VerifyCmd in plan mode to reject completion, got %+v", st)
+	}
+	prov.mu.Lock()
+	resMsg := prov.reqs[1].Messages[len(prov.reqs[1].Messages)-1]
+	prov.mu.Unlock()
+	if !resMsg.Parts[0].IsError || !strings.Contains(resMsg.Parts[0].Text, "read-only/plan mode") {
+		t.Fatalf("expected plan-mode verify rejection, got %+v", resMsg)
 	}
 }

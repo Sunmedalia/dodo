@@ -385,6 +385,14 @@ func (s *Store) RecoverWithLiveness(alive func(int) bool) error {
 			WHERE d.group_id = group_goals.group_id
 			  AND m.round_seq = group_goals.round_seq
 			  AND d.status IN ('queued','delivering','working','permission')
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM group_delegation_batches b
+			JOIN group_delegation_items i ON i.batch_id = b.id
+			WHERE b.group_id = group_goals.group_id
+			  AND b.round_seq = group_goals.round_seq
+			  AND i.task_id != ''
+			  AND i.item_status = ''
 		  )`, nowMs)
 	return nil
 }

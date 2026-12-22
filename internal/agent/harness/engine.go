@@ -244,11 +244,12 @@ type Session struct {
 	turnCostNano atomic.Int64
 
 	// Orthogonal run-mode overlay state (guarded by mu).
-	goalState       *GoalState
-	goalPauseReq    bool
-	goalIterOutcome string // "" | "completed" | "blocked"
-	goalIterProgressed bool
-	loopState       *LoopState
+	goalState             *GoalState
+	goalPauseReq          bool
+	goalIterOutcome       string // "" | "completed" | "blocked"
+	goalIterProgressed    bool
+	goalVerifyRanThisIter bool
+	loopState             *LoopState
 }
 
 func (s *Session) costBudgetExceeded(maxCostUSD float64) bool {

@@ -455,8 +455,22 @@ func (a *AgentController) runManagedLoop(lc *agentLoopController, state harness.
 	baselineCaptured := false
 	paused := false
 
+	drainLoopSignals := func(ch chan struct{}) {
+		for {
+			select {
+			case <-ch:
+			default:
+				return
+			}
+		}
+	}
+
 	for {
 		// Wait while paused.
+		if paused {
+			drainLoopSignals(lc.resume)
+			drainLoopSignals(lc.now)
+		}
 		for paused {
 			select {
 			case <-lc.ctx.Done():
@@ -467,8 +481,10 @@ func (a *AgentController) runManagedLoop(lc *agentLoopController, state harness.
 				return
 			case <-lc.resume:
 				paused = false
+				drainLoopSignals(lc.pause)
 			case <-lc.now:
 				paused = false
+				drainLoopSignals(lc.pause)
 			}
 		}
 
@@ -613,25 +629,23 @@ func (a *AgentController) runManagedLoop(lc *agentLoopController, state harness.
 				state.ConsecutiveErrors = 0
 				state.LastError = ""
 				state.LastOutcome = "ok"
-				summary := strings.TrimSpace(res.text)
-				if summary == "" {
-					summary = nr.sess.LastAssistantText()
+				replyText := strings.TrimSpace(res.text)
+				if replyText == "" {
+					replyText = nr.sess.LastAssistantText()
 				}
+				summary := replyText
 				if len(summary) > 600 {
 					summary = tailUTF8(summary, 600)
 				}
 				state.LastSummary = summary
 
-				if state.Config.UntilMatch != "" && harness.EvaluateLoopUntilMatch(state.Config.UntilMatch, res.text) {
+				if state.Config.UntilMatch != "" && harness.EvaluateLoopUntilMatch(state.Config.UntilMatch, replyText) {
 					finish(harness.LoopCompleted, "until_met", fmt.Sprintf("Loop completed at iteration %d: matched stop condition.", state.Iteration))
 					return
 				}
 				if state.Config.UntilCmd != "" {
 					met, out, denied := nr.sess.EvaluateLoopUntilCmd(lc.ctx, state.Config.UntilCmd)
-					if len(out) > 1200 {
-						out = out[:1200]
-					}
-					state.LastUntilOut = out
+					state.LastUntilOut = truncateUTF8(out, 1200)
 					if denied {
 						paused = true
 						state.Status = harness.LoopPaused
@@ -656,12 +670,12 @@ func (a *AgentController) runManagedLoop(lc *agentLoopController, state harness.
 		waitDur := state.Config.Cooldown
 		if state.Config.Kind == harness.LoopKindPeriodic {
 			waitDur = state.Config.Interval
-			state.Status = harness.LoopWaiting
-			state.NextRunAt = time.Now().UTC().Add(waitDur)
-			publish()
 		} else if waitDur <= 0 {
 			waitDur = time.Second
 		}
+		state.Status = harness.LoopWaiting
+		state.NextRunAt = time.Now().UTC().Add(waitDur)
+		publish()
 
 		timer := time.NewTimer(waitDur)
 		select {
@@ -700,8 +714,15 @@ func (a *AgentController) runManagedLoop(lc *agentLoopController, state harness.
 func (a *AgentController) PauseLoop() error {
 	a.mu.Lock()
 	lc := a.loopCtrl
+	st := a.loopState
 	a.mu.Unlock()
-	if lc == nil {
+	if lc == nil || st == nil {
+		return errors.New("no active /loop run to pause")
+	}
+	if st.Status == harness.LoopPaused {
+		return errors.New("loop is already paused")
+	}
+	if st.Status != harness.LoopRunning && st.Status != harness.LoopWaiting {
 		return errors.New("no active /loop run to pause")
 	}
 	select {
@@ -715,9 +736,13 @@ func (a *AgentController) PauseLoop() error {
 func (a *AgentController) ResumeLoop() error {
 	a.mu.Lock()
 	lc := a.loopCtrl
+	st := a.loopState
 	a.mu.Unlock()
-	if lc == nil {
+	if lc == nil || st == nil {
 		return errors.New("no active /loop run to resume")
+	}
+	if st.Status != harness.LoopPaused {
+		return errors.New("loop is not paused")
 	}
 	select {
 	case lc.resume <- struct{}{}:
@@ -730,9 +755,13 @@ func (a *AgentController) ResumeLoop() error {
 func (a *AgentController) TriggerLoopNow() error {
 	a.mu.Lock()
 	lc := a.loopCtrl
+	st := a.loopState
 	a.mu.Unlock()
-	if lc == nil {
+	if lc == nil || st == nil {
 		return errors.New("no active /loop run to trigger")
+	}
+	if st.Status != harness.LoopWaiting && st.Status != harness.LoopPaused {
+		return errors.New("loop is already running an iteration")
 	}
 	select {
 	case lc.now <- struct{}{}:
