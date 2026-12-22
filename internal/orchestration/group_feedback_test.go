@@ -145,3 +145,44 @@ func TestGroupFeedbackPersistenceClaimAndRetry(t *testing.T) {
 		t.Fatalf("expected retry to clear feedback state: %+v", retried)
 	}
 }
+
+func TestPendingGroupFeedbackUsesRunRefsAndV2Migration(t *testing.T) {
+	s := testStore(t)
+	start := do(t, s, Request{
+		Op:                  "worker.start",
+		Agent:               "dodo",
+		Spec:                "group task",
+		SourceGroupID:       "grp_idx",
+		SourceGroupRootCode: "gmsg_root",
+		SourceGroupRoundSeq: 1,
+	})
+	do(t, s, Request{Op: "worker.stop", ID: start.WorkerID})
+
+	// Verify sourceGroupId was indexed into run_refs directly on save.
+	var cnt int
+	if err := s.db.QueryRow(`SELECT count(*) FROM run_refs WHERE kind='sourceGroupId' AND ref='grp_idx' AND run=?`, start.RunID).Scan(&cnt); err != nil || cnt != 1 {
+		t.Fatalf("expected run_refs sourceGroupId row, got cnt=%d err=%v", cnt, err)
+	}
+
+	// Simulate v2 -> v3 upgrade by deleting sourceGroupId rows and resetting user_version=2.
+	if _, err := s.db.Exec(`DELETE FROM run_refs WHERE kind='sourceGroupId'; PRAGMA user_version=2;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := Open(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+
+	var ver int
+	if err := migrated.db.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil || ver != 3 {
+		t.Fatalf("expected user_version=3 after migration, got %d err=%v", ver, err)
+	}
+	cands, err := migrated.PendingGroupFeedback()
+	if err != nil || len(cands) != 1 || cands[0].Task.ID != start.TaskID {
+		t.Fatalf("expected PendingGroupFeedback to find migrated task via run_refs, got %+v err=%v", cands, err)
+	}
+}

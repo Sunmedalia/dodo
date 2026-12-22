@@ -7,7 +7,7 @@ Dodo provides multi-agent `@mention` group rooms backed by SQLite so the human o
 When you receive a `<group_context group="#name" id="grp_..." you="@alias" dispatch="gdsp_...">` message:
 
 - **Inside Dodo Native Agent**: call the built-in `GroupPost` tool with `group`, `dispatch`, `reply_to`, and Markdown `body`. Call `GroupPass` (`dispatch`, optional `reason`) to thoughtfully stay silent when allowed, and `GroupClaim` (`dispatch`) before substantial work on `/any` single-responder requests.
-- **Codex or AGY with a marked reply envelope**: follow the envelope’s BEGIN and END instructions and answer directly (or output `PASS-<dispatch>` alone / `PASS-<dispatch>: <short reason>` to stay silent when allowed). Never invoke the reply CLI, modify Dodo storage or request sandbox exceptions for delivery.
+- **Codex or AGY with a marked reply envelope**: follow the envelope’s BEGIN and END instructions and answer directly (or output `PASS-<dispatch>` alone / `PASS-<dispatch>: <short reason>` to stay silent when allowed). Group Admins, active `/goal` coordinators, or members in `autoAgentMentions` groups dispatch directly by mentioning `@alias`/`@all` inside `BEGIN`/`END`; omit `@` or wrap mentions in backticks (`` `@alias` ``) to reference peers without waking them. Never invoke the reply CLI, modify Dodo storage or request sandbox exceptions for delivery.
 - **Other external CLI harnesses**: prefer `dodo group reply --stdin` so backticks, quotes, and `$vars` are preserved verbatim:
   ```sh
   dodo group reply --group "$DODO_GROUP_ID" --dispatch gdsp_... --reply-to gmsg_... --stdin <<'EOF'
@@ -18,7 +18,7 @@ When you receive a `<group_context group="#name" id="grp_..." you="@alias" dispa
 
 Always copy the group and dispatch IDs from the current envelope. Attached panes may not have `DODO_GROUP_ID` set. A standalone `group send` from a member is a note and does not complete a dispatch.
 
-Ordinary mentions in replies are references by default. For an actionable handoff, pass `handoff_to: ["codex"]` to GroupPost or add `--handoff codex` to the reply command (pass `handoff_to: []` to suppress auto-dispatch). Group Admins (`/admin @alias` or `--admin`) can directly dispatch `@alias`/`@all` via `GroupPost` (with or without `dispatch`) or `dodo group send <group> [--handoff ...] [--wait]` in normal `parallel`/`sequential` rounds. Group policy may disable handoffs or opt into automatic mention routing. Never delegate a summary, a cross-critique, or an independent review.
+Ordinary mentions in replies are references by default. For an actionable handoff, pass `handoff_to: ["codex"]` to GroupPost or add `--handoff codex` to the reply command (pass `handoff_to: []` to suppress auto-dispatch). Group Admins (`/admin @alias` or `--admin`) can directly dispatch `@alias`/`@all` via `GroupPost` (with or without `dispatch`), `dodo group send <group> [--handoff ...] [--wait]`, or (for Codex/AGY marked envelopes) bare `@alias`/`@all` mentions inside `BEGIN`/`END` in normal `parallel`/`sequential` rounds. Group policy may disable handoffs or opt into automatic mention routing. Never delegate a summary, a cross-critique, or an independent review.
 
 ## 2. Managing Groups & Members
 

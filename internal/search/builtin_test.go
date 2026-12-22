@@ -42,3 +42,35 @@ func TestCompiledGlobPartMatchesPathMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestCompiledPathFilterMatchesPathAllowed(t *testing.T) {
+	paths := []string{
+		"main.go",
+		"internal/group/store.go",
+		"internal/group/store_test.go",
+		"vendor/pkg/a.go",
+		"web/node_modules/lib/index.js",
+		"docs/guide.md",
+		"deep/a/b/c/file.ts",
+		"build/out/app.go",
+	}
+	optCases := []Options{
+		{},
+		{Include: "*.go"},
+		{Include: "**/*.go, docs/*.md"},
+		{Exclude: "vendor, node_modules"},
+		{Exclude: "*_test.go, build/"},
+		{Include: "*.go, *.js", Exclude: "vendor/**, node_modules, *_test.go"},
+		{Include: "internal/**/*.go", Exclude: "internal/group/*_test.go"},
+	}
+	for _, opts := range optCases {
+		pf := compilePathFilter(opts)
+		for _, rel := range paths {
+			want := PathAllowed(rel, opts)
+			got := pf.allows(rel)
+			if got != want {
+				t.Fatalf("opts=%+v rel=%q: compiled=%v PathAllowed=%v", opts, rel, got, want)
+			}
+		}
+	}
+}

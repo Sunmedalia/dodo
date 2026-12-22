@@ -11,9 +11,24 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
-var darwinKeychainMu sync.Mutex
+type darwinKeychainCacheEntry struct {
+	bundle AgentSecretsBundle
+	at     time.Time
+}
+
+var (
+	darwinKeychainMu    sync.Mutex
+	darwinKeychainCache = map[string]darwinKeychainCacheEntry{}
+)
+
+func invalidateKeychainSecretCache() {
+	darwinKeychainMu.Lock()
+	clear(darwinKeychainCache)
+	darwinKeychainMu.Unlock()
+}
 
 // darwinKeychainStore uses macOS /usr/bin/security without CGO.
 // Writes feed commands over `security -i` stdin using -X hex payload so secrets
@@ -74,15 +89,30 @@ func (k *darwinKeychainStore) runSecurity(stdin string, args ...string) (string,
 
 func (k *darwinKeychainStore) BackendName() string { return "keychain" }
 
+func (k *darwinKeychainStore) cacheKey() string {
+	return k.service + "\x00" + k.account
+}
+
 func (k *darwinKeychainStore) Load() (AgentSecretsBundle, []string, error) {
 	darwinKeychainMu.Lock()
 	defer darwinKeychainMu.Unlock()
+	if k.execFn == nil {
+		if ent, ok := darwinKeychainCache[k.cacheKey()]; ok && time.Since(ent.at) < keychainCacheTTL {
+			return cloneAgentSecretsBundle(ent.bundle), nil, nil
+		}
+	}
 	unlock, err := acquireKeychainFileLock(k.configPath)
 	if err != nil {
 		return AgentSecretsBundle{}, nil, err
 	}
 	defer unlock()
 	b, err := k.loadLocked()
+	if err == nil && k.execFn == nil {
+		darwinKeychainCache[k.cacheKey()] = darwinKeychainCacheEntry{
+			bundle: cloneAgentSecretsBundle(b),
+			at:     time.Now(),
+		}
+	}
 	return b, nil, err
 }
 
@@ -102,10 +132,21 @@ func (k *darwinKeychainStore) SaveAll(bundle AgentSecretsBundle) error {
 		return err
 	}
 	defer unlock()
-	return k.saveAllLocked(AgentSecretsBundle{
+	cleaned := AgentSecretsBundle{
 		Providers:  cleanedProviders,
 		MCPSecrets: cleanedMCP,
-	})
+	}
+	if err := k.saveAllLocked(cleaned); err != nil {
+		delete(darwinKeychainCache, k.cacheKey())
+		return err
+	}
+	if k.execFn == nil {
+		darwinKeychainCache[k.cacheKey()] = darwinKeychainCacheEntry{
+			bundle: cloneAgentSecretsBundle(cleaned),
+			at:     time.Now(),
+		}
+	}
+	return nil
 }
 
 func (k *darwinKeychainStore) SaveProviders(providers map[string]string) error {
@@ -125,7 +166,17 @@ func (k *darwinKeychainStore) SaveProviders(providers map[string]string) error {
 		return err
 	}
 	existing.Providers = cleaned
-	return k.saveAllLocked(existing)
+	if err := k.saveAllLocked(existing); err != nil {
+		delete(darwinKeychainCache, k.cacheKey())
+		return err
+	}
+	if k.execFn == nil {
+		darwinKeychainCache[k.cacheKey()] = darwinKeychainCacheEntry{
+			bundle: cloneAgentSecretsBundle(existing),
+			at:     time.Now(),
+		}
+	}
+	return nil
 }
 
 func (k *darwinKeychainStore) SaveMCPSecrets(mcpSecrets map[string]BoundMCPSecret) error {
@@ -145,7 +196,17 @@ func (k *darwinKeychainStore) SaveMCPSecrets(mcpSecrets map[string]BoundMCPSecre
 		return err
 	}
 	existing.MCPSecrets = cleaned
-	return k.saveAllLocked(existing)
+	if err := k.saveAllLocked(existing); err != nil {
+		delete(darwinKeychainCache, k.cacheKey())
+		return err
+	}
+	if k.execFn == nil {
+		darwinKeychainCache[k.cacheKey()] = darwinKeychainCacheEntry{
+			bundle: cloneAgentSecretsBundle(existing),
+			at:     time.Now(),
+		}
+	}
+	return nil
 }
 
 func (k *darwinKeychainStore) loadLocked() (AgentSecretsBundle, error) {

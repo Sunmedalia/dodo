@@ -180,6 +180,122 @@ func isIgnored(filename, name string, directory bool, rules []ignoreRule) bool {
 	return ignored
 }
 
+type compiledGlob struct {
+	simple   bool
+	name     globPart
+	segments []globPart
+}
+
+func compileGlob(pattern string) compiledGlob {
+	pattern = strings.TrimPrefix(filepath.ToSlash(pattern), "./")
+	anchored := strings.HasPrefix(pattern, "/")
+	pattern = strings.TrimPrefix(pattern, "/")
+	if !anchored && !strings.Contains(pattern, "/") {
+		return compiledGlob{simple: true, name: compileGlobPart(pattern)}
+	}
+	parts := strings.Split(pattern, "/")
+	segs := make([]globPart, len(parts))
+	for i, p := range parts {
+		segs[i] = compileGlobPart(p)
+	}
+	return compiledGlob{segments: segs}
+}
+
+func (cg compiledGlob) match(rel string) bool {
+	if cg.simple {
+		return cg.name.match(path.Base(rel))
+	}
+	return compiledSegments(cg.segments, strings.Split(rel, "/"))
+}
+
+type pathFilter struct {
+	hasInclude  bool
+	includes    []compiledGlob
+	excludes    []compiledGlob
+	dirExcluded map[string]bool
+}
+
+func compilePathFilter(options Options) *pathFilter {
+	pf := &pathFilter{}
+	if strings.TrimSpace(options.Include) != "" {
+		pf.hasInclude = true
+		for _, g := range strings.Split(options.Include, ",") {
+			if g = strings.TrimSpace(g); g != "" {
+				pf.includes = append(pf.includes, compileGlob(g))
+			}
+		}
+	}
+	if strings.TrimSpace(options.Exclude) != "" {
+		for _, g := range strings.Split(options.Exclude, ",") {
+			if g = strings.TrimSpace(g); g != "" {
+				pf.excludes = append(pf.excludes, compileGlob(strings.TrimSuffix(g, "/")))
+			}
+		}
+		if len(pf.excludes) > 0 {
+			pf.dirExcluded = make(map[string]bool)
+		}
+	}
+	return pf
+}
+
+func (pf *pathFilter) active() bool {
+	return pf != nil && (pf.hasInclude || len(pf.excludes) > 0)
+}
+
+func (pf *pathFilter) isDirExcluded(dir string) bool {
+	if dir == "." || dir == "/" || dir == "" {
+		return false
+	}
+	if ex, ok := pf.dirExcluded[dir]; ok {
+		return ex
+	}
+	ex := false
+	for _, cg := range pf.excludes {
+		if cg.match(dir) {
+			ex = true
+			break
+		}
+	}
+	if !ex {
+		parent := path.Dir(dir)
+		if parent != dir {
+			ex = pf.isDirExcluded(parent)
+		}
+	}
+	pf.dirExcluded[dir] = ex
+	return ex
+}
+
+func (pf *pathFilter) allows(rel string) bool {
+	if pf == nil {
+		return true
+	}
+	slash := filepath.ToSlash(rel)
+	if pf.hasInclude {
+		included := false
+		for _, cg := range pf.includes {
+			if cg.match(slash) {
+				included = true
+				break
+			}
+		}
+		if !included {
+			return false
+		}
+	}
+	if len(pf.excludes) > 0 {
+		for _, cg := range pf.excludes {
+			if cg.match(slash) {
+				return false
+			}
+		}
+		if pf.isDirExcluded(path.Dir(slash)) {
+			return false
+		}
+	}
+	return true
+}
+
 // PathAllowed checks Include/Exclude globs for a workspace-relative path.
 func PathAllowed(rel string, options Options) bool {
 	included := strings.TrimSpace(options.Include) == ""
@@ -319,7 +435,7 @@ func BuiltinWithCache(ctx context.Context, root, query string, options Options, 
 
 	// Fast cached-tree path when an active recursive watcher backs root.
 	if cache != nil && cache.Enabled() && cache.HasActiveWatcher(root) {
-		files, err := cache.GetOrBuildTree(ctx, root, false, walkSearchFilesBounded)
+		files, err := cache.getOrBuildTreeShared(ctx, root, false, walkSearchFilesBounded)
 		if err == nil {
 			return searchFileListWithCache(ctx, root, files, pattern, prefilter, options, cache, publish)
 		}
@@ -379,6 +495,8 @@ func BuiltinWithCache(ctx context.Context, root, query string, options Options, 
 				return false
 			}
 		}
+		pf := compilePathFilter(options)
+		filterActive := pf.active()
 		var walk func(string, []ignoreRule) bool
 		walk = func(dir string, inherited []ignoreRule) bool {
 			if ctx.Err() != nil {
@@ -411,9 +529,11 @@ func BuiltinWithCache(ctx context.Context, root, query string, options Options, 
 				if !entry.Type().IsRegular() {
 					continue
 				}
-				rel, _ := filepath.Rel(root, filename)
-				if !PathAllowed(filepath.ToSlash(rel), options) {
-					continue
+				if filterActive {
+					rel, _ := filepath.Rel(root, filename)
+					if !pf.allows(rel) {
+						continue
+					}
 				}
 				if !submit(searchJob{filename: filename}) {
 					return false
@@ -720,14 +840,15 @@ func searchFileListWithCache(ctx context.Context, root string, files []string, p
 	go func() {
 		defer close(ordered)
 		defer close(jobs)
-		hasFilter := strings.TrimSpace(options.Include) != "" || strings.TrimSpace(options.Exclude) != ""
+		pf := compilePathFilter(options)
+		filterActive := pf.active()
 		for _, filename := range files {
 			if ctx.Err() != nil {
 				return
 			}
-			if hasFilter {
+			if filterActive {
 				rel, _ := filepath.Rel(root, filename)
-				if !PathAllowed(filepath.ToSlash(rel), options) {
+				if !pf.allows(rel) {
 					continue
 				}
 			}

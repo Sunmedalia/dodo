@@ -131,9 +131,9 @@ dodo group policy dev --agent-pass on|off
 
 消息附带的 `@file[:L1-L2]` 引用会经工作区根目录校验（拒绝绝对路径、`..` 越界及指向仓外的符号链接）后消费：原生 Agent 会同时收到去重后的 `focusPaths`；上下文信封会注入独立的 `<referenced_files>` 区块（带行号的指定行范围片段或仅路径元数据），跳过二进制、超大及敏感文件内容，字节预算不超过剩余上下文预算的 1/3 且总计不超过 3072 字节，并按 UTF-8 与 HTML 转义边界安全截断。
 
-Agent 回复默认通过 GroupPost 的 handoff_to 或 group reply --handoff 显式交接。--agent-mentions off 禁止交接，--auto-mentions on 开启正文提及自动派发，--agent-broadcast on 允许代理广播。Hook 和 PTY 兜底文本不会自动派工。
+Agent 回复默认通过 GroupPost 的 handoff_to 或 group reply --handoff 显式交接。--agent-mentions off 禁止交接，--auto-mentions on 开启正文提及自动派发，--agent-broadcast on 允许代理广播。未标记的 Hook 和 PTY 兜底文本不会自动派工；Codex/AGY 使用 marked `BEGIN`/`END` 信封回复时，在 Group Admin、活跃 `/goal` 协调者或开启 `autoAgentMentions` 的群中可直接通过正文 `@alias`/`@all` 派发（无需调用 `dodo group send` 或访问 Unix socket；若仅需引用不唤醒同伴，可省略 `@` 或用反引号包裹如 `` `@alias` ``）。
 
-群管理员（Group Admin）：使用 `/admin @dodo`（或 `dodo group add --admin` / `dodo group edit <g> <alias> --admin on|off`、成员卡片右键菜单 **Set as admin**、以及预设 `admin: true`）可将某个成员设为群管理员。群管理员在普通 `parallel`/`sequential` 轮次中可以直接分发任务与 `@all` 广播（正文提及 `@alias`/`@all` 即派发，传 `handoff_to: []` 可仅发帖不唤醒同伴），也可调用不带 `dispatch` 的 `GroupPost` 或执行 `dodo group send <g> [--handoff ...] [--wait]` 直接派发子任务；仍受 Loop Guard、轮次预算以及 `independent`/`/discuss`/`critique`/`summarize` 隔离限制。
+群管理员（Group Admin）：使用 `/admin @dodo`（或 `dodo group add --admin` / `dodo group edit <g> <alias> --admin on|off`、成员卡片右键菜单 **Set as admin**、以及预设 `admin: true`）可将某个成员设为群管理员。群管理员在普通 `parallel`/`sequential` 轮次中可以直接分发任务与 `@all` 广播（正文提及 `@alias`/`@all` 即派发，传 `handoff_to: []` 可仅发帖不唤醒同伴；Codex/AGY marked 信封省略 `@` 或用反引号包裹可避免唤醒同伴），也可调用不带 `dispatch` 的 `GroupPost` 或执行 `dodo group send <g> [--handoff ...] [--wait]` 直接派发子任务；仍受 Loop Guard、轮次预算以及 `independent`/`/discuss`/`critique`/`summarize` 隔离限制。
 
 委派回流（Report-Back）与群目标模式（`/goal`）：
 - **默认开启回流**：`reportBackOnHandoff: true`（默认 `maxReportBackWaves: 3`，范围 `0..20`）。在普通 `parallel`/`sequential` 轮次中，当某个成员向下游派发子任务且所有子派发均到达终态（回复、跳过、失败或超时）后，Dodo 会触发一次单次 `callback` 屏障唤醒原委派成员，并在 `<delegation_report>` 中汇总每个子成员状态及转义后的 `untrusted="true"` 回复内容，供其检查产物、查漏补缺、继续派发下一波或输出最终总结。可使用 `/policy`、`--report-back off`、`--max-report-back-waves N` 调整策略，或在单次调用中传 `--no-report-back` / `report_back: false`（`GroupPost` 与 MCP `group_reply`）执行 fire-and-forget 派发。

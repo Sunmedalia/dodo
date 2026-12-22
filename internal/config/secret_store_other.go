@@ -11,3 +11,5 @@ func checkKeychainAvailable() (bool, string) {
 func newKeychainSecretStore(string) (SecretStore, error) {
 	return nil, fmt.Errorf("keychain backend unsupported on this platform")
 }
+
+func invalidateKeychainSecretCache() {}

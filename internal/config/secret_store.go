@@ -10,12 +10,55 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"dodo/internal/filelock"
 )
 
-const keychainCommandTimeout = 8 * time.Second
+const (
+	keychainCommandTimeout = 8 * time.Second
+	keychainCacheTTL       = 30 * time.Second
+)
+
+type fileSecretCacheKey struct {
+	path    string
+	size    int64
+	modNano int64
+	perm    os.FileMode
+}
+
+type fileSecretCacheEntry struct {
+	key      fileSecretCacheKey
+	bundle   AgentSecretsBundle
+	warnings []string
+}
+
+var (
+	fileSecretCacheMu sync.RWMutex
+	fileSecretCache   = map[string]fileSecretCacheEntry{}
+)
+
+func cloneAgentSecretsBundle(b AgentSecretsBundle) AgentSecretsBundle {
+	return AgentSecretsBundle{
+		Providers:  cloneStrMap(b.Providers),
+		MCPSecrets: CloneAgentMCPSecrets(b.MCPSecrets),
+	}
+}
+
+// InvalidateSecretStoreCache clears all in-process file and keychain secret caches.
+func InvalidateSecretStoreCache() {
+	fileSecretCacheMu.Lock()
+	clear(fileSecretCache)
+	fileSecretCacheMu.Unlock()
+	invalidateKeychainSecretCache()
+}
+
+func invalidateFileSecretCache() {
+	fileSecretCacheMu.Lock()
+	clear(fileSecretCache)
+	fileSecretCacheMu.Unlock()
+}
 
 func acquireKeychainFileLock(configPath string) (func(), error) {
 	p := strings.TrimSpace(configPath)
@@ -183,7 +226,11 @@ func FixAgentSecretsPermissions(configPath string) error {
 	if _, err := os.Stat(target); os.IsNotExist(err) {
 		return nil
 	}
-	return os.Chmod(target, 0o600)
+	if err := os.Chmod(target, 0o600); err != nil {
+		return err
+	}
+	invalidateFileSecretCache()
+	return nil
 }
 
 func keychainNamespace(configPath string) (service, account string) {

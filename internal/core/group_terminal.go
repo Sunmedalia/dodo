@@ -14,6 +14,11 @@ import (
 
 const groupApprovalTimeout = 30 * time.Second
 
+var (
+	manualSubmitIdleGrace   = 3 * time.Second
+	manualSubmitOutputQuiet = 1500 * time.Millisecond
+)
+
 // Deliberately process-local. Restoring a terminal pane UID restores a shell,
 // not the original agent process. It must be explicitly reattached.
 type groupTerminalBinding struct {
@@ -73,17 +78,27 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 	if b.sessionID != "" && (ext == nil || ext.SessionID != b.sessionID) {
 		return false
 	}
-	if det := p.DetectedAgentStatus(); det != nil && (det.IsScreenBlocked() || ready && ext == nil && det.Running) {
+	det := p.DetectedAgentStatus()
+	if det != nil && (det.IsScreenBlocked() || ready && ext == nil && det.Running) {
 		return false
 	}
 	if ready {
+		var cachedLines []string
+		var screenCaptured bool
+		captureScreen := func() []string {
+			if !screenCaptured {
+				tab := p.ActiveTerminal()
+				tab.VTMu.Lock()
+				cachedLines = s.CaptureBottomLines(0)
+				tab.VTMu.Unlock()
+				screenCaptured = true
+			}
+			return cachedLines
+		}
 		// SessionStart can precede the composer, and an extension can keep
 		// redrawing a startup spinner. Check the live screen before pasting.
 		if member.AgentID == "codex" || b.approvalTimeout > 0 {
-			tab := p.ActiveTerminal()
-			tab.VTMu.Lock()
-			lines := s.CaptureBottomLines(0)
-			tab.VTMu.Unlock()
+			lines := captureScreen()
 			if member.AgentID == "codex" {
 				if ready, _ := codexComposerState(lines); !ready || groupLoginPrompt(lines) {
 					return false
@@ -96,23 +111,78 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 			if ext.State != "idle" && ext.State != "completed" {
 				return false
 			}
-			if !s.LastSubmitAt().After(ext.UpdatedAt) {
+			lastSubmit := s.LastSubmitAt()
+			if !lastSubmit.After(ext.UpdatedAt) {
 				return true
 			}
 			// Some installations emit only SessionStart (or handle local slash
 			// commands like /new without a turn-end hook). An exact marked/settled
 			// answer or deferred ack after stop/timeout/failure/clear/compact
 			// acknowledges just our own submit, never a later manual edit.
-			lastSubmit := s.LastSubmitAt()
 			replied := lastSubmit.Equal(b.repliedSubmit)
 			deferred := lastSubmit.Equal(b.deferredAckSubmit) && !time.Now().Before(b.deferredAckAfter)
 			if !replied && !deferred {
-				return false
+				return d.manualSubmitSettledIdle(member, b, s, det, lastSubmit, captureScreen)
 			}
 		}
 		return !s.LastOutputAt().IsZero() && time.Since(s.LastOutputAt()) >= 400*time.Millisecond
 	}
 	return true
+}
+
+// manualSubmitSettledIdle recovers from manual local slash commands (such as
+// /model) that advance LastSubmitAt without emitting a turn-end hook event,
+// while keeping active turns, drafts, approval/login prompts, and group/compact
+// submits blocked.
+func (d *groupDispatcher) manualSubmitSettledIdle(member group.Member, b groupTerminalBinding, s *terminal.Session, det *DetectedTerminalAgent, lastSubmit time.Time, captureScreen func() []string) bool {
+	if lastSubmit.Equal(b.groupSubmit) || lastSubmit.Equal(b.deferredAckSubmit) {
+		return false
+	}
+	if s.HasPendingPromptInput() {
+		return false
+	}
+	if det != nil && (det.Running || det.IsScreenBlocked()) {
+		return false
+	}
+	if prog := s.ProgressState(); prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal {
+		return false
+	}
+	now := time.Now()
+	if now.Sub(lastSubmit) < manualSubmitIdleGrace {
+		return false
+	}
+	lastOut := s.LastOutputAt()
+	if lastOut.IsZero() || now.Sub(lastOut) < manualSubmitOutputQuiet {
+		return false
+	}
+	if autoAt := s.LastAutonomousOutputAt(); !autoAt.IsZero() && now.Sub(autoAt) < manualSubmitIdleGrace {
+		return false
+	}
+	lines := captureScreen()
+	if groupStartupBlock(member.AgentID, lines) != "" || screenShowsBusySpinner(lines) {
+		return false
+	}
+	return true
+}
+
+func screenShowsBusySpinner(lines []string) bool {
+	checked := 0
+	for i := len(lines) - 1; i >= 0 && checked < 8; i-- {
+		low := strings.ToLower(strings.TrimSpace(lines[i]))
+		if low == "" {
+			continue
+		}
+		checked++
+		if strings.Contains(low, "esc to interrupt") ||
+			strings.Contains(low, "ctrl+c to interrupt") ||
+			strings.Contains(low, "ctrl+c to cancel") ||
+			strings.Contains(low, "working (") ||
+			strings.Contains(low, "thinking…") ||
+			strings.Contains(low, "thinking...") {
+			return true
+		}
+	}
+	return false
 }
 
 // A selected menu item can have the same leading glyph as the composer.

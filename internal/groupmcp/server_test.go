@@ -665,3 +665,84 @@ func TestServerGroupPassClaimAndRoundSkipped(t *testing.T) {
 		t.Fatalf("expected projectRound Skipped=2, got %+v", rv)
 	}
 }
+
+func TestSlowToolCallDoesNotBlockPingOrToolsList(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	fb := &fakeBackend{
+		fn: func(_ context.Context, req group.Request) (group.Response, error) {
+			if req.Op == "group.members" || req.Op == "group.show" {
+				close(started)
+				<-release
+				return group.Response{OK: true, Group: &group.Group{ID: "grp_1"}}, nil
+			}
+			return group.Response{OK: true}, nil
+		},
+	}
+	srv := NewServer(fb, Caller{PaneUID: "pn_alice", DefaultGroup: "grp_1"}, Options{})
+	pr, pw := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		defer outW.Close()
+		done <- srv.Serve(context.Background(), pr, outW)
+	}()
+
+	// Queue a blocking tools/call.
+	if _, err := io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"group_members","arguments":{}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow tools/call to enter backend")
+	}
+
+	// Send ping & tools/list while tools/call is still blocked.
+	if _, err := io.WriteString(pw, `{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n"+`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(outR)
+	respCh := make(chan map[string]any, 3)
+	go func() {
+		for {
+			var obj map[string]any
+			if err := dec.Decode(&obj); err != nil {
+				return
+			}
+			respCh <- obj
+		}
+	}()
+
+	gotPing, gotList := false, false
+	deadline := time.After(2 * time.Second)
+	for !(gotPing && gotList) {
+		select {
+		case obj := <-respCh:
+			id, _ := obj["id"].(float64)
+			if id == 2 {
+				gotPing = true
+			} else if id == 3 {
+				gotList = true
+			} else if id == 1 {
+				t.Fatal("slow tools/call completed before release")
+			}
+		case <-deadline:
+			t.Fatalf("ping/tools/list were blocked by slow tools/call (gotPing=%v gotList=%v)", gotPing, gotList)
+		}
+	}
+
+	close(release)
+	_ = pw.Close()
+	select {
+	case obj := <-respCh:
+		if id, _ := obj["id"].(float64); id != 1 {
+			t.Fatalf("expected final response for id=1, got %+v", obj)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow tools/call response after release")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Serve error: %v", err)
+	}
+}

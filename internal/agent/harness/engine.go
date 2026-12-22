@@ -1010,6 +1010,15 @@ func (s *Session) applyWebPolicy(sections []llm.SystemSection, specs []llm.ToolS
 	})
 }
 
+// effectiveAutoVerify returns the normalized AutoVerify policy under s.mu
+// without deep-cloning the entire NativeAgentConfig.
+func (s *Session) effectiveAutoVerify() string {
+	s.mu.Lock()
+	cfg := config.NativeAgentConfig{AutoVerify: s.cfg.AutoVerify}
+	s.mu.Unlock()
+	return cfg.EffectiveAutoVerify()
+}
+
 // runtimeConfigSnapshot returns a deep-cloned, immutable snapshot of s.cfg under s.mu.
 func (s *Session) runtimeConfigSnapshot() config.NativeAgentConfig {
 	s.mu.Lock()
@@ -1357,7 +1366,7 @@ func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extra
 	var editedAnyFile bool
 	defer func() {
 		background.stop()
-		checks.finish(s, turnID, s.runtimeConfigSnapshot().EffectiveAutoVerify())
+		checks.finish(s, turnID, s.effectiveAutoVerify())
 		if cp, err := checkpoints.CommitTurn(); err != nil {
 			s.emit(Event{Kind: EventSystemNotice, TurnID: turnID, IsError: true, Text: "Failed to save checkpoint: " + err.Error()})
 		} else if cp != nil {
@@ -1666,7 +1675,7 @@ turnLoop:
 			repoMap = s.ensureRepoMap(ctx)
 		}
 
-		sysSections := BuildSystemSectionsWithOverlay(mode, s.runtimeConfigSnapshot().EffectiveAutoVerify(), overlay, s.host, pm, repoMap)
+		sysSections := BuildSystemSectionsWithOverlay(mode, cfgSnap.EffectiveAutoVerify(), overlay, s.host, pm, repoMap)
 		if s.mcpMgr != nil {
 			s.mcpMgr.LockToolPrefix()
 		}
@@ -2093,7 +2102,7 @@ turnLoop:
 			}
 			var advice string
 			if s.interactive && config.IsWritableMode(mode) && mapStopReason(stepStop) == acp.StopReasonEndTurn && ctx.Err() == nil {
-				advice = checks.reminder(ctx, s, s.runtimeConfigSnapshot().EffectiveAutoVerify())
+				advice = checks.reminder(ctx, s, s.effectiveAutoVerify())
 			}
 			if advice != "" {
 				reminder := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: advice}}}
@@ -2109,7 +2118,7 @@ turnLoop:
 			case queueKindSteering:
 				continue // delivered at the loop top after the budget gate
 			case queueKindFollowUp:
-				checks.finish(s, turnID, s.runtimeConfigSnapshot().EffectiveAutoVerify())
+				checks.finish(s, turnID, s.effectiveAutoVerify())
 				background.stop()
 				background = nil
 				checks = verification{remote: s.host.IsRemote()}
@@ -2361,7 +2370,7 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 
 	case "/verify":
 		if arg == "" {
-			cur := s.runtimeConfigSnapshot().EffectiveAutoVerify()
+			cur := s.effectiveAutoVerify()
 			s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Post-edit verification: %s (use /verify off|on_failure|always)", cur)})
 			return true, "", acp.StopReasonEndTurn, nil
 		}
@@ -2369,7 +2378,7 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 			s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Invalid verify policy %q (expected off|on_failure|always)", arg), IsError: true})
 			return true, "", acp.StopReasonEndTurn, nil
 		}
-		norm := s.runtimeConfigSnapshot().EffectiveAutoVerify()
+		norm := s.effectiveAutoVerify()
 		s.emit(Event{Kind: EventSystemNotice, Text: "Post-edit verification set to " + norm})
 		return true, "", acp.StopReasonEndTurn, nil
 

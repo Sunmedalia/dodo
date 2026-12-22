@@ -522,6 +522,7 @@ type PostResult struct {
 type SettleInput struct {
 	HandoffTo       []string
 	HandoffExplicit bool
+	MarkedEnvelope  bool
 	ReportBack      *bool
 	GroupRef        string
 	DispatchID      string

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1589,19 +1590,64 @@ func loadAllAgentSecretsWithWarnings(configPath string) (AgentSecretsBundle, []s
 	if strings.TrimSpace(configPath) == "" {
 		return AgentSecretsBundle{}, nil, nil
 	}
+	secPath := ResolveReadableAgentSecretsPath(configPath)
+	info, statErr := os.Stat(secPath)
+	if os.IsNotExist(statErr) {
+		fileSecretCacheMu.Lock()
+		delete(fileSecretCache, secPath)
+		fileSecretCacheMu.Unlock()
+		return AgentSecretsBundle{}, nil, nil
+	}
+	if statErr == nil {
+		key := fileSecretCacheKey{
+			path:    secPath,
+			size:    info.Size(),
+			modNano: info.ModTime().UnixNano(),
+			perm:    info.Mode().Perm(),
+		}
+		fileSecretCacheMu.RLock()
+		ent, ok := fileSecretCache[secPath]
+		fileSecretCacheMu.RUnlock()
+		if ok && ent.key == key {
+			return cloneAgentSecretsBundle(ent.bundle), append([]string(nil), ent.warnings...), nil
+		}
+	}
 	var warnings []string
 	if warn, insecure := CheckAgentSecretsPermissions(configPath); insecure {
 		warnings = append(warnings, warn)
 	}
-	secPath := ResolveReadableAgentSecretsPath(configPath)
-	data, err := os.ReadFile(secPath)
+	f, err := os.Open(secPath)
 	if os.IsNotExist(err) {
+		fileSecretCacheMu.Lock()
+		delete(fileSecretCache, secPath)
+		fileSecretCacheMu.Unlock()
 		return AgentSecretsBundle{}, warnings, nil
 	}
 	if err != nil {
 		return AgentSecretsBundle{}, warnings, fmt.Errorf("read agent secrets: %w", err)
 	}
+	defer f.Close()
+	fInfo, fstatErr := f.Stat()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return AgentSecretsBundle{}, warnings, fmt.Errorf("read agent secrets: %w", err)
+	}
 	bundle, err := decodeAgentSecretsJSON(data)
+	if err == nil && fstatErr == nil {
+		key := fileSecretCacheKey{
+			path:    secPath,
+			size:    fInfo.Size(),
+			modNano: fInfo.ModTime().UnixNano(),
+			perm:    fInfo.Mode().Perm(),
+		}
+		fileSecretCacheMu.Lock()
+		fileSecretCache[secPath] = fileSecretCacheEntry{
+			key:      key,
+			bundle:   cloneAgentSecretsBundle(bundle),
+			warnings: append([]string(nil), warnings...),
+		}
+		fileSecretCacheMu.Unlock()
+	}
 	return bundle, warnings, err
 }
 
@@ -1672,7 +1718,11 @@ func SaveAllAgentSecrets(configPath string, bundle AgentSecretsBundle) error {
 		"providers":  cleanedProviders,
 		"mcpSecrets": cleanedMCP,
 	}
-	return saveSettingsMode(AgentSecretsPath(configPath), changes, true)
+	if err := saveSettingsMode(AgentSecretsPath(configPath), changes, true); err != nil {
+		return err
+	}
+	invalidateFileSecretCache()
+	return nil
 }
 
 // LoadAgentSecrets reads provider API keys from the owner-only sidecar file.
@@ -1696,11 +1746,15 @@ func SaveAgentSecrets(configPath string, secrets map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return patchSecretsSectionWithLegacySeed(
+	if err := patchSecretsSectionWithLegacySeed(
 		AgentSecretsPath(configPath),
 		ResolveReadableAgentSecretsPath(configPath),
 		[]JSONCPatch{{Path: []string{"providers"}, Value: cleaned}},
-	)
+	); err != nil {
+		return err
+	}
+	invalidateFileSecretCache()
+	return nil
 }
 
 // SaveAgentMCPSecrets atomically updates only the "mcpSecrets" section of the
@@ -1715,11 +1769,15 @@ func SaveAgentMCPSecrets(configPath string, mcpSecrets map[string]BoundMCPSecret
 	if err != nil {
 		return err
 	}
-	return patchSecretsSectionWithLegacySeed(
+	if err := patchSecretsSectionWithLegacySeed(
 		AgentSecretsPath(configPath),
 		ResolveReadableAgentSecretsPath(configPath),
 		[]JSONCPatch{{Path: []string{"mcpSecrets"}, Value: cleaned}},
-	)
+	); err != nil {
+		return err
+	}
+	invalidateFileSecretCache()
+	return nil
 }
 
 // UpdateAgentMCPSecrets atomically reads, mutates, sanitizes, and persists only
@@ -1756,6 +1814,7 @@ func UpdateAgentMCPSecrets(configPath string, mutate func(map[string]BoundMCPSec
 	if err != nil {
 		return nil, err
 	}
+	invalidateFileSecretCache()
 	return result, nil
 }
 

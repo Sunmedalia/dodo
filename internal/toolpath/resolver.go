@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // ErrNotFound is the sentinel error matched by NotFoundError.
@@ -157,6 +158,7 @@ type SearchSummary struct {
 // Resolver performs thread-safe layered binary resolution.
 type Resolver struct {
 	mu        sync.RWMutex
+	gen       atomic.Uint64
 	cfg       ResolverConfig
 	clientEnv map[string]string
 
@@ -176,6 +178,15 @@ func NewResolver(cfg ResolverConfig) *Resolver {
 	r := &Resolver{}
 	r.Configure(cfg)
 	return r
+}
+
+// Generation returns a monotonically increasing counter bumped whenever
+// resolver configuration, client env, or probes are invalidated.
+func (r *Resolver) Generation() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.gen.Load()
 }
 
 // Configure updates resolver configuration atomically, invalidating cached
@@ -201,6 +212,7 @@ func (r *Resolver) Configure(cfg ResolverConfig) {
 		r.cfg.DisableSystemProbe != cfg.DisableSystemProbe ||
 		r.cfg.HomeDir != cfg.HomeDir
 	r.cfg = cfg
+	r.gen.Add(1)
 	r.mu.Unlock()
 
 	if invalidateProbe {
@@ -244,6 +256,7 @@ func (r *Resolver) SetClientEnv(env map[string]string) bool {
 	r.clientEnv = copied
 	r.mu.Unlock()
 	if changed {
+		r.gen.Add(1)
 		r.Refresh()
 	}
 	return changed
@@ -267,6 +280,7 @@ func (r *Resolver) ClientEnv() map[string]string {
 // well-known toolchain locations. Any in-flight probe from an earlier
 // generation is invalidated and its result will be discarded on completion.
 func (r *Resolver) Refresh() {
+	r.gen.Add(1)
 	r.probeMu.Lock()
 	r.probeGen++
 	r.probed = false

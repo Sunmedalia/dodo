@@ -232,3 +232,46 @@ func TestMigrateSecretStoreRejectsValueMismatchSameLength(t *testing.T) {
 		t.Fatalf("source was unexpectedly modified after failed migration: %+v err=%v", stillThere, err)
 	}
 }
+
+func TestFileSecretStoreCacheInvalidatesOnEditAndChmod(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := SaveAgentSecrets(cfgPath, map[string]string{"openai": "sk-v1"}); err != nil {
+		t.Fatal(err)
+	}
+	b1, w1, err := loadAllAgentSecretsWithWarnings(cfgPath)
+	if err != nil || b1.Providers["openai"] != "sk-v1" || len(w1) != 0 {
+		t.Fatalf("initial load = (%+v, %v, %v)", b1, w1, err)
+	}
+	// Mutating caller map must not corrupt cached bundle.
+	b1.Providers["openai"] = "corrupted"
+	b2, _, err := loadAllAgentSecretsWithWarnings(cfgPath)
+	if err != nil || b2.Providers["openai"] != "sk-v1" {
+		t.Fatalf("cache was mutated via caller reference: %+v err=%v", b2, err)
+	}
+	// Editing file updates immediately.
+	if err := SaveAgentSecrets(cfgPath, map[string]string{"openai": "sk-v2-longer"}); err != nil {
+		t.Fatal(err)
+	}
+	b3, _, err := loadAllAgentSecretsWithWarnings(cfgPath)
+	if err != nil || b3.Providers["openai"] != "sk-v2-longer" {
+		t.Fatalf("expected updated secret after save, got %+v err=%v", b3, err)
+	}
+	// Permission change invalidates cache immediately even with unchanged size/mtime.
+	if err := os.Chmod(AgentSecretsPath(cfgPath), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, w4, err := loadAllAgentSecretsWithWarnings(cfgPath)
+	if err != nil || len(w4) == 0 || !strings.Contains(w4[0], "insecure permissions 0644") {
+		t.Fatalf("expected permission warning after chmod 0644, got warnings=%v err=%v", w4, err)
+	}
+	if err := FixAgentSecretsPermissions(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	_, w5, err := loadAllAgentSecretsWithWarnings(cfgPath)
+	if err != nil || len(w5) != 0 {
+		t.Fatalf("expected permission warning cleared after FixAgentSecretsPermissions, got %v err=%v", w5, err)
+	}
+}

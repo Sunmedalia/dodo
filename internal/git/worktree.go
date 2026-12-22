@@ -707,7 +707,11 @@ func runStdout(ctx context.Context, dir string, args ...string) (string, error) 
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return string(out), fmt.Errorf("git: %s (%w)", strings.TrimSpace(stderr.String()), err)
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(string(out))
+		}
+		return string(out), fmt.Errorf("git: %s (%w)", msg, err)
 	}
 	return string(out), nil
 }

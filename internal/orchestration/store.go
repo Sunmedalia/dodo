@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,22 @@ type Store struct {
 	path string
 }
 
+func sqliteDSN(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	u := &url.URL{
+		Scheme:   "file",
+		Path:     slashed,
+		RawQuery: "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)",
+	}
+	return u.String()
+}
+
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
@@ -31,13 +48,13 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	f.Close()
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version > 2 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version > 3 {
 		db.Close()
 		return nil, fmt.Errorf("unsupported orchestration database version %d (%v)", version, err)
 	}
@@ -51,6 +68,12 @@ func Open(path string) (*Store, error) {
  WHERE j.key IN ('taskId','dispatchId','workerId','gateId','paneUid');
  `
 	}
+	if version < 3 {
+		migration += `INSERT OR IGNORE INTO run_refs
+ SELECT j.key,j.value,r.id FROM runs r,json_tree(CAST(r.body AS TEXT)) j
+ WHERE j.key = 'sourceGroupId' AND j.value != '';
+ `
+	}
 	_, err = db.Exec(`PRAGMA busy_timeout=5000;
  BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,body BLOB NOT NULL);
@@ -60,7 +83,7 @@ func Open(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, interval_ns INTEGER,due INTEGER,spec BLOB);
  CREATE TABLE IF NOT EXISTS notices(seq INTEGER PRIMARY KEY,run TEXT,pane TEXT,body TEXT,due INTEGER,state TEXT);
  CREATE INDEX IF NOT EXISTS notices_state ON notices(state,seq);
- ` + migration + `PRAGMA user_version=2; COMMIT;`)
+ ` + migration + `PRAGMA user_version=3; COMMIT;`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -98,11 +121,44 @@ func save(tx *sql.Tx, r *Run, kind, detail string) error {
 	if _, err = tx.Exec("INSERT INTO runs VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body", r.ID, b); err != nil {
 		return err
 	}
-	// Task, dispatch and gate identities are append-only, including retries.
-	if _, err = tx.Exec(`INSERT OR IGNORE INTO run_refs
- SELECT key,value,? FROM json_tree(CAST(? AS TEXT))
- WHERE key IN ('taskId','dispatchId','workerId','gateId','paneUid')`, r.ID, b); err != nil {
-		return err
+	// Task, dispatch, gate, pane, and source-group identities are append-only,
+	// including retries. Extract them directly in Go instead of json_tree scanning.
+	type refPair struct{ kind, ref string }
+	var refs []refPair
+	seen := make(map[refPair]struct{})
+	addRef := func(kind, ref string) {
+		if ref == "" {
+			return
+		}
+		p := refPair{kind: kind, ref: ref}
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			refs = append(refs, p)
+		}
+	}
+	for _, t := range r.Tasks {
+		addRef("taskId", t.ID)
+		addRef("sourceGroupId", t.SourceGroupID)
+		for _, a := range t.Attempts {
+			addRef("dispatchId", a.ID)
+			addRef("workerId", a.Worker)
+			addRef("paneUid", a.Pane)
+		}
+		for _, g := range t.Gates {
+			addRef("gateId", g.ID)
+		}
+	}
+	if len(refs) > 0 {
+		stmt, perr := tx.Prepare(`INSERT OR IGNORE INTO run_refs(kind,ref,run) VALUES(?,?,?)`)
+		if perr != nil {
+			return perr
+		}
+		defer stmt.Close()
+		for _, p := range refs {
+			if _, err = stmt.Exec(p.kind, p.ref, r.ID); err != nil {
+				return err
+			}
+		}
 	}
 	_, err = tx.Exec("INSERT INTO events(run,kind,detail,stamp) VALUES(?,?,?,?)", r.ID, kind, detail, time.Now().UnixMilli())
 	return err
@@ -609,12 +665,12 @@ func GroupFeedbackState(t *Task) (key string, terminal bool, ok bool) {
 func (s *Store) PendingGroupFeedback() ([]GroupFeedbackCandidate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	runs, err := load(tx, `WHERE CAST(body AS TEXT) LIKE '%"sourceGroupId":%'`)
+	runs, err := load(tx, `WHERE id IN (SELECT DISTINCT run FROM run_refs WHERE kind='sourceGroupId')`)
 	if err != nil {
 		return nil, err
 	}

@@ -878,3 +878,88 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 		t.Fatal("expected opencode temporarily unready immediately after /compact defer")
 	}
 }
+
+func TestGroupManualSlashSubmitRecoversAfterIdleGrace(t *testing.T) {
+	origGrace, origQuiet := manualSubmitIdleGrace, manualSubmitOutputQuiet
+	manualSubmitIdleGrace = 60 * time.Millisecond
+	manualSubmitOutputQuiet = 30 * time.Millisecond
+	t.Cleanup(func() {
+		manualSubmitIdleGrace = origGrace
+		manualSubmitOutputQuiet = origQuiet
+	})
+
+	m, e, g := groupFixture(t)
+	wsID := m.ActiveWorkspace().ID
+	p, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	backend := newGroupTestBackend("agy", 7373)
+	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab := p.ActiveTerminal()
+	feed := func(s string) {
+		tab.VTMu.Lock()
+		defer tab.VTMu.Unlock()
+		sess.Feed([]byte("\x1b[?2004h\x1b[2J\x1b[H" + s))
+	}
+	tab.VTMu.Lock()
+	tab.Session = sess
+	tab.VTMu.Unlock()
+	feed("> ")
+	p.SetExternalAgent(&ExternalAgentStatus{Agent: "agy", State: "idle", UpdatedAt: time.Now(), SessionID: "s-agy"})
+	mem, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "agy", AgentID: "agy", Source: group.SourceSpawned, PaneUID: p.UID}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := m.groups.dispatcher
+	d.bindTerminal(mem.ID, groupTerminalBinding{uid: p.UID, session: sess, processID: 7373, sessionID: "s-agy"})
+
+	// Simulate manual `/model` + Enter advancing LastSubmitAt past ext.UpdatedAt.
+	time.Sleep(5 * time.Millisecond)
+	sess.NoteSubmit()
+	if d.terminalMatches(mem, sess, true) {
+		t.Fatal("expected immediate unacked manual submit to block readiness")
+	}
+
+	// After idle grace + quiet output on idle prompt, terminalMatches recovers.
+	time.Sleep(80 * time.Millisecond)
+	if !d.terminalMatches(mem, sess, true) {
+		t.Fatal("expected manual slash submit to recover readiness after idle grace")
+	}
+
+	// Busy spinner text blocks recovery even after grace.
+	feed("Working (esc to interrupt)\r\n> ")
+	time.Sleep(80 * time.Millisecond)
+	if d.terminalMatches(mem, sess, true) {
+		t.Fatal("expected busy spinner to block manual submit recovery")
+	}
+
+	// Pending draft input blocks recovery even on idle prompt after grace.
+	feed("> ")
+	sess.Key(uv.Key{Code: 'a', Text: "a"})
+	time.Sleep(80 * time.Millisecond)
+	if d.terminalMatches(mem, sess, true) {
+		t.Fatal("expected pending draft input to block manual submit recovery")
+	}
+	sess.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
+	time.Sleep(40 * time.Millisecond)
+	if !d.terminalMatches(mem, sess, true) {
+		t.Fatal("expected recovery after clearing draft with Ctrl+C")
+	}
+
+	// Login prompt blocks recovery even after grace.
+	feed("Select login method:\r\n1. OAuth\r\n2. API key")
+	sess.NoteSubmit()
+	time.Sleep(80 * time.Millisecond)
+	if d.terminalMatches(mem, sess, true) {
+		t.Fatal("expected login prompt to block manual submit recovery")
+	}
+
+	// Detected running state blocks recovery even after grace.
+	feed("> ")
+	p.SetDetectedAgent(&DetectedTerminalAgent{Agent: "agy", Running: true, CommandActive: true})
+	time.Sleep(80 * time.Millisecond)
+	if d.terminalMatches(mem, sess, true) {
+		t.Fatal("expected det.Running to block manual submit recovery")
+	}
+}

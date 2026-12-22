@@ -15,6 +15,12 @@ func (a *App) syncInboxNotice() {
 	if a.mgr == nil {
 		return
 	}
+	ver := a.mgr.InboxVersion()
+	if ver == a.lastInboxVer && !a.lastInboxPoll.IsZero() && time.Since(a.lastInboxPoll) < 500*time.Millisecond {
+		return
+	}
+	a.lastInboxVer = ver
+	a.lastInboxPoll = time.Now()
 	id, msg := a.mgr.LatestInboxNotice()
 	if id == 0 || id <= a.lastInboxNoticeID || msg == nil {
 		return

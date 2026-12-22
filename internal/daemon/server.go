@@ -517,6 +517,18 @@ func (s *Server) handleReloadConfig(conn net.Conn) {
 	_ = WriteJSONFrame(conn, FrameWelcome, s.currentWelcome(true, ""))
 }
 
+const controlWriteTimeout = 10 * time.Second
+
+func writeControlFrame(conn net.Conn, typ byte, payload []byte) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(controlWriteTimeout))
+	return WriteFrame(conn, typ, payload)
+}
+
+func writeControlJSON(conn net.Conn, typ byte, v any) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(controlWriteTimeout))
+	return WriteJSONFrame(conn, typ, v)
+}
+
 func (s *Server) handleControl(conn net.Conn, hello HelloRequest) {
 	defer conn.Close()
 	select {
@@ -535,7 +547,7 @@ func (s *Server) handleControl(conn net.Conn, hello HelloRequest) {
 	if handler == nil {
 		resp := s.currentWelcome(false, "daemon does not support mux control RPC")
 		resp.Code = CodeControlUnsupported
-		_ = WriteJSONFrame(conn, FrameWelcome, resp)
+		_ = writeControlJSON(conn, FrameWelcome, resp)
 		return
 	}
 
@@ -570,19 +582,19 @@ func (s *Server) handleControl(conn net.Conn, hello HelloRequest) {
 			resp.Code = ce.Code
 			resp.ControlResult = ce.Payload
 		}
-		_ = WriteJSONFrame(conn, FrameWelcome, resp)
+		_ = writeControlJSON(conn, FrameWelcome, resp)
 		return
 	}
 	resp := s.currentWelcome(true, "")
 	resp.ControlResult = result
-	_ = WriteJSONFrame(conn, FrameWelcome, resp)
+	_ = writeControlJSON(conn, FrameWelcome, resp)
 }
 
 func (s *Server) handleSubscribe(conn net.Conn, hello HelloRequest) {
 	defer conn.Close()
 	select {
 	case <-s.shutdownCh:
-		_ = WriteJSONFrame(conn, FrameWelcome, s.currentWelcome(false, "Dodo daemon is shutting down"))
+		_ = writeControlJSON(conn, FrameWelcome, s.currentWelcome(false, "Dodo daemon is shutting down"))
 		return
 	default:
 	}
@@ -594,7 +606,7 @@ func (s *Server) handleSubscribe(conn net.Conn, hello HelloRequest) {
 	if handler == nil {
 		resp := s.currentWelcome(false, "daemon does not support mux event streaming")
 		resp.Code = CodeControlUnsupported
-		_ = WriteJSONFrame(conn, FrameWelcome, resp)
+		_ = writeControlJSON(conn, FrameWelcome, resp)
 		return
 	}
 
@@ -629,7 +641,7 @@ func (s *Server) handleSubscribe(conn net.Conn, hello HelloRequest) {
 			return nil
 		}
 		sentWelcome = true
-		return WriteJSONFrame(conn, FrameWelcome, s.currentWelcome(true, ""))
+		return writeControlJSON(conn, FrameWelcome, s.currentWelcome(true, ""))
 	}
 	emit := func(raw json.RawMessage) error {
 		if err := ensureWelcome(); err != nil {
@@ -640,7 +652,7 @@ func (s *Server) handleSubscribe(conn net.Conn, hello HelloRequest) {
 		}
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		return WriteFrame(conn, FrameEvent, raw)
+		return writeControlFrame(conn, FrameEvent, raw)
 	}
 
 	wasWelcomeSent := func() bool {
@@ -660,7 +672,7 @@ func (s *Server) handleSubscribe(conn net.Conn, hello HelloRequest) {
 			resp.ControlResult = ce.Payload
 		}
 		writeMu.Lock()
-		_ = WriteJSONFrame(conn, FrameWelcome, resp)
+		_ = writeControlJSON(conn, FrameWelcome, resp)
 		writeMu.Unlock()
 		return
 	}
@@ -668,7 +680,7 @@ func (s *Server) handleSubscribe(conn net.Conn, hello HelloRequest) {
 		_ = ensureWelcome()
 	}
 	writeMu.Lock()
-	_ = WriteJSONFrame(conn, FrameDetach, DetachPayload{Reason: DetachShutdown})
+	_ = writeControlJSON(conn, FrameDetach, DetachPayload{Reason: DetachShutdown})
 	writeMu.Unlock()
 }
 

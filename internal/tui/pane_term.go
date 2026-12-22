@@ -295,6 +295,12 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		} else {
 			v.cells = v.cells[:need]
 		}
+		var styleCache [4]struct {
+			uv    uv.Style
+			st    tcell.Style
+			valid bool
+		}
+		styleCacheNext := 0
 		for row := 0; row < h; row++ {
 			rowOff := row * inner.W
 			absRow := topAbs + row
@@ -323,7 +329,22 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				if ch == "" {
 					ch = " "
 				}
-				st := a.uvCellStyleForSession(cell.Style, tab.Session)
+				var st tcell.Style
+				hit := false
+				for ci := range styleCache {
+					if styleCache[ci].valid && cell.Style.Equal(&styleCache[ci].uv) {
+						st = styleCache[ci].st
+						hit = true
+						break
+					}
+				}
+				if !hit {
+					st = a.uvCellStyleForSession(cell.Style, tab.Session)
+					styleCache[styleCacheNext].uv = cell.Style
+					styleCache[styleCacheNext].st = st
+					styleCache[styleCacheNext].valid = true
+					styleCacheNext = (styleCacheNext + 1) % len(styleCache)
+				}
 				if cell.Link.URL != "" {
 					st = st.Url(cell.Link.URL)
 					if lid := terminal.ParseOSC8ID(cell.Link.Params); lid != "" {

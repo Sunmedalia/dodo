@@ -134,38 +134,94 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		}
 	}()
 
+	type toolJob struct {
+		id   json.RawMessage
+		name string
+		args json.RawMessage
+	}
+	toolQueue := make(chan toolJob, 64)
+	workerErrCh := make(chan error, 1)
+	var workerWG sync.WaitGroup
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		for job := range toolQueue {
+			if ctx.Err() != nil {
+				return
+			}
+			res := s.callTool(ctx, job.name, job.args)
+			if err := s.writeResult(w, job.id, res); err != nil {
+				select {
+				case workerErrCh <- err:
+				default:
+				}
+				return
+			}
+		}
+	}()
+	finishWorker := func() error {
+		close(toolQueue)
+		workerWG.Wait()
+		select {
+		case err := <-workerErrCh:
+			return err
+		default:
+			return nil
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
+			_ = finishWorker()
 			return nil
+		case werr := <-workerErrCh:
+			_ = finishWorker()
+			return werr
 		case ev, ok := <-events:
 			if !ok {
-				return nil
+				return finishWorker()
 			}
 			if ev.tooLong {
 				s.logf("frame exceeded max size (%d bytes)", s.maxLineBytes)
 				if err := s.writeError(w, json.RawMessage("null"), errCodeInvalidRequest, fmt.Sprintf("frame exceeds maximum size of %d bytes", s.maxLineBytes)); err != nil {
+					_ = finishWorker()
 					return err
 				}
 				if errors.Is(ev.err, io.EOF) {
-					return nil
+					return finishWorker()
 				}
 				if ev.err != nil {
 					s.logf("read error: %v", ev.err)
+					_ = finishWorker()
 					return ev.err
 				}
 				continue
 			}
 			if len(ev.line) > 0 {
-				if err := s.handleLine(ctx, ev.line, w); err != nil {
+				if err := s.handleLine(ev.line, w, func(id json.RawMessage, name string, args json.RawMessage) error {
+					select {
+					case toolQueue <- toolJob{id: cloneID(id), name: name, args: append(json.RawMessage(nil), args...)}:
+						return nil
+					case err := <-workerErrCh:
+						return err
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}); err != nil {
+					_ = finishWorker()
+					if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+						return nil
+					}
 					return err
 				}
 			}
 			if ev.err != nil {
 				if errors.Is(ev.err, io.EOF) {
-					return nil
+					return finishWorker()
 				}
 				s.logf("read error: %v", ev.err)
+				_ = finishWorker()
 				return ev.err
 			}
 		}
@@ -220,7 +276,7 @@ func isValidRequestID(raw json.RawMessage) bool {
 	}
 }
 
-func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error {
+func (s *Server) handleLine(raw []byte, w io.Writer, enqueueTool func(id json.RawMessage, name string, args json.RawMessage) error) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil
@@ -321,8 +377,7 @@ func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error 
 		if name == "" || !isKnownTool(name) {
 			return s.writeError(w, idRaw, errCodeInvalidParams, fmt.Sprintf("unknown tool %q", name))
 		}
-		res := s.callTool(ctx, name, in.Arguments)
-		return s.writeResult(w, idRaw, res)
+		return enqueueTool(idRaw, name, in.Arguments)
 
 	default:
 		// Per JSON-RPC 2.0, notifications receive no response (even for unknown notifications).

@@ -275,6 +275,14 @@ func (m *WorkspaceManager) UnreadInboxCount(reader string, workspaceID int) int 
 	return m.inbox.UnreadCount(reader, workspaceID)
 }
 
+// InboxVersion returns the in-process mutation counter for the shared inbox.
+func (m *WorkspaceManager) InboxVersion() uint64 {
+	if m == nil || m.inbox == nil {
+		return 0
+	}
+	return m.inbox.Version()
+}
+
 // LatestInboxNotice returns the latest message ID and copy for TUI toast triggers.
 func (m *WorkspaceManager) LatestInboxNotice() (uint64, *inbox.Message) {
 	if m == nil || m.inbox == nil {
