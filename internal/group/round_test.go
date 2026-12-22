@@ -1207,3 +1207,65 @@ func TestGroupAdminReviewFixes(t *testing.T) {
 		t.Fatalf("expected human message to reset ConsecutiveHops, got %+v err=%v", gReset.LoopGuard, err)
 	}
 }
+
+func TestStoreListRecentRounds(t *testing.T) {
+	e, g := discussion(t, DefaultPolicy())
+
+	// Round 1: human prompt to alice & bob; alice replies, bob times out, plus 1 human decision.
+	r1, err := e.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Body: "@alice @bob check design"})
+	if err != nil || len(r1.Dispatches) != 2 {
+		t.Fatalf("r1: %+v err=%v", r1, err)
+	}
+	if _, _, _, err := e.SettleReply(SettleInput{DispatchID: r1.Dispatches[0].ID, Body: "looks solid"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.MarkDispatchStatus(r1.Dispatches[1].ID, DispatchTimeout, "timed out"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, ReplyToRef: r1.Message.Code, Intent: "decision", Body: "ship design"}); err != nil {
+		t.Fatal(err)
+	}
+	// Agent spoofing decision intent must NOT count as human DecisionCount.
+	if _, err := e.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderAgent, SenderAlias: "alice", ReplyToRef: r1.Message.Code, Intent: "decision", Body: "agent note"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Round 2: /discuss or plain question with active dispatch.
+	r2, err := e.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Body: "@alice quick follow up", Intent: "discuss"})
+	if err != nil || len(r2.Dispatches) != 1 {
+		t.Fatalf("r2: %+v err=%v", r2, err)
+	}
+	if _, _, err := e.MarkDispatchStatus(r2.Dispatches[0].ID, DispatchWorking, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Round 3: plain note with no dispatches.
+	r3, err := e.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Body: "note only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := e.store.ListRecentRounds(g.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("expected 3 rounds, got %d: %+v", len(all), all)
+	}
+	// Descending order: r3, r2, r1.
+	if all[0].RootSeq != r3.Message.GroupSeq || all[0].RootCode != r3.Message.Code || all[0].MessageCount != 1 {
+		t.Fatalf("unexpected all[0]: %+v", all[0])
+	}
+	if all[1].RootSeq != r2.Message.GroupSeq || all[1].Intent != "discuss" || all[1].Active != 1 || all[1].Replied != 0 || all[1].Failed != 0 {
+		t.Fatalf("unexpected all[1]: %+v", all[1])
+	}
+	if all[2].RootSeq != r1.Message.GroupSeq || all[2].MessageCount != 4 || all[2].DecisionCount != 1 || all[2].Replied != 1 || all[2].Failed != 1 || all[2].Active != 0 {
+		t.Fatalf("unexpected all[2]: %+v", all[2])
+	}
+
+	// Limit respected.
+	limited, err := e.store.ListRecentRounds(g.ID, 2)
+	if err != nil || len(limited) != 2 || limited[0].RootSeq != r3.Message.GroupSeq || limited[1].RootSeq != r2.Message.GroupSeq {
+		t.Fatalf("unexpected limited rounds: %+v err=%v", limited, err)
+	}
+}

@@ -1,7 +1,9 @@
 package core
 
 import (
+	"fmt"
 	"strings"
+	"time"
 
 	"dodo/internal/group"
 )
@@ -252,19 +254,366 @@ func (d *groupDispatcher) updateGroupPreview(uid, id, body string) {
 	}
 }
 
-// GroupReplyPreview is transient. It is never stored, sent to peers, or used
-// as the parent of a reply. Cancellation removes it with the pending turn.
-func (m *WorkspaceManager) GroupReplyPreview(dispatch group.Dispatch) string {
+func (d *groupDispatcher) updateGroupActivity(uid, id, activity string) {
+	d.mu.Lock()
+	entry, ok := d.pendingCtx[uid]
+	changed := ok && entry.dispatchID == id && entry.activity != activity
+	if changed {
+		entry.activity = activity
+		d.pendingCtx[uid] = entry
+	}
+	d.mu.Unlock()
+	if changed {
+		d.mgr.emitStreamPaint()
+	}
+}
+
+// extractExternalLiveActivity extracts the most recent meaningful progress or
+// thinking status line emitted after the group prompt boundary, excluding
+// echoed prompt text, terminal chrome, composer prompts, and delivery markers.
+func extractExternalLiveActivity(dispID, agentID, before, after string) string {
+	_ = agentID
+	cleanAfter := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(after, ""), "\r\n", "\n")
+	if cleanAfter == "" {
+		return ""
+	}
+	cleanBefore := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(before, ""), "\r\n", "\n")
+	if cleanAfter == cleanBefore {
+		return ""
+	}
+	useBeforeTail := false
+	if idx := strings.LastIndex(cleanAfter, "</group_context>"); idx >= 0 {
+		cleanAfter = cleanAfter[idx+len("</group_context>"):]
+	} else if dispID != "" {
+		if idx := strings.LastIndex(cleanAfter, `dispatch="`+dispID+`"`); idx >= 0 {
+			rest := cleanAfter[idx:]
+			if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+				cleanAfter = rest[nl+1:]
+			} else {
+				return ""
+			}
+		} else if cleanBefore != "" && strings.HasPrefix(cleanAfter, cleanBefore) {
+			cleanAfter = cleanAfter[len(cleanBefore):]
+		} else {
+			useBeforeTail = true
+		}
+	} else if cleanBefore != "" && strings.HasPrefix(cleanAfter, cleanBefore) {
+		cleanAfter = cleanAfter[len(cleanBefore):]
+	} else {
+		useBeforeTail = true
+	}
+
+	var beforeTail map[string]bool
+	if useBeforeTail && cleanBefore != "" {
+		beforeLines := strings.Split(cleanBefore, "\n")
+		beforeTail = make(map[string]bool, 25)
+		for i := len(beforeLines) - 1; i >= 0 && len(beforeTail) < 25; i-- {
+			if bl := strings.TrimSpace(beforeLines[i]); bl != "" {
+				beforeTail[bl] = true
+			}
+		}
+	}
+
+	lines := strings.Split(cleanAfter, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		raw := strings.TrimSpace(lines[i])
+		if raw == "" {
+			continue
+		}
+		if beforeTail != nil && beforeTail[raw] {
+			continue
+		}
+		if isChromeOrDividerLine(raw) || isBarePromptLine(raw) {
+			continue
+		}
+		if strings.HasPrefix(raw, "›") || strings.HasPrefix(raw, "❯") {
+			continue
+		}
+		low := strings.ToLower(raw)
+		if strings.Contains(low, "esc to interrupt") ||
+			strings.Contains(low, "? for shortcuts") ||
+			strings.Contains(low, "context left") ||
+			strings.Contains(low, "% left") ||
+			strings.Contains(low, "[pasted content") ||
+			strings.Contains(low, "shift+tab") ||
+			strings.Contains(low, "ctrl+c to") ||
+			strings.Contains(low, "esc to cancel") ||
+			strings.Contains(low, "enter to confirm") ||
+			strings.Contains(low, "enter to select") ||
+			strings.Contains(raw, "BEGIN-gdsp_") ||
+			strings.Contains(raw, "END-gdsp_") ||
+			strings.Contains(raw, "PASS-gdsp_") ||
+			strings.Contains(raw, "<group_context") ||
+			strings.Contains(raw, "</group_context>") ||
+			strings.Contains(raw, "Dodo captures your final answer") ||
+			strings.Contains(raw, "instead of BEGIN/END") {
+			continue
+		}
+		trimmed := strings.TrimLeft(raw, "•●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◦·-*│┃ ")
+		trimmed = strings.Join(strings.Fields(trimmed), " ")
+		if trimmed == "" || len([]rune(trimmed)) < 2 {
+			continue
+		}
+		rs := []rune(trimmed)
+		if len(rs) > 120 {
+			return string(rs[:119]) + "…"
+		}
+		return trimmed
+	}
+	return ""
+}
+
+// GroupDispatchLive is a transient, read-only snapshot of an in-flight group
+// dispatch (native agent or external CLI) for rendering live thinking, tool,
+// streaming reply, and permission cards in the group chat timeline.
+type GroupDispatchLive struct {
+	DispatchID      string
+	MemberID        string
+	MemberAlias     string
+	AgentID         string
+	PaneUID         string
+	TriggerMsgCode  string
+	Status          string // queued | delivering | working | permission
+	Phase           string // queued | delivering | thinking | tool | writing | permission
+	PhaseLabel      string
+	ThinkingPreview string
+	ToolSummary     string
+	ReplyPreview    string
+	PermissionText  string
+	StartedAt       time.Time
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func formatLiveToolSummary(act NativeTurnActivity) string {
+	var parts []string
+	if act.ActiveTool != "" {
+		parts = append(parts, act.ActiveTool)
+	}
+	var counts []string
+	if act.Reads == 1 {
+		counts = append(counts, "1 file")
+	} else if act.Reads > 1 {
+		counts = append(counts, fmt.Sprintf("%d files", act.Reads))
+	}
+	if act.Searches == 1 {
+		counts = append(counts, "1 search")
+	} else if act.Searches > 1 {
+		counts = append(counts, fmt.Sprintf("%d searches", act.Searches))
+	}
+	if len(counts) == 0 && act.CompletedTools > 0 {
+		if act.CompletedTools == 1 {
+			counts = append(counts, "1 tool")
+		} else {
+			counts = append(counts, fmt.Sprintf("%d tools", act.CompletedTools))
+		}
+	}
+	if len(counts) > 0 {
+		parts = append(parts, strings.Join(counts, ", "))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// GroupDispatchLiveState returns transient live telemetry for an active dispatch.
+// Locks are strictly acquired and released sequentially (m.groups.mu -> d.mu ->
+// m.mu.RLock -> agentCtrl.mu.RLock) to eliminate lock-order inversions.
+func (m *WorkspaceManager) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchLive {
+	live := GroupDispatchLive{
+		DispatchID:     dispatch.ID,
+		MemberID:       dispatch.MemberID,
+		MemberAlias:    dispatch.MemberAlias,
+		PaneUID:        dispatch.PaneUID,
+		TriggerMsgCode: dispatch.TriggerMsgCode,
+		Status:         dispatch.Status,
+		StartedAt:      dispatch.StartedAt,
+	}
+	if live.StartedAt.IsZero() {
+		live.StartedAt = dispatch.CreatedAt
+	}
+	if m == nil {
+		live.Phase = "thinking"
+		live.PhaseLabel = "Thinking…"
+		return live
+	}
+
+	// 1. Read dispatcher pointer under m.groups.mu.
 	m.groups.mu.Lock()
 	d := m.groups.dispatcher
 	m.groups.mu.Unlock()
-	if d == nil {
+
+	// 2. Read pending preview/activity under d.mu.
+	var entry pendingCtxEntry
+	var hasEntry bool
+	if d != nil {
+		d.mu.Lock()
+		if e, ok := d.pendingCtx[dispatch.PaneUID]; ok && e.dispatchID == dispatch.ID {
+			entry = e
+			hasEntry = true
+		}
+		d.mu.Unlock()
+	}
+
+	// 3. Resolve pane controller & shallow-copy external/detected status under m.mu.RLock.
+	var kind PaneKind
+	var agentCtrl *AgentController
+	var extCopy *ExternalAgentStatus
+	var detBlocked bool
+	var detPrompt string
+	if strings.TrimSpace(dispatch.PaneUID) != "" {
+		m.mu.RLock()
+		if _, p, err := m.resolveTargetLocked(dispatch.PaneUID); err == nil && p != nil {
+			kind = p.Kind
+			agentCtrl = p.Agent
+			if ext := p.ExternalAgentStatus(); ext != nil {
+				c := *ext
+				extCopy = &c
+				live.AgentID = c.Agent
+			}
+			if det := p.DetectedAgentStatus(); det != nil {
+				if live.AgentID == "" {
+					live.AgentID = det.Agent
+				}
+				detBlocked = det.IsScreenBlocked()
+				if det.ScreenState != nil {
+					detPrompt = det.ScreenState.PromptLine
+				}
+			}
+		}
+		m.mu.RUnlock()
+	}
+
+	// 4. Query native AgentController outside all manager/dispatcher locks.
+	var nativeAct NativeTurnActivity
+	isNative := kind == PaneAgent && agentCtrl != nil
+	if isNative {
+		nativeAct = agentCtrl.LiveTurnActivity()
+		if live.StartedAt.IsZero() && !nativeAct.StartedAt.IsZero() {
+			live.StartedAt = nativeAct.StartedAt
+		}
+	}
+
+	switch dispatch.Status {
+	case group.DispatchQueued:
+		live.Phase = "queued"
+		live.PhaseLabel = "Queued"
+		return live
+	case group.DispatchDelivering:
+		live.Phase = "delivering"
+		live.PhaseLabel = "Delivering…"
+		return live
+	}
+
+	if isNative {
+		live.ToolSummary = formatLiveToolSummary(nativeAct)
+		if dispatch.Status == group.DispatchPermission || nativeAct.PermissionTitle != "" {
+			live.Phase = "permission"
+			live.PhaseLabel = "Needs approval"
+			live.PermissionText = firstNonEmpty(nativeAct.PermissionTitle, nativeAct.PermissionTool, nativeAct.PermissionDetail, dispatch.ErrorText, "Waiting for approval")
+			return live
+		}
+		if strings.TrimSpace(nativeAct.StreamingReply) != "" {
+			live.Phase = "writing"
+			live.PhaseLabel = "Writing…"
+			live.ReplyPreview = nativeAct.StreamingReply
+			live.ThinkingPreview = nativeAct.ThinkingText
+			return live
+		}
+		if nativeAct.ActiveTool != "" {
+			live.Phase = "tool"
+			live.PhaseLabel = nativeAct.ActiveTool
+			live.ThinkingPreview = nativeAct.ThinkingText
+			return live
+		}
+		if nativeAct.ThinkingActive || strings.TrimSpace(nativeAct.ThinkingText) != "" {
+			live.Phase = "thinking"
+			live.PhaseLabel = "Thinking…"
+			live.ThinkingPreview = nativeAct.ThinkingText
+			return live
+		}
+		live.Phase = "thinking"
+		if nativeAct.State == "verifying" {
+			live.PhaseLabel = "Verifying…"
+		} else {
+			live.PhaseLabel = "Thinking…"
+		}
+		return live
+	}
+
+	// External CLI / terminal / unbound member.
+	if hasEntry {
+		live.ReplyPreview = entry.preview
+	}
+	extMsg := ""
+	extTool := ""
+	extState := ""
+	if extCopy != nil {
+		extMsg = strings.TrimSpace(extCopy.Message)
+		extTool = strings.TrimSpace(extCopy.Tool)
+		extState = extCopy.State
+	}
+	if dispatch.Status == group.DispatchPermission || extState == "permission" || (detBlocked && strings.TrimSpace(live.ReplyPreview) == "") {
+		live.Phase = "permission"
+		live.PhaseLabel = "Needs approval"
+		live.PermissionText = firstNonEmpty(dispatch.ErrorText, detPrompt, extMsg, "Waiting for approval")
+		return live
+	}
+	if strings.TrimSpace(live.ReplyPreview) != "" {
+		live.Phase = "writing"
+		live.PhaseLabel = "Writing…"
+		return live
+	}
+	if extTool != "" {
+		live.Phase = "tool"
+		live.PhaseLabel = extTool
+		live.ToolSummary = extTool
+		if hasEntry {
+			live.ThinkingPreview = firstNonEmpty(entry.activity, extMsg)
+		} else {
+			live.ThinkingPreview = extMsg
+		}
+		return live
+	}
+	if hasEntry && strings.TrimSpace(entry.activity) != "" {
+		live.Phase = "thinking"
+		live.PhaseLabel = "Thinking…"
+		live.ThinkingPreview = entry.activity
+		return live
+	}
+	if extMsg != "" {
+		live.Phase = "thinking"
+		live.PhaseLabel = "Thinking…"
+		live.ThinkingPreview = extMsg
+		return live
+	}
+	live.Phase = "thinking"
+	live.PhaseLabel = "Thinking…"
+	return live
+}
+
+// GroupReplyPreview is transient. It is never stored, sent to peers, or used
+// as the parent of a reply. Cancellation removes it with the pending turn.
+func (m *WorkspaceManager) GroupReplyPreview(dispatch group.Dispatch) string {
+	if m == nil {
 		return ""
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if entry, ok := d.pendingCtx[dispatch.PaneUID]; ok && entry.dispatchID == dispatch.ID {
-		return entry.preview
+	m.groups.mu.Lock()
+	d := m.groups.dispatcher
+	m.groups.mu.Unlock()
+	if d != nil {
+		d.mu.Lock()
+		if entry, ok := d.pendingCtx[dispatch.PaneUID]; ok && entry.dispatchID == dispatch.ID {
+			preview := entry.preview
+			d.mu.Unlock()
+			return preview
+		}
+		d.mu.Unlock()
 	}
 	return ""
 }

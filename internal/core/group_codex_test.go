@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -665,4 +666,215 @@ func hasStandaloneEsc(s string) bool {
 		}
 	}
 	return false
+}
+
+type echoingGroupBackend struct {
+	*groupTestBackend
+	onWrite func([]byte)
+}
+
+func (b *echoingGroupBackend) Write(p []byte) (int, error) {
+	n, err := b.groupTestBackend.Write(p)
+	if b.onWrite != nil {
+		b.onWrite(append([]byte(nil), p...))
+	}
+	return n, err
+}
+
+func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
+	m, e, g := groupFixture(t)
+	wsID := m.ActiveWorkspace().ID
+	d := m.groups.dispatcher
+	var echoWG sync.WaitGroup
+	t.Cleanup(echoWG.Wait)
+
+	// Spawned Codex pane that echoes /new with a slash menu immediately on paste
+	// (simulating real Codex redraw inside the 300ms submitDelay window).
+	codexPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	codexTab := codexPane.ActiveTerminal()
+	codexBase := newGroupTestBackend("codex", 6101)
+	var codexSess *terminal.Session
+	codexBackend := &echoingGroupBackend{
+		groupTestBackend: codexBase,
+		onWrite: func(p []byte) {
+			if strings.Contains(string(p), "/new") && codexSess != nil {
+				echoWG.Add(1)
+				go func() {
+					defer echoWG.Done()
+					codexTab.VTMu.Lock()
+					codexSess.Feed([]byte("\x1b[2J\x1b[H› /new\r\n  1. New session\r\nEnter to select"))
+					codexTab.VTMu.Unlock()
+				}()
+			}
+		},
+	}
+	var err error
+	codexSess, err = terminal.StartBackendWithOptions(codexBackend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexTab.VTMu.Lock()
+	codexTab.Session = codexSess
+	codexSess.Feed([]byte("\x1b[?2004h\x1b[2J\x1b[H› Ask Codex"))
+	codexTab.VTMu.Unlock()
+	m.mu.Lock()
+	codexPane.OwnerGroupID = g.ID
+	m.mu.Unlock()
+	codexMem, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "cx-echo", AgentID: "codex", Source: group.SourceSpawned, PaneUID: codexPane.UID}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexPane.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", State: "idle", UpdatedAt: time.Now(), SessionID: "s-cx-echo"})
+	d.bindTerminal(codexMem.ID, groupTerminalBinding{uid: codexPane.UID, session: codexSess})
+
+	// Spawned OpenCode pane with a hooked idle status that echoes /new and does
+	// NOT emit any follow-up turn-end hook after a local /new reset.
+	ocPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	ocTab := ocPane.ActiveTerminal()
+	ocBase := newGroupTestBackend("opencode", 6102)
+	var ocSess *terminal.Session
+	ocBackend := &echoingGroupBackend{
+		groupTestBackend: ocBase,
+		onWrite: func(p []byte) {
+			if strings.Contains(string(p), "/new") && ocSess != nil {
+				echoWG.Add(1)
+				go func() {
+					defer echoWG.Done()
+					ocTab.VTMu.Lock()
+					ocSess.Feed([]byte("\x1b[2J\x1b[H> /new\r\n"))
+					ocTab.VTMu.Unlock()
+				}()
+			}
+		},
+	}
+	ocSess, err = terminal.StartBackendWithOptions(ocBackend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ocTab.VTMu.Lock()
+	ocTab.Session = ocSess
+	ocSess.Feed([]byte("\x1b[?2004h\x1b[2J\x1b[H> "))
+	ocTab.VTMu.Unlock()
+	m.mu.Lock()
+	ocPane.OwnerGroupID = g.ID
+	m.mu.Unlock()
+	ocMem, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "oc", AgentID: "opencode", Source: group.SourceSpawned, PaneUID: ocPane.UID}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ocPane.SetExternalAgent(&ExternalAgentStatus{Agent: "opencode", State: "idle", UpdatedAt: time.Now(), SessionID: "s-oc"})
+	d.bindTerminal(ocMem.ID, groupTerminalBinding{uid: ocPane.UID, session: ocSess})
+
+	// Wait past initial 400ms quiet window before ClearGroup.
+	time.Sleep(450 * time.Millisecond)
+
+	resetN, err := m.ClearGroup(t.Context(), g.ID)
+	if err != nil {
+		t.Fatalf("ClearGroup failed: %v", err)
+	}
+	if resetN != 2 {
+		t.Fatalf("expected 2 members reset (codex + opencode), got %d", resetN)
+	}
+
+	// Both Codex and OpenCode must receive BOTH /new AND a trailing \r (Enter) despite immediate echo/redraw.
+	for name, out := range map[string]string{"codex": codexBase.String(), "opencode": ocBase.String()} {
+		idx := strings.Index(out, "/new")
+		if idx < 0 || !strings.Contains(out[idx:], "\r") {
+			t.Fatalf("expected %s to receive /new followed by Enter (\\r), got %q", name, out)
+		}
+	}
+
+	// Restore clean idle prompt for Codex and wait past quiet window for both.
+	codexTab.VTMu.Lock()
+	codexSess.Feed([]byte("\x1b[2J\x1b[H› Ask Codex"))
+	codexTab.VTMu.Unlock()
+	time.Sleep(450 * time.Millisecond)
+
+	// OpenCode MUST be ready again even with zero new hook events after /new!
+	if !d.terminalMatches(ocMem, ocSess, true) {
+		t.Fatal("expected opencode terminal ready after ClearGroup /new without needing a new hook event")
+	}
+	if !d.terminalMatches(codexMem, codexSess, true) {
+		t.Fatal("expected codex terminal ready after ClearGroup /new")
+	}
+
+	// Stale SessionID must be cleared while keeping agent/state intact so the
+	// next env-targeted hook from the new session binds cleanly to ocPane
+	// instead of being redirected to a sibling idle opencode pane.
+	ocExt := ocPane.ExternalAgentStatus()
+	if ocExt == nil || ocExt.Agent != "opencode" || ocExt.State != "idle" || ocExt.SessionID != "" {
+		t.Fatalf("expected opencode status idle with cleared SessionID after ClearGroup, got %+v", ocExt)
+	}
+	sibPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	sibTab := sibPane.ActiveTerminal()
+	sibSess, err := terminal.StartBackendWithOptions(newGroupTestBackend("opencode", 6103), terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibTab.VTMu.Lock()
+	sibTab.Session = sibSess
+	sibSess.Feed([]byte("\x1b[?2004h\x1b[2J\x1b[H> "))
+	sibTab.VTMu.Unlock()
+	sibPane.SetExternalAgent(&ExternalAgentStatus{Agent: "opencode", State: "idle", UpdatedAt: time.Now(), SessionID: ""})
+	m.mu.Lock()
+	if ws := m.workspaceByIDLocked(wsID); ws != nil {
+		ws.ActivePaneID = ocPane.ID
+	}
+	m.mu.Unlock()
+	if _, err := m.muxHook(t.Context(), daemon.MuxHookRequest{
+		Target:        m.PaneRefByID(ocPane.ID),
+		TargetFromEnv: true,
+		Agent:         "opencode",
+		Event:         "Stop",
+		SessionID:     "s-oc-2",
+	}); err != nil {
+		t.Fatalf("muxHook Stop for new opencode session failed: %v", err)
+	}
+	if got := ocPane.ExternalAgentStatus(); got == nil || got.SessionID != "s-oc-2" {
+		t.Fatalf("expected Stop hook s-oc-2 routed to ocPane, got %+v (sibling=%+v)", got, sibPane.ExternalAgentStatus())
+	}
+
+	// Both must accept a subsequent group submit (promptPending must NOT be stuck).
+	post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@cx-echo @oc hello after clear"})
+	if err != nil || len(post.Dispatches) != 2 {
+		t.Fatalf("post after clear failed: %+v err=%v", post, err)
+	}
+	var cxDispID, ocDispID string
+	for _, dsp := range post.Dispatches {
+		if dsp.MemberID == codexMem.ID {
+			cxDispID = dsp.ID
+		} else {
+			ocDispID = dsp.ID
+		}
+	}
+	if err := d.sendGroupInput(t.Context(), codexMem, codexSess, cxDispID, "codex after clear"); err != nil {
+		t.Fatalf("codex sendGroupInput after clear failed: %v", err)
+	}
+	if err := d.sendGroupInput(t.Context(), ocMem, ocSess, ocDispID, "opencode after clear"); err != nil {
+		t.Fatalf("opencode sendGroupInput after clear failed: %v", err)
+	}
+
+	// Safety invariant: a manual user submit with a brand-new timestamp MUST still
+	// block terminalMatches until a new hook updates ext.UpdatedAt.
+	ocSess.NoteSubmit()
+	if d.terminalMatches(ocMem, ocSess, true) {
+		t.Fatal("expected unacked manual submit on opencode to block terminalMatches")
+	}
+
+	// Verify CompactGroupMembers on OpenCode sends /compact + \r and defers ack cleanly.
+	ocPane.SetExternalAgent(&ExternalAgentStatus{Agent: "opencode", State: "idle", UpdatedAt: time.Now(), SessionID: "s-oc"})
+	time.Sleep(450 * time.Millisecond)
+	compN, err := m.CompactGroupMembers(t.Context(), g.ID, "oc")
+	if err != nil || compN != 1 {
+		t.Fatalf("expected 1 opencode member compacted, got n=%d err=%v", compN, err)
+	}
+	if out := ocBase.String(); func() bool {
+		i := strings.Index(out, "/compact")
+		return i < 0 || !strings.Contains(out[i:], "\r")
+	}() {
+		t.Fatalf("expected opencode to receive /compact followed by Enter (\\r), got %q", ocBase.String())
+	}
+	if d.terminalMatches(ocMem, ocSess, true) {
+		t.Fatal("expected opencode temporarily unready immediately after /compact defer")
+	}
 }

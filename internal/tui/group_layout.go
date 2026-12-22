@@ -133,6 +133,36 @@ func layoutGroup(inner core.Rect, v *groupPaneView, g group.Group, busy bool) gr
 	return l
 }
 
+type groupTimelineFilter uint8
+
+const (
+	groupFilterAll groupTimelineFilter = iota
+	groupFilterKey
+	groupFilterTasks
+)
+
+func (f groupTimelineFilter) label() string {
+	switch f {
+	case groupFilterKey:
+		return "Key"
+	case groupFilterTasks:
+		return "Tasks"
+	default:
+		return "All"
+	}
+}
+
+func (f groupTimelineFilter) next() groupTimelineFilter {
+	switch f {
+	case groupFilterAll:
+		return groupFilterKey
+	case groupFilterKey:
+		return groupFilterTasks
+	default:
+		return groupFilterAll
+	}
+}
+
 func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows []groupMemberRow, membersRect core.Rect, paneW int) {
 	a.fill(r, a.styles.Surface)
 	base := a.styles.Surface
@@ -186,32 +216,6 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 		}
 	}
 
-	label := "All messages"
-	round := v.round
-	if round != nil {
-		if v.roundRef != "" {
-			label = fmt.Sprintf("Round #%d", round.Root)
-		} else if r.W >= 46 {
-			label += fmt.Sprintf("  %s  Latest #%d", a.caretRight(), round.Root)
-		} else {
-			label = fmt.Sprintf("All  %s  #%d", a.caretRight(), round.Root)
-		}
-		if len(round.Messages) > 0 && end > r.X {
-			ref := round.Messages[0].Code
-			a.registerClick(core.Rect{X: r.X, Y: r.Y, W: end - r.X, H: 1}, func() {
-				if v.roundRef == "" {
-					v.roundRef = ref
-				} else {
-					v.roundRef = ""
-				}
-				v.scrollLines = 0
-			})
-		}
-	}
-	if mode := g.Policy.DispatchMode; mode != "" && end-x >= len(mode)+10 {
-		a.put(end-len(mode), r.Y, len(mode), mode, muted)
-		end -= len(mode) + 2
-	}
 	if v != nil && v.decisionCount > 0 {
 		dLabel := fmt.Sprintf("Decisions %d", v.decisionCount)
 		if end-x < len(dLabel)+14 {
@@ -219,20 +223,139 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 		}
 		if end-x >= len(dLabel)+10 {
 			dx := end - len(dLabel)
-			a.put(dx, r.Y, len(dLabel), dLabel, base.Foreground(a.palette.Accent))
+			a.put(dx, r.Y, len(dLabel), dLabel, base.Foreground(a.palette.Success).Bold(true))
 			a.registerClick(core.Rect{X: dx, Y: r.Y, W: len(dLabel), H: 1}, func() {
 				a.openGroupDecisionsModal(v)
 			})
 			end = dx - 2
 		}
 	}
+
+	// Reserve mode only tentatively; draw it after left items so key round
+	// progress and filter chips always take priority on medium widths.
+	mode := g.Policy.DispatchMode
+
+	label := "All messages"
+	round := v.round
+	avail := end - x
+	if round != nil {
+		if v.roundRef != "" {
+			closeMark := "×"
+			if a.ascii {
+				closeMark = "x"
+			}
+			label = fmt.Sprintf("Round #%d %s", round.Root, closeMark)
+			if avail < displayWidth(label)+6 {
+				label = fmt.Sprintf("Round #%d", round.Root)
+			}
+		} else if avail >= 92 {
+			label += fmt.Sprintf("  %s  Latest #%d", a.caretRight(), round.Root)
+		} else if avail >= 52 {
+			label = fmt.Sprintf("All  %s  Latest #%d", a.caretRight(), round.Root)
+		} else {
+			label = fmt.Sprintf("All  %s  #%d", a.caretRight(), round.Root)
+		}
+	} else if avail < 44 {
+		label = "All"
+	}
+
 	if r.W < 64 && r.W >= 24 && end > x {
 		name := a.fit("#"+g.Name, min(16, r.W/3))
 		x += a.put(x, r.Y, end-x, name+"  ", base.Foreground(a.palette.FG).Bold(true))
 	}
 	if end > x {
-		x += a.put(x, r.Y, end-x, a.fit(label, end-x), base.Foreground(a.palette.Accent).Bold(true))
+		scopeW := a.put(x, r.Y, end-x, a.fit(label, end-x), base.Foreground(a.palette.Accent).Bold(true))
+		if scopeW > 0 {
+			scopeRect := core.Rect{X: x, Y: r.Y, W: scopeW, H: 1}
+			if round != nil && len(round.Messages) > 0 {
+				ref := round.Messages[0].Code
+				a.registerClick(scopeRect, func() {
+					if v.roundRef == "" {
+						v.roundRef = ref
+					} else {
+						v.roundRef = ""
+					}
+					v.scrollLines = 0
+				})
+				a.registerRightClick(scopeRect, func() {
+					a.openGroupRoundPickerModal(v)
+				})
+			} else {
+				a.registerClick(scopeRect, func() {
+					a.openGroupRoundPickerModal(v)
+				})
+			}
+		}
+		x += scopeW
 	}
+
+	// Inline clickable filter chips (All | Key | Tasks).
+	if v != nil && end-x >= 17 {
+		sep := " │ "
+		if a.ascii {
+			sep = " | "
+		}
+		if end-x < 24 {
+			sep = " "
+		}
+		keyLabel := "Key"
+		if v.keyCount > 0 && end-x >= 44 {
+			keyLabel = fmt.Sprintf("Key %d", v.keyCount)
+		}
+		tasksLabel := "Tasks"
+		if v.taskCount > 0 && end-x >= 50 {
+			tasksLabel = fmt.Sprintf("Tasks %d", v.taskCount)
+		}
+		chips := []struct {
+			filter groupTimelineFilter
+			text   string
+		}{
+			{groupFilterAll, "All"},
+			{groupFilterKey, keyLabel},
+			{groupFilterTasks, tasksLabel},
+		}
+		needW := displayWidth(sep)
+		for i, c := range chips {
+			if i > 0 {
+				needW += 1
+			}
+			needW += displayWidth(c.text)
+		}
+		if end-x < needW {
+			sep = " "
+			needW = 1
+			for i, c := range chips {
+				if i > 0 {
+					needW += 1
+				}
+				needW += displayWidth(c.text)
+			}
+		}
+		if end-x >= needW {
+			x += a.put(x, r.Y, end-x, sep, base.Foreground(a.palette.Border))
+			for i, c := range chips {
+				if i > 0 {
+					x++
+				}
+				cw := displayWidth(c.text)
+				if x+cw > end {
+					break
+				}
+				st := muted
+				if v.timelineFilter == c.filter {
+					st = a.styles.ActiveTab
+				}
+				a.put(x, r.Y, cw, c.text, st)
+				f := c.filter
+				a.registerClick(core.Rect{X: x, Y: r.Y, W: cw, H: 1}, func() {
+					v.timelineFilter = f
+					v.scrollLines = 0
+				})
+				x += cw
+			}
+		}
+	}
+
 	if round != nil && end > x {
 		total := len(round.Dispatches)
 		if total > 0 {
@@ -240,14 +363,19 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 			if r.W >= 58 {
 				count += " replied"
 			}
-			x += a.put(x, r.Y, end-x, "  "+count, base.Foreground(a.palette.FG))
+			part := "  " + count
+			if end-x >= len(part) {
+				x += a.put(x, r.Y, end-x, part, base.Foreground(a.palette.FG))
+			}
 		}
 		if round.Failed > 0 {
 			failed := fmt.Sprintf("  !%d", round.Failed)
 			if r.W >= 70 {
 				failed = fmt.Sprintf("  %d unsuccessful", round.Failed)
 			}
-			x += a.put(x, r.Y, end-x, failed, base.Foreground(a.palette.Danger).Bold(true))
+			if end-x >= len(failed) {
+				x += a.put(x, r.Y, end-x, failed, base.Foreground(a.palette.Danger).Bold(true))
+			}
 		}
 		if elapsed := roundElapsedDuration(round, time.Now()); elapsed > 0 || round.Active > 0 {
 			dur := "  " + elapsed.String()
@@ -257,8 +385,16 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 		}
 		budget := fmt.Sprintf("  Budget %d/%d", total, round.Budget)
 		if total > 0 && end-x >= len(budget) {
-			a.put(x, r.Y, end-x, budget, muted)
+			x += a.put(x, r.Y, end-x, budget, muted)
 		}
+	}
+
+	if mode != "" && end-x >= len(mode)+2 {
+		mx := end - len(mode)
+		a.put(mx, r.Y, len(mode), mode, muted)
+		a.registerClick(core.Rect{X: mx, Y: r.Y, W: len(mode), H: 1}, func() {
+			a.openGroupPolicyModal(g.ID)
+		})
 	}
 }
 

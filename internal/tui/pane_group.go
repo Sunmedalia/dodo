@@ -14,43 +14,103 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-var groupSlashCmds = []slashCmd{
-	{"/round", "Focus a discussion (/round [seq|code], /round all to return)"},
-	{"/search", "Search messages in this group (/search [query])"},
-	{"/retry", "Retry only a failed member after confirmation (/retry @alias [seq|code])"},
-	{"/critique", "Blind peer cross-critique (/critique [@a @b] [round])"},
-	{"/discuss", "Start a discussion in mention order (/discuss @a @b question)"},
-	{"/any", "Parallel race: first claim or reply wins (/any @a @b question)"},
-	{"/council", "3-stage council review (/council @a @b --chair @c <prompt>)"},
-	{"/summarize", "Ask one agent to summarize (/summarize @alias [seq|code])"},
-	{"/decision", "Record a decision without waking members"},
-	{"/decisions", "View pinned decisions and focus their round"},
-	{"/task", "Start a new worktree task after confirmation (/task @alias instructions)"},
-	{"/tasks", "Review worker progress, results and decisions"},
-	{"/add", "Add a recognized agent or running pane to this group"},
-	{"/admin", "Grant or revoke group admin (/admin @alias [on|off])"},
-	{"/remove", "Remove a member (/remove @alias)"},
-	{"/members", "List group members and live status"},
-	{"/new", "Create a new group (/new <name> [--preset <id>] [topic])"},
-	{"/presets", "List group presets and create a group from one"},
-	{"/archive", "Archive or unarchive this group (/archive [unarchive])"},
-	{"/switch", "Switch to another group"},
-	{"/topic", "Set group topic (/topic <text>)"},
-	{"/continue", "Resume Loop Guard pause (/continue [hops])"},
-	{"/stop", "Cancel active dispatches (/stop [@alias])"},
-	{"/compact", "Compact spawned member sessions (/compact [@alias])"},
-	{"/policy", "Configure routing & Loop Guard policy"},
-	{"/export", "Export group conversation to Markdown (/export [path])"},
-	{"/clear", "Clear group history and reset Loop Guard"},
-	{"/help", "Show group chat shortcuts & commands"},
+type groupCmdCategory string
+
+const (
+	cmdCatChat    groupCmdCategory = "Chat & Dispatch"
+	cmdCatReview  groupCmdCategory = "Review & Decisions"
+	cmdCatMembers groupCmdCategory = "Members & Control"
+	cmdCatGroup   groupCmdCategory = "Group & History"
+)
+
+func shortGroupCmdCategory(cat groupCmdCategory) string {
+	switch cat {
+	case cmdCatChat:
+		return "chat"
+	case cmdCatReview:
+		return "review"
+	case cmdCatMembers:
+		return "members"
+	case cmdCatGroup:
+		return "group"
+	default:
+		return ""
+	}
+}
+
+type groupSlashCmd struct {
+	name      string
+	category  groupCmdCategory
+	desc      string
+	usage     string
+	directRun bool
+	secondary bool
+}
+
+var groupCmdCategoryOrder = []groupCmdCategory{
+	cmdCatChat,
+	cmdCatReview,
+	cmdCatMembers,
+	cmdCatGroup,
+}
+
+var groupSlashCmds = []groupSlashCmd{
+	// Chat & Dispatch
+	{name: "/discuss", category: cmdCatChat, desc: "Ordered one-pass discussion (/discuss @a @b question)", usage: "/discuss @a @b <question>"},
+	{name: "/any", category: cmdCatChat, desc: "Parallel race: first claim or reply wins", usage: "/any @a @b <question>"},
+	{name: "/task", category: cmdCatChat, desc: "Start a worktree worker (no arg opens /tasks)", usage: "/task [@alias instructions]", directRun: true},
+	{name: "/stop", category: cmdCatChat, desc: "Cancel active dispatches (/stop [@alias])", usage: "/stop [@alias]", directRun: true},
+	{name: "/retry", category: cmdCatChat, desc: "Retry a failed member (picker when no arg)", usage: "/retry [@alias [round]]", directRun: true},
+	{name: "/continue", category: cmdCatChat, desc: "Resume Loop Guard pause (/continue [hops])", usage: "/continue [hops]", directRun: true},
+
+	// Review & Decisions
+	{name: "/council", category: cmdCatReview, desc: "3-stage council review (form when no arg)", usage: "/council [@a @b --chair @c prompt]", directRun: true},
+	{name: "/critique", category: cmdCatReview, desc: "Blind peer cross-critique of finished round", usage: "/critique [@a @b] [round] [--no-anonymous]", directRun: true},
+	{name: "/summarize", category: cmdCatReview, desc: "Ask one agent to summarize (picker when no arg)", usage: "/summarize [@alias [round]]", directRun: true},
+	{name: "/decision", category: cmdCatReview, desc: "Pin a decision (no arg opens decisions list)", usage: "/decision [outcome]", directRun: true},
+	{name: "/decisions", category: cmdCatReview, desc: "View pinned decisions and focus their round", usage: "/decisions", directRun: true, secondary: true},
+	{name: "/tasks", category: cmdCatReview, desc: "Review worker progress, results and decisions", usage: "/tasks", directRun: true, secondary: true},
+
+	// Members & Control
+	{name: "/add", category: cmdCatMembers, desc: "Add an agent or running pane to this group", usage: "/add", directRun: true},
+	{name: "/members", category: cmdCatMembers, desc: "Manage group members and live status", usage: "/members", directRun: true},
+	{name: "/admin", category: cmdCatMembers, desc: "Grant or revoke group admin (picker when no arg)", usage: "/admin [@alias [on|off]]", directRun: true},
+	{name: "/remove", category: cmdCatMembers, desc: "Remove a member (picker when no arg)", usage: "/remove [@alias]", directRun: true},
+	{name: "/compact", category: cmdCatMembers, desc: "Compact spawned member sessions", usage: "/compact [@alias]", directRun: true},
+
+	// Group & History
+	{name: "/round", category: cmdCatGroup, desc: "Focus a round (picker when no arg, all to exit)", usage: "/round [seq|code|all]", directRun: true},
+	{name: "/filter", category: cmdCatGroup, desc: "Filter timeline: all | key | tasks", usage: "/filter [all|key|tasks]", directRun: true},
+	{name: "/search", category: cmdCatGroup, desc: "Search messages in this group", usage: "/search [query]", directRun: true},
+	{name: "/switch", category: cmdCatGroup, desc: "Switch to another group", usage: "/switch", directRun: true},
+	{name: "/new", category: cmdCatGroup, desc: "Create a new group (optional --preset)", usage: "/new [name] [--preset id] [topic]", directRun: true},
+	{name: "/topic", category: cmdCatGroup, desc: "Edit group topic (modal when no arg)", usage: "/topic [text]", directRun: true},
+	{name: "/policy", category: cmdCatGroup, desc: "Configure routing & Loop Guard policy", usage: "/policy", directRun: true},
+	{name: "/export", category: cmdCatGroup, desc: "Export group conversation to Markdown", usage: "/export [path]", directRun: true},
+	{name: "/archive", category: cmdCatGroup, desc: "Archive or unarchive this group", usage: "/archive [unarchive|show]", directRun: true},
+	{name: "/clear", category: cmdCatGroup, desc: "Clear group history and reset Loop Guard", usage: "/clear", directRun: true},
+	{name: "/help", category: cmdCatGroup, desc: "Show categorized commands & shortcuts", usage: "/help", directRun: true},
+	{name: "/presets", category: cmdCatGroup, desc: "List group presets and create a group", usage: "/presets", directRun: true, secondary: true},
+}
+
+func findGroupSlashCmd(name string) (groupSlashCmd, bool) {
+	low := strings.ToLower(strings.TrimSpace(name))
+	for _, c := range groupSlashCmds {
+		if strings.ToLower(c.name) == low {
+			return c, true
+		}
+	}
+	return groupSlashCmd{}, false
 }
 
 type groupACItem struct {
-	label   string
-	detail  string
-	insert  string
-	matches []int
-	isFile  bool
+	label    string
+	detail   string
+	insert   string
+	category string
+	matches  []int
+	isFile   bool
+	section  bool
 }
 
 type groupRailTab uint8
@@ -62,6 +122,7 @@ const (
 
 type groupPaneView struct {
 	timelineDispatches []group.Dispatch
+	activeDispatches   []group.Dispatch
 
 	paneID      int
 	groupID     string
@@ -95,6 +156,8 @@ type groupPaneView struct {
 	railViewH           int
 	round               *group.Round
 	decisionCount       int
+	keyCount            int
+	taskCount           int
 	renderW             int
 	renderASCII         bool
 	anchorCode          string
@@ -117,11 +180,14 @@ type groupPaneView struct {
 	cachedDispatches    []group.Dispatch
 	cachedRound         *group.Round
 	cachedDecisionCount int
+	cachedKeyCount      int
+	cachedTaskCount     int
 	cachedHasMore       bool
 }
 
 type groupDraft struct {
 	roundRef       string
+	timelineFilter groupTimelineFilter
 	scrollLines    int
 	historyFromSeq int64
 	composerBuffer
@@ -249,6 +315,8 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		v.round = v.cachedRound
 		v.timelineDispatches = v.cachedDispatches
 		v.decisionCount = v.cachedDecisionCount
+		v.keyCount = v.cachedKeyCount
+		v.taskCount = v.cachedTaskCount
 		v.hasMoreHistory = v.cachedHasMore
 		if len(v.cachedMsgs) > 0 {
 			v.lastEarliestSeq = v.cachedMsgs[0].GroupSeq
@@ -278,6 +346,9 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		v.cachedDispatches = v.timelineDispatches
 		v.cachedRound = v.round
 		v.cachedDecisionCount = v.decisionCount
+		v.keyCount, v.taskCount = countGroupTimelineCategories(cmsgs)
+		v.cachedKeyCount = v.keyCount
+		v.cachedTaskCount = v.taskCount
 		v.cachedHasMore = chasMore
 	}
 	if r, rerr := eng.Store().Round(g.ID, v.roundRef); rerr == nil {
@@ -348,10 +419,7 @@ func (a *App) groupAliasColor(alias string) tcell.Color {
 func (a *App) groupMemberGlyph(status string) (string, tcell.Color) {
 	switch status {
 	case "working", "delivering":
-		if a.ascii {
-			return "*", a.palette.Info
-		}
-		return "◐", a.palette.Info
+		return spinnerGlyph(a.animFrame, a.ascii), a.palette.Info
 	case "queued":
 		if a.ascii {
 			return "~", a.palette.Muted
@@ -450,6 +518,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	if layout.topic.H > 0 {
 		a.put(layout.topic.X+1, layout.topic.Y, layout.topic.W-2, a.fit(g.Topic, layout.topic.W-2), a.styles.Muted)
 	}
+	v.activeDispatches = active
 	a.drawGroupTimeline(v, g, msgs, members)
 	if layout.pause.H > 0 {
 		a.drawGroupPause(layout.pause, g, v)
@@ -469,9 +538,48 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 	if before == "" {
 		return
 	}
-	// Slash command autocomplete at start of input (fuzzy scored with prefix bonus).
+	// Slash command autocomplete at start of input:
+	// - Bare "/" shows primary commands grouped under 4 category headers.
+	// - Any filter query fuzzy-matches all commands (including secondary aliases)
+	//   as a flat ranked list with subtle category tags.
 	if strings.HasPrefix(before, "/") && !strings.ContainsAny(before, " \t\n") {
 		q := strings.ToLower(before)
+		if q == "/" {
+			firstSelectable := -1
+			for _, cat := range groupCmdCategoryOrder {
+				var catItems []groupACItem
+				for _, c := range groupSlashCmds {
+					if c.category != cat || c.secondary {
+						continue
+					}
+					catItems = append(catItems, groupACItem{
+						label:    fmt.Sprintf("%-11s", c.name),
+						detail:   c.desc,
+						insert:   c.name + " ",
+						category: shortGroupCmdCategory(c.category),
+					})
+				}
+				if len(catItems) == 0 {
+					continue
+				}
+				v.acItems = append(v.acItems, groupACItem{
+					label:   string(cat),
+					section: true,
+				})
+				if firstSelectable < 0 {
+					firstSelectable = len(v.acItems)
+				}
+				v.acItems = append(v.acItems, catItems...)
+			}
+			if len(v.acItems) > 0 {
+				v.acMode = "/"
+				v.acStart = 0
+				if firstSelectable >= 0 {
+					v.acIdx = firstSelectable
+				}
+			}
+			return
+		}
 		type scoredCmd struct {
 			item  groupACItem
 			score int
@@ -480,19 +588,23 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 		for _, c := range groupSlashCmds {
 			lowName := strings.ToLower(c.name)
 			res := fuzzyScore(q, c.name, false)
-			if q != "/" && !res.matched {
+			if !res.matched {
 				continue
 			}
 			sc := res.score
 			if strings.HasPrefix(lowName, q) {
 				sc += 40
 			}
+			if !c.secondary {
+				sc += 5
+			}
 			scored = append(scored, scoredCmd{
 				item: groupACItem{
-					label:   fmt.Sprintf("%-11s", c.name),
-					detail:  c.desc,
-					insert:  c.name + " ",
-					matches: res.indices,
+					label:    fmt.Sprintf("%-11s", c.name),
+					detail:   c.desc,
+					insert:   c.name + " ",
+					category: shortGroupCmdCategory(c.category),
+					matches:  res.indices,
 				},
 				score: sc,
 			})
@@ -611,7 +723,7 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 }
 
 func (a *App) acceptGroupAutocomplete(v *groupPaneView) {
-	if v.acIdx < 0 || v.acIdx >= len(v.acItems) || v.acStart < 0 || v.acStart > v.cursor || v.cursor > len(v.input) {
+	if v.acIdx < 0 || v.acIdx >= len(v.acItems) || v.acItems[v.acIdx].section || v.acStart < 0 || v.acStart > v.cursor || v.cursor > len(v.input) {
 		v.acMode = ""
 		v.acItems = nil
 		v.acRect = core.Rect{}
@@ -678,6 +790,10 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.scrollLines = maxScroll
 		case "shift+g":
 			v.scrollLines = 0
+		case "f":
+			v.timelineFilter = v.timelineFilter.next()
+			v.scrollLines = 0
+			a.Toast("Filter: " + v.timelineFilter.label())
 		case "/":
 			a.openGroupSearchModal(v, "")
 		case "m":
@@ -790,20 +906,29 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 
 	// Autocomplete navigation takes precedence when open.
 	if v.acMode != "" && len(v.acItems) > 0 {
+		moveAC := func(step int) {
+			n := len(v.acItems)
+			for i := 0; i < n; i++ {
+				v.acIdx = (v.acIdx + step + n) % n
+				if !v.acItems[v.acIdx].section {
+					return
+				}
+			}
+		}
 		switch name {
 		case "up":
-			v.acIdx--
-			if v.acIdx < 0 {
-				v.acIdx = len(v.acItems) - 1
-			}
+			moveAC(-1)
 			return
 		case "down":
-			v.acIdx = (v.acIdx + 1) % len(v.acItems)
+			moveAC(1)
 			return
 		case "tab", "enter":
+			if v.acIdx >= 0 && v.acIdx < len(v.acItems) && v.acItems[v.acIdx].section {
+				moveAC(1)
+				return
+			}
 			if name == "enter" && v.acMode == "/" && v.acIdx >= 0 && v.acIdx < len(v.acItems) && v.cursor == len(v.input) && strings.EqualFold(strings.TrimSpace(v.acItems[v.acIdx].insert), string(v.input)) {
-				switch strings.ToLower(string(v.input)) {
-				case "/add", "/members", "/switch", "/policy", "/new", "/decisions", "/presets", "/archive", "/search":
+				if cmd, ok := findGroupSlashCmd(string(v.input)); ok && cmd.directRun {
 					a.submitGroupInput(vs.WS, p, v)
 					return
 				}
@@ -1182,12 +1307,17 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	}
 	switch cmd {
 	case "/round":
-		if arg == "all" {
+		trimmed := strings.TrimSpace(arg)
+		if trimmed == "" {
+			a.openGroupRoundPickerModal(v)
+			return
+		}
+		if trimmed == "all" {
 			v.roundRef = ""
 			v.scrollLines = 0
 			return
 		}
-		r, err := eng.Store().Round(v.groupID, arg)
+		r, err := eng.Store().Round(v.groupID, trimmed)
 		if err != nil {
 			a.Toast(err.Error())
 			return
@@ -1195,10 +1325,35 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		v.roundRef = r.Messages[0].Code
 		v.scrollLines = 0
 		a.Toast(r.Status() + " · /round all to return")
+	case "/filter":
+		switch strings.ToLower(strings.TrimSpace(arg)) {
+		case "":
+			v.timelineFilter = v.timelineFilter.next()
+		case "all":
+			v.timelineFilter = groupFilterAll
+		case "key", "decisions", "decision", "summary":
+			v.timelineFilter = groupFilterKey
+		case "tasks", "task", "council":
+			v.timelineFilter = groupFilterTasks
+		default:
+			a.Toast("Usage: /filter [all|key|tasks]")
+			return
+		}
+		v.scrollLines = 0
+		a.Toast("Filter: " + v.timelineFilter.label())
 	case "/search":
 		a.openGroupSearchModal(v, arg)
 	case "/retry", "/summarize":
-		fields := strings.Fields(arg)
+		trimmed := strings.TrimSpace(arg)
+		if trimmed == "" {
+			if cmd == "/retry" {
+				a.openGroupRetryPickerModal(v)
+			} else {
+				a.openGroupSummarizePickerModal(v)
+			}
+			return
+		}
+		fields := strings.Fields(trimmed)
 		if len(fields) < 1 || len(fields) > 2 {
 			a.Toast("Usage: " + cmd + " @alias [seq|code]")
 			return
@@ -1233,6 +1388,10 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		a.Toast(fmt.Sprintf("Requested %s critique (%d member(s))", mode, len(res.Dispatches)))
 	case "/council":
+		if strings.TrimSpace(arg) == "" {
+			a.openGroupCouncilModal(v)
+			return
+		}
 		req, err := parseCouncilSlashArgs(v.groupID, arg)
 		if err != nil {
 			a.Toast(err.Error())
@@ -1245,8 +1404,8 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		a.Toast(fmt.Sprintf("Started council #%d (%d reviewer(s), chair @%s)", res.Message.RoundSeq, len(req.Reviewers), req.Chair))
 	case "/decision":
-		if arg == "" {
-			a.Toast("Usage: /decision <agreed outcome>")
+		if strings.TrimSpace(arg) == "" {
+			a.openGroupDecisionsModal(v)
 			return
 		}
 		r, err := eng.Store().Round(v.groupID, v.roundRef)
@@ -1260,6 +1419,10 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/decisions":
 		a.openGroupDecisionsModal(v)
 	case "/task":
+		if strings.TrimSpace(arg) == "" {
+			a.openTasks()
+			return
+		}
 		a.confirmGroupTask(eng, v.groupID, v.roundRef, arg)
 	case "/tasks":
 		a.openTasks()
@@ -1268,22 +1431,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/admin":
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
-			members, merr := eng.Store().ListMembers(v.groupID)
-			if merr != nil {
-				a.Toast(merr.Error())
-				return
-			}
-			var admins []string
-			for _, m := range members {
-				if m.Admin {
-					admins = append(admins, "@"+m.Alias)
-				}
-			}
-			if len(admins) == 0 {
-				a.Toast("No group admins · use /admin @alias to grant")
-			} else {
-				a.Toast("Admins: " + strings.Join(admins, ", "))
-			}
+			a.openGroupAdminPickerModal(v)
 			return
 		}
 		if len(fields) > 2 {
@@ -1318,8 +1466,8 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast(fmt.Sprintf("Revoked admin from @%s", updated.Alias))
 		}
 	case "/remove", "/kick":
-		if arg == "" {
-			a.Toast("Usage: /remove @alias")
+		if strings.TrimSpace(arg) == "" {
+			a.openGroupRemovePickerModal(v)
 			return
 		}
 		a.confirmRemoveGroupMember(v.groupID, arg)
@@ -1403,8 +1551,8 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/switch":
 		a.openGroupSwitcherModal(p.ID)
 	case "/topic":
-		if arg == "" {
-			a.Toast("Usage: /topic <text>")
+		if strings.TrimSpace(arg) == "" {
+			a.openGroupTopicModal(v.groupID, "")
 			return
 		}
 		if _, err := eng.Store().UpdateGroupTopic(v.groupID, arg); err != nil {
@@ -1498,7 +1646,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			})
 		})
 	case "/help":
-		a.Toast("/round · /discuss · /any · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /admin · /switch · /stop · /compact · /policy · /export · /clear")
+		a.openGroupHelpModal(p, v)
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}

@@ -46,7 +46,7 @@ type groupDispatchJob struct {
 
 type pendingCtxEntry struct {
 	dispatchID, sessionID, turnID string
-	text, preview                 string
+	text, preview, activity       string
 	markedReply                   bool
 	createdAt                     time.Time
 }
@@ -845,30 +845,34 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchWorking, "")
 	_ = d.engine.Store().UpdateMemberLastSeen(member.ID, member.PaneUID, job.trigger.GroupSeq)
 
-	var submitted time.Time
-	if codex {
-		submitted = termSess.LastSubmitAt()
-		d.recordCodexGroupSubmit(member.ID, termSess, submitted)
-		defer func() {
-			cur, err := d.engine.Store().GetDispatch(dispID)
-			if err != nil {
-				return
-			}
-			if (cur.Status == group.DispatchReplied || cur.Status == group.DispatchSkipped) && (cur.CaptureSource == group.CapturePTYCapture || cur.CaptureSource == group.CaptureHookStop) {
-				d.ackCodexSubmit(member.ID, termSess, submitted)
-			} else if cur.Status == group.DispatchCancelled || cur.Status == group.DispatchTimeout || cur.Status == group.DispatchFailed {
-				d.deferAckCodexSubmit(member.ID, termSess, submitted, 0)
-			}
-		}()
-	}
+	submitted := termSess.LastSubmitAt()
+	d.recordGroupSubmit(member.ID, termSess, submitted)
+	defer func() {
+		cur, err := d.engine.Store().GetDispatch(dispID)
+		if err != nil {
+			return
+		}
+		if (cur.Status == group.DispatchReplied || cur.Status == group.DispatchSkipped) &&
+			(cur.CaptureSource == group.CapturePTYCapture || cur.CaptureSource == group.CaptureHookStop) {
+			d.ackGroupSubmit(member.ID, termSess, submitted)
+		} else if cur.Status == group.DispatchCancelled || cur.Status == group.DispatchTimeout || cur.Status == group.DispatchFailed {
+			d.deferAckGroupSubmit(member.ID, termSess, submitted, 0)
+		}
+	}()
 
 	// Tier 3 watcher + Tier 2 stop signal handler with permission-aware timeout pause.
 	remaining := timeoutDur
 	var onOutput func(string) bool
-	if codex {
+	if marked {
 		onOutput = func(text string) bool {
 			body, complete := parseMarkedGroupReply(dispID, preCap.Text, text)
 			d.updateGroupPreview(paneUID, dispID, body)
+			if body == "" {
+				act := extractExternalLiveActivity(dispID, member.AgentID, preCap.Text, text)
+				d.updateGroupActivity(paneUID, dispID, act)
+			} else {
+				d.updateGroupActivity(paneUID, dispID, "")
+			}
 			if complete {
 				return true
 			}
@@ -966,10 +970,8 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 					_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, fmt.Sprintf("%s: approval timed out after %s (%s); open the member pane and retry", member.AgentID, approvalTimeout, summary))
 					return
 				}
-				if codex {
-					submitted = termSess.LastSubmitAt()
-					d.recordCodexGroupSubmit(member.ID, termSess, submitted)
-				}
+				submitted = termSess.LastSubmitAt()
+				d.recordGroupSubmit(member.ID, termSess, submitted)
 				_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchWorking, "")
 				continue
 			case "exited":
