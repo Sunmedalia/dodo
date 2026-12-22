@@ -541,7 +541,7 @@ func (m *WorkspaceManager) ClearGroup(ctx context.Context, groupRef string) (int
 						return
 					}
 					ready := false
-					for deadline := time.Now().Add(1500 * time.Millisecond); ctx.Err() == nil; {
+					for deadline := time.Now().Add(3 * time.Second); ctx.Err() == nil; {
 						if disp.terminalMatches(mem, sess, true) {
 							ready = true
 							break
@@ -557,11 +557,13 @@ func (m *WorkspaceManager) ClearGroup(ctx context.Context, groupRef string) (int
 					if !ready {
 						return
 					}
-					if err := sess.SubmitGuarded(cmd, func() bool {
-						return ctx.Err() == nil && disp.terminalMatches(mem, sess, true)
-					}); err == nil {
-						if mem.AgentID == "codex" {
-							disp.ackCodexSubmit(mem.ID, sess, sess.LastSubmitAt())
+					prevExt := p.ExternalAgentStatus()
+					if err := disp.submitGroupCommand(ctx, mem, sess, cmd); err == nil {
+						disp.ackGroupSubmit(mem.ID, sess, sess.LastSubmitAt())
+						if prevExt != nil && prevExt.SessionID != "" {
+							cleared := *prevExt
+							cleared.SessionID = ""
+							p.CompareAndSetExternalAgent(prevExt, &cleared)
 						}
 						resetCount.Add(1)
 					}
@@ -645,14 +647,10 @@ func (m *WorkspaceManager) CompactGroupMembers(ctx context.Context, groupRef, al
 			if cmd == "" || sess == nil || !disp.terminalMatches(mem, sess, true) {
 				continue
 			}
-			if err := sess.SubmitGuarded(cmd, func() bool {
-				return ctx.Err() == nil && disp.terminalMatches(mem, sess, true)
-			}); err == nil {
-				if mem.AgentID == "codex" {
-					submitted := sess.LastSubmitAt()
-					disp.recordCodexGroupSubmit(mem.ID, sess, submitted)
-					disp.deferAckCodexSubmit(mem.ID, sess, submitted, 1500*time.Millisecond)
-				}
+			if err := disp.submitGroupCommand(ctx, mem, sess, cmd); err == nil {
+				submitted := sess.LastSubmitAt()
+				disp.recordGroupSubmit(mem.ID, sess, submitted)
+				disp.deferAckGroupSubmit(mem.ID, sess, submitted, 1500*time.Millisecond)
 				disp.clearMemberSession(mem.ID)
 				compacted++
 			}

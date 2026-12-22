@@ -88,12 +88,10 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 			if !s.LastSubmitAt().After(ext.UpdatedAt) {
 				return true
 			}
-			// Some installations emit only SessionStart. An exact marked
-			// answer (or deferred ack after stop/timeout/failure/compact)
+			// Some installations emit only SessionStart (or handle local slash
+			// commands like /new without a turn-end hook). An exact marked/settled
+			// answer or deferred ack after stop/timeout/failure/clear/compact
 			// acknowledges just our own submit, never a later manual edit.
-			if member.AgentID != "codex" {
-				return false
-			}
 			lastSubmit := s.LastSubmitAt()
 			replied := lastSubmit.Equal(b.repliedSubmit)
 			deferred := lastSubmit.Equal(b.deferredAckSubmit) && !time.Now().Before(b.deferredAckAfter)
@@ -143,7 +141,7 @@ func codexComposerState(lines []string) (ready, blocked bool) {
 	return ready, false
 }
 
-func (d *groupDispatcher) recordCodexGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
+func (d *groupDispatcher) recordGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
 	if submitted.IsZero() {
 		return
 	}
@@ -155,7 +153,11 @@ func (d *groupDispatcher) recordCodexGroupSubmit(memberID string, s *terminal.Se
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) ackCodexSubmit(memberID string, s *terminal.Session, submitted time.Time) {
+func (d *groupDispatcher) recordCodexGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
+	d.recordGroupSubmit(memberID, s, submitted)
+}
+
+func (d *groupDispatcher) ackGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
 	if submitted.IsZero() {
 		return
 	}
@@ -167,7 +169,11 @@ func (d *groupDispatcher) ackCodexSubmit(memberID string, s *terminal.Session, s
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) deferAckCodexSubmit(memberID string, s *terminal.Session, submitted time.Time, delay time.Duration) {
+func (d *groupDispatcher) ackCodexSubmit(memberID string, s *terminal.Session, submitted time.Time) {
+	d.ackGroupSubmit(memberID, s, submitted)
+}
+
+func (d *groupDispatcher) deferAckGroupSubmit(memberID string, s *terminal.Session, submitted time.Time, delay time.Duration) {
 	if submitted.IsZero() {
 		return
 	}
@@ -178,6 +184,24 @@ func (d *groupDispatcher) deferAckCodexSubmit(memberID string, s *terminal.Sessi
 		d.terminals[memberID] = binding
 	}
 	d.mu.Unlock()
+}
+
+func (d *groupDispatcher) deferAckCodexSubmit(memberID string, s *terminal.Session, submitted time.Time, delay time.Duration) {
+	d.deferAckGroupSubmit(memberID, s, submitted, delay)
+}
+
+// submitGroupCommand checks full readiness before paste, then revalidates
+// binding/safety before Enter so terminal echo or slash-menu redraw during
+// the submit delay never blocks Enter or leaves promptPending stuck.
+func (d *groupDispatcher) submitGroupCommand(ctx context.Context, member group.Member, s *terminal.Session, cmd string) error {
+	beforePaste := true
+	return s.SubmitGuarded(cmd, func() bool {
+		if ctx.Err() != nil || !d.terminalMatches(member, s, beforePaste) {
+			return false
+		}
+		beforePaste = false
+		return true
+	})
 }
 
 func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group.Member, s *terminal.Session, id string, timeout time.Duration) bool {
