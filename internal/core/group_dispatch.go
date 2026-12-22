@@ -764,6 +764,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	stopCh := make(chan string, 1)
 
 	d.mu.Lock()
+	approvalTimeout := d.terminals[member.ID].approvalTimeout
 	if kind == PaneTerminal {
 		d.hookStopSignals[dispID] = stopCh
 	}
@@ -776,15 +777,10 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	if codex {
 		readyTimeout = min(timeoutDur, 60*time.Second)
 	}
-	if kind != PaneTerminal || !d.waitForTerminalReady(jobCtx, member, termSess, dispID, readyTimeout) {
-		if jobCtx.Err() != nil {
-			return
+	if err := d.waitForTerminalReady(jobCtx, member, termSess, dispID, readyTimeout, approvalTimeout); err != nil {
+		if jobCtx.Err() == nil {
+			_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, err.Error())
 		}
-		reason := "agent not ready or terminal changed; reattach the agent"
-		if codex {
-			reason = "Codex input not ready. Open the member pane to check startup, trust or approval prompts, then retry."
-		}
-		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, reason)
 		return
 	}
 
@@ -944,8 +940,14 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 					summary = wr.BlockInfo.Summary
 				}
 				_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchPermission, summary)
-				// Pause timeout clock while waiting for human approval.
-				d.waitWhileBlocked(jobCtx, paneRef, member.AgentID)
+				timedOut := d.waitWhileBlocked(jobCtx, paneRef, member.AgentID, approvalTimeout)
+				if jobCtx.Err() != nil {
+					return
+				}
+				if timedOut {
+					_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, fmt.Sprintf("%s: approval timed out after %s (%s); open the member pane and retry", member.AgentID, approvalTimeout, summary))
+					return
+				}
 				if codex {
 					submitted = termSess.LastSubmitAt()
 					d.recordCodexGroupSubmit(member.ID, termSess, submitted)
@@ -1096,17 +1098,26 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 	}
 }
 
-func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID string) {
+func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID string, timeout time.Duration) (timedOut bool) {
+	// Attached and explicitly interactive sessions keep waiting for a person.
+	var deadline <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		deadline = timer.C
+	}
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
+		case <-deadline:
+			return true
 		case <-ticker.C:
 			capInfo, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneRef})
 			if err != nil || capInfo.Exited {
-				return
+				return false
 			}
 			if capInfo.Blocked || capInfo.ExternalAgentState == "permission" {
 				continue
@@ -1131,7 +1142,7 @@ func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID
 					}
 				}
 			}
-			return
+			return false
 		}
 	}
 }

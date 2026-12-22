@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,9 +12,14 @@ import (
 	"dodo/internal/terminal"
 )
 
+const groupApprovalTimeout = 30 * time.Second
+
 // Deliberately process-local. Restoring a terminal pane UID restores a shell,
 // not the original agent process. It must be explicitly reattached.
 type groupTerminalBinding struct {
+	// Edits without --restart must not change the running process's policy.
+	approvalTimeout   time.Duration
+	launchWarning     string
 	uid               string
 	session           *terminal.Session
 	processID         int
@@ -72,12 +79,16 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 	if ready {
 		// SessionStart can precede the composer, and an extension can keep
 		// redrawing a startup spinner. Check the live screen before pasting.
-		if member.AgentID == "codex" {
+		if member.AgentID == "codex" || b.approvalTimeout > 0 {
 			tab := p.ActiveTerminal()
 			tab.VTMu.Lock()
 			lines := s.CaptureBottomLines(0)
 			tab.VTMu.Unlock()
-			if ready, _ := codexComposerState(lines); !ready {
+			if member.AgentID == "codex" {
+				if ready, _ := codexComposerState(lines); !ready || groupLoginPrompt(lines) {
+					return false
+				}
+			} else if groupStartupBlock(member.AgentID, lines) != "" {
 				return false
 			}
 		}
@@ -180,58 +191,92 @@ func (d *groupDispatcher) deferAckCodexSubmit(memberID string, s *terminal.Sessi
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group.Member, s *terminal.Session, id string, timeout time.Duration) bool {
+// Evaluate only the live viewport, never the command history. Login choices
+// (notably AGY) may otherwise look like an idle composer to a PTY.
+func groupLoginPrompt(lines []string) bool {
+	for _, line := range lines {
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "select login method:", "select login method", "sign in to chatgpt", "please sign in to continue", "choose login method:":
+			return true
+		}
+	}
+	return false
+}
+
+func groupStartupBlock(agent string, lines []string) string {
+	if groupLoginPrompt(lines) {
+		return "authentication required"
+	}
+	if agent == "codex" {
+		if _, menu := codexComposerState(lines); menu {
+			return "startup approval required"
+		}
+	} else if terminal.ClassifyScreenState(lines, terminal.ScreenClassifyOptions{Agent: agent, CommandActive: true, BypassQuiet: true}).State == "blocked" {
+		return "startup approval or input required"
+	}
+	return ""
+}
+
+func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group.Member, s *terminal.Session, id string, timeout, approvalTimeout time.Duration) error {
 	d.mu.Lock()
 	bound := d.terminals[member.ID].session == s
 	d.mu.Unlock()
-	if !bound {
-		return false
+	if s == nil || !bound {
+		return errors.New("terminal changed; reattach the agent")
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	last := time.Now()
-	blocked := false
+	var blockedSince time.Time
 	for timeout > 0 && ctx.Err() == nil {
 		if d.terminalMatches(member, s, true) {
-			if blocked {
+			if !blockedSince.IsZero() {
 				if _, ok, err := d.engine.MarkDispatchStatus(id, group.DispatchDelivering, ""); err != nil || !ok {
-					return false
+					return errors.New("dispatch no longer active")
 				}
 			}
-			return true
+			return nil
 		}
-		if member.AgentID == "codex" {
-			cap, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: member.PaneUID, LastLines: 12})
+		if member.AgentID == "codex" || approvalTimeout > 0 {
+			cap, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: member.PaneUID})
 			if err != nil || cap.Exited {
-				return false
+				return errors.New("agent terminal exited or unavailable during startup")
 			}
-			_, menu := codexComposerState(cap.Lines)
-			waiting := menu || cap.Blocked || cap.ExternalAgentState == "permission"
+			reason := groupStartupBlock(member.AgentID, cap.Lines)
+			if reason == "" && (cap.Blocked || cap.ExternalAgentState == "permission") {
+				reason = "startup permission required"
+			}
+			if reason != "" && !blockedSince.IsZero() && approvalTimeout > 0 && time.Since(blockedSince) >= approvalTimeout {
+				return fmt.Errorf("%s: %s after %s; open the member pane and retry", member.AgentID, reason, approvalTimeout)
+			}
+			waiting, blocked := reason != "", !blockedSince.IsZero()
 			if waiting != blocked {
-				if blocked {
-					d.ackCodexSubmit(member.ID, s, s.LastSubmitAt())
-				}
-				blocked = waiting
 				status, detail := group.DispatchDelivering, ""
-				if blocked {
-					status, detail = group.DispatchPermission, "Open the Codex pane to review the startup prompt"
+				if waiting {
+					blockedSince = time.Now()
+					status, detail = group.DispatchPermission, member.AgentID+": "+reason+"; open the member pane"
+				} else {
+					blockedSince = time.Time{}
+					if member.AgentID == "codex" {
+						d.ackCodexSubmit(member.ID, s, s.LastSubmitAt())
+					}
 				}
 				if _, ok, err := d.engine.MarkDispatchStatus(id, status, detail); err != nil || !ok {
-					return false
+					return errors.New("dispatch no longer active")
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return ctx.Err()
 		case now := <-ticker.C:
-			if !blocked {
+			if blockedSince.IsZero() {
 				timeout -= now.Sub(last)
 			}
 			last = now
 		}
 	}
-	return false
+	return fmt.Errorf("%s input not ready; check startup, login or approval prompts in the member pane and retry", member.AgentID)
 }
 
 func (d *groupDispatcher) sendGroupInput(ctx context.Context, member group.Member, s *terminal.Session, id, text string) error {

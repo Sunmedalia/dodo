@@ -1006,16 +1006,15 @@ func (a *App) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
 	}
 }
 
-func codexPrivilegeField(mode string) FormField {
-	options := []string{"full", "workspace-write", "read-only", "default"}
+func groupPrivilegeField(options []string, mode string) FormField {
 	if mode == "" {
-		mode = "default"
+		mode = options[0]
 	}
 	idx := slices.Index(options, mode)
 	if idx < 0 {
 		idx = slices.Index(options, "default")
 	}
-	return newSelectField("privilegeMode", "Privilege mode (full = no sandbox or approvals)", options, idx)
+	return newSelectField("privilegeMode", "Privilege mode (full = bypass where supported)", options, idx)
 }
 
 func (a *App) editGroupMember(m group.Member) {
@@ -1063,8 +1062,8 @@ func (a *App) editGroupMember(m group.Member) {
 			idx := max(0, slices.Index(options, m.ReasoningEffort))
 			fields = append(fields, newSelectField("effort", "Reasoning effort", options, idx))
 		}
-		if m.AgentID == "codex" {
-			fields = append(fields, codexPrivilegeField(m.PrivilegeMode))
+		if modes := config.GroupPrivilegeModes(m.AgentID); len(modes) > 0 {
+			fields = append(fields, groupPrivilegeField(modes, m.PrivilegeMode))
 		}
 		wtIdx := 0
 		if m.WorktreeMode == group.WorktreeIsolated {

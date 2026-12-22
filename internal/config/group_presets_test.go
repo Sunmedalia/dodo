@@ -146,7 +146,7 @@ func TestValidateGroupPresets(t *testing.T) {
 			t.Errorf("%s: expected error, got nil", tc.name)
 		}
 	}
-	if err := ValidateGroupPresets(map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "read-only"}}}}); err != nil {
+	if err := ValidateGroupPresets(map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "read-only"}, {Agent: "claude", PrivilegeMode: "full"}, {Agent: "agy", PrivilegeMode: "default"}}}}); err != nil {
 		t.Fatalf("expected valid codex privilegeMode preset to pass, got %v", err)
 	}
 }

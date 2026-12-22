@@ -713,7 +713,9 @@ func TestGroupInteractiveLaunchVariants(t *testing.T) {
 			if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '"+tc.help+"'\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			args := openCodeInteractiveArgs(t.Context(), bin, []string{"--model", "provider/id"})
+			opts := terminalSpawnOpts{program: bin, programArgs: []string{"--model", "provider/id"}}
+			configureGroupLaunch(t.Context(), &opts, "opencode", "default", t.TempDir(), "provider/id")
+			args := opts.programArgs
 			if strings.Join(args, " ") != tc.want {
 				t.Fatal(tc.help, args)
 			}

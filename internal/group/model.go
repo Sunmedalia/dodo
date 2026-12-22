@@ -350,6 +350,7 @@ type Member struct {
 	JoinedAt         time.Time `json:"joinedAt"`
 
 	// Runtime-only telemetry populated by core.
+	LaunchWarning   string `json:"launchWarning,omitempty"`
 	SessionResumed  bool   `json:"sessionResumed,omitempty"`
 	EffectiveModel  string `json:"effectiveModel,omitempty"`
 	EffectiveEffort string `json:"effectiveEffort,omitempty"`

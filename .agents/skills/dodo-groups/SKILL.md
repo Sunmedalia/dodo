@@ -1,6 +1,6 @@
 ---
 name: dodo-groups
-description: Rules and efficient workflows for Dodo multi-agent @mention group rooms (GroupPost, marked reply envelopes, /discuss, /critique, /council, /clear, /stop, /compact, Codex privilege modes). Load once per session when collaborating in or operating Dodo groups.
+description: Rules and efficient workflows for Dodo multi-agent @mention group rooms (GroupPost, marked reply envelopes, /discuss, /critique, /council, /clear, /stop, /compact, external CLI privilege modes). Load once per session when collaborating in or operating Dodo groups.
 triggers: [group, groups, /discuss, GroupPost, council, critique]
 tags: [dodo, groups, multi-agent, discussion]
 user-invocable: true
@@ -35,9 +35,9 @@ user-invocable: true
 | `/clear` | Stop turns, clear history & session digests, and reset spawned member panes (`dodo` clear, `codex`/`pi`/`opencode`/`agy`/`cursor` `/new`, `claude`/`gemini`/others `/clear`). Attached panes are never cleared. |
 | `/compact [@alias]` | Trigger compaction on spawned member panes and refresh their static-context digest. |
 
-## 3. Codex Launch Privilege Modes
+## 3. External CLI Launch Privileges
 
-New spawned Codex members default to `full` (`--sandbox danger-full-access --ask-for-approval never`). Choose `workspace-write`, `read-only`, or `default` via `--privilege-mode` (CLI), **Privilege mode** (TUI Add/Edit), or preset `privilegeMode`. Attached panes keep their existing CLI settings.
+Group-spawned external agents default to `full` on launch, including previously unset modes on restart. Use only in trusted projects. This can skip tool approvals and trust workspace files, MCP servers, and enabled hooks. Select `default` to keep CLI settings via `--privilege-mode`, **Privilege mode** in Add/Edit, or preset `privilegeMode`. Codex also supports `workspace-write` and `read-only`. Attached panes keep their own settings. Check `launchWarning` for unsupported flags. A continuous 30-second approval wait fails the current full-mode dispatch. Check the member pane before retrying.
 
 ## 4. Safety & Token Discipline
 
