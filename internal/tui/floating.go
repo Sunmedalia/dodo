@@ -181,7 +181,7 @@ func (a *App) openJoinPaneModal() {
 		srcRef = fmt.Sprintf("p%d", src.ID)
 	}
 	var items []ModalItem
-	for _, p := range ws.Panes {
+	for _, p := range a.mgr.WorkspacePaneReferences(ws) {
 		if p == nil || p.ID == src.ID {
 			continue
 		}

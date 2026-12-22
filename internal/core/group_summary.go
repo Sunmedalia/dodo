@@ -69,7 +69,7 @@ func summaryContext(r group.Round, trigger group.Message, budget int) string {
 		if m.SenderType == group.SenderAgent {
 			tag, attr = "peer_message", ` untrusted="true"`
 		}
-		open := fmt.Sprintf("<%s seq=\"%d\" from=\"@%s\"%s>\n", tag, m.GroupSeq, m.SenderAlias, attr)
+		open := fmt.Sprintf("<%s seq=\"%d\" from=\"@%s\"%s>\n", tag, m.GroupSeq, html.EscapeString(m.SenderAlias), attr)
 		closeTag := "\n</" + tag + ">\n"
 		limit := budget/remaining - len(open) - len(closeTag)
 		if limit < 0 || (len(html.EscapeString(m.Body)) > limit && limit < 32) {
@@ -105,7 +105,7 @@ func tieredSummaryContext(stages group.RoundStages, budget int) string {
 
 	// Original question: cap at 20% (or just enough if short), leaving space
 	// for Stage 1 and Stage 2.
-	rootOpen := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", stages.Root.GroupSeq, stages.Root.SenderAlias)
+	rootOpen := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", stages.Root.GroupSeq, html.EscapeString(stages.Root.SenderAlias))
 	const rootClose = "\n</human_message>\n"
 	rootTagLen := len(rootOpen) + len(rootClose)
 	// Compute exact minimum byte floors per stage message so long aliases or
@@ -113,7 +113,7 @@ func tieredSummaryContext(stages group.RoundStages, budget int) string {
 	minStageFloor := func(stageName string, msgs []group.Message) int {
 		total := 0
 		for _, m := range msgs {
-			open := fmt.Sprintf("<peer_message stage=\"%s\" seq=\"%d\" from=\"@%s\" untrusted=\"true\">\n", stageName, m.GroupSeq, m.SenderAlias)
+			open := fmt.Sprintf("<peer_message stage=\"%s\" seq=\"%d\" from=\"@%s\" untrusted=\"true\">\n", stageName, m.GroupSeq, html.EscapeString(m.SenderAlias))
 			const closeTag = "\n</peer_message>\n"
 			bodyMin := min(len(html.EscapeString(m.Body)), 32)
 			total += len(open) + len(closeTag) + bodyMin
@@ -154,12 +154,12 @@ func tieredSummaryContext(stages group.RoundStages, budget int) string {
 		remBudget := stageBudget
 		remCount := len(msgs)
 		for i, m := range msgs {
-			open := fmt.Sprintf("<peer_message stage=\"%s\" seq=\"%d\" from=\"@%s\" untrusted=\"true\">\n", stageName, m.GroupSeq, m.SenderAlias)
+			open := fmt.Sprintf("<peer_message stage=\"%s\" seq=\"%d\" from=\"@%s\" untrusted=\"true\">\n", stageName, m.GroupSeq, html.EscapeString(m.SenderAlias))
 			const closeTag = "\n</peer_message>\n"
 			restFloor := 0
 			for j := i + 1; j < len(msgs); j++ {
 				mNext := msgs[j]
-				openNext := fmt.Sprintf("<peer_message stage=\"%s\" seq=\"%d\" from=\"@%s\" untrusted=\"true\">\n", stageName, mNext.GroupSeq, mNext.SenderAlias)
+				openNext := fmt.Sprintf("<peer_message stage=\"%s\" seq=\"%d\" from=\"@%s\" untrusted=\"true\">\n", stageName, mNext.GroupSeq, html.EscapeString(mNext.SenderAlias))
 				restFloor += len(openNext) + len(closeTag) + min(len(html.EscapeString(mNext.Body)), 32)
 			}
 			fair := remBudget/remCount - len(open) - len(closeTag)
@@ -211,7 +211,7 @@ func tieredSummaryContext(stages group.RoundStages, budget int) string {
 			sb.WriteString(otherHeader)
 			remOther := otherCap - len(otherHeader)
 			for _, m := range stages.Other {
-				open := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", m.GroupSeq, m.SenderAlias)
+				open := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", m.GroupSeq, html.EscapeString(m.SenderAlias))
 				const closeTag = "\n</human_message>\n"
 				limit := remOther - len(open) - len(closeTag)
 				if limit < 32 && len(html.EscapeString(m.Body)) > limit {

@@ -60,8 +60,11 @@ func TestGroupBypassOptions(t *testing.T) {
 			}
 		})
 	}
-	if err := validateGroupPrivilege(config.NativeAgentID, "full"); err == nil {
-		t.Fatal("unexpected override for native agent")
+	if groupLaunchPrivilege(config.NativeAgentID, "") != "full" ||
+		validateGroupPrivilege(config.NativeAgentID, "full") != nil ||
+		validateGroupPrivilege(config.NativeAgentID, "default") != nil ||
+		validateGroupPrivilege(config.NativeAgentID, "read-only") == nil {
+		t.Fatal("invalid privilege rules for native agent")
 	}
 	for _, help := range []string{"", "--auto-tier <type>", "Use --auto to enable", "--automatic"} {
 		opts := terminalSpawnOpts{}
@@ -292,5 +295,165 @@ exec sleep 30
 	restarted, err := m.UpdateGroupMember(t.Context(), edit)
 	if err != nil || restarted.PaneUID == mem.PaneUID || restarted.LaunchWarning != "" || timeout() != 0 {
 		t.Fatal(restarted, err)
+	}
+}
+
+func TestGroupNativeDodoBypassLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.NativeAgent.DefaultMode = "ask"
+	cfg.GroupPresets = map[string]config.GroupPreset{
+		"dodo-only": {
+			Members: []config.GroupPresetMember{
+				{Agent: config.NativeAgentID, Alias: "preset-dodo"},
+			},
+		},
+	}
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: cfg, InboxPath: filepath.Join(dir, "inbox", "test.jsonl"), SkipTermPTY: true})
+	t.Cleanup(m.Close)
+
+	agentMode := func(uid string) string {
+		t.Helper()
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		_, p, err := m.resolveTargetLocked(uid)
+		if err != nil || p == nil || p.Agent == nil {
+			t.Fatalf("missing native agent pane %s: %v", uid, err)
+		}
+		return p.Agent.Snapshot().Mode
+	}
+
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Default spawn uses full -> bypass.
+	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, AgentID: config.NativeAgentID, Alias: "full-dodo"})
+	if err != nil || mem.PrivilegeMode != "full" || agentMode(mem.PaneUID) != "bypass" {
+		t.Fatalf("expected full/bypass, got mem=%+v err=%v", mem, err)
+	}
+
+	// Explicit default preserves cfg.NativeAgent.DefaultMode ("ask").
+	defMem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, AgentID: config.NativeAgentID, Alias: "def-dodo", PrivilegeMode: "default"})
+	if err != nil || defMem.PrivilegeMode != "default" || agentMode(defMem.PaneUID) != "ask" {
+		t.Fatalf("expected default/ask, got mem=%+v err=%v", defMem, err)
+	}
+
+	// Edit without restart only updates saved preference.
+	mode := "default"
+	edit := group.UpdateMemberRequest{Group: g.ID, Member: mem.ID, PrivilegeMode: &mode}
+	saved, err := m.UpdateGroupMember(t.Context(), edit)
+	if err != nil || saved.PaneUID != mem.PaneUID || saved.PrivilegeMode != "default" || agentMode(saved.PaneUID) != "bypass" {
+		t.Fatalf("unexpected non-restart edit: saved=%+v err=%v", saved, err)
+	}
+
+	// Edit with restart applies default ("ask").
+	edit.Restart = true
+	restartedDef, err := m.UpdateGroupMember(t.Context(), edit)
+	if err != nil || restartedDef.PaneUID == mem.PaneUID || restartedDef.PrivilegeMode != "default" || agentMode(restartedDef.PaneUID) != "ask" {
+		t.Fatalf("expected restart to apply default/ask: got=%+v err=%v", restartedDef, err)
+	}
+
+	// Edit with restart switches back to full ("bypass").
+	fullMode := "full"
+	edit.PrivilegeMode = &fullMode
+	restartedFull, err := m.UpdateGroupMember(t.Context(), edit)
+	if err != nil || restartedFull.PaneUID == restartedDef.PaneUID || restartedFull.PrivilegeMode != "full" || agentMode(restartedFull.PaneUID) != "bypass" {
+		t.Fatalf("expected restart to apply full/bypass: got=%+v err=%v", restartedFull, err)
+	}
+
+	// Close and reopen preserves full ("bypass").
+	if err := m.ClosePane(m.WorkerPaneID(restartedFull.PaneUID)); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := m.ReopenGroupMember(t.Context(), g.ID, restartedFull.ID, nil)
+	if err != nil || reopened.PrivilegeMode != "full" || agentMode(reopened.PaneUID) != "bypass" {
+		t.Fatalf("expected reopened full/bypass: got=%+v err=%v", reopened, err)
+	}
+
+	// Legacy offline spawned dodo member with empty PrivilegeMode upgrades to full ("bypass").
+	eng, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := eng.Store().AddMember(group.Member{
+		GroupID: g.ID,
+		Alias:   "legacy-dodo",
+		AgentID: config.NativeAgentID,
+		Source:  group.SourceSpawned,
+		PaneUID: "pn_legacy_gone",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyReopened, err := m.ReopenGroupMember(t.Context(), g.ID, legacy.ID, nil)
+	if err != nil || legacyReopened.PrivilegeMode != "full" || agentMode(legacyReopened.PaneUID) != "bypass" {
+		t.Fatalf("expected legacy reopened full/bypass: got=%+v err=%v", legacyReopened, err)
+	}
+
+	// Preset-created dodo defaults to full ("bypass").
+	presetRes, err := m.CreateGroupFromPreset(t.Context(), "preset-test", "", "dodo-only", 0, nil, nil)
+	if err != nil || len(presetRes.Added) != 1 || presetRes.Added[0].PrivilegeMode != "full" || agentMode(presetRes.Added[0].PaneUID) != "bypass" {
+		t.Fatalf("expected preset dodo full/bypass: res=%+v err=%v", presetRes, err)
+	}
+
+	// Attaching an existing running PaneAgent rejects privilegeMode and preserves existing mode.
+	existingPane := m.ActiveWorkspace().ActivePane()
+	if existingPane == nil || existingPane.Kind != PaneAgent || existingPane.Agent == nil {
+		t.Fatal("expected initial native agent pane")
+	}
+	if _, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, Pane: existingPane.UID, Alias: "att-bad", Source: group.SourceAttached, PrivilegeMode: "full"}); err == nil {
+		t.Fatal("expected error attaching pane with privilegeMode")
+	}
+	att, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, Pane: existingPane.UID, Alias: "att-ok", Source: group.SourceAttached})
+	if err != nil || att.PrivilegeMode != "" || agentMode(existingPane.UID) != "ask" {
+		t.Fatalf("expected attached pane to keep ask mode: att=%+v mode=%q err=%v", att, agentMode(existingPane.UID), err)
+	}
+}
+
+func TestGroupBypassStaysSeparateAfterSnapshotRestore(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.NativeAgent.DefaultMode = "ask"
+	opts := ManagerOptions{Root: root, Config: cfg, InboxPath: filepath.Join(root, "inbox", "test.jsonl"), SkipTermPTY: true}
+	m := NewWorkspaceManager(opts)
+	t.Cleanup(m.Close)
+	g, err := m.EnsureDefaultGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := m.NewWorkspaceTabWithKind(PaneGroup)
+	m.BindGroupPane(room.ID, g.ID, "#"+g.Name)
+	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
+		Group: g.ID, AgentID: config.NativeAgentID, Alias: "reviewer", ManagedHidden: config.BoolPtr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := m.HideGroupSessions(g.ID, nil); err != nil || len(res.Hidden) != 1 {
+		t.Fatalf("hide: %+v, %v", res, err)
+	}
+	path := filepath.Join(root, "workbench.json")
+	if _, _, err := m.SaveWorkbenchSnapshot(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	snap, err := LoadWorkbenchSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = NewWorkspaceManager(opts)
+	t.Cleanup(m.Close)
+	if _, err := m.RestoreWorkbenchSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	member := m.PaneReferences()[m.WorkerPaneID(mem.PaneUID)]
+	if member == nil || member.Agent.Snapshot().Mode != "bypass" {
+		t.Fatal("restored member lost bypass")
+	}
+	ordinary := m.FocusKind(PaneAgent)
+	if ordinary == member || ordinary.Agent.Snapshot().Mode != "ask" {
+		t.Fatal("opening an ordinary agent reused the hidden bypass member")
 	}
 }

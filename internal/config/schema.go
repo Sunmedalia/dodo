@@ -132,6 +132,7 @@ func BuildJSONSchema() map[string]any {
 		"type":        "object",
 		"properties": map[string]any{
 			"$schema":                    map[string]any{"type": "string", "description": "JSON Schema URI or local file path for editor validation and completion"},
+			"userName":                   propFromMeta("userName", nil),
 			"activityIcons":              propFromMeta("activityIcons", nil),
 			"mouseCapture":               propFromMeta("mouseCapture", nil),
 			"sidebarShowPanes":           propFromMeta("sidebarShowPanes", nil),

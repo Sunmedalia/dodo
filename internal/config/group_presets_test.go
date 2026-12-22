@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -140,14 +141,18 @@ func TestValidateGroupPresets(t *testing.T) {
 		{"bad worktree", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "dodo", Worktree: "bogus"}}}}},
 		{"invalid codex privilegeMode", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "unsafe"}}}}},
 		{"non-codex privilegeMode", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "claude", PrivilegeMode: "read-only"}}}}},
+		{"dodo read-only privilegeMode", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "dodo", PrivilegeMode: "read-only"}}}}},
 	}
 	for _, tc := range cases {
 		if err := ValidateGroupPresets(tc.presets); err == nil {
 			t.Errorf("%s: expected error, got nil", tc.name)
 		}
 	}
-	if err := ValidateGroupPresets(map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "read-only"}, {Agent: "claude", PrivilegeMode: "full"}, {Agent: "agy", PrivilegeMode: "default"}}}}); err != nil {
-		t.Fatalf("expected valid codex privilegeMode preset to pass, got %v", err)
+	if !slices.Equal(GroupPrivilegeModes(NativeAgentID), []string{"full", "default"}) {
+		t.Fatalf("unexpected GroupPrivilegeModes(%s): %v", NativeAgentID, GroupPrivilegeModes(NativeAgentID))
+	}
+	if err := ValidateGroupPresets(map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "read-only"}, {Agent: "claude", PrivilegeMode: "full"}, {Agent: "agy", PrivilegeMode: "default"}, {Agent: "dodo", PrivilegeMode: "full"}, {Agent: "dodo", PrivilegeMode: "default"}}}}); err != nil {
+		t.Fatalf("expected valid privilegeMode preset to pass, got %v", err)
 	}
 }
 

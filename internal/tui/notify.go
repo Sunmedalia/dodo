@@ -41,6 +41,7 @@ type completedAgentNotice struct {
 	wsID      int
 	wsTitle   string
 	agentName string
+	detail    string
 	at        time.Time
 }
 
@@ -384,7 +385,6 @@ func (a *App) syncPaneAttention() {
 	}
 	a.attention.ensureInit()
 
-	activeWS := a.mgr.ActiveWorkspace()
 	focusedPanes := map[int]bool{}
 	visiblePanes := map[int]bool{}
 	if a.isIndependentMultiClient() && a.mirror != nil && len(a.mirror.clients) > 0 {
@@ -412,23 +412,13 @@ func (a *App) syncPaneAttention() {
 				focusedPanes[a.curView.ActivePaneID] = true
 			}
 		}
-	} else if a.viewOverride && a.curView.WS != nil {
-		if a.focus != FocusSidebar && a.modal == nil && a.curView.ActivePaneID > 0 {
-			focusedPanes[a.curView.ActivePaneID] = true
+	} else {
+		vs := a.currentView()
+		if a.focus != FocusSidebar && a.modal == nil && vs.ActivePaneID > 0 {
+			focusedPanes[vs.ActivePaneID] = true
 		}
-		for _, id := range a.curView.LeafIDs {
+		for _, id := range vs.LeafIDs {
 			visiblePanes[id] = true
-		}
-	} else if activeWS != nil {
-		if a.focus != FocusSidebar && a.modal == nil {
-			if ap := activeWS.ActivePane(); ap != nil && ap.ID > 0 {
-				focusedPanes[ap.ID] = true
-			}
-		}
-		if activeWS.Layout != nil {
-			for _, id := range activeWS.Layout.LeafIDs() {
-				visiblePanes[id] = true
-			}
 		}
 	}
 	now := time.Now()
@@ -460,7 +450,7 @@ func (a *App) syncPaneAttention() {
 			continue
 		}
 		wsTitle := ws.DisplayTitle()
-		for pid, p := range ws.Panes {
+		for pid, p := range a.mgr.WorkspacePaneReferences(ws) {
 			if p == nil {
 				continue
 			}
@@ -512,6 +502,7 @@ func (a *App) syncPaneAttention() {
 						wsID:      ws.ID,
 						wsTitle:   wsTitle,
 						agentName: agentLabel,
+						detail:    detail,
 						at:        now,
 					}
 					if !isFocusedPane {
@@ -556,7 +547,7 @@ func (a *App) syncDetachedAttention() {
 	live := map[int]struct{}{}
 	for id, p := range a.mgr.PaneReferences() {
 		live[id] = struct{}{}
-		state, agentLabel, _, at := paneLiveState(p)
+		state, agentLabel, detail, at := paneLiveState(p)
 		prev, seen := tr.lastState[id]
 		prevCompletedAt := tr.lastCompletedAt[id]
 		tr.lastState[id] = state
@@ -568,6 +559,7 @@ func (a *App) syncDetachedAttention() {
 			tr.unreadDoneInfo[id] = completedAgentNotice{
 				paneID:    id,
 				agentName: agentLabel,
+				detail:    detail,
 				at:        now,
 			}
 		}
@@ -632,16 +624,51 @@ func (a *App) jumpToCompletedAgent(paneID int) {
 	if paneID <= 0 || a.mgr == nil {
 		return
 	}
+	a.ackCompletedAgent(paneID)
+	if !a.focusNotificationPane(paneID) {
+		a.Toast("Agent pane closed")
+	}
+}
+
+func (a *App) ackCompletedAgent(paneID int) {
+	if paneID <= 0 {
+		return
+	}
 	delete(a.attention.unreadDone, paneID)
 	delete(a.attention.unreadDoneInfo, paneID)
-	delete(a.attention.current, paneID)
+	if a.attention.current != nil && a.attention.current[paneID] == AttentionDone {
+		delete(a.attention.current, paneID)
+	}
 	if a.attention.recentDone != nil && a.attention.recentDone.paneID == paneID {
 		a.attention.recentDone = nil
 		a.attention.recentDoneUntil = time.Time{}
 	}
-	if !a.focusNotificationPane(paneID) {
-		a.Toast("Agent pane closed")
+}
+
+// Another turn can finish in the same pane while the dropdown is open.
+func (a *App) ackListedCompletion(paneID int, at time.Time) bool {
+	if !a.attention.unreadDone[paneID] || !a.attention.unreadDoneInfo[paneID].at.Equal(at) {
+		return false
 	}
+	a.ackCompletedAgent(paneID)
+	return true
+}
+
+func formatRelativeAge(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	if d < 2*time.Second {
+		return "just now"
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%dh ago", int(d.Hours()))
 }
 
 type notificationReturn struct {

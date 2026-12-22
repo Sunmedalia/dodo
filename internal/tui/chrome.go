@@ -62,10 +62,13 @@ func (a *App) frameWorkspaceStatuses() []core.WorkspaceStatus {
 }
 
 type paneBarStatus struct {
-	title          string
-	text           string
-	style          tcell.Style
-	keepAgentBadge bool
+	title             string
+	text              string
+	style             tcell.Style
+	keepAgentBadge    bool
+	groupWorkingCount int
+	onClick           func(core.Rect)
+	onRightClick      func(core.Rect)
 }
 
 // Count layout leaves, not rendered rectangles: a narrow viewport may
@@ -141,15 +144,19 @@ func (a *App) drawTopBar() {
 	statusMinX := x + min(24, max(12, (r.W-x)/2))
 
 	// Status pills are anchored on the right and yield to the tab strip first.
-	pill := func(label string, st tcell.Style, onClick func()) {
+	pill := func(label string, st tcell.Style, onClick func(core.Rect), onRightClick func(core.Rect)) {
 		w := displayWidth(label)
 		if rx-w < statusMinX {
 			return
 		}
 		rx -= w
 		a.drawPill(rx, r.Y, label, st)
+		pillRect := core.Rect{X: rx, Y: r.Y, W: w, H: 1}
 		if onClick != nil {
-			a.registerClick(core.Rect{X: rx, Y: r.Y, W: w, H: 1}, onClick)
+			a.registerClick(pillRect, func() { onClick(pillRect) })
+		}
+		if onRightClick != nil {
+			a.registerRightClick(pillRect, func() { onRightClick(pillRect) })
 		}
 		rx--
 	}
@@ -158,7 +165,12 @@ func (a *App) drawTopBar() {
 		if a.ascii {
 			mark = "!"
 		}
-		pill(fmt.Sprintf(" %s %d perm ", mark, stats.PendingPermissions), a.styles.WarningPill, a.jumpToPermission)
+		pill(
+			fmt.Sprintf(" %s %d perm ", mark, stats.PendingPermissions),
+			a.styles.WarningPill,
+			func(rect core.Rect) { a.openAgentStatusDropdown("permission", &rect, false) },
+			func(rect core.Rect) { a.openAgentStatusDropdown("permission", &rect, true) },
+		)
 	}
 	showPaneStatus := a.tabPaneStatus.text != "" && rx-statusMinX >= 5
 	if showPaneStatus {
@@ -167,32 +179,70 @@ func (a *App) drawTopBar() {
 		if !st.HasReverse() && st.GetBackground() == a.palette.BG {
 			st = st.Background(a.styles.Chrome.GetBackground())
 		}
-		pill(" "+a.fit(status.text, min(36, rx-statusMinX-2))+" ", st, nil)
+		clickFn := status.onClick
+		rightClickFn := status.onRightClick
+		if clickFn == nil && stats.RunningAgents > 0 && a.curView.ActivePane != nil {
+			if stName, _, _, _ := paneLiveState(a.curView.ActivePane); stName == "running" {
+				clickFn = func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, false) }
+				rightClickFn = func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, true) }
+			}
+		}
+		pill(" "+a.fit(status.text, min(36, rx-statusMinX-2))+" ", st, clickFn, rightClickFn)
+	}
+	if stats.RunningAgents > 0 {
+		soleActiveRunning := false
+		if showPaneStatus && stats.RunningAgents == 1 && a.curView.ActivePane != nil {
+			if stName, _, _, _ := paneLiveState(a.curView.ActivePane); stName == "running" {
+				soleActiveRunning = true
+			}
+		}
+		coveredByGroup := showPaneStatus && a.tabPaneStatus.groupWorkingCount > 0 && a.tabPaneStatus.groupWorkingCount >= stats.RunningAgents
+		if !soleActiveRunning && !coveredByGroup {
+			pill(
+				fmt.Sprintf(" %s %d working ", spinnerGlyph(a.animFrame, a.ascii), stats.RunningAgents),
+				a.styles.Chrome.Foreground(a.palette.Info).Bold(true),
+				func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, false) },
+				func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, true) },
+			)
+		}
 	}
 	if doneLabel, donePaneID, isUnread := a.topBarDoneNotice(); doneLabel != "" {
 		targetID := donePaneID
 		unread := isUnread
-		pill(doneLabel, a.styles.SuccessPill, func() {
-			if unread {
-				a.jumpToCompletedAgent(targetID)
-			} else {
-				a.dismissRecentDoneNotice()
-			}
-		})
+		pill(
+			doneLabel,
+			a.styles.SuccessPill,
+			func(rect core.Rect) {
+				if unread {
+					if len(a.attention.unreadDone) > 1 {
+						a.openAgentStatusDropdown("done", &rect, false)
+					} else {
+						a.jumpToCompletedAgent(targetID)
+					}
+				} else {
+					a.dismissRecentDoneNotice()
+				}
+			},
+			func(rect core.Rect) {
+				if unread {
+					a.openAgentStatusDropdown("done", &rect, true)
+				}
+			},
+		)
 	}
 	if stats.UnreadInbox > 0 {
 		mark := "✉"
 		if a.ascii {
 			mark = "M"
 		}
-		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome, a.openInboxPane)
+		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome, func(core.Rect) { a.openInboxPane() }, nil)
 	}
 	if n := a.attachedClientCount(); n > 1 {
 		label := fmt.Sprintf(" ⧉ %d clients ", n)
 		if a.ascii {
 			label = fmt.Sprintf(" %d clients ", n)
 		}
-		pill(label, a.styles.Chrome.Foreground(a.palette.Info), nil)
+		pill(label, a.styles.Chrome.Foreground(a.palette.Info), nil, nil)
 	}
 
 	if tabsW := rx - x + 1; tabsW > 0 {
@@ -1717,14 +1767,18 @@ func (a *App) drawBottomBar() {
 	if a.configWatchErr != "" {
 		return
 	}
-	summary := func(label string, st tcell.Style, fn func()) {
+	summary := func(label string, st tcell.Style, fn func(core.Rect), rfn func(core.Rect)) {
 		width := displayWidth(label)
 		if width > avail {
 			return
 		}
 		a.put(x, r.Y, width, label, st)
+		rect := core.Rect{X: x, Y: r.Y, W: width, H: 1}
 		if fn != nil {
-			a.registerClick(core.Rect{X: x, Y: r.Y, W: width, H: 1}, fn)
+			a.registerClick(rect, func() { fn(rect) })
+		}
+		if rfn != nil {
+			a.registerRightClick(rect, func() { rfn(rect) })
 		}
 		x += width + 2
 		avail -= width + 2
@@ -1738,15 +1792,30 @@ func (a *App) drawBottomBar() {
 		if pendingReviews > 1 {
 			label += "s"
 		}
-		summary(label, a.styles.Chrome.Foreground(a.palette.Info), func() { a.focusKind(core.PaneDiff); a.SyncFocusWithActivePane() })
+		summary(label, a.styles.Chrome.Foreground(a.palette.Info), func(core.Rect) { a.focusKind(core.PaneDiff); a.SyncFocusWithActivePane() }, nil)
 	}
 	if stats.PendingPermissions > 0 {
-		summary(fmt.Sprintf("%d blocked", stats.PendingPermissions), a.styles.Chrome.Foreground(a.palette.Warning), a.jumpToPermission)
+		summary(
+			fmt.Sprintf("%d blocked", stats.PendingPermissions),
+			a.styles.Chrome.Foreground(a.palette.Warning),
+			func(rect core.Rect) { a.openAgentStatusDropdown("permission", &rect, false) },
+			func(rect core.Rect) { a.openAgentStatusDropdown("permission", &rect, true) },
+		)
 	}
 	if n := len(a.attention.unreadDone); n > 0 {
-		summary(fmt.Sprintf("%d done", n), a.styles.Chrome.Foreground(a.palette.Success), func() { a.openAgentSwitcher("done") })
+		summary(
+			fmt.Sprintf("%d done", n),
+			a.styles.Chrome.Foreground(a.palette.Success),
+			func(rect core.Rect) { a.openAgentStatusDropdown("done", &rect, false) },
+			func(rect core.Rect) { a.openAgentStatusDropdown("done", &rect, true) },
+		)
 	}
 	if stats.RunningAgents > 0 {
-		summary(fmt.Sprintf("%d active", stats.RunningAgents), a.styles.Chrome.Foreground(a.palette.Info), func() { a.openAgentSwitcher("running") })
+		summary(
+			fmt.Sprintf("%d active", stats.RunningAgents),
+			a.styles.Chrome.Foreground(a.palette.Info),
+			func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, false) },
+			func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, true) },
+		)
 	}
 }

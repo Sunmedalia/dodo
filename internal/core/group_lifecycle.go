@@ -400,6 +400,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	if resumed && newEffort != "" {
 		_ = targetPane.Agent.SetReasoningEffort(newEffort)
 	}
+	if resumed && newPrivilege == "full" {
+		_ = targetPane.Agent.SetMode("bypass")
+	}
 	rebound, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 		if target.ID != mem.ID {
 			return group.ErrMemberNotFound

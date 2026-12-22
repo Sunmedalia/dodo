@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2471,6 +2472,22 @@ func (m *WorkspaceManager) Workspaces() []*Workspace {
 	return out
 }
 
+// WorkspacePane looks up a pane while background group launches and mux
+// requests may be changing the workspace's pane map.
+func (m *WorkspaceManager) WorkspacePane(ws *Workspace, id int) *Pane {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return ws.Panes[id]
+}
+
+// WorkspacePaneReferences snapshots membership for iteration outside the lock.
+// Pane controllers and their live state are shared, as in PaneReferences.
+func (m *WorkspaceManager) WorkspacePaneReferences(ws *Workspace) map[int]*Pane {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return maps.Clone(ws.Panes)
+}
+
 // PaneReferences captures the pane set while mux clients may be changing
 // the layout. Only thread-safe agent status accessors may be read afterwards.
 func (m *WorkspaceManager) PaneReferences() map[int]*Pane {
@@ -2515,6 +2532,17 @@ func (m *WorkspaceManager) WorkspaceStatuses() []WorkspaceStatus {
 		out = append(out, st)
 	}
 	return out
+}
+
+// EffectiveUserName returns the configured user display name, defaulting to "human".
+func (m *WorkspaceManager) EffectiveUserName() string {
+	if m == nil {
+		return config.DefaultUserName
+	}
+	m.mu.RLock()
+	name := m.cfg.EffectiveUserName()
+	m.mu.RUnlock()
+	return name
 }
 
 func (m *WorkspaceManager) GlobalStats() GlobalStats {

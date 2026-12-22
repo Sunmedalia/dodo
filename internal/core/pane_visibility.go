@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
+
+	"dodo/internal/group"
 )
 
 // HiddenPane remembers where a hidden pane sat so it can be restored in place.
@@ -416,4 +418,62 @@ func (m *WorkspaceManager) HideGroupSession(id int, groupID string) error {
 		m.emitChange()
 	}
 	return err
+}
+
+// HideGroupSessions hides all visible online member panes (or the specified aliases)
+// into the background while keeping their sessions alive.
+func (m *WorkspaceManager) HideGroupSessions(groupRef string, aliases []string) (group.HideResult, error) {
+	eng, _, err := m.groupEngine()
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	g, err := eng.Store().GetGroup(groupRef)
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	members, err := eng.Store().ListMembers(g.ID)
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	selected, err := selectGroupMembers(members, aliases)
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	selected = m.enrichMembers(g.ID, selected)
+
+	res := group.HideResult{GroupID: g.ID}
+	seenPane := make(map[int]bool, len(selected))
+	for _, mem := range selected {
+		if mem.Status == "offline" || mem.PaneRef == "" || mem.PaneUID == "" {
+			res.Offline++
+			continue
+		}
+		if mem.Hidden {
+			res.AlreadyHidden++
+			continue
+		}
+		paneID := m.WorkerPaneID(mem.PaneUID)
+		if paneID <= 0 {
+			res.Offline++
+			continue
+		}
+		if seenPane[paneID] {
+			res.AlreadyHidden++
+			continue
+		}
+		seenPane[paneID] = true
+		if herr := m.HideGroupSession(paneID, g.ID); herr != nil {
+			res.Failed = append(res.Failed, group.WakeMemberFailure{
+				MemberID: mem.ID,
+				Alias:    mem.Alias,
+				Error:    herr.Error(),
+			})
+			continue
+		}
+		res.Hidden = append(res.Hidden, mem.Alias)
+	}
+	if len(res.Hidden) > 0 {
+		m.publishGroupEvent("group.updated", g.ID, "", "hidden", fmt.Sprintf("%d", len(res.Hidden)))
+	}
+	return res, nil
 }

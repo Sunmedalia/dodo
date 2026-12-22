@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -377,6 +378,10 @@ type App struct {
 	lastActiveClientID uint64
 	attachedCount      int
 	screenMu           sync.Mutex
+
+	// First-open onboarding & background group wake tracking
+	userNamePrompted bool
+	groupWaking      map[string]bool
 
 	// Read-only view selector (used in independent multi-client mode and per-frame Draw snapshot).
 	viewOverride bool
@@ -1075,6 +1080,167 @@ func (a *App) persistNativeConfig(mutate func(na *config.NativeAgentConfig) erro
 	return nil
 }
 
+func (a *App) persistUserName(name string) error {
+	if err := config.ValidateUserName(name); err != nil {
+		return err
+	}
+	clean := config.SanitizeUserName(name)
+	if clean == "" {
+		clean = config.DefaultUserName
+	}
+	if a.cfg.FilePath != "" {
+		if err := config.SaveUserName(a.cfg.FilePath, clean); err != nil {
+			return err
+		}
+		a.notifyConfigChanged(a.cfg.FilePath)
+	}
+	a.cfg.UserName = clean
+	a.updateManagerConfig()
+	for _, gv := range a.groupViews {
+		if gv != nil {
+			gv.rendered = nil
+		}
+	}
+	return nil
+}
+
+func (a *App) shouldPromptUserName() bool {
+	return a.cfg.FilePath != "" && !a.cfg.HasConfiguredUserName() && !a.userNamePrompted && a.modal == nil && a.formModal == nil
+}
+
+func (a *App) suggestedUserNames() []string {
+	var raw []string
+	if u, err := user.Current(); err == nil && u != nil {
+		if n := strings.TrimSpace(u.Name); n != "" {
+			raw = append(raw, n)
+		}
+		if un := strings.TrimSpace(u.Username); un != "" {
+			raw = append(raw, un)
+		}
+	}
+	if envUser := strings.TrimSpace(os.Getenv("USER")); envUser != "" {
+		raw = append(raw, envUser)
+	}
+	seen := map[string]bool{strings.ToLower(config.DefaultUserName): true}
+	var out []string
+	for _, cand := range raw {
+		s := config.SanitizeUserName(cand)
+		if s == "" || config.ValidateUserName(s) != nil {
+			continue
+		}
+		low := strings.ToLower(s)
+		if seen[low] {
+			continue
+		}
+		seen[low] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+func (a *App) openUserNamePromptModal(firstRun bool) {
+	a.userNamePrompted = true
+	suggestions := a.suggestedUserNames()
+	title := "Set Your Name"
+	escHint := "Esc cancel"
+	instructions := `Type a custom name or pick a suggestion below. Leave blank to use "human".`
+	if firstRun {
+		title = "Welcome to Dodo — Choose Your Name"
+		escHint = "Esc use human"
+		instructions = `Type a custom name or pick a suggestion below. Leave blank or press Esc to use "human".`
+	}
+
+	var reopen func(initial string)
+	applyChoice := func(raw string, skipped bool) {
+		if err := a.persistUserName(raw); err != nil {
+			a.ToastError(err.Error())
+			// OnCancel runs before the modal is removed. Reopening it from
+			// here would recursively cancel it if the config isn't writable.
+			if !skipped {
+				reopen(raw)
+			}
+			return
+		}
+		if skipped || strings.EqualFold(a.cfg.EffectiveUserName(), config.DefaultUserName) {
+			a.ToastInfo(`Using default name "human" (change anytime in Settings -> General)`)
+		} else if firstRun {
+			a.ToastSuccess(fmt.Sprintf("Welcome, %s!", a.cfg.EffectiveUserName()))
+		} else {
+			a.ToastSuccess(fmt.Sprintf("User name set to %s", a.cfg.EffectiveUserName()))
+		}
+	}
+
+	reopen = func(initial string) {
+		m := &Modal{
+			Title:       title,
+			Input:       initial,
+			Placeholder: "Type your name (leave empty for human)...",
+			Hint:        "Type name + Enter" + a.dotSep() + "↑/↓ pick suggestion" + a.dotSep() + escHint,
+			BodyLines: []string{
+				"Choose how agents address you in groups and discussions.",
+				instructions,
+			},
+			NoBack:      firstRun,
+			mouseSelect: true,
+		}
+		m.textInput.SetValue(initial)
+		buildItems := func(input string) {
+			trimmed := config.SanitizeUserName(input)
+			items := make([]ModalItem, 0, len(suggestions)+2)
+			useDefault := ModalItem{
+				Label:     `Use "human"`,
+				Detail:    "Default name (changeable in Settings)",
+				BadgeTone: toneMuted,
+				Action:    func() { applyChoice(config.DefaultUserName, true) },
+			}
+			if trimmed != "" {
+				chosen := trimmed
+				items = append(items, ModalItem{
+					Label:     fmt.Sprintf("Use %q", chosen),
+					Detail:    "Save as your display name",
+					Badge:     "Enter",
+					BadgeTone: toneAccent,
+					Action:    func() { applyChoice(chosen, false) },
+				})
+			} else {
+				// Enter activates the selected item before OnSubmit. A system
+				// profile name must always require an explicit selection.
+				items = append(items, useDefault)
+			}
+			for _, sug := range suggestions {
+				if trimmed != "" && strings.EqualFold(sug, trimmed) {
+					continue
+				}
+				name := sug
+				items = append(items, ModalItem{
+					Label:  name,
+					Detail: "Suggested from system profile",
+					Badge:  "select",
+					Action: func() { applyChoice(name, false) },
+				})
+			}
+			if trimmed != "" && trimmed != config.DefaultUserName {
+				items = append(items, useDefault)
+			}
+			m.Items = items
+			m.Visible = items
+			m.Selected = 0
+		}
+		m.OnInputChange = func(input string) {
+			buildItems(input)
+		}
+		m.OnSubmit = func(input string) {
+			applyChoice(input, strings.TrimSpace(input) == "")
+		}
+		if firstRun {
+			m.OnCancel = func() { applyChoice(config.DefaultUserName, true) }
+		}
+		buildItems(initial)
+		a.openModal(m)
+	}
+	reopen("")
+}
+
 func (a *App) persistActivityIcons(mode string) error {
 	if !config.ValidActivityIconMode(mode) {
 		return config.SaveActivityIcons("", mode)
@@ -1244,6 +1410,9 @@ func (a *App) hasActiveSpinner() bool {
 		return true
 	}
 	if a.mgr != nil && (a.mgr.GlobalStats().RunningAgents > 0 || a.mgr.HasActiveGroupDispatches()) {
+		return true
+	}
+	if len(a.groupWaking) > 0 {
 		return true
 	}
 	if a.hasLoadingPR() || a.hasRefreshingDiff() || a.hasLoadingFiles() || a.hasLoadingConfig() {
@@ -1956,6 +2125,9 @@ func (a *App) Run(ctx context.Context) error {
 	// Avoid a second full-screen write that can block the first keystroke.
 	initialW, initialH := a.screen.Size()
 	firstResize := true
+	if ctx.Err() == nil && !a.headless && a.shouldPromptUserName() {
+		a.openUserNamePromptModal(true)
+	}
 	drawNow()
 	for !a.quitFlag.Load() {
 		select {
@@ -2269,6 +2441,13 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		if a.isIndependentMultiClient() {
 			a.restoreProjectView(c, conn)
 			a.syncVisibleViewsToManager()
+			a.withClientView(c, func() {
+				if a.shouldPromptUserName() {
+					a.openUserNamePromptModal(true)
+				}
+			})
+		} else if a.shouldPromptUserName() {
+			a.openUserNamePromptModal(true)
 		}
 		a.syncEffectiveASCII()
 		a.lastActiveClientID = c.id
@@ -3117,8 +3296,9 @@ func (a *App) drawCanvas() {
 	} else {
 		clear(a.paneContentRects)
 	}
+	panes := a.mgr.WorkspacePaneReferences(ws)
 	if !a.viewOverride {
-		for id, p := range ws.Panes {
+		for id, p := range panes {
 			if p == nil {
 				continue
 			}
@@ -3134,7 +3314,7 @@ func (a *App) drawCanvas() {
 	a.tiledPaneCount = len(rects)
 	a.activeTiledFrame = core.Rect{}
 	for _, id := range vs.LeafIDs {
-		p := ws.Panes[id]
+		p := panes[id]
 		if p == nil {
 			continue
 		}

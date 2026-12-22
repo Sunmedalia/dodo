@@ -257,7 +257,7 @@ func canonicalizeKnownKeys(m map[string]json.RawMessage, knownKeys []string) (ou
 
 var (
 	topLevelCanonicalKeys = []string{
-		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "trustedFolders",
+		"$schema", "userName", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "trustedFolders",
 		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
 		"sessionRestore", "windowSizePolicy", "multiClientMode", "extraPaths", "tools", "theme",
 		"keybindings", "worktree", "scripts", "agents", "defaultAgent", "groupPresets", "agentReview", "nativeAgent", "secretBackend",
@@ -747,6 +747,9 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		if deleteAllFold(rawMap, "secretBackend") {
 			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("project config %s: ignoring secretBackend (global-only)", filepath.Base(path)))
 		}
+		if deleteAllFold(rawMap, "userName") {
+			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("project config %s: ignoring userName (global-only)", filepath.Base(path)))
+		}
 	}
 
 	// Enforce graded trust boundary for untrusted project configs via strict
@@ -1142,6 +1145,14 @@ func applyEnvLayer(c *Config) {
 		c.DefaultAgent = defAgent
 		c.Sources["defaultAgent"] = SourceEnv
 	}
+	if userName := strings.TrimSpace(os.Getenv("DODO_USER_NAME")); userName != "" {
+		if err := ValidateUserName(userName); err == nil {
+			c.UserName = SanitizeUserName(userName)
+			c.Sources["userName"] = SourceEnv
+		} else {
+			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring invalid DODO_USER_NAME=%q: %v", userName, err))
+		}
+	}
 	if icons := strings.TrimSpace(os.Getenv("DODO_ACTIVITY_ICONS")); icons != "" {
 		if ValidActivityIconMode(icons) {
 			c.ActivityIcons = icons
@@ -1205,6 +1216,12 @@ func finalizeLoadedConfig(c *Config) error {
 	}
 	if err := ValidateGroupPresets(c.GroupPresets); err != nil {
 		return err
+	}
+	if strings.TrimSpace(c.UserName) != "" {
+		if err := ValidateUserName(c.UserName); err != nil {
+			return err
+		}
+		c.UserName = SanitizeUserName(c.UserName)
 	}
 	if !ValidActivityIconMode(c.ActivityIcons) {
 		return fmt.Errorf("activityIcons must be auto, nerd, unicode, or ascii")

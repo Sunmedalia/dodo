@@ -227,7 +227,7 @@ func (a *App) computeCanvasDropTarget(vs core.ViewSnapshot, srcPaneID, x, y int,
 	hoveredID := 0
 	var hoveredRect core.Rect
 	for _, id := range vs.LeafIDs {
-		if p := vs.WS.Panes[id]; p != nil {
+		if p := a.mgr.WorkspacePane(vs.WS, id); p != nil {
 			r := a.paneRect(p)
 			if r.Contains(x, y) {
 				hoveredID = id

@@ -60,6 +60,10 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdMember(globals, subArgs, env)
 	case "remove", "leave", "kick":
 		return groupCmdRemove(globals, subArgs, env)
+	case "wake", "reopen":
+		return groupCmdWake(globals, subArgs, env)
+	case "hide":
+		return groupCmdHide(globals, subArgs, env)
 	case "send", "post":
 		return groupCmdSend(globals, subArgs, env)
 	case "reply", "respond":
@@ -159,6 +163,8 @@ Commands:
   add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--admin] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]
   edit <group> <alias>       Edit member config ([--as <new>] [--role <text>] [--admin on|off] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart])
   remove <group> <alias>     Remove member (--close-pane for spawned members)
+  wake <group> [@alias...]   Wake offline group members (--visible to open tabs)
+  hide <group> [@alias...]   Hide visible member panes in background
   send <group> "<msg>"       Send message with @mentions (--discuss sequential, --any/--first first-reply-wins, --handoff aliases|all, --reply-to, --stdin, --body-file, --wait, --timeout 5m)
   reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --group, --reply-to, --stdin)
   pass                       Thoughtfully skip an active dispatch (--dispatch ID required, --reason "...", --group)
@@ -178,8 +184,8 @@ Commands:
   export <group>             Export group conversation as Markdown (--out <file>)
   watch <group>              Stream live group.* events
 
-Spawned external agents default to full (bypass where supported, for trusted projects only).
-Use --privilege-mode default to keep CLI permissions. Codex also accepts workspace-write and read-only.
+Spawned group agents (including built-in dodo) default to full (bypass where supported, for trusted projects only).
+Use --privilege-mode default to keep agent/CLI permissions. Codex also accepts workspace-write and read-only.
 
 Round policy flags for create and policy:
   --max-dispatches N         Total invocations per discussion (default 12)
@@ -566,7 +572,7 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	admin := fs.String("admin", "", "on|off")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
-	privilege := fs.String("privilege-mode", "", "External agents: full (bypass where supported) or default. Codex also accepts workspace-write and read-only")
+	privilege := fs.String("privilege-mode", "", "Spawned agents: full (bypass where supported) or default. Codex also accepts workspace-write and read-only")
 	worktree := fs.String("worktree", "", "")
 	restart := fs.Bool("restart", false, "")
 	pos, err := parseInterspersedFlags(fs, args)
@@ -852,7 +858,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	worktree := fs.String("worktree", group.WorktreeShared, "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
-	privilege := fs.String("privilege-mode", "", "External agents: full (bypass where supported) or default. Codex also accepts workspace-write and read-only")
+	privilege := fs.String("privilege-mode", "", "Spawned agents: full (bypass where supported) or default. Codex also accepts workspace-write and read-only")
 	visible := fs.Bool("visible", false, "")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
@@ -1548,6 +1554,110 @@ func splitCSVAliases(raw string) []string {
 		}
 	}
 	return out
+}
+
+func printGroupBatchJSON(w io.Writer, resp group.Response) (int, error) {
+	code, err := printGroupJSON(w, resp)
+	if !resp.OK {
+		return 1, err
+	}
+	return code, err
+}
+
+func groupCmdWake(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("wake", g)
+	visible := fs.Bool("visible", false, "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) < 1 {
+		return 1, errors.New("usage: dodo group wake <group> [@alias...] [--visible] [--json]")
+	}
+	hidden := !*visible
+	resp, err := callGroupRPC(*opts, 60*time.Second, group.Request{
+		Op:            "group.wake",
+		Group:         pos[0],
+		Targets:       pos[1:],
+		ManagedHidden: &hidden,
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupBatchJSON(env.Stdout, resp)
+	}
+	if resp.WakeResult == nil {
+		fmt.Fprintf(env.Stdout, "Woke %d member(s)\n", len(resp.Members))
+		return 0, nil
+	}
+	wr := resp.WakeResult
+	fmt.Fprintf(env.Stdout, "Woke %d member(s)", len(wr.Woken))
+	if wr.ResumedCount > 0 {
+		fmt.Fprintf(env.Stdout, " (%d resumed)", wr.ResumedCount)
+	}
+	if wr.AlreadyOnline > 0 {
+		fmt.Fprintf(env.Stdout, ", %d already online", wr.AlreadyOnline)
+	}
+	if wr.AlreadyWaking > 0 {
+		fmt.Fprintf(env.Stdout, ", %d already waking", wr.AlreadyWaking)
+	}
+	if len(wr.Failed) > 0 {
+		fmt.Fprintf(env.Stdout, ", %d failed", len(wr.Failed))
+	}
+	fmt.Fprintln(env.Stdout)
+	for _, f := range wr.Failed {
+		fmt.Fprintf(env.Stderr, "  @%s: %s\n", f.Alias, f.Error)
+	}
+	if len(wr.Failed) > 0 {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func groupCmdHide(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("hide", g)
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) < 1 {
+		return 1, errors.New("usage: dodo group hide <group> [@alias...] [--json]")
+	}
+	resp, err := callGroupRPC(*opts, 30*time.Second, group.Request{
+		Op:      "group.hide",
+		Group:   pos[0],
+		Targets: pos[1:],
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupBatchJSON(env.Stdout, resp)
+	}
+	if resp.HideResult == nil {
+		fmt.Fprintln(env.Stdout, "Done")
+		return 0, nil
+	}
+	hr := resp.HideResult
+	fmt.Fprintf(env.Stdout, "Hidden %d member pane(s)", len(hr.Hidden))
+	if hr.AlreadyHidden > 0 {
+		fmt.Fprintf(env.Stdout, ", %d already hidden", hr.AlreadyHidden)
+	}
+	if hr.Offline > 0 {
+		fmt.Fprintf(env.Stdout, ", %d offline", hr.Offline)
+	}
+	if len(hr.Failed) > 0 {
+		fmt.Fprintf(env.Stdout, ", %d failed", len(hr.Failed))
+	}
+	fmt.Fprintln(env.Stdout)
+	for _, f := range hr.Failed {
+		fmt.Fprintf(env.Stderr, "  @%s: %s\n", f.Alias, f.Error)
+	}
+	if len(hr.Failed) > 0 {
+		return 1, nil
+	}
+	return 0, nil
 }
 
 func groupCmdCritique(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {

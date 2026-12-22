@@ -38,7 +38,7 @@ func (d *groupDispatcher) renderPinnedDecisions(g group.Group, trigger group.Mes
 	injected := make(map[int64]bool, len(msgs))
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
-		open := fmt.Sprintf("<decision seq=\"%d\" round=\"#%d\" code=\"%s\" from=\"@%s\">\n", m.GroupSeq, m.RoundSeq, m.Code, m.SenderAlias)
+		open := fmt.Sprintf("<decision seq=\"%d\" round=\"#%d\" code=\"%s\" from=\"@%s\">\n", m.GroupSeq, m.RoundSeq, m.Code, html.EscapeString(m.SenderAlias))
 		closeTag := "\n</decision>\n"
 		omittedReserve := 0
 		if omittedAfter := total - (len(entries) + 1); omittedAfter > 0 {
