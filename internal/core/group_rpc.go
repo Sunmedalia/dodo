@@ -516,6 +516,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			GroupRef:        req.Group,
 			SenderType:      senderType,
 			Discuss:         req.Discuss,
+			Any:             req.Any,
 			SenderAlias:     senderAlias,
 			SenderAgentID:   senderAgentID,
 			SenderPaneUID:   senderPaneUID,
@@ -582,9 +583,15 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 				case <-ticker.C:
 				}
 			}
+			repliedCount, failedOrCancelled := 0, 0
 			for _, d := range resp.Dispatches {
-				if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
-					resp.OK = false
+				switch d.Status {
+				case group.DispatchReplied:
+					repliedCount++
+				case group.DispatchSkipped:
+					// Thoughtful opt-out is not an error.
+				case group.DispatchFailed, group.DispatchTimeout, group.DispatchCancelled:
+					failedOrCancelled++
 				}
 				if d.ReplyMsgSeq == 0 {
 					continue
@@ -594,6 +601,13 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 					return group.Response{}, mapGroupErr(err)
 				}
 				resp.Messages = append(resp.Messages, msg)
+			}
+			if res.Message.Intent == group.IntentAny {
+				if repliedCount == 0 && failedOrCancelled > 0 {
+					resp.OK = false
+				}
+			} else if failedOrCancelled > 0 {
+				resp.OK = false
 			}
 		}
 		return resp, nil
@@ -630,7 +644,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
-		if disp != nil && res.Settled && res.Dispatch.ID != "" {
+		if disp != nil && res.Dispatch.ID != "" && (res.Settled || group.IsTerminalDispatchStatus(res.Dispatch.Status)) {
 			disp.replyReceived(res.Dispatch.ID)
 		}
 		return group.Response{
@@ -643,6 +657,86 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			NoticeMessage: res.NoticeMessage,
 			Warning:       res.Warning,
 			Settled:       res.Settled,
+		}, nil
+
+	case "group.pass":
+		callerRef := strings.TrimSpace(req.CallerPaneUID)
+		if callerRef == "" {
+			callerRef = strings.TrimSpace(req.CallerPaneRef)
+		}
+		resolvedUID := ""
+		if callerRef != "" {
+			resolvedUID = callerRef
+			m.mu.RLock()
+			if _, p, rerr := m.resolveTargetLocked(callerRef); rerr == nil && p != nil {
+				resolvedUID = p.UID
+			}
+			m.mu.RUnlock()
+		}
+		if resolvedUID == "" || strings.TrimSpace(req.DispatchID) == "" {
+			return group.Response{}, invalidControl("pass requires a member pane and an explicit dispatch ID")
+		}
+		reason := req.Reason
+		if strings.TrimSpace(reason) == "" {
+			reason = req.Body
+		}
+		res, err := eng.SettlePass(group.PassInput{
+			GroupRef:      req.Group,
+			DispatchID:    req.DispatchID,
+			PaneUID:       resolvedUID,
+			MemberAlias:   req.Alias,
+			Reason:        reason,
+			CaptureSource: group.CaptureCLIReply,
+		})
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		if disp != nil && res.Dispatch.ID != "" && (res.Settled || group.IsTerminalDispatchStatus(res.Dispatch.Status)) {
+			disp.replyReceived(res.Dispatch.ID)
+		}
+		return group.Response{
+			OK:            true,
+			Dispatch:      &res.Dispatch,
+			Settled:       res.Settled,
+			AllPassed:     res.AllPassed,
+			NoticeMessage: res.NoticeMessage,
+		}, nil
+
+	case "group.claim":
+		callerRef := strings.TrimSpace(req.CallerPaneUID)
+		if callerRef == "" {
+			callerRef = strings.TrimSpace(req.CallerPaneRef)
+		}
+		resolvedUID := ""
+		if callerRef != "" {
+			resolvedUID = callerRef
+			m.mu.RLock()
+			if _, p, rerr := m.resolveTargetLocked(callerRef); rerr == nil && p != nil {
+				resolvedUID = p.UID
+			}
+			m.mu.RUnlock()
+		}
+		if resolvedUID == "" || strings.TrimSpace(req.DispatchID) == "" {
+			return group.Response{}, invalidControl("claim requires a member pane and an explicit dispatch ID")
+		}
+		res, err := eng.ClaimDispatch(group.ClaimInput{
+			GroupRef:    req.Group,
+			DispatchID:  req.DispatchID,
+			PaneUID:     resolvedUID,
+			MemberAlias: req.Alias,
+		})
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		if disp != nil && !res.Claimed && res.Dispatch.ID != "" && group.IsTerminalDispatchStatus(res.Dispatch.Status) {
+			disp.replyReceived(res.Dispatch.ID)
+		}
+		return group.Response{
+			OK:          true,
+			Claimed:     res.Claimed,
+			WinnerAlias: res.WinnerAlias,
+			Dispatch:    &res.Dispatch,
+			Dispatches:  res.Cancelled,
 		}, nil
 
 	case "group.round":

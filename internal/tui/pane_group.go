@@ -20,6 +20,7 @@ var groupSlashCmds = []slashCmd{
 	{"/retry", "Retry only a failed member after confirmation (/retry @alias [seq|code])"},
 	{"/critique", "Blind peer cross-critique (/critique [@a @b] [round])"},
 	{"/discuss", "Start a discussion in mention order (/discuss @a @b question)"},
+	{"/any", "Parallel race: first claim or reply wins (/any @a @b question)"},
 	{"/council", "3-stage council review (/council @a @b --chair @c <prompt>)"},
 	{"/summarize", "Ask one agent to summarize (/summarize @alias [seq|code])"},
 	{"/decision", "Record a decision without waking members"},
@@ -1110,17 +1111,21 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 	v.scrollLines = 0
 
 	body, replyTo := raw, v.roundRef
-	discuss := false
+	discuss, anyMode := false, false
 	if strings.HasPrefix(raw, "/") {
 		first := strings.Fields(raw)[0]
 		cmd := strings.ToLower(first)
 		arg := strings.TrimSpace(raw[len(first):])
-		if cmd != "/discuss" {
+		if cmd != "/discuss" && cmd != "/any" {
 			recordHistory()
 			a.handleGroupSlashCmd(p, v, cmd, arg)
 			return
 		}
-		body, replyTo, discuss = arg, "", true
+		if cmd == "/discuss" {
+			body, replyTo, discuss = arg, "", true
+		} else {
+			body, anyMode = arg, true
+		}
 	}
 
 	restoreDraft := func() {
@@ -1142,6 +1147,7 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 		SenderType: group.SenderHuman,
 		Body:       body,
 		Discuss:    discuss,
+		Any:        anyMode,
 		ReplyToRef: replyTo,
 	})
 	if err != nil {
@@ -1492,7 +1498,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			})
 		})
 	case "/help":
-		a.Toast("/round · /discuss · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /admin · /switch · /stop · /compact · /policy · /export · /clear")
+		a.Toast("/round · /discuss · /any · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /admin · /switch · /stop · /compact · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}

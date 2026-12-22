@@ -660,6 +660,7 @@ func (a *App) openGroupPolicyModal(groupID string) {
 			newToggleField("allowAgentMentions", "Allow agent handoffs", g.Policy.AllowAgentMentions),
 			newToggleField("auto", "Route plain @mentions in explicit replies", g.Policy.AutoAgentMentions),
 			newToggleField("broadcast", "Allow agent @all broadcasts", g.Policy.AllowAgentBroadcast),
+			newToggleField("allowPass", "Allow agents to pass (stay silent)", g.Policy.AllowAgentPass),
 			newTextField("budget", "Dispatches per round", "12", strconv.Itoa(g.Policy.MaxDispatchesPerRound), true),
 			newTextField("parallel", "Concurrent agents", "3", strconv.Itoa(g.Policy.MaxParallelAgents), true),
 			newTextField("deadline", "Round deadline (seconds)", "600", strconv.Itoa(g.Policy.RoundTimeoutSec), true),
@@ -673,6 +674,7 @@ func (a *App) openGroupPolicyModal(groupID string) {
 			pol.AllowAgentMentions = bools["allowAgentMentions"]
 			pol.AutoAgentMentions = bools["auto"]
 			pol.AllowAgentBroadcast = bools["broadcast"]
+			pol.AllowAgentPass = bools["allowPass"]
 			for key, field := range map[string]*int{"budget": &pol.MaxDispatchesPerRound, "parallel": &pol.MaxParallelAgents, "deadline": &pol.RoundTimeoutSec} {
 				n, err := strconv.Atoi(values[key])
 				if err != nil || n < 1 {

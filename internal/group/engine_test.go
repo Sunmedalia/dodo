@@ -9,12 +9,26 @@ import (
 type recordingRuntime struct {
 	mu         sync.Mutex
 	dispatches []Dispatch
+	cancelled  []Dispatch
+	wasWorking map[string]bool
 	events     []string
 }
 
 func (r *recordingRuntime) EnqueueDispatches(_ Group, _ Message, ds []Dispatch) {
 	r.mu.Lock()
 	r.dispatches = append(r.dispatches, ds...)
+	r.mu.Unlock()
+}
+
+func (r *recordingRuntime) CancelOwnedDispatches(ds []Dispatch, wasWorking map[string]bool) {
+	r.mu.Lock()
+	r.cancelled = append(r.cancelled, ds...)
+	if r.wasWorking == nil && len(wasWorking) > 0 {
+		r.wasWorking = map[string]bool{}
+	}
+	for k, v := range wasWorking {
+		r.wasWorking[k] = v
+	}
 	r.mu.Unlock()
 }
 

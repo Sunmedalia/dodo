@@ -33,9 +33,15 @@ const (
 	DispatchWorking    = "working"
 	DispatchPermission = "permission"
 	DispatchReplied    = "replied"
+	DispatchSkipped    = "skipped"
 	DispatchTimeout    = "timeout"
 	DispatchCancelled  = "cancelled"
 	DispatchFailed     = "failed"
+)
+
+// Message intents.
+const (
+	IntentAny = "any"
 )
 
 // Sender types.
@@ -176,7 +182,7 @@ func ValidGroupName(raw string) bool {
 // IsTerminalDispatchStatus reports whether a dispatch status is final.
 func IsTerminalDispatchStatus(status string) bool {
 	switch status {
-	case DispatchReplied, DispatchTimeout, DispatchCancelled, DispatchFailed:
+	case DispatchReplied, DispatchSkipped, DispatchTimeout, DispatchCancelled, DispatchFailed:
 		return true
 	default:
 		return false
@@ -190,6 +196,7 @@ type GroupPolicy struct {
 	MaxDispatchesPerRound int    `json:"maxDispatchesPerRound"`
 	AutoAgentMentions     bool   `json:"autoAgentMentions"`
 	AllowAgentBroadcast   bool   `json:"allowAgentBroadcast"`
+	AllowAgentPass        bool   `json:"allowAgentPass"`
 	RequireMention        bool   `json:"requireMention"`
 	AllowAgentMentions    bool   `json:"allowAgentMentions"`
 	MaxAgentHops          int    `json:"maxAgentHops"`
@@ -208,6 +215,7 @@ func DefaultPolicy() GroupPolicy {
 		MaxParallelAgents:     3,
 		RoundTimeoutSec:       600,
 		AllowAgentMentions:    true,
+		AllowAgentPass:        true,
 		MaxAgentHops:          DefaultMaxHops,
 		DispatchMode:          DispatchModeParallel,
 		ReplyTimeoutSec:       DefaultReplyTimeoutSec,
@@ -263,6 +271,19 @@ func (p GroupPolicy) Normalize() GroupPolicy {
 		p.ContextMaxBytes = 64 * 1024
 	}
 	return p
+}
+
+// CanPassDispatch reports whether an agent is permitted to thoughtfully opt out
+// (PASS / skipped) instead of replying to trigger under pol.
+func CanPassDispatch(pol GroupPolicy, trigger Message) bool {
+	if !pol.AllowAgentPass || pol.DispatchMode == DispatchModeIndependent {
+		return false
+	}
+	switch trigger.Intent {
+	case "summary", IntentCritique, IntentCouncil:
+		return false
+	}
+	return true
 }
 
 // PendingTarget pins a deferred handoff to its original membership and pane.
@@ -433,6 +454,7 @@ type PostInput struct {
 	Target           string
 	Targets          []string
 	Discuss          bool
+	Any              bool
 	ForceIndependent bool
 	GroupRef         string
 	SenderType       string // "human" | "agent" | "system"
@@ -486,6 +508,44 @@ type SettleResult struct {
 	Warning       string     `json:"warning,omitempty"`
 }
 
+// PassInput marks an active dispatch as skipped after the agent thoughtfully
+// decides not to reply.
+type PassInput struct {
+	GroupRef      string
+	DispatchID    string
+	MemberID      string
+	MemberAlias   string
+	PaneUID       string
+	Reason        string
+	CaptureSource string
+}
+
+// PassResult reports the outcome of a SettlePass call.
+type PassResult struct {
+	Dispatch      Dispatch `json:"dispatch"`
+	Settled       bool     `json:"settled"`
+	AllPassed     bool     `json:"allPassed,omitempty"`
+	NoticeMessage *Message `json:"noticeMessage,omitempty"`
+}
+
+// ClaimInput attempts to atomically claim an /any single-responder dispatch.
+type ClaimInput struct {
+	GroupRef    string
+	DispatchID  string
+	MemberID    string
+	MemberAlias string
+	PaneUID     string
+}
+
+// ClaimResult reports whether the caller won the /any claim lock.
+type ClaimResult struct {
+	Claimed          bool       `json:"claimed"`
+	WinnerAlias      string     `json:"winnerAlias,omitempty"`
+	Dispatch         Dispatch   `json:"dispatch"`
+	Cancelled        []Dispatch `json:"cancelled,omitempty"`
+	CancelledAliases []string   `json:"cancelledAliases,omitempty"`
+}
+
 // Request is the unified RPC payload for daemon.ActionMuxGroup.
 type Request struct {
 	HandoffTo        []string     `json:"handoffTo,omitempty"`
@@ -526,6 +586,8 @@ type Request struct {
 	DispatchID       string       `json:"dispatchId,omitempty"`
 	ReplyTo          string       `json:"replyTo,omitempty"`
 	Discuss          bool         `json:"discuss,omitempty"`
+	Any              bool         `json:"any,omitempty"`
+	Reason           string       `json:"reason,omitempty"`
 	Body             string       `json:"body,omitempty"`
 	SinceSeq         int64        `json:"sinceSeq,omitempty"`
 	BeforeSeq        int64        `json:"beforeSeq,omitempty"`
@@ -547,6 +609,7 @@ type PolicyPatch struct {
 	MaxDispatchesPerRound *int    `json:"maxDispatchesPerRound,omitempty"`
 	AutoAgentMentions     *bool   `json:"autoAgentMentions,omitempty"`
 	AllowAgentBroadcast   *bool   `json:"allowAgentBroadcast,omitempty"`
+	AllowAgentPass        *bool   `json:"allowAgentPass,omitempty"`
 	RequireMention        *bool   `json:"requireMention,omitempty"`
 	AllowAgentMentions    *bool   `json:"allowAgentMentions,omitempty"`
 	MaxAgentHops          *int    `json:"maxAgentHops,omitempty"`
@@ -582,6 +645,9 @@ func (pp PolicyPatch) Apply(base GroupPolicy) GroupPolicy {
 	if pp.AllowAgentBroadcast != nil {
 		base.AllowAgentBroadcast = *pp.AllowAgentBroadcast
 	}
+	if pp.AllowAgentPass != nil {
+		base.AllowAgentPass = *pp.AllowAgentPass
+	}
 	if pp.AutoAgentMentions != nil {
 		base.AutoAgentMentions = *pp.AutoAgentMentions
 	}
@@ -614,6 +680,9 @@ type Response struct {
 	Dispatches       []Dispatch          `json:"dispatches,omitempty"`
 	TimedOut         bool                `json:"timedOut,omitempty"`
 	Settled          bool                `json:"settled,omitempty"`
+	Claimed          bool                `json:"claimed,omitempty"`
+	WinnerAlias      string              `json:"winnerAlias,omitempty"`
+	AllPassed        bool                `json:"allPassed,omitempty"`
 	LoopPaused       bool                `json:"loopPaused,omitempty"`
 	PauseReason      string              `json:"pauseReason,omitempty"`
 	Warning          string              `json:"warning,omitempty"`

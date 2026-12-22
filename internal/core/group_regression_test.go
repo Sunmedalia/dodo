@@ -241,16 +241,16 @@ func TestGroupConcurrentSlotLimit(t *testing.T) {
 	m, _, g := groupFixture(t)
 	d := m.groups.dispatcher
 	g.Policy.MaxParallelAgents = 1
-	if !d.acquire(t.Context(), g) {
+	if !d.acquire(t.Context(), g, "") {
 		t.Fatal("first slot refused")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if d.acquire(ctx, g) {
+	if d.acquire(ctx, g, "") {
 		t.Fatal("exceeded concurrency limit")
 	}
 	d.release(g.ID)
-	if !d.acquire(t.Context(), g) {
+	if !d.acquire(t.Context(), g, "") {
 		t.Fatal("slot not released")
 	}
 	d.release(g.ID)

@@ -12,9 +12,9 @@ user-invocable: true
 
 ## 1. Reply Delivery (when `<group_context ... dispatch="gdsp_...">` arrives)
 
-- **Dodo Native Agent**: call `GroupPost` with `group`, `dispatch`, `reply_to`, and Markdown `body`. Add `handoff_to: [alias]` only when explicitly handing off to a peer (pass `[]` to suppress auto-dispatch). Group Admins (`admin: true`) can also dispatch directly by mentioning `@alias`/`@all` in `GroupPost` (with or without `dispatch`) or running `dodo group send`.
-- **Codex / AGY (marked envelope)**: reply directly with `BEGIN-<dispatch>` alone on the first line, blank lines around your answer, and `END-<dispatch>` alone on the last line. Never invoke `dodo group reply`, access Unix sockets, write Dodo storage, or request sandbox exceptions for delivery.
-- **Other external CLIs**: prefer `dodo group reply --group "$DODO_GROUP_ID" --dispatch <gdsp_...> --reply-to <gmsg_...> --stdin <<'EOF'` so quotes, backticks, and `$vars` stay intact.
+- **Dodo Native Agent**: call `GroupPost` with `group`, `dispatch`, `reply_to`, and Markdown `body`. Add `handoff_to: [alias]` only when explicitly handing off to a peer (pass `[]` to suppress auto-dispatch). Call `GroupPass` (`dispatch`, optional `reason`) to thoughtfully stay silent when not the right member or when already satisfied, and `GroupClaim` (`dispatch`) before substantial work on `/any` single-responder requests. Group Admins (`admin: true`) can also dispatch directly by mentioning `@alias`/`@all` in `GroupPost` (with or without `dispatch`) or running `dodo group send`.
+- **Codex / AGY (marked envelope)**: reply directly with `BEGIN-<dispatch>` alone on the first line, blank lines around your answer, and `END-<dispatch>` alone on the last line. To thoughtfully pass (stay silent) when allowed, output `PASS-<dispatch>` alone on a line (or `PASS-<dispatch>: <short reason>`). Never invoke `dodo group reply`, access Unix sockets, write Dodo storage, or request sandbox exceptions for delivery.
+- **Other external CLIs**: prefer `dodo group reply --group "$DODO_GROUP_ID" --dispatch <gdsp_...> --reply-to <gmsg_...> --stdin <<'EOF'` so quotes, backticks, and `$vars` stay intact. Use `dodo group pass --group "$DODO_GROUP_ID" --dispatch <gdsp_...> --reason "..."` to stay silent when allowed, and `dodo group claim --group "$DODO_GROUP_ID" --dispatch <gdsp_...>` before substantial work on `/any` requests.
 
 ## 2. Modes & Commands
 
@@ -24,6 +24,8 @@ user-invocable: true
 | `sequential` | Mentioned members answer in order; later members see earlier replies. |
 | `independent` | Blind review; peer replies are excluded from prompts and handoffs are disabled. |
 | `/discuss @a @b <q>` · `dodo group send <g> --discuss "..."` | One-pass ordered discussion in `parallel`/`sequential` groups (≥2 known members or `@all`). Disables handoffs for this round while keeping group default policy. |
+| `/any @a @b <q>` · `dodo group send <g> --any\|--first "..."` | Parallel single-responder race in `parallel`/`sequential` groups (≥2 known members or `@all`). First claim (`GroupClaim`/`dodo group claim`) or reply wins and cancels sibling dispatches. |
+| `PASS / skipped` (`--agent-pass on\|off`) | Enabled by default in `parallel`, `sequential`, `/discuss`, and `/any` (disabled in `independent`, `/critique`, `/summarize`, `/council`). Lets agents thoughtfully stay silent instead of replying. |
 | `/critique [@a @b] [round] [--no-anonymous]` | Cross-critique of finished initial reviews (anonymous by default). |
 | `/council @a @b --chair @c <prompt>` | 3-stage review: independent initials → blind critique → chair synthesis. |
 | `/summarize @alias [seq\|code]` | Ask one member to summarize a finished round. |

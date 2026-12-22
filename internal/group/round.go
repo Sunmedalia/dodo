@@ -19,6 +19,7 @@ type Round struct {
 	Dispatches []Dispatch     `json:"dispatches"`
 	Budget     int            `json:"budget"`
 	Replied    int            `json:"replied"`
+	Skipped    int            `json:"skipped,omitempty"`
 	Active     int            `json:"active"`
 	Failed     int            `json:"failed"`
 	Deadline   time.Time      `json:"deadline"`
@@ -52,6 +53,10 @@ func applyRoundPolicy(tx *sql.Tx, g *Group, seq int64) error {
 	}
 	p.RoundTimeoutSec = initial.RoundTimeoutSec
 	p.AllowAgentMentions = p.AllowAgentMentions && initial.AllowAgentMentions
+	p.AllowAgentPass = p.AllowAgentPass && initial.AllowAgentPass
+	if p.DispatchMode == DispatchModeIndependent {
+		p.AllowAgentPass = false
+	}
 	if p.DispatchMode == DispatchModeIndependent || !p.AllowAgentMentions {
 		p.AllowAgentBroadcast = false
 		p.AutoAgentMentions = false
@@ -226,6 +231,8 @@ func (s *Store) Round(groupRef, ref string) (Round, error) {
 		switch {
 		case d.Status == DispatchReplied:
 			r.Replied++
+		case d.Status == DispatchSkipped:
+			r.Skipped++
 		case IsTerminalDispatchStatus(d.Status):
 			r.Failed++
 		default:
@@ -237,6 +244,9 @@ func (s *Store) Round(groupRef, ref string) (Round, error) {
 }
 
 func (r Round) Status() string {
+	if r.Skipped > 0 {
+		return fmt.Sprintf("Round #%d · %d/%d replied · %d passed · %d active · %d unsuccessful · budget %d/%d", r.Root, r.Replied, len(r.Dispatches), r.Skipped, r.Active, r.Failed, len(r.Dispatches), r.Budget)
+	}
 	return fmt.Sprintf("Round #%d · %d/%d replied · %d active · %d unsuccessful · budget %d/%d", r.Root, r.Replied, len(r.Dispatches), r.Active, r.Failed, len(r.Dispatches), r.Budget)
 }
 

@@ -16,7 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 6
+const schemaVersion = 7
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
@@ -232,6 +232,17 @@ PRAGMA user_version=2;`)
 		if err == nil {
 			_, err = db.Exec(`PRAGMA user_version=6`)
 		}
+	}
+	if err == nil && ver < 7 {
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS group_trigger_claims (
+			trigger_msg_code TEXT PRIMARY KEY REFERENCES group_messages(code) ON DELETE CASCADE,
+			group_id         TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+			dispatch_id      TEXT NOT NULL REFERENCES group_dispatches(id) ON DELETE CASCADE,
+			member_id        TEXT NOT NULL,
+			member_alias     TEXT NOT NULL,
+			claimed_at       INTEGER NOT NULL
+		);
+		PRAGMA user_version=7;`)
 	}
 	if err == nil {
 		_, err = db.Exec("COMMIT")
@@ -1076,6 +1087,9 @@ func (s *Store) ClearMessages(groupRef string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM group_trigger_claims WHERE group_id = ?`, g.ID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM group_dispatches WHERE group_id = ?`, g.ID); err != nil {
 		return err
 	}
@@ -1202,6 +1216,17 @@ func (s *Store) DispatchesForMessages(groupID string, first, last int64) ([]Disp
 	defer s.mu.Unlock()
 	return readDispatches(s.db.Query(`SELECT `+dispatchSelectCols+` FROM group_dispatches
 		WHERE group_id = ? AND trigger_msg_seq BETWEEN ? AND ? ORDER BY rowid`, groupID, first, last))
+}
+
+// DispatchesForTrigger returns all dispatches triggered by triggerCode in insertion order.
+func (s *Store) DispatchesForTrigger(groupID, triggerCode string) ([]Dispatch, error) {
+	if strings.TrimSpace(groupID) == "" || strings.TrimSpace(triggerCode) == "" {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return readDispatches(s.db.Query(`SELECT `+dispatchSelectCols+` FROM group_dispatches
+		WHERE group_id = ? AND trigger_msg_code = ? ORDER BY rowid`, groupID, triggerCode))
 }
 
 func readDispatches(rows *sql.Rows, err error) ([]Dispatch, error) {

@@ -626,7 +626,10 @@ func TestSidebarReviewRegressionFixes(t *testing.T) {
 	if _, err := eng.Store().AddMember(group.Member{GroupID: g.ID, Alias: "beta", AgentID: "dodo"}, false); err != nil {
 		t.Fatal(err)
 	}
-	seed, err := eng.PostMessage(group.PostInput{
+	// Use a nil-runtime engine sharing the same store so offline test members
+	// cannot race to DispatchFailed before SettleReply runs on slow CI runners.
+	detEng := group.NewEngine(eng.Store(), nil)
+	seed, err := detEng.PostMessage(group.PostInput{
 		GroupRef:   g.ID,
 		SenderType: group.SenderHuman,
 		Body:       "@alpha start",
@@ -634,7 +637,7 @@ func TestSidebarReviewRegressionFixes(t *testing.T) {
 	if err != nil || len(seed.Dispatches) == 0 {
 		t.Fatalf("expected seed dispatch for alpha, seed=%+v err=%v", seed, err)
 	}
-	if _, _, _, err := eng.SettleReply(group.SettleInput{
+	if _, _, _, err := detEng.SettleReply(group.SettleInput{
 		DispatchID: seed.Dispatches[0].ID,
 		Body:       "@beta handoff",
 		HandoffTo:  []string{"beta"},

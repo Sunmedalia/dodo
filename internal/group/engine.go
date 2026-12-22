@@ -13,6 +13,7 @@ import (
 // Runtime decouples the pure-Go group engine from WorkspaceManager PTY/Agent IO.
 type Runtime interface {
 	EnqueueDispatches(g Group, trigger Message, dispatches []Dispatch)
+	CancelOwnedDispatches(dispatches []Dispatch, wasWorking map[string]bool)
 	OnGroupEvent(evType, groupID, alias, detail, text string)
 }
 
@@ -135,11 +136,37 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 			e.store.mu.Unlock()
 			return PostResult{}, errors.New("discussions require a parallel or sequential group")
 		}
-		if senderType != SenderHuman || replySeq != 0 || in.Intent != "" || in.ForceIndependent || len(in.Targets) > 0 || len(in.HandoffTo) > 0 || in.Target != "" || len(targets) < 2 || len(parsed.UnknownMentions) > 0 {
+		if in.Any || senderType != SenderHuman || replySeq != 0 || in.Intent != "" || in.ForceIndependent || len(in.Targets) > 0 || len(in.HandoffTo) > 0 || in.Target != "" || len(targets) < 2 || len(parsed.UnknownMentions) > 0 {
 			e.store.mu.Unlock()
 			return PostResult{}, errors.New("start a new discussion with at least two known @members or @all")
 		}
 		in.Intent = "discuss"
+	}
+	if in.Any {
+		if senderType != SenderHuman {
+			e.store.mu.Unlock()
+			return PostResult{}, errors.New("/any is only available to the operator")
+		}
+		if g.Policy.DispatchMode == DispatchModeIndependent {
+			e.store.mu.Unlock()
+			return PostResult{}, errors.New("/any requires a parallel or sequential group")
+		}
+		if replySeq != 0 {
+			var parentIntent string
+			if err := tx.QueryRow("SELECT intent FROM group_messages WHERE code=?", replyCode).Scan(&parentIntent); err != nil {
+				e.store.mu.Unlock()
+				return PostResult{}, err
+			}
+			if parentIntent == "summary" || parentIntent == IntentCritique {
+				e.store.mu.Unlock()
+				return PostResult{}, fmt.Errorf("/any cannot reply to a %s message", parentIntent)
+			}
+		}
+		if in.Discuss || in.ForceIndependent || in.Intent != "" || len(in.Targets) > 0 || len(in.HandoffTo) > 0 || in.Target != "" || len(targets) < 2 || len(parsed.UnknownMentions) > 0 {
+			e.store.mu.Unlock()
+			return PostResult{}, errors.New("use /any with at least two known @members or @all")
+		}
+		in.Intent = IntentAny
 	}
 	if len(targets) == 0 && senderType == SenderHuman && (!g.Policy.RequireMention || in.BypassRequireMention) {
 		for _, m := range members {
@@ -780,6 +807,9 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 	var savedMsg Message
 	var settledDispatch Dispatch
 	var nextDispatches []Dispatch
+	var cancelledSiblings []Dispatch
+	var cancelledWasWorking map[string]bool
+	var lostRace bool
 	var noticeMsg *Message
 	var updatedGroup Group
 	var hasDispatch bool
@@ -819,7 +849,11 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 		if IsTerminalDispatchStatus(d.Status) {
 			// Already settled by a higher-priority tier (e.g. CLI reply before Hook Stop).
 			e.store.mu.Unlock()
-			return SettleResult{Dispatch: d, Settled: false}, nil
+			var warn string
+			if d.Status == DispatchCancelled && strings.TrimSpace(d.ErrorText) != "" {
+				warn = d.ErrorText
+			}
+			return SettleResult{Dispatch: d, Settled: false, Warning: warn}, nil
 		}
 		disp = d
 		hasDispatch = true
@@ -875,7 +909,67 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 	}
 
 	now := time.Now()
+	var triggerIntent string
 	if hasDispatch {
+		if err := tx.QueryRow("SELECT intent FROM group_messages WHERE code=?", disp.TriggerMsgCode).Scan(&triggerIntent); err != nil {
+			e.store.mu.Unlock()
+			return SettleResult{}, err
+		}
+		if triggerIntent == IntentAny {
+			var existingDispID, existingAlias string
+			cerr := tx.QueryRow(`SELECT dispatch_id, member_alias FROM group_trigger_claims WHERE trigger_msg_code = ?`, disp.TriggerMsgCode).Scan(&existingDispID, &existingAlias)
+			switch {
+			case cerr == nil && existingDispID != disp.ID:
+				disp.Status = DispatchCancelled
+				disp.ErrorText = "already handled by @" + existingAlias
+				disp.FinishedAt = now
+				if _, err := tx.Exec(
+					`UPDATE group_dispatches SET status = ?, error_text = ?, finished_at = ?
+					 WHERE id = ? AND status IN (?, ?, ?, ?)`,
+					disp.Status, disp.ErrorText, now.UnixMilli(), disp.ID,
+					DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+				); err != nil {
+					e.store.mu.Unlock()
+					return SettleResult{}, err
+				}
+				settledDispatch = disp
+				warning = fmt.Sprintf("already handled by @%s", existingAlias)
+				lostRace = true
+			case errors.Is(cerr, sql.ErrNoRows):
+				if _, err := tx.Exec(
+					`INSERT INTO group_trigger_claims (trigger_msg_code, group_id, dispatch_id, member_id, member_alias, claimed_at)
+					 VALUES (?, ?, ?, ?, ?, ?)`,
+					disp.TriggerMsgCode, g.ID, disp.ID, member.ID, member.Alias, now.UnixMilli(),
+				); err != nil {
+					e.store.mu.Unlock()
+					return SettleResult{}, err
+				}
+				cancelledSiblings, cancelledWasWorking, err = cancelSiblingDispatchesTx(tx, g.ID, disp.TriggerMsgCode, disp.ID, "answered by @"+member.Alias, now)
+				if err != nil {
+					e.store.mu.Unlock()
+					return SettleResult{}, err
+				}
+			case cerr == nil && existingDispID == disp.ID:
+				cancelledSiblings, cancelledWasWorking, err = cancelSiblingDispatchesTx(tx, g.ID, disp.TriggerMsgCode, disp.ID, "answered by @"+member.Alias, now)
+				if err != nil {
+					e.store.mu.Unlock()
+					return SettleResult{}, err
+				}
+			default:
+				e.store.mu.Unlock()
+				return SettleResult{}, cerr
+			}
+		}
+		if lostRace {
+			if err := tx.Commit(); err != nil {
+				e.store.mu.Unlock()
+				return SettleResult{}, err
+			}
+			e.store.bumpVersion()
+			e.store.mu.Unlock()
+			e.emit("group.dispatch", g.ID, settledDispatch.MemberAlias, settledDispatch.Status, settledDispatch.ID)
+			return SettleResult{Dispatch: settledDispatch, Settled: false, Warning: warning}, nil
+		}
 		// Conditional atomic transition prevents race double-posting across capture tiers.
 		res, err := tx.Exec(
 			`UPDATE group_dispatches
@@ -1048,6 +1142,12 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 	if hasDispatch {
 		e.emit("group.dispatch", updatedGroup.ID, settledDispatch.MemberAlias, settledDispatch.Status, settledDispatch.ID)
 	}
+	if len(cancelledSiblings) > 0 {
+		e.emitCancelled(cancelledSiblings)
+		if e.rt != nil {
+			e.rt.CancelOwnedDispatches(cancelledSiblings, cancelledWasWorking)
+		}
+	}
 	if noticeMsg != nil {
 		e.emit("group.loop_paused", updatedGroup.ID, "", updatedGroup.LoopGuard.PauseReason, noticeMsg.Body)
 	}
@@ -1067,6 +1167,465 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 		PauseReason:   pauseReason,
 		NoticeMessage: noticeMsg,
 		Warning:       warning,
+	}, nil
+}
+
+// cancelSiblingDispatchesTx cancels all other active dispatches sharing triggerCode.
+// Rows are read completely before issuing UPDATEs to stay safe on single-conn SQLite.
+func cancelSiblingDispatchesTx(tx *sql.Tx, groupID, triggerCode, excludeDispID, reason string, now time.Time) ([]Dispatch, map[string]bool, error) {
+	rows, err := tx.Query(
+		`SELECT `+dispatchSelectCols+` FROM group_dispatches
+		 WHERE group_id = ? AND trigger_msg_code = ? AND id != ? AND status IN (?, ?, ?, ?)`,
+		groupID, triggerCode, excludeDispID,
+		DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	var cancelled []Dispatch
+	for rows.Next() {
+		d, serr := scanDispatch(rows)
+		if serr != nil {
+			_ = rows.Close()
+			return nil, nil, serr
+		}
+		cancelled = append(cancelled, d)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	var wasWorking map[string]bool
+	nowMs := now.UnixMilli()
+	for i := range cancelled {
+		d := &cancelled[i]
+		if d.Status == DispatchWorking || d.Status == DispatchPermission {
+			if wasWorking == nil {
+				wasWorking = map[string]bool{}
+			}
+			wasWorking[d.ID] = true
+		}
+		d.Status = DispatchCancelled
+		d.ErrorText = reason
+		d.FinishedAt = now
+		if _, err := tx.Exec(
+			`UPDATE group_dispatches SET status = ?, error_text = ?, finished_at = ? WHERE id = ?`,
+			d.Status, d.ErrorText, nowMs, d.ID,
+		); err != nil {
+			return nil, nil, err
+		}
+	}
+	return cancelled, wasWorking, nil
+}
+
+func cleanPassReason(raw string) string {
+	s := strings.TrimSpace(strings.ToValidUTF8(raw, ""))
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	const maxBytes = 240
+	if len(s) > maxBytes {
+		end := maxBytes - 3
+		for end > 0 && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		s = strings.TrimSpace(s[:end]) + "..."
+	}
+	return s
+}
+
+// SettlePass marks an active dispatch as skipped after the agent thoughtfully
+// chooses not to reply. When all dispatches for a trigger finish with zero
+// replies and at least one pass, a concise system notice is appended.
+func (e *Engine) SettlePass(in PassInput) (PassResult, error) {
+	id := strings.TrimSpace(in.DispatchID)
+	if id == "" {
+		return PassResult{}, ErrDispatchNotFound
+	}
+	capture := strings.TrimSpace(in.CaptureSource)
+	if capture == "" {
+		capture = CaptureCLIReply
+	}
+	reason := cleanPassReason(in.Reason)
+
+	var disp Dispatch
+	var noticeMsg *Message
+	var allPassed bool
+	var groupID string
+
+	e.store.mu.Lock()
+	tx, err := e.store.db.Begin()
+	if err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	disp, err = scanDispatch(tx.QueryRow(`SELECT `+dispatchSelectCols+` FROM group_dispatches WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		e.store.mu.Unlock()
+		return PassResult{}, ErrDispatchNotFound
+	}
+	if err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	if (in.MemberID != "" && in.MemberID != disp.MemberID) || (in.PaneUID != "" && in.PaneUID != disp.PaneUID) {
+		e.store.mu.Unlock()
+		return PassResult{}, ErrUnauthorized
+	}
+	if in.GroupRef != "" {
+		claimed, gerr := e.store.getGroupLocked(tx, in.GroupRef)
+		if gerr != nil || claimed.ID != disp.GroupID {
+			e.store.mu.Unlock()
+			return PassResult{}, ErrUnauthorized
+		}
+	}
+	if IsTerminalDispatchStatus(disp.Status) {
+		e.store.mu.Unlock()
+		return PassResult{Dispatch: disp, Settled: false}, nil
+	}
+
+	g, err := e.store.getGroupLocked(tx, disp.GroupID)
+	if err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	if g.Archived {
+		e.store.mu.Unlock()
+		return PassResult{}, ErrGroupArchived
+	}
+	groupID = g.ID
+
+	members, err := e.store.listMembersLocked(tx, g.ID)
+	if err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	var member Member
+	foundMember := false
+	for _, m := range members {
+		if m.ID == disp.MemberID &&
+			(in.MemberID == "" || m.ID == in.MemberID) &&
+			(in.MemberAlias == "" || NormalizeAlias(m.Alias) == NormalizeAlias(in.MemberAlias)) &&
+			(in.PaneUID == "" || m.PaneUID == in.PaneUID) {
+			member = m
+			foundMember = true
+			break
+		}
+	}
+	if !foundMember {
+		e.store.mu.Unlock()
+		return PassResult{}, ErrMemberNotFound
+	}
+
+	if err = applyRoundPolicy(tx, &g, disp.TriggerMsgSeq); err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	trig, err := scanMessage(tx.QueryRow(`SELECT `+msgSelectCols+` FROM group_messages WHERE group_id = ? AND code = ?`, g.ID, disp.TriggerMsgCode))
+	if err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	if !CanPassDispatch(g.Policy, trig) {
+		e.store.mu.Unlock()
+		return PassResult{}, errors.New("passing is disabled for this dispatch")
+	}
+
+	now := time.Now()
+	res, err := tx.Exec(
+		`UPDATE group_dispatches
+		 SET status = ?, capture_source = ?, error_text = ?, finished_at = ?
+		 WHERE id = ? AND status IN (?, ?, ?, ?)`,
+		DispatchSkipped, capture, reason, now.UnixMilli(), disp.ID,
+		DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+	)
+	if err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		e.store.mu.Unlock()
+		return PassResult{Dispatch: disp, Settled: false}, nil
+	}
+	if _, err := tx.Exec(advanceMemberCursor, disp.TriggerMsgSeq, disp.MemberID, disp.PaneUID); err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+
+	disp.Status = DispatchSkipped
+	disp.CaptureSource = capture
+	disp.ErrorText = reason
+	disp.FinishedAt = now
+
+	// Check sibling outcomes for the same trigger message.
+	rows, err := tx.Query(
+		`SELECT status, member_alias FROM group_dispatches WHERE group_id = ? AND trigger_msg_code = ? ORDER BY rowid`,
+		g.ID, disp.TriggerMsgCode,
+	)
+	if err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	var total, active, replied, skipped int
+	var skippedAliases []string
+	for rows.Next() {
+		var st, alias string
+		if serr := rows.Scan(&st, &alias); serr != nil {
+			_ = rows.Close()
+			e.store.mu.Unlock()
+			return PassResult{}, serr
+		}
+		total++
+		switch st {
+		case DispatchReplied:
+			replied++
+		case DispatchSkipped:
+			skipped++
+			skippedAliases = append(skippedAliases, "@"+alias)
+		case DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission:
+			active++
+		}
+	}
+	if err := rows.Close(); err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	if err := rows.Err(); err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+
+	if active == 0 && replied == 0 && skipped > 0 {
+		allPassed = true
+		var text string
+		switch {
+		case skipped == total && total == 1:
+			if reason != "" {
+				text = fmt.Sprintf("@%s passed: %s", member.Alias, reason)
+			} else {
+				text = fmt.Sprintf("@%s passed.", member.Alias)
+			}
+		case skipped == total:
+			text = fmt.Sprintf("All mentioned members passed (%s).", strings.Join(skippedAliases, ", "))
+		default:
+			text = fmt.Sprintf("No member replied (%s passed).", strings.Join(skippedAliases, ", "))
+		}
+		notice, nerr := e.store.appendMessageTx(tx, Message{
+			GroupID:       g.ID,
+			SenderType:    SenderSystem,
+			SenderAlias:   "system",
+			ReplyToSeq:    trig.GroupSeq,
+			ReplyToCode:   trig.Code,
+			Body:          text,
+			CaptureSource: CaptureSystem,
+			CreatedAt:     now,
+		})
+		if nerr != nil {
+			e.store.mu.Unlock()
+			return PassResult{}, nerr
+		}
+		noticeMsg = &notice
+	}
+
+	if err := tx.Commit(); err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+	e.store.bumpVersion()
+	e.store.mu.Unlock()
+
+	e.emit("group.dispatch", groupID, disp.MemberAlias, disp.Status, disp.ErrorText)
+	if noticeMsg != nil {
+		e.emit("group.message", groupID, noticeMsg.SenderAlias, noticeMsg.Code, noticeMsg.Body)
+	}
+	return PassResult{
+		Dispatch:      disp,
+		Settled:       true,
+		AllPassed:     allPassed,
+		NoticeMessage: noticeMsg,
+	}, nil
+}
+
+// ClaimDispatch atomically acquires the single-responder lock for an /any
+// dispatch and cancels all sibling dispatches for the same trigger message.
+func (e *Engine) ClaimDispatch(in ClaimInput) (ClaimResult, error) {
+	id := strings.TrimSpace(in.DispatchID)
+	if id == "" {
+		return ClaimResult{}, ErrDispatchNotFound
+	}
+
+	var disp Dispatch
+	var winnerAlias string
+	var claimed bool
+	var cancelled []Dispatch
+	var wasWorking map[string]bool
+	var groupID string
+
+	e.store.mu.Lock()
+	tx, err := e.store.db.Begin()
+	if err != nil {
+		e.store.mu.Unlock()
+		return ClaimResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	disp, err = scanDispatch(tx.QueryRow(`SELECT `+dispatchSelectCols+` FROM group_dispatches WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		e.store.mu.Unlock()
+		return ClaimResult{}, ErrDispatchNotFound
+	}
+	if err != nil {
+		e.store.mu.Unlock()
+		return ClaimResult{}, err
+	}
+	if (in.MemberID != "" && in.MemberID != disp.MemberID) || (in.PaneUID != "" && in.PaneUID != disp.PaneUID) {
+		e.store.mu.Unlock()
+		return ClaimResult{}, ErrUnauthorized
+	}
+	if in.GroupRef != "" {
+		claimedG, gerr := e.store.getGroupLocked(tx, in.GroupRef)
+		if gerr != nil || claimedG.ID != disp.GroupID {
+			e.store.mu.Unlock()
+			return ClaimResult{}, ErrUnauthorized
+		}
+	}
+
+	g, err := e.store.getGroupLocked(tx, disp.GroupID)
+	if err != nil {
+		e.store.mu.Unlock()
+		return ClaimResult{}, err
+	}
+	if g.Archived {
+		e.store.mu.Unlock()
+		return ClaimResult{}, ErrGroupArchived
+	}
+	groupID = g.ID
+
+	members, err := e.store.listMembersLocked(tx, g.ID)
+	if err != nil {
+		e.store.mu.Unlock()
+		return ClaimResult{}, err
+	}
+	var member Member
+	foundMember := false
+	for _, m := range members {
+		if m.ID == disp.MemberID &&
+			(in.MemberID == "" || m.ID == in.MemberID) &&
+			(in.MemberAlias == "" || NormalizeAlias(m.Alias) == NormalizeAlias(in.MemberAlias)) &&
+			(in.PaneUID == "" || m.PaneUID == in.PaneUID) {
+			member = m
+			foundMember = true
+			break
+		}
+	}
+	if !foundMember {
+		e.store.mu.Unlock()
+		return ClaimResult{}, ErrMemberNotFound
+	}
+
+	trig, err := scanMessage(tx.QueryRow(`SELECT `+msgSelectCols+` FROM group_messages WHERE group_id = ? AND code = ?`, g.ID, disp.TriggerMsgCode))
+	if err != nil {
+		e.store.mu.Unlock()
+		return ClaimResult{}, err
+	}
+	if trig.Intent != IntentAny {
+		e.store.mu.Unlock()
+		return ClaimResult{}, errors.New("claim is only supported for /any single-responder requests")
+	}
+
+	now := time.Now()
+	var existingDispID, existingAlias string
+	cerr := tx.QueryRow(`SELECT dispatch_id, member_alias FROM group_trigger_claims WHERE trigger_msg_code = ?`, trig.Code).Scan(&existingDispID, &existingAlias)
+	switch {
+	case cerr == nil && existingDispID == disp.ID:
+		if IsTerminalDispatchStatus(disp.Status) {
+			e.store.mu.Unlock()
+			return ClaimResult{}, errors.New("dispatch is already finished")
+		}
+		e.store.mu.Unlock()
+		return ClaimResult{Claimed: true, WinnerAlias: member.Alias, Dispatch: disp}, nil
+	case cerr == nil && existingDispID != disp.ID:
+		winnerAlias = existingAlias
+		changed := false
+		if !IsTerminalDispatchStatus(disp.Status) {
+			disp.Status = DispatchCancelled
+			disp.ErrorText = "claimed by @" + existingAlias
+			disp.FinishedAt = now
+			if _, err := tx.Exec(
+				`UPDATE group_dispatches SET status = ?, error_text = ?, finished_at = ?
+				 WHERE id = ? AND status IN (?, ?, ?, ?)`,
+				disp.Status, disp.ErrorText, now.UnixMilli(), disp.ID,
+				DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+			); err != nil {
+				e.store.mu.Unlock()
+				return ClaimResult{}, err
+			}
+			changed = true
+		}
+		if changed {
+			if err := tx.Commit(); err != nil {
+				e.store.mu.Unlock()
+				return ClaimResult{}, err
+			}
+			e.store.bumpVersion()
+			e.store.mu.Unlock()
+			e.emit("group.dispatch", groupID, disp.MemberAlias, disp.Status, disp.ID)
+		} else {
+			e.store.mu.Unlock()
+		}
+		return ClaimResult{Claimed: false, WinnerAlias: winnerAlias, Dispatch: disp}, nil
+	case errors.Is(cerr, sql.ErrNoRows):
+		if IsTerminalDispatchStatus(disp.Status) {
+			e.store.mu.Unlock()
+			return ClaimResult{}, errors.New("dispatch is already finished")
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO group_trigger_claims (trigger_msg_code, group_id, dispatch_id, member_id, member_alias, claimed_at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			trig.Code, g.ID, disp.ID, member.ID, member.Alias, now.UnixMilli(),
+		); err != nil {
+			e.store.mu.Unlock()
+			return ClaimResult{}, err
+		}
+		cancelled, wasWorking, err = cancelSiblingDispatchesTx(tx, g.ID, trig.Code, disp.ID, "claimed by @"+member.Alias, now)
+		if err != nil {
+			e.store.mu.Unlock()
+			return ClaimResult{}, err
+		}
+		claimed = true
+		winnerAlias = member.Alias
+	default:
+		e.store.mu.Unlock()
+		return ClaimResult{}, cerr
+	}
+
+	if err := tx.Commit(); err != nil {
+		e.store.mu.Unlock()
+		return ClaimResult{}, err
+	}
+	e.store.bumpVersion()
+	e.store.mu.Unlock()
+
+	aliases := make([]string, 0, len(cancelled))
+	for _, c := range cancelled {
+		aliases = append(aliases, c.MemberAlias)
+	}
+	e.emit("group.dispatch", groupID, disp.MemberAlias, "claimed", disp.ID)
+	if len(cancelled) > 0 {
+		e.emitCancelled(cancelled)
+		if e.rt != nil {
+			e.rt.CancelOwnedDispatches(cancelled, wasWorking)
+		}
+	}
+	return ClaimResult{
+		Claimed:          claimed,
+		WinnerAlias:      winnerAlias,
+		Dispatch:         disp,
+		Cancelled:        cancelled,
+		CancelledAliases: aliases,
 	}, nil
 }
 

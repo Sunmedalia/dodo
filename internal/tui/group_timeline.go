@@ -243,7 +243,7 @@ func (a *App) drawGroupMessageHeader(r core.Rect, v *groupPaneView, m group.Mess
 			st = a.styles.Success.Bold(true)
 		case group.IntentCritique:
 			st = a.styles.Warning.Bold(true)
-		case group.IntentCouncil:
+		case group.IntentCouncil, group.IntentAny:
 			st = a.styles.Accent.Bold(true)
 		}
 		x += a.put(x, r.Y, end-x, "  "+m.Intent, st)
@@ -450,11 +450,30 @@ func (a *App) drawGroupFailure(r core.Rect, m group.Message, d group.Dispatch, r
 			a.confirmGroupDispatchRetry(eng, m, d)
 		})
 	}
+	if d.Status == group.DispatchSkipped {
+		prefix := "· "
+		if a.ascii {
+			prefix = "- "
+		}
+		label := prefix + "@" + d.MemberAlias + " passed"
+		if d.ErrorText != "" {
+			label += a.dotSep() + d.ErrorText
+		}
+		a.put(r.X, r.Y, w, a.fit(label, w), a.styles.Muted)
+		return
+	}
 	st := a.styles.Danger
+	prefix := "! "
 	if d.Status == group.DispatchCancelled {
 		st = a.styles.Muted
+		if strings.HasPrefix(d.ErrorText, "answered by @") || strings.HasPrefix(d.ErrorText, "claimed by @") || strings.HasPrefix(d.ErrorText, "already handled by @") {
+			prefix = "· "
+			if a.ascii {
+				prefix = "- "
+			}
+		}
 	}
-	label := "! @" + d.MemberAlias + " " + d.Status
+	label := prefix + "@" + d.MemberAlias + " " + d.Status
 	if d.ErrorText != "" {
 		label += a.dotSep() + d.ErrorText
 	}

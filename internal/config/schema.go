@@ -264,6 +264,7 @@ func BuildJSONSchema() map[string]any {
 								"allowAgentMentions":    map[string]any{"type": "boolean"},
 								"autoAgentMentions":     map[string]any{"type": "boolean"},
 								"allowAgentBroadcast":   map[string]any{"type": "boolean"},
+								"allowAgentPass":        map[string]any{"type": "boolean"},
 								"replyTimeoutSec":       map[string]any{"type": "integer", "minimum": 10, "maximum": 3600},
 							},
 						},

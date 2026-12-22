@@ -18,6 +18,7 @@ type GroupPresetPolicy struct {
 	AllowAgentMentions    *bool   `json:"allowAgentMentions,omitempty"`
 	AutoAgentMentions     *bool   `json:"autoAgentMentions,omitempty"`
 	AllowAgentBroadcast   *bool   `json:"allowAgentBroadcast,omitempty"`
+	AllowAgentPass        *bool   `json:"allowAgentPass,omitempty"`
 	ReplyTimeoutSec       *int    `json:"replyTimeoutSec,omitempty"`
 }
 
@@ -62,6 +63,10 @@ func (p *GroupPresetPolicy) Clone() *GroupPresetPolicy {
 	if p.AllowAgentBroadcast != nil {
 		v := *p.AllowAgentBroadcast
 		cp.AllowAgentBroadcast = &v
+	}
+	if p.AllowAgentPass != nil {
+		v := *p.AllowAgentPass
+		cp.AllowAgentPass = &v
 	}
 	if p.ReplyTimeoutSec != nil {
 		v := *p.ReplyTimeoutSec

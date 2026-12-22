@@ -101,7 +101,14 @@ dodo group history review --before 121 --limit 50 --json
 
 ```sh
 dodo group send dev --discuss '@codex @claude 这个改动还有哪些边界情况？' --wait
+dodo group send dev --any '@codex @claude 谁方便快速确认一下这个报错？' --wait
+dodo group claim --group dev --dispatch gdsp_...
+dodo group pass --group dev --dispatch gdsp_... --reason "already answered"
+dodo group policy dev --agent-pass on|off
 ```
+
+- **思考后主动弃权（`PASS / skipped`）**：默认开启（`allowAgentPass: true`，可通过 `/policy`、`--agent-pass on|off` 或预设配置），适用于 `parallel`、`sequential`、`/discuss` 与 `/any`，在 `independent`、`summary`、`critique`、`council` 下强制禁用。Native Agent 可调用 `GroupPass`，外部 CLI 可执行 `dodo group pass`（或 MCP `group_pass`），沙箱中的 Codex / AGY 可直接输出 `PASS-<dispatch>`（或 `PASS-<dispatch>: <简短原因>`）。弃权不写群消息、不计入失败、不触发 Retry，并在后续同伴上下文中提示已弃权成员；仅当全部派发结束且 0 回复时发布一条系统提示。
+- **并行单人竞速（`/any` / `--any` / `--first`）**：在 `parallel` 或 `sequential` 群中并行唤醒 ≥2 个成员（即使群为 `sequential` 模式也自动并行）。支持动手前原子抢单（`GroupClaim` / `dodo group claim` / MCP `group_claim`）与首答胜出（First-Reply Wins）：胜出者锁定后自动取消并中断其他活跃兄弟派发，`--wait` 将 `skipped` 与胜出取消的兄弟视为正常结果。
 
 ## 控制上下文和成本
 
@@ -129,4 +136,4 @@ Agent 回复默认通过 GroupPost 的 handoff_to 或 group reply --handoff 显�
 
 外部终端需要可验证的前台 Agent 和括号粘贴支持。Windows 本地终端只允许直接运行的 Agent .exe，且必须能确认它是对应作业中的唯一进程。通过 shell 或脚本启动的进程无法接收自动派发。重启工作台恢复出普通 shell 后，先重新运行 Agent，再移除旧绑定并附加当前进程。无法确认轮次的 Stop 不会直接提交为回复。优先使用[显式回复协议](../.agents/skills/dodo/references/group.md)。
 
-外部 CLI（Claude Code、Codex、Gemini、OpenCode、Cursor、AGY 等）也可挂载内置本地 Group MCP Server（`dodo mcp group`），通过标准 MCP 工具（`group_reply` / `group_read` / `group_members` / `group_decisions` / `group_round` / `group_search`）直接收发与交接，详见 [Group MCP Server 指南](group-mcp.md)。
+外部 CLI（Claude Code、Codex、Gemini、OpenCode、Cursor、AGY 等）也可挂载内置本地 Group MCP Server（`dodo mcp group`），通过标准 MCP 工具（`group_reply` / `group_pass` / `group_claim` / `group_read` / `group_members` / `group_decisions` / `group_round` / `group_search`）直接收发、弃权、抢单与交接，详见 [Group MCP Server 指南](group-mcp.md)。
