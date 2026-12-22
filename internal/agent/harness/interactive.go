@@ -28,7 +28,7 @@ func (s *Session) referenceContext(ctx context.Context, refs []string, stop *per
 	if len(refs) == 0 {
 		return nil
 	}
-	cfg := s.runtimeConfigSnapshot()
+	cfg := s.runtimeConfig()
 	ec := &tools.ExecContext{
 		Host: s.host, AgentName: s.agentName, Reads: s.reads, Mode: s.Mode(),
 		SensitiveFilePolicy: cfg.EffectiveSensitiveFilePolicy(),

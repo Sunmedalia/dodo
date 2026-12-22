@@ -85,10 +85,30 @@ func newPromptCalibration(req llm.StreamRequest, estimated, reported int) prompt
 
 func (c promptCalibration) estimate(req llm.StreamRequest, estimated int) int {
 	if c.underestimate == 0 || req.Model != c.model || req.ReasoningEffort != c.effort ||
-		!slices.Equal(staticSystemPrefix(req.SystemSections), c.system) || !slices.EqualFunc(req.Tools, c.tools, sameToolSpec) {
+		!sameSystemSections(staticSystemPrefix(req.SystemSections), c.system) || !sameToolSpecs(req.Tools, c.tools) {
 		return estimated
 	}
 	return estimated + c.underestimate
+}
+
+func sameSystemSections(a, b []llm.SystemSection) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 || &a[0] == &b[0] {
+		return true
+	}
+	return slices.Equal(a, b)
+}
+
+func sameToolSpecs(a, b []llm.ToolSpec) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 || &a[0] == &b[0] {
+		return true
+	}
+	return slices.EqualFunc(a, b, sameToolSpec)
 }
 
 func sameToolSpec(a, b llm.ToolSpec) bool {
@@ -144,23 +164,33 @@ func (s *Session) recordModelRequest(estimated int, retry modelRetry) {
 // pruneRequest only installs a new cutoff if it saves enough space to
 // avoid a summary. Messages before the previous cutoff are already pruned.
 func (s *Session) pruneRequest(turnID string, req *llm.StreamRequest, cutoff, before, threshold int) (int, bool) {
-	candidate := *req
-	var count int
-	candidate.Messages, count = MicroCompactUpTo(req.Messages, cutoff)
+	prefix := llm.EstimatePrefixTokens(req.SystemSections, req.Tools)
+	msgTokens := make([]int, len(req.Messages))
+	msgTotal := 0
+	for i, m := range req.Messages {
+		t := llm.EstimateMessageTokens(m)
+		msgTokens[i] = t
+		msgTotal += t
+	}
+	_, _, after, ok := s.pruneRequestWithTokens(turnID, req, msgTokens, msgTotal, prefix, cutoff, before, threshold)
+	return after, ok
+}
+
+func (s *Session) pruneRequestWithTokens(turnID string, req *llm.StreamRequest, msgTokens []int, msgTotal, prefixTokens, cutoff, before, threshold int) ([]int, int, int, bool) {
+	nextMsgs, nextTokens, nextTotal, count := MicroCompactUpToWithTokens(req.Messages, msgTokens, msgTotal, cutoff)
 	if count == 0 {
-		return before, false
+		return msgTokens, msgTotal, before, false
 	}
-	after := llm.EstimateMessagesTokens(candidate)
+	after := prefixTokens + nextTotal
 	if after > int(float64(threshold)*0.85) {
-		return before, false
+		return msgTokens, msgTotal, before, false
 	}
-	req.Messages = candidate.Messages
-	prefix := llm.EstimateMessagesTokens(llm.StreamRequest{SystemSections: req.SystemSections, Tools: req.Tools})
+	req.Messages = nextMsgs
 	s.mu.Lock()
 	s.microCompactCutoff = cutoff
 	s.calibration = promptCalibration{}
-	s.requestMetrics.CompactionTokensBefore += before - prefix
-	s.requestMetrics.CompactionTokensAfter += after - prefix
+	s.requestMetrics.CompactionTokensBefore += before - prefixTokens
+	s.requestMetrics.CompactionTokensAfter += after - prefixTokens
 	s.mu.Unlock()
 	if store := s.Store(); store != nil {
 		if cutoffNodeID, cutoffOffset := store.CutoffAnchorAtMessageIndex(cutoff); cutoffNodeID != "" {
@@ -172,5 +202,5 @@ func (s *Session) pruneRequest(turnID string, req *llm.StreamRequest, cutoff, be
 		Text: fmt.Sprintf("Pruned %d tool outputs (%s → %s tokens, ~%s saved)", count,
 			formatTokenCount(before), formatTokenCount(after), formatTokenCount(before-after)),
 	})
-	return after, true
+	return nextTokens, nextTotal, after, true
 }
