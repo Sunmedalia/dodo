@@ -178,6 +178,9 @@ Commands:
   export <group>             Export group conversation as Markdown (--out <file>)
   watch <group>              Stream live group.* events
 
+Spawned external agents default to full (bypass where supported, for trusted projects only).
+Use --privilege-mode default to keep CLI permissions. Codex also accepts workspace-write and read-only.
+
 Round policy flags for create and policy:
   --max-dispatches N         Total invocations per discussion (default 12)
   --max-parallel N           Simultaneous invocations per group (default 3)
@@ -542,7 +545,11 @@ func groupPrivilegeLabel(m group.Member) string {
 	if m.PrivilegeMode == "" {
 		return ""
 	}
-	return " privilegeMode=" + m.PrivilegeMode
+	label := " privilegeMode=" + m.PrivilegeMode
+	if m.LaunchWarning != "" {
+		label += " warning=" + m.LaunchWarning
+	}
+	return label
 }
 
 func groupAdminLabel(m group.Member) string {
@@ -559,7 +566,7 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	admin := fs.String("admin", "", "on|off")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
-	privilege := fs.String("privilege-mode", "", "Codex: full, workspace-write, read-only or default")
+	privilege := fs.String("privilege-mode", "", "External agents: full (bypass where supported) or default. Codex also accepts workspace-write and read-only")
 	worktree := fs.String("worktree", "", "")
 	restart := fs.Bool("restart", false, "")
 	pos, err := parseInterspersedFlags(fs, args)
@@ -845,7 +852,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	worktree := fs.String("worktree", group.WorktreeShared, "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
-	privilege := fs.String("privilege-mode", "", "Codex: full, workspace-write, read-only or default")
+	privilege := fs.String("privilege-mode", "", "External agents: full (bypass where supported) or default. Codex also accepts workspace-write and read-only")
 	visible := fs.Bool("visible", false, "")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {

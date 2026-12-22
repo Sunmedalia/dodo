@@ -8,23 +8,36 @@
 dodo group add review --agent pi --as reviewer --model provider/model --effort high
 ```
 
-## Codex 权限
+## 启动权限
 
-在 **Launch** 或 **Edit** 中选择 **Privilege mode**，或在预设成员中填写 `privilegeMode`。新成员默认使用 `full`，具备当前用户的文件和命令权限。仅在可信环境中使用。原有成员沿用原设置，已运行的附加窗格保持自身权限。
-
-| 选项 | Codex 启动参数 |
-| --- | --- |
-| `full` | `--sandbox danger-full-access --ask-for-approval never` |
-| `workspace-write` | `--sandbox workspace-write --ask-for-approval on-request` |
-| `read-only` | `--sandbox read-only --ask-for-approval on-request` |
-| `default` | 沿用 Codex 配置 |
+群组新启动的外部 CLI 默认使用 `full`。这可能允许成员直接执行命令、修改文件、启动项目 MCP 服务或运行未经审核的 hook。**只在可信项目中使用。** 若要保留工具自身的权限设置，在 **Launch / Edit → Privilege mode** 选择 `default`，或者使用预设字段 `privilegeMode` 或 CLI 参数。
 
 ```sh
+dodo group add review --agent claude --privilege-mode default
 dodo group add review --agent codex --privilege-mode read-only
 dodo group edit review codex --privilege-mode workspace-write --restart
+dodo group edit review opencode --privilege-mode full --restart
 ```
 
-省略 `--restart` 时，修改在下次重新打开成员时生效。权限选项不代替项目或 hook 信任确认。
+旧版群组启动的成员若未保存权限模式，会在下次重新启动时使用 `full`。已指定的模式继续生效。省略 `--restart` 时，只修改下次启动设置。原生 Dodo、附加窗格和群外会话不受影响。
+
+Dodo 按本机交互式命令的帮助选择参数，仅为本次进程传参或设置环境变量。以下是 `full` 模式优先使用的选项。实际可用性取决于工具版本和管理策略。
+
+| Agent | 免确认方式与限制 |
+| --- | --- |
+| Codex | 保持 `--sandbox danger-full-access --ask-for-approval never`。支持时用 `-c` 信任当前工作目录或独立 worktree，并用 `--dangerously-bypass-hook-trust` 运行已启用的 hook。另可选 `workspace-write` 或 `read-only`，两者都按需审批。 |
+| Claude Code | `--dangerously-skip-permissions`，通过 `--settings` 跳过首次 bypass 警告。新目录可能仍需单独信任。 |
+| AGY | `--dangerously-skip-permissions`，用会话 `--settings` 设置 `trustedWorkspaces`。登录仍需本人完成。 |
+| OpenCode | `--auto` 保留明确拒绝的规则。若只有 mini 支持模型参数，Dodo 先在成员目录查询 `opencode models --standalone`。仅当完整模型 ID 匹配、主 Agent 没有冲突的模型设置且环境中不存在内联配置时，才用 `--standalone --auto` 和 `OPENCODE_CONFIG_CONTENT` 指定模型。无法确认模型、检测到冲突、带变体或已有内联配置时，保留 `mini --model`。若 mini 不支持自动审批，成员信息会显示警告。 |
+| Gemini | `--yolo` 或 `--approval-mode yolo`，并设置 `GEMINI_CLI_TRUST_WORKSPACE=true`。 |
+| Pi | `--approve` 和 `--mcp-project-servers allow` 处理项目信任与 MCP 服务。 |
+| Grok、Copilot、OMP | 分别优先使用 `--always-approve`、`--allow-all`、`--auto-approve`。 |
+| Qwen、Kimi、Cline、Kilo | 探测 `--yolo` 或 `--auto-approve`。 |
+| Cursor、Aider、Goose | 分别优先使用 `--force`、`--yes-always`、`GOOSE_MODE=auto`。 |
+| Kiro | 为 `chat` 探测 `--trust-all-tools` 和 `--trust-workspace`。 |
+| Amp、Droid | 仅在交互式帮助列出时分别使用 `--dangerously-allow-all`、`--skip-permissions-unsafe`。不会改用单次执行的 `exec`。 |
+
+没有检测到适用的免确认参数时，Dodo 保留交互会话并在成员信息中显示提示（JSON 字段 `launchWarning`）。遇到 **Needs approval**，可打开成员窗格检查。若 `full` 成员在启动或执行中持续等待审批达到 30 秒，当前派发失败并释放并行名额。等待期间仍接收 Stop hook。超时前会再检查当前提示和已完成的标记回复。Dodo 不代按确认键，也不关闭窗格。处理登录或信任提示后，可重试该任务。
 
 ## 参数与选项来源
 
@@ -39,7 +52,7 @@ dodo group edit review codex --privilege-mode workspace-write --restart
 | [Codex](https://developers.openai.com/codex/config-reference/) | `codex --model ID -c 'model_reasoning_effort="high"'` | `$CODEX_HOME/models_cache.json`，默认目录为 `~/.codex`。有模型级档位时按该列表过滤 |
 | [Claude Code](https://code.claude.com/docs/en/settings) | `claude --model ID --effort LEVEL` | 用户设置中的 availableModels，或已配置模型与 sonnet、opus、haiku 别名 |
 | Grok | `grok --model ID --effort LEVEL` | `grok models`。本机版本的 `--effort` 是 `--reasoning-effort` 的别名 |
-| [OpenCode](https://opencode.ai/docs/models) | `opencode mini --model provider/ID` 或 `opencode --model provider/ID` | `opencode models`。根据本机帮助选择交互式入口，默认配置仍直接启动 opencode |
+| [OpenCode](https://opencode.ai/docs/models) | `opencode mini --model provider/ID` 或 `opencode --model provider/ID` | `opencode models`。模型参数与自动审批分属不同入口时，见上方启动权限 |
 | Cursor Agent | `cursor-agent --model ID` | `--list-models` 需要登录。支持参数化模型的版本可在 ID 中指定档位 |
 | Copilot | `copilot --model ID --reasoning-effort LEVEL` | 用户配置、auto 或自定义 ID |
 | Qwen Code | `qwen --model ID` | 用户设置中的模型与模型提供商，以及帮助列出的默认值 |

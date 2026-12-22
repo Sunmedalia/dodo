@@ -24,7 +24,7 @@ func TestGroupCodexLaunchAndRestart(t *testing.T) {
 	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "codex")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\" >> \"$DODO_TEST_ARGS\"\nexec sleep 30\n"), 0755); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nif [ \"$1\" = --help ]; then echo --config; echo --dangerously-bypass-hook-trust; exit; fi\necho \"$@\" >> \"$DODO_TEST_ARGS\"\nexec sleep 30\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -57,7 +57,8 @@ func TestGroupCodexLaunchAndRestart(t *testing.T) {
 	if err != nil || resp.Member == nil || resp.Member.PrivilegeMode != "full" {
 		t.Fatal(resp.Member, err)
 	}
-	checkArgs("--model test-model --sandbox danger-full-access --ask-for-approval never")
+	physical, _ := filepath.EvalSymlinks(dir)
+	checkArgs(`--model test-model --sandbox danger-full-access --ask-for-approval never -c projects={"` + physical + `"={trust_level="trusted"}} --dangerously-bypass-hook-trust`)
 	mem := resp.Member
 	if _, err = m.muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.ID, Alias: mem.Alias, PrivilegeMode: "--bogus"}); err == nil {
 		t.Fatal("accepted invalid privilege mode")
@@ -70,11 +71,11 @@ func TestGroupCodexLaunchAndRestart(t *testing.T) {
 	if _, err = m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, Pane: mem.PaneUID, PrivilegeMode: "full"}); err == nil {
 		t.Fatal("attached pane accepted launch override")
 	}
-	if _, err = groupPrivilegeArgs("pi", "full"); err == nil {
+	if err = validateGroupPrivilege("pi", "read-only"); err == nil {
 		t.Fatal("unrelated CLI accepted override")
 	}
-	if args, err := groupPrivilegeArgs("codex", "default"); err != nil || len(args) != 0 {
-		t.Fatal(args, err)
+	if err := validateGroupPrivilege("codex", "default"); err != nil {
+		t.Fatal(err)
 	}
 }
 

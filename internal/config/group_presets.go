@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -281,13 +282,9 @@ func ValidateGroupPresets(presets map[string]GroupPreset) error {
 				return fmt.Errorf("groupPresets.%s.members[%d].worktree: must be shared, worktree, or new", rawID, i)
 			}
 			if pm := strings.TrimSpace(m.PrivilegeMode); pm != "" {
-				if !strings.EqualFold(strings.TrimSpace(m.Agent), "codex") {
-					return fmt.Errorf("groupPresets.%s.members[%d].privilegeMode: unsupported for %s", rawID, i, m.Agent)
-				}
-				switch pm {
-				case "full", "workspace-write", "read-only", "default":
-				default:
-					return fmt.Errorf("groupPresets.%s.members[%d].privilegeMode: must be full, workspace-write, read-only, or default", rawID, i)
+				agent := strings.ToLower(strings.TrimSpace(m.Agent))
+				if !slices.Contains(GroupPrivilegeModes(agent), pm) {
+					return fmt.Errorf("groupPresets.%s.members[%d].privilegeMode: unsupported mode %q for %s", rawID, i, pm, agent)
 				}
 			}
 		}
@@ -304,4 +301,20 @@ func cloneGroupPresetsMap(m map[string]GroupPreset) map[string]GroupPreset {
 		out[k] = v.Clone()
 	}
 	return out
+}
+
+// GroupPrivilegeModes lists launch choices for managed external agents, default first.
+// Attached panes and the native agent have their own permission policies.
+func GroupPrivilegeModes(agent string) []string {
+	switch agent {
+	case "codex":
+		return []string{"full", "workspace-write", "read-only", "default"}
+	case "omp", "grok", "kilo":
+		// Discovered separately from the external hook registry.
+	default:
+		if len(HarnessBinaries(agent)) == 0 {
+			return nil
+		}
+	}
+	return []string{"full", "default"}
 }

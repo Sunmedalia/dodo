@@ -25,7 +25,7 @@ func TestGroupCLICritiqueAndCouncil(t *testing.T) {
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:        root,
 		Config:      config.Default(),
-		InboxPath:   filepath.Join(root, "inbox.jsonl"),
+		InboxPath:   filepath.Join(root, "inbox", "council.jsonl"),
 		SkipTermPTY: true,
 	})
 	defer mgr.Close()
@@ -60,14 +60,19 @@ func TestGroupCLICritiqueAndCouncil(t *testing.T) {
 		return code, out.String(), err
 	}
 
-	// Stage 1 via engine so we can settle deterministically.
-	r1, err := eng.PostMessage(group.PostInput{GroupRef: g.ID, SenderType: group.SenderHuman, Body: "@alice @bob check"})
+	// Seed the real store without dispatching to the fixture's offline panes.
+	// The CLI calls below still go through the live daemon.
+	seed := group.NewEngine(eng.Store(), nil)
+	r1, err := seed.PostMessage(group.PostInput{GroupRef: g.ID, SenderType: group.SenderHuman, Body: "@alice @bob check"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(r1.Dispatches) != 2 {
+		t.Fatalf("expected 2 initial dispatches, got %d", len(r1.Dispatches))
+	}
 	for _, d := range r1.Dispatches {
-		if _, _, _, err := eng.SettleReply(group.SettleInput{DispatchID: d.ID, Body: "finding from " + d.MemberAlias}); err != nil {
-			t.Fatal(err)
+		if _, disp, settled, err := seed.SettleReply(group.SettleInput{DispatchID: d.ID, Body: "finding from " + d.MemberAlias}); err != nil || !settled {
+			t.Fatalf("seed reply for %s: status=%s err=%v", d.MemberAlias, disp.Status, err)
 		}
 	}
 

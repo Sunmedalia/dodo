@@ -1062,11 +1062,12 @@ func TestGroupIndependentRailState(t *testing.T) {
 
 func TestGroupCodexPrivilegePicker(t *testing.T) {
 	a, _ := newTestGroupApp(t)
+	options := []string{"full", "workspace-write", "read-only", "default"}
 	check := func(want string) {
 		t.Helper()
 		for _, field := range a.formModal.Fields {
 			if field.Key == "privilegeMode" {
-				if want == "" || field.TextValue() != want || !field.picker || !slices.Equal(field.Options, []string{"full", "workspace-write", "read-only", "default"}) {
+				if want == "" || field.TextValue() != want || !field.picker || !slices.Equal(field.Options, options) {
 					t.Fatalf("expected %q, got %+v", want, field)
 				}
 				return
@@ -1081,12 +1082,19 @@ func TestGroupCodexPrivilegePicker(t *testing.T) {
 	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "workspace-write"})
 	check("workspace-write")
 	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned})
-	check("default")
+	check("full")
 	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "legacy-unknown"})
 	check("default")
 	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceAttached})
 	check("")
 	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "running_pane"})
+	check("")
+	options = []string{"full", "default"}
+	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "agy", Kind: "installed_cli"})
+	check("full")
+	a.editGroupMember(group.Member{AgentID: "claude", Source: group.SourceSpawned, PrivilegeMode: "default"})
+	check("default")
+	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "dodo", Kind: "native"})
 	check("")
 }
 

@@ -213,12 +213,15 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	newModel := mem.ModelOverride
 	newEffort := mem.ReasoningEffort
 	newPrivilege := mem.PrivilegeMode
+	if req.Restart && mem.Source == group.SourceSpawned {
+		newPrivilege = groupLaunchPrivilege(mem.AgentID, newPrivilege)
+	}
 	if req.PrivilegeMode != nil {
 		newPrivilege = strings.TrimSpace(*req.PrivilegeMode)
 		if newPrivilege == "" {
 			return group.Member{}, fmt.Errorf("unsupported privilege mode %q for %s", *req.PrivilegeMode, mem.AgentID)
 		}
-		if _, err := groupPrivilegeArgs(mem.AgentID, newPrivilege); err != nil {
+		if err := validateGroupPrivilege(mem.AgentID, newPrivilege); err != nil {
 			return group.Member{}, err
 		}
 	}
@@ -373,7 +376,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	if worktreeChanged {
 		wsUIDHint = ""
 	}
-	targetPane, wsUID, sess, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
+	targetPane, wsUID, binding, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
 		group:            g,
 		memberID:         mem.ID,
 		alias:            newAlias,
@@ -431,8 +434,8 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		return group.Member{}, err
 	}
 	bindGroupSession(eng.Store(), disp, rebound, targetPane)
-	if targetPane.Kind == PaneTerminal && sess != nil {
-		disp.bindTerminal(rebound.ID, groupTerminalBinding{uid: rebound.PaneUID, session: sess})
+	if binding != nil {
+		disp.bindTerminal(rebound.ID, *binding)
 	}
 	if oldPaneID > 0 && oldPaneID != targetPane.ID && m.CanClosePane(oldPaneID) {
 		_ = m.ClosePane(oldPaneID)

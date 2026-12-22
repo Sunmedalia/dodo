@@ -239,6 +239,9 @@ func (m *WorkspaceManager) enrichMembers(groupID string, members []group.Member)
 	out := make([]group.Member, len(members))
 	for i, mem := range members {
 		mem.EffectiveModel = mem.ModelOverride
+		if b := bindings[mem.ID]; b.uid == mem.PaneUID {
+			mem.LaunchWarning = b.launchWarning
+		}
 		mem.EffectiveEffort = mem.ReasoningEffort
 		if d, ok := dispByMember[mem.ID]; ok {
 			switch d.Status {
@@ -575,7 +578,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		return group.Member{}, err
 	}
 	if source == group.SourceSpawned {
-		if _, err := groupPrivilegeArgs(agentID, req.PrivilegeMode); err != nil {
+		if err := validateGroupPrivilege(agentID, req.PrivilegeMode); err != nil {
 			return group.Member{}, err
 		}
 	}
@@ -677,9 +680,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 	}
 
 	// Spawn mode.
-	if agentID == "codex" && req.PrivilegeMode == "" {
-		req.PrivilegeMode = "full"
-	}
+	req.PrivilegeMode = groupLaunchPrivilege(agentID, req.PrivilegeMode)
 	if agentID == "" {
 		return group.Member{}, errors.New("agentId is required to spawn a group member")
 	}
@@ -693,7 +694,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		displayName = "Dodo"
 	}
 
-	targetPane, wsUID, sess, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
+	targetPane, wsUID, binding, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
 		group:            g,
 		memberID:         memberID,
 		alias:            alias,
@@ -734,8 +735,8 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		return group.Member{}, err
 	}
 	bindGroupSession(eng.Store(), disp, mem, targetPane)
-	if targetPane.Kind == PaneTerminal && sess != nil {
-		disp.bindTerminal(mem.ID, groupTerminalBinding{uid: mem.PaneUID, session: sess})
+	if binding != nil {
+		disp.bindTerminal(mem.ID, *binding)
 	}
 	if mem.Alias != alias {
 		m.mu.Lock()
@@ -760,7 +761,7 @@ type groupSpawnSpec struct {
 	managedHidden    bool
 }
 
-func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupSpawnSpec) (*Pane, string, *terminal.Session, error) {
+func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupSpawnSpec) (*Pane, string, *groupTerminalBinding, error) {
 	agentID := strings.ToLower(strings.TrimSpace(spec.agentID))
 	if agentID == "" {
 		return nil, "", nil, errors.New("agentId is required to spawn a group member")
@@ -772,11 +773,10 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	if err != nil {
 		return nil, "", nil, err
 	}
-	privilegeArgs, err := groupPrivilegeArgs(agentID, spec.privilegeMode)
-	if err != nil {
+	if err := validateGroupPrivilege(agentID, spec.privilegeMode); err != nil {
 		return nil, "", nil, err
 	}
-	args = append(args, privilegeArgs...)
+
 	if providerOverride != "" || (agentID == config.NativeAgentID && modelOverride != "") {
 		if agentID != config.NativeAgentID || providerOverride == "" || modelOverride == "" {
 			return nil, "", nil, errors.New("a model override requires a new Dodo agent and provider/model")
@@ -918,13 +918,19 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	}
 	kind := PaneAgent
 	var starts []terminalStart
+	var binding *groupTerminalBinding
 	if agentID != config.NativeAgentID {
 		kind = PaneTerminal
 		opts.program = binPath
 		opts.programArgs = args
 		opts.startQueue = &starts
-		if modelOverride != "" && agentID == "opencode" {
-			opts.programArgs = openCodeInteractiveArgs(ctx, binPath, args)
+		warning := configureGroupLaunch(ctx, &opts, agentID, spec.privilegeMode, ws.Root, modelOverride)
+		if err := ctx.Err(); err != nil {
+			return nil, "", nil, err
+		}
+		binding = &groupTerminalBinding{uid: paneUID, launchWarning: warning}
+		if spec.privilegeMode == "full" {
+			binding.approvalTimeout = groupApprovalTimeout
 		}
 		if modelOverride != "" && agentID == "goose" {
 			opts.ExtraEnv = append(opts.ExtraEnv, "GOOSE_MODEL="+modelOverride)
@@ -934,7 +940,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 			if err != nil {
 				return nil, "", nil, err
 			}
-			opts.programArgs = []string{"--settings", path}
+			opts.programArgs = append(opts.programArgs, "--settings", path)
 			opts.cleanupProgram = func() { _ = os.Remove(path) }
 			defer func() {
 				if len(starts) == 0 {
@@ -972,7 +978,6 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	m.mu.Lock()
 	targetPane.OwnerGroupID = g.ID
 	m.mu.Unlock()
-	var sess *terminal.Session
 	if kind == PaneTerminal {
 		for _, st := range starts {
 			st.run(ctx)
@@ -992,7 +997,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 		}
 		m.mu.RLock()
 		if tab := targetPane.ActiveTerminal(); tab != nil {
-			sess = tab.ActiveSession()
+			binding.session = tab.ActiveSession()
 		}
 		m.mu.RUnlock()
 	} else if modelOverride != "" || reasoningEffort != "" {
@@ -1010,7 +1015,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 			return nil, "", nil, errors.Join(fmt.Errorf("set group member model: %w", err), m.ClosePane(targetPane.ID))
 		}
 	}
-	return targetPane, wsUID, sess, nil
+	return targetPane, wsUID, binding, nil
 }
 
 // A group-created native agent owns its session. Attached agents may have
@@ -1176,11 +1181,17 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 	if err != nil {
 		return group.Member{}, err
 	}
+	// Adopt the new default on the next managed launch, never on attach.
+	if mem.Source == group.SourceSpawned {
+		mem.PrivilegeMode = groupLaunchPrivilege(mem.AgentID, mem.PrivilegeMode)
+	} else if len(config.GroupPrivilegeModes(mem.AgentID)) > 0 {
+		mem.PrivilegeMode = "default"
+	}
 	managedHidden := mem.ManagedHidden
 	if forceHidden != nil {
 		managedHidden = *forceHidden
 	}
-	targetPane, wsUID, sess, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
+	targetPane, wsUID, binding, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
 		group:            g,
 		memberID:         mem.ID,
 		alias:            mem.Alias,
@@ -1223,6 +1234,7 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 		target.WorkspaceUID = wsUID
 		target.Source = group.SourceSpawned
 		target.ManagedHidden = managedHidden
+		target.PrivilegeMode = mem.PrivilegeMode
 		return nil
 	})
 	if err != nil {
@@ -1230,8 +1242,8 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 		return group.Member{}, err
 	}
 	bindGroupSession(eng.Store(), disp, updated, targetPane)
-	if targetPane.Kind == PaneTerminal && sess != nil {
-		disp.bindTerminal(updated.ID, groupTerminalBinding{uid: updated.PaneUID, session: sess})
+	if binding != nil {
+		disp.bindTerminal(updated.ID, *binding)
 	}
 	if oldPaneID > 0 && oldPaneID != targetPane.ID && m.CanClosePane(oldPaneID) {
 		_ = m.ClosePane(oldPaneID)

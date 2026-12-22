@@ -120,8 +120,8 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 			fields = append(fields, newSelectField("effort", "Reasoning effort", append([]string{"Default"}, efforts...), 0))
 		}
 		fields = append(fields, newSelectField("worktree", "Workspace", []string{"Shared workspace", "New Git worktree"}, 0))
-		if cand.AgentID == "codex" {
-			fields = append(fields, codexPrivilegeField("full"))
+		if modes := config.GroupPrivilegeModes(cand.AgentID); len(modes) > 0 {
+			fields = append(fields, groupPrivilegeField(modes, modes[0]))
 		}
 		fields = append(fields, newToggleField("hidden", "Keep pane hidden (background)", true))
 	}
@@ -179,7 +179,11 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 						return
 					}
 					a.groupList = sidebarGroupList{}
-					a.Toast(fmt.Sprintf("Added @%s (%s)", mem.Alias, mem.AgentID))
+					msg := fmt.Sprintf("Added @%s (%s)", mem.Alias, mem.AgentID)
+					if mem.LaunchWarning != "" {
+						msg += " · " + mem.LaunchWarning
+					}
+					a.Toast(msg)
 				})
 			})
 			return nil
@@ -712,6 +716,9 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 	body := []string{"Agent: " + m.AgentID}
 	if model != "" {
 		body = append(body, "Model: "+model)
+	}
+	if m.LaunchWarning != "" {
+		body = append(body, "Launch warning: "+m.LaunchWarning)
 	}
 	if m.PrivilegeMode != "" {
 		body = append(body, "Privilege mode (launch): "+m.PrivilegeMode)
