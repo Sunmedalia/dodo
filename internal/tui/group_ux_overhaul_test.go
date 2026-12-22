@@ -373,3 +373,158 @@ func TestGroupCategorizedSlashMenuAndNoArgModals(t *testing.T) {
 	}
 	_ = time.Now()
 }
+
+func TestGroupReviewFixesRegressions(t *testing.T) {
+	a, scr, _, _ := newTestApp(t, 150, 32)
+	a.openGroupPane()
+	ws := a.mgr.ActiveWorkspace()
+	p := ws.ActivePane()
+	v := a.groupView(p.ID)
+	e, err := a.mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := group.NewEngine(e.Store(), nil)
+	for _, alias := range []string{"dodo", "claude", "codex"} {
+		if _, err := e.Store().AddMember(group.Member{
+			GroupID: v.groupID,
+			Alias:   alias,
+			AgentID: alias,
+			PaneUID: "pn_" + alias,
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Fix 1 (P1): Tasks filter with 0 task messages and 1 active non-task dispatch
+	// must show empty-filter recovery state instead of a blank timeline.
+	r1, err := stub.PostMessage(group.PostInput{GroupRef: v.groupID, SenderType: group.SenderHuman, Body: "@claude check code"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = stub.MarkDispatchStatus(r1.Dispatches[0].ID, group.DispatchWorking, "")
+	v.timelineFilter = groupFilterTasks
+	a.Draw()
+	tasksTxt := screenText(scr)
+	if !strings.Contains(tasksTxt, "No task or council events yet") || !strings.Contains(tasksTxt, "[Show all messages]") {
+		t.Fatalf("expected empty Tasks filter recovery prompt when non-task dispatch active:\n%s", tasksTxt)
+	}
+
+	// Fix 2 (P1): First frame after new decision & task shows updated Key 1 / Tasks 1 counts in scope bar immediately.
+	v.timelineFilter = groupFilterAll
+	if _, err := stub.PostMessage(group.PostInput{
+		GroupRef:   v.groupID,
+		SenderType: group.SenderHuman,
+		ReplyToRef: r1.Message.Code,
+		Intent:     "decision",
+		Body:       "Use Option A",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := stub.PostMessage(group.PostInput{GroupRef: v.groupID, SenderType: group.SenderHuman, Body: "Round two start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stub.PostMessage(group.PostInput{
+		GroupRef:   v.groupID,
+		SenderType: group.SenderSystem,
+		ReplyToRef: r1.Message.Code,
+		Intent:     "task",
+		Body:       "Created · codex · task tsk_9",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.Draw()
+	firstFrame := screenText(scr)
+	if !strings.Contains(firstFrame, "Key 1") || !strings.Contains(firstFrame, "Tasks 1") {
+		t.Fatalf("expected fresh Key 1 / Tasks 1 counts on first frame in scope bar:\n%s", firstFrame)
+	}
+
+	// Fix 5 (P2): Interleaved reply (task in Round #1 after Round #2) must NOT label divider with child intent "task".
+	if strings.Contains(firstFrame, fmt.Sprintf("Round #%d · task", r1.Message.GroupSeq)) ||
+		strings.Contains(firstFrame, fmt.Sprintf("Round #%d ·", r1.Message.GroupSeq)+" task") {
+		t.Fatalf("expected interleaved child intent excluded from round divider:\n%s", firstFrame)
+	}
+	_ = r2
+
+	// Fix 4 (P2): /help omits itself and inserts /stop into composer instead of firing immediately.
+	a.handleGroupSlashCmd(p, v, "/help", "")
+	if a.modal == nil {
+		t.Fatal("expected /help modal")
+	}
+	var stopItem *ModalItem
+	for i := range a.modal.Items {
+		it := &a.modal.Items[i]
+		if it.Label == "/help" {
+			t.Fatal("expected /help omitted from its own modal")
+		}
+		if it.Label == "/stop" {
+			stopItem = it
+		}
+	}
+	if stopItem == nil {
+		t.Fatal("expected /stop entry in /help modal")
+	}
+	v.input = nil
+	stopItem.Action()
+	if string(v.input) != "/stop " {
+		t.Fatalf("expected /stop from /help to insert into composer, got %q", string(v.input))
+	}
+	// Dispatch must still be working (not stopped).
+	if d, derr := e.Store().GetDispatch(r1.Dispatches[0].ID); derr != nil || d.Status != group.DispatchWorking {
+		t.Fatalf("expected /stop from /help NOT to cancel active dispatch, got %+v err=%v", d, derr)
+	}
+	a.dismissAllModals()
+
+	// Fix 6 (P2): Honest autocomplete footer hint.
+	g, _ := e.Store().GetGroup(v.groupID)
+	members, _ := e.Store().ListMembers(v.groupID)
+	v.input = []rune("/s")
+	v.cursor = len(v.input)
+	a.updateGroupAutocomplete(ws, p, v)
+	if hint, _ := a.groupPreview(v, g, members, 80); !strings.Contains(hint, "Tab/Enter complete") {
+		t.Fatalf("expected 'Tab/Enter complete' for prefix '/s', got %q", hint)
+	}
+	v.input = []rune("/help")
+	v.cursor = len(v.input)
+	a.updateGroupAutocomplete(ws, p, v)
+	if hint, _ := a.groupPreview(v, g, members, 80); !strings.Contains(hint, "Enter run") {
+		t.Fatalf("expected 'Enter run' for exact directRun '/help', got %q", hint)
+	}
+
+	// Fix 7 (P2): /council defaults non-chair reviewers in 3-member group [dodo, claude, codex].
+	a.openGroupCouncilModal(v)
+	if a.formModal == nil {
+		t.Fatal("expected /council form modal")
+	}
+	var revVal, chairVal string
+	for _, f := range a.formModal.Fields {
+		if f.Key == "reviewers" {
+			revVal = f.TextValue()
+		}
+		if f.Key == "chair" {
+			chairVal = f.TextValue()
+		}
+	}
+	if chairVal != "@dodo" || revVal != "@claude @codex" {
+		t.Fatalf("expected chair=@dodo and reviewers='@claude @codex', got chair=%q reviewers=%q", chairVal, revVal)
+	}
+	a.dismissAllModals()
+
+	// Fix 7 (P2): /round picker highlights focused round via v.roundRef even when v.round is nil.
+	v.roundRef = r1.Message.Code
+	v.round = nil
+	a.openGroupRoundPickerModal(v)
+	if a.modal == nil {
+		t.Fatal("expected /round picker modal")
+	}
+	foundFocused := false
+	for _, it := range a.modal.Items {
+		if strings.Contains(it.Label, fmt.Sprintf("Round #%d", r1.Message.GroupSeq)) && it.Active && it.Badge == "focused" {
+			foundFocused = true
+		}
+	}
+	if !foundFocused {
+		t.Fatalf("expected Round #%d highlighted as focused even when v.round==nil: %+v", r1.Message.GroupSeq, a.modal.Items)
+	}
+}

@@ -291,16 +291,19 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 
 	// Inline clickable filter chips (All | Key | Tasks).
 	if v != nil && end-x >= 17 {
-		sep := "  "
+		sep := " │ "
+		if a.ascii {
+			sep = " | "
+		}
 		if end-x < 24 {
 			sep = " "
 		}
 		keyLabel := "Key"
-		if v.keyCount > 0 && end-x >= 60 {
+		if v.keyCount > 0 && end-x >= 44 {
 			keyLabel = fmt.Sprintf("Key %d", v.keyCount)
 		}
 		tasksLabel := "Tasks"
-		if v.taskCount > 0 && end-x >= 66 {
+		if v.taskCount > 0 && end-x >= 50 {
 			tasksLabel = fmt.Sprintf("Tasks %d", v.taskCount)
 		}
 		chips := []struct {
@@ -311,15 +314,25 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 			{groupFilterKey, keyLabel},
 			{groupFilterTasks, tasksLabel},
 		}
-		needW := 2
+		needW := displayWidth(sep)
 		for i, c := range chips {
 			if i > 0 {
 				needW += 1
 			}
 			needW += displayWidth(c.text)
 		}
+		if end-x < needW {
+			sep = " "
+			needW = 1
+			for i, c := range chips {
+				if i > 0 {
+					needW += 1
+				}
+				needW += displayWidth(c.text)
+			}
+		}
 		if end-x >= needW {
-			x += displayWidth(sep)
+			x += a.put(x, r.Y, end-x, sep, base.Foreground(a.palette.Border))
 			for i, c := range chips {
 				if i > 0 {
 					x++

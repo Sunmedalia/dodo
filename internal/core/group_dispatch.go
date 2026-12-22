@@ -874,7 +874,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			body, complete := parseMarkedGroupReply(dispID, preCap.Text, text)
 			d.updateGroupPreview(paneUID, dispID, body)
 			if body == "" {
-				act := extractExternalLiveActivity(member.AgentID, preCap.Text, text)
+				act := extractExternalLiveActivity(dispID, member.AgentID, preCap.Text, text)
 				d.updateGroupActivity(paneUID, dispID, act)
 			} else {
 				d.updateGroupActivity(paneUID, dispID, "")

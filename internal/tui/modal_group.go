@@ -1119,7 +1119,7 @@ func (a *App) openGroupHelpModal(p *core.Pane, v *groupPaneView) {
 	for _, cat := range groupCmdCategoryOrder {
 		items = append(items, ModalItem{Section: true, Label: string(cat)})
 		for _, c := range groupSlashCmds {
-			if c.category != cat {
+			if c.category != cat || c.name == "/help" {
 				continue
 			}
 			cmd := c
@@ -1127,13 +1127,20 @@ func (a *App) openGroupHelpModal(p *core.Pane, v *groupPaneView) {
 			if cmd.secondary {
 				badge = "alias"
 			}
+			runSafe := false
+			switch cmd.name {
+			case "/add", "/members", "/policy", "/switch", "/new", "/round", "/filter", "/search",
+				"/council", "/topic", "/decision", "/decisions", "/task", "/tasks",
+				"/summarize", "/remove", "/admin", "/retry", "/presets", "/archive", "/clear":
+				runSafe = true
+			}
 			items = append(items, ModalItem{
 				Label:  cmd.name,
 				Detail: cmd.desc,
 				Badge:  badge,
 				Value:  cmd.name + " " + cmd.usage + " " + cmd.desc + " " + string(cmd.category),
 				Action: func() {
-					if cmd.directRun && cmd.name != "/critique" && cmd.name != "/export" {
+					if runSafe {
 						a.handleGroupSlashCmd(p, v, cmd.name, "")
 						return
 					}
@@ -1233,7 +1240,8 @@ func (a *App) openGroupRoundPickerModal(v *groupPaneView) {
 			badge = fmt.Sprintf("%d replied", summary.Replied)
 			tone = toneSuccess
 		}
-		active := currentRoot > 0 && currentRoot == summary.RootSeq
+		active := (currentRoot > 0 && currentRoot == summary.RootSeq) ||
+			(v.roundRef != "" && (v.roundRef == summary.RootCode || v.roundRef == strconv.FormatInt(summary.RootSeq, 10)))
 		if active {
 			badge = "focused"
 			tone = toneAccent
@@ -1285,7 +1293,6 @@ func (a *App) openGroupCouncilModal(v *groupPaneView) {
 		a.Toast(fmt.Sprintf("Council requires at least %d members · use /add first", group.MinCritiqueResponses))
 		return
 	}
-	defaultReviewers := "@" + members[0].Alias + " @" + members[1].Alias
 	chairOpts := make([]string, 0, len(members))
 	chairIdx := len(members) - 1
 	for i, m := range members {
@@ -1294,6 +1301,17 @@ func (a *App) openGroupCouncilModal(v *groupPaneView) {
 			chairIdx = i
 		}
 	}
+	var revDefaults []string
+	for i, m := range members {
+		if i == chairIdx && len(members) > group.MinCritiqueResponses {
+			continue
+		}
+		revDefaults = append(revDefaults, "@"+m.Alias)
+		if len(revDefaults) == group.MinCritiqueResponses {
+			break
+		}
+	}
+	defaultReviewers := strings.Join(revDefaults, " ")
 	fm := &FormModal{
 		Title:       "Start 3-Stage Council Review",
 		Subtitle:    "Stage 1 independent → Stage 2 blind critique → Stage 3 chair synthesis",

@@ -77,14 +77,36 @@ func TestExtractExternalLiveActivityFiltering(t *testing.T) {
 		"› ",
 		"esc to interrupt",
 	}, "\n")
-	if got := extractExternalLiveActivity("codex", before, after); got != "Thinking about concurrency locks in dispatcher" {
+	if got := extractExternalLiveActivity("gdsp_1", "codex", before, after); got != "Thinking about concurrency locks in dispatcher" {
 		t.Fatalf("unexpected activity: %q", got)
 	}
 
 	// Markers and chrome only -> empty string.
 	onlyChrome := before + "BEGIN-gdsp_abc123\nEND-gdsp_abc123\n---\n> \n"
-	if got := extractExternalLiveActivity("agy", before, onlyChrome); got != "" {
+	if got := extractExternalLiveActivity("gdsp_abc123", "agy", before, onlyChrome); got != "" {
 		t.Fatalf("expected empty activity for markers/chrome, got %q", got)
+	}
+
+	// Unchanged screen -> empty string.
+	if got := extractExternalLiveActivity("gdsp_1", "codex", before, before); got != "" {
+		t.Fatalf("expected empty activity when unchanged, got %q", got)
+	}
+
+	// Codex folded prompt / scrollback without </group_context> must skip stale
+	// beforeTail lines and CLI footer chrome.
+	staleBefore := "Previous completed answer from last round\n88% left\n? for shortcuts"
+	foldedAfter := "Previous completed answer from last round\n[Pasted Content 900 chars]\n85% left\n? for shortcuts\nshift+tab to cycle"
+	if got := extractExternalLiveActivity("gdsp_2", "codex", staleBefore, foldedAfter); got != "" {
+		t.Fatalf("expected stale line and footer chrome ignored, got %q", got)
+	}
+	foldedWithReal := foldedAfter + "\n• Inspecting router middleware"
+	if got := extractExternalLiveActivity("gdsp_2", "codex", staleBefore, foldedWithReal); got != "Inspecting router middleware" {
+		t.Fatalf("expected real activity line extracted after folded prompt, got %q", got)
+	}
+	// dispatch="..." fallback when </group_context> scrolled off.
+	scrolled := `dispatch="gdsp_3" from human` + "\n• Running focused check\n? for shortcuts"
+	if got := extractExternalLiveActivity("gdsp_3", "codex", staleBefore, scrolled); got != "Running focused check" {
+		t.Fatalf("expected dispatch fallback activity, got %q", got)
 	}
 }
 

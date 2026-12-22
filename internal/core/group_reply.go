@@ -271,24 +271,56 @@ func (d *groupDispatcher) updateGroupActivity(uid, id, activity string) {
 // extractExternalLiveActivity extracts the most recent meaningful progress or
 // thinking status line emitted after the group prompt boundary, excluding
 // echoed prompt text, terminal chrome, composer prompts, and delivery markers.
-func extractExternalLiveActivity(agentID, before, after string) string {
+func extractExternalLiveActivity(dispID, agentID, before, after string) string {
 	_ = agentID
 	cleanAfter := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(after, ""), "\r\n", "\n")
 	if cleanAfter == "" {
 		return ""
 	}
+	cleanBefore := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(before, ""), "\r\n", "\n")
+	if cleanAfter == cleanBefore {
+		return ""
+	}
+	useBeforeTail := false
 	if idx := strings.LastIndex(cleanAfter, "</group_context>"); idx >= 0 {
 		cleanAfter = cleanAfter[idx+len("</group_context>"):]
-	} else if before != "" {
-		cleanBefore := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(before, ""), "\r\n", "\n")
-		if strings.HasPrefix(cleanAfter, cleanBefore) {
+	} else if dispID != "" {
+		if idx := strings.LastIndex(cleanAfter, `dispatch="`+dispID+`"`); idx >= 0 {
+			rest := cleanAfter[idx:]
+			if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+				cleanAfter = rest[nl+1:]
+			} else {
+				return ""
+			}
+		} else if cleanBefore != "" && strings.HasPrefix(cleanAfter, cleanBefore) {
 			cleanAfter = cleanAfter[len(cleanBefore):]
+		} else {
+			useBeforeTail = true
+		}
+	} else if cleanBefore != "" && strings.HasPrefix(cleanAfter, cleanBefore) {
+		cleanAfter = cleanAfter[len(cleanBefore):]
+	} else {
+		useBeforeTail = true
+	}
+
+	var beforeTail map[string]bool
+	if useBeforeTail && cleanBefore != "" {
+		beforeLines := strings.Split(cleanBefore, "\n")
+		beforeTail = make(map[string]bool, 25)
+		for i := len(beforeLines) - 1; i >= 0 && len(beforeTail) < 25; i-- {
+			if bl := strings.TrimSpace(beforeLines[i]); bl != "" {
+				beforeTail[bl] = true
+			}
 		}
 	}
+
 	lines := strings.Split(cleanAfter, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		raw := strings.TrimSpace(lines[i])
 		if raw == "" {
+			continue
+		}
+		if beforeTail != nil && beforeTail[raw] {
 			continue
 		}
 		if isChromeOrDividerLine(raw) || isBarePromptLine(raw) {
@@ -299,6 +331,15 @@ func extractExternalLiveActivity(agentID, before, after string) string {
 		}
 		low := strings.ToLower(raw)
 		if strings.Contains(low, "esc to interrupt") ||
+			strings.Contains(low, "? for shortcuts") ||
+			strings.Contains(low, "context left") ||
+			strings.Contains(low, "% left") ||
+			strings.Contains(low, "[pasted content") ||
+			strings.Contains(low, "shift+tab") ||
+			strings.Contains(low, "ctrl+c to") ||
+			strings.Contains(low, "esc to cancel") ||
+			strings.Contains(low, "enter to confirm") ||
+			strings.Contains(low, "enter to select") ||
 			strings.Contains(raw, "BEGIN-gdsp_") ||
 			strings.Contains(raw, "END-gdsp_") ||
 			strings.Contains(raw, "PASS-gdsp_") ||

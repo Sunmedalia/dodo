@@ -180,6 +180,8 @@ type groupPaneView struct {
 	cachedDispatches    []group.Dispatch
 	cachedRound         *group.Round
 	cachedDecisionCount int
+	cachedKeyCount      int
+	cachedTaskCount     int
 	cachedHasMore       bool
 }
 
@@ -313,6 +315,8 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		v.round = v.cachedRound
 		v.timelineDispatches = v.cachedDispatches
 		v.decisionCount = v.cachedDecisionCount
+		v.keyCount = v.cachedKeyCount
+		v.taskCount = v.cachedTaskCount
 		v.hasMoreHistory = v.cachedHasMore
 		if len(v.cachedMsgs) > 0 {
 			v.lastEarliestSeq = v.cachedMsgs[0].GroupSeq
@@ -342,6 +346,9 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		v.cachedDispatches = v.timelineDispatches
 		v.cachedRound = v.round
 		v.cachedDecisionCount = v.decisionCount
+		v.keyCount, v.taskCount = countGroupTimelineCategories(cmsgs)
+		v.cachedKeyCount = v.keyCount
+		v.cachedTaskCount = v.taskCount
 		v.cachedHasMore = chasMore
 	}
 	if r, rerr := eng.Store().Round(g.ID, v.roundRef); rerr == nil {

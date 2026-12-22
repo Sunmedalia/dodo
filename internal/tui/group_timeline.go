@@ -83,6 +83,25 @@ func classifyGroupMessage(m group.Message, intentByCode map[string]string) group
 	}
 }
 
+func countGroupTimelineCategories(msgs []group.Message) (keyCount, taskCount int) {
+	if len(msgs) == 0 {
+		return 0, 0
+	}
+	intentByCode := make(map[string]string, len(msgs))
+	for _, m := range msgs {
+		intentByCode[m.Code] = m.Intent
+	}
+	for _, m := range msgs {
+		switch classifyGroupMessage(m, intentByCode) {
+		case msgKindDecision, msgKindSummary:
+			keyCount++
+		case msgKindTask, msgKindCouncilStage:
+			taskCount++
+		}
+	}
+	return keyCount, taskCount
+}
+
 func isWinnerCancelledError(errText string) bool {
 	return strings.HasPrefix(errText, "answered by @") ||
 		strings.HasPrefix(errText, "claimed by @") ||
@@ -203,7 +222,8 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 		}
 	}
 
-	if len(msgs) > 0 && len(filtered) == 0 && len(activeDisps) == 0 {
+	showLive := v.timelineFilter != groupFilterTasks && len(activeDisps) > 0
+	if len(msgs) > 0 && len(filtered) == 0 && !showLive {
 		v.lastTotal, v.scrollLines, v.anchorScroll = 0, 0, 0
 		a.drawGroupEmptyFilter(r, v)
 		return
@@ -252,12 +272,16 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			if total > 0 && !(showLoadEarlier && total == 1) {
 				total++
 			}
+			divIntent := ""
+			if m.GroupSeq == m.RoundSeq {
+				divIntent = m.Intent
+			}
 			blocks = append(blocks, groupMessageBlock{
 				isDivider: true,
 				top:       total,
 				roundDivider: &groupRoundDivider{
 					roundSeq: m.RoundSeq,
-					intent:   m.Intent,
+					intent:   divIntent,
 					ts:       m.CreatedAt,
 				},
 			})
@@ -332,7 +356,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 
 	// Live in-flight cards for ALL active (non-terminal) dispatches.
 	// They never enter v.rendered or expose copy/reply actions.
-	if v.timelineFilter != groupFilterTasks {
+	if showLive {
 		for _, d := range activeDisps {
 			var live core.GroupDispatchLive
 			if a.mgr != nil {

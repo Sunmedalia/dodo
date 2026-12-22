@@ -105,7 +105,13 @@ func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Memb
 		return "i Write   f Filter   m Members   a Add   p Policy   s Switch   G Latest", a.styles.Muted
 	}
 	if v.acMode != "" && len(v.acItems) > 0 && (strings.HasPrefix(draft, "/") || draft == "@") {
-		return "Tab complete   Enter run   Esc dismiss", a.styles.Muted
+		if v.acMode == "/" && v.acIdx >= 0 && v.acIdx < len(v.acItems) && !v.acItems[v.acIdx].section &&
+			strings.EqualFold(strings.TrimSpace(v.acItems[v.acIdx].insert), draft) {
+			if cmd, ok := findGroupSlashCmd(draft); ok && cmd.directRun {
+				return "Enter run   Esc dismiss", a.styles.Muted
+			}
+		}
+		return "Tab/Enter complete   Esc dismiss", a.styles.Muted
 	}
 	fields := strings.Fields(draft)
 	discuss := len(fields) > 0 && strings.EqualFold(fields[0], "/discuss") && len(draft) > len(fields[0])
