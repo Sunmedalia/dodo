@@ -25,6 +25,149 @@ type Round struct {
 	Deadline   time.Time      `json:"deadline"`
 }
 
+// RoundSummary is a lightweight overview of a round for pickers and listings.
+type RoundSummary struct {
+	RootSeq       int64     `json:"rootSeq"`
+	RootCode      string    `json:"rootCode"`
+	Intent        string    `json:"intent,omitempty"`
+	SenderType    string    `json:"senderType"`
+	SenderAlias   string    `json:"senderAlias"`
+	Body          string    `json:"body"`
+	CreatedAt     time.Time `json:"createdAt"`
+	MessageCount  int       `json:"messageCount"`
+	DecisionCount int       `json:"decisionCount"`
+	Replied       int       `json:"replied"`
+	Active        int       `json:"active"`
+	Failed        int       `json:"failed"`
+}
+
+// ListRecentRounds returns summaries of the most recent rounds in descending
+// root sequence order without loading full conversation histories.
+func (s *Store) ListRecentRounds(groupRef string, limit int) ([]RoundSummary, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	g, err := s.getGroupLocked(tx, groupRef)
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := tx.Query(`
+		WITH agg AS (
+			SELECT
+				CASE WHEN round_seq > 0 THEN round_seq ELSE group_seq END AS rseq,
+				MIN(group_seq) AS first_seq,
+				COUNT(*) AS msg_count,
+				SUM(CASE WHEN sender_type = 'human' AND intent = 'decision' THEN 1 ELSE 0 END) AS dec_count
+			FROM group_messages
+			WHERE group_id = ?
+			GROUP BY CASE WHEN round_seq > 0 THEN round_seq ELSE group_seq END
+			ORDER BY rseq DESC
+			LIMIT ?
+		)
+		SELECT
+			agg.rseq,
+			root.code,
+			root.intent,
+			root.sender_type,
+			root.sender_alias,
+			root.body,
+			root.created_at,
+			agg.msg_count,
+			agg.dec_count
+		FROM agg
+		JOIN group_messages root ON root.group_id = ? AND root.group_seq = agg.first_seq
+		ORDER BY agg.rseq DESC
+	`, g.ID, limit, g.ID)
+	if err != nil {
+		return nil, err
+	}
+	var out []RoundSummary
+	idxByRoot := make(map[int64]int)
+	for rows.Next() {
+		var rs RoundSummary
+		var createdMs int64
+		if err := rows.Scan(
+			&rs.RootSeq,
+			&rs.RootCode,
+			&rs.Intent,
+			&rs.SenderType,
+			&rs.SenderAlias,
+			&rs.Body,
+			&createdMs,
+			&rs.MessageCount,
+			&rs.DecisionCount,
+		); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		rs.CreatedAt = time.UnixMilli(createdMs).UTC()
+		idxByRoot[rs.RootSeq] = len(out)
+		out = append(out, rs)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	placeholders := make([]string, len(out))
+	args := make([]any, 0, len(out)+1)
+	args = append(args, g.ID)
+	for i, rs := range out {
+		placeholders[i] = "?"
+		args = append(args, rs.RootSeq)
+	}
+	dQuery := fmt.Sprintf(`
+		SELECT
+			CASE WHEN m.round_seq > 0 THEN m.round_seq ELSE m.group_seq END AS rseq,
+			SUM(CASE WHEN d.status = '%s' THEN 1 ELSE 0 END) AS replied_cnt,
+			SUM(CASE WHEN d.status IN ('%s','%s','%s','%s') THEN 1 ELSE 0 END) AS active_cnt,
+			SUM(CASE WHEN d.status IN ('%s','%s') THEN 1 ELSE 0 END) AS failed_cnt
+		FROM group_dispatches d
+		JOIN group_messages m ON m.group_id = d.group_id AND m.code = d.trigger_msg_code
+		WHERE d.group_id = ? AND (CASE WHEN m.round_seq > 0 THEN m.round_seq ELSE m.group_seq END) IN (%s)
+		GROUP BY CASE WHEN m.round_seq > 0 THEN m.round_seq ELSE m.group_seq END
+	`, DispatchReplied, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission, DispatchFailed, DispatchTimeout, strings.Join(placeholders, ","))
+	dRows, err := tx.Query(dQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	for dRows.Next() {
+		var rseq int64
+		var replied, active, failed int
+		if err := dRows.Scan(&rseq, &replied, &active, &failed); err != nil {
+			_ = dRows.Close()
+			return nil, err
+		}
+		if idx, ok := idxByRoot[rseq]; ok {
+			out[idx].Replied = replied
+			out[idx].Active = active
+			out[idx].Failed = failed
+		}
+	}
+	if err := dRows.Err(); err != nil {
+		_ = dRows.Close()
+		return nil, err
+	}
+	_ = dRows.Close()
+	return out, nil
+}
+
 const roundFilter = `group_id=? AND trigger_msg_code IN (SELECT code FROM group_messages WHERE group_id=? AND round_seq=?)`
 
 // Freeze the mode and wall-clock deadline at the root. Later policy changes

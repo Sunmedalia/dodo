@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
@@ -754,6 +755,103 @@ func (a *AgentController) summary() AgentSnapshot {
 		InputTokens:     a.inputTokens,
 		OutputTokens:    a.outputTokens,
 	}
+}
+
+// NativeTurnActivity captures a lightweight, read-only snapshot of an active
+// native agent turn for display in group timelines without copying full history.
+type NativeTurnActivity struct {
+	Active           bool
+	State            string // "thinking" | "running" | "verifying" | ""
+	ThinkingActive   bool
+	ThinkingText     string // latest ItemThinking in current turn, tail-capped to <= 1200 valid UTF-8 bytes
+	ThinkingDoneMs   int64
+	ActiveTool       string // currently running ItemToolCall title/name
+	CompletedTools   int
+	Reads            int
+	Searches         int
+	StreamingReply   string // latest ItemAssistant text in current turn
+	PermissionTitle  string
+	PermissionTool   string
+	PermissionDetail string
+	StartedAt        time.Time
+}
+
+// LiveTurnActivity returns a thread-safe snapshot of the currently executing
+// turn strictly scoped to items after the most recent ItemUser entry.
+func (a *AgentController) LiveTurnActivity() NativeTurnActivity {
+	if a == nil {
+		return NativeTurnActivity{}
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if !a.turnActive && len(a.permissions) == 0 {
+		return NativeTurnActivity{}
+	}
+	out := NativeTurnActivity{
+		Active:    a.turnActive,
+		State:     a.state,
+		StartedAt: a.turnStartedAt,
+	}
+	if len(a.permissions) > 0 && a.permissions[0] != nil {
+		p := a.permissions[0]
+		out.PermissionTitle = compactActivityLabel(p.Title)
+		out.PermissionTool = compactActivityLabel(p.ToolName)
+		out.PermissionDetail = compactActivityLabel(p.Detail)
+	}
+	hasReply := false
+	hasThinking := false
+	for i := len(a.items) - 1; i >= 0; i-- {
+		it := a.items[i]
+		if it.Kind == ItemUser {
+			break
+		}
+		switch it.Kind {
+		case ItemAssistant:
+			if !hasReply && strings.TrimSpace(it.Text) != "" {
+				out.StreamingReply = it.Text
+				hasReply = true
+			}
+		case ItemThinking:
+			if !hasThinking {
+				hasThinking = true
+				out.ThinkingActive = !it.Finished
+				out.ThinkingDoneMs = it.DurationMs
+				out.ThinkingText = tailUTF8(strings.TrimSpace(it.Text), 1200)
+			} else if !it.Finished {
+				out.ThinkingActive = true
+			}
+		case ItemToolCall:
+			if it.ToolStatus == "running" || !it.Finished {
+				if out.ActiveTool == "" {
+					if title := compactActivityLabel(it.Title); title != "" {
+						out.ActiveTool = title
+					} else if tool := compactActivityLabel(it.ToolName); tool != "" {
+						out.ActiveTool = tool
+					}
+				}
+			} else {
+				out.CompletedTools++
+				switch it.ToolName {
+				case "Read", "ReadMany", "FileInfo", "Outline":
+					out.Reads++
+				case "Glob", "Grep", "ListDir", "web_search", "web_fetch":
+					out.Searches++
+				}
+			}
+		}
+	}
+	return out
+}
+
+func tailUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
 }
 
 func (a *AgentController) activeToolSummaryLocked() string {

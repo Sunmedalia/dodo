@@ -46,7 +46,7 @@ type groupDispatchJob struct {
 
 type pendingCtxEntry struct {
 	dispatchID, sessionID, turnID string
-	text, preview                 string
+	text, preview, activity       string
 	markedReply                   bool
 	createdAt                     time.Time
 }
@@ -869,10 +869,16 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	// Tier 3 watcher + Tier 2 stop signal handler with permission-aware timeout pause.
 	remaining := timeoutDur
 	var onOutput func(string) bool
-	if codex {
+	if marked {
 		onOutput = func(text string) bool {
 			body, complete := parseMarkedGroupReply(dispID, preCap.Text, text)
 			d.updateGroupPreview(paneUID, dispID, body)
+			if body == "" {
+				act := extractExternalLiveActivity(member.AgentID, preCap.Text, text)
+				d.updateGroupActivity(paneUID, dispID, act)
+			} else {
+				d.updateGroupActivity(paneUID, dispID, "")
+			}
 			if complete {
 				return true
 			}

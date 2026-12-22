@@ -43,9 +43,11 @@ func (a *App) drawGroupComposer(l groupLayout, ws *core.Workspace, p *core.Pane,
 	if len(v.input) == 0 {
 		v.inputScroll = 0
 		v.inputScrollManual = false
-		hint := "Message @member or @all"
+		hint := "Message @member or @all · / commands"
 		if len(members) == 0 {
-			hint = "Write a note"
+			hint = "Use /add to invite agents, or write a note"
+		} else if v.roundRef != "" && v.round != nil {
+			hint = fmt.Sprintf("Follow up in Round #%d (@member or @all) · / commands", v.round.Root)
 		}
 		a.put(r.X+3, inputY, inputW, a.fit(hint, inputW), base.Foreground(a.palette.Muted))
 		if focused && a.modal == nil && a.formModal == nil && a.screen != nil && !v.histSearchActive {
@@ -100,15 +102,21 @@ func (a *App) drawGroupComposer(l groupLayout, ws *core.Workspace, p *core.Pane,
 func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Member, w int) (string, tcell.Style) {
 	draft := strings.TrimSpace(string(v.input))
 	if a.focus == FocusGroupLog {
-		return "i Write   m Members   a Add   p Policy   s Switch   G Latest", a.styles.Muted
+		return "i Write   f Filter   m Members   a Add   p Policy   s Switch   G Latest", a.styles.Muted
 	}
 	if v.acMode != "" && len(v.acItems) > 0 && (strings.HasPrefix(draft, "/") || draft == "@") {
-		return "Tab complete   Esc dismiss", a.styles.Muted
+		return "Tab complete   Enter run   Esc dismiss", a.styles.Muted
 	}
 	fields := strings.Fields(draft)
 	discuss := len(fields) > 0 && strings.EqualFold(fields[0], "/discuss") && len(draft) > len(fields[0])
 	anyMode := len(fields) > 0 && strings.EqualFold(fields[0], "/any") && len(draft) > len(fields[0])
 	if draft == "" || (strings.HasPrefix(draft, "/") && !discuss && !anyMode) {
+		if v.roundRef != "" && v.round != nil && draft == "" {
+			if w < 58 {
+				return fmt.Sprintf("Round #%d · @ Mention · / Cmds", v.round.Root), a.styles.Accent
+			}
+			return fmt.Sprintf("Round #%d%s@ Mention   / Commands   Tab Browse", v.round.Root, a.dotSep()), a.styles.Muted
+		}
 		if w < 58 {
 			return "@ Mention   / Commands", a.styles.Muted
 		}
@@ -174,39 +182,74 @@ func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Memb
 // the input has expanded. A one-row log still shows the selected completion.
 func (a *App) drawGroupAutocomplete(log core.Rect, v *groupPaneView) {
 	framed := log.H >= 4
-	n := min(10, len(v.acItems), log.H)
+	n := min(14, len(v.acItems), log.H)
 	h := n
 	if framed {
 		n = min(n, log.H-2)
 		h = n + 2
 	}
-	r := core.Rect{X: log.X, Y: log.Y + log.H - h, W: min(log.W-1, 64), H: h}
+	r := core.Rect{X: log.X, Y: log.Y + log.H - h, W: min(log.W-1, 70), H: h}
 	v.acRect = r
 	a.fill(r, a.styles.Raised)
 	a.registerClick(r, func() {})
+
+	selectableCount := 0
+	selectablePos := 0
+	for i, it := range v.acItems {
+		if it.section {
+			continue
+		}
+		selectableCount++
+		if i == v.acIdx {
+			selectablePos = selectableCount
+		}
+	}
+	badge := fmt.Sprintf("%d/%d", selectablePos, selectableCount)
 	if framed {
-		r = a.drawPaneFrame(r, "Complete ("+v.acMode+")", fmt.Sprintf("%d/%d", v.acIdx+1, len(v.acItems)), a.styles.Muted, true, 0)
+		r = a.drawPaneFrame(r, "Complete ("+v.acMode+")", badge, a.styles.Muted, true, 0)
 	}
 	start := max(0, v.acIdx-n+1)
+	// Keep the category header directly above the selected item visible.
+	if n > 1 && start > 0 && start == v.acIdx && v.acItems[start-1].section {
+		start--
+	}
 	for i := 0; i < n; i++ {
 		idx := start + i
 		item := v.acItems[idx]
 		row := core.Rect{X: r.X, Y: r.Y + i, W: r.W, H: 1}
+		if item.section {
+			rule := "── "
+			if a.ascii {
+				rule = "-- "
+			}
+			hdr := rule + item.label
+			a.put(row.X, row.Y, row.W, a.fit(hdr, row.W), a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
+			continue
+		}
 		st, detail := a.styles.Raised, a.styles.Raised.Foreground(a.palette.Muted)
 		if idx == v.acIdx {
 			st = a.styles.Selection.Bold(true)
 			detail = a.styles.Selection
 			a.fill(row, st)
 		}
+		endX := row.X + row.W
+		if item.category != "" && row.W >= 48 {
+			catW := displayWidth(item.category)
+			cx := endX - catW - 1
+			if cx > row.X+16 {
+				a.put(cx, row.Y, catW, item.category, detail)
+				endX = cx - 2
+			}
+		}
 		hiSt := st.Foreground(a.palette.Accent).Bold(true)
 		var w int
 		if len(item.matches) > 0 {
-			a.putHighlighted(row.X, row.Y, row.W, item.label, item.matches, st, hiSt)
-			w = min(row.W, displayWidth(item.label))
+			a.putHighlighted(row.X, row.Y, max(0, endX-row.X), item.label, item.matches, st, hiSt)
+			w = min(max(0, endX-row.X), displayWidth(item.label))
 		} else {
-			w = a.put(row.X, row.Y, row.W, a.fit(item.label, row.W), st)
+			w = a.put(row.X, row.Y, max(0, endX-row.X), a.fit(item.label, max(0, endX-row.X)), st)
 		}
-		if room := row.W - w - 2; room > 3 {
+		if room := endX - (row.X + w + 2); room > 3 {
 			a.put(row.X+w+2, row.Y, room, a.fit(item.detail, room), detail)
 		}
 		a.registerClick(row, func() { v.acIdx = idx; a.acceptGroupAutocomplete(v) })
