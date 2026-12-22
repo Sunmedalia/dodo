@@ -66,6 +66,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	overrideModel := a.model
 	factory := a.providerFactory
 	muxEnv := append([]string(nil), a.muxEnv...)
+	onCommandPID := a.onCommandPID
 	inboxHandler := a.inboxHandler
 	registry := tools.DefaultRegistry()
 	for _, tool := range a.orchestrationTools {
@@ -117,6 +118,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	localHost := agent.NewLocalHostEnvWithBackend(root, false, false, backend)
 	localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	localHost.ExtraEnv = muxEnv
+	localHost.OnCommandPID = onCommandPID
 	bridge := &nativeHostBridge{LocalHostEnv: localHost, ctrl: a}
 
 	configDir := ""

@@ -205,6 +205,7 @@ type AgentController struct {
 	providerFactory           func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error)
 	muxEnv                    []string
 	onMuxEvent                func(eventType, detail string)
+	onCommandPID              func(pid int) func()
 	onNewGroupSession         func(sessionID string)
 	onGroupCompact            func()
 	orchestrationTools        []tools.Tool
@@ -263,6 +264,15 @@ func (a *AgentController) SetMuxHooks(env []string, onEvent func(eventType, deta
 	a.mu.Lock()
 	a.muxEnv = append([]string(nil), env...)
 	a.onMuxEvent = onEvent
+	a.mu.Unlock()
+}
+
+// SetCommandPIDHook registers a callback invoked with the PID of each direct
+// child command spawned by the native agent so the daemon can attribute peer
+// Unix-socket RPCs to this pane even if DODO_PANE_UID/REF are unset.
+func (a *AgentController) SetCommandPIDHook(fn func(pid int) func()) {
+	a.mu.Lock()
+	a.onCommandPID = fn
 	a.mu.Unlock()
 }
 

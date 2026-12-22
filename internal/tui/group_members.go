@@ -187,6 +187,9 @@ func (a *App) openGroupMembers(id string) {
 	items := make([]ModalItem, 0, len(members)+1)
 	for _, m := range groupRoster(members, nil) {
 		detail := m.AgentID
+		if m.Admin {
+			detail += a.dotSep() + "admin"
+		}
 		for _, s := range []string{m.effectiveModel(), m.effectiveEffort(), m.Role} {
 			if s != "" {
 				detail += a.dotSep() + s
@@ -249,6 +252,9 @@ func (a *App) filterGroupMembers(rows []groupMemberRow, query string) []groupMem
 		}, " "))
 		if m.Hidden {
 			hay += " hidden bg"
+		}
+		if m.Admin {
+			hay += " admin"
 		}
 		if strings.Contains(hay, q) {
 			out = append(out, m)
@@ -732,10 +738,22 @@ func (a *App) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		a.put(cardX, y, 2, glyph, cardBg.Foreground(col))
 		aliasAvail := max(1, aliasEnd-(cardX+2))
 		aw := a.put(cardX+2, y, aliasAvail, a.fit("@"+m.Alias, aliasAvail), cardBg.Foreground(a.groupAliasColor(m.Alias)).Bold(true))
+		badgeX := cardX + 2 + aw + 1
+		if m.Admin {
+			badge := "★"
+			if a.ascii {
+				badge = "*"
+			}
+			bw := displayWidth(badge)
+			if badgeX+bw <= aliasEnd {
+				a.put(badgeX, y, bw, badge, cardBg.Foreground(a.palette.Accent).Bold(true))
+				badgeX += bw + 1
+			}
+		}
 		if m.AgentID != "" && !strings.EqualFold(m.Alias, m.AgentID) {
-			tagAvail := aliasEnd - (cardX + 2 + aw + 1)
+			tagAvail := aliasEnd - badgeX
 			if tagAvail >= len(m.AgentID) {
-				a.put(cardX+2+aw+1, y, tagAvail, m.AgentID, cardBg.Foreground(a.palette.Muted))
+				a.put(badgeX, y, tagAvail, m.AgentID, cardBg.Foreground(a.palette.Muted))
 			}
 		}
 	}
@@ -883,10 +901,22 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		aliasStr := "@" + m.Alias
 		drawnAlias := a.fit(aliasStr, aliasAvail)
 		aw := a.put(cardX+2, y, aliasAvail, drawnAlias, cardBg.Foreground(a.groupAliasColor(m.Alias)).Bold(true))
+		badgeX := cardX + 2 + aw + 1
+		if m.Admin {
+			badge := "★"
+			if a.ascii {
+				badge = "*"
+			}
+			bw := displayWidth(badge)
+			if badgeX+bw <= rmX {
+				a.put(badgeX, y, bw, badge, cardBg.Foreground(a.palette.Accent).Bold(true))
+				badgeX += bw + 1
+			}
+		}
 		if m.AgentID != "" && !strings.EqualFold(m.Alias, m.AgentID) {
-			tagAvail := rmX - (cardX + 2 + aw + 1)
+			tagAvail := rmX - badgeX
 			if tagAvail >= len(m.AgentID) {
-				a.put(cardX+2+aw+1, y, tagAvail, m.AgentID, cardBg.Foreground(a.palette.Muted))
+				a.put(badgeX, y, tagAvail, m.AgentID, cardBg.Foreground(a.palette.Muted))
 			}
 		}
 		btn := core.Rect{X: rmX, Y: y, W: rmW, H: 1}
@@ -930,6 +960,9 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		remW := innerW - sw
 		if remW > 3 {
 			var tags []string
+			if m.Admin {
+				tags = append(tags, "admin")
+			}
 			if role := strings.TrimSpace(m.Role); role != "" {
 				tags = append(tags, role)
 			}
@@ -989,6 +1022,7 @@ func (a *App) editGroupMember(m group.Member) {
 	fields := []FormField{
 		newTextField("alias", "Alias", "Handle", m.Alias, true),
 		newTextField("role", "Role", "Optional", m.Role, false),
+		newToggleField("admin", "Group admin (can dispatch tasks & @all)", m.Admin),
 	}
 	online := m.Status != "offline" && m.PaneRef != ""
 	isSpawned := m.Source == group.SourceSpawned
@@ -1054,17 +1088,19 @@ func (a *App) editGroupMember(m group.Member) {
 		Subtitle:    a.cleanASCII(subtitle),
 		SubmitLabel: "Save",
 		Fields:      fields,
-		OnSubmit: func(v map[string]string, _ map[string]bool) error {
+		OnSubmit: func(v map[string]string, bools map[string]bool) error {
 			alias := group.NormalizeAlias(v["alias"])
 			if !group.ValidAlias(alias) {
 				return fmt.Errorf("invalid alias %q", v["alias"])
 			}
 			role := strings.TrimSpace(v["role"])
+			admin := bools["admin"]
 			req := group.UpdateMemberRequest{
 				Group:    m.GroupID,
 				Member:   m.ID,
 				NewAlias: alias,
 				Role:     &role,
+				Admin:    &admin,
 			}
 			if isSpawned {
 				if rawModel, hasModel := v["model"]; hasModel {
@@ -1134,7 +1170,12 @@ func (a *App) editGroupMember(m group.Member) {
 				return err
 			}
 			a.groupList = sidebarGroupList{}
-			if isSpawned && online {
+			launchChanged := isSpawned && (req.ProviderOverride != nil && *req.ProviderOverride != m.ProviderOverride ||
+				req.ModelOverride != nil && *req.ModelOverride != m.ModelOverride ||
+				req.ReasoningEffort != nil && *req.ReasoningEffort != m.ReasoningEffort ||
+				req.PrivilegeMode != nil && *req.PrivilegeMode != m.PrivilegeMode ||
+				req.WorktreeMode != nil && *req.WorktreeMode != m.WorktreeMode)
+			if isSpawned && online && launchChanged {
 				a.Toast("Saved @" + updated.Alias + " (new launch settings apply on next Reopen)")
 			} else {
 				a.Toast("Updated @" + updated.Alias)

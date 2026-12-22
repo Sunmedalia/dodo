@@ -31,7 +31,7 @@ func (t groupTool) Description() string { return t.desc }
 func (t groupTool) Schema() json.RawMessage {
 	switch t.name {
 	case "GroupPost":
-		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Use the exact dispatch ID (gdsp_...) to reply. Omit only for a standalone note."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown reply. Mentions are references by default."},"handoff_to":{"type":"array","items":{"type":"string"},"description":"Explicitly request a response from named peers"}},"required":["body"],"additionalProperties":false}`)
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Use the exact dispatch ID (gdsp_...) to reply. Omit for a standalone note (or for a Group Admin dispatching separate sub-tasks)."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown reply. Ordinary mentions are references unless autoAgentMentions is enabled or you are a Group Admin."},"handoff_to":{"type":"array","items":{"type":"string"},"description":"Explicitly request a response from named peers (or [\"all\"] when broadcast is enabled / as Group Admin). Pass [] to suppress auto-dispatch."}},"required":["body"],"additionalProperties":false}`)
 	case "GroupRead":
 		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name"},"since_seq":{"type":"integer","description":"Return messages with groupSeq > since_seq"},"limit":{"type":"integer","description":"Max messages to return (default 30)"}},"required":["group"],"additionalProperties":false}`)
 	case "GroupMembers":
@@ -48,13 +48,13 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		return fail(err.Error())
 	}
 	var in struct {
-		HandoffTo []string `json:"handoff_to"`
-		Group     string   `json:"group"`
-		Dispatch  string   `json:"dispatch"`
-		ReplyTo   string   `json:"reply_to"`
-		Body      string   `json:"body"`
-		SinceSeq  int64    `json:"since_seq"`
-		Limit     int      `json:"limit"`
+		HandoffTo *[]string `json:"handoff_to"`
+		Group     string    `json:"group"`
+		Dispatch  string    `json:"dispatch"`
+		ReplyTo   string    `json:"reply_to"`
+		Body      string    `json:"body"`
+		SinceSeq  int64     `json:"since_seq"`
+		Limit     int       `json:"limit"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return fail(err.Error())
@@ -151,36 +151,72 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		if matched == nil {
 			return fail("this agent pane is not a member of the specified group")
 		}
+		replyTo := strings.TrimSpace(in.ReplyTo)
 		if strings.TrimSpace(in.Dispatch) == "" {
 			if blind, berr := eng.Store().HasBlindActiveDispatchForPane(matched.GroupID, t.uid); berr != nil {
 				return fail(berr.Error())
 			} else if blind {
 				return fail("standalone group posts are disabled during blind independent review or anonymous critique; reply using your active dispatch ID")
 			}
+			if replyTo == "" && matched.Admin {
+				if d, ok, _ := eng.Store().FindActiveDispatchForPaneInGroup(matched.GroupID, t.uid); ok {
+					replyTo = d.TriggerMsgCode
+				}
+			}
 		}
-		msg, d, settled, err := eng.SettleReply(group.SettleInput{
-			GroupRef:      groupRef,
-			DispatchID:    strings.TrimSpace(in.Dispatch),
-			MemberID:      matched.ID,
-			MemberAlias:   matched.Alias,
-			PaneUID:       t.uid,
-			ReplyToRef:    strings.TrimSpace(in.ReplyTo),
-			Body:          in.Body,
-			CaptureSource: group.CaptureNativeTool,
-			HandoffTo:     in.HandoffTo,
+		var handoff []string
+		handoffExplicit := in.HandoffTo != nil
+		if in.HandoffTo != nil {
+			handoff = *in.HandoffTo
+		}
+		res, err := eng.SettleReplyDetailed(group.SettleInput{
+			GroupRef:        groupRef,
+			DispatchID:      strings.TrimSpace(in.Dispatch),
+			MemberID:        matched.ID,
+			MemberAlias:     matched.Alias,
+			PaneUID:         t.uid,
+			ReplyToRef:      replyTo,
+			Body:            in.Body,
+			CaptureSource:   group.CaptureNativeTool,
+			HandoffTo:       handoff,
+			HandoffExplicit: handoffExplicit,
 		})
 		if err != nil {
 			return fail(err.Error())
 		}
-		if disp != nil && d.ID != "" {
-			disp.replyReceived(d.ID)
+		if disp != nil && res.Dispatch.ID != "" {
+			disp.replyReceived(res.Dispatch.ID)
 		}
-		b, _ := json.Marshal(map[string]any{
-			"ok":      settled,
-			"message": msg,
-			"code":    msg.Code,
-			"settled": settled,
-		})
+		dispatchedTo := make([]string, 0, len(res.Dispatches))
+		projectedDisps := make([]map[string]any, 0, len(res.Dispatches))
+		for _, d := range res.Dispatches {
+			dispatchedTo = append(dispatchedTo, d.MemberAlias)
+			projectedDisps = append(projectedDisps, map[string]any{
+				"id":          d.ID,
+				"memberAlias": d.MemberAlias,
+				"status":      d.Status,
+				"hopDepth":    d.HopDepth,
+			})
+		}
+		out := map[string]any{
+			"ok":             res.Settled,
+			"message":        res.Message,
+			"code":           res.Message.Code,
+			"settled":        res.Settled,
+			"dispatch_count": len(res.Dispatches),
+			"dispatched_to":  dispatchedTo,
+			"loop_paused":    res.LoopPaused,
+		}
+		if len(projectedDisps) > 0 {
+			out["dispatches"] = projectedDisps
+		}
+		if res.PauseReason != "" {
+			out["pause_reason"] = res.PauseReason
+		}
+		if res.Warning != "" {
+			out["warning"] = res.Warning
+		}
+		b, _ := json.Marshal(out)
 		return tools.ToolOutput{Text: string(b)}
 	}
 	return fail("unknown group tool " + t.name)

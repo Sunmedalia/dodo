@@ -27,6 +27,7 @@ var groupSlashCmds = []slashCmd{
 	{"/task", "Start a new worktree task after confirmation (/task @alias instructions)"},
 	{"/tasks", "Review worker progress, results and decisions"},
 	{"/add", "Add a recognized agent or running pane to this group"},
+	{"/admin", "Grant or revoke group admin (/admin @alias [on|off])"},
 	{"/remove", "Remove a member (/remove @alias)"},
 	{"/members", "List group members and live status"},
 	{"/new", "Create a new group (/new <name> [--preset <id>] [topic])"},
@@ -555,9 +556,13 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 							continue
 						}
 					}
+					detail := m.AgentID + " (" + m.Source + ")"
+					if m.Admin {
+						detail += " · admin"
+					}
 					v.acItems = append(v.acItems, groupACItem{
 						label:   "@" + m.Alias,
-						detail:  m.AgentID + " (" + m.Source + ")",
+						detail:  detail,
 						insert:  "@" + m.Alias + " ",
 						matches: matches,
 					})
@@ -1254,6 +1259,58 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		a.openTasks()
 	case "/add":
 		a.openGroupAddMemberModal(v.groupID)
+	case "/admin":
+		fields := strings.Fields(arg)
+		if len(fields) == 0 {
+			members, merr := eng.Store().ListMembers(v.groupID)
+			if merr != nil {
+				a.Toast(merr.Error())
+				return
+			}
+			var admins []string
+			for _, m := range members {
+				if m.Admin {
+					admins = append(admins, "@"+m.Alias)
+				}
+			}
+			if len(admins) == 0 {
+				a.Toast("No group admins · use /admin @alias to grant")
+			} else {
+				a.Toast("Admins: " + strings.Join(admins, ", "))
+			}
+			return
+		}
+		if len(fields) > 2 {
+			a.Toast("Usage: /admin @alias [on|off]")
+			return
+		}
+		grant := true
+		if len(fields) == 2 {
+			switch strings.ToLower(strings.TrimSpace(fields[1])) {
+			case "on", "true", "1", "yes", "enable", "enabled":
+				grant = true
+			case "off", "false", "0", "no", "disable", "disabled":
+				grant = false
+			default:
+				a.Toast("Usage: /admin @alias [on|off]")
+				return
+			}
+		}
+		updated, uerr := a.mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+			Group:  v.groupID,
+			Member: fields[0],
+			Admin:  &grant,
+		})
+		if uerr != nil {
+			a.Toast(uerr.Error())
+			return
+		}
+		a.groupList = sidebarGroupList{}
+		if grant {
+			a.Toast(fmt.Sprintf("Granted admin to @%s (can dispatch tasks & @all)", updated.Alias))
+		} else {
+			a.Toast(fmt.Sprintf("Revoked admin from @%s", updated.Alias))
+		}
 	case "/remove", "/kick":
 		if arg == "" {
 			a.Toast("Usage: /remove @alias")
@@ -1435,7 +1492,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			})
 		})
 	case "/help":
-		a.Toast("/round · /discuss · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /switch · /stop · /compact · /policy · /export · /clear")
+		a.Toast("/round · /discuss · /search · /retry · /critique · /council · /summarize · /decision · /decisions · /task · /tasks · /presets · /archive · /add · /admin · /switch · /stop · /compact · /policy · /export · /clear")
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}

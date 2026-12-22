@@ -152,10 +152,10 @@ Commands:
   topic <group> "<topic>"    Update a group's topic
   policy <group>             Update routing & Loop Guard (--max-hops, --agent-mentions, --require-mention, --mode, --timeout)
   candidates [--group <g>]   Discover running agent panes, built-in dodo, and installed CLIs
-  add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]
-  edit <group> <alias>       Edit member config ([--as <new>] [--role <text>] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart])
+  add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--admin] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]
+  edit <group> <alias>       Edit member config ([--as <new>] [--role <text>] [--admin on|off] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart])
   remove <group> <alias>     Remove member (--close-pane for spawned members)
-  send <group> "<msg>"       Send message with @mentions (--discuss for sequential replies, --reply-to, --stdin, --body-file, --wait, --timeout 5m)
+  send <group> "<msg>"       Send message with @mentions (--discuss for sequential replies, --handoff aliases|all, --reply-to, --stdin, --body-file, --wait, --timeout 5m)
   reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --group, --reply-to, --stdin)
   round <group> [seq|code]   Show one discussion and all dispatch outcomes (default latest)
   summarize <group> @alias [seq|code]   Ask one member to summarize a finished round
@@ -363,6 +363,9 @@ func groupCmdPresets(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 			if m.Role != "" {
 				fmt.Fprintf(env.Stdout, " role=%q", m.Role)
 			}
+			if m.Admin {
+				fmt.Fprint(env.Stdout, " [admin]")
+			}
 			fmt.Fprintln(env.Stdout)
 		}
 	}
@@ -535,10 +538,18 @@ func groupPrivilegeLabel(m group.Member) string {
 	return " privilegeMode=" + m.PrivilegeMode
 }
 
+func groupAdminLabel(m group.Member) string {
+	if m.Admin {
+		return " [admin]"
+	}
+	return ""
+}
+
 func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("edit", g)
 	newAlias := fs.String("as", "", "")
 	role := fs.String("role", "", "")
+	admin := fs.String("admin", "", "on|off")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
 	privilege := fs.String("privilege-mode", "", "Codex: full, workspace-write, read-only or default")
@@ -549,7 +560,7 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 		return 1, err
 	}
 	if len(pos) < 2 {
-		return 1, errors.New("usage: dodo group edit <group> <alias> [--as <new>] [--role <text>] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart]")
+		return 1, errors.New("usage: dodo group edit <group> <alias> [--as <new>] [--role <text>] [--admin on|off] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart]")
 	}
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
@@ -560,6 +571,13 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 		Alias:    pos[1],
 		NewAlias: strings.TrimSpace(*newAlias),
 		Restart:  *restart,
+	}
+	if visited["admin"] {
+		v, err := parseOnOffBool(*admin)
+		if err != nil {
+			return 1, err
+		}
+		req.Admin = &v
 	}
 	if visited["privilege-mode"] {
 		pm := strings.TrimSpace(*privilege)
@@ -618,8 +636,8 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 		if effLabel == "" {
 			effLabel = "default"
 		}
-		fmt.Fprintf(env.Stdout, "Updated @%s (%s) model=%s effort=%s worktree=%s status=%s%s\n",
-			m.Alias, m.AgentID, modelLabel, effLabel, m.WorktreeMode, m.Status, groupPrivilegeLabel(*m))
+		fmt.Fprintf(env.Stdout, "Updated @%s (%s) model=%s effort=%s worktree=%s status=%s%s%s\n",
+			m.Alias, m.AgentID, modelLabel, effLabel, m.WorktreeMode, m.Status, groupPrivilegeLabel(*m), groupAdminLabel(*m))
 	}
 	return 0, nil
 }
@@ -658,7 +676,7 @@ func groupCmdShow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	fmt.Fprintf(env.Stdout, "Members (%d):\n", len(resp.Members))
 	for _, m := range resp.Members {
-		fmt.Fprintf(env.Stdout, "  @%-16s %-10s %-8s %-10s %s%s\n", m.Alias, m.AgentID, m.Source, m.Status, m.PaneRef, groupPrivilegeLabel(m))
+		fmt.Fprintf(env.Stdout, "  @%-16s %-10s %-8s %-10s %s%s%s\n", m.Alias, m.AgentID, m.Source, m.Status, m.PaneRef, groupPrivilegeLabel(m), groupAdminLabel(m))
 	}
 	if len(resp.Dispatches) > 0 {
 		fmt.Fprintf(env.Stdout, "Active dispatches (%d):\n", len(resp.Dispatches))
@@ -816,6 +834,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	pane := fs.String("pane", "", "")
 	alias := fs.String("as", "", "")
 	role := fs.String("role", "", "")
+	admin := fs.Bool("admin", false, "grant group admin (direct task dispatch & @all)")
 	worktree := fs.String("worktree", group.WorktreeShared, "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
@@ -826,7 +845,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if len(pos) == 0 || (*agentID == "" && *pane == "") {
-		return 1, errors.New("usage: dodo group add <group> (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role ...] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]")
+		return 1, errors.New("usage: dodo group add <group> (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role ...] [--admin] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]")
 	}
 	var provOverride string
 	modelOverride := strings.TrimSpace(*model)
@@ -842,6 +861,11 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if strings.TrimSpace(*pane) != "" {
 		source = group.SourceAttached
 	}
+	var adminPtr *bool
+	if *admin {
+		v := true
+		adminPtr = &v
+	}
 	resp, err := callGroupRPC(*opts, 60*time.Second, group.Request{
 		Op:               "group.add_member",
 		Group:            pos[0],
@@ -849,6 +873,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		Pane:             *pane,
 		Alias:            *alias,
 		Role:             *role,
+		Admin:            adminPtr,
 		Source:           source,
 		WorktreeMode:     *worktree,
 		ManagedHidden:    &hidden,
@@ -865,7 +890,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return printGroupJSON(env.Stdout, resp)
 	}
 	if resp.Member != nil {
-		fmt.Fprintf(env.Stdout, "Added @%s (%s, %s) pane=%s%s\n", resp.Member.Alias, resp.Member.AgentID, resp.Member.Source, resp.Member.PaneRef, groupPrivilegeLabel(*resp.Member))
+		fmt.Fprintf(env.Stdout, "Added @%s (%s, %s) pane=%s%s%s\n", resp.Member.Alias, resp.Member.AgentID, resp.Member.Source, resp.Member.PaneRef, groupPrivilegeLabel(*resp.Member), groupAdminLabel(*resp.Member))
 	}
 	return 0, nil
 }
@@ -901,6 +926,7 @@ func groupCmdRemove(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("send", g)
 	discuss := fs.Bool("discuss", false, "ask mentioned agents to respond in order")
+	handoff := fs.String("handoff", "", "comma-separated peer aliases (or 'all' for group admins)")
 	replyTo := fs.String("reply-to", "", "")
 	useStdin := fs.Bool("stdin", false, "")
 	bodyFile := fs.String("body-file", "", "")
@@ -911,7 +937,13 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if len(pos) == 0 {
-		return 1, errors.New(`usage: dodo group send <group> [--discuss | --reply-to <code|seq>] [--stdin | --body-file <path>] [--wait --timeout 5m] "<msg>"`)
+		return 1, errors.New(`usage: dodo group send <group> [--discuss | --reply-to <code|seq>] [--handoff aliases|all] [--stdin | --body-file <path>] [--wait --timeout 5m] "<msg>"`)
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	var targets []string
+	if strings.TrimSpace(*handoff) != "" {
+		targets = splitCSVAliases(*handoff)
 	}
 	grp := pos[0]
 	body, err := readGroupMessageBody(pos[1:], *useStdin, *bodyFile, env.Stdin)
@@ -923,13 +955,15 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		rpcTimeout = *timeout + 10*time.Second
 	}
 	resp, err := callGroupRPC(*opts, rpcTimeout, group.Request{
-		Op:        "group.send",
-		Discuss:   *discuss,
-		Group:     grp,
-		ReplyTo:   *replyTo,
-		Body:      body,
-		Wait:      *wait,
-		TimeoutMs: int(timeout.Milliseconds()),
+		Op:              "group.send",
+		Discuss:         *discuss,
+		Group:           grp,
+		ReplyTo:         *replyTo,
+		Body:            body,
+		HandoffTo:       targets,
+		HandoffExplicit: visited["handoff"],
+		Wait:            *wait,
+		TimeoutMs:       int(timeout.Milliseconds()),
 	})
 	if err != nil {
 		return 1, err
@@ -946,6 +980,12 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	if resp.Message != nil {
 		fmt.Fprintf(env.Stdout, "Sent %s (%d dispatch(es))\n", resp.Message.Code, len(resp.Dispatches))
+	}
+	if resp.LoopPaused && resp.NoticeMessage != nil {
+		fmt.Fprintf(env.Stderr, "%s\n", resp.NoticeMessage.Body)
+	}
+	if resp.Warning != "" {
+		fmt.Fprintf(env.Stderr, "Warning: %s\n", resp.Warning)
 	}
 	for _, m := range resp.Messages {
 		fmt.Fprintf(env.Stdout, "[@%s · %s] %s\n", m.SenderAlias, m.CaptureSource, m.Body)
@@ -983,17 +1023,20 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 	var targets []string
 	if *handoff != "" {
-		targets = strings.Split(*handoff, ",")
+		targets = splitCSVAliases(*handoff)
 	}
 	resp, err := callGroupRPC(*opts, 0, group.Request{
-		HandoffTo:  targets,
-		Op:         "group.reply",
-		Group:      *grp,
-		DispatchID: *dispID,
-		ReplyTo:    *replyTo,
-		Body:       body,
+		HandoffTo:       targets,
+		HandoffExplicit: visited["handoff"],
+		Op:              "group.reply",
+		Group:           *grp,
+		DispatchID:      *dispID,
+		ReplyTo:         *replyTo,
+		Body:            body,
 	})
 	if err != nil {
 		return 1, err
@@ -1002,9 +1045,23 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return printGroupJSON(env.Stdout, resp)
 	}
 	if resp.Settled && resp.Message != nil {
-		fmt.Fprintf(env.Stdout, "Replied %s\n", resp.Message.Code)
+		if len(resp.Dispatches) > 0 {
+			aliases := make([]string, 0, len(resp.Dispatches))
+			for _, d := range resp.Dispatches {
+				aliases = append(aliases, "@"+d.MemberAlias)
+			}
+			fmt.Fprintf(env.Stdout, "Replied %s (dispatched to %s)\n", resp.Message.Code, strings.Join(aliases, ", "))
+		} else {
+			fmt.Fprintf(env.Stdout, "Replied %s\n", resp.Message.Code)
+		}
 	} else {
 		fmt.Fprintln(env.Stdout, "Dispatch was already settled.")
+	}
+	if resp.LoopPaused && resp.NoticeMessage != nil {
+		fmt.Fprintf(env.Stderr, "%s\n", resp.NoticeMessage.Body)
+	}
+	if resp.Warning != "" {
+		fmt.Fprintf(env.Stderr, "Warning: %s\n", resp.Warning)
 	}
 	return 0, nil
 }

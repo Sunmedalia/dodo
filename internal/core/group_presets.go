@@ -53,6 +53,7 @@ func (m *WorkspaceManager) ListGroupPresets() []group.PresetInfo {
 					PrivilegeMode: pm.PrivilegeMode,
 					Worktree:      pm.Worktree,
 					Hidden:        pm.Hidden,
+					Admin:         pm.Admin,
 				}
 			}
 		}
@@ -153,6 +154,7 @@ func (m *WorkspaceManager) CreateGroupFromPreset(
 			ModelOverride:    modelOverride,
 			ReasoningEffort:  strings.TrimSpace(pm.Effort),
 			PrivilegeMode:    pm.PrivilegeMode,
+			Admin:            pm.Admin,
 			AutoSuffixAlias:  strings.TrimSpace(pm.Alias) == "",
 		})
 		if merr != nil {

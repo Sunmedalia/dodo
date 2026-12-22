@@ -280,6 +280,11 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	if req.Role != nil {
 		newRole = strings.TrimSpace(*req.Role)
 	}
+	newAdmin := mem.Admin
+	if req.Admin != nil {
+		newAdmin = *req.Admin
+	}
+	adminChanged := newAdmin != mem.Admin
 	worktreeChanged := mem.Source == group.SourceSpawned && newWorktree != mem.WorktreeMode
 
 	commitMetadata := func(clearWS bool) (group.Member, error) {
@@ -292,6 +297,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 			}
 			if req.Role != nil {
 				target.Role = newRole
+			}
+			if req.Admin != nil {
+				target.Admin = newAdmin
 			}
 			if target.Source == group.SourceSpawned {
 				target.ProviderOverride = newProv
@@ -313,6 +321,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		if err != nil {
 			return group.Member{}, err
 		}
+		if adminChanged {
+			disp.clearGroupSessions(g.ID)
+		}
 		if updated.Source == group.SourceSpawned && updated.Alias != mem.Alias && updated.PaneUID != "" {
 			m.mu.Lock()
 			if _, p, rerr := m.resolveTargetLocked(updated.PaneUID); rerr == nil && p != nil {
@@ -330,6 +341,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		updated, err := commitMetadata(worktreeChanged)
 		if err != nil {
 			return group.Member{}, err
+		}
+		if adminChanged {
+			disp.clearGroupSessions(g.ID)
 		}
 		return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, updated.ID, nil)
 	}
@@ -396,6 +410,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		if req.Role != nil {
 			target.Role = newRole
 		}
+		if req.Admin != nil {
+			target.Admin = newAdmin
+		}
 		if !resumed {
 			target.LastSeenSeq = min(target.LastSeenSeq, memory.JoinedSeq)
 		}
@@ -419,6 +436,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	}
 	if oldPaneID > 0 && oldPaneID != targetPane.ID && m.CanClosePane(oldPaneID) {
 		_ = m.ClosePane(oldPaneID)
+	}
+	if adminChanged {
+		disp.clearGroupSessions(g.ID)
 	}
 	m.publishGroupEvent("group.member", g.ID, rebound.Alias, "restarted", rebound.AgentID)
 	result := m.enrichMembers(g.ID, []group.Member{rebound})[0]

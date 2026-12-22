@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -363,5 +364,108 @@ func TestGroupCLIDecisions(t *testing.T) {
 	var listResp group.Response
 	if err := json.Unmarshal(out.Bytes(), &listResp); err != nil || len(listResp.Messages) != 1 || listResp.Messages[0].Body != "keep schema v4" {
 		t.Fatalf("unexpected filtered decisions JSON: %s (%v)", out.String(), err)
+	}
+}
+
+func TestGroupCLIAdminAddEditShowSend(t *testing.T) {
+	t.Setenv("DODO_PANE_UID", "")
+	t.Setenv("DODO_PANE_REF", "")
+	root := t.TempDir()
+	sockDir, err := os.MkdirTemp("", "dda-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	const daemonID = "adm"
+	cfgPath := filepath.Join(root, "config.json")
+	sock := daemon.DaemonEndpoint(sockDir, cfgPath, daemonID)
+	metaPath := filepath.Join(sockDir, "daemon.json")
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:        root,
+		Config:      config.Default(),
+		InboxPath:   filepath.Join(root, "inbox.jsonl"),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+	srv, err := daemon.NewServer(daemonID, sock, metaPath, cfgPath, "0.2.0-test", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.Start(0)
+	e, err := mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.Store().CreateGroup("team", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "peer1", AgentID: "codex", PaneUID: "pn_p1"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "peer2", AgentID: "claude", PaneUID: "pn_p2"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add admin member via CLI --admin.
+	var out bytes.Buffer
+	code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"add", g.Name, "--agent", "dodo", "--as", "lead", "--admin"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "[admin]") {
+		t.Fatalf("group add --admin failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var leadPane string
+	for _, m := range members {
+		if m.Alias == "lead" {
+			leadPane = m.PaneUID
+			if !m.Admin {
+				t.Fatalf("expected lead Admin=true, got %+v", m)
+			}
+		}
+	}
+	if leadPane == "" {
+		t.Fatal("lead member missing")
+	}
+
+	// show displays [admin].
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"show", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "[admin]") {
+		t.Fatalf("group show missing [admin]: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// Admin pane running `dodo group send team "@all check"` dispatches 2 peers as SenderAgent @lead.
+	t.Setenv("DODO_PANE_UID", leadPane)
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"send", g.Name, "@all check"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("admin group send failed: code=%d err=%v out=%s", code, err, out.String())
+	}
+	var sendResp group.Response
+	if err := json.Unmarshal(out.Bytes(), &sendResp); err != nil {
+		t.Fatal(err)
+	}
+	if sendResp.Message == nil || sendResp.Message.SenderType != group.SenderAgent || sendResp.Message.SenderAlias != "lead" || len(sendResp.Dispatches) != 2 {
+		t.Fatalf("unexpected admin send JSON: %s", out.String())
+	}
+
+	// Revoke admin via CLI edit --admin off (operator).
+	t.Setenv("DODO_PANE_UID", "")
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"edit", g.Name, "lead", "--admin", "off"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || strings.Contains(out.String(), "[admin]") {
+		t.Fatalf("group edit --admin off failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	// Non-admin pane send emits warning and 0 dispatches.
+	t.Setenv("DODO_PANE_UID", leadPane)
+	var stdout, stderr bytes.Buffer
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"send", g.Name, "@all again"}, muxCLIEnv{Stdout: &stdout, Stderr: &stderr})
+	if err != nil || code != 0 || !strings.Contains(stdout.String(), "0 dispatch(es)") || !strings.Contains(stderr.String(), "Warning:") {
+		t.Fatalf("expected non-admin send warning: code=%d err=%v stdout=%q stderr=%q", code, err, stdout.String(), stderr.String())
 	}
 }

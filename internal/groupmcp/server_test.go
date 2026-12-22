@@ -299,6 +299,27 @@ func TestToolCallsAndHandoffAndAuth(t *testing.T) {
 		t.Fatalf("unexpected group.reply request: %+v", got)
 	}
 
+	// Verify pause_reason is surfaced when loop_paused is true.
+	pauseSrv := NewServer(&fakeBackend{
+		fn: func(_ context.Context, req group.Request) (group.Response, error) {
+			return group.Response{
+				OK:          true,
+				Settled:     true,
+				LoopPaused:  true,
+				PauseReason: "reached 3 consecutive agent-to-agent hops",
+				Message:     &group.Message{Code: "gmsg_p1", Body: "paused"},
+				Dispatch:    &group.Dispatch{ID: "gdsp_p1", Status: group.DispatchReplied},
+			}, nil
+		},
+	}, Caller{PaneUID: "pn_alice", DefaultGroup: "grp_alpha"}, Options{})
+	pauseResps, _ := runSession(t, pauseSrv,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"group_reply","arguments":{"dispatch":"gdsp_p1","body":"done"}}}`,
+	)
+	pTxt := pauseResps[0]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(pTxt, `"loop_paused":true`) || !strings.Contains(pTxt, `"pause_reason":"reached 3 consecutive agent-to-agent hops"`) {
+		t.Fatalf("expected pause_reason in group_reply output, got %s", pTxt)
+	}
+
 	// 2. group_read default limit 30
 	txt, isErr = getToolResult(1)
 	if isErr || !strings.Contains(txt, `"hasMore":true`) {

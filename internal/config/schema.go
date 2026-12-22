@@ -282,6 +282,7 @@ func BuildJSONSchema() map[string]any {
 									"effort":        map[string]any{"type": "string"},
 									"worktree":      map[string]any{"type": "string", "enum": []string{"shared", "worktree", "new"}},
 									"hidden":        map[string]any{"type": "boolean"},
+									"admin":         map[string]any{"type": "boolean"},
 								},
 							},
 						},

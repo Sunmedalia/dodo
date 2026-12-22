@@ -223,7 +223,7 @@ func computeWinWaitMs(next time.Time, hasDeadline bool, now time.Time) uint32 {
 	return uint32(ms)
 }
 
-func runPlatformCommand(ctx context.Context, _, cwd string, req CommandRequest, baseEnv []string, onOutput func([]byte)) (CommandResult, error) {
+func runPlatformCommand(ctx context.Context, _, cwd string, req CommandRequest, baseEnv []string, onOutput func([]byte), _ func(pid int) func()) (CommandResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CommandResult{
 			ExitCode: -1,

@@ -32,7 +32,10 @@ type LocalHostEnv struct {
 	SecretEnv []string
 	// ExtraEnv holds key=value pairs appended/overridden on agent-run commands
 	// (e.g. DODO_DAEMON_SOCK / DODO_PANE_REF for mux self-orchestration).
-	ExtraEnv     []string
+	ExtraEnv []string
+	// OnCommandPID, when non-nil, is invoked with the direct child PID of each
+	// spawned command and may return a cleanup callback invoked after wait.
+	OnCommandPID func(pid int) func()
 	backend      workspace.Backend
 	PermissionFn func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)
 }
@@ -249,7 +252,7 @@ func (h *LocalHostEnv) RunHostCommand(ctx context.Context, req CommandRequest, o
 	defer cancel()
 
 	env := h.buildCommandEnv()
-	return runPlatformCommand(runCtx, h.Root, cwd, req, env, onOutput)
+	return runPlatformCommand(runCtx, h.Root, cwd, req, env, onOutput, h.OnCommandPID)
 }
 
 func (h *LocalHostEnv) buildCommandEnv() []string {

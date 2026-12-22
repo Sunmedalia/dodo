@@ -324,6 +324,7 @@ type Member struct {
 	ModelOverride    string    `json:"modelOverride,omitempty"`
 	PrivilegeMode    string    `json:"privilegeMode,omitempty"`
 	ReasoningEffort  string    `json:"reasoningEffort,omitempty"`
+	Admin            bool      `json:"admin,omitempty"`
 	LastSeenSeq      int64     `json:"lastSeenSeq"`
 	JoinedAt         time.Time `json:"joinedAt"`
 
@@ -421,6 +422,7 @@ type AddMemberRequest struct {
 	ManagedHidden    *bool  `json:"managedHidden,omitempty"`
 	ProviderOverride string `json:"providerOverride,omitempty"`
 	ModelOverride    string `json:"modelOverride,omitempty"`
+	Admin            bool   `json:"admin,omitempty"`
 	AutoSuffixAlias  bool   `json:"autoSuffixAlias,omitempty"`
 }
 
@@ -441,6 +443,8 @@ type PostInput struct {
 	Body             string
 	CaptureSource    string
 	HopDepth         int
+	HandoffTo        []string
+	HandoffExplicit  bool
 	// BypassRequireMention overrides Policy.RequireMention when explicitly set by caller.
 	BypassRequireMention bool
 }
@@ -457,20 +461,35 @@ type PostResult struct {
 
 // SettleInput settles an active dispatch with an agent's reply.
 type SettleInput struct {
-	HandoffTo     []string
-	GroupRef      string
-	DispatchID    string
-	MemberID      string
-	MemberAlias   string
-	PaneUID       string
-	ReplyToRef    string
-	Body          string
-	CaptureSource string
+	HandoffTo       []string
+	HandoffExplicit bool
+	GroupRef        string
+	DispatchID      string
+	MemberID        string
+	MemberAlias     string
+	PaneUID         string
+	ReplyToRef      string
+	Body            string
+	CaptureSource   string
+}
+
+// SettleResult returns the posted message, settled dispatch (if any), and any
+// newly created downstream handoff/admin dispatches or routing warnings.
+type SettleResult struct {
+	Message       Message    `json:"message"`
+	Dispatch      Dispatch   `json:"dispatch"`
+	Settled       bool       `json:"settled"`
+	Dispatches    []Dispatch `json:"dispatches,omitempty"`
+	LoopPaused    bool       `json:"loopPaused,omitempty"`
+	PauseReason   string     `json:"pauseReason,omitempty"`
+	NoticeMessage *Message   `json:"noticeMessage,omitempty"`
+	Warning       string     `json:"warning,omitempty"`
 }
 
 // Request is the unified RPC payload for daemon.ActionMuxGroup.
 type Request struct {
 	HandoffTo        []string     `json:"handoffTo,omitempty"`
+	HandoffExplicit  bool         `json:"handoffExplicit,omitempty"`
 	RoundRef         string       `json:"round,omitempty"`
 	Op               string       `json:"op"`
 	Group            string       `json:"group,omitempty"`
@@ -497,6 +516,7 @@ type Request struct {
 	PrivilegeMode    string       `json:"privilegeMode,omitempty"`
 	ReasoningEffort  string       `json:"reasoningEffort,omitempty"`
 	ClearEffort      bool         `json:"clearEffort,omitempty"`
+	Admin            *bool        `json:"admin,omitempty"`
 	Restart          bool         `json:"restart,omitempty"`
 	AutoSuffixAlias  bool         `json:"autoSuffixAlias,omitempty"`
 	ClosePane        bool         `json:"closePane,omitempty"`
@@ -595,6 +615,8 @@ type Response struct {
 	TimedOut         bool                `json:"timedOut,omitempty"`
 	Settled          bool                `json:"settled,omitempty"`
 	LoopPaused       bool                `json:"loopPaused,omitempty"`
+	PauseReason      string              `json:"pauseReason,omitempty"`
+	Warning          string              `json:"warning,omitempty"`
 	UnknownMentions  []string            `json:"unknownMentions,omitempty"`
 	Cancelled        int                 `json:"cancelled,omitempty"`
 	ResetMembers     int                 `json:"resetMembers,omitempty"`
