@@ -1095,7 +1095,13 @@ func TestGroupCodexPrivilegePicker(t *testing.T) {
 	a.editGroupMember(group.Member{AgentID: "claude", Source: group.SourceSpawned, PrivilegeMode: "default"})
 	check("default")
 	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "dodo", Kind: "native"})
+	check("full")
+	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "dodo", Kind: "running_pane"})
 	check("")
+	a.editGroupMember(group.Member{AgentID: "dodo", Source: group.SourceSpawned})
+	check("full")
+	a.editGroupMember(group.Member{AgentID: "dodo", Source: group.SourceSpawned, PrivilegeMode: "default"})
+	check("default")
 }
 
 func TestGroupReplyToSpecificMessageAndTranscript(t *testing.T) {

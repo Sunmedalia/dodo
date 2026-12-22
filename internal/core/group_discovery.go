@@ -1000,7 +1000,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 			binding.session = tab.ActiveSession()
 		}
 		m.mu.RUnlock()
-	} else if modelOverride != "" || reasoningEffort != "" {
+	} else if modelOverride != "" || reasoningEffort != "" || spec.privilegeMode == "full" {
 		if targetPane.Agent == nil {
 			err = errors.New("native agent unavailable")
 		} else {
@@ -1009,6 +1009,9 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 			}
 			if err == nil && reasoningEffort != "" {
 				err = targetPane.Agent.SetReasoningEffort(reasoningEffort)
+			}
+			if err == nil && spec.privilegeMode == "full" {
+				err = targetPane.Agent.SetMode("bypass")
 			}
 		}
 		if err != nil {
@@ -1216,6 +1219,9 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 	}
 	if resumed && mem.ReasoningEffort != "" {
 		_ = targetPane.Agent.SetReasoningEffort(mem.ReasoningEffort)
+	}
+	if resumed && mem.PrivilegeMode == "full" {
+		_ = targetPane.Agent.SetMode("bypass")
 	}
 	updated, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 		if target.ID != mem.ID {
