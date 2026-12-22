@@ -841,6 +841,10 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, err.Error())
 		return
 	}
+	if jobCtx.Err() != nil {
+		termSess.Key(uv.Key{Code: uv.KeyEscape})
+		return
+	}
 
 	_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchWorking, "")
 	_ = d.engine.Store().UpdateMemberLastSeen(member.ID, member.PaneUID, job.trigger.GroupSeq)
@@ -872,7 +876,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			if complete {
 				return true
 			}
-			_, passOK := parseMarkedGroupPass(dispID, preCap.Text, text)
+			_, passOK := parseMarkedGroupPassComplete(dispID, preCap.Text, text)
 			return passOK
 		}
 	}

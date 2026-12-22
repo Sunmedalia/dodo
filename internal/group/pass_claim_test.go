@@ -193,6 +193,9 @@ func TestAnyValidationAndFirstReplyWins(t *testing.T) {
 	if _, err := eng.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Any: true, Discuss: true, Body: "@all race"}); err == nil {
 		t.Fatal("expected /any + discuss error")
 	}
+	if _, err := eng.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderAgent, SenderAlias: "alice", Any: true, Body: "@all race"}); err == nil || !strings.Contains(err.Error(), "only available to the operator") {
+		t.Fatalf("expected operator-only /any error, got %v", err)
+	}
 
 	// Reject in independent group.
 	indPol := DefaultPolicy()

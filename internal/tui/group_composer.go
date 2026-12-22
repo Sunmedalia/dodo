@@ -124,7 +124,8 @@ func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Memb
 		targets = members
 	}
 	if discuss || anyMode {
-		if g.Policy.DispatchMode == group.DispatchModeIndependent && (anyMode || v.roundRef == "") {
+		roundIndependent := v.roundRef != "" && v.round != nil && v.round.Mode == group.DispatchModeIndependent
+		if (anyMode && (g.Policy.DispatchMode == group.DispatchModeIndependent || roundIndependent)) || (discuss && v.roundRef == "" && g.Policy.DispatchMode == group.DispatchModeIndependent) {
 			if anyMode {
 				return "/any requires a parallel or sequential group", a.styles.Warning
 			}

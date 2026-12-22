@@ -25,6 +25,19 @@ func hasCodexFooter(lines []string) bool {
 	return false
 }
 
+func hasCodexIdlePrompt(lines []string) bool {
+	sawPrompt := false
+	for _, line := range lines {
+		if strings.Contains(line, "esc to interrupt") {
+			return false
+		}
+		if strings.HasPrefix(strings.TrimSpace(line), "›") {
+			sawPrompt = true
+		}
+	}
+	return sawPrompt
+}
+
 func stripMarkedPromptEcho(id, after string) (string, bool) {
 	start, pass := "BEGIN-"+id, "PASS-"+id
 	clean := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(after, ""), "\r\n", "\n")
@@ -68,6 +81,10 @@ func stripMarkedPromptEcho(id, after string) (string, bool) {
 				}
 			}
 		}
+	} else if endTag := strings.LastIndex(clean, "</group_context>"); endTag >= 0 {
+		// Even when the opening dispatch="<id>" line scrolled off-screen, trim
+		// everything through the closing </group_context> prompt boundary.
+		clean = clean[endTag+len("</group_context>"):]
 	}
 	return clean, true
 }
@@ -135,6 +152,17 @@ func parseMarkedGroupReply(id, before, after string) (string, bool) {
 // from sandboxed Codex/AGY turns. If BEGIN-<dispatch> appears in the same
 // output, the reply takes precedence and this returns ok=false.
 func parseMarkedGroupPass(id, before, after string) (reason string, ok bool) {
+	return parseMarkedGroupPassMode(id, before, after, false)
+}
+
+// parseMarkedGroupPassComplete waits until Codex shows an idle composer prompt
+// after the PASS marker so live streaming output never truncates the reason
+// or unlocks the pane before Codex finishes its turn.
+func parseMarkedGroupPassComplete(id, before, after string) (reason string, ok bool) {
+	return parseMarkedGroupPassMode(id, before, after, true)
+}
+
+func parseMarkedGroupPassMode(id, before, after string, requireIdleFooter bool) (reason string, ok bool) {
 	pass := "PASS-" + id
 	start := "BEGIN-" + id
 	if id == "" || strings.Contains(before, pass) || !strings.Contains(after, pass) {
@@ -144,8 +172,10 @@ func parseMarkedGroupPass(id, before, after string) (reason string, ok bool) {
 	if !stripped || !strings.Contains(clean, pass) {
 		return "", false
 	}
+	lines := strings.Split(clean, "\n")
 	matched := false
-	for _, line := range strings.Split(clean, "\n") {
+	matchIdx := -1
+	for i, line := range lines {
 		label := strings.Trim(strings.TrimSpace(line), " │┃●•><▸·`*")
 		if label == start {
 			// A reply block always wins over a pass marker in the same turn.
@@ -156,22 +186,42 @@ func parseMarkedGroupPass(id, before, after string) (reason string, ok bool) {
 		}
 		switch {
 		case label == pass:
+			// Guard against wrapped prompt echo where "on its own line" follows on the next line.
+			wrappedEcho := false
+			for j := i + 1; j < len(lines); j++ {
+				nxt := strings.TrimSpace(lines[j])
+				if nxt == "" {
+					continue
+				}
+				if strings.HasPrefix(nxt, "on its own line") {
+					wrappedEcho = true
+				}
+				break
+			}
+			if wrappedEcho {
+				continue
+			}
 			matched = true
+			matchIdx = i
 			reason = ""
 		case strings.HasPrefix(label, pass+":") || strings.HasPrefix(label, pass+" "):
 			cand := strings.TrimSpace(strings.TrimPrefix(label[len(pass):], ":"))
 			if strings.Contains(cand, "instead of BEGIN/END") ||
 				strings.Contains(cand, "on its own line") ||
 				strings.Contains(cand, "</group_context>") ||
-				cand == "<reason>" ||
-				cand == "<short reason>" {
+				strings.Contains(cand, "<short reason>") ||
+				strings.Contains(cand, "<reason>") {
 				continue
 			}
 			matched = true
+			matchIdx = i
 			reason = cand
 		}
 	}
 	if !matched {
+		return "", false
+	}
+	if requireIdleFooter && !hasCodexIdlePrompt(lines[matchIdx+1:]) {
 		return "", false
 	}
 	if len(reason) > 240 {

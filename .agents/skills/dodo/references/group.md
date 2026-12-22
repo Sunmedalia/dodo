@@ -6,14 +6,15 @@ Dodo provides multi-agent `@mention` group rooms backed by SQLite so the human o
 
 When you receive a `<group_context group="#name" id="grp_..." you="@alias" dispatch="gdsp_...">` message:
 
-- **Inside Dodo Native Agent**: call the built-in `GroupPost` tool with `group`, `dispatch`, `reply_to`, and Markdown `body`.
-- **Codex or AGY with a marked reply envelope**: follow the envelope’s BEGIN and END instructions and answer directly. Never invoke the reply CLI, modify Dodo storage or request sandbox exceptions for delivery.
+- **Inside Dodo Native Agent**: call the built-in `GroupPost` tool with `group`, `dispatch`, `reply_to`, and Markdown `body`. Call `GroupPass` (`dispatch`, optional `reason`) to thoughtfully stay silent when allowed, and `GroupClaim` (`dispatch`) before substantial work on `/any` single-responder requests.
+- **Codex or AGY with a marked reply envelope**: follow the envelope’s BEGIN and END instructions and answer directly (or output `PASS-<dispatch>` alone / `PASS-<dispatch>: <short reason>` to stay silent when allowed). Never invoke the reply CLI, modify Dodo storage or request sandbox exceptions for delivery.
 - **Other external CLI harnesses**: prefer `dodo group reply --stdin` so backticks, quotes, and `$vars` are preserved verbatim:
   ```sh
   dodo group reply --group "$DODO_GROUP_ID" --dispatch gdsp_... --reply-to gmsg_... --stdin <<'EOF'
   Your concise Markdown reply here.
   EOF
   ```
+  Use `dodo group pass --group "$DODO_GROUP_ID" --dispatch gdsp_... --reason "..."` to stay silent when allowed, and `dodo group claim --group "$DODO_GROUP_ID" --dispatch gdsp_...` before substantial work on `/any` requests.
 
 Always copy the group and dispatch IDs from the current envelope. Attached panes may not have `DODO_GROUP_ID` set. A standalone `group send` from a member is a note and does not complete a dispatch.
 
@@ -30,6 +31,10 @@ dodo group add auth-review --agent codex --as reviewer --privilege-mode read-onl
 dodo group add auth-review --pane w1:t2:p3 --as codex --json
 dodo group send auth-review "@claude @codex review @internal/auth.go" --wait --timeout 5m --json
 dodo group send auth-review --discuss "@claude @codex compare evidence" --wait --timeout 5m --json
+dodo group send auth-review --any "@claude @codex quick check" --wait --timeout 5m --json
+dodo group pass --group auth-review --dispatch gdsp_... --reason "outside role"
+dodo group claim --group auth-review --dispatch gdsp_...
+dodo group policy auth-review --agent-pass on|off
 dodo group round auth-review --json
 dodo group critique auth-review [--targets @claude,@codex] [--no-anonymous] --json
 dodo group council auth-review --reviewers @claude,@codex --chair @dodo [--wait] [--timeout 10m] "Audit auth middleware" --json
@@ -53,6 +58,8 @@ dodo group remove auth-review codex --json
 
 - New spawned Codex members default to full access without command sandboxing or approvals. Use `--privilege-mode read-only|workspace-write|default|full` on add or edit. Attached panes keep their existing settings.
 - Use `--discuss` for a new single pass in mention order with at least two members in parallel or sequential groups. This disables handoffs for this round.
+- Use `--any` (alias `--first`) for a parallel single-responder race in `parallel` or `sequential` groups (always runs concurrently, even in `sequential` groups). First claim (`GroupClaim`/`dodo group claim`/`group_claim`) or reply wins and cancels sibling dispatches. `send --wait` treats `skipped` and winner-cancelled siblings as non-error outcomes.
+- Thoughtful opt-out (`PASS / skipped`) is enabled by default (`--agent-pass on|off`, preset `allowAgentPass`) in `parallel`, `sequential`, `/discuss`, and `/any`, and disabled in `independent`, `summary`, `critique`, and `council`.
 - A human message starts a round. Use `--reply-to` with a message number or code to continue that round. `group round <group> [seq|code]` includes active, failed and completed work.
 - Defaults are 12 invocations per round, 3 concurrent members per group and a 600-second round deadline. `--mode independent` excludes peer replies from review prompts. `--mode sequential` includes earlier replies to the same request. The round deadline includes queued time. Changing the default mode cannot reopen handoffs in an independent review.
 - `continue` requires `--round` if multiple rounds are paused. `stop` without `--round` applies across the group. Stopping also clears matching pending handoffs. Legacy handoffs with no member ID must be stopped and reissued.
@@ -63,4 +70,4 @@ dodo group remove auth-review codex --json
 
 ## 5. Local Group MCP Bridge (`dodo mcp group`)
 
-External CLI agents (Claude Code, Codex, Gemini, OpenCode, Cursor, AGY) can mount `dodo mcp group` as a local stdio MCP server to use `group_reply` (with native `handoff_to`), `group_read`, `group_members`, `group_decisions`, `group_round`, and `group_search` without shell heredocs or text-marker fallbacks. Run `dodo mcp print-config --client <name>` to generate client configuration; see [docs/group-mcp.md](../../../../docs/group-mcp.md).
+External CLI agents (Claude Code, Codex, Gemini, OpenCode, Cursor, AGY) can mount `dodo mcp group` as a local stdio MCP server to use `group_reply` (with native `handoff_to`), `group_pass`, `group_claim`, `group_read`, `group_members`, `group_decisions`, `group_round`, and `group_search` without shell heredocs or text-marker fallbacks. Run `dodo mcp print-config --client <name>` to generate client configuration; see [docs/group-mcp.md](../../../../docs/group-mcp.md).

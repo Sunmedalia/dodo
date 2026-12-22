@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,47 @@ func TestParseMarkedGroupPassAndPromptEcho(t *testing.T) {
 	// Already present in before snapshot -> ignored.
 	if _, ok := parseMarkedGroupPass(id, "PASS-"+id, "PASS-"+id); ok {
 		t.Fatal("PASS present in before snapshot must be ignored")
+	}
+	// Wrapped prompt echo without opening dispatch="<id>" must NOT trigger PASS.
+	wrapped := `some earlier scrollback
+PASS-` + id + `: <short reason>).
+</group_context>
+Working (esc to interrupt)`
+	if _, ok := parseMarkedGroupPass(id, "", wrapped); ok {
+		t.Fatal("wrapped prompt echo with </group_context> falsely matched as PASS")
+	}
+	// Even without </group_context>, trailing ")." around <short reason> must be rejected.
+	wrappedNoClose := `PASS-` + id + `: <short reason>).`
+	if _, ok := parseMarkedGroupPass(id, "", wrappedNoClose); ok {
+		t.Fatal("wrapped prompt echo with <short reason>). falsely matched as PASS")
+	}
+	// Wrapped exact PASS-<id> followed by "on its own line" prompt echo must be rejected.
+	wrappedExact := "PASS-" + id + "\non its own line (or something)"
+	if _, ok := parseMarkedGroupPass(id, "", wrappedExact); ok {
+		t.Fatal("wrapped exact PASS prompt echo falsely matched as PASS")
+	}
+	// Live Codex streaming output: PASS without idle prompt waits; idle prompt completes.
+	streaming := "• PASS-" + id + ": outside\nWorking (esc to interrupt)\n› Ask Codex"
+	if _, ok := parseMarkedGroupPassComplete(id, "", streaming); ok {
+		t.Fatal("streaming PASS must not complete while esc to interrupt is visible")
+	}
+	finished := "• PASS-" + id + ": outside my role\n› Ask Codex"
+	if reason, ok := parseMarkedGroupPassComplete(id, "", finished); !ok || reason != "outside my role" {
+		t.Fatalf("expected completed PASS with reason, got %q %v", reason, ok)
+	}
+}
+
+func TestBuiltinAndRepoGroupSkillsInSync(t *testing.T) {
+	a, err := os.ReadFile("../../.agents/skills/dodo-groups/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("../agent/skills/builtin/dodo-groups/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(a) != string(b) {
+		t.Fatal("builtin dodo-groups SKILL.md is out of sync with .agents/skills/dodo-groups/SKILL.md")
 	}
 }
 

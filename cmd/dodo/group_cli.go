@@ -1002,9 +1002,12 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	if *wait {
 		for _, d := range resp.Dispatches {
-			if d.Status == group.DispatchSkipped {
+			switch {
+			case d.Status == group.DispatchSkipped:
 				fmt.Fprintf(env.Stdout, "@%s passed  %s\n", d.MemberAlias, d.ErrorText)
-			} else if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
+			case d.Status == group.DispatchCancelled && (strings.HasPrefix(d.ErrorText, "answered by @") || strings.HasPrefix(d.ErrorText, "claimed by @") || strings.HasPrefix(d.ErrorText, "already handled by @")):
+				fmt.Fprintf(env.Stdout, "@%s %s  %s\n", d.MemberAlias, d.Status, d.ErrorText)
+			case group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied:
 				fmt.Fprintf(env.Stderr, "@%s %s  %s\n", d.MemberAlias, d.Status, d.ErrorText)
 			}
 		}

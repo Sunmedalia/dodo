@@ -143,6 +143,10 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		in.Intent = "discuss"
 	}
 	if in.Any {
+		if senderType != SenderHuman {
+			e.store.mu.Unlock()
+			return PostResult{}, errors.New("/any is only available to the operator")
+		}
 		if g.Policy.DispatchMode == DispatchModeIndependent {
 			e.store.mu.Unlock()
 			return PostResult{}, errors.New("/any requires a parallel or sequential group")
@@ -158,7 +162,7 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 				return PostResult{}, fmt.Errorf("/any cannot reply to a %s message", parentIntent)
 			}
 		}
-		if senderType != SenderHuman || in.Discuss || in.ForceIndependent || in.Intent != "" || len(in.Targets) > 0 || len(in.HandoffTo) > 0 || in.Target != "" || len(targets) < 2 || len(parsed.UnknownMentions) > 0 {
+		if in.Discuss || in.ForceIndependent || in.Intent != "" || len(in.Targets) > 0 || len(in.HandoffTo) > 0 || in.Target != "" || len(targets) < 2 || len(parsed.UnknownMentions) > 0 {
 			e.store.mu.Unlock()
 			return PostResult{}, errors.New("use /any with at least two known @members or @all")
 		}

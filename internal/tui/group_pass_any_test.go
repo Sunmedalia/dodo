@@ -38,6 +38,14 @@ func TestGroupAnyPreviewSubmitAndMutedSkippedTimeline(t *testing.T) {
 	if !strings.Contains(preview, "Any (first wins)") || !strings.Contains(preview, "@alice | @bob") {
 		t.Fatalf("unexpected /any preview: %q", preview)
 	}
+	// Preview /any while focused on an independent round in a parallel group warns.
+	v.roundRef = "gmsg_ind"
+	v.round = &group.Round{Mode: group.DispatchModeIndependent}
+	if indPreview, _ := a.groupPreview(v, g, members, 80); !strings.Contains(indPreview, "requires a parallel or sequential") {
+		t.Fatalf("expected /any warning on focused independent round, got %q", indPreview)
+	}
+	v.roundRef = ""
+	v.round = nil
 
 	// Submit /any creates IntentAny message with 2 dispatches.
 	v.cursor = len(v.input)

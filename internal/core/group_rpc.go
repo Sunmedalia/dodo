@@ -644,7 +644,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
-		if disp != nil && res.Settled && res.Dispatch.ID != "" {
+		if disp != nil && res.Dispatch.ID != "" && (res.Settled || group.IsTerminalDispatchStatus(res.Dispatch.Status)) {
 			disp.replyReceived(res.Dispatch.ID)
 		}
 		return group.Response{
@@ -691,7 +691,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
-		if disp != nil && res.Settled && res.Dispatch.ID != "" {
+		if disp != nil && res.Dispatch.ID != "" && (res.Settled || group.IsTerminalDispatchStatus(res.Dispatch.Status)) {
 			disp.replyReceived(res.Dispatch.ID)
 		}
 		return group.Response{
@@ -727,6 +727,9 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		})
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
+		}
+		if disp != nil && !res.Claimed && res.Dispatch.ID != "" && group.IsTerminalDispatchStatus(res.Dispatch.Status) {
+			disp.replyReceived(res.Dispatch.ID)
 		}
 		return group.Response{
 			OK:          true,
