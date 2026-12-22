@@ -113,11 +113,10 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 								a.jumpToCompletedAgent(paneID)
 							},
 							OnRightClick: func(_ core.Rect) {
-								a.ackCompletedAgent(paneID)
+								a.ackListedCompletion(paneID, info.at)
+								a.dismissAllModals()
 								if len(a.attention.unreadDone) > 0 {
 									a.openAgentStatusDropdown("done", anchorCopy, true)
-								} else {
-									a.dismissAllModals()
 								}
 							},
 						},
@@ -147,6 +146,17 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 		if len(entries) == 1 {
 			confirmLbl = fmt.Sprintf("%s Confirm", a.checkGlyph())
 		}
+		confirmListed := func() {
+			n := 0
+			for _, entry := range entries {
+				if a.ackListedCompletion(entry.id, entry.at) {
+					n++
+				}
+			}
+			if n > 0 {
+				a.ToastSuccess(fmt.Sprintf("Confirmed %d completed agent(s)", n))
+			}
+		}
 		items := make([]ModalItem, 0, len(entries)+2)
 		items = append(items,
 			ModalItem{
@@ -154,7 +164,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 				Detail:    "Acknowledge all unread completions",
 				Badge:     "a",
 				BadgeTone: toneSuccess,
-				Action:    a.confirmAllCompletedAgents,
+				Action:    confirmListed,
 			},
 			ModalItem{
 				Section: true,
@@ -166,6 +176,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 		}
 		m := &Modal{
 			Title:       fmt.Sprintf("Done (%d)", len(entries)),
+			NoBack:      true,
 			Filterable:  true,
 			Dropdown:    anchorCopy != nil,
 			Anchor:      anchorCopy,
@@ -179,7 +190,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 		m.OnKey = func(_ *tcell.EventKey, name string) bool {
 			if m.Input == "" && (name == "a" || name == "ctrl+a") {
 				a.dismissAllModals()
-				a.confirmAllCompletedAgents()
+				confirmListed()
 				return true
 			}
 			return false
@@ -338,29 +349,37 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 	}
 }
 
-func (a *App) openGroupStatusDropdown(groupID string, onlyPerm bool, anchor core.Rect, forceDropdown bool) {
+func (a *App) openGroupStatusDropdown(groupID string, active []group.Dispatch, onlyPerm bool, anchor core.Rect, forceDropdown bool) {
 	if a.mgr == nil || strings.TrimSpace(groupID) == "" {
 		return
 	}
-	eng, err := a.mgr.GroupEngine()
-	if err != nil {
-		return
-	}
-	active, err := eng.Store().ActiveDispatches(groupID)
-	if err != nil || len(active) == 0 {
-		if onlyPerm {
-			a.openAgentStatusDropdown("permission", &anchor, forceDropdown)
-		} else {
-			a.Toast("No working agents")
+	if onlyPerm {
+		// The badge includes members waiting outside the focused round, even
+		// when their pane has no active group dispatch.
+		members, err := a.mgr.GroupMembers(groupID)
+		if err != nil {
+			a.ToastError(err.Error())
+			return
 		}
-		return
+		byMember := make(map[string]group.Dispatch)
+		for _, d := range active {
+			if d.Status == group.DispatchPermission {
+				byMember[d.MemberID] = d
+			}
+		}
+		active = nil
+		for _, m := range members {
+			if m.Status != group.DispatchPermission {
+				continue
+			}
+			d := byMember[m.ID]
+			d.MemberID, d.MemberAlias, d.PaneUID = m.ID, m.Alias, m.PaneUID
+			d.Status = group.DispatchPermission
+			active = append(active, d)
+		}
 	}
 	var items []ModalItem
-	for _, d := range active {
-		if onlyPerm && d.Status != group.DispatchPermission {
-			continue
-		}
-		disp := d
+	for _, disp := range active {
 		live := a.mgr.GroupDispatchLiveState(disp)
 		state := "running"
 		badge := "Working"
@@ -393,15 +412,13 @@ func (a *App) openGroupStatusDropdown(groupID string, onlyPerm bool, anchor core
 			Badge:      badge,
 			Value:      disp.MemberAlias + " " + disp.Status,
 			Action: func() {
-				if disp.PaneUID != "" {
-					a.focusPaneByUID(disp.PaneUID)
-				}
+				a.jumpToLiveGroupMember(group.Member{GroupID: groupID, Alias: disp.MemberAlias, PaneUID: disp.PaneUID})
 			},
 		})
 	}
 	if len(items) == 0 {
 		if onlyPerm {
-			a.openAgentStatusDropdown("permission", &anchor, forceDropdown)
+			a.Toast("No pending group approvals")
 		} else {
 			a.Toast("No working agents")
 		}

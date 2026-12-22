@@ -181,7 +181,7 @@ func (a *App) drawTopBar() {
 		}
 		clickFn := status.onClick
 		rightClickFn := status.onRightClick
-		if clickFn == nil && stats.RunningAgents > 1 && a.curView.ActivePane != nil {
+		if clickFn == nil && stats.RunningAgents > 0 && a.curView.ActivePane != nil {
 			if stName, _, _, _ := paneLiveState(a.curView.ActivePane); stName == "running" {
 				clickFn = func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, false) }
 				rightClickFn = func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, true) }

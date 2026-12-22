@@ -81,7 +81,22 @@ func TestGroupCLIWake(t *testing.T) {
 	if err != nil || code != 0 || !strings.Contains(out.String(), "1 already online") {
 		t.Fatalf("second wake failed code=%d err=%v out=%s", code, err, out.String())
 	}
-	_ = context.Background()
+	if _, err := eng.Store().AddMember(group.Member{
+		GroupID: g.ID, Alias: "missing", AgentID: "no-such-agent-binary-xyz", Source: group.SourceSpawned,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(
+		muxGlobalOpts{SocketPath: sockPath, JSON: true},
+		[]string{"wake", g.ID},
+		muxCLIEnv{Stdout: &out, Stderr: &out},
+	)
+	resp = group.Response{}
+	if err != nil || code != 1 || json.Unmarshal(out.Bytes(), &resp) != nil || resp.OK ||
+		resp.WakeResult == nil || len(resp.WakeResult.Failed) != 1 || resp.WakeResult.AlreadyOnline != 1 {
+		t.Fatalf("expected non-zero exit and JSON failure details, code=%d err=%v out=%s", code, err, out.String())
+	}
 }
 
 func TestGroupCLIHide(t *testing.T) {
@@ -123,6 +138,12 @@ func TestGroupCLIHide(t *testing.T) {
 	}
 
 	var out bytes.Buffer
+	if code, err := runGroupCLIWithGlobals(
+		muxGlobalOpts{SocketPath: sockPath}, []string{"hide", g.ID, ","}, muxCLIEnv{Stdout: &out, Stderr: &out},
+	); err == nil || code == 0 {
+		t.Fatalf("empty target list should not hide everyone: code=%d err=%v out=%s", code, err, out.String())
+	}
+	out.Reset()
 	code, err := runGroupCLIWithGlobals(
 		muxGlobalOpts{SocketPath: sockPath, JSON: true},
 		[]string{"hide", g.ID},

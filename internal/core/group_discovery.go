@@ -1260,9 +1260,51 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 	return result, nil
 }
 
+// selectGroupMembers resolves all targets before any pane changes. Only an
+// omitted target list means everyone, never an explicitly empty selection.
+func selectGroupMembers(members []group.Member, targets []string) ([]group.Member, error) {
+	if len(targets) == 0 {
+		return members, nil
+	}
+	byAlias := make(map[string]int, len(members))
+	byID := make(map[string]int, len(members))
+	for i, mem := range members {
+		byAlias[group.NormalizeAlias(mem.Alias)] = i
+		byID[mem.ID] = i
+	}
+	var selected []group.Member
+	seen := make(map[int]bool)
+	for _, target := range targets {
+		for _, raw := range strings.Split(target, ",") {
+			ref := strings.TrimSpace(raw)
+			if ref == "" {
+				continue
+			}
+			idx, ok := byID[ref]
+			if !ok {
+				idx, ok = byAlias[group.NormalizeAlias(ref)]
+			}
+			if !ok {
+				return nil, fmt.Errorf("%w: %s", group.ErrMemberNotFound, ref)
+			}
+			if !seen[idx] {
+				selected = append(selected, members[idx])
+				seen[idx] = true
+			}
+		}
+	}
+	if len(selected) == 0 {
+		return nil, fmt.Errorf("%w: empty member list", group.ErrMemberNotFound)
+	}
+	return selected, nil
+}
+
 // WakeGroupMembers reopens offline group members concurrently (bounded worker pool).
 // When aliases is empty, all offline members are targeted.
 func (m *WorkspaceManager) WakeGroupMembers(ctx context.Context, groupRef string, aliases []string, forceHidden *bool) (group.WakeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return group.WakeResult{}, err
+	}
 	eng, disp, err := m.groupEngine()
 	if err != nil {
 		return group.WakeResult{}, err
@@ -1278,35 +1320,11 @@ func (m *WorkspaceManager) WakeGroupMembers(ctx context.Context, groupRef string
 	if err != nil {
 		return group.WakeResult{}, err
 	}
-	enriched := m.enrichMembers(g.ID, members)
-
-	var selected []group.Member
-	if len(aliases) > 0 {
-		seen := make(map[string]bool, len(aliases))
-		for _, raw := range aliases {
-			norm := group.NormalizeAlias(raw)
-			if norm == "" {
-				continue
-			}
-			var found *group.Member
-			for i := range enriched {
-				if enriched[i].ID == strings.TrimSpace(raw) || group.NormalizeAlias(enriched[i].Alias) == norm {
-					found = &enriched[i]
-					break
-				}
-			}
-			if found == nil {
-				return group.WakeResult{}, fmt.Errorf("%w: @%s", group.ErrMemberNotFound, norm)
-			}
-			if seen[found.ID] {
-				continue
-			}
-			seen[found.ID] = true
-			selected = append(selected, *found)
-		}
-	} else {
-		selected = enriched
+	selected, err := selectGroupMembers(members, aliases)
+	if err != nil {
+		return group.WakeResult{}, err
 	}
+	selected = m.enrichMembers(g.ID, selected)
 
 	res := group.WakeResult{GroupID: g.ID}
 	var offline []group.Member
@@ -1341,6 +1359,10 @@ func (m *WorkspaceManager) WakeGroupMembers(ctx context.Context, groupRef string
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
+				if err := ctx.Err(); err != nil {
+					outcomes[idx] = wakeOutcome{err: err}
+					continue
+				}
 				mem := offline[idx]
 				disp.mu.Lock()
 				if disp.reopening[mem.ID] {

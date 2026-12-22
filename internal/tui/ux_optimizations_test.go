@@ -2,11 +2,13 @@ package tui
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"dodo/internal/acp"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/group"
@@ -128,7 +130,136 @@ func TestStatusDropdownsDonePermWorkingAndBatchConfirm(t *testing.T) {
 	}
 }
 
+func TestDoneDropdownAcknowledgesOnlyListedCompletions(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 100, 30)
+	app.attention.ensureInit()
+	var ids []int
+	for _, name := range []string{"one", "two", "three"} {
+		_, p := app.mgr.CreateSharedWorkspaceIn(name, core.PaneTerminal, false)
+		p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "completed"})
+		ids = append(ids, p.ID)
+	}
+	mark := func(id int, at time.Time) {
+		app.attention.unreadDone[id] = true
+		app.attention.unreadDoneInfo[id] = completedAgentNotice{paneID: id, at: at}
+	}
+	now := time.Now()
+	mark(ids[0], now)
+	mark(ids[1], now)
+	app.openAgentStatusDropdown("done", &core.Rect{X: 30, W: 10, H: 1}, true)
+	mark(ids[1], now.Add(time.Second)) // another turn from the same pane
+	mark(ids[2], now.Add(time.Second))
+	app.activateModalItem(0)
+	if app.attention.unreadDone[ids[0]] || !app.attention.unreadDone[ids[1]] || !app.attention.unreadDone[ids[2]] {
+		t.Fatalf("batch acknowledgement lost new notices: %v", app.attention.unreadDone)
+	}
+}
+
+func TestDoneDropdownRightClickReplacesList(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 100, 30)
+	app.attention.ensureInit()
+	for _, name := range []string{"one", "two"} {
+		_, p := app.mgr.CreateSharedWorkspaceIn(name, core.PaneTerminal, false)
+		p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "completed"})
+		app.attention.unreadDone[p.ID] = true
+	}
+	app.openAgentStatusDropdown("done", &core.Rect{X: 30, W: 10, H: 1}, true)
+	app.Draw()
+	r := app.modal.itemRect
+	app.HandleEvent(tcell.NewEventMouse(r.X+1, r.Y+2, tcell.ButtonSecondary, tcell.ModNone))
+	app.HandleEvent(tcell.NewEventMouse(r.X+1, r.Y+2, tcell.ButtonNone, tcell.ModNone))
+	if app.modal == nil || len(app.modal.Items) != 3 || len(app.attention.unreadDone) != 1 {
+		t.Fatal("expected refreshed list with one completion")
+	}
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+	if app.modal != nil {
+		t.Fatal("Esc restored a stale list after acknowledgement")
+	}
+}
+
+func TestGroupApprovalDropdownNeverTargetsUnrelatedPane(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 110, 30)
+	agent := app.currentPane()
+	_, p := app.mgr.CreateSharedWorkspaceIn("unrelated", core.PaneTerminal, false)
+	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "permission", Message: "unrelated approval"})
+	app.openGroupPane()
+	gid := app.groupView(app.currentPane().ID).groupID
+	app.openGroupStatusDropdown(gid, nil, true, core.Rect{}, false)
+	if app.currentPane() == p || app.modal != nil {
+		t.Fatal("empty group approval list fell back to global permissions")
+	}
+	if _, err := app.mgr.AddGroupMember(t.Context(), group.AddMemberRequest{
+		Group: gid, Pane: agent.UID, Alias: "reviewer", Source: group.SourceAttached,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = agent.Agent.RequestPermission(ctx, acp.RequestPermissionParams{
+			ToolCall: acp.ToolCallSummary{Title: "Check changes"},
+		})
+	}()
+	defer func() { cancel(); <-done }()
+	for deadline := time.Now().Add(2 * time.Second); agent.Agent.AttentionSummary().PermissionCount == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for approval")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	app.Draw()
+	if app.tabPaneStatus.onRightClick == nil {
+		t.Fatal("missing group approval button")
+	}
+	app.tabPaneStatus.onRightClick(core.Rect{})
+	if app.modal == nil || len(app.modal.Items) != 1 || app.modal.Items[0].Label != "@reviewer" {
+		t.Fatal("expected only the attached member's permission request")
+	}
+	app.activateModalItem(0)
+	if app.currentPane() != agent {
+		t.Fatal("approval did not focus the attached member")
+	}
+}
+
+func TestGroupWorkingDropdownMatchesFocusedRound(t *testing.T) {
+	app, scr, _, _ := newTestApp(t, 140, 30)
+	_, other := app.mgr.CreateSharedWorkspaceIn("other", core.PaneTerminal, false)
+	other.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running"})
+	app.openGroupPane()
+	v := app.groupView(app.currentPane().ID)
+	live, err := app.mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := group.NewEngine(live.Store(), nil)
+	for _, alias := range []string{"first", "second"} {
+		if _, err := e.Store().AddMember(group.Member{
+			GroupID: v.groupID, Alias: alias, AgentID: config.NativeAgentID, PaneUID: "pn_" + alias,
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		res, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "@" + alias + " check"})
+		if err != nil || len(res.Dispatches) != 1 {
+			t.Fatal(res, err)
+		}
+		v.roundRef = res.Message.Code
+	}
+	app.Draw()
+	if !strings.Contains(screenRegionText(scr, 0, 0, 140, 1), "1 working") {
+		t.Fatal("group dispatches hid an unrelated running agent")
+	}
+	if app.tabPaneStatus.onRightClick == nil {
+		t.Fatal("missing group working button")
+	}
+	app.tabPaneStatus.onRightClick(core.Rect{})
+	if app.modal == nil || len(app.modal.Items) != 1 || app.modal.Items[0].Label != "@second" {
+		t.Fatal("expected only the focused round's dispatch")
+	}
+}
+
 func TestUserNameFirstRunModalAndPropagation(t *testing.T) {
+	t.Setenv("DODO_USER_NAME", "")
 	app, scr, _, _ := newTestApp(t, 140, 32)
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	app.cfg.FilePath = cfgPath
@@ -191,6 +322,63 @@ func TestUserNameFirstRunModalAndPropagation(t *testing.T) {
 	}
 }
 
+func TestUserNameBlankDoesNotSelectSystemProfile(t *testing.T) {
+	t.Setenv("USER", "suggested-user")
+	app, _, _, _ := newTestApp(t, 80, 24)
+	app.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+	app.openUserNamePromptModal(true)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if app.modal != nil || app.cfg.UserName != config.DefaultUserName {
+		t.Fatalf("empty input should save human, got %q", app.cfg.UserName)
+	}
+	app.openUserNamePromptModal(false)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+	suggestion := app.modal.Visible[app.modal.Selected].Label
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if app.cfg.UserName != suggestion || suggestion == config.DefaultUserName {
+		t.Fatalf("explicit choice should save %q, got %q", suggestion, app.cfg.UserName)
+	}
+	app.openUserNamePromptModal(false)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+	if app.cfg.UserName != suggestion {
+		t.Fatal("canceling a rename changed the saved name")
+	}
+}
+
+func TestUserNameSkipCanDismissUnwritableConfig(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 80, 24)
+	app.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
+	if err := os.Mkdir(app.cfg.FilePath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	app.openUserNamePromptModal(true)
+	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+	if app.modal != nil || app.cfg.EffectiveUserName() != config.DefaultUserName || app.toast == "" {
+		t.Fatal("skipping should report the save failure and continue with the default name")
+	}
+}
+
+func TestGroupWakeCompletesAfterClientDisconnect(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 100, 30)
+	app.openGroupPane()
+	gid := app.groupView(app.currentPane().ID).groupID
+	app.cfg.MultiClientMode = "independent"
+	app.mirror = newMirrorScreen()
+	client := &attachedClient{id: 1, width: 100, height: 30}
+	app.mirror.clients = []*attachedClient{client}
+	app.withClientView(client, func() { app.wakeGroupMembers(gid, nil) })
+	app.mirror.remove(client.id)
+	select {
+	case fn := <-app.postCh:
+		fn()
+	case <-time.After(3 * time.Second):
+		t.Fatal("wake did not finish")
+	}
+	if app.groupWaking[gid] {
+		t.Fatal("disconnected client left group stuck in waking state")
+	}
+}
+
 func TestGroupOneClickWakeBannerAndSlashCommand(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 140, 32)
 	app.openGroupPane()
@@ -226,6 +414,7 @@ func TestGroupOneClickWakeBannerAndSlashCommand(t *testing.T) {
 	clickGroupText(t, app, scr, "Wake all (2)")
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
+		app.Draw()
 		for {
 			select {
 			case fn := <-app.postCh:
@@ -337,5 +526,44 @@ func TestGroupBatchHideAndMixedWakeHideBanner(t *testing.T) {
 	txt := screenText(scr)
 	if !strings.Contains(txt, "Wake") || !strings.Contains(txt, "Hide") {
 		t.Fatalf("expected both Wake and Hide buttons in mixed state:\n%s", txt)
+	}
+}
+
+func TestGroupWakeWhileSyncingPaneAttention(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 100, 30)
+	app.openGroupPane()
+	gid := app.groupView(app.currentPane().ID).groupID
+	eng, err := app.mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range "abcdefghijklmnop" {
+		if _, err := eng.Store().AddMember(group.Member{
+			GroupID: gid, Alias: string(alias), AgentID: config.NativeAgentID, Source: group.SourceSpawned,
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.wakeGroupMembers(gid, nil)
+	deadline := time.Now().Add(4 * time.Second)
+	for app.groupWaking[gid] {
+		select {
+		case fn := <-app.postCh:
+			fn()
+		default:
+			app.syncPaneAttention()
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("wake did not finish")
+		}
+	}
+	members, err := app.mgr.GroupMembers(gid)
+	if err != nil || len(members) != 16 {
+		t.Fatalf("unexpected member list: count=%d err=%v", len(members), err)
+	}
+	for _, member := range members {
+		if member.PaneRef == "" {
+			t.Fatalf("@%s did not wake", member.Alias)
+		}
 	}
 }

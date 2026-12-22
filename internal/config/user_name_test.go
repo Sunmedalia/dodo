@@ -9,6 +9,7 @@ import (
 )
 
 func TestUserNameValidationSanitizationAndPersistence(t *testing.T) {
+	t.Setenv("DODO_USER_NAME", "")
 	if got := Default().EffectiveUserName(); got != DefaultUserName {
 		t.Fatalf("default EffectiveUserName = %q, want %q", got, DefaultUserName)
 	}
@@ -24,7 +25,7 @@ func TestUserNameValidationSanitizationAndPersistence(t *testing.T) {
 		t.Fatalf("expected SanitizeUserName capped at 32 runes, got %d", got)
 	}
 
-	for _, reserved := range []string{"all", "EVERYONE", "system", "Here"} {
+	for _, reserved := range []string{"all", "EVERYONE", "system", "Here", "@ @system", "@\u3000@\tall"} {
 		if err := ValidateUserName(reserved); err == nil {
 			t.Fatalf("expected ValidateUserName(%q) to fail", reserved)
 		}

@@ -1556,6 +1556,14 @@ func splitCSVAliases(raw string) []string {
 	return out
 }
 
+func printGroupBatchJSON(w io.Writer, resp group.Response) (int, error) {
+	code, err := printGroupJSON(w, resp)
+	if !resp.OK {
+		return 1, err
+	}
+	return code, err
+}
+
 func groupCmdWake(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("wake", g)
 	visible := fs.Bool("visible", false, "")
@@ -1566,22 +1574,18 @@ func groupCmdWake(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(pos) < 1 {
 		return 1, errors.New("usage: dodo group wake <group> [@alias...] [--visible] [--json]")
 	}
-	var targets []string
-	for _, tok := range pos[1:] {
-		targets = append(targets, splitCSVAliases(tok)...)
-	}
 	hidden := !*visible
 	resp, err := callGroupRPC(*opts, 60*time.Second, group.Request{
 		Op:            "group.wake",
 		Group:         pos[0],
-		Targets:       targets,
+		Targets:       pos[1:],
 		ManagedHidden: &hidden,
 	})
 	if err != nil {
 		return 1, err
 	}
 	if opts.JSON {
-		return printGroupJSON(env.Stdout, resp)
+		return printGroupBatchJSON(env.Stdout, resp)
 	}
 	if resp.WakeResult == nil {
 		fmt.Fprintf(env.Stdout, "Woke %d member(s)\n", len(resp.Members))
@@ -1620,20 +1624,16 @@ func groupCmdHide(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(pos) < 1 {
 		return 1, errors.New("usage: dodo group hide <group> [@alias...] [--json]")
 	}
-	var targets []string
-	for _, tok := range pos[1:] {
-		targets = append(targets, splitCSVAliases(tok)...)
-	}
 	resp, err := callGroupRPC(*opts, 30*time.Second, group.Request{
 		Op:      "group.hide",
 		Group:   pos[0],
-		Targets: targets,
+		Targets: pos[1:],
 	})
 	if err != nil {
 		return 1, err
 	}
 	if opts.JSON {
-		return printGroupJSON(env.Stdout, resp)
+		return printGroupBatchJSON(env.Stdout, resp)
 	}
 	if resp.HideResult == nil {
 		fmt.Fprintln(env.Stdout, "Done")

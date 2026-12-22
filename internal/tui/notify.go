@@ -385,7 +385,6 @@ func (a *App) syncPaneAttention() {
 	}
 	a.attention.ensureInit()
 
-	activeWS := a.mgr.ActiveWorkspace()
 	focusedPanes := map[int]bool{}
 	visiblePanes := map[int]bool{}
 	if a.isIndependentMultiClient() && a.mirror != nil && len(a.mirror.clients) > 0 {
@@ -413,23 +412,13 @@ func (a *App) syncPaneAttention() {
 				focusedPanes[a.curView.ActivePaneID] = true
 			}
 		}
-	} else if a.viewOverride && a.curView.WS != nil {
-		if a.focus != FocusSidebar && a.modal == nil && a.curView.ActivePaneID > 0 {
-			focusedPanes[a.curView.ActivePaneID] = true
+	} else {
+		vs := a.currentView()
+		if a.focus != FocusSidebar && a.modal == nil && vs.ActivePaneID > 0 {
+			focusedPanes[vs.ActivePaneID] = true
 		}
-		for _, id := range a.curView.LeafIDs {
+		for _, id := range vs.LeafIDs {
 			visiblePanes[id] = true
-		}
-	} else if activeWS != nil {
-		if a.focus != FocusSidebar && a.modal == nil {
-			if ap := activeWS.ActivePane(); ap != nil && ap.ID > 0 {
-				focusedPanes[ap.ID] = true
-			}
-		}
-		if activeWS.Layout != nil {
-			for _, id := range activeWS.Layout.LeafIDs() {
-				visiblePanes[id] = true
-			}
 		}
 	}
 	now := time.Now()
@@ -461,7 +450,7 @@ func (a *App) syncPaneAttention() {
 			continue
 		}
 		wsTitle := ws.DisplayTitle()
-		for pid, p := range ws.Panes {
+		for pid, p := range a.mgr.WorkspacePaneReferences(ws) {
 			if p == nil {
 				continue
 			}
@@ -656,23 +645,13 @@ func (a *App) ackCompletedAgent(paneID int) {
 	}
 }
 
-func (a *App) confirmAllCompletedAgents() {
-	n := len(a.attention.unreadDone)
-	hadRecent := a.attention.recentDone != nil
-	clear(a.attention.unreadDone)
-	clear(a.attention.unreadDoneInfo)
-	for pid, attn := range a.attention.current {
-		if attn == AttentionDone {
-			delete(a.attention.current, pid)
-		}
+// Another turn can finish in the same pane while the dropdown is open.
+func (a *App) ackListedCompletion(paneID int, at time.Time) bool {
+	if !a.attention.unreadDone[paneID] || !a.attention.unreadDoneInfo[paneID].at.Equal(at) {
+		return false
 	}
-	a.attention.recentDone = nil
-	a.attention.recentDoneUntil = time.Time{}
-	if n > 0 {
-		a.ToastSuccess(fmt.Sprintf("Confirmed %d completed agent(s)", n))
-	} else if hadRecent {
-		a.Toast("Dismissed completion notice")
-	}
+	a.ackCompletedAgent(paneID)
+	return true
 }
 
 func formatRelativeAge(t time.Time) string {

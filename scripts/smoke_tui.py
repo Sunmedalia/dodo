@@ -22,12 +22,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="dodo-smoke-") as workspace:
         config = Path(workspace) / "config.json"
         original = {"name": "nightfox", "dark": "nord", "light": "dodo-paper"}
-        config.write_text(json.dumps({"userName": "smoke-user", "theme": original, "shell": "/bin/sh",
+        config.write_text(json.dumps({"theme": original, "shell": "/bin/sh",
                                       "keybindings": {"f9": "app.settings"}}), encoding="utf-8")
         env = dict(os.environ, HOME=workspace, XDG_CONFIG_HOME=workspace,
                    TERM="xterm-256color", COLORTERM="truecolor", NO_COLOR="",
                    LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8", TCELL_TRUECOLOR="enable",
                    TCELL_KEYBOARD_PROTOCOL="legacy", TCELL_NEGOTIATE="disable")
+        env.pop("DODO_USER_NAME", None)
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
         proc = subprocess.Popen([binary, "--no-daemon", "--config", str(config), workspace],
@@ -64,11 +65,16 @@ def main():
 
         def open_row(label):
             rows = screen.text.splitlines()
-            current = next(i for i, line in enumerate(rows) if "▸ " in line)
+            # The sidebar also marks the active workspace. Settings is on the right.
+            current = max((line.rindex("▸ "), i) for i, line in enumerate(rows) if "▸ " in line)[1]
             target = next(i for i, line in enumerate(rows) if label in line)
             send((b"j" if target >= current else b"k") * abs(target - current) + b"\r")
 
         try:
+            expect("Choose Your Name")
+            send(b"\r")
+            wait_for(lambda: "Choose Your Name" not in screen.text and
+                     json.loads(config.read_text()).get("userName") == "human", "default display name")
             expect("dodo", "Spaces")
             send(b"\x1b[20~")
             expect("Settings", "Hooks", "MCP", "Providers", "Theme")
@@ -117,7 +123,7 @@ def main():
             wait_for(lambda: proc.poll() is not None, "clean exit")
             if proc.returncode != 0:
                 raise AssertionError("Workbench failed to quit cleanly")
-            print("PTY smoke passed: Settings, legacy Auto pair, live preview, Esc, save, quit")
+            print("PTY smoke passed: first-run name, Settings, legacy Auto pair, live preview, Esc, save, quit")
         finally:
             os.close(master)
             if proc.poll() is None:

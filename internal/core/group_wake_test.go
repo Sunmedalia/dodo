@@ -80,6 +80,14 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 		disp.mu.Unlock()
 	}()
 
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := m.WakeGroupMembers(cancelled, g.ID, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled wake should not launch any panes: %v", err)
+	}
+	if _, err := m.WakeGroupMembers(t.Context(), g.ID, []string{",", ""}, nil); !errors.Is(err, group.ErrMemberNotFound) {
+		t.Fatalf("empty explicit targets should not wake everyone: %v", err)
+	}
 	res, err := m.WakeGroupMembers(context.Background(), g.ID, nil, config.BoolPtr(true))
 	if err != nil {
 		t.Fatalf("WakeGroupMembers: %v", err)
@@ -96,7 +104,10 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 	if len(res.Failed) != 1 || res.Failed[0].Alias != "broken" {
 		t.Fatalf("expected [broken] failure, got %+v", res.Failed)
 	}
-	_ = online
+	subset, err := m.WakeGroupMembers(t.Context(), g.ID, []string{"@Online,@off1", online.ID}, nil)
+	if err != nil || subset.AlreadyOnline != 2 || len(subset.Failed) != 0 || subset.AlreadyWaking != 0 {
+		t.Fatalf("expected exactly two distinct selected members: %+v err=%v", subset, err)
+	}
 
 	// Unknown explicit alias returns ErrMemberNotFound.
 	if _, err := m.WakeGroupMembers(context.Background(), g.ID, []string{"missing"}, nil); !errors.Is(err, group.ErrMemberNotFound) {

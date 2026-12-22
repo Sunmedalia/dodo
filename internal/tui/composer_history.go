@@ -701,7 +701,7 @@ func (a *App) liveAgentView(paneID int) (*core.Workspace, *agentPaneView) {
 	if curWS == nil {
 		return nil, nil
 	}
-	curPane := curWS.Panes[paneID]
+	curPane := a.mgr.WorkspacePane(curWS, paneID)
 	if curPane == nil || curPane.Kind != core.PaneAgent {
 		return nil, nil
 	}
@@ -771,7 +771,7 @@ func (a *App) applyGroupClipboardPasteText(paneID int, text string) {
 	if curWS == nil {
 		return
 	}
-	curPane := curWS.Panes[paneID]
+	curPane := a.mgr.WorkspacePane(curWS, paneID)
 	if curPane == nil || curPane.Kind != core.PaneGroup {
 		return
 	}

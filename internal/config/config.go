@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
@@ -97,32 +98,27 @@ const DefaultUserName = "human"
 // collapses internal whitespace runs to single spaces, and caps at 32 runes.
 func SanitizeUserName(raw string) string {
 	var b strings.Builder
-	b.Grow(len(raw))
+	b.Grow(min(len(raw), 32*4))
+	n := 0
 	prevSpace := false
 	for _, r := range raw {
-		if r == '\r' || r == '\n' || r == '\t' {
+		if unicode.IsSpace(r) {
 			r = ' '
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if unicode.IsControl(r) || (n == 0 && (r == '@' || r == ' ')) {
 			continue
 		}
-		if r == ' ' {
-			if prevSpace {
-				continue
-			}
-			prevSpace = true
-		} else {
-			prevSpace = false
+		if r == ' ' && prevSpace {
+			continue
 		}
+		prevSpace = r == ' '
 		b.WriteRune(r)
+		n++
+		if n == 32 {
+			break
+		}
 	}
-	s := strings.TrimSpace(b.String())
-	s = strings.TrimLeft(s, "@")
-	s = strings.TrimSpace(s)
-	if rs := []rune(s); len(rs) > 32 {
-		s = strings.TrimSpace(string(rs[:32]))
-	}
-	return s
+	return strings.TrimSpace(b.String())
 }
 
 // ValidateUserName validates a user display name (empty means unset / fallback to human).

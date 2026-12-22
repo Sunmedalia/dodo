@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2469,6 +2470,22 @@ func (m *WorkspaceManager) Workspaces() []*Workspace {
 	out := make([]*Workspace, len(m.workspaces))
 	copy(out, m.workspaces)
 	return out
+}
+
+// WorkspacePane looks up a pane while background group launches and mux
+// requests may be changing the workspace's pane map.
+func (m *WorkspaceManager) WorkspacePane(ws *Workspace, id int) *Pane {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return ws.Panes[id]
+}
+
+// WorkspacePaneReferences snapshots membership for iteration outside the lock.
+// Pane controllers and their live state are shared, as in PaneReferences.
+func (m *WorkspaceManager) WorkspacePaneReferences(ws *Workspace) map[int]*Pane {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return maps.Clone(ws.Panes)
 }
 
 // PaneReferences captures the pane set while mux clients may be changing

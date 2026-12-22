@@ -1622,13 +1622,21 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 
 // Independent clients keep their modals on the client view between frames.
 func (a *App) groupModalPost() func(func()) {
-	if !a.viewOverride {
-		return a.Post
-	}
-	id := a.activeClientID
+	return a.groupModalPostWithCleanup(nil)
+}
+
+// Shared state must be released on the UI loop even if the initiating
+// independent client has disconnected before its result arrives.
+func (a *App) groupModalPostWithCleanup(cleanup func()) func(func()) {
+	independent, id := a.viewOverride, a.activeClientID
 	return func(fn func()) {
 		a.Post(func() {
-			if a.mirror != nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			if !independent {
+				fn()
+			} else if a.mirror != nil {
 				if c := a.mirror.find(id); c != nil {
 					a.withClientView(c, fn)
 				}

@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"dodo/internal/group"
 )
@@ -436,35 +435,11 @@ func (m *WorkspaceManager) HideGroupSessions(groupRef string, aliases []string) 
 	if err != nil {
 		return group.HideResult{}, err
 	}
-	enriched := m.enrichMembers(g.ID, members)
-
-	var selected []group.Member
-	if len(aliases) > 0 {
-		seen := make(map[string]bool, len(aliases))
-		for _, raw := range aliases {
-			norm := group.NormalizeAlias(raw)
-			if norm == "" {
-				continue
-			}
-			var found *group.Member
-			for i := range enriched {
-				if enriched[i].ID == strings.TrimSpace(raw) || group.NormalizeAlias(enriched[i].Alias) == norm {
-					found = &enriched[i]
-					break
-				}
-			}
-			if found == nil {
-				return group.HideResult{}, fmt.Errorf("%w: @%s", group.ErrMemberNotFound, norm)
-			}
-			if seen[found.ID] {
-				continue
-			}
-			seen[found.ID] = true
-			selected = append(selected, *found)
-		}
-	} else {
-		selected = enriched
+	selected, err := selectGroupMembers(members, aliases)
+	if err != nil {
+		return group.HideResult{}, err
 	}
+	selected = m.enrichMembers(g.ID, selected)
 
 	res := group.HideResult{GroupID: g.ID}
 	seenPane := make(map[int]bool, len(selected))

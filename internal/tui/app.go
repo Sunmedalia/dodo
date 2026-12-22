@@ -1141,21 +1141,26 @@ func (a *App) suggestedUserNames() []string {
 func (a *App) openUserNamePromptModal(firstRun bool) {
 	a.userNamePrompted = true
 	suggestions := a.suggestedUserNames()
-	resolved := false
 	title := "Set Your Name"
+	escHint := "Esc cancel"
+	instructions := `Type a custom name or pick a suggestion below. Leave blank to use "human".`
 	if firstRun {
 		title = "Welcome to Dodo — Choose Your Name"
+		escHint = "Esc use human"
+		instructions = `Type a custom name or pick a suggestion below. Leave blank or press Esc to use "human".`
 	}
 
 	var reopen func(initial string)
 	applyChoice := func(raw string, skipped bool) {
 		if err := a.persistUserName(raw); err != nil {
-			resolved = false
 			a.ToastError(err.Error())
-			reopen(raw)
+			// OnCancel runs before the modal is removed. Reopening it from
+			// here would recursively cancel it if the config isn't writable.
+			if !skipped {
+				reopen(raw)
+			}
 			return
 		}
-		resolved = true
 		if skipped || strings.EqualFold(a.cfg.EffectiveUserName(), config.DefaultUserName) {
 			a.ToastInfo(`Using default name "human" (change anytime in Settings -> General)`)
 		} else if firstRun {
@@ -1170,10 +1175,10 @@ func (a *App) openUserNamePromptModal(firstRun bool) {
 			Title:       title,
 			Input:       initial,
 			Placeholder: "Type your name (leave empty for human)...",
-			Hint:        "Type name + Enter" + a.dotSep() + "↑/↓ pick suggestion" + a.dotSep() + "Esc use human",
+			Hint:        "Type name + Enter" + a.dotSep() + "↑/↓ pick suggestion" + a.dotSep() + escHint,
 			BodyLines: []string{
 				"Choose how agents address you in groups and discussions.",
-				`Type a custom name or pick a suggestion below. Leave blank or press Esc to use "human".`,
+				instructions,
 			},
 			NoBack:      firstRun,
 			mouseSelect: true,
@@ -1182,6 +1187,12 @@ func (a *App) openUserNamePromptModal(firstRun bool) {
 		buildItems := func(input string) {
 			trimmed := config.SanitizeUserName(input)
 			items := make([]ModalItem, 0, len(suggestions)+2)
+			useDefault := ModalItem{
+				Label:     `Use "human"`,
+				Detail:    "Default name (changeable in Settings)",
+				BadgeTone: toneMuted,
+				Action:    func() { applyChoice(config.DefaultUserName, true) },
+			}
 			if trimmed != "" {
 				chosen := trimmed
 				items = append(items, ModalItem{
@@ -1191,6 +1202,10 @@ func (a *App) openUserNamePromptModal(firstRun bool) {
 					BadgeTone: toneAccent,
 					Action:    func() { applyChoice(chosen, false) },
 				})
+			} else {
+				// Enter activates the selected item before OnSubmit. A system
+				// profile name must always require an explicit selection.
+				items = append(items, useDefault)
 			}
 			for _, sug := range suggestions {
 				if trimmed != "" && strings.EqualFold(sug, trimmed) {
@@ -1204,13 +1219,9 @@ func (a *App) openUserNamePromptModal(firstRun bool) {
 					Action: func() { applyChoice(name, false) },
 				})
 			}
-			items = append(items, ModalItem{
-				Label:     `Skip (use "human")`,
-				Detail:    `Keep default name "human" (changeable in Settings)`,
-				Badge:     "Esc",
-				BadgeTone: toneMuted,
-				Action:    func() { applyChoice(config.DefaultUserName, true) },
-			})
+			if trimmed != "" && trimmed != config.DefaultUserName {
+				items = append(items, useDefault)
+			}
 			m.Items = items
 			m.Visible = items
 			m.Selected = 0
@@ -1221,10 +1232,8 @@ func (a *App) openUserNamePromptModal(firstRun bool) {
 		m.OnSubmit = func(input string) {
 			applyChoice(input, strings.TrimSpace(input) == "")
 		}
-		m.OnCancel = func() {
-			if firstRun && !resolved {
-				applyChoice(config.DefaultUserName, true)
-			}
+		if firstRun {
+			m.OnCancel = func() { applyChoice(config.DefaultUserName, true) }
 		}
 		buildItems(initial)
 		a.openModal(m)
@@ -3287,8 +3296,9 @@ func (a *App) drawCanvas() {
 	} else {
 		clear(a.paneContentRects)
 	}
+	panes := a.mgr.WorkspacePaneReferences(ws)
 	if !a.viewOverride {
-		for id, p := range ws.Panes {
+		for id, p := range panes {
 			if p == nil {
 				continue
 			}
@@ -3304,7 +3314,7 @@ func (a *App) drawCanvas() {
 	a.tiledPaneCount = len(rects)
 	a.activeTiledFrame = core.Rect{}
 	for _, id := range vs.LeafIDs {
-		p := ws.Panes[id]
+		p := panes[id]
 		if p == nil {
 			continue
 		}

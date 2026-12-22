@@ -497,12 +497,28 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		gid := g.ID
 		switch {
 		case hasPerm:
-			a.tabPaneStatus.onClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, true, rect, false) }
-			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, true, rect, true) }
+			a.tabPaneStatus.onClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, active, true, rect, false) }
+			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, active, true, rect, true) }
 		case hasWork:
-			a.tabPaneStatus.groupWorkingCount = len(active)
-			a.tabPaneStatus.onClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, false, rect, false) }
-			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, false, rect, true) }
+			// Queued turns can share a pane, or have no live pane at all.
+			// Only suppress the global count for agents covered by this badge.
+			if n := a.frameGlobalStats().RunningAgents; n > 0 && n <= len(active) {
+				uids := make(map[string]bool, len(active))
+				for _, d := range active {
+					if d.PaneUID != "" && d.Status != group.DispatchQueued {
+						uids[d.PaneUID] = true
+					}
+				}
+				for _, pane := range a.mgr.PaneReferences() {
+					if pane != nil && uids[pane.UID] {
+						if state, _, _, _ := paneLiveState(pane); state == "running" {
+							a.tabPaneStatus.groupWorkingCount++
+						}
+					}
+				}
+			}
+			a.tabPaneStatus.onClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, active, false, rect, false) }
+			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, active, false, rect, true) }
 		}
 	}
 	v.logRect, v.inputRect, v.acRect = core.Rect{}, core.Rect{}, core.Rect{}
@@ -1449,25 +1465,9 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/add":
 		a.openGroupAddMemberModal(v.groupID)
 	case "/wake", "/reopen":
-		var aliases []string
-		for _, tok := range strings.Fields(arg) {
-			for _, part := range strings.Split(tok, ",") {
-				if al := strings.TrimSpace(part); al != "" {
-					aliases = append(aliases, al)
-				}
-			}
-		}
-		a.wakeGroupMembers(v.groupID, aliases)
+		a.wakeGroupMembers(v.groupID, strings.Fields(arg))
 	case "/hide":
-		var aliases []string
-		for _, tok := range strings.Fields(arg) {
-			for _, part := range strings.Split(tok, ",") {
-				if al := strings.TrimSpace(part); al != "" {
-					aliases = append(aliases, al)
-				}
-			}
-		}
-		a.hideGroupMembers(v.groupID, aliases)
+		a.hideGroupMembers(v.groupID, strings.Fields(arg))
 	case "/admin":
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
@@ -1767,13 +1767,14 @@ func (a *App) wakeGroupMembers(groupID string, aliases []string) {
 		return
 	}
 	a.groupWaking[groupID] = true
-	post := a.groupModalPost()
+	post := a.groupModalPostWithCleanup(func() {
+		delete(a.groupWaking, groupID)
+		a.groupList = sidebarGroupList{}
+	})
 	a.ToastInfo("Waking offline member(s)…")
 	a.spawnBG(func(ctx context.Context) {
 		res, err := a.mgr.WakeGroupMembers(ctx, groupID, aliases, config.BoolPtr(true))
 		post(func() {
-			delete(a.groupWaking, groupID)
-			a.groupList = sidebarGroupList{}
 			for _, gv := range a.groupViews {
 				if gv != nil && gv.groupID == groupID {
 					gv.cacheValid = false
