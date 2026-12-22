@@ -71,6 +71,7 @@ type ExecContext struct {
 
 	OnStreamTail              func(tail string)
 	OnPlanUpdate              func(entries []acp.PlanEntry)
+	OnGoalUpdate              func(ctx context.Context, req GoalUpdateRequest) (GoalUpdateResult, error)
 	RecordWritten             func(string, agent.DiskText, [32]byte) error
 	RecordBeforeWrite         func(absPath string, prev agent.DiskText) error
 	SpawnSubagent             func(ctx context.Context, req SubagentRequest) (string, error)
@@ -388,7 +389,7 @@ func AllowedInMode(t Tool, mode string, allowSubagent bool) bool {
 	}
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "plan":
-		return t.ReadOnly() || t.Name() == "update_plan"
+		return t.ReadOnly() || t.Name() == "update_plan" || t.Name() == "goal_update"
 	case "ask", "review": // legacy "review" aliases to strictly read-only "ask"
 		return t.ReadOnly()
 	default: // "auto", "bypass", legacy "code"
@@ -411,6 +412,7 @@ func DefaultRegistry() *Registry {
 		BashTool{},
 		BashProcessTool{},
 		UpdatePlanTool{},
+		GoalUpdateTool{},
 		SpawnSubagentTool{},
 		LoadSkillTool{},
 		WebSearchTool{},

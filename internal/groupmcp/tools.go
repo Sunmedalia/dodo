@@ -69,7 +69,7 @@ var toolDefinitions = []ToolDefinition{
 	{
 		Name:        ToolGroupReply,
 		Description: "Submit an explicit reply to an active Dodo Agent Group dispatch (supports Markdown body and explicit handoff_to peers).",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional; defaults to DODO_GROUP_ID or resolved from dispatch)."},"dispatch":{"type":"string","description":"Exact active dispatch ID (gdsp_...) from the group context envelope."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or sequence number."},"body":{"type":"string","description":"Markdown reply body. Ordinary @mentions are references unless passed in handoff_to."},"handoff_to":{"type":"array","items":{"type":"string"},"description":"Optional list of member aliases to explicitly hand off to."}},"required":["dispatch","body"],"additionalProperties":false}`),
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional; defaults to DODO_GROUP_ID or resolved from dispatch)."},"dispatch":{"type":"string","description":"Exact active dispatch ID (gdsp_...) from the group context envelope."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or sequence number."},"body":{"type":"string","description":"Markdown reply body. Ordinary @mentions are references unless passed in handoff_to."},"handoff_to":{"type":"array","items":{"type":"string"},"description":"Optional list of member aliases to explicitly hand off to."},"report_back":{"type":"boolean","description":"Wait for delegated peers to finish and wake you to review (defaults to group policy). Pass false for fire-and-forget."}},"required":["dispatch","body"],"additionalProperties":false}`),
 	},
 	{
 		Name:        ToolGroupPass,
@@ -418,11 +418,12 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	switch name {
 	case ToolGroupReply:
 		var in struct {
-			Group     string    `json:"group"`
-			Dispatch  string    `json:"dispatch"`
-			ReplyTo   string    `json:"reply_to"`
-			Body      string    `json:"body"`
-			HandoffTo *[]string `json:"handoff_to"`
+			Group      string    `json:"group"`
+			Dispatch   string    `json:"dispatch"`
+			ReplyTo    string    `json:"reply_to"`
+			Body       string    `json:"body"`
+			HandoffTo  *[]string `json:"handoff_to"`
+			ReportBack *bool     `json:"report_back"`
 		}
 		if err := decodeStrictArgs(rawArgs, &in); err != nil {
 			return errorResult(err.Error())
@@ -452,6 +453,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Body:            in.Body,
 			HandoffTo:       handoff,
 			HandoffExplicit: handoffExplicit,
+			ReportBack:      in.ReportBack,
 		})
 		if err != nil {
 			return errorResult(err.Error())
@@ -484,6 +486,10 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		if resp.Message != nil {
 			out["code"] = resp.Message.Code
+		}
+		if resp.BatchID != "" {
+			out["batch_id"] = resp.BatchID
+			out["wave"] = resp.Wave
 		}
 		return jsonResult(out)
 

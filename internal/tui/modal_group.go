@@ -678,6 +678,8 @@ func (a *App) openGroupPolicyModal(groupID string) {
 			newToggleField("auto", "Route plain @mentions in explicit replies", g.Policy.AutoAgentMentions),
 			newToggleField("broadcast", "Allow agent @all broadcasts", g.Policy.AllowAgentBroadcast),
 			newToggleField("allowPass", "Allow agents to pass (stay silent)", g.Policy.AllowAgentPass),
+			newToggleField("reportBack", "Report back to delegating agent", g.Policy.ReportBackOnHandoff),
+			newTextField("maxWaves", "Max report-back waves (0-20)", "3", strconv.Itoa(g.Policy.MaxReportBackWaves), false),
 			newTextField("budget", "Dispatches per round", "12", strconv.Itoa(g.Policy.MaxDispatchesPerRound), true),
 			newTextField("parallel", "Concurrent agents", "3", strconv.Itoa(g.Policy.MaxParallelAgents), true),
 			newTextField("deadline", "Round deadline (seconds)", "600", strconv.Itoa(g.Policy.RoundTimeoutSec), true),
@@ -692,6 +694,14 @@ func (a *App) openGroupPolicyModal(groupID string) {
 			pol.AutoAgentMentions = bools["auto"]
 			pol.AllowAgentBroadcast = bools["broadcast"]
 			pol.AllowAgentPass = bools["allowPass"]
+			pol.ReportBackOnHandoff = bools["reportBack"]
+			if rawWaves := strings.TrimSpace(values["maxWaves"]); rawWaves != "" {
+				n, err := strconv.Atoi(rawWaves)
+				if err != nil || n < 0 || n > group.MaxAllowedReportBackWaves {
+					return fmt.Errorf("max report-back waves must be between 0 and %d", group.MaxAllowedReportBackWaves)
+				}
+				pol.MaxReportBackWaves = n
+			}
 			for key, field := range map[string]*int{"budget": &pol.MaxDispatchesPerRound, "parallel": &pol.MaxParallelAgents, "deadline": &pol.RoundTimeoutSec} {
 				n, err := strconv.Atoi(values[key])
 				if err != nil || n < 1 {
@@ -710,6 +720,118 @@ func (a *App) openGroupPolicyModal(groupID string) {
 				return err
 			}
 			a.Toast("Saved policy for #" + g.Name)
+			return nil
+		},
+	}
+	a.openFormModal(fm)
+}
+
+func parseGroupGoalSlashArgs(raw string) (coord string, maxWaves int, objective string, err error) {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return "", 0, "", fmt.Errorf("usage: /goal @lead [--max-waves N] <objective>")
+	}
+	coord = group.NormalizeAlias(fields[0])
+	if coord == "" {
+		return "", 0, "", fmt.Errorf("goal requires a @coordinator alias")
+	}
+	var objParts []string
+	for i := 1; i < len(fields); i++ {
+		tok := fields[i]
+		if len(objParts) == 0 && tok == "--max-waves" && i+1 < len(fields) {
+			i++
+			n, perr := strconv.Atoi(fields[i])
+			if perr != nil || n < 1 || n > group.MaxAllowedReportBackWaves {
+				return "", 0, "", fmt.Errorf("--max-waves must be between 1 and %d", group.MaxAllowedReportBackWaves)
+			}
+			maxWaves = n
+			continue
+		}
+		if len(objParts) == 0 && strings.HasPrefix(tok, "--max-waves=") {
+			n, perr := strconv.Atoi(strings.TrimPrefix(tok, "--max-waves="))
+			if perr != nil || n < 1 || n > group.MaxAllowedReportBackWaves {
+				return "", 0, "", fmt.Errorf("--max-waves must be between 1 and %d", group.MaxAllowedReportBackWaves)
+			}
+			maxWaves = n
+			continue
+		}
+		objParts = append(objParts, tok)
+	}
+	objective = strings.TrimSpace(strings.Join(objParts, " "))
+	if objective == "" {
+		return "", 0, "", fmt.Errorf("usage: /goal @lead [--max-waves N] <objective>")
+	}
+	return coord, maxWaves, objective, nil
+}
+
+func (a *App) openGroupGoalModal(v *groupPaneView) {
+	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+		return
+	}
+	eng, err := a.mgr.GroupEngine()
+	if err != nil {
+		a.Toast("Group error: " + err.Error())
+		return
+	}
+	members, err := eng.Store().ListMembers(v.groupID)
+	if err != nil {
+		a.Toast(err.Error())
+		return
+	}
+	if len(members) == 0 {
+		a.Toast("Add at least one member first · use /add")
+		return
+	}
+	opts := make([]string, 0, len(members))
+	coordIdx := -1
+	for i, m := range members {
+		opts = append(opts, "@"+m.Alias)
+		isMarked := m.AgentID == "codex" || m.AgentID == "agy"
+		if isMarked {
+			continue
+		}
+		if coordIdx < 0 || m.Admin || strings.EqualFold(m.AgentID, config.NativeAgentID) {
+			coordIdx = i
+		}
+	}
+	if coordIdx < 0 {
+		coordIdx = 0
+	}
+	fm := &FormModal{
+		Title:       "Start Group Goal",
+		Subtitle:    "Coordinator decomposes tasks, verifies results across waves, and summarizes",
+		SubmitLabel: "Start Goal",
+		Fields: []FormField{
+			newSelectField("coordinator", "Coordinator (@lead)", opts, coordIdx),
+			newTextField("maxWaves", "Max report-back waves (1-20)", "6", strconv.Itoa(group.DefaultGoalMaxWaves), false),
+			newTextField("objective", "Objective", "Describe what should be completed and verified…", "", true),
+		},
+		OnSubmit: func(values map[string]string, _ map[string]bool) error {
+			coord := group.NormalizeAlias(values["coordinator"])
+			obj := strings.TrimSpace(values["objective"])
+			if coord == "" || obj == "" {
+				return fmt.Errorf("coordinator and objective are required")
+			}
+			maxWaves := group.DefaultGoalMaxWaves
+			if rawW := strings.TrimSpace(values["maxWaves"]); rawW != "" {
+				n, perr := strconv.Atoi(rawW)
+				if perr != nil || n < 1 || n > group.MaxAllowedReportBackWaves {
+					return fmt.Errorf("max waves must be between 1 and %d", group.MaxAllowedReportBackWaves)
+				}
+				maxWaves = n
+			}
+			res, err := eng.StartGroupGoal(group.GroupGoalInput{
+				GroupRef:    v.groupID,
+				SenderAlias: a.cfg.EffectiveUserName(),
+				Coordinator: coord,
+				Objective:   obj,
+				MaxWaves:    maxWaves,
+			})
+			if err != nil {
+				return err
+			}
+			v.roundRef = res.Message.Code
+			a.Toast(fmt.Sprintf("Started goal #%d · @%s (max %d waves)", res.Goal.RoundSeq, res.Goal.CoordinatorAlias, res.Goal.MaxWaves))
 			return nil
 		},
 	}

@@ -158,6 +158,9 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 				checks.setPlan(entries)
 				s.emit(Event{Kind: EventPlanUpdate, TurnID: turnID, Plan: entries})
 			},
+			OnGoalUpdate: func(c context.Context, req tools.GoalUpdateRequest) (tools.GoalUpdateResult, error) {
+				return s.handleGoalUpdate(c, turnID, mode, cfgSnap, checks, stop, req)
+			},
 			RecordWritten: s.cps().RecordWritten,
 			SpawnSubagent: func(c context.Context, req tools.SubagentRequest) (string, error) {
 				var result SubagentResult

@@ -31,6 +31,9 @@ type Request struct {
 	SourceGroupID                         string `json:"sourceGroupId,omitempty"`
 	SourceGroupRootCode                   string `json:"sourceGroupRootCode,omitempty"`
 	SourceGroupRoundSeq                   int64  `json:"sourceGroupRoundSeq,omitempty"`
+	SourceGroupCoordinatorID              string `json:"sourceGroupCoordinatorId,omitempty"`
+	SourceGroupCoordinatorAlias           string `json:"sourceGroupCoordinatorAlias,omitempty"`
+	SourceGroupBatchID                    string `json:"sourceGroupBatchId,omitempty"`
 }
 
 type Run struct {
@@ -45,23 +48,26 @@ type Run struct {
 }
 
 type Task struct {
-	ID                  string      `json:"taskId"`
-	Title               string      `json:"title"`
-	Spec                string      `json:"spec"`
-	Agent               string      `json:"agent"`
-	Worktree            string      `json:"worktree"`
-	Name                string      `json:"name,omitempty"`
-	Depends             []string    `json:"dependsOn,omitempty"`
-	Retries             int         `json:"retries,omitempty"`
-	Status              string      `json:"status"`
-	Reason              string      `json:"reason,omitempty"`
-	Attempts            []*Dispatch `json:"attempts,omitempty"`
-	Gates               []*Gate     `json:"gates,omitempty"`
-	SourceGroupID       string      `json:"sourceGroupId,omitempty"`
-	SourceGroupRootCode string      `json:"sourceGroupRootCode,omitempty"`
-	SourceGroupRoundSeq int64       `json:"sourceGroupRoundSeq,omitempty"`
-	GroupFeedbackPosted bool        `json:"groupFeedbackPosted,omitempty"`
-	GroupFeedbackStatus string      `json:"groupFeedbackStatus,omitempty"`
+	ID                          string      `json:"taskId"`
+	Title                       string      `json:"title"`
+	Spec                        string      `json:"spec"`
+	Agent                       string      `json:"agent"`
+	Worktree                    string      `json:"worktree"`
+	Name                        string      `json:"name,omitempty"`
+	Depends                     []string    `json:"dependsOn,omitempty"`
+	Retries                     int         `json:"retries,omitempty"`
+	Status                      string      `json:"status"`
+	Reason                      string      `json:"reason,omitempty"`
+	Attempts                    []*Dispatch `json:"attempts,omitempty"`
+	Gates                       []*Gate     `json:"gates,omitempty"`
+	SourceGroupID               string      `json:"sourceGroupId,omitempty"`
+	SourceGroupRootCode         string      `json:"sourceGroupRootCode,omitempty"`
+	SourceGroupRoundSeq         int64       `json:"sourceGroupRoundSeq,omitempty"`
+	SourceGroupCoordinatorID    string      `json:"sourceGroupCoordinatorId,omitempty"`
+	SourceGroupCoordinatorAlias string      `json:"sourceGroupCoordinatorAlias,omitempty"`
+	SourceGroupBatchID          string      `json:"sourceGroupBatchId,omitempty"`
+	GroupFeedbackPosted         bool        `json:"groupFeedbackPosted,omitempty"`
+	GroupFeedbackStatus         string      `json:"groupFeedbackStatus,omitempty"`
 }
 
 type Dispatch struct {

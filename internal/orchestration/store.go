@@ -417,18 +417,21 @@ func (r *Run) add(q Request) (*Task, error) {
 		return nil, errors.New("invalid worktree mode")
 	}
 	t := &Task{
-		ID:                  q.ID,
-		Title:               q.Title,
-		Spec:                q.Spec,
-		Agent:               q.Agent,
-		Depends:             q.Depends,
-		Name:                q.Name,
-		Worktree:            q.Worktree,
-		Retries:             q.Retries,
-		Status:              "pending",
-		SourceGroupID:       q.SourceGroupID,
-		SourceGroupRootCode: q.SourceGroupRootCode,
-		SourceGroupRoundSeq: q.SourceGroupRoundSeq,
+		ID:                          q.ID,
+		Title:                       q.Title,
+		Spec:                        q.Spec,
+		Agent:                       q.Agent,
+		Depends:                     q.Depends,
+		Name:                        q.Name,
+		Worktree:                    q.Worktree,
+		Retries:                     q.Retries,
+		Status:                      "pending",
+		SourceGroupID:               q.SourceGroupID,
+		SourceGroupRootCode:         q.SourceGroupRootCode,
+		SourceGroupRoundSeq:         q.SourceGroupRoundSeq,
+		SourceGroupCoordinatorID:    q.SourceGroupCoordinatorID,
+		SourceGroupCoordinatorAlias: q.SourceGroupCoordinatorAlias,
+		SourceGroupBatchID:          q.SourceGroupBatchID,
 	}
 	r.Tasks = append(r.Tasks, t)
 	return t, nil

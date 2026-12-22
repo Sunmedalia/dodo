@@ -16,7 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 7
+const schemaVersion = 8
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
@@ -244,6 +244,57 @@ PRAGMA user_version=2;`)
 		);
 		PRAGMA user_version=7;`)
 	}
+	if err == nil && ver < 8 {
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS group_delegation_batches (
+			id                      TEXT PRIMARY KEY,
+			group_id                TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+			round_seq               INTEGER NOT NULL,
+			parent_batch_id         TEXT NOT NULL DEFAULT '',
+			coordinator_member_id   TEXT NOT NULL,
+			coordinator_alias       TEXT NOT NULL,
+			coordinator_pane_uid    TEXT NOT NULL DEFAULT '',
+			coordinator_dispatch_id TEXT NOT NULL DEFAULT '',
+			trigger_msg_code        TEXT NOT NULL,
+			wave                    INTEGER NOT NULL DEFAULT 1,
+			max_waves               INTEGER NOT NULL DEFAULT 3,
+			status                  TEXT NOT NULL DEFAULT 'waiting',
+			callback_msg_code       TEXT NOT NULL DEFAULT '',
+			callback_dispatch_id    TEXT NOT NULL DEFAULT '',
+			created_at              INTEGER NOT NULL,
+			updated_at              INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_group_del_batches_round ON group_delegation_batches(group_id, round_seq, status);
+
+		CREATE TABLE IF NOT EXISTS group_delegation_items (
+			batch_id        TEXT NOT NULL REFERENCES group_delegation_batches(id) ON DELETE CASCADE,
+			dispatch_id     TEXT NOT NULL DEFAULT '',
+			task_id         TEXT NOT NULL DEFAULT '',
+			member_id       TEXT NOT NULL DEFAULT '',
+			member_alias    TEXT NOT NULL DEFAULT '',
+			item_status     TEXT NOT NULL DEFAULT '',
+			result_msg_code TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (batch_id, dispatch_id, task_id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_group_del_items_dispatch ON group_delegation_items(dispatch_id);
+		CREATE INDEX IF NOT EXISTS idx_group_del_items_task ON group_delegation_items(task_id);
+
+		CREATE TABLE IF NOT EXISTS group_goals (
+			root_code             TEXT PRIMARY KEY REFERENCES group_messages(code) ON DELETE CASCADE,
+			group_id              TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+			round_seq             INTEGER NOT NULL,
+			coordinator_member_id TEXT NOT NULL,
+			coordinator_alias     TEXT NOT NULL,
+			objective             TEXT NOT NULL,
+			max_waves             INTEGER NOT NULL DEFAULT 6,
+			current_wave          INTEGER NOT NULL DEFAULT 0,
+			status                TEXT NOT NULL DEFAULT 'active',
+			summary               TEXT NOT NULL DEFAULT '',
+			created_at            INTEGER NOT NULL,
+			updated_at            INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_group_goals_group ON group_goals(group_id, status);
+		PRAGMA user_version=8;`)
+	}
 	if err == nil {
 		_, err = db.Exec("COMMIT")
 	} else {
@@ -309,6 +360,40 @@ func (s *Store) RecoverWithLiveness(alive func(int) bool) error {
 			return err
 		}
 	}
+	nowMs := time.Now().UnixMilli()
+	// Mark orphaned waiting/reviewing batches cancelled and active goals paused after restart recovery.
+	_, _ = s.db.Exec(`UPDATE group_delegation_batches SET status='cancelled', updated_at=?
+		WHERE status IN ('waiting','reviewing')
+		  AND NOT EXISTS (
+			SELECT 1 FROM group_delegation_items i
+			JOIN group_dispatches d ON d.id = i.dispatch_id
+			WHERE i.batch_id = group_delegation_batches.id
+			  AND i.dispatch_id != ''
+			  AND d.status IN ('queued','delivering','working','permission')
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM group_delegation_items i
+			WHERE i.batch_id = group_delegation_batches.id
+			  AND i.task_id != ''
+			  AND i.item_status = ''
+		  )`, nowMs)
+	_, _ = s.db.Exec(`UPDATE group_goals SET status='paused', updated_at=?
+		WHERE status = 'active'
+		  AND NOT EXISTS (
+			SELECT 1 FROM group_dispatches d
+			JOIN group_messages m ON m.code = d.trigger_msg_code AND m.group_id = d.group_id
+			WHERE d.group_id = group_goals.group_id
+			  AND m.round_seq = group_goals.round_seq
+			  AND d.status IN ('queued','delivering','working','permission')
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM group_delegation_batches b
+			JOIN group_delegation_items i ON i.batch_id = b.id
+			WHERE b.group_id = group_goals.group_id
+			  AND b.round_seq = group_goals.round_seq
+			  AND i.task_id != ''
+			  AND i.item_status = ''
+		  )`, nowMs)
 	return nil
 }
 
@@ -885,6 +970,11 @@ func (s *Store) stopDispatches(groupRef, ref, alias, memberID, matchPaneUID stri
 			return StopResult{}, err
 		}
 	}
+	if discard {
+		if err = cancelDelegationScopeTx(tx, g.ID, r.Root, r.Member.ID, now); err != nil {
+			return StopResult{}, err
+		}
+	}
 	switch mode {
 	case memberStopDetach:
 		if _, err = tx.Exec("UPDATE group_members SET pane_uid='' WHERE id=?", r.Member.ID); err != nil {
@@ -1088,6 +1178,15 @@ func (s *Store) ClearMessages(groupRef string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(`DELETE FROM group_trigger_claims WHERE group_id = ?`, g.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM group_delegation_items WHERE batch_id IN (SELECT id FROM group_delegation_batches WHERE group_id = ?)`, g.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM group_delegation_batches WHERE group_id = ?`, g.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM group_goals WHERE group_id = ?`, g.ID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM group_dispatches WHERE group_id = ?`, g.ID); err != nil {

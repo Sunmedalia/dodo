@@ -78,6 +78,8 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdCritique(globals, subArgs, env)
 	case "council":
 		return groupCmdCouncil(globals, subArgs, env)
+	case "goal":
+		return groupCmdGoal(globals, subArgs, env)
 	case "decisions":
 		return groupCmdDecisions(globals, subArgs, env)
 	case "decision":
@@ -165,14 +167,15 @@ Commands:
   remove <group> <alias>     Remove member (--close-pane for spawned members)
   wake <group> [@alias...]   Wake offline group members (--visible to open tabs)
   hide <group> [@alias...]   Hide visible member panes in background
-  send <group> "<msg>"       Send message with @mentions (--discuss sequential, --any/--first first-reply-wins, --handoff aliases|all, --reply-to, --stdin, --body-file, --wait, --timeout 5m)
-  reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --group, --reply-to, --stdin)
+  send <group> "<msg>"       Send message with @mentions (--discuss sequential, --any/--first first-reply-wins, --handoff aliases|all, --no-report-back, --reply-to, --stdin, --body-file, --wait, --timeout 5m)
+  reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --no-report-back, --group, --reply-to, --stdin)
   pass                       Thoughtfully skip an active dispatch (--dispatch ID required, --reason "...", --group)
   claim                      Atomically claim a single-responder (/any) dispatch (--dispatch ID required, --group)
   round <group> [seq|code]   Show one discussion and all dispatch outcomes (default latest)
   summarize <group> @alias [seq|code]   Ask one member to summarize a finished round
   critique <group> [round] [--targets @a,@b] [--no-anonymous] [--json]   Run blind Stage 2 cross-critique
   council <group> --reviewers @a,@b --chair @c [--no-anonymous] [--wait] [--timeout 10m] "<prompt>"   Run 3-stage council
+  goal <group> @lead [--max-waves 6] [--max-dispatches 32] [--timeout 30m] [--wait] "<objective>"    Start a goal coordination round
   decisions <group>          List pinned decisions (--round seq|code, --limit 20)
   decision <group> "<text>"  Record a human decision without waking agents (--round seq|code)
   history <group>            Print messages (--since <seq>, --before <seq>, --limit 50)
@@ -194,6 +197,8 @@ Round policy flags for create and policy:
   --auto-mentions on|off     Dispatch ordinary mentions in explicit replies (default off)
   --agent-broadcast on|off   Allow an agent to hand off to all peers (default off)
   --agent-pass on|off        Allow agents to thoughtfully pass / stay silent (default on)
+  --report-back on|off       Wake delegating agent after child dispatches finish (default on)
+  --max-report-back-waves N  Max report-back waves per round, 0-20 (default 3)
 
 Global Flags:
   --socket <path>            Explicit Dodo daemon Unix socket path
@@ -301,7 +306,7 @@ func bindRoundPolicy(fs *flag.FlagSet, patch *group.PolicyPatch) {
 			return nil
 		})
 	}
-	for name, field := range map[string]**bool{"auto-mentions": &patch.AutoAgentMentions, "agent-broadcast": &patch.AllowAgentBroadcast, "agent-pass": &patch.AllowAgentPass} {
+	for name, field := range map[string]**bool{"auto-mentions": &patch.AutoAgentMentions, "agent-broadcast": &patch.AllowAgentBroadcast, "agent-pass": &patch.AllowAgentPass, "report-back": &patch.ReportBackOnHandoff} {
 		fs.Func(name, "on or off", func(raw string) error {
 			v, err := parseOnOffBool(raw)
 			if err == nil {
@@ -310,10 +315,18 @@ func bindRoundPolicy(fs *flag.FlagSet, patch *group.PolicyPatch) {
 			return err
 		})
 	}
+	fs.Func("max-report-back-waves", "integer 0..20", func(raw string) error {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > group.MaxAllowedReportBackWaves {
+			return fmt.Errorf("expected an integer between 0 and %d", group.MaxAllowedReportBackWaves)
+		}
+		patch.MaxReportBackWaves = &n
+		return nil
+	})
 }
 
 func printRoundPolicy(w io.Writer, p group.GroupPolicy) {
-	fmt.Fprintf(w, "Round: maxDispatches=%d maxParallel=%d deadline=%ds autoMentions=%v agentBroadcast=%v agentPass=%v\n", p.MaxDispatchesPerRound, p.MaxParallelAgents, p.RoundTimeoutSec, p.AutoAgentMentions, p.AllowAgentBroadcast, p.AllowAgentPass)
+	fmt.Fprintf(w, "Round: maxDispatches=%d maxParallel=%d deadline=%ds autoMentions=%v agentBroadcast=%v agentPass=%v reportBack=%v maxReportBackWaves=%d\n", p.MaxDispatchesPerRound, p.MaxParallelAgents, p.RoundTimeoutSec, p.AutoAgentMentions, p.AllowAgentBroadcast, p.AllowAgentPass, p.ReportBackOnHandoff, p.MaxReportBackWaves)
 }
 
 func validateGroupMode(mode string) error {
@@ -949,6 +962,7 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	anyMode := fs.Bool("any", false, "parallel single-responder race (first claim or reply wins)")
 	firstMode := fs.Bool("first", false, "alias for --any")
 	handoff := fs.String("handoff", "", "comma-separated peer aliases (or 'all' for group admins)")
+	noReportBack := fs.Bool("no-report-back", false, "fire-and-forget dispatch without waking sender to review")
 	replyTo := fs.String("reply-to", "", "")
 	useStdin := fs.Bool("stdin", false, "")
 	bodyFile := fs.String("body-file", "", "")
@@ -976,6 +990,11 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if *wait && *timeout > 0 {
 		rpcTimeout = *timeout + 10*time.Second
 	}
+	var reportBack *bool
+	if *noReportBack {
+		f := false
+		reportBack = &f
+	}
 	resp, err := callGroupRPC(*opts, rpcTimeout, group.Request{
 		Op:              "group.send",
 		Discuss:         *discuss,
@@ -985,6 +1004,7 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		Body:            body,
 		HandoffTo:       targets,
 		HandoffExplicit: visited["handoff"],
+		ReportBack:      reportBack,
 		Wait:            *wait,
 		TimeoutMs:       int(timeout.Milliseconds()),
 	})
@@ -1040,6 +1060,7 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	grp := fs.String("group", strings.TrimSpace(os.Getenv("DODO_GROUP_ID")), "")
 	dispID := fs.String("dispatch", "", "")
 	handoff := fs.String("handoff", "", "")
+	noReportBack := fs.Bool("no-report-back", false, "fire-and-forget handoff without waking sender to review")
 	replyTo := fs.String("reply-to", "", "")
 	useStdin := fs.Bool("stdin", false, "")
 	bodyFile := fs.String("body-file", "", "")
@@ -1057,9 +1078,15 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if *handoff != "" {
 		targets = splitCSVAliases(*handoff)
 	}
+	var reportBack *bool
+	if *noReportBack {
+		f := false
+		reportBack = &f
+	}
 	resp, err := callGroupRPC(*opts, 0, group.Request{
 		HandoffTo:       targets,
 		HandoffExplicit: visited["handoff"],
+		ReportBack:      reportBack,
 		Op:              "group.reply",
 		Group:           *grp,
 		DispatchID:      *dispID,
@@ -1772,6 +1799,111 @@ func groupCmdCouncil(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	}
 	if resp.TimedOut {
 		fmt.Fprintln(env.Stderr, "Timed out waiting for council; pipeline may still be running.")
+		return 124, nil
+	}
+	if *wait && !resp.OK {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func groupCmdGoal(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("goal", g)
+	maxWaves := fs.Int("max-waves", group.DefaultGoalMaxWaves, "")
+	maxDispatches := fs.Int("max-dispatches", group.DefaultGoalMaxDispatches, "")
+	roundRef := fs.String("round", "", "")
+	timeout := fs.Duration("timeout", time.Duration(group.DefaultGoalRoundTimeoutSec)*time.Second, "")
+	wait := fs.Bool("wait", false, "")
+	useStdin := fs.Bool("stdin", false, "")
+	bodyFile := fs.String("body-file", "", "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if *maxWaves < 1 || *maxWaves > group.MaxAllowedReportBackWaves {
+		return 1, fmt.Errorf("--max-waves must be between 1 and %d", group.MaxAllowedReportBackWaves)
+	}
+	if *maxDispatches < 1 || *maxDispatches > 128 {
+		return 1, errors.New("--max-dispatches must be between 1 and 128")
+	}
+	if *timeout <= 0 {
+		return 1, errors.New("--timeout must be positive (e.g. 30m)")
+	}
+	if len(pos) == 0 {
+		return 1, errors.New(`usage: dodo group goal <group> @lead [--max-waves 6] [--max-dispatches 32] [--timeout 30m] [--wait] "<objective>"`)
+	}
+	grp := pos[0]
+	if strings.TrimSpace(*roundRef) != "" && len(pos) == 1 && !*useStdin && strings.TrimSpace(*bodyFile) == "" {
+		resp, err := callGroupRPC(*opts, 0, group.Request{
+			Op:       "group.goal",
+			Group:    grp,
+			RoundRef: strings.TrimSpace(*roundRef),
+		})
+		if err != nil {
+			return 1, err
+		}
+		if opts.JSON {
+			return printGroupJSON(env.Stdout, resp)
+		}
+		if resp.Goal == nil {
+			fmt.Fprintln(env.Stdout, "No goal found for this round.")
+			return 0, nil
+		}
+		fmt.Fprintf(env.Stdout, "Goal #%d [%s] coordinator=@%s wave=%d/%d: %s\n", resp.Goal.RoundSeq, resp.Goal.Status, resp.Goal.CoordinatorAlias, resp.Goal.CurrentWave, resp.Goal.MaxWaves, resp.Goal.Objective)
+		return 0, nil
+	}
+	if len(pos) < 2 {
+		return 1, errors.New(`usage: dodo group goal <group> @lead [--max-waves 6] [--max-dispatches 32] [--timeout 30m] [--wait] "<objective>"`)
+	}
+	coord := group.NormalizeAlias(pos[1])
+	if coord == "" {
+		return 1, errors.New("goal requires a @coordinator member alias")
+	}
+	body, err := readGroupMessageBody(pos[2:], *useStdin, *bodyFile, env.Stdin)
+	if err != nil {
+		return 1, err
+	}
+	if strings.TrimSpace(body) == "" {
+		return 1, errors.New("goal objective cannot be empty")
+	}
+	md := *maxDispatches
+	rtSec := max(1, int(timeout.Seconds()))
+	rpcTimeout := 30 * time.Second
+	if *wait && *timeout > 0 {
+		rpcTimeout = *timeout + 10*time.Second
+	}
+	resp, err := callGroupRPC(*opts, rpcTimeout, group.Request{
+		Op:              "group.goal",
+		Group:           grp,
+		GoalCoordinator: coord,
+		Body:            body,
+		MaxWaves:        *maxWaves,
+		PolicyPatch: &group.PolicyPatch{
+			MaxDispatchesPerRound: &md,
+			RoundTimeoutSec:       &rtSec,
+		},
+		Wait:      *wait,
+		TimeoutMs: int(timeout.Milliseconds()),
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		code, err := printGroupJSON(env.Stdout, resp)
+		if err == nil && resp.TimedOut {
+			return 124, nil
+		}
+		if err == nil && *wait && !resp.OK {
+			return 1, nil
+		}
+		return code, err
+	}
+	if resp.Goal != nil {
+		fmt.Fprintf(env.Stdout, "Goal #%d [%s] coordinator=@%s wave=%d/%d (%d dispatch(es))\n",
+			resp.Goal.RoundSeq, resp.Goal.Status, resp.Goal.CoordinatorAlias, resp.Goal.CurrentWave, resp.Goal.MaxWaves, len(resp.Dispatches))
+	}
+	if resp.TimedOut {
+		fmt.Fprintln(env.Stderr, "Timed out waiting for goal; round may still be running.")
 		return 124, nil
 	}
 	if *wait && !resp.OK {

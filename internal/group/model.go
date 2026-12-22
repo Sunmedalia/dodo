@@ -41,7 +41,30 @@ const (
 
 // Message intents.
 const (
-	IntentAny = "any"
+	IntentAny      = "any"
+	IntentGoal     = "goal"
+	IntentCallback = "callback"
+)
+
+// Delegation batch & group goal defaults and statuses.
+const (
+	DefaultReportBackWaves     = 3
+	MaxAllowedReportBackWaves  = 20
+	DefaultGoalMaxWaves        = 6
+	DefaultGoalMaxDispatches   = 32
+	DefaultGoalRoundTimeoutSec = 1800
+
+	BatchStatusWaiting    = "waiting"
+	BatchStatusReviewing  = "reviewing"
+	BatchStatusCompleted  = "completed"
+	BatchStatusSuperseded = "superseded"
+	BatchStatusCancelled  = "cancelled"
+	BatchStatusPaused     = "paused"
+
+	GroupGoalActive    = "active"
+	GroupGoalPaused    = "paused"
+	GroupGoalCompleted = "completed"
+	GroupGoalCancelled = "cancelled"
 )
 
 // Sender types.
@@ -197,6 +220,8 @@ type GroupPolicy struct {
 	AutoAgentMentions     bool   `json:"autoAgentMentions"`
 	AllowAgentBroadcast   bool   `json:"allowAgentBroadcast"`
 	AllowAgentPass        bool   `json:"allowAgentPass"`
+	ReportBackOnHandoff   bool   `json:"reportBackOnHandoff"`
+	MaxReportBackWaves    int    `json:"maxReportBackWaves"`
 	RequireMention        bool   `json:"requireMention"`
 	AllowAgentMentions    bool   `json:"allowAgentMentions"`
 	MaxAgentHops          int    `json:"maxAgentHops"`
@@ -216,6 +241,8 @@ func DefaultPolicy() GroupPolicy {
 		RoundTimeoutSec:       600,
 		AllowAgentMentions:    true,
 		AllowAgentPass:        true,
+		ReportBackOnHandoff:   true,
+		MaxReportBackWaves:    DefaultReportBackWaves,
 		MaxAgentHops:          DefaultMaxHops,
 		DispatchMode:          DispatchModeParallel,
 		ReplyTimeoutSec:       DefaultReplyTimeoutSec,
@@ -244,6 +271,12 @@ func (p GroupPolicy) Normalize() GroupPolicy {
 	}
 	if p.MaxAgentHops > MaxAllowedHops {
 		p.MaxAgentHops = MaxAllowedHops
+	}
+	if p.MaxReportBackWaves < 0 {
+		p.MaxReportBackWaves = 0
+	}
+	if p.MaxReportBackWaves > MaxAllowedReportBackWaves {
+		p.MaxReportBackWaves = MaxAllowedReportBackWaves
 	}
 	switch strings.ToLower(strings.TrimSpace(p.DispatchMode)) {
 	case DispatchModeIndependent:
@@ -280,7 +313,7 @@ func CanPassDispatch(pol GroupPolicy, trigger Message) bool {
 		return false
 	}
 	switch trigger.Intent {
-	case "summary", IntentCritique, IntentCouncil:
+	case "summary", IntentCritique, IntentCouncil, IntentCallback, IntentGoal:
 		return false
 	}
 	return true
@@ -468,6 +501,7 @@ type PostInput struct {
 	HopDepth         int
 	HandoffTo        []string
 	HandoffExplicit  bool
+	ReportBack       *bool
 	// BypassRequireMention overrides Policy.RequireMention when explicitly set by caller.
 	BypassRequireMention bool
 }
@@ -480,12 +514,15 @@ type PostResult struct {
 	LoopPaused      bool       `json:"loopPaused,omitempty"`
 	NoticeMessage   *Message   `json:"noticeMessage,omitempty"`
 	UnknownMentions []string   `json:"unknownMentions,omitempty"`
+	BatchID         string     `json:"batchId,omitempty"`
+	Wave            int        `json:"wave,omitempty"`
 }
 
 // SettleInput settles an active dispatch with an agent's reply.
 type SettleInput struct {
 	HandoffTo       []string
 	HandoffExplicit bool
+	ReportBack      *bool
 	GroupRef        string
 	DispatchID      string
 	MemberID        string
@@ -507,6 +544,75 @@ type SettleResult struct {
 	PauseReason   string     `json:"pauseReason,omitempty"`
 	NoticeMessage *Message   `json:"noticeMessage,omitempty"`
 	Warning       string     `json:"warning,omitempty"`
+	BatchID       string     `json:"batchId,omitempty"`
+	Wave          int        `json:"wave,omitempty"`
+}
+
+// DelegationBatch tracks one wave of delegated sub-tasks (dispatches and/or
+// worktree tasks) awaiting fan-in completion before waking the coordinator.
+type DelegationBatch struct {
+	ID                    string    `json:"id"`
+	GroupID               string    `json:"groupId"`
+	RoundSeq              int64     `json:"roundSeq"`
+	ParentBatchID         string    `json:"parentBatchId,omitempty"`
+	CoordinatorMemberID   string    `json:"coordinatorMemberId"`
+	CoordinatorAlias      string    `json:"coordinatorAlias"`
+	CoordinatorPaneUID    string    `json:"coordinatorPaneUid,omitempty"`
+	CoordinatorDispatchID string    `json:"coordinatorDispatchId,omitempty"`
+	TriggerMsgCode        string    `json:"triggerMsgCode"`
+	Wave                  int       `json:"wave"`
+	MaxWaves              int       `json:"maxWaves"`
+	Status                string    `json:"status"`
+	CallbackMsgCode       string    `json:"callbackMsgCode,omitempty"`
+	CallbackDispatchID    string    `json:"callbackDispatchId,omitempty"`
+	CreatedAt             time.Time `json:"createdAt"`
+	UpdatedAt             time.Time `json:"updatedAt"`
+}
+
+// DelegationItem is one child dispatch or /task worker tracked by a DelegationBatch.
+type DelegationItem struct {
+	BatchID       string `json:"batchId"`
+	DispatchID    string `json:"dispatchId,omitempty"`
+	TaskID        string `json:"taskId,omitempty"`
+	MemberID      string `json:"memberId,omitempty"`
+	MemberAlias   string `json:"memberAlias,omitempty"`
+	ItemStatus    string `json:"itemStatus,omitempty"`
+	ResultMsgCode string `json:"resultMsgCode,omitempty"`
+}
+
+// GroupGoal tracks an explicit /goal @lead orchestration round.
+type GroupGoal struct {
+	RootCode            string    `json:"rootCode"`
+	GroupID             string    `json:"groupId"`
+	RoundSeq            int64     `json:"roundSeq"`
+	CoordinatorMemberID string    `json:"coordinatorMemberId"`
+	CoordinatorAlias    string    `json:"coordinatorAlias"`
+	Objective           string    `json:"objective"`
+	MaxWaves            int       `json:"maxWaves"`
+	CurrentWave         int       `json:"currentWave"`
+	Status              string    `json:"status"`
+	Summary             string    `json:"summary,omitempty"`
+	CreatedAt           time.Time `json:"createdAt"`
+	UpdatedAt           time.Time `json:"updatedAt"`
+}
+
+// GroupGoalInput configures a new /goal @coordinator group round.
+type GroupGoalInput struct {
+	GroupRef              string
+	SenderAlias           string
+	Coordinator           string
+	Objective             string
+	MaxWaves              int
+	MaxDispatchesPerRound int
+	RoundTimeoutSec       int
+}
+
+// GroupGoalResult returns the created goal, root message, and initial dispatch.
+type GroupGoalResult struct {
+	Group      Group      `json:"group"`
+	Goal       GroupGoal  `json:"goal"`
+	Message    Message    `json:"message"`
+	Dispatches []Dispatch `json:"dispatches,omitempty"`
 }
 
 // PassInput marks an active dispatch as skipped after the agent thoughtfully
@@ -601,6 +707,9 @@ type Request struct {
 	Reviewers        []string     `json:"reviewers,omitempty"`
 	Chair            string       `json:"chair,omitempty"`
 	Anonymous        *bool        `json:"anonymous,omitempty"`
+	ReportBack       *bool        `json:"reportBack,omitempty"`
+	GoalCoordinator  string       `json:"goalCoordinator,omitempty"`
+	MaxWaves         int          `json:"maxWaves,omitempty"`
 }
 
 // PolicyPatch supports partial updates to a GroupPolicy.
@@ -611,6 +720,8 @@ type PolicyPatch struct {
 	AutoAgentMentions     *bool   `json:"autoAgentMentions,omitempty"`
 	AllowAgentBroadcast   *bool   `json:"allowAgentBroadcast,omitempty"`
 	AllowAgentPass        *bool   `json:"allowAgentPass,omitempty"`
+	ReportBackOnHandoff   *bool   `json:"reportBackOnHandoff,omitempty"`
+	MaxReportBackWaves    *int    `json:"maxReportBackWaves,omitempty"`
 	RequireMention        *bool   `json:"requireMention,omitempty"`
 	AllowAgentMentions    *bool   `json:"allowAgentMentions,omitempty"`
 	MaxAgentHops          *int    `json:"maxAgentHops,omitempty"`
@@ -648,6 +759,12 @@ func (pp PolicyPatch) Apply(base GroupPolicy) GroupPolicy {
 	}
 	if pp.AllowAgentPass != nil {
 		base.AllowAgentPass = *pp.AllowAgentPass
+	}
+	if pp.ReportBackOnHandoff != nil {
+		base.ReportBackOnHandoff = *pp.ReportBackOnHandoff
+	}
+	if pp.MaxReportBackWaves != nil {
+		base.MaxReportBackWaves = *pp.MaxReportBackWaves
 	}
 	if pp.AutoAgentMentions != nil {
 		base.AutoAgentMentions = *pp.AutoAgentMentions
@@ -721,6 +838,9 @@ type Response struct {
 	Presets          []PresetInfo        `json:"presets,omitempty"`
 	PresetResult     *PresetCreateResult `json:"presetResult,omitempty"`
 	Council          *CouncilStatus      `json:"council,omitempty"`
+	Goal             *GroupGoal          `json:"goal,omitempty"`
+	BatchID          string              `json:"batchId,omitempty"`
+	Wave             int                 `json:"wave,omitempty"`
 	WakeResult       *WakeResult         `json:"wakeResult,omitempty"`
 	HideResult       *HideResult         `json:"hideResult,omitempty"`
 }

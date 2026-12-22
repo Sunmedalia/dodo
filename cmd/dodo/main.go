@@ -115,6 +115,16 @@ func run() (int, error) {
 	agentMaxSteps := flag.Int("agent-max-steps", -1, "optional per-turn model/tool step cap for --agent-run (-1 = use config, 0 = unlimited)")
 	agentMaxCost := flag.Float64("agent-max-cost", -1, "optional estimated USD budget for --agent-run (-1 = use config, 0 = unlimited)")
 	agentTimeout := flag.Duration("agent-timeout", 0, "optional wall-clock timeout for --agent-run, e.g. 30m (0 = none)")
+	agentGoal := flag.Bool("agent-goal", false, "run --agent-run prompt in autonomous Goal mode")
+	agentGoalVerify := flag.String("agent-goal-verify", "", "optional deterministic verification command for --agent-goal")
+	agentGoalMaxIters := flag.Int("agent-goal-max-iters", 0, "optional max iterations for --agent-goal (0 = config default)")
+	agentGoalAudit := flag.Bool("agent-goal-audit", false, "enable independent verification subagent audit for --agent-goal")
+	agentLoop := flag.Bool("agent-loop", false, "run --agent-run prompt in Loop mode (continuous or periodic)")
+	agentLoopInterval := flag.Duration("agent-loop-interval", 0, "interval between iterations for --agent-loop (0 = continuous)")
+	agentLoopMax := flag.Int("agent-loop-max", 0, "max iterations for --agent-loop (0 = default)")
+	agentLoopUntil := flag.String("agent-loop-until", "", "stop --agent-loop when command exits 0")
+	agentLoopUntilMatch := flag.String("agent-loop-until-match", "", "stop --agent-loop when reply matches regex")
+	agentLoopFresh := flag.Bool("agent-loop-fresh", false, "reset conversation context between --agent-loop iterations with carry-over digest")
 
 	// Internal daemon launcher flags.
 	daemonServe := flag.Bool("daemon-serve", false, "")
@@ -267,6 +277,16 @@ func run() (int, error) {
 			MaxSteps:          *agentMaxSteps,
 			MaxCostUSD:        *agentMaxCost,
 			Timeout:           *agentTimeout,
+			Goal:              *agentGoal,
+			GoalVerify:        *agentGoalVerify,
+			GoalMaxIters:      *agentGoalMaxIters,
+			GoalAudit:         *agentGoalAudit,
+			Loop:              *agentLoop,
+			LoopInterval:      *agentLoopInterval,
+			LoopMax:           *agentLoopMax,
+			LoopUntil:         *agentLoopUntil,
+			LoopUntilMatch:    *agentLoopUntilMatch,
+			LoopFresh:         *agentLoopFresh,
 		})
 	}
 	if *noDaemon || !daemon.Supported() {

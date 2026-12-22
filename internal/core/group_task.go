@@ -35,6 +35,10 @@ func (m *WorkspaceManager) StartGroupTask(ctx context.Context, id, root string, 
 	q.SourceGroupID = msg.GroupID
 	q.SourceGroupRootCode = msg.Code
 	q.SourceGroupRoundSeq = msg.RoundSeq
+	if goal, gerr := eng.Store().ActiveGroupGoal(msg.GroupID, msg.RoundSeq); gerr == nil && goal != nil && q.SourceGroupCoordinatorID == "" {
+		q.SourceGroupCoordinatorID = goal.CoordinatorMemberID
+		q.SourceGroupCoordinatorAlias = goal.CoordinatorAlias
+	}
 
 	// Hold a guard until the "Created" receipt is posted so a very fast launch
 	// failure cannot race ahead of it in the group timeline.
@@ -61,6 +65,9 @@ func (m *WorkspaceManager) StartGroupTask(ctx context.Context, id, root string, 
 	out, err := m.Orchestrate(ctx, q)
 	if err != nil {
 		return out, err
+	}
+	if q.SourceGroupCoordinatorID != "" {
+		_, _ = eng.RegisterDelegationTask(msg.GroupID, msg.RoundSeq, q.SourceGroupCoordinatorID, out.TaskID, q.Agent)
 	}
 	post := func(status string) error {
 		_, err := eng.PostMessage(group.PostInput{GroupRef: msg.GroupID, ReplyToRef: msg.Code, SenderType: group.SenderSystem, Intent: "task", Body: fmt.Sprintf("%s · %s · run %s · task %s. Open /tasks for details.", status, q.Agent, out.RunID, out.TaskID)})
@@ -233,7 +240,7 @@ func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engin
 	}
 	body := m.buildGroupTaskFeedbackBody(runID, t, diffStat)
 	// Always post as SenderSystem so feedback never wakes agents automatically.
-	_, postErr := eng.PostMessage(group.PostInput{
+	posted, postErr := eng.PostMessage(group.PostInput{
 		GroupRef:   t.SourceGroupID,
 		ReplyToRef: replyTo,
 		SenderType: group.SenderSystem,
@@ -249,6 +256,9 @@ func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engin
 			_ = e.ReleaseGroupFeedback(runID, taskID, key, terminal)
 		}
 		return
+	}
+	if t.SourceGroupCoordinatorID != "" {
+		_ = eng.SettleDelegationTask(t.SourceGroupID, t.SourceGroupRoundSeq, t.ID, t.Status, posted.Message.Code)
 	}
 	m.emitChange()
 }

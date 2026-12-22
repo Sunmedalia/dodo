@@ -240,6 +240,10 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 	}
 	var adminTargets []Member
 	var adminMember *Member
+	var postBatchID string
+	var postWave int
+	var parentDispIDForPost string
+	var roundIsCoord bool
 	msgIntent := in.Intent
 	msgHopDepth := in.HopDepth
 	adminHopLimit := g.Policy.MaxAgentHops
@@ -260,7 +264,13 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 				}
 			}
 		}
-		if adminMember == nil || !adminMember.Admin {
+		if adminMember != nil && replySeq != 0 {
+			var pRoundSeq int64
+			if err := tx.QueryRow("SELECT round_seq FROM group_messages WHERE group_id=? AND group_seq=?", g.ID, replySeq).Scan(&pRoundSeq); err == nil {
+				_, roundIsCoord, _ = isRoundCoordinatorTx(tx, g.ID, pRoundSeq, adminMember.ID)
+			}
+		}
+		if adminMember == nil || (!adminMember.Admin && !roundIsCoord) {
 			if len(in.HandoffTo) > 0 {
 				e.store.mu.Unlock()
 				return PostResult{}, errors.New("only group admins may dispatch via group send (use group reply --handoff for an active dispatch, or ask operator for /admin)")
@@ -441,6 +451,22 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 			e.store.mu.Unlock()
 			return PostResult{}, err
 		}
+		if len(createdDispatches) > 0 {
+			// Check if coordinator currently holds an active dispatch in this round for coalescing.
+			_ = tx.QueryRow(
+				`SELECT d.id FROM group_dispatches d
+				 JOIN group_messages m ON m.code = d.trigger_msg_code AND m.group_id = d.group_id
+				 WHERE d.group_id=? AND m.round_seq=? AND d.member_id=? AND d.status IN (?,?,?,?)
+				 ORDER BY d.created_at DESC LIMIT 1`,
+				g.ID, msg.RoundSeq, adminMember.ID,
+				DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+			).Scan(&parentDispIDForPost)
+			postBatchID, postWave, err = registerDelegationTx(tx, g, *adminMember, parentDispIDForPost, msg, createdDispatches, in.ReportBack, now)
+			if err != nil {
+				e.store.mu.Unlock()
+				return PostResult{}, err
+			}
+		}
 	}
 	updatedGroup = g
 
@@ -458,6 +484,8 @@ func (e *Engine) PostMessage(in PostInput) (PostResult, error) {
 		LoopPaused:      noticeMsg != nil,
 		NoticeMessage:   noticeMsg,
 		UnknownMentions: parsed.UnknownMentions,
+		BatchID:         postBatchID,
+		Wave:            postWave,
 	}
 
 	e.emit("group.message", updatedGroup.ID, triggerMsg.SenderAlias, triggerMsg.Code, triggerMsg.Body)
@@ -671,6 +699,39 @@ func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult,
 				e.store.mu.Unlock()
 				return PostResult{}, err
 			}
+			// If resuming a paused delegation callback batch, reactivate it and extend wave limit.
+			if trig.Intent == IntentCallback {
+				_, _ = tx.Exec(
+					`UPDATE group_delegation_batches
+					 SET status=?, callback_dispatch_id=?, max_waves=MAX(max_waves, wave + ?), updated_at=?
+					 WHERE callback_msg_code=? AND status=?`,
+					BatchStatusReviewing, d.ID, max(1, extraHops/2), now.UnixMilli(), trig.Code, BatchStatusPaused,
+				)
+				_, _ = tx.Exec(
+					`UPDATE group_goals
+					 SET status=?, max_waves=MAX(max_waves, (SELECT COALESCE(MAX(max_waves), max_waves) FROM group_delegation_batches WHERE group_id=? AND round_seq=?)), updated_at=?
+					 WHERE group_id=? AND round_seq=? AND status IN (?,?)`,
+					GroupGoalActive, g.ID, root, now.UnixMilli(), g.ID, root, GroupGoalActive, GroupGoalPaused,
+				)
+			} else {
+				// Unblock paused non-callback batches (e.g. child handoff back to coordinator hit hop cap).
+				_, _ = tx.Exec(
+					`UPDATE group_delegation_batches
+					 SET status=?, updated_at=?
+					 WHERE group_id=? AND round_seq=? AND status=? AND callback_msg_code='' AND coordinator_member_id=?`,
+					BatchStatusSuperseded, now.UnixMilli(), g.ID, root, BatchStatusPaused, m.ID,
+				)
+				_, _ = tx.Exec(
+					`UPDATE group_delegation_batches
+					 SET status=?, updated_at=?
+					 WHERE group_id=? AND round_seq=? AND status=? AND callback_msg_code='' AND coordinator_member_id!=?`,
+					BatchStatusWaiting, now.UnixMilli(), g.ID, root, BatchStatusPaused, m.ID,
+				)
+				_, _ = tx.Exec(
+					`UPDATE group_goals SET status=?, updated_at=? WHERE group_id=? AND round_seq=? AND status=?`,
+					GroupGoalActive, now.UnixMilli(), g.ID, root, GroupGoalPaused,
+				)
+			}
 			ds = append(ds, d)
 			allDispatches = append(allDispatches, d)
 		}
@@ -814,6 +875,10 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 	var updatedGroup Group
 	var hasDispatch bool
 	var warning string
+	var batchID string
+	var wave int
+	var cbLaunches []callbackLaunch
+	var cbNotices []Message
 
 	e.store.mu.Lock()
 	tx, err := e.store.db.Begin()
@@ -1000,7 +1065,17 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 		}
 	}
 	parsed := ParseMentions(body, members, member.Alias)
-	targets, err := handoffTargets(in, members, member, g.Policy, parsed)
+	var isRoundCoord bool
+	checkRoundSeq := int64(0)
+	if hasDispatch {
+		_ = tx.QueryRow(`SELECT round_seq FROM group_messages WHERE code=?`, disp.TriggerMsgCode).Scan(&checkRoundSeq)
+	} else if replySeq != 0 {
+		_ = tx.QueryRow(`SELECT round_seq FROM group_messages WHERE group_id=? AND group_seq=?`, g.ID, replySeq).Scan(&checkRoundSeq)
+	}
+	if checkRoundSeq != 0 {
+		_, isRoundCoord, _ = isRoundCoordinatorTx(tx, g.ID, checkRoundSeq, member.ID)
+	}
+	targets, err := handoffTargetsWithRole(in, members, member, g.Policy, parsed, isRoundCoord)
 	if err != nil {
 		e.store.mu.Unlock()
 		return SettleResult{}, err
@@ -1128,6 +1203,31 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 			e.store.mu.Unlock()
 			return SettleResult{}, err
 		}
+		if len(nextDispatches) > 0 {
+			parentDispID := disp.ID
+			if parentDispID == "" {
+				_ = tx.QueryRow(
+					`SELECT d.id FROM group_dispatches d
+					 JOIN group_messages m ON m.code = d.trigger_msg_code AND m.group_id = d.group_id
+					 WHERE d.group_id=? AND m.round_seq=? AND d.member_id=? AND d.status IN (?,?,?,?)
+					 ORDER BY d.created_at DESC LIMIT 1`,
+					g.ID, savedMsg.RoundSeq, member.ID,
+					DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+				).Scan(&parentDispID)
+			}
+			batchID, wave, err = registerDelegationTx(tx, g, member, parentDispID, savedMsg, nextDispatches, in.ReportBack, now)
+			if err != nil {
+				e.store.mu.Unlock()
+				return SettleResult{}, err
+			}
+		}
+	}
+	if hasDispatch {
+		cbLaunches, cbNotices, err = e.evaluateDelegationBatchesTx(tx, &g, disp.ID, "", DispatchReplied, body, now)
+		if err != nil {
+			e.store.mu.Unlock()
+			return SettleResult{}, err
+		}
 	}
 	updatedGroup = g
 
@@ -1142,6 +1242,9 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 	if hasDispatch {
 		e.emit("group.dispatch", updatedGroup.ID, settledDispatch.MemberAlias, settledDispatch.Status, settledDispatch.ID)
 	}
+	for _, n := range cbNotices {
+		e.emit("group.message", updatedGroup.ID, n.SenderAlias, n.Code, n.Body)
+	}
 	if len(cancelledSiblings) > 0 {
 		e.emitCancelled(cancelledSiblings)
 		if e.rt != nil {
@@ -1153,6 +1256,11 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 	}
 	if len(nextDispatches) > 0 && e.rt != nil {
 		e.rt.EnqueueDispatches(updatedGroup, savedMsg, nextDispatches)
+	}
+	for _, l := range cbLaunches {
+		if e.rt != nil {
+			e.rt.EnqueueDispatches(l.group, l.trigger, []Dispatch{l.dispatch})
+		}
 	}
 	pauseReason := ""
 	if noticeMsg != nil {
@@ -1167,6 +1275,8 @@ func (e *Engine) SettleReplyDetailed(in SettleInput) (SettleResult, error) {
 		PauseReason:   pauseReason,
 		NoticeMessage: noticeMsg,
 		Warning:       warning,
+		BatchID:       batchID,
+		Wave:          wave,
 	}, nil
 }
 
@@ -1430,6 +1540,12 @@ func (e *Engine) SettlePass(in PassInput) (PassResult, error) {
 		noticeMsg = &notice
 	}
 
+	cbLaunches, cbNotices, err := e.evaluateDelegationBatchesTx(tx, &g, disp.ID, "", DispatchSkipped, "", now)
+	if err != nil {
+		e.store.mu.Unlock()
+		return PassResult{}, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		e.store.mu.Unlock()
 		return PassResult{}, err
@@ -1440,6 +1556,14 @@ func (e *Engine) SettlePass(in PassInput) (PassResult, error) {
 	e.emit("group.dispatch", groupID, disp.MemberAlias, disp.Status, disp.ErrorText)
 	if noticeMsg != nil {
 		e.emit("group.message", groupID, noticeMsg.SenderAlias, noticeMsg.Code, noticeMsg.Body)
+	}
+	for _, n := range cbNotices {
+		e.emit("group.message", groupID, n.SenderAlias, n.Code, n.Body)
+	}
+	for _, l := range cbLaunches {
+		if e.rt != nil {
+			e.rt.EnqueueDispatches(l.group, l.trigger, []Dispatch{l.dispatch})
+		}
 	}
 	return PassResult{
 		Dispatch:      disp,
@@ -1630,13 +1754,85 @@ func (e *Engine) ClaimDispatch(in ClaimInput) (ClaimResult, error) {
 }
 
 // MarkDispatchStatus transitions an active dispatch and emits group.dispatch.
+// When entering a terminal status (failed, timeout, cancelled), it atomically
+// evaluates any waiting delegation batches so coordinators are still woken up.
 func (e *Engine) MarkDispatchStatus(dispatchID, status, errText string) (Dispatch, bool, error) {
-	d, changed, err := e.store.UpdateDispatchStatus(dispatchID, status, errText)
-	if err != nil || !changed {
-		return d, changed, err
+	if !IsTerminalDispatchStatus(status) {
+		d, changed, err := e.store.UpdateDispatchStatus(dispatchID, status, errText)
+		if err != nil || !changed {
+			return d, changed, err
+		}
+		e.emit("group.dispatch", d.GroupID, d.MemberAlias, d.Status, d.ErrorText)
+		return d, true, nil
 	}
+
+	var d Dispatch
+	var changed bool
+	var launches []callbackLaunch
+	var notices []Message
+
+	e.store.mu.Lock()
+	tx, err := e.store.db.Begin()
+	if err != nil {
+		e.store.mu.Unlock()
+		return Dispatch{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cur, err := scanDispatch(tx.QueryRow(`SELECT `+dispatchSelectCols+` FROM group_dispatches WHERE id = ?`, dispatchID))
+	if errors.Is(err, sql.ErrNoRows) {
+		e.store.mu.Unlock()
+		return Dispatch{}, false, ErrDispatchNotFound
+	}
+	if err != nil {
+		e.store.mu.Unlock()
+		return Dispatch{}, false, err
+	}
+	if IsTerminalDispatchStatus(cur.Status) {
+		e.store.mu.Unlock()
+		return cur, false, nil
+	}
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	if _, err := tx.Exec(
+		`UPDATE group_dispatches SET status=?, error_text=?, finished_at=? WHERE id=? AND status IN (?,?,?,?)`,
+		status, errText, nowMs, dispatchID,
+		DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
+	); err != nil {
+		e.store.mu.Unlock()
+		return Dispatch{}, false, err
+	}
+	cur.Status = status
+	cur.ErrorText = errText
+	cur.FinishedAt = now
+	d = cur
+	changed = true
+
+	g, gerr := e.store.getGroupLocked(tx, d.GroupID)
+	if gerr == nil && !g.Archived {
+		launches, notices, err = e.evaluateDelegationBatchesTx(tx, &g, d.ID, "", status, "", now)
+		if err != nil {
+			e.store.mu.Unlock()
+			return Dispatch{}, false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		e.store.mu.Unlock()
+		return Dispatch{}, false, err
+	}
+	e.store.bumpVersion()
+	e.store.mu.Unlock()
+
 	e.emit("group.dispatch", d.GroupID, d.MemberAlias, d.Status, d.ErrorText)
-	return d, true, nil
+	for _, n := range notices {
+		e.emit("group.message", d.GroupID, n.SenderAlias, n.Code, n.Body)
+	}
+	for _, l := range launches {
+		if e.rt != nil {
+			e.rt.EnqueueDispatches(l.group, l.trigger, []Dispatch{l.dispatch})
+		}
+	}
+	return d, changed, nil
 }
 
 // CancelDispatches only cancels scheduled work. Operator stops additionally

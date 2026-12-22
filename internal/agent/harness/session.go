@@ -34,6 +34,7 @@ const (
 // Branching is represented via ParentID so /fork and /rewind never destroy prior work.
 type SessionNode struct {
 	Task          *TaskState      `json:"task,omitempty"`
+	Goal          *GoalState      `json:"goal,omitempty"`
 	ID            string          `json:"id"`
 	ParentID      string          `json:"parentId,omitempty"`
 	Kind          SessionNodeKind `json:"kind"`
@@ -328,7 +329,7 @@ func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
 	}
 	s.byID[node.ID] = len(s.nodes)
 	s.nodes = append(s.nodes, node)
-	if node.Kind == NodeMeta && (strings.HasPrefix(node.MetaKind, "usage:") || node.MetaKind == "micro_compact") {
+	if node.Kind == NodeMeta && (strings.HasPrefix(node.MetaKind, "usage:") || node.MetaKind == "micro_compact" || node.MetaKind == "goal_state") {
 		if node.MetaKind == "micro_compact" {
 			s.microCompactNodeID = node.CutoffNodeID
 			s.microCompactOffset = node.CutoffOffset
@@ -1060,7 +1061,7 @@ func (s *SessionStore) load() error {
 						s.microCompactNodeID = ""
 						s.microCompactOffset = 0
 					}
-					if n.Kind != NodeMeta || !strings.HasPrefix(n.MetaKind, "usage:") {
+					if n.Kind != NodeMeta || (!strings.HasPrefix(n.MetaKind, "usage:") && n.MetaKind != "goal_state") {
 						s.leafID = n.ID
 					}
 				}

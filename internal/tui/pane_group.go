@@ -57,6 +57,7 @@ var groupCmdCategoryOrder = []groupCmdCategory{
 
 var groupSlashCmds = []groupSlashCmd{
 	// Chat & Dispatch
+	{name: "/goal", category: cmdCatChat, desc: "Delegate & verify goal with coordinator (/goal @lead objective)", usage: "/goal [@lead [--max-waves N] <objective>]", directRun: true},
 	{name: "/discuss", category: cmdCatChat, desc: "Ordered one-pass discussion (/discuss @a @b question)", usage: "/discuss @a @b <question>"},
 	{name: "/any", category: cmdCatChat, desc: "Parallel race: first claim or reply wins", usage: "/any @a @b <question>"},
 	{name: "/task", category: cmdCatChat, desc: "Start a worktree worker (no arg opens /tasks)", usage: "/task [@alias instructions]", directRun: true},
@@ -1423,6 +1424,29 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			mode = "attributed"
 		}
 		a.Toast(fmt.Sprintf("Requested %s critique (%d member(s))", mode, len(res.Dispatches)))
+	case "/goal":
+		if strings.TrimSpace(arg) == "" {
+			a.openGroupGoalModal(v)
+			return
+		}
+		coord, maxWaves, objective, err := parseGroupGoalSlashArgs(arg)
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		res, err := eng.StartGroupGoal(group.GroupGoalInput{
+			GroupRef:    v.groupID,
+			SenderAlias: a.cfg.EffectiveUserName(),
+			Coordinator: coord,
+			Objective:   objective,
+			MaxWaves:    maxWaves,
+		})
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		v.roundRef = res.Message.Code
+		a.Toast(fmt.Sprintf("Started goal #%d · @%s (max %d waves)", res.Goal.RoundSeq, res.Goal.CoordinatorAlias, res.Goal.MaxWaves))
 	case "/council":
 		if strings.TrimSpace(arg) == "" {
 			a.openGroupCouncilModal(v)

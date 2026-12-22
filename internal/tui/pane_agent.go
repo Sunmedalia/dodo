@@ -46,6 +46,8 @@ var builtinSlashCmds = []slashCmd{
 	{"/theme", "Preview themes and switch color modes"},
 	{"/rewind", "Rewind to a turn or checkpoint (or press Esc twice)"},
 	{"/compact", "Compact conversation context (/compact [focus])"},
+	{"/goal", "Autonomous goal mode (/goal [--max N] [--verify cmd] <objective>)"},
+	{"/loop", "Periodic or continuous loop (/loop [interval] [--max N] [--until cmd] <prompt>)"},
 	{"/clear", "Clear conversation and start fresh session"},
 	{"/help", "Show unified keyboard shortcuts"},
 }
@@ -246,6 +248,19 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badge, badgeSt = a.statusChip("error", "Error")
 	case snap.State == "idle" || (snap.State == "ready" && a.singlePaneTab()):
 		badge, badgeSt = a.statusChip("idle", "Idle")
+	}
+
+	if badge == "" {
+		if rmBadge, isGoal, active := formatRunModeBadge(snap); rmBadge != "" {
+			badge = rmBadge
+			if active || isGoal {
+				badgeSt = a.styles.Accent
+			} else {
+				badgeSt = a.styles.Warning
+			}
+		}
+	} else if rmBadge, _, _ := formatRunModeBadge(snap); rmBadge != "" && !strings.Contains(badge, "perm(") {
+		badge = rmBadge + " · " + badge
 	}
 
 	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
@@ -1857,6 +1872,12 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 		case "/group":
 			a.openGroupPane()
 			return
+		case "/goal":
+			accepted = a.handleAgentGoalCmd(p.Agent, arg)
+			return
+		case "/loop":
+			accepted = a.handleAgentLoopCmd(p.Agent, arg)
+			return
 		case "/sessions", "/resume":
 			if strings.EqualFold(strings.TrimSpace(arg), "latest") {
 				a.resumeLatestSessionAsync(p.Agent)
@@ -2069,7 +2090,7 @@ func (a *App) resolvePermissionWithToast(ag *core.AgentController, id, decision 
 
 func isSlashCmdAllowedWhileRunning(cmd string) bool {
 	switch cmd {
-	case "/help", "/theme", "/settings", "/config", "/hooks", "/hook", "/inbox", "/thinking", "/effort", "/verify", "/apikey", "/worktree":
+	case "/help", "/theme", "/settings", "/config", "/hooks", "/hook", "/inbox", "/thinking", "/effort", "/verify", "/apikey", "/worktree", "/goal", "/loop":
 		return true
 	default:
 		return false
