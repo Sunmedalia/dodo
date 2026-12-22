@@ -15,6 +15,8 @@ import (
 
 const (
 	ToolGroupReply     = "group_reply"
+	ToolGroupPass      = "group_pass"
+	ToolGroupClaim     = "group_claim"
 	ToolGroupRead      = "group_read"
 	ToolGroupMembers   = "group_members"
 	ToolGroupDecisions = "group_decisions"
@@ -28,6 +30,8 @@ const (
 
 var allowedOps = map[string]bool{
 	"group.reply":     true,
+	"group.pass":      true,
+	"group.claim":     true,
 	"group.history":   true,
 	"group.show":      true,
 	"group.decisions": true,
@@ -66,6 +70,16 @@ var toolDefinitions = []ToolDefinition{
 		Name:        ToolGroupReply,
 		Description: "Submit an explicit reply to an active Dodo Agent Group dispatch (supports Markdown body and explicit handoff_to peers).",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional; defaults to DODO_GROUP_ID or resolved from dispatch)."},"dispatch":{"type":"string","description":"Exact active dispatch ID (gdsp_...) from the group context envelope."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or sequence number."},"body":{"type":"string","description":"Markdown reply body. Ordinary @mentions are references unless passed in handoff_to."},"handoff_to":{"type":"array","items":{"type":"string"},"description":"Optional list of member aliases to explicitly hand off to."}},"required":["dispatch","body"],"additionalProperties":false}`),
+	},
+	{
+		Name:        ToolGroupPass,
+		Description: "Thoughtfully pass (stay silent) on an active Dodo Agent Group dispatch instead of replying.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional; defaults to DODO_GROUP_ID or resolved from dispatch)."},"dispatch":{"type":"string","description":"Exact active dispatch ID (gdsp_...) from the group context envelope."},"reason":{"type":"string","description":"Optional brief reason for staying silent."}},"required":["dispatch"],"additionalProperties":false}`),
+	},
+	{
+		Name:        ToolGroupClaim,
+		Description: "Atomically claim a single-responder (/any) Dodo Agent Group dispatch before starting work.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional; defaults to DODO_GROUP_ID or resolved from dispatch)."},"dispatch":{"type":"string","description":"Exact active dispatch ID (gdsp_...) from the group context envelope."}},"required":["dispatch"],"additionalProperties":false}`),
 	},
 	{
 		Name:        ToolGroupRead,
@@ -371,6 +385,7 @@ type roundView struct {
 	Dispatches []dispatchView `json:"dispatches"`
 	Budget     int            `json:"budget"`
 	Replied    int            `json:"replied"`
+	Skipped    int            `json:"skipped,omitempty"`
 	Active     int            `json:"active"`
 	Failed     int            `json:"failed"`
 	Deadline   time.Time      `json:"deadline"`
@@ -392,6 +407,7 @@ func projectRound(r *group.Round) *roundView {
 		Dispatches: disps,
 		Budget:     r.Budget,
 		Replied:    r.Replied,
+		Skipped:    r.Skipped,
 		Active:     r.Active,
 		Failed:     r.Failed,
 		Deadline:   r.Deadline,
@@ -470,6 +486,69 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			out["code"] = resp.Message.Code
 		}
 		return jsonResult(out)
+
+	case ToolGroupPass:
+		var in struct {
+			Group    string `json:"group"`
+			Dispatch string `json:"dispatch"`
+			Reason   string `json:"reason"`
+		}
+		if err := decodeStrictArgs(rawArgs, &in); err != nil {
+			return errorResult(err.Error())
+		}
+		dispatchID := strings.TrimSpace(in.Dispatch)
+		if dispatchID == "" {
+			return errorResult("dispatch is required (use exact gdsp_... ID)")
+		}
+		groupRef, _ := s.resolveGroup(in.Group, false)
+		resp, err := s.callBackend(ctx, group.Request{
+			Op:         "group.pass",
+			Group:      groupRef,
+			DispatchID: dispatchID,
+			Reason:     strings.TrimSpace(in.Reason),
+		})
+		if err != nil {
+			return errorResult(err.Error())
+		}
+		return jsonResult(map[string]any{
+			"ok":         resp.OK,
+			"settled":    resp.Settled,
+			"all_passed": resp.AllPassed,
+			"dispatch":   projectDispatch(resp.Dispatch, true),
+		})
+
+	case ToolGroupClaim:
+		var in struct {
+			Group    string `json:"group"`
+			Dispatch string `json:"dispatch"`
+		}
+		if err := decodeStrictArgs(rawArgs, &in); err != nil {
+			return errorResult(err.Error())
+		}
+		dispatchID := strings.TrimSpace(in.Dispatch)
+		if dispatchID == "" {
+			return errorResult("dispatch is required (use exact gdsp_... ID)")
+		}
+		groupRef, _ := s.resolveGroup(in.Group, false)
+		resp, err := s.callBackend(ctx, group.Request{
+			Op:         "group.claim",
+			Group:      groupRef,
+			DispatchID: dispatchID,
+		})
+		if err != nil {
+			return errorResult(err.Error())
+		}
+		cancelledAliases := make([]string, 0, len(resp.Dispatches))
+		for _, d := range resp.Dispatches {
+			cancelledAliases = append(cancelledAliases, d.MemberAlias)
+		}
+		return jsonResult(map[string]any{
+			"ok":                resp.OK,
+			"claimed":           resp.Claimed,
+			"winner_alias":      resp.WinnerAlias,
+			"cancelled_aliases": cancelledAliases,
+			"dispatch":          projectDispatch(resp.Dispatch, true),
+		})
 
 	case ToolGroupRead:
 		var in struct {

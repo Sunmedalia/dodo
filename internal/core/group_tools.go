@@ -18,6 +18,8 @@ type groupTool struct {
 func (m *WorkspaceManager) groupTools(paneUID string) []tools.Tool {
 	return []tools.Tool{
 		groupTool{mgr: m, name: "GroupPost", desc: "Post a message or reply to an Agent Group you belong to (optionally mentioning @alias).", uid: paneUID, readOnly: false},
+		groupTool{mgr: m, name: "GroupPass", desc: "Thoughtfully pass (stay silent) on an active Agent Group dispatch instead of replying.", uid: paneUID, readOnly: false},
+		groupTool{mgr: m, name: "GroupClaim", desc: "Atomically claim a single-responder (/any) Agent Group dispatch before starting work.", uid: paneUID, readOnly: false},
 		groupTool{mgr: m, name: "GroupRead", desc: "Read recent or incremental messages from an Agent Group.", uid: paneUID, readOnly: true},
 		groupTool{mgr: m, name: "GroupMembers", desc: "List members, aliases, roles, and live status in an Agent Group.", uid: paneUID, readOnly: true},
 	}
@@ -32,6 +34,10 @@ func (t groupTool) Schema() json.RawMessage {
 	switch t.name {
 	case "GroupPost":
 		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when replying to active dispatch)"},"dispatch":{"type":"string","description":"Use the exact dispatch ID (gdsp_...) to reply. Omit for a standalone note (or for a Group Admin dispatching separate sub-tasks)."},"reply_to":{"type":"string","description":"Optional parent message code (gmsg_...) or seq"},"body":{"type":"string","description":"Markdown reply. Ordinary mentions are references unless autoAgentMentions is enabled or you are a Group Admin."},"handoff_to":{"type":"array","items":{"type":"string"},"description":"Explicitly request a response from named peers (or [\"all\"] when broadcast is enabled / as Group Admin). Pass [] to suppress auto-dispatch."}},"required":["body"],"additionalProperties":false}`)
+	case "GroupPass":
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when dispatch is given)"},"dispatch":{"type":"string","description":"Exact active dispatch ID (gdsp_...) to pass on."},"reason":{"type":"string","description":"Optional brief reason for staying silent (e.g. already answered or outside role)."}},"required":["dispatch"],"additionalProperties":false}`)
+	case "GroupClaim":
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when dispatch is given)"},"dispatch":{"type":"string","description":"Exact active dispatch ID (gdsp_...) for a single-responder (/any) request."}},"required":["dispatch"],"additionalProperties":false}`)
 	case "GroupRead":
 		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name"},"since_seq":{"type":"integer","description":"Return messages with groupSeq > since_seq"},"limit":{"type":"integer","description":"Max messages to return (default 30)"}},"required":["group"],"additionalProperties":false}`)
 	case "GroupMembers":
@@ -53,6 +59,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		Dispatch  string    `json:"dispatch"`
 		ReplyTo   string    `json:"reply_to"`
 		Body      string    `json:"body"`
+		Reason    string    `json:"reason"`
 		SinceSeq  int64     `json:"since_seq"`
 		Limit     int       `json:"limit"`
 	}
@@ -60,7 +67,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		return fail(err.Error())
 	}
 
-	if t.name != "GroupPost" {
+	if t.name != "GroupPost" && t.name != "GroupPass" && t.name != "GroupClaim" {
 		g, err := eng.Store().GetGroup(in.Group)
 		if err != nil {
 			return fail(err.Error())
@@ -121,6 +128,58 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			msgs[i].SenderPaneUID = ""
 		}
 		b, _ := json.Marshal(msgs)
+		return tools.ToolOutput{Text: string(b)}
+
+	case "GroupPass":
+		dispatchID := strings.TrimSpace(in.Dispatch)
+		if dispatchID == "" {
+			return fail("dispatch is required (use exact gdsp_... ID)")
+		}
+		res, err := eng.SettlePass(group.PassInput{
+			GroupRef:      strings.TrimSpace(in.Group),
+			DispatchID:    dispatchID,
+			PaneUID:       t.uid,
+			Reason:        in.Reason,
+			CaptureSource: group.CaptureNativeTool,
+		})
+		if err != nil {
+			return fail(err.Error())
+		}
+		if disp != nil && res.Settled && res.Dispatch.ID != "" {
+			disp.replyReceived(res.Dispatch.ID)
+		}
+		out := map[string]any{
+			"ok":         true,
+			"settled":    res.Settled,
+			"status":     res.Dispatch.Status,
+			"all_passed": res.AllPassed,
+		}
+		if res.Dispatch.ErrorText != "" {
+			out["reason"] = res.Dispatch.ErrorText
+		}
+		b, _ := json.Marshal(out)
+		return tools.ToolOutput{Text: string(b)}
+
+	case "GroupClaim":
+		dispatchID := strings.TrimSpace(in.Dispatch)
+		if dispatchID == "" {
+			return fail("dispatch is required (use exact gdsp_... ID)")
+		}
+		res, err := eng.ClaimDispatch(group.ClaimInput{
+			GroupRef:   strings.TrimSpace(in.Group),
+			DispatchID: dispatchID,
+			PaneUID:    t.uid,
+		})
+		if err != nil {
+			return fail(err.Error())
+		}
+		out := map[string]any{
+			"ok":                true,
+			"claimed":           res.Claimed,
+			"winner_alias":      res.WinnerAlias,
+			"cancelled_aliases": res.CancelledAliases,
+		}
+		b, _ := json.Marshal(out)
 		return tools.ToolOutput{Text: string(b)}
 
 	case "GroupPost":

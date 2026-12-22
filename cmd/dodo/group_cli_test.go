@@ -469,3 +469,100 @@ func TestGroupCLIAdminAddEditShowSend(t *testing.T) {
 		t.Fatalf("expected non-admin send warning: code=%d err=%v stdout=%q stderr=%q", code, err, stdout.String(), stderr.String())
 	}
 }
+
+func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
+	t.Setenv("DODO_PANE_UID", "")
+	t.Setenv("DODO_PANE_REF", "")
+	root := t.TempDir()
+	sockDir, err := os.MkdirTemp("", "ddp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	const daemonID = "passclaim"
+	cfgPath := filepath.Join(root, "config.json")
+	sock := daemon.DaemonEndpoint(sockDir, cfgPath, daemonID)
+	metaPath := filepath.Join(sockDir, "daemon.json")
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:        root,
+		Config:      config.Default(),
+		InboxPath:   filepath.Join(root, "inbox.jsonl"),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+	srv, err := daemon.NewServer(daemonID, sock, metaPath, cfgPath, "0.2.0-test", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.Start(0)
+	e, err := mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.Store().CreateGroup("ops", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "a", AgentID: "claude", PaneUID: "pn_a"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "b", AgentID: "gemini", PaneUID: "pn_b"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// dodo group send --any creates IntentAny message with 2 dispatches.
+	var out bytes.Buffer
+	code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"send", g.Name, "--any", "@all quick check"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("send --any failed: code=%d err=%v out=%s", code, err, out.String())
+	}
+	var sr group.Response
+	if err := json.Unmarshal(out.Bytes(), &sr); err != nil || sr.Message == nil || sr.Message.Intent != group.IntentAny || len(sr.Dispatches) != 2 {
+		t.Fatalf("unexpected send --any JSON: %s (%v)", out.String(), err)
+	}
+
+	// Post a deterministic /any round via nil-runtime engine sharing the same store
+	// so fake test panes stay queued instead of immediately failing offline.
+	detEng := group.NewEngine(e.Store(), nil)
+	det, err := detEng.PostMessage(group.PostInput{
+		GroupRef:   g.ID,
+		SenderType: group.SenderHuman,
+		Any:        true,
+		Body:       "@all deterministic claim test",
+	})
+	if err != nil || len(det.Dispatches) != 2 {
+		t.Fatalf("deterministic post failed: %+v err=%v", det, err)
+	}
+
+	// @a claims, @b loses claim with exit 0.
+	t.Setenv("DODO_PANE_UID", "pn_a")
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"claim", "--group", g.Name, "--dispatch", det.Dispatches[0].ID}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "Claimed") || !strings.Contains(out.String(), "@b") {
+		t.Fatalf("claim winner failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	t.Setenv("DODO_PANE_UID", "pn_b")
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"claim", "--group", g.Name, "--dispatch", det.Dispatches[1].ID}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "Not claimed") || !strings.Contains(out.String(), "@a") {
+		t.Fatalf("claim loser failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// @a passes on claimed dispatch with reason.
+	t.Setenv("DODO_PANE_UID", "pn_a")
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"pass", "--group", g.Name, "--dispatch", det.Dispatches[0].ID, "--reason", "outside scope"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "Passed") || !strings.Contains(out.String(), "outside scope") {
+		t.Fatalf("pass failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// Toggle --agent-pass off via CLI policy.
+	t.Setenv("DODO_PANE_UID", "")
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"policy", g.Name, "--agent-pass", "off"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "agentPass=false") {
+		t.Fatalf("policy --agent-pass off failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+}

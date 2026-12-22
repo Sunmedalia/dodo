@@ -107,23 +107,27 @@ func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Memb
 	}
 	fields := strings.Fields(draft)
 	discuss := len(fields) > 0 && strings.EqualFold(fields[0], "/discuss") && len(draft) > len(fields[0])
-	if draft == "" || (strings.HasPrefix(draft, "/") && !discuss) {
+	anyMode := len(fields) > 0 && strings.EqualFold(fields[0], "/any") && len(draft) > len(fields[0])
+	if draft == "" || (strings.HasPrefix(draft, "/") && !discuss && !anyMode) {
 		if w < 58 {
 			return "@ Mention   / Commands", a.styles.Muted
 		}
 		return "@ Mention   / Commands   Tab Browse   Shift+Enter New line", a.styles.Muted
 	}
 	mentionText := draft
-	if discuss {
+	if discuss || anyMode {
 		mentionText = strings.TrimSpace(draft[len(fields[0]):])
 	}
 	parsed := group.ParseMentions(mentionText, members, group.SenderHuman)
 	targets := parsed.Targets
-	if len(targets) == 0 && !g.Policy.RequireMention && !discuss {
+	if len(targets) == 0 && !g.Policy.RequireMention && !discuss && !anyMode {
 		targets = members
 	}
-	if discuss {
-		if v.roundRef == "" && g.Policy.DispatchMode == group.DispatchModeIndependent {
+	if discuss || anyMode {
+		if g.Policy.DispatchMode == group.DispatchModeIndependent && (anyMode || v.roundRef == "") {
+			if anyMode {
+				return "/any requires a parallel or sequential group", a.styles.Warning
+			}
 			return "Discussions require a parallel or sequential group", a.styles.Warning
 		}
 		if len(parsed.UnknownMentions) > 0 {
@@ -135,6 +139,9 @@ func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Memb
 		names := make([]string, len(targets))
 		for i, t := range targets {
 			names[i] = "@" + t.Alias
+		}
+		if anyMode {
+			return "Any (first wins)  " + strings.Join(names, " | "), a.styles.Accent
 		}
 		return "Discuss  " + strings.Join(names, " "+a.arrowRight()+" "), a.styles.Accent
 	}

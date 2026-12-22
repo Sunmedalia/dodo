@@ -64,6 +64,10 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdSend(globals, subArgs, env)
 	case "reply", "respond":
 		return groupCmdReply(globals, subArgs, env)
+	case "pass", "skip":
+		return groupCmdPass(globals, subArgs, env)
+	case "claim":
+		return groupCmdClaim(globals, subArgs, env)
 	case "round", "summarize":
 		return groupCmdRound(globals, sub, subArgs, env)
 	case "critique":
@@ -155,8 +159,10 @@ Commands:
   add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--admin] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]
   edit <group> <alias>       Edit member config ([--as <new>] [--role <text>] [--admin on|off] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart])
   remove <group> <alias>     Remove member (--close-pane for spawned members)
-  send <group> "<msg>"       Send message with @mentions (--discuss for sequential replies, --handoff aliases|all, --reply-to, --stdin, --body-file, --wait, --timeout 5m)
+  send <group> "<msg>"       Send message with @mentions (--discuss sequential, --any/--first first-reply-wins, --handoff aliases|all, --reply-to, --stdin, --body-file, --wait, --timeout 5m)
   reply "<msg>"              Reply from member pane (--dispatch ID required, --handoff alias, --group, --reply-to, --stdin)
+  pass                       Thoughtfully skip an active dispatch (--dispatch ID required, --reason "...", --group)
+  claim                      Atomically claim a single-responder (/any) dispatch (--dispatch ID required, --group)
   round <group> [seq|code]   Show one discussion and all dispatch outcomes (default latest)
   summarize <group> @alias [seq|code]   Ask one member to summarize a finished round
   critique <group> [round] [--targets @a,@b] [--no-anonymous] [--json]   Run blind Stage 2 cross-critique
@@ -178,6 +184,7 @@ Round policy flags for create and policy:
   --round-timeout N          Wall-clock deadline in seconds (default 600)
   --auto-mentions on|off     Dispatch ordinary mentions in explicit replies (default off)
   --agent-broadcast on|off   Allow an agent to hand off to all peers (default off)
+  --agent-pass on|off        Allow agents to thoughtfully pass / stay silent (default on)
 
 Global Flags:
   --socket <path>            Explicit Dodo daemon Unix socket path
@@ -285,7 +292,7 @@ func bindRoundPolicy(fs *flag.FlagSet, patch *group.PolicyPatch) {
 			return nil
 		})
 	}
-	for name, field := range map[string]**bool{"auto-mentions": &patch.AutoAgentMentions, "agent-broadcast": &patch.AllowAgentBroadcast} {
+	for name, field := range map[string]**bool{"auto-mentions": &patch.AutoAgentMentions, "agent-broadcast": &patch.AllowAgentBroadcast, "agent-pass": &patch.AllowAgentPass} {
 		fs.Func(name, "on or off", func(raw string) error {
 			v, err := parseOnOffBool(raw)
 			if err == nil {
@@ -297,7 +304,7 @@ func bindRoundPolicy(fs *flag.FlagSet, patch *group.PolicyPatch) {
 }
 
 func printRoundPolicy(w io.Writer, p group.GroupPolicy) {
-	fmt.Fprintf(w, "Round: maxDispatches=%d maxParallel=%d deadline=%ds autoMentions=%v agentBroadcast=%v\n", p.MaxDispatchesPerRound, p.MaxParallelAgents, p.RoundTimeoutSec, p.AutoAgentMentions, p.AllowAgentBroadcast)
+	fmt.Fprintf(w, "Round: maxDispatches=%d maxParallel=%d deadline=%ds autoMentions=%v agentBroadcast=%v agentPass=%v\n", p.MaxDispatchesPerRound, p.MaxParallelAgents, p.RoundTimeoutSec, p.AutoAgentMentions, p.AllowAgentBroadcast, p.AllowAgentPass)
 }
 
 func validateGroupMode(mode string) error {
@@ -926,6 +933,8 @@ func groupCmdRemove(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs, opts := newGroupFlagSet("send", g)
 	discuss := fs.Bool("discuss", false, "ask mentioned agents to respond in order")
+	anyMode := fs.Bool("any", false, "parallel single-responder race (first claim or reply wins)")
+	firstMode := fs.Bool("first", false, "alias for --any")
 	handoff := fs.String("handoff", "", "comma-separated peer aliases (or 'all' for group admins)")
 	replyTo := fs.String("reply-to", "", "")
 	useStdin := fs.Bool("stdin", false, "")
@@ -937,7 +946,7 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if len(pos) == 0 {
-		return 1, errors.New(`usage: dodo group send <group> [--discuss | --reply-to <code|seq>] [--handoff aliases|all] [--stdin | --body-file <path>] [--wait --timeout 5m] "<msg>"`)
+		return 1, errors.New(`usage: dodo group send <group> [--discuss | --any | --reply-to <code|seq>] [--handoff aliases|all] [--stdin | --body-file <path>] [--wait --timeout 5m] "<msg>"`)
 	}
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
@@ -957,6 +966,7 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	resp, err := callGroupRPC(*opts, rpcTimeout, group.Request{
 		Op:              "group.send",
 		Discuss:         *discuss,
+		Any:             *anyMode || *firstMode,
 		Group:           grp,
 		ReplyTo:         *replyTo,
 		Body:            body,
@@ -992,7 +1002,9 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	if *wait {
 		for _, d := range resp.Dispatches {
-			if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
+			if d.Status == group.DispatchSkipped {
+				fmt.Fprintf(env.Stdout, "@%s passed  %s\n", d.MemberAlias, d.ErrorText)
+			} else if group.IsTerminalDispatchStatus(d.Status) && d.Status != group.DispatchReplied {
 				fmt.Fprintf(env.Stderr, "@%s %s  %s\n", d.MemberAlias, d.Status, d.ErrorText)
 			}
 		}
@@ -1062,6 +1074,88 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	if resp.Warning != "" {
 		fmt.Fprintf(env.Stderr, "Warning: %s\n", resp.Warning)
+	}
+	return 0, nil
+}
+
+func groupCmdPass(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("pass", g)
+	grp := fs.String("group", strings.TrimSpace(os.Getenv("DODO_GROUP_ID")), "")
+	dispID := fs.String("dispatch", "", "")
+	reason := fs.String("reason", "", "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if strings.TrimSpace(*dispID) == "" {
+		return 1, errors.New("usage: dodo group pass --dispatch <gdsp_...> [--group <g>] [--reason \"...\"]")
+	}
+	r := strings.TrimSpace(*reason)
+	if r == "" && len(pos) > 0 {
+		r = strings.TrimSpace(strings.Join(pos, " "))
+	}
+	resp, err := callGroupRPC(*opts, 0, group.Request{
+		Op:         "group.pass",
+		Group:      *grp,
+		DispatchID: *dispID,
+		Reason:     r,
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if resp.Settled {
+		if resp.Dispatch != nil && resp.Dispatch.ErrorText != "" {
+			fmt.Fprintf(env.Stdout, "Passed (%s): %s\n", resp.Dispatch.ID, resp.Dispatch.ErrorText)
+		} else if resp.Dispatch != nil {
+			fmt.Fprintf(env.Stdout, "Passed (%s)\n", resp.Dispatch.ID)
+		} else {
+			fmt.Fprintln(env.Stdout, "Passed.")
+		}
+		if resp.AllPassed && resp.NoticeMessage != nil {
+			fmt.Fprintln(env.Stdout, resp.NoticeMessage.Body)
+		}
+	} else {
+		fmt.Fprintln(env.Stdout, "Dispatch was already settled.")
+	}
+	return 0, nil
+}
+
+func groupCmdClaim(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("claim", g)
+	grp := fs.String("group", strings.TrimSpace(os.Getenv("DODO_GROUP_ID")), "")
+	dispID := fs.String("dispatch", "", "")
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return 1, err
+	}
+	if strings.TrimSpace(*dispID) == "" {
+		return 1, errors.New("usage: dodo group claim --dispatch <gdsp_...> [--group <g>]")
+	}
+	resp, err := callGroupRPC(*opts, 0, group.Request{
+		Op:         "group.claim",
+		Group:      *grp,
+		DispatchID: *dispID,
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if resp.Claimed {
+		if len(resp.Dispatches) > 0 {
+			aliases := make([]string, 0, len(resp.Dispatches))
+			for _, d := range resp.Dispatches {
+				aliases = append(aliases, "@"+d.MemberAlias)
+			}
+			fmt.Fprintf(env.Stdout, "Claimed (%s); cancelled %s\n", *dispID, strings.Join(aliases, ", "))
+		} else {
+			fmt.Fprintf(env.Stdout, "Claimed (%s)\n", *dispID)
+		}
+	} else {
+		fmt.Fprintf(env.Stdout, "Not claimed: already claimed by @%s\n", resp.WinnerAlias)
 	}
 	return 0, nil
 }

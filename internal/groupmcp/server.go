@@ -288,7 +288,7 @@ func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error 
 				"name":    ServerName,
 				"version": s.version,
 			},
-			"instructions": "Use group_reply with the exact dispatch ID (gdsp_...) from <group_context> to reply to a group dispatch; use handoff_to to explicitly hand off to peers. Use group_read, group_members, group_decisions, group_round, and group_search to inspect groups you belong to.",
+			"instructions": "Use group_reply with the exact dispatch ID (gdsp_...) from <group_context> to reply to a group dispatch; use handoff_to to explicitly hand off to peers. Use group_pass to thoughtfully stay silent when not the right member or when already satisfied, and group_claim before substantial work on /any single-responder requests. Use group_read, group_members, group_decisions, group_round, and group_search to inspect groups you belong to.",
 		}
 		return s.writeResult(w, idRaw, result)
 

@@ -148,6 +148,8 @@ func TestLifecycleAndProtocolErrors(t *testing.T) {
 	toolsList := resps[4]["result"].(map[string]any)["tools"].([]any)
 	wantTools := map[string]bool{
 		ToolGroupReply:     false,
+		ToolGroupPass:      false,
+		ToolGroupClaim:     false,
 		ToolGroupRead:      false,
 		ToolGroupMembers:   false,
 		ToolGroupDecisions: false,
@@ -619,5 +621,47 @@ func TestProjectRoundRedactsLoopGuardTargetsAndWindowsQuote(t *testing.T) {
 	}
 	if got := windowsQuote(`C:\R&D\dodo.exe`); got != `"C:\R&D\dodo.exe"` {
 		t.Fatalf("windowsQuote metachar got %s", got)
+	}
+}
+
+func TestServerGroupPassClaimAndRoundSkipped(t *testing.T) {
+	var seen []group.Request
+	backend := &fakeBackend{fn: func(_ context.Context, req group.Request) (group.Response, error) {
+		seen = append(seen, req)
+		switch req.Op {
+		case "group.pass":
+			return group.Response{
+				OK:        true,
+				Settled:   true,
+				AllPassed: true,
+				Dispatch:  &group.Dispatch{ID: req.DispatchID, Status: group.DispatchSkipped, ErrorText: req.Reason},
+			}, nil
+		case "group.claim":
+			return group.Response{
+				OK:          true,
+				Claimed:     true,
+				WinnerAlias: "alice",
+				Dispatch:    &group.Dispatch{ID: req.DispatchID, Status: group.DispatchWorking},
+				Dispatches:  []group.Dispatch{{ID: "gdsp_bob", MemberAlias: "bob", Status: group.DispatchCancelled}},
+			}, nil
+		default:
+			return group.Response{}, nil
+		}
+	}}
+	srv := NewServer(backend, Caller{PaneUID: "pn_a", DefaultGroup: "grp_1"}, Options{})
+	resPass := srv.callTool(context.Background(), ToolGroupPass, json.RawMessage(`{"dispatch":"gdsp_a","reason":"busy"}`))
+	if resPass.IsError || !strings.Contains(resPass.Content[0].Text, `"all_passed":true`) {
+		t.Fatalf("group_pass failed: %+v", resPass)
+	}
+	resClaim := srv.callTool(context.Background(), ToolGroupClaim, json.RawMessage(`{"dispatch":"gdsp_a"}`))
+	if resClaim.IsError || !strings.Contains(resClaim.Content[0].Text, `"claimed":true`) || !strings.Contains(resClaim.Content[0].Text, `"bob"`) {
+		t.Fatalf("group_claim failed: %+v", resClaim)
+	}
+	if len(seen) != 2 || seen[0].Op != "group.pass" || seen[1].Op != "group.claim" {
+		t.Fatalf("unexpected backend calls: %+v", seen)
+	}
+	rv := projectRound(&group.Round{Root: 1, Replied: 1, Skipped: 2})
+	if rv.Skipped != 2 {
+		t.Fatalf("expected projectRound Skipped=2, got %+v", rv)
 	}
 }

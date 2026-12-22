@@ -24,6 +24,7 @@ func presetPolicyToPatch(p *config.GroupPresetPolicy) *group.PolicyPatch {
 		AllowAgentMentions:    p.AllowAgentMentions,
 		AutoAgentMentions:     p.AutoAgentMentions,
 		AllowAgentBroadcast:   p.AllowAgentBroadcast,
+		AllowAgentPass:        p.AllowAgentPass,
 		ReplyTimeoutSec:       p.ReplyTimeoutSec,
 	}
 }

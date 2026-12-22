@@ -25,14 +25,8 @@ func hasCodexFooter(lines []string) bool {
 	return false
 }
 
-func parseMarkedGroupReply(id, before, after string) (string, bool) {
-	start, end := "BEGIN-"+id, "END-"+id
-	if id == "" || strings.Contains(before, start) || !strings.Contains(after, start) {
-		return "", false
-	}
-	var lines []string
-	opened, closed := false, false
-	codexBullet := false
+func stripMarkedPromptEcho(id, after string) (string, bool) {
+	start, pass := "BEGIN-"+id, "PASS-"+id
 	clean := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(after, ""), "\r\n", "\n")
 	if tag := `dispatch="` + id + `"`; strings.Contains(clean, tag) {
 		if idx := strings.Index(clean, tag); idx >= 0 {
@@ -47,18 +41,22 @@ func parseMarkedGroupReply(id, before, after string) (string, bool) {
 				offset := 0
 				for _, line := range strings.SplitAfter(rest, "\n") {
 					trimmed := strings.TrimSpace(line)
-					if (strings.HasPrefix(trimmed, "• ") || strings.HasPrefix(trimmed, "● ")) &&
-						strings.Trim(trimmed, " │┃●•><▸·`*") == start {
-						clean = rest[offset:]
-						found = true
-						break
+					if strings.HasPrefix(trimmed, "• ") || strings.HasPrefix(trimmed, "● ") {
+						label := strings.Trim(trimmed, " │┃●•><▸·`*")
+						if label == start || label == pass || strings.HasPrefix(label, pass+":") || strings.HasPrefix(label, pass+" ") {
+							clean = rest[offset:]
+							found = true
+							break
+						}
 					}
 					offset += len(line)
 				}
 				if !found {
 					if !strings.Contains(rest, "Dodo captures your final answer") &&
 						!strings.Contains(rest, "alone first") &&
-						!strings.Contains(rest, "alone last") {
+						!strings.Contains(rest, "alone last") &&
+						!strings.Contains(rest, "instead of BEGIN/END") &&
+						!strings.Contains(rest, pass+": <") {
 						if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
 							clean = rest[nl+1:]
 							found = true
@@ -71,6 +69,21 @@ func parseMarkedGroupReply(id, before, after string) (string, bool) {
 			}
 		}
 	}
+	return clean, true
+}
+
+func parseMarkedGroupReply(id, before, after string) (string, bool) {
+	start, end := "BEGIN-"+id, "END-"+id
+	if id == "" || strings.Contains(before, start) || !strings.Contains(after, start) {
+		return "", false
+	}
+	clean, ok := stripMarkedPromptEcho(id, after)
+	if !ok {
+		return "", false
+	}
+	var lines []string
+	opened, closed := false, false
+	codexBullet := false
 	for _, line := range strings.Split(clean, "\n") {
 		label := strings.Trim(strings.TrimSpace(line), " │┃●•><▸·`*")
 		switch label {
@@ -116,6 +129,63 @@ func parseMarkedGroupReply(id, before, after string) (string, bool) {
 		return "", false
 	}
 	return body, closed
+}
+
+// parseMarkedGroupPass recognizes an explicit PASS-<dispatch> opt-out marker
+// from sandboxed Codex/AGY turns. If BEGIN-<dispatch> appears in the same
+// output, the reply takes precedence and this returns ok=false.
+func parseMarkedGroupPass(id, before, after string) (reason string, ok bool) {
+	pass := "PASS-" + id
+	start := "BEGIN-" + id
+	if id == "" || strings.Contains(before, pass) || !strings.Contains(after, pass) {
+		return "", false
+	}
+	clean, stripped := stripMarkedPromptEcho(id, after)
+	if !stripped || !strings.Contains(clean, pass) {
+		return "", false
+	}
+	matched := false
+	for _, line := range strings.Split(clean, "\n") {
+		label := strings.Trim(strings.TrimSpace(line), " │┃●•><▸·`*")
+		if label == start {
+			// A reply block always wins over a pass marker in the same turn.
+			return "", false
+		}
+		if matched {
+			continue
+		}
+		switch {
+		case label == pass:
+			matched = true
+			reason = ""
+		case strings.HasPrefix(label, pass+":") || strings.HasPrefix(label, pass+" "):
+			cand := strings.TrimSpace(strings.TrimPrefix(label[len(pass):], ":"))
+			if strings.Contains(cand, "instead of BEGIN/END") ||
+				strings.Contains(cand, "on its own line") ||
+				strings.Contains(cand, "</group_context>") ||
+				cand == "<reason>" ||
+				cand == "<short reason>" {
+				continue
+			}
+			matched = true
+			reason = cand
+		}
+	}
+	if !matched {
+		return "", false
+	}
+	if len(reason) > 240 {
+		reason = truncateUTF8(reason, 240)
+	}
+	return reason, true
+}
+
+func hasMarkedGroupOutcome(id, before, text string) bool {
+	if markedGroupReply(id, before, text) != "" {
+		return true
+	}
+	_, ok := parseMarkedGroupPass(id, before, text)
+	return ok
 }
 
 func (d *groupDispatcher) updateGroupPreview(uid, id, body string) {
