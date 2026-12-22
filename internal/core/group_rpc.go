@@ -483,7 +483,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 				return group.Response{}, invalidControl("group send is disabled during blind independent review or anonymous critique; reply to your active dispatch instead")
 			}
 			if callerMember != nil && callerMember.Admin && strings.TrimSpace(req.ReplyTo) == "" {
-				if activeDisp, ok, _ := eng.Store().FindActiveDispatchForPane(senderPaneUID); ok && activeDisp.GroupID == g.ID {
+				if activeDisp, ok, _ := eng.Store().FindActiveDispatchForPaneInGroup(g.ID, senderPaneUID); ok {
 					req.ReplyTo = activeDisp.TriggerMsgCode
 				}
 			}

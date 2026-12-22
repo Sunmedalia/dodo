@@ -210,3 +210,79 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 		t.Fatalf("expected admin group.send to inherit /discuss round with 0 dispatches, got %+v", discSend)
 	}
 }
+
+func TestGroupAdminMultiGroupActiveRoundInheritance(t *testing.T) {
+	m, e, g1 := groupFixture(t)
+	if _, err := e.Store().AddMember(group.Member{
+		GroupID: g1.ID,
+		Alias:   "dodo",
+		AgentID: "dodo",
+		PaneUID: "pn_dodo",
+		Admin:   true,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	g2, err := e.Store().CreateGroup("second", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{
+		GroupID: g2.ID,
+		Alias:   "dodo",
+		AgentID: "dodo",
+		PaneUID: "pn_dodo",
+		Admin:   true,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{
+		GroupID: g2.ID,
+		Alias:   "alice",
+		AgentID: "alice",
+		PaneUID: "pn_alice",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Older active dispatch in g1 so an unscoped lookup would return g1.
+	_ = postWorking(t, e, g1, "@dodo working in g1")
+	// Newer active /discuss dispatch in g2.
+	g2Disc, err := e.PostMessage(group.PostInput{GroupRef: g2.ID, Discuss: true, Body: "@dodo @alice compare"})
+	if err != nil || len(g2Disc.Dispatches) != 2 {
+		t.Fatalf("g2 discuss post failed: %+v err=%v", g2Disc, err)
+	}
+	if _, _, err := e.MarkDispatchStatus(g2Disc.Dispatches[0].ID, group.DispatchWorking, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Standalone GroupPost targeting g2 without dispatch/reply_to inherits g2's /discuss round.
+	raw, _ := json.Marshal(map[string]any{"group": g2.ID, "body": "@alice try delegate from g2"})
+	out := m.groupTools("pn_dodo")[0].Execute(context.Background(), nil, raw)
+	if out.IsError {
+		t.Fatal(out.Text)
+	}
+	var resp struct {
+		DispatchCount int           `json:"dispatch_count"`
+		Message       group.Message `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(out.Text), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.DispatchCount != 0 || resp.Message.RoundSeq != g2Disc.Message.RoundSeq {
+		t.Fatalf("expected standalone GroupPost to inherit g2 /discuss round #%d with 0 dispatches, got %+v", g2Disc.Message.RoundSeq, resp)
+	}
+
+	// Standalone group.send targeting g2 without ReplyTo also inherits g2's /discuss round.
+	sendResp, err := m.muxGroup(context.Background(), group.Request{
+		Op:            "group.send",
+		Group:         g2.ID,
+		CallerPaneUID: "pn_dodo",
+		Body:          "@alice try rpc delegate from g2",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error on g2 group.send: %v", err)
+	}
+	if len(sendResp.Dispatches) != 0 || sendResp.Message.RoundSeq != g2Disc.Message.RoundSeq {
+		t.Fatalf("expected standalone group.send to inherit g2 /discuss round #%d with 0 dispatches, got %+v", g2Disc.Message.RoundSeq, sendResp)
+	}
+}

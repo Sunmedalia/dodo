@@ -1243,6 +1243,29 @@ func (s *Store) FindActiveDispatchForPane(paneUID string) (Dispatch, bool, error
 	return d, true, nil
 }
 
+// FindActiveDispatchForPaneInGroup returns the oldest in-flight dispatch targeting paneUID in groupID.
+func (s *Store) FindActiveDispatchForPaneInGroup(groupID, paneUID string) (Dispatch, bool, error) {
+	if strings.TrimSpace(groupID) == "" || strings.TrimSpace(paneUID) == "" {
+		return Dispatch{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := scanDispatch(s.db.QueryRow(
+		`SELECT `+dispatchSelectCols+` FROM group_dispatches
+		 WHERE group_id = ? AND pane_uid = ? AND status IN (?, ?, ?, ?)
+		 ORDER BY CASE status WHEN 'working' THEN 0 WHEN 'permission' THEN 1 WHEN 'delivering' THEN 2 ELSE 3 END, created_at ASC
+		 LIMIT 1`,
+		groupID, paneUID, DispatchWorking, DispatchPermission, DispatchDelivering, DispatchQueued,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Dispatch{}, false, nil
+	}
+	if err != nil {
+		return Dispatch{}, false, err
+	}
+	return d, true, nil
+}
+
 // UpdateDispatchStatus updates a non-terminal dispatch's status and timestamps.
 func (s *Store) UpdateDispatchStatus(dispatchID, status, errText string) (Dispatch, bool, error) {
 	s.mu.Lock()

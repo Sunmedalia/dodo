@@ -159,7 +159,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 				return fail("standalone group posts are disabled during blind independent review or anonymous critique; reply using your active dispatch ID")
 			}
 			if replyTo == "" && matched.Admin {
-				if d, ok, _ := eng.Store().FindActiveDispatchForPane(t.uid); ok && d.GroupID == matched.GroupID {
+				if d, ok, _ := eng.Store().FindActiveDispatchForPaneInGroup(matched.GroupID, t.uid); ok {
 					replyTo = d.TriggerMsgCode
 				}
 			}
