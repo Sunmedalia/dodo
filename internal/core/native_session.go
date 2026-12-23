@@ -344,6 +344,7 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 			it := &a.items[i]
 			if it.ToolStatus == "running" {
 				it.ToolStatus = "stopped"
+				a.markItemsDirtyLocked()
 			}
 		}
 	case harness.EventStepReset:
@@ -356,6 +357,7 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 				kept = append(kept, it)
 			}
 			a.items = kept
+			a.markItemsDirtyLocked()
 		}
 	case harness.EventEffortChanged:
 		a.reasoningEffort = ev.Effort
@@ -415,6 +417,7 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 						it.Collapsed = true
 					}
 				}
+				a.markItemsDirtyLocked()
 				break
 			}
 		}
@@ -438,7 +441,11 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		a.appendDeltaLocked(ItemThinking, ev.Text, ev.MessageID)
 		if n := len(a.items); n > 0 && a.items[n-1].Kind == ItemThinking {
 			if !a.items[n-1].Manual {
-				a.items[n-1].Collapsed = ui.EffectiveThinkingDisplay() == config.ThinkingDisplayCollapsed
+				nextCollapsed := ui.EffectiveThinkingDisplay() == config.ThinkingDisplayCollapsed
+				if a.items[n-1].Collapsed != nextCollapsed {
+					a.items[n-1].Collapsed = nextCollapsed
+					a.markItemsDirtyLocked()
+				}
 			}
 		}
 	case harness.EventPlanUpdate:

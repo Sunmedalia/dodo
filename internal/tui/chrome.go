@@ -663,8 +663,11 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 		label:  tab.Label(),
 		active: tabActive,
 	})
-	a.registerClick(tabRect, func() {
-		a.switchWorkspaceTab(workspaceID, tabID)
+	a.registerClickTarget(clickTarget{
+		rect: tabRect,
+		kind: clickActionSwitchWorkspaceTab,
+		arg1: workspaceID,
+		arg2: tabID,
 	})
 	if tabActive {
 		a.registerDoubleClick(tabRect, func() {
@@ -681,8 +684,11 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 		}
 		closeX := x + w
 		width := a.drawPill(closeX, y, glyph+" ", st)
-		a.registerClick(core.Rect{X: closeX, Y: y, W: width, H: 1}, func() {
-			a.closeWorkspaceTab(workspaceID, tab.ID)
+		a.registerClickTarget(clickTarget{
+			rect: core.Rect{X: closeX, Y: y, W: width, H: 1},
+			kind: clickActionCloseWorkspaceTab,
+			arg1: workspaceID,
+			arg2: tab.ID,
 		})
 		w += width
 	}

@@ -1511,7 +1511,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		if pressed {
 			for i := len(a.popupClicks) - 1; i >= 0; i-- {
 				if a.popupClicks[i].rect.Contains(x, y) {
-					a.popupClicks[i].fn()
+					a.popupClicks[i].run(a)
 					return true
 				}
 			}
@@ -1786,16 +1786,18 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	}
 
 	// 5. Check registered button/tab/row clicks (in reverse so topmost wins).
-	var matchedClick func()
+	var matchedClick clickTarget
+	hasMatchedClick := false
 	for i := len(a.clicks) - 1; i >= 0; i-- {
 		if a.clicks[i].rect.Contains(x, y) {
-			matchedClick = a.clicks[i].fn
+			matchedClick = a.clicks[i]
+			hasMatchedClick = true
 			break
 		}
 	}
 
 	// Chrome, pane border buttons, terminal tab bar, or Shift-free non-content clicks execute immediately.
-	if matchedClick != nil && (hitPane == nil || !hitContent.Contains(x, y)) {
+	if hasMatchedClick && (hitPane == nil || !hitContent.Contains(x, y)) {
 		now := time.Now()
 		var dblFn func()
 		dx := x - a.lastChromeX
@@ -1838,7 +1840,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				return true
 			}
 		}
-		matchedClick()
+		matchedClick.run(a)
 		return true
 	}
 
@@ -1848,21 +1850,26 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	if hitPane != nil {
 		a.focusPane(hitPane.ID)
 		a.SyncFocusWithActivePane()
-		if matchedClick != nil {
+		if hasMatchedClick {
 			if hitPane.Kind == core.PaneAgent {
 				if av := a.agentViews[hitPane.ID]; av != nil && av.pastePreviewRect.Contains(x, y) {
-					matchedClick()
+					matchedClick.run(a)
 					return true
 				}
 			} else if hitPane.Kind == core.PaneGroup {
 				if gv := a.groupViews[hitPane.ID]; gv != nil && gv.pastePreviewRect.Contains(x, y) {
-					matchedClick()
+					matchedClick.run(a)
 					return true
 				}
 			}
 		}
 		if hitContent.Contains(x, y) {
-			a.beginPendingSelection(x, y, hitPane, hitContent, matchedClick)
+			var selClick func()
+			if hasMatchedClick {
+				mc := matchedClick
+				selClick = func() { mc.run(a) }
+			}
+			a.beginPendingSelection(x, y, hitPane, hitContent, selClick)
 			return true
 		}
 		return true

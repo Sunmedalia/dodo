@@ -385,8 +385,18 @@ func (a *App) syncPaneAttention() {
 	}
 	a.attention.ensureInit()
 
-	focusedPanes := map[int]bool{}
-	visiblePanes := map[int]bool{}
+	if a.attnFocusedScratch == nil {
+		a.attnFocusedScratch = make(map[int]bool)
+	} else {
+		clear(a.attnFocusedScratch)
+	}
+	focusedPanes := a.attnFocusedScratch
+	if a.attnVisibleScratch == nil {
+		a.attnVisibleScratch = make(map[int]bool)
+	} else {
+		clear(a.attnVisibleScratch)
+	}
+	visiblePanes := a.attnVisibleScratch
 	if a.isIndependentMultiClient() && a.mirror != nil && len(a.mirror.clients) > 0 {
 		for _, c := range a.mirror.clients {
 			if c == nil {

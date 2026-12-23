@@ -104,9 +104,12 @@ type agentPaneView struct {
 	cachedWrapWidth  int
 	cachedWrapCursor int
 	cachedWrapLines  []string
-	cachedCurRow     int
-	cachedCurCol     int
-	cachedWrapValid  bool
+	cachedCurRow       int
+	cachedCurCol       int
+	cachedWrapValid    bool
+	scratchBlocks      []transcriptBlock
+	scratchSeenIDs     map[string]struct{}
+	scratchSeenGroups  map[string]struct{}
 }
 
 func runesEqualString(rs []rune, s string) bool {
