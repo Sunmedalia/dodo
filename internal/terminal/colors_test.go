@@ -187,3 +187,119 @@ func TestColorTtyOnChangeNotifiesWithoutDeadlock(t *testing.T) {
 		t.Fatalf("expected 2nd callback with #112233 fg, got calls=%d last=%+v", calls, last)
 	}
 }
+
+type chunkRecordingTTY struct {
+	tcell.Tty
+	writes []string
+}
+
+func (t *chunkRecordingTTY) Write(p []byte) (int, error) {
+	t.writes = append(t.writes, string(p))
+	return len(p), nil
+}
+
+func TestColorTtySyncFrameRewritesHiddenCursorAtomically(t *testing.T) {
+	t.Run("rewrites dirty and idle frames without bottom-right jump", func(t *testing.T) {
+		rec := &chunkRecordingTTY{}
+		tty := NewColorTty(rec)
+
+		// Dirty frame matching tcell/v3 tScreen.draw() output.
+		tty.BeginSyncFrame()
+		_, _ = tty.Write([]byte("\x1b[?2026h\x1b[25;81H\x1b[?25l\x1b[1;1Hhello\x1b[25;81H\x1b[?25l"))
+		_, _ = tty.Write([]byte("\x1b[?2026l"))
+		tty.EndSyncFrame(80, 24, 12, 7, true)
+
+		if len(rec.writes) != 1 {
+			t.Fatalf("expected 1 atomic write, got %d (%q)", len(rec.writes), rec.writes)
+		}
+		got := rec.writes[0]
+		want := "\x1b[?2026h\x1b[?25l\x1b[1;1Hhello\x1b[8;13H\x1b[?25l\x1b[?2026l"
+		if got != want {
+			t.Fatalf("dirty frame rewrite = %q, want %q", got, want)
+		}
+		if strings.Contains(got, "25;81H") {
+			t.Fatalf("rewritten frame still contains bottom-right park coordinates: %q", got)
+		}
+
+		// Idle frame (no dirty cells).
+		rec.writes = nil
+		tty.BeginSyncFrame()
+		_, _ = tty.Write([]byte("\x1b[?2026h\x1b[25;81H\x1b[?25l\x1b[25;81H\x1b[?25l"))
+		_, _ = tty.Write([]byte("\x1b[?2026l"))
+		tty.EndSyncFrame(80, 24, 4, 2, true)
+
+		if len(rec.writes) != 1 {
+			t.Fatalf("expected 1 atomic write on idle frame, got %d", len(rec.writes))
+		}
+		gotIdle := rec.writes[0]
+		wantIdle := "\x1b[?2026h\x1b[?25l\x1b[3;5H\x1b[?25l\x1b[?2026l"
+		if gotIdle != wantIdle {
+			t.Fatalf("idle frame rewrite = %q, want %q", gotIdle, wantIdle)
+		}
+		if strings.Contains(gotIdle, "25;81H") {
+			t.Fatalf("idle rewritten frame still contains bottom-right park coordinates: %q", gotIdle)
+		}
+	})
+
+	t.Run("fallback when trailing park sequence is absent", func(t *testing.T) {
+		rec := &chunkRecordingTTY{}
+		tty := NewColorTty(rec)
+
+		// With syncEnd, without trailing parkSeq.
+		tty.BeginSyncFrame()
+		_, _ = tty.Write([]byte("\x1b[?2026h\x1b[1;1Habc\x1b[?25l"))
+		_, _ = tty.Write([]byte("\x1b[?2026l"))
+		tty.EndSyncFrame(80, 24, 5, 3, true)
+		if got, want := rec.writes[0], "\x1b[?2026h\x1b[1;1Habc\x1b[?25l\x1b[4;6H\x1b[?2026l"; got != want {
+			t.Fatalf("syncEnd fallback = %q, want %q", got, want)
+		}
+
+		// Without syncEnd, without trailing parkSeq.
+		rec.writes = nil
+		tty.BeginSyncFrame()
+		_, _ = tty.Write([]byte("\x1b[1;1Hxyz"))
+		tty.EndSyncFrame(80, 24, 1, 2, true)
+		if got, want := rec.writes[0], "\x1b[1;1Hxyz\x1b[3;2H"; got != want {
+			t.Fatalf("plain fallback = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("empty frame and unanchored flush and deferred control probes", func(t *testing.T) {
+		rec := &chunkRecordingTTY{}
+		tty := NewColorTty(rec)
+
+		// Empty frame emits nothing.
+		tty.BeginSyncFrame()
+		tty.EndSyncFrame(80, 24, 1, 1, true)
+		if len(rec.writes) != 0 {
+			t.Fatalf("empty frame should emit nothing, got %q", rec.writes)
+		}
+
+		// hasAnchor == false flushes raw frame untouched.
+		raw := "\x1b[?2026h\x1b[25;81H\x1b[?25l\x1b[?2026l"
+		tty.BeginSyncFrame()
+		_, _ = tty.Write([]byte(raw))
+		tty.EndSyncFrame(80, 24, 1, 1, false)
+		if len(rec.writes) != 1 || rec.writes[0] != raw {
+			t.Fatalf("unanchored flush = %q, want %q", rec.writes, []string{raw})
+		}
+
+		// Concurrent RequestColors during capture is deferred until after frame flush.
+		rec.writes = nil
+		tty.BeginSyncFrame()
+		_, _ = tty.Write([]byte("\x1b[?2026h\x1b[25;81H\x1b[?25l\x1b[25;81H\x1b[?25l"))
+		tty.RequestColors()
+		_, _ = tty.Write([]byte("\x1b[?2026l"))
+		tty.EndSyncFrame(80, 24, 2, 3, true)
+
+		if len(rec.writes) != 2 {
+			t.Fatalf("expected frame write followed by deferred control write, got %q", rec.writes)
+		}
+		if rec.writes[0] != "\x1b[?2026h\x1b[?25l\x1b[4;3H\x1b[?25l\x1b[?2026l" {
+			t.Fatalf("frame split or corrupted by control probe: %q", rec.writes[0])
+		}
+		if rec.writes[1] != "\x1b]10;?\a\x1b]11;?\a" {
+			t.Fatalf("unexpected deferred control bytes: %q", rec.writes[1])
+		}
+	})
+}
