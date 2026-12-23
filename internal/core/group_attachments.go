@@ -131,15 +131,72 @@ func groupFocusPaths(wsRoot string, refs []group.FileRef) []string {
 	return out
 }
 
-func (d *groupDispatcher) renderReferencedFiles(self group.Member, trigger group.Message, remaining int) string {
+// groupFocusPathsWithRanges returns safe, existing, deduplicated workspace-relative
+// file specs (preserving :Lstart or :Lstart-Lend ranges when present) for passing
+// to AgentController.sendTurnWithOptions.
+func groupFocusPathsWithRanges(wsRoot string, refs []group.FileRef) []string {
+	if len(refs) == 0 || strings.TrimSpace(wsRoot) == "" {
+		return nil
+	}
+	seenSpec := make(map[string]bool, len(refs))
+	seenWhole := make(map[string]bool, len(refs))
+	seenRel := make(map[string]bool, len(refs))
+	var out []string
+	for _, ref := range refs {
+		absPath, rel, ok := resolveGroupAttachmentPath(wsRoot, ref.Path)
+		if !ok || acp.IsSensitiveReadPath(rel) || groupRefLineSuffixRe.MatchString(rel) {
+			continue
+		}
+		info, err := os.Stat(absPath)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if ref.StartLine > 100000000 {
+			continue
+		}
+		startLine := 0
+		spec := rel
+		if ref.StartLine > 0 {
+			startLine = ref.StartLine
+			endLine := ref.EndLine
+			if endLine < startLine {
+				endLine = startLine
+			}
+			if endLine > 100000000 {
+				endLine = 100000000
+			}
+			if endLine == startLine {
+				spec = fmt.Sprintf("%s:L%d", rel, startLine)
+			} else {
+				spec = fmt.Sprintf("%s:L%d-L%d", rel, startLine, endLine)
+			}
+		}
+		if seenSpec[spec] || seenWhole[rel] || (startLine <= 0 && seenRel[rel]) {
+			continue
+		}
+		seenSpec[spec] = true
+		seenRel[rel] = true
+		if startLine <= 0 {
+			seenWhole[rel] = true
+		}
+		out = append(out, spec)
+	}
+	return out
+}
+
+func (d *groupDispatcher) renderReferencedFiles(self group.Member, trigger group.Message, remaining int, metadataOnly bool) string {
 	if len(trigger.Attachments) == 0 || remaining <= 0 {
 		return ""
 	}
 	wsRoot := d.workspaceRootForMember(self.PaneUID)
-	return renderGroupReferencedFiles(wsRoot, trigger.Attachments, remaining)
+	return renderGroupReferencedFilesWithMode(wsRoot, trigger.Attachments, remaining, metadataOnly)
 }
 
 func renderGroupReferencedFiles(wsRoot string, refs []group.FileRef, remaining int) string {
+	return renderGroupReferencedFilesWithMode(wsRoot, refs, remaining, false)
+}
+
+func renderGroupReferencedFilesWithMode(wsRoot string, refs []group.FileRef, remaining int, metadataOnly bool) string {
 	if len(refs) == 0 || strings.TrimSpace(wsRoot) == "" || remaining <= 0 {
 		return ""
 	}
@@ -204,6 +261,19 @@ func renderGroupReferencedFiles(wsRoot string, refs []group.FileRef, remaining i
 			if len(entry) <= budget {
 				entries.WriteString(entry)
 				budget -= len(entry)
+				count++
+			}
+			continue
+		}
+
+		if metadataOnly {
+			if isBinaryFilePrefix(absPath) {
+				continue
+			}
+			meta := fmt.Sprintf("<file path=\"%s\" lines=\"%s\" />\n", html.EscapeString(relSlash), formatRefLineAttr(startLine, endLine))
+			if len(meta) <= budget {
+				entries.WriteString(meta)
+				budget -= len(meta)
 				count++
 			}
 			continue

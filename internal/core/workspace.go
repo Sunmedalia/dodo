@@ -1842,6 +1842,9 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		tabID := tab.ID
 		paneID := id
 		paneUID := p.UID
+		p.Agent.SetOnFullCompact(func() {
+			m.clearGroupPaneSessionDigest(paneUID)
+		})
 		p.Agent.orchestrationTools = append(m.workerTools(paneUID, termOpts.ExtraEnv), m.groupTools(paneUID)...)
 		isGroupMember := envVarValue(termOpts.ExtraEnv, "DODO_GROUP_ID") != ""
 		isDispatchedWorker := envVarValue(termOpts.ExtraEnv, "DODO_DISPATCH_ID") != ""

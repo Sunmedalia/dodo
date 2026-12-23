@@ -96,6 +96,9 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 		registry.RegisterDeferred(tool)
 	}
 	mcpTransport := a.mcpHTTPTransport
+	staticSystemExt := a.staticSystemExt
+	compactionFocus := a.compactionFocus
+	messageCacheTTL := a.messageCacheTTL
 	a.mu.RUnlock()
 
 	if !isDispatchedWorker && envVarValue(muxEnv, "DODO_DISPATCH_ID") != "" {
@@ -180,6 +183,15 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	})
 	if err != nil {
 		return nativeRunnerInit{}, err
+	}
+	if staticSystemExt != "" {
+		sess.SetStaticSystemExtension(staticSystemExt)
+	}
+	if compactionFocus != "" {
+		sess.SetCompactionFocus(compactionFocus)
+	}
+	if messageCacheTTL != "" {
+		sess.SetMessageCacheTTL(messageCacheTTL)
 	}
 	if !registry.IsDeferred("mcp_tool_search") && na.EffectiveMCPDeferredLoading() != "never" {
 		registry.ActivateDeferred("mcp_call")
@@ -321,6 +333,7 @@ func boundedDetail(text string) string {
 }
 
 func (a *AgentController) handleHarnessEvent(ev harness.Event) {
+	var onGroupCompact, onFullCompact func()
 	a.mu.Lock()
 	ui := a.cfg.NativeAgent.UI
 	id := fmt.Sprintf("%d/%s/%s", a.sessionSeq, ev.TurnID, ev.ToolCallID)
@@ -562,12 +575,26 @@ func (a *AgentController) handleHarnessEvent(ev harness.Event) {
 		}
 	case harness.EventMCPStatusChanged:
 		a.mcpStatuses = append([]tools.MCPServerStatus(nil), ev.MCPServers...)
-	case harness.EventSystemNotice, harness.EventCompacted:
+	case harness.EventSystemNotice:
 		if strings.TrimSpace(ev.Text) != "" {
 			a.appendSystemLocked(ev.Text)
 		}
+	case harness.EventCompacted:
+		if strings.TrimSpace(ev.Text) != "" {
+			a.appendSystemLocked(ev.Text)
+		}
+		if ev.FullCompaction {
+			onGroupCompact = a.onGroupCompact
+			onFullCompact = a.onFullCompact
+		}
 	}
 	a.mu.Unlock()
+	if onGroupCompact != nil {
+		onGroupCompact()
+	}
+	if onFullCompact != nil {
+		onFullCompact()
+	}
 	if streamOnly {
 		a.emitStreamNotify()
 	} else {
@@ -580,23 +607,13 @@ func (r *nativeRunner) Send(ctx context.Context, prompt string, focusPaths []str
 	return err
 }
 
+func (r *nativeRunner) SendWithOptions(ctx context.Context, prompt string, opts harness.PromptOptions) error {
+	_, err := r.sess.PromptWithOptions(ctx, prompt, opts)
+	return err
+}
+
 func (r *nativeRunner) SendWithImages(ctx context.Context, prompt string, focusPaths []string, images []ImageAttachment) error {
-	var parts []llm.ContentPart
-	for _, img := range images {
-		if img.Data == "" {
-			continue
-		}
-		mime := img.MimeType
-		if mime == "" {
-			mime = "image/png"
-		}
-		parts = append(parts, llm.ContentPart{
-			Type:     "image",
-			MimeType: mime,
-			Data:     img.Data,
-		})
-	}
-	_, err := r.sess.PromptWithImages(ctx, prompt, nil, focusPaths, parts)
+	_, err := r.sess.PromptWithImages(ctx, prompt, nil, focusPaths, imageAttachmentsToParts(images))
 	return err
 }
 

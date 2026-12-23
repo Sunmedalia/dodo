@@ -152,6 +152,10 @@ type imageSender interface {
 	SendWithImages(ctx context.Context, prompt string, focusPaths []string, images []ImageAttachment) error
 }
 
+type optionsSender interface {
+	SendWithOptions(ctx context.Context, prompt string, opts harness.PromptOptions) error
+}
+
 type cachedAgentModelMeta struct {
 	cfgVersion     uint64
 	providerID     string
@@ -235,6 +239,10 @@ type AgentController struct {
 	onCommandPID              func(pid int) func()
 	onNewGroupSession         func(sessionID string)
 	onGroupCompact            func()
+	onFullCompact             func()
+	staticSystemExt           string
+	compactionFocus           string
+	messageCacheTTL           string
 	orchestrationTools        []tools.Tool
 	toolScopeGroupMember      bool
 	toolScopeGroupAdmin       bool
@@ -286,6 +294,42 @@ func (a *AgentController) SetMCPHTTPTransport(rt http.RoundTripper) {
 	if nr != nil && nr.sess != nil {
 		nr.sess.SetMCPHTTPTransport(rt)
 	}
+}
+
+// SetOnFullCompact registers a callback invoked outside a.mu whenever the
+// controller completes a full (Stage-2) compaction or Clear().
+func (a *AgentController) SetOnFullCompact(fn func()) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.onFullCompact = fn
+	a.mu.Unlock()
+}
+
+// ConfigureGroupSession applies session-static system instructions, compaction
+// focus, and rolling message cache TTL for a native group member pane.
+// Returns true when backed by a real (or lazy-initialized) native session.
+func (a *AgentController) ConfigureGroupSession(staticExt, compactionFocus, messageCacheTTL string) bool {
+	if a == nil {
+		return false
+	}
+	staticExt = strings.TrimSpace(staticExt)
+	compactionFocus = strings.TrimSpace(compactionFocus)
+	messageCacheTTL = strings.TrimSpace(messageCacheTTL)
+	a.mu.Lock()
+	a.staticSystemExt = staticExt
+	a.compactionFocus = compactionFocus
+	a.messageCacheTTL = messageCacheTTL
+	nr, isNativeRunner := a.runner.(*nativeRunner)
+	realNative := a.isNative && (a.runner == nil || isNativeRunner)
+	a.mu.Unlock()
+	if nr != nil && nr.sess != nil {
+		nr.sess.SetStaticSystemExtension(staticExt)
+		nr.sess.SetCompactionFocus(compactionFocus)
+		nr.sess.SetMessageCacheTTL(messageCacheTTL)
+	}
+	return realNative
 }
 
 // ToolScope returns the controller's (isGroupMember, isGroupAdmin, isDispatchedWorker) scope flags.
@@ -742,7 +786,21 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 			if nr != nil {
 				reg = nr.registry
 			}
+			staticExt := a.staticSystemExt
+			compFocus := a.compactionFocus
+			msgTTL := a.messageCacheTTL
 			a.mu.Unlock()
+			if nr != nil && nr.sess != nil {
+				if staticExt != "" {
+					nr.sess.SetStaticSystemExtension(staticExt)
+				}
+				if compFocus != "" {
+					nr.sess.SetCompactionFocus(compFocus)
+				}
+				if msgTTL != "" {
+					nr.sess.SetMessageCacheTTL(msgTTL)
+				}
+			}
 			activateScopedOrchestrationTools(reg, gm, ga, dw)
 			if prev != nil && prev != nr {
 				prev.Close()
@@ -1230,7 +1288,15 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	}
 	a.state = "ready"
 	a.appendSystemLocked("Switched to dodo (" + a.modelLabelLocked() + ")")
+	onSession := a.onNewGroupSession
+	onFullCompact := a.onFullCompact
 	a.mu.Unlock()
+	if onSession != nil {
+		onSession("")
+	}
+	if onFullCompact != nil {
+		onFullCompact()
+	}
 	if old != nil {
 		old.Close()
 	}
@@ -1377,9 +1443,13 @@ func (a *AgentController) Clear() error {
 	a.state = "ready"
 	a.cancelAllPermissionsLocked()
 	onSession := a.onNewGroupSession
+	onFullCompact := a.onFullCompact
 	a.mu.Unlock()
 	if onSession != nil {
 		onSession("")
+	}
+	if onFullCompact != nil {
+		onFullCompact()
 	}
 	if old != nil {
 		old.Close()
@@ -1444,9 +1514,35 @@ type agentTurnResult struct {
 	err  error
 }
 
+func imageAttachmentsToParts(images []ImageAttachment) []llm.ContentPart {
+	if len(images) == 0 {
+		return nil
+	}
+	var parts []llm.ContentPart
+	for _, img := range images {
+		if img.Data == "" {
+			continue
+		}
+		mime := img.MimeType
+		if mime == "" {
+			mime = "image/png"
+		}
+		parts = append(parts, llm.ContentPart{
+			Type:     "image",
+			MimeType: mime,
+			Data:     img.Data,
+		})
+	}
+	return parts
+}
+
 // sendTurn ties completion and cancellation to this invocation. A later turn
 // on the same pane must never inherit its reply or cancellation.
 func (a *AgentController) sendTurn(parent context.Context, prompt string, focusPaths []string, images []ImageAttachment, done chan<- agentTurnResult) error {
+	return a.sendTurnWithOptions(parent, prompt, harness.PromptOptions{FocusPaths: focusPaths}, images, done)
+}
+
+func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt string, opts harness.PromptOptions, images []ImageAttachment, done chan<- agentTurnResult) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" && len(images) == 0 {
 		return nil
@@ -1544,14 +1640,33 @@ func (a *AgentController) sendTurn(parent context.Context, prompt string, focusP
 			}
 			a.emitNotify()
 		}
-		if len(images) > 0 {
-			if sender, ok := runner.(imageSender); ok {
-				err = sender.SendWithImages(ctx, prompt, focusPaths, images)
+		useOptions := opts.KeywordQuery != "" || opts.SkipTaskGuide || opts.SkipRelatedFiles || len(opts.ExtraContext) > 0 || len(opts.Images) > 0
+		if useOptions {
+			if optSender, ok := runner.(optionsSender); ok {
+				callOpts := opts
+				if len(images) > 0 {
+					merged := append([]llm.ContentPart(nil), callOpts.Images...)
+					merged = append(merged, imageAttachmentsToParts(images)...)
+					callOpts.Images = merged
+				}
+				err = optSender.SendWithOptions(ctx, prompt, callOpts)
+			} else if len(images) > 0 {
+				if sender, ok := runner.(imageSender); ok {
+					err = sender.SendWithImages(ctx, prompt, opts.FocusPaths, images)
+				} else {
+					err = runner.Send(ctx, prompt, opts.FocusPaths)
+				}
 			} else {
-				err = runner.Send(ctx, prompt, focusPaths)
+				err = runner.Send(ctx, prompt, opts.FocusPaths)
+			}
+		} else if len(images) > 0 {
+			if sender, ok := runner.(imageSender); ok {
+				err = sender.SendWithImages(ctx, prompt, opts.FocusPaths, images)
+			} else {
+				err = runner.Send(ctx, prompt, opts.FocusPaths)
 			}
 		} else {
-			err = runner.Send(ctx, prompt, focusPaths)
+			err = runner.Send(ctx, prompt, opts.FocusPaths)
 		}
 		a.mu.Lock()
 		if r, ok := runner.(*nativeRunner); ok {
@@ -1803,6 +1918,16 @@ func (a *AgentController) RewindTo(ctx context.Context, checkpointID string) (st
 	} else {
 		a.AppendSystem(msg)
 	}
+	a.mu.RLock()
+	onCompact := a.onGroupCompact
+	onFullCompact := a.onFullCompact
+	a.mu.RUnlock()
+	if onCompact != nil {
+		onCompact()
+	}
+	if onFullCompact != nil {
+		onFullCompact()
+	}
 	if a.review != nil {
 		_ = a.review.RefreshFromGit(ctx)
 	}
@@ -1869,7 +1994,17 @@ func (a *AgentController) RewindToPoint(ctx context.Context, pt RewindPoint, res
 	if rewindErr == nil {
 		a.appendSystemLocked(msg)
 	}
+	onCompact := a.onGroupCompact
+	onFullCompact := a.onFullCompact
 	a.mu.Unlock()
+	if rewindErr == nil {
+		if onCompact != nil {
+			onCompact()
+		}
+		if onFullCompact != nil {
+			onFullCompact()
+		}
+	}
 
 	if filesRestored && a.review != nil {
 		_ = a.review.RefreshFromGit(ctx)
@@ -1937,9 +2072,13 @@ func (a *AgentController) CompactWithFocus(ctx context.Context, focus string) (s
 	}
 	a.mu.Lock()
 	onCompact := a.onGroupCompact
+	onFullCompact := a.onFullCompact
 	a.mu.Unlock()
 	if onCompact != nil {
 		onCompact()
+	}
+	if onFullCompact != nil {
+		onFullCompact()
 	}
 	if _, isNative := r.(*nativeRunner); !isNative {
 		a.AppendSystem(msg)
@@ -2429,6 +2568,12 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	})
 	if !installed {
 		return fmt.Errorf("agent controller is closed")
+	}
+	a.mu.RLock()
+	onFullCompact := a.onFullCompact
+	a.mu.RUnlock()
+	if onFullCompact != nil {
+		onFullCompact()
 	}
 	a.emitNotify()
 	return nil

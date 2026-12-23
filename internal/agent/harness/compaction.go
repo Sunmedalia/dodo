@@ -112,6 +112,7 @@ type compactionPrefixContext struct {
 	Tools              []llm.ToolSpec
 	SessionAffinity    string
 	CacheTTL           string
+	MessageCacheTTL    string
 	MicroCompactCutoff int
 }
 
@@ -264,6 +265,7 @@ func (s *Session) generateSummaryWithPrefix(ctx context.Context, provider llm.Pr
 			MaxOutputTokens: maxOut,
 			SessionAffinity: prefixCtx.SessionAffinity,
 			CacheTTL:        prefixCtx.CacheTTL,
+			MessageCacheTTL: prefixCtx.MessageCacheTTL,
 		}
 		if llm.EstimateMessagesTokens(cacheReq) <= inputBudget {
 			s.mu.Lock()
@@ -405,6 +407,7 @@ func (s *Session) compactInternal(ctx context.Context, focus string, allowFallba
 				Tools:              toolSpecs,
 				SessionAffinity:    s.Store().SessionID(),
 				CacheTTL:           cfgSnap.EffectivePromptCacheTTL(provCfg),
+				MessageCacheTTL:    s.effectiveMessageCacheTTL(cfgSnap, provCfg),
 				MicroCompactCutoff: pinnedCutoff,
 			}
 		}

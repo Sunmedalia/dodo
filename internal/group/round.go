@@ -597,9 +597,20 @@ func handoffTargetsWithRole(in SettleInput, members []Member, self Member, pol G
 	return resolveExplicitHandoffTargets(in.HandoffTo, members, self, allowBroadcast)
 }
 
+// ContextMessagesOptions controls incremental context retrieval for a member turn.
+type ContextMessagesOptions struct {
+	WarmSession bool
+}
+
 // ContextMessages freezes independent reviews at the user's prompt. A summary
 // replays the selected round even when the reviewer has already seen part of it.
 func (s *Store) ContextMessages(id string, self Member, trigger Message, pol GroupPolicy) ([]Message, error) {
+	return s.ContextMessagesWithOptions(id, self, trigger, pol, ContextMessagesOptions{})
+}
+
+// ContextMessagesWithOptions retrieves relevant round messages, optionally
+// omitting already-seen round root and trigger history for warm live sessions.
+func (s *Store) ContextMessagesWithOptions(id string, self Member, trigger Message, pol GroupPolicy, opts ContextMessagesOptions) ([]Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	query := "SELECT " + msgSelectCols + " FROM group_messages WHERE group_id=?"
@@ -619,15 +630,27 @@ func (s *Store) ContextMessages(id string, self Member, trigger Message, pol Gro
 		query += " AND ((group_seq<?"
 		args = append(args, trigger.GroupSeq)
 		if trigger.ReplyToSeq != 0 {
-			// Replay the root and the referenced message, plus changes since
-			// this pane last answered *this* round. A group-wide read cursor
-			// may have advanced past a different, interleaved discussion.
-			query += ` AND round_seq=? AND (group_seq IN (?,?) OR group_seq>COALESCE((
-                SELECT MAX(d.trigger_msg_seq) FROM group_dispatches d
-                JOIN group_messages t ON t.code=d.trigger_msg_code AND t.group_id=d.group_id
-                WHERE d.group_id=? AND t.round_seq=? AND d.member_id=? AND d.pane_uid=?
-                AND d.status=? AND d.trigger_msg_seq<?),0))`
-			args = append(args, trigger.RoundSeq, trigger.RoundSeq, trigger.ReplyToSeq, id, trigger.RoundSeq, self.ID, self.PaneUID, DispatchReplied, trigger.GroupSeq)
+			var lastRepliedSeq int64
+			_ = s.db.QueryRow(`SELECT COALESCE(MAX(d.trigger_msg_seq), 0) FROM group_dispatches d
+				JOIN group_messages t ON t.code=d.trigger_msg_code AND t.group_id=d.group_id
+				WHERE d.group_id=? AND t.round_seq=? AND d.member_id=? AND d.pane_uid=?
+				AND d.status=? AND d.trigger_msg_seq<?`,
+				id, trigger.RoundSeq, self.ID, self.PaneUID, DispatchReplied, trigger.GroupSeq,
+			).Scan(&lastRepliedSeq)
+
+			warmRound := opts.WarmSession && lastRepliedSeq > 0
+			if warmRound {
+				// Live uncompacted session already received the round root and
+				// messages up to lastRepliedSeq; deliver only newer messages.
+				query += ` AND round_seq=? AND group_seq>?`
+				args = append(args, trigger.RoundSeq, lastRepliedSeq)
+			} else {
+				// Replay the root and the referenced message, plus changes since
+				// this pane last answered *this* round. A group-wide read cursor
+				// may have advanced past a different, interleaved discussion.
+				query += ` AND round_seq=? AND (group_seq IN (?,?) OR group_seq>?)`
+				args = append(args, trigger.RoundSeq, trigger.RoundSeq, trigger.ReplyToSeq, lastRepliedSeq)
+			}
 			roundSequential := pol.DispatchMode == DispatchModeSequential
 			var rawPolicy []byte
 			if qerr := s.db.QueryRow(`SELECT p.policy_json FROM group_messages root
@@ -641,12 +664,21 @@ func (s *Store) ContextMessages(id string, self Member, trigger Message, pol Gro
 			if roundSequential {
 				// Avoid re-sending earlier peer replies this pane already saw in
 				// an earlier sequential turn unless explicitly referenced.
-				query += ` AND (group_seq=? OR group_seq NOT IN (
+				if !warmRound || trigger.ReplyToSeq > lastRepliedSeq {
+					query += ` AND (group_seq=? OR group_seq NOT IN (
                 SELECT p.reply_msg_seq FROM group_dispatches p
                 JOIN group_dispatches me ON me.group_id=p.group_id AND me.trigger_msg_code=p.trigger_msg_code
                 WHERE me.group_id=? AND me.member_id=? AND me.pane_uid=? AND me.status=?
                 AND p.status=? AND p.reply_msg_seq>0 AND p.reply_msg_seq<me.reply_msg_seq))`
-				args = append(args, trigger.ReplyToSeq, id, self.ID, self.PaneUID, DispatchReplied, DispatchReplied)
+					args = append(args, trigger.ReplyToSeq, id, self.ID, self.PaneUID, DispatchReplied, DispatchReplied)
+				} else {
+					query += ` AND group_seq NOT IN (
+                SELECT p.reply_msg_seq FROM group_dispatches p
+                JOIN group_dispatches me ON me.group_id=p.group_id AND me.trigger_msg_code=p.trigger_msg_code
+                WHERE me.group_id=? AND me.member_id=? AND me.pane_uid=? AND me.status=?
+                AND p.status=? AND p.reply_msg_seq>0 AND p.reply_msg_seq<me.reply_msg_seq)`
+					args = append(args, id, self.ID, self.PaneUID, DispatchReplied, DispatchReplied)
+				}
 			}
 		} else if trigger.Intent == "discuss" {
 			// A new discussion is self-contained. Include only answers to
