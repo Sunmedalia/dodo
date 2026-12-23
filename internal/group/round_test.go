@@ -1348,7 +1348,7 @@ func TestMarkedEnvelopeAdminAndAutoMentionsRouting(t *testing.T) {
 				t.Fatalf("expected hop1, got %+v err=%v", lh1, err)
 			}
 			lh2, err := e.SettleReplyDetailed(SettleInput{
-				DispatchID: lh1.Dispatches[0].ID, Body: "@"+tc.alias+" hop2", HandoffTo: []string{tc.alias}, CaptureSource: CaptureCLIReply,
+				DispatchID: lh1.Dispatches[0].ID, Body: "@" + tc.alias + " hop2", HandoffTo: []string{tc.alias}, CaptureSource: CaptureCLIReply,
 			})
 			if err != nil || len(lh2.Dispatches) != 1 || lh2.Dispatches[0].HopDepth != 2 {
 				t.Fatalf("expected hop2, got %+v err=%v", lh2, err)

@@ -1608,7 +1608,7 @@ func loadAllAgentSecretsWithWarnings(configPath string) (AgentSecretsBundle, []s
 		fileSecretCacheMu.RLock()
 		ent, ok := fileSecretCache[secPath]
 		fileSecretCacheMu.RUnlock()
-		if ok && ent.key == key {
+		if ok && ent.key == key && ent.info != nil && os.SameFile(ent.info, info) {
 			return cloneAgentSecretsBundle(ent.bundle), append([]string(nil), ent.warnings...), nil
 		}
 	}
@@ -1643,6 +1643,7 @@ func loadAllAgentSecretsWithWarnings(configPath string) (AgentSecretsBundle, []s
 		fileSecretCacheMu.Lock()
 		fileSecretCache[secPath] = fileSecretCacheEntry{
 			key:      key,
+			info:     fInfo,
 			bundle:   cloneAgentSecretsBundle(bundle),
 			warnings: append([]string(nil), warnings...),
 		}

@@ -30,6 +30,7 @@ type fileSecretCacheKey struct {
 
 type fileSecretCacheEntry struct {
 	key      fileSecretCacheKey
+	info     os.FileInfo
 	bundle   AgentSecretsBundle
 	warnings []string
 }

@@ -275,3 +275,73 @@ func TestFileSecretStoreCacheInvalidatesOnEditAndChmod(t *testing.T) {
 		t.Fatalf("expected permission warning cleared after FixAgentSecretsPermissions, got %v err=%v", w5, err)
 	}
 }
+
+func TestFileSecretStoreCacheInvalidatesOnSameLengthSameMtimeAtomicReplace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := SaveAgentSecrets(cfgPath, map[string]string{"openai": "sk-aaaa1111"}); err != nil {
+		t.Fatal(err)
+	}
+	secPath := AgentSecretsPath(cfgPath)
+	origInfo, err := os.Stat(secPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1, _, err := loadAllAgentSecretsWithWarnings(cfgPath)
+	if err != nil || b1.Providers["openai"] != "sk-aaaa1111" {
+		t.Fatalf("initial load = (%+v, %v)", b1, err)
+	}
+
+	raw, err := os.ReadFile(secPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := strings.Replace(string(raw), "sk-aaaa1111", "sk-bbbb2222", 1)
+	if len(replaced) != len(raw) {
+		t.Fatalf("test setup error: length changed %d -> %d", len(raw), len(replaced))
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(secPath), ".dodo-sec-replace-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.WriteString(replaced); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+	if err := tmp.Chmod(origInfo.Mode().Perm()); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmpName, origInfo.ModTime(), origInfo.ModTime()); err != nil {
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpName, secPath); err != nil {
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+
+	newInfo, err := os.Stat(secPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newInfo.Size() != origInfo.Size() || !newInfo.ModTime().Equal(origInfo.ModTime()) || newInfo.Mode().Perm() != origInfo.Mode().Perm() {
+		t.Fatalf("expected identical size/mtime/perm: orig=(%d,%v,%v) new=(%d,%v,%v)",
+			origInfo.Size(), origInfo.ModTime(), origInfo.Mode().Perm(),
+			newInfo.Size(), newInfo.ModTime(), newInfo.Mode().Perm())
+	}
+
+	b2, _, err := loadAllAgentSecretsWithWarnings(cfgPath)
+	if err != nil || b2.Providers["openai"] != "sk-bbbb2222" {
+		t.Fatalf("expected cache invalidation on atomic replace with same size/mtime/perm, got %+v err=%v", b2, err)
+	}
+}
