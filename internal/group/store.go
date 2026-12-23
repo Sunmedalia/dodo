@@ -18,7 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 10
+const schemaVersion = 11
 
 func sqliteDSN(path string) string {
 	if abs, err := filepath.Abs(path); err == nil {
@@ -379,6 +379,29 @@ PRAGMA user_version=2;`)
 		if err == nil {
 			_, err = db.Exec(`PRAGMA user_version=10`)
 		}
+	}
+	if err == nil && ver < 11 {
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS group_decision_supersedes (
+			decision_code   TEXT NOT NULL REFERENCES group_messages(code) ON DELETE CASCADE,
+			supersedes_code TEXT NOT NULL REFERENCES group_messages(code) ON DELETE CASCADE,
+			group_id        TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+			created_at      INTEGER NOT NULL,
+			PRIMARY KEY (decision_code, supersedes_code)
+		);
+		CREATE INDEX IF NOT EXISTS idx_group_dec_sup_target ON group_decision_supersedes(group_id, supersedes_code);
+
+		CREATE TABLE IF NOT EXISTS group_round_summaries (
+			group_id     TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+			round_seq    INTEGER NOT NULL,
+			source       TEXT NOT NULL DEFAULT 'auto',
+			summary_text TEXT NOT NULL,
+			source_code  TEXT NOT NULL DEFAULT '',
+			updated_at   INTEGER NOT NULL,
+			PRIMARY KEY (group_id, round_seq)
+		);
+		CREATE INDEX IF NOT EXISTS idx_group_round_summaries_group ON group_round_summaries(group_id, round_seq DESC);
+
+		PRAGMA user_version=11;`)
 	}
 	if err == nil {
 		_, err = db.Exec("COMMIT")
@@ -1391,6 +1414,12 @@ func (s *Store) ClearMessages(groupRef string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM group_dispatches WHERE group_id = ?`, g.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM group_decision_supersedes WHERE group_id = ?`, g.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM group_round_summaries WHERE group_id = ?`, g.ID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM group_messages WHERE group_id = ?`, g.ID); err != nil {
