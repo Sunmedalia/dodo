@@ -1,6 +1,8 @@
 package terminal
 
 import (
+	"bytes"
+	"fmt"
 	"math"
 	"os"
 	"strconv"
@@ -43,6 +45,9 @@ type DefaultColors struct {
 type ColorTty struct {
 	tcell.Tty
 	writeMu      sync.Mutex
+	capturing    bool
+	frameBuf     []byte
+	deferredCtrl []byte
 	mu           sync.Mutex
 	colors       DefaultColors
 	scheme       ColorScheme
@@ -59,11 +64,118 @@ func NewColorTty(tty tcell.Tty) *ColorTty { return &ColorTty{Tty: tty} }
 func (t *ColorTty) Write(p []byte) (int, error) {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
+	if t.capturing {
+		t.frameBuf = append(t.frameBuf, p...)
+		return len(p), nil
+	}
+	if t.Tty == nil {
+		return len(p), nil
+	}
 	return t.Tty.Write(p)
 }
 
+func (t *ColorTty) writeControl(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	if t.capturing {
+		t.deferredCtrl = append(t.deferredCtrl, p...)
+		return
+	}
+	if t.Tty != nil {
+		_, _ = t.Tty.Write(p)
+	}
+}
+
+// BeginSyncFrame captures subsequent tty writes into an internal frame buffer
+// until EndSyncFrame flushes them in a single write to the underlying tty.
+func (t *ColorTty) BeginSyncFrame() {
+	t.writeMu.Lock()
+	t.capturing = true
+	t.frameBuf = t.frameBuf[:0]
+	t.writeMu.Unlock()
+}
+
+// EndSyncFrame ends frame capture, optionally rewrites tcell's bottom-right
+// hidden-cursor park sequence to (anchorX, anchorY), and flushes the frame
+// atomically in one underlying Write along with any deferred control probes.
+func (t *ColorTty) EndSyncFrame(screenW, screenH, anchorX, anchorY int, hasAnchor bool) {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	t.capturing = false
+	var out []byte
+	if len(t.frameBuf) > 0 {
+		if hasAnchor {
+			out = rewriteHiddenCursorFrame(t.frameBuf, screenW, screenH, anchorX, anchorY)
+		} else {
+			out = t.frameBuf
+		}
+	}
+	ctrl := t.deferredCtrl
+	t.deferredCtrl = nil
+	if t.Tty != nil {
+		if len(out) > 0 {
+			_, _ = t.Tty.Write(out)
+		}
+		if len(ctrl) > 0 {
+			_, _ = t.Tty.Write(ctrl)
+		}
+	}
+	if cap(t.frameBuf) > 256*1024 {
+		t.frameBuf = nil
+	} else {
+		t.frameBuf = t.frameBuf[:0]
+	}
+}
+
+func rewriteHiddenCursorFrame(frame []byte, screenW, screenH, anchorX, anchorY int) []byte {
+	const (
+		syncBegin = "\x1b[?2026h"
+		syncEnd   = "\x1b[?2026l"
+		hideSeq   = "\x1b[?25l"
+	)
+	var parkSeq []byte
+	if screenW > 0 && screenH > 0 {
+		parkSeq = fmt.Appendf(nil, "\x1b[%d;%dH\x1b[?25l", screenH+1, screenW+1)
+	}
+	anchorPos := fmt.Appendf(nil, "\x1b[%d;%dH", anchorY+1, anchorX+1)
+	anchorHide := fmt.Appendf(nil, "\x1b[%d;%dH\x1b[?25l", anchorY+1, anchorX+1)
+
+	body := frame
+	hasSyncEnd := bytes.HasSuffix(body, []byte(syncEnd))
+	if hasSyncEnd {
+		body = body[:len(body)-len(syncEnd)]
+	}
+
+	out := make([]byte, 0, len(frame)+len(anchorHide))
+	rest := body
+	if len(parkSeq) > 0 {
+		prefix := make([]byte, 0, len(syncBegin)+len(parkSeq))
+		prefix = append(prefix, syncBegin...)
+		prefix = append(prefix, parkSeq...)
+		if bytes.HasPrefix(rest, prefix) {
+			out = append(out, syncBegin...)
+			out = append(out, hideSeq...)
+			rest = rest[len(prefix):]
+		}
+	}
+	if len(parkSeq) > 0 && bytes.HasSuffix(rest, parkSeq) {
+		out = append(out, rest[:len(rest)-len(parkSeq)]...)
+		out = append(out, anchorHide...)
+	} else {
+		out = append(out, rest...)
+		out = append(out, anchorPos...)
+	}
+	if hasSyncEnd {
+		out = append(out, syncEnd...)
+	}
+	return out
+}
+
 func (t *ColorTty) RequestColors() {
-	_, _ = t.Write([]byte(ansi.RequestForegroundColor + ansi.RequestBackgroundColor))
+	t.writeControl([]byte(ansi.RequestForegroundColor + ansi.RequestBackgroundColor))
 }
 
 // EnableColorSchemeNotifications subscribes to DEC Mode 2031 live dark/light
@@ -72,7 +184,7 @@ func (t *ColorTty) EnableColorSchemeNotifications() {
 	t.mu.Lock()
 	t.schemeNotify = true
 	t.mu.Unlock()
-	_, _ = t.Write([]byte(ansi.SetModeLightDark + ansi.RequestLightDarkReport))
+	t.writeControl([]byte(ansi.SetModeLightDark + ansi.RequestLightDarkReport))
 }
 
 // DisableColorSchemeNotifications turns off DEC Mode 2031 push notifications
@@ -82,8 +194,8 @@ func (t *ColorTty) DisableColorSchemeNotifications() {
 	wasEnabled := t.schemeNotify
 	t.schemeNotify = false
 	t.mu.Unlock()
-	if wasEnabled && t.Tty != nil {
-		_, _ = t.Write([]byte(ansi.ResetModeLightDark))
+	if wasEnabled {
+		t.writeControl([]byte(ansi.ResetModeLightDark))
 	}
 }
 

@@ -69,6 +69,7 @@ type frameSnapshot struct {
 	cursorY       int
 	cursorStyle   tcell.CursorStyle
 	cursorColors  []tcell.Color
+	imeAnchor     imeAnchor
 }
 
 type clientCtrlKind uint8
@@ -261,6 +262,9 @@ func (c *attachedClient) applyCtrlOp(op clientCtrlOp) {
 func (c *attachedClient) renderLoop() {
 	defer close(c.renderDone)
 	var previous *frameSnapshot
+	var lastAnchor imeAnchor
+	var lastCursorVisible bool
+	var lastViewW, lastViewH int
 	for {
 		select {
 		case <-c.stopRender:
@@ -286,10 +290,18 @@ func (c *attachedClient) renderLoop() {
 				c.applyCtrlOp(op)
 			}
 			if snap != nil {
+				lastAnchor = snap.imeAnchor
+				lastCursorVisible = snap.cursorVisible
+				lastViewW = snap.viewW
+				lastViewH = snap.viewH
 				previous = renderFrame(c.screen, snap, previous, needSync)
 			} else if needSync && c.screen != nil {
 				previous = nil
-				c.screen.Sync()
+				if !lastCursorVisible {
+					showScreenWithIMEAnchor(c.screen, true, lastAnchor, lastViewW, lastViewH)
+				} else {
+					c.screen.Sync()
+				}
 			}
 
 			c.mailMu.Lock()
@@ -370,14 +382,14 @@ func renderFrame(scr tcell.Screen, snap, prev *frameSnapshot, forceSync bool) *f
 	if snap.cursorVisible && snap.cursorX >= 0 && snap.cursorY >= 0 && snap.cursorX < drawW && snap.cursorY < drawH {
 		scr.SetCursorStyle(snap.cursorStyle, snap.cursorColors...)
 		scr.ShowCursor(snap.cursorX, snap.cursorY)
+		if forceSync {
+			scr.Sync()
+		} else {
+			scr.Show()
+		}
 	} else {
 		scr.HideCursor()
-	}
-
-	if forceSync {
-		scr.Sync()
-	} else {
-		scr.Show()
+		showScreenWithIMEAnchor(scr, forceSync, snap.imeAnchor, snap.viewW, snap.viewH)
 	}
 	if exact {
 		return snap
@@ -453,7 +465,12 @@ type mirrorScreen struct {
 	cursorY       int
 	cursorStyle   tcell.CursorStyle
 	cursorColors  []tcell.Color
+	imeAnchor     imeAnchor
 }
+
+var _ imeAnchorSurface = (*mirrorScreen)(nil)
+
+func (m *mirrorScreen) setIMEAnchor(anchor imeAnchor) { m.imeAnchor = anchor }
 
 func newMirrorScreen() *mirrorScreen {
 	return &mirrorScreen{
@@ -844,6 +861,7 @@ func (m *mirrorScreen) buildSnapshot() *frameSnapshot {
 		cursorY:       m.cursorY,
 		cursorStyle:   m.cursorStyle,
 		cursorColors:  colorsCopy,
+		imeAnchor:     m.imeAnchor,
 	}
 }
 
@@ -860,7 +878,9 @@ func (m *mirrorScreen) present(forceSync bool) {
 			c.enqueueFrame(snap, forceSync)
 			continue
 		}
-		if forceSync {
+		if !m.cursorVisible {
+			showScreenWithIMEAnchor(c.screen, forceSync, m.imeAnchor, m.viewW, m.viewH)
+		} else if forceSync {
 			c.screen.Sync()
 		} else {
 			c.screen.Show()

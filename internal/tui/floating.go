@@ -46,6 +46,9 @@ func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
 	fp.Pane.Rect = rect
 	// Fill elevated backing behind the floating overlay so underlying canvas cells don't bleed through.
 	a.fill(rect, a.styles.Base)
+	// Clear any tiled-pane cursor or IME anchor before rendering the floating terminal.
+	a.screen.HideCursor()
+	a.imeAnchor = imeAnchor{}
 	a.inPopupRender = true
 	a.drawTerminalPane(ws, fp.Pane, rect, a.modal == nil && a.formModal == nil)
 	a.inPopupRender = false
