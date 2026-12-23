@@ -390,6 +390,22 @@ PRAGMA user_version=2;`)
 func (s *Store) Path() string { return s.path }
 
 // Close closes the underlying SQLite connection.
+func waitDBPoolsDrained(dbs ...*sql.DB) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		open := 0
+		for _, db := range dbs {
+			if db != nil {
+				open += db.Stats().OpenConnections
+			}
+		}
+		if open == 0 || !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -404,9 +420,12 @@ func (s *Store) Close() error {
         WHERE status IN ('queued','delivering','working','permission')
         AND id IN (SELECT dispatch_id FROM group_dispatch_state WHERE owner = ?)`, time.Now().UnixMilli(), s.owner)
 	if s.readDB != nil {
-		return errors.Join(err, s.readDB.Close(), s.db.Close())
+		err = errors.Join(err, s.readDB.Close(), s.db.Close())
+	} else {
+		err = errors.Join(err, s.db.Close())
 	}
-	return errors.Join(err, s.db.Close())
+	waitDBPoolsDrained(s.readDB, s.db)
+	return err
 }
 
 // Recover handles legacy rows and work abandoned by previous processes.

@@ -214,11 +214,33 @@ func migrateOrchestrationDB(db *sql.DB) error {
 	return tx.Commit()
 }
 
-func (s *Store) Close() error {
-	if s.readDB != nil {
-		return errors.Join(s.readDB.Close(), s.db.Close())
+func waitDBPoolsDrained(dbs ...*sql.DB) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		open := 0
+		for _, db := range dbs {
+			if db != nil {
+				open += db.Stats().OpenConnections
+			}
+		}
+		if open == 0 || !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return s.db.Close()
+}
+
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var err error
+	if s.readDB != nil {
+		err = errors.Join(s.readDB.Close(), s.db.Close())
+	} else {
+		err = s.db.Close()
+	}
+	waitDBPoolsDrained(s.readDB, s.db)
+	return err
 }
 func load(tx *sql.Tx, where string, args ...any) ([]*Run, error) {
 	rows, err := tx.Query("SELECT body FROM runs "+where+" ORDER BY rowid DESC", args...)
@@ -798,10 +820,15 @@ func GroupFeedbackState(t *Task) (key string, terminal bool, ok bool) {
 
 // HasPendingNotices reports whether any orchestration notice is awaiting delivery.
 func (s *Store) HasPendingNotices(ctx context.Context) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var pending bool
-	if err := s.readPool().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM notices WHERE state='pending')").Scan(&pending); err != nil {
+	// Use a non-cancellable context for the short local query so cancelling the
+	// caller's context never leaves database/sql tearing down a read handle async.
+	if err := s.readPool().QueryRowContext(context.Background(), "SELECT EXISTS(SELECT 1 FROM notices WHERE state='pending')").Scan(&pending); err != nil {
 		return false
 	}
 	return pending
