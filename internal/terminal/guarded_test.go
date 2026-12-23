@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"sync"
@@ -291,5 +292,61 @@ func TestGuardedInputDetectsConcurrentEditDuringSubmitDelay(t *testing.T) {
 	}
 	if bytes.Contains(buf.Bytes(), []byte("\r")) || !s.HasPendingPromptInput() {
 		t.Fatalf("unexpected state after concurrent edit: output=%q pending=%v", buf.String(), s.HasPendingPromptInput())
+	}
+}
+
+func TestSubmitGuardedContextCancelsBeforeEnqueue(t *testing.T) {
+	var buf syncBuffer
+	s := NewPipeSession(&buf, 80, 24, nil)
+	defer s.Close()
+	s.Feed([]byte("\x1b[?2004h"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := s.SubmitGuardedContext(ctx, "never-sent", func() bool {
+		t.Fatal("guard must not be called for pre-cancelled context")
+		return true
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+	if buf.String() != "" || s.HasPendingPromptInput() {
+		t.Fatalf("unexpected state after pre-cancelled submit: buf=%q pending=%v", buf.String(), s.HasPendingPromptInput())
+	}
+}
+
+func TestSubmitGuardedContextCancelsDuringSubmitDelayAndKeepsSessionAlive(t *testing.T) {
+	var buf syncBuffer
+	s := NewPipeSession(&buf, 80, 24, nil)
+	defer s.Close()
+	s.Feed([]byte("\x1b[?2004h"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	start := time.Now()
+	err := s.SubmitGuardedContext(ctx, "hello", func() bool {
+		go func() {
+			time.Sleep(40 * time.Millisecond)
+			cancel()
+		}()
+		return true
+	})
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+	if elapsed >= 250*time.Millisecond {
+		t.Fatalf("cancellation waited too long (%v), expected prompt abort during 300ms submit delay", elapsed)
+	}
+	if !bytes.Contains(buf.Bytes(), []byte("hello")) || bytes.Contains(buf.Bytes(), []byte("\r")) {
+		t.Fatalf("unexpected PTY output after delay cancel: %q", buf.String())
+	}
+	if !s.HasPendingPromptInput() || !s.LastSubmitAt().IsZero() {
+		t.Fatalf("expected stranded paste pending and no submit recorded (pending=%v, submit=%v)", s.HasPendingPromptInput(), s.LastSubmitAt())
+	}
+
+	// Clear stranded paste and verify runSendLoop is still alive for subsequent submits.
+	s.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
+	if err := s.SubmitGuardedContext(context.Background(), "after-cancel", func() bool { return true }); err != nil {
+		t.Fatalf("session send loop did not stay alive after cancel: %v", err)
 	}
 }

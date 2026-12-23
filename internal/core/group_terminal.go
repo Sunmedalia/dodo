@@ -276,7 +276,7 @@ func (d *groupDispatcher) deferAckCodexSubmit(memberID string, s *terminal.Sessi
 // the submit delay never blocks Enter or leaves promptPending stuck.
 func (d *groupDispatcher) submitGroupCommand(ctx context.Context, member group.Member, s *terminal.Session, cmd string) error {
 	beforePaste := true
-	return s.SubmitGuarded(cmd, func() bool {
+	return s.SubmitGuardedContext(ctx, cmd, func() bool {
 		if ctx.Err() != nil || !d.terminalMatches(member, s, beforePaste) {
 			return false
 		}
@@ -394,7 +394,7 @@ func (d *groupDispatcher) sendGroupInput(ctx context.Context, member group.Membe
 	// Check readiness on the writer just before paste. Once pasted, the
 	// agent may redraw, so only revalidate the binding before Enter.
 	beforePaste := true
-	return s.SubmitGuarded(text, func() bool {
+	return s.SubmitGuardedContext(ctx, text, func() bool {
 		if ctx.Err() != nil || !d.terminalMatches(member, s, beforePaste) {
 			return false
 		}

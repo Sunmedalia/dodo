@@ -411,3 +411,118 @@ func TestVisibleToHiddenTransitionWithPendingOutputDoesNotStall(t *testing.T) {
 		t.Fatal("background drain did not deliver AFTER_HIDE_MARKER")
 	}
 }
+
+func TestBackgroundDrainTracksDirtyTabsWithoutFullScan(t *testing.T) {
+	dir := t.TempDir()
+	wsBackend := &mockTermWSBackend{
+		LocalBackend: workspace.NewLocalBackend(),
+	}
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:    dir,
+		Config:  config.Default(),
+		Backend: wsBackend,
+	})
+	defer mgr.Close()
+
+	mgr.SetUIAttached(true)
+	// When no tab is marked dirty, collectBackgroundDrainTargets returns nil immediately.
+	if targets := mgr.collectBackgroundDrainTargets(); len(targets) != 0 {
+		t.Fatalf("expected empty drain targets when no dirty tabs, got %d", len(targets))
+	}
+
+	p := mgr.FocusKind(PaneTerminal)
+	if p == nil {
+		t.Fatal("expected terminal pane")
+	}
+	tab := p.ActiveTerminal()
+	tb := wsBackend.lastBackend()
+
+	// Output arriving while visible marks the tab dirty and stays queued in dirtyDrainTabs
+	// even if collected before hiding.
+	if _, err := tb.pw.Write([]byte("DIRTY_BEFORE_HIDE\r\n")); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !tab.Session.HasPendingOutput() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := mgr.collectBackgroundDrainTargets(); len(got) != 0 {
+		t.Fatalf("visible tab should not be drained by background worker, got %d", len(got))
+	}
+
+	// Hide pane and blast >128 KiB so multi-chunk draining must re-mark tab dirty.
+	if err := mgr.HidePane(p.ID); err != nil {
+		t.Fatalf("HidePane failed: %v", err)
+	}
+	chunk := bytes.Repeat([]byte("D"), 96)
+	chunk = append(chunk, '\r', '\n')
+	payload := bytes.Repeat(chunk, 1500)
+	payload = append(payload, []byte("DIRTY_MULTICHUNK_END\r\n")...)
+	go func() {
+		_, _ = tb.pw.Write(payload)
+	}()
+
+	seen := false
+	endDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(endDeadline) {
+		tab.VTMu.Lock()
+		cap := tab.Session.CaptureScreen(terminal.CaptureOptions{ScrollbackLines: 50})
+		tab.VTMu.Unlock()
+		if strings.Contains(cap.Text, "DIRTY_MULTICHUNK_END") {
+			seen = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !seen {
+		t.Fatal("dirty-tab background drain did not deliver DIRTY_MULTICHUNK_END")
+	}
+}
+
+func TestTerminalEventPriorityAndDropCounters(t *testing.T) {
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	// Block the worker briefly so both queues accumulate deterministically.
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	mgr.enqueueTermEvent(func() {
+		close(entered)
+		<-release
+	})
+	<-entered
+
+	var mu sync.Mutex
+	var order []string
+	record := func(tag string) func() {
+		return func() {
+			mu.Lock()
+			order = append(order, tag)
+			mu.Unlock()
+		}
+	}
+
+	// Fill low-priority queue beyond capacity (256) to verify drop accounting.
+	for i := 0; i < 300; i++ {
+		mgr.enqueueTermEvent(record("low"))
+	}
+	mgr.enqueueHighTermEvent(record("high-1"))
+	mgr.enqueueHighTermEvent(record("high-2"))
+	close(release)
+	mgr.stopTermEventWorker()
+
+	highDrops, lowDrops := mgr.TermEventDrops()
+	if highDrops != 0 {
+		t.Fatalf("highDrops = %d, want 0", highDrops)
+	}
+	if lowDrops == 0 {
+		t.Fatal("expected lowDrops > 0 after overflowing low-priority queue")
+	}
+	if len(order) < 2 || order[0] != "high-1" || order[1] != "high-2" {
+		t.Fatalf("expected high-priority events to run before queued low events, got prefix %v", order[:min(5, len(order))])
+	}
+}
