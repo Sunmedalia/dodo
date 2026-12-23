@@ -654,6 +654,7 @@ func (m *WorkspaceManager) compactGroupMemberIfIdle(ctx context.Context, disp *g
 		}
 		if _, err := ag.Compact(ctx); err == nil {
 			disp.clearMemberSession(mem.ID)
+			disp.noteMemberCompacted(mem.ID)
 			return true
 		}
 	case PaneTerminal:
@@ -666,6 +667,7 @@ func (m *WorkspaceManager) compactGroupMemberIfIdle(ctx context.Context, disp *g
 			disp.recordGroupSubmit(mem.ID, sess, submitted)
 			disp.deferAckGroupSubmit(mem.ID, sess, submitted, 1500*time.Millisecond)
 			disp.clearMemberSession(mem.ID)
+			disp.noteMemberCompacted(mem.ID)
 			return true
 		}
 	}

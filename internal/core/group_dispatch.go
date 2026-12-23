@@ -402,9 +402,6 @@ func (d *groupDispatcher) clearGroupSessions(groupID string) {
 func (d *groupDispatcher) clearMemberSession(memberID string) {
 	d.mu.Lock()
 	delete(d.sessions, memberID)
-	if st := d.autoCompact[memberID]; st != nil {
-		st.roundsSinceCompact = 0
-	}
 	d.mu.Unlock()
 }
 

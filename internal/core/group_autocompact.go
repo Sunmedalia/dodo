@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -13,12 +14,25 @@ import (
 var groupAutoCompactCooldown = 3 * time.Minute
 
 type memberAutoCompactState struct {
-	groupID            string
-	paneUID            string
-	roundsSinceCompact int
-	lastCompactedAt    time.Time
-	inFlight           bool
-	lastEvaluatedRound int64
+	groupID             string
+	paneUID             string
+	roundsSinceCompact  int
+	lastCompactedAt     time.Time
+	inFlight            bool
+	lastEvaluatedRound  int64
+	lastEvaluatedMsgSeq int64
+}
+
+func (d *groupDispatcher) noteMemberCompacted(memberID string) {
+	if d == nil || memberID == "" {
+		return
+	}
+	d.mu.Lock()
+	if st := d.autoCompact[memberID]; st != nil {
+		st.roundsSinceCompact = 0
+		st.lastCompactedAt = time.Now()
+	}
+	d.mu.Unlock()
 }
 
 func (d *groupDispatcher) onDispatchEventForAutoCompact(groupID, detail string) {
@@ -111,12 +125,13 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 		}
 	}
 	r, err := d.engine.Store().Round(g.ID, "")
-	if err != nil || r.Active > 0 || r.Replied == 0 {
+	if err != nil || r.Active > 0 || r.Replied == 0 || len(r.Messages) == 0 {
 		return
 	}
 	if goal, gerr := d.engine.Store().ActiveGroupGoal(g.ID, r.Root); gerr != nil || goal != nil {
 		return
 	}
+	lastMsgSeq := r.Messages[len(r.Messages)-1].GroupSeq
 
 	repliedMembers := make(map[string]bool)
 	for _, disp := range r.Dispatches {
@@ -164,12 +179,15 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 		} else {
 			st.groupID = g.ID
 		}
-		if st.inFlight || st.lastEvaluatedRound >= r.Root {
+		if st.inFlight || st.lastEvaluatedMsgSeq >= lastMsgSeq {
 			d.mu.Unlock()
 			continue
 		}
-		st.roundsSinceCompact++
-		st.lastEvaluatedRound = r.Root
+		if r.Root > st.lastEvaluatedRound {
+			st.roundsSinceCompact++
+			st.lastEvaluatedRound = r.Root
+		}
+		st.lastEvaluatedMsgSeq = lastMsgSeq
 		inCooldown := groupAutoCompactCooldown > 0 && !st.lastCompactedAt.IsZero() && time.Since(st.lastCompactedAt) < groupAutoCompactCooldown
 		rounds := st.roundsSinceCompact
 		d.mu.Unlock()
@@ -207,7 +225,9 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 			}
 			prompt, _, window, _ := ag.PromptTelemetry()
 			if window > 0 && prompt > 0 && float64(prompt)/float64(window) >= pol.MemberCompactThreshold {
-				reason = fmt.Sprintf("context %d%% >= %d%%", prompt*100/window, int(pol.MemberCompactThreshold*100+0.5))
+				pct := int(math.Round(float64(prompt) * 100 / float64(window)))
+				threshPct := int(math.Round(pol.MemberCompactThreshold * 100))
+				reason = fmt.Sprintf("context %d%% >= %d%%", pct, threshPct)
 			} else if rounds >= pol.MemberCompactEveryRounds {
 				reason = fmt.Sprintf("%d rounds", rounds)
 			}
@@ -243,32 +263,31 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 		st.inFlight = true
 		d.mu.Unlock()
 
-		safe := true
-		if curActive, aerr := d.engine.Store().ActiveDispatches(g.ID); aerr != nil || len(curActive) > 0 {
-			safe = false
-		} else if curGroup, gerr := d.engine.Store().GetGroup(g.ID); gerr != nil || curGroup.Archived || curGroup.LoopGuard.Paused || d.hasActiveCouncil(g.ID) {
-			safe = false
-		}
-		if !safe {
-			d.mu.Lock()
-			st.inFlight = false
-			d.mu.Unlock()
-			continue
-		}
+		compacted := func() bool {
+			defer func() {
+				d.mu.Lock()
+				st.inFlight = false
+				d.mu.Unlock()
+			}()
+			if curActive, aerr := d.engine.Store().ActiveDispatches(g.ID); aerr != nil || len(curActive) > 0 {
+				return false
+			}
+			if curGroup, gerr := d.engine.Store().GetGroup(g.ID); gerr != nil || curGroup.Archived || curGroup.LoopGuard.Paused || d.hasActiveCouncil(g.ID) {
+				return false
+			}
+			compactCtx, cancel := context.WithTimeout(d.ctx, 45*time.Second)
+			defer cancel()
+			ok := d.mgr.compactGroupMemberIfIdle(compactCtx, d, mem)
+			if ok {
+				d.mu.Lock()
+				st.roundsSinceCompact = 0
+				st.lastCompactedAt = time.Now()
+				d.mu.Unlock()
+			}
+			return ok
+		}()
 
-		compactCtx, cancel := context.WithTimeout(d.ctx, 45*time.Second)
-		ok := d.mgr.compactGroupMemberIfIdle(compactCtx, d, mem)
-		cancel()
-
-		d.mu.Lock()
-		st.inFlight = false
-		if ok {
-			st.roundsSinceCompact = 0
-			st.lastCompactedAt = time.Now()
-		}
-		d.mu.Unlock()
-
-		if ok {
+		if compacted {
 			d.mgr.publishGroupEvent("group.member", g.ID, mem.Alias, "auto_compacted", reason)
 		}
 	}
