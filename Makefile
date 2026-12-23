@@ -1,7 +1,14 @@
-.PHONY: build build-windows test check run bench clean
+.PHONY: build build-desktop run-desktop build-windows test check run bench clean
 
 BUILD_ID ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X main.buildID=$(BUILD_ID)
+
+build-desktop:
+	cd desktop/frontend && pnpm build
+	bash desktop/scripts/bundle_macos.sh
+
+run-desktop:
+	open build/bin/Dodo.app
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo ./cmd/dodo

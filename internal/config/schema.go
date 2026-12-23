@@ -200,6 +200,7 @@ func BuildJSONSchema() map[string]any {
 					"mode":  map[string]any{"type": "string", "enum": []string{"", "auto", "dark", "light"}, "description": "Theme polarity mode"},
 					"dark":  map[string]any{"type": "string", "description": "Dark theme preset used in auto/dark mode"},
 					"light": map[string]any{"type": "string", "description": "Light theme preset used in auto/light mode"},
+					"gui":   map[string]any{"type": "string", "description": "GUI client theme preset name (defaults to mist-navy)"},
 					"background": propFromMeta("theme.background", map[string]any{
 						"anyOf": []any{
 							map[string]any{"type": "string", "pattern": hexPattern},

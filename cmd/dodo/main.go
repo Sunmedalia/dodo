@@ -90,6 +90,9 @@ func run() (int, error) {
 	if len(os.Args) >= 2 && os.Args[1] == "daemon" {
 		return runDaemonSubcommandCLI(os.Args[2:])
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "--desktop-engine" {
+		return runDesktopEngineCLI(os.Args[2:])
+	}
 
 	cfgFlag := flag.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
 	doctor := flag.Bool("doctor", false, "check toolchain and built-in dodo agent")

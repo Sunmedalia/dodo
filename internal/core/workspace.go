@@ -619,6 +619,7 @@ type WorkspaceManager struct {
 	drainStopOnce sync.Once
 	drainStarted  atomic.Bool
 	drainClosed   atomic.Bool
+	guiLaunch     guiLaunchCache
 	drainCh       chan struct{}
 	drainStop     chan struct{}
 	drainDone     chan struct{}
@@ -1828,12 +1829,18 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 	}
 	switch kind {
 	case PaneAgent:
-		p.Agent = NewAgentController(ws.Root, m.cfg, m.backend, ws.Review, m.emitChange)
-		p.Agent.SetStreamNotify(m.emitStreamPaint)
 		wsID := ws.ID
 		tabID := tab.ID
 		paneID := id
 		paneUID := p.UID
+		p.Agent = NewAgentController(ws.Root, m.cfg, m.backend, ws.Review, func() {
+			m.emitThrottledAgentUpdated(wsID, tabID, paneID, paneUID)
+			m.emitChange()
+		})
+		p.Agent.SetStreamNotify(func() {
+			m.emitThrottledAgentUpdated(wsID, tabID, paneID, paneUID)
+			m.emitStreamPaint()
+		})
 		p.Agent.orchestrationTools = append(m.workerTools(paneUID, termOpts.ExtraEnv), m.groupTools(paneUID)...)
 		p.Agent.SetCommandPIDHook(func(pid int) func() {
 			return m.registerAgentCmdPID(pid, paneUID)

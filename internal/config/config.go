@@ -58,6 +58,7 @@ type Theme struct {
 	Mode       string            `json:"mode,omitempty"`       // "", "auto", "dark", "light"
 	Dark       string            `json:"dark,omitempty"`       // theme name when auto/dark resolves to dark (default "dodo")
 	Light      string            `json:"light,omitempty"`      // theme name when auto/light resolves to light (default "github-light")
+	GUI        string            `json:"gui,omitempty"`        // GUI client theme preset name (defaults to "mist-navy")
 	Background string            `json:"background,omitempty"` // "#RRGGBB" or "transparent"
 	Foreground string            `json:"foreground,omitempty"` // "#RRGGBB"
 	Accent     string            `json:"accent,omitempty"`     // "#RRGGBB"
