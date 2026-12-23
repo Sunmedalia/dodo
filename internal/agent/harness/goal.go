@@ -731,7 +731,7 @@ func (s *Session) executeGoalLoop(parent context.Context, state *GoalState, focu
 			iterFocus = nil
 		}
 
-		stopReason, turnErr := s.promptSingleTurn(ctx, iterPrompt, nil, iterFocus, nil, false)
+		stopReason, turnErr := s.promptSingleTurn(ctx, iterPrompt, PromptOptions{FocusPaths: iterFocus}, false)
 		turnCost := s.turnCostNano.Load()
 
 		s.mu.Lock()

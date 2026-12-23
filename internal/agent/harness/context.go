@@ -156,12 +156,12 @@ type RunOverlay struct {
 // BuildSystemSections assembles cache-friendly, layered system prompt sections
 // using the default post-edit verification policy.
 func BuildSystemSections(mode string, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
-	return BuildSystemSectionsWithOverlay(mode, config.DefaultNativeAgentConfig().EffectiveAutoVerify(), RunOverlay{}, host, pm, repoMap)
+	return BuildSystemSectionsWithExtension(mode, config.DefaultNativeAgentConfig().EffectiveAutoVerify(), RunOverlay{}, host, pm, repoMap, "")
 }
 
 // BuildSystemSectionsWithVerify assembles cache-friendly, layered system prompt sections.
 func BuildSystemSectionsWithVerify(mode, autoVerify string, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
-	return BuildSystemSectionsWithOverlay(mode, autoVerify, RunOverlay{}, host, pm, repoMap)
+	return BuildSystemSectionsWithExtension(mode, autoVerify, RunOverlay{}, host, pm, repoMap, "")
 }
 
 // BuildSystemSectionsWithOverlay assembles cache-friendly, layered system prompt sections:
@@ -171,6 +171,12 @@ func BuildSystemSectionsWithVerify(mode, autoVerify string, host agent.HostEnv, 
 //   - Section 2 (dynamic, CachePoint=false): active mode, autoVerify, and optional Goal/Loop directives
 //     so switching modes or advancing iterations never invalidates the static prefix above it.
 func BuildSystemSectionsWithOverlay(mode, autoVerify string, overlay RunOverlay, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
+	return BuildSystemSectionsWithExtension(mode, autoVerify, overlay, host, pm, repoMap, "")
+}
+
+// BuildSystemSectionsWithExtension assembles cache-friendly, layered system prompt sections,
+// appending non-empty staticExt to Section 1 (before its CachePoint: true boundary).
+func BuildSystemSectionsWithExtension(mode, autoVerify string, overlay RunOverlay, host agent.HostEnv, pm ProjectMemory, repoMap, staticExt string) []llm.SystemSection {
 	core := strings.TrimSpace(`You are dodo, an autonomous software engineering agent running inside Dodo.
 
 Core Operating Rules:
@@ -209,35 +215,12 @@ Core Operating Rules:
 		proj.WriteString("\n\n")
 		proj.WriteString(strings.TrimSpace(repoMap))
 	}
+	if trimmedExt := strings.TrimSpace(staticExt); trimmedExt != "" {
+		proj.WriteString("\n\n")
+		proj.WriteString(trimmedExt)
+	}
 
-	normMode, ok := config.NormalizeAgentMode(mode)
-	if !ok || normMode == "" {
-		normMode = "auto"
-	}
-	normVerify, vok := config.NormalizeAutoVerify(autoVerify)
-	if !vok || normVerify == "" {
-		normVerify = "on_failure"
-	}
-	var verifyClause string
-	switch normVerify {
-	case "off":
-		verifyClause = "Only run build or test commands when the user asks or debugging requires them; otherwise finish concisely after making the requested edits."
-	case "always":
-		verifyClause = "verify with builds/tests, and finish with a clear summary of changes."
-	default: // "on_failure"
-		verifyClause = "Run focused checks when warranted by the change; fix any failed check before finishing, and conclude with a concise summary of changes."
-	}
-	var modeDirective string
-	switch normMode {
-	case "plan":
-		modeDirective = "CURRENT MODE: PLAN (READ-ONLY). Research the codebase thoroughly using parallel read-only tools (Read, ListDir, Outline, Glob, Grep, Git, explore/review subagents) and update_plan, then produce a concrete, actionable implementation plan (Goal, Files to Change, Step-by-Step Design, Risks, and Verification). Mutating tools (Edit, MultiEdit, Write, Bash, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time in this mode — do NOT call them."
-	case "bypass":
-		modeDirective = "CURRENT MODE: BYPASS. Run commands and access files inside and outside the workspace without approval. Stay within the requested task. Respect explicit hook denials and sandbox limits. Never modify .git internals. Work methodically. " + verifyClause
-	case "ask":
-		modeDirective = "CURRENT MODE: ASK (STRICTLY READ-ONLY). Answer questions accurately grounded in workspace code without modifying files or running shell commands. Batch parallel read-only tool calls (ListDir, Outline, Read, Glob, Grep, Git, and explore subagents) to inspect code quickly in minimal turns. Mutating tools (Edit, MultiEdit, Write, Bash, update_plan, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time — do NOT call them."
-	default: // "auto"
-		modeDirective = "CURRENT MODE: AUTO. Proceed with workspace edits, builds and tests without asking in chat. Let the tool request approval for risky commands, external paths or sensitive files according to policy. Batch independent reads. " + verifyClause
-	}
+	modeDirective := formatModeDirective(mode, autoVerify)
 
 	if overlay.Goal != nil && overlay.Goal.Status == GoalRunning {
 		modeDirective += "\n\n" + formatActiveGoalDirective(overlay.Goal)
@@ -250,6 +233,47 @@ Core Operating Rules:
 		{Text: core, CachePoint: false},
 		{Text: proj.String(), CachePoint: true},
 		{Text: modeDirective, CachePoint: false},
+	}
+}
+
+func normalizeModeOrDefault(mode string) string {
+	normMode, ok := config.NormalizeAgentMode(mode)
+	if !ok || normMode == "" {
+		return "auto"
+	}
+	return normMode
+}
+
+func normalizeAutoVerifyOrDefault(autoVerify string) string {
+	normVerify, vok := config.NormalizeAutoVerify(autoVerify)
+	if !vok || normVerify == "" {
+		return "on_failure"
+	}
+	return normVerify
+}
+
+func formatVerifyClause(autoVerify string) string {
+	switch normalizeAutoVerifyOrDefault(autoVerify) {
+	case "off":
+		return "Only run build or test commands when the user asks or debugging requires them; otherwise finish concisely after making the requested edits."
+	case "always":
+		return "verify with builds/tests, and finish with a clear summary of changes."
+	default: // "on_failure"
+		return "Run focused checks when warranted by the change; fix any failed check before finishing, and conclude with a concise summary of changes."
+	}
+}
+
+func formatModeDirective(mode, autoVerify string) string {
+	verifyClause := formatVerifyClause(autoVerify)
+	switch normalizeModeOrDefault(mode) {
+	case "plan":
+		return "CURRENT MODE: PLAN (READ-ONLY). Research the codebase thoroughly using parallel read-only tools (Read, ListDir, Outline, Glob, Grep, Git, explore/review subagents) and update_plan, then produce a concrete, actionable implementation plan (Goal, Files to Change, Step-by-Step Design, Risks, and Verification). Mutating tools (Edit, MultiEdit, Write, Bash, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time in this mode — do NOT call them."
+	case "bypass":
+		return "CURRENT MODE: BYPASS. Run commands and access files inside and outside the workspace without approval. Stay within the requested task. Respect explicit hook denials and sandbox limits. Never modify .git internals. Work methodically. " + verifyClause
+	case "ask":
+		return "CURRENT MODE: ASK (STRICTLY READ-ONLY). Answer questions accurately grounded in workspace code without modifying files or running shell commands. Batch parallel read-only tool calls (ListDir, Outline, Read, Glob, Grep, Git, and explore subagents) to inspect code quickly in minimal turns. Mutating tools (Edit, MultiEdit, Write, Bash, update_plan, non-readonly MCP) remain declared for prompt-cache stability but are strictly blocked at execution time — do NOT call them."
+	default: // "auto"
+		return "CURRENT MODE: AUTO. Proceed with workspace edits, builds and tests without asking in chat. Let the tool request approval for risky commands, external paths or sensitive files according to policy. Batch independent reads. " + verifyClause
 	}
 }
 
@@ -361,25 +385,322 @@ func prunedResult(p llm.ContentPart, prior []llm.Message) string {
 	return fmt.Sprintf("%s\n... [pruned %s output: %d bytes total, sha256=%x %s]", preview, p.ToolName, len(body), sha256.Sum256([]byte(body)), hint)
 }
 
-// MicroCompactUpTo applies pressure-gated non-destructive pruning on a copy of
-// messages, compacting oversized tool_result payloads ONLY for indices < cutoff.
-// Keeping cutoff fixed (0 during normal operation) keeps the prompt prefix
-// byte-identical across turns and preserves provider KV cache hit rates.
-func MicroCompactUpTo(messages []llm.Message, cutoff int) ([]llm.Message, int) {
-	if cutoff <= 0 || len(messages) == 0 {
-		return messages, 0
+const (
+	prunedRelatedFilesHint   = "[pruned related_files hint]"
+	prunedSupersededDecision = "[pruned superseded group_decisions]"
+)
+
+var protectedEnvelopeTags = []string{
+	"human_message",
+	"peer_message",
+	"system_message",
+	"delegation_report",
+}
+
+func protectedTagRanges(s string) [][2]int {
+	var ranges [][2]int
+	pos := 0
+	for pos < len(s) {
+		bestStart := -1
+		bestTag := ""
+		bestOpenEnd := -1
+		for _, tag := range protectedEnvelopeTags {
+			prefix := "<" + tag
+			searchFrom := pos
+			for {
+				idx := strings.Index(s[searchFrom:], prefix)
+				if idx < 0 {
+					break
+				}
+				cand := searchFrom + idx
+				afterIdx := cand + len(prefix)
+				if afterIdx >= len(s) {
+					break
+				}
+				ch := s[afterIdx]
+				if ch != '>' && ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
+					searchFrom = afterIdx
+					continue
+				}
+				gtRel := strings.IndexByte(s[afterIdx:], '>')
+				if gtRel < 0 {
+					break
+				}
+				if bestStart < 0 || cand < bestStart {
+					bestStart = cand
+					bestTag = tag
+					bestOpenEnd = afterIdx + gtRel + 1
+				}
+				break
+			}
+		}
+		if bestStart < 0 {
+			break
+		}
+		closeTag := "</" + bestTag + ">"
+		if closeRel := strings.Index(s[bestOpenEnd:], closeTag); closeRel >= 0 {
+			end := bestOpenEnd + closeRel + len(closeTag)
+			ranges = append(ranges, [2]int{bestStart, end})
+			pos = end
+		} else {
+			ranges = append(ranges, [2]int{bestStart, len(s)})
+			break
+		}
 	}
-	if cutoff > len(messages) {
-		cutoff = len(messages)
+	return ranges
+}
+
+func overlapsProtectedRange(start, end int, ranges [][2]int) bool {
+	for _, r := range ranges {
+		if start < r[1] && end > r[0] {
+			return true
+		}
 	}
-	var out []llm.Message
-	compactedCount := 0
-	for i := 0; i < cutoff; i++ {
-		m := messages[i]
-		if m.Role != llm.RoleTool {
+	return false
+}
+
+func findTagOpenClose(s string, startFrom int, tagName string) (start, openEnd, end int, ok bool) {
+	prefix := "<" + tagName
+	closeTag := "</" + tagName + ">"
+	pos := startFrom
+	for pos < len(s) {
+		idx := strings.Index(s[pos:], prefix)
+		if idx < 0 {
+			return 0, 0, 0, false
+		}
+		cand := pos + idx
+		afterIdx := cand + len(prefix)
+		if afterIdx >= len(s) {
+			return 0, 0, 0, false
+		}
+		ch := s[afterIdx]
+		if ch != '>' && ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
+			pos = afterIdx
 			continue
 		}
+		gtRel := strings.IndexByte(s[afterIdx:], '>')
+		if gtRel < 0 {
+			return 0, 0, 0, false
+		}
+		openEnd = afterIdx + gtRel + 1
+		closeRel := strings.Index(s[openEnd:], closeTag)
+		if closeRel < 0 {
+			return 0, 0, 0, false
+		}
+		return cand, openEnd, openEnd + closeRel + len(closeTag), true
+	}
+	return 0, 0, 0, false
+}
+
+func extractFilePathAttr(tag string) string {
+	for i := 0; i < len(tag); i++ {
+		if tag[i] == '"' || tag[i] == '\'' {
+			q := tag[i]
+			i++
+			for i < len(tag) && tag[i] != q {
+				i++
+			}
+			continue
+		}
+		if i+5 <= len(tag) && tag[i:i+5] == "path=" && (i == 0 || tag[i-1] == ' ' || tag[i-1] == '\t' || tag[i-1] == '\n' || tag[i-1] == '\r') {
+			j := i + 5
+			if j < len(tag) && (tag[j] == '"' || tag[j] == '\'') {
+				q := tag[j]
+				j++
+				k := strings.IndexByte(tag[j:], q)
+				if k >= 0 {
+					return strings.TrimSpace(tag[j : j+k])
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func findTagGT(s string, afterTagName int) int {
+	var quote byte
+	for i := afterTagName; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '>' {
+			return i
+		}
+	}
+	return -1
+}
+
+func extractReferencedFilePaths(block string) []string {
+	var paths []string
+	seen := make(map[string]bool)
+	pos := 0
+	for pos < len(block) {
+		idx := strings.Index(block[pos:], "<file")
+		if idx < 0 {
+			break
+		}
+		cand := pos + idx
+		after := cand + len("<file")
+		if after >= len(block) {
+			break
+		}
+		ch := block[after]
+		if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
+			pos = after
+			continue
+		}
+		gt := findTagGT(block, after)
+		if gt < 0 {
+			break
+		}
+		tag := block[cand : gt+1]
+		if p := extractFilePathAttr(tag); p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+		if gt > cand && block[gt-1] == '/' {
+			pos = gt + 1
+		} else if closeRel := strings.Index(block[gt+1:], "</file>"); closeRel >= 0 {
+			pos = gt + 1 + closeRel + len("</file>")
+		} else {
+			pos = gt + 1
+		}
+	}
+	return paths
+}
+
+func replaceXMLBlocksOutsideProtected(s, tagName string, replFn func(block, inner string) string) (string, int) {
+	ranges := protectedTagRanges(s)
+	var out strings.Builder
+	cursor := 0
+	count := 0
+	pos := 0
+	for pos < len(s) {
+		start, openEnd, end, ok := findTagOpenClose(s, pos, tagName)
+		if !ok {
+			break
+		}
+		if overlapsProtectedRange(start, end, ranges) {
+			pos = openEnd
+			continue
+		}
+		out.WriteString(s[cursor:start])
+		out.WriteString(replFn(s[start:end], s[openEnd:end-len("</"+tagName+">")]))
+		cursor = end
+		pos = end
+		count++
+	}
+	if count == 0 {
+		return s, 0
+	}
+	out.WriteString(s[cursor:])
+	return out.String(), count
+}
+
+func pruneRelatedFilesBlocks(s string) (string, int) {
+	const header = "[Potentially related files, verify with Read]"
+	if !strings.Contains(s, header) {
+		return s, 0
+	}
+	ranges := protectedTagRanges(s)
+	var out strings.Builder
+	cursor := 0
+	count := 0
+	pos := 0
+	for pos < len(s) {
+		idx := strings.Index(s[pos:], header)
+		if idx < 0 {
+			break
+		}
+		start := pos + idx
+		// Only match header at start of string or start of a line.
+		if start > 0 && s[start-1] != '\n' {
+			pos = start + len(header)
+			continue
+		}
+		end := findRelatedFilesBlockEnd(s, start+len(header), ranges)
+		if overlapsProtectedRange(start, end, ranges) {
+			pos = start + len(header)
+			continue
+		}
+		out.WriteString(s[cursor:start])
+		out.WriteString(prunedRelatedFilesHint)
+		cursor = end
+		pos = end
+		count++
+	}
+	if count == 0 {
+		return s, 0
+	}
+	out.WriteString(s[cursor:])
+	return out.String(), count
+}
+
+func findRelatedFilesBlockEnd(s string, afterHeader int, ranges [][2]int) int {
+	cur := afterHeader
+	if cur < len(s) && s[cur] == '\r' {
+		cur++
+	}
+	if cur < len(s) && s[cur] == '\n' {
+		cur++
+	} else if cur == len(s) {
+		return cur
+	}
+	for cur < len(s) {
+		// Stop before any protected XML boundary or XML tag line.
+		for _, r := range ranges {
+			if cur >= r[0] && cur < r[1] {
+				if cur > 0 && s[cur-1] == '\n' {
+					return cur - 1
+				}
+				return cur
+			}
+		}
+		nlRel := strings.IndexByte(s[cur:], '\n')
+		lineEnd := len(s)
+		if nlRel >= 0 {
+			lineEnd = cur + nlRel
+		}
+		line := strings.TrimSpace(s[cur:lineEnd])
+		if line == "" || strings.HasPrefix(line, "<") {
+			if cur > afterHeader && s[cur-1] == '\n' {
+				return cur - 1
+			}
+			return cur
+		}
+		if nlRel < 0 {
+			return len(s)
+		}
+		cur = lineEnd + 1
+	}
+	return len(s)
+}
+
+func hasLaterGroupDecisions(messages []llm.Message, fromIdx int) bool {
+	for k := fromIdx; k < len(messages); k++ {
+		for _, p := range messages[k].Parts {
+			if (p.Type == "text" || p.Type == "") && strings.Contains(p.Text, "<group_decisions>") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func microCompactMessageAt(i int, messages []llm.Message) (llm.Message, int, bool) {
+	m := messages[i]
+	switch m.Role {
+	case llm.RoleTool:
 		var newParts []llm.ContentPart
+		compacted := 0
 		for j, p := range m.Parts {
 			if p.Type == "tool_result" && (len(p.Text) > microCompactMinBytes || len(p.Images) > 0) {
 				if newParts == nil {
@@ -397,14 +718,101 @@ func MicroCompactUpTo(messages []llm.Message, cutoff int) ([]llm.Message, int) {
 						newParts[j].Text = fmt.Sprintf("[pruned %d attached image(s)]", imgCount)
 					}
 				}
-				compactedCount++
+				compacted++
 			}
 		}
-		if newParts != nil {
+		if newParts == nil {
+			return m, 0, false
+		}
+		return llm.Message{Role: m.Role, Parts: newParts}, compacted, true
+
+	case llm.RoleUser:
+		isGroupEnv := false
+		for _, p := range m.Parts {
+			if (p.Type == "text" || p.Type == "") && strings.Contains(p.Text, "<group_context ") && len(p.Text) > microCompactMinBytes {
+				isGroupEnv = true
+				break
+			}
+		}
+		if !isGroupEnv {
+			return m, 0, false
+		}
+		pruneDecisions := hasLaterGroupDecisions(messages, i+1)
+		var newParts []llm.ContentPart
+		compacted := 0
+		for j, p := range m.Parts {
+			if p.Type != "text" && p.Type != "" {
+				continue
+			}
+			origLen := len(p.Text)
+			txt := p.Text
+			partCount := 0
+
+			if strings.Contains(txt, "[Potentially related files, verify with Read]") {
+				var n int
+				txt, n = pruneRelatedFilesBlocks(txt)
+				partCount += n
+			}
+			if strings.Contains(txt, "<group_context ") && origLen > microCompactMinBytes {
+				if strings.Contains(txt, "<referenced_files") {
+					var n int
+					txt, n = replaceXMLBlocksOutsideProtected(txt, "referenced_files", func(block, _ string) string {
+						paths := extractReferencedFilePaths(block)
+						if len(paths) == 0 {
+							return "[pruned referenced_files]"
+						}
+						return "[pruned referenced_files: " + strings.Join(paths, ", ") + "]"
+					})
+					partCount += n
+				}
+				if pruneDecisions && strings.Contains(txt, "<group_decisions>") {
+					var n int
+					txt, n = replaceXMLBlocksOutsideProtected(txt, "group_decisions", func(_, _ string) string {
+						return prunedSupersededDecision
+					})
+					partCount += n
+				}
+			}
+			if partCount > 0 && txt != p.Text {
+				if newParts == nil {
+					newParts = append([]llm.ContentPart(nil), m.Parts...)
+				}
+				newParts[j].Text = txt
+				compacted += partCount
+			}
+		}
+		if newParts == nil {
+			return m, 0, false
+		}
+		return llm.Message{Role: m.Role, Parts: newParts}, compacted, true
+
+	default:
+		return m, 0, false
+	}
+}
+
+// MicroCompactUpTo applies pressure-gated non-destructive pruning on a copy of
+// messages, compacting oversized tool_result payloads and stale group envelope
+// attachments ONLY for indices < cutoff.
+// Keeping cutoff fixed (0 during normal operation) keeps the prompt prefix
+// byte-identical across turns and preserves provider KV cache hit rates.
+func MicroCompactUpTo(messages []llm.Message, cutoff int) ([]llm.Message, int) {
+	if cutoff <= 0 || len(messages) == 0 {
+		return messages, 0
+	}
+	if cutoff > len(messages) {
+		cutoff = len(messages)
+	}
+	var out []llm.Message
+	compactedCount := 0
+	for i := 0; i < cutoff; i++ {
+		prunedMsg, n, changed := microCompactMessageAt(i, messages)
+		if changed {
 			if out == nil {
 				out = append([]llm.Message(nil), messages...)
 			}
-			out[i] = llm.Message{Role: m.Role, Parts: newParts}
+			out[i] = prunedMsg
+			compactedCount += n
 		}
 	}
 	if out == nil {
@@ -442,41 +850,17 @@ func MicroCompactUpToWithTokens(messages []llm.Message, msgTokens []int, totalTo
 	outTotal := totalTokens
 	compactedCount := 0
 	for i := 0; i < cutoff; i++ {
-		m := messages[i]
-		if m.Role != llm.RoleTool {
-			continue
-		}
-		var newParts []llm.ContentPart
-		for j, p := range m.Parts {
-			if p.Type == "tool_result" && (len(p.Text) > microCompactMinBytes || len(p.Images) > 0) {
-				if newParts == nil {
-					newParts = append([]llm.ContentPart(nil), m.Parts...)
-				}
-				if len(p.Text) > microCompactMinBytes {
-					newParts[j].Text = prunedResult(p, messages[:i])
-				}
-				if len(p.Images) > 0 {
-					imgCount := len(p.Images)
-					newParts[j].Images = nil
-					if strings.TrimSpace(newParts[j].Text) != "" {
-						newParts[j].Text += fmt.Sprintf("\n[pruned %d attached image(s)]", imgCount)
-					} else {
-						newParts[j].Text = fmt.Sprintf("[pruned %d attached image(s)]", imgCount)
-					}
-				}
-				compactedCount++
-			}
-		}
-		if newParts != nil {
+		prunedMsg, n, changed := microCompactMessageAt(i, messages)
+		if changed {
 			if out == nil {
 				out = append([]llm.Message(nil), messages...)
 				outTokens = append([]int(nil), msgTokens...)
 			}
-			prunedMsg := llm.Message{Role: m.Role, Parts: newParts}
 			out[i] = prunedMsg
 			newTok := llm.EstimateMessageTokens(prunedMsg)
 			outTotal += newTok - outTokens[i]
 			outTokens[i] = newTok
+			compactedCount += n
 		}
 	}
 	if out == nil {
@@ -632,7 +1016,7 @@ func BuildExtractiveFallbackSummary(msgs []llm.Message, focus string) string {
 		switch m.Role {
 		case llm.RoleUser:
 			for i := len(m.Parts) - 1; i >= 0; i-- {
-				if m.Parts[i].Type == "text" && strings.TrimSpace(m.Parts[i].Text) != "" {
+				if m.Parts[i].Type == "text" && strings.TrimSpace(m.Parts[i].Text) != "" && !isRuntimeStateUpdateText(m.Parts[i].Text) {
 					t := strings.TrimSpace(m.Parts[i].Text)
 					if userGoal == "" {
 						userGoal = safeUTF8Prefix(t, 400)

@@ -448,6 +448,7 @@ func (s *Session) ResetForFreshLoopIteration(baselineLeafID string) {
 	s.mu.Lock()
 	s.microCompactCutoff = 0
 	s.calibration = promptCalibration{}
+	s.resetPinnedPrefixLocked(baselineLeafID == "")
 	s.resetLoadedSkillsLocked()
 	s.mu.Unlock()
 	_ = store.SetMicroCompactCutoff("", 0)

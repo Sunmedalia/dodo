@@ -99,7 +99,22 @@ type Event struct {
 	MCPServers            []tools.MCPServerStatus
 	StopReason            string
 	IsError               bool
+	FullCompaction        bool
 	Labels                []string // context chip labels for EventUserMessageInjected
+}
+
+// PromptOptions configures one user turn submitted to Session.PromptWithOptions.
+type PromptOptions struct {
+	ExtraContext     []string
+	FocusPaths       []string
+	Images           []llm.ContentPart
+	KeywordQuery     string
+	SkipTaskGuide    bool
+	SkipRelatedFiles bool
+}
+
+type refReadFingerprint struct {
+	size, mtime int64
 }
 
 // StreamOutput describes which live response events a client can retract.
@@ -215,16 +230,22 @@ type Session struct {
 	inboxHandler        func(ctx context.Context, req tools.InboxRequest) (string, error)
 	onEvent             func(Event)
 
-	symbols            symbolLRUCache
-	projectMem         ProjectMemory
-	projectMemLoaded   bool
-	repoMapCache       string
-	repoMapAt          time.Time
-	warmupMu           sync.Mutex
-	warmupDone         chan struct{}
-	microCompactCutoff int
-	requestMetrics     RequestMetrics
-	calibration        promptCalibration
+	symbols                    symbolLRUCache
+	projectMem                 ProjectMemory
+	projectMemLoaded           bool
+	repoMapCache               string
+	repoMapAt                  time.Time
+	warmupMu                   sync.Mutex
+	warmupDone                 chan struct{}
+	microCompactCutoff         int
+	requestMetrics             RequestMetrics
+	calibration                promptCalibration
+	pinnedSysMode              string
+	pinnedSysAutoVerify        string
+	lastEmittedRuntimeSig      string
+	staticSystemExt            string
+	compactionFocus            string
+	referencedReadFingerprints map[string]refReadFingerprint
 
 	totalUsage            llm.Usage
 	lastPromptTokens      int
@@ -1194,6 +1215,97 @@ func (s *Session) SetAutoVerify(policy string) bool {
 	return true
 }
 
+// SetStaticSystemExtension configures session-static prompt instructions
+// appended to SystemSections[1] before its cache boundary.
+func (s *Session) SetStaticSystemExtension(text string) {
+	trimmed := strings.TrimSpace(text)
+	s.mu.Lock()
+	if s.staticSystemExt != trimmed {
+		s.staticSystemExt = trimmed
+		s.calibration = promptCalibration{}
+	}
+	s.mu.Unlock()
+}
+
+// SetCompactionFocus configures persistent focus instructions combined into
+// Stage-2 compaction prompts for this session.
+func (s *Session) SetCompactionFocus(focus string) {
+	trimmed := strings.TrimSpace(focus)
+	s.mu.Lock()
+	s.compactionFocus = trimmed
+	s.mu.Unlock()
+}
+
+func (s *Session) resetPinnedPrefixLocked(clearPinned bool) {
+	if clearPinned {
+		s.pinnedSysMode = ""
+		s.pinnedSysAutoVerify = ""
+	}
+	s.lastEmittedRuntimeSig = ""
+	s.referencedReadFingerprints = nil
+}
+
+func (s *Session) pinAndComputeRuntimeUpdate(autoVerify string) (mode, pinnedMode, pinnedVerify, staticExt, runtimeUpdate, nextRuntimeSig string) {
+	s.mu.Lock()
+	mode = s.mode
+	if s.pinnedSysMode == "" {
+		s.pinnedSysMode = normalizeModeOrDefault(mode)
+		s.pinnedSysAutoVerify = normalizeAutoVerifyOrDefault(autoVerify)
+	}
+	pinnedMode = s.pinnedSysMode
+	pinnedVerify = s.pinnedSysAutoVerify
+	prevRuntimeSig := s.lastEmittedRuntimeSig
+	staticExt = s.staticSystemExt
+	overlay := RunOverlay{
+		Goal: cloneGoalState(s.goalState),
+		Loop: cloneLoopState(s.loopState),
+	}
+	s.mu.Unlock()
+
+	runtimeUpdate, nextRuntimeSig = runtimeStateUpdateText(
+		mode, autoVerify, pinnedMode, pinnedVerify, prevRuntimeSig, overlay,
+	)
+	return mode, pinnedMode, pinnedVerify, staticExt, runtimeUpdate, nextRuntimeSig
+}
+
+func (s *Session) syncTurnLoopPrefixAndRuntime(
+	store *SessionStore,
+	prefixCache *promptPrefixCache,
+	cfgSnap *config.NativeAgentConfig,
+	stepModelInfo llm.ModelInfo,
+	stepProviderID, stepModel string,
+	pm ProjectMemory,
+	repoMap string,
+) (mode string, sysSections []llm.SystemSection, toolSpecs []llm.ToolSpec, prefixTokens int, err error) {
+	var pinnedMode, pinnedVerify, staticExt, runtimeUpdate, nextRuntimeSig string
+	mode, pinnedMode, pinnedVerify, staticExt, runtimeUpdate, nextRuntimeSig = s.pinAndComputeRuntimeUpdate(cfgSnap.EffectiveAutoVerify())
+
+	sysSections, toolSpecs, prefixTokens = prefixCache.resolveWithExtension(
+		s,
+		pinnedMode,
+		pinnedVerify,
+		s.runtimeConfig().Web.IsEnabled(),
+		stepModelInfo.SupportsTools,
+		RunOverlay{},
+		pm,
+		repoMap,
+		staticExt,
+	)
+	if runtimeUpdate != "" {
+		updMsg := llm.Message{
+			Role:  llm.RoleUser,
+			Parts: []llm.ContentPart{{Type: "text", Text: runtimeUpdate}},
+		}
+		if _, err := store.Append(SessionNode{Kind: NodeMessage, Mode: mode, Provider: stepProviderID, Model: stepModel, Message: &updMsg}); err != nil {
+			return mode, nil, nil, 0, fmt.Errorf("persist runtime state update: %w", err)
+		}
+		s.mu.Lock()
+		s.lastEmittedRuntimeSig = nextRuntimeSig
+		s.mu.Unlock()
+	}
+	return mode, sysSections, toolSpecs, prefixTokens, nil
+}
+
 func (s *Session) SetReasoningEffort(effort string) {
 	norm, ok := config.NormalizeReasoningEffort(effort)
 	if !ok {
@@ -1307,10 +1419,22 @@ func AvailableCommands() []acp.AvailableCommand {
 // Prompt executes one user turn (including slash commands, multi-step tool loop,
 // automatic LSP verification, compaction, checkpoints, guardrails, and hooks).
 func (s *Session) Prompt(parent context.Context, userPrompt string, extraContext []string, focusPaths []string) (stopReason string, turnErr error) {
-	return s.PromptWithImages(parent, userPrompt, extraContext, focusPaths, nil)
+	return s.PromptWithOptions(parent, userPrompt, PromptOptions{
+		ExtraContext: extraContext,
+		FocusPaths:   focusPaths,
+	})
 }
 
 func (s *Session) PromptWithImages(parent context.Context, userPrompt string, extraContext []string, focusPaths []string, images []llm.ContentPart) (stopReason string, turnErr error) {
+	return s.PromptWithOptions(parent, userPrompt, PromptOptions{
+		ExtraContext: extraContext,
+		FocusPaths:   focusPaths,
+		Images:       images,
+	})
+}
+
+// PromptWithOptions executes one user turn with fine-grained prompt controls.
+func (s *Session) PromptWithOptions(parent context.Context, userPrompt string, opts PromptOptions) (stopReason string, turnErr error) {
 	if !s.busy.CompareAndSwap(false, true) {
 		return "error", ErrSessionBusy
 	}
@@ -1325,10 +1449,13 @@ func (s *Session) PromptWithImages(parent context.Context, userPrompt string, ex
 		s.activeCancel = nil
 		s.mu.Unlock()
 	}()
-	return s.promptSingleTurn(ctx, userPrompt, extraContext, focusPaths, images, true)
+	return s.promptSingleTurn(ctx, userPrompt, opts, true)
 }
 
-func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extraContext []string, focusPaths []string, images []llm.ContentPart, allowSlash bool) (stopReason string, turnErr error) {
+func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, opts PromptOptions, allowSlash bool) (stopReason string, turnErr error) {
+	extraContext := append([]string(nil), opts.ExtraContext...)
+	focusPaths := opts.FocusPaths
+	images := opts.Images
 	trimmed := strings.TrimSpace(userPrompt)
 	if pending := s.cps().PendingRewind(); pending != "" {
 		fields := strings.Fields(trimmed)
@@ -1439,7 +1566,11 @@ func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extra
 	// turns avoid redundant directory walks and sequential I/O.
 	cfgSnap := s.runtimeConfig()
 	enableRepoMap := cfgSnap.EffectiveEnableRepoMap()
-	needRelated := s.promptVersion != "v1" && !strings.HasPrefix(trimmed, "/") && enableRepoMap && !s.host.IsRemote() && shouldRunRelatedFiles(userPrompt, focusPaths)
+	keywordQuery := userPrompt
+	if opts.KeywordQuery != "" {
+		keywordQuery = opts.KeywordQuery
+	}
+	needRelated := s.promptVersion != "v1" && !strings.HasPrefix(trimmed, "/") && enableRepoMap && !s.host.IsRemote() && !opts.SkipRelatedFiles && shouldRunRelatedFiles(keywordQuery, focusPaths)
 	needRepoMapBuild := enableRepoMap && s.cachedRepoMap() == ""
 
 	var (
@@ -1479,7 +1610,7 @@ func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extra
 			scanWG.Add(1)
 			go func() {
 				defer scanWG.Done()
-				relatedText = s.relatedFilesWithFiles(ctx, userPrompt, focusPaths, sharedFiles)
+				relatedText = s.relatedFilesWithFiles(ctx, keywordQuery, focusPaths, sharedFiles)
 			}()
 		}
 		if needRepoMapBuild {
@@ -1495,13 +1626,19 @@ func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extra
 		return acp.StopReasonCancelled, nil
 	}
 
+	// Pin the branch's initial system section mode/autoVerify baseline on Turn 1
+	// and emit any divergence (or active Goal/Loop state) in appended messages.
+	mode, _, _, _, runtimeUpdate, nextRuntimeSig := s.pinAndComputeRuntimeUpdate(cfgSnap.EffectiveAutoVerify())
+
 	// Assemble user message (context blocks + prompt text).
 	var userParts []llm.ContentPart
 	if s.promptVersion != "v1" && !strings.HasPrefix(trimmed, "/") {
-		if guide := taskGuide(mode, userPrompt); guide != "" {
-			userParts = append(userParts, llm.ContentPart{Type: "text", Text: guide})
+		if !opts.SkipTaskGuide {
+			if guide := taskGuide(mode, keywordQuery); guide != "" {
+				userParts = append(userParts, llm.ContentPart{Type: "text", Text: guide})
+			}
 		}
-		if relatedText != "" {
+		if !opts.SkipRelatedFiles && relatedText != "" {
 			userParts = append(userParts, llm.ContentPart{Type: "text", Text: relatedText})
 		}
 	}
@@ -1509,6 +1646,9 @@ func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extra
 		if strings.TrimSpace(cb) != "" {
 			userParts = append(userParts, llm.ContentPart{Type: "text", Text: cb})
 		}
+	}
+	if runtimeUpdate != "" {
+		userParts = append(userParts, llm.ContentPart{Type: "text", Text: runtimeUpdate})
 	}
 	// Place attached images BEFORE the user's prompt text so userPrompt remains
 	// the final text part even after disk sanitization replaces images with
@@ -1529,6 +1669,11 @@ func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extra
 		Task:     &TaskState{Goal: trimmed},
 	}); err != nil {
 		return "error", fmt.Errorf("persist user message: %w", err)
+	}
+	if runtimeUpdate != "" {
+		s.mu.Lock()
+		s.lastEmittedRuntimeSig = nextRuntimeSig
+		s.mu.Unlock()
 	}
 
 	doom := &DoomLoopDetector{}
@@ -1623,10 +1768,6 @@ turnLoop:
 		fallbacks := append([]FallbackEntry(nil), s.fallbacks...)
 		pinnedCutoff := s.microCompactCutoff
 		calibration := s.calibration
-		overlay := RunOverlay{
-			Goal: cloneGoalState(s.goalState),
-			Loop: cloneLoopState(s.loopState),
-		}
 		s.mu.Unlock()
 		cfgSnap = s.runtimeConfig()
 		stepProvider := provider
@@ -1685,16 +1826,16 @@ turnLoop:
 		if s.mcpMgr != nil {
 			s.mcpMgr.LockToolPrefix()
 		}
-		sysSections, toolSpecs, prefixTokens := prefixCache.resolve(
-			s,
-			mode,
-			cfgSnap.EffectiveAutoVerify(),
-			s.runtimeConfig().Web.IsEnabled(),
-			stepModelInfo.SupportsTools,
-			overlay,
-			pm,
-			repoMap,
+		var sysSections []llm.SystemSection
+		var toolSpecs []llm.ToolSpec
+		var prefixTokens int
+		var err error
+		mode, sysSections, toolSpecs, prefixTokens, err = s.syncTurnLoopPrefixAndRuntime(
+			store, &prefixCache, cfgSnap, stepModelInfo, stepProviderID, stepModel, pm, repoMap,
 		)
+		if err != nil {
+			return "error", err
+		}
 		if background != nil && (!cfgSnap.BackgroundCompaction || cfgSnap.MaxCostUSDPerTurn > 0 || !autoCompactOn) {
 			background.stop()
 			background = nil
@@ -1765,7 +1906,15 @@ turnLoop:
 						calibration = promptCalibration{}
 						doom.NoteContextChanged()
 						pinnedCutoff = 0
-						// Keep SystemSections / repoMap pinned so static prefix KV cache survives compaction.
+						// Establish clean prefix baseline for the compacted branch while keeping repoMap pinned.
+						mode, sysSections, toolSpecs, prefixTokens, err = s.syncTurnLoopPrefixAndRuntime(
+							store, &prefixCache, cfgSnap, stepModelInfo, stepProviderID, stepModel, pm, repoMap,
+						)
+						if err != nil {
+							return "error", err
+						}
+						req.SystemSections = sysSections
+						req.Tools = toolSpecs
 						history, historyTokens, historyTotal = store.ActiveMessagesView()
 						req.Messages = history
 						reqMsgTokens, reqMsgTotal = historyTokens, historyTotal
@@ -2329,6 +2478,7 @@ func (s *Session) RewindConversation(beforeNodeID string) error {
 	s.mu.Lock()
 	s.microCompactCutoff = 0
 	s.calibration = promptCalibration{}
+	s.resetPinnedPrefixLocked(beforeNodeID == "")
 	s.resetLoadedSkillsLocked()
 	s.mu.Unlock()
 	_ = store.SetMicroCompactCutoff("", 0)
@@ -2344,6 +2494,7 @@ func (s *Session) rewindInternal(ctx context.Context, checkpointID string) ([]st
 	s.mu.Lock()
 	s.microCompactCutoff = 0
 	s.calibration = promptCalibration{}
+	s.resetPinnedPrefixLocked(store.LeafID() == "")
 	s.resetLoadedSkillsLocked()
 	s.mu.Unlock()
 	if store := s.Store(); store != nil {
@@ -2509,6 +2660,7 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 		s.checkpoints = forkedCPs
 		s.microCompactCutoff = 0
 		s.calibration = promptCalibration{}
+		s.resetPinnedPrefixLocked(true)
 		s.resetLoadedSkillsLocked()
 		s.totalUsage = llm.Usage{}
 		for _, n := range forked.Nodes() {

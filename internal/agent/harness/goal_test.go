@@ -152,18 +152,37 @@ func TestGoalAutoContinueAndCompletionGates(t *testing.T) {
 	if state.Status != GoalCompleted || state.Iteration != 2 || state.Summary != "All criteria verified" {
 		t.Fatalf("unexpected final goal state: %+v", state)
 	}
-	// Verify prompt cache invariance: Section 0 & Section 1 remain byte-identical across iterations.
+	// Verify prompt cache invariance: Sections 0..2 ALL remain byte-identical across iterations,
+	// while <active_goal updates arrive via appended <runtime_state_update> messages.
 	prov.mu.Lock()
 	defer prov.mu.Unlock()
 	if len(prov.reqs) < 4 {
 		t.Fatalf("expected >=4 LLM calls, got %d", len(prov.reqs))
 	}
 	s0, s1 := prov.reqs[0].SystemSections, prov.reqs[3].SystemSections
-	if s0[0].Text != s1[0].Text || s0[1].Text != s1[1].Text {
-		t.Fatal("Goal iteration mutated static system prompt sections 0 or 1")
+	if len(s0) != len(s1) || len(s0) < 3 || s0[0] != s1[0] || s0[1] != s1[1] || s0[2] != s1[2] {
+		t.Fatalf("Goal iteration mutated system prompt sections:\niter1=%+v\niter2=%+v", s0, s1)
 	}
-	if !strings.Contains(s1[2].Text, "<active_goal") {
-		t.Fatalf("expected active_goal directive in section 2, got: %s", s1[2].Text)
+	if strings.Contains(s1[2].Text, "<active_goal") {
+		t.Fatalf("expected <active_goal NOT in SystemSections[2], got: %s", s1[2].Text)
+	}
+	hasRuntimeGoalUpdate := func(msgs []llm.Message, iterFrag string) bool {
+		for _, m := range msgs {
+			for _, p := range m.Parts {
+				if strings.Contains(p.Text, "<runtime_state_update>") &&
+					strings.Contains(p.Text, "<active_goal") &&
+					strings.Contains(p.Text, iterFrag) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !hasRuntimeGoalUpdate(prov.reqs[0].Messages, `iteration="1/5"`) {
+		t.Fatalf("expected iteration 1 <runtime_state_update> with <active_goal in reqs[0]")
+	}
+	if !hasRuntimeGoalUpdate(prov.reqs[3].Messages, `iteration="2/5"`) {
+		t.Fatalf("expected iteration 2 <runtime_state_update> with <active_goal in reqs[3]")
 	}
 	// Confirm premature complete in call 2 was rejected with unmet criterion error.
 	lastMsg := prov.reqs[2].Messages[len(prov.reqs[2].Messages)-1]
