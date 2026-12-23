@@ -2,6 +2,7 @@ package group
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -91,13 +92,16 @@ func (s *Store) SetGroupArchived(groupRef string, archived bool) (Group, error) 
 // ListGroupsWithOptions returns groups with member and message counts.
 // When includeArchived is false, archived groups are omitted.
 func (s *Store) ListGroupsWithOptions(includeArchived bool) ([]Group, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return nil, errors.New("group store is closed")
+	}
 	where := "WHERE g.archived = 0"
 	if includeArchived {
 		where = ""
 	}
-	rows, err := s.db.Query(
+	rows, err := s.readConn().Query(
 		`SELECT g.id, g.name, g.topic, g.workspace_id, g.policy_json,
 		        g.consecutive_hops, g.loop_paused, g.loop_pause_reason, g.pending_json,
 		        g.archived, g.created_at, g.updated_at,

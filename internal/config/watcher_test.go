@@ -99,3 +99,44 @@ func TestConfigWatcherHotReloadErrorRecoveryAndSelfWriteDedupe(t *testing.T) {
 		t.Fatalf("expected self-write suppressed, got event: %+v", ev)
 	}
 }
+
+func TestWatcherFingerprintReusesCachedHashForUnmodifiedFiles(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"theme":{"name":"dark"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-10 * time.Second)
+	if err := os.Chtimes(cfgPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewConfigWatcherWithDebounce(LoadOptions{GlobalPath: cfgPath}, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	w.mu.Lock()
+	fp1 := w.computeFingerprintLocked()
+	hash1, ok := w.fileHashes[filepath.Clean(cfgPath)]
+	if !ok {
+		w.mu.Unlock()
+		t.Fatal("expected cached hash entry for config file")
+	}
+	fp2 := w.computeFingerprintLocked()
+	hash2 := w.fileHashes[filepath.Clean(cfgPath)]
+	w.mu.Unlock()
+	if fp1 != fp2 || hash1 != hash2 {
+		t.Fatalf("expected identical fingerprint/hash for unmodified file: %s vs %s", fp1, fp2)
+	}
+
+	if err := os.WriteFile(cfgPath, []byte(`{"theme":{"name":"light"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	fp3 := w.computeFingerprintLocked()
+	w.mu.Unlock()
+	if fp3 == fp1 {
+		t.Fatal("expected modified file to change fingerprint immediately")
+	}
+}

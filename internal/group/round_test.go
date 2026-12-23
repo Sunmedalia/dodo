@@ -1635,3 +1635,81 @@ func TestStoreV9IndexesAndConcurrentMultiStoreWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreReadDBConcurrentWithWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "concurrent-read.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(st, nil)
+	g, err := st.CreateGroup("readpool", "topic", 1, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddMember(Member{GroupID: g.ID, Alias: "alice", AgentID: "claude", DisplayName: "Alice", Source: SourceSpawned, PaneUID: "pn_a"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	errCh := make(chan error, 5)
+	done := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		go func() {
+			for {
+				select {
+				case <-done:
+					errCh <- nil
+					return
+				default:
+					if _, err := st.GetGroup(g.ID); err != nil {
+						errCh <- err
+						return
+					}
+					if _, err := st.ListMembers(g.ID); err != nil {
+						errCh <- err
+						return
+					}
+					if _, err := st.ListMessages(g.ID, 0, 20); err != nil {
+						errCh <- err
+						return
+					}
+					if _, err := st.ListRecentRounds(g.ID, 10); err != nil {
+						errCh <- err
+						return
+					}
+					if _, err := st.ListGroups(); err != nil {
+						errCh <- err
+						return
+					}
+				}
+			}
+		}()
+	}
+	go func() {
+		for i := 0; i < 20; i++ {
+			if _, err := e.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Body: "hello"}); err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := st.UpdateGroupTopic(g.ID, "topic"); err != nil {
+				errCh <- err
+				return
+			}
+		}
+		errCh <- nil
+	}()
+
+	if err := <-errCh; err != nil {
+		close(done)
+		t.Fatalf("concurrent reader/writer failed: %v", err)
+	}
+	close(done)
+	for range 4 {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent reader failed: %v", err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+}

@@ -26,6 +26,12 @@ type WatchEvent struct {
 	ChangedPath string
 }
 
+type watcherFileStat struct {
+	exists  bool
+	size    int64
+	modNano int64
+}
+
 // ConfigWatcher monitors global config, its symlink target, the secrets sidecar,
 // and the active workspace's .dodo/config.jsonc via fsnotify parent-dir watches.
 type ConfigWatcher struct {
@@ -35,6 +41,8 @@ type ConfigWatcher struct {
 	mu          sync.Mutex
 	opts        LoadOptions
 	watchedDirs map[string]struct{}
+	fileStats   map[string]watcherFileStat
+	fileHashes  map[string][32]byte
 	lastFP      string
 	lastHadErr  bool
 	writeGen    uint64 // monotonic counter bumped on MarkSelfWrite / SetWorkspaceRoot to drop stale in-flight reloads
@@ -273,15 +281,46 @@ func pathsEqual(a, b string) bool {
 }
 
 func (w *ConfigWatcher) computeFingerprintLocked() string {
+	if w.fileStats == nil {
+		w.fileStats = make(map[string]watcherFileStat)
+	}
+	if w.fileHashes == nil {
+		w.fileHashes = make(map[string][32]byte)
+	}
 	h := sha256.New()
 	for _, f := range w.targetFilesLocked() {
 		_, _ = h.Write([]byte(f))
 		_, _ = h.Write([]byte{0})
+		info, serr := os.Stat(f)
+		if serr != nil {
+			w.fileStats[f] = watcherFileStat{exists: false}
+			delete(w.fileHashes, f)
+			_, _ = h.Write([]byte("MISSING"))
+			_, _ = h.Write([]byte{0})
+			continue
+		}
+		st := watcherFileStat{
+			exists:  true,
+			size:    info.Size(),
+			modNano: info.ModTime().UnixNano(),
+		}
+		if prev, ok := w.fileStats[f]; ok && prev == st && time.Since(info.ModTime()) > 2*time.Second {
+			if prevHash, hok := w.fileHashes[f]; hok {
+				_, _ = h.Write(prevHash[:])
+				_, _ = h.Write([]byte{0})
+				continue
+			}
+		}
 		data, err := os.ReadFile(f)
 		if err != nil {
+			w.fileStats[f] = watcherFileStat{exists: false}
+			delete(w.fileHashes, f)
 			_, _ = h.Write([]byte("MISSING"))
 		} else {
-			_, _ = h.Write(data)
+			fh := sha256.Sum256(data)
+			w.fileStats[f] = st
+			w.fileHashes[f] = fh
+			_, _ = h.Write(fh[:])
 		}
 		_, _ = h.Write([]byte{0})
 	}

@@ -178,8 +178,8 @@ func TestPendingGroupFeedbackUsesRunRefsAndV2Migration(t *testing.T) {
 	defer migrated.Close()
 
 	var ver int
-	if err := migrated.db.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil || ver != 3 {
-		t.Fatalf("expected user_version=3 after migration, got %d err=%v", ver, err)
+	if err := migrated.db.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil || ver != 4 {
+		t.Fatalf("expected user_version=4 after migration, got %d err=%v", ver, err)
 	}
 	cands, err := migrated.PendingGroupFeedback()
 	if err != nil || len(cands) != 1 || cands[0].Task.ID != start.TaskID {

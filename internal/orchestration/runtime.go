@@ -161,10 +161,16 @@ func (e *Engine) markUnconfirmed(run, task, id string) {
 	}
 }
 
+const (
+	serveActiveTickInterval = time.Second
+	serveIdleTickInterval   = 5 * time.Second
+)
+
 func (e *Engine) Serve(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	tick := time.NewTicker(time.Second)
+	curInterval := serveActiveTickInterval
+	tick := time.NewTicker(curInterval)
 	defer tick.Stop()
 	launched := map[string]bool{}
 	done := make(chan string)
@@ -212,6 +218,14 @@ func (e *Engine) Serve(ctx context.Context) {
 			}
 		}
 		e.deliver(ctx)
+		nextInterval := serveIdleTickInterval
+		if len(out.Runs) > 0 || len(launched) > 0 || e.HasPendingNotices(ctx) {
+			nextInterval = serveActiveTickInterval
+		}
+		if nextInterval != curInterval {
+			tick.Reset(nextInterval)
+			curInterval = nextInterval
+		}
 	}
 }
 
@@ -222,7 +236,9 @@ func (s *Store) Resolve(ctx context.Context, address string) (string, error) {
 
 func (s *Store) ResolveRecipient(ctx context.Context, address string) (string, string, error) {
 	kind, id, _ := strings.Cut(address, ":")
-	tx, err := s.db.BeginTx(ctx, nil)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return "", "", err
 	}

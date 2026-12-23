@@ -71,3 +71,32 @@ func TestComparisonInitialRenameBinaryAndSymlink(t *testing.T) {
 		t.Fatal("symlink was followed", pair, e)
 	}
 }
+
+func TestBuildUnifiedPatchInProcessMatchesExpectedHunks(t *testing.T) {
+	// Identical inputs emit empty patch.
+	if p, ok := buildUnifiedPatch("a\nb\n", "a\nb\n", "f.txt", 3); !ok || p != "" {
+		t.Fatalf("identical patch = (%q, %v), want (\"\", true)", p, ok)
+	}
+
+	// Multi-hunk change with context separation.
+	oldText := "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\n"
+	newText := "l1\nl2-mod\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10-mod\nl11\n"
+	patch, ok := buildUnifiedPatch(oldText, newText, "multi.txt", 1)
+	if !ok {
+		t.Fatal("expected in-process patch")
+	}
+	for _, want := range []string{"--- a/multi.txt", "+++ b/multi.txt", "-l2", "+l2-mod", "-l10", "+l10-mod"} {
+		if !strings.Contains(patch, want) {
+			t.Fatalf("patch missing %q:\n%s", want, patch)
+		}
+	}
+	if strings.Count(patch, "@@ ") != 2 {
+		t.Fatalf("expected 2 hunks, got:\n%s", patch)
+	}
+
+	// Missing trailing newline emits marker.
+	nlPatch, ok := buildUnifiedPatch("hello\n", "hello", "nl.txt", 3)
+	if !ok || !strings.Contains(nlPatch, `\ No newline at end of file`) {
+		t.Fatalf("expected no-newline marker, ok=%v patch:\n%s", ok, nlPatch)
+	}
+}

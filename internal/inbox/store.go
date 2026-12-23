@@ -375,22 +375,70 @@ type Filter struct {
 	Limit             int      // >0 caps result to the most recent N matching messages
 }
 
+type readStateEntry struct {
+	ReadBy      map[string]int64 `json:"readBy,omitempty"`
+	InjectedBy  map[string]int64 `json:"injectedBy,omitempty"`
+	InjectCount map[string]int   `json:"injectCount,omitempty"`
+}
+
+type readStateFile struct {
+	Version int                       `json:"version"`
+	Entries map[uint64]readStateEntry `json:"entries,omitempty"`
+}
+
 // Store is a thread-safe, bounded, JSONL-backed multi-reader inbox.
 type Store struct {
-	mu             sync.RWMutex
-	path           string
-	maxMsgs        int
-	nextID         uint64
-	msgs           []Message
-	idToIdx        map[uint64]int
-	codeToIdx      map[string]int
-	lastSize       int64
-	lastModTime    time.Time
-	lastInfo       os.FileInfo
-	lastSeqSize    int64
-	lastSeqModTime time.Time
-	lastSeqInfo    os.FileInfo
-	ver            atomic.Uint64
+	mu               sync.RWMutex
+	path             string
+	maxMsgs          int
+	nextID           uint64
+	msgs             []Message
+	idToIdx          map[uint64]int
+	codeToIdx        map[string]int
+	diskLines        int
+	lastSize         int64
+	lastModTime      time.Time
+	lastInfo         os.FileInfo
+	lastSeqSize      int64
+	lastSeqModTime   time.Time
+	lastSeqInfo      os.FileInfo
+	lastStateSize    int64
+	lastStateModTime time.Time
+	lastStateInfo    os.FileInfo
+	ver              atomic.Uint64
+}
+
+func (s *Store) statePath() string {
+	if s.path == "" {
+		return ""
+	}
+	return s.path + ".state.json"
+}
+
+func (s *Store) compactionSlack() int {
+	return min(64, max(8, s.maxMsgs/4))
+}
+
+func cloneInt64Map(src map[string]int64) map[string]int64 {
+	if len(src) == 0 {
+		return map[string]int64{}
+	}
+	out := make(map[string]int64, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneIntMap(src map[string]int) map[string]int {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
 }
 
 // Version returns a monotonically increasing counter bumped on every in-process
@@ -445,7 +493,7 @@ func (s *Store) isDiskUnchangedLocked() bool {
 	}
 	seqInfo, serr := os.Stat(s.seqPath())
 	if errors.Is(serr, os.ErrNotExist) {
-		return s.lastSeqInfo == nil
+		return s.lastSeqInfo == nil && s.stateUnchangedLocked()
 	}
 	if serr != nil {
 		return false
@@ -454,9 +502,106 @@ func (s *Store) isDiskUnchangedLocked() bool {
 		seqInfo.Size() == s.lastSeqSize &&
 		seqInfo.ModTime().Equal(s.lastSeqModTime) &&
 		os.SameFile(seqInfo, s.lastSeqInfo) {
+		return s.stateUnchangedLocked()
+	}
+	return s.readSeqLocked() <= s.nextID && s.stateUnchangedLocked()
+}
+
+func (s *Store) stateUnchangedLocked() bool {
+	p := s.statePath()
+	if p == "" {
 		return true
 	}
-	return s.readSeqLocked() <= s.nextID
+	info, err := os.Stat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return s.lastStateInfo == nil
+	}
+	if err != nil {
+		return false
+	}
+	return s.lastStateInfo != nil &&
+		info.Size() == s.lastStateSize &&
+		info.ModTime().Equal(s.lastStateModTime) &&
+		os.SameFile(info, s.lastStateInfo)
+}
+
+func (s *Store) recordStateStatLocked() {
+	p := s.statePath()
+	if p == "" {
+		return
+	}
+	if info, err := os.Stat(p); err == nil {
+		s.lastStateSize = info.Size()
+		s.lastStateModTime = info.ModTime()
+		s.lastStateInfo = info
+	} else {
+		s.lastStateSize = 0
+		s.lastStateModTime = time.Time{}
+		s.lastStateInfo = nil
+	}
+}
+
+func (s *Store) loadReadStateLocked() map[uint64]readStateEntry {
+	p := s.statePath()
+	if p == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	var sf readStateFile
+	if err := json.Unmarshal(raw, &sf); err != nil || sf.Version != 1 {
+		return nil
+	}
+	return sf.Entries
+}
+
+func (s *Store) writeReadStateLocked(msgs []Message) error {
+	p := s.statePath()
+	if p == "" {
+		return nil
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	entries := make(map[uint64]readStateEntry, len(msgs))
+	for _, m := range msgs {
+		entries[m.ID] = readStateEntry{
+			ReadBy:      m.ReadBy,
+			InjectedBy:  m.InjectedBy,
+			InjectCount: m.InjectCount,
+		}
+	}
+	data, err := json.Marshal(readStateFile{Version: 1, Entries: entries})
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".dodo-inbox-state-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := renameAtomic(tmpName, p); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // NormalizeRecipient canonicalizes a harness/reader identifier (strips leading "@" and lowercases).
@@ -527,10 +672,12 @@ func (s *Store) reloadLocked() error {
 		s.msgs = nil
 		s.idToIdx = nil
 		s.codeToIdx = nil
+		s.diskLines = 0
 		s.lastSize = 0
 		s.lastModTime = time.Time{}
 		s.lastInfo = nil
 		s.recordSeqStatLocked()
+		s.recordStateStatLocked()
 		s.ver.Add(1)
 		return nil
 	}
@@ -545,7 +692,7 @@ func (s *Store) syncIfDiskChanged() {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.mu.RLock()
-			empty := len(s.msgs) == 0 && s.lastInfo == nil
+			empty := len(s.msgs) == 0 && s.lastInfo == nil && s.stateUnchangedLocked()
 			s.mu.RUnlock()
 			if empty {
 				return
@@ -558,7 +705,8 @@ func (s *Store) syncIfDiskChanged() {
 		unchanged := s.lastInfo != nil &&
 			info.Size() == s.lastSize &&
 			info.ModTime().Equal(s.lastModTime) &&
-			os.SameFile(info, s.lastInfo)
+			os.SameFile(info, s.lastInfo) &&
+			s.stateUnchangedLocked()
 		s.mu.RUnlock()
 		if unchanged {
 			return
@@ -726,8 +874,11 @@ func (s *Store) Post(msg Message) (Message, error) {
 		trimmed := false
 		if len(candidate) > s.maxMsgs {
 			candidate = trimRetention(candidate, s.maxMsgs)
-			rewrite = true
 			trimmed = true
+		}
+		nextDiskLines := s.diskLines + 1
+		if nextDiskLines >= s.maxMsgs+s.compactionSlack() {
+			rewrite = true
 		}
 
 		if s.path != "" {
@@ -735,6 +886,7 @@ func (s *Store) Post(msg Message) (Message, error) {
 				if err := s.rewriteMsgsLocked(candidate); err != nil {
 					return err
 				}
+				nextDiskLines = len(candidate)
 			} else {
 				if err := s.appendFileLocked(msg); err != nil {
 					return err
@@ -744,6 +896,7 @@ func (s *Store) Post(msg Message) (Message, error) {
 				return err
 			}
 		}
+		s.diskLines = nextDiskLines
 		s.nextID = nextID
 		s.msgs = candidate
 		if trimmed || s.idToIdx == nil || s.codeToIdx == nil {
@@ -991,7 +1144,7 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 			return fmt.Errorf("inbox message not found: %s", strings.Join(missing, ", "))
 		}
 		if marked > 0 && s.path != "" {
-			if err := s.rewriteMsgsLocked(candidate); err != nil {
+			if err := s.writeReadStateLocked(candidate); err != nil {
 				marked = 0
 				return err
 			}
@@ -1358,12 +1511,14 @@ func (s *Store) loadLocked() error {
 	sc.Buffer(make([]byte, 0, 16*1024), 512*1024)
 	var loaded []Message
 	var maxID uint64
+	rawLines := 0
 	seen := map[uint64]bool{}
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
+		rawLines++
 		var m Message
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			continue
@@ -1380,6 +1535,15 @@ func (s *Store) loadLocked() error {
 			m.Code = legacyDerivedMessageCode(m)
 		}
 		loaded = append(loaded, m)
+	}
+	if stateEntries := s.loadReadStateLocked(); stateEntries != nil {
+		for i := range loaded {
+			if ent, ok := stateEntries[loaded[i].ID]; ok {
+				loaded[i].ReadBy = cloneInt64Map(ent.ReadBy)
+				loaded[i].InjectedBy = cloneInt64Map(ent.InjectedBy)
+				loaded[i].InjectCount = cloneIntMap(ent.InjectCount)
+			}
+		}
 	}
 	// Backfill ReplyToCode for legacy JSONL replies referencing numeric IDs.
 	codeByID := make(map[uint64]string, len(loaded))
@@ -1408,6 +1572,7 @@ func (s *Store) loadLocked() error {
 	if len(loaded) > s.maxMsgs {
 		loaded = trimRetention(loaded, s.maxMsgs)
 	}
+	s.diskLines = rawLines
 	s.msgs = loaded
 	s.rebuildIndexesLocked()
 	if maxID > s.nextID {
@@ -1428,6 +1593,7 @@ func (s *Store) recordDiskStatLocked() {
 		s.lastInfo = info
 	}
 	s.recordSeqStatLocked()
+	s.recordStateStatLocked()
 }
 
 func (s *Store) recordSeqStatLocked() {
@@ -1569,6 +1735,10 @@ func (s *Store) rewriteMsgsLocked(msgs []Message) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
+	if sp := s.statePath(); sp != "" {
+		_ = os.Remove(sp)
+	}
+	s.diskLines = len(msgs)
 	return nil
 }
 
