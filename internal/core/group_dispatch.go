@@ -1089,7 +1089,10 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 		focusPaths = groupFocusPathsWithRanges(d.workspaceRootForMember(job.dispatch.PaneUID), job.trigger.Attachments)
 	}
 	keywordQuery := strings.TrimSpace(job.trigger.Body)
-	skipHints := job.trigger.Intent == "summary" || job.trigger.Intent == group.IntentCritique || keywordQuery == ""
+	skipHints := job.trigger.Intent == "summary" ||
+		job.trigger.Intent == group.IntentCritique ||
+		job.trigger.Intent == group.IntentCallback ||
+		keywordQuery == ""
 	if err := a.sendTurnWithOptions(ctx, envelope, harness.PromptOptions{
 		FocusPaths:       focusPaths,
 		KeywordQuery:     keywordQuery,

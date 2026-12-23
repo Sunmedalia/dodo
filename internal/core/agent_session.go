@@ -1288,7 +1288,15 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	}
 	a.state = "ready"
 	a.appendSystemLocked("Switched to dodo (" + a.modelLabelLocked() + ")")
+	onSession := a.onNewGroupSession
+	onFullCompact := a.onFullCompact
 	a.mu.Unlock()
+	if onSession != nil {
+		onSession("")
+	}
+	if onFullCompact != nil {
+		onFullCompact()
+	}
 	if old != nil {
 		old.Close()
 	}
@@ -1910,6 +1918,16 @@ func (a *AgentController) RewindTo(ctx context.Context, checkpointID string) (st
 	} else {
 		a.AppendSystem(msg)
 	}
+	a.mu.RLock()
+	onCompact := a.onGroupCompact
+	onFullCompact := a.onFullCompact
+	a.mu.RUnlock()
+	if onCompact != nil {
+		onCompact()
+	}
+	if onFullCompact != nil {
+		onFullCompact()
+	}
 	if a.review != nil {
 		_ = a.review.RefreshFromGit(ctx)
 	}
@@ -1976,7 +1994,17 @@ func (a *AgentController) RewindToPoint(ctx context.Context, pt RewindPoint, res
 	if rewindErr == nil {
 		a.appendSystemLocked(msg)
 	}
+	onCompact := a.onGroupCompact
+	onFullCompact := a.onFullCompact
 	a.mu.Unlock()
+	if rewindErr == nil {
+		if onCompact != nil {
+			onCompact()
+		}
+		if onFullCompact != nil {
+			onFullCompact()
+		}
+	}
 
 	if filesRestored && a.review != nil {
 		_ = a.review.RefreshFromGit(ctx)
@@ -2540,6 +2568,12 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	})
 	if !installed {
 		return fmt.Errorf("agent controller is closed")
+	}
+	a.mu.RLock()
+	onFullCompact := a.onFullCompact
+	a.mu.RUnlock()
+	if onFullCompact != nil {
+		onFullCompact()
 	}
 	a.emitNotify()
 	return nil

@@ -151,13 +151,19 @@ func groupFocusPathsWithRanges(wsRoot string, refs []group.FileRef) []string {
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
+		if ref.StartLine > 100000000 {
+			continue
+		}
 		startLine := 0
 		spec := rel
-		if ref.StartLine > 0 && ref.StartLine <= 100000000 {
+		if ref.StartLine > 0 {
 			startLine = ref.StartLine
 			endLine := ref.EndLine
-			if endLine < startLine || endLine > 100000000 {
+			if endLine < startLine {
 				endLine = startLine
+			}
+			if endLine > 100000000 {
+				endLine = 100000000
 			}
 			if endLine == startLine {
 				spec = fmt.Sprintf("%s:L%d", rel, startLine)

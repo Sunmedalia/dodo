@@ -1043,3 +1043,285 @@ func TestInlineEchoMarkerAndAGYNoTriggerLineDuplication(t *testing.T) {
 		t.Fatalf("expected agy dispatch replied, got %+v", settled)
 	}
 }
+
+type capturingOptionsGroupRunner struct {
+	waitingGroupRunner
+	ctrl *AgentController
+	mu   sync.Mutex
+	opts []harness.PromptOptions
+}
+
+func (r *capturingOptionsGroupRunner) SendWithOptions(_ context.Context, _ string, opts harness.PromptOptions) error {
+	r.mu.Lock()
+	r.opts = append(r.opts, opts)
+	r.mu.Unlock()
+	if r.ctrl != nil {
+		r.ctrl.mu.Lock()
+		r.ctrl.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: "ok", Finished: true})
+		r.ctrl.mu.Unlock()
+	}
+	return nil
+}
+
+func (r *capturingOptionsGroupRunner) Send(_ context.Context, _ string, focusPaths []string) error {
+	r.mu.Lock()
+	r.opts = append(r.opts, harness.PromptOptions{FocusPaths: focusPaths})
+	r.mu.Unlock()
+	return nil
+}
+
+func TestNativeLifecycleSwitchResumeRewindClearDigest(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	wsDir := t.TempDir()
+	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
+	cfg.AgentSecrets = map[string]string{"anthropic": "sk-test"}
+	noRepo := false
+	cfg.NativeAgent.EnableRepoMap = &noRepo
+
+	m := NewWorkspaceManager(ManagerOptions{
+		Root:        wsDir,
+		Config:      cfg,
+		InboxPath:   filepath.Join(wsDir, "inbox.jsonl"),
+		SkipTermPTY: true,
+	})
+	t.Cleanup(m.Close)
+
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.Store().CreateGroup("lifecycle", "Track lifecycle invalidation", m.ActiveWorkspace().ID, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws := m.ActiveWorkspace()
+	attachedPane := ws.ActivePane()
+	attachedProv := &dedupCaptureProvider{}
+	attachedPane.Agent.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
+		return attachedProv, nil
+	})
+	attachedMem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
+		Group:  g.ID,
+		Pane:   attachedPane.UID,
+		Alias:  "attached",
+		Source: group.SourceAttached,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Turn 1 on attached pane so a persisted session & RewindPoint exist.
+	post1, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@attached turn one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disp := waitDispatchTerminal(t, e, post1.Dispatches[0].ID); disp.Status != group.DispatchReplied {
+		t.Fatalf("attached turn 1 failed: %+v", disp)
+	}
+	waitPaneIdle(t, attachedPane.Agent)
+
+	d := m.groups.dispatcher
+	attachedSessID := attachedPane.Agent.SessionID()
+	if attachedSessID == "" {
+		t.Fatal("expected non-empty SessionID after Turn 1")
+	}
+
+	// 1. RewindToPoint clears group session digest.
+	pts := attachedPane.Agent.ListRewindPoints()
+	if len(pts) == 0 {
+		t.Fatal("expected at least 1 rewind point")
+	}
+	d.recordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "s-rewind", "d-rewind")
+	if _, err := attachedPane.Agent.RewindToPoint(t.Context(), pts[0], false); err != nil {
+		t.Fatalf("RewindToPoint: %v", err)
+	}
+	if _, ok := d.sessionDigest(attachedMem.ID, attachedPane.UID); ok {
+		t.Fatal("expected RewindToPoint to clear group session digest")
+	}
+
+	// 2. ResumeSession clears group session digest.
+	d.recordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "s-resume", "d-resume")
+	if err := attachedPane.Agent.ResumeSession(attachedSessID); err != nil {
+		t.Fatalf("ResumeSession: %v", err)
+	}
+	if _, ok := d.sessionDigest(attachedMem.ID, attachedPane.UID); ok {
+		t.Fatal("expected ResumeSession to clear group session digest")
+	}
+
+	// 3. SwitchAgent clears group session digest.
+	d.recordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "s-switch", "d-switch")
+	if err := attachedPane.Agent.SwitchAgent(config.NativeAgentID); err != nil {
+		t.Fatalf("SwitchAgent: %v", err)
+	}
+	if _, ok := d.sessionDigest(attachedMem.ID, attachedPane.UID); ok {
+		t.Fatal("expected SwitchAgent to clear group session digest")
+	}
+
+	// 4. Spawned pane: ResumeSession clears digest WITHOUT wiping saved NativeSessionID, whereas SwitchAgent clears both.
+	spawnedPane, _ := m.newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{})
+	spawnedProv := &dedupCaptureProvider{}
+	spawnedPane.Agent.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
+		return spawnedProv, nil
+	})
+	spawnedMem, err := e.Store().AddMember(group.Member{
+		GroupID: g.ID,
+		Alias:   "spawned",
+		AgentID: config.NativeAgentID,
+		Source:  group.SourceSpawned,
+		PaneUID: spawnedPane.UID,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindGroupSession(e.Store(), d, spawnedMem, spawnedPane)
+
+	post2, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@spawned turn one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disp := waitDispatchTerminal(t, e, post2.Dispatches[0].ID); disp.Status != group.DispatchReplied {
+		t.Fatalf("spawned turn 1 failed: %+v", disp)
+	}
+	waitPaneIdle(t, spawnedPane.Agent)
+
+	spawnedSessID := spawnedPane.Agent.SessionID()
+	if spawnedSessID == "" {
+		t.Fatal("expected non-empty spawned SessionID")
+	}
+	d.recordSettledSession(g.ID, spawnedMem.ID, spawnedPane.UID, "s-sp-resume", "d-sp-resume")
+	if err := spawnedPane.Agent.ResumeSession(spawnedSessID); err != nil {
+		t.Fatalf("spawned ResumeSession: %v", err)
+	}
+	if _, ok := d.sessionDigest(spawnedMem.ID, spawnedPane.UID); ok {
+		t.Fatal("expected spawned ResumeSession to clear group session digest")
+	}
+	memState, err := e.Store().MemberMemory(spawnedMem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if memState.NativeSession != spawnedSessID {
+		t.Fatalf("ResumeSession wiped saved NativeSession: got %q, want %q", memState.NativeSession, spawnedSessID)
+	}
+
+	d.recordSettledSession(g.ID, spawnedMem.ID, spawnedPane.UID, "s-sp-switch", "d-sp-switch")
+	if err := spawnedPane.Agent.SwitchAgent(config.NativeAgentID); err != nil {
+		t.Fatalf("spawned SwitchAgent: %v", err)
+	}
+	if _, ok := d.sessionDigest(spawnedMem.ID, spawnedPane.UID); ok {
+		t.Fatal("expected spawned SwitchAgent to clear group session digest")
+	}
+	memStateAfterSwitch, err := e.Store().MemberMemory(spawnedMem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if memStateAfterSwitch.NativeSession != "" {
+		t.Fatalf("expected SwitchAgent to clear saved NativeSession, still got %q", memStateAfterSwitch.NativeSession)
+	}
+}
+
+func TestGroupFocusPathsWithRangesEdgeCases(t *testing.T) {
+	wsRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wsRoot, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsRoot, "src/app.go"), []byte("package src\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsRoot, "other.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsRoot, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsRoot, ".env:L1"), []byte("decoy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(wsRoot, "src/app.go"), filepath.Join(wsRoot, "alias_app.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	got := groupFocusPathsWithRanges(wsRoot, []group.FileRef{
+		{Path: "src/app.go", StartLine: 100000001, EndLine: 100000005}, // invalid StartLine > 100000000 -> skipped (NOT whole-file)
+		{Path: "src/app.go", StartLine: 10, EndLine: 20},
+		{Path: "src/app.go", StartLine: 80, EndLine: 90},
+		{Path: "alias_app.go"},                               // whole-file symlink alias after ranged ref -> deduplicated
+		{Path: "other.go", StartLine: 5, EndLine: 100000500}, // EndLine > 100000000 -> clamped to 100000000
+		{Path: ".env", StartLine: 1, EndLine: 1},
+		{Path: ".env:L1", StartLine: 1, EndLine: 1},
+		{Path: ".env:L1-L5", StartLine: 1, EndLine: 5},
+	})
+	want := []string{
+		"src/app.go:L10-L20",
+		"src/app.go:L80-L90",
+		"other.go:L5-L100000000",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("groupFocusPathsWithRanges mismatch:\ngot:  %#v\nwant: %#v", got, want)
+	}
+}
+
+func TestRunNativeIntentCallbackSkipsHints(t *testing.T) {
+	m := newTestGroupManager(t, t.TempDir())
+	orig, d, err := m.groupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := group.NewEngine(orig.Store(), nil)
+	g, err := e.Store().CreateGroup("cb-hints", "", m.ActiveWorkspace().ID, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := m.ActiveWorkspace().ActivePane()
+	runner := &capturingOptionsGroupRunner{ctrl: p.Agent}
+	p.Agent.mu.Lock()
+	p.Agent.runner = runner
+	p.Agent.providerID = "local"
+	p.Agent.model = "test"
+	p.Agent.mu.Unlock()
+
+	if _, err := e.Store().AddMember(group.Member{
+		GroupID: g.ID,
+		Alias:   "dodo",
+		AgentID: config.NativeAgentID,
+		Source:  group.SourceAttached,
+		PaneUID: p.UID,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	post, err := e.PostMessage(group.PostInput{
+		GroupRef: g.ID,
+		Body:     "@dodo Delegated batch completed: fix AlphaTarget",
+	})
+	if err != nil || len(post.Dispatches) != 1 {
+		t.Fatalf("post=%+v err=%v", post, err)
+	}
+	cbMsg := post.Message
+	cbMsg.SenderType = group.SenderSystem
+	cbMsg.Intent = group.IntentCallback
+	d.runNative(t.Context(), p.Agent, groupDispatchJob{
+		ctx:      t.Context(),
+		g:        g,
+		trigger:  cbMsg,
+		dispatch: post.Dispatches[0],
+	}, "<group_context/>", 5*time.Second)
+
+	disp := waitDispatchTerminal(t, e, post.Dispatches[0].ID)
+	if disp.Status != group.DispatchReplied {
+		t.Fatalf("callback dispatch failed: %+v", disp)
+	}
+	waitPaneIdle(t, p.Agent)
+
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.opts) != 1 {
+		t.Fatalf("expected 1 SendWithOptions call, got %d", len(runner.opts))
+	}
+	got := runner.opts[0]
+	if !got.SkipTaskGuide || !got.SkipRelatedFiles {
+		t.Fatalf("expected SkipTaskGuide=true and SkipRelatedFiles=true for IntentCallback, got %+v", got)
+	}
+}
