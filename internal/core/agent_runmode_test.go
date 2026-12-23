@@ -78,9 +78,15 @@ func waitForCond(t *testing.T, timeout time.Duration, desc string, fn func() boo
 }
 
 func TestAgentGoalLifecycleAndMutualExclusion(t *testing.T) {
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unlock()
+
 	prov := &runModeTestProvider{
 		handler: func(call int, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
 			if call == 1 {
+				<-release
 				raw, _ := json.Marshal(map[string]any{"action": "complete", "summary": "goal ok"})
 				emit(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "g1", ToolName: "goal_update"})
 				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "g1", ToolName: "goal_update", Args: raw})
@@ -98,6 +104,7 @@ func TestAgentGoalLifecycleAndMutualExclusion(t *testing.T) {
 	if err := ac.StartLoop(harness.LoopConfig{Prompt: "conflict", MaxIterations: 2}); err == nil {
 		t.Fatal("expected mutual exclusion error when starting Loop during active Goal")
 	}
+	unlock()
 	waitForCond(t, 5*time.Second, "goal completion", func() bool {
 		snap := ac.Snapshot()
 		return !snap.TurnActive && snap.Goal != nil && snap.Goal.Status == harness.GoalCompleted
