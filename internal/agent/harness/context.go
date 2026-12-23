@@ -386,8 +386,9 @@ func prunedResult(p llm.ContentPart, prior []llm.Message) string {
 }
 
 const (
-	prunedRelatedFilesHint   = "[pruned related_files hint]"
-	prunedSupersededDecision = "[pruned superseded group_decisions]"
+	prunedRelatedFilesHint         = "[pruned related_files hint]"
+	prunedSupersededDecision       = "[pruned superseded group_decisions]"
+	prunedSupersededRoundSummaries = "[pruned superseded group_round_summaries]"
 )
 
 var protectedEnvelopeTags = []string{
@@ -684,7 +685,8 @@ func findRelatedFilesBlockEnd(s string, afterHeader int, ranges [][2]int) int {
 	return len(s)
 }
 
-func hasLaterGroupDecisions(messages []llm.Message, fromIdx int) bool {
+func hasLaterGroupTag(messages []llm.Message, fromIdx int, tagName string) bool {
+	needle := "<" + tagName
 	for k := fromIdx; k < len(messages); k++ {
 		if messages[k].Role != llm.RoleUser {
 			continue
@@ -693,13 +695,13 @@ func hasLaterGroupDecisions(messages []llm.Message, fromIdx int) bool {
 			if p.Type != "text" && p.Type != "" {
 				continue
 			}
-			if !strings.Contains(p.Text, "<group_context ") || !strings.Contains(p.Text, "<group_decisions") {
+			if !strings.Contains(p.Text, "<group_context ") || !strings.Contains(p.Text, needle) {
 				continue
 			}
 			ranges := protectedTagRanges(p.Text)
 			pos := 0
 			for pos < len(p.Text) {
-				start, openEnd, end, ok := findTagOpenClose(p.Text, pos, "group_decisions")
+				start, openEnd, end, ok := findTagOpenClose(p.Text, pos, tagName)
 				if !ok {
 					break
 				}
@@ -711,6 +713,14 @@ func hasLaterGroupDecisions(messages []llm.Message, fromIdx int) bool {
 		}
 	}
 	return false
+}
+
+func hasLaterGroupDecisions(messages []llm.Message, fromIdx int) bool {
+	return hasLaterGroupTag(messages, fromIdx, "group_decisions")
+}
+
+func hasLaterGroupRoundSummaries(messages []llm.Message, fromIdx int) bool {
+	return hasLaterGroupTag(messages, fromIdx, "group_round_summaries")
 }
 
 func microCompactMessageAt(i int, messages []llm.Message) (llm.Message, int, bool) {
@@ -760,6 +770,7 @@ func microCompactMessageAt(i int, messages []llm.Message) (llm.Message, int, boo
 			return m, 0, false
 		}
 		pruneDecisions := hasLaterGroupDecisions(messages, i+1)
+		pruneSummaries := hasLaterGroupRoundSummaries(messages, i+1)
 		var newParts []llm.ContentPart
 		compacted := 0
 		for j, p := range m.Parts {
@@ -790,6 +801,13 @@ func microCompactMessageAt(i int, messages []llm.Message) (llm.Message, int, boo
 					var n int
 					txt, n = replaceXMLBlocksOutsideProtected(txt, "group_decisions", func(_, _ string) string {
 						return prunedSupersededDecision
+					})
+					partCount += n
+				}
+				if pruneSummaries && strings.Contains(txt, "<group_round_summaries") {
+					var n int
+					txt, n = replaceXMLBlocksOutsideProtected(txt, "group_round_summaries", func(_, _ string) string {
+						return prunedSupersededRoundSummaries
 					})
 					partCount += n
 				}

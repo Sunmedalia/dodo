@@ -529,6 +529,7 @@ func (m *WorkspaceManager) ClearGroup(ctx context.Context, groupRef string) (int
 		return 0, err
 	}
 	disp.clearGroupSessions(g.ID)
+	disp.clearGroupAutoCompact(g.ID)
 
 	members, err := eng.Store().ListMembers(g.ID)
 	var resetCount atomic.Int32
