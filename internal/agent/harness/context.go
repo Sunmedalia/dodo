@@ -422,14 +422,14 @@ func protectedTagRanges(s string) [][2]int {
 					searchFrom = afterIdx
 					continue
 				}
-				gtRel := strings.IndexByte(s[afterIdx:], '>')
-				if gtRel < 0 {
+				gt := findTagGT(s, afterIdx)
+				if gt < 0 {
 					break
 				}
 				if bestStart < 0 || cand < bestStart {
 					bestStart = cand
 					bestTag = tag
-					bestOpenEnd = afterIdx + gtRel + 1
+					bestOpenEnd = gt + 1
 				}
 				break
 			}
@@ -478,11 +478,11 @@ func findTagOpenClose(s string, startFrom int, tagName string) (start, openEnd, 
 			pos = afterIdx
 			continue
 		}
-		gtRel := strings.IndexByte(s[afterIdx:], '>')
-		if gtRel < 0 {
+		gt := findTagGT(s, afterIdx)
+		if gt < 0 {
 			return 0, 0, 0, false
 		}
-		openEnd = afterIdx + gtRel + 1
+		openEnd = gt + 1
 		closeRel := strings.Index(s[openEnd:], closeTag)
 		if closeRel < 0 {
 			return 0, 0, 0, false
@@ -686,9 +686,27 @@ func findRelatedFilesBlockEnd(s string, afterHeader int, ranges [][2]int) int {
 
 func hasLaterGroupDecisions(messages []llm.Message, fromIdx int) bool {
 	for k := fromIdx; k < len(messages); k++ {
+		if messages[k].Role != llm.RoleUser {
+			continue
+		}
 		for _, p := range messages[k].Parts {
-			if (p.Type == "text" || p.Type == "") && strings.Contains(p.Text, "<group_decisions>") {
-				return true
+			if p.Type != "text" && p.Type != "" {
+				continue
+			}
+			if !strings.Contains(p.Text, "<group_context ") || !strings.Contains(p.Text, "<group_decisions") {
+				continue
+			}
+			ranges := protectedTagRanges(p.Text)
+			pos := 0
+			for pos < len(p.Text) {
+				start, openEnd, end, ok := findTagOpenClose(p.Text, pos, "group_decisions")
+				if !ok {
+					break
+				}
+				if !overlapsProtectedRange(start, end, ranges) {
+					return true
+				}
+				pos = openEnd
 			}
 		}
 	}
@@ -727,14 +745,18 @@ func microCompactMessageAt(i int, messages []llm.Message) (llm.Message, int, boo
 		return llm.Message{Role: m.Role, Parts: newParts}, compacted, true
 
 	case llm.RoleUser:
-		isGroupEnv := false
+		hasGroupCtx := false
+		totalTextBytes := 0
 		for _, p := range m.Parts {
-			if (p.Type == "text" || p.Type == "") && strings.Contains(p.Text, "<group_context ") && len(p.Text) > microCompactMinBytes {
-				isGroupEnv = true
-				break
+			if p.Type != "text" && p.Type != "" {
+				continue
+			}
+			totalTextBytes += len(p.Text)
+			if strings.Contains(p.Text, "<group_context ") {
+				hasGroupCtx = true
 			}
 		}
-		if !isGroupEnv {
+		if !hasGroupCtx || totalTextBytes <= microCompactMinBytes {
 			return m, 0, false
 		}
 		pruneDecisions := hasLaterGroupDecisions(messages, i+1)
@@ -744,7 +766,6 @@ func microCompactMessageAt(i int, messages []llm.Message) (llm.Message, int, boo
 			if p.Type != "text" && p.Type != "" {
 				continue
 			}
-			origLen := len(p.Text)
 			txt := p.Text
 			partCount := 0
 
@@ -753,7 +774,7 @@ func microCompactMessageAt(i int, messages []llm.Message) (llm.Message, int, boo
 				txt, n = pruneRelatedFilesBlocks(txt)
 				partCount += n
 			}
-			if strings.Contains(txt, "<group_context ") && origLen > microCompactMinBytes {
+			if strings.Contains(txt, "<group_context ") {
 				if strings.Contains(txt, "<referenced_files") {
 					var n int
 					txt, n = replaceXMLBlocksOutsideProtected(txt, "referenced_files", func(block, _ string) string {
@@ -765,7 +786,7 @@ func microCompactMessageAt(i int, messages []llm.Message) (llm.Message, int, boo
 					})
 					partCount += n
 				}
-				if pruneDecisions && strings.Contains(txt, "<group_decisions>") {
+				if pruneDecisions && strings.Contains(txt, "<group_decisions") {
 					var n int
 					txt, n = replaceXMLBlocksOutsideProtected(txt, "group_decisions", func(_, _ string) string {
 						return prunedSupersededDecision

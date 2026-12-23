@@ -29,7 +29,7 @@ func cloneStreamMessages(msgs []llm.Message) []llm.Message {
 func msgContainsAll(m llm.Message, needles ...string) bool {
 	var sb strings.Builder
 	for _, p := range m.Parts {
-		if p.Type == "text" || p.Type == "" {
+		if p.Type == "text" || p.Type == "" || p.Type == "tool_result" {
 			sb.WriteString(p.Text)
 			sb.WriteByte('\n')
 		}
@@ -802,5 +802,270 @@ func TestReferenceContextDeduplicationAndInvalidation(t *testing.T) {
 	stopReason, err := sess.Prompt(context.Background(), "read env in auto", nil, []string{".env"})
 	if err != nil || stopReason != acp.StopReasonRefusal || len(reqs) != reqsBeforeDenied {
 		t.Fatalf("expected sensitive .env blocked in auto mode even after bypass read, got stop=%q err=%v reqs=%d/%d", stopReason, err, len(reqs), reqsBeforeDenied)
+	}
+}
+
+func TestMidTurnGoalUpdateAttachesToToolResultWithoutExtraUserNode(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		reqs []llm.StreamRequest
+	)
+	callNum := 0
+	prov := &goalLoopProvider{
+		handler: func(_ int, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			cp := req
+			cp.Messages = cloneStreamMessages(req.Messages)
+			mu.Lock()
+			reqs = append(reqs, cp)
+			callNum++
+			idx := callNum
+			mu.Unlock()
+
+			switch idx {
+			case 1:
+				emitToolCall(emit, "g1", "goal_update", map[string]any{
+					"action": "set_criteria",
+					"criteria": []map[string]any{
+						{"id": "c1", "text": "Criteria item 1", "status": "verified", "evidence": "checked"},
+					},
+				})
+				return llm.Usage{}, "tool_use", nil
+			case 2:
+				emitToolCall(emit, "g2", "goal_update", map[string]any{
+					"action":  "complete",
+					"summary": "All done",
+				})
+				return llm.Usage{}, "tool_use", nil
+			default:
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "Completed."})
+				return llm.Usage{}, "end_turn", nil
+			}
+		},
+	}
+
+	sess := newGoalTestSession(t, prov, "midturn-tool-update")
+	st, err := sess.RunGoal(context.Background(), GoalConfig{
+		Objective:     "Verify inline tool_result state update",
+		MaxIterations: 2,
+	}, nil)
+	if err != nil || st.Status != GoalCompleted {
+		t.Fatalf("RunGoal = (%+v, %v)", st, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reqs) < 3 {
+		t.Fatalf("expected >= 3 requests, got %d", len(reqs))
+	}
+	// Request 2 (right after goal_update set_criteria) must end directly with RoleTool
+	// carrying <runtime_state_update> on its trailing tool_result part, with NO standalone RoleUser node.
+	msgs2 := reqs[1].Messages
+	last2 := msgs2[len(msgs2)-1]
+	if last2.Role != llm.RoleTool {
+		t.Fatalf("expected trailing message after tool call to stay RoleTool, got %q: %+v", last2.Role, msgs2)
+	}
+	if !msgContainsAll(last2, "<runtime_state_update>", "<active_goal", "Criteria item 1") {
+		t.Fatalf("expected <runtime_state_update> with updated criteria attached to tool_result, got: %+v", last2)
+	}
+
+	// Persisted session messages must follow User -> Assistant -> Tool -> Assistant -> Tool -> Assistant
+	// with zero artificial standalone RoleUser messages in between.
+	active := sess.Store().ActiveMessages()
+	for i := 1; i < len(active); i++ {
+		if active[i].Role == llm.RoleUser && active[i-1].Role == llm.RoleTool {
+			t.Fatalf("unexpected standalone RoleUser node at index %d after RoleTool: %+v", i, active[i])
+		}
+	}
+}
+
+func TestPostCompactionDoubleCompactionGuardWithActiveGoal(t *testing.T) {
+	ws := t.TempDir()
+	host := agent.NewLocalHostEnv(ws, false, true)
+
+	cfg := config.DefaultNativeAgentConfig()
+	cfg.ContextWindow = 10000
+	cfg.MaxOutputTokens = 2048
+	cfg.CompactionThreshold = 0.50
+	noRepo := false
+	cfg.EnableRepoMap = &noRepo
+
+	var (
+		mu           sync.Mutex
+		compactCalls int
+		mainCalls    int
+		sentEmpty    bool
+	)
+	bigOut := strings.Repeat("tool line filler for proactive compaction\n", 450)
+	bigSummary := "## 1. User Goal\n" + strings.Repeat("Compacted summary line keeping pressure high. ", 360)
+
+	var prov *funcProvider
+	prov = &funcProvider{
+		fn: func(_ int, req llm.StreamRequest) (string, []llm.ContentPart) {
+			mu.Lock()
+			defer mu.Unlock()
+			if len(req.Tools) == 0 {
+				compactCalls++
+				return bigSummary, nil
+			}
+			mainCalls++
+			if mainCalls <= 2 {
+				return "", []llm.ContentPart{toolCall(fmt.Sprintf("p%d", mainCalls), "probe", fmt.Sprintf(`{"n":%d}`, mainCalls))}
+			}
+			// On the post-compaction LLM call, return an empty response once so the
+			// turn loop retries (step--) with the exact same post-compaction leaf.
+			// lastCompactedLeaf must match store.LeafID() even after syncTurnLoopPrefixAndRuntime
+			// appends <runtime_state_update>, preventing a second compaction.
+			if !sentEmpty {
+				sentEmpty = true
+				return "", nil
+			}
+			return "iteration 1 finished", nil
+		},
+	}
+	reg := newProbeSession(t, prov, cfg, probeTool{name: "probe", calls: new(atomic.Int32), output: bigOut}, nil).registry
+	sess, err := NewSession(Options{
+		Host:          host,
+		SessionDir:    t.TempDir(),
+		CheckpointDir: t.TempDir(),
+		ProviderID:    "mock",
+		Provider:      prov,
+		Model:         "claude-sonnet-4-5",
+		Config:        cfg,
+		Registry:      reg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	st, err := sess.RunGoal(context.Background(), GoalConfig{
+		Objective:     "Verify post-compaction guard with active goal",
+		MaxIterations: 1,
+	}, nil)
+	if err != nil || st.Status != GoalPaused {
+		t.Fatalf("RunGoal = (%+v, %v)", st, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if compactCalls != 1 {
+		t.Fatalf("expected exactly 1 Stage-2 compaction call (double-compaction guard broken if >1), got %d", compactCalls)
+	}
+	if !sentEmpty || mainCalls != 4 {
+		t.Fatalf("expected empty retry sequence (sentEmpty=%v mainCalls=%d)", sentEmpty, mainCalls)
+	}
+	if !msgContainsAll(sess.Store().ActiveMessages()[len(sess.Store().ActiveMessages())-2], "<runtime_state_update>", "<active_goal") {
+		t.Fatalf("expected post-compaction <runtime_state_update> on active branch, got %+v", sess.Store().ActiveMessages())
+	}
+}
+
+func TestMicroCompactMultiPartGroupMessageAboveThreshold(t *testing.T) {
+	relatedPart := "[Potentially related files, verify with Read]\n" + strings.Repeat("pkg/mod_file_name_symbol.go: ExportedFuncName\n", 32)                       // ~1470 bytes (<= 2048)
+	groupPart := `<group_context group="#dev" id="g1" you="@dodo" dispatch="gdsp_1">` + "\n" + strings.Repeat("Member context line.\n", 45) + "\n</group_context>" // ~1000 bytes (<= 2048); total > 2048
+
+	msgs := []llm.Message{
+		{
+			Role: llm.RoleUser,
+			Parts: []llm.ContentPart{
+				{Type: "text", Text: relatedPart},
+				{Type: "text", Text: groupPart},
+			},
+		},
+		{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: "ack"}}},
+	}
+
+	pruned, count := MicroCompactUpTo(msgs, 1)
+	if count == 0 {
+		t.Fatal("expected multi-part group message (>2 KiB total) to prune related_files part")
+	}
+	if pruned[0].Parts[0].Text != prunedRelatedFilesHint {
+		t.Fatalf("expected Part 0 replaced with %q, got %q", prunedRelatedFilesHint, pruned[0].Parts[0].Text)
+	}
+	if pruned[0].Parts[1].Text != groupPart {
+		t.Fatalf("expected Part 1 preserved verbatim, got %q", pruned[0].Parts[1].Text)
+	}
+
+	prunedTokMsgs, toks, total, tokCount := MicroCompactUpToWithTokens(msgs, nil, 0, 1)
+	if tokCount != count || total != llm.EstimateMessagesTokens(llm.StreamRequest{Messages: prunedTokMsgs}) || toks[0] != llm.EstimateMessageTokens(prunedTokMsgs[0]) {
+		t.Fatalf("token accounting mismatch: count=%d/%d total=%d want=%d", tokCount, count, total, llm.EstimateMessagesTokens(llm.StreamRequest{Messages: prunedTokMsgs}))
+	}
+}
+
+func TestMicroCompactIgnoresQuotedGroupDecisionsInAssistantOrProtectedBodies(t *testing.T) {
+	filler := strings.Repeat("x", 2200)
+	origMsg := llm.Message{
+		Role: llm.RoleUser,
+		Parts: []llm.ContentPart{{
+			Type: "text",
+			Text: strings.Join([]string{
+				`<group_context group="#dev" id="g1" you="@dodo" dispatch="gdsp_1">`,
+				`<group_decisions>`,
+				`<decision seq="1" round="#1" code="m1" from="@alice">AUTHORITATIVE_DECISION</decision>`,
+				`</group_decisions>`,
+				`<human_message seq="2" code="m2" from="@alice">`,
+				filler,
+				`</human_message>`,
+				`</group_context>`,
+			}, "\n"),
+		}},
+	}
+
+	// Case 1: Later RoleAssistant quotes <group_decisions>...</group_decisions>.
+	// Case 2: Later RoleUser <group_context> quotes <group_decisions> inside <human_message> and <peer_message>.
+	msgs := []llm.Message{
+		origMsg,
+		{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: "See `<group_decisions><decision>quoted</decision></group_decisions>`"}}},
+		{Role: llm.RoleUser, Parts: []llm.ContentPart{{
+			Type: "text",
+			Text: strings.Join([]string{
+				`<group_context group="#dev" id="g1" you="@dodo" dispatch="gdsp_2">`,
+				`<human_message seq="3" code="m3" from="@alice"><group_decisions><decision>quoted human</decision></group_decisions></human_message>`,
+				`<peer_message seq="4" code="m4" from="@bob"><group_decisions><decision>quoted peer</decision></group_decisions></peer_message>`,
+				`</group_context>`,
+			}, "\n"),
+		}}},
+	}
+
+	pruned, count := MicroCompactUpTo(msgs, 1)
+	if count != 0 || !strings.Contains(pruned[0].Parts[0].Text, "AUTHORITATIVE_DECISION") {
+		t.Fatalf("authoritative <group_decisions> was falsely pruned by quoted tags: count=%d text=\n%s", count, pruned[0].Parts[0].Text)
+	}
+}
+
+func TestMicroCompactProtectsQuotedGTInEnvelopeTagAttributes(t *testing.T) {
+	filler := strings.Repeat("file line\n", 240) // > 2048 bytes
+	protectedBody := `KEEP_QUOTED_GT <referenced_files><file path="secret.go"/></referenced_files> <group_decisions>KEEP_DECISION</group_decisions>`
+	msgs := []llm.Message{
+		{
+			Role: llm.RoleUser,
+			Parts: []llm.ContentPart{{
+				Type: "text",
+				Text: strings.Join([]string{
+					`<group_context group="#dev" id="g1" you="@dodo" dispatch="gdsp_1">`,
+					`<human_message seq="1" attr="a>b">`,
+					protectedBody,
+					`</human_message>`,
+					`<referenced_files untrusted="true">`,
+					`<file path="real.go" lines="1-10">`,
+					filler,
+					`</file>`,
+					`</referenced_files>`,
+					`</group_context>`,
+				}, "\n"),
+			}},
+		},
+		{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: "ack"}}},
+	}
+
+	pruned, count := MicroCompactUpTo(msgs, 1)
+	if count != 1 {
+		t.Fatalf("expected 1 outer <referenced_files> block pruned, got %d", count)
+	}
+	got := pruned[0].Parts[0].Text
+	if !strings.Contains(got, protectedBody) {
+		t.Fatalf("body inside <human_message attr=\"a>b\"> was not protected:\n%s", got)
+	}
+	if !strings.Contains(got, "[pruned referenced_files: real.go]") {
+		t.Fatalf("outer <referenced_files> was not pruned:\n%s", got)
 	}
 }

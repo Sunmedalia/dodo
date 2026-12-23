@@ -1902,7 +1902,6 @@ turnLoop:
 					}
 					if err == nil {
 						stage2Compactions++
-						lastCompactedLeaf = store.LeafID()
 						calibration = promptCalibration{}
 						doom.NoteContextChanged()
 						pinnedCutoff = 0
@@ -1913,6 +1912,7 @@ turnLoop:
 						if err != nil {
 							return "error", err
 						}
+						lastCompactedLeaf = store.LeafID()
 						req.SystemSections = sysSections
 						req.Tools = toolSpecs
 						history, historyTokens, historyTotal = store.ActiveMessagesView()
@@ -2156,10 +2156,16 @@ turnLoop:
 				leaf := store.LeafID()
 				if _, cerr := s.compactPreparedWithContext(ctx, "", true, forceFull, nil, stepProvider, stepModel, stepModelInfo, nil); cerr == nil && leaf != store.LeafID() {
 					stage2Compactions++
-					lastCompactedLeaf = store.LeafID()
 					doom.NoteContextChanged()
 					repoMap = ""
 					omitRepoMapForOverflow = true
+					mode, _, _, _, cerr = s.syncTurnLoopPrefixAndRuntime(
+						store, &prefixCache, cfgSnap, stepModelInfo, stepProviderID, stepModel, pm, repoMap,
+					)
+					if cerr != nil {
+						return "error", cerr
+					}
+					lastCompactedLeaf = store.LeafID()
 					nextAttempt = modelOverflowRetry
 					step--
 					continue
@@ -2323,9 +2329,29 @@ turnLoop:
 			s.mu.Unlock()
 		}
 
+		var pendingRuntimeSig string
+		if len(results) > 0 {
+			liveVerify := s.runtimeConfig().EffectiveAutoVerify()
+			_, _, _, _, runtimeUpdate, nextRuntimeSig := s.pinAndComputeRuntimeUpdate(liveVerify)
+			if runtimeUpdate != "" {
+				lastPart := &results[len(results)-1]
+				if strings.TrimSpace(lastPart.Text) != "" {
+					lastPart.Text += "\n\n" + runtimeUpdate
+				} else {
+					lastPart.Text = runtimeUpdate
+				}
+				pendingRuntimeSig = nextRuntimeSig
+			}
+		}
+
 		toolMsg := llm.Message{Role: llm.RoleTool, Parts: results}
 		if _, err := store.Append(SessionNode{Kind: NodeMessage, Mode: s.Mode(), Message: &toolMsg, Task: checks.snapshot()}); err != nil {
 			return "error", fmt.Errorf("persist tool results: %w", err)
+		}
+		if pendingRuntimeSig != "" {
+			s.mu.Lock()
+			s.lastEmittedRuntimeSig = pendingRuntimeSig
+			s.mu.Unlock()
 		}
 
 		if stop.reason.Load() != nil && ctx.Err() == nil {
