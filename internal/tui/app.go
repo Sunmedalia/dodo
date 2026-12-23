@@ -95,9 +95,55 @@ func (f FocusTarget) Label() string {
 	}
 }
 
+type clickActionKind uint8
+
+const (
+	clickActionFunc clickActionKind = iota
+	clickActionToggleTranscriptBlock
+	clickActionCopyCodeBlock
+	clickActionScrollTranscriptBottom
+	clickActionSwitchWorkspaceTab
+	clickActionCloseWorkspaceTab
+)
+
 type clickTarget struct {
-	rect core.Rect
-	fn   func()
+	rect  core.Rect
+	fn    func()
+	kind  clickActionKind
+	id    string
+	extra string
+	arg1  int
+	arg2  int
+	view  *agentPaneView
+	agent *core.AgentController
+}
+
+func (c clickTarget) run(a *App) {
+	switch c.kind {
+	case clickActionToggleTranscriptBlock:
+		if c.view != nil && c.agent != nil {
+			c.view.toggleWithJump(c.agent, c.id, false)
+		}
+	case clickActionCopyCodeBlock:
+		lbl := "code block"
+		if c.extra != "" {
+			lbl = c.extra + " code block"
+		}
+		a.copyToClipboard(c.id, lbl)
+	case clickActionScrollTranscriptBottom:
+		if c.view != nil {
+			c.view.scrollLines = 0
+			c.view.selected = ""
+		}
+	case clickActionSwitchWorkspaceTab:
+		a.switchWorkspaceTab(c.arg1, c.arg2)
+	case clickActionCloseWorkspaceTab:
+		a.closeWorkspaceTab(c.arg1, c.arg2)
+	default:
+		if c.fn != nil {
+			c.fn()
+		}
+	}
 }
 
 type scrollbarTarget struct {
@@ -337,8 +383,10 @@ type App struct {
 	resumeSeq         uint64
 
 	// Per-pane visual attention rings & desktop notification emitter (OSC 9/99/777)
-	attention    paneAttentionTracker
-	notifyWriter io.Writer // optional override for deterministic tests
+	attention          paneAttentionTracker
+	attnFocusedScratch map[int]bool
+	attnVisibleScratch map[int]bool
+	notifyWriter       io.Writer // optional override for deterministic tests
 
 	// Automatic fsnotify config watcher & non-destructive error banner state
 	cfgWatcher               *config.ConfigWatcher
@@ -3180,11 +3228,15 @@ func (a *App) reconcileFocus() {
 }
 
 func (a *App) registerClick(r core.Rect, fn func()) {
-	if r.W > 0 && r.H > 0 && fn != nil {
+	a.registerClickTarget(clickTarget{rect: r, fn: fn})
+}
+
+func (a *App) registerClickTarget(t clickTarget) {
+	if t.rect.W > 0 && t.rect.H > 0 && (t.kind != clickActionFunc || t.fn != nil) {
 		if a.inPopupRender {
-			a.popupClicks = append(a.popupClicks, clickTarget{rect: r, fn: fn})
+			a.popupClicks = append(a.popupClicks, t)
 		} else {
-			a.clicks = append(a.clicks, clickTarget{rect: r, fn: fn})
+			a.clicks = append(a.clicks, t)
 		}
 	}
 }

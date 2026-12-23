@@ -152,6 +152,23 @@ type imageSender interface {
 	SendWithImages(ctx context.Context, prompt string, focusPaths []string, images []ImageAttachment) error
 }
 
+type cachedAgentModelMeta struct {
+	cfgVersion     uint64
+	providerID     string
+	model          string
+	contextWindow  int
+	resolvedCtxWin int
+	fallbackWindow int
+	hasPricing     bool
+}
+
+type cachedItemsSnap struct {
+	ver      uint64
+	srcPtr   *TranscriptItem
+	lastItem TranscriptItem
+	items    []TranscriptItem // immutable, capacity-capped [:n:n]
+}
+
 // AgentController provides the conversation & tool-execution state machine
 // backed by Dodo's built-in agent (dodo).
 type AgentController struct {
@@ -176,6 +193,9 @@ type AgentController struct {
 	completedAt     time.Time
 	allowedRules    map[string]bool
 	items           []TranscriptItem
+	itemsVer        uint64
+	itemsSnap       atomic.Pointer[cachedItemsSnap]
+	modelMetaCache  atomic.Pointer[cachedAgentModelMeta]
 	plan            []acp.PlanEntry
 	goalState       *harness.GoalState
 	loopState       *harness.LoopState
@@ -461,6 +481,7 @@ func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool
 			it.Collapsed = thinkMode == config.ThinkingDisplayCollapsed
 		}
 	}
+	a.markItemsDirtyLocked()
 	if !a.isNative {
 		if agCfg, ok := cfg.Agents[a.agentID]; ok {
 			a.agentName = agCfg.EffectiveName(a.agentID)
@@ -999,29 +1020,76 @@ func (a *AgentController) KeyState() AgentKeyState {
 	}
 }
 
+func (a *AgentController) markItemsDirtyLocked() {
+	a.itemsVer++
+}
+
 func (a *AgentController) Snapshot() AgentSnapshot {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	items := make([]TranscriptItem, len(a.items))
-	copy(items, a.items)
+	var srcPtr *TranscriptItem
+	var lastItem TranscriptItem
+	if n := len(a.items); n > 0 {
+		srcPtr = &a.items[0]
+		lastItem = a.items[n-1]
+	}
+	var items []TranscriptItem
+	if cached := a.itemsSnap.Load(); cached != nil &&
+		cached.ver == a.itemsVer &&
+		len(cached.items) == len(a.items) &&
+		cached.srcPtr == srcPtr &&
+		(len(a.items) == 0 || cached.lastItem == lastItem) {
+		items = cached.items
+	} else {
+		if len(a.items) > 0 {
+			items = make([]TranscriptItem, len(a.items))
+			copy(items, a.items)
+			items = items[:len(items):len(items)]
+		}
+		a.itemsSnap.Store(&cachedItemsSnap{
+			ver:      a.itemsVer,
+			srcPtr:   srcPtr,
+			lastItem: lastItem,
+			items:    items,
+		})
+	}
 	plan := make([]acp.PlanEntry, len(a.plan))
 	copy(plan, a.plan)
 	perms := make([]*PendingPermission, len(a.permissions))
 	copy(perms, a.permissions)
 	queued := append(append([]string(nil), a.steering...), a.followUps...)
-	provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
 	ctxWin := a.contextWindow
 	var fallbackWindow int
 	var hasPricing bool
 	if a.isNative {
-		na := a.cfg.NativeAgent
-		info := llm.ResolveModelInfoWithOverrides(a.model, provCfg, na.ContextWindow, na.MaxOutputTokens)
-		hasPricing = info.HasPricing()
-		if ctxWin <= 0 && a.model != "" {
-			ctxWin = llm.KnownContextWindow(a.model, provCfg, na.ContextWindow)
-			if ctxWin <= 0 {
-				fallbackWindow = info.ContextWindow
+		if mc := a.modelMetaCache.Load(); mc != nil &&
+			mc.cfgVersion == a.cfgVersion &&
+			mc.providerID == a.providerID &&
+			mc.model == a.model &&
+			mc.contextWindow == a.contextWindow {
+			ctxWin = mc.resolvedCtxWin
+			fallbackWindow = mc.fallbackWindow
+			hasPricing = mc.hasPricing
+		} else {
+			provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
+			na := a.cfg.NativeAgent
+			info := llm.ResolveModelInfoWithOverrides(a.model, provCfg, na.ContextWindow, na.MaxOutputTokens)
+			hasPricing = info.HasPricing()
+			if ctxWin <= 0 && a.model != "" {
+				ctxWin = llm.KnownContextWindow(a.model, provCfg, na.ContextWindow)
+				if ctxWin <= 0 {
+					fallbackWindow = info.ContextWindow
+				}
 			}
+			a.modelMetaCache.Store(&cachedAgentModelMeta{
+				cfgVersion:     a.cfgVersion,
+				providerID:     a.providerID,
+				model:          a.model,
+				contextWindow:  a.contextWindow,
+				resolvedCtxWin: ctxWin,
+				fallbackWindow: fallbackWindow,
+				hasPricing:     hasPricing,
+			})
 		}
 	}
 	return AgentSnapshot{
@@ -1251,6 +1319,7 @@ func (a *AgentController) Clear() error {
 	a.draft = ""
 	a.allowedRules = map[string]bool{}
 	a.items = nil
+	a.markItemsDirtyLocked()
 	a.plan = nil
 	a.lastError = ""
 	a.state = "ready"
@@ -1674,6 +1743,7 @@ func (a *AgentController) RewindTo(ctx context.Context, checkpointID string) (st
 		lineage := nr.sess.Store().ActiveLineageNodes()
 		a.mu.Lock()
 		a.items = nil
+		a.markItemsDirtyLocked()
 		a.draft = ""
 		a.replayLineageLocked(lineage)
 		a.appendSystemLocked(msg)
@@ -1741,6 +1811,7 @@ func (a *AgentController) RewindToPoint(ctx context.Context, pt RewindPoint, res
 	lineage := nr.sess.Store().ActiveLineageNodes()
 	a.mu.Lock()
 	a.items = nil
+	a.markItemsDirtyLocked()
 	a.draft = ""
 	a.replayLineageLocked(lineage)
 	if rewindErr == nil {
@@ -2081,6 +2152,7 @@ func (a *AgentController) SetThinkingDisplay(mode string) error {
 			it.Collapsed = mode == config.ThinkingDisplayCollapsed
 		}
 	}
+	a.markItemsDirtyLocked()
 	a.mu.Unlock()
 	a.emitNotify()
 	return nil
@@ -2107,6 +2179,9 @@ func (a *AgentController) ToggleLatestThinking() bool {
 				break
 			}
 		}
+	}
+	if toggled {
+		a.markItemsDirtyLocked()
 	}
 	a.mu.Unlock()
 	if toggled {
@@ -2135,6 +2210,7 @@ func (a *AgentController) ToggleAllThinking() (expanded bool, count int) {
 				a.items[i].Collapsed = !expanded
 			}
 		}
+		a.markItemsDirtyLocked()
 	}
 	a.mu.Unlock()
 	if count > 0 {
@@ -2144,6 +2220,7 @@ func (a *AgentController) ToggleAllThinking() (expanded bool, count int) {
 }
 
 func (a *AgentController) finishOpenThinkingLocked(ui config.AgentUIConfig) {
+	changed := false
 	for i := range a.items {
 		it := &a.items[i]
 		if it.Kind == ItemThinking && !it.Finished {
@@ -2154,7 +2231,11 @@ func (a *AgentController) finishOpenThinkingLocked(ui config.AgentUIConfig) {
 			if !it.Manual {
 				it.Collapsed = ui.EffectiveThinkingDisplay() != config.ThinkingDisplayExpanded
 			}
+			changed = true
 		}
+	}
+	if changed {
+		a.markItemsDirtyLocked()
 	}
 }
 
@@ -2279,6 +2360,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.mode = nr.sess.Mode()
 		a.resetUsageLocked()
 		a.items = nil
+		a.markItemsDirtyLocked()
 		a.draft = ""
 		a.allowedRules = map[string]bool{}
 		a.state = "ready"
@@ -2365,6 +2447,7 @@ func (a *AgentController) replayLineageLocked(lineage []harness.SessionNode) {
 					if p.IsError {
 						a.items[idx].Collapsed = false
 					}
+					a.markItemsDirtyLocked()
 				} else {
 					title := toolName
 					if title == "" {
@@ -2424,6 +2507,7 @@ func (a *AgentController) ToggleItem(id string) {
 		if (id == "" || a.items[i].ID == id) && (a.items[i].Kind == ItemThinking || a.items[i].Kind == ItemToolCall) {
 			a.items[i].Manual = true
 			a.items[i].Collapsed = !a.items[i].Collapsed
+			a.markItemsDirtyLocked()
 			break
 		}
 	}
@@ -2452,6 +2536,7 @@ func (a *AgentController) appendItemLocked(it TranscriptItem) {
 		it.ID = fmt.Sprintf("msg-%d", a.seq)
 	}
 	a.items = append(a.items, it)
+	a.markItemsDirtyLocked()
 }
 
 func (a *AgentController) appendDeltaLocked(kind ItemKind, text, stepID string) {
@@ -2460,6 +2545,7 @@ func (a *AgentController) appendDeltaLocked(kind ItemKind, text, stepID string) 
 	}
 	if n := len(a.items); n > 0 && a.items[n-1].Kind == kind && a.items[n-1].StepID == stepID && !a.items[n-1].Finished {
 		a.items[n-1].Text += text
+		a.markItemsDirtyLocked()
 		return
 	}
 	a.appendItemLocked(TranscriptItem{
@@ -2489,6 +2575,7 @@ func (a *AgentController) upsertToolCallLocked(id, name, title, status, detail s
 			if durMs > 0 {
 				a.items[i].DurationMs = durMs
 			}
+			a.markItemsDirtyLocked()
 			return &a.items[i]
 		}
 	}

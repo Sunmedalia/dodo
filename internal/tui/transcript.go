@@ -30,6 +30,7 @@ type cachedExplorationGroup struct {
 	durLabel  string
 	activeKey string
 	expanded  bool
+	width     int
 	palette   Palette
 	ascii     bool
 	rows      []renderedLine
@@ -470,7 +471,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			dirtyStart = lineIdx
 		}
 	}
-	if v.cache == nil || v.cacheWidth != w || v.cacheASCII != a.ascii || v.cacheTimestamps != showTS || v.cacheThinking != thinkMode {
+	if v.cache == nil || v.cacheASCII != a.ascii || v.cacheTimestamps != showTS || v.cacheThinking != thinkMode {
 		v.cache = map[string]cachedBlock{}
 		v.groupCache = map[string]cachedExplorationGroup{}
 		v.cacheWidth = w
@@ -479,10 +480,11 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		v.cacheTimestamps = showTS
 		v.cacheThinking = thinkMode
 		markDirty(0)
-	} else if v.cachePalette != a.palette {
-		// Palette-only change (e.g. live theme preview): keep cached blocks so
-		// off-screen history does not synchronously re-parse/re-highlight on
-		// every arrow key; only visible blocks re-render on demand below.
+	} else if v.cacheWidth != w || v.cachePalette != a.palette {
+		// Width or palette change: keep cached blocks so off-screen history
+		// does not synchronously re-parse/re-wrap/re-highlight on resize or
+		// live theme preview; only visible blocks re-render on demand below.
+		v.cacheWidth = w
 		v.cachePalette = a.palette
 		markDirty(0)
 	}
@@ -494,7 +496,11 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	}
 	v.blocks = v.blocks[:0]
 	v.copyTargets = v.copyTargets[:0]
-	blocks := make([]transcriptBlock, 0, len(snap.Items)+8)
+	blocks := v.scratchBlocks[:0]
+	defer func() {
+		clear(blocks[len(blocks):cap(blocks)])
+		v.scratchBlocks = blocks
+	}()
 	total := 0
 	estStart := max(0, v.lastTotal-r.H-v.scrollLines)
 	estEnd := estStart + r.H
@@ -637,8 +643,18 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			lastDur:       dur,
 		}
 	}
-	seenIDs := make(map[string]struct{}, len(snap.Items))
-	seenGroups := make(map[string]struct{})
+	if v.scratchSeenIDs == nil {
+		v.scratchSeenIDs = make(map[string]struct{}, len(snap.Items))
+	} else {
+		clear(v.scratchSeenIDs)
+	}
+	seenIDs := v.scratchSeenIDs
+	if v.scratchSeenGroups == nil {
+		v.scratchSeenGroups = make(map[string]struct{})
+	} else {
+		clear(v.scratchSeenGroups)
+	}
+	seenGroups := v.scratchSeenGroups
 	lastVisibleAnimating := false
 	item := func(it core.TranscriptItem, inGroup bool, groupLast bool) {
 		seenIDs[it.ID] = struct{}{}
@@ -656,8 +672,8 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		streaming := it.Kind == core.ItemAssistant && lastAssistantID != "" && it.ID == lastAssistantID
 		live := it.ToolStatus == "running" || (it.Kind == core.ItemThinking && !it.Finished)
 		b, ok := v.cache[it.ID]
-		deferRecolor := ok && b.item == it && b.streaming == streaming && b.width == renderW && b.palette != a.palette &&
-			(total+len(b.rows) < estStart-12 || total > estEnd+12)
+		staleVisual := ok && b.item == it && b.streaming == streaming && (b.palette != a.palette || b.width != renderW)
+		deferRender := staleVisual && (total+len(b.rows) < estStart-12 || total > estEnd+12)
 		switch {
 		case ok && b.item == it && b.streaming == streaming && b.width == renderW && b.palette == a.palette:
 			// Exact match: if this is a live running tool or unfinished thinking block,
@@ -678,9 +694,9 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					markDirty(total)
 				}
 			}
-		case deferRecolor:
-			// Keep cached off-screen row count intact during theme switches;
-			// visible blocks are recolored immediately below if scrolled in.
+		case deferRender:
+			// Keep cached off-screen row count intact during theme/width changes;
+			// visible blocks are refreshed immediately below if scrolled in.
 		default:
 			b = renderItem(it, streaming, renderW, b, ok)
 			v.cache[it.ID] = b
@@ -753,7 +769,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				if running == 0 {
 					animCheck = true
 				}
-				if !ok || cg.explores != explores || cg.reads != reads || cg.searches != searches || cg.running != running || !animCheck || cg.durLabel != durLabel || cg.activeKey != activeKey || cg.expanded != expanded || cg.palette != a.palette || cg.ascii != a.ascii {
+				if !ok || cg.explores != explores || cg.reads != reads || cg.searches != searches || cg.running != running || !animCheck || cg.durLabel != durLabel || cg.activeKey != activeKey || cg.expanded != expanded || (running > 0 && !expanded && cg.width != w) || cg.palette != a.palette || cg.ascii != a.ascii {
 					checks := explores - reads - searches
 					counts := formatExplorationCounts(reads, searches, checks)
 					quietSt := a.processDimStyle()
@@ -817,6 +833,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 						durLabel:  durLabel,
 						activeKey: activeKey,
 						expanded:  expanded,
+						width:     w,
 						palette:   a.palette,
 						ascii:     a.ascii,
 						rows:      rows,
@@ -942,37 +959,59 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	v.transcriptRect = core.Rect{X: r.X, Y: r.Y, W: max(1, r.W-1), H: r.H}
 	v.lastStart = start
 	v.lastViewportH = r.H
-	// On-demand recolor any visible block whose cached palette lags behind a.palette.
-	for bi := 0; bi < len(blocks); bi++ {
-		b := &blocks[bi]
-		if len(b.rows) == 0 || b.itemID == "" || b.start >= start+r.H || b.start+len(b.rows) <= start {
-			continue
-		}
-		if cb, ok := v.cache[b.itemID]; ok && cb.palette != a.palette {
+	// On-demand recolor/reflow any visible block whose cached palette or width lags.
+	// Repeat to a fixed point because shortening a widened block near the bottom
+	// shifts start upward and can pull earlier skipped blocks into view.
+	for pass := 0; pass <= len(blocks); pass++ {
+		refreshed := false
+		for bi := 0; bi < len(blocks); bi++ {
+			b := &blocks[bi]
+			if len(b.rows) == 0 || b.itemID == "" || b.start >= start+r.H || b.start+len(b.rows) <= start {
+				continue
+			}
 			rw := b.renderW
 			if rw <= 0 {
 				rw = w
 			}
-			updated := renderItem(cb.item, cb.streaming, rw, cb, true)
-			v.cache[b.itemID] = updated
-			newRows, newPlain := updated.rows, updated.plainLines
-			if b.groupChild {
-				newRows, newPlain = a.indentGroupChildRows(newRows, b.groupLast)
-			}
-			delta := len(newRows) - len(b.rows)
-			b.rows = newRows
-			b.plainLines = newPlain
-			if delta != 0 {
-				total += delta
-				v.lastTotal = total
-				for bj := bi + 1; bj < len(blocks); bj++ {
-					blocks[bj].start += delta
+			if cb, ok := v.cache[b.itemID]; ok && (cb.palette != a.palette || cb.width != rw) {
+				refreshed = true
+				updated := renderItem(cb.item, cb.streaming, rw, cb, true)
+				v.cache[b.itemID] = updated
+				newRows, newPlain := updated.rows, updated.plainLines
+				if b.groupChild {
+					newRows, newPlain = a.indentGroupChildRows(newRows, b.groupLast)
 				}
-				v.scrollLines = max(0, min(v.scrollLines, total-r.H))
-				start = max(0, total-r.H-v.scrollLines)
-				v.lastStart = start
+				delta := len(newRows) - len(b.rows)
+				b.rows = newRows
+				b.plainLines = newPlain
+				if delta != 0 {
+					total += delta
+					v.lastTotal = total
+					for bj := bi + 1; bj < len(blocks); bj++ {
+						blocks[bj].start += delta
+					}
+					v.scrollLines = max(0, min(v.scrollLines, total-r.H))
+					start = max(0, total-r.H-v.scrollLines)
+					v.lastStart = start
+				}
+				if strings.HasPrefix(b.id, "msg:") {
+					codePrefix := "code:" + b.itemID + ":"
+					bj := bi + 1
+					for ri, row := range newRows {
+						if row.codeBlockNum <= 0 {
+							continue
+						}
+						if bj < len(blocks) && len(blocks[bj].rows) == 0 && strings.HasPrefix(blocks[bj].id, codePrefix) {
+							blocks[bj].start = b.start + ri
+							bj++
+						}
+					}
+				}
+				markDirty(b.start)
 			}
-			markDirty(b.start)
+		}
+		if !refreshed {
+			break
 		}
 	}
 	if len(v.transcriptLines) != total && dirtyStart < 0 {
@@ -1052,10 +1091,13 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					line.fill = true
 				}
 				if !isAssistantBlock {
-					blockID := b.id
-					a.registerClick(core.Rect{X: r.X + 1, Y: y, W: w, H: 1}, func() {
-						// Clicking a collapsible block header toggles in place without jumping the viewport.
-						v.toggleWithJump(ag, blockID, false)
+					// Clicking a collapsible block header toggles in place without jumping the viewport.
+					a.registerClickTarget(clickTarget{
+						rect:  core.Rect{X: r.X + 1, Y: y, W: w, H: 1},
+						kind:  clickActionToggleTranscriptBlock,
+						id:    b.id,
+						view:  v,
+						agent: ag,
 					})
 				}
 			}
@@ -1085,14 +1127,11 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 					cw := displayWidth(copyLbl)
 					cx := r.X + 1 + w - cw
 					a.drawPill(cx, y, copyLbl, a.styles.Raised.Foreground(a.palette.Muted))
-					codeText := cb.code
-					codeLang := cb.lang
-					a.registerClick(core.Rect{X: cx, Y: y, W: cw, H: 1}, func() {
-						lbl := "code block"
-						if codeLang != "" {
-							lbl = codeLang + " code block"
-						}
-						a.copyToClipboard(codeText, lbl)
+					a.registerClickTarget(clickTarget{
+						rect:  core.Rect{X: cx, Y: y, W: cw, H: 1},
+						kind:  clickActionCopyCodeBlock,
+						id:    cb.code,
+						extra: cb.lang,
 					})
 				}
 			}
@@ -1116,9 +1155,10 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			px := r.X + r.W - 2 - pw
 			py := r.Y + r.H - 1
 			a.drawPill(px, py, pillLbl, pillSt)
-			a.registerClick(core.Rect{X: px, Y: py, W: pw, H: 1}, func() {
-				v.scrollLines = 0
-				v.selected = ""
+			a.registerClickTarget(clickTarget{
+				rect: core.Rect{X: px, Y: py, W: pw, H: 1},
+				kind: clickActionScrollTranscriptBottom,
+				view: v,
 			})
 		}
 	}

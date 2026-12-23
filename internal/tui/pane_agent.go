@@ -95,18 +95,21 @@ type agentPaneView struct {
 	modelRect  core.Rect
 
 	// Per-pane render caches (avoid redundant Snapshot copies, regex scans, and wrapping)
-	snapAgent        *core.AgentController
-	snapRev          uint64
-	snapValid        bool
-	cachedSnap       core.AgentSnapshot
-	cachedInputText  string
-	cachedMentions   []string
-	cachedWrapWidth  int
-	cachedWrapCursor int
-	cachedWrapLines  []string
-	cachedCurRow     int
-	cachedCurCol     int
-	cachedWrapValid  bool
+	snapAgent         *core.AgentController
+	snapRev           uint64
+	snapValid         bool
+	cachedSnap        core.AgentSnapshot
+	cachedInputText   string
+	cachedMentions    []string
+	cachedWrapWidth   int
+	cachedWrapCursor  int
+	cachedWrapLines   []string
+	cachedCurRow      int
+	cachedCurCol      int
+	cachedWrapValid   bool
+	scratchBlocks     []transcriptBlock
+	scratchSeenIDs    map[string]struct{}
+	scratchSeenGroups map[string]struct{}
 }
 
 func runesEqualString(rs []rune, s string) bool {
