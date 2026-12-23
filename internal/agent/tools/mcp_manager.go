@@ -143,6 +143,7 @@ func (m *MCPManager) SetDeferredLoadingMode(mode string) {
 	}
 	m.mu.Lock()
 	m.deferredMode = norm
+	m.syncMCPCallToolLocked()
 	reg := m.registry
 	var candidates []string
 	if norm == "never" && reg != nil {
@@ -267,6 +268,9 @@ func canonicalWorkspaceMCPScope(backend workspace.Backend, root string, isRemote
 
 // NewMCPManager creates an MCPManager bound to reg.
 func NewMCPManager(reg *Registry, secretEnvNames []string, onChange func([]MCPServerStatus)) *MCPManager {
+	if reg != nil {
+		reg.RegisterDeferred(MCPCallTool{registry: reg})
+	}
 	return &MCPManager{
 		registry:       reg,
 		secretEnvNames: append([]string(nil), secretEnvNames...),
@@ -549,6 +553,7 @@ func (m *MCPManager) ReconcileWithRevision(ctx context.Context, rev uint64, targ
 		toConnect = append(toConnect, mcpConnectTask{id: entry.ID, gen: gen})
 	}
 	m.syncResourceToolLocked()
+	m.syncMCPCallToolLocked()
 	m.mu.Unlock()
 
 	for _, cancel := range toCancel {
@@ -834,6 +839,7 @@ func (m *MCPManager) connectServer(ctx context.Context, id string, expectedGen u
 		}
 	}
 	m.syncResourceToolLocked()
+	m.syncMCPCallToolLocked()
 	m.mu.Unlock()
 	m.notifyChanged()
 
@@ -921,6 +927,28 @@ func (m *MCPManager) syncResourceToolLocked() {
 	} else {
 		m.registry.Unregister("mcp_read_resource")
 	}
+}
+
+func (m *MCPManager) hasEnabledServerLocked() bool {
+	for _, srv := range m.servers {
+		if srv != nil && !srv.entry.Config.Disabled && srv.entry.Error == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *MCPManager) syncMCPCallToolLocked() {
+	if m.closed || m.prefixLocked || m.registry == nil {
+		return
+	}
+	if m.deferredMode != "auto" && m.deferredMode != "always" {
+		return
+	}
+	if !m.hasEnabledServerLocked() {
+		return
+	}
+	m.registry.ActivateDeferred("mcp_call")
 }
 
 // SearchAndActivateTools queries managed MCP servers; non-empty queries search
@@ -1103,13 +1131,29 @@ func (m *MCPManager) SearchTools(query, serverFilter string, limit int, activate
 		return strings.TrimRight(sb.String(), "\n")
 	}
 
-	fmt.Fprintf(&sb, "Activated %d of %d matching MCP tool(s):\n", len(matches), totalMatches)
+	m.mu.Lock()
+	prefixLocked := m.prefixLocked
+	reg := m.registry
+	m.mu.Unlock()
+
+	proxyActive := false
+	if activate == nil && shouldActivate && prefixLocked && reg != nil {
+		if _, ok := reg.Get("mcp_call"); ok && !reg.IsDeferred("mcp_call") {
+			proxyActive = true
+		}
+	}
+
+	if proxyActive {
+		fmt.Fprintf(&sb, "Found %d of %d matching MCP tool(s) (invoke via mcp_call without modifying active tool schemas):\n", len(matches), totalMatches)
+	} else {
+		fmt.Fprintf(&sb, "Activated %d of %d matching MCP tool(s):\n", len(matches), totalMatches)
+	}
 	matchedResourceTool := false
 	for _, it := range matches {
 		if it.isResource {
 			matchedResourceTool = true
 		}
-		if m.registry != nil {
+		if !proxyActive && m.registry != nil {
 			m.registry.ActivateDeferred(it.toolName)
 		}
 		modeTag := "mutating"
@@ -1123,7 +1167,29 @@ func (m *MCPManager) SearchTools(query, serverFilter string, limit int, activate
 		if strings.TrimSpace(it.desc) != "" {
 			fmt.Fprintf(&sb, "\n  Description: %s", strings.TrimSpace(it.desc))
 		}
-		if len(it.schema) > 0 {
+		if proxyActive {
+			schemaBytes := bytes.TrimSpace(it.schema)
+			if len(schemaBytes) == 0 {
+				schemaBytes = []byte(`{"type":"object","properties":{}}`)
+			}
+			var compact bytes.Buffer
+			if json.Compact(&compact, schemaBytes) == nil {
+				fmt.Fprintf(&sb, "\n  Schema: %s", compact.String())
+			} else {
+				fmt.Fprintf(&sb, "\n  Schema: %s", string(schemaBytes))
+			}
+			if !it.isResource {
+				if !reg.IsDeferred(it.toolName) {
+					fmt.Fprintf(&sb, "\n  Invoke directly via %s(...) or via mcp_call(server=%q, tool=%q, arguments={...}).", it.toolName, it.serverID, it.rawName)
+				} else {
+					fmt.Fprintf(&sb, "\n  Invoke via mcp_call(server=%q, tool=%q, arguments={...}).", it.serverID, it.rawName)
+				}
+			} else if reg.IsDeferred("mcp_read_resource") {
+				sb.WriteString("\n  Activate via mcp_tool_search(query=\"resource\", activate=true) to call mcp_read_resource.")
+			} else {
+				sb.WriteString("\n  Invoke via mcp_read_resource(server=..., uri=...).")
+			}
+		} else if len(it.schema) > 0 {
 			fmt.Fprintf(&sb, "\n  Schema: %s", strings.TrimSpace(string(it.schema)))
 		}
 	}

@@ -111,24 +111,31 @@ func TestMCPParallelConnectDeferredSearchAndBypass(t *testing.T) {
 		t.Fatalf("expected parallel MCP connect, took %v", elapsed)
 	}
 
-	// Deferred loading: StableSpecs must NOT have changed before mcp_tool_search!
+	// Deferred loading: only the fixed mcp_call proxy tool is activated; server tools stay deferred!
 	afterConnectStable := reg.StableSpecs(true)
-	if len(afterConnectStable) != len(beforeStable) {
-		t.Fatalf("deferred MCP tools leaked into StableSpecs: before=%d after=%d", len(beforeStable), len(afterConnectStable))
+	if len(afterConnectStable) != len(beforeStable)+1 || afterConnectStable[len(afterConnectStable)-1].Name != "mcp_call" {
+		t.Fatalf("expected only mcp_call added to StableSpecs: before=%d after=%d", len(beforeStable), len(afterConnectStable))
+	}
+	for _, srvID := range []string{"srv1", "srv2", "srv3"} {
+		for _, toolName := range []string{"query_docs", "deploy_release"} {
+			if !reg.IsDeferred(MCPToolName(srvID, toolName)) {
+				t.Fatalf("expected %s/%s to remain deferred", srvID, toolName)
+			}
+		}
 	}
 
-	// Search & activate a tool; verify it appends to tail of StableSpecs without shifting prefix.
+	// Search & activate a tool before LockToolPrefix; verify it appends to tail of StableSpecs without shifting prefix.
 	searchOut := mgr.SearchAndActivateTools("query_docs", "srv1", 5)
 	if !strings.Contains(searchOut, MCPToolName("srv1", "query_docs")) {
 		t.Fatalf("unexpected search output: %s", searchOut)
 	}
 	afterActivateStable := reg.StableSpecs(true)
-	if len(afterActivateStable) != len(beforeStable)+1 {
-		t.Fatalf("expected 1 activated MCP tool appended, got %d vs %d", len(afterActivateStable), len(beforeStable))
+	if len(afterActivateStable) != len(afterConnectStable)+1 {
+		t.Fatalf("expected 1 activated MCP tool appended, got %d vs %d", len(afterActivateStable), len(afterConnectStable))
 	}
-	for i := range beforeStable {
-		if afterActivateStable[i].Name != beforeStable[i].Name {
-			t.Fatalf("prefix tool[%d] shifted: %q -> %q", i, beforeStable[i].Name, afterActivateStable[i].Name)
+	for i := range afterConnectStable {
+		if afterActivateStable[i].Name != afterConnectStable[i].Name {
+			t.Fatalf("prefix tool[%d] shifted: %q -> %q", i, afterConnectStable[i].Name, afterActivateStable[i].Name)
 		}
 	}
 	if afterActivateStable[len(afterActivateStable)-1].Name != MCPToolName("srv1", "query_docs") {
@@ -412,8 +419,8 @@ func TestMCPDeferredDisablePromotesAndCancelledConnectClearsState(t *testing.T) 
 	secrets := config.SetBoundMCPSecret(nil, entry, "tok", "Bearer ok")
 	beforeLen := len(reg.StableSpecs(true))
 	mgr.Reconcile(context.Background(), []config.DiscoveredMCPServer{entry}, secrets)
-	if len(reg.StableSpecs(true)) != beforeLen {
-		t.Fatal("expected deferred tool excluded before disabling deferred mode")
+	if len(reg.StableSpecs(true)) != beforeLen+1 || !reg.IsDeferred(MCPToolName("docs", "query_docs")) {
+		t.Fatal("expected server MCP tool deferred (only mcp_call active) before disabling deferred mode")
 	}
 
 	// Switching deferred loading off must immediately promote already-connected tools into StableSpecs.

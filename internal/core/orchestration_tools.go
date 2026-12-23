@@ -18,13 +18,19 @@ type workerTool struct {
 	read                             bool
 }
 
-func (m *WorkspaceManager) workerTools(uid string, env []string) []tools.Tool {
-	var dispatch string
-	for _, v := range env {
-		if value, ok := strings.CutPrefix(v, "DODO_DISPATCH_ID="); ok {
-			dispatch = value
+func envVarValue(env []string, key string) string {
+	prefix := key + "="
+	val := ""
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, prefix); ok {
+			val = v
 		}
 	}
+	return strings.TrimSpace(val)
+}
+
+func (m *WorkspaceManager) workerTools(uid string, env []string) []tools.Tool {
+	dispatch := envVarValue(env, "DODO_DISPATCH_ID")
 	var list []tools.Tool
 	add := func(name, op, desc string, read bool) {
 		list = append(list, workerTool{m, name, op, desc, uid, dispatch, read})

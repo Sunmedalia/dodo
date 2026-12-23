@@ -1843,6 +1843,9 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		paneID := id
 		paneUID := p.UID
 		p.Agent.orchestrationTools = append(m.workerTools(paneUID, termOpts.ExtraEnv), m.groupTools(paneUID)...)
+		isGroupMember := envVarValue(termOpts.ExtraEnv, "DODO_GROUP_ID") != ""
+		isDispatchedWorker := envVarValue(termOpts.ExtraEnv, "DODO_DISPATCH_ID") != ""
+		p.Agent.ConfigureToolScope(isGroupMember, false, isDispatchedWorker)
 		p.Agent.SetCommandPIDHook(func(pid int) func() {
 			return m.registerAgentCmdPID(pid, paneUID)
 		})
