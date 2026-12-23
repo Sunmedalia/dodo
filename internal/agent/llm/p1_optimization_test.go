@@ -380,3 +380,491 @@ func TestDoWithRetrySkipsPermanentErrorsAndParsesRateLimitHeaders(t *testing.T) 
 		t.Fatalf("expected multi-line data overflow to return ErrStreamLineTooLarge, got %v", err)
 	}
 }
+
+func TestOpenRouterClaudeCacheControlAndDeepSeekCacheHitAndPromptCacheKey(t *testing.T) {
+	// 1. isOpenRouterAnthropic detection.
+	if !isOpenRouterAnthropic("https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4-6") ||
+		!isOpenRouterAnthropic("https://api.openrouter.ai/v1", "claude-3-5-sonnet") {
+		t.Fatal("expected OpenRouter Anthropic/Claude models to match isOpenRouterAnthropic")
+	}
+	if isOpenRouterAnthropic("https://notopenrouter.ai/api/v1", "anthropic/claude-sonnet-4-6") ||
+		isOpenRouterAnthropic("https://openrouter.ai/api/v1", "openai/gpt-5.4") {
+		t.Fatal("unexpected match in isOpenRouterAnthropic")
+	}
+
+	// 2. OpenRouter + Claude encodes cache_control on marked system & user/tool blocks without anthropic-beta.
+	var orBody map[string]any
+	var orHeaders http.Header
+	orProv, err := NewOpenAIChatProvider("openrouter", config.LLMProviderConfig{
+		Kind:    "openai-chat",
+		BaseURL: "https://openrouter.ai/api/v1",
+	}, "sk-or", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orProv.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			orHeaders = r.Header.Clone()
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &orBody)
+			sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+		}),
+	}
+	_, _, err = orProv.Stream(context.Background(), StreamRequest{
+		Model:           "anthropic/claude-sonnet-4-6",
+		SessionAffinity: "sess-or",
+		Tools:           []ToolSpec{{Name: "Read", Description: "read file"}},
+		SystemSections: []SystemSection{
+			{Text: "core rules"},
+			{Text: "workspace map", CachePoint: true},
+			{Text: "mode dynamic"},
+		},
+		Messages: []Message{
+			{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "turn 1"}}},
+			{Role: RoleAssistant, Parts: []ContentPart{{Type: "tool_use", ToolCallID: "c1", ToolName: "Read"}}},
+			{Role: RoleTool, Parts: []ContentPart{{Type: "tool_result", ToolCallID: "c1", Text: "file1"}}},
+			{Role: RoleAssistant, Parts: []ContentPart{{Type: "tool_use", ToolCallID: "c2", ToolName: "Read"}}},
+			{Role: RoleTool, Parts: []ContentPart{{Type: "tool_result", ToolCallID: "c2", Text: "file2"}}},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("OpenRouter Claude stream failed: %v", err)
+	}
+	if orHeaders.Get("anthropic-beta") != "" {
+		t.Fatalf("must not send anthropic-beta header to OpenRouter, got %q", orHeaders.Get("anthropic-beta"))
+	}
+	if orBody["prompt_cache_key"] != nil {
+		t.Fatalf("OpenRouter should not send prompt_cache_key by default, got %v", orBody["prompt_cache_key"])
+	}
+	orMsgs := orBody["messages"].([]any)
+	// System message content must be a block array with cache_control only on index 1.
+	sysContent := orMsgs[0].(map[string]any)["content"].([]any)
+	if len(sysContent) != 3 {
+		t.Fatalf("expected 3 system blocks, got %+v", sysContent)
+	}
+	if _, hasCC := sysContent[0].(map[string]any)["cache_control"]; hasCC {
+		t.Fatalf("unexpected cache_control on system[0]: %+v", sysContent[0])
+	}
+	if cc, _ := sysContent[1].(map[string]any)["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Fatalf("expected ephemeral cache_control on system[1], got %+v", sysContent[1])
+	}
+	if _, hasCC := sysContent[2].(map[string]any)["cache_control"]; hasCC {
+		t.Fatalf("unexpected cache_control on dynamic system[2]: %+v", sysContent[2])
+	}
+	// Unmarked user turn 1 remains a plain string; last two tool turns carry cache_control block arrays.
+	if _, isStr := orMsgs[1].(map[string]any)["content"].(string); !isStr {
+		t.Fatalf("expected unmarked user message content to remain plain string, got %T", orMsgs[1].(map[string]any)["content"])
+	}
+	for _, idx := range []int{3, 5} {
+		blocks, ok := orMsgs[idx].(map[string]any)["content"].([]any)
+		if !ok || len(blocks) != 1 {
+			t.Fatalf("expected marked tool turn[%d] content block array, got %+v", idx, orMsgs[idx])
+		}
+		if cc, _ := blocks[0].(map[string]any)["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+			t.Fatalf("expected ephemeral cache_control on tool turn[%d], got %+v", idx, blocks[0])
+		}
+	}
+
+	// 3. DeepSeek prompt_cache_hit_tokens fallback (and precedence of prompt_tokens_details.cached_tokens > 0).
+	dsProv, err := NewOpenAIChatProvider("deepseek", config.LLMProviderConfig{
+		Kind:    "openai-chat",
+		BaseURL: "https://api.deepseek.com/v1",
+	}, "sk-ds", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dsSSE string
+	dsProv.httpClient = &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(dsSSE))}, nil
+		}),
+	}
+	dsSSE = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":50,\"prompt_cache_hit_tokens\":750,\"prompt_cache_miss_tokens\":250}}\n\ndata: [DONE]\n\n"
+	dsUsage, _, err := dsProv.Stream(context.Background(), StreamRequest{
+		Model:    "deepseek-chat",
+		Messages: []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dsUsage.CacheReadTokens != 750 || dsUsage.InputTokens != 250 || dsUsage.OutputTokens != 50 {
+		t.Fatalf("unexpected DeepSeek prompt_cache_hit_tokens usage: %+v", dsUsage)
+	}
+	dsSSE = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":50,\"prompt_cache_hit_tokens\":750,\"prompt_tokens_details\":{\"cached_tokens\":600}}}\n\ndata: [DONE]\n\n"
+	dsUsage2, _, err := dsProv.Stream(context.Background(), StreamRequest{
+		Model:    "deepseek-chat",
+		Messages: []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dsUsage2.CacheReadTokens != 600 || dsUsage2.InputTokens != 400 {
+		t.Fatalf("expected prompt_tokens_details.cached_tokens to take precedence over prompt_cache_hit_tokens, got %+v", dsUsage2)
+	}
+
+	// 4. PromptCacheKey opt-in on compatible gateway and opt-out on official OpenAI (both Chat and Responses).
+	optIn, optOut := true, false
+	var gwChatBody, oaChatBody, gwRespBody, oaRespBody map[string]any
+	gwChat, err := NewOpenAIChatProvider("gw-chat", config.LLMProviderConfig{
+		Kind:           "openai-chat",
+		BaseURL:        "https://gateway.example.com/v1",
+		PromptCacheKey: &optIn,
+	}, "sk-gw", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gwChat.Capabilities().SupportsAffinity {
+		t.Fatal("expected PromptCacheKey=true to enable SupportsAffinity on compatible chat gateway")
+	}
+	gwChat.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &gwChatBody)
+			sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+		}),
+	}
+	_, _, err = gwChat.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-gw",
+		CacheTTL:        "24h",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gwChatBody["prompt_cache_key"] != "sess-gw" || gwChatBody["prompt_cache_retention"] != nil {
+		t.Fatalf("expected prompt_cache_key without prompt_cache_retention when cfg.PromptCacheTTL is empty, got key=%v retention=%v", gwChatBody["prompt_cache_key"], gwChatBody["prompt_cache_retention"])
+	}
+	gwChat.UpdateConfig(config.LLMProviderConfig{PromptCacheKey: &optIn, PromptCacheTTL: "24h"})
+	gwChatBody = nil
+	_, _, err = gwChat.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-gw",
+		CacheTTL:        "24h",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gwChatBody["prompt_cache_key"] != "sess-gw" || gwChatBody["prompt_cache_retention"] != "24h" {
+		t.Fatalf("expected prompt_cache_key + retention on opted-in gateway with explicit cfg.PromptCacheTTL, got key=%v retention=%v", gwChatBody["prompt_cache_key"], gwChatBody["prompt_cache_retention"])
+	}
+
+	oaChat, err := NewOpenAIChatProvider("oa-chat", config.LLMProviderConfig{
+		Kind:           "openai-chat",
+		BaseURL:        "https://api.openai.com/v1",
+		PromptCacheKey: &optOut,
+	}, "sk-oa", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oaChat.Capabilities().SupportsAffinity {
+		t.Fatal("expected PromptCacheKey=false to disable SupportsAffinity on official OpenAI chat")
+	}
+	oaChat.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &oaChatBody)
+			sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+		}),
+	}
+	_, _, err = oaChat.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-oa",
+		CacheTTL:        "24h",
+		Messages: []Message{
+			{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "turn 1"}}},
+			{Role: RoleAssistant, Parts: []ContentPart{
+				{Type: "thinking", Text: "should not be sent to official OpenAI"},
+				{Type: "tool_use", ToolCallID: "c1", ToolName: "Read", Input: json.RawMessage(`{}`)},
+			}},
+			{Role: RoleTool, Parts: []ContentPart{{Type: "tool_result", ToolCallID: "c1", Text: "ok"}}},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oaChatBody["prompt_cache_key"] != nil || oaChatBody["prompt_cache_retention"] != nil {
+		t.Fatalf("expected PromptCacheKey=false to omit cache fields, got key=%v retention=%v", oaChatBody["prompt_cache_key"], oaChatBody["prompt_cache_retention"])
+	}
+	oaAsst := oaChatBody["messages"].([]any)[1].(map[string]any)
+	if _, hasRC := oaAsst["reasoning_content"]; hasRC {
+		t.Fatalf("official OpenAI endpoint must never receive reasoning_content: %+v", oaAsst)
+	}
+
+	// Responses provider opt-in / opt-out.
+	gwResp, err := NewOpenAIResponsesProvider("gw-resp", config.LLMProviderConfig{
+		Kind:           "openai-responses",
+		BaseURL:        "https://gateway.example.com/v1",
+		PromptCacheKey: &optIn,
+	}, "sk-gw", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gwResp.Capabilities().SupportsAffinity {
+		t.Fatal("expected PromptCacheKey=true on compatible responses gateway")
+	}
+	gwResp.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &gwRespBody)
+			sse := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+		}),
+	}
+	_, _, err = gwResp.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-r-gw",
+		CacheTTL:        "24h",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gwRespBody["prompt_cache_key"] != "sess-r-gw" || gwRespBody["prompt_cache_retention"] != nil {
+		t.Fatalf("expected Responses prompt_cache_key without retention when cfg.PromptCacheTTL is empty, got key=%v retention=%v", gwRespBody["prompt_cache_key"], gwRespBody["prompt_cache_retention"])
+	}
+	gwResp.UpdateConfig(config.LLMProviderConfig{PromptCacheKey: &optIn, PromptCacheTTL: "24h"})
+	gwRespBody = nil
+	_, _, err = gwResp.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-r-gw",
+		CacheTTL:        "24h",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gwRespBody["prompt_cache_key"] != "sess-r-gw" || gwRespBody["prompt_cache_retention"] != "24h" {
+		t.Fatalf("expected Responses prompt_cache_key + retention on opted-in gateway with explicit cfg.PromptCacheTTL, got key=%v retention=%v", gwRespBody["prompt_cache_key"], gwRespBody["prompt_cache_retention"])
+	}
+
+	oaResp, err := NewOpenAIResponsesProvider("oa-resp", config.LLMProviderConfig{
+		Kind:           "openai-responses",
+		BaseURL:        "https://api.openai.com/v1",
+		PromptCacheKey: &optOut,
+	}, "sk-oa", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oaResp.Capabilities().SupportsAffinity {
+		t.Fatal("expected PromptCacheKey=false to disable SupportsAffinity on official OpenAI responses")
+	}
+	oaResp.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &oaRespBody)
+			sse := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+		}),
+	}
+	_, _, err = oaResp.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-r-oa",
+		CacheTTL:        "24h",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oaRespBody["prompt_cache_key"] != nil || oaRespBody["prompt_cache_retention"] != nil {
+		t.Fatalf("expected Responses PromptCacheKey=false to omit cache fields, got key=%v retention=%v", oaRespBody["prompt_cache_key"], oaRespBody["prompt_cache_retention"])
+	}
+
+	// 5. Compatible non-OpenAI gateway keeps reasoning_content stable on historical tool_calls across turns.
+	turn1History := []Message{
+		{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "turn 1"}}},
+		{Role: RoleAssistant, Parts: []ContentPart{
+			{Type: "thinking", Text: "step 1 thought"},
+			{Type: "tool_use", ToolCallID: "c1", ToolName: "Read", Input: json.RawMessage(`{}`)},
+		}},
+		{Role: RoleTool, Parts: []ContentPart{{Type: "tool_result", ToolCallID: "c1", Text: "data"}}},
+	}
+	turn2History := append(append([]Message(nil), turn1History...),
+		Message{Role: RoleAssistant, Parts: []ContentPart{
+			{Type: "thinking", Text: "final answer thought"},
+			{Type: "text", Text: "done"},
+		}},
+		Message{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "turn 2"}}},
+	)
+	var turn1Msgs, turn2Msgs []any
+	step := 0
+	gwChat.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body map[string]any
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+			if step == 0 {
+				turn1Msgs = body["messages"].([]any)
+			} else {
+				turn2Msgs = body["messages"].([]any)
+			}
+			step++
+			sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+		}),
+	}
+	if _, _, err := gwChat.Stream(context.Background(), StreamRequest{Model: "custom-reasoner", Messages: turn1History}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := gwChat.Stream(context.Background(), StreamRequest{Model: "custom-reasoner", Messages: turn2History}, nil); err != nil {
+		t.Fatal(err)
+	}
+	b1, _ := json.Marshal(turn1Msgs[1])
+	b2, _ := json.Marshal(turn2Msgs[1])
+	if string(b1) != string(b2) || turn2Msgs[1].(map[string]any)["reasoning_content"] != "step 1 thought" {
+		t.Fatalf("expected historical assistant tool_calls prefix to remain byte-identical across turns:\nturn1=%s\nturn2=%s", b1, b2)
+	}
+}
+
+func TestAzureAndOpenRouterClaudeOmitReasoningContentAndProxyRetention(t *testing.T) {
+	history := []Message{
+		{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "turn 1"}}},
+		{Role: RoleAssistant, Parts: []ContentPart{
+			{Type: "thinking", Text: "internal thought"},
+			{Type: "tool_use", ToolCallID: "c1", ToolName: "Read", Input: json.RawMessage(`{}`)},
+		}},
+		{Role: RoleTool, Parts: []ContentPart{{Type: "tool_result", ToolCallID: "c1", Text: "file data"}}},
+	}
+
+	// 1. Azure OpenAI and OpenRouter Claude must NOT emit raw unsigned reasoning_content.
+	for _, tc := range []struct {
+		name    string
+		baseURL string
+		model   string
+	}{
+		{
+			name:    "azure-openai",
+			baseURL: "https://my-resource.openai.azure.com/openai/deployments/gpt54",
+			model:   "gpt-5.4",
+		},
+		{
+			name:    "openrouter-claude",
+			baseURL: "https://openrouter.ai/api/v1",
+			model:   "anthropic/claude-sonnet-4.5",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBody map[string]any
+			prov, err := NewOpenAIChatProvider(tc.name, config.LLMProviderConfig{
+				Kind:    "openai-chat",
+				BaseURL: tc.baseURL,
+			}, "sk-test", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			prov.httpClient = &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					raw, _ := io.ReadAll(r.Body)
+					_ = json.Unmarshal(raw, &gotBody)
+					sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+				}),
+			}
+			if _, _, err := prov.Stream(context.Background(), StreamRequest{
+				Model:    tc.model,
+				Messages: history,
+			}, nil); err != nil {
+				t.Fatal(err)
+			}
+			msgs := gotBody["messages"].([]any)
+			asst := msgs[1].(map[string]any)
+			if _, hasRC := asst["reasoning_content"]; hasRC {
+				t.Fatalf("%s must not emit reasoning_content on historical assistant tool_calls: %+v", tc.name, asst)
+			}
+		})
+	}
+
+	// 2. Third-party proxy with PromptCacheKey=true and empty cfg.PromptCacheTTL
+	// sends prompt_cache_key without prompt_cache_retention; explicit cfg.PromptCacheTTL="24h"
+	// sends prompt_cache_retention="24h" (both Chat and Responses).
+	optIn := true
+	proxyURL := "https://proxy.example.com/v1"
+
+	var chatBody map[string]any
+	proxyChat, err := NewOpenAIChatProvider("proxy-chat", config.LLMProviderConfig{
+		Kind:           "openai-chat",
+		BaseURL:        proxyURL,
+		PromptCacheKey: &optIn,
+	}, "sk-proxy", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyChat.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &chatBody)
+			sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+		}),
+	}
+	if _, _, err := proxyChat.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-proxy",
+		CacheTTL:        "1h",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if chatBody["prompt_cache_key"] != "sess-proxy" || chatBody["prompt_cache_retention"] != nil {
+		t.Fatalf("proxy chat with empty cfg.PromptCacheTTL: key=%v retention=%v", chatBody["prompt_cache_key"], chatBody["prompt_cache_retention"])
+	}
+	proxyChat.UpdateConfig(config.LLMProviderConfig{PromptCacheKey: &optIn, PromptCacheTTL: "24h"})
+	chatBody = nil
+	if _, _, err := proxyChat.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-proxy",
+		CacheTTL:        "1h",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if chatBody["prompt_cache_key"] != "sess-proxy" || chatBody["prompt_cache_retention"] != "24h" {
+		t.Fatalf("proxy chat with explicit cfg.PromptCacheTTL=24h: key=%v retention=%v", chatBody["prompt_cache_key"], chatBody["prompt_cache_retention"])
+	}
+
+	var respBody map[string]any
+	proxyResp, err := NewOpenAIResponsesProvider("proxy-resp", config.LLMProviderConfig{
+		Kind:           "openai-responses",
+		BaseURL:        proxyURL,
+		PromptCacheKey: &optIn,
+	}, "sk-proxy", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyResp.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &respBody)
+			sse := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+		}),
+	}
+	if _, _, err := proxyResp.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-proxy-r",
+		CacheTTL:        "1h",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if respBody["prompt_cache_key"] != "sess-proxy-r" || respBody["prompt_cache_retention"] != nil {
+		t.Fatalf("proxy responses with empty cfg.PromptCacheTTL: key=%v retention=%v", respBody["prompt_cache_key"], respBody["prompt_cache_retention"])
+	}
+	proxyResp.UpdateConfig(config.LLMProviderConfig{PromptCacheKey: &optIn, PromptCacheTTL: "24h"})
+	respBody = nil
+	if _, _, err := proxyResp.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.4",
+		SessionAffinity: "sess-proxy-r",
+		CacheTTL:        "1h",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if respBody["prompt_cache_key"] != "sess-proxy-r" || respBody["prompt_cache_retention"] != "24h" {
+		t.Fatalf("proxy responses with explicit cfg.PromptCacheTTL=24h: key=%v retention=%v", respBody["prompt_cache_key"], respBody["prompt_cache_retention"])
+	}
+}

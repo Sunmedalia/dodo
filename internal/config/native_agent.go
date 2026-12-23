@@ -88,7 +88,9 @@ type LLMProviderConfig struct {
 	UseSSHNetwork     bool              `json:"useSSHNetwork,omitempty"`
 	AllowInsecureHTTP bool              `json:"allowInsecureHTTP,omitempty"`
 	TimeoutSec        int               `json:"timeoutSec,omitempty"`
-	PromptCacheTTL    string            `json:"promptCacheTTL,omitempty"` // "" | "5m" | "1h" | "24h" | "auto"
+	PromptCacheTTL    string            `json:"promptCacheTTL,omitempty"`  // "" | "5m" | "1h" | "24h" | "auto"
+	MessageCacheTTL   string            `json:"messageCacheTTL,omitempty"` // "" | "5m" | "1h"
+	PromptCacheKey    *bool             `json:"promptCacheKey,omitempty"`
 	Disabled          bool              `json:"disabled,omitempty"`
 }
 
@@ -310,6 +312,7 @@ type NativeAgentConfig struct {
 	CompactionModel          string                       `json:"compactionModel,omitempty"`
 	FallbackModels           []FallbackTarget             `json:"fallbackModels,omitempty"`
 	PromptCacheTTL           string                       `json:"promptCacheTTL,omitempty"`     // "" | "5m" | "1h" | "24h" | "auto"
+	MessageCacheTTL          string                       `json:"messageCacheTTL,omitempty"`    // "" | "5m" | "1h"
 	MCPDeferredLoading       string                       `json:"mcpDeferredLoading,omitempty"` // "" | "auto" | "always" | "never"
 	DefaultMode              string                       `json:"defaultMode,omitempty"`        // "auto" | "plan" | "bypass" | "ask" (legacy "code" -> "auto", "review" -> "ask")
 	ReasoningEffort          string                       `json:"reasoningEffort,omitempty"`
@@ -510,7 +513,8 @@ func NormalizePromptCacheTTL(raw string) (string, bool) {
 
 // EffectivePromptCacheTTL resolves the concrete cache TTL ("5m", "1h", or "24h")
 // honoring provider-level overrides first, then global nativeAgent.promptCacheTTL.
-// "auto" selects "1h" when PermissionTimeoutSec exceeds the 5-minute TTL (300s).
+// When both are empty or set to "auto", selects "1h" when PermissionTimeoutSec
+// exceeds the 5-minute TTL (300s) and "5m" otherwise.
 // Providers adapt extended TTLs to their wire format (Anthropic: 1h, OpenAI: 24h).
 func (n NativeAgentConfig) EffectivePromptCacheTTL(providerCfg LLMProviderConfig) string {
 	raw := strings.ToLower(strings.TrimSpace(providerCfg.PromptCacheTTL))
@@ -522,11 +526,41 @@ func (n NativeAgentConfig) EffectivePromptCacheTTL(providerCfg LLMProviderConfig
 		return "24h"
 	case "1h":
 		return "1h"
-	case "auto":
+	case "5m":
+		return "5m"
+	case "", "auto":
 		if n.EffectivePermissionTimeoutSec() > 300 {
 			return "1h"
 		}
 		return "5m"
+	default:
+		return "5m"
+	}
+}
+
+// NormalizeMessageCacheTTL validates and normalizes a rolling message cache TTL setting.
+func NormalizeMessageCacheTTL(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", true
+	case "5m", "1h":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// EffectiveMessageCacheTTL resolves the rolling message cache TTL ("5m" or "1h"),
+// honoring provider-level overrides first, then global nativeAgent.messageCacheTTL,
+// defaulting to "5m" when empty/unset.
+func (n NativeAgentConfig) EffectiveMessageCacheTTL(providerCfg LLMProviderConfig) string {
+	raw := strings.ToLower(strings.TrimSpace(providerCfg.MessageCacheTTL))
+	if raw == "" {
+		raw = strings.ToLower(strings.TrimSpace(n.MessageCacheTTL))
+	}
+	switch raw {
+	case "1h":
+		return "1h"
 	default:
 		return "5m"
 	}
@@ -641,6 +675,29 @@ func (n NativeAgentConfig) DefaultModelForProvider(providerID string) string {
 	return ""
 }
 
+// CloneLLMProviderConfig returns a deep copy of p with independent pointers, slices, and maps.
+func CloneLLMProviderConfig(p LLMProviderConfig) LLMProviderConfig {
+	cp := p
+	if p.PromptCacheKey != nil {
+		v := *p.PromptCacheKey
+		cp.PromptCacheKey = &v
+	}
+	if len(p.Models) > 0 {
+		cp.Models = make([]ModelConfig, len(p.Models))
+		for i, m := range p.Models {
+			cp.Models[i] = cloneModelConfig(m)
+		}
+	} else {
+		cp.Models = nil
+	}
+	if len(p.Headers) > 0 {
+		cp.Headers = cloneStrMap(p.Headers)
+	} else {
+		cp.Headers = nil
+	}
+	return cp
+}
+
 // EffectiveProviderConfig returns a copy of providerID's configuration with its
 // effective bound models (including top-level nativeAgent.models overrides) attached
 // to Models so downstream llm.ResolveModelInfo / KnownContextWindow honor them.
@@ -649,13 +706,7 @@ func (n NativeAgentConfig) EffectiveProviderConfig(providerID string) (LLMProvid
 	if !ok {
 		return LLMProviderConfig{}, false
 	}
-	cp := p
-	if len(p.Headers) > 0 {
-		cp.Headers = make(map[string]string, len(p.Headers))
-		for k, v := range p.Headers {
-			cp.Headers[k] = v
-		}
-	}
+	cp := CloneLLMProviderConfig(p)
 	cp.Models = n.ModelsForProvider(providerID)
 	return cp, true
 }
@@ -941,7 +992,12 @@ func (c *Config) normalizeNativeAgent() error {
 		if normTTL, ok := NormalizePromptCacheTTL(p.PromptCacheTTL); ok {
 			p.PromptCacheTTL = normTTL
 		} else {
-			return fmt.Errorf("nativeAgent.providers.%s.promptCacheTTL must be 5m, 1h, or auto", id)
+			return fmt.Errorf("nativeAgent.providers.%s.promptCacheTTL must be 5m, 1h, 24h, or auto", id)
+		}
+		if normMsgTTL, ok := NormalizeMessageCacheTTL(p.MessageCacheTTL); ok {
+			p.MessageCacheTTL = normMsgTTL
+		} else {
+			return fmt.Errorf("nativeAgent.providers.%s.messageCacheTTL must be 5m or 1h", id)
 		}
 		na.Providers[id] = p
 	}
@@ -955,7 +1011,12 @@ func (c *Config) normalizeNativeAgent() error {
 	if normTTL, ok := NormalizePromptCacheTTL(na.PromptCacheTTL); ok {
 		na.PromptCacheTTL = normTTL
 	} else {
-		return fmt.Errorf("nativeAgent.promptCacheTTL must be 5m, 1h, or auto")
+		return fmt.Errorf("nativeAgent.promptCacheTTL must be 5m, 1h, 24h, or auto")
+	}
+	if normMsgTTL, ok := NormalizeMessageCacheTTL(na.MessageCacheTTL); ok {
+		na.MessageCacheTTL = normMsgTTL
+	} else {
+		return fmt.Errorf("nativeAgent.messageCacheTTL must be 5m or 1h")
 	}
 	if normDef, ok := NormalizeMCPDeferredLoading(na.MCPDeferredLoading); ok {
 		na.MCPDeferredLoading = normDef
@@ -1309,31 +1370,7 @@ func CloneNativeAgentConfig(na NativeAgentConfig) NativeAgentConfig {
 	if na.Providers != nil {
 		out.Providers = make(map[string]LLMProviderConfig, len(na.Providers))
 		for id, p := range na.Providers {
-			cp := p
-			if len(p.Models) > 0 {
-				cp.Models = append([]ModelConfig(nil), p.Models...)
-				for i := range cp.Models {
-					if cp.Models[i].SupportsThinking != nil {
-						v := *cp.Models[i].SupportsThinking
-						cp.Models[i].SupportsThinking = &v
-					}
-					if cp.Models[i].SupportsTools != nil {
-						v := *cp.Models[i].SupportsTools
-						cp.Models[i].SupportsTools = &v
-					}
-				}
-			} else {
-				cp.Models = nil
-			}
-			if len(p.Headers) > 0 {
-				cp.Headers = make(map[string]string, len(p.Headers))
-				for hk, hv := range p.Headers {
-					cp.Headers[hk] = hv
-				}
-			} else {
-				cp.Headers = nil
-			}
-			out.Providers[id] = cp
+			out.Providers[id] = CloneLLMProviderConfig(p)
 		}
 	}
 	if len(na.Models) > 0 {

@@ -280,7 +280,7 @@ var (
 	nativeAgentCanonicalKeys = []string{
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
 		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
-		"fallbackModels", "promptCacheTTL", "mcpDeferredLoading", "defaultMode", "reasoningEffort",
+		"fallbackModels", "promptCacheTTL", "messageCacheTTL", "mcpDeferredLoading", "defaultMode", "reasoningEffort",
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"goalMaxIterations", "loopDefaultMaxIterations",
 		"autoCompact", "compactionThreshold", "autoVerify", "enableRepoMap", "sandboxCommands",
@@ -290,7 +290,7 @@ var (
 	untrustedNativeSafeScalarKeys = []string{
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
 		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
-		"promptCacheTTL", "mcpDeferredLoading", "reasoningEffort",
+		"promptCacheTTL", "messageCacheTTL", "mcpDeferredLoading", "reasoningEffort",
 		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"goalMaxIterations", "loopDefaultMaxIterations",
 		"autoCompact", "compactionThreshold", "autoVerify", "enableRepoMap", "permissionTimeoutSec",
@@ -302,10 +302,10 @@ var (
 	providerCanonicalKeys = []string{
 		"preset", "kind", "name", "baseURL", "apiKeyEnv", "defaultModel", "contextWindow",
 		"maxOutputTokens", "models", "headers", "useSSHNetwork", "allowInsecureHTTP",
-		"timeoutSec", "promptCacheTTL", "disabled",
+		"timeoutSec", "promptCacheTTL", "messageCacheTTL", "promptCacheKey", "disabled",
 	}
 	untrustedProviderAllowlist = []string{
-		"name", "defaultModel", "contextWindow", "maxOutputTokens", "models", "timeoutSec", "promptCacheTTL", "disabled",
+		"name", "defaultModel", "contextWindow", "maxOutputTokens", "models", "timeoutSec", "promptCacheTTL", "messageCacheTTL", "promptCacheKey", "disabled",
 	}
 	acpAgentCanonicalKeys = []string{
 		"name", "command", "args", "env", "initTimeoutSec", "permissionTimeoutSec",
@@ -1028,7 +1028,7 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		mergedProviders := make(map[string]LLMProviderConfig, len(prevNative.Providers)+len(naPartial.Providers))
 		for k, v := range prevNative.Providers {
 			v.Models = nil
-			mergedProviders[k] = cloneLLMProviderConfig(v)
+			mergedProviders[k] = CloneLLMProviderConfig(v)
 		}
 		for key, pRaw := range naPartial.Providers {
 			prov := mergedProviders[key]
@@ -1309,17 +1309,6 @@ func cloneStrMap(m map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
-}
-
-func cloneLLMProviderConfig(p LLMProviderConfig) LLMProviderConfig {
-	cp := p
-	if len(p.Models) > 0 {
-		cp.Models = append([]ModelConfig(nil), p.Models...)
-	}
-	if len(p.Headers) > 0 {
-		cp.Headers = cloneStrMap(p.Headers)
-	}
-	return cp
 }
 
 func cloneAgentsMap(m map[string]AgentConfig) map[string]AgentConfig {

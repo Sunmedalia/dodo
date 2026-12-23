@@ -362,3 +362,121 @@ func TestFallbackProviderClampsMaxOutputDedupsTriedAndUpdatesConfig(t *testing.T
 		t.Fatalf("expected backup MaxOutputTokens clamped to 4096, got %d", good.lastReq.MaxOutputTokens)
 	}
 }
+
+func TestAnthropicMessageCacheTTLHierarchyAndFallbackAttribution(t *testing.T) {
+	// 1. Helper enforces non-increasing TTL along tools -> system -> messages.
+	for _, tc := range []struct {
+		reqMsg, cfgMsg, static, want string
+	}{
+		{"1h", "", "1h", "1h"},
+		{"", " 1H ", "1h", "1h"},
+		{"5m", "1h", "1h", "5m"},
+		{"", "", "1h", "5m"},
+		{"1h", "1h", "5m", "5m"},
+		{"1h", "1h", "", "5m"},
+	} {
+		if got := resolveAnthropicMessageCacheTTL(tc.reqMsg, tc.cfgMsg, tc.static); got != tc.want {
+			t.Fatalf("resolveAnthropicMessageCacheTTL(%q, %q, %q) = %q, want %q", tc.reqMsg, tc.cfgMsg, tc.static, got, tc.want)
+		}
+	}
+
+	// 2. End-to-end 1h MessageCacheTTL: message blocks carry ttl="1h" and warm-hit writes attribute to CacheWrite1hTokens.
+	var gotBody map[string]any
+	var gotBeta string
+	var sseBody string
+	prov, err := NewAnthropicProvider("anthropic", config.LLMProviderConfig{
+		Kind:              "anthropic",
+		BaseURL:           "https://mock-anthropic.local",
+		AllowInsecureHTTP: true,
+		PromptCacheTTL:    "1h",
+		MessageCacheTTL:   "5m",
+	}, "sk-test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Verify UpdateConfig updates MessageCacheTTL & deep-copies PromptCacheKey.
+	pk := true
+	prov.UpdateConfig(config.LLMProviderConfig{
+		PromptCacheTTL:  "1h",
+		MessageCacheTTL: "1h",
+		PromptCacheKey:  &pk,
+	})
+	pk = false
+	if snap := prov.cfgSnapshot(); snap.MessageCacheTTL != "1h" || snap.PromptCacheKey == nil || !*snap.PromptCacheKey {
+		t.Fatalf("UpdateConfig did not preserve/copy MessageCacheTTL and PromptCacheKey: %+v", snap)
+	}
+
+	prov.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotBeta = r.Header.Get("anthropic-beta")
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &gotBody)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sseBody)),
+			}, nil
+		}),
+	}
+
+	sseWarmNoBreakdown := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"usage":{"input_tokens":50,"cache_creation_input_tokens":200,"cache_read_input_tokens":4000}}}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20,"cache_creation_input_tokens":500}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+		``,
+	}, "\n")
+	sseBody = sseWarmNoBreakdown
+
+	usage, stop, err := prov.Stream(context.Background(), StreamRequest{
+		Model:          "claude-sonnet-4-5",
+		Tools:          []ToolSpec{{Name: "Read", Description: "read"}},
+		SystemSections: []SystemSection{{Text: "static", CachePoint: true}},
+		Messages:       []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hello"}}}},
+	}, nil)
+	if err != nil || stop != "end_turn" {
+		t.Fatalf("Stream failed: stop=%q err=%v", stop, err)
+	}
+	if !strings.Contains(gotBeta, anthropicExtendedCacheBeta) {
+		t.Fatalf("expected extended beta header, got %q", gotBeta)
+	}
+	msgsArr := gotBody["messages"].([]any)
+	firstBlk := msgsArr[0].(map[string]any)["content"].([]any)[0].(map[string]any)
+	msgCC := firstBlk["cache_control"].(map[string]any)
+	if msgCC["ttl"] != "1h" {
+		t.Fatalf("expected 1h ttl on message cache_control, got %+v", msgCC)
+	}
+	if usage.CacheWrite1hTokens != 500 || usage.CacheWrite5mTokens != 0 || usage.CacheWriteTokens != 500 {
+		t.Fatalf("expected warm-hit fallback write attributed to 1h bucket, got %+v", usage)
+	}
+
+	// 3. Static 5m clamps MessageCacheTTL="1h" down to 5m, omits extended beta, and attributes to 5m.
+	gotBeta = ""
+	gotBody = nil
+	usage5m, stop5m, err := prov.Stream(context.Background(), StreamRequest{
+		Model:           "claude-sonnet-4-5",
+		CacheTTL:        "5m",
+		MessageCacheTTL: "1h",
+		Tools:           []ToolSpec{{Name: "Read", Description: "read"}},
+		SystemSections:  []SystemSection{{Text: "static", CachePoint: true}},
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hello"}}}},
+	}, nil)
+	if err != nil || stop5m != "end_turn" {
+		t.Fatalf("Stream 5m clamp failed: stop=%q err=%v", stop5m, err)
+	}
+	if strings.Contains(gotBeta, anthropicExtendedCacheBeta) {
+		t.Fatalf("did not expect extended cache beta header when static TTL is 5m, got %q", gotBeta)
+	}
+	msgCC5m := gotBody["messages"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["cache_control"].(map[string]any)
+	if _, hasTTL := msgCC5m["ttl"]; hasTTL {
+		t.Fatalf("expected clamped 5m message cache_control (no ttl field), got %+v", msgCC5m)
+	}
+	if usage5m.CacheWrite5mTokens != 500 || usage5m.CacheWrite1hTokens != 0 || usage5m.CacheWriteTokens != 500 {
+		t.Fatalf("expected clamped fallback write attributed to 5m bucket, got %+v", usage5m)
+	}
+}
