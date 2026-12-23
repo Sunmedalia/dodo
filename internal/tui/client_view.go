@@ -34,9 +34,15 @@ type clientFrameSurface struct {
 	cursorY       int
 	cursorStyle   tcell.CursorStyle
 	cursorColors  []tcell.Color
+	imeAnchor     imeAnchor
 }
 
-var _ renderSurface = (*clientFrameSurface)(nil)
+var (
+	_ renderSurface    = (*clientFrameSurface)(nil)
+	_ imeAnchorSurface = (*clientFrameSurface)(nil)
+)
+
+func (s *clientFrameSurface) setIMEAnchor(anchor imeAnchor) { s.imeAnchor = anchor }
 
 func newClientFrameSurface(c *attachedClient) *clientFrameSurface {
 	return &clientFrameSurface{
@@ -196,6 +202,7 @@ func (s *clientFrameSurface) present(forceSync bool) {
 		cursorY:       s.cursorY,
 		cursorStyle:   s.cursorStyle,
 		cursorColors:  colorsCopy,
+		imeAnchor:     s.imeAnchor,
 	}
 	if s.client.asyncRender {
 		s.client.enqueueFrame(snap, forceSync)
@@ -602,6 +609,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedViewTabID := a.viewTabID
 	savedCurView := a.curView
 	savedScreen := a.screen
+	savedIMEAnchor := a.imeAnchor
 	savedASCII := a.ascii
 	savedFocus := a.focus
 	savedSideOpen := a.sidebarOpen
@@ -644,6 +652,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.viewWSID = cv.wsID
 	a.viewTabID = cv.tabByWS[cv.wsID]
 	a.screen = cv.surface
+	a.imeAnchor = imeAnchor{}
 	a.ascii = c.ascii
 	a.focus = cv.focus
 	a.sidebarOpen = cv.sidebarOpen
@@ -729,6 +738,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.viewTabID = savedViewTabID
 	a.curView = savedCurView
 	a.screen = savedScreen
+	a.imeAnchor = savedIMEAnchor
 	a.ascii = savedASCII
 	a.focus = savedFocus
 	a.sidebarOpen = savedSideOpen

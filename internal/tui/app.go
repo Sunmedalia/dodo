@@ -242,6 +242,7 @@ type App struct {
 	cfg                  config.Config
 	screen               renderSurface
 	rawScreen            tcell.Screen // non-nil only in standalone mode
+	imeAnchor            imeAnchor    // hidden-cursor IME anchor for the current frame
 	colorSource          terminalColorSource
 	daemon               *daemon.Server
 	headless             bool
@@ -456,7 +457,7 @@ func New(opts AppOptions) *App {
 	a := &App{
 		mgr:                  opts.Manager,
 		cfg:                  cfg,
-		screen:               opts.Screen,
+		screen:               newStandaloneScreen(opts.Screen),
 		rawScreen:            opts.Screen,
 		daemon:               opts.Daemon,
 		headless:             opts.Headless,
@@ -1988,7 +1989,7 @@ func (a *App) Run(ctx context.Context) error {
 		scr.EnablePaste()
 		scr.EnableFocus()
 		a.rawScreen = scr
-		a.screen = scr
+		a.screen = newStandaloneScreen(scr)
 		defer scr.Fini()
 	}
 
@@ -2936,6 +2937,7 @@ func (a *App) showInputCursor(x, y int, style tcell.CursorStyle, color tcell.Col
 		sx, sy, ex, ey := a.sel.ordered()
 		if (y > sy || y == sy && x >= sx) && (y < ey || y == ey && x <= ex) {
 			a.screen.HideCursor()
+			a.setIMEAnchor(x, y)
 			return false
 		}
 	}
@@ -2990,6 +2992,10 @@ func (a *App) Draw() {
 	a.screen.Fill(' ', a.styles.Base)
 	a.screen.HideCursor()
 	a.screen.SetCursorStyle(tcell.CursorStyleDefault, a.defaultCursorColor())
+	a.imeAnchor = imeAnchor{}
+	if s, ok := a.screen.(imeAnchorSurface); ok {
+		s.setIMEAnchor(imeAnchor{})
+	}
 
 	if w < 28 || h < 8 {
 		msg := "◆ dodo — enlarge terminal"
@@ -3070,6 +3076,9 @@ func (a *App) Draw() {
 		a.drawFormModal(w, h)
 	}
 
+	if s, ok := a.screen.(imeAnchorSurface); ok {
+		s.setIMEAnchor(a.imeAnchor)
+	}
 	a.screen.Show()
 	a.pruneClosedPaneViews()
 }

@@ -376,10 +376,14 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			}
 		}
 		v.cursorHidden = tab.Session.CursorHidden()
+		// Track the VT cursor position even while hidden: TUI agents (Pi,
+		// Claude Code, Qwen Code, Gemini CLI, ...) hide the hardware cursor
+		// and draw their own caret, while the host terminal's IME still
+		// anchors its composition / candidate window at the hidden cursor cell.
+		pos := tab.Session.VT.CursorPosition()
+		v.cursorX = pos.X
+		v.cursorY = pos.Y
 		if !v.cursorHidden {
-			pos := tab.Session.VT.CursorPosition()
-			v.cursorX = pos.X
-			v.cursorY = pos.Y
 			vtStyle, blink, explicit := tab.Session.CursorStyleState()
 			v.cursorExplicit = explicit
 			if explicit {
@@ -475,9 +479,13 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		a.put(inner.X, barY, inner.W, fitLabel(barText, inner.W), barSt)
 	}
 
-	if focused && !v.isActive() && scrollZero && a.modal == nil && !v.cursorHidden {
+	if focused && !v.isActive() && scrollZero && a.modal == nil && a.formModal == nil {
 		if v.cursorX >= 0 && v.cursorX < inner.W && v.cursorY >= 0 && v.cursorY < h {
 			x, cy := inner.X+v.cursorX, y+v.cursorY
+			if v.cursorHidden {
+				a.setIMEAnchor(x, cy)
+				return
+			}
 			codex := det != nil && det.Agent == "codex"
 			if det == nil || det.Agent == "" {
 				// Process detection can lag behind the first prompt redraw.
