@@ -189,7 +189,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			return group.Response{}, invalidControl("only the operator may " + strings.TrimPrefix(op, "group."))
 		}
 
-	case "group.show", "group.history", "group.round", "group.decisions", "group.search":
+	case "group.show", "group.history", "group.round", "group.decisions", "group.round_summaries", "group.search":
 		memberships, callerUID, operator, err := m.groupCallerInfo(eng.Store(), req)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
@@ -970,13 +970,28 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			}
 			roundSeq = r.Root
 		}
-		msgs, err := eng.Store().ListDecisions(req.Group, roundSeq, req.Limit)
+		msgs, err := eng.Store().ListDecisionsWithOptions(req.Group, roundSeq, req.Limit, req.IncludeSuperseded)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
 		return group.Response{OK: true, Messages: msgs}, nil
 
+	case "group.round_summaries":
+		if req.Limit < 0 {
+			return group.Response{}, invalidControl("limit must be non-negative")
+		}
+		summaries, err := eng.Store().ListRecentRoundSummaries(req.Group, 0, req.Limit)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{OK: true, RoundSummaries: summaries}, nil
+
 	case "group.decision":
+		if len(req.SupersedeRefs) > 0 {
+			if _, err := eng.Store().ValidateDecisionRefs(req.Group, req.SupersedeRefs); err != nil {
+				return group.Response{}, mapGroupErr(err)
+			}
+		}
 		replyTo := ""
 		if strings.TrimSpace(req.RoundRef) != "" {
 			r, err := eng.Store().Round(req.Group, req.RoundRef)
@@ -1000,10 +1015,18 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
+		var superseded []string
+		if len(req.SupersedeRefs) > 0 {
+			superseded, err = eng.Store().RecordDecisionSupersedes(res.Group.ID, res.Message.Code, req.SupersedeRefs)
+			if err != nil {
+				return group.Response{}, mapGroupErr(err)
+			}
+		}
 		return group.Response{
-			OK:      true,
-			Group:   &res.Group,
-			Message: &res.Message,
+			OK:              true,
+			Group:           &res.Group,
+			Message:         &res.Message,
+			SupersededCodes: superseded,
 		}, nil
 
 	case "group.continue":

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -69,7 +70,7 @@ var groupSlashCmds = []groupSlashCmd{
 	{name: "/council", category: cmdCatReview, desc: "3-stage council review (form when no arg)", usage: "/council [@a @b --chair @c prompt]", directRun: true},
 	{name: "/critique", category: cmdCatReview, desc: "Blind peer cross-critique of finished round", usage: "/critique [@a @b] [round] [--no-anonymous]", directRun: true},
 	{name: "/summarize", category: cmdCatReview, desc: "Ask one agent to summarize (picker when no arg)", usage: "/summarize [@alias [round]]", directRun: true},
-	{name: "/decision", category: cmdCatReview, desc: "Pin a decision (no arg opens decisions list)", usage: "/decision [outcome]", directRun: true},
+	{name: "/decision", category: cmdCatReview, desc: "Pin a decision (no arg opens decisions list)", usage: "/decision [--supersede #ref] [outcome]", directRun: true},
 	{name: "/decisions", category: cmdCatReview, desc: "View pinned decisions and focus their round", usage: "/decisions", directRun: true, secondary: true},
 	{name: "/tasks", category: cmdCatReview, desc: "Review worker progress, results and decisions", usage: "/tasks", directRun: true, secondary: true},
 
@@ -1468,13 +1469,45 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.openGroupDecisionsModal(v)
 			return
 		}
-		r, err := eng.Store().Round(v.groupID, v.roundRef)
+		supersedeRefs, body, err := parseDecisionSlashArgs(arg)
 		if err != nil {
 			a.Toast(err.Error())
 			return
 		}
-		if _, err := eng.PostMessage(group.PostInput{GroupRef: v.groupID, ReplyToRef: r.Messages[0].Code, Body: arg, SenderType: group.SenderHuman, SenderAlias: a.cfg.EffectiveUserName(), Intent: "decision"}); err != nil {
+		if len(supersedeRefs) > 0 {
+			if _, err := eng.Store().ValidateDecisionRefs(v.groupID, supersedeRefs); err != nil {
+				a.Toast(err.Error())
+				return
+			}
+		}
+		replyTo := ""
+		if r, err := eng.Store().Round(v.groupID, v.roundRef); err == nil {
+			replyTo = r.Messages[0].Code
+		} else if strings.TrimSpace(v.roundRef) != "" || !errors.Is(err, group.ErrMessageNotFound) {
 			a.Toast(err.Error())
+			return
+		}
+		res, err := eng.PostMessage(group.PostInput{
+			GroupRef:    v.groupID,
+			ReplyToRef:  replyTo,
+			Body:        body,
+			SenderType:  group.SenderHuman,
+			SenderAlias: a.cfg.EffectiveUserName(),
+			Intent:      "decision",
+		})
+		if err != nil {
+			a.Toast(err.Error())
+			return
+		}
+		if len(supersedeRefs) > 0 {
+			supCodes, serr := eng.Store().RecordDecisionSupersedes(v.groupID, res.Message.Code, supersedeRefs)
+			if serr != nil {
+				a.Toast(serr.Error())
+				return
+			}
+			if len(supCodes) > 0 {
+				a.Toast(fmt.Sprintf("Recorded decision #%d (supersedes %s)", res.Message.GroupSeq, strings.Join(supCodes, ", ")))
+			}
 		}
 	case "/decisions":
 		a.openGroupDecisionsModal(v)
@@ -1966,6 +1999,58 @@ func parseCouncilSlashArgs(groupID, arg string) (core.CouncilRequest, error) {
 		return core.CouncilRequest{}, fmt.Errorf("Usage: /council @a @b --chair @c <prompt>")
 	}
 	return req, nil
+}
+
+func parseDecisionSlashArgs(arg string) (supersedeRefs []string, body string, err error) {
+	rest := strings.TrimSpace(arg)
+	nextToken := func(s string) (tok, tail string) {
+		s = strings.TrimLeft(s, " \t\r\n")
+		if s == "" {
+			return "", ""
+		}
+		for i, r := range s {
+			if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+				return s[:i], strings.TrimLeft(s[i:], " \t\r\n")
+			}
+		}
+		return s, ""
+	}
+	appendRefs := func(raw string) error {
+		for _, part := range strings.Split(raw, ",") {
+			ref := strings.TrimSpace(part)
+			if ref == "" {
+				return errors.New("Usage: /decision [--supersede <ref[,ref...]>] <outcome>")
+			}
+			supersedeRefs = append(supersedeRefs, ref)
+		}
+		return nil
+	}
+	for rest != "" {
+		tok, afterTok := nextToken(rest)
+		switch {
+		case tok == "--supersede":
+			val, afterVal := nextToken(afterTok)
+			if val == "" {
+				return nil, "", errors.New("Usage: /decision [--supersede <ref[,ref...]>] <outcome>")
+			}
+			if err := appendRefs(val); err != nil {
+				return nil, "", err
+			}
+			rest = afterVal
+		case strings.HasPrefix(tok, "--supersede="):
+			val := strings.TrimPrefix(tok, "--supersede=")
+			if err := appendRefs(val); err != nil {
+				return nil, "", err
+			}
+			rest = afterTok
+		default:
+			return supersedeRefs, strings.TrimSpace(rest), nil
+		}
+	}
+	if len(supersedeRefs) > 0 {
+		return nil, "", errors.New("Usage: /decision [--supersede <ref[,ref...]>] <outcome>")
+	}
+	return nil, "", nil
 }
 
 func (a *App) confirmClearGroup(id string) {

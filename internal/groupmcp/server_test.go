@@ -278,7 +278,7 @@ func TestToolCallsAndHandoffAndAuth(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"group_read","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"group_read","arguments":{"since_seq":1,"before_seq":5}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"group_members","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"group_decisions","arguments":{"round":"gmsg_1"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"group_decisions","arguments":{"round":"gmsg_1","include_superseded":true}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"group_round","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"group_search","arguments":{"query":"token"}}}`,
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"group_read","arguments":{"group":"grp_other"}}}`,
@@ -350,7 +350,7 @@ func TestToolCallsAndHandoffAndAuth(t *testing.T) {
 
 	// 5. group_decisions
 	txt, isErr = getToolResult(4)
-	if isErr || !strings.Contains(txt, "ship it") || fb.calls[3].Limit != defaultDecisionsLimit || fb.calls[3].RoundRef != "gmsg_1" {
+	if isErr || !strings.Contains(txt, "ship it") || fb.calls[3].Limit != defaultDecisionsLimit || fb.calls[3].RoundRef != "gmsg_1" || !fb.calls[3].IncludeSuperseded {
 		t.Fatalf("group_decisions unexpected: isErr=%v txt=%s req=%+v", isErr, txt, fb.calls[3])
 	}
 
