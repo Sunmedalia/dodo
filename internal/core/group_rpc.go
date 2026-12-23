@@ -1051,6 +1051,7 @@ func (m *WorkspaceManager) setHistoryByAdmin(store *group.Store, uid, ref, alias
 	if err != nil {
 		return group.Member{}, err
 	}
+	m.clearGroupMemberSessionDigest(mem.ID)
 	m.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "updated", mem.AgentID)
 	mem.ID, mem.PaneUID, mem.WorkspaceUID = "", "", ""
 	return mem, nil
@@ -1079,15 +1080,34 @@ func (m *WorkspaceManager) DeleteGroup(ref string) (group.Group, error) {
 	}
 	m.mu.Lock()
 	for _, ws := range m.workspaces {
+		var hiddenIDs, visibleIDs []int
 		for _, p := range ws.Panes {
 			if p == nil || p.OwnerGroupID != g.ID {
+				continue
+			}
+			if p.tab != nil && p.tab.hiddenIndex(p.ID) >= 0 {
+				hiddenIDs = append(hiddenIDs, p.ID)
+			} else {
+				visibleIDs = append(visibleIDs, p.ID)
+			}
+		}
+		for _, id := range hiddenIDs {
+			if p := ws.Panes[id]; p != nil && m.closePaneLocked(ws, id) != nil {
+				p.OwnerGroupID = ""
+			}
+		}
+		for _, id := range visibleIDs {
+			p := ws.Panes[id]
+			if p == nil {
 				continue
 			}
 			// Keep the workspace usable even if its only remaining pane belongs to this group.
 			if len(ws.Panes) == 1 {
 				m.newWorkspaceTabLocked(ws, PaneTerminal)
 			}
-			_ = m.closePaneLocked(ws, p.ID)
+			if m.closePaneLocked(ws, id) != nil {
+				p.OwnerGroupID = ""
+			}
 		}
 	}
 	m.mu.Unlock()

@@ -563,6 +563,32 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 	if _, err := m.muxGroup(t.Context(), read); err != nil {
 		t.Fatal(err)
 	}
+	// Admin targeting a missing alias gets ErrMemberNotFound (not unauthorized).
+	if _, err := e.Store().SetMemberHistoryByAdmin(g.ID, "pn_alice", "no_such_member", false); err != group.ErrMemberNotFound {
+		t.Fatalf("expected ErrMemberNotFound for missing alias, got %v", err)
+	}
+	// Toggling history invalidates the target member's cached session digest.
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bobID string
+	for _, mem := range members {
+		if mem.Alias == "bob" {
+			bobID = mem.ID
+			break
+		}
+	}
+	m.groups.dispatcher.recordSettledSession(g.ID, bobID, "pn_bob", "static-hash", "decisions-hash")
+	if _, ok := m.groups.dispatcher.sessionDigest(bobID, "pn_bob"); !ok {
+		t.Fatal("expected seeded session digest")
+	}
+	if _, err := m.muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.Name, CallerPaneUID: "pn_alice", Alias: "bob", SkipHistory: ptrBool(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.groups.dispatcher.sessionDigest(bobID, "pn_bob"); ok {
+		t.Fatal("expected session digest cleared after SkipHistory toggle")
+	}
 	setAdmin(false)
 	if call("pn_alice") {
 		t.Fatal("revoked admin retained permission")
@@ -571,3 +597,5 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 		t.Fatal("revoked admin retained CLI permission")
 	}
 }
+
+func ptrBool(v bool) *bool { return &v }

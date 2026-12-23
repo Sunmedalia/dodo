@@ -489,4 +489,35 @@ func TestDeleteGroupClosesOwnedPanesOnly(t *testing.T) {
 	if m.WorkerPaneID(hidden.UID) != 0 || m.WorkerPaneID(owned.UID) != 0 || m.WorkerPaneID(attached.UID) == 0 {
 		t.Fatal("expected only the attached pane to survive")
 	}
+
+	// Second case: every pane in the workspace (1 visible + 1 hidden) belongs to the deleted group.
+	g2, err := e.Store().CreateGroup("owned-only", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2, onlyVis := m.CreateSharedWorkspace("owned-only-ws", PaneTerminal)
+	m.mu.Lock()
+	// ws2 starts with 1 initial pane; claim it for g2 and add a hidden g2 pane in the same tab.
+	onlyVis.OwnerGroupID = g2.ID
+	onlyHidden := m.newPaneWithOptsLocked(ws2, ws2.WorkspaceTab, PaneTerminal, terminalSpawnOpts{})
+	onlyHidden.OwnerGroupID = g2.ID
+	ws2.WorkspaceTab.Hidden = append(ws2.WorkspaceTab.Hidden, &HiddenPane{PaneID: onlyHidden.ID, GroupManaged: true})
+	m.mu.Unlock()
+	if _, err := m.DeleteGroup(g2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if m.WorkerPaneID(onlyVis.UID) != 0 || m.WorkerPaneID(onlyHidden.UID) != 0 {
+		t.Fatal("expected both owned panes in workspace to be closed")
+	}
+	m.mu.RLock()
+	remaining := len(ws2.Panes)
+	hasTab := ws2.WorkspaceTab != nil
+	var survivingOwner string
+	for _, p := range ws2.Panes {
+		survivingOwner = p.OwnerGroupID
+	}
+	m.mu.RUnlock()
+	if remaining != 1 || !hasTab || survivingOwner != "" {
+		t.Fatalf("expected valid replacement pane, got remaining=%d hasTab=%v owner=%q", remaining, hasTab, survivingOwner)
+	}
 }

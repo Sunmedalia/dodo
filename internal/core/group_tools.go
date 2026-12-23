@@ -86,10 +86,12 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 	}
 
 	if t.name == "GroupSetHistory" {
-		if in.Enabled == nil || in.Group == "" || in.Alias == "" {
+		grp := strings.TrimSpace(in.Group)
+		alias := strings.TrimSpace(in.Alias)
+		if in.Enabled == nil || grp == "" || alias == "" {
 			return fail("group, alias and enabled are required")
 		}
-		mem, err := t.mgr.setHistoryByAdmin(eng.Store(), t.uid, in.Group, in.Alias, *in.Enabled)
+		mem, err := t.mgr.setHistoryByAdmin(eng.Store(), t.uid, grp, alias, *in.Enabled)
 		if err != nil {
 			return fail(err.Error())
 		}
