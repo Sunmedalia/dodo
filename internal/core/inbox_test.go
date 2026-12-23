@@ -541,7 +541,7 @@ func TestHookBroadcastInstanceIdentityToolFailureAggregationAndReinjectCooldown(
 	dir := t.TempDir()
 	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
 	defer m.Close()
-	m.injectCooldown = 25 * time.Millisecond
+	m.injectCooldown = 200 * time.Millisecond
 
 	p := m.FocusKind(PaneTerminal)
 	m.RenamePane(p.ID, "pi-1")
@@ -598,7 +598,7 @@ func TestHookBroadcastInstanceIdentityToolFailureAggregationAndReinjectCooldown(
 	if immediate.AdditionalContext != "" {
 		t.Fatalf("expected cooldown to prevent immediate duplicate injection, got %q", immediate.AdditionalContext)
 	}
-	time.Sleep(35 * time.Millisecond)
+	time.Sleep(230 * time.Millisecond)
 	reinjected, _ := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "UserPromptSubmit", AcceptContext: &accept})
 	if !strings.Contains(reinjected.AdditionalContext, "please check crash recovery") {
 		t.Fatalf("expected unacked message to re-inject after cooldown, got %q", reinjected.AdditionalContext)
@@ -607,7 +607,7 @@ func TestHookBroadcastInstanceIdentityToolFailureAggregationAndReinjectCooldown(
 	if _, err := m.muxInbox(daemon.MuxInboxRequest{Action: "ack", Reader: "pi-1", IDs: []uint64{sent.Message.ID}}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(35 * time.Millisecond)
+	time.Sleep(230 * time.Millisecond)
 	afterAck, _ := m.muxHook(t.Context(), daemon.MuxHookRequest{Agent: "pi", Target: ref, Event: "UserPromptSubmit", AcceptContext: &accept})
 	if afterAck.AdditionalContext != "" {
 		t.Fatalf("expected no re-injection after explicit ack, got %q", afterAck.AdditionalContext)
